@@ -51,10 +51,57 @@ ScrollView {
 |------|------|------|--------|--------|
 | width / height | 视口尺寸 | — | px / match_parent | — |
 | space | 内部子组件的垂直间距 | number (px) | — | 0 |
+| scroll-speed | 单次滚轮增量换算成的滚动像素系数 | number | — | 1 |
+| scroll-easing | 渐进（缓动）曲线开关：滚轮逐格补间、轨道点击/程序跳转 ease-out 平滑到位 | string | `on` / `off` | `on` |
+| scroll-inertia | 惯性（fling）开关：连续滚动/拖动松手后按末速度指数衰减滑行 | string | `on` / `off` | `on` |
 | background-color | 内容区背景色 | string | 颜色值 | — |
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | — |
+
+::: tip 关闭渐进/惯性
+`scroll-easing: "off"` 与 `scroll-inertia: "off"` 可分别或同时关闭；两者都为 `off` 时回到「即时跳转」的旧行为（滚轮/轨道点击/程序滚动一步到位，无任何补间动画），适合对滚动延迟敏感的场景。
+:::
+
+## 渐进曲线与惯性
+
+ScrollView 默认为滚动加入**渐进缓动**与**惯性滑行**两种手感，均由帧驱动（`LoadingTick`）推进，无需业务代码介入：
+
+| 触发方式 | 行为 | 控制开关 |
+|----------|------|----------|
+| 滚轮（逐格） | 每段增量先进入目标缓冲，再沿 ease 曲线补间到位 | `scroll-easing` |
+| 连续滚动 / 触屏拖动后松手 | 采样末速度做惯性滑行，按指数衰减自然停下 | `scroll-inertia` |
+| 点击空白轨道 / 程序化跳转 | 用 ease-out cubic 曲线平滑过渡到目标偏移（时长按距离自适应，钳制 140~460ms） | `scroll-easing` |
+| 拖拽滚动条滑块 | 1:1 跟手，进入拖拽即取消进行中的补间/惯性 | 始终即时 |
+
+关键曲线常量（源码 `scrollview.rs`）：`SCROLL_FOLLOW_TAU`（offset 追及目标的指数平滑时间常数）、`SCROLL_FLING_TAU`（惯性速度衰减时间常数）、`SCROLL_JUMP_MS_PER_PX`（跳转时长按像素换算）。程序化调用可用 `animate_scroll_to(offset)` / `animate_scroll_to_x(offset)` 走缓动跳转，`set_scroll_offset` 仍保持即时并做物理像素网格吸附。
+
+```qml
+ScrollView {
+    width: match_parent
+    height: 320px
+    scroll-easing: "on"     # 默认即 on，可省略
+    scroll-inertia: "on"
+    # ... 内容
+}
+```
+
+### 程序化滚动
+
+给 ScrollView 一个 `id`，在 View 回调里经 `global_api::with_scrollview_by_id` 命中并调
+`animate_scroll_to` / `animate_scroll_to_x`：开启渐进时走 ease-out 缓动滑到位，关闭时即时落位。
+偏移超出范围会被容器自动钳到 `[0, 最大滚动量]`（故传一个足够大的值即为“滚到底”）。命中后框架
+自动标脏宿主并重绘，嵌套在其它 ScrollView 内的子 ScrollView 也会被宿主逐帧驱动动画。
+
+```rust,ignore
+// .ui: ScrollView { id: "demo_sv" ... } + Button { @click: "on_scroll_bottom" }
+#[callback]
+async fn on_scroll_bottom(&mut self) {
+    global_api::with_scrollview_by_id("demo_sv", |sv| sv.animate_scroll_to(1e9));
+}
+```
+
+> 即时定位（不需缓动）仍可直接用 `set_scroll_offset` / `set_scroll_offset_x`，它们不经动画且保留物理像素网格吸附。
 
 ## 交互说明
 
@@ -92,6 +139,90 @@ ScrollView {
 - 滚动默认走「清空内容区 + 视口裁剪内整页重绘」，不复用上一帧像素；早期为移动端性能启用的「条带 blit 复用」（只平移旧像素、仅补绘新露出窄条）会残留未被补绘条带覆盖的旧帧像素，叠加后形成竖直拖影（Android 触屏拖动最明显），已在所有平台默认关闭；仅保留 `HYGUI_SCROLL_BLIT=1` 环境变量供性能对比时临时开启。
 - ScrollView 内部的 Select / RadioGroup 等组件的状态（选中项）在视图重建后会保留，其浮层（下拉面板）以 Overlay 渲染，不随内容滚动。
 :::
+
+## 渐进/惯性的实现原理
+
+> 源码位置：`huiyu-gui-core/src/component/widget/scrollview.rs`（动画状态机 `ScrollAnim`、常量、
+> `advance_scroll_anim` / `step_scroll_anim`、`tick_animations` 递归驱动、`has_animation`、
+> `ensure_content_widgets` 里的 `anim_children` 登记）；`widget_trait.rs` 内的
+> `WidgetRegistry::tick_loading_widgets`（顶层帧驱动接入）与 DSL 工厂 ScrollView 创建分支
+> （`scroll-easing` / `scroll-inertia` 属性解析）；`global_api::with_scrollview_by_id`（程序化跳转入口）。
+
+### 1. 数据结构：单轴一份 `ScrollAnim`，存于 `Cell`
+
+纵、横两轴各持有一个 `ScrollAnim`（`y_anim` / `x_anim`），互相独立。它是一个全 `Copy` 数值结构，
+放进 `Cell<ScrollAnim>` 以兼容两条访问路径：`has_animation`（`&self` 探测是否活跃）与
+`advance_scroll_anim`（`&mut self` 每帧推进，因为要写普通字段 `scroll_offset`）。
+
+```rust
+struct ScrollAnim {
+    mode: u8,      // 状态机：IDLE / FOLLOW / TWEEN
+    target: f32,   // Follow 追及目标；Tween 终点
+    vel: f32,      // Follow 惯性速度（px/ms，带符号）
+    from: f32,     // Tween 起点
+    start_ms: u64, // Tween 起始时间戳
+    dur_ms: f32,   // Tween 时长
+    last_ms: u64,  // 上次输入/推进时刻（算 dt、采样速度）
+}
+```
+
+### 2. 三态状态机与两种曲线
+
+| 模式 | 触发 | 算法 |
+|------|------|------|
+| `IDLE` | 静止 | 不推进 |
+| `FOLLOW` | 滚轮逐格 / 连续拖动 | 目标 `target` 用输入速度推进并做惯性衰减；`offset` 再向 `target` 指数平滑追及 |
+| `TWEEN` | 轨道点击 / 程序 `animate_scroll_to` | 定时 **ease-out cubic**：`e = 1-(1-t)^3`，`t` 为归一化进度 |
+
+**FOLLOW 的关键两步**（`feed_scroll_input` + `step_scroll_anim`）：
+- 输入采样：`v_inst = (new_target - base) / dt`，再做 EMA 平滑 `vel = vel*0.45 + v_inst*0.55` 并
+  限幅到 `±SCROLL_FLING_MAX_VEL`（防极短 dt / 异常增量算出爆炸速度）。孤立单格滚轮从 Idle 切入按
+  典型帧间隔估 dt，避免被当成高速触发误惯性。
+- 每帧推进：若开惯性且 `|vel| > SCROLL_FLING_MIN_VEL`，先用 `target += vel*dt` 滑行、再按
+  `vel *= (-dt/SCROLL_FLING_TAU).exp()` 指数减速（撞边界则速度清零不反弹）；随后 `offset` 以
+  `k = 1-(-dt/SCROLL_FOLLOW_TAU).exp()` 向 `target` 平滑。差值 `< SCROLL_SETTLE_EPS` 即吸附收敛转 Idle。
+
+**TWEEN 时长自适应**（`begin_scroll_jump`）：`dur = 距离 * SCROLL_JUMP_MS_PER_PX`，再钳到
+`[SCROLL_JUMP_MIN_DUR, SCROLL_JUMP_MAX_DUR]`——近处短、远处长但有上限。
+
+### 3. 帧驱动接入
+
+`scroll_offset` 是普通 `pub f32` 字段（非 `Cell`），因此推进必须在 `&mut` 上下文完成，由应用帧驱动
+`LoadingTick` 内的 `advance_scroll_anim()` 调用（时间戳走 `time_compat::scroll_now_ms()`，跨端统一）：
+
+- **顶层 ScrollView**：`WidgetRegistry::tick_loading_widgets` 遍历顶层 `widgets` 里的 ScrollView，
+  先 `advance_scroll_anim()` 推自身、再 `tick_animations()` 推内部动画子件，有推进就标脏重绘，并联动
+  Html/Video 叠加层跟随平移。
+- **嵌套 ScrollView**（在别的 ScrollView 内容子树里、不在顶层 registry）：唯一驱动源是宿主
+  `tick_animations` 的递归分支——对 `anim_children` 里的嵌套 ScrollView 同样 `advance_scroll_anim()`
+  递归推进。**注意**：嵌套 ScrollView 会**常驻登记**进宿主 `anim_children`（而非按采集瞬间的
+  `has_animation` 过滤），否则空闲态内层未登记、运行期被滚轮/程序激活后无人推进、动画会卡在第一帧；
+  是否保持 `LoadingTick` 改由 `has_animation` 递归 liveness 判定，使空闲宿主在 Web 端仍能关闭计时器。
+
+### 4. 与既有链路的融合（零回归）
+
+- 动画每一步仍调用 `set_scroll_offset(_x)` 落位，保留其**物理像素网格吸附**（分数 DPI 防条纹）与
+  `@scroll` 事件冒泡。
+- 拖动滚动条滑块走 `handle_thumb_drag` 时先 `cancel_scroll_anim()` 置 Idle，与 1:1 拖拽互不拉扯。
+- `scroll-easing` 与 `scroll-inertia` **同时关闭**时，`handle_scroll` / `handle_wheel_x` 直接走旧的即时
+  `set_scroll_offset` 路径，完全绕过动画。
+
+### 5. 关键常量（`scrollview.rs`，调手感即改这些）
+
+| 常量 | 含义 | 默认值 |
+|------|------|--------|
+| `SCROLL_FOLLOW_TAU` | offset 追及 target 的指数平滑时间常数(ms)，越大越顺滑 | 55.0 |
+| `SCROLL_FLING_TAU` | 惯性速度衰减时间常数(ms)，越大滑得越远 | 380.0（Android 240.0） |
+| `SCROLL_FLING_MIN_VEL` | 触发/维持惯性的最小速度(px/ms) | 0.03 |
+| `SCROLL_FLING_MAX_VEL` | 输入速度限幅(px/ms)，防爆表 | 4.0（Android 2.0） |
+| `SCROLL_SETTLE_EPS` | offset 与 target 收敛阈值(逻辑像素) | 0.5 |
+| `SCROLL_JUMP_MS_PER_PX` | 跳转时长按像素换算系数 | 1.4 |
+| `SCROLL_JUMP_MIN_DUR` / `MAX_DUR` | 跳转缓动时长下/上限(ms) | 140 / 460 |
+
+> Android 触屏拖动被合成为滚轮喂入的是**真实手指滑速**（桌面滚轮是离散格值），同样的 τ/限幅
+> 在手机上惯性滑行距离（≈vel×τ）远大于桌面观感，故 `SCROLL_FLING_TAU` / `SCROLL_FLING_MAX_VEL`
+> 两个常量用 `cfg!(target_os = "android")` 平台收紧（最大滑行距离 ~1520px → ~480px，贴近原生
+> 列表手感）；桌面/Web 取值不变，零回归。
 
 ## 相关组件
 

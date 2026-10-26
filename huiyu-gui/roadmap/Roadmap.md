@@ -8,10 +8,9 @@
 `app_main!` 统一入口、触摸接通、能力补齐、文档站点、Chart 19 种、Html #1–#12/#14、
 wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已完成基线2026-10)
 
-> **剩余里程碑按轻重缓急排序**（原 P1 的 M11、M14 与 P2 的 M10、M13 已交付关闭，见下方「已关闭里程碑」）：
-> **M6 平台交付缺口**（Android 真嵌代码已交付、仅剩编译/真机验收；iOS 真机是平台硬缺口）
-> → **M8 Scene3D 收尾**（仅剩 G2/G4 两项即可关闭里程碑，收尾在即）
-> → **M12 Web 呈现层遗留成本**（非阻塞内存/传输开销，其中 W3 诊断近零成本可先行）
+> **剩余里程碑按轻重缓急排序**（原 P1 的 M11、M14 与 P2 的 M10、M12、M13 已交付关闭，见下方「已关闭里程碑」）：
+> **M6 平台交付缺口**（Android 真嵌代码已交付、仅剩真机安装验收；iOS 真机是平台硬缺口）
+> → **M8 Scene3D 收尾**（G2 已关闭归档，仅剩 G4 分数缩放的实机回归即可关闭里程碑）
 > → **M9 DSL 可视化设计器**（全新绿地大项，周期最长，排最后）。
 
 ---
@@ -33,114 +32,54 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
       每次调用 `NoSuchMethodError`、被 `with_bridge` 吞成一条 warn，WebView 从未创建（现象 = Html
       区域只剩占位底色，观感即白屏）。改为经 Activity 的 `ClassLoader.loadClass` 取桥类：native
       线程 `FindClass` 只认 boot classloader，字符串类名同样取不到应用类，二者都不能用。
-      待办 = 桌面回归 + 真机安装验收（同窗导航与事件回投）；aarch64-linux-android 编译已验证（2026-10-24）
+      **2026-10-24 桌面 Html 回归已取证**（真实站点 + 事件回投三条硬证据）：启动中心 →「Html 网页嵌入」
+      载入 baidu.com 完整渲染（新闻/登录/搜索框均出），日志依次出现
+      `@load state=finished`、`@evalresult result="百度一下，你就知道"`（「取回标题」按钮）、
+      `@message msg=你好，来自网页 JS 的 IPC 消息`（网页 JS → Rust 回投）。
+      **Android 真机安装验收 = 环境阻塞**（非代码缺口）：本机无 `x86_64-linux-android` 编译目标、无
+      `cargo-ndk`、Android SDK 下无 `ndk/` 目录，而唯一 AVD 是 x86_64/google_apis_playstore →
+      既出不了包也装不上；aarch64-linux-android 编译已验证（2026-10-24）
 
 ---
 
 ## M8 · Scene3D 3D 渲染能力完善（P2，进行中）
 
-> 触发来源：用户诉求（2026-10）。第一/二档交付与实机补修记录已归档 →
-> [RoadmapFinished · M8 已交付部分](RoadmapFinished.md#m8--scene3d-已交付部分第一二档--实机补修里程碑仍在进行)。
+> 触发来源：用户诉求（2026-10）。第一至十二档交付、实机补修与实机取证记录已归档 →
+> [RoadmapFinished · M8 已交付部分](RoadmapFinished.md#m8--scene3d-已交付部分第一至十二档--实机补修里程碑仍在进行)。
 > 架构不变量（收集器时序、离屏 key、单 swapchain pass、缓存四态决策）见
 > `documents/scene3d.md`「渲染管线内部」节，改动前必读。
 
 **未完成**
 
-- [ ] G2 可选 MSAA（`msaa: 1|4`；基础设施已在 OffscreenTargets，GL 后端 resolve 兼容性需真机矩阵）
-- [ ] G4 分数缩放实机回归验收（scale 折算链路已随池化 key 保留）
+- [x] ~~G2 可选 MSAA~~：**已交付 + 后端矩阵实机取证完毕，记录归档**（第十一档交付、第十二档取证）——
+      `instance_from_env()` 修正「全仓从不读 `WGPU_BACKEND`、指定后端被静默忽略」的前置缺口；
+      Vulkan/DX12 各 59/59、GL 下 Scene3D 因 naga 不支持 depth `textureLoad` 整体不可用（与 MSAA 无关）、
+      `HYGUI_DISABLE_MSAA=1` 降级链路实测有效 → **G2 就此关闭**
+- [~] G4 分数缩放：**折算单源化 + headless 验收（第十一档）与实机 200% 取证（第十二档）均已归档**
+      （`rect=[248,235,320,240]` → 物理 640x480、scissor=(496,470,640,480) 精确，被 clip 视口
+      1790+4=1794 ≤ 1795 无越界）。
+      **剩余 = 真机项**：Windows 125%/150% 分数缩放（需用户侧改系统显示缩放后复跑
+      `Scene3D 视口 #N 合成` 日志，核对 `scale=` 与 scissor 折算是否仍精确）与 Android/iOS 高分屏
 - [ ] E3 glTF 骨架动画——**明确不做**（蒙皮/骨骼/动画夹整套体系超出本里程碑范围）
 
-**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ ~~C3~~（已交付 → RoadmapFinished M8 第四档）→ ~~D3~~（已交付 → RoadmapFinished M8 第五档）→ ~~B3~~（已交付 → RoadmapFinished M8 第六档）→ ~~F4~~（已交付 → RoadmapFinished M8 第七档）→ ~~E1~~（已交付 → RoadmapFinished M8 第八档）→ ~~F2~~（已交付 → RoadmapFinished M8 第九档）→ ~~F5~~（已交付 → RoadmapFinished M8 第十档）→ 其余按需。
+**建议交付序**：~~C4~~（已交付 → RoadmapFinished M8 第三档）→ ~~C3~~（已交付 → RoadmapFinished M8 第四档）→ ~~D3~~（已交付 → RoadmapFinished M8 第五档）→ ~~B3~~（已交付 → RoadmapFinished M8 第六档）→ ~~F4~~（已交付 → RoadmapFinished M8 第七档）→ ~~E1~~（已交付 → RoadmapFinished M8 第八档）→ ~~F2~~（已交付 → RoadmapFinished M8 第九档）→ ~~F5~~（已交付 → RoadmapFinished M8 第十档）→ ~~G2 + G4~~（已交付 → 第十一档；实机取证 → 第十二档）→ 其余按需。
+
+**交付进展（2026-10-24）**：G2、G4 的代码/单测/示例/文档已全部交付并归档（第十一档），实机取证也已完成并
+归档（第十二档）。回归门禁：`cargo check --workspace --all-targets` 全绿、
+`huiyu-gui-render-wgpu --features 3d` 59/59、`huiyu-gui-core --features 3d` 104/104。
+**尚待（仅剩真机项）**：G4 的 Windows 125%/150% 分数缩放与 Android/iOS 高分屏实机回归；
+该项取证后即可关闭 M8 并归档。
 
 **验收**：各子项以行为可见 + 单测/headless 回读 + 三配置 check 全绿为准；全部完成或明确不做后关闭里程碑
 （关闭时本章整节移入 RoadmapFinished，此处留指针）。
 
 ---
 
-## M12 · Web 字体外置与呈现层的遗留成本（P2）
-
-> 触发来源：Web 性能优化交付后的遗留清单（用户要求登记，2026-10）。该轮已落三项优化
-> （`Render::present_rgba` 零拷贝取帧、`ClipMaskCache.filled` 区域清理、字体外置使 wasm
-> 27,353.6KB → 8,310,025B），但方案本身带出三项新增代价（W1–W3），另有两处受库/API 约束、
-> 本轮无法就地解决的残留开销（W4–W5）。均为**非阻塞**项：现有产物功能正确、只是内存与首屏传输吃亏。
->
-> **排期前置**：W1/W2/W5 的收益与优先级须以浏览器 DevTools Performance + Memory 基线为准
-> （该轮只做到四目标 check 全绿与产物核对，无任何运行时数据）。
->
-> **基线现状（2026-10-21 探针取证）**：探针已入库 = `scripts/web-probe/serve.js` + `probe.html`
-> （COOP/COEP 开 `measureUserAgentSpecificMemory`、`--compress` 切 brotli 对照；结果走
-> `console` 的 `PROBE|` 行与标签页标题）。跑法见 ReadMe §10.2。**已实测成立**：① 画布
-> `3072x1666 @dpr2` = 5.1Mpx → 整幅 RGBA 一份 **20.5MB**（present 与 ImageData 的成本基准面）；
-> ② 内存驻留：预取后 JS 堆 `19.8MB`（就是那份字体 `Uint8Array`），首帧后 `wasm 线性内存 4.3 → 59.3MB`、
-> JS 堆 78–130MB（W1 量级成立）；③ 传输：`msyh.ttc` brotli q5 = **57.5%**、q9 = **53.3%**、
-> gzip9 = 63.2%；wasm 7.93MB → br q5 **41.5%** → 首屏总传输 26.7MB → **14.1MB**（W2 收益下限已坐实）；
-> ④ 本地回环冷启动：字体 fetch 19.7MB/274ms、与 wasm 8.31MB 下载并行，`init()` 152ms。
-> **尚缺**：逐帧节奏与长任务分布——本机自动化浏览器页面始终 `visibilityState=hidden`（rAF 实质冻结，
-> 8s 仅 2 帧，只有截图能顶出帧），帧类数据不可信。现有少量真实帧样本（同尺寸下帧内主线程耗时
-> `p50 4.7–10.1ms / p95 14.6–19.3ms`）提示**单帧已超 60fps 预算**，但该数字含事件+渲染+present，
-> 且无法区分空闲帧——故 W1/W5 排序仍需一次**可见前台浏览器**跑（用户侧执行探针页即可）。
-
-- [ ] W1 字体字节多份驻留（外置方案的净增内存代价）：**根因** = `platform-web/src/web_asset.rs`
-      的 `PrefetchAssetProvider::load` 每次命中预取表都 `Uint8Array::to_vec()`（拷 18.8MB），而宿主侧
-      `window.__hyguiAssets` 那份**无释放通道、永久驻留**；fontdb 经 `load_font_data(Vec<u8>)` 又自持一份，
-      且每新建一个窗口就多一个 `TinySkiaRender::new()` → 多一套 `FontSystem` + 多一次读取。
-      稳态 = JS 1 份 + fontdb N 份（N=窗口数）；JS 那份可消，fontdb 那份因其 API 要求 owned 字节而难以归零。
-      **已实测**：预取完成后 JS 堆 +19.8MB（即字体本体），wasm 线性内存从 init 后的 4.3MB 涨到
-      59.3MB（含 5.1Mpx 的 20.5MB pixmap + 字体拷入份），两者相加就是单窗口稳态开销。
-      **方案** = ① 取完即释放：宿主补 `window.hyguiReleaseAsset(path)`（`delete` 掉表项），Rust 侧加一次性
-      memo（`OnceLock<Vec<u8>>`）供后续渲染器共享，避免二次取数落空；② 更省则 `hyguiGetAsset` 返回后
-      由 Rust 立即通知释放（与 ① 同构，只是时机不同）；③ 多窗口共享同一 `FontSystem`（改渲染层构造，
-      风险面大，先不纳入）。
-      验收 = 浏览器 Memory 面板可见字体 ArrayBuffer 在 init 后被回收；双窗口场景 Rust 侧字体拷贝次数=1
-      （临时计数日志或单测断言）；三配置 check 全绿
-- [ ] W2 字体明文分发且阻塞 `init()`：**根因** = `stage_web_fonts` 原样 `fs::copy`（`assets/fonts/msyh.ttc`
-      19,704,352B 未压缩），宿主页虽与 wasm 下载**并行**发起 fetch，但必须 `await` 完才 `init()`，
-      首屏时间取决于「最慢那份」。**实测压缩收益**（本机 brotli/gzip 直接压产物）：
-      `msyh.ttc` 18.79MB → br q5 10.81MB（57.5%）/ br q9 10.02MB（53.3%）/ gzip9 11.87MB（63.2%）；
-      `wasm` 7.93MB → br q5 3.29MB（41.5%）——即仅开服务器压缩，首屏传输 26.7MB → 14.1MB。
-      **方案** = ① 文档化传输层压缩：服务器开 gzip/brotli 即可（上面的实测就是依据），浏览器透明解压、
-      `index.html` 与 Rust 侧**均无需改动**，补进 ReadMe §10.2；
-      ② 可选离线子集化，但**格式受限**：fontdb/ttf-parser 不认 woff2，外置只能是 `.ttf/.otf/.ttc`，
-      且子集须覆盖中文 + Emoji/拉丁回退所需字形，缺字风险由示例页全量目视把关；③ 「字体未就绪先用
-      后备」需把 shaping 改异步或留兜底，改动面过大，**明确本期不做**、只登记。
-      验收 = `curl -H 'Accept-Encoding: br'` 对比传输体积；ReadMe §10.2 有压缩与格式约束一节；
-      若做子集，示例页中文/Emoji/箭头不缺字
-- [ ] W3 空清单缺字体的报错点离根因太远：**根因** = `assets/` 无字体时 `stage_web_fonts` 写 `[]`，
-      宿主页「预取 0 项」照常 `init()` → `load_msyh_font` 全部候选 miss → 空 fontdb → 文本 shaping 处
-      `expect("no default font found")` panic（与 cosmic-text 按 `Style` 硬过滤字面同一族坑），
-      报错落在渲染层、排查者看不到「清单里没字体」这一真实原因。桌面/Android 不受影响。
-      **方案** = wasm 入口做一次显式预检：取不到字体即在 `console::error` 打印**含清单内容与候选路径**
-      的诊断（先于 panic），宿主页 `list.length === 0` 时给可见告警；不改「字体缺失必须失败」这一语义
-      （空 fontdb 下任何文字都画不出，静默降级只会更糟）。
-      验收 = 删掉 `assets/fonts/` 后起页面，**首条** DOM 报错即指出字体资源缺失及缺失路径，而非 cosmic-text panic 栈
-- [ ] W4 `Render::present_rgba` 默认实现的全幅分配：**根因** = 目前仅 tiny-skia 覆写了该方法；trait 默认实现
-      每次调用 `vec![0u8; w*h*4]`（1080p 约 8MB）再走 `render_to_buffer_rgba` 整幅拷贝。桌面 GPU 走
-      `render_to_rgba` 不受影响，但**任何新增 `Render` 实现都会静默吃到这笔开销**（无提示、无断言）。
-      **方案** = 采最小侵入：保留默认实现（兼容第三方渲染器），加一次性 `tracing::warn!`
-      「未覆写 present_rgba：Web 呈现路径存在一次全幅分配+拷贝」；不在 trait 里挂内部状态（会破对象安全）。
-      验收 = 三配置 check 全绿 + 桌面软渲/GPU 两条路径回归无变化；告警只在未覆写的实现上出现一次
-- [ ] W5 clip 遮罩的剩余成本：**根因** = 本轮只消掉「切换 clip 时全屏 memset」（`Mask` 只有 `clear()`、
-      无 `clear_rect`，故改按 `ClipMaskCache.filled` 逐行 `fill(0)`）；但 `fill_path` 的**整幅遮罩重新光栅化**
-      成本仍在，且遮罩必须与 pixmap 同尺寸（tiny-skia 硬约束，做不了局部小遮罩）、缓存**只有单槽**——
-      页内 ScrollView / Table / Tab 多个不同视口交替裁剪时仍被打穿，每次打穿付一次全屏 fill。
-      **方案** = ① 按 clip rect 做 2–3 槽 LRU 替掉单槽（多视口交替即命中）；② 先插桩确认命中率再决定槽数；
-      ③ 无裁剪窗口的常见情形走免遮罩直绘分支。
-      验收 = 多视口示例页（表格 + 滚动列表 + 标签页）的 Performance profile 中遮罩相关耗时可量化下降；
-      补纯函数级单测钉住「区域清理不残留旧遮罩」（防增量残影回归）
-
-**建议交付序**：先拿浏览器 Performance + Memory 基线（无数据则 W1/W2/W5 无法排序）→
-W3（纯诊断、成本最低且直击部署踩坑）→ W1（内存）→ W5（耗时，依赖插桩）→ W2（压缩为主、改动近零）→
-W4（防御性告警，顺手）。
-
-**验收总则**：沿用项目惯例——三配置 check 全绿 + 单测/headless 可验项走单测；
-耗时与内存类收益须给出前后 DevTools 数据对比（不得只以「代码上应该更快」结案）；
-涉及产物布局/宿主页契约的改动同步 ReadMe §10.2 与 `huiyu-gui-build/assets/web-template/index.html`。
-
----
-
 ## M9 · DSL 可视化设计器（WYSIWYG .ui 编辑器）（P2）
 
-> 触发来源：用户诉求（2026-10），由原 M5「`.ui` 可视化设计器」单项升格为大项。
+> 触发来源：用户诉求（2026-10），由原 M5「`.ui` 可视化设计器」单项升格为大项；
+> 后又经用户诉求（2026-10-25）新增 **F 设备调试工作台**先行批次（所见即所得之外，补类 HBuilder
+> 设备列表的真机调试/打包能力），F 组不依赖无损 AST，与 A–C 组解耦可先行。
 > 目标：桌面设计器应用，对 `.ui` 文件**开得了、看得见、改得动、存得回**——所见即所得生成/维护
 > QML 风格 DSL，产物保持人写风格、可直接进工程编译。两条核心约束贯穿全部子项：
 > ① **往返无损**：打开→保存不劣化文件（注释、属性顺序、格式风格保留），设计器不产生"机器味"文件；
@@ -199,11 +138,46 @@ W4（防御性告警，顺手）。
 - 主题 `Theme {}` 块编辑、动画时间轴（PropertyAnimation 曲线）、Scene3D 视口内 3D 编辑、
   设计器 Web 版、多窗口/多页工程向导——均标注后续，待 D3 闭环后另立批次评估。
 
-**建议交付序**：A1 → A2 → B1 → B3 → C1 → B2 → B4 → B5 → C2 → C3 → D1–D3（A1/A2 是一切的地基；
-B1 提前到 C1 之前是为了用「预览正确性」反向校验 A 组）。
+**F 设备调试工作台（类 HBuilder 真机调试，先行批次，2026-10-25 启动）**
+
+> 载体即 D1 约定的 workspace 成员 `huiyu-gui-designer`（纯桌面 bin，`app_main!` 入口，
+> UI 全部自家 DSL：`assets/designer/main.ui` + `view/workbench.rs`）。所有 adb 行为以
+> OPPO 真机 + AVD 实战验证过的路径为准。首期打包目标固定 `huiyu-gui-example`。
+
+- [x] F1 设备自动发现（S1，2026-10-25 交付）：adb 定位链 Rust 复刻打包脚本候选顺序
+      （手填覆盖 > `ANDROID_HOME`/`ANDROID_SDK_ROOT` > `%LOCALAPPDATA%\Android\Sdk` > 各盘根
+      `X:\Android\Sdk`，非 Windows 退 `$HOME/Android/Sdk`）；`adb devices -l` 2s 轮询，USB/
+      模拟器/无线 mDNS 三形态统一列表（含离线归组置灰）；无线配对/连接向导（弹窗端口每次
+      会变、主页面连接端口分流等实战结论写进错误文案）；游标选台/卸载（先 force-stop 再卸）。
+      全部 adb 调用走后台线程 + 帧 tick 回投（ui 零阻塞）。验收 = devices 解析三形态单测绿 +
+      真机无线句柄/AVD 同列实时刷新（交用户确认）
+- [x] F2 实时 logcat 流（S3，2026-10-25 交付）：独立线程 `adb -s <dev> logcat -v time
+      [tag:V *:S]`，代际号控流（换台/重启即杀旧流）；环形缓冲 5000 行、单屏 150 行 + 有新行
+      才产快照的节流；tag/级别/关键字三重过滤（缓冲存原文，改过滤即时生效）；暂停 = UI 冻结
+      跟随、采集继续，恢复一次追平；进程退出自动重连 ≤3 次并留痕；缓冲保存导出文件。
+      验收 = 级别解析/过滤/节流/暂停追平单测绿 + 真机弹键盘日志实时滚动（交用户确认）
+- [ ] F3 一键打包→安装→启动（S2）：流水线状态机 Idle→Build→Install→Launch（任一步可取消），
+      子进程跑 `cargo hygui android --release [--orientation 下拉]`，stdout 逐行回投「构建输出」
+      页签并高亮 Error；产物 mtime 必须晚于流水线起点（防旧包误装，真机踩过的坑）；
+      `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 给一键卸载重装；包名设置面板可改。验收 = 选中手机
+      点一次完成全流程，拔线/熄屏场景报错可读
+- [ ] F4 截屏预览（S4）：`adb exec-out screencap -p` → PNG 解码 → Image 组件等比缩显，
+      手动刷新 + 可选 1s 轮询开关。验收 = 画面与手机一致
+- [ ] F5 项目浏览与只读预览（设计器起点切片）：左侧 Tree 扫描 `assets/**/*.ui`（工程根可切）；
+      选中显示原文 + 组件树解析视图（仅层级/tag/id，用现有求值树，规避无损 AST 依赖）；
+      「打开预览」把单 `.ui` 作独立顶层窗口（如需运行时注册任意 .ui 的 core 门面函数，
+      属零回归增量）。首期明确不含：属性编辑写回/保存/撤销栈/代码生成（B/C 组范畴）
+- [ ] F6 后续登记不展开：多工程切换、iOS 设备 tab（非 Mac 无 idevice 工具链，仅留位）、
+      日志逐行级别染色（需每行 Label 碎片化渲染，待虚拟列表配套）、热重载监视路径修正
+      （dev 下 hot_reload 以 cwd 相对路径监视 `designer/main.ui` 命不中，当前仅警告不影响功能）
+
+**建议交付序**：F1–F2（已交付）→ F3 → F4/F5；编辑器主线 A1 → A2 → B1 → B3 → C1 → B2 → B4 →
+B5 → C2 → C3 → D1–D3（A1/A2 是一切的地基；B1 提前到 C1 之前是为了用「预览正确性」反向校验 A 组；
+F 组与 A–C 组无依赖，按用户诉求先行）。
 
 **验收**：A 组以 diff-free 往返与一致性单测为准（无头可验）；B/C 组以设计器实机操作可用性为准
-（交用户确认）；D3 全流程通过即里程碑最低验收线。E 组不计入本期验收。
+（交用户确认）；D3 全流程通过即里程碑最低验收线；F 组以真机（OPPO 无线 + AVD）双目标实操
+可用性为准，F1/F2 单测进常驻门禁。E 组与 F6 不计入本期验收。
 
 ---
 
@@ -211,6 +185,15 @@ B1 提前到 C1 之前是为了用「预览正确性」反向校验 A 组）。
 
 > 以下里程碑整体交付完毕，完整记录归档于 [RoadmapFinished.md](RoadmapFinished.md)。
 
+- **M12 · Web 字体外置与呈现层遗留成本（P2）** →
+  [归档](RoadmapFinished.md#m12--web-字体外置与呈现层遗留成本p2已关闭)：W1 宿主预取表取完即释放 +
+  进程内 memo（Edge + CDP 实测：`init` 后宿主表为空、强制 GC 后 JS 堆 64.4 → 45.1MB（回收 19.3MB ≈ 字体本体）、
+  双窗口无 memo-miss 告警 = 取数次数恒为 1）、W2 传输层压缩（同一批产物首屏 26.98MB → brotli 14.26MB，
+  -49.4%，curl 与浏览器双侧吻合）、W3 空清单诊断前置到渲染之前（首条 error 即字体缺失且写进 DOM）、
+  W4 `present_rgba` 默认实现一次性告警（桌面反证关闭）、W5 clip 遮罩 3 槽 LRU + 三条呈现路径统一
+  命中率上报（真实页面 701/709 = 98.9%，3 槽足够）。
+  **仅剩一项非阻塞缺口（需用户侧前台浏览器）**：探针页的逐帧节奏与长任务分布——自动化页面恒
+  `visibilityState=hidden`（rAF 实质冻结），帧类数据不可信。
 - **M14 · 麦克风直播能力与网络详情（P1）** → [归档](RoadmapFinished.md#m14--麦克风直播能力与网络详情p1已关闭)：
   A 组（软静音/增益、推送式 PCM sink、块时间戳）、B 组（`open_with` 参数化、切设备、权限预查）、
   C 组（网卡详情/2s 快照/计费与省流量）、D 组（TCP 探测/DNS/变化监听/PCM 格式工具）全部交付；
@@ -235,5 +218,5 @@ B1 提前到 C1 之前是为了用「预览正确性」反向校验 A 组）。
    只留指针；实现细节回写各组件文档（`huiyu-gui/documents/`）；
 2. 新增条目须注明触发来源（用户诉求/性能数据/平台政策）；
 3. 优先级可因需求调整，但调整时在本文件留一行原因；
-4. 里程碑整体关闭时**整章移入归档**（本文件留标题 + 指针一段，如 M5/M7/M10/M11/M13/M14），便于溯源不断链；
-   进行中里程碑的已完成部分同样归档（如 M8 已交付档），本文件只留未完成项。
+4. 里程碑整体关闭时**整章移入归档**（本文件留标题 + 指针一段，如 M5/M7/M10/M11/M12/M13/M14），便于溯源不断链；
+   进行中里程碑的已完成部分同样归档（如 M8 已交付档），本文件只留未完成项（真机待验项一律留在本文件）。

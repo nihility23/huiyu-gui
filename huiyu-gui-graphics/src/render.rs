@@ -203,6 +203,11 @@ pub trait Render: Send + Sync {
     /// 默认实现退化为「借一块临时 RGBA 缓冲调 `render_to_buffer_rgba` 再回调」：语义等价、
     /// 只是没有省下那次拷贝；内部持有 RGBA 像素图的渲染器（tiny-skia）应覆写它。
     fn present_rgba(&mut self, sink: &mut dyn FnMut(&[u8], u32, u32, Option<Vec<DamageRect>>)) {
+        // M12·W4：默认实现每帧分配一块全幅 RGBA（1080p 约 8MB）再走整幅拷贝。
+        // 保留它以兼容第三方渲染器，但首次命中时告警一次——新增实现若未覆写，Web 呈现
+        // 路径会静默吃到这笔开销（无提示、无断言）。不在 trait 里挂内部状态（会破对象安全），
+        // 用函数内静态量即可。
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let (lw, lh) = self.get_logical_size();
         let sf = self.get_scale_factor().max(f32::MIN_POSITIVE);
         let width = (lw * sf).round().max(0.0) as u32;
@@ -213,6 +218,14 @@ pub trait Render: Send + Sync {
             self.render_to_buffer_rgba(&mut none);
             sink(&none, 0, 0, self.take_present_damage());
             return;
+        }
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(
+                "Render::present_rgba 未覆写：该实现每帧多一次全幅 RGBA 分配+拷贝（{}x{}），\
+                 Web 呈现路径存在额外开销；持有像素图的渲染器应覆写该方法",
+                width,
+                height
+            );
         }
         let mut buf = vec![0u8; width as usize * height as usize * 4];
         self.render_to_buffer_rgba(&mut buf);

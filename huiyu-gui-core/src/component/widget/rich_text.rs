@@ -27,6 +27,7 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::rect::Rect;
 use huiyu_gui_graphics::render::Render;
 use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::scrollview::ScrollAnimator;
 use crate::event::KeyMods;
 use std::cell::Cell;
 use std::sync::Arc;
@@ -273,6 +274,20 @@ pub struct RichEditor {
     pub border_radius: f32,
     #[bind(skip)]
     pub scroll_y: f32,
+    /// 最近一次渲染算出的最大纵向滚动范围（content_h - visible_h，已 clamp ≥0）。
+    /// 事件/帧路径无 render 上下文，滚轮喂入与动画推进均以此作上界（同 TextArea）。
+    #[bind(skip)]
+    pub max_scroll_cache: Cell<f32>,
+    /// 滚动动画状态机（渐进曲线 + 惯性）。由帧驱动 `advance_scroll_anim` 逐帧推进，
+    /// `Cell` 承载以兼容 `&self` 探测。
+    #[bind(skip)]
+    y_anim: Cell<ScrollAnimator>,
+    /// 是否启用滚动渐进曲线（DSL `scroll-easing="off"` 可关）
+    #[bind(skip)]
+    pub smooth_enabled: bool,
+    /// 是否启用滚动惯性（DSL `scroll-inertia="off"` 可关）
+    #[bind(skip)]
+    pub inertia_enabled: bool,
     pub rows: u32,
     #[bind(skip)]
     pub text_on_focus: String,
@@ -452,6 +467,10 @@ impl Default for RichEditor {
             border_color: None,
             border_radius: 4.0,
             scroll_y: 0.0,
+            max_scroll_cache: Cell::new(0.0),
+            y_anim: Cell::new(ScrollAnimator::new()),
+            smooth_enabled: true,
+            inertia_enabled: true,
             rows: 0,
             text_on_focus: String::new(),
             spans: Vec::new(),
@@ -490,6 +509,8 @@ impl RichEditor {
         self.spans.clear();
         self.rebuild_paras();
         self.scroll_y = 0.0;
+        // 重设文本为瞬时复位：取消滚动动画避免旧 target 继续追及
+        self.y_anim.get_mut().cancel();
     }
 
     pub fn plain_text(&self) -> String {
@@ -1954,6 +1975,8 @@ impl RichEditor {
 
     pub fn begin_scrollbar_drag(&mut self, y: f32, render: &dyn Render) {
         if let Some((_, _, _, _, _, ty)) = self.scrollbar_geom(render) {
+            // 拖拽为 1:1 直接落位：取消动画，防安卓触屏合成滚轮喂入的动画与拖拽叠加 2 倍速
+            self.y_anim.get_mut().cancel();
             self.is_scrollbar_dragging = true;
             self.scrollbar_drag_offset = y - ty;
         }
@@ -1966,7 +1989,50 @@ impl RichEditor {
             let denom = (track_h - thumb_h).max(1.0);
             let ratio = ((y - track_top - self.scrollbar_drag_offset) / denom).clamp(0.0, 1.0);
             self.scroll_y = ratio * max_scroll;
+            // 拖拽直接落位：幂等取消动画（防拖拽中途滑轮喂入动画后与拖拽互相拉扯）
+            self.y_anim.get_mut().cancel();
         }
+    }
+
+    /// 汇入一次滚轮滚动输入（step_down 正值 = 向下，scroll_y 增大）。默认汇入渐进/惯性
+    /// 动画追及；无纵向溢出（未出现滚动条）时返回 false 留给外层滚动容器继续外抛。
+    /// 两开关均关时回到旧的即时落位语义（零回归）。
+    pub fn handle_wheel_scroll(&mut self, step_down: f32) -> bool {
+        // 上界用渲染缓存的 max_scroll_cache：事件路径无 render 上下文；只钳下界会把文字滚出裁剪区
+        let max = self.max_scroll_cache.get();
+        if max <= 0.0 || step_down.abs() < 0.01 {
+            return false;
+        }
+        if !self.smooth_enabled && !self.inertia_enabled {
+            let old = self.scroll_y;
+            self.scroll_y = (self.scroll_y + step_down).clamp(0.0, max);
+            return (self.scroll_y - old).abs() > 0.01;
+        }
+        let mut a = self.y_anim.get();
+        let snap = a.feed(self.scroll_y, max, step_down, self.smooth_enabled, self.inertia_enabled);
+        self.y_anim.set(a);
+        if snap {
+            self.scroll_y = a.target;
+        }
+        // 真落位变化或「目标已偏离当前位（动画待追及）」都视为已消费，需重绘
+        snap || (a.target - self.scroll_y).abs() > 0.01
+    }
+
+    /// 每帧推进滚动动画（由 registry 顶层驱动 / 宿主 ScrollView 递归调用）。
+    /// 返回 true 表示本帧有推进（需重绘），false 表示空闲（不产生空转重绘）。
+    pub fn advance_scroll_anim(&mut self) -> bool {
+        let mut a = self.y_anim.get();
+        if let Some(val) = a.step(self.scroll_y, self.max_scroll_cache.get(), self.smooth_enabled, self.inertia_enabled) {
+            self.scroll_y = val;
+            self.y_anim.set(a);
+            return true;
+        }
+        false
+    }
+
+    /// 是否有滚动动画在跑（供 has_animation 判定是否需保持 LoadingTick 逐帧驱动）。
+    pub fn scroll_anim_active(&self) -> bool {
+        self.y_anim.get().is_active()
     }
 
     // =================== 工具栏 ===================
@@ -2708,6 +2774,8 @@ impl Widget for RichEditor {
         // ---- 滚动条 ----
         let content_h = self.content_height(render);
         let vis = self.visible_height();
+        // 刷新最大滚动范围缓存：供无 render 上下文的滚轮/帧驱动路径钳上界（同 TextArea）
+        self.max_scroll_cache.set((content_h - vis).max(0.0));
         if content_h > vis {
             let scrollbar_w = 6.0;
             let sbx = self.x + self.width - scrollbar_w - 4.0;

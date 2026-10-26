@@ -2278,6 +2278,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "huiyu-gui-designer"
+version = "0.1.0"
+dependencies = [
+ "huiyu-gui",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "huiyu-gui-example"
 version = "0.1.0"
 dependencies = [
@@ -2294,6 +2303,7 @@ version = "0.1.0"
 dependencies = [
  "huiyu-gui-ui",
  "serde",
+ "tracing",
 ]
 
 [[package]]
@@ -2334,6 +2344,7 @@ dependencies = [
  "huiyu-gui-common",
  "huiyu-gui-core",
  "huiyu-gui-ui",
+ "raw-window-handle",
  "tokio",
  "tracing",
  "winit",

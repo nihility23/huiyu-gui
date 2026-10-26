@@ -35,6 +35,28 @@ use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel}
 /// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 
+/// 软键盘跃迁轮询的上次信号快照（仅 winit 主线程读写，静态存放以免 NativeApp
+/// 结构与桌面 handler 分歧）。about_to_wait 比较 core 写入的 ime_mode，变化即调
+/// android_ime::apply_mode 弹/收键盘（见该模块注释）。初值 0 = 键盘收起态。
+static LAST_IME_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// ime_mode 跃迁检测 → 经 HuiyuIme 桥弹/收键盘。两个调用点共用：`UserEvent::ImePoll`
+///（core 每次点击聚焦输入都发，force_reshow=true）与 `about_to_wait`（兜底，只看跃迁）。
+/// apply_mode 内部 JNI + Java 侧自切 UI 线程，线程安全。
+/// force_reshow：信号未跃迁但 mode>0 时也重发 show——用户用返回键/手势收起键盘面板时
+/// 焦点未丢、mode 停在原位，再点输入框必须重弹（HuiyuIme.show 幂等：对已显示键盘无害，
+/// toggle 兜底仅在前两次 showSoftInput 均失败即确实未开时才走到）。
+fn poll_ime_transition(force_reshow: bool) {
+    let mode = Application::get_ime_mode();
+    let last = LAST_IME_MODE.load(std::sync::atomic::Ordering::Relaxed);
+    if mode != last {
+        LAST_IME_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
+        crate::android_ime::apply_mode(mode);
+    } else if force_reshow && mode > 0 {
+        crate::android_ime::apply_mode(mode);
+    }
+}
+
 /// Android ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct NativeApp {
     pub(crate) executor: Executor,
@@ -335,6 +357,12 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             }
             // 仅 wasm 存在的启动回投事件；原生路径不会出现，兜底忽略（不改变既有行为）。
             UserEvent::StartupWindowsReady => {}
+            // 软键盘跃迁：core 写完 ime_mode 信号后发来。必须在此直接处理而非只当唤醒空操作：
+            // about_to_wait 只在 looper 真空闲时回调，ColorOS 等系统向主 looper 常驻注入消息时
+            // 永不空闲，轮询死锁（实证：真机跃迁日志有、show/hide 无；AOSP 模拟器正常）。
+            UserEvent::ImePoll => {
+                poll_ime_transition(true);
+            }
             // Html 组件 webview 指令：本回调运行于 winit 主循环线程（android_native_app_glue 线程，
             // 非 Java UI 线程），据命令调 Java 桥 HuiyuWebview；桥内 runOnUiThread 落 UI 线程操作
             // 真实 WebView（桌面同位置直接操作主线程持有的 wry::WebView，Android 句柄全在 Java 侧）。
@@ -635,6 +663,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                                 app.touch_start = Some(pos.clone());
                                 app.touch_prev = Some(pos.clone());
                                 app.touch_move_count = 0;
+                                app.touch_axis_lock = 0;
                                 let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
                                 let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MousePressedEvent(wid, mouse, pos)));
                             }
@@ -656,12 +685,30 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                                 if want_move {
                                     let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseMoveEvent(wid, pos.clone())));
                                 }
-                                // 拖动 dy → 滚轮 delta_y（winit 约定正值=向上）：手指向下拖，内容
-                                // 跟随手指下移 = 等效向上滚。阈值 2px 防抖；core coalesce_mouse_events 会合并逐帧增量。
+                                // 拖动逐帧增量 → 滚轮（winit 约定正值=向上）。方向锁定（axis_lock）：
+                                // 累计位移超过 8px 后判定主轴，整个手势只滚动该轴；未判定前默认竖向。
+                                // 横向增量取反：手指右移(dx>0)内容跟手右移 = offset_x 减小，
+                                // 下游约定正值向右推（增大偏移），故需 -dx。
                                 if let Some(prev) = app.touch_prev.clone() {
+                                    let dx = pos.x - prev.x;
                                     let dy = pos.y - prev.y;
-                                    if dy.abs() >= 2.0 {
-                                        let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseWheelEvent(wid, pos.x, pos.y, 0.0, dy)));
+                                    // 判向锁轴：累计位移超过死区时一次性确定主轴（0=未判定，1=纵，2=横）
+                                    if app.touch_axis_lock == 0 {
+                                        if let Some(ref s) = app.touch_start {
+                                            let total_dx = (pos.x - s.x).abs();
+                                            let total_dy = (pos.y - s.y).abs();
+                                            if total_dx.max(total_dy) >= 8.0 {
+                                                app.touch_axis_lock = if total_dx > total_dy { 2 } else { 1 };
+                                            }
+                                        }
+                                    }
+                                    // 按锁轴方向派发：未锁或未判定 → 竖向（与旧行为一致）
+                                    let wheel_x = if app.touch_axis_lock == 2 { -dx } else { 0.0 };
+                                    let wheel_y = if app.touch_axis_lock != 2 { dy } else { 0.0 };
+                                    // 2px 防抖：只发绝对值超过阈值的增量
+                                    if wheel_x.abs() >= 2.0 || wheel_y.abs() >= 2.0 {
+                                        let _ = sender.send(UiMessage::InnerEvent(wid,
+                                            InnerEvent::MouseWheelEvent(wid, pos.x, pos.y, wheel_x, wheel_y)));
                                     }
                                     app.touch_prev = Some(pos);
                                 }
@@ -701,6 +748,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                                 app.touch_start = None;
                                 app.touch_prev = None;
                                 app.touch_move_count = 0;
+                                app.touch_axis_lock = 0;
                             }
                         }
                     }
@@ -819,6 +867,12 @@ impl ApplicationHandler<UserEvent> for NativeApp {
     /// 空闲等待回调：处理动态创建窗口的请求
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let app = huiyu_gui_core::common::global_api::get_instance();
+        // 软键盘跃迁兜底轮询：主路径已在 UserEvent::ImePoll 事件处理里直接检测（不依赖 looper
+        // 空闲）；此处保留一份幂等兜底，覆盖 ROM 上 ImePoll 之外可能的信号变化。
+        {
+            // 兜底轮询（主路径在 ImePoll 事件处理，见 poll_ime_transition 注释）。
+            poll_ime_transition(false);
+        }
         let pending_view_ids: Vec<u64> = {
             let mut pending = app.pending_create_windows.lock().unwrap();
             pending.drain(..).collect()

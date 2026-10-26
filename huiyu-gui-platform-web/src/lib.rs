@@ -47,8 +47,10 @@ mod web_surface;
 pub use run_pub::*;
 
 /// 宿主页预取资源接线（`app_main!` 的 wasm 入口在内嵌资源表之后调用）。
+///
+/// `js_fetch_count` 为诊断探针：多窗口场景下从宿主页取字体的次数应恒为 1（M12·W1）。
 #[cfg(target_arch = "wasm32")]
-pub use web_asset::install_prefetched_assets;
+pub use web_asset::{install_prefetched_assets, js_fetch_count};
 
 #[cfg(target_arch = "wasm32")]
 mod run_pub {

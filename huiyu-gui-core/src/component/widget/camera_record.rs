@@ -28,6 +28,13 @@ pub(crate) const RECORD_SUPPORTED: bool = true;
 pub(crate) const RECORD_SUPPORTED: bool = false;
 
 /// 采集侧投递给写盘线程的一帧（RGBA8888 非预乘，**完整采集分辨率**）
+///
+/// 非桌面/未开 feature 时仅有 `feed` 侧构造（写盘线程不存在），字段读不到；
+/// 用 cfg_attr 局部豁免 dead_code，不掩盖真实后端的未使用告警。
+#[cfg_attr(
+    not(all(feature = "sys-camera-record", any(windows, target_os = "macos", target_os = "linux"))),
+    allow(dead_code)
+)]
 pub(crate) struct RecordFrame {
     pub rgba: Vec<u8>,
     pub width: u32,
@@ -41,6 +48,10 @@ pub(crate) struct RecordFrame {
 /// 4 帧 ≈ 130ms 的缓冲。队列满即说明编码慢于出帧，此时宁可少写几帧（时间戳照常
 /// 前进，播放端按 stts 拉长相邻帧时长，观感是丢帧而非卡顿），也不能让 `feed`
 /// 阻塞采集线程/UI 线程。
+///
+/// 仅真实写盘后端（桌面三端 + feature）用到；其余目标随 `native` 模块一并编掉，
+/// 以免在只做预览的平台上留下 dead_code 告警。
+#[cfg(all(feature = "sys-camera-record", any(windows, target_os = "macos", target_os = "linux")))]
 const QUEUE_DEPTH: usize = 4;
 
 /// 一个摄像头实例的录像会话。

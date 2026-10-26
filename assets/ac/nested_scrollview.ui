@@ -26,4 +26,77 @@ VLayout {
         Label { text: "第 9 行：接近底部了..." font-size: 14px color: #303133 width: match_parent height: 32px }
         Label { text: "第 10 行：最后一行内容" font-size: 14px color: #303133 width: match_parent height: 32px }
     }
+
+    Label { text: "渐进曲线与惯性（fling）对比：用滚轮/拖动快速滑动两个容器，观察松手后左侧会惯性滑行并缓动停下，右侧即时到位：" font-size: 14px color: #606266 width: match_parent height: wrap_content }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        # 左：默认（渐进 + 惯性开启）
+        ScrollView {
+            id: "demo_sv_easing"
+            width: 0
+            height: 240px
+            weight: 1
+            space: 6px
+            scroll-easing: "on"
+            scroll-inertia: "on"
+            border-width: 1px
+            border-color: #c6e2ff
+            border-radius: 6px
+            background-color: #f0f9ff
+            Label { text: "渐进 + 惯性（默认）" font-size: 14px font-weight: bold color: #409EFF width: match_parent height: 26px h-align: center }
+            Label { text: "滚轮逐格补间·松手滑行" font-size: 12px color: #909399 width: match_parent height: 22px h-align: center }
+            Label { text: "第 1 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 2 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 3 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 4 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 5 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 6 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 7 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 8 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 9 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 10 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 11 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 12 行：底部" font-size: 14px color: #303133 width: match_parent height: 32px }
+        }
+        # 右：关闭渐进与惯性（即时跳转）
+        ScrollView {
+            id: "demo_sv_instant"
+            width: 0
+            height: 240px
+            weight: 1
+            space: 6px
+            scroll-easing: "off"
+            scroll-inertia: "off"
+            border-width: 1px
+            border-color: #f5dab1
+            border-radius: 6px
+            background-color: #fdf6ec
+            Label { text: "即时跳转（已关闭）" font-size: 14px font-weight: bold color: #E6A23C width: match_parent height: 26px h-align: center }
+            Label { text: "无任何补间·一步到位" font-size: 12px color: #b88230 width: match_parent height: 22px h-align: center }
+            Label { text: "第 1 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 2 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 3 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 4 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 5 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 6 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 7 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 8 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 9 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 10 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 11 行" font-size: 14px color: #303133 width: match_parent height: 32px }
+            Label { text: "第 12 行：底部" font-size: 14px color: #303133 width: match_parent height: 32px }
+        }
+    }
+
+    Label { text: "程序化跳转（animate_scroll_to）：下排按钮同时驱动上面两个容器——左侧缓动滑到位，右侧瞬间到位：" font-size: 14px color: #606266 width: match_parent height: wrap_content }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 10px
+        Button { text: "滚到顶部" width: 120px height: 34px background-color: #409eff color: #ffffff border-radius: 6px @click: "on_demo_scroll_top" }
+        Button { text: "滚到中部" width: 120px height: 34px background-color: #67c23a color: #ffffff border-radius: 6px @click: "on_demo_scroll_mid" }
+        Button { text: "滚到底部" width: 120px height: 34px background-color: #e6a23c color: #ffffff border-radius: 6px @click: "on_demo_scroll_bottom" }
+    }
 }

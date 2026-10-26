@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "huiyu-gui-core",
     "huiyu-gui-example",
+    "huiyu-gui-designer",
     "huiyu-gui-graphics",
     "huiyu-gui-macros",
     "huiyu-gui-render-tiny-skia",

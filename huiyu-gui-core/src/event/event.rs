@@ -493,6 +493,14 @@ pub enum UiMessage {
     /// 异步文件选择结果回投（`token` 对应发起组件记录的 `pick_token`，`paths` 为选中的
     /// 路径表——桌面为真实绝对路径，Web/Android/iOS 为已注册字节的虚拟路径；取消为空表）。
     FilePicked { token: u64, paths: Vec<String> },
+    /// Android 软键盘文本回投（壳 Java IME 代理经 JNI 把 InputConnection 回调转成本消息，
+    /// 汇入 core 既有 handle_ime_* / handle_key_event 编辑链）。
+    /// - `kind=0`：commit 文本插入（`text` 为提交串）
+    /// - `kind=1`：preedit 合成串（空串 = 合成结束，与桌面 `Ime::Preedit` 语义对齐）
+    /// - `kind=2`：删除光标前 `text.parse::<usize>()` 个字符（deleteSurroundingText 的 before 数）
+    /// - `kind=3`：回车 / 键盘动作键（send 等，走 "Enter" 键事件）
+    /// - `kind=4`：键盘弹起结果上报（壳 HuiyuIme.show 三重兜底的 ok/fail 结论，仅写日志不进编辑链）
+    ImeText { kind: i32, text: String },
 }
 
 /// 窗口句柄结构体

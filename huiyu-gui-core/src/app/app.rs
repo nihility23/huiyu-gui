@@ -21,7 +21,7 @@ use crate::window::window::Window;
 use huiyu_gui_ui::tree::locate::WindowDefinition;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8};
 // Web(wasm32)：把本模块（mpsc 通道 / WindowMap RwLock）的 `tokio::` 路径
 // 重定向到 `tokio_with_wasm`，其 sync 原语在单线程 LocalSet 上工作。
 // 原生目标下该行不编译，`tokio::` 仍指向真实 tokio，桌面行为零变化。
@@ -129,6 +129,10 @@ pub struct Application {
     /// 本次触摸手势已投递的 Moved 采样点数，手势起始时清零。供平台 backend 使用
     /// （Android 据此仅在手势头几个采样点必发 MouseMoveEvent，其后按需发送）
     pub touch_move_count: u32,
+    /// 触摸手势方向锁（0=未判定, 1=纵向锁定, 2=横向锁定）。供触屏 backend 使用：
+    /// 整个手势一旦主轴越过判向死区后锁定方向（抑制手指斜拖时的双轴抖动串滚），
+    /// 抬起/取消/新按下时清零。
+    pub touch_axis_lock: u8,
     /// 起始视图名称，在应用启动时加载。供平台 backend 使用（backend 在启动时 take）
     pub start_view_name: Option<String>,
     /// 主视图 ID，对应起始窗口的视图标识。供平台 backend 使用
@@ -168,6 +172,11 @@ pub struct Application {
     /// winit 0.30 的 KeyEvent 不携带 modifiers，需借此字段在按下键时读取当前 Ctrl/Shift/Alt。
     /// 供平台 backend 使用（backend 事件回调更新）
     pub current_modifiers: KeyMods,
+    /// 当前聚焦文本输入的软键盘类型信号（供 Android backend 轮询弹/收键盘与切 inputType）：
+    /// 0=无文本焦点 1=单行(Input) 2=多行(TextArea/RichEditor) 3=数字(Input number) 4=密码。
+    /// core 在鼠标点击后扫描组件树写入（update_ime_mode），Android 主线程 about_to_wait
+    /// 零锁读取跃迁——与 pointer_drag_active / focused_window 同源做法。
+    pub ime_mode: Arc<AtomicU8>,
 }
 
 impl Application {
@@ -184,6 +193,7 @@ impl Application {
             touch_start: None,
             touch_prev: None,
             touch_move_count: 0,
+            touch_axis_lock: 0,
             start_view_name: None,
             main_view_id: None,
             window_definitions: Vec::new(),
@@ -193,6 +203,7 @@ impl Application {
             loading_timer_active: Arc::new(AtomicBool::new(true)),
             pointer_drag_active: Arc::new(AtomicBool::new(false)),
             focused_window: Arc::new(AtomicU64::new(0)),
+            ime_mode: Arc::new(AtomicU8::new(0)),
             cached_scale_factor: 1.0,
             current_modifiers: KeyMods::default(),
         }
@@ -227,6 +238,12 @@ impl Application {
     /// 这里，无 UI 时应「静默不发通知」，不能把采集线程打死（否则流会随线程退出而中断）。
     pub fn get_ui_sender() -> Option<UiSender> {
         unsafe { APP.as_ref().and_then(|app| app.ui_sender.clone()) }
+    }
+
+    /// 读取软键盘类型信号（`ime_mode`），供 Android backend 跨线程零锁轮询。
+    /// 应用未初始化时返回 0（无文本焦点）。
+    pub fn get_ime_mode() -> u8 {
+        unsafe { APP.as_ref().map(|app| app.ime_mode.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(0) }
     }
 
     /// 读取指定窗口的 DPI 缩放比，供 winit 主线程的高频鼠标事件（CursorMoved/MouseWheel）使用。
@@ -573,6 +590,10 @@ impl Application {
                 let windows_read = windows.read().await;
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
                 drop(windows_read);
+                // 认领痕迹：跨全部窗口都没匹配到 pick_token 在途组件时告警——回投链路与
+                // 发起侧的 token 对不上（如回投时组件树已被导航重建），发起组件会永久卡在
+                // 途态被幂等守卫挡住再次点击（安卓「选完图没回显、再点没反应」的候选断点）。
+                let mut any_claimed = false;
                 for window_id in window_keys {
                     let view_id = {
                         let windows_read = windows.read().await;
@@ -585,6 +606,7 @@ impl Application {
                                 registry.handle_file_picked(token, paths.clone())
                             };
                             if applied {
+                                any_claimed = true;
                                 Self::render_dirty_window(windows, window_id).await;
                             }
                             // FileDialog 认领后派发 @confirm(全路径)/@close（Upload 认领不产事件，表为空）。
@@ -597,6 +619,14 @@ impl Application {
                         }
                     }
                 }
+                if !any_claimed {
+                    tracing::warn!("FilePicked token={token} 无任何组件认领（在途标记未被清除，组件幂等守卫可能挡住后续点击）");
+                }
+            }
+            UiMessage::ImeText { kind, text } => {
+                // Android 软键盘文本回投（壳 Java IME 代理经 JNI 发来）：把 commit/preedit/
+                // 退格/回车汇入与桌面 Ime::Commit、KeyPressEvent 相同的编辑链。
+                Self::handle_ime_text(windows, kind, &text).await;
             }
             UiMessage::NavigateToView { window_id, ui_name, new_window } => {
                 // 「Window 根 → 另开一个顶层窗口」这一步先交给平台后端：Web 没有系统多窗口，
@@ -736,6 +766,59 @@ impl Application {
                 let pending = Self::get_instance().pending_create_windows.clone();
                 let mut pending_guard = pending.lock().unwrap();
                 pending_guard.push(view_id);
+            }
+        }
+    }
+
+    /// 处理 Android 软键盘文本回投（`UiMessage::ImeText`）：kind 语义见 event.rs 变体注释。
+    /// 逐窗口尝试（同 PasteResult 模式）：commit→handle_ime_commit、preedit→handle_ime_preedit、
+    /// 删除→N 次 Backspace 键事件、动作键→Enter 键事件；随后同步绑定并标脏重绘、派发事件。
+    async fn handle_ime_text(windows: &WindowMap, kind: i32, text: &str) {
+        // 键盘弹起结果上报（壳 HuiyuIme.show 三重兜底后经 nText 回投）：仅写日志取证，
+        // 不进编辑链——否则上报串会被当成 Enter/文本注入聚焦输入。
+        if kind == 4 {
+            tracing::warn!("android IME 弹起结果: {text}");
+            return;
+        }
+        let windows_read = windows.read().await;
+        let window_keys: Vec<u64> = windows_read.keys().copied().collect();
+        drop(windows_read);
+        for window_id in window_keys {
+            let view_id = {
+                let windows_read = windows.read().await;
+                windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+            };
+            let Some(view_id) = view_id else { continue };
+            let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) else { continue };
+            let widget_events = {
+                let mut registry = widget_registry.lock().unwrap();
+                match kind {
+                    0 => registry.handle_ime_commit(text),
+                    1 => {
+                        // preedit：空串=合成结束（None），与桌面 Ime::Preedit 处理体对齐
+                        registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.to_string()) });
+                        Vec::new()
+                    }
+                    2 => {
+                        // deleteSurroundingText(before, _)：按 before 个数连发 Backspace
+                        let n = text.parse::<usize>().unwrap_or(1).min(64);
+                        let mut evs = Vec::new();
+                        for _ in 0..n {
+                            evs.extend(registry.handle_key_event("Backspace", KeyMods::default()));
+                        }
+                        evs
+                    }
+                    _ => registry.handle_key_event("Enter", KeyMods::default()),
+                }
+            };
+            WidgetFactory::sync_bindings_to_view(view_id).await;
+            Self::render_dirty_window(windows, window_id).await;
+            if !widget_events.is_empty() {
+                let view_registry = WidgetFactory::get_view_registry();
+                for widget_event in widget_events {
+                    view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                }
+                Self::render_dirty_window(windows, window_id).await;
             }
         }
     }
@@ -1472,6 +1555,9 @@ impl Application {
                                 };
                                 // 失焦触发的 Blur/Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
+                                // 点击可能改变聚焦输入（Input/TextArea/RichEditor），重扫写入
+                                // ime_mode 信号供 Android backend 弹/收软键盘（非 android 零开销）。
+                                registry.update_ime_mode();
                             }
                         }
                         
@@ -1510,6 +1596,66 @@ impl Application {
 
                     // 回调可能修改了组件状态（如 show_popup/show_dialog），需要再次渲染
                     Self::render_dirty_window(windows, window_id).await;
+                }
+            }
+            InnerEvent::MouseClickEvent(_, mouse, _pos) => {
+                // 抬起后的点击提交：对本次手势中被轻点（触屏）/按下（桌面）命中的 List 项
+                // 落定选中并派发 @click。List 的按下只记录 pending，真正提交在此发生——
+                // 触屏拖动滚动不会产生 MouseClickEvent（Android backend 仅在总位移小于轻点
+                // 阈值时才发），故滚动不会误触条目点击；桌面按下即发该事件，提交时机与新
+                // 的“按下即选中”等效，行为不变。
+                // 仅左键提交：List 为左键交互；右键不经按下处理、不会记录新 pending，若不
+                // 限定则会提交上一次左键滚动残留的陈旧 pending（桌面右键也会发 MouseClickEvent）。
+                if mouse == Mouse::Left {
+                let mut widget_events: Vec<Event> = Vec::new();
+                {
+                    let windows_read = windows.read().await;
+                    let window = windows_read.get(&window_id).cloned();
+                    drop(windows_read);
+
+                    if let Some(window) = window {
+                        let view_id = {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        };
+                        if let Some(view_id) = view_id {
+                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                // 仅锁 registry（提交不需 render/window）；guard 在本块内释放，
+                                // 随后的 render_dirty_window 重新按 window→registry 锁序取锁，无 ABBA。
+                                let mut registry = widget_registry.lock().unwrap();
+                                widget_events = registry.commit_pending_list_clicks();
+                            }
+                        }
+                        Self::render_dirty_window(windows, window_id).await;
+                    }
+                }
+
+                if !widget_events.is_empty() {
+                    let windows_read = windows.read().await;
+                    let window = windows_read.get(&window_id).cloned();
+                    drop(windows_read);
+
+                    if let Some(window) = window {
+                        let view_id = {
+                            let win = window.lock().unwrap();
+                            win.view_id
+                        };
+                        if let Some(view_id) = view_id {
+                            let view_registry = WidgetFactory::get_view_registry();
+                            let mut any_handler_ran = false;
+                            for widget_event in widget_events {
+                                if view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await {
+                                    any_handler_ran = true;
+                                }
+                            }
+                            // @click 回调可能修改 List 行数据模型，补一次 sync_view_data 重新注入。
+                            if any_handler_ran {
+                                WidgetFactory::sync_view_data(view_id).await;
+                            }
+                        }
+                    }
+                    Self::render_dirty_window(windows, window_id).await;
+                }
                 }
             }
             InnerEvent::MouseReleaseEvent(_, _mouse, pos) => {
@@ -1829,6 +1975,12 @@ pub enum UserEvent {
     /// 里按句柄解析 (view_id, widget_id) 并 `trigger_event_with_callback` 命中 DSL `@load`/`@message`/
     /// `@navigate`/`@titlechange`/`@evalresult` 回调。变体无条件定义；未开 backend 兜底忽略。
     HtmlEvent(HtmlEventMsg),
+    /// 专供 Android 软键盘桥的**空操作唤醒事件**：`ime_mode` 信号由 huiyu-ui-loop 线程写入，
+    /// 而跃迁轮询在 winit 主线程 `about_to_wait`。`ControlFlow::Wait` 下主线程处理完本轮触摸
+    /// 事件即休眠，若不主动唤醒，键盘弹出会滞后到下一次触摸（点输入框第一次没键盘）。
+    /// core 写信号发现变化时投递本事件唤醒事件循环，随即走 `about_to_wait` 检测跃迁弹/收键盘。
+    /// 变体无条件定义（跨 target 类型一致）；无 IME 轮询的 backend 兜底忽略。
+    ImePoll,
 }
 
 /// Html 原生侧回投的 DSL 事件载荷（纯 owned、可跨线程经 `event_loop_proxy` 投递）。

@@ -43,6 +43,9 @@ VLayout {
     # url 非空即走外链（本地 html 文件路径可用 src）；id 即 webview 句柄，供回调按名驱动。
     # new-window：页面内 target=_blank/window.open 的处置策略（same=本窗导航 / deny=忽略 / external=系统浏览器）。
     # @load/@navigate/@titlechange/@message/@evalresult/@historystate：webview 原生侧回投的 DSL 事件回调。
+    # 注意：示例用百度展示真实站点——桌面 / Android / iOS 走原生 WebView，正常显示；
+    # Web 端（wasm）落成 <iframe>，百度设 CSP frame-ancestors 拒绝第三方嵌入（Console 报
+    # "Framing ... violates ... frame-ancestors"），该区域空白属预期，可临时换成允许被嵌的地址。
     Html {
         id: "demo_web"
         width: match_parent

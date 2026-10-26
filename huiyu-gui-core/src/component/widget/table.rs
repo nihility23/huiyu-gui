@@ -27,6 +27,7 @@ use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
 use crate::component::widget::widget_trait::{Widget, Clickable};
 use crate::component::widget::list::FieldGettable;
+use crate::component::widget::scrollview::ScrollAnimator;
 use crate::operation::hoverable::Hoverable;
 
 use huiyu_gui_common::value::{Value, ItemValue};
@@ -60,7 +61,7 @@ pub trait TableItemData: Send + Sync + 'static {
 
 use std::sync::RwLock;
 use std::sync::Arc;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 /// 从 &dyn Any 按字段名读取值的函数类型（用于 {{field_name}} 模板插值）
@@ -522,6 +523,15 @@ pub struct Table {
     scrollbar_drag_start_x: f32,
     scrollbar_drag_start_offset_x: f32,
 
+    /// 纵/横滚动动画状态机（渐进曲线 + 惯性）。两轴各持一份，由帧驱动
+    /// `advance_scroll_anim` 逐帧推进，`Cell` 承载以兼容 `&self` 探测。
+    y_anim: Cell<ScrollAnimator>,
+    x_anim: Cell<ScrollAnimator>,
+    /// 是否启用滚动渐进曲线（DSL `scroll-easing="off"` 可关）
+    pub smooth_enabled: bool,
+    /// 是否启用滚动惯性（DSL `scroll-inertia="off"` 可关）
+    pub inertia_enabled: bool,
+
     /// 背景颜色（可选）
     pub background_color: Option<ColorStyle>,
     /// 边框宽度（可选）
@@ -609,6 +619,10 @@ impl Table {
             is_dragging_scrollbar_x: false,
             scrollbar_drag_start_x: 0.0,
             scrollbar_drag_start_offset_x: 0.0,
+            y_anim: Cell::new(ScrollAnimator::new()),
+            x_anim: Cell::new(ScrollAnimator::new()),
+            smooth_enabled: true,
+            inertia_enabled: true,
             background_color: None,
             border_width: None,
             border_color: None,
@@ -869,28 +883,84 @@ impl Table {
         }
     }
 
-    /// 滚动指定像素量（垂直）
+    /// 滚动指定像素量（垂直，正值=向上，scroll_offset_y 减小）。默认汇入渐进/惯性动画追及，
+    /// 两开关均关时回到旧的即时落位语义（零回归）。
     pub fn scroll_by(&mut self, delta_y: f32) {
         let max_offset = self.get_max_scroll_offset_y();
-        self.scroll_offset_y = (self.scroll_offset_y - delta_y).max(0.0).min(max_offset);
+        if !self.smooth_enabled && !self.inertia_enabled {
+            self.scroll_offset_y = (self.scroll_offset_y - delta_y).max(0.0).min(max_offset);
+            return;
+        }
+        let mut a = self.y_anim.get();
+        let snap = a.feed(self.scroll_offset_y, max_offset, -delta_y, self.smooth_enabled, self.inertia_enabled);
+        self.y_anim.set(a);
+        if snap {
+            self.scroll_offset_y = a.target;
+        }
     }
 
     /// 横向滚动指定像素量（触控板横向手势 / Shift+滚轮 / 外部宿主驱动）。
-    /// 正值向右推进内容。返回 true 表示偏移确实发生变化（调用方据此标脏重绘）。
+    /// 正值向右推进内容。返回 true 表示本帧需重绘（立即落位或动画待追及）。
     /// 无横向溢出（未出现滚动条）时恒返回 false，滚动容器可让事件继续外抛。
     pub fn scroll_x_by(&mut self, delta_x: f32) -> bool {
         let max_offset = self.max_scroll_x();
         if max_offset <= 0.0 || delta_x.abs() < 0.5 {
             return false;
         }
+        if !self.smooth_enabled && !self.inertia_enabled {
+            let old = self.scroll_offset_x;
+            self.scroll_offset_x = (self.scroll_offset_x + delta_x).max(0.0).min(max_offset);
+            return (self.scroll_offset_x - old).abs() >= 0.5;
+        }
         let old = self.scroll_offset_x;
-        self.scroll_offset_x = (self.scroll_offset_x + delta_x).max(0.0).min(max_offset);
-        (self.scroll_offset_x - old).abs() >= 0.5
+        let mut a = self.x_anim.get();
+        let snap = a.feed(self.scroll_offset_x, max_offset, delta_x, self.smooth_enabled, self.inertia_enabled);
+        self.x_anim.set(a);
+        if snap {
+            self.scroll_offset_x = a.target;
+        }
+        // 真落位变化或「目标已偏离当前位 ≥ 0.5（动画待追及）」都视为需重绘
+        (self.scroll_offset_x - old).abs() >= 0.5 || (a.target - self.scroll_offset_x).abs() >= 0.5
+    }
+
+    /// 每帧推进双轴滚动动画（由 registry 顶层驱动 / 宿主 ScrollView 递归调用）。
+    /// 返回 true 表示任一轴本帧有推进（需重绘），false 表示空闲（不产生空转重绘）。
+    pub fn advance_scroll_anim(&mut self) -> bool {
+        let mut advanced = false;
+        let mut a = self.y_anim.get();
+        if let Some(val) = a.step(self.scroll_offset_y, self.get_max_scroll_offset_y(), self.smooth_enabled, self.inertia_enabled) {
+            self.scroll_offset_y = val;
+            self.y_anim.set(a);
+            advanced = true;
+        }
+        let mut a = self.x_anim.get();
+        if let Some(val) = a.step(self.scroll_offset_x, self.max_scroll_x(), self.smooth_enabled, self.inertia_enabled) {
+            self.scroll_offset_x = val;
+            self.x_anim.set(a);
+            advanced = true;
+        }
+        advanced
+    }
+
+    /// 是否有任一轴滚动动画在跑（供 has_animation 判定是否需保持 LoadingTick 逐帧驱动）。
+    pub fn scroll_anim_active(&self) -> bool {
+        self.y_anim.get().is_active() || self.x_anim.get().is_active()
+    }
+
+    /// 取消指定轴滚动动画（拖拽/跳轨为 1:1 落位语义，避免动画与拖拽互相拉扯）。
+    fn cancel_scroll_anim(&mut self, is_x: bool) {
+        if is_x {
+            self.x_anim.get_mut().cancel();
+        } else {
+            self.y_anim.get_mut().cancel();
+        }
     }
 
     /// 重建（resize/reload）后恢复垂直滚动位置：按新行高/行数与高度下的可滚范围钳制。
+    /// 属瞬时定位语义：同步复位动画，避免旧 target 在新 offset 基础上被继续追及。
     pub fn restore_scroll_offset(&mut self, offset: f32) {
         self.scroll_offset_y = offset.clamp(0.0, self.get_max_scroll_offset_y());
+        self.y_anim.set(ScrollAnimator::new());
     }
 
     /// 重建（resize/reload）后恢复横向滚动位置：按新表宽下的可滚范围钳制。
@@ -899,6 +969,7 @@ impl Table {
     /// 「可滚列总宽 - 中部视口宽」得出，窗口拉宽后溢出量变小，越界部分自动截掉。
     /// 缺了这一步则最大化/还原一次窗口，刚滚到的第 N 列会弹回第 1 列。
     pub fn restore_scroll_offset_x(&mut self, offset: f32) {
+        self.x_anim.set(ScrollAnimator::new());
         if offset <= 0.0 {
             return;
         }
@@ -1407,6 +1478,8 @@ impl Table {
             if !self.thumb_y_hit(mx, my) {
                 self.jump_scroll_y_to(my);
             }
+            // 跳轨/拖拽均为瞬时落位语义：取消本轴动画避免互相拉扯
+            self.cancel_scroll_anim(false);
             self.is_dragging_scrollbar_y = true;
             self.scrollbar_drag_start_y = my;
             self.scrollbar_drag_start_offset_y = self.scroll_offset_y;
@@ -1419,6 +1492,7 @@ impl Table {
             if !self.thumb_x_hit(mx, my) {
                 self.jump_scroll_x_to(mx);
             }
+            self.cancel_scroll_anim(true);
             self.is_dragging_scrollbar_x = true;
             self.scrollbar_drag_start_x = mx;
             self.scrollbar_drag_start_offset_x = self.scroll_offset_x;
@@ -2160,6 +2234,8 @@ impl Table {
         let old_offset_y = self.scroll_offset_y;
         // 垂直滚动条拖拽
         if self.is_dragging_scrollbar_y {
+            // 拖拽为 1:1 直接落位：幂等取消动画，防安卓触屏合成滚轮喂入的动画与拖拽叠加
+            self.cancel_scroll_anim(false);
             let total_height = self.data.len() as f32 * self.row_height;
             let available_height = self.height - self.header_height;
             if total_height > available_height && total_height > 0.0 {
@@ -2177,6 +2253,7 @@ impl Table {
         // 水平滚动条拖拽：轨道为中部可滚视口（锁定列/选择列 gutter 不参与），
         // 内容宽度为可滚列总宽
         if self.is_dragging_scrollbar_x {
+            self.cancel_scroll_anim(true);
             let content = self.scrollable_content_width();
             let track_w = self.mid_width().max(1.0);
             let max_offset = self.max_scroll_x();
@@ -2410,7 +2487,8 @@ impl Table {
             let max_scroll = total_height - available_height;
             let scrollbar_height = (available_height * (available_height / total_height)).max(10.0);
             let scrollbar_y = self.y + self.header_height + (self.scroll_offset_y / max_scroll) * (available_height - scrollbar_height);
-            let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y as i32, 6, scrollbar_height as i32);
+            // 滑块坐标/尺寸 round 而非截断：与内容滚动的取整节奏一致，快滑时不出现错峰跳格。
+            let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y.round() as i32, 6, scrollbar_height.round() as i32);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }

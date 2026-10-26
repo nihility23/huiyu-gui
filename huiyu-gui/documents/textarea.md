@@ -45,6 +45,8 @@ TextArea {
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | — |
+| scroll-easing | 滚动渐进（缓动）曲线开关：滚轮/触屏逐格输入补间追及到位 | string | `on` / `off` | `on` |
+| scroll-inertia | 惯性（fling）开关：连续滚动松手后按末速度指数衰减滑行 | string | `on` / `off` | `on` |
 
 ## TextArea Events
 
@@ -89,6 +91,20 @@ TextArea {
 | `select_all()` | 全选（光标置文本末尾） |
 | `insert_char(c)` / `backspace()` / `delete()` | 文本编辑；有非空选区时先删选区，再走边界守卫 |
 | `is_readonly` | 只读：拦截键盘输入，不产生 `@input` / `@change` |
+
+## 滚动渐进与惯性
+
+TextArea 自带的纵向滚动（鼠标滚轮 / Android 触屏拖动合成的滚轮增量）默认接入与
+[ScrollView](scrollview.md) 同一套滚动动画状态机（FOLLOW 追及 + fling 惯性）：
+
+| 交互 | 行为 | 受控开关 |
+|------|------|----------|
+| 滚轮逐格 / 触屏拖动 | 增量先汇入动画目标，再沿指数平滑曲线追及到位 | `scroll-easing` |
+| 连续滚动后松手 | 采样末速度做惯性滑行，按指数衰减自然停下（撞边不反弹） | `scroll-inertia` |
+| 拖拽右侧滚动条滑块 | 1:1 直接落位，期间取消并吞弃滚动动画（防叠加 2 倍速） | — |
+
+`scroll-easing: "off"` 与 `scroll-inertia: "off"` 同时关闭时回到旧的「即时落位」行为（每格一步到位，无任何补间）。
+滚动上界按渲染实测的内容高度钳制：内容未溢出时滚轮不消费、留给外层页面滚动；嵌套在 ScrollView 内时共用宿主 `scroll-speed` 倍率，由宿主逐帧驱动其滚动动画。
 
 ## 相关组件
 

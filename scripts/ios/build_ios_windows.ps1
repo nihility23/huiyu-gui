@@ -1,4 +1,4 @@
-﻿# ============================================================================
+# ============================================================================
 # HuiYu GUI — iOS 打包 · Windows 侧（交叉编译 + 生成 Mac 一键包）
 # ----------------------------------------------------------------------------
 # 职责：
@@ -104,7 +104,8 @@ if ($CrossBuilt) {
    Mac clone 后同样存在于 scripts\ios\ 与 target\ios-bundle\。
 3) 在 Mac 上执行（脚本会自动 cargo build --target $Target 再链接打包）：
      cd <仓根> && bash scripts/ios/package_ios_mac.sh
-   产物：scripts/ios/../build（.app）与 export（.ipa）。
+   产物：target/ios-bundle/export（.app/.ipa）；临时产物（build/DerivedData、xcodeproj、rust/.a）
+   同样落 target/ios-bundle/ 下，不污染源码树 scripts/ios/。
    前置：Mac 已装 Xcode + Command Line Tools + rustup target add $Target + brew install xcodegen。
 "@
 }

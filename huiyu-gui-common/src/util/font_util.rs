@@ -4,9 +4,22 @@
 //! `FsAssetProvider`（读盘，行为与改造前一致），Web/Android 通过注入
 //! `EmbeddedAssetProvider` 改为读内嵌资源，本函数无需改动。
 
+/// 字体候选路径（按优先级）。
+///
+/// Web 入口（`huiyu-gui-platform-web::web_asset`）在装配宿主页预取表后，用**同一份**
+/// 清单做「字体是否随产物分发」的预检（清单为空/候选全 miss 时先于 shaping panic
+/// 打出可读诊断，见路线图 M12·W3）。两处必须同源，故集中在此声明。
+pub const FONT_CANDIDATE_PATHS: [&str; 5] = [
+    "assets/simhei_subset.ttf",
+    "assets/simhei.ttf",
+    "C:/Windows/Fonts/simhei.ttf",
+    "assets/fonts/msyh.ttc",
+    "C:/Windows/Fonts/msyh.ttc",
+];
+
 /// 加载微软雅黑/黑体字体（自动搜索多个可能的路径）
 ///
-/// 按优先级依次尝试以下候选路径，取第一个能成功加载的：
+/// 按 [`FONT_CANDIDATE_PATHS`] 的优先级依次尝试，取第一个能成功加载的：
 /// 1. 项目资源目录下的 simhei_subset.ttf（精简黑体）
 /// 2. 项目资源目录下的 simhei.ttf（完整黑体）
 /// 3. Windows 系统字体目录下的 simhei.ttf
@@ -15,23 +28,18 @@
 ///
 /// # 返回值
 /// - 找到字体时返回字体数据的字节数组
-/// - 所有路径均未找到时返回错误信息字符串
+/// - 所有路径均未找到时返回错误信息字符串（含全部候选路径，便于定位部署漏拷）
 pub fn load_msyh_font() -> Result<Vec<u8>, String> {
     let provider = crate::asset::global_provider();
-    // 候选字体文件路径列表，按优先级排序
-    let possible_paths = [
-        "assets/simhei_subset.ttf",
-        "assets/simhei.ttf",
-        "C:/Windows/Fonts/simhei.ttf",
-        "assets/fonts/msyh.ttc",
-        "C:/Windows/Fonts/msyh.ttc",
-    ];
 
-    for path in possible_paths.iter() {
+    for path in FONT_CANDIDATE_PATHS.iter() {
         if let Ok(data) = provider.load(path) {
             return Ok(data);
         }
     }
 
-    Err("Could not find font file (simhei_subset.ttf, simhei.ttf or msyh.ttc)".to_string())
+    Err(format!(
+        "Could not find font file; tried {:?}",
+        FONT_CANDIDATE_PATHS
+    ))
 }

@@ -51,6 +51,10 @@ mod android_camera;
 // 运行期 hazardous 权限桥（JNI 查询 + 壳 Activity 弹框）：cameras/microphone 共用。
 #[cfg(target_os = "android")]
 mod permissions;
+// 软键盘桥（JNI 弹/收 + HuiyuIme 文本回传）：core ime_mode 信号 → about_to_wait 轮询跃迁，
+// 见模块注释。
+#[cfg(target_os = "android")]
+mod android_ime;
 #[cfg(target_os = "android")]
 pub mod dpi_awareness;
 

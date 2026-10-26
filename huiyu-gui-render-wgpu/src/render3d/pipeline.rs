@@ -449,11 +449,6 @@ pub fn create_pbr_pipeline(
     depth_format: wgpu::TextureFormat,
     sample_count: u32,
 ) -> PipelineBundle {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("pbr-3d-shader"),
-        source: wgpu::ShaderSource::Wgsl(PBR_SHADER.into()),
-    });
-
     let scene_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("scene-uniform-bgl"),
         entries: &[
@@ -545,13 +540,43 @@ pub fn create_pbr_pipeline(
         ],
     });
 
+    let pipeline = create_pbr_pipeline_with_layout(
+        device,
+        color_format,
+        depth_format,
+        sample_count,
+        &scene_bgl,
+        &model_bgl,
+    );
+
+    PipelineBundle { pipeline, scene_bgl, model_bgl }
+}
+
+/// G2：以既有 scene/model 绑定组布局创建指定采样数的 PBR 管线。
+///
+/// 必须复用主管线返回的那份 BGL 实例：wgpu 按布局对象身份判定绑定组兼容性，
+/// 相同内容另建一份也会使已有绑定组与新管线不匹配。`sample_count` 需与离屏
+/// color/depth 纹理的采样数一致，否则 pass 编码时触发校验错误。
+pub fn create_pbr_pipeline_with_layout(
+    device: &wgpu::Device,
+    color_format: wgpu::TextureFormat,
+    depth_format: wgpu::TextureFormat,
+    sample_count: u32,
+    scene_bgl: &wgpu::BindGroupLayout,
+    model_bgl: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("pbr-3d-shader"),
+        source: wgpu::ShaderSource::Wgsl(PBR_SHADER.into()),
+    });
+
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("pbr-layout"),
-        bind_group_layouts: &[Some(&scene_bgl), Some(&model_bgl)],
+        bind_group_layouts: &[Some(scene_bgl), Some(model_bgl)],
         ..Default::default()
     });
 
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("pbr-pipeline"),
         layout: Some(&pipeline_layout),
         vertex: wgpu::VertexState {
@@ -590,9 +615,7 @@ pub fn create_pbr_pipeline(
         },
         multiview_mask: None,
         cache: None,
-    });
-
-    PipelineBundle { pipeline, scene_bgl, model_bgl }
+    })
 }
 
 /// 构建 M8·C3 阴影深度管线：复用主管线的 scene/model bind group layout 与顶点缓冲

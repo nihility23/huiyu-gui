@@ -21,7 +21,7 @@ use huiyu_gui_graphics::layer::Layer;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
 use tiny_skia::{FillRule, LinearGradient, Paint, Path, PathBuilder, Point, Pixmap, Rect, Shader, SpreadMode, Transform};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{RwLock, Mutex};
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family, Weight, Style, CacheKey, CacheKeyFlags};
 use huiyu_gui_ui::style::font::{FontWeight, FontStyle};
@@ -52,11 +52,16 @@ pub struct TinySkiaRender {
     clip_stack: RwLock<Vec<(f32, f32, f32, f32)>>,
     /// 保存的背景像素缓冲区（用于 Overlay 渲染优化）
     saved_background: RwLock<Option<Pixmap>>,
-    /// 裁剪 Mask 缓存（连同其 clip 矩形签名与被写脏的区域）。
+    /// 裁剪 Mask 缓存（多槽 LRU）：每槽 = 遮罩本体 + clip 矩形签名 + 被写脏的区域。
     /// 避免每次带 clip 绘制都分配/整幅清零全屏 mask：同帧内多个 shape 共用同一 clip 矩形
-    /// 时直接复用已填好的 mask；即使 clip 切换，也只清上一块被写脏的区域（见
-    /// [`ClipMaskCache::filled`]）。
-    clip_mask: Mutex<Option<ClipMaskCache>>,
+    /// 时直接复用；不同视口（ScrollView + Table + Tab 等）交替裁剪时按 LRU 保留最近的几个
+    /// 遮罩，命中即零重建、零重填（见 [`CLIP_MASK_SLOTS`]）。
+    clip_mask: Mutex<Vec<ClipMaskCache>>,
+    /// 裁剪遮罩的累计命中/未命中次数（M12·W5 插桩：确认槽数是否够用）。
+    clip_mask_hits: AtomicUsize,
+    clip_mask_misses: AtomicUsize,
+    /// 上一次打印命中率时的访问总数（每新增 600 次才打一条 debug，不刷屏）。
+    clip_stats_reported: usize,
     /// 文本宽度缓存：(文本内容, 字号 bits, 加粗, 斜体, 字体族) → 逻辑像素宽度
     /// 避免每次 render 都重新做完整的 cosmic-text shaping（极昂贵）
     text_width_cache: Mutex<std::collections::HashMap<(String, u32, bool, bool, Option<String>), f32>>,
@@ -115,6 +120,14 @@ struct GlyphJob {
     /// 字形整数放置原点 Y（物理像素，已含 baseline 行偏移）
     y: i32,
 }
+
+/// [`TinySkiaRender::clip_mask`] 的缓存槽数。
+///
+/// 单槽时，页内多个不同视口（ScrollView / Table / Tab）交替裁剪会互相把对方的遮罩
+/// 打穿，每次都要清旧区域 + 重新 `fill_path` 整幅遮罩（与画布同尺寸，典型 2MB）；
+/// 2–3 个槽即可覆盖常见的「主滚动区 + 内嵌表格/标签页」交替场景，再多只是白占
+/// 全屏遮罩内存（每槽 width*height 字节），故取 3。
+const CLIP_MASK_SLOTS: usize = 3;
 
 /// [`TinySkiaRender::clip_mask`] 的缓存项。
 struct ClipMaskCache {
@@ -293,11 +306,46 @@ impl TinySkiaRender {
         }
     }
 
+    /// 命中率日志间隔：每多少次遮罩访问打一条。默认 600（不刷屏）；
+    /// 真实页面取证时可用 `HYGUI_CLIP_STATS_EVERY=20` 降低门槛（取一次、全局缓存）。
+    fn clip_stats_interval() -> usize {
+        static INTERVAL: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *INTERVAL.get_or_init(|| {
+            std::env::var("HYGUI_CLIP_STATS_EVERY")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(600)
+        })
+    }
+
+    /// M12·W5 插桩：每新增一个间隔周期（默认 600 次）的遮罩访问打一条命中率 debug（不刷屏），
+    /// 用于确认 [`CLIP_MASK_SLOTS`] 是否够用（命中率低则加槽）。
+    ///
+    /// 三条呈现路径（softbuffer `render_to_buffer`、GPU `render_to_rgba`、
+    /// Web canvas `present_rgba`）都调用它：此前只在 Web 路径里报，桌面跑满
+    /// 一整页遮罩也不出一行日志，命中率在真实应用里根本无法观测。
+    fn report_clip_stats(&mut self) {
+        let hits = self.clip_mask_hits.load(Ordering::Relaxed);
+        let seen = hits + self.clip_mask_misses.load(Ordering::Relaxed);
+        if seen >= self.clip_stats_reported + Self::clip_stats_interval() {
+            self.clip_stats_reported = seen;
+            tracing::debug!(
+                "clip_mask 缓存命中率 {}/{} ({:.1}%)，槽数 {}",
+                hits,
+                seen,
+                hits as f32 * 100.0 / seen as f32,
+                CLIP_MASK_SLOTS
+            );
+        }
+    }
+
     /// 归一本帧的提交决策：取出并清空脏区登记，套用与历史一致的策略——
     /// 首帧/resize/清屏（`full_damage`）或脏区面积超画布 60% 或脏区为空但画面不可复用 →
     /// 整幅提交；无脏区且上一帧像素仍可复用 → 本帧无需提交；否则逐矩形局部提交。
     /// 矩形在此统一裁剪到画布范围（越界/空矩形丢弃），调用方拿到的坐标可直接用。
     fn take_frame_damage(&mut self) -> FrameDamage {
+        self.report_clip_stats();
         let full = self.full_damage.swap(false, Ordering::Relaxed);
         let rects: Vec<(i32, i32, i32, i32)> = {
             let mut d = self.damage.lock().unwrap();
@@ -381,7 +429,10 @@ impl TinySkiaRender {
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
             clip_stack: RwLock::new(vec![]),
             saved_background: RwLock::new(None),
-            clip_mask: Mutex::new(None),
+            clip_mask: Mutex::new(Vec::new()),
+            clip_mask_hits: AtomicUsize::new(0),
+            clip_mask_misses: AtomicUsize::new(0),
+            clip_stats_reported: 0,
             text_width_cache: Mutex::new(std::collections::HashMap::new()),
             text_bitmap_cache: Mutex::new(std::collections::HashMap::new()),
             frame_reusable: false,
@@ -400,6 +451,17 @@ impl TinySkiaRender {
                 layer.shapes.clear();
             }
         }
+    }
+
+    /// 裁剪遮罩缓存的累计 `(命中, 未命中)` 次数（M12·W5 插桩）。
+    ///
+    /// 命中率偏低说明 [`CLIP_MASK_SLOTS`] 不够或页面在更多视口间高频交替裁剪；
+    /// 供性能诊断与单测断言使用。
+    pub fn clip_mask_stats(&self) -> (usize, usize) {
+        (
+            self.clip_mask_hits.load(Ordering::Relaxed),
+            self.clip_mask_misses.load(Ordering::Relaxed),
+        )
     }
 
     fn scale_transform(&self) -> Transform {
@@ -1426,40 +1488,59 @@ impl TinySkiaRender {
                 Some(r) => r,
                 None => return, // 裁剪矩形无效，跳过绘制
             };
-            let key = [
-                rect.get_x().to_bits(),
-                rect.get_y().to_bits(),
-                cw.to_bits(),
-                ch.to_bits(),
-            ];
-            let region = mask_fill_region(tiny_rect, self.width, self.height);
-            let clip_path = PathBuilder::from_rect(tiny_rect);
-            let mut cache = self.clip_mask.lock().unwrap();
-            let entry = match cache.take() {
-                // 命中：遮罩已按本 clip 填好，零成本复用。
-                Some(c) if c.key == key => c,
-                // 切换 clip：清掉旧区域（区域尺寸与旧 clip 成正比）后重填新区域。
-                Some(mut c) => {
-                    let (ox, oy, ow, oh) = c.filled;
-                    clear_mask_region(&mut c.mask, ox, oy, ow, oh);
-                    c.mask.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
-                    c.key = key;
-                    c.filled = region;
-                    c
-                }
-                // 首次（或 resize 后丢空）：`Mask::new` 已是零填充，无需 clear。
-                None => ClipMaskCache {
-                    mask: {
-                        let mut m = tiny_skia::Mask::new(self.width, self.height).unwrap();
-                        m.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
-                        m
-                    },
-                    key,
-                    filled: region,
-                },
-            };
-            let (mask, key, filled) = (entry.mask, entry.key, entry.filled);
-            (Some(mask), Some((key, filled)))
+            // 全幅裁剪等价于无裁剪：直接走免遮罩直绘分支（省掉一次全屏 mask 建立/查找）。
+            if tiny_rect.x() <= 0.0
+                && tiny_rect.y() <= 0.0
+                && cw >= self.width as f32
+                && ch >= self.height as f32
+            {
+                (None, None)
+            } else {
+                let key = [
+                    rect.get_x().to_bits(),
+                    rect.get_y().to_bits(),
+                    cw.to_bits(),
+                    ch.to_bits(),
+                ];
+                let region = mask_fill_region(tiny_rect, self.width, self.height);
+                let clip_path = PathBuilder::from_rect(tiny_rect);
+                let mut slots = self.clip_mask.lock().unwrap();
+                let entry = match slots.iter().position(|c| c.key == key) {
+                    // 命中：取出该槽（绘制后放回末尾，维持 LRU 顺序），零成本复用。
+                    Some(pos) => {
+                        self.clip_mask_hits.fetch_add(1, Ordering::Relaxed);
+                        slots.remove(pos)
+                    }
+                    // 未命中：优先复用最旧的槽（只清它自己写过的区域，代价与旧 clip 面积
+                    // 成正比），不足槽数时新建。`Mask::new` 已是零填充，无需 clear。
+                    None => {
+                        self.clip_mask_misses.fetch_add(1, Ordering::Relaxed);
+                        if slots.len() >= CLIP_MASK_SLOTS {
+                            let mut c = slots.remove(0);
+                            let (ox, oy, ow, oh) = c.filled;
+                            clear_mask_region(&mut c.mask, ox, oy, ow, oh);
+                            c.mask.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                            c.key = key;
+                            c.filled = region;
+                            c
+                        } else {
+                            ClipMaskCache {
+                                mask: {
+                                    let mut m = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                                    m.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                                    m
+                                },
+                                key,
+                                filled: region,
+                            }
+                        }
+                    }
+                };
+                // 缓存锁到此释放：绘制阶段只借 mask 本体（与 pixmap 各持一把锁）。
+                drop(slots);
+                let (mask, key, filled) = (entry.mask, entry.key, entry.filled);
+                (Some(mask), Some((key, filled)))
+            }
         } else {
             (None, None)
         };
@@ -1500,9 +1581,13 @@ impl TinySkiaRender {
             self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref(), transform);
         }
 
-        // 归还 mask 到缓存（连同其 clip 矩形签名与已写脏区域），供后续直接复用
+        // 归还 mask 到缓存末尾（LRU 最新）；超出槽数时丢弃最旧一槽（防御）。
         if let (Some(mask), Some((key, filled))) = (clip, clip_cache) {
-            *self.clip_mask.lock().unwrap() = Some(ClipMaskCache { mask, key, filled });
+            let mut slots = self.clip_mask.lock().unwrap();
+            slots.push(ClipMaskCache { mask, key, filled });
+            if slots.len() > CLIP_MASK_SLOTS {
+                slots.remove(0);
+            }
         }
     }
 
@@ -1750,7 +1835,7 @@ impl Render for TinySkiaRender {
         // 尺寸变化：buffer 也被重建，必须整幅拷贝+全量提交
         self.full_damage.store(true, Ordering::Relaxed);
         // 尺寸变化，丢弃旧尺寸的 mask 缓存
-        *self.clip_mask.lock().unwrap() = None;
+        self.clip_mask.lock().unwrap().clear();
         // DPI/尺寸变化时文本宽度缓存失效
         self.text_width_cache.lock().unwrap().clear();
     }
@@ -1788,7 +1873,7 @@ impl Render for TinySkiaRender {
         // 但保守标记不可复用，待本次提交后恢复。文本缓存不失效（缩放因子未变）。
         self.frame_reusable = false;
         self.full_damage.store(true, Ordering::Relaxed);
-        *self.clip_mask.lock().unwrap() = None;
+        self.clip_mask.lock().unwrap().clear();
     }
 
     fn set_scale_factor(&mut self, scale_factor: f32) {
@@ -2120,6 +2205,7 @@ impl Render for TinySkiaRender {
 
         // 计算本帧脏区：full_damage（首帧/resize/清屏/矩形过多）或无脏区时整幅拷贝，
         // 否则只把变化的矩形从 pixmap 转换写入 buffer，供上层 present_with_damage 局部提交。
+        self.report_clip_stats();
         let full = self.full_damage.swap(false, Ordering::Relaxed);
         let rects: Vec<(i32, i32, i32, i32)> = {
             let mut d = self.damage.lock().unwrap();
@@ -2229,6 +2315,7 @@ impl Render for TinySkiaRender {
 
         // 脏区记账与 render_to_buffer 完全同策略：无变化 → Some(空)（呈现层跳过提交）；
         // 整幅/超 60% → None（全量）；否则 Some(rects)（局部）。
+        self.report_clip_stats();
         let full = self.full_damage.swap(false, Ordering::Relaxed);
         let rects: Vec<(i32, i32, i32, i32)> = {
             let mut d = self.damage.lock().unwrap();
@@ -2599,5 +2686,174 @@ mod text_style_tests {
             Some(true),
             "FAKE_ITALIC 需随字形进入缓存键，光栅化阶段才会做 14° 斜切合成斜体"
         );
+    }
+}
+
+/// M12·W5：裁剪遮罩区域记账/清理单测——钉住「切换 clip 时只清旧遮罩写过的区域、
+/// 且不残留旧内容」（防增量渲染残影回归）。
+#[cfg(test)]
+mod clip_mask_region_tests {
+    use super::*;
+    use tiny_skia::Mask;
+
+    /// 在遮罩上填一个矩形，返回与生产代码同一函数算出的写入区域。
+    fn fill_rect(mask: &mut Mask, x: f32, y: f32, w: f32, h: f32) -> (u32, u32, u32, u32) {
+        let rect = tiny_skia::Rect::from_xywh(x, y, w, h).unwrap();
+        mask.fill_path(
+            &PathBuilder::from_rect(rect),
+            tiny_skia::FillRule::Winding,
+            true,
+            Transform::identity(),
+        );
+        mask_fill_region(rect, mask.width(), mask.height())
+    }
+
+    #[test]
+    fn mask_fill_region_pads_for_aa_and_clamps() {
+        // 外扩 2px 容纳 AA：x0=4-2=2, y0=6-2=4, x1=12+2=14, y1=16+2=18。
+        let rect = tiny_skia::Rect::from_xywh(4.0, 6.0, 8.0, 10.0).unwrap();
+        assert_eq!(mask_fill_region(rect, 64, 64), (2, 4, 12, 14));
+        // 越界矩形必须先 clamp 到遮罩范围，否则 clear_mask_region 会越界写。
+        let edge = tiny_skia::Rect::from_xywh(-5.0, -5.0, 10.0, 10.0).unwrap();
+        assert_eq!(mask_fill_region(edge, 4, 4), (0, 0, 4, 4));
+    }
+
+    #[test]
+    fn clear_mask_region_removes_only_target() {
+        let mut mask = Mask::new(16, 16).unwrap();
+        let (x, y, w, h) = fill_rect(&mut mask, 4.0, 4.0, 6.0, 6.0);
+        assert!(mask.data().iter().any(|&v| v != 0), "前提：矩形已写入遮罩");
+        clear_mask_region(&mut mask, x, y, w, h);
+        assert!(
+            mask.data().iter().all(|&v| v == 0),
+            "cleared region 不得残留旧遮罩"
+        );
+    }
+
+    #[test]
+    fn switching_clip_leaves_no_stale_mask() {
+        // 模拟槽位复用：填 A → 只清 A 的已写区域 → 填 B；A 与 B 不重叠处必须为 0，
+        // 否则增量渲染会在 B 的裁剪窗中残留 A 的旧掩码（表现为鬼影/裁剪失效）。
+        let mut mask = Mask::new(32, 32).unwrap();
+        let a = fill_rect(&mut mask, 2.0, 2.0, 8.0, 8.0);
+        clear_mask_region(&mut mask, a.0, a.1, a.2, a.3);
+        let b = fill_rect(&mut mask, 18.0, 18.0, 8.0, 8.0);
+        let (bw, bh) = (mask.width(), mask.height());
+        for y in a.1..(a.1 + a.3) {
+            for x in a.0..(a.0 + a.2) {
+                let overlaps_b = x >= b.0 && x < b.0 + b.2 && y >= b.1 && y < b.1 + b.3;
+                if !overlaps_b {
+                    let idx = (y * bw + x) as usize;
+                    assert_eq!(
+                        mask.data()[idx], 0,
+                        "旧 clip 区域 ({x},{y}) 不得残留遮罩"
+                    );
+                }
+            }
+        }
+        assert!(
+            mask.data().iter().any(|&v| v != 0),
+            "新 clip 区域应已重新填充"
+        );
+        assert!(bh >= b.1 + b.3, "新区域需落在遮罩范围内");
+    }
+}
+
+/// M12·W5：多槽 LRU 的端到端像素回归——走真实 [`Render::draw_path`] 路径交替使用多个
+/// clip 矩形，断言各区域最终颜色正确、换槽重建后旧遮罩不残留（防增量渲染残影）。
+#[cfg(test)]
+mod clip_mask_render_tests {
+    use super::*;
+    use huiyu_gui_graphics::rect::Rect as ClipRect;
+    use huiyu_gui_ui::style::color::Color;
+
+    const SIDE: u32 = 32;
+
+    fn render() -> TinySkiaRender {
+        let r = TinySkiaRender::new(SIDE, SIDE);
+        r.pixmap.write().unwrap().fill(tiny_skia::Color::TRANSPARENT);
+        r
+    }
+
+    /// 以整幅矩形为路径，按 `clip`（逻辑坐标；scale_factor=1 时与设备坐标相同）填 `color`。
+    fn fill_clipped(r: &TinySkiaRender, clip: (f32, f32, f32, f32), color: Color) {
+        let path = PathBuilder::from_rect(
+            tiny_skia::Rect::from_xywh(0.0, 0.0, SIDE as f32, SIDE as f32).unwrap(),
+        );
+        let attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)))
+            .clip_mask(ClipRect::new(clip.0, clip.1, clip.2, clip.3));
+        r.draw_path(&path, &attr, false);
+    }
+
+    fn pixel(r: &TinySkiaRender, x: u32, y: u32) -> [u8; 4] {
+        let p = r.pixmap.read().unwrap();
+        let i = ((y * p.width() + x) * 4) as usize;
+        [p.data()[i], p.data()[i + 1], p.data()[i + 2], p.data()[i + 3]]
+    }
+
+    #[test]
+    fn alternating_clips_hit_cache_and_keep_regions_correct() {
+        let r = render();
+        let red = Color::rgb(255, 0, 0);
+        let green = Color::rgb(0, 255, 0);
+        let blue = Color::rgb(0, 0, 255);
+
+        // A 左半 / B 右半：模拟同帧内两个视口交替裁剪。
+        let a = (0.0, 0.0, 16.0, 32.0);
+        let b = (16.0, 0.0, 16.0, 32.0);
+        fill_clipped(&r, a, red);
+        assert_eq!(pixel(&r, 8, 16), [255, 0, 0, 255], "A 区应为红色");
+        fill_clipped(&r, b, green);
+        assert_eq!(pixel(&r, 24, 16), [0, 255, 0, 255], "B 区应为绿色");
+        assert_eq!(pixel(&r, 8, 16), [255, 0, 0, 255], "B 的裁剪不得污染 A 区");
+
+        // 回到 A：命中缓存槽（LRU 中 A 仍存在），且不得把 B 区擦成 A 的内容。
+        fill_clipped(&r, a, blue);
+        assert_eq!(pixel(&r, 8, 16), [0, 0, 255, 255], "A 区应被重绘为蓝色");
+        assert_eq!(pixel(&r, 24, 16), [0, 255, 0, 255], "重绘 A 不得覆盖 B 区");
+        let (hits, _) = r.clip_mask_stats();
+        assert!(hits >= 1, "第三次交替使用同一 clip 应命中缓存，实际命中 {hits}");
+    }
+
+    #[test]
+    fn slot_eviction_rebuilds_mask_without_stale_pixels() {
+        // 四个互不重叠的象限 > CLIP_MASK_SLOTS（3）：第 4 个 clip 会驱逐最旧槽。
+        let r = render();
+        let clips = [
+            ((0.0, 0.0, 16.0, 16.0), Color::rgb(255, 0, 0), (8, 8)),
+            ((16.0, 0.0, 16.0, 16.0), Color::rgb(0, 255, 0), (24, 8)),
+            ((0.0, 16.0, 16.0, 16.0), Color::rgb(0, 0, 255), (8, 24)),
+            ((16.0, 16.0, 16.0, 16.0), Color::rgb(255, 255, 0), (24, 24)),
+        ];
+        for &(clip, color, _) in clips.iter() {
+            fill_clipped(&r, clip, color);
+        }
+        // 第一块再画一次：它的槽已被驱逐，必须重建遮罩且只影响自己的象限。
+        fill_clipped(&r, clips[0].0, Color::rgb(255, 0, 255));
+        let expected = [
+            [255, 0, 255, 255], // 象限 1 已被重绘为品红
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 0, 255],
+        ];
+        for (i, (_, _, (x, y))) in clips.iter().enumerate() {
+            assert_eq!(
+                pixel(&r, *x as u32, *y as u32),
+                expected[i],
+                "象限 {i} 颜色错误（槽驱逐后遮罩未正确重建或残留旧内容）"
+            );
+        }
+        let (_, misses) = r.clip_mask_stats();
+        assert!(misses >= 4, "4 个不同 clip 至少各建槽一次，实际未命中 {misses}");
+    }
+
+    #[test]
+    fn full_canvas_clip_skips_mask_cache() {
+        // 全幅裁剪等价无裁剪：不得占用/查询遮罩槽（否则每帧白建一次全屏 mask）。
+        let r = render();
+        fill_clipped(&r, (0.0, 0.0, SIDE as f32, SIDE as f32), Color::rgb(255, 0, 0));
+        assert_eq!(pixel(&r, 16, 16), [255, 0, 0, 255]);
+        assert_eq!(r.clip_mask_stats(), (0, 0), "全幅 clip 不应触碰遮罩缓存");
     }
 }

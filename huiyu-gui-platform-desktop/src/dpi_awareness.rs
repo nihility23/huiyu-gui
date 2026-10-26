@@ -26,6 +26,56 @@ fn init_dpi_aware_on_startup() {
     set_process_dpi_aware();
 }
 
+/// 查询指定窗口当前真实 DPI，返回缩放因子（dpi / 96.0）；非 Windows 或取不到返回 `None`。
+///
+/// 存在理由（实测根因）：winit 0.30.13 在跨屏（主屏 200% → 扩展屏 100%）拖拽时，OS 层
+/// Per-Monitor V2 已生效（`GetDpiForWindow` 正确返回 96），但 winit **既不派发
+/// `ScaleFactorChanged`、其 `Window::scale_factor()` 也停留在建窗时（主屏）的 2.0**。
+/// 若沿用 winit 的陈旧 scale 去反推逻辑尺寸并按其放大渲染，界面会在 100% 屏上翻倍变大
+/// 且稳态不纠正。故在每次 `Resized`（跨屏必伴随物理尺寸变化）时以本函数取权威 DPI，
+/// 重设 `Window::scale_factor` 与渲染缩放，绕开 winit 的失灵路径。
+///
+/// 与 `set_process_dpi_aware` 同源：`GetDpiForWindow` 自 Win10 1607 起提供，为避免旧系统
+/// 因符号缺失导致整个 exe 加载失败，运行期 `LoadLibraryW + GetProcAddress` 解析；取不到
+/// 返回 `None`，调用方回退到 winit 的 `scale_factor()`。
+#[cfg(target_os = "windows")]
+pub fn window_dpi_scale(hwnd: isize) -> Option<f32> {
+    use std::ffi::c_void;
+    if hwnd == 0 {
+        return None;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+    }
+    unsafe {
+        let module_name: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+        let user32 = LoadLibraryW(module_name.as_ptr());
+        if user32.is_null() {
+            return None;
+        }
+        let addr = GetProcAddress(user32, b"GetDpiForWindow\0".as_ptr());
+        if addr.is_null() {
+            return None;
+        }
+        type GetDpi = unsafe extern "system" fn(isize) -> u32;
+        let get_dpi: GetDpi = std::mem::transmute(addr);
+        let dpi = get_dpi(hwnd);
+        if dpi == 0 {
+            None
+        } else {
+            Some(dpi as f32 / 96.0)
+        }
+    }
+}
+
+/// 非 Windows 平台无 Windows DPI API，恒返回 `None`（调用方回退 winit scale_factor）。
+#[cfg(not(target_os = "windows"))]
+pub fn window_dpi_scale(_hwnd: isize) -> Option<f32> {
+    None
+}
+
 /// 在 Windows 上声明进程为 Per-Monitor V2 DPI 感知；其他平台无操作。
 ///
 /// 幂等：若感知上下文已被（如宿主程序的 manifest）设定，底层 API 会返回失败，

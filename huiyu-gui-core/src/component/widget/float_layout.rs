@@ -920,6 +920,19 @@ impl FloatLayout {
         }
     }
 
+    /// 聚焦内容子组件的软键盘类型（1=单行 2=多行 3=数字 4=密码，0=无），供 registry 写入 ime_mode
+    pub fn ime_mode(&self) -> u8 {
+        if !self.is_visible {
+            return 0;
+        }
+        if let Some(wp) = self.focused_child.as_ref() {
+            if let Ok(w) = wp.lock() {
+                return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
+            }
+        }
+        0
+    }
+
     /// 光标闪烁帧驱动，返回是否有可见性变化需重绘。
     pub fn tick_cursor(&mut self) -> bool {
         let wp = match self.focused_child.as_ref() {

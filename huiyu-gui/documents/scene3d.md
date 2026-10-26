@@ -109,6 +109,7 @@ Scene3D {
 | env-top / env-horizon / env-ground | 渐变天空三段色：天顶/地平线/地面（sRGB 转线性后入 IBL） | string | 颜色值 | `#6EA8DC` / `#C8CBD8` / `#4A423A` |
 | env-intensity | 渐变天空 IBL 强度（0=完全关闭，既有页面零回归；>0 点亮金属/环境反照） | number | — | 0.0 |
 | shadow | 方向光阴影映射（shadow map 1024² + 3×3 PCF；仅第一盏方向光投影，false=跳过 shadow pass 零开销） | bool | `true` / `false` | `false` |
+| msaa | 可选多重采样抗锯齿：`1`=关闭，`4`=4x MSAA（离屏 4x color/depth + resolve 到单采样纹理再合成；设备/格式不支持 4x 时自动降级 1x；`true`/`false` 为别名） | number / bool | `1` / `4` | `1` |
 | z-order | 3D 层级：`above`=合成于 2D 之上，`below`=3D 在 2D 之下、其自身矩形内在 2D 层打透明洞使 3D 穿透（重叠 2D 控件仍正常遮盖） | string | `above` / `below` | `above` |
 | visible | 是否可见 | bool | `true` / `false` | `true` |
 
@@ -544,26 +545,33 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
    （Scene3D 实例序号）**合并**——同 id 覆盖为新姿态、新 id 追加、hidden 清位项并入后即剔除，
    本帧未被重收集的视口保持上帧姿态继续合成（避免部分重收集帧丢掉其它区域 3D 造成闪烁）；
    收集器为空且本帧未跑整树渲染时沿用缓存（防 hover 闪烁）；
-3. `GpuContext::render_offscreen`：逐视口渲染 PBR 到各自离屏目标（按 `(视口序号,宽,高)` 缓存复用），
+3. `GpuContext::render_offscreen`：逐视口渲染 PBR 到各自离屏目标（按 `(视口序号,宽,高,采样数)` 缓存复用），
    背景按 `background` 属性清屏；`shadow: true` 且第一盏为方向光时，PBR pass 前先跑 depth-only
    shadow pass 写进按视口槽位缓存的 shadow map（注意：同一张深度纹理不可在单 pass 内既写又采样，
    shadow pass 绑 1×1 占位图的独立绑定组）；
+   `msaa: 4` 且设备/格式支持 4x 时（`GpuContext::pipeline_msaa4` 非空），color/depth 用 4x 多重采样，
+   PBR pass 通过 `resolve_target` 把结果解到单采样 resolve 纹理再供合成采样；能力不足时自动
+   降为 1x（配置环境变量 `HYGUI_DISABLE_MSAA=1` 可整体强制关闭——GL 后端 resolve 不稳时的逃生阀）；
 4. **单个** swapchain render pass 内（M8·F2 按 z-order 分流）：`LoadOp::Clear` →
    先合成 `z_below` 组 quad → 2D blit（预乘 alpha 混合，不透明区覆盖、透明洞保留下方 3D）
    → 再合成 `above`（默认）组 quad。`composite_into_pass` 把每个视口的离屏结果作为矩形 quad
    （straight alpha 混合）叠加，逐视口按 `rect ∩ clip ∩ 屏幕` 设 scissor（hidden/零尺寸/空交集视口直接跳过）；
+   逻辑→物理按 `window.get_scale_factor()` 折算：离屏尺寸 `(宽×scale, 高×scale)` 截断取整，scissor
+   原点向下取整、右/下边界向上取整并夹到目标边界，1.25/1.5 等分数缩放与高 DPI 下同样对齐且不越界；
    分流列表携带视口原始下标，与步骤 3 的离屏槽位 key 对齐；
 5. `submit` + `present`。
 
 性能（M8·G1）：场景/模型/quad 的 uniform 缓冲与绑定组均按稳定 key 池化
 （`scene_pool` / `model_pool` / `quad_pool`），每帧仅 `write_buffer` 更新数据，
-贴图/网格/尺寸变化换 key 自动重建；网格、贴图、离屏目标、shadow map 跨帧缓存。
+贴图/网格/尺寸/采样数变化换 key 自动重建；网格、贴图、离屏目标、shadow map 跨帧缓存。
 其中 `scene_pool` 键含阴影绑定态 `(视口序号, shadow_on)`：开关切换时绑定的深度纹理不同
-（真 shadow map vs 1×1 默认图），换 key 重建防旧绑定冻结。
+（真 shadow map vs 1×1 默认图），换 key 重建防旧绑定冻结；`quad_pool` 键含采样数
+`(视口序号,宽,高,采样数)`：msaa 动态切换时绑定的视图不同（`color_view` vs `resolve_view`），
+复用旧组会采到未 resolve 的纹理。
 
-相关源码位于 `huiyu-gui-core/src/render3d/`（`types` / `uniforms` / `primitives` / `tangents` / `pipeline` /
-`texture` / `gltf_loader` / `pick` / `mod`=GpuContext），组件位于 `huiyu-gui-core/src/component/widget/scene3d.rs`，
-合成接入位于 `huiyu-gui-core/src/window/wgpu_surface.rs`。
+相关源码位于 `huiyu-gui-render-wgpu/src/render3d/`（`types` / `uniforms` / `primitives` / `tangents` / `pipeline` /
+`texture` / `gltf_loader` / `pick` / `collector` / `mod`=GpuContext），组件位于
+`huiyu-gui-core/src/component/widget/scene3d.rs`，合成接入位于 `huiyu-gui-render-wgpu/src/gpu_present.rs`。
 
 ## 相关组件
 
