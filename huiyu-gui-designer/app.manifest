@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- 设计器专用 DPI 清单：由 build.rs 在 Windows/MSVC 下嵌入 exe。
+     与 huiyu-gui-example / huiyu-gui-build 模板同源，声明 Per-Monitor V2 DPI 感知。 -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.0.0.0" name="huiyu-gui-designer.app"/>
+
+  <!-- 必须声明支持 Windows 10/11，否则 PerMonitorV2 会被系统忽略 -->
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <!-- 由 OS 加载器在进程启动前设定 DPI 感知，早于任何线程/窗口创建：
+           多屏不同缩放（如主屏 200% + 扩展屏 100%）下，OS 才会随窗口跨屏
+           移动派发 WM_DPICHANGED，winit 方能拿到真实逐屏 scale_factor 并重排布局；
+           否则被系统按主屏 DPI 位图拉伸，拖到 100% 屏界面放大约 2 倍且永不纠正。 -->
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
