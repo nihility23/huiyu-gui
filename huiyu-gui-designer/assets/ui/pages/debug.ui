@@ -1,0 +1,112 @@
+# 页面片段：调试模式 —— 中心 Tab「调试」页内容（对齐原型屏4）。
+# 由 assets/ui/main.ui 的 TabPage「调试」通过 Include 在编译期展开烤入；交互见 WorkbenchView。
+# 说明：当前为调试界面样式还原（工具条 + 调用栈/断点 + 代码 + 表达式/变量），数据为占位演示行；
+#       真实调试后端接入留待后续阶段。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #1e1e1e
+
+    # ---- 调试工具条 ----
+    HLayout { width: match_parent height: 40px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: #2d2d31
+        Button { text: "" icon: "assets/image/play.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_run" }
+        Button { text: "" icon: "assets/image/pause.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } }
+        Button { text: "" icon: "assets/image/redo.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } }
+        Button { text: "" icon: "assets/image/undo.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } }
+        Button { text: "" icon: "assets/image/stop.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_stop" }
+        Label { text: "调试器 · Desktop Rust (MSVC)" font-size: 12px color: #8a8a95 width: 0 height: wrap_content weight: 1 }
+        Label { text: {{status_label}} font-size: 12px color: #4aa3ff width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+
+    # ---- 主体三栏 ----
+    HLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+
+        # 左：调用栈 + 断点
+        VLayout { width: 260px height: match_parent space: 0 background-color: #252526
+            Label { text: "调用栈" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
+            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 10px padding-right: 10px
+                HLayout { width: match_parent height: 26px space: 8px v-align: center background-color: #2d2d31
+                    Label { text: "0  main" font-size: 12px color: #4aa3ff width: 0 height: wrap_content weight: 1 }
+                    Label { text: "main.rs" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
+                }
+                HLayout { width: match_parent height: 26px space: 8px v-align: center
+                    Label { text: "1  run" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
+                    Label { text: "app.rs" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
+                }
+                HLayout { width: match_parent height: 26px space: 8px v-align: center
+                    Label { text: "2  poll_once" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
+                    Label { text: "device.rs" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
+                }
+            }
+            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+            Label { text: "断点" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
+            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 10px padding-right: 10px
+                HLayout { width: match_parent height: 26px space: 8px v-align: center
+                    Image { src: "assets/image/red-dot.png" width: 10px height: 10px }
+                    Label { text: "device.rs" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
+                    Label { text: "行 241" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
+                }
+                HLayout { width: match_parent height: 26px space: 8px v-align: center
+                    Image { src: "assets/image/red-dot.png" width: 10px height: 10px }
+                    Label { text: "app.rs" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
+                    Label { text: "行 88" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
+                }
+            }
+        }
+
+        # 中：代码（当前文档，含断点行高亮占位）
+        Code {
+            width: 0
+            height: match_parent
+            weight: 1
+            language: {{current_code_lang}}
+            text: {{current_code_text}}
+            font-size: 14px
+            tab-size: 4
+            show-line-numbers: true
+            readonly: true
+            background-color: #1e1e1e
+        }
+
+        # 右：表达式 + 变量
+        VLayout { width: 300px height: match_parent space: 0 background-color: #252526
+            Label { text: "表达式" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
+            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 10px padding-right: 10px
+                HLayout { width: match_parent height: 26px space: 8px v-align: center
+                    Label { text: "index" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
+                    Label { text: "12" font-size: 12px color: #4aa3ff width: wrap_content height: wrap_content }
+                }
+                HLayout { width: match_parent height: 26px space: 8px v-align: center
+                    Label { text: "m_count" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
+                    Label { text: "24" font-size: 12px color: #4aa3ff width: wrap_content height: wrap_content }
+                }
+            }
+            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+            Label { text: "局部变量" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
+            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 10px padding-right: 10px
+                HLayout { width: match_parent height: 26px space: 8px v-align: center
+                    Label { text: "this" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
+                    Label { text: "0x7ffe5c2a41d0" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
+                }
+                HLayout { width: match_parent height: 26px space: 8px v-align: center
+                    Label { text: "m_online" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
+                    Label { text: "true" font-size: 12px color: #17a673 width: wrap_content height: wrap_content }
+                }
+                HLayout { width: match_parent height: 26px space: 8px v-align: center
+                    Label { text: "m_label" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
+                    Label { text: "「主控网关 A-01」" font-size: 11px color: #e6a23c width: wrap_content height: wrap_content }
+                }
+                HLayout { width: match_parent height: 26px space: 8px v-align: center
+                    Label { text: "m_state" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
+                    Label { text: "Running" font-size: 12px color: #17a673 width: wrap_content height: wrap_content }
+                }
+            }
+        }
+    }
+}

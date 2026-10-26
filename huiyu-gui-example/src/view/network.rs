@@ -89,7 +89,7 @@ fn source_text() -> &'static str {
 }
 
 /// 网卡信息视图模型
-#[view("ac/network.ui")]
+#[view("ui/ac/network.ui")]
 pub struct NetworkView {
     /// 顶栏：接口总数（`{{count_text}}` 绑定）
     pub count_text: String,
@@ -222,7 +222,7 @@ impl NetworkView {
     /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
     #[callback]
     async fn goto_examples_home(&mut self) {
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
     /// 视图创建：进入即读一次接口表
@@ -310,11 +310,11 @@ mod tests {
 
     #[test]
     fn network_view_is_registered_and_layout_root() {
-        let v = global_api::create_view("ac/network").expect("view 'ac/network' not registered");
+        let v = global_api::create_view("ui/ac/network").expect("view 'ac/network' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "network empty content");
         // 根为 VLayout（非 Window），原地导航进入/返回
-        assert!(!global_api::check_ui_is_window_root("ac/network"));
+        assert!(!global_api::check_ui_is_window_root("ui/ac/network"));
         for cb in ["refresh_network", "probe_network", "on_frame_tick"] {
             assert!(ui.contains(cb), "missing callback {cb}");
         }

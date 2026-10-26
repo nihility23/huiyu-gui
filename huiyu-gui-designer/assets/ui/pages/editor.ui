@@ -1,0 +1,94 @@
+# 页面片段：编辑器 —— 中心 Tab「编辑器」页内容（对齐原型屏1）。
+# 由 assets/ui/main.ui 的 TabPage「编辑器」通过 Include 在编译期展开烤入；交互见 WorkbenchView。
+# 结构：左「已打开文档」切换条 | 中 Code 语法高亮编辑 | 右「设备预览」面板（并入设备监控 + FrameAnimation 保活轮询）。
+HLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #1e1e1e
+
+    # ---- 左：已打开文档切换条 ----
+    VLayout { width: 170px height: match_parent space: 4px padding: 8px background-color: #252526
+        Label { text: "已打开" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: wrap_content }
+        List {
+            width: match_parent
+            height: 0
+            weight: 1
+            item-height: 28px
+            data: {{open_files}}
+            hover-bg-color: #2d2d31
+            @click: "open_editor_tab"
+            ListItemLayout {
+                HLayout { width: match_parent height: 28px space: 6px padding-left: 4px v-align: center
+                    Image { src: "assets/image/document.png" width: 14px height: 14px }
+                    Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 12px color: #c8c8d0 }
+                }
+            }
+        }
+    }
+
+    # ---- 中：Code 代码编辑 ----
+    Code {
+        width: 0
+        height: match_parent
+        weight: 1
+        language: {{current_code_lang}}
+        text: {{current_code_text}}
+        font-size: 14px
+        tab-size: 4
+        show-line-numbers: true
+        readonly: false
+        background-color: #1e1e1e
+        @input: "on_code_input"
+    }
+
+    # ---- 右：设备预览面板（并入设备监控概览；FrameAnimation 保活设备/log 轮询）----
+    VLayout { width: 340px height: match_parent space: 0 background-color: #252526
+        HLayout { width: match_parent height: 34px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: #2d2d31
+            Image { src: "assets/image/desktop-2.png" width: 16px height: 16px }
+            Label { text: "设备预览" font-size: 12px font-weight: bold color: #d0d0d5 width: 0 height: wrap_content weight: 1 }
+            Label { text: {{count_text}} font-size: 12px color: #4aa3ff width: wrap_content height: wrap_content }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+        ScrollView {
+            width: match_parent
+            height: 0
+            weight: 1
+            background-color: #1e1e1e
+            VLayout { width: match_parent height: wrap_content space: 12px padding: 14px background-color: #1e1e1e
+                # 指标卡行
+                HLayout { width: match_parent height: wrap_content space: 10px
+                    VLayout { width: 0 weight: 1 height: wrap_content space: 4px padding: 12px background-color: #26262c border: 1px solid #33333a border-radius: 10px
+                        Label { text: "在线设备" font-size: 11px color: #8a8a95 width: match_parent height: wrap_content }
+                        Label { text: {{count_text}} font-size: 20px font-weight: bold color: #4aa3ff width: match_parent height: wrap_content }
+                    }
+                    VLayout { width: 0 weight: 1 height: wrap_content space: 4px padding: 12px background-color: #26262c border: 1px solid #33333a border-radius: 10px
+                        Label { text: "当前视图" font-size: 11px color: #8a8a95 width: match_parent height: wrap_content }
+                        Label { text: {{status_mode}} font-size: 20px font-weight: bold color: #6a5acd width: match_parent height: wrap_content }
+                    }
+                }
+                Label { text: {{log_status}} font-size: 12px color: #17a673 width: match_parent height: wrap_content multiline: true }
+                # 折线图卡：设备活跃趋势
+                VLayout { width: match_parent height: wrap_content space: 8px padding: 12px background-color: #26262c border: 1px solid #33333a border-radius: 10px
+                    Label { text: "近 7 日设备活跃趋势" font-size: 13px font-weight: bold color: #e6e6ea width: match_parent height: wrap_content }
+                    Chart {
+                        type: "line"
+                        width: match_parent
+                        height: 180px
+                        categories: "周一,周二,周三,周四,周五,周六,周日"
+                        values: "3,5,4,7,6,8,5"
+                        colors: "#0a7fd4"
+                        series-name: "活跃设备"
+                        show-value: true
+                        background-color: #26262c
+                    }
+                }
+            }
+        }
+        # 帧 tick：保活设备表脏标记 / logcat 新行 / 后台任务结果（不发任何系统调用）
+        FrameAnimation {
+            running: true
+            @triggered: "on_frame_tick"
+        }
+    }
+}

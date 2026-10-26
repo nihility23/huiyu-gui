@@ -64,7 +64,7 @@ async fn on_ctx_menu_select(&mut self, event: &Event) {
 }
 ```
 
-完整示例见 `assets/ac/context_menu.ui` + `assets/ac/all_components.ui` 根部 `ctx_menu`（启动中心「右键菜单 ContextMenu」分类页，含级联「导出」分支、分割线与禁用项）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/context_menu.ui` + `huiyu-gui-example/assets/ui/ac/all_components.ui` 根部 `ctx_menu`（启动中心「右键菜单 ContextMenu」分类页，含级联「导出」分支、分割线与禁用项）。
 
 ## ContextMenu Attributes
 

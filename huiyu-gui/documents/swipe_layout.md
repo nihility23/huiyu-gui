@@ -36,7 +36,7 @@ async fn on_swipe_delete(&mut self, event: &Event) {
 }
 ```
 
-完整示例见 `assets/ac/swipe_layout.ui`（启动中心「滑动操作 SwipeLayout」分类页：5 条任务行 + 1 个「删除」动作）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/swipe_layout.ui`（启动中心「滑动操作 SwipeLayout」分类页：5 条任务行 + 1 个「删除」动作）。
 
 ## SwipeLayout Attributes
 

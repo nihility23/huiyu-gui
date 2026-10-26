@@ -23,7 +23,7 @@
 //! Android 单窗口（winit 后端只支持一个窗口）：`Window` 根同样原地替换——根是否为 `Window` 没有区别。
 //!
 //! 返回方向：各组件示例页顶栏均有「← 返回首页」按钮（`goto_examples_home`），
-//! 走 `navigate_to_view_in_place("ac/launcher")` 复用当前窗口返回，不因目标是 `Window` 根而再弹一个启动中心窗口；
+//! 走 `navigate_to_view_in_place("ui/ac/launcher")` 复用当前窗口返回，不因目标是 `Window` 根而再弹一个启动中心窗口；
 //! 无边框窗口示例不放返回按钮（它本身就是独立新窗，关掉即回）。
 
 use tracing::debug;
@@ -49,30 +49,30 @@ fn switch_theme(name: &str) {
 }
 
 /// 启动中心视图模型
-#[view("ac/launcher.ui")]
+#[view("ui/ac/launcher.ui")]
 pub struct Launcher;
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl Launcher {
-    #[callback] pub async fn goto_ac_home(&mut self) { enter("ac/all_components"); }
-    #[callback] pub async fn goto_exam_home(&mut self) { enter("exam/exam_home"); }
-    #[callback] pub async fn goto_evenodd_mask(&mut self) { enter("ac/evenodd_mask"); }
-    #[callback] pub async fn goto_mouse_area(&mut self) { enter("ac/mouse_area"); }
-    #[callback] pub async fn goto_camera(&mut self) { enter("ac/camera"); }
-    #[callback] pub async fn goto_html(&mut self) { enter("ac/html"); }
-    #[callback] pub async fn goto_richtext(&mut self) { enter("ac/richtext"); }
-    #[callback] pub async fn goto_layout_bind(&mut self) { enter("ac/layout_bind"); }
-    #[callback] pub async fn goto_microphone(&mut self) { enter("ac/microphone"); }
-    #[callback] pub async fn goto_network(&mut self) { enter("ac/network"); }
-    #[callback] pub async fn goto_usb(&mut self) { enter("ac/usb"); }
-    #[callback] pub async fn goto_permissions(&mut self) { enter("ac/permissions"); }
+    #[callback] pub async fn goto_ac_home(&mut self) { enter("ui/ac/all_components"); }
+    #[callback] pub async fn goto_exam_home(&mut self) { enter("ui/exam/exam_home"); }
+    #[callback] pub async fn goto_evenodd_mask(&mut self) { enter("ui/ac/evenodd_mask"); }
+    #[callback] pub async fn goto_mouse_area(&mut self) { enter("ui/ac/mouse_area"); }
+    #[callback] pub async fn goto_camera(&mut self) { enter("ui/ac/camera"); }
+    #[callback] pub async fn goto_html(&mut self) { enter("ui/ac/html"); }
+    #[callback] pub async fn goto_richtext(&mut self) { enter("ui/ac/richtext"); }
+    #[callback] pub async fn goto_layout_bind(&mut self) { enter("ui/ac/layout_bind"); }
+    #[callback] pub async fn goto_microphone(&mut self) { enter("ui/ac/microphone"); }
+    #[callback] pub async fn goto_network(&mut self) { enter("ui/ac/network"); }
+    #[callback] pub async fn goto_usb(&mut self) { enter("ui/ac/usb"); }
+    #[callback] pub async fn goto_permissions(&mut self) { enter("ui/ac/permissions"); }
 
     /// 无边框窗口演示：`ac/borderless_window` 根为 Window → `navigate_to_view` 另开新窗——
     /// 系统边框仅建窗时生效，原地导航复用旧窗口时 borderless 属性不起作用。
     ///（Android 单窗口不建新窗、且无系统窗口装饰，本例仅桌面有意义。）
     #[callback] pub async fn goto_borderless_window(&mut self) {
         debug!("launcher open new window: ac/borderless_window");
-        global_api::get_instance().navigate_to_view("ac/borderless_window");
+        global_api::get_instance().navigate_to_view("ui/ac/borderless_window");
     }
 
     // 主题切换演示：三个预设 + 一个 DSL 自定义(ocean) + 一个 Rust 自定义(rose)
@@ -89,10 +89,10 @@ mod tests {
 
     #[test]
     fn launcher_is_registered_and_window_root() {
-        let v = global_api::create_view("ac/launcher")
+        let v = global_api::create_view("ui/ac/launcher")
             .expect("view 'ac/launcher' not registered");
         assert!(!v.get_ui_content().trim().is_empty(), "launcher empty content");
         // 启动页根为 Window，可作为独立起始窗口。
-        assert!(global_api::check_ui_is_window_root("ac/launcher"));
+        assert!(global_api::check_ui_is_window_root("ui/ac/launcher"));
     }
 }

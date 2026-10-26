@@ -49,7 +49,7 @@ fn init_logging() {
 // 图片资源由 build.rs 在 Web/Android 打包时扫描 assets/ 自动内嵌；字体仅 Android 内嵌，
 // Web 随产物分发（见 huiyu-gui-build 的 stage_web_fonts 与 web 宿主页模板）。
 huiyu_gui::app_main! {
-    start_view = "ac/launcher",
+    start_view = "ui/ac/launcher",
     configure = crate::configure,
     desktop_setup = crate::init_logging,
 }

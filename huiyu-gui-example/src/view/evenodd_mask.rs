@@ -61,7 +61,7 @@ fn parse_xy(event: &Event) -> Option<(f32, f32)> {
 }
 
 /// 奇偶填充蒙版演示视图模型
-#[view("ac/evenodd_mask.ui")]
+#[view("ui/ac/evenodd_mask.ui")]
 pub struct EvenOddMask {
     /// 当前聚光灯高亮的卡片索引（对 CARDS 取模）
     pub spot_index: usize,
@@ -81,7 +81,7 @@ impl EvenOddMask {
     /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
     #[callback]
     async fn goto_examples_home(&mut self) {
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
     /// 视图创建：初始化蒙版状态与文案（默认开启蒙版、高亮第 0 张卡片）
@@ -373,12 +373,12 @@ mod tests {
 
     #[test]
     fn evenodd_mask_view_is_registered_and_layout_root() {
-        let v = global_api::create_view("ac/evenodd_mask")
+        let v = global_api::create_view("ui/ac/evenodd_mask")
             .expect("view 'ac/evenodd_mask' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "evenodd_mask empty content");
         // 根为 VLayout（非 Window），原地导航进入/返回
-        assert!(!global_api::check_ui_is_window_root("ac/evenodd_mask"));
+        assert!(!global_api::check_ui_is_window_root("ui/ac/evenodd_mask"));
         // 画布与回调齐备
         assert!(ui.contains("mask_canvas"), "missing mask_canvas");
         assert!(ui.contains("next_spotlight"), "missing next_spotlight callback");

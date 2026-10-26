@@ -43,7 +43,7 @@ VLayout {
 }
 ```
 
-完整示例见 `assets/ac/path_layout.ui`（启动中心「路径布局 PathLayout」分类页：半圆弧按钮组 + 直线 Label 序列）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/path_layout.ui`（启动中心「路径布局 PathLayout」分类页：半圆弧按钮组 + 直线 Label 序列）。
 
 ## PathLayout Attributes
 

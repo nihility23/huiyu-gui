@@ -16,3 +16,6 @@ pub mod asset_image;
 /// 全局静态 API 门面：收敛 WidgetFactory / Application 上无 self、操作进程级全局静态状态的
 /// 静态关联函数，对外提供统一的 `pub` 入口（原方法降级为 `pub(crate)`，内部实现保持不变）。
 pub mod global_api;
+/// 后台任务 → 帧 tick 回投原语：起线程跑阻塞活儿、结果入 FIFO 队列、UI 逐帧取回，
+/// 收敛应用层反复手写的「thread::spawn + static Mutex + 原子脏标记 + tick 取回」样板。
+pub mod task;

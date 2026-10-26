@@ -1,7 +1,8 @@
-//! 设备工作台底座：进程级共享状态 + 设备轮询线程 + 后台任务回投。
+//! 设备工作台底座：进程级共享状态 + 设备轮询线程。
 //!
-//! 状态全部走静态量（与 example/usb.rs 的「static 缓存 + 原子脏标记 + 帧 tick 取回」
-//! 同法）：视图只读缓存、置标记，所有 adb 阻塞调用都发生在后台线程。
+//! 设备表缓存走静态量、置原子脏标记，视图只读缓存、所有 adb 阻塞调用都发生在后台线程。
+//! 一次性操作结果（pair/connect/install 等）的回投不再自造样板，改用框架并发投递原语
+//! [`huiyu_gui::core::common::task`]（`task::spawn` 起线程、帧 tick `task::take_result` 取回）。
 
 pub mod adb;
 pub mod logcat;
@@ -24,8 +25,6 @@ static DEVICES_DIRTY: AtomicBool = AtomicBool::new(false);
 pub static SELECTED: AtomicUsize = AtomicUsize::new(0);
 /// 轮询线程只启动一次。
 static POLL_STARTED: AtomicBool = AtomicBool::new(false);
-/// 后台操作完成文案（pair/connect/install 等，tick 取回写状态栏）。
-pub static PENDING_MSG: Mutex<Option<String>> = Mutex::new(None);
 
 /// 取当前 adb 路径：优先手填/已解析缓存，为空则现场跑一次定位链并缓存。
 pub fn adb_path() -> Option<PathBuf> {
@@ -133,25 +132,17 @@ pub fn step_selected(step: isize) {
     DEVICES_DIRTY.store(true, Ordering::Relaxed);
 }
 
-/// 起后台线程跑一条 adb 流程，完成文案统一进 [`PENDING_MSG`]（tick 取回写状态栏）。
-/// `desc` 会拼在文案前缀，多步骤操作在闭包内自行拼接完整结论。
-pub fn run_in_bg<F>(f: F)
-where
-    F: FnOnce() -> String + Send + 'static,
-{
-    thread::spawn(move || {
-        let msg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-            .unwrap_or_else(|_| "后台任务 panic（详见控制台日志）".to_string());
-        if let Ok(mut guard) = PENDING_MSG.lock() {
-            *guard = Some(msg);
-        }
-    });
+/// 直接按行索引设定选中（点击设备行：Phase 6 交互，替代仅游标 prev/next）。
+/// 越界收敛到最后一台；置脏让 UI 下一 tick 重排高亮。
+pub fn set_selected(idx: usize) {
+    let len = DEVICES.lock().map(|g| g.len()).unwrap_or(0);
+    if len == 0 {
+        return;
+    }
+    SELECTED.store(idx.min(len - 1), Ordering::Relaxed);
+    DEVICES_DIRTY.store(true, Ordering::Relaxed);
 }
 
-/// 取走一条待显示的操作结果文案。
-pub fn take_pending_msg() -> Option<String> {
-    PENDING_MSG.lock().ok().and_then(|mut g| g.take())
-}
 
 /// 设备清单渲染文本（`{{devices_text}}` 绑定；选中项前加 ▶，离线置灰措辞）。
 pub fn render_devices(selected: usize) -> String {
@@ -178,4 +169,55 @@ pub fn render_devices(selected: usize) -> String {
         ));
     }
     out.trim_end().to_string()
+}
+
+/// 设备行项（Phase 6：设备列表由纯文本升级为可点击 `List` 的数据行）。
+/// List 显示读 `value`（见 list.rs `display_value`），`serial` 供二级展示/调试，
+/// `icon` 为选中游标图片路径（选中行 = 箭头图标，其余为空 → 模板 Image 空路径跳过绘制）。
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct DeviceItem {
+    pub value: String,
+    pub serial: String,
+    pub icon: String,
+}
+
+/// 设备表 → 行项列表（选中行带箭头图标游标，离线注明状态）。与 [`render_devices`] 同源，
+/// 供绑定 `{{device_list}}` 的 List 渲染，点击回调回传行索引经 [`set_selected`] 落选。
+pub fn device_rows(selected: usize) -> Vec<DeviceItem> {
+    let Some(guard) = DEVICES.lock().ok() else {
+        return Vec::new();
+    };
+    if guard.is_empty() {
+        // 空态占位行：把配对/连接指引呈现为一行（点击对 len==0 的 set_selected 为无害 no-op）。
+        return vec![DeviceItem {
+            value: "暂无设备：USB 插线并允许调试，或走上方无线配对/连接\n（也可先启动模拟器，emulator-5554 会被自动列出）".to_string(),
+            serial: String::new(),
+            icon: String::new(),
+        }];
+    }
+    guard
+        .iter()
+        .enumerate()
+        .map(|(i, dev)| {
+            let icon = if i == selected { "assets/image/arrow-right-2.png" } else { "" };
+            let state = if dev.state == "device" {
+                dev.kind().label().to_string()
+            } else {
+                format!("{}（{}）", dev.kind().label(), dev.state)
+            };
+            DeviceItem {
+                value: format!("{:>2}. {} · {}\n     {}", i + 1, dev.display_name(), state, dev.serial),
+                serial: dev.serial.clone(),
+                icon: icon.to_string(),
+            }
+        })
+        .collect()
+}
+
+/// 是否存在状态可用（state=="device"）的在线设备（供按钮 `enabled` 绑定）。
+pub fn has_online_device() -> bool {
+    DEVICES
+        .lock()
+        .map(|g| g.iter().any(|d| d.state == "device"))
+        .unwrap_or(false)
 }

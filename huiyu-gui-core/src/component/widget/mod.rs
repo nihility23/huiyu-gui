@@ -56,6 +56,7 @@ pub mod color_picker;
 pub mod cascader;
 pub mod tree_select;
 pub mod textarea;
+pub mod code;
 pub mod rich_text;
 pub mod sprite_animation;
 pub mod frame_animation;

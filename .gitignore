@@ -1,7 +1,7 @@
 target
 /.idea/*
 # mdBook 站点构建产物（mdbook build site 输出）
-/site/_build/
+/huiyu-gui/site/_build/
 
 /.trae/documents/input-property-enhancement.md
 /.trae/documents/select-filterable.md

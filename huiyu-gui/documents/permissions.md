@@ -110,7 +110,7 @@ async fn on_frame_tick(&mut self) {
 }
 ```
 
-完整示例见 `assets/ac/permissions.ui` + `view/permissions.rs`（启动中心「运行期权限」页：三项权限状态、
+完整示例见 `huiyu-gui-example/assets/ui/ac/permissions.ui` + `view/permissions.rs`（启动中心「运行期权限」页：三项权限状态、
 逐个申请、帧回调轮询、打包选项提示）。
 
 ## 权限状态语义

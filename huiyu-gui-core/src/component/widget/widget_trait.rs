@@ -2022,6 +2022,14 @@ impl WidgetRegistry {
                     rich.toolbar_hot = None;
                     self.dirty_widgets.insert(*id);
                 }
+                // Code：可编辑时失焦清除光标/焦点态（编辑回写走 @input，失焦不再补发 @change）
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.is_focused {
+                        code.set_focused(false);
+                        events.push(Event::new(EventType::Blur, *id));
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     if select.is_focused {
                         select.is_focused = false;
@@ -3039,6 +3047,17 @@ impl WidgetRegistry {
                                     events.push(Event::new(EventType::Focus, *id));
                                 }
                             }
+                        }
+                    } else if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                        // Code：非只读时点击聚焦并定位光标；只读则仅滚动、不抢占编辑焦点。
+                        let was_focused = code.is_focused;
+                        if !code.readonly {
+                            code.set_focused(true);
+                            code.set_cursor_from_click(x, y, render);
+                        }
+                        self.dirty_widgets.insert(*id);
+                        if !was_focused && !code.readonly {
+                            events.push(Event::new(EventType::Focus, *id));
                         }
                     } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
@@ -5399,6 +5418,15 @@ impl WidgetRegistry {
                         events.push(Event::new(EventType::Input, *id).with_value(value));
                     }
                 }
+                // Code：聚焦且非只读时接收可打印字符（换行经 handle_key_event 的 Enter 路径）。
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.is_focused && !code.readonly {
+                        code.insert_char(c);
+                        self.dirty_widgets.insert(*id);
+                        let value = code.text.clone();
+                        events.push(Event::new(EventType::Input, *id).with_value(value));
+                    }
+                }
                 if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                     if rich.is_focused {
                         // handle_char_input 内部处理 link 输入态与只读
@@ -5635,6 +5663,16 @@ impl WidgetRegistry {
                         if textarea.handle_key(key, mods) {
                             self.dirty_widgets.insert(*id);
                             let value = textarea.text.clone();
+                            events.push(Event::new(EventType::Input, *id).with_value(value));
+                        }
+                    }
+                }
+                // Code：聚焦时处理退格/删除/回车/Tab/方向键等命名按键（可打印字符走 handle_char_input）。
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.is_focused {
+                        if code.handle_key(key) {
+                            self.dirty_widgets.insert(*id);
+                            let value = code.text.clone();
                             events.push(Event::new(EventType::Input, *id).with_value(value));
                         }
                     }
@@ -6072,6 +6110,15 @@ impl WidgetRegistry {
                             // 内部含 max_scroll_cache 上下界钳制（只钳下界会文字消失）
                             textarea.handle_wheel_scroll(-delta_y);
                         }
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    let (wx, wy) = code.get_position();
+                    let (ww, wh) = code.get_size();
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        // 只读代码视图纵向滚动：delta_y 正值=向上 → scroll_y 减小（内部已钳制 [0, max]）
+                        code.scroll_by(-delta_y);
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -10682,6 +10729,68 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.x, layout.y, layout.width, layout.height, divider.orientation);
             Some(Arc::new(Mutex::new(Box::new(divider) as Box<dyn Widget>)))
         }
+        "Code" => {
+            let mut code = crate::component::widget::code::Code::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(text) = get_attr_string(component, "text")
+                .or_else(|| get_attr_string(component, "value"))
+                .or_else(|| get_attr_string(component, "code"))
+            {
+                code.set_text(&text);
+            }
+            if let Some(lang) = get_attr_string(component, "language")
+                .or_else(|| get_attr_string(component, "lang"))
+            {
+                code.set_language(crate::component::widget::code::CodeLang::from_str(&lang));
+            }
+            if let Some(fs) = get_attr_float(component, "font-size") {
+                code.font_size = fs;
+            }
+            if let Some(lh) = get_attr_float(component, "line-height") {
+                code.line_height = lh;
+            }
+            if let Some(ts) = get_attr_float(component, "tab-size") {
+                code.tab_size = (ts as usize).max(1);
+            }
+            if let Some(v) = get_attr_bool(component, "show-line-numbers") {
+                code.show_line_numbers = v;
+            }
+            if let Some(v) = get_attr_bool(component, "readonly")
+                .or_else(|| get_attr_bool(component, "read-only"))
+            {
+                code.readonly = v;
+            }
+            if let Some(fam) = get_attr_string(component, "font-family") {
+                code.font_family = fam;
+            }
+            if let Some(c) = get_attr_color(component, "background-color") {
+                code.bg = c;
+            }
+            if let Some(c) = get_attr_color(component, "color") {
+                code.fg = c;
+            }
+            if let Some(c) = get_attr_color(component, "keyword-color") {
+                code.keyword_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "string-color") {
+                code.string_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "comment-color") {
+                code.comment_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "number-color") {
+                code.number_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "type-color") {
+                code.type_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "func-color") {
+                code.func_color = c;
+            }
+            tracing::debug!("Created Code lang={:?} size ({}, {})", code.lang, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(code) as Box<dyn Widget>)))
+        }
         "Tooltip" => {
             let mut tooltip = crate::component::widget::tooltip::Tooltip::new();
             tooltip.x = layout.x;
@@ -12575,17 +12684,24 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             Some(Arc::new(Mutex::new(Box::new(sd) as Box<dyn Widget>)))
         }
         "ToolBar" => {
-            use crate::component::widget::tool_bar::ToolBar;
+            use crate::component::widget::tool_bar::{ToolBar, ToolBarButton};
             let mut tb = ToolBar::new(layout.x, layout.y, layout.width.max(200.0), if layout.height > 1.0 { layout.height } else { 40.0 });
+            if let Some(bw) = get_attr_float(component, "button-width") {
+                tb.button_width = bw;
+            }
             let mut idx = 0usize;
             for child in &component.children {
                 if child.tag == "ToolButton" {
                     let label = get_attr_string(child, "label").unwrap_or_default();
-                    let icon = get_attr_string(child, "icon").and_then(|s| s.chars().next());
-                    match icon {
-                        Some(ic) => tb.add_button_with_icon(&label, ic, idx),
-                        None => tb.add_button(&label, idx),
-                    }
+                    // icon 值单字符按字符图标渲染，多字符视为图片资源路径（构建期解码缓存）。
+                    let btn = match get_attr_string(child, "icon") {
+                        Some(s) if s.chars().count() == 1 => {
+                            ToolBarButton::new(&label, idx).with_icon(s.chars().next().unwrap())
+                        }
+                        Some(s) => ToolBarButton::new(&label, idx).with_icon_src(&s),
+                        None => ToolBarButton::new(&label, idx),
+                    };
+                    tb.buttons.push(btn);
                     if let Some(h) = get_attr_string(child, "@click") {
                         if let Some(btn) = tb.buttons.last_mut() {
                             btn.click_handler = Some(h);

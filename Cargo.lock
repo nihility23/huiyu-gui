@@ -2282,6 +2282,7 @@ name = "huiyu-gui-designer"
 version = "0.1.0"
 dependencies = [
  "huiyu-gui",
+ "huiyu-gui-build",
  "tracing",
  "tracing-subscriber",
 ]

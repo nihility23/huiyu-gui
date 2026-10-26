@@ -38,8 +38,8 @@ async fn close_drawer(&mut self) {
 }
 ```
 
-完整示例见组件示例库「侧滑抽屉 Drawer」一页：页面片段 `assets/ac/drawer.ui`，抽屉本体声明在
-`assets/ac/all_components.ui` 的 shell 根部，回调在 `huiyu-gui-example/src/view/all_components.rs`。
+完整示例见组件示例库「侧滑抽屉 Drawer」一页：页面片段 `huiyu-gui-example/assets/ui/ac/drawer.ui`，抽屉本体声明在
+`huiyu-gui-example/assets/ui/ac/all_components.ui` 的 shell 根部，回调在 `huiyu-gui-example/src/view/all_components.rs`。
 （Drawer 本体须放在 shell 根 / 页面根，不能放进 `content_slot` 这类会局部重建的插槽。）
 
 ## Drawer Attributes

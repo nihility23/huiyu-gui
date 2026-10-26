@@ -103,7 +103,7 @@ fn clear_pending() {
 }
 
 /// 运行期权限视图模型
-#[view("ac/permissions.ui")]
+#[view("ui/ac/permissions.ui")]
 pub struct PermissionsView {
     /// 顶栏：已授予数量（`{{count_text}}` 绑定）
     pub count_text: String,
@@ -218,7 +218,7 @@ impl PermissionsView {
     /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
     #[callback]
     async fn goto_examples_home(&mut self) {
-        global_api::get_instance().navigate_to_view_in_place("ac/launcher");
+        global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
     /// 视图创建：进入即查询一次三项权限
@@ -309,12 +309,12 @@ mod tests {
 
     #[test]
     fn permissions_view_is_registered_and_layout_root() {
-        let v = global_api::create_view("ac/permissions")
+        let v = global_api::create_view("ui/ac/permissions")
             .expect("view 'ac/permissions' not registered");
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "permissions empty content");
         // 根为 VLayout（非 Window），原地导航进入/返回
-        assert!(!global_api::check_ui_is_window_root("ac/permissions"));
+        assert!(!global_api::check_ui_is_window_root("ui/ac/permissions"));
         for cb in [
             "refresh_permissions",
             "request_network",

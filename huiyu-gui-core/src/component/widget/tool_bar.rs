@@ -1,6 +1,17 @@
+use std::sync::Arc;
+
 pub struct ToolBarButton {
     pub label: String,
     pub icon: Option<char>,
+    /// 图片图标资源路径（可选）。设置后优先于 `icon` 字符模式，
+    /// 渲染时与 label 文本并排整体居中（同 Button 的图标+文本排布语义）。
+    pub icon_src: Option<String>,
+    /// 已解码的图标 RGBA 位图（构建期加载缓存，避免逐帧解码）
+    icon_data: Option<Arc<Vec<u8>>>,
+    /// 图标源图宽（像素）
+    icon_img_w: u32,
+    /// 图标源图高（像素）
+    icon_img_h: u32,
     pub is_hovered: bool,
     pub is_pressed: bool,
     pub is_enabled: bool,
@@ -14,6 +25,10 @@ impl ToolBarButton {
         Self {
             label: label.to_string(),
             icon: None,
+            icon_src: None,
+            icon_data: None,
+            icon_img_w: 0,
+            icon_img_h: 0,
             is_hovered: false,
             is_pressed: false,
             is_enabled: true,
@@ -24,6 +39,22 @@ impl ToolBarButton {
 
     pub fn with_icon(mut self, icon: char) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// 设置图片图标：解码位图并缓存。加载失败时不绘制图标（回退为纯文本按钮）。
+    pub fn with_icon_src(mut self, path: &str) -> Self {
+        self.icon_src = Some(path.to_string());
+        match crate::common::asset_image::load_rgba(path) {
+            Some(d) => {
+                self.icon_img_w = d.width;
+                self.icon_img_h = d.height;
+                self.icon_data = Some(d.data);
+            }
+            None => {
+                tracing::warn!("ToolBar 图标加载失败: {}", path);
+            }
+        }
         self
     }
 
@@ -55,7 +86,8 @@ pub struct ToolBar {
     pub height: f32,
     pub buttons: Vec<ToolBarButton>,
     pub is_focused: bool,
-    button_width: f32,
+    /// 单个按钮的统一宽度（命中/悬停/渲染共用；DSL `button-width` 可调）
+    pub button_width: f32,
     spacing: f32,
 }
 
@@ -177,7 +209,22 @@ impl ToolBar {
                 Color::rgb(100, 100, 110)
             };
 
-            if let Some(icon) = btn.icon {
+            // 内容排布优先级：图片图标（可并排文本）> 字符图标 > 纯文本，均在按钮宽度内居中。
+            const ICON_SIZE: f32 = 16.0;
+            if let Some(ref data) = btn.icon_data {
+                let gap = if btn.label.is_empty() { 0.0 } else { 6.0 };
+                let label_w = if btn.label.is_empty() { 0.0 } else { render.get_text_width(&btn.label, 12.0) };
+                let group_w = ICON_SIZE + gap + label_w;
+                let sx = x_offset + ((self.button_width - group_w) / 2.0).max(0.0);
+                let iy = self.y + (self.height - ICON_SIZE) / 2.0;
+                render.draw_image(data, btn.icon_img_w, btn.icon_img_h, sx, iy, ICON_SIZE, ICON_SIZE);
+                if label_w > 0.0 {
+                    let text = Text::new((sx + ICON_SIZE + gap) as i32, (self.y + (self.height - 12.0) / 2.0) as i32, btn.label.clone())
+                        .with_font(Font::new("Microsoft YaHei".to_string(), 12.0));
+                    let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                    render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
+                }
+            } else if let Some(icon) = btn.icon {
                 let text = Text::new((x_offset + 12.0) as i32, (self.y + (self.height - 14.0) / 2.0) as i32, icon.to_string())
                     .with_font(Font::new("Microsoft YaHei".to_string(), 14.0));
                 let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));

@@ -578,15 +578,22 @@ fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Id
 /// 读取后展开其中的 `Include` 标签（递归引用其它 .ui 文件内容），
 /// 相对路径以当前 .ui 文件所在目录为基准解析。展开结果被烤入 `ui_str`，
 /// 使编译期烤入与回调 handler 收集均覆盖 include 内容。
+///
+/// 路径解析顺序：先 `<crate 父目录>/assets/<name>`（workspace 公共资源惯例），
+/// 命中不到再回退 `<crate 自身>/assets/<name>`（资源随 crate 归档，如 designer/example）。
 fn read_ui_file(ui_file_name: &str) -> Result<String, String> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
         .map_err(|e| format!("Failed to get CARGO_MANIFEST_DIR: {}", e))?;
-    let ui_path = Path::new(&manifest_dir)
+    let siblings = Path::new(&manifest_dir)
         .parent()
-        .ok_or_else(|| "Failed to get parent directory".to_string())?
-        .join("assets")
-        .join(ui_file_name);
-    let content = fs::read_to_string(&ui_path)
+        .map(|p| p.join("assets").join(ui_file_name));
+    let own = Path::new(&manifest_dir).join("assets").join(ui_file_name);
+    let ui_path = [siblings.as_deref(), Some(own.as_path())]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file())
+        .ok_or_else(|| format!("Failed to get UI file: {:?} or {:?}", siblings, own))?;
+    let content = fs::read_to_string(ui_path)
         .map_err(|e| format!("Failed to read UI file '{}': {}", ui_path.display(), e))?;
     let base_dir = ui_path.parent().unwrap_or(Path::new("."));
     huiyu_gui_ui::tree::include::expand_includes(&content, base_dir)

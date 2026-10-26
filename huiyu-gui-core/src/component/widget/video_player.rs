@@ -1328,7 +1328,7 @@ mod tests {
     use super::*;
 
     /// VP9 引擎路径 headless dump（常驻 rusty_vp9，同 dump_mjpeg 惯例，`#[ignore]`）。
-    /// 前置：`assets/video/oceans.mp4` → ffmpeg 转 `target/oxi_dump/oceans_vp9.webm`。
+    /// 前置：`huiyu-gui-example/assets/video/oceans.mp4` → ffmpeg 转 `target/oxi_dump/oceans_vp9.webm`。
     /// 运行：cargo test -p huiyu-gui-core dump_vp9 -- --nocapture --ignored
     #[test]
     #[ignore]
@@ -1374,7 +1374,7 @@ mod tests {
 
     /// MJPEG 引擎路径 headless dump（`#[ignore]`）：验证自写 `mkv_demux` 抽取 V_MJPEG 轨
     /// + `rusty_jpeg` 逐帧无状态解码出帧链路（**已解绑 oximedia**，默认无 feature 构建即可出帧）。
-    /// 前置：`assets/video/oceans.mp4` → ffmpeg 转 `target/oxi_dump/oceans_mjpeg.mkv`（单 MJPEG 视频轨）。
+    /// 前置：`huiyu-gui-example/assets/video/oceans.mp4` → ffmpeg 转 `target/oxi_dump/oceans_mjpeg.mkv`（单 MJPEG 视频轨）。
     /// 运行：cargo test -p huiyu-gui-core dump_mjpeg -- --nocapture --ignored
     #[test]
     #[ignore]
@@ -1410,7 +1410,7 @@ mod tests {
         assert!(decoded > 0, "MJPEG 应经 rusty_jpeg 至少解出一帧");
     }
 
-    /// 诊断用：解封装 + 解码 assets/video/oceans.mp4，把若干帧转 RGBA 存为 PNG，
+    /// 诊断用：解封装 + 解码 huiyu-gui-example/assets/video/oceans.mp4，把若干帧转 RGBA 存为 PNG，
     /// 用于隔离「花屏」究竟来自 rusty_h264 解码 / 我们的取帧-转换链路 / 还是渲染层。
     /// 运行：cargo test -p huiyu-gui-core dump_oceans -- --nocapture
     #[test]
@@ -1418,7 +1418,7 @@ mod tests {
     fn dump_oceans_frames() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let ws = manifest.parent().unwrap();
-        let input = ws.join("assets/video/oceans.mp4");
+        let input = ws.join("huiyu-gui-example/assets/video/oceans.mp4");
         let out_dir = ws.join("target/video_dump");
         std::fs::create_dir_all(&out_dir).unwrap();
 
@@ -1507,7 +1507,7 @@ mod tests {
     /// 若画面干净 → 说明问题在我们的 demux/取帧链路，需回查集成。
     ///
     /// 前置：先执行
-    ///   ffmpeg -y -i assets/video/oceans.mp4 -c:v copy -bsf:v h264_mp4toannexb -an target/video_dump/oceans.h264
+    ///   ffmpeg -y -i huiyu-gui-example/assets/video/oceans.mp4 -c:v copy -bsf:v h264_mp4toannexb -an target/video_dump/oceans.h264
     /// 运行：cargo test -p huiyu-gui-core dump_annexb -- --nocapture --ignored
     #[test]
     #[ignore]

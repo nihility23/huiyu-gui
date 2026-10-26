@@ -72,7 +72,7 @@ async fn start_record(&mut self) {
 }
 ```
 
-完整示例见 `assets/ac/microphone.ui` + `view/microphone.rs`（启动中心「麦克风采集」页：设备枚举 / 打开关闭 / 切换设备 / 实时三电平表（原始 RMS、峰值、送出电平）/ 软静音与增益 / 推送 sink 计数 / 权限状态 / WAV 录音）。
+完整示例见 `huiyu-gui-example/assets/ui/ac/microphone.ui` + `view/microphone.rs`（启动中心「麦克风采集」页：设备枚举 / 打开关闭 / 切换设备 / 实时三电平表（原始 RMS、峰值、送出电平）/ 软静音与增益 / 推送 sink 计数 / 权限状态 / WAV 录音）。
 
 ## Microphone API（global_api 门面函数，按 `id` 多路管理）
 
