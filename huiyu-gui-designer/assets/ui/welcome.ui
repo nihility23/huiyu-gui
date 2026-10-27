@@ -5,7 +5,7 @@
 # 原地切换到工作台视图（ui/main），工作台 on_create 消费工程根并展示左侧项目树。交互见 WelcomeView。
 # 配色对齐原型：bg #12141a / panel #1b1e26 / panel2 #22262f / border #2e3340 / accent #2f81f7。
 Window {
-    title: "Huiyu-gui-designer"
+    title: "Huiyu-gui-designer — 欢迎"
     width: 1280px
     height: 840px
     min-width: 1020px
@@ -18,7 +18,7 @@ Window {
         space: 0
         background-color: #12141a
 
-        # ===== 品牌标题栏 =====
+        # ===== 品牌标题栏（目标稿：标题 + 菜单 + 搜索胶囊同行）=====
         HLayout {
             width: match_parent
             height: 36px
@@ -28,50 +28,137 @@ Window {
             v-align: center
             background-color: #0d0f14
             Image { src: "assets/image/huiyu.png" width: 18px height: 18px }
-            Label { text: "Huiyu-gui-designer" font-size: 12.5px font-weight: bold color: #4a94ff width: wrap_content height: wrap_content }
-            Label { text: "" width: 0 height: wrap_content weight: 1 }
-            Label { text: "🔍 搜索命令…    Ctrl+K" font-size: 12px color: #8b93a3 width: wrap_content height: wrap_content }
+            Label { text: "Huiyu-gui-designer — 欢迎" font-size: 12.5px font-weight: bold color: #d7dce4 width: wrap_content height: wrap_content }
+            # 菜单栏内联在标题栏；菜单结构对齐原型 Huiyu-gui-designer.html MENUS.main
+            # （文件/编辑/视图/工具/构建/调试/窗口/帮助；含级联子菜单与勾选项；
+            #  欢迎页无工作台上下文，非导航类项统一路由 on_menu_todo 占位提示）
+            MenuBar {
+                id: "home_menu"
+                width: 0
+                height: 28px
+                weight: 1
+                font-size: 13px
+                item-padding: 32px
+                background-color: #0d0f14
+                Menu { label: "文件"
+                    MenuItem { label: "新建文件或项目…" shortcut: "Ctrl+N" @click: "on_menu_new" }
+                    MenuItem { label: "新建文件…" @click: "on_menu_todo" }
+                    MenuSeparator { }
+                    MenuItem { label: "打开文件或项目…" shortcut: "Ctrl+O" @click: "on_menu_open" }
+                    Menu { label: "打开最近的文件"
+                        MenuItem { label: "huiyu-gui-designer · src/main.rs" @click: "on_menu_todo" }
+                        MenuItem { label: "huiyu-gui-example · assets/ui" @click: "on_menu_todo" }
+                        MenuItem { label: "huiyu-gui-core · Cargo.toml" @click: "on_menu_todo" }
+                    }
+                    Menu { label: "打开最近的项目"
+                        MenuItem { label: "huiyu-gui-designer（今天 10:24）" @click: "wl_projects" }
+                        MenuItem { label: "huiyu-gui-example（昨天 18:02）" @click: "wl_examples" }
+                    }
+                    MenuSeparator { }
+                    MenuItem { label: "保存" shortcut: "Ctrl+S" @click: "on_menu_todo" }
+                    MenuItem { label: "全部保存" shortcut: "Ctrl+Shift+S" @click: "on_menu_todo" }
+                    MenuSeparator { }
+                    MenuItem { label: "关闭项目" @click: "on_menu_todo" }
+                    MenuItem { label: "退出" shortcut: "Ctrl+Q" @click: "on_menu_exit" }
+                }
+                Menu { label: "编辑"
+                    MenuItem { label: "撤销" shortcut: "Ctrl+Z" @click: "on_menu_todo" }
+                    MenuItem { label: "重做" shortcut: "Ctrl+Shift+Z" @click: "on_menu_todo" }
+                    MenuSeparator { }
+                    MenuItem { label: "剪切" shortcut: "Ctrl+X" @click: "on_menu_todo" }
+                    MenuItem { label: "复制" shortcut: "Ctrl+C" @click: "on_menu_todo" }
+                    MenuItem { label: "粘贴" shortcut: "Ctrl+V" @click: "on_menu_todo" }
+                    MenuSeparator { }
+                    MenuItem { label: "查找/替换" shortcut: "Ctrl+F" @click: "on_menu_todo" }
+                    MenuItem { label: "首选项…" @click: "on_menu_todo" }
+                }
+                Menu { label: "视图"
+                    MenuItem { label: "放大" shortcut: "Ctrl++" @click: "on_menu_todo" }
+                    MenuItem { label: "缩小" shortcut: "Ctrl+-" @click: "on_menu_todo" }
+                    MenuItem { label: "重置缩放" shortcut: "Ctrl+0" @click: "on_menu_todo" }
+                    MenuSeparator { }
+                    MenuItem { label: "显示侧边栏" shortcut: "Ctrl+B" checked: true @click: "on_menu_todo" }
+                    MenuItem { label: "全屏" shortcut: "F11" @click: "on_menu_todo" }
+                    Menu { label: "视图(VIEWS)"
+                        MenuItem { label: "问题" checked: true @click: "on_menu_todo" }
+                        MenuItem { label: "编译输出" checked: true @click: "on_menu_todo" }
+                        MenuItem { label: "符号查找" checked: true @click: "on_menu_todo" }
+                    }
+                }
+                Menu { label: "工具"
+                    MenuItem { label: "外部 → 配置…" @click: "on_menu_todo" }
+                    MenuSeparator { }
+                    MenuItem { label: "选项…" @click: "on_menu_todo" }
+                }
+                Menu { label: "构建"
+                    MenuItem { label: "构建项目" shortcut: "Ctrl+B" @click: "on_menu_todo" }
+                    MenuItem { label: "重新构建所有项目" @click: "on_menu_todo" }
+                    MenuItem { label: "清理项目" @click: "on_menu_todo" }
+                    MenuSeparator { }
+                    MenuItem { label: "部署" @click: "on_menu_todo" }
+                    MenuItem { label: "运行" shortcut: "Ctrl+R" @click: "on_menu_todo" }
+                }
+                Menu { label: "调试"
+                    MenuItem { label: "开始调试" shortcut: "F5" @click: "on_menu_todo" }
+                    MenuItem { label: "切换断点" shortcut: "F9" @click: "on_menu_todo" }
+                    MenuItem { label: "单步跳过" shortcut: "F10" @click: "on_menu_todo" }
+                    MenuItem { label: "停止" shortcut: "Shift+F5" @click: "on_menu_todo" }
+                }
+                Menu { label: "窗口"
+                    MenuItem { label: "重置窗口布局" @click: "on_menu_todo" }
+                    MenuSeparator { }
+                    MenuItem { label: "主编辑工作区" shortcut: "1" @click: "on_menu_todo" }
+                    MenuItem { label: "设计模式" shortcut: "2" @click: "on_menu_todo" }
+                    MenuItem { label: "新建项目向导" shortcut: "3" @click: "on_menu_new" }
+                    MenuItem { label: "调试模式" shortcut: "4" @click: "on_menu_todo" }
+                    MenuItem { label: "欢迎页" shortcut: "5" @click: "wl_welcome" }
+                }
+                Menu { label: "帮助"
+                    MenuItem { label: "欢迎模式" @click: "wl_welcome" }
+                    MenuItem { label: "快捷键速查" shortcut: "Ctrl+Shift+K" @click: "on_menu_todo" }
+                    MenuSeparator { }
+                    MenuItem { label: "报告 Bug…" @click: "on_menu_todo" }
+                    MenuItem { label: "关于 Huiyu-gui-designer…" @click: "on_menu_about" }
+                }
+            }
+            # 搜索命令占位（原型 🔍 搜索框 → search.png 图标；cosmic-text 不渲染 emoji）
+            HLayout { width: wrap_content height: 24px space: 6px padding-left: 10px padding-right: 10px v-align: center background-color: #1b1e26 border: 1px solid #2e3340 border-radius: 6px
+                Image { src: "assets/image/search.png" width: 13px height: 13px }
+                Label { text: "搜索命令…" font-size: 12px color: #8b93a3 width: wrap_content height: wrap_content }
+                Label { text: "Ctrl+K" font-size: 11px color: #5c6472 width: wrap_content height: wrap_content }
+            }
         }
 
-        # ===== 菜单栏（首页精简：文件 / 帮助）=====
-        MenuBar {
-            id: "home_menu"
-            width: match_parent
-            height: 30px
-            background-color: #1b1e26
-            Menu { label: "文件"
-                MenuItem { label: "新建项目" shortcut: "Ctrl+N" @click: "on_menu_new" }
-                MenuItem { label: "打开项目" shortcut: "Ctrl+O" @click: "on_menu_open" }
-                MenuSeparator { }
-                MenuItem { label: "退出" shortcut: "Ctrl+Q" @click: "on_menu_exit" }
-            }
-            Menu { label: "帮助"
-                MenuItem { label: "关于 Huiyu-gui-designer" @click: "on_menu_about" }
-            }
-        }
-
-        # ===== 主体：复用首页内容（左导航 + 右内容区），weight 占满剩余空间 =====
-        VLayout {
+        # ===== 主体：首页内容（左导航 + 右内容区），weight 占满剩余空间；左侧 48px 由框架常驻层让位 =====
+        HLayout {
             width: match_parent
             height: 0
             weight: 1
             space: 0
             background-color: #12141a
-            Include { src: "pages/home.ui" }
+            VLayout {
+                width: 0
+                height: match_parent
+                weight: 1
+                space: 0
+                Include { src: "pages/home.ui" }
+            }
         }
 
-        # ===== 底部状态栏 =====
+        # ===== 底部状态栏（目标稿：红点 + 状态 + 右侧版本 / 在线提示）=====
         HLayout {
             width: match_parent
             height: 26px
-            space: 14px
+            space: 10px
             padding-left: 12px
             padding-right: 12px
             v-align: center
             background-color: #1b1e26
+            Image { src: "assets/image/red-dot.png" width: 8px height: 8px }
             Label { text: "欢迎" font-size: 11.5px color: #4a94ff width: wrap_content height: wrap_content }
             Label { text: {{home_status}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
-            Label { text: "Huiyu GUI · 桌面 Debug" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
+            Label { text: "Huiyu GUI · 桌面 Debug" font-size: 11.5px color: #d7dce4 width: wrap_content height: wrap_content }
+            Label { text: "在线: 文档与更新可用" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
         }
     }
 }

@@ -28,18 +28,16 @@ Window {
             background-color: #0d0f14
             Image { src: "assets/image/huiyu.png" width: 18px height: 18px }
             Label { text: "Huiyu-gui-designer" font-size: 12.5px font-weight: bold color: #4a94ff width: wrap_content height: wrap_content }
-            Label { text: {{status_mode}} font-size: 11.5px color: #5c6472 width: wrap_content height: wrap_content }
-            Label { text: "" width: 0 height: wrap_content weight: 1 }
-            Label { text: "🔍 搜索命令…    Ctrl+K" font-size: 12px color: #8b93a3 width: wrap_content height: wrap_content }
-        }
-
-        # ===== 菜单栏 =====
-        MenuBar {
-            id: "main_menu"
-            width: match_parent
-            height: 30px
-            background-color: #1b1e26
-            Menu { label: "文件"
+            # 菜单栏内联在顶部标题栏（与其他视图统一位置，对齐原型 titlebar 内的 menubar）
+            MenuBar {
+                id: "main_menu"
+                width: 0
+                height: 28px
+                weight: 1
+                font-size: 13px
+                item-padding: 32px
+                background-color: #0d0f14
+                Menu { label: "文件"
                 MenuItem { label: "新建项目" shortcut: "Ctrl+N" @click: "mode_wizard" }
                 MenuItem { label: "打开项目" shortcut: "Ctrl+O" @click: "on_menu_open" }
                 MenuItem { label: "保存" shortcut: "Ctrl+S" @click: "on_menu_save" }
@@ -73,9 +71,11 @@ Window {
             Menu { label: "帮助"
                 MenuItem { label: "关于 Huiyu-gui-designer" @click: "on_menu_about" }
             }
+            }
+            Label { text: "搜索命令…    Ctrl+K" font-size: 12px color: #8b93a3 width: wrap_content height: wrap_content }
         }
 
-        # ===== 主体：左项目 | 中编辑器 | 右符号查找 | 远右预览 =====
+        # ===== 主体：左项目 | 中编辑器 | 右符号查找 | 远右预览（左侧 48px 由框架常驻层让位）=====
         HLayout {
             width: match_parent
             height: 0

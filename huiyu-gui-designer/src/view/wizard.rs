@@ -20,6 +20,8 @@ impl WizardView {
     async fn on_create(&mut self) {
         debug!("[Wizard] view created");
         self.status = "新建应用项目：选择模板 → 名称与路径 → 构建套件 → 版本控制。".to_string();
+        // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护。
+        // 本视图的 nav_* 回调仍供顶部「窗口」菜单项导航使用（非 rail 专用，按实际保留）。
     }
 
     /// 返回首页（`ui/welcome`）。
@@ -38,5 +40,26 @@ impl WizardView {
     #[callback]
     async fn on_menu_new(&mut self) {
         global_api::get_instance().navigate_to_view_in_place("ui/main");
+    }
+
+    // ===== Activity Bar（pages/activity_bar.ui）导航：当前页（向导）仅刷新，其余原地切换 =====
+
+    #[callback]
+    async fn nav_welcome(&mut self) {
+        global_api::get_instance().navigate_to_view_in_place("ui/welcome");
+    }
+    #[callback]
+    async fn nav_edit(&mut self) {
+        global_api::get_instance().navigate_to_view_in_place("ui/main");
+    }
+    #[callback]
+    async fn nav_designer(&mut self) {
+        global_api::get_instance().navigate_to_view_in_place("ui/designer");
+    }
+    #[callback]
+    async fn nav_wizard(&mut self) {}
+    #[callback]
+    async fn nav_debug(&mut self) {
+        global_api::get_instance().navigate_to_view_in_place("ui/debug");
     }
 }

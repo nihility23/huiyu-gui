@@ -88,6 +88,17 @@ pub fn register_view_factory(ui_name: &str, factory: fn() -> Box<dyn View>) {
     WidgetFactory::register_view_factory(ui_name, factory)
 }
 
+/// 停靠方位（转发 [`crate::ui::persistent_layer::Dock`]）：供 `configure` 阶段声明常驻层停靠侧与条带厚度。
+pub use crate::ui::persistent_layer::Dock;
+
+/// 登记框架级「常驻导航层」（Rail）规格：由框架独占、跨 `navigate_to_view` 不销毁的一个常驻子视图。
+///
+/// 通常在应用装配阶段（`configure`）调用一次，仅登记 ui_name + 停靠方位；真正的 RailView
+/// 实例在首次有真实窗口尺寸时由框架惰性构建（见 [`WidgetFactory::ensure_persistent_layer`]）。
+pub fn set_persistent_layer(ui_name: &str, dock: Dock) {
+    WidgetFactory::set_persistent_layer_spec(ui_name, dock)
+}
+
 // ==================== 视图注册表查询 ====================
 
 /// 取指定视图的 `ViewRef` 句柄（转发 [`WidgetFactory::get_view_ref`]）。

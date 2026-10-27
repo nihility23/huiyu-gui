@@ -18,11 +18,15 @@ mod project;
 mod view;
 
 use huiyu_gui::core::app::app::Application;
+use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::theme::{set_theme_by_type, ThemeType};
 
-/// 装配：深色主题（IDE 工作台风格）。
+/// 装配：深色主题（IDE 工作台风格）+ 声明框架常驻导航层（左侧 48px Activity Bar）。
 fn configure(_app: &mut Application) {
     set_theme_by_type(ThemeType::DarkGray);
+    // 常驻导航层（Rail）：由框架独占、跨导航不销毁，停靠左侧 48px 条带；
+    // 首次有真实窗口尺寸时框架按此规格惰性构建 `ui/rail` 视图并自动让内容内缩。
+    global_api::set_persistent_layer("ui/rail", global_api::Dock::Left(48.0));
 }
 
 /// 桌面日志初始化：开发工具保留控制台，日志直接可见（不打 windows_subsystem）。

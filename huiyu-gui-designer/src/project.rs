@@ -110,11 +110,27 @@ pub fn scan_dir(dir: &Path, depth: usize) -> Vec<ProjectNode> {
 #[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct OpenFileItem {
     pub value: String,
+    /// 显示名（与 `value` 镜像）：模板 `$name` 字段回退不统一，显式提供保证各 List 行稳定渲染。
+    pub name: String,
     pub path: String,
+    /// 类型徽标芯片文本（首页最近项目行：「Rust」/「.ui」；编辑器已打开列表不用）。
+    pub tag: String,
+    /// 最近打开时间描述（首页最近项目行：「今天 10:24」等；空则不显）。
+    pub time: String,
 }
 impl OpenFileItem {
     pub fn new(name: &str, path: &str) -> OpenFileItem {
-        OpenFileItem { value: name.to_string(), path: path.to_string() }
+        OpenFileItem { value: name.to_string(), name: name.to_string(), path: path.to_string(), ..Default::default() }
+    }
+    /// 带类型芯片与时间文本的构造（首页最近项目专用）。
+    pub fn with_meta(name: &str, path: &str, tag: &str, time: &str) -> OpenFileItem {
+        OpenFileItem {
+            value: name.to_string(),
+            name: name.to_string(),
+            path: path.to_string(),
+            tag: tag.to_string(),
+            time: time.to_string(),
+        }
     }
 }
 

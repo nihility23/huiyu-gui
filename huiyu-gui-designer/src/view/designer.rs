@@ -78,6 +78,7 @@ impl DesignerView {
     /// 视图创建：播种组件箱 + 默认画布 + 初始文案（预览注入延后到首帧 tick）。
     async fn on_create(&mut self) {
         debug!("[Designer] view created");
+        // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护。
         self.palette = design::PALETTE
             .iter()
             .map(|(label, tag)| PaletteItem::new(label, tag))

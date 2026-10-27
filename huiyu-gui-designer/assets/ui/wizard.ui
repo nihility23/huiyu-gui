@@ -29,12 +29,43 @@ Window {
             Image { src: "assets/image/huiyu.png" width: 18px height: 18px }
             Label { text: "Huiyu-gui-designer" font-size: 12.5px font-weight: bold color: #4a94ff width: wrap_content height: wrap_content }
             Label { text: "新建项目" font-size: 11.5px color: #5c6472 width: wrap_content height: wrap_content }
-            Label { text: "" width: 0 height: wrap_content weight: 1 }
+            # 菜单栏内联在顶部标题栏（与其他视图统一位置，常驻顶部）
+            MenuBar {
+                id: "wizard_menu"
+                width: 0
+                height: 28px
+                weight: 1
+                font-size: 13px
+                item-padding: 32px
+                background-color: #0d0f14
+                Menu { label: "文件"
+                    MenuItem { label: "返回首页" shortcut: "Ctrl+H" @click: "go_home" }
+                    MenuItem { label: "进入工作区" @click: "on_menu_new" }
+                }
+                Menu { label: "视图"
+                    MenuItem { label: "欢迎页" @click: "nav_welcome" }
+                    MenuItem { label: "主编辑工作区" @click: "nav_edit" }
+                    MenuItem { label: "设计模式" @click: "nav_designer" }
+                    MenuItem { label: "调试模式" @click: "nav_debug" }
+                }
+            }
             Button { text: "返回首页" width: 88px height: 24px font-size: 12px color: #8b93a3 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "go_home" }
         }
 
-        # ===== 主体：复用向导片段 =====
-        Include { src: "pages/wizard.ui" }
+        # ===== 主体：向导片段（左侧 48px 由框架常驻层让位）=====
+        HLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 0
+            VLayout {
+                width: 0
+                height: match_parent
+                weight: 1
+                space: 0
+                Include { src: "pages/wizard.ui" }
+            }
+        }
 
         # ===== 底部状态栏 =====
         HLayout {

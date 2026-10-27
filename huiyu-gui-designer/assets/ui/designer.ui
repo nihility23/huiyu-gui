@@ -29,18 +29,16 @@ Window {
             Image { src: "assets/image/huiyu.png" width: 18px height: 18px }
             Label { text: "Huiyu-gui-designer" font-size: 12.5px font-weight: bold color: #4a94ff width: wrap_content height: wrap_content }
             Label { text: "设计模式" font-size: 11.5px color: #5c6472 width: wrap_content height: wrap_content }
-            Label { text: "" width: 0 height: wrap_content weight: 1 }
-            Button { text: "返回工作区" width: 96px height: 24px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "back_to_workbench" }
-            Button { text: "首页" width: 60px height: 24px font-size: 12px color: #8b93a3 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "go_home" }
-        }
-
-        # ===== 菜单栏 =====
-        MenuBar {
-            id: "design_menu"
-            width: match_parent
-            height: 30px
-            background-color: #1b1e26
-            Menu { label: "文件"
+            # 菜单栏内联在顶部标题栏（与其他视图统一位置）
+            MenuBar {
+                id: "design_menu"
+                width: 0
+                height: 28px
+                weight: 1
+                font-size: 13px
+                item-padding: 32px
+                background-color: #0d0f14
+                Menu { label: "文件"
                 MenuItem { label: "返回工作区" shortcut: "Ctrl+W" @click: "back_to_workbench" }
                 MenuItem { label: "返回首页" shortcut: "Ctrl+H" @click: "go_home" }
                 MenuSeparator { }
@@ -52,19 +50,28 @@ Window {
                 MenuSeparator { }
                 MenuItem { label: "清空画布" @click: "clear_canvas" }
             }
+            }
+            Button { text: "返回工作区" width: 96px height: 24px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "back_to_workbench" }
+            Button { text: "首页" width: 60px height: 24px font-size: 12px color: #8b93a3 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "go_home" }
         }
 
-        # ===== 主体：复用设计器三栏片段 =====
-        VLayout {
+        # ===== 主体：设计器三栏片段（左侧 48px 由框架常驻层让位）=====
+        HLayout {
             width: match_parent
             height: 0
             weight: 1
             space: 0
-            Include { src: "pages/designer.ui" }
-            # 一次性初始化 tick：视图构建完成后注入画布预览，随后自动停帧。
-            FrameAnimation {
-                running: {{init_running}}
-                @triggered: "on_init_tick"
+            VLayout {
+                width: 0
+                height: match_parent
+                weight: 1
+                space: 0
+                Include { src: "pages/designer.ui" }
+                # 一次性初始化 tick：视图构建完成后注入画布预览，随后自动停帧。
+                FrameAnimation {
+                    running: {{init_running}}
+                    @triggered: "on_init_tick"
+                }
             }
         }
 

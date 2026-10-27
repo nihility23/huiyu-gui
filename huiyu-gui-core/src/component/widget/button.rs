@@ -50,6 +50,10 @@ pub struct Button {
     /// 按钮是否被禁用（禁用时不可交互）
     #[bind(skip)]
     pub is_disabled: bool,
+    /// 按钮是否处于【选中/激活】态（`:active`）：由框架常驻导航层经 `active-group` 单选管理，
+    /// 非模型字段、不参与数据绑定。高亮优先级压在 `:hover` 之上（悬停不覆盖当前项高亮）。
+    #[bind(skip)]
+    pub is_active: bool,
     /// 边框宽度（可选）
     pub border_width: Option<f32>,
     /// 边框颜色（可选，支持颜色字符串解析）
@@ -74,6 +78,21 @@ pub struct Button {
     pub pressed_border_color: Option<String>,
     /// 按下态（:pressed）的文本颜色（可选）
     pub pressed_text_color: Option<String>,
+    /// 选中态（:active）的背景颜色（可选，纯色或渐变字符串）
+    pub active_bg_color: Option<String>,
+    /// 选中态（:active）的边框颜色（可选）
+    pub active_border_color: Option<String>,
+    /// 选中态（:active）的文本颜色（可选）
+    pub active_text_color: Option<String>,
+    /// 选中态（:active）左侧竖条指示器颜色（可选；`active_bar_width>0` 时生效）
+    pub active_bar_color: Option<String>,
+    /// 选中态（:active）左侧竖条宽度（逻辑像素，0=不画竖条）
+    pub active_bar_width: f32,
+    /// 互斥选组名（`active-group`）：同组内点击自动单选；None=不参与选组。
+    /// 供 `WidgetRegistry` 建组索引与 `set_active_by_key` 可编程设置。
+    pub active_group: Option<String>,
+    /// 选组内的取值（`active-value`）：`set_active_by_key(group, key)` 按此匹配本按钮。
+    pub active_value: Option<String>,
     /// 文本颜色（可选，支持颜色字符串解析）
     #[bind("color")]
     pub text_color: Option<String>,
@@ -112,6 +131,7 @@ impl Button {
             is_pressed: false,
             is_clicked: false,
             is_disabled: false,
+            is_active: false,
             border_width: None,
             border_color: None,
             border_radius: 4.0,
@@ -124,6 +144,13 @@ impl Button {
             pressed_bg_color: None,
             pressed_border_color: None,
             pressed_text_color: None,
+            active_bg_color: None,
+            active_border_color: None,
+            active_text_color: None,
+            active_bar_color: None,
+            active_bar_width: 0.0,
+            active_group: None,
+            active_value: None,
             text_color: None,
             bg_color: None,
             icon: None,
@@ -214,6 +241,9 @@ impl Button {
         // 统一经共享的 resolve_paint 解析，渐变由渲染后端按矩形包围盒原生绘制（无需位图）。
         let bg_style: ColorStyle = if self.is_disabled {
             ColorStyle::Color(theme.button_bg_disabled)
+        } else if self.is_active {
+            // active 压在 pressed/hovered/normal 之上：悬停不覆盖当前项高亮。
+            crate::ui::gradient_util::resolve_paint(self.active_bg_color.as_ref(), theme.button_bg_normal)
         } else if self.is_pressed {
             crate::ui::gradient_util::resolve_paint(self.pressed_bg_color.as_ref(), theme.button_bg_pressed)
         } else if self.is_clicked && self.clicked_bg_color.is_some() {
@@ -232,6 +262,8 @@ impl Button {
             crate::ui::gradient_util::resolve_paint(self.border_color.as_ref(), theme.button_border_normal)
         } else if self.is_disabled {
             ColorStyle::Color(theme.button_border_disabled)
+        } else if self.is_active {
+            crate::ui::gradient_util::resolve_paint(self.active_border_color.as_ref(), theme.button_border_normal)
         } else if self.is_pressed {
             crate::ui::gradient_util::resolve_paint(self.pressed_border_color.as_ref(), theme.button_border_pressed)
         } else if self.is_clicked && self.clicked_border_color.is_some() {
@@ -276,9 +308,25 @@ impl Button {
             }
         }
 
-        // 文字颜色：状态优先级 pressed > clicked > hover > normal（禁用固定灰）。
+        // 选中左侧竖条指示器：active 且配置了宽度时，在按钮矩形左内缘画一条竖条（高=按钮高）。
+        if self.is_active && self.active_bar_width > 0.0 {
+            if let Some(ref color_str) = self.active_bar_color {
+                if let Some(c) = parse_color(color_str) {
+                    let bar_w = self.active_bar_width.min(self.width);
+                    let bar_rect = Rectangle::new(self.x as i32, self.y as i32, bar_w as i32, self.height as i32);
+                    let bar_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(bar_rect, bar_attr)));
+                }
+            }
+        }
+
+        // 文字颜色：状态优先级 active > pressed > clicked > hover > normal（禁用固定灰）。
         let text_color = if self.is_disabled {
             Color::rgb(120, 120, 130)
+        } else if self.is_active && self.active_text_color.is_some() {
+            self.active_text_color.as_ref().and_then(|c| parse_color(c))
+                .or_else(|| self.text_color.as_ref().and_then(|c| parse_color(c)))
+                .unwrap_or(Color::rgb(255, 255, 255))
         } else if self.is_pressed && self.pressed_text_color.is_some() {
             self.pressed_text_color.as_ref().and_then(|c| parse_color(c))
                 .or_else(|| self.text_color.as_ref().and_then(|c| parse_color(c)))

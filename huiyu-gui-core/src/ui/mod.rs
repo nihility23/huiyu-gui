@@ -13,6 +13,7 @@ pub mod hot_reload;
 pub mod parse_cache;
 pub mod gradient_util;
 pub mod attr_parse;
+pub mod persistent_layer;
 
 pub use builder::UiBuilder;
 pub use widget_factory::WidgetFactory;

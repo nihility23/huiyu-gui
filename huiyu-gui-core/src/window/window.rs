@@ -379,6 +379,8 @@ impl Window {
                 registry.update_scroll_offsets(self.render.as_mut());
             }
             WidgetFactory::render_tree_for_view_sync(self.render.as_mut(), view_id);
+            // 内容层之后叠加常驻层（Rail）：其布局已在与内容不相交的左侧条带，天然互不覆盖。
+            WidgetFactory::render_persistent_tree_sync(self.render.as_mut());
         }
         // Overlay 合成（与 render_dirty_window 全量分支对齐）：SpeedDial 等常驻浮层的
         // Widget::render 为空实现（浮层范式），其像素仅靠 save_background→render_overlays

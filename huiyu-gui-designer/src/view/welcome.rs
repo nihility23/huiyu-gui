@@ -53,10 +53,13 @@ impl WelcomeView {
     async fn on_create(&mut self) {
         debug!("[Welcome] view created");
         self.home_status = "选择「新建项目 / 打开项目」，或从下方「最近项目 / 示例」开始。".to_string();
+        // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护，
+        // 本视图无需再维护 nav_bg_* 底色字段。
+        // 演示数据对齐原型⑤：名称 + 类型芯片（Rust/.ui）+ 相对时间；path 为可打开的真实工程根。
         self.recent_projects = vec![
-            OpenFileItem::new("huiyu-gui-designer（界面设计器）", "huiyu-gui-designer"),
-            OpenFileItem::new("huiyu-gui-example（组件示例集）", "huiyu-gui-example"),
-            OpenFileItem::new("huiyu-gui-core（GUI 框架核心）", "huiyu-gui-core"),
+            OpenFileItem::with_meta("huiyu-gui-designer（界面设计器）", "huiyu-gui-designer", "Rust", "今天 10:24"),
+            OpenFileItem::with_meta("huiyu-gui-example（组件示例集）", "huiyu-gui-example", "Rust", "昨天 18:02"),
+            OpenFileItem::with_meta("huiyu-gui-core（GUI 框架核心）", "huiyu-gui-core", "Rust", "3 天前"),
         ];
     }
 
@@ -80,6 +83,11 @@ impl WelcomeView {
     #[callback]
     async fn on_menu_about(&mut self) {
         self.home_status = "Huiyu-gui-designer · 基于 Huiyu GUI 的跨平台界面设计器 · 版本 1.0".to_string();
+    }
+    /// 占位：编辑 / 视图 / 构建 / 调试等菜单项在欢迎页暂无实际动作，仅提示进入工作台后可用。
+    #[callback]
+    async fn on_menu_todo(&mut self) {
+        self.home_status = "该操作需在工作台中使用（新建 / 打开项目后进入）。".to_string();
     }
 
     // ===== 左导航栏：欢迎 / 项目管理 / 示例与教程 / 更新与公告 / 社区与文档 =====

@@ -285,6 +285,7 @@ impl WorkbenchView {
     /// 视图创建：拉起设备轮询线程（幂等）+ 初始文案。
     async fn on_create(&mut self) {
         debug!("[Workbench] view created");
+        // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护。
         device::ensure_polling();
         self.adb_status = device::adb_status_text();
         self.log_tag = "HuiyuGui".to_string();
