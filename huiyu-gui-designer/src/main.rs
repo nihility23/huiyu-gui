@@ -34,7 +34,7 @@ fn init_logging() {
 }
 
 huiyu_gui::app_main! {
-    start_view = "ui/main",
+    start_view = "ui/welcome",
     configure = crate::configure,
     desktop_setup = crate::init_logging,
 }

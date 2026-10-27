@@ -46,16 +46,6 @@ fn main() {
 }
 "#;
 
-/// 从 `event.value` 取输入框文本（@confirm/@change 载荷）。
-fn event_text(event: &Event) -> String {
-    event
-        .value
-        .as_ref()
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string()
-}
-
 /// 级别文本 → 字符（"all"/空 = 不过滤）。
 fn parse_level(text: &str) -> Option<char> {
     let t = text.trim().to_uppercase();
@@ -241,6 +231,8 @@ impl WorkbenchView {
         );
         self.status_label = format!("已打开工程：{}", root);
         self.push_output(&format!("扫描工程目录 {} → {} 个顶层条目", root, n));
+        // 记录当前工程根：供从 ②设计/③向导/④调试 原地导航回本工作台时恢复项目树。
+        project::set_current_project_root(&root);
         self.switch_mode(1, "编辑器", "项目");
     }
 
@@ -326,6 +318,16 @@ impl WorkbenchView {
             OpenFileItem::new("huiyu-gui-example（组件示例集）", "huiyu-gui-example"),
             OpenFileItem::new("huiyu-gui-core（GUI 框架核心）", "huiyu-gui-core"),
         ];
+        // 首页 → 工作台：若经首页「打开/新建/最近项目」原地导航而来，消费待打开工程根，
+        // 扫描项目树并切到编辑器模式（左侧即呈现项目树）。无待打开工程时停在默认页。
+        if let Some(root) = project::take_pending_project_root() {
+            self.project_root_input = root;
+            self.do_open_project();
+        } else if let Some(root) = project::get_current_project_root() {
+            // 从 ②设计/③向导/④调试 原地导航回工作台：视图重建，据当前工程根重新扫描恢复项目树。
+            self.project_root_input = root;
+            self.do_open_project();
+        }
     }
 
     /// 帧 tick：取回设备表脏标记 / log 新行 / 后台任务结果。
@@ -373,7 +375,7 @@ impl WorkbenchView {
     /// adb 路径手填（@confirm 存值，「应用」按钮生效）。
     #[callback]
     async fn cb_adb_path(&mut self, event: &Event) {
-        self.adb_override_input = event_text(event);
+        self.adb_override_input = event.text();
     }
 
     /// 「应用路径」：手填生效（空串=恢复自动探测）并重刷界面。
@@ -390,11 +392,11 @@ impl WorkbenchView {
 
     #[callback]
     async fn cb_pair_addr(&mut self, event: &Event) {
-        self.pair_addr = event_text(event);
+        self.pair_addr = event.text();
     }
     #[callback]
     async fn cb_pair_code(&mut self, event: &Event) {
-        self.pair_code = event_text(event);
+        self.pair_code = event.text();
     }
 
     /// 「配对」：adb pair（后台）。弹窗端口每次打开会变——失败提示里带这句。
@@ -422,7 +424,7 @@ impl WorkbenchView {
 
     #[callback]
     async fn cb_conn_addr(&mut self, event: &Event) {
-        self.conn_addr = event_text(event);
+        self.conn_addr = event.text();
     }
 
     /// 「连接」：adb connect（后台）。留空则尝试 mDNS 自动发现的句柄名。
@@ -470,17 +472,17 @@ impl WorkbenchView {
 
     #[callback]
     async fn cb_log_tag(&mut self, event: &Event) {
-        self.log_tag = event_text(event);
+        self.log_tag = event.text();
     }
     #[callback]
     async fn cb_keyword(&mut self, event: &Event) {
-        self.keyword = event_text(event);
+        self.keyword = event.text();
         // 暂停中改过滤也要即时反映（snapshot 在暂停期不产新）。
         self.refresh_log_text();
     }
     #[callback]
     async fn cb_level(&mut self, event: &Event) {
-        self.level = event_text(event);
+        self.level = event.text();
         self.refresh_log_text();
     }
 
@@ -548,7 +550,7 @@ impl WorkbenchView {
 
     #[callback]
     async fn cb_pkg(&mut self, event: &Event) {
-        self.pkg = event_text(event);
+        self.pkg = event.text();
     }
 
     /// 「卸载应用」：对选中设备卸载包名（先停再卸，避免常驻进程拦卸载）。
@@ -577,6 +579,12 @@ impl WorkbenchView {
 
     // ===== IDE 外壳（Phase 1）：模式切换与菜单/工具栏回调 =====
 
+    /// 返回首页（欢迎页）：原地导航回 `ui/welcome`，复用当前窗口不另开新窗。
+    #[callback]
+    async fn go_home(&mut self) {
+        global_api::get_instance().navigate_to_view_in_place("ui/welcome");
+    }
+
     /// 活动栏/菜单「欢迎」：切中心 Tab 到第 0 页。
     #[callback]
     async fn mode_welcome(&mut self) {
@@ -587,26 +595,25 @@ impl WorkbenchView {
     async fn mode_editor(&mut self) {
         self.switch_mode(1, "编辑器", "项目");
     }
-    /// 活动栏/菜单「设计器」：切到第 2 页。
+    /// 活动栏/菜单「设计器」：原地切到设计模式独立视图 `ui/designer`。
     #[callback]
     async fn mode_designer(&mut self) {
-        self.switch_mode(2, "设计器", "组件箱");
-        self.enter_designer();
+        global_api::get_instance().navigate_to_view_in_place("ui/designer");
     }
     /// 活动栏/菜单「设备」：切到第 3 页。
     #[callback]
     async fn mode_device(&mut self) {
         self.switch_mode(3, "设备", "设备");
     }
-    /// 活动栏/菜单「新建项目」：切到第 3 页（向导）。
+    /// 活动栏/菜单「新建项目」：原地切到新建项目向导独立视图 `ui/wizard`。
     #[callback]
     async fn mode_wizard(&mut self) {
-        self.switch_mode(3, "新建项目", "工程");
+        global_api::get_instance().navigate_to_view_in_place("ui/wizard");
     }
-    /// 活动栏/菜单「调试」：切到第 4 页（调试模式）。
+    /// 活动栏/菜单「调试」：原地切到调试模式独立视图 `ui/debug`。
     #[callback]
     async fn mode_debug(&mut self) {
-        self.switch_mode(4, "调试", "调试");
+        global_api::get_instance().navigate_to_view_in_place("ui/debug");
     }
 
     // ===== IDE 外壳（Phase 5）：欢迎页 —— 最近项目 / 快速入口 =====
@@ -685,12 +692,19 @@ impl WorkbenchView {
         self.push_output("停止请求已记录（占位）");
     }
 
+    /// 退出：关闭当前窗口（复用首页 `WelcomeView::on_menu_exit` 同法）。
+    #[callback]
+    async fn on_menu_exit(&mut self) {
+        let wid = huiyu_gui::core::app::app::Application::get_current_window_id().unwrap_or(0);
+        huiyu_gui::core::app::app::Application::close_window(wid);
+    }
+
     // ===== IDE 外壳（Phase 3）：项目树 / 文件打开 / 多标签 =====
 
     /// 侧栏工程路径框 `@confirm`：存暂存路径（供「打开工程」读取）。
     #[callback]
     async fn cb_project_root(&mut self, event: &Event) {
-        self.project_root_input = event_text(event);
+        self.project_root_input = event.text();
     }
 
     /// 侧栏「打开工程」按钮：按暂存路径（空=当前目录）扫描目录生成项目树。
@@ -727,7 +741,7 @@ impl WorkbenchView {
     /// 若不回写则以旧值覆盖用户刚敲入的字符；回写后二者一致，`Code::set_text` 对相同文本为 no-op，光标不受扰。
     #[callback]
     async fn on_code_input(&mut self, event: &Event) {
-        self.current_code_text = event_text(event);
+        self.current_code_text = event.text();
     }
 
     // ===== IDE 外壳（Phase 4）：设计器 —— 组件箱 / 预览 / 对象树 / 属性编辑 =====
@@ -791,12 +805,12 @@ impl WorkbenchView {
     /// 属性名 Input `@confirm` 存值。
     #[callback]
     async fn cb_prop_key(&mut self, event: &Event) {
-        self.prop_key = event_text(event);
+        self.prop_key = event.text();
     }
     /// 属性值 Input `@confirm` 存值。
     #[callback]
     async fn cb_prop_value(&mut self, event: &Event) {
-        self.prop_value = event_text(event);
+        self.prop_value = event.text();
     }
 
     /// 应用属性：对选中节点 set(prop_key, prop_value)，重建预览/对象树。

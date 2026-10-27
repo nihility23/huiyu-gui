@@ -353,6 +353,17 @@ impl Event {
             item_data_any: None,
         }
     }
+
+    /// 取输入框文本：读 `value` 的字符串内容（`@confirm`/`@change` 等载荷），无值或非字符串返回空串。
+    ///
+    /// 框架统一提供，免去各宿主视图手写 `event.value.as_ref().and_then(|v| v.as_str())` 提取逻辑。
+    pub fn text(&self) -> String {
+        self.value
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
 }
 
 /// 键盘修饰键状态快照

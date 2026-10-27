@@ -1169,6 +1169,18 @@ impl Application {
         }
     }
 
+    /// 携带一个上下文键值后**原地**导航到指定视图：先 [`nav_context::set`](crate::app::nav_context::set)
+    /// 写入 `(key, value)`，再 [`Application::navigate_to_view_in_place`]。
+    ///
+    /// 目标视图在 `on_create`/回调内经 [`nav_context::take`](crate::app::nav_context::take)（消费式，
+    /// 一次性传参）或 [`nav_context::get`](crate::app::nav_context::get)（持久式，供视图重建后恢复态）
+    /// 读回该值。用于跨视图单向传参（如首页选定工程根 → 工作台消费后打开项目），
+    /// 免去应用自造进程级 `static + Mutex` 影子通道（M17 L8）。
+    pub fn navigate_to_view_in_place_with(&self, ui_name: &str, key: &str, value: &str) {
+        crate::app::nav_context::set(key, value);
+        self.navigate_to_view_in_place(ui_name);
+    }
+
     /// 请求对当前（第一个）窗口执行一次**全量**重绘。
     ///
     /// 语义：投递 `RenderRequest`，渲染前 `render.clear()` 抹掉整帧像素，再 `render_tree` 递归

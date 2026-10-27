@@ -102,6 +102,18 @@ pub enum MenuBarClickAction {
     Collapse(Option<String>),
 }
 
+/// MenuBar 悬停处理结果（供 registry / ScrollView 决定下拉浮层的注册/注销，仿 MenuBarClickAction）。
+///
+/// 与点击不同，悬停不产生选中回调，仅在“展开/切换”与“离开收起”时告知浮层变更。
+pub enum MenuBarHoverAction {
+    /// 无需变更 Overlay（仅高亮/子项悬停变化）
+    None,
+    /// 需注册/重注册下拉 Overlay（滑过某个带子菜单的顶级菜单，展开或切换）
+    Register(OverlayEntry),
+    /// 需注销下拉 Overlay（指针离开菜单栏与下拉面板，收起）
+    Unregister,
+}
+
 /// 菜单栏结构体
 /// 顶部菜单栏组件，包含多个下拉菜单，支持展开/收起和交互操作。
 /// 下拉面板以 Overlay 浮层渲染（悬浮于兄弟组件之上，避免被覆盖）。
@@ -326,54 +338,95 @@ impl MenuBar {
         MenuBarClickAction::Ignored
     }
 
-    /// 处理鼠标移动（`mx/my` 为屏幕坐标），更新顶级菜单悬停 + 下拉项悬停。
-    /// 返回 (菜单栏变化, 面板变化)。
-    pub fn handle_mouse_move(&mut self, mx: f32, my: f32) -> (bool, bool) {
+    /// 处理鼠标移动（`mx/my` 为屏幕坐标），实现“滑过即展开、离开即收起”：
+    /// - 滑过某个带子菜单的顶级菜单 → 展开/切换到该项（`Register`）；
+    /// - 滑到下拉面板内 → 保持展开并更新子项悬停；
+    /// - 指针离开菜单栏与面板 → 收起（`Unregister`）。
+    /// 返回 (菜单栏变化, 面板变化, Overlay 动作)。
+    pub fn handle_mouse_move(&mut self, mx: f32, my: f32, source_id: u64) -> (bool, bool, MenuBarHoverAction) {
         let screen_y = self.y - self.scroll_offset;
         let mut base_changed = false;
         let mut panel_changed = false;
 
-        // 顶级菜单悬停（基于菜单栏屏幕矩形）
-        let mut new_hover_menu: Option<usize> = None;
+        // 命中的顶级菜单列（鼠标在菜单栏屏幕矩形内）
+        let mut over_top: Option<usize> = None;
         if my >= screen_y && my <= screen_y + self.height {
             let mut x_offset = self.x;
             for (i, m) in self.menus.iter().enumerate() {
                 let w = Self::menu_width(&m.label);
                 if mx >= x_offset && mx <= x_offset + w {
-                    new_hover_menu = Some(i);
+                    over_top = Some(i);
                     break;
                 }
                 x_offset += w;
             }
         }
-        if new_hover_menu != self.hovered_menu_index {
-            self.hovered_menu_index = new_hover_menu;
+
+        // 是否落在当前展开面板（屏幕矩形）内
+        let over_panel = self.submenu_content_rect().map_or(false, |(px, py, pw, ph)| {
+            let sy = py - self.scroll_offset;
+            mx >= px && mx <= px + pw && my >= sy && my <= sy + ph
+        });
+
+        // 顶级菜单悬停高亮：命中列优先；否则在面板内时保持展开项高亮；均不满足则清除
+        let hover_index = over_top.or(if self.is_open() && over_panel { self.open_menu_index } else { None });
+        if hover_index != self.hovered_menu_index {
+            self.hovered_menu_index = hover_index;
             base_changed = true;
         }
 
-        // 下拉面板项悬停（基于面板屏幕矩形）
-        if let Some((px, py, pw, ph)) = self.submenu_content_rect() {
-            let sy = py - self.scroll_offset;
-            let old = self.hovered_item_index;
-            let mut nh: Option<(usize, usize)> = None;
-            if mx >= px && mx <= px + pw && my >= sy && my <= sy + ph {
-                let idx = ((my - sy) / SUBMENU_ITEM_H) as usize;
-                if idx < self.menus[self.open_menu_index.unwrap()].submenu.as_ref().map(|s| s.len()).unwrap_or(0) {
-                    nh = Some((self.open_menu_index.unwrap(), idx));
+        // 展开状态与 Overlay 动作
+        let mut action = MenuBarHoverAction::None;
+        if let Some(i) = over_top {
+            // 滑过顶级菜单：有子菜单则展开/切换；无子菜单则收起当前展开
+            let has_submenu = self
+                .menus
+                .get(i)
+                .and_then(|m| m.submenu.as_ref())
+                .map_or(false, |s| !s.is_empty());
+            if has_submenu {
+                if self.open_menu_index != Some(i) {
+                    self.open_menu_at_index(i);
+                    self.hovered_item_index = None;
+                    self.hovered_item_shared.store(-1, Ordering::Relaxed);
+                    base_changed = true;
+                    action = MenuBarHoverAction::Register(self.create_overlay_entry(source_id));
+                }
+            } else if self.is_open() {
+                self.close_menu();
+                base_changed = true;
+                action = MenuBarHoverAction::Unregister;
+            }
+        } else if over_panel {
+            // 下拉面板项悬停（基于面板屏幕矩形）
+            if let Some((px, py, pw, ph)) = self.submenu_content_rect() {
+                let sy = py - self.scroll_offset;
+                let old = self.hovered_item_index;
+                let mut nh: Option<(usize, usize)> = None;
+                if mx >= px && mx <= px + pw && my >= sy && my <= sy + ph {
+                    let idx = ((my - sy) / SUBMENU_ITEM_H) as usize;
+                    if idx < self.menus[self.open_menu_index.unwrap()].submenu.as_ref().map(|s| s.len()).unwrap_or(0) {
+                        nh = Some((self.open_menu_index.unwrap(), idx));
+                    }
+                }
+                if nh != old {
+                    self.hovered_item_index = nh;
+                    self.hovered_item_shared.store(nh.map(|(_, i)| i as i32).unwrap_or(-1), Ordering::Relaxed);
+                    panel_changed = true;
                 }
             }
-            if nh != old {
-                self.hovered_item_index = nh;
-                self.hovered_item_shared.store(nh.map(|(_, i)| i as i32).unwrap_or(-1), Ordering::Relaxed);
-                panel_changed = true;
-            }
+        } else if self.is_open() {
+            // 既不在菜单栏也不在面板 → 收起（离开即收起）
+            self.close_menu();
+            base_changed = true;
+            action = MenuBarHoverAction::Unregister;
         } else if self.hovered_item_index.is_some() {
             self.hovered_item_index = None;
             self.hovered_item_shared.store(-1, Ordering::Relaxed);
             panel_changed = true;
         }
 
-        (base_changed, panel_changed)
+        (base_changed, panel_changed, action)
     }
 
     pub fn get_menus(&self) -> &[MenuItem] {
@@ -604,5 +657,73 @@ impl Widget for MenuBar {
 
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
         Some(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar_with_two_menus() -> MenuBar {
+        let mut mb = MenuBar::new(0.0, 0.0, 400.0);
+        mb.add_menu(MenuItem::new("File").with_submenu(vec![MenuItem::new("New"), MenuItem::new("Open")]));
+        mb.add_menu(MenuItem::new("Edit").with_submenu(vec![MenuItem::new("Cut"), MenuItem::new("Copy")]));
+        mb
+    }
+
+    #[test]
+    fn hover_top_opens_submenu() {
+        let mut mb = bar_with_two_menus();
+        // "File" 列：menu_width=4*10+20=60，x∈[0,60]，y∈[0,30]
+        let (base, _panel, action) = mb.handle_mouse_move(10.0, 15.0, 1);
+        assert!(base, "展开应标记菜单栏重绘");
+        assert!(matches!(action, MenuBarHoverAction::Register(_)), "滑过带子菜单的顶级项应注册下拉");
+        assert_eq!(mb.open_menu_index, Some(0));
+        assert!(mb.is_open());
+    }
+
+    #[test]
+    fn hover_sibling_switches() {
+        let mut mb = bar_with_two_menus();
+        mb.handle_mouse_move(10.0, 15.0, 1); // 先展开 File(0)
+        // "Edit" 列：x∈[60,120]
+        let (_base, _panel, action) = mb.handle_mouse_move(80.0, 15.0, 1);
+        assert!(matches!(action, MenuBarHoverAction::Register(_)), "滑过相邻顶级项应重注册切换");
+        assert_eq!(mb.open_menu_index, Some(1));
+    }
+
+    #[test]
+    fn hover_panel_keeps_open_and_highlights_item() {
+        let mut mb = bar_with_two_menus();
+        mb.handle_mouse_move(10.0, 15.0, 1); // 展开 File(0)，面板 y∈[30,30+2*25]
+        // 面板内第一项 (x∈[0,150], y∈[30,55])
+        let (_base, panel, action) = mb.handle_mouse_move(20.0, 40.0, 1);
+        assert!(matches!(action, MenuBarHoverAction::None), "面板内不应改变 Overlay");
+        assert!(panel, "子项悬停变化应标记面板重绘");
+        assert_eq!(mb.open_menu_index, Some(0), "面板内保持展开");
+        assert_eq!(mb.hovered_item_index, Some((0, 0)));
+    }
+
+    #[test]
+    fn leaving_bar_and_panel_closes() {
+        let mut mb = bar_with_two_menus();
+        mb.handle_mouse_move(10.0, 15.0, 1); // 展开
+        // 远离菜单栏与面板
+        let (base, _panel, action) = mb.handle_mouse_move(350.0, 300.0, 1);
+        assert!(matches!(action, MenuBarHoverAction::Unregister), "离开应收起");
+        assert!(base);
+        assert!(!mb.is_open());
+    }
+
+    #[test]
+    fn hover_item_without_submenu_closes_open() {
+        let mut mb = MenuBar::new(0.0, 0.0, 400.0);
+        mb.add_menu(MenuItem::new("File").with_submenu(vec![MenuItem::new("New")]));
+        mb.add_menu(MenuItem::new("Help")); // 无子菜单
+        mb.handle_mouse_move(10.0, 15.0, 1); // 展开 File(0)
+        // "Help" 列：File width=60，Help x∈[60,60+ (4*10+20)=120]
+        let (_base, _panel, action) = mb.handle_mouse_move(80.0, 15.0, 1);
+        assert!(matches!(action, MenuBarHoverAction::Unregister), "滑过无子菜单项应收起当前展开");
+        assert!(!mb.is_open());
     }
 }

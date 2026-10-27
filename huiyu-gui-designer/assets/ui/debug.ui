@@ -1,0 +1,56 @@
+# Huiyu Studio · 调试模式（`ui/debug`）——对齐原型屏④。
+# 由工作台经 navigate_to_view_in_place 原地进入；承载调试工具条 + 调用栈/断点 + 代码 + 表达式/变量（复用 pages/debug.ui 片段）。
+# 结构：品牌标题栏 → 顶部工具条（标题 + 返回工作区 / 返回首页）→ 主体 Include(pages/debug.ui) → 状态栏。
+# 主体片段为调试界面样式还原（数据为占位演示行）；真实调试后端接入留待后续阶段。
+# 配色对齐原型：bg #12141a / panel #1b1e26 / accent #2f81f7。交互见 DebugView（src/view/debug.rs）。
+Window {
+    title: "Huiyu-gui-designer · 调试模式"
+    width: 1280px
+    height: 840px
+    min-width: 1020px
+    min-height: 680px
+    background-color: #12141a
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #12141a
+
+        # ===== 品牌标题栏 =====
+        HLayout {
+            width: match_parent
+            height: 36px
+            space: 10px
+            padding-left: 12px
+            padding-right: 14px
+            v-align: center
+            background-color: #0d0f14
+            Image { src: "assets/image/huiyu.png" width: 18px height: 18px }
+            Label { text: "Huiyu-gui-designer" font-size: 12.5px font-weight: bold color: #4a94ff width: wrap_content height: wrap_content }
+            Label { text: "调试模式" font-size: 11.5px color: #5c6472 width: wrap_content height: wrap_content }
+            Label { text: "" width: 0 height: wrap_content weight: 1 }
+            Button { text: "返回工作区" width: 96px height: 24px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "back_to_workbench" }
+            Button { text: "首页" width: 60px height: 24px font-size: 12px color: #8b93a3 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "go_home" }
+        }
+
+        # ===== 主体：复用调试三栏片段 =====
+        Include { src: "pages/debug.ui" }
+
+        # ===== 底部状态栏 =====
+        HLayout {
+            width: match_parent
+            height: 26px
+            space: 14px
+            padding-left: 12px
+            padding-right: 12px
+            v-align: center
+            background-color: #1b1e26
+            Label { text: "调试" font-size: 11.5px color: #f85149 width: wrap_content height: wrap_content }
+            Label { text: "·" font-size: 11.5px color: #3a4050 width: wrap_content height: wrap_content }
+            Label { text: {{status_label}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
+            Label { text: "Desktop Rust (MSVC)" font-size: 11.5px color: #8b93a3 width: wrap_content height: wrap_content }
+            Label { text: "就绪" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
+        }
+    }
+}

@@ -380,9 +380,51 @@ S4 以嵌套示例可跑为准；拖拽残留轨迹回归专项确认（任何�
       > `build_android.ps1`（跨语言 PowerShell），Rust 侧唯一实现即 designer 这一份。故本项实际交付
       > =「把唯一 Rust 实现归位框架共享层」；**跨语言 ps1 与 Rust 候选表对齐**不属本 Rust 去重范围，
       > 留作后续（若做宜由 CLI 读出 lib 的候选再注入 ps1，而非双向复制）。
+- [x] L7 事件取文本 → 框架 `Event` 访问器（本会话 2026-10-27 新识别，纯去重快赢）：
+      `designer` 的 `workbench.rs` 与 `designer.rs` 各手写一份 `fn event_text(event:&Event)->String`
+      （`event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string()`，合计 15 处调用点复制），
+      而 `Event` 只暴露裸字段 `value: Option<Value>`、无取文本便捷方法——「从事件载荷读输入框文本」
+      是所有宿主视图共用的通用读取，不该每个 app 手搓同一段（双份维护必漂移）。
+      验收 = 框架 `Event::text()` 落地、designer 删本地 `event_text` 改调方法、行为逐字一致
+      > ✅ 已交付（2026-10-27）：`huiyu-gui-core/src/event/event.rs` 的 `impl Event` 新增
+      > `pub fn text(&self) -> String`（读 `value` 字符串、无值/非串返回空串）；`workbench.rs`（13 处）
+      > 与 `designer.rs`（2 处）删本地 `event_text`、`event_text(event)` 全改 `event.text()`。
+      > **零回归**：新增方法而非改既有签名；`cargo check -p huiyu-gui-designer` 全链路（common/ui/
+      > graphics/macros/core/platform-desktop/门面/designer）编译干净。
+- [x] L8 跨视图传值（带载荷的原地导航）→ 框架导航原语：
+      四屏架构（工作台①/设计②/向导③/调试④ + 首页⑤）经 `navigate_to_view_in_place(ui_name)` 原地切换，
+      视图重建即丢其内部态；故 `project.rs` 手搓进程级静态量 `PENDING_PROJECT_ROOT`（`set/take` 消费式，
+      向导→工作台传新工程根）与 `CURRENT_PROJECT_ROOT`（`set/get` 非消费式，供离开工作台再返回时恢复
+      项目树）在视图间回传路径。「原地切视图 + 传 payload + 返回态恢复」是任何多视图 app 都需要的通用
+      能力，框架只提供无参 `navigate_to_view_in_place`，逼应用用进程级 `static + Mutex` 影子传值
+      （易漏清、跨视图耦合、并发隐患）。宜由框架提供带载荷的原地导航基座（如
+      `navigate_in_place_with(key, payload)` + 目标视图一次性取回，或视图级返回栈/上下文袋）。
+      验收 = 框架落地带 payload 的原地导航/返回基座，designer 删 `PENDING/CURRENT_PROJECT_ROOT` 静态改调之
+      > ✅ 已交付（2026-10-27）：新增框架模块 `huiyu-gui-core/src/app/nav_context.rs`——进程级
+      > key→value 上下文袋（`OnceLock<Mutex<HashMap>>`，`set`/`get`（持久式）/`take`（消费式）/`remove`），
+      > 并在 `Application` 上新便捷原语 `navigate_to_view_in_place_with(ui_name, key, value)`（先 set 再原地导航）。
+      > designer `project.rs` 删 `PENDING_PROJECT_ROOT`/`CURRENT_PROJECT_ROOT` 两个进程级 `static + Mutex`
+      > 及其读写函数，改为本工程两个语义键（`PENDING_ROOT_KEY`/`CURRENT_ROOT_KEY`）的薄封装委托框架袋；
+      > `welcome.rs` `goto_workbench` 改用 `navigate_to_view_in_place_with` 一步带 payload 导航。
+      > 经 `huiyu_gui::core::app::nav_context` 可达。**零回归**：`cargo check -p huiyu-gui-designer` 全链路
+      > 编译干净，core `nav_context` 4 项单测全绿（消费式/持久式/缺键/覆盖）。
+
+> **本会话（2026-10-27）落地的四屏重构与 L1/L2 关系**：主编辑工作区①去 5-Tab 改四区布局、
+> ②设计/③向导/④调试拆为可原地导航的独立视图（新增 `view/{designer,wizard,debug}.rs` + 对应
+> `assets/ui/*.ui` 外壳）——`designer.rs` 复用 `crate::design` 纯函数、未改序列化本体。曾据「放入框架」
+> 字面意图尝试把 `design.rs` 原样搬入 `huiyu-gui-core/src/ui/`，随即核实**不可行且不合推荐**：
+> `#[derive(FieldAccessor)]` 展开体引用 `::huiyu_gui::` 门面全路径（`common::Value`/`core::...::register_*`/`ctor`），
+> 在 core 内部无 `::huiyu_gui` 作用域必编译失败；且该有损序列化器本应被 M9 A1 无损 AST / A2 catalog
+> **替换**而非移植（见 L1/L2）。故已撤销该误建文件，`design.rs` 依 M17-L1/L2 推荐**留在应用侧**待框架地基。
 
 **建议交付序**：L4 → L5 → L3（前两项是纯去重/复制消除，快赢低风险；L3 需框架新增原语、体量大）；
 L1/L2 随 M9 A1/A2/C1 主体落地时顺带拆除应用影子实现（不单列排期）；L6 先核实再定。
+
+**交付状态（2026-10-27）**：L7 落地（`Event::text()` 消除 `event_text` 双份复制，designer 全链路编译干净）；
+L8 落地（框架 `nav_context` 上下文袋 + `navigate_to_view_in_place_with`，designer 删影子静态改调之，
+nav_context 4 单测全绿）。**L1/L2 维持不动**（本会话四屏重构后经核实：
+`design.rs` 有损序列化器不宜原样移植入 core——`FieldAccessor` derive 门面路径限制 + 应由 M9 替换），
+仍随 M9 A1/A2/C1 主体推进拆除。
 
 **交付状态（2026-10-26）**：L3/L4/L5/L6 全部落地并通过 designer(9)+example(16)+core/common/build
 单测回归（编译干净）；L1/L2 仍为待框架地基（M9 A1/A2/C1）的绿地项，随其主体推进。

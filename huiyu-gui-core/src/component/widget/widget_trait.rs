@@ -4713,6 +4713,47 @@ impl WidgetRegistry {
             return;
         }
 
+        // 顶层 MenuBar「滑过即展开」：早于 mouse_in_overlay / has_blocking_overlay 分支执行，
+        // 使菜单已展开时滑过相邻顶级菜单（其不在下拉面板 bounds 内）仍能切换、指针离开
+        // 菜单栏与面板时收起。Modal overlay 存在时已在上方分支 return，故不会误触。
+        // 循环持有 self.widgets 借用，仅收集动作，循环后统一应用 Overlay 注册/注销。
+        {
+            let mut mb_actions: Vec<(u64, Option<OverlayEntry>, bool)> = Vec::new();
+            for (id, widget) in self.widgets.iter() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
+                        menu_bar.scroll_offset = 0.0;
+                        let (base_changed, panel_changed, action) = menu_bar.handle_mouse_move(x, y, *id);
+                        if base_changed {
+                            self.dirty_widgets.insert(*id);
+                        }
+                        if panel_changed {
+                            self.overlay_dirty = true;
+                        }
+                        match action {
+                            crate::component::widget::menu_bar::MenuBarHoverAction::Register(entry) => {
+                                mb_actions.push((*id, Some(entry), false));
+                            }
+                            crate::component::widget::menu_bar::MenuBarHoverAction::Unregister => {
+                                mb_actions.push((*id, None, true));
+                            }
+                            crate::component::widget::menu_bar::MenuBarHoverAction::None => {}
+                        }
+                    }
+                }
+            }
+            for (id, register, unregister) in mb_actions {
+                if let Some(entry) = register {
+                    self.register_overlay(entry);
+                }
+                if unregister {
+                    self.unregister_overlay(id);
+                    // 收起需全量重绘以擦除残留下拉面板（与点击收起路径一致）
+                    self.needs_full_render = true;
+                }
+            }
+        }
+
         // 检查鼠标是否在 overlay 区域内，如果是则不传播到基础层
         let mouse_in_overlay = self.overlay_entries.iter().any(|entry| {
             // Tooltip 气泡对悬停穿透：不短路鼠标移动，基础层继续正常处理 hover
@@ -4811,7 +4852,7 @@ impl WidgetRegistry {
             if let Some((mb_id, widget)) = self.find_expanded_menu_bar() {
                 if let Ok(mut w) = widget.lock() {
                     if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
-                        let (base_changed, panel_changed) = menu_bar.handle_mouse_move(x, y);
+                        let (base_changed, panel_changed, _action) = menu_bar.handle_mouse_move(x, y, mb_id);
                         if base_changed {
                             self.dirty_widgets.insert(mb_id);
                         }

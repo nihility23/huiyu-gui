@@ -3355,6 +3355,12 @@ impl Widget for TabControl {
         };
         drop(pages); // 释放 borrow，允许 render_template_content 中 borrow_mut
 
+        // 上文已用 content_bg 纯色铺满整个内容区（擦除了其中嵌套 ScrollView 上一帧的内容像素）。
+        // 进入子组件渲染前置位宿主重绘守卫：使嵌套 ScrollView 知晓自身区域刚被覆盖重绘，
+        // 强制走完整重绘而非命中「无变化早退」（其自身 scroll_offset/尺寸/脏子件本帧并未变化，
+        // 若早退则只复绘边框不重画内容，导致宿主纯色底盖住内容 → 内容消失）。
+        let _host_repaint = crate::component::widget::scrollview::ScrollNestGuard::host_content();
+
         if let Some(info) = content_info {
             // 推入裁剪区域（内容区矩形，随 tab_position 上下/左右划分）
             render.push_clip(cx as i32, cy as i32, cw as u32, ch as u32);
