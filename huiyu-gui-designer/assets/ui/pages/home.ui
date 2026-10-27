@@ -12,7 +12,7 @@ HLayout {
     space: 0
     background-color: #12141a
 
-    # 图标导航条 Activity Bar 已提取到 pages/activity_bar.ui（全局常驻，由 welcome.ui 在本 HLayout 前 Include）。
+    # 图标导航条 Activity Bar 由框架常驻层（ui/rail → assets/ui/rail.ui）独占渲染，无需在本页 Include。
 
     # ===== 导航面板（230px）=====
     VLayout {

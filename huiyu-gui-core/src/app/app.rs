@@ -1543,7 +1543,7 @@ impl Application {
             || (old_height as f32 - new_height as f32).abs() > 0.5;
 
         if size_changed {
-            // 常驻层惰性构建 + 按新窗高重排条带（Left 停靠：rail 高 = win_h）。
+            // 常驻层惰性构建 + 按新窗尺寸重排条带（rail 不内缩，按 rail_rect 定位并落位）。
             WidgetFactory::ensure_persistent_layer(new_width, new_height).await;
             // 有常驻层：内容按可用区（win_w - dock_w）定位再内缩平移，两层矩形不相交。
             let new_layouts = match WidgetFactory::persistent_dock() {
@@ -1567,9 +1567,10 @@ impl Application {
                 if let Some(dock) = WidgetFactory::persistent_dock() {
                     if let Some(rail_components) = WidgetFactory::get_view_components(rail_id) {
                         let (_rx, _ry, rw, rh) = dock.rail_rect(logical_width, logical_height);
-                        let rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                        let mut rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
                             &rail_components, rw.max(1.0) as u32, rh.max(1.0) as u32
                         );
+                        crate::ui::persistent_layer::place_rail_layouts(&mut rail_layouts, dock, logical_width, logical_height);
                         WidgetFactory::build_widgets_for_view_sync(rail_id, &rail_components, &rail_layouts);
                     }
                 }

@@ -10,7 +10,8 @@
 //! - 渲染与鼠标事件同时走「内容层 + 常驻层」，靠两层 widget 矩形在停靠轴上严格不相交
 //!   做绝对坐标双发路由（无需坐标换算、不会双触发）。
 //!
-//! 本轮仅落地 `Left` 停靠，`Right/Top/Bottom` 保留枚举位与 inset 分支但未接入 designer。
+//! 停靠侧 `Left/Right/Top/Bottom` 均已接通「内容内缩 + 常驻层落位」布局；designer 当前仅用 `Left`
+//! （其余方位需配套朝向的 rail `.ui`：`Top/Bottom` 横条宜用 `HLayout` 且 `width: match_parent`）。
 
 use std::sync::RwLock;
 
@@ -147,6 +148,22 @@ fn translate_layout(l: &mut LayoutResult, dx: f32, dy: f32) {
     l.y += dy;
     for c in l.children.iter_mut() {
         translate_layout(c, dx, dy);
+    }
+}
+
+/// 把常驻层**自身**布局平移到 [`Dock::rail_rect`] 原点（`Right`/`Bottom` 停靠时原点非 `(0,0)`）。
+///
+/// 与 [`inset_layouts`] 互补：内容层「内缩让位」、常驻层「落位到条带」。调用方先以
+/// [`Dock::rail_rect`] 的宽高 `locate_with_size` 得到从 `(0,0)` 起算的布局，再经本函数平移到
+/// 条带真实位置。`Left`/`Top` 停靠 rail_rect 原点本为 `(0,0)`，早退不平移；`Right`
+/// （`rx = win_w - w`）/`Bottom`（`ry = win_h - h`）才真正平移，从而与内缩后的内容矩形仍严格不相交。
+pub fn place_rail_layouts(layouts: &mut Vec<LayoutResult>, dock: Dock, win_w: f32, win_h: f32) {
+    let (rx, ry, _, _) = dock.rail_rect(win_w, win_h);
+    if rx == 0.0 && ry == 0.0 {
+        return;
+    }
+    for l in layouts.iter_mut() {
+        translate_layout(l, rx, ry);
     }
 }
 

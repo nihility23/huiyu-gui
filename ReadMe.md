@@ -489,6 +489,141 @@ impl ZooModel {
 > 把该分支降为**原地替换**——根是否为 `Window` 没有区别，目标界面直接在当前界面显示（来源视图照常
 > leave/注销）。
 
+### 3.8 常驻导航层（PersistentLayer / Rail）
+
+面向「跨视图恒在的一条导航 / 工具条带」（典型如 IDE 左侧 Activity Bar）的**框架级原语**：
+一个由框架独占、**跨 [`navigate_to_view`](huiyu-gui/documents/widget_factory.md) 不销毁**的常驻子视图，
+固定停靠窗口一侧的条带；主内容视图布局自动内缩让位，渲染与鼠标事件同时走「内容层 + 常驻层」。
+
+它把过去「N 个根视图各自 `Include` 一份 activity_bar 片段 + 各写 `nav_bg_*` 字段 + 各写 `nav_*` 回调」的
+O(N×按钮数) 样板，收敛为「框架渲染 1 个 RailView + 内建 `:active` 高亮状态」。
+
+#### 动机与收益
+
+| 维度 | 改造前（各视图 `Include`） | 改造后（框架常驻层） |
+|------|--------------------------|----------------------|
+| 片段复用 | 每个根视图 `.ui` 各 `Include` 一份 | 内容视图不再 `Include`，框架独占渲染 |
+| 高亮状态 | 各视图模型 5 个 `nav_bg_*` 字段手动设色 | 无字段，`:active` 内建状态自动维护 |
+| 导航回调 | 各视图各 5 个 `nav_*`（N×5 份） | 仅 RailView 一处 5 个 `nav_*` |
+| 切页销毁 | `Include` 随宿主视图重建 | 常驻视图跨导航不销毁 |
+
+#### 核心类型（`huiyu-gui-core/src/ui/persistent_layer.rs`）
+
+- `enum Dock { Left(f32) / Right(f32) / Top(f32) / Bottom(f32) }`：停靠方位，变体内值＝条带沿停靠轴的厚度。派生 `strip()`（厚度）/ `content_size()`（内容可用区）/ `content_offset()`（内容平移量）/ `rail_rect()`（常驻层自身矩形）。
+- `struct PersistentLayer { view_id, ui_name, dock }`：已构建常驻层的运行时状态。
+- 两个进程级 `static`：`PERSISTENT_SPEC`（configure 登记的规格，此刻尚无窗口尺寸）与 `PERSISTENT`（首次有真实尺寸后写入的已构建层）。
+- `NAV_GROUP = "nav"`：rail 各按钮统一所属的互斥选组名。
+- `rail_active_key(ui_name)`：内容视图 `ui_name` → rail 上应 active 的按钮 `active-value` 的**集中映射**（单一映射源，内容视图无需感知高亮）。
+- `inset_layouts(layouts, dock)`：把内容层全部 `LayoutResult`（递归子节点）沿停靠轴平移让位。
+
+#### 生命周期
+
+```text
+configure 阶段：global_api::set_persistent_layer("ui/rail", Dock::Left(48.0))   // 仅登记规格
+        │
+        ▼  首次进入「有真实窗口尺寸」的 首帧渲染 / NavigateToView / handle_window_resize 公共入口
+ensure_persistent_layer(win_w, win_h)   // 幂等：已建或尺寸为 0 早退；create_view(ui_name) → 按 rail_rect 条带尺寸 locate → register_view_with_box → set_built
+        │
+        ▼  此后每次导航
+navigate_to_view(...)   // 内容视图正常 leave/destroy；unregister_view 对 is_persistent 的 rail_id 跳过 → 常驻层不销毁
+                        // 切换成功后 sync_persistent_active(新内容 ui_name) → 依 rail_active_key 点亮对应按钮
+```
+
+- **登记**：`global_api::set_persistent_layer(ui_name, dock)`（`configure` 调一次，仅存规格）。
+- **惰性构建**：`WidgetFactory::ensure_persistent_layer` 由 app.rs 上述三入口按当前窗口尺寸触发，`win_w/win_h` 为 0 或已建则早退。
+- **不销毁守卫**：`WidgetFactory::unregister_view` 入口 `if is_persistent(view_id) { return; }`，一处覆盖桌面 / 移动 / Web 各关闭、注销路径。
+
+#### 布局：内容内缩 + 条带绝对分流
+
+约定：**内容层始终以 `Dock::content_size`（沿停靠轴扣除条带厚度）去 `locate_with_size`，再 `inset_layouts` 平移**；
+常驻层以 `rail_rect`（`Left` 即 `(0, 0, dock_w, win_h)`）定位；其自身布局再经 `place_rail_layouts` 平移到
+`rail_rect` 原点（`Right`/`Bottom` 原点非零）。于是两层 widget 矩形在停靠轴上
+**严格不相交**（内容 ≥ `dock_w`，常驻 < `dock_w`）——这是「事件路由无需坐标换算」的关键前提。
+落站点：`navigate_to_view` 原地分支、`app.rs::UiMessage::NavigateToView`、`Application::handle_window_resize`
+（后者还按 `rail_rect` 对 rail 自身随窗高重排）。
+
+#### 渲染：内容之后叠加常驻层
+
+`WidgetFactory::render_persistent_tree_sync(render)` 在内容 `render_tree_for_view_sync` 之后，若
+`persistent_view_id()` 存在再全量渲染整棵 rail 树（落在不相交条带、天然互不覆盖）。接入点：
+`RenderRequest`、`NavigateToView` 原地渲染、`render_dirty_window` 的全量 / overlay 各分支、`window.rs::draw()`。
+增量帧下 rail 单独变脏由 `render_dirty_window` 的 `rail_dirty` 门控捕获并叠加，渲染后 `clear_dirty` 复位该门控。
+
+#### 事件：绝对坐标双发
+
+`handle_inner_event` 各鼠标分支解析出内容 `view_id` 后，若存在 `rail_id`，对**同一无符号坐标 `pos`
+同时向 rail registry 派发**。因两层矩形 x 不相交，只有真正被命中的那层产生事件，不会双触发；
+rail 的 `@click` 以其所属 **rail_id** 作 `view_id` 触发回调（内容事件仍用 content_id）。
+
+#### `:active` 内建高亮状态
+
+第 4 个伪类桶（与 `:hover` / `:clicked` / `:pressed` 对称），专表「当前项选中 / 激活」：
+
+- **词法**（`huiyu-gui-ui/src/tree/tokenizer.rs`）：`Component.active_attributes` + `parse_pseudo_block` 里 `"active" => 3`。
+- **Button**（`huiyu-gui-core/src/component/widget/button.rs`）：`is_active` + `active_bg_color / active_border_color / active_text_color` + `active_bar_color / active_bar_width`。渲染时背景 / 边框 / 文字三链的状态优先级为 **disabled > active > pressed > clicked > hover > normal**——**active 压在 hover 之上**，根治「悬停覆盖当前项高亮」。`active_bar_width > 0` 时在按钮矩形左内缘画一条竖条指示器（高＝按钮高）。
+- **接线**（`widget_trait.rs::create_widget_inner`）：读 `:active {}` 内 `background-color / border-color / color / active-bar-color / active-bar-width`；读顶层 `active`(bool) 设首帧初值、`active-group` / `active-value` 建选组索引。
+- **互斥单选**（`WidgetRegistry`）：`handle_mouse_click` 命中带 `active-group` 的按钮后调 `apply_active_radio(group, id)`（组内其余清零、被点置一、标脏）；`set_active_by_key(group, key)` 供编程式设置（`sync_persistent_active` 用）。
+- **热重载一致**（`huiyu-gui-core/src/ui/parse_cache.rs`）：属性等价比对纳入 `active_attributes`，避免缓存 / 热重载漏比对该桶。
+
+#### DSL 写法（`rail.ui`）
+
+```qml
+VLayout {
+    width: 48px
+    height: match_parent
+    background-color: #0d0f14
+    border-right: 1px solid #2e3340
+
+    Button { icon: "assets/image/welcome.png" width: 40px height: 40px
+        active: true                       # 首帧初值（欢迎页高亮）
+        active-group: "nav"                # 互斥选组：组内单选
+        active-value: "welcome"            # 本按钮在组内的 key（与 rail_active_key 值对应）
+        :hover { background-color: #22262f }
+        :active {                          # 选中态样式（优先级压在 hover 之上）
+            background-color: #2a2f3a
+            active-bar-color: #4a94ff      # 左侧竖条颜色
+            active-bar-width: 3px          # 左侧竖条宽度（0＝不画）
+        }
+        @click: "nav_welcome"
+    }
+    Button { ... active-group: "nav" active-value: "edit" @click: "nav_edit" }
+    # ... designer / wizard / debug 同构（首帧不写 active: true）
+}
+```
+
+RailView（`huiyu-gui-designer/src/view/rail.rs`）是**全仓唯一**持有这 5 个 `nav_*` 回调之处，各回调仅
+`navigate_to_view_in_place("ui/xxx")`；当前项高亮无需任何模型字段，由框架 `sync_persistent_active` 依
+`rail_active_key` 映射自动点亮。应用装配：
+
+```rust
+// main.rs 的 configure 内
+fn configure(_app: &mut Application) {
+    set_theme_by_type(ThemeType::DarkGray);
+    global_api::set_persistent_layer("ui/rail", global_api::Dock::Left(48.0));
+}
+```
+
+#### 门面 API
+
+| 入口 | 位置 | 作用 |
+|------|------|------|
+| `global_api::set_persistent_layer(ui_name, dock)` | `common/global_api.rs` | configure 登记常驻层规格 |
+| `global_api::Dock::Left(w)`（`pub use persistent_layer::Dock`） | 同上 | 停靠方位与条带厚度 |
+| `WidgetFactory::ensure_persistent_layer / sync_persistent_active / render_persistent_tree_sync / is_persistent` | `ui/widget_factory.rs` | 框架内部各站点调用（应用侧一般无需直接调） |
+
+#### 现状与边界
+
+- 停靠侧 `Left / Right / Top / Bottom` **均已接通**「内容内缩 + 常驻层落位」：rail 自身布局经 `place_rail_layouts` 平移到 `rail_rect` 原点（`Right` 的 `rx=win_w-w`、`Bottom` 的 `ry=win_h-h`），与内缩后的内容矩形仍严格不相交。designer 当前仅用 `Left`；换 `Top/Bottom` 需配套朝向的 rail `.ui`（横条用 `HLayout` + `width: match_parent`），否则竖排内容在窄条内观感不符。
+- 采用「绝对坐标双发 + 矩形不相交」替代坐标换算；若未来常驻层需覆盖内容（半透明浮层式），需另引 overlay 通道。
+- 内容视图**不再** `Include` 导航片段，也**无需**任何 `nav_bg_*` 字段；`rail_active_key` 是 `ui_name → 高亮 key` 的唯一映射源，**新增根视图时在此加一行即可**。
+
+> 源码锚点：核心状态 / 布局辅助见 `huiyu-gui-core/src/ui/persistent_layer.rs`；构建 / 同步 / 叠加见
+> `huiyu-gui-core/src/ui/widget_factory.rs` 的 `ensure_persistent_layer` / `sync_persistent_active` /
+> `render_persistent_tree_sync`；渲染叠加与事件双发见 `huiyu-gui-core/src/app/app.rs`；`:active` 词法见
+> `huiyu-gui-ui/src/tree/tokenizer.rs`、渲染优先级见 `huiyu-gui-core/src/component/widget/button.rs`、
+> 接线与选组见 `huiyu-gui-core/src/component/widget/widget_trait.rs`；活样板见
+> `huiyu-gui-designer/assets/ui/rail.ui` 与 `huiyu-gui-designer/src/view/rail.rs`。
+
 ---
 
 ## 4. `.ui` 文件语法

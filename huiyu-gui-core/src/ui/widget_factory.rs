@@ -2455,9 +2455,10 @@ impl WidgetFactory {
         };
         let ui_content = view.get_ui_content();
         let (components, _) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
-        // 常驻层按条带尺寸定位；本轮仅 Left（原点贴边），非原点停靠的平移留待后续。
+        // 常驻层按条带尺寸定位，再平移到 rail_rect 原点（Right/Bottom 停靠时原点非 (0,0)）。
         let (_rx, _ry, rw, rh) = dock.rail_rect(win_w as f32, win_h as f32);
-        let layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, rw.max(1.0) as u32, rh.max(1.0) as u32);
+        let mut layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, rw.max(1.0) as u32, rh.max(1.0) as u32);
+        crate::ui::persistent_layer::place_rail_layouts(&mut layouts, dock, win_w as f32, win_h as f32);
         let rail_id = Self::register_view_with_box(
             "persistent_rail".to_string(),
             ui_name.clone(),

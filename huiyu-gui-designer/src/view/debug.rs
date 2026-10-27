@@ -52,7 +52,7 @@ impl DebugView {
         global_api::get_instance().navigate_to_view_in_place("ui/welcome");
     }
 
-    // ===== Activity Bar（pages/activity_bar.ui）导航：当前页（调试）仅刷新，其余原地切换 =====
+    // ===== 常驻导航层（ui/rail）按钮 @click 导航回调：当前页（调试）仅刷新，其余原地切换 =====
 
     #[callback]
     async fn nav_welcome(&mut self) {
