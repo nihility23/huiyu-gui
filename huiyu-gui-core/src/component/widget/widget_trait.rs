@@ -3739,6 +3739,28 @@ impl WidgetRegistry {
         found
     }
 
+    /// 只读探测：本注册表内是否存在属于 `group` 选组、且 `active_value == key` 的按钮。
+    ///
+    /// 供常驻层多例高亮（M18·D3）做**成员资格守卫**——[`set_active_by_key`] 会把该 registry 内
+    /// 所有同组按钮按「是否等于 key」整体设值，施加到一条不含该 key 的 rail 上会清空其当前高亮。
+    /// 故同步前先用本函数判定「这条 rail 是否真的拥有该高亮项」，只对有者施加，使各 rail 高亮互不污染。
+    pub fn has_active_key(&self, group: &str, key: &str) -> bool {
+        self.widgets.values().any(|widget| {
+            widget
+                .lock()
+                .ok()
+                .and_then(|w| {
+                    w.as_any()
+                        .downcast_ref::<crate::component::widget::button::Button>()
+                        .map(|btn| {
+                            btn.active_group.as_deref() == Some(group)
+                                && btn.active_value.as_deref() == Some(key)
+                        })
+                })
+                .unwrap_or(false)
+        })
+    }
+
     /// 复位所有 List（顶层独立 + ScrollView 内嵌套）的待提交点击。由 handle_mouse_click
     /// 在每次按下起始处调用，保证只有本轮按下的 List 会持有 pending。
     pub fn reset_all_list_pending(&mut self) {

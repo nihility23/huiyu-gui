@@ -2421,75 +2421,137 @@ impl WidgetFactory {
         crate::ui::persistent_layer::set_spec(ui_name, dock);
     }
 
+    /// 登记任意停靠锚（四边条带 Edge 或占用型角落 Corner）的常驻层规格（M18·E1，configure 阶段调用）。
+    ///
+    /// 多例：可多次调用登记多条常驻层，同名 `ui_name` 去重（仅更新其锚）。四边条带亦可经
+    /// [`Self::set_persistent_layer_spec`]（内部包成 `LayerAnchor::Edge`）登记。
+    pub fn set_persistent_layer_anchor(ui_name: &str, anchor: crate::ui::persistent_layer::LayerAnchor) {
+        crate::ui::persistent_layer::set_anchor(ui_name, anchor);
+    }
+
+    /// 全量重置常驻层：清空规格表并注销全部已构建实例（热重载/重装配入口，M18·D1）。
+    ///
+    /// 顺序关键：先摘空实例表（[`crate::ui::persistent_layer::take_built_ids`]）再逐个 `unregister_view`——
+    /// `unregister_view` 内有 `is_persistent` 守卫会跳过常驻层，唯有先清空实例表使守卫放行，才能真正销毁这些 rail 视图。
+    pub async fn clear_persistent_layers() {
+        crate::ui::persistent_layer::clear_specs();
+        for rail_id in crate::ui::persistent_layer::take_built_ids() {
+            Self::unregister_view(rail_id).await;
+        }
+    }
+
     /// 某视图是否为常驻层（供导航/注销守卫：常驻层跨 navigate 不销毁）。
     pub fn is_persistent(view_id: ViewId) -> bool {
         crate::ui::persistent_layer::is_persistent(view_id)
     }
 
-    /// 已构建的常驻层视图 id。
+    /// 已构建的常驻层视图 id（首个，单例兼容点）。
     pub fn persistent_view_id() -> Option<ViewId> {
         crate::ui::persistent_layer::persistent_view_id()
     }
 
-    /// 已登记/构建的常驻层停靠方位（未登记则 None）。
+    /// 全部已构建常驻层的视图 id（M18·D1 多例）。
+    pub fn persistent_view_ids() -> Vec<ViewId> {
+        crate::ui::persistent_layer::persistent_view_ids()
+    }
+
+    /// 已登记/构建的常驻层停靠方位（首个四边条带，未登记/首条为角落则 None）。
     pub fn persistent_dock() -> Option<crate::ui::persistent_layer::Dock> {
         crate::ui::persistent_layer::persistent_dock()
-            .or_else(|| crate::ui::persistent_layer::spec().map(|(_, d)| d))
+            .or_else(|| crate::ui::persistent_layer::spec().and_then(|(_, a)| a.as_dock()))
+    }
+
+    /// 全部停靠锚（M18·E1）：已构建实例优先，未构建时回退登记规格——供内容内缩与 rail 落位
+    /// 在「构建前 / 构建后」两阶段都拿到一致的多锚集合，避免首帧与 resize 结果漂移。
+    pub fn persistent_anchors() -> Vec<crate::ui::persistent_layer::LayerAnchor> {
+        let built = crate::ui::persistent_layer::persistent_anchors();
+        if !built.is_empty() {
+            return built;
+        }
+        crate::ui::persistent_layer::specs().into_iter().map(|(_, a)| a).collect()
     }
 
     /// 首次有真实窗口尺寸时构建 RailView；已建则幂等早退。
     ///
     /// 由 app.rs 的导航/渲染/resize 公共入口按当前窗口尺寸惰性触发。常驻层按其条带矩形
     /// 定位（Left 停靠即 (0,0,dock_w,win_h)），内容层另行内缩，两层矩形在 x 方向不相交。
+    ///
+    /// M18·D1 多例化：遍历全部已登记规格，逐条构建「尚未构建」的常驻层（按 `ui_name` 判重），
+    /// 单条旧用例仍只登记一条 → 行为与改造前完全一致（零回归）。
+    /// M18·D2：rail 落位经 [`resolved_rail_rect`]（多带并存时水平带让出角落，各 rail 互不相交）。
     pub async fn ensure_persistent_layer(win_w: u32, win_h: u32) {
-        if crate::ui::persistent_layer::persistent_view_id().is_some() {
-            return;
-        }
-        let Some((ui_name, dock)) = crate::ui::persistent_layer::spec() else { return };
         if win_w == 0 || win_h == 0 {
             return;
         }
-        let Some(view) = Self::create_view(&ui_name) else {
-            tracing::warn!("ensure_persistent_layer: 未找到常驻层视图工厂 '{}'", ui_name);
+        let specs = crate::ui::persistent_layer::specs();
+        if specs.is_empty() {
             return;
-        };
-        let ui_content = view.get_ui_content();
-        let (components, _) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
-        // 常驻层按条带尺寸定位，再平移到 rail_rect 原点（Right/Bottom 停靠时原点非 (0,0)）。
-        let (_rx, _ry, rw, rh) = dock.rail_rect(win_w as f32, win_h as f32);
-        let mut layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, rw.max(1.0) as u32, rh.max(1.0) as u32);
-        crate::ui::persistent_layer::place_rail_layouts(&mut layouts, dock, win_w as f32, win_h as f32);
-        let rail_id = Self::register_view_with_box(
-            "persistent_rail".to_string(),
-            ui_name.clone(),
-            view,
-            components,
-            layouts,
-        )
-        .await;
-        crate::ui::persistent_layer::set_built(crate::ui::persistent_layer::PersistentLayer {
-            view_id: rail_id,
-            ui_name,
-            dock,
-        });
-        tracing::debug!("ensure_persistent_layer: 已构建常驻层 (id={}, dock={:?})", rail_id, dock);
+        }
+        // 全部停靠锚（决定各 rail 让角/内移后的实际矩形）：以登记规格为准，构建前后集合一致。
+        let all_anchors: Vec<crate::ui::persistent_layer::LayerAnchor> = specs.iter().map(|(_, a)| *a).collect();
+        // 已构建的 ui_name 集合：命中即跳过，保证幂等（跨多次 ensure 不重复建）。
+        let built: Vec<String> = crate::ui::persistent_layer::currents()
+            .into_iter()
+            .map(|l| l.ui_name)
+            .collect();
+        for (ui_name, anchor) in specs {
+            if built.contains(&ui_name) {
+                continue;
+            }
+            let Some(view) = Self::create_view(&ui_name) else {
+                tracing::warn!("ensure_persistent_layer: 未找到常驻层视图工厂 '{}'", ui_name);
+                continue;
+            };
+            let ui_content = view.get_ui_content();
+            let (components, _) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
+            // 常驻层按「让角/内移后」的矩形尺寸定位，再平移到该矩形原点（多锚并存时原点/宽高随邻锚变化）。
+            let (rx, ry, rw, rh) =
+                crate::ui::persistent_layer::resolved_rect(&anchor, &all_anchors, win_w as f32, win_h as f32);
+            let mut layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, rw.max(1.0) as u32, rh.max(1.0) as u32);
+            crate::ui::persistent_layer::place_rail_layouts_at(&mut layouts, rx, ry);
+            let rail_id = Self::register_view_with_box(
+                "persistent_rail".to_string(),
+                ui_name.clone(),
+                view,
+                components,
+                layouts,
+            )
+            .await;
+            crate::ui::persistent_layer::set_built(crate::ui::persistent_layer::PersistentLayer {
+                view_id: rail_id,
+                ui_name,
+                anchor,
+            });
+            tracing::debug!("ensure_persistent_layer: 已构建常驻层 (id={}, anchor={:?})", rail_id, anchor);
+        }
     }
 
     /// 同步常驻层高亮：把「当前内容视图 ui_name」映射为 rail 上应 active 的按钮（选组 "nav"）。
     /// 标脏由后续整帧渲染消费（导航/首帧走全量叠加常驻层）。
+    ///
+    /// M18·D1 多例 + D3 独立高亮：遍历全部已构建常驻层，但**仅对真正拥有该 `active-value` 的 rail**
+    /// 施加高亮（[`WidgetRegistry::has_active_key`] 成员资格守卫）。因 [`set_active_by_key`] 会把整条
+    /// rail 的同组按钮按「是否等于 key」整体设值，若不守卫而施加到不含该 key 的 rail 上，会清空其当前
+    /// 高亮——即「第二条 rail 被第一条的导航污染」。守卫后：导航型 rail 各自独立、装饰/工具型 rail 不受打扰；
+    /// designer 单 rail 时该 rail 必含当前 key，守卫恒真 → 行为与改造前完全一致（零回归）。
     pub fn sync_persistent_active(ui_name: &str) {
         let Some(key) = crate::ui::persistent_layer::rail_active_key(ui_name) else { return };
-        let Some(rail_id) = crate::ui::persistent_layer::persistent_view_id() else { return };
-        if let Some(reg) = Self::get_widget_registry_sync(rail_id) {
-            let mut r = reg.lock().unwrap();
-            r.set_active_by_key(crate::ui::persistent_layer::NAV_GROUP, key);
+        for rail_id in crate::ui::persistent_layer::persistent_view_ids() {
+            if let Some(reg) = Self::get_widget_registry_sync(rail_id) {
+                let mut r = reg.lock().unwrap();
+                // 仅当这条 rail 拥有该高亮项才施加，避免清空其它 rail 的当前选项。
+                if r.has_active_key(crate::ui::persistent_layer::NAV_GROUP, key) {
+                    r.set_active_by_key(crate::ui::persistent_layer::NAV_GROUP, key);
+                }
+            }
         }
     }
 
     /// 在内容层之后叠加渲染常驻层（若存在）。常驻层布局已在条带、天然落在内容一侧、互不覆盖。
     /// 供 app.rs 各全量渲染站点在 `render_tree_for_view_sync(render, content_id)` 之后调用。
+    /// M18·D1 多例：按构建顺序逐条叠加全部常驻层。
     pub fn render_persistent_tree_sync(render: &mut dyn Render) {
-        if let Some(rail_id) = crate::ui::persistent_layer::persistent_view_id() {
+        for rail_id in crate::ui::persistent_layer::persistent_view_ids() {
             Self::render_tree_for_view_sync(render, rail_id);
         }
     }
@@ -2895,7 +2957,7 @@ impl WidgetFactory {
             if let Some(view) = Self::create_view(ui_name) {
                 let ui_content = view.get_ui_content();
                 let (components, _) = crate::ui::parse_cache::parse_layout_cached(ui_name, ui_content);
-                // 有常驻层则内容按可用区（win_w - dock_w）定位再内缩平移；否则按全窗尺寸定位。
+                // 有常驻层则内容按合成可用区（多带叠加）定位再平移让位；否则按全窗尺寸定位。
                 // 尺寸取当前视图 ViewInfo（读不到退回 800×600，与现状一致），真实尺寸随后由
                 // app.rs NavigateToView 的 locate_with_size 以窗口实际大小校正。
                 let layout_results = {
@@ -2903,14 +2965,16 @@ impl WidgetFactory {
                         let registry = VIEW_REGISTRY.read().unwrap();
                         registry.get(current_view_id).map(|v| (v.window_width, v.window_height)).unwrap_or((800, 600))
                     };
-                    match crate::ui::persistent_layer::persistent_dock() {
-                        Some(dock) => {
-                            let (cw, _ch) = dock.content_size(win_w as f32, win_h as f32);
-                            let mut lay = huiyu_gui_ui::tree::locate::locate_with_size(&components, cw.max(1.0) as u32, win_h);
-                            crate::ui::persistent_layer::inset_layouts(&mut lay, dock);
-                            lay
-                        }
-                        None => huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h),
+                    let anchors = Self::persistent_anchors();
+                    if anchors.is_empty() {
+                        huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
+                    } else {
+                        // M18·D2：内容原点 = (ΣLeft, ΣTop)、可用区 = 扣除四边条带后的矩形。
+                        let (dx, dy, aw, ah) =
+                            crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
+                        let mut lay = huiyu_gui_ui::tree::locate::locate_with_size(&components, aw.max(1.0) as u32, ah.max(1.0) as u32);
+                        crate::ui::persistent_layer::inset_layouts_multi(&mut lay, (dx, dy));
+                        lay
                     }
                 };
                 

@@ -121,6 +121,17 @@ pub enum EventType {
     DoubleClick,
     /// 鼠标滚轮事件（MouseArea onWheel，携带 "x,y,delta" 局部坐标与滚动增量）
     Wheel,
+    // ===== 拖拽（DnD）事件族（M15·A1 基座）=====
+    // 注册与派发全部复用既有 `callback_handlers`（DSL `@dragstart/@dragover/@drop/@dragend`
+    // 经 `EventType::from_str` 映射），无需新登记点；坐标一律窗口逻辑像素绝对坐标。
+    /// 拖拽起始事件：按下后移动越过起拖阈值时派发（value="x,y" 当前坐标）。
+    DragStart,
+    /// 拖拽经过事件：拖拽进行中光标每次移动派发（value="x,y" 当前坐标）。
+    DragOver,
+    /// 放置事件：拖拽在合法落点上方抬起提交时派发（value="x,y" 落点坐标）。
+    Drop,
+    /// 拖拽结束事件：拖拽收尾——未命中落点、Escape 取消或移出窗口时派发（value="x,y" 收尾坐标）。
+    DragEnd,
     /// 获得焦点事件
     Focus,
     /// 失去焦点事件
@@ -205,6 +216,10 @@ impl EventType {
             "mouseleave" | "exited" => Some(EventType::MouseLeave),
             "doubleclick" | "dblclick" => Some(EventType::DoubleClick),
             "wheel" => Some(EventType::Wheel),
+            "dragstart" => Some(EventType::DragStart),
+            "dragover" => Some(EventType::DragOver),
+            "drop" => Some(EventType::Drop),
+            "dragend" => Some(EventType::DragEnd),
             "focus" => Some(EventType::Focus),
             "blur" => Some(EventType::Blur),
             "change" => Some(EventType::Change),
