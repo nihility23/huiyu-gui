@@ -1,0 +1,214 @@
+# 首页主体内容区（由 welcome.ui 经 Include 内联烤入，根为窗口主体 VLayout 内的内容区）。
+# 对齐原型屏⑤「欢迎页」目标稿：图标导航条（Activity Bar）| 导航面板（欢迎/项目管理/示例与教程/
+# 更新与公告/社区与文档 + 最近会话）| 右内容区（标题 + 快速入口卡 + 最近项目列表 + 示例与教程卡）。
+# 图标说明：框架 cosmic-text 不渲染 emoji，原型中 🏠📂🔔👥🕘🔍✨ 已全部替换为 assets/image 下
+# 对应语义 PNG（Button icon / Image src）；✨新建=create.png、🕘最近项目=recent.png（用户下载补齐）。
+# 配色对齐原型 CSS 变量：bg #12141a / panel #1b1e26 / panel2 #22262f / panel3 #2a2f3a /
+# border #2e3340 / border2 #3a4050 / text #d7dce4 / muted #8b93a3 / dim #5c6472 / accent #2f81f7。
+# 交互见 WelcomeView（src/view/welcome.rs），回调名须存在于 WelcomeView。
+HLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #12141a
+
+    # 图标导航条 Activity Bar 由框架常驻层（ui/rail → assets/ui/rail.ui）独占渲染，无需在本页 Include。
+
+    # ===== 导航面板（230px）=====
+    VLayout {
+        width: 230px
+        height: match_parent
+        space: 0
+        background-color: #1b1e26
+        border-right: 1px solid #2e3340
+
+        # 面板头
+        HLayout { width: match_parent height: 34px padding-left: 12px v-align: center
+            Label { text: "欢迎" font-size: 12px font-weight: bold color: #c4cad4 width: 0 weight: 1 height: wrap_content }
+        }
+
+        # 导航项（原型 🏠📂🔔👥 → PNG 图标；首项「欢迎」高亮为选中态）
+        Button { text: "欢迎" icon: "assets/image/welcome.png" icon-width: 16px icon-height: 16px width: match_parent height: 32px h-align: left padding-left: 10px font-size: 13px color: #4a94ff background-color: #22262f border-width: 0 border-radius: 6px @click: "wl_welcome" }
+        Button { text: "项目管理" icon: "assets/image/project-manager.png" icon-width: 16px icon-height: 16px width: match_parent height: 32px h-align: left padding-left: 10px font-size: 13px color: #d7dce4 background-color: #1b1e26 border-width: 0 border-radius: 6px :hover { background-color: #22262f } @click: "wl_projects" }
+        Button { text: "示例与教程" icon: "assets/image/tutorial.png" icon-width: 16px icon-height: 16px width: match_parent height: 32px h-align: left padding-left: 10px font-size: 13px color: #d7dce4 background-color: #1b1e26 border-width: 0 border-radius: 6px :hover { background-color: #22262f } @click: "wl_examples" }
+        Button { text: "更新与公告" icon: "assets/image/announcement.png" icon-width: 16px icon-height: 16px width: match_parent height: 32px h-align: left padding-left: 10px font-size: 13px color: #d7dce4 background-color: #1b1e26 border-width: 0 border-radius: 6px :hover { background-color: #22262f } @click: "wl_updates" }
+        Button { text: "社区与文档" icon: "assets/image/community.png" icon-width: 16px icon-height: 16px width: match_parent height: 32px h-align: left padding-left: 10px font-size: 13px color: #d7dce4 background-color: #1b1e26 border-width: 0 border-radius: 6px :hover { background-color: #22262f } @click: "wl_community" }
+
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #2e3340 thickness: 1px margin-top: 6px }
+        Label { text: "最近会话" font-size: 11px color: #5c6472 width: match_parent height: wrap_content padding-left: 12px padding-top: 8px padding-bottom: 4px }
+
+        # 最近会话（原型 🕘 → history-clock.png；复用 {{recent_projects}}，点击行进入工作台）
+        List {
+            width: match_parent
+            height: 0
+            weight: 1
+            item-height: 30px
+            data: {{recent_projects}}
+            hover-bg-color: #2a2f3a
+            @click: "open_recent"
+            ListItemLayout {
+                HLayout { width: match_parent height: 30px space: 8px padding-left: 12px v-align: center
+                    Image { src: "assets/image/history-clock.png" width: 14px height: 14px }
+                    Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 12px color: #8b93a3 }
+                }
+            }
+        }
+    }
+
+    # ===== 右内容区（滚动）=====
+    ScrollView {
+        width: 0
+        height: match_parent
+        weight: 1
+        background-color: #12141a
+
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 16px
+            padding: 30px
+            background-color: #12141a
+
+            # 标题（原型 h1 + sub + 加粗版本行）
+            Label { text: "欢迎使用 Huiyu-gui-designer" font-size: 26px font-weight: bold color: #d7dce4 width: match_parent height: wrap_content }
+            Label { text: "创建新项目、继续最近的工作，或从示例开始学习 Huiyu DSL 与 Rust。  Huiyu GUI · 桌面 Debug · stable-x86_64-pc-windows-msvc" font-size: 13px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+
+            # 快速入口卡（原型 action-cards：图标衬底方块 + 橙色标题 + 描述）
+            HLayout {
+                width: match_parent
+                height: wrap_content
+                space: 14px
+
+                VLayout { width: 0 weight: 1 height: wrap_content space: 8px padding: 16px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 10px
+                    VLayout { width: 44px height: 44px padding: 10px v-align: center h-align: center background-color: #22262f border: 1px solid #3a4050 border-radius: 10px
+                        Image { src: "assets/image/create.png" width: 24px height: 24px }
+                    }
+                    Label { text: "新建项目" font-size: 15px font-weight: bold color: #d29922 width: match_parent height: wrap_content }
+                    Label { text: "选择模板开始创建应用" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                    BoxLayout { width: match_parent height: wrap_content v-align: center
+                        Button { text: "新建 →" width: 90px height: 28px font-size: 12px color: #ffffff background-color: #2f81f7 border-width: 0 border-radius: 6px :hover { background-color: #4a94ff } @click: "on_menu_new" }
+                    }
+                }
+
+                VLayout { width: 0 weight: 1 height: wrap_content space: 8px padding: 16px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 10px
+                    VLayout { width: 44px height: 44px padding: 10px v-align: center h-align: center background-color: #22262f border: 1px solid #3a4050 border-radius: 10px
+                        Image { src: "assets/image/folder-2.png" width: 24px height: 24px }
+                    }
+                    Label { text: "打开项目" font-size: 15px font-weight: bold color: #d29922 width: match_parent height: wrap_content }
+                    Label { text: "从磁盘打开现有 Cargo.toml / .ui 界面" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                    BoxLayout { width: match_parent height: wrap_content v-align: center
+                        Button { text: "打开 →" width: 90px height: 28px font-size: 12px color: #d7dce4 background-color: #22262f border-width: 0 border-radius: 6px :hover { background-color: #2a2f3a } @click: "on_menu_open" }
+                    }
+                }
+
+                VLayout { width: 0 weight: 1 height: wrap_content space: 8px padding: 16px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 10px
+                    VLayout { width: 44px height: 44px padding: 10px v-align: center h-align: center background-color: #22262f border: 1px solid #3a4050 border-radius: 10px
+                        Image { src: "assets/image/recent.png" width: 24px height: 24px }
+                    }
+                    Label { text: "打开最近项目" font-size: 15px font-weight: bold color: #d29922 width: match_parent height: wrap_content }
+                    Label { text: "从最近列表中快速继续" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                    BoxLayout { width: match_parent height: wrap_content v-align: center
+                        Button { text: "查看 →" width: 90px height: 28px font-size: 12px color: #d7dce4 background-color: #22262f border-width: 0 border-radius: 6px :hover { background-color: #2a2f3a } @click: "wl_projects" }
+                    }
+                }
+            }
+
+            # 最近项目区（标题 + 行内「查看全部」）
+            HLayout { width: match_parent height: wrap_content space: 10px v-align: center
+                Label { text: "最近项目" font-size: 15px font-weight: bold color: #d7dce4 width: wrap_content height: wrap_content }
+                Button { text: "查看全部 →" width: 100px height: 26px font-size: 12px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 6px :hover { color: #d7dce4 } @click: "wl_projects" }
+                Label { text: "" width: 0 height: wrap_content weight: 1 }
+            }
+            # 最近项目行（原型 🦀 Rust 徽标 → 暂用 huiyu.png 顶替，待 rust.png 到位后替换）
+            # 行模板用 $field 插值（框架 List resolve_dollar_fields 支持）；{{field}} 会被视图级绑定吞掉不可用。
+            # 高度显式 132px（3 行 × 44px）：List 对 wrap_content 不测内容高，固定值会截断。
+            List {
+                width: match_parent
+                height: 132px
+                item-height: 44px
+                data: {{recent_projects}}
+                hover-bg-color: #22262f
+                @click: "open_recent"
+                ListItemLayout {
+                    HLayout { width: match_parent height: 40px space: 10px padding-left: 14px padding-right: 10px v-align: center background-color: #1b1e26 border: 1px solid #2e3340 border-radius: 9px
+                        Image { src: "assets/image/huiyu.png" width: 22px height: 22px }
+                        Label { text: $name width: wrap_content height: match_parent v-align: center font-size: 14px font-weight: bold color: #d7dce4 }
+                        HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
+                            Label { text: $tag font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
+                        }
+                        Label { text: "" width: 0 height: wrap_content weight: 1 }
+                        Label { text: $path font-size: 11.5px color: #5c6472 width: wrap_content height: match_parent v-align: center }
+                        Label { text: "·" font-size: 11.5px color: #5c6472 width: wrap_content height: match_parent v-align: center }
+                        Label { text: $time font-size: 11.5px color: #5c6472 width: wrap_content height: match_parent v-align: center }
+                        Button { text: "打开" width: 56px height: 26px font-size: 12px color: #d7dce4 background-color: #22262f border: 1px solid #3a4050 border-radius: 6px :hover { background-color: #2a2f3a } @click: "open_recent" }
+                    }
+                }
+            }
+
+            # 示例与教程区（原型 ex-card：标题 + 描述 + 标签芯片 + 「打开 →」，一行 4 张）
+            HLayout { width: match_parent height: wrap_content space: 10px v-align: center
+                Label { text: "示例与教程" font-size: 15px font-weight: bold color: #d7dce4 width: wrap_content height: wrap_content }
+                Button { text: "浏览全部示例 · 120+ →" width: 170px height: 26px font-size: 12px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 6px :hover { color: #d7dce4 } @click: "wl_examples" }
+                Label { text: "" width: 0 height: wrap_content weight: 1 }
+            }
+            HLayout { width: match_parent height: wrap_content space: 12px
+                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 14px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
+                    Label { text: ".ui 起步：状态与动画" font-size: 13.5px font-weight: bold color: #d7dce4 width: match_parent height: wrap_content multiline: true }
+                    Label { text: "布局与状态切换示例" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                    HLayout { width: match_parent height: wrap_content space: 6px v-align: center
+                        HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
+                            Label { text: "布局" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
+                        }
+                        HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
+                            Label { text: "入门 · 20 分钟" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
+                        }
+                        Label { text: "" width: 0 height: wrap_content weight: 1 }
+                        Button { text: "打开 →" width: 62px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
+                    }
+                }
+                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 14px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
+                    Label { text: "Huiyu-UI 表单与校验" font-size: 13.5px font-weight: bold color: #d7dce4 width: match_parent height: wrap_content multiline: true }
+                    Label { text: ".ui 表单控件与数据绑定" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                    HLayout { width: match_parent height: wrap_content space: 6px v-align: center
+                        HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
+                            Label { text: "控件" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
+                        }
+                        HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
+                            Label { text: "入门 · 25 分钟" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
+                        }
+                        Label { text: "" width: 0 height: wrap_content weight: 1 }
+                        Button { text: "打开 →" width: 62px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
+                    }
+                }
+                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 14px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
+                    Label { text: "设备仪表盘（Rust + .ui）" font-size: 13.5px font-weight: bold color: #d7dce4 width: match_parent height: wrap_content multiline: true }
+                    Label { text: "Cargo 工程 · 图表 + 列表联动" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                    HLayout { width: match_parent height: wrap_content space: 6px v-align: center
+                        HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
+                            Label { text: "数据可视化" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
+                        }
+                        HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
+                            Label { text: "中级 · 35 分钟" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
+                        }
+                        Label { text: "" width: 0 height: wrap_content weight: 1 }
+                        Button { text: "打开 →" width: 62px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
+                    }
+                }
+                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 14px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
+                    Label { text: "模型/视图与 Rust 集成" font-size: 13.5px font-weight: bold color: #d7dce4 width: match_parent height: wrap_content multiline: true }
+                    Label { text: "Trait 抽象 + 事件绑定" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                    HLayout { width: match_parent height: wrap_content space: 6px v-align: center
+                        HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
+                            Label { text: "模型视图" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
+                        }
+                        HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
+                            Label { text: "中级 · 40 分钟" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
+                        }
+                        Label { text: "" width: 0 height: wrap_content weight: 1 }
+                        Button { text: "打开 →" width: 62px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
+                    }
+                }
+            }
+        }
+    }
+}

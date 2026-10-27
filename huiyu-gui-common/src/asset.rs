@@ -94,7 +94,9 @@ pub struct FsAssetProvider;
 ///
 /// 用 `OnceLock` 缓存：目录发现只做一次，之后每帧资源读取不再扫盘（延续本模块「根治资源
 /// 全 miss → 每帧重试读盘卡顿」的初衷）。找不到任何候选时返回空表，行为回退为原样未命中。
-fn crate_asset_roots() -> &'static [PathBuf] {
+///
+/// 对外可见：供上层（如核心层热重载 `.ui` 路径探路）复用同一套 crate 资源根回退约定。
+pub fn crate_asset_roots() -> &'static [PathBuf] {
     static ROOTS: OnceLock<Vec<PathBuf>> = OnceLock::new();
     ROOTS.get_or_init(discover_crate_asset_roots).as_slice()
 }

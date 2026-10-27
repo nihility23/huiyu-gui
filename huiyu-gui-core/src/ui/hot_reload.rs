@@ -111,6 +111,42 @@ pub fn watch_ui_file(path: PathBuf, view_id: ViewId) {
     UI_FILE_WATCHER.lock().unwrap().watch_file(path, view_id);
 }
 
+/// 把视图记录的 `.ui` 路径串解析为磁盘上真实存在的文件路径。
+///
+/// `#[view]` 宏已将编译期命中的 assets 绝对路径烤入 `ui_path`，正常情况直接命中第 1 步；
+/// 若产物迁移后编译期路径失效且持的是相对串，则与桌面资源提供者（`FsAssetProvider`）
+/// 同一套回退约定探路：
+/// 1. 原样路径（绝对 / 相对工作目录）；
+/// 2. 可执行文件目录逐级上溯拼接（target/debug → 仓根）；
+/// 3. 工作区各成员 crate 的资源根（资源随 crate 归档为 `<crate>/assets/...` 的场景）。
+///
+/// notify 要求被监控文件必须存在，解析不出时原样返回（由 watch_file 记错降级）。
+#[cfg(feature = "hot-reload")]
+fn resolve_ui_path(path_str: &str) -> PathBuf {
+    let p = PathBuf::from(path_str);
+    if p.is_file() {
+        return p;
+    }
+    // 相对路径：先以 exe 目录及其各级祖先为基目录拼接，再回退到各成员 crate 资源根
+    if !p.is_absolute() {
+        if let Some(exe) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
+            for base in exe.ancestors() {
+                let candidate = base.join(&p);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+        for root in huiyu_gui_common::asset::crate_asset_roots() {
+            let candidate = root.join(&p);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    p
+}
+
 /// 未启用 `hot-reload` 时的降级：启动空操作。
 #[cfg(not(feature = "hot-reload"))]
 pub fn start_hot_reload() {}
@@ -140,7 +176,8 @@ pub async fn register_view_for_hot_reload(view_id: ViewId) {
     
     if let Some(fut) = ui_path {
         if let Some(ui_path) = fut.await {
-            let path = PathBuf::from(ui_path);
+            // 解析为磁盘真实路径后再注册监控，避免 notify 报「既非文件也非目录」
+            let path = resolve_ui_path(&ui_path);
             watch_ui_file(path, view_id);
         }
     }

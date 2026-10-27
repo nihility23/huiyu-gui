@@ -695,8 +695,11 @@ impl Widget for Code {
         Self::draw_rect(render, self.x, self.y, self.width, self.height, self.bg);
 
         // 行号槽宽度：按总行数位数计算。
+        // 注：`text.lines()` 对空字符串返回空切片（长度 0），索引上界必须取 `lines.len()`，
+        // 不能拿 `total`（= len.max(1)，空文本时为 1）当上界，否则 `lines[0]` 越界 panic。
         let lines: Vec<&str> = self.text.lines().collect();
-        let total = lines.len().max(1);
+        let nlines = lines.len();
+        let total = nlines.max(1);
         let digits = (total.max(1).to_string().len()) as f32;
         let char_w = render.get_text_width_font("0", self.font_size, &self.font_family, false, false);
         let gutter_w = if self.show_line_numbers {
@@ -715,9 +718,9 @@ impl Widget for Code {
         // 裁剪到内容可视框，杜绝长行/多行溢出。
         render.push_clip(content_x as i32, self.y as i32, content_w.max(0.0) as u32, content_h.max(0.0) as u32);
 
-        let first = ((self.scroll_y / lh).floor() as usize).min(total.saturating_sub(1));
+        let first = ((self.scroll_y / lh).floor() as usize).min(nlines.saturating_sub(1));
         let visible = (content_h / lh).ceil() as usize + 1;
-        let last = (first + visible).min(total);
+        let last = (first + visible).min(nlines);
 
         for idx in first..last {
             let line = self.expand_tabs(lines[idx]);
@@ -954,5 +957,71 @@ mod tests {
         code.cursor_col = 2;
         assert!(code.delete_forward()); // 行末前删 → 并入下一行
         assert_eq!(code.text, "abcd");
+    }
+
+    /// 空操作渲染器：仅统计矢量图元绘制次数，供 `Code::render` 走查不 panic。
+    struct NoopRender {
+        draws: usize,
+    }
+    impl NoopRender {
+        fn new() -> Self {
+            Self { draws: 0 }
+        }
+    }
+    impl Render for NoopRender {
+        fn draw_shape(&mut self, _shape: Shape) {
+            self.draws += 1;
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// 回归：空文本的 Code 渲染不得越界 panic（`text.lines()` 对空串返回长度 0）。
+    /// 同时验证背景与行号槽仍各绘制一次（`draw_shape` 命中 2 次），内容行循环自然跳过。
+    #[test]
+    fn render_empty_text_no_panic() {
+        let code = Code::new(0.0, 0.0, 200.0, 100.0);
+        assert!(code.text.is_empty());
+        assert!(code.show_line_numbers);
+        let mut render = NoopRender::new();
+        code.render(&mut render);
+        // 背景矩形 + 行号槽矩形各一次；空内容不进入逐行/token 绘制循环。
+        assert_eq!(render.draws, 2, "空文本应仅铺背景与行号槽，无内容行图元");
+    }
+
+    /// 多行文本正常绘制：背景 + 行号槽 + 每行至少一个 token 图元，且不 panic。
+    #[test]
+    fn render_multiline_no_panic() {
+        let mut code = Code::new(0.0, 0.0, 200.0, 100.0);
+        code.text = "fn a()\nlet b = 1;\n".to_string();
+        let mut render = NoopRender::new();
+        code.render(&mut render);
+        // 至少背景 + 行号槽 + 若干行文字图元。
+        assert!(render.draws >= 2);
     }
 }

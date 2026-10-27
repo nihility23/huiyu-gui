@@ -581,7 +581,10 @@ fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Id
 ///
 /// 路径解析顺序：先 `<crate 父目录>/assets/<name>`（workspace 公共资源惯例），
 /// 命中不到再回退 `<crate 自身>/assets/<name>`（资源随 crate 归档，如 designer/example）。
-fn read_ui_file(ui_file_name: &str) -> Result<String, String> {
+///
+/// 返回 `(展开后内容, 命中的真实文件路径)`：真实路径烤入视图的 `ui_path` 字段，
+/// 使运行期热重载（文件监控 / `reload_ui` 读盘）不再依赖工作目录对相对串的猜测。
+fn read_ui_file(ui_file_name: &str) -> Result<(String, String), String> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
         .map_err(|e| format!("Failed to get CARGO_MANIFEST_DIR: {}", e))?;
     let siblings = Path::new(&manifest_dir)
@@ -593,10 +596,12 @@ fn read_ui_file(ui_file_name: &str) -> Result<String, String> {
         .flatten()
         .find(|p| p.is_file())
         .ok_or_else(|| format!("Failed to get UI file: {:?} or {:?}", siblings, own))?;
+    let resolved = ui_path.to_string_lossy().into_owned();
     let content = fs::read_to_string(ui_path)
         .map_err(|e| format!("Failed to read UI file '{}': {}", ui_path.display(), e))?;
     let base_dir = ui_path.parent().unwrap_or(Path::new("."));
-    huiyu_gui_ui::tree::include::expand_includes(&content, base_dir)
+    let expanded = huiyu_gui_ui::tree::include::expand_includes(&content, base_dir)?;
+    Ok((expanded, resolved))
 }
 
 /// 回调方法的参数模式
@@ -806,8 +811,8 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         lit.value()
     };
 
-    let ui_content = match read_ui_file(&ui_file_name) {
-        Ok(content) => content,
+    let (ui_content, ui_resolved_path) = match read_ui_file(&ui_file_name) {
+        Ok(res) => res,
         Err(e) => {
             let expanded = quote! {
                 compile_error!(#e);
@@ -815,6 +820,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
             return expanded.into();
         }
     };
+    // 内容/路径以字符串字面量形式烤入（Literal → TokenStream → Expr，供 quote 插值）
+    let ui_content = syn::parse_str::<syn::Expr>(&proc_macro2::Literal::string(&ui_content).to_string())
+        .expect("string literal parses as expr");
+    let ui_path_lit = syn::parse_str::<syn::Expr>(&proc_macro2::Literal::string(&ui_resolved_path).to_string())
+        .expect("string literal parses as expr");
 
     let input: DeriveInput = match syn::parse(item.clone()) {
         Ok(input) => input,
@@ -1004,7 +1014,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                     Self {
                         ui_name: #ui_name_value.to_string(),
                         ui_str: #ui_content.to_string(),
-                        ui_path: #ui_file_name.to_string(),
+                        ui_path: #ui_path_lit.to_string(),
                     }
                 }
             }
@@ -1035,7 +1045,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                         #( #field_names: Default::default(), )*
                         ui_name: #ui_name_value.to_string(),
                         ui_str: #ui_content.to_string(),
-                        ui_path: #ui_file_name.to_string(),
+                        ui_path: #ui_path_lit.to_string(),
                     }
                 }
             }
@@ -1282,7 +1292,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // Read UI file to get handler names（仅保留读取以保持增量编译依赖追踪，分发不再据此过滤）
     let _ui_handlers = match ui_file_name {
         Some(ref ui_file) => match read_ui_file(ui_file) {
-            Ok(content) => {
+            Ok((content, _)) => {
                 let handlers = parse_callback_handlers(&content);
                 handlers.into_iter().collect::<std::collections::HashSet<_>>()
             }

@@ -6,6 +6,33 @@
 //! `.git/` 等巨型目录拖垮 UI，扫描时跳过这些目录、限制递归深度与单目录条目数。
 
 use std::path::{Path, PathBuf};
+use huiyu_gui::core::app::nav_context;
+
+/// 跨视图传值已归框架导航上下文袋（`huiyu_gui::core::app::nav_context`，M17 L8）：
+/// 存储与锁在框架侧，本模块只提供本工程两个语义键的薄封装（键名带 `designer.` 前缀避免撞名）。
+///
+/// - `PENDING_ROOT_KEY`：首页 → 工作台的一次性待打开工程根（消费式 `take`）。首页经
+///   `Application::navigate_to_view_in_place_with("ui/main", PENDING_ROOT_KEY, root)` 写入并导航，
+///   工作台 `on_create` 经 [`take_pending_project_root`] 取回即清。
+/// - `CURRENT_ROOT_KEY`：当前已打开工程根（持久式 `get`）。工作台 `do_open_project` 打开后置备，
+///   从 ②设计/③向导/④调试 原地导航回工作台时 `on_create` 据此重扫项目树，避免返回后项目树丢失。
+pub const PENDING_ROOT_KEY: &str = "designer.pending_project_root";
+const CURRENT_ROOT_KEY: &str = "designer.current_project_root";
+
+/// 工作台取出并清空待打开的工程根（取后即消费，避免下次进入工作台重复打开）。
+pub fn take_pending_project_root() -> Option<String> {
+    nav_context::take(PENDING_ROOT_KEY)
+}
+
+/// 记录当前已打开的工程根（工作台成功打开工程时调用）。
+pub fn set_current_project_root(path: &str) {
+    nav_context::set(CURRENT_ROOT_KEY, path);
+}
+
+/// 读取当前工程根克隆（不清除）——供工作台重建时恢复项目树。
+pub fn get_current_project_root() -> Option<String> {
+    nav_context::get(CURRENT_ROOT_KEY)
+}
 
 /// Tree 组件的行节点数据（`#[derive(FieldAccessor)]` 生成 `FieldGettable`，经 tree.rs 的
 /// blanket `impl<T: FieldGettable> TreeItemData for T` 自动获得树节点能力）。
@@ -83,11 +110,27 @@ pub fn scan_dir(dir: &Path, depth: usize) -> Vec<ProjectNode> {
 #[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct OpenFileItem {
     pub value: String,
+    /// 显示名（与 `value` 镜像）：模板 `$name` 字段回退不统一，显式提供保证各 List 行稳定渲染。
+    pub name: String,
     pub path: String,
+    /// 类型徽标芯片文本（首页最近项目行：「Rust」/「.ui」；编辑器已打开列表不用）。
+    pub tag: String,
+    /// 最近打开时间描述（首页最近项目行：「今天 10:24」等；空则不显）。
+    pub time: String,
 }
 impl OpenFileItem {
     pub fn new(name: &str, path: &str) -> OpenFileItem {
-        OpenFileItem { value: name.to_string(), path: path.to_string() }
+        OpenFileItem { value: name.to_string(), name: name.to_string(), path: path.to_string(), ..Default::default() }
+    }
+    /// 带类型芯片与时间文本的构造（首页最近项目专用）。
+    pub fn with_meta(name: &str, path: &str, tag: &str, time: &str) -> OpenFileItem {
+        OpenFileItem {
+            value: name.to_string(),
+            name: name.to_string(),
+            path: path.to_string(),
+            tag: tag.to_string(),
+            time: time.to_string(),
+        }
     }
 }
 

@@ -34,6 +34,10 @@ pub struct Component {
     /// `:pressed` 伪类属性：鼠标【按住不放】期间的即时态样式（镜像 `:hover`/`:clicked`）。
     /// 松开鼠标即恢复；对 Button 用于配置按下时的背景/边框/文本色，覆盖主题默认按下色。
     pub pressed_attributes: HashMap<String, AttrValue>,
+    /// `:active` 伪类属性：当前项【选中/激活】态样式（镜像 `:hover`/`:clicked`/`:pressed`）。
+    /// 由框架内建的 active 状态驱动（active-group 互斥单选 / 可编程设置），
+    /// 渲染优先级压在 `:hover` 之上，用于导航条等「当前项高亮」，根治手工逐字段设色与悬停冲突。
+    pub active_attributes: HashMap<String, AttrValue>,
     pub children: Vec<Component>,
 }
 
@@ -46,6 +50,7 @@ impl Component {
             hover_attributes: HashMap::new(),
             clicked_attributes: HashMap::new(),
             pressed_attributes: HashMap::new(),
+            active_attributes: HashMap::new(),
             children: Vec::new(),
         }
     }
@@ -396,11 +401,12 @@ impl Parser {
     /// 将属性写入 [Component] 对应的 map。调用方已消费 `:` 与伪类名 `pseudo`；
     /// 此处消费紧随其后的 `{ key: value ... }`。未知伪类直接 panic（与原兜底行为一致）。
     fn parse_pseudo_block(&mut self, component: &mut Component, pseudo: &str) {
-        // 目标伪类桶：:hover / :clicked / :pressed 三选一；未知伪类直接 panic。
+        // 目标伪类桶：:hover / :clicked / :pressed / :active 四选一；未知伪类直接 panic。
         let bucket = match pseudo {
             "hover" => 0u8,
             "clicked" => 1u8,
             "pressed" => 2u8,
+            "active" => 3u8,
             other => panic!("Unknown pseudo-class: :{}", other),
         };
         self.expect(Token::LBrace);
@@ -412,6 +418,7 @@ impl Parser {
             let map = match bucket {
                 1 => &mut component.clicked_attributes,
                 2 => &mut component.pressed_attributes,
+                3 => &mut component.active_attributes,
                 _ => &mut component.hover_attributes,
             };
             map.insert(key, value);

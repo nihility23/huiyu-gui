@@ -218,7 +218,8 @@ pub fn diff_component(old: &Component, new: &Component) -> DiffResult {
     let attrs_changed = !attrs_equal(&old.attributes, &new.attributes)
         || !attrs_equal(&old.hover_attributes, &new.hover_attributes)
         || !attrs_equal(&old.clicked_attributes, &new.clicked_attributes)
-        || !attrs_equal(&old.pressed_attributes, &new.pressed_attributes);
+        || !attrs_equal(&old.pressed_attributes, &new.pressed_attributes)
+        || !attrs_equal(&old.active_attributes, &new.active_attributes);
 
     let children_diff = diff_components(&old.children, &new.children);
     let children_changed = children_diff.iter().any(|d| d.has_changes());
@@ -328,6 +329,7 @@ fn collect_update_ids(
                             || !attrs_equal(&o.hover_attributes, &n.hover_attributes)
                             || !attrs_equal(&o.clicked_attributes, &n.clicked_attributes)
                             || !attrs_equal(&o.pressed_attributes, &n.pressed_attributes)
+                            || !attrs_equal(&o.active_attributes, &n.active_attributes)
                     }
                     _ => true,
                 };

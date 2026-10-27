@@ -2414,6 +2414,86 @@ impl WidgetFactory {
         }
     }
 
+    // ===================== 常驻导航层 PersistentLayer / Rail =====================
+
+    /// 登记常驻层规格（configure 阶段调用，仅记录 ui_name + dock，不构建）。
+    pub fn set_persistent_layer_spec(ui_name: &str, dock: crate::ui::persistent_layer::Dock) {
+        crate::ui::persistent_layer::set_spec(ui_name, dock);
+    }
+
+    /// 某视图是否为常驻层（供导航/注销守卫：常驻层跨 navigate 不销毁）。
+    pub fn is_persistent(view_id: ViewId) -> bool {
+        crate::ui::persistent_layer::is_persistent(view_id)
+    }
+
+    /// 已构建的常驻层视图 id。
+    pub fn persistent_view_id() -> Option<ViewId> {
+        crate::ui::persistent_layer::persistent_view_id()
+    }
+
+    /// 已登记/构建的常驻层停靠方位（未登记则 None）。
+    pub fn persistent_dock() -> Option<crate::ui::persistent_layer::Dock> {
+        crate::ui::persistent_layer::persistent_dock()
+            .or_else(|| crate::ui::persistent_layer::spec().map(|(_, d)| d))
+    }
+
+    /// 首次有真实窗口尺寸时构建 RailView；已建则幂等早退。
+    ///
+    /// 由 app.rs 的导航/渲染/resize 公共入口按当前窗口尺寸惰性触发。常驻层按其条带矩形
+    /// 定位（Left 停靠即 (0,0,dock_w,win_h)），内容层另行内缩，两层矩形在 x 方向不相交。
+    pub async fn ensure_persistent_layer(win_w: u32, win_h: u32) {
+        if crate::ui::persistent_layer::persistent_view_id().is_some() {
+            return;
+        }
+        let Some((ui_name, dock)) = crate::ui::persistent_layer::spec() else { return };
+        if win_w == 0 || win_h == 0 {
+            return;
+        }
+        let Some(view) = Self::create_view(&ui_name) else {
+            tracing::warn!("ensure_persistent_layer: 未找到常驻层视图工厂 '{}'", ui_name);
+            return;
+        };
+        let ui_content = view.get_ui_content();
+        let (components, _) = crate::ui::parse_cache::parse_layout_cached(&ui_name, ui_content);
+        // 常驻层按条带尺寸定位，再平移到 rail_rect 原点（Right/Bottom 停靠时原点非 (0,0)）。
+        let (_rx, _ry, rw, rh) = dock.rail_rect(win_w as f32, win_h as f32);
+        let mut layouts = huiyu_gui_ui::tree::locate::locate_with_size(&components, rw.max(1.0) as u32, rh.max(1.0) as u32);
+        crate::ui::persistent_layer::place_rail_layouts(&mut layouts, dock, win_w as f32, win_h as f32);
+        let rail_id = Self::register_view_with_box(
+            "persistent_rail".to_string(),
+            ui_name.clone(),
+            view,
+            components,
+            layouts,
+        )
+        .await;
+        crate::ui::persistent_layer::set_built(crate::ui::persistent_layer::PersistentLayer {
+            view_id: rail_id,
+            ui_name,
+            dock,
+        });
+        tracing::debug!("ensure_persistent_layer: 已构建常驻层 (id={}, dock={:?})", rail_id, dock);
+    }
+
+    /// 同步常驻层高亮：把「当前内容视图 ui_name」映射为 rail 上应 active 的按钮（选组 "nav"）。
+    /// 标脏由后续整帧渲染消费（导航/首帧走全量叠加常驻层）。
+    pub fn sync_persistent_active(ui_name: &str) {
+        let Some(key) = crate::ui::persistent_layer::rail_active_key(ui_name) else { return };
+        let Some(rail_id) = crate::ui::persistent_layer::persistent_view_id() else { return };
+        if let Some(reg) = Self::get_widget_registry_sync(rail_id) {
+            let mut r = reg.lock().unwrap();
+            r.set_active_by_key(crate::ui::persistent_layer::NAV_GROUP, key);
+        }
+    }
+
+    /// 在内容层之后叠加渲染常驻层（若存在）。常驻层布局已在条带、天然落在内容一侧、互不覆盖。
+    /// 供 app.rs 各全量渲染站点在 `render_tree_for_view_sync(render, content_id)` 之后调用。
+    pub fn render_persistent_tree_sync(render: &mut dyn Render) {
+        if let Some(rail_id) = crate::ui::persistent_layer::persistent_view_id() {
+            Self::render_tree_for_view_sync(render, rail_id);
+        }
+    }
+
     pub async fn render_tree_for_view(render: &mut dyn Render, view_id: ViewId) {
         Self::render_tree_for_view_async(render, view_id).await;
     }
@@ -2736,6 +2816,11 @@ impl WidgetFactory {
     }
 
     pub async fn unregister_view(view_id: ViewId) {
+        // 常驻层（Rail）跨导航/关窗均不销毁：任何注销调用命中常驻层 id 时静默跳过，
+        // 使桌面/iOS/Web 各 backend 的 CloseWindow 路径无需逐处加守卫即天然保护常驻层。
+        if crate::ui::persistent_layer::is_persistent(view_id) {
+            return;
+        }
         // 视图移除前先关掉其内全部 Html/Video 叠加层（必须在 unregister 抹掉 ViewInfo 之前收集 handle）。
         Self::close_html_for_view(view_id);
         Self::close_video_for_view(view_id);
@@ -2810,7 +2895,24 @@ impl WidgetFactory {
             if let Some(view) = Self::create_view(ui_name) {
                 let ui_content = view.get_ui_content();
                 let (components, _) = crate::ui::parse_cache::parse_layout_cached(ui_name, ui_content);
-                let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
+                // 有常驻层则内容按可用区（win_w - dock_w）定位再内缩平移；否则按全窗尺寸定位。
+                // 尺寸取当前视图 ViewInfo（读不到退回 800×600，与现状一致），真实尺寸随后由
+                // app.rs NavigateToView 的 locate_with_size 以窗口实际大小校正。
+                let layout_results = {
+                    let (win_w, win_h) = {
+                        let registry = VIEW_REGISTRY.read().unwrap();
+                        registry.get(current_view_id).map(|v| (v.window_width, v.window_height)).unwrap_or((800, 600))
+                    };
+                    match crate::ui::persistent_layer::persistent_dock() {
+                        Some(dock) => {
+                            let (cw, _ch) = dock.content_size(win_w as f32, win_h as f32);
+                            let mut lay = huiyu_gui_ui::tree::locate::locate_with_size(&components, cw.max(1.0) as u32, win_h);
+                            crate::ui::persistent_layer::inset_layouts(&mut lay, dock);
+                            lay
+                        }
+                        None => huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h),
+                    }
+                };
                 
                 let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
                 let mut callback_handlers = HashMap::new();
@@ -2877,7 +2979,10 @@ impl WidgetFactory {
                 }
                 tracing::debug!("on_create completed for view '{}' (id={})", view_name, new_view_id);
                 
-                Self::unregister_view(current_view_id).await;
+                // 注销旧内容视图；若旧视图恰为常驻层（正常导航不会，防御性守卫），则跳过不销毁。
+                if !crate::ui::persistent_layer::is_persistent(current_view_id) {
+                    Self::unregister_view(current_view_id).await;
+                }
                 
                 return Some((new_view_id, false));
             }

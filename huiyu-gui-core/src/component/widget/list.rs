@@ -336,7 +336,9 @@ impl List {
 
     /// 解析模板文本中的变量插值：
     /// - $index / {{index}} → 当前项索引
+    /// - $name → 数据项显示值（display_value）
     /// - {{field_name}}  → 数据项的字段值（需要先调用 set_data 绑定数据）
+    /// - $field_name → 数据项任意字段值（见 [`resolve_dollar_fields`]）
     fn resolve_template(&self, text: &str, index: usize) -> String {
         let mut result = text.to_string();
         // 替换索引变量
@@ -348,9 +350,48 @@ impl List {
             result = result.replace("$name", &display);
             result = result.replace("{{name}}", &display);
         }
-        // 替换数据字段 {{field_name}}
+        // 替换数据字段 {{field_name}} 与 $field_name
         if !self.data.is_empty() {
             result = Self::resolve_field_vars(&result, index, &self.data);
+            result = Self::resolve_dollar_fields(&result, index, &self.data);
+        }
+        result
+    }
+
+    /// 把模板中的 `$字段名` 标记替换为数据项对应字段值（仅当字段存在时）。
+    ///
+    /// 背景：`{{field}}` 双花括号在烤入期会被视图级属性绑定消费（模板内字段名往往
+    /// 不是视图模型字段，会被替换成空），行模板只剩 `$name`/`$index` 可用。本方法补齐
+    /// `$field` 形态的逐字段插值；字段查找失败（get_value 返 None）时保留原文，
+    /// 不影响 `$100`、`$price` 等非字段字面文本。
+    fn resolve_dollar_fields(text: &str, index: usize, data: &[Box<dyn ListItemData>]) -> String {
+        let item = match data.get(index) {
+            Some(item) => item,
+            None => return text.to_string(),
+        };
+        let bytes = text.as_bytes();
+        let mut result = String::with_capacity(text.len());
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'$' {
+                // 收集紧随其后的标识符字符（字母/数字/下划线），ASCII 字节边界安全
+                let mut j = i + 1;
+                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                    j += 1;
+                }
+                let name = &text[i + 1..j];
+                if !name.is_empty() {
+                    if let Some(value) = item.get_value(name) {
+                        result.push_str(&value);
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+            // 按字符推进，避免多字节 UTF-8 切分 panic
+            let ch = text[i..].chars().next().unwrap();
+            result.push(ch);
+            i += ch.len_utf8();
         }
         result
     }
@@ -398,29 +439,83 @@ impl List {
         result
     }
 
+    /// 估算子组件占用的水平宽度（用于 `calc_hlayout_child_positions` 的固定宽档）。
+    /// 优先显式像素宽度；否则对 `wrap_content`/未指定者按内容粗估：
+    /// - `Label`/`Text`：字符数 × font-size × 0.6，再补 20px 左右内边距；
+    /// - 嵌套 `HLayout`/`BoxLayout`：子件宽度之和 + 自身 padding + 间距 space；
+    /// - 其余默认 80px。
+    /// 注意：带 weight / match_parent 的子件不走此估算（由剩余宽度分配）。
+    fn estimate_child_width(&self, child: &Component, index: usize) -> f32 {
+        if let Some(w) = self.get_attr_px(child, "width") {
+            return w;
+        }
+        match child.tag.as_str() {
+            "Label" | "Text" => {
+                let raw = child
+                    .attributes
+                    .get("text")
+                    .and_then(|v| match v {
+                        AttrValue::String(s) | AttrValue::Interpolation(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                // 解析模板变量得到实际文本，按真实长度估算宽度（中文按字宽 ~1.0 补偿）。
+                let resolved = self.resolve_template(&raw, index);
+                let chars = resolved.chars().count() as f32;
+                let cjk = resolved.chars().filter(|c| *c as u32 > 0x2e80).count() as f32;
+                let font_size = self.get_attr_px(child, "font-size").unwrap_or(14.0);
+                let text_w = (chars - cjk) * font_size * 0.6 + cjk * font_size * 1.0;
+                text_w + 20.0
+            }
+            "HLayout" | "BoxLayout" | "VLayout" => {
+                let space = self.get_attr_px(child, "space").unwrap_or(0.0);
+                let pl = self.get_attr_px(child, "padding-left").unwrap_or(0.0);
+                let pr = self.get_attr_px(child, "padding-right").unwrap_or(0.0);
+                let mut w = pl + pr;
+                for gc in &child.children {
+                    if self.is_match_parent(gc, "width") || self.get_attr_weight(gc, "weight").is_some() {
+                        continue;
+                    }
+                    w += self.estimate_child_width(gc, index) + space;
+                }
+                w.max(24.0)
+            }
+            _ => 80.0,
+        }
+    }
+
     /// 计算HLayout中每个子组件的水平位置和宽度
-    fn calc_hlayout_child_positions<'a>(&self, layout: &'a Component, _item_y: f32, item_height: f32) -> Vec<(f32, f32, &'a Component)> {
+    fn calc_hlayout_child_positions<'a>(&self, layout: &'a Component, _item_y: f32, item_height: f32, index: usize) -> Vec<(f32, f32, &'a Component)> {
         // (x, width, component)
         let mut positions = Vec::new();
         let total_width = self.width;
-        let mut x_offset = 0.0f32;
+        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
+        let padding_left = self.get_attr_px(layout, "padding-left").unwrap_or(0.0);
+        let padding_right = self.get_attr_px(layout, "padding-right").unwrap_or(0.0);
+        let inner_start = padding_left;
+        let mut x_offset = inner_start;
         let mut match_parent_count = 0usize;
         let mut total_weight = 0.0f32;
 
-        // 第一遍：统计固定宽度、match_parent数量和weight总和
+        // 第一遍：统计固定宽度(含估算)、match_parent数量和weight总和；固定档累加含 space 间距。
+        let n = layout.children.len();
         for child in &layout.children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
-            } else if let Some(weight) = self.get_attr_weight(child, "weight") {
-                total_weight += weight;
+            } else if let Some(_weight) = self.get_attr_weight(child, "weight") {
+                total_weight += _weight;
             } else {
-                let w = self.get_attr_px(child, "width").unwrap_or(80.0);
-                x_offset += w;
+                let w = self.estimate_child_width(child, index);
+                x_offset += w + space;
             }
         }
+        // 收尾多余的一个 space
+        if n > 0 {
+            x_offset -= space;
+        }
 
-        // match_parent的子组件平分剩余宽度
-        let remaining_width = (total_width - x_offset).max(0.0);
+        // match_parent / weight 的子组件平分剩余宽度
+        let remaining_width = (total_width - x_offset - padding_right).max(0.0);
         let match_parent_width = if match_parent_count > 0 {
             remaining_width / match_parent_count as f32
         } else {
@@ -428,14 +523,15 @@ impl List {
         };
 
         // 第二遍：计算每个子组件的位置
-        let mut x_offset = 0.0f32;
-        for child in &layout.children {
+        let mut x_offset = inner_start;
+        let count = layout.children.len();
+        for (ci, child) in layout.children.iter().enumerate() {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
             } else {
-                self.get_attr_px(child, "width").unwrap_or(80.0)
+                self.estimate_child_width(child, index)
             };
 
             let _h = if self.is_match_parent(child, "height") {
@@ -446,6 +542,9 @@ impl List {
 
             positions.push((self.x + x_offset, w, child));
             x_offset += w;
+            if ci + 1 < count {
+                x_offset += space;
+            }
         }
         positions
     }
@@ -470,7 +569,7 @@ impl List {
         }
 
         // 计算子组件位置并渲染
-        let child_positions = self.calc_hlayout_child_positions(layout, item_y, item_height);
+        let child_positions = self.calc_hlayout_child_positions(layout, item_y, item_height, index);
         for (child_x, child_width, child) in child_positions {
             let child_height = if self.is_match_parent(child, "height") {
                 item_height
@@ -490,7 +589,68 @@ impl List {
                     let is_hovered = self.hovered_index == Some(index);
                     self.render_button_at(render, child, child_x, item_y, child_width, child_height, index, is_hovered);
                 }
+                "HLayout" | "BoxLayout" | "VLayout" => {
+                    // 嵌套子布局（如类型芯片）：在行内垂直居中后递归渲染。
+                    let cy = item_y + (item_height - child_height) / 2.0;
+                    self.render_nested_hlayout(render, child, child_x, cy, child_width, child_height, index);
+                }
                 _ => {}
+            }
+        }
+    }
+
+    /// 渲染嵌套子布局（如最近项目行的类型芯片 `HLayout { Label { text: $tag } }`）。
+    /// 先画自身背景矩形，再在其内框（扣除 padding-left/right）水平排列直接子件，
+    /// 子件支持 Label/Image/Button 及更深一层的 HLayout（递归）。文本插值复用 `resolve_template`。
+    fn render_nested_hlayout(&self, render: &mut dyn Render, layout: &Component, x: f32, y: f32, width: f32, height: f32, index: usize) {
+        // 背景
+        let bg_color = layout
+            .attributes
+            .get("background-color")
+            .or(layout.attributes.get("background"))
+            .and_then(|v| match v {
+                AttrValue::Color(c) => Some(c.clone()),
+                _ => None,
+            })
+            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c));
+        if let Some(color) = bg_color {
+            let rect = Rectangle::new(x as i32, y as i32, width as i32, height as i32);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        }
+
+        // 子件水平排列
+        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
+        let padding_left = self.get_attr_px(layout, "padding-left").unwrap_or(0.0);
+        let mut cx = x + padding_left;
+        let count = layout.children.len();
+        for (ci, child) in layout.children.iter().enumerate() {
+            let cw = if self.is_match_parent(child, "width") || self.get_attr_weight(child, "weight").is_some() {
+                (x + width - self.get_attr_px(layout, "padding-right").unwrap_or(0.0) - cx).max(0.0)
+            } else {
+                self.estimate_child_width(child, index)
+            };
+            let ch = if self.is_match_parent(child, "height") {
+                height
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(height)
+            };
+            let cy = y + (height - ch) / 2.0;
+            match child.tag.as_str() {
+                "Label" | "Text" => self.render_label_at(render, child, cx, cy, cw, ch, index),
+                "Image" => self.render_image_at(render, child, cx, cy, cw, ch, index),
+                "Button" => {
+                    let is_hovered = self.hovered_index == Some(index);
+                    self.render_button_at(render, child, cx, cy, cw, ch, index, is_hovered);
+                }
+                "HLayout" | "BoxLayout" | "VLayout" => {
+                    self.render_nested_hlayout(render, child, cx, cy, cw, ch, index)
+                }
+                _ => {}
+            }
+            cx += cw;
+            if ci + 1 < count {
+                cx += space;
             }
         }
     }
@@ -955,7 +1115,7 @@ impl List {
         let item_y = self.y - self.scroll_offset + item_index as f32 * item_height;
 
         // 复用 calc_hlayout_child_positions 的逻辑计算子组件位置
-        let child_positions = self.calc_hlayout_child_positions(template, item_y, item_height);
+        let child_positions = self.calc_hlayout_child_positions(template, item_y, item_height, item_index);
         for (child_x, child_width, child) in child_positions {
             let child_height = if self.is_match_parent(child, "height") {
                 item_height

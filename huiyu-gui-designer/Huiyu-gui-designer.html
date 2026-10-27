@@ -1,0 +1,1535 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Huiyu-gui-designer</title>
+<style>
+:root{
+  --bg:#12141a; --panel:#1b1e26; --panel2:#22262f; --panel3:#2a2f3a;
+  --border:#2e3340; --border2:#3a4050;
+  --text:#d7dce4; --muted:#8b93a3; --dim:#5c6472;
+  --accent:#2f81f7; --accent-h:#4a94ff; --accent-bg:rgba(47,129,247,.14);
+  --green:#3fb950; --yellow:#d29922; --red:#f85149; --purple:#a371f7;
+  --radius:6px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;font-size:13px;overflow:hidden;height:100vh}
+button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit;font-size:13px}
+input,select{font-family:inherit;background:var(--panel3);border:1px solid var(--border2);color:var(--text);border-radius:4px;padding:5px 8px;font-size:12px;outline:none}
+input:focus{border-color:var(--accent)}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-thumb{background:#39404f;border-radius:5px;border:2px solid var(--panel)}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ===== 左侧模式栏（5 个图标对应 5 个界面） ===== */
+#modeRail{position:fixed;top:34px;left:0;bottom:0;width:46px;background:#0d0f14;border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;padding-top:8px;gap:4px;z-index:800}
+#modeRail button{width:38px;height:42px;border-radius:7px;font-size:15px;line-height:1.15;display:flex;flex-direction:column;align-items:center;justify-content:center;color:var(--muted);position:relative}
+#modeRail button span{font-size:9px;letter-spacing:0}
+#modeRail button:hover{background:var(--panel2);color:var(--text)}
+#modeRail button.on{background:var(--accent-bg);color:var(--accent-h)}
+#modeRail button.on::before{content:"";position:absolute;left:-4px;top:8px;bottom:8px;width:3px;border-radius:2px;background:var(--accent)}
+
+/* ===== 页面容器 ===== */
+.page{position:absolute;inset:0;display:none;flex-direction:column;overflow:hidden}
+.page.on{display:flex}
+
+/* ===== 窗口标题栏 & 菜单 ===== */
+.titlebar{height:34px;background:var(--panel);border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 8px;flex-shrink:0}
+.titlebar .app{display:flex;align-items:center;gap:8px;font-weight:600;margin-right:14px;font-size:12.5px}
+.titlebar .app i{width:18px;height:18px;border-radius:4px;background:linear-gradient(135deg,#2f81f7,#7c5cff);display:inline-flex;align-items:center;justify-content:center;font-style:normal;font-size:10px;color:#fff}
+.menubar{display:flex;gap:2px}
+.menubar>button{padding:5px 10px;border-radius:4px;color:var(--text);font-size:12.5px}
+.menubar>button:hover,.menubar>button.open{background:var(--panel3)}
+.searchbox{margin-left:auto;display:flex;align-items:center;gap:6px;background:var(--panel2);border:1px solid var(--border);border-radius:5px;padding:4px 9px;color:var(--muted);font-size:12px;min-width:190px}
+.searchbox:hover{border-color:var(--border2)}
+.kbd{background:var(--panel3);border:1px solid var(--border2);border-radius:3px;padding:0 4px;font-size:10px;color:var(--muted)}
+
+/* ===== 下拉菜单 ===== */
+.dropdown{position:fixed;min-width:220px;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.5);padding:5px;z-index:1000;animation:pop .12s ease}
+@keyframes pop{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.dd-item{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:4px;font-size:12.5px;cursor:pointer;white-space:nowrap}
+.dd-item:hover{background:var(--accent-bg);color:#fff}
+.dd-item .kbd{margin-left:auto}
+.dd-item.dis{color:var(--dim);pointer-events:none}
+.dd-item .arrow{margin-left:auto;color:var(--dim)}
+.dd-sep{height:1px;background:var(--border);margin:4px 6px}
+.dd-check{width:14px;text-align:center;color:var(--accent-h)}
+
+/* ===== 通用布局 ===== */
+.main{flex:1;display:flex;overflow:hidden;padding-left:46px}
+.side{width:230px;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);display:flex;flex-direction:column;overflow:hidden}
+.panel .ph{height:30px;display:flex;align-items:center;gap:6px;padding:0 10px;background:var(--panel2);border-bottom:1px solid var(--border);font-size:12px;font-weight:600;color:#c4cad4;flex-shrink:0}
+.panel .ph .mini{margin-left:auto;display:flex;gap:4px}
+.panel .ph .mini button{width:20px;height:18px;border-radius:3px;color:var(--muted);font-size:11px;display:flex;align-items:center;justify-content:center}
+.panel .ph .mini button:hover{background:var(--panel3);color:#fff}
+.panel .pb{flex:1;overflow:auto;padding:8px}
+.center{flex:1;display:flex;flex-direction:column;overflow:hidden;gap:8px;padding:8px;background:var(--bg)}
+.row{display:flex;gap:8px}
+.grow{flex:1}
+
+/* 项目树 */
+.tree-node{user-select:none}
+.tn-row{display:flex;align-items:center;gap:5px;padding:3px 6px;border-radius:4px;font-size:12.5px;cursor:pointer;color:#c9cfd9}
+.tn-row:hover{background:var(--panel3)}
+.tn-row.sel{background:var(--accent-bg);color:var(--accent-h)}
+.tn-row .ic{width:14px;text-align:center;color:var(--dim);font-size:11px;flex-shrink:0}
+.tn-row .ic.q{color:#7cb342}.tn-row .ic.cpp{color:#ef6c9a}.tn-row .ic.res{color:#d29922}.tn-row .ic.pro{color:#a371f7}
+.tree-kids{margin-left:16px;border-left:1px solid var(--border);padding-left:4px;display:none}
+.tree-node.open>.tree-kids{display:block}
+
+/* 标签页 */
+.tabs{display:flex;background:var(--panel);border-bottom:1px solid var(--border);flex-shrink:0;overflow-x:auto}
+.tabs .tab{padding:7px 14px;color:var(--muted);font-size:12.5px;border-bottom:2px solid transparent;display:flex;gap:6px;align-items:center;white-space:nowrap}
+.tabs .tab:hover{color:var(--text)}
+.tabs .tab.on{color:var(--accent-h);border-bottom-color:var(--accent);background:var(--panel2)}
+
+/* 编辑器 */
+.editor{flex:1;background:var(--panel);border-radius:var(--radius);display:flex;flex-direction:column;overflow:hidden;min-height:0}
+.code{flex:1;overflow:auto;font:12px/1.7 "Cascadia Code",Consolas,monospace;padding:10px 0;color:#c9d1d9}
+.code .ln{display:flex}.code .ln:hover{background:rgba(255,255,255,.03)}
+.code .no{width:38px;text-align:right;padding-right:12px;color:var(--dim);user-select:none;flex-shrink:0}
+.kw{color:#ff7b72}.ty{color:#79c0ff}.st{color:#a5d6ff}.cm{color:#8b949e}.fn{color:#d2a8ff}.at{color:#ffa657}
+.code .ln.hl{background:rgba(63,185,80,.16);box-shadow:inset 2px 0 0 var(--green)}
+
+/* 属性表单 */
+.pf-row{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:12px}
+.pf-row label{width:52px;color:var(--muted);flex-shrink:0}
+.pf-row input,.pf-row select{flex:1;min-width:0}
+
+/* 底部面板 */
+.bottombar{height:200px;background:var(--panel);border-top:1px solid var(--border);display:flex;flex-direction:column;flex-shrink:0}
+.log{flex:1;overflow:auto;font:11.5px/1.8 Consolas,monospace;padding:6px 10px}
+.log .e{color:var(--red)}.log .w{color:var(--yellow)}.log .t{color:var(--dim)}.log .ok{color:var(--green)}
+
+/* 按钮 */
+.btn{padding:5px 14px;border-radius:5px;background:var(--panel3);border:1px solid var(--border2);color:var(--text);font-size:12.5px;transition:all .12s}
+.btn:hover{background:#343b48;border-color:#4a5266}
+.btn:active{transform:translateY(1px)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.primary:hover{background:var(--accent-h)}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+.btn.ghost:hover{background:var(--panel3);color:var(--text)}
+.btn.sm{padding:3px 9px;font-size:11.5px}
+.btn:disabled{opacity:.4;cursor:not-allowed;transform:none}
+
+/* 状态栏 */
+.statusbar{height:26px;background:var(--panel);border-top:1px solid var(--border);display:flex;align-items:center;gap:14px;padding:0 12px 0 58px;font-size:11.5px;color:var(--muted);flex-shrink:0}
+.statusbar .sb{display:flex;align-items:center;gap:5px}
+.statusbar .dot{width:7px;height:7px;border-radius:50%}
+
+/* ===== 预览区 ===== */
+.preview-wrap{width:340px;flex-shrink:0;display:flex;flex-direction:column;gap:8px}
+.device-card{background:var(--panel2);border:1px solid var(--border2);border-radius:8px;padding:10px 12px;margin-bottom:7px;cursor:pointer;transition:border-color .15s}
+.device-card:hover{border-color:var(--accent)}
+.device-card.sel{border-color:var(--accent);box-shadow:0 0 0 1px rgba(47,129,247,.3)}
+.device-card .dc-top{display:flex;align-items:center;gap:8px}
+.device-card .dc-name{font-weight:600;font-size:12.5px}
+.device-card .dc-ip{color:var(--muted);font-size:11px;margin-left:auto;font-family:Consolas,monospace}
+.badge{padding:1px 8px;border-radius:9px;font-size:10.5px;margin-top:6px;display:inline-block}
+.badge.on{background:rgba(63,185,80,.15);color:var(--green)}
+.badge.warn{background:rgba(210,153,34,.15);color:var(--yellow)}
+.badge.off{background:rgba(248,81,73,.15);color:var(--red)}
+
+/* ===== 开关 ===== */
+.switch{width:34px;height:18px;border-radius:9px;background:var(--panel3);border:1px solid var(--border2);position:relative;cursor:pointer;transition:background .15s;flex-shrink:0}
+.switch::after{content:"";position:absolute;width:12px;height:12px;border-radius:50%;background:var(--muted);top:2px;left:2px;transition:all .15s}
+.switch.on{background:var(--accent);border-color:var(--accent)}
+.switch.on::after{left:18px;background:#fff}
+
+/* ===== 设计模式 ===== */
+.widget-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:5px;font-size:12.5px;color:#c9cfd9;cursor:grab;border:1px solid transparent}
+.widget-item:hover{background:var(--accent-bg);border-color:rgba(47,129,247,.3);color:#fff}
+.widget-item .wic{width:22px;height:22px;border-radius:4px;background:var(--panel3);display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--accent-h);flex-shrink:0}
+.canvas{flex:1;background:#171a21;border:1px solid var(--border2);border-radius:8px;position:relative;overflow:auto;background-image:radial-gradient(circle,#2a2f3a 1px,transparent 1px);background-size:24px 24px}
+.canvas-elem{position:absolute;background:var(--panel2);border:1px solid var(--border2);border-radius:5px;font-size:12px;color:var(--text);display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none}
+.canvas-elem.sel{outline:2px solid var(--accent);outline-offset:1px}
+.ins-row{display:flex;justify-content:space-between;align-items:center;padding:4px 6px;border-radius:4px;font-size:12px;cursor:pointer}
+.ins-row:hover{background:var(--panel3)}
+.ins-row .iv{color:var(--accent-h);font-family:Consolas,monospace;font-size:11.5px}
+.canvas-form{background:var(--panel2);border:1px solid var(--border2);border-radius:10px;padding:18px;max-width:480px;margin:20px auto}
+.canvas-form h3{font-size:14px;margin-bottom:14px;display:flex;gap:8px;align-items:center}
+.cf-row{margin-bottom:12px}
+.cf-row label{display:block;color:var(--muted);font-size:11.5px;margin-bottom:4px}
+.cf-row input{width:100%}
+.cf-tabs{display:flex;gap:4px;margin-bottom:16px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.cf-tabs button{padding:5px 12px;font-size:12px;color:var(--muted);border-bottom:2px solid transparent;margin-bottom:-1px}
+.cf-tabs button.on{color:var(--accent-h);border-bottom-color:var(--accent)}
+
+/* ===== 向导 ===== */
+.wiz-wrap{flex:1;overflow:auto;display:flex;justify-content:center;padding:26px}
+.wiz{width:860px;display:flex;flex-direction:column}
+.wiz h2{font-size:17px;margin-bottom:16px}
+.wiz-steps{display:flex;flex-direction:column;gap:2px}
+.wstep{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:6px;font-size:12.5px;color:var(--muted)}
+.wstep .wn{width:22px;height:22px;border-radius:50%;border:1px solid var(--border2);display:flex;align-items:center;justify-content:center;font-size:11px;flex-shrink:0}
+.wstep.done{color:var(--green)}.wstep.done .wn{border-color:var(--green);color:var(--green)}
+.wstep.cur{background:var(--accent-bg);color:#fff}.wstep.cur .wn{background:var(--accent);border-color:var(--accent);color:#fff}
+.wstep .check{margin-left:auto;color:var(--green);font-size:11px}
+.kit-card{border:1px solid var(--border2);border-radius:8px;padding:12px 14px;margin-bottom:10px;cursor:pointer;background:var(--panel2);transition:all .12s}
+.kit-card:hover{border-color:var(--accent)}
+.kit-card.sel{border-color:var(--accent);background:var(--accent-bg)}
+.kit-card .kt{font-weight:600;display:flex;align-items:center;gap:8px}
+.kit-card .kd{color:var(--muted);font-size:11.5px;margin-top:3px}
+.kit-card .radio{width:15px;height:15px;border-radius:50%;border:2px solid var(--border2);margin-left:auto;flex-shrink:0}
+.kit-card.sel .radio{border-color:var(--accent);background:radial-gradient(circle,var(--accent) 40%,transparent 45%)}
+.tpl-item{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--border2);border-radius:8px;margin-bottom:8px;cursor:pointer;background:var(--panel2)}
+.tpl-item:hover{border-color:var(--accent)}
+.tpl-item.sel{border-color:var(--accent);background:var(--accent-bg)}
+.tpl-item .tico{width:34px;height:34px;border-radius:7px;background:var(--panel3);display:flex;align-items:center;justify-content:center;font-size:16px;flex-shrink:0}
+.progressbar{height:5px;background:var(--panel3);border-radius:3px;overflow:hidden;margin:8px 0}
+.progressbar>i{display:block;height:100%;background:var(--accent);border-radius:3px;transition:width .3s}
+
+/* ===== 调试 ===== */
+.stack-row{display:flex;gap:8px;padding:4px 8px;border-radius:4px;font-size:12px;cursor:pointer;font-family:Consolas,monospace}
+.stack-row:hover{background:var(--panel3)}
+.stack-row.cur{background:var(--accent-bg);color:var(--accent-h)}
+.stack-row .fi{width:18px;text-align:right;color:var(--dim);flex-shrink:0}
+.stack-row .fr{color:var(--dim);margin-left:auto;font-size:11px}
+.var-row{display:flex;gap:8px;padding:3px 8px;font-family:Consolas,monospace;font-size:12px;border-radius:4px}
+.var-row:hover{background:var(--panel3)}
+.var-row .vn{color:#79c0ff;min-width:110px}
+.var-row .vv{color:#a5d6ff}.var-row .vt{color:var(--dim);margin-left:auto;font-size:11px}
+.bp-row{display:flex;align-items:center;gap:7px;padding:3px 8px;font-size:12px;font-family:Consolas,monospace;border-radius:4px;cursor:pointer}
+.bp-row:hover{background:var(--panel3)}
+.bp-row.off{color:var(--dim);text-decoration:line-through}
+.chk{width:13px;height:13px;border:1px solid var(--border2);border-radius:3px;display:inline-flex;align-items:center;justify-content:center;font-size:9px;color:#fff;flex-shrink:0}
+.chk.on{background:var(--accent);border-color:var(--accent)}
+.dbgtoolbar{display:flex;gap:5px;align-items:center}
+.dbgtoolbar button{width:28px;height:24px;border-radius:5px;background:var(--panel3);border:1px solid var(--border2);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--text)}
+.dbgtoolbar button:hover{border-color:var(--accent);color:var(--accent-h)}
+.dbgtoolbar button.go{color:var(--green)}
+.dbgtoolbar button.stop{color:var(--red)}
+
+/* ===== 欢迎页 ===== */
+.wl-wrap{flex:1;overflow:auto;padding:30px 40px}
+.wl-wrap h1{font-size:22px;margin-bottom:8px}
+.wl-wrap .sub{color:var(--muted);margin-bottom:24px}
+.action-cards{display:flex;gap:14px;margin-bottom:28px;flex-wrap:wrap}
+.acard{flex:1;min-width:200px;background:var(--panel);border:1px solid var(--border2);border-radius:10px;padding:18px;cursor:pointer;transition:all .15s}
+.acard:hover{border-color:var(--accent);transform:translateY(-2px);box-shadow:0 8px 20px rgba(0,0,0,.3)}
+.acard .aic{width:38px;height:38px;border-radius:9px;background:var(--accent-bg);color:var(--accent-h);display:flex;align-items:center;justify-content:center;font-size:18px;margin-bottom:10px}
+.acard .at{font-weight:600;font-size:14px;margin-bottom:4px}
+.acard .ad{color:var(--muted);font-size:12px}
+.recent-row{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--panel);border:1px solid var(--border);border-radius:8px;margin-bottom:8px;cursor:pointer}
+.recent-row:hover{border-color:var(--accent)}
+.recent-row .rtag{padding:2px 8px;border-radius:4px;font-size:10.5px;background:var(--panel3);color:var(--muted)}
+.recent-row .rmeta{color:var(--dim);font-size:11.5px;margin-left:auto}
+.ex-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.ex-card{background:var(--panel);border:1px solid var(--border2);border-radius:9px;padding:14px;cursor:pointer;transition:all .15s}
+.ex-card:hover{border-color:var(--accent);transform:translateY(-2px)}
+.ex-card .et{font-weight:600;margin-bottom:4px}
+.ex-card .ed{color:var(--muted);font-size:11.5px;margin-bottom:10px}
+.ex-meta{display:flex;gap:6px;align-items:center;font-size:10.5px;color:var(--dim)}
+.ex-meta .tag{background:var(--panel3);border-radius:4px;padding:1px 7px}
+
+/* ===== 弹框 ===== */
+.mask{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:1100;display:none;align-items:center;justify-content:center;animation:fade .15s}
+.mask.on{display:flex}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+.dialog{width:520px;max-width:92vw;max-height:82vh;background:var(--panel);border:1px solid var(--border2);border-radius:10px;box-shadow:0 24px 60px rgba(0,0,0,.6);display:flex;flex-direction:column;animation:pop .15s;overflow:hidden}
+.dlg-h{height:42px;display:flex;align-items:center;padding:0 14px;background:var(--panel2);border-bottom:1px solid var(--border);font-weight:600;font-size:13px}
+.dlg-h .x{margin-left:auto;color:var(--muted);width:24px;height:24px;border-radius:5px}
+.dlg-h .x:hover{background:var(--panel3);color:#fff}
+.dlg-b{padding:16px;overflow:auto;font-size:12.5px;line-height:1.7}
+.dlg-f{padding:11px 14px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;gap:8px;background:var(--panel2)}
+.dlg-tabs{display:flex;gap:2px;padding:8px 12px 0;border-bottom:1px solid var(--border);background:var(--panel2)}
+.dlg-tabs button{padding:6px 12px;font-size:12px;color:var(--muted);border-radius:5px 5px 0 0}
+.dlg-tabs button.on{background:var(--panel);color:var(--accent-h);border:1px solid var(--border);border-bottom-color:var(--panel)}
+
+/* 命令面板 */
+#palette .dialog{width:560px}
+#palInput{width:100%;padding:11px 14px;font-size:14px;border:none;border-bottom:1px solid var(--border);background:var(--panel);border-radius:0}
+.pal-list{max-height:320px;overflow:auto;padding:6px}
+.pal-item{display:flex;gap:10px;padding:8px 12px;border-radius:5px;cursor:pointer;font-size:13px;align-items:center}
+.pal-item:hover,.pal-item.cur{background:var(--accent-bg)}
+.pal-item .pk{margin-left:auto}
+
+/* Toast */
+#toasts{position:fixed;right:18px;bottom:44px;z-index:1300;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+.toast{background:var(--panel2);border:1px solid var(--border2);border-left:3px solid var(--accent);border-radius:7px;padding:10px 16px;font-size:12.5px;box-shadow:0 8px 24px rgba(0,0,0,.45);animation:slidein .2s ease;max-width:340px}
+.toast.ok{border-left-color:var(--green)}.toast.warn{border-left-color:var(--yellow)}.toast.err{border-left-color:var(--red)}
+@keyframes slidein{from{opacity:0;transform:translateX(24px)}to{opacity:1;transform:none}}
+.toast.out{opacity:0;transform:translateX(24px);transition:all .3s}
+
+/* 快捷键速查 */
+.keygrid{display:grid;grid-template-columns:1fr 1fr;gap:6px 20px}
+.keyrow{display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px dashed var(--border);font-size:12px}
+.keyrow span:first-child{color:var(--muted)}
+.spin{animation:spin .8s linear infinite;display:inline-block}
+@keyframes spin{to{transform:rotate(360deg)}}
+.flash{animation:flash 1s}
+@keyframes flash{0%{background:rgba(47,129,247,.25)}100%{background:transparent}}
+</style>
+</head>
+<body>
+
+<!-- 左侧模式栏：5 个图标分别进入 5 个界面（欢迎 / 编辑 / 设计 / 向导 / 调试） -->
+<div id="modeRail">
+  <button data-page="welcome" title="欢迎 (1)">🏠<span>欢迎</span></button>
+  <button data-page="edit" class="on" title="主编辑工作区 (2)">📝<span>编辑</span></button>
+  <button data-page="design" title="设计模式 (3)">🎨<span>设计</span></button>
+  <button data-page="wizard" title="新建项目向导 (4)">✨<span>向导</span></button>
+  <button data-page="debug" title="调试模式 (5)">🐞<span>调试</span></button>
+</div>
+
+<!-- ==================== 页面① 主编辑工作区 ==================== -->
+<div class="page on" id="page-edit">
+  <div class="titlebar">
+    <span class="app"><i>H</i>Huiyu-gui-designer</span>
+    <nav class="menubar" data-menu="main"></nav>
+    <div class="searchbox" id="cmdSearch">🔍 搜索命令… <span class="kbd">Ctrl+K</span></div>
+  </div>
+  <div class="main">
+    <!-- 左：项目树 -->
+    <div class="side" style="width:240px">
+      <div class="panel" style="border:none;border-radius:0;flex:1">
+        <div class="ph">🔍 <input placeholder="过滤文件…" style="flex:1;margin-left:4px;font-size:11.5px"><span class="badge on" style="margin:0">Debug</span></div>
+        <div class="pb">
+          <div style="font-size:11px;color:var(--dim);margin:2px 0 6px 4px;letter-spacing:1px">项目</div>
+          <div class="tree-node open">
+            <div class="tn-row"><span class="ic">▼</span>📁 device-monitor</div>
+            <div class="tree-kids">
+              <div class="tree-node"><div class="tn-row file" data-file="Cargo.toml"><span class="ic pro">◆</span>Cargo.toml</div></div>
+              <div class="tree-node"><div class="tn-row file" data-file="build.rs"><span class="ic cpp">◆</span>build.rs</div></div>
+              <div class="tree-node open">
+                <div class="tn-row"><span class="ic">▼</span>📁 src</div>
+                <div class="tree-kids" id="srcFiles">
+                  <div class="tree-node"><div class="tn-row file sel" data-file="src/main.rs"><span class="ic cpp">◆</span>main.rs</div></div>
+                  <div class="tree-node"><div class="tn-row file" data-file="src/device_monitor.rs"><span class="ic cpp">◆</span>device_monitor.rs</div></div>
+                  <div class="tree-node"><div class="tn-row file" data-file="src/device_model.rs"><span class="ic cpp">◆</span>device_model.rs</div></div>
+                </div>
+              </div>
+              <div class="tree-node open">
+                <div class="tn-row"><span class="ic">▼</span>📁 ui</div>
+                <div class="tree-kids">
+                  <div class="tree-node"><div class="tn-row file" data-file="ui/SettingsPage.ui"><span class="ic q">◆</span>SettingsPage.ui</div></div>
+                  <div class="tree-node"><div class="tn-row file" data-file="ui/DeviceCard.ui"><span class="ic q">◆</span>DeviceCard.ui</div></div>
+                  <div class="tree-node"><div class="tn-row file" data-file="ui/ChartView.ui"><span class="ic q">◆</span>ChartView.ui</div></div>
+                  <div class="tree-node"><div class="tn-row file" data-file="ui/MainForm.ui"><span class="ic q">◆</span>MainForm.ui</div></div>
+                </div>
+              </div>
+              <div class="tree-node open">
+                <div class="tn-row"><span class="ic">▼</span>📁 assets</div>
+                <div class="tree-kids">
+                  <div class="tree-node"><div class="tn-row file" data-file="assets/theme.ui"><span class="ic res">◆</span>theme.ui</div></div>
+                  <div class="tree-node"><div class="tn-row file" data-file="assets/images"><span class="ic res">◆</span>images</div></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="ph" style="border-top:1px solid var(--border)">属性 / 大纲 <span class="mini"><button title="折叠">−</button></span></div>
+        <div class="pb" id="propPanel" style="flex:0 0 auto;max-height:220px">
+          <div class="pf-row"><label>宽度</label><input value="1280" id="pw"></div>
+          <div class="pf-row"><label>高度</label><input value="800"></div>
+          <div class="pf-row"><label>标题</label><input value="设备监控中心"></div>
+          <div class="pf-row"><label>颜色</label><input value="#1E1E1E" style="color:#79c0ff"></div>
+          <div class="pf-row"><label>字体</label><select><option>Microsoft YaHei</option><option>SimSun</option><option>Segoe UI</option></select></div>
+        </div>
+      </div>
+    </div>
+    <!-- 中：编辑器 -->
+    <div class="center">
+      <div class="tabs" id="editorTabs">
+        <span class="tab on" data-file="src/main.rs">main.rs <em style="color:var(--dim);font-style:normal">×</em></span>
+        <span class="tab" data-file="src/device_monitor.rs">device_monitor.rs</span>
+        <span class="tab" data-file="ui/SettingsPage.ui">SettingsPage.ui</span>
+        <span class="tab" data-file="Cargo.toml">Cargo.toml</span>
+      </div>
+      <div class="editor">
+        <div style="padding:6px 12px;font-size:11.5px;color:var(--muted);border-bottom:1px solid var(--border);display:flex;gap:6px;align-items:center" id="crumb">src/main.rs › main <span class="kbd">Rust · 14 行</span></div>
+        <div class="code" id="codeArea"></div>
+      </div>
+      <div class="bottombar">
+        <div class="tabs" id="outTabs" style="background:transparent">
+          <span class="tab on">问题 <span class="badge warn" style="margin-left:3px;padding:0 6px">12</span></span>
+          <span class="tab">编译输出</span>
+          <span class="tab">应用程序输出</span>
+          <span class="tab">调试控制台</span>
+        </div>
+        <div class="log" id="outLog">
+          <div class="e">错误&nbsp;&nbsp;ui/DeviceCard.ui&nbsp;34&nbsp;&nbsp;'color' 属性未定义，可能缺少 theme 引用</div>
+          <div class="e">错误&nbsp;&nbsp;src/main.rs&nbsp;87&nbsp;&nbsp;无法解析符号 'device_model'（candidate: device_model_）</div>
+          <div class="w">警告&nbsp;&nbsp;ui/ChartView.ui&nbsp;21&nbsp;&nbsp;未使用属性 'axisVisible'</div>
+          <div class="w">警告&nbsp;&nbsp;ui/SettingsPage.ui&nbsp;9&nbsp;&nbsp;绑定形成循环依赖：width ↔ implicitWidth</div>
+          <div class="t">提示&nbsp;&nbsp;src/main.rs&nbsp;17&nbsp;&nbsp;建议为 Switch 添加 accessibleName</div>
+        </div>
+      </div>
+    </div>
+    <!-- 右：符号查找 + 帮助 -->
+    <div class="side" style="width:250px">
+      <div class="panel" style="border:none;border-radius:0;flex:1;border-right:none">
+        <div class="ph">符号查找</div>
+        <div class="pb" style="flex:0 0 auto">
+          <input id="symInput" placeholder="输入符号…" style="width:100%;margin-bottom:6px">
+          <div id="symList">
+            <div class="ins-row" data-sym="device_model property"><span>device</span><span class="iv">: device_model property</span></div>
+            <div class="ins-row" data-sym="DeviceCard component"><span>device</span><span class="iv">: DeviceCard component</span></div>
+            <div class="ins-row" data-sym="device_list model"><span>device</span><span class="iv">: device_list model</span></div>
+            <div class="ins-row" data-sym="refresh_devices() function"><span>device</span><span class="iv">: refresh_devices() function</span></div>
+            <div class="ins-row" data-sym="DeviceState enum"><span>device</span><span class="iv">: DeviceState enum</span></div>
+          </div>
+        </div>
+        <div class="ph" style="border-top:1px solid var(--border)">帮助 / 上下文</div>
+        <div class="pb">
+          <div style="color:var(--accent-h);font-weight:600;margin-bottom:5px">hui::Application</div>
+          <div style="color:var(--muted);font-size:11.5px;line-height:1.7">提供窗口、事件循环与 .ui 界面加载的组合应用容器，常用于桌面应用主程序。</div>
+          <div class="dd-sep"></div>
+          <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px">🔗 docs.rs/hui · 类型参考 <button class="btn sm ghost" onclick="toast('已在浏览器中打开 hui 类型参考文档','ok')">打开 ↗</button></div>
+          <div style="font-size:11.5px;color:var(--muted)">📐 布局示例：RowLayout + ListView <button class="btn sm ghost" onclick="toast('布局示例已插入到剪贴板','ok')">插入</button></div>
+          <div class="dd-sep"></div>
+          <button class="btn sm" style="width:100%" onclick="openKeysDialog()">⌨ 快捷键速查（Ctrl+Shift+K）</button>
+        </div>
+      </div>
+    </div>
+    <!-- 右：设计器预览 -->
+    <div class="side" style="width:330px">
+      <div class="panel" style="border:none;border-radius:0;flex:1">
+        <div class="ph">设计器预览 1280 × 800 <span class="mini"><button id="pvSpinBtn" title="刷新预览" onclick="refreshPreview()">⟳</button></span></div>
+        <div class="pb" style="display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="btn sm" onclick="openNewFileDialog()">新建</button>
+            <button class="btn sm" onclick="refreshPreview()">刷新</button>
+            <span style="margin-left:auto"></span>
+            <span style="font-size:11.5px;color:var(--muted)">自动刷新</span>
+            <div class="switch" id="autoSw" onclick="toggleAuto(this)"></div>
+          </div>
+          <div id="devCards"></div>
+          <div class="panel" style="padding:10px">
+            <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px">负载趋势（近 12 小时）</div>
+            <svg viewBox="0 0 300 70" style="width:100%">
+              <polyline id="loadLine" points="0,50 30,42 60,46 90,30 120,36 150,22 180,28 210,18 240,26 270,14 300,20" fill="none" stroke="#2f81f7" stroke-width="2"/>
+              <line x1="0" y1="69" x2="300" y2="69" stroke="#2e3340"/>
+            </svg>
+            <div style="display:flex;justify-content:space-between;color:var(--dim);font-size:10px"><span>08:00</span><span>14:00</span><span>20:00</span></div>
+          </div>
+          <div class="row" style="gap:10px">
+            <div class="panel grow" style="padding:8px;text-align:center"><div style="font-size:17px;font-weight:700;color:var(--accent-h)" id="pvLoad">86%</div><div style="font-size:10.5px;color:var(--muted)">平均负载</div></div>
+            <div class="panel grow" style="padding:8px;text-align:center"><div style="font-size:17px;font-weight:700;color:var(--green)" id="pvOnline">24</div><div style="font-size:10.5px;color:var(--muted)">在线设备</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="statusbar">
+    <span class="sb" style="color:var(--accent-h)"><b>主编辑工作区</b></span>
+    <span class="sb" style="color:var(--green)">● 主编辑工作区</span>
+    <span class="sb">构建：device-monitor · cargo (dev)</span>
+    <span class="sb" style="color:var(--green)">0 错误 · 0 警告</span>
+    <span class="sb" style="margin-left:auto">行 24，列 18</span><span class="sb">UTF-8</span><span class="sb">Rust</span>
+    <span class="sb" style="color:var(--green)">rust-analyzer 已就绪</span>
+  </div>
+</div>
+
+<!-- ==================== 页面② 设计模式 ==================== -->
+<div class="page" id="page-design">
+  <div class="titlebar">
+    <span class="app"><i>H</i>Huiyu-gui-designer — 设计模式</span>
+    <nav class="menubar" data-menu="design"></nav>
+    <div class="searchbox" onclick="openPalette()">🔍 搜索命令… <span class="kbd">Ctrl+K</span></div>
+  </div>
+  <div class="main">
+    <!-- 控件库 -->
+    <div class="side" style="width:210px">
+      <div class="panel" style="border:none;border-radius:0;flex:1">
+        <div class="ph">控件库</div>
+        <div class="pb" style="flex:0 0 auto"><input placeholder="搜索控件…" id="widgetSearch" style="width:100%"></div>
+        <div class="pb" style="border-top:1px solid var(--border)">
+          <div style="font-size:11px;color:var(--dim);margin-bottom:5px;letter-spacing:1px">控件类型 · Huiyu UI（.ui 格式）</div>
+          <div style="font-size:11.5px;color:var(--accent-h);margin:4px 0">基础元素</div>
+          <div id="widgetLib">
+            <div class="widget-item" data-w="Rectangle"><span class="wic">▭</span>Rectangle</div>
+            <div class="widget-item" data-w="Text"><span class="wic">T</span>Text</div>
+            <div class="widget-item" data-w="Button"><span class="wic">⬒</span>Button</div>
+            <div class="widget-item" data-w="ListView"><span class="wic">≡</span>ListView</div>
+            <div class="widget-item" data-w="ChartView"><span class="wic">📈</span>ChartView</div>
+            <div class="widget-item" data-w="Switch"><span class="wic">◔</span>Switch</div>
+            <div class="widget-item" data-w="Slider"><span class="wic">⬌</span>Slider</div>
+            <div class="widget-item" data-w="ComboBox"><span class="wic">▾</span>ComboBox</div>
+          </div>
+          <div style="font-size:11.5px;color:var(--accent-h);margin:10px 0 4px">布局</div>
+          <div>
+            <div class="widget-item" data-w="RowLayout"><span class="wic">⇥</span>RowLayout</div>
+            <div class="widget-item" data-w="ColumnLayout"><span class="wic">⤓</span>ColumnLayout</div>
+            <div class="widget-item" data-w="GridLayout"><span class="wic">▦</span>GridLayout</div>
+            <div class="widget-item" data-w="StackLayout"><span class="wic">❐</span>StackLayout</div>
+            <div class="widget-item" data-w="SplitView"><span class="wic">◫</span>SplitView</div>
+            <div class="widget-item" data-w="ScrollView"><span class="wic">▤</span>ScrollView</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- 画布 -->
+    <div class="center">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <span class="badge on" style="margin:0">ui/SettingsPage.ui</span>
+        <span class="badge" style="margin:0;background:var(--panel3);color:var(--muted)">桌面 1280 × 800</span>
+        <span class="badge" style="margin:0;background:var(--panel3);color:var(--muted)">100%</span>
+        <button class="btn sm" onclick="toggleGrid(this)">◻ 网格 8px</button>
+        <button class="btn sm" onclick="toast('对齐辅助线已显示 / 隐藏（拖动控件时生效）')">╫ 对齐辅助线</button>
+        <button class="btn sm ghost" onclick="setZoom(-10)">−</button>
+        <span id="zoomLbl" style="color:var(--muted);font-size:12px">100%</span>
+        <button class="btn sm ghost" onclick="setZoom(10)">＋</button>
+        <span style="margin-left:auto;display:flex;gap:8px">
+          <button class="btn sm" onclick="openPageSettings()">⚙ 设置</button>
+          <button class="btn sm" onclick="resetForm()">↺ 重置</button>
+          <button class="btn sm primary" onclick="saveForm()">✓ 保存</button>
+        </span>
+      </div>
+      <div class="canvas" id="canvas">
+        <div class="canvas-form" id="canvasForm" style="position:relative">
+          <h3>⚙ 设置</h3>
+          <div class="cf-tabs" id="formTabs">
+            <button class="on" data-t="通用">通用</button>
+            <button data-t="设备连接">设备连接</button>
+            <button data-t="数据源">数据源</button>
+            <button data-t="告警规则">告警规则</button>
+            <button data-t="关于">关于</button>
+          </div>
+          <div class="cf-row"><label>设备地址</label><input id="fAddr" value="192.168.1.24"></div>
+          <div class="cf-row"><label>连接端口</label><input id="fPort" value="5020"></div>
+          <div class="cf-row"><label>采集周期（秒）</label><input id="fPeriod" value="5"></div>
+          <div class="cf-row" style="display:flex;align-items:center;justify-content:space-between">
+            <label style="margin:0">启用加密通道</label><div class="switch on" id="fEnc" onclick="this.classList.toggle('on');toast(this.classList.contains('on')?'加密通道已启用':'加密通道已关闭', this.classList.contains('on')?'ok':'warn')"></div>
+          </div>
+          <div class="cf-row"><label>日志级别</label>
+            <div style="position:relative">
+              <div class="canvas-elem" id="fLogLevel" style="position:relative;width:100%;height:36px;padding:0 12px;justify-content:space-between">信息 <span>▾</span></div>
+              <div id="logDD" style="display:none;position:absolute;top:38px;left:0;right:0;background:var(--panel2);border:1px solid var(--border2);border-radius:6px;z-index:20;overflow:hidden"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- 属性检查器 -->
+    <div class="side" style="width:250px">
+      <div class="panel" style="border:none;border-radius:0;flex:1">
+        <div class="ph">属性检查器 <span class="mini"><button title="导出" onclick="toast('已导出属性为 .ui 格式（XML）到剪贴板','ok')">⇪</button></span></div>
+        <div class="pb">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+            <span style="font-weight:700;font-size:14px" id="insName">ComboBox</span>
+            <span class="badge" style="margin:0;background:var(--accent-bg);color:var(--accent-h)">Huiyu-UI</span>
+          </div>
+          <div style="font-size:11px;color:var(--dim);letter-spacing:1px;margin:8px 0 4px">基本</div>
+          <div class="pf-row"><label>id</label><input id="insId" value="mainForm"></div>
+          <div class="pf-row"><label>width</label><input value="640"></div>
+          <div class="pf-row"><label>height</label><input value="480"></div>
+          <div class="pf-row"><label>color</label><input value="#1E1E1E"></div>
+          <div class="pf-row"><label>visible</label><input value="true"></div>
+          <div style="font-size:11px;color:var(--dim);letter-spacing:1px;margin:10px 0 4px">几何</div>
+          <div class="pf-row"><label>x</label><input id="insX" value="24"></div>
+          <div class="pf-row"><label>y</label><input id="insY" value="214"></div>
+          <div class="pf-row"><label>宽度</label><input id="insW" value="362"></div>
+          <div class="pf-row"><label>高度</label><input id="insH" value="36"></div>
+          <div style="font-size:11px;color:var(--dim);letter-spacing:1px;margin:10px 0 4px">信号与槽</div>
+          <button class="btn sm" style="width:100%;margin-bottom:6px" onclick="openSignalsDialog()">＋ 添加信号连接（activated）</button>
+          <div style="font-size:11px;color:var(--dim);letter-spacing:1px;margin:10px 0 4px">布局</div>
+          <div class="ins-row"><span>anchors.fill</span><span class="iv">parent</span></div>
+          <div class="ins-row"><span>Layout.fillWidth</span><span class="iv">true</span></div>
+          <div style="font-size:11px;color:var(--dim);letter-spacing:1px;margin:10px 0 4px">对象层级</div>
+          <div class="ins-row" style="padding-left:0"><span>📄 SettingsPage</span></div>
+          <div class="ins-row" style="padding-left:14px"><span>ColumnLayout</span></div>
+          <div class="ins-row" style="padding-left:28px;color:var(--accent-h)"><span>◆ TextField ×3</span></div>
+          <div class="ins-row" style="padding-left:28px;color:var(--accent-h)"><span>◆ Switch</span></div>
+          <div class="ins-row" style="padding-left:28px;color:var(--accent-h)"><span>◆ ComboBox（当前）</span></div>
+          <div class="pf-row" style="margin-top:12px;color:var(--dim);font-size:11px">ui/SettingsPage.ui › ColumnLayout › ComboBox &nbsp;x:24 y:214 w:362 h:36</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="statusbar">
+    <span class="sb" style="color:var(--purple)">◆ 设计模式</span>
+    <span class="sb">ui/SettingsPage.ui 已选中 ComboBox</span>
+    <span class="sb">行 24，列 18</span><span class="sb">UTF-8</span><span class="sb">.ui</span>
+    <span class="sb" style="margin-left:auto">画布 1280 × 800</span>
+  </div>
+</div>
+
+<!-- ==================== 页面③ 新建项目向导 ==================== -->
+<div class="page" id="page-wizard">
+  <div class="titlebar">
+    <span class="app"><i>H</i>Huiyu-gui-designer — 新建项目</span>
+    <nav class="menubar" data-menu="wizard"></nav>
+  </div>
+  <div class="main">
+    <div class="side" style="width:250px">
+      <div class="panel" style="border:none;border-radius:0;flex:1">
+        <div class="ph">新建应用项目</div>
+        <div class="pb">
+          <div class="wiz-steps" id="wizSteps">
+            <div class="wstep done" data-s="1"><span class="wn">1</span>模板选择<span class="check">✓ 已完成</span></div>
+            <div class="wstep done" data-s="2"><span class="wn">2</span>项目名称与路径<span class="check">✓ 已完成</span></div>
+            <div class="wstep cur" data-s="3"><span class="wn">3</span>构建套件</div>
+            <div class="wstep" data-s="4"><span class="wn">4</span>版本控制</div>
+          </div>
+          <div class="dd-sep"></div>
+          <div style="background:var(--accent-bg);border:1px solid rgba(47,129,247,.3);border-radius:8px;padding:10px 12px;font-size:11.5px;color:var(--muted);line-height:1.7;margin-top:10px">
+            💡 <b style="color:var(--text)">向导提示</b><br>工具链（Toolchain）把 rustc 编译器、Cargo 与调试器组合在一起。你可以稍后在「工具 › 选项 › 构建和运行」中修改。
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="center">
+      <div class="wiz-wrap"><div class="wiz">
+        <!-- 步骤3 构建套件 -->
+        <div class="wiz-step" data-step="3">
+          <h2>选择工具链</h2>
+          <div style="color:var(--muted);margin-bottom:14px">为项目选择用于构建与调试的工具链（Target）。至少选择一个桌面目标。</div>
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+            <b style="font-size:13px">可用工具链（3）</b>
+            <button class="btn sm" onclick="openKitsDialog()">⚙ 管理工具链</button>
+          </div>
+          <div id="kitList">
+            <div class="kit-card sel" data-kit="Desktop msvc">
+              <div class="kt"><span class="radio"></span>🖥 桌面 stable-x86_64-pc-windows-msvc</div>
+              <div class="kd">rustc 1.82 · MSVC 19.41 · x86_64 · 调试器：WinDbg (cdb)</div>
+            </div>
+            <div class="kit-card" data-kit="Desktop gnu">
+              <div class="kt"><span class="radio"></span>🐧 桌面 stable-x86_64-unknown-linux-gnu</div>
+              <div class="kd">rustc 1.82 · GCC 13.2 · x86_64 · 调试器：GDB 13.1</div>
+            </div>
+            <div class="kit-card" data-kit="Android">
+              <div class="kt"><span class="radio"></span>🤖 Android aarch64-linux-android</div>
+              <div class="kd">rustc 1.82 · NDK 26 · Clang 17 · arm64-v8a · 调试器：LLDB</div>
+            </div>
+          </div>
+          <div class="row" style="margin-top:14px">
+            <div class="panel grow" style="padding:12px 14px;flex-direction:row;align-items:center;gap:20px">
+              <div>默认构建类型：<div class="switch on" onclick="this.classList.toggle('on');this.textContent='';toast(this.classList.contains('on')?'构建类型：dev (Debug)':'构建类型：release','ok')" style="display:inline-block;vertical-align:middle;margin-left:6px"></div> <b>dev (Debug)</b></div>
+              <div>构建系统：<b>Cargo 1.82</b></div>
+              <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><span class="chk on" onclick="this.classList.toggle('on');toast(this.classList.contains('on')?'已启用 .ui 热重载':'已关闭 .ui 热重载','ok')">✓</span> 启用 .ui 热重载</label>
+            </div>
+          </div>
+          <div class="panel" style="margin-top:10px;padding:12px 14px">
+            <b style="font-size:13px">项目摘要</b>
+            <div class="row" style="margin-top:10px;gap:24px">
+              <div>名称：<b style="color:var(--accent-h)">device-monitor</b></div>
+              <div>路径：<b style="color:var(--accent-h)">~/Projects/device-monitor</b></div>
+              <div>语言：<b>Rust + .ui</b></div>
+            </div>
+          </div>
+        </div>
+        <!-- 步骤4 版本控制 -->
+        <div class="wiz-step" data-step="4" style="display:none">
+          <h2>版本控制</h2>
+          <div style="color:var(--muted);margin-bottom:14px">为项目配置版本控制系统，也可以稍后在项目中配置。</div>
+          <div id="vcsList">
+            <div class="kit-card" data-vcs="Git"><div class="kt"><span class="radio"></span>🌿 Git</div><div class="kd">使用 Git 初始化仓库并创建首次提交</div></div>
+            <div class="kit-card sel" data-vcs="None"><div class="kt"><span class="radio"></span>🚫 无</div><div class="kd">跳过版本控制配置，稍后可随时添加</div></div>
+          </div>
+        </div>
+        <!-- 步骤 完成 -->
+        <div class="wiz-step" data-step="5" style="display:none">
+          <h2>正在创建项目…</h2>
+          <div class="progressbar"><i id="wizProg" style="width:0%"></i></div>
+          <div class="log" style="height:180px;background:var(--panel);border:1px solid var(--border);border-radius:6px" id="wizLog"></div>
+        </div>
+        <div class="row" style="margin-top:18px;justify-content:flex-end;gap:8px;align-items:center">
+          <button class="btn ghost" onclick="toast('已启用 Huiyu-gui-designer 推荐的默认设置','ok')">使用推荐的默认设置</button>
+          <span style="flex:1"></span>
+          <button class="btn" onclick="cancelWizard()">取消</button>
+          <button class="btn" id="wizPrev" onclick="wizNav(-1)" disabled>← 上一步</button>
+          <button class="btn primary" id="wizNext" onclick="wizNav(1)">下一步 →</button>
+        </div>
+      </div></div>
+    </div>
+  </div>
+  <div class="statusbar">
+    <span class="sb" style="color:var(--accent-h)">新建项目向导</span>
+    <span class="sb">device-monitor · ~/Projects/device-monitor</span>
+    <span class="sb" style="margin-left:auto">Rust 1.82 · Cargo 1.82</span>
+  </div>
+</div>
+
+<!-- ==================== 页面④ 调试模式 ==================== -->
+<div class="page" id="page-debug">
+  <div class="titlebar">
+    <span class="app"><i>H</i>Huiyu-gui-designer — 调试</span>
+    <nav class="menubar" data-menu="debug"></nav>
+    <div class="dbgtoolbar" style="margin-left:auto">
+      <button class="go" title="继续 F5" onclick="dbgContinue()">▶</button>
+      <button class="stop" title="停止 Shift+F5" onclick="dbgStop()">■</button>
+      <button title="单步跳过 F10" onclick="dbgStep('跳过')">↷</button>
+      <button title="单步进入 F11" onclick="dbgStep('进入')">↳</button>
+      <button title="单步跳出 Shift+F11" onclick="dbgStep('跳出')">↰</button>
+      <button title="重启调试" onclick="toast('调试会话已重启，进程 24817 重新附加','ok')">⟳</button>
+    </div>
+  </div>
+  <div class="main">
+    <div class="side" style="width:290px">
+      <div class="panel" style="border:none;border-radius:0;flex:1;border-bottom:1px solid var(--border)">
+        <div class="ph">调用栈 <span class="badge warn" style="margin:0;padding:0 7px;font-size:10px">线程 1（UI 主线程）已暂停</span></div>
+        <div class="pb" id="stackList" style="flex:0 0 auto"></div>
+        <div class="ph" style="border-top:1px solid var(--border)">断点</div>
+        <div class="pb" id="bpList" style="flex:0 0 auto"></div>
+      </div>
+    </div>
+    <div class="center">
+      <div class="editor">
+        <div style="padding:6px 12px;font-size:11.5px;color:var(--muted);border-bottom:1px solid var(--border)">src/device_monitor.rs · <span style="color:var(--green)">■ 第 9 行命中断点（第 12 次）</span></div>
+        <div class="code" id="dbgCode"></div>
+      </div>
+      <div class="panel" style="height:170px">
+        <div class="tabs">
+          <span class="tab on">构建输出</span><span class="tab">问题 12</span><span class="tab">应用程序输出</span><span class="tab">编译环境</span>
+        </div>
+        <div class="log" id="dbgBuildLog">
+          <div class="t">10:24:01&nbsp;&nbsp;Compiling hui v2.15.0</div>
+          <div class="t">10:24:03&nbsp;&nbsp;Compiling device-monitor v0.1.0 (~/Projects/device-monitor)</div>
+          <div class="ok">10:24:04&nbsp;&nbsp;Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.8s · 0 错误，2 警告</div>
+          <div class="w">10:24:04&nbsp;&nbsp;warning: src/device_monitor.rs:241 隐式数值转换 i32 → f64（#warning)</div>
+          <div class="w">10:24:05&nbsp;&nbsp;warning: ui/SettingsPage.ui:58 绑定循环依赖</div>
+          <div class="t">10:24:06&nbsp;&nbsp;启动调试：rust-gdb 13.1 · 已附加进程 24817</div>
+          <div class="ok">10:24:07&nbsp;&nbsp;在 src/device_monitor.rs:9 命中断点（第 12 次）</div>
+        </div>
+      </div>
+    </div>
+    <div class="side" style="width:280px">
+      <div class="panel" style="border:none;border-radius:0;flex:1">
+        <div class="ph">表达式 <span class="mini"><button onclick="toast('已清除全部计算表达式')">✕</button></span></div>
+        <div class="pb" style="flex:0 0 auto">
+          <div style="display:flex;gap:5px;margin-bottom:6px"><input id="watchInput" placeholder="输入表达式…" style="flex:1;font-size:11.5px"><button class="btn sm" onclick="addWatch()">添加</button></div>
+          <div class="var-row"><span class="vn">cache[3]</span><span class="vv">0.912</span><span class="vt">f64</span></div>
+          <div class="var-row"><span class="vn">self.label</span><span class="vv">"主控网关 A-01"</span><span class="vt">String</span></div>
+          <div class="var-row"><span class="vn">self.state</span><span class="vv">Running</span><span class="vt">DeviceState</span></div>
+          <div class="var-row"><span class="vn">index</span><span class="vv" id="wIdx">12</span><span class="vt">i32</span></div>
+          <div class="var-row"><span class="vn">self.count</span><span class="vv" id="wCnt">24</span><span class="vt">usize</span></div>
+          <div style="font-size:10.5px;color:var(--dim);margin-top:4px">仅支持当前作用域内的变量与成员</div>
+        </div>
+        <div class="ph" style="border-top:1px solid var(--border)">断点条件</div>
+        <div class="pb">
+          <div class="pf-row"><label>条件</label><input value="index >= 10" style="color:#79c0ff"></div>
+          <div style="font-size:11.5px;color:var(--muted)">命中次数：12 / 不限</div>
+          <button class="btn sm" style="width:100%;margin-top:6px" onclick="toast('断点条件已更新为 index >= 10','ok')">应用条件</button>
+        </div>
+        <div class="ph" style="border-top:1px solid var(--border)">局部变量</div>
+        <div class="pb" id="localVars">
+          <div class="var-row"><span class="vn">self</span><span class="vv">0x7ffe5c2a41d0</span><span class="vt">&mut DeviceMonitor</span></div>
+          <div class="var-row"><span class="vn">index</span><span class="vv" id="lvIdx">12</span><span class="vt">i32</span></div>
+          <div class="var-row"><span class="vn">self.online</span><span class="vv">true</span><span class="vt">bool</span></div>
+          <div class="var-row"><span class="vn">self.label</span><span class="vv">"主控网关 A-01"</span><span class="vt">String</span></div>
+          <div class="var-row"><span class="vn">self.load</span><span class="vv" id="lvLoad">0.862</span><span class="vt">f64</span></div>
+          <div class="var-row"><span class="vn">self.state</span><span class="vv">DeviceState::Running</span><span class="vt">DeviceState</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="statusbar">
+    <span class="sb" style="color:var(--yellow)" id="dbgStatus">🐞 调试中 pid 24817 · rust-gdb 13.1</span>
+    <span class="sb">stable-x86_64-pc-windows-msvc · rustc 1.82</span>
+    <span class="sb" style="margin-left:auto">行 9，列 18</span><span class="sb">UTF-8</span><span class="sb">Rust</span>
+    <span class="sb" style="color:var(--yellow)" id="dbgStatus2">已暂停 · src/device_monitor.rs:9</span>
+  </div>
+</div>
+
+<!-- ==================== 页面⑤ 欢迎页 ==================== -->
+<div class="page" id="page-welcome">
+  <div class="titlebar">
+    <span class="app"><i>H</i>Huiyu-gui-designer — 欢迎</span>
+    <nav class="menubar" data-menu="main"></nav>
+    <div class="searchbox" onclick="openPalette()">🔍 搜索命令… <span class="kbd">Ctrl+K</span></div>
+  </div>
+  <div class="main">
+    <div class="side" style="width:220px">
+      <div class="panel" style="border:none;border-radius:0;flex:1">
+        <div class="ph">欢迎</div>
+        <div class="pb" style="padding:6px">
+          <div class="ins-row cur" style="background:var(--accent-bg);color:var(--accent-h)" onclick="wlNav(this,'welcome')">🏠 欢迎</div>
+          <div class="ins-row" onclick="wlNav(this,'projects')">📂 项目管理</div>
+          <div class="ins-row" onclick="wlNav(this,'examples')">📚 示例与教程</div>
+          <div class="ins-row" onclick="wlNav(this,'updates')">🔔 更新与公告</div>
+          <div class="ins-row" onclick="wlNav(this,'community')">👥 社区与文档</div>
+          <div class="dd-sep"></div>
+          <div style="font-size:11px;color:var(--dim);letter-spacing:1px;margin:6px 0 4px;padding:0 6px">最近会话</div>
+          <div class="ins-row" onclick="toast('已恢复会话：device-monitor · src/main.rs','ok');go('edit')">🕘 device-monitor · main.rs</div>
+          <div class="ins-row" onclick="toast('已恢复会话：chart-toolkit · ui/ChartView.ui','ok')">🕘 chart-toolkit · ChartView.ui</div>
+          <div class="ins-row" onclick="toast('已恢复会话：iot-gateway · Cargo.toml','ok')">🕘 iot-gateway · Cargo.toml</div>
+        </div>
+      </div>
+    </div>
+    <div class="wl-wrap grow" id="wlPane-welcome">
+      <h1>欢迎使用 Huiyu-gui-designer</h1>
+      <div class="sub">创建新项目、继续最近的工作，或从示例开始学习 Rust 与 .ui 界面设计。<b style="color:var(--text)">Rust 1.82 · stable-x86_64 · Cargo 1.82</b></div>
+      <div class="action-cards">
+        <div class="acard" onclick="go('wizard')"><div class="aic">✨</div><div class="at">新建项目</div><div class="ad">选择模板开始创建应用</div></div>
+        <div class="acard" onclick="openOpenDialog()"><div class="aic">📂</div><div class="at">打开项目</div><div class="ad">从磁盘打开现有 Cargo.toml / .ui 界面</div></div>
+        <div class="acard" onclick="toast('最近项目列表已在下方，点击即可快速继续','ok')"><div class="aic">🕘</div><div class="at">打开最近项目</div><div class="ad">从最近列表中快速继续</div></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+        <b style="font-size:14px">最近项目</b>
+        <button class="btn sm ghost" onclick="wlNav(document.querySelectorAll('#page-welcome .ins-row')[1],'projects')">查看全部 →</button>
+      </div>
+      <div id="recentList"></div>
+      <div style="display:flex;align-items:center;gap:10px;margin:26px 0 10px">
+        <b style="font-size:14px">示例与教程</b>
+        <button class="btn sm ghost" onclick="wlNav(document.querySelectorAll('#page-welcome .ins-row')[2],'examples')">浏览全部示例 · 120+ →</button>
+      </div>
+      <div class="ex-grid" id="exGrid"></div>
+    </div>
+    <div class="wl-wrap grow" id="wlPane-projects" style="display:none">
+      <h1>项目管理</h1>
+      <div class="sub">管理最近项目、会话与工作区设置。</div>
+      <div class="row" style="margin-bottom:16px;flex-wrap:wrap">
+        <button class="btn primary" onclick="go('wizard')">✨ 新建项目</button>
+        <button class="btn" onclick="openOpenDialog()">📂 打开项目</button>
+        <button class="btn" onclick="toast('会话已全部保存','ok')">💾 保存所有会话</button>
+        <button class="btn" onclick="clearRecent()">🗑 清空最近列表</button>
+      </div>
+      <div id="recentList2"></div>
+    </div>
+    <div class="wl-wrap grow" id="wlPane-examples" style="display:none">
+      <h1>示例与教程</h1>
+      <div class="sub">共 120+ 官方示例，点击任意卡片即可克隆并打开。</div>
+      <div class="ex-grid" id="exGrid2"></div>
+    </div>
+    <div class="wl-wrap grow" id="wlPane-updates" style="display:none">
+      <h1>更新与公告</h1>
+      <div class="sub">当前版本：Huiyu-gui-designer 1.0 · Rust 1.82 · <span style="color:var(--green)">文档与更新可用</span></div>
+      <div class="panel" style="margin-bottom:10px;padding:14px;flex-direction:row;align-items:center;gap:14px">
+        <span style="font-size:22px">⬆️</span>
+        <div class="grow"><b>Huiyu-gui-designer 1.1 可用</b><div style="color:var(--muted);font-size:12px">新增：AI 属性建议、暗色画布标尺、.ui 实时热重载增强</div></div>
+        <button class="btn primary" onclick="toast('正在后台下载更新… 完成后会提示重启','ok')">立即更新</button>
+      </div>
+      <div class="panel" style="padding:14px;flex-direction:row;align-items:center;gap:14px">
+        <span style="font-size:22px">📢</span>
+        <div class="grow"><b>社区活动：Huiyu-UI 组件设计大赛</b><div style="color:var(--muted);font-size:12px">2026-11-01 开始 · 提交你的最佳组件赢取周边</div></div>
+        <button class="btn" onclick="toast('活动详情已打开','ok')">查看详情</button>
+      </div>
+    </div>
+    <div class="wl-wrap grow" id="wlPane-community" style="display:none">
+      <h1>社区与文档</h1>
+      <div class="sub">获取帮助、参与讨论、阅读文档。</div>
+      <div class="ex-grid">
+        <div class="ex-card" onclick="toast('已打开官方文档','ok')"><div class="et">📖 官方文档</div><div class="ed">Rust 与 Huiyu-UI（.ui）完整参考手册</div><div class="ex-meta"><span class="tag">doc</span></div></div>
+        <div class="ex-card" onclick="toast('已打开论坛','ok')"><div class="et">💬 开发者论坛</div><div class="ed">提问、分享、交流经验</div><div class="ex-meta"><span class="tag">forum</span></div></div>
+        <div class="ex-card" onclick="toast('已打开 GitHub 仓库','ok')"><div class="et">🐙 开源仓库</div><div class="ed">报告 Issue / 提交 PR</div><div class="ex-meta"><span class="tag">github</span></div></div>
+        <div class="ex-card" onclick="toast('反馈表单已打开，感谢反馈','ok')"><div class="et">📝 反馈问题</div><div class="ed">Bug 反馈与功能建议</div><div class="ex-meta"><span class="tag">issue</span></div></div>
+      </div>
+    </div>
+  </div>
+  <div class="statusbar">
+    <span class="sb">欢迎 · 项目管理</span>
+    <span class="sb">4 个最近项目</span>
+    <span class="sb" style="margin-left:auto">Rust 1.82</span><span class="sb" style="color:var(--green)">在线：文档与更新可用</span>
+  </div>
+</div>
+
+<!-- 弹框 / 菜单 / toast 容器 -->
+<div class="mask" id="mask"><div class="dialog" id="dialog"></div></div>
+<div class="mask" id="palette">
+  <div class="dialog">
+    <input id="palInput" placeholder="输入命令…（如：新建项目 / 构建 / 调试 / 主题）">
+    <div class="pal-list" id="palList"></div>
+  </div>
+</div>
+<div id="toasts"></div>
+
+<script>
+/* ================= 基础工具 ================= */
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+function toast(msg,type='info'){
+  const t=document.createElement('div');t.className='toast '+type;t.textContent=msg;
+  $('#toasts').appendChild(t);
+  setTimeout(()=>{t.classList.add('out');setTimeout(()=>t.remove(),320)},2600);
+}
+function openMenu(anchor,items){
+  closeMenu();
+  const m=document.createElement('div');m.className='dropdown';
+  items.forEach(it=>{
+    if(it==='-'){m.insertAdjacentHTML('beforeend','<div class="dd-sep"></div>');return;}
+    const d=document.createElement('div');
+    d.className='dd-item'+(it.dis?' dis':'');
+    d.innerHTML=(it.check?'<span class="dd-check">✓</span>':'<span style="width:14px"></span>')+it.t+(it.k?`<span class="kbd">${it.k}</span>`:'')+(it.sub?'<span class="arrow">▸</span>':'');
+    d.onclick=e=>{e.stopPropagation();if(it.sub){openMenu(d,it.sub);m.style.opacity=.6;return;}closeMenu();it.fn&&it.fn();};
+    m.appendChild(d);
+  });
+  document.body.appendChild(m);
+  const r=anchor.getBoundingClientRect();
+  m.style.left=Math.min(r.left,innerWidth-m.offsetWidth-8)+'px';
+  m.style.top=(r.bottom+4)+'px';
+  anchor.classList.add('open');
+  const prev=document.getElementById('_openMenuBtn');
+  if(prev&&prev!==anchor)prev.removeAttribute('id');
+  anchor.id='_openMenuBtn';
+  setTimeout(()=>document.addEventListener('click',closeMenu,{once:true}),0);
+}
+function closeMenu(){$('.dropdown')?.remove();$('#_openMenuBtn')?.classList.remove('open');$('#_openMenuBtn')?.removeAttribute('id');}
+function openDialog(title,body,footer,tabs){
+  const d=$('#dialog');
+  d.innerHTML=`<div class="dlg-h">${title}<button class="x" onclick="closeDialog()">✕</button></div>
+  ${tabs?`<div class="dlg-tabs">${tabs.map((t,i)=>`<button class="${i===0?'on':''}" data-tab="${t}" onclick="dlgTab(this)">${t}</button>`).join('')}</div>`:''}
+  <div class="dlg-b" id="dlgBody">${body}</div>
+  ${footer?`<div class="dlg-f">${footer}</div>`:''}`;
+  $('#mask').classList.add('on');
+  $('#mask').onclick=e=>{if(e.target.id==='mask')closeDialog();};
+}
+function dlgTab(btn){$$('.dlg-tabs button').forEach(b=>b.classList.remove('on'));btn.classList.add('on');
+  const ev=new CustomEvent('dlgtab',{detail:btn.dataset.tab});document.dispatchEvent(ev);}
+function closeDialog(){$('#mask').classList.remove('on');}
+
+/* ================= 页面切换 ================= */
+function go(p){
+  $$('.page').forEach(x=>x.classList.remove('on'));
+  $('#page-'+p).classList.add('on');
+  $$('#modeRail button[data-page]').forEach(b=>b.classList.toggle('on',b.dataset.page===p));
+  closeMenu();
+}
+$$('#modeRail button[data-page]').forEach(b=>b.onclick=()=>go(b.dataset.page));
+document.addEventListener('keydown',e=>{
+  if(e.ctrlKey&&e.key.toLowerCase()==='k'){e.preventDefault();openPalette();return;}
+  if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='k'){e.preventDefault();openKeysDialog();return;}
+  if($('#palette').classList.contains('on')||$('#mask').classList.contains('on')){
+    if(e.key==='Escape'){closeDialog();closePalette();}return;
+  }
+  if(e.key>='1'&&e.key<='5'&&!e.ctrlKey&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){
+    go(['welcome','edit','design','wizard','debug'][+e.key-1]);
+  }
+  if(e.key==='Escape')closeMenu();
+});
+
+/* ================= 菜单定义 ================= */
+const MENUS={
+main:[
+ {t:'文件',sub:[
+   {t:'新建文件或项目…',k:'Ctrl+N',fn:()=>go('wizard')},
+   {t:'新建文件…',fn:()=>openNewFileDialog()},
+   '-',
+   {t:'打开文件或项目…',k:'Ctrl+O',fn:()=>openOpenDialog()},
+   {t:'打开最近的文件',sub:[
+     {t:'device-monitor · src/main.rs',fn:()=>{go('edit');openFile('src/main.rs')}},
+     {t:'chart-toolkit · ui/ChartView.ui',fn:()=>toast('chart-toolkit 项目未在工作区，已提示定位','warn')},
+     {t:'iot-gateway · Cargo.toml',fn:()=>toast('iot-gateway 项目未在工作区，已提示定位','warn')}]},
+   {t:'打开最近的项目',sub:[
+     {t:'device-monitor（今天 10:24）',fn:()=>{go('edit');toast('已打开项目 device-monitor','ok')}},
+     {t:'hmi-panel（上周）',fn:()=>toast('hmi-panel 已打开（演示）','ok')}]},
+   '-',
+   {t:'保存',k:'Ctrl+S',fn:()=>toast('src/main.rs 已保存','ok')},
+   {t:'全部保存',k:'Ctrl+Shift+S',fn:()=>toast('全部文件已保存','ok')},
+   '-',
+   {t:'关闭项目 device-monitor',fn:()=>toast('项目已关闭（演示，未真正移除）','warn')},
+   {t:'退出',k:'Ctrl+Q',fn:()=>openQuitDialog()},
+ ]},
+ {t:'编辑',sub:[
+   {t:'撤销',k:'Ctrl+Z',fn:()=>toast('已撤销上一步编辑')},
+   {t:'重做',k:'Ctrl+Shift+Z',fn:()=>toast('已重做')},
+   '-',
+   {t:'剪切',k:'Ctrl+X',fn:()=>toast('已剪切到剪贴板')},
+   {t:'复制',k:'Ctrl+C',fn:()=>toast('已复制到剪贴板')},
+   {t:'粘贴',k:'Ctrl+V',fn:()=>toast('已从剪贴板粘贴')},
+   '-',
+   {t:'查找/替换',k:'Ctrl+F',fn:()=>openFindDialog()},
+   {t:'首选项…',fn:()=>openOptionsDialog()},
+ ]},
+ {t:'视图',sub:[
+   {t:'放大',k:'Ctrl++',fn:()=>setCodeZoom(1)},
+   {t:'缩小',k:'Ctrl+-',fn:()=>setCodeZoom(-1)},
+   {t:'重置缩放',k:'Ctrl+0',fn:()=>setCodeZoom(0,true)},
+   '-',
+   {t:'显示侧边栏',k:'Ctrl+B',check:true,fn:()=>toast('侧边栏显示/隐藏 已切换')},
+   {t:'全屏',k:'F11',fn:()=>toast('已切换全屏（演示）')},
+   {t:'视图(VIEWS)',sub:[
+     {t:'问题',check:true,fn:()=>toast('问题面板已切换')},
+     {t:'编译输出',check:true,fn:()=>toast('编译输出面板已切换')},
+     {t:'符号查找',check:true,fn:()=>toast('符号查找面板已切换')}]},
+ ]},
+ {t:'工具',sub:[
+   {t:'外部 → 配置…',fn:()=>toast('外部工具配置已打开','ok')},
+   '-',
+   {t:'选项…',fn:()=>openOptionsDialog()},
+ ]},
+ {t:'构建',sub:[
+   {t:'构建项目 device-monitor',k:'Ctrl+B',fn:()=>runBuild()},
+   {t:'重新构建所有项目',fn:()=>runBuild(true)},
+   {t:'清理项目',fn:()=>{$('#outLog').innerHTML='<div class="t">cargo clean：target 目录已删除</div>';toast('target 目录已清理（cargo clean）','ok')}},
+   '-',
+   {t:'部署',fn:()=>toast('部署完成：cargo build --release → target/release/device-monitor','ok')},
+   {t:'运行',k:'Ctrl+R',fn:()=>toast('应用已启动：device-monitor（桌面）','ok')},
+ ]},
+ {t:'调试',sub:[
+   {t:'开始调试',k:'F5',fn:()=>{go('debug');toast('调试已启动，在 src/device_monitor.rs:9 命中断点','ok')}},
+   {t:'切换断点',k:'F9',fn:()=>toast('当前行断点 已切换')},
+   {t:'单步跳过',k:'F10',fn:()=>{go('debug');dbgStep('跳过')}},
+   {t:'停止',k:'Shift+F5',fn:()=>{go('debug');dbgStop()}},
+ ]},
+ {t:'窗口',sub:[
+   {t:'重置窗口布局',fn:()=>toast('窗口布局已重置为默认','ok')},
+   '-',
+   {t:'主编辑工作区',k:'1',fn:()=>go('edit')},
+   {t:'设计模式',k:'2',fn:()=>go('design')},
+   {t:'新建项目向导',k:'3',fn:()=>go('wizard')},
+   {t:'调试模式',k:'4',fn:()=>go('debug')},
+   {t:'欢迎页',k:'5',fn:()=>go('welcome')},
+ ]},
+ {t:'帮助',sub:[
+   {t:'欢迎模式',fn:()=>go('welcome')},
+   {t:'快捷键速查',k:'Ctrl+Shift+K',fn:()=>openKeysDialog()},
+   '-',
+   {t:'报告 Bug…',fn:()=>toast('反馈表单已打开，感谢反馈','ok')},
+   {t:'关于 Huiyu-gui-designer…',fn:()=>openAboutDialog()},
+ ]},
+],
+design:[
+ {t:'文件',sub:[{t:'保存表单',k:'Ctrl+S',fn:()=>saveForm()},{t:'另存为…',fn:()=>toast('表单已另存为 ui/SettingsPage_copy.ui','ok')},'-',{t:'退出',fn:()=>openQuitDialog()}]},
+ {t:'编辑',sub:[{t:'撤销',k:'Ctrl+Z',fn:()=>toast('已撤销画布操作')},{t:'重做',fn:()=>toast('已重做画布操作')},'-',{t:'首选项…',fn:()=>openOptionsDialog()}]},
+ {t:'设计',sub:[
+   {t:'运行',k:'Ctrl+R',fn:()=>toast('实时预览已启动','ok')},
+   {t:'实时预览',check:true,fn:()=>toast('实时预览已切换')},
+   '-',
+   {t:'对齐辅助线',check:true,fn:()=>toast('对齐辅助线已切换')},
+   {t:'网格 8px',check:true,fn:()=>toast('网格已切换')},
+   {t:'置前置后',sub:[{t:'置于顶层',fn:()=>toast('已置于顶层','ok')},{t:'置于底层',fn:()=>toast('已置于底层','ok')}]},
+ ]},
+ {t:'工具',sub:[{t:'选项…',fn:()=>openOptionsDialog()},{t:'管理套件…',fn:()=>openKitsDialog()}]},
+ {t:'窗口',sub:[{t:'主编辑工作区',fn:()=>go('edit')},{t:'欢迎页',fn:()=>go('welcome')}]},
+ {t:'帮助',sub:[{t:'快捷键速查',fn:()=>openKeysDialog()},{t:'关于…',fn:()=>openAboutDialog()}]},
+]};
+$$('.menubar').forEach(bar=>{
+  const list=MENUS[bar.dataset.menu]||MENUS.main;
+  list.forEach(m=>{
+    const b=document.createElement('button');b.textContent=m.t;
+    b.onclick=e=>{e.stopPropagation();openMenu(b,m.sub)};
+    bar.appendChild(b);
+  });
+});
+
+/* ================= 主编辑区 ================= */
+const CODE_MAIN=`use hui::prelude::*;
+mod device_monitor;
+mod device_model;
+
+fn main() -> hui::Result<()> {
+    let app = Application::builder()
+        .title("设备监控中心")
+        .window_size(1280, 800)
+        .theme_color("#1E1E1E")
+        .build()?;
+
+    // 从 .ui 文件加载主界面
+    app.load_ui("ui/MainForm.ui")?;
+    app.toolbar(|bar| {
+        bar.button("新建").on_click(new_project);
+        bar.button("刷新").on_click(refresh_devices);
+        bar.switch("自动刷新").default_on();
+    });
+
+    app.bind_model(device_model::device_list())?;
+    app.run()
+}`;
+function renderCode(el,src,hl){
+  const kw=/\b(use|fn|let|pub|struct|impl|enum|trait|mod|mut|self|Self|match|if|else|for|in|return|true|false|Some|None|Ok|Err|as|while|loop|move|where)\b|\b(hui|Application|Rectangle|Button|Switch|ListView|ChartView|ComboBox|TextField|RowLayout|ColumnLayout)\b/g;
+  const st=/"[^"]*"|`[^`]*`/g;
+  const lines=src.split('\n');
+  el.innerHTML=lines.map((l,i)=>{
+    let h=l.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+    h=h.replace(st,m=>`<span class="st">${m}</span>`);
+    h=h.replace(kw,m=>`<span class="kw">${m}</span>`);
+    h=h.replace(/\b(\d+(\.\d+)?)\b/g,'<span class="at">$1</span>');
+    return `<div class="ln ${i+1===hl?'hl':''}"><span class="no">${i+1}</span><span>${h||' '}</span></div>`;
+  }).join('');
+}
+renderCode($('#codeArea'),CODE_MAIN);
+const CODE_MAP={
+'src/main.rs':CODE_MAIN,
+'src/device_monitor.rs':`use crate::device_model::DeviceState;
+
+pub struct DeviceMonitor {
+    pub index: i32,
+    pub online: bool,
+    pub label: String,
+    pub load: f64,
+    pub state: DeviceState,
+}
+
+impl DeviceMonitor {
+    /// 刷新设备状态（演示：命中断点的方法）
+    pub fn on_refresh(&mut self) {
+        if self.index < 0 { return; }
+        self.state.emit_changed(self.index);
+        for i in 0..self.count() {
+            self.cache[i] = self.sample(i);
+        }
+        hui::invoke("refreshView");
+    }
+}`,
+'src/device_model.rs':`use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DeviceState {
+    Online,
+    Warning,
+    Offline,
+}
+
+pub struct Device {
+    pub name: String,
+    pub addr: String,
+    pub state: DeviceState,
+}
+
+pub fn device_list() -> Vec<Device> {
+    vec![
+        Device { name: "网关 A-01".into(), addr: "192.168.1.7".into(), state: DeviceState::Online },
+        Device { name: "传感器 B-07".into(), addr: "192.168.1.8".into(), state: DeviceState::Online },
+    ]
+}`,
+'ui/SettingsPage.ui':`<?xml version="1.0" encoding="UTF-8"?>
+<ui version="1.0" engine="Huiyu-UI 2.15">
+  <object class="ColumnLayout" name="SettingsPage">
+    <tab>通用</tab><tab>设备连接</tab><tab>数据源</tab>
+    <object class="TextField" name="deviceAddr" text="192.168.1.24"/>
+    <object class="TextField" name="port" text="5020"/>
+    <object class="Switch" name="encrypt" checked="true"/>
+    <object class="ComboBox" name="logLevel" items="信息,警告,调试,错误"/>
+  </object>
+</ui>`,
+'ui/DeviceCard.ui':`<?xml version="1.0" encoding="UTF-8"?>
+<ui version="1.0" engine="Huiyu-UI 2.15">
+  <object class="Rectangle" name="DeviceCard" width="260" height="84" radius="8">
+    <object class="Text" name="title" bind:text="device.name"/>
+    <object class="Text" name="addr" bind:text="device.addr"/>
+  </object>
+</ui>`,
+'ui/ChartView.ui':`<ui version="1.0" engine="Huiyu-UI 2.15">
+  <object class="ChartView" name="LoadChart" title="负载趋势（近 12 小时）">
+    <property name="axisVisible">false</property>
+  </object>
+</ui>`,
+'ui/MainForm.ui':`<?xml version="1.0" encoding="UTF-8"?>
+<ui version="1.0" engine="Huiyu-UI 2.15">
+  <object class="ApplicationWindow" name="mainWindow" width="1280" height="800" title="设备监控中心">
+    <object class="RowLayout" name="content">
+      <object class="ListView" name="deviceList" model="device_model"/>
+      <object class="ChartView" name="chart"/>
+    </object>
+  </object>
+</ui>`,
+'assets/theme.ui':`<ui version="1.0" engine="Huiyu-UI 2.15">
+  <theme name="dark" base="#1E1E1E" accent="#2f81f7" font="Microsoft YaHei"/>
+</ui>`,
+'build.rs':`fn main() {
+    // 编译期把 ui/ 下的 .ui 文件打包进二进制
+    hui_build::compile_ui("ui").unwrap();
+    println!("cargo:rerun-if-changed=ui/");
+}`,
+'Cargo.toml':`[package]
+name = "device-monitor"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+
+[dependencies]
+hui = { version = "2.15", features = ["controls", "charts", "hot-reload"] }
+serde = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = true`};
+function langOf(f){return f.endsWith('.rs')?'Rust':f.endsWith('.ui')?'UI (XML)':f.endsWith('.toml')?'TOML':'文本';}
+function openFile(f){
+  renderCode($('#codeArea'),CODE_MAP[f]||`// ${f}
+// （演示文件内容）`);
+  $('#crumb').innerHTML=`${f} <span class="kbd">${langOf(f)} · ${(CODE_MAP[f]||'').split('\n').length} 行</span>`;
+  $$('#editorTabs .tab').forEach(t=>t.classList.toggle('on',t.dataset.file===f));
+  $$('#srcFiles .file').forEach(t=>t.classList.toggle('sel',t.dataset.file===f));
+  toast('已打开 '+f,'ok');
+}
+let codeZoom=1;
+function setCodeZoom(d,reset){codeZoom=reset?1:Math.min(2,Math.max(.6,codeZoom+d*.1));$('#codeArea').style.fontSize=(12*codeZoom)+'px';if(reset)toast('缩放已重置为 100%');}
+document.addEventListener('click',e=>{
+  const f=e.target.closest('#srcFiles .file,#editorTabs .tab');
+  if(f)openFile(f.dataset.file);
+  const tn=e.target.closest('.tree-node>.tn-row');
+  if(tn&&!tn.classList.contains('file')){const n=tn.parentElement;n.classList.toggle('open');
+    tn.querySelector('.ic').textContent=n.classList.contains('open')?'▼':'▶';}
+});
+/* 双击 .ui 文件 → 进入设计模式（真实设计器的自然入口） */
+document.addEventListener('dblclick',e=>{
+  const f=e.target.closest('#srcFiles .file');
+  if(f&&f.dataset.file.endsWith('.ui')){openFile(f.dataset.file);go('design');
+    toast('已在设计模式中打开 '+f.dataset.file,'ok');}
+});
+$('#symInput')?.addEventListener('input',e=>{
+  const q=e.target.value.toLowerCase();
+  $$('#symList .ins-row').forEach(r=>r.style.display=r.dataset.sym.toLowerCase().includes(q)?'':'none');
+});
+$$('#symList .ins-row').forEach(r=>r.onclick=()=>{toast('已跳转到符号 '+r.dataset.sym,'ok');renderCode($('#codeArea'),CODE_MAIN,9);});
+$$('#outTabs .tab').forEach(t=>t.onclick=()=>{
+  $$('#outTabs .tab').forEach(x=>x.classList.remove('on'));t.classList.add('on');
+  const n=t.textContent;
+  $('#outLog').innerHTML={
+    '问题':'<div class="e">错误  ui/DeviceCard.ui 34  \'color\' 属性未定义，可能缺少 theme 引用</div><div class="e">错误  src/main.rs 87  无法解析符号 \'device_model\'（candidate: device_model_）</div><div class="w">警告  ui/ChartView.ui 21  未使用属性 \'axisVisible\'</div><div class="w">警告  ui/SettingsPage.ui 9  绑定形成循环依赖：width ↔ implicitWidth</div><div class="t">提示  src/main.rs 17  建议为 Switch 添加 accessibleName</div>',
+    '编译输出':'<div class="t">10:24:01   Compiling hui v2.15.0</div><div class="t">10:24:03   Compiling device-monitor v0.1.0 (~/Projects/device-monitor)</div><div class="ok">10:24:04   Finished `dev` profile target(s) in 3.8s · 0 错误，2 警告</div>',
+    '应用程序输出':'<div class="ok">[INFO] 设备监控中心 已启动 · 24 台设备在线</div><div class="t">[INFO] .ui 热重载已启用 · 采集周期 5s · 加密通道已开启</div><div class="w">[WARN] 终端 D-04 心跳超时，状态切换为 离线</div>',
+    '调试控制台':'<div class="t">rust-gdb> break src/device_monitor.rs:9</div><div class="ok">Breakpoint 1 at 0x55d2a41: file src/device_monitor.rs, line 9.</div><div class="t">rust-gdb> continue</div><div class="ok">Breakpoint 1 hit (第 12 次)</div>'
+  }[Object.keys({'问题 12':1}).length?n.replace(/\s*\d+$/,''):n]||$('#outLog').innerHTML;
+});
+function runBuild(re){
+  const log=$('#outLog');
+  $$('#outTabs .tab').forEach(x=>x.classList.remove('on'));$$('#outTabs .tab')[1].classList.add('on');
+  log.innerHTML='';
+  const lines=['   Compiling proc-macro2 v1.0.86','   Compiling serde v1.0.210','   Compiling hui v2.15.0 (controls + charts)','   Compiling device-monitor v0.1.0 (~/Projects/device-monitor)','    Finished `dev` profile [unoptimized + debuginfo] target(s)'];
+  lines.forEach((l,i)=>setTimeout(()=>{log.insertAdjacentHTML('beforeend',`<div class="t">${new Date().toLocaleTimeString('zh-CN',{hour12:false})} ${l}</div>`);log.scrollTop=log.scrollHeight;},i*400));
+  setTimeout(()=>{log.insertAdjacentHTML('beforeend',`<div class="ok">构建成功：0 个错误，2 个警告（用时 3.8 秒）${re?'（全部重新构建）':''}</div>`);toast('构建成功：0 错误 · 2 警告','ok')},lines.length*400+300);
+}
+
+/* ================= 设计模式 ================= */
+let selElem=null,zoom=100,gridOn=true;
+$('#widgetSearch')?.addEventListener('input',e=>{const q=e.target.value.toLowerCase();$$('#widgetLib .widget-item').forEach(w=>w.style.display=w.dataset.w.toLowerCase().includes(q)?'':'none')});
+$$('.widget-item').forEach(w=>{
+  w.onclick=()=>{
+    const el=document.createElement('div');
+    el.className='canvas-elem';el.textContent=w.dataset.w;
+    const c=$('#canvas'),cr=c.getBoundingClientRect();
+    el.style.left=(c.scrollLeft+40+Math.random()*160)+'px';el.style.top=(c.scrollTop+40+Math.random()*120)+'px';
+    el.style.width='120px';el.style.height='32px';
+    c.appendChild(el);bindCanvasEl(el);
+    selectElem(el);
+    toast('已添加控件 '+w.dataset.w+' 到画布（可拖动，右侧检查器联动）','ok');
+  };
+});
+function bindCanvasEl(el){
+  el.onpointerdown=e=>{
+    e.stopPropagation();selectElem(el);
+    const c=$('#canvas'),cr=el.getBoundingClientRect(),pc=c.getBoundingClientRect();
+    const sx=e.clientX,sy=e.clientY,ol=el.offsetLeft,ot=el.offsetTop;
+    const mv=ev=>{el.style.left=ol+ev.clientX-sx+'px';el.style.top=ot+ev.clientY-sy+'px';
+      $('#insX').value=Math.round(el.offsetLeft);$('#insY').value=Math.round(el.offsetTop);};
+    const up=()=>{removeEventListener('pointermove',mv);removeEventListener('pointerup',up)};
+    addEventListener('pointermove',mv);addEventListener('pointerup',up);
+  };
+  el.ondblclick=()=>{const t=prompt('编辑控件文字：',el.textContent);if(t)el.textContent=t;};
+}
+$('#canvas').onclick=e=>{if(e.target.id==='canvas'){selectElem(null);}};
+function selectElem(el){
+  selElem=el;
+  $$('.canvas-elem,.canvas-form .canvas-elem').forEach(x=>x.classList.remove('sel'));
+  if(!el){$('#insName').textContent='（未选中）';return;}
+  el.classList.add('sel');
+  $('#insName').textContent=el.textContent.replace(' ▾','').trim()||'元素';
+  $('#insX').value=Math.round(el.offsetLeft);$('#insY').value=Math.round(el.offsetTop);
+  $('#insW').value=Math.round(el.offsetWidth);$('#insH').value=Math.round(el.offsetHeight);
+  toast('已选中 '+$('#insName').textContent+'，属性检查器已联动');
+}
+$('#fLogLevel').onclick=e=>{
+  e.stopPropagation();
+  const dd=$('#logDD');
+  if(dd.style.display==='block'){dd.style.display='none';return}
+  dd.innerHTML=['信息','警告','调试','错误'].map(v=>`<div class="dd-item" data-v="${v}">${v===($('#fLogLevel').dataset.v||'信息')?'<span class="dd-check">✓</span>':'<span style="width:14px"></span>'}${v}</div>`).join('');
+  dd.style.display='block';
+  dd.querySelectorAll('.dd-item').forEach(o=>o.onclick=ev=>{ev.stopPropagation();
+    $('#fLogLevel').dataset.v=o.dataset.v;$('#fLogLevel').firstChild.textContent=o.dataset.v+' ';
+    dd.style.display='none';toast('日志级别已设为 '+o.dataset.v,'ok');});
+};
+document.addEventListener('click',()=>{$('#logDD').style.display='none'});
+$$('#formTabs button').forEach(b=>b.onclick=()=>{
+  $$('#formTabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+  if(b.dataset.t==='通用'){toast('已切换到「通用」设置页');}
+  else{toast('已切换到「'+b.dataset.t+'」设置页（演示内容）');
+    if(b.dataset.t==='关于')$('#fAddr').value='Huiyu-gui-designer 1.0 · © 2026';
+    else $('#fAddr').value='192.168.1.24';}
+});
+function toggleGrid(btn){gridOn=!gridOn;$('#canvas').style.backgroundImage=gridOn?'radial-gradient(circle,#2a2f3a 1px,transparent 1px)':'none';btn.style.borderColor=gridOn?'var(--accent)':'';toast(gridOn?'网格 8px 已开启':'网格已关闭','ok');}
+function setZoom(d){zoom=Math.min(200,Math.max(50,zoom+d));$('#zoomLbl').textContent=zoom+'%';$('#canvasForm').style.transform=`scale(${zoom/100})`;$('#canvasForm').style.transformOrigin='top center';}
+const FORM_DEF={fAddr:'192.168.1.24',fPort:'5020',fPeriod:'5'};
+function resetForm(){
+  Object.entries(FORM_DEF).forEach(([k,v])=>$('#'+k).value=v);
+  $('#fEnc').classList.add('on');$('#fLogLevel').dataset.v='信息';$('#fLogLevel').firstChild.textContent='信息 ';
+  toast('表单已重置为默认值','warn');
+}
+function saveForm(){toast('ui/SettingsPage.ui 已保存（设备地址 '+$('#fAddr').value+' · 端口 '+$('#fPort').value+'）','ok');}
+function openPageSettings(){openDialog('页面设置',`
+  <div class="pf-row"><label>画布</label><select style="flex:1"><option>桌面 1280 × 800</option><option>桌面 1920 × 1080</option><option>自定义…</option></select></div>
+  <div class="pf-row"><label>缩放</label><input value="100%" style="flex:1"></div>
+  <label style="display:flex;gap:8px;align-items:center"><span class="chk on">✓</span> 显示对齐辅助线</label><br><br>
+  <label style="display:flex;gap:8px;align-items:center"><span class="chk on">✓</span> 显示 8px 网格</label>`,
+  `<button class="btn" onclick="closeDialog()">取消</button><button class="btn primary" onclick="closeDialog();toast('页面设置已保存','ok')">确定</button>`);}
+function openSignalsDialog(){openDialog('信号与槽 — ComboBox',`
+  <div style="margin-bottom:10px">为 <b style="color:var(--accent-h)">mainForm（ComboBox）</b> 建立信号连接：</div>
+  <div class="pf-row"><label>信号</label><select style="flex:1"><option>activated(int index)</option><option>textChanged(String)</option><option>highlighted(int index)</option></select></div>
+  <div class="pf-row"><label>接收者</label><select style="flex:1"><option>SettingsPage</option><option>mainWindow</option><option>DeviceModel（Rust）</option></select></div>
+  <div class="pf-row"><label>槽</label><select style="flex:1"><option>onLogLevelChanged()</option><option>save()</option></select></div>`,
+  `<button class="btn" onclick="closeDialog()">取消</button><button class="btn primary" onclick="closeDialog();toast('信号连接已创建：activated → onLogLevelChanged()','ok')">确定</button>`);}
+
+/* ================= 向导 ================= */
+let wizStep=3;
+function wizNav(d){
+  if(d>0&&wizStep===3){
+    const sel=$$('#kitList .kit-card.sel').map(k=>k.dataset.kit);
+    if(!sel.some(k=>k.startsWith('Desktop'))){toast('至少选择一个桌面目标才能继续','err');return;}
+    wizStep=4;
+  } else if(d>0&&wizStep===4){
+    wizStep=5;$('#wizPrev').disabled=true;$('#wizNext').disabled=true;$('#wizNext').textContent='完成 ✓';
+    runWizardProg();return;
+  } else if(d<0){wizStep=Math.max(3,wizStep-1);}
+  renderWiz();
+}
+function renderWiz(){
+  $$('.wiz-step').forEach(s=>s.style.display=+s.dataset.step===wizStep?'':'none');
+  $$('#wizSteps .wstep').forEach(s=>{
+    const n=+s.dataset.s;s.classList.toggle('cur',n===wizStep);s.classList.toggle('done',n<wizStep);
+    s.querySelector('.check')?.remove();
+    if(n<wizStep)s.insertAdjacentHTML('beforeend','<span class="check">✓ 已完成</span>');
+    if(n===wizStep)s.insertAdjacentHTML('beforeend','<span class="check" style="color:var(--accent-h)">配置中</span>');
+    if(n>wizStep)s.insertAdjacentHTML('beforeend','<span class="check" style="color:var(--dim)">待配置</span>');
+  });
+  $('#wizPrev').disabled=wizStep<=3;
+  $('#wizNext').textContent=wizStep===4?'完成 ✓':'下一步 →';
+  $('#wizNext').disabled=false;
+}
+$$('#kitList .kit-card').forEach(k=>k.onclick=()=>{k.classList.toggle('sel');k.querySelector('.radio');
+  toast((k.classList.contains('sel')?'已选择工具链：':'已取消工具链：')+k.dataset.kit,'ok');});
+$$('#vcsList .kit-card').forEach(k=>k.onclick=()=>{$$('#vcsList .kit-card').forEach(x=>x.classList.remove('sel'));k.classList.add('sel');toast('版本控制：'+k.dataset.vcs,'ok');});
+$$('#wizSteps .wstep').forEach(s=>s.onclick=()=>{const n=+s.dataset.s;if(n<=4){wizStep=n;renderWiz();}});
+function runWizardProg(){
+  const steps=['正在创建目录 ~/Projects/device-monitor …','正在生成 Cargo.toml（edition 2021）…','正在生成 src/main.rs / src/device_monitor.rs …','正在生成 ui/MainForm.ui / ui/SettingsPage.ui …','正在运行 cargo fetch 拉取依赖（hui 2.15 · serde 1.0）…','正在初始化版本控制 …','项目创建完成 ✓'];
+  const log=$('#wizLog');log.innerHTML='';let i=0;
+  const timer=setInterval(()=>{
+    if(i>=steps.length){clearInterval(timer);
+      setTimeout(()=>{closeDialog();go('edit');toast('项目 device-monitor 创建成功，已打开主编辑工作区','ok');},500);return;}
+    log.insertAdjacentHTML('beforeend',`<div class="ok">${steps[i]}</div>`);log.scrollTop=log.scrollHeight;
+    $('#wizProg').style.width=Math.round((i+1)/steps.length*100)+'%';i++;
+  },450);
+}
+function cancelWizard(){openDialog('取消新建项目','确定要取消吗？已配置的信息（名称、路径、套件选择）将丢失。',
+  `<button class="btn" onclick="closeDialog()">继续配置</button><button class="btn primary" onclick="closeDialog();go('welcome');toast('已返回欢迎页')">确认取消</button>`);}
+renderWiz();
+
+/* ================= 调试 ================= */
+const STACK=[
+ [0,'DeviceMonitor::on_refresh','src/device_monitor.rs',9],[1,'DeviceModel::refresh','src/device_model.rs',88],
+ [2,'hui::Application::exec','hui/src/application.rs',1834],[3,'HuiBinding::update','hui/src/binding.rs',402],
+ [4,'SettingsPage::save','ui/SettingsPage.ui',58],[5,'main','src/main.rs',112]];
+$('#stackList').innerHTML=STACK.map((s,i)=>`<div class="stack-row ${i===2?'cur':''}" data-i="${i}"><span class="fi">${i}</span><span>${s[1]}</span><span class="fr">${s[2]}:${s[3]}</span></div>`).join('');
+$$('#stackList .stack-row').forEach(r=>r.onclick=()=>{
+  $$('#stackList .stack-row').forEach(x=>x.classList.remove('cur'));r.classList.add('cur');
+  const s=STACK[+r.dataset.i];toast('已切换到帧 '+r.dataset.i+': '+s[1]+'（'+s[2]+':'+s[3]+'）');
+  renderDbgCode(+r.dataset.i===0?9:s[3],s[2].endsWith('.ui'));
+});
+const DBG_SRC=`impl DeviceMonitor {
+    /// 刷新设备状态（断点位于 emit 行）
+    pub fn on_refresh(&mut self) {
+        let index = self.index;
+        if index < 0 {
+            return;
+        }
+        self.state.emit_changed(index, self.state);
+        for i in 0..self.count() {
+            self.cache[i] = self.sample(i);
+        }
+        hui::invoke("refreshView");
+    }
+}
+// 调试器：程序在第 9 行暂停`;
+function renderDbgCode(hl,isUi){
+  const src=isUi?'<!-- ui/SettingsPage.ui -->\n<ui version="1.0" engine="Huiyu-UI 2.15">\n  <object class="ColumnLayout" name="SettingsPage">\n    <object class="ComboBox" name="logLevel" items="信息,警告,调试,错误"/>\n    <method name="save">device_model.commit()</method>\n  </object>\n</ui>':DBG_SRC;
+  $('#dbgCode').innerHTML=src.split('\n').map((l,i)=>`<div class="ln ${i+1===hl?'hl':''}"><span class="no">${i+1}</span><span>${l.replace(/</g,'&lt;')||' '}</span></div>`).join('');
+}
+renderDbgCode(9);
+const BPS=[['src/device_monitor.rs',9],['src/device_model.rs',88],['ui/SettingsPage.ui',58],['src/main.rs',112]];
+function renderBps(){$('#bpList').innerHTML=BPS.map((b,i)=>`<div class="bp-row ${b[2]===false?'off':''}" data-i="${i}"><span class="chk ${b[2]!==false?'on':''}">${b[2]!==false?'✓':''}</span>🔴 ${b[0]} 行 ${b[1]}</div>`).join('');
+  $$('#bpList .bp-row').forEach(r=>r.onclick=()=>{const b=BPS[+r.dataset.i];b[2]=b[2]===false?true:false;renderBps();toast((b[2]?'断点已启用：':'断点已禁用：')+b[0]+':'+b[1],b[2]?'ok':'warn');});}
+renderBps();
+let runTimer=null;
+function dbgContinue(){
+  if(runTimer)return toast('调试会话已在运行中','warn');
+  $('#dbgStatus').textContent='🐞 运行中 pid 24817 · rust-gdb 13.1';$('#dbgStatus2').textContent='运行中…';
+  toast('▶ 已继续执行，等待下一次断点命中…','ok');
+  runTimer=setTimeout(()=>{
+    runTimer=null;const idx=Math.floor(Math.random()*30)+5;
+    $('#wIdx').textContent=idx;$('#lvIdx').textContent=idx;
+    $('#lvLoad').textContent=(Math.random()).toFixed(3);
+    $('#dbgStatus').textContent='🐞 调试中 pid 24817 · rust-gdb 13.1';
+    $('#dbgStatus2').textContent='已暂停 · src/device_monitor.rs:9';
+    $('#dbgBuildLog').insertAdjacentHTML('beforeend',`<div class="ok">在 src/device_monitor.rs:9 命中断点（第 ${12+Math.floor(Math.random()*3)} 次）</div>`);
+    $('#dbgBuildLog').scrollTop=$('#dbgBuildLog').scrollHeight;
+    renderDbgCode(9);toast('命中断点 src/device_monitor.rs:9，变量已刷新','ok');
+  },1800);
+}
+function dbgStop(){
+  clearTimeout(runTimer);runTimer=null;
+  $('#dbgStatus').textContent='⏹ 已停止';$('#dbgStatus2').textContent='调试会话已结束';
+  toast('■ 调试会话已停止（进程 24817 已分离）','err');
+}
+function dbgStep(kind){
+  if($('#dbgStatus').textContent.includes('停止')){toast('调试会话已结束，请先开始调试','warn');return;}
+  const idx=Math.min(28,(+$('#wIdx').textContent||12)+1);
+  $('#wIdx').textContent=idx;$('#lvIdx').textContent=idx;
+  $('#lvLoad').textContent=(0.5+Math.random()*0.5).toFixed(3);
+  const lines=$('#dbgCode').children;const cur=[...lines].findIndex(l=>l.classList.contains('hl'));
+  const nxt=Math.min(lines.length-1,Math.max(0,cur+ (kind==='跳出'?-1:1)));
+  [...lines].forEach(l=>l.classList.remove('hl'));lines[nxt]?.classList.add('hl');
+  $('#dbgStatus2').textContent='单步'+kind+' · 行 '+(nxt+1);
+  toast('↷ 单步'+kind+' → 行 '+(nxt+1)+'，index='+idx);
+}
+function addWatch(){
+  const v=$('#watchInput').value.trim();if(!v)return;
+  $('#watchInput').parentElement.insertAdjacentHTML('afterend',`<div class="var-row"><span class="vn">${v.replace(/</g,'&lt;')}</span><span class="vv">${(Math.random()*10).toFixed(3)}</span><span class="vt">auto</span></div>`);
+  toast('已添加监视表达式：'+v,'ok');$('#watchInput').value='';
+}
+$('#watchInput')?.addEventListener('keydown',e=>{if(e.key==='Enter')addWatch()});
+
+/* ================= 欢迎页 ================= */
+function wlNav(el,pane){
+  $$('#page-welcome .ins-row').forEach(x=>{x.style.background='';x.style.color='';});
+  el.style.background='var(--accent-bg)';el.style.color='var(--accent-h)';
+  ['welcome','projects','examples','updates','community'].forEach(p=>$('#wlPane-'+p).style.display=p===pane?'':'none');
+}
+const RECENT=[
+ ['device-monitor','Rust','~/Projects/device-monitor','今天 10:24'],
+ ['chart-toolkit','Rust','~/Projects/chart-toolkit','昨天 18:02'],
+ ['iot-gateway','Rust','~/Work/iot-gateway','3 天前'],
+ ['hmi-panel','.ui','~/Work/hmi-panel','上周']];
+function recentHtml(){
+  return RECENT.map((r,i)=>`<div class="recent-row" onclick="openRecent(${i})">
+    <span style="font-size:17px">${r[1]==='Rust'?'🦀':'🟦'}</span><b>${r[0]}</b><span class="rtag">${r[1]}</span>
+    <span class="rmeta">${r[2]} · ${r[3]}</span>
+    <button class="btn sm" onclick="event.stopPropagation();openRecent(${i})">打开</button>
+    <button class="btn sm ghost" onclick="event.stopPropagation();removeRecent(${i})">✕</button></div>`).join('');
+}
+function openRecent(i){toast('已打开项目 '+RECENT[i][0]+' · '+RECENT[i][2],'ok');go('edit');}
+function removeRecent(i){const n=RECENT.splice(i,1)[0];$('[id^=recentList]').innerHTML=recentHtml();$('#recentList2').innerHTML=recentHtml();toast('已从最近列表移除 '+n[0],'warn');}
+function clearRecent(){RECENT.length=0;$('#recentList').innerHTML='';$('#recentList2').innerHTML='<div style="color:var(--dim)">最近列表已清空</div>';toast('最近列表已清空','warn');}
+$('#recentList').innerHTML=recentHtml();$('#recentList2').innerHTML=recentHtml();
+const EXAMPLES=[
+ ['.ui 起步：状态与动画','布局与状态切换示例','入门 · 20 分钟','布局'],
+ ['Huiyu-UI 表单与校验','.ui 表单控件与数据绑定','入门 · 25 分钟','控件'],
+ ['设备仪表盘（Rust + .ui）','Cargo 工程 · 图表 + 列表联动','中级 · 35 分钟','数据可视化'],
+ ['模型/视图与 Rust 集成','Trait 抽象 + 事件绑定','中级 · 40 分钟','模型视图']];
+function exHtml(g){return EXAMPLES.map(e=>`<div class="ex-card" onclick="toast('正在克隆示例「${e[0]}」… 完成后自动打开','ok')">
+  <div class="et">${e[0]}</div><div class="ed">${e[1]}</div>
+  <div class="ex-meta"><span class="tag">${e[3]}</span><span class="tag">${e[2]}</span><span style="margin-left:auto;color:var(--accent-h)">打开 →</span></div></div>`).join('');}
+$('#exGrid').innerHTML=exHtml();$('#exGrid2').innerHTML=exHtml();
+
+/* ================= 设计器预览 ================= */
+const DEVICES=[
+ ['网关 A-01','192.168.1.7','on','在线'],
+ ['传感器 B-07','192.168.1.8','on','在线'],
+ ['控制器 C-12','192.168.1.8','warn','警告'],
+ ['终端 D-04','192.168.1.7','off','离线']];
+function renderDevs(){
+  $('#devCards').innerHTML=DEVICES.map((d,i)=>`<div class="device-card ${i===0?'sel':''}" onclick="selDev(this)">
+    <div class="dc-top"><span style="font-size:15px">${d[2]==='on'?'🟢':d[2]==='warn'?'🟡':'🔴'}</span><span class="dc-name">${d[0]}</span><span class="dc-ip">${d[1]}</span></div>
+    <span class="badge ${d[2]}">${d[3]}</span></div>`).join('');
+}
+function selDev(el){
+  $$('#devCards .device-card').forEach(x=>x.classList.remove('sel'));el.classList.add('sel');
+  toast('预览区已选中 '+el.querySelector('.dc-name').textContent+'（可在左侧属性面板查看属性）');
+}
+let autoTimer=null;
+function toggleAuto(sw){
+  sw.classList.toggle('on');
+  if(sw.classList.contains('on')){
+    autoTimer=setInterval(refreshPreview,3000);toast('自动刷新已开启（每 3 秒）','ok');
+  }else{clearInterval(autoTimer);toast('自动刷新已关闭','warn');}
+}
+function refreshPreview(btn){
+  const icon=$('#pvSpinBtn');
+  if(icon){icon.classList.add('spin');setTimeout(()=>icon.classList.remove('spin'),800);}
+  $('#pvLoad').textContent=Math.floor(60+Math.random()*35)+'%';
+  $('#pvOnline').textContent=Math.floor(22+Math.random()*4);
+  const pts=[];let v=45;
+  for(let x=0;x<=300;x+=25){v=Math.max(8,Math.min(60,v+(Math.random()*16-8)));pts.push(x+','+v.toFixed(0));}
+  $('#loadLine').setAttribute('points',pts.join(' '));
+  DEVICES[3][3]=Math.random()>.5?'离线':'警告';DEVICES[3][2]=DEVICES[3][3]==='离线'?'off':'warn';
+  renderDevs();
+  if(btn!==undefined)toast('预览数据已刷新','ok');
+}
+renderDevs();
+
+/* ================= 通用对话框 ================= */
+function openAboutDialog(){openDialog('关于 Huiyu-gui-designer',`
+  <div style="text-align:center;padding:10px 0">
+    <div style="width:56px;height:56px;margin:0 auto 12px;border-radius:14px;background:linear-gradient(135deg,#2f81f7,#7c5cff);display:flex;align-items:center;justify-content:center;font-size:26px;color:#fff;font-weight:700">H</div>
+    <b style="font-size:16px">Huiyu-gui-designer</b><br>
+    <span style="color:var(--muted)">版本 1.0.0（Rust 1.82 · stable-x86_64 · Cargo 1.82）</span><br><br>
+    <span style="color:var(--muted);font-size:12px">面向 Rust 项目与 .ui 界面文件的桌面 GUI 设计器原型。<br>© 2026 Huiyu Studio · 保留所有权利</span>
+  </div>`,
+  `<button class="btn" onclick="openKeysDialog()">快捷键</button><button class="btn primary" onclick="closeDialog()">确定</button>`);}
+function openQuitDialog(){openDialog('退出 Huiyu-gui-designer','有未保存的更改（src/main.rs、ui/SettingsPage.ui）。确定要退出吗？',
+  `<button class="btn" onclick="closeDialog()">取消</button><button class="btn" onclick="closeDialog();toast('更改已保存，正在退出…','ok')">保存并退出</button><button class="btn primary" onclick="closeDialog();toast('已退出（演示，窗口保持打开）','warn')">不保存退出</button>`);}
+function openKeysDialog(){openDialog('快捷键速查',`
+  <div class="keygrid">
+    <div class="keyrow"><span>命令面板</span><span class="kbd">Ctrl+K</span></div>
+    <div class="keyrow"><span>新建文件或项目</span><span class="kbd">Ctrl+N</span></div>
+    <div class="keyrow"><span>打开文件或项目</span><span class="kbd">Ctrl+O</span></div>
+    <div class="keyrow"><span>保存</span><span class="kbd">Ctrl+S</span></div>
+    <div class="keyrow"><span>构建项目</span><span class="kbd">Ctrl+B</span></div>
+    <div class="keyrow"><span>运行</span><span class="kbd">Ctrl+R</span></div>
+    <div class="keyrow"><span>开始调试</span><span class="kbd">F5</span></div>
+    <div class="keyrow"><span>单步跳过</span><span class="kbd">F10</span></div>
+    <div class="keyrow"><span>单步进入</span><span class="kbd">F11</span></div>
+    <div class="keyrow"><span>切换断点</span><span class="kbd">F9</span></div>
+    <div class="keyrow"><span>查找/替换</span><span class="kbd">Ctrl+F</span></div>
+    <div class="keyrow"><span>切换页面</span><span class="kbd">1 ~ 5</span></div>
+  </div>`,`<button class="btn primary" onclick="closeDialog()">知道了</button>`);}
+function openOpenDialog(){openDialog('打开项目',`
+  <div style="color:var(--muted);margin-bottom:10px">模拟文件系统 · 双击或选择后打开：</div>
+  ${['~/Projects/device-monitor · Cargo.toml','~/Projects/chart-toolkit · Cargo.toml','~/Work/iot-gateway · Cargo.toml','~/Work/hmi-panel · hmi-panel.ui'].map((f,i)=>`<div class="ins-row" style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;margin-bottom:6px" onclick="closeDialog();toast('已打开项目：${f.split(' · ')[0]}','ok');go('edit')">📂 ${f}</div>`).join('')}
+  <button class="btn sm" style="margin-top:4px" onclick="toast('已弹出系统文件选择框（演示）')">浏览磁盘…</button>`,
+  `<button class="btn" onclick="closeDialog()">取消</button>`);}
+function openNewFileDialog(){openDialog('新建文件',`
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+  ${[['.ui 界面文件 (Huiyu-UI)','.ui'],['Rust 源文件','.rs'],['Rust 模块声明','mod.rs'],['Cargo.toml','toml'],['静态资源 theme.ui','.ui'],['JSON 配置','.json']].map(t=>`<div class="tpl-item" onclick="closeDialog();toast('已创建新文件：Untitled${t[1]}','ok')"><span class="tico">📄</span><div><b>${t[0]}</b><div style="color:var(--muted);font-size:11px">${t[1]}</div></div></div>`).join('')}
+  </div>`,`<button class="btn" onclick="closeDialog()">取消</button>`);}
+function openFindDialog(){openDialog('查找 / 替换',`
+  <div class="pf-row"><label>查找</label><input placeholder="搜索内容…" style="flex:1" value="device_model"></div>
+  <div class="pf-row"><label>替换为</label><input placeholder="替换内容…" style="flex:1" value="device_list"></div>
+  <label style="display:flex;gap:8px;align-items:center"><span class="chk on">✓</span> 区分大小写</label> &nbsp;
+  <label style="display:flex;gap:8px;align-items:center"><span class="chk on">✓</span> 全字匹配</label>
+  <div style="margin-top:12px;color:var(--muted);font-size:12px">在 src/main.rs 中找到 2 处匹配。</div>`,
+  `<button class="btn" onclick="closeDialog()">关闭</button><button class="btn" onclick="toast('已查找下一个匹配项（第 1/2 处）')">查找下一个</button><button class="btn primary" onclick="closeDialog();toast('已全部替换：2 处 device_model → device_list','ok')">全部替换</button>`);}
+function openOptionsDialog(){openDialog('选项 — Huiyu-gui-designer','',`<button class="btn" onclick="closeDialog()">取消</button><button class="btn primary" onclick="closeDialog();toast('选项已保存','ok')">确定</button>`,
+  ['环境','文本编辑器','构建和运行','.ui 设计器']);
+  const body=`<div style="color:var(--muted)">当前分类：<b style="color:var(--text)">环境</b></div>
+  <div class="pf-row" style="margin-top:10px"><label>主题</label><select style="flex:1" onchange="toast('主题已切换为 '+this.value+'（演示）')"><option>深色 (Dark)</option><option>浅色 (Light)</option><option>跟随系统</option></select></div>
+  <div class="pf-row"><label>语言</label><select style="flex:1"><option>简体中文</option><option>English</option></select></div>
+  <div class="pf-row"><label>字体</label><select style="flex:1"><option>Cascadia Code 12pt</option><option>Consolas 11pt</option></select></div>`;
+  setTimeout(()=>{$('#dlgBody').innerHTML=body;},0);
+  document.addEventListener('dlgtab',e=>{
+    const map={'文本编辑器':'行号、自动缩进、Tab 策略（4 空格）、显示空白字符','构建和运行':'3 个工具链：stable-x86_64-pc-windows-msvc / stable-x86_64-unknown-linux-gnu / aarch64-linux-android','.ui 设计器':'画布背景、网格 8px、对齐辅助线吸附阈值 6px'};
+    $('#dlgBody').innerHTML='<div style="color:var(--muted)">当前分类：<b style="color:var(--text)">'+e.detail+'</b></div><div style="margin-top:8px;color:var(--muted);font-size:12px">'+(map[e.detail]||body)+'</div>';
+  },{once:true});}
+function openKitsDialog(){openDialog('工具链管理（rustup）',`
+  ${['stable-x86_64-pc-windows-msvc（默认）','stable-x86_64-unknown-linux-gnu','aarch64-linux-android (NDK 26)'].map(k=>`<div class="ins-row" style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;margin-bottom:6px;justify-content:space-between"><span>🧰 ${k}</span><span><button class="btn sm" onclick="toast('已复制工具链：${k}','ok')">复制</button> <button class="btn sm ghost" onclick="toast('工具链已卸载（演示）','warn')">卸载</button></span></div>`).join('')}
+  <button class="btn sm" onclick="toast('rustup toolchain install 已开始（演示）','ok')">＋ 安装新工具链</button>`,
+  `<button class="btn" onclick="closeDialog()">关闭</button>`);}
+
+/* ================= 命令面板 ================= */
+const CMDS=[
+ ['新建文件或项目…','Ctrl+N',()=>go('wizard')],['打开项目…','Ctrl+O',()=>openOpenDialog()],
+ ['构建项目 device-monitor','Ctrl+B',()=>{go('edit');runBuild()}],['运行','Ctrl+R',()=>toast('应用已启动：device-monitor','ok')],
+ ['开始调试','F5',()=>{go('debug');toast('调试已启动，命中断点 src/device_monitor.rs:9','ok')}],
+ ['切换到：主编辑工作区','1',()=>go('edit')],['切换到：设计模式','2',()=>go('design')],
+ ['切换到：调试模式','4',()=>go('debug')],['切换到：欢迎页','5',()=>go('welcome')],
+ ['快捷键速查','Ctrl+Shift+K',()=>openKeysDialog()],['选项…','',()=>openOptionsDialog()],
+ ['关于 Huiyu-gui-designer','',()=>openAboutDialog()],['保存全部','Ctrl+Shift+S',()=>toast('全部文件已保存','ok')]];
+let palCur=0;
+function openPalette(){
+  $('#palette').classList.add('on');$('#palInput').value='';renderPal('');$('#palInput').focus();
+}
+function closePalette(){$('#palette').classList.remove('on')}
+function renderPal(q){
+  const list=CMDS.filter(c=>c[0].toLowerCase().includes(q.toLowerCase()));
+  palCur=0;
+  $('#palList').innerHTML=list.length?list.map((c,i)=>`<div class="pal-item ${i===0?'cur':''}" data-i="${CMDS.indexOf(c)}"><span>${c[0]}</span>${c[1]?`<span class="pk kbd">${c[1]}</span>`:''}</div>`).join(''):'<div style="padding:14px;color:var(--dim)">没有匹配的命令</div>';
+  $$('#palList .pal-item').forEach(p=>{p.onclick=()=>{closePalette();CMDS[+p.dataset.i][2]();};
+    p.onmouseenter=()=>{$$('#palList .pal-item').forEach(x=>x.classList.remove('cur'));p.classList.add('cur');palCur=[...$$('#palList .pal-item')].indexOf(p);};
+  });
+}
+$('#palInput').addEventListener('input',e=>renderPal(e.target.value));
+$('#palInput').addEventListener('keydown',e=>{
+  const items=$$('#palList .pal-item');
+  if(e.key==='ArrowDown'){e.preventDefault();palCur=Math.min(items.length-1,palCur+1);}
+  else if(e.key==='ArrowUp'){e.preventDefault();palCur=Math.max(0,palCur-1);}
+  else if(e.key==='Enter'&&items[palCur]){closePalette();CMDS[+items[palCur].dataset.i][2]();return;}
+  else if(e.key==='Escape'){closePalette();return;}
+  items.forEach((x,i)=>x.classList.toggle('cur',i===palCur));
+  items[palCur]?.scrollIntoView({block:'nearest'});
+});
+$('#palette').onclick=e=>{if(e.target.id==='palette')closePalette()};
+$('#cmdSearch').onclick=openPalette;
+</script>
+</body>
+</html>

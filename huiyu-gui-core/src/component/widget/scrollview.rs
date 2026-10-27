@@ -321,7 +321,16 @@ thread_local! {
 }
 
 /// RAII 守卫：drop 时恢复 `IN_SCROLLVIEW` 进入前的值，保证 early-return 也安全。
-struct ScrollNestGuard(bool);
+pub(crate) struct ScrollNestGuard(bool);
+impl ScrollNestGuard {
+    /// 宿主容器（如 TabControl）在铺满内容区底色（会擦除其中嵌套 ScrollView 所在像素）后、
+    /// 渲染其内容子组件之前进入本作用域：置位 `IN_SCROLLVIEW`，使嵌套 ScrollView 知晓自身区域
+    /// 刚被宿主覆盖重绘，须走完整重绘而非「无变化早退」——否则宿主纯色底会盖掉内容而内容不被
+    /// 重画，表现为滚轮/悬停触发宿主增量重绘时内容一闪即失。
+    pub(crate) fn host_content() -> Self {
+        ScrollNestGuard(IN_SCROLLVIEW.with(|c| c.replace(true)))
+    }
+}
 impl Drop for ScrollNestGuard {
     fn drop(&mut self) {
         IN_SCROLLVIEW.with(|c| c.set(self.0));
@@ -3196,12 +3205,24 @@ impl ScrollView {
                             self.mark_child_dirty(old);
                         }
                     } else if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
-                        // 移出 MenuBar：清除顶级菜单悬停态
+                        // 移出 MenuBar：清除顶级菜单悬停态；若此前展开则收起并冒泡注销 Overlay
                         menu_bar.scroll_offset = self.scroll_offset;
-                        let (base_changed, _panel_changed) = menu_bar.handle_mouse_move(-1.0, -1.0);
+                        let tid = self.template_id_of(old);
+                        let (base_changed, _panel_changed, action) = menu_bar.handle_mouse_move(-1.0, -1.0, tid);
                         if base_changed {
                             changed = true;
                             self.mark_child_dirty(old);
+                        }
+                        match action {
+                            crate::component::widget::menu_bar::MenuBarHoverAction::Register(entry) => {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(entry));
+                            }
+                            crate::component::widget::menu_bar::MenuBarHoverAction::Unregister => {
+                                if tid != 0 {
+                                    self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                                }
+                            }
+                            crate::component::widget::menu_bar::MenuBarHoverAction::None => {}
                         }
                     }
                 }
@@ -3349,12 +3370,25 @@ impl ScrollView {
                         self.mark_child_dirty(m);
                     }
                 } else if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
-                    // 内部 MenuBar：顶级菜单悬停高亮（handle_mouse_move 以屏幕坐标 + scroll_offset 计算）
+                    // 内部 MenuBar：滑过顶级菜单即展开/切换（handle_mouse_move 以内容 mx + 屏幕 my 计算），
+                    // 展开/收起的 Overlay 冒泡给 registry（与点击路径同构）。
                     menu_bar.scroll_offset = self.scroll_offset;
-                    let (base_changed, _panel_changed) = menu_bar.handle_mouse_move(mx, my);
+                    let tid = self.template_id_of(m);
+                    let (base_changed, _panel_changed, action) = menu_bar.handle_mouse_move(mx, my, tid);
                     if base_changed {
                         changed = true;
                         self.mark_child_dirty(m);
+                    }
+                    match action {
+                        crate::component::widget::menu_bar::MenuBarHoverAction::Register(entry) => {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(entry));
+                        }
+                        crate::component::widget::menu_bar::MenuBarHoverAction::Unregister => {
+                            if tid != 0 {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                            }
+                        }
+                        crate::component::widget::menu_bar::MenuBarHoverAction::None => {}
                     }
                 }
             }

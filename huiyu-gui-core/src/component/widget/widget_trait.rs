@@ -2930,6 +2930,9 @@ impl WidgetRegistry {
                 }
             }
         }
+        // 常驻导航互斥选组待处理项：(组名, 被点按钮 id)。基座循环内持有当前 widget 锁，
+        // 跨件写 is_active 会死锁，故只记录、循环后统一应用。
+        let mut pending_active_radio: Option<(String, u64)> = None;
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 let (wx, wy) = w.get_position();
@@ -3067,6 +3070,11 @@ impl WidgetRegistry {
                             btn.toggle_clicked();
                             self.dirty_widgets.insert(*id);
                             events.push(Event::new(EventType::Click, *id));
+                            // 常驻导航互斥选组：命中带 `active-group` 的按钮时，记录待处理的
+                            // 组名与被点 id；循环内持有当前 widget 锁，不能跨件写入，改在循环后统一应用。
+                            if let Some(g) = btn.active_group.clone() {
+                                pending_active_radio = Some((g, *id));
+                            }
                         }
                         // Upload（顶层）：点击上传区域自包含调起原生图片选择器并载入缩略图，标脏重绘。
                         if let Some(upload) = w.as_any_mut().downcast_mut::<crate::component::widget::upload::UploadComponent>() {
@@ -3557,6 +3565,10 @@ impl WidgetRegistry {
                 }
             }
         }
+        // 常驻导航互斥选组：把本轮命中的 `active-group` 单选落定（清同组其它 is_active、置被点者）。
+        if let Some((group, clicked_id)) = pending_active_radio {
+            self.apply_active_radio(&group, clicked_id);
+        }
         // 延迟执行 Overlay 操作
         for action in overlay_actions {
             match action {
@@ -3682,6 +3694,49 @@ impl WidgetRegistry {
 
         events
 
+    }
+
+    /// 互斥选组单选：把组 `group` 内除 `clicked_id` 外的 Button 全部置 `is_active=false`，
+    /// `clicked_id` 置 `true`，并对发生变化的 widget 标脏。由 handle_mouse_click 命中带
+    /// `active-group` 的按钮后在循环外调用（避免持锁跨件写入死锁）。
+    pub fn apply_active_radio(&mut self, group: &str, clicked_id: u64) {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    if btn.active_group.as_deref() == Some(group) {
+                        let want = *id == clicked_id;
+                        if btn.is_active != want {
+                            btn.is_active = want;
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 按 `active-value` 编程式设置选组高亮：组 `group` 内 `active_value == key` 的 Button 置
+    /// `is_active=true`、其余置 `false` 并标脏。供常驻导航层同步「当前内容视图」对应项高亮。
+    /// 命中到 `key` 返回 true；组内无匹配 key 返回 false（不做任何修改）。
+    pub fn set_active_by_key(&mut self, group: &str, key: &str) -> bool {
+        let mut found = false;
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    if btn.active_group.as_deref() == Some(group) {
+                        let want = btn.active_value.as_deref() == Some(key);
+                        if want {
+                            found = true;
+                        }
+                        if btn.is_active != want {
+                            btn.is_active = want;
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// 复位所有 List（顶层独立 + ScrollView 内嵌套）的待提交点击。由 handle_mouse_click
@@ -4713,6 +4768,47 @@ impl WidgetRegistry {
             return;
         }
 
+        // 顶层 MenuBar「滑过即展开」：早于 mouse_in_overlay / has_blocking_overlay 分支执行，
+        // 使菜单已展开时滑过相邻顶级菜单（其不在下拉面板 bounds 内）仍能切换、指针离开
+        // 菜单栏与面板时收起。Modal overlay 存在时已在上方分支 return，故不会误触。
+        // 循环持有 self.widgets 借用，仅收集动作，循环后统一应用 Overlay 注册/注销。
+        {
+            let mut mb_actions: Vec<(u64, Option<OverlayEntry>, bool)> = Vec::new();
+            for (id, widget) in self.widgets.iter() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
+                        menu_bar.scroll_offset = 0.0;
+                        let (base_changed, panel_changed, action) = menu_bar.handle_mouse_move(x, y, *id);
+                        if base_changed {
+                            self.dirty_widgets.insert(*id);
+                        }
+                        if panel_changed {
+                            self.overlay_dirty = true;
+                        }
+                        match action {
+                            crate::component::widget::menu_bar::MenuBarHoverAction::Register(entry) => {
+                                mb_actions.push((*id, Some(entry), false));
+                            }
+                            crate::component::widget::menu_bar::MenuBarHoverAction::Unregister => {
+                                mb_actions.push((*id, None, true));
+                            }
+                            crate::component::widget::menu_bar::MenuBarHoverAction::None => {}
+                        }
+                    }
+                }
+            }
+            for (id, register, unregister) in mb_actions {
+                if let Some(entry) = register {
+                    self.register_overlay(entry);
+                }
+                if unregister {
+                    self.unregister_overlay(id);
+                    // 收起需全量重绘以擦除残留下拉面板（与点击收起路径一致）
+                    self.needs_full_render = true;
+                }
+            }
+        }
+
         // 检查鼠标是否在 overlay 区域内，如果是则不传播到基础层
         let mouse_in_overlay = self.overlay_entries.iter().any(|entry| {
             // Tooltip 气泡对悬停穿透：不短路鼠标移动，基础层继续正常处理 hover
@@ -4811,7 +4907,7 @@ impl WidgetRegistry {
             if let Some((mb_id, widget)) = self.find_expanded_menu_bar() {
                 if let Ok(mut w) = widget.lock() {
                     if let Some(menu_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::menu_bar::MenuBar>() {
-                        let (base_changed, panel_changed) = menu_bar.handle_mouse_move(x, y);
+                        let (base_changed, panel_changed, _action) = menu_bar.handle_mouse_move(x, y, mb_id);
                         if base_changed {
                             self.dirty_widgets.insert(mb_id);
                         }
@@ -9599,6 +9695,38 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     button.pressed_text_color = Some(color);
                 }
             }
+
+            // :active 伪类——【当前项选中/激活】态样式（常驻导航层用），与 :hover/:clicked/:pressed 对称。
+            if !component.active_attributes.is_empty() {
+                let active_attrs = &component.active_attributes;
+
+                if let Some(color) = pseudo_color(active_attrs, "background-color") {
+                    button.active_bg_color = Some(color);
+                }
+                if let Some(color) = pseudo_color(active_attrs, "border-color") {
+                    button.active_border_color = Some(color);
+                }
+                if let Some(color) = pseudo_color(active_attrs, "color") {
+                    button.active_text_color = Some(color);
+                }
+                if let Some(color) = pseudo_color(active_attrs, "active-bar-color") {
+                    button.active_bar_color = Some(color);
+                }
+                if let Some(AttrValue::Number(n, _)) = active_attrs.get("active-bar-width") {
+                    button.active_bar_width = *n;
+                }
+            }
+
+            // 初值与互斥选组：`active: true` 设首帧 active；`active-group`/`active-value` 供 registry 建索引。
+            if get_attr_bool(component, "active").unwrap_or(false) {
+                button.is_active = true;
+            }
+            if let Some(g) = get_attr_string(component, "active-group") {
+                button.active_group = Some(g);
+            }
+            if let Some(v) = get_attr_string(component, "active-value") {
+                button.active_value = Some(v);
+            }
             
             tracing::debug!("Created Button: text={}, font_size={}, border_width={:?}, border_radius={:?}", 
                 text, font_size, border_width, button.border_radius);
@@ -12519,7 +12647,15 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(t) = get_attr_string(component, "theme") {
                 mb.light = t.trim().eq_ignore_ascii_case("light");
             }
-            // 下拉子项解析：MenuItem { label shortcut enabled @click } 为普通项；
+            // 顶级菜单文字字号（默认 14）与项左右内边距（默认 20，越大项间距越宽松）
+            if let Some(fs) = get_attr_float(component, "font-size") {
+                mb.font_size = fs;
+            }
+            if let Some(ip) = get_attr_float(component, "item-padding") {
+                mb.item_padding = ip;
+            }
+            // 下拉子项解析：MenuItem { label shortcut enabled checked @click } 为普通项；
+            // 级联分支：Menu { label ... }（与顶级 Menu 同标签，嵌在 Menu 内任意深度）→ 悬停展开子面板；
             // 分割线：子节点 MenuSeparator{} 或 MenuItem { type: "separator" }（与 ContextMenu 写法一致）。
             fn parse_menu_bar_items(children: &[Component]) -> Vec<MenuItem> {
                 let mut out: Vec<MenuItem> = Vec::new();
@@ -12527,6 +12663,25 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     let tagl = sub.tag.to_lowercase();
                     if tagl == "menuseparator" || tagl == "menu-separator" || tagl == "contextmenuseparator" {
                         out.push(MenuItem::set_separator());
+                        continue;
+                    }
+                    if tagl == "menu" {
+                        // 级联分支项：自身无 @click 时仅展开子面板；子项递归解析（可任意深度）
+                        let sl = get_attr_string(sub, "label")
+                            .or_else(|| get_attr_string(sub, "text"))
+                            .unwrap_or_default();
+                        let mut bitem = MenuItem::new(&sl);
+                        if let Some(sc) = get_attr_string(sub, "shortcut") {
+                            bitem = bitem.with_shortcut(&sc);
+                        }
+                        if let Some(h) = get_attr_string(sub, "@click") {
+                            bitem = bitem.with_click_handler(&h);
+                        }
+                        let kids = parse_menu_bar_items(&sub.children);
+                        if !kids.is_empty() {
+                            bitem = bitem.with_submenu(kids);
+                        }
+                        out.push(bitem);
                         continue;
                     }
                     if tagl == "menuitem" || tagl == "menu-item" {
@@ -12559,6 +12714,13 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                             _ => false,
                         };
                         sitem = sitem.with_enabled(enabled && !disabled);
+                        // checked: true → 项前绘 ✓（原型勾选项：显示侧边栏 / 问题 / 编译输出 / 符号查找）
+                        let checked = match sub.attributes.get("checked") {
+                            Some(AttrValue::Bool(b)) => *b,
+                            Some(AttrValue::String(s)) => s == "true" || s == "1",
+                            _ => false,
+                        };
+                        sitem.checked = checked;
                         out.push(sitem);
                     }
                 }
