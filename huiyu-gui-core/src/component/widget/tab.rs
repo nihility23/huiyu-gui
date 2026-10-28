@@ -3081,9 +3081,184 @@ impl TabControl {
 
 // ======================== Widget trait 实现 ========================
 
+// ======================== M15 A3 拖拽（DnD）：标签头 reorder + 内容下钻 ========================
+
+impl TabControl {
+    /// 命中标签条内某标签**主体**（排除 ×/+）：返回 `(索引, 屏幕主轴起点, 屏幕主轴终点)`。
+    /// 与 `handle_mouse_pressed` 一致的几何：主轴屏幕坐标加回 `strip_scroll` 折算到内容空间。
+    fn drag_strip_tab(&self, x: f32, y: f32) -> Option<(usize, f32, f32)> {
+        let (srx, sry, srw, srh) = self.strip_rect();
+        if x < srx || x > srx + srw || y < sry || y > sry + srh {
+            return None;
+        }
+        let vertical = self.is_vertical();
+        let main_screen = if vertical { y } else { x };
+        let cross = if vertical { x } else { y };
+        // 竖向 × 在交叉轴末侧：越过关闭区不算标签主体
+        if vertical {
+            if let Some((cx0, _)) = self.vertical_close_x() {
+                if cross >= cx0 {
+                    return None;
+                }
+            }
+        }
+        let main = main_screen + self.strip_scroll;
+        if main > self.strip_right_edge() {
+            return None;
+        }
+        let pages = self.pages.borrow();
+        let mut main_offset = self.strip_content_main_start();
+        for (i, page) in pages.iter().enumerate() {
+            let (card_left, card_right) = self.slot_bounds(page, main_offset);
+            // 横向：× 占主轴末侧，越过标题区不算主体
+            let on_close = !vertical && self.closable && main >= card_left + self.page_main_extent(page);
+            if main >= card_left && main <= card_right && !on_close {
+                return Some((i, card_left - self.strip_scroll, card_right - self.strip_scroll));
+            }
+            main_offset += self.page_main_extent(page)
+                + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 }
+                + TAB_GAP;
+        }
+        None
+    }
+
+    /// 标签 reorder 落点：(x,y) 在标签条内时，按主轴坐标与各卡片中点比较返回插入索引 `0..=count`。
+    fn drag_strip_drop_index(&self, x: f32, y: f32) -> Option<usize> {
+        let (srx, sry, srw, srh) = self.strip_rect();
+        if x < srx || x > srx + srw || y < sry || y > sry + srh {
+            return None;
+        }
+        let vertical = self.is_vertical();
+        let main = (if vertical { y } else { x }) + self.strip_scroll;
+        let pages = self.pages.borrow();
+        let mut main_offset = self.strip_content_main_start();
+        for (i, page) in pages.iter().enumerate() {
+            let (card_left, card_right) = self.slot_bounds(page, main_offset);
+            let mid = (card_left + card_right) * 0.5;
+            if main < mid {
+                return Some(i);
+            }
+            main_offset += self.page_main_extent(page)
+                + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 }
+                + TAB_GAP;
+        }
+        Some(pages.len())
+    }
+
+    /// 第 `index` 插入位对应的插入线矩形（屏幕坐标）：横向条带=宽 2 竖线，竖向条带=高 2 横线。
+    fn drag_strip_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let (srx, sry, srw, srh) = self.strip_rect();
+        if srw <= 0.0 || srh <= 0.0 {
+            return None;
+        }
+        let vertical = self.is_vertical();
+        let pages = self.pages.borrow();
+        let mut main_offset = self.strip_content_main_start();
+        let mut last_right = main_offset;
+        let mut bound: Option<f32> = None;
+        for (i, page) in pages.iter().enumerate() {
+            let (card_left, card_right) = self.slot_bounds(page, main_offset);
+            if i == index {
+                bound = Some(card_left);
+                break;
+            }
+            last_right = card_right;
+            main_offset += self.page_main_extent(page)
+                + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 }
+                + TAB_GAP;
+        }
+        let bound = bound.unwrap_or(last_right);
+        let screen_main = bound - self.strip_scroll;
+        if vertical {
+            Some((srx, screen_main - 1.0, srw, 2.0))
+        } else {
+            Some((screen_main - 1.0, sry, 2.0, srh))
+        }
+    }
+}
+
 impl Widget for TabControl {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
+
+    // ===== M15 A3 拖拽行级能力：标签头 reorder 源/落点 + 当前页内容下钻 =====
+    fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        let (idx, m0, m1) = self.drag_strip_tab(x, y)?;
+        let (srx, sry, srw, srh) = self.strip_rect();
+        let title = self.pages.borrow().get(idx).map(|p| p.title.clone())?;
+        let rect = if self.is_vertical() {
+            (srx, m0, srw, m1 - m0)
+        } else {
+            (m0, sry, m1 - m0, srh)
+        };
+        Some((idx, title, rect))
+    }
+    fn drag_item_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        // 标签头 reorder：以页索引作为负载（供 `@drop` 回调自行搬移）。
+        self.pages.borrow().get(index).map(|_| Box::new(index) as Box<dyn std::any::Any + Send + Sync>)
+    }
+    fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.drag_strip_drop_index(x, y)
+    }
+    fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        self.drag_strip_insert_rect(index)
+    }
+    fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
+        // 仅当光标在标签条内且溢出时，沿主轴向两端边缘步进。
+        let (srx, sry, srw, srh) = self.strip_rect();
+        if x < srx || x > srx + srw || y < sry || y > sry + srh {
+            return false;
+        }
+        if self.strip_max_scroll() <= 0.0 {
+            return false;
+        }
+        let edge = 24.0;
+        let vertical = self.is_vertical();
+        let (main, lo, hi) = if vertical { (y, sry, sry + srh) } else { (x, srx, srx + srw) };
+        if main < lo + edge {
+            self.strip_scroll_by(-TAB_SCROLL_ARROW_W)
+        } else if main > hi - edge {
+            self.strip_scroll_by(TAB_SCROLL_ARROW_W)
+        } else {
+            false
+        }
+    }
+    fn has_drag_inner(&self) -> bool { true }
+    fn drag_inner_hit(&self, x: f32, y: f32) -> Option<(u64, WidgetPtr, (f32, f32))> {
+        // 内容子件持久位置处于内容空间（dy=scroll_offset）：将屏幕 y 折算后取面积最小命中者。
+        self.ensure_content_widgets();
+        let cy = y + self.scroll_offset;
+        let pages = self.pages.borrow();
+        let page = pages.get(self.selected_index)?;
+        let mut entries: Vec<(u64, WidgetPtr)> = Vec::new();
+        for c in &page.cached_widgets {
+            entries.push((c.template_id, c.widget.clone()));
+        }
+        for (i, w) in page.content_widgets.iter().enumerate() {
+            if let Some(&id) = page.content_widget_ids.get(i) {
+                entries.push((id, w.clone()));
+            }
+        }
+        drop(pages);
+        let mut best: Option<(u64, WidgetPtr, f32)> = None;
+        for (id, w) in entries {
+            if let Ok(ww) = w.lock() {
+                let (wx, wy) = ww.get_position();
+                let (pw, ph) = ww.get_size();
+                if pw <= 0.0 || ph <= 0.0 {
+                    continue;
+                }
+                if x >= wx && x <= wx + pw && cy >= wy && cy <= wy + ph {
+                    let area = pw * ph;
+                    if best.as_ref().map(|(_, _, a)| area < *a).unwrap_or(true) {
+                        best = Some((id, w.clone(), area));
+                    }
+                }
+            }
+        }
+        best.map(|(id, w, _)| (id, w, (0.0, self.scroll_offset)))
+    }
+
     fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 

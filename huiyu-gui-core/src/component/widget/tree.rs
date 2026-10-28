@@ -2313,6 +2313,63 @@ impl Tree {
 impl Widget for Tree {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
+
+    // ===== M15 A3 拖拽行级能力：Tree 是行级拖拽源 + 行级落点（扁平行索引）=====
+    fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        if self.row_height <= 0.0 {
+            return None;
+        }
+        let relative_y = y - self.y + self.scroll_offset;
+        if relative_y < 0.0 {
+            return None;
+        }
+        let row = (relative_y / self.row_height).floor() as usize;
+        if row >= self.visible_count() {
+            return None;
+        }
+        let (_path, _key, display) = self.get_node_at_row_index(row)?;
+        let item_y = self.y + row as f32 * self.row_height - self.scroll_offset;
+        Some((row, display, (self.x, item_y, self.width, self.row_height)))
+    }
+    fn drag_item_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        let (path, _key, _display) = self.get_node_at_row_index(index)?;
+        self.find_node_by_path(&path).map(|node| node.data.clone_any())
+    }
+    fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        if self.row_height <= 0.0 {
+            return Some(0);
+        }
+        let rel = (y - self.y + self.scroll_offset) / self.row_height;
+        let idx = rel.floor().max(0.0) as usize;
+        Some(idx.min(self.visible_count()))
+    }
+    fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let y = self.y + index as f32 * self.row_height - self.scroll_offset;
+        Some((self.x, y - 1.0, self.width, 2.0))
+    }
+    fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return false;
+        }
+        let edge = 24.0;
+        let before = self.scroll_offset;
+        self.cancel_scroll_anim();
+        if y < self.y + edge {
+            self.scroll_offset = (self.scroll_offset - self.row_height).max(0.0);
+        } else if y > self.y + self.height - edge {
+            let max = self.get_max_scroll_offset();
+            self.scroll_offset = (self.scroll_offset + self.row_height).min(max);
+        } else {
+            return false;
+        }
+        (self.scroll_offset - before).abs() > 0.01
+    }
     fn render(&self, render: &mut dyn Render) {
         let has_data = !self.roots.is_empty();
         let has_template = self.item_layout_template.is_some();

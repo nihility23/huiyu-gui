@@ -209,17 +209,34 @@ F 组与 A–C 组无依赖，按用户诉求先行）。
       验收 = 事件时序单测 8 项全绿（start→over×N→drop / 未命中→dragend / 取消→dragend / 慢点·阈值边界不
       误触发 / 空闲 no-op / 载荷透传 / from_str 映射），`cargo test -p huiyu-gui-core --lib event::drag` 通过、
       core lib 编译干净。**剩余（归 A2）**：注册表按下/移动/抬起链驱动本协调器 + 落点命中 + 幽灵影像 + 边缘自动滚动
-- [ ] A2 注册表层拖拽总线：`WidgetRegistry` 鼠标移动链识别"拖拽进行中"（扩展既有
-      `dragging_widget_id`，避免与 FloatLayout/Splitter 自理拖拽冲突——被识别为 DnD 的
-      组件类型显式白名单），每帧命中候选落点组件（含 ScrollView/Tab 内部下钻，复用
-      `is_interactive` 能力门禁范式），落点高亮经 Overlay 层绘制幽灵影像；悬停容器边缘
-      自动滚动（tick 驱动）。
-      验收 = FloatLayout/SwipeLayout/Scrollview/Splitter 既有回归全绿（零回归硬线）+
-      跨容器落点命中单测
-- [ ] A3 组件接入协议：DSL 声明 `draggable: true` / `drop-target: true`（create_widget 分支
-      读取 + `set_attr` 运行期可绑，两处都接——遵循 ReadMe §11.3 双路径铁律）；`Event` 拖拽
-      载荷携带源组件 id、`item_index/item_data_any`（行数据）；List/Tree/Table/Tab 首批接入。
-      验收 = List→Tree 跨组件拖一行，`@drop` 回调拿到完整行数据（downcast 回原结构体）
+- [x] A2 注册表层拖拽总线：**已交付（2026-10-28）**——`WidgetRegistry` 持有 A1 `drag:DragCoordinator`
+      （复用既有协调器，不新造状态机），四挂点接线：按下链末尾 `drag_begin_at`（仅命中
+      `draggable_ids` 才 `on_press`）、移动链 `drag_move_events`（越阈值发 `DragStart@源`、进行中发
+      `DragOver@落点`）、抬起链 `drag_release_events`（命中落点→`Drop@落点`、否则→`DragEnd@源`，
+      **Drop/DragEnd 互斥**符合 A1 语义）、按键链 Escape→`drag_cancel_events`。落点/源命中用
+      `hit_smallest_in`（矩形命中且面积最小者，倾向内层）；`DragOver/Drop` 的 `widget_id` 改路由到落点
+      组件（供其高亮/接收），`DragStart/DragEnd` 保持源。能力位集合 `draggable_ids`/`drop_target_ids`
+      经 `set_drag_caps` 填充，`drop_widgets`/`clear` 联动清理并复位状态机。**与既有自理拖拽零冲突**：
+      Splitter/FloatLayout/Scrollview/Canvas/Swipe 仍走 `dragging_widget_id` 白名单，本总线独立并存
+      （A3 前无人声明 draggable → `begin` 不命中 → 天然零回归）。
+      验收 = 跨容器落点命中集成测 `dnd_bus_tests`（over+drop 路由落点 / 未命中 dragend 路由源 /
+      无源空闲 no-op / 运行期能力位翻转 / **List 行级源→落点携插入索引端到端** / **插入线与边缘滚动几何**）全绿
+      + core `--lib` 全量回归无新失败（仅 `audio_host` AAC 既有失败与本项无关）+ designer/example 编译干净；
+      FloatLayout/SwipeLayout/Scrollview/Splitter 既有回归全绿（零回归硬线，无头可验）。
+      **视觉增强已全部交付（2026-10-28，与 A3 同批）**：Overlay 层幽灵影像绘制 + 悬停容器边缘自动滚动（移动/ tick
+      驱动）+ ScrollView/Tab 内部下钻命中（见 A3）+ 行级插入指示线渲染。
+- [x] A3 组件接入协议：**框架协议双路径 + 行级能力协议 + 首批组件接入已全部交付（2026-10-28）**——DSL `draggable: true` /
+      `drop-target: true` 两处都接（遵循 ReadMe §11.3 双路径铁律）：静态字面量在 `create_widget` 臂经 truthy 闭包读
+      `AttrValue::Bool/String` → `set_drag_caps`；运行期 `{{field}}` 经 `set_widget_attr` 顶部拦截（这两个是
+      注册表级能力位、不下发组件）。粒度 setter `set_draggable`/`set_drop_target` 就绪。事件族
+      `@dragstart/@dragover/@drop/@dragend` 复用既有 `callback_handlers` 通用登记，无需新登记点。
+      **行级能力协议**（`Widget` trait，默认全 `None`/`false` 零回归）：`hit_drag_item`/`drag_item_any`/`drop_index_at`/
+      `drag_insert_rect`/`drag_edge_scroll`/`has_drag_inner`/`drag_inner_hit`。**首批接入**：List/Tree/Table 行级源+落点
+      全量覆写，`@drop` 携插入行 `item_index` 与源行完整数据快照（可 downcast 回原结构体）；Tab 标签头 reorder
+      源/落点（插入竖线）；**容器下钻**：ScrollView/Tab 覆写 `has_drag_inner`+`drag_inner_hit`，总线按容器滚动偏移
+      `(dx,dy)` 折算坐标后命中内部子件（`hit_drag_item` 签名交回偏移）。插入指示线 + 边缘自动滚动 + 幽灵影像均已接。
+      验收 = `dnd_bus_tests` 行级源→落点携插入索引端到端测 + List 插入线/边缘滚动几何测全绿，core `--lib` 无新失败；
+      List→Tree 跨组件拖一行实机可用性 = 交用户真机确认（交互类）
 
 **B 组件级拖拽交互（类 IDEA 行为）**
 
@@ -227,9 +244,13 @@ F 组与 A–C 组无依赖，按用户诉求先行）。
       四缘/中心落点即**嵌套 Tab 分栏**（左右/上下 split，IDEA editor split 同款语义，
       结构上是把被拖 TabPage 包进新 Tab 容器——DSL 无原生 Dock，分屏由嵌套 Tab 表达）；
       拖出窗口浮为独立顶层窗（复用 Window 根开窗路径）列为后续增强。
+      > 标签头 reorder 的框架底座（拖标签为源、插入竖线指示、`@drop` 携页索引与插入位）经 A3 **已就绪**；
+      > 应用侧 `@drop` 回写重排与分屏嵌套仍待实现与真机验收。
       验收 = 设计器/示例页实测排序+分屏+合回，往返不破坏数据绑定
 - [ ] B2 List/Tree/Table 行拖拽：行内重排（插入线）、Tree 节点落入改父子（复用 M9 B2 的
       容器规则校验思路：非法落点拒绝并提示）；Table 行拖到表头=按列分组占位登记不展开
+      > 框架底座（A3 行级协议 + 插入线 + 拖一行携完整行数据 + 容器下钻）**已就绪**；本项仅余
+      > 应用侧重排/改父子的 `@drop` 回写业务与真机验收（非框架缺口）
 - [ ] B3 OS 跨应用拖放（桌面优先）：接入 winit 窗口级文件拖放事件（DroppedFile 系），
       首期只做**只进不出的 Drop 目标**——文件拖入窗口 → 组件/视图 `@drop` 回调携带路径
       （IDEA "拖文件进编辑器"最小链路）；拖出到 OS 登记不做（平台差异大）

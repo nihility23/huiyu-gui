@@ -3458,6 +3458,23 @@ impl WidgetFactory {
                     registry.register_form_item(layout.id, field.id);
                 }
             }
+
+            // M15 A3 静态双路径：读 `draggable`/`drop-target` 字面量登记 DnD 能力位
+            //（运行期 {{}} 绑定经 WidgetRegistry::set_widget_attr 拦截，两处都接）。
+            {
+                let truthy = |name: &str| -> bool {
+                    match component.attributes.get(name) {
+                        Some(AttrValue::Bool(b)) => *b,
+                        Some(AttrValue::String(s)) => matches!(s.as_str(), "true" | "1" | "on"),
+                        _ => false,
+                    }
+                };
+                let dr = truthy("draggable");
+                let dt = truthy("drop-target");
+                if dr || dt {
+                    registry.set_drag_caps(layout.id, dr, dt);
+                }
+            }
         }
     }
 

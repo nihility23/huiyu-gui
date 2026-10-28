@@ -1018,6 +1018,10 @@ pub struct ZooTreeData {
 | `mouseleave` / `exited` | `MouseLeave` | MouseArea 光标离开区域（需 `hover-enabled`），`value="x,y"` |
 | `doubleclick` / `dblclick` | `DoubleClick` | MouseArea / Table 双击，`value="x,y"` 局部坐标 |
 | `wheel` | `Wheel` | MouseArea 滚轮（`onWheel`），`value="x,y,delta"`（delta 正=向上） |
+| `dragstart` | `DragStart` | **应用内拖拽（DnD）**拖起（越过起拖阈值），路由到**源**组件，`value="x,y"` 窗口绝对坐标（见 §6.11） |
+| `dragover` | `DragOver` | 拖拽经过**落点**（每次移动，仅命中落点才发），路由到**落点**组件，`value="x,y"`（见 §6.11） |
+| `drop` | `Drop` | 在合法落点上方抬起提交，路由到**落点**组件，`value="x,y"` 落点坐标（见 §6.11） |
+| `dragend` | `DragEnd` | 拖拽收尾（未命中落点抬起 / Escape 取消 / 源销毁），路由到**源**组件，`value="x,y"`（见 §6.11） |
 | `keydown` | `KeyDown` | Input / TextArea / RichEditor（**仅聚焦时**按键，`value`=组合编码，见 §6.10） |
 | `keyup` | `KeyUp` | 同上，松键时触发 |
 | `globalkeydown` | `GlobalKeyDown` | **应用内全局**按键（与焦点无关，见 §6.10） |
@@ -1377,6 +1381,167 @@ async fn on_global_prog(&mut self, event: &Event) {
 - 不要将全局快捷键绑到与编辑冲突的组合（如 `Ctrl+c/v/x/a/z`）。
 
 > 可运行演示见示例应用 `ac/keyboard` 页（`huiyu-gui-example`）。
+
+---
+
+### 6.11 应用内拖拽（DnD）
+
+框架提供一套**应用内拖拽（Drag & Drop）**基座：把「按下 → 移动 → 抬起 / 取消」的原始鼠标序列统一转译为
+`@dragstart / @dragover / @drop / @dragend` 事件族，用「**源**（拖起者）→ **落点**（放置目标）」的语义把跨组件
+拖放编排收敛到注册表总线。
+
+> **与组件「自理拖拽」的区别**：Splitter / FloatLayout / ScrollView / Canvas / SwipeLayout 的拖拽是**指针跟随**的局部
+> 自理实现（走注册表 `dragging_widget_id` 快速路径）；DnD 则是**源—落点**语义（走独立的 `DragCoordinator` 会话总线）。
+> 两套集合互不相交、并存零冲突——组件既可被 DnD 声明为源/落点，也可保留自身自理拖拽逻辑。
+
+#### 6.11.1 事件族与时序语义
+
+| 事件 | 触发时机 | 路由对象（`event.widget_id`） | `value` |
+|------|----------|------------------------------|---------|
+| `@dragstart` | 按下后移动**越过起拖阈值**（严格大于 4px）时派发一次 | **源**组件 | `"x,y"` 当前窗口绝对坐标 |
+| `@dragover` | 拖拽进行中**每次移动**，且当帧命中某落点才发（未命中不发） | **落点**组件（供其高亮/接收） | `"x,y"` 当前坐标 |
+| `@drop` | 拖拽在**合法落点**上方抬起提交时 | **落点**组件 | `"x,y"` 落点坐标 |
+| `@dragend` | 收尾：未命中落点抬起 / Escape 取消 / 源组件被销毁 | **源**组件 | `"x,y"` 收尾坐标 |
+
+关键约定：
+
+- **`@drop` 与 `@dragend` 互斥**——抬起时命中落点只发 `@drop`，否则只发 `@dragend`，不会两者都发。
+- 坐标一律**窗口逻辑像素绝对坐标**，与既有事件派发链路一致。
+- 慢点/微抖不触发：按下后移动未越过阈值即抬起，视作普通点击（不进入拖拽、无 DnD 事件）。
+
+#### 6.11.2 用 DSL 声明「谁是源 / 谁是落点」
+
+任意组件用两个布尔属性声明拖拽能力，**可同时为源与落点**（用于自身重排）：
+
+- `draggable: true` —— 该组件是**可拖拽源**；
+- `drop-target: true` —— 该组件是**放置落点**。
+
+两属性遵循**双路径铁律**（见 §11.3）：**静态字面量**（在 `create_widget` 构造时读取）与**运行期 `{{字段}}` 绑定**
+（经 `set_widget_attr` 拦截）两处都接。真值判定接受 `true` / `1` / `on`。
+
+```qml
+ScrollView {
+    draggable: true          # 静态：整块内容可被拖起
+    @dragstart: "on_drag_start"
+    @dragend: "on_drag_end"
+}
+Box {
+    drop-target: true        # 静态：作为放置落点
+    @dragover: "on_drag_over"   # 命中本落点时高亮
+    @drop: "on_drop"            # 在此抬起提交
+}
+```
+
+运行期可绑：`draggable: {{item_draggable}}`（模型字段为 `bool`/字符串时都识别为真值）。
+
+#### 6.11.3 回调签名
+
+DnD 回调与普通事件回调同规格——按 DSL 里 `@事件名: "方法名"` 匹配到 `#[callback] async fn`，从 `Event` 读坐标：
+
+```rust
+#[callback]
+async fn on_drag_start(&mut self, event: &Event) {
+    // event.widget_id = 源组件 id；event.value = "x,y"（当前坐标）
+}
+
+#[callback]
+async fn on_drag_over(&mut self, event: &Event) {
+    // event.widget_id = 命中的落点组件 id（总线已把 DragOver 路由到落点，供其置高亮态）
+}
+
+#[callback]
+async fn on_drop(&mut self, event: &Event) {
+    // event.widget_id = 落点组件 id；event.value = "x,y" 落点坐标
+    // event.item_index / event.item_data（若源组件填入了行级载荷，随事件透传）
+}
+
+#[callback]
+async fn on_drag_end(&mut self, event: &Event) {
+    // 收尾：event.widget_id = 源组件 id（未命中落点 / 取消都走这里）
+}
+```
+
+#### 6.11.4 完整示例（源容器拖到落点容器）
+
+```qml
+Window {
+    HLayout {
+        width: match_parent
+        height: match_parent
+        Box {
+            width: 300px
+            height: match_parent
+            draggable: true
+            background-color: #eef2f7
+            @dragstart: "on_start"
+            @dragend: "on_end"
+        }
+        Box {
+            width: 300px
+            height: match_parent
+            drop-target: true
+            background-color: #f7eee6
+            @dragover: "on_over"     // 命中时把底色提亮
+            @drop: "on_drop"         // 落下：交换/追加并恢复
+        }
+    }
+}
+```
+
+```rust
+#[callback]
+async fn on_over(&mut self, event: &Event) {
+    self.set_drop_target_highlight(event.widget_id, true); // 内部用 set_widget_attr 改底色并标脏
+}
+
+#[callback]
+async fn on_drop(&mut self, event: &Event) {
+    self.set_drop_target_highlight(event.widget_id, false);
+    // 拿到源（可由 @dragstart 记录的源 id / 或业务侧约定）与落点坐标 event.value 自行处理
+}
+```
+
+> 高亮/重绘走常规的 `set_widget_attr`（会内部标脏，回调后框架自动渲染一帧，见 §6.7），无需手动 `request_redraw()`。
+
+#### 6.11.5 命中规则与当前实现边界（源码为准）
+
+- **落点/源命中**取「包含光标且**面积最小**」的组件（`hit_smallest_in`），倾向命中嵌套结构里的内层者。
+- **容器内部下钻命中**（`has_drag_inner` + `drag_inner_hit`）：`ScrollView` / `Tab` 覆写后，总线把落在容器内的
+  坐标按容器**滚动偏移**折算到内容空间（`ScrollView` 为 `(dx=scroll_offset_x, dy=scroll_offset)`、`Tab` 内容区为
+  `(0, scroll_offset)`），交出命中且面积最小的内部子件再按其行级协议命中——故 `ScrollView` 里的一行 `List`、
+  `Tab` 当前页里的 `Table` 都能作为源/落点被拖起/放置，无需注册在顶层。
+- **行级载荷**（A3 能力协议 `hit_drag_item`/`drag_item_any`/`drop_index_at`）：`List` / `Tree` / `Table` 是**行级**拖拽源与
+  落点，`Tab` 是**标签头 reorder** 源与落点；按下时携带源行 `item_index` + 完整数据快照（`drag_item_any` → `@drop` 的
+  `item_data`/`item_any`，可 downcast 回原结构体），经过落点时 `@dragover`/`@drop` 的 `item_index` 携带**插入行位**。
+- **插入指示线**：行级落点悬停时在 Overlay 层绘一条主色细线（纵向 List/Tree/Table=高 2px 横线，横向标签条=宽 2px 竖线），
+  坐标由 `drag_insert_rect(index)` 给出并按容器偏移换算回屏幕。
+- **边缘自动滚动**：光标悬停可滚动落点（List/Tree/Table/ScrollView/Tab 标签条）上/下（或左/右）边缘带内时，随每次
+  移动步进滚动一小格，边拖边滚。
+- **幽灵影像**：Active 时在 Overlay 层随光标绘制被拖行/标签的半透明影像。
+- **已交付**：事件族 + `DragCoordinator` 阈值状态机 + 注册表总线四挂点 + `draggable`/`drop-target` DSL 双路径 +
+  容器内部下钻 + List/Tree/Table 行级协议 + Tab 标签头 reorder + 插入指示线 + 边缘自动滚动 + 幽灵影像。
+- **登记后续（尚不可用）**：
+  - **OS 跨应用文件拖放**（拖文件进窗口，B3）与 **Tab 分屏**（B1）等组件级交互，属需真机验收的后续里程碑。
+
+#### 6.11.6 实现链路（源码）
+
+- **事件族**：`EventType::{DragStart,DragOver,Drop,DragEnd}` + `from_str("dragstart"/"dragover"/"drop"/"dragend")`（`event/event.rs`）。
+  注册与派发复用既有 `callback_handlers` 通用登记（`widget_factory.rs` 的 `EventType::from_str`），DSL `@dragstart` 等自动可登记，**无新登记点**。
+- **纯逻辑协调器**：`event/drag.rs::DragCoordinator`（`DRAG_THRESHOLD_PX=4.0`、阶段 `Idle/Pending/Active`、
+  `on_press/on_move/on_release/on_cancel`、源 id 与 item 载荷透传）——无渲染/无 widget 依赖，独立单测钉死时序。
+- **注册表总线**：`WidgetRegistry` 持有 `drag: DragCoordinator` + `drag_last_target` + 能力集合 `draggable_ids`/`drop_target_ids`；
+  四个挂点分别接在 `handle_mouse_click` 末尾 `drag_begin_at`（仅命中 `draggable_ids` 才 `on_press`）、
+  `handle_mouse_drag` 的 `drag_move_events`、`handle_mouse_release` 的 `drag_release_events`、
+  `handle_key_event` 的 Escape → `drag_cancel_events`。`DragOver`/`Drop` 的 `widget_id` 改路由到落点，`DragStart`/`DragEnd` 保持源。
+- **能力位来源**：`set_drag_caps`/`set_draggable`/`set_drop_target`；静态路径在 `widget_factory.rs` `create_widget` 臂读
+  `draggable`/`drop-target`（`AttrValue::Bool`/`String` truthy），运行期路径在 `widget_trait.rs` `set_widget_attr` 顶部拦截（这两个是
+  注册表级能力位、不下发组件）。`drop_widgets`/`clear` 会联动清理集合并复位状态机。
+- **行级能力协议**（`widget_trait.rs::Widget`，默认全 `None`/`false`，零回归）：`hit_drag_item`/`drag_item_any`/`drop_index_at`/
+  `drag_insert_rect`/`drag_edge_scroll`/`has_drag_inner`/`drag_inner_hit`。List/Tree/Table/Tab 覆写前五个，ScrollView/Tab 覆写
+  `has_drag_inner`+`drag_inner_hit`（交出命中内部子件与内容空间偏移 `(dx,dy)`）。总线 `resolve_drag_item`/`resolve_drop_index`/
+  `resolve_drop_hint`/`edge_scroll` 先取顶层自身行级，再经 `drag_inner_hit` 下钻并按 `(dx,dy)` 折算喂内层。
+- **视觉增强**：`WidgetRegistry` 新增 `drag_ghost`/`drag_source_any`/`drag_insert_rect` 字段，`render_overlays` 在 `drag.is_active()`
+  时绘插入指示线 + 幽灵影像；`drag_move_events` 刷新插入线与驱动边缘自动滚动并标脏，`drag_release_events`/`drag_cancel_events` 复位。
 
 ---
 
