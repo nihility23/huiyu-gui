@@ -491,12 +491,15 @@ impl ZooModel {
 
 ### 3.8 常驻导航层（PersistentLayer / Rail）
 
-面向「跨视图恒在的一条导航 / 工具条带」（典型如 IDE 左侧 Activity Bar）的**框架级原语**：
-一个由框架独占、**跨 [`navigate_to_view`](huiyu-gui/documents/widget_factory.md) 不销毁**的常驻子视图，
-固定停靠窗口一侧的条带；主内容视图布局自动内缩让位，渲染与鼠标事件同时走「内容层 + 常驻层」。
+面向「跨视图恒在的导航 / 工具条带」（典型如 IDE 左侧 Activity Bar）的**框架级原语**：
+一个或多个由框架独占、**跨 [`navigate_to_view`](huiyu-gui/documents/widget_factory.md) 不销毁**的常驻子视图，
+停靠窗口四边通长条带或某个角落块；主内容视图布局自动内缩让位，渲染与鼠标事件同时走「内容层 + 全部常驻层」。
+
+> **M18 扩展**：本节所述「多例并存（D1）+ 多边内容内缩（D2）+ 多例独立高亮（D3）+ 角落停靠（E1/E2）」
+> 均已交付；覆盖式半透明 overlay 停靠（F 组，打破「矩形不相交」前提）仍**未做**，见文末「现状与边界」。
 
 它把过去「N 个根视图各自 `Include` 一份 activity_bar 片段 + 各写 `nav_bg_*` 字段 + 各写 `nav_*` 回调」的
-O(N×按钮数) 样板，收敛为「框架渲染 1 个 RailView + 内建 `:active` 高亮状态」。
+O(N×按钮数) 样板，收敛为「框架渲染 1~N 个 RailView + 内建 `:active` 高亮状态」。
 
 #### 动机与收益
 
@@ -509,51 +512,77 @@ O(N×按钮数) 样板，收敛为「框架渲染 1 个 RailView + 内建 `:acti
 
 #### 核心类型（`huiyu-gui-core/src/ui/persistent_layer.rs`）
 
-- `enum Dock { Left(f32) / Right(f32) / Top(f32) / Bottom(f32) }`：停靠方位，变体内值＝条带沿停靠轴的厚度。派生 `strip()`（厚度）/ `content_size()`（内容可用区）/ `content_offset()`（内容平移量）/ `rail_rect()`（常驻层自身矩形）。
-- `struct PersistentLayer { view_id, ui_name, dock }`：已构建常驻层的运行时状态。
-- 两个进程级 `static`：`PERSISTENT_SPEC`（configure 登记的规格，此刻尚无窗口尺寸）与 `PERSISTENT`（首次有真实尺寸后写入的已构建层）。
+- `enum Dock { Left(f32) / Right(f32) / Top(f32) / Bottom(f32) }`：四边停靠方位，变体内值＝条带沿停靠轴的厚度。派生 `strip()`（厚度）/ `content_size()`（内容可用区）/ `content_offset()`（内容平移量）/ `rail_rect()`（常驻层自身矩形）。
+- `enum Corner { TopLeft / TopRight / BottomLeft / BottomRight }`：角落方位（供 `LayerAnchor::Corner`）。
+- `enum LayerAnchor { Edge(Dock) / Corner { corner, w, h } }`：**停靠锚**统一形态——`Edge` 是四边通长条带（内缩整个内容区一边），`Corner` 是占用型角落块（贴某角 `w × h`、内容沿其所触两边让位）。`Dock` 原样包进 `Edge`（`edge()` / `as_dock()` / `is_edge()`），避免把 `Dock` 撑成巨石枚举。
+- `struct PersistentLayer { view_id, ui_name, anchor }`：已构建常驻层的运行时状态（M18·E1 起 `dock` 字段升级为 `anchor`）。
+- 两个进程级 `static`（M18·D1 由单槽 `Option` 改为 **`Vec` 多槽**）：`PERSISTENT_SPEC: Vec<(String, LayerAnchor)>`（configure 登记的规格，此刻尚无窗口尺寸）与 `PERSISTENT: Vec<PersistentLayer>`（首次有真实尺寸后写入的已构建层）。登记顺序即构建顺序；同名 `ui_name` 去重。
 - `NAV_GROUP = "nav"`：rail 各按钮统一所属的互斥选组名。
 - `rail_active_key(ui_name)`：内容视图 `ui_name` → rail 上应 active 的按钮 `active-value` 的**集中映射**（单一映射源，内容视图无需感知高亮）。
-- `inset_layouts(layouts, dock)`：把内容层全部 `LayoutResult`（递归子节点）沿停靠轴平移让位。
+- `content_area(&[LayerAnchor], win_w, win_h) -> (dx, dy, avail_w, avail_h)`：**多边/角落合成内缩**核心（详见「布局」节）。
+- `resolved_rect(&LayerAnchor, &[LayerAnchor], win_w, win_h) -> (x, y, w, h)`：某锚在**多锚并存**下的实际矩形（保证各 rail 互不相交）；`resolved_rail_rect(&Dock, &[Dock], ..)` 为四边条带兼容别名，内部转 `resolved_rect`。
+- `inset_layouts_multi(&mut layouts, (dx, dy))` / `place_rail_layouts_at(&mut layouts, rx, ry)`：内容层平移让位 / 常驻层落位到指定原点（递归子节点）。
 
 #### 生命周期
 
 ```text
-configure 阶段：global_api::set_persistent_layer("ui/rail", Dock::Left(48.0))   // 仅登记规格
+configure 阶段（可多次登记多例）：
+    global_api::set_persistent_layer("ui/rail",  Dock::Left(48.0))            // 四边条带
+    global_api::set_persistent_layer("ui/topbar", Dock::Top(32.0))            // 第二条，多边并存
+    global_api::set_persistent_layer_anchor("ui/status_corner",
+        LayerAnchor::Corner { corner: Corner::BottomRight, w: 160.0, h: 28.0 }) // 角落停靠
         │
         ▼  首次进入「有真实窗口尺寸」的 首帧渲染 / NavigateToView / handle_window_resize 公共入口
-ensure_persistent_layer(win_w, win_h)   // 幂等：已建或尺寸为 0 早退；create_view(ui_name) → 按 rail_rect 条带尺寸 locate → register_view_with_box → set_built
-        │
+ensure_persistent_layer(win_w, win_h)   // 幂等：尺寸为 0 早退；遍历全部规格，逐条按 ui_name 判重构建
+        │   create_view(ui_name) → locate（按 resolved_rect 的让角/内移矩形）→ place_rail_layouts_at
+        │   → register_view_with_box → set_built(PersistentLayer{view_id, ui_name, anchor})
         ▼  此后每次导航
-navigate_to_view(...)   // 内容视图正常 leave/destroy；unregister_view 对 is_persistent 的 rail_id 跳过 → 常驻层不销毁
-                        // 切换成功后 sync_persistent_active(新内容 ui_name) → 依 rail_active_key 点亮对应按钮
+navigate_to_view(...)   // 内容视图正常 leave/destroy；unregister_view 对 is_persistent 的每条 rail_id 跳过 → 常驻层不销毁
+                        // 切换成功后 sync_persistent_active(新内容 ui_name) → 仅对「拥有该 key」的 rail 点亮对应按钮
 ```
 
-- **登记**：`global_api::set_persistent_layer(ui_name, dock)`（`configure` 调一次，仅存规格）。
-- **惰性构建**：`WidgetFactory::ensure_persistent_layer` 由 app.rs 上述三入口按当前窗口尺寸触发，`win_w/win_h` 为 0 或已建则早退。
-- **不销毁守卫**：`WidgetFactory::unregister_view` 入口 `if is_persistent(view_id) { return; }`，一处覆盖桌面 / 移动 / Web 各关闭、注销路径。
+- **登记（多例）**：`global_api::set_persistent_layer(ui_name, dock)`（四边条带）或 `set_persistent_layer_anchor(ui_name, anchor)`（含角落），均在 `configure` 调用；**可多次调用登记多条**，同名 `ui_name` 去重。
+- **惰性构建**：`WidgetFactory::ensure_persistent_layer` 由 app.rs 上述三入口按当前窗口尺寸触发，`win_w/win_h` 为 0 早退；内部遍历全部规格逐条构建，命中已建 `ui_name` 即跳过（幂等）。
+- **不销毁守卫**：`WidgetFactory::unregister_view` 入口 `if is_persistent(view_id) { return; }`（命中任一常驻层即守卫），一处覆盖桌面 / 移动 / Web 各关闭、注销路径。
+- **全量重置**：`WidgetFactory::clear_persistent_layers`（热重载/重装配）先 `clear_specs` + `take_built_ids` 摘空实例表，再逐个 `unregister_view` 真正销毁。
 
-#### 布局：内容内缩 + 条带绝对分流
+#### 布局：内容内缩 + 条带/角落绝对分流
 
-约定：**内容层始终以 `Dock::content_size`（沿停靠轴扣除条带厚度）去 `locate_with_size`，再 `inset_layouts` 平移**；
-常驻层以 `rail_rect`（`Left` 即 `(0, 0, dock_w, win_h)`）定位；其自身布局再经 `place_rail_layouts` 平移到
-`rail_rect` 原点（`Right`/`Bottom` 原点非零）。于是两层 widget 矩形在停靠轴上
-**严格不相交**（内容 ≥ `dock_w`，常驻 < `dock_w`）——这是「事件路由无需坐标换算」的关键前提。
+约定：**内容层始终以 [`content_area`] 合成的「可用区」`(avail_w, avail_h)` 去 `locate_with_size`，再以 `(dx, dy)`
+经 `inset_layouts_multi` 平移让位**；每条常驻层以 [`resolved_rect`] 给出的（随邻锚让角/内移后的）矩形定位，其自身
+布局再经 `place_rail_layouts_at` 平移到该矩形原点。于是各层 widget 矩形**严格两两不相交**——这是「事件路由
+无需坐标换算、双发不双触发」的关键前提。
+
+`content_area(anchors, win_w, win_h) -> (dx, dy, avail_w, avail_h)` 的内缩规则：
+
+| 锚形态 | 对所触边的影响 | 说明 |
+|--------|----------------|------|
+| `Edge(Left(w))` / `Right` / `Top` / `Bottom` | 对应边**累加** `Σ` | `dx=ΣLeft`、`dy=ΣTop`，`avail` 扣除四边 `Σ` |
+| `Corner{corner, w, h}` | 所触两边取 **max** 后叠加 | **过预留**——受「单一矩形内容区」限制，角落连带让出整条所触边带 |
+
+`resolved_rect(target, all, win_w, win_h)` 的落位规则（保证 rail 间也不相交）：
+
+- 垂直带（`Left`/`Right`）占满窗口高度；水平带（`Top`/`Bottom`）宽度**扣除左右垂直带**并从 `ΣLeft` 起算——即
+  **角落归属垂直 rail**，`Left` + `Top` 并存时顶带让出左上角，二者互不相交。
+- 角落块贴其角放置，并**内移至相邻边带之内**（`x` 越过 `ΣLeft`、`y` 越过 `ΣTop`，右边同理内移 `ΣRight`），
+  从而与所触边的四边 rail 不重叠。
+- 仅四边条带（无角落）时，`content_area`/`resolved_rect` 与 M18·D2 前的「Σ 四边 / 让角」公式逐项相等（零回归）。
+
 落站点：`navigate_to_view` 原地分支、`app.rs::UiMessage::NavigateToView`、`Application::handle_window_resize`
-（后者还按 `rail_rect` 对 rail 自身随窗高重排）。
+（后者按 `resolved_rect` 对每条 rail 随新窗尺寸重排自身布局，四边/角落逐实例按各自锚重算，M18·E2 无漂移）。
 
 #### 渲染：内容之后叠加常驻层
 
-`WidgetFactory::render_persistent_tree_sync(render)` 在内容 `render_tree_for_view_sync` 之后，若
-`persistent_view_id()` 存在再全量渲染整棵 rail 树（落在不相交条带、天然互不覆盖）。接入点：
+`WidgetFactory::render_persistent_tree_sync(render)` 在内容 `render_tree_for_view_sync` 之后，按构建顺序
+**逐条**全量渲染全部 `persistent_view_ids()` 的 rail 树（各自落在不相交的条带/角落、天然互不覆盖）。接入点：
 `RenderRequest`、`NavigateToView` 原地渲染、`render_dirty_window` 的全量 / overlay 各分支、`window.rs::draw()`。
-增量帧下 rail 单独变脏由 `render_dirty_window` 的 `rail_dirty` 门控捕获并叠加，渲染后 `clear_dirty` 复位该门控。
+增量帧下任一 rail 单独变脏由 `render_dirty_window` 的 `rail_dirty` 门控（`.any(|rail_id| ..)` 遍历判定）捕获并叠加，渲染后逐条 `clear_dirty` 复位。
 
 #### 事件：绝对坐标双发
 
-`handle_inner_event` 各鼠标分支解析出内容 `view_id` 后，若存在 `rail_id`，对**同一无符号坐标 `pos`
-同时向 rail registry 派发**。因两层矩形 x 不相交，只有真正被命中的那层产生事件，不会双触发；
-rail 的 `@click` 以其所属 **rail_id** 作 `view_id` 触发回调（内容事件仍用 content_id）。
+`handle_inner_event` 各鼠标分支解析出内容 `view_id` 后，`for rail_id in persistent_view_ids()` 对**同一无符号坐标
+`pos` 同时向每条 rail registry 派发**（收集为 `Vec<(rail_id, Event)>`）。因各层矩形两两不相交，只有真正被命中的那层
+产生事件，不会双触发；每条 rail 的 `@click` 以其**所属 rail_id** 作 `view_id` 触发回调（内容事件仍用 content_id）。
 
 #### `:active` 内建高亮状态
 
@@ -563,7 +592,9 @@ rail 的 `@click` 以其所属 **rail_id** 作 `view_id` 触发回调（内容�
 - **Button**（`huiyu-gui-core/src/component/widget/button.rs`）：`is_active` + `active_bg_color / active_border_color / active_text_color` + `active_bar_color / active_bar_width`。渲染时背景 / 边框 / 文字三链的状态优先级为 **disabled > active > pressed > clicked > hover > normal**——**active 压在 hover 之上**，根治「悬停覆盖当前项高亮」。`active_bar_width > 0` 时在按钮矩形左内缘画一条竖条指示器（高＝按钮高）。
 - **接线**（`widget_trait.rs::create_widget_inner`）：读 `:active {}` 内 `background-color / border-color / color / active-bar-color / active-bar-width`；读顶层 `active`(bool) 设首帧初值、`active-group` / `active-value` 建选组索引。
 - **互斥单选**（`WidgetRegistry`）：`handle_mouse_click` 命中带 `active-group` 的按钮后调 `apply_active_radio(group, id)`（组内其余清零、被点置一、标脏）；`set_active_by_key(group, key)` 供编程式设置（`sync_persistent_active` 用）。
+- **多例独立高亮**（M18·D3）：`set_active_by_key` 会把**整条 rail** 的同组按钮按「是否等于 key」整体设值——若不设限地施加到**不含该 key** 的另一条 rail，会清空它当前的高亮（「第二条 rail 被第一条的导航污染」）。故 `sync_persistent_active` 遍历全部 rail 时先经 `WidgetRegistry::has_active_key(group, key)`（只读成员探测）**守卫**，仅对真正拥有该 `active-value` 的 rail 施加。守卫后：导航型 rail 各自独立、装饰/工具型 rail 不受打扰；单 rail 时该守卫恒真 → 行为与改造前完全一致（零回归）。
 - **热重载一致**（`huiyu-gui-core/src/ui/parse_cache.rs`）：属性等价比对纳入 `active_attributes`，避免缓存 / 热重载漏比对该桶。
+- **消费范围（仅 `Button`）**：词法器对**任意**标签都会把 `:active {}` 解析进 `active_attributes`，但 `create_widget` 中**只有 `Button` 分支读取该桶并落到 `is_active` / `active_bar_*`**——给其它组件写 `:active` 会被解析却无消费、不产生视觉。若需要「选中行 / 选中项」语义，`List` / `Tree` 走的是 `:clicked`（`clicked_bg_color`），非 `:active`。另注意几处**同名不同义**的 `active` 与本状态无关：`Slider::set_active_icon`（选中图标切换）、`ScrollView` / `Table` / `TextArea` / `Tree` 内部 `is_active()`（滚动动画运行中）、DSL `Theme { active: true }`（注册后即应用为当前主题）。
 
 #### DSL 写法（`rail.ui`）
 
@@ -593,35 +624,93 @@ VLayout {
 
 RailView（`huiyu-gui-designer/src/view/rail.rs`）是**全仓唯一**持有这 5 个 `nav_*` 回调之处，各回调仅
 `navigate_to_view_in_place("ui/xxx")`；当前项高亮无需任何模型字段，由框架 `sync_persistent_active` 依
-`rail_active_key` 映射自动点亮。应用装配：
+`rail_active_key` 映射自动点亮。
+
+> rail 内部**主轴朝向需匹配停靠方位**：`Left/Right` 竖条带用 `VLayout` + `height: match_parent`；
+> `Top/Bottom` 横条带用 `HLayout` + `width: match_parent`；`Corner` 角落块是其 `w × h` 矩形内的任意小布局。
+> 横条带 `.ui` 示例（顶栏）：
+>
+> ```qml
+> HLayout {
+>     width: match_parent
+>     height: 32px
+>     background-color: #12151c
+>     Button { text: "文件" active-group: "nav" active-value: "welcome" @click: "nav_welcome" }
+>     Button { text: "编辑" active-group: "nav" active-value: "edit"    @click: "nav_edit" }
+> }
+> ```
+
+##### 装配示例（`configure` 内）
+
+**① 单边（最常见，与改造前完全一致）**：
 
 ```rust
-// main.rs 的 configure 内
 fn configure(_app: &mut Application) {
     set_theme_by_type(ThemeType::DarkGray);
+    // 常驻导航层（Rail）：左侧 48px Activity Bar；首次有真实窗口尺寸时框架惰性构建 ui/rail。
     global_api::set_persistent_layer("ui/rail", global_api::Dock::Left(48.0));
 }
 ```
+
+**② 多例并存（M18·D1/D2）**——左侧竖条 + 顶部横栏，内容在**两轴**同时内缩让位，两条 rail 与内容三方两两不相交：
+
+```rust
+use global_api::Dock;
+
+fn configure(_app: &mut Application) {
+    set_theme_by_type(ThemeType::DarkGray);
+    // 多次调用即登记多条常驻层；登记顺序＝构建顺序，同名 ui_name 去重。
+    global_api::set_persistent_layer("ui/rail",    Dock::Left(48.0)); // 左竖条，占满高
+    global_api::set_persistent_layer("ui/topbar",  Dock::Top(32.0));  // 顶横栏，让出左上角（归属左竖条）
+    // 内容可用区 → x: 48.., y: 32.., w: win_w-48, h: win_h-32；两条 rail 各自独立高亮（D3）。
+}
+```
+
+**③ 角落停靠（M18·E1）**——右下常驻状态条（贴角、内容让位），与左侧导航条混用：
+
+```rust
+use global_api::{Dock, LayerAnchor, Corner};
+
+fn configure(_app: &mut Application) {
+    global_api::set_persistent_layer("ui/rail", Dock::Left(48.0));
+    // 角落块：贴右下角 160×28，内容沿其触边（右 + 底）过预留让位；与左竖条互不相交。
+    global_api::set_persistent_layer_anchor(
+        "ui/status_corner",
+        LayerAnchor::Corner { corner: Corner::BottomRight, w: 160.0, h: 28.0 },
+    );
+}
+```
+
+> 角落采「过预留」：受限于「内容 = 单一矩形」模型，角落块会连带让出它所触的整条边带（保证严格不相交、
+> 事件不双触发），代价是内容比理论最小值略小。真正的「只贴一角、其余内容照旧」需覆盖式 overlay（L 形内容），
+> 见「现状与边界」——本期未做。
 
 #### 门面 API
 
 | 入口 | 位置 | 作用 |
 |------|------|------|
-| `global_api::set_persistent_layer(ui_name, dock)` | `common/global_api.rs` | configure 登记常驻层规格 |
-| `global_api::Dock::Left(w)`（`pub use persistent_layer::Dock`） | 同上 | 停靠方位与条带厚度 |
-| `WidgetFactory::ensure_persistent_layer / sync_persistent_active / render_persistent_tree_sync / is_persistent` | `ui/widget_factory.rs` | 框架内部各站点调用（应用侧一般无需直接调） |
+| `global_api::set_persistent_layer(ui_name, dock)` | `common/global_api.rs` | 登记四边条带常驻层规格；**可多次调用登记多例**（同名去重） |
+| `global_api::set_persistent_layer_anchor(ui_name, anchor)` | 同上 | 登记任意停靠锚（四边 `Edge` 或角落 `Corner`）的常驻层规格（M18·E1） |
+| `global_api::Dock::Left(w)`（`pub use persistent_layer::Dock`） | 同上 | 四边停靠方位与条带厚度 |
+| `global_api::LayerAnchor` / `global_api::Corner`（`pub use`） | 同上 | 停靠锚（`Edge`/`Corner`）与角落方位枚举 |
+| `WidgetFactory::ensure_persistent_layer / sync_persistent_active / render_persistent_tree_sync / is_persistent / clear_persistent_layers` | `ui/widget_factory.rs` | 框架内部各站点调用（应用侧一般无需直接调） |
 
 #### 现状与边界
 
-- 停靠侧 `Left / Right / Top / Bottom` **均已接通**「内容内缩 + 常驻层落位」：rail 自身布局经 `place_rail_layouts` 平移到 `rail_rect` 原点（`Right` 的 `rx=win_w-w`、`Bottom` 的 `ry=win_h-h`），与内缩后的内容矩形仍严格不相交。designer 当前仅用 `Left`；换 `Top/Bottom` 需配套朝向的 rail `.ui`（横条用 `HLayout` + `width: match_parent`），否则竖排内容在窄条内观感不符。
-- 采用「绝对坐标双发 + 矩形不相交」替代坐标换算；若未来常驻层需覆盖内容（半透明浮层式），需另引 overlay 通道。
+- **多例并存 ✓**（M18·D1）：`PERSISTENT_SPEC` / `PERSISTENT` 为进程级 **`Vec` 多槽**，`set_persistent_layer(_anchor)` 可多次调用登记多条常驻层（如左 + 顶 + 角落），各自独立构建、跨导航均不销毁；同名 `ui_name` 去重。
+- **停靠形态＝四边条带 + 角落块 ✓**（M18·E1）：`LayerAnchor::Edge(Dock)` 覆盖四边通长条带，`LayerAnchor::Corner` 支持占用型角落。**仍不支持**「悬浮于内容之中的内部自由矩形」与「半透明覆盖内容式停靠（overlay）」——二者需打破「矩形不相交」前提、另引 overlay 通道（M18·C 组 / F 组，未做）。
+- **不相交前提仍在**：多边并存时水平带让出左右角落（角落归属垂直 rail）、角落块内移避让相邻边带；角落采「过预留」以维持单一矩形内容区。事件路由仍用「绝对坐标双发 + 矩形两两不相交」，无需坐标换算、不会双触发。
+- **rail 内部布局＝任意组件树，但朝向需匹配停靠方位**：`Left/Right` 竖条用 `VLayout` + `height: match_parent`，`Top/Bottom` 横条用 `HLayout` + `width: match_parent`，`Corner` 为 `w × h` 内任意小布局；否则内容在窄条内排布观感不符。designer 当前仅用 `Left`。
+- **多例高亮各自独立 ✓**（M18·D3）：`sync_persistent_active` 经 `has_active_key` 成员守卫，仅对拥有该 `active-value` 的 rail 施加，导航一条 rail 不清空其它 rail 的高亮。
+- **内容层布局＝完全任意**：主内容视图照常书写任何 `.ui`，框架自动以 `content_area` 合成可用区缩减并 `inset_layouts_multi` 平移让位，无需内容侧感知。
 - 内容视图**不再** `Include` 导航片段，也**无需**任何 `nav_bg_*` 字段；`rail_active_key` 是 `ui_name → 高亮 key` 的唯一映射源，**新增根视图时在此加一行即可**。
 
-> 源码锚点：核心状态 / 布局辅助见 `huiyu-gui-core/src/ui/persistent_layer.rs`；构建 / 同步 / 叠加见
-> `huiyu-gui-core/src/ui/widget_factory.rs` 的 `ensure_persistent_layer` / `sync_persistent_active` /
-> `render_persistent_tree_sync`；渲染叠加与事件双发见 `huiyu-gui-core/src/app/app.rs`；`:active` 词法见
-> `huiyu-gui-ui/src/tree/tokenizer.rs`、渲染优先级见 `huiyu-gui-core/src/component/widget/button.rs`、
-> 接线与选组见 `huiyu-gui-core/src/component/widget/widget_trait.rs`；活样板见
+> 源码锚点：核心状态 / 几何（`content_area` / `resolved_rect`）见 `huiyu-gui-core/src/ui/persistent_layer.rs`；
+> 构建 / 同步 / 叠加 / 守卫见 `huiyu-gui-core/src/ui/widget_factory.rs` 的 `ensure_persistent_layer` /
+> `sync_persistent_active` / `render_persistent_tree_sync` / `is_persistent` / `clear_persistent_layers`；渲染叠加
+> 与事件双发、resize 逐实例重排见 `huiyu-gui-core/src/app/app.rs`；`:active` 词法见 `huiyu-gui-ui/src/tree/tokenizer.rs`、
+> 渲染优先级见 `huiyu-gui-core/src/component/widget/button.rs`、接线与选组 / `has_active_key` 见
+> `huiyu-gui-core/src/component/widget/widget_trait.rs`；几何单测见 `persistent_layer.rs` 的 `mod tests`；活样板见
 > `huiyu-gui-designer/assets/ui/rail.ui` 与 `huiyu-gui-designer/src/view/rail.rs`。
 
 ---
@@ -2383,6 +2472,14 @@ impl DemoView {
 - **M16 · Splitter 容器化与多面板分隔（P2，进行中）**：Splitter 容纳真实子面板（现为硬编码
   背景矩形）、N 面板 N−1 条拖拽条与 px/比例双约束、拖拽 `@input`/抬起 `@change` 事件与
   `ratio` 数据绑定、样式走主题派生；详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
+- **M17 · 应用层能力下沉（P2，进行中）**：把 designer/example 越界手写的通用件回收进框架——
+  `.ui` 无损 AST/序列化器与组件 catalog（并轨 M9 A1/A2/C1）、后台任务投递原语、DPI 清单烘焙、
+  语言/文件 IO 去重、adb/SDK 定位链、`Event::text()`、带 payload 的原地导航（后五项已交付）；
+  详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
+- **M18 · 常驻导航层扩展（P2，规划中）**：§3.8 常驻导航层（Rail / Activity Bar）的三项突破——
+  多例（多边同时挂常驻层，现为全局单例）、自由定位/角落停靠（现仅四边贴靠）、半透明覆盖内容式
+  停靠（现强制两层矩形不相交、走绝对坐标双发，覆盖态需改走 overlay 命中优先）；详见
+  [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

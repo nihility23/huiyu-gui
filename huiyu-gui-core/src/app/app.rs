@@ -701,15 +701,16 @@ impl Application {
                                     if let Some((_old_w, _old_h, components)) =
                                         WidgetFactory::update_view_window_size(new_view_id, win_w, win_h, win_dpi)
                                     {
-                                        // 有常驻层则内容按可用区（win_w - dock_w）定位再内缩平移，两层矩形不相交。
-                                        let new_layouts = match WidgetFactory::persistent_dock() {
-                                            Some(dock) => {
-                                                let (cw, _ch) = dock.content_size(win_w as f32, win_h as f32);
-                                                let mut l = huiyu_gui_ui::tree::locate::locate_with_size(&components, cw.max(1.0) as u32, win_h);
-                                                crate::ui::persistent_layer::inset_layouts(&mut l, dock);
-                                                l
-                                            }
-                                            None => huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h),
+                                        // 有常驻层则内容按合成可用区（多带叠加）定位再平移让位，两层矩形不相交。
+                                        let anchors = WidgetFactory::persistent_anchors();
+                                        let new_layouts = if anchors.is_empty() {
+                                            huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
+                                        } else {
+                                            let (dx, dy, aw, ah) =
+                                                crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
+                                            let mut l = huiyu_gui_ui::tree::locate::locate_with_size(&components, aw.max(1.0) as u32, ah.max(1.0) as u32);
+                                            crate::ui::persistent_layer::inset_layouts_multi(&mut l, (dx, dy));
+                                            l
                                         };
                                         WidgetFactory::build_widgets_for_view_sync(new_view_id, &components, &new_layouts);
                                         // 导航而来的是全新一套组件（布局属性仍为 {{}} Interpolation），
@@ -903,15 +904,17 @@ impl Application {
                     // 内容 view 的脏渲染不会顺带重绘它。故此处单独探测 rail 脏态并纳入渲染门控：
                     // rail 脏时走全量叠加（render_persistent_tree_sync 重绘整棵 rail 树，落在与内容不相交的条带），
                     // 渲染后清 rail 自身脏位，避免门控永久 dirty 造成每帧空转重绘。
-                    let rail_id = crate::ui::persistent_layer::persistent_view_id();
-                    let rail_registry = rail_id.and_then(WidgetFactory::get_widget_registry_sync);
-                    let rail_dirty = rail_registry
-                        .as_ref()
-                        .map(|reg| {
-                            let r = reg.lock().unwrap();
-                            r.needs_full_render() || !r.get_dirty_widgets().is_empty()
-                        })
-                        .unwrap_or(false);
+                    // M18·D1 多例：逐条探测全部已构建常驻层，任一脏即纳入门控（渲染时统一叠加全部）。
+                    let rail_dirty = crate::ui::persistent_layer::persistent_view_ids()
+                        .iter()
+                        .any(|rail_id| {
+                            WidgetFactory::get_widget_registry_sync(*rail_id)
+                                .map(|reg| {
+                                    let r = reg.lock().unwrap();
+                                    r.needs_full_render() || !r.get_dirty_widgets().is_empty()
+                                })
+                                .unwrap_or(false)
+                        });
 
                     if no_dirty && no_overlay_dirty && no_overlay_change && !needs_full_render && frame_reusable && !rail_dirty {
                         // tracing::debug!("No dirty widgets or overlay changes for window {}", window_id);
@@ -1101,10 +1104,13 @@ impl Application {
 
                     // 常驻层本次已重绘（rail_dirty 时各分支均已叠加），清其自身脏位，
                     // 避免下次门控因 rail 旧脏位持续 open 而空转重绘。
+                    // M18·D1 多例：逐条清除全部已构建常驻层的脏位。
                     if rail_dirty {
-                        if let Some(reg) = rail_registry {
-                            let mut r = reg.lock().unwrap();
-                            r.clear_dirty();
+                        for rail_id in crate::ui::persistent_layer::persistent_view_ids() {
+                            if let Some(reg) = WidgetFactory::get_widget_registry_sync(rail_id) {
+                                let mut r = reg.lock().unwrap();
+                                r.clear_dirty();
+                            }
                         }
                     }
                     
@@ -1545,34 +1551,39 @@ impl Application {
         if size_changed {
             // 常驻层惰性构建 + 按新窗尺寸重排条带（rail 不内缩，按 rail_rect 定位并落位）。
             WidgetFactory::ensure_persistent_layer(new_width, new_height).await;
-            // 有常驻层：内容按可用区（win_w - dock_w）定位再内缩平移，两层矩形不相交。
-            let new_layouts = match WidgetFactory::persistent_dock() {
-                Some(dock) => {
-                    let (cw, _ch) = dock.content_size(logical_width, logical_height);
-                    let mut l = huiyu_gui_ui::tree::locate::locate_with_size(
-                        &components, cw.max(1.0) as u32, new_height
-                    );
-                    crate::ui::persistent_layer::inset_layouts(&mut l, dock);
-                    l
-                }
-                None => huiyu_gui_ui::tree::locate::locate_with_size(
+            // 有常驻层：内容按合成可用区（多边/角落叠加）定位再平移让位，两层矩形不相交。
+            // M18·E1：改用 LayerAnchor 集合，四边条带（Edge）与占用型角落（Corner）统一内缩。
+            let anchors = WidgetFactory::persistent_anchors();
+            let new_layouts = if anchors.is_empty() {
+                huiyu_gui_ui::tree::locate::locate_with_size(
                     &components, logical_width as u32, logical_height as u32
-                ),
+                )
+            } else {
+                let (dx, dy, aw, ah) =
+                    crate::ui::persistent_layer::content_area(&anchors, logical_width, logical_height);
+                let mut l = huiyu_gui_ui::tree::locate::locate_with_size(
+                    &components, aw.max(1.0) as u32, ah.max(1.0) as u32
+                );
+                crate::ui::persistent_layer::inset_layouts_multi(&mut l, (dx, dy));
+                l
             };
 
             WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
 
-            // 常驻层随新窗高重排自身条带布局（rail 不内缩，按 rail_rect 定位）。
-            if let Some(rail_id) = WidgetFactory::persistent_view_id() {
-                if let Some(dock) = WidgetFactory::persistent_dock() {
-                    if let Some(rail_components) = WidgetFactory::get_view_components(rail_id) {
-                        let (_rx, _ry, rw, rh) = dock.rail_rect(logical_width, logical_height);
-                        let mut rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                            &rail_components, rw.max(1.0) as u32, rh.max(1.0) as u32
-                        );
-                        crate::ui::persistent_layer::place_rail_layouts(&mut rail_layouts, dock, logical_width, logical_height);
-                        WidgetFactory::build_widgets_for_view_sync(rail_id, &rail_components, &rail_layouts);
-                    }
+            // 常驻层随新窗重排自身条带/角落布局（不内缩，按 resolved_rect 定位）。
+            // M18·D1 多例：逐条按各自 anchor 落位全部已构建常驻层。
+            // M18·D2/E1：落位矩形经 resolved_rect（水平带让出左右角落、角落块内移避让边带），
+            // 与 ensure 构建期一致，保证 resize 后各 rail 互不相交、且与内缩后的内容矩形也不相交。
+            let rail_anchors = crate::ui::persistent_layer::persistent_anchors();
+            for layer in crate::ui::persistent_layer::currents() {
+                if let Some(rail_components) = WidgetFactory::get_view_components(layer.view_id) {
+                    let (rx, ry, rw, rh) =
+                        crate::ui::persistent_layer::resolved_rect(&layer.anchor, &rail_anchors, logical_width, logical_height);
+                    let mut rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                        &rail_components, rw.max(1.0) as u32, rh.max(1.0) as u32
+                    );
+                    crate::ui::persistent_layer::place_rail_layouts_at(&mut rail_layouts, rx, ry);
+                    WidgetFactory::build_widgets_for_view_sync(layer.view_id, &rail_components, &rail_layouts);
                 }
             }
         }
@@ -1643,8 +1654,9 @@ impl Application {
         match event {
             InnerEvent::MousePressedEvent(_, mouse, pos) => {
                 let mut widget_events: Vec<Event> = Vec::new();
-                // 常驻层（Rail）派发结果单独收集：其 @click 回调需以 rail_id 作 view_id 触发。
-                let mut rail_events: Vec<Event> = Vec::new();
+                // 常驻层（Rail）派发结果单独收集：其 @click 回调需以各自的 rail_id 作 view_id 触发。
+                // M18·D1 多例：以 (rail_id, Event) 形式收集，触发时按事件来源视图分发。
+                let mut rail_events: Vec<(u64, Event)> = Vec::new();
                 {
                     let windows_read = windows.read().await;
                     let window = windows_read.get(&window_id).cloned();
@@ -1681,12 +1693,15 @@ impl Application {
 
                         // 常驻层双发：与内容层用同一无符号坐标同时向 rail registry 派发。
                         // 两层 widget 矩形在停靠轴（x）严格不相交，只有真正命中的那层产事件、不会双触发。
+                        // M18·D1 多例：逐条向全部已构建常驻层派发，事件按来源 rail_id 收集。
                         if mouse != Mouse::Right {
-                            if let Some(rail_id) = WidgetFactory::persistent_view_id() {
+                            for rail_id in WidgetFactory::persistent_view_ids() {
                                 if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                     let mut win = window.lock().unwrap();
                                     let mut registry = rail_registry.lock().unwrap();
-                                    rail_events = registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut());
+                                    for ev in registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut()) {
+                                        rail_events.push((rail_id, ev));
+                                    }
                                 }
                             }
                         }
@@ -1726,14 +1741,13 @@ impl Application {
                     }
                 }
 
-                // 常驻层 @click 回调以其 rail_id 作 view_id 触发（回调在 rail 的 ViewInfo.callback_handlers 内）。
+                // 常驻层 @click 回调以其来源 rail_id 作 view_id 触发（回调在各 rail 的 ViewInfo.callback_handlers 内）。
+                // M18·D1 多例：事件已随来源 rail_id 收集，逐条按其视图触发。
                 let had_rail_click = !rail_events.is_empty();
                 if had_rail_click {
-                    if let Some(rail_id) = WidgetFactory::persistent_view_id() {
-                        let view_registry = WidgetFactory::get_view_registry();
-                        for rail_event in rail_events {
-                            view_registry.lock().await.trigger_event_with_callback(rail_id, rail_event).await;
-                        }
+                    let view_registry = WidgetFactory::get_view_registry();
+                    for (rail_id, rail_event) in rail_events {
+                        view_registry.lock().await.trigger_event_with_callback(rail_id, rail_event).await;
                     }
                 }
 
@@ -1827,7 +1841,8 @@ impl Application {
                         }
 
                         // 常驻层 release 双发：清除 rail 按钮在按下时置起的 pressed 态（矩形不相交，不会误命内容）。
-                        if let Some(rail_id) = WidgetFactory::persistent_view_id() {
+                        // M18·D1 多例：向全部已构建常驻层派发抬起。
+                        for rail_id in WidgetFactory::persistent_view_ids() {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut win = window.lock().unwrap();
                                 let mut registry = rail_registry.lock().unwrap();
@@ -1882,7 +1897,8 @@ impl Application {
                         }
 
                         // 常驻层 move 双发：更新 rail 按钮 hover 态（active 优先级压过 hover，不破坏当前项高亮）。
-                        if let Some(rail_id) = WidgetFactory::persistent_view_id() {
+                        // M18·D1 多例：向全部已构建常驻层派发移动。
+                        for rail_id in WidgetFactory::persistent_view_ids() {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut registry = rail_registry.lock().unwrap();
                                 registry.handle_mouse_move(pos.x, pos.y);

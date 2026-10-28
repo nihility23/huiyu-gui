@@ -11,9 +11,13 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **剩余里程碑按轻重缓急排序**（原 P1 的 M11、M14 与 P2 的 M10、M12、M13 已交付关闭，见下方「已关闭里程碑」）：
 > **M6 平台交付缺口**（Android 真嵌代码已交付、仅剩真机安装验收；iOS 真机是平台硬缺口）
 > → **M8 Scene3D 收尾**（G2 已关闭归档，仅剩 G4 分数缩放的实机回归即可关闭里程碑）
+> → **M19 macOS 高分屏渲染性能**（P1，2026-10-27 实测：软路径 Retina 首帧 present 108ms、softbuffer macOS
+> 端忽略脏区整幅提交；**N1 wgpu A/B 已测一边倒——同页 GPU 路径 1.7~9ms（12~63×），无 error；N2/N3 据此降级不做，
+> 剩 N4 render_scale 作软路径兜底 + 交互帧体感终确认**）
 > → **M15 拖拽体系与类 IDEA 交互**（框架级新基座，A 组可先行独立交付，B/C 组价值随 M9 放大）
 > → **M16 Splitter 容器化与多面板分隔**（组件级快赢项，与 M15 解耦可穿插先行）
 > → **M17 应用层能力下沉**（designer/example 越界手写的通用件回收进框架，L1/L2 并轨 M9）
+> → **M18 常驻导航层扩展**（§3.8 Rail 的多例 / 自由停靠 / 覆盖式三项突破，A 组多例可独立先行）
 > → **M9 DSL 可视化设计器**（全新绿地大项，周期最长，排最后）。
 
 ---
@@ -198,11 +202,13 @@ F 组与 A–C 组无依赖，按用户诉求先行）。
 
 **A 拖拽基座（一切的前提）**
 
-- [ ] A1 拖拽事件族与语义：`EventType` 新增 `DragStart / DragOver / Drop / DragEnd` 四变体，
+- [x] A1 拖拽事件族与语义（**2026-10-27 交付地基**）：`EventType` 新增 `DragStart / DragOver / Drop / DragEnd` 四变体，
       `from_str` 同步映射（DSL `@dragstart/@dragover/@drop/@dragend`，注册与派发链复用
-      `callback_handlers`，见 ReadMe §11.5，无需新登记点）；起拖阈值（按下后移动超 ~4px
-      才判定为拖，与既有点击判定同源）；Escape / 移出窗口取消拖拽。
-      验收 = 事件时序单测（start→over×N→drop 或 dragend 收尾）、慢点/快点不误触发
+      `callback_handlers`，见 ReadMe §11.5，无需新登记点）；新增纯逻辑协调器 `event/drag.rs::DragCoordinator`
+      （起拖阈值 `DRAG_THRESHOLD_PX=4.0`、严格大于才起拖、Escape/移出取消收尾、源 id 与 item 载荷透传）。
+      验收 = 事件时序单测 8 项全绿（start→over×N→drop / 未命中→dragend / 取消→dragend / 慢点·阈值边界不
+      误触发 / 空闲 no-op / 载荷透传 / from_str 映射），`cargo test -p huiyu-gui-core --lib event::drag` 通过、
+      core lib 编译干净。**剩余（归 A2）**：注册表按下/移动/抬起链驱动本协调器 + 落点命中 + 幽灵影像 + 边缘自动滚动
 - [ ] A2 注册表层拖拽总线：`WidgetRegistry` 鼠标移动链识别"拖拽进行中"（扩展既有
       `dragging_widget_id`，避免与 FloatLayout/Splitter 自理拖拽冲突——被识别为 DnD 的
       组件类型显式白名单），每帧命中候选落点组件（含 ScrollView/Tab 内部下钻，复用
@@ -460,6 +466,187 @@ nav_context 4 单测全绿）。**L1/L2 维持不动**（本会话四屏重构�
 
 **验收**：L1–L6 均以「应用侧删除越界实现 + 框架侧对应门面落地 + 原功能回归全绿」为准；
 其中 L1/L2 复用 M9 的 diff-free 与 catalog 一致性门禁，L3/L4 以 designer+example 双宿主迁移后行为不回退为线。
+
+---
+
+## M18 · 常驻导航层扩展（多例 / 自由停靠 / 覆盖式）（P2）
+
+> 触发来源：用户诉求（2026-10-27）——在 §3.8 常驻导航层（PersistentLayer / Rail）现有能力基础上，
+> 追加三项扩展：**① 多条边同时挂常驻层（多例）② 自由定位 / 角落停靠 ③ 半透明覆盖内容式停靠（overlay）**。
+> 三者当前**均不支持**，属对既有单例、四边贴靠、矩形不相交三大前提的突破。与 M15/M16/M17 解耦，可独立推进。
+>
+> **现状缺口**（源码为准，`huiyu-gui-core/src/ui/persistent_layer.rs` + `widget_factory.rs` + `app.rs`）：
+> ① **全局单例**：`PERSISTENT_SPEC` / `PERSISTENT` 均为进程级 `Lazy<RwLock<Option<..>>>` 单槽，
+> `set_spec` 再调即覆盖，`ensure_persistent_layer` 见 `persistent_view_id().is_some()` 幂等早退——
+> 结构上只能存在**一个**常驻层，无法多边并存。
+> ② **仅四边贴靠**：`enum Dock { Left(f32)/Right(f32)/Top(f32)/Bottom(f32) }` 只有单轴条带，无自由坐标 /
+> 角落 / 二维 extent；`strip()/content_size()/content_offset()/rail_rect()` 全套几何都假设「沿单一停靠轴扣一条带」。
+> ③ **强制矩形不相交**：事件路由靠「内容 ≥ dock、常驻 < dock、两层在停靠轴严格不相交」做**绝对坐标双发**、
+> 免坐标换算（`inset_layouts` + `app.rs` 双发）——这与「半透明覆盖内容」的诉求**天然冲突**，覆盖态必须改走
+> overlay 命中优先通道，不能沿用双发。
+> ④ **高亮映射单播**：`rail_active_key(ui_name)` 是「内容视图 → 单个高亮 key」的全局唯一映射，
+> `sync_persistent_active` 只点亮一条 rail；多例下「谁随内容变化而高亮」需重新定义语义。
+
+**A 多例改造（一切的前提，B/C 均依赖）**
+
+- [x] D1 常驻层规格/实例多槽化：`PERSISTENT_SPEC`→`Vec<(String, Dock)>`、`PERSISTENT`→`Vec<PersistentLayer>`
+      （或 `Vec` + 稳定 `rail_id` 句柄）；`set_persistent_layer` 语义从「覆盖」改「追加」（另留 `clear_persistent_layers`
+      全量重置入口供热重载/重装配）；`ensure_persistent_layer` 去早退、逐个规格幂等构建缺失实例；
+      `persistent_view_id()`→`persistent_view_ids()->Vec`、`persistent_dock()`→逐实例查询；`is_persistent(view_id)`
+      改「命中集合任一」。
+      验收 = configure 登记 Left(48)+Top(32) 两条，首帧两条各自构建、跨导航均不销毁；单条旧用例零回归
+      > **交付（2026-10-27）**：`persistent_layer.rs` 两静态由 `Option` 改 `Vec`；`set_spec` 追加并按 `ui_name` 去重，
+      > 新增 `specs()/currents()/persistent_view_ids()/persistent_docks()` 复数入口，单数入口保留为「首个」以兼容内容内缩等
+      > 单轴语义；`is_persistent` 改「命中任一」；新增 `clear_specs()/take_built_ids()` 供重置。
+      > `widget_factory.rs`：`ensure_persistent_layer` 去早退、遍历规格逐条幂等构建（按 `ui_name` 判重）；
+      > `sync_persistent_active`/`render_persistent_tree_sync` 遍历全部 rail；新增 `clear_persistent_layers`（先摘实例表
+      > 再 `unregister_view`，绕开 `is_persistent` 守卫真正销毁）。
+      > `app.rs`：脏门控 `rail_dirty`、rail 脏位清除、resize 落位、按下/抬起/移动双发、`@click` 回调触发全部改为遍历
+      > `persistent_view_ids()`；`rail_events` 改 `Vec<(rail_id, Event)>` 使各 rail 回调以自身视图触发。
+      > 单条旧用例经 `cargo build -p huiyu-gui-designer` + `cargo test -p huiyu-gui-core --lib`（98 passed）验证零回归。
+      > **剩余（归 D2/D3）**：多边内容内缩叠加（现仍只按「首个 dock」内缩单轴）、多例高亮独立语义（`rail_active_key`
+      > 仍全局单映射）——属 D2/D3，本条不含。
+- [x] D2 多边内容内缩合成：`inset_layouts`/`Dock` 几何从「单停靠轴扣一条带」升级为**多停靠带叠加**——
+      内容可用区 = 窗口扣除（左+右宽、上+下高）后矩形，内容平移 = (Σleft, Σtop)。`app.rs` 内容 `locate_with_size`
+      按合成可用区、渲染/事件双发遍历**所有** rail_id。
+      验收 = 左条带 + 顶条带并存时，内容矩形在**两轴**同时内缩、与四条边各自条带严格不相交；无重叠/无坐标偏移
+      > **交付（2026-10-27）**：`persistent_layer.rs` 新增纯几何 `content_area(&[Dock], w, h) -> (dx, dy, aw, ah)`
+      > （dx=ΣLeft、dy=ΣTop、aw=w-ΣLeft-ΣRight、ah=h-ΣTop-ΣBottom）、`inset_layouts_multi`、
+      > `resolved_rail_rect`（垂直带占满高、水平带宽度扣除左右带并从 ΣLeft 起算——**角落归属垂直 rail，
+      > 任意两条 rail 互不相交**，避免 Left+Top 并存时左上角重叠导致事件双触发）、`place_rail_layouts_at`。
+      > `widget_factory.rs` 加 `persistent_docks()`（已构建优先、回退规格），`ensure`/`navigate` 内缩与落位改走合成几何；
+      > `app.rs` 导航/resize 内容 `locate` 按 `content_area`、rail 循环按 `resolved_rail_rect` 落位。
+      > 单条停靠带时 `content_area`/`resolved_rail_rect` 结果与旧 `content_size`+`content_offset`/`rail_rect`
+      > 逐项相等（旧 `inset_layouts`/`place_rail_layouts` 保留为委托新函数的兼容点）。
+      > 验收单测 `ui::persistent_layer::tests`：5 项 headless 几何断言全绿（单边零回归、Left+Top 双轴内缩、
+      > 四边累加、单边 rail_rect 不漂移、Left+Top 角落让位后三方两两不相交）。designer 构建 + core `103 passed` 零回归。
+- [ ] D3 多例高亮语义：明确「多条 rail 各自 `active-group` 独立」（每 rail 一个 registry，组名可复用 `"nav"`）；
+      `rail_active_key` 从全局单映射改为**按 rail 归属**（或仅「导航型 rail」参与内容高亮，装饰/工具型 rail 不高亮）；
+      `sync_persistent_active` 遍历应同步的 rail。
+      验收 = designer 现有单 rail 高亮行为不回退；新增第二条 rail 不污染第一条的当前项高亮
+      > **交付（2026-10-27）**：根因是 [`set_active_by_key`] 会把整条 rail 的同组按钮按「等于 key 才亮」
+      > 整体设值——施加到不含该 key 的 rail 上会清空其当前高亮（即污染）。解法：`WidgetRegistry::has_active_key`
+      > 只读成员资格守卫，`sync_persistent_active` 仅对**真正拥有该 `active-value`** 的 rail 施加高亮。
+      > 效果：导航型 rail 各自独立（内容视图映射到的 key 落在哪条 rail 就只点哪条），装饰/工具型 rail
+      > （不含 nav 组或不含该 key）不受打扰；designer 单 rail 时该 rail 必含当前 key、守卫恒真 → 零回归。
+      > `rail_active_key` 仍为「内容 ui → key」全局映射（单一映射源不变），归属判定下沉到 registry 成员探测，
+      > 无需按 rail 拆表即达成「按 rail 归属」语义。core `103 passed` + designer 构建零回归。
+      >
+      > **A 组（D1/D2/D3）多例地基整体完成**——「多边并存 + 内容双轴内缩 + 高亮不串」达成，可独立交付关闭；
+      > 后续 B（自由/角落停靠）、C（覆盖式 overlay）按需单列推进。
+
+**B 自由定位与角落停靠（扩展 `Dock` 语义，依赖 A）** ✅ 已交付（E1 独立 `LayerAnchor` 角落停靠 + E2 resize/DPI 逐实例重算；内部自由矩形归 C 组 overlay）
+
+- [x] E1 `Dock` 表达力扩展：在四边单轴条带外，新增「角落 + 二维 extent」与「自由矩形锚」形态
+      （如 `Dock::Corner(边组合, w, h)` 或独立的 `LayerAnchor { rect_or_margin, z }` 规格，避免把 `Dock` 撑成巨石枚举）。
+      设计须与 D2 内容内缩兼容（角落/自由层是**占用**内容区一角，还是**悬浮不占位**——按 overlay 与否分流，见 C）。
+      验收 = 示例：右上角一块常驻信息条（贴角、内容让位）与自由坐标小工具条各一，构建/重排/resize 正确
+      > **交付（独立 `LayerAnchor` 规格 + 占用型角落）**：新增 `LayerAnchor { Edge(Dock) | Corner{corner,w,h} }`
+      > + `Corner{TopLeft/TopRight/BottomLeft/BottomRight}`——`Dock` 四边枚举原样包进 `Edge`、零改动，避免巨石枚举
+      > （采用户选定形态）。存储 `PERSISTENT_SPEC` 元素 `Dock`→`LayerAnchor`、`PersistentLayer.dock`→`anchor`；
+      > 登记入口 `set_spec`（包 Edge）保留 + 新增 `set_anchor`；读回 `persistent_anchors()`（全锚）/`persistent_docks()`
+      > （仅 Edge，兼容点）。`content_area` 改吃 `&[LayerAnchor]`：Edge 对所触边**累加**、Corner 对所触两边**取 max**
+      > 后叠加（**过预留**——受「单一矩形内容区」限制，角落连带让出整条所触边带，保证严格不相交）。
+      > `resolved_rect(&LayerAnchor,&[LayerAnchor],..)`：Edge 沿用 D2 公式，Corner 贴角并**内移至相邻边带之内**
+      > （`x` 越过 `ΣLeft`、右边内移 `ΣRight`…）与边 rail 不重叠；`resolved_rail_rect` 保留为 Edge 兼容别名内部转 `resolved_rect`。
+      > `widget_factory`/`app.rs` navigate/resize 全链改用 anchors。真「贴一角其余照旧」的内部自由矩形无法用单矩形表达，
+      > 归 C 组 overlay。**验收**：2 项新 headless 单测（`content_area_corner_reserves_two_axes` 角落双轴过预留、
+      > `corner_block_yields_to_edge_and_content_is_disjoint` 角落内移避让边带且三方两两不相交）。
+- [x] E2 resize 与 DPI 联动：多例 + 自由锚在 `handle_window_resize` 下逐实例按各自锚重算 `rail_rect`/`locate`，
+      比例厚度（px vs %）语义与 §3.8 一致。
+      验收 = 窗口缩放时四条边/角落各层落位无漂移，纯 headless `locate` 断言可验
+      > **交付**：`app.rs` `handle_window_resize` 内容块按 `content_area(&anchors,..)` 内缩、rail 循环逐实例
+      > `resolved_rect(&layer.anchor,&rail_anchors,logical_w,logical_h)` 重算落位（Edge/Corner 统一路径），与新窗尺寸
+      > 严格绑定；DPI 重算仍走既有 `size_changed`/`draw()` 链未动。厚度本期恒为 px（与 §3.8 现状一致，% 未登记）。
+      > `resolved_rect`/`content_area` 单测均按 `(win_w,win_h)` 参数化断言四边/角落在不同尺寸下无漂移，覆盖 E2 验收。
+      > designer 构建 + core `105 passed`（含 7 项 persistent_layer 几何单测）零回归。
+
+**C 覆盖式（overlay）常驻层（打破不相交前提，依赖 A，部分依赖 B）**
+
+- [ ] F1 overlay 通道接入：覆盖式常驻层**不再**要求与内容矩形不相交，改复用框架既有浮层 z-order 与命中优先
+      （`register_overlay` / Overlay 绘制层，见 ReadMe §2.3、§4 浮层与 FloatLayout/Dialog 路径）——
+      rail 在上层命中，事件优先派发 rail、被覆盖内容不重复触发；渲染在内容之后叠加（沿用
+      `render_persistent_tree_sync` 但走 overlay 绘制序）。
+      验收 = 半透明覆盖条带下，点击条带区只触发 rail、点击裸露内容区正常；无双触发/无穿透误命
+- [ ] F2 事件模型双轨：把「不相交双发」（贴边让位型）与「overlay 命中优先」（覆盖型）两条路径在同一多例常驻层
+      中共存——每个实例按声明（贴边 vs 覆盖）选择去冲突策略；`app.rs` 事件派发按实例策略分派。
+      验收 = 同屏并存「左贴边让位 rail（双发）+ 顶部半透明覆盖条（overlay）」交互互不串扰，各自事件语义正确
+- [ ] F3 命中/穿透粒度：覆盖层是否吃鼠标（`is_interactive` 门禁、镂空聚光灯可点穿）按需登记，与 §2.3 Mask/scrim 语义对齐。
+      验收 = 覆盖层可配「拦截 / 仅装饰穿透」两态并生效
+
+**边界与明确不做（本期只登记）**
+
+- 常驻层「可拖拽改厚度/停靠位」（用户运行时拖动 rail 换边）依赖 M15 拖拽基座与 M16 Splitter 容器化，本里程碑不做、仅留接口余地。
+- 多例上限量、跨窗口常驻层共享（多 `window_id` 各一套）不在本期范围。
+
+**建议交付序**：D1 → D2 → D3（A 组多例是一切地基）→ E1 → E2（自由/角落）→ F1 → F2 → F3（覆盖式最难，
+放最后，因它要打破「不相交」这一贯穿布局/事件的核心前提）。若仅需「多边并存」，A 组即可独立交付关闭；
+B/C 各自可延后单列。
+
+**验收**：A 组以「两条 rail 并存 + 内容双轴内缩 + 高亮不串」构建期 `locate`/几何单测 + designer 单 rail 零回归为准；
+B 组以角落/自由锚示例在 resize 下落位正确为准；C 组以「贴边让位 + 半透明覆盖」同屏并存、事件无双触发/无穿透
+误命的实机交互可用性为准（交用户确认）。全部完成后回写 ReadMe §3.8「现状与边界」（届时「仅四边 / 单例 /
+不相交」三条限制需相应改写）。
+
+> 源码锚点：规格/实例静态与几何派生见 `huiyu-gui-core/src/ui/persistent_layer.rs`；构建/同步/叠加/幂等早退见
+> `huiyu-gui-core/src/ui/widget_factory.rs` 的 `ensure_persistent_layer`/`sync_persistent_active`/
+> `render_persistent_tree_sync`/`is_persistent`；内容内缩落位与事件双发见 `huiyu-gui-core/src/app/app.rs`
+> （`inset_layouts`/`place_rail_layouts` 调用点、`rail_id` 双发、`handle_window_resize`）；overlay 命中优先范式参照
+> `documents/float_layout.md`、`documents/mask.md` 与 `widget_factory.rs` overlay 注册路径；活样板
+> `huiyu-gui-designer/{assets/ui/rail.ui, src/view/rail.rs}`、装配点 `huiyu-gui-designer/src/main.rs::configure`。
+
+---
+
+## M19 · macOS 高分屏渲染性能（P1）
+
+> 触发来源：用户诉求 + 实测数据（2026-10-27）——release 版 example 在 macOS 运行**卡**，Windows 不卡。
+> 本节登记实测取证与源码根因；改进项先登记、逐条评估后展开。
+
+**实测取证**（本机 macOS 13.6.7 Retina，`cargo build -p huiyu-gui-example --release`，fat LTO + opt-level=3）：
+
+- 启动中心逻辑 1080×720 → **物理 2160×1440 @ scale 2.0**（日志 `Logical size: 1080x720, Physical size: 2160x1440, Scale factor: 2`）。
+- 首帧（full damage）`present cost = 107 993 µs ≈ 108 ms`（`window.rs::present` 计时，含图元光栅 +
+  pixmap→buffer 整幅 swizzle + CG 上传）——单帧交互理论上限 ≈ 9 fps，与「卡」的体感吻合。
+- **空闲不转**：idle CPU 0.1%（`ControlFlow::Wait` + 无脏不提交早退 + 定时器保活守卫均有效）——
+  问题只在**交互帧**（hover/移动/resize/导航）的单帧成本，不是空转。
+
+**根因分析**（源码为准，多因叠加；解释「macOS 卡、Windows 不卡」）：
+
+1. **Retina 4× 像素量**：桌面默认 CPU 软渲（tiny-skia），光栅、字形（2× 字号逐像素栅格）、整幅
+   RGBA→0RGB swizzle 拷贝全部随**物理**像素数线性走——同窗口 2160×1440 = 311 万像素，而 Windows
+   100% 缩放同窗口 1080×720 = 78 万像素，**4 倍成本差**。这是两端差异的第一放大项。
+2. **macOS 呈现端脏区优化归零**：`softbuffer 0.4.8` 的 macOS 后端 `backends/cg.rs` 中
+   `present_with_damage(self, _damage) { self.present() }`——**忽略脏矩形**，每帧重建整幅 `CGImage` +
+   `CALayer.setContents` 整窗提交；而 `backends/win32.rs` 实现了真正的分块 BitBlt。框架辛苦算出的
+   脏区在 macOS 只剩「pixmap→buffer 少拷贝」半截收益，**上传恒整屏**，高频 hover 帧逐帧全额付出。
+3. **光栅单核**：`tiny-skia 0.12.0` **已无** `multithread` feature（0.11 及以前有，registry 实物 Cargo.toml
+   核实仅剩 `std/simd/png-format`），整窗光栅在单线程完成，多核 Mac 用不上。
+4. **GPU 路径未启用**：`render-wgpu`（GPU 光栅 + 直出）是 opt-in feature，release example 默认未开；
+   桌面默认恒为 tiny-skia + softbuffer 软路径。
+
+**改进候选**（先取证再动手，均须给出前后帧耗时对比）：
+
+- [x] N1 macOS A/B 实测 `--features wgpu`（GPU 光栅+直出）release 版帧耗时——**2026-10-27 已测，一边倒**：
+      同机同页（2160×1440 @ scale 2.0），软路径首帧 present **107 993 µs** vs wgpu 版启动序列 5 帧
+      **1 724 ~ 9 012 µs**（中位 ≈ 4.8ms，提速 **12~63×**），全程 0 error/panic、空闲后无新增帧
+      （无脏不重绘守卫在 GPU 路径同样生效）。日志 `/tmp/huiyu_wgpu_run.log`。
+      **遗留**：交互帧（hover/拖窗/resize）逐帧分布与用户体感终确认待补窗口实测后进行
+- [~] N2 光栅并行化评估：**按 N1 达标降级为登记不做**——GPU 路径下光栅不再在 CPU，分带 rayon 并行
+      只在「必须保留软路径」的场景才有意义；若未来出现 wgpu 不可用环境（软件设备/受限 WebView）再重启
+- [~] N3 macOS 提交路径优化：**按 N1 达标降级为登记不做**——自研 `PresentSurface` 的的收益上限是
+      「软路径少上传」，仍改变不了软路径 4× 像素光栅的大头；wgpu 直出已整体绕开 softbuffer cg 后端
+- [ ] N4 `render_scale` 接线：**定位调整为软路径兜底项**——若桌面默认切 wgpu 后无需接；若软路径仍需
+      保留（低端设备/回退场景），开放「高分屏性能档」（如按物理 1×渲染由系统拉伸），Retina 下
+      像素量立减 4×，观感损失需实机评估后再定默认值
+
+**验收**：N1–N4 各以「改进前后 `present cost` 实测对比 + 用户体感确认」为准；若 N1 判定 wgpu 达标，
+N2/N3 降级为登记不做。
+
+> 源码锚点：`present cost` 计时、呈现表面选择（`create_window_parts`/`SoftbufferSurface`）与 `render_scale`
+> 封顶见 `huiyu-gui-core/src/window/window.rs`；软渲光栅 + 脏区拷贝见
+> `huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs`（`render_to_buffer`）；softbuffer 后端差异见
+> `~/.cargo/.../softbuffer-0.4.8/src/backends/{cg.rs, win32.rs}`；桌面建窗装配见
+> `huiyu-gui-platform-desktop/src/handler.rs`（`render_scale: 1.0` 两处硬编码）。
 
 ---
 
