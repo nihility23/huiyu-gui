@@ -2921,9 +2921,21 @@ impl WidgetFactory {
         }
 
         // 阶段3：克隆组件树并把解析值写回布局属性；按真实窗口尺寸重算整树布局。
+        // 须与 navigate/resize/update_region 同口径应用常驻层内缩：win_w/win_h 为整窗尺寸，
+        // 若直接按整窗定位，布局绑定重排（如切 `.ui` 改 preview_panel_width 引发的整树重建）
+        // 会把内容铺回 x=0 盖住停靠侧常驻导航条。无常驻锚点时退化为普通整窗定位（零回归）。
         let mut substituted = components;
         Self::substitute_layout_attrs(&mut substituted, &resolved);
-        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(&substituted, win_w, win_h);
+        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        let new_layouts = if anchors.is_empty() {
+            huiyu_gui_ui::tree::locate::locate_with_size(&substituted, win_w, win_h)
+        } else {
+            let (dx, dy, aw, ah) =
+                crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
+            let mut l = huiyu_gui_ui::tree::locate::locate_with_size(&substituted, aw.max(1.0) as u32, ah.max(1.0) as u32);
+            crate::ui::persistent_layer::inset_layouts_multi(&mut l, (dx, dy));
+            l
+        };
 
         // 阶段4：整树重建（内部获取 VIEW 写锁 + widget 锁：重排容器内部、保留交互状态、
         // request_full_render 全量重绘）。substituted 内布局属性已是具体值，非布局字段绑定仍
