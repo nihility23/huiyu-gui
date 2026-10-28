@@ -2883,6 +2883,65 @@ impl Table {
 // ======================== 6. Widget trait 实现 ========================
 
 impl Widget for Table {
+    // ===== M15 A3 拖拽行级能力：Table 是行级拖拽源 + 行级落点 =====
+    fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        if y <= self.y + self.header_height || self.row_height <= 0.0 {
+            return None;
+        }
+        let relative_y = y - self.y - self.header_height + self.scroll_offset_y;
+        if relative_y < 0.0 {
+            return None;
+        }
+        let row = (relative_y / self.row_height).floor() as usize;
+        let item = self.data.get(row)?;
+        let display = item.display_value();
+        let row_y = self.y + self.header_height + row as f32 * self.row_height - self.scroll_offset_y;
+        Some((row, display, (self.x, row_y, self.width, self.row_height)))
+    }
+    fn drag_item_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.data.get(index).map(|item| item.clone_any())
+    }
+    fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        let top = self.y + self.header_height;
+        if y < top {
+            return Some(0);
+        }
+        if self.row_height <= 0.0 {
+            return Some(self.data.len());
+        }
+        let rel = (y - top + self.scroll_offset_y) / self.row_height;
+        let idx = rel.floor().max(0.0) as usize;
+        Some(idx.min(self.data.len()))
+    }
+    fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let y = self.y + self.header_height + index as f32 * self.row_height - self.scroll_offset_y;
+        Some((self.x, y - 1.0, self.width, 2.0))
+    }
+    fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
+        let top = self.y + self.header_height;
+        if x < self.x || x > self.x + self.width || y < top || y > self.y + self.height {
+            return false;
+        }
+        let edge = 24.0;
+        let before = self.scroll_offset_y;
+        self.cancel_scroll_anim(false);
+        if y < top + edge {
+            self.scroll_offset_y = (self.scroll_offset_y - self.row_height).max(0.0);
+        } else if y > self.y + self.height - edge {
+            let max = self.get_max_scroll_offset_y();
+            self.scroll_offset_y = (self.scroll_offset_y + self.row_height).min(max);
+        } else {
+            return false;
+        }
+        (self.scroll_offset_y - before).abs() > 0.01
+    }
+
     fn render(&self, render: &mut dyn Render) {
         let has_data = !self.data.is_empty();
         let has_template = self.row_layout_template.is_some();

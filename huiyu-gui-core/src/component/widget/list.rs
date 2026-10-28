@@ -1221,6 +1221,50 @@ impl List {
 impl Widget for List {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
+
+    // ===== M15 A3 拖拽行级能力：List 是行级拖拽源 + 行级落点 =====
+    fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        let idx = self.get_clicked_item_index(x, y)?;
+        let text = self.get_item_display_value(idx).unwrap_or_default();
+        let item_y = self.y + idx as f32 * self.item_height - self.scroll_offset;
+        Some((idx, text, (self.x, item_y, self.width, self.item_height)))
+    }
+    fn drag_item_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.get_item_cloned_any(index)
+    }
+    fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        if self.item_count == 0 || self.item_height <= 0.0 {
+            return Some(0);
+        }
+        let rel = (y - self.y + self.scroll_offset) / self.item_height;
+        let idx = rel.floor().max(0.0) as usize;
+        Some(idx.min(self.item_count))
+    }
+    fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let y = self.y + index as f32 * self.item_height - self.scroll_offset;
+        Some((self.x, y - 1.0, self.width, 2.0))
+    }
+    fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return false;
+        }
+        let edge = 24.0;
+        let before = self.scroll_offset;
+        self.cancel_scroll_anim();
+        if y < self.y + edge {
+            self.scroll_offset = (self.scroll_offset - self.item_height).max(0.0);
+        } else if y > self.y + self.height - edge {
+            let max = self.get_max_scroll_offset();
+            self.scroll_offset = (self.scroll_offset + self.item_height).min(max);
+        } else {
+            return false;
+        }
+        (self.scroll_offset - before).abs() > 0.01
+    }
+
     fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 

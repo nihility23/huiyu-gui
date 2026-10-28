@@ -11,6 +11,25 @@ VLayout {
     Divider { width: match_parent height: 12px orientation: horizontal style: dashed color: #c0c4cc }
     Label { text: "点线：" font-size: 14px color: #909399 width: match_parent height: 24px }
     Divider { width: match_parent height: 12px orientation: horizontal style: dotted color: #c0c4cc }
-    Label { text: "可拖拽分割条：" font-size: 14px color: #909399 width: match_parent height: 24px }
-    Splitter { width: match_parent height: 200px split-ratio: 0.5 orientation: horizontal }
+    Label { text: "可拖拽双面板分栏（内嵌子件）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Splitter { width: match_parent height: 180px direction: horizontal ratio: 0.5 min-ratio: 0.2 max-ratio: 0.8
+        SplitterPanel {
+            TextArea { width: match_parent height: match_parent text: "左侧面板：可拖拽中间分隔条改变宽度；双击分隔条复位" }
+        }
+        SplitterPanel {
+            TextArea { width: match_parent height: match_parent text: "右侧面板内容" }
+        }
+    }
+    Label { text: "S2 三面板横分（两条分隔条，各自独立拖拽、双击复位）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Splitter { width: match_parent height: 200px direction: horizontal
+        SplitterPanel { min-width: 120px
+            Label { text: "面板 A（min-width 120px）" width: match_parent height: 24px color: #1f2329 }
+        }
+        SplitterPanel { min-width: 120px
+            Label { text: "面板 B（min-width 120px）" width: match_parent height: 24px color: #1f2329 }
+        }
+        SplitterPanel { min-width: 120px
+            Label { text: "面板 C" width: match_parent height: 24px color: #1f2329 }
+        }
+    }
 }

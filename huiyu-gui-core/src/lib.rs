@@ -35,6 +35,8 @@ pub mod component;
 pub mod ui;
 pub mod theme;
 pub mod platform;
+/// M9·A2 组件元数据注册表（catalog）：工具箱/属性面板派生元数据 + 一致性门禁。
+pub mod catalog;
 
 // 3D 渲染子系统与视口收集器已外迁至 render-wgpu 后端（feature "3d" 透传开 render-wgpu/3d）；
 // 此处重导出保持 `crate::render3d::…` 旧路径可用（Scene3D 组件 / GpuPresent 接线点）。

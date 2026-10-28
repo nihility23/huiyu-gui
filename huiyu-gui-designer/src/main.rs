@@ -14,6 +14,7 @@
 
 mod device;
 mod design;
+mod canvas;
 mod project;
 mod view;
 

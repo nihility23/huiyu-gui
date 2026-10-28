@@ -32,6 +32,67 @@ pub struct OverlayEntry {
     pub bounds: (f32, f32, f32, f32), // (x, y, width, height)
 }
 
+/// M15 拖拽幽灵影像（Ghost）：拖拽进行中跟随光标、以半透明矩形 + 行文本预览被拖起项。
+/// 仅在 `DragCoordinator` 处于 Active 时由 [`WidgetRegistry::render_overlays`] 绘制。
+pub struct DragGhost {
+    /// 幽灵宽（取源行矩形宽）
+    pub w: f32,
+    /// 幽灵高（取源行矩形高）
+    pub h: f32,
+    /// 预览文本（行显示值）
+    pub label: String,
+    /// 当前光标窗口坐标（幽灵左上角从此偏移）
+    pub cursor: (f32, f32),
+}
+
+impl DragGhost {
+    /// 在 Overlay 层绘制幽灵：半透明圆角底 + 主色左边条 + 文本。
+    pub fn render(&self, render: &mut dyn Render) {
+        use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+        use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+        use huiyu_gui_graphics::basic_shape::text::Text;
+        use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+        use huiyu_gui_ui::style::color::Color;
+        use huiyu_gui_ui::style::color_style::ColorStyle;
+        use huiyu_gui_ui::style::font::Font;
+
+        let theme = crate::theme::get_theme();
+        // 光标右下偏移一点，避免被指针盖住；宽取行宽但封顶不超窗口。
+        let gx = (self.cursor.0 + 12.0).min(self.window_width_clamp(render));
+        let gy = self.cursor.1 + 12.0;
+        let gw = self.w.min(240.0).max(60.0);
+        let gh = self.h.max(18.0).min(48.0);
+
+        // 半透明底（主题 surface 色 + alpha）
+        let bg = Color::rgba(theme.surface_color.red, theme.surface_color.green, theme.surface_color.blue, 200);
+        let bg_rect = Rectangle::new(gx as i32, gy as i32, gw as i32, gh as i32);
+        let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
+
+        // 主色左边条
+        let strip = Color::rgba(theme.primary_color.red, theme.primary_color.green, theme.primary_color.blue, 220);
+        let strip_rect = Rectangle::new(gx as i32, gy as i32, 4, gh as i32);
+        let strip_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(strip)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_attr)));
+
+        // 预览文本
+        if !self.label.is_empty() {
+            let ts = 13.0;
+            let ty = gy + (gh - ts) / 2.0;
+            let txt = Text::new((gx + 10.0) as i32, ty as i32, self.label.clone())
+                .with_font(Font::new(theme.font_family.clone(), ts));
+            let fg = Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 230);
+            let tattr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(fg)));
+            render.draw_shape(Shape::Text(ShapeAttr(txt, tattr)));
+        }
+    }
+
+    /// 幽灵绘制时用于夹取右界的窗口宽（从 render 侧无直接访问，取一个足够大的软上限）。
+    fn window_width_clamp(&self, _render: &mut dyn Render) -> f32 {
+        f32::MAX / 2.0
+    }
+}
+
 /// 独立的通知 Overlay（不依赖 UI 声明的 Notification widget）
 /// 通过 App::notification() 全局 API 触发
 pub struct NotificationOverlay {
@@ -253,6 +314,58 @@ pub trait Widget: Send {
     /// 无需在每个 tag 分支手写 `widget.id = id`。默认 no-op，与 `dsl_id` 成对覆写。
     fn set_dsl_id(&mut self, _id: &str) {}
 
+    // ===== M15 A3 拖拽（DnD）行级能力协议（默认不参与，List/Tree/Table/Tab 覆写）=====
+
+    /// 命中窗口坐标 `(x,y)` 处的**可拖拽行/项**：返回 `(行索引, 显示文本, 该行屏幕矩形)`。
+    /// 默认 `None`——整块作为单一拖拽源（无行级概念）。List/Tree/Table/Tab 覆写后，
+    /// 注册表总线据此用 `on_press_with_item` 携带行索引/文本，并按矩形绘制幽灵影像。
+    fn hit_drag_item(&self, _x: f32, _y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        None
+    }
+
+    /// 取第 `index` 行的**完整数据**（类型擦除），供 `@drop` 回调 downcast 回原结构体。
+    /// 默认 `None`。List/Tree/Table 等持有 `Vec<Box<dyn ListItemData>>` 的组件覆写。
+    fn drag_item_any(&self, _index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        None
+    }
+
+    /// 作为**放置落点**：给定窗口坐标 `(x,y)` 返回插入行索引（`0..=count`）。
+    /// 默认 `None`——落点无行级插入位（整块接收）。覆写后 `@dragover`/`@drop` 的
+    /// `item_index` 携带该插入位，供回调与插入指示线使用。
+    fn drop_index_at(&self, _x: f32, _y: f32) -> Option<usize> {
+        None
+    }
+
+    /// 拖拽悬停本组件**边缘**时步进自动滚动（边缘自动滚动，tick/移动驱动）：
+    /// 传入当前光标窗口坐标，命中上/下（或左/右）边缘带时滚动一小步，返回是否发生变化（需重绘）。
+    /// 默认 `false`。List/Tree/Table/ScrollView 等可滚动组件覆写。
+    fn drag_edge_scroll(&mut self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// 作为**放置落点**时第 `index` 插入位对应的**插入指示线矩形**（组件自身坐标系 `(x,y,w,h)`，
+    /// 通常为一条薄横带）。默认 `None`（无行级插入线）。List/Tree/Table/Tab 覆写后由注册表
+    /// 换算到屏幕坐标在 Overlay 层绘线。命中 drilled 内部子件时，注册表按 [`drag_inner_hit`] 返回
+    /// 的偏移把该矩形平移回屏幕坐标。
+    fn drag_insert_rect(&self, _index: usize) -> Option<(f32, f32, f32, f32)> {
+        None
+    }
+
+    /// 是否含**内部可拖拽/落点子件**、需注册表下钻命中的容器（ScrollView/Tab）。
+    /// 默认 `false`。覆写后容器经 [`drag_inner_hit`](Widget::drag_inner_hit) 交出命中的内部子件。
+    fn has_drag_inner(&self) -> bool {
+        false
+    }
+
+    /// 下钻：容器把落在窗口绝对坐标 `(x,y)` 的**内部子件**中命中且面积最小者交出，返回
+    /// `(子件 id, 该子件, (dx, dy))`。内部子件持久位置处于**内容空间**（含容器原点、不含滚动），
+    /// 注册表须以 `(x + dx, y + dy)` 喂给该子件的 `hit_drag_item`/`drop_index_at`/`drag_edge_scroll`
+    /// 才能正确命中（ScrollView 的 `dx=scroll_offset_x, dy=scroll_offset`，Tab 的 `dx=0, dy=scroll_offset`）。
+    /// 默认 `None`（无内部下钻）。ScrollView/TabControl 覆写遍历其缓存子件。
+    fn drag_inner_hit(&self, _x: f32, _y: f32) -> Option<(u64, std::sync::Arc<std::sync::Mutex<Box<dyn Widget>>>, (f32, f32))> {
+        None
+    }
+
     /// 根据属性名设置属性值（用于 {{}} 绑定）
     /// 默认实现走公共兜底（width/height），各组件可覆盖以先委托派生宏 set_bound_attr
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -376,6 +489,20 @@ pub struct WidgetRegistry {
     /// 该 id 已在 `callback_handlers` 里以 (合成 id, GlobalKeyDown)->处理函数名 登记，
     /// 因而无需组件实体即可路由到 View 的 `#[callback]` 方法。
     global_shortcuts: Vec<(String, u64)>,
+    /// M15 A2 内部拖拽（DnD）会话协调器（复用 A1 `DragCoordinator`），独立于各组件自理拖拽。
+    drag: crate::event::drag::DragCoordinator,
+    /// M15 A2 当前命中的放置落点 id（供 Overlay 幽灵/落点高亮；每帧移动刷新）。
+    drag_last_target: Option<u64>,
+    /// M15 A2 声明为可拖拽源的组件 id（A3 DSL `draggable` 经双路径填充）。
+    draggable_ids: HashSet<u64>,
+    /// M15 A2 声明为放置落点的组件 id（A3 DSL `drop-target` 经双路径填充）。
+    drop_target_ids: HashSet<u64>,
+    /// M15 拖拽幽灵影像状态（Active 时随光标更新、抬起/取消清空）。None 表示无行级预览。
+    drag_ghost: Option<DragGhost>,
+    /// M15 A3 拖拽源行的完整数据（类型擦除），按下时快照、`@drop` 事件携带供 downcast。
+    drag_source_any: Option<Box<dyn std::any::Any + Send + Sync>>,
+    /// M15 拖拽插入指示线矩形（屏幕坐标 `(x,y,w,h)`）：拖拽悬停行级落点时刷新，Overlay 绘横线。
+    drag_insert_rect: Option<(f32, f32, f32, f32)>,
 }
 
 impl WidgetRegistry {
@@ -409,6 +536,13 @@ impl WidgetRegistry {
             global_keydown_widgets: HashSet::new(),
             global_keyup_widgets: HashSet::new(),
             global_shortcuts: Vec::new(),
+            drag: crate::event::drag::DragCoordinator::new(),
+            drag_last_target: None,
+            draggable_ids: HashSet::new(),
+            drop_target_ids: HashSet::new(),
+            drag_ghost: None,
+            drag_source_any: None,
+            drag_insert_rect: None,
         }
     }
 
@@ -446,6 +580,18 @@ impl WidgetRegistry {
             if !self.widgets.contains_key(&d) {
                 self.dragging_widget_id = None;
             }
+        }
+        // M15 A2：销毁的组件若登记为拖拽源/落点则移除；拖拽源被销毁时复位状态机，避免引用失效 id。
+        for id in ids {
+            self.draggable_ids.remove(id);
+            self.drop_target_ids.remove(id);
+        }
+        if self.drag.source_id().map(|s| !self.widgets.contains_key(&s)).unwrap_or(false) {
+            self.drag.reset();
+            self.drag_last_target = None;
+            self.drag_ghost = None;
+            self.drag_source_any = None;
+            self.drag_insert_rect = None;
         }
     }
 
@@ -499,6 +645,13 @@ impl WidgetRegistry {
         self.mouse_ids = RefCell::new(None);
         self.mouse_area_hover = None;
         self.dragging_widget_id = None;
+        self.drag.reset();
+        self.drag_last_target = None;
+        self.draggable_ids.clear();
+        self.drop_target_ids.clear();
+        self.drag_ghost = None;
+        self.drag_source_any = None;
+        self.drag_insert_rect = None;
     }
 
     /// 返回需要处理鼠标移动的 widget id 列表（懒计算并缓存）。
@@ -571,6 +724,19 @@ impl WidgetRegistry {
 
     /// 设置指定 widget 的属性值（用于 {{}} 绑定），并标记为脏
     pub fn set_widget_attr(&mut self, id: u64, attr_name: &str, value: &str) {
+        // M15 A3 运行期双路径：`draggable`/`drop-target` 是注册表级 DnD 能力位（不属组件字段），
+        // 在此拦截并写入能力集合（供 `{{field}}` 绑定驱动），不下发给组件（组件 set_attr 对其无感）。
+        match attr_name {
+            "draggable" => {
+                self.set_draggable(id, matches!(value.trim(), "true" | "1" | "on"));
+                return;
+            }
+            "drop-target" => {
+                self.set_drop_target(id, matches!(value.trim(), "true" | "1" | "on"));
+                return;
+            }
+            _ => {}
+        }
         if let Some(widget_ptr) = self.widgets.get(&id) {
             let mut float_visible: Option<bool> = None;
             let mut speed_dial_visible: Option<bool> = None;
@@ -650,6 +816,13 @@ impl WidgetRegistry {
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     if scroll.set_inner_widget_attr(id, attr_name, value) {
                         // 内部子组件重绘由该 ScrollView 的渲染路径驱动，需把容器本身登记为脏
+                        self.dirty_widgets.insert(*sid);
+                        return;
+                    }
+                }
+                // Splitter：S1 兜底——id 可能是其面板内部子件（不进主注册表），穿透设置并标脏容器
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.set_inner_widget_attr(id, attr_name, value) {
                         self.dirty_widgets.insert(*sid);
                         return;
                     }
@@ -1630,6 +1803,27 @@ impl WidgetRegistry {
         for entry in &self.overlay_entries {
             (entry.render_fn)(render);
         }
+        // M15 拖拽插入指示线 + 幽灵影像：仅在拖拽 Active 时绘制。
+        if self.drag.is_active() {
+            // 插入线：行级落点插入位绘一条主色细带（纵向列表/表格=高 2 横线，横向标签条=宽 2 竖线）。
+            if let Some((lx, ly, lw, lh)) = self.drag_insert_rect {
+                if lw > 0.0 && lh > 0.0 {
+                    use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+                    use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+                    use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+                    use huiyu_gui_ui::style::color::Color;
+                    use huiyu_gui_ui::style::color_style::ColorStyle;
+                    let theme = crate::theme::get_theme();
+                    let c = Color::rgba(theme.primary_color.red, theme.primary_color.green, theme.primary_color.blue, 235);
+                    let rect = Rectangle::new(lx as i32, ly as i32, lw.max(1.0) as i32, lh.max(1.0) as i32);
+                    let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
+                }
+            }
+            if let Some(ghost) = &self.drag_ghost {
+                ghost.render(render);
+            }
+        }
     }
 
     /// 检测 Overlay 层是否被点击
@@ -1816,6 +2010,12 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                // S1：Splitter 聚焦子件（内部持有的 Input/TextArea）
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.has_focused_input() {
+                        return true;
+                    }
+                }
                 if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
                     if dialog.is_visible && dialog.has_focused_input() {
                         return true;
@@ -1865,6 +2065,11 @@ impl WidgetRegistry {
                 }
                 if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
                     let m = scroll.ime_mode();
+                    if m != 0 { mode = m; break; }
+                }
+                // S1：Splitter 聚焦子件的软键盘类型
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    let m = splitter.ime_mode();
                     if m != 0 { mode = m; break; }
                 }
                 if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
@@ -1929,6 +2134,12 @@ impl WidgetRegistry {
                     }
                 } else if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     if scroll.tick_cursor() {
+                        changed = true;
+                        self.dirty_widgets.insert(*id);
+                    }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // S1：Splitter 子件由自身 render 绘制，光标闪烁标脏重绘即可
+                    if splitter.tick_cursor() {
                         changed = true;
                         self.dirty_widgets.insert(*id);
                     }
@@ -3098,10 +3309,15 @@ impl WidgetRegistry {
                         }
                         if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                             use crate::operation::clickable::Clickable;
+                            // S3：按下仅起始拖拽、不再发 @change（改由拖拽发 @input、抬起发 @change）。
+                            // S1：未命中分隔条 → 下钻面板子件分发交互。
                             if splitter.handle_mouse_click(x, y) {
                                 self.dirty_widgets.insert(*id);
-                                events.push(Event::new(EventType::Change, *id).with_value(splitter.split_ratio));
+                            } else if splitter.hit_content_child(x, y, render) {
+                                self.dirty_widgets.insert(*id);
+                                self.needs_full_render = true;
                             }
+                            events.extend(splitter.take_pending_events());
                         }
                         if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
                             if let Some((cy, cm, cd)) = calendar.handle_click(x, y) {
@@ -3692,6 +3908,10 @@ impl WidgetRegistry {
             }
         }
 
+        // M15 A2 拖拽总线：命中可拖拽源（A3 声明 draggable 才会命中）→登记待拖候选。
+        // 实际 DragStart 越过阈值后经 handle_mouse_drag 发出；无源时 hit_draggable 返回 None，零影响。
+        self.drag_begin_at(x, y);
+
         events
 
     }
@@ -3739,6 +3959,28 @@ impl WidgetRegistry {
         found
     }
 
+    /// 只读探测：本注册表内是否存在属于 `group` 选组、且 `active_value == key` 的按钮。
+    ///
+    /// 供常驻层多例高亮（M18·D3）做**成员资格守卫**——[`set_active_by_key`] 会把该 registry 内
+    /// 所有同组按钮按「是否等于 key」整体设值，施加到一条不含该 key 的 rail 上会清空其当前高亮。
+    /// 故同步前先用本函数判定「这条 rail 是否真的拥有该高亮项」，只对有者施加，使各 rail 高亮互不污染。
+    pub fn has_active_key(&self, group: &str, key: &str) -> bool {
+        self.widgets.values().any(|widget| {
+            widget
+                .lock()
+                .ok()
+                .and_then(|w| {
+                    w.as_any()
+                        .downcast_ref::<crate::component::widget::button::Button>()
+                        .map(|btn| {
+                            btn.active_group.as_deref() == Some(group)
+                                && btn.active_value.as_deref() == Some(key)
+                        })
+                })
+                .unwrap_or(false)
+        })
+    }
+
     /// 复位所有 List（顶层独立 + ScrollView 内嵌套）的待提交点击。由 handle_mouse_click
     /// 在每次按下起始处调用，保证只有本轮按下的 List 会持有 pending。
     pub fn reset_all_list_pending(&mut self) {
@@ -3777,8 +4019,288 @@ impl WidgetRegistry {
         events
     }
 
+    /// M15 A2：设置某组件的内部拖拽（DnD）能力位。A3 DSL 经 `create_widget`（静态字面量）
+    /// 与 `set_attr`（运行期 `{{}}`）**两处都接**调用——`draggable` 使其成为可拖拽源、
+    /// `drop-target` 使其成为放置落点（遵循 ReadMe §11.3 双路径铁律）。
+    pub fn set_drag_caps(&mut self, id: u64, draggable: bool, drop_target: bool) {
+        self.set_draggable(id, draggable);
+        self.set_drop_target(id, drop_target);
+    }
+
+    /// M15 A3：单独设置可拖拽源位（运行期 `draggable` 绑定经 `set_widget_attr` 拦截调用）。
+    pub fn set_draggable(&mut self, id: u64, v: bool) {
+        if v { self.draggable_ids.insert(id); } else { self.draggable_ids.remove(&id); }
+    }
+
+    /// M15 A3：单独设置放置落点位（运行期 `drop-target` 绑定经 `set_widget_attr` 拦截调用）。
+    pub fn set_drop_target(&mut self, id: u64, v: bool) {
+        if v { self.drop_target_ids.insert(id); } else { self.drop_target_ids.remove(&id); }
+    }
+
+    /// 命中面积最小的可拖拽源（便于命中嵌套容器内的源）。
+    fn hit_draggable(&self, x: f32, y: f32) -> Option<u64> {
+        self.hit_smallest_in(&self.draggable_ids, x, y)
+    }
+
+    /// 命中面积最小的放置落点。
+    fn hit_drop_target(&self, x: f32, y: f32) -> Option<u64> {
+        self.hit_smallest_in(&self.drop_target_ids, x, y)
+    }
+
+    /// 在 `ids` 中命中包含 (x,y) 且面积最小的组件 id（先取矩形命中的最小者，倾向内层落点）。
+    fn hit_smallest_in(&self, ids: &HashSet<u64>, x: f32, y: f32) -> Option<u64> {
+        let mut best: Option<(u64, f32)> = None;
+        for &id in ids {
+            if let Some(w) = self.widgets.get(&id) {
+                if let Ok(ww) = w.lock() {
+                    let (wx, wy) = ww.get_position();
+                    let (pw, ph) = ww.get_size();
+                    if x >= wx && x <= wx + pw && y >= wy && y <= wy + ph {
+                        let area = pw * ph;
+                        if best.map(|(_, a)| area < a).unwrap_or(true) {
+                            best = Some((id, area));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    /// 解析顶层组件 `top_id` 在窗口绝对坐标 (x,y) 的**行级源命中**：优先自身 `hit_drag_item`；
+    /// 若为容器（`has_drag_inner`）则下钻内部命中子件，按其偏移 (dx,dy) 折算到内容空间再取行级。
+    /// 返回 `(行索引, 文本, 行矩形(组件自身空间), 完整数据)`。
+    fn resolve_drag_item(
+        &self,
+        top_id: u64,
+        x: f32,
+        y: f32,
+    ) -> Option<(usize, String, (f32, f32, f32, f32), Option<Box<dyn std::any::Any + Send + Sync>>)> {
+        let w = self.widgets.get(&top_id)?;
+        let ww = w.lock().ok()?;
+        if let Some((i, t, r)) = ww.hit_drag_item(x, y) {
+            return Some((i, t, r, ww.drag_item_any(i)));
+        }
+        if ww.has_drag_inner() {
+            if let Some((_iid, inner, (dx, dy))) = ww.drag_inner_hit(x, y) {
+                if let Ok(iw) = inner.lock() {
+                    if let Some((i, t, r)) = iw.hit_drag_item(x + dx, y + dy) {
+                        return Some((i, t, r, iw.drag_item_any(i)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 解析顶层落点 `top_id` 在 (x,y) 的**插入行索引**（自身优先，容器下钻内部子件并按偏移折算）。
+    fn resolve_drop_index(&self, top_id: u64, x: f32, y: f32) -> Option<usize> {
+        let w = self.widgets.get(&top_id)?;
+        let ww = w.lock().ok()?;
+        if let Some(idx) = ww.drop_index_at(x, y) {
+            return Some(idx);
+        }
+        if ww.has_drag_inner() {
+            if let Some((_iid, inner, (dx, dy))) = ww.drag_inner_hit(x, y) {
+                if let Ok(iw) = inner.lock() {
+                    if let Some(idx) = iw.drop_index_at(x + dx, y + dy) {
+                        return Some(idx);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 解析顶层落点 `top_id` 在 (x,y) 的插入位，返回 `(插入索引, 屏幕坐标插入线矩形)`。
+    /// 组件报告的矩形处于其自身（内容）空间，下钻时按容器偏移 (dx,dy) 折算回屏幕（减去偏移）。
+    /// 无行级插入位时返回 `None`（整块接收，不画线）。
+    fn resolve_drop_hint(&self, top_id: u64, x: f32, y: f32) -> Option<(usize, (f32, f32, f32, f32))> {
+        let w = self.widgets.get(&top_id)?;
+        let ww = w.lock().ok()?;
+        if let Some(idx) = ww.drop_index_at(x, y) {
+            let rect = ww.drag_insert_rect(idx);
+            return rect.map(|r| (idx, r));
+        }
+        if ww.has_drag_inner() {
+            if let Some((_iid, inner, (dx, dy))) = ww.drag_inner_hit(x, y) {
+                if let Ok(iw) = inner.lock() {
+                    if let Some(idx) = iw.drop_index_at(x + dx, y + dy) {
+                        // 内容空间矩形 → 屏幕坐标：减去容器滚动偏移。
+                        if let Some((rx, ry, rw, rh)) = iw.drag_insert_rect(idx) {
+                            return Some((idx, (rx - dx, ry - dy, rw, rh)));
+                        }
+                        return Some((idx, (0.0, 0.0, 0.0, 0.0)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 对组件 `id`（或其下钻内部命中子件）执行边缘自动滚动，返回是否发生滚动（需重绘）。
+    fn edge_scroll(&mut self, id: u64, x: f32, y: f32) -> bool {
+        // 先取顶层自身能否滚；否则释放锁后再取内部子件（避免持锁跨件加锁）。
+        let inner: Option<(WidgetPtr, (f32, f32))> = match self.widgets.get(&id) {
+            Some(w) => match w.lock() {
+                Ok(mut ww) => {
+                    if ww.drag_edge_scroll(x, y) {
+                        return true;
+                    }
+                    if ww.has_drag_inner() {
+                        ww.drag_inner_hit(x, y).map(|(_, p, off)| (p, off))
+                    } else {
+                        None
+                    }
+                }
+                Err(_) => None,
+            },
+            None => None,
+        };
+        if let Some((p, (dx, dy))) = inner {
+            if let Ok(mut iw) = p.lock() {
+                if iw.drag_edge_scroll(x + dx, y + dy) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// M15 A2 拖拽总线·按下：命中可拖拽源则进入待拖（不消费点击，组件自身按下逻辑照常）。
+    /// A3：若源为行级组件（List/Tree/Table/Tab）或含行级的容器，携带行索引/文本与完整数据快照。
+    pub fn drag_begin_at(&mut self, x: f32, y: f32) {
+        if let Some(src) = self.hit_draggable(x, y) {
+            match self.resolve_drag_item(src, x, y) {
+                Some((idx, text, (_rx, _ry, rw, rh), any)) => {
+                    self.drag_ghost = Some(DragGhost { w: rw, h: rh, label: text.clone(), cursor: (x, y) });
+                    self.drag_source_any = any;
+                    self.drag.on_press_with_item(x, y, src, Some(idx), Some(text));
+                }
+                None => {
+                    self.drag_ghost = None;
+                    self.drag_source_any = None;
+                    self.drag.on_press(x, y, src);
+                }
+            }
+        }
+    }
+
+    /// M15 A2 拖拽总线·移动：喂协调器，产出本步 DnD 事件。
+    /// DragStart 路由到源；DragOver 命中落点时路由到落点并携插入行索引（供高亮/插入线），未命中则不发。
+    /// 同时对命中落点驱动**边缘自动滚动**。未起拖时 phase=Idle→返回空（零回归）。
+    pub fn drag_move_events(&mut self, x: f32, y: f32) -> Vec<Event> {
+        if self.drag.phase() == crate::event::drag::DragPhase::Idle {
+            return Vec::new();
+        }
+        // 幽灵跟随光标（Pending 阶段不绘制，无影响）。
+        if let Some(g) = self.drag_ghost.as_mut() {
+            g.cursor = (x, y);
+        }
+        let target = self.hit_drop_target(x, y);
+        self.drag_last_target = target;
+        // 边缘自动滚动：光标悬停可滚动落点边缘时步进，标脏供重绘。
+        if let Some(t) = target {
+            if self.edge_scroll(t, x, y) {
+                self.dirty_widgets.insert(t);
+            }
+            // 刷新插入指示线（行级落点才有；无行级插入位→不画线）。
+            self.drag_insert_rect = self.resolve_drop_hint(t, x, y).map(|(_, r)| r);
+        } else {
+            self.drag_insert_rect = None;
+        }
+        match self.drag.on_move(x, y) {
+            Some(mut e) => {
+                if e.event_type == EventType::DragOver {
+                    match target {
+                        Some(t) => {
+                            e.widget_id = t;
+                            if let Some(idx) = self.resolve_drop_index(t, x, y) {
+                                e = e.with_item_index(idx);
+                            }
+                            vec![e]
+                        }
+                        None => Vec::new(),
+                    }
+                } else {
+                    vec![e]
+                }
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// M15 A2 拖拽总线·释放：命中落点产出 Drop（路由到落点，携插入索引与源行完整数据），
+    /// 否则 DragEnd（路由到源）；未起拖为空。同时清理幽灵与数据快照。
+    pub fn drag_release_events(&mut self, x: f32, y: f32) -> Vec<Event> {
+        if self.drag.phase() == crate::event::drag::DragPhase::Idle {
+            self.drag_ghost = None;
+            self.drag_source_any = None;
+            self.drag_insert_rect = None;
+            return Vec::new();
+        }
+        let target = self.hit_drop_target(x, y).or(self.drag_last_target);
+        let ev = self.drag.on_release(x, y, target.is_some());
+        self.drag_last_target = None;
+        self.drag_ghost = None;
+        self.drag_insert_rect = None;
+        let any = self.drag_source_any.take();
+        match ev {
+            Some(mut e) => {
+                if e.event_type == EventType::Drop {
+                    if let Some(t) = target {
+                        e.widget_id = t;
+                        if let Some(idx) = self.resolve_drop_index(t, x, y) {
+                            e = e.with_item_index(idx);
+                        }
+                    }
+                    if let Some(a) = any {
+                        e = e.with_item_any(a);
+                    }
+                }
+                vec![e]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// M15 A2 拖拽总线·取消（Escape / 移出窗口）：进行中转 DragEnd 收尾（路由到源），否则空。
+    pub fn drag_cancel_events(&mut self) -> Vec<Event> {
+        self.drag_last_target = None;
+        self.drag_ghost = None;
+        self.drag_insert_rect = None;
+        self.drag_source_any = None;
+        self.drag.on_cancel().map(|e| vec![e]).unwrap_or_default()
+    }
+
+    /// M15·B3 OS 文件拖放：把文件绝对路径列表投递到当前光标位置命中的放置落点（`drop-target`），
+    /// 派发 `@drop`（`item_data` 为换行拼接的路径文本，`item_data_any` 为 `Vec<String>` 供 downcast）。
+    /// 未命中落点则忽略（外部拖放无应用内源，不产 DragEnd）。
+    pub fn handle_file_drop(&mut self, x: f32, y: f32, files: Vec<String>) -> Vec<Event> {
+        let Some(target) = self.hit_drop_target(x, y) else { return Vec::new(); };
+        let joined = files.join("\n");
+        let e = Event::new(EventType::Drop, target)
+            .with_value(format!("{:.1},{:.1}", x, y))
+            .with_item_data(joined)
+            .with_item_any(Box::new(files));
+        self.dirty_widgets.insert(target);
+        vec![e]
+    }
+
+    /// 当前拖拽源组件 id（供 Overlay 层绘制幽灵影像）。
+    pub fn drag_source(&self) -> Option<u64> {
+        self.drag.source_id()
+    }
+
+    /// 当前命中落点组件 id（供落点高亮/插入指示线）。
+    pub fn drag_target(&self) -> Option<u64> {
+        self.drag_last_target
+    }
+
     pub fn handle_mouse_release(&mut self, x: f32, y: f32, _render: &mut dyn Render) -> Vec<Event> {
         let mut events = Vec::new();
+        // M15 A2 拖拽总线：释放收尾——若内部 DnD 进行中产出 Drop（落点）+ DragEnd（源）。
+        events.extend(self.drag_release_events(x, y));
         // SpeedDial 释放收尾需在循环外重注册 Overlay（循环持有 self.widgets 借用，
         // 不能中途调用 &mut self 的 register_overlay），故先收集待注册条目。
         let mut sd_reregister: Vec<OverlayEntry> = Vec::new();
@@ -3836,6 +4358,14 @@ impl WidgetRegistry {
                     if splitter.is_dragging {
                         use crate::operation::clickable::Clickable;
                         splitter.handle_mouse_release();
+                        self.dirty_widgets.insert(*id);
+                        // S3：抬起派发 @change（定值）——拖拽结束后的最终比例。
+                        events.push(Event::new(EventType::Change, *id).with_value(splitter.split_ratio));
+                    }
+                    // S1：子件抬起复位（Button 按下态 / Input·TextArea 选区拖拽 / Slider 拖拽）+ 冒泡回收
+                    if splitter.has_children() {
+                        splitter.handle_content_mouse_release();
+                        events.extend(splitter.take_pending_events());
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -4102,6 +4632,14 @@ impl WidgetRegistry {
         // ScrollView 内部因拖桢滚动收起的 Select：需同步从 overlay_inner_sources 中同步移除
         let mut scroll_inner_unregs: Vec<u64> = Vec::new();
 
+        // M15 A2 拖拽总线：内部 DnD 识别（独立于组件自理拖拽）。未起拖时状态机 Idle→返回空，零回归。
+        {
+            let dnd = self.drag_move_events(x, y);
+            if !dnd.is_empty() {
+                events.extend(dnd);
+            }
+        }
+
         // 快速路径：如果有缓存的拖拽 widget ID，直接定位
         if let Some(drag_id) = self.dragging_widget_id {
             if let Some(widget) = self.widgets.get(&drag_id) {
@@ -4249,8 +4787,20 @@ impl WidgetRegistry {
                         if splitter.is_dragging {
                             any_dragging = true;
                             use crate::operation::hoverable::Hoverable;
+                            let old_ratio = splitter.split_ratio;
                             splitter.handle_mouse_move(x, y);
+                            // S3：拖动实时派发 @input（比例变化才发）
+                            if (splitter.split_ratio - old_ratio).abs() > 1e-4 {
+                                events.push(Event::new(EventType::Input, drag_id).with_value(splitter.split_ratio));
+                            }
                             self.dirty_widgets.insert(drag_id);
+                        } else if splitter.has_children() {
+                            // S1：未拖分隔条时，子件拖拽（Slider 滑柄 / Input·TextArea 选区）转发下钻
+                            if splitter.handle_content_drag(x, y, render) {
+                                any_dragging = true;
+                                self.dirty_widgets.insert(drag_id);
+                                events.extend(splitter.take_pending_events());
+                            }
                         }
                     }
                     // ScrollView: 滑块拖拽
@@ -4488,9 +5038,22 @@ impl WidgetRegistry {
                     if splitter.is_dragging {
                         any_dragging = true;
                         use crate::operation::hoverable::Hoverable;
+                        let old_ratio = splitter.split_ratio;
                         splitter.handle_mouse_move(x, y);
+                        // S3：拖动实时派发 @input（比例变化才发，慢速路径）
+                        if (splitter.split_ratio - old_ratio).abs() > 1e-4 {
+                            events.push(Event::new(EventType::Input, *id).with_value(splitter.split_ratio));
+                        }
                         self.dirty_widgets.insert(*id);
                         self.dragging_widget_id = Some(*id);
+                    } else if splitter.has_children() {
+                        // S1：子件拖拽转发（慢速路径）
+                        if splitter.handle_content_drag(x, y, render) {
+                            any_dragging = true;
+                            self.dirty_widgets.insert(*id);
+                            self.dragging_widget_id = Some(*id);
+                            events.extend(splitter.take_pending_events());
+                        }
                     }
                 }
                 // ScrollView: 滑块拖拽
@@ -5555,6 +6118,13 @@ impl WidgetRegistry {
                         events.extend(scroll.take_pending_events());
                     }
                 }
+                // Splitter: S1 转发字符输入到聚焦的内容子组件（Input/TextArea）
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.handle_char_input(c) {
+                        self.dirty_widgets.insert(*id);
+                        events.extend(splitter.take_pending_events());
+                    }
+                }
                 // Dialog: 转发字符输入到聚焦的内容子组件（Input/TextArea），并刷新 Overlay 面板
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.is_visible && dialog.handle_char_input(c) {
@@ -5595,6 +6165,11 @@ impl WidgetRegistry {
         
         
         let mut events = Vec::new();
+
+        // M15 A2 拖拽总线：Escape 取消进行中的内部 DnD（未在拖拽则返回空，零影响）。
+        if key == "Escape" {
+            events.extend(self.drag_cancel_events());
+        }
 
         // 优先检查展开的 filterable Select，截获键盘输入
         for (id, widget) in self.widgets.iter() {
@@ -5827,6 +6402,13 @@ impl WidgetRegistry {
                                 .with_item(row, format!("{}={}", field, value))
                                 .with_value(value));
                         }
+                    }
+                }
+                // Splitter: S1 转发按键到聚焦的内容子组件
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.handle_key_event(key, mods) {
+                        self.dirty_widgets.insert(*id);
+                        events.extend(splitter.take_pending_events());
                     }
                 }
                 // Dialog: 转发按键到聚焦的内容子组件；内容不消费 Escape 时关闭对话框
@@ -6337,6 +6919,14 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // Splitter: S1 转发 IME 预编辑到聚焦的内容子组件
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(ref t) = text {
+                        if splitter.handle_ime_preedit(t) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
                 // Dialog: 转发 IME 预编辑到聚焦的内容子组件，刷新 Overlay 面板
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if let Some(ref t) = text {
@@ -6406,6 +6996,13 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                         // 收集内部 Input IME 提交冒泡的 @input
                         events.extend(scroll.take_pending_events());
+                    }
+                }
+                // Splitter: S1 转发 IME 提交到聚焦的内容子组件
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.handle_ime_commit(text) {
+                        self.dirty_widgets.insert(*id);
+                        events.extend(splitter.take_pending_events());
                     }
                 }
                 // Dialog: 转发 IME 提交到聚焦的内容子组件，刷新 Overlay 面板
@@ -6624,6 +7221,26 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // M16·S1：Splitter 面板子件同样不进主 widgets，其文本/勾选类 {{}} 绑定需回写模型
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    for (cid, cw) in splitter.inner_widget_entries() {
+                        let field_name = match self.reverse_bindings.get(&cid) {
+                            Some(f) => f.clone(),
+                            None => continue,
+                        };
+                        if let Ok(c) = cw.lock() {
+                            if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                                result.push((field_name, input.text.clone()));
+                            } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                                result.push((field_name, ta.text.clone()));
+                            } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
+                                result.push((field_name, if cb.checked { "true".to_string() } else { String::new() }));
+                            } else if let Some(sw) = c.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
+                                result.push((field_name, if sw.checked { "true".to_string() } else { String::new() }));
+                            }
+                        }
+                    }
+                }
             }
         }
         result
@@ -6691,6 +7308,9 @@ impl WidgetRegistry {
                         drawer.find_widget_by_id(widget_id)
                     } else if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
                         fl.find_widget_by_id(widget_id)
+                    } else if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                        // M16·S1：Splitter 面板子件（如 Select/Radio/List 的 options 绑定）不进主注册表，下钻设置
+                        splitter.find_widget_by_id(widget_id)
                     } else {
                         None
                     }
@@ -6782,6 +7402,20 @@ impl WidgetRegistry {
                         return false;
                     }
                 }
+                // M16·S1：也在 Splitter 面板内部持有子件查找（List 可放入面板，data 绑定需下钻注入）
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                                list.set_data_boxed(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
             }
         }
         false
@@ -6829,6 +7463,20 @@ impl WidgetRegistry {
                 // 也在 ScrollView 的缓存 widget 中查找
                 if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
                     if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                                tree.set_data_any(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+                // M16·S1：也在 Splitter 面板内部持有子件查找（Tree 可放入面板）
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
                         drop(w);
                         if let Ok(mut inner_w) = inner_widget.lock() {
                             if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
@@ -6899,6 +7547,20 @@ impl WidgetRegistry {
                         return false;
                     }
                 }
+                // M16·S1：也在 Splitter 面板内部持有子件查找（Tree 可放入面板）
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                                tree.set_data_from_items(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
             }
         }
         tracing::debug!("[TREE_DATA] Could not find widget_id={} in any TabControl", widget_id);
@@ -6943,6 +7605,20 @@ impl WidgetRegistry {
                 // 也在 ScrollView 的缓存 widget 中查找
                 if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
                     if let Some(inner_widget) = scroll.find_widget_by_id(id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(table) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                                table.set_data_from_items(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+                // M16·S1：也在 Splitter 面板内部持有子件查找（Table 可放入面板）
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_widget) = splitter.find_widget_by_id(id) {
                         drop(w);
                         if let Ok(mut inner_w) = inner_widget.lock() {
                             if let Some(table) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
@@ -7356,6 +8032,37 @@ impl WidgetRegistry {
         }
     }
 
+    /// 收集各「数据驱动」TabControl 的动态页数据（仅经 `set_pages_from_data` 注入过的页），
+    /// 连同其当前选中索引，供整树重建后回注。静态 DSL 页随树自然重建（`data_pages_snapshot()`
+    /// 返回 None）故被过滤，绝不干预——避免把内联内容页误擦为仅标题页。
+    pub fn get_all_data_tab_pages(&self) -> Vec<(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize)> {
+        let mut result = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if let Some((pages, selected)) = tab.data_pages_snapshot() {
+                        result.push((*id, pages, selected));
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// 重建后回注各数据驱动 TabControl 的动态页并恢复选中索引。须在
+    /// [`restore_stacked_selections`] 之前调用，使选中索引在页回填完成后钳制到有效范围。
+    pub fn restore_data_tab_pages(&mut self, entries: &[(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize)]) {
+        for (widget_id, pages, selected) in entries {
+            if let Some(widget_ptr) = self.widgets.get(widget_id) {
+                if let Ok(mut w) = widget_ptr.lock() {
+                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                        tab.restore_data_pages(pages.clone(), *selected);
+                    }
+                }
+            }
+        }
+    }
+
     /// 采集各可滚组件的 `(组件 id, 纵向偏移, 横向偏移)`。
     ///
     /// 横向一并采集：resize/reload 走 clear + 整树重建，只存纵向会让 Table 横向滚动条、
@@ -7420,6 +8127,40 @@ impl WidgetRegistry {
             }
             self.apply_scroll_offset_by_id(*widget_id, *offset, *offset_x);
         }
+    }
+
+    /// M16·S1/S2：重建前快照各 Splitter 的运行期分隔边界（全部分隔条，顶层组件）。
+    /// 整树重建后新实例复位为 DSL 声明值，拖定比例不回注则最大化/resize 后面板比例丢失。
+    /// `boundaries` 为各条中心比例（长度 = 分隔条数）。
+    pub fn get_all_splitter_ratios(&self) -> Vec<(u64, Vec<f32>)> {
+        let mut result = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(sp) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    result.push((*id, sp.boundaries.clone()));
+                }
+            }
+        }
+        result
+    }
+
+    /// M16·S1/S2：重建后回注 Splitter 分隔边界。set_boundaries 逐条夹取并 relayout
+    /// 面板子件；无变化则不标脏。
+    pub fn restore_splitter_ratio(&mut self, widget_id: u64, boundaries: &[f32]) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(sp) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    let changed = sp.boundaries.len() == boundaries.len()
+                        && sp.boundaries.iter().zip(boundaries).any(|(a, b)| (a - b).abs() > 1e-4);
+                    if changed {
+                        sp.set_boundaries(boundaries);
+                        self.dirty_widgets.insert(widget_id);
+                    }
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// 按 id 写入滚动偏移：先查顶层 widgets，未命中再下钻 ScrollView 内部缓存
@@ -10364,6 +11105,18 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(max_ratio) = get_attr_float(component, "max-ratio") {
                 splitter.max_ratio = max_ratio;
+            }
+            // 样式主题化（S5）：面板底色 / 分隔条色，静态字面量显式读取（双路径铁律）
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                splitter.background_color = Some(bg);
+            }
+            if let Some(bar) = get_attr_color(component, "bar-color") {
+                splitter.bar_color = Some(bar);
+            }
+            // S1 容器化：由 DSL 子节点（SplitterPanel 或隐式前两子）构建面板子件，
+            // 子件不进主布局引擎，由 Splitter 内部持有并按当前面板矩形布局。
+            if !component.children.is_empty() {
+                splitter.build_children(&component.children);
             }
 
             tracing::debug!("Created Splitter: direction={:?}, ratio={}", splitter.direction, splitter.split_ratio);
@@ -13312,5 +14065,157 @@ mod with_widget_by_id_tests {
         assert!(!reg.with_widget_by_id::<SpeedDial, _>("", |_| {}));
         // 组件 dsl_id 为空，任何非空 id 均不命中
         assert!(!reg.with_widget_by_id::<SpeedDial, _>("nope", |_| {}));
+    }
+}
+
+/// M15 A2 拖拽总线集成单测：验证 `WidgetRegistry` 驱动 `DragCoordinator` 的跨组件落点命中
+/// 与事件路由（DragStart/End → 源，DragOver/Drop → 落点），以及无 draggable 源时的零回归。
+#[cfg(test)]
+mod dnd_bus_tests {
+    use super::*;
+    use crate::component::widget::label::Label;
+
+    /// 在注册表中放置一个可控矩形的 Label（供拖拽源/落点命中）。
+    fn place(reg: &mut WidgetRegistry, id: u64, x: f32, y: f32, w: f32, h: f32) {
+        let mut boxed: Box<dyn Widget> = Box::new(Label::new(x, y, ""));
+        boxed.set_size(w, h);
+        reg.insert(id, Arc::new(Mutex::new(boxed)));
+    }
+
+    #[test]
+    fn cross_target_drag_dispatches_over_and_drop_to_target() {
+        let mut reg = WidgetRegistry::new();
+        place(&mut reg, 1, 0.0, 0.0, 50.0, 50.0); // 源矩形
+        place(&mut reg, 2, 200.0, 0.0, 80.0, 80.0); // 落点矩形
+        reg.set_drag_caps(1, true, false); // id1 可拖拽源
+        reg.set_drag_caps(2, false, true); // id2 放置落点
+
+        // 按下源中心 → 进入待拖
+        reg.drag_begin_at(25.0, 25.0);
+        assert_eq!(reg.drag_source(), Some(1));
+        // 阈值内微动不起拖
+        assert!(reg.drag_move_events(27.0, 25.0).is_empty());
+        // 越阈值移到落点上方 → DragStart（路由到源）
+        let evs = reg.drag_move_events(230.0, 20.0);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].event_type, EventType::DragStart);
+        assert_eq!(evs[0].widget_id, 1);
+        // 继续在落点上移动 → DragOver 路由到落点 id2
+        let evs = reg.drag_move_events(240.0, 30.0);
+        assert_eq!(evs[0].event_type, EventType::DragOver);
+        assert_eq!(evs[0].widget_id, 2);
+        // 落点上释放 → Drop 路由到落点 id2
+        let evs = reg.drag_release_events(240.0, 30.0);
+        assert_eq!(evs[0].event_type, EventType::Drop);
+        assert_eq!(evs[0].widget_id, 2);
+        assert_eq!(reg.drag_source(), None);
+    }
+
+    #[test]
+    fn drag_release_off_target_emits_dragend_to_source() {
+        let mut reg = WidgetRegistry::new();
+        place(&mut reg, 1, 0.0, 0.0, 50.0, 50.0);
+        reg.set_drag_caps(1, true, false);
+        reg.drag_begin_at(25.0, 25.0);
+        let evs = reg.drag_move_events(300.0, 300.0);
+        assert_eq!(evs[0].event_type, EventType::DragStart);
+        // 空白处释放 → DragEnd 路由到源 id1
+        let evs = reg.drag_release_events(300.0, 300.0);
+        assert_eq!(evs[0].event_type, EventType::DragEnd);
+        assert_eq!(evs[0].widget_id, 1);
+    }
+
+    #[test]
+    fn no_draggable_source_keeps_bus_idle() {
+        // 零回归保证：未声明 draggable 的组件，按下不进入拖拽，后续移动不产生任何 DnD 事件
+        let mut reg = WidgetRegistry::new();
+        place(&mut reg, 5, 0.0, 0.0, 50.0, 50.0);
+        reg.drag_begin_at(25.0, 25.0);
+        assert!(reg.drag_move_events(300.0, 300.0).is_empty());
+        assert!(reg.drag_release_events(300.0, 300.0).is_empty());
+    }
+
+    #[test]
+    fn runtime_draggable_attr_flips_cap() {
+        // A3 运行期双路径：draggable/drop-target 经 set_widget_attr 拦截写入能力位，无需组件识别该属性
+        let mut reg = WidgetRegistry::new();
+        place(&mut reg, 1, 0.0, 0.0, 50.0, 50.0);
+        place(&mut reg, 2, 200.0, 0.0, 80.0, 80.0);
+        reg.set_widget_attr(1, "draggable", "true");
+        reg.set_widget_attr(2, "drop-target", "true");
+        reg.drag_begin_at(25.0, 25.0);
+        assert_eq!(reg.drag_source(), Some(1));
+        let evs = reg.drag_move_events(240.0, 40.0);
+        assert_eq!(evs[0].event_type, EventType::DragStart);
+        assert_eq!(reg.drag_target(), Some(2));
+    }
+
+    /// A3 行级协议端到端：List 既是行级拖拽源（DragStart 携源行索引）又是行级落点
+    /// （DragOver/Drop 携插入索引，覆盖为落点位置）。
+    #[test]
+    fn list_row_drag_carries_source_and_target_item_index() {
+        use crate::component::widget::list::List;
+        let mut reg = WidgetRegistry::new();
+        let mut list = List::new(0.0, 0.0, 100.0, 100.0);
+        list.set_data(vec![
+            "A".to_string(),
+            "B".to_string(),
+            "C".to_string(),
+            "D".to_string(),
+        ]);
+        list.item_height = 25.0;
+        let id = 10u64;
+        reg.insert(id, Arc::new(Mutex::new(Box::new(list) as Box<dyn Widget>)));
+        reg.set_drag_caps(id, true, true); // 既是源又是落点
+
+        // 按下第二行中心（y=37 → 行1）
+        reg.drag_begin_at(50.0, 37.0);
+        assert_eq!(reg.drag_source(), Some(id));
+        // 越阈值移到行2（y=62）→ DragStart，widget_id=源，item_index=源行 1
+        let evs = reg.drag_move_events(50.0, 62.0);
+        let start = evs.iter().find(|e| e.event_type == EventType::DragStart).expect("dragstart");
+        assert_eq!(start.widget_id, id);
+        assert_eq!(start.item_index, Some(1));
+        // 继续同点移动 → Active，DragOver 路由到落点，item_index 覆盖为插入位 2
+        let evs = reg.drag_move_events(50.0, 62.0);
+        let over = evs.iter().find(|e| e.event_type == EventType::DragOver).expect("dragover");
+        assert_eq!(over.widget_id, id);
+        assert_eq!(over.item_index, Some(2));
+        // 行2 处释放 → Drop 路由到落点，插入位 2
+        let evs = reg.drag_release_events(50.0, 62.0);
+        let drop = evs.iter().find(|e| e.event_type == EventType::Drop).expect("drop");
+        assert_eq!(drop.widget_id, id);
+        assert_eq!(drop.item_index, Some(2));
+        assert_eq!(reg.drag_source(), None);
+    }
+
+    /// 行级几何直接校验：drop_index_at 夹到 0..=count，drag_insert_rect 与绘制几何一致，
+    /// drag_edge_scroll 仅下边缘（内容溢出时）步进。
+    #[test]
+    fn list_insert_geometry_and_edge_scroll() {
+        use crate::component::widget::list::List;
+        let mut list = List::new(0.0, 100.0, 100.0, 100.0);
+        list.item_height = 25.0;
+        list.set_item_count(8); // 总高 200 > 100 → 溢出，可向下自动滚动
+
+        // 插入位 2 的指示线 y = 100 + 2*25 - 1 = 149
+        let (_x, y, w, h) = list.drag_insert_rect(2).expect("insert rect");
+        assert_eq!(y, 149.0);
+        assert_eq!(w, 100.0);
+        assert_eq!(h, 2.0);
+        // 命中 (50, 162.5) → 相对行 2.5 → floor 2
+        assert_eq!(list.drop_index_at(50.0, 162.5), Some(2));
+        // 越出 List 矩形（上/下）→ 非落点，返回 None
+        assert_eq!(list.drop_index_at(50.0, 50.0), None);
+        assert_eq!(list.drop_index_at(50.0, 999.0), None);
+        // 下边缘（y=199）→ 步进 item_height
+        assert!(list.drag_edge_scroll(50.0, 199.0));
+        assert_eq!(list.scroll_offset, 25.0);
+        // 上边缘（y=101）→ 向上步进回到顶部
+        assert!(list.drag_edge_scroll(50.0, 101.0));
+        assert_eq!(list.scroll_offset, 0.0);
+        // 已在顶部再按上边缘 → 不再滚（返回 false）
+        assert!(!list.drag_edge_scroll(50.0, 101.0));
+        assert_eq!(list.scroll_offset, 0.0);
     }
 }

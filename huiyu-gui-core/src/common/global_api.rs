@@ -91,13 +91,28 @@ pub fn register_view_factory(ui_name: &str, factory: fn() -> Box<dyn View>) {
 /// 停靠方位（转发 [`crate::ui::persistent_layer::Dock`]）：供 `configure` 阶段声明常驻层停靠侧与条带厚度。
 pub use crate::ui::persistent_layer::Dock;
 
-/// 登记框架级「常驻导航层」（Rail）规格：由框架独占、跨 `navigate_to_view` 不销毁的一个常驻子视图。
+/// 常驻层停靠锚（转发 [`crate::ui::persistent_layer::LayerAnchor`]）：四边通长条带（`Edge`）
+/// 或占用型角落块（`Corner`）。供 [`set_persistent_layer_anchor`] 登记角落停靠。
+pub use crate::ui::persistent_layer::{Corner, LayerAnchor};
+
+/// 登记框架级「常驻导航层」（Rail）规格：由框架独占、跨 `navigate_to_view` 不销毁的常驻子视图。
 ///
-/// 通常在应用装配阶段（`configure`）调用一次，仅登记 ui_name + 停靠方位；真正的 RailView
-/// 实例在首次有真实窗口尺寸时由框架惰性构建（见 [`WidgetFactory::ensure_persistent_layer`]）。
+/// **多例（M18·D1）**：本函数可多次调用登记**多条**常驻层（如左 `Dock::Left(48)` + 顶 `Dock::Top(32)`），
+/// 各自独立构建、跨导航均不销毁；同名 `ui_name` 去重（仅更新其停靠方位）。四边条带用本函数，
+/// **角落停靠**用 [`set_persistent_layer_anchor`]。真正的 RailView 实例在首次有真实窗口尺寸时由框架
+/// 惰性构建（见 [`WidgetFactory::ensure_persistent_layer`]）。
 pub fn set_persistent_layer(ui_name: &str, dock: Dock) {
     WidgetFactory::set_persistent_layer_spec(ui_name, dock)
 }
+
+/// 登记任意停靠锚（四边条带 [`LayerAnchor::Edge`] 或占用型角落 [`LayerAnchor::Corner`]）的常驻层规格（M18·E1）。
+///
+/// 与 [`set_persistent_layer`] 同为多例登记（可多次调用、同名去重），差别仅在锚形态：角落块贴窗口某角
+/// 放置 `w × h` 矩形、内容沿其所触两边让位。示例见 ReadMe §3.8。
+pub fn set_persistent_layer_anchor(ui_name: &str, anchor: LayerAnchor) {
+    WidgetFactory::set_persistent_layer_anchor(ui_name, anchor)
+}
+
 
 // ==================== 视图注册表查询 ====================
 

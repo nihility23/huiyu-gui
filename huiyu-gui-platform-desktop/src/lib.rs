@@ -126,6 +126,7 @@ pub fn run() {
     // 原生（桌面/Android）：阻塞式 run_app，回调内可 block_on（独立于 tokio worker 的线程）。
     let mut desktop = DesktopApp {
         executor,
+        pending_files: Vec::new(),
         #[cfg(feature = "sys-webview")]
         webviews: std::collections::HashMap::new(),
         #[cfg(feature = "sys-webview")]

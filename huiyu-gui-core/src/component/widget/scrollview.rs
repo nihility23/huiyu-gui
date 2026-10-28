@@ -3729,6 +3729,14 @@ impl ScrollView {
                     if splitter.is_dragging {
                         use crate::operation::clickable::Clickable;
                         splitter.handle_mouse_release();
+                        // S3：内部 Splitter 抬起同样冒泡 @change（定值），与顶层语义对齐
+                        let tid = self.template_id_of(widget_ptr);
+                        if tid != 0 {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                    .with_value(splitter.split_ratio),
+                            );
+                        }
                         any_released = true;
                     }
                 }
@@ -5598,6 +5606,59 @@ impl ScrollView {
 impl Widget for ScrollView {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
+
+    // ===== M15 A3 拖拽：ScrollView 支持下钻内部子件 + 悬停边缘自动滚动 =====
+    fn has_drag_inner(&self) -> bool { true }
+
+    /// 下钻：把屏幕坐标 (x,y) 折算到内容空间（+scroll_offset_x/+scroll_offset），
+    /// 遍历缓存子件取命中且面积最小者交出，附带偏移供注册表回折算行级命中。
+    fn drag_inner_hit(&self, x: f32, y: f32) -> Option<(u64, WidgetPtr, (f32, f32))> {
+        let cx = x + self.scroll_offset_x;
+        let cy = y + self.scroll_offset;
+        let mut best: Option<(u64, WidgetPtr, f32)> = None;
+        for (id, w) in self.inner_widget_entries() {
+            if let Ok(ww) = w.lock() {
+                let (wx, wy) = ww.get_position();
+                let (pw, ph) = ww.get_size();
+                if pw <= 0.0 || ph <= 0.0 {
+                    continue;
+                }
+                if cx >= wx && cx <= wx + pw && cy >= wy && cy <= wy + ph {
+                    let area = pw * ph;
+                    if best.as_ref().map(|(_, _, a)| area < *a).unwrap_or(true) {
+                        best = Some((id, w.clone(), area));
+                    }
+                }
+            }
+        }
+        best.map(|(id, w, _)| (id, w, (self.scroll_offset_x, self.scroll_offset)))
+    }
+
+    /// 悬停本容器上/下/左/右边缘带时步进滚动（即时落位，不走惯性动画）：返回是否发生变化。
+    fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return false;
+        }
+        let edge = 28.0;
+        let step = 30.0;
+        let before_y = self.scroll_offset;
+        let before_x = self.scroll_offset_x;
+        self.cancel_scroll_anim(false);
+        self.cancel_scroll_anim(true);
+        if y < self.y + edge {
+            self.set_scroll_offset(self.scroll_offset - step);
+        } else if y > self.y + self.height - edge {
+            self.set_scroll_offset(self.scroll_offset + step);
+        } else if x < self.x + edge {
+            self.set_scroll_offset_x(self.scroll_offset_x - step);
+        } else if x > self.x + self.width - edge {
+            self.set_scroll_offset_x(self.scroll_offset_x + step);
+        } else {
+            return false;
+        }
+        (self.scroll_offset - before_y).abs() > 0.01 || (self.scroll_offset_x - before_x).abs() > 0.01
+    }
+
     fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 
