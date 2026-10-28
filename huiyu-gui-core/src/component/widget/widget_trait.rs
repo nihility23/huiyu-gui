@@ -654,6 +654,13 @@ impl WidgetRegistry {
                         return;
                     }
                 }
+                // Splitter：S1 兜底——id 可能是其面板内部子件（不进主注册表），穿透设置并标脏容器
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.set_inner_widget_attr(id, attr_name, value) {
+                        self.dirty_widgets.insert(*sid);
+                        return;
+                    }
+                }
                 // Dialog：id 可能是其内容子组件（不进主注册表），穿透设置并重注册 Overlay 刷新面板
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.set_inner_widget_attr(id, attr_name, value) {
@@ -1816,6 +1823,12 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                // S1：Splitter 聚焦子件（内部持有的 Input/TextArea）
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.has_focused_input() {
+                        return true;
+                    }
+                }
                 if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
                     if dialog.is_visible && dialog.has_focused_input() {
                         return true;
@@ -1865,6 +1878,11 @@ impl WidgetRegistry {
                 }
                 if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
                     let m = scroll.ime_mode();
+                    if m != 0 { mode = m; break; }
+                }
+                // S1：Splitter 聚焦子件的软键盘类型
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    let m = splitter.ime_mode();
                     if m != 0 { mode = m; break; }
                 }
                 if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
@@ -1929,6 +1947,12 @@ impl WidgetRegistry {
                     }
                 } else if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     if scroll.tick_cursor() {
+                        changed = true;
+                        self.dirty_widgets.insert(*id);
+                    }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // S1：Splitter 子件由自身 render 绘制，光标闪烁标脏重绘即可
+                    if splitter.tick_cursor() {
                         changed = true;
                         self.dirty_widgets.insert(*id);
                     }
@@ -3098,10 +3122,15 @@ impl WidgetRegistry {
                         }
                         if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                             use crate::operation::clickable::Clickable;
+                            // S3：按下仅起始拖拽、不再发 @change（改由拖拽发 @input、抬起发 @change）。
+                            // S1：未命中分隔条 → 下钻面板子件分发交互。
                             if splitter.handle_mouse_click(x, y) {
                                 self.dirty_widgets.insert(*id);
-                                events.push(Event::new(EventType::Change, *id).with_value(splitter.split_ratio));
+                            } else if splitter.hit_content_child(x, y, render) {
+                                self.dirty_widgets.insert(*id);
+                                self.needs_full_render = true;
                             }
+                            events.extend(splitter.take_pending_events());
                         }
                         if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
                             if let Some((cy, cm, cd)) = calendar.handle_click(x, y) {
@@ -3837,6 +3866,14 @@ impl WidgetRegistry {
                         use crate::operation::clickable::Clickable;
                         splitter.handle_mouse_release();
                         self.dirty_widgets.insert(*id);
+                        // S3：抬起派发 @change（定值）——拖拽结束后的最终比例。
+                        events.push(Event::new(EventType::Change, *id).with_value(splitter.split_ratio));
+                    }
+                    // S1：子件抬起复位（Button 按下态 / Input·TextArea 选区拖拽 / Slider 拖拽）+ 冒泡回收
+                    if splitter.has_children() {
+                        splitter.handle_content_mouse_release();
+                        events.extend(splitter.take_pending_events());
+                        self.dirty_widgets.insert(*id);
                     }
                 }
 
@@ -4249,8 +4286,20 @@ impl WidgetRegistry {
                         if splitter.is_dragging {
                             any_dragging = true;
                             use crate::operation::hoverable::Hoverable;
+                            let old_ratio = splitter.split_ratio;
                             splitter.handle_mouse_move(x, y);
+                            // S3：拖动实时派发 @input（比例变化才发）
+                            if (splitter.split_ratio - old_ratio).abs() > 1e-4 {
+                                events.push(Event::new(EventType::Input, drag_id).with_value(splitter.split_ratio));
+                            }
                             self.dirty_widgets.insert(drag_id);
+                        } else if splitter.has_children() {
+                            // S1：未拖分隔条时，子件拖拽（Slider 滑柄 / Input·TextArea 选区）转发下钻
+                            if splitter.handle_content_drag(x, y, render) {
+                                any_dragging = true;
+                                self.dirty_widgets.insert(drag_id);
+                                events.extend(splitter.take_pending_events());
+                            }
                         }
                     }
                     // ScrollView: 滑块拖拽
@@ -4488,9 +4537,22 @@ impl WidgetRegistry {
                     if splitter.is_dragging {
                         any_dragging = true;
                         use crate::operation::hoverable::Hoverable;
+                        let old_ratio = splitter.split_ratio;
                         splitter.handle_mouse_move(x, y);
+                        // S3：拖动实时派发 @input（比例变化才发，慢速路径）
+                        if (splitter.split_ratio - old_ratio).abs() > 1e-4 {
+                            events.push(Event::new(EventType::Input, *id).with_value(splitter.split_ratio));
+                        }
                         self.dirty_widgets.insert(*id);
                         self.dragging_widget_id = Some(*id);
+                    } else if splitter.has_children() {
+                        // S1：子件拖拽转发（慢速路径）
+                        if splitter.handle_content_drag(x, y, render) {
+                            any_dragging = true;
+                            self.dirty_widgets.insert(*id);
+                            self.dragging_widget_id = Some(*id);
+                            events.extend(splitter.take_pending_events());
+                        }
                     }
                 }
                 // ScrollView: 滑块拖拽
@@ -5555,6 +5617,13 @@ impl WidgetRegistry {
                         events.extend(scroll.take_pending_events());
                     }
                 }
+                // Splitter: S1 转发字符输入到聚焦的内容子组件（Input/TextArea）
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.handle_char_input(c) {
+                        self.dirty_widgets.insert(*id);
+                        events.extend(splitter.take_pending_events());
+                    }
+                }
                 // Dialog: 转发字符输入到聚焦的内容子组件（Input/TextArea），并刷新 Overlay 面板
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.is_visible && dialog.handle_char_input(c) {
@@ -5827,6 +5896,13 @@ impl WidgetRegistry {
                                 .with_item(row, format!("{}={}", field, value))
                                 .with_value(value));
                         }
+                    }
+                }
+                // Splitter: S1 转发按键到聚焦的内容子组件
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.handle_key_event(key, mods) {
+                        self.dirty_widgets.insert(*id);
+                        events.extend(splitter.take_pending_events());
                     }
                 }
                 // Dialog: 转发按键到聚焦的内容子组件；内容不消费 Escape 时关闭对话框
@@ -6337,6 +6413,14 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // Splitter: S1 转发 IME 预编辑到聚焦的内容子组件
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(ref t) = text {
+                        if splitter.handle_ime_preedit(t) {
+                            self.dirty_widgets.insert(*id);
+                        }
+                    }
+                }
                 // Dialog: 转发 IME 预编辑到聚焦的内容子组件，刷新 Overlay 面板
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if let Some(ref t) = text {
@@ -6406,6 +6490,13 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                         // 收集内部 Input IME 提交冒泡的 @input
                         events.extend(scroll.take_pending_events());
+                    }
+                }
+                // Splitter: S1 转发 IME 提交到聚焦的内容子组件
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.handle_ime_commit(text) {
+                        self.dirty_widgets.insert(*id);
+                        events.extend(splitter.take_pending_events());
                     }
                 }
                 // Dialog: 转发 IME 提交到聚焦的内容子组件，刷新 Overlay 面板
@@ -6624,6 +6715,26 @@ impl WidgetRegistry {
                         }
                     }
                 }
+                // M16·S1：Splitter 面板子件同样不进主 widgets，其文本/勾选类 {{}} 绑定需回写模型
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    for (cid, cw) in splitter.inner_widget_entries() {
+                        let field_name = match self.reverse_bindings.get(&cid) {
+                            Some(f) => f.clone(),
+                            None => continue,
+                        };
+                        if let Ok(c) = cw.lock() {
+                            if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                                result.push((field_name, input.text.clone()));
+                            } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                                result.push((field_name, ta.text.clone()));
+                            } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
+                                result.push((field_name, if cb.checked { "true".to_string() } else { String::new() }));
+                            } else if let Some(sw) = c.as_any().downcast_ref::<crate::component::widget::switch::Switch>() {
+                                result.push((field_name, if sw.checked { "true".to_string() } else { String::new() }));
+                            }
+                        }
+                    }
+                }
             }
         }
         result
@@ -6691,6 +6802,9 @@ impl WidgetRegistry {
                         drawer.find_widget_by_id(widget_id)
                     } else if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
                         fl.find_widget_by_id(widget_id)
+                    } else if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                        // M16·S1：Splitter 面板子件（如 Select/Radio/List 的 options 绑定）不进主注册表，下钻设置
+                        splitter.find_widget_by_id(widget_id)
                     } else {
                         None
                     }
@@ -6782,6 +6896,20 @@ impl WidgetRegistry {
                         return false;
                     }
                 }
+                // M16·S1：也在 Splitter 面板内部持有子件查找（List 可放入面板，data 绑定需下钻注入）
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                                list.set_data_boxed(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
             }
         }
         false
@@ -6829,6 +6957,20 @@ impl WidgetRegistry {
                 // 也在 ScrollView 的缓存 widget 中查找
                 if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
                     if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                                tree.set_data_any(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+                // M16·S1：也在 Splitter 面板内部持有子件查找（Tree 可放入面板）
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
                         drop(w);
                         if let Ok(mut inner_w) = inner_widget.lock() {
                             if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
@@ -6899,6 +7041,20 @@ impl WidgetRegistry {
                         return false;
                     }
                 }
+                // M16·S1：也在 Splitter 面板内部持有子件查找（Tree 可放入面板）
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                                tree.set_data_from_items(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
             }
         }
         tracing::debug!("[TREE_DATA] Could not find widget_id={} in any TabControl", widget_id);
@@ -6943,6 +7099,20 @@ impl WidgetRegistry {
                 // 也在 ScrollView 的缓存 widget 中查找
                 if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
                     if let Some(inner_widget) = scroll.find_widget_by_id(id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if let Some(table) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                                table.set_data_from_items(items);
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+                // M16·S1：也在 Splitter 面板内部持有子件查找（Table 可放入面板）
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_widget) = splitter.find_widget_by_id(id) {
                         drop(w);
                         if let Ok(mut inner_w) = inner_widget.lock() {
                             if let Some(table) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
@@ -7420,6 +7590,40 @@ impl WidgetRegistry {
             }
             self.apply_scroll_offset_by_id(*widget_id, *offset, *offset_x);
         }
+    }
+
+    /// M16·S1/S2：重建前快照各 Splitter 的运行期分隔边界（全部分隔条，顶层组件）。
+    /// 整树重建后新实例复位为 DSL 声明值，拖定比例不回注则最大化/resize 后面板比例丢失。
+    /// `boundaries` 为各条中心比例（长度 = 分隔条数）。
+    pub fn get_all_splitter_ratios(&self) -> Vec<(u64, Vec<f32>)> {
+        let mut result = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(sp) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    result.push((*id, sp.boundaries.clone()));
+                }
+            }
+        }
+        result
+    }
+
+    /// M16·S1/S2：重建后回注 Splitter 分隔边界。set_boundaries 逐条夹取并 relayout
+    /// 面板子件；无变化则不标脏。
+    pub fn restore_splitter_ratio(&mut self, widget_id: u64, boundaries: &[f32]) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(sp) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    let changed = sp.boundaries.len() == boundaries.len()
+                        && sp.boundaries.iter().zip(boundaries).any(|(a, b)| (a - b).abs() > 1e-4);
+                    if changed {
+                        sp.set_boundaries(boundaries);
+                        self.dirty_widgets.insert(widget_id);
+                    }
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// 按 id 写入滚动偏移：先查顶层 widgets，未命中再下钻 ScrollView 内部缓存
@@ -10364,6 +10568,18 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(max_ratio) = get_attr_float(component, "max-ratio") {
                 splitter.max_ratio = max_ratio;
+            }
+            // 样式主题化（S5）：面板底色 / 分隔条色，静态字面量显式读取（双路径铁律）
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                splitter.background_color = Some(bg);
+            }
+            if let Some(bar) = get_attr_color(component, "bar-color") {
+                splitter.bar_color = Some(bar);
+            }
+            // S1 容器化：由 DSL 子节点（SplitterPanel 或隐式前两子）构建面板子件，
+            // 子件不进主布局引擎，由 Splitter 内部持有并按当前面板矩形布局。
+            if !component.children.is_empty() {
+                splitter.build_children(&component.children);
             }
 
             tracing::debug!("Created Splitter: direction={:?}, ratio={}", splitter.direction, splitter.split_ratio);

@@ -2044,6 +2044,9 @@ impl WidgetFactory {
             // （工作线程退出 + 音频静音）、新实例 src 复位为 DSL 占位默认值 → 黑屏无声。须在重建前
             // 抓出实际加载源与播放位置/态，重建后回注（与上述各态回注同源）。
             let video_states = widget_registry.get_all_video_states();
+            // M16·S1：Splitter 拖定比例为运行期态，存活于 widget 结构体（非模型/DSL），clear() 后
+            // 新实例复位为 DSL 声明值 → 面板比例回跳。须在重建前抓出、重建后回注（同 scroll_offsets）。
+            let splitter_ratios = widget_registry.get_all_splitter_ratios();
             overlays_before = Self::collect_overlay_handles(&widget_registry);
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
@@ -2218,6 +2221,13 @@ impl WidgetFactory {
             widget_registry.restore_speed_dial_states(&speed_dial_states);
 
             widget_registry.restore_scroll_offsets(&scroll_offsets);
+
+            // M16·S1/S2：回注 Splitter 拖定边界，使最大化/还原后各面板比例不丢（与 DSL 声明无关）。
+            for (widget_id, boundaries) in &splitter_ratios {
+                if widget_registry.restore_splitter_ratio(*widget_id, boundaries) {
+                    tracing::debug!("Restored splitter widget {} boundaries to {:?}", widget_id, boundaries);
+                }
+            }
 
             // 回注 Video 运行期播放态：必须在整树重建（新实例已按 DSL 默认 src 建好）之后，
             // 据抓取的实际源重载真流 + seek 续播 + 恢复播放态，杜绝最大化后视频黑屏/音频中断。
@@ -3353,6 +3363,13 @@ impl WidgetFactory {
                 // Dialog/Drawer/FloatLayout 是浮层组件：内容子组件由宿主内部创建并持有（不进主 registry、不走主递归），
                 // 但它们的 @change/@input 回调与 {{}} 数据绑定仍需按子组件 id 注册，
                 // 供事件下钻/绑定回推经宿主的 set_inner_widget_attr / find_widget_by_id 命中。
+                if !component.children.is_empty() {
+                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                }
+            } else if component.tag == "Splitter" {
+                // M16·S1：Splitter 面板子件由 create_widget 内 build_children 创建并内部持有
+                // （不进主 registry、不走主递归），但其 {{}} 绑定与 @event 回调仍需按子件 id 注册
+                // （同 Dialog 范式，复用同一登记函数；SplitterPanel 纯布局壳属性由 is_layout_attr 过滤）。
                 if !component.children.is_empty() {
                     Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                 }

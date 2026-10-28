@@ -3729,6 +3729,14 @@ impl ScrollView {
                     if splitter.is_dragging {
                         use crate::operation::clickable::Clickable;
                         splitter.handle_mouse_release();
+                        // S3：内部 Splitter 抬起同样冒泡 @change（定值），与顶层语义对齐
+                        let tid = self.template_id_of(widget_ptr);
+                        if tid != 0 {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                    .with_value(splitter.split_ratio),
+                            );
+                        }
                         any_released = true;
                     }
                 }

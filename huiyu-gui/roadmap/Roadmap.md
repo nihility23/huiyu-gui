@@ -268,28 +268,57 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
 > 改造需保持零回归。与 M15 关系：Splitter 属指针跟随的"自理拖拽"，不是 DnD
 > （源-落点）语义，二者解耦；M15 A2 扩 `dragging_widget_id` 时须兼容 Splitter 既有白名单。
 
-- [ ] S1 容器化（核心前提）：Splitter 容纳子组件——DSL 子标签按序映射进两面板
-      （建议 `SplitterPanel` 显式标签，容纳任意子件），拖拽时按面板 rect 对子件
-      `set_position/set_size` 并全量重绘；内部子件的 `{{}}` 绑定与 `@event` 按子组件 id
-      穿透登记（参照 `register_dialog_inner_bindings` 范式）。
-      验收 = 示例页左右面板放真实 List/编辑区，拖动即时改尺寸且内部交互、绑定全部正常；
-      整树重建（resize）后面板比例与子件状态不丢
-- [ ] S2 多条分隔条多面板：支持 N 个面板 + N−1 条拖拽条（声明式子件序列即可，无需嵌套）；
-      每面板 `min-width/min-height`（px）与比例双约束，相邻条不交叉；双击分隔条复位默认
-      比例；面板折叠/展开按钮（IDEA 工具窗风格）登记为后续增强
-      验收 = 三面板横分示例，每条独立拖拽、夹在区间内、双击复位
-- [ ] S3 事件与数据绑定：struct 加 `#[derive(BindableWidget)]` 并覆写 `set_attr`
-      （`ratio/min-ratio/max-ratio/bar-thickness`，create 臂 + 绑定**两处都接**，
-      遵循 ReadMe §11.3 双路径铁律）；事件语义修正——拖动过程按节流派发 `@input`
-      （实时值），抬起派发 `@change`（定值），按下不再发 `@change`；
-      View 可经 `ratio: {{split_ratio}}` 绑定回写程序化复位
-      验收 = 示例状态栏实时显示拖动比例、抬起后 View 字段与组件一致、绑定回写生效
+- [x] S1 容器化（核心前提）：**已交付（2026-10-28）**——`Splitter` 参照 Dialog 内部持有范式
+      容器化：新增 `SplitterChild`/`children`/`focused_child`/`pending_events`；DSL 子件经
+      `build_children` 构建（`SplitterPanel` 显式标签按序映射面板 0/1，隐式取前两子、布局容器展开），
+      `relayout` 按当前面板矩形重排（固定高占位 + 权重分剩余），拖拽/绑定改比例自动重排；
+      交互下钻全部接线：按下（命中条优拖拽、否则 `hit_content_child` 分发 Input/TextArea/Button/
+      CheckBox/Switch/Radio/Slider）、拖拽快/慢两路子件转发、抬起子件复位、字符/按键/IME 预编辑
+      与提交/光标闪烁 tick/软键盘类型/焦点探测均路由到聚焦子件；子件冒泡经 `take_pending_events`
+      回收（CheckBox/Switch 用 bool 值防陈旧模型回推）；绑定穿透：`register_dialog_inner_bindings`
+      同款登记 Splitter 子件 + `set_widget_attr` 兜底下钻 + `get_input_bindings` 回写 + List/Tree/
+      Table 数据注入下钻；重建状态保持：resize 整树重建前快照各 Splitter 比例、重建后回注
+      （同 scroll_offsets 范式），子件绑定态经 attr_bindings 重放穿透恢复。
+      验收：splitter 9 单测全绿（新增隐式双面板映射/面板标签归属/穿透设属性+比例重排）+
+      core 全量 99 通过（仅 `audio_host` AAC 既有失败与本项无关）；示例页真机交互验收 = 交用户确认（交互类）
+      > 已知限制（登记）：子件 hover 高亮不转发（镜像 Dialog 行为）；Tab 内容器（CachedWidget）内嵌
+      > Splitter 仍无 DSL 事件派发（历史现状，非本次引入）；Splitter 内嵌子件的滚动偏移未纳入重建快照。
+- [x] S2 多条分隔条多面板：**已交付（2026-10-28）**——几何模型从「单一 `split_ratio` · 二面板」泛化为
+      「`boundaries: Vec<f32>` 边界向量 · N 面板（= 条数+1）」，`split_ratio` 保留为当前拖拽/首条镜像（
+      N==2 与旧语义逐字兼容，registry @input/@change 引用点零改动）；新增 `panel_count`/`default_boundaries`/
+      `panel_min_px`/`dragging_bar`/`hovered_bar`/`last_bar_press` 字段。`build_children` 支持 N 面板：
+      声明 N 个 `SplitterPanel`（或隐式每个直接子件各占一面）→ N−1 条，初始均分、声明 `ratio` 则首条取该值；
+      每面板读 `min-width`（水平）/`min-height`（垂直）px 下限。`bar_bounds(i)` 逐条夹取（相邻条不交叉
+      + 面板 min px + 二面板全局 min/max ratio 取更严者）；`panel_rect(j)`/`bar_rect_at(i)`/`hit_bar` 按索引取几何，
+      `relayout`/`render_full`/`render_bar_at` 遍历全面板与全条（拖拽中条=primary、悬停条提亮）。交互：按下命中条
+      记 `dragging_bar` 起拖、同条 350ms 内再按→**双击复位** `default_boundaries[i]`（消费不起拖）；`set_boundaries`
+      批量回注；重建快照/回注升级为全边界向量（`get_all_splitter_ratios`→`Vec<(u64,Vec<f32>)>`）。
+      验收：splitter **13 单测全绿**（新增三面板均分/两条独立拖拽不交叉/双击复位/min px 夹取）+
+      core 全量 103 通过（仅 `audio_host` AAC 既有失败与本项无关）+ example 编译干净（三面板横分示例页）；
+      真机逐条拖拽/双击复位/子件交互验收 = 交用户确认（交互类）
+      > 面板折叠/展开按钮（IDEA 工具窗风格）登记为后续增强；运行期动态改 `direction` 不重解面板 min px 键
+      > （构建时按当时方向已解，属边缘场景）；Splitter 内嵌子件滚动偏移仍未纳入重建快照（同 S1）。
+- [x] S3 事件与数据绑定：**已交付（2026-10-28）**——`Splitter` 加 `#[derive(BindableWidget)]` 并覆写
+      `set_attr`（`ratio`/`min-ratio`/`max-ratio` 带区间夹取、`direction` 解枚、`bar-thickness` 走派生宏；
+      create 臂静态读 + 绑定 `set_attr` **两处都接**，遵循 ReadMe §11.3）；事件语义修正——拖动实时派发
+      `@input`（比例变化才发，顶层快/慢两路 + ScrollView 内部路径均覆盖），抬起派发 `@change`（定值），
+      按下不再发 `@change`；View 可经 `ratio: {{split_ratio}}` 绑定回写程序化复位。
+      **附带硬化**：`set_split_ratio`/`update_ratio_from_position`/`set_attr` 统一走 `effective_bounds`，
+      维持 `min_ratio ≤ max_ratio` 不变式，修掉 DSL 误配 min>max 时 `clamp` panic 的潜在崩溃。
+      验收：`huiyu-gui-core splitter` 4 单测全绿（夹取/重夹/方向解枚/bar-thickness 绑定）+
+      core 全量回归无新失败（仅 `audio_host` AAC 既有失败与本项无关）+ `example --all-targets` 编译干净；
+      示例页实拖可用与绑定回写生效= 交用户确认（交互类）
+      > 备注：Tab 内容器内嵌 Splitter 历来无 DSL 事件派发（非本次引入，无回归）；如后续需同语义
+      > 需给 TabControl 补 pending_events 冒泡，随 S1 一并评估
 - [ ] S4 方向增强（双向混合）：单控件双向混排**明确不做**（由嵌套表达）——验证横竖
       Splitter 互相嵌套即可拼 L 形/T 形布局（S1 就绪后属示例级工作，含 ScrollView 内
       嵌套回归）；验收 = 一个示例页呈现三层嵌套四区域布局且各条拖拽互不干扰
-- [ ] S5 样式主题化：面板底色/分隔条色/悬停与拖拽态色改走主题派生 + DSL
-      `background-color`/`bar-color` 覆写（去除硬编码灰）；悬停光标形状
-      （col-resize/row-resize）视平台层光标 API 支持接入，不支持则退化为高亮反馈（登记）
+- [x] S5 样式主题化：**已交付（2026-10-28）**——去除 `splitter.rs` 硬编码底色：新增 `background_color: Option<ColorStyle>`
+      与 `bar_color: Option<Color>` 字段（经 `BindableWidget` 派生宏自动绑定 `background-color`/`bar-color`）；
+      render 改为「DSL 覆写优先 + 主题派生兜底」——面板走 `theme.surface_color`、分隔条走 `theme.border_color`，
+      悬停/指示点由条色朝白混色派生（`lighten` 助手）、拖拽态仍呈 `theme.primary_color`；
+      `create_widget` "Splitter" 臂同步显式读取两属性（双路径铁律）。验收 = splitter 6 单测全绿（新增两条覆写用例）。
+      > 未决子项（登记）：悬停光标形状（col-resize/row-resize）依赖平台层光标 API，本项未含，仍作高亮反馈。
 
 **建议交付序**：S1 → S2 → S3 → S4 → S5（S1 是一切的地基：不容器化则多面板/事件值都无意义）。
 
