@@ -137,6 +137,9 @@ pub struct TinySkiaRender {
     /// 未触及的带仍不登记，局部动画依旧能走增量提交。
     #[cfg_attr(not(feature = "hy-par-raster"), allow(dead_code))]
     band_dirty: Arc<AtomicBool>,
+    /// 上一帧的分相计时与慢图元榜（性能归因插桩，见 [`RasterProfile`]）。
+    /// 只有 debug 日志会读它；带实例各记各的，主实例汇总。
+    last_profile: Mutex<RasterProfile>,
 }
 
 /// 缓存的单行文本光栅化结果。
@@ -218,6 +221,201 @@ enum FrameDamage {
     Full,
     /// 仅提交这些已裁剪到画布范围的物理像素矩形。
     Rects(Vec<DamageRect>),
+}
+
+/// 慢图元榜的入选门槛（µs）：低于它的图元不值得看，只会把真正的巨兽挤出榜单。
+const SLOW_SHAPE_US: f64 = 800.0;
+
+/// 慢图元榜保留条数（一屏能看完的条数，再多就是刷屏）。
+const SLOW_SHAPE_TOP: usize = 8;
+
+/// 单个图元的耗时样本（性能归因插桩的明细项）。
+struct ShapeSample {
+    us: f64,
+    label: String,
+}
+
+/// 一帧光栅化的分相计时 + 慢图元榜（性能归因插桩）。
+///
+/// 为什么值得常开：光栅化的性能问题只有「分桶耗时」与「慢图元明细」两个可观测量，没有它们
+/// 就只能靠猜——曾经因为诊断行被采样脚本 `head` 截断，把「渐变快路从未接管」误判成「已接管」。
+/// 逐图元计时的代价是每个图元一次 `Instant::now()`（~20ns；本页 166 个图元合计约 3µs），
+/// 相对毫秒级的光栅化可忽略。
+#[derive(Default)]
+struct RasterProfile {
+    /// 文本图元累计耗时与个数
+    text_us: f64,
+    text_n: usize,
+    /// 位图图元累计耗时与个数（视频帧、图片）
+    image_us: f64,
+    image_n: usize,
+    /// 其余矢量图元（矩形/圆/路径/描边…）累计耗时与个数
+    vector_us: f64,
+    vector_n: usize,
+    /// 本帧最慢单个图元的耗时
+    max_us: f64,
+    /// 超过 1ms 的图元个数
+    over_1ms: usize,
+    /// 超过 [`SLOW_SHAPE_US`] 的图元，按耗时降序、最多 [`SLOW_SHAPE_TOP`] 条
+    slow: Vec<ShapeSample>,
+    /// 本帧图元总数（行带并行时各带重复计数，故单独记）
+    shape_n: usize,
+    /// 行带并行的汇总：`(带数, 带高, 最慢带耗时 us, 各带耗时合计 us)`；`None` = 顺序路径
+    par: Option<(usize, u32, f64, f64)>,
+}
+
+impl RasterProfile {
+    /// 登记一个图元的耗时：分桶、更新极值、必要时进慢图元榜。
+    fn record(&mut self, shape: &Shape, us: f64) {
+        self.shape_n += 1;
+        match shape {
+            Shape::Text(_) => {
+                self.text_us += us;
+                self.text_n += 1;
+            }
+            Shape::Image(_) => {
+                self.image_us += us;
+                self.image_n += 1;
+            }
+            _ => {
+                self.vector_us += us;
+                self.vector_n += 1;
+            }
+        }
+        if us > self.max_us {
+            self.max_us = us;
+        }
+        if us > 1000.0 {
+            self.over_1ms += 1;
+        }
+        if us > SLOW_SHAPE_US {
+            // 榜单只留 top-N：插入到第一个比自己慢的样本之前，再截断。
+            let pos = self.slow.iter().position(|s| s.us < us).unwrap_or(self.slow.len());
+            self.slow.insert(pos, ShapeSample { us, label: shape_label(shape) });
+            self.slow.truncate(SLOW_SHAPE_TOP);
+        }
+    }
+
+    /// 只累加分桶耗时（行带并行用）：不维护慢图元榜与极值——同一图元会在每条带被画一次，
+    /// 上榜会把同一行重复 n 次，反而盖住真正该看的东西。
+    fn record_bucket(&mut self, shape: &Shape, us: f64) {
+        match shape {
+            Shape::Text(_) => {
+                self.text_us += us;
+                self.text_n += 1;
+            }
+            Shape::Image(_) => {
+                self.image_us += us;
+                self.image_n += 1;
+            }
+            _ => {
+                self.vector_us += us;
+                self.vector_n += 1;
+            }
+        }
+    }
+
+    /// 顺序路径的 `raster cost` 括注部分。
+    fn detail(&self) -> String {
+        match self.par {
+            Some((bands, band_h, max_band, sum_band)) => format!(
+                "par {} 带 × {}px 最慢带 {:.0} us 各带合计 {:.0} us (text {:.0}/{}, image {:.0}/{}, vector {:.0}/{})",
+                bands, band_h, max_band, sum_band,
+                self.text_us, self.text_n, self.image_us, self.image_n,
+                self.vector_us, self.vector_n
+            ),
+            None => format!(
+                "text {:.0} us/{} shapes, image {:.0} us/{}, vector {:.0} us/{}, max {:.0} us, slow>1ms {}",
+                self.text_us, self.text_n, self.image_us, self.image_n,
+                self.vector_us, self.vector_n, self.max_us, self.over_1ms
+            ),
+        }
+    }
+
+    /// `slow shapes:` 明细行（无样本时返回 `None`）。慢图元按耗时降序，标注类型/几何/裁剪窗/
+    /// 圆角/渐变，是「这一帧慢在哪」唯一可直接下手的线索。
+    fn slow_line(&self) -> Option<String> {
+        if self.slow.is_empty() {
+            return None;
+        }
+        let body: Vec<String> = self
+            .slow
+            .iter()
+            .map(|s| format!("{:.0}us:{}", s.us, s.label))
+            .collect();
+        Some(format!("  slow shapes: {}", body.join(" | ")))
+    }
+}
+
+/// 图元的一句话描述（慢图元榜用）：类型 + 逻辑几何 + 圆角/渐变/裁剪窗标记。
+///
+/// 几何一律取**逻辑**像素，与 .ui 里写的尺寸对得上，便于直接回源码定位。
+fn shape_label(shape: &Shape) -> String {
+    /// 裁剪窗标记：` clip{W}x{H}`（逻辑像素）
+    fn clip_mark(attr: &DrawAttr) -> String {
+        match &attr.clip_mask {
+            Some(r) => format!(" clip{}x{}", r.get_width().round() as i64, r.get_height().round() as i64),
+            None => String::new(),
+        }
+    }
+    /// 渐变标记：` grad`（纯色/无填充不标）
+    fn grad_mark(attr: &DrawAttr) -> &'static str {
+        match attr.fill_attr.as_ref().map(|f| &f.color_style) {
+            Some(ColorStyle::Gradient(_)) => " grad",
+            _ => "",
+        }
+    }
+    match shape {
+        Shape::Rectangle(a) => {
+            let r = &a.0;
+            let radius = r
+                .radius
+                .as_ref()
+                .filter(|r| !r.is_zero())
+                .map(|r| format!("/r{}", r.top_left.to_f32().round() as i64))
+                .unwrap_or_default();
+            format!("rect {}x{}{}{}{}", r.width, r.height, radius, grad_mark(&a.1), clip_mark(&a.1))
+        }
+        Shape::Text(a) => {
+            let t = &a.0;
+            format!("text sz{}/{}ch{}", t.font.size, t.content.chars().count(), clip_mark(&a.1))
+        }
+        Shape::Image(img) => format!("image {}x{}", img.dst_w.round() as i64, img.dst_h.round() as i64),
+        Shape::Circle(a) => format!("circle r{}{}{}", a.0.radius.round() as i64, grad_mark(&a.1), clip_mark(&a.1)),
+        Shape::Ellipse(a) => format!(
+            "ellipse {}x{}{}{}",
+            (a.0.radius_a * 2.0).round() as i64,
+            (a.0.radius_b * 2.0).round() as i64,
+            grad_mark(&a.1),
+            clip_mark(&a.1)
+        ),
+        Shape::EllipseA(a) => format!(
+            "ellipseA {}x{}{}{}",
+            a.0.width, a.0.height, grad_mark(&a.1), clip_mark(&a.1)
+        ),
+        Shape::Arc(a) => format!("arc r{}{}{}", a.0.radius, grad_mark(&a.1), clip_mark(&a.1)),
+        Shape::Sector(a) => format!("sector r{}{}{}", a.0.radius, grad_mark(&a.1), clip_mark(&a.1)),
+        Shape::Triangle(a) => format!("tri{}{}", grad_mark(&a.1), clip_mark(&a.1)),
+        Shape::Line(a) => format!("line w{}{}", a.0.width, clip_mark(&a.1)),
+        Shape::Polygon(a) => format!("poly {}pt{}{}", a.0.points.len(), grad_mark(&a.1), clip_mark(&a.1)),
+        Shape::Polyline(a) => format!(
+            "polyline {}sub/{}{}{}",
+            a.0.subpaths.len(),
+            a.0.subpaths.iter().map(|s| s.len()).sum::<usize>(),
+            grad_mark(&a.1),
+            clip_mark(&a.1)
+        ),
+    }
+}
+
+/// 是否采集分相计时与慢图元榜。默认开：单次 `Instant::now()` 的代价远小于「不知道慢在哪」
+/// 的代价。设 `HYGUI_RASTER_PROFILE=0` 可彻底关掉，用于排除插桩本身对微基准的影响。
+fn raster_profile_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| match std::env::var("HYGUI_RASTER_PROFILE") {
+        Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
+        Err(_) => true,
+    })
 }
 
 /// 文本缓存位图四周预留的 padding（物理像素），用于容纳字形的 side bearing / 上下伸部，
@@ -514,11 +712,19 @@ impl TinySkiaRender {
                 return;
             }
         }
+        let profiling = raster_profile_enabled();
+        let mut prof = RasterProfile::default();
         {
             if let Ok(layers) = self.layers.read() {
                 for layer in layers.iter() {
                     for shape in layer.shapes.iter() {
-                        self.draw_one(shape);
+                        if profiling {
+                            let t = std::time::Instant::now();
+                            self.draw_one(shape);
+                            prof.record(shape, t.elapsed().as_secs_f64() * 1e6);
+                        } else {
+                            self.draw_one(shape);
+                        }
                     }
                 }
             }
@@ -528,6 +734,7 @@ impl TinySkiaRender {
                 layer.shapes.clear();
             }
         }
+        *self.last_profile.lock().unwrap() = prof;
     }
 
     /// 光栅化本帧登记的全部图元并清空图层。
@@ -575,6 +782,22 @@ impl TinySkiaRender {
         self.height.saturating_sub(i * band_h).min(band_h)
     }
 
+    /// 带数覆盖：`HYGUI_PAR_RASTER_BANDS=<n>`（`1` 表示不切带）。
+    ///
+    /// 为什么需要它：`available_parallelism()` 返回**逻辑**核，2 物理核 / 4 逻辑核的机器
+    /// 会切出 4 条带——超订后各线程争同一份内存带宽，实测「各带合计」比串行还多 1.6×。
+    /// 但不同机型的最优带数（物理核 vs 逻辑核）并无普适解，故不写死推断，留运行期旋钮
+    /// 供实测标定；未设置时按逻辑核数（与平台默认一致）。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn par_band_override() -> Option<usize> {
+        static OVERRIDE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        *OVERRIDE.get_or_init(|| {
+            std::env::var("HYGUI_PAR_RASTER_BANDS")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
+    }
+
     /// 行带并行的门槛：返回 `(带数, 带高)`；`None` 表示不值得切。
     ///
     /// 三道判据都有实测依据：①图元太少时顺序路径本就不到 1ms，切带反而多付线程起停；
@@ -590,9 +813,12 @@ impl TinySkiaRender {
         if shape_count < PAR_RASTER_MIN_SHAPES {
             return None;
         }
-        let cores = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
+        let cores = match Self::par_band_override() {
+            Some(n) => n,
+            None => std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1),
+        };
         let by_height = (self.height / PAR_RASTER_MIN_BAND_H) as usize;
         let bands = cores.min(PAR_RASTER_MAX_BANDS).min(by_height);
         if bands < 2 {
@@ -644,6 +870,7 @@ impl TinySkiaRender {
             full_h: self.full_h,
             band_pool: Mutex::new(Vec::new()),
             band_dirty: Arc::new(AtomicBool::new(false)),
+            last_profile: Mutex::new(RasterProfile::default()),
         }
     }
 
@@ -711,11 +938,25 @@ impl TinySkiaRender {
                         // 增量渲染语义：本帧的底 = 主画布现有内容（上一帧画面可能被
                         // clear_rect / blit_scroll 直接改写过，不能沿用池里那份旧结果）。
                         band.pixmap.write().unwrap().data_mut().copy_from_slice(chunk);
+                        // 带级计时：并行墙钟 ≈ 最慢的那一带，各带合计则反映总计算量，
+                        // 两者之比就是这一帧真正吃到的并行收益（见 `raster cost` 的 par 括注）。
+                        let t_band = std::time::Instant::now();
+                        let mut band_prof = RasterProfile::default();
+                        let profiling = raster_profile_enabled();
                         for layer in lr.iter() {
                             for shape in layer.shapes.iter() {
-                                band.draw_one(shape);
+                                if profiling {
+                                    let t = std::time::Instant::now();
+                                    band.draw_one(shape);
+                                    band_prof.record_bucket(shape, t.elapsed().as_secs_f64() * 1e6);
+                                } else {
+                                    band.draw_one(shape);
+                                }
                             }
                         }
+                        let band_us = t_band.elapsed().as_secs_f64() * 1e6;
+                        band_prof.par = Some((bands, band_h, band_us, band_us));
+                        *band.last_profile.lock().unwrap() = band_prof;
                         let pm = band.pixmap.read().unwrap();
                         chunk.copy_from_slice(pm.data());
                         drop(pm);
@@ -726,6 +967,30 @@ impl TinySkiaRender {
             })
         };
         drop(guard);
+
+        // 汇总带级计时写进插桩：墙钟取最慢带（并行临界路径），合计用于估并行加速比。
+        // 分桶也逐带累加：同一图元在每条带都会被画一次，故计数是 n 倍，读作「总计算量」。
+        {
+            let mut max_band = 0.0f64;
+            let mut sum_band = 0.0f64;
+            let mut merged = RasterProfile::default();
+            for band in &bands_done {
+                let band_prof = band.last_profile.lock().unwrap();
+                if let Some((_, _, us, _)) = band_prof.par {
+                    max_band = max_band.max(us);
+                    sum_band += us;
+                }
+                merged.text_us += band_prof.text_us;
+                merged.text_n += band_prof.text_n;
+                merged.image_us += band_prof.image_us;
+                merged.image_n += band_prof.image_n;
+                merged.vector_us += band_prof.vector_us;
+                merged.vector_n += band_prof.vector_n;
+            }
+            merged.shape_n = shape_count;
+            merged.par = Some((bands, band_h, max_band, sum_band));
+            *self.last_profile.lock().unwrap() = merged;
+        }
 
         // 汇总脏区：带实例只知道自己被写过，绝对坐标在这里补。整带登记面积偏大，
         // 但 `take_frame_damage` 会按 60% 阈值自动升级为全量提交，不会拖慢既有策略。
@@ -909,6 +1174,7 @@ impl TinySkiaRender {
             full_h: height,
             band_pool: Mutex::new(Vec::new()),
             band_dirty: Arc::new(AtomicBool::new(false)),
+            last_profile: Mutex::new(RasterProfile::default()),
         }
     }
 
@@ -1281,12 +1547,14 @@ impl TinySkiaRender {
             * 0.5
             * max_scale
             + 1.0;
-        // 裁剪 ∩ 画布。带模式下画布只覆盖 [y0, y0+height) 这段行，故纵向边界要按带算：
-        // 形状落在带外时本就画不到，判成「不在裁剪内」才是保守正确的一侧。
-        let canvas_y0 = self.band_y0.unwrap_or(0) as f32;
-        let canvas_y1 = canvas_y0 + self.height as f32;
+        // 裁剪 ∩ 画布。这里的「画布」必须是**整幅**（`full_h`），不是带高：
+        // 带 pixmap 只是整幅的一段行，带外的行不是「裁剪边界」而是根本不存在（越界写入
+        // 自然被 pixmap 拒绝）。若按带的行范围判，横跨两条带的卡片就永远判不出「完整落在
+        // 视口内」，于是每条带都白建一次遮罩——实测把 vector 分桶从 13ms 抬到 45ms
+        // （遮罩路径逐像素读改写，比直写慢 10 倍以上），并行收益被彻底吃掉。
+        let canvas_y1 = self.full_h as f32;
         let ix0 = clip_dev.x().max(0.0);
-        let iy0 = clip_dev.y().max(canvas_y0);
+        let iy0 = clip_dev.y().max(0.0);
         let ix1 = clip_dev.right().min(self.width as f32);
         let iy1 = clip_dev.bottom().min(canvas_y1);
         bx0 - pad >= ix0 && by0 - pad >= iy0 && bx1 + pad <= ix1 && by1 + pad <= iy1
@@ -2533,6 +2801,7 @@ impl TinySkiaRender {
         let mut guard = self.pixmap.write().unwrap();
         let stride = self.width as usize * 4;
         let data = guard.data_mut();
+        let t_grad = std::time::Instant::now();
 
         if row_span < half_level {
             // 行内恒定：每行一次取色 + 整段写。`t` 用绝对行号，写用带内行号。
@@ -2587,6 +2856,24 @@ impl TinySkiaRender {
                     u += u_x;
                 }
             }
+        }
+        // 命中日志：快路是否真的接管、单次成本多少，只能看这一行（实测整窗 135° 背景
+        // 3.5~6.7ms，比 tiny-skia 渐变 shader 的 40~55ms 低一个量级）。
+        if raster_profile_enabled() {
+            let dir = if row_span < half_level {
+                "横向"
+            } else if col_span < half_level {
+                "纵向"
+            } else {
+                "斜向"
+            };
+            tracing::debug!(
+                "grad 直填 {}x{} 设备 px（{}）：{:.0} us",
+                px1 - px0,
+                py1 - py0,
+                dir,
+                t_grad.elapsed().as_secs_f64() * 1e6
+            );
         }
         true
     }
@@ -2766,6 +3053,12 @@ impl Render for TinySkiaRender {
         let was_identity = self.output_size == (self.width, self.height);
         self.width = width;
         self.height = height;
+        if self.band_y0.is_none() {
+            // 整幅高度只属于主实例（带实例每帧新建、从不 resize）。漏更新会让「裁剪是否
+            // 覆盖整幅」的判定与渐变纵向 clamp 一直用旧高度：窗口变高后背景渐变只铺到
+            // 旧高度处，变矮则每张卡片都误建遮罩。
+            self.full_h = height;
+        }
         // 呈现面此前与渲染面恒等（未启用封顶）时跟随新尺寸，保持「out == pixmap」零回归；
         // 已显式封顶（`set_output_size` 设成更大尺寸）时不得覆盖，否则上采样路径丢失。
         if was_identity {
@@ -2791,6 +3084,9 @@ impl Render for TinySkiaRender {
         let was_identity = self.output_size == (self.width, self.height);
         self.width = width;
         self.height = height;
+        if self.band_y0.is_none() {
+            self.full_h = height; // 与 resize 同因：整幅高度必须跟随窗口
+        }
         if was_identity {
             self.output_size = (width, height);
         }
@@ -3098,7 +3394,12 @@ impl Render for TinySkiaRender {
     }
 
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
+        // 分相计时：raster（图元进入 pixmap）与 copy（pixmap → softbuffer u32 重排）是两件
+        // 完全不同的成本，混在一个总数里就没法判断该优化哪一段。逐帧一条 debug，见文件末尾注释。
+        let t_raster = std::time::Instant::now();
         self.rasterize_layers();
+        let raster_us = t_raster.elapsed().as_secs_f64() * 1e6;
+        let t_copy = std::time::Instant::now();
 
         // 计算本帧脏区：full_damage（首帧/resize/清屏/矩形过多）或无脏区时整幅拷贝，
         // 否则只把变化的矩形从 pixmap 转换写入 buffer，供上层 present_with_damage 局部提交。
@@ -3232,6 +3533,27 @@ impl Render for TinySkiaRender {
         // （此前采用前后缓冲交换：交换后绘制目标里是"上上一帧"，上一帧中变化但本帧未重绘的
         // 组件会隔帧回退，表现为滚动/悬停状态闪烁，且每帧多一次整幅拷贝。）
         self.frame_reusable = true;
+
+        // 分相计时落日志：一行 `raster cost …`（含 text/image/vector 分桶、最慢图元、>1ms 个数、
+        // copy 耗时、画布与输出尺寸、是否整幅提交），紧跟一行 `slow shapes:` 明细。
+        // 调优必须看这行实际数字，不能靠「没有未接管日志」反推快路生效。
+        let copy_us = t_copy.elapsed().as_secs_f64() * 1e6;
+        let prof = self.last_profile.lock().unwrap();
+        tracing::debug!(
+            "raster cost {:.0} us ({}), copy cost {:.0} us, pixmap {}x{} out {}x{} sf={:.3} use_full={}",
+            raster_us,
+            prof.detail(),
+            copy_us,
+            self.width,
+            self.height,
+            self.output_size.0,
+            self.output_size.1,
+            self.scale_factor,
+            use_full
+        );
+        if let Some(line) = prof.slow_line() {
+            tracing::debug!("{}", line);
+        }
     }
 
     /// GPU 呈现路径（见 `Render::render_to_rgba`）：与 `render_to_buffer` 同构的
@@ -4273,6 +4595,39 @@ mod par_raster_tests {
         // 窗口太矮：切出来的带会低于最小带高下限
         assert!(TinySkiaRender::new(W, 120).band_plan(1000).is_none());
         PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+    }
+
+    /// 带模式下的「免遮罩」判定必须按**整幅**高度算。
+    ///
+    /// 回归用例：曾经按「带的行范围」判画布下界，于是任何横跨两条带的卡片都判不出
+    /// 「完整落在视口内」，每条带都白建一次遮罩——遮罩路径逐像素读改写比直写慢 10 倍以上，
+    /// 实测把 vector 分桶从 13ms 抬到 45ms，并行收益被彻底吃掉。
+    #[test]
+    fn band_inside_clip_judged_against_full_canvas() {
+        let r = new_render(); // sf = 1，便于直接对设备坐标断言
+        let band_h = H / 4;
+        let pm = Pixmap::new(W, band_h).unwrap();
+        let snapshot = Arc::new(TextSnapshot { bitmaps: std::collections::HashMap::new() });
+        let band = r.band_render(0, band_h, pm, snapshot);
+
+        // 纵向跨越第 0 带下边界，但在整幅画布里完整落在裁剪窗内
+        let path = PathBuilder::from_rect(
+            tiny_skia::Rect::from_xywh(10.0, band_h as f32 - 20.0, 100.0, 40.0).unwrap(),
+        );
+        let clip_dev = tiny_skia::Rect::from_xywh(0.0, 0.0, W as f32, H as f32).unwrap();
+        let inside = solid(255, 255, 255).clip_mask(ClipRect::new(0.0, 0.0, W as f32, H as f32));
+        assert!(
+            band.shape_inside_clip(&path, &inside, Transform::from_scale(1.0, 1.0), clip_dev),
+            "跨带但在整幅画布裁剪窗内的图元必须判为免遮罩"
+        );
+
+        // 反例（不能矫枉过正）：真被裁剪窗右侧切到时仍须建遮罩
+        let cut = solid(255, 255, 255).clip_mask(ClipRect::new(0.0, 0.0, 50.0, H as f32));
+        let cut_dev = tiny_skia::Rect::from_xywh(0.0, 0.0, 50.0, H as f32).unwrap();
+        assert!(
+            !band.shape_inside_clip(&path, &cut, Transform::from_scale(1.0, 1.0), cut_dev),
+            "被裁剪窗切到的图元必须走遮罩"
+        );
     }
 
     /// 带渲染器自身的脏区只标「整带被写过」，由主实例汇总成绝对坐标的整带矩形。
