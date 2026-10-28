@@ -109,16 +109,30 @@ Window {
                     }
                 }
                 Label { text: {{side_hint}} font-size: 11px color: #5c6472 width: match_parent height: wrap_content multiline: true }
-                HLayout { width: match_parent height: 24px v-align: center padding-left: 6px background-color: #22262f border-radius: 3px
-                    Label { text: "属性 / 大纲" font-size: 12px color: #c8c8cf width: wrap_content height: wrap_content }
+                HLayout { width: match_parent height: 24px space: 6px v-align: center padding-left: 6px background-color: #22262f border-radius: 3px
+                    Label { text: "属性 / 大纲" font-size: 12px color: #c8c8cf width: 0 height: wrap_content weight: 1 }
+                    Button { text: "刷新" width: 44px height: 20px font-size: 11px color: #c9cfd9 background-color: #2a2f3a border-width: 0 border-radius: 4px :hover { color: #4a94ff } @click: "refresh_preview" }
                 }
-                ScrollView {
+                # 大纲：当前打开 `.ui` 的组件树（据文件文本经 CST 即时展平）；点行选中后可编辑其属性。
+                Tree {
+                    id: "design_outline"
                     width: match_parent
-                    height: 150px
-                    background-color: #12141a border: 1px solid #2e3340 border-radius: 4px padding: 6px
-                    VLayout { width: match_parent height: wrap_content space: 0
-                        Label { text: {{prop_desc}} font-size: 11px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                    height: 0
+                    weight: 1
+                    data: {{design_tree}}
+                    @click: "select_design_node"
+                    TreeItemLayout {
+                        HLayout { width: match_parent height: 24px space: 4px padding-left: 4px v-align: center
+                            Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 11px color: #c9cfd9 }
+                        }
                     }
+                }
+                Label { text: {{prop_desc}} font-size: 11px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                Input { placeholder: "属性名(如 text/width/color)" width: match_parent height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_prop_key" }
+                Input { placeholder: "属性值(文本带引号/尺寸带px)" width: match_parent height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_prop_value" }
+                HLayout { width: match_parent height: 28px space: 6px
+                    Button { text: "应用属性" width: 0 height: match_parent weight: 1 font-size: 11px color: #ffffff background-color: #2f81f7 border-width: 0 border-radius: 5px :hover { background-color: #4a94ff } @click: "apply_prop" }
+                    Button { text: "删除节点" width: 0 height: match_parent weight: 1 font-size: 11px color: #ffffff background-color: #b8354a border-width: 0 border-radius: 5px :hover { background-color: #d0475c } @click: "delete_selected" }
                 }
             }
 
@@ -136,39 +150,33 @@ Window {
                     Label { text: {{current_code_lang}} font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }
                 }
 
-                # 已打开 + Code
-                HLayout { width: match_parent height: 0 weight: 1 space: 0
-                    VLayout { width: 160px height: match_parent space: 4px padding: 8px background-color: #1b1e26
-                        Label { text: "已打开" font-size: 11px font-weight: bold color: #8b93a3 width: match_parent height: wrap_content }
-                        List {
-                            width: match_parent
-                            height: 0
-                            weight: 1
-                            item-height: 28px
-                            data: {{open_files}}
-                            hover-bg-color: #2a2f3a
-                            @click: "open_editor_tab"
-                            ListItemLayout {
-                                HLayout { width: match_parent height: 28px space: 6px padding-left: 4px v-align: center
-                                    Image { src: "assets/image/document.png" width: 14px height: 14px }
-                                    Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 12px color: #c9cfd9 }
-                                }
-                            }
-                        }
-                    }
-                    Code {
-                        width: 0
-                        height: match_parent
-                        weight: 1
-                        language: {{current_code_lang}}
-                        text: {{current_code_text}}
-                        font-size: 14px
-                        tab-size: 4
-                        show-line-numbers: true
-                        readonly: false
-                        background-color: #1b1e26
-                        @input: "on_code_input"
-                    }
+                # 顶部可关闭标签条：标签页随 open_files 动态注入、可关闭；整树重建后由框架动态页回注不丢。
+                # 标签项由 WorkbenchView::sync_editor_tabs 命令式填充（tab-style line 无边框下划线，高 34px 仅占标签带）。
+                Tab {
+                    id: "editor_tabs"
+                    width: match_parent
+                    height: 34px
+                    tab-height: 34
+                    tab-style: "line"
+                    closable: true
+                    background-color: #1b1e26
+                    @change: "on_tab_change"
+                    @close: "on_tab_close"
+                }
+
+                # 编辑区：Code 独占标签条以下的剩余高度
+                Code {
+                    width: match_parent
+                    height: 0
+                    weight: 1
+                    language: {{current_code_lang}}
+                    text: {{current_code_text}}
+                    font-size: 14px
+                    tab-size: 4
+                    show-line-numbers: true
+                    readonly: false
+                    background-color: #1b1e26
+                    @input: "on_code_input"
                 }
 
                 # 底部输出面板
@@ -194,6 +202,11 @@ Window {
                         }
                     }
                 }
+                # 心跳帧（常驻中列，不随预览面板收起而停摆）：驱动设备轮询 / logcat / task 结果取回 / 预览注入。
+                FrameAnimation {
+                    running: true
+                    @triggered: "on_frame_tick"
+                }
             }
 
             # ---- 右：符号查找 / 帮助 上下文 ----
@@ -215,9 +228,9 @@ Window {
                 Label { text: "· 快捷键速查 (Ctrl+K)" font-size: 12px color: #4a94ff width: match_parent height: wrap_content }
             }
 
-            # ---- 远右：设备预览（指标 + log 状态 + 折线图 + 帧 tick 保活）----
+            # ---- 远右：设计器预览（当前 `.ui` 的实时渲染；宽度绑定 {{preview_panel_width}}，仅选中 `.ui` 时展开 320px，否则收起 0px）----
             VLayout {
-                width: 320px
+                width: {{preview_panel_width}}
                 height: match_parent
                 space: 0
                 background-color: #1b1e26
@@ -225,46 +238,19 @@ Window {
                     Image { src: "assets/image/desktop-2.png" width: 16px height: 16px }
                     Label { text: "设计器预览" font-size: 12px font-weight: bold color: #d7dce4 width: 0 height: wrap_content weight: 1 }
                     Label { text: {{count_text}} font-size: 12px color: #4a94ff width: wrap_content height: wrap_content }
-                    Button { text: "⟳" width: 26px height: 22px font-size: 13px color: #8b93a3 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { color: #4a94ff } @click: "refresh_devices" }
+                    Button { text: "刷新" width: 44px height: 22px font-size: 12px color: #c9cfd9 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { color: #4a94ff } @click: "refresh_preview" }
                 }
                 Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #2e3340 thickness: 1px }
+                # 预览插槽：内容由 WorkbenchView 于帧边界经 update_region("preview_slot", 画布规范化片段) 实时重排注入。
                 ScrollView {
+                    id: "preview_slot"
                     width: match_parent
                     height: 0
                     weight: 1
-                    background-color: #12141a
-                    VLayout { width: match_parent height: wrap_content space: 12px padding: 14px background-color: #12141a
-                        HLayout { width: match_parent height: wrap_content space: 10px
-                            VLayout { width: 0 weight: 1 height: wrap_content space: 4px padding: 12px background-color: #1b1e26 border: 1px solid #2e3340 border-radius: 10px
-                                Label { text: "在线设备" font-size: 11px color: #8b93a3 width: match_parent height: wrap_content }
-                                Label { text: {{count_text}} font-size: 20px font-weight: bold color: #4a94ff width: match_parent height: wrap_content }
-                            }
-                            VLayout { width: 0 weight: 1 height: wrap_content space: 4px padding: 12px background-color: #1b1e26 border: 1px solid #2e3340 border-radius: 10px
-                                Label { text: "当前视图" font-size: 11px color: #8b93a3 width: match_parent height: wrap_content }
-                                Label { text: {{status_mode}} font-size: 20px font-weight: bold color: #a371f7 width: match_parent height: wrap_content }
-                            }
-                        }
-                        Label { text: {{log_status}} font-size: 12px color: #3fb950 width: match_parent height: wrap_content multiline: true }
-                        VLayout { width: match_parent height: wrap_content space: 8px padding: 12px background-color: #1b1e26 border: 1px solid #2e3340 border-radius: 10px
-                            Label { text: "近 7 日设备活跃趋势" font-size: 13px font-weight: bold color: #d7dce4 width: match_parent height: wrap_content }
-                            Chart {
-                                type: "line"
-                                width: match_parent
-                                height: 170px
-                                categories: "周一,周二,周三,周四,周五,周六,周日"
-                                values: "3,5,4,7,6,8,5"
-                                colors: "#2f81f7"
-                                series-name: "活跃设备"
-                                show-value: true
-                                background-color: #1b1e26
-                            }
-                        }
+                    background-color: #f0f2f5
+                    VLayout { width: match_parent height: wrap_content space: 8px padding: 16px
+                        Label { text: {{designer_hint}} font-size: 13px color: #8a8a95 width: match_parent height: wrap_content multiline: true }
                     }
-                }
-                # 帧 tick：取回设备/log 增量（不发系统调用，仅写字段触发重绘）
-                FrameAnimation {
-                    running: true
-                    @triggered: "on_frame_tick"
                 }
             }
         }

@@ -11,13 +11,15 @@ use tracing::debug;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::task;
 use huiyu_gui::core::component::widget::code::CodeLang;
+use huiyu_gui::core::component::widget::tab::TabDynamicPage;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::common::util::file_util;
 use huiyu_gui::common::{value, Value};
 use huiyu_gui::huiyu_gui_macros::view;
 
+use crate::canvas::DesignCanvas;
 use crate::device::{self, logcat, DeviceItem};
-use crate::design::{self, DesignNode, DesignTreeNode, PaletteItem};
+use crate::design::{self, DesignTreeNode, PaletteItem};
 use crate::project::{self, OpenFileItem, ProjectNode};
 
 /// 默认卸载/查询包名（示例工程身份，与 Cargo.toml metadata.hygui 一致）。
@@ -123,6 +125,10 @@ pub struct WorkbenchView {
     pub current_code_lang: String,
     /// 当前打开文档路径（空 = 仅内置样例未打开真实文件；状态栏/标题回显用）
     pub current_file_path: String,
+    /// 设计器预览面板宽度（`{{preview_panel_width}}` 绑定到最右列 VLayout.width）：
+    /// 仅当当前打开文档为 `.ui` 界面文件时为 "320px"，否则 "0px"（面板收起）。
+    /// 走布局绑定通道：字段变化后由框架 apply_layout_bindings 自动重排+整树重建。
+    pub preview_panel_width: String,
     /// 项目树数据（`{{project_tree}}` 绑定到侧栏 Tree.data；Phase 3 打开工程后填充）
     pub project_tree: Vec<ProjectNode>,
     /// 已打开编辑器列表（`{{open_files}}` 绑定到编辑器页 Tab 条 List.data）
@@ -135,13 +141,15 @@ pub struct WorkbenchView {
     // ===== 以下为设计器模式（Phase 4）绑定/内部字段 =====
     /// 组件箱条目（`{{palette}}` 绑定到设计器页左 List.data）
     pub palette: Vec<PaletteItem>,
-    /// 对象树行（`{{design_tree}}` 绑定到设计器页右 Tree.data；由 design_nodes 展平）
+    /// 对象树/大纲行（`{{design_tree}}` 绑定到左栏「大纲」Tree.data；由当前 `.ui` 文本经 CST 展平）
     pub design_tree: Vec<DesignTreeNode>,
     /// 选中节点属性清单文本（`{{prop_desc}}`，供属性面板展示当前属性）
     pub prop_desc: String,
-    /// 画布节点树（内部状态，不绑定展示；序列化片段驱动预览与回写 canvas.ui）
-    /// 注：`#[view]` 宏会为所有 `Vec<T>` 字段生成数据同步代码，故 `DesignNode` 需实现 `FieldGettable`。
-    pub design_nodes: Vec<DesignNode>,
+    /// 待注入预览插槽的片段文本（`.ui` 画布规范化输出）；由 `refresh_outline` 据当前文档文本重算。
+    pub preview_fragment: String,
+    /// 预览注入标志：置位后于下一帧 tick 调 `update_region("preview_slot")`，
+    /// 避开「切 `.ui` 触发宽度重排→整树重建」擦除本次注入的时序竞态。
+    pub preview_needs_inject: bool,
     /// 当前选中节点路径（空=未选中；如 "0"/"0.2"）
     pub selected_path: String,
     /// 属性名暂存（@confirm 存值，「应用属性」读取）
@@ -205,12 +213,53 @@ impl WorkbenchView {
         self.current_code_text = file_util::read_text_file(path);
         self.current_code_lang = CodeLang::from_path(path).key().to_string();
         self.current_file_path = path.to_string();
+        // 设计器预览面板仅对 `.ui` 界面文件开放：非 `.ui` 文档收为 0px（最右列，子控件随之
+        // 落到窗口右缘外被裁剪），选中 `.ui` 时恢复 320px。宽度经布局绑定通道实时重排。
+        self.preview_panel_width =
+            if path.to_lowercase().ends_with(".ui") { "320px".to_string() } else { "0px".to_string() };
         if !self.open_files.iter().any(|f| f.path == path) {
             self.open_files.push(OpenFileItem::new(&project::file_name_of(path), path));
         }
         self.push_output(&format!("已打开：{}", project::file_name_of(path)));
         self.status_label = format!("已打开 {}", path);
         self.switch_mode(1, "编辑器", "项目");
+        // 设计器联动：`.ui` 文档据文本重建大纲 + 请求预览注入；非 `.ui` 清空大纲/预览。
+        self.selected_path = String::new();
+        if self.preview_panel_width == "320px" {
+            self.request_preview();
+        } else {
+            self.design_tree = Vec::new();
+            self.prop_desc = "（当前文档非 `.ui`，无大纲 / 预览）".to_string();
+            self.preview_fragment = String::new();
+            self.preview_needs_inject = false;
+        }
+        // 同步顶部标签条：据 open_files 重建动态页并高亮当前文档（框架会保证整树重建后不丢）。
+        self.sync_editor_tabs();
+    }
+
+    /// 把 `open_files` 同步为编辑器顶部标签条（Tab `editor_tabs`）的动态页，并高亮当前文档。
+    /// 经 `set_pages_from_data` 命令式注入 → 框架置 `is_data_driven` 位，使整树重建（resize /
+    /// 切 `.ui` 文件引发的宽度重排）后标签页与选中索引自动回注、不丢失。
+    fn sync_editor_tabs(&mut self) {
+        let pages: Vec<TabDynamicPage> = self
+            .open_files
+            .iter()
+            .map(|f| TabDynamicPage {
+                title: f.name.clone(),
+                type_key: String::new(),
+                vars: Default::default(),
+            })
+            .collect();
+        let sel = self
+            .open_files
+            .iter()
+            .position(|f| f.path == self.current_file_path)
+            .unwrap_or(0);
+        global_api::with_tab_by_id("editor_tabs", move |tab| {
+            tab.set_pages_from_data(pages.clone());
+            let n = tab.get_page_count();
+            tab.selected_index = if n == 0 { 0 } else { sel.min(n - 1) };
+        });
     }
 
     /// 扫描工程目录并刷新侧栏项目树（`project_root_input` 为空则用当前工作目录）。
@@ -236,47 +285,24 @@ impl WorkbenchView {
         self.switch_mode(1, "编辑器", "项目");
     }
 
-    /// 画布 `.ui` 落盘路径：优先 crate 内 `huiyu-gui-designer/assets/ui/canvas.ui`（相对当前工作目录），
-    /// 该目录不存在时回退 `target/canvas.ui`（保证保存总能成功）。
-    fn canvas_ui_path() -> std::path::PathBuf {
-        let primary = std::path::Path::new("huiyu-gui-designer/assets/ui/canvas.ui");
-        if primary.parent().map(|p| p.exists()).unwrap_or(false) {
-            primary.to_path_buf()
+    /// 重建大纲派生态：从当前文档文本即时构建 CST 画布 → 展平「大纲」+ 刷新选中属性描述，
+    /// 并缓存规范化预览片段（注入延后到帧 tick，见 `request_preview`）。单一权威源 = `current_code_text`。
+    fn refresh_outline(&mut self) {
+        let canvas = DesignCanvas::open(&self.current_code_text);
+        self.design_tree = canvas.flatten();
+        if self.selected_path.is_empty() || !canvas.node_exists(&self.selected_path) {
+            self.selected_path = String::new();
+            self.prop_desc = "（未选中节点）\n打开 `.ui` 文件后，点「大纲」选中组件即可编辑其属性。".to_string();
         } else {
-            std::path::Path::new("target/canvas.ui").to_path_buf()
+            self.prop_desc = canvas.describe(&self.selected_path);
         }
+        self.preview_fragment = canvas.preview_fragment();
     }
 
-    /// 重建设计器派生态：展平对象树 + 刷新选中节点属性描述 + 注入预览插槽片段。
-    fn rebuild_design(&mut self) {
-        // 1. 对象树展平（绑定 {{design_tree}} 由框架在回调后同步到 Tree）。
-        let mut rows = Vec::new();
-        design::flatten_tree(&self.design_nodes, "", &mut rows);
-        self.design_tree = rows;
-        // 2. 选中节点属性描述（路径失效则清空选择）。
-        if self.selected_path.is_empty() {
-            self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性。".to_string();
-        } else {
-            match design::node_at_mut(&mut self.design_nodes, &self.selected_path) {
-                Some(node) => self.prop_desc = design::describe(node),
-                None => {
-                    self.selected_path = String::new();
-                    self.prop_desc = "（选中节点已失效，请重新选择）".to_string();
-                }
-            }
-        }
-        // 3. 预览：把当前画布序列化片段注入 preview_slot 插槽（运行期局部重建，无需重编）。
-        let fragment = design::serialize_fragment(&self.design_nodes);
-        global_api::get_instance().update_region("preview_slot", &fragment);
-    }
-
-    /// 进入设计器模式：首次进入用默认画布播种，随后重建派生态。
-    fn enter_designer(&mut self) {
-        if self.design_nodes.is_empty() {
-            self.design_nodes = design::default_canvas();
-            self.push_output("设计器：已播种默认画布（Label/Button/Divider/Input）");
-        }
-        self.rebuild_design();
+    /// 刷新大纲并请求下一帧注入预览（用于「打开 / 编辑 / 删除 / 刷新」等需让预览可见的时机）。
+    fn request_preview(&mut self) {
+        self.refresh_outline();
+        self.preview_needs_inject = true;
     }
 }
 
@@ -299,13 +325,17 @@ impl WorkbenchView {
         self.side_title = "工程".to_string();
         self.side_hint = "尚未打开工程。\n「文件 › 打开工程」选择一个 Rust 工作区目录后，此处显示项目树。".to_string();
         self.editor_hint = "代码编辑器即将上线（Phase 2 新增 Code 组件：语法高亮 + 行号 + 等宽，支持 .rs/.ui/.toml）。\n当前为占位页。".to_string();
-        self.designer_hint = "可视化设计器即将上线（Phase 4：.ui 预览 + 属性编辑）。\n当前为占位页。".to_string();
+        self.designer_hint = "打开 `.ui` 文件后，此处实时渲染界面预览。\n编辑属性点「应用」即联动更新。".to_string();
         self.prop_hint = "选中设计器节点后，此处显示其属性编辑器。".to_string();
         self.output_text = "Huiyu Studio 就绪。".to_string();
         // 编辑器初始文档：内置 Rust 样例（未打开真实工程时的演示/占位，Phase 3 打开文件后被替换）。
         self.current_code_text = CODE_SAMPLE_RUST.to_string();
         self.current_code_lang = "rust".to_string();
         self.current_file_path = String::new();
+        // 设计器预览面板初值：未打开任何文件 → 收起（0px），仅选中 `.ui` 文件时展开。
+        self.preview_panel_width = "0px".to_string();
+        self.preview_fragment = String::new();
+        self.preview_needs_inject = false;
         self.editor_hint = "在左侧「项目」面板打开一个工程目录，点击文件即可在此编辑。".to_string();
         // 设计器（Phase 4）：组件箱播种 + 属性面板初始提示（画布在首次进入设计器模式时播种）。
         self.palette = design::PALETTE
@@ -358,6 +388,11 @@ impl WorkbenchView {
             } else {
                 "未采集".to_string()
             };
+        }
+        // 预览注入：据标志在帧边界执行，避开切 `.ui` 引发的宽度重排擦除注入的时序竞态。
+        if self.preview_needs_inject {
+            self.preview_needs_inject = false;
+            global_api::get_instance().update_region("preview_slot", &self.preview_fragment.clone());
         }
     }
 
@@ -659,7 +694,22 @@ impl WorkbenchView {
     }
     #[callback]
     async fn on_menu_save(&mut self) {
-        self.status_label = "保存当前文件（Phase 3 接入编辑器后生效）".to_string();
+        if self.current_file_path.is_empty() {
+            self.status_label = "没有可保存的文档（请先打开一个文件）".to_string();
+            return;
+        }
+        let path = self.current_file_path.clone();
+        let text = self.current_code_text.clone();
+        match std::fs::write(&path, text) {
+            Ok(_) => {
+                self.status_label = format!("已保存 {}", path);
+                self.push_output(&format!("已保存到 {}", path));
+            }
+            Err(e) => {
+                self.status_label = format!("保存失败：{}", e);
+                self.push_output(&format!("保存失败：{}", e));
+            }
+        }
     }
     #[callback]
     async fn on_menu_undo(&mut self) {
@@ -728,12 +778,39 @@ impl WorkbenchView {
         }
     }
 
-    /// 已打开编辑器条（List）点击：按 index 反查路径并切到该文档。
+    /// 顶部标签条切换（@change）：按索引反查路径并切到该文档（复用 open_file：去重追加 / 预览宽度 / 同步标签）。
     #[callback]
-    async fn open_editor_tab(&mut self, index: usize, _item_value: value::ItemValue<OpenFileItem>) {
+    async fn on_tab_change(&mut self, index: usize, _title: String) {
         if let Some(f) = self.open_files.get(index) {
             let path = f.path.clone();
             self.open_file(&path);
+        }
+    }
+
+    /// 顶部标签条关闭（@close）：移除对应 `open_files` 项并同步标签条；若关的是当前文档则切到相邻或清空。
+    /// 注：Tab 内置已删除被关页，此处据模型 `set_pages_from_data` 重灌以与 `open_files` 严格一致。
+    #[callback]
+    async fn on_tab_close(&mut self, index: usize, _title: String) {
+        if index >= self.open_files.len() {
+            return;
+        }
+        let closed_path = self.open_files[index].path.clone();
+        self.open_files.remove(index);
+        self.sync_editor_tabs();
+        if self.current_file_path == closed_path {
+            if self.open_files.is_empty() {
+                self.current_file_path = String::new();
+                self.current_code_text = String::new();
+                self.current_code_lang = "plain".to_string();
+                self.preview_panel_width = "0px".to_string();
+                self.status_label = "已关闭全部标签".to_string();
+            } else {
+                let ni = index.min(self.open_files.len() - 1);
+                let path = self.open_files[ni].path.clone();
+                self.open_file(&path);
+            }
+        } else {
+            self.status_label = format!("已关闭 {}", project::file_name_of(&closed_path));
         }
     }
 
@@ -743,64 +820,29 @@ impl WorkbenchView {
     #[callback]
     async fn on_code_input(&mut self, event: &Event) {
         self.current_code_text = event.text();
-    }
-
-    // ===== IDE 外壳（Phase 4）：设计器 —— 组件箱 / 预览 / 对象树 / 属性编辑 =====
-
-    /// 组件箱点击：按 index 取标签，追加一个模板节点到画布根，重建预览与对象树。
-    #[callback]
-    async fn add_design_node(&mut self, index: usize, _item_value: value::ItemValue<PaletteItem>) {
-        let tag = match self.palette.get(index) {
-            Some(p) => p.tag.clone(),
-            None => return,
-        };
-        self.design_nodes.push(design::make_template(&tag));
-        self.status_label = format!("已添加组件：{}", tag);
-        self.rebuild_design();
-    }
-
-    /// 清空画布（保留对象树占位提示）。
-    #[callback]
-    async fn clear_canvas(&mut self) {
-        self.design_nodes.clear();
-        self.selected_path = String::new();
-        self.status_label = "已清空画布".to_string();
-        self.push_output("设计器：清空画布");
-        self.rebuild_design();
-    }
-
-    /// 手动刷新预览（重新序列化片段并注入插槽）。
-    #[callback]
-    async fn refresh_preview(&mut self) {
-        self.rebuild_design();
-        self.status_label = "已刷新预览".to_string();
-    }
-
-    /// 保存画布：把序列化片段回写磁盘 canvas.ui（真实 `.ui` 文件，供后续编译/复用）。
-    #[callback]
-    async fn save_canvas(&mut self) {
-        let fragment = design::serialize_fragment(&self.design_nodes);
-        let path = Self::canvas_ui_path();
-        match std::fs::write(&path, fragment) {
-            Ok(_) => {
-                let s = path.to_string_lossy().to_string();
-                self.status_label = format!("已保存到 {}", s);
-                self.push_output(&format!("设计器：画布回写 .ui → {}", s));
-            }
-            Err(e) => {
-                self.status_label = format!("保存失败：{}", e);
-                self.push_output(&format!("设计器保存失败：{}", e));
-            }
+        // `.ui` 双向联动：编辑器为权威源，输入即时重建大纲（不重注预览以免逐键抖动）。
+        // 预览刷新走左栏「刷新」按钮 / 属性应用 / 打开文件等显式时机。
+        if self.preview_panel_width == "320px" {
+            self.refresh_outline();
         }
     }
 
-    /// 对象树节点点击：`key` 为节点路径 id，选中后展示其属性清单。
+    // ===== IDE 外壳（Phase 4）：设计器 —— 大纲 / 预览 / 属性编辑（联动当前 `.ui` 文本）=====
+
+    /// 手动刷新预览：据当前文档文本重建大纲并请求注入预览。
+    #[callback]
+    async fn refresh_preview(&mut self) {
+        self.request_preview();
+        self.status_label = "已刷新预览".to_string();
+    }
+
+    /// 大纲节点点击：`key` 为节点路径 id，选中后展示其属性清单（编辑器为权威源，即时重解析）。
     #[callback]
     async fn select_design_node(&mut self, key: Value, _item_value: value::ItemValue<DesignTreeNode>) {
         self.selected_path = key.as_str().unwrap_or("").to_string();
         self.prop_key = String::new();
         self.prop_value = String::new();
-        self.rebuild_design();
+        self.refresh_outline();
     }
 
     /// 属性名 Input `@confirm` 存值。
@@ -814,11 +856,11 @@ impl WorkbenchView {
         self.prop_value = event.text();
     }
 
-    /// 应用属性：对选中节点 set(prop_key, prop_value)，重建预览/对象树。
+    /// 应用属性：对选中节点设属性 → 回写文档文本（联动编辑器）→ 重建大纲 + 预览。
     #[callback]
     async fn apply_prop(&mut self) {
         if self.selected_path.is_empty() {
-            self.status_label = "先在右侧对象树选中一个节点".to_string();
+            self.status_label = "先在左侧「大纲」选中一个节点".to_string();
             return;
         }
         let key = self.prop_key.trim().to_string();
@@ -827,63 +869,33 @@ impl WorkbenchView {
             self.status_label = "属性名不能为空".to_string();
             return;
         }
-        let hit = if let Some(node) = design::node_at_mut(&mut self.design_nodes, &self.selected_path) {
-            node.set(&key, &value);
-            true
-        } else {
-            false
-        };
-        if hit {
+        let mut canvas = DesignCanvas::open(&self.current_code_text);
+        if canvas.set_attr(&self.selected_path, &key, &value) {
+            self.current_code_text = canvas.save_text();
             self.status_label = format!("已设置 {} = {}", key, value);
             self.push_output(&format!("设计器：节点[{}] 设置 {} = {}", self.selected_path, key, value));
-            self.rebuild_design();
+            self.request_preview();
         } else {
             self.status_label = "选中节点已失效，请重新选择".to_string();
         }
     }
 
-    /// 删除选中节点（从其父列表移除），重建预览/对象树。
+    /// 删除选中节点 → 回写文档文本 → 重建大纲 + 预览。
     #[callback]
     async fn delete_selected(&mut self) {
         if self.selected_path.is_empty() {
-            self.status_label = "先在右侧对象树选中一个节点".to_string();
+            self.status_label = "先在左侧「大纲」选中一个节点".to_string();
             return;
         }
-        let idx: Vec<usize> = self.selected_path.split('.').filter_map(|s| s.parse::<usize>().ok()).collect();
-        if idx.is_empty() {
-            return;
-        }
-        // 逐层下钻到父级 children 列表，删除目标索引。
-        let removed = if idx.len() == 1 {
-            let top = idx[0];
-            if top < self.design_nodes.len() {
-                self.design_nodes.remove(top);
-                true
-            } else {
-                false
-            }
-        } else {
-            let parent_path = self.selected_path.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default();
-            match design::node_at_mut(&mut self.design_nodes, &parent_path) {
-                Some(parent) => {
-                    let li = *idx.last().unwrap();
-                    if li < parent.children.len() {
-                        parent.children.remove(li);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                None => false,
-            }
-        };
-        if removed {
+        let mut canvas = DesignCanvas::open(&self.current_code_text);
+        if canvas.remove_node(&self.selected_path) {
+            self.current_code_text = canvas.save_text();
             self.status_label = "已删除选中节点".to_string();
             self.push_output(&format!("设计器：删除节点[{}]", self.selected_path));
             self.selected_path = String::new();
-            self.rebuild_design();
+            self.request_preview();
         } else {
-            self.status_label = "删除失败：目标索引越界".to_string();
+            self.status_label = "删除失败：目标节点不存在".to_string();
         }
     }
 }

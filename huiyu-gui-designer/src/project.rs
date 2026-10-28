@@ -37,12 +37,15 @@ pub fn get_current_project_root() -> Option<String> {
 /// Tree 组件的行节点数据（`#[derive(FieldAccessor)]` 生成 `FieldGettable`，经 tree.rs 的
 /// blanket `impl<T: FieldGettable> TreeItemData for T` 自动获得树节点能力）。
 /// 约定：`key()` 取名为 `id`（或 `key`）的字段、`display_value()` 取名为 `name` 的字段——
-/// 故 `#[key] id` 存绝对路径（点击回调回传，用于打开文件），`name` 存带类型前缀的显示文本。
+/// 故 `#[key] id` 存绝对路径（点击回调回传，用于打开文件），`name` 存纯显示文本（不含图标）。
+/// `icon` 存图片资源路径，由 Tree 的 `node_icon_path`（读 `icon` 字段）在行首绘制 PNG 图标。
 #[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct ProjectNode {
     #[key]
     pub id: String,
     pub name: String,
+    /// 行首图标资源路径（现有 PNG，如 `assets/image/folder.png`）；空则 Tree 不绘图标。
+    pub icon: String,
     pub children: Vec<ProjectNode>,
 }
 
@@ -90,18 +93,34 @@ pub fn scan_dir(dir: &Path, depth: usize) -> Vec<ProjectNode> {
         let children = scan_dir(&p, depth + 1);
         nodes.push(ProjectNode {
             id: p.to_string_lossy().to_string(),
-            name: format!("📂 {}", name),
+            name,
+            icon: "assets/image/folder.png".to_string(),
             children,
         });
     }
     for (name, p) in files.into_iter().take(MAX_ENTRIES) {
         nodes.push(ProjectNode {
             id: p.to_string_lossy().to_string(),
-            name: format!("📄 {}", name),
+            icon: file_icon(&p).to_string(),
+            name,
             children: Vec::new(),
         });
     }
     nodes
+}
+
+/// 按文件扩展名选现有 PNG 图标：代码/配置/标记类用 `code.png`，其余用 `document.png`。
+fn file_icon(path: &Path) -> &'static str {
+    const CODE_EXTS: &[&str] = &[
+        "rs", "toml", "md", "json", "html", "htm", "css", "js", "ts", "jsx", "tsx",
+        "py", "c", "h", "cpp", "hpp", "java", "kt", "go", "swift", "xml", "yaml", "yml", "ini", "sh", "ps1",
+    ];
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if CODE_EXTS.contains(&ext.as_str()) {
+        "assets/image/code.png"
+    } else {
+        "assets/image/document.png"
+    }
 }
 
 /// 打开文档列表项（编辑器页顶部「已打开编辑器」List 的数据）。

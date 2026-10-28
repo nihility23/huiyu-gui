@@ -195,6 +195,13 @@ pub fn serialize_fragment(nodes: &[DesignNode]) -> String {
     out
 }
 
+/// 单个模板节点 → 可被 CST 解析的 DSL 原文（供 B1 CST 画布 `add_node` 使用）。
+pub fn template_text(tag: &str) -> String {
+    let mut s = String::new();
+    ser_node(&make_template(tag), 0, &mut s);
+    s
+}
+
 /// 由路径（如 `"0.2.1"`）在节点树中定位可变节点。
 pub fn node_at_mut<'a>(nodes: &'a mut Vec<DesignNode>, path: &str) -> Option<&'a mut DesignNode> {
     let idx: Vec<usize> = path.split('.').filter_map(|s| s.parse::<usize>().ok()).collect();

@@ -4273,6 +4273,20 @@ impl WidgetRegistry {
         self.drag.on_cancel().map(|e| vec![e]).unwrap_or_default()
     }
 
+    /// M15·B3 OS 文件拖放：把文件绝对路径列表投递到当前光标位置命中的放置落点（`drop-target`），
+    /// 派发 `@drop`（`item_data` 为换行拼接的路径文本，`item_data_any` 为 `Vec<String>` 供 downcast）。
+    /// 未命中落点则忽略（外部拖放无应用内源，不产 DragEnd）。
+    pub fn handle_file_drop(&mut self, x: f32, y: f32, files: Vec<String>) -> Vec<Event> {
+        let Some(target) = self.hit_drop_target(x, y) else { return Vec::new(); };
+        let joined = files.join("\n");
+        let e = Event::new(EventType::Drop, target)
+            .with_value(format!("{:.1},{:.1}", x, y))
+            .with_item_data(joined)
+            .with_item_any(Box::new(files));
+        self.dirty_widgets.insert(target);
+        vec![e]
+    }
+
     /// 当前拖拽源组件 id（供 Overlay 层绘制幽灵影像）。
     pub fn drag_source(&self) -> Option<u64> {
         self.drag.source_id()
@@ -8012,6 +8026,37 @@ impl WidgetRegistry {
                 if let Ok(mut w) = widget_ptr.lock() {
                     if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                         tab.select_page(*index);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 收集各「数据驱动」TabControl 的动态页数据（仅经 `set_pages_from_data` 注入过的页），
+    /// 连同其当前选中索引，供整树重建后回注。静态 DSL 页随树自然重建（`data_pages_snapshot()`
+    /// 返回 None）故被过滤，绝不干预——避免把内联内容页误擦为仅标题页。
+    pub fn get_all_data_tab_pages(&self) -> Vec<(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize)> {
+        let mut result = Vec::new();
+        for (id, widget_ptr) in &self.widgets {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if let Some((pages, selected)) = tab.data_pages_snapshot() {
+                        result.push((*id, pages, selected));
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// 重建后回注各数据驱动 TabControl 的动态页并恢复选中索引。须在
+    /// [`restore_stacked_selections`] 之前调用，使选中索引在页回填完成后钳制到有效范围。
+    pub fn restore_data_tab_pages(&mut self, entries: &[(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize)]) {
+        for (widget_id, pages, selected) in entries {
+            if let Some(widget_ptr) = self.widgets.get(widget_id) {
+                if let Ok(mut w) = widget_ptr.lock() {
+                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                        tab.restore_data_pages(pages.clone(), *selected);
                     }
                 }
             }

@@ -95,16 +95,16 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 **A 反解与元数据基座（一切的前提）**
 
-- [ ] A1 `.ui` 无损 AST：现 tokenizer/parser（`huiyu-gui-ui/src/tree/`）只产出丢弃位置的求值树，
+- [x] A1 `.ui` 无损 AST：现 tokenizer/parser（`huiyu-gui-ui/src/tree/`）只产出丢弃位置的求值树，
       需补**源码区间（行列）、注释附着、属性原始顺序**三类保真信息；Include 展开发生在其后
       （设计器编辑未展开原文，展开树仅用于预览）。
       验收 = `parse → serialize` 对 `huiyu-gui-example/assets/ui/ac/*.ui` 全集字节级 diff-free 回归测试
-- [ ] A2 组件元数据注册表（catalog）：逐 tag 登记——可构造性、可容纳子标签集、属性表
+- [x] A2 组件元数据注册表（catalog）：逐 tag 登记——可构造性、可容纳子标签集、属性表
       （名称/值类型/枚举域/默认值/单位）、事件表（`@event`）、绑定约定（`{{field}}`/`$field`）。
       权威源 = `create_widget` 工厂臂 + `EventType::from_str`；登记方式=Rust 侧声明宏集中声明 +
       **一致性单测**（catalog 属性与工厂臂 attr_keys 逐项比对，防漂移）。
       验收 = 50+ DSL 组件全量登记、一致性测试进常驻门禁
-- [ ] A3 示例模板索引：`huiyu-gui-example/assets/ui/ac/*.ui` 整理为可按组件/场景检索的片段库（页内节级切分 + 标签登记），
+- [x] A3 示例模板索引：`huiyu-gui-example/assets/ui/ac/*.ui` 整理为可按组件/场景检索的片段库（页内节级切分 + 标签登记），
       供设计器「插入现成示例」；验收 = 每组件至少一个可直插片段
 
 **B 编辑器核心**
@@ -115,7 +115,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
       （非法落点拒绝并提示）
 - [ ] B3 属性面板：按 A2 元数据自动生成表单——字符串/数值(带单位)/颜色(拾色器)/枚举(下拉)/布尔分组渲染，
       `@event` 绑定从视图模型 `#[callback]` 清单下拉选择；编辑实时写回 AST 并刷新画布
-- [ ] B4 编辑操作与撤销：插入/删除/复制/粘贴组件，全部操作走**命令模式**作用于 AST，
+- [x] B4 编辑操作与撤销：插入/删除/复制/粘贴组件，全部操作走**命令模式**作用于 AST，
       统一 undo/redo 栈；验收 = 任意操作序列撤销到任意中间态且往返无损不破
 - [ ] B5 布局直接操纵：画布内拖动位置与调整尺寸（Box/绝对布局），`match_parent`/`wrap_content`/
       百分比/`weight` 的可视化切换指示，对齐参考线与间距提示；布局容器（HLayout/VLayout/Grid）
@@ -123,9 +123,9 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 **C 代码生成与往返**
 
-- [ ] C1 `.ui` 序列化器：AST→文本，保留原文件缩进/空行/注释位置，新增节点按项目统一风格落盘；
+- [x] C1 `.ui` 序列化器：AST→文本，保留原文件缩进/空行/注释位置，新增节点按项目统一风格落盘；
       验收 = 打开→保存→再打开字节级 diff-free（与 A1 同一测试基线扩展）
-- [ ] C2 ViewModel 骨架生成：从 `.ui` 的 `{{field}}`/`$field`/`@event` 反推并生成/更新
+- [x] C2 ViewModel 骨架生成：从 `.ui` 的 `{{field}}`/`$field`/`@event` 反推并生成/更新
       `#[view("x.ui")]` 结构体字段与回调桩（缺失的 `#[callback]` 方法补 `todo!` 骨架），
       与既有模型字段冲突时只提示不覆盖
 - [ ] C3 实时预览运行模式：编辑即重解析重绘预览窗（同进程路径先行），支持交互态试穿
@@ -181,6 +181,34 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 **建议交付序**：F1–F2（已交付）→ F3 → F4/F5；编辑器主线 A1 → A2 → B1 → B3 → C1 → B2 → B4 →
 B5 → C2 → C3 → D1–D3（A1/A2 是一切的地基；B1 提前到 C1 之前是为了用「预览正确性」反向校验 A 组；
 F 组与 A–C 组无依赖，按用户诉求先行）。
+
+> **进度（2026-10-28，无头可验部分已全部交付并进常驻门禁）**：
+> - **A1** 落地 `huiyu-gui-ui/src/tree/ast.rs`——自写 trivia 捕获分词 + 无损 CST（有序属性/注释附着/字节区间），
+>   「字节级 diff-free 由构造保证」；门禁 `diff_free_ac_corpus_all`（ac/*.ui 约 66 文件全绿，ui lib 62 测）。
+>   运行时求值树（tokenizer/locate）**零改动并存**，预览/构建仍复用旧路径（零回归）。
+> - **A2** 落地 `huiyu-gui-core/src/catalog.rs`——从 `create_widget` 工厂臂脚本抽取 71 组件 / 549 属性名全量登记；
+>   5 项一致性门禁（工厂 tag↔catalog 双向、属性确被工厂消费、事件名合法、分类不悬空）全绿。
+> - **A3** 落地 `tree/index.rs`——运行期按目录扫描、A1 逐节点切可直插片段、按 tag/场景索引；片段自洽 diff-free 门禁绿。
+> - **C1** 落地 `ast.rs::to_styled`——不依赖原 trivia 的规范化写回器；`c1_styled_fixed_point_over_corpus`
+>   （全语料 open→save→reopen 不动点 + 产物字节自洽）全绿。
+> - **B4** 落地 `tree/edit.rs`——命令模式（SetAttr/Insert/Remove/Move）+ undo/redo 栈，命令自存快照可逆；
+>   6 门禁测（含「撤销到任意中间态 = 重放该态」且每步 parse→serialize 自洽 + to_styled 不动点）全绿。
+> - **C2** 落地 `tree/scaffold.rs`——从 CST 反推 `{{}}`/`$` 字段与 `on-` 回调，生成骨架 + `merge_against`
+>   冲突只提示不覆盖分类；4 无头测绿。
+> - **B1（引擎层）** 落地 `tree/hitmap.rs`——画布命中反查的**无头几何/索引逻辑**：布局树
+>   （`locate::LayoutResult`）按绘制序（深/后优先）点命中 + `widget id ↔ CST 路径` 双向索引 +
+>   `build_hitmap` 遍历 CST 登记；7 无头测绿（半开矩形/嵌套子优先/后声明兄弟在上/正反查一致）。
+>   id 由装配方（designer）建树时登记，不依赖 core、不碰渲染路径（零回归）。
+> - **B1（designer 装配）** 落地 `huiyu-gui-designer/src/canvas.rs` + 改造 `view/designer.rs`——设计模式
+>   画布**改以 A1 无损 CST 为单一权威源**（`DesignCanvas` 叠 B4 `Editor` + B1 `HitMap`），预览走 C1
+>   `to_styled` 注 `preview_slot`、增删改走命令栈、新增 `undo_edit/redo_edit` 回调；`design.rs` 有损影子（M17·L1）
+>   在“设计模式”视图中被 CST 单一源取代（`workbench.rs` 内嵌副本未动，零回归）。designer bin 编译干净
+>   + `canvas.rs` 8 无头测绿（预览不动点/add/set/remove+undo/展平路径/hit_select 反查）。
+>
+> **仍待（B1 画布鼠标命中接线/B2/B3/B5/C3/D1–D3）**：均为设计器 GUI 交互正确性（画布实时预览渲染/视觉高亮/
+> 鼠标点击→hitmap 反查选中接线/属性面板表单渲染/组件树拖拽/布局直接操纵/实时预览运行/工程闭环），
+> 依本里程碑自带验收口径「交用户实机确认」。驱动它们的无损编辑引擎（A1/A2/A3/C1/B4/C2 + B1 命中反查索引
+> + designer CST 画布）已全部就绪并钉死门禁；不在无法实机验证时盲改 designer 渲染主路径致回归。
 
 **验收**：A 组以 diff-free 往返与一致性单测为准（无头可验）；B/C 组以设计器实机操作可用性为准
 （交用户确认）；D3 全流程通过即里程碑最低验收线；F 组以真机（OPPO 无线 + AVD）双目标实操

@@ -454,6 +454,9 @@ pub enum InnerEvent {
     DragEndEvent(WindowId, Pos),
     /// 放置事件（窗口ID，位置，拖拽数据）
     DropEvent(WindowId, Pos, DragData),
+    /// M15·B3 OS 跨应用文件拖放（外部应用拖入文件，非应用内 DnD 会话）：平台层收到 OS 一批
+    /// `DroppedFile` 后，随其后首个非拖放事件合并派发（窗口ID，落点位置，文件绝对路径列表）。
+    FileDropEvent(WindowId, Pos, Vec<String>),
     
     /// 组件获得焦点事件（窗口ID）
     FocusInEvent(WindowId),

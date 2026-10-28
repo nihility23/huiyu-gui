@@ -10,7 +10,8 @@ use huiyu_gui::core::event::Event;
 use huiyu_gui::common::{value, Value};
 use huiyu_gui::huiyu_gui_macros::view;
 
-use crate::design::{self, DesignNode, DesignTreeNode, PaletteItem};
+use crate::canvas::DesignCanvas;
+use crate::design::{self, DesignTreeNode, PaletteItem};
 
 /// 设计模式视图模型（画布编辑）。
 #[view("ui/designer.ui")]
@@ -31,8 +32,8 @@ pub struct DesignerView {
     pub init_running: bool,
 
     // ===== 内部状态（不直接绑定展示）=====
-    /// 画布节点树（序列化片段驱动预览与回写 canvas.ui）。
-    pub design_nodes: Vec<DesignNode>,
+    /// 画布（M9·B1 以 A1 无损 CST 为单一权威源，叠 B4 undo/redo + B1 命中反查）。
+    pub canvas: DesignCanvas,
     /// 当前选中节点路径（空=未选中；如 "0"/"0.2"）。
     pub selected_path: String,
     /// 属性名暂存（@confirm 存值，「应用属性」读取）。
@@ -54,21 +55,16 @@ impl DesignerView {
 
     /// 重建设计器派生态：展平对象树 + 刷新选中节点属性描述 + 注入预览插槽片段。
     fn rebuild_design(&mut self) {
-        let mut rows = Vec::new();
-        design::flatten_tree(&self.design_nodes, "", &mut rows);
-        self.design_tree = rows;
+        self.design_tree = self.canvas.flatten();
         if self.selected_path.is_empty() {
             self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性。".to_string();
+        } else if !self.canvas.node_exists(&self.selected_path) {
+            self.selected_path = String::new();
+            self.prop_desc = "（选中节点已失效，请重新选择）".to_string();
         } else {
-            match design::node_at_mut(&mut self.design_nodes, &self.selected_path) {
-                Some(node) => self.prop_desc = design::describe(node),
-                None => {
-                    self.selected_path = String::new();
-                    self.prop_desc = "（选中节点已失效，请重新选择）".to_string();
-                }
-            }
+            self.prop_desc = self.canvas.describe(&self.selected_path);
         }
-        let fragment = design::serialize_fragment(&self.design_nodes);
+        let fragment = self.canvas.preview_fragment();
         global_api::get_instance().update_region("preview_slot", &fragment);
     }
 }
@@ -85,10 +81,8 @@ impl DesignerView {
             .collect();
         self.prop_hint = "属性名/值按 DSL 字面量填写：文本类含引号（如 \"确定\"），尺寸带单位（如 120px），颜色 #rrggbb。".to_string();
         self.designer_hint = "画布预览加载中…".to_string();
-        self.design_nodes = design::default_canvas();
-        let mut rows = Vec::new();
-        design::flatten_tree(&self.design_nodes, "", &mut rows);
-        self.design_tree = rows;
+        self.canvas = DesignCanvas::default();
+        self.design_tree = self.canvas.flatten();
         self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性。".to_string();
         self.status = "设计模式：编辑画布，实时预览在中间区域。".to_string();
         self.init_running = true;
@@ -128,7 +122,7 @@ impl DesignerView {
             Some(p) => p.tag.clone(),
             None => return,
         };
-        self.design_nodes.push(design::make_template(&tag));
+        self.canvas.add_node(&design::template_text(&tag));
         self.status = format!("已添加组件：{}", tag);
         self.rebuild_design();
     }
@@ -136,7 +130,7 @@ impl DesignerView {
     /// 清空画布。
     #[callback]
     async fn clear_canvas(&mut self) {
-        self.design_nodes.clear();
+        self.canvas = DesignCanvas::with_seed("");
         self.selected_path = String::new();
         self.status = "已清空画布".to_string();
         self.rebuild_design();
@@ -149,10 +143,34 @@ impl DesignerView {
         self.status = "已刷新预览".to_string();
     }
 
+    /// 撤销上一步编辑（B4 命令栈）。
+    #[callback]
+    async fn undo_edit(&mut self) {
+        if self.canvas.undo() {
+            self.selected_path = String::new();
+            self.rebuild_design();
+            self.status = "已撤销".to_string();
+        } else {
+            self.status = "没有可撤销的操作".to_string();
+        }
+    }
+
+    /// 重做（B4 命令栈）。
+    #[callback]
+    async fn redo_edit(&mut self) {
+        if self.canvas.redo() {
+            self.selected_path = String::new();
+            self.rebuild_design();
+            self.status = "已重做".to_string();
+        } else {
+            self.status = "没有可重做的操作".to_string();
+        }
+    }
+
     /// 保存画布：序列化片段回写磁盘 canvas.ui。
     #[callback]
     async fn save_canvas(&mut self) {
-        let fragment = design::serialize_fragment(&self.design_nodes);
+        let fragment = self.canvas.save_text();
         let path = Self::canvas_ui_path();
         match std::fs::write(&path, fragment) {
             Ok(_) => {
@@ -198,12 +216,7 @@ impl DesignerView {
             self.status = "属性名不能为空".to_string();
             return;
         }
-        let hit = if let Some(node) = design::node_at_mut(&mut self.design_nodes, &self.selected_path) {
-            node.set(&key, &value);
-            true
-        } else {
-            false
-        };
+        let hit = self.canvas.set_attr(&self.selected_path, &key, &value);
         if hit {
             self.status = format!("已设置 {} = {}", key, value);
             self.rebuild_design();
@@ -219,33 +232,7 @@ impl DesignerView {
             self.status = "先在右侧对象树选中一个节点".to_string();
             return;
         }
-        let idx: Vec<usize> = self.selected_path.split('.').filter_map(|s| s.parse::<usize>().ok()).collect();
-        if idx.is_empty() {
-            return;
-        }
-        let removed = if idx.len() == 1 {
-            let top = idx[0];
-            if top < self.design_nodes.len() {
-                self.design_nodes.remove(top);
-                true
-            } else {
-                false
-            }
-        } else {
-            let parent_path = self.selected_path.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default();
-            match design::node_at_mut(&mut self.design_nodes, &parent_path) {
-                Some(parent) => {
-                    let li = *idx.last().unwrap();
-                    if li < parent.children.len() {
-                        parent.children.remove(li);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                None => false,
-            }
-        };
+        let removed = self.canvas.remove_node(&self.selected_path);
         if removed {
             self.status = "已删除选中节点".to_string();
             self.selected_path = String::new();

@@ -98,6 +98,10 @@ fn resolve_window_icon_path(declared: &str) -> String {
 /// 桌面 ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct DesktopApp {
     pub(crate) executor: Executor,
+    /// M15·B3：OS 文件拖放路径缓冲。winit 每拖入一个文件发一次 `DroppedFile`，无批次结束标志，
+    /// 故先在此累积，于其后首个非拖放事件（如 CursorMoved）合并为一个 `FileDropEvent` 派发，
+    /// 使一次放下多个文件只触发一次 `@drop`。
+    pub(crate) pending_files: Vec<String>,
     /// Html 组件的真实 WebView 表（键 `(window_id, handle)`）。`wry::WebView` 是 `!Send`，
     /// Windows 的 WebView2 更硬性要求 controller 与父窗口同一 UI 线程；故只能由主线程
     /// （本壳各回调）直接持有并操作，随窗口关闭而 drop 销毁。仅 feature `sys-webview` 下存在。
@@ -340,14 +344,16 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 logical_width, logical_height, physical_width, physical_height, scale_factor);
             
             WidgetFactory::set_view_window_size_and_dpi(view_id, logical_width as u32, logical_height as u32, scale_factor);
-            
-            let components = global_api::get_view_components(view_id);
-            if let Some(components) = components {
-                tracing::debug!("Calculating layout for {} components", components.len());
-                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_size(&components, logical_width as u32, logical_height as u32);
-                tracing::debug!("Layout result: {} layouts", locate_result.layouts.len());
-                WidgetFactory::build_widgets_for_view_sync(view_id, &components, &locate_result.layouts);
-            }
+
+            // 初次建窗同样要让位常驻层：起始视图若按整窗定位不内缩，后续内容控件（如 List）增量重绘时
+            // 会以 x=0 的底色盖住停靠侧常驻条（全量帧被常驻层叠绘掩盖，故仅在悬停/滚动时才暴露）。
+            // 统一走 core 内缩构建入口（惰性构建常驻层 + 按合成可用区定位内容 + 平移让位）。
+            tracing::debug!("Calculating layout for window '{}' ({}x{}) with persistent-layer inset", window_id, logical_width, logical_height);
+            self.executor.block_on(WidgetFactory::build_view_content_with_persistent_inset(
+                view_id,
+                logical_width as u32,
+                logical_height as u32,
+            ));
             
             {
                 let mut win_guard = win.lock().unwrap();
@@ -487,6 +493,18 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
     /// 窗口事件回调：处理窗口关闭、重绘、缩放、鼠标、键盘、输入法等事件
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         let app = huiyu_gui_core::common::global_api::get_instance();
+        // M15·B3 OS 文件拖放合并派发：缓冲非空且本次不是 DroppedFile（新路径仍在到达途中）时，
+        // 把已累积文件作为一个落点事件下发并清空缓冲。
+        if !self.pending_files.is_empty() && !matches!(&event, WindowEvent::DroppedFile(_)) {
+            let files = std::mem::take(&mut self.pending_files);
+            let pos = app.last_mouse_pos.clone().unwrap_or_else(|| Pos::new(0.0, 0.0));
+            if let Some(sender) = &app.ui_sender {
+                let _ = sender.send(UiMessage::InnerEvent(
+                    window_id.into(),
+                    InnerEvent::FileDropEvent(window_id.into(), pos, files),
+                ));
+            }
+        }
         match event {
             WindowEvent::CloseRequested => {
                 warn!("The close button was pressed; stopping");
@@ -871,6 +889,14 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     }
                 }
             }
+            WindowEvent::DroppedFile(path) => {
+                // OS 拖入一个文件：累积到缓冲，等待批次结束后合并派发（见函数开头）。
+                self.pending_files.push(path.to_string_lossy().to_string());
+            }
+            WindowEvent::HoveredFileCancelled => {
+                // 拖放被取消（文件拖离窗口）：丢弃缓冲，不派发。
+                self.pending_files.clear();
+            }
             WindowEvent::Touch(touch) => {
                 // 触屏设备 winit 只派发 Touch（无 CursorMoved/MouseInput），此处合成鼠标语义：
                 // Started → 移动+按下，Moved → 移动 + 逐帧合成滚轮增量（拖动即滚动：触屏上
@@ -1224,15 +1250,14 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     }
 
                     WidgetFactory::set_view_window_size_and_dpi(view_id, logical_width as u32, logical_height as u32, scale_factor);
-                    let components = global_api::get_view_components(view_id);
-                    if let Some(components) = components {
-                        tracing::debug!("Recalculating layout with logical size {}x{}", logical_width as u32, logical_height as u32);
-                        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                            &components, logical_width as u32, logical_height as u32
-                        );
-                        // 此处不持任何窗口锁：内部 sync_html_for_view 需要回锁窗口才能解析 window_id。
-                        WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
-                    }
+                    // 与启动路径一致：走 core 内缩构建入口，新窗口内容同样让位常驻层（无常驻层时等价于普通 locate_with_size）。
+                    // 此处不持任何窗口锁：内部 sync_html_for_view 需要回锁窗口才能解析 window_id。
+                    tracing::debug!("Recalculating dynamic-window layout with logical size {}x{} + persistent-layer inset", logical_width as u32, logical_height as u32);
+                    self.executor.block_on(WidgetFactory::build_view_content_with_persistent_inset(
+                        view_id,
+                        logical_width as u32,
+                        logical_height as u32,
+                    ));
 
                     {
                         let mut win_guard = win.lock().unwrap();

@@ -1921,6 +1921,37 @@ impl Application {
                     }
                 }
             }
+            InnerEvent::FileDropEvent(_, pos, files) => {
+                // M15·B3 OS 文件拖放：向落点（当前光标位置命中的 drop-target 组件）派发 @drop，
+                // 携文件绝对路径列表（item_data 换行拼接 + item_data_any 为 Vec<String> 供 downcast）。
+                let windows_read = windows.read().await;
+                let window = windows_read.get(&window_id).cloned();
+                drop(windows_read);
+
+                if let Some(window) = window {
+                    let view_id = {
+                        let win = window.lock().unwrap();
+                        win.view_id
+                    };
+
+                    let mut widget_events = Vec::new();
+                    if let Some(view_id) = view_id {
+                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                            let mut registry = widget_registry.lock().unwrap();
+                            widget_events = registry.handle_file_drop(pos.x, pos.y, files);
+                        }
+
+                        if !widget_events.is_empty() {
+                            let view_registry = WidgetFactory::get_view_registry();
+                            for widget_event in widget_events {
+                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                            }
+                        }
+                    }
+
+                    Self::render_dirty_window(windows, window_id).await;
+                }
+            }
             InnerEvent::KeyPressEvent(_, key, mods) => {
                 // 功能键分发修正：winit 的 Key::to_text() 对 Enter 返回 "\r"、对 Delete/
                 // 方向键/Home/End 返回 None，与组件层约定的 "Enter"/"ArrowLeft" 等名称永不匹配，

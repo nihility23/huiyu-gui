@@ -412,9 +412,11 @@ impl TreeItemData for AnyTreeItemData {
         match field_name {
             "key" | "id" => key_result.or(display_result),
             "name" | "label" | "title" | "value" => display_result.or(key_result),
-            _ => {
-                display_result.or(key_result)
-            }
+            // 未知字段一律返回 None：与具体类型（FieldGettable blanket impl 对缺失字段返回
+            // None）保持一致。此前兜底伪造 display_value，会使 node_icon_path 的 get_value("icon")
+            // 在数据无 icon 字段时错误返回节点显示文本，Tree 再拿该文本当图片路径去 load_rgba，
+            // 触发「资源图片加载失败」告警（如设计器对象树）。
+            _ => None,
         }
     }
 

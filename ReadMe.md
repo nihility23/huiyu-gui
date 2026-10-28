@@ -2610,10 +2610,18 @@ impl DemoView {
   **G2 后端矩阵**（`WGPU_BACKEND` 已接通：Vulkan/DX12 全绿，GL 下 Scene3D 因 naga 不支持 depth
   `textureLoad` 整体不可用）→ **G2 关闭**；**G4 实机 200%** rect→物理与 scissor 折算精确无越界；
   剩余仅真机项 = G4 的 Windows 125%/150% 分数缩放（需改系统显示缩放）
-- **M9 · DSL 可视化设计器（P2）**：`.ui` 所见即所得编辑器——反解与元数据基座、编辑器核心、
-  无损往返与代码生成、工程化接入四大域 14 子项；另含 **F 设备调试工作台**先行批次
-  （类 HBuilder 真机调试：新 crate `huiyu-gui-designer`，设备自动发现/配对向导与实时 logcat
-  已交付，一键打包安装启动/截屏预览/只读预览待推）
+- **M9 · DSL 可视化设计器（P2，进行中）**：`.ui` 所见即所得编辑器——反解与元数据基座、编辑器核心、
+  无损往返与代码生成、工程化接入四大域 14 子项。**无损编辑引擎（凡可无头门禁的部分）已交付并进常驻门禁**：
+  A1 无损 CST（`ui/tree/ast.rs`，ac/*.ui 全集 parse→serialize 字节级 diff-free）、A2 组件 catalog
+  （`core/catalog.rs`，71 组件全量登记 + 5 一致性门禁）、A3 示例模板索引（`ui/tree/index.rs`）、
+  C1 规范化序列化不动点、B4 命令模式 undo/redo（`ui/tree/edit.rs`，撤销到中间态 = 重放该态）、
+  C2 ViewModel 骨架生成（`ui/tree/scaffold.rs`，冲突只提示不覆盖）、**B1 命中反查引擎**
+  （`ui/tree/hitmap.rs`，几何点命中 + widget id ↔ CST 路径索引）；且设计器“设计模式”画布已
+  **改以 A1 无损 CST 为单一权威源**（`designer/src/canvas.rs` + `view/designer.rs`，叠 B4 撤销/重做）；
+  余下 B1 画布鼠标命中接线/B2/B3/B5 画布渲染·属性面板/组件树拖拽/布局直接操纵与 C3/D 工程化接入属交互·视觉项，
+  需 designer 实机走查确认（进展逐项见 Roadmap）。
+  另含 **F 设备调试工作台**先行批次（类 HBuilder 真机调试：新 crate `huiyu-gui-designer`，设备自动发现/
+  配对向导与实时 logcat 已交付，一键打包安装启动/截屏预览/只读预览待推）
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
   SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
 - **M11 · Tab 组件增强（P1，最急切）**：标签项自定义 DSL 模板、`tab-position` 四方位、

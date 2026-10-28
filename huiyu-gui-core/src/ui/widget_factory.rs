@@ -67,6 +67,10 @@ pub struct ViewInfo {
     /// 与 attr_bindings 不同，本表**不随组件重建清空**（写回后组件属性已变具体值、
     /// 不会再被识别为绑定），故为布局绑定的唯一真源，跨 resize/重建保留以便再解析。
     pub layout_bindings: HashMap<u64, Vec<(String, String)>>,
+    /// 上一次 [`WidgetFactory::apply_layout_bindings`] 实际应用的布局绑定解析值 + 当时的窗口尺寸。
+    /// 用于变更检测：解析值与窗口尺寸均未变时跳过「整树重建」——否则每帧回调（如常驻帧 tick）
+    /// 后都会触发一次全量重排/重建，造成严重性能损耗与交互态抖动。
+    pub applied_layout: Option<(HashMap<u64, Vec<(String, String)>>, u32, u32)>,
     /// 保存 List 组件的数据（用于 resize 重建后恢复）
     /// 存储 Arc<dyn ListItemData> 保留原始类型信息，恢复时调用原始类型的 clone_any()
     pub list_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
@@ -100,6 +104,7 @@ impl ViewInfo {
             options_bindings: Vec::new(),
             attr_bindings: HashMap::new(),
             layout_bindings: HashMap::new(),
+            applied_layout: None,
             list_data_cache: HashMap::new(),
             tree_data_cache: HashMap::new(),
             table_data_cache: HashMap::new(),
@@ -184,6 +189,7 @@ impl Clone for ViewInfo {
             options_bindings: self.options_bindings.clone(),
             attr_bindings: self.attr_bindings.clone(),
             layout_bindings: self.layout_bindings.clone(),
+            applied_layout: self.applied_layout.clone(),
             list_data_cache,
             tree_data_cache,
             table_data_cache,
@@ -2047,6 +2053,9 @@ impl WidgetFactory {
             // M16·S1：Splitter 拖定比例为运行期态，存活于 widget 结构体（非模型/DSL），clear() 后
             // 新实例复位为 DSL 声明值 → 面板比例回跳。须在重建前抓出、重建后回注（同 scroll_offsets）。
             let splitter_ratios = widget_registry.get_all_splitter_ratios();
+            // 数据驱动 Tab 的动态页（如编辑器标签条：命令式 set_pages_from_data 注入、DSL 里没有）
+            // 须在重建前抓取、重建后回注——否则 clear() 后新 Tab 实例页为空，标签条整体消失。
+            let data_tab_pages = widget_registry.get_all_data_tab_pages();
             overlays_before = Self::collect_overlay_handles(&widget_registry);
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
@@ -2212,6 +2221,9 @@ impl WidgetFactory {
             // 否则条目数还是 0，可滚范围算不出来会把旧偏移钳成 0
             // 6.5 先恢复 Tab 选中页，再恢复 Tree 展开/选中态，最后恢复滚动偏移
             //（滚动偏移依赖各组件已展开的行数，Tree 展开态需先于偏移恢复）
+            // 数据驱动 Tab 的动态页须在选中索引回注之前先回填，否则索引对空表 select_page 落空。
+            widget_registry.restore_data_tab_pages(&data_tab_pages);
+
             widget_registry.restore_stacked_selections(&stacked_selections);
 
             widget_registry.restore_tree_states(&tree_states);
@@ -2536,6 +2548,33 @@ impl WidgetFactory {
         }
     }
 
+    /// 按真实窗口尺寸构建某视图的内容布局，并自动让位已登记的常驻层（与 resize/navigate 路径同一内缩口径）。
+    ///
+    /// 存在理由：平台 backend 初次建窗时，若直接用 `locate` 让内容铺满整窗、不做常驻层内缩，起始视图内容
+    /// 会从停靠侧（如左侧 48px）的 `x=0` 起画。全量帧因常驻层叠绘在其上尚看不出，但一旦某内容控件（如 List）
+    /// 因悬停/滚动触发**增量重绘**——只重画自身、不重画常驻层——其不透明底色便会盖住常驻条，表现为
+    /// 「List 覆盖常驻条」。且紧随其后的首个 `Resized` 事件逻辑尺寸与建窗时相同 → `size_changed` 为假 →
+    /// resize 路径的内缩重建被跳过，偏差被永久固化。本函数先惰性构建常驻层、再按合成可用区定位内容并平移
+    /// 让位，保证内容矩形与常驻条带严格不相交。无常驻层时退化为普通 `locate_with_size`（零回归）。
+    pub async fn build_view_content_with_persistent_inset(view_id: ViewId, win_w: u32, win_h: u32) {
+        Self::ensure_persistent_layer(win_w, win_h).await;
+        let Some(components) = Self::get_view_components(view_id) else {
+            return;
+        };
+        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        let layouts = if anchors.is_empty() {
+            huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
+        } else {
+            let (dx, dy, aw, ah) =
+                crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
+            let mut l =
+                huiyu_gui_ui::tree::locate::locate_with_size(&components, aw.max(1.0) as u32, ah.max(1.0) as u32);
+            crate::ui::persistent_layer::inset_layouts_multi(&mut l, (dx, dy));
+            l
+        };
+        Self::build_widgets_for_view_sync(view_id, &components, &layouts);
+    }
+
     /// 同步常驻层高亮：把「当前内容视图 ui_name」映射为 rail 上应 active 的按钮（选组 "nav"）。
     /// 标脏由后续整帧渲染消费（导航/首帧走全量叠加常驻层）。
     ///
@@ -2824,7 +2863,7 @@ impl WidgetFactory {
     /// VIEW 写锁 + widget 锁 + 对同一 view_ref 的 try_lock）。我方不并发持有任一把，无死锁。
     pub async fn apply_layout_bindings(view_id: ViewId) {
         // 阶段1：短读锁快照所需数据后立即释放，避免与后续写锁/异步锁嵌套。
-        let (view_ref, layout_bindings, components, win_w, win_h) = {
+        let (view_ref, layout_bindings, components, win_w, win_h, applied) = {
             let registry = VIEW_REGISTRY.read().unwrap();
             match registry.get(view_id) {
                 Some(vi) => (
@@ -2833,6 +2872,7 @@ impl WidgetFactory {
                     vi.components.clone(),
                     vi.window_width,
                     vi.window_height,
+                    vi.applied_layout.clone(),
                 ),
                 None => return,
             }
@@ -2862,6 +2902,22 @@ impl WidgetFactory {
         };
         if resolved.is_empty() {
             return;
+        }
+
+        // 变更检测：解析值与窗口尺寸均与上次应用一致时，直接跳过整树重建。
+        // 关键——常驻帧 tick 等每帧回调后都会重放本函数，若无此门控则每帧全量重排/重建，
+        // 造成 CPU 空转与编辑器滚动/焦点等交互态抖动。尺寸入键确保 resize 仍能触发重排。
+        if let Some((last_vals, last_w, last_h)) = &applied {
+            if *last_w == win_w && *last_h == win_h && last_vals == &resolved {
+                return;
+            }
+        }
+        // 记录本次将应用的解析值与尺寸（供下次门控）；短写锁后立即释放，再进重建。
+        {
+            let mut registry = VIEW_REGISTRY.write().unwrap();
+            if let Some(vi) = registry.get_mut(view_id) {
+                vi.applied_layout = Some((resolved.clone(), win_w, win_h));
+            }
         }
 
         // 阶段3：克隆组件树并把解析值写回布局属性；按真实窗口尺寸重算整树布局。
@@ -3106,7 +3162,19 @@ impl WidgetFactory {
         }
 
         // 3. 以真实窗口尺寸重算整树布局（header/左侧坐标不变；仅插槽内部变化）。
-        let new_layouts = huiyu_gui_ui::tree::locate::locate_with_size(&view_info.components, win_w, win_h);
+        //    须与 navigate/resize/初次建窗同口径应用常驻层内缩：win_w/win_h 为整窗尺寸，
+        //    若直接按整窗定位插槽，重建后的内容（如设计器预览白布 preview_slot）会忽略常驻条
+        //    让位、按 x=0 铺满，从而覆盖停靠侧常驻层。无常驻锚点时退化为普通整窗定位。
+        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        let new_layouts = if anchors.is_empty() {
+            huiyu_gui_ui::tree::locate::locate_with_size(&view_info.components, win_w, win_h)
+        } else {
+            let (dx, dy, aw, ah) =
+                crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
+            let mut l = huiyu_gui_ui::tree::locate::locate_with_size(&view_info.components, aw.max(1.0) as u32, ah.max(1.0) as u32);
+            crate::ui::persistent_layer::inset_layouts_multi(&mut l, (dx, dy));
+            l
+        };
         view_info.layout_results = new_layouts;
 
         // 4. 清理旧子树在映射表中的残留项。
