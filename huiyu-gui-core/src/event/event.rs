@@ -530,6 +530,14 @@ pub enum UiMessage {
     /// - `kind=3`：回车 / 键盘动作键（send 等，走 "Enter" 键事件）
     /// - `kind=4`：键盘弹起结果上报（壳 HuiyuIme.show 三重兜底的 ok/fail 结论，仅写日志不进编辑链）
     ImeText { kind: i32, text: String },
+    /// 运行期设置某窗口的渲染分辨率缩放比（M19·T2，`0.0 < scale <= 4.0`）。
+    ///
+    /// 由 `global_api::set_window_render_scale` / `set_current_window_render_scale` 投递，
+    /// 在 UI 消息循环（`handle_ui_message`）里写入 `Window::render_scale` 并复用既有
+    /// `RenderRequest` 全量重绘路径生效（`resize_surface` 据此封顶缓冲尺寸）。
+    /// 走 UiMessage 而非 `UserEvent`：后者在 web/android/ios 三个 backend 各自穷举 match，
+    /// 新增变体会牵动四处无实质意义的改动；本消息只影响窗口渲染参数，无需回投 winit 主线程。
+    SetRenderScale(WindowId, f32),
 }
 
 /// 窗口句柄结构体

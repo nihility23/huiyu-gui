@@ -2,11 +2,15 @@
 //! 定义了窗口属性和窗口结构体，提供窗口的创建、渲染和交互功能
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use crate::common::time_compat::Instant;
 use winit::window::Window as WinitWindow;
 use huiyu_gui_graphics::render::Render;
 use crate::ui::{WidgetFactory, ViewId};
 use huiyu_gui_ui::tree::locate::WindowConfig;
+
+/// 「render_scale 不被当前后端支持」的告警去重标记（多窗口共享，只需提示一次）。
+static RENDER_SCALE_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// 窗口项类型别名（Arc 包装的 winit 窗口）
 type WindowItem = Arc<WinitWindow>;
@@ -46,7 +50,12 @@ impl PresentSurface for SoftbufferSurface {
 
     fn present(&mut self, render: &mut dyn Render) {
         use std::num::NonZeroU32;
+        // M19·T0 分相计时（upload 侧）：buffer_mut（取回后备缓冲，mac 上含 softbuffer
+        // 内部整幅分配/拷贝的摊销）与 submit（present_with_damage/present，mac cg 后端
+        // 实测忽略脏区整幅上传）分开计。render_to_buffer 自身的 raster/copy 两相在其内部计。
+        let wait_start = Instant::now();
         let mut buffer = self.surface.buffer_mut().unwrap();
+        let wait_us = wait_start.elapsed().as_micros() as f64;
         // buffer 不含上一帧内容（首帧 / resize / age()!=1）时，无法只更新脏区，
         // 告知渲染层本帧整幅拷贝并全量提交。
         if buffer.age() != 1 {
@@ -55,6 +64,7 @@ impl PresentSurface for SoftbufferSurface {
         render.render_to_buffer(buffer.as_mut());
         let bw = buffer.width().get();
         let bh = buffer.height().get();
+        let submit_start = Instant::now();
         match render.take_present_damage() {
             // 局部提交：只上传本帧变化的矩形（clamp 到 buffer 边界，丢弃空/越界矩形）。
             Some(rects) => {
@@ -82,6 +92,12 @@ impl PresentSurface for SoftbufferSurface {
                 buffer.present().unwrap();
             }
         }
+        tracing::debug!(
+            "surface cost: buffer_mut {:.3} us, submit {:.3} us, buffer {}x{}",
+            wait_us,
+            submit_start.elapsed().as_micros() as f64,
+            bw, bh
+        );
     }
 }
 
@@ -299,9 +315,14 @@ pub struct Window{
     pub view_id: Option<ViewId>,
     /// 缩放因子（DPI 缩放）
     pub scale_factor: f32,
-    /// 渲染分辨率缩放比（相对 OS 物理像素）。默认 `1.0`：桌面/Android/iOS 从不改它，
+    /// 渲染分辨率缩放比（相对 OS 物理像素）。默认 `1.0`：桌面/Android/iOS 不写它时，
     /// 呈现缓冲尺寸 = OS `inner_size()`、`set_scale_factor` 乘数 = `scale_factor*1.0`，
     /// 与既有行为逐像素完全一致（零回归）。
+    /// 桌面（M19·T2）经 DSL 窗口属性 `render-scale` 或 `global_api::set_*_render_scale`
+    /// 设成 `0<r<1` 时：**呈现面仍按 OS 物理尺寸**，只有渲染面（pixmap）与设备缩放被封顶，
+    /// 低分辨帧由渲染层在拷入 buffer 时最近邻上采样铺满（softbuffer 的 cg/win32 后端
+    /// 不会拉伸小于表面的内容，只左上角 1:1 贴图，故必须由渲染层铺满）——光栅与
+    /// 拷贝像素数按 `r²` 下降，代价是高分屏文字略软。
     /// Web 端据此**封顶高分屏 backing store**：设成 `min(dpr, CAP)/dpr`，把 tiny-skia
     /// 光栅化与 canvas 上传的物理像素数按比例降下来（单线程下光栅化是耗时大头），
     /// 代价是高 DPI 屏文字略软。输入坐标换算仍用真 `scale_factor`，与本字段无关。
@@ -468,11 +489,68 @@ impl Window {
             return;
         }
         self.last_physical_size = (size.width, size.height);
-        self.surface.resize(size.width, size.height);
+        // M19·T2：过渡帧也要按 render_scale 封顶。此前这里完全不封顶，而 macOS 启动即发
+        // 一次 `Resized(2160x1440)`，于是 `resize_surface` 刚设好的低分辨率渲染面被整体
+        // 还原成全物理尺寸 + 原始 scale_factor（实测：DSL 写 `render-scale: 0.5` 后
+        // pixmap 仍是 2160x1440，三相数据与 1.0 档逐位相同，封顶收益归零）。
+        let (ow, oh, sw, sh) = self.surface_render_sizes(size.width, size.height);
+        self.surface.resize(ow, oh);
+        self.render.set_output_size(ow, oh);
         self.sync_theme_clear_color();
-        self.render.resize_preserving(size.width, size.height);
-        self.render.set_scale_factor(self.scale_factor);
+        self.render.resize_preserving(sw, sh);
+        self.render.set_scale_factor(self.render_device_scale());
         self.present();
+    }
+
+    /// 呈现面 / 渲染面的统一尺寸口径，`resize_surface` 与 `sync_surface_transition` 共用
+    /// （两条路径口径不一致时，后者会把前者的封顶整体还原）。
+    ///
+    /// 返回 `(呈现宽, 呈现高, 渲染宽, 渲染高)`：
+    /// - 渲染层支持上采样（tiny-skia）→ 呈现面恒 OS 物理尺寸，渲染面按 `render_scale` 封顶；
+    /// - 不支持（GPU 直出 / canvas / 移动端 surface）→ 两者同为封顶尺寸（既有口径）。
+    #[inline]
+    fn surface_render_sizes(&self, width: u32, height: u32) -> (u32, u32, u32, u32) {
+        let (sw, sh) = self.scaled_render_size(width, height);
+        if self.render.supports_upscale_output() {
+            (width, height, sw, sh)
+        } else {
+            if (self.render_scale_eff() - 1.0).abs() > f32::EPSILON && !RENDER_SCALE_WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "render_scale={} 但当前渲染后端不支持上采样输出，呈现面将随之缩小（仅 tiny-skia 支持封顶+上采样）",
+                    self.render_scale_eff()
+                );
+            }
+            (sw, sh, sw, sh)
+        }
+    }
+
+    /// 生效的渲染缩放封顶系数：非法值（<=0，含 `Default` 派生的 0.0）一律退化为 1.0，
+    /// 保证 `set_scale_factor` 永不被乘成 0（否则整个画面塌缩到一个像素）。
+    #[inline]
+    pub fn render_scale_eff(&self) -> f32 {
+        if self.render_scale > 0.0 { self.render_scale } else { 1.0 }
+    }
+
+    /// 渲染层应使用的**设备缩放**（OS `scale_factor` × `render_scale` 封顶系数）。
+    /// 平台 handler 在 DPI 变化（Moved / Resized / ScaleFactorChanged）时改写渲染层缩放
+    /// 必须走本方法，否则会把 `resize_surface` 设好的封顶乘数抹掉（M19·T2 实测坑）。
+    #[inline]
+    pub fn render_device_scale(&self) -> f32 {
+        self.scale_factor * self.render_scale_eff()
+    }
+
+    /// 物理尺寸 → 封顶后的渲染尺寸。系数为 1.0 时恒等返回（桌面默认路径逐位不变、零回归）。
+    #[inline]
+    fn scaled_render_size(&self, width: u32, height: u32) -> (u32, u32) {
+        let rs = self.render_scale_eff();
+        if (rs - 1.0).abs() > f32::EPSILON {
+            (
+                ((width as f32 * rs).round() as u32).max(1),
+                ((height as f32 * rs).round() as u32).max(1),
+            )
+        } else {
+            (width, height)
+        }
     }
 
     pub fn resize_surface(&mut self){
@@ -492,19 +570,13 @@ impl Window {
     
         // 按 render_scale 封顶渲染分辨率（默认 1.0 → sw/sh 恒等 width/height，桌面零变化）。
         // last_physical_size 仍保存 OS 原始物理尺寸，供 0 尺寸回退与 transition 变化检测用。
-        let rs = self.render_scale;
-        let (sw, sh) = if rs > 0.0 && (rs - 1.0).abs() > f32::EPSILON {
-            (
-                ((width as f32 * rs).round() as u32).max(1),
-                ((height as f32 * rs).round() as u32).max(1),
-            )
-        } else {
-            (width, height)
-        };
+        // 与 `sync_surface_transition` 共用 `surface_render_sizes`，避免两条路径对封顶口径不一致。
+        let (ow, oh, sw, sh) = self.surface_render_sizes(width, height);
 
-        self.surface.resize(sw, sh);
+        self.surface.resize(ow, oh);
+        self.render.set_output_size(ow, oh);
         self.render.resize(sw, sh);
-        self.render.set_scale_factor(self.scale_factor * rs);
+        self.render.set_scale_factor(self.render_device_scale());
         self.sync_theme_clear_color();
         self.render.clear();
     }

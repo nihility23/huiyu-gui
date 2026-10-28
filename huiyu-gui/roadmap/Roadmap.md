@@ -11,9 +11,9 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **剩余里程碑按轻重缓急排序**（原 P1 的 M11、M14 与 P2 的 M10、M12、M13 已交付关闭，见下方「已关闭里程碑」）：
 > **M6 平台交付缺口**（Android 真嵌代码已交付、仅剩真机安装验收；iOS 真机是平台硬缺口）
 > → **M8 Scene3D 收尾**（G2 已关闭归档，仅剩 G4 分数缩放的实机回归即可关闭里程碑）
-> → **M19 macOS 高分屏渲染性能**（P1，2026-10-27 实测：软路径 Retina 首帧 present 108ms、softbuffer macOS
-> 端忽略脏区整幅提交；**N1 wgpu A/B 已测一边倒——同页 GPU 路径 1.7~9ms（12~63×），无 error；N2/N3 据此降级不做，
-> 剩 N4 render_scale 作软路径兜底 + 交互帧体感终确认**）
+> → **M19 macOS 高分屏渲染性能**（P1，实测：软路径 Retina 首帧 present 108ms；**N1 wgpu A/B 一边倒
+> （GPU 路径 1.7~9ms，12~63×）但 2026-10-28 用户拍板「默认使用 tiny-skia」——wgpu 仅 opt-in，
+> N2/N3 降级不做，N4 render_scale 升为 mac 默认配置主线**；另有「偶发不出窗口」伴随登记待现场取证 N5）
 > → **M15 拖拽体系与类 IDEA 交互**（框架级新基座，A 组可先行独立交付，B/C 组价值随 M9 放大）
 > → **M16 Splitter 容器化与多面板分隔**（组件级快赢项，与 M15 解耦可穿插先行）
 > → **M17 应用层能力下沉**（designer/example 越界手写的通用件回收进框架，L1/L2 并轨 M9）
@@ -684,12 +684,268 @@ B 组以角落/自由锚示例在 resize 下落位正确为准；C 组以「贴�
       只在「必须保留软路径」的场景才有意义；若未来出现 wgpu 不可用环境（软件设备/受限 WebView）再重启
 - [~] N3 macOS 提交路径优化：**按 N1 达标降级为登记不做**——自研 `PresentSurface` 的的收益上限是
       「软路径少上传」，仍改变不了软路径 4× 像素光栅的大头；wgpu 直出已整体绕开 softbuffer cg 后端
-- [ ] N4 `render_scale` 接线：**定位调整为软路径兜底项**——若桌面默认切 wgpu 后无需接；若软路径仍需
-      保留（低端设备/回退场景），开放「高分屏性能档」（如按物理 1×渲染由系统拉伸），Retina 下
-      像素量立减 4×，观感损失需实机评估后再定默认值
+- [x] N4 `render_scale` 接线（**2026-10-28 已交付**，mac 默认配置主线）：DSL `render-scale` +
+      两处门面 + 桌面建窗/DPI 站点统一口径 + 渲染层最近邻上采样铺满；实测见下方执行记录 T2
+
+**伴随登记（2026-10-28）· mac 偶发「运行不出窗口」（进程存活）**：触发来源=用户诉求（终端
+`cargo run --release` 软路径，**经常**出现、进程一直活着但屏幕无窗；自动化连跑 5/5 未复现）。
+三个源码嫌疑（按现场表现三分）：
+
+1. **`resumed` 主线程 block_on 链死锁**（嫌疑最大，与「进程活着没窗口」吻合）：主线程在事件循环
+   回调内连续 block_on（`load_ui` 注册视图 → 逐窗 `register_view_with_components*` →
+   `build_view_content_with_persistent_inset` → `windows` 写锁插入表），若 UI 循环线程某条消息
+   处理中持全局注册表锁并 await 一个只有主线程 `user_event` 才能兑现的回投（proxy 事件在 resumed
+   返回前无法派发），即成环——窗口创建与 `set_visible(true)` 都排在链后，永不出窗；
+2. **窗口已绘制但未浮上来**：`set_visible(true)` 已执行、present 已提交，但 OS 层窗口未成为
+   前台可见（winit 0.30.13 已有 activateIgnoringOtherApps，理论不该，需现场排除）；
+3. **（仅 wgpu 形态）GPU 初始化 panic 即退**：`window_parts.rs` 四处 `expect`（adapter/device/
+   format）时序在 `create_window` 之后、`set_visible(true)` 之前，失败即「进程秒退 + 屏幕零痕迹」
+   ——用户现场为「进程活着」，本条与该现象不符，仅在建 wgpu 版时留意。
+
+**现场判定三步**（下次不出窗口时执行，日志尾线即分诊器）：
+① `tail -30` 运行日志——停在 `=== Creating window ===`/`Calculating layout` 之前 → 嫌疑 1；
+出现 `present cost` 却无窗 → 嫌疑 2；
+② `P=$(pgrep -f huiyu-gui-example); sample $P 3 -mayDie > /tmp/hy_stuck.txt`——主线程栈若停在
+`block_on`/`futex_wait`（tokio 锁等待）即坐实嫌疑 1 并给出持锁环；
+③ cmd+tab / Dock 确认窗口是否其实存在（区分嫌疑 2）。
+取证后再定修复方案（候选：注册/构建链挪出主线程回调、或锁序审计 + 超时告警），先取证不动手。
+
+- [ ] N5 按上述三步完成一次现场取证（需用户侧复现窗口），据栈定位归因并登记修复项
+
+**执行记录（2026-10-28，T0 → T3④ 已落地；T3③ 跨平台方案已登记、P1 待拍板）**
+
+*T0 分相 + 类别桶*（release，1.0 档 2160×1440，5 帧）：`present` = **raster 70~128ms + copy 3~12.6ms
++ buffer_mut 3µs~5.8ms + submit 29µs~29.6ms**，raster 恒占 **75~95%** ⇒ 计划里「T3 的条件（raster 为
+绝对大头）」成立。桶内：`text` 首帧 25ms、字形缓存预热后 1.8~2.7ms（62 图元）；`vector` 68~126ms
+（104 图元）；单图元 max **39.7~55.5ms**、`slow>1ms` 仅 11~17 个 ⇒ **少数巨兽**，不是普遍偏贵。
+
+*T1 零拷贝 CG 提交面：暂缓（前提被证伪）*。计划假设「upload 是大头」，实测不成立：softbuffer
+0.4.8 `cg.rs` 的 `present_with_damage` 虽忽略脏区，但 `CGDataProvider` 直接包住 buffer、**不复制像素**，
+`submit` 实测 29~33µs（偶发 29.6ms 为 CA 事务提交尖峰）。真正可省的只剩 `buffer_mut` 每帧
+`vec![0; w*h]`（12MB ≈ 5.8ms）。且落点受依赖方向限制（`platform-desktop → core`，core 无法反向
+构造平台 surface），需改成「渲染器自持呈现面」而非 core 工厂——收益 ~6ms/帧，暂不排期。
+
+*T2 `render_scale` 接线：已交付*。DSL `render-scale`（`(0,4]`，支持 `%`）+ `global_api`
+`set_current_window_render_scale` / `set_window_render_scale` + 桌面建窗两处与 Moved/Resized/
+ScaleFactorChanged 三处统一走 `render_device_scale()`；`resize_surface` 与 `sync_surface_transition`
+收敛到同一个 `surface_render_sizes()`（此前每次 `Resized` 都把封顶整体还原成全物理 2×，macOS 启动
+即发一次）。渲染层新增 `supports_upscale_output()` / `set_output_size()`，tiny-skia 在拷入呈现缓冲时
+**最近邻上采样铺满**（softbuffer cg 用 `kCAGravityTopLeft`、win32 用 `BitBlt`，都不拉伸，铺满必须在
+渲染层做）；不支持上采样的后端保持「呈现面 == 渲染面」旧口径并告警一次。单测 3 个（全量上采样 /
+脏区映射到输出空间 / `out==pixmap` 恒等零回归）。
+
+⚠ **两个已修的坑**：① `.ui` 由 `#[view]` 宏 `include_str!` **编译期内嵌**，运行期改 `.ui` 再跑旧
+二进制毫无影响（此前全部 render-scale A/B 因此作废，必须改档 → 重建成 → 再测）；② 上采样全量分支
+曾用 `pixmap` 字节长度做目标下标边界判据，输出大于 pixmap 时提前 `continue`——0.5 档实际只铺满顶部
+1/4 行（copy 只要 1.6ms 的「假快」）。判据必须是 `buffer.len()`，已由单测锁死。
+
+*T3① 轴向渐变直填：已交付*。T0 的慢图元明细定位到唯一巨兽：**`rect 1080x720 grad` = 整窗渐变
+背景，单图元 39.7~55.5ms**（占 raster 43~60%、占 present ~40%），量级远超并行能拿的份额。根因是
+tiny-skia 渐变 shader 逐像素求值（2160×1440 ≈ 12.9ns/px）。修法 `fill_linear_gradient()` 的第一形态
+`fill_axis_gradient()`：轴向渐变 + 设备像素对齐 + 无圆角/描边/变换的矩形，退化为「每行/每列算一次
+颜色 + 整段填充」，不满足条件原样交回 shader。
+
+⚠ **结论纠错**：该形态上线后「没有任何『未接管』日志」曾被误读成「快路已生效」。实际上一行诊断在
+采样时被 `head` 截断，把 bail 日志补进采样脚本后立刻看到真相——整窗背景是
+`linear-gradient(135deg, ...)`，`dir=(0.7071,0.7071)`，**方向非轴向，快路从未接管**，44ms 一直是
+shader 在跑（这也解释了 0.5 档 777k px 也是 11.2ms ≈ 同样 14ns/px 的巧合）。教训：诊断日志必须
+进采样表格，且「无日志」不能等同于「走了快路」，要有一条**命中时**才打的成功日志。
+
+*T3② 任意方向直填（1024 级 LUT + 整数定点）：已交付（本里程碑最大单点收益）*。轴向只是特例，
+真正的通用解是：线性渐变的 `t` 是仿射量，可把 `t ∈ [0,1]` 预烘成 1024 级色表（4KB，恰好在 L1），
+逐行用 `i32` 定点推进 `t`，每像素只做「一次加法 + 移位 + 查表 + 32 位 store」；轴向（一整行 `t` 跨度
+不足半级）仍走「每行/每列算一次 + 整段填」。三道护栏：①相邻色标间距 < 1/1023 且颜色差 > 4/255 时
+交回 shader（否则量化会把该段压成一级、出现色阶断层）；②四边必须设备像素对齐；③无圆角/描边/用户
+变换。量化误差上界「半级」＝色标总跨度/2046（白→黑也只有 0.125/255），低于 8 位输出台阶。
+
+实测（release，本机 2 物理核）：
+
+| 项 | 1.0 档（2160×1440） | 0.5 档（渲染 1080×720 → 上采样） |
+|---|---|---|
+| 整窗渐变单图元 | **43.1~45.3ms → 3.5~6.7ms**（≈10×，1.1~2.1ns/px） | **11.1~11.2ms → 1.1~1.9ms**（≈9×） |
+| 整帧 `raster` | 87~115ms → **41~63ms** | 44ms → **10~12ms**（稳态） |
+| 首帧 `present` | ~125.9ms（T0 起点）→ **59.7/60.4ms** | 44.5/49.9ms → **45.0/40.7ms** |
+| `present` 中位 | —（1.0 档空闲后基本不再出帧） | 47.2ms → **42.1ms**（n=48，28.1~70.6） |
+
+单测 5 个（垂直 / 水平 3 色标 / 斜向 / 斜向 3 色标真实配色 / 色标过密兜底），全部以
+`paint_for` + `fill_rect` 旧路径作参考实现逐像素对照（容差 2/255）。过程中被单测抓到一个真 bug：
+「四舍五入半级」写成了 `+ SCALE/2`（半张色表 ≈ 512 级偏移），正确是 `+ (0.5 << 16)`。
+
+*T3④ 免遮罩直绘 + 裁几何：已交付（第二个巨兽，也是最反直觉的一个）*。T0 归因里
+`rect 185x200/r12 clip1070x574` ×7~8 每张 1.4~2.9ms、合计 12~18ms，第一反应是「圆角矩形走
+`draw_path` 通用路径、进不了矩形直填快路」。用 tiny-skia 微基准一测（370×400 设备像素、
+2160×1440 pixmap）才发现**圆角几何根本不贵**：
+
+| 场景 | 耗时 |
+|---|---|
+| `fill_path` 圆角矩形（无 clip） | **97.5 µs**（0.66ns/px） |
+| 同上**带全屏裁剪遮罩** | **1379 µs（14×）** |
+| `fill_rect` 内区 322×352（无 clip） | 20.7 µs |
+| 同上带遮罩 | **950 µs（46×）** |
+| `fill_path` 同尺寸整窗圆角矩形 | 790 µs |
+
+真凶是 **tiny-skia 的遮罩 blitter**：只要传了 `Mask`，逐像素从「直写」退化成「读 u8 遮罩 +
+混合」，约 10ns/px。而这些卡片完整落在 ScrollView 视口（1070×574）内部，遮罩对每个被触及
+像素都是满覆盖 255——纯属白付。修法两处，都在渲染器内部、零 API 变更：
+
+1. **`draw_path` 按包含关系免遮罩**：形状包围盒（含描边垫 + 1px AA 余量）完整落在「裁剪矩形 ∩
+   画布」内时直接 `clip = None`，连遮罩槽都不碰（连带收益：不再触发 mask 未命中的
+   `clear_mask_region` + 整幅 `fill_path`，那是 ms 级）。判定必须用**交集**而非裁剪矩形本身
+   ——裁剪窗越出画布的部分没有遮罩像素；比较前还要把逻辑坐标包围盒乘 `scale_factor`。覆盖面是
+   全图元（圆/椭圆/多边形/描边/弧/扇形），不只圆角。
+2. **被视口边缘切到的圆角矩形改「裁几何」**：ScrollView 首尾总会有半张卡片，切口落在**直边**上
+   时可见区域仍是一个圆角矩形（被切那侧圆角归零），用同口径贝塞尔路径直绘，与遮罩硬切逐像素
+   等价。三道回退护栏：切口切进四角圆弧（残弧不能近似成直角）、裁剪边非设备整像素（硬切会比
+   遮罩的 AA 边多覆盖近半像素）、填充是渐变（端点绑定原矩形包围盒，换路径配色会整体漂移）。
+
+实测（release，1.0 档 2160×1440）：
+
+| 项 | T3② 后 | T3④ 后 |
+|---|---|---|
+| 单张卡片 | 1.4~2.9ms ×7~8（合计 12~18ms） | **从慢图元榜单消失**（全部 < 800µs） |
+| 首帧 `raster` 中位 | 50.9ms | **24.0ms（2.1×）** |
+| 首帧 `present` 中位 | 60.4ms | **33.3ms（1.8×）** |
+| 稳态 `raster` | 26~33ms | **13.7~19.4ms** |
+| 稳态 `present`（raster + copy） | 29~39ms | **17~25ms** |
+
+单测 6 个（`clip_mask_shape_inside_tests`）：①完整落在裁剪内 ⇒ 像素与「无裁剪」逐字节一致
+**且**遮罩缓存计数为 0（正信号，不再靠「没日志」推断）；②被切到时裁剪语义不变；③与参考实现
+（原路径 + 遮罩）逐字节一致；④切口进圆弧必须回退；⑤裁剪边非整像素必须回退；⑥形状与裁剪窗
+完全重合时与遮罩路径一致。
+
+⚠ **踩坑记录**：第一次落地只做了①，跑出来「慢图元从 7 张缩到 1 张」，剩下那张 ~1ms 是第一个
+真正需要遮罩的形状在付 mask **未命中**（清旧区 + 整幅重填 2140×1148）。补②之后卡片全部消失。
+另：`copy` 也顺手验过——现有 `chunks_exact(4)` 标量 swizzle 单独跑 12.4MB 只要 **2.96ms
+（8.4GB/s，已到带宽上限）**，in-app 的 9ms 主体是 softbuffer 每帧新分配 12.4MB 的**冷页**，
+属 T1「零拷贝呈现面」范畴，swizzle 无快路可拿（已用微基准排除，避免白改）。
+
+*T3③ 行带并行：跨平台方案（2026-10-28 登记；P0 前置项见本节末「现状对齐」）*。
+
+**事实：除 Web 默认（GPU）外，四端光栅都是「tiny-skia 单线程、整窗一次跑完」。**
+
+| 平台 | 默认光栅后端 | `render_scale` 上采样 | 并行可行性 | 已知数据 |
+|---|---|---|---|---|
+| 桌面 mac/win/linux | tiny-skia CPU（平台策略已拍板恒软路径） | ✅ `render_to_buffer` 已上采样 | ✅ 直接可用 | **已实测**：1.0 档 raster 占 present 75~85% |
+| 桌面 `--features wgpu` | `WgpuRender` GPU | ❌ 回退缩小呈现面 | ❌ 光栅在 GPU，无意义 | — |
+| Android | tiny-skia CPU + `AndroidSurface`（`present_rgba` 零拷贝） | ❌ 未接（不走 `render_to_buffer`） | ✅ | 待实测；无 copy 段 ⇒ raster 占比更高 |
+| iOS | tiny-skia CPU + `MetalSurface`（`render_to_buffer` + 整幅 `replaceRegion`） | ✅ 同上采样路径 | ✅ | 待实测 |
+| Web（默认） | `WgpuRender`（WebGPU） | — | ❌ | — |
+| Web（soft 回退） | tiny-skia CPU + `WebCanvasSurface`（零拷贝） | ❌ 未接 | ⚠️ 需 `SharedArrayBuffer`（COOP/COEP） | 多数宿主拿不到 |
+
+**收益估算（Amdahl = `raster 占比 × (1 - 1/N_eff)`）**
+
+| 平台 | 物理核（典型） | `N_eff`（含内存带宽/cache 折损，经验 0.6~0.75×N） | 估算倍数 |
+|---|---|---|---|
+| 本机 mac（**2 物理核** / 4 逻辑） | 2 | ≈1.4 | **≤1.4×**（上限，实测占比 85% 时 ~1.3×） |
+| Windows 笔记本（4 核 + 1080p 100%） | 4 | ≈2.6 | 1.8~2×（raster 绝对值本就小） |
+| Android（8 核 2+6） | 8 | ≈3.5 | **2~2.5×**（无 copy 段） |
+| iOS（6 核） | 6 | ≈3 | 1.8~2.2×（整幅 `replaceRegion` 是固定税） |
+| Web-soft（4 核，wasm 线程有开销） | 4 | ≈2 | 1.6~1.9×（且常因缺 SAB 不可用） |
+
+⚠ **并行后瓶颈会转移，必须与「零拷贝呈现面」配套**，否则收益被固定税吃掉（2026-10-28 实测：0.5 档
+present 42.1ms 里 raster 只占 10~12ms，`submit`（CA 事务提交）23ms 才是大头 ⇒ **0.5 档并行几乎无收益**；
+并行只在 1.0 档（raster 占 85%）成立）。移动端走 `present_rgba` 零拷贝、无此税，收益比率天然更好。
+
+**架构：只能按「行带」并行，不能按图元并行。**
+- 按图元并行会破坏 z-order（重叠图元必须串行合成）。
+- 正确做法：把脏区 bbox 的 **y 范围切成 N 个连续带**，每带独立 pixmap（`w × band_h`）+ 独立坐标平移，
+  **带内严格按原绘制顺序重放全部图元**；带与带像素不相交 ⇒ 语义与串行完全等价；收尾 N 个带 memcpy
+  回主 pixmap 对应行段（整幅 12MB，计入 copy 段）。
+- **切带必须负载均衡，不能等分**：等分会把重图元全挤进一个带。光栅前用「图元包围盒面积 × 类型权重」
+  算一张**行负担直方图**，在累计和上切 N 段——既保证 y 连续（像素不重叠），又均衡负载。带数取
+  `核数 × 2~3`（让 rayon 摊平残余不均），带高对齐 32/64 行的倍数。
+
+**必须改动的耦合点（成本的真实来源）**
+
+| 耦合点 | 现状 | 需要做的 |
+|---|---|---|
+| `ClipMaskCache` | mask 与 pixmap 同尺寸（全屏 2MB+） | 每带一套 `w × band_h` mask 缓存，`clear_mask_region` 记账随带 |
+| 文本 blit | 直接 `pixmap.data_mut()` 手写混合 | 目标改带 pixmap；shaping 与字形栅格**留在单线程预生成**，并行只做 blit（**两趟法**） |
+| 图元坐标 | 绝对坐标 | `draw_*` 入口注入 `y_off = -band_y`，越界由 tiny-skia 按带尺寸自动裁 |
+| `save_background` / `restore_background` | 全幅 clone / 回拷 | 保持串行，不参与并行 |
+| `blit_scroll` | 已默认关闭（拖影） | 不用管 |
+
+> **两趟法是成败关键**：cosmic-text shaping + swash 栅格是**有锁的共享状态**，让 N 个线程直接进去抢锁，
+> 收益会被锁竞争吃光甚至变负。顺序必须是「单线程 shaping → 字形位图入缓存 → 再并行 blit」。
+
+**门控（不做门控反而会掉帧）**
+- 脏区面积 < 0.5M px 或图元数 < 12 → **走现有单线程路径，零回归**；只对全量帧 / 大脏区帧并行。
+- feature `hy-par-raster` 默认关；运行期 `HYGUI_RASTER_THREADS` 覆盖线程数。
+- 默认线程数取**物理核**（`available_parallelism()` 返回逻辑核，本机 2P/4L 会超订 ⇒ 取 `available/2`
+  或平台 API），上限 4。
+
+**平台差异处理**
+
+| 平台 | 额外要做 |
+|---|---|
+| 桌面 | 无（直接收益） |
+| Android | worker 线程 `setpriority`（ART/JIT 与后台线程会被降权，不设则小核上跑不动）；**默认线程数压到 2** 避免大核全开触发热节流；只在 `render_scale ≥ 1.0` 的大帧启用 |
+| iOS | 无特殊；但优先级低于并行——先解决整幅 `replaceRegion` 的固定税更划算 |
+| Web-soft | 需 `wasm-bindgen-rayon` + `SharedArrayBuffer` + COOP/COEP 响应头，多数宿主不满足 ⇒ **默认不做，仅留 feature 门**；Web 默认走 wgpu 本就无必要 |
+| wgpu 路径 | 不做（光栅在 GPU） |
+
+**阶段与工作量**
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| **P0 前置**（建议先做，理由见下） | ① 定位「巨兽图元」（实测单图元 max 44~97ms ⇒ 极少数图元吃掉 vector 桶 60~70%）；② 文本两趟化（text 桶与分辨率弱相关 ⇒ 缓存/逐字混合是主因）；③ 零拷贝呈现面（省每帧 `buffer_mut`） | 各给前后 present 对比 |
+| **P1 桌面行带并行** | 架构 + 耦合点 + 门控全部 + 单测（带边界接缝像素级一致 / 门控回退 / `out==pixmap` 恒等零回归） | 本机 1.0 档 60 → ~46ms（1.3×）；264 个既有测试不变 |
+| **P2 Android/iOS** | 补计时插桩（`present_rgba` / `replaceRegion` 分段）→ 实测 raster 占比 → 决定是否启用；Android 加线程优先级 | 需真机，raster 占比 ≥ 60% 才开 |
+| **P3 Web-soft** | 仅登记，不排期 | — |
+
+工作量：P1 是 **3~5 天的侵入式改造**（15 个 `draw_*` 的目标绑定 + mask 缓存 + 文本 blit + 带切分器）；
+P0 的巨兽定位半天，单点优化 1~2 天可拿 30~50%。
+
+**顺序建议（比方案本身更重要）**
+1. **先 P0，不要直接上并行**：并行最多拿 `1/N_eff`，P0 是「把那部分工作量直接变没」，对**所有平台同时
+   生效**且不引入线程语义风险；并行对低端设备还有热节流反噬。
+2. **并行只做桌面 P1，移动端按实测决定**；移动端更该先吃 `render_scale`（已交付 4~9× 像素↓）+ 零拷贝。
+3. **并行与零拷贝呈现面必须同批交付**，否则桌面并行后固定税占比上升。
+4. 风险点：本机仅 2 物理核，P1 上限 1.3~1.4×；若目标是体验，**「0.5 档 `render_scale` + P0 单点优化」
+   的组合收益（已实测 43.1ms → 3.5ms 级）远大于并行**。
+
+**现状对齐（2026-10-28 落地后回看这条方案）**
+- **P0①「巨兽定位」已交付且结论被证实**：巨兽只有 1 个（整窗 135° 渐变背景 40~55ms），做成 T3①②
+  直填后 **43.1~45.3ms → 3.5~6.7ms（≈10×）**，一次性拿到的比全部并行上限（1.3×）还多一个量级
+  ⇒ 「先 P0 再并行」的顺序判断成立。
+- **P0③「零拷贝呈现面」前提被证伪**：softbuffer 0.4.8 cg 的 `CGDataProvider` 不复制像素，`submit` 仅
+  29~35µs；`buffer_mut` 在 1.0 档实测只有 4~6µs（缓冲被复用），仅 0.5 档首帧出现 5.8ms（新分配）。
+  ⇒ 该项不排期（详见上方 T1）。
+- **P0②「文本两趟化」未做**，登记为下方 T3⑤。
+- **端口径刷新**：1.0 档 present 59.7ms = raster 50.9 + copy 8.5 + buffer_mut 5µs + submit 35µs
+  （raster 占 85%，并行适用）；0.5 档 present 42.1ms = raster 10~12 + copy 5.0 + buffer_mut 1.5 +
+  **submit 23**（raster 仅占 25%，**并行不适用**，该档瓶颈属 T1/N3「macOS 提交路径」范畴）。
+- **T3④ 落地后并行上限再降一档**：1.0 档稳态已到 `present 17~25ms = raster 13.7~19.4 +
+  copy 3.1~6.2`，raster 占比从 85% 落到 **~78%**，2 物理核的并行收益上限随之降到 **~1.25×**
+  （原估 1.3~1.4×）。每完成一个 P0 单点，并行的账面收益就再薄一层——「先单点、后并行」的顺序
+  判断第三次被数据证实。
+
+*待办（按 ROI 排序）*
+- [ ] T3⑤ 文本两趟化：text 首帧 25ms / 稳态 1.9~3.0ms，缓存命中后不是瓶颈，但**首帧与切页**仍吃
+      20ms 级（T3④ 之后它已是 raster 桶里的头号项）；它同时是 T3③ P1 并行的**前置项**
+      （shaping/字形栅格必须留在单线程，否则并行抢锁变负收益）
+- [ ] T3⑥ 行带并行 P1（桌面，feature `hy-par-raster` 默认关）：按上方「架构 / 耦合点 / 门控 / 平台差异」
+      实现 + 三个单测（带边界接缝逐像素一致 / 门控回退 / `out==pixmap` 恒等零回归）。
+      **待拍板**——本机仅 2 物理核，上限 1.25~1.4×，建议排在 T3⑤ 之后
+- [ ] T3⑦ 移动端并行 P2：先补 `present_rgba`（Android）/ `replaceRegion`（iOS）分段计时（**需真机**），
+      raster 占比 ≥ 60% 才启用；Android 另需 worker 线程 `setpriority` + 线程数压到 2
+- [ ] 已登记缺口（两条，均为**预先失败**、与本次改动无关）：①`huiyu-gui-render-tiny-skia` 的
+      `text_style_tests::italic_request_survives_font_db_without_italic_face` 读
+      `<crate>/../assets/fonts/msyh.ttc`（实际字体在 `huiyu-gui-example/assets/fonts/`）；
+      ②`huiyu-gui-core` 的 `audio_host::tests::decode_oceans_aac_full_length` 读
+      `oceans.mp4`（位于 `huiyu-gui-example/assets/video/`）。两者都需改成按 crate 定位资源
+- [ ] 顺手修：`huiyu-gui-build/src/main.rs` 的 `if rel == "gradlew"`（`rel: &&str`）在 unix 下
+      `cargo check --all-targets` 编译不过（Windows 因 `#[cfg(unix)]` 未暴露），已改 `*rel`
 
 **验收**：N1–N4 各以「改进前后 `present cost` 实测对比 + 用户体感确认」为准；若 N1 判定 wgpu 达标，
 N2/N3 降级为登记不做。
+
+**平台策略拍板（2026-10-28，用户决策「默认使用 tiny-skia」）**：桌面默认**恒 tiny-skia 软路径**
+——现状即如此（门面 `windows/linux/mac` 三 feature 均含 tiny-skia，example/designer 默认构建均软路径），
+**零代码改动**；`wgpu` 保持显式 opt-in，mac 高分屏卡顿场景自行 `--features wgpu`（实测 12~63× 收益）。
+**否决**「把桌面默认切 wgpu」：Cargo feature 无法只切 mac，会连带 Windows/Linux 默认变更——
+两端现网「不卡」且 2D GPU 直出无同等级实测背书，不为 mac 单项收益扰动两端默认。
+由此 **N4 `render_scale` 从「兜底项」升为 mac 默认配置体验优化的主线路径**。
 
 > 源码锚点：`present cost` 计时、呈现表面选择（`create_window_parts`/`SoftbufferSurface`）与 `render_scale`
 > 封顶见 `huiyu-gui-core/src/window/window.rs`；软渲光栅 + 脏区拷贝见

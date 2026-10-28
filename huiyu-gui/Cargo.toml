@@ -109,6 +109,10 @@ ios = ["tiny-skia", "huiyu-gui-core/sys-microphone", "huiyu-gui-core/sys-network
 # 由桌面/Android/iOS 平台 feature 默认引入；另经 `?/soft` 转发 platform-web（仅当其已被 `web` 启用）：
 # web+tiny-skia 双开即切 Web 软渲回退（platform-web 内 soft 优先于 wgpu，core create_render 同序 tiny-skia 优先）。
 tiny-skia = ["huiyu-gui-core/tiny-skia", "dep:huiyu-gui-render-tiny-skia", "huiyu-gui-platform-web?/soft"]
+# M19·T3⑥ 行带并行光栅化（默认关，透传 core 同名 feature）：
+# `cargo build --release -p huiyu-gui-example --features hy-par-raster`；运行时仍可用
+# `HYGUI_PAR_RASTER=0` 关掉做对照实测。
+hy-par-raster = ["huiyu-gui-core/hy-par-raster"]
 # wgpu GPU 直出全家桶（用户侧开关，经 core 的 render-wgpu feature 转接开启 render-wgpu crate）：
 # 与 tiny-skia 互斥隔离，开时渲染走 WgpuRender、present 走 GpuPresent（二者均属 render-wgpu crate，
 # 呈现层外迁后 core 已不含 wgpu 依赖，仅留薄壳工厂转发）。桌面默认仍 tiny-skia（零回归）、

@@ -288,6 +288,25 @@ pub trait Render: Send + Sync {
         1.0
     }
 
+    /// 是否支持「呈现缓冲尺寸 ≠ 渲染尺寸」的低分辨路上采样（M19·T2 `render_scale`）。
+    ///
+    /// 返回 true 的后端会在 [`render_to_buffer`](Self::render_to_buffer) 时把内部
+    /// pixmap 按 [`set_output_size`](Self::set_output_size) 指定的尺寸**最近邻上采样**铺满
+    /// 目标 buffer（并把脏矩形同步放大），因此上层可把呈现面按 OS 物理尺寸创建、
+    /// 渲染面按封顶后的低分辨率创建——softbuffer 的 cg/win32 后端不会拉伸小于表面的
+    /// 内容（只左上角 1:1 贴图），必须由渲染层自己铺满。
+    ///
+    /// 默认 `false`：上层维持「表面尺寸 == 渲染尺寸」的既有口径（GPU 直出等后端自行
+    /// 按视口缩放，无需渲染层参与），行为与新增本方法前逐位一致。
+    fn supports_upscale_output(&self) -> bool {
+        false
+    }
+
+    /// 告知渲染层本帧目标 buffer 的物理尺寸（仅当
+    /// [`supports_upscale_output`](Self::supports_upscale_output) 为 true 时上层才会调用；
+    /// 与内部渲染尺寸相等时渲染层走恒等拷贝分支）。
+    fn set_output_size(&mut self, _width: u32, _height: u32) {}
+
     /// 告知渲染器：目标 buffer 不含上一帧内容（首帧 / resize / `Buffer::age()!=1`），
     /// 本帧必须整幅拷贝并全量提交。由上层在 `render_to_buffer` 之前按需调用。
     fn force_full_damage(&mut self) {}
