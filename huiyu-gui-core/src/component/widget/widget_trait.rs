@@ -3862,10 +3862,11 @@ impl WidgetRegistry {
                                 }
                                 // 收集内部 Slider 按下冒泡的 @change 等语义事件
                                 events.extend(scroll.take_pending_events());
-                                // 内部 Table 按下了自带滚动条 / 内部 Scene3D 进入 orbit 拖拽态：
-                                // 登记本 ScrollView 为拖拽目标，后续移动经快速路径的
-                                // handle_content_drag 转发给内部组件
-                                if scroll.is_inner_scrollbar_dragging() || scroll.is_inner_orbit_dragging() || scroll.is_inner_swipe_dragging() {
+                                // 内部 Table 按下了自带滚动条 / 内部 Scene3D 进入 orbit 拖拽态 /
+                                // 内部 Splitter（含嵌套层）按下了分隔条：登记本 ScrollView 为拖拽目标，
+                                // 后续移动经快速路径的 handle_content_drag 转发给内部组件
+                                if scroll.is_inner_scrollbar_dragging() || scroll.is_inner_orbit_dragging() || scroll.is_inner_swipe_dragging()
+                                    || scroll.is_inner_splitter_dragging() {
                                     self.dragging_widget_id = Some(*id);
                                 }
                                 // 收集 ScrollView 内部 Select 冒泡的 Overlay 请求到循环外的容器

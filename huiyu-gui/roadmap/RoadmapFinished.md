@@ -503,3 +503,422 @@ platform-android aarch64）；单测 microphone 3 + network 3 + 示例页注册 
 冻结，8s 仅 2 帧，只有截图能顶出帧），帧类数据不可信；现有少量真实帧样本（同尺寸下帧内主线程耗时
 `p50 4.7–10.1ms / p95 14.6–19.3ms`）提示单帧已超 60fps 预算，但含事件+渲染+present 且无法区分空闲帧，
 需用户侧可见前台浏览器跑一次探针页才能归因。
+
+---
+
+## M6 · 平台扩展（P2）——已交付部分
+
+> 进行中条目（iOS 真机）见 [Roadmap.md · M6](Roadmap.md#m6--平台扩展p2)。
+
+**Android 真嵌 WebView（原 M7#13）**：放弃 wry（其 Android 后端要求 `AppCompatActivity` 且单 Activity 单 WebView，
+与 NativeActivity + 自绘画布 + 多句柄叠加冲突），改为 JNI 直嵌框架自带 `android.webkit.WebView`——
+Java 桥 `HuiyuWebview`（壳模板 + example 已同步；WebView 挂 content 父容器、SurfaceView 挖洞保证恒在画布之上，
+叠加语义同桌面）；Rust 侧 `platform-android/webview.rs`（`sys-webview` feature 门控，门面 `webview` 已转发、
+example android 已开启）；manifest 补 INTERNET。
+
+- **白屏根因修复（2026-10-24）**：`with_bridge` 误把 `activity_class`（运行期 `HuiyuActivity`）当调用目标，
+  而 `upsert`/`setBounds`/`evaluate` 等静态桥方法都声明在 `HuiyuWebview` 上 → 每次调用 `NoSuchMethodError`、
+  被吞成一条 warn，WebView 从未创建（现象 = Html 区只剩占位底色）。改为经 Activity 的
+  `ClassLoader.loadClass` 取桥类：native 线程 `FindClass` 只认 boot classloader，字符串类名同样取不到应用类。
+- **桌面 Html 回归取证（2026-10-24，真实站点 + 事件回投三条硬证据）**：启动中心 →「Html 网页嵌入」载入
+  baidu.com 完整渲染；日志依次出现 `@load state=finished`、`@evalresult result="百度一下，你就知道"`、
+  `@message msg=你好，来自网页 JS 的 IPC 消息`。
+- **Android 真机安装验收 = 环境阻塞（非代码缺口）**：本机无 `x86_64-linux-android` 编译目标、无 `cargo-ndk`、
+  Android SDK 下无 `ndk/` 目录，唯一 AVD 是 x86_64/google_apis_playstore → 既出不了包也装不上；
+  aarch64-linux-android 编译已验证（2026-10-24）。
+
+---
+
+## M9 · DSL 可视化设计器（P2）——已交付部分
+
+> 进行中条目（画布交互/B 组余项/C3/D 组/F3–F5）见 [Roadmap.md · M9](Roadmap.md#m9--dsl-可视化设计器wysiwyg-ui-编辑器p2)。
+> 两条核心约束贯穿全项：**往返无损**（打开→保存不劣化文件）与**元数据驱动**（工具箱/属性面板从组件体系派生，零手工同步）。
+
+**A 反解与元数据基座（已全部交付，2026-10-28，进常驻门禁）**
+
+- **A1 `.ui` 无损 AST**：`huiyu-gui-ui/src/tree/ast.rs`——自写 trivia 捕获分词 + 无损 CST（有序属性 / 注释附着 /
+  字节区间），「字节级 diff-free 由构造保证」；门禁 `diff_free_ac_corpus_all`（ac/*.ui 约 66 文件全绿，ui lib 62 测）。
+  运行时求值树（tokenizer/locate）**零改动并存**，预览/构建仍复用旧路径（零回归）。
+- **A2 组件元数据注册表（catalog）**：`huiyu-gui-core/src/catalog.rs`——从 `create_widget` 工厂臂脚本抽取
+  71 组件 / 549 属性名全量登记；5 项一致性门禁（工厂 tag↔catalog 双向、属性确被工厂消费、事件名合法、分类不悬空）全绿。
+- **A3 示例模板索引**：`tree/index.rs`——运行期按目录扫描、A1 逐节点切可直插片段、按 tag/场景索引；片段自洽 diff-free 门禁绿。
+
+**B/C 编辑器核心与代码生成（已交付项）**
+
+- **B1 引擎层**：`tree/hitmap.rs`——画布命中反查的**无头几何/索引逻辑**：布局树（`locate::LayoutResult`）按绘制序
+  （深/后优先）点命中 + `widget id ↔ CST 路径` 双向索引 + `build_hitmap` 遍历 CST 登记；7 无头测绿
+  （半开矩形 / 嵌套子优先 / 后声明兄弟在上 / 正反查一致）。id 由装配方（designer）建树时登记，不依赖 core、不碰渲染路径。
+- **B1 designer 装配**：`huiyu-gui-designer/src/canvas.rs` + `view/designer.rs` 改造——设计模式画布改以 A1 无损 CST
+  为单一权威源（`DesignCanvas` 叠 B4 `Editor` + B1 `HitMap`），预览走 C1 `to_styled` 注 `preview_slot`、
+  增删改走命令栈、新增 `undo_edit`/`redo_edit` 回调；`design.rs` 有损影子（M17·L1）在设计模式视图中被 CST 单一源取代
+  （`workbench.rs` 内嵌副本未动）。designer 编译干净 + `canvas.rs` 8 无头测绿。
+- **B4 编辑操作与撤销**：`tree/edit.rs`——命令模式（SetAttr / Insert / Remove / Move）+ undo/redo 栈，
+  命令自存快照可逆；6 门禁测（含「撤销到任意中间态 = 重放该态」且每步 parse→serialize 自洽 + to_styled 不动点）全绿。
+- **C1 `.ui` 序列化器**：`ast.rs::to_styled`——不依赖原 trivia 的规范化写回器；
+  `c1_styled_fixed_point_over_corpus`（全语料 open→save→reopen 不动点 + 产物字节自洽）全绿。
+- **C2 ViewModel 骨架生成**：`tree/scaffold.rs`——从 CST 反推 `{{}}`/`$` 字段与 `on-` 回调，生成骨架 +
+  `merge_against` 冲突只提示不覆盖分类；4 无头测绿。
+
+**F 设备调试工作台（先行批次，已交付项）**
+
+- **F1 设备自动发现（2026-10-25）**：adb 定位链 Rust 复刻打包脚本候选顺序（手填覆盖 > `ANDROID_HOME`/`ANDROID_SDK_ROOT` >
+  `%LOCALAPPDATA%\Android\Sdk` > 各盘根 `X:\Android\Sdk`，非 Windows 退 `$HOME/Android/Sdk`）；`adb devices -l` 2s 轮询，
+  USB/模拟器/无线 mDNS 三形态统一列表（含离线归组置灰）；无线配对/连接向导（端口每次会变、主页连接端口分流等实战结论
+  写进错误文案）；游标选台/卸载（先 force-stop 再卸）。全部 adb 调用走后台线程 + 帧 tick 回投（UI 零阻塞）。
+  验收 = devices 解析三形态单测绿 + 真机无线句柄/AVD 同列实时刷新（交用户确认）。
+- **F2 实时 logcat 流（2026-10-25）**：独立线程 `adb -s <dev> logcat -v time [tag:V *:S]`，代际号控流（换台/重启即杀旧流）；
+  环形缓冲 5000 行、单屏 150 行 + 有新行才产快照的节流；tag/级别/关键字三重过滤（缓冲存原文，改过滤即时生效）；
+  暂停 = UI 冻结跟随、采集继续，恢复一次追平；进程退出自动重连 ≤3 次并留痕；缓冲保存导出文件。
+  验收 = 级别解析/过滤/节流/暂停追平单测绿 + 真机弹键盘日志实时滚动（交用户确认）。
+
+---
+
+## M15 · 拖拽体系与类 IDEA 交互（P2）——已交付
+
+> 触发来源：用户诉求（2026-10-26）——对齐 IntelliJ IDEA 的拖拽能力（标签页拖出分屏、项目树/列表行重排、组件箱拖入画布）。
+> 交付状态：**A/B/C 三组全部交付（2026-10-29，含原「本期仅登记」的 C3）**；余下仅实机手感确认与已登记不做项，
+> 进行中条目见 [Roadmap.md · M15](Roadmap.md#m15--拖拽体系与类-idea-交互p2)。
+> 分层与钩子族全表见 ReadMe §6.11.9；用户指南见 `documents/drag_drop.md`。
+
+**现状缺口（立项时，源码为准）**：框架原无内部拖拽（DnD）子系统——`EventType` 无 `dragstart/dragover/drop/dragend`；
+既有「拖」能力全是组件内自理（FloatLayout 拖拽吸边、SwipeLayout 横滑、ScrollView 滚动、Canvas `@mousedrag`、
+Splitter 拖动），彼此不可组合，无统一拖拽源 / 落点命中 / 幽灵影像 / 插入指示线。故先建基座（A 组）再组件接入（B 组），
+最后到 IDE 场景（C 组）。
+
+**A 拖拽基座**
+
+- **A1 拖拽事件族与语义（2026-10-27）**：`EventType` 新增 `DragStart / DragOver / Drop / DragEnd` 四变体，`from_str`
+  同步映射（DSL `@dragstart/@dragover/@drop/@dragend`，复用 `callback_handlers` 注册与派发链）；新增纯逻辑协调器
+  `event/drag.rs::DragCoordinator`（起拖阈值 `DRAG_THRESHOLD_PX=4.0`、严格大于才起拖、Escape/移出取消收尾、源 id 与
+  item 载荷透传）。验收 = 事件时序单测 8 项全绿。
+- **A2 注册表层拖拽总线（2026-10-28）**：`WidgetRegistry` 持有 A1 协调器，四挂点接线——按下链末尾 `drag_begin_at`
+  （仅命中 `draggable_ids` 才 `on_press`）、移动链 `drag_move_events`（越阈值发 `DragStart@源`、进行中发 `DragOver@落点`）、
+  抬起链 `drag_release_events`（命中落点→`Drop@落点`，否则→`DragEnd@源`，**Drop/DragEnd 互斥**）、按键链 Escape→
+  `drag_cancel_events`。落点/源命中用 `hit_smallest_in`（矩形命中且面积最小者，倾向内层）；`DragOver/Drop` 的 `widget_id`
+  路由到落点组件，`DragStart/DragEnd` 保持源。能力位集合 `draggable_ids`/`drop_target_ids` 经 `set_drag_caps` 填充。
+  **与既有自理拖拽零冲突**：Splitter/FloatLayout/ScrollView/Canvas/Swipe 仍走 `dragging_widget_id` 白名单，总线独立并存。
+  验收 = `dnd_bus_tests`（over+drop 路由落点 / 未命中 dragend 路由源 / 无源空闲 no-op / 运行期能力位翻转 /
+  List 行级源→落点携插入索引端到端 / 插入线与边缘滚动几何）全绿。**视觉增强同批交付**：Overlay 层幽灵影像绘制 +
+  悬停容器边缘自动滚动（移动/tick 驱动）+ ScrollView/Tab 内部下钻命中 + 行级插入指示线渲染。
+- **A3 组件接入协议（2026-10-28）**：DSL `draggable: true` / `drop-target: true` 两处都接（静态字面量在 `create_widget`
+  臂读 `AttrValue::Bool/String` → `set_drag_caps`；运行期 `{{field}}` 经 `set_widget_attr` 顶部拦截——二者是注册表级
+  能力位、不下发组件）；粒度 setter `set_draggable`/`set_drop_target` 就绪。**行级能力协议**（`Widget` trait，默认全关零回归）：
+  `hit_drag_item`/`drag_item_any`/`drop_index_at`/`drag_insert_rect`/`drag_edge_scroll`/`has_drag_inner`/`drag_inner_hit`。
+  **首批接入**：List/Tree/Table 行级源+落点全量覆写（`@drop` 携插入行 `item_index` 与源行完整数据快照，可 downcast
+  回原结构体）；Tab 标签头 reorder 源/落点（插入竖线）；ScrollView/Tab 覆写 `has_drag_inner`+`drag_inner_hit`，
+  总线按容器滚动偏移 `(dx,dy)` 折算坐标后命中内部子件。
+
+**B 组件级拖拽交互（类 IDEA 行为）**
+
+- **B1 Tab 拖拽排序与分屏（2026-10-29）——框架自动接管、零 DSL 即得**：`Tab` 只写 `draggable: true` 即得：
+  ① 主标签条内拖动 = 插入竖线跟随光标、松手换页序（选中项跟被拖页走，`reorder_page`）；② 拖到内容区四缘（各 25%，
+  左/右=竖分栏、上/下=横分栏）= 该缘高亮预览、松手拆入**副栏**（`drag_split_intent`+`move_tab_to_split`）；
+  ③ 副栏自带迷你标签条 + 可拖分隔条（改 `split_ratio`，两块内容随之重排重建），点迷你标签条 × 合回主栏
+  （`merge_split_back`，与 `closable` 无关）。同源判定与接管落在 `Widget::dnd_self_target_default`/`owns_drag_drop_zone`/
+  `dnd_set_preview`/`dnd_auto_drop`（Tab 声称整块矩形，防内层 List/Table 抢插入线）。
+  验收 = `split_tests` 10 项几何/语义单测全绿 + 示例页 `ac/tab.ui` 新增 `ac_dnd_tab` 演示段。
+- **B2 List/Tree/Table 行拖拽重排（2026-10-29）——框架自动接管、零 DSL**：三类组件均声明
+  `dnd_self_target_default()=true`，只写 `draggable: true` 即得：插入线跟随、近缘自动滚动、松手就地换序并即时重绘；
+  按下标存储的状态同一移动映射位移（List 选中/悬停；Table 选中/悬停/编辑行 + 勾选集 + 编辑覆盖缓存 + 最近提交；
+  Tree 选中路径首级索引，子树随父整体位移）。**回写通道**：`View::reorder_field_items(name, from, to)`（宏为 `Vec<T>`
+  字段生成臂）+ `WidgetFactory::reorder_view_bound_items` + app 层抬起后回写，使模型仍是权威源（顺带刷新
+  `*_data_cache`，resize 整树重建后不会把序拽回）。`@drop` 照旧派发（`source_index`/`item_index`/`item_data_any`）。
+  验收 = `dnd_takeover_tests` 9 项全绿 + core `--lib` 150 项无新增失败 + workspace 全量 check 零错误。
+- **B3 OS 跨应用拖放（桌面，2026-10-29）**：接入 winit 窗口级 `DroppedFile`：platform-desktop handler 缓冲一批路径、
+  于其后首个非拖放事件合并派发 `InnerEvent::FileDropEvent`（winit 无批次结束标志，一次拖入多文件只出一个 `@drop`），
+  app 层转 `WidgetRegistry::handle_file_drop` → 命中光标处声明 `drop-target` 的组件即派发 `@drop`
+  （`item_data`=换行拼接绝对路径、`item_data_any`=`Vec<String>`、`value`="x,y"），未命中整批丢弃。
+  首期只做**只进不出的 Drop 目标**；拖出到 OS 登记不做，Web/Android 未接该事件。
+  验收 = 无头测 `os_file_drop_routes_to_declared_target` + 示例页 `ac/list_tree.ui` 的 `ac_drop_zone` 拖入区。
+- **B4 文字选区拖拽（2026-10-29）——TextArea/RichEditor/Input/Code 四控件同源移动 + 跨控件复制，零 `@drop` 代码**：
+  四控件同时声明 `draggable: true` + `drop-target: true` 即得：选中文字拖到本框别处 = 就地移动（删原选区→按位移校正
+  落点插入；落点在选区内/紧贴不接管）；拖到另一个文本框 = 复制插入；只读框两侧均不生效。总线新增三个默认关死钩子：
+  `dnd_requires_item_source`（按下未命中具体项不进 Pending，避免文本区整体被当拖拽源；落在非空选区内才交 DnD，
+  否则仍走原生拖动扩展选区）、`dnd_accepts_text`/`dnd_insert_text`（同源接管未发生且载荷可 downcast 出 `String` 时
+  在落点光标处复制插入）。坐标反算全在**渲染期缓存**（总线钩子无 `render` 形参）：TextArea `cached_layout` 逐可视行
+  前缀累计字宽；RichEditor 捕获 `build_layout` 逐字符边界屏幕坐标 `dnd_positions`（行高随标题/列表/字号/图片/表格
+  逐行不等）；`Input` 缓存单行前缀宽 `dnd_char_x`；`Code` 因等宽字体只存三个标量 `dnd_geom = (char_w, content_x, line_height)`。
+  `Code` 的选区基座（`sel_start/sel_end` + `sel_ordered`/`delete_selection`/`caret_at_cached`/`selection_screen_rect`）
+  与 `Ctrl+A/C/X/V`（走 `platform::clipboard_put/get`）随本批补齐；`Input` 额外采密文态密码框不可拖出保护。
+  **同批修一处真实缺陷**：自动落地的文字拖拽原先只发 `@drop`，绑定型编辑器（设计器编辑区 `text: {{current_code_text}}`
+  + `@input`）的拖拽结果会被下次绑定重放用旧文本盖回；现新增 `Widget::dnd_text_snapshot()`（默认 `None`，四控件覆写），
+  总线在 `@drop` **之后**按快照补发 `@input`（载荷 = 拖拽后全文），与逐键输入同链，既有签名零改动。
+  验收 = TextArea 7 项 + RichEditor 5 项 + Input 8 项 + Code 11 项无头测全绿，且总线两测断言 `@input` 存于返回值、
+  排在 `@drop` 之后、载荷为拖拽后全文、挂对控件 id；core `--lib` 201 passed / 0 failed / 4 ignored。
+
+**C IDE 场景接入（huiyu-gui-designer）**
+
+- **C0 容器内层子件 DnD 能力位登记与按 id 寻址（C1/C2 前置修复，2026-10-29）**：`draggable`/`drop-target` 过去只在
+  工厂递归到**顶层**时登记，写在 `ScrollView`/`Tab`/`Splitter`/`Dialog`/`Drawer`/`FloatLayout`/`Badge` 内部子件上的
+  能力位会漏登记（总线亦只按顶层寻址），表现为「属性写了不生效」。现由 `WidgetFactory::register_dnd_caps_tree` 沿
+  `children` 递归补齐（与主递归共用同一份 `apply_dnd_caps` 口径），命中下钻改走 `WidgetRegistry::dnd_widget(id)`
+  按 id 寻址（返回 `(组件指针, 局部偏移)`）；运行期 `set_widget_attr` 路径同样递归。故设计器页片段
+  （`assets/ui/pages/*.ui` 经 `Include` 烤入 `TabPage` 内容）里的 `List { draggable }` 与写在顶层完全等价。
+  验收 = 新增无头测 `dnd_caps_tree_tests`（ScrollView 内层 draggable 成源 / 未声明能力位的内层**不**成源 /
+  `layer-dock` 静态属性登记把手并改停靠位）全绿。
+- **C1 组件箱拖入画布（2026-10-29，简化版口径）**：`pages/designer.ui` 控件库 `List` 声明 `draggable: true`
+  （原有 `@click` 添加路径不变），预览区 `preview_slot`（`ScrollView`）声明 `drop-target: true` + `@drop: "on_palette_drop"`。
+  源≠落点→框架**不自动接管**，`Drop` 路由到落点；回调优先把 `item_data_any` downcast 回 `PaletteItem`，取不到则回退
+  `event.source_index` 索引模型，两者都不可得则静默忽略。落点为画布容器本身（非 AST 区域反查），与 M9 命中反查不冲突。
+- **C2 项目树文件拖到编辑区标签条（2026-10-29）**：`main.ui` 的 `project_tree`（`Tree`）声明 `draggable: true`，
+  `editor_tabs`（`Tab` 标签带）声明 `drop-target: true` + `@drop: "on_project_drop"`；回调 downcast `ProjectNode`
+  （其 `id` 即绝对路径），文件则打开为新标签、目录只回显状态。
+- **C3 可停靠面板把手（`layer-dock` / `layer-strip`，2026-10-29，不只登记）**：常驻层（`Window` 根下 `layer-*` 节点）
+  新增两个把手属性，**无需任何回调代码**：`layer-dock: "<层 ui 名>"` 拖到窗口另一侧松手→该层换边停靠（Qt Creator 工具窗风格）；
+  `layer-strip: "<层 ui 名>"` 沿停靠轴拖动→改条带厚度（下限 `MIN_STRIP=24px`，内容区随之内缩）。`WidgetRegistry` 把命中组件
+  当自带可拖位登记进 `layer_handles`（**不必再写 `draggable`**），未越起拖阈值的按下仍是普通点击。链路：
+  `drag_release_events`（仅 `drag.is_active()` 时）排出 `LayerDragRequest` → app MouseRelease 里 `take_dnd_layer()`
+  **先收集、跳出 rail 循环后回写**（守锁序铁律 `VIEW_REGISTRY → view(AsyncMutex) → widget_registry(std Mutex)`）→
+  `persistent_layer::apply_layer_drag`（`side_at`/`strip_at` 就近判定）→ `WidgetFactory::relayout_persistent_layers`
+  沿用 resize 同源重排通路。面板厚度唯一权威源是停靠规格，故 `.ui` 根宽应写 `match_parent`；默认规格不变时观感逐字一致。
+  验收 = `persistent_layer::tests` 5 项 + `dnd_caps_tree_tests::static_layer_dock_attr_registers_handle_and_moves_dock` 全绿。
+
+**验收**：A 组以事件时序/命中单测 + 既有拖拽组件全量回归门禁为准；B/C 组以设计器与示例工程实机操作可用性为准
+（交用户确认）；B1 完成即本里程碑核心验收线（「类 IDEA 标签分屏」对外可用）。
+
+---
+
+## M16 · Splitter 容器化与多面板分隔（P2）——已交付
+
+> 触发来源：用户诉求（2026-10-26）——优化 Splitter，支持方向与多条可拖拽分隔条等。
+> 交付状态：**S1–S6 全部交付（S1/S2/S3/S5 于 2026-10-28，S4/S6 于 2026-10-29）**；余下仅实机手感确认与已登记后项。
+> 进行中条目见 [Roadmap.md · M16](Roadmap.md#m16--splitter-容器化与多面板分隔p2)；用户指南见 `documents/splitter.md`。
+
+**现状缺口（立项时，源码为准）**：③ 拖拽过程不派发事件（仅按下瞬间派一条 `@change`）；④ 无 `BindableWidget`/
+`set_attr` 覆写（`ratio` 不支持 `{{field}}`）；⑤ 面板/分隔条配色硬编码（违反「禁硬编码底色」惯例）。
+既有约束不得破坏：拖拽重绘**必须保持全量**（增量因 `as i32` 截断致残留轨迹，已定案移除）；ScrollView/Tab 内转发链路
+（`find_drag_candidates` 白名单等四处接线）需零回归。与 M15 关系：Splitter 属指针跟随的「自理拖拽」，不是 DnD（源-落点）
+语义，二者解耦；M15 A2 扩 `dragging_widget_id` 时须兼容 Splitter 既有白名单。
+
+- **S1 容器化（2026-10-28）**：参照 Dialog 内部持有范式——新增 `SplitterChild`/`children`/`focused_child`/`pending_events`；
+  DSL 子件经 `build_children` 构建（`SplitterPanel` 显式标签按序映射面板，隐式取前两子、布局容器展开），`relayout` 按当前
+  面板矩形重排（固定高占位 + 权重分剩余），拖拽/绑定改比例自动重排；交互下钻全部接线：按下（命中条优先拖拽、否则
+  `hit_content_child` 分发 Input/TextArea/Button/CheckBox/Switch/Radio/Slider）、拖拽快/慢两路子件转发、抬起子件复位、
+  字符/按键/IME 预编辑与提交/光标闪烁 tick/软键盘类型/焦点探测均路由到聚焦子件；子件冒泡经 `take_pending_events` 回收；
+  绑定穿透：`register_dialog_inner_bindings` 同款登记 + `set_widget_attr` 兜底下钻 + `get_input_bindings` 回写 +
+  List/Tree/Table 数据注入下钻。验收 = splitter 9 单测全绿 + 示例页真机交互验收（交用户确认）。
+- **S2 多条分隔条多面板（2026-10-28）**：几何模型从「单一 `split_ratio` · 二面板」泛化为「`boundaries: Vec<f32>` ·
+  N 面板（= 条数+1）」，`split_ratio` 保留为当前拖拽/首条镜像（N==2 与旧语义逐字兼容）；新增 `panel_count`/`default_boundaries`/
+  `panel_min_px`/`dragging_bar`/`hovered_bar`/`last_bar_press`。`build_children` 支持 N 面板；每面板读 `min-width`（水平）/
+  `min-height`（垂直）px 下限。`bar_bounds(i)` 逐条夹取（相邻条不交叉 + 面板 min px + 二面板全局 min/max ratio 取更严者）；
+  按下命中条记 `dragging_bar` 起拖、同条 350ms 内再按→**双击复位** `default_boundaries[i]`（消费不起拖）；`set_boundaries`
+  批量回注；重建快照升级为全边界向量。验收 = splitter 13 单测全绿 + 三面板横分示例页。
+- **S3 事件与数据绑定（2026-10-28）**：加 `#[derive(BindableWidget)]` 并覆写 `set_attr`（`ratio`/`min-ratio`/`max-ratio`
+  带区间夹取、`direction` 解枚、`bar-thickness` 走派生宏；create 臂静态读 + 绑定 `set_attr` 两处都接）；事件语义修正——
+  拖动实时派发 `@input`（比例变化才发，顶层快/慢两路 + ScrollView 内部路径均覆盖），抬起派发 `@change`（定值），
+  按下不再发 `@change`。**附带硬化**：`set_split_ratio`/`update_ratio_from_position`/`set_attr` 统一走 `effective_bounds`，
+  维持 `min_ratio ≤ max_ratio`，修掉 DSL 误配 min>max 时 `clamp` panic 的潜在崩溃。
+- **S4 方向增强（2026-10-29，由嵌套表达）**：单控件双向混排维持「**明确不做**」，改由嵌套完整承载——① 几何：外层
+  `relayout` 级联调用面板内 `Splitter::relayout`（不经级联则内层子件停在 `build_children` 阶段的宿主占位矩形上）；
+  ② 交互三层下钻：`hit_content_child` 深钻到最内层条、`handle_content_drag`/`handle_content_mouse_release` 续传并以
+  **内层 component id** 冒泡 `@input`/`@change`、`nested_bar_hovered`/`nested_dragging` 驱动悬停高亮与
+  `is_pressed = is_dragging || nested_dragging()`；③ 各层自持 `default_boundaries`，双击只复位**那一层**那条；
+  ④ 外层比例变化时内层边界不动、仅按新宽度重新铺满。验收 = 示例页 `ac/divider.ui` S4 三层嵌套段（横→竖→横，A/B/C/D 四区）
+  + splitter 3 条 S4 单测全绿（级联重排 / 内层拖拽只改内层且以内层 id 冒泡 / 内外条互不干扰）。
+- **S5 样式主题化（2026-10-28）**：去除硬编码底色——新增 `background_color: Option<ColorStyle>` 与
+  `bar_color: Option<Color>`（经派生宏自动绑定 `background-color`/`bar-color`）；render 改为「DSL 覆写优先 + 主题派生兜底」
+  （面板走 `theme.surface_color`、条走 `theme.border_color`，悬停/指示点由条色朝白混色派生、拖拽态呈 `theme.primary_color`）。
+  验收 = splitter 6 单测全绿（新增两条覆写用例）。
+- **S6 重建态快照覆盖容器内部子件（2026-10-29）**：缺口 = 容器内部子件（Splitter 面板 / Tab 页 / ScrollView 内容）**不在主
+  `widgets` 表**，而 `get_all_scroll_offsets`/`get_all_tree_states`/`get_all_splitter_ratios` 原只下钻 ScrollView/Tab，
+  Splitter 面板内的滚动位置、Tree 展开态、嵌套 Splitter 边界全部漏采 → resize / reload / 热重载后丢态（违反 ReadMe §7.6 承诺）。
+  修复：① 三套采集各加 Splitter 分支（`inner_widget_entries()` 递归）；② 回注侧 `apply_scroll_offset_by_id`/
+  `apply_tree_state_by_id` 新增第三段 Splitter 下钻，`restore_splitter_ratio` 顶层未命中 → 经新 helper `find_nested_widget`
+  （下钻 ScrollView/Tab/Splitter）定位后回注并置 `needs_full_render`；③ `Splitter::find_widget_by_id`/`set_inner_widget_attr`
+  改递归下钻嵌套 Splitter（深嵌套孙件才能被绑定推送与属性下钻命中）；④ `panel_min_px` 改「双方向留档 `panel_min_decl` +
+  按当前 direction 投影 `refresh_panel_min`」，`set_direction` 变向即重解（补 S2 登记缺口）。
+  验收 = splitter 新增 4 条无头测 + splitter 21 全绿 + core 全量 208 通过（4 ignored）+ `example --all-targets` 编译干净。
+
+**验收**：S1–S3 以示例页实拖可用 + 既有 Splitter 在 ScrollView/Tab 内转发回归全绿为准；S4 以嵌套示例可跑为准；
+S6 以无头单测覆盖「嵌套重排 / 跨层寻址 / 快照下钻」为准；拖拽残留轨迹回归专项确认（任何重绘优化不得回到增量路径）。
+
+---
+
+## M17 · 应用层能力下沉（P2）——已交付部分
+
+> 触发来源：用户诉求（2026-10-26）——盘点「本该由框架实现、却在应用工程手写」的代码。
+> 已交付 **L3–L8**；余 L1/L2（待 M9 A1/A2/C1 主体推进）见 [Roadmap.md · M17](Roadmap.md#m17--应用层能力下沉应归框架却写在-designerexample-的代码p2)。
+> 判据（越界线）：能力与具体业务无关、任何宿主 app 都需要；或框架已有权威源而应用侧只是影子实现。
+> 边界：adb 子命令封装、`logcat` 行解析、设备轮询、画布增删改交互编排等**属应用域**，不下沉。
+
+- **L3 后台任务 → 帧 tick 回投基座（2026-10-26）**：新增框架原语 `huiyu-gui-core/src/common/task.rs`
+  （`spawn` → FIFO 队列 → `take_result`/`take_all_results`，panic 安全、wasm 下 `spawn` no-op），经
+  `huiyu_gui::core::common::task` 可达。designer 删 `run_in_bg`/`PENDING_MSG`/`take_pending_msg` 改调之；
+  `example/usb.rs` 删 `IO_RESULT`/`IO_DONE` + `thread::spawn` 样板。**边界**：设备轮询（`ensure_polling`/`DEVICES_DIRTY`）
+  与 logcat 流（代际/节流）属域内 adb 高频持续协议，保留在 designer 自管；primitive 不代管重绘。
+- **L4 Windows DPI 清单烘焙（2026-10-26）**：新增 `huiyu_gui_build::embed_windows_dpi_manifest()`，designer/build.rs
+  收缩为一行调用。**架构约束**：脚手架复制给下游独立 crate 的 `rust-template/build.rs` 必须保持**自包含内联**
+  （工具 `ensure_compile_inputs` 只写模板、不注入 `[build-dependencies]`），这条「模板内联 / 仓内 crate 调 lib」
+  双轨是有意为之。
+- **L5 语言/文件 IO 去重（2026-10-26）**：`CodeLang` 新增 `from_path()`（按扩展名定语言，复用 `from_str` 别名表）
+  与 `key()`；`Code::set_attr` 增认 `path`/`file`/`source-file` 直接按路径定语言。designer 删 `lang_for_path`；
+  `read_text_file` 下沉 `huiyu-gui-common::util::file_util`（2MB 体积守卫 + 二进制兑底）。`SKIP_DIRS` 属域内策略保留。
+- **L6 Android SDK/adb 定位链统一（2026-10-26，核实后修正原表述）**：`resolve_adb` 从 designer 移入
+  `huiyu_gui_build` lib 层为单一 Rust 发现源；designer `adb.rs` 改 `pub use`、删本地候选表。**核实修正**：
+  打包侧 SDK 发现只在 `build_android.ps1`（跨语言 PowerShell），Rust 侧唯一实现即 designer 这份；
+  故本项实际交付 =「把唯一 Rust 实现归位框架共享层」；跨语言 ps1 与 Rust 候选表对齐不属本 Rust 去重范围。
+- **L7 事件取文本 → `Event::text()`（2026-10-27）**：`event/event.rs` 新增 `pub fn text(&self) -> String`
+  （读 `value` 字符串、无值/非串返回空串）；`workbench.rs`（13 处）与 `designer.rs`（2 处）删本地
+  `event_text` 改调方法。零回归：新增方法而非改签名。
+- **L8 跨视图传值 → 导航原语（2026-10-27）**：新增 `huiyu-gui-core/src/app/nav_context.rs`——进程级 key→value
+  上下文袋（`OnceLock<Mutex<HashMap>>`，`set`/`get`（持久式）/`take`（消费式）/`remove`），并在 `Application`
+  上新便捷原语 `navigate_to_view_in_place_with(ui_name, key, value)`。designer `project.rs` 删
+  `PENDING_PROJECT_ROOT`/`CURRENT_PROJECT_ROOT` 两个静态 + 读写函数，改委托；`welcome.rs::goto_workbench`
+  改一步带 payload 导航。core `nav_context` 4 单测全绿。
+
+> **四屏重构与 L1/L2 关系（2026-10-27）**：主编辑工作区去 5-Tab 改四区布局、设计/向导/调试拆为可原地导航的
+> 独立视图（`view/{designer,wizard,debug}.rs` + 对应 `.ui` 外壳）。曾试把 `design.rs` 搬入 `huiyu-gui-core/src/ui/`，
+> 核实**不可行**：`#[derive(FieldAccessor)]` 展开体引用 `::huiyu_gui::` 门面全路径，在 core 内部无该作用域必编译失败；
+> 且该有损序列化器本应被 M9 A1/C1 无损 AST + 序列化器**替换**而非移植。故 `design.rs` 依 L1/L2 推荐**留在应用侧**。
+
+---
+
+## M18 · 常驻导航层扩展（P2）——已交付部分
+
+> 触发来源：用户诉求（2026-10-27）——在 §3.8 常驻导航层（PersistentLayer / Rail）基础上追加：多例、自由/角落停靠、
+> 半透明覆盖式停靠。**A 组（多例）+ B 组（自由/角落）已全部交付**；C 组（overlay）见
+> [Roadmap.md · M18](Roadmap.md#m18--常驻导航层扩展多例--自由停靠--覆盖式p2)。
+
+**立项时现状缺口（源码为准）**：① 全局单例（`PERSISTENT_SPEC`/`PERSISTENT` 均为进程级单槽，`set_spec` 再调即覆盖）；
+② 仅四边贴靠（`Dock` 只有单轴条带，无自由坐标/角落/二维 extent）；③ 强制矩形不相交（事件路由靠「内容 ≥ dock、
+常驻 < dock、两层在停靠轴严格不相交」做绝对坐标双发，与「半透明覆盖内容」天然冲突）；④ 高亮映射单播
+（`rail_active_key` 是内容视图→单个高亮 key 的全局唯一映射）。
+
+- **D1 常驻层规格/实例多槽化（2026-10-27）**：`persistent_layer.rs` 两静态由 `Option` 改 `Vec`；`set_spec` 追加并按
+  `ui_name` 去重，新增 `specs()/currents()/persistent_view_ids()/persistent_docks()` 复数入口，单数入口保留为「首个」
+  以兼容内容内缩等单轴语义；`is_persistent` 改「命中任一」；新增 `clear_specs()/take_built_ids()` 供重置。
+  `widget_factory.rs`：`ensure_persistent_layer` 去早退、逐条幂等构建；`sync_persistent_active`/`render_persistent_tree_sync`
+  遍历全部 rail；新增 `clear_persistent_layers`（先摘实例表再 `unregister_view`，绕开 `is_persistent` 守卫真正销毁）。
+  `app.rs`：`rail_dirty`、rail 脏位清除、resize 落位、按下/抬起/移动双发、`@click` 回调全部改遍历 `persistent_view_ids()`；
+  `rail_events` 改 `Vec<(rail_id, Event)>` 使各 rail 回调以自身视图触发。单条旧用例零回归。
+- **D2 多边内容内缩合成（2026-10-27）**：新增纯几何 `content_area(&[Dock], w, h) -> (dx, dy, aw, ah)`
+  （dx=ΣLeft、dy=ΣTop、aw=w-ΣLeft-ΣRight、ah=h-ΣTop-ΣBottom）、`inset_layouts_multi`、`resolved_rail_rect`
+  （垂直带占满高、水平带宽度扣除左右带并从 ΣLeft 起算——**角落归属垂直 rail，任意两条 rail 互不相交**，
+  避免 Left+Top 并存时左上角重叠致事件双触发）、`place_rail_layouts_at`。单条停靠带时新函数与旧 `content_size`+
+  `content_offset`/`rail_rect` 逐项相等（旧函数保留为委托兼容点）。5 项 headless 几何断言全绿。
+- **D3 多例高亮语义（2026-10-27）**：根因是 `set_active_by_key` 会把整条 rail 的同组按钮按「等于 key 才亮」整体设值
+  ——施加到不含该 key 的 rail 上会清空其当前高亮（即污染）。解法：新增 `WidgetRegistry::has_active_key` 只读成员资格守卫，
+  `sync_persistent_active` 仅对**真正拥有该 `active-value`** 的 rail 施加高亮。效果：导航型 rail 各自独立，装饰/工具型
+  rail 不受打扰；designer 单 rail 时守卫恒真 → 零回归。`rail_active_key` 仍为单一映射源，归属判定下沉到 registry 成员探测。
+- **E1 `Dock` 表达力扩展（`LayerAnchor` + 角落，B 组）**：新增 `LayerAnchor { Edge(Dock) | Corner{corner,w,h} }`
+  （`Corner{TopLeft/TopRight/BottomLeft/BottomRight}`）——`Dock` 四边枚举原样包进 `Edge`、零改动；存储 `PERSISTENT_SPEC`
+  元素 `Dock`→`LayerAnchor`、`PersistentLayer.dock`→`anchor`；登记入口 `set_spec`（包 Edge）保留 + 新增 `set_anchor`；
+  读回 `persistent_anchors()`（全锚）/`persistent_docks()`（仅 Edge，兼容点）。`content_area` 改吃 `&[LayerAnchor]`：
+  Edge 对所触边**累加**、Corner 对所触两边**取 max** 后叠加（**过预留**——受「单一矩形内容区」限制，角落连带让出整条
+  所触边带，保证严格不相交）。`resolved_rect`：Edge 沿用 D2 公式，Corner 贴角并**内移至相邻边带之内**与边 rail 不重叠。
+  真「贴一角其余照旧」的内部自由矩形无法用单矩形表达，归 C 组 overlay。2 项新 headless 单测绿。
+- **E2 resize 与 DPI 联动（B 组）**：`app.rs::handle_window_resize` 内容块按 `content_area(&anchors,..)` 内缩、
+  rail 循环逐实例 `resolved_rect(&layer.anchor,&rail_anchors,logical_w,logical_h)` 重算落位（Edge/Corner 统一路径）；
+  DPI 重算仍走既有 `size_changed`/`draw()` 链未动。厚度本期恒为 px（与 §3.8 现状一致）。core `105 passed`（含 7 项
+  persistent_layer 几何单测）零回归。
+
+---
+
+## M19 · macOS 高分屏渲染性能（P1）——已交付部分
+
+> 触发来源：用户诉求 + 实测数据（2026-10-27）——release 版 example 在 macOS 卡、Windows 不卡。
+> 已交付 **N1 / N4 + T3①–⑥**（性能改进主体）；余下 N5 现场取证、T3⑦ 移动端、T3⑧ 每带开销、两条预失单测与 gradlew
+> 顺手修见 [Roadmap.md · M19](Roadmap.md#m19--macos-高分屏渲染性能p1)。
+
+**实测取证（本机 macOS 13.6.7 Retina，release，fat LTO + opt-level=3）**：启动中心 1080×720 → 物理 2160×1440
+@ scale 2.0；首帧 present **107 993 µs ≈ 108 ms**（含图元光栅 + pixmap→buffer 整幅 swizzle + CG 上传）
+⇒ 单帧交互理论上限 ≈ 9 fps；**空闲不转**（idle CPU 0.1%，`ControlFlow::Wait` + 无脏不提交早退均有效）
+——问题只在交互帧单帧成本。
+
+**根因（多因叠加，解释「macOS 卡、Windows 不卡」）**：① Retina 4× 像素量（311 万 vs 78 万像素）；
+② macOS 呈现端脏区优化归零（`softbuffer 0.4.8` 的 `cg.rs` 中 `present_with_damage(self, _damage) { self.present() }`
+忽略脏矩形、每帧重建整幅 `CGImage` + 整窗提交，而 win32 后端有真正分块 BitBlt）；③ 光栅单核
+（`tiny-skia 0.12.0` 已无 `multithread` feature）；④ GPU 路径未启用（`render-wgpu` 是 opt-in）。
+
+- **N1 macOS A/B 实测 `--features wgpu`（2026-10-27，一边倒）**：同机同页（2160×1440 @ scale 2.0），软路径首帧 present
+  **107 993 µs** vs wgpu 版启动序列 5 帧 **1 724 ~ 9 012 µs**（中位 ≈ 4.8ms，提速 **12~63×**），全程 0 error/panic、
+  空闲后无新增帧（无脏不重绘守卫在 GPU 路径同样生效）。日志 `/tmp/huiyu_wgpu_run.log`。
+- **N4 `render_scale` 接线（2026-10-28，mac 默认配置主线）**：DSL `render-scale`（`(0,4]`，支持 `%`）+ `global_api`
+  `set_current_window_render_scale`/`set_window_render_scale` + 桌面建窗两处与 Moved/Resized/ScaleFactorChanged 三处
+  统一走 `render_device_scale()`；`resize_surface` 与 `sync_surface_transition` 收敛到同一个 `surface_render_sizes()`
+  （此前每次 `Resized` 都把封顶整体还原成全物理 2×，macOS 启动即发一次）。渲染层新增 `supports_upscale_output()` /
+  `set_output_size()`，tiny-skia 在拷入呈现缓冲时**最近邻上采样铺满**（softbuffer cg 用 `kCAGravityTopLeft`、win32 用
+  `BitBlt`，都不拉伸，铺满须在渲染层做）；不支持上采样的后端保持旧口径并告警一次。单测 3 个。
+- **平台策略拍板（2026-10-28，用户决策「默认使用 tiny-skia」）**：桌面默认**恒 tiny-skia 软路径**——现状即如此，
+  零代码改动；`wgpu` 保持显式 opt-in，mac 高分屏卡顿场景自行 `--features wgpu`。**否决**「把桌面默认切 wgpu」：
+  Cargo feature 无法只切 mac，会连带 Windows/Linux 默认变更，两端现网「不卡」且 2D GPU 直出无同等级实测背书。
+
+**执行记录（T0 → T3⑥，桌面 P1 已落地）**
+
+- **T0 分相 + 类别桶**（release，1.0 档 2160×1440，5 帧）：`present` = **raster 70~128ms + copy 3~12.6ms +
+buffer_mut 3µs~5.8ms + submit 29µs~29.6ms**，raster 恒占 **75~95%**。桶内：`text` 首帧 25ms、字形缓存预热后
+  1.8~2.7ms（62 图元）；`vector` 68~126ms（104 图元）；单图元 max **39.7~55.5ms**、`slow>1ms` 仅 11~17 个 ⇒ **少数巨兽**。
+- **T1 零拷贝 CG 提交面：暂缓（前提被证伪）**——`CGDataProvider` 直接包住 buffer 不复制像素，`submit` 实测 29~33µs；
+  真正可省的只剩 `buffer_mut` 每帧 `vec![0; w*h]`（12MB ≈ 5.8ms），且落点受依赖方向限制，收益 ~6ms/帧，暂不排期。
+- **T3① 轴向渐变直填**：新增 `fill_axis_gradient()`（轴向 + 设备像素对齐 + 无圆角/描边/变换时退化为「每行算一次颜色 +
+  整段填充」，否则交回 shader）。**结论纠错**：上线后「无 bail 日志」曾被误读成「快路已生效」；实际整窗背景是
+  `linear-gradient(135deg, ...)`（方向非轴向），快路从未接管，44ms 一直是 shader。教训：**「无日志」≠「走快路」，
+  要有一条命中时才打的成功日志，且诊断日志必须进采样表**。
+- **T3② 任意方向直填（1024 级 LUT + 整数定点，本里程碑最大单点收益）**：把 `t ∈ [0,1]` 预烘成 1024 级色表（4KB，恰在 L1），
+  逐行 `i32` 定点推进 `t`，每像素「一次加法 + 移位 + 查表 + 32 位 store」。三道护栏：相邻色标间距 < 1/1023 且颜色差 > 4/255
+  交回 shader、四边设备像素对齐、无圆角/描边/变换。量化误差上界 = 色标总跨度/2046（低于 8 位输出台阶）。
+
+  | 项 | 1.0 档（2160×1440） | 0.5 档（渲染 1080×720 → 上采样） |
+  |---|---|---|
+  | 整窗渐变单图元 | **43.1~45.3ms → 3.5~6.7ms**（≈10×，1.1~2.1ns/px） | **11.1~11.2ms → 1.1~1.9ms**（≈9×） |
+  | 整帧 `raster` | 87~115ms → **41~63ms** | 44ms → **10~12ms**（稳态） |
+  | 首帧 `present` | ~125.9ms → **59.7/60.4ms** | 44.5/49.9ms → **45.0/40.7ms** |
+  | `present` 中位 | —（1.0 档空闲后基本不再出帧） | 47.2ms → **42.1ms**（n=48，28.1~70.6） |
+
+  单测 5 个均以 `paint_for` + `fill_rect` 旧路径作参考逐像素对照（容差 2/255）；过程中单测抓到一个真 bug
+  （「四舍五入半级」写成 `+ SCALE/2` ≈ 512 级偏移，正确是 `+ (0.5 << 16)`）。
+- **T3④ 免遮罩直绘 + 裁几何（第二个巨兽，最反直觉）**：真凶不是圆角几何（`fill_path` 圆角 97.5µs）而是
+  **tiny-skia 的遮罩 blitter**——只要传 `Mask`，逐像素从直写退化为「读 u8 遮罩 + 混合」约 10ns/px；而这些卡片完整
+  落在 ScrollView 视口内、遮罩恒 255 纯属白付。修法两处（渲染器内部、零 API 变更）：① `draw_path` 按**包含关系**
+  免遮罩（包围盒含描边垫 + 1px AA 余量完整落在「裁剪矩形 ∩ 画布」内时 `clip = None`；比较前逻辑包围盒须乘 `scale_factor`；
+  覆盖面是全图元），连带消掉 mask 未命中的 `clear_mask_region` + 整幅 `fill_path`；② 被视口边缘切到的圆角矩形改「裁几何」
+  （切口落在**直边**时可见区仍是圆角矩形，被切侧圆角归零，用同口径贝塞尔直绘与遮罩硬切逐像素等价）；三道回退护栏：
+  切口进四角圆弧、裁剪边非设备整像素、填充是渐变。
+
+  | 项 | T3② 后 | T3④ 后 |
+  |---|---|---|
+  | 单张卡片 | 1.4~2.9ms ×7~8（合计 12~18ms） | **从慢图元榜单消失**（全部 < 800µs） |
+  | 首帧 `raster` 中位 | 50.9ms | **24.0ms（2.1×）** |
+  | 首帧 `present` 中位 | 60.4ms | **33.3ms（1.8×）** |
+  | 稳态 `raster` | 26~33ms | **13.7~19.4ms** |
+  | 稳态 `present`（raster + copy） | 29~39ms | **17~25ms** |
+
+  单测 6 个（`clip_mask_shape_inside_tests`），含「完整落在裁剪内 ⇒ 像素与无裁剪逐字节一致**且**遮罩缓存计数为 0」
+  这条正信号断言；另用微基准排除 swizzle 快路（现有 `chunks_exact(4)` 标量 12.4MB 只需 2.96ms = 8.4GB/s 已到带宽上限，
+  in-app 的 9ms 主体是 softbuffer 每帧新分配 12.4MB 的冷页）。
+- **T3⑤ 文本两趟化（T3⑥ 前置）**：cosmic-text `shape_until_scroll` 与 swash 字形栅格都要独占 `&mut FontSystem`/
+  `&mut SwashCache`，天生互斥，让 n 个线程各自抢锁只会排队。故拆两趟：① 第一趟（串行）`warm_text_snapshot()` 把本帧
+  `Shape::Text` 全预热进 `text_bitmap_cache` 并取只读快照 `Arc<TextSnapshot>`（整趟只加一次锁；同帧重复文本 `contains_key` 早退）；
+  ② 第二趟（各带并行）`draw_text_shape` 优先查快照、命中即 blit。顺带抽出 `rasterize_text_bitmap()` 供预热复用同份光栅实现。
+  实测（首帧 62 文本图元）：串行 `text` 桶 14.9~22.2ms → 两趟后各带合计 **2.5~3.6ms**。
+- **T3⑥ 行带并行（feature `hy-par-raster` 默认关）**：`band_y0: Option<i32>` + `full_h: u32` 让同一 `draw_*` 在带实例里
+  自动落带（`Transform::from_row(sf,0,0,sf,0,-y0)`，文本 blit 直接减 `dy`、裁剪矩形同步平移），带实例除画布几何外全部
+  `Arc` 共享主实例的字体系统/字形缓存/宽度缓存；写回用 `std::thread::scope` + `chunks_mut(band_h*stride)`、零中间缓冲，
+  带 pixmap 进 `band_pool` 复用。门控三道：图元数 < 24、带高 < 96px、核数 < 2 走原顺序路径；`HYGUI_PAR_RASTER=0` 一键回退，
+  `HYGUI_PAR_RASTER_BANDS=<n>` 覆盖带数。
+
+  | 项 | 串行（`HYGUI_PAR_RASTER=0`） | 4 带并行 | 变化 |
+  |---|---|---|---|
+  | 首帧 `raster`（6 轮交替，中位） | 30.5ms（29.7~42.4） | **25.7ms**（24.9~28.7） | **−16%** |
+  | 各带 `text` 桶合计 | —（串行即 14.9~22.2ms） | 2.5~3.6ms | 文本几乎全落到串行预热段 |
+  | 矢量桶 | 14.5~20.2ms | 24.3~29.6ms（各带合计） | **↑1.6×**（每带固定开销） |
+  | 临界路径（最慢带） | — | 8.0~11.1ms | 并行墙钟 ≈ 预热段 + 最慢带 |
+
+  带数标定（每档 3 轮中位，临界路径 / 总计算量）：2 带 11.5ms / 19.1ms；3 带 10.5ms / 23.1ms；**4 带 8.3ms / 28.6ms**
+  ⇒ 带数越多临界路径越短、总计算量越大（每带各有一套 `ClipMaskCache` 与 `paint_for` 重建）；本机 4 带墙钟最好，
+  故默认沿用 `available_parallelism()`（逻辑核，上限 8），另留 `HYGUI_PAR_RASTER_BANDS` 给别的机型标定。
+  **首帧只拿到 −16% 的原因**：首帧 shaping + 字形栅格全落在串行预热段（约 19~21ms，占 raster 2/3），并行只作用于其后
+  的矢量/位图 blit（8~11ms）；稳态推算 1.6~2.3×。
+  ⚠ **本 demo 采不到稳态帧**（example 启动瞬间渲染 1~3 帧即空闲，25s 采样仅 3 帧），故「稳态」按临界路径推算。
+  单测 5 个（`par_raster_tests`：逐字节一致 / 切带覆盖整幅 / 门控回退 / 带模式免遮罩按整幅画布判定 / 脏区整条带上报）。
+- **性能插桩（已随本轮重建并升级）**：`render_to_buffer` 每帧打一行分相计时（括注「顺序」/「par N 带」），外加
+  `slow shapes:` top-8（>800µs 图元的类型/几何/裁剪窗/圆角/渐变标记）与渐变快路命中日志；逐图元 `Instant::now()`
+  约 20ns、166 图元合计 ~3µs 可忽略，故默认开；`HYGUI_RASTER_PROFILE=0` 可关。带模式只累加分桶、不维护慢图元榜
+  （同一图元每带都画一次会重复上榜）。
+
+**现状对齐（2026-10-28 落地后回看并行方案）**：① P0① 巨兽定位结论被证实——巨兽只有 1 个（整窗 135° 渐变背景
+40~55ms），做成 T3①② 直填后 ≈10×，一次性拿到的比全部并行上限（1.3×）还多一个量级 ⇒「先 P0 再并行」判断成立；
+② P0③ 零拷贝前提被证伪（见 T1）不排期；③ P0② 文本两趟化已交付（T3⑤）；④ 端口径：1.0 档 present 59.7ms = raster 50.9
++ copy 8.5（raster 占 85%，并行适用），0.5 档 42.1ms = raster 10~12 + **submit 23**（raster 仅 25%，**并行不适用**，
+瓶颈属 macOS 提交路径范畴）；⑤ T3④ 后稳态 raster 占比从 85% 落到 ~78%，2 物理核并行收益上限随之降到 ~1.25×
+——每完成一个 P0 单点，并行的账面收益就再薄一层，「先单点、后并行」第三次被数据证实。

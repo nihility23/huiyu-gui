@@ -438,6 +438,56 @@ impl Splitter {
         }
     }
 
+    /// 把位移下发到面板子件；嵌套 Splitter 自身的 `set_position` 会继续向下级联。
+    /// 与 `relayout` 的绝对坐标安置互补：`relayout` 管面板几何变化，本方法管整体平移
+    /// （ScrollView 滚动即此类，只改宿主原点、不改面板尺寸）。
+    fn translate_children(&mut self, dx: f32, dy: f32) {
+        for c in self.children.iter() {
+            if let Ok(mut w) = c.widget.lock() {
+                let (cx, cy) = w.get_position();
+                w.set_position(cx + dx, cy + dy);
+            }
+        }
+    }
+
+    /// 面板子件（含嵌套层）中是否有分隔条正处于拖拽态。
+    /// ScrollView 等内容宿主据此判定「拖拽目标仍是本内容区的 Splitter」，从而持续转发移动。
+    pub fn is_inner_bar_dragging(&self) -> bool {
+        self.children.iter().any(|c| {
+            c.widget.lock().map(|w| {
+                w.as_any()
+                    .downcast_ref::<Splitter>()
+                    .is_some_and(|s| s.is_dragging || s.is_inner_bar_dragging())
+            }).unwrap_or(false)
+        })
+    }
+
+    /// 把拖拽移动喂给处于条拖拽态的直接/嵌套子件，返回
+    /// `(拖拽中的子件 id, 新比例, 比例是否变化)`；无子件在拖条时返回 None。
+    /// 供 ScrollView 等内容宿主转发（其拖拽入口拿不到 `&mut Render`，而条拖拽只改比例，
+    /// 不涉文本测量，故与 `handle_content_drag` 分开）。
+    pub fn drag_inner_bar(&mut self, mx: f32, my: f32) -> Option<(u64, f32, bool)> {
+        use crate::operation::hoverable::Hoverable;
+        for c in self.children.iter() {
+            let cid = c.id;
+            if let Ok(mut w) = c.widget.lock() {
+                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                    if inner.is_dragging {
+                        let old = inner.split_ratio;
+                        inner.handle_mouse_move(mx, my);
+                        let changed = (inner.split_ratio - old).abs() > 1e-4;
+                        return Some((cid, inner.split_ratio, changed));
+                    }
+                    // 更深的嵌套层（S4：横→竖→横三层）继续下钻，事件 id 用真正拖拽者。
+                    if let Some((did, ratio, changed)) = inner.drag_inner_bar(mx, my) {
+                        return Some((did, ratio, changed));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// 按当前面板矩形重排所有子件（构建 / 拖拽比例变化 / 尺寸变化后调用）。
     /// 固定高子件先占位，剩余高度按权重在弹性子件间分配；宽度铺满面板。
     pub fn relayout(&mut self) {
@@ -1172,13 +1222,23 @@ impl Widget for Splitter {
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
+        let dx = x - self.x;
+        let dy = y - self.y;
         self.x = x;
         self.y = y;
+        // 面板子件（含嵌套 Splitter 的孙件）都按**绝对坐标**自绘，不随宿主平移：
+        // ScrollView 渲染时临时 `set_position` 平移内容再复原，只改自身 x/y 会让
+        // 面板子件留在滚动前的位置（实机表现为滚动后区域文字/内层条错位）。
+        if dx != 0.0 || dy != 0.0 {
+            self.translate_children(dx, dy);
+        }
     }
 
     fn set_size(&mut self, width: f32, height: f32) {
         self.width = width;
         self.height = height;
+        // 尺寸变化等价于面板矩形变化，按新几何重排子件（含级联嵌套层）。
+        self.relayout();
     }
 
     fn get_position(&self) -> (f32, f32) {
@@ -1627,6 +1687,38 @@ mod tests {
         assert!(!inner.is_dragging, "抬起后内层应退出拖拽态");
     }
 
+    /// 内容宿主（ScrollView）的拖拽转发：`drag_inner_bar` 只喂在拖的内层条，并以**真正拖拽者**
+    /// 的子件 id 报告新比例；`is_inner_bar_dragging` 用于维持拖拽态、防提前清除拖拽目标。
+    #[test]
+    fn drag_inner_bar_drives_nested_bar_only() {
+        let mut s = nested_outer();
+        let outer_before = s.boundaries.clone();
+        let (ix, iy, iw, ih) = {
+            let p = inner_ptr(&s);
+            let g = p.lock().unwrap();
+            let (x, y) = g.get_position();
+            let (w, h) = g.get_size();
+            (x, y, w, h)
+        };
+        let mut render = NoopRender;
+        assert!(s.hit_content_child(ix + iw / 2.0, iy + ih / 2.0, &mut render), "按下应深钻到内层条并起拖");
+        assert!(s.is_inner_bar_dragging(), "内层条在拖时宿主应能感知");
+        let got = s.drag_inner_bar(ix + iw / 2.0, iy + ih * 0.75);
+        let (cid, ratio, changed) = got.expect("在拖时应持续喂给内层");
+        assert_eq!(cid, 901, "事件 id 应为真正拖拽者（内层）");
+        assert!(changed && (ratio - 0.75).abs() < 0.02, "内层比例应跟手到 0.75，实得 {}", ratio);
+        assert_eq!(s.boundaries, outer_before, "拖内层条不得改动外层边界");
+        // 内层抬起：宿主代喂的复位路径
+        s.handle_content_mouse_release();
+        assert!(!s.is_inner_bar_dragging(), "抬起后内层应退出拖拽态");
+        let changes = s.take_pending_events();
+        assert!(
+            changes.iter().any(|e| e.event_type == EventType::Change && e.widget_id == 901),
+            "抬起应以内层 id 冒泡 @change（实得 {} 条事件）",
+            changes.len()
+        );
+    }
+
     /// ③ 外层条与内层条各自独立：拖外层只改外层，内层边界与几何保持不变。
     #[test]
     fn outer_and_nested_bars_are_independent() {
@@ -1744,5 +1836,72 @@ mod tests {
             g.as_any().downcast_ref::<List>().unwrap().scroll_offset
         };
         assert!((back - 120.0).abs() < 0.5, "滚动偏移应回注到面板内 List，实得 {}", back);
+    }
+
+    // ==================== 滚动错位回归：宿主平移必须带动面板子件 ====================
+
+    fn rect_of(p: &WidgetPtr) -> (f32, f32, f32, f32) {
+        let g = p.lock().unwrap();
+        let (x, y) = g.get_position();
+        let (w, h) = g.get_size();
+        (x, y, w, h)
+    }
+
+    /// ScrollView 滚动靠临时 `set_position` 平移内容子件、渲染后复原。Splitter 面板子件按
+    /// **绝对坐标**自绘，宿主平移若不下发，内层条与区域文字会留在滚动前的位置（实机 S4 滚动错位）。
+    #[test]
+    fn set_position_translates_panel_children_and_nested_grandchildren() {
+        let mut s = nested_outer();
+        let inner = inner_ptr(&s);
+        let deep = {
+            let g = inner.lock().unwrap();
+            g.as_any().downcast_ref::<Splitter>().unwrap().find_widget_by_id(911).expect("内层应持有子件 911")
+        };
+        let direct = s.find_widget_by_id(902).expect("面板子件 902 应存在");
+        let (ix0, iy0, iw0, ih0) = rect_of(&inner);
+        let (_, dy0, _, _) = rect_of(&deep);
+        let (_, py0, _, _) = rect_of(&direct);
+
+        // 模拟滚动：宿主整体上移 120（只改原点，不改尺寸）
+        s.set_position(s.x, s.y - 120.0);
+        let (ix1, iy1, iw1, ih1) = rect_of(&inner);
+        let (_, dy1, _, _) = rect_of(&deep);
+        let (_, py1, _, _) = rect_of(&direct);
+        assert!((iy1 - (iy0 - 120.0)).abs() < 0.5, "嵌套件应随宿主上移: {} -> {}", iy0, iy1);
+        assert!((dy1 - (dy0 - 120.0)).abs() < 0.5, "嵌套孙件应随宿主上移: {} -> {}", dy0, dy1);
+        assert!((py1 - (py0 - 120.0)).abs() < 0.5, "直接子件应随宿主上移: {} -> {}", py0, py1);
+        assert!(
+            (ix1 - ix0).abs() < 0.5 && (iw1 - iw0).abs() < 0.5 && (ih1 - ih0).abs() < 0.5,
+            "平移不得改尺寸与横坐标"
+        );
+
+        // 复原（ScrollView 渲染后会把宿主位置还原）：子件须回到原位，不得累积漂移
+        s.set_position(s.x, s.y + 120.0);
+        let (_, iy2, _, _) = rect_of(&inner);
+        let (_, dy2, _, _) = rect_of(&deep);
+        let (_, py2, _, _) = rect_of(&direct);
+        assert!(
+            (iy2 - iy0).abs() < 0.5 && (dy2 - dy0).abs() < 0.5 && (py2 - py0).abs() < 0.5,
+            "复原后子件应回原位: 嵌套 {} vs {} / 孙件 {} vs {} / 直接子件 {} vs {}",
+            iy2, iy0, dy2, dy0, py2, py0
+        );
+    }
+
+    /// 宿主尺寸变化等价于面板矩形变化，必须按新几何重排子件，而非仅改自身宽高。
+    #[test]
+    fn set_size_relayouts_panel_children() {
+        let mut s = nested_outer();
+        s.set_size(800.0, 400.0);
+        let (px, py, pw, ph) = s.panel_rect(1);
+        let p = s.find_widget_by_id(902).expect("面板子件 902 应存在");
+        let (x, y, w, h) = rect_of(&p);
+        assert!(
+            (x - px).abs() < 0.5 && (y - py).abs() < 0.5,
+            "子件应落到新右面板左上: ({}, {}) vs ({}, {})", x, y, px, py
+        );
+        assert!(
+            (w - pw).abs() < 0.5 && (h - ph).abs() < 0.5,
+            "子件应铺满新面板: {}x{} vs {}x{}", w, h, pw, ph
+        );
     }
 }

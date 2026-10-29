@@ -2105,6 +2105,22 @@ impl ScrollView {
         }
     }
 
+    /// 内容中是否有 Splitter（含其嵌套层）正处于分隔条拖拽态：按下后 registry 据此把本
+    /// ScrollView 登记为拖拽目标，否则内容区里的内层条按下后不跟手（与内部 Slider/Table 同一惯例）。
+    pub fn is_inner_splitter_dragging(&self) -> bool {
+        let items: Vec<WidgetPtr> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter().filter(|c| c.tag == "Splitter").map(|c| c.widget.clone()).collect()
+        };
+        items.iter().any(|wp| {
+            wp.lock().map(|w| {
+                w.as_any()
+                    .downcast_ref::<crate::component::widget::splitter::Splitter>()
+                    .is_some_and(|s| s.is_dragging || s.is_inner_bar_dragging())
+            }).unwrap_or(false)
+        })
+    }
+
     /// M10：内容中是否有 SwipeLayout 正处于拖拽态：按下后 registry 据此把本 ScrollView
     /// 登记为拖拽目标，后续移动走快速路径转发 handle_content_drag（与内部 Scene3D orbit /
     /// Table 滚动条同一惯例）。未登记的表现是「按下进入 Dragging 后拖拽不跟手」。
@@ -2395,6 +2411,18 @@ impl ScrollView {
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     use crate::operation::clickable::Clickable;
                     if splitter.handle_mouse_click(mx, adjusted_y) {
+                        // 按下起拖 / 双击复位都会改面板比例——复位不改拖拽态，只能靠本次标脏
+                        // 把条与面板重绘到新位置，否则先于下一次重绘前一直显示旧几何。
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                    // S4：未命中自身条 → 下钻面板子件。嵌套 Splitter 的条由内层起拖、面板内
+                    // Button/Input 等叶子各走各的分支；不下钻则内容区里的内层条永远拖不动
+                    //（顶层 registry 路径已有同款下钻，此处补齐内容区）。
+                    if splitter.hit_content_child(mx, adjusted_y, render) {
+                        self.pending_events.borrow_mut().extend(splitter.take_pending_events());
+                        self.mark_child_dirty(&widget_ptr);
+                        self.needs_full_redraw.set(true);
                         return Some(String::new());
                     }
                 }
@@ -3521,6 +3549,16 @@ impl ScrollView {
                         if (old_ratio - splitter.split_ratio).abs() > 0.001 {
                             self.mark_child_dirty(widget_ptr);
                         }
+                    } else if let Some((cid, ratio, changed)) = splitter.drag_inner_bar(mx, adjusted_y) {
+                        // S4 嵌套条：内层条由按下深钻起拖，拖拽续传需本宿主代喂（条拖拽只改
+                        // 比例、无需 Render）。比例变化以**子件 id** 冒泡 @input，与顶层同口径。
+                        any_dragging = true;
+                        if changed {
+                            inputs.push((cid, ratio));
+                        }
+                        // 面板几何已变：仅标脏子件清不掉旧条轨迹，整块重绘
+                        self.mark_child_dirty(widget_ptr);
+                        self.needs_full_redraw.set(true);
                     }
                     continue;
                 }
@@ -3751,6 +3789,12 @@ impl ScrollView {
                                     .with_value(splitter.split_ratio),
                             );
                         }
+                        any_released = true;
+                    } else if splitter.is_inner_bar_dragging() {
+                        // S4 嵌套条抬起：内层复位拖拽态并以子件 id 冒泡 @change（与拖拽期 @input 对称）
+                        splitter.handle_content_mouse_release();
+                        self.pending_events.borrow_mut().extend(splitter.take_pending_events());
+                        self.mark_child_dirty(widget_ptr);
                         any_released = true;
                     }
                 }
