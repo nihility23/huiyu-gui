@@ -1980,6 +1980,8 @@ impl Application {
                     let mut drag_events: Vec<crate::event::event::Event> = Vec::new();
                     // M15·C3 常驻层拖拽事件（按来源 rail_id 收集，与按下路径同形）。
                     let mut rail_drag_events: Vec<(ViewId, crate::event::event::Event)> = Vec::new();
+                    // M16·②：本轮是否已向窗口应用过光标形状变化（内容层优先，常驻层次之）。
+                    let mut cursor_applied = false;
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             // 统一锁序 window → widget_registry，避免与全量 draw() 形成 ABBA 死锁
@@ -1996,7 +1998,15 @@ impl Application {
                                 .store(is_dragging, std::sync::atomic::Ordering::Relaxed);
                             // 拖拽滚动期间跳过 handle_mouse_move（无需更新 hover 状态）
                             if !is_dragging {
-                                registry.handle_mouse_move(pos.x, pos.y);
+                                // M16：移动路径同样会上抛内容宿主子件冒泡的事件（Tab 页内 Splitter
+                                // 拖条的实时 @input / 抬起 @change），与拖拽事件同路派发。
+                                drag_events.extend(registry.handle_mouse_move(pos.x, pos.y));
+                            }
+                            // M16·②：本轮光标形状意图有变化则落给窗口（分隔条悬停/拖拽 → col/row-resize，
+                            // 离开则回落默认）；去重在注册表完成，拖拽中不调移动也不改变该值。
+                            if let Some(shape) = registry.take_cursor_change() {
+                                win.set_cursor_shape(shape);
+                                cursor_applied = true;
                             }
                             drop(registry);
                         }
@@ -2015,7 +2025,19 @@ impl Application {
                                 rail_dragging_now |= dragging;
                                 rail_drag_events.extend(evs.into_iter().map(|ev| (rail_id, ev)));
                                 if !dragging {
-                                    registry.handle_mouse_move(pos.x, pos.y);
+                                    rail_drag_events.extend(
+                                        registry.handle_mouse_move(pos.x, pos.y)
+                                            .into_iter().map(|ev| (rail_id, ev)),
+                                    );
+                                }
+                                // M16·②：常驻层同样汇总光标意图（rail 里的分隔条）；无论是否应用都要取出，
+                                // 以保持该注册表的去重快照与实际一致。内容层本轮有变化时内容优先。
+                                let rail_cursor = registry.take_cursor_change();
+                                if !cursor_applied {
+                                    if let Some(shape) = rail_cursor {
+                                        win.set_cursor_shape(shape);
+                                        cursor_applied = true;
+                                    }
                                 }
                             }
                         }
@@ -2031,7 +2053,7 @@ impl Application {
                     // 无变化时零开销返回；节流反而会在高频事件期间跳过渲染造成丢帧。
                     Self::render_dirty_window(windows, window_id).await;
 
-                    // 派发拖拽期间产生的事件（如 Slider 拖动实时 @input）
+                    // 派发拖拽/移动期间产生的事件（如 Slider 拖动实时 @input）
                     if !drag_events.is_empty() {
                         if let Some(view_id) = view_id {
                             let view_registry = WidgetFactory::get_view_registry();

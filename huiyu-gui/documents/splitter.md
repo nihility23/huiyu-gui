@@ -2,7 +2,7 @@
 
 ## 概述
 
-分隔器（Splitter）是一个**可容纳子组件的多面板容器**：提供一到多条可拖拽的分隔条，把区域一分为 N，用户拖动分隔条实时改变相邻面板的尺寸。面板内可放任意子组件（List/TextArea/Button/Input 等），内部交互（点击/打字/勾选/滑拖）与 `{{}}` 数据绑定全部正常，子件事件经容器冒泡派发。支持水平（左右分栏，分隔条垂直）与垂直（上下分栏，分隔条水平）两种方向，可限制拖拽比例范围、逐面板设 px 最小尺寸，并支持**双击分隔条复位默认比例**。拖拽时采用全量重绘，面板背景天然覆盖分隔条旧位置，避免残留轨迹。可在 `.ui` 文件中通过 `Splitter` 标签声明。
+分隔器（Splitter）是一个**可容纳子组件的多面板容器**：提供一到多条可拖拽的分隔条，把区域一分为 N，用户拖动分隔条实时改变相邻面板的尺寸。面板内可放任意子组件（List/TextArea/Button/Input 等），内部交互（点击/打字/勾选/滑拖）与 `{{}}` 数据绑定全部正常，子件事件经容器冒泡派发。支持水平（左右分栏，分隔条垂直）与垂直（上下分栏，分隔条水平）两种方向，可限制拖拽比例范围、逐面板设 px 最小尺寸，支持**双击分隔条复位默认比例**，并可开启 `collapsible` 在每条上给出**面板折叠按钮**（IDEA 工具窗风格：点一下收起、再点恢复）。悬停分隔条时窗口光标自动切成 `col-resize`/`row-resize`（悬停折叠按钮时为 `pointer`）。拖拽时采用全量重绘，面板背景天然覆盖分隔条旧位置，避免残留轨迹。可在 `.ui` 文件中通过 `Splitter` 标签声明。
 
 ## 代码演示
 
@@ -131,6 +131,30 @@ Splitter {
 }
 ```
 
+### 面板折叠（M16·③：`collapsible` 在每条上给出收起/恢复按钮）
+
+```qml
+Splitter {
+    width: match_parent
+    height: 420px
+    direction: horizontal
+    collapsible: true           # 每条上两个箭头按钮，分别收起左右两侧面板
+
+    SplitterPanel { min-width: 200px
+        Tree { width: match_parent; height: match_parent data: {{tree}} }
+    }
+    SplitterPanel {
+        TextArea { width: match_parent; height: match_parent text: {{body}} }
+    }
+}
+```
+
+- **按钮位置**：沿分隔条长度方向分置两点（1/4 与 3/4 处），分别对应「收起靠起点一侧」与「收起靠终点一侧」；箭头朝向被收起的那一侧。命中区与绘制同源，且**先于分隔条判定**——点箭头不会误起拖。
+- **收起行程**：把该面板压到它**自己的** `min-width`/`min-height`（未声明则贴容器边缘、面板宽度归零），**不受** `min-ratio`/`max-ratio` 拦阻（那对约束只管拖拽行程）。
+- **恢复**：再点同一按钮回到折叠前的比例快照；无快照时回落到该条的默认边界。从另一侧按钮收起时沿用更早的快照，不丢原始位置。
+- **与其它交互的关系**：把已折叠的条**拖走** = 主动展开（折叠标志自动清除）；**双击**该条复位到默认布局时折叠态与快照一并清除。
+- 嵌套/内嵌同样可用：内层 Splitter 的折叠按钮由内层消费，`@change` 按**内层的 component id** 沿链冒泡。
+
 ## Splitter Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -142,8 +166,9 @@ Splitter {
 | max-ratio | 右/下侧最大比例（左/上侧上限） | number | — | 0.9 |
 | background-color | 面板底色覆写；未设时走主题 `surface_color` | color/gradient | — | 主题派生 |
 | bar-color | 分隔条色覆写；未设时走主题 `border_color` | color | — | 主题派生 |
+| collapsible | 是否在每条分隔条上提供面板折叠按钮（M16·③） | bool | true / false | false |
 
-> `direction`/`ratio`/`bar-thickness`/`min-ratio`/`max-ratio`/`background-color`/`bar-color` 均支持 `{{field}}` 数据绑定，
+> `direction`/`ratio`/`bar-thickness`/`min-ratio`/`max-ratio`/`background-color`/`bar-color`/`collapsible` 均支持 `{{field}}` 数据绑定，
 > View 侧可程序化回写（如复位比例、切换主题色）。`ratio` 绑定写入会自动夹取到 `[min-ratio, max-ratio]`；
 > 修改 `min-ratio`/`max-ratio` 时若与当前区间冲突会保持 `min ≤ max` 不变式并重新夹取当前比例。
 
@@ -156,6 +181,9 @@ Splitter {
 | `set_direction(dir)` | 设置方向（`SplitDirection`） | — |
 | `set_split_ratio(ratio)` | 设置首条分隔比例（自动 clamp 到 `[min_ratio, max_ratio]`） | — |
 | `set_boundaries(&[f32])` | 批量回注全部分隔条比例（S2，逐条夹取） | — |
+| `collapse_rect(i, side)` | 第 `i` 条上某侧折叠按钮的矩形（命中与绘制同源） | `(f32, f32, f32, f32)` |
+| `collapsed_side(i)` | 第 `i` 条当前的折叠侧（`None`=未折叠） | `Option<CollapseSide>` |
+| `toggle_collapse(i, side)` | 程序化折叠/展开该条某侧面板（同时登记待发 `@change`） | `bool`（是否发生几何变化） |
 | `first_panel_rect()` | 左/上面板矩形 `(x, y, w, h)`（等价 `panel_rect(0)`） | `(f32, f32, f32, f32)` |
 | `second_panel_rect()` | 右/下面板矩形 `(x, y, w, h)`（等价 `panel_rect(1)`） | `(f32, f32, f32, f32)` |
 | `panel_rect(j)` | 第 `j` 个面板矩形（S2，0 ≤ j < 面板数） | `(f32, f32, f32, f32)` |
@@ -166,6 +194,7 @@ Splitter {
 |------|----------|----------------|
 | `@input` | 拖动分隔条**过程中**比例实时变化时（Element 语义，值未变不派发） | 当前比例 `f32` |
 | `@change` | 松开分隔条**定值**时（拖拽结束的一次提交） | 最终比例 `f32` |
+| `@change` | **点击折叠按钮**收起/恢复面板时即时提交（无 `@input`，不经拖拽） | 折叠后（或恢复后）的比例 `f32` |
 
 ```qml
 Splitter {
@@ -186,11 +215,13 @@ Splitter {
 - 分隔方向语义：`horizontal` = 左右布局（分隔条为竖线，可左右拖）；`vertical` = 上下布局（分隔条为横线，可上下拖）。
 - **容器化（S1）**：子件由 Splitter 内部持有，**不进主控件注册表**（同 Dialog/ScrollView 范式）——其 `{{}}` 绑定、`@event` 回调、List/Tree/Table 数据注入、软键盘/IME 路由均经容器穿透下钻；子件 hover 高亮暂不转发（同 Dialog）。
 - **多面板与多条（S2）**：一个 Splitter 可含 N 个面板、N−1 条分隔条（N≥2）。声明 N 个 `SplitterPanel`，或隐式令每个直接子件各占一面板。每条独立拖拽、受相邻条不交叉约束；逐面板 `min-width`（水平）/`min-height`（垂直）设 px 硬下限；**双击**任一分隔条复位其默认比例。
-- **重建不丢态**：窗口 resize 整树重建时，**全部**分隔条比例（边界向量）会在重建前快照、重建后回注；快照**递归覆盖嵌套层**（内层 Splitter 有自己的 id 与序）以及 ScrollView / Tab 内的 Splitter。面板子件（含嵌套孙件）中的 ScrollView / List / Tree / Table 的**滚动位置**与 Tree 展开/选中态同样纳入快照——它们不在主注册表里，但采集与回注都会逐层下钻。子件的绑定字段值经模型重放恢复（未绑定字段的路径输入等运行态不保留，同 Dialog）。
+- **重建不丢态**：窗口 resize 整树重建时，**全部**分隔条比例（边界向量）会在重建前快照、重建后回注；快照**递归覆盖嵌套层**（内层 Splitter 有自己的 id 与序）以及 ScrollView / Tab 内的 Splitter。面板子件（含嵌套孙件）中的 ScrollView / List / Tree / Table 的**滚动位置**与 Tree 展开/选中态同样纳入快照——它们不在主注册表里，但采集与回注都会逐层下钻。子件的绑定字段值经模型重放恢复（未绑定字段的路径输入等运行态不保留，同 Dialog）。**例外**：快照只存比例、**不存折叠态**（见下条）。
+- **光标形状（M16·②）**：悬停分隔条时窗口光标按主轴表态——水平布局（竖条）为 `col-resize`、垂直布局（横条）为 `row-resize`，拖拽中持续保持，离开后自动回 `default`；悬停折叠按钮时为 `pointer`。该形状由组件自述（`Widget::cursor_shape`）、注册表汇总去重后交窗口应用，**容器会下钻子件**：Splitter 嵌套、Tab 页内、ScrollView 内容区的条都能由宿主正确表态。指针离开宿主矩形时子件悬停态会**就地归零**，不会停在提亮态或误报光标。
 - 悬停时分隔条变亮、拖拽时呈主题色，分隔条中部有三个指示点。
-- **嵌套/内嵌的已知边界**：面板内再嵌 Splitter 已完整支持（重排级联、各层各拖各复位、内层 `@input`·`@change` 以内层 id 冒泡、悬停下钻、比例与面板子件滚动态纳入重建快照）。仍在登记的两项：① `Tab` 页内的 Splitter 拖拽可正常进行，但**不派发** `@input`/`@change`（`Tab` 尚未做该事件冒泡）；② 悬停时分隔条不能切换成 `col-resize`/`row-resize` 光标（需平台光标 API），目前靠条色提亮与指示点表达可拖。
+- **折叠态的重建边界（M16·③）**：`collapsible` 的折叠侧与「折叠前快照」只存在于运行实例，**不进重建快照**（快照只存边界比例）。因此视图重建（如窗口 resize 触发的整树重建）后：几何仍停在折叠位，但箭头方向与「点一下恢复到折叠前」的能力会丢失——此时点按钮会按默认边界回落（或重新收起），而不是原路展开。需跨重建保留折叠态请用 `ratio`/`collapsible` 的数据绑定由 View 侧字段驱动。
+- **嵌套/内嵌的已知边界**：面板内再嵌 Splitter 已完整支持（重排级联、各层各拖各复位、内层 `@input`·`@change` 以内层 id 冒泡、内层折叠按钮同样以内层 id 上抛 `@change`、悬停下钻与光标表态、比例与面板子件滚动态纳入重建快照）。`Tab` 页内与 `ScrollView` 内容区的 Splitter 也已补齐事件冒泡（M16·①）：拖动实时 `@input`、抬起定值 `@change`、折叠即时 `@change` 均按该 Splitter 的 component id 上抛。
 - **样式主题化（S5）**：面板底色与分隔条色不再硬编码——未显式设置时分别走主题 `surface_color` / `border_color` 派生（悬停/指示点由条色朝白混色派生，拖拽态呈 `primary_color`）；可用 `background-color` / `bar-color` 覆写，`background-color` 支持渐变。
-- 有效比例始终被夹在 `[min_ratio, max_ratio]` 区间内（仅对二面板首条生效），且始终保证 `min_ratio ≤ max_ratio`；多面板时逐条受相邻条与面板 `min-width`/`min-height` 约束。
+- 有效比例被夹在 `[min_ratio, max_ratio]` 区间内（仅对二面板首条生效），且始终保证 `min_ratio ≤ max_ratio`；多面板时逐条受相邻条与面板 `min-width`/`min-height` 约束。**折叠不走这条约束**：收起只受该面板自己的 px 下限拦阻。
 :::
 
 ## 相关组件

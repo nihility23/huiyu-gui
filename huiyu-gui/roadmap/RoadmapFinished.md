@@ -678,11 +678,12 @@ Splitter 拖动），彼此不可组合，无统一拖拽源 / 落点命中 / �
 
 ---
 
-## M16 · Splitter 容器化与多面板分隔（P2）——已交付
+## M16 · Splitter 容器化与多面板分隔（P2）——已关闭
 
 > 触发来源：用户诉求（2026-10-26）——优化 Splitter，支持方向与多条可拖拽分隔条等。
-> 交付状态：**S1–S6 全部交付（S1/S2/S3/S5 于 2026-10-28，S4/S6 于 2026-10-29）**；余下仅实机手感确认与已登记后项。
-> 进行中条目见 [Roadmap.md · M16](Roadmap.md#m16--splitter-容器化与多面板分隔p2)；用户指南见 `documents/splitter.md`。
+> 交付状态：**S1–S6 全部交付（S1/S2/S3/S5 于 2026-10-28，S4/S6 于 2026-10-29）**；原「已登记不做/后项」
+> 三条（① Tab 页内冒泡 / ② 悬停光标形状 / ③ 面板折叠按钮）已于 **2026-10-29** 全部补齐交付（见下）；
+> 实机手感经用户确认（**2026-10-30**），本里程碑已关闭。用户指南见 `documents/splitter.md`。
 
 **现状缺口（立项时，源码为准）**：③ 拖拽过程不派发事件（仅按下瞬间派一条 `@change`）；④ 无 `BindableWidget`/
 `set_attr` 覆写（`ratio` 不支持 `{{field}}`）；⑤ 面板/分隔条配色硬编码（违反「禁硬编码底色」惯例）。
@@ -728,6 +729,41 @@ Splitter 拖动），彼此不可组合，无统一拖拽源 / 落点命中 / �
   改递归下钻嵌套 Splitter（深嵌套孙件才能被绑定推送与属性下钻命中）；④ `panel_min_px` 改「双方向留档 `panel_min_decl` +
   按当前 direction 投影 `refresh_panel_min`」，`set_direction` 变向即重解（补 S2 登记缺口）。
   验收 = splitter 新增 4 条无头测 + splitter 21 全绿 + core 全量 208 通过（4 ignored）+ `example --all-targets` 编译干净。
+
+**后项补全（原「已登记不做/后项」三条，2026-10-29 全部交付）**
+
+- **① Tab 页内 Splitter 的 `@input`/`@change` 冒泡（2026-10-29）**：`TabControl` 补上与 Dialog/ScrollView/Splitter
+  同款的 `pending_events` + `take_pending_events()` 上抛链：页内 Splitter 拖动实时 `@input`、抬起定值 `@change` 按**页内子件的
+  component id**（`pane_interactive_entries` 携的模板 id）造事件，由 Tab 回收后再交注册表派发（registry 在每个派发点
+  `events.extend(host.take_pending_events())`）；`handle_content_click` 的 splitter 分支改走带 id 的条目入口，否则事件只能匿名。
+  验收 = `tab::split_tests::inner_splitter_bubbles_input_and_change`（按下不发 / 拖动一条 `@input` / 抬起一条 `@change`）。
+- **② 悬停光标形状（`col-resize` / `row-resize`，2026-10-29）**：新建通道而非就地接线——
+  `operation::cursor::CursorShape`（`Default`/`Pointer`/`ColResize`/`RowResize`）+ `Widget::cursor_shape()` 自述（默认 `None`，
+  容器**下钻子件**）；`WidgetRegistry::handle_mouse_move` 顶部清零、hover 循环末尾汇总、`take_cursor_change()` 去重；
+  `app.rs` 内容层优先、rail 次之，交 `Window::set_cursor_shape()`。**去重放注册表而不放 `Window`**：`Window` 被 6 处平台
+  crate 字面量构造，加字段会波及全部后端。Splitter 的矩形由已算好的 `hovered_bar`/`dragging_bar` 与主轴推导（水平=竖条=col-resize）。
+  **顺带修掉的既有缺陷（悬停陈旧）**：`Splitter`/`TabControl`/`ScrollView` 三处宿主的 `handle_content_mouse_move` 在「指针已离开
+  子件矩形」时直接 `continue`/早退，该子件的 `hovered_bar` 停在过期值——条常驻提亮、且光标下钻会误报形状。归零口径收敛到
+  `Splitter::clear_bar_hover()`（拖拽中不归零、递归下钻嵌套层、返回是否有可见变化）。
+  验收 = splitter 3 条（自身表态 / 嵌套下钻 / 注册表汇总去重）+ tab 1 条（页内下钻与离开归零）。
+- **③ 面板折叠/展开按钮（`collapsible`，IDEA 工具窗风格，2026-10-29）**：Splitter 级属性（不动 `SplitterPanel`、不加面板级属性）。
+  新增 `CollapseSide{Prev,Next}` + `collapsible`/`collapsed`/`collapse_saved`/`hovered_button`/`collapse_change` 五字段：
+  ① **几何同源**——`collapse_rect(i, side)` 同时喂命中与绘制（沿条长 1/4 与 3/4 两点，16×12px），不会出现点得到却看不见；
+  ② **按下先判按钮再判条**，否则贴在条上的箭头永远被当成起拖；折叠不进拖拽态、不留 `last_bar_press`（与双击复位互不干扰）；
+  ③ **折叠走 `bounds_at(i, apply_ratio=false)`**——把面板压到它**自己的** `min-width`/`min-height` px 下限（未声明则归零贴边），
+  不吃 `min-ratio`/`max-ratio`（那对约束只管拖拽行程）；展开回 `collapse_saved` 快照，无快照回落 `default_boundaries`；
+  ④ 拖走已折叠的条 = 主动展开（标志与快照自动清除），双击复位一并清除；⑤ `render_full` 在**子件之后**画箭头（子件按面板矩形
+  裁剪且后绘，先画会被盖掉一半），箭头随折叠态翻向，色走 `theme.on_surface_color`、悬停 `theme.primary_color`；悬停按钮请求 `Pointer`；
+  ⑥ **事件口径**：Splitter 不自持 `component.id`，故只登记 `collapse_change` 并由**知道 id 的宿主**发 `@change`（四个接点：registry
+  顶层 id / `Splitter::hit_content_child` 嵌套子件 id / `Tab::handle_content_click` 页内子件 id / `ScrollView::handle_content_click`
+  template id）；折叠是即时提交，无 `@input`、不经抬起定值。
+  DSL：`collapsible` 经 `BindableWidget` 的 bool 绑定（`{{field}}` 可用）+ create 臂静态字面量读取（双路径铁律），catalog
+  属性表与 `guess_kind` Bool 名单同步登记（M9 A2 门禁③「每个 catalog 属性名必须出现在工厂臂源码」）。
+  **登记的边界**：重建快照（`get_all_splitter_ratios`/`restore_splitter_ratio`）只存比例不存折叠态——视图重建后几何仍停在折叠位，
+  但箭头方向与「点一下原路展开」的能力丢失（需跨重建请走 `ratio`/`collapsible` 数据绑定）。
+  验收 = splitter 6 条（按钮优先命中且绕过 min-ratio / 吃面板 px 下限 / 不污染双击判定 / 拖走自动清标志 /
+  默认关+派生宏绑定 / 嵌套以内层 id 冒泡）+ tab 1 条（页内折叠按子件 id 上抛）+ core 全量 224 passed（4 ignored）
+  + `example`/`designer` check 干净。
 
 **验收**：S1–S3 以示例页实拖可用 + 既有 Splitter 在 ScrollView/Tab 内转发回归全绿为准；S4 以嵌套示例可跑为准；
 S6 以无头单测覆盖「嵌套重排 / 跨层寻址 / 快照下钻」为准；拖拽残留轨迹回归专项确认（任何重绘优化不得回到增量路径）。

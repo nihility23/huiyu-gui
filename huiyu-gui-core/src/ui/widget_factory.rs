@@ -2900,6 +2900,7 @@ impl WidgetFactory {
                 | "padding" | "padding_left" | "padding_right" | "padding_top" | "padding_bottom"
                 | "margin" | "margin_left" | "margin_right" | "margin_top" | "margin_bottom"
                 | "space" | "gap"
+                | "hidden"
         )
     }
 
@@ -3479,6 +3480,12 @@ impl WidgetFactory {
                 }
                 continue;
             }
+
+            // hidden 组件：不创建控件、不注册事件/绑定、不递归子树（display:none 全链路截断，
+            // 布局层已推零尺寸空占位保证与 components 逐位 zip 对齐，此处直接跳过即可）。
+            if huiyu_gui_ui::tree::locate::is_hidden_component(component) {
+                continue;
+            }
             
             if let Some(widget) = create_widget(component, layout, dpi) {
                 // 无显式 background-color 的 Label 注入「最近纯色祖先」底色，替代旧「恒铺主题 surface(白)」
@@ -3957,6 +3964,12 @@ impl WidgetFactory {
             }
 
             if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" {
+                continue;
+            }
+
+            // hidden 组件：跳过渲染。若不跳过，因其控件未创建会落入下面 else 分支的
+            // render_layout_component→render_default，把零尺寸块连同 tag 文字画在左上角。
+            if huiyu_gui_ui::tree::locate::is_hidden_component(component) {
                 continue;
             }
 

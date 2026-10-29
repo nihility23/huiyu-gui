@@ -43,6 +43,15 @@ pub enum SplitDirection {
     Vertical,
 }
 
+/// 折叠侧（M16·③）：相对某条的两个面板——`Prev` = 条左/上侧面板，`Next` = 条右/下侧面板。
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CollapseSide {
+    /// 靠主轴起点一侧的面板（水平布局=左，垂直布局=上）
+    Prev,
+    /// 靠主轴终点一侧的面板（水平布局=右，垂直布局=下）
+    Next,
+}
+
 #[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Splitter {
     pub x: f32,
@@ -109,6 +118,21 @@ pub struct Splitter {
     /// S2：双击检测——上次按下命中的条索引与时刻。
     #[bind(skip)]
     last_bar_press: Option<(usize, crate::common::time_compat::Instant)>,
+    /// M16·③ 面板折叠：是否在各分隔条上提供折叠按钮（DSL `collapsible`，默认关）。
+    /// 走派生宏的 bool 绑定（静态字面量另有工厂臂显式读取——双路径铁律）。
+    pub collapsible: bool,
+    /// ③：逐条记录的折叠侧（`None`=未折叠），长度与 `boundaries` 对齐。
+    #[bind(skip)]
+    pub collapsed: Vec<Option<CollapseSide>>,
+    /// ③：折叠前该条的比例快照，供展开时原样恢复（长度同 `boundaries`）。
+    #[bind(skip)]
+    collapse_saved: Vec<Option<f32>>,
+    /// ③：悬停中的折叠按钮 `(条索引, 折叠侧)`，每轮鼠标移动重算（不靠宿主转发，故不会陈旧）。
+    #[bind(skip)]
+    hovered_button: Option<(usize, CollapseSide)>,
+    /// ③：本轮折叠/展开产生的新比例，待宿主按其持有的 id 发 `@change` 后取走。
+    #[bind(skip)]
+    collapse_change: Option<f32>,
 }
 
 impl Splitter {
@@ -135,6 +159,11 @@ impl Splitter {
             dragging_bar: None,
             hovered_bar: None,
             last_bar_press: None,
+            collapsible: false,
+            collapsed: vec![None],
+            collapse_saved: vec![None],
+            hovered_button: None,
+            collapse_change: None,
         }
     }
 
@@ -212,9 +241,16 @@ impl Splitter {
         }
     }
 
-    /// 计算第 `i` 条允许的比例区间 `[lo, hi]`：受相邻条不交叉 + 相邻面板 min px
-    /// + （二面板且单条时）全局 min/max ratio 共同约束。
+    /// 计算第 `i` 条允许的比例区间 `[lo, hi]`（拖拽行程口径：含全局 min/max ratio）。
     fn bar_bounds(&self, i: usize) -> (f32, f32) {
+        self.bounds_at(i, true)
+    }
+
+    /// 第 `i` 条的比例区间：受相邻条不交叉 + 相邻面板 min px
+    /// + （二面板且单条时）全局 min/max ratio 共同约束。
+    /// `apply_ratio=false` 时不叠加最后那项——③ 折叠要把面板压到它**自己的** px 下限，
+    /// 而 `min-ratio`/`max-ratio` 管的是拖拽行程，不该拦住折叠。
+    fn bounds_at(&self, i: usize, apply_ratio: bool) -> (f32, f32) {
         let len = self.axis_len();
         if len <= 0.0 || i >= self.boundaries.len() {
             return (0.0, 1.0);
@@ -230,7 +266,7 @@ impl Splitter {
         let pad_hi = if i + 1 < bars { t } else { t / 2.0 };
         let mut lo = prev + (min_i + pad_lo) / len;
         let mut hi = next - (min_ip1 + pad_hi) / len;
-        if n == 2 && bars == 1 {
+        if n == 2 && bars == 1 && apply_ratio {
             let (mlo, mhi) = self.effective_bounds();
             lo = lo.max(mlo);
             hi = hi.min(mhi);
@@ -263,6 +299,123 @@ impl Splitter {
     /// 兼容旧接口：第一条分隔条矩形。
     #[allow(dead_code)]
     fn bar_rect(&self) -> (f32, f32, f32, f32) { self.bar_rect_at(0) }
+
+    // ==================== M16·③ 面板折叠（条上按钮） ====================
+
+    /// 折叠按钮沿条长度方向的尺寸（px）。
+    const BTN_LONG: f32 = 16.0;
+    /// 折叠按钮垂直条方向的尺寸（px，盖住条厚并留出可点余量）。
+    const BTN_SHORT: f32 = 12.0;
+
+    /// ③：第 `i` 条上 `side` 侧折叠按钮的矩形（沿条长度方向分置 0.25 / 0.75 两点）。
+    /// **命中与绘制同源**：调这里即两边同步，不会出现点得到却看不见（或反之）。
+    pub fn collapse_rect(&self, i: usize, side: CollapseSide) -> (f32, f32, f32, f32) {
+        let (bx, by, bw, bh) = self.bar_rect_at(i);
+        let prev = matches!(side, CollapseSide::Prev);
+        match self.direction {
+            SplitDirection::Horizontal => {
+                let cy = by + bh * if prev { 0.25 } else { 0.75 };
+                (
+                    bx + bw / 2.0 - Self::BTN_SHORT / 2.0,
+                    cy - Self::BTN_LONG / 2.0,
+                    Self::BTN_SHORT,
+                    Self::BTN_LONG,
+                )
+            }
+            SplitDirection::Vertical => {
+                let cx = bx + bw * if prev { 0.25 } else { 0.75 };
+                (
+                    cx - Self::BTN_LONG / 2.0,
+                    by + bh / 2.0 - Self::BTN_SHORT / 2.0,
+                    Self::BTN_LONG,
+                    Self::BTN_SHORT,
+                )
+            }
+        }
+    }
+
+    /// ③：命中的折叠按钮 `(条索引, 折叠侧)`；未开 `collapsible` 时恒不命中。
+    fn hit_collapse(&self, mx: f32, my: f32) -> Option<(usize, CollapseSide)> {
+        if !self.collapsible {
+            return None;
+        }
+        for i in 0..self.boundaries.len() {
+            for side in [CollapseSide::Prev, CollapseSide::Next] {
+                let (rx, ry, rw, rh) = self.collapse_rect(i, side);
+                if mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh {
+                    return Some((i, side));
+                }
+            }
+        }
+        None
+    }
+
+    /// ③：折叠到 `side` 时该条应落到的比例——取**不含 ratio 约束**的区间端点，
+    /// 即把那一侧面板压到它自己的 `min-width`/`min-height` 下限（未声明则为 0，条贴容器边缘）。
+    fn collapse_frac(&self, i: usize, side: CollapseSide) -> f32 {
+        let (lo, hi) = self.bounds_at(i, false);
+        match side {
+            CollapseSide::Prev => lo,
+            CollapseSide::Next => hi,
+        }
+    }
+
+    /// ③：第 `i` 条当前的折叠侧（`None`=未折叠）。
+    pub fn collapsed_side(&self, i: usize) -> Option<CollapseSide> {
+        self.collapsed.get(i).copied().flatten()
+    }
+
+    /// ③：切换第 `i` 条 `side` 侧面板的折叠/展开。
+    /// 折叠前记下当前比例快照（从另一侧切过来时沿用更早的快照，不丢原始位置）；
+    /// 展开回到快照，无快照（如重建后只回注了边界）时回落到默认边界。
+    /// 返回是否发生几何变化；变化同时登记 `collapse_change` 供宿主发 `@change`。
+    pub fn toggle_collapse(&mut self, i: usize, side: CollapseSide) -> bool {
+        if i >= self.boundaries.len() {
+            return false;
+        }
+        let cur = self.collapsed_side(i);
+        let target = if cur == Some(side) {
+            // 已折叠该侧 → 展开，回到折叠前的比例（仍按拖拽口径夹取）
+            let saved = self
+                .collapse_saved
+                .get(i)
+                .copied()
+                .flatten()
+                .or_else(|| self.default_boundaries.get(i).copied())
+                .unwrap_or(self.boundaries[i]);
+            let v = self.clamp_bar_frac(i, saved);
+            if let Some(slot) = self.collapsed.get_mut(i) {
+                *slot = None;
+            }
+            if let Some(slot) = self.collapse_saved.get_mut(i) {
+                *slot = None;
+            }
+            v
+        } else {
+            if cur.is_none() {
+                if let Some(slot) = self.collapse_saved.get_mut(i) {
+                    *slot = Some(self.boundaries[i]);
+                }
+            }
+            let v = self.collapse_frac(i, side);
+            if let Some(slot) = self.collapsed.get_mut(i) {
+                *slot = Some(side);
+            }
+            v
+        };
+        self.boundaries[i] = target;
+        self.split_ratio = target;
+        self.collapse_change = Some(target);
+        self.relayout();
+        true
+    }
+
+    /// ③：取出并清除本轮折叠/展开产生的新比例。
+    /// Splitter 不自持 component.id，事件源 id 由**知道该 id 的宿主**提供（顶层由 registry、
+    /// 嵌套/页内/内容区由父宿主用子件 id），与条拖拽的 `@change` 同一口径。
+    pub fn take_collapse_change(&mut self) -> Option<f32> {
+        self.collapse_change.take()
+    }
 
     /// 第 `j` 个面板的内容矩形（位于相邻两分隔条之间，靠条一侧各收缩半个条宽）。
     pub fn panel_rect(&self, j: usize) -> (f32, f32, f32, f32) {
@@ -320,6 +473,11 @@ impl Splitter {
         let v = self.clamp_bar_frac(i, frac);
         self.boundaries[i] = v;
         self.split_ratio = v;
+        // ③：拖走已折叠的条 = 用户主动展开，折叠标志随之清除（箭头不再指反）
+        if self.collapsed_side(i).is_some() {
+            if let Some(slot) = self.collapsed.get_mut(i) { *slot = None; }
+            if let Some(slot) = self.collapse_saved.get_mut(i) { *slot = None; }
+        }
         self.relayout();
     }
 
@@ -386,6 +544,11 @@ impl Splitter {
         }
         self.default_boundaries = self.boundaries.clone();
         self.panel_min_px.resize(self.panel_count, 0.0);
+        // ③：折叠态与快照按条数对齐（多了丢弃、少了补 None），重建面板数变化时不越界
+        self.collapsed.resize(want, None);
+        self.collapsed.truncate(want);
+        self.collapse_saved.resize(want, None);
+        self.collapse_saved.truncate(want);
     }
 
     /// 读取 SplitterPanel/子件在**两个方向**上的 px 下限 `(min-width, min-height)`。
@@ -732,6 +895,11 @@ impl Splitter {
                 if !inner.handle_mouse_click(mx, my) {
                     inner.hit_content_child(mx, my, render);
                 }
+                // ③：内层条上的折叠按钮由内层消费，但事件源 id 只有外层知道
+                // → 按该子件的 component.id 造 `@change`（与内层拖拽抬起同口径）。
+                if let Some(frac) = inner.take_collapse_change() {
+                    self.pending_events.push(Event::new(EventType::Change, cid).with_value(frac));
+                }
                 // S4：内层面板里的输入焦点归内层自持，外层把内层整体登记为聚焦目标，
                 // 字符/按键/IME 经 handle_* 沿链下钻——否则内层 TextArea 点得亮却打不进字。
                 if inner.has_focused_input() {
@@ -844,13 +1012,16 @@ impl Splitter {
             } else {
                 false
             };
-            if !inside {
-                continue;
-            }
             if let Ok(mut w) = c.widget.lock() {
                 if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                     let was = inner.is_hovered;
-                    inner.handle_mouse_move(mx, my);
+                    if inside {
+                        inner.handle_mouse_move(mx, my);
+                    } else {
+                        // 指针已离开该内层矩形：它再也收不到移动事件，悬停态必须就地归零——
+                        // 否则条会停在提亮态，且 ② 的光标下钻会读出这个过期形状（M16·②）。
+                        inner.clear_bar_hover();
+                    }
                     if was != inner.is_hovered {
                         changed = true;
                     }
@@ -858,6 +1029,26 @@ impl Splitter {
             }
         }
         changed
+    }
+
+    /// M16·②：指针离开本层矩形时由宿主调用的悬停归零（拖拽中不归零，`hovered_bar` 需留着
+    /// 供条色/光标在指针越出条位时继续表态）。沿链下钻嵌套层，返回是否有可见变化。
+    pub fn clear_bar_hover(&mut self) -> bool {
+        if self.is_dragging {
+            return false;
+        }
+        let before = self.is_hovered;
+        self.hovered_bar = None;
+        let mut changed = false;
+        for c in self.children.iter() {
+            if let Ok(mut w) = c.widget.lock() {
+                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                    changed |= inner.clear_bar_hover();
+                }
+            }
+        }
+        self.update_is_hovered();
+        changed || (before != self.is_hovered)
     }
 
     /// 嵌套分隔器中是否有条处于悬停（计入外层 `is_hovered`，兼顾内外层两条之间的切换）。
@@ -1157,6 +1348,14 @@ impl Splitter {
 
 impl Clickable for Splitter {
     fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+        // ③：折叠按钮**先于**条命中——按钮就贴在条上，不先判则永远被当成按条起拖。
+        // 折叠不进入拖拽态，也不留双击记录（与双击复位互不干扰）。
+        if let Some((i, side)) = self.hit_collapse(mx, my) {
+            self.toggle_collapse(i, side);
+            self.last_bar_press = None;
+            self.hovered_button = Some((i, side));
+            return true;
+        }
         if let Some(i) = self.hit_bar(mx, my) {
             // S2：双击复位——同一条在 350ms 内连续按下→回写默认比例，不拖拽（消费事件）
             let now = crate::common::time_compat::Instant::now();
@@ -1165,6 +1364,9 @@ impl Clickable for Splitter {
                     if i < self.boundaries.len() && i < self.default_boundaries.len() {
                         self.boundaries[i] = self.default_boundaries[i];
                         self.split_ratio = self.boundaries[i];
+                        // ③：复位回到默认布局，折叠态与快照一并清除（否则箭头与几何不一致）
+                        if let Some(slot) = self.collapsed.get_mut(i) { *slot = None; }
+                        if let Some(slot) = self.collapse_saved.get_mut(i) { *slot = None; }
                     }
                     self.last_bar_press = None;
                     self.is_dragging = false;
@@ -1198,6 +1400,8 @@ impl Hoverable for Splitter {
         if self.is_dragging {
             self.update_ratio_from_position(mx, my);
         }
+        // ③：折叠按钮悬停态每轮重算（拖拽中不提亮按钮）；条悬停仍照算，两者共存在条上不冲突
+        self.hovered_button = if self.is_dragging { None } else { self.hit_collapse(mx, my) };
         self.hovered_bar = self.hit_bar(mx, my);
         // S4：嵌套 Splitter 的条同样提亮——未拖任何条时把悬停下钻给命中的内层，
         // 并把「内层有悬停」计入自身 is_hovered，使 registry 的悬停态变化判定能标脏重绘。
@@ -1259,6 +1463,16 @@ impl Splitter {
                 }
             }
             render.pop_clip();
+        }
+
+        // ③：折叠按钮画在子件**之后**——按钮比条厚宽（横跨两侧，部分落在面板矩形内），
+        // 而子件按面板矩形裁剪并在条之后绘制，先画箭头会被面板内容盖住（表现为箭头缺一半）。
+        if self.collapsible {
+            for i in 0..self.boundaries.len() {
+                for side in [CollapseSide::Prev, CollapseSide::Next] {
+                    self.render_collapse_button(i, side, render, theme);
+                }
+            }
         }
     }
 
@@ -1323,6 +1537,47 @@ impl Splitter {
             }
         }
     }
+
+    /// ③：绘制条上的折叠箭头（IDEA 工具窗风：朝被收起面板的一侧指；已折叠时翻向，表达可展开）。
+    /// 底色走主题文本色（箭头横跨条与面板底色，走条色在浅面板上对比不足），悬停走 primary。
+    fn render_collapse_button(&self, i: usize, side: CollapseSide, render: &mut dyn Render, theme: &crate::theme::Theme) {
+        use huiyu_gui_graphics::basic_shape::point::Point;
+        use huiyu_gui_graphics::basic_shape::triangle::Triangle;
+
+        let (rx, ry, rw, rh) = self.collapse_rect(i, side);
+        let cx = rx + rw / 2.0;
+        let cy = ry + rh / 2.0;
+        let a = 4.0_f32;
+        let collapsed = self.collapsed_side(i) == Some(side);
+        // (主轴, 折叠侧, 已折叠) → 三个顶点。未折叠：箭头指向待收起的那侧；已折叠：反向。
+        let points: [(f32, f32); 3] = match (self.direction, side, collapsed) {
+            (SplitDirection::Horizontal, CollapseSide::Prev, false)
+            | (SplitDirection::Horizontal, CollapseSide::Next, true) => {
+                [(cx - a, cy), (cx + a, cy - a), (cx + a, cy + a)]
+            }
+            (SplitDirection::Horizontal, CollapseSide::Prev, true)
+            | (SplitDirection::Horizontal, CollapseSide::Next, false) => {
+                [(cx + a, cy), (cx - a, cy - a), (cx - a, cy + a)]
+            }
+            (SplitDirection::Vertical, CollapseSide::Prev, false)
+            | (SplitDirection::Vertical, CollapseSide::Next, true) => {
+                [(cx, cy - a), (cx - a, cy + a), (cx + a, cy + a)]
+            }
+            (SplitDirection::Vertical, CollapseSide::Prev, true)
+            | (SplitDirection::Vertical, CollapseSide::Next, false) => {
+                [(cx, cy + a), (cx - a, cy - a), (cx + a, cy - a)]
+            }
+        };
+        let hovered = self.hovered_button == Some((i, side));
+        let color = if hovered { theme.primary_color } else { theme.on_surface_color };
+        let tri = Triangle {
+            p1: Point::new(points[0].0 as i32, points[0].1 as i32),
+            p2: Point::new(points[1].0 as i32, points[1].1 as i32),
+            p3: Point::new(points[2].0 as i32, points[2].1 as i32),
+        };
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        render.draw_shape(Shape::Triangle(ShapeAttr(tri, draw_attr)));
+    }
 }
 
 impl Widget for Splitter {
@@ -1333,6 +1588,32 @@ impl Widget for Splitter {
         // 实际覆盖范围少约 1px，拖拽时旧条边缘残留 1px 轨迹线；且组件仅
         // 数个矩形，全量重绘开销可忽略，故移除该优化。
         self.render_full(render, &theme);
+    }
+
+    /// M16·②：光标形状——悬停/拖拽分隔条时请求主轴调整光标（水平布局=竖直条=col-resize）。
+    ///
+    /// 形状由已算好的 `hovered_bar`/`dragging_bar` 推导（不重复做命中测试）；再下钻子件，
+    /// 使面板内嵌套 Splitter（S4）与面板内 ScrollView 里的条无需注册表感知层级。
+    fn cursor_shape(&self) -> Option<crate::operation::cursor::CursorShape> {
+        use crate::operation::cursor::CursorShape;
+        // ③：折叠按钮优先——它是可点控件，指在条上也该报手型而非调整光标
+        if self.hovered_button.is_some() {
+            return Some(CursorShape::Pointer);
+        }
+        if self.hovered_bar.is_some() || self.dragging_bar.is_some() {
+            return Some(match self.direction {
+                SplitDirection::Horizontal => CursorShape::ColResize,
+                SplitDirection::Vertical => CursorShape::RowResize,
+            });
+        }
+        for c in self.children.iter() {
+            if let Ok(w) = c.widget.lock() {
+                if let Some(shape) = w.cursor_shape() {
+                    return Some(shape);
+                }
+            }
+        }
+        None
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -2147,5 +2428,223 @@ mod tests {
             (w - pw).abs() < 0.5 && (h - ph).abs() < 0.5,
             "子件应铺满新面板: {}x{} vs {}x{}", w, h, pw, ph
         );
+    }
+
+    // ==================== M16·② 光标形状通道 ====================
+
+    /// 悬停/拖拽分隔条时光标按主轴表态（水平布局=竖直条=col-resize），离开则不表态；
+    /// 换向后同一位置应改为 row-resize。形状由已算好的 `hovered_bar`/`dragging_bar` 推导。
+    #[test]
+    fn bar_hover_and_drag_request_resize_cursor() {
+        use crate::operation::cursor::CursorShape;
+        use crate::operation::hoverable::Hoverable;
+        let mut s = new_splitter(); // 600x400，默认一条居中（x=300）
+        s.handle_mouse_move(300.0, 200.0);
+        assert_eq!(s.cursor_shape(), Some(CursorShape::ColResize), "悬停竖直条应请求 col-resize");
+        s.handle_mouse_move(100.0, 200.0);
+        assert_eq!(s.cursor_shape(), None, "离开条后不得表态");
+        // 拖拽中（指针甲离条位）仍保持调整形状
+        s.is_dragging = true;
+        s.dragging_bar = Some(0);
+        assert_eq!(s.cursor_shape(), Some(CursorShape::ColResize), "拖拽中应持续表态");
+        // 换向：同一拖拽态下水平条→ row-resize
+        s.set_direction(SplitDirection::Vertical);
+        assert_eq!(s.cursor_shape(), Some(CursorShape::RowResize), "垂直布局应请求 row-resize");
+    }
+
+    /// S4 嵌套：内层条被悬停时由外层下钻表态（注册表只见到顶层件，形状取自真正悬停的那层）。
+    #[test]
+    fn nested_bar_hover_surfaces_through_outer() {
+        use crate::operation::cursor::CursorShape;
+        use crate::operation::hoverable::Hoverable;
+        let mut s = nested_outer(); // 外层水平、左面板内一个垂直 Splitter
+        let (ix, iy, iw, ih) = {
+            let p = inner_ptr(&s);
+            let g = p.lock().unwrap();
+            let (x, y) = g.get_position();
+            let (w, h) = g.get_size();
+            (x, y, w, h)
+        };
+        s.handle_mouse_move(ix + iw / 2.0, iy + ih / 2.0);
+        assert_eq!(
+            s.cursor_shape(),
+            Some(CursorShape::RowResize),
+            "内层纵向条应由外层下钻表态为 row-resize"
+        );
+        // 落到右面板空白处：内外层均无悬停 → 不表态
+        s.handle_mouse_move(500.0, 20.0);
+        assert_eq!(s.cursor_shape(), None, "离开所有条后不得表态");
+    }
+
+    /// ② 通道闭环：组件自述 → 注册表汇总 → 变化去重（app.rs 据此交窗口应用，
+    /// 避免每次鼠标移动都设 OS 光标）。
+    #[test]
+    fn registry_aggregates_and_dedupes_cursor_shape() {
+        use crate::operation::cursor::CursorShape;
+        let mut reg = registry_with(new_splitter(), 960);
+        reg.handle_mouse_move(300.0, 200.0);
+        assert_eq!(reg.cursor_shape(), Some(CursorShape::ColResize), "悬停条时光标意图应为 col-resize");
+        assert_eq!(reg.take_cursor_change(), Some(CursorShape::ColResize), "意图变化应上报一次");
+        assert_eq!(reg.take_cursor_change(), None, "同一意图不得重复上报");
+        reg.handle_mouse_move(100.0, 200.0);
+        assert_eq!(reg.cursor_shape(), None, "离开条后应无表态");
+        assert_eq!(reg.take_cursor_change(), Some(CursorShape::Default), "回落应上报一次默认光标");
+        assert_eq!(reg.take_cursor_change(), None, "回落也只上报一次");
+    }
+
+    // ==================== M16·③ 面板折叠（条上按钮） ====================
+
+    /// ③：取第 `i` 条 `side` 侧折叠按钮的中心点。命中与绘制同源（都读 `collapse_rect`），
+    /// 故测试按 API 反算点位即等价于用户真看见的那个按钮——**每次几何变了都要重新取**。
+    fn collapse_center(s: &Splitter, i: usize, side: CollapseSide) -> (f32, f32) {
+        let (rx, ry, rw, rh) = s.collapse_rect(i, side);
+        (rx + rw / 2.0, ry + rh / 2.0)
+    }
+
+    /// ③：折叠按钮**先于**分隔条命中（按钮贴在条上，不先判则永远被当成起拖），
+    /// 折叠行程绕过 `min-ratio`（那对约束只管拖拽），展开回到折叠前快照。
+    #[test]
+    fn collapse_button_takes_precedence_and_clamps_past_min_ratio() {
+        use crate::operation::clickable::Clickable;
+        let mut s = new_splitter(); // 600x400，一条居中（x=300），min-ratio=0.1
+        s.collapsible = true;
+        let (cx, cy) = collapse_center(&s, 0, CollapseSide::Prev);
+        assert!(s.handle_mouse_click(cx, cy), "折叠按钮应消费按下");
+        assert!(!s.is_dragging, "点折叠按钮不得进入拖拽态");
+        assert!(
+            s.boundaries[0] < s.min_ratio,
+            "折叠应把条压到 min-ratio 以下（左面板归零），实得 {}",
+            s.boundaries[0]
+        );
+        let expect = (s.bar_thickness / 2.0) / s.width;
+        assert!((s.boundaries[0] - expect).abs() < 1e-4, "折叠位置应=半个条厚比例，实得 {}", s.boundaries[0]);
+        assert!(s.panel_rect(0).2 < 1.0, "折叠后左面板宽应≈0，实得 {}", s.panel_rect(0).2);
+        assert_eq!(s.collapsed_side(0), Some(CollapseSide::Prev));
+        let frac = s.take_collapse_change().expect("折叠应登记一条待发的 @change");
+        assert!((frac - s.boundaries[0]).abs() < 1e-6, "待发比例应与几何一致");
+        assert!(s.take_collapse_change().is_none(), "取走后不得重复登记");
+        // 同侧再点 → 展开，回到折叠前的 0.5（按钮已随条移动，须按新几何重新取点）
+        let (cx2, cy2) = collapse_center(&s, 0, CollapseSide::Prev);
+        assert!(s.handle_mouse_click(cx2, cy2));
+        assert!((s.boundaries[0] - 0.5).abs() < 1e-4, "展开应回到快照 0.5，实得 {}", s.boundaries[0]);
+        assert_eq!(s.collapsed_side(0), None);
+        assert!(s.take_collapse_change().is_some(), "展开同样要发 @change");
+    }
+
+    /// ③：折叠的下限是**面板自己的** `min-width`/`min-height`（px），不是全局比例约束——
+    /// 收起后左面板恰好停在 120px，既没被压没，也没被 min-ratio 拦住更远的行程。
+    #[test]
+    fn collapse_respects_panel_min_px() {
+        use crate::operation::clickable::Clickable;
+        let mut s = new_splitter();
+        s.build_children(&[
+            comp_px("SplitterPanel", 950, 120.0, 40.0),
+            comp_px("SplitterPanel", 951, 80.0, 60.0),
+        ]);
+        s.collapsible = true;
+        let (cx, cy) = collapse_center(&s, 0, CollapseSide::Prev);
+        assert!(s.handle_mouse_click(cx, cy));
+        let expect = (120.0 + s.bar_thickness / 2.0) / 600.0;
+        assert!((s.boundaries[0] - expect).abs() < 1e-3, "折叠应停在 min-width 120px 处，实得 {}", s.boundaries[0]);
+        assert!((s.panel_rect(0).2 - 120.0).abs() < 1.0, "左面板宽应恰为 min-width，实得 {}", s.panel_rect(0).2);
+        // 按钮随条一起移动，仍可点回展开
+        let (cx2, cy2) = collapse_center(&s, 0, CollapseSide::Prev);
+        assert!(s.handle_mouse_click(cx2, cy2));
+        assert!((s.boundaries[0] - 0.5).abs() < 1e-4, "展开应回到 0.5，实得 {}", s.boundaries[0]);
+    }
+
+    /// ③：点折叠按钮**不留双击记录**——否则「按条 → 点按钮 → 再按条」会被判成双击复位，
+    /// 用户只是想展开后再拖一次。
+    #[test]
+    fn collapse_clicks_do_not_feed_double_click_reset() {
+        use crate::operation::clickable::Clickable;
+        let mut s = new_splitter();
+        s.collapsible = true;
+        s.boundaries[0] = 0.7;
+        s.split_ratio = 0.7;
+        let (bx, by, bw, _) = s.bar_rect_at(0);
+        // 条中段（既不在 Prev 也不在 Next 按钮的 y 区间内）
+        let (barx, bary) = (bx + bw / 2.0, by + s.height / 2.0);
+        assert!(s.handle_mouse_click(barx, bary), "按条应起拖");
+        assert!(s.is_dragging);
+        s.handle_mouse_release();
+        // 中间折叠 + 展开各一次，每次都应抹掉双击记录
+        let (cx, cy) = collapse_center(&s, 0, CollapseSide::Prev);
+        assert!(s.handle_mouse_click(cx, cy));
+        let (cx2, cy2) = collapse_center(&s, 0, CollapseSide::Prev);
+        assert!(s.handle_mouse_click(cx2, cy2));
+        assert!((s.boundaries[0] - 0.7).abs() < 1e-4, "展开应回到折叠前的 0.7，实得 {}", s.boundaries[0]);
+        // 再按同一条：若按钮污染了记录，这里 350ms 内会被判成双击并复位到 0.5
+        assert!(s.handle_mouse_click(barx, bary));
+        assert!(s.is_dragging, "按钮点击不得污染双击判定，此处应重新起拖");
+        assert!((s.boundaries[0] - 0.7).abs() < 1e-4, "不得被双击复位，实得 {}", s.boundaries[0]);
+    }
+
+    /// ③：已折叠的条被用户拖走 = 主动展开，折叠标志随之清除（否则箭头与几何不一致、指反）。
+    #[test]
+    fn dragging_collapsed_bar_clears_collapse_flag() {
+        use crate::operation::clickable::Clickable;
+        use crate::operation::cursor::CursorShape;
+        use crate::operation::hoverable::Hoverable;
+        let mut s = new_splitter();
+        s.collapsible = true;
+        let (cx, cy) = collapse_center(&s, 0, CollapseSide::Prev);
+        assert!(s.handle_mouse_click(cx, cy));
+        assert_eq!(s.collapsed_side(0), Some(CollapseSide::Prev));
+        // 起拖该条并拖走（宿主口径：按下条即进入拖拽态，此处直接置位模拟）
+        s.is_dragging = true;
+        s.dragging_bar = Some(0);
+        s.handle_mouse_move(300.0, 200.0);
+        assert_eq!(s.collapsed_side(0), None, "拖走折叠条应清除折叠标志");
+        assert!(s.boundaries[0] >= s.min_ratio, "拖拽行程重新受 min-ratio 约束，实得 {}", s.boundaries[0]);
+        assert_eq!(s.cursor_shape(), Some(CursorShape::ColResize), "拖拽中应表态 resize 而非按钮的 pointer");
+    }
+
+    /// ③：`collapsible` 默认关——未开启时按钮不占命中区，条上那一点照旧起拖；
+    /// 开启（DSL 静态字面量经派生宏绑定）后同一位置改由折叠按钮消费。
+    #[test]
+    fn collapsible_defaults_off_and_binds_via_derive() {
+        use crate::operation::clickable::Clickable;
+        let mut s = new_splitter();
+        assert!(!s.collapsible, "默认应为关闭");
+        let (cx, cy) = collapse_center(&s, 0, CollapseSide::Prev);
+        assert!(s.handle_mouse_click(cx, cy), "未开启时该点应落到条上起拖");
+        assert!(s.is_dragging);
+        assert_eq!(s.collapsed_side(0), None);
+        s.handle_mouse_release();
+        s.set_attr("collapsible", "true");
+        assert!(s.collapsible, "collapsible 应经派生宏绑定");
+        s.handle_mouse_click(cx, cy);
+        assert!(!s.is_dragging, "开启后同一点位应被折叠按钮消费而非起拖");
+        assert_eq!(s.collapsed_side(0), Some(CollapseSide::Prev));
+    }
+
+    /// ③ S4 嵌套：内层条上的折叠按钮由内层消费，但事件源 id 只有外层持有
+    /// → `@change` 须以**内层子件 id** 冒泡，且外层几何不受牵连。
+    #[test]
+    fn nested_collapse_bubbles_change_with_inner_id() {
+        let mut s = nested_outer();
+        let p = inner_ptr(&s);
+        let (cx, cy) = {
+            let mut g = p.lock().unwrap();
+            let inner = g.as_any_mut().downcast_mut::<Splitter>().unwrap();
+            inner.collapsible = true;
+            collapse_center(inner, 0, CollapseSide::Prev)
+        };
+        let mut render = NoopRender;
+        assert!(s.hit_content_child(cx, cy, &mut render), "按下应深钻命中内层折叠按钮");
+        let evs = s.take_pending_events();
+        assert!(
+            evs.iter().any(|e| e.event_type == EventType::Change && e.widget_id == 901),
+            "内层折叠应以内层 id 冒泡 @change（实得 {} 条）",
+            evs.len()
+        );
+        assert!((s.boundaries[0] - 0.5).abs() < 1e-6, "内层折叠不得改动外层边界");
+        {
+            let g = p.lock().unwrap();
+            let inner = g.as_any().downcast_ref::<Splitter>().unwrap();
+            assert_eq!(inner.collapsed_side(0), Some(CollapseSide::Prev), "内层应记下折叠侧");
+            assert!(!inner.is_dragging, "点按钮不得让内层进入拖拽态");
+        }
     }
 }

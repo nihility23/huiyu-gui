@@ -594,6 +594,10 @@ pub struct Table {
 
     /// 列模板内 `Image` 子件的图标位图缓存：路径 → 已解码 RGBA，避免每帧每格重复解码。
     icon_cache: RefCell<HashMap<String, Arc<crate::common::asset_image::DecodedRgba>>>,
+
+    /// M15·B3 表头列拖：本次拖拽的**起拖源列真实索引**（`Some` 时表示拖的是列头，进入改列序语义）。
+    /// 由 [`hit_drag_item`](Table::hit_drag_item) 在按下评估时写入，落点解析据此在「列序/行序」间分流。
+    drag_col_source: Cell<Option<usize>>,
 }
 
 impl Table {
@@ -648,6 +652,7 @@ impl Table {
             checked_rows: HashSet::new(),
             span_method: None,
             icon_cache: RefCell::new(HashMap::new()),
+            drag_col_source: Cell::new(None),
         }
     }
 
@@ -739,6 +744,92 @@ impl Table {
             self.last_committed = Some((dnd_mapped_index(row, from, to), field, value));
         }
         Some(to)
+    }
+
+    /// M15·B3 列拖回写：把可滚组（[`FixedColumn::None`]）内源列 `from_real` 移到**组内插入位**
+    /// `insert_local`（「移除前」语义）。锁定列（Left/Right）不参与重排，其槽位保持不动；
+    /// 仅在可滚组的实下标之间重新摆放列定义（因列内容按 `field` 取值，行数据无需跟着动）。
+    /// 排序/选中/编辑/悬停等以列下标存储的状态随被拖列同步位移。越界/同位/可滚组不足两列返回 false。
+    pub fn reorder_column_group(&mut self, from_real: usize, insert_local: usize) -> bool {
+        let group = self.cols_in_group(FixedColumn::None);
+        if group.len() < 2 {
+            return false;
+        }
+        let pos = match group.iter().position(|&i| i == from_real) {
+            Some(p) => p,
+            None => return false,
+        };
+        let to = if insert_local > pos { insert_local - 1 } else { insert_local };
+        if to == pos || to >= group.len() {
+            return false;
+        }
+        // 取可滚组列定义、按 pos→to 搬移、回写同槽（锁定列不受影响）。
+        let mut items: Vec<TableColumn> = group.iter().map(|&i| self.columns[i].clone()).collect();
+        let moved = items.remove(pos);
+        items.insert(to, moved);
+        for (slot, item) in group.iter().zip(items.into_iter()) {
+            self.columns[*slot] = item;
+        }
+        // 以列下标携带的状态（排序列/选中列/编辑列/悬停列）映射到新下标，仅当它指向可滚组时。
+        for idx in [
+            &mut self.sort_column,
+            &mut self.selected_col,
+            &mut self.editing_col,
+            &mut self.hovered_col,
+        ] {
+            if let Some(r) = *idx {
+                if let Some(p) = group.iter().position(|&i| i == r) {
+                    *idx = Some(group[dnd_mapped_index(p, pos, to)]);
+                }
+            }
+        }
+        true
+    }
+
+    /// M15·B3 表头列拖落点：屏幕 x 在可滚组内按各列中点求**组内插入位** `0..=组列数`。
+    fn drop_col_index_at(&self, x: f32) -> Option<usize> {
+        let group = self.cols_in_group(FixedColumn::None);
+        if group.is_empty() {
+            return None;
+        }
+        let mut gx = self.group_origin_x(FixedColumn::None);
+        for (local, &i) in group.iter().enumerate() {
+            let w = self.columns[i].width;
+            if x < gx + w * 0.5 {
+                return Some(local);
+            }
+            gx += w;
+        }
+        Some(group.len())
+    }
+
+    /// M15·B3 可滚组第 `local` 插入位对应的**竖向插入线**矩形（屏幕坐标，跨表高）。
+    fn col_insert_rect(&self, local: usize) -> Option<(f32, f32, f32, f32)> {
+        let group = self.cols_in_group(FixedColumn::None);
+        if group.is_empty() {
+            return None;
+        }
+        let mut gx = self.group_origin_x(FixedColumn::None);
+        for &i in group.iter().take(local) {
+            gx += self.columns[i].width;
+        }
+        Some((gx - 1.0, self.y, 2.0, self.height))
+    }
+
+    /// M15·B3 表头某列单元格的**屏幕矩形**（起拖幽灵影像与命中回填用）：
+    /// 按该列所属锁定分组求起点，累加组内前序列宽得到本列左缘，高度取表头带。
+    fn col_screen_rect(&self, real: usize) -> (f32, f32, f32, f32) {
+        let side = self.columns.get(real).map(|c| c.fixed).unwrap_or(FixedColumn::None);
+        let group = self.cols_in_group(side);
+        let mut cx = self.group_origin_x(side);
+        for &i in &group {
+            if i == real {
+                break;
+            }
+            cx += self.columns[i].width;
+        }
+        let w = self.columns.get(real).map(|c| c.width).unwrap_or(0.0);
+        (cx, self.y, w, self.header_height)
     }
 
     /// 获取行数
@@ -2918,10 +3009,23 @@ impl Table {
 impl Widget for Table {
     // ===== M15 A3 拖拽行级能力：Table 是行级拖拽源 + 行级落点 =====
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        // 每次起拖评估先复位列拖标志，避免上一次残留（与 Tab drag_from_split 同法）。
+        self.drag_col_source.set(None);
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
             return None;
         }
-        if y <= self.y + self.header_height || self.row_height <= 0.0 {
+        // M15·B3 表头带命中 → 列拖（仅可滚组列参与改序，锁定列不作起拖源）。
+        if y <= self.y + self.header_height {
+            if let Some(i) = self.hit_col(x) {
+                if self.cols_in_group(FixedColumn::None).contains(&i) {
+                    self.drag_col_source.set(Some(i));
+                    let rect = self.col_screen_rect(i);
+                    return Some((i, self.columns[i].title.clone(), rect));
+                }
+            }
+            return None;
+        }
+        if self.row_height <= 0.0 {
             return None;
         }
         let relative_y = y - self.y - self.header_height + self.scroll_offset_y;
@@ -2935,9 +3039,17 @@ impl Widget for Table {
         Some((row, display, (self.x, row_y, self.width, self.row_height)))
     }
     fn drag_item_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        // 列拖负载：可滚组列的字段名（供 @drop 回调按 field 感知列序变化）；行拖负载不变。
+        if self.drag_col_source.get().is_some() {
+            return self.columns.get(index).map(|c| Box::new(c.field.clone()) as Box<dyn std::any::Any + Send + Sync>);
+        }
         self.data.get(index).map(|item| item.clone_any())
     }
     fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        // M15·B3 列拖落点：按 x 求可滚组内插入位（与行序全局索引语义分离，靠 drag_col_source 分流）。
+        if self.drag_col_source.get().is_some() {
+            return self.drop_col_index_at(x);
+        }
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
             return None;
         }
@@ -2953,6 +3065,10 @@ impl Widget for Table {
         Some(idx.min(self.data.len()))
     }
     fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        // 列拖：竖向插入线（跨表高）；行拖：横向插入线（原逻辑）。
+        if self.drag_col_source.get().is_some() {
+            return self.col_insert_rect(index);
+        }
         let y = self.y + self.header_height + index as f32 * self.row_height - self.scroll_offset_y;
         Some((self.x, y - 1.0, self.width, 2.0))
     }
@@ -2984,6 +3100,17 @@ impl Widget for Table {
         let Some(from) = src_index else {
             return DndAuto::Ignored;
         };
+        // M15·B3 列拖：改可滚组列序（列是组件内部结构、非绑定行模型，故 Restructured 触发重绘不入回写队）。
+        if let Some(src_col) = self.drag_col_source.get() {
+            let Some(insert_local) = self.drop_col_index_at(x) else {
+                return DndAuto::Ignored;
+            };
+            return if self.reorder_column_group(src_col, insert_local) {
+                DndAuto::Restructured
+            } else {
+                DndAuto::Ignored
+            };
+        }
         // 落点插入位与幽灵/插入线同一口径（drop_index_at），表头以下才重排行。
         let Some(insert) = self.drop_index_at(x, y) else {
             return DndAuto::Ignored;
@@ -3159,5 +3286,59 @@ impl Hoverable for Table {
 
     fn is_hovered(&self) -> bool {
         self.hovered_row.is_some()
+    }
+}
+
+// ======================== 9. 单元测试 ========================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn col_fields(t: &Table) -> Vec<String> {
+        t.get_columns().iter().map(|c| c.field.clone()).collect()
+    }
+
+    #[test]
+    fn reorder_column_group_moves_within_scrollable_group() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.add_column_fixed("a", "A", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("c", "C", 80.0, false, FixedColumn::None, vec![]);
+        t.sort_column = Some(0); // 排序列 = a
+        // 把 a（组内 pos=0）插到组内插入位 2（移除前）→ to=1，列序变 b,a,c。
+        assert!(t.reorder_column_group(0, 2));
+        assert_eq!(col_fields(&t), vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+        // 排序列下标随之从 0 位移到 1（仍指向被拖的 a）。
+        assert_eq!(t.sort_column, Some(1));
+    }
+
+    #[test]
+    fn reorder_column_group_skips_locked_columns() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.add_column_fixed("id", "ID", 60.0, false, FixedColumn::Left, vec![]);
+        t.add_column_fixed("a", "A", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("c", "C", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("op", "OP", 60.0, false, FixedColumn::Right, vec![]);
+        // 可滚组=[1,2,3]；把 a（real=1, pos=0）插到组内插入位 3 → to=2，得到 b,c,a；锁定列不动。
+        assert!(t.reorder_column_group(1, 3));
+        assert_eq!(
+            col_fields(&t),
+            vec!["id".to_string(), "b".to_string(), "c".to_string(), "a".to_string(), "op".to_string()]
+        );
+    }
+
+    #[test]
+    fn reorder_column_group_rejects_noop_and_single() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.add_column_fixed("a", "A", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 80.0, false, FixedColumn::None, vec![]);
+        // 同位（pos=0 → insert=1 移除前等价 to=0）无变化 → false。
+        assert!(!t.reorder_column_group(0, 1));
+        // 单列可滚组不足以重排 → false。
+        let mut t1 = Table::new(0.0, 0.0, 400.0, 300.0);
+        t1.add_column_fixed("a", "A", 80.0, false, FixedColumn::None, vec![]);
+        assert!(!t1.reorder_column_group(0, 1));
     }
 }

@@ -66,7 +66,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 布局 | `ScrollView` | 任意 | 超出可视区域滚动 | [scrollview.md](huiyu-gui/documents/scrollview.md)                 |
 | 布局 | `PathLayout` | 任意 | 子件沿路径（SVG path / 预设形状）采样分布 | [path_layout.md](huiyu-gui/documents/path_layout.md)                 |
 | 布局 | `SwipeLayout` | `Label` / `Button` | 列表行横滑揭示动作按钮（左滑删除） | [swipe_layout.md](huiyu-gui/documents/swipe_layout.md)               |
-| 布局 | `Splitter` | `SplitterPanel` | 可拖拽分隔的多面板容器（N 面板 / 逐面板 px 下限 / 双击复位 / 横竖混排靠嵌套） | [splitter.md](huiyu-gui/documents/splitter.md)                     |
+| 布局 | `Splitter` | `SplitterPanel` | 可拖拽分隔的多面板容器（N 面板 / 逐面板 px 下限 / 双击复位 / 条上折叠 / 横竖混排靠嵌套） | [splitter.md](huiyu-gui/documents/splitter.md)                     |
 | 布局 | `Tab` | `TabPage` | 选项卡 | [tab.md](huiyu-gui/documents/tab.md)                               |
 | 布局 | `Form` | `FormItem` | 标签布局与校验 | [form.md](huiyu-gui/documents/form.md)                             |
 | 表单 | `Input` | — | 单行文本输入 | [input.md](huiyu-gui/documents/input.md)                           |
@@ -1710,7 +1710,9 @@ Drop 目标；把内容拖出到 OS 不做。
 **文字选区拖拽（B4）**：`TextArea` / `RichEditor` 同时声明 `draggable: true` + `drop-target: true` 后，选中的文字即是一枚可拖项：
 拖到本框内别处 = 就地移动（删原选区→按位移校正落点插入），拖到另一个文本框 = 复制插入（源不变）；只读框两侧均不生效。
 总线侧新增三个默认关死的钩子：`dnd_requires_item_source`（true 时按下未命中具体项不进 Pending，避免文本区整体被当拖拽源与
-原生扩展选区冲突；按下链同步让位：`draggable` 且落在非空选区内才交给 DnD，否则仍走原生拖动选区）、`dnd_accepts_text` /
+原生扩展选区冲突；按下链同步让位：`draggable` 且落在非空选区内才交给 DnD，否则仍走原生拖动选区——该让位判定**顶层按下路径
+与宿主内容点击路径**（`ScrollView::handle_content_click`，经注册表透传 `draggable_ids` 集合）两处都织入，只织顶层会让
+示例页这类被注入 `content_slot` 的内层文本控件「按下即清选区、拖拽永起不来」）、`dnd_accepts_text` /
 `dnd_insert_text`（抬起时若同源接管未发生且落点声明接受文字、拖拽载荷可 downcast 出 `String`，则在落点光标处复制插入）。
 无头验证的障碍在于总线钩子只有 `(x, y)` 而无 `render`，文字坐标↔光标反算又需实时字宽测量：两控件均在**渲染期**缓存像素布局
 （`TextArea` 缓存逐可视行的前缀累计字宽 `cached_layout`，`RichEditor` 捕获 `build_layout` 的逐字符边界屏幕坐标 `dnd_positions`），
@@ -1818,6 +1820,7 @@ Drop 目标；把内容拖出到 OS 不做。
 8. **锁与 await**：注册表锁内只做同步钩子调用；跨 `await` 的回写（模型、常驻层重排）先 `take_dnd_reorder()` / `take_dnd_layer()` **收集出队**，跳出循环后再执行，守 `VIEW_REGISTRY → view(AsyncMutex) → widget_registry(std Mutex)` 锁序。
 9. **能力位双路径**：静态字面量与运行期 `{{field}}` 都必须接（§11.3 铁律）；C0 之后登记沿 `children` 递归（`register_dnd_caps_tree` 与主递归共用 `apply_dnd_caps` 同一口径，不升第二套判断）。
 10. **模型回写只覆盖 `Vec<T>`**：`reorder_view_bound_items` 经 `#[view]` 宏生成的回写臂生效，单值字段/Select `options` 拿不到，改了也会被下次数据同步盖回。
+11. **让位判定双路径织入**：文本控件「按下落在既有非空选区 → 交给 DnD、跳过原生扩展选区」的守卫，顶层按下与宿主内容点击（`ScrollView::handle_content_click`）是两处独立代码，**必须同口径织入**——只织其一会让注入滚动容器的内层文本控件（示例页内容整体走 `content_slot`）按下即清选区、拖拽静默起不来（M15·B4 的 ScrollView 宿主缺守卫教训）。
 
 **接入一个新组件：四步**
 
@@ -1917,12 +1920,14 @@ Splitter {
 - **面板内子件按竖排堆叠**：带 `height: Npx` 的子件先占定高，其余按 `weight`（默认 1）分剩余高度，宽度铺满面板；拖条时子件随面板矩形实时重排。
 - **两类尺寸约束并存**：`min-ratio`/`max-ratio` 是比例约束，`SplitterPanel` 的 `min-width`（水平主轴）/`min-height`（垂直主轴）是 px 硬下限，取更严者。两个方向的值都留档，运行期 `set_attr(id, "direction", ...)` 改方向会自动换用另一项，无需重建。
 - **双击任一条** → 只把那条复位到默认比例（各条各自持有默认快照）。
-- **事件**：拖条过程发 `@input`、抬起发 `@change`，值 = **被拖那条**的比例（比例未变不发）；内嵌 Splitter 拖条时以**内层 component id** 冒泡，`take_pending_events()` 逐层上抛，应用侧不必为嵌套额外接线。面板内子件的 `@click` / `@input` / `@change` 同样由容器冒泡派发。
+- **条上折叠按钮**（`collapsible: true`）：每条沿长度方向分置两个箭头，各收起一侧面板——收起把面板压到它**自己的** `min-width`/`min-height`（不吃 `min-ratio`），再点同一箭头回到折叠前快照；拖走已折叠的条或双击复位会自动清除折叠态。命中与绘制同源，且**先于分隔条判定**。
+- **光标形状**：悬停/拖拽分隔条时窗口光标按主轴切 `col-resize`（水平布局的竖条）/`row-resize`（垂直布局的横条），悬停折叠按钮为 `pointer`，离开自动回 `default`。形状由组件自述（`Widget::cursor_shape`）、`WidgetRegistry` 汇总去重后交 `Window::set_cursor_shape`；容器**下钻子件**，嵌套 Splitter / `Tab` 页内 / `ScrollView` 内容区的条都能由宿主正确表态。
+- **事件**：拖条过程发 `@input`、抬起发 `@change`，值 = **被拖那条**的比例（比例未变不发）；点折叠按钮**即时**发 `@change`（无 `@input`、不经抬起定值）；内嵌 Splitter 拖条/折叠时以**内层 component id** 冒泡，`take_pending_events()` 逐层上抛，应用侧不必为嵌套额外接线；`Tab` 页内与 `ScrollView` 内容区的 Splitter 走同一冒泡链路。面板内子件的 `@click` / `@input` / `@change` 同样由容器冒泡派发。
 - **横竖混排靠嵌套**：单控件只做单向，L 形 / T 形 / 宫格在面板里再放一个 `Splitter`，外层 `relayout` 级联驱动内层重排，各层各拖各的、各层各自双击复位。
-- **重建不丢态**：面板子件不在主 `widgets` 表内，故滚动位置 / `Tree` 展开态 / 嵌套分隔比例的快照采集与回注都**递归下钻** `Splitter` 面板（resize / 热重载后位置仍在，见 §7.6）；子件可按 id 跨层寻址（`find_widget_by_id` 深钻），数据绑定与 `set_widget_attr` 正常下达。
-- 配色：`background-color` 未设走主题 `surface_color`，`bar-color` 未设走主题 `border_color`，二者均可覆写。
+- **重建不丢态**：面板子件不在主 `widgets` 表内，故滚动位置 / `Tree` 展开态 / 嵌套分隔比例的快照采集与回注都**递归下钻** `Splitter` 面板（resize / 热重载后位置仍在，见 §7.6）；子件可按 id 跨层寻址（`find_widget_by_id` 深钻），数据绑定与 `set_widget_attr` 正常下达。**例外**：快照只存比例、**不存折叠态**——重建后几何仍停在折叠位，但箭头方向与“原路展开”能力丢失（需跨重建请用 `ratio`/`collapsible` 数据绑定）。
+- 配色：`background-color` 未设走主题 `surface_color`，`bar-color` 未设走主题 `border_color`，二者均可覆写；折叠箭头走 `theme.on_surface_color`、悬停 `theme.primary_color`。
 
-> 属性 / API / N 面板 / 嵌套 / 重建语义完整说明见 [splitter.md](huiyu-gui/documents/splitter.md)；可运行演示见示例应用「分割与分栏」页（`ac/divider`，含 S2 多面板与 S4 三层嵌套两段落）。
+> 属性 / API / N 面板 / 嵌套 / 重建语义完整说明见 [splitter.md](huiyu-gui/documents/splitter.md)；可运行演示见示例应用「分割与分栏」页（`ac/divider`，含 S2 多面板、S4 三层嵌套与 ③ 面板折叠三段演示）。
 
 ### 7.5 `Tab`（选项卡）
 

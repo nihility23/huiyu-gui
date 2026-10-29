@@ -445,6 +445,18 @@ pub trait Widget: Send {
         None
     }
 
+    // ===== M16·② 光标形状自述（默认不表态 = 沿用系统光标）=====
+
+    /// 当前希望窗口呈现的鼠标光标形状；`None` = 不表态（沿用默认箭头）。
+    ///
+    /// 注册表在一轮鼠标移动派发末尾逐个询问参与 hover 处理的组件，首个 `Some` 生效，
+    /// 再交窗口层映射到平台光标。实现方只在**已处于**悬停/拖拽态时表态（形状由自身状态
+    /// 推导，不重复做命中测试）；容器（Splitter/ScrollView/Tab）需下钻子件，使嵌套分隔条
+    /// 无需注册表感知层级。默认 `None`。
+    fn cursor_shape(&self) -> Option<crate::operation::cursor::CursorShape> {
+        None
+    }
+
     /// 根据属性名设置属性值（用于 {{}} 绑定）
     /// 默认实现走公共兜底（width/height），各组件可覆盖以先委托派生宏 set_bound_attr
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -627,6 +639,12 @@ pub struct WidgetRegistry {
     /// M15·C3 本次把手拖放排出的请求（含释放点）：app 层取出后调
     /// [`crate::ui::persistent_layer::apply_layer_drag`] 落地并触发重排。
     dnd_layer_pending: Option<crate::ui::persistent_layer::LayerDragRequest>,
+    /// M16·②：本轮鼠标移动汇总出的光标形状意图（`None` = 无组件表态，沿用系统默认）。
+    /// 由 `handle_mouse_move` 开头清零、命中循环末尾写入。
+    cursor_shape: Option<crate::operation::cursor::CursorShape>,
+    /// M16·②：上一次已交窗口应用的光标形状（与 `cursor_shape` 比较以去重，
+    /// 使 OS 光标设置只在**变化**时发生，而非每次鼠标移动都调）。
+    cursor_applied: Option<crate::operation::cursor::CursorShape>,
 }
 
 impl WidgetRegistry {
@@ -672,6 +690,8 @@ impl WidgetRegistry {
             dnd_reorder_pending: None,
             layer_handles: HashMap::new(),
             dnd_layer_pending: None,
+            cursor_shape: None,
+            cursor_applied: None,
         }
     }
 
@@ -3491,6 +3511,12 @@ impl WidgetRegistry {
                                 self.dirty_widgets.insert(*id);
                                 self.needs_full_render = true;
                             }
+                            // ③：条上折叠按钮的几何变化需即时 `@change`（不拖拽、无抬起定值）；
+                            // Splitter 不自持 component.id，故由知道 id 的本注册表以顶层 id 发出
+                            //（嵌套/页内的折叠已由父宿主转成带子件 id 的 pending_events）。
+                            if let Some(frac) = splitter.take_collapse_change() {
+                                events.push(Event::new(EventType::Change, *id).with_value(frac));
+                            }
                             events.extend(splitter.take_pending_events());
                         }
                         if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
@@ -3850,6 +3876,8 @@ impl WidgetRegistry {
                                             events.push(event);
                                         }
                                     }
+                                    // M16：回收页内子件按下时冒泡的语义事件（Splitter 条上折叠按钮 @change 等）
+                                    events.extend(tab.take_pending_events());
                                 }
                             }
                         }
@@ -3858,7 +3886,7 @@ impl WidgetRegistry {
                         if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                             scroll.viewport_width = self.window_width;
                             if scroll.is_inside(x, y) || scroll.is_in_scrollbar_zone(x, y) {
-                                if let Some(handler_name) = scroll.handle_content_click(x, y, render) {
+                                if let Some(handler_name) = scroll.handle_content_click(x, y, &self.draggable_ids, render) {
                                     self.dirty_widgets.insert(*id);
                                     if !handler_name.is_empty() {
                                         let event = Event::new(EventType::Click, *id)
@@ -5174,6 +5202,8 @@ impl WidgetRegistry {
                     if tab.handle_mouse_release() {
                         self.dirty_widgets.insert(*id);
                     }
+                    // M16：回收页内 Splitter 抬起定值冒泡的 @change（与 ScrollView 同款上抛）
+                    events.extend(tab.take_pending_events());
                 }
                 // ScrollView: 结束滑块拖拽 + 转发 release 到内容组件
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
@@ -5833,7 +5863,13 @@ impl WidgetRegistry {
         (any_dragging, events)
     }
 
-    pub fn handle_mouse_move(&mut self, x: f32, y: f32) {
+    pub fn handle_mouse_move(&mut self, x: f32, y: f32) -> Vec<Event> {
+        // M16：内容宿主（Tab/ScrollView/Splitter/Dialog）的子件在移动/拖拽中冒泡的语义事件
+        //（@input/@change）经返回值上交，由 app.rs 与拖拽事件同路派发。
+        let mut events: Vec<Event> = Vec::new();
+        // M16·②：光标意图每轮先清零，由命中循环里自述 `cursor_shape` 的组件填上；
+        // 各早退分支（模态 Overlay / ColorPicker 拖拽续传）保持 None = 回落系统默认光标。
+        self.cursor_shape = None;
         // ColorPicker 拖拽续传：面板滑条按下后鼠标可能移出 Overlay bounds，
         // 若仍在拖拽则直接把移动喂给组件并提前返回，绕过下方
         // mouse_in_overlay / has_blocking_overlay 等早退分支
@@ -5853,7 +5889,7 @@ impl WidgetRegistry {
                         }
                     }
                 }
-                return;
+                return events;
             }
         }
         // 如果有模态 overlay（如 Dialog），只处理 overlay 内的鼠标移动
@@ -5962,7 +5998,7 @@ impl WidgetRegistry {
                     self.dirty_widgets.insert(*id);
                 }
             }
-            return;
+            return events;
         }
 
         // 顶层 MenuBar「滑过即展开」：早于 mouse_in_overlay / has_blocking_overlay 分支执行，
@@ -6239,13 +6275,13 @@ impl WidgetRegistry {
                 }
             }
 
-            return;
+            return events;
         }
 
         // overlay 刚移除后，跳过基础层 hover 处理，避免鼠标在原 overlay 区域触发误 hover
         if self.skip_next_base_hover {
             self.skip_next_base_hover = false;
-            return;
+            return events;
         }
 
         // 如果有非模态 overlay 存在（如 Select 展开），清除基础层组件的 hover 状态
@@ -6322,7 +6358,7 @@ impl WidgetRegistry {
                     self.dirty_widgets.insert(*id);
                 }
             }
-            return;
+            return events;
         }
 
         // 仅遍历"需要处理鼠标事件"的组件（懒缓存），跳过 Image/Divider 等无鼠标逻辑的组件，
@@ -6331,6 +6367,8 @@ impl WidgetRegistry {
         // 应用（循环持有 self.widgets 借用，不能直接调 self.register_overlay）。
         let mut scroll_inner_regs: Vec<(u64, Option<WidgetPtr>, OverlayEntry)> = Vec::new();
         let mut scroll_inner_unregs: Vec<u64> = Vec::new();
+        // M16·②：本轮光标形状（首个表态的组件生效；同一时刻只可能有一个组件处于悬停）。
+        let mut cursor: Option<crate::operation::cursor::CursorShape> = None;
         let mouse_ids = self.mouse_handled_ids();
         for id in &mouse_ids {
             if let Some(widget) = self.widgets.get(id) {
@@ -6390,6 +6428,8 @@ impl WidgetRegistry {
                     if was_hovered != splitter.is_hovered || splitter.is_dragging {
                         self.dirty_widgets.insert(*id);
                     }
+                    // M16：回收嵌套层/面板内子件移动中冒泡的 @input（内层条拖拽走本路径）
+                    events.extend(splitter.take_pending_events());
                 }
 
                 if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
@@ -6591,6 +6631,9 @@ impl WidgetRegistry {
                     if tab.handle_content_mouse_move(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
+                    // M16：回收页内 Splitter 拖拽实时冒泡的 @input（Tab 内容子件不在顶层 map，
+                    // 其拖拽经移动路径驱动，故事件也由此上抛）
+                    events.extend(tab.take_pending_events());
                 }
                 // ScrollView: 转发鼠标移动到内容组件（hover + 拖拽中的 Splitter/Slider）
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
@@ -6598,6 +6641,8 @@ impl WidgetRegistry {
                     if scroll.handle_content_mouse_move(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
+                    // M16：回收内部子件移动中冒泡的语义事件（与抬起/拖拽路径同款）
+                    events.extend(scroll.take_pending_events());
                     // 采捕内部 Tooltip 气泡等冒泡的 Overlay 注册/注销请求（循环后统一应用）
                     for req in scroll.take_pending_overlay() {
                         match req {
@@ -6627,9 +6672,15 @@ impl WidgetRegistry {
                 if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                     popup.handle_mouse_move(x, y);
                 }
+                // M16·②：本轮 hover 状态已由上面各分支刷新完毕，此处只读不判：
+                // 组件按自身状态自述光标形状（容器会下钻子件），首个表态者即本轮意图。
+                if cursor.is_none() {
+                    cursor = w.cursor_shape();
+                }
             }
             }
         }
+        self.cursor_shape = cursor;
         // 应用 ScrollView 内部冒泡的 Overlay 注册/注销请求（Tooltip 气泡等）。
         // 循环持有 self.widgets 借用，需延迟到这里；与点击路径同构。
         for (sid, inner, entry) in scroll_inner_regs {
@@ -6642,6 +6693,30 @@ impl WidgetRegistry {
             self.overlay_inner_sources.remove(&sid);
             self.unregister_overlay(sid);
         }
+        events
+    }
+
+    /// M16·②：当前汇总的光标形状意图（`None` = 无组件表态）。
+    ///
+    /// 只读快照，供不需去重的调用方查询；事件派发路径请用 [`Self::take_cursor_change`]。
+    pub fn cursor_shape(&self) -> Option<crate::operation::cursor::CursorShape> {
+        self.cursor_shape
+    }
+
+    /// M16·②：取出本轮**新变化**的光标形状：与上次已应用值相同则返 `None`（无需调 OS）。
+    ///
+    /// 去重状态放在注册表而非 `Window`：`Window` 由各平台 crate 以字面量构造（六处），
+    /// 加字段会波及全部后端；而每视图一个注册表，天然按窗口隔离且可变。
+    /// `None` 与 `Some(Default)` 视为同一意图（都是系统默认光标）。
+    pub fn take_cursor_change(&mut self) -> Option<crate::operation::cursor::CursorShape> {
+        let default = crate::operation::cursor::CursorShape::Default;
+        let desired = self.cursor_shape.unwrap_or(default);
+        let applied = self.cursor_applied.unwrap_or(default);
+        if desired == applied {
+            return None;
+        }
+        self.cursor_applied = self.cursor_shape;
+        Some(desired)
     }
 
     pub fn handle_char_input(&mut self, c: char) -> Vec<Event> {
@@ -11078,6 +11153,12 @@ pub fn ime_mode_of_widget(w: &dyn Widget) -> u8 {
 /// 使其可被 `global_api::with_widget_by_id` 按字符串 id 通配命中。无 `id` 字段的组件默认
 /// no-op，行为不变。这样新增带 id 组件只需覆写 `set_dsl_id`，无需再改各 tag 分支。
 pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> Option<WidgetPtr> {
+    // 通用显隐位 `hidden: true`：不创建控件（全局唯一收口点，覆盖主递归与
+    // ScrollView/Dialog/Drawer/FloatLayout/Tab/Badge 等所有宿主内部创建）。
+    // 布局层已对该节点推零尺寸空占位，故此处直接返回 None 即实现 display:none 语义。
+    if huiyu_gui_ui::tree::locate::is_hidden_component(component) {
+        return None;
+    }
     let widget = create_widget_inner(component, layout, dpi);
     if let (Some(ptr), Some(id)) = (&widget, get_attr_string(component, "id")) {
         if let Ok(mut w) = ptr.lock() {
@@ -11837,6 +11918,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(max_ratio) = get_attr_float(component, "max-ratio") {
                 splitter.max_ratio = max_ratio;
+            }
+            // M16·③：条上折叠按钮开关（默认关，不影响既有不写该属性的页面）
+            if let Some(collapsible) = get_attr_bool(component, "collapsible") {
+                splitter.collapsible = collapsible;
             }
             // 样式主题化（S5）：面板底色 / 分隔条色，静态字面量显式读取（双路径铁律）
             if let Some(bg) = get_attr_color_style(component, "background-color") {
@@ -15469,9 +15554,10 @@ mod dnd_takeover_tests {
         assert_eq!(tree.get_selected_path(), Some(&[1usize][..]), "选中路径首级索引随重排位移");
     }
 
-    /// Tree 嵌套行（非根层）不接管：路径级模型回写需应用侧 `@drop` 自己处理。
+    /// M15·T3 Tree 嵌套行（非根层）现由框架就地搬运：拖 A1 到 B 中部（Into）→ 子树移入 B 下。
+    /// 子树不是绑定行模型，故为 Restructured（仅重绘、不入模型回写队）。
     #[test]
-    fn tree_nested_row_declines_takeover() {
+    fn tree_nested_row_moves_into_target() {
         let mut tree = Tree::new(0.0, 0.0, 200.0, 120.0);
         tree.set_row_height(25.0);
         let child: Box<dyn TreeItemData> = Box::new("A1".to_string());
@@ -15482,9 +15568,10 @@ mod dnd_takeover_tests {
         tree.expand_all();
         let mut w: Box<dyn Widget> = Box::new(tree);
 
-        // 可见行：A=0、A1=1、B=2；源为行 1（路径 [0,0]）→ 不是根层 → 不接管
-        assert_eq!(w.dnd_auto_drop(Some(1), 50.0, 62.0), DndAuto::Ignored);
-        assert_eq!(row_texts(&*w, 0.0, 25.0, 3), vec!["A", "A1", "B"]);
+        // 可见行：A=0、A1=1、B=2；源为行 1（路径 [0,0]）拖到行 2（B）中部 → Into。
+        assert_eq!(w.dnd_auto_drop(Some(1), 50.0, 62.0), DndAuto::Restructured);
+        // 搬运后 B 展开含 A1：可见行序 A / B / A1。
+        assert_eq!(row_texts(&*w, 0.0, 25.0, 3), vec!["A", "B", "A1"]);
     }
 
     /// 移动映射本身：上下两向的中间区间整体位移，区间外不变。

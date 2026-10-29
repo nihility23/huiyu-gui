@@ -595,6 +595,10 @@ impl FloatLayout {
 
     /// 递归展开一棵子树：容器 → 布局其子；叶子 → create_widget 并登记 FloatChild。
     fn emit_subtree(&mut self, c: &Component, x: f32, y: f32, w: f32, h: f32, _chain: &mut Vec<String>) {
+        // hidden 子树：不创建/不递归（级联）。宿主 emit_* 放置循环已另行跳过其 offset 以保证不占位。
+        if huiyu_gui_ui::tree::locate::is_hidden_component(c) {
+            return;
+        }
         let tag = c.tag.as_str();
         if tag == "VLayout" || tag == "Box" || tag == "BoxLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
@@ -616,6 +620,9 @@ impl FloatLayout {
         let mut total_weight = 0.0f32;
         let mut fixed_height = 0.0f32;
         for kid in kids {
+            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
+                continue;
+            }
             if Self::is_match_parent(kid, "height") {
             } else if let Some(wt) = Self::attr_weight(kid, "height") {
                 total_weight += wt;
@@ -627,6 +634,10 @@ impl FloatLayout {
         let weight_available = (h - fixed_height - gaps).max(0.0);
         let mut child_y = y;
         for (i, kid) in kids.iter().enumerate() {
+            // hidden 子项：不 emit、不推进 child_y（不占位，兄弟自动补位）。
+            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
+                continue;
+            }
             let child_h = if Self::is_match_parent(kid, "height") {
                 h
             } else if let Some(wt) = Self::attr_weight(kid, "height") {
@@ -647,6 +658,9 @@ impl FloatLayout {
         let mut total_weight = 0.0f32;
         let mut match_count = 0usize;
         for kid in kids {
+            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
+                continue;
+            }
             if Self::is_match_parent(kid, "width") {
                 match_count += 1;
             } else if let Some(wt) = Self::attr_weight(kid, "width") {
@@ -658,6 +672,10 @@ impl FloatLayout {
         let remaining = (w - fixed_width - gaps).max(0.0);
         let mut child_x = x;
         for (i, kid) in kids.iter().enumerate() {
+            // hidden 子项：不 emit、不推进 child_x（不占位）。
+            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
+                continue;
+            }
             let child_w = if Self::is_match_parent(kid, "width") {
                 if match_count > 0 { remaining / match_count as f32 } else { 0.0 }
             } else if let Some(wt) = Self::attr_weight(kid, "width") {
