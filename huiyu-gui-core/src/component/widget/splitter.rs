@@ -1048,6 +1048,23 @@ impl Widget for Splitter {
         (self.width, self.height)
     }
 
+    /// M15·C0：按 id 取面板子件，供拖拽总线寻址 Splitter 面板内声明了
+    /// `draggable`/`drop-target` 的组件。面板子件由 `relayout` 直接安置在**窗口坐标**
+    /// （无滚动），故折算量恒为 `(0,0)`；面板内再套 ScrollView/Tab 时沿祖先链累加其偏移。
+    fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
+        if let Some(child) = self.children.iter().find(|c| c.id == id) {
+            return Some((child.widget.clone(), (0.0, 0.0)));
+        }
+        for child in self.children.iter() {
+            if let Ok(cw) = child.widget.lock() {
+                if let Some(found) = cw.dnd_inner_find(id) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
     /// 运行期属性绑定（`{{field}}` 回写 / `set_attr` 命令式）：
     /// ratio/min-ratio/max-ratio 均需按区间夹取，direction 需解枚，均不走派生宏。
     /// 静态字面量属性仍由 `create_widget` 工厂臂显式读取（双路径铁律）。
@@ -1192,6 +1209,21 @@ mod tests {
         let mut c = Component::new(tag.to_string());
         c.id = id;
         c
+    }
+
+    /// M15·C0：面板子件按 component id 可被拖拽总线寻址（不在主注册表顶层 map），
+    /// 且子件落在窗口坐标、折算量恒为 `(0,0)`；未知 id 不命中。
+    #[test]
+    fn dnd_inner_find_addresses_panel_children_by_id() {
+        let mut s = new_splitter();
+        s.build_children(&[comp("List", 201), comp("Label", 202)]);
+        let (widget, (dx, dy)) = s.dnd_inner_find(202).expect("面板子件应按 id 寻址");
+        assert_eq!((dx, dy), (0.0, 0.0), "Splitter 无滚动，折算量应为 0");
+        assert!(std::sync::Arc::ptr_eq(
+            &widget,
+            &s.find_widget_by_id(202).expect("同一子件应按两种途径取到")
+        ));
+        assert!(s.dnd_inner_find(999).is_none());
     }
 
     #[test]

@@ -7,4 +7,15 @@ VLayout {
     Label { text: "TextArea 多行文本" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     TextArea { placeholder: "请输入多行内容…（回车可换行）" rows: 4 width: 420px font-size: 15px maxlength: 200 resize: true }
     TextArea { placeholder: "只读多行" readonly: true rows: 3 width: 420px font-size: 15px value: "第一行：这是只读的多行文本。\n第二行：演示换行效果。\n第三行：内容会自动换行。" }
+
+    # ===== M15·B4 文字选区拖拽（框架自动接管，零 @drop 代码）=====
+    # TextArea 同时声明 draggable + drop-target 即得类 IDE 文字拖拽：
+    # 选中一段文字后 —— 拖到本框内别处 = 就地移动；拖到另一个框 = 复制插入。
+    # 未落在选区上的按下仍走原生「拖动扩展选区」，两套拖动自动让位、互不打架。
+    Label { text: "文字选区拖拽（框内拖=移动；跨框拖=复制）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    HLayout {
+        space: 16px
+        TextArea { value: "从这里选中一段文字，拖到本框别处移动，或拖到右侧框复制。" draggable: true drop-target: true rows: 4 width: 300px font-size: 15px }
+        TextArea { placeholder: "把左侧选中的文字拖进来 → 复制插入到光标处" draggable: true drop-target: true rows: 4 width: 300px font-size: 15px }
+    }
 }

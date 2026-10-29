@@ -23,7 +23,7 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
-use crate::component::widget::widget_trait::{Widget, Clickable};
+use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index};
 use crate::component::widget::list::FieldGettable;
 use crate::component::widget::scrollview::ScrollAnimator;
 use crate::operation::hoverable::Hoverable;
@@ -1165,6 +1165,75 @@ impl Tree {
             }
         }
         false
+    }
+
+    // ========== M15·B2 同源行重排（根层） ==========
+
+    /// 收集「根节点」在可见行序列中的起始行号：返回 `[(根索引, 起始行)]`。
+    /// 遍历口径与 `collect_in_node` 完全一致（含过滤隐藏与强制展开），保证行号可对账。
+    fn collect_root_rows(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut current = 0usize;
+        for (i, root) in self.roots.iter().enumerate() {
+            self.collect_root_row_in(root, &mut current, &mut vec![i], &mut out);
+        }
+        out
+    }
+
+    fn collect_root_row_in(&self, node: &InternalTreeNode, current: &mut usize, path_acc: &mut Vec<usize>, out: &mut Vec<(usize, usize)>) {
+        if !self.is_path_visible(path_acc) {
+            return;
+        }
+        if path_acc.len() == 1 {
+            out.push((path_acc[0], *current));
+        }
+        *current += 1;
+        if self.is_effectively_expanded(node, path_acc) {
+            for (i, child) in node.children.iter().enumerate() {
+                path_acc.push(i);
+                self.collect_root_row_in(child, current, path_acc, out);
+                path_acc.pop();
+            }
+        }
+    }
+
+    /// 把**可见行索引**折算为根层插入位（「插在第几个根节点之前」，`roots.len()` 表示末尾）。
+    /// 行落在某根节点的子树内部时，插入位为该根之后的下一个根——等价于插在该根子树之后。
+    fn root_insert_index_at_row(&self, row: usize) -> Option<usize> {
+        let rows = self.collect_root_rows();
+        if rows.is_empty() {
+            return None;
+        }
+        for (idx, start) in &rows {
+            if *start >= row {
+                return Some(*idx);
+            }
+        }
+        Some(self.roots.len())
+    }
+
+    /// M15·B2 把第 `from` 个**根节点**（连同其整棵子树）移到根层插入位 `insert`（**移除前**语义）之间，
+    /// 返回移动后的新根索引。
+    ///
+    /// 只重排 `roots`，子树节点随父整体位移，故选中路径只需按首级索引映射位移；
+    /// 悬停行索引在换序后不再对应原来的行，置空。越界或位置未变返回 `None`。
+    pub fn reorder_root(&mut self, from: usize, insert: usize) -> Option<usize> {
+        if from >= self.roots.len() {
+            return None;
+        }
+        let to = if insert > from { insert - 1 } else { insert };
+        if to >= self.roots.len() || to == from {
+            return None;
+        }
+        let node = self.roots.remove(from);
+        self.roots.insert(to, node);
+        if let Some(path) = self.selected_path.as_mut() {
+            if let Some(root_idx) = path.first_mut() {
+                *root_idx = dnd_mapped_index(*root_idx, from, to);
+            }
+        }
+        self.hovered_row_index = None;
+        Some(to)
     }
 
     // ========== 展开/折叠 ==========
@@ -2371,6 +2440,38 @@ impl Widget for Tree {
             return false;
         }
         (self.scroll_offset - before).abs() > 0.01
+    }
+
+    // ===== M15·B2 框架自动接管同源行重排（仅根层）：DSL 只写 `draggable: true` 即可拖动换序 =====
+    fn dnd_self_target_default(&self) -> bool {
+        true
+    }
+
+    fn dnd_auto_drop(&mut self, src_index: Option<usize>, x: f32, y: f32) -> DndAuto {
+        // 过滤态下行号与路径集合缓存均按当前顺序编址，换序会使缓存失效 → 不接管。
+        if self.filter_active() {
+            return DndAuto::Ignored;
+        }
+        let Some(row) = src_index else {
+            return DndAuto::Ignored;
+        };
+        let Some((src_path, _, _)) = self.get_node_at_row_index(row) else {
+            return DndAuto::Ignored;
+        };
+        // 只接管根层重排：嵌套层与跨父级放置需要路径级的模型回写接口，仍交应用侧 `@drop` 回调。
+        if src_path.len() != 1 {
+            return DndAuto::Ignored;
+        }
+        let Some(insert_row) = self.drop_index_at(x, y) else {
+            return DndAuto::Ignored;
+        };
+        let Some(insert) = self.root_insert_index_at_row(insert_row) else {
+            return DndAuto::Ignored;
+        };
+        match self.reorder_root(src_path[0], insert) {
+            Some(to) => DndAuto::Reordered { from: src_path[0], to },
+            None => DndAuto::Ignored,
+        }
     }
     fn render(&self, render: &mut dyn Render) {
         let has_data = !self.roots.is_empty();

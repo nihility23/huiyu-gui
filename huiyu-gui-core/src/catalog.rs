@@ -145,6 +145,8 @@ pub const UNIVERSAL_ATTRS: &[&str] = &[
     "margin", "padding", "background", "background-color", "color", "font-size",
     "font-family", "font-weight", "line-height", "border", "border-width", "border-color",
     "border-radius", "border-style", "align", "gravity", "draggable", "drop-target",
+    // M15·C3 常驻层把手（值为目标层 ui_name，由注册表消费、不下发给组件）。
+    "layer-dock", "layer-strip",
 ];
 
 /// 别名 → 主 tag（工厂 match 臂 `| ` 分支）。仅登记主名进 ATTRS，别名供反查归一。
@@ -268,6 +270,10 @@ pub fn guess_kind(name: &str) -> AttrKind {
     }
     if matches!(name, "src" | "icon" | "href" | "url" | "html" | "frame-paths" | "path" | "path-preset" | "source" | "target" | "entity" | "separator" | "hosts" | "filters" | "accept" | "pattern" | "placeholder" | "prefix-icon" | "suffix-icon" | "active-icon" | "hover-icon" | "password-visible-icon" | "password-hidden-icon" | "show-password-icon") {
         return AttrKind::Url;
+    }
+    // M15·C3 常驻层把手：值 = 目标层的 ui_name（字符串），同样走文本录入。
+    if name == "layer-dock" || name == "layer-strip" {
+        return AttrKind::Text;
     }
     if matches!(name, "text" | "title" | "message" | "content" | "code" | "label" | "prop" | "name" | "id" | "property" | "series-name" | "series-name2" | "field" | "header" | "span-method" | "categories" | "categories-y" | "colors" | "points" | "matrix" | "values" | "values2" | "target-text") {
         return AttrKind::Text;

@@ -20,7 +20,21 @@ use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
-use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::widget_trait::{DndAuto, Widget};
+
+/// Code 的落点/选区是 `(行, 列)` 二维坐标，而 DnD 总线的 `drop_index_at`/`drag_insert_rect`
+/// 以单个 `usize` 传递索引——此处按「行 ≪ 20 | 列」线性编码（单行字符数远小于 2^20，不会碰撞）。
+const CODE_COL_BITS: usize = 20;
+
+/// `(行, 列)` → 总线索引。
+fn pos_to_index(pos: (usize, usize)) -> usize {
+    (pos.0 << CODE_COL_BITS) | pos.1
+}
+
+/// 总线索引 → `(行, 列)`。
+fn index_to_pos(index: usize) -> (usize, usize) {
+    (index >> CODE_COL_BITS, index & ((1usize << CODE_COL_BITS) - 1))
+}
 
 /// 支持的语言（决定关键字表与注释/属性规则）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -324,6 +338,18 @@ pub struct Code {
     pub cursor_line: usize,
     /// 光标列（0 基，按字符计，非字节）。
     pub cursor_col: usize,
+    /// 选区固定端（`(行, 列)`，0 基字符列）；与 `sel_end` 同为 `Some` 且不相等即构成非空选区。
+    pub sel_start: Option<(usize, usize)>,
+    /// 选区活动端（拖动扩展时跟随鼠标落点）。
+    pub sel_end: Option<(usize, usize)>,
+    /// 是否正在进行原生「按下拖动扩展选区」（供注册表移动/抬起链判定）。
+    pub is_dragging: bool,
+    /// 选区高亮底色。
+    pub selection_color: Color,
+    /// M15·B4 残余：渲染期缓存的等宽几何三标量 `(单字符宽, 内容区绝对 x, 有效行高)`。
+    /// 等宽字体下仅凭三者即可在交互期无 render 反算「屏幕坐标 ↔ `(行, 列)`」，
+    /// 与 [`Code::set_cursor_from_click`] 同一口径；`None` = 尚未渲染、未就绪。
+    dnd_geom: RefCell<Option<(f32, f32, f32)>>,
     /// 按行文本缓存的分词着色结果（Phase 6 性能：滚动/重绘时相同行零重分词，仅语言切换整体失效）。
     /// `Box<dyn Widget>` 仅需 `Send`（`String`/`TokenKind` 皆 `Send`），`RefCell` 承载 `&self` 渲染路径的内部可变。
     token_cache: RefCell<HashMap<String, Vec<(String, TokenKind)>>>,
@@ -363,6 +389,11 @@ impl Code {
             is_focused: false,
             cursor_line: 0,
             cursor_col: 0,
+            sel_start: None,
+            sel_end: None,
+            is_dragging: false,
+            selection_color: Color::rgb(38, 79, 120),
+            dnd_geom: RefCell::new(None),
             token_cache: RefCell::new(HashMap::new()),
         }
     }
@@ -370,6 +401,8 @@ impl Code {
     pub fn set_text(&mut self, text: &str) {
         if self.text != text {
             self.text = text.to_string();
+            // 文本整体重写后旧选区坐标已失意义，一并作废。
+            self.clear_selection();
         }
     }
 
@@ -486,10 +519,13 @@ impl Code {
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
     }
 
-    /// 在光标处插入一个字符。
+    /// 在光标处插入一个字符（有非空选区先替换选区）。
     pub fn insert_char(&mut self, c: char) {
         if self.readonly {
             return;
+        }
+        if self.has_nonempty_selection() {
+            self.delete_selection();
         }
         let mut lines = self.owned_lines();
         if self.cursor_line >= lines.len() {
@@ -502,10 +538,13 @@ impl Code {
         self.after_edit();
     }
 
-    /// 在光标处插入换行。
+    /// 在光标处插入换行（有非空选区先替换选区）。
     pub fn insert_newline(&mut self) {
         if self.readonly {
             return;
+        }
+        if self.has_nonempty_selection() {
+            self.delete_selection();
         }
         let mut lines = self.owned_lines();
         if self.cursor_line >= lines.len() {
@@ -521,10 +560,13 @@ impl Code {
         self.after_edit();
     }
 
-    /// 退格：删光标前一个字符，或合并到上一行末尾。返回是否发生变化。
+    /// 退格：先删选区；否则删光标前一个字符，或合并到上一行末尾。返回是否发生变化。
     pub fn backspace(&mut self) -> bool {
         if self.readonly {
             return false;
+        }
+        if self.has_nonempty_selection() {
+            return self.delete_selection();
         }
         let mut lines = self.owned_lines();
         if lines.is_empty() {
@@ -549,10 +591,13 @@ impl Code {
         true
     }
 
-    /// 前向删除：删光标后一个字符，或把下一行并入当前行。返回是否发生变化。
+    /// 前向删除：先删选区；否则删光标后一个字符，或把下一行并入当前行。返回是否发生变化。
     pub fn delete_forward(&mut self) -> bool {
         if self.readonly {
             return false;
+        }
+        if self.has_nonempty_selection() {
+            return self.delete_selection();
         }
         let mut lines = self.owned_lines();
         if lines.is_empty() {
@@ -575,8 +620,9 @@ impl Code {
         true
     }
 
-    /// 光标移动（方向键 / Home / End）。返回是否处理。
+    /// 光标移动（方向键 / Home / End）。移动前收起选区。返回是否处理。
     pub fn move_cursor(&mut self, key: &str) -> bool {
+        self.clear_selection();
         let lines = self.owned_lines();
         let nlines = lines.len().max(1);
         let cur_line = self.cursor_line.min(nlines - 1);
@@ -640,6 +686,34 @@ impl Code {
                 true
             }
             "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" => self.move_cursor(key),
+            // M15·B4 残余：全选/复制/剪切/粘贴（与 Input 同一组合键命名，Ctrl 前缀由框架编码下发）。
+            "Ctrl+a" => {
+                self.select_all();
+                true
+            }
+            "Ctrl+c" => {
+                if let Some(t) = self.get_selected_text() {
+                    crate::platform::clipboard_put(&t);
+                }
+                true
+            }
+            "Ctrl+x" => {
+                if let Some(t) = self.get_selected_text() {
+                    crate::platform::clipboard_put(&t);
+                    self.delete_selection();
+                    true
+                } else {
+                    false
+                }
+            }
+            "Ctrl+v" => {
+                if let Some(t) = crate::platform::clipboard_get() {
+                    self.insert_str(&t);
+                    true
+                } else {
+                    false
+                }
+            }
             _ => false,
         }
     }
@@ -667,6 +741,261 @@ impl Code {
         self.current_line = self.cursor_line;
     }
 
+    // ==================== M15·B4 残余：文字选区基座 + 拖拽缓存反算 ====================
+
+    /// 归一化选区为有序 `(起点, 终点)`（按 `(行, 列)` 字典序比较）；无选区或空选区返回 `None`。
+    fn sel_ordered(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (a, b) = (self.sel_start?, self.sel_end?);
+        if a == b {
+            return None;
+        }
+        Some(if a < b { (a, b) } else { (b, a) })
+    }
+
+    /// 是否存在非空选区。
+    pub fn has_nonempty_selection(&self) -> bool {
+        self.sel_ordered().is_some()
+    }
+
+    /// 清除选区（不动光标）。
+    pub fn clear_selection(&mut self) {
+        self.sel_start = None;
+        self.sel_end = None;
+    }
+
+    /// 全选：锚点置首行首列、活动端置末行末列，光标移到文末。
+    pub fn select_all(&mut self) {
+        let lines = self.owned_lines();
+        let last = lines.len() - 1;
+        let last_col = lines[last].chars().count();
+        self.sel_start = Some((0, 0));
+        self.sel_end = Some((last, last_col));
+        self.cursor_line = last;
+        self.cursor_col = last_col;
+        self.current_line = last;
+    }
+
+    /// 取选中的文本（跨行以 `\n` 连接，保留行内原有的 `\t`）；无选区或选中为空返回 `None`。
+    pub fn get_selected_text(&self) -> Option<String> {
+        let (s, e) = self.sel_ordered()?;
+        let lines = self.owned_lines();
+        if s.0 >= lines.len() {
+            return None;
+        }
+        let e0 = e.0.min(lines.len() - 1);
+        let mut out = String::new();
+        if s.0 == e0 {
+            let l = &lines[s.0];
+            let b0 = char_to_byte(l, s.1.min(l.chars().count()));
+            let b1 = char_to_byte(l, e.1.min(l.chars().count()));
+            if b1 > b0 {
+                out.push_str(&l[b0..b1]);
+            }
+        } else {
+            for idx in s.0..=e0 {
+                let l = &lines[idx];
+                if idx == s.0 {
+                    out.push_str(&l[char_to_byte(l, s.1.min(l.chars().count()))..]);
+                    out.push('\n');
+                } else if idx == e0 {
+                    let b1 = char_to_byte(l, e.1.min(l.chars().count()));
+                    out.push_str(&l[..b1]);
+                } else {
+                    out.push_str(l);
+                    if idx + 1 <= e0 {
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
+    }
+
+    /// 删除当前选区：跨行时把尾行余下部分并回首行前缀；光标落到选区起点。
+    /// 返回是否发生变化（无选区返回 `false`）。
+    pub fn delete_selection(&mut self) -> bool {
+        let Some((s, e)) = self.sel_ordered() else {
+            self.clear_selection();
+            return false;
+        };
+        let mut lines = self.owned_lines();
+        if s.0 >= lines.len() {
+            self.clear_selection();
+            return false;
+        }
+        let e0 = e.0.min(lines.len() - 1);
+        if s.0 == e0 {
+            let l = &lines[s.0];
+            let b0 = char_to_byte(l, s.1.min(l.chars().count()));
+            let b1 = char_to_byte(l, e.1.min(l.chars().count()));
+            if b1 > b0 {
+                lines[s.0].replace_range(b0..b1, "");
+            }
+        } else {
+            // 先以值副本取出「首行前缀 + 尾行后缀」，避开随后 `splice` 对 `lines` 的可变借用。
+            let (prefix, suffix) = {
+                let head = &lines[s.0];
+                let tail = &lines[e0];
+                (
+                    head[..char_to_byte(head, s.1.min(head.chars().count()))].to_string(),
+                    tail[char_to_byte(tail, e.1.min(tail.chars().count()))..].to_string(),
+                )
+            };
+            let merged = format!("{}{}", prefix, suffix);
+            lines.splice(s.0..e0 + 1, std::iter::once(merged));
+        }
+        self.set_lines(lines);
+        self.cursor_line = s.0;
+        self.cursor_col = s.1;
+        self.clear_selection();
+        self.after_edit();
+        true
+    }
+
+    /// 在光标处插入一段文本（有选区先替换）；内嵌 `\n` 按行拆开并接回原行余下部分。
+    pub fn insert_str(&mut self, s: &str) {
+        if self.readonly || s.is_empty() {
+            return;
+        }
+        if self.has_nonempty_selection() {
+            self.delete_selection();
+        }
+        let filtered = s.replace('\r', "");
+        let mut lines = self.owned_lines();
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        let cl = self.cursor_line.min(lines.len() - 1);
+        let col = self.cursor_col;
+        let (head, tail) = {
+            let cur = &lines[cl];
+            let b = char_to_byte(cur, col.min(cur.chars().count()));
+            (cur[..b].to_string(), cur[b..].to_string())
+        };
+        let mut parts = filtered.split('\n');
+        let first = parts.next().unwrap_or("").to_string();
+        let rest: Vec<String> = parts.map(|p| p.to_string()).collect();
+        let added = rest.len();
+        let mut new_lines: Vec<String> = Vec::with_capacity(added + 1);
+        new_lines.push(format!("{}{}", head, first));
+        new_lines.extend(rest);
+        // 末段接回原行光标后的内容；光标停在插入末尾。
+        let last_idx = new_lines.len() - 1;
+        // `end_col` = 插入内容落在末行的字符数（尚未接回 tail 前），同行/多行插入均适用。
+        let end_col = new_lines[last_idx].chars().count();
+        new_lines[last_idx].push_str(&tail);
+        lines.splice(cl..cl + 1, new_lines);
+        self.cursor_line = cl + added;
+        self.cursor_col = end_col;
+        self.set_lines(lines);
+        self.after_edit();
+    }
+
+    /// 渲染期刷新等宽几何缓存（与 `set_cursor_from_click` 完全同口径：内容区 x = 组件 x + 行号槽宽）。
+    fn capture_dnd_geom(&self, char_w: f32, content_x: f32, lh: f32) {
+        *self.dnd_geom.borrow_mut() = Some((char_w, content_x, lh));
+    }
+
+    /// 用缓存把屏幕坐标反算成 `(行, 列)`；缓存未就绪返回 `None`。
+    /// 列基准是 `expand_tabs` 后的显示行（与渲染/光标绘制一致）。
+    fn caret_at_cached(&self, click_x: f32, click_y: f32) -> Option<(usize, usize)> {
+        let (char_w, content_x, lh) = (*self.dnd_geom.borrow())?;
+        if lh <= 0.0 {
+            return None;
+        }
+        let lines = self.owned_lines();
+        let total = lines.len().max(1);
+        let mut line = ((click_y - self.y + self.scroll_y) / lh).floor() as i64;
+        line = line.max(0).min((total - 1) as i64);
+        let mut col = ((click_x - content_x - 4.0) / char_w.max(1.0)).round() as i64;
+        if col < 0 {
+            col = 0;
+        }
+        let llen = self.expand_tabs(&lines[line as usize]).chars().count() as i64;
+        if col > llen {
+            col = llen;
+        }
+        Some((line as usize, col as usize))
+    }
+
+    /// 给定 `(行, 列)` 求其插入位屏幕坐标 `(x_abs, y_top_abs, line_h)`；缓存未就绪返回 `None`。
+    fn caret_screen(&self, pos: (usize, usize)) -> Option<(f32, f32, f32)> {
+        let (char_w, content_x, lh) = (*self.dnd_geom.borrow())?;
+        let x_abs = content_x + 4.0 + pos.1 as f32 * char_w;
+        let y_abs = self.y + pos.0 as f32 * lh - self.scroll_y;
+        Some((x_abs, y_abs, lh))
+    }
+
+    /// 当前非空选区的屏幕包围盒 `(x, y, w, h)`；无选区或缓存未就绪返回 `None`。
+    /// 与 TextArea/Input 同法：包围盒仅作「按下是否拖起选区」的粗判，逐行精确高亮由 render 负责。
+    fn selection_screen_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let (s, e) = self.sel_ordered()?;
+        let p1 = self.caret_screen(s)?;
+        let p2 = self.caret_screen(e)?;
+        let left = p1.0.min(p2.0);
+        let right = p1.0.max(p2.0);
+        let top = p1.1.min(p2.1);
+        let bottom = (p1.1 + p1.2).max(p2.1 + p2.2);
+        Some((left, top, (right - left).max(1.0), (bottom - top).max(1.0)))
+    }
+
+    /// 供注册表按下链判定：按下点 `(x,y)` 是否应作为「拖起当前选区」交给 DnD 总线（而非原生扩展选区）。
+    pub fn press_starts_text_drag(&self, x: f32, y: f32) -> bool {
+        if !self.has_nonempty_selection() {
+            return false;
+        }
+        self.selection_screen_rect()
+            .map(|(rx, ry, rw, rh)| x >= rx && x <= rx + rw && y >= ry && y <= ry + rh)
+            .unwrap_or(false)
+    }
+
+    /// 开始原生「按下拖动扩展选区」：锚点与活动端均落在按下处（后续移动只推活动端）。
+    pub fn start_drag_selection(&mut self, x: f32, y: f32, render: &mut dyn Render) {
+        self.set_cursor_from_click(x, y, render);
+        let pos = (self.cursor_line, self.cursor_col);
+        self.sel_start = Some(pos);
+        self.sel_end = Some(pos);
+        self.is_dragging = true;
+    }
+
+    /// 拖动中扩展选区（仅推活动端）。返回是否发生变化（需重绘）。
+    pub fn update_drag_selection(&mut self, x: f32, y: f32, render: &mut dyn Render) -> bool {
+        if self.dnd_geom.borrow().is_none() {
+            // 尚未渲染过：就地按同一口径补一次几何捕获，保证首次拖动也能反算落点。
+            let char_w = render.get_text_width_font("0", self.font_size, &self.font_family, false, false);
+            let digits = self.text.split('\n').count().max(1).to_string().len() as f32;
+            let gutter_w = if self.show_line_numbers { digits * char_w + self.font_size } else { 0.0 };
+            let lh = self.eff_line_height();
+            self.capture_dnd_geom(char_w, self.x + gutter_w, lh);
+        }
+        let Some(pos) = self.caret_at_cached(x, y) else {
+            return false;
+        };
+        if self.sel_end == Some(pos) {
+            return false;
+        }
+        self.sel_end = Some(pos);
+        self.cursor_line = pos.0;
+        self.cursor_col = pos.1;
+        self.current_line = pos.0;
+        true
+    }
+
+    /// 结束拖动扩展选区：返回选中的文本（空选区则清选区并返回 `None`）。
+    pub fn end_drag_selection(&mut self) -> Option<String> {
+        self.is_dragging = false;
+        if self.has_nonempty_selection() {
+            self.get_selected_text()
+        } else {
+            self.clear_selection();
+            None
+        }
+    }
+
     fn draw_rect(render: &mut dyn Render, x: f32, y: f32, w: f32, h: f32, color: Color) {
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -687,6 +1016,125 @@ impl Code {
 }
 
 impl Widget for Code {
+    // ===== M15·B4 残余：文字选区拖拽（TextArea/Input 同法，等宽多行版）=====
+
+    /// 仅当按下落在非空选区内时才是拖拽源（携带选区文本）；区外/无选区交原生拖动扩展选区。
+    fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        if !self.has_nonempty_selection() {
+            return None;
+        }
+        let rect = self.selection_screen_rect()?;
+        if !(x >= rect.0 && x <= rect.0 + rect.2 && y >= rect.1 && y <= rect.1 + rect.3) {
+            return None;
+        }
+        let text = self.get_selected_text()?;
+        Some((pos_to_index(self.sel_start?), text, rect))
+    }
+
+    fn drag_item_any(&self, _index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.get_selected_text().map(|s| Box::new(s) as Box<dyn std::any::Any + Send + Sync>)
+    }
+
+    /// 落点插入位：把 `(x,y)` 用缓存等宽几何反算成 `(行, 列)` 再编码为总线索引；框外/未就绪则 `None`。
+    fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        self.caret_at_cached(x, y).map(pos_to_index)
+    }
+
+    /// 插入指示线：落点光标处一条 2px 竖线（该行行高）。
+    fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let (cx, cy, ch) = self.caret_screen(index_to_pos(index))?;
+        Some((cx - 1.0, cy, 2.0, ch))
+    }
+
+    /// 边缘自动滚动：拖拽悬停上/下缘时按一个行高步进纵向滚动。
+    fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return false;
+        }
+        let edge = 24.0;
+        let lh = self.eff_line_height();
+        let before = self.scroll_y;
+        if y < self.y + edge {
+            self.scroll_y = (self.scroll_y - lh).max(0.0);
+        } else if y > self.y + self.height - edge {
+            self.scroll_y = (self.scroll_y + lh).min(self.max_scroll());
+        } else {
+            return false;
+        }
+        (self.scroll_y - before).abs() > 0.01
+    }
+
+    fn dnd_requires_item_source(&self) -> bool {
+        true
+    }
+
+    fn dnd_accepts_text(&self) -> bool {
+        true
+    }
+
+    /// 同源移动：把当前选区文本搬到落点光标处。落点落在选区内/紧贴视为不动（交应用侧 `@drop`）。
+    /// 删选区后落点需按 `(行, 列)` 位移校正（三分支）。
+    fn dnd_auto_drop(&mut self, _src_index: Option<usize>, x: f32, y: f32) -> DndAuto {
+        if self.readonly {
+            return DndAuto::Ignored;
+        }
+        let Some(text) = self.get_selected_text() else {
+            return DndAuto::Ignored;
+        };
+        let Some(caret) = self.caret_at_cached(x, y) else {
+            return DndAuto::Ignored;
+        };
+        let Some((s, e)) = self.sel_ordered() else {
+            return DndAuto::Ignored;
+        };
+        if caret >= s && caret <= e {
+            return DndAuto::Ignored;
+        }
+        // 删选区使起点及其后的坐标整体前移，据此校正落点；落点在选区之前则不受影响。
+        let new_caret = if caret >= e {
+            if caret.0 == e.0 && s.0 == e.0 {
+                // 同行选区、落点在其右侧：仅列前移选区字符数。
+                (caret.0, caret.1 - (e.1 - s.1))
+            } else if caret.0 == e.0 {
+                // 跨行选区、落点在尾行尾侧：尾行余下部分并回首行，行号落到首行。
+                (s.0, s.1 + (caret.1 - e.1))
+            } else {
+                // 落点在选区下方：行号前移被合并的行数，列不变。
+                (caret.0 - (e.0 - s.0), caret.1)
+            }
+        } else {
+            caret
+        };
+        self.delete_selection();
+        self.cursor_line = new_caret.0;
+        self.cursor_col = new_caret.1;
+        self.insert_str(&text);
+        DndAuto::Restructured
+    }
+
+    /// 跨控件复制：在落点光标处插入拖来的文字（有选区先替换）。
+    fn dnd_insert_text(&mut self, text: &str, x: f32, y: f32) -> bool {
+        if self.readonly || text.is_empty() {
+            return false;
+        }
+        let Some(caret) = self.caret_at_cached(x, y) else {
+            return false;
+        };
+        self.clear_selection();
+        self.cursor_line = caret.0;
+        self.cursor_col = caret.1;
+        self.insert_str(text);
+        true
+    }
+
+    /// M15·B4 残余：文字拖拽落地后交回全文快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
+    fn dnd_text_snapshot(&self) -> Option<String> {
+        Some(self.text.clone())
+    }
+
     fn render(&self, render: &mut dyn Render) {
         let lh = self.eff_line_height();
         let font = Font::new(self.font_family.clone(), self.font_size);
@@ -715,12 +1163,18 @@ impl Widget for Code {
         let content_w = (self.width - gutter_w).max(0.0);
         let content_h = self.height;
 
+        // M15·B4 残余：每帧捕获等宽几何三标量，供 DnD 总线在交互期无 render 反算落点。
+        self.capture_dnd_geom(char_w, content_x, lh);
+
         // 裁剪到内容可视框，杜绝长行/多行溢出。
         render.push_clip(content_x as i32, self.y as i32, content_w.max(0.0) as u32, content_h.max(0.0) as u32);
 
         let first = ((self.scroll_y / lh).floor() as usize).min(nlines.saturating_sub(1));
         let visible = (content_h / lh).ceil() as usize + 1;
         let last = (first + visible).min(nlines);
+
+        // 逐行选区高亮所需的有序选区（等宽假设下直接由列号算像素宽，与光标竖线同一口径）。
+        let sel_range = self.sel_ordered();
 
         for idx in first..last {
             let line = self.expand_tabs(lines[idx]);
@@ -732,6 +1186,25 @@ impl Widget for Code {
                 render.pop_clip();
                 Self::draw_rect(render, self.x, top, self.width, lh, self.current_line_color);
                 render.push_clip(content_x as i32, self.y as i32, content_w.max(0.0) as u32, content_h.max(0.0) as u32);
+            }
+
+            // 选区高亮：跨行选区在每个相交行各画一段矩形（首/尾行取列边界，中间行整行）。
+            if let Some((s, e)) = sel_range {
+                if idx >= s.0 && idx <= e.0 {
+                    let col_from = if idx == s.0 { s.1 } else { 0 };
+                    let line_chars = line.chars().count();
+                    let col_to = if idx == e.0 { e.1 } else { line_chars };
+                    if col_to > col_from {
+                        let before: String = line.chars().take(col_from).collect();
+                        let before_w =
+                            render.get_text_width_font(&before, self.font_size, &self.font_family, false, false);
+                        let sel_w = (col_to - col_from) as f32 * char_w;
+                        Self::draw_rect(render, content_x + 4.0 + before_w, top, sel_w, lh, self.selection_color);
+                    } else if col_to == col_from && idx != s.0 && idx != e.0 {
+                        // 中间行恰为空行：整行高亮（保证选区在视觉上不“断链”）。
+                        Self::draw_rect(render, content_x + 4.0, top, char_w, lh, self.selection_color);
+                    }
+                }
             }
 
             // 逐 token 着色绘制（优先命中按行缓存，避免滚动/重绘每帧重复分词）。
@@ -1023,5 +1496,215 @@ mod tests {
         code.render(&mut render);
         // 至少背景 + 行号槽 + 若干行文字图元。
         assert!(render.draws >= 2);
+    }
+
+    // ==================== M15·B4 残余：文字选区与拖拽总线 ====================
+
+    use crate::component::widget::widget_trait::WidgetRegistry;
+    use crate::event::EventType;
+    use std::sync::{Arc, Mutex};
+
+    /// 构造一个可无 render 反算落点的可编辑 Code：等宽 char_w=8、行高 20、关闭行号槽
+    /// （内容区绝对 x = 组件 x）。落点 `(cx,cy)` → 行 `floor((cy-wy+scroll_y)/20)`、列 `round((cx-wx-4)/8)`。
+    /// `dnd_geom` 手播，绕过 render 测宽（宽 160 以免与同场景内另一个 Code 的命中区重叠）。
+    fn drag_code(text: &str, wx: f32, wy: f32) -> Code {
+        let mut code = Code::new(wx, wy, 160.0, 200.0);
+        code.readonly = false;
+        code.show_line_numbers = false;
+        code.line_height = 20.0;
+        code.text = text.to_string();
+        code.dnd_geom = RefCell::new(Some((8.0, wx, 20.0)));
+        code
+    }
+
+    /// 原生选区拖动基座：按下定位光标并锁定锚点 → 拖动只推活动端 → 抬起回读选中文字。
+    #[test]
+    fn native_drag_selection_roundtrip() {
+        let mut code = drag_code("abcdef", 0.0, 0.0);
+        let mut render = NoopRender::new();
+        code.start_drag_selection(20.0, 10.0, &mut render); // 列 2
+        assert_eq!(code.sel_start, Some((0, 2)));
+        assert_eq!(code.sel_end, Some((0, 2)));
+        assert!(code.is_dragging);
+        assert!(code.update_drag_selection(36.0, 10.0, &mut render), "活动端应推进并重绘");
+        assert!(!code.update_drag_selection(36.0, 10.0, &mut render), "同一落点不重复标脏");
+        assert_eq!(code.end_drag_selection().as_deref(), Some("cd"));
+        assert!(!code.is_dragging);
+        assert_eq!(code.get_selected_text().as_deref(), Some("cd"));
+    }
+
+    /// 跨行选区的取文与删除（删除后尾行余下部分并回首行前缀），以及多行插入的回算。
+    #[test]
+    fn multiline_selection_delete_and_insert() {
+        let mut code = drag_code("ab\ncd\nef", 0.0, 0.0);
+        code.sel_start = Some((0, 1));
+        code.sel_end = Some((2, 1));
+        assert_eq!(code.get_selected_text().as_deref(), Some("b\ncd\ne"));
+        assert!(code.delete_selection());
+        assert_eq!(code.text, "af");
+        assert_eq!((code.cursor_line, code.cursor_col), (0, 1));
+        assert!(!code.has_nonempty_selection(), "删除后选区作废");
+        // 光标处插入含换行文本：拆行后末段接回原行余下部分。
+        code.cursor_line = 0;
+        code.cursor_col = 1;
+        code.insert_str("XY\nZ");
+        assert_eq!(code.text, "aXY\nZf");
+        assert_eq!((code.cursor_line, code.cursor_col), (1, 1));
+    }
+
+    /// 命中：仅当按下落在非空选区内才报选区源，区外/无选区均不报。
+    #[test]
+    fn hit_drag_item_only_inside_selection() {
+        let mut code = drag_code("abcde", 0.0, 0.0);
+        code.sel_start = Some((0, 1));
+        code.sel_end = Some((0, 4)); // "bcd"，选区屏 x 范围 [12, 36]，行带 y∈[0,20]
+        let hit = Widget::hit_drag_item(&code, 20.0, 10.0).expect("区内应按为选区源");
+        assert_eq!(hit.1, "bcd");
+        assert_eq!(hit.0, pos_to_index((0, 1)));
+        assert!(Widget::hit_drag_item(&code, 4.0, 10.0).is_none(), "区外不报源");
+        assert!(Widget::hit_drag_item(&code, 20.0, 100.0).is_none(), "行带外不报源");
+        let code2 = drag_code("abcde", 0.0, 0.0);
+        assert!(Widget::hit_drag_item(&code2, 20.0, 10.0).is_none(), "无选区不报源");
+        assert!(!code.press_starts_text_drag(40.0, 10.0), "选区外按下不让位");
+        assert!(code.press_starts_text_drag(20.0, 10.0), "选区内按下让位给总线");
+    }
+
+    /// 同源移动：选区 "bcd" 拖到首部→"bcdae"，拖到尾部→"aebcd"（删后 `(行,列)` 位移校正）。
+    #[test]
+    fn same_widget_move_forward_and_backward() {
+        let mut code = drag_code("abcde", 0.0, 0.0);
+        code.sel_start = Some((0, 1));
+        code.sel_end = Some((0, 4));
+        assert_eq!(Widget::dnd_auto_drop(&mut code, None, 4.0, 10.0), DndAuto::Restructured);
+        assert_eq!(code.text, "bcdae");
+        assert!(code.sel_start.is_none() && code.sel_end.is_none(), "移动后应清选区");
+
+        let mut code2 = drag_code("abcde", 0.0, 0.0);
+        code2.sel_start = Some((0, 1));
+        code2.sel_end = Some((0, 4));
+        assert_eq!(Widget::dnd_auto_drop(&mut code2, None, 44.0, 10.0), DndAuto::Restructured);
+        assert_eq!(code2.text, "aebcd");
+    }
+
+    /// 同源移动（跨行）：选区跨两行拖到下方行，行号前移被合并的行数。
+    #[test]
+    fn same_widget_move_across_lines() {
+        // "ab\ncd\nef"，选区 (0,1)-(1,1) = "b\nc"，拖到第三行行尾（行 2、列 2 = x 20）
+        let mut code = drag_code("ab\ncd\nef", 0.0, 0.0);
+        code.sel_start = Some((0, 1));
+        code.sel_end = Some((1, 1));
+        assert_eq!(Widget::dnd_auto_drop(&mut code, None, 20.0, 50.0), DndAuto::Restructured);
+        // 删后剩 "ad\nef"；落点行 2-1=1、列 2（行 "ef" 末）→ 在此插 "b\nc" 拆为 "efb" 与新行 "c"。
+        assert_eq!(code.text, "ad\nefb\nc");
+    }
+
+    /// 落点落在选区内部→自我移动无意义，不接管（交应用侧 `@drop`）。
+    #[test]
+    fn same_widget_drop_inside_selection_is_ignored() {
+        let mut code = drag_code("abcde", 0.0, 0.0);
+        code.sel_start = Some((0, 1));
+        code.sel_end = Some((0, 4));
+        assert_eq!(Widget::dnd_auto_drop(&mut code, None, 20.0, 10.0), DndAuto::Ignored); // 列 2 在 [1,4] 内
+        assert_eq!(code.text, "abcde", "不接管时文本不动");
+    }
+
+    /// 跨控件插入（复制）：在落点光标处插入拖来的文字（多行目标按行定位）。
+    #[test]
+    fn cross_widget_insert_at_caret() {
+        let mut code = drag_code("X\nY", 200.0, 0.0); // 内容区绝对 x = 200
+        assert!(Widget::dnd_insert_text(&mut code, "bcd", 212.0, 10.0), "应插入并返回需重绘");
+        assert_eq!(code.text, "Xbcd\nY");
+        assert!(Widget::dnd_accepts_text(&code));
+        assert_eq!(Widget::drop_index_at(&code, 212.0, 30.0).map(index_to_pos), Some((1, 1)));
+    }
+
+    /// 只读保护：既不同源移动也不同跨控件插入。
+    #[test]
+    fn readonly_blocks_text_drag() {
+        let mut code = drag_code("abcde", 0.0, 0.0);
+        code.readonly = true;
+        code.sel_start = Some((0, 1));
+        code.sel_end = Some((0, 4));
+        assert_eq!(Widget::dnd_auto_drop(&mut code, None, 4.0, 10.0), DndAuto::Ignored);
+        assert!(!Widget::dnd_insert_text(&mut code, "zz", 4.0, 10.0));
+        assert_eq!(code.text, "abcde");
+    }
+
+    /// 边缘自动滚动：悬停下/上缘按一个行高步进，中部不动。
+    #[test]
+    fn edge_scroll_steps_by_line() {
+        let mut code = drag_code(&(0..40).map(|i| format!("l{}", i)).collect::<Vec<_>>().join("\n"), 0.0, 0.0);
+        assert!(code.drag_edge_scroll(20.0, 195.0), "下缘应向下滚一行");
+        assert_eq!(code.scroll_y, 20.0);
+        assert!(!code.drag_edge_scroll(20.0, 100.0), "中部不滚");
+        assert!(code.drag_edge_scroll(20.0, 5.0), "上缘应向上滚一行");
+        assert_eq!(code.scroll_y, 0.0);
+        assert!(!code.drag_edge_scroll(1000.0, 5.0), "框外不滚");
+    }
+
+    /// 总线端到端·同源移动：只写 `draggable` 也能拖选区就地搬运；Restructured 不入模型回写队。
+    #[test]
+    fn bus_same_widget_drag_release_moves() {
+        let mut reg = WidgetRegistry::new();
+        let mut code = drag_code("abcde", 0.0, 0.0);
+        code.sel_start = Some((0, 1));
+        code.sel_end = Some((0, 4));
+        let ptr: crate::component::widget::widget_trait::WidgetPtr =
+            Arc::new(Mutex::new(Box::new(code) as Box<dyn Widget>));
+        reg.insert(40, ptr.clone());
+        reg.set_drag_caps(40, true, false);
+
+        reg.drag_begin_at(20.0, 10.0); // 落在选区内
+        assert_eq!(reg.drag_source(), Some(40));
+        let _ = reg.drag_move_events(4.0, 10.0); // 越过阈值→激活
+        let evs = reg.drag_release_events(4.0, 10.0);
+        assert!(evs.iter().any(|e| e.event_type == EventType::Drop), "同源应发 Drop");
+        // M15·B4 残余：落地后总线按快照补发 `@input`（与逐键输入同一条绑定链路），且排在 Drop 之后。
+        let drop_at = evs.iter().position(|e| e.event_type == EventType::Drop).unwrap();
+        let input = evs.iter().find(|e| e.event_type == EventType::Input).expect("同源移动应补发 @input");
+        assert!(
+            evs.iter().position(|e| e.event_type == EventType::Input).unwrap() > drop_at,
+            "@input 须排在 Drop 之后"
+        );
+        assert_eq!(input.widget_id, 40);
+        assert_eq!(input.value.as_ref().and_then(|v| v.as_str()), Some("bcdae"), "@input 携拖拽后全文");
+
+        let after = ptr.lock().unwrap().as_any().downcast_ref::<Code>().unwrap().text.clone();
+        assert_eq!(after, "bcdae");
+        assert!(reg.take_dnd_reorder().is_none(), "文字移动为 Restructured，不入模型回写队");
+    }
+
+    /// 总线端到端·跨控件复制：源 A 选区拖到目标 B（`drop-target`）→ B 插入、A 不变。
+    #[test]
+    fn bus_cross_widget_drag_release_copies() {
+        let mut reg = WidgetRegistry::new();
+        let mut a = drag_code("abcde", 0.0, 0.0);
+        a.sel_start = Some((0, 1));
+        a.sel_end = Some((0, 4));
+        let pa: crate::component::widget::widget_trait::WidgetPtr =
+            Arc::new(Mutex::new(Box::new(a) as Box<dyn Widget>));
+        reg.insert(41, pa.clone());
+        reg.set_drag_caps(41, true, false);
+
+        let b = drag_code("X\nY", 200.0, 0.0);
+        let pb: crate::component::widget::widget_trait::WidgetPtr =
+            Arc::new(Mutex::new(Box::new(b) as Box<dyn Widget>));
+        reg.insert(42, pb.clone());
+        reg.set_drag_caps(42, false, true); // 仅为落点
+
+        reg.drag_begin_at(20.0, 10.0);
+        let _ = reg.drag_move_events(212.0, 10.0);
+        let evs = reg.drag_release_events(212.0, 10.0); // 落在 B 行 0 列 1
+        let drop = evs.iter().find(|e| e.event_type == EventType::Drop).expect("跨控件应发 Drop");
+        assert_eq!(drop.widget_id, 42);
+        // M15·B4 残余：跨控件复制同样补发 `@input`，且挂**目标**控件 id。
+        let input = evs.iter().find(|e| e.event_type == EventType::Input).expect("跨控件复制应补发 @input");
+        assert_eq!(input.widget_id, 42);
+        assert_eq!(input.value.as_ref().and_then(|v| v.as_str()), Some("Xbcd\nY"));
+
+        let bt = pb.lock().unwrap().as_any().downcast_ref::<Code>().unwrap().text.clone();
+        let at = pa.lock().unwrap().as_any().downcast_ref::<Code>().unwrap().text.clone();
+        assert_eq!(bt, "Xbcd\nY", "目标应收到副本");
+        assert_eq!(at, "abcde", "源不变（复制）");
     }
 }

@@ -295,6 +295,19 @@ pub struct AllComponents {
     pub tree_data: AcTreeData,
     /// Table 演示数据
     pub table_data: Vec<AcTableData>,
+    /// M15·B2 拖拽重排演示数据（List/Tree/Table 各一份，与常规演示解耦）：
+    /// 拖动换序由框架自动接管并回写这三个字段，模型始终是权威源（resize 重建后仍是拖好的序）。
+    pub dnd_list_data: Vec<AcListItem>,
+    /// M15·B2 Tree 根层拖拽重排演示数据（Vec 根列表 ↔ Tree 根层一一对应）
+    pub dnd_tree_data: Vec<AcTreeData>,
+    /// M15·B2 Table 行拖拽重排演示数据
+    pub dnd_table_data: Vec<AcTableData>,
+    /// M15·B3 OS 文件拖放回显（`{{dnd_drop_status}}` 绑定）：拖入区域的 `@drop` 回调写入路径列表
+    pub dnd_drop_status: String,
+    /// M15·C2 跨组件拖放演示数据（左侧文件树：拖节点到右侧 Tab 打开 / 分屏打开）
+    pub c2_tree_data: Vec<AcTreeData>,
+    /// M15·C2 拖放打开回显（`{{c2_open_status}}` 绑定）
+    pub c2_open_status: String,
     /// Table 自定义列样式演示数据
     pub styled_data: Vec<AcStyledData>,
     /// Table 横向滚动 + 锁定列演示数据（列总宽超出表格宽度）
@@ -468,6 +481,38 @@ impl AllComponents {
             self.list_data.push(AcListItem::new(n));
         }
 
+        // M15·B2 拖拽重排演示数据：行序可拖，拖完由框架回写模型（无需应用侧 `@drop` 手写）
+        for n in ["拖我换位 · Row 1", "拖我换位 · Row 2", "拖我换位 · Row 3", "拖我换位 · Row 4"] {
+            self.dnd_list_data.push(AcListItem::new(n));
+        }
+        self.dnd_tree_data = vec![
+            AcTreeData::new(1, "根节点 Alpha（可拖）").with_children(vec![
+                AcTreeData::new(11, "子节点（拖它不接管）"),
+                AcTreeData::new(12, "子节点（拖它不接管）"),
+            ]),
+            AcTreeData::new(2, "根节点 Bravo（可拖）"),
+            AcTreeData::new(3, "根节点 Charlie（可拖）"),
+            AcTreeData::new(4, "根节点 Delta（可拖）"),
+        ];
+        for (name, age, city, status) in [
+            ("张三", 28, "北京", "在职"),
+            ("李四", 35, "上海", "在职"),
+            ("王五", 22, "深圳", "离职"),
+            ("赵六", 41, "杭州", "在职"),
+        ] {
+            self.dnd_table_data.push(AcTableData::new(name, age, city, status));
+        }
+
+        // M15·C2 跨组件拖放演示数据（模拟项目文件树：拖到右侧 Tab 即打开 / 分屏打开）
+        self.c2_tree_data = vec![
+            AcTreeData::new(1, "src").with_children(vec![
+                AcTreeData::new(11, "main.rs"),
+                AcTreeData::new(12, "view.ui"),
+            ]),
+            AcTreeData::new(2, "Cargo.toml"),
+            AcTreeData::new(3, "README.md"),
+        ];
+
         // Tree 演示数据（节点图标：同一层各节点可用不同图片，均取自 assets/image 下的图）
         self.tree_data = AcTreeData::new(1, "根节点")
             .with_icon("assets/image/yingwu.png")
@@ -607,6 +652,8 @@ impl AllComponents {
         self.float_shown = false;
         self.float_visible_status = "悬浮窗：隐藏".to_string();
         self.menu_toolbar_status = "未触发".to_string();
+        self.dnd_drop_status = "（把文件从资源管理器拖进本区域松手试试）".to_string();
+        self.c2_open_status = "（把左侧树节点拖到右侧标签页试试：四缘=分屏打开）".to_string();
         self.speed_dial_status = "未触发".to_string();
         self.speed_dial_shown = false;
         self.drawer_name = String::new();
@@ -955,6 +1002,95 @@ impl AllComponents {
     async fn on_tab_add(&mut self, event: &Event) {
         let idx = event.item_index.map(|i| i.to_string()).unwrap_or_default();
         debug!("[AllComponents] Tab @add -> index={} title={:?}", idx, event.item_data);
+    }
+
+    /// M15·B3 OS 文件拖放：桌面从资源管理器把文件拖进 `id="ac_drop_zone"` 区域松手，
+    /// 框架合并一批 `DroppedFile` 后向声明了 `drop-target` 的落点派发 `@drop`。事件同时携
+    /// 两种形态：`item_data`（换行拼接的路径文本）与 `item_data_any`（`Vec<String>`，优先取后者）。
+    #[callback]
+    async fn on_ac_file_drop(&mut self, event: &Event) {
+        let files: Vec<String> = event
+            .item_data_any
+            .as_ref()
+            .and_then(|a| a.downcast_ref::<Vec<String>>())
+            .cloned()
+            .or_else(|| {
+                event
+                    .item_data
+                    .as_ref()
+                    .map(|s| s.split('\n').filter(|p| !p.is_empty()).map(|p| p.to_string()).collect())
+            })
+            .unwrap_or_default();
+        debug!("[AllComponents] OS 文件拖放 @drop -> {:?}", files);
+        self.dnd_drop_status = if files.is_empty() {
+            "已收到 @drop，但未带文件路径".to_string()
+        } else {
+            format!("拖入 {} 个文件：{}", files.len(), files.join("  |  "))
+        };
+    }
+
+    /// M15·C2 跨组件拖放打开：把左侧树节点拖到右侧 `ac_c2_tab`（`drop-target` + `@drop`）。
+    ///
+    /// 源（Tree）≠ 落点（Tab）→ 框架不自动接管，`Drop` 路由到落点、携被拖行的原结构体快照
+    /// （可 downcast 回 [`AcTreeData`]）与 `value="x,y"` 落点坐标。应用侧两种语义一行完成：
+    /// 先 `add_page` 追加新标签，再按 `drag_split_intent` 判内容区四缘（各 25%）——命中缘即
+    /// `move_tab_to_split` 把新页拆入副栏（=分屏打开），落在标签条 / 中间区则仅普通打开并选中。
+    #[callback]
+    async fn on_ac_c2_open(&mut self, event: &Event) {
+        use huiyu_gui::core::component::widget::tab::{SplitZone, TabControl};
+        let title = event
+            .item_data_any
+            .as_ref()
+            .and_then(|any| any.downcast_ref::<AcTreeData>())
+            .map(|node| node.name.clone())
+            .or_else(|| event.item_data.clone())
+            .unwrap_or_default();
+        if title.is_empty() {
+            self.c2_open_status = "已收到 @drop，但未带树节点数据".to_string();
+            return;
+        }
+        // 总线以 `value="x,y"` 携带释放坐标（见 DragCoordinator::build）
+        let (x, y) = event
+            .value
+            .as_ref()
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .map(|s| {
+                let mut it = s.split(',');
+                let px = it.next().and_then(|p| p.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                let py = it.next().and_then(|p| p.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                (px, py)
+            })
+            .unwrap_or((0.0, 0.0));
+        let mut hit = false;
+        let mut zone: Option<SplitZone> = None;
+        let mut main_pages = 0usize;
+        let mut split_pages = 0usize;
+        global_api::with_tab_by_id("ac_c2_tab", |tab: &mut TabControl| {
+            hit = true;
+            // 四缘意图按当前几何求（加页不改内容区矩形）
+            let intent = tab.drag_split_intent(x, y);
+            let index = tab.add_page(&title);
+            match intent {
+                Some(z) if z != SplitZone::Center && tab.move_tab_to_split(index, z) => zone = Some(z),
+                _ => tab.selected_index = index,
+            }
+            main_pages = tab.get_page_count();
+            split_pages = tab.split_page_titles().len();
+        });
+        self.c2_open_status = if !hit {
+            "未命中 id=ac_c2_tab 的 Tab（请确认在「标签页 Tab」分类页）".to_string()
+        } else {
+            match zone {
+                Some(z) => format!(
+                    "分屏打开「{}」→ 副栏（{:?}）：主栏 {} 页 / 副栏 {} 页（点副栏迷你标签上的 × 合回）",
+                    title, z, main_pages, split_pages
+                ),
+                None => format!(
+                    "新标签打开「{}」：主栏 {} 页（拖到内容区四缘可分屏打开）",
+                    title, main_pages
+                ),
+            }
+        };
     }
 
     /// TabTemplate 演示：按 DSL `id="tpl_tab"` 定位示例 Tab，运行时切换标签栏方位（tab_position）。
@@ -1587,6 +1723,12 @@ pub struct AcDrawer;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDrawer {}
 
+/// 片段：代码编辑器 Code（语法高亮/行号/只读 + M15·B4 残余的选区拖拽）
+#[view("ui/ac/code_editor.ui")]
+pub struct AcCodeEditor;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcCodeEditor {}
+
 /// 片段：画布
 #[view("ui/ac/canvas.ui")]
 pub struct AcCanvas;
@@ -1963,6 +2105,7 @@ mod tests {
             "ui/ac/speed_dial",
             "ui/ac/float_layout",
             "ui/ac/drawer",
+            "ui/ac/code_editor",
         ];
         for name in names {
             assert!(global_api::create_view(name).is_some(), "view '{}' not registered", name);

@@ -229,8 +229,28 @@ async fn on_input_focus(&mut self) {
 | `insert_char(c)` / `backspace()` / `delete()` | 文本编辑；有非空选区时先删选区 |
 | `is_readonly` / `is_disabled` | 只读仍聚焦但拦截输入；禁用不响应点击、不触发 `@focus` |
 
+## 文字选区拖拽（框架自动接管，M15·B4 残余）
+
+给 `Input` 同时声明 `draggable: true` 与 `drop-target: true`，选中的文字即是一枚可拖项，零 `@drop` 代码：
+
+```qml
+Input { value: "选中几个字拖一下试试" draggable: true drop-target: true width: 320px }
+Input { placeholder: "把左侧选中的文字拖进来 → 复制插入" draggable: true drop-target: true width: 320px }
+```
+
+- **拖到本框内别处** = 就地移动（删原选区→按位移校正落点）；**拖到另一个文本框** = 在落点光标处复制插入（源不变）。
+- **让位规则**：只有按下落在**已有非空选区**内才起拖；落在选区外的按下仍走原生「拖动扩展选区」，两套拖动自动让位。
+- **只读保护**：`readonly` 的框既不被移动也不接受复制插入；与 `TextArea` / `RichEditor` / `Code` 共用同一套总线钩子，语义逐字一致。
+- 移动/复制落地后框架都会**补发 `@input`**（载荷为拖拽后的全文），与逐键输入走同一条链路。该事件是模型同步的
+  **唯一入口**：`Input` / `TextArea` 靠它把变更推回视图字段（释放收尾时的 `sync_bindings_to_view` 随后按控件当前
+  文本完成「模型→视图」校正）；`Code` **不在** `get_input_bindings` 的反向回写名单里，只能靠这条 `@input` 回调写回。
+
+坐标反算靠**渲染期**缓存的单行逐字符前缀宽（`Input` 是 `TextArea.cached_layout` 的一维版），故拖拽命中依赖该控件至少渲染过一帧。
+完整机制见 [拖拽与放置 dragDrop](drag_drop.md)；可运行演示见示例应用 `ac/input` 页底部的双框拖拽段。
+
 ## 相关组件
 
 - [Textarea 文本域](textarea.md)
+- [代码编辑器 code](code.md)
 - [Select 选择器](select.md)
 - [Radio 单选框](radio.md)

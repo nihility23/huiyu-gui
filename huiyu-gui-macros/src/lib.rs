@@ -1240,6 +1240,38 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
+    // M15·B2：为每个 Vec<T> 字段生成 reorder_field_items 的 match arm（同源拖拽重排回写模型）。
+    // 识别口径与 get_any_vec_arms 严格一致：Select 选项字段与非 Vec 字段返回 false，不参与重排。
+    let reorder_vec_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+        let field_name_str = field_name.to_string();
+        let ty_str = quote!(#field_type).to_string();
+
+        let inner_ty = ty_str
+            .strip_prefix("Vec <").or_else(|| ty_str.strip_prefix("Vec<"))
+            .and_then(|s| s.strip_suffix('>').or_else(|| s.strip_suffix(" >")))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let is_select_option_type = !inner_ty.is_empty()
+            && (inner_ty.contains("Option") || inner_ty.contains("Sel") || inner_ty.contains("Select"));
+
+        if is_select_option_type || !(ty_str.contains("Vec <") || ty_str.contains("Vec<")) {
+            return quote! {
+                #field_name_str => false,
+            };
+        }
+        quote! {
+            #field_name_str => {
+                if from == to || from >= self.#field_name.len() || to >= self.#field_name.len() {
+                    return false;
+                }
+                let item = self.#field_name.remove(from);
+                self.#field_name.insert(to, item);
+                true
+            }
+        }
+    }).collect();
+
     // get_field_as_table_items: 对 Vec<T> 字段逐元素直接映射为 TableItemData。
     // 每个 T 经 FieldAccessor 生成的 FieldGettable blanket impl 已实现 TableItemData，
     // 可按列 field 名（name/age/city…）读取字段值。
@@ -1504,6 +1536,14 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 match name {
                     #(#get_table_items_arms)*
                     _ => None,
+                }
+            }
+
+            // M15·B2 同源拖拽重排回写模型：把 Vec<T> 字段的 from 行移到 to 行。
+            fn reorder_field_items(&mut self, name: &str, from: usize, to: usize) -> bool {
+                match name {
+                    #(#reorder_vec_arms)*
+                    _ => false,
                 }
             }
 

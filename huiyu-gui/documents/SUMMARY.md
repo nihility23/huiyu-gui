@@ -9,6 +9,7 @@
 
 - [组件工厂 widget_factory](widget_factory.md)
 - [运行期权限 permissions](permissions.md)
+- [拖拽与放置 dragDrop](drag_drop.md)
 - [include 引入](include.md)
 - [颜色表示 color](color.md)
 - [属性动画 propertyAnimation](property_animation.md)
@@ -43,6 +44,7 @@
 - [输入框 input](input.md)
 - [数字输入框 inputNumber](input_number.md)
 - [多行文本 textarea](textarea.md)
+- [代码编辑器 code](code.md)
 - [下拉选择 select](select.md)
 - [级联选择 cascader](cascader.md)
 - [下拉树选择 treeSelect](tree_select.md)

@@ -2,6 +2,7 @@
 # 由 assets/ui/main.ui 的 TabPage「设计器」通过 Include 在编译期展开烤入；交互见 WorkbenchView。
 # 结构：左控件库 | 中画布(顶部工具条 + preview_slot 实时预览) | 右属性检查器 + 对象层级。
 # 预览区由运行期 global_api::update_region("preview_slot", 片段) 实时重排，无需重编。
+# M15·C1：控件库 List 声明 draggable，preview_slot 声明 drop-target + @drop —— 行拖到预览区即追加节点。
 HLayout {
     width: match_parent
     height: match_parent
@@ -19,6 +20,7 @@ HLayout {
             item-height: 30px
             data: {{palette}}
             hover-bg-color: #2d2d31
+            draggable: true
             @click: "add_design_node"
             ListItemLayout {
                 HLayout { width: match_parent height: 30px padding-left: 6px v-align: center
@@ -46,6 +48,8 @@ HLayout {
             height: 0
             weight: 1
             background-color: #f0f2f5
+            drop-target: true
+            @drop: "on_palette_drop"
             VLayout { width: match_parent height: wrap_content space: 8px padding: 16px
                 Label { text: {{designer_hint}} font-size: 13px color: #8a8a95 width: match_parent height: wrap_content multiline: true }
             }

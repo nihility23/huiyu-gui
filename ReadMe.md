@@ -73,6 +73,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 表单 | `InputNumber` | — | 数字输入（`Input` 别名；范围 / 步进与失焦归一化） | [input_number.md](huiyu-gui/documents/input_number.md)             |
 | 表单 | `TextArea` | — | 多行文本输入 | [textarea.md](huiyu-gui/documents/textarea.md)                     |
 | 表单 | `RichEditor` | — | 富文本编辑（自绘工具栏与样式模型，别名 `RichText`） | [richtext.md](huiyu-gui/documents/richtext.md)                     |
+| 表单 | `Code` | — | 代码编辑器（语法高亮 rust/ui/toml、行号、只读；**默认只读**，等宽字体） | [code.md](huiyu-gui/documents/code.md)                     |
 | 表单 | `CheckBox` | — | 单个多选控件 | [checkbox.md](huiyu-gui/documents/checkbox.md)                     |
 | 表单 | `Radio` / `RadioGroup` | `Radio` / `Option` | 单选组 | [radio.md](huiyu-gui/documents/radio.md)                           |
 | 表单 | `Select` | `Option` | 下拉选择，支持 filterable | [select.md](huiyu-gui/documents/select.md)                         |
@@ -1535,6 +1536,11 @@ Box {
 
 运行期可绑：`draggable: {{item_draggable}}`（模型字段为 `bool`/字符串时都识别为真值）。
 
+> **同源组件可省 `drop-target`**：`Tab` / `List` / `Tree` / `Table` 把自己声明为**默认落点**
+> （`dnd_self_target_default()`），只写 `draggable: true` 即得「拖起自身项 → 放回自身」的重排/分屏，
+> 无需落点属性、无需 `@drop` 回写代码（见 §6.11.7）。`drop-target` 只在**跨组件**拖放（把 A 的项放进 B）
+> 或需要接收 **OS 文件拖放**时才要写。
+
 #### 6.11.3 回调签名
 
 DnD 回调与普通事件回调同规格——按 DSL 里 `@事件名: "方法名"` 匹配到 `#[callback] async fn`，从 `Event` 读坐标：
@@ -1619,10 +1625,22 @@ async fn on_drop(&mut self, event: &Event) {
 - **边缘自动滚动**：光标悬停可滚动落点（List/Tree/Table/ScrollView/Tab 标签条）上/下（或左/右）边缘带内时，随每次
   移动步进滚动一小格，边拖边滚。
 - **幽灵影像**：Active 时在 Overlay 层随光标绘制被拖行/标签的半透明影像。
-- **已交付**：事件族 + `DragCoordinator` 阈值状态机 + 注册表总线四挂点 + `draggable`/`drop-target` DSL 双路径 +
-  容器内部下钻 + List/Tree/Table 行级协议 + Tab 标签头 reorder + 插入指示线 + 边缘自动滚动 + 幽灵影像。
+- **已交付（A 组基座 + B 组同源接管 + C 组跨组件编排）**：事件族 + `DragCoordinator` 阈值状态机 + 注册表总线四挂点 + `draggable`/`drop-target` DSL 双路径 +
+  容器内部下钻 + List/Tree/Table 行级协议 + Tab 标签头 reorder + 插入指示线 + 边缘自动滚动 + 幽灵影像；
+  **Tab 同源排序与内容区四缘分屏**（B1）、**List/Tree/Table 同源行重排 + 视图模型回写通道**（B2）、
+  **OS 跨应用文件拖放进窗口**（B3，仅桌面）、**TextArea/RichEditor 文字选区同源移动 + 跨控件复制**（B4）、
+  **Input / Code 同法接入**（B4 残余，四个文本控件共用一套总线钩子）——详见 §6.11.7。
+  C 组已落地：**容器内层子件的 DnD 能力位登记**（C0，按 id 下钻寻址）、**设计器组件箱拖进画布即打开**（C1）、
+  **项目树文件行拖进编辑区标签条打开**（C2）、**可停靠面板把手**（C3，`layer-dock`/`layer-strip`）——详见 §6.11.8。
 - **登记后续（尚不可用）**：
-  - **OS 跨应用文件拖放**（拖文件进窗口，B3）与 **Tab 分屏**（B1）等组件级交互，属需真机验收的后续里程碑。
+  - **B1 残余**：把标签**拖出窗口**成浮顶层窗、副栏迷你标签条内的页**起拖**（当前副栏页只能靠 × 合回）；
+  - **B2 残余**：Tree 拖拽**改父子层级**、Table 行拖到表头做**列分组**；
+  - **B3 残余**：把内容**拖出到 OS**（写剪贴板/拖文件出去）只做「只进不出」；Web / Android 平台未派发文件拖放事件；
+  - **C2 残余**：设计器编辑区为**带外共享 `Code`**（`editor_tabs` 只是 34px 标签带、无内容区），故「拖到内容区四缘=分屏打开」
+    在工作台尚未接通；该形态的**内容型 Tab** 版本已在示例页 `ac/tab` 实装，编辑区容器化后可直接复用一行回调；
+  - **C3 残余**：常驻层换边只改锚位、**不做跨层吸附/嵌套停靠**；竖排条带拖到 `Top/Bottom` 需配套横排朝向的 `.ui`。
+
+> 跨切面语义（能力属性/事件族/自动接管/模型回写/OS 拖放）的组件文档口径见 [拖拽与放置 dragDrop](huiyu-gui/documents/drag_drop.md)。
 
 #### 6.11.6 实现链路（源码）
 
@@ -1637,12 +1655,116 @@ async fn on_drop(&mut self, event: &Event) {
 - **能力位来源**：`set_drag_caps`/`set_draggable`/`set_drop_target`；静态路径在 `widget_factory.rs` `create_widget` 臂读
   `draggable`/`drop-target`（`AttrValue::Bool`/`String` truthy），运行期路径在 `widget_trait.rs` `set_widget_attr` 顶部拦截（这两个是
   注册表级能力位、不下发组件）。`drop_widgets`/`clear` 会联动清理集合并复位状态机。
+  常驻层把手属性 `layer-dock`/`layer-strip`（C3）走**同一双路径**，登记进 `WidgetRegistry::layer_handles`（见 §6.11.8）。
 - **行级能力协议**（`widget_trait.rs::Widget`，默认全 `None`/`false`，零回归）：`hit_drag_item`/`drag_item_any`/`drop_index_at`/
   `drag_insert_rect`/`drag_edge_scroll`/`has_drag_inner`/`drag_inner_hit`。List/Tree/Table/Tab 覆写前五个，ScrollView/Tab 覆写
   `has_drag_inner`+`drag_inner_hit`（交出命中内部子件与内容空间偏移 `(dx,dy)`）。总线 `resolve_drag_item`/`resolve_drop_index`/
   `resolve_drop_hint`/`edge_scroll` 先取顶层自身行级，再经 `drag_inner_hit` 下钻并按 `(dx,dy)` 折算喂内层。
 - **视觉增强**：`WidgetRegistry` 新增 `drag_ghost`/`drag_source_any`/`drag_insert_rect` 字段，`render_overlays` 在 `drag.is_active()`
   时绘插入指示线 + 幽灵影像；`drag_move_events` 刷新插入线与驱动边缘自动滚动并标脏，`drag_release_events`/`drag_cancel_events` 复位。
+
+#### 6.11.7 框架自动接管、模型回写与 OS 文件拖放（B 组）
+
+**同源自动接管**：抬起时，总线先解析「实际处理放置的组件」的注册指针（`resolve_takeover_handler`：候选为注册落点 +
+坐标命中的任意顶层），**仅当它与拖拽源是同一组件**（`Arc::ptr_eq`）才问该组件要不要就地处理（`dnd_auto_drop`）；
+返回 `DndAuto::{Ignored, Reordered{from,to}, Restructured}`。跨组件拖放（源≠落点）**一律不接管**，落点语义全权交应用侧
+`@drop`——框架不知道目标组件该怎么消化这枚数据。`@drop` 回调在接管后照旧派发。
+
+接管后的索引统一按「移除前插入位」口径换算：`to = if insert > from { insert - 1 } else { insert }`，越界或 `to == from` 视为 `Ignored`。
+
+| 组件 | 就地处理内容 | 不介入条件 |
+|------|--------------|------------|
+| `Tab` | 主标签条内拖动=页序重排；拖到内容区**四缘各 25%**（左/右=竖分栏、上/下=横分栏）=拆到副栏，该缘高亮预览 | 落在中间（Center）、或主栏仅剩一页 |
+| `List` | 整行拖拽换序（`reorder_row`） | — |
+| `Table` | 整行拖拽换序（`reorder_row`） | **排序激活时**（`sort_column.is_some()`）不改数据 |
+| `Tree` | **仅根层**换序（`reorder_root`，子节点随父整棵位移） | **过滤生效时**、拖的是**非根层**节点 |
+
+Tab 分屏的副栏带迷你标签条 + 可拖分隔条（`split_bar` 属指针跟随的「自理拖拽」改 `split_ratio`，与 DnD 解耦）；
+合回靠点副栏迷你标签条上该页右侧的 **×** 把手（与 `closable` 无关）。副栏页当前**不起拖**（`hit_drag_item` 只命中主条带）。
+
+**模型回写**：同源重排完成后，框架把同一步移动写回视图模型——`WidgetFactory::reorder_view_bound_items` 按组件 id 在
+`options_bindings`（主）/`reverse_bindings`（兜底）里查到 `data: {{field}}` 的字段名，调视图的 `reorder_field_items(field, from, to)`
+（`#[view]` 宏的 `reorder_vec_arms` 生成），并刷新 `list/tree/table_data_cache`（否则窗口尺寸一变、整树重建就把顺序拽回去）。
+回写时点在 `handle_mouse_release` 抬起后取 `take_dnd_reorder`；常驻层 rail 单独收集后回写，守锁序铁律
+`VIEW_REGISTRY → view(AsyncMutex) → widget_registry(std Mutex)`。
+
+> **回写边界**：`#[view]` 宏只为 **`Vec<T>` 字段**生成回写臂——单值字段、Select 的 `options` 字段拿不到回写，
+> 框架只改视图内顺序，下一次数据同步会覆盖回来。组件自身声明的「不接管」条件优先级更高。
+
+**OS 跨应用文件拖放（仅桌面）**：平台侧（`huiyu-gui-platform-desktop/src/handler.rs`）把 winit 的一批 `DroppedFile`
+事件缓冲合并（winit 无批次结束标志，故于其后**首个非拖放事件**时统一派发），合成一个 `InnerEvent::FileDropEvent`；
+`app.rs` 派发 → `WidgetRegistry::handle_file_drop` 命中光标处声明了 `drop-target: true` 的组件，向它发 `@drop`：
+
+| 字段 | 内容 |
+|------|------|
+| `item_data` | 全部文件绝对路径，**换行拼接**的文本 |
+| `item_data_any` | `Vec<String>` 快照（推荐 downcast 取这个） |
+| `value` | 落点坐标 `"x,y"` |
+
+光标处无声明的落点则整批丢弃（外部拖放无应用内源，既不配发 `DragEnd` 也不发 `Drop`）。当前只做「**只进不出**」的
+Drop 目标；把内容拖出到 OS 不做。
+
+**文字选区拖拽（B4）**：`TextArea` / `RichEditor` 同时声明 `draggable: true` + `drop-target: true` 后，选中的文字即是一枚可拖项：
+拖到本框内别处 = 就地移动（删原选区→按位移校正落点插入），拖到另一个文本框 = 复制插入（源不变）；只读框两侧均不生效。
+总线侧新增三个默认关死的钩子：`dnd_requires_item_source`（true 时按下未命中具体项不进 Pending，避免文本区整体被当拖拽源与
+原生扩展选区冲突；按下链同步让位：`draggable` 且落在非空选区内才交给 DnD，否则仍走原生拖动选区）、`dnd_accepts_text` /
+`dnd_insert_text`（抬起时若同源接管未发生且落点声明接受文字、拖拽载荷可 downcast 出 `String`，则在落点光标处复制插入）。
+无头验证的障碍在于总线钩子只有 `(x, y)` 而无 `render`，文字坐标↔光标反算又需实时字宽测量：两控件均在**渲染期**缓存像素布局
+（`TextArea` 缓存逐可视行的前缀累计字宽 `cached_layout`，`RichEditor` 捕获 `build_layout` 的逐字符边界屏幕坐标 `dnd_positions`），
+交互期据此反算插入光标、选区包围盒与插入指示线；不改总线签名，既有总线测试零返工。同源移动为 `DndAuto::Restructured`，
+**不进模型回写队列**（控件内部文本态，非 `Vec<T>` 模型位移）。
+
+**文字选区拖拽的其余文本控件（B4 残余）**：单行 `Input` 与 `Code` 代码编辑器接入**完全同一套总线钩子**
+（`dnd_requires_item_source` / `dnd_accepts_text` / `dnd_auto_drop` / `dnd_insert_text`），语义与只读保护与 TextArea/RichEditor 逐字一致，
+差异仅在坐标反算的缓存口径：`Input` 渲染期缓存单行逐字符前缀宽 `dnd_char_x`（`TextArea.cached_layout` 的一维版），
+`Code` 因**等宽字体**只需三个标量 `dnd_geom = (char_w, content_x, line_height)`（行号槽宽参与 `content_x`，长行/多行由裁剪兼顾），落点 `(行, 列)` 直接除得，同源移动需按 `(行, 列)` 三分支位移校正（同行/跨行尾/跨行下）。
+文字拖拽一改内容文本，总线就在 `@drop` 之后按新增钩子 `Widget::dnd_text_snapshot()`（默认 `None`，四个文本控件覆写）
+**补发 `@input`**（载荷为拖拽后全文），使逐键输入与拖拽改文回写模型走同一条链路——否则绑定型编辑器（如设计器编辑区
+`text: {{current_code_text}}` + `@input: "on_code_input"`）的拖拽结果会被下一次绑定重放用旧文本盖掉。
+
+> 可运行演示见示例应用：`ac/tab` 页的 `ac_dnd_tab`（B1 排序与四缘分屏）、`ac/list_tree` 与 `ac/table` 页的行重排段、
+> `ac/list_tree` 页底部的 `ac_drop_zone`（B3 文件拖入即时回显）、`ac/textarea` 页的双框拖拽段（B4 框内移动/跨框复制）与
+> `ac/richtext` 页（B4 编辑器内选区移动）、`ac/input` 页底部与 `ac/code_editor` 页底部的双框拖拽段（B4 残余：
+> 单行输入框 / 代码编辑器）。设计器侧：控件库行拖进预览区（C1）、项目树文件行拖进编辑区标签条（C2）、
+> 左侧 rail 顶部/底部两个把手（C3）。
+
+#### 6.11.8 跨组件编排与可停靠面板（C 组）
+
+**C0 · 容器内层子件的能力位登记**（C1/C2 的前置修复）：`draggable`/`drop-target` 过去只在工厂递归到**顶层**时登记，
+写在 `ScrollView` / `Tab` / `Splitter` / `Dialog` / `Drawer` / `FloatLayout` / `Badge` **内部子件**上的能力位会漏登记（总线
+也只按顶层寻址），表现为「属性写了不生效」。现由 `WidgetFactory::register_dnd_caps_tree` 沿 `children` 递归补齐
+（与主递归共用同一份 `apply_dnd_caps` 口径），命中下钻则改走 `WidgetRegistry::dnd_widget(id)` **按 id 寻址**，
+不再要求是顶层；运行期 `set_widget_attr` 路径同样递归。故设计器页片段（`assets/ui/pages/*.ui` 经 `Include` 烤入
+`TabPage` 内容）里的 `List { draggable }` / `ScrollView { drop-target }` 与写在顶层完全等价。
+
+**C1 · 组件箱拖进画布**（设计器）：`pages/designer.ui` 的控件库 `List` 声明 `draggable: true`（已有 `@click` 添加路径不变），
+预览区 `preview_slot`（`ScrollView`）声明 `drop-target: true` + `@drop: "on_palette_drop"`。源≠落点→框架**不自动接管**，
+`Drop` 路由到落点；回调优先把 `item_data_any` downcast 回被拖行的原结构体 [`PaletteItem`]，取不到则回退用
+`event.source_index` 索引模型，两者都不可得（如 OS 文件拖入落在此区）则静默忽略。
+
+**C2 · 项目树拖到标签条打开**（设计器）：`main.ui` 的 `project_tree`（`Tree`）声明 `draggable: true`，`editor_tabs`（`Tab` 标签带）
+声明 `drop-target: true` + `@drop: "on_project_drop"`；回调 downcast [`ProjectNode`]（其 `id` 即绝对路径），文件则打开为新标签，
+目录只回显状态。「拖到内容区四缘=分屏打开」需落点 Tab **拥有内容区**：工作台 `editor_tabs` 只是 34px 标签带（编辑区为
+带外共享 `Code`），`drag_split_intent` 在零高内容区恒返回 `None`；该形态已在示例页 `ac/tab` 用内容型 Tab 完整实装
+（一行 `handle_split_drop`），编辑区容器化后可直接接用。
+
+**C3 · 可停靠面板把手（`layer-dock` / `layer-strip`）**：常驻层（`Window` 根下的 `layer-*` 节点，如设计器左侧 rail）支持两个把手属性，
+**无需任何回调代码**：
+
+| 属性 | 拖它做什么 | 释放后 |
+|------|------------|--------|
+| `layer-dock: "<层 id>"` | 拖到窗口**另一侧**松手 → 该层换边停靠（Qt Creator 拖标题风格） | `re_anchor` + `relayout_persistent_layers` 整窗重排 |
+| `layer-strip: "<层 id>"` | 沿停靠轴拖动 → 改条带**厚度**（下限 `MIN_STRIP=24px`） | `set_strip` + 内容区随之内缩 |
+
+- 把手值是该层的 **ui 名**；`WidgetRegistry` 把命中的组件当自带可拖位登记进 `layer_handles`（**不必再写 `draggable`**），
+  未越拖拽阈值的按下仍是普通点击（不影响同一面板上的导航按钮）。
+- 链路：`drag_release_events`（仅 `drag.is_active()` 时）排出 `LayerDragRequest` → app 的 MouseRelease 里 `take_dnd_layer()`
+  **先收集、跳出 rail 循环后回写**（守锁序铁律 `VIEW_REGISTRY → view(AsyncMutex) → widget_registry(std Mutex)`）→
+  `persistent_layer::apply_layer_drag`（`side_at`/`strip_at` 就近判定）→ `WidgetFactory::relayout_persistent_layers`。
+- 面板**厚度唯一权威源是停靠规格**（`Dock::Left(48.0)` 与拖拽结果），因此 `.ui` 根宽应写 `match_parent` 而不是写死 48px；
+  默认规格不变时观感与旧版逐字一致（零回归）。
+- 朝向约束：竖排 `VLayout` 条带只在 `Left ⇄ Right` 之间保持观感，拖到 `Top/Bottom` 需配套横排朝向的 `.ui`
+  （`HLayout` + `height: match_parent`）；框架侧四边停靠均已接通。
 
 ---
 
@@ -2740,9 +2862,11 @@ impl DemoView {
   网卡改 IP 与推流协议栈明确不做（文档 [`microphone.md`](huiyu-gui/documents/microphone.md) /
   [`network.md`](huiyu-gui/documents/network.md)）
 - **M15 · 拖拽体系与类 IDEA 交互（P2，进行中）**：拖拽事件族（`@dragstart/@dragover/@drop/@dragend`）
-  与注册表拖拽总线基座、List/Tree/Table/Tab 行拖拽与 Tab 拖拽分屏（类 IDEA editor split）、
-  桌面文件拖入窗口（winit DroppedFile 只进 Drop 目标）、设计器组件箱拖入画布；
-  详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
+  与注册表拖拽总线基座（A 组）、List/Tree/Table 行拖拽重排 + Tab 四缘分屏 + 桌面文件拖入 +
+  四个文本控件（TextArea/RichEditor/Input/Code）的文字选区拖拽（B 组）、容器内层子件能力位登记 +
+  设计器组件箱拖入画布 + 项目树拖入标签条 + 可停靠面板把手（C 组）**已交付**；
+  余下 B1/B2/B3 残余（拖出窗口成浮窗、Tree 改层级、拖出到 OS）与 C2 残余（拖到内容区四缘分屏打开，需编辑区容器化）待推（见 §6.11.5）；
+  详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [拖拽与放置 dragDrop](huiyu-gui/documents/drag_drop.md)
 - **M16 · Splitter 容器化与多面板分隔（P2，进行中）**：Splitter 容纳真实子面板（现为硬编码
   背景矩形）、N 面板 N−1 条拖拽条与 px/比例双约束、拖拽 `@input`/抬起 `@change` 事件与
   `ratio` 数据绑定、样式走主题派生；详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)

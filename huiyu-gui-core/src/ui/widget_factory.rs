@@ -1398,6 +1398,96 @@ impl WidgetFactory {
         view_id
     }
 
+    /// M15·B2 把框架自动完成的同源行重排回写 View 绑定模型（保持模型为权威数据源）。
+    ///
+    /// `widget_id` 为已完成内部重排的组件（List/Table/Tree）。行数据模型的绑定记在
+    /// `options_bindings`（`data: {{field}}`），普通 `{{}}` 属性绑定记在 `reverse_bindings`，
+    /// 两张表都得查——只认后者会让 List/Tree/Table 的回写静默失效（组件拖成新序、模型仍是旧序）。
+    /// 回写成功后另需刷新对应的 `*_data_cache`：那是 resize 整树重建后恢复行数据的唯一来源，
+    /// 停在旧序会让一次窗口缩放就把用户刚拖好的顺序拽回旧序。
+    /// 返回 `true` 表示模型已与新顺序一致——调用方**无需**再 `sync_view_data`：组件内顺序已是
+    /// 目标顺序，回灌反而会因 `set_*_data` 重置勾选/编辑覆盖等按下标存储的状态。
+    pub async fn reorder_view_bound_items(view_id: ViewId, widget_id: u64, from: usize, to: usize) -> bool {
+        let (field_name, view_ref, is_list, is_tree, is_table) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let Some(view_info) = registry.get(view_id) else {
+                return false;
+            };
+            let field_name = view_info
+                .options_bindings
+                .iter()
+                .find(|(_, id)| *id == widget_id)
+                .map(|(name, _)| name.clone())
+                .or_else(|| {
+                    view_info
+                        .widget_registry
+                        .lock()
+                        .ok()
+                        .and_then(|reg| reg.get_binding_field(widget_id).map(|s| s.to_string()))
+                });
+            let Some(field_name) = field_name else {
+                return false;
+            };
+            // 组件类型在放锁前定好（决定回写后刷哪张数据缓存），不持 std Mutex 跨 await。
+            // M15·C0：改用 `get_any`——内层（ScrollView/Tab 内容里）的 List/Tree/Table 不在顶层 map，
+            // 若只查 `get`，同源重排的模型回写会在这里静默 `return false`（组件已换新序、模型仍旧序）。
+            let (is_list, is_tree, is_table) = match view_info.widget_registry.lock().ok()
+                .and_then(|reg| reg.get_any(widget_id).map(|(ptr, _)| ptr))
+            {
+                Some(ptr) => {
+                    let Ok(w) = ptr.lock() else {
+                        return false;
+                    };
+                    (
+                        w.as_any().downcast_ref::<crate::component::widget::list::List>().is_some(),
+                        w.as_any().downcast_ref::<crate::component::widget::tree::Tree>().is_some(),
+                        w.as_any().downcast_ref::<crate::component::widget::table::Table>().is_some(),
+                    )
+                }
+                None => return false,
+            };
+            (field_name, view_info.view_ref.clone(), is_list, is_tree, is_table)
+        };
+        let Some(vr) = view_ref else {
+            return false;
+        };
+        let mut v = vr.lock().await;
+        if !v.reorder_field_items(&field_name, from, to) {
+            return false;
+        }
+        // 仅刷新缓存（不重推数据给组件）：模型已与新顺序一致，按类型写回对应缓存即可。
+        let mut registry = VIEW_REGISTRY.write().unwrap();
+        let Some(vi) = registry.get_mut(view_id) else {
+            return true;
+        };
+        if is_table {
+            if let Some(items) = v.get_field_as_table_items(&field_name) {
+                vi.table_data_cache.insert(widget_id, items.iter().map(|i| Arc::from(i.clone_box())).collect());
+            }
+        } else if is_tree {
+            if let Some(items) = v.get_field_as_tree_items(&field_name) {
+                vi.tree_data_cache.insert(widget_id, items.iter().map(|i| Arc::from(i.clone_box())).collect());
+            } else if let Some(items) = v.get_field_as_any_vec(&field_name) {
+                // 与 sync_view_data 同口径：非 TreeItemData 的 Vec 经 AnyTreeItemData 包装
+                vi.tree_data_cache.insert(
+                    widget_id,
+                    items
+                        .iter()
+                        .map(|item| {
+                            Arc::new(crate::component::widget::tree::AnyTreeItemData::new(item.clone_any()))
+                                as Arc<dyn crate::component::widget::tree::TreeItemData>
+                        })
+                        .collect(),
+                );
+            }
+        } else if is_list {
+            if let Some(items) = v.get_field_as_any_vec(&field_name) {
+                vi.list_data_cache.insert(widget_id, items.into_iter().map(Arc::from).collect());
+            }
+        }
+        true
+    }
+
     /// 从 View 读取数据绑定字段并推送到对应 Widget（Select options / List / Tree / Table），
     /// 同时重建相应的数据缓存。供两处复用：
     /// 1) 初次注册视图时 `on_create` 之后（register_view_with_box）；
@@ -2575,6 +2665,44 @@ impl WidgetFactory {
         Self::build_widgets_for_view_sync(view_id, &components, &layouts);
     }
 
+    /// M15·C3 停靠变更后按当前窗口尺寸重排「内容 + 全部常驻层」（把手改锚/改厚度后的落地入口）。
+    ///
+    /// 与 `App::handle_window_resize` 的 `size_changed` 分支同源（那段是内联代码），差异仅在于：
+    /// 窗口尺寸未变、而停靠锚已被 [`crate::ui::persistent_layer::re_anchor`]/
+    /// [`crate::ui::persistent_layer::set_strip`] 改过——内容内缩可用区与各 rail 落位矩形随之变化，
+    /// 故两层都要重新 locate + 整树重建（重建会按既有机制回注选中/滚动/数据等运行期态）。
+    /// 末尾显式请求一次全量渲染：控件“搬家”后旧位置像素仍留在帧缓冲里，增量帧只重绘脏控件、
+    /// 清不掉空壳，表现为“侧边栏拖个位置留个残影”。
+    pub async fn relayout_persistent_layers(view_id: ViewId, win_w: u32, win_h: u32) {
+        if win_w == 0 || win_h == 0 {
+            return;
+        }
+        // 内容层：按新的合成内缩重算可用区并平移让位（无常驻层时退化为普通 locate）。
+        Self::build_view_content_with_persistent_inset(view_id, win_w, win_h).await;
+        // 常驻层：逐条按 resolved_rect 落位（水平带让角、角落块内移，各 rail 与内容严格不相交）。
+        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        for layer in crate::ui::persistent_layer::currents() {
+            if let Some(rail_components) = Self::get_view_components(layer.view_id) {
+                let (rx, ry, rw, rh) =
+                    crate::ui::persistent_layer::resolved_rect(&layer.anchor, &anchors, win_w as f32, win_h as f32);
+                let mut rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                    &rail_components, rw.max(1.0) as u32, rh.max(1.0) as u32
+                );
+                crate::ui::persistent_layer::place_rail_layouts_at(&mut rail_layouts, rx, ry);
+                Self::build_widgets_for_view_sync(layer.view_id, &rail_components, &rail_layouts);
+            }
+        }
+        // 与 resize 同源：先让视图按新尺寸重绘自渲染画布，再请全量帧（随后由调用方触发渲染）。
+        Self::on_dirty_update(view_id).await;
+        for id in std::iter::once(view_id).chain(crate::ui::persistent_layer::persistent_view_ids()) {
+            if let Some(reg) = Self::get_widget_registry_sync(id) {
+                if let Ok(mut registry) = reg.lock() {
+                    registry.request_full_render();
+                }
+            }
+        }
+    }
+
     /// 同步常驻层高亮：把「当前内容视图 ui_name」映射为 rail 上应 active 的按钮（选组 "nav"）。
     /// 标脏由后续整帧渲染消费（导航/首帧走全量叠加常驻层）。
     ///
@@ -3497,11 +3625,14 @@ impl WidgetFactory {
                 // ScrollView 内部自行渲染子组件（content template），不走主递归，避免重复创建导致双重渲染
                 if !component.children.is_empty() {
                     Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                    // M15·C0：内层子件的 DnD 能力位同样要登记（主递归到不了它们）
+                    Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if component.tag == "Badge" {
                 // Badge 内部自行创建并渲染子组件（保证徽标标记覆盖内容之上），不走主递归
                 if !component.children.is_empty() {
                     Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                    Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if component.tag == "Dialog" || component.tag == "Drawer" || component.tag == "FloatLayout" {
                 // Dialog/Drawer/FloatLayout 是浮层组件：内容子组件由宿主内部创建并持有（不进主 registry、不走主递归），
@@ -3509,6 +3640,7 @@ impl WidgetFactory {
                 // 供事件下钻/绑定回推经宿主的 set_inner_widget_attr / find_widget_by_id 命中。
                 if !component.children.is_empty() {
                     Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                    Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if component.tag == "Splitter" {
                 // M16·S1：Splitter 面板子件由 create_widget 内 build_children 创建并内部持有
@@ -3516,6 +3648,7 @@ impl WidgetFactory {
                 // （同 Dialog 范式，复用同一登记函数；SplitterPanel 纯布局壳属性由 is_layout_attr 过滤）。
                 if !component.children.is_empty() {
                     Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                    Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map);
@@ -3527,6 +3660,8 @@ impl WidgetFactory {
                 for tab_page in &component.children {
                     if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem") && !tab_page.children.is_empty() {
                         Self::register_tab_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings);
+                        // M15·C0：页面内容子件由 Tab 内部持有，能力位需按 id 另行登记
+                        Self::register_dnd_caps_tree(&tab_page.children, registry);
                     }
                 }
             }
@@ -3541,19 +3676,54 @@ impl WidgetFactory {
 
             // M15 A3 静态双路径：读 `draggable`/`drop-target` 字面量登记 DnD 能力位
             //（运行期 {{}} 绑定经 WidgetRegistry::set_widget_attr 拦截，两处都接）。
-            {
-                let truthy = |name: &str| -> bool {
-                    match component.attributes.get(name) {
-                        Some(AttrValue::Bool(b)) => *b,
-                        Some(AttrValue::String(s)) => matches!(s.as_str(), "true" | "1" | "on"),
-                        _ => false,
-                    }
-                };
-                let dr = truthy("draggable");
-                let dt = truthy("drop-target");
-                if dr || dt {
-                    registry.set_drag_caps(layout.id, dr, dt);
-                }
+            Self::apply_dnd_caps(component, layout.id, registry);
+        }
+    }
+
+    /// M15 A3/C0：读一条 DSL 声明的 `draggable`/`drop-target` 字面量并写入能力位集合。
+    ///
+    /// 能力位只认字面量真值（`true`/`1`/`on`）；`{{field}}` 绑定走 `set_widget_attr` 拦截，
+    /// 遵循 ReadMe §11.3「静态 + 运行期两处都接」铁律。
+    fn apply_dnd_caps(component: &Component, id: u64, registry: &mut WidgetRegistry) {
+        let truthy = |name: &str| -> bool {
+            match component.attributes.get(name) {
+                Some(AttrValue::Bool(b)) => *b,
+                Some(AttrValue::String(s)) => matches!(s.as_str(), "true" | "1" | "on"),
+                _ => false,
+            }
+        };
+        let dr = truthy("draggable");
+        let dt = truthy("drop-target");
+        if dr || dt {
+            registry.set_drag_caps(id, dr, dt);
+        }
+        // M15·C3 常驻层把手：`layer-dock: "ui/rail"` = 拖它换该层停靠边，
+        // `layer-strip: "ui/rail"` = 拖它改该层条带厚度（两者自带 draggable，无需再声明）。
+        // 字面量只认字符串 ui_name；`{{field}}` 形式走 set_widget_attr 拦截（同一双路径铁律）。
+        for (name, mode) in [
+            ("layer-dock", crate::ui::persistent_layer::LayerHandleMode::Move),
+            ("layer-strip", crate::ui::persistent_layer::LayerHandleMode::Resize),
+        ] {
+            if let Some(AttrValue::String(ui_name)) = component.attributes.get(name) {
+                registry.set_layer_handle(id, ui_name, mode);
+            }
+        }
+    }
+
+    /// M15·C0：递归登记**容器内层子件**的 DnD 能力位。
+    ///
+    /// 容器（ScrollView/Dialog/Drawer/FloatLayout/Badge/Splitter/TabPage）的子件由宿主内部创建并持有，
+    /// 不进主注册表、不走主递归——历史上内层声明的 `draggable`/`drop-target` 被静默丢弃：
+    /// 示例页内容整体注入 `content_slot` ScrollView，故 B1~B4 与 C2 的拖拽演示既起不来也收不到
+    /// `@drop`。能力位本身是按 id 存的集合，配合 `WidgetRegistry::dnd_widget`/`Widget::dnd_inner_find`
+    /// 的下钻寻址，内层声明即与顶层组件同等生效。
+    ///
+    /// 走的是**组件树**而非布局树（内层无 LayoutResult），故独立于主递归；嵌套容器一并覆盖。
+    fn register_dnd_caps_tree(components: &[Component], registry: &mut WidgetRegistry) {
+        for component in components {
+            Self::apply_dnd_caps(component, component.id, registry);
+            if !component.children.is_empty() {
+                Self::register_dnd_caps_tree(&component.children, registry);
             }
         }
     }
@@ -3953,5 +4123,108 @@ impl WidgetFactory {
             Some(AttrValue::String(s)) => crate::ui::builder::parse_color(s),
             _ => None,
         }
+    }
+}
+
+/// M15·C0 工厂侧**容器内层能力位登记**单测。
+///
+/// 容器（ScrollView/Tab/Dialog/…）的子件由宿主内部创建并持有、不走 `build_widgets_recursive`，
+/// 历史上其声明的 `draggable`/`drop-target` 字面量被静默丢弃——示例页内容整段注入
+/// `content_slot` ScrollView，故其中声明的拖拽演示既起不了拖也收不到落。
+/// [`WidgetFactory::register_dnd_caps_tree`] 沿**组件树**补登这些能力位，配合
+/// [`WidgetRegistry::get_any`] 的按 id 下钻寻址，内层声明即与顶层组件同等生效。
+#[cfg(test)]
+mod dnd_caps_tree_tests {
+    use super::*;
+    use crate::component::widget::list::List;
+    use crate::component::widget::scrollview::ScrollView;
+    use crate::component::widget::widget_trait::Widget;
+
+    /// 组件树 `ScrollView(id=1) > List(id=2, draggable: true)` 及其已建好的注册表。
+    ///
+    /// 宿主放在原点 (0,0)，内层 List 走叶子分支 → 内容坐标与窗口坐标重合，便于用行中心
+    /// 坐标直接断言命中（行高在子件建出后补写，等价 DSL 的行几何）。
+    fn registry(inner_draggable: bool) -> WidgetRegistry {
+        let mut list = Component::new("List".to_string());
+        list.id = 2;
+        if inner_draggable {
+            list.attributes
+                .insert("draggable".to_string(), AttrValue::Bool(true));
+        }
+        let mut sv = Component::new("ScrollView".to_string());
+        sv.id = 1;
+        sv.children.push(list.clone());
+
+        let mut scroll = ScrollView::new(0.0, 0.0, 200.0, 300.0);
+        scroll.set_content_template(Some(list));
+        let mut reg = WidgetRegistry::new();
+        reg.insert(1, Arc::new(Mutex::new(Box::new(scroll) as Box<dyn Widget>)));
+        // 工厂登记：与 build_widgets_recursive 各容器分支里的同一步调用
+        WidgetFactory::register_dnd_caps_tree(&[sv], &mut reg);
+
+        let Some((ptr, _)) = reg.get_any(2) else {
+            // 未声明能力位时不预先下钻，取到也要能建出子件（仅用于补行几何）
+            return reg;
+        };
+        {
+            let mut w = ptr.lock().unwrap();
+            if let Some(inner) = w.as_any_mut().downcast_mut::<List>() {
+                inner.set_data(vec!["A".to_string(), "B".to_string(), "C".to_string()]);
+                inner.item_height = 25.0;
+            }
+        }
+        reg
+    }
+
+    /// 内层声明的 `draggable` 应把**内层 id** 登记为可拖拽源（按下即起拖，源不是宿主 id）。
+    #[test]
+    fn inner_draggable_in_scrollview_becomes_drag_source() {
+        let mut reg = registry(true);
+        // 行 1 中心 y = 0 + 1.5*25 = 37.5
+        reg.drag_begin_at(50.0, 37.5);
+        assert_eq!(reg.drag_source(), Some(2), "内层声明的 draggable 应登记为可拖拽源");
+    }
+
+    /// 未声明任何拖拽属性的内层子件不得被登记（零回归：按下不进入拖拽）。
+    #[test]
+    fn inner_without_caps_is_not_a_drag_source() {
+        let mut reg = registry(false);
+        reg.drag_begin_at(50.0, 37.5);
+        assert_eq!(reg.drag_source(), None, "未声明 draggable 不应起拖");
+    }
+
+    /// M15·C3 静态双路径（ReadMe §11.3）：`.ui` 里写字面量 `layer-dock: "ui/rail"` 时，
+    /// 工厂登记（[`WidgetFactory::apply_dnd_caps`]，与主递归/内层树共用）即把该组件当常驻层把手：
+    /// 拖它越过阈值后排出 [`LayerDragRequest`](Move)，交给 app 落地即换边停靠。
+    /// （`{{}}` 运行期形式走 `WidgetRegistry::set_widget_attr` 拦截，已在 dnd_bus_tests 覆盖。）
+    #[test]
+    fn static_layer_dock_attr_registers_handle_and_moves_dock() {
+        use crate::component::widget::label::Label;
+        use crate::ui::persistent_layer::{self as pl, Dock, LayerAnchor, LayerHandleMode};
+
+        let name = "ui/c3-static-handle";
+        pl::set_anchor(name, LayerAnchor::edge(Dock::Left(48.0)));
+
+        let mut handle = Component::new("Label".to_string());
+        handle.id = 7;
+        handle
+            .attributes
+            .insert("layer-dock".to_string(), AttrValue::String(name.to_string()));
+
+        let mut reg = WidgetRegistry::new();
+        let mut boxed: Box<dyn Widget> = Box::new(Label::new(0.0, 0.0, ""));
+        boxed.set_size(48.0, 16.0); // rail 条带顶部的把手矩形
+        reg.insert(7, Arc::new(Mutex::new(boxed)));
+        WidgetFactory::register_dnd_caps_tree(&[handle], &mut reg);
+
+        reg.drag_begin_at(10.0, 8.0);
+        reg.drag_move_events(700.0, 300.0); // 越阈值移到窗口右侧
+        reg.drag_release_events(700.0, 300.0);
+
+        let req = reg.take_dnd_layer().expect("静态 layer-dock 把手应排出改锚请求");
+        assert_eq!(req.ui_name, name);
+        assert_eq!(req.mode, LayerHandleMode::Move);
+        assert!(pl::apply_layer_drag(&req, 800.0, 600.0), "释放点就近右边 → 应发生变化");
+        assert_eq!(pl::anchor_of(name), Some(LayerAnchor::edge(Dock::Right(48.0))));
     }
 }

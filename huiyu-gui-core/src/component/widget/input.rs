@@ -9,8 +9,8 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_graphics::rect::Rect;
-use crate::component::widget::widget_trait::Widget;
-use std::cell::Cell;
+use crate::component::widget::widget_trait::{Widget, DndAuto};
+use std::cell::{Cell, RefCell};
 
 /// 文本输入框结构体
 /// 一个功能完整的文本输入控件，支持文本编辑、光标移动、选择和IME输入
@@ -189,6 +189,11 @@ pub struct Input {
     /// 结果经主循环回投到 [`Input::apply_paste_result`）。桌面同步剪贴板不使用此位。
     #[bind(skip)]
     pub paste_pending: bool,
+    /// M15·B4 残余：渲染期缓存的逐字符边界前缀像素宽（索引 0..=len，与 `display_before_cursor`
+    /// 测量同源——密文态为圆点串宽）。供 DnD 总线在交互期无 render 反算「屏幕 x → 光标索引」；
+    /// 空 = 尚未渲染、未就绪。与 TextArea `cached_layout` 同思路（单行只需一维前缀宽）。
+    #[bind(skip)]
+    dnd_char_x: RefCell<Vec<f32>>,
 }
 
 /// 文本对齐方式枚举
@@ -286,6 +291,7 @@ impl Default for Input {
             minlength: None,
             text_on_focus: String::new(),
             paste_pending: false,
+            dnd_char_x: RefCell::new(Vec::new()),
         }
     }
 }
@@ -699,6 +705,80 @@ impl Input {
         self.selection_end = None;
     }
 
+    // ==================== M15·B4 残余：文字选区拖拽（缓存与反算）====================
+
+    /// 渲染期刷新逐字符边界前缀宽缓存：`[i]` = 显示文本前 i 个字符的像素宽
+    /// （与 [`Input::display_before_cursor`]、点击定位、选区高亮绘制同一测量口径）。
+    fn capture_char_x(&self, render: &dyn huiyu_gui_graphics::render::Render) {
+        let n = self.text.chars().count();
+        let mut v = Vec::with_capacity(n + 1);
+        for i in 0..=n {
+            v.push(render.get_text_width(&self.display_before_cursor(i), self.font_size));
+        }
+        *self.dnd_char_x.borrow_mut() = v;
+    }
+
+    /// 文本原点屏幕绝对 x（含当前横向滚动）——与 `set_cursor_from_click` 同一几何口径
+    /// （边框按固定 1.0 计，保持与既有点击定位/光标绘制一致）。
+    fn dnd_text_origin_x(&self) -> f32 {
+        self.x + self.padding_left + 1.0 - self.scroll_offset
+    }
+
+    /// 用缓存把屏幕 x 反算成光标 char 索引（最近边界归属）；缓存未就绪返回 `None`。
+    fn caret_at_cached(&self, click_x: f32) -> Option<usize> {
+        let cache = self.dnd_char_x.borrow();
+        if cache.is_empty() {
+            return None;
+        }
+        let rel = click_x - self.dnd_text_origin_x();
+        let mut best = 0usize;
+        let mut best_diff = (rel - cache.first().copied().unwrap_or(0.0)).abs();
+        for (i, &cx) in cache.iter().enumerate() {
+            let d = (rel - cx).abs();
+            if d < best_diff {
+                best_diff = d;
+                best = i;
+            }
+        }
+        Some(best.min(self.text.chars().count()))
+    }
+
+    /// 当前非空选区的屏幕包围盒 `(x, y, w, h)`；无选区、缓存未就绪或密文态返回 `None`
+    /// （密文态禁拖出防把密码原文拖进别的控件）。
+    fn selection_screen_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        if self.is_password && !self.password_revealed {
+            return None;
+        }
+        let (a, b) = (self.selection_start?, self.selection_end?);
+        if a == b {
+            return None;
+        }
+        let (mn, mx) = if a < b { (a, b) } else { (b, a) };
+        let cache = self.dnd_char_x.borrow();
+        if cache.is_empty() {
+            return None;
+        }
+        let origin = self.dnd_text_origin_x();
+        let at = |i: usize| origin + cache.get(i).copied().unwrap_or_else(|| cache.last().copied().unwrap_or(0.0));
+        let (x1, x2) = (at(mn), at(mx));
+        Some((
+            x1.min(x2),
+            self.y + self.padding_top,
+            (x2 - x1).max(1.0),
+            (self.height - self.padding_top - self.padding_bottom).max(1.0),
+        ))
+    }
+
+    /// 供注册表按下链判定：按下点是否应作为「拖起当前选区」交给 DnD 总线（而非原生拖动扩展选区）。
+    pub fn press_starts_text_drag(&self, x: f32, y: f32) -> bool {
+        if !self.has_nonempty_selection() {
+            return false;
+        }
+        self.selection_screen_rect()
+            .map(|(rx, ry, rw, rh)| x >= rx && x <= rx + rw && y >= ry && y <= ry + rh)
+            .unwrap_or(false)
+    }
+
     // ==================== InputNumber（数字步进器）====================
 
     /// 数字模式下判断某字符是否允许插入：数字恒允许；小数点最多一个；负号仅当
@@ -960,6 +1040,9 @@ impl Input {
         if !self.visible {
             return;
         }
+
+        // M15·B4 残余：渲染期缓存逐字符边界前缀宽，供文字选区拖拽总线交互期无 render 反算光标（与 TextArea 同法）。
+        self.capture_char_x(render);
 
         let theme = crate::theme::get_theme();
 
@@ -1427,6 +1510,120 @@ impl Input {
 }
 
 impl Widget for Input {
+    // ===== M15·B4 残余：文字选区拖拽（TextArea/RichEditor 同法，单行版）=====
+
+    /// 仅当按下落在非空选区内时才是拖拽源（携带选区文本）；区外/无选区交原生拖动扩展选区。
+    fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        if !self.has_nonempty_selection() {
+            return None;
+        }
+        let rect = self.selection_screen_rect()?;
+        if !(x >= rect.0 && x <= rect.0 + rect.2 && y >= rect.1 && y <= rect.1 + rect.3) {
+            return None;
+        }
+        let text = self.get_selected_text()?;
+        Some((self.selection_start.unwrap_or(0), text, rect))
+    }
+
+    fn drag_item_any(&self, _index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.get_selected_text().map(|s| Box::new(s) as Box<dyn std::any::Any + Send + Sync>)
+    }
+
+    /// 落点插入位：屏幕 x 用缓存前缀宽反算光标索引；落在组件框外或缓存未就绪则 `None`。
+    fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        self.caret_at_cached(x)
+    }
+
+    /// 插入指示线：落点光标处一条 2px 竖线（组件全高）。
+    fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let cache = self.dnd_char_x.borrow();
+        if cache.is_empty() {
+            return None;
+        }
+        let i = index.min(cache.len() - 1);
+        let cx = self.dnd_text_origin_x() + cache[i];
+        Some((cx - 1.0, self.y, 2.0, self.height))
+    }
+
+    /// 边缘自动滚动：拖拽悬停左/右缘时按 1/4 视宽步进横向滚动（上限由缓存推得，无需 render）。
+    fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return false;
+        }
+        let edge = 24.0;
+        let before = self.scroll_offset;
+        let total_w = self.dnd_char_x.borrow().last().copied().unwrap_or(0.0);
+        let visible = (self.width - self.padding_left - self.padding_right - 2.0).max(0.0);
+        let max_scroll = (total_w - visible).max(0.0);
+        let step = (self.width * 0.25).max(24.0);
+        if x < self.x + edge {
+            self.scroll_offset = (self.scroll_offset - step).max(0.0);
+        } else if x > self.x + self.width - edge {
+            self.scroll_offset = (self.scroll_offset + step).min(max_scroll);
+        } else {
+            return false;
+        }
+        (self.scroll_offset - before).abs() > 0.01
+    }
+
+    fn dnd_requires_item_source(&self) -> bool {
+        true
+    }
+
+    fn dnd_accepts_text(&self) -> bool {
+        true
+    }
+
+    /// 同源移动：把当前选区文本搬到落点光标处。落点在选区内/紧贴视为不动（交应用侧 `@drop`）。
+    fn dnd_auto_drop(&mut self, _src_index: Option<usize>, x: f32, _y: f32) -> DndAuto {
+        if self.is_readonly || self.is_disabled || (self.is_password && !self.password_revealed) {
+            return DndAuto::Ignored;
+        }
+        let Some(text) = self.get_selected_text() else {
+            return DndAuto::Ignored;
+        };
+        let Some(caret) = self.caret_at_cached(x) else {
+            return DndAuto::Ignored;
+        };
+        let (s, e) = match (self.selection_start, self.selection_end) {
+            (Some(a), Some(b)) if a != b => (a.min(b), a.max(b)),
+            _ => return DndAuto::Ignored,
+        };
+        if caret >= s && caret <= e {
+            return DndAuto::Ignored;
+        }
+        let sel_len = e - s;
+        self.delete_selection(); // 光标停在 s，选区清空
+        // 删除使 s 之后的索引整体前移 sel_len，据此校正落点。
+        let new_caret = if caret > e { caret - sel_len } else { caret };
+        self.cursor = new_caret.min(self.text.chars().count());
+        self.insert_str(&text);
+        DndAuto::Restructured
+    }
+
+    /// 跨控件复制：在落点光标处插入拖来的文字（有选区先替换）；`insert_str` 自带
+    /// 换行过滤与 maxlength/数字模式约束。
+    fn dnd_insert_text(&mut self, text: &str, x: f32, _y: f32) -> bool {
+        if self.is_readonly || self.is_disabled || text.is_empty() {
+            return false;
+        }
+        let Some(caret) = self.caret_at_cached(x) else {
+            return false;
+        };
+        self.clear_selection();
+        self.cursor = caret.min(self.text.chars().count());
+        self.insert_str(text);
+        true
+    }
+
+    /// M15·B4 残余：文字拖拽落地后交回全文快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
+    fn dnd_text_snapshot(&self) -> Option<String> {
+        Some(self.text.clone())
+    }
+
     fn render(&self, render: &mut dyn huiyu_gui_graphics::render::Render) {
         Input::render(self, render);
     }
@@ -1486,5 +1683,164 @@ impl Widget for Input {
         }
         // 未识别的属性回落到公共 width/height 兜底。
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use crate::component::widget::widget_trait::{WidgetPtr, WidgetRegistry};
+    use crate::event::EventType;
+
+    /// 构造一个可无 render 反算光标的 Input：文本原点屏 x = `x + 7`（padding_left 6 + 边框 1），
+    /// 第 j 个插入位屏 x = `x + 7 + j*char_w`。默认 padding_top/bottom 6 → 选区带 y∈[6,26]。（缓存手播，绕过 render 测宽）
+    fn line_input(text: &str, x: f32, char_w: f32) -> Input {
+        let mut inp = Input::default();
+        inp.x = x;
+        inp.y = 0.0;
+        inp.width = 200.0;
+        inp.height = 32.0;
+        inp.text = text.to_string();
+        inp.cursor = 0;
+        let n = text.chars().count();
+        let char_x: Vec<f32> = (0..=n).map(|j| j as f32 * char_w).collect();
+        inp.dnd_char_x = RefCell::new(char_x);
+        inp
+    }
+
+    /// 命中：仅当按下落在非空选区内才报拖拽源，区外/无选区均不报。
+    #[test]
+    fn hit_drag_item_only_inside_selection() {
+        let mut inp = line_input("abcde", 0.0, 10.0);
+        inp.selection_start = Some(1);
+        inp.selection_end = Some(4); // "bcd"，选区屏 x 范围 [17, 47]
+        let hit = Widget::hit_drag_item(&inp, 30.0, 13.0).expect("区内应按为选区源");
+        assert_eq!(hit.1, "bcd");
+        assert!(Widget::hit_drag_item(&inp, 5.0, 13.0).is_none());
+        let inp2 = line_input("abcde", 0.0, 10.0);
+        assert!(Widget::hit_drag_item(&inp2, 30.0, 13.0).is_none());
+    }
+
+    /// 同源移动：选区 "bcd" 拖到首部→"bcdae"，拖到尾部→"aebcd"，删后索引前移量据此校正。
+    #[test]
+    fn same_widget_move_forward_and_backward() {
+        let mut inp = line_input("abcde", 0.0, 10.0);
+        inp.selection_start = Some(1);
+        inp.selection_end = Some(4);
+        assert_eq!(Widget::dnd_auto_drop(&mut inp, None, 7.0, 13.0), DndAuto::Restructured);
+        assert_eq!(inp.text, "bcdae");
+        assert!(inp.selection_start.is_none() && inp.selection_end.is_none(), "移动后应清选区");
+
+        let mut inp2 = line_input("abcde", 0.0, 10.0);
+        inp2.selection_start = Some(1);
+        inp2.selection_end = Some(4);
+        assert_eq!(Widget::dnd_auto_drop(&mut inp2, None, 57.0, 13.0), DndAuto::Restructured);
+        assert_eq!(inp2.text, "aebcd");
+    }
+
+    /// 落点落在选区内部→自我移动无意义，不接管（交应用侧 `@drop`）。
+    #[test]
+    fn same_widget_drop_inside_selection_is_ignored() {
+        let mut inp = line_input("abcde", 0.0, 10.0);
+        inp.selection_start = Some(1);
+        inp.selection_end = Some(4);
+        assert_eq!(Widget::dnd_auto_drop(&mut inp, None, 27.0, 13.0), DndAuto::Ignored); // 光标 2 在 [1,4] 内
+        assert_eq!(inp.text, "abcde", "不接管时文本不动");
+    }
+
+    /// 跨控件插入（复制）：在落点光标处插入拖来的文字。
+    #[test]
+    fn cross_widget_insert_at_caret() {
+        let mut inp = line_input("XY", 200.0, 10.0); // 文本原点屏 x = 207
+        assert!(Widget::dnd_insert_text(&mut inp, "bcd", 219.0, 13.0), "应插入并返回需重绘");
+        assert_eq!(inp.text, "XbcdY");
+        assert!(Widget::dnd_accepts_text(&inp));
+    }
+
+    /// 只读/禁用保护：既不同源移动也不同跨控件插入。
+    #[test]
+    fn readonly_blocks_text_drag() {
+        let mut inp = line_input("abcde", 0.0, 10.0);
+        inp.is_readonly = true;
+        inp.selection_start = Some(1);
+        inp.selection_end = Some(4);
+        assert_eq!(Widget::dnd_auto_drop(&mut inp, None, 7.0, 13.0), DndAuto::Ignored);
+        assert!(!Widget::dnd_insert_text(&mut inp, "zz", 7.0, 13.0));
+        assert_eq!(inp.text, "abcde");
+    }
+
+    /// 密文态密码框：选区不可拖出（防把密码原文拖进其它控件），也不报拖拽源。
+    #[test]
+    fn hidden_password_blocks_text_drag_out() {
+        let mut inp = line_input("secret", 0.0, 10.0);
+        inp.is_password = true;
+        inp.password_revealed = false;
+        inp.selection_start = Some(1);
+        inp.selection_end = Some(4);
+        assert!(Widget::hit_drag_item(&inp, 30.0, 13.0).is_none(), "密文态不报选区源");
+        assert!(!inp.press_starts_text_drag(30.0, 13.0));
+        inp.password_revealed = true;
+        assert!(Widget::hit_drag_item(&inp, 30.0, 13.0).is_some(), "明文态恢复可拖");
+    }
+
+    /// 总线端到端·同源移动：只写 `draggable` 也能拖选区就地搬运；Restructured 不入模型回写队。
+    #[test]
+    fn bus_same_widget_drag_release_moves() {
+        let mut reg = WidgetRegistry::new();
+        let mut inp = line_input("abcde", 0.0, 10.0);
+        inp.selection_start = Some(1);
+        inp.selection_end = Some(4);
+        let ptr: WidgetPtr = Arc::new(Mutex::new(Box::new(inp) as Box<dyn Widget>));
+        reg.insert(20, ptr.clone());
+        reg.set_drag_caps(20, true, false);
+
+        reg.drag_begin_at(30.0, 13.0); // 落在选区内
+        assert_eq!(reg.drag_source(), Some(20));
+        let _ = reg.drag_move_events(7.0, 13.0); // 越过阈值→激活
+        let evs = reg.drag_release_events(7.0, 13.0);
+        assert!(evs.iter().any(|e| e.event_type == EventType::Drop), "同源应发 Drop");
+        // M15·B4 残余：落地后总线按快照补发 `@input`（与逐键输入同一条绑定链路），且排在 Drop 之后。
+        let drop_at = evs.iter().position(|e| e.event_type == EventType::Drop).unwrap();
+        let input = evs.iter().find(|e| e.event_type == EventType::Input).expect("同源移动应补发 @input");
+        assert!(
+            evs.iter().position(|e| e.event_type == EventType::Input).unwrap() > drop_at,
+            "@input 须排在 Drop 之后"
+        );
+        assert_eq!(input.widget_id, 20);
+        assert_eq!(input.value.as_ref().and_then(|v| v.as_str()), Some("bcdae"), "@input 携拖拽后全文");
+
+        assert_eq!(ptr.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().text, "bcdae");
+        assert!(reg.take_dnd_reorder().is_none(), "文字移动为 Restructured，不入模型回写队");
+    }
+
+    /// 总线端到端·跨控件复制：源 A 选区拖到目标 B（`drop-target`）→ B 插入、A 不变。
+    #[test]
+    fn bus_cross_widget_drag_release_copies() {
+        let mut reg = WidgetRegistry::new();
+        let mut a = line_input("abcde", 0.0, 10.0);
+        a.selection_start = Some(1);
+        a.selection_end = Some(4);
+        let pa: WidgetPtr = Arc::new(Mutex::new(Box::new(a) as Box<dyn Widget>));
+        reg.insert(30, pa.clone());
+        reg.set_drag_caps(30, true, false);
+
+        let b = line_input("XY", 200.0, 10.0);
+        let pb: WidgetPtr = Arc::new(Mutex::new(Box::new(b) as Box<dyn Widget>));
+        reg.insert(31, pb.clone());
+        reg.set_drag_caps(31, false, true); // 仅为落点
+
+        reg.drag_begin_at(30.0, 13.0);
+        let _ = reg.drag_move_events(210.0, 13.0);
+        let evs = reg.drag_release_events(219.0, 13.0); // 落在 B 光标 1
+        let drop = evs.iter().find(|e| e.event_type == EventType::Drop).expect("跨控件应发 Drop");
+        assert_eq!(drop.widget_id, 31);
+        // M15·B4 残余：跨控件复制同样补发 `@input`，且挂**目标**控件 id。
+        let input = evs.iter().find(|e| e.event_type == EventType::Input).expect("跨控件复制应补发 @input");
+        assert_eq!(input.widget_id, 31);
+        assert_eq!(input.value.as_ref().and_then(|v| v.as_str()), Some("XbcdY"));
+
+        assert_eq!(pb.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().text, "XbcdY", "目标应收到副本");
+        assert_eq!(pa.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().text, "abcde", "源不变（复制）");
     }
 }

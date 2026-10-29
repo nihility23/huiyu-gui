@@ -778,6 +778,36 @@ impl WorkbenchView {
         }
     }
 
+    /// M15·C2 项目树文件行拖到编辑区标签条打开：`project_tree` 声明 `draggable`、`editor_tabs` 声明
+    /// `drop-target` + `@drop` 即得——源（Tree）≠ 落点（Tab）→ 框架不自动接管，`Drop` 路由到落点
+    /// 并携被拖行的原结构体快照（[`ProjectNode`]，`id` 即绝对路径）。
+    ///
+    /// 目录只回显状态（与点击语义一致，不做「拖目录=展开」）。
+    /// > 「拖到内容区四缘=分屏打开」需落点 Tab **拥有内容区**：本工作台 `editor_tabs` 只是 34px 标签带
+    /// > （编辑区为带外共享 `Code`），`drag_split_intent` 在零高内容区恒返回 `None`；该形态已在示例页
+    /// > `ac/tab.ui` 用内容型 Tab 完整实装（一行 `handle_split_drop`），编辑区容器化后可直接接用。
+    #[callback]
+    async fn on_project_drop(&mut self, event: &Event) {
+        let Some(node) = event
+            .item_data_any
+            .as_ref()
+            .and_then(|any| any.downcast_ref::<ProjectNode>())
+        else {
+            self.status_label = "拖放未携带项目节点数据（非项目树行）".to_string();
+            return;
+        };
+        let path = node.id.clone();
+        if path.is_empty() {
+            return;
+        }
+        if std::path::Path::new(&path).is_file() {
+            self.push_output(&format!("拖放打开：{}", project::file_name_of(&path)));
+            self.open_file(&path);
+        } else {
+            self.status_label = format!("目录不可打开：{}（请拖入文件行）", project::file_name_of(&path));
+        }
+    }
+
     /// 顶部标签条切换（@change）：按索引反查路径并切到该文档（复用 open_file：去重追加 / 预览宽度 / 同步标签）。
     #[callback]
     async fn on_tab_change(&mut self, index: usize, _title: String) {
@@ -817,6 +847,8 @@ impl WorkbenchView {
     /// Code 编辑器 `@input`：把编辑后的全文回写视图字段 `current_code_text`。
     /// 关键——绑定 `text: {{current_code_text}}` 在每次回调后会被重放推回 Code，
     /// 若不回写则以旧值覆盖用户刚敲入的字符；回写后二者一致，`Code::set_text` 对相同文本为 no-op，光标不受扰。
+    /// > M15·B4 残余：编辑区 `Code` 已声明 `draggable` + `drop-target`，选区拖拽（框内移动/跨框复制）
+    /// > 走的是同一 `insert_str → @input` 链路，故拖拽结果同样经本回调落进模型，无需额外接线。
     #[callback]
     async fn on_code_input(&mut self, event: &Event) {
         self.current_code_text = event.text();

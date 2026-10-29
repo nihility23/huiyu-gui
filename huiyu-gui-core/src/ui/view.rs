@@ -104,4 +104,11 @@ pub trait View: Send + CallbackHandler {
 
     /// 获取字段值作为 Vec<Box<dyn TableItemData>>（用于 Table 数据绑定）
     fn get_field_as_table_items(&self, _name: &str) -> Option<Vec<Box<dyn crate::component::widget::table::TableItemData>>> { None }
+
+    /// M15·B2 按字段名重排 `Vec<T>` 绑定模型的行：把 `from` 处元素取出插到 `to` 处（`to` 为**移除后**的目标索引）。
+    ///
+    /// 框架在同源拖拽重排（List/Table/Tree）完成组件内重排后调用，使模型与视图保持同一顺序——
+    /// 模型始终是权威源，否则后续任何一次数据同步都会把组件拽回旧顺序。
+    /// 默认 `false`（该字段不是可重排的 `Vec<T>` 模型）；派生宏 `view_impl` 为每个 `Vec<T>` 字段生成实现。
+    fn reorder_field_items(&mut self, _name: &str, _from: usize, _to: usize) -> bool { false }
 }
