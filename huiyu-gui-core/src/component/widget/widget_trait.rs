@@ -2432,6 +2432,12 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                // Splitter：面板内 Input/TextArea 的焦点由其自持，点别处同样需失焦
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.clear_input_focus() {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
                 // Badge: 清除内部子组件（Button/Label）的 hover 状态
                 if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
                     if badge.clear_content_interaction() {
@@ -7701,6 +7707,13 @@ impl WidgetRegistry {
                 // ScrollView: 转发粘贴结果到内容组件
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     if scroll.handle_paste_result(text.clone()) {
+                        self.dirty_widgets.insert(*id);
+                        applied = true;
+                    }
+                }
+                // Splitter: 转发粘贴结果到面板内输入子件
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.handle_paste_result(text.clone()) {
                         self.dirty_widgets.insert(*id);
                         applied = true;
                     }

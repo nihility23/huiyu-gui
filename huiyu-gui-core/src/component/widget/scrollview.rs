@@ -2420,7 +2420,16 @@ impl ScrollView {
                     // Button/Input 等叶子各走各的分支；不下钻则内容区里的内层条永远拖不动
                     //（顶层 registry 路径已有同款下钻，此处补齐内容区）。
                     if splitter.hit_content_child(mx, adjusted_y, render) {
+                        // 同步输入焦点：面板内 Input/TextArea 的聚焦由 Splitter 自持，而本宿主
+                        // 的字符/按键/IME/光标闪烁转发均以 `focused_child` 为准——不把 Splitter
+                        // 登记为聚焦目标，面板里的输入框点得亮却永远收不到键入的字符。
+                        let focused = splitter.has_focused_input();
                         self.pending_events.borrow_mut().extend(splitter.take_pending_events());
+                        if focused {
+                            // 全局单一输入源：其余顶层输入子件失焦（target 为 Splitter 自身，跳过）
+                            self.clear_other_input_focus(&widget_ptr);
+                        }
+                        *self.focused_child.borrow_mut() = if focused { Some(widget_ptr.clone()) } else { None };
                         self.mark_child_dirty(&widget_ptr);
                         self.needs_full_redraw.set(true);
                         return Some(String::new());
@@ -4135,6 +4144,15 @@ impl ScrollView {
                         self.needs_full_redraw.set(true);
                         return true;
                     }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter（S1 容器化）：聚焦目标是分隔器本体，字符需经其下钻到面板内
+                    // 聚焦的 Input/TextArea；子件冒泡的 @input（携带组件 id）一并回收。
+                    if splitter.handle_char_input(c) {
+                        let evs = splitter.take_pending_events();
+                        self.pending_events.borrow_mut().extend(evs);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
                 }
             }
         }
@@ -4227,6 +4245,15 @@ impl ScrollView {
                             return true;
                         }
                     }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter：按键（退格/回车换行/光标移动等）同样经其下钻到聚焦子件，
+                    // 与 handle_char_input 的容器转发口径一致。
+                    if splitter.handle_key_event(key, mods) {
+                        let evs = splitter.take_pending_events();
+                        self.pending_events.borrow_mut().extend(evs);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
                 }
             }
         }
@@ -4300,6 +4327,12 @@ impl ScrollView {
                         self.mark_child_dirty(wp);
                         return true;
                     }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter：预编辑（拼音等组合中间态）经其下钻到聚焦子件
+                    if splitter.handle_ime_preedit(text) {
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
                 }
             }
         }
@@ -4337,6 +4370,14 @@ impl ScrollView {
                         self.mark_child_dirty(wp);
                         return true;
                     }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter：IME 提交经其下钻，并回收子件冒泡的 @input（携带组件 id）
+                    if splitter.handle_ime_commit(text) {
+                        let evs = splitter.take_pending_events();
+                        self.pending_events.borrow_mut().extend(evs);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
                 }
             }
         }
@@ -4365,6 +4406,18 @@ impl ScrollView {
     pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
         if let Some(wp) = self.focused_child.borrow().as_ref() {
             if let Ok(mut w) = wp.lock() {
+                // Splitter：面板内输入焦点由其自持，粘贴回投沿链下钻
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    let hit = splitter.handle_paste_result(text.clone());
+                    let evs = splitter.take_pending_events();
+                    if !evs.is_empty() {
+                        self.pending_events.borrow_mut().extend(evs);
+                    }
+                    if hit {
+                        self.mark_child_dirty(wp);
+                    }
+                    return hit;
+                }
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && input.paste_pending {
                         if input.apply_paste_result(text.clone()) {
@@ -4433,6 +4486,9 @@ impl ScrollView {
                     return rich.is_focused;
                 } else if let Some(pg) = w.as_any().downcast_ref::<crate::component::widget::pagination::Pagination>() {
                     return pg.is_jumper_focused();
+                } else if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter：面板内输入焦点由其自持（内部再嵌时沿链下钻）
+                    return splitter.has_focused_input();
                 }
             }
         }
@@ -4443,6 +4499,10 @@ impl ScrollView {
     pub fn ime_mode(&self) -> u8 {
         if let Some(wp) = self.focused_child.borrow().as_ref() {
             if let Ok(w) = wp.lock() {
+                // Splitter：软键盘类型取面板内聚焦子件的
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    return splitter.ime_mode();
+                }
                 return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
             }
         }
@@ -4523,6 +4583,17 @@ impl ScrollView {
                         changed = true;
                     }
                 }
+                // Splitter：面板内输入焦点由其自持，其它输入获焦时需一并释放
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.clear_input_focus() {
+                        changed = true;
+                    }
+                    // 失焦归一化（InputNumber）可能冒泡 @change，一并回收
+                    let evs = splitter.take_pending_events();
+                    if !evs.is_empty() {
+                        self.pending_events.borrow_mut().extend(evs);
+                    }
+                }
                 // 失焦后需重绘该组件（边框/光标变化）
                 if changed {
                     drop(w);
@@ -4576,6 +4647,17 @@ impl ScrollView {
                         changed = true;
                     }
                 }
+                // Splitter：面板内 Input/TextArea 的焦点由其自持，需下钻清除
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.clear_input_focus() {
+                        changed = true;
+                    }
+                    // 失焦归一化（InputNumber）可能冒泡 @change，一并回收
+                    let evs = splitter.take_pending_events();
+                    if !evs.is_empty() {
+                        self.pending_events.borrow_mut().extend(evs);
+                    }
+                }
                 // 失焦/失悬停后该组件的边框、光标等视觉需要重绘；ScrollView 增量渲染只重绘
                 // dirty_children，因此必须把发生变化的子组件登记为脏，否则旧焦点边框会残留。
                 if changed {
@@ -4594,7 +4676,7 @@ impl ScrollView {
     pub fn tick_cursor(&self) -> bool {
         // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
         if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(w) = wp.lock() {
+            if let Ok(mut w) = wp.lock() {
                 let mut changed = false;
                 if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
                     if input.tick_cursor() {
@@ -4606,6 +4688,11 @@ impl ScrollView {
                     }
                 } else if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
                     if rich.tick_cursor() {
+                        changed = true;
+                    }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter：光标闪烁下钻到面板内聚焦子件（脏子组件即分隔器本体）
+                    if splitter.tick_cursor() {
                         changed = true;
                     }
                 }

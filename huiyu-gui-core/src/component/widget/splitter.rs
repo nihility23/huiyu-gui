@@ -655,7 +655,7 @@ impl Splitter {
                         .downcast_ref::<crate::component::widget::textarea::TextArea>().is_some();
                 if is_input {
                     drop(w);
-                    self.clear_focus_except(Some(&wp));
+                    let _ = self.clear_focus_except(Some(&wp));
                 }
             }
         }
@@ -731,6 +731,12 @@ impl Splitter {
             if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                 if !inner.handle_mouse_click(mx, my) {
                     inner.hit_content_child(mx, my, render);
+                }
+                // S4：内层面板里的输入焦点归内层自持，外层把内层整体登记为聚焦目标，
+                // 字符/按键/IME 经 handle_* 沿链下钻——否则内层 TextArea 点得亮却打不进字。
+                if inner.has_focused_input() {
+                    let _ = self.clear_focus_except(Some(&wp));
+                    self.focused_child = Some(wp.clone());
                 }
                 let bubbled = inner.take_pending_events();
                 self.pending_events.extend(bubbled);
@@ -880,8 +886,9 @@ impl Splitter {
         self.is_hovered = self.hovered_bar.is_some() || self.nested_bar_hovered();
     }
 
-    /// 清除除 `keep` 外所有子件的输入焦点。
-    fn clear_focus_except(&mut self, keep: Option<&WidgetPtr>) {
+    /// 清除除 `keep` 外所有子件的输入焦点。返回是否有子件原本处于聚焦态。
+    fn clear_focus_except(&mut self, keep: Option<&WidgetPtr>) -> bool {
+        let mut had_focus = false;
         for c in self.children.iter() {
             if let Some(k) = keep {
                 if std::sync::Arc::ptr_eq(k, &c.widget) {
@@ -890,6 +897,7 @@ impl Splitter {
             }
             if let Ok(mut w) = c.widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                    had_focus |= input.is_focused;
                     if input.is_focused && input.is_number {
                         let before = input.text.clone();
                         input.normalize_number();
@@ -901,33 +909,57 @@ impl Splitter {
                     input.set_focused(false);
                 }
                 if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                    had_focus |= ta.is_focused;
                     ta.set_focused(false);
+                }
+                // S4：嵌套 Splitter 的孙件焦点归内层持有，需沿链一并清除
+                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                    had_focus |= inner.clear_input_focus();
                 }
             }
         }
         if keep.is_none() {
             self.focused_child = None;
         }
+        had_focus
     }
 
     /// 当前聚焦子件是否文本输入（供 registry 判定是否有输入焦点）。
+    /// S4：聚焦目标可能是嵌套 Splitter（孙件输入焦点归最内层持有），需沿链下钻。
     pub fn has_focused_input(&self) -> bool {
-        match self.focused_child.as_ref() {
-            Some(wp) => match wp.lock() {
-                Ok(w) => w.as_any().downcast_ref::<crate::component::widget::input::Input>()
-                    .map(|i| i.is_focused).unwrap_or(false)
-                    || w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>()
-                        .map(|t| t.is_focused).unwrap_or(false),
-                Err(_) => false,
-            },
-            None => false,
+        let wp = match self.focused_child.as_ref() {
+            Some(w) => w.clone(),
+            None => return false,
+        };
+        if let Ok(w) = wp.lock() {
+            if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
+                return input.is_focused;
+            }
+            if let Some(ta) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                return ta.is_focused;
+            }
+            if let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
+                return inner.has_focused_input();
+            }
         }
+        false
+    }
+
+    /// 清除面板内输入子件的焦点（供内容宿主/registry 的失焦与「单一输入源」路径调用）。
+    /// 返回是否原存在聚焦（供调用方决定是否重绘）。
+    pub fn clear_input_focus(&mut self) -> bool {
+        let had = self.has_focused_input();
+        self.clear_focus_except(None);
+        had
     }
 
     /// 聚焦子件的软键盘类型，供 registry 写入 ime_mode。
     pub fn ime_mode(&self) -> u8 {
         if let Some(wp) = self.focused_child.as_ref() {
             if let Ok(w) = wp.lock() {
+                if let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
+                    return inner.ime_mode();
+                }
                 return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
             }
         }
@@ -941,6 +973,10 @@ impl Splitter {
             None => return false,
         };
         if let Ok(mut w) = wp.lock() {
+            // S4：聚焦目标为嵌套 Splitter 时沿链下钻（孙件光标由其所属内层驱动）
+            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                return inner.tick_cursor();
+            }
             if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                 if input.is_focused { return input.tick_cursor(); }
             }
@@ -959,6 +995,13 @@ impl Splitter {
         };
         let cid = self.children.iter().find(|c| std::sync::Arc::ptr_eq(&c.widget, &wp)).map(|c| c.id).unwrap_or(0);
         if let Ok(mut w) = wp.lock() {
+            // S4：聚焦目标为嵌套 Splitter 时把字符整链下钻（内层自持输入框与子件冒泡）
+            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                let hit = inner.handle_char_input(ch);
+                let bubbled = inner.take_pending_events();
+                self.pending_events.extend(bubbled);
+                return hit;
+            }
             if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                 if input.is_focused && !input.is_readonly && !input.is_disabled {
                     input.insert_char(ch);
@@ -988,6 +1031,13 @@ impl Splitter {
         };
         let cid = self.children.iter().find(|c| std::sync::Arc::ptr_eq(&c.widget, &wp)).map(|c| c.id).unwrap_or(0);
         if let Ok(mut w) = wp.lock() {
+            // S4：聚焦目标为嵌套 Splitter 时把按键整链下钻
+            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                let hit = inner.handle_key_event(key, mods);
+                let bubbled = inner.take_pending_events();
+                self.pending_events.extend(bubbled);
+                return hit;
+            }
             if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                 if input.is_focused && !input.is_readonly && !input.is_disabled {
                     if key == "Enter" {
@@ -1019,6 +1069,10 @@ impl Splitter {
             None => return false,
         };
         if let Ok(mut w) = wp.lock() {
+            // S4：聚焦目标为嵌套 Splitter 时把预编辑整链下钻
+            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                return inner.handle_ime_preedit(text);
+            }
             if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                 if input.is_focused { input.set_ime_preedit(Some(text.to_string())); return true; }
             } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
@@ -1036,6 +1090,13 @@ impl Splitter {
         };
         let cid = self.children.iter().find(|c| std::sync::Arc::ptr_eq(&c.widget, &wp)).map(|c| c.id).unwrap_or(0);
         if let Ok(mut w) = wp.lock() {
+            // S4：聚焦目标为嵌套 Splitter 时把提交整链下钻
+            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                let hit = inner.handle_ime_commit(text);
+                let bubbled = inner.take_pending_events();
+                self.pending_events.extend(bubbled);
+                return hit;
+            }
             if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                 if input.is_focused && !input.is_readonly && !input.is_disabled {
                     input.commit_ime_text(text);
@@ -1051,6 +1112,42 @@ impl Splitter {
                         self.pending_events.push(Event::new(EventType::Input, cid).with_value(ta.text.clone()));
                     }
                     return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 转发异步粘贴回投结果到聚焦子件（Web 剪贴板读取是 Promise，结果经主循环回到这里）。
+    /// S4：聚焦目标为嵌套 Splitter 时把回投整链下钻。返回是否有子件消费（需重绘）。
+    pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
+        let wp = match self.focused_child.as_ref() {
+            Some(w) => w.clone(),
+            None => return false,
+        };
+        let cid = self.children.iter().find(|c| std::sync::Arc::ptr_eq(&c.widget, &wp)).map(|c| c.id).unwrap_or(0);
+        if let Ok(mut w) = wp.lock() {
+            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                let hit = inner.handle_paste_result(text);
+                let bubbled = inner.take_pending_events();
+                self.pending_events.extend(bubbled);
+                return hit;
+            }
+            if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
+                if input.is_focused && input.paste_pending {
+                    let ok = input.apply_paste_result(text);
+                    if ok && cid != 0 {
+                        self.pending_events.push(Event::new(EventType::Input, cid).with_value(input.text.clone()));
+                    }
+                    return ok;
+                }
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                if ta.is_focused && ta.paste_pending {
+                    let ok = ta.apply_paste_result(text);
+                    if ok && cid != 0 {
+                        self.pending_events.push(Event::new(EventType::Input, cid).with_value(ta.text.clone()));
+                    }
+                    return ok;
                 }
             }
         }
@@ -1141,10 +1238,27 @@ impl Splitter {
         }
 
         // 绘制子件（S1 容器化）：子件已含绝对坐标，在面板与分隔条之上自绘。
-        for c in self.children.iter() {
-            if let Ok(w) = c.widget.lock() {
-                w.render(render);
+        // 按面板分组并施加**面板矩形裁剪**：子件常会画越自身矩形（单行 Label 的底色/文本宽度
+        // 取 max(控件宽, 实测文本宽)、TextArea 换行缓存滞后等），而分隔条先于子件绘制，溢出
+        // 像素会把相邻的条直接盖掉（表现为“分隔条被内容覆盖”）。`panel_rect` 已靠条一侧内缩
+        // 半个条厚，裁到它即可保证子件永不侵犯条所在像素；反向把条改画到子件之上则会让条
+        // 盖住面板内容，故采用裁剪。
+        for panel in 0..self.panel_count.max(1) {
+            let idxs: Vec<usize> = self.children.iter().enumerate()
+                .filter(|(_, c)| c.panel == panel)
+                .map(|(i, _)| i)
+                .collect();
+            if idxs.is_empty() {
+                continue;
             }
+            let (px, py, pw, ph) = self.panel_rect(panel);
+            render.push_clip_f32(px, py, pw, ph);
+            for &i in &idxs {
+                if let Ok(w) = self.children[i].widget.lock() {
+                    w.render(render);
+                }
+            }
+            render.pop_clip();
         }
     }
 
@@ -1587,6 +1701,136 @@ mod tests {
         fn clear_saved_background(&mut self) {}
         fn get_logical_size(&self) -> (f32, f32) {
             (0.0, 0.0)
+        }
+    }
+
+    /// 裁剪探针渲染器：按「图元矩形 ∩ 生效裁剪窗」记录**实际落墨**的像素矩形，
+    /// 用于断言面板子件的溢出绘制被裁剪挡住、不会盖到分隔条所在像素列。
+    /// 裁剪窗取裁剪栈交集（与 tiny-skia 的 `current_clip` 同口径）。
+    struct ClipProbeRender {
+        stack: Vec<(f32, f32, f32, f32)>,
+        /// (实际落墨矩形, 落墨时是否处于裁剪之下)
+        painted: Vec<((f32, f32, f32, f32), bool)>,
+    }
+
+    impl ClipProbeRender {
+        fn new() -> Self {
+            Self { stack: Vec::new(), painted: Vec::new() }
+        }
+
+        fn clip_window(&self) -> Option<(f32, f32, f32, f32)> {
+            let mut it = self.stack.iter().copied();
+            let mut acc = it.next()?;
+            for (x, y, w, h) in it {
+                let x1 = acc.0.max(x);
+                let y1 = acc.1.max(y);
+                let x2 = (acc.0 + acc.2).min(x + w);
+                let y2 = (acc.1 + acc.3).min(y + h);
+                acc = (x1, y1, (x2 - x1).max(0.0), (y2 - y1).max(0.0));
+            }
+            Some(acc)
+        }
+
+        /// 与 clip_window 求交后记下矩形（无裁剪时原样记下）。
+        fn record(&mut self, r: (f32, f32, f32, f32)) {
+            let under_clip = !self.stack.is_empty();
+            let rect = match self.clip_window() {
+                Some((cx, cy, cw, ch)) => {
+                    let x1 = r.0.max(cx);
+                    let y1 = r.1.max(cy);
+                    let x2 = (r.0 + r.2).min(cx + cw);
+                    let y2 = (r.1 + r.3).min(cy + ch);
+                    (x1, y1, (x2 - x1).max(0.0), (y2 - y1).max(0.0))
+                }
+                None => r,
+            };
+            self.painted.push((rect, under_clip));
+        }
+    }
+
+    impl Render for ClipProbeRender {
+        fn draw_shape(&mut self, shape: Shape) {
+            // 只关心矩形：单行 Label 的不透明底色即矩形，是盖住分隔条的主因
+            if let Shape::Rectangle(sa) = &shape {
+                self.record((sa.0.x as f32, sa.0.y as f32, sa.0.width as f32, sa.0.height as f32));
+            }
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32) {
+            self.stack.push((x as f32, y as f32, width as f32, height as f32));
+        }
+        fn push_clip_f32(&mut self, x: f32, y: f32, width: f32, height: f32) {
+            self.stack.push((x, y, width.max(0.0), height.max(0.0)));
+        }
+        fn pop_clip(&mut self) {
+            self.stack.pop();
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// ⑤ 分隔条不得被面板内容覆盖：单行 Label 的底色矩形宽取 `max(控件宽, 实测文本宽+2)`，
+    /// 窄面板里必然画越面板右缘；子件若不裁到面板矩形，就会把相邻分隔条整段盖掉
+    /// （示例「分隔/分栏」页首帧即见条消失）。
+    #[test]
+    fn panel_children_are_clipped_and_never_paint_over_bars() {
+        let mut s = new_splitter(); // 600x400, ratio 0.5, bar 4 → 第 0 条占像素列 [298,302)
+        let long = "面板内单行文本内容会超出面板宽度并把不透明底色一直画到相邻分隔条所在像素列上面去";
+        let mk = |id: u64| {
+            let mut c = comp("Label", id);
+            c.attributes.insert("text".to_string(), AttrValue::String(long.to_string()));
+            c.attributes.insert("background-color".to_string(), AttrValue::String("#ffffff".to_string()));
+            c
+        };
+        s.build_children(&[mk(811), mk(812)]);
+
+        let mut probe = ClipProbeRender::new();
+        Widget::render(&s, &mut probe);
+
+        // 非空转确认：确有子件落墨发生在裁剪之下，且被裁在左面板右缘（说明原本会溢出）
+        let clipped = probe.painted.iter().filter(|(_, c)| *c).count();
+        assert!(clipped >= 2, "面板子件应在面板裁剪内绘制（实测 {} 笔）", clipped);
+        assert!(
+            probe.painted.iter().any(|(r, c)| *c && (r.0 + r.2 - 298.0).abs() < 0.01),
+            "左面板子件应因溢出被裁到面板右缘 298（实测 {:?}）",
+            probe.painted.iter().filter(|(_, c)| *c).map(|(r, _)| *r).collect::<Vec<_>>()
+        );
+
+        // 逐条核对：任一分隔条的像素矩形不得被裁剪下的落墨覆盖
+        for i in 0..s.boundaries.len() {
+            let (bx, by, bw, bh) = s.bar_rect_at(i);
+            // 渲染器按 `Rectangle::new(bx as i32, by as i32, bw as i32, bh as i32)` 落墨
+            let (bl, bt) = (bx as i32 as f32, by as i32 as f32);
+            let (br, bb) = (bl + bw as i32 as f32, bt + bh as i32 as f32);
+            for (idx, (r, clipped)) in probe.painted.iter().enumerate() {
+                if !*clipped {
+                    continue;
+                }
+                let overlaps = r.0 < br && r.0 + r.2 > bl && r.1 < bb && r.1 + r.3 > bt;
+                assert!(!overlaps, "第 {} 笔裁剪落墨 {:?} 覆盖了第 {} 条分隔条像素列 [{},{})", idx, r, i, bl, br);
+            }
         }
     }
 
