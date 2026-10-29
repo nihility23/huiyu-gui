@@ -108,4 +108,56 @@ VLayout {
         // first-child 包裹修复：一个 TabPage 直接放多个子节点，全部渲染（旧版仅首子）
         TabPage { title: "多子页" Label { text: "第一行：该标签页直接声明了多个子节点" font-size: 15px color: #606266 } Label { text: "第二行：现在都能显示出来" font-size: 15px color: #606266 } }
     }
+
+    # ===== M15·B1 标签拖拽排序与分屏（框架自动接管）=====
+    # 只写一条 `draggable: true` 即得类 IDEA 交互：无需声明 drop-target、无需写 @drop 回写代码——
+    # Tab 声明自身为默认落点（dnd_self_target_default），拖动期间总线自动接管并就地改页序/拆栏。
+    # · 在主标签条内拖动：跟随光标画插入竖线，松手重排（选中项跟着被拖页走）。
+    # · 拖到内容区四缘（各占 25%，左/右＝竖分栏、上/下＝横分栏）：该缘高亮预览，松手把该页拆到副栏；
+    #   副栏顶部有迷你标签条，中间分隔条可拖动改分栏比例。
+    # · 落在内容区中间（Center）或主栏只剩一页：不介入，拖拽仍照常派发 @drop 交应用侧处理。
+    # · 合回：点副栏迷你标签条上该页右侧的 × 把手（与 closable 无关），该页按序合回主栏并选中。
+    Label { text: "标签拖拽排序 + 四缘分屏（draggable: true：条带内拖=排序；拖到内容区四缘=拆到副栏；点副栏 × =合回）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Tab {
+        id: "ac_dnd_tab"
+        width: match_parent
+        height: 260px
+        tab-height: 36px
+        draggable: true
+        TabPage { title: "Alpha" VLayout { space: 8px Label { text: "拖本标签到右侧 1/4 边缘 → 拆成左右分栏" font-size: 15px color: #606266 } Label { text: "在本条带内左右拖动 → 插入线跟随，松手换序" font-size: 14px color: #909399 } } }
+        TabPage { title: "Bravo" VLayout { space: 8px Label { text: "拖本标签到上/下 1/4 边缘 → 拆成上下分栏" font-size: 15px color: #606266 } Label { text: "拖到中间区域不分屏（框架不介入）" font-size: 14px color: #909399 } } }
+        TabPage { title: "Charlie" VLayout { space: 8px Label { text: "副栏里的页：点其迷你标签条上的 × 即合回主栏（副栏标签当前不起拖）" font-size: 15px color: #606266 } Input { placeholder: "副栏内容同样可交互" width: 220px height: 34px } } }
+        TabPage { title: "Delta" Label { text: "这是 Delta 页内容：拖它试试四缘分屏" font-size: 15px color: #606266 } }
+    }
+
+    # ===== M15·C2 跨组件拖放打开（项目树行 → 编辑区标签条 / 四缘分屏）=====
+    # 源 Tree 只声明 `draggable`，落点 Tab 声明 `drop-target` + `@drop`：源≠落点 → 框架不自动接管，
+    # Drop 路由到落点并携被拖行的原结构体快照（可 downcast 回 AcTreeData）与 value="x,y" 落点坐标。
+    # 应用侧一行回写：先 add_page 新标签，再 `Tab::handle_split_drop(index, x, y)`——
+    # 落在内容区四缘（各 25%）则把该页拆入副栏（分屏打开），落在标签条/中间区则仅普通打开。
+    Label { text: "跨组件拖放打开（把左树节点拖到右 Tab：标签条/中间=新标签打开；内容区四缘=分屏打开）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: {{c2_open_status}} font-size: 14px color: #606266 width: match_parent height: 26px }
+    HLayout {
+        width: match_parent
+        height: 260px
+        space: 12px
+        Tree {
+            id: "c2_file_tree"
+            width: 260px
+            height: match_parent
+            draggable: true
+            data: {{c2_tree_data}}
+        }
+        Tab {
+            id: "ac_c2_tab"
+            width: 0
+            weight: 1
+            height: match_parent
+            tab-height: 36px
+            drop-target: true
+            @drop: "on_ac_c2_open"
+            TabPage { title: "起始页" VLayout { space: 8px Label { text: "把左侧节点拖到本标签条 → 新开一个标签页" font-size: 15px color: #606266 } Label { text: "拖到内容区左/右/上/下 1/4 边缘 → 该页拆到副栏（分屏打开）" font-size: 14px color: #909399 } } }
+            TabPage { title: "占位二" Label { text: "主栏至少两页才可分屏：本页保证分屏后两侧非空" font-size: 15px color: #606266 } }
+        }
+    }
 }

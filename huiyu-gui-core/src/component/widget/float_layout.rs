@@ -1004,6 +1004,23 @@ impl Widget for FloatLayout {
         (self.width, self.height)
     }
 
+    /// M15·C0：按 id 取内容子组件，供拖拽总线寻址 FloatLayout 内声明了
+    /// `draggable`/`drop-target` 的组件（子件由本宿主创建并持有、不进主注册表）。
+    /// 子件直接落在窗口坐标，折算量 `(0,0)`。
+    fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
+        if let Some(fc) = self.children.iter().find(|fc| fc.id == id) {
+            return Some((fc.widget.clone(), (0.0, 0.0)));
+        }
+        for fc in self.children.iter() {
+            if let Ok(cw) = fc.widget.lock() {
+                if let Some(found) = cw.dnd_inner_find(id) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

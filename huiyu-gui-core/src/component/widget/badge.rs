@@ -331,6 +331,23 @@ impl Badge {
 }
 
 impl Widget for Badge {
+    /// M15·C0：按 id 取包裹子组件，供拖拽总线寻址 Badge 内容里声明了 `draggable`/`drop-target`
+    /// 的组件（子件由工厂内部创建并注入、不进主注册表）。无滚动，折算量 `(0,0)`。
+    fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
+        let children = self.content_widgets.borrow();
+        if let Some((_, widget)) = children.iter().find(|(cid, _)| *cid == id) {
+            return Some((widget.clone(), (0.0, 0.0)));
+        }
+        for (_, widget) in children.iter() {
+            if let Ok(cw) = widget.lock() {
+                if let Some(found) = cw.dnd_inner_find(id) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
     fn render(&self, render: &mut dyn Render) {
         Badge::render(self, render);
     }

@@ -83,6 +83,14 @@ impl DragCoordinator {
         self.origin
     }
 
+    /// 起拖源行 / 项索引（A3 行级拖拽按下时填入）；无行级概念或非拖拽期为 `None`。
+    ///
+    /// 协调器在 `on_release` 内即复位载荷，注册表需在抬起前读取本值以驱动
+    /// M15·B1/B2 的「同源自动重排/分屏」落地。
+    pub fn item_index(&self) -> Option<usize> {
+        self.item_index
+    }
+
     /// 按下命中可拖拽源：进入 [`DragPhase::Pending`]，记录原点与源 id。
     pub fn on_press(&mut self, x: f32, y: f32, source_id: u64) {
         self.on_press_with_item(x, y, source_id, None, None);
@@ -160,11 +168,15 @@ impl DragCoordinator {
     }
 
     /// 构造一个拖拽事件：`widget_id` = 源 id，value="x,y"，透传 item 载荷。
+    ///
+    /// 源行索引同时写入 `source_index`（与 `item_index` 同值起步）：注册表随后会把
+    /// `item_index` 改写为**落点插入位**，而 `source_index` 始终保持为起拖源索引，
+    /// 使回调侧能同时拿到 from / to。
     fn build(&self, ty: EventType, x: f32, y: f32) -> Event {
         let mut e = Event::new(ty, self.source_id.unwrap_or(0))
             .with_value(format!("{:.1},{:.1}", x, y));
         if let Some(idx) = self.item_index {
-            e = e.with_item_index(idx);
+            e = e.with_item_index(idx).with_source_index(idx);
         }
         if let Some(data) = &self.item_data {
             e = e.with_item_data(data.clone());

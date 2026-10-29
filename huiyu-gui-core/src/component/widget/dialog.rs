@@ -982,6 +982,22 @@ impl Widget for Dialog {
         (self.width, self.height)
     }
 
+    /// M15·C0：按 id 取内容子组件，供拖拽总线寻址 Dialog 内声明了 `draggable`/`drop-target`
+    /// 的组件（子件由本宿主创建并持有、不进主注册表）。子件直接落在窗口坐标，折算量 `(0,0)`。
+    fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
+        if let Some(dc) = self.content_children.iter().find(|dc| dc.id == id) {
+            return Some((dc.widget.clone(), (0.0, 0.0)));
+        }
+        for dc in self.content_children.iter() {
+            if let Ok(cw) = dc.widget.lock() {
+                if let Some(found) = cw.dnd_inner_find(id) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

@@ -93,4 +93,24 @@ VLayout {
             Button { text: "删除" width: 68px height: 28px font-size: 13px color: #ffffff background-color: #f56c6c radius: 4px @click: "on_delete_row" }
         }
     }
+
+    # ===== M15·B2 行拖拽重排（框架自动接管）=====
+    # 只写 `draggable: true`：拾起任意行拖动即出现插入线，松手后行序就地生效并回写 {{dnd_table_data}} 模型。
+    # 按下标存储的状态（选中行/悬停行/已勾选行集/编辑覆盖）随被拖行一同位移；
+    # 点表头进入排序态后不再接管（行序由排序列决定），拖拽仍派发 @drop 交应用侧自行处理。
+    Label { text: "行拖拽重排（draggable: true：插入线跟随光标，勾选/选中/编辑态跟行走；排序激活时不接管）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Table {
+        id: "ac_dnd_table"
+        width: match_parent
+        height: 200px
+        draggable: true
+        data: {{dnd_table_data}}
+        border-width: 1
+        border-color: #e4e7ed
+        selectable: true
+        Column { field: "name" title: "姓名" width: 150 }
+        Column { field: "age" title: "年龄" width: 90 }
+        Column { field: "city" title: "城市" width: 120 }
+        Column { field: "status" title: "状态" width: 120 }
+    }
 }

@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::component::widget::widget_trait::{Widget, Clickable};
+use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index};
 use crate::component::widget::scrollview::{
     ScrollAnim, scroll_now_ms, SCROLL_MODE_FOLLOW, SCROLL_MODE_IDLE, SCROLL_FOLLOW_TAU,
     SCROLL_FLING_TAU, SCROLL_FLING_MIN_VEL, SCROLL_FLING_MAX_VEL, SCROLL_SETTLE_EPS,
@@ -263,6 +263,28 @@ impl List {
     pub fn set_data_boxed(&mut self, items: Vec<Box<dyn ListItemData>>) {
         self.item_count = items.len();
         self.data = items;
+    }
+
+    /// M15·B2 把第 `from` 行移到扁平插入位 `insert`（**移除前**语义，即「插在第几行之前」）之间，
+    /// 返回移动后的新行索引。
+    ///
+    /// 行数不变，故 `item_count` 无需改动；选中与悬停索引按同一移动映射位移，使高亮跟手；
+    /// 抬起待提交的 `pending_press` 记录的是按下时的行索引，换序后即失效，直接清空以免拖拽后误提交旧行的 @click。
+    /// 越界或位置未变（含拖回原位）返回 `None`，数据不动。
+    pub fn reorder_row(&mut self, from: usize, insert: usize) -> Option<usize> {
+        if from >= self.data.len() {
+            return None;
+        }
+        let to = if insert > from { insert - 1 } else { insert };
+        if to >= self.data.len() || to == from {
+            return None;
+        }
+        let item = self.data.remove(from);
+        self.data.insert(to, item);
+        self.selected_index = self.selected_index.map(|i| dnd_mapped_index(i, from, to));
+        self.hovered_index = self.hovered_index.map(|i| dnd_mapped_index(i, from, to));
+        self.pending_press = None;
+        Some(to)
     }
 
     /// 获取指定索引的数据项的指定字段值
@@ -1263,6 +1285,25 @@ impl Widget for List {
             return false;
         }
         (self.scroll_offset - before).abs() > 0.01
+    }
+
+    // ===== M15·B2 框架自动接管同源行重排：DSL 只写 `draggable: true` 即可拖动换序 =====
+    fn dnd_self_target_default(&self) -> bool {
+        true
+    }
+
+    fn dnd_auto_drop(&mut self, src_index: Option<usize>, x: f32, y: f32) -> DndAuto {
+        let Some(from) = src_index else {
+            return DndAuto::Ignored;
+        };
+        // 落点插入位与幽灵/插入线同一口径（drop_index_at），保证「线在哪就落在哪」。
+        let Some(insert) = self.drop_index_at(x, y) else {
+            return DndAuto::Ignored;
+        };
+        match self.reorder_row(from, insert) {
+            Some(to) => DndAuto::Reordered { from, to },
+            None => DndAuto::Ignored,
+        }
     }
 
     fn render(&self, render: &mut dyn Render) {

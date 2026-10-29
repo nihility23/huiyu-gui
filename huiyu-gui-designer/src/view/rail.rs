@@ -4,7 +4,9 @@
 //! 取代旧版「5 个根视图各 `Include` 一份 activity_bar + 各写 5 字段 5 回调」的 25+25 样板。
 //!
 //! 本视图由框架独占（见 `global_api::set_persistent_layer` 与 `WidgetFactory::ensure_persistent_layer`）：
-//! 首次有真实窗口尺寸时惰性构建，此后跨 `navigate_to_view` **不销毁**，固定停靠窗口左侧 48px 条带。
+//! 首次有真实窗口尺寸时惰性构建，此后跨 `navigate_to_view` **不销毁**，默认停靠窗口左侧 48px 条带。
+//! M15·C3：条带里的两个把手（`layer-dock`/`layer-strip`）由框架直接消化——拖顶部「停靠」换边、
+//! 拖底部「宽度」改厚度，本视图无需为此写任何回调。
 //! 当前项高亮由内建 `:active` 状态驱动——导航时框架经 `sync_persistent_active(内容 ui_name)`
 //! 把对应按钮在 `active-group: "nav"` 内置为 active，本视图模型无需任何底色字段。
 

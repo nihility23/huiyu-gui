@@ -25,7 +25,7 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
-use crate::component::widget::widget_trait::{Widget, Clickable};
+use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index};
 use crate::component::widget::list::FieldGettable;
 use crate::component::widget::scrollview::ScrollAnimator;
 use crate::operation::hoverable::Hoverable;
@@ -706,6 +706,39 @@ impl Table {
         self.reset_edit_state_on_rebind();
         self.selected_row = None;
         self.selected_col = None;
+    }
+
+    /// M15·B2 把第 `from` 行移到扁平插入位 `insert`（**移除前**语义，即「插在第几行之前」）之间，
+    /// 返回移动后的新行索引。
+    ///
+    /// 按下标存储的状态（选中/悬停/编辑行、已勾选行集、编辑覆盖缓存、最近提交记录）均按同一
+    /// 移动映射位移，保证高亮与勾选跟手。**排序激活时不接管**：那时行序由排序列决定，
+    /// 拖拽换序与排序语义互相矛盾，放回给应用侧 `@drop` 回调。越界或位置未变返回 `None`。
+    pub fn reorder_row(&mut self, from: usize, insert: usize) -> Option<usize> {
+        if self.sort_column.is_some() {
+            return None;
+        }
+        if from >= self.data.len() {
+            return None;
+        }
+        let to = if insert > from { insert - 1 } else { insert };
+        if to >= self.data.len() || to == from {
+            return None;
+        }
+        let item = self.data.remove(from);
+        self.data.insert(to, item);
+        self.selected_row = self.selected_row.map(|i| dnd_mapped_index(i, from, to));
+        self.hovered_row = self.hovered_row.map(|i| dnd_mapped_index(i, from, to));
+        self.editing_row = self.editing_row.map(|i| dnd_mapped_index(i, from, to));
+        self.checked_rows = self.checked_rows.iter().map(|i| dnd_mapped_index(*i, from, to)).collect();
+        self.edit_overrides = std::mem::take(&mut self.edit_overrides)
+            .into_iter()
+            .map(|((row, field), value)| ((dnd_mapped_index(row, from, to), field), value))
+            .collect();
+        if let Some((row, field, value)) = self.last_committed.take() {
+            self.last_committed = Some((dnd_mapped_index(row, from, to), field, value));
+        }
+        Some(to)
     }
 
     /// 获取行数
@@ -2940,6 +2973,25 @@ impl Widget for Table {
             return false;
         }
         (self.scroll_offset_y - before).abs() > 0.01
+    }
+
+    // ===== M15·B2 框架自动接管同源行重排：DSL 只写 `draggable: true` 即可拖动换序 =====
+    fn dnd_self_target_default(&self) -> bool {
+        true
+    }
+
+    fn dnd_auto_drop(&mut self, src_index: Option<usize>, x: f32, y: f32) -> DndAuto {
+        let Some(from) = src_index else {
+            return DndAuto::Ignored;
+        };
+        // 落点插入位与幽灵/插入线同一口径（drop_index_at），表头以下才重排行。
+        let Some(insert) = self.drop_index_at(x, y) else {
+            return DndAuto::Ignored;
+        };
+        match self.reorder_row(from, insert) {
+            Some(to) => DndAuto::Reordered { from, to },
+            None => DndAuto::Ignored,
+        }
     }
 
     fn render(&self, render: &mut dyn Render) {

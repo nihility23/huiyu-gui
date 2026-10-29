@@ -14,7 +14,9 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > → **M19 macOS 高分屏渲染性能**（P1，实测：软路径 Retina 首帧 present 108ms；**N1 wgpu A/B 一边倒
 > （GPU 路径 1.7~9ms，12~63×）但 2026-10-28 用户拍板「默认使用 tiny-skia」——wgpu 仅 opt-in，
 > N2/N3 降级不做，N4 render_scale 升为 mac 默认配置主线**；另有「偶发不出窗口」伴随登记待现场取证 N5）
-> → **M15 拖拽体系与类 IDEA 交互**（框架级新基座，A 组可先行独立交付，B/C 组价值随 M9 放大）
+> → **M15 拖拽体系与类 IDEA 交互**（**A/B/C 三组已全部交付（2026-10-29，含原「本期仅登记」的 C3）**：基座 +
+> Tab/List/Tree/Table 行重排与分屏 + OS 文件拖入 + 四控件文字选区拖拽 + 容器内层能力位登记 + 设计器拖入/拖开
+> + 可停靠面板把手；待用户实机确认手感后即可整节归档 RoadmapFinished）
 > → **M16 Splitter 容器化与多面板分隔**（组件级快赢项，与 M15 解耦可穿插先行）
 > → **M17 应用层能力下沉**（designer/example 越界手写的通用件回收进框架，L1/L2 并轨 M9）
 > → **M18 常驻导航层扩展**（§3.8 Rail 的多例 / 自由停靠 / 覆盖式三项突破，A 组多例可独立先行）
@@ -268,35 +270,124 @@ F 组与 A–C 组无依赖，按用户诉求先行）。
 
 **B 组件级拖拽交互（类 IDEA 行为）**
 
-- [ ] B1 Tab 拖拽排序与分屏：拖动 TabBar 标签实时插入位指示、松手重排；拖标签到内容区
-      四缘/中心落点即**嵌套 Tab 分栏**（左右/上下 split，IDEA editor split 同款语义，
-      结构上是把被拖 TabPage 包进新 Tab 容器——DSL 无原生 Dock，分屏由嵌套 Tab 表达）；
-      拖出窗口浮为独立顶层窗（复用 Window 根开窗路径）列为后续增强。
-      > 标签头 reorder 的框架底座（拖标签为源、插入竖线指示、`@drop` 携页索引与插入位）经 A3 **已就绪**；
-      > 应用侧 `@drop` 回写重排与分屏嵌套仍待实现与真机验收。
-      验收 = 设计器/示例页实测排序+分屏+合回，往返不破坏数据绑定
-- [ ] B2 List/Tree/Table 行拖拽：行内重排（插入线）、Tree 节点落入改父子（复用 M9 B2 的
-      容器规则校验思路：非法落点拒绝并提示）；Table 行拖到表头=按列分组占位登记不展开
-      > 框架底座（A3 行级协议 + 插入线 + 拖一行携完整行数据 + 容器下钻）**已就绪**；本项仅余
-      > 应用侧重排/改父子的 `@drop` 回写业务与真机验收（非框架缺口）
-- [ ] B3 OS 跨应用拖放（桌面优先）：接入 winit 窗口级文件拖放事件（DroppedFile 系），
-      首期只做**只进不出的 Drop 目标**——文件拖入窗口 → 组件/视图 `@drop` 回调携带路径
-      （IDEA "拖文件进编辑器"最小链路）；拖出到 OS 登记不做（平台差异大）
-- [ ] B4 文字选区拖拽（登记后续）：TextArea/RichEditor 选区同控件拖动、跨控件复制——
-      依赖 A3 且文本控件命中链复杂，本里程碑不排期
+- [x] B1 Tab 拖拽排序与分屏：**已交付（2026-10-29）——框架自动接管、零 DSL 即得**——`Tab` 只写
+      `draggable: true`（无需 `drop-target`、无需 `@drop` 回写代码）即得：① 主标签条内拖动=插入竖线跟随
+      光标、松手换页序（选中项跟被拖页走，`reorder_page`）；② 拖到内容区四缘（各 25%，左/右=竖分栏、
+      上/下=横分栏）=该缘高亮预览、松手拆入**副栏**（`drag_split_intent`+`move_tab_to_split`）；③ 副栏自带
+      迷你标签条 + 可拖分隔条（改 `split_ratio` 两块内容随之重排重建），点迷你标签条上的 × 合回主栏
+      （`merge_split_back`，与 `closable` 无关）。同源判定与接管落在 `Widget::dnd_self_target_default`/
+      `owns_drag_drop_zone`/`dnd_set_preview`/`dnd_auto_drop`（Tab 声称整块矩形，防内层 List/Table 抢插入线）。
+      > 不介入：落在中间区（Center）或主栏仅剩一页（仅照旧派发 `@drop`）；拖出窗口浮为独立顶层窗仍为后续增强；
+      > 副栏迷你标签条上的页当前**不起拖**（`hit_drag_item` 只命中主条带），故副栏内页序重排
+      > （`reorder_split_page`）仅作应用侧原语。自动接管只改 Tab 内部结构，不回写 `set_pages_from_data` 的模型。
+      验收 = `split_tests` 10 项几何/语义单测全绿（四缘意图/拆栏合回/比例夹取/选中位移）+ 示例页
+      `assets/ui/ac/tab.ui` 新增 `ac_dnd_tab` 演示段（.ui 解析通过）；实机排序/分屏/合回可用性 = 交用户确认（交互类）
+- [x] B2 List/Tree/Table 行拖拽重排：**已交付行内重排与模型回写通道（2026-10-29）——框架自动接管、零 DSL**
+      ——三类组件均声明 `dnd_self_target_default()=true`，只写 `draggable: true` 即得：插入线跟随、近缘自动
+      滚动、松手就地换序并即时重绘；按下标存储的状态同一移动映射位移（List 选中/悬停；Table 选中/悬停/编辑行
+      + 勾选集 + 编辑覆盖缓存 + 最近提交；Tree 选中路径首级索引，子树随父整体位移）。**回写通道**：
+      `View::reorder_field_items(name, from, to)`（宏为 `Vec<T>` 字段生成臂）+ `WidgetFactory::reorder_view_bound_items`
+      + app 层抬起后回写，使模型仍是权威源（顺带刷新 `*_data_cache`，resize 整树重建后不会把序拽回）。
+      `@drop` 照旧派发（`source_index`=原索引、`item_index`=插入位、`item_data_any`=行完整数据）。
+      > 不接管（有意保留给应用侧 `@drop`）：Table 排序激活时（行序由排序列定）、Tree 过滤生效时与嵌套层
+      > （非根）时。跨组件拖放（源≠落点）仍全权交应用侧。
+      > **仍待（B2 未拆部）**：Tree 节点落入另一节点改父子（需路径级回写 + 容器规则校验，复用 M9 B2 思路）、
+      > Table 行拖到表头=按列分组（原本即登记不展开）。
+      验收 = core `dnd_takeover_tests` 9 项全绿（端到端起拖→插入线→换序→回写入队、零 DSL 能力位回归、
+      选中/勾选跟行走、Table 排序态拒接管、Tree 只接管根层）+ core `--lib` 150 项无新增失败
+      （仅 `audio_host` AAC 既有环境失败与本项无关）+ `cargo check --workspace --all-targets` 零错误 +
+      示例页 `ac/list_tree.ui`、`ac/table.ui` 演示段；实机拖拽可用性 = 交用户确认（交互类）
+- [x] B3 OS 跨应用拖放（桌面优先）：**已交付（2026-10-29，随 A2/B2 同批落地本次补钉与示例）**——
+      接入 winit 窗口级 `DroppedFile`：platform-desktop 的 handler 缓冲一批路径、于其后首个非拖放事件时
+      合并派发 `InnerEvent::FileDropEvent`（winit 无批次结束标志，一次拖入多文件只出一个 `@drop`），
+      app 层转给 `WidgetRegistry::handle_file_drop` → 命中光标处声明了 `drop-target` 的组件即派发 `@drop`
+      （`item_data`=换行拼接的绝对路径、`item_data_any`=`Vec<String>`、`value`="x,y"），未命中则整批丢弃。
+      首期只做**只进不出的 Drop 目标**；拖出到 OS 登记不做（平台差异大），Web/Android 未接该事件。
+      验收 = 新增无头测 `os_file_drop_routes_to_declared_target`（命中落点发事件且两种形态携带/未命中不发）
+      + designer/example 编译干净 + 示例页 `ac/list_tree.ui` 新增 `ac_drop_zone` 拖入区与 `on_ac_file_drop` 回显；
+      真实 OS 拖拽可用性 = 交用户确认（交互类）
+- [x] B4 文字选区拖拽（含残余）：**已交付（2026-10-29）——TextArea/RichEditor/Input/Code 四控件同源移动 + 跨控件复制，框架自动接管、零 @drop 代码**
+      ——四控件同时声明 `draggable: true` + `drop-target: true` 即得：选中一段文字拖到本框内别处 = 就地移动
+      （删原选区→按位移校正落点插入，落点在选区内/紧贴不接管）；拖到另一个文本框 = 复制插入（源不变）；
+      只读框两侧均不生效。总线侧新增三个默认关死钩子：`dnd_requires_item_source`（按下未命中具体项不进 Pending，
+      避免文本区整体被当拖拽源；按下链同步让位：落在非空选区内才交 DnD，否则仍走原生拖动扩展选区）、
+      `dnd_accepts_text`/`dnd_insert_text`（同源接管未发生且载荷可 downcast 出 `String` 时，在落点光标处复制插入）。
+      障碍：总线钩子只有 `(x,y)` 无 `render`，而文字坐标↔光标反算需实时字宽测量——两控件均在**渲染期**缓存像素
+      布局（TextArea `cached_layout` 逐可视行前缀累计字宽；RichEditor 捕获 `build_layout` 逐字符边界屏幕坐标
+      `dnd_positions`，因其行高随标题/列表/字号/图片/表格逐行不等），交互期反算；不改总线签名，既有总线测试零返工。
+      > 同源移动返回 `DndAuto::Restructured`，**不进模型回写队列**（控件内部文本态，非 `Vec<T>` 模型位移）。
+      > **B4 残余（2026-10-29 同批补交）**：单行 `Input` 与 `Code` 接入**完全同一套总线钩子**，语义与只读保护逐字一致，
+      > 差异仅在坐标反算的缓存口径：`Input` 渲染期缓存单行逐字符前缀宽 `dnd_char_x`（`TextArea.cached_layout` 的一维版），
+      > `Code` 因**等宽字体**只缓存三个标量 `dnd_geom = (char_w, content_x, line_height)`（行号槽宽参与 `content_x`）；
+      > `Code` 的选区基座（`sel_start/sel_end` + `sel_ordered`/`delete_selection`/`caret_at_cached`/`selection_screen_rect`）
+      > 与 `Ctrl+A/C/X/V`（走 `platform::clipboard_put/get`）随本批补齐，同源移动按 `(行, 列)` 三分支位移校正
+      > （同行选区 / 跨行尾行 / 落点在选区下方）；`Input` 额外采**密文态密码框不可拖出**保护（防把密码原文拖进别的框）。
+      > **本批另修一处真实缺陷**：自动落地的文字拖拽原先**只发 `@drop`**（仅置 dirty + needs_full_render），
+      > 绑定型编辑器（设计器编辑区 `text: {{current_code_text}}` + `@input: "on_code_input"`）的拖拽结果会被下一次
+      > 绑定重放用旧文本盖回；现新增 `Widget::dnd_text_snapshot()`（默认 `None`，`Input`/`TextArea`/`Code`/`RichEditor` 覆写），
+      > 总线在 `@drop` **之后**按快照补发 `@input`（载荷为拖拽后全文），与逐键输入同一条链路，既有函数签名零改动。
+      > 拖选区到非文本 `drop-target`（如投进 List/Table）仍交应用侧 `@drop`，框架不知目标如何消化。
+      验收 = 新增无头测 TextArea 7 项（命中仅在选区内/同源前后移动/区内忽略/跨控件插入/只读保护/
+      总线端到端同源移动/总线跨控件复制）+ RichEditor 5 项同口径全绿 + 残余侧 **Input 8 项**（同上口径 + 密文态保护）
+      + **Code 11 项**（选区基座往返/跨行删插/逐 token 高亮不回归/跨行移动/缘滚动步进行/只读保护/总线端到端）全绿，
+      且总线两测断言 **`@input` 存于返回值且排在 `@drop` 之后、载荷为拖拽后全文、挂对控件 id**（Input/TextArea/Code 三份）；
+      core `--lib` **201 passed / 0 failed / 4 ignored** + `cargo test -p huiyu-gui-example --lib` 16 passed +
+      `cargo check --workspace --all-targets` 零错误 +
+      示例页 `ac/textarea.ui` 双框拖拽段与 `ac/richtext.ui` 编辑器 `draggable`/`drop-target` 声明、
+      `ac/input.ui` 底部双框段、新建 `ac/code_editor.ui` 页（底部双 Rust 代码框拖拽段，已进 `#[view]` 注册与门禁测）；
+      设计器侧编辑区 `Code` 已接 `draggable`+`drop-target`（`main.ui`）；文档侧新建组件分文档 `documents/code.md`
+      （支持语言只有 4 种、默认只读、`@focus` 仅非只读才发、**无 `@keydown/@keyup`**、不可 DSL 配的几项颜色、
+      `.ui` 字符串不支持 `\"` 转义等逐条核实自源码），并补 `SUMMARY.md`、ReadMe §2.1 组件索引行与
+      `drag_drop.md`/`input.md`/`textarea.md` 交叉链接。实机选区拖拽可用性 = 交用户确认（交互类）
 
 **C IDE 场景接入（huiyu-gui-designer，与 M9 协同）**
 
-- [ ] C1 组件箱拖入画布：palette List 行拖到设计器预览落点插入组件（M9 B1 画布命中反查
-      AST 后即为落点；在 M9 A/B 组就绪前，可先落「拖到 preview_slot 区域→追加进画布
-      节点树」的简化版，走既有 `update_region` 片段注入）
-- [ ] C2 项目树文件拖到编辑区：Tree 节点拖到中心 Tab 标签条/四缘 → 打开文件 / 分屏打开
-      （依赖 B1 + B3 的落点路由）
-- [ ] C3 可停靠面板范式：侧面板/底部输出面板拖缘改尺寸与停靠位（Qt Creator 工具窗风格）
-      ——依赖 B1 分屏机制验证成功后再立项，本期仅登记
+- [x] C0 容器内层子件的 DnD 能力位登记与按 id 寻址（**C1/C2 的前置修复，2026-10-29 交付**）：`draggable`/`drop-target`
+      过去只在工厂递归到**顶层**时登记，写在 `ScrollView` / `Tab` / `Splitter` / `Dialog` / `Drawer` / `FloatLayout` /
+      `Badge` **内部子件**上的能力位会漏登记（总线亦只按顶层寻址），表现为「属性写了不生效」。
+      现由 `WidgetFactory::register_dnd_caps_tree` 沿 `children` 递归补齐（与主递归**共用同一份 `apply_dnd_caps` 口径**，
+      不升第二套判断），命中下钻改走 `WidgetRegistry::dnd_widget(id)` 按 id 寻址（返回 `(组件指针, 局部偏移)`），
+      **不再要求是可拖位的顶层**；运行期 `set_widget_attr` 路径同样递归。故设计器页片段（`assets/ui/pages/*.ui` 经
+      `Include` 烤入 `TabPage` 内容）里的 `List { draggable }` / `ScrollView { drop-target }` 与写在顶层完全等价。
+      验收 = 新增无头测 `dnd_caps_tree_tests`（ScrollView 内层 draggable 成拖拽源 / 未声明能力位的内层**不**成源 /
+      `layer-dock` 静态属性登记把手并改停靠位）全绿 + core `--lib` 无新失败 + designer/example 编译干净
+- [x] C1 组件箱拖入画布：**已交付（2026-10-29，简化版口径）**——`pages/designer.ui` 的控件库 `List` 声明
+      `draggable: true`（原有 `@click` 添加路径不变），预览区 `preview_slot`（`ScrollView`）声明 `drop-target: true` +
+      `@drop: "on_palette_drop"`。源≠落点→框架**不自动接管**，`Drop` 路由到落点；回调优先把 `item_data_any`
+      downcast 回被拖行的原结构体 [`PaletteItem`]，取不到则回退用 `event.source_index` 索引模型，两者都不可得
+      （如 OS 文件拖入落在此区）则静默忽略。落点为画布容器本身（非 AST 区域反查），与 M9 命中反查不冲突。
+      验收 = 既有 `@drop` 派发链无头测覆盖（C0 测保证容器内层落点可命中）+ designer 编译干净 +
+      `pages/designer.ui` 与 `view/designer.rs::on_palette_drop` 接线（实机拖入手感 = 交用户确认）
+- [x] C2 项目树文件拖到编辑区标签条：**已交付（2026-10-29）**——`main.ui` 的 `project_tree`（`Tree`）声明
+      `draggable: true`，`editor_tabs`（`Tab` 标签带）声明 `drop-target: true` + `@drop: "on_project_drop"`；回调 downcast
+      [`ProjectNode`]（其 `id` 即绝对路径），文件则打开为新标签、目录只回显状态。
+      > **仍待（登记）**：「拖到内容区四缘 = 分屏打开」需落点 Tab **拥有内容区**——工作台 `editor_tabs` 只是 34px
+      > 标签带（编辑区为带外共享 `Code`），`drag_split_intent` 在零高内容区恒返 `None`；该形态已在示例页 `ac/tab`
+      > 用内容型 Tab 完整实装（一行 `handle_split_drop`），编辑区容器化（归 M16 S1 同型下钻）后可直接接用。
+      验收 = 同 C1（总线路由与 `@drop` 派发由既有无头测覆盖）+ designer 编译干净 + `main.ui`/`workbench.rs::on_project_drop`
+      接线（实机拖开文件 = 交用户确认）
+- [x] C3 可停靠面板把手（`layer-dock` / `layer-strip`）：**已交付（2026-10-29，本期不只登记）**——常驻层
+      （`Window` 根下的 `layer-*` 节点，如设计器左侧 rail）新增两个把手属性，**无需任何回调代码**：
+      `layer-dock: "<层 ui 名>"` 拖到窗口**另一侧**松手→该层换边停靠（Qt Creator 工具窗风格）；
+      `layer-strip: "<层 ui 名>"` 沿停靠轴拖动→改条带**厚度**（下限 `MIN_STRIP=24px`，内容区随之内缩）。
+      `WidgetRegistry` 把命中的组件当自带可拖位登记进 `layer_handles`（**不必再写 `draggable`**），未越起拖阈值的
+      按下仍是普通点击（不影响同一面板上的导航按钮）。链路：`drag_release_events`（仅 `drag.is_active()` 时）排出
+      `LayerDragRequest` → app MouseRelease 里 `take_dnd_layer()` **先收集、跳出 rail 循环后回写**（守锁序铁律
+      `VIEW_REGISTRY → view(AsyncMutex) → widget_registry(std Mutex)`）→ `persistent_layer::apply_layer_drag`
+      （`side_at`/`strip_at` 就近判定）→ `WidgetFactory::relayout_persistent_layers` 沿用 resize 那条同源重排通路。
+      > 面板**厚度唯一权威源是停靠规格**（`Dock::Left(48.0)` 与拖拽结果），因此 `.ui` 根宽应写 `match_parent`；
+      > 默认规格不变时观感与旧版逐字一致（零回归）。朝向约束：竖排 `VLayout` 条带只在 `Left ⇄ Right` 之间保持观感，
+      > 拖到 `Top/Bottom` 需配套横排朝向的 `.ui`（`HLayout` + `height: match_parent`）；框架侧四边停靠均已接通。
+      > **仍待（登记）**：换边后的旧像素残影靠 `render_dirty_window` 的全量渲染清（无头不可验，待实机确认）；
+      > 不做跨层/跨窗口吸附与拖出为独立浮窗。
+      验收 = 新增无头测 `persistent_layer::tests`（`re_anchor_and_set_strip_keep_both_tables_in_sync` / `side_at_picks_nearest_edge` /
+      `strip_at_measures_from_docked_side_and_clamps` / `apply_layer_drag_moves_and_resizes_then_reports_change` /
+      内容区四缘与角落保留区几何）+ `dnd_caps_tree_tests::static_layer_dock_attr_registers_handle_and_moves_dock` 全绿
+      + core `--lib` 201 passed / 0 failed + `cargo check --workspace --all-targets` 零错误 + 设计器左侧 rail 顶部/底部
+      两个把手接线（实机拖缘/拖换边 = 交用户确认）
 
-**建议交付序**：A1 → A2 → A3 → B1 → B2 → B3 → C1 → C2；B4/C3 登记不展开。
-A 组与 M9 无依赖可先行独立交付；C 组随 M9 B1 就绪后合流。
+**建议交付序**：A1 → A2 → A3 → B1 → B2 → B3 → B4（含残余）→ C0 → C1 → C2 → C3。
+A 组与 M9 无依赖可先行独立交付；**C 组已全部展开（含原「本期仅登记」的 C3）**，其中 C0 为 C1/C2 的能力位前置修复。
 
 **验收**：A 组以事件时序/命中单测 + 既有拖拽组件全量回归门禁为准（无头可验部分）；
 B/C 组以设计器与示例工程实机操作可用性为准（交用户确认）；B1 完成即可对外宣称
@@ -337,7 +428,8 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
       验收：splitter 9 单测全绿（新增隐式双面板映射/面板标签归属/穿透设属性+比例重排）+
       core 全量 99 通过（仅 `audio_host` AAC 既有失败与本项无关）；示例页真机交互验收 = 交用户确认（交互类）
       > 已知限制（登记）：子件 hover 高亮不转发（镜像 Dialog 行为）；Tab 内容器（CachedWidget）内嵌
-      > Splitter 仍无 DSL 事件派发（历史现状，非本次引入）；Splitter 内嵌子件的滚动偏移未纳入重建快照。
+      > Splitter 仍无 DSL 事件派发（历史现状，非本次引入）；Splitter 内嵌子件的滚动偏移未纳入重建快照
+      > （✅ 第三项已由 S6 补齐，2026-10-29）。
 - [x] S2 多条分隔条多面板：**已交付（2026-10-28）**——几何模型从「单一 `split_ratio` · 二面板」泛化为
       「`boundaries: Vec<f32>` 边界向量 · N 面板（= 条数+1）」，`split_ratio` 保留为当前拖拽/首条镜像（
       N==2 与旧语义逐字兼容，registry @input/@change 引用点零改动）；新增 `panel_count`/`default_boundaries`/
@@ -352,7 +444,8 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
       core 全量 103 通过（仅 `audio_host` AAC 既有失败与本项无关）+ example 编译干净（三面板横分示例页）；
       真机逐条拖拽/双击复位/子件交互验收 = 交用户确认（交互类）
       > 面板折叠/展开按钮（IDEA 工具窗风格）登记为后续增强；运行期动态改 `direction` 不重解面板 min px 键
-      > （构建时按当时方向已解，属边缘场景）；Splitter 内嵌子件滚动偏移仍未纳入重建快照（同 S1）。
+      > （构建时按当时方向已解，属边缘场景）——✅ 已由 S6 改为双方向留档 + 按 current direction 投影重解；
+      > Splitter 内嵌子件滚动偏移仍未纳入重建快照（同 S1）——✅ 已由 S6 递归下钻补齐。
 - [x] S3 事件与数据绑定：**已交付（2026-10-28）**——`Splitter` 加 `#[derive(BindableWidget)]` 并覆写
       `set_attr`（`ratio`/`min-ratio`/`max-ratio` 带区间夹取、`direction` 解枚、`bar-thickness` 走派生宏；
       create 臂静态读 + 绑定 `set_attr` **两处都接**，遵循 ReadMe §11.3）；事件语义修正——拖动实时派发
@@ -365,20 +458,46 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
       示例页实拖可用与绑定回写生效= 交用户确认（交互类）
       > 备注：Tab 内容器内嵌 Splitter 历来无 DSL 事件派发（非本次引入，无回归）；如后续需同语义
       > 需给 TabControl 补 pending_events 冒泡，随 S1 一并评估
-- [ ] S4 方向增强（双向混合）：单控件双向混排**明确不做**（由嵌套表达）——验证横竖
-      Splitter 互相嵌套即可拼 L 形/T 形布局（S1 就绪后属示例级工作，含 ScrollView 内
-      嵌套回归）；验收 = 一个示例页呈现三层嵌套四区域布局且各条拖拽互不干扰
+- [x] S4 方向增强（双向混合：由嵌套表达）：**已交付（2026-10-29）**——单控件双向混排维持「**明确不做**」，
+      改由**嵌套**完整承载：① 几何——外层 `relayout` 级联调用面板内 `Splitter::relayout`，内层子件随新矩形
+      重排（不经级联则停在 `build_children` 阶段的宿主占位矩形上）；② 交互三层下钻——`hit_content_child`
+      深钻到最内层条、`handle_content_drag`/`handle_content_mouse_release` 续传并以**内层 component id**
+      冒泡 `@input`/`@change`（外层的 `take_pending_events` 逐层上抛）、`nested_bar_hovered`/`nested_dragging`
+      驱动悬停高亮与 `is_pressed = is_dragging || nested_dragging()`；③ 各层自持 `default_boundaries`，双击
+      只复位**那一层**的那条；④ 外层比例变化时内层边界不动、仅按新宽度重新铺满。
+      验收 = 示例页 `ac/divider.ui` 新增「S4 三层嵌套」段（横→竖→横，A/B/C/D 四区相互嵌套）+ splitter
+      **3 条 S4 单测全绿**（级联重排 / 内层拖拽只改内层且以内层 id 冒泡 / 内外条互不干扰）+ splitter 全量
+      21 单测、core 全量 208 通过；真机逐层拖拽与双击复位 = 交用户确认（交互类）
 - [x] S5 样式主题化：**已交付（2026-10-28）**——去除 `splitter.rs` 硬编码底色：新增 `background_color: Option<ColorStyle>`
       与 `bar_color: Option<Color>` 字段（经 `BindableWidget` 派生宏自动绑定 `background-color`/`bar-color`）；
       render 改为「DSL 覆写优先 + 主题派生兜底」——面板走 `theme.surface_color`、分隔条走 `theme.border_color`，
       悬停/指示点由条色朝白混色派生（`lighten` 助手）、拖拽态仍呈 `theme.primary_color`；
       `create_widget` "Splitter" 臂同步显式读取两属性（双路径铁律）。验收 = splitter 6 单测全绿（新增两条覆写用例）。
       > 未决子项（登记）：悬停光标形状（col-resize/row-resize）依赖平台层光标 API，本项未含，仍作高亮反馈。
+- [x] S6 重建态快照覆盖容器内部子件（本会话识别，2026-10-29）：**已交付**——
+      缺口：容器内部子件（Splitter 面板 / Tab 页 / ScrollView 内容）**不在主 `widgets` 表**，而
+      `get_all_scroll_offsets`/`get_all_tree_states`/`get_all_splitter_ratios` 原只下钻 ScrollView/Tab，
+      Splitter 面板内的滚动位置、Tree 展开态、**嵌套 Splitter 边界**全部漏采 → resize / reload / 热重载后
+      丢态，直接违反 ReadMe §7.6 的「重建后保留」承诺。
+      修复：① 三套采集各加 Splitter 分支（`inner_widget_entries()` 递归）；② 回注侧
+      `apply_scroll_offset_by_id`/`apply_tree_state_by_id` 新增第三段 Splitter 下钻，`restore_splitter_ratio`
+      顶层未命中 → 经新 helper `find_nested_widget`（下钻 ScrollView/Tab/Splitter）定位后回注并置
+      `needs_full_render`（内部子件不在脏区体系内）；③ `Splitter::find_widget_by_id`/`set_inner_widget_attr`
+      由「只看直接子件」改**递归下钻嵌套 Splitter**（深嵌套孙件才能被绑定推送与属性下钻命中）；
+      ④ `panel_min_px` 改「双方向留档 `panel_min_decl` + 按当前 direction 投影 `refresh_panel_min`」，
+      `set_direction` 变向即重解（补 S2 登记缺口）。
+      验收 = splitter 新增 **4 条无头单测**（方向切换重解面板 min px / 嵌套孙件经外层寻址并设属性 /
+      嵌套 Splitter 比例进快照且回注命中 / 面板内 List 滚动偏移采集与回注）+ splitter 21 单测全绿 +
+      core 全量 208 通过（4 ignored）+ `example --all-targets` 编译干净。
+      > 仍登记为后续：`Tab` 页内嵌 Splitter 的 `@input`/`@change` 冒泡（需 TabControl 补 pending_events 同款
+      > 上抛）；悬停光标形状（同 S5 未决子项）；面板折叠/展开按钮（S2 后续增强）。
 
-**建议交付序**：S1 → S2 → S3 → S4 → S5（S1 是一切的地基：不容器化则多面板/事件值都无意义）。
+**建议交付序**：S1 → S2 → S3 → S4 → S5（S1 是一切的地基：不容器化则多面板/事件值都无意义）；
+S6 为收口补齐项（快照/寻址下钻），在 S4 之后、随 S5 一并验收。
 
 **验收**：S1–S3 以示例页实拖可用 + 既有 Splitter 在 ScrollView/Tab 内转发回归全绿为准；
-S4 以嵌套示例可跑为准；拖拽残留轨迹回归专项确认（任何重绘优化不得回到增量路径）。
+S4 以嵌套示例可跑为准；S6 以无头单测覆盖「嵌套重排 / 跨层寻址 / 快照下钻」为准；
+拖拽残留轨迹回归专项确认（任何重绘优化不得回到增量路径）。
 
 ---
 

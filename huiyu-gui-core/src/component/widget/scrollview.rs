@@ -2520,6 +2520,20 @@ impl ScrollView {
                             self.mark_child_dirty(&widget_ptr);
                             return Some(String::new());
                         }
+                        // M15·B1：内部 Tab 点击副栏迷你标签条主体——仅切副栏当前页，重绘该子组件
+                        TabStripAction::SplitSelected(_) => {
+                            self.cached_layout.take();
+                            self.needs_full_redraw.set(true);
+                            self.mark_child_dirty(&widget_ptr);
+                            return Some(String::new());
+                        }
+                        // M15·B1：内部 Tab 副栏 × 合回主栏——子树重排，失效布局缓存并整页重绘（无额外业务事件）
+                        TabStripAction::SplitMerged(_split_index, _new_main) => {
+                            self.cached_layout.take();
+                            self.needs_full_redraw.set(true);
+                            self.mark_child_dirty(&widget_ptr);
+                            return Some(String::new());
+                        }
                         TabStripAction::Ignored => {
                             if let Some(handler_name) = tab.handle_content_click(mx, adjusted_y) {
                                 self.mark_child_dirty(&widget_ptr);
@@ -5632,6 +5646,31 @@ impl Widget for ScrollView {
             }
         }
         best.map(|(id, w, _)| (id, w, (self.scroll_offset_x, self.scroll_offset)))
+    }
+
+    /// M15·C0：按 id 取内容子件（供拖拽总线寻址内层声明了 `draggable`/`drop-target` 的组件）。
+    /// 折算量与 [`drag_inner_hit`](ScrollView::drag_inner_hit) 同套约定：子件持久位置处于**内容空间**
+    /// （含容器原点、不含滚动），故自身空间坐标 = 窗口坐标 + (scroll_offset_x, scroll_offset)。
+    /// 缓存未建立时触发一次惰性构建（同 `find_widget_by_id`），否则能力位登记早于首次渲染会取不到。
+    ///
+    /// 本容器取不到时**逐子件下钻**（页面里再套 ScrollView/Tab/Splitter 等持有内层子件的容器），
+    /// 偏移沿祖先链累加：孙件屏幕坐标 = 孙件位置 − 内层容器偏移 − 本容器偏移。
+    fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
+        self.ensure_content_widgets();
+        let base = (self.scroll_offset_x, self.scroll_offset);
+        let direct = self.cached_widget_map.borrow().get(&id).cloned();
+        if let Some(widget) = direct {
+            return Some((widget, base));
+        }
+        let children: Vec<WidgetPtr> = self.cached_widget_map.borrow().values().cloned().collect();
+        for child in children {
+            if let Ok(cw) = child.lock() {
+                if let Some((w, (dx, dy))) = cw.dnd_inner_find(id) {
+                    return Some((w, (dx + base.0, dy + base.1)));
+                }
+            }
+        }
+        None
     }
 
     /// 悬停本容器上/下/左/右边缘带时步进滚动（即时落位，不走惯性动画）：返回是否发生变化。

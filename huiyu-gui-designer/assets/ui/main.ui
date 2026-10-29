@@ -101,6 +101,8 @@ Window {
                     height: 0
                     weight: 1
                     data: {{project_tree}}
+                    # M15·C2：行作为拖拽源（携节点原结构体快照），拖到中部编辑区标签条即打开该文件。
+                    draggable: true
                     @click: "click_tree_item"
                     TreeItemLayout {
                         HLayout { width: match_parent height: 28px space: 4px padding-left: 4px v-align: center
@@ -160,6 +162,9 @@ Window {
                     tab-style: "line"
                     closable: true
                     background-color: #1b1e26
+                    # M15·C2：项目树文件行拖到本标签条 → 打开该文件（新标签并切到它）。
+                    drop-target: true
+                    @drop: "on_project_drop"
                     @change: "on_tab_change"
                     @close: "on_tab_close"
                 }
@@ -175,6 +180,10 @@ Window {
                     tab-size: 4
                     show-line-numbers: true
                     readonly: false
+                    # M15·B4 残余：编辑区也接入文字选区拖拽（框内拖=移动；跨框拖到别的 draggable 框=复制）。
+                    # 拖完由 `insert_str → @input` 回写 `current_code_text`，与逐键输入同一条链路。
+                    draggable: true
+                    drop-target: true
                     background-color: #1b1e26
                     @input: "on_code_input"
                 }

@@ -5,17 +5,28 @@
 # 导航时由框架 sync_persistent_active 依当前内容 ui_name 自动点亮对应项（无需各视图维护底色字段）。
 # 高亮优先级 active 压过 hover（见 Button::render），悬停非当前/当前项均不破坏当前项高亮。
 # 配色对齐原型：rail bg #0d0f14 / border #2e3340 / active bg #2a2f3a / base bg #1b1e26 / active bar #4a94ff。
+# M15·C3 可停靠面板把手（纯 DSL 声明，框架消化，本视图无需任何回调）：
+#   · 顶部「停靠」把手 = layer-dock：拖它越过窗口另一侧松手 → 该层换边停靠（Qt Creator 拖标题风格）；
+#   · 底部「宽度」把手 = layer-strip：拖它沿停靠轴移动 → 改条带厚度，内容区随之内缩；
+#   · 把手自带可拖位，不必再写 draggable；未越拖拽阈值的按下仍是普通点击（不影响导航按钮）。
+#   · 根宽改为 match_parent：条带厚度唯一权威源是停靠规格（main.rs 的 Dock::Left(48.0)）与拖拽结果。
+#   · 本片段是**竖排**条带，换边只在 Left ⇄ Right 之间保持观感；拖到 Top/Bottom 需配套朝向的
+#     `.ui`（横条宜用 HLayout + height: match_parent），框架侧四边停靠均已接通。
 VLayout {
-    width: 48px
+    width: match_parent
     height: match_parent
     space: 4px
     padding-top: 8px
     background-color: #0d0f14
     border-right: 1px solid #2e3340
 
+    Label { text: "停靠" width: 40px height: 16px h-align: center font-size: 10px color: #6b7280 background-color: #16181d border-radius: 4px layer-dock: "ui/rail" }
+
     Button { text: "" icon: "assets/image/welcome.png" icon-width: 22px icon-height: 22px width: 40px height: 40px h-align: center background-color: #1b1e26 border-width: 0 border-radius: 8px active: true active-group: "nav" active-value: "welcome" :hover { background-color: #22262f } :active { background-color: #2a2f3a active-bar-color: #4a94ff active-bar-width: 3px } @click: "nav_welcome" }
     Button { text: "" icon: "assets/image/edit.png" icon-width: 22px icon-height: 22px width: 40px height: 40px h-align: center background-color: #1b1e26 border-width: 0 border-radius: 8px active-group: "nav" active-value: "edit" :hover { background-color: #22262f } :active { background-color: #2a2f3a active-bar-color: #4a94ff active-bar-width: 3px } @click: "nav_edit" }
     Button { text: "" icon: "assets/image/design.png" icon-width: 22px icon-height: 22px width: 40px height: 40px h-align: center background-color: #1b1e26 border-width: 0 border-radius: 8px active-group: "nav" active-value: "designer" :hover { background-color: #22262f } :active { background-color: #2a2f3a active-bar-color: #4a94ff active-bar-width: 3px } @click: "nav_designer" }
     Button { text: "" icon: "assets/image/wizard.png" icon-width: 22px icon-height: 22px width: 40px height: 40px h-align: center background-color: #1b1e26 border-width: 0 border-radius: 8px active-group: "nav" active-value: "wizard" :hover { background-color: #22262f } :active { background-color: #2a2f3a active-bar-color: #4a94ff active-bar-width: 3px } @click: "nav_wizard" }
     Button { text: "" icon: "assets/image/debug.png" icon-width: 22px icon-height: 22px width: 40px height: 40px h-align: center background-color: #1b1e26 border-width: 0 border-radius: 8px active-group: "nav" active-value: "debug" :hover { background-color: #22262f } :active { background-color: #2a2f3a active-bar-color: #4a94ff active-bar-width: 3px } @click: "nav_debug" }
+
+    Label { text: "宽度" width: 40px height: 16px h-align: center font-size: 10px color: #4a94ff background-color: #16181d border-radius: 4px layer-strip: "ui/rail" }
 }

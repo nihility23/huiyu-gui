@@ -95,6 +95,11 @@ pub struct Splitter {
     /// S2：各面板在主轴方向的最小尺寸（px），长度 = panel_count；与比例双约束取更严者。
     #[bind(skip)]
     pub panel_min_px: Vec<f32>,
+    /// S2 补：逐面板登记的**两个方向** px 下限 `(min-width, min-height)`。
+    /// 几何只吃其中与当前主轴一致的一项（由 `refresh_panel_min` 投影成 `panel_min_px`），
+    /// 故运行期改 `direction` 时能按新主轴重解，而不是沿用构建时那个方向的值。
+    #[bind(skip)]
+    pub panel_min_decl: Vec<(f32, f32)>,
     /// S2：当前正在拖拽的分隔条索引（`is_dragging` 为真时有效）。
     #[bind(skip)]
     pub dragging_bar: Option<usize>,
@@ -126,6 +131,7 @@ impl Splitter {
             boundaries: vec![0.5],
             default_boundaries: vec![0.5],
             panel_min_px: vec![0.0, 0.0],
+            panel_min_decl: Vec::new(),
             dragging_bar: None,
             hovered_bar: None,
             last_bar_press: None,
@@ -133,7 +139,13 @@ impl Splitter {
     }
 
     pub fn set_direction(&mut self, direction: SplitDirection) {
+        if self.direction == direction {
+            return;
+        }
         self.direction = direction;
+        // 主轴变了：面板 px 硬下限要从「双方向登记」按新主轴重解（min-width ↔ min-height），
+        // 否则运行期切方向后 min-width 会被当成主轴下限继续参与 clamp。
+        self.refresh_panel_min();
     }
 
     pub fn set_split_ratio(&mut self, ratio: f32) {
@@ -321,14 +333,14 @@ impl Splitter {
     /// 堆叠（固定高 + 权重/填充分剩余），宽度铺满面板。
     pub fn build_children(&mut self, kids: &[Component]) {
         self.children.clear();
-        // (面板索引, 该面板承载子件, 主轴最小 px)
-        let mut plan: Vec<(usize, Vec<Component>, f32)> = Vec::new();
+        // (面板索引, 该面板承载子件, 双方向 px 下限 `(min-width, min-height)`)
+        let mut plan: Vec<(usize, Vec<Component>, (f32, f32))> = Vec::new();
         let has_panel = kids.iter().any(|k| k.tag == "SplitterPanel");
         if has_panel {
             let mut pi = 0usize;
             for k in kids.iter() {
                 if k.tag == "SplitterPanel" {
-                    plan.push((pi, k.children.clone(), Self::read_panel_min(k, self.direction)));
+                    plan.push((pi, k.children.clone(), Self::read_panel_min_both(k)));
                     pi += 1;
                 }
             }
@@ -339,17 +351,18 @@ impl Splitter {
                 } else {
                     vec![k.clone()]
                 };
-                plan.push((i, hosted, Self::read_panel_min(k, self.direction)));
+                plan.push((i, hosted, Self::read_panel_min_both(k)));
             }
         }
         self.panel_count = plan.len().max(2);
-        self.panel_min_px = vec![0.0; self.panel_count];
+        self.panel_min_decl = vec![(0.0, 0.0); self.panel_count];
         for &(pi, _, mp) in plan.iter() {
             if pi < self.panel_count {
-                self.panel_min_px[pi] = mp;
+                self.panel_min_decl[pi] = mp;
             }
         }
         self.init_boundaries();
+        self.refresh_panel_min();
         for (panel, hosted, _) in plan {
             for c in hosted.iter() {
                 self.create_and_push(c, panel);
@@ -375,13 +388,24 @@ impl Splitter {
         self.panel_min_px.resize(self.panel_count, 0.0);
     }
 
-    /// 读取 SplitterPanel/子件的 `min-width`（水平）或 `min-height`（垂直）作为主轴最小尺寸。
-    fn read_panel_min(c: &Component, dir: SplitDirection) -> f32 {
-        let key = match dir {
-            SplitDirection::Horizontal => "min-width",
-            SplitDirection::Vertical => "min-height",
-        };
-        Self::attr_px(c, key).unwrap_or(0.0)
+    /// 读取 SplitterPanel/子件在**两个方向**上的 px 下限 `(min-width, min-height)`。
+    /// 两个方向都留档（`panel_min_decl`），供 `refresh_panel_min` 按当前主轴投影。
+    fn read_panel_min_both(c: &Component) -> (f32, f32) {
+        (
+            Self::attr_px(c, "min-width").unwrap_or(0.0),
+            Self::attr_px(c, "min-height").unwrap_or(0.0),
+        )
+    }
+
+    /// 按当前 `direction` 从 `panel_min_decl` 重算主轴 px 下限 `panel_min_px`。
+    /// 构建期与运行期改方向都走这里（单一口径）。
+    fn refresh_panel_min(&mut self) {
+        let horizontal = matches!(self.direction, SplitDirection::Horizontal);
+        let mut mins: Vec<f32> = self.panel_min_decl.iter()
+            .map(|(w, h)| if horizontal { *w } else { *h })
+            .collect();
+        mins.resize(self.panel_count, 0.0);
+        self.panel_min_px = mins;
     }
 
     /// 创建单个叶子子件（尺寸由 `relayout` 按面板重算）。
@@ -457,6 +481,11 @@ impl Splitter {
                 if let Ok(mut w) = self.children[i].widget.lock() {
                     w.set_position(px, cur_y);
                     w.set_size(pw.max(0.0), h.max(0.0));
+                    // S4：嵌套 Splitter 子件按新矩形级联重排自己的面板与子件。
+                    // 其 build_children 阶段拿到的只是宿主的占位矩形，不级联则内层子件全部错位。
+                    if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                        inner.relayout();
+                    }
                 }
                 let _ = advance_fixed;
                 cur_y += h;
@@ -469,9 +498,23 @@ impl Splitter {
         std::mem::take(&mut self.pending_events)
     }
 
-    /// 按 component id 在子件中查找 widget（供数据绑定/属性下钻）。
+    /// 按 component id 在子件树中查找 widget（供数据绑定/属性下钻/重建回注）。
+    /// S4：面板内可再嵌 Splitter，孙件归**最内层宿主**所有，故逐层下钻而非只看直接子件——
+    /// 否则嵌套 Splitter 内部的 ScrollView/List/Tree 在绑定推送与状态回注时一律寻址不到。
     pub fn find_widget_by_id(&self, widget_id: u64) -> Option<WidgetPtr> {
-        self.children.iter().find(|c| c.id == widget_id).map(|c| c.widget.clone())
+        if let Some(c) = self.children.iter().find(|c| c.id == widget_id) {
+            return Some(c.widget.clone());
+        }
+        for c in self.children.iter() {
+            if let Ok(cw) = c.widget.lock() {
+                if let Some(inner) = cw.as_any().downcast_ref::<Splitter>() {
+                    if let Some(found) = inner.find_widget_by_id(widget_id) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// 返回所有子件的 (id, widget)（供 registry 重建时收集数据绑定）。
@@ -480,12 +523,22 @@ impl Splitter {
     }
 
     /// 下钻设置子件属性（`{{}}` 绑定推送到 Splitter 内部组件时经 registry 兜底调用）。
+    /// S4：与 `find_widget_by_id` 同口径递归下钻嵌套 Splitter。
     pub fn set_inner_widget_attr(&mut self, widget_id: u64, attr_name: &str, value: &str) -> bool {
         if let Some(c) = self.children.iter().find(|c| c.id == widget_id) {
             if let Ok(mut w) = c.widget.lock() {
                 w.set_attr(attr_name, value);
             }
             return true;
+        }
+        for c in self.children.iter() {
+            if let Ok(mut w) = c.widget.lock() {
+                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                    if inner.set_inner_widget_attr(widget_id, attr_name, value) {
+                        return true;
+                    }
+                }
+            }
         }
         false
     }
@@ -622,6 +675,17 @@ impl Splitter {
                     return true;
                 }
             }
+            // Splitter（S4 嵌套）：按下命中内层条则由内层起拖（拖拽续传/抬起见
+            // handle_content_drag / handle_content_mouse_release）；未命中条则继续向更深处下钻，
+            // 使内层面板里的 Input/Button 等叶子仍各走各的分支。
+            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                if !inner.handle_mouse_click(mx, my) {
+                    inner.hit_content_child(mx, my, render);
+                }
+                let bubbled = inner.take_pending_events();
+                self.pending_events.extend(bubbled);
+                return true;
+            }
             // Label / Image 等：命中但不产生交互（吞掉点击）
             return true;
         }
@@ -644,6 +708,17 @@ impl Splitter {
                     if ta.is_dragging {
                         ta.end_drag_selection();
                     }
+                }
+                // S4：嵌套 Splitter——内层条拖拽结束，按「抬起定值」冒泡内层 @change，
+                // 并递归复位更深层子件的按下/拖拽态（其冒泡事件一并回收）。
+                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                    inner.handle_content_mouse_release();
+                    if inner.is_dragging {
+                        inner.handle_mouse_release();
+                        self.pending_events.push(Event::new(EventType::Change, c.id).with_value(inner.split_ratio));
+                    }
+                    let bubbled = inner.take_pending_events();
+                    self.pending_events.extend(bubbled);
                 }
             }
         }
@@ -683,15 +758,76 @@ impl Splitter {
                         changed = true;
                     }
                 }
+                // S4：嵌套 Splitter——内层条处于拖拽态时把移动喂给它（内层自行 relayout），
+                // 比例有变化即冒泡内层 @input（事件 id 用内层子件 id，与顶层语义一致）。
+                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                    if inner.is_dragging {
+                        let old = inner.split_ratio;
+                        inner.handle_mouse_move(mx, my);
+                        if (inner.split_ratio - old).abs() > 1e-4 {
+                            self.pending_events.push(Event::new(EventType::Input, cid).with_value(inner.split_ratio));
+                        }
+                        changed = true;
+                    }
+                }
             }
         }
         changed
     }
 
     /// 悬停转发（回写给子件的 hover 态）。返回是否需重绘。
-    /// 当前版本不下钻子件悬停（镜像 Dialog：子件靠按下态反馈），保留签名供后续接入。
-    pub fn handle_content_mouse_move(&mut self, _mx: f32, _my: f32) -> bool {
-        false
+    /// 当前版本不下钻子件悬停（镜像 Dialog：子件靠按下态反馈），保留签名供后续接入；
+    /// 嵌套 Splitter 的条悬停例外——否则内层条不会提亮（S4）。
+    pub fn handle_content_mouse_move(&mut self, mx: f32, my: f32) -> bool {
+        let mut changed = false;
+        for c in self.children.iter() {
+            let inside = if let Ok(w) = c.widget.lock() {
+                let (cx, cy) = w.get_position();
+                let (cw, ch) = w.get_size();
+                mx >= cx && mx <= cx + cw && my >= cy && my <= cy + ch
+            } else {
+                false
+            };
+            if !inside {
+                continue;
+            }
+            if let Ok(mut w) = c.widget.lock() {
+                if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                    let was = inner.is_hovered;
+                    inner.handle_mouse_move(mx, my);
+                    if was != inner.is_hovered {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// 嵌套分隔器中是否有条处于悬停（计入外层 `is_hovered`，兼顾内外层两条之间的切换）。
+    fn nested_bar_hovered(&self) -> bool {
+        self.children.iter().any(|c| {
+            c.widget
+                .lock()
+                .ok()
+                .and_then(|w| w.as_any().downcast_ref::<Splitter>().map(|s| s.is_hovered))
+                .unwrap_or(false)
+        })
+    }
+
+    /// 嵌套分隔器中是否有条正被拖动（外层据此对外报告按下态）。
+    fn nested_dragging(&self) -> bool {
+        self.children.iter().any(|c| {
+            c.widget
+                .lock()
+                .ok()
+                .and_then(|w| w.as_any().downcast_ref::<Splitter>().map(|s| s.is_dragging))
+                .unwrap_or(false)
+        })
+    }
+
+    fn update_is_hovered(&mut self) {
+        self.is_hovered = self.hovered_bar.is_some() || self.nested_bar_hovered();
     }
 
     /// 清除除 `keep` 外所有子件的输入焦点。
@@ -906,7 +1042,7 @@ impl Clickable for Splitter {
     }
 
     fn is_pressed(&self) -> bool {
-        self.is_dragging
+        self.is_dragging || self.nested_dragging()
     }
 }
 
@@ -916,7 +1052,12 @@ impl Hoverable for Splitter {
             self.update_ratio_from_position(mx, my);
         }
         self.hovered_bar = self.hit_bar(mx, my);
-        self.is_hovered = self.hovered_bar.is_some();
+        // S4：嵌套 Splitter 的条同样提亮——未拖任何条时把悬停下钻给命中的内层，
+        // 并把「内层有悬停」计入自身 is_hovered，使 registry 的悬停态变化判定能标脏重绘。
+        if !self.is_dragging {
+            self.handle_content_mouse_move(mx, my);
+        }
+        self.update_is_hovered();
     }
 
     fn is_hovered(&self) -> bool {
@@ -1048,6 +1189,23 @@ impl Widget for Splitter {
         (self.width, self.height)
     }
 
+    /// M15·C0：按 id 取面板子件，供拖拽总线寻址 Splitter 面板内声明了
+    /// `draggable`/`drop-target` 的组件。面板子件由 `relayout` 直接安置在**窗口坐标**
+    /// （无滚动），故折算量恒为 `(0,0)`；面板内再套 ScrollView/Tab 时沿祖先链累加其偏移。
+    fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
+        if let Some(child) = self.children.iter().find(|c| c.id == id) {
+            return Some((child.widget.clone(), (0.0, 0.0)));
+        }
+        for child in self.children.iter() {
+            if let Ok(cw) = child.widget.lock() {
+                if let Some(found) = cw.dnd_inner_find(id) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
     /// 运行期属性绑定（`{{field}}` 回写 / `set_attr` 命令式）：
     /// ratio/min-ratio/max-ratio 均需按区间夹取，direction 需解枚，均不走派生宏。
     /// 静态字面量属性仍由 `create_widget` 工厂臂显式读取（双路径铁律）。
@@ -1083,7 +1241,8 @@ impl Widget for Splitter {
                     "horizontal" | "h" => self.set_direction(SplitDirection::Horizontal),
                     _ => {}
                 }
-                // 主轴方向变化后面板矩形需按新轴长重排（boundaries 为比例故仍有效）
+                // 主轴方向变化后面板矩形需按新轴长重排（boundaries 为比例故仍有效）；
+                // 面板 px 下限已由 set_direction → refresh_panel_min 按新主轴重解。
                 self.relayout();
                 return;
             }
@@ -1192,6 +1351,21 @@ mod tests {
         let mut c = Component::new(tag.to_string());
         c.id = id;
         c
+    }
+
+    /// M15·C0：面板子件按 component id 可被拖拽总线寻址（不在主注册表顶层 map），
+    /// 且子件落在窗口坐标、折算量恒为 `(0,0)`；未知 id 不命中。
+    #[test]
+    fn dnd_inner_find_addresses_panel_children_by_id() {
+        let mut s = new_splitter();
+        s.build_children(&[comp("List", 201), comp("Label", 202)]);
+        let (widget, (dx, dy)) = s.dnd_inner_find(202).expect("面板子件应按 id 寻址");
+        assert_eq!((dx, dy), (0.0, 0.0), "Splitter 无滚动，折算量应为 0");
+        assert!(std::sync::Arc::ptr_eq(
+            &widget,
+            &s.find_widget_by_id(202).expect("同一子件应按两种途径取到")
+        ));
+        assert!(s.dnd_inner_find(999).is_none());
     }
 
     #[test]
@@ -1319,5 +1493,256 @@ mod tests {
         s.handle_mouse_move(50.0, 200.0); // 试图拉到 50px
         // min_ratio=0.1(60px) 与 min-width=300px 取更严者 → 不低于 300px 对应比例
         assert!(s.boundaries[0] * 600.0 >= 299.5, "左面板不得小于 min-width 300px: 实得 {}px", s.boundaries[0] * 600.0);
+    }
+
+    // ==================== S4 嵌套（横竖混排，拼 L/T 形） ====================
+
+    /// 空操作渲染器：仅满足 `hit_content_child` 的 `&mut dyn Render` 形参（子件分发不实际绘制）。
+    struct NoopRender;
+    impl Render for NoopRender {
+        fn draw_shape(&mut self, _shape: Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// 嵌套构件：外层 600x400 水平分栏，左面板放一个纵向 Splitter（内有两个 Label）。
+    fn nested_outer() -> Splitter {
+        let mut inner = comp("Splitter", 901);
+        inner
+            .attributes
+            .insert("direction".to_string(), AttrValue::String("vertical".to_string()));
+        inner.children.push(comp("Label", 911));
+        inner.children.push(comp("Label", 912));
+        let mut s = new_splitter();
+        s.build_children(&[inner, comp("Label", 902)]);
+        s
+    }
+
+    fn inner_ptr(s: &Splitter) -> WidgetPtr {
+        s.find_widget_by_id(901).expect("嵌套 Splitter 应作为面板子件存在")
+    }
+
+    /// ① 外层重排必须级联到嵌套 Splitter：嵌套件铺满所属面板，其自身子件再按内层面板落位。
+    #[test]
+    fn nested_splitter_relayout_cascades_into_panels() {
+        let s = nested_outer();
+        let (px, py, pw, ph) = s.first_panel_rect();
+        let p = inner_ptr(&s);
+        let (_ix, iy, iw, ih) = {
+            let g = p.lock().unwrap();
+            let (wx, wy) = g.get_position();
+            let (ww, wh) = g.get_size();
+            assert!((wx - px).abs() < 0.5 && (wy - py).abs() < 0.5, "嵌套件应安置到左面板左上角");
+            assert!((ww - pw).abs() < 0.5 && (wh - ph).abs() < 0.5, "嵌套件应铺满左面板");
+            (wx, wy, ww, wh)
+        };
+        // 内层纵向均分：下面板子件应落在内层中线（未级联时会停在宿主占位矩形上）
+        // 内层子件归内层所有（外层 find_widget_by_id 只搜直接子件），故向内层寻址。
+        let bottom_ptr = {
+            let g = p.lock().unwrap();
+            let inner = g.as_any().downcast_ref::<Splitter>().unwrap();
+            inner.find_widget_by_id(912).expect("内层应持有子件 912")
+        };
+        let bottom = bottom_ptr.lock().unwrap().get_position().1;
+        // 期望值 = 内层第 1 面板的矩形顶（中线 + 半个条宽，条占位不归面板）
+        let mid = {
+            let g = p.lock().unwrap();
+            let inner = g.as_any().downcast_ref::<Splitter>().unwrap();
+            inner.panel_rect(1).1
+        };
+        assert!(iy < iy + ih, "内层高应大于 0");
+        assert!((bottom - mid).abs() < 1.5, "内层下面板子件应落在内层第 1 面板顶: {} vs {}", bottom, mid);
+        assert!(iw > 0.0);
+    }
+
+    /// ② 内层条拖拽只改内层边界，外层边界不动；@input/@change 均以**内层子件 id** 冒泡。
+    #[test]
+    fn nested_bar_drag_adjusts_inner_only() {
+        let mut s = nested_outer();
+        let outer_before = s.boundaries.clone();
+        let (ix, iy, iw, ih) = {
+            let p = inner_ptr(&s);
+            let g = p.lock().unwrap();
+            let (x, y) = g.get_position();
+            let (w, h) = g.get_size();
+            (x, y, w, h)
+        };
+        let bar_x = ix + iw / 2.0;
+        let bar_y = iy + ih / 2.0;
+        let mut render = NoopRender;
+        assert!(s.hit_content_child(bar_x, bar_y, &mut render), "内层分隔条应由外层按下深钻转发");
+        assert!(s.handle_content_drag(bar_x, iy + ih * 0.8, &mut render), "内层拖拽应报告需重绘");
+        assert_eq!(s.boundaries, outer_before, "拖内层条不得改动外层边界");
+        {
+            let p = inner_ptr(&s);
+            let g = p.lock().unwrap();
+            let inner = g.as_any().downcast_ref::<Splitter>().unwrap();
+            assert!(
+                (inner.boundaries[0] - 0.8).abs() < 0.02,
+                "内层边界应跟手到 0.8，实得 {}",
+                inner.boundaries[0]
+            );
+        }
+        let inputs = s.take_pending_events();
+        assert!(
+            inputs.iter().any(|e| e.event_type == EventType::Input && e.widget_id == 901),
+            "内层拖拽应以内层 id 冒泡 @input（实得 {} 条事件）",
+            inputs.len()
+        );
+        s.handle_content_mouse_release();
+        let changes = s.take_pending_events();
+        assert!(
+            changes.iter().any(|e| e.event_type == EventType::Change && e.widget_id == 901),
+            "抬起应以内层 id 冒泡 @change（实得 {} 条事件）",
+            changes.len()
+        );
+        let p = inner_ptr(&s);
+        let g = p.lock().unwrap();
+        let inner = g.as_any().downcast_ref::<Splitter>().unwrap();
+        assert!(!inner.is_dragging, "抬起后内层应退出拖拽态");
+    }
+
+    /// ③ 外层条与内层条各自独立：拖外层只改外层，内层边界与几何保持不变。
+    #[test]
+    fn outer_and_nested_bars_are_independent() {
+        let mut s = nested_outer();
+        let inner_before = {
+            let p = inner_ptr(&s);
+            let g = p.lock().unwrap();
+            g.as_any().downcast_ref::<Splitter>().unwrap().boundaries.clone()
+        };
+        // 外层第 0 条中心（竖直、贯穿外层高度），按下 → 向右拖到 0.7
+        let (bx, by, bw, bh) = s.bar_rect_at(0);
+        assert!(s.handle_mouse_click(bx + bw / 2.0, by + bh / 2.0), "外层条应起拖");
+        s.handle_mouse_move(600.0 * 0.7, 200.0);
+        assert!((s.boundaries[0] - 0.7).abs() < 0.02, "外层边界应跟手到 0.7，实得 {}", s.boundaries[0]);
+        let inner_after = {
+            let p = inner_ptr(&s);
+            let g = p.lock().unwrap();
+            g.as_any().downcast_ref::<Splitter>().unwrap().boundaries.clone()
+        };
+        assert_eq!(inner_before, inner_after, "拖外层条不得改动内层边界");
+        // 嵌套件随面板变窄（宽度重新铺满 = 0.7*600 - 半个条宽）
+        let (_, _, pw, _) = s.first_panel_rect();
+        let iw = {
+            let p = inner_ptr(&s);
+            let g = p.lock().unwrap();
+            g.get_size().0
+        };
+        assert!((iw - pw).abs() < 0.5, "嵌套件宽度应随外层比例变化重新铺满");
+    }
+
+    // ==================== S2 补：方向切换重解面板 px 下限 ====================
+
+    fn comp_px(tag: &str, id: u64, min_w: f32, min_h: f32) -> Component {
+        let mut c = comp(tag, id);
+        c.attributes.insert("min-width".to_string(), AttrValue::Number(min_w, Some("px".to_string())));
+        c.attributes.insert("min-height".to_string(), AttrValue::Number(min_h, Some("px".to_string())));
+        c
+    }
+
+    /// 两个方向的 px 下限都留档，运行期切 `direction` 时按新主轴重投影（S2 登记的边缘缺口）。
+    #[test]
+    fn direction_switch_reprojects_panel_min_px() {
+        let mut s = new_splitter();
+        s.build_children(&[comp_px("SplitterPanel", 950, 120.0, 40.0), comp_px("SplitterPanel", 951, 80.0, 60.0)]);
+        assert_eq!(s.panel_min_decl, vec![(120.0, 40.0), (80.0, 60.0)], "两方向均应留档");
+        assert_eq!(s.panel_min_px, vec![120.0, 80.0], "水平取 min-width");
+        s.set_attr("direction", "vertical");
+        assert_eq!(s.direction, SplitDirection::Vertical);
+        assert_eq!(s.panel_min_px, vec![40.0, 60.0], "切竖向后应改取 min-height");
+        s.set_attr("direction", "horizontal");
+        assert_eq!(s.panel_min_px, vec![120.0, 80.0], "切回水平应恢复 min-width");
+    }
+
+    // ==================== M16·S6：嵌套孙件可寻址 + 重建态快照覆盖面板子件 ====================
+
+    /// 嵌套孙件必须能经外层递归寻址（属性推送/绑定回注/状态恢复都靠它）。
+    #[test]
+    fn nested_grandchild_is_addressable_through_outer() {
+        let mut s = nested_outer();
+        let sibling = s.find_widget_by_id(911).expect("内层直接子件可寻址");
+        let deep = s.find_widget_by_id(912).expect("嵌套孙件应经外层递归寻址");
+        assert!(!std::sync::Arc::ptr_eq(&sibling, &deep));
+        assert!(s.set_inner_widget_attr(912, "width", "180px"), "属性推送应下钻到嵌套孙件");
+        let w = deep.lock().unwrap().get_size().0;
+        assert!((w - 180.0).abs() < 0.5, "孙件宽度应被改写为 180，实得 {}", w);
+        assert!(!s.set_inner_widget_attr(9999, "width", "1px"), "未知 id 不应命中");
+    }
+
+    fn registry_with(s: Splitter, id: u64) -> crate::component::widget::widget_trait::WidgetRegistry {
+        let mut reg = crate::component::widget::widget_trait::WidgetRegistry::new();
+        reg.insert(id, std::sync::Arc::new(std::sync::Mutex::new(Box::new(s) as Box<dyn Widget>)));
+        reg
+    }
+
+    /// 重建前快照必须递归收集嵌套 Splitter 的边界，且能按内层 id 回注。
+    #[test]
+    fn splitter_ratio_snapshot_covers_nested_splitters() {
+        let mut reg = registry_with(nested_outer(), 900);
+        let ids: Vec<u64> = reg.get_all_splitter_ratios().iter().map(|(id, _)| *id).collect();
+        assert!(ids.contains(&900), "外层 Splitter 应进快照: {:?}", ids);
+        assert!(ids.contains(&901), "嵌套 Splitter 应一并进快照: {:?}", ids);
+        assert!(reg.restore_splitter_ratio(901, &[0.7]), "嵌套 Splitter 的边界应可回注");
+        assert!(reg.needs_full_render(), "内部子件不在脏区体系内，回注后应要求整帧重绘");
+    }
+
+    /// 面板内的可滚子件不在主注册表里，重建前快照与其后回注必须能下钻到它们。
+    #[test]
+    fn scroll_offsets_cover_panel_children() {
+        use crate::component::widget::list::List;
+        let mut s = new_splitter();
+        s.build_children(&[comp("List", 921), comp("Label", 922)]);
+        let list_ptr = s.find_widget_by_id(921).expect("面板内 List 应存在");
+        {
+            let mut g = list_ptr.lock().unwrap();
+            let list = g.as_any_mut().downcast_mut::<List>().expect("应为 List");
+            // 先给足数据量，否则回注会被 max_scroll=0 钳成 0（restore 内部按可滚范围夹取）
+            list.item_count = 20;
+            list.item_height = 30.0;
+            list.scroll_offset = 120.0;
+        }
+        let mut reg = registry_with(s, 930);
+        let offs = reg.get_all_scroll_offsets();
+        assert!(
+            offs.iter().any(|(id, y, _)| *id == 921 && (*y - 120.0).abs() < 0.5),
+            "面板内 List 的滚动偏移应被采集: {:?}", offs
+        );
+        // 回注：清零后经 restore 应能写回（下钻 Splitter 面板子件）
+        {
+            let mut g = list_ptr.lock().unwrap();
+            g.as_any_mut().downcast_mut::<List>().unwrap().scroll_offset = 0.0;
+        }
+        reg.restore_scroll_offsets(&offs);
+        let back = {
+            let g = list_ptr.lock().unwrap();
+            g.as_any().downcast_ref::<List>().unwrap().scroll_offset
+        };
+        assert!((back - 120.0).abs() < 0.5, "滚动偏移应回注到面板内 List，实得 {}", back);
     }
 }

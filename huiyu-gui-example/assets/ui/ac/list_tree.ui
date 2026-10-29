@@ -32,4 +32,53 @@ VLayout {
             Include { src: "tree_item.ui" }
         }
     }
+
+    # ===== M15·B2 同源拖拽重排（框架自动接管）=====
+    # 只写一条 `draggable: true` 即得行拖拽换序：无需声明 drop-target、无需写 @drop 回写代码——
+    # List/Tree 声明自身为默认落点（dnd_self_target_default），拖动时总线自动接管并在抬起后
+    # 把新顺序回写绑定的 Vec 模型（模型仍是权威源，resize 重建后保持拖好的序）。
+    Label { text: "List 行拖拽重排（draggable: true 即得：拖动时跟随光标画插入线，近边缘自动滚动；选中高亮跟行走）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    List {
+        id: "ac_dnd_list"
+        width: match_parent
+        height: 160px
+        draggable: true
+        data: {{dnd_list_data}}
+        ListItemLayout {
+            HLayout { height: 38px width: match_parent space: 8px padding-left: 8px v-align: center
+                Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 15px color: #303133 }
+            }
+        }
+    }
+
+    Label { text: "Tree 根层拖拽重排（只接管根层：Vec 根列表与模型一一对应；拖子节点不接管，交应用侧 @drop 自行改父子）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Tree {
+        id: "ac_dnd_tree"
+        width: match_parent
+        height: 170px
+        draggable: true
+        data: {{dnd_tree_data}}
+    }
+
+    # ===== M15·B3 OS 文件拖放（只进不出的 Drop 目标）=====
+    # 桌面平台从资源管理器把文件拖进窗口、落在下方区域松手 → 框架合并一批 DroppedFile 后向命中的
+    # `drop-target` 组件派发 `@drop`：item_data = 换行拼接的绝对路径文本，item_data_any = Vec<String>快照。
+    // 拖出到 OS 不属于本期范围（平台差异大）；未声明 drop-target 的区域不会收到事件。
+    Label { text: "OS 文件拖放（drop-target: true：把文件拖进下面区域松手，路径即时回显；仅桌面）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label {
+        id: "ac_drop_zone"
+        text: {{dnd_drop_status}}
+        width: match_parent
+        height: 90px
+        font-size: 14px
+        color: #606266
+        background-color: #f5f7fa
+        border-width: 1px
+        border-color: #dcdfe6
+        border-radius: 8px
+        h-align: center
+        v-align: center
+        drop-target: true
+        @drop: "on_ac_file_drop"
+    }
 }

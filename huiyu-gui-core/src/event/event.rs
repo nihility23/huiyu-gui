@@ -272,6 +272,12 @@ pub struct Event {
     pub item_data: Option<String>,
     /// List 绑定数据时，被点击项的完整数据（用于回调传参 downcast 为具体结构体）
     pub item_data_any: Option<Box<dyn std::any::Any + Send + Sync>>,
+    /// M15·B1/B2 同源拖拽的**起拖源**行/项索引。
+    ///
+    /// 拖拽事件里 `item_index` 表示「落点插入位」（由落点组件按坐标算出），本字段表示
+    /// 「被拖项原来的索引」，两者配合应用侧/模型侧才能正确回写顺序（重排后索引会位移）。
+    /// 非拖拽事件恒为 `None`。
+    pub source_index: Option<usize>,
 }
 
 // 手动实现 Clone：item_data_any 不参与 clone（仅用于事件分发时一次性传递）
@@ -285,6 +291,7 @@ impl Clone for Event {
             item_index: self.item_index,
             item_data: self.item_data.clone(),
             item_data_any: None,
+            source_index: self.source_index,
         }
     }
 }
@@ -304,6 +311,7 @@ impl Event {
             item_index: None,
             item_data: None,
             item_data_any: None,
+            source_index: None,
         }
     }
 
@@ -356,6 +364,12 @@ impl Event {
         self
     }
 
+    /// 设置同源拖拽的起拖源索引（链式调用）：与 `item_index`（落点插入位）成对携带
+    pub fn with_source_index(mut self, index: usize) -> Self {
+        self.source_index = Some(index);
+        self
+    }
+
     /// 克隆事件（不包含 item_data_any）
     pub fn with_value_cloned(&self) -> Self {
         Self {
@@ -366,6 +380,7 @@ impl Event {
             item_index: self.item_index,
             item_data: self.item_data.clone(),
             item_data_any: None,
+            source_index: self.source_index,
         }
     }
 

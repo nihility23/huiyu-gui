@@ -44,6 +44,26 @@ impl Dock {
         }
     }
 
+    /// M15·C3 保持停靠边不变、只换条带厚度（「拖内缘改尺寸」的落值形态）。
+    pub fn with_strip(&self, strip: f32) -> Dock {
+        match self {
+            Dock::Left(_) => Dock::Left(strip),
+            Dock::Right(_) => Dock::Right(strip),
+            Dock::Top(_) => Dock::Top(strip),
+            Dock::Bottom(_) => Dock::Bottom(strip),
+        }
+    }
+
+    /// 停靠侧（供按边归类条带厚度与 C3 换边判定）。
+    pub fn side(&self) -> DockSide {
+        match self {
+            Dock::Left(_) => DockSide::Left,
+            Dock::Right(_) => DockSide::Right,
+            Dock::Top(_) => DockSide::Top,
+            Dock::Bottom(_) => DockSide::Bottom,
+        }
+    }
+
     /// 内容层在 locate 时应使用的「可用区」尺寸：沿停靠轴扣除条带厚度。
     pub fn content_size(&self, win_w: f32, win_h: f32) -> (f32, f32) {
         match self {
@@ -113,6 +133,44 @@ impl LayerAnchor {
     pub fn is_edge(&self) -> bool {
         matches!(self, LayerAnchor::Edge(_))
     }
+
+    /// M15·C3 该锚沿「停靠轴」的厚度：四边条带 = 条带厚度；角落块按询问轴取其所触的宽或高。
+    ///
+    /// 用于换边停靠时保住视觉尺寸：左右停靠取宽、上下停靠取高，避免角落块换边后厚度跳变。
+    pub fn strip_on(&self, horizontal: bool) -> f32 {
+        match self {
+            LayerAnchor::Edge(dock) => dock.strip(),
+            LayerAnchor::Corner { w, h, .. } => {
+                if horizontal {
+                    *w
+                } else {
+                    *h
+                }
+            }
+        }
+    }
+}
+
+/// M15·C3 常驻层把手语义：拖起 rail 上的把手后，框架对本次拖放要做什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerHandleMode {
+    /// 换停靠位（Qt Creator「拖标题换边」）：按释放点到窗口四边的最近距离重定锚。
+    Move,
+    /// 改条带厚度（「拖内缘改尺寸」）：按释放点在停靠轴上的坐标重设 strip，停靠边不变。
+    Resize,
+}
+
+/// M15·C3 把手拖放收尾时由注册表排出的请求：`(层 ui_name, 语义, 释放点窗口坐标)`。
+///
+/// 注册表只**识别**把手并**排出**请求，不改全局表、不触发重排：窗口逻辑尺寸的权威源在 app/视图侧，
+/// 且改锚后必须走与 resize 同源的整树重排（涉及 `VIEW_REGISTRY` 与异步回调），故落地归 app
+/// （调 [`apply_layer_drag`] + [`super::widget_factory::WidgetFactory::relayout_persistent_layers`]）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerDragRequest {
+    pub ui_name: String,
+    pub mode: LayerHandleMode,
+    pub x: f32,
+    pub y: f32,
 }
 
 /// 常驻层运行时状态：已构建的 RailView 视图 id、ui 名与停靠锚。
@@ -234,6 +292,78 @@ pub fn take_built_ids() -> Vec<ViewId> {
     ids
 }
 
+// ===================== M15·C3 运行期可变的停靠规格 =====================
+
+/// 条带厚度的最小值（逻辑像素）：拖内缘改尺寸时作为下限，避免把手拖出窗口后条带归零、
+/// rail 内容（按钮/图标）被挤到不可见也无法再拖回来。
+pub const MIN_STRIP: f32 = 24.0;
+
+/// 某常驻层**当前**的停靠锚：已构建实例优先，未构建时回退 configure 期登记的规格。
+pub fn anchor_of(ui_name: &str) -> Option<LayerAnchor> {
+    // 显式限定守卫作用域：`if let`  scrutinee 的临时量活到整个块结束，
+    // 若不在语句末释放读锁，块内/后续再取同一张表的写锁就会自死锁。
+    let built = {
+        let v = PERSISTENT.read().unwrap();
+        v.iter().find(|l| l.ui_name == ui_name).map(|l| l.anchor)
+    };
+    if built.is_some() {
+        return built;
+    }
+    let specs = PERSISTENT_SPEC.read().unwrap();
+    specs.iter().find(|(n, _)| n == ui_name).map(|(_, a)| *a)
+}
+
+/// 重新停靠某常驻层（C3「拖标题换边」）：**同步改规格与已构建实例**，返回是否命中该层。
+///
+/// 两张表都必须改：[`PERSISTENT`] 供 resize/重排读当前锚，[`PERSISTENT_SPEC`] 是
+/// [`ensure_persistent_layer`](super::widget_factory::WidgetFactory::ensure_persistent_layer)
+/// 的幂等判准（`built` 按 `ui_name` 判重）——只改实例表会让热重载/重装配回到旧锚。
+pub fn re_anchor(ui_name: &str, anchor: LayerAnchor) -> bool {
+    let mut hit = false;
+    {
+        let mut specs = PERSISTENT_SPEC.write().unwrap();
+        if let Some(pos) = specs.iter().position(|(n, _)| n == ui_name) {
+            specs[pos].1 = anchor;
+            hit = true;
+        }
+    }
+    {
+        let mut layers = PERSISTENT.write().unwrap();
+        if let Some(layer) = layers.iter_mut().find(|l| l.ui_name == ui_name) {
+            layer.anchor = anchor;
+            hit = true;
+        }
+    }
+    hit
+}
+
+/// 改某常驻层的**条带厚度**（C3「拖内缘改尺寸」）：保留停靠边、只换沿停靠轴的厚度。
+///
+/// 仅四边条带（[`LayerAnchor::Edge`]）有「整边通长条带」的厚度语义；角落块宽高由 DSL 显式声明
+/// （内容沿两边让位），拖动改它会破坏单一矩形内容区假设，故返回 `false` 不介入。
+pub fn set_strip(ui_name: &str, strip: f32) -> bool {
+    let mut changed = false;
+    {
+        let mut specs = PERSISTENT_SPEC.write().unwrap();
+        if let Some(pos) = specs.iter().position(|(n, _)| n == ui_name) {
+            if let LayerAnchor::Edge(dock) = specs[pos].1 {
+                specs[pos].1 = LayerAnchor::Edge(dock.with_strip(strip));
+                changed = true;
+            }
+        }
+    }
+    {
+        let mut layers = PERSISTENT.write().unwrap();
+        if let Some(layer) = layers.iter_mut().find(|l| l.ui_name == ui_name) {
+            if let LayerAnchor::Edge(dock) = layer.anchor {
+                layer.anchor = LayerAnchor::Edge(dock.with_strip(strip));
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// 把内容视图的所有布局结果沿停靠轴平移让位条带（递归子节点）。
 ///
 /// 约定：调用方先以 [`Dock::content_size`] 缩减后的可用区 `locate_with_size`，再调本函数
@@ -303,17 +433,17 @@ pub fn content_area(anchors: &[LayerAnchor], win_w: f32, win_h: f32) -> (f32, f3
 /// M18·E1 角落块：贴其角放置，并**内移至相邻边带之内**（`x` 越过 `ΣLeft`、`y` 越过 `ΣTop`，右边同理内移），
 /// 从而与所触边的四边 rail 不重叠。仅四边条带时与旧 [`resolved_rail_rect`] 逐条一致（零回归）。
 pub fn resolved_rect(target: &LayerAnchor, all: &[LayerAnchor], win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
-    let edge_sum = |side: Side| -> f32 {
+    let edge_sum = |side: DockSide| -> f32 {
         all.iter()
             .filter_map(|a| a.as_dock())
-            .filter(|d| dock_side(d) == side)
+            .filter(|d| d.side() == side)
             .map(|d| d.strip())
             .sum()
     };
-    let left = edge_sum(Side::Left);
-    let right = edge_sum(Side::Right);
-    let top = edge_sum(Side::Top);
-    let bottom = edge_sum(Side::Bottom);
+    let left = edge_sum(DockSide::Left);
+    let right = edge_sum(DockSide::Right);
+    let top = edge_sum(DockSide::Top);
+    let bottom = edge_sum(DockSide::Bottom);
     match target {
         LayerAnchor::Edge(dock) => match dock {
             Dock::Left(w) => (0.0, 0.0, *w, win_h),
@@ -341,19 +471,111 @@ pub fn resolved_rail_rect(target: &Dock, all: &[Dock], win_w: f32, win_h: f32) -
     resolved_rect(&LayerAnchor::Edge(*target), &anchors, win_w, win_h)
 }
 
-/// 停靠侧（用于按边归类条带厚度）。
-#[derive(PartialEq, Eq)]
-enum Side { Left, Right, Top, Bottom }
+/// 停靠侧（用于按边归类条带厚度、M15·C3 换边判定）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DockSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
 
-fn dock_side(d: &Dock) -> Side {
-    match d {
-        Dock::Left(_) => Side::Left,
-        Dock::Right(_) => Side::Right,
-        Dock::Top(_) => Side::Top,
-        Dock::Bottom(_) => Side::Bottom,
+impl DockSide {
+    /// 是否为**垂直停靠带**（Left/Right：停靠轴为 x，条带厚度即宽）。
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, DockSide::Left | DockSide::Right)
+    }
+
+    /// 以本侧为停靠边、`strip` 为厚度构造停靠方位。
+    pub fn with_strip(self, strip: f32) -> Dock {
+        match self {
+            DockSide::Left => Dock::Left(strip),
+            DockSide::Right => Dock::Right(strip),
+            DockSide::Top => Dock::Top(strip),
+            DockSide::Bottom => Dock::Bottom(strip),
+        }
     }
 }
 
+
+/// 释放点归属的窗口边（C3「拖标题换边」判据）：取点到四边距离**最小**者。
+///
+/// 并列时按 [`DockSide`] 声明序（Left→Right→Top→Bottom）取胜，结果稳定可测。
+pub fn side_at(point: (f32, f32), win_w: f32, win_h: f32) -> DockSide {
+    let (x, y) = point;
+    let dist = |side: DockSide| -> f32 {
+        match side {
+            DockSide::Left => x.max(0.0),
+            DockSide::Right => (win_w - x).max(0.0),
+            DockSide::Top => y.max(0.0),
+            DockSide::Bottom => (win_h - y).max(0.0),
+        }
+    };
+    let mut best = DockSide::Left;
+    let mut best_d = dist(best);
+    for side in [DockSide::Right, DockSide::Top, DockSide::Bottom] {
+        let d = dist(side);
+        if d < best_d {
+            best = side;
+            best_d = d;
+        }
+    }
+    best
+}
+
+/// 释放点 → 新停靠锚（四边条带）：按 [`side_at`] 定边，厚度沿用 `strip`。
+pub fn dock_at(point: (f32, f32), win_w: f32, win_h: f32, strip: f32) -> LayerAnchor {
+    LayerAnchor::Edge(side_at(point, win_w, win_h).with_strip(strip))
+}
+
+/// 现停靠锚 + 释放点 → 新条带厚度（沿停靠轴量到其所触窗口边的距离）。
+///
+/// 结果已夹到 `[MIN_STRIP, 停靠轴可用上限]`：上限取「窗口尺寸 − MIN_STRIP」，保证 rail 不会吃掉
+/// 整个内容区（内容至少余 MIN_STRIP，与 [`content_area`] 的 `max(1.0)` 兵分两道防线）。
+/// 角落块无条带语义 → `None`。
+pub fn strip_at(anchor: &LayerAnchor, point: (f32, f32), win_w: f32, win_h: f32) -> Option<f32> {
+    let dock = anchor.as_dock()?;
+    let raw = match dock {
+        Dock::Left(_) => point.0,
+        Dock::Right(_) => win_w - point.0,
+        Dock::Top(_) => point.1,
+        Dock::Bottom(_) => win_h - point.1,
+    };
+    let axis = if dock.side().is_horizontal() { win_w } else { win_h };
+    let cap = (axis - MIN_STRIP).max(MIN_STRIP);
+    Some(raw.max(MIN_STRIP).min(cap))
+}
+
+/// 把手拖放落地的**唯一入口**：按语义改两张表，返回是否发生变化（变化后调用方需重排）。
+///
+/// Move：释放点定边、厚度沿用现值（角落块换边时取其同轴尺寸）；未换边 → 不算变化。
+/// Resize：释放点定新厚度；与现值差小于 0.5px → 不算变化（避免无谓整树重建）。
+pub fn apply_layer_drag(req: &LayerDragRequest, win_w: f32, win_h: f32) -> bool {
+    let Some(current) = anchor_of(&req.ui_name) else {
+        return false;
+    };
+    match req.mode {
+        LayerHandleMode::Move => {
+            let side = side_at((req.x, req.y), win_w, win_h);
+            let strip = current.strip_on(side.is_horizontal());
+            let target = LayerAnchor::Edge(side.with_strip(strip));
+            if target == current {
+                return false;
+            }
+            re_anchor(&req.ui_name, target)
+        }
+        LayerHandleMode::Resize => {
+            let Some(strip) = strip_at(&current, (req.x, req.y), win_w, win_h) else {
+                return false;
+            };
+            let now = current.as_dock().map(|d| d.strip()).unwrap_or(0.0);
+            if (strip - now).abs() < 0.5 {
+                return false;
+            }
+            set_strip(&req.ui_name, strip)
+        }
+    }
+}
 
 fn translate_layout(l: &mut LayoutResult, dx: f32, dy: f32) {
     l.x += dx;
@@ -505,6 +727,98 @@ mod tests {
         let content = (dx, dy, aw, ah);
         assert!(disjoint(content, left_rect), "内容与左条带重叠");
         assert!(disjoint(content, corner_rect), "内容与角落块重叠");
+    }
+
+    // ===== M15·C3 拖拽改停靠位 / 改条带厚度 =====
+
+    #[test]
+    fn side_at_picks_nearest_edge() {
+        let (w, h) = (800.0f32, 600.0f32);
+        assert_eq!(side_at((10.0, 300.0), w, h), DockSide::Left);
+        assert_eq!(side_at((790.0, 300.0), w, h), DockSide::Right);
+        assert_eq!(side_at((400.0, 8.0), w, h), DockSide::Top);
+        assert_eq!(side_at((400.0, 596.0), w, h), DockSide::Bottom);
+        // 窗口外（拖出边界）仍归最近边，不因负距离错判
+        assert_eq!(side_at((-40.0, 250.0), w, h), DockSide::Left);
+        assert_eq!(side_at((900.0, 250.0), w, h), DockSide::Right);
+    }
+
+    #[test]
+    fn dock_at_uses_given_strip_and_nearest_side() {
+        // 与 side_at 同源，仅额外把厚度回填；验证四边各自的 Dock 形态与 strip。
+        assert_eq!(dock_at((600.0, 300.0), 800.0, 600.0, 48.0), LayerAnchor::Edge(Dock::Right(48.0)));
+        assert_eq!(dock_at((100.0, 560.0), 800.0, 600.0, 120.0), LayerAnchor::Edge(Dock::Bottom(120.0)));
+    }
+
+    #[test]
+    fn strip_at_measures_from_docked_side_and_clamps() {
+        let (w, h) = (800.0f32, 600.0f32);
+        let left = LayerAnchor::edge(Dock::Left(48.0));
+        // 停靠轴上从所触边量起：释放点 x=180 → 条带宽 180
+        assert_eq!(strip_at(&left, (180.0, 300.0), w, h), Some(180.0));
+        // 右停靠从右边量：x=650 → 宽 150
+        assert_eq!(strip_at(&LayerAnchor::edge(Dock::Right(48.0)), (650.0, 300.0), w, h), Some(150.0));
+        // 顶/底停靠沿 y 量
+        assert_eq!(strip_at(&LayerAnchor::edge(Dock::Top(32.0)), (400.0, 200.0), w, h), Some(200.0));
+        assert_eq!(strip_at(&LayerAnchor::edge(Dock::Bottom(32.0)), (400.0, 400.0), w, h), Some(200.0));
+        // 夹住下限与上限（不超 MIN_STRIP、不吃掉整窗）
+        assert_eq!(strip_at(&left, (2.0, 300.0), w, h), Some(MIN_STRIP));
+        assert_eq!(strip_at(&left, (5000.0, 300.0), w, h), Some(w - MIN_STRIP));
+        // 角落块无条带语义
+        let corner = LayerAnchor::Corner { corner: Corner::TopLeft, w: 100.0, h: 50.0 };
+        assert_eq!(strip_at(&corner, (200.0, 200.0), w, h), None);
+    }
+
+    #[test]
+    fn re_anchor_and_set_strip_keep_both_tables_in_sync() {
+        // 取专属 ui_name 避免与其它并行用例互干扰（全局表为进程级）。
+        let name = "ui/c3-dock-sync";
+        set_anchor(name, LayerAnchor::edge(Dock::Left(48.0)));
+        assert_eq!(anchor_of(name), Some(LayerAnchor::edge(Dock::Left(48.0))));
+        // 未构建时 re_anchor 仅改规格（命中→ true）
+        assert!(re_anchor(name, LayerAnchor::edge(Dock::Bottom(120.0))));
+        assert_eq!(anchor_of(name), Some(LayerAnchor::edge(Dock::Bottom(120.0))));
+        assert!(specs().iter().any(|(n, a)| n == name && *a == LayerAnchor::edge(Dock::Bottom(120.0))));
+        // 构建后两张表都要跟着改
+        set_built(PersistentLayer { view_id: 900_001, ui_name: name.to_string(), anchor: LayerAnchor::edge(Dock::Bottom(120.0)) });
+        assert!(set_strip(name, 200.0));
+        assert_eq!(anchor_of(name), Some(LayerAnchor::edge(Dock::Bottom(200.0))));
+        assert!(
+            currents().iter().any(|l| l.ui_name == name && l.anchor == LayerAnchor::edge(Dock::Bottom(200.0))),
+            "已构建实例的锚未同步"
+        );
+        // 未登记的层：两个入口均返回 false（不静默新建）
+        assert!(!re_anchor("ui/c3-not-registered", LayerAnchor::edge(Dock::Left(48.0))));
+        assert!(!set_strip("ui/c3-not-registered", 64.0));
+    }
+
+    #[test]
+    fn apply_layer_drag_moves_and_resizes_then_reports_change() {
+        let (w, h) = (800.0f32, 600.0f32);
+        let name = "ui/c3-apply";
+        set_anchor(name, LayerAnchor::edge(Dock::Left(48.0)));
+
+        // Move：拖到窗口右侧 → 改靠右停靠，厚度沿用 48
+        let move_req = LayerDragRequest { ui_name: name.to_string(), mode: LayerHandleMode::Move, x: 760.0, y: 300.0 };
+        assert!(apply_layer_drag(&move_req, w, h));
+        assert_eq!(anchor_of(name), Some(LayerAnchor::edge(Dock::Right(48.0))));
+        // 同一侧再拖 → 未换边，不算变化（避免无谓整树重建）
+        assert!(!apply_layer_drag(&move_req, w, h));
+
+        // Resize：停靠轴上 x=700 → 右停靠条带宽 100
+        let resize_req = LayerDragRequest { ui_name: name.to_string(), mode: LayerHandleMode::Resize, x: 700.0, y: 300.0 };
+        assert!(apply_layer_drag(&resize_req, w, h));
+        assert_eq!(anchor_of(name), Some(LayerAnchor::edge(Dock::Right(100.0))));
+        // 同位置再拖 → 厚度未变，不算变化
+        assert!(!apply_layer_drag(&resize_req, w, h));
+        // 角落块不参与 Resize
+        let corner_name = "ui/c3-corner";
+        set_anchor(corner_name, LayerAnchor::Corner { corner: Corner::TopLeft, w: 100.0, h: 50.0 });
+        let corner_req = LayerDragRequest { ui_name: corner_name.to_string(), mode: LayerHandleMode::Resize, x: 300.0, y: 300.0 };
+        assert!(!apply_layer_drag(&corner_req, w, h));
+        // 未知层 → false
+        let ghost = LayerDragRequest { ui_name: "ui/c3-ghost".to_string(), mode: LayerHandleMode::Move, x: 10.0, y: 10.0 };
+        assert!(!apply_layer_drag(&ghost, w, h));
     }
 }
 

@@ -127,6 +127,33 @@ impl DesignerView {
         self.rebuild_design();
     }
 
+    /// M15·C1 组件箱拖入画布（简化版落点：`preview_slot` 整块区域 → 追加到画布节点树末尾）。
+    ///
+    /// 载荷优先取 `item_data_any`——A3 行级协议下 List 会把被拖行的原结构体克隆交给总线
+    /// （此处即 [`PaletteItem`]）；拿不到时回退用 `source_index` 索引 `self.palette`。
+    /// 两者都不可得（如 OS 文件拖入落在此区）则静默忽略，保持点击路径不变。
+    #[callback]
+    async fn on_palette_drop(&mut self, event: &Event) {
+        let from_item = event
+            .item_data_any
+            .as_ref()
+            .and_then(|any| any.downcast_ref::<PaletteItem>())
+            .map(|p| p.tag.clone());
+        let tag = match from_item {
+            Some(tag) => tag,
+            None => match event.source_index.and_then(|i| self.palette.get(i)) {
+                Some(p) => p.tag.clone(),
+                None => return,
+            },
+        };
+        if tag.is_empty() {
+            return;
+        }
+        self.canvas.add_node(&design::template_text(&tag));
+        self.status = format!("已拖入组件：{}", tag);
+        self.rebuild_design();
+    }
+
     /// 清空画布。
     #[callback]
     async fn clear_canvas(&mut self) {

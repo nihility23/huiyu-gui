@@ -330,11 +330,13 @@ impl AudioHost {
 mod tests {
     use super::decode_aac_to_pcm;
 
-    /// 端到端验证：把 assets/video/oceans.mp4 的 AAC 音轨完整解码为 PCM。
+    /// 端到端验证：huiyu-gui-example/assets/video/oceans.mp4 的 AAC 音轨完整解码为 PCM。
     /// 该流音/视频各约 46.5s；rusty_aac 必须解出全时长（此前 symphonia 会中途提前终止致音频消失）。
     #[test]
     fn decode_oceans_aac_full_length() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/video/oceans.mp4");
+        // 资产位于示例工程（与 video_player.rs 的 ws.join("huiyu-gui-example/...") 同一约定）：
+        // CARGO_MANIFEST_DIR = huiyu-gui-core，需上溯一级到仓库根再进 huiyu-gui-example。
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../huiyu-gui-example/assets/video/oceans.mp4");
         let data = std::fs::read(path).expect("读取 oceans.mp4 失败");
         let (ch, rate, samples) = decode_aac_to_pcm(&data).expect("AAC 解码失败");
         let frames = samples.len() / ch as usize;

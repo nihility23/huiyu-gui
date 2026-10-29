@@ -1895,21 +1895,55 @@ impl Application {
                     };
                     
                     let mut widget_events = Vec::new();
+                    // M15·B2 框架已自动完成的同源行重排 `(组件 id, from, to)`，需在本次抬起收尾时回写模型。
+                    let mut dnd_reorder: Option<(u64, usize, usize)> = None;
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             // 统一锁序 window → widget_registry，避免与全量 draw() 形成 ABBA 死锁
                             let mut win = window.lock().unwrap();
                             let mut registry = widget_registry.lock().unwrap();
                             widget_events = registry.handle_mouse_release(pos.x, pos.y, win.render.as_mut());
+                            dnd_reorder = registry.take_dnd_reorder();
                         }
 
                         // 常驻层 release 双发：清除 rail 按钮在按下时置起的 pressed 态（矩形不相交，不会误命内容）。
+                        // M15·B2 常驻层自己的行重排按其来源 rail_id 回写（回调与模型都在该视图内）。
+                        // 锁序铁律：不得持 rail 的 std Mutex 去拿 VIEW_REGISTRY/视图 AsyncMutex（会与
+                        // sync_view_data 的 VIEW → view → widget 顺序反接），故先收集、跳出循环后再回写。
                         // M18·D1 多例：向全部已构建常驻层派发抬起。
+                        let mut rail_reorders: Vec<(ViewId, u64, usize, usize)> = Vec::new();
+                        // M15·C3 常驻层把手：抬起时排出的「改停靠位 / 改条带厚度」请求（同样先收集后落地）。
+                        let mut rail_layer_requests: Vec<crate::ui::persistent_layer::LayerDragRequest> = Vec::new();
                         for rail_id in WidgetFactory::persistent_view_ids() {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut win = window.lock().unwrap();
                                 let mut registry = rail_registry.lock().unwrap();
                                 let _ = registry.handle_mouse_release(pos.x, pos.y, win.render.as_mut());
+                                if let Some((wid, from, to)) = registry.take_dnd_reorder() {
+                                    rail_reorders.push((rail_id, wid, from, to));
+                                }
+                                if let Some(req) = registry.take_dnd_layer() {
+                                    rail_layer_requests.push(req);
+                                }
+                            }
+                        }
+                        for (rail_id, wid, from, to) in rail_reorders {
+                            WidgetFactory::reorder_view_bound_items(rail_id, wid, from, to).await;
+                        }
+                        // M15·C3 把手拖放落地：先把请求写进停靠表（纯改全局 static 表，不涉锁序），
+                        // 确实变了才重排——沿用 resize 那条同源通路（内容内缩 + 各 rail 落位 + 整树重建），
+                        // 末尾的 render_dirty_window 因已被请过全量渲染而清掉搬家后的旧像素。
+                        if !rail_layer_requests.is_empty() {
+                            if let Some((win_w, win_h)) = WidgetFactory::view_window_size(view_id) {
+                                let mut dock_changed = false;
+                                for req in &rail_layer_requests {
+                                    if crate::ui::persistent_layer::apply_layer_drag(req, win_w, win_h) {
+                                        dock_changed = true;
+                                    }
+                                }
+                                if dock_changed {
+                                    WidgetFactory::relayout_persistent_layers(view_id, win_w as u32, win_h as u32).await;
+                                }
                             }
                         }
                         
@@ -1920,6 +1954,12 @@ impl Application {
                             for widget_event in widget_events {
                                 view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
                             }
+                        }
+
+                        // M15·B2 同源拖拽重排回写模型：组件内已按 from→to 换序，模型同步同一步移动，
+                        // 否则后续任何一次数据同步都会把视图拽回旧顺序。不重跑 sync_view_data（原因见该方法注释）。
+                        if let Some((wid, from, to)) = dnd_reorder {
+                            WidgetFactory::reorder_view_bound_items(view_id, wid, from, to).await;
                         }
                     }
                     
@@ -1938,6 +1978,8 @@ impl Application {
                     };
 
                     let mut drag_events: Vec<crate::event::event::Event> = Vec::new();
+                    // M15·C3 常驻层拖拽事件（按来源 rail_id 收集，与按下路径同形）。
+                    let mut rail_drag_events: Vec<(ViewId, crate::event::event::Event)> = Vec::new();
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             // 统一锁序 window → widget_registry，避免与全量 draw() 形成 ABBA 死锁
@@ -1961,11 +2003,27 @@ impl Application {
 
                         // 常驻层 move 双发：更新 rail 按钮 hover 态（active 优先级压过 hover，不破坏当前项高亮）。
                         // M18·D1 多例：向全部已构建常驻层派发移动。
+                        // M15·C3：常驻层同样要喂**拖拽链**——DnD 总线由注册表内部鼠标链自驱，只发 move
+                        // 的话 rail 里的把手（改停靠位/改厚度）永远越不过起拖阈值，抬起时也排不出请求。
+                        // 锁序同按下/抬起：window → widget_registry；拖拽进行中不再刷 hover（与内容层一致）。
+                        let mut rail_dragging_now = false;
                         for rail_id in WidgetFactory::persistent_view_ids() {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
+                                let mut win = window.lock().unwrap();
                                 let mut registry = rail_registry.lock().unwrap();
-                                registry.handle_mouse_move(pos.x, pos.y);
+                                let (dragging, evs) = registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
+                                rail_dragging_now |= dragging;
+                                rail_drag_events.extend(evs.into_iter().map(|ev| (rail_id, ev)));
+                                if !dragging {
+                                    registry.handle_mouse_move(pos.x, pos.y);
+                                }
                             }
+                        }
+                        // 触屏门控：内容层或常驻层任一处于拖拽中都要放行后续 Moved（rail 内拖动/把手拖动）。
+                        if rail_dragging_now {
+                            Self::get_instance()
+                                .pointer_drag_active
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                     }
 
@@ -1980,6 +2038,13 @@ impl Application {
                             for widget_event in drag_events {
                                 view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
                             }
+                        }
+                    }
+                    // 常驻层拖拽事件按其来源 rail_id 触发（回调在该 rail 的 ViewInfo.callback_handlers 内）。
+                    if !rail_drag_events.is_empty() {
+                        let view_registry = WidgetFactory::get_view_registry();
+                        for (rail_id, widget_event) in rail_drag_events {
+                            view_registry.lock().await.trigger_event_with_callback(rail_id, widget_event).await;
                         }
                     }
                 }

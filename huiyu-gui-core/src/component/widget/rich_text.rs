@@ -26,10 +26,10 @@ use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::rect::Rect;
 use huiyu_gui_graphics::render::Render;
-use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::widget_trait::{Widget, DndAuto};
 use crate::component::widget::scrollview::ScrollAnimator;
 use crate::event::KeyMods;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 /// 内联图片占位字符（OBJECT REPLACEMENT CHARACTER）。图片独占一行时该行内容即此单字符。
@@ -330,6 +330,11 @@ pub struct RichEditor {
     cursor_blink_counter: Cell<u32>,
     #[bind(skip)]
     cursor_blink_interval: u32,
+    /// M15·B4：render 时捕获的逐字符边界屏幕坐标 `(x_abs, y_top_abs, line_h)`（索引 = char 边界 0..=len）。
+    /// 供 DnD 总线在无 `render` 时反算光标与选区包围盒（RichEditor 样式/列表/图片/表格布局无法用统一行高反算，
+    /// 故直接捕获 `build_layout` 的结果，避免拖拽链重复依赖 `render`）。
+    #[bind(skip)]
+    dnd_positions: RefCell<Vec<(f32, f32, f32)>>,
 }
 
 impl std::fmt::Debug for RichEditor {
@@ -492,6 +497,7 @@ impl Default for RichEditor {
             cursor_visible: Cell::new(true),
             cursor_blink_counter: Cell::new(0),
             cursor_blink_interval: 10,
+            dnd_positions: RefCell::new(Vec::new()),
         }
     }
 }
@@ -1634,6 +1640,142 @@ impl RichEditor {
         selected
     }
 
+    // ===== M15·B4 文字选区拖拽：渲染期捕获逐边界像素坐标，交互期无 render 反算 =====
+
+    /// 是否存在「非空」选区（起终点均 Some 且不相等）。
+    fn has_nonempty_selection(&self) -> bool {
+        match (self.selection_start, self.selection_end) {
+            (Some(s), Some(e)) => s != e,
+            _ => false,
+        }
+    }
+
+    /// 在渲染期把 `build_layout` 的结果捕获为逐 char 边界的屏幕坐标表（长度 = 字符数 + 1）。
+    /// 复用 `line_char_x`/`line_top_for` 同一口径，保证与原生选区高亮/光标定位一致；图片/表格行以其锚点宽度填充。
+    fn capture_positions(&self, render: &dyn Render, layout: &[WrappedLine]) -> Vec<(f32, f32, f32)> {
+        let total = self.text.chars().count();
+        let text_x = self.content_text_x();
+        let base_y = self.content_top() + self.padding_top - self.scroll_y;
+        let mut pos: Vec<(f32, f32, f32)> = vec![(text_x, base_y, self.line_h()); total + 1];
+        let mut y = base_y;
+        for l in layout {
+            let h = l.height;
+            match &l.kind {
+                LineKind::Image(anchor) | LineKind::Table(anchor) => {
+                    for k in [*anchor, anchor + 1] {
+                        if k <= total {
+                            pos[k] = (text_x, y, h);
+                        }
+                    }
+                }
+                LineKind::Text { .. } => {
+                    let s = l.line_start(&self.text);
+                    let e = line_end(l, &self.text);
+                    for k in s..=e.min(total) {
+                        let x = self.line_char_x(l, k, render).unwrap_or(text_x);
+                        pos[k] = (x, y, h);
+                    }
+                }
+            }
+            y += h;
+        }
+        pos
+    }
+
+    /// 由屏幕坐标 `(click_x, click_y)` 反算光标 char 索引（用 `dnd_positions`，无需 render）；缓存未就绪返回 `None`。
+    /// 先按 y 带就近选行（同一行各边界 y/h 相同），再在该行内按 x 就近取边界。
+    fn caret_at_cached(&self, click_x: f32, click_y: f32) -> Option<usize> {
+        let pos = self.dnd_positions.borrow();
+        if pos.is_empty() {
+            return None;
+        }
+        let ldist = |p: &(f32, f32, f32)| -> f32 {
+            let (_, py, ph) = *p;
+            if click_y < py {
+                py - click_y
+            } else if click_y > py + ph {
+                click_y - (py + ph)
+            } else {
+                0.0
+            }
+        };
+        let mut best_ld = f32::MAX;
+        for p in pos.iter() {
+            let d = ldist(p);
+            if d < best_ld {
+                best_ld = d;
+            }
+        }
+        let mut best_idx = 0usize;
+        let mut best_x = f32::MAX;
+        for (i, p) in pos.iter().enumerate() {
+            if (ldist(p) - best_ld).abs() < 1.0 {
+                let dx = (click_x - p.0).abs();
+                if dx < best_x {
+                    best_x = dx;
+                    best_idx = i;
+                }
+            }
+        }
+        Some(best_idx)
+    }
+
+    /// 给定 char 索引求其插入位的屏幕坐标 `(x_abs, y_top_abs, line_h)`；缓存未就绪返回 `None`。
+    fn caret_screen(&self, global_idx: usize) -> Option<(f32, f32, f32)> {
+        let pos = self.dnd_positions.borrow();
+        if pos.is_empty() {
+            return None;
+        }
+        let i = global_idx.min(pos.len() - 1);
+        Some(pos[i])
+    }
+
+    /// 当前非空选区的屏幕包围盒 `(x, y, w, h)`；无选区或缓存未就绪返回 `None`。
+    fn selection_screen_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let (s, e) = (self.selection_start?, self.selection_end?);
+        if s == e {
+            return None;
+        }
+        let (mn, mx) = if s < e { (s, e) } else { (e, s) };
+        let pos = self.dnd_positions.borrow();
+        if pos.is_empty() {
+            return None;
+        }
+        let mn = mn.min(pos.len() - 1);
+        let mx = mx.min(pos.len() - 1);
+        let (mut left, mut right) = (f32::MAX, f32::MIN);
+        let (mut top, mut bottom) = (f32::MAX, f32::MIN);
+        for i in mn..=mx {
+            let (x, y, h) = pos[i];
+            if x < left {
+                left = x;
+            }
+            if x > right {
+                right = x;
+            }
+            if y < top {
+                top = y;
+            }
+            if y + h > bottom {
+                bottom = y + h;
+            }
+        }
+        if right <= left {
+            right = left + 1.0;
+        }
+        Some((left, top, (right - left).max(1.0), (bottom - top).max(1.0)))
+    }
+
+    /// 供注册表按下链判定：按下点 `(x,y)` 是否应作为「拖起当前选区」交给 DnD 总线（而非原生扩展选区）。
+    pub fn press_starts_text_drag(&self, x: f32, y: f32) -> bool {
+        if !self.has_nonempty_selection() {
+            return false;
+        }
+        self.selection_screen_rect()
+            .map(|(rx, ry, rw, rh)| x >= rx && x <= rx + rw && y >= ry && y <= ry + rh)
+            .unwrap_or(false)
+    }
+
     // =================== 布局（软换行 + 图片块） ===================
 
     fn content_width(&self) -> f32 {
@@ -2466,6 +2608,116 @@ fn clipboard_put(_text: &str) {}
 // =================== Widget 实现 ===================
 
 impl Widget for RichEditor {
+    // ===== M15·B4 文字选区拖拽：RichEditor 兼作「选区源 + 文本落点」，零 @drop 代码即得搬运/复制 =====
+
+    /// 仅当按下落在非空选区内时才是拖拽源（携带选区文本）；否则返回 `None`，由原生「按下拖动扩展选区」接管。
+    fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        if !self.has_nonempty_selection() {
+            return None;
+        }
+        let rect = self.selection_screen_rect()?;
+        if !(x >= rect.0 && x <= rect.0 + rect.2 && y >= rect.1 && y <= rect.1 + rect.3) {
+            return None;
+        }
+        let text = self.get_selected_text()?;
+        let anchor = self.selection_start.unwrap_or(0);
+        Some((anchor, text, rect))
+    }
+
+    fn drag_item_any(&self, _index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        self.get_selected_text().map(|s| Box::new(s) as Box<dyn std::any::Any + Send + Sync>)
+    }
+
+    /// 落点插入位：把 `(x,y)` 用捕获的像素坐标表反算成光标 char 索引；落在组件框外或缓存未就绪则 `None`。
+    fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        self.caret_at_cached(x, y)
+    }
+
+    /// 插入指示线：落点光标处一条 2px 竖线（组件绝对坐标）。
+    fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let (cx, cy, ch) = self.caret_screen(index)?;
+        Some((cx - 1.0, cy, 2.0, ch))
+    }
+
+    /// 边缘自动滚动：拖拽悬停工具栏下缘/底缘时按一个可视行步进滚动。
+    fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return false;
+        }
+        let edge = 24.0;
+        let line_h = self.line_h();
+        let before = self.scroll_y;
+        self.y_anim.get_mut().cancel();
+        if y < self.y + self.toolbar_height + edge {
+            self.scroll_y = (self.scroll_y - line_h).max(0.0);
+        } else if y > self.y + self.height - edge {
+            let max = self.max_scroll_cache.get();
+            self.scroll_y = (self.scroll_y + line_h).min(max);
+        } else {
+            return false;
+        }
+        (self.scroll_y - before).abs() > 0.01
+    }
+
+    fn dnd_requires_item_source(&self) -> bool {
+        true
+    }
+
+    fn dnd_accepts_text(&self) -> bool {
+        true
+    }
+
+    /// 同源移动：把当前选区文本搬到落点光标处（删原选区 → 插到新位）。落点落在选区内/紧贴视为不动。
+    fn dnd_auto_drop(&mut self, _src_index: Option<usize>, x: f32, y: f32) -> DndAuto {
+        if self.is_readonly {
+            return DndAuto::Ignored;
+        }
+        let Some(text) = self.get_selected_text() else {
+            return DndAuto::Ignored;
+        };
+        let Some(caret) = self.caret_at_cached(x, y) else {
+            return DndAuto::Ignored;
+        };
+        let (s, e) = match (self.selection_start, self.selection_end) {
+            (Some(a), Some(b)) if a != b => (a.min(b), a.max(b)),
+            _ => return DndAuto::Ignored,
+        };
+        // 落点在选区内部或紧贴边界 → 自我移动无意义，交应用侧 @drop（不接管）。
+        if caret >= s && caret <= e {
+            return DndAuto::Ignored;
+        }
+        let sel_len = e - s;
+        self.push_history();
+        self.delete_selection(); // 光标停在 s，选区清空
+        // 删除使 s 之后的索引整体前移 sel_len，据此校正落点。
+        let new_caret = if caret > e { caret - sel_len } else { caret };
+        self.cursor = new_caret.min(self.text.chars().count());
+        self.insert_at_cursor(&text);
+        DndAuto::Restructured
+    }
+
+    /// 跨控件复制：在落点光标处插入拖来的文字（若有选区先替换）。
+    fn dnd_insert_text(&mut self, text: &str, x: f32, y: f32) -> bool {
+        if self.is_readonly || text.is_empty() {
+            return false;
+        }
+        let Some(caret) = self.caret_at_cached(x, y) else {
+            return false;
+        };
+        self.clear_selection();
+        self.cursor = caret.min(self.text.chars().count());
+        self.insert_str(text);
+        true
+    }
+
+    /// M15·B4 残余：文字拖拽落地后交回纯文本快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
+    fn dnd_text_snapshot(&self) -> Option<String> {
+        Some(self.plain_text())
+    }
+
     fn render(&self, render: &mut dyn Render) {
         use huiyu_gui_ui::style::radius::Radius;
         use huiyu_gui_ui::style::unit::Unit;
@@ -2591,6 +2843,8 @@ impl Widget for RichEditor {
 
         // ---- 内容行 ----
         let layout = self.build_layout(render);
+        // M15·B4：捕获逐 char 边界屏幕坐标，供拖拽总线在无 render 时反算光标/选区包围盒。
+        *self.dnd_positions.borrow_mut() = self.capture_positions(render, &layout);
         let text_x = self.content_text_x();
         let base_y = self.content_top() + self.padding_top - self.scroll_y;
         let content_bottom = self.y + self.height - border_w;
@@ -2815,6 +3069,111 @@ impl Widget for RichEditor {
             return;
         }
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 构造一个单可视行、可无 render 反算光标的 RichEditor：手动播种 `dnd_positions`（绕过 `render` 测宽）。
+    /// 行首屏幕 x = `x + 9`（padding 8 + border 1），第 i 个插入位屏 x = `x + 9 + i*char_w`。
+    fn rich_ta(text: &str, x: f32, char_w: f32) -> RichEditor {
+        let mut re = RichEditor::new();
+        re.x = x;
+        re.y = 0.0;
+        re.width = 400.0;
+        re.height = 300.0;
+        re.border_width = Some(1.0);
+        re.padding_left = 8.0;
+        re.padding_top = 6.0;
+        re.toolbar_height = 68.0;
+        re.font_size = 14.0;
+        re.line_height = 1.5;
+        re.scroll_y = 0.0;
+        re.text = text.to_string();
+        re.cursor = 0;
+        let text_x = re.content_text_x();
+        let base_y = re.content_top() + re.padding_top - re.scroll_y;
+        let lh = re.line_h();
+        let n = text.chars().count();
+        let positions: Vec<(f32, f32, f32)> =
+            (0..=n).map(|i| (text_x + i as f32 * char_w, base_y, lh)).collect();
+        re.dnd_positions = RefCell::new(positions);
+        re
+    }
+
+    /// 行中部屏幕 y（落在 base_y 行带内）。
+    fn mid_y(re: &RichEditor) -> f32 {
+        let base_y = re.content_top() + re.padding_top - re.scroll_y;
+        base_y + re.line_h() * 0.5
+    }
+
+    /// 命中：仅当按下落在非空选区内才报拖拽源，区外/无选区均不报。
+    #[test]
+    fn hit_drag_item_only_inside_selection() {
+        let mut ta = rich_ta("abcde", 0.0, 10.0);
+        ta.selection_start = Some(1);
+        ta.selection_end = Some(4); // "bcd"，选区屏 x 范围 [19, 49]
+        let y = mid_y(&ta);
+        let hit = Widget::hit_drag_item(&ta, 30.0, y).expect("区内应按为选区源");
+        assert_eq!(hit.1, "bcd");
+        assert!(Widget::hit_drag_item(&ta, 5.0, y).is_none());
+        let ta2 = rich_ta("abcde", 0.0, 10.0);
+        assert!(Widget::hit_drag_item(&ta2, 30.0, mid_y(&ta2)).is_none());
+    }
+
+    /// 同源移动：选区 "bcd" 拖到首部→"bcdae"，拖到尾部→"aebcd"。
+    #[test]
+    fn same_widget_move_forward_and_backward() {
+        let mut ta = rich_ta("abcde", 0.0, 10.0);
+        ta.selection_start = Some(1);
+        ta.selection_end = Some(4);
+        let y = mid_y(&ta);
+        assert_eq!(ta.dnd_auto_drop(None, 9.0, y), DndAuto::Restructured);
+        assert_eq!(ta.text, "bcdae");
+        assert!(ta.selection_start.is_none() && ta.selection_end.is_none(), "移动后应清选区");
+
+        let mut tb = rich_ta("abcde", 0.0, 10.0);
+        tb.selection_start = Some(1);
+        tb.selection_end = Some(4);
+        let yb = mid_y(&tb);
+        assert_eq!(tb.dnd_auto_drop(None, 59.0, yb), DndAuto::Restructured);
+        assert_eq!(tb.text, "aebcd");
+    }
+
+    /// 落点落在选区内部→自我移动无意义，不接管。
+    #[test]
+    fn same_widget_drop_inside_selection_is_ignored() {
+        let mut ta = rich_ta("abcde", 0.0, 10.0);
+        ta.selection_start = Some(1);
+        ta.selection_end = Some(4);
+        let y = mid_y(&ta);
+        assert_eq!(ta.dnd_auto_drop(None, 29.0, y), DndAuto::Ignored);
+        assert_eq!(ta.text, "abcde", "不接管时文本不动");
+    }
+
+    /// 跨控件插入（复制）：在落点光标处插入拖来的文字。
+    #[test]
+    fn cross_widget_insert_at_caret() {
+        let mut ta = rich_ta("XY", 200.0, 10.0); // 行首屏 x = 209
+        let y = mid_y(&ta);
+        assert!(ta.dnd_insert_text("bcd", 219.0, y), "应插入并返回需重绘");
+        assert_eq!(ta.text, "XbcdY");
+        assert!(ta.dnd_accepts_text());
+    }
+
+    /// 只读保护：只读框既不同源移动也不同跨控件插入。
+    #[test]
+    fn readonly_blocks_text_drag() {
+        let mut ta = rich_ta("abcde", 0.0, 10.0);
+        ta.is_readonly = true;
+        ta.selection_start = Some(1);
+        ta.selection_end = Some(4);
+        let y = mid_y(&ta);
+        assert_eq!(ta.dnd_auto_drop(None, 9.0, y), DndAuto::Ignored);
+        assert!(!ta.dnd_insert_text("zz", 9.0, y));
+        assert_eq!(ta.text, "abcde");
     }
 }
 
