@@ -16,7 +16,7 @@
 
 use huiyu_gui::huiyu_gui_ui::tree::ast::{UiDocument, UiNode};
 use huiyu_gui::huiyu_gui_ui::tree::edit::Editor;
-use huiyu_gui::huiyu_gui_ui::tree::hitmap::HitMap;
+use huiyu_gui::huiyu_gui_ui::tree::hitmap::{build_hitmap_from_fragment, HitMap};
 use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
 
 use crate::design::DesignTreeNode;
@@ -130,6 +130,33 @@ impl DesignCanvas {
         self.editor.remove_node(&ui_path_to_node(ui_path))
     }
 
+    /// **B2 拖拽重排**：把画布顶层（包裹层子件）第 `from` 子移到 `to`。走 B4 MoveChild，可撤销。
+    /// 返回 false 表示索引越界或包裹层不存在。
+    pub fn move_child(&mut self, from: usize, to: usize) -> bool {
+        if self.editor.doc.node_at(WRAPPER).is_some() {
+            self.editor.move_child(WRAPPER, from, to)
+        } else {
+            self.editor.move_child(&[], from, to)
+        }
+    }
+
+    /// 顶层子件数量（供越界校验与 flatten 一致性断言）。
+    pub fn child_count(&self) -> usize {
+        self.top_count()
+    }
+
+    /// 包裹层（根 VLayout/容器）的标签名——用于 B2 容器规则校验。
+    pub fn wrapper_tag(&self) -> Option<String> {
+        self.editor.doc.node_at(WRAPPER).map(|n| n.tag_name().to_string())
+    }
+
+    /// B2 容器规则：包裹层是否为容器（可接收子件重排）。非容器时禁止拖拽重排。
+    pub fn is_wrapper_container(&self) -> bool {
+        self.wrapper_tag()
+            .map(|t| huiyu_gui::core::catalog::is_container(&t))
+            .unwrap_or(false)
+    }
+
     /// 撤销一步。
     pub fn undo(&mut self) -> bool {
         self.editor.undo()
@@ -202,6 +229,91 @@ impl DesignCanvas {
     pub fn hit_select(&self, map: &HitMap, layout: &[LayoutResult], x: f32, y: f32) -> Option<String> {
         map.hit_path(layout, x, y).map(|p| node_path_to_ui(&p))
     }
+
+    /// **B1 画布点击选中的框架侧就绪件**：从当前预览片段构建「布局树 + 真实 widget id 命中索引」。
+    ///
+    /// `id` 取自真实 [`build_hitmap_from_fragment`]（= 运行期渲染/命中所用的 `Component.id`），无需
+    /// 外派 `id_of` 猜测对应关系。返回的 `LayoutResult` 树以**片段自身坐标系**为基准：designer 把
+    /// 覆盖层（MouseArea）点击坐标平移进该坐标系（加回 ScrollView 滚动偏移）后喂 [`Self::hit_select`]
+    /// 即得被点组件的 CST UI 路径。`width`/`height` 传入预览视口实际尺寸（供 `match_parent` 正确解析）。
+    pub fn pick_geometry(&self, width: u32, height: u32) -> (Vec<LayoutResult>, HitMap) {
+        build_hitmap_from_fragment(&self.preview_fragment(), width, height)
+    }
+
+    /// 读取某 UI 路径节点的标签名（供选中态状态栏提示；路径失效返回空串）。
+    pub fn tag_at(&self, ui_path: &str) -> String {
+        self.editor
+            .doc
+            .node_at(&ui_path_to_node(ui_path))
+            .map(|n| n.tag_name().to_string())
+            .unwrap_or_default()
+    }
+
+    /// **B5 布局上下文**：获取某 UI 路径节点的父容器标签名（包裹层直子的父即 WRAPPER）。
+    /// 路径无效时返回空串。
+    pub fn parent_tag(&self, ui_path: &str) -> String {
+        let node_path = ui_path_to_node(ui_path);
+        if node_path.len() <= 1 {
+            return String::new();
+        }
+        let parent_path = &node_path[..node_path.len() - 1];
+        self.editor
+            .doc
+            .node_at(parent_path)
+            .map(|n| n.tag_name().to_string())
+            .unwrap_or_default()
+    }
+
+    /// **B5 布局模式判定**：父容器是否为顺序布局（VLayout/HLayout/GridLayout），
+    /// 顺序布局子件不支持 x/y 拖拽改位置（仅可改尺寸/改序）；FloatLayout 支持自由定位。
+    pub fn is_layout_managed(&self, ui_path: &str) -> bool {
+        let pt = self.parent_tag(ui_path);
+        matches!(pt.as_str(), "VLayout" | "HLayout" | "GridLayout" | "BoxLayout" | "")
+    }
+
+    /// **B5 拖拽改尺寸**：对选中节点的 `dim`（`width`/`height`）叠加像素增量 `delta_px`。
+    /// 当前值为非数值字面量（`match_parent`/`wrap_content`/缺省）时以 `fallback`（渲染几何尺寸）为基准。
+    /// 走 B4 SetAttr 可撤销；节点不存在返回 `None`，成功返回新尺寸（取整 px）。
+    pub fn resize_by(&mut self, ui_path: &str, dim: &str, delta_px: f32, fallback: f32) -> Option<u32> {
+        if !self.node_exists(ui_path) {
+            return None;
+        }
+        let cur = self
+            .attr_value(ui_path, dim)
+            .and_then(|v| parse_px(&v))
+            .unwrap_or_else(|| fallback.max(0.0));
+        let new = (cur + delta_px).max(1.0).round() as u32;
+        self.set_attr(ui_path, dim, &format!("{new}px"));
+        Some(new)
+    }
+
+    /// **B5 自由定位拖拽改位**：对 FloatLayout 子件的 `x`/`y` 叠加像素增量（走 B4 SetAttr 可撤销）。
+    /// 非数值当前值以 `fallback`（渲染几何坐标）为基准。节点不存在返回 `None`。
+    pub fn move_by(&mut self, ui_path: &str, dx: f32, dy: f32, fx: f32, fy: f32) -> Option<(u32, u32)> {
+        if !self.node_exists(ui_path) {
+            return None;
+        }
+        let cx = self
+            .attr_value(ui_path, "x")
+            .and_then(|v| parse_px(&v))
+            .unwrap_or_else(|| fx.max(0.0));
+        let cy = self
+            .attr_value(ui_path, "y")
+            .and_then(|v| parse_px(&v))
+            .unwrap_or_else(|| fy.max(0.0));
+        let nx = (cx + dx).max(0.0).round() as u32;
+        let ny = (cy + dy).max(0.0).round() as u32;
+        self.set_attr(ui_path, "x", &format!("{nx}px"));
+        self.set_attr(ui_path, "y", &format!("{ny}px"));
+        Some((nx, ny))
+    }
+}
+
+/// 从 DSL 尺寸字面量取像素数值（`"120px"`/`"120"`/`" 84 px "` → 数值）；
+/// `match_parent`/`wrap_content`/带引号文本等非数值返回 `None`。
+fn parse_px(raw: &str) -> Option<f32> {
+    let s = raw.trim().trim_end_matches("px").trim();
+    s.parse::<f32>().ok()
 }
 
 // 满足 `#[view]` 宏对非绑定字段类型的 `Clone + Display + FromStr` 约束（画布字段不进
@@ -363,5 +475,146 @@ mod tests {
         assert_eq!(c.hit_select(&map, &layout, 10.0, 10.0).as_deref(), Some("0"));
         // 点 (350,350) 仅命中未登记的包裹层 id 0 → None。
         assert_eq!(c.hit_select(&map, &layout, 350.0, 350.0), None);
+    }
+
+    #[test]
+    fn pick_geometry_resolves_real_widget_ids() {
+        // 默认种子：Label/Button/Divider/Input 四个顶层组件。
+        let c = DesignCanvas::default();
+        let (layouts, map) = c.pick_geometry(800, 600);
+        assert!(!layouts.is_empty());
+        let wrapper = &layouts[0];
+        assert_eq!(wrapper.children.len(), c.top_count(), "包裹层子件数应等于顶层组件数");
+        // 顶层第 2 个（Button）几何中心命中 → ui 路径 "1"（id 为真实 Component.id，无需外派）。
+        let btn = &wrapper.children[1];
+        let got = c.hit_select(&map, &layouts, btn.x + btn.width / 2.0, btn.y + btn.height / 2.0);
+        assert_eq!(got.as_deref(), Some("1"), "点画布第 2 个组件应反查选中 ui \"1\"");
+        assert_eq!(c.tag_at("1"), "Button");
+    }
+
+    /// B2 门禁： move_child 重排顶层子件 + 撤销可还原。
+    #[test]
+    fn move_child_reorders_and_undo_restores() {
+        let mut c = DesignCanvas::with_seed("");
+        c.add_node("Label { text: \"A\" }");   // index 0
+        c.add_node("Button { text: \"B\" }");  // index 1
+        c.add_node("Image { src: \"x\" }");    // index 2
+        assert_eq!(c.tag_at("0"), "Label");
+        assert_eq!(c.tag_at("1"), "Button");
+        assert_eq!(c.tag_at("2"), "Image");
+
+        // 把第 2 个（Image）移到第 0 个位置
+        assert!(c.move_child(2, 0));
+        assert_eq!(c.tag_at("0"), "Image");
+        assert_eq!(c.tag_at("1"), "Label");
+        assert_eq!(c.tag_at("2"), "Button");
+
+        // 撤销回到原序
+        assert!(c.undo());
+        assert_eq!(c.tag_at("0"), "Label");
+        assert_eq!(c.tag_at("1"), "Button");
+        assert_eq!(c.tag_at("2"), "Image");
+    }
+
+    /// B2 门禁：越界 move_child 返回 false（不新增撤销条目）。
+    #[test]
+    fn move_child_out_of_bounds_returns_false() {
+        let mut c = DesignCanvas::with_seed("");
+        c.add_node("Label { text: \"A\" }");
+        // 撤销 add，回到空画布状态
+        c.undo();
+        // 只有 0 个子件，index 5 越界
+        assert!(!c.move_child(5, 0));
+        assert!(!c.can_undo(), "失败的移动不应入撤销栈");
+    }
+
+    /// B2 门禁：包裹层容器规则校验——默认 VLayout 为容器，允许重排。
+    #[test]
+    fn wrapper_is_container() {
+        let c = DesignCanvas::default();
+        assert!(c.is_wrapper_container(), "默认包裹层 VLayout 应为容器");
+    }
+
+    /// B5 门禁：数值尺寸字面量解析（带 px / 不带 px / 非数值）。
+    #[test]
+    fn parse_px_literal() {
+        assert_eq!(parse_px("120px"), Some(120.0));
+        assert_eq!(parse_px(" 84 "), Some(84.0));
+        assert_eq!(parse_px("match_parent"), None);
+        assert_eq!(parse_px("wrap_content"), None);
+    }
+
+    /// B5 门禁：resize_by 改宽/高（数值基准 + 非数值回退渲染尺寸），可撤销。
+    #[test]
+    fn resize_by_modifies_and_undo_restores() {
+        let mut c = DesignCanvas::with_seed("");
+        c.add_node("Button { text: \"B\" width: 120px height: 40px }"); // ui "0"
+        // 横向拖 +30px → width 150px
+        assert_eq!(c.resize_by("0", "width", 30.0, 0.0), Some(150));
+        assert_eq!(c.attr_value("0", "width").as_deref(), Some("150px"));
+        // 当前为 match_parent（非数值） → 以 fallback 100 为基准再 +20 → 120px
+        c.set_attr("0", "width", "match_parent");
+        assert_eq!(c.resize_by("0", "width", 20.0, 100.0), Some(120));
+        // 撤销回到 match_parent
+        assert!(c.undo());
+        assert_eq!(c.attr_value("0", "width").as_deref(), Some("match_parent"));
+    }
+
+    /// B5 门禁：move_by 自由定位改 x/y（非数值以渲染坐标为基准）。
+    #[test]
+    fn move_by_positions_free_child() {
+        let mut c = DesignCanvas::with_seed("");
+        c.add_node("Button { text: \"B\" }"); // 无 x/y → fallback 基准
+        assert_eq!(c.move_by("0", 15.0, 25.0, 40.0, 60.0), Some((55, 85)));
+        assert_eq!(c.attr_value("0", "x").as_deref(), Some("55px"));
+        assert_eq!(c.attr_value("0", "y").as_deref(), Some("85px"));
+    }
+
+    /// B5 门禁：布局模式判定——包裹层(VLayout)直子为顺序管理；FloatLayout 子件为自由定位。
+    #[test]
+    fn layout_managed_detection() {
+        let mut c = DesignCanvas::with_seed("");
+        c.add_node("VLayout {\n    Label { text: \"in\" }\n}"); // ui "0" 为 VLayout；其子 "0.0"
+        // 顶层节点 "0" 的父即 WRAPPER(VLayout) → 受布局管理
+        assert_eq!(c.parent_tag("0"), "VLayout");
+        assert!(c.is_layout_managed("0"));
+    }
+
+    /// D3 验收页绝对路径（示例工程 ac 目录真实页面，与 D1 载体不同 crate，经清单目录相对定位）。
+    fn d3_real_page(name: &str) -> String {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../huiyu-gui-example/assets/ui/ac/");
+        let p = format!("{dir}{name}");
+        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("读取 D3 验收页失败 {p}: {e}"))
+    }
+
+    /// M9·D3 最小闭环验收（里程碑底线）：在两个真实页面 button.ui + form.ui 上无头走通
+    /// 「打开 → 改属性(B3) → 改尺寸(B5 直操等价) → 撤销回原 → 保存文本重开 diff-free」主干。
+    /// GUI 命中/鼠标交互属 designer 实机走查项（另见冒烟）；此处锁死**往返无损**这一底线契约：
+    /// 编辑器全部撤销后精确回到首次规范化文本，且该文本重开-重保存字节幂等（不劣化）。
+    #[test]
+    fn d3_full_flow_roundtrip_is_lossless() {
+        for name in ["button.ui", "form.ui"] {
+            let content = d3_real_page(name);
+            // ① 打开：解析为 CST 画布，顶层非空。
+            let mut c = DesignCanvas::open(&content);
+            assert!(c.top_count() > 0, "{name} 应解析出顶层组件");
+            let base = c.save_text(); // 首次规范化文本（保存产物）
+
+            // ② 改属性（B3）→ 写回可见于保存文本。
+            assert!(c.set_attr("0", "text", "\"D3验收标题\""), "{name} 改属性应成功");
+            assert!(c.save_text().contains("D3验收标题"), "{name} 改属性应落进保存文本");
+
+            // ③ 改尺寸（B5 画布直操等价：resize_by 顺序布局子件宽）。
+            let resized = c.resize_by("0", "width", 40.0, 120.0);
+            assert!(resized.is_some(), "{name} resize_by 应生效并进撤销栈");
+
+            // ④ 撤销全部编辑 → 精确回到首次规范化文本（编辑无损）。
+            while c.undo() {}
+            assert_eq!(c.save_text(), base, "{name} 撤销全部编辑应精确还原规范化文本");
+
+            // ⑤ 保存 → 重开 → 再保存 diff-free：规范化文本重解析后字节不变（往返不劣化）。
+            let reopen = DesignCanvas::open(&base).save_text();
+            assert_eq!(reopen, base, "{name} 保存文本重开-重保存应 diff-free（幂等无损）");
+        }
     }
 }

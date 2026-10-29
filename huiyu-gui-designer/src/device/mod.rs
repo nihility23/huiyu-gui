@@ -6,6 +6,8 @@
 
 pub mod adb;
 pub mod logcat;
+pub mod pipeline;
+pub mod screenshot;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

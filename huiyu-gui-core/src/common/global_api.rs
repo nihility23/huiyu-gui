@@ -88,6 +88,15 @@ pub fn register_view_factory(ui_name: &str, factory: fn() -> Box<dyn View>) {
     WidgetFactory::register_view_factory(ui_name, factory)
 }
 
+/// 运行期登记一个「内容视图」（F5，转发 [`WidgetFactory::register_content_view`]）：
+/// 把任意 `.ui` 文本以 `ui_name` 注册，之后 [`Application::navigate_to_view`](crate::app::app::Application::navigate_to_view)
+/// 即可据此建视图——`Window` 根在支持多窗口的桌面/iOS 上会**新开一个独立顶层窗口**（Web 为新标签页）。
+/// 供设计器「打开预览」把当前 `.ui` 作只读顶层窗口呈现，无需预定义 `#[view]` 结构体。
+/// 建议每次用**唯一名**（如带计数/时间戳）登记以穿透解析缓存。
+pub fn register_content_view(ui_name: &str, ui_str: &str) {
+    WidgetFactory::register_content_view(ui_name, ui_str)
+}
+
 /// 停靠方位（转发 [`crate::ui::persistent_layer::Dock`]）：供 `configure` 阶段声明常驻层停靠侧与条带厚度。
 pub use crate::ui::persistent_layer::Dock;
 

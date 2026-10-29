@@ -46,6 +46,23 @@ const PROBE_TIMEOUT_MS: u32 = 3000;
 static PROBE_RESULT: Mutex<Option<String>> = Mutex::new(None);
 static PROBE_DONE: AtomicBool = AtomicBool::new(false);
 
+/// 后台枚举完成标记：进入页面 / 点「重新枚举」时，把可能耗时数秒的枚举（Windows 的
+/// PowerShell `Get-Net*` 详情查询冷启动即需 2~4 秒）放到后台线程强制刷新 core 的 2 秒快照缓存，
+/// 完成后由帧 tick 取回并只读缓存刷新文本——避免在 UI 消息循环里同步阻塞导致页面切换后仍显示旧内容。
+static NET_REFRESH_DONE: AtomicBool = AtomicBool::new(false);
+
+/// 起后台线程强制刷新一次网络快照（写入 core 缓存后置位 [`NET_REFRESH_DONE`]）。
+///
+/// `network_refresh` 是**阻塞**调用（同 `tcp_ping`/`dns_lookup`），不能在 `on_create`/回调里
+/// 直接在 UI 线程跑，否则整个消息循环连同页面切换都会被卡住数秒。
+fn schedule_network_refresh() {
+    NET_REFRESH_DONE.store(false, Ordering::Relaxed);
+    std::thread::spawn(|| {
+        let _ = global_api::network_refresh();
+        NET_REFRESH_DONE.store(true, Ordering::Relaxed);
+    });
+}
+
 /// `Option<bool>` 的三态展示：取不到与「否」必须区分（C3 契约）
 fn tri(v: Option<bool>) -> &'static str {
     match v {
@@ -110,7 +127,10 @@ pub struct NetworkView {
 }
 
 impl NetworkView {
-    /// 强制重算一次快照并刷新全部文本（原生端毫秒级；Web 端只有虚拟接口）。
+    /// 读取快照并刷新全部文本（走 core 的 2 秒缓存，毫秒级、不阻塞 UI）。
+    ///
+    /// 强制重算由后台线程 [`schedule_network_refresh`] 负责：进入页面与点「重新枚举」都先起后台
+    /// 刷新、完成后经帧 tick 回投再调本函数读缓存。Web 端只有虚拟接口。
     fn reload(&mut self) {
         if !global_api::network_supported() {
             self.count_text = "无枚举后端".to_string();
@@ -126,8 +146,9 @@ impl NetworkView {
             return;
         }
 
-        // C2：一次 refresh 拿全量快照（接口表 + 在线 + 类型 + 计费），展示不再各自枚举
-        let snap = global_api::network_refresh();
+        // C2：读快照缓存拿全量数据（接口表 + 在线 + 类型 + 计费）；后台线程刚强制刷新过，
+        // 此处命中缓存不二次枚举，故不阻塞 UI（快照年龄按缓存已过期时间填写）。
+        let snap = global_api::network_snapshot();
         self.online_text = if snap.online { "在线" } else { "离线" }.to_string();
         self.type_text = snap.connection_type.label().to_string();
         // 首选 IP 走同一份缓存（refresh 刚写回，不会二次枚举）
@@ -225,19 +246,29 @@ impl NetworkView {
         global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
-    /// 视图创建：进入即读一次接口表
+    /// 视图创建：进入即起后台线程读一次接口表（不阻塞 UI，结果由帧 tick 回投）
     async fn on_create(&mut self) {
         debug!("[NetworkView] View created");
         self.probe_text = "未探测（点「网络探测」在后台线程跑 TCP 握手 + DNS 解析）".to_string();
-        self.reload();
+        if global_api::network_supported() {
+            self.status_label = "正在后台读取网络快照…".to_string();
+            schedule_network_refresh();
+        } else {
+            // 无后端：直接给出说明文本（不碰任何系统调用）
+            self.reload();
+        }
     }
 
-    /// 「重新枚举」：强制重算快照（网络热插拔后立即反映）
+    /// 「重新枚举」：起后台线程强制重算快照（网络热插拔后立即反映，不阻塞 UI）
     #[callback]
     async fn refresh_network(&mut self) {
         debug!("[NetworkView] refresh_network");
-        self.reload();
-        self.status_label = format!("已重新枚举：{}，本机{}", self.count_text, self.online_text);
+        if global_api::network_supported() {
+            self.status_label = "正在后台重新枚举…".to_string();
+            schedule_network_refresh();
+        } else {
+            self.reload();
+        }
     }
 
     /// 「网络探测」（D1）：TCP 握手计时 + DNS 解析在后台线程跑，结果由帧 tick 回投
@@ -290,9 +321,13 @@ impl NetworkView {
         }
     }
 
-    /// 逐帧轮询探测结果：只读一个原子标记，不触发任何系统调用（探测完成才写文本）
+    /// 逐帧轮询：先取回后台枚举结果（刷新文本），再取回探测结果——两者都只读原子标记/缓存，不碰系统调用
     #[callback]
     async fn on_frame_tick(&mut self) {
+        // 后台线程已完成强制刷新（缓存已就绪）：只读缓存刷新文本，不阻塞 UI
+        if NET_REFRESH_DONE.swap(false, Ordering::Relaxed) {
+            self.reload();
+        }
         if !PROBE_DONE.load(Ordering::Relaxed) {
             return;
         }

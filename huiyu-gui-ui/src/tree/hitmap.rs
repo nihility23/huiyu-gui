@@ -17,7 +17,8 @@
 use std::collections::HashMap;
 
 use super::ast::{UiDocument, UiNode};
-use super::locate::LayoutResult;
+use super::locate::{locate_with_size, LayoutResult};
+use super::tokenizer::{parse_layout, Component};
 
 /// 点 `(px, py)` 是否落在矩形 `[x, x+width) × [y, y+height)` 内（左上含、右下不含，避免共边双命中）。
 pub fn rect_contains(rect: &LayoutResult, px: f32, py: f32) -> bool {
@@ -133,6 +134,39 @@ fn walk(
     }
 }
 
+/// 由 `.ui` 片段文本直接构建「布局树 + 真实 id 命中索引」——**designer 画布点击选中的框架侧内核**。
+///
+/// 与 [`build_hitmap`]（按既有 CST + 外派 `id_of` 登记，用于合成 id 的无头测试）互补：本函数把片段
+/// [`parse_layout`] → [`locate_with_size`]，沿 **Component 树的文档顺序**（根索引 `ri` + 逐层子索引
+/// `ci`，与 [`UiDocument::node_at`] 寻址一致）为每个节点登记其**运行期真实 widget `id`**（即
+/// [`Component::id`]，由全局计数器按解析创建顺序自增分配，渲染与命中测试皆用此 id）。由此 designer
+/// 无需猜测「CST 节点 ↔ widget id」对应，即可以 [`HitMap::hit_path`] 把点击坐标反查回 CST 路径。
+///
+/// 坐标基准：返回的 [`LayoutResult`] 树位于**片段自身坐标系**（根容器左上角为原点）。designer 注入
+/// 预览后须先把覆盖层/窗口点击坐标平移进该坐标系（preview 的屏幕原点与 ScrollView 滚动偏移属实机
+/// 运行期几何），再喂 [`HitMap::hit_path`]。`hidden`/浮层子树在 `locate` 中不产几何，其 id 虽登记但
+/// 永不命中（无害）。
+pub fn build_hitmap_from_fragment(src: &str, width: u32, height: u32) -> (Vec<LayoutResult>, HitMap) {
+    let components = parse_layout(src);
+    let layouts = locate_with_size(&components, width, height);
+    let mut map = HitMap::new();
+    for (ri, comp) in components.iter().enumerate() {
+        let mut path = vec![ri];
+        register_component(comp, &mut path, &mut map);
+    }
+    (layouts, map)
+}
+
+/// 沿 Component 树预序登记 `id ↔ 路径`（子索引递增、回溯）。
+fn register_component(comp: &Component, path: &mut Vec<usize>, map: &mut HitMap) {
+    map.register(comp.id, path);
+    for (ci, child) in comp.children.iter().enumerate() {
+        path.push(ci);
+        register_component(child, path, map);
+        path.pop();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,5 +276,33 @@ mod tests {
         let map = build_hitmap(&doc, &|n: &UiNode| if n.tag_name() == "Label" { Some(9) } else { None });
         assert_eq!(map.len(), 1);
         assert_eq!(map.path_for(9), Some(&[0usize, 0][..]));
+    }
+
+    #[test]
+    fn build_from_fragment_registers_real_ids_and_hits() {
+        // 单根 VLayout 包裹 + 两个子件（Label/Button）：验证 id↔路径按文档顺序对齐且可几何命中。
+        let src = "VLayout { width: 800px height: 200px\n    Label { text: \"a\" width: 200px height: 40px }\n    Button { text: \"b\" width: 200px height: 40px }\n}\n";
+        let (layouts, map) = build_hitmap_from_fragment(src, 800, 600);
+        // VLayout + Label + Button 共 3 个节点，均应登记真实 Component.id。
+        assert_eq!(map.len(), 3, "三个 Component 均应登记");
+        assert!(!layouts.is_empty(), "应产出布局树");
+        let wrapper = &layouts[0];
+        assert_eq!(wrapper.children.len(), 2, "包裹层下两个子件");
+        // 顶层第 1 个（Label）几何中心 → CST 路径 [0,0]；第 2 个（Button）→ [0,1]。
+        let label = &wrapper.children[0];
+        assert_eq!(
+            map.hit_path(&layouts, label.x + label.width / 2.0, label.y + label.height / 2.0),
+            Some(vec![0, 0]),
+            "点标签中心反查到 [0,0]"
+        );
+        let button = &wrapper.children[1];
+        assert_eq!(
+            map.hit_path(&layouts, button.x + button.width / 2.0, button.y + button.height / 2.0),
+            Some(vec![0, 1]),
+            "点按钮中心反查到 [0,1]"
+        );
+        // 反查路径经 node_at 定位的 tag 应与登记时一致（双向对齐钉死）。
+        let doc = UiDocument::parse(src);
+        assert_eq!(doc.node_at(&[0, 1]).unwrap().tag_name(), "Button");
     }
 }

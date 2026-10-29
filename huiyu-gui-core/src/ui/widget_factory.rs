@@ -19,7 +19,9 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 use crate::component::widget::{WidgetRegistry, create_widget};
 use crate::ui::view::View;
+use crate::event::callback::CallbackHandler;
 use crate::event::{EventType, Event};
+use async_trait::async_trait;
 use tokio::sync::Mutex as AsyncMutex;
 // [未使用] use tracing::{debug, info};
 
@@ -348,6 +350,42 @@ static VIEW_FACTORY_REGISTRY: Lazy<RwLock<HashMap<String, ViewFactory>>> = Lazy:
     RwLock::new(HashMap::new())
 });
 
+// ==================== F5 运行期「内容视图」（零回归增量） ====================
+
+/// 运行期按「UI 文本内容」登记的轻量只读视图：供设计器「打开预览」把任意 `.ui` 片段
+/// 当作独立顶层窗口呈现，无需为其预先写一个 `#[view]` 结构体（编译期工厂注册）。
+///
+/// 只读语义：不含字段绑定 / 回调路由（[`CallbackHandler`] 与 [`View`] 的异步生命周期方法
+/// 全走默认空实现），仅暴露 [`View::get_ui_content`] / [`View::get_ui_name`] 供框架解析布局并渲染。
+pub struct ContentView {
+    ui_name: String,
+    ui_str: String,
+}
+
+impl ContentView {
+    fn new(ui_name: &str, ui_str: String) -> Self {
+        Self { ui_name: ui_name.to_string(), ui_str }
+    }
+}
+
+#[async_trait]
+impl CallbackHandler for ContentView {}
+
+#[async_trait]
+impl View for ContentView {
+    fn get_ui_content(&self) -> &str {
+        &self.ui_str
+    }
+    fn get_ui_name(&self) -> &str {
+        &self.ui_name
+    }
+}
+
+/// 运行期内容视图登记表：`ui_name → UI 文本`。[`WidgetFactory::create_view`] 在编译期工厂
+/// 未命中时回查此表，据此即时构造 [`ContentView`]。设计器每次预览用**唯一名**登记以穿透
+/// `parse_cache`（与截屏唯一命名同理）。
+static CONTENT_VIEWS: Lazy<RwLock<HashMap<String, String>>> = Lazy::new(|| RwLock::new(HashMap::new()));
+
 pub struct WidgetFactory;
 
 impl WidgetFactory {
@@ -356,9 +394,24 @@ impl WidgetFactory {
         registry.insert(ui_name.to_string(), factory);
     }
 
+    /// 运行期登记一个「内容视图」（F5）：把任意 `.ui` 文本以 `ui_name` 注册，之后
+    /// `navigate_to_view(ui_name)` / `create_view(ui_name)` 即据此建视图（`Window` 根 → 新顶层窗口）。
+    /// 同名覆盖。供设计器只读预览等「无预定义结构体、按内容即时呈现」的场景使用。
+    pub(crate) fn register_content_view(ui_name: &str, ui_str: &str) {
+        CONTENT_VIEWS.write().unwrap().insert(ui_name.to_string(), ui_str.to_string());
+    }
+
     pub(crate) fn create_view(ui_name: &str) -> Option<Box<dyn View>> {
-        let registry = VIEW_FACTORY_REGISTRY.read().unwrap();
-        registry.get(ui_name).map(|f| f())
+        if let Some(f) = VIEW_FACTORY_REGISTRY.read().unwrap().get(ui_name) {
+            return Some(f());
+        }
+        // F5：编译期工厂未命中 → 回查运行期内容视图登记表（读锁内 clone，不嵌套持锁）。
+        CONTENT_VIEWS
+            .read()
+            .unwrap()
+            .get(ui_name)
+            .cloned()
+            .map(|c| Box::new(ContentView::new(ui_name, c)) as Box<dyn View>)
     }
 
     pub fn get_view_registry() -> Arc<AsyncMutex<ViewRegistry>> {
@@ -4239,5 +4292,38 @@ mod dnd_caps_tree_tests {
         assert_eq!(req.mode, LayerHandleMode::Move);
         assert!(pl::apply_layer_drag(&req, 800.0, 600.0), "释放点就近右边 → 应发生变化");
         assert_eq!(pl::anchor_of(name), Some(LayerAnchor::edge(Dock::Right(48.0))));
+    }
+}
+
+/// F5 运行期「内容视图」门面（零回归增量）：`register_content_view` 写入侧表后，
+/// [`WidgetFactory::create_view`] 在编译期工厂未命中时回查该表构造 [`ContentView`]，
+/// [`WidgetFactory::check_ui_is_window_root`] 据此判定 `Window` 根（驱动 `navigate_to_view` 开新窗）。
+#[cfg(test)]
+mod content_view_tests {
+    use super::*;
+
+    #[test]
+    fn create_view_falls_back_to_registered_content_view() {
+        let name = "ui/__test_content_view_fallback";
+        let content = "VLayout {\n    Label { text: \"hi\" }\n}\n";
+        WidgetFactory::register_content_view(name, content);
+        let view = WidgetFactory::create_view(name).expect("内容视图应可据注册内容创建");
+        assert_eq!(view.get_ui_content(), content);
+        assert_eq!(view.get_ui_name(), name);
+        // 非 `Window` 根 → 判定为假（应原地替换而非开新窗）。
+        assert!(!WidgetFactory::check_ui_is_window_root(name));
+    }
+
+    #[test]
+    fn content_view_window_root_is_detected() {
+        let name = "ui/__test_content_view_window_root";
+        let content = "Window {\n    title: \"预览\"\n    width: 400px\n    height: 300px\n\n    Label { text: \"x\" }\n}\n";
+        WidgetFactory::register_content_view(name, content);
+        assert!(WidgetFactory::check_ui_is_window_root(name), "Window 根内容视图应被识别为顶层窗口");
+    }
+
+    #[test]
+    fn unregistered_content_view_returns_none() {
+        assert!(WidgetFactory::create_view("ui/__test_content_view_absent").is_none());
     }
 }

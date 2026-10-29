@@ -161,3 +161,358 @@ pub fn file_name_of(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
+// ==================== M9·D2 Include 引用图 ====================
+//
+// 工程视图「多文件浏览」已由 [`scan_dir`] 提供；本节补 `Include { src: "..." }` **引用图**：
+// 对一个工程根下所有 `.ui` 文件，解析其 Include 出边，据此回答两问——
+//   ① 当前片段「正被 N 处引用」（入边，防误改公共片段）；
+//   ② 当前片段「引用了哪些片段」（出边，供被引片段跳转打开）。
+// 解析与路径归一均为**纯文本/纯字符串逻辑**，可完整无头单测（[`IncludeGraph::from_files`] 注入
+// (路径,内容) 对，无需真实磁盘）；`src` 相对**引用方文件所在目录**解析，与框架
+// `huiyu_gui_ui::tree::include` 展开语义一致。
+
+/// 路径分隔统一为 `/`（Windows 反斜杠转换；斜杠在 Windows 文件 API 同样可用）。
+pub fn norm_path_sep(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+/// 反向：把统一斜杠路径转回当前平台原生分隔符（引用图内部以 `/` 存键，回填 Tree 行
+/// / 文件 API 时需转回原生风格，与 [`scan_dir`] 的 `to_string_lossy` 项目树路径保持一致）。
+pub fn to_native_path(path: &str) -> String {
+    if std::path::MAIN_SEPARATOR == '/' {
+        return path.to_string();
+    }
+    path.replace('/', "\\")
+}
+
+/// 以引用方文件路径 `includer` 所在目录为基准解析 Include `src`，归一 `.`/`..`/重复 `/`，
+/// 返回统一斜杠路径。与框架展开「相对当前 .ui 文件所在目录」同义。
+pub fn normalize_include_path(includer: &str, src: &str) -> String {
+    let includer_n = norm_path_sep(includer);
+    let src_n = norm_path_sep(src);
+    let mut segs: Vec<&str> = Vec::new();
+    for comp in includer_n.split('/') {
+        if comp == "." || comp.is_empty() {
+            continue;
+        }
+        if comp == ".." {
+            segs.pop();
+        } else {
+            segs.push(comp);
+        }
+    }
+    if segs.len() > 1 {
+        segs.pop(); // 去末段文件名，留引用方所在目录
+    }
+    for comp in src_n.split('/') {
+        match comp {
+            "." | "" => {}
+            ".." => {
+                segs.pop();
+            }
+            c => segs.push(c),
+        }
+    }
+    segs.join("/")
+}
+
+/// 从单个 `Include { ... }` 块体解析被引路径：支持 `src|file|path : "x"` 与简写 `"x"`。
+fn parse_include_block_src(body: &str) -> Option<String> {
+    let b = body.trim();
+    for key in ["src", "file", "path"] {
+        if let Some(rest) = b.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix(':') {
+                let rest = rest.trim_start();
+                return extract_quoted(rest);
+            }
+        }
+    }
+    extract_quoted(b)
+}
+
+/// 取以 `"` 开头串的首个双引号包裹内容；非引号开头返回 `None`。
+fn extract_quoted(s: &str) -> Option<String> {
+    let s = s.trim_start();
+    if !s.starts_with('"') {
+        return None;
+    }
+    let after = &s[1..];
+    let end = after.find('"')?;
+    Some(after[..end].to_string())
+}
+
+/// 扫描一段 `.ui` 文本，按序返回所有 `Include` 块的 `src` 原文（未解析路径）。
+///
+/// 手写轻量扫描（无正则）：定位 `Include` 标识符（两侧非标识符字符）→ 跳过空白至 `{` →
+/// 取到首个 `}` 为块体 → 解析 src。仅支持块体内不含 `}` 的常规 DSL 写法（与框架展开同限）。
+pub fn scan_include_srcs(content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let chars: Vec<char> = content.chars().collect();
+    let n = chars.len();
+    let word: Vec<char> = "Include".chars().collect();
+    let wl = word.len();
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let mut i = 0usize;
+    while i + wl <= n {
+        if chars[i..i + wl] == word[..]
+            && (i == 0 || !is_ident(chars[i - 1]))
+            && (i + wl >= n || !is_ident(chars[i + wl]))
+        {
+            let mut j = i + wl;
+            while j < n && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < n && chars[j] == '{' {
+                let body_start = j + 1;
+                let mut k = body_start;
+                while k < n && chars[k] != '}' {
+                    k += 1;
+                }
+                if k < n {
+                    let body: String = chars[body_start..k].iter().collect();
+                    if let Some(src) = parse_include_block_src(&body) {
+                        out.push(src);
+                    }
+                    i = k + 1;
+                    continue;
+                }
+            }
+            i += wl;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// 一个工程根的 Include 引用图：`by_includer` 记录每个文件指向的已存在目标（出边，含重复），
+/// `all_files` 为图内全部 `.ui` 文件（归一斜杠路径）。出边仅保留**指向图内真实文件**的边
+/// （指向缺失/非 `.ui` 的 src 忽略，容错坏引用）。
+#[derive(Clone, Debug, Default)]
+pub struct IncludeGraph {
+    by_includer: std::collections::HashMap<String, Vec<String>>,
+    all_files: std::collections::HashSet<String>,
+}
+
+impl IncludeGraph {
+    /// 由 (路径, 内容) 对构建引用图（纯逻辑，无 fs 依赖，供无头单测与 fs 扫描共用）。
+    pub fn from_files(files: &[(String, String)]) -> IncludeGraph {
+        let mut all_files = std::collections::HashSet::new();
+        for (p, _) in files {
+            all_files.insert(norm_path_sep(p));
+        }
+        let mut by_includer = std::collections::HashMap::new();
+        for (p, content) in files {
+            let np = norm_path_sep(p);
+            let mut outs = Vec::new();
+            for src in scan_include_srcs(content) {
+                let resolved = normalize_include_path(&np, &src);
+                if resolved != np && all_files.contains(&resolved) {
+                    outs.push(resolved);
+                }
+            }
+            by_includer.insert(np, outs);
+        }
+        IncludeGraph { by_includer, all_files }
+    }
+
+    /// 图内 `.ui` 文件总数。
+    pub fn file_count(&self) -> usize {
+        self.all_files.len()
+    }
+
+    /// 出边：`path` 引用（Include）的图内片段（去重、字典序）。
+    pub fn outgoing(&self, path: &str) -> Vec<String> {
+        let mut v = self
+            .by_includer
+            .get(&norm_path_sep(path))
+            .cloned()
+            .unwrap_or_default();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// 入边：直接 Include `path` 的文件（「正被 N 处引用」；去重、字典序）。
+    pub fn incoming(&self, path: &str) -> Vec<String> {
+        let t = norm_path_sep(path);
+        let mut v: Vec<String> = self
+            .by_includer
+            .iter()
+            .filter(|(_, outs)| outs.iter().any(|o| *o == t))
+            .map(|(inc, _)| inc.clone())
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// 入边出现总次数（同一文件多次 Include 计多处；供「正被 N 处引用」的「处」口径）。
+    pub fn incoming_count(&self, path: &str) -> usize {
+        let t = norm_path_sep(path);
+        self.by_includer
+            .values()
+            .map(|outs| outs.iter().filter(|o| **o == t).count())
+            .sum()
+    }
+}
+
+/// 递归收集 `dir` 下所有 `.ui` 文件绝对路径（复用 [`SKIP_DIRS`] 与深度/条目上限，避免巨型目录）。
+fn collect_ui_files(dir: &Path, depth: usize, out: &mut Vec<String>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(_) => return,
+    };
+    let mut count = 0usize;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let name = match p.file_name().map(|n| n.to_string_lossy().to_string()) {
+            Some(n) => n,
+            None => continue,
+        };
+        if p.is_dir() {
+            if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
+                continue;
+            }
+            collect_ui_files(&p, depth + 1, out);
+        } else if name.to_lowercase().ends_with(".ui") {
+            out.push(p.to_string_lossy().to_string());
+            count += 1;
+            if count >= MAX_ENTRIES {
+                return;
+            }
+        }
+    }
+}
+
+/// 从磁盘扫描 `root` 下全部 `.ui` 文件并构建引用图（fs 侧；纯逻辑在 [`IncludeGraph::from_files`]）。
+pub fn build_include_graph(root: &Path) -> IncludeGraph {
+    let mut paths = Vec::new();
+    collect_ui_files(root, 0, &mut paths);
+    let files: Vec<(String, String)> = paths
+        .into_iter()
+        .map(|p| {
+            let content = huiyu_gui::common::util::file_util::read_text_file(&p);
+            (p, content)
+        })
+        .collect();
+    IncludeGraph::from_files(&files)
+}
+
+/// 引用图缓存（工程根 → 图）：同一工程根内多次打开 `.ui` 复用，避免每次开文件重扫全树。
+/// 与设计器其余后台态一致，存模块级 static 而非视图字段（免 `#[view]` 宏对字段的 trait 约束）。
+static INCLUDE_GRAPH_CACHE: std::sync::Mutex<Option<(String, IncludeGraph)>> =
+    std::sync::Mutex::new(None);
+
+/// 取当前工程根的引用图（根变化则重扫并更新缓存）。工程根为空回退当前工作目录。
+pub fn include_graph_for(root: &str) -> IncludeGraph {
+    let eff_root = if root.trim().is_empty() {
+        std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| ".".to_string())
+    } else {
+        root.trim().to_string()
+    };
+    let mut guard = match INCLUDE_GRAPH_CACHE.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let need_rebuild = match guard.as_ref() {
+        Some((r, _)) => *r != eff_root,
+        None => true,
+    };
+    if need_rebuild {
+        let g = build_include_graph(Path::new(&eff_root));
+        *guard = Some((eff_root, g));
+    }
+    guard.as_ref().map(|(_, g)| g.clone()).unwrap_or_default()
+}
+
+/// 失效引用图缓存（工程切换/文件增删后可显式调用；当前由根变化自动触发）。
+pub fn invalidate_include_graph_cache() {
+    if let Ok(mut guard) = INCLUDE_GRAPH_CACHE.lock() {
+        *guard = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_parses_all_include_spellings() {
+        let content = "HLayout {\n    Include { src: \"pages/a.ui\" }\n    Include { file: \"b.ui\" }\n    Include { \"c.ui\" }\n    Include { path: \"sub/d.ui\" }\n}\n";
+        let got = scan_include_srcs(content);
+        assert_eq!(got, vec!["pages/a.ui", "b.ui", "c.ui", "sub/d.ui"]);
+    }
+
+    #[test]
+    fn scan_handles_non_ascii_content() {
+        // 含中文（多字节）的 .ui 不得因字节/字符索引错位而 panic；仍能正确提取 src。
+        let content = "VLayout {\n    Label { text: \"确定提交\" }\n    Include { src: \"页面/表单.ui\" }\n}";
+        assert_eq!(scan_include_srcs(content), vec!["页面/表单.ui"]);
+    }
+
+    #[test]
+    fn scan_ignores_non_include_identifiers() {
+        // MyInclude / Includex 不应命中；注释里的 Include 也不该命中真块（此处仅在标识符边界判定）。
+        let content = "MyInclude { src: \"x\" } Includex { src: \"y\" } Include { src: \"ok.ui\" }";
+        assert_eq!(scan_include_srcs(content), vec!["ok.ui"]);
+    }
+
+    #[test]
+    fn normalize_resolves_relative_to_includer_dir() {
+        // 引用方 proj/ui/main.ui，src 相对其目录 proj/ui。
+        assert_eq!(normalize_include_path("proj/ui/main.ui", "pages/d.ui"), "proj/ui/pages/d.ui");
+        // 上跳一层回到 proj 再进 shared。
+        assert_eq!(normalize_include_path("proj/ui/pages/d.ui", "../shared/s.ui"), "proj/ui/shared/s.ui");
+        assert_eq!(normalize_include_path("proj/ui/a.ui", "../root.ui"), "proj/root.ui");
+    }
+
+    #[test]
+    fn graph_incoming_outgoing_and_counts() {
+        // pages/d.ui 被 main.ui 与 other.ui Include（2 处）；main.ui 出边 d.ui。
+        let files = vec![
+            ("p/root/main.ui".to_string(), "HLayout { Include { src: \"pages/d.ui\" } }".to_string()),
+            ("p/root/other.ui".to_string(), "VLayout { Include { src: \"pages/d.ui\" } Include { src: \"pages/d.ui\" } }".to_string()),
+            ("p/root/pages/d.ui".to_string(), "Label { text: \"d\" }".to_string()),
+        ];
+        let g = IncludeGraph::from_files(&files);
+        assert_eq!(g.file_count(), 3);
+        // main.ui 出边 → d.ui（去重单条）。
+        assert_eq!(g.outgoing("p/root/main.ui"), vec!["p/root/pages/d.ui"]);
+        // d.ui 入边 → main.ui / other.ui（字典序去重）。
+        assert_eq!(
+            g.incoming("p/root/pages/d.ui"),
+            vec!["p/root/main.ui", "p/root/other.ui"]
+        );
+        // 「处」= 出现次数：other.ui 引 2 次 + main.ui 引 1 次 = 3。
+        assert_eq!(g.incoming_count("p/root/pages/d.ui"), 3);
+    }
+
+    #[test]
+    fn graph_drops_edges_to_missing_targets() {
+        // main.ui 引 nope.ui（不在图内）→ 出边空；nobody 不受影响。
+        let files = vec![
+            ("p/main.ui".to_string(), "Include { src: \"nope.ui\" }".to_string()),
+        ];
+        let g = IncludeGraph::from_files(&files);
+        assert!(g.outgoing("p/main.ui").is_empty());
+        assert_eq!(g.incoming_count("p/nope.ui"), 0);
+    }
+
+    #[test]
+    fn graph_no_self_edge() {
+        // 自引（异常）不产生自边，避免入边把自己算进去。
+        let files = vec![
+            ("p/a.ui".to_string(), "Include { src: \"a.ui\" }".to_string()),
+        ];
+        let g = IncludeGraph::from_files(&files);
+        assert!(g.incoming("p/a.ui").is_empty());
+    }
+}
+

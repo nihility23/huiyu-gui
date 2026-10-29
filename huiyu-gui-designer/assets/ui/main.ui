@@ -115,26 +115,60 @@ Window {
                     Label { text: "属性 / 大纲" font-size: 12px color: #c8c8cf width: 0 height: wrap_content weight: 1 }
                     Button { text: "刷新" width: 44px height: 20px font-size: 11px color: #c9cfd9 background-color: #2a2f3a border-width: 0 border-radius: 4px :hover { color: #4a94ff } @click: "refresh_preview" }
                 }
-                # 大纲：当前打开 `.ui` 的组件树（据文件文本经 CST 即时展平）；点行选中后可编辑其属性。
+                # 大纲：当前打开 `.ui` 的组件树（据文件文本经 CST 即时展平）；点行选中后编辑其属性。
                 Tree {
                     id: "design_outline"
                     width: match_parent
                     height: 0
-                    weight: 1
+                    weight: 3
                     data: {{design_tree}}
+                    draggable: true
                     @click: "select_design_node"
+                    @drop: "on_outline_reorder"
                     TreeItemLayout {
                         HLayout { width: match_parent height: 24px space: 4px padding-left: 4px v-align: center
                             Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 11px color: #c9cfd9 }
                         }
                     }
                 }
-                Label { text: {{prop_desc}} font-size: 11px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
-                Input { placeholder: "属性名(如 text/width/color)" width: match_parent height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_prop_key" }
+                # B3 自动属性表单：按 catalog 元数据（组件专有 + 框架通用）为选中节点派生类型化行；
+                # 点某行即暂存该属性名并预填当前值，编辑下方「属性值」后「应用属性」实时写回 AST + 刷新预览。
+                Tree {
+                    id: "design_props"
+                    width: match_parent
+                    height: 0
+                    weight: 2
+                    data: {{design_props}}
+                    @click: "select_prop_row"
+                    TreeItemLayout {
+                        HLayout { width: match_parent height: 22px space: 4px padding-left: 4px v-align: center
+                            Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 11px color: #a9c2e8 }
+                        }
+                    }
+                }
+                Input { placeholder: "属性名(点上方表单行自动填，或手填)" width: match_parent height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_prop_key" }
                 Input { placeholder: "属性值(文本带引号/尺寸带px)" width: match_parent height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_prop_value" }
                 HLayout { width: match_parent height: 28px space: 6px
                     Button { text: "应用属性" width: 0 height: match_parent weight: 1 font-size: 11px color: #ffffff background-color: #2f81f7 border-width: 0 border-radius: 5px :hover { background-color: #4a94ff } @click: "apply_prop" }
                     Button { text: "删除节点" width: 0 height: match_parent weight: 1 font-size: 11px color: #ffffff background-color: #b8354a border-width: 0 border-radius: 5px :hover { background-color: #d0475c } @click: "delete_selected" }
+                }
+                # D2 Include 引用图：当前 `.ui` 片段的引用关系（↖ 谁引用它 / ↘ 它引用谁）；点行跳转打开对应片段。
+                HLayout { width: match_parent height: 24px space: 6px v-align: center padding-left: 6px background-color: #22262f border-radius: 3px
+                    Label { text: "引用关系 (Include)" font-size: 12px color: #c8c8cf width: 0 height: wrap_content weight: 1 }
+                }
+                Label { text: {{include_ref_text}} font-size: 10.5px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                Tree {
+                    id: "include_refs"
+                    width: match_parent
+                    height: 0
+                    weight: 2
+                    data: {{include_refs}}
+                    @click: "click_tree_item"
+                    TreeItemLayout {
+                        HLayout { width: match_parent height: 22px space: 4px padding-left: 4px v-align: center
+                            Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 11px color: #b9a9e8 }
+                        }
+                    }
                 }
             }
 
@@ -191,7 +225,7 @@ Window {
                 # 底部输出面板
                 VLayout {
                     width: match_parent
-                    height: 180px
+                    height: 240px
                     space: 6px
                     padding: 8px
                     background-color: #1b1e26
@@ -201,13 +235,43 @@ Window {
                         Label { text: "应用程序输出" font-size: 12px color: #8b93a3 width: wrap_content height: wrap_content }
                         Label { text: "调试控制台" font-size: 12px color: #8b93a3 width: wrap_content height: wrap_content }
                     }
-                    ScrollView {
+                    # F3 一键打包→安装→启动：工具条（阶段状态 + crate/包名/方向输入 + 三个动作）。
+                    # 动作同时绑定顶部「构建」菜单 Ctrl+B/R/S；流水线后台跑，逐行日志经帧 tick 回投下方面板。
+                    HLayout { width: match_parent height: 30px space: 6px padding-left: 6px v-align: center
+                        Label { text: {{pipeline_status}} font-size: 11.5px color: #4a94ff width: 150px height: wrap_content }
+                        Input { placeholder: "crate（默认 huiyu-gui-example）" width: 170px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_crate_pkg" }
+                        Input { placeholder: "包名 applicationId" width: 170px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_pkg" }
+                        Input { placeholder: "方向(留空/landscape/portrait)" width: 150px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_orientation" }
+                        Label { text: "" width: 0 height: wrap_content weight: 1 }
+                        Button { text: "打包→安装→启动" width: 120px height: 26px font-size: 11px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "on_build" }
+                        Button { text: "安装→启动" width: 86px height: 26px font-size: 11px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "on_run" }
+                        Button { text: "停止" width: 54px height: 26px font-size: 11px color: #ffffff background-color: #b8354a border-width: 0 border-radius: 6px :hover { background-color: #d0475c } @click: "on_stop" }
+                        Label { text: "|" font-size: 12px color: #3a4050 width: wrap_content height: wrap_content }
+                        Button { text: "截屏" width: 54px height: 26px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 6px :hover { background-color: #3a4050 } @click: "on_shot_refresh" }
+                        Button { text: {{shot_poll_text}} width: 62px height: 26px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 6px :hover { background-color: #3a4050 } @click: "on_toggle_shot_poll" }
+                    }
+                    # 下区：左「编译输出」滚动 + 右「设备截屏」缩显（F4）。
+                    HLayout {
                         width: match_parent
                         height: 0
                         weight: 1
-                        background-color: #12141a border-radius: 6px padding: 8px
-                        VLayout { width: match_parent height: wrap_content space: 0
-                            Label { text: {{output_text}} font-size: 12px color: #3fb950 width: match_parent height: wrap_content multiline: true }
+                        space: 8px
+                        ScrollView {
+                            width: 0
+                            height: match_parent
+                            weight: 1
+                            background-color: #12141a border-radius: 6px padding: 8px
+                            VLayout { width: match_parent height: wrap_content space: 0
+                                Label { text: {{output_text}} font-size: 12px color: #3fb950 width: match_parent height: wrap_content multiline: true }
+                            }
+                        }
+                        VLayout {
+                            width: 220px
+                            height: match_parent
+                            space: 4px
+                            background-color: #12141a border-radius: 6px padding: 6px
+                            Image { src: {{screenshot_path}} fit: contain width: match_parent height: 0 weight: 1 background-color: #0d0f14 border-radius: 4px }
+                            Label { text: {{shot_hint}} font-size: 10.5px color: #5c6472 width: match_parent height: wrap_content multiline: true }
                         }
                     }
                 }
@@ -248,6 +312,7 @@ Window {
                     Label { text: "设计器预览" font-size: 12px font-weight: bold color: #d7dce4 width: 0 height: wrap_content weight: 1 }
                     Label { text: {{count_text}} font-size: 12px color: #4a94ff width: wrap_content height: wrap_content }
                     Button { text: "刷新" width: 44px height: 22px font-size: 12px color: #c9cfd9 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { color: #4a94ff } @click: "refresh_preview" }
+                    Button { text: "独立窗口" width: 66px height: 22px font-size: 12px color: #ffffff background-color: #2f81f7 border-width: 0 border-radius: 5px :hover { background-color: #4a94ff } @click: "on_open_preview" }
                 }
                 Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #2e3340 thickness: 1px }
                 # 预览插槽：内容由 WorkbenchView 于帧边界经 update_region("preview_slot", 画布规范化片段) 实时重排注入。

@@ -81,6 +81,18 @@ pub struct DesignTreeNode {
     pub children: Vec<DesignTreeNode>,
 }
 
+/// 属性面板行（B3）：由 catalog 元数据 + 当前节点值派生，`Tree.data` 驱动、可点选回填。
+/// `#[key] id` 存属性名（点行即以此名暂存待编辑）；`name` 为「类型标记 + 属性名 = 当前值」展示串；
+/// `section` 标记该属性来源（`own`=组件专有、`universal`=框架通用），供分组排序与着色提示。
+#[derive(Clone, Debug, Default, FieldAccessor)]
+pub struct DesignPropRow {
+    #[key]
+    pub id: String,
+    pub name: String,
+    /// `own` / `universal`：来源分组（供行样式区分）。
+    pub section: String,
+}
+
 /// 组件箱清单：(显示名, 标签)。点击据标签取 [`make_template`] 生成新节点。
 pub const PALETTE: &[(&str, &str)] = &[
     ("按钮 Button", "Button"),

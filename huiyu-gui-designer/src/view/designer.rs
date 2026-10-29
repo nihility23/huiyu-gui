@@ -6,12 +6,20 @@
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::component::widget::mouse_area::MouseArea;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::common::{value, Value};
 use huiyu_gui::huiyu_gui_macros::view;
 
 use crate::canvas::DesignCanvas;
 use crate::design::{self, DesignTreeNode, PaletteItem};
+
+/// 从 MouseArea `@click`/`@mousemove` 的 `"x,y"` 局部坐标字符串解析出坐标（区域左上角为原点）。
+fn parse_xy(event: &Event) -> Option<(f32, f32)> {
+    let s = event.text();
+    let (a, b) = s.split_once(',')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
 
 /// 设计模式视图模型（画布编辑）。
 #[view("ui/designer.ui")]
@@ -40,6 +48,16 @@ pub struct DesignerView {
     pub prop_key: String,
     /// 属性值暂存（@confirm 存值，「应用属性」读取）。
     pub prop_value: String,
+    /// **B5 直接操纵**：拖拽起点（MouseArea 局部坐标）；按下时记录、拖拽时增量应用。
+    pub drag_start_x: f32,
+    pub drag_start_y: f32,
+    /// **B5 直接操纵**：是否处于「按下-拖拽-抬起」序列中（@mousedown 起、@mouseup 止）。
+    pub drag_active: bool,
+    /// **C3 实时预览运行模式**：`true`=运行态（取点覆盖层失效，预览控件可真实交互/试悬停点击态）；
+    /// `false`=编辑态（覆盖层拦截鼠标，供 B1 取点选中与 B5 拖拽直操）。
+    pub run_mode: bool,
+    /// 运行预览按钮文案（`{{run_btn_text}}`，随模式切换）。
+    pub run_btn_text: String,
 }
 
 impl DesignerView {
@@ -62,10 +80,63 @@ impl DesignerView {
             self.selected_path = String::new();
             self.prop_desc = "（选中节点已失效，请重新选择）".to_string();
         } else {
-            self.prop_desc = self.canvas.describe(&self.selected_path);
+            self.prop_desc = format!("{}\n—— {}", self.canvas.describe(&self.selected_path), self.layout_mode_hint(&self.selected_path));
         }
         let fragment = self.canvas.preview_fragment();
         global_api::get_instance().update_region("preview_slot", &fragment);
+    }
+
+    /// **B1 取点内核**：把覆盖层（`MouseArea`）局部坐标平移进片段布局坐标系（加回竖直滚动偏移），
+    /// 借画布真实 id 命中索引反查被点组件的 CST UI 路径。预览视口尺寸取 `canvas_pick` 覆盖层实际大小。
+    ///
+    /// 依赖 preview_slot 未滚动时 MouseArea 与片段根左上角对齐（实机可再校准）；取不到尺寸时回退默认值。
+    fn pick_path_at(&self, lx: f32, ly: f32) -> Option<String> {
+        let mut vp = (720.0f32, 480.0f32);
+        global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| {
+            vp = (ma.width.max(1.0), ma.height.max(1.0));
+        });
+        let mut scroll_y = 0.0f32;
+        global_api::with_scrollview_by_id("preview_slot", |sv| {
+            scroll_y = sv.scroll_offset;
+        });
+        let (layouts, map) = self.canvas.pick_geometry(vp.0 as u32, vp.1 as u32);
+        self.canvas.hit_select(&map, &layouts, lx, ly + scroll_y)
+    }
+
+    /// 预览视口实际尺寸（取 `canvas_pick` 覆盖层大小；取不到时回退默认值）。
+    fn canvas_viewport(&self) -> (f32, f32) {
+        let mut vp = (720.0f32, 480.0f32);
+        global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| {
+            vp = (ma.width.max(1.0), ma.height.max(1.0));
+        });
+        vp
+    }
+
+    /// **B5 直操基准**：在当前预览布局树中按 ui 路径定位节点，返回其渲染几何 `(x, y, width, height)`。
+    /// `layouts[0]` 为包裹层，其子对应顶层 ui 段；路径失效则回退到最近可达节点。
+    fn node_bounds(&self, ui_path: &str, vp: (f32, f32)) -> (f32, f32, f32, f32) {
+        let (layouts, _map) = self.canvas.pick_geometry(vp.0 as u32, vp.1 as u32);
+        let mut cur = match layouts.first() {
+            Some(l) => l,
+            None => return (0.0, 0.0, 0.0, 0.0),
+        };
+        for seg in ui_path.split('.').filter_map(|s| s.parse::<usize>().ok()) {
+            match cur.children.get(seg) {
+                Some(c) => cur = c,
+                None => break,
+            }
+        }
+        (cur.x, cur.y, cur.width, cur.height)
+    }
+
+    /// **B5 布局模式提示**：根据父容器类型与是否受布局管理生成直操语义文本。
+    fn layout_mode_hint(&self, ui_path: &str) -> String {
+        let parent = self.canvas.parent_tag(ui_path);
+        if self.canvas.is_layout_managed(ui_path) {
+            format!("受序布局管理(父:{}) · 拖动=改尺寸，改序请用大纲", parent)
+        } else {
+            format!("自由定位(父:{}) · 拖动=改位置，边缘拖=改尺寸", parent)
+        }
     }
 }
 
@@ -85,6 +156,8 @@ impl DesignerView {
         self.design_tree = self.canvas.flatten();
         self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性。".to_string();
         self.status = "设计模式：编辑画布，实时预览在中间区域。".to_string();
+        self.run_mode = false;
+        self.run_btn_text = "▶ 运行预览".to_string();
         self.init_running = true;
     }
 
@@ -217,6 +290,130 @@ impl DesignerView {
         self.prop_key = String::new();
         self.prop_value = String::new();
         self.rebuild_design();
+        if !self.selected_path.is_empty() && self.canvas.node_exists(&self.selected_path) {
+            self.status = format!(
+                "已选中：{} · {}",
+                self.canvas.tag_at(&self.selected_path),
+                self.layout_mode_hint(&self.selected_path)
+            );
+        }
+    }
+
+    /// **B1 画布点击选中**：命中预览区某组件即选中，刷新属性面板/对象树并回报状态。
+    /// 坐标取覆盖层 `MouseArea` `@click` 的局部 `"x,y"`（区域左上角为原点）。
+    #[callback]
+    async fn on_canvas_pick(&mut self, event: &Event) {
+        let (lx, ly) = match parse_xy(event) {
+            Some(p) => p,
+            None => return,
+        };
+        match self.pick_path_at(lx, ly) {
+            Some(path) => {
+                let tag = self.canvas.tag_at(&path);
+                let hint = self.layout_mode_hint(&path);
+                self.selected_path = path.clone();
+                self.prop_key = String::new();
+                self.prop_value = String::new();
+                self.rebuild_design();
+                self.status = format!("已选中：{}（路径 {}） · {}", tag, path, hint);
+            }
+            None => {
+                self.status = "点击处未命中可编辑组件".to_string();
+            }
+        }
+    }
+
+    /// **B1 悬停显示 tag+id**：随光标移动回报命中组件标签与路径（`MouseArea` `event-throttle` 限流）。
+    #[callback]
+    async fn on_canvas_hover(&mut self, event: &Event) {
+        let (lx, ly) = match parse_xy(event) {
+            Some(p) => p,
+            None => return,
+        };
+        if let Some(path) = self.pick_path_at(lx, ly) {
+            self.status = format!("悬停：{}（路径 {}）", self.canvas.tag_at(&path), path);
+        }
+    }
+
+    /// **B5 直操起手**（`MouseArea` `@mousedown`）：按下即取点选中光标下组件，并记录拖拽起点。
+    /// 选中后若布局模式变化则重建预览以刷新属性面板，状态栏回报布局语义。
+    #[callback]
+    async fn on_canvas_press(&mut self, event: &Event) {
+        let (lx, ly) = match parse_xy(event) {
+            Some(p) => p,
+            None => return,
+        };
+        self.drag_start_x = lx;
+        self.drag_start_y = ly;
+        self.drag_active = true;
+        // 按下即选中命中组件（随后拖拽直接操作该组件；与 @click 选中互不冲突）。
+        if let Some(path) = self.pick_path_at(lx, ly) {
+            if path != self.selected_path {
+                self.selected_path = path.clone();
+                self.prop_key = String::new();
+                self.prop_value = String::new();
+                self.rebuild_design();
+            }
+            self.status = format!("已选中：{} · {}", self.canvas.tag_at(&path), self.layout_mode_hint(&path));
+        }
+    }
+
+    /// **B5 拖拽直操**（`MouseArea` `@mousedrag`）：对当前选中组件按增量 `dx/dy` 实时操纵。
+    /// - 受序布局子件：`dx→width`、`dy→height`（改尺寸；改序请转大纲拖放）；
+    /// - 自由定位（FloatLayout 子件）：`dx→x`、`dy→y`（改位置）。
+    /// 微小抖动（<2px）忽略；每次应用后把起点推进到当前点，实现连续增量。
+    #[callback]
+    async fn on_canvas_drag(&mut self, event: &Event) {
+        if !self.drag_active || self.selected_path.is_empty() {
+            return;
+        }
+        if !self.canvas.node_exists(&self.selected_path) {
+            self.drag_active = false;
+            return;
+        }
+        let (lx, ly) = match parse_xy(event) {
+            Some(p) => p,
+            None => return,
+        };
+        let dx = lx - self.drag_start_x;
+        let dy = ly - self.drag_start_y;
+        if dx.abs() < 2.0 && dy.abs() < 2.0 {
+            return;
+        }
+        self.drag_start_x = lx;
+        self.drag_start_y = ly;
+        let vp = self.canvas_viewport();
+        let (nx, ny, nw, nh) = self.node_bounds(&self.selected_path, vp);
+        if self.canvas.is_layout_managed(&self.selected_path) {
+            // 顺序布局：拖动改尺寸（x/y 由布局算法决定，设之无效）。
+            let w = self.canvas.resize_by(&self.selected_path, "width", dx, nw).unwrap_or(0);
+            let h = self.canvas.resize_by(&self.selected_path, "height", dy, nh).unwrap_or(0);
+            self.status = format!("改尺寸：{} × {}px（顺序布局，改序用大纲）", w, h);
+        } else {
+            // 自由定位：拖动改位置。
+            let (x, y) = self.canvas.move_by(&self.selected_path, dx, dy, nx, ny).unwrap_or((0, 0));
+            self.status = format!("改位置：({}, {})px（自由布局）", x, y);
+        }
+        self.rebuild_design();
+    }
+
+    /// **B5 直操收尾**（`MouseArea` `@mouseup`）：退出拖拽态，状态栏定格当前几何。
+    #[callback]
+    async fn on_canvas_release(&mut self, _event: &Event) {
+        if self.drag_active {
+            self.drag_active = false;
+            if !self.selected_path.is_empty() && self.canvas.node_exists(&self.selected_path) {
+                let vp = self.canvas_viewport();
+                let (_x, _y, w, h) = self.node_bounds(&self.selected_path, vp);
+                self.status = format!(
+                    "操纵完成：{} {}×{}px · {}",
+                    self.canvas.tag_at(&self.selected_path),
+                    w as u32,
+                    h as u32,
+                    self.layout_mode_hint(&self.selected_path)
+                );
+            }
+        }
     }
 
     /// 属性名 Input `@confirm` 存值。
@@ -266,6 +463,52 @@ impl DesignerView {
             self.rebuild_design();
         } else {
             self.status = "删除失败：目标索引越界".to_string();
+        }
+    }
+
+    /// **B2 拖拽重排**：对象树 Tree 行拖放后同步画布 AST 顺序。
+    ///
+    /// 事件 `source_index` = 被拖行的顶层索引（for 平铺 design_tree 即 root index）；
+    /// `item_index` = 插入目标行索引。校验包裹层为容器后调 `canvas.move_child(from, to)`，
+    /// 然后重建派生态（展平对象树 + 刷新预览）。非容器拒绝并提示。
+    #[callback]
+    async fn on_tree_reorder(&mut self, event: &Event) {
+        let Some(from) = event.source_index else { return };
+        let to = event.item_index.unwrap_or(from);
+        if from == to {
+            return;
+        }
+        // B2 容器规则校验：包裹层必须为容器才允许重排
+        if !self.canvas.is_wrapper_container() {
+            self.status = "重排失败：包裹层非容器，不允许拖拽重排".to_string();
+            return;
+        }
+        if self.canvas.move_child(from, to) {
+            self.status = format!("已重排：位置 {} → {}", from, to);
+            self.rebuild_design();
+        } else {
+            self.status = format!("重排失败：索引越界({},{})", from, to);
+        }
+    }
+
+    /// **C3 实时预览运行模式**（工具条按钮）：切换编辑态⇄运行态。
+    /// 运行态下把取点覆盖层 `canvas_pick` 的 `enabled` 置 false（其 `try_press`/`try_hover` 对
+    /// 禁用态返回 None），使鼠标事件不再被覆盖层抢占而落入 `preview_slot` 内的真实控件——
+    /// 即可实时试穿悬停/按下/点击等交互态（同进程、已注入预览的重解重绘）。再点退出回编辑态。
+    #[callback]
+    async fn toggle_run_mode(&mut self) {
+        self.run_mode = !self.run_mode;
+        let intercept = !self.run_mode; // 编辑态才让覆盖层拦截鼠标
+        global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| {
+            ma.enabled = intercept;
+        });
+        if self.run_mode {
+            self.drag_active = false;
+            self.run_btn_text = "⏹ 退出预览".to_string();
+            self.status = "运行预览：控件可交互（悬停/按下/点击态试穿）。再点退出。".to_string();
+        } else {
+            self.run_btn_text = "▶ 运行预览".to_string();
+            self.status = "编辑模式：画布取点/拖拽直操已恢复。".to_string();
         }
     }
 }

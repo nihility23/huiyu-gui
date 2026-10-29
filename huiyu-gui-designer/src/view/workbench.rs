@@ -8,6 +8,7 @@
 //!   避免在回调里同步跑子进程。
 
 use tracing::debug;
+use huiyu_gui::core::catalog;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::task;
 use huiyu_gui::core::component::widget::code::CodeLang;
@@ -18,12 +19,14 @@ use huiyu_gui::common::{value, Value};
 use huiyu_gui::huiyu_gui_macros::view;
 
 use crate::canvas::DesignCanvas;
-use crate::device::{self, logcat, DeviceItem};
-use crate::design::{self, DesignTreeNode, PaletteItem};
+use crate::device::{self, logcat, pipeline, screenshot, DeviceItem};
+use crate::design::{self, DesignPropRow, DesignTreeNode, PaletteItem};
 use crate::project::{self, OpenFileItem, ProjectNode};
 
 /// 默认卸载/查询包名（示例工程身份，与 Cargo.toml metadata.hygui 一致）。
 const DEFAULT_PKG: &str = "com.huiyu.gui.example";
+/// 默认被打包 crate 名（首期 F3 打包目标固定 huiyu-gui-example）。
+const DEFAULT_CRATE: &str = "huiyu-gui-example";
 
 /// Phase 2 编辑器页演示用的 Rust 源码样例（覆盖 fn/let/关键字/类型/字符串/注释/数字）。
 const CODE_SAMPLE_RUST: &str = r#"//! Huiyu Studio · 代码编辑器演示（Phase 2）
@@ -56,6 +59,118 @@ fn parse_level(text: &str) -> Option<char> {
     } else {
         t.chars().next().filter(|c| matches!(c, 'V' | 'D' | 'I' | 'W' | 'E' | 'F'))
     }
+}
+
+/// F5 预览窗口唯一名计数器：每次「打开预览」自增，令 `ui_name` 唯一以穿透框架解析缓存
+/// （[`parse_cache`] 以 `ui_name` 为键，复用同名会命中旧内容，与 F4 截屏唯一命名同理）。
+static PREVIEW_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// 取内容首个「有效行」（跳过前导空行与 `#` 行注释），用于判定根标签。
+fn first_effective_line(content: &str) -> &str {
+    for line in content.lines() {
+        let t = line.trim_start();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        return t;
+    }
+    ""
+}
+
+/// F5：把一段 `.ui` 文本规整为「`Window` 根」内容——首个有效行已以 `Window` 打头则原样返回，
+/// 否则用 `Window { title / width / height }` 包裹，使 `navigate_to_view` 据此开独立顶层窗口。
+/// 纯函数，可无头单测。
+fn ensure_window_root(content: &str, title: &str) -> String {
+    if first_effective_line(content).starts_with("Window") {
+        return content.to_string();
+    }
+    format!(
+        "Window {{\n    title: \"{}\"\n    width: 800px\n    height: 600px\n\n{}\n}}\n",
+        title, content
+    )
+}
+
+/// B3：属性值类型（[`catalog::AttrKind`]）→ 单字符控件标记（供属性面板行前缀，提示录入形态）。
+fn kind_label(kind: catalog::AttrKind) -> &'static str {
+    use catalog::AttrKind as K;
+    match kind {
+        K::Color => "🎨", // 颜色（#rrggbb）
+        K::Length => "📏", // 长度（带 px/dp 单位）
+        K::Percent => "%", // 百分比
+        K::Number => "🔢", // 纯数值
+        K::Bool => "☑",  // 布尔 true/false
+        K::Enum => "🔽", // 枚举（下拉取值域）
+        K::Url => "🔗",  // 资源 url(...)
+        K::Text | K::Template | K::Interp => "🅰", // 文本/模板/插值
+        K::Other => "📝", // 其它（原样文本）
+    }
+}
+
+/// B3：据 catalog 元数据为选中节点自动生成属性表单行——合并「组件专有」+「框架通用」
+/// 两个属性集（去重），每项携 [`catalog::guess_kind`] 类型标记与当前值（`canvas.attr_value`）。
+/// 排序：已编辑（有当前值）优先、其内按属性名；再次专有、最后通用。空节点/未选中返空。
+/// 纯函数（依赖注入 `attr_value`），可无头单测。
+fn build_prop_rows(
+    tag: &str,
+    mut attr_value: impl FnMut(&str) -> Option<String>,
+) -> Vec<DesignPropRow> {
+    let main = catalog::canonical(tag);
+    // 专有 + 通用合并去重（保序：专有在前）。
+    let mut seen: Vec<&str> = Vec::new();
+    let mut own_set: Vec<&str> = Vec::new();
+    if let Some(attrs) = catalog::find_attrs(main) {
+        for a in attrs.iter() {
+            if !seen.contains(a) {
+                seen.push(a);
+                own_set.push(a);
+            }
+        }
+    }
+    let mut uni_set: Vec<&str> = Vec::new();
+    for a in catalog::UNIVERSAL_ATTRS {
+        if !seen.contains(a) {
+            seen.push(a);
+            uni_set.push(a);
+        }
+    }
+
+    // 组装行：先算当前值，编辑过的聚类置顶。
+    struct Cand {
+        name: &'static str,
+        own: bool,
+        val: Option<String>,
+    }
+    let mut cands: Vec<Cand> = Vec::with_capacity(seen.len());
+    for name in own_set {
+        cands.push(Cand { name, own: true, val: attr_value(name) });
+    }
+    for name in uni_set {
+        cands.push(Cand { name, own: false, val: attr_value(name) });
+    }
+    // 排序：已编辑 > 专有 > 通用；同组内按名字典序。
+    cands.sort_by(|a, b| {
+        let rank = |c: &Cand| match (&c.val, c.own) {
+            (Some(_), _) => 0u8, // 已编辑
+            (None, true) => 1,   // 专有未设
+            (None, false) => 2,  // 通用未设
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.name.cmp(b.name))
+    });
+
+    cands
+        .into_iter()
+        .map(|c| {
+            let kind = catalog::guess_kind(c.name);
+            let shown = c.val.unwrap_or_else(|| "—".to_string());
+            DesignPropRow {
+                id: c.name.to_string(),
+                name: format!("{} {} = {}", kind_label(kind), c.name, shown),
+                section: if c.own { "own" } else { "universal" }.to_string(),
+            }
+        })
+        .collect()
 }
 
 /// 设备工作台视图模型
@@ -93,6 +208,24 @@ pub struct WorkbenchView {
     pub level: String,
     /// 卸载目标包名
     pub pkg: String,
+    /// F3 被打包 crate 名（构建命令与产物目录用；@confirm 存值）
+    pub crate_pkg: String,
+    /// F3 打包屏幕方向（`--orientation` 取值；空 = 不锁，沿用壳既有）。@confirm 存值
+    pub orientation: String,
+    /// F3 流水线阶段状态文本（`{{pipeline_status}}`，帧 tick 据 stage+message 刷新）
+    pub pipeline_status: String,
+    /// F3 流水线运行态节流：上一帧是否在跑（仅跃变/在跑时重算状态文本）
+    pub pipeline_running: bool,
+    /// F4 当前截屏临时文件路径（`{{screenshot_path}}` 绑定到设备截屏 Image.src；每次唯一命名）
+    pub screenshot_path: String,
+    /// F4 截屏提示文本（`{{shot_hint}}`）
+    pub shot_hint: String,
+    /// F4 轮询按钮文案（`{{shot_poll_text}}`）
+    pub shot_poll_text: String,
+    /// F4 轮询开关（内部态）
+    pub shot_polling: bool,
+    /// F4 轮询节流：上次发起截屏的秒级时间戳（≥ 1s 一跳）
+    pub shot_last_secs: u64,
     /// adb 路径手填暂存（不绑定展示，Input 自持文本）
     pub adb_override_input: String,
     /// 「暂停/恢复」按钮文案（`{{pause_text}}`）
@@ -143,6 +276,8 @@ pub struct WorkbenchView {
     pub palette: Vec<PaletteItem>,
     /// 对象树/大纲行（`{{design_tree}}` 绑定到左栏「大纲」Tree.data；由当前 `.ui` 文本经 CST 展平）
     pub design_tree: Vec<DesignTreeNode>,
+    /// 属性面板行（`{{design_props}}` 绑定到左栏「属性」Tree.data；B3 据 catalog 元数据 + 当前节点值自动派生）
+    pub design_props: Vec<DesignPropRow>,
     /// 选中节点属性清单文本（`{{prop_desc}}`，供属性面板展示当前属性）
     pub prop_desc: String,
     /// 待注入预览插槽的片段文本（`.ui` 画布规范化输出）；由 `refresh_outline` 据当前文档文本重算。
@@ -156,6 +291,14 @@ pub struct WorkbenchView {
     pub prop_key: String,
     /// 属性值暂存（@confirm 存值，「应用属性」读取）
     pub prop_value: String,
+
+    // ===== 以下为工程视图（M9·D2）Include 引用图绑定字段 =====
+    /// 当前 `.ui` 文档的 Include 引用关系行（`{{include_refs}}` 绑定到左栏「引用」Tree.data）；
+    /// 每行 `#[key] id` = 相关片段绝对路径（点击复用 `click_tree_item` 跳转打开），`name` = 方向化描述文本。
+    /// 非 `.ui` 文档 / 未打开文件时为空。
+    pub include_refs: Vec<ProjectNode>,
+    /// 引用图摘要文本（`{{include_ref_text}}`）：正被 N 处引用 / 引用 M 个片段 的一句话提示。
+    pub include_ref_text: String,
 }
 
 impl WorkbenchView {
@@ -196,6 +339,68 @@ impl WorkbenchView {
         }
     }
 
+    /// 向底部输出面板追加一段多行文本（无逐行时间戳；F3 构建日志整块回投用）。
+    fn append_output_block(&mut self, block: &str) {
+        if block.trim().is_empty() {
+            return;
+        }
+        if self.output_text.is_empty() || self.output_text == "Huiyu Studio 就绪。" {
+            self.output_text = block.to_string();
+            return;
+        }
+        let mut lines: Vec<&str> = self.output_text.lines().collect();
+        lines.extend(block.lines());
+        let start = lines.len().saturating_sub(200);
+        self.output_text = lines[start..].join("\n");
+    }
+
+    /// 发起一次设备截屏（校验 adb + 在线设备）；成功回投经帧 tick 写 screenshot_path。
+    fn capture_shot(&mut self) {
+        let Some(adb) = device::adb_path() else {
+            self.shot_hint = "未找到 adb，无法截屏".to_string();
+            return;
+        };
+        let Some(dev) = device::selected_device() else {
+            self.shot_hint = "未找到在线设备/模拟器".to_string();
+            return;
+        };
+        self.shot_last_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        screenshot::request_capture(adb, dev.serial.clone());
+    }
+
+    /// 启动 F3 流水线：校验 adb + 在线设备 → 后台线程跑，日志经帧 tick 回投「编译输出」面板。
+    fn start_pipeline(&mut self, mode: pipeline::Mode) {
+        if pipeline::is_running() {
+            self.status_label = "流水线运行中，请先「停止」或等待完成".to_string();
+            return;
+        }
+        let Some(adb) = device::adb_path() else {
+            self.status_label = "未找到 adb，无法打包/安装".to_string();
+            self.push_output("流水线未启动：未找到 adb");
+            return;
+        };
+        let Some(dev) = device::selected_device() else {
+            self.status_label = "未找到在线设备/模拟器（可先启动 AVD；设备每 2s 自动刷新）".to_string();
+            self.push_output("流水线未启动：无在线设备");
+            return;
+        };
+        let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let (crate_name, app_id, orientation, serial) = (
+            self.crate_pkg.trim().to_string(),
+            self.pkg.trim().to_string(),
+            self.orientation.trim().to_string(),
+            dev.serial.clone(),
+        );
+        if pipeline::start(mode, adb, serial, crate_name, app_id, orientation, root) {
+            let mlabel = if mode == pipeline::Mode::Full { "打包→安装→启动" } else { "安装→启动" };
+            self.status_label = format!("流水线启动：{mlabel} → {}", dev.display_name());
+            self.push_output(&format!("== 流水线启动（{mlabel} → {}）==", dev.display_name()));
+        }
+    }
+
     /// 命令式切换中心 Tab 到指定页索引，并同步状态栏模式名 / 侧栏标题。
     fn switch_mode(&mut self, index: usize, mode: &str, side_title: &str) {
         global_api::with_tab_by_id("center_tab", |tab| {
@@ -233,6 +438,8 @@ impl WorkbenchView {
             self.preview_fragment = String::new();
             self.preview_needs_inject = false;
         }
+        // D2：据 Include 引用图为当前文档刷新「引用关系」行（非 `.ui` 自动清空）。
+        self.refresh_include_refs();
         // 同步顶部标签条：据 open_files 重建动态页并高亮当前文档（框架会保证整树重建后不丢）。
         self.sync_editor_tabs();
     }
@@ -290,11 +497,17 @@ impl WorkbenchView {
     fn refresh_outline(&mut self) {
         let canvas = DesignCanvas::open(&self.current_code_text);
         self.design_tree = canvas.flatten();
-        if self.selected_path.is_empty() || !canvas.node_exists(&self.selected_path) {
+        let invalid = self.selected_path.is_empty() || !canvas.node_exists(&self.selected_path);
+        if invalid {
             self.selected_path = String::new();
             self.prop_desc = "（未选中节点）\n打开 `.ui` 文件后，点「大纲」选中组件即可编辑其属性。".to_string();
+            self.design_props = Vec::new();
         } else {
-            self.prop_desc = canvas.describe(&self.selected_path);
+            let path = self.selected_path.clone();
+            let tag = canvas.tag_at(&path);
+            self.prop_desc = canvas.describe(&path);
+            // B3：按 catalog 元数据（tag 专有 + 框架通用）自动派生属性表单行，携当前值回显。
+            self.design_props = build_prop_rows(&tag, |k| canvas.attr_value(&path, k));
         }
         self.preview_fragment = canvas.preview_fragment();
     }
@@ -303,6 +516,49 @@ impl WorkbenchView {
     fn request_preview(&mut self) {
         self.refresh_outline();
         self.preview_needs_inject = true;
+    }
+
+    /// D2：据当前工程根构建 Include 引用图，为当前 `.ui` 文档填充「引用关系」行与摘要文本。
+    /// 入边（正被谁引用）在前、出边（我引用了谁）在后；每行 `id` = 相关片段绝对路径，点击复用
+    /// [`click_tree_item`] 跳转打开。非 `.ui` 文档 / 引用图无相关边时清空。
+    fn refresh_include_refs(&mut self) {
+        self.include_refs = Vec::new();
+        self.include_ref_text = String::new();
+        let path = &self.current_file_path;
+        if path.is_empty() || !path.to_lowercase().ends_with(".ui") {
+            return;
+        }
+        let graph = project::include_graph_for(self.project_root_input.trim());
+        let norm = project::norm_path_sep(path);
+        let incoming = graph.incoming(&norm);
+        let outgoing = graph.outgoing(&norm);
+        let mut rows = Vec::new();
+        for inc in &incoming {
+            rows.push(ProjectNode {
+                id: project::to_native_path(inc),
+                name: format!("↖ 被引用 ← {}", project::file_name_of(inc)),
+                icon: "assets/image/document.png".to_string(),
+                children: Vec::new(),
+            });
+        }
+        for out in &outgoing {
+            rows.push(ProjectNode {
+                id: project::to_native_path(out),
+                name: format!("↘ 引用 → {}", project::file_name_of(out)),
+                icon: "assets/image/document.png".to_string(),
+                children: Vec::new(),
+            });
+        }
+        self.include_ref_text = if rows.is_empty() {
+            "该片段无 Include 引用关系".to_string()
+        } else {
+            format!(
+                "正被 {} 处引用；引用 {} 个片段（点行跳转打开）",
+                incoming.len(),
+                outgoing.len()
+            )
+        };
+        self.include_refs = rows;
     }
 }
 
@@ -316,6 +572,15 @@ impl WorkbenchView {
         self.adb_status = device::adb_status_text();
         self.log_tag = "HuiyuGui".to_string();
         self.pkg = DEFAULT_PKG.to_string();
+        self.crate_pkg = DEFAULT_CRATE.to_string();
+        self.orientation = String::new();
+        self.pipeline_status = "流水线空闲".to_string();
+        // F4 设备截屏：初始空图 + 提示 + 轮询关。
+        self.screenshot_path = String::new();
+        self.shot_hint = "（未截屏：选中在线设备后点「截屏」）".to_string();
+        self.shot_poll_text = "轮询:关".to_string();
+        self.shot_polling = false;
+        self.shot_last_secs = 0;
         self.log_text = "（未开始采集：选中设备后点「开始采集」）".to_string();
         self.pause_text = "暂停".to_string();
         self.status_label = "欢迎使用设备工作台：设备每 2s 自动刷新；无线调试先在手机开发者选项开启「无线调试」".to_string();
@@ -336,6 +601,9 @@ impl WorkbenchView {
         self.preview_panel_width = "0px".to_string();
         self.preview_fragment = String::new();
         self.preview_needs_inject = false;
+        // D2 Include 引用图：未打开 `.ui` 文档时空提示。
+        self.include_refs = Vec::new();
+        self.include_ref_text = "打开 `.ui` 片段后，此处列出其 Include 引用关系（谁引用它 / 它引用谁）。".to_string();
         self.editor_hint = "在左侧「项目」面板打开一个工程目录，点击文件即可在此编辑。".to_string();
         // 设计器（Phase 4）：组件箱播种 + 属性面板初始提示（画布在首次进入设计器模式时播种）。
         self.palette = design::PALETTE
@@ -371,6 +639,32 @@ impl WorkbenchView {
         }
         if let Some(msg) = task::take_result() {
             self.status_label = msg;
+        }
+        // F3 流水线：新日志行追加到「编译输出」面板；运行态跃变或在跑时刷新阶段状态文本。
+        if let Some(tail) = pipeline::snapshot_tail() {
+            self.append_output_block(&tail);
+        }
+        let pl_running = pipeline::is_running();
+        if pl_running != self.pipeline_running || pl_running {
+            self.pipeline_running = pl_running;
+            let text = format!("{}：{}", pipeline::stage().label(), pipeline::message());
+            if text != self.pipeline_status {
+                self.pipeline_status = text;
+            }
+        }
+        // F4 截屏：取回后台新写的临时 PNG 路径→写绑定字段刷新 Image；轮询开启时按 ≥1s 节流自动采。
+        if let Some(path) = screenshot::take_pending() {
+            self.screenshot_path = path;
+            self.shot_hint = "已刷新截屏".to_string();
+        }
+        if self.shot_polling {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if now > self.shot_last_secs {
+                self.capture_shot();
+            }
         }
         // 采集状态文案：仅当运行态/序列号/tag 变化时才重算并写字段（Phase 6 空闲早退，
         // 避免每帧 format! 与无条件写字段触发绑定重放/重绘）。
@@ -729,18 +1023,49 @@ impl WorkbenchView {
     }
     #[callback]
     async fn on_build(&mut self) {
-        self.status_label = "构建：调用 cargo build（后续阶段接入真实构建）".to_string();
-        self.push_output("构建请求已记录（当前为占位，未执行 cargo）");
+        self.start_pipeline(pipeline::Mode::Full);
     }
     #[callback]
     async fn on_run(&mut self) {
-        self.status_label = "运行：调用 cargo run（后续阶段接入真实运行）".to_string();
-        self.push_output("运行请求已记录（当前为占位，未执行 cargo）");
+        self.start_pipeline(pipeline::Mode::Deploy);
     }
     #[callback]
     async fn on_stop(&mut self) {
-        self.status_label = "停止运行（占位）".to_string();
-        self.push_output("停止请求已记录（占位）");
+        if pipeline::is_running() {
+            pipeline::cancel();
+            self.status_label = "已请求停止流水线（下个输出/步边界收尾）…".to_string();
+            self.push_output("已请求停止流水线");
+        } else {
+            self.status_label = "当前无运行中的流水线".to_string();
+        }
+    }
+
+    /// F3 crate 名 Input `@confirm` 存值（打包目标 crate）。
+    #[callback]
+    async fn cb_crate_pkg(&mut self, event: &Event) {
+        self.crate_pkg = event.text();
+    }
+
+    /// F3 屏幕方向 Input `@confirm` 存值（`--orientation`）。
+    #[callback]
+    async fn cb_orientation(&mut self, event: &Event) {
+        self.orientation = event.text();
+    }
+
+    /// F4「截屏」：立即抓取选中设备一帧（exec-out screencap → 唯一命名临时 PNG → Image 缩显）。
+    #[callback]
+    async fn on_shot_refresh(&mut self) {
+        self.capture_shot();
+    }
+
+    /// F4「轮询」开关：开 = 每秒自动截一帧（近实时预览）；关 = 仅手动刷新。
+    #[callback]
+    async fn on_toggle_shot_poll(&mut self) {
+        self.shot_polling = !self.shot_polling;
+        self.shot_poll_text = if self.shot_polling { "轮询:开".to_string() } else { "轮询:关".to_string() };
+        if self.shot_polling {
+            self.capture_shot();
+        }
     }
 
     /// 退出：关闭当前窗口（复用首页 `WelcomeView::on_menu_exit` 同法）。
@@ -868,7 +1193,33 @@ impl WorkbenchView {
         self.status_label = "已刷新预览".to_string();
     }
 
-    /// 大纲节点点击：`key` 为节点路径 id，选中后展示其属性清单（编辑器为权威源，即时重解析）。
+    /// F5「独立窗口预览」：把当前 `.ui` 文档（编辑器实时文本）经框架运行期内容视图门面
+    /// 注册为一个 `Window` 根视图，再 `navigate_to_view` 据此**新开一个独立顶层窗口**只读呈现。
+    /// 不含属性写回 / 保存（B/C 组范畴）；仅桌面/iOS 多窗口平台会真开新窗，Web 为新标签页、
+    /// Android 原地替换（平台差异由框架 `navigate_to_view` 自行解释）。
+    #[callback]
+    async fn on_open_preview(&mut self) {
+        // 仅对当前打开的 `.ui` 文档开放（非 `.ui` 时预览面板收起为 0px）。
+        if self.preview_panel_width != "320px" || self.current_code_text.trim().is_empty() {
+            self.status_label = "请先在左侧项目树选中并打开一个 `.ui` 文件".to_string();
+            return;
+        }
+        let title = if self.current_file_path.is_empty() {
+            "设计器预览".to_string()
+        } else {
+            format!("预览 · {}", project::file_name_of(&self.current_file_path))
+        };
+        let content = ensure_window_root(&self.current_code_text, &title);
+        // 唯一名穿透解析缓存：每次预览自增序号，避免复用同名命中旧内容。
+        let seq = PREVIEW_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ui_name = format!("ui/designer_preview/{}", seq);
+        global_api::register_content_view(&ui_name, &content);
+        global_api::get_instance().navigate_to_view(&ui_name);
+        self.push_output(&format!("已在新窗口打开预览：{}", title));
+        self.status_label = format!("已打开独立预览窗口：{}", title);
+    }
+
+    /// 大纲节点点击：`key` 为节点路径 id，选中后据 catalog 自动派生其属性表单（编辑器为权威源，即时重解析）。
     #[callback]
     async fn select_design_node(&mut self, key: Value, _item_value: value::ItemValue<DesignTreeNode>) {
         self.selected_path = key.as_str().unwrap_or("").to_string();
@@ -877,7 +1228,27 @@ impl WorkbenchView {
         self.refresh_outline();
     }
 
-    /// 属性名 Input `@confirm` 存值。
+    /// B3 属性行点击：`key` 为属性名（[`DesignPropRow::id`]）。点击自动表单某行 → 暂存该属性名，
+    /// 并以其当前值预填「属性值」输入框（已设值去 `—` 占位），随即可直接编辑并「应用」实时写回。
+    #[callback]
+    async fn select_prop_row(&mut self, key: Value, _item_value: value::ItemValue<DesignPropRow>) {
+        if self.selected_path.is_empty() {
+            self.status_label = "先在上方「大纲」选中一个组件".to_string();
+            return;
+        }
+        let name = key.as_str().unwrap_or("").to_string();
+        if name.is_empty() {
+            return;
+        }
+        self.prop_key = name.clone();
+        let cur = DesignCanvas::open(&self.current_code_text)
+            .attr_value(&self.selected_path, &name)
+            .unwrap_or_default();
+        self.prop_value = cur.trim().trim_matches('"').to_string();
+        self.status_label = format!("已选中属性 {name}，在下方编辑值后点「应用属性」写回");
+    }
+
+    /// 属性名 Input `@confirm` 存值（高级手填；点属性行会自动填此名）。
     #[callback]
     async fn cb_prop_key(&mut self, event: &Event) {
         self.prop_key = event.text();
@@ -888,17 +1259,18 @@ impl WorkbenchView {
         self.prop_value = event.text();
     }
 
-    /// 应用属性：对选中节点设属性 → 回写文档文本（联动编辑器）→ 重建大纲 + 预览。
+    /// 应用属性：对选中节点设属性 → 回写文档文本（联动编辑器）→ 重建大纲 + 属性表单 + 预览。
+    /// 属性名取自「点选自动表单行」存下的 `prop_key`（也兼容手填）；值取自「属性值」输入框。
     #[callback]
     async fn apply_prop(&mut self) {
         if self.selected_path.is_empty() {
-            self.status_label = "先在左侧「大纲」选中一个节点".to_string();
+            self.status_label = "先在上方「大纲」选中一个节点".to_string();
             return;
         }
         let key = self.prop_key.trim().to_string();
         let value = self.prop_value.clone();
         if key.is_empty() {
-            self.status_label = "属性名不能为空".to_string();
+            self.status_label = "请点下方自动属性表单的某一行（或手填属性名）".to_string();
             return;
         }
         let mut canvas = DesignCanvas::open(&self.current_code_text);
@@ -929,5 +1301,110 @@ impl WorkbenchView {
         } else {
             self.status_label = "删除失败：目标节点不存在".to_string();
         }
+    }
+
+    /// **B2 拖拽重排**：大纲 Tree 行拖放后同步回写 AST 文档文本，重建大纲与预览。
+    ///
+    /// 校验包裹层为容器后调 `canvas.move_child(from, to)`；回写 `current_code_text` + 请求预览注入。
+    /// 事件 `source_index` = 被拖行的顶层索引（平铺 design_tree 即 root index）；
+    /// `item_index` = 插入目标位。
+    #[callback]
+    async fn on_outline_reorder(&mut self, event: &Event) {
+        let Some(from) = event.source_index else { return };
+        let to = event.item_index.unwrap_or(from);
+        if from == to {
+            return;
+        }
+        // 先检查当前文档是否为容器包裹
+        let mut canvas = DesignCanvas::open(&self.current_code_text);
+        if !canvas.is_wrapper_container() {
+            self.status_label = "重排失败：包裹层非容器，不允许拖拽重排".to_string();
+            return;
+        }
+        if canvas.move_child(from, to) {
+            self.current_code_text = canvas.save_text();
+            self.status_label = format!("已重排大纲：位置 {} → {}", from, to);
+            self.request_preview();
+        } else {
+            self.status_label = format!("重排失败：索引越界({},{})", from, to);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_effective_line_skips_comments_and_blanks() {
+        assert_eq!(first_effective_line("# c1\n# c2\n\n  Window {\n"), "Window {");
+        assert_eq!(first_effective_line("\n\n   VLayout {"), "VLayout {");
+        assert_eq!(first_effective_line("# only comment\n"), "");
+    }
+
+    #[test]
+    fn ensure_window_root_wraps_non_window_and_keeps_window() {
+        // 非 Window 根 → 包裹为 Window 根（含 title/width/height），原文作为子内容保留。
+        let wrapped = ensure_window_root("VLayout {\n  Label { text: \"hi\" }\n}", "预览 · a.ui");
+        assert!(first_effective_line(&wrapped).starts_with("Window"));
+        assert!(wrapped.contains("title: \"预览 · a.ui\""));
+        assert!(wrapped.contains("VLayout {"));
+        // 已是 Window 根（即便带前导注释）→ 原样返回，不重复包裹。
+        let src = "# hdr\nWindow {\n  title: \"x\"\n}\n";
+        assert_eq!(ensure_window_root(src, "y"), src);
+    }
+
+    /// B3 门禁：属性表单行按 catalog 派生——类型标记前缀 + 「已编辑 > 专有 > 通用」排序 + 当前值回显。
+    #[test]
+    fn build_prop_rows_marks_kinds_and_orders_by_section() {
+        // 已设 width（Length）与 text（Text）；其余按专有 / 通用分组。
+        let rows = build_prop_rows("Button", |k| match k {
+            "width" => Some("120px".to_string()),
+            "text" => Some("\"按钮\"".to_string()),
+            _ => None,
+        });
+        let find = |k: &str| rows.iter().position(|r| r.id == k);
+        // 类型标记正确内嵌于展示名。
+        let text_row = rows.iter().find(|r| r.id == "text").expect("text 行存在");
+        assert!(text_row.name.contains('\u{1f170}'), "text 应带文本类型标记：{}", text_row.name);
+        assert!(text_row.name.contains("\"按钮\""), "应回显带引号原文：{}", text_row.name);
+        assert_eq!(text_row.section, "own");
+        let width_row = rows.iter().find(|r| r.id == "width").expect("width 行存在");
+        assert!(width_row.name.contains('📏'), "width 应带长度类型标记：{}", width_row.name);
+        assert!(width_row.name.contains("120px"));
+        // 排序：已编辑（text/width）应先于未设专有（icon），未设专有先于未设通用（x）。
+        assert!(find("text").unwrap() < find("icon").unwrap(), "已编辑应先于未设专有");
+        assert!(find("width").unwrap() < find("icon").unwrap(), "已编辑(width)应先于未设专有");
+        assert!(find("icon").unwrap() < find("x").unwrap(), "未设专有应先于未设通用");
+        // icon 属 Button 专有；x 属框架通用（Button 专有表无 x）。
+        assert_eq!(rows.iter().find(|r| r.id == "icon").unwrap().section, "own");
+        assert_eq!(rows.iter().find(|r| r.id == "x").unwrap().section, "universal");
+        // 空值行以 `—` 占位。
+        assert!(rows.iter().find(|r| r.id == "icon").unwrap().name.ends_with('—'));
+    }
+
+    /// B3 门禁：未知 tag 仅得通用集；别名归一到主 tag（Text→Label）后仍有其专有属性。
+    #[test]
+    fn build_prop_rows_handles_unknown_and_alias() {
+        let unknown = build_prop_rows("NoSuchWidget", |_| None);
+        assert!(!unknown.is_empty(), "未知 tag 仍应给出通用属性集");
+        assert!(unknown.iter().all(|r| r.section == "universal"));
+        // Text 为 Label 别名 → 归一后含 Label 专有 text。
+        let by_alias = build_prop_rows("Text", |_| None);
+        assert!(by_alias.iter().any(|r| r.id == "text" && r.section == "own"));
+    }
+
+    /// B3 门禁：各 AttrKind → 控件标记映射。
+    #[test]
+    fn kind_label_covers_all_kinds() {
+        use catalog::AttrKind as K;
+        assert_eq!(kind_label(K::Color), "🎨");
+        assert_eq!(kind_label(K::Length), "📏");
+        assert_eq!(kind_label(K::Number), "🔢");
+        assert_eq!(kind_label(K::Bool), "☑");
+        assert_eq!(kind_label(K::Enum), "🔽");
+        assert_eq!(kind_label(K::Url), "🔗");
+        assert_eq!(kind_label(K::Text), "🅰");
+        assert_eq!(kind_label(K::Other), "📝");
     }
 }
