@@ -80,6 +80,46 @@ Splitter {
 
 > 无 `SplitterPanel` 标签时，**每个直接子件各占一个面板**（两子件即经典左右分栏；布局容器 `VLayout`/`HLayout`/`Box` 会被展开、其子入同一面板）。面板数 ≥2 才生成分隔条；初始边界按均分（2.5→[0.5]、3→[1/3,2/3]），若声明了 `ratio` 则首条取该值。
 
+### 嵌套（S4：单控件只做单向，混排靠嵌套表达）
+
+一个 `Splitter` **只承载一个方向**（不提供「同时横竖」模式）：L 形 / T 形 / 宫格一律由**嵌套**表达——面板里再放一个 `Splitter` 即可，层数不限。内层件的几何由外层 `relayout` **级联**驱动：外层比例一变，内层按新矩形重新分配自己的面板，内层子件随之重排，不会停在宿主占位矩形上。
+
+```qml
+Splitter {                        # 外层：左右
+    width: match_parent
+    height: 360px
+    direction: horizontal
+    SplitterPanel {
+        Splitter {                # 中层：上下
+            direction: vertical
+            SplitterPanel {
+                Label { text: "A 区" width: match_parent height: 26px padding: 8px }
+            }
+            SplitterPanel {
+                Splitter {        # 里层：左右
+                    direction: horizontal
+                    SplitterPanel { Label { text: "B 区" width: match_parent height: 26px padding: 8px } }
+                    SplitterPanel { Label { text: "C 区" width: match_parent height: 26px padding: 8px } }
+                }
+            }
+        }
+    }
+    SplitterPanel {
+        Label { text: "D 区" width: match_parent height: 26px padding: 8px }
+    }
+}
+```
+
+三层各有一条分隔条，**各拖各的**：
+
+- 拖外层竖条 → 只改「A/B/C 区」与「D 区」的分界；内层边界不动，只是按新宽度重新铺满；
+- 拖中层横条 → 只改「A 区」与「B/C 区」；拖里层竖条 → 只改「B 区」与「C 区」；
+- **双击**任一条 → 只复位**那一层**的该条（各层各自持有 `default_boundaries`）。
+
+事件也按层归属：内层条拖动 / 抬起时，`@input` / `@change` 以**内层 Splitter 的 component id** 冒泡（不是外层 id），并随外层子件链逐层 `take_pending_events` 上抛，应用侧无需为嵌套额外接线。悬停高亮同样下钻——鼠标压在内层条上时提亮的是内层那条。
+
+> 可运行演示：示例应用「分割与分栏」页（`ac/divider`）底部的「S4 三层嵌套」段落。
+
 ### 上下分栏
 
 ```qml
@@ -106,6 +146,8 @@ Splitter {
 > `direction`/`ratio`/`bar-thickness`/`min-ratio`/`max-ratio`/`background-color`/`bar-color` 均支持 `{{field}}` 数据绑定，
 > View 侧可程序化回写（如复位比例、切换主题色）。`ratio` 绑定写入会自动夹取到 `[min-ratio, max-ratio]`；
 > 修改 `min-ratio`/`max-ratio` 时若与当前区间冲突会保持 `min ≤ max` 不变式并重新夹取当前比例。
+
+`SplitterPanel` 子标签支持 `min-width`（水平主轴）与 `min-height`（垂直主轴）作为面板 px 硬下限，与比例约束取更严者。两个方向的值**都会留档**：运行期用 `set_attr("direction", ...)` 改方向时，主轴下限会自动改取另一项（`min-width ↔ min-height`），无需重建。
 
 ## Splitter API
 
@@ -144,8 +186,9 @@ Splitter {
 - 分隔方向语义：`horizontal` = 左右布局（分隔条为竖线，可左右拖）；`vertical` = 上下布局（分隔条为横线，可上下拖）。
 - **容器化（S1）**：子件由 Splitter 内部持有，**不进主控件注册表**（同 Dialog/ScrollView 范式）——其 `{{}}` 绑定、`@event` 回调、List/Tree/Table 数据注入、软键盘/IME 路由均经容器穿透下钻；子件 hover 高亮暂不转发（同 Dialog）。
 - **多面板与多条（S2）**：一个 Splitter 可含 N 个面板、N−1 条分隔条（N≥2）。声明 N 个 `SplitterPanel`，或隐式令每个直接子件各占一面板。每条独立拖拽、受相邻条不交叉约束；逐面板 `min-width`（水平）/`min-height`（垂直）设 px 硬下限；**双击**任一分隔条复位其默认比例。
-- **重建不丢态**：窗口 resize 整树重建时，全部分隔条比例（边界向量）会在重建前快照、重建后回注；子件的绑定字段值经模型重放恢复（未绑定字段的路径输入等运行态不保留，同 Dialog）。
+- **重建不丢态**：窗口 resize 整树重建时，**全部**分隔条比例（边界向量）会在重建前快照、重建后回注；快照**递归覆盖嵌套层**（内层 Splitter 有自己的 id 与序）以及 ScrollView / Tab 内的 Splitter。面板子件（含嵌套孙件）中的 ScrollView / List / Tree / Table 的**滚动位置**与 Tree 展开/选中态同样纳入快照——它们不在主注册表里，但采集与回注都会逐层下钻。子件的绑定字段值经模型重放恢复（未绑定字段的路径输入等运行态不保留，同 Dialog）。
 - 悬停时分隔条变亮、拖拽时呈主题色，分隔条中部有三个指示点。
+- **嵌套/内嵌的已知边界**：面板内再嵌 Splitter 已完整支持（重排级联、各层各拖各复位、内层 `@input`·`@change` 以内层 id 冒泡、悬停下钻、比例与面板子件滚动态纳入重建快照）。仍在登记的两项：① `Tab` 页内的 Splitter 拖拽可正常进行，但**不派发** `@input`/`@change`（`Tab` 尚未做该事件冒泡）；② 悬停时分隔条不能切换成 `col-resize`/`row-resize` 光标（需平台光标 API），目前靠条色提亮与指示点表达可拖。
 - **样式主题化（S5）**：面板底色与分隔条色不再硬编码——未显式设置时分别走主题 `surface_color` / `border_color` 派生（悬停/指示点由条色朝白混色派生，拖拽态呈 `primary_color`）；可用 `background-color` / `bar-color` 覆写，`background-color` 支持渐变。
 - 有效比例始终被夹在 `[min_ratio, max_ratio]` 区间内（仅对二面板首条生效），且始终保证 `min_ratio ≤ max_ratio`；多面板时逐条受相邻条与面板 `min-width`/`min-height` 约束。
 :::

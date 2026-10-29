@@ -66,7 +66,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 布局 | `ScrollView` | 任意 | 超出可视区域滚动 | [scrollview.md](huiyu-gui/documents/scrollview.md)                 |
 | 布局 | `PathLayout` | 任意 | 子件沿路径（SVG path / 预设形状）采样分布 | [path_layout.md](huiyu-gui/documents/path_layout.md)                 |
 | 布局 | `SwipeLayout` | `Label` / `Button` | 列表行横滑揭示动作按钮（左滑删除） | [swipe_layout.md](huiyu-gui/documents/swipe_layout.md)               |
-| 布局 | `Splitter` | — | 可拖拽分隔条（`direction` / `ratio`） | [splitter.md](huiyu-gui/documents/splitter.md)                     |
+| 布局 | `Splitter` | `SplitterPanel` | 可拖拽分隔的多面板容器（N 面板 / 逐面板 px 下限 / 双击复位 / 横竖混排靠嵌套） | [splitter.md](huiyu-gui/documents/splitter.md)                     |
 | 布局 | `Tab` | `TabPage` | 选项卡 | [tab.md](huiyu-gui/documents/tab.md)                               |
 | 布局 | `Form` | `FormItem` | 标签布局与校验 | [form.md](huiyu-gui/documents/form.md)                             |
 | 表单 | `Input` | — | 单行文本输入 | [input.md](huiyu-gui/documents/input.md)                           |
@@ -1496,6 +1496,9 @@ async fn on_global_prog(&mut self, event: &Event) {
 > 自理实现（走注册表 `dragging_widget_id` 快速路径）；DnD 则是**源—落点**语义（走独立的 `DragCoordinator` 会话总线）。
 > 两套集合互不相交、并存零冲突——组件既可被 DnD 声明为源/落点，也可保留自身自理拖拽逻辑。
 
+> **两种读法**：6.11.1–6.11.8 是**用法 + 各批交付明细**（急着用看这几节就够）；要把 DnD 当**可扩展子系统**读
+> （四层职责边界、钩子族全表、改代码前必须自查的 10 条不变式、新增「可拖 / 可落」组件的四步），直接读 **§6.11.9**。
+
 #### 6.11.1 事件族与时序语义
 
 | 事件 | 触发时机 | 路由对象（`event.widget_id`） | `value` |
@@ -1766,6 +1769,72 @@ Drop 目标；把内容拖出到 OS 不做。
 - 朝向约束：竖排 `VLayout` 条带只在 `Left ⇄ Right` 之间保持观感，拖到 `Top/Bottom` 需配套横排朝向的 `.ui`
   （`HLayout` + `height: match_parent`）；框架侧四边停靠均已接通。
 
+#### 6.11.9 DnD 地基（分层 / 钩子族全表 / 不变式 / 扩展指南）
+
+6.11.1–6.11.8 讲「怎么用」与各批交付明细；本节把 DnD 当作**可扩展子系统**描述：由哪几层构成、每层只允许做什么、
+新增一个「可拖 / 可落」组件必须满足什么契约。**接入新组件前先读本节**，再回头看 6.11.5 的命中细则。
+
+**四层结构（依赖单向向下，下层不认识上层）**
+
+| 层 | 源码 | 职责 | 依赖边界 |
+|----|------|------|----------|
+| **L0 会话状态机** | `event/drag.rs::DragCoordinator` | 只有 `Idle/Pending/Active` 三态、`DRAG_THRESHOLD_PX=4.0` 阈值、源 id 与行载荷透传，产出四个 DnD 事件 | 不碰渲染、不碰 widget，可独立单测（`event::drag` 自带时序测） |
+| **L1 注册表总线** | `widget_trait.rs::WidgetRegistry`（`drag` / `draggable_ids` / `drop_target_ids` / `layer_handles`） | 能力位登记、四挂点驱动、源/落点/行级命中解析、容器下钻与坐标折算、Overlay 视觉（幽灵影像 + 插入指示线）、两个收尾队列 | 只调 L0 与 L2 钩子，不写业务语义 |
+| **L2 组件能力协议** | `widget_trait.rs::Widget` 的 `dnd_*` / `drag_*` / `hit_drag_item` 等钩子 | 组件自述「我能不能被拖、能不能接落、这一项怎么接待」；**默认全部关死** | 只读写自身字段 |
+| **L3 应用编排** | 视图 `#[callback]`、`View::reorder_field_items`、`persistent_layer::apply_layer_drag` | 跨组件放置语义、模型回写、常驻层换锚重排 | 消费 L1 的事件与队列 |
+
+这套分层是硬约束：**L1 不许认识具体控件类型**（只按下钻钩子寻址），**L0 不许持有 widget**，
+组件差异全部收敛在 L2 的默认空实现里——这也是 B4 能给四个文本控件接线而**不改任何总线签名**的原因。
+
+**钩子族全表**（`impl Widget`，除注明外默认值即「不参与」）
+
+| 组 | 钩子 | 默认 | 语义与当前覆写者 |
+|----|------|------|------------------|
+| 源识别 | `hit_drag_item(x,y)` | `None` | 命中第几项：`(行索引, 显示文本, 屏幕矩形)`；List/Tree/Table/Tab |
+| 源识别 | `drag_item_any(index)` | `None` | 该项完整数据（类型擦除，可 downcast 回原结构体）；同上 |
+| 源识别 | `dnd_requires_item_source()` | `false` | `true`=**只有命中具体项才进 Pending**（否则整块组件都算拖拽源）；四个文本控件 |
+| 落点识别 | `drop_index_at(x,y)` | `None` | 该坐标对应的插入位（`0..=count`）；List/Tree/Table/Tab |
+| 落点识别 | `drag_insert_rect(index)` | `None` | 插入指示线矩形（组件自身坐标，总线换算到屏幕绘在 Overlay） |
+| 落点识别 | `drag_edge_scroll(x,y)` | `false` | 命中上/下（或左/右）边缘带时步进滚动一小格并需重绘；可滚动落点 |
+| 容器下钻 | `has_drag_inner()` / `drag_inner_hit(x,y)` | `false` / `None` | 交出**命中的内部子件**与内容空间偏移 `(dx,dy)`；ScrollView / Tab |
+| 容器下钻 | `dnd_inner_find(id)` | `None` | **按 id** 取内部子件（C0：内层子件不进主注册表，故能力位与寻址都靠它） |
+| 同源接管 | `dnd_self_target_default()` | `false` | `true`=写了 `draggable` 就默认也是自身落点；List/Tree/Table/Tab |
+| 同源接管 | `owns_drag_drop_zone(x,y)` | `false` | `true`=该坐标由源容器独占（防内层 drop-target 抢走）；Tab 四缘分屏 |
+| 同源接管 | `dnd_set_preview` / `dnd_clear_preview` | `false` | 拖拽悬停期登记/清除预览意图（四缘高亮）；Tab |
+| 同源接管 | `dnd_auto_drop(src_index,x,y)` | `Ignored` | 同源落地就地处理，返回 `DndAuto::{Ignored, Reordered{from,to}, Restructured}` |
+| 文字 | `dnd_accepts_text()` / `dnd_insert_text(text,x,y)` | `false` | 接收文字选区并在落点光标处插入；**四个文本控件**（只读保护在 `dnd_insert_text` 内部判，不靠能力位） |
+| text 语义 | `dnd_text_snapshot()` | `None` | 落地改文后的**全文快照**，总线据此在 `@drop` 之后补发 `@input` |
+| 常驻层 | DSL `layer-dock` / `layer-strip` | — | 不走 `Widget` 钩子：工厂直接登记进 `layer_handles`，收尾排 `LayerDragRequest` |
+
+**不变式（改 DnD 相关代码前逐条自查）**
+
+1. **新钩子必须默认关死**（`Ignored` / `false` / `None`）——这是「新增能力零回归」的唯一保障，B1/B2/B4/C0 全部照此落地。
+2. **`@drop` 与 `@dragend` 互斥**；但同源接管命中（`takeover.is_some()`）也算「合法释放」，故零 DSL 的自身重排也能走到 `Drop` 分支。
+3. **坐标一律窗口逻辑像素绝对坐标**；唯一例外是下钻：内层子件自身的空间坐标 = 窗口坐标 **+** `(dx,dy)`（ScrollView 取滚动偏移，Tab 取内容区偏移），漏加就整条落点偏一个滚动量。
+4. **同源判定用指针相等**（`Arc::ptr_eq`，兜底 `hid == t && src == Some(t)`），不是 id 相等——内层子件与顶层容器的 id 不同名域。
+5. **插入位是「移除前」口径**：`to = if insert > from { insert - 1 } else { insert }`，越界或 `to == from` 视为未变化。按下标存储的选中/悬停/勾选态必须同映射位移（`dnd_mapped_index`）。
+6. **总线钩子不给 `render`**：凡需字宽/行高的一切反算，一律在**渲染期**缓存标量（`TextArea.cached_layout` / `RichEditor.dnd_positions` / `Input.dnd_char_x` / `Code.dnd_geom`），交互期纯读缓存——故拖拽命中要求该控件**至少渲染过一帧**。
+7. **标脏归组件**：钩子返回 `true` 表示「我改了，需要重绘」；结构性变化由总线追加 `needs_full_render`。禁止在钩子里自行 `request_redraw`。
+8. **锁与 await**：注册表锁内只做同步钩子调用；跨 `await` 的回写（模型、常驻层重排）先 `take_dnd_reorder()` / `take_dnd_layer()` **收集出队**，跳出循环后再执行，守 `VIEW_REGISTRY → view(AsyncMutex) → widget_registry(std Mutex)` 锁序。
+9. **能力位双路径**：静态字面量与运行期 `{{field}}` 都必须接（§11.3 铁律）；C0 之后登记沿 `children` 递归（`register_dnd_caps_tree` 与主递归共用 `apply_dnd_caps` 同一口径，不升第二套判断）。
+10. **模型回写只覆盖 `Vec<T>`**：`reorder_view_bound_items` 经 `#[view]` 宏生成的回写臂生效，单值字段/Select `options` 拿不到，改了也会被下次数据同步盖回。
+
+**接入一个新组件：四步**
+
+1. **先问能不能零代码**：只要「整块可拖 / 整块可落」，组件侧一行不改——DSL 写 `draggable: true` / `drop-target: true` 即可（能力位是注册表级的）。
+2. **要行级/文字/结构语义才写钩子**：在 `impl Widget for Xxx` 里覆写上表对应项，**严格保持未命中即返回默认值**（不 panic、不改内部状态）。同源就地处理只做 `dnd_auto_drop`，跨组件语义一律留给应用侧 `@drop`。
+3. **补几何缓存**（若需要坐标反算）：在 `render` 里把字宽/行高/内容原点存进 `RefCell` 缓存，交互期只读；不要改总线签名去要 `render`。
+4. **补无头测 + 回归**：用 `WidgetRegistry` 直接驱动「按下 → 越阈值移动 → 抬起」并断言事件序列与载荷（不复用真实鼠标链）。既有测试基座：
+   `widget_trait.rs::dnd_bus_tests`（总线四挂点/落点路由/能力位翻转/行级端到端/插入线与边缘滚动几何）、
+   `widget_trait.rs::dnd_takeover_tests`（同源接管与模型回写入队）、
+   `widget_factory.rs::dnd_caps_tree_tests`（C0 内层能力位与 `layer-dock` 登记）、
+   `event/drag.rs` 的时序测（阈值边界/取消路径）。改完必跑 `cargo test -p huiyu-gui-core --lib`。
+
+**给应用侧的两条捷径**
+
+- **收尾队列**：`take_dnd_reorder() -> Option<(源 id, from, to)>`（同源重排回写模型）、`take_dnd_layer() -> Option<LayerDragRequest>`（常驻层换锚/改厚），二者都是「取出即清」，漏取会留到下一次抬起。
+- **数据取法**：`event.item_data_any` 优先 downcast 回原结构体，退化用 `event.source_index` 索引模型，两者都不可得（如 OS 文件落在应用内落点）就静默忽略，不要误当业务数据。
+
 ---
 
 ## 7. 布局系统
@@ -1819,19 +1888,41 @@ ScrollView {
 - 直接子节点会被自动包装为一个 `VLayout`（`space` 用作垂直间距）。
 - 内容超出可视区域时在窗口边缘出现滚动条；支持双向（纵向 + 横向）滚动与嵌套 ScrollView。
 
-### 7.4 `Splitter`（可拖拽分隔）
+### 7.4 `Splitter`（可拖拽分隔的多面板容器）
+
+一个 `Splitter` 承载 **N 个面板 + N−1 条可拖拽分隔条**。面板用 `SplitterPanel` 显式声明（每个 `SplitterPanel` = 一个面板，其子节点为该面板内容）；未写 `SplitterPanel` 时**每个直接子件各占一个面板**。
 
 ```qml
 Splitter {
     width: match_parent
-    height: 160px
-    direction: horizontal   # horizontal / vertical（注意是 direction，不是 orientation）
-    ratio: 0.5              # 初始分隔比例 0.0~1.0
+    height: 420px
+    direction: horizontal   # horizontal（左右，条竖直）/ vertical（上下，条水平）；注意是 direction，不是 orientation
+    ratio: {{split_ratio}}  # 首条初始比例 0.0~1.0（多面板时其余条按均分）
     bar-thickness: 6
-    min-ratio: 0.2
+    min-ratio: 0.2          # 左/上侧比例下限（与面板 px 下限取更严者）
     max-ratio: 0.8
+
+    SplitterPanel { min-width: 120px
+        Tree { width: match_parent; height: match_parent data: {{tree}} }
+    }
+    SplitterPanel { min-width: 160px
+        List { width: match_parent; height: match_parent data: {{items}} @select: "on_item_select" }
+    }
+    SplitterPanel {
+        TextArea { width: match_parent; height: match_parent text: {{body}} @input: "on_body_input" }
+    }
 }
 ```
+
+- **面板内子件按竖排堆叠**：带 `height: Npx` 的子件先占定高，其余按 `weight`（默认 1）分剩余高度，宽度铺满面板；拖条时子件随面板矩形实时重排。
+- **两类尺寸约束并存**：`min-ratio`/`max-ratio` 是比例约束，`SplitterPanel` 的 `min-width`（水平主轴）/`min-height`（垂直主轴）是 px 硬下限，取更严者。两个方向的值都留档，运行期 `set_attr(id, "direction", ...)` 改方向会自动换用另一项，无需重建。
+- **双击任一条** → 只把那条复位到默认比例（各条各自持有默认快照）。
+- **事件**：拖条过程发 `@input`、抬起发 `@change`，值 = **被拖那条**的比例（比例未变不发）；内嵌 Splitter 拖条时以**内层 component id** 冒泡，`take_pending_events()` 逐层上抛，应用侧不必为嵌套额外接线。面板内子件的 `@click` / `@input` / `@change` 同样由容器冒泡派发。
+- **横竖混排靠嵌套**：单控件只做单向，L 形 / T 形 / 宫格在面板里再放一个 `Splitter`，外层 `relayout` 级联驱动内层重排，各层各拖各的、各层各自双击复位。
+- **重建不丢态**：面板子件不在主 `widgets` 表内，故滚动位置 / `Tree` 展开态 / 嵌套分隔比例的快照采集与回注都**递归下钻** `Splitter` 面板（resize / 热重载后位置仍在，见 §7.6）；子件可按 id 跨层寻址（`find_widget_by_id` 深钻），数据绑定与 `set_widget_attr` 正常下达。
+- 配色：`background-color` 未设走主题 `surface_color`，`bar-color` 未设走主题 `border_color`，二者均可覆写。
+
+> 属性 / API / N 面板 / 嵌套 / 重建语义完整说明见 [splitter.md](huiyu-gui/documents/splitter.md)；可运行演示见示例应用「分割与分栏」页（`ac/divider`，含 S2 多面板与 S4 三层嵌套两段落）。
 
 ### 7.5 `Tab`（选项卡）
 
@@ -1868,7 +1959,7 @@ Tab {
 > - **有滚动能力但无可见滚动条**：`Cascader`（面板内容支持滚轮滚动，不绘滑块）；`Input` 仅为光标/文本视口位移，不属滚动条范畴。
 > - 判断组件是否需要再包 `ScrollView`：上表组件自身已处理溢出，直接给定高度即可；**不在表内**的组件（如长 `VLayout`、图片集）需要滚动时才包 `ScrollView`。
 > - 滚动条底色与窗口/容器主题无关（是组件内部逻辑），若需自定义颜色可改 `theme.list_scrollbar_color`（对 List/Tree/Table/Select/TreeSelect 生效）。
-> - **滚动位置在整树重建（resize / reload / 热重载）后保留，纵横两轴均覆盖**：`get_all_scroll_offsets()` 采集 `(组件 id, 纵向偏移, 横向偏移)`，`restore_scroll_offsets()` 在数据回填后回注（`WidgetFactory::build_widgets_for_view_sync`）。对应恢复入口：`ScrollView::restore_scroll_offset[_x]`（须先 `prepare_layout`）、`Table::restore_scroll_offset[_x]`、`Tab::restore_strip_scroll`（标签条横向）；List/Tree 无横向溢出能力。新增可滚轴时必须同步扩展该三元组，否则表现为「窗口一最大化就弹回起始位置」。
+> - **滚动位置在整树重建（resize / reload / 热重载）后保留，纵横两轴均覆盖**：`get_all_scroll_offsets()` 采集 `(组件 id, 纵向偏移, 横向偏移)`，`restore_scroll_offsets()` 在数据回填后回注（`WidgetFactory::build_widgets_for_view_sync`）。对应恢复入口：`ScrollView::restore_scroll_offset[_x]`（须先 `prepare_layout`）、`Table::restore_scroll_offset[_x]`、`Tab::restore_strip_scroll`（标签条横向）；List/Tree 无横向溢出能力。采集与回注均**递归下钻** `ScrollView` / `Tab` / `Splitter` 的内部子件（这些子件不在主 `widgets` 表内），故分隔面板里的 List/Tree 滚动位置、Tab 页内的滚动件同样跨重建保留；`Tree` 展开态（`get_all_tree_states`）与 `Splitter` 分隔比例（`get_all_splitter_ratios`）走同一套下钻口径。新增可滚轴时必须同步扩展该三元组，否则表现为「窗口一最大化就弹回起始位置」。
 
 ---
 
@@ -2612,6 +2703,10 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
 | ④ 事件命中 | `widget_trait.rs` 的 `WidgetRegistry` 鼠标处理链 | 新增 downcast 分支：改状态 → 标脏 → 推 `Event` |
 | ⑤ 文档（可选） | `huiyu-gui/documents/led.md` + 本文 §2.1 索引表 | 补组件分文档与总索引行 |
 
+> 让新组件**可被拖起 / 作为落点 / 接行级或文字载荷**不在本章范围内：按 §6.11.9「接入一个新组件：四步」走——
+> 能零代码就不改组件（`draggable` / `drop-target` 是注册表级能力位），确需语义才覆写 `dnd_*` / `drag_*` 钩子，
+> 且**新钩子必须默认关死**（`None` / `false` / `Ignored`）。
+
 ### 11.2 组件本体与渲染
 
 ```rust
@@ -2866,6 +2961,7 @@ impl DemoView {
   四个文本控件（TextArea/RichEditor/Input/Code）的文字选区拖拽（B 组）、容器内层子件能力位登记 +
   设计器组件箱拖入画布 + 项目树拖入标签条 + 可停靠面板把手（C 组）**已交付**；
   余下 B1/B2/B3 残余（拖出窗口成浮窗、Tree 改层级、拖出到 OS）与 C2 残余（拖到内容区四缘分屏打开，需编辑区容器化）待推（见 §6.11.5）；
+  分层边界与扩展指南（钩子族全表 / 10 条不变式 / 新增组件的四步）见 §6.11.9；
   详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [拖拽与放置 dragDrop](huiyu-gui/documents/drag_drop.md)
 - **M16 · Splitter 容器化与多面板分隔（P2，进行中）**：Splitter 容纳真实子面板（现为硬编码
   背景矩形）、N 面板 N−1 条拖拽条与 px/比例双约束、拖拽 `@input`/抬起 `@change` 事件与

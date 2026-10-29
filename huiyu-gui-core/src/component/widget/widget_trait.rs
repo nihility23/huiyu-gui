@@ -8728,6 +8728,16 @@ impl WidgetRegistry {
             }
             return;
         }
+        // M16·S6：Splitter 自身无滚动，但面板子件会有（ScrollView/List/Tree/Table），
+        // 且它们不在主注册表里——不逐面板下钻，resize 重建后这些子件的滚动位置全部弹回起点。
+        if let Some(splitter) = widget.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+            for (iid, iwp) in splitter.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_scroll_offsets(&**iw, iid, out);
+                }
+            }
+            return;
+        }
         // (纵向, 横向)：List/Tree 无横向溢出能力，第二项恒为 0
         let (offset, offset_x) = if let Some(list) = widget.as_any().downcast_ref::<crate::component::widget::list::List>() {
             (list.scroll_offset, 0.0)
@@ -8756,19 +8766,48 @@ impl WidgetRegistry {
         }
     }
 
-    /// M16·S1/S2：重建前快照各 Splitter 的运行期分隔边界（全部分隔条，顶层组件）。
+    /// M16·S1/S2：重建前快照各 Splitter 的运行期分隔边界（全部分隔条）。
     /// 整树重建后新实例复位为 DSL 声明值，拖定比例不回注则最大化/resize 后面板比例丢失。
     /// `boundaries` 为各条中心比例（长度 = 分隔条数）。
+    ///
+    /// M16·S6：递归下钻——S4 起面板内可再嵌 Splitter（内层件不在顶层 `widgets` 里），
+    /// 只扫顶层则嵌套件的比例在 resize 后丢失；ScrollView/Tab 内的 Splitter 同此一并覆盖。
     pub fn get_all_splitter_ratios(&self) -> Vec<(u64, Vec<f32>)> {
         let mut result = Vec::new();
         for (id, widget_ptr) in &self.widgets {
             if let Ok(w) = widget_ptr.lock() {
-                if let Some(sp) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
-                    result.push((*id, sp.boundaries.clone()));
-                }
+                Self::collect_splitter_ratios(&**w, *id, &mut result);
             }
         }
         result
+    }
+
+    /// 单组件分隔边界收集（递归下钻 Splitter / ScrollView / TabControl 的内部子件）
+    fn collect_splitter_ratios(widget: &dyn Widget, id: u64, out: &mut Vec<(u64, Vec<f32>)>) {
+        if let Some(sp) = widget.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+            out.push((id, sp.boundaries.clone()));
+            for (iid, iwp) in sp.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_splitter_ratios(&**iw, iid, out);
+                }
+            }
+            return;
+        }
+        if let Some(scroll) = widget.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+            for (iid, iwp) in scroll.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_splitter_ratios(&**iw, iid, out);
+                }
+            }
+            return;
+        }
+        if let Some(tab) = widget.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+            for (iid, iwp) in tab.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_splitter_ratios(&**iw, iid, out);
+                }
+            }
+        }
     }
 
     /// M16·S1/S2：重建后回注 Splitter 分隔边界。set_boundaries 逐条夹取并 relayout
@@ -8787,7 +8826,45 @@ impl WidgetRegistry {
                 }
             }
         }
+        // M16·S6：嵌套 Splitter 不在顶层 widgets 里，需经宿主容器下钻寻址
+        //（内部子件不在脏区体系内，改比例后要整帧重绘才能体现新分隔）
+        if let Some(inner_widget) = self.find_nested_widget(widget_id) {
+            if let Ok(mut iw) = inner_widget.lock() {
+                if let Some(sp) = iw.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    let changed = sp.boundaries.len() == boundaries.len()
+                        && sp.boundaries.iter().zip(boundaries).any(|(a, b)| (a - b).abs() > 1e-4);
+                    if changed {
+                        sp.set_boundaries(boundaries);
+                        self.needs_full_render = true;
+                        return true;
+                    }
+                }
+            }
+        }
         false
+    }
+
+    /// 在「容器内部子件」中按 id 查 widget：顶层 `widgets` 未命中时，依次下钻
+    /// ScrollView / TabControl / Splitter（三者都持有不进主注册表的内部子件）。
+    /// 供重建态回注家族（滚动偏移 / Tree 展开态 / 分隔边界）共用。
+    fn find_nested_widget(&self, widget_id: u64) -> Option<WidgetPtr> {
+        for widget_ptr in self.widgets.values() {
+            if let Ok(w) = widget_ptr.lock() {
+                let found = if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                    scroll.find_widget_by_id(widget_id)
+                } else if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    tab.find_widget_by_id(widget_id)
+                } else if let Some(sp) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    sp.find_widget_by_id(widget_id)
+                } else {
+                    None
+                };
+                if found.is_some() {
+                    return found;
+                }
+            }
+        }
+        None
     }
 
     /// 按 id 写入滚动偏移：先查顶层 widgets，未命中再下钻 ScrollView 内部缓存
@@ -8823,6 +8900,23 @@ impl WidgetRegistry {
             if let Ok(w) = widget_ptr.lock() {
                 if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
                     if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
+                        drop(w);
+                        if let Ok(mut inner_w) = inner_widget.lock() {
+                            if Self::apply_scroll_offset(&mut **inner_w, offset, offset_x) {
+                                self.needs_full_render = true;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+        }
+        // M16·S6：最后下钻 Splitter 面板子件（`find_widget_by_id` 已递归，嵌套面板一并覆盖）
+        for (_, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
                         drop(w);
                         if let Ok(mut inner_w) = inner_widget.lock() {
                             if Self::apply_scroll_offset(&mut **inner_w, offset, offset_x) {
@@ -8883,7 +8977,7 @@ impl WidgetRegistry {
         result
     }
 
-    /// 单组件 Tree 状态收集（递归下钻 ScrollView/TabControl 内部）
+    /// 单组件 Tree 状态收集（递归下钻 ScrollView/TabControl/Splitter 内部）
     fn collect_tree_states(widget: &dyn Widget, id: u64, out: &mut Vec<(u64, Vec<Vec<usize>>, Option<Vec<usize>>)>) {
         if let Some(tree) = widget.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
             out.push((id, tree.collect_expanded_paths(), tree.get_selected_path().map(|p| p.to_vec())));
@@ -8903,6 +8997,15 @@ impl WidgetRegistry {
                     Self::collect_tree_states(&**iw, iid, out);
                 }
             }
+            return;
+        }
+        // M16·S6：Splitter 面板子件（含嵌套 Splitter）同样按 id 快照 Tree 展开/选中态
+        if let Some(splitter) = widget.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+            for (iid, iwp) in splitter.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_tree_states(&**iw, iid, out);
+                }
+            }
         }
     }
 
@@ -8917,7 +9020,8 @@ impl WidgetRegistry {
         }
     }
 
-    /// 按 id 写回 Tree 展开/选中态：先查顶层 widgets，未命中再下钻 ScrollView/TabControl 内部缓存
+    /// 按 id 写回 Tree 展开/选中态：先查顶层 widgets，未命中再经 `find_nested_widget`
+    /// 下钻 ScrollView/TabControl/Splitter 内部缓存。
     fn apply_tree_state_by_id(&mut self, widget_id: u64, expanded: &[Vec<usize>], selected: &Option<Vec<usize>>) -> bool {
         if let Some(widget_ptr) = self.widgets.get(&widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
@@ -8929,27 +9033,14 @@ impl WidgetRegistry {
                 }
             }
         }
-        for (_, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                let inner = if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                    scroll.find_widget_by_id(widget_id)
-                } else if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    tab.find_widget_by_id(widget_id)
-                } else {
-                    None
-                };
-                if let Some(inner_widget) = inner {
-                    drop(w);
-                    if let Ok(mut iw) = inner_widget.lock() {
-                        if let Some(tree) = iw.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                            tree.restore_expanded_paths(expanded);
-                            tree.restore_selected_path(selected);
-                            // 内部子组件不在脏区体系内，需整帧重绘才能体现展开/选中变化
-                            self.needs_full_render = true;
-                            return true;
-                        }
-                    }
-                    return false;
+        if let Some(inner_widget) = self.find_nested_widget(widget_id) {
+            if let Ok(mut iw) = inner_widget.lock() {
+                if let Some(tree) = iw.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    tree.restore_expanded_paths(expanded);
+                    tree.restore_selected_path(selected);
+                    // 内部子组件不在脏区体系内，需整帧重绘才能体现展开/选中变化
+                    self.needs_full_render = true;
+                    return true;
                 }
             }
         }
