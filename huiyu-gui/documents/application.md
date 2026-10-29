@@ -84,6 +84,22 @@ global_api::get_instance().navigate_to_view_in_place("ac/launcher"); // 强制�
 - **无背景透明组件**（如 Label）在增量下会与上一帧叠印成乱码，此类场景走全量。
 - 走 `request_redraw`（全量）刷新某画布前，须先对其 `clear_damage_rects`（或 `global_api::clear_canvas_damage_rects`）复位，否则整帧清空后脏子区外会留白。
 
+### 4.1 渲染分辨率封顶（`render-scale`）
+
+高分屏（Retina 2×）下软光栅后端按物理像素绘制，像素数是逻辑的 4 倍。`render-scale` 让**渲染面**按比例缩小、再由渲染层最近邻上采样铺满**呈现面**（呈现面恒为 OS 物理尺寸），光栅与拷贝成本按 `r²` 下降，代价是边缘与文字变软。
+
+| 入口 | 签名 | 说明 |
+|------|------|------|
+| `.ui` 根 `Window` 属性 | `render-scale: 0.5`（或 `50%`） | 该窗口启动档位，合法区间 `(0, 4]`，越界仅告警并退回 `1.0`。**`.ui` 由 `#[view]` 宏编译期内嵌，改档位必须重新构建才生效**。 |
+| `set_current_window_render_scale` | `pub fn set_current_window_render_scale(scale: f32)`（`global_api`） | 运行期调整当前活跃窗口，立即重建渲染面并重绘。 |
+| `set_window_render_scale` | `pub fn set_window_render_scale(window_id: u64, scale: f32)`（`global_api`） | 运行期调整指定窗口。 |
+
+契约要点：
+- `1.0` 与旧行为逐位一致（零回归）；`0.5` 在 2160×1440 Retina 上实测首帧 present 126ms → 50ms（约 2.5×）。
+- 窗口 `Resized` / 跨屏 `ScaleFactorChanged` 会重新计算，档位在窗口生命周期内保持，不会被打回物理分辨率。
+- 文本 shaping 与字形缓存的开销与渲染面分辨率无关，低档位下这部分占比会上升（见 Roadmap M19 的 T0 分相表）。
+- 触摸/鼠标坐标不受影响：命中测试与布局仍用逻辑坐标，只有光栅面被封顶。
+
 ## 5. 局部更新（插槽）
 
 | 方法 | 签名 | 说明 |

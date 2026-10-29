@@ -23,3 +23,16 @@ tracing = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }
 huiyu-gui-common = { workspace = true }
+
+[features]
+# M19·T3⑥ 桌面行带并行光栅化。**默认关闭**：它按 CPU 核数把画布切横带并行绘制，
+# 收益随窗口高度与图元数增长（大窗口 + 长列表最佳），小窗口/图元稀少时线程调度开销
+# 会吃掉收益。开启方式：`cargo build --release -p huiyu-gui-example --features hy-par-raster`。
+# 运行时仍受 `par_raster_wanted()` 的条件与 `HYGUI_PAR_RASTER` 环境变量二次约束
+# （`HYGUI_PAR_RASTER=0` 可临时关掉对照实测）。
+hy-par-raster = []
+
+# wasm 下 std::time::Instant 调用即 panic（Web 软渲回退也走本 crate 的 render_to_buffer
+# 分相计时），与 core::common::time_compat 同法换 web-time；原生目标不受影响。
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = "1.1"

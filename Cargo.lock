@@ -2410,6 +2410,7 @@ dependencies = [
  "swash",
  "tiny-skia 0.12.0",
  "tracing",
+ "web-time",
 ]
 
 [[package]]

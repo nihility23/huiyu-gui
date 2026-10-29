@@ -271,11 +271,26 @@ flowchart TD
 | Web（soft 回退） | tiny-skia CPU | `WebCanvasSurface`（platform-web） | 常驻 `ImageData` 原位写入 + 逐脏矩形 `putImageData` | `present_rgba` 零拷贝取帧；需 `--no-default-features --features soft` |
 | iOS | tiny-skia CPU | `MetalSurface`（platform-ios） | `CAMetalLayer` drawable 整幅上传 | softbuffer 无 iOS 后端；drawable 池化拿不到脏区收益 |
 
-**Web 高分屏封顶开关**：core `Window` 另有 `render_scale`（与 `scale_factor` 分离）——渲染缓冲尺寸
-= 物理尺寸 × `render_scale`，输入坐标换算仍用真 `scale_factor`。桌面/Android/iOS 恒为 `1.0`；Web 由
-`web_render_scale(dpr)` 求值，上限常量 `WEB_RENDER_SCALE_CAP`（`huiyu-gui-platform-web/src/handler.rs`）
-现为 `f32::MAX` = **不降采样**（降采样会让高分屏文字发虚，而卡顿主因已由逐脏矩形上传解决）；
-日后要再省 CPU，把它调低（如 `1.5`）即可。
+**渲染分辨率封顶（`render_scale`）**：core `Window` 另持 `render_scale`（与 `scale_factor` 分离），
+把二者拆成两面——**呈现面恒为 OS 物理尺寸**，**渲染面 = 物理尺寸 × `render_scale`**，设备缩放用
+`scale_factor × render_scale`；渲染完由光栅器在拷入呈现缓冲时**最近邻上采样**铺满
+（`supports_upscale_output` + `set_output_size`，默认实现为不支持的降级＝按渲染面尺寸呈现）。
+光栅与拷贝像素数按 `r²` 下降。输入坐标换算
+仍用真 `scale_factor`，命中测试与布局不受影响。档位来源：`.ui` 根 `Window` 的 `render-scale` 属性、
+`global_api::set_current_window_render_scale` / `set_window_render_scale`；Web 另由 `web_render_scale(dpr)`
+求值，上限常量 `WEB_RENDER_SCALE_CAP`（`huiyu-gui-platform-web/src/handler.rs`）现为 `f32::MAX` = **不降采样**
+（降采样会让高分屏文字发虚，而卡顿主因已由逐脏矩形上传解决）。
+
+> **为什么不是「缩小呈现面让合成器拉伸」？** softbuffer 0.4 两个桌面后端都不做缩放：mac `cg.rs` 用
+> `kCAGravityTopLeft` 1:1 贴图、win32 用 `Gdi::BitBlt(SRCCOPY)` 同坐标拷贝，呈现面小于表面时画面只占左上角。
+> 故缩放必须由我们能控制的拷贝段（GPU 后端的 blit）完成，而非依赖合成器。
+>
+> **坑：OS 事件会把封顶抹掉。** 每次 `WindowEvent::Resized` 都要走
+> `Window::sync_surface_transition()`（macOS 启动即发一次 `Resized`），它与 `resize_surface` 必须共用
+> `scaled_render_size()` / `render_device_scale()` 两个助手，否则档位被整体还原回物理 2×。
+>
+> **坑：`.ui` 是编译期内嵌的。** `#[view]` 宏生成 `include_str!("../assets/ui/{name}.ui")`，
+> 运行期改 `.ui` 再跑同一个二进制毫无影响——调档位必须重新构建才能测量。
 
 > **为什么 `3d` 是桌面专属？** wgpu 本身跨平台（Vulkan/Metal/DX12/WebGPU），GPU 直出路径
 > 桌面与 Web 均已接通；`3d`（Scene3D 组件 + render3d）受 `glam`/`gltf` 的桌面 target 声明
@@ -324,13 +339,97 @@ flowchart TD
 变化，`draw_shape` 在**压入时**就把栈上全部矩形的**交集**烘焙进图元属性——嵌套容器
 （如 ScrollView 内 List）的子件永远受父视口约束，不会因子件自身 push 而「逃逸」。本框架
 裁剪区恒为轴对齐矩形，回放矢量图元时把矩形物化成 tiny-skia `Mask` 参与 fill/stroke；
-mask 按「裁剪窗矩形签名」**单槽缓存**（`ClipMaskCache`）：同一父视口下的多个子件直接复用，
-跳过重建遮罩；**切换到新 clip 时也不再整幅 `mask.clear()`**（tiny-skia 要求遮罩与 pixmap 同
+mask 按「裁剪窗矩形签名」做 **3 槽 LRU 缓存**（`ClipMaskCache`，覆盖「主滚动区 + 内嵌表格/
+标签页」交替裁剪的常见场景）：同一父视口下的多个子件直接复用，跳过重建遮罩；**切换到新 clip 时也不再整幅 `mask.clear()`**（tiny-skia 要求遮罩与 pixmap 同
 尺寸，典型 2MB memset），而是只清上一轮 `fill_path` 真正写脏的那块（缓存里的 `filled` 区域，
 遮罩只有这一处写入入口，故非零区必落在旧 clip 矩形内）——代价与裁剪窗面积成正比而非与全屏
 成正比（页内多个不同视口——ScrollView + Table + Tab 等——交替裁剪时每帧固定耗时的主因）。
 滚动位移在分数缩放下按**物理像素**吸附（`(offset·sf).round()/sf`），避免半像素错位导致的
 文字模糊与接缝条纹。
+
+#### 渐变直填快路（线性渐变矩形）
+
+tiny-skia 的渐变 shader 逐像素求值：整窗 `2160×1440` 的单条 `linear-gradient` 背景实测
+**40~55ms**（约占整帧光栅的一半）。本框架的渐变全部来自 CSS 语义的 `linear-gradient(dir, …)`，
+颜色只依赖沿方向的标量投影 `t`，因此 `draw_rectangle` 在「无圆角 / 无描边 / 无用户变换 / 四边设备
+像素对齐」时走 `fill_linear_gradient()` 直填，按方向分三档：
+
+| 情形 | 做法 | 成本（3.1M px） |
+|------|------|-----------------|
+| 轴向（一整行的 `t` 跨度不足半级） | 每行/每列算一次颜色，整段 `fill_span`（16B 步长整块写） | 数 ms |
+| 其余方向（含整窗 `135deg`） | `t∈[0,1]` 预烘成 1024 级色表（4KB，在 L1），逐行 `i32` 定点推进 `t`，每像素「加法+移位+查表+32 位 store」 | **3.5~6.7ms**（1.1~2.1ns/px） |
+
+护栏三条：①相邻色标间距 < 1/1023 且颜色差 > 4/255 → 交回 shader（否则量化把该段压成一级，
+出现色阶断层）；②四边必须落在设备像素上（分数边界需抗锯齿）；③量化误差上界为「半级」＝
+色标总跨度/2046（白→黑也只有 0.125/255），低于 8 位输出的一个台阶。等价性由
+`gradient_fast_path_tests` 用「`paint_for` + `fill_rect` 旧路径」作参考逐像素对照（容差 2/255）。
+
+> **诊断口径**：`render_to_buffer` 每帧打一行 `raster cost … max … us, slow>1ms N` 的**分相计时**，
+> 外加 `slow shapes:` 明细（>800µs 图元的类型/几何/裁剪窗/圆角/渐变标记，top-8）、渐变快路命中时的
+> `grad 直填 WxH 设备 px（横向/纵向/斜向）：… us`，以及行带并行的 `par N 带 × Hpx 最慢带 … 各带合计 …`
+> （墙钟取最慢带，合计用于估并行加速比）。逐图元一次 `Instant::now()` 约 20ns（本页 166 个图元合计
+> ~3µs），故**默认开启**，`HYGUI_RASTER_PROFILE=0` 可整体关掉。调优必须看
+> 「**命中时**才打」的成功日志，不能只凭「没有『未接管』日志」推断快路生效——曾经因为诊断行被
+> 采样脚本 `head` 截断，把「快路从未接管（整窗背景是 135° 斜向）」误判成「已接管」。
+
+#### 裁剪遮罩的免付：包含关系 + 裁几何
+
+tiny-skia 只要 `fill_path`/`fill_rect` 拿到 `Mask`，逐像素就从「直写」退化为「读 u8 遮罩 +
+混合」——**同一个图形贵 14~46 倍**（370×400 圆角矩形无遮罩 97.5µs / 带全屏遮罩 1379µs；同面积
+`fill_rect` 20.7µs / 950µs，约 10ns/px）。而本框架的裁剪区恒为轴对齐矩形，绝大多数图元本就
+完整落在视口内部，遮罩对每个被触及像素都是满覆盖 255，纯属白付。故有两级免付：
+
+1. **包含关系免遮罩**（`draw_path`）：形状包围盒（含描边垫 + 1px AA 余量）完整落在「裁剪矩形 ∩
+   画布」内 ⇒ 直接不传 `Mask`，连遮罩槽都不碰（也不再触发 mask 未命中的「清旧区 + 整幅重填」，
+   那是 ms 级）。判定用**交集**：裁剪窗越出画布的部分没有遮罩像素；逻辑坐标包围盒要先乘
+   `scale_factor` 才能与设备坐标的裁剪窗比较。覆盖全部矢量图元（圆/椭圆/多边形/描边/弧/扇形）。
+2. **裁几何**（`fill_clipped_round_rect`）：ScrollView 首尾总有半张卡片被视口边缘切到，切口落在
+   **直边**上时可见区域仍是一个圆角矩形（被切那侧圆角归零），把几何裁小后直绘与遮罩硬切逐像素
+   等价。三道回退护栏：切口切进四角圆弧（残弧不能近似成直角）、裁剪边非设备整像素（硬切会比
+   遮罩的 AA 边多覆盖近半像素）、填充是渐变（端点绑定原矩形包围盒，换路径配色会整体漂移）。
+
+实测（1.0 档 2160×1440，ScrollView 里 7~8 张圆角卡片）：单张 1.4~2.9ms → 全部降到 800µs 以下、
+**从慢图元榜单消失**；首帧 `present` 60.4 → **33.3ms**（其中 `raster` 50.9 → 24.0ms，稳态
+`raster` 13.7~19.4ms）。等价性由 `clip_mask_shape_inside_tests` 用「原路径 + 遮罩」作参考
+**逐字节**对照，并断言命中时遮罩缓存计数为 0——正信号，不靠「没有『未接管』日志」推断。
+
+#### 文本两趟化：把 shaping/字形栅格移出并行区
+
+cosmic-text 的 `shape_until_scroll` 与 swash 的字形栅格化都要独占 `&mut FontSystem` /
+`&mut SwashCache`，**天生互斥**：若让并行的各带在绘制途中各自抢锁，它们只会在同一把锁上排队，
+白付竞争后比串行还慢。故文本绘制拆成两趟：
+
+1. **第一趟（串行）** `warm_text_snapshot()`：遍历本帧图层，把所有 `Shape::Text` 预热成只读快照
+   `Arc<TextSnapshot>`（`(内容,字体族,字号,颜色,缩放,字重,样式)` → `Arc<CachedTextBitmap>`）。
+   整趟只加一次锁；同一帧内重复出现的文本（列表每行的同名列）只光栅化一次。
+2. **第二趟（并行）** `draw_text_shape` 只查表 + blit：命中即写像素，**不再碰字体系统**。
+   带模式走到「未命中」属预热漏项（两趟收集范围不一致的信号），会打一条日志。
+
+顺序路径（无并行）`text_snapshot` 为 `None`，仍查原缓存表，行为与旧实现一致。实测首帧 62 个文本
+图元：串行 `text` 桶 14.9~22.2ms → 各带合计 **2.5~3.6ms**（余下全在串行预热段）。
+
+#### 行带并行光栅（feature `hy-par-raster`，默认关）
+
+按图元并行会破坏 z 序（重叠图元必须串行合成），故只能**按行带**并行：把画布 y 范围切成 N 条带，
+每条带一个只有带高的 pixmap + 独立坐标平移，带内严格按原顺序重放**全部**图元，带间像素不相交
+⇒ 语义与串行完全等价。实现要点：
+
+- **坐标**：主实例多两个字段 `band_y0`（`Some` 即带模式）/ `full_h`（整幅高）。所有 `draw_*` 经
+  `scale_transform()` 自动落带（纵向平移 `-y0`），文本 blit 与裁剪矩形同步平移。带外的行不是
+  「裁剪边界」而是**根本不存在**——凡是「是否覆盖整幅画布」的判定都必须用 `full_h`，用带高会把
+  跨带图元误判成「没覆盖满」。
+- **共享**：带实例除画布几何外全部 `Arc` 共享主实例的字体系统、字形缓存、宽度缓存。
+- **写回**：`thread::scope` + `chunks_mut(band_h*stride)`，各带画完直接写自己那段行区间，
+  **零中间缓冲**（不是「先合成再整体拷贝」）。带 pixmap 入池复用，省掉每帧新建 N 块 3MB 的零初始化。
+- **门控**（不做门控反而掉帧）：图元数 < 24、带高 < 96px、核数 < 2 一律走原顺序路径；
+  `HYGUI_PAR_RASTER=0` 运行期一键回退（A/B 用），`HYGUI_PAR_RASTER_BANDS=<n>` 覆盖带数。
+- **同源 dispatch**：顺序路径与各带都调同一个 `draw_one`，避免「某些图元在并行下消失」的分叉。
+
+实测（本机 2 物理核/4 逻辑核，1.0 档 2160×1440，166 图元）：首帧 `raster` 30.5 → **25.7ms（−16%）**；
+临界路径（最慢带）8.3~11.1ms；带数越多临界路径越短、但各带合计越大（2 带 19.1 → 4 带 28.6ms，
+每带各有一套遮罩缓存与 paint 重建）。首帧只拿到 16% 是因为 shaping/字形栅格全在**串行预热段**
+（约 19~21ms，占首帧 raster 的 2/3）；稳态下这段近乎归零，墙钟 ≈ 最慢带，推算 1.6~2.3×。
+完整数据、三个踩坑与单测清单见 Roadmap M19 的 T3⑤/T3⑥ 条。
 
 #### 持久画布与滚动重绘
 
@@ -351,10 +450,12 @@ mask 按「裁剪窗矩形签名」**单槽缓存**（`ClipMaskCache`）：同�
 `render_to_rgba`（写 wgpu staging `Vec<u8>`，无重排）、`present_rgba`（**零拷贝**：把 tiny-skia 的
 pixmap 本体连同脏区直接回调给呈现层，Web `<canvas>` 与 Android `AndroidSurface` 用，省掉一份全幅
 RGBA 后备与每帧整幅 memcpy）、以及 `render_to_buffer_rgba`（仅作为 `present_rgba` 默认实现给不认识
-RGBA 内部缓冲的渲染器兜底）。四条路径的脏区策略完全一致（无变化→跳过、整幅/超 60%→全量、否则逐矩形），
-但**目前尚未收敛到同一函数**：`present_rgba` 走 `flush_layers()` + `take_frame_damage()`（后者把
-三态归一成 `FrameDamage::{Skip,Full,Rects}` 并统一把矩形裁到画布内），其余两条仍在函数体内联
-同一套图元 dispatch 与判定——**新增图元变体时这几处必须同步改**（漏一处则该路径不画该图元）。
+RGBA 内部缓冲的渲染器兜底）。四条路径的脏区策略完全一致（无变化→跳过、整幅/超 60%→全量、否则逐矩形）。
+**图元 dispatch 已收敛到单一入口**：四条路径都经 `flush_layers()` → `rasterize_layers()` → `draw_one()`
+（行带并行也在 `rasterize_layers` 内部改道，各带调同一个 `draw_one`），新增图元变体只改 `draw_one`
+一处即可，不会再出现「某条路径漏画某图元」。**脏区三态归一尚未完全收敛**：`present_rgba` 走
+`take_frame_damage()`（把三态归一成 `FrameDamage::{Skip,Full,Rects}` 并统一把矩形裁到画布内），
+`render_to_buffer` / `render_to_rgba` 仍在函数体内联同一套判定——**改判定口径时这几处必须同步改**。
 脏区归并为三态：
 
 | present_rects | 语义 |

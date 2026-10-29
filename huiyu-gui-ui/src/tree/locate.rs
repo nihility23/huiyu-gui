@@ -3,7 +3,7 @@
 /// 瀹炵幇缁勪欢鐨勫竷灞€瀹氫綅绠楁硶锛岃礋璐ｆ牴鎹粍浠跺睘鎬у拰鐖跺鍣ㄧ害鏉燂紝
 /// 璁＄畻姣忎釜缁勪欢鐨勪綅缃拰灏哄銆傛敮鎸佸绉嶅竷灞€妯″紡鍜岀獥鍙ｉ厤缃€?
 
-use tracing::debug;
+use tracing::{debug, warn};
 use crate::tree::tokenizer::{AttrValue, Component};
 
 /// 灏嗘暟鍊艰浆鎹负鍍忕礌鍊硷紙鏍规嵁鍗曚綅绫诲瀷锛?
@@ -77,6 +77,11 @@ pub struct WindowConfig {
     pub focused: bool,
     /// 窗口图标资源路径（标题栏 / 任务栏图标）。空表示使用系统默认图标。
     pub icon: String,
+    /// 渲染分辨率缩放比（相对 OS 物理像素），DSL 属性 `render-scale`。默认 `1.0` =
+    /// 与 OS 物理尺寸逐像素一致（零回归）；`0.5` 表示只按 1/4 像素数光栅化+上传、
+    /// 由合成器拉伸回原尺寸（Retina 高分屏软路径的「性能档」，代价是文字略软）。
+    /// 实际封顶由 core `Window::resize_surface` 应用。
+    pub render_scale: f32,
 }
 
 impl WindowConfig {
@@ -103,6 +108,9 @@ impl WindowConfig {
             fullscreen: false,
             focused: true,
             icon: String::new(),
+            // 注：`derive(Default)` 得到的是 0.0，core `resize_surface` 把 `rs<=0` 与 1.0
+            // 同样按恒等处理，故两种构造途径的桌面数值表现一致（零回归）。
+            render_scale: 1.0,
         }
     }
 
@@ -183,6 +191,23 @@ impl WindowConfig {
         // 窗口图标资源路径（标题栏/任务栏图标）；空则用系统默认。
         if let Some(AttrValue::String(p)) = component.attributes.get("icon") {
             config.icon = p.clone();
+        }
+        // 渲染分辨率缩放比（M19·T2）：`render-scale: 0.5`（也接受 `50%`）。只接受
+        // (0, 4] 的合理区间——>1 是超采样、软路径代价远超收益，越界则保留默认 1.0 并告警。
+        if let Some(AttrValue::Number(v, unit)) = component
+            .attributes
+            .get("render-scale")
+            .or_else(|| component.attributes.get("render_scale"))
+        {
+            let ratio = if unit.as_deref() == Some("%") { *v / 100.0 } else { *v };
+            if ratio > 0.0 && ratio <= 4.0 {
+                config.render_scale = ratio;
+            } else {
+                warn!(
+                    "忽略非法 render-scale 值 {}（合法区间 (0, 4]，% 单位按 /100 换算），沿用默认 1.0",
+                    ratio
+                );
+            }
         }
         
         config

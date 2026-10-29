@@ -592,6 +592,18 @@ pub fn request_redraw_dirty_for_view(view_id: ViewId) {
     Application::request_redraw_dirty_for_view(view_id)
 }
 
+/// 运行期设置**当前活跃窗口**的渲染分辨率缩放比（M19·T2「性能档」，转发
+/// [`Application::set_render_scale`]）。`1.0` 逐像素（默认），`0.5` 只按 1/4 像素数
+/// 光栅化 + 上传（Retina 软路径提速），合法区间 `(0, 4]`。
+pub fn set_current_window_render_scale(scale: f32) {
+    Application::get_instance().set_render_scale(scale)
+}
+
+/// 运行期设置**指定窗口**的渲染分辨率缩放比（转发 [`Application::set_window_render_scale`]）。
+pub fn set_window_render_scale(window_id: u64, scale: f32) {
+    Application::get_instance().set_window_render_scale(window_id, scale)
+}
+
 // ==================== Camera 摄像头 ====================
 
 /// 打开摄像头并启动持续采集（转发 [`Camera::open`]）。

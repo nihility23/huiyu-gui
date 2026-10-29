@@ -1054,8 +1054,9 @@ fn ensure_gradle_wrapper(root: &Path, pkg: &str) -> Result<(), String> {
         }
         fs::write(&out, bytes).map_err(|e| format!("写入 wrapper {} 失败: {e}", out.display()))?;
         // *nix 下 gradlew 需可执行位（脚本用 ./gradlew）；Windows 走 gradlew.bat 与权限无关。
+        // 注意 `rel` 是 `&&str`（`GRADLE_WRAPPER` 是 `&[(&str, &[u8])]`，迭代借出元组引用）。
         #[cfg(unix)]
-        if rel == "gradlew" {
+        if *rel == "gradlew" {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&out, fs::Permissions::from_mode(0o755));
         }

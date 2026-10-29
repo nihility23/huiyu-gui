@@ -318,14 +318,16 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 physical_width,
                 physical_height,
             );
-            render.set_scale_factor(scale_factor);
+            render.set_scale_factor(scale_factor * window_def.config.render_scale.max(0.01));
             render.set_window_id(window_id);
             let win = Window {
                 winit_window: arc_win.clone(),
                 surface,
                 window_attr,
                 scale_factor,
-                render_scale: 1.0,
+                // M19·T2：读 DSL 窗口属性 `render-scale`（缺省 1.0 → resize_surface 恒等分支，
+                // 桌面数值逐位不变）。Retina 软路径可用 0.5 档把光栅/上传像素数降到 1/4。
+                render_scale: window_def.config.render_scale,
                 last_physical_size: (physical_width, physical_height),
                 render,
                 view_id: Some(view_id),
@@ -693,7 +695,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         let changed = (live - win.scale_factor).abs() > 1e-3;
                         if changed {
                             win.scale_factor = live;
-                            win.render.set_scale_factor(live);
+                            // M19·T2：DPI 变化时回写渲染层缩放必须带上 render_scale 封顶乘数
+                            // （`render_device_scale()`），否则低分辨路封顶被抹回全物理缩放，
+                            // 图元按 2× 光栅化溢出封顶后的 pixmap。
+                            let device = win.render_device_scale();
+                            win.render.set_scale_factor(device);
                             // 用当前真实物理尺寸与新 DPI 反推逻辑尺寸（0 尺寸瞬间忽略，交后续事件）。
                             let inner = win.winit_window.inner_size();
                             if inner.width != 0 && inner.height != 0 {
@@ -747,7 +753,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         let logical = physical_size.to_logical::<f32>(live as f64);
                         if changed {
                             win.scale_factor = live;
-                            win.render.set_scale_factor(live);
+                            // M19·T2：DPI 变化时回写渲染层缩放必须带上 render_scale 封顶乘数
+                            // （`render_device_scale()`），否则低分辨路封顶被抹回全物理缩放，
+                            // 图元按 2× 光栅化溢出封顶后的 pixmap。
+                            let device = win.render_device_scale();
+                            win.render.set_scale_factor(device);
                         }
                         (logical.width, logical.height, live, changed, win.view_id)
                     } else {
@@ -821,7 +831,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             {
                                 let mut win = window.lock().unwrap();
                                 win.scale_factor = new_scale;
-                                win.render.set_scale_factor(new_scale);
+                                // M19·T2：同 Moved/Resized 两处，封顶乘数经 `render_device_scale()`
+                                // 一并乘入，避免 DPI 变化抹掉 render_scale。
+                                let device = win.render_device_scale();
+                                win.render.set_scale_factor(device);
                                 win.needs_full_redraw = true;
                                 win.winit_window.request_redraw();
                             }
@@ -1207,14 +1220,16 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         physical_width,
                         physical_height,
                     );
-                    render.set_scale_factor(scale_factor);
+                    render.set_scale_factor(scale_factor * window_config.render_scale.max(0.01));
                     render.set_window_id(window_id);
                     let win = Window {
                         winit_window: arc_win.clone(),
                         surface,
                         window_attr,
                         scale_factor,
-                        render_scale: 1.0,
+                        // M19·T2：动态建窗同样读 DSL `render-scale`（缺省 1.0 恒等，零回归）。
+                        // 下面紧接着的 resize_surface() 会按该比例封顶渲染缓冲尺寸。
+                        render_scale: window_config.render_scale,
                         last_physical_size: (physical_width, physical_height),
                         render,
                         view_id: Some(view_id),

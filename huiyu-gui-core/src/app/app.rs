@@ -422,6 +422,45 @@ impl Application {
             UiMessage::RenderDirtyRequest(window_id) => {
                 Self::render_dirty_window(windows, window_id).await;
             }
+            // M19·T2 运行期「性能档」：写入目标窗口的渲染分辨率缩放比，随后复用既有
+            // RenderRequest 全量重绘路径生效（其内部 resize_surface 按新比例封顶缓冲尺寸
+            // 并整树重画 + present）。非法值直接忽略——0/负值会得到 0 尺寸缓冲，>4 是超采样、
+            // 软路径下会把主线程拖死。`window_id == 0` 与既有约定一致：落到第一个窗口。
+            UiMessage::SetRenderScale(window_id, scale) => {
+                if !(scale > 0.0 && scale <= 4.0) {
+                    warn!("忽略非法 render_scale {scale}（合法区间 (0, 4]）");
+                    return;
+                }
+                let target = if window_id == 0 {
+                    windows.read().await.keys().next().copied()
+                } else {
+                    Some(window_id)
+                };
+                let Some(target) = target else { return };
+                let applied = {
+                    let windows_read = windows.read().await;
+                    if let Some(window) = windows_read.get(&target) {
+                        let mut win = window.lock().unwrap();
+                        if (win.render_scale - scale).abs() > f32::EPSILON {
+                            win.render_scale = scale;
+                            win.needs_full_redraw = true;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                };
+                if applied {
+                    // 让 OS 也排一次重绘，与既有 set_visible 后的补帧路径保持一致（桌面有效）。
+                    if let Some(window) = windows.read().await.get(&target) {
+                        window.lock().unwrap().winit_window.request_redraw();
+                    }
+                    // 复用全量重绘路径；async fn 自递归必须装箱（否则 future 尺寸无穷）。
+                    Box::pin(Self::handle_ui_message(windows, UiMessage::RenderRequest(target))).await;
+                }
+            }
             UiMessage::NotificationTick => {
                 let windows_read = windows.read().await;
                 let window_keys: Vec<u64> = windows_read.keys().copied().collect();
@@ -1365,6 +1404,30 @@ impl Application {
             self.update_region(slot, &content);
         } else {
             tracing::debug!("update_region_from_view: view '{}' not registered", ui_name);
+        }
+    }
+
+    /// 运行期设置**当前活跃窗口**的渲染分辨率缩放比（M19·T2「性能档」）。
+    ///
+    /// `scale` 为相对 OS 物理像素的渲染比例：`1.0` = 逐像素（默认）；`0.5` = 只按 1/4 像素数
+    /// 光栅化 + 上传，由合成器拉伸回原尺寸——Retina 高分屏软路径（tiny-skia + softbuffer）下
+    /// 光栅是单帧耗时绝对大头，降到 0.5 档可把首帧/全量帧开销压到约四分之一，代价是文字略软。
+    /// 合法区间 `(0, 4]`，越界忽略（见 `UiMessage::SetRenderScale` 处理臂）。
+    ///
+    /// 生效路径：投递 `SetRenderScale` → UI 消息循环写 `Window::render_scale` → 复用
+    /// `RenderRequest` 全量重绘（`resize_surface` 按新比例封顶缓冲尺寸）。与 DSL 属性
+    /// `render-scale` 同源，后者只决定初值；输入坐标换算仍用真 `scale_factor`，与本比例无关。
+    pub fn set_render_scale(&self, scale: f32) {
+        if let Some(window_id) = Self::get_current_window_id() {
+            self.set_window_render_scale(window_id, scale);
+        }
+    }
+
+    /// 运行期设置**指定窗口**的渲染分辨率缩放比，语义同 [`Application::set_render_scale`]。
+    /// 多窗口场景按 id 精确投递，避免打到非活跃窗口。
+    pub fn set_window_render_scale(&self, window_id: u64, scale: f32) {
+        if let Some(sender) = Self::get_ui_sender() {
+            let _ = sender.send(UiMessage::SetRenderScale(window_id, scale));
         }
     }
 
