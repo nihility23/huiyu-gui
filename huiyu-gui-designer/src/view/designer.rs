@@ -12,7 +12,7 @@ use huiyu_gui::core::event::Event;
 use huiyu_gui::common::{value, Value};
 use huiyu_gui::huiyu_gui_macros::view;
 
-use crate::canvas::DesignCanvas;
+use crate::canvas::{DesignCanvas, Snap};
 use crate::design::{self, DesignTreeNode, PaletteItem};
 
 /// 从 MouseArea `@click`/`@mousemove` 的 `"x,y"` 局部坐标字符串解析出坐标（区域左上角为原点）。
@@ -55,11 +55,22 @@ const RECEIVERS: [&str; 3] = ["SettingsPage（本视图）", "mainWindow（宿�
 /// 槽候选：均为 DesignerView 的真实回调，连接后在「运行预览」下可真的触发。
 const SLOTS: [&str; 3] = ["refresh_preview", "save_canvas", "clear_canvas"];
 
-/// 对齐辅助线的吸附步长（文档单位 px，同原型「网格 8px」）。
-const GUIDE_PX: f32 = 8.0;
+/// 对齐辅助线的命中阈值（文档单位 px，同原型帮助表「吸附阈值 6px」）：
+/// 拖拽落位距某条兄弟边线/中线以内即贴线，超出则回退网格取整。
+const GUIDE_TOL: f32 = 6.0;
+
+/// 画布网格间距（文档单位 px）：底纹点阵与拖动吸附共用同一间距。
+/// 原型工具条文案写「网格 8px」而其 `.canvas` 实画 `background-size: 24px`（二者本身就不一致），
+/// 此处以**视觉规格 24px 为准**，文案与吸附都按 24px（所见即所吸，避免「看得到格、吸不上」）。
+const GRID_PX: f32 = 24.0;
+
+/// 开关按钮与菜单项的显示名（间距变了文案同步变，不留「8px」误述）。
+const GRID_NAME: &str = "网格 24px";
+/// 对齐辅助线开关名。
+const GUIDE_NAME: &str = "对齐辅助线";
 
 /// 「页面设置」草稿区说明（如实交代三项改动的真实作用域）。
-const PS_HINT: &str = "草稿态：点「确定」才应用到画布，取消/关闭即丢弃。\n缩放只重写给入预览的片段 px，保存 .ui 仍是文档原尺寸；网格为工具条点亮项，辅助线会真的按 8px 吸附拖拽。";
+const PS_HINT: &str = "草稿态：点「确定」才应用到画布，取消/关闭即丢弃。\n缩放只重写给入预览的片段 px，保存 .ui 仍是文档原尺寸；网格为画布 24px 底纹并联动拖拽吸附，辅助线按 6px 阈值贴合兄弟边线/中线。";
 
 /// 「信号与槽」浮层说明。
 const SF_HINT: &str = "「确定」把所选事件属性写回画布选中节点（走 B4，可撤销）并重建预览；\n候选按通用事件列出，写入组件不支持的事件时仅作为 DSL 文本保留，预览不响应。";
@@ -104,13 +115,30 @@ fn cycle_next(index: usize, len: usize) -> usize {
     (index + 1) % len
 }
 
-/// **对齐辅助线**：开启时把拖拽增量吸附到 `grid` 的整数倍（可为负增量）；关闭时原样返回。
-/// `grid <= 0` 视为未配置，同样不吸附。
-fn snap_delta(delta: f32, grid: f32) -> f32 {
-    if grid <= 0.0 {
-        return delta;
+/// 组装**画布吸附配置**（B5 直操的「吸引」）：网格开 → 绝对落位取整到 [`GRID_PX`] 整数倍；
+/// 辅助线开 → 先试图贴合兄弟件边线/中线（[`GUIDE_TOL`] 阈值内）。
+/// 两者都关 = 逐像素自由拖动。`guides` 为除选中件外的顶层兄弟渲染矩形 `(x, y, w, h)`（文档单位）。
+fn build_snap(grid_on: bool, guide_on: bool, guides: &[(f32, f32, f32, f32)]) -> Snap {
+    let mut snap = Snap {
+        grid: if grid_on { GRID_PX } else { 0.0 },
+        tol: if guide_on { GUIDE_TOL } else { 0.0 },
+        ..Snap::default()
+    };
+    if guide_on {
+        for (x, y, w, h) in guides {
+            // 位置候选：左/右/水平中线；上/下/垂直中线
+            snap.pos_x.push(*x);
+            snap.pos_x.push(x + w);
+            snap.pos_x.push(x + w / 2.0);
+            snap.pos_y.push(*y);
+            snap.pos_y.push(y + h);
+            snap.pos_y.push(y + h / 2.0);
+            // 尺寸候选：兄弟件宽高（改尺寸时吸到同一尺寸）
+            snap.size_w.push(*w);
+            snap.size_h.push(*h);
+        }
     }
-    (delta / grid).round() * grid
+    snap
 }
 
 /// 从 `activated(int index) → @click` 形式的候选名里取信号方法名（供 toast 回显，同原型文案）。
@@ -135,33 +163,66 @@ pub struct DesignerView {
     pub status: String,
     /// 一次性初始化帧开关（`{{init_running}}`）：构建完成后注入预览即停帧。
     pub init_running: bool,
+    /// 画布网格间距（`{{grid_step}}` 绑定到预览插槽 ScrollView 的 `grid-size`）：
+    /// `GRID_PX`=显示、`0`=关闭。走**属性绑定**而非运行期 `set_grid` 直调，因为预览重建
+    /// 会连插槽自身一起按 DSL 重建，任何「回调里下令、稍后补发」的做法都赶不上重建发生的时刻
+    /// （实机现象：关闭网格后一添加/一拖动点阵又回来）；绑定则由框架在重建的同一次消息处理内重推。
+    pub grid_step: f32,
 
     // ===== 内部状态（不直接绑定展示）=====
     /// 画布（M9·B1 以 A1 无损 CST 为单一权威源，叠 B4 undo/redo + B1 命中反查）。
     pub canvas: DesignCanvas,
     /// 当前选中节点路径（空=未选中；如 "0"/"0.2"）。
     pub selected_path: String,
-    /// 属性名暂存（@confirm 存值，「应用属性」读取）。
-    pub prop_key: String,
-    /// 属性值暂存（@confirm 存值，「应用属性」读取）。
-    pub prop_value: String,
-    /// **B5 直接操纵**：拖拽起点（MouseArea 局部坐标）；按下时记录、拖拽时增量应用。
+    /// ===== 属性检查器「直接可编辑」表单：每个常见属性一行，选中节点时按 `attr_value` 回填，
+    /// 编辑后 `@change`（失焦）/`@confirm`（回车）即时 `set_attr` 写回（走 B4 可撤销）。
+    /// 文本类（text/placeholder）显示时去引号、写回时补引号；其余按 DSL 字面量原样往返。
+    /// 每个都是 `String`：`#[view]` 宏要求绑定字段 `Display + FromStr + Clone`。
+    pub pe_text: String,
+    pub pe_placeholder: String,
+    pub pe_width: String,
+    pub pe_height: String,
+    pub pe_x: String,
+    pub pe_y: String,
+    pub pe_color: String,
+    pub pe_bg: String,
+    pub pe_font_size: String,
+    pub pe_font_weight: String,
+    pub pe_border_radius: String,
+    pub pe_border: String,
+    pub pe_opacity: String,
+    /// **B5 直接操纵**：拖拽起点（MouseArea 局部坐标）；按下时记录，拖拽全程以此为原点算**累计**位移
+    /// （不逐帧推进——逐帧推进叠加绝对值吸附会让小步拖动永远攒不到半格，表现为拖不动）。
     pub drag_start_x: f32,
     pub drag_start_y: f32,
+    /// **B5 直接操纵**：按下时取一次的基准几何（文档单位，已除缩放倍率）——
+    /// 优先取节点自身的 px 属性值，非数值（`match_parent`/缺省）时回退其渲染几何。
+    /// 拆为四个 `f32` 而非元组：`#[view]` 宏会给每个字段生成绑定代码（需 `Display + FromStr`）。
+    pub drag_base_x: f32,
+    pub drag_base_y: f32,
+    pub drag_base_w: f32,
+    pub drag_base_h: f32,
     /// **B5 直接操纵**：是否处于「按下-拖拽-抬起」序列中（@mousedown 起、@mouseup 止）。
     pub drag_active: bool,
+    /// **B5 直接操纵**：拖拽模式（按下时判定）——`"resize"`=拖右下角色改尺寸、`"move"`=拖主体重排
+    /// （顺序布局下的「移动位置」=换兄弟次序）、`"free"`=FloatLayout 自由改位、`""`=空闲。
+    /// 由 `on_canvas_press` 依据命中点是否靠近右下角色设定，`on_canvas_drag` 据此分支。
+    pub drag_mode: String,
     /// **C3 实时预览运行模式**：`true`=运行态（取点覆盖层失效，预览控件可真实交互/试悬停点击态）；
     /// `false`=编辑态（覆盖层拦截鼠标，供 B1 取点选中与 B5 拖拽直操）。
     pub run_mode: bool,
-    /// 运行预览按钮文案（`{{run_btn_text}}`，随模式切换）。
+    /// 运行预览按钮文案（`{{run_btn_text}}`，随模式切换，作为图标按钮的悬停气泡文本）。
     pub run_btn_text: String,
+    /// 运行预览按钮图标路径（`{{run_icon}}`，随模式切 run.png↔stop.png）：图标化后按钮本体无文字，
+    /// 运行/退出态靠图标区分（底色恒为绿 #17a673）。
+    pub run_icon: String,
 
     // ===== 画布视图态：缩放 + 网格/辅助线开关（原型 page-design 工具条）=====
     /// 预览缩放百分比（50~200）：只重写给入 `preview_slot` 的片段 px，**不回写文档/CST**。
     pub zoom: usize,
     /// 缩放标签（`{{zoom_text}}`）
     pub zoom_text: String,
-    /// 网格 8px 开关（视图态：点亮与页面设置联动）
+    /// 网格 24px 开关（视图态：点亮与页面设置联动）
     pub grid_on: bool,
     pub grid_text: String,
     pub grid_bg: String,
@@ -217,8 +278,38 @@ impl DesignerView {
         } else {
             self.prop_desc = format!("{}\n—— {}", self.canvas.describe(&self.selected_path), self.layout_mode_hint(&self.selected_path));
         }
+        // 同步「直接可编辑」表单：把选中节点的当前属性值回填到各输入框（未选中则清空）。
+        self.sync_prop_editor();
         let fragment = self.canvas.preview_fragment_at(self.zoom);
         global_api::get_instance().update_region("preview_slot", &fragment);
+        // 不必在此重发网格态：插槽重建后，框架会在处理该重建消息的同一轮里重推 `{{}}` 属性绑定
+        // （含 `grid-size: {{grid_step}}`），开关态随新 widget 一起落地，无时序窗口。
+    }
+
+    /// 把网格开关写进视图态（`{{grid_step}}`），由框架的属性绑定下发到画布容器并触发重绘。
+    ///
+    /// 网格只能由 ScrollView 自绘：插槽底色不透明，在外面叠一层画布会被它整块盖住，
+    /// 叠在上面则把点画到组件身上（且覆盖层会抢占取点）。点色沿用 DSL 声明值（绑定只推间距）。
+    fn apply_canvas_grid(&mut self) {
+        self.grid_step = if self.grid_on { GRID_PX } else { 0.0 };
+    }
+
+    /// **辅助线候选**：除 `skip`（当前选中路径）所在顶层子件外，其余顶层兄弟的渲染矩形
+    /// `(x, y, w, h)`。几何取自**缩放后**的片段，故需除掉倍率才是文档单位。无布局时返回空表。
+    fn sibling_guides(&self, vp: (f32, f32), skip: &str) -> Vec<(f32, f32, f32, f32)> {
+        let (layouts, _map) = self.canvas.pick_geometry_at(vp.0 as u32, vp.1 as u32, self.zoom);
+        let factor = self.zoom_factor();
+        let skip_idx: Option<usize> = skip.split('.').next().and_then(|s| s.parse::<usize>().ok());
+        match layouts.first() {
+            Some(wrapper) => wrapper
+                .children
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != skip_idx)
+                .map(|(_, c)| (c.x / factor, c.y / factor, c.width / factor, c.height / factor))
+                .collect(),
+            None => Vec::new(),
+        }
     }
 
     /// 缩放倍率（`zoom/100`）；异常值（0）回退为 1.0，供拖拽增量反算。
@@ -279,10 +370,52 @@ impl DesignerView {
     fn layout_mode_hint(&self, ui_path: &str) -> String {
         let parent = self.canvas.parent_tag(ui_path);
         if self.canvas.is_layout_managed(ui_path) {
-            format!("受序布局管理(父:{}) · 拖动=改尺寸，改序请用大纲", parent)
+            format!("受序布局管理(父:{}) · 拖主体=改序(移动)，拖右下角=改尺寸", parent)
         } else {
             format!("自由定位(父:{}) · 拖动=改位置，边缘拖=改尺寸", parent)
         }
+    }
+
+    /// 状态栏吸附模式后缀（随网格/辅助线开关）。
+    fn snap_note(&self) -> &'static str {
+        match (self.grid_on, self.guide_on) {
+            (true, true) => " · 6px 贴线 + 24px 网格",
+            (true, false) => " · 24px 网格吸附",
+            (false, true) => " · 6px 贴线吸附",
+            (false, false) => "",
+        }
+    }
+
+    /// **顺序布局拖拽重排**：给定选中 `ui_path` 与光标局部坐标 `(cursor_x, cursor_y)`，按**主轴方向**
+    /// （`vertical`=父为 VLayout；否则 HLayout）计算应落到的兄弟下标。返回 `(目标下标, 父 ui 路径, 当前下标)`，
+    /// 其中目标下标是**移除自身后**列表里的插入下标（与 [`Editor::move_child`](crate::canvas) 的 `to` 语义一致）。
+    /// 取不到布局几何返回 `None`。
+    fn reorder_target(&self, ui_path: &str, cursor_x: f32, cursor_y: f32, vertical: bool) -> Option<(usize, String, usize)> {
+        let mut scroll_y = 0.0f32;
+        global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
+        let vp = self.canvas_viewport();
+        let (layouts, _map) = self.canvas.pick_geometry_at(vp.0 as u32, vp.1 as u32, self.zoom);
+        let parent_ui = DesignCanvas::parent_ui_path(ui_path);
+        let cur_idx = DesignCanvas::index_in_parent(ui_path);
+        // 沿父路径下钻到父节点（layouts[0]=包裹层；parent_ui 为空即停留在包裹层）。
+        let mut node = layouts.first()?;
+        for seg in parent_ui.split('.').filter_map(|s| s.parse::<usize>().ok()) {
+            node = node.children.get(seg)?;
+        }
+        // 光标主轴坐标（缩放后片段坐标系 = 屏幕坐标 + 竖直滚动偏移，与几何同源，不再除缩放倍率）。
+        let cursor_main = if vertical { cursor_y + scroll_y } else { cursor_x };
+        // 中心在光标之前的兄弟（排除自身）数量 = 移除自身后的插入下标。
+        let mut target = 0usize;
+        for (i, c) in node.children.iter().enumerate() {
+            if i == cur_idx {
+                continue;
+            }
+            let center = if vertical { c.y + c.height / 2.0 } else { c.x + c.width / 2.0 };
+            if center < cursor_main {
+                target += 1;
+            }
+        }
+        Some((target, parent_ui, cur_idx))
     }
 
     /// 应用缩放：只重写给入 `preview_slot` 的片段 px 并重建预览，**不回写文档/CST**（同原型 `setZoom`）。
@@ -302,9 +435,9 @@ impl DesignerView {
         self.ps_zoom = self.zoom;
         self.ps_zoom_text = zoom_label(self.ps_zoom);
         self.ps_grid_on = self.grid_on;
-        self.ps_grid_text = check_text(self.ps_grid_on, "显示网格 8px");
+        self.ps_grid_text = check_text(self.ps_grid_on, "显示网格 24px");
         self.ps_guide_on = self.guide_on;
-        self.ps_guide_text = check_text(self.ps_guide_on, "显示对齐辅助线");
+        self.ps_guide_text = check_text(self.ps_guide_on, "显示对齐辅助线（6px 贴线）");
         self.ps_hint = PS_HINT.to_string();
     }
 
@@ -329,7 +462,7 @@ impl DesignerView {
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl DesignerView {
-    /// 视图创建：播种组件箱 + 默认画布 + 初始文案（预览注入延后到首帧 tick）。
+    /// 视图创建：播种组件箱 + **空白画布**（不播种任何默认组件）+ 初始文案（预览注入延后到首帧 tick）。
     async fn on_create(&mut self) {
         debug!("[Designer] view created");
         // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护。
@@ -337,22 +470,25 @@ impl DesignerView {
             .iter()
             .map(|(label, tag)| PaletteItem::new(label, tag))
             .collect();
-        self.prop_hint = "属性名/值按 DSL 字面量填写：文本类含引号（如 \"确定\"），尺寸带单位（如 120px），颜色 #rrggbb。".to_string();
+        self.prop_hint = "直接修改下方属性值，失焦或回车即自动写回（可撤销）。清空不生效（防误删）；尺寸带 px（如 120px），颜色 #rrggbb，文本无需加引号。".to_string();
         self.designer_hint = "画布预览加载中…".to_string();
         self.canvas = DesignCanvas::default();
         self.design_tree = self.canvas.flatten();
         self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性。".to_string();
         self.status = "设计模式：编辑画布，实时预览在中间区域。".to_string();
         self.run_mode = false;
-        self.run_btn_text = "▶ 运行预览".to_string();
-        // 工具条视图态：默认 100% / 开关全关 / 首个画布预设（对齐原型 page-design）。
+        self.run_btn_text = "运行预览".to_string();
+        self.run_icon = "assets/image/run.png".to_string();
+        // 工具条视图态：默认 100% / 网格与辅助线均点亮（同原型 `gridOn=true`，拖动「吸引」默认可用）。
         self.zoom = 100;
         self.zoom_text = zoom_label(self.zoom);
-        self.grid_on = false;
-        self.grid_text = toggle_text(self.grid_on, "网格 8px");
+        self.grid_on = true;
+        self.grid_text = toggle_text(self.grid_on, GRID_NAME);
         self.grid_bg = switch_bg(self.grid_on).to_string();
-        self.guide_on = false;
-        self.guide_text = toggle_text(self.guide_on, "对齐辅助线");
+        // 播种网格间距的视图态初值（首帧建树时 `apply_attr_bindings` 即按它下发）。
+        self.grid_step = GRID_PX;
+        self.guide_on = true;
+        self.guide_text = toggle_text(self.guide_on, GUIDE_NAME);
         self.guide_bg = switch_bg(self.guide_on).to_string();
         self.page_preset = 0;
         self.page_size_text = PAGE_PRESETS[0].to_string();
@@ -393,23 +529,14 @@ impl DesignerView {
         huiyu_gui::core::app::app::Application::close_window(wid);
     }
 
-    /// 组件箱点击：按 index 取标签，追加一个模板节点到画布根，重建预览与对象树。
-    #[callback]
-    async fn add_design_node(&mut self, index: usize, _item_value: value::ItemValue<PaletteItem>) {
-        let tag = match self.palette.get(index) {
-            Some(p) => p.tag.clone(),
-            None => return,
-        };
-        self.canvas.add_node(&design::template_text(&tag));
-        self.status = format!("已添加组件：{}", tag);
-        self.rebuild_design();
-    }
-
-    /// M15·C1 组件箱拖入画布（简化版落点：`preview_slot` 整块区域 → 追加到画布节点树末尾）。
+    /// M15·C1 组件箱拖入画布：把被拖组件放进**落点光标所在的布局**（仅拖拽入口，点击不再加节点）。
     ///
     /// 载荷优先取 `item_data_any`——A3 行级协议下 List 会把被拖行的原结构体克隆交给总线
     /// （此处即 [`PaletteItem`]）；拿不到时回退用 `source_index` 索引 `self.palette`。
-    /// 两者都不可得（如 OS 文件拖入落在此区）则静默忽略，保持点击路径不变。
+    /// 两者都不可得（如 OS 文件拖入落在此区）则静默忽略。
+    ///
+    /// 落位父由 [`Self::drop_container_at`] 按释放点空间反查：拖到某容器内部即进该容器、空白处进画布根；
+    /// 插入前按目标布局类型自适应子件尺寸（见 [`design::template_text_in_layout`]），一次插入即贴合布局。
     #[callback]
     async fn on_palette_drop(&mut self, event: &Event) {
         let from_item = event
@@ -427,9 +554,47 @@ impl DesignerView {
         if tag.is_empty() {
             return;
         }
-        self.canvas.add_node(&design::template_text(&tag));
-        self.status = format!("已拖入组件：{}", tag);
+        let target = self.drop_container_at(event);
+        let parent_tag = if target.is_empty() {
+            self.canvas.wrapper_tag().unwrap_or_default()
+        } else {
+            self.canvas.tag_at(&target)
+        };
+        self.canvas.add_child_to(&target, &design::template_text_in_layout(&tag, &parent_tag));
+        self.status = if target.is_empty() {
+            format!("已拖入组件：{}", tag)
+        } else {
+            format!("已拖入 {} 内：{}", self.canvas.tag_at(&target), tag)
+        };
         self.rebuild_design();
+    }
+
+    /// 解析 `@drop` 释放点（窗口坐标 `"x,y"`）→ 平移进 `canvas_pick` 覆盖层局部坐标 → `pick_path_at`
+    /// 命中其下组件 → 沿父链向上取**最近的容器**作为落位父（拖进某布局内部即归它、空白处回退画布根空串）。
+    fn drop_container_at(&self, event: &Event) -> String {
+        let (wx, wy) = match parse_xy(event) {
+            Some(p) => p,
+            None => return String::new(),
+        };
+        let mut pos = (0.0f32, 0.0f32);
+        global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| pos = (ma.x, ma.y));
+        let mut cur = self.pick_path_at(wx - pos.0, wy - pos.1);
+        loop {
+            match &cur {
+                // 命中容器（画布根空串亦为容器）即落位父。
+                Some(p) if self.canvas.is_container_at(p) => return p.clone(),
+                // 命中叶子：升到父级继续找容器；父链到顶则落画布根。
+                Some(p) => {
+                    let parent = DesignCanvas::parent_ui_path(p);
+                    if &parent == p {
+                        return String::new();
+                    }
+                    cur = Some(parent);
+                }
+                // 未命中任何组件：落画布根。
+                None => return String::new(),
+            }
+        }
     }
 
     /// 清空画布。
@@ -492,8 +657,6 @@ impl DesignerView {
     #[callback]
     async fn select_design_node(&mut self, key: Value, _item_value: value::ItemValue<DesignTreeNode>) {
         self.selected_path = key.as_str().unwrap_or("").to_string();
-        self.prop_key = String::new();
-        self.prop_value = String::new();
         self.rebuild_design();
         if !self.selected_path.is_empty() && self.canvas.node_exists(&self.selected_path) {
             self.status = format!(
@@ -517,8 +680,6 @@ impl DesignerView {
                 let tag = self.canvas.tag_at(&path);
                 let hint = self.layout_mode_hint(&path);
                 self.selected_path = path.clone();
-                self.prop_key = String::new();
-                self.prop_value = String::new();
                 self.rebuild_design();
                 self.status = format!("已选中：{}（路径 {}） · {}", tag, path, hint);
             }
@@ -552,15 +713,58 @@ impl DesignerView {
         self.drag_start_y = ly;
         self.drag_active = true;
         // 按下即选中命中组件（随后拖拽直接操作该组件；与 @click 选中互不冲突）。
-        if let Some(path) = self.pick_path_at(lx, ly) {
+        self.drag_mode = String::new();
+        if let Some(picked) = self.pick_path_at(lx, ly) {
+            // 若命中的是当前选中节点的**祖先**（容器内纯文本子件未登记进命中表、只能命中其容器），
+            // 或退化命中根包裹层（picked 为空），都不让选中跳走——保持当前子件为拖拽目标，
+            // 使「嵌套子件拖拽重排」可被触发。
+            let prefix = format!("{picked}.");
+            let keep = !self.selected_path.is_empty()
+                && (picked.is_empty() || self.selected_path == picked || self.selected_path.starts_with(&prefix));
+            let path = if keep { self.selected_path.clone() } else { picked };
             if path != self.selected_path {
                 self.selected_path = path.clone();
-                self.prop_key = String::new();
-                self.prop_value = String::new();
                 self.rebuild_design();
             }
             self.status = format!("已选中：{} · {}", self.canvas.tag_at(&path), self.layout_mode_hint(&path));
+            // 判定拖拽模式：靠近右下角色把手=改尺寸；否则主体=重排（顺序布局）/自由改位（FloatLayout）。
+            // 几何比较统一在片段坐标系：片段坐标 = 屏幕坐标 + 竖直滚动偏移（不再除缩放倍率）。
+            let mut scroll_y = 0.0f32;
+            global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
+            let vp = self.canvas_viewport();
+            let (nx, ny, nw, nh) = self.node_bounds(&path, vp);
+            let corner = 20.0 * self.zoom_factor();
+            let near_corner = lx >= nx + nw - corner && (ly + scroll_y) >= ny + nh - corner;
+            self.drag_mode = if self.canvas.is_layout_managed(&path) {
+                if near_corner { "resize".to_string() } else { "move".to_string() }
+            } else {
+                "free".to_string()
+            };
         }
+        // 取一次拖动基准（整段拖动期间不变）：吸附下必须拿「起点值 + 累计位移」才能累出位移，
+        // 若拿「当前已写回值 + 逐帧增量」，每帧都会被吸回原格（实机验证：拖 37px 宽度一毫未动）。
+        let (bx, by, bw, bh) = self.current_drag_base();
+        self.drag_base_x = bx;
+        self.drag_base_y = by;
+        self.drag_base_w = bw;
+        self.drag_base_h = bh;
+    }
+
+    /// 当前选中节点的拖动基准几何 `(x, y, width, height)`（文档单位）：
+    /// 属性上有 px 字面量则用属性值，否则回退其渲染几何（除掉缩放倍率）。
+    fn current_drag_base(&self) -> (f32, f32, f32, f32) {
+        if self.selected_path.is_empty() {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        let vp = self.canvas_viewport();
+        let factor = self.zoom_factor();
+        let (bx, by, bw, bh) = self.node_bounds(&self.selected_path, vp);
+        (
+            self.canvas.attr_px(&self.selected_path, "x").unwrap_or(bx / factor),
+            self.canvas.attr_px(&self.selected_path, "y").unwrap_or(by / factor),
+            self.canvas.attr_px(&self.selected_path, "width").unwrap_or(bw / factor),
+            self.canvas.attr_px(&self.selected_path, "height").unwrap_or(bh / factor),
+        )
     }
 
     /// **B5 拖拽直操**（`MouseArea` `@mousedrag`）：对当前选中组件按增量 `dx/dy` 实时操纵。
@@ -580,37 +784,52 @@ impl DesignerView {
             Some(p) => p,
             None => return,
         };
-        // 预览按 zoom 放大过，屏幕位移需反算回文档单位才等于 DSL 里的 px 增量。
+        // 注意：此处**不**推进 drag_start——增量始终自按下点累计，与固定基准相加后才吸附。
         let factor = self.zoom_factor();
-        let mut dx = (lx - self.drag_start_x) / factor;
-        let mut dy = (ly - self.drag_start_y) / factor;
+        let dx = (lx - self.drag_start_x) / factor;
+        let dy = (ly - self.drag_start_y) / factor;
         if dx.abs() < 2.0 && dy.abs() < 2.0 {
             return;
         }
-        // 对齐辅助线：开启时增量吸附到 8px 栅格；吸附为 0 则保留起点，等位移攒够一格再动。
-        if self.guide_on {
-            dx = snap_delta(dx, GUIDE_PX);
-            dy = snap_delta(dy, GUIDE_PX);
-            if dx == 0.0 && dy == 0.0 {
-                return;
+        // 基准取自按下时的 `drag_base_*`（已除缩放倍率），位移按其累计后吸附归整。
+        match self.drag_mode.as_str() {
+            // 主体拖动（顺序布局）：按光标主轴位置在兄弟间重排——即「移动位置」。
+            "move" => {
+                let vertical = self.canvas.parent_tag(&self.selected_path) != "HLayout";
+                if let Some((target, parent_ui, cur)) = self.reorder_target(&self.selected_path, lx, ly, vertical) {
+                    if target != cur {
+                        self.canvas.move_child_at(&parent_ui, cur, target);
+                        self.selected_path = if parent_ui.is_empty() {
+                            format!("{target}")
+                        } else {
+                            format!("{parent_ui}.{target}")
+                        };
+                        self.status = format!("已移动：第 {} 位 → 第 {} 位", cur + 1, target + 1);
+                    } else {
+                        self.status = "移动中…（未跨过兄弟）".to_string();
+                    }
+                }
             }
-        }
-        self.drag_start_x = lx;
-        self.drag_start_y = ly;
-        let snap_note = if self.guide_on { " · 8px 吸附" } else { "" };
-        let vp = self.canvas_viewport();
-        // 兜底基准取自**缩放后**的几何，除掉倍率才与文档 px 同基准。
-        let (nx, ny, nw, nh) = self.node_bounds(&self.selected_path, vp);
-        let (nx, ny, nw, nh) = (nx / factor, ny / factor, nw / factor, nh / factor);
-        if self.canvas.is_layout_managed(&self.selected_path) {
-            // 顺序布局：拖动改尺寸（x/y 由布局算法决定，设之无效）。
-            let w = self.canvas.resize_by(&self.selected_path, "width", dx, nw).unwrap_or(0);
-            let h = self.canvas.resize_by(&self.selected_path, "height", dy, nh).unwrap_or(0);
-            self.status = format!("改尺寸：{} × {}px（顺序布局，改序用大纲）{}", w, h, snap_note);
-        } else {
-            // 自由定位：拖动改位置。
-            let (x, y) = self.canvas.move_by(&self.selected_path, dx, dy, nx, ny).unwrap_or((0, 0));
-            self.status = format!("改位置：({}, {})px（自由布局）{}", x, y, snap_note);
+            // 右下角色把手：改尺寸（顺序布局下 x/y 由布局算法决定，设之无效）。
+            "resize" => {
+                let vp = self.canvas_viewport();
+                let guides = if self.guide_on { self.sibling_guides(vp, &self.selected_path) } else { Vec::new() };
+                self.canvas.set_snap(build_snap(self.grid_on, self.guide_on, &guides));
+                let (bw, bh) = (self.drag_base_w, self.drag_base_h);
+                let w = self.canvas.resize_from(&self.selected_path, "width", bw, dx).unwrap_or(0);
+                let h = self.canvas.resize_from(&self.selected_path, "height", bh, dy).unwrap_or(0);
+                self.status = format!("改尺寸：{} × {}px{}", w, h, self.snap_note());
+            }
+            // FloatLayout 自由定位：拖动改 x/y。
+            "free" => {
+                let vp = self.canvas_viewport();
+                let guides = if self.guide_on { self.sibling_guides(vp, &self.selected_path) } else { Vec::new() };
+                self.canvas.set_snap(build_snap(self.grid_on, self.guide_on, &guides));
+                let (bx, by) = (self.drag_base_x, self.drag_base_y);
+                let (x, y) = self.canvas.move_from(&self.selected_path, (bx, by), dx, dy).unwrap_or((0, 0));
+                self.status = format!("改位置：({}, {})px{}", x, y, self.snap_note());
+            }
+            _ => {}
         }
         self.rebuild_design();
     }
@@ -620,6 +839,7 @@ impl DesignerView {
     async fn on_canvas_release(&mut self, _event: &Event) {
         if self.drag_active {
             self.drag_active = false;
+            self.drag_mode = String::new();
             if !self.selected_path.is_empty() && self.canvas.node_exists(&self.selected_path) {
                 let vp = self.canvas_viewport();
                 let factor = self.zoom_factor();
@@ -635,37 +855,128 @@ impl DesignerView {
         }
     }
 
-    /// 属性名 Input `@confirm` 存值。
-    #[callback]
-    async fn cb_prop_key(&mut self, event: &Event) {
-        self.prop_key = event.text();
-    }
-    /// 属性值 Input `@confirm` 存值。
-    #[callback]
-    async fn cb_prop_value(&mut self, event: &Event) {
-        self.prop_value = event.text();
+    /// 读取选中节点某属性的当前值，供表单输入框回显。文本类去外层引号展示；其余按原字面量。
+    fn pe_val(&self, key: &str, string_prop: bool) -> String {
+        if self.selected_path.is_empty() {
+            return String::new();
+        }
+        let raw = self.canvas.attr_value(&self.selected_path, key).unwrap_or_default();
+        let t = raw.trim();
+        if string_prop {
+            t.trim_matches('"').to_string()
+        } else {
+            t.to_string()
+        }
     }
 
-    /// 应用属性：对选中节点 set(prop_key, prop_value)，重建预览/对象树。
-    #[callback]
-    async fn apply_prop(&mut self) {
-        if self.selected_path.is_empty() {
-            self.status = "先在右侧对象树选中一个节点".to_string();
+    /// 把选中节点的常见属性回填到表单各字段（未选中则全置空）。由 `rebuild_design` 统一调用。
+    fn sync_prop_editor(&mut self) {
+        self.pe_text = self.pe_val("text", true);
+        self.pe_placeholder = self.pe_val("placeholder", true);
+        self.pe_width = self.pe_val("width", false);
+        self.pe_height = self.pe_val("height", false);
+        self.pe_x = self.pe_val("x", false);
+        self.pe_y = self.pe_val("y", false);
+        self.pe_color = self.pe_val("color", false);
+        self.pe_bg = self.pe_val("background-color", false);
+        self.pe_font_size = self.pe_val("font-size", false);
+        self.pe_font_weight = self.pe_val("font-weight", false);
+        self.pe_border_radius = self.pe_val("border-radius", false);
+        self.pe_border = self.pe_val("border", false);
+        self.pe_opacity = self.pe_val("opacity", false);
+    }
+
+    /// 把某输入框编辑后的文本写回选中节点的 `key` 属性：
+    /// - **空值一律视为「不改动」并跳过**：数值类留空本就非法；文本类留空则多因在输入框里
+    ///   按删除键清空、随后失焦（`@change`）误把组件文本抹掉——统一跳过可避免这种误删。
+    /// - 文本类：去内部引号后包一层 `".."`（保证 DSL 合法）；
+    /// - 与当前值相同则跳过（`@change`+`@confirm` 双触发不会重复入撤销栈）。
+    fn commit_prop(&mut self, key: &str, raw: &str, string_prop: bool) {
+        if self.selected_path.is_empty() || !self.canvas.node_exists(&self.selected_path) {
             return;
         }
-        let key = self.prop_key.trim().to_string();
-        let value = self.prop_value.clone();
-        if key.is_empty() {
-            self.status = "属性名不能为空".to_string();
+        if raw.trim().is_empty() {
             return;
         }
-        let hit = self.canvas.set_attr(&self.selected_path, &key, &value);
-        if hit {
-            self.status = format!("已设置 {} = {}", key, value);
-            self.rebuild_design();
+        let value = if string_prop {
+            format!("\"{}\"", raw.replace('"', ""))
         } else {
-            self.status = "选中节点已失效，请重新选择".to_string();
+            raw.trim().to_string()
+        };
+        if self.canvas.attr_value(&self.selected_path, key).as_deref().map(str::trim) == Some(value.as_str()) {
+            return;
         }
+        if self.canvas.set_attr(&self.selected_path, key, &value) {
+            self.rebuild_design();
+            self.status = format!("已设置 {} = {}", key, value);
+        }
+    }
+
+    // ===== 属性检查器：每个常见属性一个 `@change`/`@confirm` 回调（失焦或回车即写回）=====
+    #[callback]
+    async fn pe_text_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("text", &v, true);
+    }
+    #[callback]
+    async fn pe_placeholder_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("placeholder", &v, true);
+    }
+    #[callback]
+    async fn pe_width_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("width", &v, false);
+    }
+    #[callback]
+    async fn pe_height_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("height", &v, false);
+    }
+    #[callback]
+    async fn pe_x_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("x", &v, false);
+    }
+    #[callback]
+    async fn pe_y_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("y", &v, false);
+    }
+    #[callback]
+    async fn pe_color_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("color", &v, false);
+    }
+    #[callback]
+    async fn pe_bg_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("background-color", &v, false);
+    }
+    #[callback]
+    async fn pe_font_size_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("font-size", &v, false);
+    }
+    #[callback]
+    async fn pe_font_weight_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("font-weight", &v, false);
+    }
+    #[callback]
+    async fn pe_border_radius_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("border-radius", &v, false);
+    }
+    #[callback]
+    async fn pe_border_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("border", &v, false);
+    }
+    #[callback]
+    async fn pe_opacity_edit(&mut self, e: &Event) {
+        let v = e.text();
+        self.commit_prop("opacity", &v, false);
     }
 
     /// 删除选中节点（从其父列表移除），重建预览/对象树。
@@ -723,10 +1034,12 @@ impl DesignerView {
         });
         if self.run_mode {
             self.drag_active = false;
-            self.run_btn_text = "⏹ 退出预览".to_string();
+            self.run_btn_text = "退出预览".to_string();
+            self.run_icon = "assets/image/stop.png".to_string();
             self.status = "运行预览：控件可交互（悬停/按下/点击态试穿）。再点退出。".to_string();
         } else {
-            self.run_btn_text = "▶ 运行预览".to_string();
+            self.run_btn_text = "运行预览".to_string();
+            self.run_icon = "assets/image/run.png".to_string();
             self.status = "编辑模式：画布取点/拖拽直操已恢复。".to_string();
         }
     }
@@ -767,34 +1080,42 @@ impl DesignerView {
 
     // ===== 原型工具条：网格 / 对齐辅助线 =====
 
-    /// 网格 8px 开关：点亮工具条按钮并与「页面设置」联动。
-    /// 如实回报：画布底纹需框架提供网格绘制层（向 preview_slot 叠加覆盖层会抢占取点），当前未叠加。
+    /// 网格开关：真的把 `preview_slot` 的 24px 点阵底纹点亮/关闭，并联动拖拽吸附与「页面设置」草稿。
     #[callback]
     async fn toggle_grid(&mut self) {
         self.grid_on = !self.grid_on;
-        self.grid_text = toggle_text(self.grid_on, "网格 8px");
+        self.grid_text = toggle_text(self.grid_on, GRID_NAME);
         self.grid_bg = switch_bg(self.grid_on).to_string();
+        self.apply_canvas_grid();
         let state = if self.grid_on { "已开启" } else { "已关闭" };
-        self.status = format!("网格 8px {state}（工具条点亮 + 页面设置联动；画布底纹待框架网格层，未叠加）");
+        let snap = if self.grid_on { "，拖动/改尺寸吸到 24px 网格" } else { "，拖动不再按网格吸附" };
+        self.status = format!("{GRID_NAME} {state}{snap}");
         global_api::notification(
             "画布网格",
-            &format!("网格 8px {state}"),
+            &format!("{GRID_NAME} {state}{snap}"),
             if self.grid_on { MessageType::Success } else { MessageType::Info },
             1800,
         );
     }
 
-    /// 对齐辅助线开关：开启后**真的**把拖拽增量吸附到 8px 栅格（在 `on_canvas_drag` 生效）。
+    /// 对齐辅助线开关：开启后拖动/改尺寸先按 6px 阈值贴合兄弟件边线与中线，否则回到纯网格吸附。
+    ///
+    /// 如实回报：本项只实现**吸附行为**，未在画布上画出十字参考线（那需要一个能跟随拖动实时重画的
+    /// 覆盖层，会抢占 `canvas_pick` 取点）；状态栏会回报实际吸附到的值。
     #[callback]
     async fn toggle_guide(&mut self) {
         self.guide_on = !self.guide_on;
-        self.guide_text = toggle_text(self.guide_on, "对齐辅助线");
+        self.guide_text = toggle_text(self.guide_on, GUIDE_NAME);
         self.guide_bg = switch_bg(self.guide_on).to_string();
-        let (state, act) = if self.guide_on { ("已显示", "拖动/改尺寸按 8px 吸附") } else { ("已隐藏", "拖动按像素自由增量") };
-        self.status = format!("对齐辅助线 {state}（拖动控件时{act}）");
+        let (state, act) = if self.guide_on {
+            ("已开启", "拖动/改尺寸先按 6px 阈值贴兄弟边线与中线")
+        } else {
+            ("已关闭", if self.grid_on { "仍按 24px 网格吸附" } else { "拖动逐像素自由" })
+        };
+        self.status = format!("{GUIDE_NAME} {state}（{act}）");
         global_api::notification(
             "对齐辅助线",
-            &format!("对齐辅助线{state}，{act}", state = state, act = act),
+            &format!("{GUIDE_NAME}{state}，{act}"),
             if self.guide_on { MessageType::Success } else { MessageType::Info },
             2000,
         );
@@ -845,14 +1166,14 @@ impl DesignerView {
     #[callback]
     async fn ps_toggle_grid(&mut self) {
         self.ps_grid_on = !self.ps_grid_on;
-        self.ps_grid_text = check_text(self.ps_grid_on, "显示网格 8px");
+        self.ps_grid_text = check_text(self.ps_grid_on, "显示网格 24px");
     }
 
     /// 草稿：切换辅助线勾选。
     #[callback]
     async fn ps_toggle_guide(&mut self) {
         self.ps_guide_on = !self.ps_guide_on;
-        self.ps_guide_text = check_text(self.ps_guide_on, "显示对齐辅助线");
+        self.ps_guide_text = check_text(self.ps_guide_on, "显示对齐辅助线（6px 贴线）");
     }
 
     /// 确定：草稿落地为视图态（缩放变化时重建预览），Dialog 自身已收起。
@@ -861,12 +1182,13 @@ impl DesignerView {
         self.page_preset = self.ps_preset;
         self.page_size_text = PAGE_PRESETS[self.page_preset % PAGE_PRESETS.len()].to_string();
         self.grid_on = self.ps_grid_on;
-        self.grid_text = toggle_text(self.grid_on, "网格 8px");
+        self.grid_text = toggle_text(self.grid_on, GRID_NAME);
         self.grid_bg = switch_bg(self.grid_on).to_string();
         self.guide_on = self.ps_guide_on;
-        self.guide_text = toggle_text(self.guide_on, "对齐辅助线");
+        self.guide_text = toggle_text(self.guide_on, GUIDE_NAME);
         self.guide_bg = switch_bg(self.guide_on).to_string();
-        // apply_zoom 自带「未变则不动」，缩放真变时连带重建预览（重写给入 preview_slot 的片段）。
+        // 网格开关直接落地下发（下面的 apply_zoom 只在缩放真变时才重建预览）。
+        self.apply_canvas_grid();
         self.apply_zoom(self.ps_zoom);
         self.status = format!(
             "页面设置已应用：{} · {} · 网格{} · 辅助线{}",
@@ -964,6 +1286,7 @@ impl DesignerView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::canvas::snap_to_grid;
 
     #[test]
     fn zoom_clamped_to_prototype_bounds() {
@@ -980,12 +1303,34 @@ mod tests {
 
     #[test]
     fn toggle_and_switch_label_formatting() {
-        assert_eq!(toggle_text(true, "网格 8px"), "● 网格 8px");
-        assert_eq!(toggle_text(false, "对齐辅助线"), "◻ 对齐辅助线");
+        assert_eq!(toggle_text(true, GRID_NAME), "● 网格 24px");
+        assert_eq!(toggle_text(false, GUIDE_NAME), "◻ 对齐辅助线");
         assert_eq!(switch_bg(true), SWITCH_BG_ON);
         assert_eq!(switch_bg(false), SWITCH_BG_OFF);
-        assert_eq!(check_text(true, "显示网格 8px"), "[✓] 显示网格 8px");
-        assert_eq!(check_text(false, "显示网格 8px"), "[ ] 显示网格 8px");
+        assert_eq!(check_text(true, "显示网格 24px"), "[✓] 显示网格 24px");
+        assert_eq!(check_text(false, "显示网格 24px"), "[ ] 显示网格 24px");
+    }
+
+    /// 吸附配置组装：两个开关各自的语义与缺省（两者都关 = 逐像素自由）。
+    #[test]
+    fn build_snap_reflects_two_toggles() {
+        let guides = [(100.0f32, 50.0, 240.0, 40.0)];
+        // 都开：网格 24 + 阈值 6 + 候选线齐备（左边 100 / 右边 340 / 中线 220；宽 240 / 高 40）
+        let both = build_snap(true, true, &guides);
+        assert_eq!(both.grid, GRID_PX);
+        assert_eq!(both.tol, GUIDE_TOL);
+        assert!(both.pos_x.contains(&100.0) && both.pos_x.contains(&340.0) && both.pos_x.contains(&220.0));
+        assert!(both.pos_y.contains(&50.0) && both.pos_y.contains(&90.0) && both.pos_y.contains(&70.0));
+        assert!(both.size_w.contains(&240.0) && both.size_h.contains(&40.0));
+        // 只开网格：不收集任何候选线（否则无主题的旧配置会默默改变拖动手感）
+        let grid_only = build_snap(true, false, &guides);
+        assert_eq!(grid_only.grid, GRID_PX);
+        assert_eq!(grid_only.tol, 0.0);
+        assert!(grid_only.pos_x.is_empty() && grid_only.size_w.is_empty());
+        // 都关：全零 = 不吸附
+        let off = build_snap(false, false, &guides);
+        assert_eq!((off.grid, off.tol), (0.0, 0.0));
+        assert!(off.pos_x.is_empty() && off.pos_y.is_empty() && off.size_w.is_empty() && off.size_h.is_empty());
     }
 
     #[test]
@@ -1010,13 +1355,15 @@ mod tests {
     }
 
     #[test]
-    fn snap_delta_rounds_to_grid_and_passes_when_off() {
-        // 未吸附（辅助线关）：原量传递
-        assert_eq!(snap_delta(13.0, 0.0), 13.0);
-        // 吸附到 8px：就近取格，正负对称
-        assert_eq!(snap_delta(13.0, GUIDE_PX), 16.0);
-        assert_eq!(snap_delta(11.0, GUIDE_PX), 8.0);
-        assert_eq!(snap_delta(3.9, GUIDE_PX), 0.0);
-        assert_eq!(snap_delta(-13.0, GUIDE_PX), -16.0);
+    fn snap_grid_step_matches_canvas_dots() {
+        // 吸附步长必须等于画布点阵间距（.ui 里声明的 `grid-size`），否则「看得见格、吸不上」。
+        assert_eq!(GRID_PX, 24.0);
+        // 辅助线阈值小于半格，保证两条候选线不会越过网格抢走中心位
+        assert!(GUIDE_TOL > 0.0 && GUIDE_TOL * 2.0 < GRID_PX);
+        // 绝对落位吸附内核（canvas::snap_to_grid）就近取格，正负对称、关闭时原值放行
+        assert_eq!(snap_to_grid(37.0, GRID_PX), 48.0);
+        assert_eq!(snap_to_grid(30.0, GRID_PX), 24.0);
+        assert_eq!(snap_to_grid(44.0, GRID_PX), 48.0);
+        assert_eq!(snap_to_grid(37.0, 0.0), 37.0);
     }
 }

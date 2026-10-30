@@ -313,6 +313,10 @@ pub struct Code {
     pub scroll_y: f32,
     /// 等宽字体族名。
     pub font_family: String,
+    /// DSL 字符串 `id`（`id: "xxx"`）：使 Code 可被 `global_api::with_widget_by_id::<Code>` 按 id 命中，
+    /// 供宿主视图命令式定位光标/滚动（如查找跳转 [`Code::cursor_to`] / [`Code::reveal_range`]）。
+    /// 由 `create_widget` 统一从 `id:` 属性经 [`Widget::set_dsl_id`] 回填。
+    pub id: String,
 
     // ===== 配色 =====
     pub bg: Color,
@@ -371,6 +375,7 @@ impl Code {
             readonly: true,
             scroll_y: 0.0,
             font_family: "Consolas".to_string(),
+            id: String::new(),
             bg: Color::rgb(30, 30, 35),
             fg: Color::rgb(210, 214, 222),
             gutter_bg: Color::rgb(24, 24, 28),
@@ -739,6 +744,52 @@ impl Code {
         self.cursor_line = line as usize;
         self.cursor_col = col as usize;
         self.current_line = self.cursor_line;
+    }
+
+    // ===== 外部程序化定位（查找跳转等）：按整文档字节偏移落光标并滚动，供 with_widget_by_id 调用 =====
+
+    /// 把整文档字节偏移折算为 `(行, 字符列)`（行/列均 0 基，列按字符计，与编辑器内部光标口径一致）。
+    /// 越界夹到文档长度、向前吸附到字符边界，避免非边界位置 panic。纯换算，可单测。
+    fn byte_to_pos(text: &str, byte: usize) -> (usize, usize) {
+        let mut b = byte.min(text.len());
+        while b > 0 && !text.is_char_boundary(b) {
+            b -= 1;
+        }
+        let before = &text[..b];
+        let line = before.matches('\n').count();
+        let line_start = before.rfind('\n').map(|i| i + 1).unwrap_or(0);
+        let col = before[line_start..].chars().count();
+        (line, col)
+    }
+
+    /// 将光标定位到整文档字节偏移 `byte_offset` 处：清选区、同步当前行高亮、把所在行滚入可视区。
+    /// 仅移动视图，**不改文本、不触发 `@input`**（编辑回写仍走 `@input→model` 唯一链路）。
+    /// 当前行高亮即时可见；光标竖线另需聚焦且可编辑态才绘制（见渲染）。
+    pub fn cursor_to(&mut self, byte_offset: usize) {
+        let (line, col) = Self::byte_to_pos(&self.text, byte_offset);
+        self.cursor_line = line;
+        self.cursor_col = col;
+        self.current_line = line;
+        self.clear_selection();
+        self.ensure_cursor_visible();
+    }
+
+    /// 定位并选中 `[byte_start, byte_end)` 命中区间：光标落到起点、高亮该区间、滚动可见。
+    /// 选区高亮与当前行高亮均**不依赖焦点**，故查找浮条持有焦点时编辑器里仍能看到命中位置；
+    /// 起止相同则退化为 [`cursor_to`]（只落光标不高亮）。同样不改文本、不触发 `@input`。
+    pub fn reveal_range(&mut self, byte_start: usize, byte_end: usize) {
+        let s = Self::byte_to_pos(&self.text, byte_start);
+        let e = Self::byte_to_pos(&self.text, byte_end);
+        self.cursor_line = s.0;
+        self.cursor_col = s.1;
+        self.current_line = s.0;
+        if s == e {
+            self.clear_selection();
+        } else {
+            self.sel_start = Some(s);
+            self.sel_end = Some(e);
+        }
+        self.ensure_cursor_visible();
     }
 
     // ==================== M15·B4 残余：文字选区基座 + 拖拽缓存反算 ====================
@@ -1303,6 +1354,16 @@ impl Widget for Code {
         }
     }
 
+    /// DSL 字符串 `id` 访问器：接入 `global_api::with_widget_by_id::<Code>` 通配命中（供宿主命令式光标定位）。
+    fn dsl_id(&self) -> &str {
+        &self.id
+    }
+
+    /// DSL 字符串 `id` 写入器：`create_widget` 拿到 `id:` 属性后统一回填。
+    fn set_dsl_id(&mut self, id: &str) {
+        self.id = id.to_string();
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -1706,5 +1767,65 @@ mod tests {
         let at = pa.lock().unwrap().as_any().downcast_ref::<Code>().unwrap().text.clone();
         assert_eq!(bt, "Xbcd\nY", "目标应收到副本");
         assert_eq!(at, "abcde", "源不变（复制）");
+    }
+
+    // ==================== M21·E1 外部程序化光标定位（查找跳转）====================
+
+    /// byte_to_pos 纯换算：行/字符列（0 基），越界夹到文内、多行逐字节。
+    #[test]
+    fn byte_to_pos_maps_line_and_char_col() {
+        let text = "ab\ncd\nef"; // a0 b1 \n2 c3 d4 \n5 e6 f7
+        assert_eq!(Code::byte_to_pos(text, 0), (0, 0));
+        assert_eq!(Code::byte_to_pos(text, 3), (1, 0)); // 第二行行首
+        assert_eq!(Code::byte_to_pos(text, 4), (1, 1)); // 第二行首字后
+        assert_eq!(Code::byte_to_pos(text, 6), (2, 0));
+        assert_eq!(Code::byte_to_pos(text, 999), (2, 2)); // 越界夹到文末
+    }
+
+    /// cursor_to 不改文本、只落光标与当前行，并把靠后行滚入可视区。
+    #[test]
+    fn cursor_to_moves_and_scrolls_without_editing() {
+        let mut code = Code::new(0.0, 0.0, 200.0, 100.0);
+        code.readonly = false;
+        code.line_height = 20.0;
+        code.text = (0..40).map(|i| format!("l{:02}", i)).collect::<Vec<_>>().join("\n");
+        let before = code.text.clone();
+        // 定位到第 30 行行首（每行固定 3 字符 + 换行 = 4 字节/行）
+        code.cursor_to(30 * 4);
+        assert_eq!((code.cursor_line, code.cursor_col), (30, 0));
+        assert_eq!(code.current_line, 30);
+        assert!(code.scroll_y > 0.0, "靠后行应向上滚动以可见");
+        assert_eq!(code.text, before, "不得改文本");
+        assert!(!code.has_nonempty_selection(), "cursor_to 应清选区");
+    }
+
+    /// reveal_range 选中命中区间且落在首行时不需滚动（scroll_y 保持 0）；起止相同退化为不选中。
+    #[test]
+    fn reveal_range_selects_match_and_falls_back_to_caret() {
+        let mut code = Code::new(0.0, 0.0, 200.0, 100.0);
+        code.readonly = false;
+        code.line_height = 20.0;
+        code.text = "hello world hello".to_string();
+        // 选中 [12,17) = 末尾的 "hello"
+        code.reveal_range(12, 17);
+        assert_eq!(code.sel_start, Some((0, 12)));
+        assert_eq!(code.sel_end, Some((0, 17)));
+        assert_eq!((code.cursor_line, code.cursor_col), (0, 12));
+        assert_eq!(code.scroll_y, 0.0, "首行可见无需滚");
+        // 起止相同 → 退化为只落光标、不选中
+        code.reveal_range(0, 0);
+        assert!(!code.has_nonempty_selection(), "空区间不应有选区");
+    }
+
+    /// CJK 多字节：byte_to_pos 吸附字符边界、列按字符计，cursor_to 不 panic。
+    #[test]
+    fn cursor_to_handles_multibyte_boundary() {
+        let mut code = Code::new(0.0, 0.0, 200.0, 100.0);
+        code.text = "中文\nabc".to_string(); // 中文=6字节, \n=1 → abc 从字节 7 起
+        // 落在第二字节（"中"内部）应向前吸附到字符边界 → (0,0)
+        code.cursor_to(1);
+        assert_eq!((code.cursor_line, code.cursor_col), (0, 0));
+        code.cursor_to(7);
+        assert_eq!((code.cursor_line, code.cursor_col), (1, 0));
     }
 }

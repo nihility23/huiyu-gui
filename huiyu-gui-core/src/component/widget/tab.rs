@@ -1885,6 +1885,35 @@ impl TabControl {
         }
     }
 
+    /// 只读命中：给定坐标（与 [`Self::handle_mouse_pressed`] 同一坐标空间）返回标签条内
+    /// 被命中的标签索引。落在条带外 / 空白 / 滚动箭头 / + 按钮区一律返回 `None`。
+    /// 复用 `handle_mouse_pressed` 的槽位几何（`strip_rect` 边界 + `strip_scroll` 折算 + `slot_bounds`
+    /// 逐页比对），但**不选中 / 不删除 / 不滚动**——供宿主 `@contextmenu` 反查被右键的标签。
+    pub fn strip_index_at(&self, mx: f32, my: f32) -> Option<usize> {
+        let (srx, sry, srw, srh) = self.strip_rect();
+        if mx < srx || mx > srx + srw || my < sry || my > sry + srh {
+            return None;
+        }
+        let vertical = self.is_vertical();
+        let main_screen = if vertical { my } else { mx };
+        let main = main_screen + self.strip_scroll;
+        if main > self.strip_right_edge() {
+            return None;
+        }
+        let pages = self.pages.borrow();
+        let mut main_offset = self.strip_content_main_start();
+        for (i, page) in pages.iter().enumerate() {
+            let (card_left, card_right) = self.slot_bounds(page, main_offset);
+            if main >= card_left && main <= card_right {
+                return Some(i);
+            }
+            main_offset += self.page_main_extent(page)
+                + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 }
+                + TAB_GAP;
+        }
+        None
+    }
+
     /// 删除指定索引标签页，返回其原标题；同步收缩选中索引。同时失效悬停态。
     fn remove_page_at(&mut self, index: usize) -> Option<String> {
         let title = {

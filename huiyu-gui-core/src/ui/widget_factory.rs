@@ -3325,7 +3325,25 @@ impl WidgetFactory {
     /// 同一矩形内重绘，可干净覆盖旧内容，无需整屏刷新。
     pub fn update_region(view_id: ViewId, slot: &str, content_ui: &str) -> bool {
         // 1. 解析片段为顶层组件列表（片段即插槽的新子节点集合）。
-        let new_children: Vec<Component> = huiyu_gui_ui::tree::tokenizer::parse_layout(content_ui);
+        //    DSL 词法/语法器是 panic 式实现（expect_ident / expect 遇非法 token 直接 panic!），而本函数
+        //    跑在 huiyu-ui-loop 线程上：一次 panic 就静默打死事件与渲染循环——窗口还在但彻底不响应
+        //    （用户观感即「卡住」，且现场无任何提示）。片段文本由应用侧运行时拼接，写错一个花括号
+        //    （如把 `}` 误写成 `}}` → InterpolationEnd）即可命中，故在此兜住：记 error、原树不动、返回 false。
+        //    安全性：parse_layout 只读入参 &str 并产出 owned Vec（组件 id 走原子计数器），无跨线程可变
+        //    状态会被中途 panic 污染；且此处尚未取得任何锁，不会遗留写锁。
+        let new_children: Vec<Component> = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            huiyu_gui_ui::tree::tokenizer::parse_layout(content_ui)
+        })) {
+            Ok(children) => children,
+            Err(_) => {
+                let head: String = content_ui.chars().take(160).collect();
+                tracing::error!(
+                    "update_region: slot '{}' 片段 DSL 解析失败（非法词法/语法），已保留原区域不变。片段开头: {}",
+                    slot, head
+                );
+                return false;
+            }
+        };
 
         let mut view_registry = VIEW_REGISTRY.write().unwrap();
         let view_info = match view_registry.get_mut(view_id) {
@@ -4325,5 +4343,34 @@ mod content_view_tests {
     #[test]
     fn unregistered_content_view_returns_none() {
         assert!(WidgetFactory::create_view("ui/__test_content_view_absent").is_none());
+    }
+}
+
+/// 运行期片段解析的 panic 屏障（整窗冻结回归）：[`WidgetFactory::update_region`] 跑在
+/// huiyu-ui-loop 线程上，而 DSL 词法/语法器遇非法 token 是 `panic!` 式实现。片段由应用侧
+/// 运行时拼接，一个花括号写错（如把闭合 `}` 误写成 `}}` → InterpolationEnd）就会打死事件与
+/// 渲染循环：窗口还在但彻底不响应，现场无任何提示。现要求：非法片段只返回 false，调用方可预期。
+#[cfg(test)]
+mod update_region_parse_guard_tests {
+    use super::*;
+
+    /// 不存在的视图 id（真实分配值自增且远小于此）。
+    const NO_VIEW: ViewId = u64::MAX;
+
+    #[test]
+    fn malformed_fragment_returns_false_instead_of_panicking() {
+        // 历史事故原形：子件闭合括号双写 → 词法器给出 InterpolationEnd，expect_ident 位置非法。
+        let bad = "VLayout { width: match_parent height: wrap_content\n\x20   }}\n";
+        assert!(
+            !WidgetFactory::update_region(NO_VIEW, "__guard_slot", bad),
+            "非法片段应安静地返回 false（原区域不动），不得 panic 打死 UI 循环线程"
+        );
+    }
+
+    #[test]
+    fn well_formed_fragment_still_parses() {
+        // 合法片段走到视图查找失败才返回 false（证明屏障未误伤正常路径）。
+        let good = "VLayout { width: match_parent height: wrap_content\n\x20   Label { text: \"ok\" }\n}\n";
+        assert!(!WidgetFactory::update_region(NO_VIEW, "__guard_slot", good));
     }
 }

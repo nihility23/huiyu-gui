@@ -11,7 +11,7 @@ use tracing::debug;
 use huiyu_gui::core::catalog;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::task;
-use huiyu_gui::core::component::widget::code::CodeLang;
+use huiyu_gui::core::component::widget::code::{Code, CodeLang};
 use huiyu_gui::core::component::widget::common::MessageType;
 use huiyu_gui::core::component::widget::tab::TabDynamicPage;
 use huiyu_gui::core::event::Event;
@@ -112,35 +112,6 @@ fn tab_bg(index: usize, cur: usize) -> &'static str {
 /// 双击判定窗口（毫秒）：与浏览器/OS 常用双击间隔一致。
 const DOUBLE_CLICK_MS: u64 = 500;
 
-/// F5 预览窗口唯一名计数器：每次「打开预览」自增，令 `ui_name` 唯一以穿透框架解析缓存
-/// （[`parse_cache`] 以 `ui_name` 为键，复用同名会命中旧内容，与 F4 截屏唯一命名同理）。
-static PREVIEW_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// 取内容首个「有效行」（跳过前导空行与 `#` 行注释），用于判定根标签。
-fn first_effective_line(content: &str) -> &str {
-    for line in content.lines() {
-        let t = line.trim_start();
-        if t.is_empty() || t.starts_with('#') {
-            continue;
-        }
-        return t;
-    }
-    ""
-}
-
-/// F5：把一段 `.ui` 文本规整为「`Window` 根」内容——首个有效行已以 `Window` 打头则原样返回，
-/// 否则用 `Window { title / width / height }` 包裹，使 `navigate_to_view` 据此开独立顶层窗口。
-/// 纯函数，可无头单测。
-fn ensure_window_root(content: &str, title: &str) -> String {
-    if first_effective_line(content).starts_with("Window") {
-        return content.to_string();
-    }
-    format!(
-        "Window {{\n    title: \"{}\"\n    width: 800px\n    height: 600px\n\n{}\n}}\n",
-        title, content
-    )
-}
-
 /// B3：属性值类型（[`catalog::AttrKind`]）→ 单字符控件标记（供属性面板行前缀，提示录入形态）。
 fn kind_label(kind: catalog::AttrKind) -> &'static str {
     use catalog::AttrKind as K;
@@ -224,6 +195,160 @@ fn build_prop_rows(
         .collect()
 }
 
+// ===== M21·E1/E2 纯函数（文档撤销环 + 查找替换匹配计数，进 designer 门禁）=====
+
+/// 撤销栈深度上限（超出从栈底裁剪，避免无界增长）。
+const UNDO_LIMIT: usize = 256;
+/// 编辑合批窗口（毫秒）：窗口内连续键入并入同一撤销组，跨窗口起新组。
+const UNDO_BATCH_MS: u64 = 600;
+
+/// 把 `old_text`（编辑前整文档态）按时间合批记入撤销环：距上次编辑 < `batch_ms` 视为同批不重复入栈，
+/// 否则把 `old_text` 压入 undo 栈并清空 redo 栈（新编辑使既有 redo 失效）。纯函数，可单测。
+fn doc_edit_record(
+    undo: &mut Vec<String>,
+    redo: &mut Vec<String>,
+    last_ms: &mut u64,
+    now_ms: u64,
+    old_text: &str,
+    batch_ms: u64,
+) {
+    let in_batch = now_ms.saturating_sub(*last_ms) < batch_ms;
+    if !in_batch {
+        undo.push(old_text.to_string());
+        if undo.len() > UNDO_LIMIT {
+            undo.remove(0);
+        }
+        redo.clear();
+    }
+    *last_ms = now_ms;
+}
+
+/// 撤销：弹出 undo 栈顶作为回退目标，并把 `current` 压入 redo 栈；无可撤销返回 None。纯函数。
+fn doc_undo(undo: &mut Vec<String>, redo: &mut Vec<String>, current: &str) -> Option<String> {
+    let prev = undo.pop()?;
+    redo.push(current.to_string());
+    Some(prev)
+}
+
+/// 重做：弹出 redo 栈顶作为前进目标，并把 `current` 压回 undo 栈；无可重做返回 None。纯函数。
+fn doc_redo(undo: &mut Vec<String>, redo: &mut Vec<String>, current: &str) -> Option<String> {
+    let next = redo.pop()?;
+    undo.push(current.to_string());
+    Some(next)
+}
+
+/// 把字节下标夹取到最近的字符边界（向前），避免非边界切片 panic。纯函数。
+fn snap_boundary(text: &str, i: usize) -> usize {
+    let mut j = i.min(text.len());
+    while j > 0 && !text.is_char_boundary(j) {
+        j -= 1;
+    }
+    j
+}
+
+/// 统计 `query` 在 `text` 中的非重叠命中数（大小写不敏感）；空 query 返 0。纯函数，可单测。
+fn count_matches(text: &str, query: &str) -> usize {
+    if query.is_empty() {
+        return 0;
+    }
+    let tl = text.to_lowercase();
+    let q = query.to_lowercase();
+    let mut n = 0usize;
+    let mut pos = 0usize;
+    while let Some(i) = tl[pos..].find(&q) {
+        n += 1;
+        pos += i + q.len();
+    }
+    n
+}
+
+/// 从 `from`（含）起找 `query` 的下一个命中，返回起始字节下标；无命中返 None。纯函数。
+fn find_next_from(text: &str, query: &str, from: usize) -> Option<usize> {
+    if query.is_empty() {
+        return None;
+    }
+    let tl = text.to_lowercase();
+    let q = query.to_lowercase();
+    let start = from.min(tl.len());
+    tl[start..].find(&q).map(|i| start + i)
+}
+
+/// 找 `before`（不含）之前最后一个命中起始下标；无则 None。`before = usize::MAX` 取全文最后一处。纯函数。
+fn find_last_before(text: &str, query: &str, before: usize) -> Option<usize> {
+    if query.is_empty() {
+        return None;
+    }
+    let tl = text.to_lowercase();
+    let q = query.to_lowercase();
+    let mut result: Option<usize> = None;
+    let mut pos = 0usize;
+    while let Some(i) = tl[pos..].find(&q) {
+        let s = pos + i;
+        if s >= before {
+            break;
+        }
+        result = Some(s);
+        pos = s + q.len();
+    }
+    result
+}
+
+/// `pos` 恰为某命中起始下标时返回其序号（1 基）；否则返 0。纯函数。
+fn match_ordinal(text: &str, query: &str, pos: usize) -> usize {
+    if query.is_empty() {
+        return 0;
+    }
+    let tl = text.to_lowercase();
+    let q = query.to_lowercase();
+    let mut n = 0usize;
+    let mut p = 0usize;
+    while let Some(i) = tl[p..].find(&q) {
+        let s = p + i;
+        if s >= pos {
+            return if s == pos { n + 1 } else { 0 };
+        }
+        n += 1;
+        p = s + q.len();
+    }
+    0
+}
+
+/// 替换 `[start, start+query.len())` 单处为 `replacement`，返回新全文。纯函数。
+fn replace_one_at(text: &str, start: usize, query: &str, replacement: &str) -> String {
+    let q = query.to_lowercase();
+    let s = snap_boundary(text, start);
+    let e = snap_boundary(text, s + q.len());
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..s]);
+    out.push_str(replacement);
+    out.push_str(&text[e..]);
+    out
+}
+
+/// 替换全部非重叠命中，返回 (新全文, 替换数)；空 query 原样返回 (0)。纯函数。
+fn replace_all(text: &str, query: &str, replacement: &str) -> (String, usize) {
+    if query.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let tl = text.to_lowercase();
+    let q = query.to_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0usize;
+    let mut pos = 0usize;
+    let mut n = 0usize;
+    while let Some(i) = tl[pos..].find(&q) {
+        let s = snap_boundary(text, pos + i);
+        let e = snap_boundary(text, s + q.len());
+        out.push_str(&text[last..s]);
+        out.push_str(replacement);
+        last = e;
+        pos = (pos + i + q.len()).max(pos + 1);
+        n += 1;
+    }
+    out.push_str(&text[last..]);
+    (out, n)
+}
+
 /// 设备工作台视图模型
 #[view("ui/main.ui")]
 pub struct WorkbenchView {
@@ -295,10 +420,6 @@ pub struct WorkbenchView {
     pub side_hint: String,
     /// 编辑器页占位提示（Phase 2/3 换成 Code 组件）
     pub editor_hint: String,
-    /// 设计器页占位提示（Phase 4 换成预览 + 属性编辑）
-    pub designer_hint: String,
-    /// 右侧属性面板占位提示（Phase 4 换成属性编辑器）
-    pub prop_hint: String,
     /// 底部输出面板文本（构建/运行/操作日志汇聚）
     pub output_text: String,
     /// 状态栏当前模式标签
@@ -309,10 +430,6 @@ pub struct WorkbenchView {
     pub current_code_lang: String,
     /// 当前打开文档路径（空 = 仅内置样例未打开真实文件；状态栏/标题回显用）
     pub current_file_path: String,
-    /// 设计器预览面板宽度（`{{preview_panel_width}}` 绑定到最右列 VLayout.width）：
-    /// 仅当当前打开文档为 `.ui` 界面文件时为 "320px"，否则 "0px"（面板收起）。
-    /// 走布局绑定通道：字段变化后由框架 apply_layout_bindings 自动重排+整树重建。
-    pub preview_panel_width: String,
     /// 项目树数据（`{{project_tree}}` 绑定到侧栏 Tree.data；Phase 3 打开工程后填充）
     pub project_tree: Vec<ProjectNode>,
     /// 已打开编辑器列表（`{{open_files}}` 绑定到编辑器页 Tab 条 List.data）
@@ -331,11 +448,6 @@ pub struct WorkbenchView {
     pub design_props: Vec<DesignPropRow>,
     /// 选中节点属性清单文本（`{{prop_desc}}`，供属性面板展示当前属性）
     pub prop_desc: String,
-    /// 待注入预览插槽的片段文本（`.ui` 画布规范化输出）；由 `refresh_outline` 据当前文档文本重算。
-    pub preview_fragment: String,
-    /// 预览注入标志：置位后于下一帧 tick 调 `update_region("preview_slot")`，
-    /// 避开「切 `.ui` 触发宽度重排→整树重建」擦除本次注入的时序竞态。
-    pub preview_needs_inject: bool,
     /// 当前选中节点路径（空=未选中；如 "0"/"0.2"）
     pub selected_path: String,
     /// 属性名暂存（@confirm 存值，「应用属性」读取）
@@ -380,6 +492,31 @@ pub struct WorkbenchView {
     pub last_click_path: String,
     /// 双击判定：上次点击的毫秒时间戳（同一路径 500ms 内二次点击视为双击）。
     pub last_click_ms: u64,
+    /// 标签条右键命中的标签索引（`on_tab_context` 暂存，供 `on_tab_menu_select` 定位关闭目标；
+    /// `usize::MAX` = 未命中任何标签）。
+    pub context_tab_index: usize,
+
+    // ===== M21·E2 文档级撤销/重做（编辑器 Code 文本，按输入合批）=====
+    /// 编辑前整文档快照栈（栈顶 = 上一次可回退态）。
+    pub undo_stack: Vec<String>,
+    /// 被撤销的快照栈（供 redo 回补）。
+    pub redo_stack: Vec<String>,
+    /// 合批时间戳（毫秒）：距上次编辑 < 批窗口并入同一撤销组。
+    pub undo_last_ms: u64,
+
+    // ===== M21·E1 查找/替换浮条（FloatLayout，Ctrl+F 唤起 / Esc 收起）=====
+    /// 查找浮条是否可见（`{{find_visible}}` 绑定 FloatLayout.visible，框架按跃变注册/注销 Overlay）。
+    pub find_visible: bool,
+    /// 查找关键字（Input `@input` 实时存值；大小写不敏感匹配）。
+    pub find_text: String,
+    /// 替换文本（Input `@input` 实时存值）。
+    pub replace_text: String,
+    /// 命中计数/位置回显（`{{find_hit_text}}` 绑定浮条 Label）。
+    pub find_hit_text: String,
+    /// 当前命中起始字节下标（usize::MAX = 未定位）。
+    pub find_pos: usize,
+    /// 命中总数（重新查找/换关键字时刷新）。
+    pub find_total: usize,
 }
 
 impl WorkbenchView {
@@ -536,6 +673,11 @@ impl WorkbenchView {
         self.side_title = side_title.to_string();
     }
 
+    /// 当前文档是否为 `.ui` 界面文件（决定左栏「大纲 / 属性」面板是否有内容可呈现）。
+    fn is_ui_doc(&self) -> bool {
+        self.current_file_path.to_lowercase().ends_with(".ui")
+    }
+
     /// 打开一个文件到编辑器：读文本 → 按扩展名设语言 → 追加到已打开列表 → 切到编辑器模式。
     fn open_file(&mut self, path: &str) {
         if path.is_empty() {
@@ -546,10 +688,6 @@ impl WorkbenchView {
         self.current_code_text = file_util::read_text_file(path);
         self.current_code_lang = CodeLang::from_path(path).key().to_string();
         self.current_file_path = path.to_string();
-        // 设计器预览面板仅对 `.ui` 界面文件开放：非 `.ui` 文档收为 0px（最右列，子控件随之
-        // 落到窗口右缘外被裁剪），选中 `.ui` 时恢复 320px。宽度经布局绑定通道实时重排。
-        self.preview_panel_width =
-            if path.to_lowercase().ends_with(".ui") { "320px".to_string() } else { "0px".to_string() };
         if !self.open_files.iter().any(|f| f.path == path) {
             self.open_files.push(OpenFileItem::new(&project::file_name_of(path), path));
         }
@@ -559,15 +697,14 @@ impl WorkbenchView {
             global_api::notification("编辑器", &format!("已打开 {}", project::file_name_of(path)), MessageType::Info, 1800);
         }
         self.switch_mode(1, "编辑器", "项目");
-        // 设计器联动：`.ui` 文档据文本重建大纲 + 请求预览注入；非 `.ui` 清空大纲/预览。
+        // 设计器联动：`.ui` 文档据文本重建大纲 / 属性；非 `.ui` 清空。
         self.selected_path = String::new();
-        if self.preview_panel_width == "320px" {
-            self.request_preview();
+        if self.is_ui_doc() {
+            self.refresh_outline();
         } else {
             self.design_tree = Vec::new();
-            self.prop_desc = "（当前文档非 `.ui`，无大纲 / 预览）".to_string();
-            self.preview_fragment = String::new();
-            self.preview_needs_inject = false;
+            self.design_props = Vec::new();
+            self.prop_desc = "（当前文档非 `.ui`，无大纲 / 属性）".to_string();
         }
         // D2：据 Include 引用图为当前文档刷新「引用关系」行（非 `.ui` 自动清空）。
         self.refresh_include_refs();
@@ -600,6 +737,31 @@ impl WorkbenchView {
         });
     }
 
+    /// 关闭指定索引的标签（同步 `open_files` + 标签条）；若关的是当前文档则切到相邻或清空。
+    /// `@close` 与右键菜单「关闭当前」共用：Tab 内置已删被关页，此处据模型 `set_pages_from_data` 重灌以严格一致。
+    fn close_tab_at(&mut self, index: usize) {
+        if index >= self.open_files.len() {
+            return;
+        }
+        let closed_path = self.open_files[index].path.clone();
+        self.open_files.remove(index);
+        self.sync_editor_tabs();
+        if self.current_file_path == closed_path {
+            if self.open_files.is_empty() {
+                self.current_file_path = String::new();
+                self.current_code_text = String::new();
+                self.current_code_lang = "plain".to_string();
+                self.status_label = "已关闭全部标签".to_string();
+            } else {
+                let ni = index.min(self.open_files.len() - 1);
+                let path = self.open_files[ni].path.clone();
+                self.open_file(&path);
+            }
+        } else {
+            self.status_label = format!("已关闭 {}", project::file_name_of(&closed_path));
+        }
+    }
+
     /// 扫描工程目录并刷新侧栏项目树（`project_root_input` 为空则用当前工作目录）。
     fn do_open_project(&mut self) {
         let root = if self.project_root_input.trim().is_empty() {
@@ -623,8 +785,8 @@ impl WorkbenchView {
         self.switch_mode(1, "编辑器", "项目");
     }
 
-    /// 重建大纲派生态：从当前文档文本即时构建 CST 画布 → 展平「大纲」+ 刷新选中属性描述，
-    /// 并缓存规范化预览片段（注入延后到帧 tick，见 `request_preview`）。单一权威源 = `current_code_text`。
+    /// 重建大纲派生态：从当前文档文本即时构建 CST 画布 → 展平「大纲」+ 刷新选中属性描述。
+    /// 单一权威源 = `current_code_text`。
     fn refresh_outline(&mut self) {
         let canvas = DesignCanvas::open(&self.current_code_text);
         self.design_tree = canvas.flatten();
@@ -640,13 +802,6 @@ impl WorkbenchView {
             // B3：按 catalog 元数据（tag 专有 + 框架通用）自动派生属性表单行，携当前值回显。
             self.design_props = build_prop_rows(&tag, |k| canvas.attr_value(&path, k));
         }
-        self.preview_fragment = canvas.preview_fragment();
-    }
-
-    /// 刷新大纲并请求下一帧注入预览（用于「打开 / 编辑 / 删除 / 刷新」等需让预览可见的时机）。
-    fn request_preview(&mut self) {
-        self.refresh_outline();
-        self.preview_needs_inject = true;
     }
 
     /// D2：据当前工程根构建 Include 引用图，为当前 `.ui` 文档填充「引用关系」行与摘要文本。
@@ -691,6 +846,198 @@ impl WorkbenchView {
         };
         self.include_refs = rows;
     }
+
+    // ===== M21·E2 文档级撤销/重做（供菜单与 Ctrl+Z/Y 共用）=====
+
+    /// 记录一次整文档编程式编辑（单替/全替）为新撤销组：压入编辑前态并清空 redo。
+    fn begin_doc_edit(&mut self) {
+        self.undo_stack.push(self.current_code_text.clone());
+        if self.undo_stack.len() > UNDO_LIMIT {
+            self.undo_stack.remove(0);
+        }
+        self.redo_stack.clear();
+        self.undo_last_ms = 0;
+    }
+
+    /// 应用一份整文档快照：写字段 + `.ui` 联动重建大纲（撤销/重做共用）。
+    fn apply_doc_snapshot(&mut self, text: String) {
+        self.current_code_text = text;
+        if self.is_ui_doc() {
+            self.refresh_outline();
+        }
+    }
+
+    /// 撤销一步。
+    fn do_undo(&mut self) {
+        match doc_undo(&mut self.undo_stack, &mut self.redo_stack, &self.current_code_text) {
+            Some(prev) => {
+                self.undo_last_ms = 0;
+                self.apply_doc_snapshot(prev);
+                self.status_label = "已撤销编辑器修改".to_string();
+            }
+            None => {
+                self.status_label = "没有可撤销的编辑".to_string();
+            }
+        }
+    }
+
+    /// 重做一步。
+    fn do_redo(&mut self) {
+        match doc_redo(&mut self.undo_stack, &mut self.redo_stack, &self.current_code_text) {
+            Some(next) => {
+                self.undo_last_ms = 0;
+                self.apply_doc_snapshot(next);
+                self.status_label = "已重做编辑器修改".to_string();
+            }
+            None => {
+                self.status_label = "没有可重做的编辑".to_string();
+            }
+        }
+    }
+
+    // ===== M21·E1 查找/替换（供按钮回调与 Ctrl+F/Esc 共用）=====
+
+    /// 据当前 `find_text` 重算命中总数并刷新回显文本。
+    fn refresh_find_counts(&mut self) {
+        self.find_total = count_matches(&self.current_code_text, &self.find_text);
+        self.find_hit_text = if self.find_text.is_empty() {
+            "输入关键字".to_string()
+        } else if self.find_total == 0 {
+            "0 处匹配".to_string()
+        } else {
+            format!("{} 处匹配", self.find_total)
+        };
+    }
+
+    /// 唤起/收起查找浮条：打开时按当前关键字刷新计数并复位定位。
+    fn set_find_visible(&mut self, vis: bool) {
+        self.find_visible = vis;
+        if vis {
+            self.find_pos = usize::MAX;
+            self.refresh_find_counts();
+            self.status_label = "查找/替换：Ctrl+F 打开，Esc 关闭".to_string();
+        } else {
+            self.status_label = "已关闭查找/替换".to_string();
+        }
+    }
+
+    /// 把编辑器 Code 的光标/选区移到当前命中 `[find_pos, find_pos+query_len)` 并滚动可见（补齐视觉跳转）。
+    /// 走 `with_widget_by_id::<Code>("editor_code")` 命令式定位，只改视图不改模型文本，
+    /// 不破 `@input→current_code_text` 唯一回写链路；Code 尚未渲染/未命中时安全空转。
+    /// 选区高亮与当前行高亮不依赖焦点，故查找框持焦时编辑器里仍可见命中的蓝底选中框。
+    fn reveal_current_match(&self) {
+        if self.find_pos == usize::MAX || self.find_text.is_empty() {
+            return;
+        }
+        let start = self.find_pos;
+        // 命中字节长取关键字字节长（大小写不敏感匹配下与原文命中字节等长，见匹配纯函数假设）。
+        let end = (start + self.find_text.len()).min(self.current_code_text.len());
+        global_api::with_widget_by_id::<Code, _>("editor_code", move |code| {
+            code.reveal_range(start, end);
+        });
+    }
+
+    /// 跳到下一命中（末尾回绕）：更新 find_pos / 回显。返回是否命中。
+    fn goto_next_match(&mut self) -> bool {
+        if self.find_text.is_empty() {
+            self.refresh_find_counts();
+            return false;
+        }
+        let q = self.find_text.to_lowercase();
+        let from = if self.find_pos == usize::MAX {
+            0
+        } else {
+            (self.find_pos + q.len()).min(self.current_code_text.len())
+        };
+        let found = find_next_from(&self.current_code_text, &self.find_text, from)
+            .or_else(|| find_next_from(&self.current_code_text, &self.find_text, 0));
+        match found {
+            Some(s) => {
+                self.find_pos = s;
+                let ord = match_ordinal(&self.current_code_text, &self.find_text, s);
+                self.find_hit_text = format!("第 {}/{} 处", ord, self.find_total);
+                self.reveal_current_match();
+                true
+            }
+            None => {
+                self.find_pos = usize::MAX;
+                self.find_hit_text = "0 处匹配".to_string();
+                false
+            }
+        }
+    }
+
+    /// 跳到上一命中（首部回绕到最后一处）。
+    fn goto_prev_match(&mut self) -> bool {
+        if self.find_text.is_empty() {
+            self.refresh_find_counts();
+            return false;
+        }
+        let before = if self.find_pos == usize::MAX { usize::MAX } else { self.find_pos };
+        let mut found = find_last_before(&self.current_code_text, &self.find_text, before);
+        if found.is_none() {
+            found = find_last_before(&self.current_code_text, &self.find_text, usize::MAX);
+        }
+        match found {
+            Some(s) => {
+                self.find_pos = s;
+                let ord = match_ordinal(&self.current_code_text, &self.find_text, s);
+                self.find_hit_text = format!("第 {}/{} 处", ord, self.find_total);
+                self.reveal_current_match();
+                true
+            }
+            None => {
+                self.find_pos = usize::MAX;
+                self.find_hit_text = "0 处匹配".to_string();
+                false
+            }
+        }
+    }
+
+    /// 替换当前命中一处（未定位则先定位），随后前进到下一命中。走 `begin_doc_edit` 可撤销。
+    fn replace_current_match(&mut self) {
+        if self.find_text.is_empty() {
+            return;
+        }
+        if self.find_pos == usize::MAX && !self.goto_next_match() {
+            return;
+        }
+        if self.find_pos == usize::MAX {
+            return;
+        }
+        let pos = self.find_pos;
+        self.begin_doc_edit();
+        self.current_code_text =
+            replace_one_at(&self.current_code_text, pos, &self.find_text, &self.replace_text);
+        if self.is_ui_doc() {
+            self.refresh_outline();
+        }
+        self.refresh_find_counts();
+        self.goto_next_match();
+        self.status_label = "已替换 1 处".to_string();
+    }
+
+    /// 全部替换。走 `begin_doc_edit` 可一次撤销整批。
+    fn replace_all_matches(&mut self) {
+        if self.find_text.is_empty() {
+            return;
+        }
+        let (new_text, n) =
+            replace_all(&self.current_code_text, &self.find_text, &self.replace_text);
+        if n == 0 {
+            self.status_label = "无可替换项".to_string();
+            self.refresh_find_counts();
+            return;
+        }
+        self.begin_doc_edit();
+        self.current_code_text = new_text;
+        if self.is_ui_doc() {
+            self.refresh_outline();
+        }
+        self.find_pos = usize::MAX;
+        self.refresh_find_counts();
+        self.status_label = format!("已替换 {} 处", n);
+    }
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -721,8 +1068,6 @@ impl WorkbenchView {
         self.side_title = "工程".to_string();
         self.side_hint = "尚未打开工程。\n「文件 › 打开工程」选择一个 Rust 工作区目录后，此处显示项目树。".to_string();
         self.editor_hint = "代码编辑器即将上线（Phase 2 新增 Code 组件：语法高亮 + 行号 + 等宽，支持 .rs/.ui/.toml）。\n当前为占位页。".to_string();
-        self.designer_hint = "打开 `.ui` 文件后，此处实时渲染界面预览。\n编辑属性点「应用」即联动更新。".to_string();
-        self.prop_hint = "选中设计器节点后，此处显示其属性编辑器。".to_string();
         // 输出面板四页签（对齐原型 outTabs）：默认停在「问题」页（与原型一致），
         // 「编译输出」为真实累加区，其余三页为模拟数据；流水线启动时自动切到编译输出。
         self.out_tab = 0;
@@ -732,15 +1077,12 @@ impl WorkbenchView {
         self.out_console = OUT_CONSOLE_SEED.to_string();
         self.last_click_path = String::new();
         self.last_click_ms = 0;
+        self.context_tab_index = usize::MAX;
         self.sync_output();
         // 编辑器初始文档：内置 Rust 样例（未打开真实工程时的演示/占位，Phase 3 打开文件后被替换）。
         self.current_code_text = CODE_SAMPLE_RUST.to_string();
         self.current_code_lang = "rust".to_string();
         self.current_file_path = String::new();
-        // 设计器预览面板初值：未打开任何文件 → 收起（0px），仅选中 `.ui` 文件时展开。
-        self.preview_panel_width = "0px".to_string();
-        self.preview_fragment = String::new();
-        self.preview_needs_inject = false;
         // D2 Include 引用图：未打开 `.ui` 文档时空提示。
         self.include_refs = Vec::new();
         self.include_ref_text = "打开 `.ui` 片段后，此处列出其 Include 引用关系（谁引用它 / 它引用谁）。".to_string();
@@ -750,7 +1092,6 @@ impl WorkbenchView {
             .iter()
             .map(|(label, tag)| PaletteItem::new(label, tag))
             .collect();
-        self.prop_hint = "属性名/值按 DSL 字面量填写：文本类含引号（如 \"确定\"），尺寸带单位（如 120px），颜色 #rrggbb。".to_string();
         // 欢迎页（Phase 5）：最近项目播种为工作区内真实 crate 目录（相对运行 cwd），点击即扫描打开。
         self.recent_projects = vec![
             OpenFileItem::new("huiyu-gui-designer（界面设计器）", "huiyu-gui-designer"),
@@ -839,11 +1180,6 @@ impl WorkbenchView {
             } else {
                 "未采集".to_string()
             };
-        }
-        // 预览注入：据标志在帧边界执行，避开切 `.ui` 引发的宽度重排擦除注入的时序竞态。
-        if self.preview_needs_inject {
-            self.preview_needs_inject = false;
-            global_api::get_instance().update_region("preview_slot", &self.preview_fragment.clone());
         }
     }
 
@@ -1141,11 +1477,19 @@ impl WorkbenchView {
     }
     #[callback]
     async fn on_menu_open(&mut self) {
-        // 「打开工程」：默认扫描当前工作目录（可在侧栏路径框覆写后点「打开工程」）。
-        self.project_root_input = String::new();
-        self.do_open_project();
-        let msg = self.status_label.clone();
-        global_api::notification("工程", &msg, MessageType::Success, 2400);
+        // 「打开工程」：弹出原生目录选择器；选中目录作为工程根扫描打开，取消则不动。
+        // （侧栏路径框仍可手动覆写路径后点「打开工程」直接扫描当前/指定目录。）
+        match global_api::pick_folder("选择要打开的工程目录").await {
+            Some(root) => {
+                self.project_root_input = root;
+                self.do_open_project();
+                let msg = self.status_label.clone();
+                global_api::notification("工程", &msg, MessageType::Success, 2400);
+            }
+            None => {
+                self.status_label = "已取消打开工程".to_string();
+            }
+        }
     }
     #[callback]
     async fn on_menu_save(&mut self) {
@@ -1170,11 +1514,11 @@ impl WorkbenchView {
     }
     #[callback]
     async fn on_menu_undo(&mut self) {
-        self.status_label = "撤销（Phase 3 接入编辑器后生效）".to_string();
+        self.do_undo();
     }
     #[callback]
     async fn on_menu_redo(&mut self) {
-        self.status_label = "重做（Phase 3 接入编辑器后生效）".to_string();
+        self.do_redo();
     }
     #[callback]
     async fn on_menu_options(&mut self) {
@@ -1356,31 +1700,72 @@ impl WorkbenchView {
         }
     }
 
-    /// 顶部标签条关闭（@close）：移除对应 `open_files` 项并同步标签条；若关的是当前文档则切到相邻或清空。
-    /// 注：Tab 内置已删除被关页，此处据模型 `set_pages_from_data` 重灌以与 `open_files` 严格一致。
+    /// 顶部标签条关闭（@close）：移除对应 `open_files` 项并同步标签条（若关的是当前文档则切相邻或清空）。
     #[callback]
     async fn on_tab_close(&mut self, index: usize, _title: String) {
-        if index >= self.open_files.len() {
-            return;
+        self.close_tab_at(index);
+    }
+
+    /// 标签条右键（@contextmenu）：解析窗口坐标 `"x,y"` → `strip_index_at` 反查命中标签 → 暂存索引并弹菜单。
+    /// 未命中任何标签（空白 / 条带外）则不弹，避免无目标误操作。
+    #[callback]
+    async fn on_tab_context(&mut self, event: &Event) {
+        let coord = event.text();
+        let (x, y) = coord
+            .split_once(',')
+            .map(|(a, b)| {
+                (
+                    a.trim().parse::<f32>().unwrap_or(0.0),
+                    b.trim().parse::<f32>().unwrap_or(0.0),
+                )
+            })
+            .unwrap_or((0.0, 0.0));
+        let mut hit: Option<usize> = None;
+        global_api::with_tab_by_id("editor_tabs", |tab| {
+            hit = tab.strip_index_at(x, y);
+        });
+        if let Some(i) = hit {
+            self.context_tab_index = i;
+            global_api::show_context_menu("editor_tab_menu", x, y);
         }
-        let closed_path = self.open_files[index].path.clone();
-        self.open_files.remove(index);
-        self.sync_editor_tabs();
-        if self.current_file_path == closed_path {
-            if self.open_files.is_empty() {
+    }
+
+    /// 右键菜单叶子点击（@select）：据 label 分发关闭动作，目标为 `on_tab_context` 暂存的 `context_tab_index`。
+    #[callback]
+    async fn on_tab_menu_select(&mut self, event: &Event) {
+        let label = event.text();
+        let idx = self.context_tab_index;
+        match label.as_str() {
+            "关闭所有" => {
+                let n = self.open_files.len();
+                self.open_files.clear();
+                self.sync_editor_tabs();
                 self.current_file_path = String::new();
                 self.current_code_text = String::new();
                 self.current_code_lang = "plain".to_string();
-                self.preview_panel_width = "0px".to_string();
-                self.status_label = "已关闭全部标签".to_string();
-            } else {
-                let ni = index.min(self.open_files.len() - 1);
-                let path = self.open_files[ni].path.clone();
-                self.open_file(&path);
+                self.status_label = format!("已关闭全部 {n} 个标签");
             }
-        } else {
-            self.status_label = format!("已关闭 {}", project::file_name_of(&closed_path));
+            "关闭其他" => {
+                if idx >= self.open_files.len() {
+                    self.status_label = "目标标签已失效".to_string();
+                    return;
+                }
+                let kept = self.open_files[idx].clone();
+                self.open_files = vec![kept.clone()];
+                self.sync_editor_tabs();
+                self.open_file(&kept.path);
+                self.status_label = format!("已关闭其他标签，仅保留 {}", kept.name);
+            }
+            "关闭当前" => {
+                if idx >= self.open_files.len() {
+                    self.status_label = "目标标签已失效".to_string();
+                    return;
+                }
+                self.close_tab_at(idx);
+            }
+            _ => {}
         }
+        self.context_tab_index = usize::MAX;
     }
 
     /// Code 编辑器 `@input`：把编辑后的全文回写视图字段 `current_code_text`。
@@ -1390,47 +1775,31 @@ impl WorkbenchView {
     /// > 走的是同一 `insert_str → @input` 链路，故拖拽结果同样经本回调落进模型，无需额外接线。
     #[callback]
     async fn on_code_input(&mut self, event: &Event) {
-        self.current_code_text = event.text();
-        // `.ui` 双向联动：编辑器为权威源，输入即时重建大纲（不重注预览以免逐键抖动）。
-        // 预览刷新走左栏「刷新」按钮 / 属性应用 / 打开文件等显式时机。
-        if self.preview_panel_width == "320px" {
+        let new_text = event.text();
+        // M21·E2：编辑前先把当前整文档态按时间合批记入撤销环（与 current_code_text 为不同字段，可同调用借用）。
+        let now = Self::now_millis();
+        doc_edit_record(
+            &mut self.undo_stack,
+            &mut self.redo_stack,
+            &mut self.undo_last_ms,
+            now,
+            &self.current_code_text,
+            UNDO_BATCH_MS,
+        );
+        self.current_code_text = new_text;
+        // `.ui` 双向联动：编辑器为权威源，输入即时重建大纲 / 属性表单。
+        if self.is_ui_doc() {
             self.refresh_outline();
         }
     }
 
-    // ===== IDE 外壳（Phase 4）：设计器 —— 大纲 / 预览 / 属性编辑（联动当前 `.ui` 文本）=====
+    // ===== IDE 外壳（Phase 4）：设计器 —— 大纲 / 属性编辑（联动当前 `.ui` 文本）=====
 
-    /// 手动刷新预览：据当前文档文本重建大纲并请求注入预览。
+    /// 左栏「刷新」：据当前文档文本重建大纲 / 属性表单。
     #[callback]
     async fn refresh_preview(&mut self) {
-        self.request_preview();
-        self.status_label = "已刷新预览".to_string();
-    }
-
-    /// F5「独立窗口预览」：把当前 `.ui` 文档（编辑器实时文本）经框架运行期内容视图门面
-    /// 注册为一个 `Window` 根视图，再 `navigate_to_view` 据此**新开一个独立顶层窗口**只读呈现。
-    /// 不含属性写回 / 保存（B/C 组范畴）；仅桌面/iOS 多窗口平台会真开新窗，Web 为新标签页、
-    /// Android 原地替换（平台差异由框架 `navigate_to_view` 自行解释）。
-    #[callback]
-    async fn on_open_preview(&mut self) {
-        // 仅对当前打开的 `.ui` 文档开放（非 `.ui` 时预览面板收起为 0px）。
-        if self.preview_panel_width != "320px" || self.current_code_text.trim().is_empty() {
-            self.status_label = "请先在左侧项目树选中并打开一个 `.ui` 文件".to_string();
-            return;
-        }
-        let title = if self.current_file_path.is_empty() {
-            "设计器预览".to_string()
-        } else {
-            format!("预览 · {}", project::file_name_of(&self.current_file_path))
-        };
-        let content = ensure_window_root(&self.current_code_text, &title);
-        // 唯一名穿透解析缓存：每次预览自增序号，避免复用同名命中旧内容。
-        let seq = PREVIEW_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let ui_name = format!("ui/designer_preview/{}", seq);
-        global_api::register_content_view(&ui_name, &content);
-        global_api::get_instance().navigate_to_view(&ui_name);
-        self.push_output(&format!("已在新窗口打开预览：{}", title));
-        self.status_label = format!("已打开独立预览窗口：{}", title);
+        self.refresh_outline();
+        self.status_label = "已刷新大纲 / 属性".to_string();
     }
 
     /// 大纲节点点击：`key` 为节点路径 id，选中后据 catalog 自动派生其属性表单（编辑器为权威源，即时重解析）。
@@ -1492,7 +1861,7 @@ impl WorkbenchView {
             self.current_code_text = canvas.save_text();
             self.status_label = format!("已设置 {} = {}", key, value);
             self.push_output(&format!("设计器：节点[{}] 设置 {} = {}", self.selected_path, key, value));
-            self.request_preview();
+            self.refresh_outline();
         } else {
             self.status_label = "选中节点已失效，请重新选择".to_string();
         }
@@ -1511,7 +1880,7 @@ impl WorkbenchView {
             self.status_label = "已删除选中节点".to_string();
             self.push_output(&format!("设计器：删除节点[{}]", self.selected_path));
             self.selected_path = String::new();
-            self.request_preview();
+            self.refresh_outline();
         } else {
             self.status_label = "删除失败：目标节点不存在".to_string();
         }
@@ -1538,35 +1907,84 @@ impl WorkbenchView {
         if canvas.move_child(from, to) {
             self.current_code_text = canvas.save_text();
             self.status_label = format!("已重排大纲：位置 {} → {}", from, to);
-            self.request_preview();
+            self.refresh_outline();
         } else {
             self.status_label = format!("重排失败：索引越界({},{})", from, to);
         }
+    }
+
+    // ===== M21·E1/E2 查找替换浮条与全局快捷键回调 =====
+
+    /// M21·E1/E2 全局快捷键（声明在 `main.ui` 顶层 VLayout）：Ctrl+F 开查找、Esc 关、
+    /// Ctrl+Z/Y 撤销重做（作用于当前 Code 文档）。其余按键忽略，避免打字时频繁命中。
+    #[callback]
+    async fn on_global_key(&mut self, event: &Event) {
+        let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
+        match k.as_str() {
+            "Ctrl+f" => self.set_find_visible(true),
+            "Escape" => {
+                if self.find_visible {
+                    self.set_find_visible(false);
+                }
+            }
+            "Ctrl+z" => self.do_undo(),
+            "Ctrl+y" => self.do_redo(),
+            _ => {}
+        }
+    }
+
+    /// 查找关键字 Input `@input`：实时存值并刷新命中计数（不绑 text，避免覆盖输入光标）。
+    #[callback]
+    async fn cb_find_text(&mut self, event: &Event) {
+        self.find_text = event.text();
+        self.find_pos = usize::MAX;
+        self.refresh_find_counts();
+    }
+
+    /// 替换文本 Input `@input`：实时存值。
+    #[callback]
+    async fn cb_replace_text(&mut self, event: &Event) {
+        self.replace_text = event.text();
+    }
+
+    /// 上一个命中。
+    #[callback]
+    async fn find_prev(&mut self) {
+        if !self.goto_prev_match() {
+            self.status_label = "无更多匹配".to_string();
+        }
+    }
+
+    /// 下一个命中。
+    #[callback]
+    async fn find_next(&mut self) {
+        if !self.goto_next_match() {
+            self.status_label = "无更多匹配".to_string();
+        }
+    }
+
+    /// 替换当前命中一处。
+    #[callback]
+    async fn find_replace(&mut self) {
+        self.replace_current_match();
+    }
+
+    /// 全部替换。
+    #[callback]
+    async fn find_replace_all(&mut self) {
+        self.replace_all_matches();
+    }
+
+    /// 关闭查找浮条。
+    #[callback]
+    async fn find_close(&mut self) {
+        self.set_find_visible(false);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn first_effective_line_skips_comments_and_blanks() {
-        assert_eq!(first_effective_line("# c1\n# c2\n\n  Window {\n"), "Window {");
-        assert_eq!(first_effective_line("\n\n   VLayout {"), "VLayout {");
-        assert_eq!(first_effective_line("# only comment\n"), "");
-    }
-
-    #[test]
-    fn ensure_window_root_wraps_non_window_and_keeps_window() {
-        // 非 Window 根 → 包裹为 Window 根（含 title/width/height），原文作为子内容保留。
-        let wrapped = ensure_window_root("VLayout {\n  Label { text: \"hi\" }\n}", "预览 · a.ui");
-        assert!(first_effective_line(&wrapped).starts_with("Window"));
-        assert!(wrapped.contains("title: \"预览 · a.ui\""));
-        assert!(wrapped.contains("VLayout {"));
-        // 已是 Window 根（即便带前导注释）→ 原样返回，不重复包裹。
-        let src = "# hdr\nWindow {\n  title: \"x\"\n}\n";
-        assert_eq!(ensure_window_root(src, "y"), src);
-    }
 
     /// B3 门禁：属性表单行按 catalog 派生——类型标记前缀 + 「已编辑 > 专有 > 通用」排序 + 当前值回显。
     #[test]
@@ -1639,5 +2057,71 @@ mod tests {
         assert_eq!(OUT_ISSUES_SEED.lines().count(), 5);
         assert_eq!(OUT_APP_SEED.lines().count(), 3);
         assert_eq!(OUT_CONSOLE_SEED.lines().count(), 4);
+    }
+
+    /// M21·E2 门禁：按时间合批的撤销环入栈，且 undo/redo 逐级回退/前进往返一致。
+    #[test]
+    fn doc_undo_redo_roundtrip_and_time_batching() {
+        let mut undo: Vec<String> = Vec::new();
+        let mut redo: Vec<String> = Vec::new();
+        let mut last = 0u64;
+        // 首次编辑（t=1000）距 0 超窗 → 记录编辑前态 "A"。
+        doc_edit_record(&mut undo, &mut redo, &mut last, 1000, "A", UNDO_BATCH_MS);
+        assert_eq!(undo, vec!["A".to_string()]);
+        // 批窗口内再编辑 → 同批不重复入栈（前态 "AB"，编辑后文档仍记为当前态、待跨批才落快照）。
+        doc_edit_record(&mut undo, &mut redo, &mut last, 1200, "AB", UNDO_BATCH_MS);
+        assert_eq!(undo.len(), 1);
+        // 跨窗口编辑 → 以「编辑前整文档态 AB」起新组入栈（此后文档前进到 "ABCD"）。
+        doc_edit_record(&mut undo, &mut redo, &mut last, 5000, "AB", UNDO_BATCH_MS);
+        assert_eq!(undo, vec!["A".to_string(), "AB".to_string()]);
+        // 当前态 "ABCD"：撤销回 "AB"，redo 收集 "ABCD"。
+        assert_eq!(doc_undo(&mut undo, &mut redo, "ABCD").unwrap(), "AB");
+        assert_eq!(redo, vec!["ABCD".to_string()]);
+        // 再撤销回 "A"。
+        assert_eq!(doc_undo(&mut undo, &mut redo, "AB").unwrap(), "A");
+        // 重做回 "AB"（压回 undo）。
+        assert_eq!(doc_redo(&mut undo, &mut redo, "A").unwrap(), "AB");
+        assert_eq!(undo, vec!["A".to_string()]);
+        // 新编辑使 redo 失效。
+        doc_edit_record(&mut undo, &mut redo, &mut last, 9000, "ABxyz", UNDO_BATCH_MS);
+        assert!(redo.is_empty());
+    }
+
+    /// M21·E1 门禁：命中计数——大小写不敏感、非重叠、空串/无匹配。
+    #[test]
+    fn count_matches_is_case_insensitive_and_non_overlapping() {
+        assert_eq!(count_matches("Hello hello HELLO", "hello"), 3);
+        assert_eq!(count_matches("aaa", "aa"), 1);
+        assert_eq!(count_matches("abc", ""), 0);
+        assert_eq!(count_matches("abc", "z"), 0);
+    }
+
+    /// M21·E1 门禁：前进/后退定位与序号（以 "x foo y foo z" 两处 foo 为例）。
+    #[test]
+    fn find_navigation_forward_backward_and_ordinal() {
+        let text = "x foo y foo z"; // foo 起始字节 2 与 8
+        assert_eq!(find_next_from(text, "foo", 0), Some(2));
+        assert_eq!(find_next_from(text, "foo", 3), Some(8));
+        assert_eq!(find_next_from(text, "foo", 9), None);
+        assert_eq!(find_last_before(text, "foo", 8), Some(2));
+        assert_eq!(find_last_before(text, "foo", 2), None);
+        assert_eq!(find_last_before(text, "foo", usize::MAX), Some(8));
+        assert_eq!(match_ordinal(text, "foo", 2), 1);
+        assert_eq!(match_ordinal(text, "foo", 8), 2);
+        assert_eq!(match_ordinal(text, "foo", 3), 0);
+    }
+
+    /// M21·E1 门禁：单替与全替写回正确、计数兼大小写不敏感。
+    #[test]
+    fn replace_one_and_all_edit_matches() {
+        let text = "x foo y foo z";
+        assert_eq!(replace_one_at(text, 2, "foo", "BAR"), "x BAR y foo z");
+        let (all, n) = replace_all(text, "foo", "Q");
+        assert_eq!(all, "x Q y Q z");
+        assert_eq!(n, 2);
+        // 大小写不敏感：query 小写、原文大小写混排仍逐字节命中。
+        let (all2, n2) = replace_all("AaAa", "aa", "b");
+        assert_eq!(all2, "bb");
+        assert_eq!(n2, 2);
     }
 }

@@ -72,8 +72,14 @@ impl WelcomeView {
     }
     #[callback]
     async fn on_menu_open(&mut self) {
-        // 打开项目：默认打开当前工作目录（后续阶段接入目录选择器）。
-        self.goto_workbench("");
+        // 打开项目：弹出原生目录选择器（系统文件管理器），选中目录作为工程根进入工作台；
+        // 用户取消则停留首页并提示，不做导航（对齐原型 openOpenDialog 的「浏览磁盘…」真实语义）。
+        match global_api::pick_folder("选择要打开的项目文件夹").await {
+            Some(root) => self.goto_workbench(&root),
+            None => {
+                self.home_status = "已取消打开：未选择项目文件夹。".to_string();
+            }
+        }
     }
     #[callback]
     async fn on_menu_exit(&mut self) {

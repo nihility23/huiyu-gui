@@ -24,13 +24,62 @@ use crate::design::DesignTreeNode;
 /// 画布包裹层（单一根 VLayout）的路径；其子节点为画布顶层组件。
 const WRAPPER: &[usize] = &[0];
 
-/// 默认画布种子片段（首次进入设计器时的内容；节点值均为可直接渲染的 DSL 字面量）。
-const DEFAULT_SEED: &str = "\
+/// 测试用演示种子（画布默认**空白**，不再播种任何组件；仅单测需要非空几何时显式使用）。
+#[cfg(test)]
+const DEMO_SEED: &str = "\
 Label { text: \"Hello, Huiyu Studio\" font-size: 22px font-weight: bold color: #1f2329 height: wrap_content }
 Button { text: \"按钮\" width: 120px height: 40px color: #ffffff background-color: #0a7fd4 border-radius: 6px }
 Divider { width: match_parent height: 1px orientation: horizontal color: #e4e7ed }
 Input { placeholder: \"请输入\" width: 220px height: 34px }
 ";
+
+/// **绝对落位吸附到网格**：取整到 `step` 的最近整数倍；`step <= 0` 视为关闭，原值返回。
+pub fn snap_to_grid(value: f32, step: f32) -> f32 {
+    if step <= 0.0 || !value.is_finite() {
+        return value;
+    }
+    (value / step).round() * step
+}
+
+/// **画布吸附配置**（B5 直操的「吸引」）：拖动/改尺寸算出的**绝对落位值**先按此归整再写回 DSL。
+///
+/// 优先级：命中辅助线（阈值内最近的候选线）> 网格整数倍 > 原值。辅助线优先是必要的——
+/// 否则贴合兄弟边线的值会被网格二次取整抹掉，两个开关就互相抵消。
+/// 缺省全零 = 不吸附（`DesignCanvas::default()`/`open()` 即此态，既有行为不变）。
+#[derive(Clone, Debug, Default)]
+pub struct Snap {
+    /// 网格间距（文档单位 px）；`<= 0` 关闭网格取整
+    pub grid: f32,
+    /// 辅助线命中阈值（文档单位 px）；`<= 0` 关闭辅助线吸附
+    pub tol: f32,
+    /// 横向位置辅助线候选（兄弟/容器的左沿、右沿、水平中线，画布局坐标）
+    pub pos_x: Vec<f32>,
+    /// 纵向位置辅助线候选
+    pub pos_y: Vec<f32>,
+    /// 宽度辅助线候选（兄弟件宽度）
+    pub size_w: Vec<f32>,
+    /// 高度辅助线候选（兄弟件高度）
+    pub size_h: Vec<f32>,
+}
+
+impl Snap {
+    /// 归整一个绝对值：先看是否落在 `guides` 中某条线的阈值邻域（取最近者），否则落网格。
+    pub fn align(&self, value: f32, guides: &[f32]) -> f32 {
+        if self.tol > 0.0 {
+            let mut best: Option<(f32, f32)> = None; // (距离, 吸附到的线)
+            for g in guides.iter().filter(|g| g.is_finite()) {
+                let d = (g - value).abs();
+                if d <= self.tol && best.map(|(bd, _)| d < bd).unwrap_or(true) {
+                    best = Some((d, *g));
+                }
+            }
+            if let Some((_, g)) = best {
+                return g.max(0.0);
+            }
+        }
+        snap_to_grid(value, self.grid)
+    }
+}
 
 /// CST 路径（`Vec<usize>`，首元素为根索引）↔ 点分字符串（`"0.2.1"`）互转。
 /// UI 侧点分串表示「画布顶层子节点」路径（不含包裹层根前缀），此处补齐根索引 `0`。
@@ -53,11 +102,14 @@ pub fn node_path_to_ui(path: &[usize]) -> String {
 #[derive(Clone)]
 pub struct DesignCanvas {
     editor: Editor,
+    /// 画布直操吸附配置（缺省不吸附；由装配方按网格/辅助线开关下发）。
+    snap: Snap,
 }
 
 impl Default for DesignCanvas {
+    /// 新建画布 = **空白画布**（不播种任何默认组件）。
     fn default() -> Self {
-        Self::with_seed(DEFAULT_SEED)
+        Self::with_seed("")
     }
 }
 
@@ -79,7 +131,7 @@ impl DesignCanvas {
             trailing: String::new(),
             source: None,
         };
-        DesignCanvas { editor: Editor::new(doc) }
+        DesignCanvas { editor: Editor::new(doc), snap: Snap::default() }
     }
 
     /// 打开既有 `.ui` 源文本作为画布（B1「编辑被编辑的 .ui」：其顶层节点即画布顶层组件）。
@@ -91,7 +143,7 @@ impl DesignCanvas {
         // 若已是「单根容器 + 子件」结构（如 Window/VLayout 包裹），以其为包裹层直接编辑；
         // 否则把所有根打包进一个 VLayout 包裹层。
         let editor = Editor::new(doc);
-        DesignCanvas { editor }
+        DesignCanvas { editor, snap: Snap::default() }
     }
 
     /// 顶层组件数（包裹层直接子数；若文档非包裹结构则返回根数）。
@@ -117,6 +169,49 @@ impl DesignCanvas {
             self.editor.insert_node(WRAPPER, idx, node_text)
         } else {
             self.editor.insert_node(&[], idx, node_text)
+        }
+    }
+
+    /// 把新节点作为**指定 ui 路径节点**的子件追加到其末尾（`ui_path=""` 即画布根包裹层）。
+    /// 与 [`Self::add_node`] 的区别：本函数可插入到任意选中的容器**内部**（解决「VLayout 里加不进子件」）。
+    pub fn add_child_to(&mut self, ui_path: &str, node_text: &str) -> bool {
+        let parent_path = ui_path_to_node(ui_path);
+        let idx = self.editor.doc.node_at(&parent_path).map(|n| n.child_count()).unwrap_or(0);
+        self.editor.insert_node(&parent_path, idx, node_text)
+    }
+
+    /// 某 ui 路径节点的直接子件数（路径无效返回 0）。
+    pub fn child_count_at(&self, ui_path: &str) -> usize {
+        self.editor.doc.node_at(&ui_path_to_node(ui_path)).map(|n| n.child_count()).unwrap_or(0)
+    }
+
+    /// 某 ui 路径节点是否为容器（可接收子件）。空路径即画布根（VLayout，视为容器）。
+    pub fn is_container_at(&self, ui_path: &str) -> bool {
+        let path = ui_path_to_node(ui_path);
+        self.editor
+            .doc
+            .node_at(&path)
+            .map(|n| huiyu_gui::core::catalog::is_container(n.tag_name()))
+            .unwrap_or(false)
+    }
+
+    /// 在指定父（`parent_ui` 点分路径，空=画布根）下把第 `from` 子移到 `to`（走 B4 可撤销）。
+    /// 与只作用于顶层的 [`Self::move_child`] 不同：本函数支持任意嵌套容器内的重排。
+    pub fn move_child_at(&mut self, parent_ui: &str, from: usize, to: usize) -> bool {
+        let parent_path = ui_path_to_node(parent_ui);
+        self.editor.move_child(&parent_path, from, to)
+    }
+
+    /// 取某 ui 路径节点在其父子列表中的下标（点分路径末段）；顶层/无法解析返回 0。
+    pub fn index_in_parent(ui_path: &str) -> usize {
+        ui_path.rsplit('.').next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0)
+    }
+
+    /// 去掉末段得到父的 ui 路径（`"1.2"→"1"`，`"0"→""` 表示画布根）。
+    pub fn parent_ui_path(ui_path: &str) -> String {
+        match ui_path.rfind('.') {
+            Some(i) => ui_path[..i].to_string(),
+            None => String::new(),
         }
     }
 
@@ -291,6 +386,7 @@ impl DesignCanvas {
     /// **B5 拖拽改尺寸**：对选中节点的 `dim`（`width`/`height`）叠加像素增量 `delta_px`。
     /// 当前值为非数值字面量（`match_parent`/`wrap_content`/缺省）时以 `fallback`（渲染几何尺寸）为基准。
     /// 走 B4 SetAttr 可撤销；节点不存在返回 `None`，成功返回新尺寸（取整 px）。
+    /// 算出的绝对尺寸经 [`Self::snap`] 归整（辅助线优先、其次网格），即拖动时的「吸引」感。
     pub fn resize_by(&mut self, ui_path: &str, dim: &str, delta_px: f32, fallback: f32) -> Option<u32> {
         if !self.node_exists(ui_path) {
             return None;
@@ -299,13 +395,40 @@ impl DesignCanvas {
             .attr_value(ui_path, dim)
             .and_then(|v| parse_px(&v))
             .unwrap_or_else(|| fallback.max(0.0));
-        let new = (cur + delta_px).max(1.0).round() as u32;
-        self.set_attr(ui_path, dim, &format!("{new}px"));
+        self.resize_from(ui_path, dim, cur, delta_px)
+    }
+
+    /// **B5 拖拽改尺寸（固定基准版）**：以调用方持有的**拖动起点尺寸** `base_px` 累加**总增量**
+    /// `delta_px`，归整后写回。
+    ///
+    /// 与 [`Self::resize_by`] 的区别只在基准：`resize_by` 每次都从「当前已写回的值」起算，
+    /// 若逐帧小步调用（一次 mousemove 一个增量），每步都会被吸附回原格，累计位移永远攒不到
+    /// 半格——表现为「粘滞、拖不动」。拖动路径必须用本函数，基准在按下时取一次、全程不变。
+    pub fn resize_from(&mut self, ui_path: &str, dim: &str, base_px: f32, delta_px: f32) -> Option<u32> {
+        if !self.node_exists(ui_path) {
+            return None;
+        }
+        let guides = if dim == "width" { &self.snap.size_w } else { &self.snap.size_h };
+        let snapped = self.snap.align(base_px.max(0.0) + delta_px, guides);
+        let new = snapped.round().max(1.0) as u32;
+        let text = format!("{new}px");
+        // 吸附把增量抹平（拖动不足半格）时**不写回**：否则每次 mousemove 都会往 B4 撤销栈
+        // 塞一条同值 SetAttr，一步撤销要按几十下才能回到拖动前。
+        if self.attr_value(ui_path, dim).as_deref() != Some(text.as_str()) {
+            self.set_attr(ui_path, dim, &text);
+        }
         Some(new)
     }
 
+    /// 读取某节点尺寸的 px 数值（`match_parent`/`wrap_content`/缺省 → `None`）。
+    /// 供装配方在按下时取一次拖动基准（此后每帧用 [`Self::resize_from`] 累计）。
+    pub fn attr_px(&self, ui_path: &str, key: &str) -> Option<f32> {
+        self.attr_value(ui_path, key).and_then(|v| parse_px(&v))
+    }
+
     /// **B5 自由定位拖拽改位**：对 FloatLayout 子件的 `x`/`y` 叠加像素增量（走 B4 SetAttr 可撤销）。
-    /// 非数值当前值以 `fallback`（渲染几何坐标）为基准。节点不存在返回 `None`。
+    /// 非数值当前值以 `fallback`（渲染几何坐标）为基准。绝对落位同样经 [`Self::snap`] 归整。
+    /// 节点不存在返回 `None`。
     pub fn move_by(&mut self, ui_path: &str, dx: f32, dy: f32, fx: f32, fy: f32) -> Option<(u32, u32)> {
         if !self.node_exists(ui_path) {
             return None;
@@ -318,11 +441,38 @@ impl DesignCanvas {
             .attr_value(ui_path, "y")
             .and_then(|v| parse_px(&v))
             .unwrap_or_else(|| fy.max(0.0));
-        let nx = (cx + dx).max(0.0).round() as u32;
-        let ny = (cy + dy).max(0.0).round() as u32;
-        self.set_attr(ui_path, "x", &format!("{nx}px"));
-        self.set_attr(ui_path, "y", &format!("{ny}px"));
+        self.move_from(ui_path, (cx, cy), dx, dy)
+    }
+
+    /// [`Self::move_by`] 的固定基准版：`base` 为**按下时**记下的位置，`dx`/`dy` 为自按下点的
+    /// **累计**位移（同 `resize_from`，避免逐帧增量各自吸附回原位造成的粘滞）。
+    pub fn move_from(&mut self, ui_path: &str, base: (f32, f32), dx: f32, dy: f32) -> Option<(u32, u32)> {
+        if !self.node_exists(ui_path) {
+            return None;
+        }
+        let nx = self.snap.align(base.0.max(0.0) + dx, &self.snap.pos_x).round().max(0.0) as u32;
+        let ny = self.snap.align(base.1.max(0.0) + dy, &self.snap.pos_y).round().max(0.0) as u32;
+        let tx = format!("{nx}px");
+        let ty = format!("{ny}px");
+        // 同 `resize_from`：完全没动就不写回，避免零增量拖动刷爆撤销栈。
+        if self.attr_value(ui_path, "x").as_deref() != Some(tx.as_str())
+            || self.attr_value(ui_path, "y").as_deref() != Some(ty.as_str())
+        {
+            self.set_attr(ui_path, "x", &tx);
+            self.set_attr(ui_path, "y", &ty);
+        }
         Some((nx, ny))
+    }
+
+    /// **下发吸附配置**：装配方（designer 视图）按「网格 / 对齐辅助线」开关与当前兄弟件几何设好，
+    /// 再调 `resize_by`/`move_by`。不往 undo 栈写入任何内容，不进文档。传 `Snap::default()` 即关闭吸附。
+    pub fn set_snap(&mut self, snap: Snap) {
+        self.snap = snap;
+    }
+
+    /// 当前吸附配置（供展示与断言）。
+    pub fn snap(&self) -> &Snap {
+        &self.snap
     }
 }
 
@@ -479,6 +629,15 @@ mod tests {
         assert_eq!(again, frag, "预览片段非 C1 不动点");
     }
 
+    /// 新建画布为**空白**：不播种任何默认组件（包裹层仍在，便于直接往里加）。
+    #[test]
+    fn default_canvas_is_empty() {
+        let c = DesignCanvas::default();
+        assert_eq!(c.top_count(), 0, "默认画布不应有组件");
+        assert!(c.flatten().is_empty());
+        assert!(c.preview_fragment().starts_with("VLayout {"), "包裹层仍应存在");
+    }
+
     #[test]
     fn scale_fragment_px_scales_only_px_outside_literals() {
         let src = "VLayout { width: match_parent height: 120px padding: 16px\n    Label { text: \"宽 100px 的按钮\" font-size: 22px color: #1f2329 }\n}\n";
@@ -497,7 +656,7 @@ mod tests {
 
     #[test]
     fn zoom_preview_stays_valid_and_geometry_follows() {
-        let c = DesignCanvas::default();
+        let c = DesignCanvas::with_seed(DEMO_SEED);
         let frag = c.preview_fragment_at(150);
         // 缩放产物仍为合法 DSL（可解析且规范化不动）
         assert_eq!(UiDocument::parse(&frag).to_styled(), frag, "缩放片段应仍为 C1 不动点");
@@ -526,7 +685,7 @@ mod tests {
 
     #[test]
     fn set_attr_shows_in_preview_and_undoes() {
-        let mut c = DesignCanvas::default();
+        let mut c = DesignCanvas::with_seed(DEMO_SEED);
         // 顶层第 1 个（index 0）为 Label，改其 text。
         assert!(c.set_attr("0", "text", "\"新标题\""));
         assert!(c.preview_fragment().contains("新标题"));
@@ -537,7 +696,7 @@ mod tests {
 
     #[test]
     fn remove_and_undo_restores() {
-        let mut c = DesignCanvas::default();
+        let mut c = DesignCanvas::with_seed(DEMO_SEED);
         let before = c.preview_fragment();
         let n0 = c.top_count();
         assert!(c.remove_node("0"));
@@ -548,7 +707,7 @@ mod tests {
 
     #[test]
     fn flatten_top_ids_are_sequential() {
-        let c = DesignCanvas::default();
+        let c = DesignCanvas::with_seed(DEMO_SEED);
         let rows = c.flatten();
         assert_eq!(rows.len(), c.top_count());
         for (i, r) in rows.iter().enumerate() {
@@ -605,8 +764,8 @@ mod tests {
 
     #[test]
     fn pick_geometry_resolves_real_widget_ids() {
-        // 默认种子：Label/Button/Divider/Input 四个顶层组件。
-        let c = DesignCanvas::default();
+        // 演示种子：Label/Button/Divider/Input 四个顶层组件。
+        let c = DesignCanvas::with_seed(DEMO_SEED);
         let (layouts, map) = c.pick_geometry(800, 600);
         assert!(!layouts.is_empty());
         let wrapper = &layouts[0];
@@ -706,6 +865,92 @@ mod tests {
         assert!(c.is_layout_managed("0"));
     }
 
+    /// 吸附内核：绝对值取整到网格整数倍；`step <= 0`/非有限值一律原值放行。
+    #[test]
+    fn snap_to_grid_rounds_to_nearest_multiple() {
+        assert_eq!(snap_to_grid(13.0, 8.0), 16.0);
+        assert_eq!(snap_to_grid(11.0, 8.0), 8.0);
+        assert_eq!(snap_to_grid(3.9, 8.0), 0.0);
+        assert_eq!(snap_to_grid(-13.0, 8.0), -16.0);
+        assert_eq!(snap_to_grid(30.0, 24.0), 24.0);
+        assert_eq!(snap_to_grid(37.0, 24.0), 48.0, "距 48 仅 11 < 距 24 的 13，就近取 48");
+        assert_eq!(snap_to_grid(44.0, 24.0), 48.0);
+        assert_eq!(snap_to_grid(37.0, 0.0), 37.0, "关闭时不得取整");
+        assert_eq!(snap_to_grid(37.0, -8.0), 37.0);
+    }
+
+    /// 吸附优先级：辅助线（阈值内）胜网格；阈值外回退网格；两者都关则原值。
+    #[test]
+    fn snap_guides_take_priority_over_grid() {
+        let s = Snap { grid: 24.0, tol: 6.0, pos_x: vec![100.0, 320.0], ..Snap::default() };
+        // 104 距辅助线 100 仅 4px → 贴线，不被 96/120 网格抢走
+        assert_eq!(s.align(104.0, &s.pos_x), 100.0);
+        // 多条线命中时取最近者（316 距 320 为 4，距 100 为 216）
+        assert_eq!(s.align(316.0, &s.pos_x), 320.0);
+        // 超出阈值→落网格（130 距 100 为 30 > tol）
+        assert_eq!(s.align(130.0, &s.pos_x), 120.0);
+        // 无辅助线配置时纯网格
+        let g = Snap { grid: 24.0, ..Snap::default() };
+        assert_eq!(g.align(50.0, &[]), 48.0);
+        // 全关：原值不动
+        assert_eq!(Snap::default().align(50.0, &[48.0]), 50.0);
+    }
+
+    /// B5 吸引：开启网格后 move_by/resize_by 把绝对落位吸到网格整数倍，关闭则逐像素自由。
+    #[test]
+    fn snap_makes_drag_land_on_grid() {
+        let mut c = DesignCanvas::with_seed("");
+        c.add_node("FloatLayout {\n    Button { text: \"B\" x: 0px y: 0px width: 10px height: 10px }\n}");
+        // 子件 ui "0.0" 的父为 FloatLayout → 自由定位
+        assert!(!c.is_layout_managed("0.0"));
+        c.set_snap(Snap { grid: 24.0, ..Snap::default() });
+        // 拖 (30,10) → 绝对 (30,10) 吸附到 (24,0)
+        assert_eq!(c.move_by("0.0", 30.0, 10.0, 0.0, 0.0), Some((24, 0)));
+        // 再拖 (13,13) → 绝对 (37,13) 吸附到 (48,24)
+        assert_eq!(c.move_by("0.0", 13.0, 13.0, 0.0, 0.0), Some((48, 24)));
+        // 关闭吸附后逐像素可动
+        c.set_snap(Snap::default());
+        assert_eq!(c.move_by("0.0", 5.0, 5.0, 0.0, 0.0), Some((53, 29)));
+    }
+
+    /// B5 吸引：改尺寸同样吸到网格（宽度用 size_w、高度用 size_h 候选线）。
+    #[test]
+    fn snap_resizes_land_on_grid() {
+        let mut c = DesignCanvas::with_seed("");
+        c.add_node("Button { text: \"B\" width: 100px height: 50px }");
+        c.set_snap(Snap { grid: 24.0, tol: 6.0, size_w: vec![96.0], size_h: vec![72.0], ..Snap::default() });
+        // 100 + 20 = 120 → 已是网格倍；距 size_w 候选 96 超 6px 不抢
+        assert_eq!(c.resize_by("0", "width", 20.0, 0.0), Some(120));
+        // 120 - 26 = 94 → 距候选线 96 仅 2px → 贴线
+        assert_eq!(c.resize_by("0", "width", -26.0, 0.0), Some(96));
+        // 50 + 20 = 70 → 距候选线 72 仅 2px → 贴线（否则会被网格抢成 72，结果一致但路径不同）
+        assert_eq!(c.resize_by("0", "height", 20.0, 0.0), Some(72));
+        // 极小尺寸被网格抹平时守住下限 1px
+        c.set_attr("0", "width", "3px");
+        assert_eq!(c.resize_by("0", "width", -2.0, 0.0), Some(1));
+    }
+
+    /// B5 吸引防粘滞：逐帧小增量必须按**固定基准 + 累计位移**归整。实机曾发现拖动 37px
+    /// 宽度分 8 帧送达（每帧 ~4.6px）时，每帧都从「已写回值」起算并被吸回原格，组件纹丝不动。
+    #[test]
+    fn snap_accumulates_across_small_frames() {
+        let mut c = DesignCanvas::with_seed("");
+        c.add_node("Button { text: \"B\" width: 120px height: 40px }");
+        c.set_snap(Snap { grid: 24.0, ..Snap::default() });
+        // 反例：逐帧 resize_by（基准随写回值漂移）→ 每帧增量 4.6 < 半格 12 → 永远停在 120
+        for _ in 0..8 {
+            assert_eq!(c.resize_by("0", "width", 4.6, 0.0), Some(120));
+        }
+        // 正例：固定基准 + 累计位移 → 越过半格线即跳到下一格
+        assert_eq!(c.resize_from("0", "width", 120.0, 4.6), Some(120));
+        assert_eq!(c.resize_from("0", "width", 120.0, 13.8), Some(144));
+        assert_eq!(c.resize_from("0", "width", 120.0, 36.8), Some(168));
+        // 位置同理：小步累加能爬格（第二个顶层节点 = FloatLayout 的子件，路径 "1.0"）
+        c.add_node("FloatLayout {\n    Button { text: \"C\" x: 0px y: 0px width: 10px height: 10px }\n}");
+        assert_eq!(c.move_from("1.0", (0.0, 0.0), 13.8, 26.4), Some((24, 24)));
+        assert_eq!(c.move_from("1.0", (0.0, 0.0), 40.0, 40.0), Some((48, 48)));
+    }
+
     /// D3 验收页绝对路径（示例工程 ac 目录真实页面，与 D1 载体不同 crate，经清单目录相对定位）。
     fn d3_real_page(name: &str) -> String {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../huiyu-gui-example/assets/ui/ac/");
@@ -742,5 +987,55 @@ mod tests {
             let reopen = DesignCanvas::open(&base).save_text();
             assert_eq!(reopen, base, "{name} 保存文本重开-重保存应 diff-free（幂等无损）");
         }
+    }
+
+    /// 方案 B：`add_child_to` 可把新节点插到**指定容器内部**（解决「VLayout 里加不进子件」）；
+    /// 空路径回退画布根包裹层（等价 [`add_node`](Self::add_node)）。
+    #[test]
+    fn add_child_to_inserts_into_selected_container() {
+        let mut c = DesignCanvas::with_seed("");
+        // 顶层放一个 VLayout（其 ui 路径 "0"），初始无子件。
+        assert!(c.add_node("VLayout {\n    Label { text: \"a\" }\n}")); // 子件 Label → ui "0.0"
+        assert_eq!(c.child_count_at("0"), 1, "VLayout 应已有 1 子件");
+        // 选中 VLayout（"0"）→ 往其内部追加 Button 子件。
+        assert!(c.is_container_at("0"), "VLayout 应为容器");
+        assert!(c.add_child_to("0", "Button { text: \"b\" }"));
+        assert_eq!(c.child_count_at("0"), 2, "容器内应增至 2 子件");
+        assert_eq!(c.tag_at("0.1"), "Button", "新子件应落在容器末尾");
+        // 空路径插入 = 画布根包裹层（顶层数 +1，而非容器内）。
+        let top0 = c.top_count();
+        assert!(c.add_child_to("", "Divider { }"));
+        assert_eq!(c.top_count(), top0 + 1, "空路径应插到画布根");
+        // 可撤销：撤销根插入后回退。
+        assert!(c.undo());
+        assert_eq!(c.top_count(), top0);
+    }
+
+    /// 方案 B：`move_child_at` 支持**任意嵌套容器内**重排（不同于只作用顶层的 `move_child`）。
+    #[test]
+    fn move_child_at_reorders_within_nested_container() {
+        let mut c = DesignCanvas::with_seed("");
+        c.add_node("VLayout {\n    Label { text: \"A\" }\n    Button { text: \"B\" }\n    Image { src: \"x\" }\n}");
+        // 容器 "0" 的子件：0=Label 1=Button 2=Image。
+        assert_eq!(c.tag_at("0.0"), "Label");
+        assert_eq!(c.tag_at("0.2"), "Image");
+        // 把容器内第 2 子（Image）移到第 0 位。
+        assert!(c.move_child_at("0", 2, 0));
+        assert_eq!(c.tag_at("0.0"), "Image", "重排后容器首子应为 Image");
+        assert_eq!(c.tag_at("0.1"), "Label");
+        // 撤销回原序。
+        assert!(c.undo());
+        assert_eq!(c.tag_at("0.0"), "Label");
+    }
+
+    /// 方案 B：路径工具 `parent_ui_path` / `index_in_parent`（供重排算父与当前下标）。
+    #[test]
+    fn path_helpers_split_parent_and_index() {
+        assert_eq!(DesignCanvas::parent_ui_path("2.1"), "2");
+        assert_eq!(DesignCanvas::parent_ui_path("0"), ""); // 顶层→画布根
+        assert_eq!(DesignCanvas::parent_ui_path("1.2.3"), "1.2");
+        assert_eq!(DesignCanvas::index_in_parent("2.1"), 1);
+        assert_eq!(DesignCanvas::index_in_parent("0"), 0);
+        assert_eq!(DesignCanvas::index_in_parent("1.2.3"), 3);
     }
 }

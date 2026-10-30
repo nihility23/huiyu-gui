@@ -6,6 +6,7 @@
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -16,6 +17,7 @@ use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, OverlayEntry};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// 滚动条独占列宽（像素）。垂直滚动条绘制在该独立列内，不再覆盖内容。
 const SCROLLBAR_W: f32 = 10.0;
@@ -23,6 +25,12 @@ const SCROLLBAR_W: f32 = 10.0;
 const SCROLLBAR_PAD: f32 = 2.0;
 /// 横向滚动条厚度（像素）。以叠加方式绘制在视口底部，不预留布局高度（纯垂直页面不受影响）。
 const SCROLLBAR_H: f32 = 10.0;
+
+/// 网格底纹的点直径（逻辑像素）。取 2px：DPI 1.0 下正好是一个可见的十字交点颗粒，
+/// 与原型画布 `radial-gradient(circle,#2a2f3a 1px,transparent 1px)` 的视觉密度一致。
+const GRID_DOT_PX: f32 = 2.0;
+/// 网格点色缺省值（未声明 `grid-color` 时）：中性浅灰，在深浅底上都呈弱纹理、不抢内容。
+const GRID_DEFAULT_COLOR: Color = Color { red: 0x9a, green: 0x9a, blue: 0xa5, alpha: 160 };
 
 // ======================== 滚动渐进曲线 / 惯性(momentum) ========================
 // 常量与 ScrollAnim 状态机为 pub(crate)：ScrollView 与 List 等多组件共用同一套
@@ -493,6 +501,56 @@ pub struct ScrollView {
     /// 惯性(momentum)开关（默认开）：连续滚轮/触屏拖动后按末速度做指数衰减滑行。
     /// 由 DSL `scroll-inertia="off"` 关闭。
     pub inertia_enabled: bool,
+
+    /// **网格底纹间距**（逻辑像素，`<= 0` 关闭）：由 DSL `grid-size: 24px` 声明，或运行期
+    /// [`ScrollView::set_grid`] 改写。用于设计器类「画布」区域——滚动容器自身是不透明铺底
+    /// （无 `background-color` 时铺主题 surface 色），故外部叠放的 Canvas 永远被它盖住；
+    /// 网格只能由本容器在自己内容区底色之上自绘（见 [`ScrollView::render_grid`]）。
+    pub grid_size: f32,
+    /// 网格点色（缺省用 [`GRID_DEFAULT_COLOR`]）：由 DSL `grid-color: #2a2f3a` 声明。
+    pub grid_color: Option<ColorStyle>,
+    /// 点阵位图缓存（尺寸/间距/色/DPI 任一变化即失效），避免每帧重光栅化成百上千个点。
+    grid_cache: RefCell<Option<CachedGrid>>,
+}
+
+/// 网格点阵的位图缓存：一张预乘 alpha 的 RGBA 位图 + 其校验键。
+/// 键含内容区尺寸/间距/点色/DPI，任一不符即重新烘焙（见 [`ScrollView::render_grid`]）。
+struct CachedGrid {
+    /// 校验键（与当前几何/样式一致才可复用）
+    key: String,
+    /// 位图宽（物理像素）
+    width_px: u32,
+    /// 位图高（物理像素）
+    height_px: u32,
+    /// 预乘 alpha 的 RGBA 数据（`Arc` 共享，免每帧克隆整幅）
+    premul_rgba: Arc<Vec<u8>>,
+}
+
+/// 生成网格点阵的落点列（容器**局部坐标**，原点 (0,0)、范围 `w×h`）：
+/// 在每个 `(i*step, j*step)` 交叉点放一个点，起点 0 处也画（与 CSS `background-size` 铺法一致）。
+/// `step <= 0`、尺寸退化或点数异常（防路经零/小数 step 把点数算成爆炸）时返回空。
+/// 纯函数、可无头验证，为 [`ScrollView::render_grid`] 的图元生成内核。
+fn grid_dots(w: f32, h: f32, step: f32) -> Vec<(f32, f32)> {
+    if step <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    // 上限保护：间距被误设为亚像素值时点数会趋近无穷，直接戒掉（宁可不画网格）。
+    if (w / step) * (h / step) > 200_000.0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut y = 0.0f32;
+    while y + GRID_DOT_PX <= h + step {
+        let mut x = 0.0f32;
+        while x + GRID_DOT_PX <= w + step {
+            if x + GRID_DOT_PX <= w && y + GRID_DOT_PX <= h {
+                out.push((x, y));
+            }
+            x += step;
+        }
+        y += step;
+    }
+    out
 }
 
 /// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
@@ -566,6 +624,9 @@ impl ScrollView {
             x_anim: Cell::new(ScrollAnim::idle()),
             smooth_enabled: true,
             inertia_enabled: true,
+            grid_size: 0.0,
+            grid_color: None,
+            grid_cache: RefCell::new(None),
         }
     }
 
@@ -592,6 +653,93 @@ impl ScrollView {
     /// 检查光标是否在容器范围内（含滚动条列，确保点击滚动条能响应）
     pub fn is_inside(&self, mx: f32, my: f32) -> bool {
         mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height
+    }
+
+    /// **运行期设置网格底纹**：`step <= 0` 关闭；`color` 传 `None` = **保留现有点色**（含 DSL 声明值）。
+    ///
+    /// 与 DSL 声明等价，供设计器一类「工具条开关」在不动 .ui 的前提下即时点亮/关闭画布网格。
+    /// 参数确有变化才失效位图缓存并强制整页重绘——网格只在**全量重绘路径**自绘（增量路径复用
+    /// 上一帧像素、不重铺底色），故必须靠 [`needs_full_redraw`](Self::needs_full_redraw) 把它拉回
+    /// 全量路径，否则开关看着「按了没反应」。
+    pub fn set_grid(&mut self, step: f32, color: Option<ColorStyle>) {
+        let want_color = color.as_ref().map(|c| c.unwrap_or_color(GRID_DEFAULT_COLOR));
+        // `color = None` 只改间距、不动点色；旧实现无条件 `grid_color = color` 会把 DSL 声明的
+        // `grid-color` 一并抹成缺省灰（与函数自身的「传 None 不重写」注释相反）。
+        let color_same = want_color.is_none() || want_color == self.grid_color.as_ref().map(|c| c.unwrap_or_color(GRID_DEFAULT_COLOR));
+        if (self.grid_size - step).abs() < 0.01 && color_same {
+            return;
+        }
+        self.grid_size = step;
+        if want_color.is_some() {
+            self.grid_color = color;
+        }
+        *self.grid_cache.borrow_mut() = None;
+        self.needs_full_redraw.set(true);
+    }
+
+    /// **网格底纹自绘**（仅由全量重绘路径在容器底色之后调用一次）。
+    ///
+    /// 点阵按「内容区尺寸 + 间距 + 点色 + DPI」缓存为一张预乘 alpha 位图，命中即一次贴回，
+    /// 免去每帧重建上千个矩形图元；后端不支持离屏光栅化时回退逐点直画（量小，仍可接受）。
+    /// 网格锚定容器而非内容（不随 `scroll_offset` 位移），与设计工具画布的定底纹语义一致。
+    fn render_grid(&self, render: &mut dyn Render, inner_w: f32) {
+        if self.grid_size <= 0.0 || inner_w <= 0.0 || self.height <= 0.0 {
+            return;
+        }
+        let color = self
+            .grid_color
+            .as_ref()
+            .map(|cs| cs.unwrap_or_color(GRID_DEFAULT_COLOR))
+            .unwrap_or(GRID_DEFAULT_COLOR);
+        let sf = render.get_scale_factor();
+        let key = format!(
+            "{:.1}x{:.1}|{:.2}|{},{},{}|{sf:.3}",
+            inner_w,
+            self.height,
+            self.grid_size,
+            color.red,
+            color.green,
+            color.blue
+        );
+        let replay = self
+            .grid_cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.key == key)
+            .map(|c| (c.width_px, c.height_px, c.premul_rgba.clone()));
+        if let Some((bw, bh, arc)) = replay {
+            render.draw_shape(Shape::Image(ImageData::new_premultiplied(arc, bw, bh, self.x, self.y, inner_w, self.height)));
+            return;
+        }
+
+        // 缓存未命中：在容器**局部坐标**生成点阵图元，交后端离屏烘焙成一张位图复用。
+        let dots = grid_dots(inner_w, self.height, self.grid_size);
+        if dots.is_empty() {
+            return;
+        }
+        let style = || DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        let local: Vec<Shape> = dots
+            .iter()
+            .map(|(dx, dy)| {
+                let rect = Rectangle::new(*dx as i32 - 1, *dy as i32 - 1, GRID_DOT_PX as i32, GRID_DOT_PX as i32);
+                Shape::Rectangle(ShapeAttr(rect, style()))
+            })
+            .collect();
+        if let Some(bmp) = render.rasterize_static_bitmap(&local, inner_w, self.height) {
+            let premul = Arc::new(bmp.premul_rgba);
+            *self.grid_cache.borrow_mut() = Some(CachedGrid {
+                key,
+                width_px: bmp.width,
+                height_px: bmp.height,
+                premul_rgba: Arc::clone(&premul),
+            });
+            render.draw_shape(Shape::Image(ImageData::new_premultiplied(premul, bmp.width, bmp.height, self.x, self.y, inner_w, self.height)));
+            return;
+        }
+        // 回退：后端无离屏捕获能力时逐点直画（平移到容器屏幕坐标）。
+        for shape in local {
+            render.draw_shape(shape.translate(self.x, self.y));
+        }
     }
 
     /// 确保内容 widget 已创建（缓存，避免每帧重建）
@@ -1487,10 +1635,18 @@ impl ScrollView {
 
     // ======================== 滚动条 ========================
 
-    /// 滚动条宿主右边缘 x：viewport_width > 0 时取窗口最右边缘（整页最外层统一管理），
-    /// 否则回退到组件自身右边缘（兼容嵌套/非最外层场景）。
+    /// 滚动条宿主右边缘 x：viewport_width > 0 **且本容器确实贴到窗口右缘**时取窗口最右边缘
+    /// （整页最外层统一管理），否则回退到组件自身右边缘（兼容嵌套/非最外层场景）。
+    ///
+    /// 「贴到右缘」这一半条件是必须的：registry 会把 viewport_width 告知**每一个**进入脏集
+    /// 的 ScrollView（含页面里非最右列、甚至被收起成 0px 宽的容器，如设计器工作台的预览插槽）。
+    /// 无条件外挂就会把滚动条独占列画到窗口右缘，用**自身底色**铺出一条不属于本容器的浅色
+    /// 竖带，与真正占据那批像素的相邻面板交替重绘 —— 用户看到的「右缘白条一直闪烁」。
     fn scrollbar_base_x(&self) -> f32 {
-        if self.viewport_width > 0.0 {
+        if self.viewport_width > 0.0
+            && self.width > 0.0
+            && (self.x + self.width - self.viewport_width).abs() <= 1.0
+        {
             self.viewport_width
         } else {
             self.x + self.width
@@ -5730,6 +5886,11 @@ impl ScrollView {
 
     /// 渲染滚动条（在"外挂"到窗口最右边缘的独占列内局部清除并重绘，不影响内容）
     fn render_scrollbar(&self, render: &mut dyn Render) {
+        // 退化几何（面板被收起成 0px / 尚未参与布局）不画独占列：此时这一列不属于本容器，
+        // 铺底色会盖掉真正占据该像素的相邻面板，形成一条无主的竖带。
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return;
+        }
         let sb_col_x = (self.scrollbar_base_x() - SCROLLBAR_W) as i32;
         let sb_col_w = SCROLLBAR_W as u32;
 
@@ -5928,6 +6089,26 @@ impl Widget for ScrollView {
             }
         }
         None
+    }
+
+    /// 网格属性的**运行期 `{{}}` 绑定双路径**（同 ReadMe §11.3「静态 + 运行期两处都接」）：
+    /// 让 `grid-size: {{step}}` 与 DSL 字面量同等生效。
+    ///
+    /// 为何需要它：设计器预览区（`preview_slot`）每次 `update_region` 都会连插槽自身的 widget
+    /// 一起重建，而重建发生在回调返回**之后**——所以下发的网格态会被 DSL 播种值盖掉，且应用侧
+    /// 无论推迟几帧都驱不净（消息积压时就漏）。改走属性绑定后，框架在重建完成的**同一**消息处理
+    /// 里调 `apply_attr_bindings` 把最新值推下来，不存在时序窗口。
+    ///
+    /// 网格态必须经 [`set_grid`](ScrollView::set_grid) 下发（内含差异判定、位图缓存失效与全量重绘
+    /// 请求），不能当普通字段直写；`grid-color` 仍只认 DSL 静态声明（本路径无颜色解析器）。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "grid-size" | "grid_size" => {
+                let step = crate::ui::attr_parse::parse_f32(value).unwrap_or(0.0);
+                self.set_grid(step, None);
+            }
+            _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
     }
 
     fn render(&self, render: &mut dyn Render) {
@@ -6223,6 +6404,8 @@ impl Widget for ScrollView {
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, inner_w as i32, self.height as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style)))));
+        // 网格底纹紧跟底色、在内容之下（声明了 `grid-size` 的容器才多这一笔，常规页面零开销）
+        self.render_grid(render, inner_w);
 
         self.draw_border(render);
         *self.border_sig.borrow_mut() = self.border_signature();
@@ -6292,4 +6475,81 @@ impl Clickable for ScrollView {
     fn on_click(&mut self) {}
 
     fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
+}
+
+// ======================== 测试 ========================
+
+#[cfg(test)]
+mod scrollbar_attach_tests {
+    use super::*;
+
+    fn sv(x: f32, y: f32, w: f32, h: f32, viewport: f32) -> ScrollView {
+        let mut s = ScrollView::new(x, y, w, h);
+        s.viewport_width = viewport;
+        s
+    }
+
+    /// 只有真正贴到窗口右缘的容器才允许把滚动条独占列“外挂”到窗口右缘。
+    /// 回归场景：设计器工作台的预览插槽（非最右列 / 被收起成 0px）也被 registry 告知
+    /// viewport_width，无条件外挂会在窗口右缘铺出一条不属于本容器的浅色竖带并闪烁。
+    #[test]
+    fn only_edge_touching_scrollview_attaches_to_window_right() {
+        // 整页最外层：match_parent 且右缘对齐窗口 → 外挂窗口右缘（原行为不变）
+        let page = sv(48.0, 0.0, 1232.0, 800.0, 1280.0);
+        assert_eq!(page.scrollbar_base_x(), 1280.0);
+
+        // 非最右列（右侧还有 300px 面板）→ 回退自身右缘，不得侵占窗口右缘像素
+        let inner = sv(240.0, 0.0, 500.0, 800.0, 1280.0);
+        assert_eq!(inner.scrollbar_base_x(), 740.0);
+
+        // 被收起成 0px 宽的面板 → 同样回退自身右缘（而不是跳到窗口右缘）
+        let collapsed = sv(1280.0, 0.0, 0.0, 800.0, 1280.0);
+        assert_eq!(collapsed.scrollbar_base_x(), 1280.0);
+        let collapsed_left = sv(960.0, 0.0, 0.0, 800.0, 1280.0);
+        assert_eq!(collapsed_left.scrollbar_base_x(), 960.0);
+
+        // 未告知视口宽（嵌套内层模板件）→ 始终用自身右缘
+        let nested = sv(100.0, 50.0, 200.0, 300.0, 0.0);
+        assert_eq!(nested.scrollbar_base_x(), 300.0);
+    }
+
+    /// 退化几何的容器不得绘制滚动条独占列（宽或高为 0 时整列跳过）。
+    /// 本用例以签名一致性作代理断言：独占列基线落在容器外时，铺色矩形会越出自身矩形。
+    #[test]
+    fn degenerate_geometry_column_stays_inside_self_rect() {
+        let collapsed = sv(960.0, 0.0, 0.0, 800.0, 1280.0);
+        let col_x = collapsed.scrollbar_base_x() - SCROLLBAR_W;
+        // 修复前：col_x = 1270 落在容器 [960, 960] 之外，画出无主竖带
+        assert!(col_x >= collapsed.x - SCROLLBAR_W);
+        assert!(col_x <= collapsed.x + collapsed.width);
+    }
+
+    /// 网格点阵铺法：起点 (0,0) 也落点（同 CSS `background-size` 平铺），且点不越内容区。
+    #[test]
+    fn grid_dots_tile_from_origin_and_stay_inside() {
+        // 100×50 区域、24 间距：x = 0,24,48,72,96（共 5）× y = 0,24,48（共 3，48+2 恰贴下边界）
+        let dots = grid_dots(100.0, 50.0, 24.0);
+        assert_eq!(dots.len(), 5 * 3, "{dots:?}");
+        assert!(dots.contains(&(0.0, 0.0)), "起点必须落点");
+        for (x, y) in &dots {
+            assert!(*x + GRID_DOT_PX <= 100.0 && *y + GRID_DOT_PX <= 50.0, "点越出内容区: {x},{y}");
+        }
+    }
+
+    /// 关闭态与异常参数不得产生图元（`grid-size <= 0` 即未启用网格）。
+    #[test]
+    fn grid_dots_empty_when_disabled_or_degenerate() {
+        assert!(grid_dots(500.0, 500.0, 0.0).is_empty());
+        assert!(grid_dots(500.0, 500.0, -8.0).is_empty());
+        assert!(grid_dots(0.0, 500.0, 24.0).is_empty());
+        assert!(grid_dots(500.0, 1.0, 24.0).is_empty(), "高度装不下一个点则整层不画");
+    }
+
+    /// 亚像素间距保护：点数趋近无穷时直接舍弃（宁可不画网格，不可把渲染器打满）。
+    #[test]
+    fn grid_dots_guard_subpixel_step() {
+        assert!(grid_dots(1000.0, 1000.0, 0.01).is_empty());
+        // 合理间距下照常出点
+        assert!(!grid_dots(1000.0, 1000.0, 24.0).is_empty());
+    }
 }

@@ -115,7 +115,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Radio", &["border-color", "direction", "font-size", "item-height", "radio-size", "spacing"]),
     pair("RichEditor", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "id", "line-height", "name", "placeholder", "readonly", "rows", "scroll-easing", "scroll-inertia", "value"]),
     pair("Scene3D", &["id"]),
-    pair("ScrollView", &["background-color", "border-color", "border-radius", "border-width", "scroll-easing", "scroll-inertia", "scroll-speed", "space"]),
+    pair("ScrollView", &["background-color", "border-color", "border-radius", "border-width", "grid-color", "grid-size", "scroll-easing", "scroll-inertia", "scroll-speed", "space"]),
     pair("Select", &["background-color", "border-color", "border-radius", "border-width", "filterable", "multiple", "searchable"]),
     pair("Slider", &["active-icon", "fill-color", "handle-color", "handle-height", "handle-width", "hover-icon", "icon", "max", "min", "orientation", "show-value", "step", "track-color", "track-thickness", "value"]),
     pair("SpeedDial", &["arrangement", "background-color", "direction", "disabled", "enabled", "icon", "icon-color", "id", "item-shape", "item-size", "item-width", "name", "panel-bg-color", "panel-radius", "show-panel-bg", "spacing", "visible"]),

@@ -19,7 +19,11 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > → **M15 拖拽体系与类 IDEA 交互**（A/B/C 三组 + B1/B2/B3 后续增强已全部交付并归档，仅余实机手感确认）
 > → **M17 应用层能力下沉**（L3–L8 已交付，余 L1/L2 并轨 M9 A1/A2/C1）
 > → **M18 常驻导航层扩展**（A/B 组已交付，余 C 组 overlay F1–F3）
-> → **M9 DSL 可视化设计器**（全新绿地大项，周期最长，排最后）。
+> → **M9 DSL 可视化设计器**（全新绿地大项，周期最长，排最后）；
+> **M20 设计区域对标 Qt Creator/Designer**（M9 画布编辑面的体验细化，按用户诉求 2026-10-30 立项，
+> 只消费 M9 已交付底座、不重复立项，可与其并行推进）；
+> **M21 编辑器界面对标 IntelliJ IDEA**（工作台代码编辑面：共享 Code + 标签条 + 左栏/底栏 + 面包屑的体验细化，
+> 按用户诉求 2026-10-30 立项，消费 M15 拖拽分屏 / M16 Splitter 底座、不改其对外契约，可与 M20 并行）。
 
 ---
 
@@ -114,6 +118,8 @@ F3/F4 另以 AVD 真机取证（install→launch→screencap），F5「开独立
 
 - 主题 `Theme {}` 块编辑、动画时间轴（PropertyAnimation 曲线）、Scene3D 视口内 3D 编辑、
   设计器 Web 版、多窗口/多页工程向导——均标注后续，待 D3 闭环后另立批次评估。
+- **设计区域（画布编辑面）对标 Qt Creator/Designer 的体验优化** 已单列为 **M20**（选中框/8 向把手、
+  对齐分布、类型化属性面板、增量刷新、右键/键盘/撤销重做接线等），见下方 M20 章。
 
 **建议交付序（未完成部分）**：编辑器主线 B3→B2→B5→C3→D1→D2→D3 与 F3→F4→F5 **已全部交付并归档**；
 里程碑底线 D3 已达成。编辑器主线仅剩 B1 选中框高亮 + 各 GUI 项用户实机确认。
@@ -377,6 +383,171 @@ N2/N3 已降级登记不做，不再单独验收。
 > `huiyu-gui-render-tiny-skia/src/render/tiny_skia_render.rs`（`render_to_buffer`/`warm_text_snapshot`/`band_y0`）；
 > softbuffer 后端差异见 `~/.cargo/.../softbuffer-0.4.8/src/backends/{cg.rs, win32.rs}`；桌面建窗装配见
 > `huiyu-gui-platform-desktop/src/handler.rs`（`render_scale: 1.0` 两处硬编码）。
+
+---
+
+## M20 · 设计区域对标 Qt Creator / Qt Designer 的体验优化（P2）
+
+> 触发来源：用户诉求（2026-10-30）——「总感觉目前的设计区域不太合理」，要求对标 Qt Creator/Qt Designer 的
+> 表单编辑器（widget 编辑面）列一份**可验收**的体验优化计划。本章**只聚焦设计器中间的「画布编辑面」及其
+> 选中/直接操纵/属性交互**。无损引擎（A1）、catalog（A2）、序列化（C1）、命中反查（B1）、命令栈（B4）
+> 等底座均已在 M9 交付，本章是其**消费方**，不重复立项、不改这些底座的对外契约。
+
+**现状 vs Qt Designer/Creator**（源码为准，2026-10-30 核实）
+
+| 能力维度 | Qt Designer / Creator 表单编辑器 | huiyu 设计区域现状 | 结论 |
+|---|---|---|---|
+| 选中可视化 | 点击即画**选中框 + 8 向操纵柄**；框选 marquee 多选；Tab 循环选下一件 | 仅状态栏文字回报 tag/path，**无任何选中框/把手**（B1 高亮此前因回归风险被显式搁置） | 缺 |
+| 直接改尺寸 | 8 个把手任意边/角拖动 | 仅**右下角 1 个**把手改 w/h（`on_canvas_press` 的 `near_corner`） | 缺 |
+| 对齐/分布工具 | 左/中/右对齐、等距、同宽同高、adjust layout | 无 | 缺 |
+| 布局容器承载 | 应用 H/V/Grid/Form 布局、spacer、margin 可视化 | 顺序布局子件「拖动=重排」，无 spacer/margin 可视化，自由摆放仅对 FloatLayout 生效 | 部分 |
+| 属性编辑器 | 按类别/名称分组，**类型化编辑器**（枚举下拉、颜色选择器、字体对话框、int spinbox、bool 勾选） | 右侧固定 13 行 `Input` 文本框，颜色/字号/边框一律手打字符串 | 缺 |
+| 画布右键 & 键盘 | 右键(提升/降级/tab 序/删除)、Delete、Ctrl+Z/Y、Ctrl+C/V/D | **画布无右键**；`main.ui` 的 `ContextMenu` 只服务 editor_tabs；`undo_edit`/`redo_edit` 有回调但**未接任何按钮/快捷键 = GUI 不可达**；无键盘删除 | 缺 |
+| 设计期/预览期 | 设计期控件不响应交互，Form>Preview 才活；增量重绘 | 编辑即 `rebuild_design` **全量**重序列化+重排+重绘；`run_mode` 才禁覆盖层放行交互 | 缺增量 |
+| 信号/槽可视化 | 专用编辑模式在表单上画连接线 | 仅「信号与槽」FloatLayout 表单下拉候选 | 部分 |
+| 组件库检索 | 可搜索/分组/收藏 | `搜索控件` Input **无 `@change`/`@input` 绑定 = 空转** | 缺 |
+
+**优化项（按「性价比 + 回归风险」分三档，每条均可验收）**
+
+_P0 低风险速赢（先消解「不合理」的直观感受）_
+
+- [ ] T1 撤销/重做接进 GUI：把已有 `undo_edit`/`redo_edit` 回调挂到工具条按钮（`↶`/`↷` 图标）与
+      `Ctrl+Z`/`Ctrl+Y`（走框架全局快捷键 `register_global_shortcut`/`@globalkeydown`）。
+      验收 = 编辑后按 Ctrl+Z 回退、Ctrl+Y 前进，工具条按钮同步可点，状态栏回报
+- [ ] T2 画布键盘操作：`Delete` 删选中（复用 `delete_selected`）、`Esc` 取消选中、`Tab`/`Shift+Tab` 在
+      命中表内循环选中下一/上一件。验收 = 四键行为正确、不触碰无损引擎
+- [ ] T3 画布右键上下文菜单：在 `canvas_pick` 命中点弹 `ContextMenu`（复制/粘贴/删除/上移下移层序/
+      「在布局中包裹」）。验收 = 菜单项各接真实 `canvas` 操作且可撤销
+- [ ] T4 组件库检索生效：`搜索控件` Input 接 `@input` 按关键字过滤 `{{palette}}`（大小写不敏感、子串匹配）。
+      验收 = 输入即时筛掉不匹配项、清空复原（过滤纯函数进 designer 门禁）
+
+_P1 选中可视化与直接操纵（对标 Designer 编辑面核心，走 Overlay 层规避回归）_
+
+- [ ] S1 选中框 + 8 向把手：把选中节点边框与四角四边中点把手经 **Overlay 层**（`register_overlay`，
+      与 Tooltip/Dialog 同机制）绘制在 `preview_slot` 之上，`selected_path`/`rebuild` 变更时重注册——
+      **不改预览渲染主路径**（正是此前搁置 B1 高亮的回归痛点所在）。把手命中优先于主体拖动：
+      将 `on_canvas_press` 的 `near_corner` 判定从「右下角 1 点」扩为「8 个把手矩形」，`on_canvas_drag`
+      按把手方向改对应 x/y/w/h。验收 = 点选任意组件出现边框与 8 把手、拖把手从正确边缩放、点空白取消、
+      缩放走 B4 可撤销且 rebuild 后把手位置不漂移
+- [ ] S2 框选与多选（marquee）：编辑态在 `canvas_pick` 空白处按下拖出橡皮筋，释放时选中矩形相交的
+      **同父兄弟**，属性面板对多件同字段显示「(多选)」占位、编辑即批量 `set_attr`。验收 = 框选 ≥2 件、
+      批量改属性一次生效可撤销（与顺序布局重排语义冲突，故限定「同父兄弟」范围内多选）
+- [ ] S3 对齐/分布工具：选中 ≥2 件时工具条出现左/水平居中/右、等距、同宽同高按钮，把 x/y/w/h 收敛到
+      共同基准（受 `grid_on` 吸附）。验收 = 每种对齐结果可预期，坐标计算为纯函数进单测门禁
+
+_P2 编辑面结构与刷新模型（较大，需与 M9 底座协同）_
+
+- [ ] R1 属性面板类型化 + 分组：右侧从固定 13 行文本框改为**读 catalog（A2）派生**的分组表单，按属性类型
+      选编辑器：枚举→下拉、颜色→`ColorPicker`、bool→`Switch`、数值(带单位)→数字框、字体→字体选择，
+      与「零手工同步」哲学一致（组件/属性增减面板自动跟随）。验收 = 面板项由 catalog 生成、新增组件属性
+      无需改 designer 代码即出现在面板（一致性测试钉住）
+- [ ] R2 增量刷新取代全量 rebuild：`on_canvas_drag`/属性编辑期间**只叠一层几何预览矩形/重排受影响子树**，
+      松手/失焦才整树重建，消除拖动逐帧全量重序列化+重排的卡顿与输入框失焦。验收 = 拖动帧内不做
+      `update_region` 全量重建（以日志/计时取证），松手后与全量结果一致
+- [ ] R3 布局容器可视承载：容器编辑态显示 content rect/margin 边界与 **spacer** 落点（对标 Designer 布局编辑），
+      「拖到容器内某位置」在顺序布局下映射为**插入位序**而非仅末尾追加。验收 = 容器编辑态画出内边距框、
+      spacer 可插入并序列化回 DSL（`space`/占位件）
+- [ ] R4 设计期/预览期语义澄清：把 `run_mode` 的「编辑态拦截 / 运行态放行」做成工具条显式开关并配气泡说明
+      （按钮已图标化），设计期选中/把手与运行期真实交互态互斥清晰。验收 = 两态切换可辨、互不串扰
+
+**建议交付序**：T1→T2→T3→T4（速赢）→ S1→S2→S3（编辑面核心）→ R1→R2→R3→R4（结构改造）。
+S1 是关键且风险可控的一环：务必用 Overlay 绘制、复用 B1 命中反查，不动预览渲染路径。
+
+**边界与不做（本期只登记）**：主题块编辑、动画时间轴、Scene3D 视口内 3D 编辑、信号/槽「表单上画连线」的
+可视化编辑模式（现 FloatLayout 表单已够 MVP）——均待 R 组完成后另立批次，与 M9「E 边界」一致。
+
+**验收**：P0 四条与 S3 以行为可见 + 纯函数单测（对齐计算、palette 过滤）进 designer 常驻门禁为准；
+S1/S2 与 R 组属设计器 GUI 交互正确性，依 M9 口径「交用户实机确认」。全程不得破坏 D3 往返无损底线
+（每条改动复跑 `huiyu-gui-designer` 全量测试 + canvas diff-free 门禁）。
+
+> 源码锚点：画布编辑面结构见 `huiyu-gui-designer/assets/ui/pages/designer.ui` 中列（工具条 + `preview_slot`
+> ScrollView + `canvas_pick` MouseArea 覆盖层）；交互内核见 `src/view/designer.rs` 的 `on_canvas_pick/hover/`
+> `press/drag/release`、`pick_path_at`、`node_bounds`/`canvas_viewport`、`rebuild_design`、`reorder_target`；
+> 选中框/把手 overlay 复用 core `register_overlay`（`widget_trait.rs` overlay 注册路径，与底层 Tooltip hover
+> 改造同源）；undo/redo 与命令栈见 `huiyu-gui-ui/src/tree/edit.rs`（`canvas.undo/redo`）。
+
+---
+
+## M21 · 编辑器界面对标 IntelliJ IDEA 的体验优化（P2）
+
+> 触发来源：用户诉求（2026-10-30）——「编辑器界面感觉也不太合理」，要求对标 IntelliJ IDEA 的代码编辑器
+> （编辑器 + 标签 + 工具窗 + 面包屑/状态栏外壳）列一份**可验收**的体验优化计划。本章**只聚焦工作台
+> `ui/main` 中部「代码编辑面」及其文档模型 / 停靠 / 导航 / 状态反馈**。语法高亮底座（`Code` 组件）、
+> 无损引擎（M9 A1/C1）、拖拽分屏（M15）、分隔条（M16 Splitter）均已交付，本章是其**消费方**，不重复立项、
+> 不改这些底座的对外契约。与 M20 互补：M20 管「画布所见即所得编辑面」，M21 管「源码文本编辑面」。
+
+**现状 vs IntelliJ IDEA**（源码为准，2026-10-30 核实）
+
+| 能力维度 | IntelliJ IDEA 编辑器 | huiyu 编辑器界面现状 | 结论 |
+|---|---|---|---|
+| 多文件编辑模型 | 每标签**独立编辑器实例**（各自光标/滚动/撤销栈/折叠态），同文件可分屏 | **单个共享 `Code`** 绑 `{{current_code_text}}`，`editor_tabs` 只是 34px 切换条；切标签即换全文、**无每标签光标/滚动/撤销态**，同文件不可分屏 | 缺 |
+| 查找/替换 | `Ctrl+F/R` 工具条、正则、大小写、全词、范围、替换全部 | `Code` **无任何查找/替换** | 缺 |
+| 编辑撤销 | 无限 undo/redo 栈、按操作粒度 | `Code` **无 undo/redo 栈**（键入/粘贴不可 `Ctrl+Z`）；`main.ui` 的 `on_menu_undo/redo` 只服务画布、不服务代码文本 | 缺 |
+| 代码折叠 | 花括号/块折叠、折叠树、自动折叠 import | 无 | 缺 |
+| 当前行/括号/选区 | 括号匹配高亮、缩进参考线、选区色可配 | 仅当前行高亮（色**硬编码**）；无括号匹配/参考线；`current-line-color`/`selection-color` 是 `pub` 字段但工厂臂与 `set_attr` **都不读**（DSL 写了被忽略） | 部分 |
+| 语法语言覆盖 | 数十种 | 仅 `rust/ui/toml/plain`，其余**静默退化 plain** | 缺 |
+| 导航 | 可点面包屑分段 + 成员下拉、Go to Symbol、命令面板（`Ctrl+Shift+A`） | 面包屑=**静态路径 Label**；「搜索命令… Ctrl+K」=**静态装饰 Label 不响应**；无 goto symbol/命令面板 | 缺 |
+| 工具窗停靠 | 左/右/底 dockable tool window，条带折叠、拖动改尺寸、悬浮出窗 | 左栏固定 240px `VLayout` 纵向堆叠（工程树+大纲+属性+引用）、底栏固定 240px；**未用 Splitter** 调尺寸/折叠（M16 已具备未接入） | 缺 |
+| 标签页操作 | 预览标签、pin、**修改圆点**、溢出下拉、关闭右侧、中键关 | 仅右键「关闭当前/其他/所有」；**无 dirty 标记**、无预览态、无溢出列表 | 部分 |
+| 状态栏 | `Ln x, Col y`、选中数、编码/换行可切、分支 | 静态 Label（模式/路径/UTF-8/语言/就绪），**无行列、无切换** | 部分 |
+
+**优化项（按「性价比 + 回归风险」分三档，每条均可验收）**
+
+_P0 低风险速赢（纯 designer 应用层，先消解「不合理」的直观感受）_
+
+- [ ] E1 编辑区查找/替换条：在 `Code` 上方浮一条 `Ctrl+F` 唤起/`Esc` 收起的查找替换栏（查找/替换输入 +
+      上一个/下一个/替换/全部替换 + 命中计数），靠读改 `current_code_text` 与文本定位实现，**不进 `Code` 内部**
+      （唤起走 `@globalkeydown`，因 `Code` 无 `@keydown`）。验收 = 逐个跳转命中、替换写回 `current_code_text`
+      （匹配/替换计数为纯函数进 designer 门禁）
+- [ ] E2 编辑区文档级撤销/重做：为 `current_code_text` 建 undo/redo 环（粒度=一次连续输入批/粘贴/查找替换），
+      接 `main.ui` 已有的 `on_menu_undo`/`on_menu_redo` 与 `Ctrl+Z`/`Ctrl+Y`，与画布 undo 栈互不串。
+      验收 = 代码文本逐级回退/重做（栈逻辑为纯函数进 designer 门禁）
+- [ ] E3 命令面板落地：把静态「搜索命令…」Label 改为可唤起浮层（`Ctrl+K`），列动作（切模式/打开文件/
+      触发构建·保存等既有回调）按关键字过滤、回车执行。验收 = 键入即时过滤、回车触发选中项（过滤纯函数进门禁）
+
+_P1 编辑核心体验（对标 IDEA，尽量走 Overlay/外壳改造，不动 `Code` 主渲染）_
+
+- [ ] E4 工具窗停靠化：左栏（工程/大纲/属性/引用）与底栏（输出）用 **M16 Splitter** 包裹可拖拽改尺寸，
+      并以 rail 条带做面板切换/折叠，替代固定 240px 堆叠。验收 = 分隔条拖动改尺寸、条带一键折叠再展开恢复
+      （折叠态不入重建快照为 M16 已登记边界）
+- [ ] E5 每文件独立编辑态（去共享 `Code`）：编辑区从「带外共享 `Code`」改为**标签页拥有内容**
+      （按文件维护 `{text, cursor, scroll, undo}` 每标签态），切标签不丢滚动/光标、**同文件可分屏**
+      （直接接用 M15 `drag_split_intent`——其前提正是「标签拥有内容区」，现为 34px 零高标签带故恒返 `None`）。
+      验收 = 切走再切回光标/滚动/撤销栈保留、同一 `.ui` 双栏编辑（与 E2 撤销栈协同）
+- [ ] E6 面包屑可导航：静态路径 Label → 可点分段（点目录段弹同级切换打开）+ 尾部成员下拉（当前 `.ui` 组件树/
+      当前文件符号，跳行）。验收 = 点分段切文件、点成员跳到对应行
+- [ ] E7 当前行/选区/括号可视化补齐：以 Overlay 在 `Code` 上画**括号匹配高亮**与**缩进参考线**；并把
+      `current-line-color`/`selection-color` 补进工厂臂 + `set_attr` 双路径（现仅 `pub` 字段不可配）。
+      验收 = 光标处配对括号同高亮、选区/当前行色可 DSL 配（色解析进 core 单测）
+
+_P2 编辑能力内核与增强（较大，需 core 协同）_
+
+- [ ] E8 状态栏行列 + 标签 dirty 标记：`Code` 侧最小暴露**光标位置回报**事件，`on_code_input`/光标变更填状态栏
+      `Ln x, Col y`；`OpenFileItem` 加 `dirty`，未保存标签标题前缀 `●`、保存后消。验收 = 光标移动行列实时更新、
+      编辑后当前标签现 `●`（`Code` 光标事件属 core 增强，随本项补齐）
+- [ ] E9 `Code` 组件能力增强：代码折叠（花括号/块）、Word Wrap 开关、更多语言（json/c/cpp/…）、smart Home
+      （首个非空白列）。验收 = 折叠可收放、开关换行不破坏等宽坐标反算（`dnd_geom`）、新增语言有 `tokenize` 单测
+- [ ] E10 诊断回显 gutter：把编译/DSL 校验错误行以 **gutter 图标 + 波浪线**呈现（复用 F 组构建/问题面板数据源），
+      支持跳到首个错误。验收 = 错误行现标记、悬浮显示 message
+- [ ] E11 标签页操作补全：预览标签（斜体单标签复用）/pin 固定/溢出下拉列表/关闭右侧/中键关闭。验收 = 各动作
+      可用且与 E5 每标签模型一致
+
+**建议交付序**：E1→E2→E3（速赢，纯应用层）→ E4（用现成 Splitter，低风险先行）→ E5（编辑核心，触文档模型、
+风险较高后置）→ E6→E7 → E8→E9→E10→E11。E5 与 E2 需协同（撤销栈随每标签态走）；E8 的光标回报是 E7/E8 的
+共同 core 前置，宜一并补。
+
+**边界与不做（本期只登记）**：真正的 LSP 语义补全/跳转定义/重构（需语言服务器，超框架范畴）、多光标手势完整
+对齐、VCS 集成 gutter 变更条（待版本控制能力立项）。
+
+**验收**：E1 匹配替换、E2 撤销栈、E3 命令过滤为纯函数进 designer 常驻门禁；E4/E5/E6 属 GUI 交互正确性依 M9
+口径「交用户实机确认」；E7/E9 的色解析与 `tokenize` 进 core 单测门禁。全程不破 M15 已交付拖拽分屏与 D3 往返
+无损底线（编辑写回仍走 `@input → current_code_text` 唯一链路，每条改动复跑 `huiyu-gui-designer` 全量测试）。
+
+> 源码锚点：编辑器外壳见 `huiyu-gui-designer/assets/ui/main.ui` 中列（面包屑 + `editor_tabs` 34px 标签条 +
+> 带外共享 `Code` + 底部固定输出面板）；文档/标签模型见 `src/view/workbench.rs`（`open_file`/`sync_editor_tabs`/
+> `close_tab_at`/`current_code_text`/`OpenFileItem`）；`Code` 能力与缺口见 `huiyu-gui-core/src/component/widget/code.rs`
+> 与 `documents/code.md`（仅 4 语言、无 undo/fold/find、`current-line-color`/`selection-color` 不可 DSL 配、无
+> `@keydown`）；停靠改造复用 M16 Splitter、分屏复用 M15 `drag_split_intent`（其「标签拥有内容区」前提正是 E5）。
 
 ---
 

@@ -645,6 +645,11 @@ pub struct WidgetRegistry {
     /// M16·②：上一次已交窗口应用的光标形状（与 `cursor_shape` 比较以去重，
     /// 使 OS 光标设置只在**变化**时发生，而非每次鼠标移动都调）。
     cursor_applied: Option<crate::operation::cursor::CursorShape>,
+    /// 底层（非 ScrollView）Tooltip 悬停气泡状态机：当前正被光标悬停、且已在 Overlay 层
+    /// 注册气泡的顶层 Tooltip widget id（`None` = 无）。`handle_mouse_move` 命中循环按矩形
+    /// 命中刷新：进入目标区即注册气泡 Overlay、离开即注销，与 ScrollView 内部同构，但作用于
+    /// 全局注册表里的顶层 Tooltip（工具条等普通布局因此也能悬浮弹提示，不再受 ScrollView 限制）。
+    base_tooltip_hover: Option<u64>,
 }
 
 impl WidgetRegistry {
@@ -692,6 +697,7 @@ impl WidgetRegistry {
             dnd_layer_pending: None,
             cursor_shape: None,
             cursor_applied: None,
+            base_tooltip_hover: None,
         }
     }
 
@@ -797,6 +803,7 @@ impl WidgetRegistry {
         self.overlay_entries.clear();
         self.mouse_ids = RefCell::new(None);
         self.mouse_area_hover = None;
+        self.base_tooltip_hover = None;
         self.dragging_widget_id = None;
         self.drag.reset();
         self.drag_last_target = None;
@@ -853,6 +860,7 @@ impl WidgetRegistry {
                     || any.downcast_ref::<crate::component::widget::drawer::Drawer>().is_some()
                     || any.downcast_ref::<crate::component::widget::float_layout::FloatLayout>().is_some()
                     || any.downcast_ref::<crate::component::widget::popup::Popup>().is_some()
+                    || any.downcast_ref::<crate::component::widget::tooltip::Tooltip>().is_some()
                 {
                     ids.push(*id);
                 }
@@ -6369,6 +6377,8 @@ impl WidgetRegistry {
         let mut scroll_inner_unregs: Vec<u64> = Vec::new();
         // M16·②：本轮光标形状（首个表态的组件生效；同一时刻只可能有一个组件处于悬停）。
         let mut cursor: Option<crate::operation::cursor::CursorShape> = None;
+        // 本轮光标命中的顶层 Tooltip id（供循环后与 base_tooltip_hover 比较做注册/注销跃变）。
+        let mut now_tooltip: Option<u64> = None;
         let mouse_ids = self.mouse_handled_ids();
         for id in &mouse_ids {
             if let Some(widget) = self.widgets.get(id) {
@@ -6672,6 +6682,15 @@ impl WidgetRegistry {
                 if let Some(popup) = w.as_any_mut().downcast_mut::<crate::component::widget::popup::Popup>() {
                     popup.handle_mouse_move(x, y);
                 }
+                // 底层 Tooltip 命中：矩形内含光标即候选（多个重叠取最后遍历到的，与后声明者
+                // 绘于上层一致）。仅登记候选，实际注册/注销延到循环后做（循环持有 widgets 借用）。
+                if w.as_any().downcast_ref::<crate::component::widget::tooltip::Tooltip>().is_some() {
+                    let (tx, ty) = w.get_position();
+                    let (tw, th) = w.get_size();
+                    if x >= tx && x <= tx + tw && y >= ty && y <= ty + th {
+                        now_tooltip = Some(*id);
+                    }
+                }
                 // M16·②：本轮 hover 状态已由上面各分支刷新完毕，此处只读不判：
                 // 组件按自身状态自述光标形状（容器会下钻子件），首个表态者即本轮意图。
                 if cursor.is_none() {
@@ -6681,6 +6700,48 @@ impl WidgetRegistry {
             }
         }
         self.cursor_shape = cursor;
+        // 底层（非 ScrollView）Tooltip 气泡：进入目标区注册 Overlay、离开注销（仅在跃变时动作，
+        // 避免同一片区域每次微动都重注册）。与 ScrollView 内部 Tooltip 处理同构，区别是 Tooltip
+        // 为全局注册表里的顶层 widget，x/y 已是窗口坐标，无需折算滚动偏移。
+        if now_tooltip != self.base_tooltip_hover {
+            if let Some(old) = self.base_tooltip_hover {
+                if let Some(wptr) = self.widgets.get(&old) {
+                    if let Ok(mut w) = wptr.lock() {
+                        if let Some(tip) =
+                            w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>()
+                        {
+                            tip.hide();
+                        }
+                    }
+                    self.unregister_overlay(old);
+                }
+            }
+            if let Some(nw) = now_tooltip {
+                if let Some(wptr) = self.widgets.get(&nw) {
+                    let entry = {
+                        match wptr.lock() {
+                            Ok(mut w) => w
+                                .as_any_mut()
+                                .downcast_mut::<crate::component::widget::tooltip::Tooltip>()
+                                .map(|tip| {
+                                    tip.window_width = self.window_width;
+                                    tip.window_height = self.window_height;
+                                    // 直接以完全不透明态显示（不做逐帧淡入，避免每帧重注册开销）。
+                                    tip.fade_in_progress = 1.0;
+                                    tip.is_fading = false;
+                                    tip.is_visible = true;
+                                    tip.create_overlay_entry(nw)
+                                }),
+                            Err(_) => None,
+                        }
+                    };
+                    if let Some(e) = entry {
+                        self.register_overlay(e);
+                    }
+                }
+            }
+            self.base_tooltip_hover = now_tooltip;
+        }
         // 应用 ScrollView 内部冒泡的 Overlay 注册/注销请求（Tooltip 气泡等）。
         // 循环持有 self.widgets 借用，需延迟到这里；与点击路径同构。
         for (sid, inner, entry) in scroll_inner_regs {
@@ -13858,6 +13919,14 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     v.trim().to_ascii_lowercase().as_str(),
                     "off" | "none" | "false" | "no" | "0"
                 );
+            }
+            // 网格底纹（设计器画布类区域）：`grid-size: 24px` 声明间距（<=0 不画），`grid-color` 声明点色。
+            // 只能由容器自绘——本容器底色不透明，外部叠放的画布永远被它盖住。
+            if let Some(step) = get_attr_float(component, "grid-size") {
+                scroll.grid_size = step;
+            }
+            if let Some(gc) = get_attr_color_style(component, "grid-color") {
+                scroll.grid_color = Some(gc);
             }
 
             // 存储内容模板：将直接子节点包装成 VLayout（space 属性用于垂直间距），

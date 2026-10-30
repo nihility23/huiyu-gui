@@ -183,7 +183,18 @@ impl Image {
     /// 加载走「缓存 + 后台解码」：先查全局解码缓存，命中即同步可用；未命中则（非 Web）
     /// 起后台线程解码、本帧先显示占位，解码完成后唤醒 UI 重绘由 `render` 拾取，避免在
     /// UI 线程同步解码大图造成进入页面时卡一下。Web 无 `std::thread`，回退同步解码。
+    ///
+    /// 空串（含纯空白）= **未指定图片**（如未截屏时 `src: {{screenshot_path}}` 绑到空值），
+    /// 按无源处理：不起解码线程（否则每次绑定回推/整树重建都会刷一条
+    /// `资源图片加载失败 ''`），也不画 `Loading...` 占位，只保留背景/边框。
     pub fn set_src(&mut self, path: &str) {
+        if path.trim().is_empty() {
+            self.src = None;
+            self.load_error = false;
+            *self.decoded.borrow_mut() = None;
+            *self.scaled_cache.borrow_mut() = None;
+            return;
+        }
         self.src = Some(path.to_string());
         self.load_error = false;
         *self.decoded.borrow_mut() = None;
@@ -654,5 +665,28 @@ impl Widget for Image {
         }
         // 未识别的属性回落到公共 width/height 兜底。
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Image;
+
+    /// 空串 src 按「未指定图片」处理：`src` 保持 None（不进渲染的 Loading... 分支）、
+    /// 不起后台解码线程（不产生 `资源图片加载失败 ''` 告警）。
+    #[test]
+    fn empty_src_is_treated_as_no_image() {
+        let mut img = Image::new(0.0, 0.0, 120.0, 80.0);
+        // 直接写字段而非先 set_src 真路径：避开在单测里起后台解码线程。
+        img.src = Some("assets/image/huiyu.png".to_string());
+        img.set_src("");
+        assert_eq!(img.src, None, "绑定回推为空串时应视为无源");
+        assert!(!img.load_error);
+        assert!(img.decoded.borrow().is_none());
+
+        // 纯空白同义
+        let mut blank = Image::new(0.0, 0.0, 120.0, 80.0);
+        blank.set_src("  ");
+        assert_eq!(blank.src, None);
     }
 }

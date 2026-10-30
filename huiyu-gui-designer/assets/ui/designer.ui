@@ -48,8 +48,8 @@ Window {
                 MenuItem { label: "刷新预览" shortcut: "F5" @click: "refresh_preview" }
                 MenuItem { label: "保存 .ui" shortcut: "Ctrl+S" @click: "save_canvas" }
                 MenuSeparator { }
-                MenuItem { label: "网格 8px" @click: "toggle_grid" }
-                MenuItem { label: "对齐辅助线" @click: "toggle_guide" }
+                MenuItem { label: "网格 24px" @click: "toggle_grid" }
+                MenuItem { label: "对齐辅助线（6px 贴线）" @click: "toggle_guide" }
                 MenuSeparator { }
                 MenuItem { label: "放大" shortcut: "Ctrl+=" @click: "zoom_in" }
                 MenuItem { label: "缩小" shortcut: "Ctrl+-" @click: "zoom_out" }
@@ -78,6 +78,7 @@ Window {
                 space: 0
                 Include { src: "pages/designer.ui" }
                 # 一次性初始化 tick：视图构建完成后注入画布预览，随后自动停帧。
+                # （网格态不在此列：它已改为 `grid-size: {{grid_step}}` 属性绑定，随预览重建同帧落地。）
                 FrameAnimation {
                     running: {{init_running}}
                     @triggered: "on_init_tick"

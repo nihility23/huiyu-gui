@@ -107,6 +107,21 @@ pub struct Button {
     pub icon_width: f32,
     /// 图标绘制高度（逻辑像素）
     pub icon_height: f32,
+    /// 内容水平对齐：`"left"` / `"center"`（默认）/ `"right"`，控制「图标+文字」整体在按钮内的水平摆放。
+    /// 空串按 `center` 处理，保持历史行为（对未显式指定 `h-align` 的既有按钮零回归）。
+    pub h_align: String,
+    /// 内容垂直对齐：`"top"` / `"center"`（默认）/ `"bottom"`，控制「图标+文字」整体在按钮内的垂直摆放。
+    /// 空串按 `center` 处理：图标/文字仍各自相对按钮高度垂直居中（与历史行为逐像素等价、零回归）。
+    pub v_align: String,
+    /// 内容左内边距（逻辑像素）：`h-align: "left"` 时作为图标起始 x 相对按钮左缘的留白；
+    /// `center` 时作为左侧最小留白参与居中偏移（与 `padding-right` 一起决定可用宽度）。
+    pub padding_left: f32,
+    /// 内容右内边距（逻辑像素）：`h-align: "right"` 贴右时的留白；`center` 时与 `padding-left` 对称收窄可用宽。
+    pub padding_right: f32,
+    /// 内容上内边距（逻辑像素）：`v-align: "top"` 时作为内容顶部相对按钮上缘的留白；`center` 时参与垂直可用高。
+    pub padding_top: f32,
+    /// 内容下内边距（逻辑像素）：`v-align: "bottom"` 贴底时的留白；`center` 时与 `padding-top` 对称收窄可用高。
+    pub padding_bottom: f32,
     /// 已解码的图标 RGBA 位图（构建期加载缓存，避免逐帧解码）
     icon_data: Option<Arc<Vec<u8>>>,
     /// 图标源图宽（像素）
@@ -156,6 +171,12 @@ impl Button {
             icon: None,
             icon_width: 18.0,
             icon_height: 18.0,
+            h_align: String::new(),
+            v_align: String::new(),
+            padding_left: 0.0,
+            padding_right: 0.0,
+            padding_top: 0.0,
+            padding_bottom: 0.0,
             icon_data: None,
             icon_img_w: 0,
             icon_img_h: 0,
@@ -372,19 +393,48 @@ impl Button {
             }
         };
         let group_w = icon_part + text_w;
-        let start_x = self.x + inner_pad + (avail_w - group_w) / 2.0;
+        // 内容水平对齐：默认居中（历史行为）；`left` 从 padding-left 起排；`right` 贴右内缘（留 padding-right）。
+        let halign = self.h_align.trim().to_ascii_lowercase();
+        let left_edge = actual_border_width.max(self.padding_left);
+        let right_edge = actual_border_width.max(self.padding_right);
+        let start_x = if halign == "left" {
+            self.x + left_edge
+        } else if halign == "right" {
+            (self.x + self.width - right_edge - group_w).max(self.x)
+        } else {
+            // center：在左右内缘之间居中（padding-left/right 缺省为 0 时逐像素等价于历史公式）
+            let usable_w = (self.width - left_edge - right_edge).max(0.0);
+            self.x + left_edge + (usable_w - group_w) / 2.0
+        };
+
+        // 内容垂直对齐：默认居中（历史行为：图标/文字各自相对按钮高垂直居中）；
+        // `top`/`bottom` 把「图标+文字」整块按 padding-top/bottom 贴顶/贴底摆放。
+        let valign = self.v_align.trim().to_ascii_lowercase();
+        let top_edge = actual_border_width.max(self.padding_top);
+        let bottom_edge = actual_border_width.max(self.padding_bottom);
+        // 整块内容高度取图标与字号的较大者。
+        let content_h = if has_icon { icon_h.max(self.font_size) } else { self.font_size };
+        let usable_h = (self.height - top_edge - bottom_edge).max(0.0);
+        let group_y = if valign == "top" {
+            self.y + top_edge
+        } else if valign == "bottom" {
+            (self.y + self.height - bottom_edge - content_h).max(self.y)
+        } else {
+            self.y + top_edge + (usable_h - content_h) / 2.0
+        };
+        // 图标与文字在整块内各自垂直居中（center 默认时逐像素等价于历史的各自独立居中）。
+        let icon_y = group_y + (content_h - icon_h) / 2.0;
+        let text_y = group_y + (content_h - self.font_size) / 2.0;
 
         // 图标（无文本时独占居中；有文本时置于文字左侧）
         if let Some(ref data) = self.icon_data {
             let ix = start_x;
-            let iy = self.y + (self.height - icon_h) / 2.0;
-            render.draw_image(data, self.icon_img_w, self.icon_img_h, ix, iy, icon_w, icon_h);
+            render.draw_image(data, self.icon_img_w, self.icon_img_h, ix, icon_y, icon_w, icon_h);
         }
 
         // 文本
         if !draw_label.is_empty() {
             let text_x = start_x + icon_part;
-            let text_y = self.y + (self.height - self.font_size) / 2.0;
             let text = Text::new(text_x as i32, text_y as i32, draw_label)
                 .with_font(huiyu_gui_ui::style::font::Font::new(crate::theme::get_theme().font_family.clone(), self.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
@@ -511,4 +561,37 @@ fn draw_square_border(render: &mut dyn Render, x: f32, y: f32, width: f32, heigh
 
     let right_rect = Rectangle::new((x + width - border_width) as i32, y as i32, bw, height as i32);
     render.draw_shape(Shape::Rectangle(ShapeAttr(right_rect, border_draw_attr)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 验证 `h-align`/`v-align` 与四向 `padding-*` 经 `BindableWidget` 宏接线回填，且带 px 的值被 `parse_f32` 剥离。
+    /// 这是 home.ui 左导航按钮「图标+文字」对齐与工具条图标按钮四周留白生效的前提。
+    #[test]
+    fn h_align_and_padding_left_are_bound() {
+        let mut b = Button::new(0.0, 0.0, 200.0, 32.0, "示例与教程");
+        // 默认零回归：未指定即空串/0.0（render 走居中分支）。
+        assert_eq!(b.h_align, "");
+        assert_eq!(b.v_align, "");
+        assert_eq!(b.padding_left, 0.0);
+        assert_eq!(b.padding_right, 0.0);
+        assert_eq!(b.padding_top, 0.0);
+        assert_eq!(b.padding_bottom, 0.0);
+        // DSL kebab 属性名应命中宏生成的 match 分支。
+        assert!(b.set_bound_attr("h-align", "left"));
+        assert_eq!(b.h_align, "left");
+        assert!(b.set_bound_attr("v-align", "top"));
+        assert_eq!(b.v_align, "top");
+        // padding-* 带 px：parse_f32 应剥离单位为对应数值（与 font-size:13px 同路径）。
+        assert!(b.set_bound_attr("padding-left", "10px"));
+        assert_eq!(b.padding_left, 10.0);
+        assert!(b.set_bound_attr("padding-right", "8px"));
+        assert_eq!(b.padding_right, 8.0);
+        assert!(b.set_bound_attr("padding-top", "4px"));
+        assert_eq!(b.padding_top, 4.0);
+        assert!(b.set_bound_attr("padding-bottom", "6px"));
+        assert_eq!(b.padding_bottom, 6.0);
+    }
 }

@@ -129,6 +129,131 @@ fn frame_source(frame: usize) -> (&'static [&'static str], bool) {
     }
 }
 
+// ===== 区域片段生成（纯函数：不碰 global_api，可无头交给 DSL 解析器自检）=====
+// 硬约束：产物是**烤好后的静态文本**，不得出现字面 `{{` / `}}`——那是 DSL 的插值 token，
+// 落在标识符位置会让 tokenizer::expect_ident 直接 panic；panic 发生在 huiyu-ui-loop 线程内
+// 会静默打死整条事件/渲染循环（窗口留着但不响应 = 用户看到的「卡住」）。
+// 因此花括号转义只允许出现在 `format!` 参数里；`push_str`/`to_string` 的普通字面量必须单反括号。
+
+/// 变量行（编码串拆列后烤入）：名称 + 值 + 类型 +（监视区才有）删除按钮。
+fn var_row(idx: usize, raw: &str, removable: bool) -> String {
+    let (name, value, kind) = split_row(raw);
+    let vcol = match kind {
+        "String" => "#e6a23c",
+        "bool" | "DeviceState" => "#3fb950",
+        _ => "#79c0ff",
+    };
+    let mut s = format!(
+        "\x20   HLayout {{ width: match_parent height: 26px space: 8px v-align: center\n\
+        \x20       Label {{ text: \"{}\" font-size: 12px color: #c8c8d0 width: 90px height: wrap_content }}\n\
+        \x20       Label {{ text: \"{}\" font-size: 12px color: {} width: 0 height: wrap_content weight: 1 }}\n\
+        \x20       Label {{ text: \"{}\" font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }}\n",
+        dsl_escape(name), dsl_escape(value), vcol, dsl_escape(kind)
+    );
+    if removable {
+        s.push_str(&format!(
+            "\x20       Button {{ text: \"✕\" @click: \"dbg_watch_del_{}\" width: 22px height: 22px font-size: 11px color: #8a8a95 background-color: transparent border-width: 0 :hover {{ background-color: #3a2a2e }} }}\n",
+            idx
+        ));
+    }
+    // 关闭 HLayout：本行是普通字面量而非 format! 参数，花括号不得双写。
+    s.push_str("\x20   }\n");
+    s
+}
+
+/// 调用栈区片段（`current` 行高亮 + 可点切换帧）。
+fn stack_fragment(frame: usize) -> String {
+    let mut body = String::new();
+    for (i, f) in FRAMES.iter().enumerate() {
+        let cur = i == frame;
+        let txt = format!("{} {} · {}:{}", if cur { "▶" } else { "  " }, f.1, f.2, f.3);
+        body.push_str(&format!(
+            "\x20   Button {{ text: \"{}\" @click: \"dbg_frame_{}\" width: match_parent height: 30px font-size: 11.5px color: {} background-color: {} border-width: 0 border-radius: 4px :hover {{ background-color: #2d2d31 }} }}\n",
+            dsl_escape(&txt), i,
+            if cur { "#4aa3ff" } else { "#c8c8d0" },
+            if cur { BG_SEL } else { "transparent" },
+        ));
+    }
+    format!("VLayout {{ width: match_parent height: wrap_content space: 2px\n{body}}}\n")
+}
+
+/// 断点区片段（🔴/⚪ 表征启/禁，点行切换）。
+fn bp_fragment(bp_enabled: &[bool]) -> String {
+    let mut body = String::new();
+    for (i, b) in BP_SEED.iter().enumerate() {
+        let on = bp_enabled.get(i).copied().unwrap_or(true);
+        let txt = format!("{} {} 行 {}", if on { "🔴" } else { "⚪" }, b.0, b.1);
+        body.push_str(&format!(
+            "\x20   Button {{ text: \"{}\" @click: \"dbg_bp_{}\" width: match_parent height: 30px font-size: 11.5px color: {} background-color: transparent border-width: 0 border-radius: 4px :hover {{ background-color: #2d2d31 }} }}\n",
+            dsl_escape(&txt), i,
+            if on { "#c8c8d0" } else { "#6a6a75" },
+        ));
+    }
+    format!("VLayout {{ width: match_parent height: wrap_content space: 2px\n{body}}}\n")
+}
+
+/// 挂起源码片段：逐行 Label，高亮行蓝底（等价原型 .ln.hl）。
+fn code_fragment(frame: usize, hl_line: usize) -> String {
+    let (src, _is_ui) = frame_source(frame);
+    let mut body = String::new();
+    for (i, line) in src.iter().enumerate() {
+        let ln = i + 1;
+        let hl = ln == hl_line;
+        let shown = if line.is_empty() { " ".to_string() } else { (*line).to_string() };
+        body.push_str(&format!(
+            "\x20   HLayout {{ width: match_parent height: 24px space: 10px padding-left: 10px v-align: center background-color: {}\n\
+            \x20       Label {{ text: \"{}\" font-size: 12px color: #4a5060 width: 34px height: wrap_content }}\n\
+            \x20       Label {{ text: \"{}\" font-size: 12.5px color: {} width: 0 height: wrap_content weight: 1 }}\n\
+            \x20   }}\n",
+            if hl { BG_HL } else { "transparent" }, ln, dsl_escape(&shown),
+            if hl { "#eaf2ff" } else { "#b6c2cf" },
+        ));
+    }
+    let title = FRAMES[frame.min(FRAMES.len() - 1)].2;
+    format!(
+        "VLayout {{ width: match_parent height: wrap_content space: 0 padding-top: 6px padding-bottom: 6px\n\
+        \x20   Label {{ text: \"{} · ■ 第 {} 行挂起\" font-size: 11.5px color: #3fb950 width: match_parent height: wrap_content padding: 6px }}\n\
+        {body}}}\n",
+        dsl_escape(title), hl_line
+    )
+}
+
+/// 日志区片段（多条拼成一个 multiline Label）。
+fn log_fragment(logs: &[String]) -> String {
+    let joined = dsl_escape(&logs.join("\n"));
+    format!(
+        "VLayout {{ width: match_parent height: wrap_content space: 0 padding: 10px\n\
+        \x20   Label {{ text: \"{}\" font-size: 11.5px color: #9a9aa5 width: match_parent height: wrap_content multiline: true }}\n\
+        }}\n",
+        joined
+    )
+}
+
+/// 监视表达式区片段（空列表走占位 Label，仍是静态文本）。
+fn watch_fragment(watches: &[String]) -> String {
+    let mut body = String::new();
+    for (i, w) in watches.iter().enumerate() {
+        body.push_str(&var_row(i, w, true));
+    }
+    if body.is_empty() {
+        // 非 format! 字面量：花括号必须单反，否则 `{{` 被当成 InterpolationStart。
+        body = "\x20   Label { text: \"监视列表为空\" font-size: 12px color: #7a7a85 width: match_parent height: wrap_content }\n".to_string();
+    }
+    format!(
+        "VLayout {{ width: match_parent height: wrap_content space: 2px padding-top: 4px\n{body}\
+        \x20   Label {{ text: \"仅支持当前作用域内的变量与成员\" font-size: 10.5px color: #5c6472 width: match_parent height: wrap_content }}\n}}\n"
+    )
+}
+
+/// 局部变量区片段。
+fn locals_fragment(locals: &[String]) -> String {
+    let mut body = String::new();
+    for (i, w) in locals.iter().enumerate() {
+        body.push_str(&var_row(i + 100, w, false));
+    }
+    format!("VLayout {{ width: match_parent height: wrap_content space: 2px padding-top: 4px\n{body}}}\n")
+}
+
 /// 调试视图模型。字段分两类：`{{}}` 绑定字段（静态骨架刷新）与会话状态机内部字段。
 #[view("ui/debug.ui")]
 pub struct DebugView {
@@ -249,121 +374,28 @@ impl DebugView {
     }
 
     fn render_stack(&mut self) {
-        let mut body = String::new();
-        for (i, f) in FRAMES.iter().enumerate() {
-            let cur = i == self.frame;
-            let txt = format!("{} {} · {}:{}", if cur { "▶" } else { "  " }, f.1, f.2, f.3);
-            body.push_str(&format!(
-                "\x20   Button {{ text: \"{}\" @click: \"dbg_frame_{}\" width: match_parent height: 30px font-size: 11.5px color: {} background-color: {} border-width: 0 border-radius: 4px :hover {{ background-color: #2d2d31 }} }}\n",
-                dsl_escape(&txt), i,
-                if cur { "#4aa3ff" } else { "#c8c8d0" },
-                if cur { BG_SEL } else { "transparent" },
-            ));
-        }
-        let frag = format!("VLayout {{ width: match_parent height: wrap_content space: 2px\n{body}}}\n");
-        global_api::get_instance().update_region("dbg_stack_slot", &frag);
+        global_api::get_instance().update_region("dbg_stack_slot", &stack_fragment(self.frame));
     }
 
     fn render_bps(&mut self) {
-        let mut body = String::new();
-        for (i, b) in BP_SEED.iter().enumerate() {
-            let on = self.bp_enabled.get(i).copied().unwrap_or(true);
-            let txt = format!("{} {} 行 {}", if on { "🔴" } else { "⚪" }, b.0, b.1);
-            body.push_str(&format!(
-                "\x20   Button {{ text: \"{}\" @click: \"dbg_bp_{}\" width: match_parent height: 30px font-size: 11.5px color: {} background-color: transparent border-width: 0 border-radius: 4px :hover {{ background-color: #2d2d31 }} }}\n",
-                dsl_escape(&txt), i,
-                if on { "#c8c8d0" } else { "#6a6a75" },
-            ));
-        }
-        let frag = format!("VLayout {{ width: match_parent height: wrap_content space: 2px\n{body}}}\n");
-        global_api::get_instance().update_region("dbg_bp_slot", &frag);
+        global_api::get_instance().update_region("dbg_bp_slot", &bp_fragment(&self.bp_enabled));
     }
 
     /// 挂起源码：逐行 Label，高亮行蓝底（等价原型 .ln.hl）。
     fn render_code(&mut self) {
-        let (src, _is_ui) = frame_source(self.frame);
-        let mut body = String::new();
-        for (i, line) in src.iter().enumerate() {
-            let ln = i + 1;
-            let hl = ln == self.hl_line;
-            let shown = if line.is_empty() { " ".to_string() } else { (*line).to_string() };
-            body.push_str(&format!(
-                "\x20   HLayout {{ width: match_parent height: 24px space: 10px padding-left: 10px v-align: center background-color: {}\n\
-                \x20       Label {{ text: \"{}\" font-size: 12px color: #4a5060 width: 34px height: wrap_content }}\n\
-                \x20       Label {{ text: \"{}\" font-size: 12.5px color: {} width: 0 height: wrap_content weight: 1 }}\n\
-                \x20   }}\n",
-                if hl { BG_HL } else { "transparent" }, ln, dsl_escape(&shown),
-                if hl { "#eaf2ff" } else { "#b6c2cf" },
-            ));
-        }
-        let title = FRAMES[self.frame.min(FRAMES.len() - 1)].2;
-        let frag = format!(
-            "VLayout {{ width: match_parent height: wrap_content space: 0 padding-top: 6px padding-bottom: 6px\n\
-            \x20   Label {{ text: \"{} · ■ 第 {} 行挂起\" font-size: 11.5px color: #3fb950 width: match_parent height: wrap_content padding: 6px }}\n\
-            {body}}}\n",
-            dsl_escape(title), self.hl_line
-        );
-        global_api::get_instance().update_region("dbg_code_slot", &frag);
+        global_api::get_instance().update_region("dbg_code_slot", &code_fragment(self.frame, self.hl_line));
     }
 
     fn render_log(&mut self) {
-        let joined = dsl_escape(&self.logs.join("\n"));
-        let frag = format!(
-            "VLayout {{ width: match_parent height: wrap_content space: 0 padding: 10px\n\
-            \x20   Label {{ text: \"{}\" font-size: 11.5px color: #9a9aa5 width: match_parent height: wrap_content multiline: true }}\n\
-            }}\n",
-            joined
-        );
-        global_api::get_instance().update_region("dbg_log_slot", &frag);
+        global_api::get_instance().update_region("dbg_log_slot", &log_fragment(&self.logs));
     }
 
     fn render_watch(&mut self) {
-        let mut body = String::new();
-        for (i, w) in self.watches.iter().enumerate() {
-            body.push_str(&self.var_row_html(i, w, true));
-        }
-        if body.is_empty() {
-            body = "\x20   Label {{ text: \"监视列表为空\" font-size: 12px color: #7a7a85 width: match_parent height: wrap_content }}\n".to_string();
-        }
-        let frag = format!(
-            "VLayout {{ width: match_parent height: wrap_content space: 2px padding-top: 4px\n{body}\
-            \x20   Label {{ text: \"仅支持当前作用域内的变量与成员\" font-size: 10.5px color: #5c6472 width: match_parent height: wrap_content }}\n}}\n"
-        );
-        global_api::get_instance().update_region("dbg_watch_slot", &frag);
+        global_api::get_instance().update_region("dbg_watch_slot", &watch_fragment(&self.watches));
     }
 
     fn render_locals(&mut self) {
-        let mut body = String::new();
-        for (i, w) in self.locals.iter().enumerate() {
-            body.push_str(&self.var_row_html(i + 100, w, false));
-        }
-        let frag = format!("VLayout {{ width: match_parent height: wrap_content space: 2px padding-top: 4px\n{body}}}\n");
-        global_api::get_instance().update_region("dbg_locals_slot", &frag);
-    }
-
-    /// 变量行（编码串拆列后烤入）：名称 + 值 + 类型 +（监视区才有）删除按钮。
-    fn var_row_html(&self, idx: usize, raw: &str, removable: bool) -> String {
-        let (name, value, kind) = split_row(raw);
-        let vcol = match kind {
-            "String" => "#e6a23c",
-            "bool" | "DeviceState" => "#3fb950",
-            _ => "#79c0ff",
-        };
-        let mut s = format!(
-            "\x20   HLayout {{ width: match_parent height: 26px space: 8px v-align: center\n\
-            \x20       Label {{ text: \"{}\" font-size: 12px color: #c8c8d0 width: 90px height: wrap_content }}\n\
-            \x20       Label {{ text: \"{}\" font-size: 12px color: {} width: 0 height: wrap_content weight: 1 }}\n\
-            \x20       Label {{ text: \"{}\" font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }}\n",
-            dsl_escape(name), dsl_escape(value), vcol, dsl_escape(kind)
-        );
-        if removable {
-            s.push_str(&format!(
-                "\x20       Button {{ text: \"✕\" @click: \"dbg_watch_del_{}\" width: 22px height: 22px font-size: 11px color: #8a8a95 background-color: transparent border-width: 0 :hover {{ background-color: #3a2a2e }} }}\n",
-                idx
-            ));
-        }
-        s.push_str("\x20   }}\n");
-        s
+        global_api::get_instance().update_region("dbg_locals_slot", &locals_fragment(&self.locals));
     }
 
     // ===== 会话推进 =====
@@ -698,5 +730,39 @@ mod tests {
         // 未知名称不新增、不改其他行
         assert!(!set_row_value(&mut rows, "nope", "1"));
         assert_eq!(split_row(&rows[1]), ("self.load", "0.862", "f64"));
+    }
+
+    /// **卡死回归**：六个区域片段走的是运行期 `update_region` → `parse_layout` 同一条解析路径。
+    /// 历史缺陷：`push_str("\x20   }}\n")` 是普通字面量不走 `format!` 转义，字面 `}}` 被词法器
+    /// 读成 InterpolationEnd → `expect_ident` panic → huiyu-ui-loop 线程死亡 → 整窗冻结。
+    /// 故同时守两条：① 产物不得含字面 `{{`/`}}`；② 必须能被真解析器解出非空组件树。
+    #[test]
+    fn dbg_fragments_are_parseable_dsl() {
+        let bps: Vec<bool> = BP_SEED.iter().map(|(_, _, on)| *on).collect();
+        let seed_watches = vec![
+            make_row("cache[3]", "0.912", "f64"),
+            make_row("self.label", "主控网关 A-01", "String"),
+            make_row("self.state", "DeviceState::Running", "DeviceState"),
+            make_row("self", "0x7ffe5c2a41d0", "&mut DeviceMonitor"),
+        ];
+        let cases: Vec<(&str, String)> = vec![
+            ("stack", stack_fragment(0)),
+            ("stack_last", stack_fragment(FRAMES.len() - 1)),
+            ("bp", bp_fragment(&bps)),
+            ("code_rs", code_fragment(0, 9)),
+            ("code_ui", code_fragment(4, 1)),
+            ("log", log_fragment(&["a:1  warn".into(), "b 2 中文".into()])),
+            ("watch", watch_fragment(&seed_watches)),
+            // 空监视列表：走占位 Label 分支（同样的历史隐患）
+            ("watch_empty", watch_fragment(&[])),
+            ("locals", locals_fragment(&seed_watches)),
+            ("locals_empty", locals_fragment(&[])),
+        ];
+        for (name, frag) in cases {
+            assert!(!frag.contains("{{"), "{name}: 片段含字面 {{{{");
+            assert!(!frag.contains("}}"), "{name}: 片段含字面 }}}}）会被读成 InterpolationEnd");
+            let tree = huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout(&frag);
+            assert!(!tree.is_empty(), "{name}: 片段解析为空树");
+        }
     }
 }

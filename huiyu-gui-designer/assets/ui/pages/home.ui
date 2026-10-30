@@ -131,7 +131,6 @@ HLayout {
                 @click: "open_recent"
                 ListItemLayout {
                     HLayout { width: match_parent height: 40px space: 10px padding-left: 14px padding-right: 10px v-align: center background-color: #1b1e26 border: 1px solid #2e3340 border-radius: 9px
-                        Image { src: "assets/image/huiyu.png" width: 22px height: 22px }
                         Label { text: $name width: wrap_content height: match_parent v-align: center font-size: 14px font-weight: bold color: #d7dce4 }
                         HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
                             Label { text: $tag font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
@@ -152,10 +151,10 @@ HLayout {
                 Label { text: "" width: 0 height: wrap_content weight: 1 }
             }
             HLayout { width: match_parent height: wrap_content space: 12px
-                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 14px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
+                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 12px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
                     Label { text: ".ui 起步：状态与动画" font-size: 13.5px font-weight: bold color: #d7dce4 width: match_parent height: wrap_content multiline: true }
                     Label { text: "布局与状态切换示例" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
-                    HLayout { width: match_parent height: wrap_content space: 6px v-align: center
+                    HLayout { width: match_parent height: wrap_content space: 4px v-align: center
                         HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
                             Label { text: "布局" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
                         }
@@ -163,13 +162,13 @@ HLayout {
                             Label { text: "入门 · 20 分钟" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
                         }
                         Label { text: "" width: 0 height: wrap_content weight: 1 }
-                        Button { text: "打开 →" width: 62px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
+                        Button { text: "打开 →" width: 52px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
                     }
                 }
-                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 14px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
+                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 12px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
                     Label { text: "Huiyu-UI 表单与校验" font-size: 13.5px font-weight: bold color: #d7dce4 width: match_parent height: wrap_content multiline: true }
                     Label { text: ".ui 表单控件与数据绑定" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
-                    HLayout { width: match_parent height: wrap_content space: 6px v-align: center
+                    HLayout { width: match_parent height: wrap_content space: 4px v-align: center
                         HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
                             Label { text: "控件" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
                         }
@@ -177,13 +176,13 @@ HLayout {
                             Label { text: "入门 · 25 分钟" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
                         }
                         Label { text: "" width: 0 height: wrap_content weight: 1 }
-                        Button { text: "打开 →" width: 62px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
+                        Button { text: "打开 →" width: 52px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
                     }
                 }
-                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 14px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
+                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 12px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
                     Label { text: "设备仪表盘（Rust + .ui）" font-size: 13.5px font-weight: bold color: #d7dce4 width: match_parent height: wrap_content multiline: true }
                     Label { text: "Cargo 工程 · 图表 + 列表联动" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
-                    HLayout { width: match_parent height: wrap_content space: 6px v-align: center
+                    HLayout { width: match_parent height: wrap_content space: 4px v-align: center
                         HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
                             Label { text: "数据可视化" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
                         }
@@ -191,13 +190,13 @@ HLayout {
                             Label { text: "中级 · 35 分钟" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
                         }
                         Label { text: "" width: 0 height: wrap_content weight: 1 }
-                        Button { text: "打开 →" width: 62px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
+                        Button { text: "打开 →" width: 52px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
                     }
                 }
-                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 14px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
+                VLayout { width: 0 weight: 1 height: wrap_content space: 6px padding: 12px background-color: #1b1e26 border: 1px solid #3a4050 border-radius: 9px
                     Label { text: "模型/视图与 Rust 集成" font-size: 13.5px font-weight: bold color: #d7dce4 width: match_parent height: wrap_content multiline: true }
                     Label { text: "Trait 抽象 + 事件绑定" font-size: 12px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
-                    HLayout { width: match_parent height: wrap_content space: 6px v-align: center
+                    HLayout { width: match_parent height: wrap_content space: 4px v-align: center
                         HLayout { width: wrap_content height: 20px padding-left: 8px padding-right: 8px v-align: center background-color: #22262f border-radius: 5px
                             Label { text: "模型视图" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
                         }
@@ -205,7 +204,7 @@ HLayout {
                             Label { text: "中级 · 40 分钟" font-size: 11px color: #8b93a3 width: wrap_content height: wrap_content }
                         }
                         Label { text: "" width: 0 height: wrap_content weight: 1 }
-                        Button { text: "打开 →" width: 62px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
+                        Button { text: "打开 →" width: 52px height: 22px font-size: 11.5px color: #4a94ff background-color: #1b1e26 border-width: 0 border-radius: 5px :hover { color: #d7dce4 } @click: "open_example_card" }
                     }
                 }
             }
