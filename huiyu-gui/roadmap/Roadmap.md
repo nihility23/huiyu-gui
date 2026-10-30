@@ -414,29 +414,78 @@ N2/N3 已降级登记不做，不再单独验收。
 
 _P0 低风险速赢（先消解「不合理」的直观感受）_
 
-- [ ] T1 撤销/重做接进 GUI：把已有 `undo_edit`/`redo_edit` 回调挂到工具条按钮（`↶`/`↷` 图标）与
+- [x] T1 撤销/重做接进 GUI：把已有 `undo_edit`/`redo_edit` 回调挂到工具条按钮（`↶`/`↷` 图标）与
       `Ctrl+Z`/`Ctrl+Y`（走框架全局快捷键 `register_global_shortcut`/`@globalkeydown`）。
-      验收 = 编辑后按 Ctrl+Z 回退、Ctrl+Y 前进，工具条按钮同步可点，状态栏回报
-- [ ] T2 画布键盘操作：`Delete` 删选中（复用 `delete_selected`）、`Esc` 取消选中、`Tab`/`Shift+Tab` 在
-      命中表内循环选中下一/上一件。验收 = 四键行为正确、不触碰无损引擎
-- [ ] T3 画布右键上下文菜单：在 `canvas_pick` 命中点弹 `ContextMenu`（复制/粘贴/删除/上移下移层序/
-      「在布局中包裹」）。验收 = 菜单项各接真实 `canvas` 操作且可撤销
-- [ ] T4 组件库检索生效：`搜索控件` Input 接 `@input` 按关键字过滤 `{{palette}}`（大小写不敏感、子串匹配）。
-      验收 = 输入即时筛掉不匹配项、清空复原（过滤纯函数进 designer 门禁）
+      验收 = 编辑后按 Ctrl+Z 回退、Ctrl+Y 前进，工具条按钮同步可点，状态栏回报。
+      **已交付（2026-10-30）**：工具条头两格为 `undo.png`/`redo.png` 图标按钮 + 透明 `Tooltip` 气泡；点亮态不造新机制
+      ——底色 `{{undo_bg}}`/`{{redo_bg}}` 与气泡文案 `{{undo_text}}`/`{{redo_text}}` 由 `rebuild_design` 按
+      `canvas.can_undo()/can_redo()` 统一同步（无历史=压暗 +「暂无可撤销的操作」）。键盘入口与 T2 合用根容器
+      `@globalkeydown: "on_designer_key"`（声明在 `assets/ui/designer.ui` 的视图根，故只命中设计器视图）。菜单「画布」同项。
+      门禁 `history_button_states_reflect_stack`。
+- [x] T2 画布键盘操作：`Delete` 删选中（复用 `delete_selected`）、`Esc` 取消选中、`Tab`/`Shift+Tab` 在
+      命中表内循环选中下一/上一件。验收 = 四键行为正确、不触碰无损引擎。
+      **已交付（2026-10-30）**：`on_designer_key` 按框架 `combo_key_label` 口径分派（前缀 Ctrl+Shift+Alt+、字母小写），
+      文本框获焦时四键让位（`text_input_focused` 守卫，否则删字/抢 Tab）；循环选中落在纯函数 `cycle_select`
+      （到端回绕、从首/末件起步）+ `collect_tree_ids`（对象树深度优先、跳过空 id）。门禁
+      `cycle_wraps_and_numbers_from_one`/`cycle_select_wraps_and_starts_from_edges`/`collect_tree_ids_is_depth_first_and_skips_empty_id`。
+- [x] T3 画布右键上下文菜单：在 `canvas_pick` 命中点弹 `ContextMenu`（复制/粘贴/删除/上移下移层序/
+      「在布局中包裹」）。验收 = 菜单项各接真实 `canvas` 操作且可撤销。
+      **已交付（2026-10-30）**：`canvas_pick` 挂 `@contextmenu: "on_canvas_context"`（`accepted-buttons: "left"` 只约束
+      按下/点击信号，右键恒经 `@contextmenu` 派发），先按 B1 内核取点选中（点空白则清选中，使「粘贴到此处」落到画布根），
+      再 `show_context_menu("canvas_ctx", wx, wy)` 弹声明式菜单（`assets/ui/designer.ui`）；`@select` 按 label 分发到与
+      工具条/键盘**同一批** `do_copy`/`do_paste`/`do_delete_selected`/`do_nudge`/`do_wrap` 动作体（不分叉语义、不新增纯函数）。
+      运行预览态不抢右键菜单。粘贴走 `canvas.paste_after`、剪贴板为视图内 `clipboard: String`（**跨视图/跨系统剪贴板本期不做**）。
+- [x] T4 组件库检索生效：`搜索控件` Input 接 `@input` 按关键字过滤 `{{palette}}`（大小写不敏感、子串匹配）。
+      验收 = 输入即时筛掉不匹配项、清空复原（过滤纯函数进 designer 门禁）。
+      **已交付（2026-10-30）**：过滤纯函数 `palette_matching`（显示名或标签命中、保持源表序）；事件文本**只存进
+      `palette_query` 不绑回 `value`**——绑了会在每次回调后把旧文本推回输入框、盖掉用户刚敲的字符并把光标顶到末尾。
+      只改 `self.palette`（List.data），不碰 `design::PALETTE` 源表、不入撤销栈。门禁 `palette_filter_matches_label_and_tag_and_keeps_source_order`。
 
 _P1 选中可视化与直接操纵（对标 Designer 编辑面核心，走 Overlay 层规避回归）_
 
-- [ ] S1 选中框 + 8 向把手：把选中节点边框与四角四边中点把手经 **Overlay 层**（`register_overlay`，
+- [x] S1 选中框 + 8 向把手：把选中节点边框与四角四边中点把手经 **Overlay 层**（`register_overlay`，
       与 Tooltip/Dialog 同机制）绘制在 `preview_slot` 之上，`selected_path`/`rebuild` 变更时重注册——
       **不改预览渲染主路径**（正是此前搁置 B1 高亮的回归痛点所在）。把手命中优先于主体拖动：
       将 `on_canvas_press` 的 `near_corner` 判定从「右下角 1 点」扩为「8 个把手矩形」，`on_canvas_drag`
       按把手方向改对应 x/y/w/h。验收 = 点选任意组件出现边框与 8 把手、拖把手从正确边缩放、点空白取消、
-      缩放走 B4 可撤销且 rebuild 后把手位置不漂移
-- [ ] S2 框选与多选（marquee）：编辑态在 `canvas_pick` 空白处按下拖出橡皮筋，释放时选中矩形相交的
+      缩放走 B4 可撤销且 rebuild 后把手位置不漂移。
+      **已交付（2026-10-30）**：装饰型 Overlay（`bounds=(-1,-1,0,0)` → core `is_decorative_overlay_bounds`：永远盖在
+      兄弟节点之上、但**不吞点击也不截 hover/mousedrag**），条目 `DECO_SOURCE_ID = u64::MAX-1` 按 id 去重故表里恒一条。
+      两个关键口径：① **每次都重注册而非 `mark_overlay_dirty`**——`overlay_changed` 走 app.rs「恢复背景 + 渲染脏件 +
+      快照 + 叠 Overlay」的完整合成分支，而只置 `overlay_dirty` 会排在「基础层脏」之前的轻量分支里同帧跳过刚改的预览件
+      （实机表现为「拖完组件预览不更新」）；② 几何一律取**缩放后**片段（`node_bounds`/`pick_geometry_at`），纯函数
+      `decoration_geometry` 负责叠上覆盖层窗口原点 + 预览插槽滚动偏移并按视口裁剪（Overlay 画的是窗口坐标）。
+      把手命中由纯函数 `handle_hit` 撑住（角优先于边）；非主选只画框不画把手（拖把手只服务单件，批量拖拽未立项）；
+      运行预览态/未选中返回空表即注销。门禁 `handle_hit_covers_eight_directions_and_prefers_corners`/
+      `decoration_geometry_maps_scroll_and_clips_viewport` + core `decorative_overlay_tests::zero_area_overlay_does_not_block_base_layer`。
+- [x] S2 框选与多选（marquee）：编辑态在 `canvas_pick` 空白处按下拖出橡皮筋，释放时选中矩形相交的
       **同父兄弟**，属性面板对多件同字段显示「(多选)」占位、编辑即批量 `set_attr`。验收 = 框选 ≥2 件、
-      批量改属性一次生效可撤销（与顺序布局重排语义冲突，故限定「同父兄弟」范围内多选）
-- [ ] S3 对齐/分布工具：选中 ≥2 件时工具条出现左/水平居中/右、等距、同宽同高按钮，把 x/y/w/h 收敛到
-      共同基准（受 `grid_on` 吸附）。验收 = 每种对齐结果可预期，坐标计算为纯函数进单测门禁
+      批量改属性一次生效可撤销（与顺序布局重排语义冲突，故限定「同父兄弟」范围内多选）。
+      **已交付（2026-10-30）**：空白处识别靠 `hit_select` 只在命中**已登记 widget id** 时才返 Some（只命中未登记包裹层 = None）；
+      橡皮筋为第二个装饰型 Overlay（`MARQUEE_SOURCE_ID`，宽或高 <1px 即注销——松手擦掉橡皮筋就靠这一次）。
+      成组纯函数 `marquee_select`（入参 = 「父路径→直接子件渲染矩形」分组表，由 `sibling_groups` 按**前序**展开，
+      平局偏容器整体）+ `norm_rect`；展开与同父闸门另落在 `marquee_paths`/`same_parent`。选中集为「主选 + 同父 `selected_extra`」，
+      `selection_set()` 两道过滤（同父 + 仍存在）使「单选把多选组带散」不必在每个入口各清一遍。多件同字段分歧时面板显
+      「(多选)」占位，编辑走 `set_attr_many`（**同值不入栈**的空转守卫是硬要求）。本期修掉一处真实缺陷：原先
+      `on_canvas_drag` 开头的「选中存在性」守卫会挡死「未选中时从空白起橡皮筋」这一最常见用法，已将 marquee 分支
+      提到该守卫之前并自带 return。批量改属性受 B4 限制= **N 条 SetAttr、Ctrl+Z 需按 N 下**（复合命令未立项，已登记顺延）。
+      门禁 `marquee_geometry_normalizes_and_groups_by_parent`/`set_attr_many_batches_only_changed_nodes`（canvas）+
+      `multi_display_collapses_divergent_values`/`marquee_paths_expand_and_same_parent_gates_group`（视图）。
+- [x] S3 对齐/分布工具：选中 ≥2 件时工具条出现左/水平居中/右、等距、同宽同高按钮，把 x/y/w/h 收敛到
+      共同基准（受 `grid_on` 吸附）。验收 = 每种对齐结果可预期，坐标计算为纯函数进单测门禁。
+      **已交付（2026-10-30）**：纯几何全在 canvas 侧——`AlignKind`{Left/HCenter/Right/Top/VCenter/Bottom} +
+      `Axis`{Horizontal/Vertical} + `bounding_box`/`snap_place`/`align_rects`/`distribute_rects`/`unify_size_rects`，
+      写回走批量 `set_rect_many(items, with_pos)`（按 `attr_px` **数值**比对，已在基准线的件零入栈）。四个取舍：
+      ① 对齐基准取**整组包围盒**（结果与点选顺序无关，可预期性优先），而同宽/同高基准取**主选件**（界面看得见尺子是谁）；
+      ② 等距分布两端件**钉死不吸**（否则整组平移/末件脱离原终点），先按空间位置排序、输出与入参下标同序；
+      ③ 只吸**被改动的那个轴**，另一轴逐字不动（网格不应把对齐过的 y 也拖动）；
+      ④ `apply_geometry` 三闸门：不足两件／`need_free` 但受顺序布局管理（如实回报、**不碰文档**）／算完全没变。
+      入口共两个：工具条一排六钮（左/水平居中/右/横向等距/等宽/等高，靠 `enabled: {{align_enabled}}` 置灰，
+      沿用 T1 的按态同步口径；框架 Button `is_disabled` 自绘禁用态且不派发）与菜单「对齐」十项全量（菜单项无禁用态，
+      由 `apply_geometry` 兜住）。垂直向四动作未进工具条：横向空间不够（已登记顺延）。门禁 `align_rects_uses_bbox_and_snaps_only_the_moved_axis`/
+      `distribute_rects_equalizes_gaps_without_touching_extremes`/`unify_size_rects_uses_primary_and_keeps_positions`/
+      `set_rect_many_batches_geometry_counting_only_changed`（canvas）+ `s3_align_actions_are_wired_on_both_dsl_and_view_side`（视图，
+      钉住十个动作在 DSL 与视图两侧都接得上，漏一侧只会运行期刷 `Unhandled callback`、编译不响）。
 
 _P2 编辑面结构与刷新模型（较大，需与 M9 底座协同）_
 
@@ -456,12 +505,31 @@ _P2 编辑面结构与刷新模型（较大，需与 M9 底座协同）_
 **建议交付序**：T1→T2→T3→T4（速赢）→ S1→S2→S3（编辑面核心）→ R1→R2→R3→R4（结构改造）。
 S1 是关键且风险可控的一环：务必用 Overlay 绘制、复用 B1 命中反查，不动预览渲染路径。
 
+> 进度（2026-10-30）：**T1–T4 + S1–S3 已全部交付**（严格按上述序施工，每步复跑全量门禁）。
+> 常驻门禁现**designer 94 / core 273 / ui 64 / common 2 全绿**，含 canvas diff-free
+> （`d3_full_flow_roundtrip_is_lossless`）与 core 装饰层回归（`zero_area_overlay_does_not_block_base_layer`）；
+> designer crate 自身零告警（仅剩与本工作无关的 `render-tiny-skia::record_bucket is never used`）。
+> **R1–R4 本期不动**（属结构改造，用户指令「需确认先按推荐、更深优化放 roadmap 下次进行」）；M21 E1–E11 同样未动。
+
+**本期顺延（下次施工；均为施工时现身的取舍点，非新需求）**：
+- **B4 复合命令**（一次撤销吃掉整批）：S2 批量改属性与 S3 批量落位现各写 N 条 `SetAttr`，Ctrl+Z 需按 N 下
+  （已在状态栏如实回报件数）；空转守卫（同值不入栈）已把「按 N 下」压到「按实际改动件数下」，不致默默吃掉整组。
+- **跨视图/跨系统剪贴板**：T3 的 `clipboard` 是视图内 `String`，切视图即失效；接系统剪贴板需平台层能力下沉。
+- **多选批量拖拽**：把手只随主选（多选下画 8×N 个把手会让人误以为能一把拖齐），整体拖动未实现。
+- **对齐工具条窄窗排布**：垂直向四动作（顶/垂直居中/底/纵向等距）只进菜单「对齐」——工具条那一排六钮已
+  接近宽度上限，窗口过窄时会挤压（现靠 `min-width: 1020px` 兜住）。
+- **R1–R4 全组**（属性面板类型化 / 增量刷新 / 布局容器可视承载 / 设计期预览期语义）与 **M21 E1–E11**。
+
 **边界与不做（本期只登记）**：主题块编辑、动画时间轴、Scene3D 视口内 3D 编辑、信号/槽「表单上画连线」的
 可视化编辑模式（现 FloatLayout 表单已够 MVP）——均待 R 组完成后另立批次，与 M9「E 边界」一致。
 
-**验收**：P0 四条与 S3 以行为可见 + 纯函数单测（对齐计算、palette 过滤）进 designer 常驻门禁为准；
-S1/S2 与 R 组属设计器 GUI 交互正确性，依 M9 口径「交用户实机确认」。全程不得破坏 D3 往返无损底线
-（每条改动复跑 `huiyu-gui-designer` 全量测试 + canvas diff-free 门禁）。
+**验收**：P0 四条与 S3 以行为可见 + 纯函数单测（对齐计算、palette 过滤）进 designer 常驻门禁为准——
+**已全部进门禁**（T1 按态、T2 循环选中、T4 过滤、S1 把手命中与坐标换算、S2 几何归一/分组/批量空转守卫、
+S3 六种对齐+等距+同宽高与批量落位，另含一条钉 DSL↔视图两侧接线的防静默测）；
+T1/T2/T3/T4 + S1/S2/S3 与 R 组属设计器 GUI 交互正确性，依 M9 口径**交用户实机确认**（待确清单：
+Ctrl+Z/Y 与工具条点亮、四键、右键菜单五项、搜索框即时过滤、选中框+8 把手跟手与不漂移、
+橡皮筋跟手/框选成组/(多选) 回显/点空白取消、对齐六向与等距结果及顺序布局下的无效回报）。
+全程不得破坏 D3 往返无损底线（每条改动复跑 `huiyu-gui-designer` 全量测试 + canvas diff-free 门禁）。
 
 > 源码锚点：画布编辑面结构见 `huiyu-gui-designer/assets/ui/pages/designer.ui` 中列（工具条 + `preview_slot`
 > ScrollView + `canvas_pick` MouseArea 覆盖层）；交互内核见 `src/view/designer.rs` 的 `on_canvas_pick/hover/`
@@ -669,10 +737,20 @@ _P2 编辑能力内核与增强（较大，需 core 协同）_
       （`attr_to_text` 仍为 `#[cfg(feature="3d")]` 私有版，非门禁必需，登记待后续按需下沉。）**已交付（2026-10-30）**。
 - [~] B4 事件与绑定自动接入验证（**以测试代替改造**）：
       ② `id:` 回填/`hidden` 收口已有无头测钉死（=`with_widget_by_id` 可按 dsl_id 通配命中的前提，B5 口径）；
-      ① `@click` 回投与 `{{model.field}}` 绑定重放需完整视图机制（VIEW_REGISTRY + UI 循环），**待实机/集成验收**；
+      ① `{{model.field}}` 绑定重放**已实机取证**（示例页 `WaterRipple` 的数值 `progress: {{score}}`、枚举 `shape: {{shape}}`、
+      颜色三类属性均由 View 字段驱动生效；`score` 变化 → 水位升降、`shape` 切换 → 圆形↔方形，逐帧截图比对吻合）；
+      由**内置组件** `@click` 触发的重放通路同样已验（控制条 −10/+10/重置/形状/波动 五键）；
+      **余下唯一待核实项**：自定义组件**自身**在 `.ui` 里写 `@click` 能否回投 `Clickable`（基座命中链无面向应用侧类型的通用分支）；
       ③ 伪类 `:hover`/`:pressed`/`:active` 重放通路对非内置组件是否同样有效**待核实**（若内置专属则登记为缺口）。
 - [x] B5 命令式访问门面：**决定不新增 API**，统一走既有 `with_widget_by_id`（按其 dsl_id 匹配机制，
       B2 外壳回填已证明接入；端到端命中随 B4① 一并在实机验收时确认）。
+- [x] B6 逐帧自绘驱动钩子：`Widget::wants_tick()` + `Widget::tick(now_ms) -> bool`（**默认实现为「不进表 / 不动作」**，
+      内置组件零改动）。`WidgetRegistry` 维护 `tickable_ids` 快路径（入表时问一次 `wants_tick`），由既有的
+      `UiMessage::LoadingTick`（~30fps）逐帧驱动，`tick` 返回 `true` 即标脏走 `render_dirty_window`；Web 平台空闲保活
+      标志 `timer_active` 已并入 `has_tickable_widgets` 判定。三条易踩语义（已写进 `custom_component.md`）：
+      ① `wants_tick` 只在组件入表时被问一次（静止初值须取非 0，运行期 0→非 0 不复活）；② 节拍由 `LoadingTick` 承载，
+      不自建定时器；③ `now_ms` 为真实毫秒，须**按时间差算增量**（掉帧不失真）。core 门禁 1 测
+      （`b_channel_tick_hook_is_driven_by_registry`）+ 活样板 `WaterRippleWidget` 实机流动取证。**已交付（2026-10-30）**。
 
 **C 组 · 生态配套（不做则功能可用但体系脱节）**
 
@@ -688,26 +766,42 @@ _P2 编辑能力内核与增强（较大，需 core 协同）_
       与 M9 B3 / M20 R1 同一消费链，本项只提供数据，不改设计器交互面。
 - [x] C3 文档与示例：已交付（2026-10-30）——新增 `huiyu-gui/documents/custom_component.md`（两通道全量：
       DSL 形参/默认值/两级查找与绑定透传（含混合模板串边界）/伪类形参/透传/多根包裹/嵌套复合与深度守卫/
-      id 换发契约；Rust `Widget` 必填 7 方法 + `set_attr` 绑定重放 + 工厂签名/注册时机/门面导入；冲突规则与
+      id 换发契约；Rust `Widget` 必填 7 方法 + `set_attr` 绑定重放 + 逐帧自绘 `wants_tick`/`tick` + 工厂签名/注册时机/门面导入；冲突规则与
       A6 告警；catalog 第二来源消费），`SUMMARY.md` 总览分组挂链；example 新增「自定义组件」页
       （`assets/ui/ac/custom_component.ui` 顶层 `Component{ScoreCard}` + 双实例（一个 `score: {{score}}`
       运行期绑定实参透传、一个全默认）+ `Gauge{}` 双实例（`src/view/custom_component.rs` 的 GaugeWidget
       手写 Widget+CustomWidget，工厂在 `lib.rs::configure()` 注册，`value: {{score}}` 验证 B4 绑定重放），
-      launcher 行 3 加卡片入口；门禁 2 测（双通道 DSL 齐备/工厂+catalog 可见）。实机渲染验收（验收①口径，
-      含 B4 交互项）待用户确认。
+      launcher 行 3 加卡片入口；门禁 2 测（双通道 DSL 齐备/工厂+catalog 可见）。
+      **二期扩充（2026-10-30）**：同页再加 B 通道**第二个**活样板 `WaterRippleWidget`（水波纹进度球，九属性对齐用户
+      参考红框：`progress`/`shape`/`wave-density`/`background-color`/`water-height`/`border-width`/`font-color`/
+      `border-color`/`unfilled-color`；圆形+方形两档、双层相位差流动波、中心百分比），并配控制条五键（−10/+10/重置/形状/波动）
+      驱动运行期绑定重放；页面示例数由 2 升 3，**门禁由 2 测扩到 10 测**。
+      ⚠️ 期间查实并修复一处真实缺陷：`gauge_factory` 忽略入参 `layout` → `GaugeWidget` 停在 (0,0) 零尺寸（实机只在窗口
+      左上角画出文字）。**铁律**：`create_widget` 外壳**不设几何**（只收口 `hidden` 与 `set_dsl_id`），内置臂在各自构造函数
+      里吃 `layout`，**B 通道工厂必须自己 `set_position/set_size`**——已新增门禁⑩
+      `b_channel_factories_must_apply_layout_geometry` 同时钉 Gauge 与 WaterRipple 两工厂，文档三处（`custom_component.md` /
+      `ReadMe.md §11.4` / `ReadMe-en.md §8.4`）同口径写明「几何不在免费项内」。
+      实机渲染验收（验收①口径，含 B4 交互项）**已通过**，见下方进度注。
 
 **建议交付序**：A0 → A1 → A2 → A4 → A3 → A6（DSL 通道闭环，含最小可用形参）→ A5 →
 B1 → B2 → B0 → B3 → B4（源码通道）→ C1 → C2 → C3；D1–D6 决策先行确认（尤其 D3/D6 影响施工面）。
 > 进度（2026-10-30）：**A 组 DSL 声明式通道已闭环**（A0–A4 + A6 交付，12 条无头门禁测全绿），写 `MyThing{...}` 已可渲染；
-> A5 仅剩 GUI 集成项待实机确认。**B 组源码通道已闭环**（B0–B3 + B5 交付，5 条无头门禁测全绿：注册命中实例化/
-> id 回填/hidden 收口/内置拒绝覆盖/同名覆盖/双通道不串扰；B4 余下交互回投与伪类核实待实机）。
+> A5 仅剩 GUI 集成项待实机确认。**B 组源码通道已闭环**（B0–B3 + B5 + B6 交付，6 条无头门禁测全绿：注册命中实例化/
+> id 回填/hidden 收口/内置拒绝覆盖/同名覆盖/双通道不串扰/逐帧驱动钩子；B4 仅余「组件自身 `@click` 回投」与伪类核实两项）。
 > 下一步进 **C 组** ~~（C1 catalog 第二来源…）~~ C1 已交付 → **C2 设计器可见**（工具箱读 `custom_entries()`、
 > 属性面板按 `entry().attrs` 出形参条目）或 C3 文档示例，或以 example 一页「自定义组件」同屏对比
 > A/B 双通道做实机验收（验收①口径，含 B4 三项核实）。
 > 进度（2026-10-30 续）：**C1、C3 均已交付**——catalog 第二来源（动态查询层 + describe 属性附表 + 门禁⑥–⑧）、
 > 文档 `custom_component.md` + example「自定义组件」页（ScoreCard DSL 模板 / Gauge Rust 工厂同屏，启动中心
-> 行 3 入口；无头测 core 271 + designer 76 + example 18 全绿）。**余下：C2 设计器消费面（唯一未完成项）
-> 与实机验收①（页面渲染/点击/重排/绑定回推，含 B4 三项）**。
+> 行 3 入口；无头测 core 271 + designer 76 + example 18 全绿）。
+> 进度（2026-10-30 再续 · **实机验收① 已通过**）：同页补齐 B 通道第二个活样板 `WaterRippleWidget`（水波纹进度球·
+> 九属性对齐用户参考红框·圆形/方形两档·随 `LoadingTick` 逐帧流动），实机取证结论：
+> ① 球体在位且与参考图一致（绿环 + 青水 72% + 淡紫未填充 + 白字）；② `score` +10 → 水位上升（区域差异 9478 px）；
+> ③ 形状切换 → 圆↔方生效（非数值属性运行期绑定重放可用）；④ **波动关闭后强制一次全量重绘，球体区域像素级 0 差异**
+> ——即全量与增量两条渲染路径**均正常绘制 B 通道组件**（推翻此前「B 通道组件在全量重绘帧消失」的误判，
+> 根因是取证脚本点击坐标落在 launcher 空白、所摄帧并非本页）；⑤ 开启时跨帧差异 5826/5969 px（水在动）。
+> 同时修复 example 侧真实缺陷 `gauge_factory` 忽略 `layout`（Gauge 零尺寸）并上门禁⑩钉死两工厂几何。
+> **余下**：C2 设计器消费面（唯一未完成整项）+ B4①「自定义组件**自身**写 `@click`」与 B4③ 伪类重放两项待核实。
 
 **边界与本期不做（只登记）**：跨文件磁盘级联加载（D5 二期）、组件库以 crate 形式发布与版本化、
 自定义组件的 `signal`/方法级对外 API（QML 的 `function`/`signal` 语义；本框架对外契约靠 `id` +
@@ -718,6 +812,9 @@ B1 → B2 → B0 → B3 → B4（源码通道）→ C1 → C2 → C3；D1–D6 �
 ① 零改框架源码硬证据——在 `huiyu-gui-example` 里新增一个 DSL `Component` 模板与一个 Rust 自定义 widget
    （`.ui` 写 `MyGauge { ... }` + 一次 `register_custom_widget`），**不改 `widget_trait.rs` 任何 match 臂**
    即可渲染、点击、随窗口 resize 正确重排、被 `{{}}` 绑定回推；
+   **已实机取证（2026-10-30）**——同页新增第三个示例 `WaterRipple`（仅加工厂注册、零改 match 臂）：渲染/重排/
+   形状与几何切换均正常，绑定回推（数值+枚举两类属性）与逐帧流动均实机吻合；唯一未覆盖的是「自定义组件**自身**
+   写 `@click`」的回投（现由内置按钮代为触发）；
 ② 无头单测进 core 常驻门禁——模板注册表命中、形参两级查找（形参优先/View 字段兜底）、默认值兜底、
    两次展开 id 不相交、循环定义不死循环、`Component` 块不进入布局、未知 tag 触发 warn 而非静默；
 ③ 回归底线——71 个内置组件的 example 走查页全绿、`catalog` 一致性门禁通过、设计器

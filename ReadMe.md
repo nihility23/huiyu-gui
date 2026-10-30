@@ -1,5 +1,7 @@
 # Huiyu GUI 组件使用手册
 
+> 语言：**中文（本文件）** · [English](ReadMe-en.md)（英文精简版，细节指回本手册与分文档）
+
 > Huiyu GUI 的**总手册**，同时作为 `huiyu-gui/documents/` 各组件分文档的索引入口。
 > 全部标签、属性、默认值、事件均**逐一核实自源码**：
 > - DSL 组件构造权威来源：`huiyu-gui-core/src/component/widget/widget_trait.rs` 的 `create_widget`
@@ -45,6 +47,8 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 
 - **DSL 组件**：可在 `.ui` 文件里以标签形式直接书写（在 `create_widget` 的 `match tag` 中构造）。
 - **API 组件**：只能在 Rust 侧通过命令式 API 调用（不在 `create_widget` 中，无 `.ui` 标签）。
+
+> 除内置组件外，还可**不改框架源码**自行扩展组件（`.ui` DSL 模板通道 / Rust 源码工厂通道），见 [§11](#11-自定义扩展组件)。
 
 > 每个组件在 `huiyu-gui/documents/` 下有一份独立分文档，统一含 **概述 / 代码演示 / Attributes / Events / 相关组件** 结构；所有属性、默认值、事件均逐一核实自源码 `create_widget` 与 `EventType`，不照搬第三方 UI 库。下表「分文档」列即指向对应文件。
 
@@ -2690,102 +2694,284 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
 
 ## 11. 自定义扩展组件
 
-本章说明如何**新增一个带 `.ui` 标签的自绘组件**（下文以虚构的 `Led` 指示灯为例：标签 `Led`、
-属性 `on` / `on-color` / `radius-ratio`，支持 `{{字段}}` 参数绑定与 `@click` 事件回调）。
-全部接线点与源码现成组件（`badge.rs` / `code.rs` 等）的实际做法一致。
+本章说明**如何新增一个带 `.ui` 标签的自定义组件**。框架已交付**自定义组件双通道**（Roadmap M22）：
+应用侧（示例工程 / 业务 crate）**不改 `huiyu-gui-core` 一行源码**即可扩展组件。
 
-> 自定义组件须落在 **`huiyu-gui-core`** 内：`create_widget_inner` 的 `match tag` 是 DSL 标签的
-> 唯一注册点，框架暂无第三方组件工厂注册 API。若不改 core 也能满足需求，优先考虑
-> 「既有 DSL 组件组合 + `Canvas` 自绘」的轻量替代（见 [§2.3](#23-自绘组件重绘契约canvas--surface)）。
+| 通道 | 怎么写 | 适用 | 要改 core？ |
+|------|--------|------|--------------|
+| **A · DSL 声明式模板** | `.ui` 顶层写 `Component { name: "ScoreCard" ... }`，使用处当普通标签写 | 内置组件的**组合复用**（带形参与默认值，多实例） | 否 |
+| **B · Rust 源码组件** | `impl Widget` + `impl CustomWidget` 标记 trait，装配期 `register_custom_widget("Gauge", factory)` | 需要**自绘**、或组件独有的状态与交互逻辑 | 否 |
+| **C · 内置组件** | 在 `create_widget_inner` 的 `match tag` 加臂 + 补 `catalog` 登记 | 框架自带组件（现状 71 个）的扩充 | 是 |
 
-### 11.1 接线总览（五步）
+> 权威源码：A 通道 `huiyu-gui-core/src/ui/component_registry.rs`、B 通道 `huiyu-gui-core/src/ui/custom_widget.rs`、
+> 三通道共同收口 `huiyu-gui-core/src/component/widget/widget_trait.rs` 的 `create_widget` / `create_widget_inner`。
+> 逐条语义（展开五步、两级查找、边界与门禁计数）见分文档
+> **[custom_component.md](huiyu-gui/documents/custom_component.md)**；活样板：A 通道
+> [custom_component.ui](huiyu-gui-example/assets/ui/ac/custom_component.ui)（`ScoreCard` 模板 + 双实例）、
+> B 通道 [custom_component.rs](huiyu-gui-example/src/view/custom_component.rs)（`GaugeWidget` 仪表盘），
+> 两者在示例工程「自定义组件」页同屏对比（共用模型字段 `score` 驱动）。
+>
+> 若「既有 DSL 组件组合 + `Canvas`/`Surface` 自绘」已够用，优先走 [§2.3](#23-自绘组件重绘契约canvas--surface)
+> 的轻量路径——不新增标签、不注册组件，只在宿主视图里画。
+
+### 11.1 通道注册点与同名冲突规则
+
+| 关注点 | 落点（源码为准） |
+|--------|------------------|
+| A 通道的提取与展开 | `UiBuilder::parse` 链：`parse_layout` → `extract_dsl_themes` → `extract_dsl_component_defs` → `expand_custom_components`（`ui/builder.rs`）；缓存路径 `ui/parse_cache.rs::parse_layout_cached` 与片段重建 `ui/widget_factory.rs`（`update_region`）同样**先提取再展开**，三处口径一致 |
+| B 通道的工厂查表 | `create_widget_inner` `match tag` 的 `_` 分支：`lookup_custom_widget_factory(tag)` 命中即由工厂实例化，产物与内置臂同一 `WidgetPtr` 形态；工厂返回 `None` 只记 debug（已注册 ≠ 未知） |
+| 外壳统一收口 | `create_widget`（**不是** `create_widget_inner`）负责 `hidden: true` 全局收口与 `id:` → `Widget::set_dsl_id` 回填，A/B/C 三通道**免费共享**这两件事 |
+| 同名优先级 | **内置 tag/别名 > A 模板 > B 工厂**：`register_custom_widget` 对空名与内置 tag 直接拒绝（返回 `false` + `warn`，判内置走 `component_registry::is_builtin_tag`）；与 A 模板同名时 warn「B 不可达」；同名重复注册 = 覆盖 + `warn`，返回 `true` |
+| 未知标签诊断 | 两通道均未命中 → `warn_unknown_tag_once(tag)`（进程级去重，同 tag 只首告一次）+ debug 跳过后继续渲染，不再「写错组件名 → 页面空白无处可查」；`Component` 是保留字，定义块本身不进布局 |
+| 组件目录（设计器/工具消费） | `catalog::entry(tag)` 动态查询层（C1）按「别名归一 → 内置静态表 → A 模板（属性 = 形参表）→ B 工厂（属性取自 `describe_custom_widget` 声明）」返回 `CatalogEntry{ source, attrs }`；另有 `custom_entries()`（A∪B 排序、同名只出 A 一条）与 `total_registered_count()`；`registered_count()`/`registered_tags()` 保持**内置静态口径不变** |
+| 一致性门禁 | 内置臂的 tag/属性/事件名与 catalog 一致性由既有门禁①–⑤把守（**加 `match` 臂不补 catalog 会红**）；A/B 通道另由门禁⑥–⑧把守（A 命中 / B 声明命中 + 未声明兜底 / 双通道同名 A 优先不双列） |
+
+对外入口都经门面 `huiyu-gui` 一处取齐（无需直依 `huiyu-gui-core`，除派生宏一处，见 §11.6）：
+
+```rust
+// A 通道：模板注册表（正常写 .ui 即由解析期自动注册，无需手调）
+use huiyu_gui::core::ui::{
+    register_component_def, lookup_component_def, is_registered_custom, list_component_defs, ComponentDef,
+};
+// B 通道：标记 trait + 工厂注册表 + 属性读取辅助
+use huiyu_gui::core::ui::{
+    register_custom_widget, describe_custom_widget, lookup_custom_widget_factory,
+    is_registered_custom_widget, list_custom_widgets, custom_widget_attrs, CustomWidget, CustomWidgetFactory,
+};
+use huiyu_gui::core::ui::custom_widget::{
+    get_attr_string, get_attr_float, get_attr_bool, get_attr_color, get_attr_color_style, get_attr_url,
+};
+```
+
+### 11.2 A 通道 · DSL 声明式组件模板
+
+```qml
+// assets/ui/ac/custom_component.ui —— 定义块可放 .ui 任意位置，与使用处不分先后
+Component {
+    name: "ScoreCard"        // `name` 既标识这是定义块，也是注册后供使用处书写的 tag
+    title: "总分"            // ↓ 其余顶层属性即「形参声明」，其值即默认值（声明即默认）
+    score: 0
+    accent: #409EFF
+
+    VLayout {                // 模板体 = 一组内置组件（单根直接用；多根自动包一层 VLayout）
+        width: match_parent
+        height: wrap_content
+        padding: 14px
+        border: 1px solid #dcdfe6
+        border-radius: 10px
+
+        Label  { text: {{title}} font-size: 15px color: #1f2329 }
+        Label  { text: {{score}} font-size: 26px color: {{accent}} }
+        Button { text: "悬停看形参色" :hover { background-color: {{accent}} } }   // 伪类表里的形参同样被替换
+    }
+}
+
+VLayout {
+    ScoreCard { width: match_parent height: wrap_content title: "动态分数" score: {{score}} accent: #E6A23C }
+    ScoreCard { width: match_parent height: wrap_content }   // 全默认形参；两实例 id 互不相交
+}
+```
+
+展开语义（`component_registry::instantiate`，逐条已在无头门禁钉死）：
+
+1. **定义块摘除**：`extract_dsl_component_defs` 只识别**顶层** `Component` 块，注册后从组件树移除，
+   不进布局也不进构建（形态对齐 `Theme` 块）。内置名命中 → 忽略 + `warn`；嵌套写法（`Component` 套在别
+   个组件里）→ 不注册也不摘除 + `warn`。
+2. **形参合成**：以声明值（`def.params`）为底，使用处对**已声明为形参**的键覆盖；使用处写的**非形参键**
+   收集为**透传属性**插回实例根——所以 `width` / `height` / `background-color` 这类几何与样式可在实例处直接控制。
+3. **槽位替换两级查找**（`substitute_attrs`）：整值 `{{slot}}` 命中形参 → 字面替换；**未命中 → 原样保留**
+   `Interpolation`，交给运行期 View 字段绑定驱动（这就是实例 1 里 `score: {{score}}` 能随模型刷新的原因）。
+   反引号模板串（`AttrValue::Template`）内逐 `{{token}}` 做文本替换，实参为运行期绑定或未命中时保留 `{{...}}`。
+4. **伪类表一并替换**：`Component` 的 `hover` / `clicked` / `pressed` / `active` 四张属性表与主属性表同走替换，
+   故 `:hover { background-color: {{accent}} }` 成立。
+5. **多根包裹**：模板体有多个根节点时自动包一层 `VLayout`（`width`/`height` 默认 `match_parent`，可被透传属性
+   覆盖）；模板体为空则丢弃该实例 + `warn`。
+6. **递归展开与成环防护**：模板里使用另一个模板（复合嵌套）逐层展开，深度守卫 `MAX_EXPAND_DEPTH = 64`
+   （参照 `Include` 的做法）截断成环。展开发生在 `locate()` **之前**，产物是**普通内置组件子树**，因此布局 /
+   事件 / 绑定 / 增量渲染全套机制零改动就识别它——`ScrollView` / `Tab` / `Badge` / `Dialog` 内容槽里的自定义
+   tag 天然可出现。
+7. **id 换发**：实例全子树在递归展开完毕后统一 `assign_new_ids()`，走进程级 `AtomicU64` 重新分配，
+   **禁止**复用定义块里的 id，故同一定义块的第 N 次实例化与第 1 次 id 集合必不相交。
+
+> **A 通道当前边界**（据源码与 Roadmap M22 登记，写文档前先确认别越界）：
+> - 反引号混合模板串里**同时**含槽位与运行期实参时，未命中的槽位名会参与运行期字段查找——
+>   让**槽位名与 View 字段名一致**才稳（已登记边界）。
+> - 跨文件的模板级联加载（模板单独成文件被自动拉取）为**二期**；当前定义块随其所在解析单元注册进**全局**
+>   注册表，注册之后全局可达。
+> - A 通道**不能自绘**：需要 `impl Widget` 的走 B 通道。组件库以 crate 形式发布、`required property` 强制校验、
+>   命名空间前缀、设计器里可视化编辑模板本体均本期不做（C2 未完成，只出数据不改交互面）。
+
+### 11.3 双路径铁律：静态初值与运行期绑定必须两处都接
+
+组件的每个属性都有**两条相互独立**的生效路径，只接一条就表现为「写了不生效」：
+
+| 路径 | 时机 | 谁触发 | 组件侧落点 |
+|------|------|--------|------------|
+| **① 构建期静态初值** | 实例化一次（解析 → 布局 → `create_widget`） | 工厂 / `match` 臂自身 | 用 `get_attr_*` 家族读 `component.attributes` 写入字段 |
+| **② 运行期绑定重放** | 每次 `#[callback]` 执行完（以及布局绑定变化触发重排） | `WidgetFactory::apply_attr_bindings` → `WidgetRegistry::set_widget_attr` → `Widget::set_attr(name, value)` | 在 `set_attr` 里把字符串解析回写字段（框架随后自动标脏重绘） |
+
+- **新增属性必须两处都接**：只接 ① → 静态 `value: 66` 生效但 `value: {{score}}` 永远不动；只接 ② →
+  首帧空值、点一下才跳出来。框架内 `Button` 的 `disabled` 曾踩此坑，后在 `Widget::set_attr` 显式补分支修复。
+- **框架不做通用兜底**：`Widget::set_attr` 的默认实现只处理 `width`/`height`（经 `widget_common_attr` 收尾），
+  **不会**替你把 `on: true` 这类自有属性写进字段——「写了属性不生效」先查工厂是否读取（此条已写进门面
+  `ui/custom_widget.rs` 头注）。
+- 三条通道的体现：**A 通道**无此风险（展开后就是内置组件，属性已由内置臂两处接好）；**B 通道** ① 在工厂里
+  `get_attr_*` 自读、② 在 `impl Widget` 里覆写 `set_attr`；**C 路径** ① 在 `match` 臂里自读、② 由
+  `#[derive(BindableWidget)]` 生成的 `set_bound_attr` 承接。
+- 拖拽能力位 `draggable` / `drop-target` / `layer-dock` / `layer-strip` 同样遵循本铁律（见
+  [§6.11.9](#6119-dnd-地基分层--钩子族全表--不变式--扩展指南)），但它们被 `WidgetRegistry::set_widget_attr`
+  **拦截为注册表级能力位、不下发组件**，组件里不需要接。
+
+### 11.4 B 通道 · Rust 源码组件（自绘 / 独有逻辑）
+
+下例即仓库活样板 `huiyu-gui-example/src/view/custom_component.rs` 的 `GaugeWidget`（水平仪表盘），
+**刻意只用 `Widget` 必填面 + `set_attr`/`dsl_id` 覆写**，不依赖任何内部私有基建：
+
+```rust
+use huiyu_gui::core::component::widget::widget_trait::{widget_common_attr, Widget};
+use huiyu_gui::core::ui::custom_widget::{
+    describe_custom_widget, get_attr_color, get_attr_float, register_custom_widget, CustomWidget,
+};
+use huiyu_gui::huiyu_gui_graphics::render::Render;
+use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
+use huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component;
+
+pub struct GaugeWidget { /* x/y/width/height/value/max/bar_color/dsl */ }
+
+impl Widget for GaugeWidget {
+    // —— 必填 7 方法，其余能力位全有默认实现 ——
+    fn render(&self, render: &mut dyn Render) { /* 只读状态、只画，绝不改自身字段 */ }
+    fn set_position(&mut self, x: f32, y: f32) { /* … */ }
+    fn set_size(&mut self, width: f32, height: f32) { /* … */ }
+    fn get_position(&self) -> (f32, f32) { (0.0, 0.0) /* … */ }
+    fn get_size(&self) -> (f32, f32) { (0.0, 0.0) /* … */ }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+
+    /// 铁律路径 ②：运行期 `{{}}` 绑定的重放入口（框架把模型最新值以字符串推回）。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "value" => self.value = parse_number(value),
+            "max" => self.max = parse_number(value),
+            "color" => { if let Some(c) = parse_hex_color(value) { self.bar_color = c; } }
+            // 未识别属性回落公共 width/height 几何兜底
+            _ => widget_common_attr(self, attr_name, value),
+        }
+    }
+
+    /// 覆写这一对即自动接入 `with_widget_by_id`（B5 决定不新增 API，见 §11.8）。
+    fn dsl_id(&self) -> &str { &self.dsl }
+    fn set_dsl_id(&mut self, id: &str) { self.dsl = id.to_string(); }
+}
+
+impl CustomWidget for GaugeWidget {}   // 标记 trait，零必填方法
+
+/// 铁律路径 ①：工厂自读静态属性初值。返回 `None` = 本工厂不接这个标签（只记 debug、不告警）。
+///
+/// **几何也要工厂自己应用**：`create_widget` 外壳只统一收口 `hidden` 与 `set_dsl_id`、
+/// **不设几何**，内置臂是在各自构造函数里吃 `layout` 的——B 通道同理，必须把
+/// `layout.x/y/width/height` 写进控件，否则组件停在 (0,0) 零尺寸、实机上「槽位里看不见」。
+fn gauge_factory(component: &Component, layout: &LayoutResult, _dpi: f32) -> Option<Box<dyn CustomWidget>> {
+    let mut gauge = GaugeWidget::default();
+    gauge.x = layout.x;
+    gauge.y = layout.y;
+    gauge.width = layout.width;
+    gauge.height = layout.height;
+    gauge.value = get_attr_float(component, "value").unwrap_or(0.0);
+    gauge.max = get_attr_float(component, "max").unwrap_or(100.0);
+    if let Some(c) = get_attr_color(component, "color") { gauge.bar_color = c; }
+    Some(Box::new(gauge))
+}
+
+/// 属性元数据声明（可选但建议）+ 注册。一次注册全局可达。
+pub fn register() {
+    describe_custom_widget("Gauge", &["value", "max", "color"]);   // → catalog 第二来源（C1）
+    register_custom_widget("Gauge", gauge_factory);
+}
+```
+
+```rust
+// huiyu-gui-example/src/lib.rs —— 注册时机：应用装配期 `configure()`，必须早于启动页解析
+fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
+    view::custom_component::register();
+}
+```
+
+实现者面对的能力面（`pub trait Widget: Send`，实例在注册表里的形态 `WidgetPtr = Arc<Mutex<Box<dyn Widget>>>`）：
+
+| 类别 | 成员 | 说明 |
+|------|------|------|
+| **必填 7 个** | `render` / `set_position` / `set_size` / `get_position` / `get_size` / `as_any` / `as_any_mut` | 除此之外 `Widget` 全部成员都有默认实现（实测口径） |
+| 交互能力位 | `is_interactive`（默认 `false`）/ `as_clickable`（默认 `None`）/ `cursor_shape`（默认 `None`） | 容器据 `is_interactive` 自动把本件纳入命中集合 |
+| 命令式寻址 | `dsl_id` / `set_dsl_id`（默认空） | 成对覆写即接入 `with_widget_by_id`（§11.8） |
+| 绑定重放 | `set_attr(name, value)`（默认只兜 `width`/`height`） | 铁律路径 ②（§11.3） |
+| **逐帧驱动** | `wants_tick()`（默认 `false`）/ `tick(now_ms) -> bool`（默认 `false`） | 覆写这一对即申领 ~30fps 节拍，见下方「自绘动画」 |
+| 拖拽 | `hit_drag_item` / `drag_item_any` / `drop_index_at` / `dnd_*` 钩子族 | 按 §6.11.9 四步接入，新钩子默认关死 |
+| 其余 | `set_rotation` / `get_rotation` / `is_scroll_view` | 按需覆写 |
+
+要点：
+
+- **工厂签名**：`type CustomWidgetFactory = fn(&Component, &LayoutResult, f32) -> Option<Box<dyn CustomWidget>>;`
+  ——是**裸函数指针**不是闭包（因此可进全局注册表）；`Box<dyn CustomWidget> → Box<dyn Widget>` 由 trait
+  upcasting 原生转换，锁纪律为「读锁即取即放拷 `fn` 指针，不跨工厂调用持锁」。
+- **能免付费拿到能力**：`hidden: true` 收口、`id:` 回填、脏矩形增量重绘、`{{}}` 绑定重放到 `set_attr`、
+  经 catalog `entry("Gauge")` 可见——均无需额外接线（已有无头测钉死）。**但几何不在其内**：
+  `set_position`/`set_size` 只在**布局重排**时被框架调用，首帧尺寸必须由工厂从 `layout` 应用
+  （活样板 `GaugeWidget` 早期正是漏了这一步、门禁⑩已把它钉死）。
+- **自绘动画（逐帧驱动钩子）**：`Widget::wants_tick()` + `Widget::tick(now_ms) -> bool` 是 B 通道
+  拿 ~30fps 节拍的**唯一**正规通道（不必改 core 任何 `match` 臂、不必自建定时器）：
+
+  ```rust
+  // 活样板 `WaterRippleWidget`（水波纹进度球）：`tick` 返回 true 即被自动标脏重绘
+  fn wants_tick(&self) -> bool { self.wave_speed.abs() > f32::EPSILON }
+  fn tick(&mut self, now_ms: u64) -> bool {
+      if self.wave_speed.abs() <= f32::EPSILON { return false; }
+      let prev = std::mem::replace(&mut self.last_ms, now_ms);
+      if prev == 0 { return true; }                       // 首帧只记基准，不用 epoch 算巨大 dt
+      let dt = now_ms.saturating_sub(prev) as f32 / 1000.0;
+      self.phase = (self.phase + dt * self.wave_speed).rem_euclid(std::f32::consts::TAU);
+      true                                                 // 状态变了 → 标脏 → 本帧重画
+  }
+  ```
+
+  三条语义（易踩）：① `wants_tick` **只在组件入注册表时被问一次**，故静止初值要取非 0、
+  静止与否由 `tick` 自己短接（运行期把速度从 0 改回非 0 **不会**重新入表）；② `tick` 由框架的
+  `LoadingTick`（~30fps）驱动，Web 平台的空闲保活标志已并入该判定，静止页不留空转开销；
+  ③ `now_ms` 是真实毫秒时间戳，**按时间差算增量**，掉帧不失真。
+- **第二个活样板 `WaterRippleWidget`**（`custom_component.rs`，同页 `custom_component.ui` 第三列）：
+  圆形/方形水波纹进度球，属性名对齐设计器属性面板九栏（`progress` / `shape` / `wave-density` /
+  `background-color` / `water-height` / `border-width` / `font-color` / `border-color` / `unfilled-color`，
+  另有 `font-size` / `wave-speed` / `wave-phase` / `text` 四项微调）。它同时验证了 B 通道的三件事：
+  工厂自读静态初值、`set_attr` 重放数值/枚举/颜色三类绑定、`tick` 驱动的持续自绘动画。
+  注：`Render` 只提供**矩形裁剪**，圆形内的水面因此走「逐列解析求交」折返成填充带
+  （见 `wave_band_points`），方形档也刻意做直角。
+- **属性读取辅助与内部私有版的差异**（三处易踩，应用侧拿到的是 `ui/builder.rs` 的**公开版**）：
+
+| 辅助 | 公开版（应用侧用这个） | `widget_trait` 内部私有版 | 实践影响 |
+|------|--------------------------|---------------------------|----------|
+| `get_attr_float` | 只取 `Number(v, _)` 的 `v`，**不做单位换算** | 按 `hx/dp/pt/px` 换算（`dp`=×96/160、`pt`=×96/72） | 应用侧写 `16dp` 读到的仍是 `16.0`，需换算自己乘 |
+| `get_attr_color` | **只认 `AttrValue::Color`** | 额外接受 `AttrValue::String` | `color: #67C23A` 可取；`color: "red"`（带引号）**取不到**，裸写 `color: red` 为 Color 形态可取 |
+| `get_attr_string` | `Interpolation` 回 `"{{name}}"` 形态文本；`Template`（反引号）回含 `{{field}}` 的原始文本 | 不认 `Interpolation`/`Template`（返回 `None`） | 静态初值可能读到 `{{score}}` 字面串——要么先判前缀，要么交给路径 ② |
+
+  颜色解析全仓库唯一实现是 `ui/builder.rs::parse_color`：`#rgb` / `#rrggbb` / `#rrggbbaa` + 英文色名
+  （`red`/`green`/…/`transparent`，大小写不敏感）。
+
+### 11.5 C 路径 · 框架内置组件（五步接线）
+
+仅当确实要新增**框架自带**组件（进 §2.1 索引表、跟官方组件同待遇）时才走这条路：
 
 | 步骤 | 位置 | 做什么 |
 |------|------|--------|
 | ① 组件本体 | `huiyu-gui-core/src/component/widget/led.rs`（新建） | struct + `impl Widget`（+ 可选 `impl Clickable`） |
 | ② 模块注册 | `component/widget/mod.rs` | 加 `pub mod led;` |
-| ③ 标签工厂 | `widget_trait.rs` 的 `create_widget_inner` `match tag` | 新增 `"Led" =>` 分支：解析 DSL 属性、构建初始状态 |
-| ④ 事件命中 | `widget_trait.rs` 的 `WidgetRegistry` 鼠标处理链 | 新增 downcast 分支：改状态 → 标脏 → 推 `Event` |
-| ⑤ 文档（可选） | `huiyu-gui/documents/led.md` + 本文 §2.1 索引表 | 补组件分文档与总索引行 |
-
-> 让新组件**可被拖起 / 作为落点 / 接行级或文字载荷**不在本章范围内：按 §6.11.9「接入一个新组件：四步」走——
-> 能零代码就不改组件（`draggable` / `drop-target` 是注册表级能力位），确需语义才覆写 `dnd_*` / `drag_*` 钩子，
-> 且**新钩子必须默认关死**（`None` / `false` / `Ignored`）。
-
-### 11.2 组件本体与渲染
-
-```rust
-// huiyu-gui-core/src/component/widget/led.rs
-use huiyu_gui_graphics::render::Render;
-use huiyu_gui_ui::style::color::Color;
-use crate::component::widget::widget_trait::{Clickable, ClickCallback, Widget};
-
-/// 自定义组件：LED 指示灯。点击切换亮/灭并派发 @click。
-#[derive(huiyu_gui_macros::BindableWidget)]   // 生成 set_bound_attr：{{}} 绑定的字段自动回填（见 §11.3）
-pub struct Led {
-    // 几何四件套：命名约定 pub x/y/width/height: f32（派生宏自动跳过，由布局系统统管）
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-    // 以下均为「可绑定字段」：类型在派生宏白名单内即可自动接入 {{}} 绑定
-    pub on: bool,
-    pub on_color: Option<Color>,
-    pub radius_ratio: f32,
-    click_callback: Option<ClickCallback>,     // 私有 / 非白名单类型字段不参与绑定
-}
-
-impl Led {
-    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
-        Self { x, y, width, height, on: false, on_color: None, radius_ratio: 0.4,
-               click_callback: None }
-    }
-}
-
-impl Widget for Led {
-    fn render(&self, render: &mut dyn Render) {
-        // 渲染契约：render 只读状态、只画，绝不修改自身字段
-        //（画圆用 render.draw_shape(Shape::…) 系 API，写法参照 badge.rs / progress.rs）。
-    }
-    fn set_position(&mut self, x: f32, y: f32) { self.x = x; self.y = y; }
-    fn set_size(&mut self, width: f32, height: f32) { self.width = width; self.height = height; }
-    fn get_position(&self) -> (f32, f32) { (self.x, self.y) }
-    fn get_size(&self) -> (f32, f32) { (self.width, self.height) }
-    fn as_any(&self) -> &dyn std::any::Any { self }
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
-    fn as_clickable(&mut self) -> Option<&mut dyn Clickable> { Some(self) }
-    /// 交互能力自述：ScrollView / Tab 等容器据此把本组件自动纳入命中集合，
-    /// 纯展示组件保持默认 false（避免抢占子组件点击）。
-    fn is_interactive(&self) -> bool { true }
-
-    /// {{field}} 绑定唯一入口：框架在每次事件回调后把模型字段以字符串推回来。
-    fn set_attr(&mut self, attr_name: &str, value: &str) {
-        // 惯例模板：先交派生宏生成的 set_bound_attr 识别自有字段，
-        // 未识别的回落公共 width/height 兜底。
-        if self.set_bound_attr(attr_name, value) {
-            return;
-        }
-        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
-    }
-}
-
-impl Clickable for Led {
-    fn on_click(&mut self) {
-        if let Some(cb) = &mut self.click_callback { cb(); }
-    }
-    fn set_click_callback(&mut self, callback: ClickCallback) {
-        self.click_callback = Some(callback);
-    }
-}
-```
-
-### 11.3 标签工厂：构建期属性解析
+| ③ 标签工厂 | `widget_trait.rs` 的 `create_widget_inner` `match tag` | 新增 `"Led" =>` 分支：用 `get_attr_*` 自读静态初值（铁律路径 ①） |
+| ④ 事件命中 | `widget_trait.rs` 的 `WidgetRegistry` 鼠标处理链 | 新增 downcast 分支：改状态 → 标脏 → 推 `Event`（见 §11.7） |
+| ⑤ catalog 登记 | `huiyu-gui-core/src/catalog.rs` | `ATTRS` 加 `pair("Led", &[…])`；必要时补 `ALIASES` / `CONTAINERS` / `DATA_BOUND` / `category()` / `events()` |
 
 ```rust
 // widget_trait.rs · create_widget_inner 的 match tag 中新增分支：
 "Led" => {
     let mut led = crate::component::widget::led::Led::new(layout.x, layout.y, layout.width, layout.height);
-    // 构建期初值：用 builder 的 get_attr_* 家族手读 DSL 属性
     if let Some(on) = get_attr_bool(component, "on") { led.on = on; }
     if let Some(c) = get_attr_color(component, "on-color") { led.on_color = Some(c); }
     if let Some(r) = get_attr_float(component, "radius-ratio") { led.radius_ratio = r; }
@@ -2793,27 +2979,29 @@ impl Clickable for Led {
 }
 ```
 
-可用的取值辅助（`huiyu-gui-core/src/ui/builder.rs`）：`get_attr_string` / `get_attr_float`
-（兼容 `12px` 等单位）/ `get_attr_bool` / `get_attr_color`（`#rrggbb` 等）/ `get_attr_color_style`
-（渐变）/ `get_attr_url`（资源路径）。
+> 第 ⑤ 步不是可选项：`catalog` 一致性门禁会直接报红——`every_factory_tag_is_registered`（每个 `match` 臂
+> tag 必须登记）、`every_catalog_attr_is_consumed`（登记的属性必须真被工厂臂消费）、
+> `every_catalog_event_is_valid`（`events()` 里的事件名必须在 `EventType::from_str` 有效集内）。
+> 在 core 内可直用 `#[derive(BindableWidget)]` 自动接住路径 ②（应用侧使用限制见 §11.6）。
 
-> ⚠️ **双路径铁律**：构建初值（本分支手写）与运行期 `{{}}` 绑定（`set_bound_attr`）是**两条
-> 独立路径**。组件新增一个属性必须**两处都接**，否则表现为「静态写 `on: true` 生效但
-> `{{on}}` 绑定不动」或反之（框架内 `Button` 的 `disabled` 曾踩此坑，后在
-> `Widget::set_attr` 显式补分支修复）。
+> 让新组件**可被拖起 / 作为落点 / 接行级或文字载荷**不在本章范围内：按 §6.11.9「接入一个新组件：四步」走——
+> 能零代码就不改组件（`draggable` / `drop-target` 是注册表级能力位），确需语义才覆写 `dnd_*` / `drag_*` 钩子，
+> 且**新钩子必须默认关死**（`None` / `false` / `Ignored`）。
 
-### 11.4 参数绑定（`{{field}}` 数据绑定）
+### 11.6 参数绑定（`{{field}}` 数据绑定）与 `#[derive(BindableWidget)]`
 
-组件侧**零额外代码**——链路全部由框架承担：
+组件侧**零额外代码**——链路全部由框架承担（三通道同一套）：
 
-1. `.ui` 里 `on: {{led_on}}` → 视图注册时登记 `attr_bindings`（widget_id → 属性名 + 字段名；
+1. `.ui` 里 `value: {{score}}` → 视图注册时登记 `attr_bindings`（widget_id → 属性名 + 字段名；
    排查可开 tracing debug 看 `Registered binding` / `Applied attr binding` 日志）。
 2. 每次 `#[callback]` 方法执行完毕，框架自动跑 `apply_attr_bindings`：经 `#[view]` 宏生成的
-   `get_field("led_on")` 取字段最新值（字符串）。
-3. 对目标组件调用 `Widget::set_attr("on", "true")` → 上面的 override → `set_bound_attr` 回填字段
-   并标脏重绘。
+   `get_field("score")` 取字段最新值（字符串）。
+3. 对目标组件调用 `WidgetRegistry::set_widget_attr(id, "value", "82")` → `Widget::set_attr("value", "82")`
+   → 组件回写字段；该函数同时**自动标脏**（`dirty_widgets.insert(id)`；Label 文本未变不标脏、
+   `text` 变化则置 `needs_full_render`）。顶层查不到时还会穿透 ScrollView / Splitter / Dialog / Drawer /
+   FloatLayout 的内层。
 
-`#[derive(BindableWidget)]` 的匹配规则（`huiyu-gui-macros/src/lib.rs`）：
+`#[derive(BindableWidget)]`（生成 `set_bound_attr`，匹配规则见 `huiyu-gui-macros/src/lib.rs`）：
 
 | 规则 | 说明 |
 |------|------|
@@ -2823,17 +3011,28 @@ impl Clickable for Led {
 | `#[bind(skip)]` | 显式排除某字段不参与绑定 |
 | 自动跳过 | `x/y/width/height`（几何归布局系统管；`width: {{w}}` 这类**布局绑定**走独立 layout_bindings 通道触发重排，组件无需处理） |
 
+> **应用侧用派生宏的前提**：宏展开码写死了 `::huiyu_gui_core::` 绝对路径。因此只依赖门面 `huiyu-gui` 的
+> 工程需额外**直接依赖 `huiyu-gui-core`** 才编得过；否则就像活样板 `GaugeWidget` 那样**手写 `set_attr`**
+> （本例中 `parse_number` 还要自己容忍 `"37"` / `"37px"` 这类回投形态）。
+
 > `Vec<T>` 数据集绑定（`data: {{list}}` / `options: {{opts}}`）依赖 List/Table/Select 等组件的
 > 专用接收通道（`set_list_data_any` 等），自定义组件首期建议只绑标量属性；确需列表型再参照
 > `list.rs` 实现。视图侧 `Vec` 元素类型需 `#[derive(FieldAccessor)]`（`#[view]` 宏对每个 `Vec`
 > 字段生成同步代码的硬性要求）。
 
-### 11.5 事件回调
+### 11.7 事件与回调
 
 - **事件名全集**由 `EventType::from_str`（`huiyu-gui-core/src/event/event.rs`）定义：`click` /
-  `change` / `input` / `confirm` / `focus` / `blur` / `keydown` / `wheel` 等。`.ui` 里 `@xxx` 的
-  `xxx` 必须在该表内；**新增事件类型 = 扩 `EventType` 枚举 + `from_str` 映射**，无需动其他登记处。
-- **注册**：视图构建时框架把 `@click: "toggle_led"` 收进 `callback_handlers`（`(组件 id, 事件类型) → 处理函数名`）。
+  `contextmenu` / `mousedown` / `mousedrag` / `mouseup` / `mousemove` / `mouseenter` / `mouseleave` /
+  `doubleclick` / `wheel` / `dragstart` / `dragover` / `drop` / `dragend` / `focus` / `blur` / `change` /
+  `sizechange` / `input` / `clear` / `select` / `triggered` / `filter` / `confirm` / `cancel` / `close` /
+  `add` / `validate` / `time` / `ended` / `scroll` / `image` / `link` / `keydown` / `keyup` /
+  `globalkeydown` / `globalkeyup` / `load` / `message` / `navigate` / `titlechange` / `evalresult` /
+  `historystate`。`.ui` 里 `@xxx` 的 `xxx` 必须在该表内；**新增事件类型 = 扩 `EventType` 枚举 + `from_str`
+  映射**，无需动其他登记处（但若进 catalog 的 `events()`，会由门禁④校验名字有效性）。
+- **登记是通用的**：主递归对任意属性名 `attr_name.starts_with('@')` 一律收进
+  `callback_handlers: (widget_id, EventType) → handler名`，**与组件是否内置无关**；`@globalkeydown` /
+  `@globalkeyup` 额外登记全局快捷键表。所以自定义组件写 `@click: "xxx"` 不会报“未知事件”。
 - **派发链**：
 
 ```
@@ -2841,13 +3040,19 @@ impl Clickable for Led {
   → WidgetFactory::trigger_event_with_callback（按 (widget_id, event_type) 查 handler 名）
   → view.handle_callback("toggle_led", &event)（#[view] 宏生成的路由）
   → View 的 #[callback] 方法执行
-  → 自动 apply_attr_bindings / apply_layout_bindings（模型 → 组件回推，见 §11.4）
+  → 自动 apply_attr_bindings / apply_layout_bindings（模型 → 组件回推，见 §11.6）
 ```
 
-- **组件侧推事件**：在 `WidgetRegistry` 的鼠标命中链（`handle_mouse_down` 的 `as_clickable`
-  分支群）为自己的组件加 downcast 分支，三步收尾——改状态、标脏、推事件：
+- **三通道怎么“推事件”差别很大**（诚实边界，别踩）：
+
+| 通道 | 能直接用 `@click` 等交互吗 | 做法 |
+|------|--------------------------|------|
+| **A 通道** | ✅ 可用 | 把交互放在模板体内的**内置组件**上（`Button { @click: "…" }`），展开后走现成派发链——**推荐写法** |
+| **B 通道** | ⚠️ **尚未端到端接通**（Roadmap M22·B4①） | 基座命中链 `handle_mouse_click` 是「按具体内置类型 downcast 的长链」（Button/Upload/Link/Slider/Splitter/Calendar/…），**没有面向应用侧自定义类型的通用分支**，所以下游的“改状态 → 标脏 → 推 Event”不会被触发。过渡做法：用 A 通道包一层内置 `Button` 承接点击，或由宿主视图经 `with_widget_by_id` 直接读写组件状态（§11.8） |
+| **C 路径** | ✅ 可接（框架内部） | 在 `WidgetRegistry` 鼠标命中链（`handle_mouse_down` 的 `as_clickable` 分支群）为自己的组件加 downcast 分支，三步收尾——改状态、标脏、推事件 |
 
 ```rust
+// 仅 C 路径（组件在 core 内）适用：
 if let Some(led) = w.as_any_mut().downcast_mut::<crate::component::widget::led::Led>() {
     led.on = !led.on;                                                            // 1. 改状态
     self.dirty_widgets.insert(*id);                                              // 2. 标脏 → 增量重绘
@@ -2855,59 +3060,79 @@ if let Some(led) = w.as_any_mut().downcast_mut::<crate::component::widget::led::
 }
 ```
 
-- **事件载荷约定**（`Event` 结构，`event.rs`）：当前值放 `value`（View 侧从 `event.value`
-  取，`Value` 支持 `as_str()` 等）；列表型交互另填 `item_index` / `item_data`（显示文本）/
-  `item_data_any`（整行数据，回调参数可 downcast 回具体结构体）。
-- **重绘契约**：状态变化只走事件/回调路径（`render` 内禁改状态）；若命中区或覆盖范围发生
-  增减（如高亮扩散），追加 `self.needs_full_render = true` 擦除旧像素（参照 Pagination /
-  DatePicker 的注释与做法）。
+- **伪类 `:hover` / `:pressed` / `:active`**：对 A 通道模板内的**内置组件**肯定生效（展开后就是内置件）；
+  对 B 通道自研组件的重放通路是否同样有效**待核实**（M22·B4③，若为内置专属则登记为缺口）。
+- **事件载荷约定**（`Event` 结构，`event.rs`）：当前值放 `value`（View 侧从 `event.value` 取，`Value` 支持
+  `as_str()` 等，亦可经 `Event::text()`）；列表型交互另填 `item_index`（落点索引）/ `source_index`（起拖原索引）/
+  `item_data`（显示文本）/ `item_data_any`（整行数据，回调参数可 downcast 回具体结构体）。
+- **交互能力自述**：覆写 `Widget::is_interactive() -> true`，`ScrollView` / `Tab` 等容器会据此把本组件
+  自动纳入命中集合（现由 `scrollview.rs` 消费）；纯展示组件保持默认 `false`，避免抢占子件点击。其余能力位
+  （`as_clickable` / `cursor_shape` / `hit_drag_item` / `dnd_*` 等）全有默认实现，按需覆写。
+- **重绘契约**：状态变化只走事件/回调路径（`render` 内禁改状态）；若命中区或覆盖范围发生增减（如高亮
+  扩散），追加 `self.needs_full_render = true` 擦除旧像素（参照 Pagination / DatePicker 的做法）。
 
-### 11.6 视图侧完整用法
+### 11.8 视图侧完整用法与命令式访问
 
 ```qml
-// demo.ui
-Led {
-    id: "net_led"
-    width: 24px
-    height: 24px
-    on: {{led_on}}
-    on-color: "#00e676"
-    @click: "toggle_led"
-}
+// assets/ui/ac/custom_component.ui（节选）——两通道共用一个模型字段 score
+ScoreCard { width: match_parent height: wrap_content title: "动态分数" score: {{score}} accent: #E6A23C }
+Gauge     { width: match_parent height: 84px          value: {{score}} max: 100     color: #67C23A }
+Gauge     { width: match_parent height: 84px          value: 66         max: 100     color: #F56C6C }
 ```
 
 ```rust
-// view/demo.rs
-#[view("demo.ui")]
-pub struct DemoView {
-    pub led_on: bool,    // #[view] 宏据此生成 get_field("led_on")，供 {{led_on}} 回推
+// huiyu-gui-example/src/view/custom_component.rs（节选）
+#[view("ui/ac/custom_component.ui")]
+pub struct CustomComponentDemo {
+    pub score: String,   // A 通道当形参实参透传、B 通道经 set_attr 重放，两路都跟着它变
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
-impl DemoView {
-    async fn on_create(&mut self) {
-        self.led_on = true;
-    }
+impl CustomComponentDemo {
+    async fn on_create(&mut self) { self.score = "72".to_string(); }
 
-    /// @click 路由到此；回调结束后框架自动把 led_on 最新值经 set_attr 推回 Led。
     #[callback]
-    async fn toggle_led(&mut self, _event: &Event) {
-        self.led_on = !self.led_on;
-    }
+    async fn score_up(&mut self) { /* … clamp 0..100 */ }
 }
 ```
 
-命令式访问（可选）：若希望不经绑定、由 Rust 侧直接驱动组件，给组件加 `pub id: String` 字段并
-覆写 `Widget::dsl_id` / `set_dsl_id`，即自动接入 `global_api::with_widget_by_id`（`id: "net_led"`
-命中，范式见 Tree / List / Canvas）。
+命令式访问（可选）：给组件加 `dsl: String` 字段并覆写 `Widget::dsl_id` / `set_dsl_id`（`create_widget`
+外壳会在 `id:` 存在时统一回填，**三通道免费享用**），即自动接入：
 
-### 11.7 编译与验证注意
+```rust
+// 命中后框架自动标脏，无需手动请求重绘
+global_api::with_widget_by_id::<GaugeWidget, _>("my_gauge", |g| { /* 读写 g */ });
+global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g| { /* … */ });
+```
 
-- `.ui` 文件在**编译期烤入**二进制：改了 `.ui` 而同轮未改该包任何 `.rs` 时，cargo 不会重编，
-  须 `cargo clean -p <包名>` 强制重烤。
+> **自定义组件的对外契约就是「使用处 `id` + `{{}}` 绑定」这两件**：`signal` / 方法级对外 API（QML 的
+> `function`/`signal` 语义）本期不做，已在 Roadmap M22「本期不做」登记。
+
+### 11.9 编译、验证与当前边界
+
+- `.ui` 文件在**编译期烤入**二进制（`#[view]` 生成 `include_str!`）：改了 `.ui` 而同轮未改该包任何 `.rs` 时，
+  cargo 不会重编，须 `cargo clean -p <包名>` 强制重烤。
 - DSL 双引号字符串**不支持转义引号**（`"[^"]*"` 正则解析），属性值内不得内嵌 `"`。
-- 验证顺序：`cargo build -p huiyu-gui-core` → 在 `huiyu-gui-example` 加样例页跑通显示/交互/绑定
-  三态 → 纯逻辑（属性解析、状态机）补单元测试。
+- **验证顺序**：`cargo build -p huiyu-gui-core` → `cargo test -p huiyu-gui-core`（含 catalog 一致性门禁）
+  → 在 `huiyu-gui-example` 加样例页跑通显示/交互/绑定三态 → 纯逻辑（属性解析、状态机）补单元测试。
+- 已有无头门禁计数：A 通道 12 测（模板命中实例化 / 形参两级查找 / 默认值兜底 / 两次展开 id 不相交 /
+  循环定义不死循环 / `Component` 块不进布局 / 未知 tag 告警 / 复合嵌套逐层展开等）、B 通道 6 测（注册命中
+  实例化 / `id:` 回填 / `hidden` 收口 / 内置拒覆盖 / 同名覆盖与双通道不串扰 / **`tick` 钩子由注册表驱动**）、
+  catalog 第二来源 3 测（⑥–⑧）、示例页 10 测（双通道 DSL 齐备 / 工厂与 catalog 可见 / 工厂自读静态初值 /
+  `set_attr` 重放三类值 / `tick` 相位推进与归一 / 水面顶点不溢出轮廓 / 默认色对齐参考面板 /
+  **工厂必须应用 layout 几何**）。
+- 实机验收（`tools/drive.ps1` 截图取证）：水波纹球在位、随 `score` 联动升降、形状与波动开关按钮生效；
+  波动关闭后经「最小化→还原」强制全量重绘帧，球体区域**像素级不变**（证明 B 通道组件在全量与增量
+  两条渲染路径下都被正常绘制）。
+- **当前未完成（写代码前先看这里，别把待验证项当已可用能力）**：
+
+| 项 | 状态 | 出处 |
+|----|------|------|
+| B 通道组件**自身**写 `@click` 的回投 | 待实机/集成验收（基座命中链无面向应用侧类型的通用分支）；由**内置组件**触发的 `{{}}` 绑定重放已实机取证 | Roadmap M22·B4① |
+| 伪类 `:hover` / `:pressed` / `:active` 对非内置组件是否生效 | 待核实 | Roadmap M22·B4③ |
+| `ScrollView { MyThing {} }` 等内容槽内自定义 tag 的可点可滚集成测 | 结构已覆盖，待实机 | Roadmap M22·A5 |
+| 设计器消费面（工具箱读 `custom_entries()`、属性面板按形参表出条目） | 未开始（只出数据不改交互） | Roadmap M22·C2 |
+| 跨文件的模板级联加载、组件库 crate 化与版本化、`signal`/方法级对外 API、属性继承与 `required property` 校验、命名空间前缀 | 本期不做（已登记） | Roadmap M22·边界 |
 
 ---
 
@@ -2979,6 +3204,26 @@ impl DemoView {
   多例（多边同时挂常驻层，现为全局单例）、自由定位/角落停靠（现仅四边贴靠）、半透明覆盖内容式
   停靠（现强制两层矩形不相交、走绝对坐标双发，覆盖态需改走 overlay 命中优先）；详见
   [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
+- **M19 · macOS 高分屏渲染性能（P1，进行中）**：已交付 N1（wgpu A/B）+ N4 `render_scale` +
+  T3①–⑥（渐变直填/免遮罩裁几何/文本两趟化/行带并行），1.0 档首帧 present 125.9→33.3ms；
+  平台策略拍板桌面恒 tiny-skia 软路径、`wgpu` 保持 opt-in；余 N5 现场取证、T3⑦ 移动端并行（需真机）、
+  T3⑧ 每带固定开销削减
+- **M20 · 设计区域对标 Qt Creator / Qt Designer（P2，P0+P1 已交付）**：画布编辑面体验优化——
+  速赢 **T1 撤销/重做接进 GUI**（工具条图标钮 + `@globalkeydown` Ctrl+Z/Y + 按态点亮）、
+  **T2 画布键盘**（Delete/Esc/Tab/Shift+Tab 循环选中，文本框获焦让位）、**T3 右键上下文菜单**
+  （复制/粘贴/删除/层序/包裹，声明式 `ContextMenu`）、**T4 组件库检索**（`@input` 即时过滤）
+  与编辑面核心 **S1 选中框 + 8 向把手**（装饰型 Overlay，不动预览渲染主路径）、
+  **S2 框选多选**（橡皮筋 + 同父兄弟成组 + 「(多选)」占位批量改属性）、
+  **S3 对齐/分布**（六向对齐 + 等距 + 同宽等高，纯函数几何 + 网格单轴吸附）九项全部交付，
+  常驻门禁 designer 94 / core 273 全绿含 D3 diff-free 无损往返；GUI 交互项按 M9 口径待实机确认。
+  **顺延下次**：R1 属性面板类型化（读 catalog 派生）、R2 增量刷新取代全量 rebuild、
+  R3 布局容器可视承载（spacer/margin）、R4 设计期/预览期语义澄清，及 B4 复合命令（批量操作
+  一次撤销）、跨视图/系统剪贴板、多选批量拖拽、对齐工具条垂直向四钮
+- **M21 · 编辑器界面对标 IntelliJ IDEA（P2，规划中）**：源码文本编辑面 E1–E11（查找替换条、
+  文档级撤销、命令面板、每标签独立编辑器实例、工具窗 Splitter 化等），与 M20 互补、本期未动工
+- **M22 · 自定义组件双通道（P1，类 QML）**：A 通道 DSL 声明式（A0–A4+A6）与 B 通道 Rust 源码式
+  （B0–B3+B5+B6 逐帧自绘钩子）均已闭环进常驻门禁，C1 catalog 第二来源、C3 文档与示例
+  （ScoreCard/Gauge/WaterRipple 三活样板实机取证）已交付；余 C2 设计器消费面与 B4①③ 两项待核实
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：
@@ -2997,6 +3242,7 @@ mdbook build site               # 静态产物 site/_build/，可托管任意静
 ## 13. 相关资源
 
 - 分组件文档目录：`huiyu-gui/documents/`（组件索引见本文 [§2 组件总索引](#2-组件总索引)；可检索站点见 [§12](#12-roadmap)）
+- 英文手册：[ReadMe-en.md](ReadMe-en.md)（精简版：简介 / 组件索引 / 快速开始 / DSL 语法 / 绑定 / 事件 / 布局 / 打包 / 自定义组件）
 - 内置示例：`assets/zoo.ui`、`assets/animation.ui`、`assets/login.ui`、`assets/course_list.ui` 等
 - 示例工程：`huiyu-gui-example/src/view/`
 - 权威源码：`huiyu-gui-core/src/component/widget/widget_trait.rs`（`create_widget`）、`huiyu-gui-core/src/event/event.rs`（`EventType`）

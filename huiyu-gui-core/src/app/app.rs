@@ -533,7 +533,7 @@ impl Application {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             // 光标闪烁独立于动画组件：只要存在聚焦的输入控件就驱动，
                             // 且其状态变化必须触发一次重绘，否则光标不会闪烁。
-                            let (has_loading, anim_events, cursor_changed) = {
+                            let (has_loading, anim_events, cursor_changed, tickable_changed) = {
                                 let mut registry = widget_registry.lock().unwrap();
                                 let has_focus = registry.has_focused_input();
                                 let cursor_changed = if has_focus {
@@ -543,17 +543,25 @@ impl Application {
                                 };
                                 // 快速检查：无动画组件时跳过动画遍历，避免 30fps 空转
                                 let has_anim = registry.has_animation_widgets();
-                                if has_focus || has_anim {
+                                // M22·B 通道：自报需要逐帧驱动的组件（如波纹类自绘件）同样需保活节拍。
+                                let has_tickable = registry.has_tickable_widgets();
+                                if has_focus || has_anim || has_tickable {
                                     timer_active = true;
                                 }
-                                if !has_anim {
-                                    (false, Vec::new(), cursor_changed)
+                                let (hl, ev) = if !has_anim {
+                                    (false, Vec::new())
                                 } else {
                                     let (hl, ev) = registry.tick_loading_widgets();
-                                    (hl, ev, cursor_changed)
-                                }
+                                    (hl, ev)
+                                };
+                                let tickable_changed = if has_tickable {
+                                    registry.tick_tickable_widgets()
+                                } else {
+                                    false
+                                };
+                                (hl, ev, cursor_changed, tickable_changed)
                             };
-                            if has_loading || cursor_changed || camera_painted {
+                            if has_loading || cursor_changed || tickable_changed || camera_painted {
                                 Self::render_dirty_window(windows, window_id).await;
                             }
                             // 处理 FrameAnimation 的 onTriggered 事件

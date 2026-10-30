@@ -109,9 +109,12 @@ impl CustomWidget for GaugeWidget {}   // 标记 trait：零必填方法，与 W
 ### 工厂与注册（时机：应用装配期 `configure()`，启动页解析之前）
 
 ```rust
-fn gauge_factory(c: &Component, _layout: &LayoutResult, _dpi: f32) -> Option<Box<dyn CustomWidget>> {
+fn gauge_factory(c: &Component, layout: &LayoutResult, _dpi: f32) -> Option<Box<dyn CustomWidget>> {
     // 自读「静态属性」初值（B3 辅助，返回 Option，未写返回 None）：
     let mut g = GaugeWidget::default();
+    // ⚠️ 几何必须工厂自己从 layout 应用（框架外壳不设）：否则组件停在 (0,0) 零尺寸、实机看不见
+    g.set_position(layout.x, layout.y);
+    g.set_size(layout.width, layout.height);
     g.value = get_attr_float(c, "value").unwrap_or(0.0);
     g.max   = get_attr_float(c, "max").unwrap_or(100.0);
     if let Some(col) = get_attr_color(c, "color") { g.bar_color = col; }
@@ -124,11 +127,34 @@ register_custom_widget("Gauge", gauge_factory);                // 注册；同�
 
 - 工厂签名 `fn(&Component, &LayoutResult, f32) -> Option<Box<dyn CustomWidget>>`；经 trait upcasting
   直接进 `WidgetPtr` 管线，与内置组件同形态。
+- **几何不在免费项内**：`create_widget` 外壳只收口 `hidden` 与 `set_dsl_id`，**不调 `set_position`/`set_size`**；
+  内置臂在各自构造函数里吃 `layout`，B 通道工厂必须同样自取（已上无头门禁钉死）。
 - **外壳语义免费生效**（`create_widget` 统一收口，早于/后于 `_` 分支）：`hidden: true` 整子树不创建；
   使用处 `id` 自动回填 `set_dsl_id`。
 - 属性读取辅助全集：`get_attr_string / get_attr_float / get_attr_bool / get_attr_color /
   get_attr_color_style / get_attr_url`（`core::ui::custom_widget` 门面再导出）。
 - 事件（`@click` 等回投 `Clickable`）与其余能力位覆写的端到端实机核实仍在推进（Roadmap M22·B4）。
+
+### 逐帧自绘动画：`wants_tick` + `tick`
+
+B 通道组件拿 ~30fps 节拍的唯一正规通道（不改 core 任何 `match` 臂、不自建定时器）：
+
+```rust
+// 活样板 `WaterRippleWidget`（水波纹进度球）：tick 返回 true 即被自动标脏重绘
+fn wants_tick(&self) -> bool { self.wave_speed.abs() > f32::EPSILON }
+fn tick(&mut self, now_ms: u64) -> bool {
+    if self.wave_speed.abs() <= f32::EPSILON { return false; }
+    let prev = std::mem::replace(&mut self.last_ms, now_ms);
+    if prev == 0 { return true; }                       // 首帧只记基准
+    let dt = now_ms.saturating_sub(prev) as f32 / 1000.0;
+    self.phase = (self.phase + dt * self.wave_speed).rem_euclid(std::f32::consts::TAU);
+    true                                                 // 状态变了 → 标脏 → 本帧重画
+}
+```
+
+三条语义（易踩）：① `wants_tick` **只在组件入注册表时被问一次**，故静止初值要取非 0、静止与否由
+`tick` 自己短接（运行期把速度从 0 改回非 0 **不会**重新入表）；② `tick` 由框架 `LoadingTick`（~30fps）
+驱动，Web 平台空闲保活标志已并入该判定；③ `now_ms` 是真实毫秒时间戳，**按时间差算增量**，掉帧不失真。
 
 ## 冲突规则与告警
 
@@ -163,5 +189,14 @@ total_registered_count();  // 内置静态 + 注册表；registered_count() 保�
 - 启动中心 →「自定义组件」页（`custom_component.ui`）：A 通道 `ScoreCard` 双实例（一个吃运行期绑定
   实参、一个全默认）与 B 通道 `Gauge` 双实例（一个 `value: {{score}}` 绑定重放、一个静态自读）同屏，
   ±10 按钮同时驱动两侧。
-- 无头门禁：`huiyu-gui-core` `ui::component_registry`（12 测）/ `ui::custom_widget`（5 测）/
-  `catalog`（3 测）；`huiyu-gui-example` `view::custom_component`（2 测）。
+- **B 通道第二例 `WaterRipple`（水波纹进度球）**：同页第三列，圆形/方形两档，属性名对齐设计器属性
+  面板九栏（`progress` / `shape` / `wave-density` / `background-color` / `water-height` / `border-width` /
+  `font-color` / `border-color` / `unfilled-color`，另有 `font-size` / `wave-speed` / `wave-phase` / `text`）。
+  它覆写 `tick` 驱动水面持续流动，并同时验证工厂自读初值、`set_attr` 重放数值/枚举/颜色三类绑定。
+  注：`Render` 只有矩形裁剪，圆形内水面靠「逐列解析求交」折返成填充带（见 `wave_band_points`）。
+- 无头门禁：`huiyu-gui-core` `ui::component_registry`（12 测）/ `ui::custom_widget`（6 测，含 `tick` 钩子
+  由注册表驱动）/ `catalog`（3 测）；`huiyu-gui-example` `view::custom_component`（10 测，含「工厂必须
+  应用 layout 几何」与默认色对齐参考面板）。
+- 实机取证（`tools/drive.ps1` 截图）：水波纹球在位、随 `score` 联动升降、形状/波动开关按钮生效；
+  波动关闭后经「最小化→还原」强制全量重绘帧，球体区域像素级不变（B 通道在全量与增量两条渲染
+  路径下均正常绘制）。

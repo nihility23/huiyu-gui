@@ -19,11 +19,16 @@
 
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::component::widget::widget_trait::{widget_common_attr, Widget};
-use huiyu_gui::core::theme::Color;
+use huiyu_gui::core::theme::{get_theme, Color};
+use huiyu_gui::core::ui::builder::parse_color;
 use huiyu_gui::core::ui::custom_widget::{
-    describe_custom_widget, get_attr_color, get_attr_float, register_custom_widget, CustomWidget,
+    describe_custom_widget, get_attr_color, get_attr_float, get_attr_string, register_custom_widget,
+    CustomWidget,
 };
 use huiyu_gui::huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui::huiyu_gui_graphics::basic_shape::circle::Circle;
+use huiyu_gui::huiyu_gui_graphics::basic_shape::point::Point;
+use huiyu_gui::huiyu_gui_graphics::basic_shape::polygon::Polygon;
 use huiyu_gui::huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui::huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui::huiyu_gui_graphics::render::Render;
@@ -37,9 +42,13 @@ use huiyu_gui::huiyu_gui_macros::view;
 /// 自定义组件演示视图模型（字段全 String，`#[view]` 宏支持基元/String）。
 #[view("ui/ac/custom_component.ui")]
 pub struct CustomComponentDemo {
-    /// 演示分数（0..100）：A 通道 ScoreCard 的 `score` 形参实参与 B 通道 Gauge 的
-    /// `value` 属性共同绑定这一个字段。
+    /// 演示分数（0..100）：A 通道 ScoreCard 的 `score` 形参实参、B 通道 Gauge 的
+    /// `value` 与水波纹的 `progress` 共同绑定这一个字段。
     pub score: String,
+    /// 水波纹外形（"circle" / "square"）：验证**非数值属性**的运行期绑定重放。
+    pub shape: String,
+    /// 水波纹角速度（弧度/秒，"0" = 静止）：验证动画开关也能经 set_attr 下发。
+    pub speed: String,
 }
 
 /// 把 "37" / "37px" 之类的绑定回投值解析为数值。
@@ -193,8 +202,16 @@ impl Widget for GaugeWidget {
 impl CustomWidget for GaugeWidget {}
 
 /// B 通道工厂：自读静态属性初值（B3 辅助），运行期绑定属性由 `set_attr` 重放补齐。
-fn gauge_factory(component: &Component, _layout: &LayoutResult, _dpi: f32) -> Option<Box<dyn CustomWidget>> {
+///
+/// **几何必须由工厂自己从 `layout` 应用**：`create_widget` 外壳不设几何，内置臂在各自
+/// 构造函数里吃 `layout`，B 通道工厂同理必须自己 `set_position/set_size`，否则组件
+/// 会留在 (0,0) 零尺寸（ReadMe §11.3 铁律）。
+fn gauge_factory(component: &Component, layout: &LayoutResult, _dpi: f32) -> Option<Box<dyn CustomWidget>> {
     let mut gauge = GaugeWidget::default();
+    gauge.x = layout.x;
+    gauge.y = layout.y;
+    gauge.width = layout.width;
+    gauge.height = layout.height;
     gauge.value = get_attr_float(component, "value").unwrap_or(0.0);
     gauge.max = get_attr_float(component, "max").unwrap_or(100.0);
     if let Some(c) = get_attr_color(component, "color") {
@@ -203,12 +220,430 @@ fn gauge_factory(component: &Component, _layout: &LayoutResult, _dpi: f32) -> Op
     Some(Box::new(gauge))
 }
 
-/// 注册 B 通道 Gauge 组件（在 `lib.rs::configure()` 应用装配期调用一次即可）。
+/// 填充圆（本地极简绘制助手：B 通道组件不依赖 core 内部私有绘制函数）。
+fn fill_circle(render: &mut dyn Render, cx: f32, cy: f32, r: f32, color: Color) {
+    render.draw_shape(Shape::Circle(ShapeAttr(
+        Circle::new(cx, cy, r),
+        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color))),
+    )));
+}
+
+/// 填充直角矩形。
+fn fill_rect(render: &mut dyn Render, x: f32, y: f32, w: f32, h: f32, color: Color) {
+    render.draw_shape(Shape::Rectangle(ShapeAttr(
+        Rectangle::new(x as i32, y as i32, w as i32, h as i32),
+        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color))),
+    )));
+}
+
+/// 水波纹组件的静态属性清单（供 catalog 第二来源 C1 与设计器属性面板消费）。
+///
+/// 前九项对齐设计器参考面板的九栏：进度 / 形状 / 水波的密度 / 背景颜色 / 水的高度 /
+/// 边框宽度 / 字体颜色 / 边框颜色 / 未填充颜色；后四项是微调与文本覆写。
+pub const WATER_RIPPLE_ATTRS: &[&str] = &[
+    "progress",        // 进度 0..100：决定水位（水面基准线在轮廓内的相对高度）
+    "shape",           // 外形："circle"（默认）/ "square"
+    "wave-density",    // 水波的密度：一波跨度内包含的完整周期数
+    "background-color",// 背景颜色 = 水体颜色（参考面板的青色）
+    "water-height",    // 水的高度 = 波峰振幅（px）
+    "border-width",    // 边框宽度（px）
+    "font-color",      // 字体颜色（参考面板的白色）
+    "border-color",    // 边框颜色（参考面板的绿色）
+    "unfilled-color",  // 未填充颜色 = 水面之上露出的底色（参考面板的淡紫）
+    "font-size",       // 0 = 按内径自适应
+    "wave-speed",      // 波动角速度（弧度/秒，0 = 静止）
+    "wave-phase",      // 初相位（弧度）
+    "text",            // 覆写中心文本；缺省显示 "{progress}%"
+];
+
+/// 外形档位：圆形 / 方形。
+///
+/// 方形档刻意做**直角**：圆角方需要路径裁剪，而 [`Render`] 只提供矩形裁剪；
+/// 圆形的水面则靠 [`WaveClip`] 的逐列解析求交贴合轮廓（见 [`wave_band_points`]）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaveShape {
+    Circle,
+    Square,
+}
+
+/// 水面可填充区轮廓：以解析式给出「任一 x 处的轮廓顶/底」，供逐列求交。
+enum WaveClip {
+    Circle { cx: f32, cy: f32, r: f32 },
+    Rect { x: f32, y: f32, w: f32, h: f32 },
+}
+
+impl WaveClip {
+    fn left(&self) -> f32 {
+        match *self {
+            WaveClip::Circle { cx, r, .. } => cx - r,
+            WaveClip::Rect { x, .. } => x,
+        }
+    }
+    fn right(&self) -> f32 {
+        match *self {
+            WaveClip::Circle { cx, r, .. } => cx + r,
+            WaveClip::Rect { x, w, .. } => x + w,
+        }
+    }
+    fn top(&self) -> f32 {
+        match *self {
+            WaveClip::Circle { cy, r, .. } => cy - r,
+            WaveClip::Rect { y, .. } => y,
+        }
+    }
+    fn bottom(&self) -> f32 {
+        match *self {
+            WaveClip::Circle { cy, r, .. } => cy + r,
+            WaveClip::Rect { y, h, .. } => y + h,
+        }
+    }
+    /// 轮廓在 `x` 处的上沿（圆按弦高解析求得，方形恒为顶边）。
+    fn top_at(&self, x: f32) -> f32 {
+        match *self {
+            WaveClip::Circle { cx, cy, r } => {
+                let d = (x - cx).clamp(-r, r);
+                cy - (r * r - d * d).max(0.0).sqrt()
+            }
+            WaveClip::Rect { y, .. } => y,
+        }
+    }
+    /// 轮廓在 `x` 处的下沿。
+    fn bottom_at(&self, x: f32) -> f32 {
+        match *self {
+            WaveClip::Circle { cx, cy, r } => {
+                let d = (x - cx).clamp(-r, r);
+                cy + (r * r - d * d).max(0.0).sqrt()
+            }
+            WaveClip::Rect { y, h, .. } => y + h,
+        }
+    }
+}
+
+/// 颜色属性读取双兜底：[`get_attr_color`] 只认已归一的 `AttrValue::Color`，而运行期绑定
+/// 重放（[`Widget::set_attr`]）与命名色写法只给得出字符串，故再经全仓库唯一实现
+/// [`parse_color`] 兜一道（工厂侧与 set_attr 侧同一口径，铁律见 ReadMe §11.3）。
+fn attr_color(component: &Component, name: &str) -> Option<Color> {
+    get_attr_color(component, name)
+        .or_else(|| get_attr_string(component, name).and_then(|s| parse_color(&s)))
+}
+
+/// 逐采样列解析求交，产出「上沿 = 波面（被轮廓顶夹住）、下沿 = 轮廓底」的带状多边形顶点。
+///
+/// 为何不走裁剪：`Render` 只有矩形裁剪，圆形容器里的水面用矩形裁剪会溢出到四角；
+/// 逐列 `top = clamp(波面 y, 轮廓顶, 轮廓底)` 等效路径裁剪，且正走顶边、反走底边折返
+/// 成一条不自交的闭合带，填充规则无需奇偶即可得到正确水体。
+fn wave_band_points(clip: &WaveClip, level: f32, phase: f32, amp: f32, density: f32) -> Vec<Point> {
+    let left = clip.left();
+    let right = clip.right();
+    let span = (right - left).max(1.0);
+    let steps = (span as usize).clamp(8, 180);
+    // 水面基准线：按 progress 把轮廓高度线性切成「已填充 / 未填充」两段。
+    let base = clip.bottom() - (clip.bottom() - clip.top()) * level.clamp(0.0, 1.0);
+    let mut band: Vec<Point> = Vec::with_capacity((steps + 1) * 2);
+    let mut bottoms: Vec<Point> = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let x = left + span * i as f32 / steps as f32;
+        let theta = phase + std::f32::consts::TAU * density * (x - left) / span;
+        let surface = base + amp * theta.sin();
+        let top = surface.clamp(clip.top_at(x), clip.bottom_at(x));
+        let px = x.round() as i32;
+        band.push(Point::new(px, top.round() as i32));
+        bottoms.push(Point::new(px, clip.bottom_at(x).round() as i32));
+    }
+    band.extend(bottoms.into_iter().rev());
+    band
+}
+
+/// 画一层水体（半透明的后层波与实色的主水体共用本函数，靠 phase/amp 差值做出交错层次）。
+fn draw_wave(render: &mut dyn Render, clip: &WaveClip, level: f32, phase: f32, amp: f32, density: f32, color: Color) {
+    let points = wave_band_points(clip, level, phase, amp, density);
+    if points.len() < 6 {
+        return;
+    }
+    render.draw_shape(Shape::Polygon(ShapeAttr(
+        Polygon { points, even_odd: false },
+        DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color))),
+    )));
+}
+
+/// B 通道示例组件二：**水波纹进度球**（圆形/方形 + 双层流动波 + 中心百分比）。
+///
+/// 与 [`GaugeWidget`] 同为「只覆写 `Widget` 必填面」的最小实现，另多覆写两项：
+/// - [`Widget::wants_tick`] + [`Widget::tick`]：向框架申领 ~30fps 逐帧节拍（M22·B 通道新增钩子），
+///   `tick` 返回 `true` 即被自动标脏重绘——水波纹的流动因此完全不碰 core 任何 match 臂；
+/// - 13 个属性的**双路径**：构建期工厂自读初值 + 运行期 `set_attr` 绑定重放，两处都接。
+pub struct WaterRippleWidget {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    /// 进度 0..100 → 水位
+    progress: f32,
+    shape: WaveShape,
+    /// 水波的密度：一波跨度内的完整周期数
+    wave_density: f32,
+    /// 背景颜色（水体色）
+    water_color: Color,
+    /// 水的高度（波峰振幅 px）
+    wave_amplitude: f32,
+    border_width: f32,
+    font_color: Color,
+    border_color: Color,
+    unfilled_color: Color,
+    /// 0 = 按内径自适应
+    font_size: f32,
+    /// 波动角速度（弧度/秒）；0 = 静止
+    wave_speed: f32,
+    /// 当前相位（弧度，`tick` 递进、渲染取用）
+    phase: f32,
+    /// 上一帧时间戳（毫秒）；0 = 尚未取得基准
+    last_ms: u64,
+    /// 中心文本覆写；None = 显示 `{progress}%`
+    text: Option<String>,
+    dsl: String,
+}
+
+impl Default for WaterRippleWidget {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            progress: 0.0,
+            shape: WaveShape::Circle,
+            wave_density: 2.0,
+            // 默认色即参考面板红框那几档：青水 / 淡紫未填充 / 绿边框 / 白字
+            water_color: Color::rgb(165, 242, 243),
+            wave_amplitude: 8.0,
+            border_width: 6.0,
+            font_color: Color::rgb(255, 255, 255),
+            border_color: Color::rgb(0, 224, 90),
+            unfilled_color: Color::rgb(170, 160, 245),
+            font_size: 0.0,
+            wave_speed: 1.6,
+            phase: 0.0,
+            last_ms: 0,
+            text: None,
+            dsl: String::new(),
+        }
+    }
+}
+
+impl Widget for WaterRippleWidget {
+    fn render(&self, render: &mut dyn Render) {
+        if self.width < 2.0 || self.height < 2.0 {
+            return;
+        }
+        // 球体取正方形内切：以短边为直径、在自身矩形内居中（宽高不等时不拉伸变形）。
+        let side = self.width.min(self.height);
+        let cx = self.x + self.width / 2.0;
+        let cy = self.y + self.height / 2.0;
+        let outer = side / 2.0;
+        let bw = self.border_width.clamp(0.0, (outer - 2.0).max(0.0));
+        let inner = (outer - bw).max(1.0);
+
+        // 1. 外圈整块铺边框色（边框宽度 = 外圈与内圈的半径差，故不必描边）
+        match self.shape {
+            WaveShape::Circle => fill_circle(render, cx, cy, outer, self.border_color),
+            WaveShape::Square => fill_rect(render, cx - outer, cy - outer, outer * 2.0, outer * 2.0, self.border_color),
+        }
+
+        // 2. 内圈铺未填充色（水面之上露出的那截底色）
+        let clip = match self.shape {
+            WaveShape::Circle => {
+                fill_circle(render, cx, cy, inner, self.unfilled_color);
+                WaveClip::Circle { cx, cy, r: inner }
+            }
+            WaveShape::Square => {
+                fill_rect(render, cx - inner, cy - inner, inner * 2.0, inner * 2.0, self.unfilled_color);
+                WaveClip::Rect { x: cx - inner, y: cy - inner, w: inner * 2.0, h: inner * 2.0 }
+            }
+        };
+
+        // 3. 后层波：半透明 + 相位错开半周期 + 振幅略小 + 水位略高 → 与主水体交错出层次
+        let level = (self.progress / 100.0).clamp(0.0, 1.0);
+        let ghost = Color {
+            red: self.water_color.red,
+            green: self.water_color.green,
+            blue: self.water_color.blue,
+            alpha: (self.water_color.alpha as u16 * 45 / 100) as u8,
+        };
+        draw_wave(render, &clip, level + (1.0 - level) * 0.06, self.phase + std::f32::consts::PI, self.wave_amplitude * 0.8, self.wave_density, ghost);
+
+        // 4. 主水体（背景颜色）
+        draw_wave(render, &clip, level, self.phase, self.wave_amplitude, self.wave_density, self.water_color);
+
+        // 5. 中心文本：Text 的 x/y 是**左上角**，故按实测字宽/字号回退半个尺寸再居中（同 Label 范式）
+        let label = self.text.clone().unwrap_or_else(|| format!("{:.0}%", self.progress));
+        let fs = if self.font_size > 0.0 { self.font_size } else { inner * 0.42 };
+        let tw = render.get_text_width(&label, fs);
+        let text = Text::new((cx - tw / 2.0) as i32, (cy - fs / 2.0) as i32, label)
+            .with_font(Font::new(get_theme().font_family.clone(), fs));
+        render.draw_shape(Shape::Text(ShapeAttr(
+            text,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.font_color))),
+        )));
+    }
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    /// 运行期 `{{}}` 绑定重放：kebab-case 与 camelCase 两种写法都收（与内置组件属性名容忍度一致）。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "progress" => self.progress = parse_number(value).clamp(0.0, 100.0),
+            "shape" => {
+                let v = value.trim().to_ascii_lowercase();
+                self.shape = if matches!(v.as_str(), "square" | "rect" | "rectangle" | "方形") {
+                    WaveShape::Square
+                } else {
+                    WaveShape::Circle
+                };
+            }
+            "wave-density" | "waveDensity" | "density" => self.wave_density = parse_number(value).clamp(0.25, 8.0),
+            // 背景颜色 = 水体色（命名色与 #rgb/#rrggbb 都接受）
+            "background-color" | "backgroundColor" | "water-color" | "waterColor" => {
+                if let Some(c) = parse_color(value) {
+                    self.water_color = c;
+                }
+            }
+            "water-height" | "waterHeight" | "wave-amplitude" | "waveAmplitude" => {
+                self.wave_amplitude = parse_number(value).clamp(0.0, 40.0)
+            }
+            "border-width" | "borderWidth" => self.border_width = parse_number(value).clamp(0.0, 40.0),
+            "font-color" | "fontColor" => {
+                if let Some(c) = parse_color(value) {
+                    self.font_color = c;
+                }
+            }
+            "border-color" | "borderColor" => {
+                if let Some(c) = parse_color(value) {
+                    self.border_color = c;
+                }
+            }
+            "unfilled-color" | "unfilledColor" => {
+                if let Some(c) = parse_color(value) {
+                    self.unfilled_color = c;
+                }
+            }
+            "font-size" | "fontSize" => self.font_size = parse_number(value).max(0.0),
+            "wave-speed" | "waveSpeed" => self.wave_speed = parse_number(value).clamp(-6.0, 6.0),
+            "wave-phase" | "wavePhase" => self.phase = parse_number(value).rem_euclid(std::f32::consts::TAU),
+            "text" => self.text = if value.trim().is_empty() { None } else { Some(value.to_string()) },
+            // 未识别属性回落公共几何兜底（与 Gauge 同一处理）。
+            _ => widget_common_attr(self, attr_name, value),
+        }
+    }
+
+    /// 申领逐帧节拍：只有确实要动（角速度非 0）时才入注册表的 ticking 集合，
+    /// 静止页面不留空转开销。注意本方法在**组件入表时被问一次**，
+    /// 运行期把速度从 0 改回非 0 不会重新入表——故工厂侧默认速度取非 0。
+    fn wants_tick(&self) -> bool {
+        self.wave_speed.abs() > f32::EPSILON
+    }
+
+    /// 按真实时间差推进相位（与 `LoadingTick` 的 ~30fps 疏密无关，掉帧不失真）。
+    fn tick(&mut self, now_ms: u64) -> bool {
+        if self.wave_speed.abs() <= f32::EPSILON {
+            return false;
+        }
+        let prev = std::mem::replace(&mut self.last_ms, now_ms);
+        if prev == 0 {
+            // 首帧只记基准，不动相位（避免用 epoch 时间差算出一个巨大的 dt）。
+            return true;
+        }
+        let dt = now_ms.saturating_sub(prev) as f32 / 1000.0;
+        self.phase = (self.phase + dt * self.wave_speed).rem_euclid(std::f32::consts::TAU);
+        true
+    }
+
+    fn dsl_id(&self) -> &str {
+        &self.dsl
+    }
+
+    fn set_dsl_id(&mut self, id: &str) {
+        self.dsl = id.to_string();
+    }
+}
+
+/// 标记 trait：声明为 M22·B 通道自定义组件。
+impl CustomWidget for WaterRippleWidget {}
+
+/// B 通道工厂：构建期自读 13 个静态属性初值（运行期绑定属性由 `set_attr` 重放补齐）。
+fn water_ripple_factory(
+    component: &Component,
+    layout: &LayoutResult,
+    _dpi: f32,
+) -> Option<Box<dyn CustomWidget>> {
+    let mut ripple = WaterRippleWidget::default();
+    ripple.x = layout.x;
+    ripple.y = layout.y;
+    ripple.width = layout.width;
+    ripple.height = layout.height;
+    ripple.progress = get_attr_float(component, "progress").unwrap_or(0.0).clamp(0.0, 100.0);
+    if let Some(s) = get_attr_string(component, "shape") {
+        let v = s.trim().to_ascii_lowercase();
+        ripple.shape = if matches!(v.as_str(), "square" | "rect" | "rectangle" | "方形") {
+            WaveShape::Square
+        } else {
+            WaveShape::Circle
+        };
+    }
+    ripple.wave_density = get_attr_float(component, "wave-density").unwrap_or(2.0).clamp(0.25, 8.0);
+    if let Some(c) = attr_color(component, "background-color") {
+        ripple.water_color = c;
+    }
+    ripple.wave_amplitude = get_attr_float(component, "water-height").unwrap_or(8.0).clamp(0.0, 40.0);
+    ripple.border_width = get_attr_float(component, "border-width").unwrap_or(6.0).clamp(0.0, 40.0);
+    if let Some(c) = attr_color(component, "font-color") {
+        ripple.font_color = c;
+    }
+    if let Some(c) = attr_color(component, "border-color") {
+        ripple.border_color = c;
+    }
+    if let Some(c) = attr_color(component, "unfilled-color") {
+        ripple.unfilled_color = c;
+    }
+    ripple.font_size = get_attr_float(component, "font-size").unwrap_or(0.0).max(0.0);
+    ripple.wave_speed = get_attr_float(component, "wave-speed").unwrap_or(1.6).clamp(-6.0, 6.0);
+    ripple.phase = get_attr_float(component, "wave-phase").unwrap_or(0.0).rem_euclid(std::f32::consts::TAU);
+    ripple.text = get_attr_string(component, "text").filter(|s| !s.trim().is_empty());
+    Some(Box::new(ripple))
+}
+
+/// 注册 B 通道自定义组件（在 `lib.rs::configure()` 应用装配期调用一次即可）。
 ///
 /// [`describe_custom_widget`] 声明属性元数据，使其经 catalog 第二来源（C1）进入设计器目录。
 pub fn register() {
     describe_custom_widget("Gauge", &["value", "max", "color"]);
     register_custom_widget("Gauge", gauge_factory);
+
+    describe_custom_widget("WaterRipple", WATER_RIPPLE_ATTRS);
+    register_custom_widget("WaterRipple", water_ripple_factory);
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -219,9 +654,14 @@ impl CustomComponentDemo {
         global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
     }
 
-    /// 视图创建：初始化演示分数。
+    /// 视图创建：初始化演示分数与水波纹外形/速度。
+    ///
+    /// 速度初值必须非 0：`Widget::wants_tick` 只在组件入表时被问一次，静态写 0 会使本实例
+    /// 不进 ticking 集合，运行期再把 `speed` 改回非 0 也无法复活驱动（框架既定语义、已记文档）。
     async fn on_create(&mut self) {
         self.score = "72".to_string();
+        self.shape = "circle".to_string();
+        self.speed = "1.6".to_string();
     }
 
     /// score +10（clamp 0..100）。
@@ -241,6 +681,26 @@ impl CustomComponentDemo {
     async fn score_reset(&mut self) {
         self.score = "72".to_string();
     }
+
+    /// 圆形 ⇄ 方形：验证**非数值属性**的运行期绑定重放（同一条链把值送到 set_attr）。
+    #[callback]
+    async fn toggle_shape(&mut self) {
+        self.shape = if self.shape.trim().eq_ignore_ascii_case("square") {
+            "circle".to_string()
+        } else {
+            "square".to_string()
+        };
+    }
+
+    /// 波动开/关：验证「动画开关」也能经 set_attr 下发（组件留在 ticking 集合内，tick 自行短接）。
+    #[callback]
+    async fn toggle_wave(&mut self) {
+        self.speed = if parse_number(&self.speed).abs() > f32::EPSILON {
+            "0".to_string()
+        } else {
+            "1.6".to_string()
+        };
+    }
 }
 
 impl CustomComponentDemo {
@@ -256,10 +716,12 @@ fn clamped(v: f32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::register;
+    use super::*;
     use huiyu_gui::core::catalog::{entry, CatalogSource};
     use huiyu_gui::core::common::global_api;
     use huiyu_gui::core::ui::is_registered_custom_widget;
+    use huiyu_gui::huiyu_gui_ui::tree::locate::locate;
+    use huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout;
 
     /// 门禁①：视图注册可用，DSL 同时含 A 通道定义块/使用处与 B 通道 tag、回调齐备。
     #[test]
@@ -274,8 +736,17 @@ mod tests {
         // B 通道：Gauge tag 两实例（一绑定一静态）
         assert!(ui.contains("Gauge {"), "missing B-channel Gauge usage");
         assert!(ui.contains("value: {{score}}"), "missing Gauge value binding");
+        // B 通道第二例：水波纹（一个走绑定、一个全静态）+ 九项参考属性齐备
+        assert!(ui.contains("WaterRipple {"), "missing B-channel WaterRipple usage");
+        assert!(ui.contains("progress: {{score}}"), "missing WaterRipple progress binding");
+        for a in [
+            "wave-density", "background-color", "water-height", "border-width", "font-color",
+            "border-color", "unfilled-color", "shape: {{shape}}", "wave-speed: {{speed}}",
+        ] {
+            assert!(ui.contains(a), "missing WaterRipple attr {a}");
+        }
         // 回调齐备
-        for h in ["score_up", "score_down", "score_reset", "goto_examples_home"] {
+        for h in ["score_up", "score_down", "score_reset", "goto_examples_home", "toggle_shape", "toggle_wave"] {
             assert!(ui.contains(h), "missing callback {h}");
         }
         // 根为 VLayout（原地导航约定）
@@ -290,5 +761,183 @@ mod tests {
         let e = entry("Gauge").expect("Gauge 应进 catalog 第二来源");
         assert_eq!(e.source, CatalogSource::CustomWidget);
         assert!(e.attrs.contains(&"value".to_string()) && e.attrs.contains(&"max".to_string()));
+    }
+
+    /// 门禁③：WaterRipple 同样进工厂表与 catalog，且参考面板那九项属性对外可见。
+    #[test]
+    fn water_ripple_registers_into_factory_and_catalog() {
+        register();
+        assert!(is_registered_custom_widget("WaterRipple"), "WaterRipple 工厂应注册命中");
+        let e = entry("WaterRipple").expect("WaterRipple 应进 catalog 第二来源");
+        assert_eq!(e.source, CatalogSource::CustomWidget);
+        for a in [
+            "progress",
+            "shape",
+            "wave-density",
+            "background-color",
+            "water-height",
+            "border-width",
+            "font-color",
+            "border-color",
+            "unfilled-color",
+        ] {
+            assert!(e.attrs.contains(&a.to_string()), "catalog 属性表应含 '{a}'（参考面板九栏）");
+        }
+    }
+
+    /// 门禁④（双路径之①）：工厂经 get_attr_* 自读静态初值（框架不做兜底）。
+    #[test]
+    fn water_ripple_factory_self_reads_static_attrs() {
+        register();
+        let comps = parse_layout(
+            r#"WaterRipple { id: "wr1"; progress: 45; shape: "square"; wave-density: 3;
+               background-color: #FF0000; water-height: 12px; border-width: 7px;
+               border-color: "green"; font-color: "white"; unfilled-color: #AAA0F5; text: "hi" }"#,
+        );
+        assert!(!comps.is_empty(), "DSL 应能解析 WaterRipple 节点");
+        let layouts = locate(&comps);
+        let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("WaterRipple 应被 B 通道工厂命中创建");
+        let w = ptr.lock().unwrap();
+        let ripple = w
+            .as_any()
+            .downcast_ref::<WaterRippleWidget>()
+            .expect("应可 downcast 回实现类型");
+        assert_eq!(w.dsl_id(), "wr1", "外壳应统一回填 DSL id");
+        assert_eq!(ripple.progress, 45.0);
+        assert_eq!(ripple.shape, WaveShape::Square, "shape 静态属性应由工厂自读");
+        assert_eq!(ripple.wave_density, 3.0);
+        assert_eq!(ripple.water_color, Color::rgb(255, 0, 0));
+        assert_eq!(ripple.wave_amplitude, 12.0, "water-height 应作为波峰振幅读入");
+        assert_eq!(ripple.border_width, 7.0);
+        // 命名色与 #rrggbb 两轨都能吃到（attr_color 双兜底：#FF0000 走 Color、"green" 走 String→parse_color）
+        assert_eq!(ripple.border_color, Color::rgb(0, 255, 0));
+        assert_eq!(ripple.font_color, Color::rgb(255, 255, 255));
+        assert_eq!(ripple.unfilled_color, Color::rgb(170, 160, 245));
+        assert_eq!(ripple.text.as_deref(), Some("hi"));
+    }
+
+    /// 门禁⑤（双路径之② / B4 绑定重放）：`set_attr` 能重放数值/枚举/颜色三类属性。
+    #[test]
+    fn water_ripple_set_attr_replays_runtime_bindings() {
+        let mut w = WaterRippleWidget::default();
+        w.set_attr("progress", "{{score}}"); // 非法值 → clamp 到 0，不应崩
+        assert_eq!(w.progress, 0.0);
+        w.set_attr("progress", "150");
+        assert_eq!(w.progress, 100.0, "progress 应 clamp 到 0..100");
+        w.set_attr("shape", "square");
+        assert_eq!(w.shape, WaveShape::Square, "非数值属性也应经 set_attr 重放");
+        w.set_attr("shape", "circle");
+        assert_eq!(w.shape, WaveShape::Circle);
+        w.set_attr("background-color", "#00E05A");
+        assert_eq!(w.water_color, Color::rgb(0, 224, 90));
+        w.set_attr("font-color", "white");
+        assert_eq!(w.font_color, Color::rgb(255, 255, 255), "命名色应经 parse_color 兜底命中");
+        // kebab 与 camel 双写法同效
+        w.set_attr("borderWidth", "9px");
+        assert_eq!(w.border_width, 9.0);
+        // 未识别属性不报错（回落 widget_common_attr）
+        w.set_attr("width", "120px");
+        assert_eq!(w.get_size().0, 120.0);
+    }
+
+    /// 门禁⑥（B 通道逐帧驱动钩子的应用侧语义）：速度递相位、首帧只记基准、速度 0 短接。
+    #[test]
+    fn water_ripple_tick_drives_wave_phase() {
+        let mut w = WaterRippleWidget::default();
+        assert!(w.wants_tick(), "默认角速度非 0 应申领逐帧驱动");
+        assert!(w.tick(1_000), "首帧返回 true（仅建立基准）");
+        assert_eq!(w.phase, 0.0, "首帧不应拿 epoch 时间差算出巨大 dt");
+        assert!(w.tick(1_500), "后续帧状态已变 → true（注册表据此自动标脏重绘）");
+        assert!((w.phase - 0.8).abs() < 1e-4, "dt=0.5s × ω=1.6 → phase 应为 0.8，实获 {}", w.phase);
+        // 波动开关：经 set_attr 下发速度 0 后 tick 短接，不再报变化（组件仍在 ticking 集合里）
+        w.set_attr("wave-speed", "0");
+        assert!(!w.tick(2_000), "静止时 tick 应返回 false（零标脏开销）");
+        let before = w.phase;
+        w.set_attr("wave-speed", "1.6");
+        assert!(w.tick(2_500), "重新开启后恢复驱动");
+        assert!(w.phase > before, "相位应继续前推");
+    }
+
+    /// 门禁⑦：相位溢出归一（长时间运行不因累加而失控）。
+    #[test]
+    fn water_ripple_phase_stays_wrapped() {
+        let mut w = WaterRippleWidget::default();
+        w.set_attr("wave-speed", "6");
+        w.tick(10_000);
+        for i in 1..2_000 {
+            w.tick(10_000 + i * 60_000); // 每次跳 1 分钟
+        }
+        assert!(
+            w.phase >= 0.0 && w.phase < std::f32::consts::TAU,
+            "phase 应始终落在 [0, TAU) 内，实获 {}",
+            w.phase
+        );
+    }
+
+    /// 门禁⑧：水面采样带的解析求交——顶点必须全部落在轮廓之内（圆形不溢出到四角）。
+    #[test]
+    fn wave_band_points_stay_inside_circle_contour() {
+        let cx = 100.0;
+        let cy = 100.0;
+        let r = 40.0;
+        let clip = WaveClip::Circle { cx, cy, r };
+        let pts = wave_band_points(&clip, 0.5, 0.7, 12.0, 3.0);
+        assert!(pts.len() >= 6, "应至少给出一对折返顶点");
+        for p in &pts {
+            let dx = p.x as f32 - cx;
+            let dy = p.y as f32 - cy;
+            // 1px 余量容忍取整误差：顶点均在圆内 ⇒ 填充带不会溢到矩形四角
+            assert!(dx.hypot(dy) <= r + 1.5, "顶点 ({},{}) 跑出圆轮廓", p.x, p.y);
+        }
+        // 方形档轮廓顶/底恒为顶边/底边
+        let rect = WaveClip::Rect { x: 10.0, y: 20.0, w: 60.0, h: 80.0 };
+        assert_eq!(rect.top_at(40.0), 20.0);
+        assert_eq!(rect.bottom_at(40.0), 100.0);
+        assert_eq!(rect.left(), 10.0);
+        assert_eq!(rect.right(), 70.0);
+    }
+
+    /// 门禁⑨：默认色对齐参考面板红框那几档（青水/绿框/白字/淡紫未填充）。
+    #[test]
+    fn water_ripple_defaults_match_reference_palette() {
+        let w = WaterRippleWidget::default();
+        assert_eq!(w.water_color, Color::rgb(165, 242, 243), "背景颜色=青（水体）");
+        assert_eq!(w.border_color, Color::rgb(0, 224, 90), "边框颜色=绿");
+        assert_eq!(w.font_color, Color::rgb(255, 255, 255), "字体颜色=白");
+        assert_eq!(w.unfilled_color, Color::rgb(170, 160, 245), "未填充颜色=淡紫");
+        assert_eq!(w.shape, WaveShape::Circle, "默认形状=圆形");
+    }
+
+    /// 门禁⑩（工厂几何铁律）：B 通道工厂必须自己从 `layout` 应用位置/尺寸。
+    ///
+    /// 框架侧 `create_widget` 外壳只收口 `hidden` 与 `set_dsl_id`、不设几何；内置臂在各自
+    /// 构造函数里吃 layout。若 B 通道工厂忽略 layout，组件会停在 (0,0) 零尺寸——实机上
+    /// 表现为「组件在槽位里看不见」（Gauge 曾犯此错，故与 WaterRipple 一同上锁）。
+    #[test]
+    fn b_channel_factories_must_apply_layout_geometry() {
+        register();
+        for (dsl, tag) in [
+            (r#"Gauge { width: 200px; height: 84px; value: 30 }"#, "Gauge"),
+            (r#"WaterRipple { width: 150px; height: 150px; progress: 60 }"#, "WaterRipple"),
+        ] {
+            let comps = parse_layout(dsl);
+            assert!(!comps.is_empty(), "{tag} DSL 应可解析");
+            let layouts = locate(&comps);
+            let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+                .unwrap_or_else(|| panic!("{tag} 应被 B 通道工厂命中创建"));
+            let w = ptr.lock().unwrap();
+            let (gw, gh) = w.get_size();
+            assert!(
+                gw > 1.0 && gh > 1.0,
+                "{tag} 工厂应把 layout 尺寸写进控件（实获 {gw}x{gh}），否则组件不可见"
+            );
+            assert!(
+                (gw - layouts[0].width).abs() < 1.0 && (gh - layouts[0].height).abs() < 1.0,
+                "{tag} 尺寸应取自 layout（期望 {}x{}，实获 {gw}x{gh}）",
+                layouts[0].width,
+                layouts[0].height
+            );
+        }
     }
 }

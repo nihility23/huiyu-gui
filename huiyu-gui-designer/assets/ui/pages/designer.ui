@@ -12,7 +12,9 @@ HLayout {
     # ---- 左：控件库（点击即在画布根追加一段节点模板）----
     VLayout { width: 170px height: match_parent space: 6px padding: 8px background-color: #252526
         Label { text: "控件库" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: wrap_content }
-        Input { placeholder: "搜索控件..." width: match_parent height: 28px font-size: 12px color: #d0d0d5 background-color: #1e1e1e border: 1px solid #33333a border-radius: 6px }
+        # M20·T4 搜索过滤：`@input` 实时滤项（**不绑 `value`**：绑定会在每次回调后把旧文本推回输入框、
+        # 盖掉用户刚敲的字符并把光标顶到末尾，同工作台查找框口径）；中英文都能命中（显示名或标签）。
+        Input { placeholder: "搜索控件..." width: match_parent height: 28px font-size: 12px color: #d0d0d5 background-color: #1e1e1e border: 1px solid #33333a border-radius: 6px @input: "filter_palette" @confirm: "filter_palette" }
         List {
             width: match_parent
             height: 0
@@ -39,7 +41,19 @@ HLayout {
         # Tooltip 负责悬停弹出名称气泡（无 background-color → 目标区透明，不遮挡下层 Button；hover 派发见 core 底层 handle_mouse_move）。
         # 网格/辅助线开关态仍由底色 {{grid_bg}}/{{guide_bg}} 表达，开/关文案移入气泡 {{grid_text}}/{{guide_text}}；
         # 运行按钮图标随模式切 run.png↔stop.png（{{run_icon}}），气泡文案 {{run_btn_text}}。
+        # M20·T1 撤销/重做接入 GUI：此前 undo_edit/redo_edit 只有回调、无任何入口（GUI 不可达）。
+        # 按钮底色 {{undo_bg}}/{{redo_bg}} 与气泡 {{undo_text}}/{{redo_text}} 均由 rebuild_design 统一
+        # 按 canvas.can_undo()/can_redo() 同步（有历史=点亮，无历史=压暗 + 「暂无可撤销的操作」）。
+        # 键盘同等入口 Ctrl+Z/Ctrl+Y 声明在 assets/ui/designer.ui 根容器的 @globalkeydown。
         HLayout { width: match_parent height: 36px space: 4px padding-left: 8px padding-right: 8px v-align: center background-color: #2d2d31
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/undo.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{undo_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "undo_edit" }
+                Tooltip { width: 32px height: 26px text: {{undo_text}} direction: bottom delay: 0 }
+            }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/redo.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{redo_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "redo_edit" }
+                Tooltip { width: 32px height: 26px text: {{redo_text}} direction: bottom delay: 0 }
+            }
             FrameLayout { width: 32px height: 26px
                 Button { text: "" icon: "assets/image/grid.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{grid_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "toggle_grid" }
                 Tooltip { width: 32px height: 26px text: {{grid_text}} direction: bottom delay: 0 }
@@ -80,6 +94,21 @@ HLayout {
             }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+        # M20·S3 多选对齐/分布条：框选 ≥2 件同父兄弟才点亮（`enabled: {{align_enabled}}` 由 `rebuild_design`
+        # 统一同步，不够两件时置灰——框架 Button 的 `is_disabled` 分支自绘禁用态且不派发回调）。
+        # 垂直向四个动作（顶/垂直居中/底/纵向等距）没挤进这一排：工具条横向空间不够，它们在
+        # assets/ui/designer.ui 的菜单栏「对齐」里（十个动作在那个菜单均有同等入口，窗口过窄时不致不可达）；
+        # 对齐/分布对顺序布局子件无效，回调里如实回报、不碰文档。
+        HLayout { width: match_parent height: 30px space: 4px padding-left: 8px padding-right: 8px v-align: center background-color: #262a31
+            Label { text: "对齐/分布" font-size: 11px color: #6e7681 width: wrap_content height: wrap_content }
+            Button { text: "左对齐" width: 52px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "align_left" }
+            Button { text: "水平居中" width: 62px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "align_hcenter" }
+            Button { text: "右对齐" width: 52px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "align_right" }
+            Button { text: "横向等距" width: 62px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "distribute_horizontal" }
+            Button { text: "等宽" width: 44px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "unify_width" }
+            Button { text: "等高" width: 44px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "unify_height" }
+            Label { text: "（框选 ≥2 件同父兄弟才可用；受网格 24px 吸附）" font-size: 11px color: #5c6472 width: 0 height: wrap_content weight: 1 }
+        }
         BoxLayout {
             width: match_parent
             height: 0
@@ -99,12 +128,17 @@ HLayout {
                 grid-color: #4d545c
                 drop-target: true
                 @drop: "on_palette_drop"
+                # M20·S1 选中框 + 8 向把手是**装饰型 Overlay**（定锚窗口坐标、不随内容滚动），
+                # 滚动必须把新偏移同步给它，否则一滚选中框就飘到别处（只重注册装饰层，不重建预览）。
+                @scroll: "on_preview_scroll"
                 VLayout { width: match_parent height: wrap_content space: 8px padding: 16px
                     Label { text: {{designer_hint}} font-size: 13px color: #a8adb5 width: match_parent height: wrap_content multiline: true }
                 }
             }
             # B1 画布取点：透明覆盖层捕获鼠标，@click 局部 "x,y" 反查命中组件选中；@mousemove 悬停回报 tag+id。
             # B5 直接操纵：@mousedown 起手选中 + 记起点，@mousedrag 增量改尺寸(顺序布局)/改位置(自由布局)，@mouseup 收尾。
+            # M20·T3 右键菜单：`accepted-buttons: "left"` 只约束按下/点击信号，右键恒经 @contextmenu 派发
+            # （value = 窗口坐标 "x,y"），不进左键链也不影响取点；菜单本体声明在 assets/ui/designer.ui 的 Window 根。
             MouseArea {
                 id: "canvas_pick"
                 width: match_parent
@@ -117,6 +151,7 @@ HLayout {
                 @mousedown: "on_canvas_press"
                 @mousedrag: "on_canvas_drag"
                 @mouseup: "on_canvas_release"
+                @contextmenu: "on_canvas_context"
             }
         }
     }

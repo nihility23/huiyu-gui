@@ -32,6 +32,17 @@ pub struct OverlayEntry {
     pub bounds: (f32, f32, f32, f32), // (x, y, width, height)
 }
 
+/// **装饰型 Overlay 的边界判定**：`bounds` 宽或高 ≤ 0 的条目视为「只画不拦」的装饰层。
+///
+/// 用途：应用侧需要在最上层画一块**没有交互区域**的图形（设计器的选中框与 8 向把手）时，
+/// 既想要 Overlay 的「永远盖在兄弟节点之上、且不参与预览渲染主路径」，又不能像弹层那样吞掉
+/// 基础层输入。普通 Overlay 有两处拦截——`click_in_overlay_bounds`（bounds 内的点击不传播）与
+/// `has_blocking_overlay`（mousemove 清除基础层 hover 并早退，连带 mousedrag 不再派发），
+/// 零面积 bounds 让前者天然落空，本判定让后者与「Tooltip 悬停穿透」同等处理。
+pub fn is_decorative_overlay_bounds(bounds: (f32, f32, f32, f32)) -> bool {
+    bounds.2 <= 0.0 || bounds.3 <= 0.0
+}
+
 /// M15 拖拽幽灵影像（Ghost）：拖拽进行中跟随光标、以半透明矩形 + 行文本预览被拖起项。
 /// 仅在 `DragCoordinator` 处于 Active 时由 [`WidgetRegistry::render_overlays`] 绘制。
 pub struct DragGhost {
@@ -457,6 +468,29 @@ pub trait Widget: Send {
         None
     }
 
+    // ===== M22·B 通道逐帧驱动钩子（补齐「自定义组件无从获得节拍」的缺口）=====
+
+    /// 声明本组件需要**逐帧驱动**（覆写了 [`tick`](Widget::tick) 的实现者必须同时返回 `true`）。
+    ///
+    /// 注册表在组件登记时据此收进 ticking 集合，`LoadingTick`（~30fps）只遍历该集合，
+    /// 免为绝大多数静态组件做每帧空转遍历（与 `anim_widget_ids` 同一优化惯例）。
+    /// 默认 `false`（不驱动）。
+    fn wants_tick(&self) -> bool {
+        false
+    }
+
+    /// 逐帧驱动回调：由 `LoadingTick` 以 ~30fps 调用，`now_ms` 为单调毫秒时间戳
+    /// （与内置动画组件同源时钟，见 [`crate::common::time_compat`]）。
+    ///
+    /// 返回 `true` 表示内部状态已变化，注册表随即标脏本组件、由下一轮增量重绘呈现。
+    /// M22 之前框架只有按具体内置类型 downcast 的动画驱动链（`tick_loading_widgets`），
+    /// 应用侧经 B 通道注册的组件拿不到节拍；本钩子即该缺口的通用出口（自绘动画组件
+    /// 如波纹/粒子/进度环只需覆写这两个方法即可动起来，无需改 core 任何 match 臂）。
+    /// 默认 `false`（不驱动）。
+    fn tick(&mut self, _now_ms: u64) -> bool {
+        false
+    }
+
     /// 根据属性名设置属性值（用于 {{}} 绑定）
     /// 默认实现走公共兜底（width/height），各组件可覆盖以先委托派生宏 set_bound_attr
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -574,6 +608,10 @@ pub struct WidgetRegistry {
     /// 动画组件 ID 集合（Loading/SpriteAnimation/FrameAnimation/PropertyAnimation），
     /// tick_loading_widgets 时只遍历这些组件，避免遍历所有 widgets
     anim_widget_ids: HashSet<u64>,
+    /// M22·B 通道：覆写了 [`Widget::tick`] 的组件 id 集合（由 [`Widget::wants_tick`] 在
+    /// [`insert`](WidgetRegistry::insert) 时采集）。`LoadingTick` 据此决定是否遍历驱动，
+    /// 空集合时零开销跳过（与 `anim_widget_ids` 同构的快路径）。
+    tickable_ids: HashSet<u64>,
     /// 需要重注册 overlay 的 widget ID（Select filterable 模式下 filter_text 变化时设置）
     pending_overlay_reregister: HashSet<u64>,
     /// ScrollView 内部（不在顶层 widgets 中）已展开 Select 的 widget 指针映射。
@@ -672,6 +710,7 @@ impl WidgetRegistry {
             window_width: 800.0,
             window_height: 600.0,
             anim_widget_ids: HashSet::new(),
+            tickable_ids: HashSet::new(),
             pending_overlay_reregister: HashSet::new(),
             overlay_inner_sources: HashMap::new(),
             mouse_ids: RefCell::new(None),
@@ -720,6 +759,7 @@ impl WidgetRegistry {
             self.dirty_widgets.remove(id);
             self.reverse_bindings.remove(id);
             self.anim_widget_ids.remove(id);
+            self.tickable_ids.remove(id);
             self.overlay_entries.retain(|e| e.source_id != *id);
             self.overlay_inner_sources.remove(id);
         }
@@ -782,6 +822,10 @@ impl WidgetRegistry {
             if is_anim {
                 self.anim_widget_ids.insert(id);
             }
+            // M22·B 通道：组件自述需要逐帧驱动 → 收进 ticking 集合（一次虚调用，构建期成本）。
+            if w.wants_tick() {
+                self.tickable_ids.insert(id);
+            }
         }
         self.widgets.insert(id, widget);
         // 组件集合变化，鼠标处理缓存失效（下次 handle_mouse_move 重建）
@@ -800,6 +844,7 @@ impl WidgetRegistry {
         self.widgets.clear();
         self.dirty_widgets.clear();
         self.reverse_bindings.clear();
+        self.tickable_ids.clear();
         self.overlay_entries.clear();
         self.mouse_ids = RefCell::new(None);
         self.mouse_area_hover = None;
@@ -1286,10 +1331,14 @@ impl WidgetRegistry {
     }
 
     /// 是否存在非 Tooltip 的 Overlay（鼠标移动 hover 短路判定用）
+    ///
+    /// 装饰型 Overlay（零面积 bounds，见 [`is_decorative_overlay_bounds`]）同样不算遮挡：
+    /// 它只是画在最上层的无交互图形，若按「有 Overlay」短路，基础层将收不到 mousemove/mousedrag
+    /// ——设计器选中框一出现就会拖不动组件、悬停也没了高亮。
     fn has_blocking_overlay(&self) -> bool {
         self.overlay_entries
             .iter()
-            .any(|e| !self.is_tooltip_overlay(e.source_id))
+            .any(|e| !self.is_tooltip_overlay(e.source_id) && !is_decorative_overlay_bounds(e.bounds))
     }
 
     /// 解析 Overlay 源组件指针：先查顶层 widgets，再查 ScrollView 内部 Select 映射。
@@ -1519,6 +1568,44 @@ impl WidgetRegistry {
             }
         }
         false
+    }
+
+    /// 是否有组件声明需要逐帧驱动（M22·B 通道）。
+    /// `LoadingTick` 据此跳过锁与遍历，避免无 ticking 组件时 30fps 空转。
+    pub fn has_tickable_widgets(&self) -> bool {
+        !self.tickable_ids.is_empty()
+    }
+
+    /// 驱动全部覆写 [`Widget::tick`] 的组件（含 B 通道自定义组件）。
+    ///
+    /// 与 `tick_loading_widgets` 的区别：后者按具体内置类型 downcast（应用侧类型无从参与），
+    /// 本方法只走 [`Widget`] trait 上的通用钩子，**无需知道组件具体类型**。返回 `true` 表示
+    /// 至少一个组件状态变化并已标脏，调用方据此触发一次增量重绘。
+    pub fn tick_tickable_widgets(&mut self) -> bool {
+        if self.tickable_ids.is_empty() {
+            return false;
+        }
+        let now_ms = crate::common::time_compat::SystemTime::now()
+            .duration_since(crate::common::time_compat::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let ids: Vec<u64> = self.tickable_ids.iter().copied().collect();
+        let mut changed = false;
+        for id in ids {
+            let Some(widget) = self.widgets.get(&id) else {
+                // 组件已随子树重建消失：从集合剔除，免后续空转
+                self.tickable_ids.remove(&id);
+                continue;
+            };
+            if let Ok(mut w) = widget.lock() {
+                if w.tick(now_ms) {
+                    self.dirty_widgets.insert(id);
+                    changed = true;
+                }
+            }
+            // 锁被占（正在渲染/事件处理）：本帧跳过，下一帧自然补上，不阻塞循环
+        }
+        changed
     }
 
     /// 驱动 Loading、SpriteAnimation 和 FrameAnimation 的动画
@@ -2558,6 +2645,11 @@ impl WidgetRegistry {
             // Tooltip 气泡对点击穿透：bounds 内不拦截（否则悬停后点击气泡覆盖的
             // 下方组件会被吞掉）
             if self.is_tooltip_overlay(entry.source_id) {
+                return false;
+            }
+            // 装饰型 Overlay 同 Tooltip 一样对点击穿透（它没有可交互区域，见模块级
+            // `is_decorative_overlay_bounds`；正常情况下其零面积 bounds 也命中不了本判定）
+            if is_decorative_overlay_bounds(entry.bounds) {
                 return false;
             }
             let (bx, by, bw, bh) = entry.bounds;
@@ -14953,6 +15045,35 @@ mod overlay_visible_binding_tests {
         // 跃变为隐藏：注销 Overlay
         reg.set_widget_attr(7, "visible", "false");
         assert!(!reg.has_overlay());
+    }
+}
+
+/// **M20·S1 装饰型 Overlay** 语义单测：零面积 bounds 的条目只负责绘制，不得冒充弹层
+/// 去吞基础层的 hover/拖拽（设计器选中框即靠此常驻在画布之上）；有面积的普通 Overlay 行为零回归。
+#[cfg(test)]
+mod decorative_overlay_tests {
+    use super::*;
+
+    /// 构造一条只画不拦的装饰条目（render/click 均为空体，等价于设计器的选中框）。
+    fn entry(bounds: (f32, f32, f32, f32)) -> OverlayEntry {
+        OverlayEntry {
+            source_id: 9001,
+            render_fn: Box::new(|_| {}),
+            click_fn: Box::new(|_x, _y| false),
+            bounds,
+        }
+    }
+
+    #[test]
+    fn zero_area_overlay_does_not_block_base_layer() {
+        let mut reg = WidgetRegistry::new();
+        reg.register_overlay(entry((-1.0, -1.0, 0.0, 0.0)));
+        assert!(reg.has_overlay(), "装饰条目仍是 Overlay（会被 render_overlays 画出）");
+        assert!(!reg.has_blocking_overlay(), "零面积 Overlay 不应短路基础层 hover/drag");
+
+        // 有面积的 Overlay 照旧算遮挡（零回归保证）
+        reg.register_overlay(entry((10.0, 10.0, 120.0, 40.0)));
+        assert!(reg.has_blocking_overlay());
     }
 }
 

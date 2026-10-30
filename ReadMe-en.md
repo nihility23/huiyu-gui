@@ -1,0 +1,1002 @@
+# Huiyu GUI Component Manual (English, condensed)
+
+> Languages: [中文（完整版）](ReadMe.md) · **English (this file)**
+>
+> This is the **condensed English edition**. The full reference — every attribute, default value and
+> event, verified against the source — lives in [`ReadMe.md`](ReadMe.md) (Chinese) and in the
+> per-component docs under [`huiyu-gui/documents/`](huiyu-gui/documents) (Chinese). This file covers
+> the framework overview, component index, quick start, `.ui` syntax, data binding, events, layout,
+> custom components and packaging; anything not spelled out here is resolved by the links at the end.
+
+## Contents
+
+1. [Introduction](#1-introduction)
+2. [Component index](#2-component-index)
+3. [Quick start](#3-quick-start)
+4. [`.ui` file syntax](#4-ui-file-syntax)
+5. [Data binding](#5-data-binding)
+6. [Events and callbacks](#6-events-and-callbacks)
+7. [Layout system](#7-layout-system)
+8. [Custom components](#8-custom-components)
+9. [Packaging and distribution](#9-packaging-and-distribution)
+10. [Docs and resources](#10-docs-and-resources)
+
+---
+
+## 1. Introduction
+
+Huiyu GUI describes UIs with **QML-flavoured declarative `.ui` files** and keeps data plus business
+logic in Rust **view models**. Core traits:
+
+- Interfaces are plain text `.ui` files with nested component blocks (QML-like syntax).
+- Logic is a Rust `struct` tied to a `.ui` file by the proc macros `#[view("xxx.ui")]` /
+  `#[view_impl]` / `#[callback]`.
+- **Data binding**: `{{field}}` model bindings, `$field` / `$index` list template variables.
+- **Event binding**: `@click` / `@change` … point at Rust async callback methods.
+- No inheritance — reuse is by **composition**, including user-defined component templates
+  ([§8](#8-custom-components)).
+- Rendering is **tiny-skia CPU rasterization** with incremental dirty rectangles over a persistent
+  canvas; the desktop presentation layer can opt into a **wgpu GPU swapchain** (`wgpu` feature).
+- One entry-point macro, `app_main!`, generates all four platforms: **desktop / Web (WASM) /
+  Android / iOS**.
+
+Authoritative sources used throughout this manual:
+
+- DSL tag construction: `huiyu-gui-core/src/component/widget/widget_trait.rs` (`create_widget`)
+- Event vocabulary: `huiyu-gui-core/src/event/event.rs` (`EventType` / `EventType::from_str`)
+- Component metadata: `huiyu-gui-core/src/catalog.rs` (71 registered built-in tags + consistency gates)
+
+Every tag, attribute, default and event documented here was read out of the source — not copied from
+third-party UI toolkit documentation.
+
+---
+
+## 2. Component index
+
+Two kinds of components:
+
+- **DSL components** — written as tags inside a `.ui` file (constructed by `create_widget`'s `match tag`).
+- **API-only components** — driven from Rust through imperative facades; they have no `.ui` tag.
+
+> Beyond the built-ins you can add your **own** tags without touching the framework
+> (DSL template channel / Rust factory channel), see [§8](#8-custom-components).
+
+### 2.1 DSL components
+
+| Category | Tags | Notes | Doc |
+|----------|------|-------|-----|
+| Basic | `Button`, `Link`, `Label`, `Image`, `Divider`, `Tooltip`, `Badge`, `MenuBar`, `ToolBar` | `Badge` wraps a content child; `MenuBar` takes `Menu`/`MenuItem`, `ToolBar` takes `ToolButton` | [button](huiyu-gui/documents/button.md), [label](huiyu-gui/documents/label.md), [badge](huiyu-gui/documents/badge.md), [menu_bar](huiyu-gui/documents/menu_bar.md) |
+| Layout | `Window` (root), `HLayout`, `VLayout`, `BoxLayout`, `GridLayout`, `ScrollView`, `PathLayout`, `SwipeLayout`, `Splitter`, `Tab`, `Form` | `Splitter` + `SplitterPanel` (N panels / N−1 bars), `Tab` + `TabPage`, `Form` + `FormItem` | [container](huiyu-gui/documents/container.md), [scrollview](huiyu-gui/documents/scrollview.md), [splitter](huiyu-gui/documents/splitter.md), [tab](huiyu-gui/documents/tab.md) |
+| Form | `Input`, `InputNumber`, `TextArea`, `RichEditor`, `Code`, `CheckBox`, `Radio`/`RadioGroup`, `Select`, `ColorPicker`, `Cascader`, `TreeSelect`, `Switch`, `Slider`, `Upload` | `InputNumber` is an alias of `Input`; `RichText` is an alias of `RichEditor`; `Code` is read-only by default | [input](huiyu-gui/documents/input.md), [select](huiyu-gui/documents/select.md), [upload](huiyu-gui/documents/upload.md) |
+| Data | `List`, `Table`, `Pagination`, `Tree`, `Collapse`, `Progress`, `Loading`, `Calendar`, `DatePicker`, `Carousel`, `Chart`, `Canvas`, `Video`, `Audio`, `Html`, `MouseArea`, `QrCode`, `Barcode`, `Breadcrumb`, `Steps` | `Chart` supports 19 chart types; `Canvas` is free-form drawing; `Html` needs the `sys-webview` feature | [table](huiyu-gui/documents/table.md), [chart](huiyu-gui/documents/chart.md), [canvas](huiyu-gui/documents/canvas.md) |
+| Overlay | `Mask`, `Dialog`, `Drawer`, `Popup`, `FloatLayout`, `SpeedDial`, `ContextMenu`, `Notification`, `FileDialog`, `MessageBox`, `ProgressDialog`, `AnimalDialog` | 10 of them are true floating components (excluded from parent layout); declare them at `Window` root so name-based APIs can hit them | [dialog](huiyu-gui/documents/dialog.md), [float_layout](huiyu-gui/documents/float_layout.md), [context_menu](huiyu-gui/documents/context_menu.md) |
+| Animation | `SpriteAnimation`, `FrameAnimation`, `PropertyAnimation`, `PathAnimation`, `BehaviorAnimation` | Driven by a 33 ms tick inside the tokio UI loop, not by the window thread | [property_animation](huiyu-gui/documents/property_animation.md) |
+
+Alias normalisation is centralised in `catalog::ALIASES` (e.g. `Text` → `Label`, `ProgressBar` →
+`Progress`, `TabControl` → `Tab`, `QRCode` → `QrCode`).
+
+### 2.2 API-only components (no `.ui` tag)
+
+| Capability | Entry point | Doc |
+|------------|-------------|-----|
+| Border styling | generic `border` attribute | [border.md](huiyu-gui/documents/border.md) |
+| Theme colours | `theme` attribute / colour literals / `Theme {}` block | [color.md](huiyu-gui/documents/color.md) |
+| Camera capture | `global_api::camera_*` (per-platform backends; `open` is async-accepted) + DSL `Surface` to blit frames | [camera.md](huiyu-gui/documents/camera.md) |
+| Microphone | `global_api::microphone_*` (cpal native / `getUserMedia` on Web; level meter, PCM push, WAV recording) | [microphone.md](huiyu-gui/documents/microphone.md) |
+| Network interfaces / status | `global_api::network_*` (if-addrs native; browser-view virtual interfaces on Web) | [network.md](huiyu-gui/documents/network.md) |
+| USB devices | `global_api::usb_*` (desktop only, `nusb`: enumerate, handles, bulk/interrupt I/O, 2 s hot-plug poll) | [usb.md](huiyu-gui/documents/usb.md) |
+| Runtime permissions | `global_api::permission_*` (Android only; manifest declarations come from `--permissions`) | [permissions.md](huiyu-gui/documents/permissions.md) |
+| View / widget facade | `WidgetFactory::*` (view registration, binding sync, overlay show/hide, Canvas/Surface/Tree/Video/RichEditor commands) | [widget_factory.md](huiyu-gui/documents/widget_factory.md) |
+
+### 2.3 Self-drawn components: repaint contract
+
+`Canvas` and `Surface` are **self-drawn**: content does not update by itself when bound data changes.
+When to repaint, which path to take and how to recover after a resize is the host view's job,
+inside `on_update`, following a shared contract (Canvas additionally exposes `damage_rects`,
+`event-throttle`, `shape_count`). Full contract: [canvas.md](huiyu-gui/documents/canvas.md#重绘与刷新范式)
+and [surface.md](huiyu-gui/documents/surface.md).
+
+> Two known traps: a one-shot dirty flag can be consumed by a rapid re-`update_region` and leave a
+> blank surface forever (self-heal with the read-only probe `WidgetFactory::any_surface_blank()` and
+> de-duplicate page-change callbacks at the source); and an `update_region` slot whose inline default
+> content is sparse placeholder will flash — inline the real first page with
+> `Include { src: "overview.ui" }` instead (compile-time inlining, [§4.4](#44-include-and-component-blocks)).
+
+---
+
+## 3. Quick start
+
+### 3.1 Application entry (`app_main!` covers all four platforms)
+
+The facade macro `app_main!` is expanded in the **lib.rs crate root** and generates the desktop,
+Web (WASM), Android and iOS entry points. The start view is a macro parameter; every other
+parameter is optional and each parameter line keeps its trailing comma:
+
+```rust
+// src/lib.rs
+pub mod view;   // modules holding #[view("xxx.ui")] models
+
+fn configure(_app: &mut huiyu_gui_core::app::app::Application) { /* theme + registrations */ }
+
+huiyu_gui::app_main! {
+    start_view = "zoo",                    // matches the view name of #[view("zoo.ui")]
+    configure = crate::configure,          // optional: assembly hook fn(&mut Application)
+    assets = crate::assets::install_embedded_assets,  // optional: embedded assets for Web/Android
+    desktop_setup = crate::init_logging,   // optional: desktop-only prelude
+}
+```
+
+The desktop `main.rs` shell is two lines (Web runs the `#[wasm_bindgen(start)]` entry, Android is
+entered through `android_main`, iOS calls `huiyu_ios_main()` from the Xcode shell — all generated
+by the macro):
+
+```rust
+// src/main.rs
+#![cfg_attr(windows, windows_subsystem = "windows")]
+fn main() { my_app::desktop_main(); }   // desktop_main() is generated by app_main!
+```
+
+### 3.2 View model
+
+```rust
+#[view("zoo.ui")]                 // bakes assets/zoo.ui in at compile time; adds ui_name/ui_str/ui_path
+pub struct ZooModel {
+    pub options: Vec<ZooOption>,  // bindable as {{options}}
+    pub data: Vec<ZooData>,       // bindable as {{data}}
+}
+
+#[huiyu_gui_macros::view_impl]
+impl ZooModel {
+    async fn on_create(&mut self) { /* fill data once after the view is created */ }
+
+    #[callback]
+    async fn on_button_click(&mut self) { /* referenced by @click: "on_button_click" */ }
+}
+```
+
+### 3.3 The three macros
+
+- `#[view("xxx.ui")]` — links the struct to `assets/xxx.ui`, generates `ui_name` / `ui_str` /
+  `ui_path` plus `Default`, and initialises `{{field}}` bindings.
+- `#[view_impl]` — registers the view factory under the view name (without `.ui`) via `ctor`,
+  generates `CallbackHandler::handle_callback` dispatch for `#[callback]` methods, and supports the
+  lifecycle hooks `on_create` / `on_destroy` / `on_update` / `on_render` / `on_leave`.
+- `#[callback]` — marks an async method addressable by `@event` bindings in the UI.
+
+### 3.4 Render backends
+
+Rasterization and presentation are two orthogonal layers (`Render` / `PresentSurface`, defined in
+`huiyu-gui-graphics`). The GPU path (`WgpuRender` + `GpuPresent` + `render3d` + `window_parts`)
+lives in `huiyu-gui-render-wgpu` behind features:
+
+- Desktop defaults to **tiny-skia CPU + softbuffer presentation** (zero regression);
+  `--features wgpu` switches to GPU direct output.
+- Web defaults to **wgpu/WebGPU**; `--no-default-features --features soft` falls back to CPU plus
+  `WebCanvasSurface`.
+- `3d` adds the Scene3D PBR composite on top of GPU output and is **desktop-only** today
+  (`glam`/`gltf` are declared for desktop targets).
+
+```powershell
+cargo run -p huiyu-gui-example --features 3d
+```
+
+Forward the switches from your own app crate:
+
+```toml
+[features]
+wgpu = ["huiyu-gui/wgpu"]
+3d = ["huiyu-gui/3d"]
+```
+
+### 3.5 Example application
+
+`huiyu-gui-example/` is a live reference: `assets/ui/ac/*.ui` plus `src/view/*.rs` cover every
+component, including the custom-component page (A/B channels side by side, [§8](#8-custom-components)).
+
+---
+
+## 4. `.ui` file syntax
+
+A file is a tree of `Tag { attribute: value … child { … } }` blocks. `;` and `,` are optional
+separators, `#` starts a comment, illegal characters panic at parse time. Colours and comments share
+the `#` prefix — the tokenizer disambiguates `#rrggbb` as a single colour token.
+
+### 4.1 Sizes and units
+
+| Form | Meaning |
+|------|---------|
+| `100px` / `100` | fixed pixels (`px` may be omitted; `dp`, `pt`, `hx` are also parsed and converted) |
+| `50%` | percentage of the **parent content box** (padding/border/margin already deducted), CSS semantics |
+| `match_parent` | fill the parent along that axis (same as `100%`) |
+| `wrap_content` | size to content (typical for layout containers) |
+| `0` + `weight` | take a share of the remaining space in a layout |
+
+Percentages resolve layer by layer; mixing `%` with `weight` counts the percentage children as
+consumed space before weights distribute the rest. If the parent is `wrap_content`, percentage
+resolution degrades to an estimate — use a fixed value or `weight` on that axis.
+
+Floating components (`Popup`, `Dialog`, `MessageBox`, `ProgressDialog`, `FileDialog`,
+`AnimalDialog`, `ContextMenu`) do not participate in parent layout; their percentages are relative to
+the **window** and they support `position` nine-slice placement (`center`, `top-left`, …
+`bottom-right`), which overrides explicit `x`/`y`. `Drawer` is the exception: it slides in from
+`placement: left/right/top/bottom`.
+
+### 4.2 Common attributes
+
+| Attribute | Notes |
+|-----------|-------|
+| `x` / `y` | absolute coordinates (effective in box/absolute layouts) |
+| `width` / `height` | see [§4.1](#41-sizes-and-units) |
+| `margin` / `padding` / `space` | outer margin / inner padding (containers) / child gap (layout containers) |
+| `weight` | relative share inside a layout |
+| `background-color` / `background` | `#rgb` / `#rrggbb` / `#rrggbbaa`, keyword, or `url(...)` |
+| `color` | foreground / text colour |
+| `font-size`, `font-family`, `font-weight`, `line-height` | text styling |
+| `border` | shorthand `"1px solid #888888"`; also `border-width` / `border-color` / `border-radius` |
+| `h-align` / `v-align` | Label: `left/center/right`, `top/center/bottom`; layouts: `start/center/end/stretch` |
+| `visible` / `hidden` | visibility; `hidden: true` is short-circuited once, centrally, in `create_widget` |
+| `draggable` / `drop-target` / `layer-dock` / `layer-strip` | registry-level capability bits, consumed by the widget registry (never forwarded to the component) |
+
+`catalog::UNIVERSAL_ATTRS` is the authoritative list of these generic attributes.
+
+### 4.3 Colours
+
+All colour attributes go through one implementation, `huiyu-gui-core/src/ui/builder.rs::parse_color`:
+
+| Form | Example | Notes |
+|------|---------|-------|
+| 3-digit hex | `#abc` | expands to `#aabbcc`, opaque |
+| 6-digit hex | `#409EFF` | opaque |
+| 8-digit hex | `#00000066` | **alpha in the last byte** (`00` transparent … `ff` opaque); parsed as one token |
+| Keywords | `red`, `green`, `blue`, `white`, `black`, `yellow`, `cyan`, `magenta`, `orange`, `purple`, `pink`, `gray`/`grey`, `lightgray`, `darkgray`, `brown`, `transparent` | case-insensitive; `transparent` = `#00000000` |
+
+`transparent` counts as a transparent container for Label background inheritance, i.e. it punches
+through to the nearest opaque ancestor instead of painting an empty layer.
+
+### 4.4 `Include` and `Component` blocks
+
+`Include` inlines **another `.ui` file** at that position at **compile time** (no node is produced):
+
+```qml
+Container {
+    width: match_parent
+    height: match_parent
+    Include { src: "common/header.ui" }     # src / file / path are equivalent
+    HLayout { width: match_parent Include { "common/toolbar.ui" } }   # bare-path shorthand
+}
+```
+
+Paths resolve relative to the **including file's directory**; recursion is supported; cycles and
+missing files are compile-time errors (`compile_error!`), with a depth guard as backstop. Runtime hot
+reload (`reload_ui`) re-expands includes after reading from disk.
+
+Top-level `Component { name: "…" … }` blocks are the **DSL component template channel** and
+`Theme { … }` blocks declare themes; both are extracted during parsing and removed from the tree,
+so neither takes part in layout or construction. See [§8](#8-custom-components).
+
+The parse chain that does this (three call sites, one shared order):
+`parse_layout` → `extract_dsl_themes` → `extract_dsl_component_defs` → `expand_custom_components`
+(`ui/builder.rs::parse`, `ui/parse_cache.rs::parse_layout_cached`, and the fragment rebuild inside
+`ui/widget_factory.rs::update_region`).
+
+---
+
+## 5. Data binding
+
+### 5.1 Model fields: `{{field}}`
+
+Any `pub` field of the view model can bind to a component attribute:
+
+```qml
+Select { options: {{options}} }          // Vec<SelectOption>
+List   { data: {{data}} }                // Vec<ZooData>
+Slider { fill-color: {{slider_fill}} }   // String field
+Button { text: `count = {{count}}` }     // back-tick template, {{token}} replaced per field
+```
+
+At build time `{{field}}` is recorded in `attr_bindings` (widget id → [(attribute, field)]) plus a
+reverse table. After each callback the framework runs `apply_attr_bindings`, reads the field's
+latest value through the generated `get_field("…")`, and pushes it via
+`WidgetRegistry::set_widget_attr` → `Widget::set_attr`, marking the widget dirty. Layout attributes
+(`width: {{w}}`, `x`, `y`, …) go through the separate `apply_layout_bindings` channel and trigger a
+relayout instead.
+
+Debug with tracing: `Registered binding` / `Applied attr binding` debug lines.
+
+### 5.2 List template variables: `$field` / `$index`
+
+Inside `ListItemLayout` / `TableColumnLayout` / `TreeItemLayout` templates, `$field` reads the
+current row's field and `$index` is the row number:
+
+```qml
+List {
+    width: match_parent
+    height: 260px
+    data: {{data}}
+    ListItemLayout {
+        HLayout {
+            Label { text: $index }
+            Label { text: $name }
+            Button { text: "View" @click: "click_list_item" }
+        }
+    }
+}
+```
+
+### 5.3 Data model macros
+
+```rust
+#[derive(SelectOption, Clone)]                 // options need #[label] / #[value]
+pub struct ZooOption { #[label] pub label: String, #[value] pub value: String }
+
+#[derive(Clone, Debug, huiyu_gui_macros::FieldAccessor)]   // list/table rows
+pub struct ZooData { pub id: u64, pub name: String }
+
+#[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]   // tree nodes need #[key]
+pub struct ZooTreeData { #[key] pub id: u64, pub name: String, pub children: Vec<ZooTreeData> }
+```
+
+`#[derive(FieldAccessor)]` on the element type is a hard requirement whenever a `Vec<T>` field is
+bound: the `#[view]` macro generates synchronisation code that depends on it.
+
+---
+
+## 6. Events and callbacks
+
+### 6.1 Recognised event names
+
+The single source of the event vocabulary is `EventType::from_str`
+(`huiyu-gui-core/src/event/event.rs`): `click`, `contextmenu`, `mousedown`, `mousedrag`, `mouseup`,
+`mousemove`, `mouseenter`/`entered`, `mouseleave`/`exited`, `doubleclick`/`dblclick`, `wheel`,
+`dragstart`, `dragover`, `drop`, `dragend`, `focus`, `blur`, `change`, `sizechange`, `input`,
+`clear`, `select`, `triggered`, `filter`, `confirm`, `cancel`, `close`, `add`, `validate`, `time`,
+`ended`, `scroll`, `image`, `link`, `keydown`, `keyup`, `globalkeydown`, `globalkeyup`, `load`,
+`message`, `navigate`, `titlechange`, `evalresult`, `historystate`.
+
+`@xxx` in a `.ui` file must name one of these. Adding an event type means extending the enum plus
+`from_str` — no other registration site. Names like `@finished` (PropertyAnimation) or `@hover` are
+**not** in this set and are dispatched internally by the owning component.
+
+### 6.2 Binding syntax and callback signatures
+
+```qml
+Button { @click: "on_button_click" }
+Input  { @change: "on_input_change" }
+Slider { @change: "on_slider_change" }
+```
+
+```rust
+#[callback] async fn on_button_click(&mut self) {}                       // no payload
+#[callback] async fn on_input_change(&mut self, _event: &Event) {}       // with event
+#[callback] async fn click_list_item(&mut self, index: usize, item: value::ItemValue<ZooData>) {}
+#[callback] async fn click_tree_item(&mut self, key: Value, item: value::ItemValue<ZooTreeData>) {}
+```
+
+### 6.3 Reading the event payload
+
+```rust
+#[callback]
+async fn on_slider_change(&mut self, event: &Event) {
+    let value = event.value.as_ref().and_then(|v| v.as_f32()).unwrap_or(0.0);
+    let widget_id = event.widget_id;
+}
+```
+
+`Event` carries `event_type`, `widget_id`, `value`, `old_value`, `item_index` (drop/target index),
+`source_index` (drag-source index), `item_data` (display text) and `item_data_any` (whole row as a
+downcastable struct). `Value` offers `as_f64` / `as_f32` / `as_str`.
+
+### 6.4 Dispatch chain
+
+```
+component mouse/keyboard handler pushes an Event
+  → ViewRegistry::trigger_event_with_callback  (lookup (widget_id, event_type) → handler name)
+  → View::handle_callback("on_button_click", &event)   (generated by #[view_impl])
+  → the #[callback] async method runs
+  → apply_attr_bindings / apply_layout_bindings        (model → widgets)
+  → dirty widgets repainted
+```
+
+Two-thread model: the winit main thread only converts OS events into `UiMessage`s and handles
+system repaint opportunities; hit testing, callbacks and painting all run inside the tokio
+`handle_ui_message` loop, where high-frequency `MouseMove` / wheel events are coalesced.
+
+### 6.5 Setting attributes at runtime
+
+```rust
+let registry = view_registry.lock().await;
+if let Some(view_info) = registry.get_by_ui_name("zoo.ui") {
+    let widget_registry = view_info.get_widget_registry();
+    drop(registry);
+    if let Ok(mut reg) = widget_registry.lock() {
+        reg.set_widget_attr(widget_id, "icon", "assets/b.png");
+        reg.set_widget_attr(widget_id, "fill-color", "#4caf7d");
+        reg.set_widget_attr(widget_id, "track-thickness", "8");
+    }
+}
+```
+
+`set_widget_attr` forwards to `Widget::set_attr` **and** marks the widget dirty automatically;
+geometry changes may smear because incremental repaint does not clear old pixels — a full repaint or
+`mark_dirty_full` is then required.
+
+### 6.6 Pseudo-classes
+
+Style by interaction state with `:hover`, `:clicked`, `:pressed`, `:active` blocks; they are four
+separate attribute maps on `Component`, which is why custom component templates can parameterise
+them too ([§8.2](#82-channel-a-dsl-component-templates)).
+
+```qml
+Button { text: "Hover me" background-color: #909399 :hover { background-color: #409EFF } }
+```
+
+---
+
+## 7. Layout system
+
+### 7.1 `Window` (root)
+
+```qml
+Window {
+    title: "Huiyu GUI Zoo"
+    width: 1000px
+    height: 800px
+    # children: layouts, components, floating overlays
+}
+```
+
+Floating components must be declared at `Window` root to be reachable by the `*_by_ui_name` /
+`*_by_name` APIs. `borderless: true` (alias `frameless`, applied at window creation) pairs with
+`Application::close_current_window` / `drag_current_window` for custom title bars.
+
+### 7.2 Layout containers
+
+```qml
+HLayout {
+    width: match_parent
+    height: wrap_content
+    space: 8px
+    background-color: #26262b
+    border: 1px solid #444444
+    border-radius: 6px
+    Button { text: "A" width: 100px }
+    Button { text: "B" weight: 1 }     # fills the remaining horizontal space
+}
+```
+
+`HLayout` left-to-right, `VLayout` top-to-bottom, `BoxLayout` free/box positioning,
+`GridLayout` grid. All four take `background(-color)`, `border*`, `space` and `weight`.
+
+### 7.3 `ScrollView`
+
+Direct children are automatically wrapped in a `VLayout` (`space` becomes the vertical gap).
+Scrollbars appear at the window edge when content overflows; both axes and nested ScrollViews are
+supported (wheel deltas bubble at boundaries).
+
+### 7.4 `Splitter`
+
+N panels with N−1 draggable bars. Panels are explicit `SplitterPanel` children; without them each
+direct child becomes one panel. `direction: horizontal|vertical` (note: **not** `orientation`),
+`ratio` (bindable), `bar-thickness`, `min-ratio`/`max-ratio`, plus per-panel `min-width`/`min-height`
+hard floors (the stricter of the two wins). Double-clicking a bar resets that bar;
+`collapsible: true` adds two arrows per bar to collapse either side. Dragging emits `@input`, release
+emits `@change`; collapsing emits `@change` immediately. Mixed horizontal/vertical splits are built
+by nesting Splitters. Cursor shapes (`col-resize`/`row-resize`/`pointer`) are self-declared via
+`Widget::cursor_shape` and aggregated by the registry. Details:
+[splitter.md](huiyu-gui/documents/splitter.md).
+
+### 7.5 Components with built-in scrollbars
+
+`ScrollView`, `List`, `Tree`, `Table` (vertical + horizontal, with `fixed: "left"/"right"` columns),
+`TextArea`, `RichEditor`, `Tab` (content area + tab strip), `Select`, `TreeSelect` handle overflow
+themselves — do not wrap them in a `ScrollView`. Scroll offsets, tree expansion state and splitter
+ratios are captured and re-injected across full-tree rebuilds (resize / reload / hot reload),
+recursively descending into container internals.
+
+### 7.6 Animation driving model
+
+Animation advance and repaint happen in the tokio UI loop on a 33 ms tick (~30 fps), not on the winit
+thread and not on a separate render thread; video/audio decoding is the only truly independent
+background thread (on Web, `<video>` decodes in the browser). Components are recognised for ticking
+through two paths: the top-level `anim_widget_ids` set and each ScrollView's cached `anim_children`.
+
+---
+
+## 8. Custom components
+
+Custom component support ships as **two channels** (roadmap M22): an application can add its own
+`.ui` tags **without touching a single line of `huiyu-gui-core`**.
+
+| Channel | How | Use it for | Touches core? |
+|---------|-----|------------|---------------|
+| **A · DSL template** | write `Component { name: "ScoreCard" … }` at the top level of a `.ui`, then use `ScoreCard { … }` like any tag | **composition** of built-in components with parameters and defaults | no |
+| **B · Rust source** | `impl Widget` + the marker trait `impl CustomWidget`, registered at assembly time with `register_custom_widget("Gauge", factory)` | **self-drawn** components, or component-specific state/interaction logic | no |
+| **C · Built-in** | add a `match tag` arm in `create_widget_inner` + register in `catalog` | extending the framework's own component set (71 tags today) | yes |
+
+Authoritative sources: `huiyu-gui-core/src/ui/component_registry.rs` (A),
+`huiyu-gui-core/src/ui/custom_widget.rs` (B), and the shared funnel
+`huiyu-gui-core/src/component/widget/widget_trait.rs` (`create_widget` / `create_widget_inner`).
+Full detail (Chinese): [custom_component.md](huiyu-gui/documents/custom_component.md).
+Live samples: A — [custom_component.ui](huiyu-gui-example/assets/ui/ac/custom_component.ui)
+(`ScoreCard` template + two instances); B —
+[custom_component.rs](huiyu-gui-example/src/view/custom_component.rs) (`GaugeWidget`), both on the
+example app's "custom components" page driven by the same model field.
+
+> If composing existing tags plus a `Canvas`/`Surface` is enough, prefer that: no new tag, no
+> registration, just paint in the host view ([§2.3](#23-self-drawn-components-repaint-contract)).
+
+### 8.1 Registration points and name-conflict rules
+
+| Concern | Where |
+|---------|-------|
+| Channel A extraction + expansion | inside `UiBuilder::parse` (and the cached path `parse_cache.rs`, and the fragment rebuild in `widget_factory.rs`): defs are extracted, removed from the tree, then usages are expanded **before `locate()`** |
+| Channel B factory lookup | the `_` arm of `create_widget_inner`: `lookup_custom_widget_factory(tag)` — a hit instantiates through the factory into the same `WidgetPtr` shape as built-in arms; a factory returning `None` logs debug only (registered ≠ unknown) |
+| Shared shell behaviour | `create_widget` (not `create_widget_inner`) applies the global `hidden: true` short-circuit and back-fills `id:` through `Widget::set_dsl_id` — **all three channels get these for free** |
+| Name priority | **built-in tag/alias > A template > B factory**. `register_custom_widget` rejects empty names and built-in tags (returns `false` + `warn`, checked via `component_registry::is_builtin_tag`); co-existing with an A template of the same name warns that "B is unreachable"; re-registering the same name overrides + warns and returns `true` |
+| Unknown tag diagnostics | neither channel matched → `warn_unknown_tag_once(tag)` (process-wide de-duplication, one warning per tag) plus debug skip and continued rendering; `Component` is a reserved word and never reaches layout |
+| Component catalogue | `catalog::entry(tag)` (C1) resolves alias → static built-in table → A template (attrs = parameter table) → B factory (attrs from `describe_custom_widget`), returning `CatalogEntry { source, attrs }`; `custom_entries()` unions A∪B (same name listed once, as A); `total_registered_count()` adds them to the built-in `registered_count()` which intentionally keeps its static meaning |
+| Consistency gates | built-in arms are guarded by gates ①–⑤ (`every_factory_tag_is_registered`, `every_catalog_tag_is_constructible`, `every_catalog_attr_is_consumed`, `every_catalog_event_is_valid`, `container_and_databound_tags_exist`) — **adding a `match` arm without updating the catalogue turns the build red**; channels A/B are guarded by ⑥–⑧ (`second_source_*`) |
+
+Public entry points, all reachable through the `huiyu-gui` facade:
+
+```rust
+// Channel A: template registry (normally registration is automatic when parsing a .ui)
+use huiyu_gui::core::ui::{
+    register_component_def, lookup_component_def, is_registered_custom, list_component_defs, ComponentDef,
+};
+// Channel B: marker trait + factory registry + attribute helpers
+use huiyu_gui::core::ui::{
+    register_custom_widget, describe_custom_widget, lookup_custom_widget_factory,
+    is_registered_custom_widget, list_custom_widgets, custom_widget_attrs, CustomWidget, CustomWidgetFactory,
+};
+use huiyu_gui::core::ui::custom_widget::{
+    get_attr_string, get_attr_float, get_attr_bool, get_attr_color, get_attr_color_style, get_attr_url,
+};
+```
+
+### 8.2 Channel A: DSL component templates
+
+```qml
+// Definition blocks may sit anywhere in the file; order relative to usages does not matter.
+Component {
+    name: "ScoreCard"        // `name` marks this as a definition and becomes the tag
+    title: "Total"           // remaining top-level attributes ARE the parameter
+    score: 0                 // declarations, and their values are the defaults
+    accent: #409EFF
+
+    VLayout {                // body = built-in components (one root used as-is;
+        width: match_parent  // several roots get wrapped in a VLayout automatically)
+        height: wrap_content
+        padding: 14px
+        border: 1px solid #dcdfe6
+        border-radius: 10px
+
+        Label  { text: {{title}} font-size: 15px color: #1f2329 }
+        Label  { text: {{score}} font-size: 26px color: {{accent}} }
+        Button { text: "hover me" :hover { background-color: {{accent}} } }  // pseudo-class maps are substituted too
+    }
+}
+
+VLayout {
+    ScoreCard { width: match_parent height: wrap_content title: "Dynamic" score: {{score}} accent: #E6A23C }
+    ScoreCard { width: match_parent height: wrap_content }   // all defaults; ids never collide with instance 1
+}
+```
+
+Expansion semantics (`component_registry::instantiate`, each line pinned by headless tests):
+
+1. **Definition removal** — `extract_dsl_component_defs` recognises **top-level** `Component` blocks
+   only, registers them and drops them from the tree. A built-in name → ignored + `warn`; a nested
+   `Component` → neither registered nor removed, plus `warn`.
+2. **Parameter synthesis** — declared defaults form the base; the usage site overrides keys that
+   **are declared parameters**; keys that are not parameters become **pass-through attributes**
+   spliced onto the instance root (so `width`, `height`, backgrounds stay controllable per instance).
+3. **Two-level slot substitution** (`substitute_attrs`) — a whole-value `{{slot}}` hitting a parameter
+   is replaced literally; **a miss is left as an `Interpolation`** so the runtime view-model binding
+   still drives it (that is why `score: {{score}}` in the usage above keeps updating). Inside
+   back-tick templates each `{{token}}` is replaced textually, and tokens that are runtime bindings
+   or misses keep their `{{…}}` form.
+4. **Pseudo-class maps** — `hover` / `clicked` / `pressed` / `active` go through the same
+   substitution as the main attribute map.
+5. **Multiple roots** — wrapped in `VLayout` with `width`/`height` defaulting to `match_parent`
+   (overridable by pass-through attributes); an empty body drops the instance with a `warn`.
+6. **Recursion and cycles** — a template using another template expands layer by layer;
+   `MAX_EXPAND_DEPTH = 64` breaks reference cycles. Because expansion happens **before `locate()`**
+   and produces an ordinary built-in subtree, layout / events / bindings / incremental repaint all
+   work unchanged — custom tags inside `ScrollView`, `Tab`, `Badge` or `Dialog` content slots are
+   naturally supported.
+7. **Fresh ids** — after recursive expansion, the instance subtree calls `assign_new_ids()` backed by
+   a process-wide `AtomicU64`; ids from the definition block are never reused, so any two
+   instantiations have disjoint id sets.
+
+> **Channel A boundaries today**: inside a mixed back-tick template, a missed slot name participates
+> in the runtime field lookup — keep slot names equal to your view-model field names. Cross-file
+> template cascading (a template living in its own auto-loaded file) is a **phase-2** item; today a
+> definition registers into the **global** registry with the parse unit that carries it and is
+> reachable from then on. Channel A cannot self-draw (use B). Publishing component libraries as
+> crates, `required property` validation, namespace prefixes and visual editing of the template body
+> in the designer are out of scope for this round.
+
+### 8.3 The two-path rule: static initial values and runtime bindings both need wiring
+
+Every attribute has **two independent paths that make it take effect**; wiring only one shows up as "my attribute does
+nothing":
+
+| Path | When | Driven by | Component side |
+|------|------|-----------|----------------|
+| **① Build-time static initial value** | once at instantiation (parse → layout → `create_widget`) | the factory / `match` arm itself | read `component.attributes` with the `get_attr_*` helpers into fields |
+| **② Runtime binding replay** | after every `#[callback]` (and on relayout) | `WidgetFactory::apply_attr_bindings` → `WidgetRegistry::set_widget_attr` → `Widget::set_attr(name, value)` | parse the string back into fields in `set_attr` (the framework then marks the widget dirty) |
+
+- Only ① → `value: 66` works but `value: {{score}}` never moves. Only ② → the first frame is empty
+  and the value appears on the first interaction. The built-in `Button`'s `disabled` once hit exactly
+  this and was fixed by adding an explicit branch in `Widget::set_attr`.
+- **The framework does not fall back for you**: the default `Widget::set_attr` only handles
+  `width`/`height` (via `widget_common_attr`) and will never write your own attributes — "the
+  attribute has no effect" means "check whether the factory reads it" (this rule is in the header
+  comment of `ui/custom_widget.rs`).
+- Per channel: **A** has no such risk (its attributes belong to built-in components, already wired on
+  both sides); **B** reads ① in the factory and implements ② in `set_attr`; **C** reads ① in the
+  `match` arm and gets ② from the `set_bound_attr` generated by `#[derive(BindableWidget)]`.
+- The drag capability bits `draggable` / `drop-target` / `layer-dock` / `layer-strip` follow the same
+  rule but are **intercepted by `WidgetRegistry::set_widget_attr` as registry-level bits and never
+  forwarded to the component** — do not handle them inside the component.
+
+### 8.4 Channel B: Rust source components
+
+The example below is the shipped `GaugeWidget` (a horizontal gauge bar), implemented with **only the
+required `Widget` surface plus `set_attr` / `dsl_id` overrides** — no internal private infrastructure
+is reachable from an application crate, and that is the point:
+
+```rust
+use huiyu_gui::core::component::widget::widget_trait::{widget_common_attr, Widget};
+use huiyu_gui::core::ui::custom_widget::{
+    describe_custom_widget, get_attr_color, get_attr_float, register_custom_widget, CustomWidget,
+};
+use huiyu_gui::huiyu_gui_graphics::render::Render;
+use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
+use huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component;
+
+pub struct GaugeWidget { /* x/y/width/height/value/max/bar_color/dsl */ }
+
+impl Widget for GaugeWidget {
+    // —— the only 7 required methods ——
+    fn render(&self, render: &mut dyn Render) { /* read state, draw only, never mutate self */ }
+    fn set_position(&mut self, x: f32, y: f32) { /* … */ }
+    fn set_size(&mut self, width: f32, height: f32) { /* … */ }
+    fn get_position(&self) -> (f32, f32) { (0.0, 0.0) /* … */ }
+    fn get_size(&self) -> (f32, f32) { (0.0, 0.0) /* … */ }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+
+    /// Two-path rule path ②: runtime `{{}}` bindings are replayed here as strings.
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "value" => self.value = parse_number(value),
+            "max"   => self.max = parse_number(value),
+            "color" => { if let Some(c) = parse_hex_color(value) { self.bar_color = c; } }
+            _ => widget_common_attr(self, attr_name, value),   // fall back to generic geometry
+        }
+    }
+
+    /// Overriding this pair is all it takes to be addressable by `with_widget_by_id` (§8.8).
+    fn dsl_id(&self) -> &str { &self.dsl }
+    fn set_dsl_id(&mut self, id: &str) { self.dsl = id.to_string(); }
+}
+
+impl CustomWidget for GaugeWidget {}   // marker trait, zero required methods
+
+/// Two-path rule path ①: the factory reads the static attributes itself.
+///
+/// Geometry is the factory's job too: the `create_widget` shell only folds in `hidden` and
+/// `set_dsl_id`, it never calls `set_position`/`set_size`. Built-in arms eat `layout` in their
+/// constructors; a channel-B factory must do the same or the widget sits at (0,0) with zero size.
+fn gauge_factory(component: &Component, layout: &LayoutResult, _dpi: f32) -> Option<Box<dyn CustomWidget>> {
+    let mut gauge = GaugeWidget::default();
+    gauge.x = layout.x;
+    gauge.y = layout.y;
+    gauge.width = layout.width;
+    gauge.height = layout.height;
+    gauge.value = get_attr_float(component, "value").unwrap_or(0.0);
+    gauge.max = get_attr_float(component, "max").unwrap_or(100.0);
+    if let Some(c) = get_attr_color(component, "color") { gauge.bar_color = c; }
+    Some(Box::new(gauge))
+}
+
+/// Optional-but-recommended attribute metadata, then registration (once, globally reachable).
+pub fn register() {
+    describe_custom_widget("Gauge", &["value", "max", "color"]);
+    register_custom_widget("Gauge", gauge_factory);
+}
+```
+
+```rust
+// Registration timing: the application assembly hook, before the start view is parsed.
+fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
+    view::custom_component::register();
+}
+```
+
+Key points:
+
+- The `Widget` surface (`pub trait Widget: Send`; instances live in the registry as
+  `WidgetPtr = Arc<Mutex<Box<dyn Widget>>>`):
+
+| Group | Members | Notes |
+|-------|---------|-------|
+| **Required (7)** | `render`, `set_position`, `set_size`, `get_position`, `get_size`, `as_any`, `as_any_mut` | everything else has a default implementation |
+| Interaction | `is_interactive` (default `false`), `as_clickable` (`None`), `cursor_shape` (`None`) | containers fold an `is_interactive` child into their hit set automatically |
+| Addressing | `dsl_id` / `set_dsl_id` (default empty) | override the pair → `with_widget_by_id` |
+| Binding replay | `set_attr(name, value)` (default handles only `width`/`height`) | two-path rule ② |
+| **Per-frame driving** | `wants_tick()` (default `false`), `tick(now_ms) -> bool` (default `false`) | override the pair to claim a ~30fps beat, see "animated self-drawing" below |
+| Drag & drop | `hit_drag_item`, `drag_item_any`, `drop_index_at`, the `dnd_*` hook family | see the DnD extension guide; new hooks must default to off |
+| Other | `set_rotation` / `get_rotation`, `is_scroll_view` | override as needed |
+
+- **Factory signature**: `type CustomWidgetFactory = fn(&Component, &LayoutResult, f32) ->
+  Option<Box<dyn CustomWidget>>;` — a bare function pointer, not a closure, which is what lets it
+  sit in a global table. `Box<dyn CustomWidget> → Box<dyn Widget>` relies on native trait upcasting;
+  the registry takes the read lock, copies the pointer and releases it before calling the factory.
+- **Free capabilities**: `hidden: true`, `id:` back-fill, dirty-rectangle repaint, `{{}}` replay into
+  `set_attr`, and visibility through `catalog::entry("Gauge")` all work with no extra wiring (covered
+  by headless tests). **Geometry is not one of them**: `set_position`/`set_size` are only called when
+  the layout system re-flows, so the factory must apply the first-frame rect from `layout`.
+- **Animated self-drawing**: `Widget::wants_tick()` + `Widget::tick(now_ms) -> bool` is the only
+  sanctioned way for a channel-B component to get a ~30fps beat (no core `match` arm to touch, no
+  private timer). Returning `true` marks the widget dirty so it repaints that frame:
+
+  ```rust
+  // shipped example `WaterRippleWidget` (a water-ripple progress ball)
+  fn wants_tick(&self) -> bool { self.wave_speed.abs() > f32::EPSILON }
+  fn tick(&mut self, now_ms: u64) -> bool {
+      if self.wave_speed.abs() <= f32::EPSILON { return false; }
+      let prev = std::mem::replace(&mut self.last_ms, now_ms);
+      if prev == 0 { return true; }                       // first frame only records the baseline
+      let dt = now_ms.saturating_sub(prev) as f32 / 1000.0;
+      self.phase = (self.phase + dt * self.wave_speed).rem_euclid(std::f32::consts::TAU);
+      true                                                 // state changed → dirty → repaint
+  }
+  ```
+
+  Three semantics worth the gotcha list: ① `wants_tick` is asked **once when the widget enters the
+  registry**, so seed a non-zero speed and let `tick` short-circuit when idle (raising the speed from
+  0 at runtime does **not** re-register the widget); ② `tick` is driven by the framework's
+  `LoadingTick` (~30fps) and the Web idle-keepalive flag already folds in that predicate; ③ `now_ms`
+  is a real millisecond timestamp — advance by elapsed time, so dropped frames do not distort motion.
+- **The second shipped example, `WaterRippleWidget`** (`custom_component.rs`, third column of
+  `custom_component.ui`): a circular / square water-ripple progress ball whose attribute names match
+  the designer property panel (`progress` / `shape` / `wave-density` / `background-color` /
+  `water-height` / `border-width` / `font-color` / `border-color` / `unfilled-color`, plus
+  `font-size` / `wave-speed` / `wave-phase` / `text`). It exercises factory self-read, `set_attr`
+  replay of numeric / enum / colour bindings, and `tick`-driven continuous animation. Note that
+  `Render` only clips to rectangles, so the water inside the circle is built as a per-column analytic
+  intersection band (`wave_band_points`) and the square variant stays deliberately right-angled.
+- **Attribute helpers differ from the private in-core variants** — an application always sees the
+  public versions in `ui/builder.rs`:
+
+| Helper | Public version (what you use) | Private in-core version | Practical effect |
+|--------|-------------------------------|-------------------------|------------------|
+| `get_attr_float` | returns `Number(v, _)`'s `v`, **no unit conversion** | converts `hx`/`dp`/`pt`/`px` (`dp` = ×96/160, `pt` = ×96/72) | `16dp` reads as `16.0`; convert yourself if you need it |
+| `get_attr_color` | accepts **`AttrValue::Color` only** | also accepts `AttrValue::String` | `color: #67C23A` works; `color: "red"` (quoted) does **not**; bare `color: red` works |
+| `get_attr_string` | `Interpolation` → `"{{name}}"` text; `Template` → raw text containing `{{field}}` | ignores `Interpolation`/`Template` (returns `None`) | a static initial value may arrive as the literal `{{score}}` — test the prefix, or leave it to path ② |
+
+### 8.5 Channel C: adding a built-in component (five steps)
+
+Only when the component should ship **with the framework** (and appear in the index table):
+
+| Step | Where | What |
+|------|-------|------|
+| ① Component | `huiyu-gui-core/src/component/widget/led.rs` (new) | struct + `impl Widget` (+ optional `impl Clickable`) |
+| ② Module | `component/widget/mod.rs` | add `pub mod led;` |
+| ③ Tag factory | `create_widget_inner`'s `match tag` | new `"Led" =>` arm reading the static attributes (two-path rule ①) |
+| ④ Hit handling | `WidgetRegistry`'s mouse chain | new downcast branch: mutate state → mark dirty → push `Event` |
+| ⑤ Catalogue | `huiyu-gui-core/src/catalog.rs` | add `pair("Led", &[…])` to `ATTRS`; extend `ALIASES` / `CONTAINERS` / `DATA_BOUND` / `category()` / `events()` as applicable |
+
+Inside core, `#[derive(BindableWidget)]` can be used directly to satisfy path ②. Making a component
+draggable / a drop target is a separate contract — follow the four-step DnD extension guide
+(`§6.11.9` of the Chinese manual): prefer zero component changes, because `draggable` /
+`drop-target` are registry-level capability bits; only override `dnd_*` / `drag_*` hooks when real
+semantics are needed, and any new hook must default to off (`None` / `false` / `Ignored`).
+
+### 8.6 Binding support and `#[derive(BindableWidget)]`
+
+The derive generates `set_bound_attr` so `{{}}` replay fills fields automatically:
+
+| Rule | Description |
+|------|-------------|
+| Type whitelist | `f32`/`f64`/`bool`/`String`/`Color`/`ColorStyle`, each also as `Option<…>`, and all integer types; other field types are skipped silently |
+| Name matching | the field's own name **and** its snake→kebab spelling (`radius_ratio` matches both `radius_ratio` and `radius-ratio`) |
+| `#[bind("alias")]` | adds an extra DSL attribute name (e.g. Badge's `badge_type` ↔ `type`) |
+| `#[bind(skip)]` | excludes a field from binding |
+| Auto-skipped | `x`/`y`/`width`/`height` — geometry is owned by the layout system; `width: {{w}}` is a **layout** binding on the separate `layout_bindings` channel |
+
+> **Application-side caveat**: the generated code writes absolute `::huiyu_gui_core::` paths, so an
+> app crate that depends only on the `huiyu-gui` facade must add a direct dependency on
+> `huiyu-gui-core` to use the derive — otherwise hand-write `set_attr`, exactly as the shipped
+> `GaugeWidget` does (its `parse_number` also tolerates replayed strings like `"37"` and `"37px"`).
+
+> `Vec<T>` data bindings (`data: {{list}}`, `options: {{opts}}`) rely on the dedicated receivers of
+> List/Table/Select (`set_list_data_any` …). For a custom component, bind scalar attributes first;
+> for a list-shaped component, follow `list.rs`.
+
+### 8.7 Events in custom components
+
+| Channel | Does `@click` work today | How |
+|---------|--------------------------|-----|
+| **A** | yes | put the interaction on a **built-in component** inside the template body (`Button { @click: "…" }`); after expansion the normal dispatch chain applies — **the recommended shape** |
+| **B** | ⚠️ **not end-to-end yet** (roadmap M22·B4①) | the registry's hit chain (`handle_mouse_click`) is a long sequence of downcasts to **concrete built-in types** (Button/Upload/Link/Slider/Splitter/Calendar/…) with no generic branch for application-side types, so "mutate → dirty → push Event" is never reached. Interim options: wrap a built-in `Button` through channel A, or drive the component from the host view with `with_widget_by_id` (§8.8) |
+| **C** | yes (framework-internal) | add the downcast branch in `WidgetRegistry`'s mouse chain and finish with mutate / mark dirty / push event |
+
+Registration of handlers is fully generic: during the main build recursion any attribute whose name
+starts with `@` is stored in `callback_handlers` as `(widget_id, EventType) → handler name` — it does
+not matter whether the tag is built-in, template or factory-registered. `@globalkeydown` /
+`@globalkeyup` additionally register in the global shortcut table.
+
+Pseudo-classes (`:hover`, `:pressed`, `:active`) definitely apply to the built-in components inside a
+channel-A template; whether the replay path treats non-built-in components identically is
+**still to be confirmed** (M22·B4③).
+
+Repaint contract: state changes go through events/callbacks only (`render` must not mutate); if a
+repaint expands the covered area (glow, highlight spread), also set `needs_full_render = true` to
+clear stale pixels.
+
+### 8.8 Using custom components from the view, and imperative access
+
+```qml
+ScoreCard { width: match_parent height: wrap_content title: "Dynamic" score: {{score}} accent: #E6A23C }
+Gauge     { width: match_parent height: 84px value: {{score}} max: 100 color: #67C23A }
+Gauge     { width: match_parent height: 84px value: 66         max: 100 color: #F56C6C }
+```
+
+```rust
+#[view("ui/ac/custom_component.ui")]
+pub struct CustomComponentDemo {
+    pub score: String,   // drives channel A via pass-through interpolation and channel B via set_attr
+}
+
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl CustomComponentDemo {
+    async fn on_create(&mut self) { self.score = "72".to_string(); }
+    #[callback] async fn score_up(&mut self) { /* clamp to 0..100 */ }
+}
+```
+
+Imperative access: store `dsl: String` and override `Widget::dsl_id` / `set_dsl_id` — the
+`create_widget` shell back-fills it whenever the usage site writes `id: "…"` — and the component
+becomes addressable through the existing facades (a hit marks the widget dirty automatically):
+
+```rust
+global_api::with_widget_by_id::<GaugeWidget, _>("my_gauge", |g| { /* read/write */ });
+global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g| { /* … */ });
+```
+
+> **The public contract of a custom component is exactly "the usage-site `id` + `{{}}` bindings".**
+> QML-style `signal` and method-level outward APIs are not implemented this round and are recorded as
+> out of scope in roadmap M22.
+
+### 8.9 Build, verification and open items
+
+- `.ui` files are **baked into the binary at compile time** (`#[view]` emits `include_str!`). If you
+  edit a `.ui` and no `.rs` of that package in the same round, cargo will not rebuild: run
+  `cargo clean -p <package>` to force re-baking.
+- Double-quoted DSL strings support **no escaped quotes** (parsed as `"[^"]*"`); never embed `"` in an
+  attribute value.
+- Verification order: `cargo build -p huiyu-gui-core` → `cargo test -p huiyu-gui-core` (includes the
+  catalogue consistency gates) → add a sample page in `huiyu-gui-example` and check display,
+  interaction and binding → unit-test the pure logic (attribute parsing, state machines).
+- Existing headless gates: 12 tests for channel A (template hit and instantiation, two-level
+  parameter lookup, default fallback, disjoint id sets across two expansions, no infinite recursion
+  on self-reference, definition blocks excluded from layout, unknown tag warns, layered composite
+  expansion, …), 6 for channel B (registration + instantiation, `id:` back-fill, `hidden`
+  short-circuit, refusal to shadow a built-in, override semantics with the two channels isolated,
+  **the `tick` hook being driven by the registry**), 3 for the catalogue second source, and 10 for
+  the example page (factory self-read, `set_attr` replay, phase advance and wrap-around, wave
+  vertices staying inside the contour, default palette, **factories applying `layout` geometry**).
+- On-device acceptance (`tools/drive.ps1` screenshots): the ripple ball is present, its water level
+  follows `score`, and the shape / wave toggles take effect; after switching the wave off, forcing a
+  full repaint via minimize → restore leaves the ball's pixels **byte-identical**, i.e. channel-B
+  components are drawn on both the full and the incremental render paths.
+- **Open items — do not treat these as available capability**:
+
+| Item | Status | Source |
+|------|--------|--------|
+| Channel-B component **writing its own** `@click` | on-device acceptance pending (the base hit chain has no generic branch for application-side types); `{{}}` replay triggered by **built-in** components is now proven on device | M22·B4① |
+| Pseudo-classes on non-built-in components | to be confirmed | M22·B4③ |
+| Custom tags inside content slots (`ScrollView { MyThing {} }`) clickable/scrollable in integration | structurally covered, on-device test pending | M22·A5 |
+| Designer consumption (toolbox reading `custom_entries()`, property panel driven by parameter tables) | not started; data side is ready | M22·C2 |
+| Cross-file template cascading, component libraries as crates, `signal`/method APIs, property inheritance and `required property` validation, namespace prefixes | explicitly out of scope this round | M22·boundaries |
+
+---
+
+## 9. Packaging and distribution
+
+### 9.1 Prerequisites
+
+| Item | Notes |
+|------|-------|
+| Rust toolchain | edition 2024 → **Rust ≥ 1.85** |
+| Release profile | the workspace root already sets `opt-level=3`, `lto="fat"`, `codegen-units=1`; `--fast` selects `release-fast` (thin LTO, `codegen-units=16`) |
+| Dev profile | `opt-level=2`, so plain `cargo run` is demo-quality |
+| UI resources | `.ui` (with `Include` expanded) is baked at compile time by `#[view]`; images and small assets are scanned from the **application crate's `assets/`** by `build.rs` and embedded with `include_bytes!`, so the app runs without a filesystem. **Web does not embed fonts** (they are shipped beside the artifact and prefetched before `init()`); **iOS matches neither embedding branch** (see the Chinese manual §10.4) |
+| Pre-release checks | `cargo check --workspace`; plus per-target checks for `wasm32-unknown-unknown`, `aarch64-linux-android`, `aarch64-apple-ios` |
+
+First-time toolchain installs: Web needs `rustup target add wasm32-unknown-unknown` and
+`cargo install wasm-pack --locked`; Android needs `aarch64-linux-android`, an Android SDK
+(`platform-tools`, `platforms;android-34`, `build-tools;34.0.0`, **NDK r27 installed under
+`<sdk>\ndk\<version>`**) and JDK 17+; iOS needs a Mac with Xcode (no packaging from
+Windows/Linux). Android also needs one of `ANDROID_HOME=<SDK root>` or `sdk.dir` inside the shell
+project.
+
+### 9.2 Unified build entry: `cargo hygui`
+
+`huiyu-gui-build` (binary `cargo-hygui`, zero external dependencies) collapses all platforms into one
+command; the Android orchestration script, the Gradle shell template, the compile-time input
+templates (`build.rs`, `app.manifest`) and the Gradle Wrapper are embedded into the binary, so it
+works standalone outside this repository.
+
+```text
+cargo hygui <platform> [crate] [options]
+
+platform: windows|win · linux · mac|macos|darwin · web|wasm · android · all · init
+options : --release (default) · --fast · --debug · --aab (android) · --orientation <dir> · --permissions <list> · -h
+```
+
+```bash
+cargo hygui windows              # native desktop executable (host OS must match)
+cargo hygui web                  # wasm-pack → target/web/<crate>/
+cargo hygui android              # release APK (auto dev signing when keystore.properties is absent)
+cargo hygui android --aab        # Play Store format
+cargo hygui all                  # local desktop + web + android, failures summarised at the end
+```
+
+In-repo aliases (`cargo hygui-win`, `-web`, `-android`, `-all`, `-init`) pass `huiyu-gui-example`
+explicitly and rebuild on the spot, so source changes take effect immediately; a `cargo install`ed
+`cargo-hygui` must be reinstalled with `--force` after source changes. Exit codes: `0` success,
+`1` build failure, `2` argument error.
+
+### 9.3 Per-platform notes
+
+- **Desktop**: `cargo build --release -p <crate> --bin <crate>` produces a single executable.
+  `#![cfg_attr(windows, windows_subsystem = "windows")]` suppresses the console; `build.rs` embeds a
+  Per-Monitor V2 DPI manifest for windows-msvc. Linux/macOS artifacts are bare binaries — use
+  `cargo-bundle` etc. for package formats.
+- **Web**: `cargo hygui web` runs `wasm-pack build <crate> --target web --out-dir
+  target/web/<crate>/assets/js`, writes the host page from the embedded template, externalises fonts
+  (`assets/hygui-assets.json` + `assets/fonts/`) and drops the video player libraries into
+  `assets/js/vendor/`. Serve over **HTTP(S)** (`file://` cannot load wasm), e.g.
+  `npx --yes http-server target/web/<crate> -p 8080 -c-1`. Three levers cut the wasm size (release
+  profile, `-C target-feature=+simd128` in `.cargo/config.toml`, `wasm-opt` flags in
+  `[package.metadata.wasm-pack.profile.release]`); SIMD raises the browser floor to
+  Chrome 91+ / Firefox 89+ / Safari 16.4+. Serve precompressed brotli/gzip sidecars when possible —
+  fonts and wasm compress well (first paint roughly 26.7 MB → 14.1 MB).
+- **Android**: the entry is `android_main` (android-activity **native-activity**), the artifact is a
+  `.so`; the Gradle shell project is generated into `target/android/<crate>/` (a legacy
+  `<crate>/android/` directory is preferred and never overwritten). The tool auto-discovers NDK and
+  JDK (version-aware, ≥17) and injects the pinned wrapper. Manifest keys: `HuiyuActivity` (a
+  NativeActivity subclass carrying dex for SAF result delivery — the JNI symbol name is hardcoded, so
+  the class FQN is fixed), `android.app.lib_name` = crate name with `-` → `_`, `abiFilters
+  'arm64-v8a'`. `--orientation` and `--permissions` are driven by packaging parameters through
+  placeholders and marker comments.
+- **iOS**: two-stage pipeline under `scripts/ios/` (build the static artifacts on any machine, link
+  and sign in Xcode on a Mac). See the Chinese manual §10.4.
+
+---
+
+## 10. Docs and resources
+
+- Full manual (all attributes, defaults, events, every chapter): [ReadMe.md](ReadMe.md) (Chinese)
+- Per-component docs: [`huiyu-gui/documents/`](huiyu-gui/documents) — one file per component with
+  overview / demo / Attributes / Events / related components (Chinese; site index
+  [SUMMARY.md](huiyu-gui/documents/SUMMARY.md))
+- Custom components: [documents/custom_component.md](huiyu-gui/documents/custom_component.md) ·
+  sample page [custom_component.ui](huiyu-gui-example/assets/ui/ac/custom_component.ui) +
+  [custom_component.rs](huiyu-gui-example/src/view/custom_component.rs)
+- Roadmap: [huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md) (closed milestones archived
+  in [RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md))
+- Example application: `huiyu-gui-example/` (`assets/ui/ac/*.ui` + `src/view/*.rs`)
+- Searchable site (mdBook): `cargo install mdbook --locked`, then `mdbook serve site`
+- Authoritative sources: `widget_trait.rs` (`create_widget`), `event/event.rs` (`EventType`),
+  `catalog.rs` (component metadata + gates), `ui/component_registry.rs` (channel A),
+  `ui/custom_widget.rs` (channel B)
+
+Baseline already measured on real targets: desktop / Web / Android all run (iOS code and packaging
+pipeline ready, device not yet verified), 71 registered built-in DSL tags, per-platform backend
+members, and the four-platform entry macro `app_main!`.

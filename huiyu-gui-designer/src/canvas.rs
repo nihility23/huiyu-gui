@@ -81,6 +81,257 @@ impl Snap {
     }
 }
 
+/// **M20·S1 把手拖拽的目标矩形**（文档单位 `(x, y, w, h)`）：按下时记下的**基准矩形** `base`
+/// 加上自按下点的**累计位移** `dx`/`dy`，只让 `edges` = `(left, top, right, bottom)` 中标真者随位移走。
+///
+/// 吸附口径沿用 [`Snap::align`]：吸的是**被拖那条边的绝对落位**（对边不动），而不是吸尺寸值——
+/// 后者会让固定边在每帧取整里来回抖。`free=false`（顺序布局子件，x/y 由布局器决定）时，左/上把手
+/// 的位移折算成**反向的尺寸增量**（拖左边 = 改宽、位置仍归布局管），与既有 `resize_from` 同语义。
+/// 宽高下限 `min` 夹取，防止一次过冲把组件拖没。
+pub fn drag_rect(
+    snap: &Snap,
+    base: (f32, f32, f32, f32),
+    edges: (bool, bool, bool, bool),
+    dx: f32,
+    dy: f32,
+    min: f32,
+    free: bool,
+) -> (f32, f32, f32, f32) {
+    let min = min.max(1.0);
+    let (bx, by, bw, bh) = base;
+
+    if !free {
+        // 只改尺寸：左/上把手拖的是「虚拟的左上边」，固定的是布局给定的左上角，故取反成尺寸增量。
+        let dw = if edges.2 { dx } else if edges.0 { -dx } else { 0.0 };
+        let dh = if edges.3 { dy } else if edges.1 { -dy } else { 0.0 };
+        let w = if dw != 0.0 { snap.align((bw + dw).max(0.0), &snap.size_w) } else { bw };
+        let h = if dh != 0.0 { snap.align((bh + dh).max(0.0), &snap.size_h) } else { bh };
+        return (bx, by, w.max(min), h.max(min));
+    }
+
+    let mut left = bx;
+    let mut top = by;
+    let mut right = bx + bw;
+    let mut bottom = by + bh;
+    if edges.0 {
+        left = snap.align(bx + dx, &snap.pos_x);
+    }
+    if edges.2 {
+        right = snap.align(bx + bw + dx, &snap.pos_x);
+    }
+    if edges.1 {
+        top = snap.align(by + dy, &snap.pos_y);
+    }
+    if edges.3 {
+        bottom = snap.align(by + bh + dy, &snap.pos_y);
+    }
+    // 只夹「被拖的那条边」：固定边不许跟着走——否则过冲时会推着对边跑（拖左手把拖过头，表现成右
+    // 边一起搬走、宽度不变），先夹被拖边再夹左上不出画布。
+    if edges.0 {
+        left = left.min(right - min);
+    } else if edges.2 {
+        right = right.max(left + min);
+    }
+    if edges.1 {
+        top = top.min(bottom - min);
+    } else if edges.3 {
+        bottom = bottom.max(top + min);
+    }
+    let left = left.max(0.0);
+    let top = top.max(0.0);
+    (left, top, (right - left).max(min), (bottom - top).max(min))
+}
+
+/// **M20·S2 橡皮筋归一**：把拖动过程中的两个对角点 `(ax, ay)`/`(bx, by)` 归成 `(x, y, w, h)`。
+/// 往左上回拉（终点在起点之前）与往右下拖得到**同一个框**，故调用侧不必判方向；
+/// 越出画布左上角的部分夹回 0（画布外没有可选中件，不许把框扩到负坐标）。
+pub fn norm_rect(a: (f32, f32), b: (f32, f32)) -> (f32, f32, f32, f32) {
+    let left = a.0.min(b.0).max(0.0);
+    let top = a.1.min(b.1).max(0.0);
+    let right = a.0.max(b.0).max(left);
+    let bottom = a.1.max(b.1).max(top);
+    (left, top, right - left, bottom - top)
+}
+
+/// **M20·S2 相交判定**：两矩形是否有**非零面积**的重叠。仅边或角相接（零面积重叠）不算选中——顺序布局里
+/// 兄弟件本就首尾相接，「擦到一条边」就把人捞进选中集会让框选结果完全不可预期。
+/// 任一矩形退化（宽或高 ≤ 0）一律不相交（原地按下产生的零面积框不该命中任何东西）。
+pub fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
+    a.2 > 0.0
+        && a.3 > 0.0
+        && b.2 > 0.0
+        && b.3 > 0.0
+        && a.0 < b.0 + b.2
+        && b.0 < a.0 + a.2
+        && a.1 < b.1 + b.3
+        && b.1 < a.1 + a.3
+}
+
+/// **M20·S2 框选取组**：`groups` 为「父 UI 路径 → 其**直接**子件的渲染矩形列表（下标即子序）」，
+/// 返回与橡皮筋 `band` 相交子件**最多**的那一组 `(父路径, 命中子下标升序)`；一组都不相交 → `None`。
+///
+/// 只在一父之下取组是**刻意的语义收窄**（同 Roadmap 对 S2 的限定）：多选一旦跨父，
+/// 「拖主体 = 在该件的兄弟间重排」这类顺序布局操作就没有确定的兄弟列表可言；
+/// Qt Designer 的编辑面多选同样限定在同一层级。命中数相同时取先遍历到的组（浅层优先，
+/// 因为调用侧按深度前序展开，容器整体比其内部子件先成组——框住一个容器连同它的两个孩子时，
+/// 选容器更符合直觉）。
+pub fn marquee_select(groups: &[(String, Vec<(f32, f32, f32, f32)>)], band: (f32, f32, f32, f32)) -> Option<(String, Vec<usize>)> {
+    let mut best: Option<(String, Vec<usize>)> = None;
+    for (parent, rects) in groups {
+        let hits: Vec<usize> = rects
+            .iter()
+            .enumerate()
+            .filter(|(_, rect)| overlaps(**rect, band))
+            .map(|(i, _)| i)
+            .collect();
+        if hits.is_empty() {
+            continue;
+        }
+        let better = best.as_ref().map(|(_, prev)| hits.len() > prev.len()).unwrap_or(true);
+        if better {
+            best = Some((parent.clone(), hits));
+        }
+    }
+    best
+}
+
+// ===== M20·S3 对齐 / 等距分布 / 同尺寸的纯几何件（可无头验证，进门禁）=====
+
+/// **M20·S3 对齐方向**：把选中集收敛到共同边线/中线。左/水平居中/右**只改 x**，
+/// 顶/垂直居中/底**只改 y**——另一个轴逐字不动（否则「左对齐」会把件挪出它原本所在的行）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignKind {
+    Left,
+    HCenter,
+    Right,
+    Top,
+    VCenter,
+    Bottom,
+}
+
+/// **M20·S3 分布轴**：等距分布沿哪个轴排开。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+impl Axis {
+    /// 该轴上的起点（水平=x、垂直=y）。
+    fn start(self, r: &(f32, f32, f32, f32)) -> f32 {
+        match self {
+            Axis::Horizontal => r.0,
+            Axis::Vertical => r.1,
+        }
+    }
+
+    /// 该轴上的尺寸（水平=宽、垂直=高）。
+    fn size(self, r: &(f32, f32, f32, f32)) -> f32 {
+        match self {
+            Axis::Horizontal => r.2,
+            Axis::Vertical => r.3,
+        }
+    }
+
+    /// 把 `value` 写进该轴对应的坐标位（另三个分量逐字保留）。
+    fn set_start(self, r: (f32, f32, f32, f32), value: f32) -> (f32, f32, f32, f32) {
+        match self {
+            Axis::Horizontal => (value, r.1, r.2, r.3),
+            Axis::Vertical => (r.0, value, r.2, r.3),
+        }
+    }
+}
+
+/// 整组包围盒 `(left, top, right, bottom)`；空表 → `None`。
+fn bounding_box(rects: &[(f32, f32, f32, f32)]) -> Option<(f32, f32, f32, f32)> {
+    let first = rects.first()?;
+    let mut out = (first.0, first.1, first.0 + first.2, first.1 + first.3);
+    for r in rects.iter().skip(1) {
+        out.0 = out.0.min(r.0);
+        out.1 = out.1.min(r.1);
+        out.2 = out.2.max(r.0 + r.2);
+        out.3 = out.3.max(r.1 + r.3);
+    }
+    Some(out)
+}
+
+/// 对齐落位的吸附：吸到 `grid` 整数倍且不许为负（负值会把件推出画布可视区）。
+fn snap_place(value: f32, grid: f32) -> f32 {
+    snap_to_grid(value, grid).max(0.0)
+}
+
+/// **M20·S3 对齐**：以**整组包围盒**为共同基准，把每个件沿 `kind` 指定的轴挪过去，
+/// 返回新矩形组（**等长同序**，调用侧按序逐件写回）；`grid > 0` 时只吸**被改动的那个坐标**。
+///
+/// 基准取包围盒而非「主选件」：与 Figma/Photoshop 的多选对齐口径一致，结果只取决于
+/// 选中集当前几何、与点选顺序无关，可预期性优先（S3 的验收口径）。
+pub fn align_rects(rects: &[(f32, f32, f32, f32)], kind: AlignKind, grid: f32) -> Vec<(f32, f32, f32, f32)> {
+    let Some((left, top, right, bottom)) = bounding_box(rects) else {
+        return Vec::new();
+    };
+    rects
+        .iter()
+        .map(|r| match kind {
+            AlignKind::Left => (snap_place(left, grid), r.1, r.2, r.3),
+            AlignKind::Right => (snap_place(right - r.2, grid), r.1, r.2, r.3),
+            AlignKind::HCenter => (snap_place((left + right - r.2) / 2.0, grid), r.1, r.2, r.3),
+            AlignKind::Top => (r.0, snap_place(top, grid), r.2, r.3),
+            AlignKind::Bottom => (r.0, snap_place(bottom - r.3, grid), r.2, r.3),
+            AlignKind::VCenter => (r.0, snap_place((top + bottom - r.3) / 2.0, grid), r.2, r.3),
+        })
+        .collect()
+}
+
+/// **M20·S3 等距分布**：两端件**逐字不动**，中间件按「相邻间隙相等」重排；件数 < 3 时没有
+/// 「中间」可言 → 原样返回。返回同样等长同序。
+///
+/// 先按主轴起点排序再排：选中顺序是用户点选/框选的先后，不代表空间顺序，不排序就会把
+/// 中间件推到两端之外（结果不可预期）。间隙可为负（件本就相互叠着）——两端被钉死时
+/// 「等分既有总长」是唯一自洽解，强行夹成 0 反而会把件堆到一起、撑破总长。
+pub fn distribute_rects(rects: &[(f32, f32, f32, f32)], axis: Axis, grid: f32) -> Vec<(f32, f32, f32, f32)> {
+    if rects.len() < 3 {
+        return rects.to_vec();
+    }
+    let mut order: Vec<usize> = (0..rects.len()).collect();
+    order.sort_by(|&a, &b| {
+        let key = |i: usize| (axis.start(&rects[i]), axis.start(&rects[i]) + axis.size(&rects[i]));
+        key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let (first_i, last_i) = (order[0], order[order.len() - 1]);
+    let span_start = axis.start(&rects[first_i]);
+    let last = rects[last_i];
+    let span_end = axis.start(&last) + axis.size(&last);
+    let total: f32 = rects.iter().map(|r| axis.size(r)).sum();
+    let gap = (span_end - span_start - total) / (rects.len() as f32 - 1.0);
+    let mut cursor = span_start;
+    let mut out = rects.to_vec();
+    for &i in &order {
+        // 两端件不参与吸附：首件一吸就把整组平移，末件还会脱离它原本的终点。
+        out[i] = if i == first_i || i == last_i {
+            rects[i]
+        } else {
+            axis.set_start(rects[i], snap_place(cursor, grid))
+        };
+        cursor += axis.size(&rects[i]) + gap;
+    }
+    out
+}
+
+/// **M20·S3 同宽/同高**：把选中集的宽度（`width=true`）与/或高度（`height=true`）统一成
+/// **主选件**（`anchor` 下标，越界回退首件）的尺寸，位置逐字不动。
+///
+/// 以主选为基准而非取最大/均值：设计工具「用选中的那件当尺子」的直觉一致，且主选在界面上
+/// 就是带把手的那一件（S1/S2 口径），用户看得见基准是谁。
+pub fn unify_size_rects(rects: &[(f32, f32, f32, f32)], anchor: usize, width: bool, height: bool) -> Vec<(f32, f32, f32, f32)> {
+    let Some(base) = rects.get(anchor).or_else(|| rects.first()).copied() else {
+        return Vec::new();
+    };
+    rects
+        .iter()
+        .map(|r| (r.0, r.1, if width { base.2.max(1.0) } else { r.2 }, if height { base.3.max(1.0) } else { r.3 }))
+        .collect()
+}
+
 /// CST 路径（`Vec<usize>`，首元素为根索引）↔ 点分字符串（`"0.2.1"`）互转。
 /// UI 侧点分串表示「画布顶层子节点」路径（不含包裹层根前缀），此处补齐根索引 `0`。
 pub fn ui_path_to_node(ui_path: &str) -> Vec<usize> {
@@ -250,6 +501,101 @@ impl DesignCanvas {
         self.wrapper_tag()
             .map(|t| huiyu_gui::core::catalog::is_container(&t))
             .unwrap_or(false)
+    }
+
+    // ===== M20·T3 结构编辑件：复制 / 粘贴 / 层序 / 包裹（均走 B4，可撤销）=====
+
+    /// 取某节点的**原文**（[`UiNode::serialize`]：含其全部子件与注释，字节保真）。
+    /// 路径无效或为空串返回 `None`。供「复制」把节点文本存进视图剪贴板，「粘贴」再交
+    /// [`Self::insert_child_at`] 重新解析入树（与 B4 RemoveNode 的快照机制同源）。
+    pub fn node_text(&self, ui_path: &str) -> Option<String> {
+        if ui_path.is_empty() {
+            return None;
+        }
+        self.editor.doc.node_at(&ui_path_to_node(ui_path)).map(|n| n.serialize())
+    }
+
+    /// 在 `parent_ui`（空串=画布根包裹层）的第 `idx` 个子位插入节点原文。走 B4 InsertNode，可撤销。
+    /// 越界下标由底层夹到末尾；文本不可解析（非单一节点）则失败不入栈。
+    pub fn insert_child_at(&mut self, parent_ui: &str, idx: usize, node_text: &str) -> bool {
+        self.editor.insert_node(&ui_path_to_node(parent_ui), idx, node_text)
+    }
+
+    /// **复制节点**（取原文 + 紧跟原件之后插一份）。一次点击即多出一个同内容兄弟件。
+    /// 返回新件的 UI 路径；节点不存在/文本不可解析则 `None`。
+    pub fn duplicate_node(&mut self, ui_path: &str) -> Option<String> {
+        let text = self.node_text(ui_path)?;
+        let parent = Self::parent_ui_path(ui_path);
+        let idx = Self::index_in_parent(ui_path) + 1;
+        if !self.insert_child_at(&parent, idx, &text) {
+            return None;
+        }
+        Some(if parent.is_empty() {
+            idx.to_string()
+        } else {
+            format!("{parent}.{idx}")
+        })
+    }
+
+    /// **粘贴为兄弟**：把剪贴板原文插到 `ui_path` 之后（与 [`Self::duplicate_node`] 同一落点口径）。
+    /// 返回新件 UI 路径；无选中件（空路径）则追加到画布根末尾。
+    pub fn paste_after(&mut self, ui_path: &str, node_text: &str) -> Option<String> {
+        if ui_path.is_empty() {
+            let idx = self.top_count();
+            return if self.insert_child_at("", idx, node_text) {
+                Some(idx.to_string())
+            } else {
+                None
+            };
+        }
+        let parent = Self::parent_ui_path(ui_path);
+        let idx = Self::index_in_parent(ui_path) + 1;
+        if !self.insert_child_at(&parent, idx, node_text) {
+            return None;
+        }
+        Some(if parent.is_empty() {
+            idx.to_string()
+        } else {
+            format!("{parent}.{idx}")
+        })
+    }
+
+    /// **上移/下移一层**（层序即父的子列表次序）：`forward=true` 后移一位。
+    /// 已在两端或路径失效返回 `false`——**必须提前拒**，否则同值移动也会作为一条命令入
+    /// 撤销栈（同 `resize_from` 的「值不变不写回」口径），表现为「按了没反应但撤销要按好几下」。
+    pub fn nudge_node(&mut self, ui_path: &str, forward: bool) -> bool {
+        let parent = Self::parent_ui_path(ui_path);
+        let idx = Self::index_in_parent(ui_path);
+        let count = self.child_count_at(&parent);
+        let to = if forward {
+            if idx + 1 >= count {
+                return false;
+            }
+            idx + 1
+        } else {
+            if idx == 0 || count == 0 {
+                return false;
+            }
+            idx - 1
+        };
+        self.move_child_at(&parent, idx, to)
+    }
+
+    /// **在布局中包裹**：把节点原位换成 `wrap_text`（其中 `{child}` 占位符填入该节点原文）。
+    ///
+    /// 如实交代成本：本实现是 **两条 B4 命令**（RemoveNode 再 InsertNode），故撤销要按**两下**
+    /// 才回到包裹前。要做到「一次撤销一个复合动作」需 B4 新增 compound command（已登记 roadmap
+    /// 后续项）；先把语义做对，不走「一条命令改写整档」的捷径。
+    pub fn wrap_node(&mut self, ui_path: &str, wrap_text: &str) -> bool {
+        let Some(text) = self.node_text(ui_path) else {
+            return false;
+        };
+        let parent = Self::parent_ui_path(ui_path);
+        let idx = Self::index_in_parent(ui_path);
+        if !self.remove_node(ui_path) {
+            return false;
+        }
+        self.insert_child_at(&parent, idx, &wrap_text.replace("{child}", &text))
     }
 
     /// 撤销一步。
@@ -464,6 +810,84 @@ impl DesignCanvas {
         Some((nx, ny))
     }
 
+    /// **M20·S1 把手拖拽写回**：把节点的 `x`/`y`/`width`/`height` 一次设为 `rect`（文档单位 px，走 B4 可撤销）。
+    ///
+    /// **逐属性空转守卫**（同 [`Self::resize_from`]）：拖动中每帧都会调用本函数，四值全等（吸附把位移
+    /// 抹平、或只拖宽不动高）时必须零命令入栈——否则一次拖动往撤销栈塞进几十条同值 SetAttr，
+    /// 撤一步要按几十下。比较走 [`Self::attr_px`] 的**数值**而非原文：`10px` 与 ` 10 px ` 是同一个值，
+    /// 按字符串比会把等价写法当成「变了」而空写。
+    /// `with_pos=false`（顺序布局子件）不写 x/y——那两个字面量对布局器无意义，写进去只在 `.ui` 里
+    /// 留下骗人的死属性。返回写回后的整数矩形；节点不存在 → `None`。
+    pub fn set_rect(&mut self, ui_path: &str, rect: (f32, f32, f32, f32), with_pos: bool) -> Option<(u32, u32, u32, u32)> {
+        if !self.node_exists(ui_path) {
+            return None;
+        }
+        let x = rect.0.max(0.0).round() as u32;
+        let y = rect.1.max(0.0).round() as u32;
+        let w = rect.2.max(1.0).round() as u32;
+        let h = rect.3.max(1.0).round() as u32;
+        if with_pos {
+            put_px(self, ui_path, "x", x);
+            put_px(self, ui_path, "y", y);
+        }
+        put_px(self, ui_path, "width", w);
+        put_px(self, ui_path, "height", h);
+        Some((x, y, w, h))
+    }
+
+    /// **M20·S2 批量改属性**：对 `ui_paths` 里的每个节点走一次 B4 [`Self::set_attr`]，
+    /// 返回**真正被改动**的节点数。不存在的节点跳过；值已与目标相同（比较前统一 `trim`）的
+    /// 节点也跳过——否则多选下对着未改动的字段失一次焦就会往撤销栈塞进 N 条同值 SetAttr。
+    ///
+    /// **每改一个节点占一条撤销命令**（撤 N 下才回到批量前）：B4 的 [`Edit`](huiyu_gui::huiyu_gui_ui::tree::edit::Edit)
+    /// 只有单节点粒度，把一批合并成「一步撤销」需**复合命令**，属更深改造（已登记 roadmap 顺延项，
+    /// 与 T3「包裹」同因），故调用侧的提示语必须如实报出件数。
+    pub fn set_attr_many(&mut self, ui_paths: &[String], key: &str, value_raw: &str) -> usize {
+        let mut changed = 0usize;
+        for ui_path in ui_paths {
+            if !self.node_exists(ui_path) {
+                continue;
+            }
+            if self.attr_value(ui_path, key).as_deref().map(str::trim) == Some(value_raw.trim()) {
+                continue;
+            }
+            if self.set_attr(ui_path, key, value_raw) {
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// **M20·S3 批量落位**：对 `(UI 路径, 目标矩形)` 列表逐件走 [`Self::set_rect`]，返回**真正被改动**的件数。
+    ///
+    /// 计数口径同 [`put_px`]：拿 [`Self::attr_px`] 的**数值**比（`10px` 与 ` 10 px ` 同一个值），
+    /// 已在基准线上的件不入栈——否则「点一次左对齐」会往撤销栈塞进 N 件 × 4 条同值 SetAttr。
+    /// `with_pos=false` 不写 x/y：顺序布局子件的位置归布局器，写进去只留下骗人的死属性（同
+    /// [`Self::set_rect`]），等宽/等高也不该把件推离原位。
+    pub fn set_rect_many(&mut self, items: &[(String, (f32, f32, f32, f32))], with_pos: bool) -> usize {
+        let mut changed = 0usize;
+        for (ui_path, rect) in items {
+            if !self.node_exists(ui_path) {
+                continue;
+            }
+            // 与 set_rect 内的夹取逐字一致，否则「认为会变、写回却无变化」会少计件数。
+            let x = rect.0.max(0.0).round() as u32;
+            let y = rect.1.max(0.0).round() as u32;
+            let w = rect.2.max(1.0).round() as u32;
+            let h = rect.3.max(1.0).round() as u32;
+            let differs = self.attr_px(ui_path, "width") != Some(w as f32)
+                || self.attr_px(ui_path, "height") != Some(h as f32)
+                || (with_pos
+                    && (self.attr_px(ui_path, "x") != Some(x as f32) || self.attr_px(ui_path, "y") != Some(y as f32)));
+            if !differs {
+                continue;
+            }
+            self.set_rect(ui_path, *rect, with_pos);
+            changed += 1;
+        }
+        changed
+    }
+
     /// **下发吸附配置**：装配方（designer 视图）按「网格 / 对齐辅助线」开关与当前兄弟件几何设好，
     /// 再调 `resize_by`/`move_by`。不往 undo 栈写入任何内容，不进文档。传 `Snap::default()` 即关闭吸附。
     pub fn set_snap(&mut self, snap: Snap) {
@@ -551,6 +975,14 @@ pub fn scale_fragment_px(fragment: &str, zoom: usize) -> String {
         }
     }
     out
+}
+
+/// 写入一个 px 属性值：**当前数值相同则整个跳过**（不产生 SetAttr 命令）。
+/// 供 [`DesignCanvas::set_rect`] 的四属性空转守卫复用。
+fn put_px(canvas: &mut DesignCanvas, ui_path: &str, key: &str, value: u32) {
+    if canvas.attr_px(ui_path, key) != Some(value as f32) {
+        canvas.set_attr(ui_path, key, &format!("{value}px"));
+    }
 }
 
 /// 从 DSL 尺寸字面量取像素数值（`"120px"`/`"120"`/`" 84 px "` → 数值）；
@@ -703,6 +1135,55 @@ mod tests {
         assert_eq!(c.top_count(), n0 - 1);
         assert!(c.undo());
         assert_eq!(c.preview_fragment(), before, "撤销删除应精确还原");
+    }
+
+    /// **M20·T3 门禁**：复制/粘贴/层序/包裹的实际行为与无损性（每一步产物仍须为 C1 不动点）。
+    #[test]
+    fn structure_edits_are_undoable_and_lossless() {
+        // ① 复制：原件之后多出一个同内容兄弟，返回的新路径真指到它
+        let mut c = DesignCanvas::with_seed("Label { text: \"a\" }\nButton { text: \"b\" }\n");
+        let dup = c.duplicate_node("0").expect("复制应成功");
+        assert_eq!(dup, "1", "复制件应紧跟原件之后");
+        assert_eq!(c.top_count(), 3);
+        assert_eq!(c.tag_at("1"), "Label");
+        assert!(c.undo());
+        assert_eq!(c.top_count(), 2, "一步撤销即回到两份");
+
+        // ② 粘贴：剪贴板原文（含子件的嵌套节点）整棵子树插到选中件之后
+        let mut nested = DesignCanvas::with_seed("Button {\n    Label { text: \"in\" }\n}\nDivider { }\n");
+        let clip = nested.node_text("0").expect("节点原文可读");
+        assert!(clip.contains("Label"), "原文应含子件：{clip}");
+        let pasted = nested.paste_after("1", &clip).expect("粘贴应成功");
+        assert_eq!(pasted, "2");
+        assert_eq!(nested.tag_at("2"), "Button");
+        assert_eq!(nested.child_count_at("2"), 1, "粘贴须连带子件一起进来");
+
+        // ③ 层序：两端必须提前拒——否则空转移动也会入撤销栈（同「值不变不写回」口径）
+        assert!(!nested.nudge_node("2", true), "已在末尾仍报成功会污染撤销栈");
+        let depth = nested.editor.undo_depth();
+        assert!(nested.nudge_node("2", false), "前移一位应成功");
+        assert_eq!(nested.editor.undo_depth(), depth + 1, "一次成功移动恰好一条命令");
+        assert_eq!(nested.tag_at("1"), "Button", "下移后标签换位");
+        assert_eq!(nested.tag_at("2"), "Divider");
+        assert!(!nested.nudge_node("0", false), "已在首位不能再前移");
+        assert_eq!(nested.editor.undo_depth(), depth + 1, "越界拒绝不得新增命令");
+
+        // ④ 包裹：节点原位换成容器，其子即原节点；**如实固定「两下才撤销完」**
+        let mut w = DesignCanvas::with_seed("Label { text: \"a\" }\n");
+        assert!(w.wrap_node("0", "VLayout {\n    {child}\n}"));
+        assert_eq!(w.tag_at("0"), "VLayout", "包裹层应占据原位");
+        assert_eq!(w.child_count_at("0"), 1);
+        assert_eq!(w.tag_at("0.0"), "Label");
+        assert_eq!(w.child_count(), 1);
+        assert!(w.undo());
+        assert_eq!(w.child_count(), 0, "第一下只撤掉新插的容器（原件仍被删着）");
+        assert!(w.undo());
+        assert_eq!(w.tag_at("0"), "Label", "第二下才真回到包裹前");
+        assert_eq!(w.child_count(), 1);
+
+        // ⑤ D3 往返无损底线：结构编辑后的文本重解析→规范化仍为不动点
+        let text = nested.save_text();
+        assert_eq!(UiDocument::parse(&text).to_styled(), text, "结构编辑后应仍为 C1 不动点");
     }
 
     #[test]
@@ -1037,5 +1518,269 @@ mod tests {
         assert_eq!(DesignCanvas::index_in_parent("2.1"), 1);
         assert_eq!(DesignCanvas::index_in_parent("0"), 0);
         assert_eq!(DesignCanvas::index_in_parent("1.2.3"), 3);
+    }
+
+    /// **M20·S1 门禁**：把手拖拽只动「被拖那条边」，其余边逐字保持；`free=false`（顺序布局子件）
+    /// 绝不改 x/y（左/上把手折算成反向尺寸）；过冲被尺寸下限/画布左上角夹住；吸的是**被拖边的
+    /// 绝对落位**（而非尺寸值），这样固定边才不会逐帧取整时抖动。
+    #[test]
+    fn drag_rect_moves_only_the_dragged_edges() {
+        let snap = Snap::default();
+        let base = (100.0f32, 50.0, 200.0, 40.0); // 右下角落在 (300, 90)
+        // 右把手 +30：只有宽变，x/y/高逐字不动
+        assert_eq!(drag_rect(&snap, base, (false, false, true, false), 30.0, 0.0, 8.0, true), (100.0, 50.0, 230.0, 40.0));
+        // 左把手 +30：左边推右、固定右边 → x 与宽同时变
+        assert_eq!(drag_rect(&snap, base, (true, false, false, false), 30.0, 0.0, 8.0, true), (130.0, 50.0, 170.0, 40.0));
+        // 下把手 +20 / 上把手 +20（上把手固定下边：顶边下推 → 高度缩到 20）
+        assert_eq!(drag_rect(&snap, base, (false, false, false, true), 0.0, 20.0, 8.0, true), (100.0, 50.0, 200.0, 60.0));
+        assert_eq!(drag_rect(&snap, base, (false, true, false, false), 0.0, 20.0, 8.0, true), (100.0, 70.0, 200.0, 20.0));
+        // 右下角（与旧单把手语义对齐）：宽、高同时变
+        assert_eq!(drag_rect(&snap, base, (false, false, true, true), 10.0, 10.0, 8.0, true), (100.0, 50.0, 210.0, 50.0));
+        // 过冲夹取：左把手拖过右把手 → **被拖的左边**夹在右把手前、宽收到下限（右把手不动）
+        assert_eq!(drag_rect(&snap, base, (true, false, false, false), 1000.0, 0.0, 8.0, true), (292.0, 50.0, 8.0, 40.0));
+        // 反方向同样：右把手拖过左把手 → 只有右边被夹住，x 逐字不动
+        assert_eq!(drag_rect(&snap, base, (false, false, true, false), -1000.0, 0.0, 8.0, true), (100.0, 50.0, 8.0, 40.0));
+        // 上把手拖出画布顶：y 夹在 0，高度相应增大（不被拖成负高）
+        assert_eq!(drag_rect(&snap, base, (false, true, false, false), 0.0, -1000.0, 8.0, true), (100.0, 0.0, 200.0, 90.0));
+
+        // 顺序布局子件（free=false）：x/y 永远等于基准（布局器决定），左/上把手折算为反向尺寸
+        assert_eq!(drag_rect(&snap, base, (false, false, true, false), 30.0, 0.0, 8.0, false), (100.0, 50.0, 230.0, 40.0));
+        assert_eq!(drag_rect(&snap, base, (true, false, false, false), 30.0, 0.0, 8.0, false), (100.0, 50.0, 170.0, 40.0));
+        assert_eq!(drag_rect(&snap, base, (false, true, false, false), 0.0, 20.0, 8.0, false), (100.0, 50.0, 200.0, 20.0));
+
+        // 吸附：开网格（24px）后吸的是被拖边的绝对落位 310→312，而非宽度值
+        let grid = Snap { grid: 24.0, ..Snap::default() };
+        assert_eq!(drag_rect(&grid, base, (false, false, true, false), 10.0, 0.0, 8.0, true), (100.0, 50.0, 212.0, 40.0));
+        // 位移落在两格之间时取**最近格**（305 → 312，跨过原右边 300），这是「吸边」而非「吸尺寸」的直接后果
+        assert_eq!(drag_rect(&grid, base, (false, false, true, false), 5.0, 0.0, 8.0, true), (100.0, 50.0, 212.0, 40.0));
+        // 基准边正好在格上（288 = 24×12）：拖 5px 不到半格 → 吸回原格（看上去「拖不动」，实为累计不足，
+        // 故调用侧必须拿固定基准 + 累计位移，不能逐帧增量，见 `resize_from` 的说明）
+        let on_grid = (100.0f32, 50.0, 188.0, 40.0);
+        assert_eq!(drag_rect(&grid, on_grid, (false, false, true, false), 5.0, 0.0, 8.0, true), (100.0, 50.0, 188.0, 40.0));
+        // 越过半格（12px）即整格跳位
+        assert_eq!(drag_rect(&grid, on_grid, (false, false, true, false), 13.0, 0.0, 8.0, true), (100.0, 50.0, 212.0, 40.0));
+    }
+
+    /// **M20·S1 门禁**：`set_rect` 的三条硬约束——同值零入栈（拖动不能刷爆撤销栈）、
+    /// `with_pos=false` 不污染 x/y、写回可撤销且往返后文本精确还原（不破坏 D3 无损底线）。
+    #[test]
+    fn set_rect_guard_skips_unchanged_attrs() {
+        let mut c = DesignCanvas::with_seed("");
+        assert!(c.add_node("Button { text: \"B\" x: 10px y: 20px width: 100px height: 40px }"));
+        let base = c.save_text();
+
+        // ① 空转守卫：目标四值与当前全等 → 零命令入栈（此次 undo 撤销的必须是上面的 add_node）。
+        assert_eq!(c.set_rect("0", (10.0, 20.0, 100.0, 40.0), true), Some((10, 20, 100, 40)));
+        assert!(c.undo());
+        assert_eq!(c.top_count(), 0, "同值写回不得入栈：undo 应直接撤销掉插入命令");
+        assert!(c.redo());
+        assert_eq!(c.top_count(), 1);
+
+        // ② 顺序布局子件（with_pos=false）：只改尺寸，x/y 不得被写成骗人的死属性。
+        assert!(c.set_rect("0", (999.0, 888.0, 160.0, 40.0), false).is_some());
+        assert_eq!(c.attr_px("0", "x"), Some(10.0), "with_pos=false 不应写 x");
+        assert_eq!(c.attr_px("0", "y"), Some(20.0), "with_pos=false 不应写 y");
+        assert_eq!(c.attr_px("0", "width"), Some(160.0));
+        // height 本就是 40px（同值已跳过）→ 本轮只应有一条 width 命令入栈：撤一步即回 100px。
+        assert!(c.undo());
+        assert_eq!(c.attr_px("0", "width"), Some(100.0));
+        assert_eq!(c.save_text(), base, "set_rect 往返后文本应精确还原");
+        // ③ 可重做，且写入的是合法 px 字面量。
+        assert!(c.redo());
+        assert_eq!(c.attr_value("0", "width").as_deref().map(str::trim), Some("160px"));
+    }
+
+    /// **M20·S2 门禁**：橡皮筋框选的三件几何原语——归一（不必判断拖动方向）、相交（零面积不命中）、
+    /// 取组（只在同一个父下成组、命中最多者胜、平局取浅层）。
+    #[test]
+    fn marquee_geometry_normalizes_and_groups_by_parent() {
+        // 归一：往右下拖与往左上回拉得到同一个框；越出左上角的部分夹回 0
+        assert_eq!(norm_rect((10.0, 20.0), (60.0, 90.0)), (10.0, 20.0, 50.0, 70.0));
+        assert_eq!(norm_rect((60.0, 90.0), (10.0, 20.0)), (10.0, 20.0, 50.0, 70.0));
+        assert_eq!(norm_rect((-30.0, -40.0), (20.0, 30.0)), (0.0, 0.0, 20.0, 30.0));
+        // 原地按下 = 零面积框：宽或高为 0，不得命中任何东西
+        let point = norm_rect((25.0, 25.0), (25.0, 25.0));
+        assert_eq!(point, (25.0, 25.0, 0.0, 0.0));
+        assert!(!overlaps(point, (10.0, 10.0, 100.0, 100.0)), "零面积框不应命中");
+
+        // 相交：真重叠为真，仅边/角相接与完全分离为假
+        let a = (0.0, 0.0, 10.0, 10.0);
+        assert!(overlaps(a, (5.0, 5.0, 10.0, 10.0)));
+        assert!(!overlaps(a, (10.0, 0.0, 10.0, 10.0)), "右边界相接不算相交");
+        assert!(!overlaps(a, (5.0, 10.0, 10.0, 10.0)), "下边界相接不算相交");
+        assert!(!overlaps(a, (20.0, 20.0, 5.0, 5.0)));
+
+        // 取组：根下两件 + 容器 "0" 内两件。
+        let groups = vec![
+            (String::new(), vec![(0.0, 0.0, 10.0, 10.0), (30.0, 0.0, 10.0, 10.0)]),
+            ("0".to_string(), vec![(2.0, 2.0, 3.0, 3.0), (4.0, 4.0, 3.0, 3.0)]),
+        ];
+        // 大框扫过整片：根组命中 2 = 深层组命中 2 → 平局取先遍历的浅层（选容器而非它的孩子）
+        assert_eq!(marquee_select(&groups, (0.0, 0.0, 100.0, 100.0)), Some((String::new(), vec![0, 1])));
+        // 只框到第一件内部的一角：两组各命中 1 → 仍取根组（得到单选，调用侧降级为单选语义）
+        assert_eq!(marquee_select(&groups, (1.0, 1.0, 2.0, 2.0)), Some((String::new(), vec![0])));
+        // 只跨过根组：返回该组已命中的那几件（升序下标）
+        assert_eq!(marquee_select(&groups, (28.0, 0.0, 20.0, 20.0)), Some((String::new(), vec![1])));
+        // 什么都没框到 → None（调用侧据此取消选中）
+        assert_eq!(marquee_select(&groups, (500.0, 500.0, 10.0, 10.0)), None);
+    }
+
+    /// **M20·S2 门禁**：批量改属性——只改动「值确实不同」的节点、每改一件占一条撤销命令、
+    /// 逐条撤销后文本精确还原（D3 无损）；失效路径静默跳过。
+    #[test]
+    fn set_attr_many_batches_only_changed_nodes() {
+        let mut c = DesignCanvas::with_seed("");
+        for text in ["Button { text: \"A\" width: 100px }", "Button { text: \"B\" width: 100px }", "Button { text: \"C\" width: 120px }"] {
+            assert!(c.add_node(text));
+        }
+        let base = c.save_text();
+        let paths: Vec<String> = vec!["0".to_string(), "1".to_string(), "2".to_string(), "9".to_string()];
+
+        // ① 同值节点跳过：只有第 3 件（120px）被改成 100px → 仅 1 条命令入栈
+        assert_eq!(c.set_attr_many(&paths, "width", "100px"), 1);
+        assert!(c.undo());
+        assert_eq!(c.attr_px("2", "width"), Some(120.0), "同值跳过的那件不得被牵连入栈");
+
+        // ② 全改成 140px：3 件各占一条命令（无复合命令，故需撤 3 下）
+        assert_eq!(c.set_attr_many(&paths, "width", "140px"), 3);
+        assert_eq!(c.attr_px("0", "width"), Some(140.0));
+        assert_eq!(c.attr_px("1", "width"), Some(140.0));
+        assert!(c.undo() && c.undo() && c.undo());
+        assert_eq!(c.save_text(), base, "批量改动逐条撤销后应精确回到原文（D3 无损）");
+
+        // ③ 空集合 / 全为失效路径 = 零入栈：撤一步仍应直接撤掉建画布时的 add_node
+        assert_eq!(c.set_attr_many(&[], "width", "1px"), 0);
+        assert_eq!(c.set_attr_many(&["9".to_string()], "width", "1px"), 0);
+        assert!(c.undo());
+        assert_eq!(c.top_count(), 2, "③ 零改动不得往撤销栈里塞东西");
+    }
+
+    /// **M20·S3 门禁**：六向对齐均以**整组包围盒**为基准、只动被选中的那个轴，
+    /// 开网格后只吸被改的坐标（另一轴逐字不动），空集/单件不越界也不改值。
+    #[test]
+    fn align_rects_uses_bbox_and_snaps_only_the_moved_axis() {
+        let rects = [(10.0, 100.0, 50.0, 20.0), (0.0, 0.0, 100.0, 30.0), (60.0, 50.0, 20.0, 10.0)];
+        // 包围盒：left=0 top=0 right=100 bottom=120
+        assert_eq!(
+            align_rects(&rects, AlignKind::Left, 0.0),
+            vec![(0.0, 100.0, 50.0, 20.0), (0.0, 0.0, 100.0, 30.0), (0.0, 50.0, 20.0, 10.0)]
+        );
+        assert_eq!(
+            align_rects(&rects, AlignKind::Right, 0.0),
+            vec![(50.0, 100.0, 50.0, 20.0), (0.0, 0.0, 100.0, 30.0), (80.0, 50.0, 20.0, 10.0)]
+        );
+        // 水平居中：每件按**自己的宽度**居中于盒子中线（不是把左边对齐到中线）
+        assert_eq!(
+            align_rects(&rects, AlignKind::HCenter, 0.0),
+            vec![(25.0, 100.0, 50.0, 20.0), (0.0, 0.0, 100.0, 30.0), (40.0, 50.0, 20.0, 10.0)]
+        );
+        assert_eq!(
+            align_rects(&rects, AlignKind::Top, 0.0),
+            vec![(10.0, 0.0, 50.0, 20.0), (0.0, 0.0, 100.0, 30.0), (60.0, 0.0, 20.0, 10.0)]
+        );
+        // 底对齐：第三件本就在底线上（110 + 10 = 120）→ 逐字不变
+        assert_eq!(
+            align_rects(&rects, AlignKind::Bottom, 0.0),
+            vec![(10.0, 100.0, 50.0, 20.0), (0.0, 90.0, 100.0, 30.0), (60.0, 110.0, 20.0, 10.0)]
+        );
+        assert_eq!(
+            align_rects(&rects, AlignKind::VCenter, 0.0),
+            vec![(10.0, 50.0, 50.0, 20.0), (0.0, 45.0, 100.0, 30.0), (60.0, 55.0, 20.0, 10.0)]
+        );
+        // 开网格（24px）：只吸被改的 x（25 → 24），y=100 不得被顺手吸到 96
+        assert_eq!(align_rects(&rects, AlignKind::HCenter, 24.0)[0], (24.0, 100.0, 50.0, 20.0));
+        // 单件：包围盒就是它自己 → 六个方向均逐字不变
+        let one = [(37.0, 41.0, 50.0, 20.0)];
+        for kind in [AlignKind::Left, AlignKind::HCenter, AlignKind::Right, AlignKind::Top, AlignKind::VCenter, AlignKind::Bottom] {
+            assert_eq!(align_rects(&one, kind, 0.0), one.to_vec(), "单件对齐不应产生位移：{kind:?}");
+        }
+        // 空集 → 空表（调用侧据此知道「没东西可对齐」）
+        assert!(align_rects(&[], AlignKind::Left, 0.0).is_empty());
+    }
+
+    /// **M20·S3 门禁**：等距分布——两端钉死、中间间隙相等（输出按**入参下标**对齐）、
+    /// 先按空间位置排序（选中顺序不等于空间顺序）、<3 件不改、开网格只吸中间件。
+    #[test]
+    fn distribute_rects_equalizes_gaps_without_touching_extremes() {
+        // 不均衡的三件（间隙 10 / 80）→ 等分成 40 / 40
+        let rects = [(0.0, 0.0, 10.0, 10.0), (20.0, 0.0, 10.0, 10.0), (100.0, 0.0, 10.0, 10.0)];
+        assert_eq!(
+            distribute_rects(&rects, Axis::Horizontal, 0.0),
+            vec![(0.0, 0.0, 10.0, 10.0), (50.0, 0.0, 10.0, 10.0), (100.0, 0.0, 10.0, 10.0)]
+        );
+        // 选中顺序与空间顺序不一致（第一件在最右）：输出仍按下标同序，且另三个分量逐字保留
+        let mixed = [(100.0, 0.0, 10.0, 10.0), (0.0, 0.0, 10.0, 10.0), (20.0, 5.0, 10.0, 10.0)];
+        assert_eq!(
+            distribute_rects(&mixed, Axis::Horizontal, 0.0),
+            vec![(100.0, 0.0, 10.0, 10.0), (0.0, 0.0, 10.0, 10.0), (50.0, 5.0, 10.0, 10.0)]
+        );
+        // 垂直轴：只改 y
+        let verts = [(0.0, 0.0, 10.0, 10.0), (0.0, 20.0, 10.0, 10.0), (0.0, 100.0, 10.0, 10.0)];
+        assert_eq!(
+            distribute_rects(&verts, Axis::Vertical, 0.0),
+            vec![(0.0, 0.0, 10.0, 10.0), (0.0, 50.0, 10.0, 10.0), (0.0, 100.0, 10.0, 10.0)]
+        );
+        // 两件：没有「中间」可言 → 原样返回
+        assert_eq!(distribute_rects(&rects[..2], Axis::Horizontal, 0.0), rects[..2].to_vec());
+        // 开网格：中间件 50 → 48，但两端逐字不动（100 不是 24 的倍数，吸了就是把整组平移）
+        let snapped = distribute_rects(&rects, Axis::Horizontal, 24.0);
+        assert_eq!((snapped[0].0, snapped[1].0, snapped[2].0), (0.0, 48.0, 100.0));
+    }
+
+    /// **M20·S3 门禁**：同宽/同高以**主选件**（`anchor`）为尺、位置逐字不动，下标越界回退首件。
+    #[test]
+    fn unify_size_rects_uses_primary_and_keeps_positions() {
+        let rects = [(0.0, 0.0, 50.0, 20.0), (100.0, 10.0, 30.0, 40.0), (10.0, 10.0, 10.0, 10.0)];
+        // 等宽（基准=首件 50px）：高与位置逐字不动
+        assert_eq!(
+            unify_size_rects(&rects, 0, true, false),
+            vec![(0.0, 0.0, 50.0, 20.0), (100.0, 10.0, 50.0, 40.0), (10.0, 10.0, 50.0, 10.0)]
+        );
+        // 等高（基准=首件 20px）
+        assert_eq!(
+            unify_size_rects(&rects, 0, false, true),
+            vec![(0.0, 0.0, 50.0, 20.0), (100.0, 10.0, 30.0, 20.0), (10.0, 10.0, 10.0, 20.0)]
+        );
+        // 基准换成第三件（下标 2）：宽高同时统一为 10px
+        assert_eq!(
+            unify_size_rects(&rects, 2, true, true),
+            vec![(0.0, 0.0, 10.0, 10.0), (100.0, 10.0, 10.0, 10.0), (10.0, 10.0, 10.0, 10.0)]
+        );
+        // 下标越界 → 回退首件（不报错、也不回退成零宽）
+        assert_eq!(unify_size_rects(&rects, 99, true, false), unify_size_rects(&rects, 0, true, false));
+        // 两个开关都关 = 逐字不变；空集 = 空表
+        assert_eq!(unify_size_rects(&rects, 0, false, false), rects.to_vec());
+        assert!(unify_size_rects(&[], 0, true, true).is_empty());
+    }
+
+    /// **M20·S3 门禁**：批量落位——已在基准线的件零入栈、每改一件占一条命令、逐条撤回后
+    /// 文本精确还原（D3 无损）、`with_pos=false` 不写 x/y、失效路径静默跳过。
+    #[test]
+    fn set_rect_many_batches_geometry_counting_only_changed() {
+        let mut c = DesignCanvas::with_seed("");
+        assert!(c.add_node("Button { text: \"A\" x: 0px y: 0px width: 40px height: 20px }"));
+        assert!(c.add_node("Button { text: \"B\" x: 20px y: 0px width: 60px height: 20px }"));
+        let base = c.save_text();
+        // ① 左对齐后的目标：第一件本就在 x=0（同值）→ 只有第二件入栈（且只改 x，尺寸未动）
+        let items = vec![("0".to_string(), (0.0, 0.0, 40.0, 20.0)), ("1".to_string(), (0.0, 0.0, 60.0, 20.0))];
+        assert_eq!(c.set_rect_many(&items, true), 1);
+        assert_eq!(c.attr_px("1", "x"), Some(0.0));
+        assert!(c.undo());
+        assert_eq!(c.attr_px("1", "x"), Some(20.0), "同值的那件不得被牵连入栈：撤销应直接回到本件旧值");
+        assert_eq!(c.save_text(), base, "批量落位逐条撤销后应精确回到原文（D3 无损）");
+
+        // ② with_pos=false（等宽/等高、或顺序布局子件）：只改尺寸，x/y 不得被写成骗人的死属性
+        assert_eq!(c.set_rect_many(&[("0".to_string(), (999.0, 999.0, 40.0, 30.0))], false), 1);
+        assert_eq!(c.attr_px("0", "x"), Some(0.0));
+        assert_eq!(c.attr_px("0", "y"), Some(0.0));
+        assert_eq!(c.attr_px("0", "height"), Some(30.0));
+        assert!(c.undo());
+        assert_eq!(c.save_text(), base);
+
+        // ③ 全已在基准线 / 失效路径：零入栈（接着上面的 base，撤一步应直接撤掉建画布的 add_node）
+        assert_eq!(c.set_rect_many(&[("0".to_string(), (0.0, 0.0, 40.0, 20.0))], true), 0);
+        assert_eq!(c.set_rect_many(&[("9".to_string(), (0.0, 0.0, 10.0, 10.0))], true), 0);
+        assert!(c.undo());
+        assert_eq!(c.top_count(), 1, "③ 零改动不得往撤销栈里塞东西");
     }
 }

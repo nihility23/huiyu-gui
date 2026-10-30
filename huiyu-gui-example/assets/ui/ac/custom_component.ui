@@ -6,6 +6,9 @@
 # - B 通道（源码实现式）：`Gauge { ... }` 是应用侧 Rust 组件（Widget + CustomWidget 标记 trait），
 #   工厂在 lib.rs configure() 里经 register_custom_widget("Gauge", ...) 注册；`value: {{score}}`
 #   走运行期绑定重放到 Gauge::set_attr。实现与门禁测试见 view/custom_component.rs。
+# - B 通道第二例 `WaterRipple { ... }`（水波纹进度球）：除静态属性外还覆写了 Widget::tick
+#   向框架申领 ~30fps 逐帧节拍，故水面能自行流动（不改 core 任何 match 臂）；属性名对齐
+#   设计器属性面板九栏：进度/形状/水波的密度/背景颜色/水的高度/边框宽度/字体颜色/边框颜色/未填充颜色。
 # 根为 VLayout（非 Window），原地进入/返回。
 
 # ===== A 通道 · 组件模板定义（顶层，可放 .ui 任意位置，定义与使用不分先后） =====
@@ -59,11 +62,11 @@ VLayout {
             :hover { color: #409EFF background-color: #ecf5ff }
             @click: "goto_examples_home"
         }
-        Label { text: "自定义组件 · A 通道（DSL 模板） vs B 通道（Rust 源码）" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+        Label { text: "自定义组件 · A 通道（DSL 模板） vs B 通道（Rust 源码 · 含逐帧流动的水波纹）" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
-    # —— 控制条：驱动模型字段 score（两通道共用同一数据源） ——
+    # —— 控制条：驱动模型字段 score / shape / speed（三个通道共用同一数据源） ——
     HLayout {
         width: match_parent
         height: 52px
@@ -77,10 +80,15 @@ VLayout {
         Button { text: "+10" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "score_up" }
         Button { text: "重置" width: 72px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "score_reset" }
         Label { text: `score = {{score}}` font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        Label { text: "水波纹：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        # 下两个按钮验证「非数值属性」与「动画开关」也能经 set_attr 运行期重放
+        Button { text: "形状：圆/方" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "toggle_shape" }
+        Button { text: "波动：开/关" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "toggle_wave" }
+        Label { text: `shape = {{shape}}  speed = {{speed}}` font-size: 13px color: #909399 width: wrap_content height: wrap_content }
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
-    # —— 演示区：左右两列 ——
+    # —— 演示区：三列（A 通道 / B 通道 Gauge / B 通道 WaterRipple） ——
     HLayout {
         width: match_parent
         height: 0
@@ -119,7 +127,58 @@ VLayout {
             # 实例 2：静态属性，由工厂经 get_attr_float/get_attr_color 自读
             Gauge { width: match_parent height: 84px value: 66 max: 100 color: #F56C6C }
 
-            Label { text: "左列 A 与右列 B 的第一行都随模型字段 score 联动——A 靠形参插值透传，B 靠 set_attr 绑定重放。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+            Label { text: "A 列与 B 列第一行都随模型字段 score 联动——A 靠形参插值透传，B 靠 set_attr 绑定重放。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        }
+
+        # —— 第三列：B 通道 WaterRipple（水波纹进度球，自绘 + 逐帧流动） ——
+        VLayout {
+            width: 0
+            height: match_parent
+            weight: 1
+            space: 12px
+            Label { text: "B 通道 · 水波纹进度球（覆写 tick 申领 ~30fps 节拍）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
+
+            HLayout {
+                width: match_parent
+                height: wrap_content
+                space: 16px
+                h-align: center
+
+                # 实例 1：progress/shape/wave-speed 三项走运行期绑定 → WaterRipple::set_attr
+                WaterRipple {
+                    width: 150px
+                    height: 150px
+                    progress: {{score}}
+                    shape: {{shape}}
+                    wave-speed: {{speed}}
+                    wave-density: 2
+                    background-color: #A5F2F3
+                    water-height: 8px
+                    border-width: 6px
+                    font-color: #FFFFFF
+                    border-color: #00E05A
+                    unfilled-color: #AAA0F5
+                }
+
+                # 实例 2：全静态属性（方形档由工厂自读），只联动 score
+                WaterRipple {
+                    width: 130px
+                    height: 130px
+                    progress: 45
+                    shape: "square"
+                    wave-density: 3.5
+                    wave-speed: 1.2
+                    background-color: #79C8FB
+                    water-height: 6px
+                    border-width: 5px
+                    font-color: #FFFFFF
+                    border-color: #409EFF
+                    unfilled-color: #E3F2FD
+                    text: "方形"
+                }
+            }
+
+            Label { text: "左球的颜色/边框/字号全由上面那九个属性驱动；形状与波动由控制条两个按钮经 set_attr 切换。圆形内的水面靠逐列解析求交贴合轮廓（框架只有矩形裁剪）。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
         }
     }
 }

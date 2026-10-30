@@ -29,6 +29,10 @@ use std::sync::RwLock;
 /// 只需 `impl Widget`（必填面仅 `render/set_position/set_size/get_position/get_size/
 /// as_any/as_any_mut`，其余能力位均有默认实现），再补一行 `impl CustomWidget for T {}`
 /// 即声明「本类型经 B 通道对外接入」。
+///
+/// 需要**逐帧动画**的实现者另覆写 [`Widget::wants_tick`] + [`Widget::tick`] 即可拿到
+/// ~30fps 节拍（由 `LoadingTick` 驱动、返回 true 自动标脏重绘），无需改 core 任何
+/// match 臂、也不走内置动画组件那条按具体类型 downcast 的专用链。
 pub trait CustomWidget: Widget {}
 
 // ============================= B1 · 工厂注册表 =============================
@@ -255,5 +259,72 @@ mod tests {
         let mut top = parse_layout(r#"Component { name: "M22ExAOnly"; Label { text: "x" } }"#);
         crate::ui::component_registry::extract_dsl_component_defs(&mut top);
         assert!(lookup_custom_widget_factory("M22ExAOnly").is_none());
+    }
+
+    /// 逐帧驱动样例：每帧把 `phase` 推进并上报变化（水波/粒子类自绘组件的最小形态）。
+    struct M22TickProbeWidget {
+        phase: u32,
+    }
+
+    impl Widget for M22TickProbeWidget {
+        fn render(&self, _render: &mut dyn Render) {}
+        fn set_position(&mut self, _x: f32, _y: f32) {}
+        fn set_size(&mut self, _w: f32, _h: f32) {}
+        fn get_position(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+        fn get_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn wants_tick(&self) -> bool {
+            true
+        }
+        fn tick(&mut self, _now_ms: u64) -> bool {
+            self.phase += 1;
+            true
+        }
+    }
+
+    impl CustomWidget for M22TickProbeWidget {}
+
+    fn tick_probe_factory(_: &Component, _: &LayoutResult, _: f32) -> Option<Box<dyn CustomWidget>> {
+        Some(Box::new(M22TickProbeWidget { phase: 0 }))
+    }
+
+    /// 门禁⑥（B 通道动画驱动）：覆写 `wants_tick` 的组件被注册表收进 ticking 集合，
+    /// `tick_tickable_widgets` 逐帧推进其状态并标脏；未覆写者零参与（免 30fps 空转）。
+    #[test]
+    fn b_channel_tick_hook_is_driven_by_registry() {
+        register_custom_widget("M22ExTick", tick_probe_factory);
+        let comps = parse_layout(r#"M22ExTick { id: "m22tick1" }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("B 通道组件应创建成功");
+
+        let mut reg = crate::component::widget::widget_trait::WidgetRegistry::new();
+        assert!(
+            !reg.has_tickable_widgets(),
+            "空注册表不应有 ticking 组件（LoadingTick 快路径依据）"
+        );
+        reg.insert(90_001, ptr.clone());
+        assert!(reg.has_tickable_widgets(), "wants_tick=true 应进 ticking 集合");
+
+        assert!(reg.tick_tickable_widgets(), "tick 返回 true 应上报本帧有变化");
+        assert!(
+            reg.get_dirty_widgets().contains(&90_001),
+            "驱动后应标脏该组件，交下一轮增量重绘"
+        );
+        let w = ptr.lock().unwrap();
+        assert_eq!(
+            w.as_any().downcast_ref::<M22TickProbeWidget>().unwrap().phase,
+            1,
+            "节拍应真实送达组件"
+        );
     }
 }

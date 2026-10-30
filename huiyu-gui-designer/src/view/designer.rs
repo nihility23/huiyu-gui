@@ -8,12 +8,15 @@ use tracing::debug;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::component::widget::common::MessageType;
 use huiyu_gui::core::component::widget::mouse_area::MouseArea;
+use huiyu_gui::core::component::widget::widget_trait::OverlayEntry;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::common::{value, Value};
+use huiyu_gui::huiyu_gui_graphics::render::Render;
 use huiyu_gui::huiyu_gui_macros::view;
 
-use crate::canvas::{DesignCanvas, Snap};
+use crate::canvas::{align_rects, distribute_rects, marquee_select, norm_rect, unify_size_rects, AlignKind, Axis, drag_rect, DesignCanvas, Snap};
 use crate::design::{self, DesignTreeNode, PaletteItem};
+use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
 
 /// 从 MouseArea `@click`/`@mousemove` 的 `"x,y"` 局部坐标字符串解析出坐标（区域左上角为原点）。
 fn parse_xy(event: &Event) -> Option<(f32, f32)> {
@@ -63,6 +66,11 @@ const GUIDE_TOL: f32 = 6.0;
 /// 原型工具条文案写「网格 8px」而其 `.canvas` 实画 `background-size: 24px`（二者本身就不一致），
 /// 此处以**视觉规格 24px 为准**，文案与吸附都按 24px（所见即所吸，避免「看得到格、吸不上」）。
 const GRID_PX: f32 = 24.0;
+
+/// **M20·T3 「在布局中包裹」的容器模板**：`{child}` 处填入被包节点的原文。
+/// 样式沿用组件箱的布局容器口径（浅色实线行底 + 蓝色细边，在深灰画布上一眼能看出多了一层），
+/// 高度 `wrap_content` 随子件撑开；包裹后属性面板/对象树都能直接看到这层新容器。
+const WRAP_TEMPLATE: &str = "VLayout { width: match_parent height: wrap_content space: 8px padding: 12px background-color: #eef1f6 border: 1px solid #b8c2d0 border-radius: 8px\n    {child}\n}";
 
 /// 开关按钮与菜单项的显示名（间距变了文案同步变，不留「8px」误述）。
 const GRID_NAME: &str = "网格 24px";
@@ -146,11 +154,327 @@ fn signal_signature(label: &str) -> &str {
     label.split('（').next().unwrap_or(label).split('(').next().unwrap_or(label).trim()
 }
 
+// ===== M20·T1/T2 历史按钮与键盘循环选中的纯逻辑件（可无头验证，进门禁）=====
+
+/// 撤销/重做按钮底色：有历史=正常深灰（与其余工具条按钮同色，看上去可点），无历史=压暗。
+const HISTORY_BG_READY: &str = "#1e1e1e";
+const HISTORY_BG_IDLE: &str = "#141416";
+
+/// 历史按钮底色（图标按钮无文字，可用态只能靠底色 + 气泡表达）。
+fn history_bg(available: bool) -> &'static str {
+    if available {
+        HISTORY_BG_READY
+    } else {
+        HISTORY_BG_IDLE
+    }
+}
+
+/// 历史按钮气泡文案：可用时给出快捷键，空栈时如实说「暂无」（不留 `撤销` 这种看不出状态的文案）。
+fn history_text(available: bool, verb: &str, combo: &str) -> String {
+    if available {
+        format!("{verb}（{combo}）")
+    } else {
+        format!("暂无可{verb}的操作")
+    }
+}
+
+/// **M20·T2 键盘循环选中**：在 `rows`（深度优先展平的路径 id）里取 `current` 的下一个/上一个，
+/// 首尾成环；未选中（或选中项已失效）时 `Tab` 从首项起、`Shift+Tab` 从末项起。空表返回 `None`。
+fn cycle_select(rows: &[String], current: &str, forward: bool) -> Option<String> {
+    let n = rows.len();
+    if n == 0 {
+        return None;
+    }
+    let next = match rows.iter().position(|r| r == current) {
+        Some(i) if forward => (i + 1) % n,
+        Some(i) => (i + n - 1) % n,
+        None if forward => 0,
+        None => n - 1,
+    };
+    Some(rows[next].clone())
+}
+
+/// 深度优先展平对象树的路径 id（含嵌套子件），得到与 Tab 循环一致的线性序。
+/// 包裹层占位节点（`id` 为空）不入序，避免循环时停在一个不可编辑的壳上。
+fn collect_tree_ids(rows: &[DesignTreeNode]) -> Vec<String> {
+    fn walk(node: &DesignTreeNode, out: &mut Vec<String>) {
+        if !node.id.is_empty() {
+            out.push(node.id.clone());
+        }
+        for child in &node.children {
+            walk(child, out);
+        }
+    }
+    let mut out = Vec::new();
+    for row in rows {
+        walk(row, &mut out);
+    }
+    out
+}
+
+/// **M20·T4 控件库过滤**：按关键字（去首尾空白、大小写不敏感）匹配「显示名 **或** 英文标签」，
+/// 命中项**保持 [`design::PALETTE`] 的原分类顺序**（不重排——拖拽入画走的是行索引，
+/// 过滤后重排会让 `on_palette_drop` 的 `source_index` 回退路径跳位）；空关键字 = 全表。
+fn palette_matching(query: &str) -> Vec<PaletteItem> {
+    let q = query.trim().to_lowercase();
+    design::PALETTE
+        .iter()
+        .filter(|(label, tag)| {
+            q.is_empty()
+                || label.to_lowercase().contains(&q)
+                || tag.to_lowercase().contains(&q)
+        })
+        .map(|(label, tag)| PaletteItem::new(label, tag))
+        .collect()
+}
+
+// ===== M20·S1 选中装饰层（选中框 + 8 向把手）的纯逻辑件（可无头验证，进门禁）=====
+
+/// 把手命中半径（**屏幕像素**，不随缩放放大）：把手方块本身按固定像素画在窗口上，命中窗
+/// 也必须是固定像素——否则 50% 缩放下把手小到点不中、200% 下又容易误命中相邻边。
+const HANDLE_HIT_PX: f32 = 9.0;
+
+/// 把手方块边长（屏幕像素）：1px 深色描边 + 白芯，在深浅两种画布底色上都看得见。
+const HANDLE_DRAW_SIZE: f32 = 7.0;
+
+/// 把手拖拽的宽高下限（文档单位 px）：过冲时夹住这个尺寸，不允许把组件拖到消失。
+const HANDLE_MIN_PX: f32 = 8.0;
+
+/// 装饰层的 Overlay 源 id：设计器视图自身不是框架 widget，取一个不可能与真实 `Component.id`
+/// 相撞的定值（真实 id 由实例计数器递增，运行期不会接近 `u64::MAX`）。
+const DECO_SOURCE_ID: u64 = u64::MAX;
+
+/// 选中框与把手芯的强调色（#4a94ff，与品牌标题同色）/ 把手描边深色（贴画布深灰底）。
+const DECO_ACCENT: (u8, u8, u8, u8) = (74, 148, 255, 255);
+const DECO_OUTLINE: (u8, u8, u8, u8) = (18, 22, 28, 255);
+const DECO_FILL: (u8, u8, u8, u8) = (255, 255, 255, 255);
+
+/// 8 个把手：`(把手, 在矩形内的相对位置)`，**角点排在相邻边中点之前**——小尺寸组件的角把手
+/// 与边把手命中窗会重叠，按表序取首个命中即「角优先」（拖角比拖边更符合直觉，也不会让人想在
+/// 一个小角上专门拉出一条纯边）。命中与绘制都走这张表，不再各写一份方位常量。
+const HANDLES: [(Handle, f32, f32); 8] = [
+    (Handle::Nw, 0.0, 0.0),
+    (Handle::Ne, 1.0, 0.0),
+    (Handle::Sw, 0.0, 1.0),
+    (Handle::Se, 1.0, 1.0),
+    (Handle::N, 0.5, 0.0),
+    (Handle::S, 0.5, 1.0),
+    (Handle::W, 0.0, 0.5),
+    (Handle::E, 1.0, 0.5),
+];
+
+/// 画布把手（8 向）：`Nw`=左上角、`N`=上边中点，余同罗盘方位。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Handle {
+    Nw,
+    N,
+    Ne,
+    E,
+    Se,
+    S,
+    Sw,
+    W,
+}
+
+impl Handle {
+    /// 该把手涉及的边 `(left, top, right, bottom)`——拖它时哪几条边跟着走（交给 [`drag_rect`]）。
+    fn edges(self) -> (bool, bool, bool, bool) {
+        match self {
+            Handle::Nw => (true, true, false, false),
+            Handle::N => (false, true, false, false),
+            Handle::Ne => (false, true, true, false),
+            Handle::E => (false, false, true, false),
+            Handle::Se => (false, false, true, true),
+            Handle::S => (false, false, false, true),
+            Handle::Sw => (true, false, false, true),
+            Handle::W => (true, false, false, false),
+        }
+    }
+
+    /// 状态栏显示名。
+    fn label(self) -> &'static str {
+        match self {
+            Handle::Nw => "左上角",
+            Handle::N => "上边",
+            Handle::Ne => "右上角",
+            Handle::E => "右边",
+            Handle::Se => "右下角",
+            Handle::S => "下边",
+            Handle::Sw => "左下角",
+            Handle::W => "左边",
+        }
+    }
+}
+
+/// **把手命中**：光标 `(cx, cy)`（与 `rect` 同一坐标系）落在哪个把手的方形命中窗内；未命中 `None`。
+/// 按 [`HANDLES`] 表序返回首个命中 → 角把手优先。
+fn handle_at(rect: (f32, f32, f32, f32), cx: f32, cy: f32, radius: f32) -> Option<Handle> {
+    HANDLES
+        .iter()
+        .find(|(_, fx, fy)| (cx - (rect.0 + rect.2 * fx)).abs() <= radius && (cy - (rect.1 + rect.3 * fy)).abs() <= radius)
+        .map(|(h, _, _)| *h)
+}
+
+/// 把手 → `drag_handle` 字段存的表下标（`#[view]` 宏不允许枚举作字段，故用下标往返，见该字段注）。
+fn handle_index(handle: Handle) -> i32 {
+    HANDLES.iter().position(|(h, _, _)| *h == handle).map(|i| i as i32).unwrap_or(-1)
+}
+
+/// `drag_handle` 下标 → 把手；越界或 `-1`（空闲）→ `None`。
+fn handle_by_index(index: i32) -> Option<Handle> {
+    HANDLES.get(usize::try_from(index).ok()?).map(|(h, _, _)| *h)
+}
+
+/// **装饰层几何**：把「缩放后片段坐标系」里的节点矩形换算成**窗口坐标**并裁到画布视口，
+/// 产出选中框矩形 + 仍落在视口内的把手中心列表。
+///
+/// 换算口径与 [`DesignerView::pick_path_at`] 严格一致：片段点 `(fx, fy)` → 窗口点
+/// `(origin.0 + fx, origin.1 + fy - scroll_y)`（`canvas_pick` 与片段左上角在未滚动时对齐，
+/// 竖直滚动把内容往上推）。框裁到视口：滚出画布的那部分不该画到工具条上；把手只保留中心仍在
+/// 视口内的（越界的拖了也看不见，故不画也不命中）。整体滚出视口/零面积 → `None`（注销装饰层）。
+fn decoration_geometry(
+    node: (f32, f32, f32, f32),
+    origin: (f32, f32),
+    scroll_y: f32,
+    viewport: (f32, f32),
+) -> Option<((f32, f32, f32, f32), Vec<(Handle, f32, f32)>)> {
+    if node.2 <= 0.0 || node.3 <= 0.0 {
+        return None;
+    }
+    let (wx, wy, vw, vh) = (origin.0 + node.0, origin.1 + node.1 - scroll_y, node.2, node.3);
+    let (vx0, vy0) = origin;
+    let (vx1, vy1) = (origin.0 + viewport.0, origin.1 + viewport.1);
+    let (left, top) = (wx.max(vx0), wy.max(vy0));
+    let (right, bottom) = ((wx + vw).min(vx1), (wy + vh).min(vy1));
+    if right - left < 1.0 || bottom - top < 1.0 {
+        return None;
+    }
+    let handles: Vec<(Handle, f32, f32)> = HANDLES
+        .iter()
+        .map(|(h, fx, fy)| (*h, wx + vw * fx, wy + vh * fy))
+        .filter(|(_, cx, cy)| *cx >= vx0 && *cx <= vx1 && *cy >= vy0 && *cy <= vy1)
+        .collect();
+    Some(((left, top, right - left, bottom - top), handles))
+}
+
+/// 在 Overlay 上画一个实心矩形（本能力的唯一绘制原语；宽高至少 1px，否则 1px 边框会被夹成 0）。
+fn fill_rect(render: &mut dyn Render, color: (u8, u8, u8, u8), x: f32, y: f32, w: f32, h: f32) {
+    use huiyu_gui::huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+    use huiyu_gui::huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+    use huiyu_gui::huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+    use huiyu_gui::huiyu_gui_ui::style::color::Color;
+    use huiyu_gui::huiyu_gui_ui::style::color_style::ColorStyle;
+
+    let fill = FillAttr::new().color_style(ColorStyle::Color(Color::rgba(color.0, color.1, color.2, color.3)));
+    let rect = Rectangle::new(x as i32, y as i32, w.max(1.0) as i32, h.max(1.0) as i32);
+    render.draw_shape(Shape::Rectangle(ShapeAttr(rect, DrawAttr::new().fill_attr(fill))));
+}
+
+/// 绘制选中装饰：每个选中节点画一个 4 边 1px 强调色框，只有**列表首项**（主选）带把手。
+///
+/// 只画不拦：本函数由**装饰型 Overlay**（零面积 bounds）调用，不参与任何命中判定，
+/// 选中框盖住的那部分区域依旧能正常点到下面的组件、拖组件（见 core `is_decorative_overlay_bounds`）。
+fn draw_selection_decoration(render: &mut dyn Render, entries: &[((f32, f32, f32, f32), Vec<(Handle, f32, f32)>)]) {
+    for (frame, handles) in entries {
+        let (x, y, w, h) = *frame;
+        fill_rect(render, DECO_ACCENT, x, y, w, 1.0);
+        fill_rect(render, DECO_ACCENT, x, y + h - 1.0, w, 1.0);
+        fill_rect(render, DECO_ACCENT, x, y, 1.0, h);
+        fill_rect(render, DECO_ACCENT, x + w - 1.0, y, 1.0, h);
+        let s = HANDLE_DRAW_SIZE;
+        for (_, cx, cy) in handles {
+            fill_rect(render, DECO_OUTLINE, cx - s / 2.0 - 1.0, cy - s / 2.0 - 1.0, s + 2.0, s + 2.0);
+            fill_rect(render, DECO_FILL, cx - s / 2.0, cy - s / 2.0, s, s);
+        }
+    }
+}
+
+// ===== M20·S2 框选（marquee）与多选的纯逻辑件（可无头验证，进门禁）=====
+
+/// 属性面板的「多选不一致」占位符：同名字段在各选中件上取值不一致时显示它（而非某一件的真值，
+/// 那会让人误以为这就是全部选中件当前的值）。写回侧 [`DesignerView::commit_prop`] 认得它并跳过，
+/// 免得「一失焦就把 (多选) 写进三个组件的 width」。
+const MULTI_MARK: &str = "(多选)";
+
+/// 橡皮筋 Overlay 的源 id：与 S1 装饰层错开一位（真实组件 id 远小于此，见 [`DECO_SOURCE_ID`] 注）。
+const MARQUEE_SOURCE_ID: u64 = u64::MAX - 1;
+
+/// 橡皮筋填充色（与选中框同强调色、alpha 38%，边框四线另用不透明色）。
+const MARQUEE_FILL: (u8, u8, u8, u8) = (74, 148, 255, 96);
+
+/// 区分「一次框选」与「原地点击」的最小位移（屏幕像素）：低于它不当框选算，而是按
+/// 「点了画布空白」处理（取消选中，即 S1 验收项里的「点空白取消」）。
+const MARQUEE_MIN_PX: f32 = 3.0;
+
+/// 去掉点分路径末段得到父路径（`"1.2"→"1"`、`"0"→""`=画布根）；与
+/// [`DesignCanvas::parent_ui_path`] 同口径，差别只在返回切片、不额外分配字符串。
+fn parent_prefix(ui_path: &str) -> &str {
+    match ui_path.rfind('.') {
+        Some(i) => &ui_path[..i],
+        None => "",
+    }
+}
+
+/// 两个节点是否处于**同一个父**之下（多选组的准入条件：跨父则重排语义没有确定的兄弟列表）。
+fn same_parent(a: &str, b: &str) -> bool {
+    parent_prefix(a) == parent_prefix(b)
+}
+
+/// 把「父路径 + 命中的子下标」展开成 UI 路径列表（父为空串即画布根，下标直接成路径）。
+fn marquee_paths(parent: &str, hits: &[usize]) -> Vec<String> {
+    hits.iter().map(|i| if parent.is_empty() { format!("{i}") } else { format!("{parent}.{i}") }).collect()
+}
+
+/// **多选回显收敛**：各选中件在同一属性上的回显文本全一致 → 用该值；不一致 → 用占位标记
+/// （空集合 → 空串）。单选时它就等于那一件的值，故面板只需走这一条路径。
+fn multi_display(values: &[String], placeholder: &str) -> String {
+    match values.first() {
+        None => String::new(),
+        Some(first) if values.iter().all(|v| v == first) => first.clone(),
+        Some(_) => placeholder.to_string(),
+    }
+}
+
+/// 绘制橡皮筋：半透明填充 + 四边强调色实线（同 Qt/资源管理器的观感）。
+fn draw_marquee(render: &mut dyn Render, rect: (f32, f32, f32, f32)) {
+    let (x, y, w, h) = rect;
+    fill_rect(render, MARQUEE_FILL, x, y, w, h);
+    fill_rect(render, DECO_ACCENT, x, y, w, 1.0);
+    fill_rect(render, DECO_ACCENT, x, y + h - 1.0, w, 1.0);
+    fill_rect(render, DECO_ACCENT, x, y, 1.0, h);
+    fill_rect(render, DECO_ACCENT, x + w - 1.0, y, 1.0, h);
+}
+
+// ===== M20·S3 对齐/分布的动作文案（纯函数，与状态栏一一对应）=====
+
+/// 对齐方向的用户可见名（状态栏/菜单同一口径，不致于「按了不知道干了什么」）。
+fn align_label(kind: AlignKind) -> &'static str {
+    match kind {
+        AlignKind::Left => "左对齐",
+        AlignKind::HCenter => "水平居中",
+        AlignKind::Right => "右对齐",
+        AlignKind::Top => "顶对齐",
+        AlignKind::VCenter => "垂直居中",
+        AlignKind::Bottom => "底对齐",
+    }
+}
+
+/// 分布轴的用户可见名。
+fn axis_label(axis: Axis) -> &'static str {
+    match axis {
+        Axis::Horizontal => "横向",
+        Axis::Vertical => "纵向",
+    }
+}
+
 /// 设计模式视图模型（画布编辑）。
 #[view("ui/designer.ui")]
 pub struct DesignerView {
     /// 组件箱条目（`{{palette}}` 绑定到左 List.data）
     pub palette: Vec<PaletteItem>,
+    /// **M20·T4** 控件库搜索关键字（当前过滤词，空=全表）；只存词不存备份表，
+    /// 过滤结果永远由 [`palette_matching`] 从 `design::PALETTE` 现取，不会与源表不同步。
+    pub palette_query: String,
     /// 对象树行（`{{design_tree}}` 绑定到右 Tree.data；由 design_nodes 展平）
     pub design_tree: Vec<DesignTreeNode>,
     /// 选中节点属性清单文本（`{{prop_desc}}`）
@@ -174,6 +498,10 @@ pub struct DesignerView {
     pub canvas: DesignCanvas,
     /// 当前选中节点路径（空=未选中；如 "0"/"0.2"）。
     pub selected_path: String,
+    /// **M20·T3 节点剪贴板**：存被复制节点的**DSL 原文**（含其整棵子树），粘贴时重新解析插入。
+    /// 存原文而非类型化结构：与 B4 的 RemoveNode 快照同一机制，无损且不依赖组件属性表。
+    /// 仅本期视图内有效（不跨应用）；跨视图/跨进程剪贴板属更深优化，已登记 roadmap。
+    pub clipboard: String,
     /// ===== 属性检查器「直接可编辑」表单：每个常见属性一行，选中节点时按 `attr_value` 回填，
     /// 编辑后 `@change`（失焦）/`@confirm`（回车）即时 `set_attr` 写回（走 B4 可撤销）。
     /// 文本类（text/placeholder）显示时去引号、写回时补引号；其余按 DSL 字面量原样往返。
@@ -208,6 +536,26 @@ pub struct DesignerView {
     /// （顺序布局下的「移动位置」=换兄弟次序）、`"free"`=FloatLayout 自由改位、`""`=空闲。
     /// 由 `on_canvas_press` 依据命中点是否靠近右下角色设定，`on_canvas_drag` 据此分支。
     pub drag_mode: String,
+    /// **M20·S1 把手下标**：`on_canvas_press` 命中的把手在 [`HANDLES`] 表里的下标，`-1`=没拖把手
+    /// （`on_canvas_drag` 的 `"handle"` 分支据此取回把手朝向）。存 `i32` 而非 `Option<Handle>`：
+    /// `#[view]` 宏会给每个字段生成 `Some(value.to_string())` 形式的绑定代码，`Option<枚举>` 编译不过
+    /// （同 `drag_mode` 用字符串而不用枚举的原因）。
+    pub drag_handle: i32,
+    /// **M20·S2 多选组**：除主选 `selected_path` 外的其余**同父兄弟**路径（主选不在此列）。
+    /// 只由框选建立；任何单选操作都会把它带散，而 [`DesignerView::selection_set`] 又会滤掉
+    /// 与主选异父/已失效的残留，故不必在每个选中入口各清一遍（入口仍顺手清的只是少数几个）。
+    pub selected_extra: Vec<String>,
+    /// **M20·S2 橡皮筋**：按下点与当前点（`canvas_pick` 覆盖层局部坐标）+ 是否正在框选。
+    /// 拆为四个 `f32` 而非元组：`#[view]` 宏会给每个字段生成绑定代码（需 `Display + FromStr`）。
+    pub marquee_x0: f32,
+    pub marquee_y0: f32,
+    pub marquee_x1: f32,
+    pub marquee_y1: f32,
+    pub marquee_active: bool,
+    /// **M20·S3 对齐工具条开关**：选中集 ≥2 件才置 `true`（同 `{{undo_bg}}` 的「按态同步」口径，
+    /// 由 [`DesignerView::rebuild_design`] 统一维护）。绑定到各对齐按钮的 `enabled`：置灰态由
+    /// 框架 Button 的 `is_disabled` 分支自绘（禁用底色 + 灰字），点了也不派发回调。
+    pub align_enabled: bool,
     /// **C3 实时预览运行模式**：`true`=运行态（取点覆盖层失效，预览控件可真实交互/试悬停点击态）；
     /// `false`=编辑态（覆盖层拦截鼠标，供 B1 取点选中与 B5 拖拽直操）。
     pub run_mode: bool,
@@ -230,6 +578,14 @@ pub struct DesignerView {
     pub guide_on: bool,
     pub guide_text: String,
     pub guide_bg: String,
+    /// **M20·T1** 撤销按钮气泡文案（`{{undo_text}}`）与底色（`{{undo_bg}}`）：
+    /// 图标按钮无文字，可用态由「底色点亮/压暗 + 气泡给出快捷键或暂无提示」两者共同表达，
+    /// 由 [`DesignerView::sync_history_buttons`] 在每次重建画布派生态时按 B4 栈状态同步。
+    pub undo_text: String,
+    pub undo_bg: String,
+    /// **M20·T1** 重做按钮气泡文案（`{{redo_text}}`）与底色（`{{redo_bg}}`），同上。
+    pub redo_text: String,
+    pub redo_bg: String,
     /// 当前画布预设（`{{page_size_text}}`徽章文本 + 索引）
     pub page_size_text: String,
     pub page_preset: usize,
@@ -270,18 +626,38 @@ impl DesignerView {
     /// 重建设计器派生态：展平对象树 + 刷新选中节点属性描述 + 注入预览插槽片段。
     fn rebuild_design(&mut self) {
         self.design_tree = self.canvas.flatten();
-        if self.selected_path.is_empty() {
-            self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性。".to_string();
-        } else if !self.canvas.node_exists(&self.selected_path) {
+        // **M20·S2**：选中态一律按 `selection_set()` 的**件数**分三档（它已滤掉异父/失效残留）。
+        let picked = self.selection_set();
+        // **M20·S3**：对齐/分布/同尺寸仅对 ≥2 件有意义，不够两件就把工具条那排按钮置灰。
+        self.align_enabled = picked.len() >= 2;
+        if picked.is_empty() {
+            let was_selected = !self.selected_path.is_empty();
             self.selected_path = String::new();
-            self.prop_desc = "（选中节点已失效，请重新选择）".to_string();
+            self.selected_extra.clear();
+            self.prop_desc = if was_selected {
+                "（选中节点已失效，请重新选择）".to_string()
+            } else {
+                "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性；空白处拖拽可框选。".to_string()
+            };
+        } else if picked.len() > 1 {
+            let parent = self.canvas.parent_tag(&picked[0]);
+            self.prop_desc = format!(
+                "已多选 {} 件同父兄弟（父容器：{}）。\n属性值不一致的字段显示「{MULTI_MARK}」；在任一输入框填新值即批量写回这 {} 件（每件各占一步撤销）。",
+                picked.len(),
+                if parent.is_empty() { "画布根" } else { &parent },
+                picked.len()
+            );
         } else {
             self.prop_desc = format!("{}\n—— {}", self.canvas.describe(&self.selected_path), self.layout_mode_hint(&self.selected_path));
         }
         // 同步「直接可编辑」表单：把选中节点的当前属性值回填到各输入框（未选中则清空）。
         self.sync_prop_editor();
+        // 撤销/重做按钮态随 B4 栈同步：所有改动命令栈的入口都以本函数收尾，故无需各回调各写一遍。
+        self.sync_history_buttons();
         let fragment = self.canvas.preview_fragment_at(self.zoom);
         global_api::get_instance().update_region("preview_slot", &fragment);
+        // M20·S1：选中框 + 8 向把手随选中态/几何一起刷新（画布刚重建完，旧装饰层像素已随区域重绘消失）。
+        self.sync_selection_decoration();
         // 不必在此重发网格态：插槽重建后，框架会在处理该重建消息的同一轮里重推 `{{}}` 属性绑定
         // （含 `grid-size: {{grid_step}}`），开关态随新 widget 一起落地，无时序窗口。
     }
@@ -364,6 +740,266 @@ impl DesignerView {
             }
         }
         (cur.x, cur.y, cur.width, cur.height)
+    }
+
+    /// **M20·S2 有效选中集**：主选在前、其余同父兄弟在后。两道过滤（与主选**同父** + **仍存在**）
+    /// 让「单选把多选组带散」不必在每个选中入口各清一遍：框选建立的组必然同父，主选一旦换到
+    /// 别处，残留项就异父而自动出局。主选失效则整集为空（=未选中）。
+    fn selection_set(&self) -> Vec<String> {
+        if self.selected_path.is_empty() || !self.canvas.node_exists(&self.selected_path) {
+            return Vec::new();
+        }
+        let mut out = vec![self.selected_path.clone()];
+        out.extend(
+            self.selected_extra
+                .iter()
+                .filter(|p| **p != self.selected_path && same_parent(p, &self.selected_path) && self.canvas.node_exists(p))
+                .cloned(),
+        );
+        out
+    }
+
+    /// **M20·S1/S2 装饰层条目**（视图侧装配）：取 `canvas_pick` 覆盖层的窗口位姿 + 预览插槽滚动偏移，
+    /// 把选中集里每个节点的**缩放后**渲染矩形交 [`decoration_geometry`] 换算成窗口坐标。
+    /// 每个选中件画一个框，**只有主选**（首位）带 8 向把手——把手拖的是单件几何，多选下画
+    /// 8×N 个把手会让人以为能一把拖齐（批量拖拽未立项）。运行预览态（C3）/未选中/整体滚出 → 空表。
+    fn selection_decoration(&self) -> Vec<((f32, f32, f32, f32), Vec<(Handle, f32, f32)>)> {
+        if self.run_mode {
+            return Vec::new();
+        }
+        let picked = self.selection_set();
+        if picked.is_empty() {
+            return Vec::new();
+        }
+        let mut origin = (0.0f32, 0.0f32);
+        let mut viewport = (720.0f32, 480.0f32);
+        global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| {
+            origin = (ma.x, ma.y);
+            viewport = (ma.width.max(1.0), ma.height.max(1.0));
+        });
+        let mut scroll_y = 0.0f32;
+        global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
+        picked
+            .iter()
+            .enumerate()
+            .filter_map(|(i, path)| {
+                let (frame, handles) = decoration_geometry(self.node_bounds(path, viewport), origin, scroll_y, viewport)?;
+                // 非主选：只画框、不画把手（也不参与把手命中）
+                Some((frame, if i == 0 { handles } else { Vec::new() }))
+            })
+            .collect()
+    }
+
+    /// 把一条 Overlay 注册/注销进当前视图的 widget 登记表并请求一次重绘
+    /// （S1 装饰层与 S2 橡皮筋共用）。`entry=None` 即注销该 `source_id`。
+    /// registry 取 `try_lock`：本函数只应在回调链里调（框架此时已释放锁），留一手不去阻塞。
+    fn push_overlay(&self, source_id: u64, entry: Option<OverlayEntry>) {
+        let Some(view_id) = global_api::get_current_view_id() else { return };
+        let Some(registry) = global_api::get_widget_registry_sync(view_id) else { return };
+        let Ok(mut reg) = registry.try_lock() else { return };
+        match entry {
+            Some(entry) => reg.register_overlay(entry),
+            None => reg.unregister_overlay(source_id),
+        }
+        drop(reg);
+        // 主动请一次重绘：滚轮以外的路径（如选中态变化而基座组件不脏）也能即时把 Overlay 上屏。
+        global_api::request_redraw_dirty_for_view(view_id);
+    }
+
+    /// **M20·S1 同步装饰层**：把 [`Self::selection_decoration`] 的几何注册成**装饰型 Overlay**
+    /// （零面积 bounds，见 core [`huiyu_gui::core::component::widget::widget_trait::is_decorative_overlay_bounds`]：
+    /// 永远盖在兄弟节点之上，但不吞点击、不截 hover/mousedrag）。
+    ///
+    /// 为何每次都用 `register_overlay` 重注册，而不用「共享态 + `mark_overlay_dirty`」那条便宜路：
+    /// 重注册置的 `overlay_changed` 走 app.rs 里「恢复背景 + 渲染脏件 + 快照 + 叠 Overlay」的**完整合成**
+    /// 分支；而只置 `overlay_dirty` 会走「只恢复背景 + 重画 Overlay」的轻量分支（它排在「基础层脏」之前），
+    /// 同帧里刚改过的预览组件会被那一轮跳过，表现为「拖完组件预览不更新」。重注册按 source_id 去重，
+    /// 条目表恒为一条。
+    fn sync_selection_decoration(&self) {
+        let entries = self.selection_decoration();
+        let overlay = if entries.is_empty() {
+            None
+        } else {
+            Some(OverlayEntry {
+                source_id: DECO_SOURCE_ID,
+                render_fn: Box::new(move |render| draw_selection_decoration(render, &entries)),
+                click_fn: Box::new(|_x, _y| false),
+                // 零面积 = 装饰层（真正要画的内容在 render_fn 里自己取窗口坐标，bounds 不供绘制用）。
+                bounds: (-1.0, -1.0, 0.0, 0.0),
+            })
+        };
+        self.push_overlay(DECO_SOURCE_ID, overlay);
+    }
+
+    /// **M20·S2 同步橡皮筋**：把当前两点框换算到窗口坐标后画成装饰型 Overlay。
+    /// 未在框选、或框还没张开（宽高 <1px）→ 注销（松手时正是靠这一次注销把橡皮筋擦掉）。
+    fn sync_marquee_overlay(&self) {
+        let mut origin = (0.0f32, 0.0f32);
+        global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| origin = (ma.x, ma.y));
+        // 覆盖层局部坐标 = 窗口坐标 - `canvas_pick` 原点，画回窗口上要加回来（与 S1 装饰层同一套换算）。
+        let local = norm_rect((self.marquee_x0, self.marquee_y0), (self.marquee_x1, self.marquee_y1));
+        let band = (origin.0 + local.0, origin.1 + local.1, local.2, local.3);
+        let overlay = if !self.marquee_active || band.2 < 1.0 || band.3 < 1.0 {
+            None
+        } else {
+            Some(OverlayEntry {
+                source_id: MARQUEE_SOURCE_ID,
+                render_fn: Box::new(move |render| draw_marquee(render, band)),
+                click_fn: Box::new(|_x, _y| false),
+                bounds: (-1.0, -1.0, 0.0, 0.0),
+            })
+        };
+        self.push_overlay(MARQUEE_SOURCE_ID, overlay);
+    }
+
+    /// **M20·S2 兄弟分组**：把当前预览布局树按「父 UI 路径 → 其**直接**子件渲染矩形」展开
+    /// （下标即子序，与 UI 路径末段一致），交 [`marquee_select`] 取组。几何取自**缩放后**片段，
+    /// 与橡皮筋同坐标系（橡皮筋另加回滚动偏移）。`layouts[0]` 是包裹层，对应画布根（父路径空串）。
+    /// 按**前序**展开：浅层组先入表，[`marquee_select`] 的平局规则据此偏向容器整体。
+    fn sibling_groups(&self) -> Vec<(String, Vec<(f32, f32, f32, f32)>)> {
+        let vp = self.canvas_viewport();
+        let (layouts, _map) = self.canvas.pick_geometry_at(vp.0 as u32, vp.1 as u32, self.zoom);
+        fn walk(node: &LayoutResult, path: &str, out: &mut Vec<(String, Vec<(f32, f32, f32, f32)>)>) {
+            if node.children.is_empty() {
+                return;
+            }
+            out.push((path.to_string(), node.children.iter().map(|c| (c.x, c.y, c.width, c.height)).collect()));
+            for (i, child) in node.children.iter().enumerate() {
+                let child_path = if path.is_empty() { format!("{i}") } else { format!("{path}.{i}") };
+                walk(child, &child_path, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(root) = layouts.first() {
+            walk(root, "", &mut out);
+        }
+        out
+    }
+
+    /// **M20·S2 框选落定**（松手）：橡皮筋换算进片段坐标系（加回滚动偏移）→ 取同父组 →
+    /// ≥2 件成多选、1 件退单选、一件都没框到则清选中。原地按下（位移不足 [`MARQUEE_MIN_PX`]）
+    /// 按「点了空白」处理：取消选中。
+    fn finish_marquee(&mut self) {
+        self.marquee_active = false;
+        self.sync_marquee_overlay();
+        let local = norm_rect((self.marquee_x0, self.marquee_y0), (self.marquee_x1, self.marquee_y1));
+        if local.2 < MARQUEE_MIN_PX && local.3 < MARQUEE_MIN_PX {
+            if !self.selected_path.is_empty() || !self.selected_extra.is_empty() {
+                self.selected_path = String::new();
+                self.selected_extra.clear();
+                self.rebuild_design();
+            }
+            self.status = "已取消选中（点画布空白处）。".to_string();
+            return;
+        }
+        let mut scroll_y = 0.0f32;
+        global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
+        let band = (local.0, local.1 + scroll_y, local.2, local.3);
+        match marquee_select(&self.sibling_groups(), band) {
+            Some((parent, hits)) => {
+                let paths = marquee_paths(&parent, &hits);
+                self.selected_path = paths[0].clone();
+                self.selected_extra = paths[1..].to_vec();
+                self.rebuild_design();
+                if paths.len() > 1 {
+                    let parent_tag = self.canvas.tag_at(&parent);
+                    self.status = format!(
+                        "已框选 {} 件（同父：{}）· 属性面板填一次即批量写回这 {} 件（每件各一步撤销）",
+                        paths.len(),
+                        if parent_tag.is_empty() { "画布根" } else { &parent_tag },
+                        paths.len()
+                    );
+                } else {
+                    self.status = format!("框选命中 1 件：{}（路径 {}）", self.canvas.tag_at(&self.selected_path), self.selected_path);
+                }
+            }
+            None => {
+                self.selected_path = String::new();
+                self.selected_extra.clear();
+                self.rebuild_design();
+                self.status = "框选未命中任何组件（橡皮筋要与组件有面积重叠，擦边不算）。".to_string();
+            }
+        }
+    }
+
+    /// **M20·S3 选中集几何**（文档单位）：逐件取当前 `x/y/width/height`——属性上有 px 字面量则用之，
+    /// 否则回退其渲染几何除掉缩放倍率（与 [`Self::current_drag_base`] 同口径），保证「看到的位置」
+    /// 与「写回的位置」是同一套数。`selection_set()` 已保证同父且均存在，首位即主选（对齐时的尺子）。
+    fn selection_rects(&self) -> Vec<(String, (f32, f32, f32, f32))> {
+        let vp = self.canvas_viewport();
+        let factor = self.zoom_factor();
+        self.selection_set()
+            .into_iter()
+            .map(|path| {
+                let (bx, by, bw, bh) = self.node_bounds(&path, vp);
+                let rect = (
+                    self.canvas.attr_px(&path, "x").unwrap_or(bx / factor),
+                    self.canvas.attr_px(&path, "y").unwrap_or(by / factor),
+                    self.canvas.attr_px(&path, "width").unwrap_or(bw / factor),
+                    self.canvas.attr_px(&path, "height").unwrap_or(bh / factor),
+                );
+                (path, rect)
+            })
+            .collect()
+    }
+
+    /// **M20·S3 落位流程**（对齐/分布/同尺寸共用）：`edit` 把选中集矩形算成新矩形，逐件走
+    /// [`DesignCanvas::set_rect_many`] 写回（走 B4 可撤销）。三道闸门都在**不碰文档**的前提下如实回报：
+    /// ① 不足两件；② `need_free` 但该组受顺序布局管理（写 x/y 对布局器无意义）；③ 算完一个值都没变。
+    fn apply_geometry<F>(&mut self, label: &str, with_pos: bool, need_free: bool, edit: F)
+    where
+        F: FnOnce(&[(f32, f32, f32, f32)]) -> Vec<(f32, f32, f32, f32)>,
+    {
+        let items = self.selection_rects();
+        if items.len() < 2 {
+            self.status = format!("{label}需要 ≥2 件同父兄弟（当前只选中 {} 件）：在画布空白处拖出橡皮筋即可框选", items.len());
+            return;
+        }
+        if need_free && self.canvas.is_layout_managed(&items[0].0) {
+            self.status = format!("{label}对顺序布局子件无效：它们的位置由布局器决定（把父容器换成 FloatLayout 再用，或改用等宽/等高）");
+            return;
+        }
+        let rects: Vec<(f32, f32, f32, f32)> = items.iter().map(|(_, rect)| *rect).collect();
+        let targets: Vec<(String, (f32, f32, f32, f32))> =
+            items.into_iter().zip(edit(&rects)).map(|(picked, rect)| (picked.0, rect)).collect();
+        let changed = self.canvas.set_rect_many(&targets, with_pos);
+        if changed == 0 {
+            self.status = format!("{label}：{} 件已在基准线上，未改动任何东西", targets.len());
+            return;
+        }
+        self.rebuild_design();
+        self.status = format!(
+            "{label}：{} 件已落位（网格{}吸附；每件各一步撤销：Ctrl+Z 需按 {changed} 下）",
+            targets.len(),
+            if self.grid_on { "24px" } else { "已关、逐像素" }
+        );
+    }
+
+    /// **M20·S3 对齐**：按整组包围盒把选中集挤到共同边线/中线（只动一个轴，另一个轴逐字不动）。
+    fn do_align(&mut self, kind: AlignKind) {
+        let label = align_label(kind);
+        let grid = self.grid_step;
+        self.apply_geometry(label, true, true, move |rects| align_rects(rects, kind, grid));
+    }
+
+    /// **M20·S3 等距分布**：两端钉死、中间间隙相等（件数 <3 时 [`distribute_rects`] 原样返回）。
+    fn do_distribute(&mut self, axis: Axis) {
+        let label = format!("{}等距", axis_label(axis));
+        let grid = self.grid_step;
+        self.apply_geometry(&label, true, true, move |rects| distribute_rects(rects, axis, grid));
+    }
+
+    /// **M20·S3 同宽/同高**：以**主选件**（`selection_set()` 首位）为尺统一尺寸，位置逐字不动，
+    /// 故不受「顺序布局」限制（`need_free=false`）。
+    fn do_unify(&mut self, width: bool, height: bool) {
+        let label = if width && height {
+            "同宽同高"
+        } else if width {
+            "等宽"
+        } else {
+            "等高"
+        };
+        self.apply_geometry(label, false, false, move |rects| unify_size_rects(rects, 0, width, height));
     }
 
     /// **B5 布局模式提示**：根据父容器类型与是否受布局管理生成直操语义文本。
@@ -458,6 +1094,176 @@ impl DesignerView {
     fn has_target(&self) -> bool {
         !self.selected_path.is_empty() && self.canvas.node_exists(&self.selected_path)
     }
+
+    /// **M20·T1** 同步工具条撤销/重做按钮态：底色按「有无历史」点亮/压暗，气泡给出快捷键或暂无提示。
+    fn sync_history_buttons(&mut self) {
+        let undo = self.canvas.can_undo();
+        let redo = self.canvas.can_redo();
+        self.undo_bg = history_bg(undo).to_string();
+        self.undo_text = history_text(undo, "撤销", "Ctrl+Z");
+        self.redo_bg = history_bg(redo).to_string();
+        self.redo_text = history_text(redo, "重做", "Ctrl+Y");
+    }
+
+    /// 撤销一步（工具条按钮 / 菜单项 / Ctrl+Z 三入口共用）。失败分支也要刷按钮态：
+    /// 撤销栈见底的同时重做栈可能刚被填满。
+    fn do_undo(&mut self) {
+        if self.canvas.undo() {
+            self.selected_path = String::new();
+            self.selected_extra.clear();
+            self.rebuild_design();
+            self.status = "已撤销（Ctrl+Y 可重做）".to_string();
+        } else {
+            self.sync_history_buttons();
+            self.status = "没有可撤销的操作".to_string();
+        }
+    }
+
+    /// 重做一步（三入口共用）。
+    fn do_redo(&mut self) {
+        if self.canvas.redo() {
+            self.selected_path = String::new();
+            self.selected_extra.clear();
+            self.rebuild_design();
+            self.status = "已重做（Ctrl+Z 可退回）".to_string();
+        } else {
+            self.sync_history_buttons();
+            self.status = "没有可重做的操作".to_string();
+        }
+    }
+
+    /// 删除选中节点（右键菜单 / 菜单项 / Delete 共用）。未选中时如实指路，不静默失败。
+    fn do_delete_selected(&mut self) {
+        if !self.has_target() {
+            self.status = "未选中节点：先在画布点一下组件，或在右侧对象树选中".to_string();
+            return;
+        }
+        let tag = self.canvas.tag_at(&self.selected_path);
+        if self.canvas.remove_node(&self.selected_path) {
+            self.selected_path = String::new();
+            self.selected_extra.clear();
+            self.rebuild_design();
+            self.status = format!("已删除 {tag}（可 Ctrl+Z 撤销）");
+        } else {
+            self.status = "删除失败：目标索引越界".to_string();
+        }
+    }
+
+    /// 取消选中（Escape）：只清选中态，不动画布、不进撤销栈。
+    fn do_clear_selection(&mut self) {
+        if self.selected_path.is_empty() {
+            self.status = "当前没有选中节点".to_string();
+            return;
+        }
+        self.selected_path = String::new();
+        self.selected_extra.clear();
+        self.rebuild_design();
+        self.status = "已取消选中（Esc）".to_string();
+    }
+
+    /// **M20·T2** 键盘循环选中（Tab/Shift+Tab）：沿对象树的深度优先线性序前进/后退，首尾成环。
+    fn do_cycle_selection(&mut self, forward: bool) {
+        let ids = collect_tree_ids(&self.design_tree);
+        match cycle_select(&ids, &self.selected_path, forward) {
+            Some(next) => {
+                self.selected_path = next;
+                self.selected_extra.clear();
+                self.rebuild_design();
+                let verb = if forward { "Tab" } else { "Shift+Tab" };
+                self.status = format!("{verb} 选中：{}（路径 {}）", self.canvas.tag_at(&self.selected_path), self.selected_path);
+            }
+            None => self.status = "画布为空：先从左侧拖入一个组件".to_string(),
+        }
+    }
+
+    /// 本视图内是否有聚焦的文本输入（决定 Delete/Esc/Tab 是否要让位给输入框）。
+    ///
+    /// `@globalkeydown` 的派发**与焦点无关**（框架在当前视图内无条件广播），故删除/循环选中必须自行让位——
+    /// 否则用户在属性输入框里按 Tab 想跳格会把画布选中抢走、按 Delete 会误删组件。
+    /// 在回调里取 registry 是安全的：框架触发回调前已释放 widget_registry 锁，不存在反序加锁。
+    fn text_input_focused(&self) -> bool {
+        global_api::get_current_view_id()
+            .and_then(|vid| global_api::get_widget_registry_sync(vid))
+            .and_then(|r| r.lock().ok().map(|g| g.has_focused_input()))
+            .unwrap_or(false)
+    }
+
+    // ===== M20·T3 右键菜单的动作体（与工具条/键盘共用同一批 do_*，不分叉语义）=====
+
+    /// **复制节点**：把选中节点的 DSL 原文（含子树）存进视图剪贴板。不改动画布、不进撤销栈。
+    fn do_copy(&mut self) {
+        if !self.has_target() {
+            self.status = "未选中节点：先在画布右键处点一下组件".to_string();
+            return;
+        }
+        match self.canvas.node_text(&self.selected_path) {
+            Some(text) => {
+                let tag = self.canvas.tag_at(&self.selected_path);
+                let bytes = text.len();
+                self.clipboard = text;
+                self.status = format!("已复制 {tag}（原文 {bytes} 字节）：右键别处选「粘贴到此处」");
+            }
+            None => self.status = "复制失败：选中节点已失效".to_string(),
+        }
+    }
+
+    /// **粘贴**：把剪贴板原文插到当前选中件**之后**（与「复制节点」同一落点口径）；
+    /// 未选中任何件则追加到画布根末尾。粘贴后直接选中新件，便于连着调属性。
+    fn do_paste(&mut self) {
+        if self.clipboard.is_empty() {
+            self.status = "剪贴板为空：先右键一个组件选「复制节点」".to_string();
+            return;
+        }
+        let clip = self.clipboard.clone();
+        match self.canvas.paste_after(&self.selected_path, &clip) {
+            Some(new_path) => {
+                self.selected_path = new_path;
+                // 粘贴会插到主选之后（与旧同父），旧多选组的下标全被顶歪 → 作废。
+                self.selected_extra.clear();
+                self.rebuild_design();
+                let tag = self.canvas.tag_at(&self.selected_path);
+                self.status = format!("已粘贴为 {tag}（路径 {}，可 Ctrl+Z 撤销）", self.selected_path);
+            }
+            None => self.status = "粘贴失败：剪贴板文本不可解析为单一节点".to_string(),
+        }
+    }
+
+    /// **上/下移一层**（层序即父的子列表次序）：`forward=true` 为下移。两端如实回报。
+    fn do_nudge(&mut self, forward: bool) {
+        if !self.has_target() {
+            self.status = "未选中节点：先右键选中一个组件".to_string();
+            return;
+        }
+        let tag = self.canvas.tag_at(&self.selected_path);
+        let dir = if forward { "下" } else { "上" };
+        if self.canvas.nudge_node(&self.selected_path, forward) {
+            // 层序一变，同父兄弟的下标全挪了位，旧多选组里的路径不再指向原来那几件 → 作废。
+            self.selected_extra.clear();
+            self.rebuild_design();
+            self.status = format!("已将 {tag} {dir}移一层（可 Ctrl+Z 撤销）");
+        } else {
+            let end = if forward { "最后" } else { "最前" };
+            self.status = format!("{tag} 已在父容器的{end}位，无需{dir}移");
+        }
+    }
+
+    /// **在布局中包裹**：把选中节点原位换成一个容器（内装该节点）。
+    ///
+    /// 如实告知成本：本动作是两条 B4 命令（先删后插），所以**撤销要按两下**才回到包裹前；
+    /// 「一个复合动作一次撤销」需 B4 compound command，已登记 roadmap 作为后续项。
+    fn do_wrap(&mut self) {
+        if !self.has_target() {
+            self.status = "未选中节点：先右键选中一个组件".to_string();
+            return;
+        }
+        let tag = self.canvas.tag_at(&self.selected_path);
+        if self.canvas.wrap_node(&self.selected_path, WRAP_TEMPLATE) {
+            self.rebuild_design();
+            self.status = format!("已将 {tag} 包进 VLayout（注意：撤销需按两下）");
+        } else {
+            self.status = "包裹失败：选中节点已失效".to_string();
+        }
+    }
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -466,15 +1272,18 @@ impl DesignerView {
     async fn on_create(&mut self) {
         debug!("[Designer] view created");
         // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护。
-        self.palette = design::PALETTE
-            .iter()
-            .map(|(label, tag)| PaletteItem::new(label, tag))
-            .collect();
+        // M20·T4：初始列表走与过滤**同一条**构造路径（空关键字 = 全表），不留两处口径漂移。
+        self.palette_query = String::new();
+        self.palette = palette_matching("");
         self.prop_hint = "直接修改下方属性值，失焦或回车即自动写回（可撤销）。清空不生效（防误删）；尺寸带 px（如 120px），颜色 #rrggbb，文本无需加引号。".to_string();
         self.designer_hint = "画布预览加载中…".to_string();
         self.canvas = DesignCanvas::default();
         self.design_tree = self.canvas.flatten();
-        self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性。".to_string();
+        // M20·S1：把手态播种为「无把手」（宏给字段的默认值是 0，那会被读成「拖中第一个把手 Nw」）。
+        self.drag_handle = -1;
+        // M20·S3：对齐工具条播种为「置灰」（新画布无选中，凑不够两件）。
+        self.align_enabled = false;
+        self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性；空白处拖拽可框选。".to_string();
         self.status = "设计模式：编辑画布，实时预览在中间区域。".to_string();
         self.run_mode = false;
         self.run_btn_text = "运行预览".to_string();
@@ -492,6 +1301,11 @@ impl DesignerView {
         self.guide_bg = switch_bg(self.guide_on).to_string();
         self.page_preset = 0;
         self.page_size_text = PAGE_PRESETS[0].to_string();
+        // M20·T1：撤销/重做按钮播种为「空栈」态（新画布无历史），避免首帧绑定到空底色/空气泡。
+        self.undo_bg = history_bg(false).to_string();
+        self.undo_text = history_text(false, "撤销", "Ctrl+Z");
+        self.redo_bg = history_bg(false).to_string();
+        self.redo_text = history_text(false, "重做", "Ctrl+Y");
         // 两个浮层的草稿字段先播种一遍，避免首次打开前绑定到空文本。
         self.ps_sync_draft();
         self.sf_sync_draft();
@@ -613,28 +1427,153 @@ impl DesignerView {
         self.status = "已刷新预览".to_string();
     }
 
-    /// 撤销上一步编辑（B4 命令栈）。
+    /// 撤销上一步编辑（B4 命令栈）：工具条按钮与「画布」菜单项入口，实体逻辑在 [`Self::do_undo`]。
     #[callback]
     async fn undo_edit(&mut self) {
-        if self.canvas.undo() {
-            self.selected_path = String::new();
-            self.rebuild_design();
-            self.status = "已撤销".to_string();
-        } else {
-            self.status = "没有可撤销的操作".to_string();
-        }
+        self.do_undo();
     }
 
     /// 重做（B4 命令栈）。
     #[callback]
     async fn redo_edit(&mut self) {
-        if self.canvas.redo() {
-            self.selected_path = String::new();
-            self.rebuild_design();
-            self.status = "已重做".to_string();
-        } else {
-            self.status = "没有可重做的操作".to_string();
+        self.do_redo();
+    }
+
+    /// **M20·T1/T2 画布键盘统一入口**（`@globalkeydown` 声明在 `assets/ui/designer.ui` 根容器）：
+    /// Ctrl+Z/Ctrl+Y 撤销重做、Delete 删选中、Esc 取消选中、Tab/Shift+Tab 沿对象树循环选中。
+    ///
+    /// 为何不走 MenuBar 的 `shortcut: "Ctrl+Z"`：那只是渲染在菜单行尾的**提示文本**，不注册按键；
+    /// 也不走 `register_global_shortcut`：它把回调写进**所有视图**的分发表，在其他视图按到会刷
+    /// `Unhandled callback` 噪声。本视图根容器的 `@globalkeydown` 天然只命中设计器。
+    /// 按键编码沿用框架 `combo_key_label` 口径（前缀 Ctrl+Shift+Alt+、字母小写、功能键固定名）。
+    ///
+    /// Delete/Esc/Tab 均带 `!text_input_focused()` 守卫：框架的全局按键派发与焦点无关，
+    /// 不让位就会抢走输入框的换格/删字（典型误删：在属性输入框里按 Delete）。
+    #[callback]
+    async fn on_designer_key(&mut self, event: &Event) {
+        let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
+        match k.as_str() {
+            "Ctrl+z" => self.do_undo(),
+            "Ctrl+y" => self.do_redo(),
+            "Delete" if !self.text_input_focused() => self.do_delete_selected(),
+            "Escape" if !self.text_input_focused() => self.do_clear_selection(),
+            "Tab" if !self.text_input_focused() => self.do_cycle_selection(true),
+            "Shift+Tab" if !self.text_input_focused() => self.do_cycle_selection(false),
+            _ => {}
         }
+    }
+
+    /// **M20·T3 画布右键**：`@contextmenu` 携窗口坐标 `"x,y"`。先把被右击的组件选中（与左键取点走同一
+    /// B1 内核：窗口坐标平移进覆盖层局部坐标 → [`Self::pick_path_at`]），再按 name 弹出声明式 ContextMenu。
+    /// 点在空白处则清掉选中，让「粘贴到此处」落到画布根、其余项如实回报「未选中」。
+    #[callback]
+    async fn on_canvas_context(&mut self, event: &Event) {
+        let Some((wx, wy)) = parse_xy(event) else {
+            self.status = "右键取点失败：事件坐标不可解析".to_string();
+            return;
+        };
+        // 运行预览态下取点覆盖层已禁用（C3：鼠标落入预览真控件），此时不抢右键弹设计器菜单。
+        if self.run_mode {
+            return;
+        }
+        let mut pos = (0.0f32, 0.0f32);
+        global_api::with_widget_by_id::<MouseArea, _>("canvas_pick", |ma| pos = (ma.x, ma.y));
+        match self.pick_path_at(wx - pos.0, wy - pos.1) {
+            Some(path) => {
+                if path != self.selected_path {
+                    self.selected_path = path;
+                    self.selected_extra.clear();
+                    self.rebuild_design();
+                }
+            }
+            None => {
+                if !self.selected_path.is_empty() {
+                    self.selected_path = String::new();
+                    self.selected_extra.clear();
+                    self.rebuild_design();
+                }
+            }
+        }
+        global_api::show_context_menu("canvas_ctx", wx, wy);
+    }
+
+    /// 右键菜单叶子点击（`@select`）：按 label 分发到与工具条/键盘**同一批** `do_*` 动作体（避免三入口三套语义）。
+    #[callback]
+    async fn on_canvas_ctx_select(&mut self, event: &Event) {
+        let label = event.text();
+        match label.as_str() {
+            "复制节点" => self.do_copy(),
+            "粘贴到此处" => self.do_paste(),
+            "删除节点" => self.do_delete_selected(),
+            "上移一层" => self.do_nudge(false),
+            "下移一层" => self.do_nudge(true),
+            "在布局中包裹" => self.do_wrap(),
+            _ => {}
+        }
+    }
+
+    /// **M20·T4 控件库搜索**：搜索框 `@input`/`@confirm` 实时过滤 `{{palette}}`。
+    ///
+    /// 事件文本**不绑回输入框**（只存进 `palette_query`）：若绑 `value: {{palette_query}}`，
+    /// 框架会在回调后把去空白后的文本推回去，盖掉用户刚敲的空格/字符并把光标顶到末尾。
+    /// 过滤只改 `self.palette`（List.data），不碰 `design::PALETTE` 源表，也不进撤销栈。
+    #[callback]
+    async fn filter_palette(&mut self, event: &Event) {
+        self.palette_query = event.text().trim().to_string();
+        self.palette = palette_matching(&self.palette_query);
+        let hit = self.palette.len();
+        let total = design::PALETTE.len();
+        self.status = if self.palette_query.is_empty() {
+            format!("控件库：未过滤，全部 {total} 项")
+        } else if hit == 0 {
+            format!("控件库：无匹配「{}」（清空搜索框即回到全表 {total} 项）", self.palette_query)
+        } else {
+            format!("控件库：匹配「{}」{hit}/{total} 项（拖入画布仍按行取件）", self.palette_query)
+        };
+    }
+
+    /// **M20·S3 对齐/分布工具条入口**：十个动作各一个回调（与 [`Self::pe_*_edit`] 同样不依赖事件文本，
+    /// 顶层 Button 的 `@click` 不携标签）；实体全在第一 `impl` 块的 `do_align`/`do_distribute`/`do_unify`，
+    /// 本层只做名字→动作的分发（工具条与菜单两入口才能共一套语义）。
+    #[callback]
+    async fn align_left(&mut self) {
+        self.do_align(AlignKind::Left);
+    }
+    #[callback]
+    async fn align_hcenter(&mut self) {
+        self.do_align(AlignKind::HCenter);
+    }
+    #[callback]
+    async fn align_right(&mut self) {
+        self.do_align(AlignKind::Right);
+    }
+    #[callback]
+    async fn align_top(&mut self) {
+        self.do_align(AlignKind::Top);
+    }
+    #[callback]
+    async fn align_vcenter(&mut self) {
+        self.do_align(AlignKind::VCenter);
+    }
+    #[callback]
+    async fn align_bottom(&mut self) {
+        self.do_align(AlignKind::Bottom);
+    }
+    #[callback]
+    async fn distribute_horizontal(&mut self) {
+        self.do_distribute(Axis::Horizontal);
+    }
+    #[callback]
+    async fn distribute_vertical(&mut self) {
+        self.do_distribute(Axis::Vertical);
+    }
+    #[callback]
+    async fn unify_width(&mut self) {
+        self.do_unify(true, false);
+    }
+    #[callback]
+    async fn unify_height(&mut self) {
+        self.do_unify(false, true);
     }
 
     /// 保存画布：序列化片段回写磁盘 canvas.ui。
@@ -657,6 +1596,7 @@ impl DesignerView {
     #[callback]
     async fn select_design_node(&mut self, key: Value, _item_value: value::ItemValue<DesignTreeNode>) {
         self.selected_path = key.as_str().unwrap_or("").to_string();
+        self.selected_extra.clear();
         self.rebuild_design();
         if !self.selected_path.is_empty() && self.canvas.node_exists(&self.selected_path) {
             self.status = format!(
@@ -680,6 +1620,7 @@ impl DesignerView {
                 let tag = self.canvas.tag_at(&path);
                 let hint = self.layout_mode_hint(&path);
                 self.selected_path = path.clone();
+                self.selected_extra.clear();
                 self.rebuild_design();
                 self.status = format!("已选中：{}（路径 {}） · {}", tag, path, hint);
             }
@@ -714,6 +1655,7 @@ impl DesignerView {
         self.drag_active = true;
         // 按下即选中命中组件（随后拖拽直接操作该组件；与 @click 选中互不冲突）。
         self.drag_mode = String::new();
+        self.drag_handle = -1;
         if let Some(picked) = self.pick_path_at(lx, ly) {
             // 若命中的是当前选中节点的**祖先**（容器内纯文本子件未登记进命中表、只能命中其容器），
             // 或退化命中根包裹层（picked 为空），都不让选中跳走——保持当前子件为拖拽目标，
@@ -722,24 +1664,43 @@ impl DesignerView {
             let keep = !self.selected_path.is_empty()
                 && (picked.is_empty() || self.selected_path == picked || self.selected_path.starts_with(&prefix));
             let path = if keep { self.selected_path.clone() } else { picked };
+            // M20·S2：点中具体组件即回到单选，旧多选组作废（多选只由空白处拖橡皮筋建立）。
+            self.selected_extra.clear();
             if path != self.selected_path {
                 self.selected_path = path.clone();
                 self.rebuild_design();
             }
             self.status = format!("已选中：{} · {}", self.canvas.tag_at(&path), self.layout_mode_hint(&path));
-            // 判定拖拽模式：靠近右下角色把手=改尺寸；否则主体=重排（顺序布局）/自由改位（FloatLayout）。
+            // 判定拖拽模式：**M20·S1 八向把手命中优先**（命中即按把手朝向只改那一条边），其次靠
+            // 右下角色=改尺寸（保留旧手感：角把手比旧色窗小，点不中时仍能拖角），否则主体=重排
+            // （顺序布局）/自由改位（FloatLayout）。
             // 几何比较统一在片段坐标系：片段坐标 = 屏幕坐标 + 竖直滚动偏移（不再除缩放倍率）。
             let mut scroll_y = 0.0f32;
             global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
             let vp = self.canvas_viewport();
             let (nx, ny, nw, nh) = self.node_bounds(&path, vp);
+            // 把手命中在**覆盖层局部坐标系**里做（与光标 `(lx, ly)` 同系）：片段矩形 y 减掉滚动偏移。
+            // 命中窗是固定屏幕像素（把手本身也按固定像素画），故不乘缩放倍率。
+            let hit = handle_at((nx, ny - scroll_y, nw, nh), lx, ly, HANDLE_HIT_PX);
+            self.drag_handle = hit.map(handle_index).unwrap_or(-1);
             let corner = 20.0 * self.zoom_factor();
             let near_corner = lx >= nx + nw - corner && (ly + scroll_y) >= ny + nh - corner;
-            self.drag_mode = if self.canvas.is_layout_managed(&path) {
+            self.drag_mode = if hit.is_some() {
+                "handle".to_string()
+            } else if self.canvas.is_layout_managed(&path) {
                 if near_corner { "resize".to_string() } else { "move".to_string() }
             } else {
                 "free".to_string()
             };
+        } else {
+            // **M20·S2 空白处按下 = 起橡皮筋**：既有选中先留着，松手时再定（框到 ≥2 件成组、
+            // 原地按下则按「点了空白」取消选中）。拖拽期间不碰文档，故 `on_canvas_drag` 也不重建预览。
+            self.drag_mode = "marquee".to_string();
+            self.marquee_active = true;
+            self.marquee_x0 = lx;
+            self.marquee_y0 = ly;
+            self.marquee_x1 = lx;
+            self.marquee_y1 = ly;
         }
         // 取一次拖动基准（整段拖动期间不变）：吸附下必须拿「起点值 + 累计位移」才能累出位移，
         // 若拿「当前已写回值 + 逐帧增量」，每帧都会被吸回原格（实机验证：拖 37px 宽度一毫未动）。
@@ -773,17 +1734,30 @@ impl DesignerView {
     /// 微小抖动（<2px）忽略；每次应用后把起点推进到当前点，实现连续增量。
     #[callback]
     async fn on_canvas_drag(&mut self, event: &Event) {
-        if !self.drag_active || self.selected_path.is_empty() {
-            return;
-        }
-        if !self.canvas.node_exists(&self.selected_path) {
-            self.drag_active = false;
+        if !self.drag_active {
             return;
         }
         let (lx, ly) = match parse_xy(event) {
             Some(p) => p,
             None => return,
         };
+        // **M20·S2 橡皮筋**：框选不依赖选中态（在空白处按下时往往一件都没选中），故它排在
+        // 「选中存在性」守卫之前；且只推进当前点并重画 Overlay（文档未动，不跑下面的全量重建）。
+        if self.drag_mode == "marquee" {
+            self.marquee_x1 = lx;
+            self.marquee_y1 = ly;
+            let band = norm_rect((self.marquee_x0, self.marquee_y0), (lx, ly));
+            self.sync_marquee_overlay();
+            self.status = format!("框选中：{} × {}px（松手取同父兄弟）", band.2 as u32, band.3 as u32);
+            return;
+        }
+        if self.selected_path.is_empty() {
+            return;
+        }
+        if !self.canvas.node_exists(&self.selected_path) {
+            self.drag_active = false;
+            return;
+        }
         // 注意：此处**不**推进 drag_start——增量始终自按下点累计，与固定基准相加后才吸附。
         let factor = self.zoom_factor();
         let dx = (lx - self.drag_start_x) / factor;
@@ -808,6 +1782,30 @@ impl DesignerView {
                     } else {
                         self.status = "移动中…（未跨过兄弟）".to_string();
                     }
+                }
+            }
+            // M20·S1 八向把手：只改该把手涉及的那条边（左/上/右/下），其余边逐字固定；
+            // 顺序布局子件（free=false）折算成尺寸变化，只有自由定位件才真改 x/y。
+            "handle" => {
+                let Some(handle) = handle_by_index(self.drag_handle) else {
+                    self.drag_mode = String::new();
+                    return;
+                };
+                if !self.canvas.node_exists(&self.selected_path) {
+                    return;
+                }
+                let vp = self.canvas_viewport();
+                let guides = if self.guide_on { self.sibling_guides(vp, &self.selected_path) } else { Vec::new() };
+                self.canvas.set_snap(build_snap(self.grid_on, self.guide_on, &guides));
+                let free = !self.canvas.is_layout_managed(&self.selected_path);
+                let base = (self.drag_base_x, self.drag_base_y, self.drag_base_w, self.drag_base_h);
+                let rect = drag_rect(self.canvas.snap(), base, handle.edges(), dx, dy, HANDLE_MIN_PX, free);
+                if let Some((x, y, w, h)) = self.canvas.set_rect(&self.selected_path, rect, free) {
+                    self.status = if free {
+                        format!("拖{}：({}, {}) {} × {}px{}", handle.label(), x, y, w, h, self.snap_note())
+                    } else {
+                        format!("拖{}改尺寸：{} × {}px{}", handle.label(), w, h, self.snap_note())
+                    };
                 }
             }
             // 右下角色把手：改尺寸（顺序布局下 x/y 由布局算法决定，设之无效）。
@@ -835,11 +1833,18 @@ impl DesignerView {
     }
 
     /// **B5 直操收尾**（`MouseArea` `@mouseup`）：退出拖拽态，状态栏定格当前几何。
+    /// **M20·S2**：若刚在框选，则改走 [`Self::finish_marquee`] 落定选中集（它自带重建与状态回报）。
     #[callback]
     async fn on_canvas_release(&mut self, _event: &Event) {
         if self.drag_active {
             self.drag_active = false;
+            let marquee = self.drag_mode == "marquee";
             self.drag_mode = String::new();
+            self.drag_handle = -1;
+            if marquee {
+                self.finish_marquee();
+                return;
+            }
             if !self.selected_path.is_empty() && self.canvas.node_exists(&self.selected_path) {
                 let vp = self.canvas_viewport();
                 let factor = self.zoom_factor();
@@ -855,18 +1860,33 @@ impl DesignerView {
         }
     }
 
-    /// 读取选中节点某属性的当前值，供表单输入框回显。文本类去外层引号展示；其余按原字面量。
+    /// **M20·S1 装饰层跟随滚动**（`preview_slot` 的 `@scroll`）：选中框与把手定锚在**窗口坐标**上
+    /// （Overlay 不随内容滚），故必须按新滚动偏移重算几何再重注册，否则一滚框就飘在别处
+    /// （同框架对「滚动即收起 Select 下拉」的处理口径）。
+    /// 只重注册装饰 Overlay，**不重建预览**：`rebuild_design` 会把整篇片段重解析一次，
+    /// 滚动条不该触发那种成本（渐进/惯性滚动下每帧都会进来）。
+    #[callback]
+    async fn on_preview_scroll(&mut self, _event: &Event) {
+        if self.run_mode {
+            return;
+        }
+        self.sync_selection_decoration();
+    }
+
+    /// 读取选中**集**某属性的当前回显值。文本类去外层引号展示；其余按原字面量。
+    /// **M20·S2**：多选时逐件取文本（**没写该属性的件按空串参与比较**，免得「三件只有一件写了」
+    /// 却显示成一个看起来像全体的值），交 [`multi_display`] 收敛：全一致给真值、不一致给 [`MULTI_MARK`]。
     fn pe_val(&self, key: &str, string_prop: bool) -> String {
-        if self.selected_path.is_empty() {
-            return String::new();
-        }
-        let raw = self.canvas.attr_value(&self.selected_path, key).unwrap_or_default();
-        let t = raw.trim();
-        if string_prop {
-            t.trim_matches('"').to_string()
-        } else {
-            t.to_string()
-        }
+        let texts: Vec<String> = self
+            .selection_set()
+            .iter()
+            .map(|path| self.canvas.attr_value(path, key).unwrap_or_default())
+            .map(|raw| {
+                let t = raw.trim();
+                if string_prop { t.trim_matches('"').to_string() } else { t.to_string() }
+            })
+            .collect();
+        multi_display(&texts, MULTI_MARK)
     }
 
     /// 把选中节点的常见属性回填到表单各字段（未选中则全置空）。由 `rebuild_design` 统一调用。
@@ -889,13 +1909,15 @@ impl DesignerView {
     /// 把某输入框编辑后的文本写回选中节点的 `key` 属性：
     /// - **空值一律视为「不改动」并跳过**：数值类留空本就非法；文本类留空则多因在输入框里
     ///   按删除键清空、随后失焦（`@change`）误把组件文本抹掉——统一跳过可避免这种误删。
+    /// - **多选占位标记也不写回**（它只是回显，不是用户要填的值）；用户真改了就批量下发整组。
     /// - 文本类：去内部引号后包一层 `".."`（保证 DSL 合法）；
-    /// - 与当前值相同则跳过（`@change`+`@confirm` 双触发不会重复入撤销栈）。
+    /// - 与当前值相同的件自动跳过（`@change`+`@confirm` 双触发不会重复入撤销栈）。
     fn commit_prop(&mut self, key: &str, raw: &str, string_prop: bool) {
-        if self.selected_path.is_empty() || !self.canvas.node_exists(&self.selected_path) {
+        let paths = self.selection_set();
+        if paths.is_empty() {
             return;
         }
-        if raw.trim().is_empty() {
+        if raw.trim().is_empty() || raw.trim() == MULTI_MARK {
             return;
         }
         let value = if string_prop {
@@ -903,12 +1925,15 @@ impl DesignerView {
         } else {
             raw.trim().to_string()
         };
-        if self.canvas.attr_value(&self.selected_path, key).as_deref().map(str::trim) == Some(value.as_str()) {
-            return;
-        }
-        if self.canvas.set_attr(&self.selected_path, key, &value) {
+        // **M20·S2 批量写回**：单选时本调用退化为「改那一件」，多选则逐件走 B4（同值件不入栈）。
+        let changed = self.canvas.set_attr_many(&paths, key, &value);
+        if changed > 0 {
             self.rebuild_design();
-            self.status = format!("已设置 {} = {}", key, value);
+            self.status = if changed == 1 {
+                format!("已设置 {} = {}", key, value)
+            } else {
+                format!("已批量设置 {changed} 件 {key} = {value}（每件各一步撤销：Ctrl+Z 需按 {changed} 下）")
+            };
         }
     }
 
@@ -982,18 +2007,7 @@ impl DesignerView {
     /// 删除选中节点（从其父列表移除），重建预览/对象树。
     #[callback]
     async fn delete_selected(&mut self) {
-        if self.selected_path.is_empty() {
-            self.status = "先在右侧对象树选中一个节点".to_string();
-            return;
-        }
-        let removed = self.canvas.remove_node(&self.selected_path);
-        if removed {
-            self.status = "已删除选中节点".to_string();
-            self.selected_path = String::new();
-            self.rebuild_design();
-        } else {
-            self.status = "删除失败：目标索引越界".to_string();
-        }
+        self.do_delete_selected();
     }
 
     /// **B2 拖拽重排**：对象树 Tree 行拖放后同步画布 AST 顺序。
@@ -1042,6 +2056,11 @@ impl DesignerView {
             self.run_icon = "assets/image/run.png".to_string();
             self.status = "编辑模式：画布取点/拖拽直操已恢复。".to_string();
         }
+        // 装饰层与橡皮筋随模式即时收放：进运行态时 [`Self::selection_decoration`] 返回空表→注销，
+        // 免得预览交互时头上还挂着编辑态的选中框；进行中的框选也一并丢弃（松手事件在运行态不再派发）。
+        self.marquee_active = false;
+        self.sync_marquee_overlay();
+        self.sync_selection_decoration();
     }
 
     // ===== 原型工具条：画布缩放（50% ~ 200%，步进 10%）=====
@@ -1365,5 +2384,269 @@ mod tests {
         assert_eq!(snap_to_grid(30.0, GRID_PX), 24.0);
         assert_eq!(snap_to_grid(44.0, GRID_PX), 48.0);
         assert_eq!(snap_to_grid(37.0, 0.0), 37.0);
+    }
+
+    /// **M20·T1 门禁**：撤销/重做按钮的两态（底色点亮/压暗 + 气泡文案）。
+    /// 图标按钮无文字，可用态全靠这两路信号表达，错一档就是「看上去能点、点了 no-op」。
+    #[test]
+    fn history_button_states_reflect_stack() {
+        assert_eq!(history_bg(true), HISTORY_BG_READY);
+        assert_eq!(history_bg(false), HISTORY_BG_IDLE);
+        assert_ne!(history_bg(true), history_bg(false));
+        // 有历史：气泡给出快捷键（与 on_designer_key 里匹配的编码一致）
+        assert_eq!(history_text(true, "撤销", "Ctrl+Z"), "撤销（Ctrl+Z）");
+        assert_eq!(history_text(true, "重做", "Ctrl+Y"), "重做（Ctrl+Y）");
+        // 空栈：如实说暂无，不能仍写「撤销」让用户反复点空栈
+        assert_eq!(history_text(false, "撤销", "Ctrl+Z"), "暂无可撤销的操作");
+        assert_eq!(history_text(false, "重做", "Ctrl+Y"), "暂无可重做的操作");
+    }
+
+    /// **M20·T2 门禁**：键盘循环选中的成环、起点点位与异常输入。
+    #[test]
+    fn cycle_select_wraps_and_starts_from_edges() {
+        let rows: Vec<String> = ["0", "1", "2"].iter().map(|s| s.to_string()).collect();
+        // 正向逐个推，末位回首位
+        assert_eq!(cycle_select(&rows, "0", true).as_deref(), Some("1"));
+        assert_eq!(cycle_select(&rows, "1", true).as_deref(), Some("2"));
+        assert_eq!(cycle_select(&rows, "2", true).as_deref(), Some("0"));
+        // 反向逐个退，首位回末位
+        assert_eq!(cycle_select(&rows, "1", false).as_deref(), Some("0"));
+        assert_eq!(cycle_select(&rows, "0", false).as_deref(), Some("2"));
+        // 未选中（空串）：Tab 从首项起、Shift+Tab 从末项起
+        assert_eq!(cycle_select(&rows, "", true).as_deref(), Some("0"));
+        assert_eq!(cycle_select(&rows, "", false).as_deref(), Some("2"));
+        // 选中项已被删除（不在表内）：同样从两端起步，不报错
+        assert_eq!(cycle_select(&rows, "7", true).as_deref(), Some("0"));
+        // 单元素：正反都停在自身
+        assert_eq!(cycle_select(&rows[..1], "0", true).as_deref(), Some("0"));
+        assert_eq!(cycle_select(&rows[..1], "0", false).as_deref(), Some("0"));
+        // 空画布：无候选
+        assert_eq!(cycle_select(&[], "", true), None);
+    }
+
+    /// **M20·T2 门禁**：循环序 = 对象树的深度优先展平序（嵌套子件要能 Tab 到，与右树可见序一致）。
+    #[test]
+    fn collect_tree_ids_is_depth_first_and_skips_empty_id() {
+        let leaf = |id: &str| DesignTreeNode {
+            id: id.to_string(),
+            name: id.to_string(),
+            children: Vec::new(),
+        };
+        let branch = DesignTreeNode {
+            id: "0".to_string(),
+            name: "VLayout".to_string(),
+            children: vec![leaf("0.0"), leaf("0.1")],
+        };
+        // 先序：父件在前、其子件紧跟；空 id 行（无路径的占位壳）跳过但不下断遍历
+        let rows = vec![
+            DesignTreeNode { id: String::new(), name: "placeholder".to_string(), children: vec![leaf("1")] },
+            branch,
+            leaf("2"),
+        ];
+        let ids = collect_tree_ids(&rows);
+        assert_eq!(ids, vec!["1".to_string(), "0".to_string(), "0.0".to_string(), "0.1".to_string(), "2".to_string()]);
+        // 套上 cycle_select：从顶层容器 Tab 一步应进其第一个子件
+        assert_eq!(cycle_select(&ids, "0", true).as_deref(), Some("0.0"));
+        // 实际画布：flatten() 从包裹层的**子级**起展平，不产出包裹层自身行
+        let canvas = DesignCanvas::with_seed("Label { text: \"a\" }\nButton { text: \"b\" }\n");
+        let rows = canvas.flatten();
+        let flat = collect_tree_ids(&rows);
+        assert!(!flat.iter().any(|id| id.is_empty()), "循环序不应含空 id");
+        assert_eq!(flat, vec!["0".to_string(), "1".to_string()], "顶层两件套的循环序即其点分路径");
+        assert_eq!(cycle_select(&flat, "1", true).as_deref(), Some("0"), "Tab 跨过末位应回到首位");
+        // 嵌套：容器与其子件在同一循环序里（先序），Tab 能逐层走进容器内部
+        let nested = DesignCanvas::with_seed("VLayout {\n    Label { text: \"a\" }\n}\n");
+        assert_eq!(collect_tree_ids(&nested.flatten()), vec!["0".to_string(), "0.0".to_string()]);
+    }
+
+    /// **M20·T4 门禁**：控件库过滤——大小写不敏感、中文名/英文标签双路命中、空关键字回全表、
+    /// 无匹配给空表（而非默默给全表），且结果**保持源表顺序**（拖拽索引不能跳位）。
+    #[test]
+    fn palette_filter_matches_label_and_tag_and_keeps_source_order() {
+        let total = design::PALETTE.len();
+        assert!(total > 40, "控件库应有数十项， got {total}");
+        // 空关键字 / 仅空白 = 全表（搜索框清空即恢复）
+        assert_eq!(palette_matching("").len(), total);
+        assert_eq!(palette_matching("   ").len(), total);
+        // 英文标签命中且大小写不敏感：`button` / `BUTTON` 同一结果，且只命中 Button
+        let lower = palette_matching("button");
+        let upper = palette_matching("BUTTON");
+        assert_eq!(lower.len(), 1, "button 应只命中 Button：{:?}", lower.iter().map(|p| p.tag.clone()).collect::<Vec<_>>());
+        assert_eq!(lower[0].tag, "Button");
+        assert_eq!(upper.len(), lower.len());
+        // 中文路同样生效，且**能扫到英文关键字看不到的项**：「按钮」命中的是
+        // Button + SpeedDial（后者显示名「悬浮按钮」），而 `button` 只能扫到前者。
+        let by_label: Vec<String> = palette_matching("按钮").iter().map(|p| p.tag.clone()).collect();
+        assert_eq!(by_label, vec!["Button".to_string(), "SpeedDial".to_string()], "中文过滤应同时扫出悬浮按钮");
+        // 中文词一关键字可扫到整类：「布局」命中全部 *Layout（不依赖标签里含中文）
+        let layouts = palette_matching("布局");
+        assert!(layouts.iter().all(|p| p.tag.ends_with("Layout")), "布局类不应混入非布局件");
+        assert!(layouts.len() >= 6, "布局类至少应有六个，got {}", layouts.len());
+        // 无匹配：给空表（不是全表），否则表现为「搜什么都还在」
+        assert!(palette_matching("zzz-不存在-的控件").is_empty());
+        // 顺序与源表一致（过滤只做减法、不重排）
+        let kept = palette_matching("L");
+        let expected: Vec<String> = design::PALETTE
+            .iter()
+            .filter(|(label, tag)| label.to_lowercase().contains("l") || tag.to_lowercase().contains("l"))
+            .map(|(_, tag)| tag.to_string())
+            .collect();
+        let got: Vec<String> = kept.iter().map(|p| p.tag.clone()).collect();
+        assert_eq!(got, expected, "过滤应保持 design::PALETTE 原分类顺序");
+        // 保留的显示名与标签一一对应（拖入时靠 tag，展示靠 value）
+        let item = &palette_matching("Label")[0];
+        assert!(item.value.contains("Label") && item.tag == "Label", "{item:?}");
+    }
+
+    /// **M20·S1 门禁**：8 向把手命中——八方各命中自己的中心、半径外不命中、
+    /// 小尺寸组件角/边命中窗重叠时**角优先**、下标往返无损（`drag_handle` 字段靠它取回朝向）。
+    #[test]
+    fn handle_hit_covers_eight_directions_and_prefers_corners() {
+        let rect = (100.0f32, 100.0, 200.0, 100.0); // Nw(100,100) Se(300,200)，中心 (200,150)
+        let cases = [
+            (Handle::Nw, 100.0, 100.0),
+            (Handle::N, 200.0, 100.0),
+            (Handle::Ne, 300.0, 100.0),
+            (Handle::E, 300.0, 150.0),
+            (Handle::Se, 300.0, 200.0),
+            (Handle::S, 200.0, 200.0),
+            (Handle::Sw, 100.0, 200.0),
+            (Handle::W, 100.0, 150.0),
+        ];
+        for (want, cx, cy) in cases {
+            assert_eq!(handle_at(rect, cx, cy, HANDLE_HIT_PX), Some(want), "{want:?} 中心应命中");
+            // 刚好在半径上仍算命中（命中窗是个方形，不靠开根号的圆判定）
+            assert_eq!(handle_at(rect, cx + HANDLE_HIT_PX, cy, HANDLE_HIT_PX), Some(want));
+            // 越出半径即放行给下面的组件（不能出现「离把手很远仍被当成拖把手」）
+            assert_eq!(handle_at(rect, cx + HANDLE_HIT_PX + 2.0, cy, HANDLE_HIT_PX), None);
+        }
+        // 矩形中心（既不在角也不在边中点）→ 未命中，走主体拖动
+        assert_eq!(handle_at(rect, 200.0, 150.0, HANDLE_HIT_PX), None);
+        // 角优先：8px 小方块上 (2,0) 同时落在 Nw 与 N 的命中窗里 → 取表序在前的角
+        assert_eq!(handle_at((0.0, 0.0, 8.0, 8.0), 2.0, 0.0, HANDLE_HIT_PX), Some(Handle::Nw));
+        // 下标往返：每个把手都能经 `drag_handle`(i32) 取回（`#[view]` 宏不允许 Option<枚举> 作字段）
+        for (want, _, _) in HANDLES {
+            assert_eq!(handle_by_index(handle_index(want)), Some(want));
+        }
+        assert_eq!(handle_by_index(-1), None);
+        assert_eq!(handle_by_index(8), None);
+        assert_eq!(handle_by_index(i32::MAX), None);
+        // 8 个朝向都有状态栏文案且都至少涉及一条边（漏一个就会拖了没反应或显示成空串）
+        for (h, _, _) in HANDLES {
+            assert!(!h.label().is_empty());
+            let e = h.edges();
+            assert!(e.0 || e.1 || e.2 || e.3, "{h:?} 必须涉及至少一条边");
+        }
+    }
+
+    /// **M20·S1 门禁**：装饰层几何——片段坐标 → 窗口坐标的平移（含竖直滚动偏移）、框裁到视口、
+    /// 滚出视口的把手不再画（也就不命中）、整体滚出/零面积 → `None`。
+    #[test]
+    fn decoration_geometry_maps_scroll_and_clips_viewport() {
+        let node = (10.0f32, 20.0, 100.0, 50.0); // 片段坐标：右下角落在 (110, 70)
+        let origin = (200.0f32, 300.0); // canvas_pick 覆盖层的窗口左上角
+        let vp = (400.0f32, 300.0); // 视口：x 200..600、y 300..600
+        // 未滚动：框 = 片段矩形平移到窗口坐标；8 个把手全落在 (210,320)-(310,370) 内 → 全可见
+        let (frame, handles) = decoration_geometry(node, origin, 0.0, vp).expect("未滚动时应产出装饰层");
+        assert_eq!(frame, (210.0, 320.0, 100.0, 50.0));
+        assert_eq!(handles.len(), HANDLES.len());
+        // 下滚 25px：内容上移、框顶被视口裁掉 → 顶边三个把手滚出（不画也不命中），底边留下
+        let (frame, handles) = decoration_geometry(node, origin, 25.0, vp).expect("部分可见时应产出装饰层");
+        assert_eq!(frame, (210.0, 300.0, 100.0, 45.0));
+        assert_eq!(handles.len(), 5, "只剩左/右中点与底部三个：{:?}", handles.iter().map(|h| h.0).collect::<Vec<_>>());
+        assert!(!handles.iter().any(|(h, _, _)| matches!(*h, Handle::Nw | Handle::N | Handle::Ne)), "滚出的顶边把手不应参与绘制");
+        // 整块滚到视口上方 → None（调用侧据此注销装饰层，不留一个拖不动的空框）
+        assert_eq!(decoration_geometry(node, origin, 400.0, vp), None);
+        // 零面积（未布局/隐藏件）→ None
+        assert_eq!(decoration_geometry((10.0, 20.0, 0.0, 40.0), origin, 0.0, vp), None);
+    }
+
+    /// **M20·S2 门禁**：多选回显收敛——全一致给真值、任一不同给占位、空集合给空串。
+    /// 「有一件没写该属性」算不一致（不能拿剩下那件的值假装成全体），否则用户看不见却已被改。
+    #[test]
+    fn multi_display_collapses_divergent_values() {
+        assert_eq!(multi_display(&[], MULTI_MARK), "");
+        assert_eq!(multi_display(&["100px".to_string()], MULTI_MARK), "100px");
+        assert_eq!(
+            multi_display(&["100px".to_string(), "100px".to_string(), "100px".to_string()], MULTI_MARK),
+            "100px",
+            "全一致应给真值"
+        );
+        assert_eq!(multi_display(&["100px".to_string(), String::new()], MULTI_MARK), MULTI_MARK, "有一件没写也算不一致");
+        assert_eq!(multi_display(&[String::new(), String::new()], MULTI_MARK), "", "全都没写就是空回显");
+    }
+
+    /// **M20·S2 门禁**：路径父关系与框选展开——同父判定只看末段之前的前缀（跨层不许成组），
+    /// [`marquee_paths`] 展开出的一组路径必须两两同父（[`DesignerView::selection_set`] 的收敛就钉在这条不变量上）。
+    #[test]
+    fn marquee_paths_expand_and_same_parent_gates_group() {
+        assert_eq!(parent_prefix("0"), "");
+        assert_eq!(parent_prefix("1.2"), "1");
+        assert_eq!(parent_prefix("0.1.2"), "0.1");
+        assert!(same_parent("0.1", "0.2"));
+        assert!(same_parent("0", "1"), "画布根下的顶层件互为兄弟");
+        assert!(same_parent("0.1", "0.10"), "同为 0 的子件，下标位数不影响同父");
+        assert!(!same_parent("0", "1.0"), "跨层不成组");
+        assert!(!same_parent("0.1.2", "0.2"), "不同容器下的件不成组");
+
+        assert_eq!(marquee_paths("", &[0, 2]), vec!["0".to_string(), "2".to_string()]);
+        assert_eq!(marquee_paths("1", &[0, 2]), vec!["1.0".to_string(), "1.2".to_string()]);
+        assert_eq!(marquee_paths("0.1", &[3]), vec!["0.1.3".to_string()]);
+        let group = marquee_paths("1", &[0, 2, 3]);
+        assert!(group.iter().all(|p| same_parent(p, &group[0])), "展开出的一组必须两两同父");
+    }
+
+    /// 从 .ui 文本里判断某回调名是否真被挂上了 `@click`（DSL↔视图接线核对用）。
+    fn dsl_click_bound(ui_text: &str, handler: &str) -> bool {
+        ui_text.contains(&format!("@click: \"{handler}\""))
+    }
+
+    /// **M20·S3 门禁**：对齐/分布的十个动作在 **DSL 与视图两侧都接得上**——DSL 里写了
+    /// `@click: "名字"` 而视图侧没有同名 `#[callback]` 方法时，编译与既有测试都不会响，
+    /// 只在运行期刷 `Unhandled callback`（实机表现为「点了没反应」），故在此钉住两侧一致。
+    /// 顺带核对六个工具条按钮都真绑了 `enabled: {{align_enabled}}`（漏绑就是「永远能点」）。
+    #[test]
+    fn s3_align_actions_are_wired_on_both_dsl_and_view_side() {
+        use huiyu_gui::huiyu_gui_ui::tree::ast::UiDocument;
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ui/");
+        let outer = std::fs::read_to_string(dir.to_owned() + "designer.ui").expect("读 assets/ui/designer.ui");
+        let page = std::fs::read_to_string(dir.to_owned() + "pages/designer.ui").expect("读 pages/designer.ui");
+        let source = include_str!("designer.rs");
+
+        // 两份 DSL 都应是「单一根节点」的可解析文档（花括号失衡会被解析器吞成断掉的树）。
+        assert_eq!(UiDocument::parse(&outer).root_count(), 1, "designer.ui 应为单根 Window");
+        assert_eq!(UiDocument::parse(&page).root_count(), 1, "pages/designer.ui 应为单根 HLayout");
+
+        for name in [
+            "align_left",
+            "align_hcenter",
+            "align_right",
+            "align_top",
+            "align_vcenter",
+            "align_bottom",
+            "distribute_horizontal",
+            "distribute_vertical",
+            "unify_width",
+            "unify_height",
+        ] {
+            assert!(
+                dsl_click_bound(&outer, name) || dsl_click_bound(&page, name),
+                "DSL 里没有 {name} 的 @click 入口（工具条与菜单两处都没挂）"
+            );
+            assert!(
+                source.contains(&format!("async fn {name}(&mut self)")),
+                "视图侧缺 {name} 回调：运行期会刷 Unhandled callback"
+            );
+        }
+        // 工具条那一排六个按钮都挂置灰绑定；不够两件时点了也只回报、不碰文档。
+        // 只数**非注释行**：说明文字里也会引用这个绑定，整篇计数会把注释算进来（多出的那一次就是注释）。
+        let bound = page
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .filter(|line| line.contains("enabled: {{align_enabled}}"))
+            .count();
+        assert_eq!(bound, 6, "六个对齐按钮都应绑 align_enabled");
+        assert!(source.contains("pub align_enabled: bool,"), "视图字段 align_enabled 漏写");
+        assert!(source.contains("self.align_enabled = picked.len() >= 2;"), "置灰态应由选中集件数驱动");
     }
 }
