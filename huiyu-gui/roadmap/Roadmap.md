@@ -23,7 +23,10 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **M20 设计区域对标 Qt Creator/Designer**（M9 画布编辑面的体验细化，按用户诉求 2026-10-30 立项，
 > 只消费 M9 已交付底座、不重复立项，可与其并行推进）；
 > **M21 编辑器界面对标 IntelliJ IDEA**（工作台代码编辑面：共享 Code + 标签条 + 左栏/底栏 + 面包屑的体验细化，
-> 按用户诉求 2026-10-30 立项，消费 M15 拖拽分屏 / M16 Splitter 底座、不改其对外契约，可与 M20 并行）。
+> 按用户诉求 2026-10-30 立项，消费 M15 拖拽分屏 / M16 Splitter 底座、不改其对外契约，可与 M20 并行）；
+> **M22 自定义组件双通道（类 QML）**（框架能力缺口而非体验细化：现新增一个可被 DSL 使用的组件**必须**进
+> `create_widget_inner` 加 match 臂，应用侧无注册入口。按用户诉求 2026-10-30 立项，对标 QML 两种自定义类型
+> （声明式 `component.qml` / C++ `QML_ELEMENT`），走「注册表 + 解析期扫描」取代「改框架源码加 case」）。
 
 ---
 
@@ -548,6 +551,187 @@ _P2 编辑能力内核与增强（较大，需 core 协同）_
 > `close_tab_at`/`current_code_text`/`OpenFileItem`）；`Code` 能力与缺口见 `huiyu-gui-core/src/component/widget/code.rs`
 > 与 `documents/code.md`（仅 4 语言、无 undo/fold/find、`current-line-color`/`selection-color` 不可 DSL 配、无
 > `@keydown`）；停靠改造复用 M16 Splitter、分屏复用 M15 `drag_split_intent`（其「标签拥有内容区」前提正是 E5）。
+
+---
+
+## M22 · 自定义组件双通道（类 QML：DSL 声明式 + Rust 源码式，自动接入零改框架源码）（P1）
+
+> 触发来源：用户诉求（2026-10-30）——「参考 QML 两种自定义组件方式，做到自动接入，无需在 core 里 case 加进去」。
+> 立项性质与 M20/M21 不同：那两项是**体验细化**，本项是**框架能力缺口**——今天应用侧想新增一个能在 `.ui`
+> 里写的标签，唯一路径是改 `huiyu-gui-core/src/component/widget/widget_trait.rs` 的 `create_widget_inner`
+> 补一条 match 臂（71 个内置组件全这么来），应用工程**没有任何注册入口**。目标口径一句话：
+> **新增一个组件，不改框架一行源码、不往 core 的 match 里加 case。**
+
+**QML 双通道 ↔ huiyu 落点**（对标关系即本章 A/B 两组划分依据）
+
+| QML 机制 | huiyu 对应通道 | 主要缺口 |
+|---|---|---|
+| 声明式：目录里放一个 `MyThing.qml`，其它文件按文件名当类型用；`property` 即对外属性 | **A 组**：`.ui` 里 `Component { name: "MyThing" ... }` 定义「组件模板」，解析期扫描注册，使用处直接写 `MyThing { ... }` | 无模板注册表、无 `{{}}` 形参槽、工厂遇未知 tag 静默 `None` |
+| 命令式：C++ 类 `QML_ELEMENT` + `Q_PROPERTY`，注册后按名实例化 | **B 组**：实现框架 trait + 应用侧 `register_custom_widget("MyThing", factory)`，工厂在 `_` 分支查表实例化 | 无工厂注册表；`Widget` trait 方法面极大、缺「最小实现集」与默认实现 |
+
+**现状与既有先例**（源码为准，2026-10-30 核实）
+
+- 工厂硬编码：`create_widget_inner`（`widget_trait.rs`）以 `match tag` 平铺 71 臂，末臂
+  `_ => { tracing::debug!("Unknown widget type: {}, skipping", tag); None }`——未知标签**静默跳过**，
+  既不报错也无从扩展；每个内置组件的静态属性都在自己臂里用 `get_attr_string/float/bool/color` 显式读一遍
+  （「静态属性只有 `create_widget` 一条应用链路」是已登记的框架事实，见 ReadMe §11.3）。
+- **解析期提取的先例（本计划直接复用其形态）**：`Theme { ... }` 块已由 `theme::extract_dsl_themes`
+  在解析后、布局前扫描注册并从树里摘除，接入点只有两处且都已在链路上——
+  `ui/builder.rs::parse`（`L38`）与 `ui/parse_cache.rs::parse_layout_cached`（`L57`）；
+  `register_view`/`register_view_from_box` 走的正是后者。主题侧的「注册与应用分离」API 形状
+  （`register_theme` 注册 / `set_theme_by_name` 应用，`theme.rs::L475/L495`）即本里程碑注册 API 的模板。
+- 文本级内联先例：`Include` 由 `huiyu-gui-ui/src/tree/include.rs` 在**解析前**做字符串内联展开（递归 +
+  循环引用防护），可作「跨文件级联加载」的实现范式。
+- 递归宿主各自独立创建子件：`ScrollView::collect_all_widgets`、`TabControl::create_widgets_from_template`、
+  `Badge`/`Dialog` 工厂内部 `build_content_children`——它们**全部汇流到同一个 `create_widget`**，
+  故「工厂收口点查注册表」一处落地即天然覆盖嵌套场景（无需逐容器开白名单，与
+  「能力驱动而非组件白名单」的既有约定一致）。
+- 绑定与事件链已 trait 化：运行期 `{{}}` 绑定经 `WidgetRegistry::set_widget_attr` → `Widget::set_attr`，
+  `@event` 按 `component.id` 记进 `callback_handlers`（`widget_factory.rs` 通用属性循环）——
+  自定义组件**只要实现 `set_attr` 并如实携带 `component.id`** 即自动接入，无需新增绑定协议。
+- catalog 派生源冲突：`core/src/catalog.rs::factory_arm_tags` 用「读 `create_widget` 源码文本抽 match 臂」
+  派生组件目录（M9 A2，71 组件 / 549 属性 + 一致性门禁）。自定义组件不来自 match 臂 → 必须给 catalog
+  补**第二来源（注册表）**，否则设计器工具箱/属性面板（M9 B3、M20 R1）对自定义组件永久失明。
+
+**待确认设计决策（施工前落定，均已给推荐取值，先按推荐做 MVP，被否再改）**
+
+- [ ] D1 注册时机：推荐「**解析期即扫即注**」（与 `Theme` 同点、同形态），使用处**不区分定义先后文件顺序**——
+      同文件内 `Component` 定义出现在使用之后也生效（因为先扫完整份再建 widget）。是否额外提供
+      应用侧显式 `register_custom_component(...)`（Rust 里注册一段 DSL 模板）？推荐：**要**（跨文件复用与
+      组件库发布需要它，且 A 组模板注册表与 B 组工厂注册表可共用一张表）。
+- [ ] D2 定义标签名与命名冲突：`Component` 与 `tokenizer.rs` 的 `pub struct Component` 概念同名，纯文档层面歧义；
+      是否同时接受别名 `Widget { }` / `Define { }`？推荐：**主名 `Component`，不引别名**（别名会让 catalog
+      与无损 AST 的标签集合出现同义项）。
+- [ ] D3 内置 tag 可否被覆盖：推荐**不可覆盖**（同名注册时内置优先 + 解析期 warn，避免应用把一个页面
+      的 Button 全局换掉的灾难性意外）；如需换肤应走主题（`Theme`）而非劫持标签。
+- [ ] D4 形参默认值写法：推荐**声明即默认**——`Component { name:"Score"; text:"总分"; max-score: 100; ... }`
+      里顶层属性既是形参名又携带默认值，实例化时未传该属性则沿用默认（不引入 `default` 关键字、不动 tokenizer）。
+- [ ] D5 跨文件级联：一期只做「当前文件 + 应用侧显式注册」，二期再做「未知自定义 tag → 磁盘级联加载」
+      （照 `include.rs` 范式）。是否把级联列入本期？推荐：**只登记不排期**（一期已能覆盖自研复用；级联
+      涉及搜索基准目录、热重载与缓存失效，成本独立）。
+- [ ] D6 设计器往返无损：`.ui` 里的 `Component { }` 定义块**必须仍留在 CST 文本层参与 diff-free 往返**
+      （M9 A1/D3 底线），提取只发生在 `Vec<Component>`（解析产物）这一侧——施工时不得为了「不进布局」
+      而去动 tokenizer/ast。验收含此条。
+
+**A 组 · DSL 声明式通道（`Component` 根标签，对标 QML 的 `.qml` 文件）**
+
+- [x] A0 组件模板注册表（新模块，`huiyu-gui-core/src/ui/component_registry.rs`）：
+      `register_component_def(ComponentDef) -> bool`（返回是否覆盖）+ `lookup_component_def(name)` +
+      `is_registered_custom(name)` + `list_component_defs()`；`ComponentDef{ name, template, params }`，
+      进程级 `RwLock<HashMap<..>>`，与 `THEME_REGISTRY` 同构。**已交付（2026-10-30，最小骨架）**。
+- [x] A1 解析期扫描：`extract_dsl_component_defs(&mut Vec<Component>)`（形态对齐 `extract_dsl_themes`），
+      已挂 `builder.rs::parse` 与 `parse_cache.rs::parse_layout_cached` 两处 `extract_dsl_themes` 之后各一行；
+      把顶层 `Component { name: "X" ... }` 注册并从布局树摘除。D3 内置 tag 命中即忽略 + warn（内置优先）；
+      嵌套定义一期不注册、保留在树中交下游按未知标签处理 + warn。core 5 测进常驻门禁
+      （命中/不进布局/嵌套不注册/同名覆盖/内置不可覆盖）。**已交付（2026-10-30）**。
+      *（实例化展开与形参替换归 A2/A3、诊断改造归 A6——现已随 A2/A3/A4/A6 接入；使用处 `X{...}` 已可实例化。）*
+- [x] A2 实例化前的模板展开：`expand_custom_components(&mut Vec<Component>)`（`component_registry.rs`），在 `locate()`
+      **之前**递归展开命中注册表的自定义 tag——按 `Include` 语义把模板子树**克隆内联**到使用点（单根直接内联、
+      多根包一层 `VLayout`、空体丢弃 + warn），形参实参与默认值合成后写进子树 `{{slot}}` 引用。同挂 `builder.rs::parse`
+      与 `parse_cache.rs` 两处 `extract_dsl_component_defs` 之后，并接入 `widget_factory.rs::update_region` 片段重建路径
+      （与主链路同口径先提取再展开）。放在布局前 ⇒ 布局/事件/绑定/增量渲染/`update_region` 全套既有机制
+      **零改动**即识别自定义组件。**已交付（2026-10-30）**。
+- [x] A3 形参与槽位替换（`{{}}` 传参）：`instantiate` 合成形参表（默认值为底、使用处对已声明形参键覆盖）后，
+      `substitute_attrs` 对模板内 `AttrValue::Interpolation("title")` 命中形参表者做**字面替换**、未命中者**原样保留**
+      交运行期 View 字段绑定（两级查找，形参优先、View 字段兜底）；`Template`（反引号）内含 `{{形参}}` 逐 token
+      文本替换、残留 `{{运行期字段}}` 保留；形参实参本身是运行期绑定（`X{ title: {{user}} }`）时透传为 `Interpolation`。
+      使用处非形参属性（id/width/height/@event 等）透传到实例根。纯函数，进 core 单测门禁。**已交付（2026-10-30）**。
+- [x] A4 展开的 id 与命名空间安全：`tokenizer::Component::assign_new_ids()` 走进程级 `AtomicU64` 对实例全子树换发新 id，
+      在 `instantiate` 末尾（递归展开之后）统一调用，**禁止**复用模板定义里的 id；单测钉「两次展开 id 集合不相交」。**已交付（2026-10-30）**。
+- [ ] A5 递归容器与嵌套使用：A2 是**在组件树上展开、产物是普通内置组件子树**，故 `ScrollView`/`Tab`/`Badge`/`Dialog`
+      内容槽里的自定义 tag 天然可出现（展开递归覆盖所有 children）；模板相互引用成环由**深度守卫**（`MAX_EXPAND_DEPTH=64`，
+      参照 `include.rs`）截断（未上 `visited` 集——深度守卫已足以杜绝栈溢出，如后续要求严格去环再补）。
+      门禁已含「Mid→Leaf→内置根」逐层展开与「自引用截断不崩」两条结构测；尚缺 `ScrollView { MyThing {} }` 可点可滚的
+      **GUI 集成测**（交用户实机确认，依 M9 口径）。
+- [x] A6 未知标签诊断改造：`create_widget_inner` 的 `_` 分支由「静默 debug」升级为「`warn_unknown_tag_once(tag)`（进程级
+      去重集，同 tag 只首告一次）+ 保留 debug」，`Component` 为 A1 保留字跳过免重复告警。（B 组工厂注册表未落地，
+      `_` 分支的「先查 B1 表命中则实例化」留待 B2；本期先兑现「写错组件名不再页面空白无处可查」。）**已交付（2026-10-30）**。
+
+**B 组 · 源码实现通道（trait + 工厂注册，对标 `QML_ELEMENT`）**
+
+- [x] B0 实现侧入口：`ui/custom_widget.rs` 的 `pub trait CustomWidget: Widget {}`（**标记 trait，零必填方法**；
+      实测 `Widget` 必填面仅 7 方法：`render/set_position/set_size/get_position/get_size/as_any/as_any_mut`，
+      其余能力位全有默认实现）；不新造第二套 widget 抽象。门面经 `huiyu_gui::core::ui::{CustomWidget,
+      CustomWidgetFactory, register_custom_widget, …}` 一处取齐（facade 直透 core，无需额外接线）。
+      工具链 rustc 1.98 已支持 trait upcasting，`Box<dyn CustomWidget> → Box<dyn Widget>` 原生 coercion。**已交付（2026-10-30）**。
+- [x] B1 工厂注册表：`type CustomWidgetFactory = fn(&Component, &LayoutResult, f32) -> Option<Box<dyn CustomWidget>>;`
+      注册入口 `register_custom_widget("Gauge", gauge_factory) -> bool`（同名重复=覆盖+warn）；**内置 tag/别名
+      拒绝覆盖**（D3，复用 `component_registry::is_builtin_tag` 权威源）；与 A 组同名模板共存时 warn「展开阶段
+      A 优先」。查表读锁即取即放（`fn` 指针 `Copy`），不跨工厂调用持锁。**已交付（2026-10-30）**。
+- [x] B2 工厂收口：`create_widget_inner` 的 `_` 分支先查 B1 表，命中则工厂实例化并包成与内置臂同一
+      `WidgetPtr` 形态；工厂返回 `None` 记 debug 不记 warn（已注册≠未知）。外壳 `create_widget` 既有的
+      `set_dsl_id` 回填与 `is_hidden_component` 统一收口对 B 通道免费生效（两条无头测钉死）；
+      A6 未知告警退位为「两通道均未命中」才触发。**已交付（2026-10-30）**。
+- [x] B3 属性读取对外：实际落地为**扩展而非迁移**——`ui/builder.rs` 已有 `pub` 的
+      `get_attr_string/float/color/color_style`（全仓库唯一实现），本期补齐 `pub get_attr_bool/get_attr_url`，
+      并经 `custom_widget.rs` 门面 `pub use` 全集一处取齐；widget_trait 工厂内私有版不动（语义一致、免大 diff）。
+      「自定义组件静态属性由实现者自读、框架不做通用兜底」的铁律已写进门面文档头注。
+      （`attr_to_text` 仍为 `#[cfg(feature="3d")]` 私有版，非门禁必需，登记待后续按需下沉。）**已交付（2026-10-30）**。
+- [~] B4 事件与绑定自动接入验证（**以测试代替改造**）：
+      ② `id:` 回填/`hidden` 收口已有无头测钉死（=`with_widget_by_id` 可按 dsl_id 通配命中的前提，B5 口径）；
+      ① `@click` 回投与 `{{model.field}}` 绑定重放需完整视图机制（VIEW_REGISTRY + UI 循环），**待实机/集成验收**；
+      ③ 伪类 `:hover`/`:pressed`/`:active` 重放通路对非内置组件是否同样有效**待核实**（若内置专属则登记为缺口）。
+- [x] B5 命令式访问门面：**决定不新增 API**，统一走既有 `with_widget_by_id`（按其 dsl_id 匹配机制，
+      B2 外壳回填已证明接入；端到端命中随 B4① 一并在实机验收时确认）。
+
+**C 组 · 生态配套（不做则功能可用但体系脱节）**
+
+- [x] C1 catalog 第二来源：实际落地为**动态查询层而非静态表合并**——运行时注册无法进 `&'static` 常量表，
+      故 `catalog.rs` 新增 `CatalogSource{Builtin,DslTemplate,CustomWidget}` / `CatalogEntry` / `entry(tag)`
+      （别名归一→静态表→A 模板（属性=形参表排序）→B 工厂（属性取自新增的 `describe_custom_widget` 声明，
+      未声明为空但仍收录））/ `custom_entries()`（A∪B 排序、同名只出 A 一条）/ `total_registered_count()`；
+      `registered_count()`/`registered_tags()` 保持**内置静态口径不动**——既有门禁①–⑤（含设计器 catalog 一致性）
+      零改动不破，新增门禁⑥–⑧（A 命中/B 声明命中+未声明兜底/双通道同名 A 优先不双列）。与展开阶段
+      语义一致：内置 > A 模板 > B 工厂。**已交付（2026-10-30）**。
+- [ ] C2 设计器可见可用：工具箱出现自定义组件（读 C1）、画布可拖入并可编辑其**形参**（属性面板按形参表出条目，
+      而不是模板内部属性）；`Component { }` 定义块在设计器里以「只读定义区」呈现，避免误改破坏 D6 往返。
+      与 M9 B3 / M20 R1 同一消费链，本项只提供数据，不改设计器交互面。
+- [x] C3 文档与示例：已交付（2026-10-30）——新增 `huiyu-gui/documents/custom_component.md`（两通道全量：
+      DSL 形参/默认值/两级查找与绑定透传（含混合模板串边界）/伪类形参/透传/多根包裹/嵌套复合与深度守卫/
+      id 换发契约；Rust `Widget` 必填 7 方法 + `set_attr` 绑定重放 + 工厂签名/注册时机/门面导入；冲突规则与
+      A6 告警；catalog 第二来源消费），`SUMMARY.md` 总览分组挂链；example 新增「自定义组件」页
+      （`assets/ui/ac/custom_component.ui` 顶层 `Component{ScoreCard}` + 双实例（一个 `score: {{score}}`
+      运行期绑定实参透传、一个全默认）+ `Gauge{}` 双实例（`src/view/custom_component.rs` 的 GaugeWidget
+      手写 Widget+CustomWidget，工厂在 `lib.rs::configure()` 注册，`value: {{score}}` 验证 B4 绑定重放），
+      launcher 行 3 加卡片入口；门禁 2 测（双通道 DSL 齐备/工厂+catalog 可见）。实机渲染验收（验收①口径，
+      含 B4 交互项）待用户确认。
+
+**建议交付序**：A0 → A1 → A2 → A4 → A3 → A6（DSL 通道闭环，含最小可用形参）→ A5 →
+B1 → B2 → B0 → B3 → B4（源码通道）→ C1 → C2 → C3；D1–D6 决策先行确认（尤其 D3/D6 影响施工面）。
+> 进度（2026-10-30）：**A 组 DSL 声明式通道已闭环**（A0–A4 + A6 交付，12 条无头门禁测全绿），写 `MyThing{...}` 已可渲染；
+> A5 仅剩 GUI 集成项待实机确认。**B 组源码通道已闭环**（B0–B3 + B5 交付，5 条无头门禁测全绿：注册命中实例化/
+> id 回填/hidden 收口/内置拒绝覆盖/同名覆盖/双通道不串扰；B4 余下交互回投与伪类核实待实机）。
+> 下一步进 **C 组** ~~（C1 catalog 第二来源…）~~ C1 已交付 → **C2 设计器可见**（工具箱读 `custom_entries()`、
+> 属性面板按 `entry().attrs` 出形参条目）或 C3 文档示例，或以 example 一页「自定义组件」同屏对比
+> A/B 双通道做实机验收（验收①口径，含 B4 三项核实）。
+> 进度（2026-10-30 续）：**C1、C3 均已交付**——catalog 第二来源（动态查询层 + describe 属性附表 + 门禁⑥–⑧）、
+> 文档 `custom_component.md` + example「自定义组件」页（ScoreCard DSL 模板 / Gauge Rust 工厂同屏，启动中心
+> 行 3 入口；无头测 core 271 + designer 76 + example 18 全绿）。**余下：C2 设计器消费面（唯一未完成项）
+> 与实机验收①（页面渲染/点击/重排/绑定回推，含 B4 三项）**。
+
+**边界与本期不做（只登记）**：跨文件磁盘级联加载（D5 二期）、组件库以 crate 形式发布与版本化、
+自定义组件的 `signal`/方法级对外 API（QML 的 `function`/`signal` 语义；本框架对外契约靠 `id` +
+`with_widget_by_id` 覆盖 MVP）、设计器里**可视化编辑** `Component` 模板本体（只读）、属性继承与
+`required property` 强制校验、组件别名与命名空间前缀（`QML_ELEMENT` 的 URI import 语义）。
+
+**验收**：
+① 零改框架源码硬证据——在 `huiyu-gui-example` 里新增一个 DSL `Component` 模板与一个 Rust 自定义 widget
+   （`.ui` 写 `MyGauge { ... }` + 一次 `register_custom_widget`），**不改 `widget_trait.rs` 任何 match 臂**
+   即可渲染、点击、随窗口 resize 正确重排、被 `{{}}` 绑定回推；
+② 无头单测进 core 常驻门禁——模板注册表命中、形参两级查找（形参优先/View 字段兜底）、默认值兜底、
+   两次展开 id 不相交、循环定义不死循环、`Component` 块不进入布局、未知 tag 触发 warn 而非静默；
+③ 回归底线——71 个内置组件的 example 走查页全绿、`catalog` 一致性门禁通过、设计器
+   `ac/*.ui` diff-free 往返门禁通过（含带 `Component { }` 定义块的样本）；
+④ GUI 交互可用性（画布拖入、属性面板编辑形参）依 M9 口径「交用户实机确认」。
+
+> 源码锚点：工厂收口与 `_` 臂见 `huiyu-gui-core/src/component/widget/widget_trait.rs`
+> （`create_widget`/`create_widget_inner`，约 `L11217`–`L14659`）；解析期提取两处链路挂点见
+> `huiyu-gui-core/src/ui/builder.rs::parse`（`L36`–`L39`）与 `huiyu-gui-core/src/ui/parse_cache.rs::parse_layout_cached`
+> （`L53`–`L57`）；注册/应用分离的 API 形态模板见 `huiyu-gui-core/src/theme.rs`（`register_theme`/`set_theme_by_name`/
+> `extract_dsl_themes`，`L475`/`L495`/`L576`）；文本级内联与循环防护范式见 `huiyu-gui-ui/src/tree/include.rs`；
+> 能力位与 `set_attr` 兜底见 `widget_trait.rs` 的 `pub trait Widget`（`L281`–`L483`）与 `widget_common_attr`（`L520`）；
+> catalog 抽臂派生见 `huiyu-gui-core/src/catalog.rs::factory_arm_tags`（`L310`）；宿主侧独立创建链见
+> `scrollview.rs::collect_all_widgets`、`tab.rs::create_widgets_from_template`（两处均调同一 `create_widget`）。
 
 ---
 

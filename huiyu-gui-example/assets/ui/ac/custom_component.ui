@@ -1,0 +1,125 @@
+# M22 自定义组件示例：两条通道同屏对比。
+# - A 通道（DSL 声明式）：下方顶层 `Component { name: "ScoreCard" ... }` 块即「组件模板」——
+#   解析期被提取注册并从布局摘除，使用处直接写 `ScoreCard { ... }`，布局前展开为内置子树克隆。
+#   形参=title/score/accent（声明即默认）；使用处 `score: {{score}}` 为运行期绑定实参，整体插值
+#   透传回 Interpolation，由 View 字段 score 驱动（见 view/custom_component.rs）。
+# - B 通道（源码实现式）：`Gauge { ... }` 是应用侧 Rust 组件（Widget + CustomWidget 标记 trait），
+#   工厂在 lib.rs configure() 里经 register_custom_widget("Gauge", ...) 注册；`value: {{score}}`
+#   走运行期绑定重放到 Gauge::set_attr。实现与门禁测试见 view/custom_component.rs。
+# 根为 VLayout（非 Window），原地进入/返回。
+
+# ===== A 通道 · 组件模板定义（顶层，可放 .ui 任意位置，定义与使用不分先后） =====
+Component {
+    name: "ScoreCard"
+    title: "总分"
+    score: 0
+    accent: #409EFF
+
+    VLayout {
+        width: match_parent
+        height: wrap_content
+        space: 6px
+        padding: 14px
+        background-color: #ffffff
+        border: 1px solid #dcdfe6
+        border-radius: 10px
+
+        Label { text: {{title}} font-size: 15px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+        Label { text: {{score}} font-size: 26px font-weight: bold color: {{accent}} width: match_parent height: wrap_content }
+        # 伪类内的形参同样被替换：:hover 背景色跟随 accent 形参实参
+        Button { text: "悬停看形参色" width: wrap_content height: 30px font-size: 12px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: {{accent}} } }
+    }
+}
+
+# ===== 页面主体 =====
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # —— 顶部栏 ——
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "自定义组件 · A 通道（DSL 模板） vs B 通道（Rust 源码）" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # —— 控制条：驱动模型字段 score（两通道共用同一数据源） ——
+    HLayout {
+        width: match_parent
+        height: 52px
+        space: 10px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "模型字段 score：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Button { text: "−10" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "score_down" }
+        Button { text: "+10" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "score_up" }
+        Button { text: "重置" width: 72px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "score_reset" }
+        Label { text: `score = {{score}}` font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # —— 演示区：左右两列 ——
+    HLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 20px
+        padding: 24px
+
+        # —— 左列：A 通道 ScoreCard 两个实例 ——
+        VLayout {
+            width: 0
+            height: match_parent
+            weight: 1
+            space: 12px
+            Label { text: "A 通道 · DSL Component 模板（展开为内置子树）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+
+            # 实例 1：传形参实参；score 用运行期绑定（整值插值透传，随模型刷新）
+            ScoreCard { width: match_parent height: wrap_content title: "动态分数" score: {{score}} accent: #E6A23C }
+
+            # 实例 2：全用默认形参（D4 声明即默认）；同一模板两次实例化 id 互不相交
+            ScoreCard { width: match_parent height: wrap_content }
+
+            Label { text: "同一定义块两实例并存；实例 1 的数字随按钮实时变化（绑定透传），实例 2 保持默认 0。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        }
+
+        # —— 右列：B 通道 Gauge 两个实例 ——
+        VLayout {
+            width: 0
+            height: match_parent
+            weight: 1
+            space: 12px
+            Label { text: "B 通道 · Rust 源码组件（工厂注册，自读属性）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+
+            # 实例 1：value 走运行期绑定 → 框架重放到 Gauge::set_attr("value", ...)
+            Gauge { width: match_parent height: 84px value: {{score}} max: 100 color: #67C23A }
+
+            # 实例 2：静态属性，由工厂经 get_attr_float/get_attr_color 自读
+            Gauge { width: match_parent height: 84px value: 66 max: 100 color: #F56C6C }
+
+            Label { text: "左列 A 与右列 B 的第一行都随模型字段 score 联动——A 靠形参插值透传，B 靠 set_attr 绑定重放。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        }
+    }
+}

@@ -3332,7 +3332,13 @@ impl WidgetFactory {
         //    安全性：parse_layout 只读入参 &str 并产出 owned Vec（组件 id 走原子计数器），无跨线程可变
         //    状态会被中途 panic 污染；且此处尚未取得任何锁，不会遗留写锁。
         let new_children: Vec<Component> = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            huiyu_gui_ui::tree::tokenizer::parse_layout(content_ui)
+            let mut children = huiyu_gui_ui::tree::tokenizer::parse_layout(content_ui);
+            // M22：片段内可能自带 `Component{}` 定义（提取注册）与自定义 tag 使用（展开）。
+            // 与主链路同口径：先提取再展开。expand/instantiate 只读全局注册表 + owned 数据，
+            // 不取任何锁、不 panic（原子计数器分配 id），故安全地纳入同一 catch_unwind。
+            crate::ui::component_registry::extract_dsl_component_defs(&mut children);
+            crate::ui::component_registry::expand_custom_components(&mut children);
+            children
         })) {
             Ok(children) => children,
             Err(_) => {

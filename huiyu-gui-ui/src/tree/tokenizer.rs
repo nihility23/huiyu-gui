@@ -54,6 +54,19 @@ impl Component {
             children: Vec::new(),
         }
     }
+
+    /// 为本节点及其**全部后代**重新分配唯一组件 id（走进程级原子计数器）。
+    ///
+    /// 供 M22 自定义组件模板展开使用：模板定义体被克隆内联到每个使用处时，必须换用全新 id，
+    /// 否则同一模板实例化 N 次会撞进同一 `component.id`，导致 widget 注册、`{{}}` 绑定、
+    /// `@event` 回调路由与脏标记全部串到一处。就地修改，返回自身以便链式调用。
+    pub fn assign_new_ids(&mut self) -> &mut Self {
+        self.id = generate_component_id();
+        for child in &mut self.children {
+            child.assign_new_ids();
+        }
+        self
+    }
 }
 
 #[derive(Debug, PartialEq, Clone)]

@@ -10,6 +10,7 @@
 //! - `ac/launcher` → 摄像头预览   `ac/camera`              （VLayout 根，Camera + Surface + MP4 录像示例）
 //! - `ac/launcher` → 网页嵌入     `ac/html`                （VLayout 根，Html + WebView 叠加示例）
 //! - `ac/launcher` → 富文本编辑器 `ac/richtext`            （VLayout 根，RichEditor 示例）
+//! - `ac/launcher` → 自定义组件   `ac/custom_component`      （VLayout 根，M22 A/B 双通道同屏对比）
 //! - `ac/launcher` → 麦克风采集   `ac/microphone`          （VLayout 根，Microphone + Progress 电平表 + WAV 录音）
 //! - `ac/launcher` → 网卡信息     `ac/network`             （VLayout 根，Network 接口枚举与地址/状态）
 //! - `ac/launcher` → USB 设备     `ac/usb`                 （VLayout 根，Usb 枚举/句柄/端点读写，v1 仅桌面）
@@ -62,6 +63,7 @@ impl Launcher {
     #[callback] pub async fn goto_html(&mut self) { enter("ui/ac/html"); }
     #[callback] pub async fn goto_richtext(&mut self) { enter("ui/ac/richtext"); }
     #[callback] pub async fn goto_layout_bind(&mut self) { enter("ui/ac/layout_bind"); }
+    #[callback] pub async fn goto_custom_component(&mut self) { enter("ui/ac/custom_component"); }
     #[callback] pub async fn goto_microphone(&mut self) { enter("ui/ac/microphone"); }
     #[callback] pub async fn goto_network(&mut self) { enter("ui/ac/network"); }
     #[callback] pub async fn goto_usb(&mut self) { enter("ui/ac/usb"); }

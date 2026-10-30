@@ -56,6 +56,15 @@ pub fn parse_layout_cached(ui_name: &str, content: &str) -> (Vec<Component>, boo
     // 使主题声明不会进入后续布局/构建。注册后的主题存入全局注册表，可在任意视图按名切换。
     crate::theme::extract_dsl_themes(&mut components);
 
+    // M22·A0/A1：提取并注册顶层 `Component { name: "X" ... }` 自定义组件模板并从树摘除。
+    // 注册表是进程级静态，缓存命中早返回时不重跑本行——首次解析已把定义落入全局表，
+    // 后续命中只需使用（缓存的 components 已不含定义块）。
+    crate::ui::component_registry::extract_dsl_component_defs(&mut components);
+
+    // M22·A2/A3/A4：布局前把自定义 tag 展开为模板克隆内联子树（形参替换、id 换发）。
+    // 展开后缓存的是“已展开”的树，命中时直接拿到实例子树（自定义 tag 已不存在）。
+    crate::ui::component_registry::expand_custom_components(&mut components);
+
     // 更新缓存
     {
         let mut cache = PARSE_CACHE.write().unwrap();

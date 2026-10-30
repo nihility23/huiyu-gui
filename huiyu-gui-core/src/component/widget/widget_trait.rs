@@ -14652,9 +14652,47 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             Some(Arc::new(Mutex::new(Box::new(s3d) as Box<dyn Widget>)))
         }
         _ => {
+            // M22·B2：源码通道工厂表命中 → 实例化（与内置臂同一 WidgetPtr 形态）。
+            // 外壳 create_widget 已统一收口 `hidden: true` 与 `set_dsl_id` 回填，
+            // 自定义组件因此自动获得两者语义；trait upcasting 把 dyn CustomWidget 升为 dyn Widget。
+            if let Some(factory) = crate::ui::custom_widget::lookup_custom_widget_factory(tag) {
+                let created = factory(component, layout, dpi);
+                if let Some(cw) = created {
+                    let w: Box<dyn Widget> = cw;
+                    return Some(Arc::new(Mutex::new(w)));
+                }
+                tracing::debug!("Custom widget '{}' factory declined to create, skipping", tag);
+                return None;
+            }
+            // M22·A6：两通道均未命中（既非内置、也无模板/工厂）——首次告警、去重，
+            // 让「写错组件名不再页面空白无处可查」。跳过 `Component`（嵌套定义已在 A1 提取处告警）。
+            warn_unknown_tag_once(tag);
             tracing::debug!("Unknown widget type: {}, skipping", tag);
             None
         }
+    }
+}
+
+/// 未注册自定义 tag 的去重告警表（同一 tag 只在首次出现时 `warn`，避免每帧/每重建刷屏）。
+static UNKNOWN_TAGS_WARNED: once_cell::sync::Lazy<std::sync::RwLock<HashSet<String>>> =
+    once_cell::sync::Lazy::new(|| std::sync::RwLock::new(HashSet::new()));
+
+/// 若 `tag` 是首次遇到的未知标签则 `warn` 一次。`Component` 为 A1 保留字，跳过（避免重复告警）。
+fn warn_unknown_tag_once(tag: &str) {
+    if tag == "Component" {
+        return;
+    }
+    let need_warn = {
+        let mut set = UNKNOWN_TAGS_WARNED.write().unwrap();
+        set.insert(tag.to_string())
+    };
+    if need_warn {
+        tracing::warn!(
+            "M22 A6: 未知组件标签 '{}'（既非内置、也无 DSL 模板/源码工厂注册），已跳过、不创建 widget。\n\
+             若为拼写错误请核对组件名；若为 DSL 自定义组件，请确认已在同一 .ui 顶层用 `Component {{ name: \"{}\" }}` 定义；\
+             若为源码自定义组件，请确认已调用 register_custom_widget(\"{}\", factory)。",
+            tag, tag, tag
+        );
     }
 }
 

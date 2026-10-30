@@ -22,6 +22,10 @@ fn configure(_app: &mut Application) {
     // 全局默认窗口图标（标题栏 / 任务栏）：此后凡 DSL 未声明 icon 的窗口都沿用此图标。
     Application::set_default_window_icon("assets/image/huiyu图标_深空蓝_透明底.png");
 
+    // M22·B 通道自定义组件注册（应用装配期、启动页解析前，一次注册全局可达）：
+    // Gauge 工厂 + 属性元数据声明（后者供 catalog 第二来源/设计器目录），见 view/custom_component.rs。
+    view::custom_component::register();
+
     set_theme_by_type(ThemeType::Light);
 
     let mut rose = light_theme();

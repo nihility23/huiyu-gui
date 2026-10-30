@@ -1,0 +1,167 @@
+# 自定义组件 custom_component
+
+> M22：无需在 core 工厂 `match` 臂逐个 case，也能让新 tag 进 DSL。两条通道对标 QML 的两种自定义组件方式，
+> 全部 API 以 `huiyu-gui-core/src/ui/component_registry.rs`、`huiyu-gui-core/src/ui/custom_widget.rs`、
+> `huiyu-gui-core/src/catalog.rs` 源码为准。完整示例：`huiyu-gui-example/assets/ui/ac/custom_component.ui`
+> + `huiyu-gui-example/src/view/custom_component.rs`（启动中心 →「自定义组件」卡片）。
+
+## 总览
+
+| | A 通道 · DSL 声明式 | B 通道 · 源码实现式 |
+|---|---|---|
+| 对标 | QML「写一个 MyThing.qml」 | QML「C++ 注册 QML_ELEMENT」 |
+| 定义 | `.ui` 顶层 `Component { name: "X" ... }` 块 | Rust `impl Widget + CustomWidget` + 工厂函数 |
+| 生效机制 | **解析期提取注册 → 布局前展开**为内置子树克隆 | 工厂 `create_widget_inner` 的 `_` 分支命中注册表 |
+| 渲染/布局/事件 | 全部由模板内**内置组件**承担，零新代码 | 组件自身 `render`/`set_attr` 全手写 |
+| 同名优先级 | 内置 > **A 模板** > B 工厂 | 见「冲突规则」 |
+
+## A 通道：DSL `Component { }` 模板
+
+### 定义与使用
+
+```dsl
+# 顶层定义块：解析期被提取注册，本身不进布局（定义与使用不分先后、可同文件）
+Component {
+    name: "ScoreCard"     # 注册名 = 使用处的 tag（必填；命中内置 tag/别名则整块忽略并 warn）
+    title: "总分"          # 以下均为「形参 + 默认值」（声明即默认）
+    score: 0
+    accent: #409EFF
+
+    VLayout {             # 定义体 = 一棵普通内置组件子树
+        width: match_parent
+        height: wrap_content
+        space: 6px
+        padding: 14px
+        Label { text: {{title}} font-size: 15px color: #1f2329 }
+        Label { text: {{score}} font-size: 26px color: {{accent}} }
+        Button { text: "悬停" :hover { background-color: {{accent}} } }   # 伪类内形参同样替换
+    }
+}
+
+# 使用处：直接当 tag 写，属性即实参
+ScoreCard { width: 240px title: "动态分数" score: {{score}} accent: #E6A23C }
+ScoreCard { width: 240px }                     # 全用默认形参
+```
+
+### 展开语义（源码 `expand_custom_components`，必须发生在 `locate()` 之前）
+
+- **克隆内联**：使用点被替换为定义体克隆，形参 `{{slot}}` 就地替换为实参——展开产物全是普通内置
+  子树，布局/事件/绑定/增量渲染/`update_region` 局部重建全套机制**零改动**识别它。
+- **形参两级查找**：属性值整体 `{{k}}` 命中形参表 → 字面替换；未命中 → 原样保留交运行期 View 字段绑定。
+- **运行期绑定透传**：实参本身是 `{{field}}`（如 `score: {{score}}`）时透传回 Interpolation，
+  模板内该属性继续由 View 驱动（示例页按钮 ±10 即由此联动）。
+  ⚠️ 边界：透传仅对**整值插值**成立；反引号混合模板串（`` `总分 {{score}} 分` ``）内的槽位若传
+  运行期绑定实参，`{{score}}` 原样保留按**槽位名**参与运行期查找——请让槽位名与 View 字段名一致。
+- **透传属性**：使用处的非形参属性（`id/width/height/@click` 等）插回实例根，令实例继承使用点写定的
+  尺寸与事件；形参同名键则按形参消费。
+- **多根定义体**：定义体有 ≥2 个顶层子节点时自动包一层 `VLayout`（默认 match_parent，可被透传覆盖）；
+  定义体为空则使用处丢弃并 warn。
+- **嵌套复合**：模板内可再用其它自定义 tag（含自身间接引用），递归展开，深度守卫 64 层，超限 warn 停止。
+- **id 换发**：每次实例化对整棵实例子树**统一换发进程级全新 id**（`Component::assign_new_ids`），
+  两次展开的 id 集合必不相交——同模板多实例天然不冲突。对外契约以**使用处写的 `id`** 为准
+  （透传到实例根），模板内部 id 不对外。
+
+### Rust 侧显式注册（跨文件复用的二期入口，本一期已留 API）
+
+```rust
+use huiyu_gui::core::ui::component_registry::{register_component_def, ComponentDef};
+register_component_def(ComponentDef {
+    name: "ScoreCard".into(),
+    template: /* 解析产物 Component */,
+    params: /* 形参默认值表 */,
+});
+```
+
+## B 通道：Rust 源码组件 + 工厂注册
+
+### 最小实现（必填面 = `Widget` 的 7 个方法；示例 `GaugeWidget`）
+
+```rust
+use huiyu_gui::core::component::widget::widget_trait::{Widget, widget_common_attr};
+use huiyu_gui::core::ui::custom_widget::{CustomWidget, CustomWidgetFactory};
+
+pub struct GaugeWidget { /* x,y,w,h,value,max,color,dsl_id */ }
+
+impl Widget for GaugeWidget {
+    fn render(&self, render: &mut dyn Render) { /* 自绘：Rectangle/Text + DrawAttr */ }
+    fn set_position(&mut self, x: f32, y: f32) { /*..*/ }
+    fn set_size(&mut self, width: f32, height: f32) { /*..*/ }
+    fn get_position(&self) -> (f32, f32) { /*..*/ }
+    fn get_size(&self) -> (f32, f32) { /*..*/ }
+    fn as_any(&self) -> &dyn std::any::Any { self }
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+
+    // 可选覆写（按需）：
+    fn set_attr(&mut self, name: &str, value: &str) {
+        // 运行期 {{}} 绑定重放入口：模型变化后框架按属性名回投字符串值
+        match name {
+            "value" => self.value = parse(value),
+            _ => widget_common_attr(self, name, value),   // 公共 width/height 几何兜底
+        }
+    }
+    fn dsl_id(&self) -> &str { &self.dsl }               // 供 with_widget_by_id 通配寻址
+    fn set_dsl_id(&mut self, id: &str) { self.dsl = id.into(); }
+}
+
+impl CustomWidget for GaugeWidget {}   // 标记 trait：零必填方法，与 Widget 叠加
+```
+
+### 工厂与注册（时机：应用装配期 `configure()`，启动页解析之前）
+
+```rust
+fn gauge_factory(c: &Component, _layout: &LayoutResult, _dpi: f32) -> Option<Box<dyn CustomWidget>> {
+    // 自读「静态属性」初值（B3 辅助，返回 Option，未写返回 None）：
+    let mut g = GaugeWidget::default();
+    g.value = get_attr_float(c, "value").unwrap_or(0.0);
+    g.max   = get_attr_float(c, "max").unwrap_or(100.0);
+    if let Some(col) = get_attr_color(c, "color") { g.bar_color = col; }
+    Some(Box::new(g))            // 返回 None = 本实例放弃创建（记 debug，节点跳过）
+}
+
+describe_custom_widget("Gauge", &["value", "max", "color"]);   // 属性元数据 → 进设计器目录（可选，建议）
+register_custom_widget("Gauge", gauge_factory);                // 注册；同名覆盖返回 true 并 warn
+```
+
+- 工厂签名 `fn(&Component, &LayoutResult, f32) -> Option<Box<dyn CustomWidget>>`；经 trait upcasting
+  直接进 `WidgetPtr` 管线，与内置组件同形态。
+- **外壳语义免费生效**（`create_widget` 统一收口，早于/后于 `_` 分支）：`hidden: true` 整子树不创建；
+  使用处 `id` 自动回填 `set_dsl_id`。
+- 属性读取辅助全集：`get_attr_string / get_attr_float / get_attr_bool / get_attr_color /
+  get_attr_color_style / get_attr_url`（`core::ui::custom_widget` 门面再导出）。
+- 事件（`@click` 等回投 `Clickable`）与其余能力位覆写的端到端实机核实仍在推进（Roadmap M22·B4）。
+
+## 冲突规则与告警
+
+- **内置 tag / 别名不可覆盖**：A 定义名与 B 注册名命中 `catalog` 内置主名或别名时拒绝并 warn
+  （内置优先；换肤请走 Theme）。
+- **A/B 同名**：两者都可注册，但布局前展开先于工厂查表——B 工厂**不可达**（注册时 warn 提示）。
+- **未知 tag**：两通道均未命中时首次使用 `warn` 一次（按名去重，`Component` 保留字跳过），
+  提示检查拼写 / 定义块是否在顶层 / 工厂是否已注册；节点跳过不 panic。
+
+## catalog 目录（C1 第二来源）
+
+自定义组件无需登记进静态表即进设计器目录数据：
+
+```rust
+use huiyu_gui::core::catalog::{entry, custom_entries, total_registered_count};
+
+entry("ScoreCard");        // Some(CatalogEntry { source: DslTemplate, attrs: 形参名排序 })
+entry("Gauge");            // Some(CatalogEntry { source: CustomWidget, attrs: describe 声明；未声明为空 })
+custom_entries();          // A ∪ B 全量（同名只出 A 一条，按主名排序）
+total_registered_count();  // 内置静态 + 注册表；registered_count() 保持内置口径
+```
+
+## 限制与后续（登记于 Roadmap M22）
+
+- 跨文件级联加载（`X.ui` 定义、`Y.ui` 使用）二期；当前仅**同一解析单元**内即扫即注。
+- 混合模板串内槽位传运行期绑定实参的重命名场景见上文 ⚠️ 边界。
+- `signal`/方法级对外 API（QML 的 `function`/`signal`）本期不做；对外契约 = 使用处 `id` + `{{}}` 绑定。
+- 设计器工具箱/属性面板消费 `custom_entries()` 的交互面归 C2。
+
+## 示例
+
+- 启动中心 →「自定义组件」页（`custom_component.ui`）：A 通道 `ScoreCard` 双实例（一个吃运行期绑定
+  实参、一个全默认）与 B 通道 `Gauge` 双实例（一个 `value: {{score}}` 绑定重放、一个静态自读）同屏，
+  ±10 按钮同时驱动两侧。
+- 无头门禁：`huiyu-gui-core` `ui::component_registry`（12 测）/ `ui::custom_widget`（5 测）/
+  `catalog`（3 测）；`huiyu-gui-example` `view::custom_component`（2 测）。

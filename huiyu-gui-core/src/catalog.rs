@@ -287,14 +287,99 @@ pub fn guess_kind(name: &str) -> AttrKind {
     AttrKind::Other
 }
 
-/// 组件注册表条目数（供门禁与「50+ 全量登记」验收）。
+/// 组件注册表条目数（供门禁与「50+ 全量登记」验收）。**内置静态口径**，不含 M22 注册表。
 pub fn registered_count() -> usize {
     ATTRS.len()
 }
 
-/// 全部登记 tag 名集合（供门禁比对工厂）。
+/// 全部登记 tag 名集合（供门禁比对工厂）。**内置静态口径**，不含 M22 注册表。
 pub fn registered_tags() -> HashSet<&'static str> {
     ATTRS.iter().map(|(t, _)| *t).collect()
+}
+
+// ============================= M22·C1 注册表第二来源 =============================
+//
+// 静态 `ATTRS` 只覆盖内置 match 臂；M22 两条自定义通道（A 组 DSL 模板 / B 组源码工厂）是
+// **运行时注册**的，无法进 `&'static` 常量表，故本段提供动态查询层：既有门禁①–⑤仍按
+// 「内置静态口径」校验（自定义名不进 match 臂，天然不破），新增门禁⑥–⑧校验第二来源。
+// 同名优先级与展开阶段一致：内置 > A 模板 > B 工厂。
+
+/// 目录条目来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogSource {
+    /// 内置工厂 match 臂（静态 `ATTRS` 表）。
+    Builtin,
+    /// M22·A 组 DSL `Component{}` 模板（属性名取自形参表）。
+    DslTemplate,
+    /// M22·B 组源码工厂（属性名取自 `describe_custom_widget` 声明，未声明为空）。
+    CustomWidget,
+}
+
+/// 统一目录条目（静态表或注册表第二来源）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogEntry {
+    /// 主名（已做别名归一）。
+    pub tag: String,
+    pub source: CatalogSource,
+    /// 该 tag 特有属性（不含 UNIVERSAL 通用组，属性面板自行追加；与静态 `ATTRS` 同口径）。
+    pub attrs: Vec<String>,
+}
+
+/// 按 tag 查目录：别名归一 → 内置静态表 → A 模板注册表 → B 工厂注册表。
+///
+/// 未命中返回 `None`；A/B 同名时 A 优先（与「布局前展开先行、工厂不可达」的运行期语义一致）。
+pub fn entry(tag: &str) -> Option<CatalogEntry> {
+    let main = canonical(tag);
+    if let Some(attrs) = find_attrs(main) {
+        return Some(CatalogEntry {
+            tag: main.to_string(),
+            source: CatalogSource::Builtin,
+            attrs: (*attrs).iter().map(|s| s.to_string()).collect(),
+        });
+    }
+    if let Some(def) = crate::ui::component_registry::lookup_component_def(main) {
+        let mut attrs: Vec<String> = def.params.keys().cloned().collect();
+        attrs.sort();
+        return Some(CatalogEntry {
+            tag: main.to_string(),
+            source: CatalogSource::DslTemplate,
+            attrs,
+        });
+    }
+    if crate::ui::custom_widget::is_registered_custom_widget(main) {
+        return Some(CatalogEntry {
+            tag: main.to_string(),
+            source: CatalogSource::CustomWidget,
+            attrs: crate::ui::custom_widget::custom_widget_attrs(main),
+        });
+    }
+    None
+}
+
+/// 全部注册表（A ∪ B）条目，供设计器工具箱追加；按主名排序，A/B 同名只出 A 一条。
+pub fn custom_entries() -> Vec<CatalogEntry> {
+    let mut out = Vec::new();
+    for name in crate::ui::component_registry::list_component_defs() {
+        if let Some(e) = entry(&name) {
+            out.push(e);
+        }
+    }
+    for name in crate::ui::custom_widget::list_custom_widgets() {
+        // A 同名已收录则跳过（双通道不双列）。
+        if crate::ui::component_registry::is_registered_custom(&name) {
+            continue;
+        }
+        if let Some(e) = entry(&name) {
+            out.push(e);
+        }
+    }
+    out.sort_by(|a, b| a.tag.cmp(&b.tag));
+    out
+}
+
+/// 全量条目数 = 内置静态 + 注册表第二来源（C1 验收口径；`registered_count()` 保持内置口径不动）。
+pub fn total_registered_count() -> usize {
+    registered_count() + custom_entries().len()
 }
 
 // ============================= 一致性门禁测试 =============================
@@ -434,5 +519,90 @@ mod tests {
         assert_eq!(guess_kind("value"), AttrKind::Number);
         assert_eq!(guess_kind("orientation"), AttrKind::Enum);
         assert_eq!(guess_kind("src"), AttrKind::Url);
+    }
+
+    // ---------- M22·C1 注册表第二来源门禁 ----------
+
+    /// 门禁⑥（C1）：A 组 DSL 模板注册后进目录——entry 命中、属性=形参名排序、全量计数增一。
+    #[test]
+    fn second_source_dsl_template_entry() {
+        use crate::ui::component_registry::{register_component_def, ComponentDef};
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+        use std::collections::HashMap;
+
+        let overridden = register_component_def(ComponentDef {
+            name: "M22CatCard".to_string(),
+            template: Component::new("Component".to_string()),
+            params: HashMap::from([
+                ("text".to_string(), AttrValue::String("总分".to_string())),
+                ("max-score".to_string(), AttrValue::Number(100.0, None)),
+            ]),
+        });
+        assert!(!overridden, "唯一名首注不应报告覆盖");
+
+        let e = entry("M22CatCard").expect("A 模板应命中 catalog 第二来源");
+        assert_eq!(e.source, CatalogSource::DslTemplate);
+        assert_eq!(
+            e.attrs,
+            vec!["max-score".to_string(), "text".to_string()],
+            "属性名应取自形参表并排序"
+        );
+        assert!(
+            total_registered_count() > registered_count(),
+            "全量口径应大于内置静态口径"
+        );
+        assert!(custom_entries().iter().any(|x| x.tag == "M22CatCard"));
+    }
+
+    /// 门禁⑦（C1）：B 组工厂经 describe_custom_widget 声明后属性进目录；未声明仍命中但属性表为空。
+    #[test]
+    fn second_source_custom_widget_entry() {
+        use crate::ui::custom_widget::{describe_custom_widget, register_custom_widget, CustomWidget};
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+        use huiyu_gui_ui::tree::tokenizer::Component;
+
+        fn dummy(_: &Component, _: &LayoutResult, _: f32) -> Option<Box<dyn CustomWidget>> {
+            None
+        }
+
+        describe_custom_widget("M22CatGauge", &["value", "max"]);
+        register_custom_widget("M22CatGauge", dummy);
+        let e = entry("M22CatGauge").expect("B 工厂应命中 catalog 第二来源");
+        assert_eq!(e.source, CatalogSource::CustomWidget);
+        assert!(e.attrs.contains(&"value".to_string()) && e.attrs.contains(&"max".to_string()));
+
+        // 未声明属性的工厂：仍进目录，属性表为空。
+        register_custom_widget("M22CatBare", dummy);
+        let bare = entry("M22CatBare").expect("未声明属性的 B 工厂也应命中");
+        assert!(bare.attrs.is_empty(), "未声明时属性表应为空");
+    }
+
+    /// 门禁⑧（C1）：双通道同名时 entry 与 custom_entries 均 A 优先、不双列（与展开阶段语义一致）。
+    #[test]
+    fn second_source_same_name_prefers_dsl() {
+        use crate::ui::component_registry::{register_component_def, ComponentDef};
+        use crate::ui::custom_widget::{describe_custom_widget, register_custom_widget, CustomWidget};
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+        use std::collections::HashMap;
+
+        register_component_def(ComponentDef {
+            name: "M22CatDup".to_string(),
+            template: Component::new("Component".to_string()),
+            params: HashMap::from([("title".to_string(), AttrValue::String("d".to_string()))]),
+        });
+        fn dummy(_: &Component, _: &LayoutResult, _: f32) -> Option<Box<dyn CustomWidget>> {
+            None
+        }
+        describe_custom_widget("M22CatDup", &["other"]);
+        register_custom_widget("M22CatDup", dummy);
+
+        assert_eq!(
+            entry("M22CatDup").expect("同名应命中").source,
+            CatalogSource::DslTemplate,
+            "entry 同名时 A 优先"
+        );
+        let listed = custom_entries().into_iter().filter(|x| x.tag == "M22CatDup").count();
+        assert_eq!(listed, 1, "custom_entries 同名不应双列");
     }
 }
