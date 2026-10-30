@@ -180,6 +180,16 @@ impl DesignCanvas {
         self.editor.doc.to_styled()
     }
 
+    /// **画布缩放**的预览片段：把 [`Self::preview_fragment`] 里所有 px 量按 `zoom/100` 等比重写。
+    ///
+    /// 框架无容器级 transform/scale 属性（catalog 内 ScrollView/Box 仅有尺寸/边框/滚动类属性），
+    /// 故等比缩放以「片段文本级 px 重算」实现：产物仍是合法 DSL，交框架按新尺寸真实布局。
+    /// 该重写**只作用于预览产物**，不回写 CST（`save_text`/`set_attr` 仍按原始文档），
+    /// 故缩放不进 undo 栈、不污染被编辑的 `.ui` 源。
+    pub fn preview_fragment_at(&self, zoom: usize) -> String {
+        scale_fragment_px(&self.preview_fragment(), zoom)
+    }
+
     /// 保存文本：同预览片段（统一风格落盘）。往返无损由 CST 门禁保证。
     pub fn save_text(&self) -> String {
         self.editor.doc.to_styled()
@@ -238,6 +248,13 @@ impl DesignCanvas {
     /// 即得被点组件的 CST UI 路径。`width`/`height` 传入预览视口实际尺寸（供 `match_parent` 正确解析）。
     pub fn pick_geometry(&self, width: u32, height: u32) -> (Vec<LayoutResult>, HitMap) {
         build_hitmap_from_fragment(&self.preview_fragment(), width, height)
+    }
+
+    /// [`Self::pick_geometry`] 的缩放变体：以 [`Self::preview_fragment_at`] 构建布局树与命中索引，
+    /// 与注入 `preview_slot` 的缩放片段**同源同几何**——取点反查直接落在缩放后的坐标系里，
+    /// 无需在调用侧再做一次坐标换算（拖拽增量则需按倍率反算，见 DesignerView::on_canvas_drag）。
+    pub fn pick_geometry_at(&self, width: u32, height: u32, zoom: usize) -> (Vec<LayoutResult>, HitMap) {
+        build_hitmap_from_fragment(&self.preview_fragment_at(zoom), width, height)
     }
 
     /// 读取某 UI 路径节点的标签名（供选中态状态栏提示；路径失效返回空串）。
@@ -307,6 +324,83 @@ impl DesignCanvas {
         self.set_attr(ui_path, "y", &format!("{ny}px"));
         Some((nx, ny))
     }
+}
+
+/// **片段级等比缩放**：把 DSL 片段中所有 px 量按 `zoom/100` 重算并四舍五入取整（至少 1px）。
+///
+/// - `zoom` 为 `0`（未设置）或 `100`（原尺寸）时原样返回，不产生任何文本改动；
+/// - 双引号字符串字面量（如 `text: "宽 100px 的按钮"`）整体跳过——串内 px 属用户文本内容；
+/// - 只识别「数字 + px」形态，`match_parent`/`wrap_content`/颜色/百分比等一律原样保留。
+///
+/// 之所以可以安全地整体缩放：注入预览的片段由 C1 规范化产出，px 只出现在尺寸/间距/字号处。
+pub fn scale_fragment_px(fragment: &str, zoom: usize) -> String {
+    if zoom == 0 || zoom == 100 {
+        return fragment.to_string();
+    }
+    let factor = zoom as f64 / 100.0;
+    let b = fragment.as_bytes();
+    let mut out = String::with_capacity(fragment.len() + 16);
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            // 字符串字面量：原样拷贝到下一个未转义引号（含中文，整段切片搬移以保持 UTF-8 边界）
+            b'"' => {
+                let mut j = i + 1;
+                while j < b.len() {
+                    match b[j] {
+                        b'\\' => j += 2,
+                        b'"' => {
+                            j += 1;
+                            break;
+                        }
+                        _ => j += 1,
+                    }
+                }
+                let mut end = j.min(fragment.len());
+                while end < fragment.len() && !fragment.is_char_boundary(end) {
+                    end += 1;
+                }
+                out.push_str(&fragment[i..end]);
+                i = end;
+            }
+            // 数字：仅当紧跟 `px` 时参与缩放，否则原样搬移
+            c if c.is_ascii_digit() => {
+                let start = i;
+                let mut j = i;
+                while j < b.len() && b[j].is_ascii_digit() {
+                    j += 1;
+                }
+                let mut num_end = j;
+                if j < b.len() && b[j] == b'.' {
+                    let mut k = j + 1;
+                    while k < b.len() && b[k].is_ascii_digit() {
+                        k += 1;
+                    }
+                    if k > j + 1 {
+                        num_end = k;
+                        j = k;
+                    }
+                }
+                if j + 1 < b.len() && b[j] == b'p' && b[j + 1] == b'x' {
+                    let raw: f64 = fragment[start..num_end].parse().unwrap_or(0.0);
+                    let scaled = (raw * factor).round().max(if raw > 0.0 { 1.0 } else { 0.0 });
+                    out.push_str(&(scaled as i64).to_string());
+                    out.push_str("px");
+                    i = j + 2;
+                } else {
+                    out.push_str(&fragment[start..j]);
+                    i = j;
+                }
+            }
+            // 其它字符按字符边界推进（片段可能含中文注释/文本）
+            _ => {
+                let c = fragment[i..].chars().next().unwrap();
+                out.push(c);
+                i += c.len_utf8();
+            }
+        }
+    }
+    out
 }
 
 /// 从 DSL 尺寸字面量取像素数值（`"120px"`/`"120"`/`" 84 px "` → 数值）；
@@ -383,6 +477,38 @@ mod tests {
         // 注入预览的片段再解析→规范化应与自身一致（不动点，无损往返）。
         let again = UiDocument::parse(&frag).to_styled();
         assert_eq!(again, frag, "预览片段非 C1 不动点");
+    }
+
+    #[test]
+    fn scale_fragment_px_scales_only_px_outside_literals() {
+        let src = "VLayout { width: match_parent height: 120px padding: 16px\n    Label { text: \"宽 100px 的按钮\" font-size: 22px color: #1f2329 }\n}\n";
+        let out = scale_fragment_px(src, 150);
+        assert!(out.contains("height: 180px"), "{out}");
+        assert!(out.contains("padding: 24px"), "{out}");
+        assert!(out.contains("font-size: 33px"), "{out}");
+        assert!(out.contains("\"宽 100px 的按钮\""), "串内 px 不应被重写: {out}");
+        assert!(out.contains("match_parent") && out.contains("#1f2329"), "非 px 值原样保留: {out}");
+        // 恒等倍率（100% 与未设置 0）不产生任何改动
+        assert_eq!(scale_fragment_px(src, 100), src);
+        assert_eq!(scale_fragment_px(src, 0), src);
+        // 极小倍率下非零尺寸至少保留 1px（不会把分隔线拖成 0px 隐形）
+        assert!(scale_fragment_px("Divider { height: 1px }", 50).contains("height: 1px"));
+    }
+
+    #[test]
+    fn zoom_preview_stays_valid_and_geometry_follows() {
+        let c = DesignCanvas::default();
+        let frag = c.preview_fragment_at(150);
+        // 缩放产物仍为合法 DSL（可解析且规范化不动）
+        assert_eq!(UiDocument::parse(&frag).to_styled(), frag, "缩放片段应仍为 C1 不动点");
+        // 取点几何与注入片段同源：放大后首个顶层节点的渲染尺寸随之变大
+        let (l100, _m100) = c.pick_geometry(720, 480);
+        let (l150, _m150) = c.pick_geometry_at(720, 480, 150);
+        let w100 = l100.first().and_then(|w| w.children.first()).map(|n| n.width).unwrap_or(0.0);
+        let w150 = l150.first().and_then(|w| w.children.first()).map(|n| n.width).unwrap_or(0.0);
+        assert!(w150 > w100, "缩放后取点几何应同步放大（{w100} → {w150}）");
+        // 缩放不回写文档：保存文本仍按原始 px
+        assert!(!c.save_text().contains("font-size: 33px"), "缩放不应污染落盘文本");
     }
 
     #[test]

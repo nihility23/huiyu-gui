@@ -1,114 +1,53 @@
-# 页面片段：新建项目向导 —— 中心 Tab「新建项目」页内容（对齐原型屏3）。
-# 由 assets/ui/main.ui 的 TabPage「新建项目」通过 Include 在编译期展开烤入；交互见 WorkbenchView。
-# 说明：当前为向导样式还原（步骤条 + 构建套件卡片 + 构建配置 + 项目摘要），逻辑为占位；
-#       步骤「完成」对勾图标待补齐（badge-check）。
+# pages/wizard.ui —— 新建项目向导主体（被 ui/wizard.ui Include 展开烤入）。
+# 五步状态机骨架（对齐原型屏③）：左步骤条 + 右内容插槽 + 底部按钮条。
+# 左五步行/底部按钮为静态 DSL，文本/置灰经 {{}} 字段绑定即时刷新（Button 支持 text/disabled 运行期绑定）；
+# 右侧内容由 WizardView 于回调/帧边界经 update_region("wiz_slot", 片段) 整块重建，选中态直接烤进片段文本。
 HLayout {
     width: match_parent
     height: match_parent
     space: 0
     background-color: #1e1e1e
 
-    # ---- 左：步骤条 ----
-    VLayout { width: 220px height: match_parent space: 14px padding: 20px background-color: #252526
+    # ---- 左：步骤条（点击行可回退/跳转，n≤4） ----
+    VLayout { width: 220px height: match_parent space: 10px padding: 20px background-color: #252526
         Label { text: "新建应用项目" font-size: 11px color: #7a7a85 width: match_parent height: wrap_content }
         Label { text: "Huiyu 应用" font-size: 18px font-weight: bold color: #e6e6ea width: match_parent height: wrap_content }
-        HLayout { width: match_parent height: wrap_content space: 10px v-align: center
-            Label { text: "✓" font-size: 15px font-weight: bold color: #17a673 width: 22px height: wrap_content }
-            Label { text: "模板选择" font-size: 13px color: #9a9aa5 width: wrap_content height: wrap_content }
-        }
-        HLayout { width: match_parent height: wrap_content space: 10px v-align: center
-            Label { text: "✓" font-size: 15px font-weight: bold color: #17a673 width: 22px height: wrap_content }
-            Label { text: "项目名称与路径" font-size: 13px color: #9a9aa5 width: wrap_content height: wrap_content }
-        }
-        HLayout { width: match_parent height: wrap_content space: 10px v-align: center
-            Label { text: "3" font-size: 14px font-weight: bold color: #ffffff background-color: #0a7fd4 width: 22px height: 22px }
-            Label { text: "构建套件" font-size: 13px font-weight: bold color: #e6e6ea width: wrap_content height: wrap_content }
-        }
-        HLayout { width: match_parent height: wrap_content space: 10px v-align: center
-            Label { text: "4" font-size: 14px color: #7a7a85 width: 22px height: wrap_content }
-            Label { text: "版本控制" font-size: 13px color: #7a7a85 width: wrap_content height: wrap_content }
-        }
+        Button { text: {{step1_text}} width: match_parent height: 34px font-size: 12.5px color: #d0d0d5 background-color: #252526 border-width: 0 :hover { background-color: #2d2d31 } @click: "wiz_goto_1" }
+        Button { text: {{step2_text}} width: match_parent height: 34px font-size: 12.5px color: #d0d0d5 background-color: #252526 border-width: 0 :hover { background-color: #2d2d31 } @click: "wiz_goto_2" }
+        Button { text: {{step3_text}} width: match_parent height: 34px font-size: 12.5px color: #d0d0d5 background-color: #252526 border-width: 0 :hover { background-color: #2d2d31 } @click: "wiz_goto_3" }
+        Button { text: {{step4_text}} width: match_parent height: 34px font-size: 12.5px color: #d0d0d5 background-color: #252526 border-width: 0 :hover { background-color: #2d2d31 } @click: "wiz_goto_4" }
+        Button { text: {{step5_text}} width: match_parent height: 34px font-size: 12.5px color: #d0d0d5 background-color: #252526 border-width: 0 :hover { background-color: #2d2d31 } @click: "wiz_goto_5" }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
         Label { text: "向导提示" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: wrap_content }
-        Label { text: "构建套件把编译器、工具链与调试器组合在一起，可稍后在「工具 › 选项」中修改。" font-size: 11px color: #7a7a85 width: match_parent height: wrap_content multiline: true }
+        Label { text: "工具链（套件）把编译器、工具链与调试器组合在一起，可稍后在「工具 › 选项」中修改。" font-size: 11px color: #7a7a85 width: match_parent height: wrap_content multiline: true }
+        # 创建进度心跳帧：仅第⑤步创建中.running 为 true，回调内早退；驱动逐行日志模拟。
+        FrameAnimation {
+            running: {{wiz_running}}
+            @triggered: "on_wiz_tick"
+        }
     }
 
-    # ---- 右：主内容 ----
+    # ---- 右：主内容（动态插槽 + 底部按钮条） ----
     VLayout { width: 0 height: match_parent weight: 1 space: 0
         ScrollView {
+            id: "wiz_slot"
             width: match_parent
             height: 0
             weight: 1
             background-color: #1e1e1e
-            VLayout { width: match_parent height: wrap_content space: 16px padding: 28px background-color: #1e1e1e
-                Label { text: "选择构建套件" font-size: 22px font-weight: bold color: #e6e6ea width: match_parent height: wrap_content }
-                Label { text: "为项目选择用于构建与调试的套件，至少选择一个桌面套件。" font-size: 13px color: #8a8a95 width: match_parent height: wrap_content }
-
-                Label { text: "可用套件（3）" font-size: 14px font-weight: bold color: #d0d0d5 width: match_parent height: wrap_content }
-
-                # 套件卡片 ×3
-                VLayout { width: match_parent height: wrap_content space: 4px padding: 16px background-color: #1e3a52 border: 1px solid #0a7fd4 border-radius: 10px
-                    HLayout { width: match_parent height: wrap_content space: 10px v-align: center
-                        Label { text: "桌面 · Rust 稳定工具链" font-size: 15px font-weight: bold color: #e6e6ea width: 0 height: wrap_content weight: 1 }
-                        Label { text: "MSVC" font-size: 11px color: #4aa3ff width: wrap_content height: wrap_content }
-                    }
-                    Label { text: "cargo · rustc 1.8x · x86_64-pc-windows-msvc" font-size: 12px color: #9a9aa5 width: match_parent height: wrap_content }
-                }
-                VLayout { width: match_parent height: wrap_content space: 4px padding: 16px background-color: #26262c border: 1px solid #33333a border-radius: 10px
-                    HLayout { width: match_parent height: wrap_content space: 10px v-align: center
-                        Label { text: "Android · 交叉工具链" font-size: 15px font-weight: bold color: #e6e6ea width: 0 height: wrap_content weight: 1 }
-                        Label { text: "NDK" font-size: 11px color: #17a673 width: wrap_content height: wrap_content }
-                    }
-                    Label { text: "cargo-ndk · aarch64-linux-android · Clang" font-size: 12px color: #9a9aa5 width: match_parent height: wrap_content }
-                }
-                VLayout { width: match_parent height: wrap_content space: 4px padding: 16px background-color: #26262c border: 1px solid #33333a border-radius: 10px
-                    HLayout { width: match_parent height: wrap_content space: 10px v-align: center
-                        Label { text: "Web · WASM 工具链" font-size: 15px font-weight: bold color: #e6e6ea width: 0 height: wrap_content weight: 1 }
-                        Label { text: "wasm32" font-size: 11px color: #e6a23c width: wrap_content height: wrap_content }
-                    }
-                    Label { text: "wasm-pack · trunk · wasm32-unknown-unknown" font-size: 12px color: #9a9aa5 width: match_parent height: wrap_content }
-                }
-
-                Label { text: "构建配置" font-size: 14px font-weight: bold color: #d0d0d5 width: match_parent height: wrap_content }
-                HLayout { width: match_parent height: wrap_content space: 16px
-                    VLayout { width: 0 weight: 1 height: wrap_content space: 6px
-                        Label { text: "默认构建类型" font-size: 12px color: #9a9aa5 width: match_parent height: wrap_content }
-                        Button { text: "Debug" icon: "assets/image/arrow-down.png" icon-width: 12px icon-height: 12px width: match_parent height: 34px font-size: 13px color: #d0d0d5 background-color: #26262c border: 1px solid #33333a border-radius: 6px :hover { background-color: #2d2d31 } }
-                    }
-                    VLayout { width: 0 weight: 1 height: wrap_content space: 6px
-                        Label { text: "构建系统" font-size: 12px color: #9a9aa5 width: match_parent height: wrap_content }
-                        Button { text: "Cargo" icon: "assets/image/arrow-down.png" icon-width: 12px icon-height: 12px width: match_parent height: 34px font-size: 13px color: #d0d0d5 background-color: #26262c border: 1px solid #33333a border-radius: 6px :hover { background-color: #2d2d31 } }
-                    }
-                }
-
-                # 项目摘要
-                VLayout { width: match_parent height: wrap_content space: 8px padding: 16px background-color: #1e3a52 border-radius: 10px
-                    Label { text: "项目摘要" font-size: 13px font-weight: bold color: #4aa3ff width: match_parent height: wrap_content }
-                    HLayout { width: match_parent height: wrap_content space: 40px
-                        VLayout { width: 0 weight: 1 height: wrap_content space: 2px
-                            Label { text: "名称" font-size: 11px color: #8a8a95 width: match_parent height: wrap_content }
-                            Label { text: "my-huiyu-app" font-size: 13px color: #e6e6ea width: match_parent height: wrap_content }
-                        }
-                        VLayout { width: 0 weight: 1 height: wrap_content space: 2px
-                            Label { text: "路径" font-size: 11px color: #8a8a95 width: match_parent height: wrap_content }
-                            Label { text: "~/Projects/my-huiyu-app" font-size: 13px color: #e6e6ea width: match_parent height: wrap_content }
-                        }
-                        VLayout { width: 0 weight: 1 height: wrap_content space: 2px
-                            Label { text: "语言" font-size: 11px color: #8a8a95 width: match_parent height: wrap_content }
-                            Label { text: "Rust" font-size: 13px color: #e6e6ea width: match_parent height: wrap_content }
-                        }
-                    }
-                }
+            VLayout { width: match_parent height: wrap_content space: 0 padding: 28px
+                Label { text: "" font-size: 13px color: #8a8a95 width: match_parent height: wrap_content multiline: true }
             }
         }
 
-        # ---- 底部按钮条 ----
+        # ---- 底部按钮条（静态骨架，文本/置灰走绑定） ----
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
         HLayout { width: match_parent height: 56px space: 10px padding-left: 20px padding-right: 20px v-align: center background-color: #252526
+            Button { text: "使用推荐的默认设置" width: wrap_content height: 34px font-size: 12.5px color: #8a9ab8 background-color: #252526 border: 1px solid #33333a border-radius: 6px :hover { background-color: #2d2d31 } @click: "wiz_defaults" }
             Label { text: "" width: 0 height: wrap_content weight: 1 }
-            Button { text: "取消" width: 84px height: 34px font-size: 13px color: #c8c8d0 background-color: #26262c border: 1px solid #33333a border-radius: 6px :hover { background-color: #2d2d31 } @click: "mode_welcome" }
-            Button { text: "上一步" width: 84px height: 34px font-size: 13px color: #c8c8d0 background-color: #26262c border: 1px solid #33333a border-radius: 6px :hover { background-color: #2d2d31 } @click: "mode_welcome" }
-            Button { text: "下一步" width: 96px height: 34px font-size: 13px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "on_menu_new" }
+            Button { text: "取消" width: 84px height: 34px font-size: 13px color: #c8c8d0 background-color: #26262c border: 1px solid #33333a border-radius: 6px :hover { background-color: #2d2d31 } @click: "wiz_cancel" }
+            Button { text: {{prev_text}} disabled: {{prev_disabled}} width: 96px height: 34px font-size: 13px color: #c8c8d0 background-color: #26262c border: 1px solid #33333a border-radius: 6px :hover { background-color: #2d2d31 } @click: "wiz_prev" }
+            Button { text: {{next_text}} disabled: {{next_disabled}} width: 100px height: 34px font-size: 13px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "wiz_next" }
         }
     }
 }

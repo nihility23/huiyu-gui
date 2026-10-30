@@ -1,7 +1,7 @@
 # Huiyu Studio · 新建项目向导（`ui/wizard`）——对齐原型屏③。
-# 由首页/工作台经 navigate_to_view_in_place 原地进入；承载四步向导（模板/名称路径/构建套件/版本控制）。
-# 结构：品牌标题栏 → 顶部工具条（标题 + 返回）→ 主体 Include(pages/wizard.ui) → 状态栏。
-# 主体片段 pages/wizard.ui 为纯静态还原（步骤条 + 套件卡 + 构建配置 + 项目摘要），按钮 @click 引用本视图回调。
+# 由首页/工作台经 navigate_to_view_in_place 原地进入；承载五步向导（模板/名称路径/构建套件/版本控制/创建进度）。
+# 结构：品牌标题栏 → 主体 Include(pages/wizard.ui) → 状态栏 → 取消确认 Dialog（浮层，声明在 Window 根部）。
+# 主体为「左步骤条绑定骨架 + 右 wiz_slot 动态片段插槽」，步骤内容由 WizardView 经 update_region 整块重建。
 # 配色对齐原型：bg #12141a / panel #1b1e26 / accent #2f81f7。交互见 WizardView（src/view/wizard.rs）。
 Window {
     title: "Huiyu-gui-designer · 新建项目"
@@ -80,6 +80,17 @@ Window {
             Label { text: "·" font-size: 11.5px color: #3a4050 width: wrap_content height: wrap_content }
             Label { text: {{status}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
             Label { text: "就绪" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
+        }
+
+        # ===== 取消确认对话框（Overlay 浮层：声明在 Window 根部才能被 find_dialog_id 命中） =====
+        Dialog {
+            title: "取消新建项目"
+            content: "确定要取消吗？已配置的信息（名称、路径、套件选择）将丢失。"
+            modal: true
+            visible: false
+            show-buttons: true
+            @confirm: "wiz_cancel_yes"
+            @cancel: "wiz_cancel_no"
         }
     }
 }

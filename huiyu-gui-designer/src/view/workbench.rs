@@ -12,6 +12,7 @@ use huiyu_gui::core::catalog;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::task;
 use huiyu_gui::core::component::widget::code::CodeLang;
+use huiyu_gui::core::component::widget::common::MessageType;
 use huiyu_gui::core::component::widget::tab::TabDynamicPage;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::common::util::file_util;
@@ -60,6 +61,56 @@ fn parse_level(text: &str) -> Option<char> {
         t.chars().next().filter(|c| matches!(c, 'V' | 'D' | 'I' | 'W' | 'E' | 'F'))
     }
 }
+
+// ===== 输出面板四页签（对齐原型 `outTabs` + `#outLog` 页签内 HTML 映射）=====
+
+/// 「编译输出」页签初始占位文本（首次追加时替换）。
+const OUT_IDLE: &str = "Huiyu Studio 就绪。";
+/// 各页签正文色（原型按行分色，本框架一个 `Label` 一色 → 按页签取主色）。
+const OUT_COLOR_ISSUES: &str = "#ff9c9c";
+const OUT_COLOR_BUILD: &str = "#3fb950";
+const OUT_COLOR_APP: &str = "#79c0ff";
+const OUT_COLOR_CONSOLE: &str = "#d2a8ff";
+/// 页签选中 / 未选中底色（选中态蓝底，未选中与面板 `#1b1e26` 同色以融为一条）。
+const OUT_BG_ON: &str = "#223a55";
+const OUT_BG_OFF: &str = "#1b1e26";
+
+/// 「问题」页签种子内容（原型 5 条诊断行：2 错误 / 2 警告 / 1 提示，数据模拟）。
+const OUT_ISSUES_SEED: &str = "✗ 错误  ui/DeviceCard.ui   34  'color' 属性未定义，可能缺少 theme 引用\n\
+✗ 错误  src/main.rs         87  无法解析符号 'device_model'（candidate: device_model_）\n\
+⚠ 警告  ui/ChartView.ui     21  未使用属性 'axisVisible'\n\
+⚠ 警告  ui/SettingsPage.ui   9  绑定形成循环依赖：width ↔ implicitWidth\n\
+·  提示  src/main.rs         17  建议为 Switch 添加 accessibleName";
+/// 「应用程序输出」页签种子内容（原型 3 行运行期日志）。
+const OUT_APP_SEED: &str = "[INFO] 设备监控中心 已启动 · 24 台设备在线\n\
+[INFO] .ui 热重载已启用 · 采集周期 5s · 加密通道已开启\n\
+[WARN] 终端 D-04 心跳超时，状态切换为 离线";
+/// 「调试控制台」页签种子内容（原型 rust-gdb 会话回显 4 行）。
+const OUT_CONSOLE_SEED: &str = "rust-gdb> break src/device_monitor.rs:9\n\
+Breakpoint 1 at 0x55d2a41: file src/device_monitor.rs, line 9.\n\
+rust-gdb> continue\n\
+Breakpoint 1 hit (第 12 次)";
+
+/// 页签文案：选中态加 `● ` 前缀（`Button.text` 走运行期绑定，无需重建子树）。纯函数，可单测。
+fn tab_label(index: usize, cur: usize, name: &str) -> String {
+    if index == cur {
+        format!("● {name}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// 页签底色：选中蓝底 / 未选中融背。纯函数，可单测。
+fn tab_bg(index: usize, cur: usize) -> &'static str {
+    if index == cur {
+        OUT_BG_ON
+    } else {
+        OUT_BG_OFF
+    }
+}
+
+/// 双击判定窗口（毫秒）：与浏览器/OS 常用双击间隔一致。
+const DOUBLE_CLICK_MS: u64 = 500;
 
 /// F5 预览窗口唯一名计数器：每次「打开预览」自增，令 `ui_name` 唯一以穿透框架解析缓存
 /// （[`parse_cache`] 以 `ui_name` 为键，复用同名会命中旧内容，与 F4 截屏唯一命名同理）。
@@ -299,6 +350,36 @@ pub struct WorkbenchView {
     pub include_refs: Vec<ProjectNode>,
     /// 引用图摘要文本（`{{include_ref_text}}`）：正被 N 处引用 / 引用 M 个片段 的一句话提示。
     pub include_ref_text: String,
+
+    // ===== 编辑工作台细节（对齐原型 `outTabs` 页签切换 / 项目树双击 / toast 通知）=====
+    /// 输出面板当前页签：0=问题 1=编译输出 2=应用程序输出 3=调试控制台（仅视图内部读写）。
+    pub out_tab: usize,
+    /// 四个页签按钮文案（选中态加 `● ` 前缀 + 诊断计数徽章，`Button.text` 运行期绑定）。
+    pub out_tab_issues_text: String,
+    pub out_tab_build_text: String,
+    pub out_tab_app_text: String,
+    pub out_tab_console_text: String,
+    /// 四个页签按钮底色（选中态蓝底，未选中与面板同色以融为一条）。
+    pub out_tab_issues_bg: String,
+    pub out_tab_build_bg: String,
+    pub out_tab_app_bg: String,
+    pub out_tab_console_bg: String,
+    /// 输出面板正文色（`{{output_color}}`，随页签切换：诊断/构建/运行/调试各配一色）。
+    pub output_color: String,
+    /// 页签条右端一句话提示（`{{out_tab_hint}}`）。
+    pub out_tab_hint: String,
+    /// 「编译输出」页签正文：`push_output` / 流水线日志的真实累加区（切页不丢，保留最近 200 行）。
+    pub out_build: String,
+    /// 「问题」页签正文（诊断行，数据模拟对齐原型）。
+    pub out_issues: String,
+    /// 「应用程序输出」页签正文（运行期日志，数据模拟）。
+    pub out_app: String,
+    /// 「调试控制台」页签正文（rust-gdb 命令回显，数据模拟）。
+    pub out_console: String,
+    /// 双击判定：上次点击的项目树文件路径（框架 `Tree` 无 doubleclick 事件，应用层合成）。
+    pub last_click_path: String,
+    /// 双击判定：上次点击的毫秒时间戳（同一路径 500ms 内二次点击视为双击）。
+    pub last_click_ms: u64,
 }
 
 impl WorkbenchView {
@@ -320,38 +401,79 @@ impl WorkbenchView {
         self.log_text = logcat::render_tail(parse_level(&self.level), &self.keyword);
     }
 
-    /// 向底部输出面板追加一行（带简单时间戳，保留最近若干行）。
+    /// 向「编译输出」页签追加一行（带简单时间戳，保留最近若干行）。
+    /// 关键：写入的是页签专属累加区 `out_build`，当前停在其它页签时不打扰正文（切回即可见）。
     fn push_output(&mut self, line: &str) {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() % 86400)
             .unwrap_or(0);
         let (h, m, s) = (stamp / 3600, (stamp % 3600) / 60, stamp % 60);
-        let entry = format!("[{:02}:{:02}:{:02}] {}", h, m, s, line);
-        if self.output_text.is_empty() || self.output_text == "Huiyu Studio 就绪。" {
-            self.output_text = entry;
-        } else {
-            // 仅保留最近 200 行，避免无限增长。
-            let mut lines: Vec<&str> = self.output_text.lines().collect();
-            lines.push(entry.as_str());
-            let start = lines.len().saturating_sub(200);
-            self.output_text = lines[start..].join("\n");
-        }
+        self.append_build(&format!("[{:02}:{:02}:{:02}] {}", h, m, s, line));
     }
 
-    /// 向底部输出面板追加一段多行文本（无逐行时间戳；F3 构建日志整块回投用）。
+    /// 向「编译输出」页签追加一段多行文本（无逐行时间戳；F3 构建日志整块回投用）。
     fn append_output_block(&mut self, block: &str) {
-        if block.trim().is_empty() {
+        self.append_build(block);
+    }
+
+    /// 追加到「编译输出」正文并投影到面板（超 200 行从头部裁剪，避免无限增长）。
+    fn append_build(&mut self, text: &str) {
+        if text.trim().is_empty() {
             return;
         }
-        if self.output_text.is_empty() || self.output_text == "Huiyu Studio 就绪。" {
-            self.output_text = block.to_string();
-            return;
+        if self.out_build.trim() == OUT_IDLE {
+            self.out_build = text.to_string();
+        } else {
+            let mut lines: Vec<&str> = self.out_build.lines().collect();
+            lines.extend(text.lines());
+            let start = lines.len().saturating_sub(200);
+            self.out_build = lines[start..].join("\n");
         }
-        let mut lines: Vec<&str> = self.output_text.lines().collect();
-        lines.extend(block.lines());
-        let start = lines.len().saturating_sub(200);
-        self.output_text = lines[start..].join("\n");
+        self.sync_output();
+    }
+
+    /// 把当前页签的正文 / 正文色 / 提示投影到 `output_text` 等绑定字段，并刷新页签选中态。
+    /// 页签切换与日志追加共用（普通容器不支持运行期 `visible`，故正文单源换发）。
+    fn sync_output(&mut self) {
+        let (text, color, hint) = match self.out_tab {
+            0 => (self.out_issues.clone(), OUT_COLOR_ISSUES, "诊断快照（模拟 rust-analyzer）· 双击项目树 .ui 行可进设计模式"),
+            1 => (self.out_build.clone(), OUT_COLOR_BUILD, "cargo / 流水线实时日志（真实）"),
+            2 => (self.out_app.clone(), OUT_COLOR_APP, "应用运行期日志（数据模拟）"),
+            _ => (self.out_console.clone(), OUT_COLOR_CONSOLE, "rust-gdb 会话回显（数据模拟，配合调试模式）"),
+        };
+        self.output_text = text;
+        self.output_color = color.to_string();
+        self.out_tab_hint = hint.to_string();
+        self.refresh_out_tabs();
+    }
+
+    /// 刷新四个页签按钮的文案与底色（选中态加 `● ` 前缀 + 蓝底；诊断页带条数徽章）。
+    fn refresh_out_tabs(&mut self) {
+        let cur = self.out_tab;
+        let issues = self.out_issues.lines().count();
+        self.out_tab_issues_text = tab_label(0, cur, &format!("问题 · {issues}"));
+        self.out_tab_build_text = tab_label(1, cur, "编译输出");
+        self.out_tab_app_text = tab_label(2, cur, "应用程序输出");
+        self.out_tab_console_text = tab_label(3, cur, "调试控制台");
+        self.out_tab_issues_bg = tab_bg(0, cur).to_string();
+        self.out_tab_build_bg = tab_bg(1, cur).to_string();
+        self.out_tab_app_bg = tab_bg(2, cur).to_string();
+        self.out_tab_console_bg = tab_bg(3, cur).to_string();
+    }
+
+    /// 切换输出面板页签并重投正文。
+    fn set_out_tab(&mut self, index: usize) {
+        self.out_tab = index;
+        self.sync_output();
+    }
+
+    /// 当前毫秒时间戳（双击判定用；获取失败返 0，只会退化为“永不成双”）。
+    fn now_millis() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
     }
 
     /// 发起一次设备截屏（校验 adb + 在线设备）；成功回投经帧 tick 写 screenshot_path。
@@ -397,7 +519,11 @@ impl WorkbenchView {
         if pipeline::start(mode, adb, serial, crate_name, app_id, orientation, root) {
             let mlabel = if mode == pipeline::Mode::Full { "打包→安装→启动" } else { "安装→启动" };
             self.status_label = format!("流水线启动：{mlabel} → {}", dev.display_name());
+            // 对齐原型 runBuild：开始构建即清空旧日志并切到「编译输出」页签（流水线也重置了自方缓冲）。
+            self.out_build = String::new();
+            self.set_out_tab(1);
             self.push_output(&format!("== 流水线启动（{mlabel} → {}）==", dev.display_name()));
+            global_api::notification("构建", &format!("流水线已启动：{mlabel} → {}", dev.display_name()), MessageType::Info, 2400);
         }
     }
 
@@ -415,6 +541,8 @@ impl WorkbenchView {
         if path.is_empty() {
             return;
         }
+        // 同文档重复打开（切标签 / 双击第二击）不弹 toast，避免噪声；原型仅在真换文档时提示。
+        let changed = self.current_file_path != path;
         self.current_code_text = file_util::read_text_file(path);
         self.current_code_lang = CodeLang::from_path(path).key().to_string();
         self.current_file_path = path.to_string();
@@ -427,6 +555,9 @@ impl WorkbenchView {
         }
         self.push_output(&format!("已打开：{}", project::file_name_of(path)));
         self.status_label = format!("已打开 {}", path);
+        if changed {
+            global_api::notification("编辑器", &format!("已打开 {}", project::file_name_of(path)), MessageType::Info, 1800);
+        }
         self.switch_mode(1, "编辑器", "项目");
         // 设计器联动：`.ui` 文档据文本重建大纲 + 请求预览注入；非 `.ui` 清空大纲/预览。
         self.selected_path = String::new();
@@ -592,7 +723,16 @@ impl WorkbenchView {
         self.editor_hint = "代码编辑器即将上线（Phase 2 新增 Code 组件：语法高亮 + 行号 + 等宽，支持 .rs/.ui/.toml）。\n当前为占位页。".to_string();
         self.designer_hint = "打开 `.ui` 文件后，此处实时渲染界面预览。\n编辑属性点「应用」即联动更新。".to_string();
         self.prop_hint = "选中设计器节点后，此处显示其属性编辑器。".to_string();
-        self.output_text = "Huiyu Studio 就绪。".to_string();
+        // 输出面板四页签（对齐原型 outTabs）：默认停在「问题」页（与原型一致），
+        // 「编译输出」为真实累加区，其余三页为模拟数据；流水线启动时自动切到编译输出。
+        self.out_tab = 0;
+        self.out_build = OUT_IDLE.to_string();
+        self.out_issues = OUT_ISSUES_SEED.to_string();
+        self.out_app = OUT_APP_SEED.to_string();
+        self.out_console = OUT_CONSOLE_SEED.to_string();
+        self.last_click_path = String::new();
+        self.last_click_ms = 0;
+        self.sync_output();
         // 编辑器初始文档：内置 Rust 样例（未打开真实工程时的演示/占位，Phase 3 打开文件后被替换）。
         self.current_code_text = CODE_SAMPLE_RUST.to_string();
         self.current_code_lang = "rust".to_string();
@@ -630,6 +770,10 @@ impl WorkbenchView {
     }
 
     /// 帧 tick：取回设备表脏标记 / log 新行 / 后台任务结果。
+    ///
+    /// `#[callback]` 不可省：`FrameAnimation { @triggered: "on_frame_tick" }` 是按名字查宏生成的
+    /// 分发表调用的，未标注时运行期每帧只打 `Unhandled callback`（设备轮询/流水线/截屏全挂）。
+    #[callback]
     async fn on_frame_tick(&mut self) {
         if device::take_devices_dirty() {
             self.refresh_devices_text();
@@ -645,12 +789,25 @@ impl WorkbenchView {
             self.append_output_block(&tail);
         }
         let pl_running = pipeline::is_running();
+        // 收尾跃变需在节流位被覆写前捕获（下方会把 `pipeline_running` 同步为当前值）。
+        let just_finished = self.pipeline_running && !pl_running;
         if pl_running != self.pipeline_running || pl_running {
             self.pipeline_running = pl_running;
             let text = format!("{}：{}", pipeline::stage().label(), pipeline::message());
             if text != self.pipeline_status {
                 self.pipeline_status = text;
             }
+        }
+        // 流水线收尾跃变（在跑→停）：按结束阶段弹 toast（对齐原型「构建成功：0 错误 · 2 警告」）。
+        if just_finished {
+            let msg = pipeline::message();
+            let (title, kind) = match pipeline::stage() {
+                pipeline::Stage::Done => ("构建成功", MessageType::Success),
+                pipeline::Stage::Cancelled => ("构建已取消", MessageType::Warning),
+                pipeline::Stage::Failed => ("构建失败", MessageType::Error),
+                _ => ("流水线结束", MessageType::Info),
+            };
+            global_api::notification(title, &msg, kind, 3200);
         }
         // F4 截屏：取回后台新写的临时 PNG 路径→写绑定字段刷新 Image；轮询开启时按 ≥1s 节流自动采。
         if let Some(path) = screenshot::take_pending() {
@@ -977,14 +1134,18 @@ impl WorkbenchView {
 
     #[callback]
     async fn on_menu_new(&mut self) {
-        self.status_label = "新建工程：工程向导将于后续阶段提供（当前为占位）".to_string();
-        self.push_output("菜单：新建工程（占位）");
+        // 新建工程已落地为独立向导视图（五步状态机），菜单入口直接切过去。
+        self.status_label = "新建工程：已进入项目向导".to_string();
+        self.push_output("菜单：新建工程 → 项目向导");
+        global_api::get_instance().navigate_to_view_in_place("ui/wizard");
     }
     #[callback]
     async fn on_menu_open(&mut self) {
         // 「打开工程」：默认扫描当前工作目录（可在侧栏路径框覆写后点「打开工程」）。
         self.project_root_input = String::new();
         self.do_open_project();
+        let msg = self.status_label.clone();
+        global_api::notification("工程", &msg, MessageType::Success, 2400);
     }
     #[callback]
     async fn on_menu_save(&mut self) {
@@ -998,10 +1159,12 @@ impl WorkbenchView {
             Ok(_) => {
                 self.status_label = format!("已保存 {}", path);
                 self.push_output(&format!("已保存到 {}", path));
+                global_api::notification("保存", &format!("已保存 {}", project::file_name_of(&path)), MessageType::Success, 2000);
             }
             Err(e) => {
                 self.status_label = format!("保存失败：{}", e);
                 self.push_output(&format!("保存失败：{}", e));
+                global_api::notification("保存", &format!("保存失败：{}", e), MessageType::Error, 3000);
             }
         }
     }
@@ -1035,8 +1198,10 @@ impl WorkbenchView {
             pipeline::cancel();
             self.status_label = "已请求停止流水线（下个输出/步边界收尾）…".to_string();
             self.push_output("已请求停止流水线");
+            global_api::notification("构建", "已请求停止流水线（下个边界收尾）", MessageType::Warning, 2400);
         } else {
             self.status_label = "当前无运行中的流水线".to_string();
+            global_api::notification("构建", "当前无运行中的流水线", MessageType::Warning, 2000);
         }
     }
 
@@ -1087,20 +1252,69 @@ impl WorkbenchView {
     #[callback]
     async fn open_project(&mut self) {
         self.do_open_project();
+        // 仅显式按钮路径弹 toast（`on_create` 回工作台时会重建视图重跑扫描，不应噪声提示）。
+        let msg = self.status_label.clone();
+        global_api::notification("工程", &msg, MessageType::Success, 2400);
     }
 
     /// 项目树节点点击：`key` 为节点 `#[key] id`（绝对路径）。文件→打开；目录→Tree 自行展开/折叠。
+    ///
+    /// 双击语义（对齐原型 `dblclick` 监听 `#srcFiles .file` 且 `.ui` 结尾 → openFile + go('design')）：
+    /// 框架 [`Tree`] 事件集只有 click/select/change/scroll/drop（无 doubleclick，见 catalog 事件矩阵），
+    /// 故在应用层以「同一路径 + 间隔 <500ms」合成双击；命中后先开文档再原地进设计模式。
     #[callback]
     async fn click_tree_item(&mut self, key: Value, _item_value: value::ItemValue<ProjectNode>) {
         let path = key.as_str().unwrap_or("").to_string();
         if path.is_empty() {
             return;
         }
-        if std::path::Path::new(&path).is_file() {
-            self.open_file(&path);
-        } else {
+        let is_file = std::path::Path::new(&path).is_file();
+        let now = Self::now_millis();
+        let doubled = is_file
+            && self.last_click_path == path
+            && now.saturating_sub(self.last_click_ms) < DOUBLE_CLICK_MS;
+        self.last_click_path = path.clone();
+        self.last_click_ms = now;
+        if !is_file {
             self.status_label = format!("目录：{}（展开/折叠）", project::file_name_of(&path));
+            return;
         }
+        self.open_file(&path);
+        if doubled && path.to_lowercase().ends_with(".ui") {
+            self.enter_designer_with(&path);
+        }
+    }
+
+    /// 双击 `.ui` 的自然入口：带当前文档进设计模式（先回投一条编译输出 + toast，再原地切视图）。
+    fn enter_designer_with(&mut self, path: &str) {
+        let name = project::file_name_of(path);
+        self.push_output(&format!("双击 .ui → 进入设计模式：{name}"));
+        self.status_label = format!("已在设计模式中打开 {name}");
+        global_api::notification("设计模式", &format!("已在设计模式中打开 {name}"), MessageType::Success, 2600);
+        global_api::get_instance().navigate_to_view_in_place("ui/designer");
+    }
+
+    // ===== 输出面板页签（对齐原型 outTabs 点击切换正文）=====
+
+    /// 页签「问题」：诊断快照（模拟 rust-analyzer）。
+    #[callback]
+    async fn out_tab_issues(&mut self) {
+        self.set_out_tab(0);
+    }
+    /// 页签「编译输出」：cargo / 流水线实时日志（真实累加区）。
+    #[callback]
+    async fn out_tab_build(&mut self) {
+        self.set_out_tab(1);
+    }
+    /// 页签「应用程序输出」：运行期日志（数据模拟）。
+    #[callback]
+    async fn out_tab_app(&mut self) {
+        self.set_out_tab(2);
+    }
+    /// 页签「调试控制台」：rust-gdb 命令回显（数据模拟）。
+    #[callback]
+    async fn out_tab_console(&mut self) {
+        self.set_out_tab(3);
     }
 
     /// M15·C2 项目树文件行拖到编辑区标签条打开：`project_tree` 声明 `draggable`、`editor_tabs` 声明
@@ -1406,5 +1620,24 @@ mod tests {
         assert_eq!(kind_label(K::Url), "🔗");
         assert_eq!(kind_label(K::Text), "🅰");
         assert_eq!(kind_label(K::Other), "📝");
+    }
+
+    /// 输出面板页签：仅选中项带 `● ` 前缀与蓝底，其余项文案原样、底色融背。
+    #[test]
+    fn out_tab_label_and_bg_track_active_index() {
+        assert_eq!(tab_label(1, 1, "编译输出"), "● 编译输出");
+        assert_eq!(tab_label(0, 1, "问题 · 5"), "问题 · 5");
+        assert_eq!(tab_bg(2, 2), OUT_BG_ON);
+        assert_eq!(tab_bg(1, 2), OUT_BG_OFF);
+        // 越界索引（如页签 4）不得让任何页亮成选中态
+        assert_eq!(tab_bg(0, 4), OUT_BG_OFF);
+    }
+
+    /// 页签种子内容必须与原型 `#outLog` 各页映射行数一致（诊断 5 / 运行 3 / 调试 4）。
+    #[test]
+    fn out_tab_seeds_have_expected_lines() {
+        assert_eq!(OUT_ISSUES_SEED.lines().count(), 5);
+        assert_eq!(OUT_APP_SEED.lines().count(), 3);
+        assert_eq!(OUT_CONSOLE_SEED.lines().count(), 4);
     }
 }

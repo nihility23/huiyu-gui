@@ -229,11 +229,15 @@ Window {
                     space: 6px
                     padding: 8px
                     background-color: #1b1e26
-                    HLayout { width: match_parent height: 24px space: 14px padding-left: 6px v-align: center
-                        Label { text: "问题" font-size: 12px font-weight: bold color: #4a94ff width: wrap_content height: wrap_content }
-                        Label { text: "编译输出" font-size: 12px color: #8b93a3 width: wrap_content height: wrap_content }
-                        Label { text: "应用程序输出" font-size: 12px color: #8b93a3 width: wrap_content height: wrap_content }
-                        Label { text: "调试控制台" font-size: 12px color: #8b93a3 width: wrap_content height: wrap_content }
+                    # 输出面板四页签（对齐原型 outTabs）：点击切换正文，各页签内容互不覆盖；
+                    # 「编译输出」为实时累加区（push_output / 流水线日志），其余三页为模拟数据。
+                    HLayout { width: match_parent height: 26px space: 6px padding-left: 6px v-align: center
+                        Button { text: {{out_tab_issues_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_issues_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_issues" }
+                        Button { text: {{out_tab_build_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_build_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_build" }
+                        Button { text: {{out_tab_app_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_app_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_app" }
+                        Button { text: {{out_tab_console_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_console_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_console" }
+                        Label { text: "" width: 0 height: wrap_content weight: 1 }
+                        Label { text: {{out_tab_hint}} font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }
                     }
                     # F3 一键打包→安装→启动：工具条（阶段状态 + crate/包名/方向输入 + 三个动作）。
                     # 动作同时绑定顶部「构建」菜单 Ctrl+B/R/S；流水线后台跑，逐行日志经帧 tick 回投下方面板。
@@ -262,7 +266,8 @@ Window {
                             weight: 1
                             background-color: #12141a border-radius: 6px padding: 8px
                             VLayout { width: match_parent height: wrap_content space: 0
-                                Label { text: {{output_text}} font-size: 12px color: #3fb950 width: match_parent height: wrap_content multiline: true }
+                                # 正文色随页签切换（诊断/构建/运行/调试各配一色），原型同页签分色
+                                Label { text: {{output_text}} font-size: 12px color: {{output_color}} width: match_parent height: wrap_content multiline: true }
                             }
                         }
                         VLayout {

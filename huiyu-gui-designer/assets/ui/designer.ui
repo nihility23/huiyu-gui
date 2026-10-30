@@ -48,6 +48,16 @@ Window {
                 MenuItem { label: "刷新预览" shortcut: "F5" @click: "refresh_preview" }
                 MenuItem { label: "保存 .ui" shortcut: "Ctrl+S" @click: "save_canvas" }
                 MenuSeparator { }
+                MenuItem { label: "网格 8px" @click: "toggle_grid" }
+                MenuItem { label: "对齐辅助线" @click: "toggle_guide" }
+                MenuSeparator { }
+                MenuItem { label: "放大" shortcut: "Ctrl+=" @click: "zoom_in" }
+                MenuItem { label: "缩小" shortcut: "Ctrl+-" @click: "zoom_out" }
+                MenuItem { label: "重置缩放 100%" shortcut: "Ctrl+0" @click: "zoom_reset" }
+                MenuSeparator { }
+                MenuItem { label: "页面设置…" @click: "open_page_settings" }
+                MenuItem { label: "信号与槽…" @click: "open_signals" }
+                MenuSeparator { }
                 MenuItem { label: "清空画布" @click: "clear_canvas" }
             }
             }
@@ -89,6 +99,84 @@ Window {
             Label { text: {{status}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
             Label { text: "HUI" font-size: 11.5px color: #8b93a3 width: wrap_content height: wrap_content }
             Label { text: "就绪" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
+        }
+    }
+
+    # ===== 页面设置（原型 openPageSettings：模态 Dialog + 草稿态，点「确定」才落地）=====
+    # 运行期 Dialog 显隐只认 show_dialog_by_ui_name（Overlay 注册在 show 时才发生，`visible: {{}}` 绑定
+    # 不会补登浮层），故本视图只保留**一个** Dialog；「信号与槽」改用可按 name 命令式显隐的 FloatLayout。
+    Dialog {
+        x: 400px
+        y: 200px
+        width: 460px
+        height: 400px
+        title: "页面设置"
+        content: ""
+        modal: true
+        visible: false
+        show-buttons: true
+        background-color: #1b1e26
+        border-color: #33333a
+        border-width: 1px
+        @confirm: "page_settings_ok"
+        @cancel: "page_settings_no"
+        @close: "page_settings_no"
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 6px
+            padding: 4px
+            Label { text: "画布预设（点击切换）" width: match_parent height: 20px font-size: 12px color: #8a8a95 }
+            Button { text: {{ps_preset_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "ps_cycle_preset" }
+            Label { text: "缩放（50% ~ 200%）" width: match_parent height: 20px font-size: 12px color: #8a8a95 }
+            HLayout { width: match_parent height: 30px space: 6px
+                Button { text: "-" width: 44px height: 30px font-size: 13px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "ps_zoom_out" }
+                Label { text: {{ps_zoom_text}} width: 0 height: match_parent weight: 1 font-size: 12.5px color: #4a94ff }
+                Button { text: "+" width: 44px height: 30px font-size: 13px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "ps_zoom_in" }
+            }
+            Button { text: {{ps_grid_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "ps_toggle_grid" }
+            Button { text: {{ps_guide_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "ps_toggle_guide" }
+            Label { text: {{ps_hint}} width: match_parent height: 60px font-size: 11px color: #7a7a85 multiline: true }
+        }
+    }
+
+    # ===== 信号与槽（原型 openSignalsDialog：FloatLayout 浮层，按 name 显隐）=====
+    # 三档选项均为循环切换按钮（Dialog/FloatLayout 内不支持 Select 等自绘 Overlay）；
+    # 「确定」把选定的信号→槽真实写回画布选中节点的事件属性（走 B4 可撤销），取消仅收起浮层。
+    FloatLayout {
+        name: "fl_signals"
+        x: 430px
+        y: 170px
+        width: 430px
+        height: 420px
+        min-width: 320px
+        min-height: 300px
+        visible: false
+        background-color: #1b1e26
+        border-color: #33333a
+        border-width: 1px
+        border-radius: 8px
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 6px
+            padding: 0px
+            Label { text: "信号与槽" width: match_parent height: 22px font-size: 13px font-weight: bold color: #4a94ff }
+            Label { text: {{sf_target_text}} width: match_parent height: 34px font-size: 11.5px color: #8b93a3 multiline: true }
+            Label { text: "信号" width: match_parent height: 18px font-size: 12px color: #8a8a95 }
+            Button { text: {{sf_signal_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "sf_cycle_signal" }
+            Label { text: "接收者" width: match_parent height: 18px font-size: 12px color: #8a8a95 }
+            Button { text: {{sf_receiver_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "sf_cycle_receiver" }
+            Label { text: "槽（本视图回调）" width: match_parent height: 18px font-size: 12px color: #8a8a95 }
+            Button { text: {{sf_slot_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "sf_cycle_slot" }
+            HLayout { width: match_parent height: 32px space: 6px
+                # 子件用定宽而非 width:0 + weight:1：实机验证 FloatLayout 内 HLayout 的 weight 子件取零宽（整行不可见）。
+                Button { text: "确定连接" width: 108px height: 32px font-size: 12px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "signals_ok" }
+                Button { text: "取消" width: 88px height: 32px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 6px :hover { background-color: #3a4050 } @click: "signals_no" }
+            }
+            # hint 用定高而非 weight:1：实机验证 FloatLayout 内 weight 子件不参与主轴分配（取零尺寸并与前一行重叠，
+            # 文本正好压在按钮行上）；定高后剩余空间自然留白。
+            Label { text: {{sf_hint}} width: match_parent height: 70px font-size: 11px color: #7a7a85 multiline: true }
         }
     }
 }

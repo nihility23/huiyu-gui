@@ -33,14 +33,22 @@ HLayout {
 
     # ---- 中：画布（顶部工具条 + 实时预览插槽）----
     VLayout { width: 0 height: match_parent weight: 1 space: 0 background-color: #1e1e1e
-        HLayout { width: match_parent height: 36px space: 8px padding-left: 10px padding-right: 10px v-align: center background-color: #2d2d31
-            Button { text: "选择" icon: "assets/image/hand.png" icon-width: 14px icon-height: 14px width: 62px height: 26px font-size: 12px color: #4aa3ff background-color: #1e1e1e border: 1px solid #33333a border-radius: 6px }
-            Button { text: "文本" icon: "assets/image/text.png" icon-width: 14px icon-height: 14px width: 62px height: 26px font-size: 12px color: #c8c8d0 background-color: #1e1e1e border: 1px solid #33333a border-radius: 6px }
-            Button { text: "缩放" icon: "assets/image/zoom-in.png" icon-width: 14px icon-height: 14px width: 62px height: 26px font-size: 12px color: #c8c8d0 background-color: #1e1e1e border: 1px solid #33333a border-radius: 6px }
-            Label { text: "画布 · 预览" font-size: 12px color: #8a8a95 width: 0 height: wrap_content weight: 1 }
+        # 工具条对齐原型 page-design 中心列：网格/辅助线开关 + 缩放 −/＋ + 页面设置 + 信号与槽 + 运行/刷新/保存。
+        # 开关类按钮的文案与底色均为运行期属性绑定（点亮态由 DesignerView 维护）；窗口过窄时右侧按钮可走菜单「画布」同等入口。
+        HLayout { width: match_parent height: 36px space: 6px padding-left: 8px padding-right: 8px v-align: center background-color: #2d2d31
+            Button { text: {{grid_text}} width: 80px height: 24px font-size: 11.5px color: #c8c8d0 background-color: {{grid_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "toggle_grid" }
+            Button { text: {{guide_text}} width: 104px height: 24px font-size: 11.5px color: #c8c8d0 background-color: {{guide_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "toggle_guide" }
+            # 缩放步进按钮用 ASCII `-`/`+`：原型里的 U+2212/U+FF0B 在当前内置字形集无字形（实机渲染为空白）。
+            # 宽度取 36px：实机验证 26px 容不下居中后的 `+`（字形被裁掉），与页面设置 Dialog 内 44px 的同类按钮同构可读。
+            Button { text: "-" width: 36px height: 24px font-size: 13px color: #c8c8d0 background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "zoom_out" }
+            Label { text: {{zoom_text}} width: 42px height: wrap_content font-size: 11.5px color: #8a8a95 }
+            Button { text: "+" width: 36px height: 24px font-size: 13px color: #c8c8d0 background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "zoom_in" }
+            Button { text: "设置" width: 52px height: 24px font-size: 11.5px color: #c8c8d0 background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "open_page_settings" }
+            Button { text: "信号" width: 52px height: 24px font-size: 11.5px color: #c8c8d0 background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "open_signals" }
+            Label { text: {{page_size_text}} font-size: 11.5px color: #8a8a95 width: 0 height: wrap_content weight: 1 }
             Button { text: {{run_btn_text}} width: 88px height: 26px font-size: 12px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "toggle_run_mode" }
-            Button { text: "刷新预览" width: 84px height: 26px font-size: 12px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "refresh_preview" }
-            Button { text: "保存 .ui" width: 78px height: 26px font-size: 12px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "save_canvas" }
+            Button { text: "刷新" width: 56px height: 26px font-size: 12px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "refresh_preview" }
+            Button { text: "保存 .ui" width: 68px height: 26px font-size: 12px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "save_canvas" }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
         BoxLayout {

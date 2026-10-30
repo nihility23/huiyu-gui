@@ -1,7 +1,8 @@
 # Huiyu Studio · 调试模式（`ui/debug`）——对齐原型屏④。
 # 由工作台经 navigate_to_view_in_place 原地进入；承载调试工具条 + 调用栈/断点 + 代码 + 表达式/变量（复用 pages/debug.ui 片段）。
-# 结构：品牌标题栏 → 顶部工具条（标题 + 返回工作区 / 返回首页）→ 主体 Include(pages/debug.ui) → 状态栏。
-# 主体片段为调试界面样式还原（数据为占位演示行）；真实调试后端接入留待后续阶段。
+# 结构：品牌标题栏 → 顶部工具条（标题 + 返回工作区 / 返回首页）→ 主体 Include(pages/debug.ui) → 状态栏 → 重启确认 Dialog。
+# 会话为状态机模拟器（继续/停止/单步/断点启禁/栈帧切换/监视变量，交互真实 + 数据模拟）；
+# 真实调试后端（DAP/CDB）接入留待后续阶段。Dialog 须声明在 Window 根部才能被 find_dialog_id 命中。
 # 配色对齐原型：bg #12141a / panel #1b1e26 / accent #2f81f7。交互见 DebugView（src/view/debug.rs）。
 Window {
     title: "Huiyu-gui-designer · 调试模式"
@@ -80,9 +81,20 @@ Window {
             background-color: #1b1e26
             Label { text: "调试" font-size: 11.5px color: #f85149 width: wrap_content height: wrap_content }
             Label { text: "·" font-size: 11.5px color: #3a4050 width: wrap_content height: wrap_content }
-            Label { text: {{status_label}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
+            Label { text: {{status_label}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 }
             Label { text: "Desktop Rust (MSVC)" font-size: 11.5px color: #8b93a3 width: wrap_content height: wrap_content }
             Label { text: "就绪" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
         }
+    }
+
+    # 重启会话确认对话框（Window 根部浮层；会话已结束时由「⟳ 重启」弹出）
+    Dialog {
+        title: "重启调试会话"
+        content: "当前会话已停止或尚未命中。重启将重新附加进程 24817 并在 src/device_monitor.rs:9 挂起。"
+        modal: true
+        visible: false
+        show-buttons: true
+        @confirm: "dbg_restart_yes"
+        @cancel: "dbg_restart_no"
     }
 }

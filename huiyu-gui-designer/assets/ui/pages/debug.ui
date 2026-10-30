@@ -1,111 +1,110 @@
-# 页面片段：调试模式 —— 中心 Tab「调试」页内容（对齐原型屏4）。
-# 由 assets/ui/main.ui 的 TabPage「调试」通过 Include 在编译期展开烤入；交互见 WorkbenchView。
-# 说明：当前为调试界面样式还原（工具条 + 调用栈/断点 + 代码 + 表达式/变量），数据为占位演示行；
-#       真实调试后端接入留待后续阶段。
-VLayout {
+# pages/debug.ui —— 调试模式主体（被 ui/debug.ui Include 展开烤入），对齐原型屏④会话模拟器。
+# 静态骨架经 {{}} 绑定刷新：工具条按钮 / 当前帧标签 / 状态文本；动态区域由 DebugView 回调与帧边界
+# 经 update_region 整块重建（普通容器运行期不支持 visible 显隐，区域重建为框架既有用法，与向导同法）：
+#   dbg_stack_slot 调用栈行（当前帧高亮烤入） dbg_bp_slot 断点列表（启/禁态烤入）
+#   dbg_code_slot 挂起源码（高亮行/文件切换烤入） dbg_watch_slot 监视表达式（增删实时）
+#   dbg_log_slot 构建/调试日志 dbg_locals_slot 局部变量（index/load 刷新）
+# 会话时序（继续→1.8s 后命中断点）由常驻 FrameAnimation 帧 tick 模拟；真实 DAP/进程附加保持数据模拟。
+HLayout {
     width: match_parent
     height: match_parent
     space: 0
     background-color: #1e1e1e
 
-    # ---- 调试工具条 ----
-    HLayout { width: match_parent height: 40px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: #2d2d31
-        Button { text: "" icon: "assets/image/play.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_run" }
-        Button { text: "" icon: "assets/image/pause.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } }
-        Button { text: "" icon: "assets/image/redo.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } }
-        Button { text: "" icon: "assets/image/undo.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } }
-        Button { text: "" icon: "assets/image/stop.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_stop" }
-        Label { text: "调试器 · Desktop Rust (MSVC)" font-size: 12px color: #8a8a95 width: 0 height: wrap_content weight: 1 }
-        Label { text: {{status_label}} font-size: 12px color: #4aa3ff width: wrap_content height: wrap_content }
-    }
-    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
-
-    # ---- 主体三栏 ----
-    HLayout {
-        width: match_parent
-        height: 0
-        weight: 1
-        space: 0
-
-        # 左：调用栈 + 断点
-        VLayout { width: 260px height: match_parent space: 0 background-color: #252526
-            Label { text: "调用栈" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
-            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 10px padding-right: 10px
-                HLayout { width: match_parent height: 26px space: 8px v-align: center background-color: #2d2d31
-                    Label { text: "0  main" font-size: 12px color: #4aa3ff width: 0 height: wrap_content weight: 1 }
-                    Label { text: "main.rs" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
-                }
-                HLayout { width: match_parent height: 26px space: 8px v-align: center
-                    Label { text: "1  run" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
-                    Label { text: "app.rs" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
-                }
-                HLayout { width: match_parent height: 26px space: 8px v-align: center
-                    Label { text: "2  poll_once" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
-                    Label { text: "device.rs" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
-                }
-            }
-            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
-            Label { text: "断点" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
-            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 10px padding-right: 10px
-                HLayout { width: match_parent height: 26px space: 8px v-align: center
-                    Image { src: "assets/image/red-dot.png" width: 10px height: 10px }
-                    Label { text: "device.rs" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
-                    Label { text: "行 241" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
-                }
-                HLayout { width: match_parent height: 26px space: 8px v-align: center
-                    Image { src: "assets/image/red-dot.png" width: 10px height: 10px }
-                    Label { text: "app.rs" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
-                    Label { text: "行 88" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
-                }
-            }
+    # ---- 左：调用栈 + 断点 ----
+    VLayout { width: 260px height: match_parent space: 0 background-color: #252526
+        FrameAnimation {
+            running: {{dbg_running}}
+            @triggered: "on_dbg_tick"
         }
-
-        # 中：代码（当前文档，含断点行高亮占位）
-        Code {
-            width: 0
-            height: match_parent
+        Label { text: "调用栈 · 线程 1（UI 主线程）" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
+        ScrollView {
+            id: "dbg_stack_slot"
+            width: match_parent
+            height: 0
             weight: 1
-            language: {{current_code_lang}}
-            text: {{current_code_text}}
-            font-size: 14px
-            tab-size: 4
-            show-line-numbers: true
-            readonly: true
-            background-color: #1e1e1e
-        }
-
-        # 右：表达式 + 变量
-        VLayout { width: 300px height: match_parent space: 0 background-color: #252526
-            Label { text: "表达式" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
-            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 10px padding-right: 10px
-                HLayout { width: match_parent height: 26px space: 8px v-align: center
-                    Label { text: "index" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
-                    Label { text: "12" font-size: 12px color: #4aa3ff width: wrap_content height: wrap_content }
-                }
-                HLayout { width: match_parent height: 26px space: 8px v-align: center
-                    Label { text: "m_count" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
-                    Label { text: "24" font-size: 12px color: #4aa3ff width: wrap_content height: wrap_content }
-                }
+            background-color: #252526
+            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 8px padding-right: 8px
+                Label { text: "会话未启动" font-size: 12px color: #7a7a85 width: match_parent height: wrap_content }
             }
-            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
-            Label { text: "局部变量" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
-            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 10px padding-right: 10px
-                HLayout { width: match_parent height: 26px space: 8px v-align: center
-                    Label { text: "this" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
-                    Label { text: "0x7ffe5c2a41d0" font-size: 11px color: #7a7a85 width: wrap_content height: wrap_content }
-                }
-                HLayout { width: match_parent height: 26px space: 8px v-align: center
-                    Label { text: "m_online" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
-                    Label { text: "true" font-size: 12px color: #17a673 width: wrap_content height: wrap_content }
-                }
-                HLayout { width: match_parent height: 26px space: 8px v-align: center
-                    Label { text: "m_label" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
-                    Label { text: "「主控网关 A-01」" font-size: 11px color: #e6a23c width: wrap_content height: wrap_content }
-                }
-                HLayout { width: match_parent height: 26px space: 8px v-align: center
-                    Label { text: "m_state" font-size: 12px color: #c8c8d0 width: 0 height: wrap_content weight: 1 }
-                    Label { text: "Running" font-size: 12px color: #17a673 width: wrap_content height: wrap_content }
-                }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+        Label { text: "断点" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
+        ScrollView {
+            id: "dbg_bp_slot"
+            width: match_parent
+            height: 160px
+            background-color: #252526
+            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 8px padding-right: 8px
+                Label { text: "—" font-size: 12px color: #7a7a85 width: match_parent height: wrap_content }
+            }
+        }
+    }
+
+    # ---- 中：挂起代码 + 日志 ----
+    VLayout { width: 0 height: match_parent weight: 1 space: 0
+        HLayout { width: match_parent height: 44px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: #2d2d31
+            Button { text: "" icon: "assets/image/play.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_run" }
+            Button { text: "" icon: "assets/image/stop.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_stop" }
+            Button { text: "" icon: "assets/image/redo.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_step_over" }
+            Button { text: "" icon: "assets/image/undo.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_step_in" }
+            Button { text: "↰" width: 40px height: 30px font-size: 15px color: #c8c8d0 background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_step_out" }
+            Button { text: "⟳" width: 40px height: 30px font-size: 15px color: #c8c8d0 background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_restart" }
+            Label { text: {{dbg_frame_fn}} font-size: 12px color: #4aa3ff width: 0 height: wrap_content weight: 1 }
+            Label { text: {{dbg_frame_loc}} font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+        ScrollView {
+            id: "dbg_code_slot"
+            width: match_parent
+            height: 0
+            weight: 1
+            background-color: #1e1e1e
+            VLayout { width: match_parent height: wrap_content space: 0
+                Label { text: "点 ▶ 启动会话后显示挂起源码" font-size: 12px color: #7a7a85 width: match_parent height: wrap_content padding: 12px }
+            }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+        ScrollView {
+            id: "dbg_log_slot"
+            width: match_parent
+            height: 150px
+            background-color: #181818
+            VLayout { width: match_parent height: wrap_content space: 0 padding: 10px
+                Label { text: "构建输出（会话日志）" font-size: 12px color: #8a8a95 width: match_parent height: wrap_content multiline: true }
+            }
+        }
+    }
+
+    # ---- 右：监视 + 断点条件 + 局部变量 ----
+    VLayout { width: 290px height: match_parent space: 0 background-color: #252526
+        Label { text: "表达式（监视）" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
+        Input { placeholder: "输入表达式后按回车添加（点 ✕ 移除）" height: 32px font-size: 12px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 6px margin: 8px @confirm: "dbg_watch_add" }
+        ScrollView {
+            id: "dbg_watch_slot"
+            width: match_parent
+            height: 0
+            weight: 2
+            background-color: #252526
+            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 8px padding-right: 8px
+                Label { text: "—" font-size: 12px color: #7a7a85 width: match_parent height: wrap_content }
+            }
+        }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+        Label { text: "断点条件" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
+        Input { placeholder: "index >= 10" height: 32px font-size: 12px color: #79c0ff background-color: #12141a border: 1px solid #3a4050 border-radius: 6px margin: 8px }
+        Button { text: "应用条件" width: match_parent height: 30px font-size: 12px color: #c8c8d0 background-color: #26262c border: 1px solid #33333a border-radius: 6px margin-left: 8px margin-right: 8px :hover { background-color: #2d2d31 } @click: "dbg_cond_apply" }
+        Label { text: {{dbg_hit_text}} font-size: 11.5px color: #8a8a95 width: match_parent height: wrap_content padding: 8px }
+        Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
+        Label { text: "局部变量" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: 30px padding-left: 10px v-align: center }
+        ScrollView {
+            id: "dbg_locals_slot"
+            width: match_parent
+            height: 0
+            weight: 3
+            background-color: #252526
+            VLayout { width: match_parent height: wrap_content space: 0 padding-left: 8px padding-right: 8px
+                Label { text: "会话未启动" font-size: 12px color: #7a7a85 width: match_parent height: wrap_content }
             }
         }
     }

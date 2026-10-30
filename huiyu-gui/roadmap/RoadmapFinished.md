@@ -531,7 +531,8 @@ example android 已开启）；manifest 补 INTERNET。
 
 ## M9 · DSL 可视化设计器（P2）——已交付部分
 
-> 进行中条目（画布交互/B 组余项/C3/D 组/F3–F5）见 [Roadmap.md · M9](Roadmap.md#m9--dsl-可视化设计器wysiwyg-ui-编辑器p2)。
+> 进行中条目（B1 选中框高亮余项与各 GUI 项实机确认、F6 后续登记）见
+> [Roadmap.md · M9](Roadmap.md#m9--dsl-可视化设计器wysiwyg-ui-编辑器p2)。
 > 两条核心约束贯穿全项：**往返无损**（打开→保存不劣化文件）与**元数据驱动**（工具箱/属性面板从组件体系派生，零手工同步）。
 
 **A 反解与元数据基座（已全部交付，2026-10-28，进常驻门禁）**
@@ -570,13 +571,77 @@ example android 已开启）；manifest 补 INTERNET。
   环形缓冲 5000 行、单屏 150 行 + 有新行才产快照的节流；tag/级别/关键字三重过滤（缓冲存原文，改过滤即时生效）；
   暂停 = UI 冻结跟随、采集继续，恢复一次追平；进程退出自动重连 ≤3 次并留痕；缓冲保存导出文件。
   验收 = 级别解析/过滤/节流/暂停追平单测绿 + 真机弹键盘日志实时滚动（交用户确认）。
+- **F3 一键打包→安装→启动（S2，2026-10-30 交付）**：`device/pipeline.rs` 流水线状态机
+  Idle→Build→Install→Launch（任一步可取消，异常经 Failed/Cancelled 收尾）+ 后台线程编排，
+  子进程跑 `cargo run -p huiyu-gui-build --bin cargo-hygui -- android <crate> [--orientation o]`
+  （与 `.cargo/config.toml` 的 `hygui-android` 别名同源），逐行 stdout 经帧 tick 回投「编译输出」面板、
+  `✗` 高亮错误行；产物 mtime 严格晚于流水线起点（`artifact_fresh` 防旧包误装）；
+  `INSTALL_FAILED_UPDATE_INCOMPATIBLE` 自动卸载重装；`crate_name`（构建/产物目录）与 `app_id`
+  （applicationId，卸载/monkey 拉起）分离、面板可改。接线 `workbench.rs` 的 `on_build`/`on_run`/`on_stop`
+  + `main.ui` 底部工具条。**无头门禁** = pipeline 5 测（阶段往返/新鲜度/安装分类/错误行/双壳目录取新 apk）；
+  **真机取证** = AVD `huiyu_avd` 上 `install -r`→`monkey` 拉起→`dumpsys` 见 `topResumedActivity` 为本 app。
+- **F4 截屏预览（S4，2026-10-30 交付）**：`device/screenshot.rs` 后台线程 `adb exec-out screencap -p`→
+  PNG 校验→落**唯一命名**临时 PNG（穿透框架 `Image` 以路径为键的全局解码缓存，与 F3 唯一性同理）→
+  帧 tick 取回写 `{{screenshot_path}}` 绑定 `Image.src`（`fit: contain` 等比缩显）；手动「截屏」+ ≥1s 节流
+  「轮询」开关，接 `workbench.rs` `on_shot_refresh`/`on_toggle_shot_poll` + `main.ui` 底部截屏列。
+  **无头门禁** = `take_pending` 消费式往返 1 测；**真机取证** = AVD `exec-out screencap` 产有效 PNG
+  （sig `PNG` 校验通过、画面为示例应用「示例中心」渲染）。
+- **F5 运行期内容视图门面「打开为独立顶层窗口」（设计器起点切片，2026-10-30 交付）**：
+  **core 零回归门面** = `WidgetFactory::register_content_view` + `ContentView`（`View`/`CallbackHandler`
+  全默认空实现的运行期内容视图）+ `CONTENT_VIEWS` 侧表，`create_view` 在编译期工厂未命中时回查此表，
+  `check_ui_is_window_root` 随之自动识别 `Window` 根；`global_api::register_content_view` 对外转发。
+  **designer 侧** = `on_open_preview` 取当前 `.ui` 编辑器实时文本，`ensure_window_root` 规整为 `Window` 根
+  （非 Window 则包裹），以自增唯一名登记后 `navigate_to_view` 据此**新开独立顶层窗口**只读呈现；
+  `main.ui` 预览面板头部加「独立窗口」按钮。首期不含属性写回/保存/撤销/代码生成（B/C 组范畴）。
+  **无头门禁** = core `content_view_tests` 3 测（回查构造/Window 根识别/未注册返 None）+
+  designer `ensure_window_root`/`first_effective_line` 2 测；开新窗为桌面 GUI 交互交用户实机确认，
+  已做 designer 冒烟启动无 panic 取证。
+
+**B/C/D 编辑器主线与工程闭环（已全部交付，2026-10-30，designer 全量 44 测绿）**
+
+- **B2 组件树面板**：`canvas.rs` `move_child`（走 B4 MoveChild 可撤销）+ 包裹层容器规则校验
+  （`is_wrapper_container` 读 A2 `catalog::is_container`，非法落点拒动）；designer 视图 `pages/designer.ui`
+  与工作台 `main.ui` 大纲 Tree 均声明 `draggable` + `@drop`（`on_tree_reorder`/`on_outline_reorder`），
+  点行 `@click` 选中↔画布取点反查双向联动。**无头门禁** = `move_child_reorders_and_undo_restores` /
+  `move_child_out_of_bounds_returns_false` / `wrapper_is_container`（画布 3 测）；拖拽/联动为桌面 GUI 交用户实机确认。
+- **B3 属性面板**：按 A2 `catalog` 元数据（组件专有 + 框架通用去重）为选中节点自动派生类型化表单行
+  （`build_prop_rows` + `guess_kind` 前缀标记颜色/长度/枚举/布尔/文本），点行预填当前值，编辑「属性值」后
+  `apply_prop` 实时写回 CST（`set_attr`）+ 刷新大纲/预览。**无头门禁** =
+  `build_prop_rows_marks_kinds_and_orders_by_section` / `build_prop_rows_handles_unknown_and_alias`（工作台 2 测）。
+- **B5 布局直接操纵**：`canvas.rs` `resize_by`/`move_by`（均走 B4 SetAttr 可撤销）+ `is_layout_managed`/`parent_tag`
+  区分顺序布局（改尺寸）与自由定位（改位置）；designer 视图 `MouseArea` 接 `@mousedown`/`@mousedrag`/`@mouseup`
+  （起手选中 + 阈值 2px 连续增量直操），选中态回报布局模式提示。**无头门禁** = `parse_px_literal`/
+  `resize_by_modifies_and_undo_restores`/`move_by_positions_free_child`/`layout_managed_detection`（画布 4 测）；
+  直操仅设计器视图（工作台无画布 MouseArea），拖拽手感交实机确认。
+- **C3 实时预览运行模式**：`toggle_run_mode` 翻转画布覆盖层 `canvas_pick` 的 `enabled`——编辑态拦截取点/拖拽，
+  运行态依 `MouseArea` `enabled=false` 不抢占按下的框架语义放行事件给 `preview_slot` 真实控件，实现同进程
+  「编辑即重解析重绘 + 交互态试穿」；工具条按钮 `{{run_btn_text}}` 切换。跨进程 `cargo` 重烤全链路为后续增强。
+  交互态试穿为桌面 GUI 交实机确认（已 build + 冒烟无 panic 取证）。
+- **D1 设计器载体（口径确认）**：workspace 成员 `huiyu-gui-designer` 为**纯桌面 bin**（`app_main!` 入口 →
+  `desktop_main()`），无 `[features]`、单向依赖 `huiyu-gui`（走 default 桌面 feature + tiny-skia 软渲），
+  结构上不进门面 6 平台发布 feature 矩阵；全仓无 `publish=` 门控。发布口径已写入
+  `huiyu-gui-designer/Cargo.toml` 注释块；桌面默认 feature 构建即为该载体门禁。
+- **D2 工程视图**：多文件浏览由 `project::scan_dir` 提供；`Include` 引用图新增于 `project.rs`——
+  `scan_include_srcs`（纯 char 扫描，支持 `src|file|path:"x"` 与简写 `"x"`，UTF-8 安全）+
+  `normalize_include_path`（相对**引用方所在目录**解析，与框架 `tree::include` 展开同义）+
+  `IncludeGraph`（`incoming`「正被 N 处引用」/`outgoing`「引用了哪些片段」/`incoming_count`，仅保留指向图内
+  真实文件的边、去自环）+ `include_graph_for`（按工程根缓存）。工作台 `refresh_include_refs` 据当前 `.ui`
+  填左栏「引用关系 (Include)」Tree（`main.ui`），点行复用 `click_tree_item` 跳转打开。**无头门禁** =
+  project 7 测（含非 ASCII 安全 + 入/出边/计数/坏引用/自环）。
+- **D3 最小闭环验收（里程碑底线）**：`canvas.rs` `d3_full_flow_roundtrip_is_lossless` 在真实页 `button.ui` +
+  `form.ui` 上无头走通「打开 → 改属性(B3) → 改尺寸(B5 直操等价) → 撤销全部编辑精确还原首次规范化文本 →
+  保存文本重开-重保存字节幂等 diff-free」主干（往返无损底线契约钉死为常驻门禁）；保存落盘由工作台
+  `on_menu_save`（`std::fs::write`）与 designer `save_canvas` 承担。GUI 逐步点击/示例重烤运行看变化为桌面
+  实机走查项（已冒烟启动无 panic）。**验收门禁** = designer 全量 44 测绿。
 
 ---
 
 ## M15 · 拖拽体系与类 IDEA 交互（P2）——已交付
 
 > 触发来源：用户诉求（2026-10-26）——对齐 IntelliJ IDEA 的拖拽能力（标签页拖出分屏、项目树/列表行重排、组件箱拖入画布）。
-> 交付状态：**A/B/C 三组全部交付（2026-10-29，含原「本期仅登记」的 C3）**；余下仅实机手感确认与已登记不做项，
+> 交付状态：**A/B/C 三组全部交付（2026-10-29，含原「本期仅登记」的 C3）**；**后续增强 B1 副栏起拖 /
+> B2 Tree 嵌套跨父级搬运 / B3 Table 拖列头改列序已交付（2026-10-30，见下「B 组后续增强」）**；
+> 余下仅实机手感确认与已登记不做项，
 > 进行中条目见 [Roadmap.md · M15](Roadmap.md#m15--拖拽体系与类-idea-交互p2)。
 > 分层与钩子族全表见 ReadMe §6.11.9；用户指南见 `documents/drag_drop.md`。
 
@@ -672,6 +737,16 @@ Splitter 拖动），彼此不可组合，无统一拖拽源 / 落点命中 / �
   `persistent_layer::apply_layer_drag`（`side_at`/`strip_at` 就近判定）→ `WidgetFactory::relayout_persistent_layers`
   沿用 resize 同源重排通路。面板厚度唯一权威源是停靠规格，故 `.ui` 根宽应写 `match_parent`；默认规格不变时观感逐字一致。
   验收 = `persistent_layer::tests` 5 项 + `dnd_caps_tree_tests::static_layer_dock_attr_registers_handle_and_moves_dock` 全绿。
+
+**B 组后续增强（2026-10-30 交付）**
+
+- **B1 副栏迷你标签条页起拖**：副栏页标题拖 = 副栏页序重排（`reorder_split_page`），
+  拖回主栏标签条 = 该页合回主栏（`merge_split_back`）；仅重绘不回写模型。详见 `documents/tab.md`。
+- **B2 Tree 嵌套节点拖入另一节点改父子（一期）**：非根节点拖放按落点三分区
+  Before/Into/After 跨父级搬运（`move_node`），含防成环校验与同父级路径校正；结构变化 `Restructured`
+  **不回写嵌套模型**，持久化交应用侧 `@drop`。详见 `documents/tree.md`。（根源仍沿用行插入根重排 + 回写不变）
+- **B3 Table 拖列头改列序（前半）**：表头列拖动 = 可滚组（`FixedColumn::None`）内改列序，
+  锁定列不参与，行数据不动；`Restructured` 不回写模型。详见 `documents/table.md`。
 
 **验收**：A 组以事件时序/命中单测 + 既有拖拽组件全量回归门禁为准；B/C 组以设计器与示例工程实机操作可用性为准
 （交用户确认）；B1 完成即本里程碑核心验收线（「类 IDEA 标签分屏」对外可用）。

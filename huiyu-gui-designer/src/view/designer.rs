@@ -6,6 +6,7 @@
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::component::widget::common::MessageType;
 use huiyu_gui::core::component::widget::mouse_area::MouseArea;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::common::{value, Value};
@@ -19,6 +20,102 @@ fn parse_xy(event: &Event) -> Option<(f32, f32)> {
     let s = event.text();
     let (a, b) = s.split_once(',')?;
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+// ===== 原型 page-design 工具条/对话框的纯逻辑件（可无头验证）=====
+
+/// 画布缩放界与步进（对齐原型 `setZoom`：`Math.min(200, Math.max(50, zoom+d))`）。
+const ZOOM_MIN: usize = 50;
+const ZOOM_MAX: usize = 200;
+const ZOOM_STEP: i32 = 10;
+
+/// 开关按钮点亮/未点亮底色（与工作台输出页签同一套色板）。
+const SWITCH_BG_ON: &str = "#223a55";
+const SWITCH_BG_OFF: &str = "#1e1e1e";
+
+/// 页面预设（原型 openPageSettings 的画布选选项）。
+const PAGE_PRESETS: [&str; 4] = [
+    "桌面 1280 × 800",
+    "桌面 1920 × 1080",
+    "平板 1024 × 768",
+    "手机 390 × 844",
+];
+
+/// 信号候选：展示名 与 对应的 DSL 事件属性名（选中后真实写回画布节点）。
+const SIGNAL_LABELS: [&str; 3] = [
+    "activated(int index) → @click",
+    "textChanged(String) → @change",
+    "highlighted(int index) → @select",
+];
+const SIGNAL_ATTRS: [&str; 3] = ["@click", "@change", "@select"];
+
+/// 接收者候选（说明性档位，随连接文本回报；真正确认的对象是本视图持有的画布节点）。
+const RECEIVERS: [&str; 3] = ["SettingsPage（本视图）", "mainWindow（宿主窗口）", "DeviceModel（Rust 侧）"];
+
+/// 槽候选：均为 DesignerView 的真实回调，连接后在「运行预览」下可真的触发。
+const SLOTS: [&str; 3] = ["refresh_preview", "save_canvas", "clear_canvas"];
+
+/// 对齐辅助线的吸附步长（文档单位 px，同原型「网格 8px」）。
+const GUIDE_PX: f32 = 8.0;
+
+/// 「页面设置」草稿区说明（如实交代三项改动的真实作用域）。
+const PS_HINT: &str = "草稿态：点「确定」才应用到画布，取消/关闭即丢弃。\n缩放只重写给入预览的片段 px，保存 .ui 仍是文档原尺寸；网格为工具条点亮项，辅助线会真的按 8px 吸附拖拽。";
+
+/// 「信号与槽」浮层说明。
+const SF_HINT: &str = "「确定」把所选事件属性写回画布选中节点（走 B4，可撤销）并重建预览；\n候选按通用事件列出，写入组件不支持的事件时仅作为 DSL 文本保留，预览不响应。";
+
+/// 缩放步进：按 `delta` 增减并夹在 50~200。
+fn zoom_next(current: usize, delta: i32) -> usize {
+    ((current as i32 + delta).clamp(ZOOM_MIN as i32, ZOOM_MAX as i32)) as usize
+}
+
+/// 缩放标签文本（`100%`）。
+fn zoom_label(zoom: usize) -> String {
+    format!("{zoom}%")
+}
+
+/// 工具条开关文案：点亮用 `●`、未点亮用空框（同原型 `◻/╫` 语义）。
+fn toggle_text(on: bool, name: &str) -> String {
+    format!("{} {}", if on { "●" } else { "◻" }, name)
+}
+
+/// 开关底色。
+fn switch_bg(on: bool) -> &'static str {
+    if on { SWITCH_BG_ON } else { SWITCH_BG_OFF }
+}
+
+/// 对话框内勾选项文案（页面设置的网格/辅助线）。
+fn check_text(on: bool, name: &str) -> String {
+    format!("[{}] {}", if on { "✓" } else { " " }, name)
+}
+
+/// 循环选项按钮文案：`当前项（i/n）`，提示可点击切换。
+fn cycle_label(items: &[&str], index: usize) -> String {
+    let n = items.len().max(1);
+    let i = index % n;
+    format!("{}（{}/{n}）", items[i], i + 1)
+}
+
+/// 循环下一项索引。
+fn cycle_next(index: usize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (index + 1) % len
+}
+
+/// **对齐辅助线**：开启时把拖拽增量吸附到 `grid` 的整数倍（可为负增量）；关闭时原样返回。
+/// `grid <= 0` 视为未配置，同样不吸附。
+fn snap_delta(delta: f32, grid: f32) -> f32 {
+    if grid <= 0.0 {
+        return delta;
+    }
+    (delta / grid).round() * grid
+}
+
+/// 从 `activated(int index) → @click` 形式的候选名里取信号方法名（供 toast 回显，同原型文案）。
+fn signal_signature(label: &str) -> &str {
+    label.split('（').next().unwrap_or(label).split('(').next().unwrap_or(label).trim()
 }
 
 /// 设计模式视图模型（画布编辑）。
@@ -58,6 +155,44 @@ pub struct DesignerView {
     pub run_mode: bool,
     /// 运行预览按钮文案（`{{run_btn_text}}`，随模式切换）。
     pub run_btn_text: String,
+
+    // ===== 画布视图态：缩放 + 网格/辅助线开关（原型 page-design 工具条）=====
+    /// 预览缩放百分比（50~200）：只重写给入 `preview_slot` 的片段 px，**不回写文档/CST**。
+    pub zoom: usize,
+    /// 缩放标签（`{{zoom_text}}`）
+    pub zoom_text: String,
+    /// 网格 8px 开关（视图态：点亮与页面设置联动）
+    pub grid_on: bool,
+    pub grid_text: String,
+    pub grid_bg: String,
+    /// 对齐辅助线开关（原型：拖动控件时生效）
+    pub guide_on: bool,
+    pub guide_text: String,
+    pub guide_bg: String,
+    /// 当前画布预设（`{{page_size_text}}`徽章文本 + 索引）
+    pub page_size_text: String,
+    pub page_preset: usize,
+
+    // ===== 页面设置对话框草稿态（点「确定」才落到上面的视图态）=====
+    pub ps_preset: usize,
+    pub ps_preset_text: String,
+    pub ps_zoom: usize,
+    pub ps_zoom_text: String,
+    pub ps_grid_on: bool,
+    pub ps_grid_text: String,
+    pub ps_guide_on: bool,
+    pub ps_guide_text: String,
+    pub ps_hint: String,
+
+    // ===== 信号与槽浮层草稿态 =====
+    pub sf_signal: usize,
+    pub sf_signal_text: String,
+    pub sf_receiver: usize,
+    pub sf_receiver_text: String,
+    pub sf_slot: usize,
+    pub sf_slot_text: String,
+    pub sf_target_text: String,
+    pub sf_hint: String,
 }
 
 impl DesignerView {
@@ -82,8 +217,18 @@ impl DesignerView {
         } else {
             self.prop_desc = format!("{}\n—— {}", self.canvas.describe(&self.selected_path), self.layout_mode_hint(&self.selected_path));
         }
-        let fragment = self.canvas.preview_fragment();
+        let fragment = self.canvas.preview_fragment_at(self.zoom);
         global_api::get_instance().update_region("preview_slot", &fragment);
+    }
+
+    /// 缩放倍率（`zoom/100`）；异常值（0）回退为 1.0，供拖拽增量反算。
+    fn zoom_factor(&self) -> f32 {
+        let f = self.zoom as f32 / 100.0;
+        if f <= 0.0 {
+            1.0
+        } else {
+            f
+        }
     }
 
     /// **B1 取点内核**：把覆盖层（`MouseArea`）局部坐标平移进片段布局坐标系（加回竖直滚动偏移），
@@ -99,7 +244,7 @@ impl DesignerView {
         global_api::with_scrollview_by_id("preview_slot", |sv| {
             scroll_y = sv.scroll_offset;
         });
-        let (layouts, map) = self.canvas.pick_geometry(vp.0 as u32, vp.1 as u32);
+        let (layouts, map) = self.canvas.pick_geometry_at(vp.0 as u32, vp.1 as u32, self.zoom);
         self.canvas.hit_select(&map, &layouts, lx, ly + scroll_y)
     }
 
@@ -114,8 +259,9 @@ impl DesignerView {
 
     /// **B5 直操基准**：在当前预览布局树中按 ui 路径定位节点，返回其渲染几何 `(x, y, width, height)`。
     /// `layouts[0]` 为包裹层，其子对应顶层 ui 段；路径失效则回退到最近可达节点。
+    /// 几何取自**缩放后**的片段（与画布像素一致），故用作直操失败时的兜底基准时需除掉缩放倍率。
     fn node_bounds(&self, ui_path: &str, vp: (f32, f32)) -> (f32, f32, f32, f32) {
-        let (layouts, _map) = self.canvas.pick_geometry(vp.0 as u32, vp.1 as u32);
+        let (layouts, _map) = self.canvas.pick_geometry_at(vp.0 as u32, vp.1 as u32, self.zoom);
         let mut cur = match layouts.first() {
             Some(l) => l,
             None => return (0.0, 0.0, 0.0, 0.0),
@@ -138,6 +284,47 @@ impl DesignerView {
             format!("自由定位(父:{}) · 拖动=改位置，边缘拖=改尺寸", parent)
         }
     }
+
+    /// 应用缩放：只重写给入 `preview_slot` 的片段 px 并重建预览，**不回写文档/CST**（同原型 `setZoom`）。
+    fn apply_zoom(&mut self, zoom: usize) {
+        if zoom == self.zoom {
+            return;
+        }
+        self.zoom = zoom;
+        self.zoom_text = zoom_label(zoom);
+        self.rebuild_design();
+    }
+
+    /// 把当前视图态灌入「页面设置」草稿（打开对话框时调用；点「确定」才落地，取消即丢弃）。
+    fn ps_sync_draft(&mut self) {
+        self.ps_preset = self.page_preset;
+        self.ps_preset_text = cycle_label(&PAGE_PRESETS, self.ps_preset);
+        self.ps_zoom = self.zoom;
+        self.ps_zoom_text = zoom_label(self.ps_zoom);
+        self.ps_grid_on = self.grid_on;
+        self.ps_grid_text = check_text(self.ps_grid_on, "显示网格 8px");
+        self.ps_guide_on = self.guide_on;
+        self.ps_guide_text = check_text(self.ps_guide_on, "显示对齐辅助线");
+        self.ps_hint = PS_HINT.to_string();
+    }
+
+    /// 把当前选中节点与三档选项灌入「信号与槽」草稿。
+    fn sf_sync_draft(&mut self) {
+        self.sf_signal_text = cycle_label(&SIGNAL_LABELS, self.sf_signal);
+        self.sf_receiver_text = cycle_label(&RECEIVERS, self.sf_receiver);
+        self.sf_slot_text = cycle_label(&SLOTS, self.sf_slot);
+        self.sf_target_text = if self.has_target() {
+            format!("发送者：{}（路径 {}）", self.canvas.tag_at(&self.selected_path), self.selected_path)
+        } else {
+            "发送者：（未选中组件）\n请先在画布点选，或在右侧对象树选中一个组件。".to_string()
+        };
+        self.sf_hint = SF_HINT.to_string();
+    }
+
+    /// 是否存在有效的画布选中节点（信号连接的发送者前提）。
+    fn has_target(&self) -> bool {
+        !self.selected_path.is_empty() && self.canvas.node_exists(&self.selected_path)
+    }
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -158,10 +345,28 @@ impl DesignerView {
         self.status = "设计模式：编辑画布，实时预览在中间区域。".to_string();
         self.run_mode = false;
         self.run_btn_text = "▶ 运行预览".to_string();
+        // 工具条视图态：默认 100% / 开关全关 / 首个画布预设（对齐原型 page-design）。
+        self.zoom = 100;
+        self.zoom_text = zoom_label(self.zoom);
+        self.grid_on = false;
+        self.grid_text = toggle_text(self.grid_on, "网格 8px");
+        self.grid_bg = switch_bg(self.grid_on).to_string();
+        self.guide_on = false;
+        self.guide_text = toggle_text(self.guide_on, "对齐辅助线");
+        self.guide_bg = switch_bg(self.guide_on).to_string();
+        self.page_preset = 0;
+        self.page_size_text = PAGE_PRESETS[0].to_string();
+        // 两个浮层的草稿字段先播种一遍，避免首次打开前绑定到空文本。
+        self.ps_sync_draft();
+        self.sf_sync_draft();
         self.init_running = true;
     }
 
     /// 首帧 tick：视图与 preview_slot 已构建，注入初始预览后停帧。
+    ///
+    /// 必须带 `#[callback]`：`@triggered` 由 DSL 里的名字经宏生成的分发表调用，
+    /// 未标注的普通方法不入库（表现为运行期每帧 `Unhandled callback: on_init_tick`）。
+    #[callback]
     async fn on_init_tick(&mut self) {
         if self.init_running {
             self.rebuild_design();
@@ -375,24 +580,37 @@ impl DesignerView {
             Some(p) => p,
             None => return,
         };
-        let dx = lx - self.drag_start_x;
-        let dy = ly - self.drag_start_y;
+        // 预览按 zoom 放大过，屏幕位移需反算回文档单位才等于 DSL 里的 px 增量。
+        let factor = self.zoom_factor();
+        let mut dx = (lx - self.drag_start_x) / factor;
+        let mut dy = (ly - self.drag_start_y) / factor;
         if dx.abs() < 2.0 && dy.abs() < 2.0 {
             return;
         }
+        // 对齐辅助线：开启时增量吸附到 8px 栅格；吸附为 0 则保留起点，等位移攒够一格再动。
+        if self.guide_on {
+            dx = snap_delta(dx, GUIDE_PX);
+            dy = snap_delta(dy, GUIDE_PX);
+            if dx == 0.0 && dy == 0.0 {
+                return;
+            }
+        }
         self.drag_start_x = lx;
         self.drag_start_y = ly;
+        let snap_note = if self.guide_on { " · 8px 吸附" } else { "" };
         let vp = self.canvas_viewport();
+        // 兜底基准取自**缩放后**的几何，除掉倍率才与文档 px 同基准。
         let (nx, ny, nw, nh) = self.node_bounds(&self.selected_path, vp);
+        let (nx, ny, nw, nh) = (nx / factor, ny / factor, nw / factor, nh / factor);
         if self.canvas.is_layout_managed(&self.selected_path) {
             // 顺序布局：拖动改尺寸（x/y 由布局算法决定，设之无效）。
             let w = self.canvas.resize_by(&self.selected_path, "width", dx, nw).unwrap_or(0);
             let h = self.canvas.resize_by(&self.selected_path, "height", dy, nh).unwrap_or(0);
-            self.status = format!("改尺寸：{} × {}px（顺序布局，改序用大纲）", w, h);
+            self.status = format!("改尺寸：{} × {}px（顺序布局，改序用大纲）{}", w, h, snap_note);
         } else {
             // 自由定位：拖动改位置。
             let (x, y) = self.canvas.move_by(&self.selected_path, dx, dy, nx, ny).unwrap_or((0, 0));
-            self.status = format!("改位置：({}, {})px（自由布局）", x, y);
+            self.status = format!("改位置：({}, {})px（自由布局）{}", x, y, snap_note);
         }
         self.rebuild_design();
     }
@@ -404,12 +622,13 @@ impl DesignerView {
             self.drag_active = false;
             if !self.selected_path.is_empty() && self.canvas.node_exists(&self.selected_path) {
                 let vp = self.canvas_viewport();
-                let (_x, _y, w, h) = self.node_bounds(&self.selected_path, vp);
+                let factor = self.zoom_factor();
+                let (_nx, _ny, nw, nh) = self.node_bounds(&self.selected_path, vp);
                 self.status = format!(
                     "操纵完成：{} {}×{}px · {}",
                     self.canvas.tag_at(&self.selected_path),
-                    w as u32,
-                    h as u32,
+                    (nw / factor) as u32,
+                    (nh / factor) as u32,
                     self.layout_mode_hint(&self.selected_path)
                 );
             }
@@ -510,5 +729,294 @@ impl DesignerView {
             self.run_btn_text = "▶ 运行预览".to_string();
             self.status = "编辑模式：画布取点/拖拽直操已恢复。".to_string();
         }
+    }
+
+    // ===== 原型工具条：画布缩放（50% ~ 200%，步进 10%）=====
+
+    /// `＋` 放大：越过上界即原地不动并回报（同原型 `setZoom` 的夹界）。
+    #[callback]
+    async fn zoom_in(&mut self) {
+        let next = zoom_next(self.zoom, ZOOM_STEP);
+        if next == self.zoom {
+            self.status = format!("已达最大缩放 {}，画布不再放大", zoom_label(ZOOM_MAX));
+            return;
+        }
+        self.apply_zoom(next);
+        self.status = format!("画布缩放：{}（仅预览，落盘尺寸不变）", self.zoom_text);
+    }
+
+    /// `−` 缩小。
+    #[callback]
+    async fn zoom_out(&mut self) {
+        let next = zoom_next(self.zoom, -ZOOM_STEP);
+        if next == self.zoom {
+            self.status = format!("已达最小缩放 {}，画布不再缩小", zoom_label(ZOOM_MIN));
+            return;
+        }
+        self.apply_zoom(next);
+        self.status = format!("画布缩放：{}（仅预览，落盘尺寸不变）", self.zoom_text);
+    }
+
+    /// 重置缩放为 100%（菜单项；对应原型 `↺ 重置`）。
+    #[callback]
+    async fn zoom_reset(&mut self) {
+        self.apply_zoom(100);
+        self.status = "画布缩放已重置为 100%".to_string();
+        global_api::notification("画布缩放", "缩放已重置为 100%", MessageType::Success, 1800);
+    }
+
+    // ===== 原型工具条：网格 / 对齐辅助线 =====
+
+    /// 网格 8px 开关：点亮工具条按钮并与「页面设置」联动。
+    /// 如实回报：画布底纹需框架提供网格绘制层（向 preview_slot 叠加覆盖层会抢占取点），当前未叠加。
+    #[callback]
+    async fn toggle_grid(&mut self) {
+        self.grid_on = !self.grid_on;
+        self.grid_text = toggle_text(self.grid_on, "网格 8px");
+        self.grid_bg = switch_bg(self.grid_on).to_string();
+        let state = if self.grid_on { "已开启" } else { "已关闭" };
+        self.status = format!("网格 8px {state}（工具条点亮 + 页面设置联动；画布底纹待框架网格层，未叠加）");
+        global_api::notification(
+            "画布网格",
+            &format!("网格 8px {state}"),
+            if self.grid_on { MessageType::Success } else { MessageType::Info },
+            1800,
+        );
+    }
+
+    /// 对齐辅助线开关：开启后**真的**把拖拽增量吸附到 8px 栅格（在 `on_canvas_drag` 生效）。
+    #[callback]
+    async fn toggle_guide(&mut self) {
+        self.guide_on = !self.guide_on;
+        self.guide_text = toggle_text(self.guide_on, "对齐辅助线");
+        self.guide_bg = switch_bg(self.guide_on).to_string();
+        let (state, act) = if self.guide_on { ("已显示", "拖动/改尺寸按 8px 吸附") } else { ("已隐藏", "拖动按像素自由增量") };
+        self.status = format!("对齐辅助线 {state}（拖动控件时{act}）");
+        global_api::notification(
+            "对齐辅助线",
+            &format!("对齐辅助线{state}，{act}", state = state, act = act),
+            if self.guide_on { MessageType::Success } else { MessageType::Info },
+            2000,
+        );
+    }
+
+    // ===== 页面设置（原型 openPageSettings：草稿态 Dialog，确定才落地）=====
+
+    /// 打开「页面设置」：先把当前视图态灌入草稿，再弹模态框（本视图唯一 Dialog）。
+    #[callback]
+    async fn open_page_settings(&mut self) {
+        self.ps_sync_draft();
+        global_api::show_dialog_by_ui_name("ui/designer");
+        self.status = "页面设置：已按当前画布状态载入草稿。".to_string();
+    }
+
+    /// 草稿：循环切换画布预设。
+    #[callback]
+    async fn ps_cycle_preset(&mut self) {
+        self.ps_preset = cycle_next(self.ps_preset, PAGE_PRESETS.len());
+        self.ps_preset_text = cycle_label(&PAGE_PRESETS, self.ps_preset);
+    }
+
+    /// 草稿：放大缩放。
+    #[callback]
+    async fn ps_zoom_in(&mut self) {
+        let next = zoom_next(self.ps_zoom, ZOOM_STEP);
+        if next == self.ps_zoom {
+            self.ps_hint = format!("草稿缩放已达上限 {}（点「确定」才会应用到画布）", zoom_label(ZOOM_MAX));
+            return;
+        }
+        self.ps_zoom = next;
+        self.ps_zoom_text = zoom_label(next);
+    }
+
+    /// 草稿：缩小缩放。
+    #[callback]
+    async fn ps_zoom_out(&mut self) {
+        let next = zoom_next(self.ps_zoom, -ZOOM_STEP);
+        if next == self.ps_zoom {
+            self.ps_hint = format!("草稿缩放已达下限 {}（点「确定」才会应用到画布）", zoom_label(ZOOM_MIN));
+            return;
+        }
+        self.ps_zoom = next;
+        self.ps_zoom_text = zoom_label(next);
+    }
+
+    /// 草稿：切换网格勾选。
+    #[callback]
+    async fn ps_toggle_grid(&mut self) {
+        self.ps_grid_on = !self.ps_grid_on;
+        self.ps_grid_text = check_text(self.ps_grid_on, "显示网格 8px");
+    }
+
+    /// 草稿：切换辅助线勾选。
+    #[callback]
+    async fn ps_toggle_guide(&mut self) {
+        self.ps_guide_on = !self.ps_guide_on;
+        self.ps_guide_text = check_text(self.ps_guide_on, "显示对齐辅助线");
+    }
+
+    /// 确定：草稿落地为视图态（缩放变化时重建预览），Dialog 自身已收起。
+    #[callback]
+    async fn page_settings_ok(&mut self) {
+        self.page_preset = self.ps_preset;
+        self.page_size_text = PAGE_PRESETS[self.page_preset % PAGE_PRESETS.len()].to_string();
+        self.grid_on = self.ps_grid_on;
+        self.grid_text = toggle_text(self.grid_on, "网格 8px");
+        self.grid_bg = switch_bg(self.grid_on).to_string();
+        self.guide_on = self.ps_guide_on;
+        self.guide_text = toggle_text(self.guide_on, "对齐辅助线");
+        self.guide_bg = switch_bg(self.guide_on).to_string();
+        // apply_zoom 自带「未变则不动」，缩放真变时连带重建预览（重写给入 preview_slot 的片段）。
+        self.apply_zoom(self.ps_zoom);
+        self.status = format!(
+            "页面设置已应用：{} · {} · 网格{} · 辅助线{}",
+            self.page_size_text,
+            self.zoom_text,
+            if self.grid_on { "开" } else { "关" },
+            if self.guide_on { "开" } else { "关" }
+        );
+        global_api::notification("页面设置", "页面设置已保存", MessageType::Success, 2000);
+    }
+
+    /// 取消/关闭：丢弃草稿，视图态保持原状。
+    #[callback]
+    async fn page_settings_no(&mut self) {
+        self.status = "已取消页面设置，画布保持原状（草稿已丢弃）".to_string();
+        global_api::notification("页面设置", "已取消，未改动画布", MessageType::Info, 1600);
+    }
+
+    // ===== 信号与槽（原型 openSignalsDialog：FloatLayout 浮层，按 name 显隐）=====
+
+    /// 打开「信号与槽」：刷新草稿（含当前选中节点作为发送者）后显式浮层。
+    #[callback]
+    async fn open_signals(&mut self) {
+        self.sf_sync_draft();
+        global_api::show_float_layout_by_name("fl_signals");
+        if self.has_target() {
+            self.status = format!("待连接：{} → 选定槽（点选项按钮循环切换）", self.selected_path);
+        } else {
+            self.status = "信号与槽：未选中发送者，先在画布点选一个组件。".to_string();
+            global_api::notification("信号与槽", "未选中组件：先在画布点选一个组件再确定连接", MessageType::Warning, 2400);
+        }
+    }
+
+    /// 草稿：循环切换信号（决定写回的事件属性）。
+    #[callback]
+    async fn sf_cycle_signal(&mut self) {
+        self.sf_signal = cycle_next(self.sf_signal, SIGNAL_LABELS.len());
+        self.sf_signal_text = cycle_label(&SIGNAL_LABELS, self.sf_signal);
+    }
+
+    /// 草稿：循环切换接收者。
+    #[callback]
+    async fn sf_cycle_receiver(&mut self) {
+        self.sf_receiver = cycle_next(self.sf_receiver, RECEIVERS.len());
+        self.sf_receiver_text = cycle_label(&RECEIVERS, self.sf_receiver);
+    }
+
+    /// 草稿：循环切换槽（本视图真实回调名）。
+    #[callback]
+    async fn sf_cycle_slot(&mut self) {
+        self.sf_slot = cycle_next(self.sf_slot, SLOTS.len());
+        self.sf_slot_text = cycle_label(&SLOTS, self.sf_slot);
+    }
+
+    /// 确定连接：把 `@事件 → "槽名"` 真实写回画布选中节点（走 B4 可撤销）并重建预览。
+    #[callback]
+    async fn signals_ok(&mut self) {
+        if !self.has_target() {
+            self.status = "信号连接未创建：未选中发送者组件".to_string();
+            global_api::notification("信号与槽", "先在画布选中一个组件再建立信号连接", MessageType::Warning, 2400);
+            return;
+        }
+        let attr = SIGNAL_ATTRS[self.sf_signal % SIGNAL_ATTRS.len()];
+        let slot = SLOTS[self.sf_slot % SLOTS.len()];
+        let sig = signal_signature(SIGNAL_LABELS[self.sf_signal % SIGNAL_LABELS.len()]).to_string();
+        let tag = self.canvas.tag_at(&self.selected_path);
+        let receiver = RECEIVERS[self.sf_receiver % RECEIVERS.len()].to_string();
+        if !self.canvas.set_attr(&self.selected_path, attr, &format!("\"{slot}\"")) {
+            self.status = "信号连接失败：选中节点已失效".to_string();
+            global_api::notification("信号与槽", "写入失败：选中节点已失效", MessageType::Error, 2200);
+            return;
+        }
+        self.rebuild_design();
+        global_api::hide_float_layout_by_name("fl_signals");
+        self.status = format!("已连接 {tag}.{attr} → {slot}()（接收者：{}，可撤销）", receiver);
+        global_api::notification(
+            "信号与槽",
+            &format!("信号连接已创建：{sig} → {slot}()"),
+            MessageType::Success,
+            2400,
+        );
+    }
+
+    /// 取消：仅收起浮层，不改画布。
+    #[callback]
+    async fn signals_no(&mut self) {
+        global_api::hide_float_layout_by_name("fl_signals");
+        self.status = "已取消信号连接编辑（画布未改动）".to_string();
+        global_api::notification("信号与槽", "已取消，画布未改动", MessageType::Info, 1600);
+    }
+}
+
+// ==================== 无头单测（工具条/对话框纯逻辑） ====================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_clamped_to_prototype_bounds() {
+        // 步进 10，上界 200 / 下界 50 越界夹住不动（同原型 setZoom）。
+        assert_eq!(zoom_next(100, ZOOM_STEP), 110);
+        assert_eq!(zoom_next(100, -ZOOM_STEP), 90);
+        assert_eq!(zoom_next(190, ZOOM_STEP), 200);
+        assert_eq!(zoom_next(200, ZOOM_STEP), 200);
+        assert_eq!(zoom_next(60, -ZOOM_STEP), 50);
+        assert_eq!(zoom_next(50, -ZOOM_STEP), 50);
+        assert_eq!(zoom_next(20, ZOOM_STEP), 50);
+        assert_eq!(zoom_label(zoom_next(200, ZOOM_STEP)), "200%");
+    }
+
+    #[test]
+    fn toggle_and_switch_label_formatting() {
+        assert_eq!(toggle_text(true, "网格 8px"), "● 网格 8px");
+        assert_eq!(toggle_text(false, "对齐辅助线"), "◻ 对齐辅助线");
+        assert_eq!(switch_bg(true), SWITCH_BG_ON);
+        assert_eq!(switch_bg(false), SWITCH_BG_OFF);
+        assert_eq!(check_text(true, "显示网格 8px"), "[✓] 显示网格 8px");
+        assert_eq!(check_text(false, "显示网格 8px"), "[ ] 显示网格 8px");
+    }
+
+    #[test]
+    fn cycle_wraps_and_numbers_from_one() {
+        assert_eq!(cycle_next(0, 3), 1);
+        assert_eq!(cycle_next(2, 3), 0);
+        assert_eq!(cycle_next(5, 0), 0);
+        assert_eq!(cycle_label(&PAGE_PRESETS, 0), "桌面 1280 × 800（1/4）");
+        assert_eq!(cycle_label(&PAGE_PRESETS, 4), "桌面 1280 × 800（1/4）");
+        assert_eq!(cycle_label(&SLOTS, 2), "clear_canvas（3/3）");
+    }
+
+    #[test]
+    fn signal_signature_keeps_method_name() {
+        // 只取方法名（原型 toast 文案形如 `activated → onXxx()`）
+        assert_eq!(signal_signature(SIGNAL_LABELS[0]), "activated");
+        assert_eq!(signal_signature(SIGNAL_LABELS[1]), "textChanged");
+        assert_eq!(signal_signature(SIGNAL_LABELS[2]), "highlighted");
+        // 写回 DSL 的事件属性与候选序一一对应
+        assert_eq!(SIGNAL_ATTRS[0], "@click");
+        assert_eq!(SIGNAL_ATTRS.len(), SIGNAL_LABELS.len());
+    }
+
+    #[test]
+    fn snap_delta_rounds_to_grid_and_passes_when_off() {
+        // 未吸附（辅助线关）：原量传递
+        assert_eq!(snap_delta(13.0, 0.0), 13.0);
+        // 吸附到 8px：就近取格，正负对称
+        assert_eq!(snap_delta(13.0, GUIDE_PX), 16.0);
+        assert_eq!(snap_delta(11.0, GUIDE_PX), 8.0);
+        assert_eq!(snap_delta(3.9, GUIDE_PX), 0.0);
+        assert_eq!(snap_delta(-13.0, GUIDE_PX), -16.0);
     }
 }
