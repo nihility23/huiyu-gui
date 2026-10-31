@@ -1,0 +1,220 @@
+# M22 自定义组件示例：两条通道同屏对比。
+# - A 通道（DSL 声明式）：下方顶层 `Component { name: "ScoreCard" ... }` 块即「组件模板」——
+#   解析期被提取注册并从布局摘除，使用处直接写 `ScoreCard { ... }`，布局前展开为内置子树克隆。
+#   形参=title/score/accent（声明即默认）；使用处 `score: {{score}}` 为运行期绑定实参，整体插值
+#   透传回 Interpolation，由 View 字段 score 驱动（见 view/custom_component.rs）。
+# - B 通道（源码实现式）：`Gauge { ... }` 是应用侧 Rust 组件（Widget + CustomWidget 标记 trait），
+#   工厂在 lib.rs configure() 里经 register_custom_widget("Gauge", ...) 注册；`value: {{score}}`
+#   走运行期绑定重放到 Gauge::set_attr。实现与门禁测试见 view/custom_component.rs。
+# - B 通道第二例 `WaterRipple { ... }`（水波纹进度球）：除静态属性外还覆写了 Widget::tick
+#   向框架申领 ~30fps 逐帧节拍，故水面能自行流动（不改 core 任何 match 臂）；属性名对齐
+#   设计器属性面板九栏：进度/形状/水波的密度/背景颜色/水的高度/边框宽度/字体颜色/边框颜色/未填充颜色。
+# - B4①/B4③ · 自定义组件**自身**的鼠标协议：下面 Gauge 实例自己写了 `@click` 与
+#   `:hover`/`:pressed` 伪类块——组件侧覆写 is_interactive 能力位 + 三个通用钩子后，
+#   按下即以本组件 id 派发 @click 回投到 gauge_clicked，伪类色由工厂经 get_pseudo_color 自读
+#   （框架不做通用兜底，与静态属性一个口径）。第四列把同类组件放进 ScrollView，验证容器内
+#   命中由容器代转、滚动与点击互不吞掉（A5）。
+# 根为 VLayout（非 Window），原地进入/返回。
+
+# ===== A 通道 · 组件模板定义（顶层，可放 .ui 任意位置，定义与使用不分先后） =====
+Component {
+    name: "ScoreCard"
+    title: "总分"
+    score: 0
+    accent: #409EFF
+
+    VLayout {
+        width: match_parent
+        height: wrap_content
+        space: 6px
+        padding: 14px
+        background-color: #ffffff
+        border: 1px solid #dcdfe6
+        border-radius: 10px
+
+        Label { text: {{title}} font-size: 15px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+        Label { text: {{score}} font-size: 26px font-weight: bold color: {{accent}} width: match_parent height: wrap_content }
+        # 伪类内的形参同样被替换：:hover 背景色跟随 accent 形参实参
+        Button { text: "悬停看形参色" width: wrap_content height: 30px font-size: 12px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: {{accent}} } }
+    }
+}
+
+# ===== 页面主体 =====
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # —— 顶部栏 ——
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "自定义组件 · A 通道（DSL 模板） vs B 通道（Rust 源码 · 含逐帧流动的水波纹）" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # —— 控制条：驱动模型字段 score / shape / speed（三个通道共用同一数据源） ——
+    HLayout {
+        width: match_parent
+        height: 52px
+        space: 10px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "模型字段 score：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Button { text: "−10" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "score_down" }
+        Button { text: "+10" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "score_up" }
+        Button { text: "重置" width: 72px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "score_reset" }
+        Label { text: `score = {{score}}` font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        Label { text: "水波纹：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        # 下两个按钮验证「非数值属性」与「动画开关」也能经 set_attr 运行期重放
+        Button { text: "形状：圆/方" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "toggle_shape" }
+        Button { text: "波动：开/关" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "toggle_wave" }
+        Label { text: `shape = {{shape}}  speed = {{speed}}` font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        Label { text: "｜点任意 Gauge 自身：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Label { text: `gauge_clicks = {{gauge_clicks}}` font-size: 13px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # —— 演示区：四列（A 通道 / B 通道 Gauge / B 通道 WaterRipple / A5 滚动容器内的 Gauge） ——
+    HLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 20px
+        padding: 24px
+
+        # —— 左列：A 通道 ScoreCard 两个实例 ——
+        VLayout {
+            width: 0
+            height: match_parent
+            weight: 1
+            space: 12px
+            Label { text: "A 通道 · DSL Component 模板（展开为内置子树）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+
+            # 实例 1：传形参实参；score 用运行期绑定（整值插值透传，随模型刷新）
+            ScoreCard { width: match_parent height: wrap_content title: "动态分数" score: {{score}} accent: #E6A23C }
+
+            # 实例 2：全用默认形参（D4 声明即默认）；同一模板两次实例化 id 互不相交
+            ScoreCard { width: match_parent height: wrap_content }
+
+            Label { text: "同一定义块两实例并存；实例 1 的数字随按钮实时变化（绑定透传），实例 2 保持默认 0。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        }
+
+        # —— 右列：B 通道 Gauge 两个实例 ——
+        VLayout {
+            width: 0
+            height: match_parent
+            weight: 1
+            space: 12px
+            Label { text: "B 通道 · Rust 源码组件（工厂注册，自读属性）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+
+            # 实例 1：value 走运行期绑定 → 框架重放到 Gauge::set_attr("value", ...)
+            # 自身还声明了 :hover / :pressed 伪类与 @click（B4①/B4③）——悬停变浅、按下变橙、
+            # 按下即让右上角 gauge_clicks +1；伪类色由工厂自读，无声明则回退 color
+            Gauge { width: match_parent height: 84px value: {{score}} max: 100 color: #67C23A :hover { background-color: #85ce61 } :pressed { background-color: #E6A23C } @click: "gauge_clicked" }
+
+            # 实例 2：静态属性，由工厂经 get_attr_float/get_attr_color 自读；只挂 @click 不挂伪类
+            Gauge { width: match_parent height: 84px value: 66 max: 100 color: #F56C6C @click: "gauge_clicked" }
+
+            Label { text: "A 列与 B 列第一行都随模型字段 score 联动——A 靠形参插值透传，B 靠 set_attr 绑定重放。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        }
+
+        # —— 第三列：B 通道 WaterRipple（水波纹进度球，自绘 + 逐帧流动） ——
+        VLayout {
+            width: 0
+            height: match_parent
+            weight: 1
+            space: 12px
+            Label { text: "B 通道 · 水波纹进度球（覆写 tick 申领 ~30fps 节拍）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
+
+            HLayout {
+                width: match_parent
+                height: wrap_content
+                space: 16px
+                h-align: center
+
+                # 实例 1：progress/shape/wave-speed 三项走运行期绑定 → WaterRipple::set_attr
+                WaterRipple {
+                    width: 150px
+                    height: 150px
+                    progress: {{score}}
+                    shape: {{shape}}
+                    wave-speed: {{speed}}
+                    wave-density: 2
+                    background-color: #A5F2F3
+                    water-height: 8px
+                    border-width: 6px
+                    font-color: #FFFFFF
+                    border-color: #00E05A
+                    unfilled-color: #AAA0F5
+                }
+
+                # 实例 2：全静态属性（方形档由工厂自读），只联动 score
+                WaterRipple {
+                    width: 130px
+                    height: 130px
+                    progress: 45
+                    shape: "square"
+                    wave-density: 3.5
+                    wave-speed: 1.2
+                    background-color: #79C8FB
+                    water-height: 6px
+                    border-width: 5px
+                    font-color: #FFFFFF
+                    border-color: #409EFF
+                    unfilled-color: #E3F2FD
+                    text: "方形"
+                }
+            }
+
+            Label { text: "左球的颜色/边框/字号全由上面那九个属性驱动；形状与波动由控制条两个按钮经 set_attr 切换。圆形内的水面靠逐列解析求交贴合轮廓（框架只有矩形裁剪）。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        }
+
+        # —— 第四列：A5 · ScrollView 内的自定义组件（可点 + 可滚） ——
+        VLayout {
+            width: 0
+            height: match_parent
+            weight: 1
+            space: 12px
+            Label { text: "A5 · 滚动容器内的 Rust 组件（命中由容器代转）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
+
+            # 内容总高明显超过视口 → 必定起纵向滚动；三个 Gauge 仍逐个可点、可悬停变色
+            ScrollView {
+                width: match_parent
+                height: 0
+                weight: 1
+                space: 8px
+                padding: 10px
+                background-color: #ffffff
+                border: 1px solid #dcdfe6
+                border-radius: 8px
+
+                Label { text: "滚动与命中互不吞掉：滚到下面再点，依旧以该 Gauge 自己的 id 派发 @click。" font-size: 12px color: #606266 width: match_parent height: wrap_content multiline: true }
+                Gauge { width: match_parent height: 76px value: 30 max: 100 color: #409EFF :hover { background-color: #66b1ff } :pressed { background-color: #E6A23C } @click: "gauge_clicked" }
+                Gauge { width: match_parent height: 76px value: 55 max: 100 color: #67C23A :hover { background-color: #85ce61 } :pressed { background-color: #E6A23C } @click: "gauge_clicked" }
+                Gauge { width: match_parent height: 76px value: 80 max: 100 color: #F56C6C :hover { background-color: #f78989 } :pressed { background-color: #E6A23C } @click: "gauge_clicked" }
+                Label { text: "—— 以上是内容区的末尾 ——" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+            }
+        }
+    }
+}

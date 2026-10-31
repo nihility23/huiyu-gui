@@ -85,6 +85,20 @@ impl Widget for FrameAnimation {
         // FrameAnimation 是非可视组件，不渲染任何内容
     }
 
+    /// 运行期 `{{}}` 绑定回填：只认 `running`。
+    ///
+    /// 构建期由 `create_widget` 直接读 `running` 字面量（见 widget_trait 的 `"FrameAnimation"` 分支），
+    /// 而 `running: {{字段}}` 形态在建树时拿不到布尔值，只能靠本路径在绑定回放时置位；
+    /// 未覆写前默认的 `set_attr` 只处理 width/height，会使绑定静默失效（帧驱动器永不启动）。
+    /// `@triggered` 处理函数名在建树时烤入，不支持运行期改写。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        if attr_name == "running" {
+            self.running = crate::ui::attr_parse::parse_bool(value);
+            return;
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;

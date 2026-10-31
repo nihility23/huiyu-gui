@@ -149,6 +149,22 @@ pub struct TabDynamicPage {
     pub vars: HashMap<String, String>,
 }
 
+/// M15·C2：分屏运行期态快照（供整树重建往返）。
+/// 页集合以 [`TabDynamicPage`] 为唯一权威源、副栏页经标题反查主栏重放，故此处只需记录
+/// 副栏**页标题序列**（保副栏序）+ 方向/选中/比例。`data_pages_snapshot` 抓出、
+/// `restore_data_pages` 在 `set_pages_from_data` 后按标题重放 [`move_tab_to_split`](TabControl::move_tab_to_split)。
+#[derive(Clone)]
+pub struct TabSplitState {
+    /// 副栏页标题（按副栏顺序）；为空即未分屏。
+    pub titles: Vec<String>,
+    /// 分栏方向：`true`=左右（副栏占右），`false`=上下（副栏占下）。几何仅据此判定，不区分 Left/Right。
+    pub vertical: bool,
+    /// 副栏当前选中页索引。
+    pub selected: usize,
+    /// 分隔条比例（副栏占主轴的比例）。
+    pub ratio: f32,
+}
+
 /// 把文本中的 `{{field}}` 占位按 vars 就地替换（未命中的占位原样保留）。
 fn substitute_vars(text: &str, vars: &HashMap<String, String>) -> String {
     if vars.is_empty() || !text.contains("{{") {
@@ -440,6 +456,10 @@ pub struct TabControl {
     split_bar_hover: bool,
     /// M15·B1 拖拽悬停期间登记的**分屏预览意图**（四缘高亮）；`None` = 无。
     drag_preview_zone: Option<SplitZone>,
+    /// M15·B1 后续增强：本次拖拽的**起拖源是否在副栏迷你标签条**。
+    /// 命中副栏页标题起拖时置真——落点解析据此在「副栏页序 / 副栏合回主栏」与主栏语义间分流。
+    /// 每次 [`hit_drag_item`](TabControl::hit_drag_item) 起拖评估时重算，无需显式复位。
+    drag_from_split: std::cell::Cell<bool>,
 
     /// 标签页是否由 `set_pages_from_data` 以数据驱动（动态页）。
     /// 整树重建（resize / 布局绑定变化）会用 DSL 重新构建 Tab：静态 DSL 页随树自然重建，
@@ -448,6 +468,11 @@ pub struct TabControl {
     pub is_data_driven: bool,
     /// 最近一次 `set_pages_from_data` 的输入数据（回注源）；仅 `is_data_driven` 为真时有意义。
     last_data_pages: Vec<TabDynamicPage>,
+
+    /// M16：页内 Splitter 等内容子件冒泡的语义事件（@input/@change），供 registry 取出后派发。
+    /// 页内子件不进主注册表、其事件源 id 只有 Tab 侧知道（template_id / content_widget_ids），
+    /// 故由 Tab 造事件并按同款链路上抛（与 ScrollView / Dialog 的 pending_events 一致）。
+    pending_events: Vec<crate::event::event::Event>,
 }
 
 impl TabControl {
@@ -493,8 +518,10 @@ impl TabControl {
             split_dragging: false,
             split_bar_hover: false,
             drag_preview_zone: None,
+            drag_from_split: std::cell::Cell::new(false),
             is_data_driven: false,
             last_data_pages: Vec::new(),
+            pending_events: Vec::new(),
         }
     }
 
@@ -549,6 +576,8 @@ impl TabControl {
     /// T4：以数据列表重建标签页（data 驱动动态页）。
     /// 每项据 `type_key` 从命名模板池取模板并用 `vars` 实例化其中的 `{{field}}` 占位作为该页内容；
     /// 池内暂无对应键时退化为仅记录引用（后续注册同名模板后仍可惰性解析）。会清空既有页与选中/滚动/悬停态。
+    /// M15·C2：分屏副栏同步复位——页集合以输入数据为唯一权威源，保留旧副栏页会使同名页
+    /// 双栏重复；应用侧的分屏形态应存模型并经 [`move_tab_to_split`](Self::move_tab_to_split) 重放。
     pub fn set_pages_from_data(&mut self, items: Vec<TabDynamicPage>) {
         // 记录输入数据并置动态位：供整树重建前 `data_pages_snapshot` 抓取、重建后回注。
         self.last_data_pages = items.clone();
@@ -568,6 +597,10 @@ impl TabControl {
                 .collect()
         };
         *self.pages.borrow_mut() = new_pages;
+        // M15·C2：副栏随全量重注清空（详见函数注释），分屏参数一并复位到未分屏态。
+        self.split_pages.borrow_mut().clear();
+        self.split_selected = 0;
+        self.split_ratio = 0.5;
         self.selected_index = 0;
         self.strip_scroll = 0.0;
         self.hovered_tab = None;
@@ -575,21 +608,40 @@ impl TabControl {
         self.hovered_add = false;
     }
 
-    /// 抓取当前动态页数据与选中索引（仅 `is_data_driven` 为真时返回 `Some`）。
+    /// 抓取当前动态页数据、选中索引与分屏态（仅 `is_data_driven` 为真时返回 `Some`）。
     /// 供 [`crate::ui::widget_factory`] 整树重建前保存、重建后经 `restore_data_pages` 回注，
-    /// 使命令式注入的标签页不随 `widget_registry.clear()` 丢失。静态 DSL 页返回 `None`（不干预）。
-    pub fn data_pages_snapshot(&self) -> Option<(Vec<TabDynamicPage>, usize)> {
-        if self.is_data_driven {
-            Some((self.last_data_pages.clone(), self.selected_index))
-        } else {
-            None
+    /// 使命令式注入的标签页与分屏形态不随 `widget_registry.clear()` 丢失。静态 DSL 页返回 `None`（不干预）。
+    /// M15·C2：分屏态一并快照——否则重建后 `restore_data_pages` 会走 `set_pages_from_data` 清空副栏
+    /// 却不重放分屏，使设计器分屏被抹平回主栏（真机回归）。
+    pub fn data_pages_snapshot(&self) -> Option<(Vec<TabDynamicPage>, usize, TabSplitState)> {
+        if !self.is_data_driven {
+            return None;
         }
+        let split = TabSplitState {
+            titles: self.split_page_titles(),
+            vertical: self.split_vertical,
+            selected: self.split_selected,
+            ratio: self.split_ratio,
+        };
+        Some((self.last_data_pages.clone(), self.selected_index, split))
     }
 
-    /// 回注动态页数据并恢复选中索引（整树重建后调用）。`set_pages_from_data` 会把选中重置为 0，
-    /// 故随后据快照索引钳制回原选中页（页数为 0 时保持 0）。
-    pub fn restore_data_pages(&mut self, items: Vec<TabDynamicPage>, selected: usize) {
+    /// 回注动态页数据、恢复选中索引与分屏态（整树重建后调用）。`set_pages_from_data` 会把选中/副栏重置，
+    /// 故先全量重注再按快照副栏标题重放 `move_tab_to_split`，最后钳制主/副选中索引与比例。
+    pub fn restore_data_pages(&mut self, items: Vec<TabDynamicPage>, selected: usize, split: TabSplitState) {
         self.set_pages_from_data(items);
+        // 重放分屏：按副栏标题在主栏反查索引并移入副栏（标题已不存在则自然跳过）。
+        for title in &split.titles {
+            if let Some(i) = self.page_index_of_title(title) {
+                let zone = if split.vertical { SplitZone::Right } else { SplitZone::Bottom };
+                self.move_tab_to_split(i, zone);
+            }
+        }
+        if self.has_split() {
+            let sn = self.split_pages.borrow().len();
+            self.split_selected = if sn == 0 { 0 } else { split.selected.min(sn - 1) };
+            self.split_ratio = split.ratio;
+        }
         let n = self.pages.borrow().len();
         self.selected_index = if n == 0 { 0 } else { selected.min(n - 1) };
     }
@@ -949,6 +1001,54 @@ impl TabControl {
     /// 副栏页标题（渲染/调试/单测用）。
     pub fn split_page_titles(&self) -> Vec<String> {
         self.split_pages.borrow().iter().map(|p| p.title.clone()).collect()
+    }
+
+    /// M15·C2 按标题在主栏页集合中反查页索引（精确匹配，未命中返 `None`）。
+    /// 供应用侧模型驱动重建（如 `set_pages_from_data` 全量重注后按存档标题重放
+    /// [`move_tab_to_split`](Self::move_tab_to_split)）；副栏页不在主栏集合，自然不命中。
+    pub fn page_index_of_title(&self, title: &str) -> Option<usize> {
+        self.pages.borrow().iter().position(|p| p.title == title)
+    }
+
+    // ========== M15·B1 后续增强：标签页拆出为独立顶层窗（拖出成窗的数据/几何底座） ==========
+
+    /// M15·B1：把主栏第 `index` 页**拆出**（从页集合移除），回返该页的 [`TabDynamicPage`]
+    /// 数据（标题 + 模板键 + 变量）供应用侧在新顶层窗中重新宿主。越界返 `None`。
+    /// 与 [`move_tab_to_split`](Self::move_tab_to_split) 的区别在于：后者仅在**同一 Tab 内**把页移到副栏，
+    /// 本方法则是把页**交还应用**（框架不自动建窗，拖出后由应用侧 `@drop`/菜单回调据此开新窗）。
+    /// 拆出后同步钳制 `selected_index` 与标签条滚动，与关标签同构。
+    pub fn detach_page(&mut self, index: usize) -> Option<TabDynamicPage> {
+        let page = {
+            let mut pages = self.pages.borrow_mut();
+            if index >= pages.len() {
+                return None;
+            }
+            pages.remove(index)
+        };
+        let data = TabDynamicPage {
+            title: page.title.clone(),
+            type_key: page.template_key.clone().unwrap_or_default(),
+            vars: Default::default(),
+        };
+        let count = self.pages.borrow().len();
+        if count > 0 && self.selected_index >= count {
+            self.selected_index = count - 1;
+        }
+        self.strip_scroll = self.strip_scroll.min(self.strip_max_scroll());
+        Some(data)
+    }
+
+    /// M15·B1：拆出意图——释放点 `(x,y)` 落在**内容区矩形之外**即为真（与
+    /// [`drag_split_intent`](Self::drag_split_intent) 互补：后者只对内容区**内**的四缘给出分屏方位）。
+    /// 供应用侧 `@drop` 区分「向内分屏」与「向外拆出为独立窗」。纯几何，无头单测钉死。
+    /// 注：框架 DnD 为窗口内语义，指针拖出 OS 窗外的释放不会回投本 Tab `@drop`；本谓词面向
+    /// 「落点在标签条/内容区外的窗口空白区」这类仍可回投的拆出意图。
+    pub fn drag_detach_intent(&self, x: f32, y: f32) -> bool {
+        let (cx, cy, cw, ch) = self.content_rect();
+        if cw <= 0.0 || ch <= 0.0 {
+            return false;
+        }
+        x < cx || x > cx + cw || y < cy || y > cy + ch
     }
     
     // ========== M15·B1 分屏栏位几何（主/副两块 + 可拖分隔条） ==========
@@ -1874,6 +1974,35 @@ impl TabControl {
         }
     }
 
+    /// 只读命中：给定坐标（与 [`Self::handle_mouse_pressed`] 同一坐标空间）返回标签条内
+    /// 被命中的标签索引。落在条带外 / 空白 / 滚动箭头 / + 按钮区一律返回 `None`。
+    /// 复用 `handle_mouse_pressed` 的槽位几何（`strip_rect` 边界 + `strip_scroll` 折算 + `slot_bounds`
+    /// 逐页比对），但**不选中 / 不删除 / 不滚动**——供宿主 `@contextmenu` 反查被右键的标签。
+    pub fn strip_index_at(&self, mx: f32, my: f32) -> Option<usize> {
+        let (srx, sry, srw, srh) = self.strip_rect();
+        if mx < srx || mx > srx + srw || my < sry || my > sry + srh {
+            return None;
+        }
+        let vertical = self.is_vertical();
+        let main_screen = if vertical { my } else { mx };
+        let main = main_screen + self.strip_scroll;
+        if main > self.strip_right_edge() {
+            return None;
+        }
+        let pages = self.pages.borrow();
+        let mut main_offset = self.strip_content_main_start();
+        for (i, page) in pages.iter().enumerate() {
+            let (card_left, card_right) = self.slot_bounds(page, main_offset);
+            if main >= card_left && main <= card_right {
+                return Some(i);
+            }
+            main_offset += self.page_main_extent(page)
+                + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 }
+                + TAB_GAP;
+        }
+        None
+    }
+
     /// 删除指定索引标签页，返回其原标题；同步收缩选中索引。同时失效悬停态。
     fn remove_page_at(&mut self, index: usize) -> Option<String> {
         let title = {
@@ -1989,29 +2118,61 @@ impl TabControl {
         self.hovered_scroll_next = h_next;
     }
 
-    pub fn handle_mouse_release(&mut self) -> bool {
+    pub fn handle_mouse_release(&mut self, x: f32, y: f32) -> bool {
         let was_pressed = self.is_pressed;
         self.is_pressed = false;
 
         let mut any_released = false;
 
         if self.selected_index < self.pages.borrow().len() {
-            let interactive = self.find_interactive_widgets();
-            for widget_ptr in &interactive {
+            let interactive = self.find_interactive_entries();
+            use crate::operation::clickable::Clickable;
+            for (cid, widget_ptr) in &interactive {
                 if let Ok(mut w) = widget_ptr.lock() {
                     if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                         if splitter.is_dragging {
-                            use crate::operation::clickable::Clickable;
                             splitter.handle_mouse_release();
+                            // M16：抬起定值——与顶层 Splitter 臂同语义，以子件 id 冒泡 @change
+                            if *cid != 0 {
+                                self.pending_events.push(crate::event::event::Event::new(
+                                    crate::event::event::EventType::Change, *cid)
+                                    .with_value(splitter.split_ratio));
+                            }
+                            any_released = true;
+                        }
+                        // 面板内深层子件（Button 按下态 / 嵌套条拖拽态）同样需抬起清理，
+                        // 其冒泡事件（含嵌套层 @change）一并回收上抛。
+                        splitter.handle_content_mouse_release();
+                        let bubbled = splitter.take_pending_events();
+                        if !bubbled.is_empty() {
+                            self.pending_events.extend(bubbled);
                             any_released = true;
                         }
                     }
                     if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                         if slider.is_dragging {
-                            use crate::operation::clickable::Clickable;
                             slider.handle_mouse_release();
                             any_released = true;
                         }
+                    }
+                    // M15·C2：页内 Code 结束原生拖动扩展选区；非空选区以子件 id 冒泡 @select
+                    //（与 registry 顶层 Code 抬起臂同语义；事件经 pending_events 由顶层统一回收）。
+                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                        if code.is_dragging {
+                            if let Some(selected_text) = code.end_drag_selection() {
+                                if *cid != 0 {
+                                    self.pending_events.push(crate::event::event::Event::new(
+                                        crate::event::event::EventType::Select, *cid)
+                                        .with_value(selected_text));
+                                }
+                            }
+                            any_released = true;
+                        }
+                    }
+                    // M22·B4①/A5 通用抬起兜底：页内的 B 通道自定义组件不属上面任何内置类型，
+                    // 不扫一遍它的 `:pressed` 会永久残留。内置组件未覆写 on_mouse_release → no-op。
+                    if w.on_mouse_release(x, y) {
+                        any_released = true;
                     }
                 }
             }
@@ -2022,8 +2183,8 @@ impl TabControl {
 
     /// 转发字符输入到内容组件（Input/TextArea 等）
     pub fn handle_char_input(&mut self, c: char) -> bool {
-        let interactive = self.find_interactive_widgets();
-        for widget_ptr in &interactive {
+        let interactive = self.find_interactive_entries();
+        for (cid, widget_ptr) in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
@@ -2054,6 +2215,19 @@ impl TabControl {
                         }
                     }
                 }
+                // M15·C2：页内 Code 逐字符输入——以子件 id 为源冒泡 @input（携实时全文，
+                // 与顶层 Code 字符臂同口径；页内件不在主注册表，顶层以 Tab id 发的事件命中不了 DSL 声明在子件上的 handler）。
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.is_focused && !code.readonly {
+                        code.insert_char(c);
+                        if *cid != 0 {
+                            self.pending_events.push(crate::event::event::Event::new(
+                                crate::event::event::EventType::Input, *cid)
+                                .with_value(code.text.clone()));
+                        }
+                        return true;
+                    }
+                }
             }
         }
         false
@@ -2061,8 +2235,8 @@ impl TabControl {
 
     /// 转发按键事件到内容组件
     pub fn handle_key_event(&mut self, key: &str, mods: crate::event::KeyMods) -> bool {
-        let interactive = self.find_interactive_widgets();
-        for widget_ptr in &interactive {
+        let interactive = self.find_interactive_entries();
+        for (cid, widget_ptr) in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
@@ -2083,6 +2257,20 @@ impl TabControl {
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_editing() {
                         if table.handle_edit_key(key) {
+                            return true;
+                        }
+                    }
+                }
+                // M15·C2：页内 Code 命名按键（退格/删除/回车/Tab/方向键/Ctrl 系）——
+                // 同字符臂以子件 id 冒泡 @input；可打印字符另走 handle_char_input。
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.is_focused {
+                        if code.handle_key(key) {
+                            if *cid != 0 {
+                                self.pending_events.push(crate::event::event::Event::new(
+                                    crate::event::event::EventType::Input, *cid)
+                                    .with_value(code.text.clone()));
+                            }
                             return true;
                         }
                     }
@@ -2272,6 +2460,11 @@ impl TabControl {
                         if rich.is_focused { rich.set_focused(false); any_changed = true; }
                         if rich.is_hovered { rich.is_hovered = false; any_changed = true; }
                     }
+                    // M15·C2：页内 Code 失焦——清焦点态（编辑回写已逐键走 @input，失焦不再补发；
+                    // 与 registry 顶层 Code 失焦臂同语义，但页内件不单独发 @blur——顶层 blur 链只认主注册表 id）。
+                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                        if code.is_focused { code.set_focused(false); any_changed = true; }
+                    }
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         if select.is_focused { select.is_focused = false; any_changed = true; }
                         if select.is_hovered { select.is_hovered = false; any_changed = true; }
@@ -2295,6 +2488,9 @@ impl TabControl {
                         if rich.is_focused { rich.set_focused(false); any_changed = true; }
                         if rich.is_hovered { rich.is_hovered = false; any_changed = true; }
                     }
+                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                        if code.is_focused { code.set_focused(false); any_changed = true; }
+                    }
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         if select.is_focused { select.is_focused = false; any_changed = true; }
                         if select.is_hovered { select.is_hovered = false; any_changed = true; }
@@ -2317,6 +2513,9 @@ impl TabControl {
                     if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                         if rich.is_focused { rich.set_focused(false); any_changed = true; }
                         if rich.is_hovered { rich.is_hovered = false; any_changed = true; }
+                    }
+                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                        if code.is_focused { code.set_focused(false); any_changed = true; }
                     }
                     if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                         if select.is_focused { select.is_focused = false; any_changed = true; }
@@ -2460,6 +2659,10 @@ impl TabControl {
 
     /// 从模板创建 widget 列表，返回 (WidgetPtr, template_id) 元组
     fn create_widgets_from_template(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<(WidgetPtr, u64)> {
+        // hidden 子树：不创建任何 widget（级联）。
+        if huiyu_gui_ui::tree::locate::is_hidden_component(template) {
+            return Vec::new();
+        }
         
         
 
@@ -2477,6 +2680,9 @@ impl TabControl {
             let mut total_weight = 0.0f32;
             let mut fixed_height = 0.0f32;
             for child in &template.children {
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 if self.is_match_parent(child, "height") {
                     // match_parent 高度不参与权重/固定高度累加
                 } else if let Some(w) = self.get_attr_weight(child, "weight") {
@@ -2488,6 +2694,10 @@ impl TabControl {
             let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
             let mut child_y = y;
             for (i, child) in template.children.iter().enumerate() {
+                // hidden 子项：不创建、不推进 child_y（不占位）。
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 let child_h = if self.is_match_parent(child, "height") {
                     height
                 } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -2550,6 +2760,10 @@ impl TabControl {
 
     /// 递归收集容器模板中的所有叶子子组件（交互+非交互），缓存避免每帧 create_widget
     fn collect_all_widgets(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<CachedWidget> {
+        // hidden 子树：不收集任何 widget（级联），与 collect_layout_positions 口径一致。
+        if huiyu_gui_ui::tree::locate::is_hidden_component(template) {
+            return Vec::new();
+        }
         let mut widgets = Vec::new();
 
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
@@ -2562,6 +2776,9 @@ impl TabControl {
             let mut total_weight = 0.0f32;
             let mut fixed_height = 0.0f32;
             for child in &template.children {
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 if self.is_match_parent(child, "height") {
                     // match_parent 高度不参与权重/固定高度累加
                 } else if let Some(w) = self.get_attr_weight(child, "weight") {
@@ -2573,6 +2790,10 @@ impl TabControl {
             let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
             let mut child_y = y;
             for (i, child) in template.children.iter().enumerate() {
+                // hidden 子项：不创建、不推进 child_y（不占位）。
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 let child_h = if self.is_match_parent(child, "height") {
                     height
                 } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -2634,25 +2855,145 @@ impl TabControl {
     }
     
     /// M15·B1 在主/副两栏所有页的 `cached_widget_map` 与 `content_widget_ids` 中按 id 取子件指针。
+    /// M15·C2 改「当前页优先」：同模板多页实例化（`TabTemplate` + 动态页）使不同页的子件共享
+    /// 同一 `template_id`，命令寻址/绑定重放应先命中可见页，而非页序首位的隐藏页。
+    /// 遍历序：主栏当前页 → 副栏当前页 → 其余各页。
     fn search_cached_widget(&self, widget_id: u64) -> Option<WidgetPtr> {
         for pane in [TabPane::Main, TabPane::Split] {
-            let pages = self.pane_pages(pane).borrow();
-            for page in pages.iter() {
-                if let Some(widget_ptr) = page.cached_widget_map.get(&widget_id) {
-                    return Some(widget_ptr.clone());
+            if let Some(w) = self.search_page_widget(pane, self.pane_index(pane), widget_id) {
+                return Some(w);
+            }
+        }
+        for pane in [TabPane::Main, TabPane::Split] {
+            let (len, cur) = {
+                let pages = self.pane_pages(pane).borrow();
+                (pages.len(), self.pane_index(pane))
+            };
+            for i in 0..len {
+                if i == cur {
+                    continue;
                 }
-                for (i, id) in page.content_widget_ids.iter().enumerate() {
-                    if *id == widget_id {
-                        if let Some(widget_ptr) = page.content_widgets.get(i) {
-                            return Some(widget_ptr.clone());
-                        }
-                    }
+                if let Some(w) = self.search_page_widget(pane, i, widget_id) {
+                    return Some(w);
                 }
             }
         }
         None
     }
-    
+
+    /// M15·C2 从指定栏位指定页的缓存/内容件集合中按 `template_id` 取指针。
+    fn search_page_widget(&self, pane: TabPane, page_idx: usize, widget_id: u64) -> Option<WidgetPtr> {
+        let pages = self.pane_pages(pane).borrow();
+        let page = pages.get(page_idx)?;
+        if let Some(widget_ptr) = page.cached_widget_map.get(&widget_id) {
+            return Some(widget_ptr.clone());
+        }
+        for (i, id) in page.content_widget_ids.iter().enumerate() {
+            if *id == widget_id {
+                if let Some(widget_ptr) = page.content_widgets.get(i) {
+                    return Some(widget_ptr.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// M15·C2 按 `dsl_id()` 字符串取页内子件指针（供 `WidgetRegistry::with_widget_by_id` 穿透）。
+    /// 同模板多页共享同一 dsl_id，故按当前页优先遍历（同 [`search_cached_widget`](Self::search_cached_widget)）；
+    /// 缓存未建时先触发全页构建。命中后类型筛选由调用方（泛型下转）完成。
+    pub fn find_widget_by_dsl_id(&self, dsl_id: &str) -> Option<WidgetPtr> {
+        if dsl_id.is_empty() {
+            return None;
+        }
+        self.ensure_all_pages_widgets();
+        for pane in [TabPane::Main, TabPane::Split] {
+            if let Some(w) = self.search_page_dsl(pane, self.pane_index(pane), dsl_id) {
+                return Some(w);
+            }
+        }
+        for pane in [TabPane::Main, TabPane::Split] {
+            let (len, cur) = {
+                let pages = self.pane_pages(pane).borrow();
+                (pages.len(), self.pane_index(pane))
+            };
+            for i in 0..len {
+                if i == cur {
+                    continue;
+                }
+                if let Some(w) = self.search_page_dsl(pane, i, dsl_id) {
+                    return Some(w);
+                }
+            }
+        }
+        None
+    }
+
+    /// M15·C2 某栏某页内按 dsl_id 取叶子子件（cached 与 content 两条持有路径都查）。
+    fn search_page_dsl(&self, pane: TabPane, page_idx: usize, dsl_id: &str) -> Option<WidgetPtr> {
+        let pages = self.pane_pages(pane).borrow();
+        let page = pages.get(page_idx)?;
+        for c in &page.cached_widgets {
+            if let Ok(w) = c.widget.lock() {
+                if w.dsl_id() == dsl_id {
+                    return Some(c.widget.clone());
+                }
+            }
+        }
+        for w in &page.content_widgets {
+            if let Ok(widget) = w.lock() {
+                if widget.dsl_id() == dsl_id {
+                    return Some(w.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// M15·C2 按子件 u64 id 穿透设属性（绑定重放 `set_widget_attr` 兜底穿透用，与
+    /// ScrollView/Dialog 的 `set_inner_widget_attr` 同款）；多页同 id 经当前页优先命中可见页。
+    pub fn set_inner_widget_attr(&mut self, id: u64, attr: &str, value: &str) -> bool {
+        if let Some(w) = self.find_widget_by_id(id) {
+            if let Ok(mut widget) = w.lock() {
+                widget.set_attr(attr, value);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// M15·C2 页内是否有 Code 正在原生拖动扩展选区。按下时 registry 据此把本 Tab 登记为
+    /// 拖拽目标（后续移动经快速路径转发），抬起时据此清除目标。
+    pub fn is_inner_code_dragging(&self) -> bool {
+        self.find_interactive_widgets().iter().any(|wp| {
+            wp.lock().ok()
+                .and_then(|w| w.as_any().downcast_ref::<crate::component::widget::code::Code>().map(|c| c.is_dragging))
+                .unwrap_or(false)
+        })
+    }
+
+    /// M15·C2 滚轮命中页内 Code——滚其自身纵向滚动（比整页 `scroll_offset` 更局部）；
+    /// 返回是否已消费（未命中 Code 时返回 false，调用方回退整页滚动）。按点所属栏取页与滚动折算。
+    pub fn handle_content_wheel(&mut self, x: f32, y: f32, delta: f32) -> bool {
+        let Some(pane) = self.pane_at_content(x, y) else {
+            return false;
+        };
+        let adjusted_y = y + self.pane_scroll(pane);
+        let mut consumed = false;
+        for (_cid, w) in self.pane_page_entries(pane) {
+            if let Ok(mut widget) = w.lock() {
+                if let Some(code) = widget.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    let (wx, wy) = code.get_position();
+                    let (ww, wh) = code.get_size();
+                    if x >= wx && x <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh {
+                        code.scroll_by(delta);
+                        consumed = true;
+                    }
+                }
+            }
+        }
+        consumed
+    }
+
     /// 确保所有页面的缓存 widget 都已创建
     /// 暴露所有页面（主栏 + 分屏副栏）内的子组件（缓存与直接创建的），供跨重建滚动偏移递归下钻收集/恢复。
     /// 若缓存尚未创建，先触发全页构建。
@@ -2721,7 +3062,7 @@ impl TabControl {
 
         // From cached_widgets (container templates)
         let mut result: Vec<WidgetPtr> = page.cached_widgets.iter()
-            .filter(|c| self.is_interactive_tag(&c.tag))
+            .filter(|c| self.pane_entry_interactive(&c.tag, &c.widget))
             .map(|c| c.widget.clone())
             .collect();
 
@@ -2729,6 +3070,40 @@ impl TabControl {
         result.extend(page.content_widgets.iter().cloned());
 
         result
+    }
+
+    /// M16 同 [`pane_interactive`](Self::pane_interactive)，但**同时交出事件源 id**
+    /// （cached 走 `template_id`、content 走 `content_widget_ids`，无 id 者给 0 = 不造事件）。
+    /// 页内 Splitter 的 `@input`/`@change` 必须以子件 component.id 为源，registry 才能命中
+    /// DSL 在该子件上声明的回调（与顶层 Splitter 臂同口径）。
+    fn pane_interactive_entries(&self, pane: TabPane) -> Vec<(u64, WidgetPtr)> {
+        let pages = self.pane_pages(pane).borrow();
+        let index = self.pane_index(pane);
+        let Some(page) = pages.get(index) else {
+            return Vec::new();
+        };
+        let mut result: Vec<(u64, WidgetPtr)> = page.cached_widgets.iter()
+            .filter(|c| self.pane_entry_interactive(&c.tag, &c.widget))
+            .map(|c| (c.template_id, c.widget.clone()))
+            .collect();
+        for (i, w) in page.content_widgets.iter().enumerate() {
+            let id = page.content_widget_ids.get(i).copied().unwrap_or(0);
+            result.push((id, w.clone()));
+        }
+        result
+    }
+
+    /// M16 跨两栏选中页的可交互子件 `(id, 指针)`（镜像 [`find_interactive_widgets`](Self::find_interactive_widgets)）。
+    fn find_interactive_entries(&self) -> Vec<(u64, WidgetPtr)> {
+        let mut result = self.pane_interactive_entries(TabPane::Main);
+        result.extend(self.pane_interactive_entries(TabPane::Split));
+        result
+    }
+
+    /// M16 取出并清空页内子件冒泡的语义事件（供 registry 在 Tab 的按下/抬起/移动/拖拽
+    /// 各派发点 `events.extend(tab.take_pending_events())` 回收，与 ScrollView 同款）。
+    pub fn take_pending_events(&mut self) -> Vec<crate::event::event::Event> {
+        std::mem::take(&mut self.pending_events)
     }
 
     /// M15·B1 某栏位当前选中页的**全部**叶子子件 `(template_id, 指针)`（交互+非交互），
@@ -2755,8 +3130,23 @@ impl TabControl {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            "RadioGroup" | "Input" | "TextArea" | "RichEditor" | "Select" | "Button"
+            "RadioGroup" | "Input" | "TextArea" | "RichEditor" | "Select" | "Button" |
+            // M15·C2：Code 进页（编辑区容器化）后需入围交互集合，否则不在白名单内
+            // 的容器模板叶子件既收不到按下/字符/按键转发，也进不了拖选快速路。
+            "Code"
         )
+    }
+
+    /// M22·B4①/A5 交互集合入围判定：标签白名单（内置组件）之外的组件一律改看**能力位**。
+    ///
+    /// 应用侧经 B 通道注册的自定义组件不在 `is_interactive_tag` 名单内（该名单只列内置 tag），
+    /// 于是它在自己页内既进不了命中集合、也收不到转发的事件。改为「tag 白名单 或 自述可交互」，
+    /// 与 ScrollView 的内容集合口径（`widget_is_interactive() || is_interactive_tag()`）对齐：
+    /// 自定义组件只需覆写 `is_interactive() = true` 即自动入围，无需往本名单里登记 tag。
+    /// 内置组件早已在名单内，能力位读取属冗余判定，行为不变（零回归）。
+    fn pane_entry_interactive(&self, tag: &str, widget: &WidgetPtr) -> bool {
+        self.is_interactive_tag(tag)
+            || widget.lock().map(|w| w.is_interactive()).unwrap_or(false)
     }
 
     /// 右键菜单命中：收集当前页内容区 bounds 包含点击点（屏幕坐标）的组件 template_id
@@ -2794,16 +3184,30 @@ impl TabControl {
 
         let adjusted_y = my + self.pane_scroll(pane);
 
-        // 统一使用该栏选中页的可交互 widget（包含 content_widgets 和 cached_widgets）
-        let interactive = self.pane_interactive(pane);
-        for widget_ptr in &interactive {
+        // 统一使用该栏选中页的可交互 widget `(事件源 id, 指针)`（含 content_widgets 和 cached_widgets）
+        let interactive = self.pane_interactive_entries(pane);
+        for (cid, widget_ptr) in &interactive {
             if let Ok(mut w) = widget_ptr.lock() {
                 let (wx, wy) = w.get_position();
                 let (ww, wh) = w.get_size();
                 if mx >= wx && mx <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh {
                     if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                         use crate::operation::clickable::Clickable;
-                        if splitter.handle_mouse_click(mx, adjusted_y) {
+                        let hit_bar = splitter.handle_mouse_click(mx, adjusted_y);
+                        // ③：页内条上的折叠按钮→即时 `@change`（源 id = 该子件 id，与抬起定值同口径）
+                        if let Some(frac) = splitter.take_collapse_change() {
+                            if *cid != 0 {
+                                self.pending_events.push(crate::event::event::Event::new(
+                                    crate::event::event::EventType::Change, *cid)
+                                    .with_value(frac));
+                            }
+                        }
+                        // M16：回收条上折叠按钮等按下时自立的 @change（与抬起/移动路径同款）
+                        let bubbled = splitter.take_pending_events();
+                        if !bubbled.is_empty() {
+                            self.pending_events.extend(bubbled);
+                        }
+                        if hit_bar {
                             return Some(String::new()); // Splitter 点击无 handler
                         }
                     }
@@ -2848,6 +3252,23 @@ impl TabControl {
                         btn.is_pressed = true;
                         let handler = self.find_click_handler_for_button(btn);
                         return Some(handler.unwrap_or_default());
+                    }
+                    // M15·C2：页内 Code 按下——聚焦 + 缓存几何落光标并起原生拖动扩展选区
+                    //（与 registry 顶层 Code 臂同语义；Tab 桥无 render 上下文，走无 render 缓存版）。
+                    if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                        code.start_drag_selection_cached(mx, adjusted_y);
+                        return Some(String::new());
+                    }
+                    // M22·B4①/A5 通用按下兜底臂：页内的 B 通道自定义组件不匹配上面任何内置分支，
+                    // 它在 `.ui` 里写的 `@click` 原先收不到派发（与 registry 基座/ScrollView 内容区同缺口）。
+                    // 组件自述已消费（返回 true）→ 以其子件 id 冒泡 Click（按下即派发，与 Button 同语义），
+                    // 返回值给空串即可——事件已由 pending_events 承载，registry 随后统一回收。
+                    if w.on_mouse_press(mx, adjusted_y) {
+                        if *cid != 0 {
+                            self.pending_events.push(crate::event::event::Event::new(
+                                crate::event::event::EventType::Click, *cid));
+                        }
+                        return Some(String::new());
                     }
                 }
             }
@@ -2975,6 +3396,24 @@ impl TabControl {
         None
     }
 
+    /// M16·②：将两栏页内 Splitter 的悬停态归零。指针不在其矩形内时它收不到任何移动事件，
+    /// 陈旧的 `hovered_bar` 会让条停在提亮态、并让 `cursor_shape` 下钻读出过期形状。返回是否有变化。
+    fn clear_page_splitter_hover(&mut self) -> bool {
+        let mut changed = false;
+        for pane in [TabPane::Main, TabPane::Split] {
+            for (_cid, w) in self.pane_interactive_entries(pane) {
+                if let Ok(mut widget) = w.lock() {
+                    if let Some(splitter) =
+                        widget.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>()
+                    {
+                        changed |= splitter.clear_bar_hover();
+                    }
+                }
+            }
+        }
+        changed
+    }
+
     /// 处理内容区域的鼠标移动，返回是否有状态变化需要重绘
     /// M15·B1：两栏选中页的子件一并探测，各自按**本栏**滚动偏移折算 y（否则副栏内容的
     /// 拖拽跟随/悬停态会因坐标错位而失效）。
@@ -2982,17 +3421,17 @@ impl TabControl {
         let in_pane = self.pane_at_content(mx, my).is_some();
         let mut changed = false;
 
-        // (子件指针, 该子件所属栏位的 y 折算量)
-        let mut targets: Vec<(WidgetPtr, f32)> = Vec::new();
+        // (事件源 id, 子件指针, 该子件所属栏位的 y 折算量)
+        let mut targets: Vec<(u64, WidgetPtr, f32)> = Vec::new();
         for pane in [TabPane::Main, TabPane::Split] {
             let offset = self.pane_scroll(pane);
-            for w in self.pane_interactive(pane) {
-                targets.push((w, offset));
+            for (cid, w) in self.pane_interactive_entries(pane) {
+                targets.push((cid, w, offset));
             }
         }
 
         // 1. 先检查是否有正在拖拽的组件（Splitter/Slider），拖拽时不做 bounds 检查
-        for (widget_ptr, offset) in &targets {
+        for (cid, widget_ptr, offset) in &targets {
             let adjusted_y = my + offset;
             if let Ok(mut w) = widget_ptr.lock() {
                 // Splitter 拖拽中：直接转发鼠标移动，不做 bounds 检查
@@ -3003,6 +3442,17 @@ impl TabControl {
                         splitter.handle_mouse_move(mx, adjusted_y);
                         if (old_ratio - splitter.split_ratio).abs() > 0.001 {
                             changed = true;
+                            // M16：拖动实时 @input（与顶层 Splitter 拖拽臂同语义，源 id 用子件 id）
+                            if *cid != 0 {
+                                self.pending_events.push(crate::event::event::Event::new(
+                                    crate::event::event::EventType::Input, *cid)
+                                    .with_value(splitter.split_ratio));
+                            }
+                        }
+                        // 嵌套层 / 面板内子件冒泡的事件一并上抛
+                        let bubbled = splitter.take_pending_events();
+                        if !bubbled.is_empty() {
+                            self.pending_events.extend(bubbled);
                         }
                         continue;
                     }
@@ -3019,19 +3469,30 @@ impl TabControl {
                         continue;
                     }
                 }
+                // M15·C2：Code 拖选中——拖动扩展选区（无 render，走缓存几何反算），拖拽态不做 bounds 检查
+                if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.is_dragging {
+                        if code.update_drag_selection_cached(mx, adjusted_y) {
+                            changed = true;
+                        }
+                        continue;
+                    }
+                }
             }
         }
         if changed {
+            // M16：本帧已产生拖拽实时事件，需让调用方取走（返回 true 标脏并后接 take_pending_events）
             return true;
         }
 
         // 2. 非拖拽状态：点需落在某一栏内容区内（标签条 / 分隔条上不处理内容 hover）
         if !in_pane {
-            return false;
+            // M16·②：指针出内容区（标签条 / 分屏分隔条 / Tab 外）时，页内条的悬停需归零
+            return self.clear_page_splitter_hover();
         }
 
         // 3. 正常处理 hover
-        for (widget_ptr, offset) in &targets {
+        for (_cid, widget_ptr, offset) in &targets {
             let adjusted_y = my + offset;
             if let Ok(mut w) = widget_ptr.lock() {
                 let (wx, wy) = w.get_position();
@@ -3092,8 +3553,17 @@ impl TabControl {
                             changed = true;
                         }
                     }
+                    // M22·B4③/A5 通用悬停出口（命中侧）：页内 B 通道自定义组件的 `:hover` 跃变。
+                    if w.on_mouse_hover(true) {
+                        changed = true;
+                    }
                 } else {
                     // 鼠标不在该组件上，取消 hover 和 pressed
+                    if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                        if splitter.clear_bar_hover() {
+                            changed = true;
+                        }
+                    }
                     if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                         let was_hovered = btn.is_hovered;
                         btn.is_hovered = false;
@@ -3113,6 +3583,10 @@ impl TabControl {
                             tree.clear_hover();
                             changed = true;
                         }
+                    }
+                    // M22·B4③/A5 通用悬停出口（离开侧）：复位自定义组件的 `:hover`，否则高亮常驻。
+                    if w.on_mouse_hover(false) {
+                        changed = true;
                     }
                 }
             }
@@ -3197,6 +3671,10 @@ impl TabControl {
         let mut total_weight = 0.0f32;
 
         for child in &layout.children {
+            // hidden 子项不参与水平流（不占位）。
+            if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                continue;
+            }
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -3216,6 +3694,10 @@ impl TabControl {
 
         let mut x_offset = 0.0f32;
         for child in &layout.children {
+            // hidden 子项：不列入、不推进 x_offset（不占位）。
+            if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                continue;
+            }
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -3377,6 +3859,10 @@ impl TabControl {
 
     /// 递归收集布局位置
     fn collect_layout_positions(&self, template: &Component, x: f32, y: f32, width: f32, height: f32, positions: &mut Vec<(f32, f32, f32, f32, u64)>) {
+        // hidden 子树：不采集任何位置（与 collect_all_widgets 同源）。
+        if huiyu_gui_ui::tree::locate::is_hidden_component(template) {
+            return;
+        }
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
             for (child_x, child_w, child_h, child) in child_positions {
@@ -3387,6 +3873,9 @@ impl TabControl {
             let mut total_weight = 0.0f32;
             let mut fixed_height = 0.0f32;
             for child in &template.children {
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 if self.is_match_parent(child, "height") {
                     // match_parent 高度不参与权重/固定高度累加
                 } else if let Some(w) = self.get_attr_weight(child, "weight") {
@@ -3398,6 +3887,10 @@ impl TabControl {
             let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
             let mut child_y = y;
             for (i, child) in template.children.iter().enumerate() {
+                // hidden 子项：不创建、不推进 child_y（不占位）。
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 let child_h = if self.is_match_parent(child, "height") {
                     height
                 } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -3434,6 +3927,11 @@ impl TabControl {
 
     /// 渲染子组件：优先使用 cached_widgets 中的缓存实例，否则创建临时实例
     fn render_child_component(&self, render: &mut dyn Render, pane: TabPane, component: &Component, x: f32, y: f32, width: f32, height: f32) {
+        // hidden 组件：不渲染。本函数对 Label/Button 走 render_label_at/render_button_at 直绘路径，
+        // 它们绕过 create_widget 的 hidden 收口，故此处显式截断。
+        if huiyu_gui_ui::tree::locate::is_hidden_component(component) {
+            return;
+        }
         // 先尝试从 cached_widgets 中查找缓存实例（保留交互状态，避免 create_widget）
         if let Some(widget_ptr) = self.find_cached_widget(pane, component) {
             if let Ok(mut w) = widget_ptr.lock() {
@@ -3845,6 +4343,40 @@ impl TabControl {
             Some((screen_main - 1.0, sry, 2.0, srh))
         }
     }
+
+    /// M15·B1 后续增强：副栏迷你标签条内的**插入位**——(x,y) 落在副栏标签条时，按各槽中点
+    /// 返回页序插入索引 `0..=split_pages.len()`；落在条带外返回 `None`。槽定宽
+    /// [`SPLIT_TAB_W`]`+`[`SPLIT_CLOSE_W]，与 [`split_strip_slot`](TabControl::split_strip_slot) 几何一致。
+    fn split_strip_drop_index(&self, x: f32, y: f32) -> Option<usize> {
+        let (sx, sy, sw, sh) = self.split_strip_rect()?;
+        if x < sx || x > sx + sw || y < sy || y > sy + sh {
+            return None;
+        }
+        let slot = SPLIT_TAB_W + SPLIT_CLOSE_W;
+        if slot <= 0.0 {
+            return None;
+        }
+        let n = self.split_pages.borrow().len();
+        let rel = x - sx;
+        for i in 0..n {
+            let mid = i as f32 * slot + slot * 0.5;
+            if rel < mid {
+                return Some(i);
+            }
+        }
+        Some(n)
+    }
+
+    /// M15·B1 后续增强：副栏迷你标签条第 `index` 插入位对应的**竖向插入线**（屏幕坐标，宽 2）。
+    fn split_strip_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        let (sx, sy, sw, sh) = self.split_strip_rect()?;
+        if sw <= 0.0 || sh <= 0.0 {
+            return None;
+        }
+        let slot = SPLIT_TAB_W + SPLIT_CLOSE_W;
+        let line_x = sx + index as f32 * slot;
+        Some((line_x - 1.0, sy, 2.0, sh))
+    }
 }
 
 /// M15·B1 分屏双块渲染助手（非 Widget trait 成员，属 TabControl 固有方法）
@@ -4040,6 +4572,16 @@ impl Widget for TabControl {
 
     // ===== M15 A3 拖拽行级能力：标签头 reorder 源/落点 + 当前页内容下钻 =====
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        // M15·B1 后续增强：副栏迷你标签条页标题起拖 = 副栏页序重排 / 拖回主栏合回。
+        // × 区（合回把手）不算起拖源，留给点击路径；命中后记住本次源在副栏。
+        if let Some((idx, false)) = self.hit_split_strip(x, y) {
+            self.drag_from_split.set(true);
+            let (_sx, sy, _sw, sh) = self.split_strip_rect()?;
+            let title = self.split_pages.borrow().get(idx).map(|p| p.title.clone())?;
+            let (tx, tw, _, _) = self.split_strip_slot(idx)?;
+            return Some((idx, title, (tx, sy, tw, sh)));
+        }
+        self.drag_from_split.set(false);
         let (idx, m0, m1) = self.drag_strip_tab(x, y)?;
         let (srx, sry, srw, srh) = self.strip_rect();
         let title = self.pages.borrow().get(idx).map(|p| p.title.clone())?;
@@ -4051,13 +4593,22 @@ impl Widget for TabControl {
         Some((idx, title, rect))
     }
     fn drag_item_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
-        // 标签头 reorder：以页索引作为负载（供 `@drop` 回调自行搬移）。
+        // 标签头 reorder：以页索引作为负载（供 `@drop` 回调自行搬移）；副栏源取副栏页集。
+        if self.drag_from_split.get() {
+            return self.split_pages.borrow().get(index).map(|_| Box::new(index) as Box<dyn std::any::Any + Send + Sync>);
+        }
         self.pages.borrow().get(index).map(|_| Box::new(index) as Box<dyn std::any::Any + Send + Sync>)
     }
     fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        if self.drag_from_split.get() {
+            return self.split_strip_drop_index(x, y);
+        }
         self.drag_strip_drop_index(x, y)
     }
     fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        if self.drag_from_split.get() {
+            return self.split_strip_insert_rect(index);
+        }
         self.drag_strip_insert_rect(index)
     }
     fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
@@ -4145,6 +4696,10 @@ impl Widget for TabControl {
     }
 
     fn dnd_set_preview(&mut self, x: f32, y: f32) -> bool {
+        // 副栏页拖拽：落点语义是「条带内重排 / 拖回主栏」，与四缘分屏预览无关，不亮四缘。
+        if self.drag_from_split.get() {
+            return self.set_split_preview(None);
+        }
         // 四缘预览（中间区不算分屏意图，不亮任何一块）
         let zone = match self.drag_split_intent(x, y) {
             Some(SplitZone::Center) | None => None,
@@ -4161,6 +4716,24 @@ impl Widget for TabControl {
         let Some(src) = src_index else {
             return DndAuto::Ignored;
         };
+        // M15·B1 后续增强：起拖源在副栏迷你标签条 → 只走副栏语义（不碰主栏重排/四缘分屏）。
+        if self.drag_from_split.get() {
+            // a) 落点仍在副栏标签条 → 副栏页序重排
+            if let Some(insert) = self.split_strip_drop_index(x, y) {
+                return match self.reorder_split_page(src, insert) {
+                    Some(to) => DndAuto::Reordered { from: src, to },
+                    None => DndAuto::Ignored,
+                };
+            }
+            // b) 落点在主栏标签条任意页上 → 该页合回主栏末尾并选中（拖回，IDEA「detach 收回」手感）
+            if self.drag_strip_tab(x, y).is_some() {
+                if self.merge_split_back(src).is_some() {
+                    self.split_scroll = 0.0;
+                    return DndAuto::Restructured;
+                }
+            }
+            return DndAuto::Ignored;
+        }
         // 1) 标签条内：同源重排（插入线语义与 `drop_index_at` 一致）
         if let Some(insert) = self.drag_strip_drop_index(x, y) {
             return match self.reorder_page(src, insert) {
@@ -4444,6 +5017,29 @@ impl Widget for TabControl {
         }
     }
 
+    /// M16·②：分屏分隔条悬停/拖拽时按分屏方向请求调整光标（左右分栏=竖直条=col-resize）。
+    ///
+    /// 自身未表态时再下钻两栏页内可交互子件：页内 Splitter 的条 hover 已由
+    /// `handle_content_mouse_move` 刷新，拖拽中的内层同样靠自身状态自述。
+    fn cursor_shape(&self) -> Option<crate::operation::cursor::CursorShape> {
+        use crate::operation::cursor::CursorShape;
+        if self.split_bar_hover || self.split_dragging {
+            return Some(if self.split_vertical {
+                CursorShape::ColResize
+            } else {
+                CursorShape::RowResize
+            });
+        }
+        for (_cid, widget) in self.find_interactive_entries() {
+            if let Ok(w) = widget.lock() {
+                if let Some(shape) = w.cursor_shape() {
+                    return Some(shape);
+                }
+            }
+        }
+        None
+    }
+
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;
@@ -4551,7 +5147,7 @@ impl Hoverable for TabControl {
 #[cfg(test)]
 mod split_tests {
     use super::{
-        TabControl, TabPane, TabStripAction, DndAuto, SplitZone, Widget,
+        TabControl, TabPane, TabStripAction, DndAuto, SplitZone, Widget, WidgetPtr,
         TAB_CLOSE_W, TAB_GAP, SPLIT_BAR_PX, SPLIT_CLOSE_W, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN,
         SPLIT_TAB_W,
     };
@@ -4827,5 +5423,391 @@ mod split_tests {
             main_titles(&tab),
             vec!["起始页".to_string(), "占位二".to_string(), "main.rs".to_string()]
         );
+    }
+
+    /// M16：把已建好的 Splitter 当作当前页的内容子件注入（镜像 `build_page_widgets` 产出的缓存项）。
+    fn inject_page_splitter(tab: &mut TabControl, template_id: u64) -> WidgetPtr {
+        use std::sync::{Arc, Mutex};
+        let sp: WidgetPtr = Arc::new(Mutex::new(
+            Box::new(crate::component::widget::splitter::Splitter::new(0.0, 40.0, 600.0, 360.0)) as Box<dyn Widget>
+        ));
+        let mut pages = tab.pages.borrow_mut();
+        let page = pages.first_mut().expect("需先有一个标签页");
+        page.cached_widgets.push(super::CachedWidget {
+            template_id,
+            tag: "Splitter".to_string(),
+            widget: sp.clone(),
+            click_handler: None,
+            x: 0.0,
+            y: 40.0,
+            width: 600.0,
+            height: 360.0,
+        });
+        sp
+    }
+
+    /// M16：页内 Splitter 拖条的实时 `@input` 与抬起定值 `@change` 需按子件 component.id 冒泡
+    /// （Tab 作为内容宿主补上 pending_events 上抛链，语义与顶层 Splitter 逐字一致）。
+    #[test]
+    fn inner_splitter_bubbles_input_and_change() {
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        let sp = inject_page_splitter(&mut tab, 888);
+
+        // 按下条：只起拖，不发事件（按下不派发语义）
+        assert!(tab.handle_content_click(300.0, 200.0).is_some(), "应命中页内 Splitter 的条");
+        assert!(tab.take_pending_events().is_empty(), "按下不应派发任何事件");
+
+        // 拖动到 320 → 比例 0.5 → 0.5333，实时 @input（源 id = 子件 id）
+        assert!(tab.handle_content_mouse_move(320.0, 200.0), "拖动应回报变化以标脏重绘");
+        let evs = tab.take_pending_events();
+        assert_eq!(evs.len(), 1, "拖动应上抛一条 @input，实际 {} 条", evs.len());
+        assert!(matches!(evs[0].event_type, crate::event::event::EventType::Input));
+        assert_eq!(evs[0].widget_id, 888);
+
+        // 抬起定值 → @change，并退出拖拽态
+        assert!(tab.handle_mouse_release(320.0, 200.0));
+        let evs = tab.take_pending_events();
+        assert_eq!(evs.len(), 1, "抬起应上抛一条 @change，实际 {} 条", evs.len());
+        assert!(matches!(evs[0].event_type, crate::event::event::EventType::Change));
+        assert_eq!(evs[0].widget_id, 888);
+        {
+            let mut w = sp.lock().unwrap();
+            let s = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>().unwrap();
+            assert!(!s.is_dragging, "抬起后应退出拖拽态");
+        }
+    }
+
+    /// M16·②：页内 Splitter 的条悬停应由 TabControl 下钻表态为 col-resize；指针移到
+    /// 标签条（不属任何内容栏）后页内条的陈旧悬停须归零，不得继续误报光标。
+    #[test]
+    fn inner_bar_hover_surfaces_cursor_through_tab() {
+        use crate::operation::cursor::CursorShape;
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        inject_page_splitter(&mut tab, 888);
+
+        // 命中页内竖直条：由 Tab 下钻表态 col-resize（注册表只见到顶层 TabControl）
+        assert!(tab.handle_content_mouse_move(300.0, 200.0), "悬停条应回报变化以标脏重绘");
+        assert_eq!(
+            tab.cursor_shape(),
+            Some(CursorShape::ColResize),
+            "页内竖直条应由 Tab 下钻表态 col-resize"
+        );
+
+        // 移到标签条（y=10 不属内容栏）：内层条再也收不到移动事件 → 需归零
+        tab.handle_content_mouse_move(100.0, 10.0);
+        assert_eq!(tab.cursor_shape(), None, "离开内容区后不得残留光标表态");
+    }
+
+    /// M16·③：页内 Splitter 条上折叠按钮的即时 `@change` 应由 Tab 以**该子件 id** 上抛。
+    /// 折叠不经历拖拽/抬起定值，故它与 ① 那条 @input/@change 链是两个独立出口。
+    #[test]
+    fn page_splitter_collapse_bubbles_change_through_tab() {
+        use crate::component::widget::splitter::CollapseSide;
+        type PageSplitter = crate::component::widget::splitter::Splitter;
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        let sp = inject_page_splitter(&mut tab, 888);
+        let (cx, cy) = {
+            let mut w = sp.lock().unwrap();
+            let s = w.as_any_mut().downcast_mut::<PageSplitter>().unwrap();
+            s.collapsible = true;
+            let (rx, ry, rw, rh) = s.collapse_rect(0, CollapseSide::Prev);
+            (rx + rw / 2.0, ry + rh / 2.0)
+        };
+        assert!(tab.handle_content_click(cx, cy).is_some(), "应命中页内 Splitter 的折叠按钮");
+        let evs = tab.take_pending_events();
+        assert_eq!(evs.len(), 1, "折叠应上抛一条 @change，实际 {} 条", evs.len());
+        assert!(matches!(evs[0].event_type, crate::event::event::EventType::Change));
+        assert_eq!(evs[0].widget_id, 888, "事件源 id 应为页内子件 id");
+        {
+            let w = sp.lock().unwrap();
+            let s = w.as_any().downcast_ref::<PageSplitter>().unwrap();
+            assert_eq!(s.collapsed_side(0), Some(CollapseSide::Prev), "页内条应记下折叠侧");
+            assert!(!s.is_dragging, "点按钮不得进入拖拽态");
+        }
+        // 再点同一按钮 → 展开，仍按子件 id 再发一条 @change
+        let (cx2, cy2) = {
+            let w = sp.lock().unwrap();
+            let s = w.as_any().downcast_ref::<PageSplitter>().unwrap();
+            let (rx, ry, rw, rh) = s.collapse_rect(0, CollapseSide::Prev);
+            (rx + rw / 2.0, ry + rh / 2.0)
+        };
+        assert!(tab.handle_content_click(cx2, cy2).is_some());
+        let evs2 = tab.take_pending_events();
+        assert_eq!(evs2.len(), 1, "展开也应上抛一条 @change，实际 {} 条", evs2.len());
+        {
+            let w = sp.lock().unwrap();
+            let s = w.as_any().downcast_ref::<PageSplitter>().unwrap();
+            assert_eq!(s.collapsed_side(0), None, "展开后应回到未折叠态");
+            assert!((s.boundaries[0] - 0.5).abs() < 1e-4, "展开应回快照 0.5，实得 {}", s.boundaries[0]);
+        }
+    }
+
+    /// M15·C2：把编辑态 Code 当作指定页的内容子件注入（镜像 `build_page_widgets` 产出的缓存项）。
+    /// 组件矩形 (0,40,600,300) 落进未分屏主栏内容区 (0,36,600,364)，按下/滚轮均可按 bounds 命中。
+    fn inject_page_code(tab: &mut TabControl, page_idx: usize, template_id: u64, dsl_id: &str) -> WidgetPtr {
+        use std::sync::{Arc, Mutex};
+        let mut code = crate::component::widget::code::Code::new(0.0, 40.0, 600.0, 300.0);
+        code.readonly = false;
+        code.id = dsl_id.to_string();
+        let cw: WidgetPtr = Arc::new(Mutex::new(Box::new(code) as Box<dyn Widget>));
+        let mut pages = tab.pages.borrow_mut();
+        let page = pages.get_mut(page_idx).expect("需先有该标签页");
+        page.cached_widget_map.insert(template_id, cw.clone());
+        page.cached_widgets.push(super::CachedWidget {
+            template_id,
+            tag: "Code".to_string(),
+            widget: cw.clone(),
+            click_handler: None,
+            x: 0.0,
+            y: 40.0,
+            width: 600.0,
+            height: 300.0,
+        });
+        cw
+    }
+
+    /// M15·C2：页内 Code 按下——聚焦并进入原生拖动扩展选区态；Tab 桥无 render，
+    /// 几何未捕获时容错为「只聚焦起拖、不落点」（不 panic、不派发按下事件）。
+    #[test]
+    fn inner_code_press_focuses_and_starts_drag() {
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        let cw = inject_page_code(&mut tab, 0, 777, "editor_code");
+
+        assert!(tab.handle_content_click(100.0, 100.0).is_some(), "应命中页内 Code");
+        assert!(tab.take_pending_events().is_empty(), "按下不应派发任何事件");
+        {
+            let w = cw.lock().unwrap();
+            let c = w.as_any().downcast_ref::<crate::component::widget::code::Code>().unwrap();
+            assert!(c.is_focused, "按下应聚焦");
+            assert!(c.is_dragging, "按下应进入拖选态");
+        }
+        assert!(tab.is_inner_code_dragging(), "Tab 应自述页内 Code 正在拖选（registry 据此登记拖拽目标）");
+
+        // 抬起无选区 → 退出拖选态、不发 @select
+        tab.handle_mouse_release(100.0, 100.0);
+        assert!(!tab.is_inner_code_dragging());
+        assert!(tab.take_pending_events().is_empty(), "空选区抬起不得派发");
+    }
+
+    /// M15·C2：页内 Code 的非空选区在抬起时以**子件 id** 冒泡 @select（携选中文字），
+    /// 与 registry 顶层 Code 抬起臂同语义——DSL 的 @select handler 注册在子件 id 上。
+    #[test]
+    fn inner_code_selection_bubbles_select_by_child_id() {
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        let cw = inject_page_code(&mut tab, 0, 777, "");
+
+        // 按下起拖 → reveal_range 造非空选区（无头环境等价「拖动扩展」，不依赖渲染几何）
+        assert!(tab.handle_content_click(100.0, 100.0).is_some());
+        {
+            let mut w = cw.lock().unwrap();
+            let c = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>().unwrap();
+            c.text = "fn main() {}".to_string();
+            c.reveal_range(0, 2);
+        }
+        assert!(tab.handle_mouse_release(100.0, 100.0));
+        let evs = tab.take_pending_events();
+        assert_eq!(evs.len(), 1, "非空选区抬起应上抛一条 @select，实际 {} 条", evs.len());
+        assert!(matches!(evs[0].event_type, crate::event::event::EventType::Select));
+        assert_eq!(evs[0].widget_id, 777, "事件源 id 应为页内子件 id");
+        assert_eq!(evs[0].value.clone().map(|v| v.to_string()), Some("fn".to_string()));
+    }
+
+    /// M15·C2：页内 Code 的逐字符 @input 与命名按键 @input 均按子件 id 冒泡（携实时全文）；
+    /// clear_input_focus 清页内 Code 焦点后编辑链须停摆。
+    #[test]
+    fn inner_code_bubbles_input_by_child_id() {
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        inject_page_code(&mut tab, 0, 777, "");
+
+        // 按下聚焦编辑态，逐字符输入
+        assert!(tab.handle_content_click(100.0, 100.0).is_some());
+        assert!(tab.handle_char_input('a'));
+        assert!(tab.handle_char_input('b'));
+        let evs = tab.take_pending_events();
+        assert_eq!(evs.len(), 2, "两字符应各发一条 @input");
+        assert!(matches!(evs[0].event_type, crate::event::event::EventType::Input));
+        assert_eq!(evs[0].widget_id, 777);
+        assert_eq!(evs[1].value.clone().map(|v| v.to_string()), Some("ab".to_string()));
+
+        // 命名按键（退格）同样按子件 id 冒泡
+        assert!(tab.handle_key_event("Backspace", crate::event::KeyMods::default()));
+        let evs = tab.take_pending_events();
+        assert_eq!(evs.len(), 1, "退格应发一条 @input");
+        assert_eq!(evs[0].widget_id, 777);
+        assert_eq!(evs[0].value.clone().map(|v| v.to_string()), Some("a".to_string()));
+
+        // 失焦清除后不再吃字符
+        assert!(tab.clear_input_focus(), "页内 Code 聚焦时 clear_input_focus 应报有变更");
+        assert!(!tab.handle_char_input('c'), "失焦后字符输入不应被页内 Code 消费");
+        assert!(tab.take_pending_events().is_empty());
+    }
+
+    /// M15·C2：滚轮命中页内 Code → 滚其自身 scroll_y 并消费；未命中回退 false（调用方整页滚动）。
+    #[test]
+    fn page_code_wheel_consumed_and_falls_back() {
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        let cw = inject_page_code(&mut tab, 0, 777, "");
+        {
+            let mut w = cw.lock().unwrap();
+            let c = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>().unwrap();
+            c.text = (0..100).map(|i| format!("l{}", i)).collect::<Vec<_>>().join("\n");
+            c.line_height = 20.0;
+        }
+        // Code bounds (0,40,600,300) 内 → 消费并滚自身（delta 正=向下，与 Code::scroll_by 同口径）
+        assert!(tab.handle_content_wheel(100.0, 100.0, 30.0));
+        {
+            let w = cw.lock().unwrap();
+            let c = w.as_any().downcast_ref::<crate::component::widget::code::Code>().unwrap();
+            assert_eq!(c.scroll_y, 30.0, "页内 Code 应自身滚动 30");
+        }
+        // 标签条 (y=10) 不属任何内容栏 → 未消费，交回整页滚动链
+        assert!(!tab.handle_content_wheel(100.0, 10.0, 30.0));
+    }
+
+    /// M15·C2：同模板多页共享同一 dsl_id/template_id（`TabTemplate` 实例化保留 component.id）时，
+    /// 命令寻址须**当前页优先**命中可见页实例；切页后命中另一实例。
+    #[test]
+    fn dsl_id_lookup_prefers_current_page() {
+        use std::sync::Arc;
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        tab.add_page("B");
+        let a = inject_page_code(&mut tab, 0, 777, "editor_code");
+        let b = inject_page_code(&mut tab, 1, 777, "editor_code");
+
+        // 当前页 = 主栏 0 → 命中 A 实例（template_id 相同，按 id 寻址同样当前页优先）
+        let hit = tab.find_widget_by_dsl_id("editor_code").expect("应按 dsl_id 命中页内 Code");
+        assert!(Arc::ptr_eq(&hit, &a), "当前页 A 应优先命中");
+        let hit2 = tab.find_widget_by_id(777).expect("应按 template_id 命中");
+        assert!(Arc::ptr_eq(&hit2, &a));
+
+        // 切到 B 页 → 同 id 解析到 B 实例
+        tab.selected_index = 1;
+        let hit3 = tab.find_widget_by_dsl_id("editor_code").expect("切页后仍应命中");
+        assert!(Arc::ptr_eq(&hit3, &b), "当前页优先应随 selected_index 切换");
+
+        // 空串 id 早退不命中（防误命中未设 id 的页内件）
+        assert!(tab.find_widget_by_dsl_id("").is_none());
+    }
+
+    /// M15·C2：应用侧模型驱动的分屏重放——`set_pages_from_data` 全量重注后，按存档标题
+    /// `page_index_of_title` 反查主栏索引并 `move_tab_to_split` 即可复原副栏；
+    /// 已入副栏的页不再命中主栏反查（标签条/索引映射不含它）。
+    #[test]
+    fn page_index_of_title_supports_split_replay() {
+        use crate::component::widget::tab::TabDynamicPage;
+        let mk = || {
+            vec![
+                TabDynamicPage { title: "a.rs".to_string(), type_key: String::new(), vars: Default::default() },
+                TabDynamicPage { title: "b.rs".to_string(), type_key: String::new(), vars: Default::default() },
+            ]
+        };
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.set_pages_from_data(mk());
+        let i = tab.page_index_of_title("b.rs").expect("应按标题反查到主栏页索引");
+        assert_eq!(i, 1);
+        assert!(tab.move_tab_to_split(i, SplitZone::Right));
+        assert_eq!(tab.split_page_titles(), vec!["b.rs".to_string()]);
+        assert!(tab.page_index_of_title("b.rs").is_none(), "副栏页不应再命中主栏反查");
+
+        // 重放：模型全量重注后，存档的 (标题, 缘分) 仍能重建同一分屏形态
+        tab.set_pages_from_data(mk());
+        let j = tab.page_index_of_title("b.rs").expect("重注后按标题仍应查到主栏页");
+        assert!(tab.move_tab_to_split(j, SplitZone::Right));
+        assert_eq!(tab.split_page_titles(), vec!["b.rs".to_string()]);
+        assert_eq!(tab.get_page_count(), 1, "主栏应仅剩 a.rs");
+    }
+
+    /// M15·C2（真机回归）：分屏态须随整树重建往返存活——`data_pages_snapshot` 携带副栏标题/方向/比例，
+    /// 重建后新实例经 `restore_data_pages` 自动重放分屏（无需应用侧 sync 再插一手）。
+    /// 覆盖真机现象：设计器 `open_file→switch_mode` 触发重建会把已生效分屏抹平回主栏。
+    #[test]
+    fn split_state_survives_tree_rebuild_roundtrip() {
+        use crate::component::widget::tab::TabDynamicPage;
+        let mk = || {
+            vec![
+                TabDynamicPage { title: "a.rs".to_string(), type_key: String::new(), vars: Default::default() },
+                TabDynamicPage { title: "b.rs".to_string(), type_key: String::new(), vars: Default::default() },
+                TabDynamicPage { title: "c.rs".to_string(), type_key: String::new(), vars: Default::default() },
+            ]
+        };
+        // 源实例：三页，把 b.rs 分到右副栏
+        let mut src = TabControl::new(0.0, 0.0, 800.0, 500.0);
+        src.set_pages_from_data(mk());
+        let i = src.page_index_of_title("b.rs").unwrap();
+        assert!(src.move_tab_to_split(i, SplitZone::Right));
+        src.split_ratio = 0.4;
+        assert!(src.has_split());
+        assert_eq!(src.get_page_count(), 2, "主栏应剩 a.rs / c.rs");
+
+        // 抓取快照 → 模拟重建后对全新实例回注
+        let (pages, selected, split) = src.data_pages_snapshot().expect("data 驱动应有快照");
+        assert_eq!(split.titles, vec!["b.rs".to_string()]);
+        assert!(split.vertical);
+        let mut fresh = TabControl::new(0.0, 0.0, 800.0, 500.0);
+        fresh.restore_data_pages(pages, selected, split);
+
+        // 回注后分屏形态自动复原
+        assert!(fresh.has_split(), "重建后副栏应仍非空");
+        assert_eq!(fresh.split_page_titles(), vec!["b.rs".to_string()]);
+        assert_eq!(fresh.get_page_count(), 2, "主栏应仅剩 a.rs / c.rs");
+        assert_eq!(fresh.page_index_of_title("b.rs"), None, "b.rs 不应在主栏");
+        assert!((fresh.split_ratio - 0.4).abs() < 1e-5, "分隔条比例应回注");
+        assert!(fresh.split_vertical, "方向应保持左右");
+    }
+
+    /// M15·B1：`detach_page` 从主栏移出指定页并回返其 [`TabDynamicPage`]（标题/模板键），
+    /// 越界返 `None`；拆出后页数减一、选中索引钳制到有效区。
+    #[test]
+    fn detach_page_returns_data_and_clamps_selection() {
+        use crate::component::widget::tab::TabDynamicPage;
+        let mk = || {
+            vec![
+                TabDynamicPage { title: "a.rs".to_string(), type_key: "code".to_string(), vars: Default::default() },
+                TabDynamicPage { title: "b.rs".to_string(), type_key: "code".to_string(), vars: Default::default() },
+                TabDynamicPage { title: "c.rs".to_string(), type_key: "code".to_string(), vars: Default::default() },
+            ]
+        };
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.set_pages_from_data(mk());
+        tab.selected_index = 2; // 选中末页 c.rs
+
+        // 拆出中间页 b.rs → 回返其数据
+        let detached = tab.detach_page(1).expect("应回返被拆页数据");
+        assert_eq!(detached.title, "b.rs");
+        assert_eq!(detached.type_key, "code", "应回返模板键供新窗重宿主");
+        assert_eq!(tab.get_page_count(), 2, "主栏应仅剩 a.rs / c.rs");
+        assert_eq!(tab.page_index_of_title("b.rs"), None, "b.rs 已不在主栏");
+        assert!(tab.selected_index < tab.get_page_count(), "选中索引应钳制到有效区");
+
+        // 越界拆出返 None（不伤既有页）
+        assert!(tab.detach_page(99).is_none());
+        assert_eq!(tab.get_page_count(), 2);
+    }
+
+    /// M15·B1：`drag_detach_intent` 与 `drag_split_intent` 互补——内容区**内**任一点都不是拆出
+    /// （四缘分屏 / 中部 Center）；内容区**外**（标签条 / 上下左右越界）才是拆出意图。
+    #[test]
+    fn drag_detach_intent_is_complement_of_split() {
+        let mut tab = TabControl::new(100.0, 50.0, 400.0, 300.0);
+        tab.tab_height = 34.0;
+        tab.tab_position = crate::component::widget::tab::TabPosition::Top;
+        // content_rect = (100, 84, 400, 266)
+        // 内容区内：左缘/中部均非拆出
+        assert!(!tab.drag_detach_intent(110.0, 100.0), "内容区左缘带内 = 分屏，非拆出");
+        assert!(!tab.drag_detach_intent(300.0, 200.0), "内容区中部 = Center，非拆出");
+        // 标签条（内容区上方）= 拆出
+        assert!(tab.drag_detach_intent(300.0, 60.0), "标签条在内容区外 = 拆出意图");
+        // 内容区四向越界 = 拆出
+        assert!(tab.drag_detach_intent(90.0, 200.0), "左越界");
+        assert!(tab.drag_detach_intent(510.0, 200.0), "右越界");
+        assert!(tab.drag_detach_intent(300.0, 360.0), "下越界");
     }
 }

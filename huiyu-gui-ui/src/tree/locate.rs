@@ -53,6 +53,23 @@ fn is_floating_component(tag: &str) -> bool {
     matches!(tag, "Popup" | "ContextMenu" | "Dialog" | "Drawer" | "FloatLayout" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog" | "SpeedDial")
 }
 
+/// 判断组件是否声明 `hidden: true`（框架级通用显隐位，所有组件默认可书写、默认 false）。
+///
+/// 语义类比 CSS `display:none`：命中即「不渲染、不占布局空间、不创建控件、不参与交互」，
+/// 且**级联**——其整棵子树一并跳过（`locate_component` 对 hidden 节点直接返回零尺寸空布局，
+/// 不再向下递归，宿主/主递归两侧均以「布局树无对应子项」为准自然截断，无需各处重复判定子树）。
+///
+/// **Badge 例外**：`Badge` 早已用 `hidden` 表达「隐藏徽标标记、内容照常显示」的自有语义
+/// （见 `badge.rs::is_mark_visible`），与本通用显隐位完全不同且已有页面/文档依赖，故此处
+/// 按 tag 排除 Badge，避免把「整个徽标组件消失」误接到旧写法上造成破坏性变更；其余组件
+/// 一律按通用语义生效。
+pub fn is_hidden_component(component: &Component) -> bool {
+    if component.tag == "Badge" {
+        return false;
+    }
+    get_bool_attr(component, "hidden").unwrap_or(false)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct WindowConfig {
     pub title: String,
@@ -489,6 +506,19 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
 }
 
 fn locate_component(component: &Component, context: &LayoutContext, _index: usize, depth: usize) -> LayoutResult {
+    // 通用显隐位 `hidden: true`：直接返回零尺寸、无子项的占位布局（仍与父级 children 逐项
+    // 一一对齐，供工厂/渲染按位置 zip 时自然跳过），不参与自身尺寸/子树布局计算。
+    if is_hidden_component(component) {
+        return LayoutResult {
+            id: component.id,
+            name: component.tag.clone(),
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            children: Vec::new(),
+        };
+    }
     // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庣埗瀹瑰櫒甯冨眬璁＄畻
     if is_floating_component(&component.tag) {
         // Drawer 特例：从窗口边缘滑出的侧滑面板，按 placement(left/right/top/bottom) 贴边定位，
@@ -628,7 +658,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         .max(get_attr_as_float(parent, "gap", 0.0));
 
     // 缁熻闈炴诞鍔ㄥ瓙缁勪欢鏁伴噺锛堢敤浜庨棿璺濊绠楋級
-    let non_floating_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag)).count();
+    let non_floating_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c)).count();
 
     let mut fixed_width = 0.0;
     let mut fixed_height = 0.0;
@@ -647,6 +677,11 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         
         // TabPage/TabItem 鐢?TabControl 鍐呴儴绠＄悊甯冨眬锛屼笉鍙備笌鐖跺鍣ㄧ殑灏哄璁＄畻
         if child.tag == "TabPage" || child.tag == "TabItem" {
+            continue;
+        }
+
+        // hidden 组件不参与尺寸/权重统计（不占位，兄弟自动补位）
+        if is_hidden_component(child) {
             continue;
         }
 
@@ -804,6 +839,13 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             continue;
         }
 
+        // hidden 组件：推入零尺寸空占位布局（保持与父 children 逐位 zip 对齐），
+        // 但不推进 offset——不占据任何流式空间，兄弟组件自动补位。
+        if is_hidden_component(child) {
+            results.push(locate_component(child, context, i, depth));
+            continue;
+        }
+
         let child_borders = get_borders(child);
         let child_width = match child.attributes.get("width") {
             Some(AttrValue::Weight(w)) => {
@@ -939,14 +981,14 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                      depth, child.tag, offset_y, child_height, child_borders.1, child_borders.3, child_margins.1, child_margins.3, space);
             offset_y += child_height + child_margins.1 + child_margins.3;
             // 浠呭綋鍚庣画杩樻湁闈炴诞鍔ㄥ瓙缁勪欢鏃舵墠娣诲姞闂磋窛
-            let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag));
+            let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag) && !is_hidden_component(c));
             if has_next_non_floating {
                 offset_y += space;
             }
             debug!("DEBUG [{}] New offset_y={}", depth, offset_y);
         } else {
             offset_x += child_width + child_margins.0 + child_margins.2;
-            let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag));
+            let has_next_non_floating = parent.children[(i + 1)..].iter().any(|c| !is_floating_component(&c.tag) && !is_hidden_component(c));
             if has_next_non_floating {
                 offset_x += space;
             }
@@ -1023,6 +1065,12 @@ fn calculate_form_layout(parent: &Component, context: &LayoutContext, depth: usi
             continue;
         }
 
+        // hidden 子项：推零尺寸空占位（保持 zip 对齐），不推进 cur_x/cur_y——整行不占位。
+        if is_hidden_component(child) {
+            results.push(LayoutResult { id: child.id, name: child.tag.clone(), x: 0.0, y: 0.0, width: 0.0, height: 0.0, children: Vec::new() });
+            continue;
+        }
+
         if child.tag != "FormItem" {
             let ctx = LayoutContext {
                 parent_x: cur_x,
@@ -1045,7 +1093,7 @@ fn calculate_form_layout(parent: &Component, context: &LayoutContext, depth: usi
 
         let lw = get_attr_as_float(child, "label-width", 80.0);
         let label_position = get_attr_as_string(child, "label-position").unwrap_or_else(|| "right".to_string());
-        let field = child.children.iter().find(|c| !is_floating_component(&c.tag));
+        let field = child.children.iter().find(|c| !is_floating_component(&c.tag) && !is_hidden_component(c));
 
         let field_h = field.map(|f| get_dimension(f, "height", available_width, 34.0)).unwrap_or(34.0).max(28.0);
         let label_h = if label_position == "top" { 26.0 } else { 0.0 };
@@ -1125,6 +1173,12 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
             continue;
         }
 
+        // hidden 组件不参与尺寸统计，占位保持索引对齐（与 floating 同构）
+        if is_hidden_component(child) {
+            child_sizes.push((0.0, 0.0));
+            continue;
+        }
+
         let child_margins = get_margins(child);
         
         let child_width = get_dimension(child, "width", 
@@ -1147,6 +1201,12 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
         if is_floating_component(&child.tag) {
             // 浮层子组件委托 locate_component：统一走 position 九宫格 + 百分比宽高逻辑，
             // 否则在 VLayout/HLayout/Box 容器内会退化为 x/y=0（左上角）且忽略百分比尺寸
+            results.push(locate_component(child, context, i, depth));
+            continue;
+        }
+
+        // hidden 组件：推入零尺寸空占位布局（保持 zip 对齐），不参与流式摆放。
+        if is_hidden_component(child) {
             results.push(locate_component(child, context, i, depth));
             continue;
         }
@@ -1206,7 +1266,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
         .max(get_attr_as_float(parent, "spacing", 0.0));
 
     // Collect grid cells (non-floating children participate in the grid flow).
-    let cell_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag)).count();
+    let cell_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c)).count();
 
     let columns = get_attr_as_float(parent, "columns", 0.0)
         .max(get_attr_as_float(parent, "cols", 0.0)) as usize;
@@ -1250,6 +1310,12 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
     for child in &parent.children {
         // Floating component: delegate to locate_component (position + percent size).
         if is_floating_component(&child.tag) {
+            results.push(locate_component(child, context, 0, depth));
+            continue;
+        }
+
+        // hidden 组件：推入零尺寸空占位（保持 zip 对齐），不占用网格单元 grid_index 不增。
+        if is_hidden_component(child) {
             results.push(locate_component(child, context, 0, depth));
             continue;
         }
@@ -1326,7 +1392,7 @@ fn calculate_path_layout(parent: &Component, context: &LayoutContext, depth: usi
     };
     // 简化版路径解析（此处不依赖 core crate，用纯 ui crate 类型实现基本直线分布）
     // 实际的路径解析在 create_widget 中完成，布局层只需均匀分配子件位置
-    let n = parent.children.iter().filter(|c| !is_floating_component(&c.tag)).count();
+    let n = parent.children.iter().filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c)).count();
     if n == 0 {
         return (Vec::new(), 0.0);
     }
@@ -1337,6 +1403,11 @@ fn calculate_path_layout(parent: &Component, context: &LayoutContext, depth: usi
     let mut results = Vec::new();
     for (i, child) in parent.children.iter().enumerate() {
         if is_floating_component(&child.tag) {
+            results.push(locate_component(child, context, i, depth));
+            continue;
+        }
+        // hidden 组件：推入零尺寸空占位（保持 zip 对齐），不参与路径分布。
+        if is_hidden_component(child) {
             results.push(locate_component(child, context, i, depth));
             continue;
         }
@@ -1678,7 +1749,7 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
             // wrap_content 容器算出的高度/宽度会小于内容实际占据范围，
             // 导致子组件（及其文字）溢出到容器背景之外。
             let children: Vec<&Component> = component.children.iter()
-                .filter(|c| !is_floating_component(&c.tag))
+                .filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c))
                 .collect();
             let space = get_attr_as_float(component, "space", 0.0)
                 .max(get_attr_as_float(component, "gap", 0.0));
@@ -1863,5 +1934,52 @@ Window {
         assert!(approx_eq(bottom.height, 240.0), "expected 240 got {}", bottom.height);
         assert!(approx_eq(bottom.x, 0.0), "expected x 0 got {}", bottom.x);
         assert!(approx_eq(bottom.y, 360.0), "expected y 360 got {}", bottom.y);
+    }
+
+    /// 通用 `hidden: true` 语义（类比 CSS display:none）：命中组件从布局移除、不占空间，
+    /// 兄弟自动补位；同时仍在布局树中推入零尺寸空占位，保持与组件树 1:1 索引对齐。
+    #[test]
+    fn hidden_component_collapses_and_reflows_siblings() {
+        let dsl = r#"
+Window {
+    width: 200
+    height: 600
+    VLayout {
+        width: 200
+        height: 400
+        space: 10
+        Label {
+            width: 200
+            height: 100
+        }
+        Label {
+            width: 200
+            height: 100
+            hidden: true
+        }
+        Label {
+            width: 200
+            height: 100
+        }
+    }
+}
+"#;
+        let tree = parse_layout(dsl);
+        let layouts = locate(&tree);
+        let vlayout = &layouts[0].children[0];
+        assert_eq!(vlayout.name, "VLayout");
+        // 三个子件仍逐项对齐（hidden 不删条目，只推零尺寸占位）。
+        assert_eq!(vlayout.children.len(), 3, "hidden 节点应保留占位以维持 zip 对齐");
+        let a = &vlayout.children[0];
+        let b = &vlayout.children[1];
+        let c = &vlayout.children[2];
+        // 中间 hidden 组件零尺寸、无子项。
+        assert!(approx_eq(b.width, 0.0), "hidden width 应为 0，实得 {}", b.width);
+        assert!(approx_eq(b.height, 0.0), "hidden height 应为 0，实得 {}", b.height);
+        assert!(b.children.is_empty(), "hidden 不应带子布局");
+        // 第三个补位到紧邻第二个可见项之后：间距 = 一项高(100)+space(10)=110，
+        // 而非两项(220)，证明 hidden 不占据流式空间。
+        let gap = c.y - a.y;
+        assert!(approx_eq(gap, 110.0), "兄弟补位后间距应≈110，实得 {}", gap);
     }
 }

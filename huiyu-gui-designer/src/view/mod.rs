@@ -5,3 +5,4 @@ pub mod workbench;
 pub mod designer;
 pub mod wizard;
 pub mod debug;
+pub mod detached_editor;

@@ -621,6 +621,21 @@ pub enum SelectionMode {
     Multiple,
 }
 
+/// M15·B2 后续增强（T3）：拖放到某节点行时的**三分区放置模式**。
+///
+/// 依据光标在该行的纵向位置判定：上 1/3 为插到目标之前（`Before`），下 1/3 为
+/// 插到目标之后（`After`），中间 1/3 为放入目标作为其子节点（`Into`）。
+/// 与主流树控件（IDEA/Windows 资源管理器）拖放手感一致。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TreeDropMode {
+    /// 插入为目标的前一个同级。
+    Before,
+    /// 放入目标内部，成为其最后一个子节点。
+    Into,
+    /// 插入为目标的下一个同级。
+    After,
+}
+
 // ======================== 5. 点击信息结构体 ========================
 
 /// 树节点点击返回信息
@@ -1234,6 +1249,154 @@ impl Tree {
         }
         self.hovered_row_index = None;
         Some(to)
+    }
+
+    // ========== M15·B2 后续增强（T3）：嵌套落点解析 + 防成环 + 跨父级搬运 ==========
+
+    /// 依据光标 y 在命中行的纵向三分区判定放置模式（行顶 `row_top`、行高 `row_height`）。
+    fn drop_mode_in_row(&self, y: f32, row_top: f32) -> TreeDropMode {
+        let frac = if self.row_height > 0.0 {
+            ((y - row_top) / self.row_height).clamp(0.0, 0.999)
+        } else {
+            0.5
+        };
+        if frac < 1.0 / 3.0 {
+            TreeDropMode::Before
+        } else if frac > 2.0 / 3.0 {
+            TreeDropMode::After
+        } else {
+            TreeDropMode::Into
+        }
+    }
+
+    /// M15·T3 **落点路径解析**：把窗口坐标 `(x, y)` 折算为命中的目标节点路径 + 三分区放置模式。
+    /// 光标落在表体之外、无有效行高、或越过末行（尾部空白区）返回 `None`（由调用方回退到根层重排）。
+    pub fn resolve_drop_target(&self, x: f32, y: f32) -> Option<(Vec<usize>, TreeDropMode)> {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        if self.row_height <= 0.0 {
+            return None;
+        }
+        let rel = y - self.y + self.scroll_offset;
+        if rel < 0.0 {
+            return None;
+        }
+        let row = (rel / self.row_height).floor() as usize;
+        if row >= self.visible_count() {
+            return None;
+        }
+        let (path, _, _) = self.get_node_at_row_index(row)?;
+        let row_top = self.y + row as f32 * self.row_height - self.scroll_offset;
+        Some((path, self.drop_mode_in_row(y, row_top)))
+    }
+
+    /// M15·T3 **防成环判定**：`target` 是否为 `src` 自身或其后代（`src` 是 `target` 的前缀）。
+    /// 把一个节点放入自身或其子孙下会形成环，非法。
+    pub fn is_within_subtree(target: &[usize], src: &[usize]) -> bool {
+        !src.is_empty()
+            && target.len() >= src.len()
+            && target[..src.len()] == src[..]
+    }
+
+    /// M15·T3 校验一次树内移动是否合法：排除空路径、排除放入自身/子孙（成环），
+    /// 并排除 Before/After 紧邻自身（同一行、原地无意义移动）。
+    pub fn drag_move_valid(&self, src: &[usize], target: &[usize], mode: TreeDropMode) -> bool {
+        if src.is_empty() || target.is_empty() {
+            return false;
+        }
+        if Self::is_within_subtree(target, src) {
+            return false;
+        }
+        if mode != TreeDropMode::Into && src == target {
+            return false;
+        }
+        true
+    }
+
+    /// M15·T3 **跨父级/嵌套搬运原语**：把 `src` 节点（连同整棵子树）移动到 `target` 处——
+    /// `Into` 追加为 `target` 的末子并展开，`Before`/`After` 插入为 `target` 的同级前/后。
+    ///
+    /// 取出 `src` 会使其父节点列表中 `src` 之后的同级索引前移一位，故先把 `target` 路径按该
+    /// **唯一受影响层级**校正（`target` 经 `src` 的父列表寻址且其该级索引 > `src` 索引时减一），
+    /// 再执行插入。含 [`drag_move_valid`](Tree::drag_move_valid) 防成环校验；非法或路径越界返回 false。
+    pub fn move_node(&mut self, src: &[usize], target: &[usize], mode: TreeDropMode) -> bool {
+        if !self.drag_move_valid(src, target, mode) {
+            return false;
+        }
+        // 先按「src 移除前」的原始 target 路径校正到「移除后」坐标（仅 src 父列表那一层会变）。
+        let src_parent_len = src.len() - 1;
+        let src_index = src[src_parent_len];
+        let mut adjusted = target.to_vec();
+        if adjusted.len() > src_parent_len
+            && &adjusted[..src_parent_len] == &src[..src_parent_len]
+            && adjusted[src_parent_len] > src_index
+        {
+            adjusted[src_parent_len] -= 1;
+        }
+        // 摘出 src 节点（连同子树）。
+        let node = if src_parent_len == 0 {
+            if src_index >= self.roots.len() {
+                return false;
+            }
+            self.roots.remove(src_index)
+        } else {
+            match self.find_node_by_path_mut(&src[..src_parent_len]) {
+                Some(p) => {
+                    if src_index >= p.children.len() {
+                        return false;
+                    }
+                    p.children.remove(src_index)
+                }
+                None => return false,
+            }
+        };
+        // 依据放置模式插入。
+        let ok = match mode {
+            TreeDropMode::Into => match self.find_node_by_path_mut(&adjusted) {
+                Some(tn) => {
+                    tn.children.push(node);
+                    tn.expanded = true;
+                    true
+                }
+                None => false,
+            },
+            TreeDropMode::Before | TreeDropMode::After => {
+                let t_parent_len = adjusted.len() - 1;
+                let t_index = adjusted[t_parent_len];
+                let pos = if mode == TreeDropMode::Before { t_index } else { t_index + 1 };
+                if t_parent_len == 0 {
+                    if pos > self.roots.len() {
+                        false
+                    } else {
+                        self.roots.insert(pos, node);
+                        true
+                    }
+                } else {
+                    match self.find_node_by_path_mut(&adjusted[..t_parent_len]) {
+                        Some(p) => {
+                            if pos > p.children.len() {
+                                false
+                            } else {
+                                p.children.insert(pos, node);
+                                true
+                            }
+                        }
+                        None => false,
+                    }
+                }
+            }
+        };
+        if ok {
+            // 搬运后行序整体变化，悬停行索引不再对应原行；选中若落在被搬子树内则清空。
+            self.hovered_row_index = None;
+            if let Some(sel) = self.selected_path.clone() {
+                if Self::is_within_subtree(&sel, src) {
+                    self.selected_path = None;
+                }
+            }
+        }
+        ok
     }
 
     // ========== 展开/折叠 ==========
@@ -2442,7 +2605,7 @@ impl Widget for Tree {
         (self.scroll_offset - before).abs() > 0.01
     }
 
-    // ===== M15·B2 框架自动接管同源行重排（仅根层）：DSL 只写 `draggable: true` 即可拖动换序 =====
+    // ===== M15·B2 框架自动接管同源拖放：根层换序（回写模型）+ 跨父级/嵌套搬运（仅重绘） =====
     fn dnd_self_target_default(&self) -> bool {
         true
     }
@@ -2458,20 +2621,28 @@ impl Widget for Tree {
         let Some((src_path, _, _)) = self.get_node_at_row_index(row) else {
             return DndAuto::Ignored;
         };
-        // 只接管根层重排：嵌套层与跨父级放置需要路径级的模型回写接口，仍交应用侧 `@drop` 回调。
-        if src_path.len() != 1 {
-            return DndAuto::Ignored;
+        // 根层源：沿用既有「按行插入根重排」——与旧行为/绑定行模型回写完全一致，
+        // 不因引入三分区而改变平铺树拖拽手感（中点仍按行号归入相邻根之间）。
+        if src_path.len() == 1 {
+            let Some(insert_row) = self.drop_index_at(x, y) else {
+                return DndAuto::Ignored;
+            };
+            let Some(insert) = self.root_insert_index_at_row(insert_row) else {
+                return DndAuto::Ignored;
+            };
+            return match self.reorder_root(src_path[0], insert) {
+                Some(to) => DndAuto::Reordered { from: src_path[0], to },
+                None => DndAuto::Ignored,
+            };
         }
-        let Some(insert_row) = self.drop_index_at(x, y) else {
-            return DndAuto::Ignored;
-        };
-        let Some(insert) = self.root_insert_index_at_row(insert_row) else {
-            return DndAuto::Ignored;
-        };
-        match self.reorder_root(src_path[0], insert) {
-            Some(to) => DndAuto::Reordered { from: src_path[0], to },
-            None => DndAuto::Ignored,
+        // M15·T3 嵌套源（跨父级/放入他节点）：按光标命中的目标路径 + 三分区模式就地搬运子树。
+        // 子树不是绑定行模型，故返回 Restructured（仅触发重绘、不入模型回写队）；成环或非法 → 不介入（交应用侧 @drop）。
+        if let Some((target_path, mode)) = self.resolve_drop_target(x, y) {
+            if self.drag_move_valid(&src_path, &target_path, mode) && self.move_node(&src_path, &target_path, mode) {
+                return DndAuto::Restructured;
+            }
         }
+        DndAuto::Ignored
     }
     fn render(&self, render: &mut dyn Render) {
         let has_data = !self.roots.is_empty();
@@ -2719,5 +2890,135 @@ impl Hoverable for Tree {
 
     fn is_hovered(&self) -> bool {
         self.hovered_row_index.is_some()
+    }
+}
+
+// ======================== 9. 单元测试 ========================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 测试用树节点数据：实现 TreeItemData，按 label 标识、kids 递归携子树。
+    #[derive(Clone)]
+    struct TNode {
+        label: &'static str,
+        kids: Vec<TNode>,
+    }
+
+    impl TNode {
+        fn leaf(label: &'static str) -> Self {
+            Self { label, kids: Vec::new() }
+        }
+        fn with(label: &'static str, kids: Vec<TNode>) -> Self {
+            Self { label, kids }
+        }
+    }
+
+    impl TreeItemData for TNode {
+        fn key(&self) -> String {
+            self.label.to_string()
+        }
+        fn get_value(&self, _field: &str) -> Option<String> {
+            None
+        }
+        fn display_value(&self) -> String {
+            self.label.to_string()
+        }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+            Box::new(self.clone())
+        }
+        fn clone_box(&self) -> Box<dyn TreeItemData> {
+            Box::new(self.clone())
+        }
+        fn children(&self) -> Vec<Box<dyn TreeItemData>> {
+            self.kids.iter().map(|k| Box::new(k.clone()) as Box<dyn TreeItemData>).collect()
+        }
+    }
+
+    /// 构建含嵌套的样例树（全部展开）：可见行序为
+    /// `A[0] / A1[0,0] / A2[0,1] / A3[0,2] / B[1] / B1[1,0] / C[2]`（row_height=30）。
+    fn sample_tree() -> Tree {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.set_data(vec![
+            TNode::with("A", vec![TNode::leaf("A1"), TNode::leaf("A2"), TNode::leaf("A3")]),
+            TNode::with("B", vec![TNode::leaf("B1")]),
+            TNode::leaf("C"),
+        ]);
+        tree.expand_all();
+        tree
+    }
+
+    /// 某路径节点的直接子节点 label 序列（根节点用空路径无法按 path 寻，故仅测非根）。
+    fn child_labels(tree: &Tree, path: &[usize]) -> Vec<String> {
+        tree.find_node_by_path(path)
+            .map(|n| n.children.iter().map(|c| c.data.key()).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn resolve_drop_target_three_zones() {
+        let tree = sample_tree();
+        // 行 4 = B[path [1]]，行顶 y=120、行高 30：上/中/下三分区分别 Before/Into/After。
+        assert_eq!(tree.resolve_drop_target(10.0, 125.0), Some((vec![1], TreeDropMode::Before)));
+        assert_eq!(tree.resolve_drop_target(10.0, 135.0), Some((vec![1], TreeDropMode::Into)));
+        assert_eq!(tree.resolve_drop_target(10.0, 145.0), Some((vec![1], TreeDropMode::After)));
+        // 越过末行（第 7 行起为尾部空白）→ None。
+        assert_eq!(tree.resolve_drop_target(10.0, 210.0), None);
+    }
+
+    #[test]
+    fn move_into_across_parents() {
+        let mut tree = sample_tree();
+        // A1[0,0] 放入 C[2] 作为其末子。
+        assert!(tree.move_node(&[0, 0], &[2], TreeDropMode::Into));
+        assert_eq!(child_labels(&tree, &[2]), vec!["A1".to_string()]);
+        assert_eq!(child_labels(&tree, &[0]), vec!["A2".to_string(), "A3".to_string()]);
+    }
+
+    #[test]
+    fn move_same_parent_after_adjusts_target_path() {
+        let mut tree = sample_tree();
+        // A1[0,0] 移到 A2[0,1] 之后：摘除 A1 后 A2 左移到索引 0，After 插到其后即索引 1。
+        assert!(tree.move_node(&[0, 0], &[0, 1], TreeDropMode::After));
+        assert_eq!(
+            child_labels(&tree, &[0]),
+            vec!["A2".to_string(), "A1".to_string(), "A3".to_string()]
+        );
+    }
+
+    #[test]
+    fn move_rejects_cycle_and_self() {
+        let mut tree = sample_tree();
+        // A[0] 放入其后代 A1[0,0] → 成环非法。
+        assert!(!tree.move_node(&[0], &[0, 0], TreeDropMode::Into));
+        // B[1] Before 其后代 B1[1,0] → 仍属自身子树，非法。
+        assert!(!tree.move_node(&[1], &[1, 0], TreeDropMode::Before));
+        // C[2] Before/After 自身 → 原地无意义。
+        assert!(!tree.move_node(&[2], &[2], TreeDropMode::After));
+        // 结构未被改动。
+        assert_eq!(child_labels(&tree, &[0]), vec!["A1".to_string(), "A2".to_string(), "A3".to_string()]);
+    }
+
+    #[test]
+    fn dnd_auto_drop_routes_root_vs_nested() {
+        // 根层同级：源 B(row4) 拖到 A(row0) 顶部 Before → reorder_root → Reordered（可回写模型）。
+        let mut tree = sample_tree();
+        let out = Widget::dnd_auto_drop(&mut tree, Some(4), 10.0, 2.0);
+        assert!(matches!(out, DndAuto::Reordered { from: 1, to: 0 }), "根层同级应回 Reordered: {out:?}");
+
+        // 嵌套 Into：源 A1(row1) 拖到 C(row6 中心) → move_node → Restructured（仅重绘、不回写行模型）。
+        let mut tree2 = sample_tree();
+        let out2 = Widget::dnd_auto_drop(&mut tree2, Some(1), 10.0, 6.0 * 30.0 + 15.0);
+        assert!(matches!(out2, DndAuto::Restructured), "跨父级 Into 应回 Restructured: {out2:?}");
+        assert_eq!(child_labels(&tree2, &[2]), vec!["A1".to_string()]);
+    }
+
+    #[test]
+    fn is_within_subtree_prefix_semantics() {
+        assert!(Tree::is_within_subtree(&[0, 1, 2], &[0]));
+        assert!(Tree::is_within_subtree(&[0], &[0]));
+        assert!(!Tree::is_within_subtree(&[1, 0], &[0]));
+        assert!(!Tree::is_within_subtree(&[0], &[0, 1]));
     }
 }

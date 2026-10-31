@@ -1,63 +1,24 @@
-//! 可视化设计器数据模型（Phase 4）：以结构化 [`DesignNode`] 树承载「画布」内容，
-//! 序列化为 `.ui` 片段文本经 `Application::update_region("preview_slot", fragment)` 实时预览，
-//! 并把片段回写磁盘 `assets/ui/canvas.ui`（crate 内 `huiyu-gui-designer/assets/ui/`）。
+//! 设计器组件元数据消费层（M17·L1/L2 并轨：catalog 权威 + 框架无损 CST）。
 //!
-//! 设计取舍（见实施计划「设计器：预览 + 属性编辑（非自由拖拽）」）：
-//! - 组件箱点击 = 在画布根追加一段节点模板（不做画布拖放）；
-//! - 预览 = 把当前节点树序列化成 `.ui` 片段，注入 ScrollView 插槽重排；
-//! - 对象树 = 按路径给节点编号，展平成 Tree 行；选中节点按路径定位后编辑其属性；
-//! - 属性编辑回写 = 改节点属性 → 重新序列化片段 → 刷新预览 + 落盘 canvas.ui。
+//! **历史影子（已于 M17 拆除）**：本模块曾手写一整套「结构树 ↔ `.ui` 文本」的有损序列化器
+//! （`Prop`/`DesignNode` AST、`ser_props`/`ser_node`/`serialize_fragment` 序列化、
+//! `node_at_mut`/`flatten_tree`/`describe`/`default_canvas` 定位与展平），以及逐 tag 组件元数据
+//! （手写 `PALETTE` 工具箱 + `make_template` 硬编码默认属性）。它们与框架无损 CST
+//! （`huiyu-gui-ui/src/tree/ast.rs`）、组件目录（`huiyu-gui-core/src/catalog.rs`）**并行运转、必然漂移**，
+//! 且无法对真实 `.ui` 做 diff-free 往返——正是 M9 A1/A2/C1 落地后 M17 L1/L2 要拆除的应用侧影子。
 //!
-//! 之所以用结构化模型而非直接对磁盘文本做正则替换：文本级属性定位极易错位（缩进/引号/
-//! 同名键），结构化模型可保证「所见即所得」与「回写文本」始终一致。
+//! **现职责（纯应用视图层）**：
+//! - 工具箱条目 [`PaletteItem`]、对象树行 [`DesignTreeNode`]、属性面板行 [`DesignPropRow`] —— 供
+//!   `List`/`Tree` 显示的视图结构（`#[derive(FieldAccessor)]` 依赖门面全路径，故留在应用侧）；
+//! - [`palette_items`] —— 从 [`catalog::toolbox`] 派生内置段（零手写清单）+ M22 第二来源追加自定义组件；
+//! - [`template_text_in_layout`] —— 读 [`catalog::template`] 默认属性，经**框架 CST**
+//!   （`UiNode::set_attr_raw` + `to_styled`）渲染为 `.ui` 片段；拖入布局时的尺寸自适应属交互编排、留应用侧。
+//!
+//! 设计器画布（`canvas.rs`）全程走 `UiDocument::parse`/`to_styled`，本模块不再复刻第二套序列化器。
 
+use huiyu_gui::core::catalog::{self, CatalogSource};
 use huiyu_gui::huiyu_gui_macros::FieldAccessor;
-
-/// 一个属性键值对。`value` 存 **DSL 字面量原文**（含引号/单位/颜色 `#`），序列化时原样写出：
-/// 如文本属性 `text` 存 `"\"确定\""`（外层 Rust 字符串、内含 DSL 双引号），尺寸存 `120px`。
-#[derive(Clone, Debug, PartialEq, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
-pub struct Prop {
-    pub key: String,
-    pub value: String,
-}
-
-impl Prop {
-    pub fn new(key: &str, value: &str) -> Prop {
-        Prop { key: key.to_string(), value: value.to_string() }
-    }
-}
-
-/// 画布节点：组件标签 + 属性 + 子节点。
-#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
-pub struct DesignNode {
-    pub tag: String,
-    pub props: Vec<Prop>,
-    pub children: Vec<DesignNode>,
-}
-
-impl DesignNode {
-    pub fn new(tag: &str, props: Vec<Prop>) -> DesignNode {
-        DesignNode { tag: tag.to_string(), props, children: Vec::new() }
-    }
-
-    /// 读取属性值原文。
-    pub fn get(&self, key: &str) -> Option<&str> {
-        self.props.iter().find(|p| p.key == key).map(|p| p.value.as_str())
-    }
-
-    /// 设置属性：已存在则覆盖，否则追加。
-    pub fn set(&mut self, key: &str, value: &str) {
-        match self.props.iter_mut().find(|p| p.key == key) {
-            Some(p) => p.value = value.to_string(),
-            None => self.props.push(Prop::new(key, value)),
-        }
-    }
-
-    /// 删除属性。
-    pub fn remove(&mut self, key: &str) {
-        self.props.retain(|p| p.key != key);
-    }
-}
+use huiyu_gui::huiyu_gui_ui::tree::ast::{UiDocument, UiNode};
 
 /// 组件箱条目（List 显示读 `value` 字段，见 list.rs `display_value`）。
 #[derive(Clone, Debug, Default, FieldAccessor)]
@@ -81,236 +42,178 @@ pub struct DesignTreeNode {
     pub children: Vec<DesignTreeNode>,
 }
 
-/// 组件箱清单：(显示名, 标签)。点击据标签取 [`make_template`] 生成新节点。
-pub const PALETTE: &[(&str, &str)] = &[
-    ("按钮 Button", "Button"),
-    ("标签 Label", "Label"),
-    ("输入框 Input", "Input"),
-    ("开关 Switch", "Switch"),
-    ("滑块 Slider", "Slider"),
-    ("进度条 ProgressBar", "ProgressBar"),
-    ("下拉 Select", "Select"),
-    ("分隔线 Divider", "Divider"),
-    ("图片 Image", "Image"),
-];
-
-/// 按标签生成带合理默认属性的新节点（属性值均为可直接渲染的 DSL 字面量）。
-pub fn make_template(tag: &str) -> DesignNode {
-    let props = match tag {
-        "Button" => vec![
-            Prop::new("text", "\"按钮\""),
-            Prop::new("width", "120px"),
-            Prop::new("height", "40px"),
-            Prop::new("color", "#ffffff"),
-            Prop::new("background-color", "#0a7fd4"),
-            Prop::new("border-radius", "6px"),
-        ],
-        "Label" => vec![
-            Prop::new("text", "\"标签文本\""),
-            Prop::new("font-size", "15px"),
-            Prop::new("color", "#1f2329"),
-        ],
-        "Input" => vec![
-            Prop::new("placeholder", "\"请输入\""),
-            Prop::new("width", "220px"),
-            Prop::new("height", "34px"),
-        ],
-        "Switch" => vec![Prop::new("checked", "true")],
-        "Slider" => vec![
-            Prop::new("value", "40"),
-            Prop::new("width", "220px"),
-        ],
-        "ProgressBar" => vec![
-            Prop::new("value", "60"),
-            Prop::new("width", "220px"),
-            Prop::new("height", "12px"),
-        ],
-        "Select" => vec![
-            Prop::new("placeholder", "\"请选择\""),
-            Prop::new("width", "200px"),
-        ],
-        "Divider" => vec![
-            Prop::new("width", "match_parent"),
-            Prop::new("height", "1px"),
-            Prop::new("orientation", "horizontal"),
-            Prop::new("color", "#e4e7ed"),
-        ],
-        "Image" => vec![
-            Prop::new("src", "\"assets/image/logo.png\""),
-            Prop::new("width", "80px"),
-            Prop::new("height", "80px"),
-        ],
-        _ => Vec::new(),
-    };
-    DesignNode::new(tag, props)
+/// 属性面板行（B3）：由 catalog 元数据 + 当前节点值派生，`Tree.data` 驱动、可点选回填。
+/// `#[key] id` 存属性名（点行即以此名暂存待编辑）；`name` 为「类型标记 + 属性名 = 当前值」展示串；
+/// `section` 标记该属性来源（`own`=组件专有、`param`=自定义形参、`universal`=框架通用）。
+#[derive(Clone, Debug, Default, FieldAccessor)]
+pub struct DesignPropRow {
+    #[key]
+    pub id: String,
+    pub name: String,
+    pub section: String,
 }
 
-/// 初始画布（首次进入设计器时的种子内容）。
-pub fn default_canvas() -> Vec<DesignNode> {
-    let mut title = DesignNode::new("Label", vec![
-        Prop::new("text", "\"Hello, Huiyu Studio\""),
-        Prop::new("font-size", "22px"),
-        Prop::new("font-weight", "bold"),
-        Prop::new("color", "#1f2329"),
-    ]);
-    title.set("height", "wrap_content");
-    vec![
-        title,
-        make_template("Button"),
-        make_template("Divider"),
-        make_template("Input"),
-    ]
+// ===== M22·C2 工具箱消费 catalog 第二来源（应用侧自定义组件）=====
+
+/// 是否应用侧注册的自定义组件 tag（M22 双通道：B 通道 Rust 组件 / A 通道 DSL 模板）。
+///
+/// 判据唯一来自 [`catalog::entry`]——它已把内置静态表与运行期注册表合并，
+/// 故设计器无需知道任何具体 tag 名、也不需要在 core 里加 match 臂。
+pub fn is_custom_tag(tag: &str) -> bool {
+    matches!(
+        catalog::entry(tag).map(|e| e.source),
+        Some(CatalogSource::CustomWidget) | Some(CatalogSource::DslTemplate)
+    )
 }
 
-/// 把节点属性序列化为 ` key: value` 串（原样写出 value 字面量）。
-fn ser_props(node: &DesignNode) -> String {
-    let mut s = String::new();
-    for p in &node.props {
-        s.push_str(&format!(" {}: {}", p.key, p.value));
-    }
-    s
+/// 自定义组件的通道来源（供工具箱条目文案与属性面板提示分流）；内置 tag 返 `None`。
+pub fn custom_source(tag: &str) -> Option<CatalogSource> {
+    catalog::entry(tag).map(|e| e.source).filter(|s| *s != CatalogSource::Builtin)
 }
 
-/// 递归序列化节点（缩进 4 空格；无子节点写单行，有子节点写块）。
-fn ser_node(node: &DesignNode, indent: usize, out: &mut String) {
-    let pad = " ".repeat(indent);
-    if node.children.is_empty() {
-        out.push_str(&format!("{}{} {{{}}}\n", pad, node.tag, ser_props(node)));
-        return;
-    }
-    out.push_str(&format!("{}{} {{{}\n", pad, node.tag, ser_props(node)));
-    for c in &node.children {
-        ser_node(c, indent + 4, out);
-    }
-    out.push_str(&format!("{}}}\n", pad));
+/// catalog 第二来源 → 工具箱追加项（排在内置 [`catalog::toolbox`] 之后，[`catalog::custom_entries`]
+/// 已按主名排序且 A/B 同名只出 A 一条）。
+///
+/// 未 `describe_custom_widget` 登记属性表的自定义组件同样出现（只是形参条目为空），
+/// 因为拖入画布生成使用处节点仍合法——空实参即渲染定义块默认形参。
+pub fn custom_palette_items() -> Vec<PaletteItem> {
+    catalog::custom_entries()
+        .iter()
+        .map(|e| {
+            let label = match e.source {
+                CatalogSource::CustomWidget => format!("🧩 {}（自定义 · Rust 组件）", e.tag),
+                CatalogSource::DslTemplate => format!("🧩 {}（自定义 · DSL 模板）", e.tag),
+                CatalogSource::Builtin => format!("🧩 {}（自定义）", e.tag),
+            };
+            PaletteItem::new(&label, &e.tag)
+        })
+        .collect()
 }
 
-/// 把整棵画布序列化为可直接注入预览插槽的 `.ui` 片段（单根 VLayout 包裹）。
-pub fn serialize_fragment(nodes: &[DesignNode]) -> String {
-    let mut out = String::from("VLayout { width: match_parent height: match_parent space: 10px padding: 16px\n");
-    for n in nodes {
-        ser_node(n, 4, &mut out);
-    }
-    out.push_str("}\n");
-    out
+/// 全量工具箱条目：catalog 派生内置段（按类别排列、中文显示名，零手写清单）+ M22 自定义组件
+/// （顺序恒为「内置在前、自定义在后」，供拖拽行索引与搜索过滤同源使用）。
+pub fn palette_items() -> Vec<PaletteItem> {
+    let mut items: Vec<PaletteItem> =
+        catalog::toolbox().iter().map(|(tag, label)| PaletteItem::new(label, tag)).collect();
+    items.extend(custom_palette_items());
+    items
 }
 
-/// 单个模板节点 → 可被 CST 解析的 DSL 原文（供 B1 CST 画布 `add_node` 使用）。
+/// 关键字过滤（去首尾空白、大小写不敏感，命中显示名**或**英文标签）；空关键字 = 全表。
+/// 保持 [`palette_items`] 原顺序不重排——拖拽入画走行索引，重排会让回退路径跳位。
+pub fn palette_filtered(query: &str) -> Vec<PaletteItem> {
+    let q = query.trim().to_lowercase();
+    palette_items()
+        .into_iter()
+        .filter(|it| {
+            q.is_empty() || it.value.to_lowercase().contains(&q) || it.tag.to_lowercase().contains(&q)
+        })
+        .collect()
+}
+
+/// 按标签取 catalog 默认属性、经框架 CST 生成**使用处**节点 DSL 原文（不带布局上下文）。
 pub fn template_text(tag: &str) -> String {
-    let mut s = String::new();
-    ser_node(&make_template(tag), 0, &mut s);
-    s
+    template_text_in_layout(tag, "")
 }
 
-/// 由路径（如 `"0.2.1"`）在节点树中定位可变节点。
-pub fn node_at_mut<'a>(nodes: &'a mut Vec<DesignNode>, path: &str) -> Option<&'a mut DesignNode> {
-    let idx: Vec<usize> = path.split('.').filter_map(|s| s.parse::<usize>().ok()).collect();
-    if idx.is_empty() {
-        return None;
+/// 模板节点按**目标容器布局类型**自适应尺寸后的 DSL 原文（拖入某布局时「进去即贴合布局」）。
+///
+/// 默认属性/示例子件的权威在 [`catalog::template`]（M17·L2），序列化经**框架 CST**
+/// （[`UiNode::set_attr_raw`] + [`UiNode::to_styled`]，M17·L1）；此处只保留「按落点容器交叉轴拉伸尺寸」
+/// 这条应用侧交互编排规则：
+/// - 纵向系容器（`VLayout` / `ScrollView` / `Splitter`）：子件 `width: match_parent`（撑满整行宽）；
+/// - 横向布局 `HLayout`：子件 `height: match_parent`（撑满整列高）；
+/// - 其余（`GridLayout` / `BoxLayout` / 空串=画布根无上下文）：保留 catalog 默认定尺，不强行拉伸。
+pub fn template_text_in_layout(tag: &str, parent_tag: &str) -> String {
+    let main = catalog::canonical(tag);
+    let mut node = if let Some(spec) = catalog::template(main) {
+        build_node(main, spec.props, spec.children)
+    } else if is_custom_tag(tag) {
+        // M22·C2 第二来源：拖入即生成使用处节点，只自带定尺——catalog 仅有形参名表、无默认值，
+        // 不臆造属性字面量（B 通道工厂自读几何，无尺寸会零尺寸看不见；A 通道空实参即渲染定义块默认形参）。
+        build_node(tag, &[("width", "200px"), ("height", "60px")], &[])
+    } else {
+        // 兜底：未知/未登记 tag 给空属性节点（合法性交画布 CST 解析把关）。
+        build_node(main, &[], &[])
+    };
+    match parent_tag {
+        "VLayout" | "ScrollView" | "Splitter" => node.set_attr_raw("width", "match_parent"),
+        "HLayout" => node.set_attr_raw("height", "match_parent"),
+        _ => {}
     }
-    let mut list = nodes;
-    let mut k = 0;
-    loop {
-        // 用路径分段值 idx[k] 定位（而非循环计数 k），否则非 0 索引会错位。
-        let node = list.get_mut(idx[k])?;
-        if k + 1 == idx.len() {
-            return Some(node);
+    node.to_styled(0)
+}
+
+/// 由 catalog 模板数据构建一个框架 CST 节点：根 tag + 默认属性 + 示例子件（各含自身默认属性）。
+fn build_node(tag: &str, props: &[(&str, &str)], children: &[catalog::TemplateChild]) -> UiNode {
+    let mut node = parse_node(tag);
+    for (k, v) in props {
+        node.set_attr_raw(k, v);
+    }
+    for c in children {
+        let mut cn = parse_node(c.tag);
+        for (k, v) in c.props {
+            cn.set_attr_raw(k, v);
         }
-        list = &mut node.children;
-        k += 1;
+        node.insert_child(node.child_count(), cn);
     }
+    node
 }
 
-/// 把节点树展平成 Tree 行（深度缩进 + 路径 id）。
-pub fn flatten_tree(nodes: &[DesignNode], prefix: &str, out: &mut Vec<DesignTreeNode>) {
-    for (i, n) in nodes.iter().enumerate() {
-        let path = if prefix.is_empty() { format!("{}", i) } else { format!("{}.{}", prefix, i) };
-        let depth = path.matches('.').count();
-        let indent = "    ".repeat(depth);
-        // 摘要：优先显示 text/placeholder 属性，便于识别节点。
-        let hint = n
-            .get("text")
-            .or_else(|| n.get("placeholder"))
-            .map(|s| s.trim_matches('"').to_string())
-            .unwrap_or_default();
-        let name = if hint.is_empty() {
-            format!("{}🧩 {}", indent, n.tag)
-        } else {
-            format!("{}🧩 {} · {}", indent, n.tag, hint)
-        };
-        let mut children = Vec::new();
-        flatten_tree(&n.children, &path, &mut children);
-        out.push(DesignTreeNode { id: path.clone(), name, children });
+/// 解析一个空壳 `Tag { }` 为框架 CST 单节点（供 [`UiNode::set_attr_raw`] 逐条填属性）。
+///
+/// tag 恒为标识符（工具箱主名或自定义组件名），解析必得单根；万一为空则回退一个 `Label` 空壳，
+/// 避免 unwrap panic（调用侧随后会用真实 tag 覆盖不了 tag 名，但该分支实际不达）。
+fn parse_node(tag: &str) -> UiNode {
+    let doc = UiDocument::parse(&format!("{tag} {{\n}}\n"));
+    match doc.roots.into_iter().next() {
+        Some(n) => n,
+        None => UiDocument::parse("Label {\n}\n").roots.into_iter().next().expect("空 Label 骨架必可解析"),
     }
-}
-
-/// 拼一段人类可读的属性清单（供属性面板展示选中节点当前属性）。
-pub fn describe(node: &DesignNode) -> String {
-    if node.props.is_empty() {
-        return format!("{}\n（无属性）", node.tag);
-    }
-    let mut s = node.tag.clone();
-    for p in &node.props {
-        s.push_str(&format!("\n  {} = {}", p.key, p.value));
-    }
-    s
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// 拖入布局时子件尺寸按**目标容器类型**自适应（交叉轴撑满），其余保留 catalog 默认定尺：
+    /// - 纵向系（VLayout/ScrollView/Splitter）→ `width: match_parent`（高保留模板定尺）；
+    /// - HLayout → `height: match_parent`（宽保留模板定尺）；
+    /// - 其余（GridLayout/空串=画布根）→ 不拉伸，与无上下文模板一致。
     #[test]
-    fn serialize_wraps_root_and_emits_props() {
-        let nodes = vec![make_template("Button")];
-        let frag = serialize_fragment(&nodes);
-        assert!(frag.starts_with("VLayout {"));
-        assert!(frag.contains("Button {"));
-        assert!(frag.contains("text: \"按钮\""));
-        assert!(frag.contains("width: 120px"));
+    fn template_text_in_layout_adapts_size_to_container() {
+        let in_v = template_text_in_layout("Button", "VLayout");
+        assert!(in_v.starts_with("Button {"), "使用处节点应以 tag 开头: {in_v}");
+        assert!(in_v.contains("width: match_parent"), "VLayout 子件应撑满整行宽: {in_v}");
+        assert!(in_v.contains("height: 40px"), "VLayout 子件高应保留模板定尺: {in_v}");
+        let in_h = template_text_in_layout("Button", "HLayout");
+        assert!(in_h.contains("height: match_parent"), "HLayout 子件应撑满整列高: {in_h}");
+        assert!(in_h.contains("width: 120px"), "HLayout 子件宽应保留模板定尺: {in_h}");
+        let in_grid = template_text_in_layout("Button", "GridLayout");
+        assert!(in_grid.contains("width: 120px") && !in_grid.contains("match_parent"), "网格子件不应被拉伸: {in_grid}");
+        assert_eq!(template_text("Button"), in_grid, "空上下文 template_text 应等同不受控");
     }
 
+    /// catalog 工具箱每个组件都应经框架 CST 渲染出「单根可解析、含默认属性」的模板 DSL
+    /// （拖入画布后预览可见；替代旧 `every_palette_tag_has_visible_template`）。
     #[test]
-    fn node_at_mut_sets_prop_by_path() {
-        let mut nodes = default_canvas();
-        // 路径 "0" 为播种的首个 Label
-        {
-            let n = node_at_mut(&mut nodes, "0").expect("node 0 exists");
-            n.set("text", "\"改过的\"");
+    fn every_toolbox_tag_renders_parsable_template() {
+        for (tag, _) in catalog::toolbox() {
+            let text = template_text(tag);
+            let doc = UiDocument::parse(&text);
+            assert_eq!(doc.root_count(), 1, "{tag} 模板应单根可解析: {text}");
+            assert_eq!(doc.roots[0].tag_name(), catalog::canonical(tag), "{tag} 模板 tag 不符");
+            assert!(!doc.roots[0].attrs().is_empty(), "{tag} 模板无属性、插入后可能不可见: {text}");
         }
-        assert_eq!(node_at_mut(&mut nodes, "0").unwrap().get("text"), Some("\"改过的\""));
-        // 非 0 顶层索引 + 嵌套路径均须正确定位（回归：曾用循环计数代替分段值致错位）
-        assert_eq!(node_at_mut(&mut nodes, "2").unwrap().tag, "Divider");
-        node_at_mut(&mut nodes, "1").unwrap().children.push(make_template("Label"));
-        assert_eq!(node_at_mut(&mut nodes, "1.0").unwrap().tag, "Label");
-        // 不存在的路径返回 None
-        assert_eq!(node_at_mut(&mut nodes, "9").map(|_| ()), None);
-        assert_eq!(node_at_mut(&mut nodes, "1.5").map(|_| ()), None);
     }
 
+    /// 容器类模板应带示例子件，且经框架 CST `to_styled` 写回**幂等（diff-free）**——
+    /// 证明 designer 不再持有第二套序列化器，产出恒过框架无损规范化路径。
     #[test]
-    fn flatten_assigns_paths_and_nesting() {
-        let mut nodes = default_canvas();
-        // 给首个节点挂一个子节点，验证路径 "0.0"
-        node_at_mut(&mut nodes, "0").unwrap().children.push(make_template("Label"));
-        let mut rows = Vec::new();
-        flatten_tree(&nodes, "", &mut rows);
-        // 顶层 4 个播种节点，且第 0 个含子节点 → 其 children 含路径 "0.0"
-        assert_eq!(rows.len(), 4);
-        assert_eq!(rows[0].id, "0");
-        assert_eq!(rows[0].children.len(), 1);
-        assert_eq!(rows[0].children[0].id, "0.0");
-    }
-
-    #[test]
-    fn set_inserts_then_overrides() {
-        let mut n = make_template("Divider");
-        n.set("color", "#ff0000");
-        assert_eq!(n.get("color"), Some("#ff0000"));
-        n.set("color", "#00ff00");
-        assert_eq!(n.get("color"), Some("#00ff00"));
-        assert_eq!(n.props.iter().filter(|p| p.key == "color").count(), 1);
-        n.remove("color");
-        assert_eq!(n.get("color"), None);
+    fn container_template_seeds_children_and_roundtrips() {
+        let text = template_text("VLayout");
+        assert!(text.contains("Label"), "VLayout 模板应含示例子件: {text}");
+        let once = UiDocument::parse(&text).to_styled();
+        assert_eq!(UiDocument::parse(&once).to_styled(), once, "模板写回应 diff-free 幂等");
     }
 }

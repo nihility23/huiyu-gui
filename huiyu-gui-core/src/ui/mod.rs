@@ -14,6 +14,8 @@ pub mod parse_cache;
 pub mod gradient_util;
 pub mod attr_parse;
 pub mod persistent_layer;
+pub mod component_registry;
+pub mod custom_widget;
 
 pub use builder::UiBuilder;
 pub use widget_factory::WidgetFactory;
@@ -31,3 +33,13 @@ pub fn expand_ui_includes(content: &str, base_dir: &std::path::Path) -> Result<S
 pub use widget_factory::ViewId;
 pub use hot_reload::{start_hot_reload, watch_ui_file, register_view_for_hot_reload};
 pub use parse_cache::{parse_layout_cached, invalidate_cache, clear_cache, diff_components, compute_incremental_update};
+// M22·A0/A1 自定义组件 DSL 声明式通道底座（模板注册表 + 解析期提取）。
+pub use component_registry::{
+    expand_custom_components, extract_dsl_component_defs, is_registered_custom, list_component_defs,
+    lookup_component_def, register_component_def, ComponentDef,
+};
+// M22·B 组 自定义组件源码实现通道（标记 trait + 工厂注册表，`_` 分支收口）。
+pub use custom_widget::{
+    custom_widget_attrs, describe_custom_widget, is_registered_custom_widget, list_custom_widgets,
+    lookup_custom_widget_factory, register_custom_widget, CustomWidget, CustomWidgetFactory,
+};

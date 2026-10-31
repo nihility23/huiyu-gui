@@ -63,4 +63,17 @@ VLayout {
         }
     }
     Label { text: "交互：拖外层竖条＝只改 A/B/C 与 D 的分界；拖中层横条＝只改 A 与 B/C；拖里层竖条＝只改 B 与 C。双击任一条复位该层。" font-size: 12px color: #909399 width: match_parent height: 22px }
+
+    # ===== M16·③ 面板折叠（collapsible：条上两个箭头按钮，各收起一侧面板）=====
+    # 未折叠时箭头指向被收起的那一侧；收起只把面板压到它自己的 min-width（不吃 min-ratio），
+    # 再点同一箭头回到折叠前快照。拖走已折叠的条或双击复位都会自动清除折叠态。
+    Label { text: "M16·③ 面板折叠（collapsible: true，点条上箭头收起、再点恢复）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Splitter { width: match_parent height: 160px direction: horizontal collapsible: true min-ratio: 0.2 max-ratio: 0.8
+        SplitterPanel { min-width: 100px
+            TextArea { width: match_parent height: match_parent text: "左面板：点分隔条上半段的←收起（只吃本面板 min-width 100px，不吃 min-ratio 0.2）" }
+        }
+        SplitterPanel { min-width: 100px
+            TextArea { width: match_parent height: match_parent text: "右面板：点分隔条下半段的→收起；再点同一箭头恢复折叠前宽度。悬停箭头=手型，悬停条=col-resize，折叠即时发 @change。" }
+        }
+    }
 }

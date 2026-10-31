@@ -115,11 +115,11 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Radio", &["border-color", "direction", "font-size", "item-height", "radio-size", "spacing"]),
     pair("RichEditor", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "id", "line-height", "name", "placeholder", "readonly", "rows", "scroll-easing", "scroll-inertia", "value"]),
     pair("Scene3D", &["id"]),
-    pair("ScrollView", &["background-color", "border-color", "border-radius", "border-width", "scroll-easing", "scroll-inertia", "scroll-speed", "space"]),
+    pair("ScrollView", &["background-color", "border-color", "border-radius", "border-width", "grid-color", "grid-size", "scroll-easing", "scroll-inertia", "scroll-speed", "space"]),
     pair("Select", &["background-color", "border-color", "border-radius", "border-width", "filterable", "multiple", "searchable"]),
     pair("Slider", &["active-icon", "fill-color", "handle-color", "handle-height", "handle-width", "hover-icon", "icon", "max", "min", "orientation", "show-value", "step", "track-color", "track-thickness", "value"]),
     pair("SpeedDial", &["arrangement", "background-color", "direction", "disabled", "enabled", "icon", "icon-color", "id", "item-shape", "item-size", "item-width", "name", "panel-bg-color", "panel-radius", "show-panel-bg", "spacing", "visible"]),
-    pair("Splitter", &["background-color", "bar-color", "bar-thickness", "direction", "max-ratio", "min-ratio", "ratio"]),
+    pair("Splitter", &["background-color", "bar-color", "bar-thickness", "collapsible", "direction", "max-ratio", "min-ratio", "ratio"]),
     pair("SpriteAnimation", &["auto-play", "background-color", "cols", "columns", "flip-horizontal", "flip-vertical", "fps", "frame-paths", "frames", "loop", "rows", "src", "total-frames"]),
     pair("Steps", &["current"]),
     pair("Surface", &["background-color", "border-color", "border-radius", "border-width", "id", "z-order-on-top"]),
@@ -262,7 +262,7 @@ pub fn guess_kind(name: &str) -> AttrKind {
         }
         return AttrKind::Length;
     }
-    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "reverse") {
+    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "reverse" | "collapsible") {
         return AttrKind::Bool;
     }
     if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language") {
@@ -287,14 +287,660 @@ pub fn guess_kind(name: &str) -> AttrKind {
     AttrKind::Other
 }
 
-/// 组件注册表条目数（供门禁与「50+ 全量登记」验收）。
+/// 组件注册表条目数（供门禁与「50+ 全量登记」验收）。**内置静态口径**，不含 M22 注册表。
 pub fn registered_count() -> usize {
     ATTRS.len()
 }
 
-/// 全部登记 tag 名集合（供门禁比对工厂）。
+/// 全部登记 tag 名集合（供门禁比对工厂）。**内置静态口径**，不含 M22 注册表。
 pub fn registered_tags() -> HashSet<&'static str> {
     ATTRS.iter().map(|(t, _)| *t).collect()
+}
+
+// ============================= M22·C1 注册表第二来源 =============================
+//
+// 静态 `ATTRS` 只覆盖内置 match 臂；M22 两条自定义通道（A 组 DSL 模板 / B 组源码工厂）是
+// **运行时注册**的，无法进 `&'static` 常量表，故本段提供动态查询层：既有门禁①–⑤仍按
+// 「内置静态口径」校验（自定义名不进 match 臂，天然不破），新增门禁⑥–⑧校验第二来源。
+// 同名优先级与展开阶段一致：内置 > A 模板 > B 工厂。
+
+/// 目录条目来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogSource {
+    /// 内置工厂 match 臂（静态 `ATTRS` 表）。
+    Builtin,
+    /// M22·A 组 DSL `Component{}` 模板（属性名取自形参表）。
+    DslTemplate,
+    /// M22·B 组源码工厂（属性名取自 `describe_custom_widget` 声明，未声明为空）。
+    CustomWidget,
+}
+
+/// 统一目录条目（静态表或注册表第二来源）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogEntry {
+    /// 主名（已做别名归一）。
+    pub tag: String,
+    pub source: CatalogSource,
+    /// 该 tag 特有属性（不含 UNIVERSAL 通用组，属性面板自行追加；与静态 `ATTRS` 同口径）。
+    pub attrs: Vec<String>,
+}
+
+/// 按 tag 查目录：别名归一 → 内置静态表 → A 模板注册表 → B 工厂注册表。
+///
+/// 未命中返回 `None`；A/B 同名时 A 优先（与「布局前展开先行、工厂不可达」的运行期语义一致）。
+pub fn entry(tag: &str) -> Option<CatalogEntry> {
+    let main = canonical(tag);
+    if let Some(attrs) = find_attrs(main) {
+        return Some(CatalogEntry {
+            tag: main.to_string(),
+            source: CatalogSource::Builtin,
+            attrs: (*attrs).iter().map(|s| s.to_string()).collect(),
+        });
+    }
+    if let Some(def) = crate::ui::component_registry::lookup_component_def(main) {
+        let mut attrs: Vec<String> = def.params.keys().cloned().collect();
+        attrs.sort();
+        return Some(CatalogEntry {
+            tag: main.to_string(),
+            source: CatalogSource::DslTemplate,
+            attrs,
+        });
+    }
+    if crate::ui::custom_widget::is_registered_custom_widget(main) {
+        return Some(CatalogEntry {
+            tag: main.to_string(),
+            source: CatalogSource::CustomWidget,
+            attrs: crate::ui::custom_widget::custom_widget_attrs(main),
+        });
+    }
+    None
+}
+
+/// 全部注册表（A ∪ B）条目，供设计器工具箱追加；按主名排序，A/B 同名只出 A 一条。
+pub fn custom_entries() -> Vec<CatalogEntry> {
+    let mut out = Vec::new();
+    for name in crate::ui::component_registry::list_component_defs() {
+        if let Some(e) = entry(&name) {
+            out.push(e);
+        }
+    }
+    for name in crate::ui::custom_widget::list_custom_widgets() {
+        // A 同名已收录则跳过（双通道不双列）。
+        if crate::ui::component_registry::is_registered_custom(&name) {
+            continue;
+        }
+        if let Some(e) = entry(&name) {
+            out.push(e);
+        }
+    }
+    out.sort_by(|a, b| a.tag.cmp(&b.tag));
+    out
+}
+
+/// 全量条目数 = 内置静态 + 注册表第二来源（C1 验收口径；`registered_count()` 保持内置口径不动）。
+pub fn total_registered_count() -> usize {
+    registered_count() + custom_entries().len()
+}
+
+// ============================= M17·L2 工具箱 + 默认模板（catalog 权威源）=============================
+//
+// 与 M9 A2 一脉相承：设计器工具箱清单与拖入模板的「组件有哪些属性、默认值几何」知识，
+// 权威家在本目录—— designer 不再手写 `PALETTE`/`make_template`（M17·L2 拆除的应用影子）。
+// 下方 `TOOLBOX`（tag→中文显示名）与 `TEMPLATES`（tag→默认属性 + 示例子件）为逐 tag 元数据，
+// 与 `ATTRS`/工厂臂一致性由本模块末尾门禁⑨–⑪钉住（新增组件忘了登记工具箱/模板即报警）。
+
+/// 工具箱条目：`(tag, 中文显示名)`。顺序即工具箱展示顺序（按 [`category`] 分组排列）。
+///
+/// 只列内置主名（别名不入箱，避免重复）；应用侧自定义组件（M22 第二来源）由 designer 经
+/// [`custom_entries`] 追加在内置项之后，不进本静态表。
+pub const TOOLBOX: &[(&str, &str)] = &[
+    // —— 布局 Layout ——
+    ("VLayout", "纵向布局 VLayout"),
+    ("HLayout", "横向布局 HLayout"),
+    ("BoxLayout", "盒式布局 BoxLayout"),
+    ("GridLayout", "网格布局 GridLayout"),
+    ("FloatLayout", "浮动布局 FloatLayout"),
+    ("FrameLayout", "帧布局 FrameLayout"),
+    ("Splitter", "分隔面板 Splitter"),
+    ("PathLayout", "路径布局 PathLayout"),
+    // —— 容器 Container ——
+    ("ScrollView", "滚动视图 ScrollView"),
+    ("Tab", "选项卡 Tab"),
+    ("Collapse", "折叠面板 Collapse"),
+    ("Carousel", "走马灯 Carousel"),
+    ("Canvas", "自由画布 Canvas"),
+    ("MouseArea", "鼠标区域 MouseArea"),
+    ("Surface", "曲面 Surface"),
+    // —— 基础 Basic ——
+    ("Label", "标签 Label"),
+    ("Link", "链接 Link"),
+    ("Divider", "分隔线 Divider"),
+    ("Image", "图片 Image"),
+    ("Badge", "徽标 Badge"),
+    ("QrCode", "二维码 QrCode"),
+    ("Barcode", "条形码 Barcode"),
+    ("Code", "代码块 Code"),
+    ("Tooltip", "提示气泡 Tooltip"),
+    // —— 表单 Form ——
+    ("Button", "按钮 Button"),
+    ("Input", "输入框 Input"),
+    ("TextArea", "多行文本 TextArea"),
+    ("RichEditor", "富文本编辑器 RichEditor"),
+    ("CheckBox", "复选框 CheckBox"),
+    ("Switch", "开关 Switch"),
+    ("Radio", "单选框 Radio"),
+    ("Slider", "滑块 Slider"),
+    ("Select", "下拉选择 Select"),
+    ("ColorPicker", "颜色选择器 ColorPicker"),
+    ("DatePicker", "日期选择器 DatePicker"),
+    ("Cascader", "级联选择器 Cascader"),
+    ("TreeSelect", "树形选择器 TreeSelect"),
+    ("Upload", "上传 Upload"),
+    // —— 数据 Data ——
+    ("List", "列表 List"),
+    ("Tree", "树形控件 Tree"),
+    ("Table", "表格 Table"),
+    // —— 反馈 Feedback ——
+    ("Progress", "进度条 Progress"),
+    ("Loading", "加载中 Loading"),
+    // —— 导航 Navigation ——
+    ("Steps", "步骤条 Steps"),
+    ("Breadcrumb", "面包屑 Breadcrumb"),
+    ("MenuBar", "菜单栏 MenuBar"),
+    ("ToolBar", "工具栏 ToolBar"),
+    ("SpeedDial", "悬浮按钮 SpeedDial"),
+    // —— 媒体 Media ——
+    ("Video", "视频 Video"),
+    ("Audio", "音频 Audio"),
+    ("SpriteAnimation", "精灵动画 SpriteAnimation"),
+    ("Html", "网页 Html"),
+];
+
+/// 工具箱清单（designer 读此派生条目，仓内不再手写 PALETTE）。
+pub fn toolbox() -> &'static [(&'static str, &'static str)] {
+    TOOLBOX
+}
+
+/// 拖入模板的示例子件（容器类附带，插入画布即见区域与嵌套结构；叶子类不配）。
+#[derive(Debug, Clone, Copy)]
+pub struct TemplateChild {
+    pub tag: &'static str,
+    /// 子件默认属性（值 = DSL 字面量原文，同 [`TemplateSpec::props`]）。
+    pub props: &'static [(&'static str, &'static str)],
+}
+
+/// 拖入工具箱项时在画布生成的默认节点模板。
+///
+/// `props` = 根节点默认属性（值存 DSL 字面量原文：文本含双引号、尺寸带单位、颜色带 `#`）；
+/// `children` = 示例子件。designer 据本表 + 框架 CST（`UiNode::set_attr_raw`/`to_styled`）渲染，
+/// 不再手搓逐 tag 硬编码（M17·L2）。落点为具体布局时的尺寸自适应仍属交互编排，留 designer 侧。
+#[derive(Debug, Clone, Copy)]
+pub struct TemplateSpec {
+    pub props: &'static [(&'static str, &'static str)],
+    pub children: &'static [TemplateChild],
+}
+
+/// 叶子模板的空子件占位（多数叶子类复用）。
+const T_LEAF_EMPTY: &[TemplateChild] = &[];
+
+/// 逐 tag 默认模板表（键为主名）。designer 拖入时按 [`template`] 取用。
+pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
+    // ===================== 布局 Layout =====================
+    (
+        "VLayout",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "wrap_content"), ("space", "8px"),
+                ("padding", "12px"), ("background-color", "#eef1f6"), ("border", "1px solid #b8c2d0"),
+                ("border-radius", "8px"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"纵向布局 · 子项 1\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"纵向布局 · 子项 2\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+            ],
+        },
+    ),
+    (
+        "HLayout",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "wrap_content"), ("space", "8px"),
+                ("padding", "12px"), ("background-color", "#eef1f6"), ("border", "1px solid #b8c2d0"),
+                ("border-radius", "8px"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"横向布局 · 子项 1\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"横向布局 · 子项 2\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+            ],
+        },
+    ),
+    (
+        "BoxLayout",
+        TemplateSpec {
+            // 叠放容器：必须定高（wrap_content 会塌成一行），子件按 h-align/v-align 错开落位。
+            props: &[
+                ("width", "match_parent"), ("height", "160px"), ("h-align", "center"), ("v-align", "center"),
+                ("background-color", "#eef1f6"), ("border", "1px solid #b8c2d0"), ("border-radius", "8px"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"盒式布局 · 叠放层\""), ("font-size", "15px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content"), ("h-align", "center"), ("v-align", "center")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"子件共占同一区域，按 h-align / v-align 定位\""), ("font-size", "11px"), ("color", "#8a8a95"), ("width", "wrap_content"), ("height", "wrap_content"), ("h-align", "center"), ("v-align", "bottom")] },
+            ],
+        },
+    ),
+    (
+        "GridLayout",
+        TemplateSpec {
+            // 单元格缺省按容器等分，需定高 + 显式列数才不塌行。
+            props: &[
+                ("width", "match_parent"), ("space", "8px"), ("padding", "12px"),
+                ("background-color", "#eef1f6"), ("border", "1px solid #b8c2d0"), ("border-radius", "8px"),
+                ("height", "120px"), ("columns", "3"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"网格项 1\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"网格项 2\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"网格项 3\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+            ],
+        },
+    ),
+    (
+        "FloatLayout",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "200px"), ("background-color", "#eef1f6"),
+                ("border", "1px solid #b8c2d0"), ("border-radius", "8px"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"浮动子件\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content"), ("x", "16px"), ("y", "16px")] },
+            ],
+        },
+    ),
+    (
+        "FrameLayout",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "160px"), ("h-align", "center"), ("v-align", "center"),
+                ("background-color", "#eef1f6"), ("border", "1px solid #b8c2d0"), ("border-radius", "8px"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"帧布局 · 叠放层\""), ("font-size", "15px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content"), ("h-align", "center"), ("v-align", "center")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"与 BoxLayout 同义（后声明者覆盖在上层）\""), ("font-size", "11px"), ("color", "#8a8a95"), ("width", "wrap_content"), ("height", "wrap_content"), ("h-align", "center"), ("v-align", "bottom")] },
+            ],
+        },
+    ),
+    (
+        "Splitter",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "160px"), ("direction", "horizontal"), ("ratio", "0.5"),
+                ("background-color", "#eef1f6"), ("border", "1px solid #b8c2d0"), ("border-radius", "8px"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"分隔面板 · 子项 1\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"分隔面板 · 子项 2\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+            ],
+        },
+    ),
+    (
+        "PathLayout",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "200px"), ("background-color", "#eef1f6"),
+                ("border", "1px solid #b8c2d0"), ("border-radius", "8px"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"路径项 · 子项 1\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"路径项 · 子项 2\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+            ],
+        },
+    ),
+    // ===================== 容器 Container =====================
+    (
+        "ScrollView",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "200px"), ("background-color", "#f7f8fa"),
+                ("border", "1px solid #d0d7e2"), ("border-radius", "8px"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"滚动内容项 1\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"滚动内容项 2\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"滚动内容项 3\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+            ],
+        },
+    ),
+    (
+        "Tab",
+        TemplateSpec {
+            props: &[
+                ("width", "320px"), ("height", "160px"), ("background-color", "#eef1f6"),
+                ("border", "1px solid #b8c2d0"), ("border-radius", "8px"),
+            ],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Collapse",
+        TemplateSpec {
+            props: &[("title", "\"折叠面板\""), ("content", "\"面板内容\""), ("width", "match_parent"), ("expanded", "true")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Carousel",
+        TemplateSpec {
+            props: &[
+                ("width", "320px"), ("height", "160px"), ("background-color", "#eef1f6"),
+                ("border", "1px solid #b8c2d0"), ("border-radius", "8px"),
+            ],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Canvas",
+        TemplateSpec {
+            props: &[("width", "match_parent"), ("height", "200px"), ("background-color", "#ffffff"), ("border", "1px solid #d0d7e2")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "MouseArea",
+        TemplateSpec {
+            props: &[("width", "match_parent"), ("height", "120px"), ("background-color", "#eef1f6")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Surface",
+        TemplateSpec {
+            props: &[("width", "match_parent"), ("height", "160px"), ("background-color", "#e9edf3"), ("border-radius", "10px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    // ===================== 基础 Basic =====================
+    (
+        "Label",
+        TemplateSpec {
+            props: &[("text", "\"标签文本\""), ("font-size", "15px"), ("color", "#1f2329")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Link",
+        TemplateSpec {
+            props: &[("text", "\"超链接\""), ("href", "\"https://example.com\""), ("color", "#0a7fd4")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Divider",
+        TemplateSpec {
+            props: &[("width", "match_parent"), ("height", "1px"), ("orientation", "horizontal"), ("color", "#e4e7ed")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Image",
+        TemplateSpec {
+            props: &[("src", "\"assets/image/logo.png\""), ("width", "80px"), ("height", "80px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Badge",
+        TemplateSpec {
+            props: &[("value", "5"), ("background-color", "#f56c6c"), ("color", "#ffffff")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "QrCode",
+        TemplateSpec {
+            props: &[("value", "\"https://huiyu.dev\""), ("width", "120px"), ("height", "120px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Barcode",
+        TemplateSpec {
+            props: &[("value", "\"123456789012\""), ("width", "220px"), ("height", "70px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Code",
+        TemplateSpec {
+            props: &[("language", "\"rust\""), ("text", "\"代码块示例\""), ("width", "match_parent"), ("height", "120px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Tooltip",
+        TemplateSpec {
+            props: &[("text", "\"提示内容\""), ("target-text", "\"悬停查看\"")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    // ===================== 表单 Form =====================
+    (
+        "Button",
+        TemplateSpec {
+            props: &[
+                ("text", "\"按钮\""), ("width", "120px"), ("height", "40px"), ("color", "#ffffff"),
+                ("background-color", "#0a7fd4"), ("border-radius", "6px"),
+            ],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Input",
+        TemplateSpec {
+            props: &[("placeholder", "\"请输入\""), ("width", "220px"), ("height", "34px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "TextArea",
+        TemplateSpec {
+            props: &[("placeholder", "\"请输入内容\""), ("width", "match_parent"), ("height", "90px"), ("rows", "3")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "RichEditor",
+        TemplateSpec {
+            props: &[("placeholder", "\"富文本编辑\""), ("width", "match_parent"), ("height", "140px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "CheckBox",
+        TemplateSpec {
+            props: &[("text", "\"复选项\""), ("checked", "true")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Switch",
+        TemplateSpec {
+            props: &[("checked", "true")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Radio",
+        TemplateSpec {
+            props: &[("width", "200px"), ("height", "32px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Slider",
+        TemplateSpec {
+            props: &[("value", "40"), ("width", "220px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Select",
+        TemplateSpec {
+            props: &[("placeholder", "\"请选择\""), ("width", "200px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "ColorPicker",
+        TemplateSpec {
+            props: &[("color", "\"#0a7fd4\""), ("width", "120px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "DatePicker",
+        TemplateSpec {
+            props: &[("placeholder", "\"选择日期\""), ("width", "200px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Cascader",
+        TemplateSpec {
+            props: &[("placeholder", "\"请选择\""), ("width", "200px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "TreeSelect",
+        TemplateSpec {
+            props: &[("placeholder", "\"请选择\""), ("width", "200px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Upload",
+        TemplateSpec {
+            props: &[("width", "220px"), ("height", "120px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    // ===================== 数据 Data =====================
+    (
+        "List",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "160px"), ("item-height", "36px"),
+                ("background-color", "#f7f8fa"), ("border", "1px solid #d0d7e2"),
+            ],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Tree",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "180px"), ("background-color", "#f7f8fa"),
+                ("border", "1px solid #d0d7e2"),
+            ],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Table",
+        TemplateSpec {
+            props: &[
+                ("width", "match_parent"), ("height", "180px"), ("header", "\"名称,数量,状态\""),
+                ("background-color", "#f7f8fa"),
+            ],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    // ===================== 反馈 Feedback =====================
+    (
+        "Progress",
+        TemplateSpec {
+            props: &[("value", "60"), ("width", "220px"), ("height", "12px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Loading",
+        TemplateSpec {
+            props: &[("text", "\"加载中\""), ("color", "#0a7fd4")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    // ===================== 导航 Navigation =====================
+    (
+        "Steps",
+        TemplateSpec {
+            props: &[("current", "1"), ("width", "match_parent")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Breadcrumb",
+        TemplateSpec {
+            props: &[("width", "match_parent")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "MenuBar",
+        TemplateSpec {
+            props: &[("width", "match_parent"), ("height", "32px"), ("background-color", "#2d2d31")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "ToolBar",
+        TemplateSpec {
+            props: &[("width", "match_parent"), ("height", "40px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "SpeedDial",
+        TemplateSpec {
+            props: &[("icon", "\"assets/image/add-2.png\""), ("background-color", "#0a7fd4")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    // ===================== 媒体 Media =====================
+    (
+        "Video",
+        TemplateSpec {
+            props: &[("src", "\"assets/video/demo.mp4\""), ("width", "320px"), ("height", "180px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Audio",
+        TemplateSpec {
+            props: &[("src", "\"assets/audio/demo.mp3\"")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "SpriteAnimation",
+        TemplateSpec {
+            props: &[("src", "\"assets/image/sprite.png\""), ("width", "120px"), ("height", "120px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Html",
+        TemplateSpec {
+            props: &[("url", "\"https://example.com\""), ("width", "match_parent"), ("height", "240px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+];
+
+/// 按 tag（别名归一后）取默认模板；未登记返 `None`（自定义组件/未知 tag 由 designer 兜底）。
+pub fn template(tag: &str) -> Option<&'static TemplateSpec> {
+    let main = canonical(tag);
+    TEMPLATES.iter().find(|(t, _)| *t == main).map(|(_, s)| s)
 }
 
 // ============================= 一致性门禁测试 =============================
@@ -434,5 +1080,149 @@ mod tests {
         assert_eq!(guess_kind("value"), AttrKind::Number);
         assert_eq!(guess_kind("orientation"), AttrKind::Enum);
         assert_eq!(guess_kind("src"), AttrKind::Url);
+    }
+
+    // ---------- M22·C1 注册表第二来源门禁 ----------
+
+    /// 门禁⑥（C1）：A 组 DSL 模板注册后进目录——entry 命中、属性=形参名排序、全量计数增一。
+    #[test]
+    fn second_source_dsl_template_entry() {
+        use crate::ui::component_registry::{register_component_def, ComponentDef};
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+        use std::collections::HashMap;
+
+        let overridden = register_component_def(ComponentDef {
+            name: "M22CatCard".to_string(),
+            template: Component::new("Component".to_string()),
+            params: HashMap::from([
+                ("text".to_string(), AttrValue::String("总分".to_string())),
+                ("max-score".to_string(), AttrValue::Number(100.0, None)),
+            ]),
+        });
+        assert!(!overridden, "唯一名首注不应报告覆盖");
+
+        let e = entry("M22CatCard").expect("A 模板应命中 catalog 第二来源");
+        assert_eq!(e.source, CatalogSource::DslTemplate);
+        assert_eq!(
+            e.attrs,
+            vec!["max-score".to_string(), "text".to_string()],
+            "属性名应取自形参表并排序"
+        );
+        assert!(
+            total_registered_count() > registered_count(),
+            "全量口径应大于内置静态口径"
+        );
+        assert!(custom_entries().iter().any(|x| x.tag == "M22CatCard"));
+    }
+
+    /// 门禁⑦（C1）：B 组工厂经 describe_custom_widget 声明后属性进目录；未声明仍命中但属性表为空。
+    #[test]
+    fn second_source_custom_widget_entry() {
+        use crate::ui::custom_widget::{describe_custom_widget, register_custom_widget, CustomWidget};
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+        use huiyu_gui_ui::tree::tokenizer::Component;
+
+        fn dummy(_: &Component, _: &LayoutResult, _: f32) -> Option<Box<dyn CustomWidget>> {
+            None
+        }
+
+        describe_custom_widget("M22CatGauge", &["value", "max"]);
+        register_custom_widget("M22CatGauge", dummy);
+        let e = entry("M22CatGauge").expect("B 工厂应命中 catalog 第二来源");
+        assert_eq!(e.source, CatalogSource::CustomWidget);
+        assert!(e.attrs.contains(&"value".to_string()) && e.attrs.contains(&"max".to_string()));
+
+        // 未声明属性的工厂：仍进目录，属性表为空。
+        register_custom_widget("M22CatBare", dummy);
+        let bare = entry("M22CatBare").expect("未声明属性的 B 工厂也应命中");
+        assert!(bare.attrs.is_empty(), "未声明时属性表应为空");
+    }
+
+    /// 门禁⑧（C1）：双通道同名时 entry 与 custom_entries 均 A 优先、不双列（与展开阶段语义一致）。
+    #[test]
+    fn second_source_same_name_prefers_dsl() {
+        use crate::ui::component_registry::{register_component_def, ComponentDef};
+        use crate::ui::custom_widget::{describe_custom_widget, register_custom_widget, CustomWidget};
+        use huiyu_gui_ui::tree::locate::LayoutResult;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+        use std::collections::HashMap;
+
+        register_component_def(ComponentDef {
+            name: "M22CatDup".to_string(),
+            template: Component::new("Component".to_string()),
+            params: HashMap::from([("title".to_string(), AttrValue::String("d".to_string()))]),
+        });
+        fn dummy(_: &Component, _: &LayoutResult, _: f32) -> Option<Box<dyn CustomWidget>> {
+            None
+        }
+        describe_custom_widget("M22CatDup", &["other"]);
+        register_custom_widget("M22CatDup", dummy);
+
+        assert_eq!(
+            entry("M22CatDup").expect("同名应命中").source,
+            CatalogSource::DslTemplate,
+            "entry 同名时 A 优先"
+        );
+        let listed = custom_entries().into_iter().filter(|x| x.tag == "M22CatDup").count();
+        assert_eq!(listed, 1, "custom_entries 同名不应双列");
+    }
+
+    // ---------- M17·L2 工具箱/默认模板门禁 ----------
+
+    /// 门禁⑨（L2）：工具箱每项都必须是已登记主名（非别名、不可造），防往箱里塞渲染不了的组件。
+    #[test]
+    fn every_toolbox_tag_is_constructible() {
+        let reg = registered_tags();
+        let mut bad = Vec::new();
+        for (tag, _) in TOOLBOX {
+            if !reg.contains(*tag) || canonical(tag) != *tag {
+                bad.push(*tag);
+            }
+        }
+        assert!(bad.is_empty(), "工具箱含未登记/非主名 tag: {:?}", bad);
+    }
+
+    /// 门禁⑩（L2）：工具箱每项都应有默认模板且含至少一条属性，保证拖入画布后预览可见
+    /// （新增组件忘了登记模板时报警）。
+    #[test]
+    fn every_toolbox_tag_has_visible_template() {
+        let mut missing = Vec::new();
+        for (tag, _) in TOOLBOX {
+            match template(tag) {
+                Some(spec) if !spec.props.is_empty() => {}
+                _ => missing.push(*tag),
+            }
+        }
+        assert!(missing.is_empty(), "以下工具箱组件无默认模板或模板无属性: {:?}", missing);
+    }
+
+    /// 门禁⑪（L2）：模板表键与示例子件 tag 均为已登记 tag（不悬空）。
+    #[test]
+    fn template_tags_all_registered() {
+        let reg = registered_tags();
+        let mut bad = Vec::new();
+        for (tag, spec) in TEMPLATES {
+            if !reg.contains(*tag) {
+                bad.push(*tag);
+            }
+            for c in spec.children {
+                if !reg.contains(c.tag) {
+                    bad.push(c.tag);
+                }
+            }
+        }
+        assert!(bad.is_empty(), "模板表引用未登记 tag: {:?}", bad);
+    }
+
+    /// 门禁⑫（L2）：工具箱显示名非空且含 tag 本体（搜索框按中文名/英文标签双路过滤的前提）。
+    #[test]
+    fn toolbox_labels_contain_tag() {
+        let mut bad = Vec::new();
+        for (tag, label) in TOOLBOX {
+            if label.trim().is_empty() || !label.contains(tag) {
+                bad.push((*tag, *label));
+            }
+        }
+        assert!(bad.is_empty(), "工具箱显示名异常: {:?}", bad);
     }
 }

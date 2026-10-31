@@ -374,6 +374,15 @@ impl Window {
         (logical_size.width as u32, logical_size.height as u32)
     }
 
+    /// M16·②：按组件自述的光标形状设置平台光标（分隔条悬停/拖拽→ col/row-resize）。
+    ///
+    /// 去重由调用方（[`WidgetRegistry::take_cursor_change`](crate::component::widget::widget_trait::WidgetRegistry::take_cursor_change)）
+    /// 负责，本方法只在意图**变化**时被调；光标属 OS 窗口层职责，与呈现表面/渲染器无关，
+    /// 故直穿 winit（Web 目标下 winit 将其译为 canvas 的 CSS cursor）。
+    pub fn set_cursor_shape(&mut self, shape: crate::operation::cursor::CursorShape) {
+        self.winit_window.set_cursor(winit::window::Cursor::from(shape.to_winit_icon()));
+    }
+
     pub fn draw(&mut self){
         // 窗口最小化 / 不可见时，OS 客户区尺寸为 0x0：此时 resize_surface 的
         // `NonZeroU32::new(width).unwrap()` 与 present 的 `buffer_mut().unwrap()` 都会 panic

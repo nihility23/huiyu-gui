@@ -12,7 +12,9 @@ HLayout {
     # ---- 左：控件库（点击即在画布根追加一段节点模板）----
     VLayout { width: 170px height: match_parent space: 6px padding: 8px background-color: #252526
         Label { text: "控件库" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: wrap_content }
-        Input { placeholder: "搜索控件..." width: match_parent height: 28px font-size: 12px color: #d0d0d5 background-color: #1e1e1e border: 1px solid #33333a border-radius: 6px }
+        # M20·T4 搜索过滤：`@input` 实时滤项（**不绑 `value`**：绑定会在每次回调后把旧文本推回输入框、
+        # 盖掉用户刚敲的字符并把光标顶到末尾，同工作台查找框口径）；中英文都能命中（显示名或标签）。
+        Input { placeholder: "搜索控件..." width: match_parent height: 28px font-size: 12px color: #d0d0d5 background-color: #1e1e1e border: 1px solid #33333a border-radius: 6px @input: "filter_palette" @confirm: "filter_palette" }
         List {
             width: match_parent
             height: 0
@@ -21,7 +23,6 @@ HLayout {
             data: {{palette}}
             hover-bg-color: #2d2d31
             draggable: true
-            @click: "add_design_node"
             ListItemLayout {
                 HLayout { width: match_parent height: 30px padding-left: 6px v-align: center
                     Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 12px color: #c8c8d0 }
@@ -33,25 +34,124 @@ HLayout {
 
     # ---- 中：画布（顶部工具条 + 实时预览插槽）----
     VLayout { width: 0 height: match_parent weight: 1 space: 0 background-color: #1e1e1e
-        HLayout { width: match_parent height: 36px space: 8px padding-left: 10px padding-right: 10px v-align: center background-color: #2d2d31
-            Button { text: "选择" icon: "assets/image/hand.png" icon-width: 14px icon-height: 14px width: 62px height: 26px font-size: 12px color: #4aa3ff background-color: #1e1e1e border: 1px solid #33333a border-radius: 6px }
-            Button { text: "文本" icon: "assets/image/text.png" icon-width: 14px icon-height: 14px width: 62px height: 26px font-size: 12px color: #c8c8d0 background-color: #1e1e1e border: 1px solid #33333a border-radius: 6px }
-            Button { text: "缩放" icon: "assets/image/zoom-in.png" icon-width: 14px icon-height: 14px width: 62px height: 26px font-size: 12px color: #c8c8d0 background-color: #1e1e1e border: 1px solid #33333a border-radius: 6px }
-            Label { text: "画布 · 预览" font-size: 12px color: #8a8a95 width: 0 height: wrap_content weight: 1 }
-            Button { text: "刷新预览" width: 84px height: 26px font-size: 12px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "refresh_preview" }
-            Button { text: "保存 .ui" width: 78px height: 26px font-size: 12px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "save_canvas" }
+        # 工具条对齐原型 page-design 中心列：网格/辅助线开关 + 缩放 −/＋ + 页面设置 + 信号与槽 + 运行/刷新/保存。
+        # 开关类按钮的文案与底色均为运行期属性绑定（点亮态由 DesignerView 维护）；窗口过窄时右侧按钮可走菜单「画布」同等入口。
+        # 工具条：文本按钮已全部图标化以省横向空间（旧文本按钮过宽会把右侧「页面尺寸」标签挤掉/遮挡）。
+        # 每个图标按钮用 FrameLayout 把 Button 与一个透明 Tooltip 叠在同一矩形：Button 负责显示图标+点击，
+        # Tooltip 负责悬停弹出名称气泡（无 background-color → 目标区透明，不遮挡下层 Button；hover 派发见 core 底层 handle_mouse_move）。
+        # 网格/辅助线开关态仍由底色 {{grid_bg}}/{{guide_bg}} 表达，开/关文案移入气泡 {{grid_text}}/{{guide_text}}；
+        # 运行按钮图标随模式切 run.png↔stop.png（{{run_icon}}），气泡文案 {{run_btn_text}}。
+        # M20·T1 撤销/重做接入 GUI：此前 undo_edit/redo_edit 只有回调、无任何入口（GUI 不可达）。
+        # 按钮底色 {{undo_bg}}/{{redo_bg}} 与气泡 {{undo_text}}/{{redo_text}} 均由 rebuild_design 统一
+        # 按 canvas.can_undo()/can_redo() 同步（有历史=点亮，无历史=压暗 + 「暂无可撤销的操作」）。
+        # 键盘同等入口 Ctrl+Z/Ctrl+Y 声明在 assets/ui/designer.ui 根容器的 @globalkeydown。
+        HLayout { width: match_parent height: 36px space: 4px padding-left: 8px padding-right: 8px v-align: center background-color: #2d2d31
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/undo.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{undo_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "undo_edit" }
+                Tooltip { width: 32px height: 26px text: {{undo_text}} direction: bottom delay: 0 }
+            }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/redo.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{redo_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "redo_edit" }
+                Tooltip { width: 32px height: 26px text: {{redo_text}} direction: bottom delay: 0 }
+            }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/grid.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{grid_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "toggle_grid" }
+                Tooltip { width: 32px height: 26px text: {{grid_text}} direction: bottom delay: 0 }
+            }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/align.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{guide_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "toggle_guide" }
+                Tooltip { width: 32px height: 26px text: {{guide_text}} direction: bottom delay: 0 }
+            }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/zoom-out.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "zoom_out" }
+                Tooltip { width: 32px height: 26px text: "缩小" direction: bottom delay: 0 }
+            }
+            Label { text: {{zoom_text}} width: 42px height: wrap_content font-size: 11.5px color: #8a8a95 }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/zoom-in.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "zoom_in" }
+                Tooltip { width: 32px height: 26px text: "放大" direction: bottom delay: 0 }
+            }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/setting.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "open_page_settings" }
+                Tooltip { width: 32px height: 26px text: "页面设置" direction: bottom delay: 0 }
+            }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/signal.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "open_signals" }
+                Tooltip { width: 32px height: 26px text: "信号与槽" direction: bottom delay: 0 }
+            }
+            Label { text: {{page_size_text}} font-size: 11.5px color: #8a8a95 width: 0 height: wrap_content weight: 1 }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: {{run_icon}} icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "toggle_run_mode" }
+                Tooltip { width: 32px height: 26px text: {{run_btn_text}} direction: bottom delay: 0 }
+            }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/refresh.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "refresh_preview" }
+                Tooltip { width: 32px height: 26px text: "刷新预览" direction: bottom delay: 0 }
+            }
+            FrameLayout { width: 32px height: 26px
+                Button { text: "" icon: "assets/image/save.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "save_canvas" }
+                Tooltip { width: 32px height: 26px text: "保存 .ui" direction: bottom delay: 0 }
+            }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
-        ScrollView {
-            id: "preview_slot"
+        # M20·S3 多选对齐/分布条：框选 ≥2 件同父兄弟才点亮（`enabled: {{align_enabled}}` 由 `rebuild_design`
+        # 统一同步，不够两件时置灰——框架 Button 的 `is_disabled` 分支自绘禁用态且不派发回调）。
+        # 垂直向四个动作（顶/垂直居中/底/纵向等距）没挤进这一排：工具条横向空间不够，它们在
+        # assets/ui/designer.ui 的菜单栏「对齐」里（十个动作在那个菜单均有同等入口，窗口过窄时不致不可达）；
+        # 对齐/分布对顺序布局子件无效，回调里如实回报、不碰文档。
+        HLayout { width: match_parent height: 30px space: 4px padding-left: 8px padding-right: 8px v-align: center background-color: #262a31
+            Label { text: "对齐/分布" font-size: 11px color: #6e7681 width: wrap_content height: wrap_content }
+            Button { text: "左对齐" width: 52px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "align_left" }
+            Button { text: "水平居中" width: 62px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "align_hcenter" }
+            Button { text: "右对齐" width: 52px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "align_right" }
+            Button { text: "横向等距" width: 62px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "distribute_horizontal" }
+            Button { text: "等宽" width: 44px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "unify_width" }
+            Button { text: "等高" width: 44px height: 24px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px enabled: {{align_enabled}} :hover { background-color: #3a4050 } @click: "unify_height" }
+            Label { text: "（框选 ≥2 件同父兄弟才可用；受网格 24px 吸附）" font-size: 11px color: #5c6472 width: 0 height: wrap_content weight: 1 }
+        }
+        BoxLayout {
             width: match_parent
             height: 0
             weight: 1
-            background-color: #f0f2f5
-            drop-target: true
-            @drop: "on_palette_drop"
-            VLayout { width: match_parent height: wrap_content space: 8px padding: 16px
-                Label { text: {{designer_hint}} font-size: 13px color: #8a8a95 width: match_parent height: wrap_content multiline: true }
+            ScrollView {
+                id: "preview_slot"
+                width: match_parent
+                height: match_parent
+                background-color: #3c3f41
+                # 画布网格底纹：由 ScrollView 自绘（本容器底色不透明，外部叠画布会被盖住）。
+                # 间距 24px 同原型 `.canvas{background-size:24px}`；底色改深灰融入暗色主题后，点色取略亮于底的中性灰
+                # （#4d545c > #3c3f41）以便在深底上只呈纹理、不抢内容。
+                # **间距必须走 `{{}}` 绑定、不能写字面量**：预览插槽每次 update_region 都会连本容器一起
+                # 按 DSL 重建，字面量会把运行期的开关态盖回固定值；而绑定由框架在重建的**同一**消息处理内
+                # 重推（`apply_attr_bindings`），没有「补发晚一步」的时序窗口。`0` = 关闭点阵。
+                grid-size: {{grid_step}}
+                grid-color: #4d545c
+                drop-target: true
+                @drop: "on_palette_drop"
+                # M20·S1 选中框 + 8 向把手是**装饰型 Overlay**（定锚窗口坐标、不随内容滚动），
+                # 滚动必须把新偏移同步给它，否则一滚选中框就飘到别处（只重注册装饰层，不重建预览）。
+                @scroll: "on_preview_scroll"
+                VLayout { width: match_parent height: wrap_content space: 8px padding: 16px
+                    Label { text: {{designer_hint}} font-size: 13px color: #a8adb5 width: match_parent height: wrap_content multiline: true }
+                }
+            }
+            # B1 画布取点：透明覆盖层捕获鼠标，@click 局部 "x,y" 反查命中组件选中；@mousemove 悬停回报 tag+id。
+            # B5 直接操纵：@mousedown 起手选中 + 记起点，@mousedrag 增量改尺寸(顺序布局)/改位置(自由布局)，@mouseup 收尾。
+            # M20·T3 右键菜单：`accepted-buttons: "left"` 只约束按下/点击信号，右键恒经 @contextmenu 派发
+            # （value = 窗口坐标 "x,y"），不进左键链也不影响取点；菜单本体声明在 assets/ui/designer.ui 的 Window 根。
+            MouseArea {
+                id: "canvas_pick"
+                width: match_parent
+                height: match_parent
+                hover-enabled: true
+                accepted-buttons: "left"
+                event-throttle: "60"
+                @click: "on_canvas_pick"
+                @mousemove: "on_canvas_hover"
+                @mousedown: "on_canvas_press"
+                @mousedrag: "on_canvas_drag"
+                @mouseup: "on_canvas_release"
+                @contextmenu: "on_canvas_context"
             }
         }
     }
@@ -59,14 +159,70 @@ HLayout {
     # ---- 右：属性检查器 + 对象层级 ----
     VLayout { width: 300px height: match_parent space: 6px padding: 10px background-color: #252526
         Label { text: "属性检查器" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: wrap_content }
-        Label { text: {{prop_desc}} font-size: 11px color: #9a9aa5 width: match_parent height: 84px multiline: true }
-        Input { placeholder: "属性名（如 text / width / color）" width: match_parent height: 30px font-size: 12px color: #d0d0d5 background-color: #1e1e1e border: 1px solid #33333a border-radius: 4px @confirm: "cb_prop_key" }
-        Input { placeholder: "属性值 DSL 字面量（文本自带引号 / 尺寸带 px，如 120px）" width: match_parent height: 30px font-size: 12px color: #d0d0d5 background-color: #1e1e1e border: 1px solid #33333a border-radius: 4px @confirm: "cb_prop_value" }
-        HLayout { width: match_parent height: 32px space: 6px
-            Button { text: "应用属性" width: 0 height: match_parent weight: 1 font-size: 12px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "apply_prop" }
-            Button { text: "删除节点" width: 0 height: match_parent weight: 1 font-size: 12px color: #ffffff background-color: #b8354a border-width: 0 border-radius: 6px :hover { background-color: #d0475c } @click: "delete_selected" }
+        # 只读全属性清单：列出选中节点的全部 DSL 属性（含表单未覆盖的排布属性如 v-align/space），作参照。
+        ScrollView { width: match_parent height: 84px background-color: #1e1e1e border: 1px solid #33333a border-radius: 4px
+            Label { text: {{prop_desc}} font-size: 11px color: #9a9aa5 width: match_parent height: wrap_content multiline: true padding: 6px }
         }
-        Label { text: {{prop_hint}} font-size: 11px color: #7a7a85 width: match_parent height: wrap_content multiline: true }
+        # 直接可编辑属性表单：每个常见属性一行（名 + 值输入框），改值后失焦(@change)/回车(@confirm)即写回选中节点（走 B4 可撤销）。
+        # 值由 `{{pe_*}}` 受控绑定回填；文本类显示去引号、写回补引号，其余按 DSL 字面量原样往返。
+        ScrollView { width: match_parent height: 0 weight: 1 background-color: #1e1e1e border: 1px solid #33333a border-radius: 4px
+            VLayout { width: match_parent height: wrap_content space: 4px padding: 6px
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "文本" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_text}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_text_edit" @confirm: "pe_text_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "占位" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_placeholder}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_placeholder_edit" @confirm: "pe_placeholder_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "宽 width" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_width}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_width_edit" @confirm: "pe_width_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "高 height" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_height}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_height_edit" @confirm: "pe_height_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "X" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_x}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_x_edit" @confirm: "pe_x_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "Y" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_y}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_y_edit" @confirm: "pe_y_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "文字色" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_color}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_color_edit" @confirm: "pe_color_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "背景色" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_bg}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_bg_edit" @confirm: "pe_bg_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "字号" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_font_size}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_font_size_edit" @confirm: "pe_font_size_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "字重" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_font_weight}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_font_weight_edit" @confirm: "pe_font_weight_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "圆角" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_border_radius}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_border_radius_edit" @confirm: "pe_border_radius_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "边框" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_border}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_border_edit" @confirm: "pe_border_edit" }
+                }
+                HLayout { width: match_parent height: 26px space: 6px v-align: center
+                    Label { text: "透明度" width: 66px height: wrap_content font-size: 11px color: #9a9aa5 }
+                    Input { value: {{pe_opacity}} width: 0 weight: 1 height: 24px font-size: 11px color: #d0d0d5 background-color: #252526 border: 1px solid #33333a border-radius: 4px @change: "pe_opacity_edit" @confirm: "pe_opacity_edit" }
+                }
+            }
+        }
+        Button { text: "删除节点" width: match_parent height: 30px font-size: 12px color: #ffffff background-color: #b8354a border-width: 0 border-radius: 6px :hover { background-color: #d0475c } @click: "delete_selected" }
+        Label { text: {{prop_hint}} font-size: 11px color: #7a7a85 width: match_parent height: 40px multiline: true }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #33333a thickness: 1px }
         Label { text: "对象层级" font-size: 12px font-weight: bold color: #9a9aa5 width: match_parent height: wrap_content }
         Tree {
@@ -75,7 +231,9 @@ HLayout {
             height: 0
             weight: 1
             data: {{design_tree}}
+            draggable: true
             @click: "select_design_node"
+            @drop: "on_tree_reorder"
             TreeItemLayout {
                 HLayout { width: match_parent height: 26px padding-left: 4px v-align: center
                     Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 12px color: #d0d0d5 }

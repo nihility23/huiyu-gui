@@ -20,6 +20,13 @@ name = "huiyu-gui-designer"
 path = "src/main.rs"
 
 # 门面走 workspace 默认（windows/linux/mac 桌面 feature，事件循环经 platform_desktop）。
+#
+# M9·D1 发布口径确认（载体边界）：本 crate 是**纯桌面 bin**，仅消费门面 `huiyu-gui` 的
+# 默认桌面 feature（core + platform-desktop + 渲染底座 tiny-skia 软渲；GPU `wgpu` 为可选
+# opt-in，载体不强依赖）——依赖单向（designer→huiyu-gui，门面内不引用 designer），且本
+# 包**不声明任何 `[features]`**，故结构上无法向门面的六项平台发布 feature 矩阵增删口径。
+# 三端发布（web/android/ios）与本载体无关，验收 = `cargo build -p huiyu-gui-designer` 仅
+# 走桌面默认 feature 即通过（已进门禁）。
 [dependencies]
 huiyu-gui = { workspace = true }
 # 框架构建 crate 的库层：复用统一的 SDK/adb 定位 helper（`huiyu_gui_build::resolve_adb`），

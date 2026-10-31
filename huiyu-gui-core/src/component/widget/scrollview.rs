@@ -6,6 +6,7 @@
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
@@ -16,6 +17,7 @@ use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, OverlayEntry};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// 滚动条独占列宽（像素）。垂直滚动条绘制在该独立列内，不再覆盖内容。
 const SCROLLBAR_W: f32 = 10.0;
@@ -23,6 +25,12 @@ const SCROLLBAR_W: f32 = 10.0;
 const SCROLLBAR_PAD: f32 = 2.0;
 /// 横向滚动条厚度（像素）。以叠加方式绘制在视口底部，不预留布局高度（纯垂直页面不受影响）。
 const SCROLLBAR_H: f32 = 10.0;
+
+/// 网格底纹的点直径（逻辑像素）。取 2px：DPI 1.0 下正好是一个可见的十字交点颗粒，
+/// 与原型画布 `radial-gradient(circle,#2a2f3a 1px,transparent 1px)` 的视觉密度一致。
+const GRID_DOT_PX: f32 = 2.0;
+/// 网格点色缺省值（未声明 `grid-color` 时）：中性浅灰，在深浅底上都呈弱纹理、不抢内容。
+const GRID_DEFAULT_COLOR: Color = Color { red: 0x9a, green: 0x9a, blue: 0xa5, alpha: 160 };
 
 // ======================== 滚动渐进曲线 / 惯性(momentum) ========================
 // 常量与 ScrollAnim 状态机为 pub(crate)：ScrollView 与 List 等多组件共用同一套
@@ -493,6 +501,56 @@ pub struct ScrollView {
     /// 惯性(momentum)开关（默认开）：连续滚轮/触屏拖动后按末速度做指数衰减滑行。
     /// 由 DSL `scroll-inertia="off"` 关闭。
     pub inertia_enabled: bool,
+
+    /// **网格底纹间距**（逻辑像素，`<= 0` 关闭）：由 DSL `grid-size: 24px` 声明，或运行期
+    /// [`ScrollView::set_grid`] 改写。用于设计器类「画布」区域——滚动容器自身是不透明铺底
+    /// （无 `background-color` 时铺主题 surface 色），故外部叠放的 Canvas 永远被它盖住；
+    /// 网格只能由本容器在自己内容区底色之上自绘（见 [`ScrollView::render_grid`]）。
+    pub grid_size: f32,
+    /// 网格点色（缺省用 [`GRID_DEFAULT_COLOR`]）：由 DSL `grid-color: #2a2f3a` 声明。
+    pub grid_color: Option<ColorStyle>,
+    /// 点阵位图缓存（尺寸/间距/色/DPI 任一变化即失效），避免每帧重光栅化成百上千个点。
+    grid_cache: RefCell<Option<CachedGrid>>,
+}
+
+/// 网格点阵的位图缓存：一张预乘 alpha 的 RGBA 位图 + 其校验键。
+/// 键含内容区尺寸/间距/点色/DPI，任一不符即重新烘焙（见 [`ScrollView::render_grid`]）。
+struct CachedGrid {
+    /// 校验键（与当前几何/样式一致才可复用）
+    key: String,
+    /// 位图宽（物理像素）
+    width_px: u32,
+    /// 位图高（物理像素）
+    height_px: u32,
+    /// 预乘 alpha 的 RGBA 数据（`Arc` 共享，免每帧克隆整幅）
+    premul_rgba: Arc<Vec<u8>>,
+}
+
+/// 生成网格点阵的落点列（容器**局部坐标**，原点 (0,0)、范围 `w×h`）：
+/// 在每个 `(i*step, j*step)` 交叉点放一个点，起点 0 处也画（与 CSS `background-size` 铺法一致）。
+/// `step <= 0`、尺寸退化或点数异常（防路经零/小数 step 把点数算成爆炸）时返回空。
+/// 纯函数、可无头验证，为 [`ScrollView::render_grid`] 的图元生成内核。
+fn grid_dots(w: f32, h: f32, step: f32) -> Vec<(f32, f32)> {
+    if step <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    // 上限保护：间距被误设为亚像素值时点数会趋近无穷，直接戒掉（宁可不画网格）。
+    if (w / step) * (h / step) > 200_000.0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut y = 0.0f32;
+    while y + GRID_DOT_PX <= h + step {
+        let mut x = 0.0f32;
+        while x + GRID_DOT_PX <= w + step {
+            if x + GRID_DOT_PX <= w && y + GRID_DOT_PX <= h {
+                out.push((x, y));
+            }
+            x += step;
+        }
+        y += step;
+    }
+    out
 }
 
 /// ScrollView 内部 Select 展开/收起产生的 Overlay 动作（冒泡给 registry 处理）
@@ -566,6 +624,9 @@ impl ScrollView {
             x_anim: Cell::new(ScrollAnim::idle()),
             smooth_enabled: true,
             inertia_enabled: true,
+            grid_size: 0.0,
+            grid_color: None,
+            grid_cache: RefCell::new(None),
         }
     }
 
@@ -592,6 +653,93 @@ impl ScrollView {
     /// 检查光标是否在容器范围内（含滚动条列，确保点击滚动条能响应）
     pub fn is_inside(&self, mx: f32, my: f32) -> bool {
         mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height
+    }
+
+    /// **运行期设置网格底纹**：`step <= 0` 关闭；`color` 传 `None` = **保留现有点色**（含 DSL 声明值）。
+    ///
+    /// 与 DSL 声明等价，供设计器一类「工具条开关」在不动 .ui 的前提下即时点亮/关闭画布网格。
+    /// 参数确有变化才失效位图缓存并强制整页重绘——网格只在**全量重绘路径**自绘（增量路径复用
+    /// 上一帧像素、不重铺底色），故必须靠 [`needs_full_redraw`](Self::needs_full_redraw) 把它拉回
+    /// 全量路径，否则开关看着「按了没反应」。
+    pub fn set_grid(&mut self, step: f32, color: Option<ColorStyle>) {
+        let want_color = color.as_ref().map(|c| c.unwrap_or_color(GRID_DEFAULT_COLOR));
+        // `color = None` 只改间距、不动点色；旧实现无条件 `grid_color = color` 会把 DSL 声明的
+        // `grid-color` 一并抹成缺省灰（与函数自身的「传 None 不重写」注释相反）。
+        let color_same = want_color.is_none() || want_color == self.grid_color.as_ref().map(|c| c.unwrap_or_color(GRID_DEFAULT_COLOR));
+        if (self.grid_size - step).abs() < 0.01 && color_same {
+            return;
+        }
+        self.grid_size = step;
+        if want_color.is_some() {
+            self.grid_color = color;
+        }
+        *self.grid_cache.borrow_mut() = None;
+        self.needs_full_redraw.set(true);
+    }
+
+    /// **网格底纹自绘**（仅由全量重绘路径在容器底色之后调用一次）。
+    ///
+    /// 点阵按「内容区尺寸 + 间距 + 点色 + DPI」缓存为一张预乘 alpha 位图，命中即一次贴回，
+    /// 免去每帧重建上千个矩形图元；后端不支持离屏光栅化时回退逐点直画（量小，仍可接受）。
+    /// 网格锚定容器而非内容（不随 `scroll_offset` 位移），与设计工具画布的定底纹语义一致。
+    fn render_grid(&self, render: &mut dyn Render, inner_w: f32) {
+        if self.grid_size <= 0.0 || inner_w <= 0.0 || self.height <= 0.0 {
+            return;
+        }
+        let color = self
+            .grid_color
+            .as_ref()
+            .map(|cs| cs.unwrap_or_color(GRID_DEFAULT_COLOR))
+            .unwrap_or(GRID_DEFAULT_COLOR);
+        let sf = render.get_scale_factor();
+        let key = format!(
+            "{:.1}x{:.1}|{:.2}|{},{},{}|{sf:.3}",
+            inner_w,
+            self.height,
+            self.grid_size,
+            color.red,
+            color.green,
+            color.blue
+        );
+        let replay = self
+            .grid_cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.key == key)
+            .map(|c| (c.width_px, c.height_px, c.premul_rgba.clone()));
+        if let Some((bw, bh, arc)) = replay {
+            render.draw_shape(Shape::Image(ImageData::new_premultiplied(arc, bw, bh, self.x, self.y, inner_w, self.height)));
+            return;
+        }
+
+        // 缓存未命中：在容器**局部坐标**生成点阵图元，交后端离屏烘焙成一张位图复用。
+        let dots = grid_dots(inner_w, self.height, self.grid_size);
+        if dots.is_empty() {
+            return;
+        }
+        let style = || DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        let local: Vec<Shape> = dots
+            .iter()
+            .map(|(dx, dy)| {
+                let rect = Rectangle::new(*dx as i32 - 1, *dy as i32 - 1, GRID_DOT_PX as i32, GRID_DOT_PX as i32);
+                Shape::Rectangle(ShapeAttr(rect, style()))
+            })
+            .collect();
+        if let Some(bmp) = render.rasterize_static_bitmap(&local, inner_w, self.height) {
+            let premul = Arc::new(bmp.premul_rgba);
+            *self.grid_cache.borrow_mut() = Some(CachedGrid {
+                key,
+                width_px: bmp.width,
+                height_px: bmp.height,
+                premul_rgba: Arc::clone(&premul),
+            });
+            render.draw_shape(Shape::Image(ImageData::new_premultiplied(premul, bmp.width, bmp.height, self.x, self.y, inner_w, self.height)));
+            return;
+        }
+        // 回退：后端无离屏捕获能力时逐点直画（平移到容器屏幕坐标）。
+        for shape in local {
+            render.draw_shape(shape.translate(self.x, self.y));
+        }
     }
 
     /// 确保内容 widget 已创建（缓存，避免每帧重建）
@@ -939,6 +1087,12 @@ impl ScrollView {
     fn collect_all_widgets(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<CachedWidget> {
         let mut widgets = Vec::new();
 
+        // 通用显隐位 `hidden: true`：整个子树不创建、不渲染（级联），直接返回空。
+        // 宿主布局循环另行跳过 hidden 子项的 offset 推进，以实现不占位。
+        if huiyu_gui_ui::tree::locate::is_hidden_component(template) {
+            return widgets;
+        }
+
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
             // 带背景/边框的容器：先创建自身 widget（绘制底色/边框，落在子组件之下），再递归子组件。
             // 否则 ScrollView 内容里的容器背景不会绘制（卡片背景"透明"），与 GridLayout 同源。
@@ -984,6 +1138,9 @@ impl ScrollView {
             let mut total_weight = 0.0f32;
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
             for child in &template.children {
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 if self.is_match_parent(child, "height") {
                 } else if let Some(w) = self.get_attr_weight(child, "weight") {
                     total_weight += w;
@@ -993,6 +1150,10 @@ impl ScrollView {
             }
             let weight_available = (content_h - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
             for (i, child) in template.children.iter().enumerate() {
+                // hidden 子项：不收集、不推进 child_y（不占位，兄弟自动补位）。
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 let child_w = if self.is_match_parent(child, "width") {
                     content_w
                 } else {
@@ -1056,6 +1217,10 @@ impl ScrollView {
             let n = template.children.len();
             let mut child_y = y + pt;
             for (i, child) in template.children.iter().enumerate() {
+                // hidden 子项：不创建、不推进 child_y（不占位）。
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 if child.tag == "FormItem" {
                     let (row_h, (fx, fy, fw, fh)) = self.form_item_geom(template, child, content_x, child_y, content_w);
                     if let Some(w) = self.create_single_widget(child, content_x, child_y, content_w, row_h) {
@@ -1080,7 +1245,7 @@ impl ScrollView {
                             x: content_x, y: child_y, width: content_w, height: row_h,
                         });
                     }
-                    if let Some(field) = child.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog") {
+                    if let Some(field) = child.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog" && !huiyu_gui_ui::tree::locate::is_hidden_component(c)) {
                         widgets.extend(self.collect_all_widgets(field, fx, fy, fw, fh));
                     }
                     child_y += row_h + if i + 1 < n { space } else { 0.0 };
@@ -1168,6 +1333,10 @@ impl ScrollView {
 
     /// 递归收集布局位置
     fn collect_layout_positions(&self, template: &Component, x: f32, y: f32, width: f32, height: f32, positions: &mut Vec<(f32, f32, f32, f32, u64)>) {
+        // hidden 子树：不采集任何位置（与 collect_all_widgets 同源，保证绘制/命中/extent 口径一致）。
+        if huiyu_gui_ui::tree::locate::is_hidden_component(template) {
+            return;
+        }
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
             // 与 collect_all_widgets 同源：带背景/边框的容器自身矩形先入列（先绘制作底），再子组件。
             if self.container_has_visual(template) {
@@ -1202,6 +1371,9 @@ impl ScrollView {
             let mut total_weight = 0.0f32;
             let space = self.get_attr_px(template, "space").unwrap_or(0.0);
             for child in &template.children {
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 if self.is_match_parent(child, "height") {
                     // match_parent 高度不占固定空间
                 } else if let Some(w) = self.get_attr_weight(child, "weight") {
@@ -1212,6 +1384,10 @@ impl ScrollView {
             }
             let weight_available = (content_h - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
             for (i, child) in template.children.iter().enumerate() {
+                // hidden 子项：不收集、不推进 child_y（不占位，兄弟自动补位）。
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 let child_w = if self.is_match_parent(child, "width") {
                     content_w
                 } else {
@@ -1253,10 +1429,14 @@ impl ScrollView {
             let n = template.children.len();
             let mut child_y = y + pt;
             for (i, child) in template.children.iter().enumerate() {
+                // hidden 子项：不创建、不推进 child_y（不占位）。
+                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                    continue;
+                }
                 if child.tag == "FormItem" {
                     let (row_h, (fx, fy, fw, fh)) = self.form_item_geom(template, child, content_x, child_y, content_w);
                     positions.push((content_x, child_y, content_w, row_h, child.id));
-                    if let Some(field) = child.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog") {
+                    if let Some(field) = child.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog" && !huiyu_gui_ui::tree::locate::is_hidden_component(c)) {
                         self.collect_layout_positions(field, fx, fy, fw, fh, positions);
                     }
                     child_y += row_h + if i + 1 < n { space } else { 0.0 };
@@ -1455,10 +1635,18 @@ impl ScrollView {
 
     // ======================== 滚动条 ========================
 
-    /// 滚动条宿主右边缘 x：viewport_width > 0 时取窗口最右边缘（整页最外层统一管理），
-    /// 否则回退到组件自身右边缘（兼容嵌套/非最外层场景）。
+    /// 滚动条宿主右边缘 x：viewport_width > 0 **且本容器确实贴到窗口右缘**时取窗口最右边缘
+    /// （整页最外层统一管理），否则回退到组件自身右边缘（兼容嵌套/非最外层场景）。
+    ///
+    /// 「贴到右缘」这一半条件是必须的：registry 会把 viewport_width 告知**每一个**进入脏集
+    /// 的 ScrollView（含页面里非最右列、甚至被收起成 0px 宽的容器，如设计器工作台的预览插槽）。
+    /// 无条件外挂就会把滚动条独占列画到窗口右缘，用**自身底色**铺出一条不属于本容器的浅色
+    /// 竖带，与真正占据那批像素的相邻面板交替重绘 —— 用户看到的「右缘白条一直闪烁」。
     fn scrollbar_base_x(&self) -> f32 {
-        if self.viewport_width > 0.0 {
+        if self.viewport_width > 0.0
+            && self.width > 0.0
+            && (self.x + self.width - self.viewport_width).abs() <= 1.0
+        {
             self.viewport_width
         } else {
             self.x + self.width
@@ -2278,7 +2466,11 @@ impl ScrollView {
     /// 处理内容区域的鼠标点击
     /// 返回 Some(handler_name) 表示点击了带 @click 的组件，None 表示未命中
     /// `render` 用于 Input/TextArea 根据点击位置测量文本宽度以定位光标
-    pub fn handle_content_click(&mut self, mx: f32, my: f32, render: &mut dyn Render) -> Option<String> {
+    /// `dnd_draggable` 为注册表登记的「可拖拽源 id 集合」（即 `WidgetRegistry::draggable_ids`）：
+    /// M15·B4 文字选区拖拽需要它——内层文本控件按下若落在**已有非空选区**上且自身声明为拖拽源，
+    /// 应让位给 DnD 总线（保留选区供拖动搬运），而非原生「按下拖动扩展选区」把选区清掉，
+    /// 否则随后的 `drag_begin_at` 读到的已是空选区，拖拽永远起不来（示例页内容整体注入本容器）。
+    pub fn handle_content_click(&mut self, mx: f32, my: f32, dnd_draggable: &std::collections::HashSet<u64>, render: &mut dyn Render) -> Option<String> {
         // 诊断日志：记录入口时的屏幕坐标与当前 scroll_offset。后续任何 early-return
         // 都可直接对照该行判断路由层还是命中层出错（项目约定日志用 debug!）。
         tracing::debug!(
@@ -2411,6 +2603,16 @@ impl ScrollView {
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     use crate::operation::clickable::Clickable;
                     if splitter.handle_mouse_click(mx, adjusted_y) {
+                        // ③：条上折叠按钮的几何变化以该子件 template_id 为源发 `@change`
+                        if let Some(frac) = splitter.take_collapse_change() {
+                            let tid = self.template_id_of(&widget_ptr);
+                            if tid != 0 {
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                        .with_value(frac),
+                                );
+                            }
+                        }
                         // 按下起拖 / 双击复位都会改面板比例——复位不改拖拽态，只能靠本次标脏
                         // 把条与面板重绘到新位置，否则先于下一次重绘前一直显示旧几何。
                         self.mark_child_dirty(&widget_ptr);
@@ -2420,7 +2622,16 @@ impl ScrollView {
                     // Button/Input 等叶子各走各的分支；不下钻则内容区里的内层条永远拖不动
                     //（顶层 registry 路径已有同款下钻，此处补齐内容区）。
                     if splitter.hit_content_child(mx, adjusted_y, render) {
+                        // 同步输入焦点：面板内 Input/TextArea 的聚焦由 Splitter 自持，而本宿主
+                        // 的字符/按键/IME/光标闪烁转发均以 `focused_child` 为准——不把 Splitter
+                        // 登记为聚焦目标，面板里的输入框点得亮却永远收不到键入的字符。
+                        let focused = splitter.has_focused_input();
                         self.pending_events.borrow_mut().extend(splitter.take_pending_events());
+                        if focused {
+                            // 全局单一输入源：其余顶层输入子件失焦（target 为 Splitter 自身，跳过）
+                            self.clear_other_input_focus(&widget_ptr);
+                        }
+                        *self.focused_child.borrow_mut() = if focused { Some(widget_ptr.clone()) } else { None };
                         self.mark_child_dirty(&widget_ptr);
                         self.needs_full_redraw.set(true);
                         return Some(String::new());
@@ -2466,7 +2677,7 @@ impl ScrollView {
                 // 两层滚动偏移正确复合；并回收内层冒泡的事件/Overlay 请求。
                 if let Some(inner_sv) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     inner_sv.viewport_width = 0.0; // 内层滚动条贴自身右缘，不外挂窗口右缘
-                    let result = inner_sv.handle_content_click(mx, adjusted_y, render);
+                    let result = inner_sv.handle_content_click(mx, adjusted_y, dnd_draggable, render);
                     let inner_events = inner_sv.take_pending_events();
                     if !inner_events.is_empty() {
                         self.pending_events.borrow_mut().extend(inner_events);
@@ -2738,13 +2949,19 @@ impl ScrollView {
                         } else if input.is_password_toggle_clicked(mx, adjusted_y) {
                             input.toggle_password_visible();
                         } else {
-                            input.set_focused(true);
-                            input.set_cursor_from_click(mx, render);
-                            input.start_drag_selection(render);
-                            input.clear_selection();
-                            // 同一时刻只应有一个输入控件处于聚焦态
-                            self.clear_other_input_focus(&widget_ptr);
-                            *self.focused_child.borrow_mut() = Some(widget_ptr.clone());
+                            // M15·B4：与顶层按下同法——draggable 源且按下落在既有非空选区上时
+                            // 让位给 DnD 总线（保留选区供拖动搬运），不启动原生扩展选区清掉它。
+                            let tid = self.template_id_of(&widget_ptr);
+                            let dnd_take = dnd_draggable.contains(&tid) && input.press_starts_text_drag(mx, adjusted_y);
+                            if !dnd_take {
+                                input.set_focused(true);
+                                input.set_cursor_from_click(mx, render);
+                                input.start_drag_selection(render);
+                                input.clear_selection();
+                                // 同一时刻只应有一个输入控件处于聚焦态
+                                self.clear_other_input_focus(&widget_ptr);
+                                *self.focused_child.borrow_mut() = Some(widget_ptr.clone());
+                            }
                         }
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
@@ -2759,7 +2976,14 @@ impl ScrollView {
                         } else if textarea.scrollbar_thumb_hit(mx, adjusted_y, render) {
                             textarea.begin_scrollbar_drag(adjusted_y, render);
                         } else {
-                            textarea.start_drag_selection(mx, adjusted_y, render);
+                            // M15·B4：与顶层按下同法——draggable 源且按下落在既有非空选区上时
+                            // 让位给 DnD 总线（保留选区供 drag_begin_at 读取搬运），不启动原生
+                            // 扩展选区把选区清掉，否则内层 TextArea 拖选永远起不来。
+                            let tid = self.template_id_of(&widget_ptr);
+                            let dnd_take = dnd_draggable.contains(&tid) && textarea.press_starts_text_drag(mx, adjusted_y);
+                            if !dnd_take {
+                                textarea.start_drag_selection(mx, adjusted_y, render);
+                            }
                         }
                         self.clear_other_input_focus(&widget_ptr);
                         *self.focused_child.borrow_mut() = Some(widget_ptr.clone());
@@ -2787,7 +3011,12 @@ impl ScrollView {
                     if rich.scrollbar_thumb_hit(mx, adjusted_y, render) {
                         rich.begin_scrollbar_drag(adjusted_y, render);
                     } else {
-                        rich.start_drag_selection(mx, adjusted_y, render);
+                        // M15·B4：同 TextArea/Input——落在既有选区上的 draggable 源按下让位给 DnD 总线
+                        let tid = self.template_id_of(&widget_ptr);
+                        let dnd_take = dnd_draggable.contains(&tid) && rich.press_starts_text_drag(mx, adjusted_y);
+                        if !dnd_take {
+                            rich.start_drag_selection(mx, adjusted_y, render);
+                        }
                     }
                     if !was_focused {
                         let tid = self.template_id_of(&widget_ptr);
@@ -3050,6 +3279,21 @@ impl ScrollView {
                         return Some(String::new());
                     }
                 }
+                // M22·B4①/A5 通用按下兜底臂：应用侧经 B 通道注册的自定义组件不匹配上面任何
+                // 内置 downcast 分支，它在 `.ui` 里写的 `@click` 原先在内容区路径上永无派发机会
+                //（内容子件不进主注册表，命中与派发都得由本容器代转；顶层 registry 已补同款分支）。
+                // 组件自述已消费（返回 true）→ 标脏该子件并按其 template_id 冒泡 Click（按下即派发，
+                // 与 Button 及 registry 基座同语义）。内置组件未覆写 on_mouse_press → no-op，零回归。
+                if w.on_mouse_press(mx, adjusted_y) {
+                    let tid = self.template_id_of(&widget_ptr);
+                    self.mark_child_dirty(&widget_ptr);
+                    if tid != 0 {
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Click, tid),
+                        );
+                    }
+                    return Some(String::new());
+                }
             }
         }
         None
@@ -3080,12 +3324,27 @@ impl ScrollView {
             let old_hover = self.hover_widget.borrow().clone();
             if let Some(old) = old_hover.as_ref() {
                 let mut was_tip = false;
+                // 旧 hover 为自定义组件时的「离开」复位标记（需重绘容器内容区才能抹掉 :hover 高亮）
+                let mut inner_reset = false;
                 if let Ok(mut w) = old.lock() {
                     if let Some(tip) =
                         w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>()
                     {
                         tip.hide();
                         was_tip = true;
+                    }
+                    // M16·②：移出内容区时内层 Splitter 再也收不到移动事件，条悬停需就地归零
+                    // （否则陈旧 `hovered_bar` 既让条停在提亮态、又让光标下钻读出过期形状）。
+                    if let Some(splitter) =
+                        w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>()
+                    {
+                        splitter.clear_bar_hover();
+                    }
+                    // M22·B4③：移出容器时旧 hover 若是内置臂都不匹配的组件（B 通道自定义组件），
+                    // 需就地喂一次「离开」以复位 `:hover`，否则高亮永久残留在容器外侧。
+                    if w.on_mouse_hover(false) {
+                        self.mark_child_dirty(old);
+                        inner_reset = true;
                     }
                 }
                 if was_tip {
@@ -3095,6 +3354,7 @@ impl ScrollView {
                     }
                     *self.hover_widget.borrow_mut() = None;
                 }
+                return inner_reset;
             }
             return false;
         }
@@ -3168,6 +3428,12 @@ impl ScrollView {
                             carousel.hover_prev = false;
                             carousel.hover_next = false;
                             carousel.hover_dot = None;
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
+                    } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                        // 移出 Splitter：条悬停态需归零（② 的光标下钻读该状态，陈旧即误报）
+                        if splitter.clear_bar_hover() {
                             changed = true;
                             self.mark_child_dirty(old);
                         }
@@ -3431,6 +3697,34 @@ impl ScrollView {
                             }
                         }
                         crate::component::widget::menu_bar::MenuBarHoverAction::None => {}
+                    }
+                }
+            }
+        }
+
+        // M22·B4③/A5 通用悬停兜底：内容区里的 B 通道自定义组件不匹配上面两条内置 downcast 链
+        //（清除链 + 命中链），`:hover` 的状态跃变只能由此代转——仅在「命中者与上一个 hover 不同」时
+        // 对旧者喂 false、对新者喂 true（与内置臂同口径：跃变才标脏）。
+        // 内置组件未覆写 on_mouse_hover → no-op，零回归。
+        {
+            let same_hover = matched
+                .as_ref()
+                .map_or(false, |m| old_hover.as_ref().map_or(false, |o| std::sync::Arc::ptr_eq(m, o)));
+            if !same_hover {
+                if let Some(old) = old_hover.as_ref() {
+                    if let Ok(mut w) = old.lock() {
+                        if w.on_mouse_hover(false) {
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
+                    }
+                }
+                if let Some(m) = matched.as_ref() {
+                    if let Ok(mut w) = m.lock() {
+                        if w.on_mouse_hover(true) {
+                            changed = true;
+                            self.mark_child_dirty(m);
+                        }
                     }
                 }
             }
@@ -3955,6 +4249,26 @@ impl ScrollView {
                 }
             }
         }
+        // M22·B4①/A5 通用抬起兜底：内容区的 B 通道自定义组件既不属拖拽候选也不是内置类型，
+        // 上面各回收段都扫不到它 → `:pressed` 按下态会永久残留。此处按内容空间坐标把「抬起」
+        // 喂给全部交互子件（组件自维状态，非按下态自然返回 false）；抬起是低频操作，
+        // 本次遍历成本可忽。内置组件未覆写 on_mouse_release → no-op，零回归。
+        {
+            let cx = mx + self.scroll_offset_x;
+            let cy = my + self.scroll_offset;
+            let inner_all: Vec<WidgetPtr> = {
+                let cw = self.interactive_widgets.borrow();
+                cw.iter().map(|c| c.widget.clone()).collect()
+            };
+            for wp in inner_all {
+                if let Ok(mut w) = wp.lock() {
+                    if w.on_mouse_release(cx, cy) {
+                        any_released = true;
+                        self.mark_child_dirty(&wp);
+                    }
+                }
+            }
+        }
         any_released
     }
 
@@ -4135,6 +4449,15 @@ impl ScrollView {
                         self.needs_full_redraw.set(true);
                         return true;
                     }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter（S1 容器化）：聚焦目标是分隔器本体，字符需经其下钻到面板内
+                    // 聚焦的 Input/TextArea；子件冒泡的 @input（携带组件 id）一并回收。
+                    if splitter.handle_char_input(c) {
+                        let evs = splitter.take_pending_events();
+                        self.pending_events.borrow_mut().extend(evs);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
                 }
             }
         }
@@ -4227,6 +4550,15 @@ impl ScrollView {
                             return true;
                         }
                     }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter：按键（退格/回车换行/光标移动等）同样经其下钻到聚焦子件，
+                    // 与 handle_char_input 的容器转发口径一致。
+                    if splitter.handle_key_event(key, mods) {
+                        let evs = splitter.take_pending_events();
+                        self.pending_events.borrow_mut().extend(evs);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
                 }
             }
         }
@@ -4300,6 +4632,12 @@ impl ScrollView {
                         self.mark_child_dirty(wp);
                         return true;
                     }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter：预编辑（拼音等组合中间态）经其下钻到聚焦子件
+                    if splitter.handle_ime_preedit(text) {
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
                 }
             }
         }
@@ -4337,6 +4675,14 @@ impl ScrollView {
                         self.mark_child_dirty(wp);
                         return true;
                     }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter：IME 提交经其下钻，并回收子件冒泡的 @input（携带组件 id）
+                    if splitter.handle_ime_commit(text) {
+                        let evs = splitter.take_pending_events();
+                        self.pending_events.borrow_mut().extend(evs);
+                        self.mark_child_dirty(wp);
+                        return true;
+                    }
                 }
             }
         }
@@ -4365,6 +4711,18 @@ impl ScrollView {
     pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
         if let Some(wp) = self.focused_child.borrow().as_ref() {
             if let Ok(mut w) = wp.lock() {
+                // Splitter：面板内输入焦点由其自持，粘贴回投沿链下钻
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    let hit = splitter.handle_paste_result(text.clone());
+                    let evs = splitter.take_pending_events();
+                    if !evs.is_empty() {
+                        self.pending_events.borrow_mut().extend(evs);
+                    }
+                    if hit {
+                        self.mark_child_dirty(wp);
+                    }
+                    return hit;
+                }
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && input.paste_pending {
                         if input.apply_paste_result(text.clone()) {
@@ -4433,6 +4791,9 @@ impl ScrollView {
                     return rich.is_focused;
                 } else if let Some(pg) = w.as_any().downcast_ref::<crate::component::widget::pagination::Pagination>() {
                     return pg.is_jumper_focused();
+                } else if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter：面板内输入焦点由其自持（内部再嵌时沿链下钻）
+                    return splitter.has_focused_input();
                 }
             }
         }
@@ -4443,6 +4804,10 @@ impl ScrollView {
     pub fn ime_mode(&self) -> u8 {
         if let Some(wp) = self.focused_child.borrow().as_ref() {
             if let Ok(w) = wp.lock() {
+                // Splitter：软键盘类型取面板内聚焦子件的
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    return splitter.ime_mode();
+                }
                 return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
             }
         }
@@ -4523,6 +4888,17 @@ impl ScrollView {
                         changed = true;
                     }
                 }
+                // Splitter：面板内输入焦点由其自持，其它输入获焦时需一并释放
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.clear_input_focus() {
+                        changed = true;
+                    }
+                    // 失焦归一化（InputNumber）可能冒泡 @change，一并回收
+                    let evs = splitter.take_pending_events();
+                    if !evs.is_empty() {
+                        self.pending_events.borrow_mut().extend(evs);
+                    }
+                }
                 // 失焦后需重绘该组件（边框/光标变化）
                 if changed {
                     drop(w);
@@ -4576,6 +4952,17 @@ impl ScrollView {
                         changed = true;
                     }
                 }
+                // Splitter：面板内 Input/TextArea 的焦点由其自持，需下钻清除
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.clear_input_focus() {
+                        changed = true;
+                    }
+                    // 失焦归一化（InputNumber）可能冒泡 @change，一并回收
+                    let evs = splitter.take_pending_events();
+                    if !evs.is_empty() {
+                        self.pending_events.borrow_mut().extend(evs);
+                    }
+                }
                 // 失焦/失悬停后该组件的边框、光标等视觉需要重绘；ScrollView 增量渲染只重绘
                 // dirty_children，因此必须把发生变化的子组件登记为脏，否则旧焦点边框会残留。
                 if changed {
@@ -4594,7 +4981,7 @@ impl ScrollView {
     pub fn tick_cursor(&self) -> bool {
         // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
         if let Some(wp) = self.focused_child.borrow().as_ref() {
-            if let Ok(w) = wp.lock() {
+            if let Ok(mut w) = wp.lock() {
                 let mut changed = false;
                 if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
                     if input.tick_cursor() {
@@ -4606,6 +4993,11 @@ impl ScrollView {
                     }
                 } else if let Some(rich) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
                     if rich.tick_cursor() {
+                        changed = true;
+                    }
+                } else if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    // Splitter：光标闪烁下钻到面板内聚焦子件（脏子组件即分隔器本体）
+                    if splitter.tick_cursor() {
                         changed = true;
                     }
                 }
@@ -5227,7 +5619,11 @@ impl ScrollView {
         let columns = self.get_attr_px(layout, "columns").unwrap_or(1.0).max(1.0) as usize;
         let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
         let padding = self.get_attr_px(layout, "padding").unwrap_or(0.0);
-        let n = layout.children.len();
+        // hidden 子项不参与网格流（不占位），与主布局 calculate_grid_layout 口径一致。
+        let children: Vec<&'a Component> = layout.children.iter()
+            .filter(|c| !huiyu_gui_ui::tree::locate::is_hidden_component(c))
+            .collect();
+        let n = children.len();
         if n == 0 || columns == 0 {
             return Vec::new();
         }
@@ -5237,12 +5633,12 @@ impl ScrollView {
         let cell_w = ((avail_w - space * (columns - 1) as f32) / columns as f32).max(0.0);
         let cell_h = ((avail_h - space * (rows.saturating_sub(1)) as f32) / rows as f32).max(0.0);
         let mut out = Vec::with_capacity(n);
-        for (i, child) in layout.children.iter().enumerate() {
+        for (i, child) in children.iter().enumerate() {
             let r = i / columns;
             let c = i % columns;
             let cx = x + padding + (c as f32) * (cell_w + space);
             let cy = y + padding + (r as f32) * (cell_h + space);
-            out.push((cx, cy, cell_w, cell_h, child));
+            out.push((cx, cy, cell_w, cell_h, *child));
         }
         out
     }
@@ -5277,10 +5673,11 @@ impl ScrollView {
         let offset = self.get_attr_px(layout, "offset").unwrap_or(0.0);
         let spacing = self.get_attr_px(layout, "spacing").unwrap_or(0.0);
 
-        // 跳过浮层子件（Popup/Dialog 等自带绝对坐标，不参与路径分布），与主布局一致。
+        // 跳过浮层子件（Popup/Dialog 等自带绝对坐标，不参与路径分布）与 hidden 子件，与主布局一致。
         let children: Vec<&Component> = layout.children.iter()
             .filter(|c| !matches!(c.tag.as_str(),
-                "Popup" | "ContextMenu" | "Dialog" | "Drawer" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog"))
+                "Popup" | "ContextMenu" | "Dialog" | "Drawer" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog")
+                && !huiyu_gui_ui::tree::locate::is_hidden_component(c))
             .collect();
         let n = children.len();
         if n == 0 {
@@ -5315,7 +5712,11 @@ impl ScrollView {
         // 的矩形 x 区间与真实命中区不匹配——用户滚动后点击看似落在组件 A，
         // 但实际命中区基于旧几何判断为未命中，需要与渲染保持同源。
         let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
-        let n = layout.children.len();
+        // hidden 子项不参与水平流（不占位），与主布局 calculate_children_layout 口径一致。
+        let children: Vec<&'a Component> = layout.children.iter()
+            .filter(|c| !huiyu_gui_ui::tree::locate::is_hidden_component(c))
+            .collect();
+        let n = children.len();
         let total_space = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
 
         // 应用 HLayout 自身的水平内边距：子项从 item_x+pl 起排，可分配宽度扣除 pl+pr，
@@ -5324,7 +5725,7 @@ impl ScrollView {
         let item_x = item_x + pl;
         let item_w = (item_w - pl - pr).max(0.0);
 
-        for child in &layout.children {
+        for child in &children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -5344,7 +5745,7 @@ impl ScrollView {
         };
 
         let mut x_offset = 0.0f32;
-        for (i, child) in layout.children.iter().enumerate() {
+        for (i, child) in children.iter().enumerate() {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -5358,7 +5759,7 @@ impl ScrollView {
                 self.get_attr_px(child, "height").unwrap_or(item_h)
             };
 
-            positions.push((item_x + x_offset, w, h, child));
+            positions.push((item_x + x_offset, w, h, *child));
             // 下一项需多前进一步 space（最后一项不需要）
             x_offset += w + if i + 1 < n { space } else { 0.0 };
         }
@@ -5557,6 +5958,11 @@ impl ScrollView {
 
     /// 渲染滚动条（在"外挂"到窗口最右边缘的独占列内局部清除并重绘，不影响内容）
     fn render_scrollbar(&self, render: &mut dyn Render) {
+        // 退化几何（面板被收起成 0px / 尚未参与布局）不画独占列：此时这一列不属于本容器，
+        // 铺底色会盖掉真正占据该像素的相邻面板，形成一条无主的竖带。
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return;
+        }
         let sb_col_x = (self.scrollbar_base_x() - SCROLLBAR_W) as i32;
         let sb_col_w = SCROLLBAR_W as u32;
 
@@ -5740,6 +6146,41 @@ impl Widget for ScrollView {
             return false;
         }
         (self.scroll_offset - before_y).abs() > 0.01 || (self.scroll_offset_x - before_x).abs() > 0.01
+    }
+
+    /// M16·②：下钻内容子件自述的光标形状（内部 Splitter 的条被悬停/拖拽时要 col/row-resize）。
+    ///
+    /// 子件坐标处于内容空间，`handle_content_mouse_move` 已按同一口径把屏幕坐标折算后
+    /// 喂给子件刷新 hover，故此处只读不判。无子件表态→不表态（容器自身无可调轴）。
+    fn cursor_shape(&self) -> Option<crate::operation::cursor::CursorShape> {
+        for (_id, widget) in self.inner_widget_entries() {
+            if let Ok(w) = widget.lock() {
+                if let Some(shape) = w.cursor_shape() {
+                    return Some(shape);
+                }
+            }
+        }
+        None
+    }
+
+    /// 网格属性的**运行期 `{{}}` 绑定双路径**（同 ReadMe §11.3「静态 + 运行期两处都接」）：
+    /// 让 `grid-size: {{step}}` 与 DSL 字面量同等生效。
+    ///
+    /// 为何需要它：设计器预览区（`preview_slot`）每次 `update_region` 都会连插槽自身的 widget
+    /// 一起重建，而重建发生在回调返回**之后**——所以下发的网格态会被 DSL 播种值盖掉，且应用侧
+    /// 无论推迟几帧都驱不净（消息积压时就漏）。改走属性绑定后，框架在重建完成的**同一**消息处理
+    /// 里调 `apply_attr_bindings` 把最新值推下来，不存在时序窗口。
+    ///
+    /// 网格态必须经 [`set_grid`](ScrollView::set_grid) 下发（内含差异判定、位图缓存失效与全量重绘
+    /// 请求），不能当普通字段直写；`grid-color` 仍只认 DSL 静态声明（本路径无颜色解析器）。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "grid-size" | "grid_size" => {
+                let step = crate::ui::attr_parse::parse_f32(value).unwrap_or(0.0);
+                self.set_grid(step, None);
+            }
+            _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
     }
 
     fn render(&self, render: &mut dyn Render) {
@@ -6035,6 +6476,8 @@ impl Widget for ScrollView {
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, inner_w as i32, self.height as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style)))));
+        // 网格底纹紧跟底色、在内容之下（声明了 `grid-size` 的容器才多这一笔，常规页面零开销）
+        self.render_grid(render, inner_w);
 
         self.draw_border(render);
         *self.border_sig.borrow_mut() = self.border_signature();
@@ -6104,4 +6547,81 @@ impl Clickable for ScrollView {
     fn on_click(&mut self) {}
 
     fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
+}
+
+// ======================== 测试 ========================
+
+#[cfg(test)]
+mod scrollbar_attach_tests {
+    use super::*;
+
+    fn sv(x: f32, y: f32, w: f32, h: f32, viewport: f32) -> ScrollView {
+        let mut s = ScrollView::new(x, y, w, h);
+        s.viewport_width = viewport;
+        s
+    }
+
+    /// 只有真正贴到窗口右缘的容器才允许把滚动条独占列“外挂”到窗口右缘。
+    /// 回归场景：设计器工作台的预览插槽（非最右列 / 被收起成 0px）也被 registry 告知
+    /// viewport_width，无条件外挂会在窗口右缘铺出一条不属于本容器的浅色竖带并闪烁。
+    #[test]
+    fn only_edge_touching_scrollview_attaches_to_window_right() {
+        // 整页最外层：match_parent 且右缘对齐窗口 → 外挂窗口右缘（原行为不变）
+        let page = sv(48.0, 0.0, 1232.0, 800.0, 1280.0);
+        assert_eq!(page.scrollbar_base_x(), 1280.0);
+
+        // 非最右列（右侧还有 300px 面板）→ 回退自身右缘，不得侵占窗口右缘像素
+        let inner = sv(240.0, 0.0, 500.0, 800.0, 1280.0);
+        assert_eq!(inner.scrollbar_base_x(), 740.0);
+
+        // 被收起成 0px 宽的面板 → 同样回退自身右缘（而不是跳到窗口右缘）
+        let collapsed = sv(1280.0, 0.0, 0.0, 800.0, 1280.0);
+        assert_eq!(collapsed.scrollbar_base_x(), 1280.0);
+        let collapsed_left = sv(960.0, 0.0, 0.0, 800.0, 1280.0);
+        assert_eq!(collapsed_left.scrollbar_base_x(), 960.0);
+
+        // 未告知视口宽（嵌套内层模板件）→ 始终用自身右缘
+        let nested = sv(100.0, 50.0, 200.0, 300.0, 0.0);
+        assert_eq!(nested.scrollbar_base_x(), 300.0);
+    }
+
+    /// 退化几何的容器不得绘制滚动条独占列（宽或高为 0 时整列跳过）。
+    /// 本用例以签名一致性作代理断言：独占列基线落在容器外时，铺色矩形会越出自身矩形。
+    #[test]
+    fn degenerate_geometry_column_stays_inside_self_rect() {
+        let collapsed = sv(960.0, 0.0, 0.0, 800.0, 1280.0);
+        let col_x = collapsed.scrollbar_base_x() - SCROLLBAR_W;
+        // 修复前：col_x = 1270 落在容器 [960, 960] 之外，画出无主竖带
+        assert!(col_x >= collapsed.x - SCROLLBAR_W);
+        assert!(col_x <= collapsed.x + collapsed.width);
+    }
+
+    /// 网格点阵铺法：起点 (0,0) 也落点（同 CSS `background-size` 平铺），且点不越内容区。
+    #[test]
+    fn grid_dots_tile_from_origin_and_stay_inside() {
+        // 100×50 区域、24 间距：x = 0,24,48,72,96（共 5）× y = 0,24,48（共 3，48+2 恰贴下边界）
+        let dots = grid_dots(100.0, 50.0, 24.0);
+        assert_eq!(dots.len(), 5 * 3, "{dots:?}");
+        assert!(dots.contains(&(0.0, 0.0)), "起点必须落点");
+        for (x, y) in &dots {
+            assert!(*x + GRID_DOT_PX <= 100.0 && *y + GRID_DOT_PX <= 50.0, "点越出内容区: {x},{y}");
+        }
+    }
+
+    /// 关闭态与异常参数不得产生图元（`grid-size <= 0` 即未启用网格）。
+    #[test]
+    fn grid_dots_empty_when_disabled_or_degenerate() {
+        assert!(grid_dots(500.0, 500.0, 0.0).is_empty());
+        assert!(grid_dots(500.0, 500.0, -8.0).is_empty());
+        assert!(grid_dots(0.0, 500.0, 24.0).is_empty());
+        assert!(grid_dots(500.0, 1.0, 24.0).is_empty(), "高度装不下一个点则整层不画");
+    }
+
+    /// 亚像素间距保护：点数趋近无穷时直接舍弃（宁可不画网格，不可把渲染器打满）。
+    #[test]
+    fn grid_dots_guard_subpixel_step() {
+        assert!(grid_dots(1000.0, 1000.0, 0.01).is_empty());
+        // 合理间距下照常出点
+        assert!(!grid_dots(1000.0, 1000.0, 24.0).is_empty());
+    }
 }

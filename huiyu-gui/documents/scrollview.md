@@ -140,6 +140,12 @@ ScrollView {
 - ScrollView 内部的 Select / RadioGroup 等组件的状态（选中项）在视图重建后会保留，其浮层（下拉面板）以 Overlay 渲染，不随内容滚动。
 :::
 
+::: tip 内部文本控件的文字选区拖拽（M15·B4）
+`TextArea` / `Input` / `RichEditor` 子件声明 `draggable: true` + `drop-target: true` 后，在本容器内的按下同样支持
+「落在既有非空选区 → 交给拖拽总线搬运，不启动原生扩展选区」的让位判定（`handle_content_click` 经注册表拿到
+`draggable_ids` 集合后逐项判定），与写在顶层的行为完全一致。详见 [拖拽与放置 dragDrop](drag_drop.md)。
+:::
+
 ## 渐进/惯性的实现原理
 
 > 源码位置：`huiyu-gui-core/src/component/widget/scrollview.rs`（动画状态机 `ScrollAnim`、常量、

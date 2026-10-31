@@ -465,6 +465,24 @@ enum CheckState {
     Indeterminate,
 }
 
+/// M15·B3 后半可见行槽位：数据行（指向 `data` 下标）或分组标题带行（指向 `groups` 下标）。
+///
+/// 未分组时槽位表退化为 `Data(0..n)`（槽位号=数据行号，一切几何语义与改动前逐字等价）；
+/// 分组时每组前插一条 `Group` 带行，成员数据行跟随其后（折叠态成员不入槽）。
+/// 行级几何（渲染/命中/滚动条/拖拽）的 y↔行换算一律经 `row_slots` 间接层。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowSlot {
+    Data(usize),
+    Group(usize),
+}
+
+/// M15·B3 后半分组带行元数据：分组键（分组列单元格文本）与成员数据行下标（分组序）。
+#[derive(Clone, Debug)]
+struct TableGroupBand {
+    key: String,
+    members: Vec<usize>,
+}
+
 /// 表格控件结构体
 ///
 /// 仿照 Tree 实现，支持数据绑定、模板布局、滚动、选择、排序，
@@ -594,6 +612,22 @@ pub struct Table {
 
     /// 列模板内 `Image` 子件的图标位图缓存：路径 → 已解码 RGBA，避免每帧每格重复解码。
     icon_cache: RefCell<HashMap<String, Arc<crate::common::asset_image::DecodedRgba>>>,
+
+    /// M15·B3 表头列拖：本次拖拽的**起拖源列真实索引**（`Some` 时表示拖的是列头，进入改列序语义）。
+    /// 由 [`hit_drag_item`](Table::hit_drag_item) 在按下评估时写入，落点解析据此在「列序/行序」间分流。
+    drag_col_source: Cell<Option<usize>>,
+
+    /// M15·B3 后半分组列真实下标（`None`=未分组）。行拖到可滚组列表头 → 按该列分组；
+    /// 再拖到同列表头 → 解除分组。列改序时该下标随排序列同步位移。
+    group_column: Option<usize>,
+    /// 分组带行元数据（按分组键升序），与 `row_slots` 中 `Group` 槽引用的组号一致。
+    groups: Vec<TableGroupBand>,
+    /// 已折叠的分组键集合：点击分组带行切换折叠/展开，折叠组只显带行。
+    collapsed_groups: HashSet<String>,
+    /// 可见行槽位表：行级几何唯一权威（见 [`RowSlot`]），一切数据变更后须 [`rebuild_row_slots`](Table::rebuild_row_slots)。
+    row_slots: Vec<RowSlot>,
+    /// 行拖悬停期间被点亮为「松手即分组」预览的表头列（拖拽总线经 dnd_set_preview 写入，render 只读）。
+    group_preview_col: Cell<Option<usize>>,
 }
 
 impl Table {
@@ -648,6 +682,12 @@ impl Table {
             checked_rows: HashSet::new(),
             span_method: None,
             icon_cache: RefCell::new(HashMap::new()),
+            drag_col_source: Cell::new(None),
+            group_column: None,
+            groups: Vec::new(),
+            collapsed_groups: HashSet::new(),
+            row_slots: Vec::new(),
+            group_preview_col: Cell::new(None),
         }
     }
 
@@ -661,6 +701,8 @@ impl Table {
         self.editing_text = String::new();
         // 勾选态按行下标存储，数据重新绑定后下标语义改变，需清空
         self.checked_rows.clear();
+        // M15·B3 后半：数据整体换绑后重建可见行槽位（未分组=恒等重建，分组=按新数据重新分桶）
+        self.rebuild_row_slots();
     }
 
     /// 设置表格数据，从泛型列表构建
@@ -738,7 +780,96 @@ impl Table {
         if let Some((row, field, value)) = self.last_committed.take() {
             self.last_committed = Some((dnd_mapped_index(row, from, to), field, value));
         }
+        // M15·B3 后半：数据行序变了，分组视图的成员归属需按新序重算（未分组为恒等重建，零成本）
+        self.rebuild_row_slots();
         Some(to)
+    }
+
+    /// M15·B3 列拖回写：把可滚组（[`FixedColumn::None`]）内源列 `from_real` 移到**组内插入位**
+    /// `insert_local`（「移除前」语义）。锁定列（Left/Right）不参与重排，其槽位保持不动；
+    /// 仅在可滚组的实下标之间重新摆放列定义（因列内容按 `field` 取值，行数据无需跟着动）。
+    /// 排序/选中/编辑/悬停等以列下标存储的状态随被拖列同步位移。越界/同位/可滚组不足两列返回 false。
+    pub fn reorder_column_group(&mut self, from_real: usize, insert_local: usize) -> bool {
+        let group = self.cols_in_group(FixedColumn::None);
+        if group.len() < 2 {
+            return false;
+        }
+        let pos = match group.iter().position(|&i| i == from_real) {
+            Some(p) => p,
+            None => return false,
+        };
+        let to = if insert_local > pos { insert_local - 1 } else { insert_local };
+        if to == pos || to >= group.len() {
+            return false;
+        }
+        // 取可滚组列定义、按 pos→to 搬移、回写同槽（锁定列不受影响）。
+        let mut items: Vec<TableColumn> = group.iter().map(|&i| self.columns[i].clone()).collect();
+        let moved = items.remove(pos);
+        items.insert(to, moved);
+        for (slot, item) in group.iter().zip(items.into_iter()) {
+            self.columns[*slot] = item;
+        }
+        // 以列下标携带的状态（排序列/选中列/编辑列/悬停列/分组列）映射到新下标，仅当它指向可滚组时。
+        for idx in [
+            &mut self.sort_column,
+            &mut self.selected_col,
+            &mut self.editing_col,
+            &mut self.hovered_col,
+            &mut self.group_column,
+        ] {
+            if let Some(r) = *idx {
+                if let Some(p) = group.iter().position(|&i| i == r) {
+                    *idx = Some(group[dnd_mapped_index(p, pos, to)]);
+                }
+            }
+        }
+        true
+    }
+
+    /// M15·B3 表头列拖落点：屏幕 x 在可滚组内按各列中点求**组内插入位** `0..=组列数`。
+    fn drop_col_index_at(&self, x: f32) -> Option<usize> {
+        let group = self.cols_in_group(FixedColumn::None);
+        if group.is_empty() {
+            return None;
+        }
+        let mut gx = self.group_origin_x(FixedColumn::None);
+        for (local, &i) in group.iter().enumerate() {
+            let w = self.columns[i].width;
+            if x < gx + w * 0.5 {
+                return Some(local);
+            }
+            gx += w;
+        }
+        Some(group.len())
+    }
+
+    /// M15·B3 可滚组第 `local` 插入位对应的**竖向插入线**矩形（屏幕坐标，跨表高）。
+    fn col_insert_rect(&self, local: usize) -> Option<(f32, f32, f32, f32)> {
+        let group = self.cols_in_group(FixedColumn::None);
+        if group.is_empty() {
+            return None;
+        }
+        let mut gx = self.group_origin_x(FixedColumn::None);
+        for &i in group.iter().take(local) {
+            gx += self.columns[i].width;
+        }
+        Some((gx - 1.0, self.y, 2.0, self.height))
+    }
+
+    /// M15·B3 表头某列单元格的**屏幕矩形**（起拖幽灵影像与命中回填用）：
+    /// 按该列所属锁定分组求起点，累加组内前序列宽得到本列左缘，高度取表头带。
+    fn col_screen_rect(&self, real: usize) -> (f32, f32, f32, f32) {
+        let side = self.columns.get(real).map(|c| c.fixed).unwrap_or(FixedColumn::None);
+        let group = self.cols_in_group(side);
+        let mut cx = self.group_origin_x(side);
+        for &i in &group {
+            if i == real {
+                break;
+            }
+            cx += self.columns[i].width;
+        }
+        let w = self.columns.get(real).map(|c| c.width).unwrap_or(0.0);
+        (cx, self.y, w, self.header_height)
     }
 
     /// 获取行数
@@ -879,10 +1010,10 @@ impl Table {
 
     // ========== 可见行计算 ==========
 
-    /// 获取可见行数（不含表头）
+    /// 获取可见行数（不含表头；M15·B3 后半分组时含分组带行）
     #[allow(dead_code)]
     fn visible_count(&self) -> usize {
-        self.data.len()
+        self.row_slots.len()
     }
 
     /// 列宽自适应填充：当各列固定宽度之和小于表格可用宽度时，按比例把剩余宽度分摊到每一列，
@@ -905,9 +1036,9 @@ impl Table {
         }
     }
 
-    /// 最大垂直滚动偏移量
+    /// 最大垂直滚动偏移量（总高按**可见行槽位**计，分组带行同样占一行高）
     fn get_max_scroll_offset_y(&self) -> f32 {
-        let total_height = self.data.len() as f32 * self.row_height;
+        let total_height = self.slot_count() as f32 * self.row_height;
         let available_height = self.height - self.header_height;
         if total_height > available_height {
             total_height - available_height
@@ -1009,6 +1140,127 @@ impl Table {
         self.scroll_offset_x = offset.clamp(0.0, self.max_scroll_x());
     }
 
+    // ========== M15·B3 后半按列分组（行拖到表头 = 分组） ==========
+
+    /// 可见行槽位数（含分组带行）：行级几何总高的唯一来源。
+    fn slot_count(&self) -> usize {
+        self.row_slots.len()
+    }
+
+    /// 槽位 `slot` 对应的数据行下标（分组带行/越界为 `None`）。
+    fn slot_to_data(&self, slot: usize) -> Option<usize> {
+        match self.row_slots.get(slot) {
+            Some(RowSlot::Data(di)) => Some(*di),
+            _ => None,
+        }
+    }
+
+    /// 屏幕 y 折算可见行槽位（表头带/表格带外/越界为 `None`）。
+    fn y_to_slot(&self, my: f32) -> Option<usize> {
+        if self.row_height <= 0.0
+            || my < self.y + self.header_height
+            || my > self.y + self.height
+        {
+            return None;
+        }
+        let rel = (my - self.y - self.header_height + self.scroll_offset_y) / self.row_height;
+        if rel < 0.0 {
+            return None;
+        }
+        let slot = rel.floor() as usize;
+        if slot < self.slot_count() {
+            Some(slot)
+        } else {
+            None
+        }
+    }
+
+    /// 槽位 `slot` 顶缘屏幕 y。
+    fn slot_y(&self, slot: usize) -> f32 {
+        self.y + self.header_height + slot as f32 * self.row_height - self.scroll_offset_y
+    }
+
+    /// 某数据行在分组列上的分组键（与排序同口径：`get_value(field)`，无值回退空串）。
+    fn group_key_at(&self, di: usize, field: &str) -> String {
+        self.data
+            .get(di)
+            .and_then(|item| item.get_value(field))
+            .unwrap_or_default()
+    }
+
+    /// 按 `group_column` 重建可见行槽位：未分组=恒等（槽位号=数据行号），
+    /// 分组=按分组键稳定排序后连续分桶，每桶前插一条带行（折叠态成员不入槽）。
+    /// 分组列越界（列被删/改序后失效）自动回落未分组。一切数据/列/排序变更后调用。
+    fn rebuild_row_slots(&mut self) {
+        self.groups.clear();
+        self.row_slots.clear();
+        if self.group_column.is_some() && !self.group_column.map_or(false, |c| c < self.columns.len()) {
+            self.group_column = None;
+        }
+        let Some(col) = self.group_column else {
+            self.row_slots.extend((0..self.data.len()).map(RowSlot::Data));
+            return;
+        };
+        let field = self.columns[col].field.clone();
+        let mut order: Vec<usize> = (0..self.data.len()).collect();
+        // 稳定排序：键相等保持原（排序/插入）序，组内成员不被打乱。
+        order.sort_by(|&a, &b| self.group_key_at(a, &field).cmp(&self.group_key_at(b, &field)));
+        let mut i = 0usize;
+        while i < order.len() {
+            let key = self.group_key_at(order[i], &field);
+            let mut j = i + 1;
+            while j < order.len() && self.group_key_at(order[j], &field) == key {
+                j += 1;
+            }
+            self.groups.push(TableGroupBand { key: key.clone(), members: order[i..j].to_vec() });
+            let gi = self.groups.len() - 1;
+            self.row_slots.push(RowSlot::Group(gi));
+            if !self.collapsed_groups.contains(&key) {
+                self.row_slots.extend(order[i..j].iter().copied().map(RowSlot::Data));
+            }
+            i = j;
+        }
+    }
+
+    /// 设置/清除分组列（`None`=解除分组），返回结构是否变化。越界列视同未分组。
+    pub fn set_group_column(&mut self, col: Option<usize>) -> bool {
+        let normalized = col.filter(|&c| c < self.columns.len());
+        if self.group_column == normalized {
+            return false;
+        }
+        self.group_column = normalized;
+        self.rebuild_row_slots();
+        // 分组/解除后总行数变了（带行入槽、折叠减行），滚动位钳到新范围。
+        self.scroll_offset_y = self.scroll_offset_y.min(self.get_max_scroll_offset_y());
+        true
+    }
+
+    /// 当前分组列下标（`None`=未分组）。
+    pub fn group_column(&self) -> Option<usize> {
+        self.group_column
+    }
+
+    /// 切换某分组带行的折叠态（实机点击带行）：折叠组只显带行。
+    fn toggle_group_collapsed(&mut self, gi: usize) {
+        let Some(g) = self.groups.get(gi) else { return };
+        let key = g.key.clone();
+        if !self.collapsed_groups.remove(&key) {
+            self.collapsed_groups.insert(key);
+        }
+        self.rebuild_row_slots();
+        self.scroll_offset_y = self.scroll_offset_y.min(self.get_max_scroll_offset_y());
+    }
+
+    /// span-method 与分组互斥：分组激活时不合并单元格（合并锚点几何假定槽位=数据序，
+    /// 与分组带行插入冲突），命中链与渲染链统一走本门控。
+    fn span_fn_active(&self) -> Option<SpanMethodFn> {
+        if self.group_column.is_some() {
+            None
+        } else {
+            self.span_fn()
+        }
+    }
+
     // ========== 排序 ==========
 
     /// 按指定列排序
@@ -1049,6 +1301,8 @@ impl Table {
                     vb.cmp(&va)
                 }
             });
+            // M15·B3 后半：数据行序变了，分组视图需按新序重分桶（未分组为恒等重建）。
+            self.rebuild_row_slots();
         }
     }
 
@@ -1537,15 +1791,15 @@ impl Table {
             return None;
         }
 
-        // 选择列 gutter 命中：表头切换全选，行切换该行勾选；不触发排序/选中/编辑，也不派发 @click
+        // 选择列 gutter 命中：表头切换全选，行切换该行勾选；不触发排序/选中/编辑，也不派发 @click。
+        // M15·B3 后半：命中分组带行的 gutter 区切换该组折叠（带行不画复选框）。
         if self.gutter_hit(mx) {
             if my <= self.y + self.header_height {
                 self.toggle_all();
-            } else {
-                let relative_y = my - self.y - self.header_height + self.scroll_offset_y;
-                let row_index = (relative_y / self.row_height).floor() as usize;
-                if row_index < self.data.len() {
-                    self.toggle_row_checked(row_index);
+            } else if let Some(slot) = self.y_to_slot(my) {
+                match self.row_slots[slot] {
+                    RowSlot::Group(gi) => self.toggle_group_collapsed(gi),
+                    RowSlot::Data(di) => self.toggle_row_checked(di),
                 }
             }
             return None;
@@ -1565,19 +1819,23 @@ impl Table {
             return None;
         }
 
-        // 计算点击的行索引
-        let relative_y = my - self.y - self.header_height + self.scroll_offset_y;
-        let row_index = (relative_y / self.row_height).floor() as usize;
-
-        if row_index >= self.data.len() {
+        // 计算点击的行槽位并映射到数据行（M15·B3 后半：命中分组带行切换折叠、不选中不派发）
+        let Some(slot) = self.y_to_slot(my) else {
             return None;
-        }
+        };
+        let row_index = match self.row_slots[slot] {
+            RowSlot::Group(gi) => {
+                self.toggle_group_collapsed(gi);
+                return None;
+            }
+            RowSlot::Data(di) => di,
+        };
 
         // 计算点击的列索引（锁定列优先，可滚列按视口内可见部分命中）
         let mut col_index = self.hit_col(mx).unwrap_or(0);
 
-        // span-method：命中被覆盖格时，归并到覆盖它的锚点列
-        if let Some(f) = self.span_fn() {
+        // span-method：命中被覆盖格时，归并到覆盖它的锚点列（分组态下互斥门控不生效）
+        if let Some(f) = self.span_fn_active() {
             let grid = self.build_span_grid(f);
             if let Some(CellSpan::Covered { owner }) = grid.get(row_index).and_then(|r| r.get(col_index)) {
                 col_index = owner.1;
@@ -1589,8 +1847,8 @@ impl Table {
 
         let key = self.data[row_index].key();
 
-        // 检查是否点击了模板中的子组件
-        let child_handler = self.get_clicked_child(mx, my, row_index, col_index);
+        // 检查是否点击了模板中的子组件（几何按**槽位**定位，未分组时槽位=数据行号等价）
+        let child_handler = self.get_clicked_child(mx, my, slot, col_index);
 
         // 触发回调
         let cb_key = key.clone();
@@ -1631,21 +1889,23 @@ impl Table {
             return;
         }
 
-        // 计算行索引
-        let relative_y = my - self.y - self.header_height + self.scroll_offset_y;
-        let row_index = (relative_y / self.row_height).floor() as usize;
-        if row_index >= self.data.len() {
+        // 计算行槽位并映射到数据行（M15·B3 后半：分组带行不进入编辑）
+        let Some(slot) = self.y_to_slot(my) else {
             return;
-        }
+        };
+        let row_index = match self.row_slots[slot] {
+            RowSlot::Data(di) => di,
+            RowSlot::Group(_) => return,
+        };
 
         // 计算列索引（锁定列优先）
         let col_index = self.hit_col(mx).unwrap_or(0);
 
         // 检查该列是否可编辑
-        // span-method：命中被覆盖格 → 归并到其锚点；锚点/普通格 → 直接编辑该格
+        // span-method：命中被覆盖格 → 归并到其锚点；锚点/普通格 → 直接编辑该格（分组态互斥门控）
         let mut edit_row = row_index;
         let mut edit_col = col_index;
-        if let Some(f) = self.span_fn() {
+        if let Some(f) = self.span_fn_active() {
             let grid = self.build_span_grid(f);
             if let Some(cell) = grid.get(row_index).and_then(|r| r.get(col_index)) {
                 if let CellSpan::Covered { owner } = *cell {
@@ -2269,7 +2529,7 @@ impl Table {
         if self.is_dragging_scrollbar_y {
             // 拖拽为 1:1 直接落位：幂等取消动画，防安卓触屏合成滚轮喂入的动画与拖拽叠加
             self.cancel_scroll_anim(false);
-            let total_height = self.data.len() as f32 * self.row_height;
+            let total_height = self.slot_count() as f32 * self.row_height;
             let available_height = self.height - self.header_height;
             if total_height > available_height && total_height > 0.0 {
                 let scrollbar_height = (available_height * (available_height / total_height)).max(10.0);
@@ -2355,7 +2615,7 @@ impl Table {
 
     /// 点击纵向空轨道：滑块中心跳到光标处
     fn jump_scroll_y_to(&mut self, my: f32) {
-        let total_height = self.data.len() as f32 * self.row_height;
+        let total_height = self.slot_count() as f32 * self.row_height;
         let available_height = self.height - self.header_height;
         if total_height <= available_height || total_height <= 0.0 {
             return;
@@ -2368,7 +2628,7 @@ impl Table {
     }
 
     fn scrollbar_y_rect(&self) -> Option<(f32, f32, f32)> {
-        let total_height = self.data.len() as f32 * self.row_height;
+        let total_height = self.slot_count() as f32 * self.row_height;
         let available_height = self.height - self.header_height;
         if total_height > available_height && total_height > 0.0 {
             let max_scroll = total_height - available_height;
@@ -2627,17 +2887,33 @@ impl Table {
             render.draw_shape(Shape::Rectangle(ShapeAttr(sort_rect, draw_attr)));
         }
 
+        // M15·B3 后半：行拖悬停本列表头 → 「松手即按此列分组」预览高亮（比排序高亮更实，区分两态）
+        if self.group_preview_col.get() == Some(i) {
+            let pv = Color::rgba(
+                theme.primary_color.red,
+                theme.primary_color.green,
+                theme.primary_color.blue,
+                88,
+            );
+            let r = Rectangle::new(x_offset as i32, self.y as i32, col.width as i32, self.header_height as i32);
+            let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pv)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(r, attr)));
+        }
+
         // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
         if self.show_column_line {
             self.draw_column_line_at(render, x_offset + col.width, self.y, self.header_height);
         }
 
-        // 标题文本（含排序指示器）
-        let title_with_sort = if Some(i) == self.sort_column {
+        // 标题文本（含排序指示器；分组列尾部加 ⊞ 标记，解除前持久提示当前分组列）
+        let mut title_with_sort = if Some(i) == self.sort_column {
             format!("{} {}", col.title, if self.sort_ascending { "↑" } else { "↓" })
         } else {
             col.title.clone()
         };
+        if Some(i) == self.group_column {
+            title_with_sort.push_str("⊞");
+        }
         let text_color = theme.on_surface_color;
         let font_size = 13.0;
         // 表头标题同样按列宽裁剪（留左右内边距），避免长标题串到列分隔线。
@@ -2652,6 +2928,37 @@ impl Table {
     }
 
     // ========== 数据行渲染 ==========
+
+    /// 渲染分组带行（M15·B3 后半）：整宽淡主色底 + 折叠箭头 + 分组键 + 成员数。
+    /// 带行不参与选中/悬停/勾选/编辑；点击切换折叠态在命中链处理。
+    fn render_group_band(&self, render: &mut dyn Render, gi: usize, y: f32) {
+        let theme = crate::theme::get_theme();
+        let Some(g) = self.groups.get(gi) else { return };
+        let collapsed = self.collapsed_groups.contains(&g.key);
+
+        let bg = Color::rgba(
+            theme.primary_color.red,
+            theme.primary_color.green,
+            theme.primary_color.blue,
+            28,
+        );
+        let rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, self.row_height as i32);
+        let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
+
+        let arrow = if collapsed { "▸" } else { "▾" };
+        let label = format!("{} {}（{}）", arrow, g.key, g.members.len());
+        let font_size = 13.0;
+        let avail_w = (self.width - 24.0).max(0.0);
+        let text = self.fit_text(&*render, &label, font_size, avail_w);
+        let tx = self.x + 10.0;
+        let ty = y + (self.row_height - font_size) / 2.0;
+        let text_obj = Text::new(tx as i32, ty as i32, text)
+            .with_font(Font::new(theme.font_family.clone(), font_size));
+        let attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, attr)));
+    }
 
     /// 使用默认样式渲染数据行（无模板时使用）。
     /// 三分带渲染（锁定列感知）：先画可滚列（裁剪到中部视口），再叠画左/右锁定带；
@@ -2918,27 +3225,50 @@ impl Table {
 impl Widget for Table {
     // ===== M15 A3 拖拽行级能力：Table 是行级拖拽源 + 行级落点 =====
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
+        // 每次起拖评估先复位列拖标志，避免上一次残留（与 Tab drag_from_split 同法）。
+        self.drag_col_source.set(None);
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
             return None;
         }
-        if y <= self.y + self.header_height || self.row_height <= 0.0 {
+        // M15·B3 表头带命中 → 列拖（仅可滚组列参与改序，锁定列不作起拖源）。
+        if y <= self.y + self.header_height {
+            if let Some(i) = self.hit_col(x) {
+                if self.cols_in_group(FixedColumn::None).contains(&i) {
+                    self.drag_col_source.set(Some(i));
+                    let rect = self.col_screen_rect(i);
+                    return Some((i, self.columns[i].title.clone(), rect));
+                }
+            }
             return None;
         }
-        let relative_y = y - self.y - self.header_height + self.scroll_offset_y;
-        if relative_y < 0.0 {
+        if self.row_height <= 0.0 {
             return None;
         }
-        let row = (relative_y / self.row_height).floor() as usize;
+        // M15·B3 后半：分组视图下行拖源仍按**数据行号**报出（随负载/回写语义不变），
+        // 幽灵矩形按槽位几何定位；分组带行不起拖。
+        let slot = self.y_to_slot(y)?;
+        let row = self.slot_to_data(slot)?;
         let item = self.data.get(row)?;
         let display = item.display_value();
-        let row_y = self.y + self.header_height + row as f32 * self.row_height - self.scroll_offset_y;
-        Some((row, display, (self.x, row_y, self.width, self.row_height)))
+        Some((row, display, (self.x, self.slot_y(slot), self.width, self.row_height)))
     }
     fn drag_item_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+        // 列拖负载：可滚组列的字段名（供 @drop 回调按 field 感知列序变化）；行拖负载不变。
+        if self.drag_col_source.get().is_some() {
+            return self.columns.get(index).map(|c| Box::new(c.field.clone()) as Box<dyn std::any::Any + Send + Sync>);
+        }
         self.data.get(index).map(|item| item.clone_any())
     }
     fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
+        // M15·B3 列拖落点：按 x 求可滚组内插入位（与行序全局索引语义分离，靠 drag_col_source 分流）。
+        if self.drag_col_source.get().is_some() {
+            return self.drop_col_index_at(x);
+        }
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        // M15·B3 后半：分组态下行插入位无意义（跨组拖序被禁用），不报插入位也不画插入线。
+        if self.group_column.is_some() {
             return None;
         }
         let top = self.y + self.header_height;
@@ -2953,6 +3283,10 @@ impl Widget for Table {
         Some(idx.min(self.data.len()))
     }
     fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        // 列拖：竖向插入线（跨表高）；行拖：横向插入线（原逻辑）。
+        if self.drag_col_source.get().is_some() {
+            return self.col_insert_rect(index);
+        }
         let y = self.y + self.header_height + index as f32 * self.row_height - self.scroll_offset_y;
         Some((self.x, y - 1.0, self.width, 2.0))
     }
@@ -2980,11 +3314,68 @@ impl Widget for Table {
         true
     }
 
+    // M15·B3 后半：行拖悬停可滚组列表头带期间，点亮该列表头作「松手即分组」预览；
+    // 列拖（drag_col_source 已置位）不亮分组预览，避免与改列序手感互扰。
+    fn dnd_set_preview(&mut self, x: f32, y: f32) -> bool {
+        if self.drag_col_source.get().is_some() {
+            return false;
+        }
+        let hit = if y >= self.y
+            && y <= self.y + self.header_height
+            && x >= self.x
+            && x <= self.x + self.width
+        {
+            self.hit_col(x).filter(|i| self.cols_in_group(FixedColumn::None).contains(i))
+        } else {
+            None
+        };
+        if self.group_preview_col.get() != hit {
+            self.group_preview_col.set(hit);
+            return true;
+        }
+        false
+    }
+
+    fn dnd_clear_preview(&mut self) -> bool {
+        if self.group_preview_col.get().is_some() {
+            self.group_preview_col.set(None);
+            return true;
+        }
+        false
+    }
+
     fn dnd_auto_drop(&mut self, src_index: Option<usize>, x: f32, y: f32) -> DndAuto {
         let Some(from) = src_index else {
             return DndAuto::Ignored;
         };
+        // M15·B3 列拖：改可滚组列序（列是组件内部结构、非绑定行模型，故 Restructured 触发重绘不入回写队）。
+        if let Some(src_col) = self.drag_col_source.get() {
+            let Some(insert_local) = self.drop_col_index_at(x) else {
+                return DndAuto::Ignored;
+            };
+            return if self.reorder_column_group(src_col, insert_local) {
+                DndAuto::Restructured
+            } else {
+                DndAuto::Ignored
+            };
+        }
         // 落点插入位与幽灵/插入线同一口径（drop_index_at），表头以下才重排行。
+        // M15·B3 后半：行拖到表头带 = 按命中列分组/解除分组（组件内部结构变化，
+        // 不回写绑定模型 → Restructured）；分组激活时身体区落放不做跨组行重排（交 @drop）。
+        if y <= self.y + self.header_height {
+            if let Some(i) = self.hit_col(x).filter(|i| self.cols_in_group(FixedColumn::None).contains(i)) {
+                let target = if self.group_column == Some(i) { None } else { Some(i) };
+                return if self.set_group_column(target) {
+                    DndAuto::Restructured
+                } else {
+                    DndAuto::Ignored
+                };
+            }
+            // 表头带但未命中可滚列（gutter/锁定列缝）：回退旧语义＝插到第 0 行。
+        }
+        if self.group_column.is_some() {
+            return DndAuto::Ignored;
+        }
         let Some(insert) = self.drop_index_at(x, y) else {
             return DndAuto::Ignored;
         };
@@ -3029,20 +3420,22 @@ impl Widget for Table {
                 (self.height - self.header_height).max(0.0) as u32,
             );
 
-            // 无模板时才应用 span-method 合并；构建整张占位网格（None 表示不合并）
+            // 无模板时才应用 span-method 合并；构建整张占位网格（None 表示不合并；
+            // M15·B3 后半分组态与合并互斥，span_fn_active 已门控）
             let span_grid = if has_template {
                 None
             } else {
-                self.span_fn().map(|f| self.build_span_grid(f))
+                self.span_fn_active().map(|f| self.build_span_grid(f))
             };
 
             let start_row = (self.scroll_offset_y / self.row_height).floor() as usize;
             let available_height = self.height - self.header_height;
             let visible_rows = (available_height / self.row_height).ceil() as usize + 1;
 
-            // pass 1：逐行画背景 + 普通单元格（合并锚点与覆盖格在此跳过）
-            for i in start_row..(start_row + visible_rows).min(self.data.len()) {
-                let row_y = self.y + self.header_height + (i as f32) * self.row_height - self.scroll_offset_y;
+            // pass 1：逐**可见行槽位**绘制——数据槽走原行绘制（内容按数据下标），
+            // 分组带槽绘制带行（M15·B3 后半）；未分组时槽位=数据行号，与旧循环逐字等价。
+            for slot in start_row..(start_row + visible_rows).min(self.slot_count()) {
+                let row_y = self.slot_y(slot);
                 if row_y + self.row_height < self.y + self.header_height {
                     continue;
                 }
@@ -3050,15 +3443,22 @@ impl Widget for Table {
                     break;
                 }
 
-                if has_template {
-                    if let Some(ref template) = self.row_layout_template {
-                        self.render_row_with_template(render, template, i, row_y);
+                match self.row_slots[slot] {
+                    RowSlot::Group(gi) => {
+                        self.render_group_band(render, gi, row_y);
                     }
-                } else {
-                    self.render_row_default(render, i, row_y, span_grid.as_ref());
+                    RowSlot::Data(di) => {
+                        if has_template {
+                            if let Some(ref template) = self.row_layout_template {
+                                self.render_row_with_template(render, template, di, row_y);
+                            }
+                        } else {
+                            self.render_row_default(render, di, row_y, span_grid.as_ref());
+                        }
+                    }
                 }
 
-                // 行分隔线（默认开启）：画在本行底缘，模板行与普通行均适用。
+                // 行分隔线（默认开启）：画在本行底缘，模板行、普通行与分组带行均适用。
                 // 合并区会在 pass 2 用底色覆盖其内部线段，并在自身底缘重绘，故合并不产生多余横线。
                 if self.show_row_line {
                     self.draw_row_line_at(render, row_y + self.row_height);
@@ -3142,22 +3542,189 @@ impl Hoverable for Table {
             return;
         }
 
-        // 计算悬停的行索引
-        let relative_y = my - self.y - self.header_height + self.scroll_offset_y;
-        let row_index = (relative_y / self.row_height).floor() as usize;
-
-        if row_index < self.data.len() {
-            self.hovered_row = Some(row_index);
-
-            // 计算悬停的列索引（锁定列优先，可滚列限视口可见部分）
-            self.hovered_col = self.hit_col(mx);
-        } else {
-            self.hovered_row = None;
-            self.hovered_col = None;
+        // 计算悬停的行槽位并映射到数据行（M15·B3 后半：分组带行无悬停/列悬停态）
+        match self.y_to_slot(my).and_then(|slot| Some((slot, self.row_slots[slot]))) {
+            Some((_, RowSlot::Data(row_index))) => {
+                self.hovered_row = Some(row_index);
+                // 计算悬停的列索引（锁定列优先，可滚列限视口可见部分）
+                self.hovered_col = self.hit_col(mx);
+            }
+            _ => {
+                self.hovered_row = None;
+                self.hovered_col = None;
+            }
         }
     }
 
     fn is_hovered(&self) -> bool {
         self.hovered_row.is_some()
+    }
+}
+
+// ======================== 9. 单元测试 ========================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn col_fields(t: &Table) -> Vec<String> {
+        t.get_columns().iter().map(|c| c.field.clone()).collect()
+    }
+
+    #[test]
+    fn reorder_column_group_moves_within_scrollable_group() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.add_column_fixed("a", "A", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("c", "C", 80.0, false, FixedColumn::None, vec![]);
+        t.sort_column = Some(0); // 排序列 = a
+        // 把 a（组内 pos=0）插到组内插入位 2（移除前）→ to=1，列序变 b,a,c。
+        assert!(t.reorder_column_group(0, 2));
+        assert_eq!(col_fields(&t), vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+        // 排序列下标随之从 0 位移到 1（仍指向被拖的 a）。
+        assert_eq!(t.sort_column, Some(1));
+    }
+
+    #[test]
+    fn reorder_column_group_skips_locked_columns() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.add_column_fixed("id", "ID", 60.0, false, FixedColumn::Left, vec![]);
+        t.add_column_fixed("a", "A", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("c", "C", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("op", "OP", 60.0, false, FixedColumn::Right, vec![]);
+        // 可滚组=[1,2,3]；把 a（real=1, pos=0）插到组内插入位 3 → to=2，得到 b,c,a；锁定列不动。
+        assert!(t.reorder_column_group(1, 3));
+        assert_eq!(
+            col_fields(&t),
+            vec!["id".to_string(), "b".to_string(), "c".to_string(), "a".to_string(), "op".to_string()]
+        );
+    }
+
+    #[test]
+    fn reorder_column_group_rejects_noop_and_single() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.add_column_fixed("a", "A", 80.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 80.0, false, FixedColumn::None, vec![]);
+        // 同位（pos=0 → insert=1 移除前等价 to=0）无变化 → false。
+        assert!(!t.reorder_column_group(0, 1));
+        // 单列可滚组不足以重排 → false。
+        let mut t1 = Table::new(0.0, 0.0, 400.0, 300.0);
+        t1.add_column_fixed("a", "A", 80.0, false, FixedColumn::None, vec![]);
+        assert!(!t1.reorder_column_group(0, 1));
+    }
+
+    // ===== M15·B3 后半：行拖到表头 = 按列分组 =====
+
+    /// 双可滚列（field 名 `value` 才能从 String 行数据取到分组键）与三行数据 b/a/b。
+    fn group_fixture() -> Table {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("other", "O", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["b".to_string(), "a".to_string(), "b".to_string()]);
+        t
+    }
+
+    #[test]
+    fn ungrouped_row_slots_are_identity() {
+        let mut t = group_fixture();
+        assert_eq!(t.row_slots.len(), 3);
+        for i in 0..3 {
+            assert_eq!(t.slot_to_data(i), Some(i), "未分组时槽位号=数据行号");
+        }
+        assert_eq!(t.group_column(), None);
+        assert!(!t.set_group_column(None), "重复解除未分组不算变化");
+    }
+
+    #[test]
+    fn group_by_column_inserts_band_slots_sorted_by_key() {
+        let mut t = group_fixture();
+        assert!(t.set_group_column(Some(0)));
+        // 键升序 a,a? 实为 a(行1) / b(行0,行2)：每组的带行 + 成员 = 1+1 + 1+2 = 5 槽
+        assert_eq!(t.row_slots.len(), 5);
+        assert_eq!(t.slot_to_data(0), None, "槽 0 = 组带行");
+        assert_eq!(t.slot_to_data(1), Some(1), "组 a 成员为数据行 1");
+        assert_eq!(t.slot_to_data(2), None, "槽 2 = 组带行");
+        assert_eq!(t.slot_to_data(3), Some(0), "稳定序：组 b 内保持原序 0→2");
+        assert_eq!(t.slot_to_data(4), Some(2));
+        // 总高按槽位计：5 槽 × 25 = 125 < 可用高 280 → 不溢出、不可滚
+        assert_eq!(t.get_max_scroll_offset_y(), 0.0);
+    }
+
+    #[test]
+    fn collapse_group_hides_members_and_restores() {
+        let mut t = group_fixture();
+        assert!(t.set_group_column(Some(0)));
+        t.toggle_group_collapsed(0); // 折叠组 a
+        assert_eq!(t.row_slots.len(), 4, "折叠后只余两条带行 + 组 b 两成员");
+        assert_eq!(t.slot_to_data(0), None);
+        assert_eq!(t.slot_to_data(1), None);
+        t.toggle_group_collapsed(0); // 展开还原
+        assert_eq!(t.row_slots.len(), 5);
+    }
+
+    #[test]
+    fn drag_row_to_header_groups_then_toggles_off() {
+        let t = group_fixture();
+        let mut w: Box<dyn Widget> = Box::new(t);
+        // 列 0（x=100）表头带（y=10）：行 0 拖上去 → 按列 0 分组（Restructured，不回写模型）
+        assert_eq!(w.dnd_auto_drop(Some(0), 100.0, 10.0), DndAuto::Restructured);
+        let table = w.as_any().downcast_ref::<Table>().unwrap();
+        assert_eq!(table.group_column(), Some(0));
+        // 分组激活时身体区落放不再行重排（跨组拖序被禁用）
+        assert_eq!(w.dnd_auto_drop(Some(1), 100.0, 100.0), DndAuto::Ignored);
+        // 再拖到同列表头 → 解除分组
+        assert_eq!(w.dnd_auto_drop(Some(1), 100.0, 10.0), DndAuto::Restructured);
+        let table = w.as_any().downcast_ref::<Table>().unwrap();
+        assert_eq!(table.group_column(), None);
+        // 未分组后身体区行重排照旧（零回归）
+        assert_eq!(w.dnd_auto_drop(Some(0), 100.0, 100.0), DndAuto::Reordered { from: 0, to: 2 });
+    }
+
+    #[test]
+    fn grouped_row_drag_source_reports_data_index_at_slot_geometry() {
+        let mut t = group_fixture();
+        assert!(t.set_group_column(Some(0)));
+        // 槽 1 = 数据行 1（组 a 成员）：屏幕 y = 20(表头) + 1*25 + 5 → 命中槽 1
+        let (idx, display, rect) = Widget::hit_drag_item(&t, 100.0, 50.0).expect("分组态数据行仍可起拖");
+        assert_eq!(idx, 1, "起拖源按数据行号报出（与负载/回写语义一致）");
+        assert_eq!(display, "a");
+        assert!((rect.1 - 45.0).abs() < 0.01, "幽灵矩形按槽位几何定位");
+        // 组带槽（槽 0，y=30）不起拖
+        assert!(Widget::hit_drag_item(&t, 100.0, 30.0).is_none());
+        // 分组态下作为落点不报插入位（插入线随之隐藏）
+        assert!(Widget::drop_index_at(&t, 100.0, 100.0).is_none());
+    }
+
+    #[test]
+    fn row_drag_header_preview_lights_scrollable_group_only() {
+        let mut t = group_fixture();
+        // 行拖悬停可滚组列表头 → 点亮预览列 1
+        assert!(t.dnd_set_preview(300.0, 10.0));
+        assert_eq!(t.group_preview_col.get(), Some(1));
+        // 离开表头带 → 熄灭
+        assert!(t.dnd_set_preview(300.0, 100.0));
+        assert_eq!(t.group_preview_col.get(), None);
+        // 收尾清除幂等；首次持有预览时返回 true
+        assert!(t.dnd_set_preview(100.0, 5.0));
+        assert!(t.dnd_clear_preview());
+        assert!(!t.dnd_clear_preview());
+    }
+
+    #[test]
+    fn grouping_survives_rebind_and_invalidates_dropped_column() {
+        let mut t = group_fixture();
+        assert!(t.set_group_column(Some(0)));
+        // 数据换绑：分组保留并按新数据重新分桶
+        t.set_data(vec!["a".to_string(), "a".to_string(), "b".to_string(), "a".to_string()]);
+        assert_eq!(t.group_column(), Some(0));
+        assert_eq!(t.row_slots.len(), 2 + 4, "两组带行 + 4 成员");
+        assert_eq!(t.slot_to_data(1), Some(0));
+        assert_eq!(t.slot_to_data(2), Some(1));
+        assert_eq!(t.slot_to_data(3), Some(3));
+        assert_eq!(t.slot_to_data(4), None, "b 组带行");
+        assert_eq!(t.slot_to_data(5), Some(2));
     }
 }

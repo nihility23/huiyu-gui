@@ -54,8 +54,10 @@
 处理结果直接落到视图内；`@drop` 回调照旧派发，应用可继续监听或做附加动作。
 
 - **Tab**：主标签条内拖动 = 页序重排；拖到内容区四缘（各 25%，左/右=竖分栏、上/下=横分栏）= 拆到副栏；
-  拖到中间区或主栏只剩一页则不介入。详见 [标签页 tab](tab.md#标签拖拽排序与分屏-框架自动接管)。
-- **List / Table**：整行拖拽换序；**Tree**：仅根层换序。详见各组件文档。
+  拖到中间区或主栏只剩一页则不介入。**副栏迷你标签条**上的页同样起拖：落副栏条内 = 副栏页序重排，拖回主栏条 = 该页合回主栏（M15·B1 后续增强）。详见 [标签页 tab](tab.md#标签拖拽排序与分屏-框架自动接管)。
+- **List**：整行拖拽换序。**Table**：整行拖拽换序（行区）；**拖列头 = 可滚组内改列序**（锁定列不参与，M15·B3 前半）；
+  **行拖到表头 = 按该列分组**（带行插入可折叠，再拖同列表头解除，M15·B3 后半）。
+  **Tree**：根层拖拽换序；**嵌套节点跨父级搬运**（落点三分区 Before/Into/After + 防成环校验，M15·B2 一期）。详见各组件文档。
 - **跨组件拖放**（源与落点不是同一组件，如把 List 行拖到别的 `drop-target`）不会被自动接管，
   落点语义全权交应用侧 `@drop` 回调——框架不知道目标组件该怎么消化这枚数据。
 
@@ -68,7 +70,10 @@
 ::: warning 回写的边界
 - `#[view]` 宏只为 **`Vec<T>` 字段**生成回写臂：单值字段、Select 的 `options` 字段都拿不到回写，
   框架只改视图内顺序，下一次数据同步会覆盖回来。
-- 组件自身声明的「不接管」条件优先：Table 排序激活时、Tree 过滤生效时、Tree 非根层时都不改数据，仅发 `@drop`。
+- 组件自身声明的「不接管」条件优先：Table 排序激活时、Tree 过滤生效时都不改数据，仅发 `@drop`。
+- **结构级变化（`DndAuto::Restructured`）不回写模型**：Tab 拆/合副栏、Table 列序变更与按列分组、Tree 嵌套跨父级搬运
+  只改组件内部结构并重绘，**不入** `reorder_view_bound_items` 的行模型回写队；要落库请在 `@drop` 里按
+  `source_index`（起拖源）/ `item_index`（落点）/ `item_data_any`（源完整数据）自行同步应用侧模型。
 :::
 
 ## 文字选区拖拽（TextArea / RichEditor / Input / Code，M15·B4）
@@ -79,6 +84,8 @@
 - **同源移动**：选中一段文字 → 拖到**本框内**别处松手 = 把这段文字搬到落点光标处（删除原选区、按位移校正插入位）。
 - **跨控件复制**：选中一段文字 → 拖到**另一个**声明了 `drop-target` 的文本框松手 = 在其光标处**复制插入**（源框内容不变）。
 - **让位规则**：只有按下落在**已有非空选区**内才起拖；落在选区外的按下仍走原生「拖动扩展选区」，两套拖动自动让位、互不打架。
+  该判定在**顶层按下**与**宿主内容点击**（写在 `ScrollView` 等容器内的子件走 `handle_content_click`）两条路径都已织入，
+  故被示例页那样注入滚动容器的文本框同样支持选区拖拽。
 - **只读保护**：`readonly` 的文本框既不被移动也不接受复制插入。
 - **落地后补发 `@input`**：文字拖拽一改内容文本，总线就在 `@drop` 之后按控件当前全文补发 `@input`（钩子
   `Widget::dnd_text_snapshot`，非文本控件默认不参与），因而逐键输入与拖拽改文回写模型的是**同一条链路**，
@@ -136,10 +143,26 @@
 接线时不需要为点击路径加任何防抖判断。
 :::
 
-::: tip C2 残余：拖到内容区四缘 = 分屏打开
-该形态需落点 Tab **拥有内容区**。设计器 `editor_tabs` 只是 34px 标签带（编辑区为带外共享 `Code`），
-`drag_split_intent` 在零高内容区恒返回 `None`；而**内容型 Tab** 的四缘分屏已完整实装（见 [标签页 tab](tab.md)
-与示例页 `ac/tab` 的一行 `handle_split_drop`），编辑区容器化后可直接接用。
+::: tip C2 已交付：拖到编辑区四缘 = 分屏打开（M15·C2，2026-10-31）
+该形态需落点 Tab **拥有内容区**。设计器编辑区容器化后，`editor_tabs` 不再是零高标签带，
+`drag_split_intent` 命中四缘分屏真实生效。**附带框架修复**：分屏态此前不随整树重建存活
+（`data_pages_snapshot`/`restore_data_pages` 只往返 pages+selected、`set_pages_from_data` 清空 `split_pages`），
+现新增 `TabSplitState` 随快照携带、回注时按副栏标题重放 `move_tab_to_split`（详见 [标签页 tab](tab.md#拆出为独立窗口与分屏态持久化m15b1--c2)）。
+:::
+
+## 拖出为独立顶层窗口（M15·B1，2026-10-31）
+
+把一个标签页拆到一个**真实系统顶层窗口**（IDEA 同款 Move Tab to New Window）。框架只提供几何/数据原语，
+开新窗由应用侧接线：
+
+- `Tab::detach_page(index)` 把主栏某页移出并回吐其 `TabDynamicPage` 数据；`Tab::drag_detach_intent(x, y)` 判定落点是否在内容区外。
+- 设计器接线为**标签右键菜单「拆出为独立窗口」**：`detach_page` 取回数据 → 经 `nav_context` 携文档路径 →
+  `navigate_to_view("ui/detached_editor")`（`Window` 根 → 桌面多窗下 `CreateWindowForView` 新建一个真实顶层窗，与 F5 独立预览同源）。
+
+::: warning 为何不是「拖出窗外」手势
+框架 DnD 是**窗口内**语义（OS 拖放首期只进不出）：指针拖出 OS 窗外的释放点**不会回投 Tab `@drop`**，
+故「拖到窗口外」手势无法可靠触发拆出。因此本能力以**右键菜单**为可靠入口，`drag_detach_intent` 仅留给仍可回投的落点带复用。
+拆出的独立窗自成一份文档态，与工作台共享视图态解耦（本期不做跨窗双向同步）。
 :::
 
 ## 可停靠面板把手（layer-dock / layer-strip，M15·C3）
@@ -173,7 +196,7 @@ VLayout {
 ## 相关组件
 
 - [标签页 tab](tab.md) — 标签排序与四缘分屏
-- [列表 list](list.md) / [表格 table](table.md) / [树 tree](tree.md) — 行拖拽重排
+- [列表 list](list.md) / [表格 table](table.md) / [树 tree](tree.md) — 行拖拽重排、Table 拖列头改列序、Tree 嵌套跨父级搬运
 - [多行文本 textarea](textarea.md) / [富文本 richtext](richtext.md) / [输入框 input](input.md) / [代码编辑器 code](code.md) — 文字选区同源移动与跨控件复制
 - [滚动容器 scrollview](scrollview.md) / [容器 container](container.md) — 常驻层与把手（`layer-dock`/`layer-strip`）
 - [分栏 splitter](splitter.md) — 指针跟随的「自理拖拽」，与 DnD 源-落点语义解耦

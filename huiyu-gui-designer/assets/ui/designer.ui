@@ -16,6 +16,10 @@ Window {
         height: match_parent
         space: 0
         background-color: #12141a
+        # M20·T1/T2 画布键盘（应用内全局快捷键，与焦点无关；声明在本视图根容器故只命中设计器视图）：
+        # Ctrl+Z/Ctrl+Y 撤销重做、Delete 删选中、Escape 取消选中、Tab/Shift+Tab 沿对象树循环选中。
+        # 编码为框架 combo_key_label 口径（前缀 Ctrl+Shift+Alt+、字母小写、功能键固定名）。
+        @globalkeydown: "on_designer_key"
 
         # ===== 品牌标题栏 =====
         HLayout {
@@ -48,7 +52,38 @@ Window {
                 MenuItem { label: "刷新预览" shortcut: "F5" @click: "refresh_preview" }
                 MenuItem { label: "保存 .ui" shortcut: "Ctrl+S" @click: "save_canvas" }
                 MenuSeparator { }
+                MenuItem { label: "撤销" shortcut: "Ctrl+Z" @click: "undo_edit" }
+                MenuItem { label: "重做" shortcut: "Ctrl+Y" @click: "redo_edit" }
+                MenuSeparator { }
+                MenuItem { label: "网格 24px" @click: "toggle_grid" }
+                MenuItem { label: "对齐辅助线（6px 贴线）" @click: "toggle_guide" }
+                MenuSeparator { }
+                MenuItem { label: "放大" shortcut: "Ctrl+=" @click: "zoom_in" }
+                MenuItem { label: "缩小" shortcut: "Ctrl+-" @click: "zoom_out" }
+                MenuItem { label: "重置缩放 100%" shortcut: "Ctrl+0" @click: "zoom_reset" }
+                MenuSeparator { }
+                MenuItem { label: "页面设置…" @click: "open_page_settings" }
+                MenuItem { label: "信号与槽…" @click: "open_signals" }
+                MenuSeparator { }
                 MenuItem { label: "清空画布" @click: "clear_canvas" }
+            }
+            Menu { label: "对齐"
+                # M20·S3：多选对齐/分布的菜单同等入口（与工具条那一排走同一批 do_* 动作体，不分叉语义）。
+                # 菜单项无禁用态（不能置灰），不够两件时由 `apply_geometry` 如实回报、不碰文档；
+                # 工具条横向空间不够放十二个按钮，垂直向四个动作只在本菜单里给入口。
+                MenuItem { label: "左对齐" @click: "align_left" }
+                MenuItem { label: "水平居中" @click: "align_hcenter" }
+                MenuItem { label: "右对齐" @click: "align_right" }
+                MenuSeparator { }
+                MenuItem { label: "顶对齐" @click: "align_top" }
+                MenuItem { label: "垂直居中" @click: "align_vcenter" }
+                MenuItem { label: "底对齐" @click: "align_bottom" }
+                MenuSeparator { }
+                MenuItem { label: "横向等距" @click: "distribute_horizontal" }
+                MenuItem { label: "纵向等距" @click: "distribute_vertical" }
+                MenuSeparator { }
+                MenuItem { label: "等宽（以主选为尺）" @click: "unify_width" }
+                MenuItem { label: "等高（以主选为尺）" @click: "unify_height" }
             }
             }
             Button { text: "返回工作区" width: 96px height: 24px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "back_to_workbench" }
@@ -68,6 +103,7 @@ Window {
                 space: 0
                 Include { src: "pages/designer.ui" }
                 # 一次性初始化 tick：视图构建完成后注入画布预览，随后自动停帧。
+                # （网格态不在此列：它已改为 `grid-size: {{grid_step}}` 属性绑定，随预览重建同帧落地。）
                 FrameAnimation {
                     running: {{init_running}}
                     @triggered: "on_init_tick"
@@ -90,5 +126,102 @@ Window {
             Label { text: "HUI" font-size: 11.5px color: #8b93a3 width: wrap_content height: wrap_content }
             Label { text: "就绪" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
         }
+    }
+
+    # ===== 页面设置（原型 openPageSettings：模态 Dialog + 草稿态，点「确定」才落地）=====
+    # 运行期 Dialog 显隐只认 show_dialog_by_ui_name（Overlay 注册在 show 时才发生，`visible: {{}}` 绑定
+    # 不会补登浮层），故本视图只保留**一个** Dialog；「信号与槽」改用可按 name 命令式显隐的 FloatLayout。
+    Dialog {
+        x: 400px
+        y: 200px
+        width: 460px
+        height: 400px
+        title: "页面设置"
+        content: ""
+        modal: true
+        visible: false
+        show-buttons: true
+        background-color: #1b1e26
+        border-color: #33333a
+        border-width: 1px
+        @confirm: "page_settings_ok"
+        @cancel: "page_settings_no"
+        @close: "page_settings_no"
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 6px
+            padding: 4px
+            Label { text: "画布预设（点击切换）" width: match_parent height: 20px font-size: 12px color: #8a8a95 }
+            Button { text: {{ps_preset_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "ps_cycle_preset" }
+            Label { text: "缩放（50% ~ 200%）" width: match_parent height: 20px font-size: 12px color: #8a8a95 }
+            HLayout { width: match_parent height: 30px space: 6px
+                Button { text: "-" width: 44px height: 30px font-size: 13px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "ps_zoom_out" }
+                Label { text: {{ps_zoom_text}} width: 0 height: match_parent weight: 1 font-size: 12.5px color: #4a94ff }
+                Button { text: "+" width: 44px height: 30px font-size: 13px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "ps_zoom_in" }
+            }
+            Button { text: {{ps_grid_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "ps_toggle_grid" }
+            Button { text: {{ps_guide_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "ps_toggle_guide" }
+            Label { text: {{ps_hint}} width: match_parent height: 60px font-size: 11px color: #7a7a85 multiline: true }
+        }
+    }
+
+    # ===== 信号与槽（原型 openSignalsDialog：FloatLayout 浮层，按 name 显隐）=====
+    # 三档选项均为循环切换按钮（Dialog/FloatLayout 内不支持 Select 等自绘 Overlay）；
+    # 「确定」把选定的信号→槽真实写回画布选中节点的事件属性（走 B4 可撤销），取消仅收起浮层。
+    FloatLayout {
+        name: "fl_signals"
+        x: 430px
+        y: 170px
+        width: 430px
+        height: 420px
+        min-width: 320px
+        min-height: 300px
+        visible: false
+        background-color: #1b1e26
+        border-color: #33333a
+        border-width: 1px
+        border-radius: 8px
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 6px
+            padding: 0px
+            Label { text: "信号与槽" width: match_parent height: 22px font-size: 13px font-weight: bold color: #4a94ff }
+            Label { text: {{sf_target_text}} width: match_parent height: 34px font-size: 11.5px color: #8b93a3 multiline: true }
+            Label { text: "信号" width: match_parent height: 18px font-size: 12px color: #8a8a95 }
+            Button { text: {{sf_signal_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "sf_cycle_signal" }
+            Label { text: "接收者" width: match_parent height: 18px font-size: 12px color: #8a8a95 }
+            Button { text: {{sf_receiver_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "sf_cycle_receiver" }
+            Label { text: "槽（本视图回调）" width: match_parent height: 18px font-size: 12px color: #8a8a95 }
+            Button { text: {{sf_slot_text}} width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "sf_cycle_slot" }
+            HLayout { width: match_parent height: 32px space: 6px
+                # 子件用定宽而非 width:0 + weight:1：实机验证 FloatLayout 内 HLayout 的 weight 子件取零宽（整行不可见）。
+                Button { text: "确定连接" width: 108px height: 32px font-size: 12px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "signals_ok" }
+                Button { text: "取消" width: 88px height: 32px font-size: 12px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 6px :hover { background-color: #3a4050 } @click: "signals_no" }
+            }
+            # hint 用定高而非 weight:1：实机验证 FloatLayout 内 weight 子件不参与主轴分配（取零尺寸并与前一行重叠，
+            # 文本正好压在按钮行上）；定高后剩余空间自然留白。
+            Label { text: {{sf_hint}} width: match_parent height: 70px font-size: 11px color: #7a7a85 multiline: true }
+        }
+    }
+
+    # ===== M20·T3 画布右键菜单（Window 根部常驻浮层，脱离内容流）=====
+    # canvas_pick 的 `@contextmenu` 携窗口坐标弹本菜单（MouseArea 的 `accepted-buttons: "left"` 只管
+    # 按下/点击信号，右键恒经 @contextmenu 派发，故不需放开左键通道也不影响 B1 取点）。
+    # `@select` 命中的是叶子项，回调按 label 分发；弹出前已把被右击组件设为当前选中，
+    # 所以各项都作用于 selected_path（与工具条/键盘共用同一套 do_* 动作体，不分叉语义）。
+    ContextMenu {
+        name: "canvas_ctx"
+        close-on-click-outside: true
+        ContextMenuItem { label: "复制节点" }
+        ContextMenuItem { label: "粘贴到此处" }
+        ContextMenuItem { label: "删除节点" }
+        ContextMenuSeparator { }
+        ContextMenuItem { label: "上移一层" }
+        ContextMenuItem { label: "下移一层" }
+        ContextMenuSeparator { }
+        ContextMenuItem { label: "在布局中包裹" }
+        @select: "on_canvas_ctx_select"
     }
 }
