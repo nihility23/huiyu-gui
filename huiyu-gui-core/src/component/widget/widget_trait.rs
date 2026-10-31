@@ -1082,6 +1082,9 @@ impl WidgetRegistry {
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     if splitter.set_inner_widget_attr(id, attr_name, value) {
                         self.dirty_widgets.insert(*sid);
+                        // M21·E6：下钻已兼及 Splitter→Tab 页内件——页内件不在脏区体系内，
+                        // 需整帧重绘才能刷新其像素（与下方顶层 Tab 分支同处理）。
+                        self.needs_full_render = true;
                         return;
                     }
                 }
@@ -1594,6 +1597,14 @@ impl WidgetRegistry {
                         return true;
                     }
                 }
+                // M21·E6：Splitter 面板子件（Path A 展平）同样不进 anim_widget_ids，
+                // 面板内 FrameAnimation/Loading 需下钻判定，否则 LoadingTick 直接跳过、
+                // on_frame_tick 永不触发（设计器设备轮询/流水线全挂）。
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.has_animation() {
+                        return true;
+                    }
+                }
                 // 顶层 Tree/Table/TextArea/RichEditor 同理（与 SV/List 同一惯例）。
                 if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
                     if tree.scroll_anim_active() {
@@ -1990,6 +2001,9 @@ impl WidgetRegistry {
         let mut list_entries: Vec<(u64, WidgetPtr)> = Vec::new();
         // 顶层 Tree/Table/TextArea/RichEditor：滚动渐进/惯性动画同样需逐帧推进（与 SV/List 同一惯例）
         let mut scroll_adv_entries: Vec<(u64, WidgetPtr)> = Vec::new();
+        // M21·E6：顶层 Splitter 面板子件（Path A 展平、不进主注册表）的动画需宿主下钻驱动，
+        // 与 ScrollView 内部动画同一惯例（设计器编辑区 FrameAnimation 即挂在此处）。
+        let mut splitter_entries: Vec<(u64, WidgetPtr)> = Vec::new();
         for (id, w) in self.widgets.iter() {
             if let Ok(gw) = w.lock() {
                 if gw
@@ -1998,6 +2012,12 @@ impl WidgetRegistry {
                     .is_some()
                 {
                     scroll_entries.push((*id, w.clone()));
+                } else if gw
+                    .as_any()
+                    .downcast_ref::<crate::component::widget::splitter::Splitter>()
+                    .is_some()
+                {
+                    splitter_entries.push((*id, w.clone()));
                 } else if gw
                     .as_any()
                     .downcast_ref::<crate::component::widget::list::List>()
@@ -2070,6 +2090,30 @@ impl WidgetRegistry {
             if advanced {
                 has_anim = true;
                 self.dirty_widgets.insert(lid);
+            }
+        }
+
+        // M21·E6：驱动顶层 Splitter 面板内动画子件并回收其冒泡事件（FrameAnimation
+        // @triggered 等）——面板子件不在主注册表，需宿主 tick_animations 下钻推进。
+        for (spid, sptr) in splitter_entries {
+            let (advanced, inner_events) = if let Ok(mut w) = sptr.lock() {
+                match w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    Some(splitter) => {
+                        let adv = splitter.tick_animations();
+                        (adv, splitter.take_pending_events())
+                    }
+                    None => (false, Vec::new()),
+                }
+            } else {
+                (false, Vec::new())
+            };
+            if !inner_events.is_empty() {
+                events.extend(inner_events);
+            }
+            if advanced {
+                has_anim = true;
+                // 面板子件不在脏区体系内，需整帧重绘宿主 Splitter 才能反映其变化
+                self.mark_dirty_full(spid);
             }
         }
 
@@ -9027,26 +9071,64 @@ impl WidgetRegistry {
     /// 收集各「数据驱动」TabControl 的动态页数据（仅经 `set_pages_from_data` 注入过的页），
     /// 连同其当前选中索引，供整树重建后回注。静态 DSL 页随树自然重建（`data_pages_snapshot()`
     /// 返回 None）故被过滤，绝不干预——避免把内联内容页误擦为仅标题页。
+    /// M21·E6：递归下钻 Splitter/ScrollView 面板——设计器编辑区 `editor_tabs` 嵌在 Splitter 里、
+    /// 不在顶层 `widgets`，只扫顶层会让重建后新实例零页（render 早退，编辑区整块黑）。
     pub fn get_all_data_tab_pages(&self) -> Vec<(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize, crate::component::widget::tab::TabSplitState)> {
         let mut result = Vec::new();
         for (id, widget_ptr) in &self.widgets {
             if let Ok(w) = widget_ptr.lock() {
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if let Some((pages, selected, split)) = tab.data_pages_snapshot() {
-                        result.push((*id, pages, selected, split));
-                    }
-                }
+                Self::collect_data_tab_pages(&**w, *id, &mut result);
             }
         }
         result
     }
 
+    /// 单组件动态页收集（命中数据驱动 Tab 即记；并递归下钻 Splitter/ScrollView/Tab 页内子件，
+    /// 与 `collect_splitter_ratios` 同口径）。
+    fn collect_data_tab_pages(widget: &dyn Widget, id: u64, out: &mut Vec<(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize, crate::component::widget::tab::TabSplitState)>) {
+        if let Some(tab) = widget.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+            if let Some((pages, selected, split)) = tab.data_pages_snapshot() {
+                out.push((id, pages, selected, split));
+            }
+            for (iid, iwp) in tab.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_data_tab_pages(&**iw, iid, out);
+                }
+            }
+            return;
+        }
+        if let Some(splitter) = widget.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+            for (iid, iwp) in splitter.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_data_tab_pages(&**iw, iid, out);
+                }
+            }
+            return;
+        }
+        if let Some(scroll) = widget.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+            for (iid, iwp) in scroll.inner_widget_entries() {
+                if let Ok(iw) = iwp.lock() {
+                    Self::collect_data_tab_pages(&**iw, iid, out);
+                }
+            }
+        }
+    }
+
     /// 重建后回注各数据驱动 TabControl 的动态页并恢复选中索引。须在
     /// [`restore_stacked_selections`] 之前调用，使选中索引在页回填完成后钳制到有效范围。
+    /// M21·E6：顶层未命中经 `find_nested_widget` 下钻 Splitter/ScrollView/Tab 面板子件回注。
     pub fn restore_data_tab_pages(&mut self, entries: &[(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize, crate::component::widget::tab::TabSplitState)]) {
         for (widget_id, pages, selected, split) in entries {
             if let Some(widget_ptr) = self.widgets.get(widget_id) {
                 if let Ok(mut w) = widget_ptr.lock() {
+                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                        tab.restore_data_pages(pages.clone(), *selected, split.clone());
+                        continue;
+                    }
+                }
+            }
+            if let Some(inner) = self.find_nested_widget(*widget_id) {
+                if let Ok(mut w) = inner.lock() {
                     if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                         tab.restore_data_pages(pages.clone(), *selected, split.clone());
                     }
@@ -10192,6 +10274,40 @@ impl WidgetRegistry {
             self.mark_dirty_full(tab_id);
             return true;
         }
+        // 4. Splitter 面板路径（M21·E6：Splitter 内的 Tab 及页内容子件都不进主注册表，
+        //    设计器编辑区 `editor_code` 即 Splitter→Tab→页内件两层嵌套，前四路径都到不了）——
+        //    经 Splitter 递归下钻 children/containers（含其内 Tab 页内件、当前页优先）命中。
+        //    同 3. 的页内件语义：需整帧重绘才能反映回调对子件的改动。
+        let mut splitter_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner) = splitter.find_inner_widget_by_dsl_id(id) {
+                        let matched = match inner.lock() {
+                            Ok(iw) => iw
+                                .as_any()
+                                .downcast_ref::<T>()
+                                .map(|t| t.dsl_id() == id)
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            splitter_hit = Some((*sid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((splitter_id, ptr)) = splitter_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(t) = w.as_any_mut().downcast_mut::<T>() {
+                    f(t);
+                }
+            }
+            self.mark_dirty_full(splitter_id);
+            return true;
+        }
         false
     }
 
@@ -10320,6 +10436,30 @@ impl WidgetRegistry {
                 }
             }
             self.mark_dirty(scroll_id);
+            return true;
+        }
+        // 3. Splitter 面板路径（M21·E6：嵌套在 SplitterPanel 里的 Tab 不进主注册表，
+        //    设计器编辑区 editor_tabs 即此形态）——经 Splitter 递归下钻 children/containers 命中。
+        //    页集合变化改写 Splitter 自渲染内容且页内件不在脏区体系内，需标脏宿主 Splitter 整帧重绘
+        //    （与 set_tree_data_* 的 M16·S1 穿透同处理）。
+        let mut splitter_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(tab_ptr) = splitter.find_inner_tab(id) {
+                        splitter_hit = Some((*sid, tab_ptr));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((splitter_id, ptr)) = splitter_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    f(tab);
+                }
+            }
+            self.mark_dirty_full(splitter_id);
             return true;
         }
         false
@@ -12222,6 +12362,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(ratio) = get_attr_float(component, "ratio") {
                 splitter.set_split_ratio(ratio);
             }
+            // M21·E7：多面板边界声明 `boundaries: "0.24,0.80"`（逗号分隔、各条中心比例）。
+            // `ratio` 只能设第一条且会在 build_children 面板数变化时被均分重置，
+            // 三面板及以上须走本属性——在 build_children 后按实际条数应用并刷新双击复位快照。
+            let boundaries_decl = get_attr_string(component, "boundaries");
             if let Some(thickness) = get_attr_float(component, "bar-thickness") {
                 splitter.bar_thickness = thickness;
             }
@@ -12246,6 +12390,17 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // 子件不进主布局引擎，由 Splitter 内部持有并按当前面板矩形布局。
             if !component.children.is_empty() {
                 splitter.build_children(&component.children);
+            }
+            // M21·E7：面板数确定后再应用多边界声明（set_boundaries 逐条夹取到合法区间），
+            // 并同步双击复位快照——否则 default_boundaries 仍是均分值。
+            if let Some(s) = boundaries_decl.as_deref() {
+                let bs: Vec<f32> = s.split(',')
+                    .filter_map(|t| t.trim().parse::<f32>().ok())
+                    .collect();
+                if !bs.is_empty() {
+                    splitter.set_boundaries(&bs);
+                    splitter.default_boundaries = splitter.boundaries.clone();
+                }
             }
 
             tracing::debug!("Created Splitter: direction={:?}, ratio={}", splitter.direction, splitter.split_ratio);

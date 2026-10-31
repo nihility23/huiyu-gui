@@ -17,6 +17,7 @@ use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
 /// 容器化子件条目（S1）：Splitter 内部持有、不参与主布局引擎，
 /// 按所属面板 (0=左/上, 1=右/下) 竖排堆叠。镜像 Dialog 的 `DialogChild`，
 /// 仅把「绝对基准坐标」换成「按当前面板矩形重算」，以支持拖拽实时重排。
+/// Path A：几何由 `relayout` 从 `panel_roots` 递归流式计算，不再缓存 h_fixed/weight。
 pub struct SplitterChild {
     /// 子组件实例
     pub widget: WidgetPtr,
@@ -28,10 +29,19 @@ pub struct SplitterChild {
     pub click_handler: Option<String>,
     /// 所属面板索引（0=左/上，1=右/下）
     pub panel: usize,
-    /// 固定高度（Some=按 px 占位；None=按 weight 参与剩余分配）
-    pub h_fixed: Option<f32>,
-    /// 权重（h_fixed 为 None 时生效，<=0 视为 1）
-    pub weight: f32,
+}
+
+/// Path A 容器条目：布局容器（VLayout/HLayout/Box/BoxLayout）在展平时生成的独立 Widget，
+/// 只参与 `render_full` 背景绘制，不进 `self.children`（避免 hit_content_child 抢命中）。
+pub struct ContainerWidget {
+    /// 容器 Widget 实例（仅用于背景渲染）
+    pub widget: WidgetPtr,
+    /// 容器 component.id
+    pub id: u64,
+    /// 容器 tag
+    pub tag: String,
+    /// 所属面板索引
+    pub panel: usize,
 }
 
 /// 分隔方向
@@ -85,6 +95,12 @@ pub struct Splitter {
     /// 容器化子件（S1）：内部持有，不进主 `WidgetRegistry`，由 Splitter 自行渲染/下钻。
     #[bind(skip)]
     pub children: Vec<SplitterChild>,
+    /// Path A：逐面板 DSL 根树（供 relayout 递归流式计算几何）
+    #[bind(skip)]
+    pub panel_roots: Vec<Vec<Component>>,
+    /// Path A：布局容器（只画背景、不参与命中）
+    #[bind(skip)]
+    pub containers: Vec<ContainerWidget>,
     /// 当前聚焦的文本子件（Input/TextArea 打字/按键转发目标）
     #[bind(skip)]
     focused_child: Option<WidgetPtr>,
@@ -149,6 +165,8 @@ impl Splitter {
             background_color: None,
             bar_color: None,
             children: Vec::new(),
+            panel_roots: Vec::new(),
+            containers: Vec::new(),
             focused_child: None,
             pending_events: Vec::new(),
             panel_count: 2,
@@ -483,14 +501,17 @@ impl Splitter {
 
     // ==================== S1 容器化：子件构建 / 重排 / 下钻 / 冒泡 ====================
 
-    /// 由 DSL 子节点构建面板子件（S2 支持 N 个面板）。
+    /// 由 DSL 子节点构建面板子件（S2 支持 N 个面板）。Path A 递归展平嵌套布局：
     ///
     /// - 存在 `SplitterPanel` 子标签：按出现顺序映射到面板 0/1/…，其子件为该面板内容；
-    /// - 否则隐式：每个直接子件各占一个面板（子件为布局容器则展开其子入同一面板）。
-    /// 每面板可带 `min-width`（水平）/`min-height`（垂直）px 下限。面板内子件按竖排
-    /// 堆叠（固定高 + 权重/填充分剩余），宽度铺满面板。
+    /// - 否则隐式：每个直接子件各占一个面板（保留完整子树结构）。
+    /// 每面板可带 `min-width`（水平）/`min-height`（垂直）px 下限。
+    /// 布局容器展平到 `self.containers`（画背景）；叶子展平到 `self.children`（命中/交互）。
+    /// `relayout` 每次拖拽/尺寸变化按面板矩形在 DSL 树上递归重跑盒布局。
     pub fn build_children(&mut self, kids: &[Component]) {
         self.children.clear();
+        self.containers.clear();
+        self.panel_roots.clear();
         // (面板索引, 该面板承载子件, 双方向 px 下限 `(min-width, min-height)`)
         let mut plan: Vec<(usize, Vec<Component>, (f32, f32))> = Vec::new();
         let has_panel = kids.iter().any(|k| k.tag == "SplitterPanel");
@@ -504,12 +525,8 @@ impl Splitter {
             }
         } else {
             for (i, k) in kids.iter().enumerate() {
-                let hosted = if Self::is_layout_container(&k.tag) {
-                    k.children.clone()
-                } else {
-                    vec![k.clone()]
-                };
-                plan.push((i, hosted, Self::read_panel_min_both(k)));
+                // Path A：保留完整子树结构（不再展平 layout container）
+                plan.push((i, vec![k.clone()], Self::read_panel_min_both(k)));
             }
         }
         self.panel_count = plan.len().max(2);
@@ -521,9 +538,14 @@ impl Splitter {
         }
         self.init_boundaries();
         self.refresh_panel_min();
+        // 存储每面板 DSL 根树，供 relayout 递归流式计算
+        self.panel_roots = vec![Vec::new(); self.panel_count];
         for (panel, hosted, _) in plan {
+            if panel < self.panel_count {
+                self.panel_roots[panel] = hosted.clone();
+            }
             for c in hosted.iter() {
-                self.create_and_push(c, panel);
+                self.create_flow(c, panel);
             }
         }
         self.relayout();
@@ -587,17 +609,44 @@ impl Splitter {
                 Some(AttrValue::String(s)) => Some(s.clone()),
                 _ => None,
             };
-            let h_fixed = Self::attr_px(c, "height");
-            let weight = Self::attr_weight(c, "weight").unwrap_or(1.0);
             self.children.push(SplitterChild {
                 widget,
                 id: c.id,
                 tag: c.tag.clone(),
                 click_handler,
                 panel,
-                h_fixed,
-                weight,
             });
+        }
+    }
+
+    /// Path A：递归展平 DSL 子树。容器 → 建 Layout widget 进 self.containers + 递归子件；
+    /// 叶子 → create_and_push 进 self.children。布局信息完全由 relayout 在面板矩形上重跑。
+    fn create_flow(&mut self, c: &Component, panel: usize) {
+        if Self::is_layout_container(&c.tag) {
+            // 容器：创建 Layout widget（只用于背景绘制）
+            use crate::component::widget::widget_trait::create_widget;
+            use huiyu_gui_ui::tree::locate::LayoutResult;
+            let layout = LayoutResult {
+                id: c.id,
+                name: c.tag.clone(),
+                x: self.x, y: self.y, width: self.width, height: self.height,
+                children: Vec::new(),
+            };
+            if let Some(widget) = create_widget(c, &layout, 1.0) {
+                self.containers.push(ContainerWidget {
+                    widget,
+                    id: c.id,
+                    tag: c.tag.clone(),
+                    panel,
+                });
+            }
+            // 递归展平子节点
+            for kid in &c.children {
+                self.create_flow(kid, panel);
+            }
+        } else {
+            // 叶子：创建实际 widget
+            self.create_and_push(c, panel);
         }
     }
 
@@ -607,6 +656,12 @@ impl Splitter {
     fn translate_children(&mut self, dx: f32, dy: f32) {
         for c in self.children.iter() {
             if let Ok(mut w) = c.widget.lock() {
+                let (cx, cy) = w.get_position();
+                w.set_position(cx + dx, cy + dy);
+            }
+        }
+        for ct in self.containers.iter() {
+            if let Ok(mut w) = ct.widget.lock() {
                 let (cx, cy) = w.get_position();
                 w.set_position(cx + dx, cy + dy);
             }
@@ -651,57 +706,131 @@ impl Splitter {
         None
     }
 
-    /// 按当前面板矩形重排所有子件（构建 / 拖拽比例变化 / 尺寸变化后调用）。
-    /// 固定高子件先占位，剩余高度按权重在弹性子件间分配；宽度铺满面板。
+    /// Path A：按当前面板矩形递归重跑盒布局（镜像 Dialog emit_subtree/emit_vertical/emit_horizontal）。
+    /// 构建 / 拖拽比例变化 / 尺寸变化后调用。
     pub fn relayout(&mut self) {
-        if self.children.is_empty() {
+        if self.children.is_empty() && self.containers.is_empty() {
             return;
         }
         for panel in 0..self.panel_count.max(1) {
             let (px, py, pw, ph) = self.panel_rect(panel);
-            let idxs: Vec<usize> = self.children.iter().enumerate()
-                .filter(|(_, ch)| ch.panel == panel)
-                .map(|(i, _)| i)
-                .collect();
-            if idxs.is_empty() {
-                continue;
+            let roots = match self.panel_roots.get(panel) {
+                Some(r) if !r.is_empty() => r.clone(),
+                _ => continue,
+            };
+            // 单子容器：直接以容器自身语义布局其子（space/padding）
+            // 多子或混合：视为隐式竖排（space=0，铺满面板）
+            if roots.len() == 1 && Self::is_layout_container(&roots[0].tag) {
+                self.flow_subtree(&roots[0], px, py, pw, ph);
+            } else {
+                self.flow_vertical(&roots, px, py, pw, ph, 0.0);
             }
-            let mut fixed_total = 0.0f32;
-            let mut weight_total = 0.0f32;
-            for &i in &idxs {
-                let ch = &self.children[i];
-                match ch.h_fixed {
-                    Some(h) => fixed_total += h,
-                    None => weight_total += ch.weight.max(0.0),
+        }
+    }
+
+    /// 递归展开子树几何：容器 → 计算内区域 + flow_vertical/horizontal；叶子 → apply_leaf_rect。
+    fn flow_subtree(&mut self, c: &Component, x: f32, y: f32, w: f32, h: f32) {
+        let tag = c.tag.as_str();
+        if tag == "VLayout" || tag == "Box" || tag == "BoxLayout" {
+            let space = Self::attr_px(c, "space").unwrap_or(0.0);
+            let pad = Self::attr_px(c, "padding").unwrap_or(0.0);
+            // 容器本身铺满当前区域
+            self.apply_container_rect(c.id, x, y, w, h);
+            self.flow_vertical(&c.children, x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0), space);
+        } else if tag == "HLayout" {
+            let space = Self::attr_px(c, "space").unwrap_or(0.0);
+            let pad = Self::attr_px(c, "padding").unwrap_or(0.0);
+            self.apply_container_rect(c.id, x, y, w, h);
+            self.flow_horizontal(&c.children, x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0), space);
+        } else {
+            // 叶子：应用矩形
+            self.apply_leaf_rect(c.id, x, y, w, h);
+        }
+    }
+
+    /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
+    fn flow_vertical(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
+        let n = kids.len();
+        let mut total_weight = 0.0f32;
+        let mut fixed_height = 0.0f32;
+        for kid in kids {
+            if Self::is_match_parent(kid, "height") {
+                // match_parent 不参与权重/固定累加
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
+                total_weight += wt;
+            } else {
+                fixed_height += Self::attr_px(kid, "height").unwrap_or(0.0);
+            }
+        }
+        let gaps = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
+        let weight_available = (h - fixed_height - gaps).max(0.0);
+        let mut child_y = y;
+        for (i, kid) in kids.iter().enumerate() {
+            let child_h = if Self::is_match_parent(kid, "height") {
+                h
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
+                if total_weight > 0.0 { weight_available * wt / total_weight } else { 0.0 }
+            } else {
+                Self::attr_px(kid, "height").unwrap_or(if n == 1 { h } else { 32.0 })
+            };
+            let child_w = if Self::is_match_parent(kid, "width") { w } else { Self::attr_px(kid, "width").unwrap_or(w) };
+            self.flow_subtree(kid, x, child_y, child_w, child_h);
+            child_y += child_h + if i < n - 1 { space } else { 0.0 };
+        }
+    }
+
+    /// 横排布局（HLayout 语义）：space + fixed width / weight / match_parent
+    fn flow_horizontal(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
+        let n = kids.len();
+        let gaps = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
+        let mut fixed_width = 0.0f32;
+        let mut total_weight = 0.0f32;
+        let mut match_count = 0usize;
+        for kid in kids {
+            if Self::is_match_parent(kid, "width") {
+                match_count += 1;
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
+                total_weight += wt;
+            } else {
+                fixed_width += Self::attr_px(kid, "width").unwrap_or(80.0);
+            }
+        }
+        let remaining = (w - fixed_width - gaps).max(0.0);
+        let mut child_x = x;
+        for (i, kid) in kids.iter().enumerate() {
+            let child_w = if Self::is_match_parent(kid, "width") {
+                if match_count > 0 { remaining / match_count as f32 } else { 0.0 }
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
+                if total_weight > 0.0 { remaining * wt / total_weight } else { 0.0 }
+            } else {
+                Self::attr_px(kid, "width").unwrap_or(80.0)
+            };
+            let child_h = if Self::is_match_parent(kid, "height") { h } else { Self::attr_px(kid, "height").unwrap_or(h) };
+            self.flow_subtree(kid, child_x, y, child_w, child_h);
+            child_x += child_w + if i < n - 1 { space } else { 0.0 };
+        }
+    }
+
+    /// 按 component id 在 self.children 中找到叶子并设置位置/尺寸（含嵌套 Splitter 级联）。
+    fn apply_leaf_rect(&mut self, id: u64, x: f32, y: f32, w: f32, h: f32) {
+        if let Some(c) = self.children.iter().find(|c| c.id == id) {
+            if let Ok(mut widget) = c.widget.lock() {
+                widget.set_position(x, y);
+                widget.set_size(w.max(0.0), h.max(0.0));
+                // S4：嵌套 Splitter 级联
+                if let Some(inner) = widget.as_any_mut().downcast_mut::<Splitter>() {
+                    inner.relayout();
                 }
             }
-            let remaining = (ph - fixed_total).max(0.0);
-            let mut cur_y = py;
-            for &i in &idxs {
-                let (h, advance_fixed) = {
-                    let ch = &self.children[i];
-                    match ch.h_fixed {
-                        Some(h) => (h, true),
-                        None => {
-                            if weight_total > 0.0 {
-                                (remaining * ch.weight.max(0.0) / weight_total, false)
-                            } else {
-                                (0.0, true)
-                            }
-                        }
-                    }
-                };
-                if let Ok(mut w) = self.children[i].widget.lock() {
-                    w.set_position(px, cur_y);
-                    w.set_size(pw.max(0.0), h.max(0.0));
-                    // S4：嵌套 Splitter 子件按新矩形级联重排自己的面板与子件。
-                    // 其 build_children 阶段拿到的只是宿主的占位矩形，不级联则内层子件全部错位。
-                    if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
-                        inner.relayout();
-                    }
-                }
-                let _ = advance_fixed;
-                cur_y += h;
+        }
+    }
+
+    /// 按 component id 在 self.containers 中找到容器并设置位置/尺寸（容器只画背景）。
+    fn apply_container_rect(&mut self, id: u64, x: f32, y: f32, w: f32, h: f32) {
+        if let Some(ct) = self.containers.iter().find(|ct| ct.id == id) {
+            if let Ok(mut widget) = ct.widget.lock() {
+                widget.set_position(x, y);
+                widget.set_size(w.max(0.0), h.max(0.0));
             }
         }
     }
@@ -714,9 +843,13 @@ impl Splitter {
     /// 按 component id 在子件树中查找 widget（供数据绑定/属性下钻/重建回注）。
     /// S4：面板内可再嵌 Splitter，孙件归**最内层宿主**所有，故逐层下钻而非只看直接子件——
     /// 否则嵌套 Splitter 内部的 ScrollView/List/Tree 在绑定推送与状态回注时一律寻址不到。
+    /// Path A：同时搜索 containers。
     pub fn find_widget_by_id(&self, widget_id: u64) -> Option<WidgetPtr> {
         if let Some(c) = self.children.iter().find(|c| c.id == widget_id) {
             return Some(c.widget.clone());
+        }
+        if let Some(ct) = self.containers.iter().find(|ct| ct.id == widget_id) {
+            return Some(ct.widget.clone());
         }
         for c in self.children.iter() {
             if let Ok(cw) = c.widget.lock() {
@@ -730,13 +863,17 @@ impl Splitter {
         None
     }
 
-    /// 返回所有子件的 (id, widget)（供 registry 重建时收集数据绑定）。
+    /// 返回所有子件（含容器）的 (id, widget)（供 registry 重建时收集数据绑定）。
     pub fn inner_widget_entries(&self) -> Vec<(u64, WidgetPtr)> {
-        self.children.iter().map(|c| (c.id, c.widget.clone())).collect()
+        let mut v: Vec<(u64, WidgetPtr)> = self.children.iter().map(|c| (c.id, c.widget.clone())).collect();
+        v.extend(self.containers.iter().map(|ct| (ct.id, ct.widget.clone())));
+        v
     }
 
     /// 下钻设置子件属性（`{{}}` 绑定推送到 Splitter 内部组件时经 registry 兜底调用）。
-    /// S4：与 `find_widget_by_id` 同口径递归下钻嵌套 Splitter。
+    /// S4：与 `find_widget_by_id` 同口径递归下钻嵌套 Splitter。Path A：兼搜 containers。
+    /// M21·E6：兼下钻 TabControl 页内容子件（设计器编辑区 `editor_code` 即 Splitter→Tab→页内件
+    /// 两层嵌套）——页内件由 Tab 自持、不进主注册表，不经 `tab.set_inner_widget_attr` 绑定推送不可达。
     pub fn set_inner_widget_attr(&mut self, widget_id: u64, attr_name: &str, value: &str) -> bool {
         if let Some(c) = self.children.iter().find(|c| c.id == widget_id) {
             if let Ok(mut w) = c.widget.lock() {
@@ -744,10 +881,23 @@ impl Splitter {
             }
             return true;
         }
-        for c in self.children.iter() {
-            if let Ok(mut w) = c.widget.lock() {
+        if let Some(ct) = self.containers.iter().find(|ct| ct.id == widget_id) {
+            if let Ok(mut w) = ct.widget.lock() {
+                w.set_attr(attr_name, value);
+            }
+            return true;
+        }
+        let mut ptrs: Vec<WidgetPtr> = self.children.iter().map(|c| c.widget.clone()).collect();
+        ptrs.extend(self.containers.iter().map(|ct| ct.widget.clone()));
+        for wp in ptrs {
+            if let Ok(mut w) = wp.lock() {
                 if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                     if inner.set_inner_widget_attr(widget_id, attr_name, value) {
+                        return true;
+                    }
+                }
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.set_inner_widget_attr(widget_id, attr_name, value) {
                         return true;
                     }
                 }
@@ -756,9 +906,234 @@ impl Splitter {
         false
     }
 
+    /// M21·E6：按 DSL 字符串 id 递归查找命中的 TabControl（供 registry `with_tab_by_id` 穿透）。
+    /// 嵌套在 SplitterPanel 里的 Tab（如设计器编辑区 `editor_tabs`）不进主注册表，
+    /// 主注册表/ScrollView 两路径都搜不到——须按 `find_widget_by_id` 同口径逐层下钻：
+    /// children + containers，递归嵌套 Splitter。
+    pub fn find_inner_tab(&self, dsl_id: &str) -> Option<WidgetPtr> {
+        if dsl_id.is_empty() {
+            return None;
+        }
+        let mut ptrs: Vec<WidgetPtr> = self.children.iter().map(|c| c.widget.clone()).collect();
+        ptrs.extend(self.containers.iter().map(|ct| ct.widget.clone()));
+        for wp in ptrs {
+            if let Ok(w) = wp.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if tab.id == dsl_id {
+                        return Some(wp.clone());
+                    }
+                }
+                if let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
+                    if let Some(found) = inner.find_inner_tab(dsl_id) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// M21·E6：按 DSL 字符串 id 递归查找任意子件（含 Tab 页内容子件），
+    /// 供 registry `with_widget_by_id` 穿透 Splitter 面板（如编辑区页内 `editor_code`）。
+    /// 自身 dsl_id 命中即返回；Tab 子件经 `find_widget_by_dsl_id` 下钻页内（当前页优先）。
+    pub fn find_inner_widget_by_dsl_id(&self, dsl_id: &str) -> Option<WidgetPtr> {
+        if dsl_id.is_empty() {
+            return None;
+        }
+        let mut ptrs: Vec<WidgetPtr> = self.children.iter().map(|c| c.widget.clone()).collect();
+        ptrs.extend(self.containers.iter().map(|ct| ct.widget.clone()));
+        for wp in ptrs {
+            if let Ok(w) = wp.lock() {
+                if w.dsl_id() == dsl_id {
+                    return Some(wp.clone());
+                }
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if let Some(inner) = tab.find_widget_by_dsl_id(dsl_id) {
+                        return Some(inner);
+                    }
+                }
+                if let Some(inner_sp) = w.as_any().downcast_ref::<Splitter>() {
+                    if let Some(found) = inner_sp.find_inner_widget_by_dsl_id(dsl_id) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// 子件是否容纳（有一个以上面板子件）——供 registry 判定是否需下钻。
     pub fn has_children(&self) -> bool {
         !self.children.is_empty()
+    }
+
+    // ---- M21·E6：面板内动画逐帧驱动（镜像 ScrollView 的 has_animation/tick_animations 惯例）----
+    //
+    // Path A 展平后面板子件不进主注册表 widgets / anim_widget_ids，registry 顶层
+    // tick_loading_widgets 触达不到——不补本下钻，Splitter 面板内的 FrameAnimation
+    // （设计器设备轮询/流水线驱动的 on_frame_tick 唯一来源）将永不推进。
+
+    /// 面板内（含嵌套 Splitter/ScrollView 宿主）是否有需要逐帧驱动的动画子件。
+    /// 供 `registry.has_animation_widgets` 下钻判定，语义与 `ScrollView::has_animation` 一致：
+    /// Loading/Carousel/FrameAnimation 等「存在即需驱动」，嵌套宿主按其滚动动画活跃态（liveness）判定。
+    pub fn has_animation(&self) -> bool {
+        use crate::component::widget::frame_animation::FrameAnimation;
+        use crate::component::widget::loading::Loading;
+        use crate::component::widget::sprite_animation::SpriteAnimation;
+        for c in self.children.iter() {
+            let Ok(w) = c.widget.lock() else { continue };
+            if w.as_any().downcast_ref::<Loading>().is_some()
+                || w.as_any().downcast_ref::<SpriteAnimation>().is_some()
+                || w.as_any().downcast_ref::<FrameAnimation>().is_some()
+            {
+                return true;
+            }
+            if let Some(carousel) = w.as_any().downcast_ref::<crate::component::widget::carousel::Carousel>() {
+                if carousel.autoplay && carousel.get_item_count() > 1 {
+                    return true;
+                }
+            }
+            // 嵌套宿主按其 liveness 递归判定（避免空闲宿主常驻空转，同 ScrollView 口径）
+            if let Some(inner) = w.as_any().downcast_ref::<Splitter>() {
+                if inner.has_animation() {
+                    return true;
+                }
+            }
+            if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
+                if scroll.has_animation() {
+                    return true;
+                }
+            }
+            if let Some(list) = w.as_any().downcast_ref::<crate::component::widget::list::List>() {
+                if list.scroll_anim_active() {
+                    return true;
+                }
+            }
+            if let Some(tree) = w.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
+                if tree.scroll_anim_active() {
+                    return true;
+                }
+            }
+            if let Some(table) = w.as_any().downcast_ref::<crate::component::widget::table::Table>() {
+                if table.scroll_anim_active() {
+                    return true;
+                }
+            }
+            if let Some(ta) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
+                if ta.scroll_anim_active() {
+                    return true;
+                }
+            }
+            if let Some(re) = w.as_any().downcast_ref::<crate::component::widget::rich_text::RichEditor>() {
+                if re.scroll_anim_active() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 驱动面板内动画子件逐帧推进；返回 true 表示有变化需重绘宿主 Splitter。
+    /// FrameAnimation 的 `@triggered` 事件按子件 component id 冒泡进 `pending_events`
+    /// （与 ScrollView 同款，registry `tick_loading_widgets` 取出后走既有 Triggered 派发链，
+    /// 经 callback_handlers 命中 View 的 on_frame_tick）。
+    pub fn tick_animations(&mut self) -> bool {
+        let now_ms = crate::common::time_compat::SystemTime::now()
+            .duration_since(crate::common::time_compat::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let mut any = false;
+        for c in self.children.iter() {
+            let cid = c.id;
+            let Ok(mut w) = c.widget.lock() else { continue };
+            if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
+                loading.tick();
+                any = true;
+                continue;
+            }
+            if let Some(sprite) = w.as_any_mut().downcast_mut::<crate::component::widget::sprite_animation::SpriteAnimation>() {
+                if sprite.tick(now_ms) {
+                    any = true;
+                } else if sprite.is_playing() {
+                    // 播放中但未切帧：保持驱动（返回 true 使 LoadingTick 不关闭）
+                    any = true;
+                }
+                continue;
+            }
+            if let Some(fa) = w.as_any_mut().downcast_mut::<crate::component::widget::frame_animation::FrameAnimation>() {
+                let triggered = fa.tick();
+                if triggered && fa.on_triggered.is_some() {
+                    let event = Event::new(EventType::Triggered, cid).with_value(fa.current_frame as f64);
+                    self.pending_events.push(event);
+                    any = true;
+                } else if fa.is_running() {
+                    any = true;
+                }
+                continue;
+            }
+            if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
+                if carousel.autoplay && carousel.get_item_count() > 1 {
+                    carousel.update();
+                    // 即便本次未切换，仍需保持 tick 驱动（返回 true 使 LoadingTick 不关闭）
+                    any = true;
+                }
+                continue;
+            }
+            // 嵌套滚动类宿主：先推进自身滚动动画，再递归其内部动画（与顶层驱动路径同语义）
+            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                if inner.tick_animations() {
+                    any = true;
+                }
+                let bubbled = inner.take_pending_events();
+                if !bubbled.is_empty() {
+                    self.pending_events.extend(bubbled);
+                    any = true;
+                }
+                continue;
+            }
+            if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                if scroll.advance_scroll_anim() || scroll.tick_animations() {
+                    any = true;
+                }
+                let bubbled = scroll.take_pending_events();
+                if !bubbled.is_empty() {
+                    self.pending_events.extend(bubbled);
+                    any = true;
+                }
+                continue;
+            }
+            if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                if list.advance_scroll_anim() {
+                    any = true;
+                }
+                continue;
+            }
+            if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                if tree.advance_scroll_anim() {
+                    any = true;
+                }
+                continue;
+            }
+            if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                if table.advance_scroll_anim() {
+                    any = true;
+                }
+                continue;
+            }
+            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                if ta.advance_scroll_anim() {
+                    any = true;
+                }
+                continue;
+            }
+            if let Some(re) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                if re.advance_scroll_anim() {
+                    any = true;
+                }
+                continue;
+            }
+        }
+        any
     }
 
     // ---- 属性读取辅助（镜像 dialog.rs）----
@@ -783,6 +1158,10 @@ impl Splitter {
             AttrValue::Weight(n) => Some(*n as f32),
             _ => None,
         })
+    }
+
+    fn is_match_parent(c: &Component, key: &str) -> bool {
+        matches!(c.attributes.get(key), Some(AttrValue::MatchParent))
     }
 }
 
@@ -1417,7 +1796,7 @@ impl Hoverable for Splitter {
 }
 
 impl Splitter {
-    /// 完整渲染：绘制全部面板 + 全部分隔条 + 指示点 + 子件
+    /// 完整渲染：绘制全部面板 + 容器背景 + 全部分隔条 + 指示点 + 子件
     fn render_full(&self, render: &mut dyn Render, theme: &crate::theme::Theme) {
         // 面板底色：DSL background-color 覆写优先，否则走主题 surface_color 派生
         let panel_style = self
@@ -1434,6 +1813,23 @@ impl Splitter {
                     .fill_attr(FillAttr::new().color_style(panel_style.clone()));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
             }
+        }
+
+        // Path A：绘制容器背景（在 panel bg 之后、bars 之前），按面板矩形裁剪。
+        // 容器（VLayout/HLayout）可能有自身的 background-color，需画在面板之上。
+        for panel in 0..self.panel_count.max(1) {
+            let cts: Vec<&ContainerWidget> = self.containers.iter().filter(|ct| ct.panel == panel).collect();
+            if cts.is_empty() {
+                continue;
+            }
+            let (px, py, pw, ph) = self.panel_rect(panel);
+            render.push_clip_f32(px, py, pw, ph);
+            for ct in &cts {
+                if let Ok(w) = ct.widget.lock() {
+                    w.render(render);
+                }
+            }
+            render.pop_clip();
         }
 
         // 逐条绘制分隔条（拖拽中的条呈 primary、悬停条提亮）

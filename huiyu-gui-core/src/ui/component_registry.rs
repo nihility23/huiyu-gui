@@ -100,7 +100,7 @@ pub fn extract_dsl_component_defs(components: &mut Vec<Component>) {
                 Some(name) => {
                     if is_builtin_tag(&name) {
                         tracing::warn!(
-                            "M22 A1: 组件模板名 '{}' 与内置组件 tag 冲突，内置优先、自定义定义被忽略（如需换肤请改用 Theme 主题）。",
+                            "M22 A1: 组件模板名 '{}' 与内置/保留组件名冲突（内置 tag、别名，或 Menu/SplitterPanel 等父容器消费的保留结构标签），内置优先、自定义定义被忽略（如需换肤请改用 Theme 主题；如需自定义请换个不冲突的名字）。",
                             name
                         );
                     } else {
@@ -163,11 +163,17 @@ fn def_name(comp: &Component) -> Option<String> {
     }
 }
 
-/// 判定一个名字是否为内置组件 tag / 别名（D3「内置 tag 不可覆盖」）。
+/// 判定一个名字是否为内置组件 tag / 别名 / 保留结构标签（D3「内置 tag 不可覆盖」+ 命名冲突守卫）。
 ///
-/// 权威源为 [`crate::catalog`]：主名进 `ATTRS`，别名进 `ALIASES`。自定义名不在二者内。
+/// 权威源为 [`crate::catalog`]：主名进 `ATTRS`，别名进 `ALIASES`，父容器就地消费的结构/元标签进
+/// `RESERVED_TAGS`。自定义名不在三者内。纳入 `RESERVED_TAGS` 是为堵漏：`Menu/MenuItem/SplitterPanel`
+/// 等结构子标签不可创建独立 widget、不在 ATTRS，若不拦截，自定义组件占用同名会在展开阶段劫持父容器子节点。
+/// A 通道（[`extract_dsl_component_defs`]）与 B 通道（`register_custom_widget`）都调本函数，一处收口。
 pub(crate) fn is_builtin_tag(name: &str) -> bool {
     if crate::catalog::registered_tags().contains(name) {
+        return true;
+    }
+    if crate::catalog::is_reserved_tag(name) {
         return true;
     }
     crate::catalog::ALIASES.iter().any(|(alias, _)| *alias == name)

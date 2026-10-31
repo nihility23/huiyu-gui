@@ -178,6 +178,28 @@ pub const CONTAINERS: &[&str] = &[
 /// 数据绑定类（支持 `data="{{list}}"` / `{{field}}` 行绑定）。
 pub const DATA_BOUND: &[&str] = &["List", "Tree", "Table", "Select", "Cascader", "TreeSelect", "Radio", "MenuBar", "ToolBar", "Steps", "Breadcrumb"];
 
+/// 保留结构/元标签（M22 命名冲突守卫的补充权威源）：这些标签**由父容器在 `create_widget`
+/// 阶段就地解析并内部消费**、或为**框架特殊节点**，本身不建独立 widget、不进 `ATTRS`（非可创建
+/// 组件），故不在 `is_builtin_tag` 原口径（ATTRS ∪ ALIASES）内。若不纳入保留集，自定义组件即可
+/// 占用诸如 `Menu` 的名字，经 `expand_custom_components` 把 MenuBar 的 `<Menu>` 子节点当模板展开、
+/// 静默破坏父容器。自定义组件 A/B 两通道注册时都经 `is_builtin_tag` 拦截，命中本表即拒绝。
+///
+/// 消费点（新增结构子标签时须同步此处，否则冲突守卫出现漏洞）：
+/// - MenuBar：`Menu`/`MenuItem`/`MenuSeparator`（widget_trait `parse_menu_bar_items`）
+/// - ToolBar：`ToolButton`；SpeedDial：`SpeedDialItem`
+/// - Splitter：`SplitterPanel`（splitter `build_children`）
+/// - Tab：`TabPage`/`TabItem`/`TabTemplate`/`PageTemplate`/`TabContentTemplate`（widget_factory 模板池）
+/// - Select/数据行模板：`Option`/`ListItemLayout`/`TreeItemLayout`/`TableRowLayout`/`TableColumnLayout`/`Column`
+/// - 框架特殊节点：`Window`（根容器）、`Component`（A 通道定义块标签）
+pub const RESERVED_TAGS: &[&str] = &[
+    "Menu", "MenuItem", "MenuSeparator",
+    "ToolButton", "SpeedDialItem",
+    "SplitterPanel",
+    "TabPage", "TabItem", "TabTemplate", "PageTemplate", "TabContentTemplate",
+    "Option", "ListItemLayout", "TreeItemLayout", "TableRowLayout", "TableColumnLayout", "Column",
+    "Window", "Component",
+];
+
 /// 按 tag 查属性登记项。
 pub fn find_attrs(tag: &str) -> Option<&'static &'static [&'static str]> {
     ATTRS.iter().find(|(t, _)| *t == tag).map(|(_, a)| a)
@@ -206,6 +228,11 @@ pub fn is_container(tag: &str) -> bool {
 /// 是否数据绑定组件。
 pub fn is_data_bound(tag: &str) -> bool {
     DATA_BOUND.iter().any(|c| *c == tag)
+}
+
+/// 是否保留结构/元标签（不可被自定义组件占用，见 [`RESERVED_TAGS`]）。
+pub fn is_reserved_tag(tag: &str) -> bool {
+    RESERVED_TAGS.contains(&tag)
 }
 
 /// 组件类别（启发式）。
@@ -1224,5 +1251,28 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "工具箱显示名异常: {:?}", bad);
+    }
+
+    /// 门禁⑬（M22 命名冲突守卫）：`RESERVED_TAGS` 每一项都必须①命中 `is_reserved_tag`、
+    /// ②最终被 `is_builtin_tag` 判定为占用（守卫真生效）、③不得与可创建主名(`ATTRS`)或别名重复
+    /// （重复即把可创建组件误当结构标签保留，说明登记错位——保留表只应收「非可创建、父容器就地消费」者）。
+    #[test]
+    fn reserved_tags_are_structural_and_guarded() {
+        use crate::ui::component_registry::is_builtin_tag;
+        let reg = registered_tags();
+        let aliases: Vec<&str> = ALIASES.iter().map(|(a, _)| *a).collect();
+        let mut bad = Vec::new();
+        for t in RESERVED_TAGS {
+            if !is_reserved_tag(t) {
+                bad.push((*t, "not-reserved"));
+            }
+            if !is_builtin_tag(t) {
+                bad.push((*t, "not-caught-by-guard"));
+            }
+            if reg.contains(*t) || aliases.contains(t) {
+                bad.push((*t, "already-constructible"));
+            }
+        }
+        assert!(bad.is_empty(), "RESERVED_TAGS 登记异常: {:?}", bad);
     }
 }

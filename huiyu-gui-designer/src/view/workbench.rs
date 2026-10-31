@@ -54,6 +54,10 @@ fn main() {
 }
 "#;
 
+/// M21·E6 内置样例文档（虚拟欢迎标签）的展示标题——其模型路径为空串，
+/// 与 `doc_states` 的空串键槽同一寻址（不读盘、不落盘，撤销/光标照常可用）。
+const SAMPLE_TAB_TITLE: &str = "welcome.rs";
+
 /// 级别文本 → 字符（"all"/空 = 不过滤）。
 fn parse_level(text: &str) -> Option<char> {
     let t = text.trim().to_uppercase();
@@ -124,6 +128,25 @@ pub struct SplitOpen {
     pub path: String,
     /// 当时命中的分屏缘（重放 `move_tab_to_split` 的方向参数）
     pub zone: SplitZone,
+}
+
+/// M21·E3 命令面板项：`#[key] id` = 稳定动作键（List `@click` 回投即以此名分发，与 UI 展示文本解耦），
+/// `name` = 展示文本（含快捷键提示，过滤命中它或 `id`）。
+/// 同 [`SplitOpen`]，`FieldAccessor` derive 产 `FieldGettable`，经 list blanket impl 满足
+/// `#[view_impl]` 对视图 `Vec<CommandItem>` 字段的 `ListItemData` 约束。
+#[derive(Clone, Debug, Default, PartialEq, Eq, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct CommandItem {
+    /// 动作键（分发依据，如 `mode_designer`/`build`/`find`）
+    #[key]
+    pub id: String,
+    /// 展示文本（如「设计模式（Ctrl+D）」）
+    pub name: String,
+}
+
+impl CommandItem {
+    fn new(id: &str, name: &str) -> CommandItem {
+        CommandItem { id: id.to_string(), name: name.to_string() }
+    }
 }
 
 /// B3：属性值类型（[`catalog::AttrKind`]）→ 单字符控件标记（供属性面板行前缀，提示录入形态）。
@@ -283,6 +306,189 @@ fn doc_redo(undo: &mut Vec<String>, redo: &mut Vec<String>, current: &str) -> Op
     Some(next)
 }
 
+// ===== M21·E5 每文档独立编辑态（文本 / 光标 / 滚动 / 撤销环随标签走，进 designer 门禁）=====
+
+/// 单个文档的独立编辑态：一个已打开标签对应一份，按绝对路径寻址（[`DocState::path`]）。
+///
+/// 为什么要它：编辑区曾是「带外共享一个 `Code`」——`open_file` 每次重读磁盘覆盖 `current_code_text`，
+/// `sync_editor_tabs` 每次 `set_pages_from_data` 全量重注销毁各页 Code 实例，于是切走再切回
+/// 未保存编辑、光标、滚动与该文档的撤销历史统统丢失。本结构把四者收归**文档所有**：
+/// 文本/撤销环住这里（内存态即权威源，不再重读磁盘），光标/滚动作为「页实例被重建」时的回灌依据。
+///
+/// 同 [`SplitOpen`]：`FieldAccessor` derive 产 `FieldGettable`，经 list blanket impl 满足
+/// `#[view_impl]` 对视图 `Vec<DocState>` 字段的 `ListItemData` 约束（本字段不绑任何数据组件，纯内部态）。
+/// `scroll_y` 为 `f32` → 只 derive `PartialEq`（浮点不宜 `Eq`）。
+#[derive(Clone, Debug, Default, PartialEq, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct DocState {
+    /// 文档绝对路径（槽键；空串 = 未落盘的内置样例文档）
+    #[key]
+    pub path: String,
+    /// 整文档文本（内存态权威源：未保存编辑在此留存，切回不被磁盘重读覆盖）
+    pub text: String,
+    /// 语言键（rust/ui/toml/plain，与 `CodeLang::key()` 同口径）
+    pub lang: String,
+    /// 光标行（0 基，与 `Code::cursor_line` 同口径）
+    pub cursor_line: usize,
+    /// 光标列（0 基、按字符计，与 `Code::cursor_col` 同口径）
+    pub cursor_col: usize,
+    /// 纵向滚动偏移（与 `Code::scroll_y` 同口径；回灌时由 Code 按自身 `max_scroll` 夹取）
+    pub scroll_y: f32,
+    /// 该文档独立的编辑前快照栈（E2 环，随标签走、与他档互不串扰）
+    pub undo: Vec<String>,
+    /// 该文档独立的重做栈
+    pub redo: Vec<String>,
+    /// 该文档独立的合批时间戳（毫秒）
+    pub undo_last_ms: u64,
+}
+
+/// 切回某文档时应呈现的编辑态（[`doc_resume`] 的出参）。
+#[derive(Clone, Debug, PartialEq)]
+struct DocResume {
+    /// 要呈现的整文档文本（内存态或首次读盘结果）
+    text: String,
+    /// 要呈现的语言
+    lang: String,
+    /// 要回灌的光标 `(行, 列)`
+    cursor: (usize, usize),
+    /// 要回灌的滚动偏移
+    scroll: f32,
+    /// 是否首次建槽（true = 文本取自磁盘、尚无历史）
+    fresh: bool,
+}
+
+/// 取（无槽则按 `lang` 建槽）某文档的编辑态。`lang` 非空时一并刷新（同名文件改扩展名的极端情况以现算为准）。
+/// 纯函数，可单测。
+fn doc_slot<'a>(states: &'a mut Vec<DocState>, path: &str, lang: &str) -> &'a mut DocState {
+    if let Some(i) = states.iter().position(|s| s.path == path) {
+        let s = &mut states[i];
+        if !lang.is_empty() {
+            s.lang = lang.to_string();
+        }
+        return s;
+    }
+    states.push(DocState { path: path.to_string(), lang: lang.to_string(), ..Default::default() });
+    states.last_mut().expect("刚 push 必有末项")
+}
+
+/// 把编辑区现状回写进该文档的槽。`cursor`/`scroll` 传 `None` 表示「未知，不覆盖已存态」
+/// （无头测试 / Code 尚未渲染时不破坏上一次记下的位置）。纯函数，可单测。
+fn doc_stash(
+    states: &mut Vec<DocState>,
+    path: &str,
+    lang: &str,
+    text: &str,
+    cursor: Option<(usize, usize)>,
+    scroll: Option<f32>,
+) {
+    let s = doc_slot(states, path, lang);
+    s.text = text.to_string();
+    if let Some((l, c)) = cursor {
+        s.cursor_line = l;
+        s.cursor_col = c;
+    }
+    if let Some(y) = scroll {
+        s.scroll_y = y;
+    }
+}
+
+/// 切回某文档：有槽 → 用槽内**内存态**（磁盘重读被跳过，故未保存编辑不丢）；
+/// 无槽 → 首次建槽并以 `disk_text()` 为初文。
+/// 磁盘读取经闭包注入，故无头可测（测试里传哨兵闭包即可钉死「切回不重读」）。纯函数。
+fn doc_resume(
+    states: &mut Vec<DocState>,
+    path: &str,
+    lang: &str,
+    disk_text: impl FnOnce() -> String,
+) -> DocResume {
+    let resumed = states.iter().find(|s| s.path == path).map(|s| DocResume {
+        text: s.text.clone(),
+        lang: lang.to_string(),
+        cursor: (s.cursor_line, s.cursor_col),
+        scroll: s.scroll_y,
+        fresh: false,
+    });
+    if let Some(r) = resumed {
+        // 顺带刷新槽内语言（文本/历史保持内存态，磁盘不重读）。
+        doc_slot(states, path, lang);
+        return r;
+    }
+    let text = disk_text();
+    doc_stash(states, path, lang, &text, None, None);
+    DocResume { text, lang: lang.to_string(), cursor: (0, 0), scroll: 0.0, fresh: true }
+}
+
+/// 对某文档记一次键入：按时间合批入**该文档**的撤销环，并把新文本落槽；返回落槽后的文本。纯函数。
+fn doc_apply_input(
+    states: &mut Vec<DocState>,
+    path: &str,
+    lang: &str,
+    now_ms: u64,
+    new_text: &str,
+) -> String {
+    let s = doc_slot(states, path, lang);
+    doc_edit_record(&mut s.undo, &mut s.redo, &mut s.undo_last_ms, now_ms, &s.text, UNDO_BATCH_MS);
+    s.text = new_text.to_string();
+    s.text.clone()
+}
+
+/// 对某文档起一个新撤销组（编程式整文档编辑：单替/全替）：压入编辑前态、清空该档 redo。纯函数。
+fn doc_begin_edit(states: &mut Vec<DocState>, path: &str, lang: &str, before: &str) {
+    let s = doc_slot(states, path, lang);
+    s.undo.push(before.to_string());
+    if s.undo.len() > UNDO_LIMIT {
+        s.undo.remove(0);
+    }
+    s.redo.clear();
+    s.undo_last_ms = 0;
+}
+
+/// 在某文档槽上撤销一步：返回回退后的整文档文本（该档无可撤销返 None，绝不借他档历史）。纯函数。
+fn doc_slot_undo(states: &mut Vec<DocState>, path: &str, lang: &str, current: &str) -> Option<String> {
+    let s = doc_slot(states, path, lang);
+    let prev = doc_undo(&mut s.undo, &mut s.redo, current);
+    if prev.is_some() {
+        s.undo_last_ms = 0;
+    }
+    prev
+}
+
+/// 在某文档槽上重做一步。纯函数。
+fn doc_slot_redo(states: &mut Vec<DocState>, path: &str, lang: &str, current: &str) -> Option<String> {
+    let s = doc_slot(states, path, lang);
+    let next = doc_redo(&mut s.undo, &mut s.redo, current);
+    if next.is_some() {
+        s.undo_last_ms = 0;
+    }
+    next
+}
+
+/// 把 `(行, 列)` 夹取到 `text` 的合法范围（行按行数、列按该行字符数），
+/// 供页实例重建后回灌光标时防越界（撤销到更短文本后旧光标可能超界）。纯函数，可单测。
+fn clamp_cursor(text: &str, line: usize, col: usize) -> (usize, usize) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let l = line.min(lines.len() - 1);
+    (l, col.min(lines[l].chars().count()))
+}
+
+/// 编辑器标签集合签名：已打开路径序 + 分屏存档 `(路径, 缘)` 序。
+/// 签名不变 = 页集合与分屏形态都没变 → [`WorkbenchView::sync_editor_tabs`] 只改选中索引、
+/// **不整表重注**（`set_pages_from_data` 会清空各页并销毁页内 `Code` 实例，连带丢文本/光标/滚动）。
+/// 纯函数，可单测。
+fn tabs_signature(files: &[OpenFileItem], splits: &[SplitOpen]) -> String {
+    let mut sig = String::new();
+    for f in files {
+        sig.push_str(&f.path);
+        sig.push('|');
+    }
+    sig.push('#');
+    for sp in splits {
+        sig.push_str(&sp.path);
+        sig.push_str(&format!("{:?}", sp.zone));
+        sig.push(';');
+    }
+    sig
+}
+
 /// 把字节下标夹取到最近的字符边界（向前），避免非边界切片 panic。纯函数。
 fn snap_boundary(text: &str, i: usize) -> usize {
     let mut j = i.min(text.len());
@@ -393,6 +599,42 @@ fn replace_all(text: &str, query: &str, replacement: &str) -> (String, usize) {
     }
     out.push_str(&text[last..]);
     (out, n)
+}
+
+// ===== M21·E3 命令面板（动作清单 + 关键字过滤纯函数，进 designer 门禁）=====
+
+/// 命令面板全量动作清单：每项 `id` 对应 [`WorkbenchView::run_command`] 的一个分发臂，
+/// 复用既有回调语义（切模式 / 打开工程 / 保存 / 构建·运行·停止 / 查找）。顺序即面板默认展示序。
+/// 动作 `name` 携快捷键提示，与菜单/工具条同等入口保持一致。
+fn all_commands() -> Vec<CommandItem> {
+    [
+        CommandItem::new("mode_editor", "编辑器 · 源码文本面"),
+        CommandItem::new("mode_designer", "设计模式（Ctrl+D）· 画布所见即所得"),
+        CommandItem::new("mode_debug", "调试模式（F5）"),
+        CommandItem::new("mode_wizard", "新建项目向导"),
+        CommandItem::new("go_home", "返回首页（Ctrl+H）"),
+        CommandItem::new("file_open_project", "打开工程…（原生目录选择器）"),
+        CommandItem::new("file_save", "保存（Ctrl+S）· 当前文档写回磁盘"),
+        CommandItem::new("build", "构建项目（Ctrl+B）· 打包→安装→启动"),
+        CommandItem::new("run", "运行（Ctrl+R）· 安装→启动"),
+        CommandItem::new("stop", "停止 · 取消运行中的流水线"),
+        CommandItem::new("find", "查找 / 替换（Ctrl+F）"),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// 命令面板按关键字过滤：去首尾空白、大小写不敏感，命中展示名**或**动作键；
+/// 空关键字 = 全表；保持 [`all_commands`] 原顺序不重排。纯函数，可单测。
+fn filter_commands(all: &[CommandItem], query: &str) -> Vec<CommandItem> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return all.to_vec();
+    }
+    all.iter()
+        .filter(|c| c.name.to_lowercase().contains(&q) || c.id.to_lowercase().contains(&q))
+        .cloned()
+        .collect()
 }
 
 /// 设备工作台视图模型
@@ -548,13 +790,13 @@ pub struct WorkbenchView {
     /// （经 `@change` 上抛）、关闭标签与「拖到标签条/中区普通打开」均把该路径移出存档。
     pub split_opens: Vec<SplitOpen>,
 
-    // ===== M21·E2 文档级撤销/重做（编辑器 Code 文本，按输入合批）=====
-    /// 编辑前整文档快照栈（栈顶 = 上一次可回退态）。
-    pub undo_stack: Vec<String>,
-    /// 被撤销的快照栈（供 redo 回补）。
-    pub redo_stack: Vec<String>,
-    /// 合批时间戳（毫秒）：距上次编辑 < 批窗口并入同一撤销组。
-    pub undo_last_ms: u64,
+    // ===== M21·E2 文档级撤销/重做 + M21·E5 每文档独立编辑态（文本/光标/滚动/撤销环随标签走）=====
+    /// 每个已打开文档一份独立编辑态（按 `path` 寻址，见 [`DocState`]）：`current_code_text`/
+    /// `current_code_lang` 只是**当前活动文档**的投影，各档历史与位置在此归档。
+    pub doc_states: Vec<DocState>,
+    /// 上一次同步到 `editor_tabs` 的标签集合签名（见 [`tabs_signature`]）：签名未变则
+    /// `sync_editor_tabs` 短路只改选中索引，不整表重注（重注会销毁页内 `Code` 实例、连带丢态）。
+    pub editor_tabs_sig: String,
 
     // ===== M21·E1 查找/替换浮条（FloatLayout，Ctrl+F 唤起 / Esc 收起）=====
     /// 查找浮条是否可见（`{{find_visible}}` 绑定 FloatLayout.visible，框架按跃变注册/注销 Overlay）。
@@ -569,6 +811,16 @@ pub struct WorkbenchView {
     pub find_pos: usize,
     /// 命中总数（重新查找/换关键字时刷新）。
     pub find_total: usize,
+
+    // ===== M21·E3 命令面板浮层（FloatLayout，Ctrl+K 唤起 / Esc 收起 / 回车执行首项）=====
+    /// 命令面板是否可见（`{{command_visible}}` 绑定 FloatLayout.visible，框架按跃变注册/注销 Overlay）。
+    pub command_visible: bool,
+    /// 命令过滤关键字（Input `@input` 实时存值；**不绑 value**，避免回调后旧文本推回盖掉刚敲字符）。
+    pub command_query: String,
+    /// 当前过滤后的动作行（`{{commands}}` 绑定 List.data；点行 `@click` 携 `#[key] id` 分发执行）。
+    pub commands: Vec<CommandItem>,
+    /// 面板底部计数提示（`{{command_query_hint}}`，随过滤实时反映「共 N 条 / 无匹配」）。
+    pub command_query_hint: String,
 }
 
 impl WorkbenchView {
@@ -730,23 +982,105 @@ impl WorkbenchView {
         self.current_file_path.to_lowercase().ends_with(".ui")
     }
 
-    /// 打开一个文件到编辑器：读文本 → 按扩展名设语言 → 追加到已打开列表 → 切到编辑器模式。
-    fn open_file(&mut self, path: &str) {
-        if path.is_empty() {
-            return;
+    // ===== M21·E5 每文档独立编辑态的视图侧接线（槽 = `doc_states`，按 `current_file_path` 寻址）=====
+
+    /// 当前活动文档的寻址键 `(路径, 语言)`；路径为空 = 未落盘的内置样例文档（自成一份槽，历史照样可用）。
+    fn active_doc_key(&self) -> (String, String) {
+        (self.current_file_path.clone(), self.current_code_lang.clone())
+    }
+
+    /// 读编辑器 live `Code`（页内 `id: "editor_code"`）的 `(文本, 光标行, 光标列, 滚动)`；
+    /// 无头测试 / 尚未渲染时返 `None`（`with_widget_by_id` 未命中即安全空转，不 panic）。
+    fn live_code_state() -> Option<(String, usize, usize, f32)> {
+        let mut out = None;
+        global_api::with_widget_by_id::<Code, _>("editor_code", |code| {
+            out = Some((code.text.clone(), code.cursor_line, code.cursor_col, code.scroll_y));
+        });
+        out
+    }
+
+    /// 整文档文本的唯一写入口：同时落 `current_code_text`（绑定投影）与**当前文档槽**（内存权威源）。
+    /// 任何改文本的路径（键入 / 撤销重做 / 替换 / 设计器写回）都必须经此，否则槽与投影背离，
+    /// 切走再切回就会用旧槽文本覆盖刚写入的内容。
+    fn sync_active_text(&mut self, text: String) {
+        let (path, lang) = self.active_doc_key();
+        doc_slot(&mut self.doc_states, &path, &lang).text = text.clone();
+        self.current_code_text = text;
+    }
+
+    /// 把 live `Code` 的光标/滚动记进当前文档槽（文本走 `sync_active_text` 的既有值）。
+    /// **只在「live 页必属当前文档」的时机调用**（如 `@input` 键入回调、查找定位回调）——
+    /// 标签已切走后才调会把新页的位置写进旧档槽位，故 `open_file` 内不得调它。
+    fn stash_live_cursor(&mut self) {
+        let live = Self::live_code_state();
+        let (path, lang) = self.active_doc_key();
+        let text = self.current_code_text.clone();
+        match live {
+            Some((_, line, col, scroll)) => {
+                doc_stash(&mut self.doc_states, &path, &lang, &text, Some((line, col)), Some(scroll))
+            }
+            None => doc_stash(&mut self.doc_states, &path, &lang, &text, None, None),
         }
+    }
+
+    /// 把当前文档槽的编辑态回灌 live `Code`。
+    /// 文本恒同步（相同则 `Code::set_text` 自身为 no-op，不扰光标）；**光标/滚动仅在 live 实例
+    /// 文本与槽不一致时**才复位——那个条件是「页实例被重建 / 首次创建、原生位置已丢」的信号；
+    /// 页实例还活着（切走再切回的常态）时让它自己的原生光标/滚动胜出，比槽里上次记的近似值更准。
+    fn apply_live_doc(&mut self) {
+        let path = self.current_file_path.clone();
+        let Some(slot) = self.doc_states.iter().find(|s| s.path == path).cloned() else {
+            return;
+        };
+        let Some(live) = Self::live_code_state() else {
+            return;
+        };
+        let rebuilt = live.0 != slot.text;
+        global_api::with_widget_by_id::<Code, _>("editor_code", move |code| {
+            code.set_text(&slot.text);
+            if !rebuilt {
+                return;
+            }
+            let (l, c) = clamp_cursor(&slot.text, slot.cursor_line, slot.cursor_col);
+            code.cursor_line = l;
+            code.cursor_col = c;
+            code.current_line = l;
+            // 滚动交组件自身按 `max_scroll` 夹取（高度要渲染期才知，直接写字段会越界画空白）。
+            code.scroll_y = slot.scroll_y;
+            code.scroll_by(0.0);
+        });
+    }
+
+    /// 打开一个文件到编辑器：取该文档编辑态（有槽用内存态、首次才读盘）→ 设语言 → 追加到已打开列表
+    /// → 切到编辑器模式 → 同步标签条 → 把槽内光标/滚动回灌 live `Code`。
+    fn open_file(&mut self, path: &str) {
+        // M21·E6：空路径 = 内置样例文档（`welcome.rs` 虚拟标签，on_create 播种）——
+        // 不读盘、不落盘，编辑态仍走空串键槽；语言固定 rust（样例即 Rust 源码）。
+        let is_sample = path.is_empty();
         // 同文档重复打开（切标签 / 双击第二击）不弹 toast，避免噪声；原型仅在真换文档时提示。
         let changed = self.current_file_path != path;
-        self.current_code_text = file_util::read_text_file(path);
-        self.current_code_lang = CodeLang::from_path(path).key().to_string();
+        // M21·E5：编辑态归文档所有——已有槽即以其内存态呈现（**不重读磁盘**，未保存编辑不丢），
+        // 首次打开才读盘建槽。此处切勿 stash live Code：`@change` 到达时页已切到新文档，
+        // live 实例是**新档**的 Code，stash 会把新档的光标/滚动错记进旧档槽。
+        let name = if is_sample { SAMPLE_TAB_TITLE.to_string() } else { project::file_name_of(path) };
+        let lang = if is_sample { "rust".to_string() } else { CodeLang::from_path(path).key().to_string() };
+        let resume = doc_resume(&mut self.doc_states, path, &lang, || {
+            if is_sample { CODE_SAMPLE_RUST.to_string() } else { file_util::read_text_file(path) }
+        });
+        self.current_code_text = resume.text;
+        self.current_code_lang = resume.lang;
         self.current_file_path = path.to_string();
         if !self.open_files.iter().any(|f| f.path == path) {
-            self.open_files.push(OpenFileItem::new(&project::file_name_of(path), path));
+            self.open_files.push(OpenFileItem::new(&name, path));
         }
-        self.push_output(&format!("已打开：{}", project::file_name_of(path)));
-        self.status_label = format!("已打开 {}", path);
+        // 换文档复位查找定位（命中下标属旧文档，不复位会指向错处/越界）。
         if changed {
-            global_api::notification("编辑器", &format!("已打开 {}", project::file_name_of(path)), MessageType::Info, 1800);
+            self.find_pos = usize::MAX;
+        }
+        self.push_output(&format!("已打开：{}", name));
+        self.status_label = if is_sample { format!("当前：{}（内置样例，不落盘）", name) } else { format!("已打开 {}", path) };
+        if changed {
+            global_api::notification("编辑器", &format!("已打开 {}", name), MessageType::Info, 1800);
         }
         self.switch_mode(1, "编辑器", "项目");
         // 设计器联动：`.ui` 文档据文本重建大纲 / 属性；非 `.ui` 清空。
@@ -762,6 +1096,8 @@ impl WorkbenchView {
         self.refresh_include_refs();
         // 同步顶部标签条：据 open_files 重建动态页并高亮当前文档（框架会保证整树重建后不丢）。
         self.sync_editor_tabs();
+        // 标签集合变更会使页实例重建（`Code` 原生光标/滚动随之消失）→ 据槽回灌一次。
+        self.apply_live_doc();
     }
 
     /// 把 `open_files` 同步为编辑器容器 Tab（`editor_tabs`）的动态页，并高亮当前文档。
@@ -769,7 +1105,33 @@ impl WorkbenchView {
     /// 切 `.ui` 文件引发的宽度重排）后标签页与选中索引自动回注、不丢失。
     /// M15·C2：`type_key="code"` 引用 main.ui 里的命名模板 `TabTemplate { name: "code" Code… }`，
     /// 每页自带一个编辑区 Code 实例（空 `vars` 保留 `{{…}}` 占位，文本/语言经绑定穿透回写当前页）。
+    /// M21·E5：**标签集合签名未变则短路**——只改选中索引、不重注页。全量重注会清空各页并销毁
+    /// 页内 `Code` 实例，使切标签连带丢掉该页的原生文本/光标/滚动（重注后由 [`apply_live_doc`](Self::apply_live_doc)
+    /// 依槽态重建，故重注仍安全，但能免则免）。
     fn sync_editor_tabs(&mut self) {
+        let sig = tabs_signature(&self.open_files, &self.split_opens);
+        let sel = self
+            .open_files
+            .iter()
+            .position(|f| f.path == self.current_file_path)
+            .unwrap_or(0);
+        if sig == self.editor_tabs_sig {
+            // 页集合与分屏形态都没变：按主栏条带索引改选中即可（当前文档在副栏时不强改主栏选中）。
+            let strip_pick = self
+                .main_strip_model_indices()
+                .iter()
+                .position(|&i| self.open_files.get(i).map(|f| f.path == self.current_file_path).unwrap_or(false));
+            global_api::with_tab_by_id("editor_tabs", move |tab| {
+                if let Some(i) = strip_pick {
+                    let n = tab.get_page_count();
+                    if n > 0 {
+                        tab.selected_index = i.min(n - 1);
+                    }
+                }
+            });
+            return;
+        }
+        self.editor_tabs_sig = sig;
         let pages: Vec<TabDynamicPage> = self
             .open_files
             .iter()
@@ -779,11 +1141,6 @@ impl WorkbenchView {
                 vars: Default::default(),
             })
             .collect();
-        let sel = self
-            .open_files
-            .iter()
-            .position(|f| f.path == self.current_file_path)
-            .unwrap_or(0);
         let splits = self.split_opens.clone();
         let cur_title = if self.current_file_path.is_empty() {
             None
@@ -836,11 +1193,14 @@ impl WorkbenchView {
         self.open_files.remove(model_index);
         // 分屏存档同步剪除：否则下次重放按标题会误重排同名页（文档已关，副栏页随全量重注自然消失）。
         self.split_opens.retain(|s| s.path != closed_path);
+        // M21·E5：标签即文档态的所有者——关标签即弃该档槽（文本/光标/撤销环一并释放，重开按磁盘重建）。
+        self.doc_states.retain(|s| s.path != closed_path);
         self.sync_editor_tabs();
         if self.current_file_path == closed_path {
             if self.open_files.is_empty() {
                 self.current_file_path = String::new();
-                self.current_code_text = String::new();
+                // 经 `sync_active_text` 而非直写投影：同步把空串键槽清空，防残留样例文本回灌覆盖。
+                self.sync_active_text(String::new());
                 self.current_code_lang = "plain".to_string();
                 self.status_label = "已关闭全部标签".to_string();
             } else {
@@ -868,6 +1228,8 @@ impl WorkbenchView {
         // 从模型移除（主栏/副栏一并），同步标签条。
         self.open_files.retain(|f| f.path != path);
         self.split_opens.retain(|s| s.path != path);
+        // M21·E5：工作台不再持有该档编辑态（独立窗自成一份，见 `DetachedEditorView`）。
+        self.doc_states.retain(|s| s.path != path);
         self.sync_editor_tabs();
         // 若正显示被拆文档：切到相邻（末位）或清空编辑区。
         if self.current_file_path == path {
@@ -876,7 +1238,8 @@ impl WorkbenchView {
                 self.open_file(&p);
             } else {
                 self.current_file_path = String::new();
-                self.current_code_text = String::new();
+                // 经 `sync_active_text` 而非直写投影：同步清空空串键槽，防残留文本回灌覆盖。
+                self.sync_active_text(String::new());
                 self.current_code_lang = "plain".to_string();
             }
         }
@@ -988,31 +1351,30 @@ impl WorkbenchView {
         self.include_refs = rows;
     }
 
-    // ===== M21·E2 文档级撤销/重做（供菜单与 Ctrl+Z/Y 共用）=====
+    // ===== M21·E2 文档级撤销/重做（供菜单与 Ctrl+Z/Y 共用）：M21·E5 起栈随文档走 =====
 
-    /// 记录一次整文档编程式编辑（单替/全替）为新撤销组：压入编辑前态并清空 redo。
+    /// 记录一次整文档编程式编辑（单替/全替）为**当前文档**的新撤销组：压入编辑前态并清空该档 redo。
     fn begin_doc_edit(&mut self) {
-        self.undo_stack.push(self.current_code_text.clone());
-        if self.undo_stack.len() > UNDO_LIMIT {
-            self.undo_stack.remove(0);
-        }
-        self.redo_stack.clear();
-        self.undo_last_ms = 0;
+        let (path, lang) = self.active_doc_key();
+        let before = self.current_code_text.clone();
+        doc_begin_edit(&mut self.doc_states, &path, &lang, &before);
     }
 
-    /// 应用一份整文档快照：写字段 + `.ui` 联动重建大纲（撤销/重做共用）。
+    /// 应用一份整文档快照：写字段 + 落该档槽 + `.ui` 联动重建大纲 + 回灌 live Code（撤销/重做共用）。
     fn apply_doc_snapshot(&mut self, text: String) {
-        self.current_code_text = text;
+        self.sync_active_text(text);
         if self.is_ui_doc() {
             self.refresh_outline();
         }
+        self.apply_live_doc();
     }
 
-    /// 撤销一步。
+    /// 撤销一步（只回退**当前文档**的历史，切走的文档各有其栈）。
     fn do_undo(&mut self) {
-        match doc_undo(&mut self.undo_stack, &mut self.redo_stack, &self.current_code_text) {
+        let (path, lang) = self.active_doc_key();
+        let current = self.current_code_text.clone();
+        match doc_slot_undo(&mut self.doc_states, &path, &lang, &current) {
             Some(prev) => {
-                self.undo_last_ms = 0;
                 self.apply_doc_snapshot(prev);
                 self.status_label = "已撤销编辑器修改".to_string();
             }
@@ -1022,11 +1384,12 @@ impl WorkbenchView {
         }
     }
 
-    /// 重做一步。
+    /// 重做一步（同上，栈随文档走）。
     fn do_redo(&mut self) {
-        match doc_redo(&mut self.undo_stack, &mut self.redo_stack, &self.current_code_text) {
+        let (path, lang) = self.active_doc_key();
+        let current = self.current_code_text.clone();
+        match doc_slot_redo(&mut self.doc_states, &path, &lang, &current) {
             Some(next) => {
-                self.undo_last_ms = 0;
                 self.apply_doc_snapshot(next);
                 self.status_label = "已重做编辑器修改".to_string();
             }
@@ -1066,7 +1429,9 @@ impl WorkbenchView {
     /// 走 `with_widget_by_id::<Code>("editor_code")` 命令式定位，只改视图不改模型文本，
     /// 不破 `@input→current_code_text` 唯一回写链路；Code 尚未渲染/未命中时安全空转。
     /// 选区高亮与当前行高亮不依赖焦点，故查找框持焦时编辑器里仍可见命中的蓝底选中框。
-    fn reveal_current_match(&self) {
+    /// M21·E5：定位后顺手把新光标/滚动记进**当前文档**槽（此刻 live 页必属当前文档），
+    /// 使页实例被重建后仍能回灌到命中处而非起点。
+    fn reveal_current_match(&mut self) {
         if self.find_pos == usize::MAX || self.find_text.is_empty() {
             return;
         }
@@ -1076,6 +1441,7 @@ impl WorkbenchView {
         global_api::with_widget_by_id::<Code, _>("editor_code", move |code| {
             code.reveal_range(start, end);
         });
+        self.stash_live_cursor();
     }
 
     /// 跳到下一命中（末尾回绕）：更新 find_pos / 回显。返回是否命中。
@@ -1148,11 +1514,13 @@ impl WorkbenchView {
         }
         let pos = self.find_pos;
         self.begin_doc_edit();
-        self.current_code_text =
+        let replaced =
             replace_one_at(&self.current_code_text, pos, &self.find_text, &self.replace_text);
+        self.sync_active_text(replaced);
         if self.is_ui_doc() {
             self.refresh_outline();
         }
+        self.apply_live_doc();
         self.refresh_find_counts();
         self.goto_next_match();
         self.status_label = "已替换 1 处".to_string();
@@ -1171,13 +1539,29 @@ impl WorkbenchView {
             return;
         }
         self.begin_doc_edit();
-        self.current_code_text = new_text;
+        self.sync_active_text(new_text);
         if self.is_ui_doc() {
             self.refresh_outline();
         }
+        self.apply_live_doc();
         self.find_pos = usize::MAX;
         self.refresh_find_counts();
         self.status_label = format!("已替换 {} 处", n);
+    }
+
+    // ===== M21·E3 命令面板（供按钮/全局快捷键与浮层回调共用）=====
+
+    /// 唤起/收起命令面板：打开时清空关键字并把动作行复位为全表。
+    fn set_command_visible(&mut self, vis: bool) {
+        self.command_visible = vis;
+        if vis {
+            self.command_query = String::new();
+            self.commands = all_commands();
+            self.command_query_hint = format!("共 {} 条命令", self.commands.len());
+            self.status_label = "命令面板：输入关键字过滤，回车执行首项，Esc 关闭".to_string();
+        } else {
+            self.status_label = "已关闭命令面板".to_string();
+        }
     }
 }
 
@@ -1224,6 +1608,18 @@ impl WorkbenchView {
         self.current_code_text = CODE_SAMPLE_RUST.to_string();
         self.current_code_lang = "rust".to_string();
         self.current_file_path = String::new();
+        // M21·E5：样例文档也自成一份槽（键为空串）——首帧即建，使其键入的撤销历史有归属、
+        // 不与真实文件的槽串栈（否则开第一个文件时会把样例前态当成该档的历史）。
+        self.doc_states.clear();
+        self.editor_tabs_sig.clear();
+        self.sync_active_text(self.current_code_text.clone());
+        // M21·E6：样例文档自成一份虚拟标签（路径空串 = welcome.rs）——编辑区首帧即有
+        // 标签条 + Code 内容，不再是空白编辑器；打开首个真实文件后它留在标签条左侧，
+        // 用户主动关掉全部标签后保持空白（那是明确意图，不自动回种）。
+        self.open_files.push(OpenFileItem::new(SAMPLE_TAB_TITLE, ""));
+        self.sync_editor_tabs();
+        // 首帧前把样例槽文本/光标回灌页内 Code（M21·E6：经 registry Splitter→Tab 穿透寻址）。
+        self.apply_live_doc();
         // D2 Include 引用图：未打开 `.ui` 文档时空提示。
         self.include_refs = Vec::new();
         self.include_ref_text = "打开 `.ui` 片段后，此处列出其 Include 引用关系（谁引用它 / 它引用谁）。".to_string();
@@ -1929,9 +2325,12 @@ impl WorkbenchView {
                 self.open_files.clear();
                 // M15·C2：副栏页随全量重注自然消失，存档同步清空。
                 self.split_opens.clear();
+                // M21·E5：文档态随标签同生共死——全部关闭即清空所有槽（重开同名文件回磁盘原态）。
+                self.doc_states.clear();
                 self.sync_editor_tabs();
                 self.current_file_path = String::new();
-                self.current_code_text = String::new();
+                // 经 `sync_active_text` 落槽（`doc_states` 已清空 → 重建一个空串键的空槽）。
+                self.sync_active_text(String::new());
                 self.current_code_lang = "plain".to_string();
                 self.status_label = format!("已关闭全部 {n} 个标签");
             }
@@ -1949,6 +2348,8 @@ impl WorkbenchView {
                 self.open_files = vec![kept.clone()];
                 // M15·C2：kept 取自主栏条带，副栏各页均属「其他」→ 一并关闭并清空存档。
                 self.split_opens.clear();
+                // M21·E5：只留 kept 那一份文档态，其余标签的文本/光标/撤销历史一并作废。
+                self.doc_states.retain(|s| s.path == kept.path);
                 self.sync_editor_tabs();
                 self.open_file(&kept.path);
                 self.status_label = format!("已关闭其他标签，仅保留 {}", kept.name);
@@ -1970,20 +2371,17 @@ impl WorkbenchView {
     /// 若不回写则以旧值覆盖用户刚敲入的字符；回写后二者一致，`Code::set_text` 对相同文本为 no-op，光标不受扰。
     /// > M15·B4 残余：编辑区 `Code` 已声明 `draggable` + `drop-target`，选区拖拽（框内移动/跨框复制）
     /// > 走的是同一 `insert_str → @input` 链路，故拖拽结果同样经本回调落进模型，无需额外接线。
+    /// M21·E5：撤销环与文本都落在**当前文档的槽**上（E2 的全局单栈改为每档一份），并顺手记下
+    /// 键入后的光标/滚动——此刻 live `Code` 必属当前文档页，故可安全 stash。
     #[callback]
     async fn on_code_input(&mut self, event: &Event) {
         let new_text = event.text();
-        // M21·E2：编辑前先把当前整文档态按时间合批记入撤销环（与 current_code_text 为不同字段，可同调用借用）。
         let now = Self::now_millis();
-        doc_edit_record(
-            &mut self.undo_stack,
-            &mut self.redo_stack,
-            &mut self.undo_last_ms,
-            now,
-            &self.current_code_text,
-            UNDO_BATCH_MS,
-        );
-        self.current_code_text = new_text;
+        let (path, lang) = self.active_doc_key();
+        // 编辑前态先按时间合批记入该文档的撤销环，再推进其文本（同档连续快输入并成一组）。
+        let synced = doc_apply_input(&mut self.doc_states, &path, &lang, now, &new_text);
+        self.current_code_text = synced;
+        self.stash_live_cursor();
         // `.ui` 双向联动：编辑器为权威源，输入即时重建大纲 / 属性表单。
         if self.is_ui_doc() {
             self.refresh_outline();
@@ -2055,7 +2453,8 @@ impl WorkbenchView {
         }
         let mut canvas = DesignCanvas::open(&self.current_code_text);
         if canvas.set_attr(&self.selected_path, &key, &value) {
-            self.current_code_text = canvas.save_text();
+            // M21·E5：设计器写回同样经 `sync_active_text` 落该文档槽（否则切走再切回会被旧槽文本覆盖）。
+            self.sync_active_text(canvas.save_text());
             self.status_label = format!("已设置 {} = {}", key, value);
             self.push_output(&format!("设计器：节点[{}] 设置 {} = {}", self.selected_path, key, value));
             self.refresh_outline();
@@ -2073,7 +2472,8 @@ impl WorkbenchView {
         }
         let mut canvas = DesignCanvas::open(&self.current_code_text);
         if canvas.remove_node(&self.selected_path) {
-            self.current_code_text = canvas.save_text();
+            // M21·E5：设计器删除节点经 `sync_active_text` 同落该文档槽，切走再切回不被旧槽覆盖。
+            self.sync_active_text(canvas.save_text());
             self.status_label = "已删除选中节点".to_string();
             self.push_output(&format!("设计器：删除节点[{}]", self.selected_path));
             self.selected_path = String::new();
@@ -2102,7 +2502,8 @@ impl WorkbenchView {
             return;
         }
         if canvas.move_child(from, to) {
-            self.current_code_text = canvas.save_text();
+            // M21·E5：拖拽重排的整文档写回同样落该文档槽（内存权威源）。
+            self.sync_active_text(canvas.save_text());
             self.status_label = format!("已重排大纲：位置 {} → {}", from, to);
             self.refresh_outline();
         } else {
@@ -2112,15 +2513,19 @@ impl WorkbenchView {
 
     // ===== M21·E1/E2 查找替换浮条与全局快捷键回调 =====
 
-    /// M21·E1/E2 全局快捷键（声明在 `main.ui` 顶层 VLayout）：Ctrl+F 开查找、Esc 关、
-    /// Ctrl+Z/Y 撤销重做（作用于当前 Code 文档）。其余按键忽略，避免打字时频繁命中。
+    /// M21·E1/E2/E3 全局快捷键（声明在 `main.ui` 顶层 VLayout）：Ctrl+F 开查找、Ctrl+K 开命令面板、
+    /// Esc 关（面板优先，其次查找）、Ctrl+Z/Y 撤销重做（作用于当前 Code 文档）。
+    /// 其余按键忽略，避免打字时频繁命中。
     #[callback]
     async fn on_global_key(&mut self, event: &Event) {
         let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
         match k.as_str() {
             "Ctrl+f" => self.set_find_visible(true),
+            "Ctrl+k" => self.set_command_visible(true),
             "Escape" => {
-                if self.find_visible {
+                if self.command_visible {
+                    self.set_command_visible(false);
+                } else if self.find_visible {
                     self.set_find_visible(false);
                 }
             }
@@ -2176,6 +2581,76 @@ impl WorkbenchView {
     #[callback]
     async fn find_close(&mut self) {
         self.set_find_visible(false);
+    }
+
+    // ===== M21·E3 命令面板浮层回调 =====
+
+    /// 顶栏「搜索命令…」按钮 / Ctrl+K：唤起命令面板（可见时再点=收起，与 Esc 同效）。
+    #[callback]
+    async fn open_command_palette(&mut self) {
+        let vis = !self.command_visible;
+        self.set_command_visible(vis);
+    }
+
+    /// 唤起/收起命令面板的显式收起入口（浮层「关闭」按钮）。
+    #[callback]
+    async fn close_command_palette(&mut self) {
+        self.set_command_visible(false);
+    }
+
+    /// 过滤关键字 Input `@input`：实时按 [`filter_commands`] 重排动作行（不绑 value，避免旧文本推回盖掉刚敲字符）。
+    #[callback]
+    async fn cb_command_query(&mut self, event: &Event) {
+        self.command_query = event.text();
+        self.commands = filter_commands(&all_commands(), &self.command_query);
+        self.command_query_hint = if self.commands.is_empty() {
+            "无匹配命令".to_string()
+        } else {
+            format!("共 {} 条命令", self.commands.len())
+        };
+    }
+
+    /// 回车执行「当前过滤结果首项」（无匹配则不动作），与点行等价。
+    #[callback]
+    async fn run_first_command(&mut self) {
+        let id = match self.commands.first() {
+            Some(c) => c.id.clone(),
+            None => {
+                self.status_label = "无匹配命令".to_string();
+                return;
+            }
+        };
+        self.dispatch_command(&id).await;
+    }
+
+    /// 点击某动作行执行：`key` 为 [`CommandItem::id`]（List `@click` 携 `#[key]` 回投）。
+    #[callback]
+    async fn run_command(&mut self, key: Value, _item_value: value::ItemValue<CommandItem>) {
+        let id = key.as_str().unwrap_or("").to_string();
+        if id.is_empty() {
+            return;
+        }
+        self.dispatch_command(&id).await;
+    }
+
+    /// 命令分发核心：按动作键复用既有回调（切模式 / 打开 / 保存 / 构建·运行·停止 / 查找），
+    /// 执行后收起面板。关闭先于执行，保证导航类动作（切视图）收起态不残留。
+    async fn dispatch_command(&mut self, id: &str) {
+        self.set_command_visible(false);
+        match id {
+            "mode_editor" => self.mode_editor().await,
+            "mode_designer" => self.mode_designer().await,
+            "mode_debug" => self.mode_debug().await,
+            "mode_wizard" => self.mode_wizard().await,
+            "go_home" => self.go_home().await,
+            "file_open_project" => self.on_menu_open().await,
+            "file_save" => self.on_menu_save().await,
+            "build" => self.on_build().await,
+            "run" => self.on_run().await,
+            "stop" => self.on_stop().await,
+            "find" => self.set_find_visible(true),
+            _ => self.status_label = format!("未知命令：{id}"),
+        }
     }
 }
 
@@ -2322,6 +2797,32 @@ mod tests {
         assert_eq!(n2, 2);
     }
 
+    /// M21·E3 门禁：命令面板过滤——空/纯空白 query 返回全表；命中 `name` 或 `id`（大小写不敏感、含子串）；
+    /// 无匹配返回空。钉的是「动作键分发不依赖展示文本」，与 UI 文案解耦。
+    #[test]
+    fn command_filter_matches_name_id_and_empty() {
+        let all = all_commands();
+        assert!(!all.is_empty(), "全表应至少含一项动作");
+        // 空 / 纯空白 → 全表（trim 后判空）
+        assert_eq!(filter_commands(&all, "").len(), all.len());
+        assert_eq!(filter_commands(&all, "   ").len(), all.len());
+        // 命中展示名子串（中文）
+        let build = filter_commands(&all, "构建");
+        assert!(build.iter().any(|c| c.id == "build"), "应按展示名命中「构建项目」：{build:?}");
+        // 命中动作键（大小写不敏感）
+        let by_id = filter_commands(&all, "MODE_DESIGNER");
+        assert!(by_id.iter().any(|c| c.id == "mode_designer"), "应按 id 大小写不敏感命中：{by_id:?}");
+        // 无匹配 → 空
+        assert!(filter_commands(&all, "zzz_不存在_zzz").is_empty());
+        // 每项都必须有非空 id（分发依据）与唯一 id（避免键冲突）
+        let mut ids: Vec<&str> = all.iter().map(|c| c.id.as_str()).collect();
+        assert!(ids.iter().all(|i| !i.is_empty()), "动作键不得为空");
+        ids.sort_unstable();
+        let before = ids.len();
+        ids.dedup();
+        assert_eq!(before, ids.len(), "动作键应全局唯一");
+    }
+
     /// M22·C2 门禁：工具箱与属性面板消扣 **catalog 第二来源**——应用侧注册的自定义 tag
     /// 既进工具箱（拖入即生成使用处节点），也让属性面板按其形参/属性名表出行（`param`）。
     ///
@@ -2403,5 +2904,90 @@ mod tests {
             global_api::check_ui_is_window_root("ui/detached_editor"),
             "ui/detached_editor 应已注册且为 Window 根（拆出为独立窗的前提）"
         );
+    }
+
+    /// M21·E5 核心门禁：**切走再切回，该文档的撤销栈完整保留**。
+    ///
+    /// 钉的是改造前的两处丢态根因——① `open_file` 每次重读磁盘覆盖内存文本；
+    /// ② 撤销栈是全局单栈，切标签后 A 的历史被 B 的编辑污染/耗尽。故：
+    /// - 切回时磁盘读取闭包以 `panic!` 哨兵代入：一旦实现退回「重读磁盘」立即失败；
+    /// - A 撤销耗尽必须返 `None`，绝不借 B 的历史；
+    /// - B 的历史与 A 互不干涉，各自逐级回退。
+    #[test]
+    fn e5_per_doc_undo_stack_survives_tab_switch() {
+        let mut states: Vec<DocState> = Vec::new();
+        // ① 首次打开 a.rs：无槽 → 读盘建槽（fresh）。
+        let ra = doc_resume(&mut states, "a.rs", "rust", || "A0".to_string());
+        assert!(ra.fresh, "首次打开应为读盘建槽");
+        assert_eq!(ra.text, "A0");
+        // ② 在 a 上两次跨批键入（间隔超合批窗）→ 撤销环累积两个编辑前态。
+        assert_eq!(doc_apply_input(&mut states, "a.rs", "rust", 1000, "A0x"), "A0x");
+        assert_eq!(doc_apply_input(&mut states, "a.rs", "rust", 5000, "A0xy"), "A0xy");
+        assert_eq!(doc_slot(&mut states, "a.rs", "rust").undo, vec!["A0".to_string(), "A0x".to_string()]);
+        // ③ 记下 a 的光标 / 滚动（对应 live Code 的 stash 时机）。
+        doc_stash(&mut states, "a.rs", "rust", "A0xy", Some((1, 4)), Some(120.0));
+        // ④ 切到 b.rs 并在其上编辑。
+        let rb = doc_resume(&mut states, "b.rs", "rust", || "B0".to_string());
+        assert!(rb.fresh && rb.text == "B0");
+        doc_apply_input(&mut states, "b.rs", "rust", 6000, "B1");
+        // ⑤ 切回 a.rs：磁盘闭包是 panic 哨兵 → 证明走的是内存态（未保存编辑不丢）。
+        let back = doc_resume(&mut states, "a.rs", "rust", || panic!("切回已开文档不得重读磁盘"));
+        assert!(!back.fresh, "切回已有槽的文档不应是首次建槽");
+        assert_eq!(back.text, "A0xy", "切回应保留未保存的内存文本");
+        assert_eq!(back.cursor, (1, 4), "切回应保留光标");
+        assert_eq!(back.scroll, 120.0, "切回应保留滚动");
+        // ⑥ a 的撤销栈完整：逐级回退到原态，再耗尽返 None（不吃 b 的历史）。
+        assert_eq!(doc_slot_undo(&mut states, "a.rs", "rust", "A0xy").unwrap(), "A0x");
+        assert_eq!(doc_slot_undo(&mut states, "a.rs", "rust", "A0x").unwrap(), "A0");
+        assert!(
+            doc_slot_undo(&mut states, "a.rs", "rust", "A0").is_none(),
+            "a 的历史耗尽必须返 None，不得借他档快照"
+        );
+        // ⑦ b 的栈独立：仍可撤销自己那一步（未被 a 的操作污染）。
+        assert_eq!(doc_slot_undo(&mut states, "b.rs", "rust", "B1").unwrap(), "B0");
+        assert!(doc_slot_undo(&mut states, "b.rs", "rust", "B0").is_none());
+        // ⑧ a 重做可回补一步。
+        assert_eq!(doc_slot_redo(&mut states, "a.rs", "rust", "A0").unwrap(), "A0x");
+        // 槽数 = 文档数（无重复建槽）。
+        assert_eq!(states.len(), 2, "每文档恰一份槽");
+    }
+
+    /// M21·E5 门禁：光标钳制防越界 + 关标签弃槽后重开按磁盘重建（不带旧历史）。
+    #[test]
+    fn e5_clamp_cursor_and_slot_lifecycle() {
+        // 列按该行字符数夹取、行按总行数夹取。
+        assert_eq!(clamp_cursor("abc\nde", 1, 9), (1, 2));
+        assert_eq!(clamp_cursor("abc\nde", 9, 9), (1, 2));
+        assert_eq!(clamp_cursor("abc", 0, 0), (0, 0));
+        // 关标签（`doc_states.retain` 同语义）后重开：读盘、零历史。
+        let mut states: Vec<DocState> = Vec::new();
+        doc_apply_input(&mut states, "c.rs", "rust", 1000, "dirty");
+        states.retain(|s| s.path != "c.rs");
+        assert!(states.is_empty(), "关标签即弃槽");
+        let re = doc_resume(&mut states, "c.rs", "rust", || "clean".to_string());
+        assert!(re.fresh, "重开应重新读盘建槽");
+        assert_eq!(re.text, "clean");
+        assert_eq!(re.cursor, (0, 0), "弃槽后不留旧光标态");
+        assert_eq!(doc_slot(&mut states, "c.rs", "rust").undo.len(), 0, "弃槽后不留旧历史");
+    }
+
+    /// M21·E5 门禁：标签集合签名只随「页集合及其序 / 分屏形态」变化——
+    /// 当前选中（`current_file_path`）**不进签名**，故单纯换标签时签名恒定 →
+    /// `sync_editor_tabs` 走短路只改选中索引、不重注、不毁页内 `Code` 实例；
+    /// 而增删标签、拖拽换页序、改分屏都必须变签名（须走全量重注）。
+    #[test]
+    fn e5_tabs_signature_tracks_page_set_and_splits() {
+        let a = OpenFileItem::new("a.rs", "/p/a.rs");
+        let b = OpenFileItem::new("b.rs", "/p/b.rs");
+        let files = vec![a.clone(), b.clone()];
+        let none: Vec<SplitOpen> = Vec::new();
+        assert_eq!(tabs_signature(&files, &none), tabs_signature(&files, &none), "同输入必同签名");
+        // 少一个标签 → 签名变。
+        assert_ne!(tabs_signature(&files, &none), tabs_signature(&[b.clone()], &none), "增删标签必须重注");
+        // 页序变化 → 签名变（`set_pages_from_data` 按序建页，页序即页集合的一部分）。
+        assert_ne!(tabs_signature(&files, &none), tabs_signature(&[b.clone(), a.clone()], &none), "换页序必须重注");
+        // 加分屏存档 → 签名变（副栏页集合变了）。
+        let split = vec![SplitOpen { path: "/p/b.rs".to_string(), zone: SplitZone::Right }];
+        assert_ne!(tabs_signature(&files, &none), tabs_signature(&files, &split), "分屏形态变化必须重注");
     }
 }
