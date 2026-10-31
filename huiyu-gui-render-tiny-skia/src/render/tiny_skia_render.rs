@@ -298,6 +298,10 @@ impl RasterProfile {
 
     /// 只累加分桶耗时（行带并行用）：不维护慢图元榜与极值——同一图元会在每条带被画一次，
     /// 上榜会把同一行重复 n 次，反而盖住真正该看的东西。
+    ///
+    /// 唯一调用点在 `rasterize_bands`，故与本 crate 其余并行专用函数同门控：未启用
+    /// `hy-par-raster` feature 时并行路径整体被 cfg 掉，此处一并消失，不留无调用者的孤儿。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn record_bucket(&mut self, shape: &Shape, us: f64) {
         match shape {
             Shape::Text(_) => {

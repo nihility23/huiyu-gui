@@ -3253,13 +3253,14 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   余下 B1/B2/B3 残余（拖出窗口成浮窗、Tree 改层级、拖出到 OS）与 C2 残余（拖到内容区四缘分屏打开，需编辑区容器化）待推（见 §6.11.5）；
   分层边界与扩展指南（钩子族全表 / 10 条不变式 / 新增组件的四步）见 §6.11.9；
   详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [拖拽与放置 dragDrop](huiyu-gui/documents/drag_drop.md)
-- **M16 · Splitter 容器化与多面板分隔（P2，进行中）**：Splitter 容纳真实子面板（现为硬编码
+- **M16 · Splitter 容器化与多面板分隔（P2，已全部交付并归档）**：Splitter 容纳真实子面板（现为硬编码
   背景矩形）、N 面板 N−1 条拖拽条与 px/比例双约束、拖拽 `@input`/抬起 `@change` 事件与
-  `ratio` 数据绑定、样式走主题派生；详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
-- **M17 · 应用层能力下沉（P2，进行中）**：把 designer/example 越界手写的通用件回收进框架——
-  `.ui` 无损 AST/序列化器与组件 catalog（并轨 M9 A1/A2/C1）、后台任务投递原语、DPI 清单烘焙、
-  语言/文件 IO 去重、adb/SDK 定位链、`Event::text()`、带 payload 的原地导航（后五项已交付）；
-  详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
+  `ratio` 数据绑定、样式走主题派生；详见
+  [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [RoadmapFinished · M16](huiyu-gui/roadmap/RoadmapFinished.md)
+- **M17 · 应用层能力下沉（P2，已全部交付并归档）**：把 designer/example 越界手写的通用件回收进框架——
+  `.ui` 无损 AST/序列化器与组件 catalog（并轨 M9 A1/A2/C1，L1/L2 于 2026-10-31）、后台任务投递原语、DPI 清单烘焙、
+  语言/文件 IO 去重、adb/SDK 定位链、`Event::text()`、带 payload 的原地导航（L1–L8 全部交付，里程碑关闭）；详见
+  [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [RoadmapFinished · M17](huiyu-gui/roadmap/RoadmapFinished.md)
 - **M18 · 常驻导航层扩展（P2，已全部交付并归档）**：§3.8 常驻导航层（Rail / Activity Bar）的三项扩展——
   多例并存（D1 多槽化 / D2 多边内缩 / D3 独立高亮）、角落停靠（E1 `LayerAnchor::Corner` / E2 resize 联动）、
   覆盖式 overlay（F1 命中优先通道 / F2 事件双轨共存 / F3 拦截-穿透粒度，2026-10-31）全部交付；
@@ -3280,11 +3281,17 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   **顺延下次**：R1 属性面板类型化（读 catalog 派生）、R2 增量刷新取代全量 rebuild、
   R3 布局容器可视承载（spacer/margin）、R4 设计期/预览期语义澄清，及 B4 复合命令（批量操作
   一次撤销）、跨视图/系统剪贴板、多选批量拖拽、对齐工具条垂直向四钮
-- **M21 · 编辑器界面对标 IntelliJ IDEA（P2，规划中）**：源码文本编辑面 E1–E11（查找替换条、
-  文档级撤销、命令面板、每标签独立编辑器实例、工具窗 Splitter 化等），与 M20 互补、本期未动工
+- **M21 · 编辑器界面对标 IntelliJ IDEA（P2，进行中）**：源码文本编辑面 E1–E11，与 M20 互补。
+  P0 速赢三项已交付并进常驻门禁（designer 94 全绿）：**E1 查找/替换条**（`Ctrl+F` 唤起 `FloatLayout` 浮条、
+  匹配/替换计数纯函数）、**E2 文档级撤销/重做**（`current_code_text` undo/redo 环按时间合批、`Ctrl+Z/Y`）、
+  **E3 命令面板**（`Ctrl+K` 唤起、`filter_commands` 纯函数过滤、`dispatch_command` 复用既有动作回调）。
+  **E4 工具窗停靠化**已交付（`main.ui` 主体改嵌套双 `Splitter`：横向分左栏/编辑区、纵向分编辑器/输出面板，
+  `collapsible` 条带折叠，替掉固定 240px 堆叠），GUI 手感依 M9 口径待实机确认。
+  待做 E5–E11（每标签独立编辑器实例、可导航面包屑、行列/dirty 状态栏、`Code` 能力增强等）
 - **M22 · 自定义组件双通道（P1，类 QML）**：A 通道 DSL 声明式（A0–A4+A6）与 B 通道 Rust 源码式
   （B0–B3+B5+B6 逐帧自绘钩子）均已闭环进常驻门禁，C1 catalog 第二来源、C3 文档与示例
-  （ScoreCard/Gauge/WaterRipple 三活样板实机取证）已交付；余 C2 设计器消费面与 B4①③ 两项待核实
+  （ScoreCard/Gauge/WaterRipple 三活样板实机取证）已交付；B4①③（组件自身 `@click` 回投 + 伪类 `:hover`/`:pressed`
+  重放，example 门禁⑪–⑬）已接通，余 A5/B4 整页实机走查与 C2 设计器消费面
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

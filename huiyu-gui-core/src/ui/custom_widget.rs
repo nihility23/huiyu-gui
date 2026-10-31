@@ -57,7 +57,7 @@ pub fn register_custom_widget(name: &str, factory: CustomWidgetFactory) -> bool 
     }
     if crate::ui::component_registry::is_builtin_tag(name) {
         tracing::warn!(
-            "M22·B1: '{}' 为内置组件 tag/别名，拒绝覆盖注册（D3 内置优先，不改任何 match 臂）",
+            "M22·B1: '{}' 为内置组件 tag/别名或保留结构标签（Menu/SplitterPanel 等父容器消费子标签），拒绝覆盖注册（D3 内置优先，不改任何 match 臂）",
             name
         );
         return false;

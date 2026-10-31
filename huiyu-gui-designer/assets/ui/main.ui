@@ -1,6 +1,6 @@
 # Huiyu Studio · 主编辑工作区（`ui/main`）—— 对齐原型屏①。
 # 由首页（ui/welcome）经 navigate_to_view_in_place 原地切换而来；on_create 消费待打开工程根、呈现左侧项目树。
-# 结构：品牌标题栏 → 菜单栏 → 主体两区（左项目树 | 中编辑器[已打开+Code+底部输出]）→ 状态栏。
+# 结构：品牌标题栏 → 菜单栏 → 主体三区（左项目树 | 中编辑器[已打开+Code+底部输出] | 右属性/大纲）→ 状态栏。
 # 配色对齐原型：bg #12141a / panel #1b1e26 / panel2 #22262f / panel3 #2a2f3a / border #2e3340 / accent #2f81f7。
 # 交互见 WorkbenchView（src/view/workbench.rs）。
 Window {
@@ -74,19 +74,26 @@ Window {
                 MenuItem { label: "关于 Huiyu-gui-designer" @click: "on_menu_about" }
             }
             }
-            Label { text: "搜索命令…    Ctrl+K" font-size: 12px color: #8b93a3 width: wrap_content height: wrap_content }
+            Button { text: "搜索命令…    Ctrl+K" width: wrap_content height: 24px font-size: 12px color: #8b93a3 background-color: #22262f border: 1px solid #3a4050 border-radius: 5px padding: 10px :hover { color: #4a94ff } @click: "open_command_palette" }
         }
 
-        # ===== 主体：左项目 | 中编辑器（左侧 48px 由框架常驻层让位）=====
-        HLayout {
+        # ===== 主体：左项目 | 中编辑器 | 右属性/大纲（M21·E4 停靠化 + E7 三面板化）=====
+        # 左侧 48px 由框架常驻层让位；三面板边界比例由 boundaries 声明（左 24% / 中至 80% / 右 20%）。
+        # 每条分隔条带两侧折叠箭头：条带 Next 箭头可一键收起右栏属性/大纲（压到 0 宽隐藏），再点恢复。
+        Splitter {
             width: match_parent
             height: 0
             weight: 1
-            space: 0
+            direction: horizontal
+            collapsible: true
+            boundaries: "0.24,0.80"
+            bar-color: #3a4050
+            background-color: #12141a
 
             # ---- 左：项目树（过滤 + 路径 + 打开 + Tree + 属性/大纲）----
+            SplitterPanel { min-width: 160px
             VLayout {
-                width: 240px
+                width: match_parent
                 height: match_parent
                 space: 8px
                 padding: 10px
@@ -113,9 +120,162 @@ Window {
                     }
                 }
                 Label { text: {{side_hint}} font-size: 11px color: #5c6472 width: match_parent height: wrap_content multiline: true }
+            }
+            }
+
+            # ---- 中：编辑器（面包屑 + [已打开 | Code] + 底部输出）----
+            SplitterPanel { min-width: 320px
+            VLayout {
+                width: match_parent
+                height: match_parent
+                space: 0
+                background-color: #12141a
+
+                # 面包屑
+                HLayout { width: match_parent height: 28px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: #1b1e26
+                    Label { text: {{current_file_path}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
+                    Label { text: {{current_code_lang}} font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }
+                }
+
+                # M21·E4：编辑区与底部输出用纵向 Splitter 包裹，可拖分隔条改高度 + 条带箭头折叠/恢复。
+                Splitter {
+                    width: match_parent
+                    height: 0
+                    weight: 1
+                    direction: vertical
+                    collapsible: true
+                    ratio: 0.7
+                    min-ratio: 0.3
+                    max-ratio: 0.85
+                    bar-color: #3a4050
+                    background-color: #12141a
+                # 顶部可关闭标签条 + 编辑区容器：标签页随 open_files 动态注入、可关闭；整树重建后由框架动态页回注不丢。
+                # 标签项由 WorkbenchView::sync_editor_tabs 命令式填充（type_key="code" 引用下方命名模板）。
+                # M15·C2：editor_tabs 由「纯标签带(34px) + 带外共享 Code」改为**拥有内容区的容器 Tab**——
+                # Code 落进 TabTemplate，每个标签页自带内容区实例，四缘分屏（drag_split_intent）据此可达。
+                SplitterPanel { min-height: 120px
+                Tab {
+                    id: "editor_tabs"
+                    width: match_parent
+                    height: match_parent
+                    tab-height: 34
+                    tab-style: "line"
+                    closable: true
+                    background-color: #1b1e26
+                    # M15·C2：项目树文件行拖到本标签（标签带/内容区） → 打开该文件（新标签并切到它）。
+                    drop-target: true
+                    @drop: "on_project_drop"
+                    @change: "on_tab_change"
+                    @close: "on_tab_close"
+                    # 标签条右键：命中某标签 → 弹「关闭当前/其他/所有」菜单（回调内 strip_index_at 反查索引）。
+                    @contextmenu: "on_tab_context"
+                    # 命名内容模板：Code 独占标签带以下的剩余高度（页内容矩形由框架按 Tab 内容区铺设）。
+                    # id "editor_code"：供 workbench 经 global_api::with_widget_by_id::<Code> 穿透 Tab 命中
+                    # 当前页实例（查找跳转视觉高亮+滚动）；文本/语言绑定经 set_widget_attr Tab 兜底穿透回写。
+                    TabTemplate {
+                        name: "code"
+                        Code {
+                            id: "editor_code"
+                            width: match_parent
+                            height: match_parent
+                            language: {{current_code_lang}}
+                            text: {{current_code_text}}
+                            font-size: 14px
+                            tab-size: 4
+                            show-line-numbers: true
+                            readonly: false
+                            # M15·B4 残余：编辑区接入文字选区拖拽（框内拖=移动；跨框拖到别的 draggable 框=复制），
+                            # 拖完由 `insert_str → @input` 回写 `current_code_text`，与逐键输入同一条链路。
+                            draggable: true
+                            drop-target: true
+                            background-color: #1b1e26
+                            @input: "on_code_input"
+                        }
+                    }
+                }
+                }
+
+                # 底部输出面板
+                SplitterPanel { min-height: 100px
+                VLayout {
+                    width: match_parent
+                    height: match_parent
+                    space: 6px
+                    padding: 8px
+                    background-color: #1b1e26
+                    # 输出面板四页签（对齐原型 outTabs）：点击切换正文，各页签内容互不覆盖；
+                    # 「编译输出」为实时累加区（push_output / 流水线日志），其余三页为模拟数据。
+                    HLayout { width: match_parent height: 26px space: 6px padding-left: 6px v-align: center
+                        Button { text: {{out_tab_issues_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_issues_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_issues" }
+                        Button { text: {{out_tab_build_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_build_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_build" }
+                        Button { text: {{out_tab_app_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_app_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_app" }
+                        Button { text: {{out_tab_console_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_console_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_console" }
+                        Label { text: "" width: 0 height: wrap_content weight: 1 }
+                        Label { text: {{out_tab_hint}} font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }
+                    }
+                    # F3 一键打包→安装→启动：工具条（阶段状态 + crate/包名/方向输入 + 三个动作）。
+                    # 动作同时绑定顶部「构建」菜单 Ctrl+B/R/S；流水线后台跑，逐行日志经帧 tick 回投下方面板。
+                    HLayout { width: match_parent height: 30px space: 6px padding-left: 6px v-align: center
+                        Label { text: {{pipeline_status}} font-size: 11.5px color: #4a94ff width: 150px height: wrap_content }
+                        Input { placeholder: "crate（默认 huiyu-gui-example）" width: 170px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_crate_pkg" }
+                        Input { placeholder: "包名 applicationId" width: 170px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_pkg" }
+                        Input { placeholder: "方向(留空/landscape/portrait)" width: 150px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_orientation" }
+                        Label { text: "" width: 0 height: wrap_content weight: 1 }
+                        Button { text: "打包→安装→启动" width: 120px height: 26px font-size: 11px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "on_build" }
+                        Button { text: "安装→启动" width: 86px height: 26px font-size: 11px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "on_run" }
+                        Button { text: "停止" width: 54px height: 26px font-size: 11px color: #ffffff background-color: #b8354a border-width: 0 border-radius: 6px :hover { background-color: #d0475c } @click: "on_stop" }
+                        Label { text: "|" font-size: 12px color: #3a4050 width: wrap_content height: wrap_content }
+                        Button { text: "截屏" width: 54px height: 26px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 6px :hover { background-color: #3a4050 } @click: "on_shot_refresh" }
+                        Button { text: {{shot_poll_text}} width: 62px height: 26px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 6px :hover { background-color: #3a4050 } @click: "on_toggle_shot_poll" }
+                    }
+                    # 下区：左「编译输出」滚动 + 右「设备截屏」缩显（F4）。
+                    HLayout {
+                        width: match_parent
+                        height: 0
+                        weight: 1
+                        space: 8px
+                        ScrollView {
+                            width: 0
+                            height: match_parent
+                            weight: 1
+                            background-color: #12141a border-radius: 6px padding: 8px
+                            VLayout { width: match_parent height: wrap_content space: 0
+                                # 正文色随页签切换（诊断/构建/运行/调试各配一色），原型同页签分色
+                                Label { text: {{output_text}} font-size: 12px color: {{output_color}} width: match_parent height: wrap_content multiline: true }
+                            }
+                        }
+                        VLayout {
+                            width: 220px
+                            height: match_parent
+                            space: 4px
+                            background-color: #12141a border-radius: 6px padding: 6px
+                            Image { src: {{screenshot_path}} fit: contain width: match_parent height: 0 weight: 1 background-color: #0d0f14 border-radius: 4px }
+                            Label { text: {{shot_hint}} font-size: 10.5px color: #5c6472 width: match_parent height: wrap_content multiline: true }
+                        }
+                    }
+                }
+                }
+                }
+                # 心跳帧（常驻中列）：驱动设备轮询 / logcat / task 结果取回。
+                FrameAnimation {
+                    running: true
+                    @triggered: "on_frame_tick"
+                }
+            }
+            }
+
+            # ---- 右：属性 / 大纲（M21·E7：从左栏拆出为独立停靠栏）----
+            # 不声明 min-width：折叠时第二条的 Next 箭头把本栏压到 0 宽（完全隐藏），再点箭头恢复。
+            SplitterPanel {
+            VLayout {
+                width: match_parent
+                height: match_parent
+                space: 8px
+                padding: 10px
+                background-color: #1b1e26
                 HLayout { width: match_parent height: 24px space: 6px v-align: center padding-left: 6px background-color: #22262f border-radius: 3px
                     Label { text: "属性 / 大纲" font-size: 12px color: #c8c8cf width: 0 height: wrap_content weight: 1 }
-                    # 仅重算左栏「大纲 / 属性」——预览面板已移除，本视图的 refresh_preview 亦只做这件事。
+                    # 仅重算本栏「大纲 / 属性」——预览面板已移除，本视图的 refresh_preview 亦只做这件事。
                     Button { text: "刷新" width: 44px height: 20px font-size: 11px color: #c9cfd9 background-color: #2a2f3a border-width: 0 border-radius: 4px :hover { color: #4a94ff } @click: "refresh_preview" }
                 }
                 # 大纲：当前打开 `.ui` 的组件树（据文件文本经 CST 即时展平）；点行选中后编辑其属性。
@@ -174,129 +334,6 @@ Window {
                     }
                 }
             }
-
-            # ---- 中：编辑器（面包屑 + [已打开 | Code] + 底部输出）----
-            VLayout {
-                width: 0
-                height: match_parent
-                weight: 1
-                space: 0
-                background-color: #12141a
-
-                # 面包屑
-                HLayout { width: match_parent height: 28px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: #1b1e26
-                    Label { text: {{current_file_path}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
-                    Label { text: {{current_code_lang}} font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }
-                }
-
-                # 顶部可关闭标签条 + 编辑区容器：标签页随 open_files 动态注入、可关闭；整树重建后由框架动态页回注不丢。
-                # 标签项由 WorkbenchView::sync_editor_tabs 命令式填充（type_key="code" 引用下方命名模板）。
-                # M15·C2：editor_tabs 由「纯标签带(34px) + 带外共享 Code」改为**拥有内容区的容器 Tab**——
-                # Code 落进 TabTemplate，每个标签页自带内容区实例，四缘分屏（drag_split_intent）据此可达。
-                Tab {
-                    id: "editor_tabs"
-                    width: match_parent
-                    height: 0
-                    weight: 1
-                    tab-height: 34
-                    tab-style: "line"
-                    closable: true
-                    background-color: #1b1e26
-                    # M15·C2：项目树文件行拖到本标签（标签带/内容区） → 打开该文件（新标签并切到它）。
-                    drop-target: true
-                    @drop: "on_project_drop"
-                    @change: "on_tab_change"
-                    @close: "on_tab_close"
-                    # 标签条右键：命中某标签 → 弹「关闭当前/其他/所有」菜单（回调内 strip_index_at 反查索引）。
-                    @contextmenu: "on_tab_context"
-                    # 命名内容模板：Code 独占标签带以下的剩余高度（页内容矩形由框架按 Tab 内容区铺设）。
-                    # id "editor_code"：供 workbench 经 global_api::with_widget_by_id::<Code> 穿透 Tab 命中
-                    # 当前页实例（查找跳转视觉高亮+滚动）；文本/语言绑定经 set_widget_attr Tab 兜底穿透回写。
-                    TabTemplate {
-                        name: "code"
-                        Code {
-                            id: "editor_code"
-                            width: match_parent
-                            height: match_parent
-                            language: {{current_code_lang}}
-                            text: {{current_code_text}}
-                            font-size: 14px
-                            tab-size: 4
-                            show-line-numbers: true
-                            readonly: false
-                            # M15·B4 残余：编辑区接入文字选区拖拽（框内拖=移动；跨框拖到别的 draggable 框=复制），
-                            # 拖完由 `insert_str → @input` 回写 `current_code_text`，与逐键输入同一条链路。
-                            draggable: true
-                            drop-target: true
-                            background-color: #1b1e26
-                            @input: "on_code_input"
-                        }
-                    }
-                }
-
-                # 底部输出面板
-                VLayout {
-                    width: match_parent
-                    height: 240px
-                    space: 6px
-                    padding: 8px
-                    background-color: #1b1e26
-                    # 输出面板四页签（对齐原型 outTabs）：点击切换正文，各页签内容互不覆盖；
-                    # 「编译输出」为实时累加区（push_output / 流水线日志），其余三页为模拟数据。
-                    HLayout { width: match_parent height: 26px space: 6px padding-left: 6px v-align: center
-                        Button { text: {{out_tab_issues_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_issues_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_issues" }
-                        Button { text: {{out_tab_build_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_build_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_build" }
-                        Button { text: {{out_tab_app_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_app_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_app" }
-                        Button { text: {{out_tab_console_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_console_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_console" }
-                        Label { text: "" width: 0 height: wrap_content weight: 1 }
-                        Label { text: {{out_tab_hint}} font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }
-                    }
-                    # F3 一键打包→安装→启动：工具条（阶段状态 + crate/包名/方向输入 + 三个动作）。
-                    # 动作同时绑定顶部「构建」菜单 Ctrl+B/R/S；流水线后台跑，逐行日志经帧 tick 回投下方面板。
-                    HLayout { width: match_parent height: 30px space: 6px padding-left: 6px v-align: center
-                        Label { text: {{pipeline_status}} font-size: 11.5px color: #4a94ff width: 150px height: wrap_content }
-                        Input { placeholder: "crate（默认 huiyu-gui-example）" width: 170px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_crate_pkg" }
-                        Input { placeholder: "包名 applicationId" width: 170px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_pkg" }
-                        Input { placeholder: "方向(留空/landscape/portrait)" width: 150px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_orientation" }
-                        Label { text: "" width: 0 height: wrap_content weight: 1 }
-                        Button { text: "打包→安装→启动" width: 120px height: 26px font-size: 11px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "on_build" }
-                        Button { text: "安装→启动" width: 86px height: 26px font-size: 11px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "on_run" }
-                        Button { text: "停止" width: 54px height: 26px font-size: 11px color: #ffffff background-color: #b8354a border-width: 0 border-radius: 6px :hover { background-color: #d0475c } @click: "on_stop" }
-                        Label { text: "|" font-size: 12px color: #3a4050 width: wrap_content height: wrap_content }
-                        Button { text: "截屏" width: 54px height: 26px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 6px :hover { background-color: #3a4050 } @click: "on_shot_refresh" }
-                        Button { text: {{shot_poll_text}} width: 62px height: 26px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 6px :hover { background-color: #3a4050 } @click: "on_toggle_shot_poll" }
-                    }
-                    # 下区：左「编译输出」滚动 + 右「设备截屏」缩显（F4）。
-                    HLayout {
-                        width: match_parent
-                        height: 0
-                        weight: 1
-                        space: 8px
-                        ScrollView {
-                            width: 0
-                            height: match_parent
-                            weight: 1
-                            background-color: #12141a border-radius: 6px padding: 8px
-                            VLayout { width: match_parent height: wrap_content space: 0
-                                # 正文色随页签切换（诊断/构建/运行/调试各配一色），原型同页签分色
-                                Label { text: {{output_text}} font-size: 12px color: {{output_color}} width: match_parent height: wrap_content multiline: true }
-                            }
-                        }
-                        VLayout {
-                            width: 220px
-                            height: match_parent
-                            space: 4px
-                            background-color: #12141a border-radius: 6px padding: 6px
-                            Image { src: {{screenshot_path}} fit: contain width: match_parent height: 0 weight: 1 background-color: #0d0f14 border-radius: 4px }
-                            Label { text: {{shot_hint}} font-size: 10.5px color: #5c6472 width: match_parent height: wrap_content multiline: true }
-                        }
-                    }
-                }
-                # 心跳帧（常驻中列）：驱动设备轮询 / logcat / task 结果取回。
-                FrameAnimation {
-                    running: true
-                    @triggered: "on_frame_tick"
-                }
             }
         }
 
@@ -353,6 +390,49 @@ Window {
                 Button { text: "替换" width: 64px height: 28px font-size: 11px color: #ffffff background-color: #2f81f7 border-width: 0 border-radius: 5px :hover { background-color: #4a94ff } @click: "find_replace" }
                 Button { text: "全部" width: 64px height: 28px font-size: 11px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 5px :hover { background-color: #38bf8d } @click: "find_replace_all" }
                 Button { text: "关闭" width: 56px height: 28px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "find_close" }
+            }
+        }
+    }
+
+    # ===== 命令面板浮层（M21·E3）：Window 根部常驻 Overlay，`visible: {{command_visible}}` 声明式显隐 =====
+    # 顶栏「搜索命令…」按钮 / Ctrl+K 唤起；输入关键字实时过滤动作行，点行或回车执行首项，Esc 收起。
+    # 子件一律定宽定高（FloatLayout 内 weight 子件不参与主轴分配）；浮层内只放 Label/Input/List/Button。
+    FloatLayout {
+        name: "fl_command"
+        x: 360px
+        y: 120px
+        width: 560px
+        height: 360px
+        min-width: 420px
+        min-height: 240px
+        visible: {{command_visible}}
+        background-color: #22262f
+        border-color: #33333a
+        border-width: 1px
+        border-radius: 8px
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 6px
+            padding: 10px
+            Label { text: "命令面板（Ctrl+K 打开 · 回车执行首项 · Esc 关闭）" width: match_parent height: 20px font-size: 11.5px color: #4a94ff }
+            Input { placeholder: "输入命令关键字过滤…" width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @input: "cb_command_query" @confirm: "run_first_command" }
+            List {
+                id: "command_list"
+                width: match_parent
+                height: 240px
+                item-height: 34px
+                data: {{commands}}
+                @click: "run_command"
+                ListItemLayout {
+                    HLayout { width: match_parent height: 34px space: 4px padding-left: 8px v-align: center
+                        Label { text: $name width: match_parent height: match_parent v-align: center font-size: 12px color: #c9cfd9 }
+                    }
+                }
+            }
+            HLayout { width: match_parent height: 28px space: 6px v-align: center
+                Label { text: {{command_query_hint}} font-size: 10.5px color: #5c6472 width: 470px height: wrap_content }
+                Button { text: "关闭" width: 56px height: 26px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "close_command_palette" }
             }
         }
     }
