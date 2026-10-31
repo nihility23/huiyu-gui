@@ -9,7 +9,9 @@
 //!   （M18·D1 多例化：`set_spec` 可登记多条，各自独立构建、跨导航均不销毁）；
 //! - 主内容视图布局自动内缩让位（[`inset_layouts`]）；
 //! - 渲染与鼠标事件同时走「内容层 + 常驻层」，靠两层 widget 矩形在停靠轴上严格不相交
-//!   做绝对坐标双发路由（无需坐标换算、不会双触发）。
+//!   做绝对坐标双发路由（无需坐标换算、不会双触发）——此不变式仅适用于**贴边/角落**锚
+//!   （[`LayerAnchor::Edge`]/[`LayerAnchor::Corner`]）；M18·C 组覆盖式（[`LayerAnchor::Overlay`]）
+//!   与内容矩形**允许重叠**，改走「命中优先」独占派发（[`LayerEventStrategy`] 按实例声明分派，F2 双轨）。
 //!
 //! 停靠侧 `Left/Right/Top/Bottom` 均已接通「内容内缩 + 常驻层落位」布局；designer 当前仅用 `Left`
 //! （其余方位需配套朝向的 rail `.ui`：`Top/Bottom` 横条宜用 `HLayout` 且 `width: match_parent`）。
@@ -102,17 +104,44 @@ pub enum Corner {
 }
 
 /// 常驻层停靠锚：既可是**四边通长条带**（[`LayerAnchor::Edge`]，内缩整个内容区一边），
-/// 也可是**占用型角落块**（[`LayerAnchor::Corner`]，占据某角 `w × h` 矩形、内容沿其所触两边让位）。
+/// 也可是**占用型角落块**（[`LayerAnchor::Corner`]，占据某角 `w × h` 矩形、内容沿其所触两边让位），
+/// 还可是**覆盖式自由矩形**（[`LayerAnchor::Overlay`]，悬浮于内容之上、内容不让位，事件走命中优先）。
 ///
 /// M18·E1：`Dock` 四边枚举保持不变、零改动地包进 `Edge`，`Corner` 为新增形态，避免把 `Dock`
 /// 撑成巨石枚举。**内部自由矩形**（不在边/角、悬浮于内容之中）无法用「单一矩形内容区」表达，
-/// 只能走覆盖式（overlay，见 C 组），故不在此列。
+/// M18·C 组以 `Overlay` 形态落地：不再要求与内容不相交，事件去冲突改由命中优先独占派发保证。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LayerAnchor {
     /// 四边通长条带（沿用 [`Dock`] 语义：沿单一停靠轴扣一条带）。
     Edge(Dock),
     /// 占用型角落：贴 `corner` 放置 `w × h` 矩形，内容在其所触的两边各让位（过预留以保单一矩形不相交）。
     Corner { corner: Corner, w: f32, h: f32 },
+    /// 覆盖式自由矩形（M18·C 组）：贴 `(x, y)` 放置 `w × h`、悬浮于内容之上，**内容不让位**；
+    /// `w`/`h` 传 `f32::INFINITY` 表示沿该轴拉伸到窗口边（如全宽顶条 = `Overlay{x:0., y:0., w:f32::INFINITY, h:32., ..}`）。
+    /// 事件去冲突不走「矩形不相交」前提，而由 [`LayerPass`] 决定命中优先拦截或装饰穿透。
+    Overlay { x: f32, y: f32, w: f32, h: f32, pass: LayerPass },
+}
+
+/// M18·F3 覆盖层命中粒度：覆盖层是否吃鼠标（与 §2.3 Mask/scrim 的拦截-穿透语义对齐）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerPass {
+    /// 拦截：矩形范围内的按下/悬停/滚轮归本层（命中优先独占派发），被覆盖内容不收到事件。
+    Blocking,
+    /// 仅装饰穿透：本层不吃任何鼠标事件（事件落到被覆盖内容），只参与 overlay 绘制序叠加。
+    Passthrough,
+}
+
+/// M18·F2 常驻层事件策略（双轨）：每个实例按其锚声明形态决定去冲突路由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerEventStrategy {
+    /// 不相交双发（[`LayerAnchor::Edge`]/[`LayerAnchor::Corner`]）：与内容矩形严格不相交，
+    /// 绝对坐标向两层同时派发、仅命中层产事件（既有链路，零回归）。
+    DualFire,
+    /// 覆盖命中优先（[`LayerAnchor::Overlay`] + [`LayerPass::Blocking`]）：命中点落在本层矩形时
+    /// **只**派发本层，内容层与其它层一律跳过（矩形可与内容重叠，不依赖不相交前提）。
+    Exclusive,
+    /// 装饰穿透（[`LayerAnchor::Overlay`] + [`LayerPass::Passthrough`]）：本层不吃鼠标，不参与事件派发。
+    Ignored,
 }
 
 impl LayerAnchor {
@@ -121,11 +150,11 @@ impl LayerAnchor {
         LayerAnchor::Edge(dock)
     }
 
-    /// 取四边条带形态的 `Dock`（角落块返回 None）。
+    /// 取四边条带形态的 `Dock`（角落块 / 覆盖块返回 None）。
     pub fn as_dock(&self) -> Option<Dock> {
         match self {
             LayerAnchor::Edge(d) => Some(*d),
-            LayerAnchor::Corner { .. } => None,
+            LayerAnchor::Corner { .. } | LayerAnchor::Overlay { .. } => None,
         }
     }
 
@@ -134,9 +163,24 @@ impl LayerAnchor {
         matches!(self, LayerAnchor::Edge(_))
     }
 
-    /// M15·C3 该锚沿「停靠轴」的厚度：四边条带 = 条带厚度；角落块按询问轴取其所触的宽或高。
-    ///
-    /// 用于换边停靠时保住视觉尺寸：左右停靠取宽、上下停靠取高，避免角落块换边后厚度跳变。
+    /// 是否覆盖式锚（M18·C 组：与内容矩形允许重叠、内容不让位）。
+    pub fn is_overlay(&self) -> bool {
+        matches!(self, LayerAnchor::Overlay { .. })
+    }
+
+    /// 覆盖式锚的便捷构造（默认**拦截**鼠标；需装饰穿透用 [`LayerAnchor::overlay_pass`]）。
+    pub fn overlay(x: f32, y: f32, w: f32, h: f32) -> Self {
+        LayerAnchor::overlay_pass(x, y, w, h, LayerPass::Blocking)
+    }
+
+    /// 覆盖式锚 + 指定命中粒度的便捷构造。
+    pub fn overlay_pass(x: f32, y: f32, w: f32, h: f32, pass: LayerPass) -> Self {
+        LayerAnchor::Overlay { x, y, w, h, pass }
+    }
+
+    /// M15·C3 该锚沿「停靠轴」的厚度：四边条带 = 条带厚度；角落块按询问轴取其所触的宽或高；
+    /// 覆盖块同理取其该轴尺寸（供把手「拖标题换边」把覆盖层改泊为边带时保住视觉宽度），
+    /// 拉伸声明（`INFINITY`）无具体厚度、回退 [`MIN_STRIP`]，由 [`apply_layer_drag`] 按窗口尺寸夹住。
     pub fn strip_on(&self, horizontal: bool) -> f32 {
         match self {
             LayerAnchor::Edge(dock) => dock.strip(),
@@ -145,6 +189,14 @@ impl LayerAnchor {
                     *w
                 } else {
                     *h
+                }
+            }
+            LayerAnchor::Overlay { w, h, .. } => {
+                let v = if horizontal { *w } else { *h };
+                if v.is_finite() {
+                    v
+                } else {
+                    MIN_STRIP
                 }
             }
         }
@@ -418,6 +470,9 @@ pub fn content_area(anchors: &[LayerAnchor], win_w: f32, win_h: f32) -> (f32, f3
                 Corner::BottomLeft => { cl = cl.max(*w); cb = cb.max(*h); }
                 Corner::BottomRight => { cr = cr.max(*w); cb = cb.max(*h); }
             },
+            // M18·F1 覆盖式：悬浮于内容之上、内容**不让位**（贡献恒 0）——事件互斥由
+            // 命中优先独占派发（[`blocking_overlay_hit`]）而非矩形不相交保证，与贴边/角落锚自洽共存。
+            LayerAnchor::Overlay { .. } => {}
         }
     }
     let dx = l + cl;
@@ -462,6 +517,23 @@ pub fn resolved_rect(target: &LayerAnchor, all: &[LayerAnchor], win_w: f32, win_
             };
             (x, y, cw.max(1.0), ch.max(1.0))
         }
+        // M18·F1 覆盖式矩形：无需避让他锚（可与边带/角落/内容矩形重叠），仅夹到窗口内；
+        // 拉伸声明（w/h 为 INFINITY）= 沿该轴铺满剩余窗口。`all` 对其无影响。
+        LayerAnchor::Overlay { x, y, w, h, .. } => {
+            let ax = x.max(0.0).min(win_w);
+            let ay = y.max(0.0).min(win_h);
+            let aw = if w.is_infinite() {
+                (win_w - ax).max(1.0)
+            } else {
+                (*w).max(1.0).min((win_w - ax).max(1.0))
+            };
+            let ah = if h.is_infinite() {
+                (win_h - ay).max(1.0)
+            } else {
+                (*h).max(1.0).min((win_h - ay).max(1.0))
+            };
+            (ax, ay, aw, ah)
+        }
     }
 }
 
@@ -469,6 +541,52 @@ pub fn resolved_rect(target: &LayerAnchor, all: &[LayerAnchor], win_w: f32, win_
 pub fn resolved_rail_rect(target: &Dock, all: &[Dock], win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
     let anchors: Vec<LayerAnchor> = all.iter().map(|d| LayerAnchor::Edge(*d)).collect();
     resolved_rect(&LayerAnchor::Edge(*target), &anchors, win_w, win_h)
+}
+
+// ===================== M18·C 组 覆盖式（overlay）：双轨事件策略 =====================
+
+/// 按锚声明形态解析事件策略（F2 双轨的分派准绳）：贴边/角落 → 不相交双发；
+/// 覆盖+拦截 → 命中优先独占；覆盖+穿透 → 不吃鼠标。
+pub fn strategy_of(anchor: &LayerAnchor) -> LayerEventStrategy {
+    match anchor {
+        LayerAnchor::Edge(_) | LayerAnchor::Corner { .. } => LayerEventStrategy::DualFire,
+        LayerAnchor::Overlay { pass, .. } => match pass {
+            LayerPass::Blocking => LayerEventStrategy::Exclusive,
+            LayerPass::Passthrough => LayerEventStrategy::Ignored,
+        },
+    }
+}
+
+/// 命中检测（F1 命中优先）：点 `(x, y)` 落在哪条**拦截型覆盖层**的当前矩形内。
+///
+/// 从后往前遍历（后构建的叠绘在上层，与 `WidgetRegistry::overlay_hit_test`
+/// 「后注册在上层」同向），命中即返回该层 view_id——调用方据此**独占**派发，内容层与其它层
+/// 一律跳过；穿透型覆盖层不参与命中（装饰只叠加、鼠标归内容，F3）。矩形按 [`resolved_rect`]
+/// 现算（与叠绘几何同源），无需额外缓存落位矩形。
+pub fn blocking_overlay_hit(x: f32, y: f32, win_w: f32, win_h: f32) -> Option<ViewId> {
+    let layers = PERSISTENT.read().unwrap();
+    for l in layers.iter().rev() {
+        if let LayerAnchor::Overlay { pass: LayerPass::Blocking, .. } = l.anchor {
+            let (rx, ry, rw, rh) = resolved_rect(&l.anchor, &[], win_w, win_h);
+            if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                return Some(l.view_id);
+            }
+        }
+    }
+    None
+}
+
+/// 双发轮询的收件层集合（F2/F3）：全部已构建常驻层中剔除**装饰穿透型**覆盖层——
+/// 拦截型覆盖层未命中时与其它层同样接受绝对坐标双发（点在其矩形外必不命中，无害）；
+/// 穿透型则永不接收事件。贴边/角落锚全部保留（零回归）。
+pub fn event_recipient_ids() -> Vec<ViewId> {
+    PERSISTENT
+        .read()
+        .unwrap()
+        .iter()
+        .filter(|l| strategy_of(&l.anchor) != LayerEventStrategy::Ignored)
+        .map(|l| l.view_id)
+        .collect()
 }
 
 /// 停靠侧（用于按边归类条带厚度、M15·C3 换边判定）。
@@ -557,7 +675,13 @@ pub fn apply_layer_drag(req: &LayerDragRequest, win_w: f32, win_h: f32) -> bool 
     match req.mode {
         LayerHandleMode::Move => {
             let side = side_at((req.x, req.y), win_w, win_h);
-            let strip = current.strip_on(side.is_horizontal());
+            let horizontal = side.is_horizontal();
+            // 覆盖层改泊为边带时 strip_on 给出其该轴尺寸（可能远大于合理条带）：按停靠轴窗口
+            // 尺寸夹到 [MIN_STRIP, 轴长−MIN_STRIP]，既有边带/角落锚的厚度本就在区间内、不受影响。
+            let axis = if horizontal { win_w } else { win_h };
+            let strip = current
+                .strip_on(horizontal)
+                .clamp(MIN_STRIP, (axis - MIN_STRIP).max(MIN_STRIP));
             let target = LayerAnchor::Edge(side.with_strip(strip));
             if target == current {
                 return false;
@@ -819,6 +943,112 @@ mod tests {
         // 未知层 → false
         let ghost = LayerDragRequest { ui_name: "ui/c3-ghost".to_string(), mode: LayerHandleMode::Move, x: 10.0, y: 10.0 };
         assert!(!apply_layer_drag(&ghost, w, h));
+    }
+
+    // ===== M18·C 组 覆盖式（overlay）F1/F2/F3 =====
+
+    #[test]
+    fn content_area_ignores_overlay_anchors() {
+        // F1：覆盖层不让位——纯覆盖时内容铺满整窗；与贴边锚并存时内缩只由边带贡献。
+        let ov = LayerAnchor::overlay(0.0, 0.0, f32::INFINITY, 32.0);
+        assert_eq!(content_area(&[ov], 800.0, 600.0), (0.0, 0.0, 800.0, 600.0));
+        let anchors = [LayerAnchor::edge(Dock::Left(48.0)), ov];
+        assert_eq!(content_area(&anchors, 800.0, 600.0), (48.0, 0.0, 752.0, 600.0));
+    }
+
+    #[test]
+    fn resolved_rect_overlay_stretches_and_clamps() {
+        let (w, h) = (800.0f32, 600.0f32);
+        // 固定矩形原样返回（与所有其它锚无关，不参与让角/内移推算）。
+        let fixed = LayerAnchor::overlay(120.0, 80.0, 200.0, 60.0);
+        assert_eq!(resolved_rect(&fixed, &[], w, h), (120.0, 80.0, 200.0, 60.0));
+        // 全宽顶条：w=INFINITY 沿横轴铺满剩余窗口。
+        let top = LayerAnchor::overlay(0.0, 0.0, f32::INFINITY, 32.0);
+        assert_eq!(resolved_rect(&top, &[], w, h), (0.0, 0.0, 800.0, 32.0));
+        // 越界夹住：超出右/下边裁剪到窗口内；负原点钉到 0。
+        let over = LayerAnchor::overlay(700.0, 560.0, 300.0, 200.0);
+        assert_eq!(resolved_rect(&over, &[], w, h), (700.0, 560.0, 100.0, 40.0));
+        let neg = LayerAnchor::overlay(-40.0, -10.0, 100.0, 50.0);
+        assert_eq!(resolved_rect(&neg, &[], w, h), (0.0, 0.0, 100.0, 50.0));
+    }
+
+    #[test]
+    fn overlay_may_overlap_edge_rail_geometry() {
+        // F2 验收几何前提：顶部全宽覆盖条与左贴边条带**必然重叠**（旧不相交模型无法表达），
+        // 而内容内缩仍只由左条带决定——两形态同屏自洽共存。
+        let (w, h) = (800.0f32, 600.0f32);
+        let anchors = [LayerAnchor::edge(Dock::Left(48.0)), LayerAnchor::overlay(0.0, 0.0, f32::INFINITY, 32.0)];
+        let left = resolved_rect(&anchors[0], &anchors, w, h);
+        let top = resolved_rect(&anchors[1], &anchors, w, h);
+        assert!(!disjoint(left, top), "顶覆盖条应跨过左贴边条带（打破不相交前提）");
+        let (dx, dy, aw, ah) = content_area(&anchors, w, h);
+        assert_eq!((dx, dy, aw, ah), (48.0, 0.0, 752.0, 600.0));
+    }
+
+    #[test]
+    fn strategy_of_maps_anchor_forms() {
+        // F2/F3：策略完全由锚声明形态推导，无需额外开关。
+        assert_eq!(strategy_of(&LayerAnchor::edge(Dock::Left(48.0))), LayerEventStrategy::DualFire);
+        assert_eq!(
+            strategy_of(&LayerAnchor::Corner { corner: Corner::TopLeft, w: 100.0, h: 50.0 }),
+            LayerEventStrategy::DualFire
+        );
+        assert_eq!(strategy_of(&LayerAnchor::overlay(0.0, 0.0, 100.0, 50.0)), LayerEventStrategy::Exclusive);
+        assert_eq!(
+            strategy_of(&LayerAnchor::overlay_pass(0.0, 0.0, 100.0, 50.0, LayerPass::Passthrough)),
+            LayerEventStrategy::Ignored
+        );
+    }
+
+    #[test]
+    fn blocking_overlay_hit_picks_topmost_and_skips_passthrough() {
+        // 取专属 id/矩形互不重叠，避免与其它并行用例在全局实例表上互干扰。
+        let lower = PersistentLayer {
+            view_id: 918_001,
+            ui_name: "ui/f-hit-lower".to_string(),
+            anchor: LayerAnchor::overlay(10.0, 10.0, 100.0, 50.0),
+        };
+        let upper = PersistentLayer {
+            view_id: 918_002,
+            ui_name: "ui/f-hit-upper".to_string(),
+            anchor: LayerAnchor::overlay(60.0, 30.0, 150.0, 60.0),
+        };
+        let decoy = PersistentLayer {
+            view_id: 918_003,
+            ui_name: "ui/f-hit-passthru".to_string(),
+            anchor: LayerAnchor::overlay_pass(400.0, 400.0, 100.0, 100.0, LayerPass::Passthrough),
+        };
+        set_built(lower.clone());
+        set_built(upper);
+        set_built(decoy);
+
+        // 重叠区：后构建者在上层（与 overlay_hit_test 同向）。
+        assert_eq!(blocking_overlay_hit(80.0, 40.0, 800.0, 600.0), Some(918_002));
+        // 仅下层矩形内。
+        assert_eq!(blocking_overlay_hit(30.0, 20.0, 800.0, 600.0), Some(918_001));
+        // 穿透型矩形内：不吃鼠标 → None（F3）。
+        assert_eq!(blocking_overlay_hit(450.0, 450.0, 800.0, 600.0), None);
+        // 全部矩形外 → None。
+        assert_eq!(blocking_overlay_hit(780.0, 580.0, 800.0, 600.0), None);
+    }
+
+    #[test]
+    fn event_recipient_ids_excludes_passthrough_overlay() {
+        let edge_id = 918_101;
+        let block_id = 918_102;
+        let pass_id = 918_103;
+        set_built(PersistentLayer { view_id: edge_id, ui_name: "ui/f-recv-edge".to_string(), anchor: LayerAnchor::edge(Dock::Right(40.0)) });
+        set_built(PersistentLayer { view_id: block_id, ui_name: "ui/f-recv-block".to_string(), anchor: LayerAnchor::overlay(600.0, 0.0, 60.0, 300.0) });
+        set_built(PersistentLayer {
+            view_id: pass_id,
+            ui_name: "ui/f-recv-pass".to_string(),
+            anchor: LayerAnchor::overlay_pass(600.0, 320.0, 60.0, 100.0, LayerPass::Passthrough),
+        });
+        let ids = event_recipient_ids();
+        // 贴边与拦截覆盖都收得到双发；装饰穿透永不参与。
+        assert!(ids.contains(&edge_id), "贴边锚被误剔除");
+        assert!(ids.contains(&block_id), "拦截覆盖层被误剔除");
+        assert!(!ids.contains(&pass_id), "穿透装饰层不应接收事件");
     }
 }
 

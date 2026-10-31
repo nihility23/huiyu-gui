@@ -1738,7 +1738,43 @@ impl Application {
                             let win = window.lock().unwrap();
                             win.view_id
                         };
-                        
+
+                        // M18·F2 双轨分派：拦截型覆盖层命中 → 只派发该层（F1 命中优先，其矩形可
+                        // 与内容重叠，不能再走双发）；未命中 → 贴边/角落照旧「不相交双发」，
+                        // 装饰穿透层剔除收件（F3）。
+                        let blocking_hit = view_id
+                            .and_then(WidgetFactory::view_window_size)
+                            .and_then(|(w, h)| crate::ui::persistent_layer::blocking_overlay_hit(pos.x, pos.y, w, h));
+
+                        if let Some(overlay_id) = blocking_hit {
+                            // F1：条带区点击只触发该覆盖层 rail，内容层与其它层收不到按下。
+                            if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(overlay_id) {
+                                let mut win = window.lock().unwrap();
+                                let mut registry = rail_registry.lock().unwrap();
+                                let evs = if mouse == Mouse::Right {
+                                    registry.handle_context_menu(pos.x, pos.y)
+                                } else {
+                                    registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut())
+                                };
+                                rail_events.extend(evs.into_iter().map(|ev| (overlay_id, ev)));
+                            }
+                            // F3 拦截副作用补齐：双发模式下内容层也收到按下、会顺带失焦；独占通道
+                            // 不经过内容按下链，故此处仍清除内容聚焦输入/展开态（右键不 blur，与既有语义一致）。
+                            // 锁序参照本文件 MouseClickEvent 分支：仅锁 registry、不反向拿 window。
+                            if mouse != Mouse::Right {
+                                if let Some(view_id) = view_id {
+                                    if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                        let mut registry = widget_registry.lock().unwrap();
+                                        let mut blur_events = registry.blur_focus_for_overlay_press();
+                                        if !blur_events.is_empty() {
+                                            registry.run_form_validation(&mut blur_events);
+                                            registry.update_ime_mode();
+                                        }
+                                        widget_events = blur_events;
+                                    }
+                                }
+                            }
+                        } else {
                         if let Some(view_id) = view_id {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 // 统一锁序为 window → widget_registry：与主线程 win.draw()/render_dirty_window
@@ -1764,9 +1800,10 @@ impl Application {
 
                         // 常驻层双发：与内容层用同一无符号坐标同时向 rail registry 派发。
                         // 两层 widget 矩形在停靠轴（x）严格不相交，只有真正命中的那层产事件、不会双触发。
-                        // M18·D1 多例：逐条向全部已构建常驻层派发，事件按来源 rail_id 收集。
+                        // M18·D1 多例：逐条向全部收件常驻层派发，事件按来源 rail_id 收集。
+                        // M18·F2/F3：收件集合剔除装饰穿透型覆盖层（不吃鼠标，见 [`event_recipient_ids`]）。
                         if mouse != Mouse::Right {
-                            for rail_id in WidgetFactory::persistent_view_ids() {
+                            for rail_id in crate::ui::persistent_layer::event_recipient_ids() {
                                 if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                     let mut win = window.lock().unwrap();
                                     let mut registry = rail_registry.lock().unwrap();
@@ -1775,6 +1812,7 @@ impl Application {
                                     }
                                 }
                             }
+                        }
                         }
                         
                         Self::render_dirty_window(windows, window_id).await;
@@ -1918,11 +1956,14 @@ impl Application {
                         // M15·B2 常驻层自己的行重排按其来源 rail_id 回写（回调与模型都在该视图内）。
                         // 锁序铁律：不得持 rail 的 std Mutex 去拿 VIEW_REGISTRY/视图 AsyncMutex（会与
                         // sync_view_data 的 VIEW → view → widget 顺序反接），故先收集、跳出循环后再回写。
-                        // M18·D1 多例：向全部已构建常驻层派发抬起。
+                        // M18·D1 多例：向全部收件常驻层派发抬起（含拦截覆盖层——其按下独占时抬起
+                        // 必须能回到该层收尾）；内容层抬起**不门控**：手势起于内容、拖入覆盖区后
+                        // 仍需无条件送达结束拖拽（release 不产新按下，无双触发风险）。
+                        // M18·F3：装饰穿透层不收件（它从未按下/拖拽，无需收尾）。
                         let mut rail_reorders: Vec<(ViewId, u64, usize, usize)> = Vec::new();
                         // M15·C3 常驻层把手：抬起时排出的「改停靠位 / 改条带厚度」请求（同样先收集后落地）。
                         let mut rail_layer_requests: Vec<crate::ui::persistent_layer::LayerDragRequest> = Vec::new();
-                        for rail_id in WidgetFactory::persistent_view_ids() {
+                        for rail_id in crate::ui::persistent_layer::event_recipient_ids() {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut win = window.lock().unwrap();
                                 let mut registry = rail_registry.lock().unwrap();
@@ -1990,7 +2031,47 @@ impl Application {
                     let mut rail_drag_events: Vec<(ViewId, crate::event::event::Event)> = Vec::new();
                     // M16·②：本轮是否已向窗口应用过光标形状变化（内容层优先，常驻层次之）。
                     let mut cursor_applied = false;
-                    if let Some(view_id) = view_id {
+
+                    // M18·F2 双轨（移动路径）：拦截型覆盖层命中时悬停/拖拽只派发该层（F3 拦截下
+                    // hover 不得穿透喂养被覆盖内容）。但**手势拖拽进行中不门控**：拖拽链（含 rail
+                    // 把手改厚度/换边）需跨矩形边界连续喂放到抬起为止，此时走双发也不改手势提交
+                    // 语义（各注册表自持拖拽态，未按下则不产拖拽）。
+                    let drag_in_progress = Self::get_instance()
+                        .pointer_drag_active
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    let blocking_hit = if drag_in_progress {
+                        None
+                    } else {
+                        view_id
+                            .and_then(WidgetFactory::view_window_size)
+                            .and_then(|(w, h)| crate::ui::persistent_layer::blocking_overlay_hit(pos.x, pos.y, w, h))
+                    };
+
+                    if let Some(overlay_id) = blocking_hit {
+                        // F1 命中优先：悬停/拖拽归该覆盖层 rail，内容层与其它层本轮收不到。
+                        if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(overlay_id) {
+                            let mut win = window.lock().unwrap();
+                            let mut registry = rail_registry.lock().unwrap();
+                            let (dragging, evs) = registry.handle_mouse_drag(pos.x, pos.y, win.render.as_mut());
+                            rail_drag_events.extend(evs.into_iter().map(|ev| (overlay_id, ev)));
+                            if !dragging {
+                                rail_drag_events.extend(
+                                    registry.handle_mouse_move(pos.x, pos.y)
+                                        .into_iter().map(|ev| (overlay_id, ev)),
+                                );
+                            }
+                            if let Some(shape) = registry.take_cursor_change() {
+                                win.set_cursor_shape(shape);
+                            }
+                            // 触屏门控：覆盖层内起拖同样要放行后续 Moved（把手拖拽跨出矩形后
+                            // drag_in_progress 为真，改走双发分支继续喂该层的拖拽链）。
+                            if dragging {
+                                Self::get_instance()
+                                    .pointer_drag_active
+                                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                    } else if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             // 统一锁序 window → widget_registry，避免与全量 draw() 形成 ABBA 死锁
                             let mut win = window.lock().unwrap();
@@ -2020,12 +2101,12 @@ impl Application {
                         }
 
                         // 常驻层 move 双发：更新 rail 按钮 hover 态（active 优先级压过 hover，不破坏当前项高亮）。
-                        // M18·D1 多例：向全部已构建常驻层派发移动。
+                        // M18·D1 多例：向全部收件常驻层派发移动（M18·F3：剔除装饰穿透层）。
                         // M15·C3：常驻层同样要喂**拖拽链**——DnD 总线由注册表内部鼠标链自驱，只发 move
                         // 的话 rail 里的把手（改停靠位/改厚度）永远越不过起拖阈值，抬起时也排不出请求。
                         // 锁序同按下/抬起：window → widget_registry；拖拽进行中不再刷 hover（与内容层一致）。
                         let mut rail_dragging_now = false;
-                        for rail_id in WidgetFactory::persistent_view_ids() {
+                        for rail_id in crate::ui::persistent_layer::event_recipient_ids() {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut win = window.lock().unwrap();
                                 let mut registry = rail_registry.lock().unwrap();
@@ -2094,9 +2175,15 @@ impl Application {
 
                     let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
-                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                            let mut registry = widget_registry.lock().unwrap();
-                            widget_events = registry.handle_file_drop(pos.x, pos.y, files);
+                        // M18·F3：拦截型覆盖层命中时文件落点归上层区域，不穿透派发给被覆盖
+                        // 内容的 drop-target（与按下同口径）。
+                        let blocking_hit = WidgetFactory::view_window_size(view_id)
+                            .and_then(|(w, h)| crate::ui::persistent_layer::blocking_overlay_hit(pos.x, pos.y, w, h));
+                        if blocking_hit.is_none() {
+                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                let mut registry = widget_registry.lock().unwrap();
+                                widget_events = registry.handle_file_drop(pos.x, pos.y, files);
+                            }
                         }
 
                         if !widget_events.is_empty() {
@@ -2253,9 +2340,15 @@ impl Application {
 
                     let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
-                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                            let mut registry = widget_registry.lock().unwrap();
-                            widget_events = registry.handle_mouse_wheel(x, y, delta_x, delta_y);
+                        // M18·F3：拦截型覆盖层命中时吞掉滚轮（被覆盖内容滚动区不吃穿透鼠标）；
+                        // 穿透型/未命中照旧派发内容层（常驻层无滚轮链路，维持既有行为）。
+                        let blocking_hit = WidgetFactory::view_window_size(view_id)
+                            .and_then(|(w, h)| crate::ui::persistent_layer::blocking_overlay_hit(x, y, w, h));
+                        if blocking_hit.is_none() {
+                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                let mut registry = widget_registry.lock().unwrap();
+                                widget_events = registry.handle_mouse_wheel(x, y, delta_x, delta_y);
+                            }
                         }
                     }
 
@@ -2285,9 +2378,14 @@ impl Application {
 
                     let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
-                        if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
-                            let mut registry = widget_registry.lock().unwrap();
-                            widget_events = registry.handle_mouse_dbclick(pos.x, pos.y);
+                        // M18·F3：拦截型覆盖层命中时双击同样被该层吞掉（不穿透误命内容）。
+                        let blocking_hit = WidgetFactory::view_window_size(view_id)
+                            .and_then(|(w, h)| crate::ui::persistent_layer::blocking_overlay_hit(pos.x, pos.y, w, h));
+                        if blocking_hit.is_none() {
+                            if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
+                                let mut registry = widget_registry.lock().unwrap();
+                                widget_events = registry.handle_mouse_dbclick(pos.x, pos.y);
+                            }
                         }
                     }
 

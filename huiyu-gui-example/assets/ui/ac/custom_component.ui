@@ -9,6 +9,11 @@
 # - B 通道第二例 `WaterRipple { ... }`（水波纹进度球）：除静态属性外还覆写了 Widget::tick
 #   向框架申领 ~30fps 逐帧节拍，故水面能自行流动（不改 core 任何 match 臂）；属性名对齐
 #   设计器属性面板九栏：进度/形状/水波的密度/背景颜色/水的高度/边框宽度/字体颜色/边框颜色/未填充颜色。
+# - B4①/B4③ · 自定义组件**自身**的鼠标协议：下面 Gauge 实例自己写了 `@click` 与
+#   `:hover`/`:pressed` 伪类块——组件侧覆写 is_interactive 能力位 + 三个通用钩子后，
+#   按下即以本组件 id 派发 @click 回投到 gauge_clicked，伪类色由工厂经 get_pseudo_color 自读
+#   （框架不做通用兜底，与静态属性一个口径）。第四列把同类组件放进 ScrollView，验证容器内
+#   命中由容器代转、滚动与点击互不吞掉（A5）。
 # 根为 VLayout（非 Window），原地进入/返回。
 
 # ===== A 通道 · 组件模板定义（顶层，可放 .ui 任意位置，定义与使用不分先后） =====
@@ -85,10 +90,12 @@ VLayout {
         Button { text: "形状：圆/方" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "toggle_shape" }
         Button { text: "波动：开/关" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "toggle_wave" }
         Label { text: `shape = {{shape}}  speed = {{speed}}` font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        Label { text: "｜点任意 Gauge 自身：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Label { text: `gauge_clicks = {{gauge_clicks}}` font-size: 13px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content }
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
-    # —— 演示区：三列（A 通道 / B 通道 Gauge / B 通道 WaterRipple） ——
+    # —— 演示区：四列（A 通道 / B 通道 Gauge / B 通道 WaterRipple / A5 滚动容器内的 Gauge） ——
     HLayout {
         width: match_parent
         height: 0
@@ -122,10 +129,12 @@ VLayout {
             Label { text: "B 通道 · Rust 源码组件（工厂注册，自读属性）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
 
             # 实例 1：value 走运行期绑定 → 框架重放到 Gauge::set_attr("value", ...)
-            Gauge { width: match_parent height: 84px value: {{score}} max: 100 color: #67C23A }
+            # 自身还声明了 :hover / :pressed 伪类与 @click（B4①/B4③）——悬停变浅、按下变橙、
+            # 按下即让右上角 gauge_clicks +1；伪类色由工厂自读，无声明则回退 color
+            Gauge { width: match_parent height: 84px value: {{score}} max: 100 color: #67C23A :hover { background-color: #85ce61 } :pressed { background-color: #E6A23C } @click: "gauge_clicked" }
 
-            # 实例 2：静态属性，由工厂经 get_attr_float/get_attr_color 自读
-            Gauge { width: match_parent height: 84px value: 66 max: 100 color: #F56C6C }
+            # 实例 2：静态属性，由工厂经 get_attr_float/get_attr_color 自读；只挂 @click 不挂伪类
+            Gauge { width: match_parent height: 84px value: 66 max: 100 color: #F56C6C @click: "gauge_clicked" }
 
             Label { text: "A 列与 B 列第一行都随模型字段 score 联动——A 靠形参插值透传，B 靠 set_attr 绑定重放。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
         }
@@ -179,6 +188,33 @@ VLayout {
             }
 
             Label { text: "左球的颜色/边框/字号全由上面那九个属性驱动；形状与波动由控制条两个按钮经 set_attr 切换。圆形内的水面靠逐列解析求交贴合轮廓（框架只有矩形裁剪）。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        }
+
+        # —— 第四列：A5 · ScrollView 内的自定义组件（可点 + 可滚） ——
+        VLayout {
+            width: 0
+            height: match_parent
+            weight: 1
+            space: 12px
+            Label { text: "A5 · 滚动容器内的 Rust 组件（命中由容器代转）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
+
+            # 内容总高明显超过视口 → 必定起纵向滚动；三个 Gauge 仍逐个可点、可悬停变色
+            ScrollView {
+                width: match_parent
+                height: 0
+                weight: 1
+                space: 8px
+                padding: 10px
+                background-color: #ffffff
+                border: 1px solid #dcdfe6
+                border-radius: 8px
+
+                Label { text: "滚动与命中互不吞掉：滚到下面再点，依旧以该 Gauge 自己的 id 派发 @click。" font-size: 12px color: #606266 width: match_parent height: wrap_content multiline: true }
+                Gauge { width: match_parent height: 76px value: 30 max: 100 color: #409EFF :hover { background-color: #66b1ff } :pressed { background-color: #E6A23C } @click: "gauge_clicked" }
+                Gauge { width: match_parent height: 76px value: 55 max: 100 color: #67C23A :hover { background-color: #85ce61 } :pressed { background-color: #E6A23C } @click: "gauge_clicked" }
+                Gauge { width: match_parent height: 76px value: 80 max: 100 color: #F56C6C :hover { background-color: #f78989 } :pressed { background-color: #E6A23C } @click: "gauge_clicked" }
+                Label { text: "—— 以上是内容区的末尾 ——" font-size: 12px color: #909399 width: match_parent height: wrap_content }
+            }
         }
     }
 }

@@ -15,6 +15,12 @@
 //!    时机在 `lib.rs::configure()`（应用装配期、启动页解析前，一次注册全局可达）。
 //!    运行期 `value: {{score}}` 绑定重放到 [`Widget::set_attr`]——这就是 B4 的「绑定重放」核实项。
 //!
+//! 3. **B4①/B4③ · 组件自身的鼠标协议**：[`GaugeWidget`] 另覆写 [`Widget::is_interactive`]
+//!    能力位与 [`Widget::on_mouse_press`]/[`Widget::on_mouse_release`]/[`Widget::on_mouse_hover`]
+//!    三个通用钩子，于是它在 `.ui` 里**自己**写的 `@click` 能回投到 View 回调、`:hover`/`:pressed`
+//!    伪类色也能经 [`get_pseudo_color`] 自读取到（页面上第四列把它放进 `ScrollView`，
+//!    验证命中/派发由容器代转的那条路——A5）。
+//!
 //! 数据源共用：两通道第一行都绑模型字段 `score`，按钮 ±10 同时驱动 A/B 刷新。
 
 use huiyu_gui::core::common::global_api;
@@ -22,8 +28,8 @@ use huiyu_gui::core::component::widget::widget_trait::{widget_common_attr, Widge
 use huiyu_gui::core::theme::{get_theme, Color};
 use huiyu_gui::core::ui::builder::parse_color;
 use huiyu_gui::core::ui::custom_widget::{
-    describe_custom_widget, get_attr_color, get_attr_float, get_attr_string, register_custom_widget,
-    CustomWidget,
+    describe_custom_widget, get_attr_color, get_attr_float, get_attr_string, get_pseudo_color,
+    register_custom_widget, CustomWidget,
 };
 use huiyu_gui::huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui::huiyu_gui_graphics::basic_shape::circle::Circle;
@@ -45,6 +51,9 @@ pub struct CustomComponentDemo {
     /// 演示分数（0..100）：A 通道 ScoreCard 的 `score` 形参实参、B 通道 Gauge 的
     /// `value` 与水波纹的 `progress` 共同绑定这一个字段。
     pub score: String,
+    /// 自定义组件**自身** `@click` 的回投计数（B4①）：点任意一个 Gauge（含第四列滚动容器内的）
+    /// 都经 View 回调 `gauge_clicked` 累加——证明应用侧组件的点击事件真能路由到声明处的 handler。
+    pub gauge_clicks: String,
     /// 水波纹外形（"circle" / "square"）：验证**非数值属性**的运行期绑定重放。
     pub shape: String,
     /// 水波纹角速度（弧度/秒，"0" = 静止）：验证动画开关也能经 set_attr 下发。
@@ -85,8 +94,9 @@ fn parse_hex_color(s: &str) -> Option<Color> {
 
 /// B 通道示例组件：水平仪表盘条（轨道 + 按 value/max 比例的填充条 + 数值文本）。
 ///
-/// 刻意只用 [`Widget`] 必填 7 方法 + `set_attr`/`dsl_id` 覆写实现——不依赖任何内部私有基建，
-/// 证明「应用侧 Rust 组件最小实现集」成立（M22·B0 口径）。
+/// 覆写 [`Widget`] 必填 7 方法 + `set_attr`/`dsl_id`，再补 B4①/B4③ 的鼠标能力位与三钩子
+///（`is_interactive` + `on_mouse_press`/`on_mouse_release`/`on_mouse_hover`）——
+/// 仍不依赖任何内部私有基建，证明「应用侧 Rust 组件最小实现集」成立（M22·B0 口径）。
 pub struct GaugeWidget {
     x: f32,
     y: f32,
@@ -95,6 +105,13 @@ pub struct GaugeWidget {
     value: f32,
     max: f32,
     bar_color: Color,
+    /// `:hover` 伪类的悬停条色（工厂经 `get_pseudo_color` 自读；未声明则回退常态色）。
+    hover_color: Option<Color>,
+    /// `:pressed` 伪类的按下条色（同上，优先级压在 `:hover` 之上，与内置 Button 同口径）。
+    pressed_color: Option<Color>,
+    /// 悬停/按下态由三个通用钩子自行维护（框架只喂跃变、不代管状态）。
+    hovered: bool,
+    pressed: bool,
     dsl: String,
 }
 
@@ -108,6 +125,10 @@ impl Default for GaugeWidget {
             value: 0.0,
             max: 100.0,
             bar_color: Color::rgb(64, 158, 255),
+            hover_color: None,
+            pressed_color: None,
+            hovered: false,
+            pressed: false,
             dsl: String::new(),
         }
     }
@@ -124,22 +145,35 @@ impl Widget for GaugeWidget {
         )));
         render.draw_shape(Shape::Rectangle(ShapeAttr(track, track_attr)));
 
-        // 2. 填充条：宽度按 value/max 比例（clamp 0..1）
+        // 2. 填充条：宽度按 value/max 比例（clamp 0..1）；条色按「按下 > 悬停 > 常态」择优，
+        //    与内置 Button 伪类取色的优先级同口径（B4③ 的取证点）
         let ratio = if self.max > 0.0 {
             (self.value / self.max).clamp(0.0, 1.0)
         } else {
             0.0
         };
         let fill_w = (self.width * ratio) as i32;
+        let bar = self
+            .pressed_color
+            .clone()
+            .filter(|_| self.pressed)
+            .or_else(|| self.hover_color.clone().filter(|_| self.hovered))
+            .unwrap_or_else(|| self.bar_color.clone());
         if fill_w > 0 {
             let fill = Rectangle::new(self.x as i32, (mid_y - 8.0) as i32, fill_w, 16);
             let fill_attr =
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.bar_color.clone())));
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bar)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(fill, fill_attr)));
         }
 
-        // 3. 数值文本（组件自绘，字体沿用框架惯例 Microsoft YaHei）
-        let label = format!("Gauge(Rust)  {:.0} / {:.0}", self.value, self.max);
+        // 3. 数值文本（组件自绘，字体沿用框架惯例 Microsoft YaHei）；尾附状态标记，
+        //    让实机截图能直接看出悬停/按下态是否真的跃变到了本组件
+        let mut label = format!("Gauge(Rust)  {:.0} / {:.0}", self.value, self.max);
+        if self.pressed {
+            label.push_str("  [pressed]");
+        } else if self.hovered {
+            label.push_str("  [hover]");
+        }
         let text = Text::new((self.x + 2.0) as i32, (mid_y - 30.0) as i32, label)
             .with_font(Font::new("Microsoft YaHei".to_string(), 13.0));
         let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(
@@ -196,6 +230,32 @@ impl Widget for GaugeWidget {
     fn set_dsl_id(&mut self, id: &str) {
         self.dsl = id.to_string();
     }
+
+    /// B4① 能力位：声明本组件参与注册表的**通用鼠标协议**（按下派发 `@click`、
+    /// 抬起复位、移动喂悬停跃变），无需 core 认识本类型。
+    fn is_interactive(&self) -> bool {
+        true
+    }
+
+    /// 按下即**恒消费**（返回 `true`）：注册表据此标脏本组件并以本组件 id 派发 `@click`，
+    /// 与内置 Button 同语义（按下即派发，不等抬起）。矩形命中判定由注册表（容器内则由容器
+    /// 折算后代转）完成，故本钩子只置态。
+    fn on_mouse_press(&mut self, _x: f32, _y: f32) -> bool {
+        self.pressed = true;
+        true
+    }
+
+    /// 抬起复位 `:pressed` 态：仅当确实曾按下才返回 `true`，避免无关释放引发重绘。
+    fn on_mouse_release(&mut self, _x: f32, _y: f32) -> bool {
+        std::mem::replace(&mut self.pressed, false)
+    }
+
+    /// 悬停跃变（`:hover` 取色来源）：注册表每轮移动都告知「光标当前是否落在本组件矩形内」，
+    /// 只有状态真正变化才返回 `true` 触发重绘。
+    fn on_mouse_hover(&mut self, hovered: bool) -> bool {
+        let prev = std::mem::replace(&mut self.hovered, hovered);
+        prev != hovered
+    }
 }
 
 /// 标记 trait：声明为 M22·B 通道自定义组件（零必填方法，与 Widget 叠加）。
@@ -217,6 +277,12 @@ fn gauge_factory(component: &Component, layout: &LayoutResult, _dpi: f32) -> Opt
     if let Some(c) = get_attr_color(component, "color") {
         gauge.bar_color = c;
     }
+    // B4③ 伪类色同样由工厂自读（框架不做通用兜底）：键名沿用内置惯例 `background-color`，
+    // 并兼容在伪类块里直接写 `color` 的写法；两处都没声明则留 None、渲染时回退常态条色。
+    gauge.hover_color = get_pseudo_color(component, "hover", "background-color")
+        .or_else(|| get_pseudo_color(component, "hover", "color"));
+    gauge.pressed_color = get_pseudo_color(component, "pressed", "background-color")
+        .or_else(|| get_pseudo_color(component, "pressed", "color"));
     Some(Box::new(gauge))
 }
 
@@ -662,6 +728,15 @@ impl CustomComponentDemo {
         self.score = "72".to_string();
         self.shape = "circle".to_string();
         self.speed = "1.6".to_string();
+        self.gauge_clicks = "0".to_string();
+    }
+
+    /// Gauge **自身**在 `.ui` 里声明的 `@click` 回投（B4①）：页面上任意一个 Gauge（含第四列
+    /// `ScrollView` 内容区内的）被按下都会经注册表通用出口走到这里累加——证明应用侧组件的
+    /// 点击事件真能路由到声明处的 handler，而不必依赖 core 的 downcast 臂。
+    #[callback]
+    async fn gauge_clicked(&mut self) {
+        self.gauge_clicks = format!("{}", parse_number(&self.gauge_clicks) + 1.0);
     }
 
     /// score +10（clamp 0..100）。
@@ -939,5 +1014,82 @@ mod tests {
                 layouts[0].height
             );
         }
+    }
+
+    /// 门禁⑪（B4①/B4③ 的应用侧声明）：自定义组件自身在 `.ui` 里写了 `@click` 与伪类块，
+    /// 且 A5 把同类组件放进了 `ScrollView`。
+    #[test]
+    fn custom_widget_usages_declare_mouse_protocol_in_ui() {
+        let v = global_api::create_view("ui/ac/custom_component")
+            .expect("view 'ac/custom_component' not registered");
+        let ui = v.get_ui_content();
+        // B4①：Gauge 自身的 @click 回投到 gauge_clicked
+        assert!(ui.contains("@click: \"gauge_clicked\""), "Gauge 实例应自身声明 @click");
+        assert!(ui.contains("gauge_clicks"), "页面应有点击计数展示字段");
+        // B4③：`:hover` / `:pressed` 伪类块同样写在组件自身花括号里
+        assert!(ui.contains("{ :hover {") || ui.contains(":hover { background-color"), "Gauge 应声明 :hover 伪类");
+        assert!(ui.contains(":pressed { background-color"), "Gauge 应声明 :pressed 伪类");
+        // A5：滚动容器内的 Gauge
+        assert!(ui.contains("ScrollView {"), "应有第四列 ScrollView");
+        let sv_at = ui.find("ScrollView {").unwrap();
+        assert!(ui[sv_at..].contains("Gauge {"), "ScrollView 内容区应含自定义组件");
+    }
+
+    /// 门禁⑫（B4③ 取色侧）：伪类色由工厂经 `get_pseudo_color` 自读（框架不兜底）。
+    #[test]
+    fn gauge_factory_self_reads_pseudo_colors() {
+        register();
+        let comps = parse_layout(
+            r#"Gauge { id: "g1"; width: 200px; height: 84px; value: 30; color: #67C23A;
+               :hover { background-color: #85ce61 } :pressed { background-color: "orange" } }"#,
+        );
+        assert!(!comps.is_empty(), "含伪类块的 Gauge DSL 应可解析");
+        let layouts = locate(&comps);
+        let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Gauge 应被 B 通道工厂命中创建");
+        let w = ptr.lock().unwrap();
+        let gauge = w
+            .as_any()
+            .downcast_ref::<GaugeWidget>()
+            .expect("应可 downcast 回 GaugeWidget");
+        assert_eq!(w.dsl_id(), "g1", "外壳应统一回填 DSL id");
+        assert_eq!(gauge.bar_color, Color::rgb(103, 194, 58), "常态色取静态 color");
+        assert_eq!(
+            gauge.hover_color,
+            Some(Color::rgb(133, 206, 97)),
+            ":hover 的 #rrggbb 应被工厂自读"
+        );
+        assert_eq!(
+            gauge.pressed_color,
+            Some(Color::rgb(255, 165, 0)),
+            ":pressed 的命名色也应经 parse_color 兜底命中"
+        );
+        // 未声明伪类时应回退 None（渲染时落常态色，不应误读静态 color）
+        let plain = parse_layout(r#"Gauge { width: 100px; height: 40px; value: 10 }"#);
+        let plain_layouts = locate(&plain);
+        let plain_ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&plain[0], &plain_layouts[0], 1.0)
+            .expect("无伪类声明的 Gauge 也应创建成功");
+        let pw = plain_ptr.lock().unwrap();
+        let pg = pw.as_any().downcast_ref::<GaugeWidget>().unwrap();
+        assert!(pg.hover_color.is_none() && pg.pressed_color.is_none(), "无声明时不应凭空有伪类色");
+    }
+
+    /// 门禁⑬（B4① 能力位与三钩子的应用侧语义）：按下恒消费、抬起仅曾按下才报变化、
+    /// 悬停只在跃变时报变化（避免无谓重绘）。
+    #[test]
+    fn gauge_mouse_hooks_transition_states() {
+        let mut gauge = GaugeWidget::default();
+        assert!(gauge.is_interactive(), "Gauge 应申领通用鼠标协议能力位");
+        assert!(gauge.on_mouse_press(1.0, 1.0), "按下应恒消费（→ 框架据此派发 @click）");
+        assert!(gauge.pressed, "按下应置 :pressed 态");
+        assert!(gauge.on_mouse_release(1.0, 1.0), "曾按下 → 抬起返回 true（标脏重绘）");
+        assert!(!gauge.pressed, "抬起应复位 :pressed 态");
+        assert!(!gauge.on_mouse_release(1.0, 1.0), "重复抬起无可复位 → 返回 false（零开销）");
+
+        assert!(gauge.on_mouse_hover(true), "进入悬停 → 跃变报 true");
+        assert!(gauge.hovered, "悬停态应置位");
+        assert!(!gauge.on_mouse_hover(true), "悬停未变 → 不应重报");
+        assert!(gauge.on_mouse_hover(false), "离开悬停 → 跃变报 true");
+        assert!(!gauge.on_mouse_hover(false), "已离开再离开 → 无变化");
     }
 }

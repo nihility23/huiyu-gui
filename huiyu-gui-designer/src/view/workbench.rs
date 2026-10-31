@@ -8,12 +8,13 @@
 //!   避免在回调里同步跑子进程。
 
 use tracing::debug;
+use huiyu_gui::core::app::nav_context;
 use huiyu_gui::core::catalog;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::task;
 use huiyu_gui::core::component::widget::code::{Code, CodeLang};
 use huiyu_gui::core::component::widget::common::MessageType;
-use huiyu_gui::core::component::widget::tab::TabDynamicPage;
+use huiyu_gui::core::component::widget::tab::{SplitZone, TabDynamicPage};
 use huiyu_gui::core::event::Event;
 use huiyu_gui::common::util::file_util;
 use huiyu_gui::common::{value, Value};
@@ -23,6 +24,7 @@ use crate::canvas::DesignCanvas;
 use crate::device::{self, logcat, pipeline, screenshot, DeviceItem};
 use crate::design::{self, DesignPropRow, DesignTreeNode, PaletteItem};
 use crate::project::{self, OpenFileItem, ProjectNode};
+use crate::view::detached_editor::DETACHED_DOC_KEY;
 
 /// 默认卸载/查询包名（示例工程身份，与 Cargo.toml metadata.hygui 一致）。
 const DEFAULT_PKG: &str = "com.huiyu.gui.example";
@@ -112,6 +114,18 @@ fn tab_bg(index: usize, cur: usize) -> &'static str {
 /// 双击判定窗口（毫秒）：与浏览器/OS 常用双击间隔一致。
 const DOUBLE_CLICK_MS: u64 = 500;
 
+/// M15·C2 编辑器分屏副栏存档项：文档模型路径 + 当时生效的分屏缘。
+/// 用具名结构体而非元组：`#[view]` 宏的字段解析器不容泛型内的逗号（`Vec<(A, B)>` 解析断列）；
+/// `FieldAccessor` derive 产 `FieldGettable`，经 list/table 的 blanket impl 满足 `#[view_impl]`
+/// 对视图 `Vec<T>` 字段的 `ListItemData + TableItemData` 约束（本字段不绑任何数据组件，纯内部态）。
+#[derive(Clone, Debug, PartialEq, Eq, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct SplitOpen {
+    /// 文档绝对路径（与 `open_files[].path` 对齐）
+    pub path: String,
+    /// 当时命中的分屏缘（重放 `move_tab_to_split` 的方向参数）
+    pub zone: SplitZone,
+}
+
 /// B3：属性值类型（[`catalog::AttrKind`]）→ 单字符控件标记（供属性面板行前缀，提示录入形态）。
 fn kind_label(kind: catalog::AttrKind) -> &'static str {
     use catalog::AttrKind as K;
@@ -128,68 +142,100 @@ fn kind_label(kind: catalog::AttrKind) -> &'static str {
     }
 }
 
-/// B3：据 catalog 元数据为选中节点自动生成属性表单行——合并「组件专有」+「框架通用」
-/// 两个属性集（去重），每项携 [`catalog::guess_kind`] 类型标记与当前值（`canvas.attr_value`）。
-/// 排序：已编辑（有当前值）优先、其内按属性名；再次专有、最后通用。空节点/未选中返空。
+/// B3 / M22·C2：据 catalog 元数据为选中节点自动生成属性表单行——合并「组件专有 /
+/// 自定义形参」+「框架通用」两个属性集（去重），每项携 [`catalog::guess_kind`] 类型标记
+/// 与当前值（`canvas.attr_value`）。
+///
+/// 专有属性表的**两个来源**（C2 的关键接线）：
+/// - 内置 tag → [`catalog::find_attrs`]（静态 `ATTRS` 表）；
+/// - 应用侧自定义组件 → [`catalog::entry`] 的注册表条目（B 通道 `describe_custom_widget`
+///   登记的属性名表 / A 通道 `Component {}` 定义块提取的形参名表，即 D3「形参经 catalog 暴露」）。
+///   设计器不新增任何硬编码 tag 名单——运行期注册了什么就出什么条目。
+///
+/// 排序：已编辑（有当前值）优先、其内专有/形参、最后通用。空节点/未选中返空。
 /// 纯函数（依赖注入 `attr_value`），可无头单测。
 fn build_prop_rows(
     tag: &str,
     mut attr_value: impl FnMut(&str) -> Option<String>,
 ) -> Vec<DesignPropRow> {
     let main = catalog::canonical(tag);
-    // 专有 + 通用合并去重（保序：专有在前）。
-    let mut seen: Vec<&str> = Vec::new();
-    let mut own_set: Vec<&str> = Vec::new();
+    // 专有属性名：静态表优先，未登记时取 M22 注册表条目（自定义组件的形参/属性名表）。
+    let mut own_names: Vec<String> = Vec::new();
+    let mut is_param = false;
     if let Some(attrs) = catalog::find_attrs(main) {
-        for a in attrs.iter() {
-            if !seen.contains(a) {
-                seen.push(a);
-                own_set.push(a);
-            }
+        own_names = attrs.iter().map(|a| a.to_string()).collect();
+    } else if let Some(e) = catalog::entry(tag) {
+        if e.source != catalog::CatalogSource::Builtin {
+            own_names = e.attrs.clone();
+            is_param = true;
         }
     }
-    let mut uni_set: Vec<&str> = Vec::new();
-    for a in catalog::UNIVERSAL_ATTRS {
-        if !seen.contains(a) {
-            seen.push(a);
-            uni_set.push(a);
-        }
-    }
+    // 通用集去重（自定义形参常撞 `color`/`text` 这类通用名，同名只保留专有那一条）。
+    let uni_names: Vec<String> = catalog::UNIVERSAL_ATTRS
+        .iter()
+        .map(|a| a.to_string())
+        .filter(|n| !own_names.contains(n))
+        .collect();
 
     // 组装行：先算当前值，编辑过的聚类置顶。
     struct Cand {
-        name: &'static str,
-        own: bool,
+        name: String,
+        /// `own`（内置专有）/ `param`（自定义形参）/ `universal`（框架通用）。
+        section: &'static str,
         val: Option<String>,
     }
-    let mut cands: Vec<Cand> = Vec::with_capacity(seen.len());
-    for name in own_set {
-        cands.push(Cand { name, own: true, val: attr_value(name) });
+    let own_section: &'static str = if is_param { "param" } else { "own" };
+    let mut cands: Vec<Cand> = Vec::with_capacity(own_names.len() + uni_names.len());
+    for name in own_names {
+        let val = attr_value(&name);
+        cands.push(Cand { name, section: own_section, val });
     }
-    for name in uni_set {
-        cands.push(Cand { name, own: false, val: attr_value(name) });
+    for name in uni_names {
+        let val = attr_value(&name);
+        cands.push(Cand { name, section: "universal", val });
     }
-    // 排序：已编辑 > 专有 > 通用；同组内按名字典序。
+    // 排序：已编辑 > 专有/形参 > 通用；同组内按名字典序。
     cands.sort_by(|a, b| {
-        let rank = |c: &Cand| match (&c.val, c.own) {
-            (Some(_), _) => 0u8, // 已编辑
-            (None, true) => 1,   // 专有未设
-            (None, false) => 2,  // 通用未设
+        let rank = |c: &Cand| match (&c.val, c.section) {
+            (Some(_), _) => 0u8,  // 已编辑
+            (None, "universal") => 2, // 通用未设
+            (None, _) => 1,       // 专有/形参未设
         };
-        rank(a)
-            .cmp(&rank(b))
-            .then_with(|| a.name.cmp(b.name))
+        rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name))
     });
 
     cands
         .into_iter()
         .map(|c| {
-            let kind = catalog::guess_kind(c.name);
+            let kind = catalog::guess_kind(&c.name);
             let shown = c.val.unwrap_or_else(|| "—".to_string());
+            // 形参行加 🧩 前缀：与内置专有行一眼区分（值域由定义块默认、可留空）。
+            let mark = if c.section == "param" { "🧩 " } else { "" };
             DesignPropRow {
-                id: c.name.to_string(),
-                name: format!("{} {} = {}", kind_label(kind), c.name, shown),
-                section: if c.own { "own" } else { "universal" }.to_string(),
+                id: c.name.clone(),
+                name: format!("{mark}{} {} = {}", kind_label(kind), c.name, shown),
+                section: c.section.to_string(),
+            }
+        })
+        .collect()
+}
+
+/// M22·C2：`Component {}` 定义块（A 通道模板本体）的**只读**属性行。
+///
+/// 定义块本身不是可实例化 tag（catalog 里登记的是它提取出的**形参名表**、键为 `name:` 值），
+/// 因此不能走 [`build_prop_rows`]；这里按文档现场给出的属性名逐行列出，`section` 恒为
+/// `readonly`——面板只呈现不回写，要改形参默认值请回文本编辑器（避免设计器把一个
+/// 尚不存活的模板实例当普通组件改属性）。
+fn build_readonly_rows(names: &[String], mut attr_value: impl FnMut(&str) -> Option<String>) -> Vec<DesignPropRow> {
+    names
+        .iter()
+        .map(|k| {
+            let kind = catalog::guess_kind(k);
+            let shown = attr_value(k).unwrap_or_else(|| "—".to_string());
+            DesignPropRow {
+                id: k.clone(),
+                name: format!("🔒 {} {} = {}", kind_label(kind), k, shown),
+                section: "readonly".to_string(),
             }
         })
         .collect()
@@ -493,8 +539,14 @@ pub struct WorkbenchView {
     /// 双击判定：上次点击的毫秒时间戳（同一路径 500ms 内二次点击视为双击）。
     pub last_click_ms: u64,
     /// 标签条右键命中的标签索引（`on_tab_context` 暂存，供 `on_tab_menu_select` 定位关闭目标；
-    /// `usize::MAX` = 未命中任何标签）。
+    /// `usize::MAX` = 未命中任何标签）。分屏态下为**主栏条带索引**，经
+    /// [`main_strip_model_indices`](Self::main_strip_model_indices) 折算回模型索引后消费。
     pub context_tab_index: usize,
+
+    /// M15·C2 编辑器分屏副栏存档：(模型路径, 当时生效的分屏缘)。`sync_editor_tabs` 每次全量
+    /// 重注页后按其重放 `move_tab_to_split`（切标签 / 整树重建不丢分屏形态）；副栏 × 合回
+    /// （经 `@change` 上抛）、关闭标签与「拖到标签条/中区普通打开」均把该路径移出存档。
+    pub split_opens: Vec<SplitOpen>,
 
     // ===== M21·E2 文档级撤销/重做（编辑器 Code 文本，按输入合批）=====
     /// 编辑前整文档快照栈（栈顶 = 上一次可回退态）。
@@ -712,16 +764,18 @@ impl WorkbenchView {
         self.sync_editor_tabs();
     }
 
-    /// 把 `open_files` 同步为编辑器顶部标签条（Tab `editor_tabs`）的动态页，并高亮当前文档。
+    /// 把 `open_files` 同步为编辑器容器 Tab（`editor_tabs`）的动态页，并高亮当前文档。
     /// 经 `set_pages_from_data` 命令式注入 → 框架置 `is_data_driven` 位，使整树重建（resize /
     /// 切 `.ui` 文件引发的宽度重排）后标签页与选中索引自动回注、不丢失。
+    /// M15·C2：`type_key="code"` 引用 main.ui 里的命名模板 `TabTemplate { name: "code" Code… }`，
+    /// 每页自带一个编辑区 Code 实例（空 `vars` 保留 `{{…}}` 占位，文本/语言经绑定穿透回写当前页）。
     fn sync_editor_tabs(&mut self) {
         let pages: Vec<TabDynamicPage> = self
             .open_files
             .iter()
             .map(|f| TabDynamicPage {
                 title: f.name.clone(),
-                type_key: String::new(),
+                type_key: "code".to_string(),
                 vars: Default::default(),
             })
             .collect();
@@ -730,21 +784,58 @@ impl WorkbenchView {
             .iter()
             .position(|f| f.path == self.current_file_path)
             .unwrap_or(0);
+        let splits = self.split_opens.clone();
+        let cur_title = if self.current_file_path.is_empty() {
+            None
+        } else {
+            Some(project::file_name_of(&self.current_file_path))
+        };
         global_api::with_tab_by_id("editor_tabs", move |tab| {
             tab.set_pages_from_data(pages.clone());
+            // M15·C2 分屏重放：全量重注后按存档 (路径, 缘) 的标题反查主栏索引并入副栏，
+            // 使切标签 / 双击树 / 整树重建都不丢分屏形态（门禁：page_index_of_title_supports_split_replay）。
+            for so in &splits {
+                let title = project::file_name_of(&so.path);
+                if let Some(i) = tab.page_index_of_title(&title) {
+                    tab.move_tab_to_split(i, so.zone);
+                }
+            }
+            // 选中当前文档：分屏移出会使全量序 sel 错位，改按标题在重放后的主栏反查；
+            // 当前文档自身在副栏（刚分屏打开）时回退到钳制后的 sel。
             let n = tab.get_page_count();
-            tab.selected_index = if n == 0 { 0 } else { sel.min(n - 1) };
+            tab.selected_index = match cur_title.as_deref().and_then(|t| tab.page_index_of_title(t)) {
+                Some(i) => i,
+                None => if n == 0 { 0 } else { sel.min(n - 1) },
+            };
         });
+    }
+
+    /// M15·C2 主栏可见标签对应的模型索引序列（`open_files` 去掉存档在副栏的文档，保序）。
+    /// 分屏态下标签条只显主栏页，`@change`/`@close`/右键索引均为主栏条带索引，须先经此折算再动模型；
+    /// 未分屏时即恒等映射（零回归）。
+    fn main_strip_model_indices(&self) -> Vec<usize> {
+        self.open_files
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| !self.split_opens.iter().any(|s| s.path == f.path))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// 关闭指定索引的标签（同步 `open_files` + 标签条）；若关的是当前文档则切到相邻或清空。
     /// `@close` 与右键菜单「关闭当前」共用：Tab 内置已删被关页，此处据模型 `set_pages_from_data` 重灌以严格一致。
-    fn close_tab_at(&mut self, index: usize) {
-        if index >= self.open_files.len() {
+    /// M15·C2：入参为**主栏条带索引**（分屏态下副栏页不在条带），经 `main_strip_model_indices` 折算回模型。
+    fn close_tab_at(&mut self, strip_index: usize) {
+        let Some(model_index) = self.main_strip_model_indices().get(strip_index).copied() else {
+            return;
+        };
+        if model_index >= self.open_files.len() {
             return;
         }
-        let closed_path = self.open_files[index].path.clone();
-        self.open_files.remove(index);
+        let closed_path = self.open_files[model_index].path.clone();
+        self.open_files.remove(model_index);
+        // 分屏存档同步剪除：否则下次重放按标题会误重排同名页（文档已关，副栏页随全量重注自然消失）。
+        self.split_opens.retain(|s| s.path != closed_path);
         self.sync_editor_tabs();
         if self.current_file_path == closed_path {
             if self.open_files.is_empty() {
@@ -753,13 +844,46 @@ impl WorkbenchView {
                 self.current_code_lang = "plain".to_string();
                 self.status_label = "已关闭全部标签".to_string();
             } else {
-                let ni = index.min(self.open_files.len() - 1);
+                let ni = model_index.min(self.open_files.len() - 1);
                 let path = self.open_files[ni].path.clone();
                 self.open_file(&path);
             }
         } else {
             self.status_label = format!("已关闭 {}", project::file_name_of(&closed_path));
         }
+    }
+
+    /// M15·B1：把指定文档从编辑器标签条**拆出**为一个独立顶层窗口。
+    /// 先从模型 `open_files`/`split_opens` 移除该文档并同步标签条（主/副栏一并剪除）；
+    /// 再把其绝对路径经 [`nav_context`]（键 [`DETACHED_DOC_KEY`]）写入后 `navigate_to_view("ui/detached_editor")`——
+    /// 该视图根为 `Window`，桌面多窗支持下框架走 `CreateWindowForView` 新建一个真实系统顶层窗承载
+    ///（与 F5 独立窗口预览同源机制）。当前窗（`ui/main` 亦 `Window` 根）不受影响。
+    ///
+    /// 拆出后独立窗自成一份文档态（`DetachedEditorView` 自读文件），与工作台共享 `current_code_text`
+    /// 解耦；回写落盘由独立窗自身 `@input` 承担（本期不做跨窗双向同步）。
+    fn detach_to_window(&mut self, path: &str) {
+        if path.is_empty() {
+            return;
+        }
+        // 从模型移除（主栏/副栏一并），同步标签条。
+        self.open_files.retain(|f| f.path != path);
+        self.split_opens.retain(|s| s.path != path);
+        self.sync_editor_tabs();
+        // 若正显示被拆文档：切到相邻（末位）或清空编辑区。
+        if self.current_file_path == path {
+            if let Some(next) = self.open_files.last() {
+                let p = next.path.clone();
+                self.open_file(&p);
+            } else {
+                self.current_file_path = String::new();
+                self.current_code_text = String::new();
+                self.current_code_lang = "plain".to_string();
+            }
+        }
+        // 携路径开独立窗（`Window` 根 → 新系统窗）。
+        nav_context::set(DETACHED_DOC_KEY, path);
+        global_api::get_instance().navigate_to_view("ui/detached_editor");
+        self.status_label = format!("已拆出为独立窗口：{}", project::file_name_of(path));
     }
 
     /// 扫描工程目录并刷新侧栏项目树（`project_root_input` 为空则用当前工作目录）。
@@ -798,9 +922,26 @@ impl WorkbenchView {
         } else {
             let path = self.selected_path.clone();
             let tag = canvas.tag_at(&path);
-            self.prop_desc = canvas.describe(&path);
-            // B3：按 catalog 元数据（tag 专有 + 框架通用）自动派生属性表单行，携当前值回显。
-            self.design_props = build_prop_rows(&tag, |k| canvas.attr_value(&path, k));
+            // M22·C2：A 通道 `Component {}` 定义块走**只读**分支（列形参名表与默认值、不回写），
+            // 其余节点（含自定义组件使用处）走 catalog 双来源分支。
+            let is_def_block = tag == "Component" && canvas.attr_value(&path, "name").is_some();
+            self.design_props = if is_def_block {
+                let names = canvas.attr_names(&path);
+                let rows = build_readonly_rows(&names, |k| canvas.attr_value(&path, k));
+                let comp_name = canvas.attr_value(&path, "name").unwrap_or_default();
+                self.prop_desc = format!(
+                    "🔒 只读 · A 通道组件定义块 {}\n{}\n形参声明即默认值；改默认请回文本编辑器。\n\
+                     使用处已进工具箱（搜“{}”）。",
+                    comp_name,
+                    canvas.describe(&path),
+                    comp_name.trim_matches('"')
+                );
+                rows
+            } else {
+                self.prop_desc = canvas.describe(&path);
+                // B3/C2：按 catalog 元数据（tag 专有或自定义形参 + 框架通用）自动派生属性表单行。
+                build_prop_rows(&tag, |k| canvas.attr_value(&path, k))
+            };
         }
     }
 
@@ -1088,10 +1229,8 @@ impl WorkbenchView {
         self.include_ref_text = "打开 `.ui` 片段后，此处列出其 Include 引用关系（谁引用它 / 它引用谁）。".to_string();
         self.editor_hint = "在左侧「项目」面板打开一个工程目录，点击文件即可在此编辑。".to_string();
         // 设计器（Phase 4）：组件箱播种 + 属性面板初始提示（画布在首次进入设计器模式时播种）。
-        self.palette = design::PALETTE
-            .iter()
-            .map(|(label, tag)| PaletteItem::new(label, tag))
-            .collect();
+        // M22·C2：工具箱不再只读内置静态表——并入 catalog 第二来源（应用侧自定义组件）。
+        self.palette = design::palette_items();
         // 欢迎页（Phase 5）：最近项目播种为工作区内真实 crate 目录（相对运行 cwd），点击即扫描打开。
         self.recent_projects = vec![
             OpenFileItem::new("huiyu-gui-designer（界面设计器）", "huiyu-gui-designer"),
@@ -1661,14 +1800,15 @@ impl WorkbenchView {
         self.set_out_tab(3);
     }
 
-    /// M15·C2 项目树文件行拖到编辑区标签条打开：`project_tree` 声明 `draggable`、`editor_tabs` 声明
-    /// `drop-target` + `@drop` 即得——源（Tree）≠ 落点（Tab）→ 框架不自动接管，`Drop` 路由到落点
-    /// 并携被拖行的原结构体快照（[`ProjectNode`]，`id` 即绝对路径）。
+    /// M15·C2 项目树文件行拖到编辑区容器 Tab 的打开 + **四缘分屏**：`project_tree` 声明 `draggable`、
+    /// `editor_tabs` 声明 `drop-target` + `@drop` 即得——源（Tree）≠ 落点（Tab）→ 框架不自动接管，
+    /// `Drop` 路由到落点并携被拖行的原结构体快照（[`ProjectNode`]，`id` 即绝对路径）与 `value="x,y"` 落点坐标。
     ///
+    /// 语义（编辑区已容器化，`drag_split_intent` 可达，与示例页 `ac/tab.ui` 同法）：
+    /// - 落点在内容区四缘各 25% 缘带 → 打开后把该文档标签页拆入副栏（分屏），存档进 `split_opens` 重放；
+    /// - 落在标签条 / 内容区中部 → 仅普通打开并切到它（若此前分屏在副栏，同步移出存档合回主栏）。
     /// 目录只回显状态（与点击语义一致，不做「拖目录=展开」）。
-    /// > 「拖到内容区四缘=分屏打开」需落点 Tab **拥有内容区**：本工作台 `editor_tabs` 只是 34px 标签带
-    /// > （编辑区为带外共享 `Code`），`drag_split_intent` 在零高内容区恒返回 `None`；该形态已在示例页
-    /// > `ac/tab.ui` 用内容型 Tab 完整实装（一行 `handle_split_drop`），编辑区容器化后可直接接用。
+    /// > 已知局限：单文档共享视图态下，分屏两栏的 Code 显示同一 `current_code_text`。
     #[callback]
     async fn on_project_drop(&mut self, event: &Event) {
         let Some(node) = event
@@ -1683,19 +1823,54 @@ impl WorkbenchView {
         if path.is_empty() {
             return;
         }
-        if std::path::Path::new(&path).is_file() {
-            self.push_output(&format!("拖放打开：{}", project::file_name_of(&path)));
-            self.open_file(&path);
-        } else {
+        if !std::path::Path::new(&path).is_file() {
             self.status_label = format!("目录不可打开：{}（请拖入文件行）", project::file_name_of(&path));
+            return;
         }
+        // 总线以 value="x,y" 携带释放坐标（与示例页 on_ac_c2_open 同约定）
+        let (x, y) = event
+            .value
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .map(|s| {
+                let mut it = s.split(',');
+                let px = it.next().and_then(|p| p.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                let py = it.next().and_then(|p| p.trim().parse::<f32>().ok()).unwrap_or(0.0);
+                (px, py)
+            })
+            .unwrap_or((0.0, 0.0));
+        // 四缘意图按当前几何判定（打开页不改内容区矩形）；命中缘则在同步前先写入存档，
+        // 由 sync_editor_tabs 统一重放（已开/新开同一条链路，此处不再直接动页）。
+        let mut zone: Option<SplitZone> = None;
+        global_api::with_tab_by_id("editor_tabs", |tab| {
+            zone = tab.drag_split_intent(x, y).filter(|z| *z != SplitZone::Center);
+        });
+        self.split_opens.retain(|s| s.path != path);
+        if let Some(z) = zone {
+            self.split_opens.push(SplitOpen { path: path.clone(), zone: z });
+        }
+        self.push_output(&format!("拖放打开：{}", project::file_name_of(&path)));
+        self.open_file(&path);
+        self.status_label = match zone {
+            Some(z) => format!("分屏打开 {}（副栏 {:?}）", project::file_name_of(&path), z),
+            None => format!("新标签打开 {}", project::file_name_of(&path)),
+        };
     }
 
     /// 顶部标签条切换（@change）：按索引反查路径并切到该文档（复用 open_file：去重追加 / 预览宽度 / 同步标签）。
+    /// M15·C2：分屏态下条带只显主栏页，条带索引先经 `main_strip_model_indices` 折算；副栏 × 合回
+    /// 也由框架以 `@change`（选中落到合回页）上抛——据此把该文档移出分屏存档，重放不再拆它。
     #[callback]
-    async fn on_tab_change(&mut self, index: usize, _title: String) {
-        if let Some(f) = self.open_files.get(index) {
-            let path = f.path.clone();
+    async fn on_tab_change(&mut self, index: usize, title: String) {
+        let path = self
+            .main_strip_model_indices()
+            .get(index)
+            .and_then(|&i| self.open_files.get(i))
+            .map(|f| f.path.clone())
+            // 合回瞬间条带比存档映射多一页（索引越界）：改按事件携带标题反查。
+            .or_else(|| self.open_files.iter().find(|f| f.name == title).map(|f| f.path.clone()));
+        if let Some(path) = path {
+            self.split_opens.retain(|s| s.path != path);
             self.open_file(&path);
         }
     }
@@ -1736,9 +1911,24 @@ impl WorkbenchView {
         let label = event.text();
         let idx = self.context_tab_index;
         match label.as_str() {
+            "拆出为独立窗口" => {
+                // 目标为主栏条带索引：经 `main_strip_model_indices` 折算回模型索引取路径。
+                let Some(mi) = self.main_strip_model_indices().get(idx).copied() else {
+                    self.status_label = "目标标签已失效".to_string();
+                    return;
+                };
+                if mi >= self.open_files.len() {
+                    self.status_label = "目标标签已失效".to_string();
+                    return;
+                }
+                let path = self.open_files[mi].path.clone();
+                self.detach_to_window(&path);
+            }
             "关闭所有" => {
                 let n = self.open_files.len();
                 self.open_files.clear();
+                // M15·C2：副栏页随全量重注自然消失，存档同步清空。
+                self.split_opens.clear();
                 self.sync_editor_tabs();
                 self.current_file_path = String::new();
                 self.current_code_text = String::new();
@@ -1746,12 +1936,19 @@ impl WorkbenchView {
                 self.status_label = format!("已关闭全部 {n} 个标签");
             }
             "关闭其他" => {
-                if idx >= self.open_files.len() {
+                // 目标为主栏条带索引：先折算回模型索引再取 kept（未分屏时映射恒等，语义不变）。
+                let Some(mi) = self.main_strip_model_indices().get(idx).copied() else {
+                    self.status_label = "目标标签已失效".to_string();
+                    return;
+                };
+                if mi >= self.open_files.len() {
                     self.status_label = "目标标签已失效".to_string();
                     return;
                 }
-                let kept = self.open_files[idx].clone();
+                let kept = self.open_files[mi].clone();
                 self.open_files = vec![kept.clone()];
+                // M15·C2：kept 取自主栏条带，副栏各页均属「其他」→ 一并关闭并清空存档。
+                self.split_opens.clear();
                 self.sync_editor_tabs();
                 self.open_file(&kept.path);
                 self.status_label = format!("已关闭其他标签，仅保留 {}", kept.name);
@@ -2123,5 +2320,88 @@ mod tests {
         let (all2, n2) = replace_all("AaAa", "aa", "b");
         assert_eq!(all2, "bb");
         assert_eq!(n2, 2);
+    }
+
+    /// M22·C2 门禁：工具箱与属性面板消扣 **catalog 第二来源**——应用侧注册的自定义 tag
+    /// 既进工具箱（拖入即生成使用处节点），也让属性面板按其形参/属性名表出行（`param`）。
+    ///
+    /// 这条断言钉的是「不往设计器里再写一份硬编码 tag 名单」：只要应用侧走过
+    /// [`register_custom_widget`](huiyu_gui::core::ui::custom_widget::register_custom_widget)
+    /// （条目可见的判据 = 工厂已登记、拖入后预览才真能构造）+ `describe_custom_widget`
+    /// （声明属性名表），条目就自动出现在这两处。
+    #[test]
+    fn c2_toolbox_and_prop_panel_consume_custom_entries() {
+        use huiyu_gui::core::ui::custom_widget::{describe_custom_widget, register_custom_widget, CustomWidget};
+        use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
+        use huiyu_gui::huiyu_gui_ui::tree::tokenizer::Component;
+
+        /// 门禁用的空工厂：设计器只关心「这个名字能不能列出来 / 展开成什么文本」，
+        /// 不构造真实件（返 `None` 即「未产出控件」，与 B 通道失败分支同语义）。
+        fn probe_factory(_: &Component, _: &LayoutResult, _: f32) -> Option<Box<dyn CustomWidget>> {
+            None
+        }
+
+        describe_custom_widget("M22C2Probe", &["value", "max", "color"]);
+        register_custom_widget("M22C2Probe", probe_factory);
+        let items = design::palette_items();
+        let probe_at = items.iter().position(|p| p.tag == "M22C2Probe").expect("自定义组件应进工具箱");
+        assert!(items[probe_at].value.contains("自定义 · Rust"), "条目文案应标通道：{}", items[probe_at].value);
+        // 内置项仍在前、自定义项在后（顺序不重排——拖拽入画走行索引）
+        let btn_at = items.iter().position(|p| p.tag == "Button").unwrap();
+        assert!(btn_at < probe_at, "自定义项应排在内置之后");
+        // 搜索过滤同样能扫到（大小写不敏感）
+        assert!(design::palette_filtered("m22c2probe").iter().any(|p| p.tag == "M22C2Probe"), "过滤应命中自定义项");
+        // 拖入即生成**使用处**节点：tag 原样 + 自带尺寸（B 通道工厂自读几何，无尺寸会停在零尺寸看不见）
+        let frag = design::template_text_in_layout("M22C2Probe", "VLayout");
+        assert!(frag.starts_with("M22C2Probe {"), "拖入应写使用处而非定义块：{frag}");
+        assert!(frag.contains("width: match_parent"), "落入 VLayout 应贴合交叉轴：{frag}");
+        assert!(frag.contains("height: 60px"), "自带默认定尺：{frag}");
+        assert!(!frag.contains("Component"), "不得把使用处写成模板定义块：{frag}");
+        assert!(!frag.contains("value:"), "catalog 只给名表、无默认值，不臆造属性字面量：{frag}");
+        // 属性面板按注册表给的属性名表出行，并标为形参
+        let rows = build_prop_rows("M22C2Probe", |k| (k == "value").then(|| "60".to_string()));
+        let value = rows.iter().find(|r| r.id == "value").expect("形参 value 应出行");
+        assert_eq!(value.section, "param");
+        assert!(value.name.starts_with('🧩'), "形参行应带自定义前缀：{}", value.name);
+        assert!(value.name.contains("60"), "应回显当前值：{}", value.name);
+        assert!(rows.iter().any(|r| r.id == "max"), "形参表逐项出行");
+        assert!(rows.iter().any(|r| r.id == "x" && r.section == "universal"), "通用集仍追加");
+        // `color` 既是形参又在通用表里 → 只应出现一次（专有优先，不重复出行）
+        assert_eq!(rows.iter().filter(|r| r.id == "color").count(), 1, "同名形参与通用属性应去重");
+    }
+
+    /// M22·C2 门禁：A 通道 `Component {}` 定义块在属性面板**只读呈现**——按文档现场的
+    /// 形参名逐行列出（`section=readonly`），而非走 catalog 双来源分支。
+    #[test]
+    fn c2_dsl_definition_block_is_readonly() {
+        let dsl = "Component { name: \"M22C2Card\" title: \"总分\" score: 0 accent: #409EFF\n    VLayout { Label { text: \"hi\" } }\n}\n";
+        let canvas = DesignCanvas::with_seed(dsl);
+        // 定义块在画布里就是一个普通顶层节点（大纲可见）
+        assert_eq!(canvas.tag_at("0"), "Component", "定义块应作为顶层节点出现在大纲");
+        let names = canvas.attr_names("0");
+        assert!(
+            names.iter().any(|n| n == "name") && names.iter().any(|n| n == "title"),
+            "形参名应可枚举：{names:?}"
+        );
+        let rows = build_readonly_rows(&names, |k| canvas.attr_value("0", k));
+        assert_eq!(rows.len(), names.len(), "逐形参各出一行");
+        assert!(rows.iter().all(|r| r.section == "readonly"), "定义块行一律只读");
+        let title = rows.iter().find(|r| r.id == "title").unwrap();
+        assert!(title.name.starts_with('🔒'), "只读行应带锁标记：{}", title.name);
+        assert!(title.name.contains("\"总分\""), "应回显形参默认值：{}", title.name);
+        // 路径失效 → 空表（不 panic）
+        assert!(canvas.attr_names("9.9").is_empty(), "越界路径应给空表");
+    }
+
+    /// M15·B1 门禁：`ui/detached_editor` 视图须已注册且根节点为 `Window`——这是
+    /// `navigate_to_view` 在桌面多窗下走 `CreateWindowForView` **新建真实系统顶层窗**的前置判据
+    /// （`check_ui_is_window_root` 同时要求工厂命中 + 解析出的首个组件 tag == "Window"）。
+    /// 若视图漏注册、或根误写成非 `Window`（会被原地替换而非开新窗），此断言即失败。
+    #[test]
+    fn b1_detached_editor_is_registered_window_root() {
+        assert!(
+            global_api::check_ui_is_window_root("ui/detached_editor"),
+            "ui/detached_editor 应已注册且为 Window 根（拆出为独立窗的前提）"
+        );
     }
 }

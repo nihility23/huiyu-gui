@@ -100,9 +100,10 @@ pub fn register_content_view(ui_name: &str, ui_str: &str) {
 /// 停靠方位（转发 [`crate::ui::persistent_layer::Dock`]）：供 `configure` 阶段声明常驻层停靠侧与条带厚度。
 pub use crate::ui::persistent_layer::Dock;
 
-/// 常驻层停靠锚（转发 [`crate::ui::persistent_layer::LayerAnchor`]）：四边通长条带（`Edge`）
-/// 或占用型角落块（`Corner`）。供 [`set_persistent_layer_anchor`] 登记角落停靠。
-pub use crate::ui::persistent_layer::{Corner, LayerAnchor};
+/// 常驻层停靠锚（转发 [`crate::ui::persistent_layer::LayerAnchor`]）：四边通长条带（`Edge`）、
+/// 占用型角落块（`Corner`）或覆盖式自由矩形（`Overlay`，M18·C 组）。供
+/// [`set_persistent_layer_anchor`]/[`set_persistent_layer_overlay`] 登记。
+pub use crate::ui::persistent_layer::{Corner, LayerAnchor, LayerPass};
 
 /// 登记框架级「常驻导航层」（Rail）规格：由框架独占、跨 `navigate_to_view` 不销毁的常驻子视图。
 ///
@@ -120,6 +121,17 @@ pub fn set_persistent_layer(ui_name: &str, dock: Dock) {
 /// 放置 `w × h` 矩形、内容沿其所触两边让位。示例见 ReadMe §3.8。
 pub fn set_persistent_layer_anchor(ui_name: &str, anchor: LayerAnchor) {
     WidgetFactory::set_persistent_layer_anchor(ui_name, anchor)
+}
+
+/// 登记**覆盖式（overlay）**常驻层规格（M18·F1/F3）：悬浮于内容之上、内容**不让位**，
+/// 事件不走「矩形不相交双发」而按 `pass` 粒度处理（[`LayerPass::Blocking`] 命中优先拦截 /
+/// [`LayerPass::Passthrough`] 仅装饰穿透）。
+///
+/// 矩形 `(x, y, w, h)` 为窗口逻辑像素、随 resize 夹到窗口内；`w`/`h` 传 `f32::INFINITY`
+/// 表示沿该轴拉伸到窗口边（如全宽半透明顶条 = `set_persistent_layer_overlay("ui/banner", 0., 0., f32::INFINITY, 32., Blocking)`）。
+/// 与 [`set_persistent_layer`] 同为多例登记：同屏可并存「贴边让位 rail（双发）+ 覆盖条（命中优先）」（F2）。
+pub fn set_persistent_layer_overlay(ui_name: &str, x: f32, y: f32, w: f32, h: f32, pass: LayerPass) {
+    WidgetFactory::set_persistent_layer_anchor(ui_name, LayerAnchor::overlay_pass(x, y, w, h, pass))
 }
 
 

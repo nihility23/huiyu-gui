@@ -491,6 +491,42 @@ pub trait Widget: Send {
         false
     }
 
+    // ===== M22·B4 通用鼠标协议（自定义组件的按下/抬起/悬停出口，默认全部不介入 = 零回归）=====
+
+    /// 基座命中链的**通用按下出口**：光标落在本组件矩形内时由注册表调用，`(x, y)` 为窗口坐标
+    /// （与 [`get_position`](Widget::get_position) 同基准，容器内子件已由容器折算完毕）。
+    ///
+    /// 返回 `true` = 已消费本次按下，注册表随即标脏本组件并派发 `@click`（与内置 Button 同语义：
+    /// **按下即派发**，不等抬起）。返回 `false` 则什么都不发生。
+    ///
+    /// 为什么需要它：`handle_mouse_click` 的基座分发原本是一长串「按内置具体类型 downcast」的分支，
+    /// 应用侧经 B 通道注册的自定义组件既不进 `as_clickable` 门禁、也不匹配任何 downcast 臂，
+    /// 于是永远走不到「改状态 → 标脏 → 派发事件」——它在 `.ui` 里声明的 `@click` 形同虚设
+    ///（回调本已按 tag 无关地登记进 `callback_handlers`，只缺派发这一环）。本钩子即该缺口的
+    /// 通用出口，新增应用侧组件无需回头改 core 的 match 臂。
+    ///
+    /// 参与门禁：复用 [`is_interactive`](Widget::is_interactive)——自定义组件要接本协议**必须
+    /// 覆写 `is_interactive() = true`**（覆写后它也自动进入 ScrollView 等内容区的命中集合）。
+    /// 内置组件一律不覆写本方法，故默认 `false` 的 no-op 对既有行为零影响。
+    fn on_mouse_press(&mut self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// 通用**抬起出口**：用于复位 `:pressed` 按下态（该态由 [`on_mouse_press`](Widget::on_mouse_press)
+    /// 置位）。注册表在每轮鼠标释放时遍历调用，返回 `true` 表示状态变化需重绘。默认 `false`。
+    fn on_mouse_release(&mut self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// 通用**悬停出口**：注册表在每轮鼠标移动时以「光标当前是否落在本组件矩形内」调用，
+    /// 实现方据此维护自身 hovered 态（即伪类 `:hover` 配色的取色来源）。
+    ///
+    /// 返回 `true` 表示状态跃变需重绘。等价于内置组件各自在 hover 链里的 downcast 臂，
+    /// 但无需注册表认识具体类型。默认 `false`（不介入）。
+    fn on_mouse_hover(&mut self, _hovered: bool) -> bool {
+        false
+    }
+
     /// 根据属性名设置属性值（用于 {{}} 绑定）
     /// 默认实现走公共兜底（width/height），各组件可覆盖以先委托派生宏 set_bound_attr
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -906,6 +942,10 @@ impl WidgetRegistry {
                     || any.downcast_ref::<crate::component::widget::float_layout::FloatLayout>().is_some()
                     || any.downcast_ref::<crate::component::widget::popup::Popup>().is_some()
                     || any.downcast_ref::<crate::component::widget::tooltip::Tooltip>().is_some()
+                    // M22·B4③：能力位兜底——内置臂一个都不匹配的组件（应用侧经 B 通道注册的
+                    // 自定义组件即此类）只要自述可交互，就同样进入 hover 处理集合，
+                    // 由循环末尾的通用 on_mouse_hover 出口收到悬停跃变。
+                    || w.is_interactive()
                 {
                     ids.push(*id);
                 }
@@ -1042,6 +1082,16 @@ impl WidgetRegistry {
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     if splitter.set_inner_widget_attr(id, attr_name, value) {
                         self.dirty_widgets.insert(*sid);
+                        return;
+                    }
+                }
+                // Tab：M15·C2 兜底——id 可能是其页内容子件（编辑区容器化后的页内 Code 等，
+                // 不进主注册表），经当前页优先下钻穿透设属性；页内子件不在脏区体系内（见
+                // collect_dirty 侧注释），需整帧重绘才能刷新其像素。
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    if tab.set_inner_widget_attr(id, attr_name, value) {
+                        self.dirty_widgets.insert(*sid);
+                        self.needs_full_render = true;
                         return;
                     }
                 }
@@ -2563,6 +2613,16 @@ impl WidgetRegistry {
         }
     }
 
+    /// M18·F1 覆盖层拦截的失焦副作用：按下命中**拦截型常驻覆盖层**时内容层收不到按下
+    /// （命中优先独占派发，不走双发），但内容中聚焦的输入/展开态仍需照常清除——对齐
+    /// 「不相交双发」模式下内容层收到按下时的 blur 行为。上抛 Blur/Change 事件（与
+    /// [`handle_mouse_click`](Self::handle_mouse_click) 同形），由调用方走既有校验/回调链。
+    pub fn blur_focus_for_overlay_press(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        self.clear_base_layer_focus_and_hover(&mut events, None);
+        events
+    }
+
     /// 右键（上下文菜单）派发：命中 bounds 包含点击点的所有 widget，派发 `ContextMenu` 事件
     /// （value="x,y" 窗口坐标；`@contextmenu` handler 名经 EventType::from_str 通用注册）。
     /// 不进左键交互链：不清焦点/hover、不收起已展开面板，保持当前 UI 状态。
@@ -3976,6 +4036,11 @@ impl WidgetRegistry {
                                             events.push(event);
                                         }
                                     }
+                                    // M15·C2：页内 Code 按下起拖选——登记本 Tab 为拖拽目标，
+                                    // 后续移动经快速路径转发页内拖选（与 Table 内滚条拖拽同法）。
+                                    if tab.is_inner_code_dragging() {
+                                        self.dragging_widget_id = Some(*id);
+                                    }
                                     // M16：回收页内子件按下时冒泡的语义事件（Splitter 条上折叠按钮 @change 等）
                                     events.extend(tab.take_pending_events());
                                 }
@@ -4096,6 +4161,25 @@ impl WidgetRegistry {
                                 self.dirty_widgets.insert(*id);
                                 events.push(Event::new(EventType::Click, child_id));
                             }
+                        }
+                        // M22·B4① 同一入口的第二处收口：自定义组件若顺手实现了 `Clickable`
+                        //（`as_clickable().is_some()`），它会落进本臂而**够不到**下面的通用兜底臂，
+                        // 于是「实现了操作 trait 反而丢掉 @click 派发」。故此处无条件试探通用钩子：
+                        // 内置可点击组件都未覆写 `on_mouse_press`（默认 false）→ 本试探零副作用；
+                        // 入围门已由 `as_clickable()` 建立，无需再叠 `is_interactive()`。
+                        if w.on_mouse_press(x, y) {
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Click, *id));
+                        }
+                    } else if w.is_interactive() {
+                        // M22·B4① 通用按下兜底臂：上面各臂全部按内置具体类型 downcast，应用侧自定义
+                        // 组件一条都不匹配 → 它在 `.ui` 里写的 `@click` 原先永无派发机会。
+                        // 此处以「能力位 + 通用钩子」收口：组件自述已消费（返回 true）即标脏并按本 id
+                        // 派发 Click（与 Button 同语义：按下即派发）。内置组件未覆写 on_mouse_press
+                        //（默认 false）→ 不进任何可见变化，零回归。
+                        if w.on_mouse_press(x, y) {
+                            self.dirty_widgets.insert(*id);
+                            events.push(Event::new(EventType::Click, *id));
                         }
                     }
                 }
@@ -5075,6 +5159,11 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                // M22·B4① 通用抬起出口：自定义组件在此复位 `:pressed` 按下态
+                //（内置组件未覆写 on_mouse_release，默认 false 即零开销跳过）。
+                if w.is_interactive() && w.on_mouse_release(x, y) {
+                    self.dirty_widgets.insert(*id);
+                }
                 if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                     if slider.is_dragging {
                         use crate::operation::clickable::Clickable;
@@ -5289,6 +5378,9 @@ impl WidgetRegistry {
                 // TabControl: 转发 release 到内容组件（Splitter/Slider 等）；同时复位溢出滚动条滑块/分屏分隔条拖拽
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     let was_split_drag = tab.is_split_bar_dragging();
+                    // M15·C2：抬起前记录页内 Code 是否拖选中（handle_mouse_release 内部会复位，
+                    // 拖过则必须清除拖拽目标，否则残留阻挡 Canvas/MouseArea 的按下判定）
+                    let was_code_drag = tab.is_inner_code_dragging();
                     if tab.end_strip_drag() {
                         self.dirty_widgets.insert(*id);
                         if was_split_drag {
@@ -5299,10 +5391,15 @@ impl WidgetRegistry {
                             self.dragging_widget_id = None;
                         }
                     }
-                    if tab.handle_mouse_release() {
+                    if tab.handle_mouse_release(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
-                    // M16：回收页内 Splitter 抬起定值冒泡的 @change（与 ScrollView 同款上抛）
+                    // M15·C2：页内 Code 拖选结束——同样清除以 Tab 为目标的拖拽登记
+                    if was_code_drag && self.dragging_widget_id == Some(*id) {
+                        self.dragging_widget_id = None;
+                    }
+                    // M16：回收页内 Splitter 抬起定值冒泡的 @change（与 ScrollView 同款上抛）；
+                    // M15·C2 同时回收页内 Code 抬起冒泡的 @select（源 id = 子件 template_id）
                     events.extend(tab.take_pending_events());
                 }
                 // ScrollView: 结束滑块拖拽 + 转发 release 到内容组件
@@ -5501,7 +5598,7 @@ impl WidgetRegistry {
                             }
                         }
                     }
-                    // Tab：标签条溢出滚动条滑块 / 分屏分隔条拖拽（按下时均已登记 dragging_widget_id）
+                    // Tab：标签条溢出滚动条滑块 / 分屏分隔条拖拽 / 页内 Code 拖选跟手（按下时均已登记 dragging_widget_id）
                     if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                         if tab.is_strip_dragging() {
                             any_dragging = true;
@@ -5513,6 +5610,13 @@ impl WidgetRegistry {
                                 if split_drag {
                                     self.needs_full_render = true;
                                 }
+                            }
+                        } else if tab.is_inner_code_dragging() {
+                            // M15·C2：页内 Code 拖动扩展选区跟手（无 render，缓存几何反算；
+                            // 页内件靠 Tab 整块重绘刷新，标脏容器即可）
+                            any_dragging = true;
+                            if tab.handle_content_mouse_move(x, y) {
+                                self.dirty_widgets.insert(drag_id);
                             }
                         }
                     }
@@ -6783,6 +6887,17 @@ impl WidgetRegistry {
                         now_tooltip = Some(*id);
                     }
                 }
+                // M22·B4③ 通用悬停出口：内置 downcast 臂覆盖不到的组件（B 通道自定义组件）
+                // 按矩形命中结果自维护 hovered 态（`:hover` 伪类的取色前提）；返回 true = 跃变需重绘。
+                // 内置组件未覆写 on_mouse_hover → no-op，零回归。
+                if w.is_interactive() {
+                    let (hx, hy) = w.get_position();
+                    let (hw, hh) = w.get_size();
+                    let hit = x >= hx && x <= hx + hw && y >= hy && y <= hy + hh;
+                    if w.on_mouse_hover(hit) {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
                 // M16·②：本轮 hover 状态已由上面各分支刷新完毕，此处只读不判：
                 // 组件按自身状态自述光标形状（容器会下钻子件），首个表态者即本轮意图。
                 if cursor.is_none() {
@@ -6963,6 +7078,8 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                         // 获取内容组件的值作为事件值
                         events.push(Event::new(EventType::Input, *id));
+                        // M15·C2：回收页内 Code 等以子件 id 冒泡的 @input（DSL 声明在子件上的 handler）
+                        events.extend(tab.take_pending_events());
                     }
                 }
                 // Pagination: 跳转输入框聚焦时接收数字字符（组件内部限长 5 位、仅数字）
@@ -7229,6 +7346,8 @@ impl WidgetRegistry {
                                 .with_item(row, format!("{}={}", field, value))
                                 .with_value(value));
                         }
+                        // M15·C2：回收页内 Code 命名按键（退格/回车/Tab 系）以子件 id 冒泡的 @input
+                        events.extend(tab.take_pending_events());
                     }
                 }
                 // Pagination: 跳转框聚焦时的 Backspace/Enter/Escape（提交跳页派发 @change）
@@ -7613,7 +7732,11 @@ impl WidgetRegistry {
                             strip_consumed_wheel = true;
                         }
                     } else if x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
-                        tab.handle_scroll(-delta_y);
+                        // M15·C2：优先转发页内 Code 滚轮（Code 自持 scroll_y 纵向滚动），
+                        // 未命中页内可滚子件时回退整页 scroll_offset（历史行为）
+                        if !tab.handle_content_wheel(x, y, -delta_y) {
+                            tab.handle_scroll(-delta_y);
+                        }
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -8904,13 +9027,13 @@ impl WidgetRegistry {
     /// 收集各「数据驱动」TabControl 的动态页数据（仅经 `set_pages_from_data` 注入过的页），
     /// 连同其当前选中索引，供整树重建后回注。静态 DSL 页随树自然重建（`data_pages_snapshot()`
     /// 返回 None）故被过滤，绝不干预——避免把内联内容页误擦为仅标题页。
-    pub fn get_all_data_tab_pages(&self) -> Vec<(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize)> {
+    pub fn get_all_data_tab_pages(&self) -> Vec<(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize, crate::component::widget::tab::TabSplitState)> {
         let mut result = Vec::new();
         for (id, widget_ptr) in &self.widgets {
             if let Ok(w) = widget_ptr.lock() {
                 if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if let Some((pages, selected)) = tab.data_pages_snapshot() {
-                        result.push((*id, pages, selected));
+                    if let Some((pages, selected, split)) = tab.data_pages_snapshot() {
+                        result.push((*id, pages, selected, split));
                     }
                 }
             }
@@ -8920,12 +9043,12 @@ impl WidgetRegistry {
 
     /// 重建后回注各数据驱动 TabControl 的动态页并恢复选中索引。须在
     /// [`restore_stacked_selections`] 之前调用，使选中索引在页回填完成后钳制到有效范围。
-    pub fn restore_data_tab_pages(&mut self, entries: &[(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize)]) {
-        for (widget_id, pages, selected) in entries {
+    pub fn restore_data_tab_pages(&mut self, entries: &[(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize, crate::component::widget::tab::TabSplitState)]) {
+        for (widget_id, pages, selected, split) in entries {
             if let Some(widget_ptr) = self.widgets.get(widget_id) {
                 if let Ok(mut w) = widget_ptr.lock() {
                     if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                        tab.restore_data_pages(pages.clone(), *selected);
+                        tab.restore_data_pages(pages.clone(), *selected, split.clone());
                     }
                 }
             }
@@ -10031,6 +10154,42 @@ impl WidgetRegistry {
                 }
             }
             self.mark_dirty(scroll_id);
+            return true;
+        }
+        // 3. Tab 页子件路径（M15·C2 编辑区容器化）：页内容子件由 Tab 自持、不进主注册表，
+        //    按 dsl_id 下钻命中（同模板多页共享同 id，Tab 侧当前页优先保证命中可见页）。
+        //    页内件不在脏区体系内，需整帧重绘才能反映回调对子件的改动（与 set_widget_attr 穿透同处理）。
+        let mut tab_hit: Option<(u64, WidgetPtr)> = None;
+        for (tid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
+                    if let Some(inner) = tab.find_widget_by_dsl_id(id) {
+                        let matched = match inner.lock() {
+                            Ok(iw) => iw
+                                .as_any()
+                                .downcast_ref::<T>()
+                                .map(|t| t.dsl_id() == id)
+                                .unwrap_or(false),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            tab_hit = Some((*tid, inner));
+                            break;
+                        }
+                    }
+                }
+            }
+            if tab_hit.is_some() {
+                break;
+            }
+        }
+        if let Some((tab_id, ptr)) = tab_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(t) = w.as_any_mut().downcast_mut::<T>() {
+                    f(t);
+                }
+            }
+            self.mark_dirty_full(tab_id);
             return true;
         }
         false
@@ -15110,6 +15269,69 @@ mod with_widget_by_id_tests {
         assert!(!reg.with_widget_by_id::<SpeedDial, _>("", |_| {}));
         // 组件 dsl_id 为空，任何非空 id 均不命中
         assert!(!reg.with_widget_by_id::<SpeedDial, _>("nope", |_| {}));
+    }
+
+    /// M15·C2 装配：Tab(id=1, 600x400) + 单页内联模板直接是叶子 Code(component.id=4242、
+    /// `id: "editor_code"`)。走 `add_page_with_template` + 惰性 `build_page_widgets` 真实建件链
+    /// （非测试侧手工注入），镜像工厂对 `Tab { TabPage { Code } }` 的产物。
+    fn registry_with_page_code() -> WidgetRegistry {
+        use crate::component::widget::tab::TabControl;
+        use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
+        let mut code = Component::new("Code".to_string());
+        code.id = 4242;
+        code.attributes.insert("id".to_string(), AttrValue::String("editor_code".to_string()));
+        code.attributes.insert("text".to_string(), AttrValue::String("fn a() {}".to_string()));
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page_with_template("A", code);
+        let mut reg = WidgetRegistry::new();
+        reg.insert(1, Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)));
+        reg
+    }
+
+    /// M15·C2 绑定重放穿透：`set_widget_attr` 的目标 id 不在主注册表（页内子件）时，
+    /// 须兜底穿透 Tab → 页内 Code 写属性，并请求整帧重绘（页内件不在脏区体系内）。
+    #[test]
+    fn set_widget_attr_penetrates_tab_page_child() {
+        use crate::component::widget::code::Code;
+        let mut reg = registry_with_page_code();
+
+        reg.set_widget_attr(4242, "text", "fn b() {}");
+
+        let hit = reg.with_widget_by_id::<Code, _>("editor_code", |_| {});
+        assert!(hit, "页内 Code 应按 dsl_id 可寻址（前置装配生效）");
+        // 直接回读子件文本，确认写入确实抵达页内 Code 而非静默丢弃
+        let ptr = {
+            let tab_ptr = reg.get(1).expect("宿主 Tab 应在顶层 map");
+            let w = tab_ptr.lock().unwrap();
+            let tab = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>().unwrap();
+            tab.find_widget_by_id(4242).expect("应按子件 id 下钻命中")
+        };
+        {
+            let w = ptr.lock().unwrap();
+            let c = w.as_any().downcast_ref::<Code>().expect("页内子件应为 Code");
+            assert_eq!(c.text, "fn b() {}", "穿透写入应落到页内 Code 的 text");
+        }
+        assert!(reg.needs_full_render, "页内件改动应请求整帧重绘");
+        assert!(reg.dirty_widgets.contains(&1), "宿主 Tab 应被标脏");
+    }
+
+    /// M15·C2 命令寻址第三路径：主注册表与插槽 ScrollView 内部都未命中时，
+    /// `with_widget_by_id` 应下钻 Tab 页子件执行回调并 `mark_dirty_full` 宿主
+    /// （保住设计器 `with_widget_by_id::<Code>("editor_code")` 的查找跳转链）。
+    #[test]
+    fn with_widget_by_id_hits_tab_page_child() {
+        use crate::component::widget::code::Code;
+        let mut reg = registry_with_page_code();
+
+        let hit = reg.with_widget_by_id::<Code, _>("editor_code", |c| {
+            c.cursor_to(5);
+        });
+        assert!(hit, "第三路径应按 dsl_id 命中 Tab 页内 Code");
+        assert!(reg.dirty_widgets.contains(&1), "命中后应标脏宿主 Tab");
+        assert!(reg.needs_full_render, "页内件不在脏区体系，命中后应请求全量渲染");
+
+        // 未登记的 dsl_id 仍不命中（零回归：不得误命中页内件）
+        assert!(!reg.with_widget_by_id::<Code, _>("absent_id", |_| {}));
     }
 }
 

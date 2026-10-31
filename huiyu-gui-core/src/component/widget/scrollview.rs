@@ -3279,6 +3279,21 @@ impl ScrollView {
                         return Some(String::new());
                     }
                 }
+                // M22·B4①/A5 通用按下兜底臂：应用侧经 B 通道注册的自定义组件不匹配上面任何
+                // 内置 downcast 分支，它在 `.ui` 里写的 `@click` 原先在内容区路径上永无派发机会
+                //（内容子件不进主注册表，命中与派发都得由本容器代转；顶层 registry 已补同款分支）。
+                // 组件自述已消费（返回 true）→ 标脏该子件并按其 template_id 冒泡 Click（按下即派发，
+                // 与 Button 及 registry 基座同语义）。内置组件未覆写 on_mouse_press → no-op，零回归。
+                if w.on_mouse_press(mx, adjusted_y) {
+                    let tid = self.template_id_of(&widget_ptr);
+                    self.mark_child_dirty(&widget_ptr);
+                    if tid != 0 {
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Click, tid),
+                        );
+                    }
+                    return Some(String::new());
+                }
             }
         }
         None
@@ -3309,6 +3324,8 @@ impl ScrollView {
             let old_hover = self.hover_widget.borrow().clone();
             if let Some(old) = old_hover.as_ref() {
                 let mut was_tip = false;
+                // 旧 hover 为自定义组件时的「离开」复位标记（需重绘容器内容区才能抹掉 :hover 高亮）
+                let mut inner_reset = false;
                 if let Ok(mut w) = old.lock() {
                     if let Some(tip) =
                         w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>()
@@ -3323,6 +3340,12 @@ impl ScrollView {
                     {
                         splitter.clear_bar_hover();
                     }
+                    // M22·B4③：移出容器时旧 hover 若是内置臂都不匹配的组件（B 通道自定义组件），
+                    // 需就地喂一次「离开」以复位 `:hover`，否则高亮永久残留在容器外侧。
+                    if w.on_mouse_hover(false) {
+                        self.mark_child_dirty(old);
+                        inner_reset = true;
+                    }
                 }
                 if was_tip {
                     let tid = self.template_id_of(old);
@@ -3331,6 +3354,7 @@ impl ScrollView {
                     }
                     *self.hover_widget.borrow_mut() = None;
                 }
+                return inner_reset;
             }
             return false;
         }
@@ -3673,6 +3697,34 @@ impl ScrollView {
                             }
                         }
                         crate::component::widget::menu_bar::MenuBarHoverAction::None => {}
+                    }
+                }
+            }
+        }
+
+        // M22·B4③/A5 通用悬停兜底：内容区里的 B 通道自定义组件不匹配上面两条内置 downcast 链
+        //（清除链 + 命中链），`:hover` 的状态跃变只能由此代转——仅在「命中者与上一个 hover 不同」时
+        // 对旧者喂 false、对新者喂 true（与内置臂同口径：跃变才标脏）。
+        // 内置组件未覆写 on_mouse_hover → no-op，零回归。
+        {
+            let same_hover = matched
+                .as_ref()
+                .map_or(false, |m| old_hover.as_ref().map_or(false, |o| std::sync::Arc::ptr_eq(m, o)));
+            if !same_hover {
+                if let Some(old) = old_hover.as_ref() {
+                    if let Ok(mut w) = old.lock() {
+                        if w.on_mouse_hover(false) {
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
+                    }
+                }
+                if let Some(m) = matched.as_ref() {
+                    if let Ok(mut w) = m.lock() {
+                        if w.on_mouse_hover(true) {
+                            changed = true;
+                            self.mark_child_dirty(m);
+                        }
                     }
                 }
             }
@@ -4191,6 +4243,26 @@ impl ScrollView {
                 if let Some(tool_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::tool_bar::ToolBar>() {
                     if tool_bar.buttons.iter().any(|b| b.is_pressed) {
                         tool_bar.clear_pressed();
+                        any_released = true;
+                        self.mark_child_dirty(&wp);
+                    }
+                }
+            }
+        }
+        // M22·B4①/A5 通用抬起兜底：内容区的 B 通道自定义组件既不属拖拽候选也不是内置类型，
+        // 上面各回收段都扫不到它 → `:pressed` 按下态会永久残留。此处按内容空间坐标把「抬起」
+        // 喂给全部交互子件（组件自维状态，非按下态自然返回 false）；抬起是低频操作，
+        // 本次遍历成本可忽。内置组件未覆写 on_mouse_release → no-op，零回归。
+        {
+            let cx = mx + self.scroll_offset_x;
+            let cy = my + self.scroll_offset;
+            let inner_all: Vec<WidgetPtr> = {
+                let cw = self.interactive_widgets.borrow();
+                cw.iter().map(|c| c.widget.clone()).collect()
+            };
+            for wp in inner_all {
+                if let Ok(mut w) = wp.lock() {
+                    if w.on_mouse_release(cx, cy) {
                         any_released = true;
                         self.mark_child_dirty(&wp);
                     }

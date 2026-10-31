@@ -213,19 +213,13 @@ fn collect_tree_ids(rows: &[DesignTreeNode]) -> Vec<String> {
 }
 
 /// **M20·T4 控件库过滤**：按关键字（去首尾空白、大小写不敏感）匹配「显示名 **或** 英文标签」，
-/// 命中项**保持 [`design::PALETTE`] 的原分类顺序**（不重排——拖拽入画走的是行索引，
-/// 过滤后重排会让 `on_palette_drop` 的 `source_index` 回退路径跳位）；空关键字 = 全表。
+/// 命中项**保持源表顺序**不重排（拖拽入画走行索引，重排会让 `on_palette_drop` 的
+/// `source_index` 回退路径跳位）；空关键字 = 全表。
+///
+/// **M22·C2**：源表不再是只读的内置静态 `design::PALETTE`，而是 [`design::palette_items`]
+/// =内置表 + catalog 第二来源（应用侧注册的自定义组件），拖入即生成其使用处节点。
 fn palette_matching(query: &str) -> Vec<PaletteItem> {
-    let q = query.trim().to_lowercase();
-    design::PALETTE
-        .iter()
-        .filter(|(label, tag)| {
-            q.is_empty()
-                || label.to_lowercase().contains(&q)
-                || tag.to_lowercase().contains(&q)
-        })
-        .map(|(label, tag)| PaletteItem::new(label, tag))
-        .collect()
+    design::palette_filtered(query)
 }
 
 // ===== M20·S1 选中装饰层（选中框 + 8 向把手）的纯逻辑件（可无头验证，进门禁）=====
@@ -1516,13 +1510,14 @@ impl DesignerView {
     ///
     /// 事件文本**不绑回输入框**（只存进 `palette_query`）：若绑 `value: {{palette_query}}`，
     /// 框架会在回调后把去空白后的文本推回去，盖掉用户刚敲的空格/字符并把光标顶到末尾。
-    /// 过滤只改 `self.palette`（List.data），不碰 `design::PALETTE` 源表，也不进撤销栈。
+    /// 过滤只改 `self.palette`（List.data），不碰 catalog 与 `design::PALETTE` 源表，也不进撤销栈。
     #[callback]
     async fn filter_palette(&mut self, event: &Event) {
         self.palette_query = event.text().trim().to_string();
         self.palette = palette_matching(&self.palette_query);
         let hit = self.palette.len();
-        let total = design::PALETTE.len();
+        // M22·C2：全表口径含自定义组件（不只看内置静态表），否则提示里的总数与实列表对不上。
+        let total = design::palette_items().len();
         self.status = if self.palette_query.is_empty() {
             format!("控件库：未过滤，全部 {total} 项")
         } else if hit == 0 {
@@ -1906,6 +1901,14 @@ impl DesignerView {
         self.pe_opacity = self.pe_val("opacity", false);
     }
 
+    /// M22·C2：选中集里是否含 A 通道 `Component {}` **定义块**（只读区）。
+    ///
+    /// 定义块不是可实例化组件：其属性是「形参声明即默认值」，把普通属性表单的值
+    /// （`width`/`color` 等）写回去会污染模板本体、让所有使用处跟着变，故一律拒绝。
+    fn selection_is_dsl_def(&self) -> bool {
+        self.selection_set().iter().any(|p| self.canvas.tag_at(p) == "Component")
+    }
+
     /// 把某输入框编辑后的文本写回选中节点的 `key` 属性：
     /// - **空值一律视为「不改动」并跳过**：数值类留空本就非法；文本类留空则多因在输入框里
     ///   按删除键清空、随后失焦（`@change`）误把组件文本抹掉——统一跳过可避免这种误删。
@@ -1915,6 +1918,11 @@ impl DesignerView {
     fn commit_prop(&mut self, key: &str, raw: &str, string_prop: bool) {
         let paths = self.selection_set();
         if paths.is_empty() {
+            return;
+        }
+        // M22·C2：定义块只读——不写回，只给提示（避免把模板本体当普通组件改）。
+        if self.selection_is_dsl_def() {
+            self.status = "🔒 A 通道组件定义块只读：形参默认值请回文本编辑器修改".to_string();
             return;
         }
         if raw.trim().is_empty() || raw.trim() == MULTI_MARK {
@@ -2461,38 +2469,53 @@ mod tests {
 
     /// **M20·T4 门禁**：控件库过滤——大小写不敏感、中文名/英文标签双路命中、空关键字回全表、
     /// 无匹配给空表（而非默默给全表），且结果**保持源表顺序**（拖拽索引不能跳位）。
+    ///
+    /// **M22·C2 同步口径**：源表不再是内置静态 `design::PALETTE`，而是 [`design::palette_items`]
+    ///（= 内置 + catalog 第二来源）。同 crate 的 C2 门禁会往全局注册表播一个自定义组件，
+    /// 故本测的期望值一律从「现取的源表」推导、并把内置段单独圈出来断言（否则同进
+    /// 一个二进制并行跑的用例之间会互干扰、结果取决于调度顺序）。
     #[test]
     fn palette_filter_matches_label_and_tag_and_keeps_source_order() {
-        let total = design::PALETTE.len();
-        assert!(total > 40, "控件库应有数十项， got {total}");
+        let source = design::palette_items();
+        let total = source.len();
+        let builtin = source.iter().filter(|p| !design::is_custom_tag(&p.tag)).count();
+        assert!(builtin > 40 && total >= builtin, "控件库应含内置数十项（catalog 派生），got {total}");
         // 空关键字 / 仅空白 = 全表（搜索框清空即恢复）
         assert_eq!(palette_matching("").len(), total);
         assert_eq!(palette_matching("   ").len(), total);
-        // 英文标签命中且大小写不敏感：`button` / `BUTTON` 同一结果，且只命中 Button
-        let lower = palette_matching("button");
-        let upper = palette_matching("BUTTON");
-        assert_eq!(lower.len(), 1, "button 应只命中 Button：{:?}", lower.iter().map(|p| p.tag.clone()).collect::<Vec<_>>());
-        assert_eq!(lower[0].tag, "Button");
-        assert_eq!(upper.len(), lower.len());
+        // 英文标签命中且大小写不敏感：`button` / `BUTTON` 同一结果；
+        // 「只命中 Button」这一条只对**内置段**断言（自定义段由应用侧取名，可能含 button）。
+        let lower: Vec<String> = palette_matching("button").iter().map(|p| p.tag.clone()).collect();
+        let upper: Vec<String> = palette_matching("BUTTON").iter().map(|p| p.tag.clone()).collect();
+        assert_eq!(lower, upper, "大小写应不敏感");
+        let builtin_button: Vec<String> = lower.iter().filter(|t| !design::is_custom_tag(t.as_str())).cloned().collect();
+        assert_eq!(builtin_button, vec!["Button".to_string()], "内置段 button 应只命中 Button：{lower:?}");
         // 中文路同样生效，且**能扫到英文关键字看不到的项**：「按钮」命中的是
         // Button + SpeedDial（后者显示名「悬浮按钮」），而 `button` 只能扫到前者。
-        let by_label: Vec<String> = palette_matching("按钮").iter().map(|p| p.tag.clone()).collect();
-        assert_eq!(by_label, vec!["Button".to_string(), "SpeedDial".to_string()], "中文过滤应同时扫出悬浮按钮");
+        let by_label: Vec<String> = palette_matching("按钮")
+            .iter()
+            .filter(|p| !design::is_custom_tag(&p.tag))
+            .map(|p| p.tag.clone())
+            .collect();
+        assert_eq!(by_label, vec!["Button".to_string(), "SpeedDial".to_string()], "内置段中文过滤应同时扫出悬浮按钮");
         // 中文词一关键字可扫到整类：「布局」命中全部 *Layout（不依赖标签里含中文）
         let layouts = palette_matching("布局");
-        assert!(layouts.iter().all(|p| p.tag.ends_with("Layout")), "布局类不应混入非布局件");
+        assert!(
+            layouts.iter().filter(|p| !design::is_custom_tag(&p.tag)).all(|p| p.tag.ends_with("Layout")),
+            "内置布局类不应混入非布局件"
+        );
         assert!(layouts.len() >= 6, "布局类至少应有六个，got {}", layouts.len());
         // 无匹配：给空表（不是全表），否则表现为「搜什么都还在」
         assert!(palette_matching("zzz-不存在-的控件").is_empty());
-        // 顺序与源表一致（过滤只做减法、不重排）
+        // 顺序与源表一致（过滤只做减法、不重排）——期望值从同一源表推导，含 M22 追加段
         let kept = palette_matching("L");
-        let expected: Vec<String> = design::PALETTE
+        let expected: Vec<String> = source
             .iter()
-            .filter(|(label, tag)| label.to_lowercase().contains("l") || tag.to_lowercase().contains("l"))
-            .map(|(_, tag)| tag.to_string())
+            .filter(|it| it.value.to_lowercase().contains("l") || it.tag.to_lowercase().contains("l"))
+            .map(|it| it.tag.clone())
             .collect();
         let got: Vec<String> = kept.iter().map(|p| p.tag.clone()).collect();
-        assert_eq!(got, expected, "过滤应保持 design::PALETTE 原分类顺序");
+        assert_eq!(got, expected, "过滤应保持 palette_items 原分类顺序（内置在前、自定义在后）");
         // 保留的显示名与标签一一对应（拖入时靠 tag，展示靠 value）
         let item = &palette_matching("Label")[0];
         assert!(item.value.contains("Label") && item.tag == "Label", "{item:?}");

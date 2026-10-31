@@ -1047,6 +1047,42 @@ impl Code {
         }
     }
 
+    // ===== M15·C2 页内宿主桥接（Tab 等内容容器）：无 render 上下文的聚焦/拖选对 =====
+    // 宿主桥（如 TabControl::handle_content_click/mouse_move）拿不到 `&mut dyn Render`，
+    // 与 DnD 总线同理改用 `caret_at_cached` 缓存等宽几何反算落点（口径与
+    // `set_cursor_from_click`/`update_drag_selection` 完全一致；几何由渲染帧 capture_dnd_geom 捕获）。
+
+    /// 无 render 版起选：聚焦 + 用缓存几何把光标落到按下点并锚定选区两端。
+    /// 几何未就绪（首帧未渲染）时退化为仅聚焦 + 起拖（与带 render 版的「空操作落点」同容错）。
+    pub fn start_drag_selection_cached(&mut self, x: f32, y: f32) {
+        self.set_focused(true);
+        if let Some(pos) = self.caret_at_cached(x, y) {
+            self.cursor_line = pos.0;
+            self.cursor_col = pos.1;
+            self.current_line = pos.0;
+            self.clear_selection();
+            self.sel_start = Some(pos);
+            self.sel_end = Some(pos);
+        }
+        self.is_dragging = true;
+    }
+
+    /// 无 render 版续选：拖动中仅推活动端（同 [`update_drag_selection`](Self::update_drag_selection)，
+    /// 但不做渲染期补捕获——Tab 桥无 render；首帧渲染后几何必已就绪）。返回是否变化（需重绘）。
+    pub fn update_drag_selection_cached(&mut self, x: f32, y: f32) -> bool {
+        let Some(pos) = self.caret_at_cached(x, y) else {
+            return false;
+        };
+        if self.sel_end == Some(pos) {
+            return false;
+        }
+        self.sel_end = Some(pos);
+        self.cursor_line = pos.0;
+        self.cursor_col = pos.1;
+        self.current_line = pos.0;
+        true
+    }
+
     fn draw_rect(render: &mut dyn Render, x: f32, y: f32, w: f32, h: f32, color: Color) {
         if w <= 0.0 || h <= 0.0 {
             return;

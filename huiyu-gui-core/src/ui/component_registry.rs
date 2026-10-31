@@ -613,4 +613,47 @@ mod tests {
         let out = expand_usage(r#"M22ExSelf {}"#);
         assert_eq!(out.len(), 1, "自引用展开应被深度守卫截断而非无限增长");
     }
+
+    /// 门禁⑬（A3 回调形参）：模板内 `@event` 属性同样参与形参替换——handler 名可由
+    /// 使用处实参注入（对标 QML `onXxx` 赋值），多实例各接各的 View 回调。
+    #[test]
+    fn expand_callback_param_substitution() {
+        register_def(
+            r#"Component { name: "M22ExCb"; onTap: ""; Button { @click: {{onTap}} } }"#,
+            "M22ExCb",
+        );
+        // 使用处传 handler 名 → @click 字面替换为字符串（绑定采集按普通 handler 注册）。
+        let out = expand_usage(r#"M22ExCb { onTap: "score_up" }"#);
+        assert_eq!(out[0].tag, "Button");
+        assert!(
+            matches!(out[0].attributes.get("@click"), Some(AttrValue::String(h)) if h == "score_up"),
+            "回调形参的 handler 名应被替换进 @click"
+        );
+        // 未传 → 落默认空串（空 handler 名命不中任何 #[callback] 方法，等效未接线）。
+        let d = expand_usage(r#"M22ExCb {}"#);
+        assert!(
+            matches!(d[0].attributes.get("@click"), Some(AttrValue::String(h)) if h.is_empty()),
+            "回调形参未传实参时应落声明即默认"
+        );
+    }
+
+    /// 门禁⑭（A3 透传）：使用处写的 `@event` 属非形参属性，与 id/width 一同透传到实例根
+    /// （组件整体级 `@click: "handler"` 与直接写在根元素上等效）。
+    #[test]
+    fn expand_usage_event_passthrough_to_root() {
+        register_def(
+            r#"Component { name: "M22ExEvt"; Button { text: "inner" } }"#,
+            "M22ExEvt",
+        );
+        let out = expand_usage(r#"M22ExEvt { id: "card9"; @click: "on_card" }"#);
+        assert_eq!(out[0].tag, "Button");
+        assert!(
+            matches!(out[0].attributes.get("@click"), Some(AttrValue::String(h)) if h == "on_card"),
+            "使用处 @click 应透传到实例根"
+        );
+        assert!(
+            matches!(out[0].attributes.get("id"), Some(AttrValue::String(s)) if s == "card9"),
+            "id 应与 @event 一并透传"
+        );
+    }
 }

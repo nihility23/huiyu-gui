@@ -191,6 +191,10 @@ tab.set_pages_from_data(vec![
 | `register_template(name, template)` | 向命名内容模板池登记一个 `TabTemplate`（供 `type` 键引用 / data 实例化） | — |
 | `add_page_with_type(title, type_key)` | 追加一个引用命名模板（`type` 键）的页，内容构建时惰性解析 | `usize` |
 | `set_pages_from_data(items)` | 以 `Vec<TabDynamicPage>` 数据列表批量重建标签页（据 `type_key` 取模板、`vars` 实例化 `{{field}}`），清空既有页与选中/滚动态 | — |
+| `detach_page(index)` | 把主栏第 `index` 页**移出**并回吐其 `TabDynamicPage` 数据（选中索引越界自动钳制、滚动偏移回收）——供应用侧据数据「拆出为独立窗口」 | `Option<TabDynamicPage>` |
+| `drag_detach_intent(x, y)` | 落点 `(x,y)` 是否在**内容区外**（=拆出意图），与 `drag_split_intent` 互补 | `bool` |
+| `data_pages_snapshot()` | 抓取当前数据页 + 选中 + **分屏态**（`TabSplitState`）三元组，供整树重建前存档 | `Option<(Vec<TabDynamicPage>, usize, TabSplitState)>` |
+| `restore_data_pages(items, selected, split)` | 回注数据页 + 选中 + 分屏态：`set_pages_from_data` 后按副栏标题重放 `move_tab_to_split`、恢复 `split_selected`/`split_ratio` | — |
 
 ## Tab Events
 
@@ -231,6 +235,29 @@ Tab 声明自身为**同源默认落点**，拖动期间总线将放置动作直
 - 起拖阈值 4px：在标签头上按下但移动不足 4px 仍当作普通点选（不丢切页行为）。
 - 拖拽源取自主标签条**与副栏迷你标签条**（`hit_drag_item` 先看副栏条、再看主栏条）：副栏页标题起拖 = 副栏页序重排 / 拖回主栏合回（M15·B1 后续增强）；× 区（合回把手）不算起拖源，留给点击路径。
 :::
+
+## 拆出为独立窗口与分屏态持久化（M15·B1 / C2）
+
+### 拆出为独立窗口（B1）
+
+框架只提供**几何与数据原语**，开真实系统顶层窗由应用侧接线（因为「在哪个宿主开新窗」是应用域知识）：
+
+- `detach_page(index)` 把主栏某页移出并回吐其 `TabDynamicPage`（标题 / `type_key` / `vars`），供应用据数据在新窗重建该页内容；选中索引越界自动钳制。
+- `drag_detach_intent(x, y)` 判定落点是否**在内容区外**（与 `drag_split_intent` 的四缘命中互补）。
+
+> **触发口径（关键约束）**：框架 DnD 是**窗口内**语义（OS 拖放首期只进不出），指针拖出 OS 窗外的释放点
+> **不会回投 Tab `@drop`**，故「拖到窗口外」手势无法可靠触发拆出。设计器改以**标签右键菜单「拆出为独立窗口」**
+> 为可靠入口（IDEA 同款 Move Tab to New Window）：`detach_page` 取回数据 → 经 `nav_context` 携文档路径 →
+> `navigate_to_view("ui/detached_editor")`，该视图根为 `Window`，桌面多窗下框架走 `CreateWindowForView` 新建一个
+> **真实系统顶层窗口**承载它（与 F5 独立窗口预览同源机制）。`drag_detach_intent` 留给仍可回投的落点带复用。
+
+### 分屏态随整树重建往返存活（C2 框架修复）
+
+数据驱动的 Tab（`set_pages_from_data`）在整树重建时会 `get_all_data_tab_pages` 抓取 → `restore_data_tab_pages` 回注。
+早期 `data_pages_snapshot`/`restore_data_pages` 只往返 `(pages, selected)`，而 `set_pages_from_data` 会**清空 `split_pages`**——
+于是已生效的分屏在 `open_file→switch_mode`/resize/最大化触发重建后被抹平回主栏。现新增 `TabSplitState`
+（`titles` / `vertical` / `selected` / `ratio`）随快照携带，`restore_data_pages` 在 `set_pages_from_data` 后按副栏标题
+`page_index_of_title` + `move_tab_to_split` 重放分屏，分屏态因此跨重建稳定存活（门禁 `split_state_survives_tree_rebuild_roundtrip`）。
 
 ## 相关组件
 

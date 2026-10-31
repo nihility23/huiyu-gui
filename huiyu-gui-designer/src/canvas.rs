@@ -650,6 +650,16 @@ impl DesignCanvas {
         }
     }
 
+    /// M22·C2：枚举某节点**已声明**的属性名（供属性面板对 `Component {}` 定义块这类
+    /// 「catalog 里没有该 tag 条目」的节点做只读呈现——形参就是定义块自身的属性名）。
+    /// 路径失效返回空表；名字按文档书写顺序原样给出（不排序，与回写文本一致）。
+    pub fn attr_names(&self, ui_path: &str) -> Vec<String> {
+        match self.editor.doc.node_at(&ui_path_to_node(ui_path)) {
+            Some(node) => node.attrs().iter().map(|a| a.name().to_string()).collect(),
+            None => Vec::new(),
+        }
+    }
+
     /// 展平对象树为 Tree 行（顶层在包裹层子级；路径为 UI 点分串）。
     pub fn flatten(&self) -> Vec<DesignTreeNode> {
         let mut rows = Vec::new();

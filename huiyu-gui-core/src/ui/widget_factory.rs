@@ -3550,10 +3550,18 @@ impl WidgetFactory {
                 continue;
             }
             
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" {
                 // TabPage/TabItem 的子组件绑定需要递归注册
-                if (component.tag == "TabPage" || component.tag == "TabItem") && !component.children.is_empty() {
-                    Self::register_tab_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
+                // M15·C2：改用全表版收集（同 Dialog/Splitter）——页内件的 @event 回调与
+                // {{}} 属性绑定（attr_bindings）也须登记，否则绑定重放推不进页内 Code、
+                // @input 查不到 handler；旧三表版 register_tab_inner_bindings 只收 data/options。
+                // M15·C2（真机修复）：命名内容模板池节点 TabTemplate/PageTemplate/TabContentTemplate
+                // 与 TabPage/TabItem 同列——它们不创建独立 widget（内容经 register_template 收进
+                // Tab 的模板池），若漏入本跳过列表则主递归会对它调 create_widget 落未知分支、
+                // 并继续递归其内 Code 把模板件建进主注册表（覆盖标签条致其不可见）。
+                if (component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate") && !component.children.is_empty() {
+                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                    Self::register_dnd_caps_tree(&component.children, registry);
                 }
                 continue;
             }
@@ -3738,12 +3746,13 @@ impl WidgetFactory {
                 Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map);
             }
 
-            // Tab 控件的子组件（TabPage）不走主布局引擎，layout.children 为空，
-            // 但仍需注册 TabPage 内部子组件的数据绑定（data/options 等）
+            // Tab 控件的子组件（TabPage/TabItem/TabTemplate）不走主布局引擎，layout.children 为空，
+            // 但仍需注册其内部子组件的绑定与回调（M15·C2 改全表版，并覆盖命名模板池 TabTemplate：
+            // 页内 Code 的 @input 与 text:{{...}} 重放都依子件 component.id 登记才能命中）
             if component.tag == "Tab" && !component.children.is_empty() {
                 for tab_page in &component.children {
-                    if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem") && !tab_page.children.is_empty() {
-                        Self::register_tab_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings);
+                    if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem" || tab_page.tag == "TabTemplate") && !tab_page.children.is_empty() {
+                        Self::register_dialog_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
                         // M15·C0：页面内容子件由 Tab 内部持有，能力位需按 id 另行登记
                         Self::register_dnd_caps_tree(&tab_page.children, registry);
                     }
@@ -3808,40 +3817,6 @@ impl WidgetFactory {
             Self::apply_dnd_caps(component, component.id, registry);
             if !component.children.is_empty() {
                 Self::register_dnd_caps_tree(&component.children, registry);
-            }
-        }
-    }
-
-    /// 递归注册 TabPage/TabItem 内部子组件的绑定信息
-    /// TabPage/TabItem 的子组件由 TabControl 延迟创建（CachedWidget），不走 WidgetRegistry，
-    /// 但它们的 data/options 绑定仍需注册到 options_bindings，以便数据同步时能找到目标
-    fn register_tab_inner_bindings(
-        components: &[Component],
-        bindings: &mut HashMap<String, u64>,
-        reverse_bindings: &mut HashMap<u64, String>,
-        options_bindings: &mut Vec<(String, u64)>,
-    ) {
-        for component in components {
-            // 跳过不需要处理的标签
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
-                continue;
-            }
-
-            // 注册绑定
-            for (attr_name, attr_value) in &component.attributes {
-                if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" || attr_name == "data" {
-                        options_bindings.push((field_name.clone(), component.id));
-                    } else {
-                        bindings.insert(field_name.clone(), component.id);
-                        reverse_bindings.insert(component.id, field_name.clone());
-                    }
-                }
-            }
-
-            // 递归处理子组件
-            if !component.children.is_empty() {
-                Self::register_tab_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings);
             }
         }
     }
@@ -4040,7 +4015,12 @@ impl WidgetFactory {
                 continue;
             }
 
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" {
+                // TabPage/TabItem 由宿主 Tab 自渲染，不进主渲染递归。
+                // M15·C2（真机修复）：命名内容模板池节点 TabTemplate/PageTemplate/TabContentTemplate 同列——
+                // 它们无主注册表 widget（内容经 register_template 收进 Tab 模板池），若漏入本跳过列表，
+                // 主渲染递归会对它落 registry.get 空 → render_default 画出含标签名文字的深灰占位块
+                //（真机上表现为编辑区标签条位置浮现 "TabTemplate"/"Code" 幽灵块）。
                 continue;
             }
 
@@ -4378,5 +4358,152 @@ mod update_region_parse_guard_tests {
         // 合法片段走到视图查找失败才返回 false（证明屏障未误伤正常路径）。
         let good = "VLayout { width: match_parent height: wrap_content\n\x20   Label { text: \"ok\" }\n}\n";
         assert!(!WidgetFactory::update_region(NO_VIEW, "__guard_slot", good));
+    }
+}
+
+/// M15·C2 工厂侧**容器内层绑定收集**单测：`Tab { TabPage/TabTemplate { Code } }` 的内容子件
+/// 由 Tab 内部创建并持有（不进主注册表、不走主递归），历史上只登 data/options，
+/// 导致页内 Code 的 `@input` 查不到 handler、`text: {{...}}` 重放也推不进去（编辑区容器化刚需）。
+/// 现各分支改用 [`WidgetFactory::register_dialog_inner_bindings`] 全表版，并覆盖 `TabTemplate`。
+#[cfg(test)]
+mod tab_inner_binding_tests {
+    use super::*;
+
+    /// `Tab(id=1) { TabTemplate(id=9) { Code(id=2, @input: "on_code_input", text: {{code_text}}) } }`
+    /// 及其空Layout 树（页子件不走主布局，故 `children` 为空）。
+    fn tree() -> (Vec<Component>, Vec<LayoutResult>) {
+        let mut code = Component::new("Code".to_string());
+        code.id = 2;
+        code.attributes.insert("@input".to_string(), AttrValue::String("on_code_input".to_string()));
+        code.attributes.insert("text".to_string(), AttrValue::Interpolation("code_text".to_string()));
+
+        let mut tpl = Component::new("TabTemplate".to_string());
+        tpl.id = 9;
+        tpl.children.push(code);
+
+        let mut tab = Component::new("Tab".to_string());
+        tab.id = 1;
+        tab.children.push(tpl);
+
+        let tab_layout = LayoutResult { id: 1, name: "Tab".to_string(), x: 0.0, y: 0.0, width: 600.0, height: 400.0, children: Vec::new() };
+        // 主递归只 zip 顶层一项；页内模板不进入主递归（layout.children 为空）
+        (vec![tab], vec![tab_layout])
+    }
+
+    /// 页内件的 `@input` 与 `{{}}` 属性绑定需按**子件 component.id** 登记（而不是静默丢弃）。
+    #[test]
+    fn tab_template_inner_bindings_are_collected() {
+        let (components, layouts) = tree();
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+
+        WidgetFactory::build_widgets_recursive(
+            &components, &layouts, &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(),
+        );
+
+        assert_eq!(
+            callback_handlers.get(&(2, EventType::Input)).map(String::as_str),
+            Some("on_code_input"),
+            "页内 Code 的 @input 应按子件 id 登记 handler"
+        );
+        assert!(
+            attr_bindings.get(&2).map(|v| v.contains(&("text".to_string(), "code_text".to_string()))).unwrap_or(false),
+            "页内 Code 的 text: {{code_text}} 应登记为属性绑定，实际: {:?}",
+            attr_bindings.get(&2)
+        );
+        assert_eq!(bindings.get("code_text").copied(), Some(2), "字段→子件 id 反查表应含页内件");
+        assert_eq!(reverse_bindings.get(&2).map(String::as_str), Some("code_text"));
+    }
+
+    /// `TabPage` 形式同样走全表版（与 `TabTemplate` 口径一致）：页内 Splitter 的 `@change`
+    /// 与 `{{}}` 绑定也得登记（M16 成例，防本收集在后续重构中回退到三表版）。
+    #[test]
+    fn tab_page_inner_bindings_are_collected() {
+        let mut inner = Component::new("Splitter".to_string());
+        inner.id = 5;
+        inner.attributes.insert("@change".to_string(), AttrValue::String("on_ratio".to_string()));
+        inner.attributes.insert("ratio".to_string(), AttrValue::Interpolation("ratio_field".to_string()));
+
+        let mut page = Component::new("TabPage".to_string());
+        page.id = 8;
+        page.children.push(inner);
+
+        let mut tab = Component::new("Tab".to_string());
+        tab.id = 1;
+        tab.children.push(page);
+
+        let tab_layout = LayoutResult { id: 1, name: "Tab".to_string(), x: 0.0, y: 0.0, width: 600.0, height: 400.0, children: Vec::new() };
+
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+
+        WidgetFactory::build_widgets_recursive(
+            &vec![tab], &vec![tab_layout], &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(),
+        );
+
+        assert_eq!(
+            callback_handlers.get(&(5, EventType::Change)).map(String::as_str),
+            Some("on_ratio"),
+            "TabPage 内层件的 @change 应按子件 id 登记"
+        );
+        assert!(
+            attr_bindings.get(&5).map(|v| v.contains(&("ratio".to_string(), "ratio_field".to_string()))).unwrap_or(false),
+            "TabPage 内层件的 {{}} 绑定应登记"
+        );
+    }
+
+    /// M15·C2 真机回归：`Tab { TabTemplate { Code } }` 且 Tab 的 `layout.children` 非空时（真机布局
+    /// 引擎会把命名模板池节点铺成布局子节点），主递归**不得**把 TabTemplate 或其内层 Code 建进
+    /// 主注册表——否则游离 Code 会覆盖标签条、且主渲染 `render_widgets_recursive` 会对无 widget 的
+    /// 模板节点落 `render_default` 画出含标签名文字的深灰占位块（真机表现为编辑区浮现幽灵标签）。
+    /// 与 `tab_template_inner_bindings_are_collected`（layout.children 为空）互补，覆盖真机非空布局路径。
+    #[test]
+    fn tab_template_does_not_leak_into_main_registry() {
+        let mut code = Component::new("Code".to_string());
+        code.id = 2;
+        let mut tpl = Component::new("TabTemplate".to_string());
+        tpl.id = 9;
+        tpl.children.push(code);
+        let mut tab = Component::new("Tab".to_string());
+        tab.id = 1;
+        tab.children.push(tpl);
+
+        // 关键：Tab 的 layout.children 非空（真机布局引擎为 TabTemplate/Code 也铺了布局矩形）。
+        let code_layout = LayoutResult { id: 2, name: "Code".to_string(), x: 0.0, y: 0.0, width: 100.0, height: 50.0, children: Vec::new() };
+        let mut tpl_layout = LayoutResult { id: 9, name: "TabTemplate".to_string(), x: 0.0, y: 0.0, width: 600.0, height: 400.0, children: Vec::new() };
+        tpl_layout.children.push(code_layout);
+        let mut tab_layout = LayoutResult { id: 1, name: "Tab".to_string(), x: 0.0, y: 0.0, width: 600.0, height: 400.0, children: Vec::new() };
+        tab_layout.children.push(tpl_layout);
+
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+
+        WidgetFactory::build_widgets_recursive(
+            &vec![tab], &vec![tab_layout], &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(),
+        );
+
+        assert!(registry.get(9).is_none(), "TabTemplate 命名模板池节点不应进主注册表");
+        assert!(registry.get(2).is_none(), "命名模板内层 Code 不应泄漏进主注册表（否则覆盖标签条）");
     }
 }

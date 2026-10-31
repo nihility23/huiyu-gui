@@ -884,11 +884,11 @@ S6 以无头单测覆盖「嵌套重排 / 跨层寻址 / 快照下钻」为准�
 
 ---
 
-## M18 · 常驻导航层扩展（P2）——已交付部分
+## M18 · 常驻导航层扩展（P2）——已交付部分（里程碑已关闭）
 
 > 触发来源：用户诉求（2026-10-27）——在 §3.8 常驻导航层（PersistentLayer / Rail）基础上追加：多例、自由/角落停靠、
-> 半透明覆盖式停靠。**A 组（多例）+ B 组（自由/角落）已全部交付**；C 组（overlay）见
-> [Roadmap.md · M18](Roadmap.md#m18--常驻导航层扩展多例--自由停靠--覆盖式p2)。
+> 半透明覆盖式停靠。**A/B/C 三组已全部交付（C 组 overlay F1–F3 于 2026-10-31 交付）、里程碑关闭**；关闭指针见
+> [Roadmap.md · M18](Roadmap.md#m18--常驻导航层扩展多例--自由停靠--覆盖式p2已关闭)。
 
 **立项时现状缺口（源码为准）**：① 全局单例（`PERSISTENT_SPEC`/`PERSISTENT` 均为进程级单槽，`set_spec` 再调即覆盖）；
 ② 仅四边贴靠（`Dock` 只有单轴条带，无自由坐标/角落/二维 extent）；③ 强制矩形不相交（事件路由靠「内容 ≥ dock、
@@ -922,6 +922,31 @@ S6 以无头单测覆盖「嵌套重排 / 跨层寻址 / 快照下钻」为准�
   rail 循环逐实例 `resolved_rect(&layer.anchor,&rail_anchors,logical_w,logical_h)` 重算落位（Edge/Corner 统一路径）；
   DPI 重算仍走既有 `size_changed`/`draw()` 链未动。厚度本期恒为 px（与 §3.8 现状一致）。core `105 passed`（含 7 项
   persistent_layer 几何单测）零回归。
+- **F1 overlay 通道接入（C 组，2026-10-31）**：`LayerAnchor` 新增 `Overlay { x, y, w, h, pass }` 覆盖式自由矩形——
+  不再要求与内容矩形不相交：`content_area` 对其贡献恒 0（内容**不让位**）；`resolved_rect` 对其无视邻锚避让、仅夹到
+  窗口内（负原点钉 0、越界裁剪、最小 1.0），`w`/`h` 传 `f32::INFINITY` = 沿该轴拉伸到窗口边（全宽顶条 =
+  `overlay(0., 0., INFINITY, 32.)`）。命中检测 `blocking_overlay_hit(x, y, win_w, win_h) -> Option<ViewId>` 逆序遍历
+  已构建层（**后构建者在上层**，与 `WidgetRegistry::overlay_hit_test` 同向），矩形按 `resolved_rect` 现算、与叠绘几何
+  同源（不缓存落位矩形、免失效）。渲染零改动：`render_persistent_tree_sync` 本就在内容后逐条叠加 = overlay 绘制序
+  天然成立（rail `.ui` 背景写 `#rrggbbaa` alpha 色即半透明）。登记走 configure 期门面
+  `global_api::set_persistent_layer_overlay(ui_name, x, y, w, h, pass)`，无 DSL 属性 / catalog 变更。
+- **F2 事件模型双轨（C 组，2026-10-31）**：`LayerEventStrategy { DualFire / Exclusive / Ignored }` + `strategy_of(&LayerAnchor)`
+  零配置准绳——策略完全由锚声明形态推导（贴边/角落→双发；覆盖+拦截→独占；覆盖+穿透→不吃鼠标），无额外开关。
+  `app.rs::handle_inner_event` 按下/移动/抬起/滚轮/双击/FileDrop 六分支按实例策略分派：按下/移动命中拦截层→只独占
+  派发该层（内容与其它层收不到），未命中→照旧「不相交双发」且收件集 `event_recipient_ids()` 剔除穿透层；滚轮/双击/
+  文件落点被拦截层吞掉。**两条工程不变式**：抬起不门控（手势起于内容、拖入覆盖区须能收尾，release 不产新按下无
+  双触发风险）；移动路径在拖拽进行中（`pointer_drag_active`）豁免门控（拖拽链需跨矩形边界连续喂放）。拦截命中时
+  内容层经新公共门面 `WidgetRegistry::blur_focus_for_overlay_press()` 补齐失焦副作用（对齐双发下内容收到按下的行为，
+  含表单校验/IME 模式；右键不 blur）。锁序铁律保持 window→registry。
+- **F3 命中/穿透粒度（C 组，2026-10-31）**：`LayerPass { Blocking / Passthrough }` 两态与 §2.3 Mask/scrim 语义对齐——
+  拦截 = 矩形内鼠标归本层，穿透 = 仅装饰、不吃任何鼠标事件。镂空聚光灯式效果 = 多条 Blocking 覆盖条组合（单矩形无
+  逐像素位图粒度，已登记边界）。与 M15·C3 把手闭环：覆盖层可被把手拖泊回四边（Move 厚度夹到
+  `[MIN_STRIP, 停靠轴窗长 − MIN_STRIP]`）。
+  无头门禁新增 6 项进 core 常驻测试（`content_area_ignores_overlay_anchors` / `resolved_rect_overlay_stretches_and_clamps` /
+  `overlay_may_overlap_edge_rail_geometry`（钉「打破不相交前提」）/ `strategy_of_maps_anchor_forms` /
+  `blocking_overlay_hit_picks_topmost_and_skips_passthrough` / `event_recipient_ids_excludes_passthrough_overlay`），
+  core 基线 304 → 310 测绿，designer 93 / ui 64 零回归。「左贴边 rail + 顶部半透明覆盖条同屏互不串扰」的实机可用性
+  按 C 组验收口径交用户确认；ReadMe §3.8「现状与边界」三条限制（仅四边/单例/不相交）已按双轨口径改写。
 
 ---
 

@@ -1,0 +1,57 @@
+# Huiyu Studio · 独立编辑窗口（`ui/detached_editor`）——M15·B1 标签页拆出为独立顶层窗。
+# 由工作台标签右键「拆出为独立窗口」经 navigate_to_view 触发：本视图根为 `Window` → 框架
+# CreateWindowForView 新建一个真实系统顶层窗口承载它（与 F5 独立窗口预览同源机制）。
+# 待编辑文档路径经导航上下文 `nav_context`（键 `detached_doc`）一次性传入，`on_create` 消费式读取
+# 后据路径读文件、填充 Code 文本与语言。Code 编辑经 `@input` 回写本视图字段（与工作台同构）。
+Window {
+    title: "Huiyu-gui-designer · 独立编辑窗口"
+    width: 900px
+    height: 640px
+    min-width: 480px
+    min-height: 320px
+    background-color: #12141a
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 0
+        background-color: #12141a
+
+        # 面包屑：文档路径 + 语言标识（拆出瞬间冻结，独立窗自成一份）
+        HLayout { width: match_parent height: 28px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: #1b1e26
+            Label { text: {{doc_title}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
+            Label { text: {{doc_lang}} font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }
+        }
+
+        # 编辑区：独占剩余高度，文本/语言绑定视图字段；编辑经 @input 回写（相同文本 set_text 为 no-op）。
+        Code {
+            id: "detached_code"
+            width: match_parent
+            height: 0
+            weight: 1
+            language: {{doc_lang}}
+            text: {{doc_text}}
+            font-size: 14px
+            tab-size: 4
+            show-line-numbers: true
+            readonly: false
+            background-color: #1b1e26
+            @input: "on_detached_input"
+        }
+
+        # 底部状态栏
+        HLayout {
+            width: match_parent
+            height: 26px
+            space: 14px
+            padding-left: 12px
+            padding-right: 12px
+            v-align: center
+            background-color: #1b1e26
+            Label { text: "独立窗口" font-size: 11.5px color: #4a94ff width: wrap_content height: wrap_content }
+            Label { text: "·" font-size: 11.5px color: #3a4050 width: wrap_content height: wrap_content }
+            Label { text: {{status_label}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
+            Label { text: "UTF-8" font-size: 11.5px color: #8b93a3 width: wrap_content height: wrap_content }
+        }
+    }
+}

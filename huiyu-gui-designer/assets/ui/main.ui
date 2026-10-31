@@ -189,44 +189,49 @@ Window {
                     Label { text: {{current_code_lang}} font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }
                 }
 
-                # 顶部可关闭标签条：标签页随 open_files 动态注入、可关闭；整树重建后由框架动态页回注不丢。
-                # 标签项由 WorkbenchView::sync_editor_tabs 命令式填充（tab-style line 无边框下划线，高 34px 仅占标签带）。
+                # 顶部可关闭标签条 + 编辑区容器：标签页随 open_files 动态注入、可关闭；整树重建后由框架动态页回注不丢。
+                # 标签项由 WorkbenchView::sync_editor_tabs 命令式填充（type_key="code" 引用下方命名模板）。
+                # M15·C2：editor_tabs 由「纯标签带(34px) + 带外共享 Code」改为**拥有内容区的容器 Tab**——
+                # Code 落进 TabTemplate，每个标签页自带内容区实例，四缘分屏（drag_split_intent）据此可达。
                 Tab {
                     id: "editor_tabs"
                     width: match_parent
-                    height: 34px
+                    height: 0
+                    weight: 1
                     tab-height: 34
                     tab-style: "line"
                     closable: true
                     background-color: #1b1e26
-                    # M15·C2：项目树文件行拖到本标签条 → 打开该文件（新标签并切到它）。
+                    # M15·C2：项目树文件行拖到本标签（标签带/内容区） → 打开该文件（新标签并切到它）。
                     drop-target: true
                     @drop: "on_project_drop"
                     @change: "on_tab_change"
                     @close: "on_tab_close"
                     # 标签条右键：命中某标签 → 弹「关闭当前/其他/所有」菜单（回调内 strip_index_at 反查索引）。
                     @contextmenu: "on_tab_context"
-                }
-
-                # 编辑区：Code 独占标签条以下的剩余高度
-                # id "editor_code"：供 workbench 经 global_api::with_widget_by_id::<Code> 命令式定位命中（查找跳转视觉高亮+滚动）。
-                Code {
-                    id: "editor_code"
-                    width: match_parent
-                    height: 0
-                    weight: 1
-                    language: {{current_code_lang}}
-                    text: {{current_code_text}}
-                    font-size: 14px
-                    tab-size: 4
-                    show-line-numbers: true
-                    readonly: false
-                    # M15·B4 残余：编辑区也接入文字选区拖拽（框内拖=移动；跨框拖到别的 draggable 框=复制）。
-                    # 拖完由 `insert_str → @input` 回写 `current_code_text`，与逐键输入同一条链路。
-                    draggable: true
-                    drop-target: true
-                    background-color: #1b1e26
-                    @input: "on_code_input"
+                    # 命名内容模板：Code 独占标签带以下的剩余高度（页内容矩形由框架按 Tab 内容区铺设）。
+                    # id "editor_code"：供 workbench 经 global_api::with_widget_by_id::<Code> 穿透 Tab 命中
+                    # 当前页实例（查找跳转视觉高亮+滚动）；文本/语言绑定经 set_widget_attr Tab 兜底穿透回写。
+                    TabTemplate {
+                        name: "code"
+                        Code {
+                            id: "editor_code"
+                            width: match_parent
+                            height: match_parent
+                            language: {{current_code_lang}}
+                            text: {{current_code_text}}
+                            font-size: 14px
+                            tab-size: 4
+                            show-line-numbers: true
+                            readonly: false
+                            # M15·B4 残余：编辑区接入文字选区拖拽（框内拖=移动；跨框拖到别的 draggable 框=复制），
+                            # 拖完由 `insert_str → @input` 回写 `current_code_text`，与逐键输入同一条链路。
+                            draggable: true
+                            drop-target: true
+                            background-color: #1b1e26
+                            @input: "on_code_input"
+                        }
+                    }
                 }
 
                 # 底部输出面板
@@ -357,6 +362,8 @@ Window {
     ContextMenu {
         name: "editor_tab_menu"
         close-on-click-outside: true
+        ContextMenuItem { label: "拆出为独立窗口" }
+        ContextMenuSeparator { }
         ContextMenuItem { label: "关闭当前" }
         ContextMenuItem { label: "关闭其他" }
         ContextMenuSeparator { }

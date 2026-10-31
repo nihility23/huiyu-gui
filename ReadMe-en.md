@@ -821,8 +821,8 @@ The derive generates `set_bound_attr` so `{{}}` replay fills fields automaticall
 
 | Channel | Does `@click` work today | How |
 |---------|--------------------------|-----|
-| **A** | yes | put the interaction on a **built-in component** inside the template body (`Button { @click: "…" }`); after expansion the normal dispatch chain applies — **the recommended shape** |
-| **B** | ⚠️ **not end-to-end yet** (roadmap M22·B4①) | the registry's hit chain (`handle_mouse_click`) is a long sequence of downcasts to **concrete built-in types** (Button/Upload/Link/Slider/Splitter/Calendar/…) with no generic branch for application-side types, so "mutate → dirty → push Event" is never reached. Interim options: wrap a built-in `Button` through channel A, or drive the component from the host view with `with_widget_by_id` (§8.8) |
+| **A** | yes | three wirings, combinable (see the "回调声明" section of [documents/custom_component.md](huiyu-gui/documents/custom_component.md)): ① write `@event: "handler"` on a **built-in component** inside the template body — after expansion the normal dispatch chain applies (the handler must exist on each using view; all instances route to the same handler name); ② **callback parameter** (recommended, QML `onClicked`-like): declare a param like `onTap: ""`, slot it in the body as `@click: {{onTap}}`, pass `onTap: "score_up"` at the usage site (`@`-prefixed attributes participate in parameter substitution — core gate ⑬); ③ write `@click: "handler"` directly on the usage tag — it is passed through to the instance root together with the other non-parameter attributes (core gate ⑭) |
+| **B** | ✅ **wired end-to-end** (M22·B4①/B4③ delivered) | override `is_interactive()` plus the generic hooks `on_mouse_press` / `on_mouse_release` / `on_mouse_hover`; the registry then dispatches `@click` under the component's own id to the declared handler (press consumes and dispatches immediately; hit-testing inside containers is forwarded by the container). Live sample: `GaugeWidget` (example gates ⑪–⑬, also inside a `ScrollView`) |
 | **C** | yes (framework-internal) | add the downcast branch in `WidgetRegistry`'s mouse chain and finish with mutate / mark dirty / push event |
 
 Registration of handlers is fully generic: during the main build recursion any attribute whose name
@@ -831,8 +831,11 @@ not matter whether the tag is built-in, template or factory-registered. `@global
 `@globalkeyup` additionally register in the global shortcut table.
 
 Pseudo-classes (`:hover`, `:pressed`, `:active`) definitely apply to the built-in components inside a
-channel-A template; whether the replay path treats non-built-in components identically is
-**still to be confirmed** (M22·B4③).
+channel-A template (parameter slots inside pseudo-class tables are substituted as well). For
+channel-B components (M22·B4③ delivered): the factory self-reads the colors via
+`get_pseudo_color(component, "hover", "background-color")` — no generic fallback, undeclared means
+`None` — and the state transitions are maintained by the component's own mouse hooks (live sample
+`GaugeWidget`).
 
 Repaint contract: state changes go through events/callbacks only (`render` must not mutate); if a
 repaint expands the covered area (glow, highlight spread), also set `needs_full_render = true` to
@@ -868,9 +871,9 @@ global_api::with_widget_by_id::<GaugeWidget, _>("my_gauge", |g| { /* read/write 
 global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g| { /* … */ });
 ```
 
-> **The public contract of a custom component is exactly "the usage-site `id` + `{{}}` bindings".**
-> QML-style `signal` and method-level outward APIs are not implemented this round and are recorded as
-> out of scope in roadmap M22.
+> **The public contract of a custom component is "the usage-site `id` + `{{}}` bindings + handler-name
+> strings".** QML-style `signal` with payloads and method-level outward APIs are not implemented this
+> round and are recorded as out of scope in roadmap M22.
 
 ### 8.9 Build, verification and open items
 
@@ -882,14 +885,17 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 - Verification order: `cargo build -p huiyu-gui-core` → `cargo test -p huiyu-gui-core` (includes the
   catalogue consistency gates) → add a sample page in `huiyu-gui-example` and check display,
   interaction and binding → unit-test the pure logic (attribute parsing, state machines).
-- Existing headless gates: 12 tests for channel A (template hit and instantiation, two-level
+- Existing headless gates: 14 tests for channel A (template hit and instantiation, two-level
   parameter lookup, default fallback, disjoint id sets across two expansions, no infinite recursion
   on self-reference, definition blocks excluded from layout, unknown tag warns, layered composite
-  expansion, …), 6 for channel B (registration + instantiation, `id:` back-fill, `hidden`
+  expansion, **callback-parameter substitution into `@event`**, **usage-site `@event` passed through
+  to the instance root**, …), 6 for channel B (registration + instantiation, `id:` back-fill, `hidden`
   short-circuit, refusal to shadow a built-in, override semantics with the two channels isolated,
-  **the `tick` hook being driven by the registry**), 3 for the catalogue second source, and 10 for
+  **the `tick` hook being driven by the registry**), 3 for the catalogue second source, and 13 for
   the example page (factory self-read, `set_attr` replay, phase advance and wrap-around, wave
-  vertices staying inside the contour, default palette, **factories applying `layout` geometry**).
+  vertices staying inside the contour, default palette, **factories applying `layout` geometry**,
+  component-declared `@click` / pseudo-classes, pseudo colors self-read by the factory, mouse-hook
+  state transitions).
 - On-device acceptance (`tools/drive.ps1` screenshots): the ripple ball is present, its water level
   follows `score`, and the shape / wave toggles take effect; after switching the wave off, forcing a
   full repaint via minimize → restore leaves the ball's pixels **byte-identical**, i.e. channel-B
@@ -898,8 +904,8 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 
 | Item | Status | Source |
 |------|--------|--------|
-| Channel-B component **writing its own** `@click` | on-device acceptance pending (the base hit chain has no generic branch for application-side types); `{{}}` replay triggered by **built-in** components is now proven on device | M22·B4① |
-| Pseudo-classes on non-built-in components | to be confirmed | M22·B4③ |
+| Channel-B component **writing its own** `@click` | delivered (`is_interactive` + the three generic hooks; example gates ⑪–⑬ pinned); a full on-device page walk remains before closing the roadmap item | M22·B4① |
+| Pseudo-classes on non-built-in components | delivered (factory self-reads via `get_pseudo_color`; hooks maintain the states; gates ⑫/⑬) | M22·B4③ |
 | Custom tags inside content slots (`ScrollView { MyThing {} }`) clickable/scrollable in integration | structurally covered, on-device test pending | M22·A5 |
 | Designer consumption (toolbox reading `custom_entries()`, property panel driven by parameter tables) | not started; data side is ready | M22·C2 |
 | Cross-file template cascading, component libraries as crates, `signal`/method APIs, property inheritance and `required property` validation, namespace prefixes | explicitly out of scope this round | M22·boundaries |

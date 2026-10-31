@@ -599,10 +599,11 @@ impl ZooModel {
 
 面向「跨视图恒在的导航 / 工具条带」（典型如 IDE 左侧 Activity Bar）的**框架级原语**：
 一个或多个由框架独占、**跨 [`navigate_to_view`](huiyu-gui/documents/widget_factory.md) 不销毁**的常驻子视图，
-停靠窗口四边通长条带或某个角落块；主内容视图布局自动内缩让位，渲染与鼠标事件同时走「内容层 + 全部常驻层」。
+停靠窗口四边通长条带、某个角落块，或以**覆盖式（overlay）自由矩形**悬浮于内容之上；贴边/角落型
+主内容视图布局自动内缩让位，覆盖型不让位、事件走命中优先；渲染均在内容层之后叠加。
 
-> **M18 扩展**：本节所述「多例并存（D1）+ 多边内容内缩（D2）+ 多例独立高亮（D3）+ 角落停靠（E1/E2）」
-> 均已交付；覆盖式半透明 overlay 停靠（F 组，打破「矩形不相交」前提）仍**未做**，见文末「现状与边界」。
+> **M18 扩展已全部交付**：多例并存（D1）+ 多边内容内缩（D2）+ 多例独立高亮（D3）+ 角落停靠（E1/E2）
+> + 覆盖式 overlay（F1 命中优先通道 / F2 事件双轨 / F3 拦截-穿透粒度，2026-10-31）。
 
 它把过去「N 个根视图各自 `Include` 一份 activity_bar 片段 + 各写 `nav_bg_*` 字段 + 各写 `nav_*` 回调」的
 O(N×按钮数) 样板，收敛为「框架渲染 1~N 个 RailView + 内建 `:active` 高亮状态」。
@@ -620,7 +621,9 @@ O(N×按钮数) 样板，收敛为「框架渲染 1~N 个 RailView + 内建 `:ac
 
 - `enum Dock { Left(f32) / Right(f32) / Top(f32) / Bottom(f32) }`：四边停靠方位，变体内值＝条带沿停靠轴的厚度。派生 `strip()`（厚度）/ `content_size()`（内容可用区）/ `content_offset()`（内容平移量）/ `rail_rect()`（常驻层自身矩形）。
 - `enum Corner { TopLeft / TopRight / BottomLeft / BottomRight }`：角落方位（供 `LayerAnchor::Corner`）。
-- `enum LayerAnchor { Edge(Dock) / Corner { corner, w, h } }`：**停靠锚**统一形态——`Edge` 是四边通长条带（内缩整个内容区一边），`Corner` 是占用型角落块（贴某角 `w × h`、内容沿其所触两边让位）。`Dock` 原样包进 `Edge`（`edge()` / `as_dock()` / `is_edge()`），避免把 `Dock` 撑成巨石枚举。
+- `enum LayerPass { Blocking / Passthrough }`（M18·F3）：覆盖层命中粒度——`Blocking` 拦截（矩形内鼠标归本层），`Passthrough` 仅装饰穿透（不吃任何鼠标事件）。
+- `enum LayerAnchor { Edge(Dock) / Corner { corner, w, h } / Overlay { x, y, w, h, pass } }`：**停靠锚**统一形态——`Edge` 是四边通长条带（内缩整个内容区一边），`Corner` 是占用型角落块（贴某角 `w × h`、内容沿其所触两边让位），`Overlay` 是覆盖式自由矩形（M18·F1：悬浮内容之上、内容**不让位**，`w/h` 传 `f32::INFINITY` = 沿该轴拉伸到窗口边）。便捷构造 `edge()` / `overlay()`（默认拦截）/ `overlay_pass()`；查询 `as_dock()` / `is_edge()` / `is_overlay()`。
+- `enum LayerEventStrategy { DualFire / Exclusive / Ignored }` + `strategy_of(&LayerAnchor)`（M18·F2 双轨准绳）：贴边/角落 → `DualFire`（不相交双发）；覆盖+拦截 → `Exclusive`（命中优先独占）；覆盖+穿透 → `Ignored`（不吃鼠标）。配套 `blocking_overlay_hit(x, y, win_w, win_h) -> Option<ViewId>`（命中检测，后构建者在上层）与 `event_recipient_ids()`（双发收件集，剔除穿透装饰层）。
 - `struct PersistentLayer { view_id, ui_name, anchor }`：已构建常驻层的运行时状态（M18·E1 起 `dock` 字段升级为 `anchor`）。
 - 两个进程级 `static`（M18·D1 由单槽 `Option` 改为 **`Vec` 多槽**）：`PERSISTENT_SPEC: Vec<(String, LayerAnchor)>`（configure 登记的规格，此刻尚无窗口尺寸）与 `PERSISTENT: Vec<PersistentLayer>`（首次有真实尺寸后写入的已构建层）。登记顺序即构建顺序；同名 `ui_name` 去重。
 - `NAV_GROUP = "nav"`：rail 各按钮统一所属的互斥选组名。
@@ -637,6 +640,8 @@ configure 阶段（可多次登记多例）：
     global_api::set_persistent_layer("ui/topbar", Dock::Top(32.0))            // 第二条，多边并存
     global_api::set_persistent_layer_anchor("ui/status_corner",
         LayerAnchor::Corner { corner: Corner::BottomRight, w: 160.0, h: 28.0 }) // 角落停靠
+    global_api::set_persistent_layer_overlay("ui/banner",
+        0., 0., f32::INFINITY, 32., LayerPass::Blocking)     // 覆盖式全宽半透明顶条（M18·F1/F3）
         │
         ▼  首次进入「有真实窗口尺寸」的 首帧渲染 / NavigateToView / handle_window_resize 公共入口
 ensure_persistent_layer(win_w, win_h)   // 幂等：尺寸为 0 早退；遍历全部规格，逐条按 ui_name 判重构建
@@ -665,6 +670,7 @@ navigate_to_view(...)   // 内容视图正常 leave/destroy；unregister_view �
 |--------|----------------|------|
 | `Edge(Left(w))` / `Right` / `Top` / `Bottom` | 对应边**累加** `Σ` | `dx=ΣLeft`、`dy=ΣTop`，`avail` 扣除四边 `Σ` |
 | `Corner{corner, w, h}` | 所触两边取 **max** 后叠加 | **过预留**——受「单一矩形内容区」限制，角落连带让出整条所触边带 |
+| `Overlay{x, y, w, h, pass}` | **贡献恒 0**（不让位） | 覆盖式悬浮于内容之上；事件互斥由命中优先（`blocking_overlay_hit`）而非不相交保证 |
 
 `resolved_rect(target, all, win_w, win_h)` 的落位规则（保证 rail 间也不相交）：
 
@@ -672,6 +678,7 @@ navigate_to_view(...)   // 内容视图正常 leave/destroy；unregister_view �
   **角落归属垂直 rail**，`Left` + `Top` 并存时顶带让出左上角，二者互不相交。
 - 角落块贴其角放置，并**内移至相邻边带之内**（`x` 越过 `ΣLeft`、`y` 越过 `ΣTop`，右边同理内移 `ΣRight`），
   从而与所触边的四边 rail 不重叠。
+- 覆盖块（M18·F1）**无需避让他锚**：可与边带/角落/内容矩形重叠，仅夹到窗口内；`w/h` 为 `INFINITY` 时沿该轴铺满剩余窗口。
 - 仅四边条带（无角落）时，`content_area`/`resolved_rect` 与 M18·D2 前的「Σ 四边 / 让角」公式逐项相等（零回归）。
 
 落站点：`navigate_to_view` 原地分支、`app.rs::UiMessage::NavigateToView`、`Application::handle_window_resize`
@@ -684,11 +691,19 @@ navigate_to_view(...)   // 内容视图正常 leave/destroy；unregister_view �
 `RenderRequest`、`NavigateToView` 原地渲染、`render_dirty_window` 的全量 / overlay 各分支、`window.rs::draw()`。
 增量帧下任一 rail 单独变脏由 `render_dirty_window` 的 `rail_dirty` 门控（`.any(|rail_id| ..)` 遍历判定）捕获并叠加，渲染后逐条 `clear_dirty` 复位。
 
-#### 事件：绝对坐标双发
+#### 事件：双轨——绝对坐标双发 + 覆盖命中优先（M18·F2）
 
-`handle_inner_event` 各鼠标分支解析出内容 `view_id` 后，`for rail_id in persistent_view_ids()` 对**同一无符号坐标
-`pos` 同时向每条 rail registry 派发**（收集为 `Vec<(rail_id, Event)>`）。因各层矩形两两不相交，只有真正被命中的那层
-产生事件，不会双触发；每条 rail 的 `@click` 以其**所属 rail_id** 作 `view_id` 触发回调（内容事件仍用 content_id）。
+`handle_inner_event` 各鼠标分支按**实例声明形态**分派两条去冲突轨道（`strategy_of` 准绳）：
+
+- **不相交双发（贴边/角落，`DualFire`）**：解析出内容 `view_id` 后，`for rail_id in event_recipient_ids()` 对同一
+  无符号坐标 `pos` 同时向每条收件 rail registry 派发（收集为 `Vec<(rail_id, Event)>`）。因各层矩形两两不相交，
+  只有真正被命中的那层产生事件，不会双触发；每条 rail 的 `@click` 以其**所属 rail_id** 作 `view_id` 触发回调。
+- **覆盖命中优先（拦截型覆盖层，`Exclusive`，F1）**：按下/悬停先经 `blocking_overlay_hit` 检测——命中即**只**
+  派发该覆盖层 rail，内容层与其它层一律跳过（点击条带区只触发 rail、无双触发）；未命中则照旧双发。拦截命中时
+  内容层仍经 `blur_focus_for_overlay_press` 补齐失焦副作用（对齐双发下内容收到按下的行为）；滚轮/双击/文件落点
+  被拦截层吞掉，抬起（release）不门控以保证跨区拖拽手势必能收尾；手势拖拽进行中移动路径不门控（拖拽链需跨
+  矩形边界连续喂放）。
+- **装饰穿透（穿透型覆盖层，`Ignored`，F3）**：永不收件——按下/悬停/滚轮直接落到被覆盖内容，仅参与绘制叠加。
 
 #### `:active` 内建高亮状态
 
@@ -788,25 +803,42 @@ fn configure(_app: &mut Application) {
 ```
 
 > 角落采「过预留」：受限于「内容 = 单一矩形」模型，角落块会连带让出它所触的整条边带（保证严格不相交、
-> 事件不双触发），代价是内容比理论最小值略小。真正的「只贴一角、其余内容照旧」需覆盖式 overlay（L 形内容），
-> 见「现状与边界」——本期未做。
+> 事件不双触发），代价是内容比理论最小值略小。若要「只贴一角/一条、其余内容照旧」，用下方的覆盖式 overlay。
+
+**④ 覆盖式 overlay（M18·F1/F2/F3）**——左侧贴边让位 rail（双发）+ 顶部全宽半透明覆盖条（命中优先）同屏并存：
+
+```rust
+use global_api::{Dock, LayerPass};
+
+fn configure(_app: &mut Application) {
+    global_api::set_persistent_layer("ui/rail", Dock::Left(48.0)); // 贴边型：内容内缩、事件双发
+    // 覆盖型：全宽 32px 顶条悬浮于内容之上（内容不让位、从其下方透出），点击顶条区只触发
+    // banner rail、点击裸露内容区正常、无双触发；改 LayerPass::Passthrough 则整条仅装饰、鼠标穿透。
+    // banner.ui 背景写 #rrggbbaa 带 alpha 色即半透明（渲染本就在内容之后叠加）。
+    global_api::set_persistent_layer_overlay(
+        "ui/banner", 0.0, 0.0, f32::INFINITY, 32.0, LayerPass::Blocking,
+    );
+}
+```
 
 #### 门面 API
 
 | 入口 | 位置 | 作用 |
 |------|------|------|
 | `global_api::set_persistent_layer(ui_name, dock)` | `common/global_api.rs` | 登记四边条带常驻层规格；**可多次调用登记多例**（同名去重） |
-| `global_api::set_persistent_layer_anchor(ui_name, anchor)` | 同上 | 登记任意停靠锚（四边 `Edge` 或角落 `Corner`）的常驻层规格（M18·E1） |
+| `global_api::set_persistent_layer_anchor(ui_name, anchor)` | 同上 | 登记任意停靠锚（四边 `Edge` / 角落 `Corner` / 覆盖 `Overlay`）的常驻层规格（M18·E1/F1） |
+| `global_api::set_persistent_layer_overlay(ui_name, x, y, w, h, pass)` | 同上 | 登记覆盖式常驻层（M18·F1/F3）：`w/h` 传 `f32::INFINITY` = 沿该轴拉伸到窗口边 |
 | `global_api::Dock::Left(w)`（`pub use persistent_layer::Dock`） | 同上 | 四边停靠方位与条带厚度 |
-| `global_api::LayerAnchor` / `global_api::Corner`（`pub use`） | 同上 | 停靠锚（`Edge`/`Corner`）与角落方位枚举 |
+| `global_api::LayerAnchor` / `Corner` / `LayerPass`（`pub use`） | 同上 | 停靠锚（`Edge`/`Corner`/`Overlay`）、角落方位与覆盖层命中粒度枚举 |
 | `WidgetFactory::ensure_persistent_layer / sync_persistent_active / render_persistent_tree_sync / is_persistent / clear_persistent_layers` | `ui/widget_factory.rs` | 框架内部各站点调用（应用侧一般无需直接调） |
 
 #### 现状与边界
 
-- **多例并存 ✓**（M18·D1）：`PERSISTENT_SPEC` / `PERSISTENT` 为进程级 **`Vec` 多槽**，`set_persistent_layer(_anchor)` 可多次调用登记多条常驻层（如左 + 顶 + 角落），各自独立构建、跨导航均不销毁；同名 `ui_name` 去重。
-- **停靠形态＝四边条带 + 角落块 ✓**（M18·E1）：`LayerAnchor::Edge(Dock)` 覆盖四边通长条带，`LayerAnchor::Corner` 支持占用型角落。**仍不支持**「悬浮于内容之中的内部自由矩形」与「半透明覆盖内容式停靠（overlay）」——二者需打破「矩形不相交」前提、另引 overlay 通道（M18·C 组 / F 组，未做）。
-- **不相交前提仍在**：多边并存时水平带让出左右角落（角落归属垂直 rail）、角落块内移避让相邻边带；角落采「过预留」以维持单一矩形内容区。事件路由仍用「绝对坐标双发 + 矩形两两不相交」，无需坐标换算、不会双触发。
-- **rail 内部布局＝任意组件树，但朝向需匹配停靠方位**：`Left/Right` 竖条用 `VLayout` + `height: match_parent`，`Top/Bottom` 横条用 `HLayout` + `width: match_parent`，`Corner` 为 `w × h` 内任意小布局；否则内容在窄条内排布观感不符。designer 当前仅用 `Left`。
+- **多例并存 ✓**（M18·D1）：`PERSISTENT_SPEC` / `PERSISTENT` 为进程级 **`Vec` 多槽**，`set_persistent_layer(_anchor/_overlay)` 可多次调用登记多条常驻层（如左 + 顶 + 角落 + 覆盖），各自独立构建、跨导航均不销毁；同名 `ui_name` 去重。
+- **停靠形态＝四边条带 + 角落块 + 覆盖式自由矩形 ✓**（M18·E1/C 组）：`LayerAnchor::Edge(Dock)` 覆盖四边通长条带，`LayerAnchor::Corner` 支持占用型角落，`LayerAnchor::Overlay` 支持悬浮内容之上的自由矩形（含内部自由定位与全宽/全高覆盖条）。
+- **事件模型＝双轨并存 ✓**（M18·F2）：「不相交双发」（贴边/角落）与「overlay 命中优先」（覆盖）在同一多例常驻层体系按实例声明共存：贴边/角落仍靠「绝对坐标双发 + 矩形两两不相交」（零回归）；拦截型覆盖层命中时独占派发、不依赖不相交前提；穿透型不吃鼠标。覆盖层的把手（M15·C3 `layer-dock`）可把覆盖层拖泊回四边（厚度按窗口夹住）。
+- **覆盖层命中粒度 ✓**（M18·F3）：`LayerPass::Blocking` 拦截（命中优先，滚轮/双击/文件落点同口径吞掉）/ `LayerPass::Passthrough` 仅装饰穿透两态可配；与 §2.3 Mask/scrim 语义对齐。镂空区「聚光灯点穿」＝把覆盖层 `.ui` 拆为若干 Blocking 子矩形或多条 overlay 层组合，单矩形内无逐像素穿透位图。
+- **rail 内部布局＝任意组件树，但朝向需匹配停靠方位**：`Left/Right` 竖条用 `VLayout` + `height: match_parent`，`Top/Bottom` 横条用 `HLayout` + `width: match_parent`，`Corner`/`Overlay` 为其 `w × h` 矩形内任意小布局；否则内容在窄条内排布观感不符。designer 当前仅用 `Left`（overlay 通道已就绪，尚无活样板接线）。
 - **多例高亮各自独立 ✓**（M18·D3）：`sync_persistent_active` 经 `has_active_key` 成员守卫，仅对拥有该 `active-value` 的 rail 施加，导航一条 rail 不清空其它 rail 的高亮。
 - **内容层布局＝完全任意**：主内容视图照常书写任何 `.ui`，框架自动以 `content_area` 合成可用区缩减并 `inset_layouts_multi` 平移让位，无需内容侧感知。
 - 内容视图**不再** `Include` 导航片段，也**无需**任何 `nav_bg_*` 字段；`rail_active_key` 是 `ui_name → 高亮 key` 的唯一映射源，**新增根视图时在此加一行即可**。
@@ -2114,6 +2146,30 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 对外统一由门面 crate `huiyu-gui` 的 **6 个平台 feature**（`windows / linux / mac / web / android / ios`）择一开启，
 打包命令也随之按平台分道。以下均以仓库根为工作目录。
 
+#### 门面 feature 总览（`huiyu-gui/Cargo.toml` 的 `[features]`，共 14 个）
+
+最外层门面 crate 只暴露以下 14 个 feature（含 `default`），分三类。**渲染器与能力均为透传**——
+真正的 `sys-*` 细粒度能力（filedialog/clipboard/camera-record/usb/hot-reload 等）由 core 定义、经平台
+开关转发，**不在门面这 14 个对外 feature 里**（故 `cargo` 层面看不到它们）。
+
+| 分类 | feature | 引入内容 / 效果 | 默认 |
+|------|---------|----------------|------|
+| **平台开关** | `windows` / `linux` / `mac` | 各自 = `tiny-skia` + 一组 `sys-*`（filedialog/clipboard/audio/microphone/camera-record/network/usb）+ `hot-reload` + `platform-desktop` | `default` 含这三个 |
+| | `web` | `platform-web` + `wasm-bindgen` + `render-wgpu`（GPU 直出）+ `platform-web/wgpu`；叠加 `tiny-skia` 即软渲回退 | 否 |
+| | `android` | `tiny-skia` + `sys-microphone` + `sys-network` + `platform-android` + `android-activity` | 否 |
+| | `ios` | `tiny-skia` + `sys-microphone` + `sys-network` + `platform-ios` | 否 |
+| **渲染器**（互斥） | `tiny-skia` | CPU 软渲底座（core `tiny-skia` + 重导出 render-tiny-skia，并 `?/soft` 转发 platform-web）；桌面三端默认引入 | 经平台档引入 |
+| | `wgpu` | GPU 直出全家桶（core `render-wgpu`），与 `tiny-skia` 互斥；桌面 opt-in、Web 默认已走此路 | 否 |
+| **可选能力** | `3d` | Scene3D 组件；开启即自动连带 `render-wgpu`（3D 合成在 GpuPresent 内完成） | 否 |
+| | `webview` | `Html` 系统 WebView 真嵌；`?` 按需转发已启用平台 backend 的 `sys-webview`（桌面/iOS/Android） | 否 |
+| | `audio` | 受限平台按需透传 core `sys-audio`（rodio/cpal，Android M2 通路） | 否 |
+| | `hls` | HLS(M3U8) 远程点播（core `sys-hls`，仅 std::net）；仅桌面/Android 原生目标有意义 | 否 |
+| | `hy-par-raster` | M19·T3⑥ 行带并行光栅（透传 core 同名 feature）；运行时仍可用 `HYGUI_PAR_RASTER=0` 对照 | 否 |
+| **默认** | `default` | `= ["windows", "linux", "mac"]`（= 改造前 core default 行为，桌面零回归） | — |
+
+> 使用方式见本节末 [§10.5 库发布](#105-库发布cratesio)：桌面直接用 `default`，其余平台
+> `default-features = false` + 对应平台 feature；需要 GPU/3D/webview/HLS/并行光栅时额外叠加对应开关。
+
 ### 10.0 通用前置
 
 | 项 | 说明 |
@@ -3047,8 +3103,8 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
 
 | 通道 | 能直接用 `@click` 等交互吗 | 做法 |
 |------|--------------------------|------|
-| **A 通道** | ✅ 可用 | 把交互放在模板体内的**内置组件**上（`Button { @click: "…" }`），展开后走现成派发链——**推荐写法** |
-| **B 通道** | ⚠️ **尚未端到端接通**（Roadmap M22·B4①） | 基座命中链 `handle_mouse_click` 是「按具体内置类型 downcast 的长链」（Button/Upload/Link/Slider/Splitter/Calendar/…），**没有面向应用侧自定义类型的通用分支**，所以下游的“改状态 → 标脏 → 推 Event”不会被触发。过渡做法：用 A 通道包一层内置 `Button` 承接点击，或由宿主视图经 `with_widget_by_id` 直接读写组件状态（§11.8） |
+| **A 通道** | ✅ 可用 | 三种接法可同时使用（详见组件文档 [`custom_component.md`](huiyu-gui/documents/custom_component.md)「回调声明」节）：① 模板体内置元素上写 `@event: "handler"`，展开后走现成派发链（handler 需在使用处 View 存在，多实例路由同名 handler 区分不了实例）；② **回调形参**（推荐，对标 QML `onClicked`）：形参收 handler 名——`onTap: ""` + 体内 `@click: {{onTap}}` + 使用处 `onTap: "score_up"`，`@` 前缀属性同样参与形参替换（core 门禁⑬）；③ 使用处 tag 上直写 `@click: "handler"`，与非形参属性一同**透传插回实例根**（core 门禁⑭） |
+| **B 通道** | ✅ 已接通（M22·B4①/B4③ 交付） | 组件自身覆写 `is_interactive()` 能力位 + `on_mouse_press`/`on_mouse_release`/`on_mouse_hover` 三通用钩子后，注册表以本组件 id 派发 `@click` 回投声明处 handler（按下即派发、恒消费返 `true`；容器内命中由容器代转）；活样板 `GaugeWidget`（example 门禁⑪–⑬，`ScrollView` 内同验） |
 | **C 路径** | ✅ 可接（框架内部） | 在 `WidgetRegistry` 鼠标命中链（`handle_mouse_down` 的 `as_clickable` 分支群）为自己的组件加 downcast 分支，三步收尾——改状态、标脏、推事件 |
 
 ```rust
@@ -3060,8 +3116,10 @@ if let Some(led) = w.as_any_mut().downcast_mut::<crate::component::widget::led::
 }
 ```
 
-- **伪类 `:hover` / `:pressed` / `:active`**：对 A 通道模板内的**内置组件**肯定生效（展开后就是内置件）；
-  对 B 通道自研组件的重放通路是否同样有效**待核实**（M22·B4③，若为内置专属则登记为缺口）。
+- **伪类 `:hover` / `:pressed` / `:active`**：对 A 通道模板内的**内置组件**肯定生效（展开后就是内置件，
+  伪类表里的形参槽位同样被替换）；对 B 通道自研组件（M22·B4③ 已交付）：伪类色由工厂经
+  `get_pseudo_color(component, "hover", "background-color")` 自读，框架不做通用兜底、未声明即 `None`，
+  状态跃变由组件自己的 `on_mouse_press`/`on_mouse_hover` 钩子维护（活样板 `GaugeWidget`）。
 - **事件载荷约定**（`Event` 结构，`event.rs`）：当前值放 `value`（View 侧从 `event.value` 取，`Value` 支持
   `as_str()` 等，亦可经 `Event::text()`）；列表型交互另填 `item_index`（落点索引）/ `source_index`（起拖原索引）/
   `item_data`（显示文本）/ `item_data_any`（整行数据，回调参数可 downcast 回具体结构体）。
@@ -3105,7 +3163,8 @@ global_api::with_widget_by_id::<GaugeWidget, _>("my_gauge", |g| { /* 读写 g */
 global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g| { /* … */ });
 ```
 
-> **自定义组件的对外契约就是「使用处 `id` + `{{}}` 绑定」这两件**：`signal` / 方法级对外 API（QML 的
+> **自定义组件的对外契约就是「使用处 `id` + `{{}}` 绑定 + handler 名字符串」三件**：A 通道回调的
+> 三种接线见 §11.7 与组件文档「回调声明」节；带载荷的自定义 `signal` / 方法级对外 API（QML 的
 > `function`/`signal` 语义）本期不做，已在 Roadmap M22「本期不做」登记。
 
 ### 11.9 编译、验证与当前边界
@@ -3115,12 +3174,13 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 - DSL 双引号字符串**不支持转义引号**（`"[^"]*"` 正则解析），属性值内不得内嵌 `"`。
 - **验证顺序**：`cargo build -p huiyu-gui-core` → `cargo test -p huiyu-gui-core`（含 catalog 一致性门禁）
   → 在 `huiyu-gui-example` 加样例页跑通显示/交互/绑定三态 → 纯逻辑（属性解析、状态机）补单元测试。
-- 已有无头门禁计数：A 通道 12 测（模板命中实例化 / 形参两级查找 / 默认值兜底 / 两次展开 id 不相交 /
-  循环定义不死循环 / `Component` 块不进布局 / 未知 tag 告警 / 复合嵌套逐层展开等）、B 通道 6 测（注册命中
+- 已有无头门禁计数：A 通道 14 测（模板命中实例化 / 形参两级查找 / 默认值兜底 / 两次展开 id 不相交 /
+  循环定义不死循环 / `Component` 块不进布局 / 未知 tag 告警 / 复合嵌套逐层展开 / **回调形参替换** /
+  **使用处 `@event` 透传实例根** 等）、B 通道 6 测（注册命中
   实例化 / `id:` 回填 / `hidden` 收口 / 内置拒覆盖 / 同名覆盖与双通道不串扰 / **`tick` 钩子由注册表驱动**）、
-  catalog 第二来源 3 测（⑥–⑧）、示例页 10 测（双通道 DSL 齐备 / 工厂与 catalog 可见 / 工厂自读静态初值 /
+  catalog 第二来源 3 测（⑥–⑧）、示例页 13 测（双通道 DSL 齐备 / 工厂与 catalog 可见 / 工厂自读静态初值 /
   `set_attr` 重放三类值 / `tick` 相位推进与归一 / 水面顶点不溢出轮廓 / 默认色对齐参考面板 /
-  **工厂必须应用 layout 几何**）。
+  **工厂必须应用 layout 几何** / 组件自身 `@click` 与伪类声明 / 伪类色工厂自读 / 鼠标三钩子态跃变）。
 - 实机验收（`tools/drive.ps1` 截图取证）：水波纹球在位、随 `score` 联动升降、形状与波动开关按钮生效；
   波动关闭后经「最小化→还原」强制全量重绘帧，球体区域**像素级不变**（证明 B 通道组件在全量与增量
   两条渲染路径下都被正常绘制）。
@@ -3128,8 +3188,8 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 
 | 项 | 状态 | 出处 |
 |----|------|------|
-| B 通道组件**自身**写 `@click` 的回投 | 待实机/集成验收（基座命中链无面向应用侧类型的通用分支）；由**内置组件**触发的 `{{}}` 绑定重放已实机取证 | Roadmap M22·B4① |
-| 伪类 `:hover` / `:pressed` / `:active` 对非内置组件是否生效 | 待核实 | Roadmap M22·B4③ |
+| B 通道组件**自身**写 `@click` 的回投 | 已交付（`is_interactive` + 三通用钩子，example 门禁⑪–⑬钉死）；Roadmap 补一次整页实机走查后可关项 | Roadmap M22·B4① |
+| 伪类 `:hover` / `:pressed` 对非内置组件生效 | 已交付（工厂 `get_pseudo_color` 自读 + 钩子自维态，门禁⑫/⑬） | Roadmap M22·B4③ |
 | `ScrollView { MyThing {} }` 等内容槽内自定义 tag 的可点可滚集成测 | 结构已覆盖，待实机 | Roadmap M22·A5 |
 | 设计器消费面（工具箱读 `custom_entries()`、属性面板按形参表出条目） | 未开始（只出数据不改交互） | Roadmap M22·C2 |
 | 跨文件的模板级联加载、组件库 crate 化与版本化、`signal`/方法级对外 API、属性继承与 `required property` 校验、命名空间前缀 | 本期不做（已登记） | Roadmap M22·边界 |
@@ -3200,10 +3260,11 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   `.ui` 无损 AST/序列化器与组件 catalog（并轨 M9 A1/A2/C1）、后台任务投递原语、DPI 清单烘焙、
   语言/文件 IO 去重、adb/SDK 定位链、`Event::text()`、带 payload 的原地导航（后五项已交付）；
   详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
-- **M18 · 常驻导航层扩展（P2，规划中）**：§3.8 常驻导航层（Rail / Activity Bar）的三项突破——
-  多例（多边同时挂常驻层，现为全局单例）、自由定位/角落停靠（现仅四边贴靠）、半透明覆盖内容式
-  停靠（现强制两层矩形不相交、走绝对坐标双发，覆盖态需改走 overlay 命中优先）；详见
-  [Roadmap.md](huiyu-gui/roadmap/Roadmap.md)
+- **M18 · 常驻导航层扩展（P2，已全部交付并归档）**：§3.8 常驻导航层（Rail / Activity Bar）的三项扩展——
+  多例并存（D1 多槽化 / D2 多边内缩 / D3 独立高亮）、角落停靠（E1 `LayerAnchor::Corner` / E2 resize 联动）、
+  覆盖式 overlay（F1 命中优先通道 / F2 事件双轨共存 / F3 拦截-穿透粒度，2026-10-31）全部交付；
+  打破贯穿布局/事件的「矩形不相交」前提，贴边让位与半透明覆盖同屏并存。详见
+  [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [RoadmapFinished · M18](huiyu-gui/roadmap/RoadmapFinished.md)
 - **M19 · macOS 高分屏渲染性能（P1，进行中）**：已交付 N1（wgpu A/B）+ N4 `render_scale` +
   T3①–⑥（渐变直填/免遮罩裁几何/文本两趟化/行带并行），1.0 档首帧 present 125.9→33.3ms；
   平台策略拍板桌面恒 tiny-skia 软路径、`wgpu` 保持 opt-in；余 N5 现场取证、T3⑦ 移动端并行（需真机）、

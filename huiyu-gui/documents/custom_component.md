@@ -43,6 +43,59 @@ ScoreCard { width: 240px title: "动态分数" score: {{score}} accent: #E6A23C 
 ScoreCard { width: 240px }                     # 全用默认形参
 ```
 
+### 属性（形参）声明
+
+- **声明**：定义块顶层除 `name` 元键外的每个属性即「形参名 + 默认值」（D4 声明即默认），命名
+  建议同内置属性走 kebab（如 `max-score`）；默认值支持字符串/数值(带单位)/颜色/布尔全部字面态。
+- **传入**：使用处对同名键赋值即实参，两种形态——字面值（确定性替换）或 `{{view字段}}`
+  （运行期绑定，仅**整值插值**可透传，模板内该槽位继续由 View 驱动）。
+- **消费**：定义体内写 `{{形参名}}` 占位，位置不限——普通属性、伪类块（`:hover`/`:clicked`/
+  `:pressed`/`:active`）内同样替换；反引号模板串内逐 `{{token}}` 文本替换（实参为运行期绑定时
+  槽位原样保留，即上文 ⚠️ 边界）。
+- **两级查找**：`{{x}}` 先查形参表——命中则展开期字面替换；未命中原样保留，交宿主 View 字段
+  运行期绑定兜底。同一属性里两种槽位可混用：
+
+```dsl
+Component {
+    name: "StatBox"  label: "总分"  accent: #409EFF
+    Label { text: `{{label}}：{{score}}` color: {{accent}} }   # label=形参，score=宿主 View 字段
+}
+```
+
+### 回调（`@event`）声明
+
+全声明式通道没有 QML 的 `signal`（自定义事件带载荷对外发射），回调统一是「handler 名字符串 →
+宿主 View 的 `#[callback]` 方法」，事件名限 `EventType::from_str` 有效集（`click`/`change`/
+`input`/`focus`/`blur`/`keydown`/… 全集见事件文档）。接线三种，可同时使用：
+
+1. **模板体内接线**（组件内部行为，对外零感知）：在定义体的内置元素上直接写
+   `@event: "handler"`。展开后该属性随子树落进实例内部节点（新换发 id），绑定采集在
+   **使用处所在 View** 的上下文里注册——handler 必须是每个使用该组件的 View 都有的 `#[callback]`
+   方法名。⚠️ 同模板多实例都路由到同名 handler，回调内区分不了是哪个实例（内部 id 不对外）。
+2. **回调形参**（推荐，对标 QML `onClicked` 赋值）：把 handler 名做成形参——定义块声明
+   `onTap: ""`，体内写 `Button { @click: {{onTap}} }`，使用处 `MyThing { onTap: "score_up" }`。
+   `@` 前缀属性与普通属性一样参与形参替换（门禁⑬钉死），各实例各接各的回调；未传的实例落
+   默认空串——空 handler 名命不中任何 `#[callback]` 方法，等效未接线，天然充当可选回调。
+3. **使用处组件级接线**：直接在 tag 上写 `@click: "handler"`——`@event` 属非形参属性，与
+   `id`/`width` 一同**透传插回实例根**（门禁⑭），与把事件写在那个根元素上完全等效：根为
+   可交互元素（如 Button）即整组件可点；根为布局容器时按该容器自身的事件语义生效。
+
+```dsl
+Component {
+    name: "ScoreCard"
+    title: "总分"  score: 0  onTap: ""          # onTap = 回调形参，默认可选
+    VLayout {
+        Label { text: {{title}} }
+        Button { text: "查看" @click: {{onTap}} }   # 形参槽位收 handler 名
+    }
+}
+ScoreCard { title: "甲" onTap: "open_detail" }       # 实例 1 → View 的 open_detail
+ScoreCard { title: "乙" }                            # 实例 2 → 未接线，点「查看」无副作用
+```
+
+值回推不走回调——运行期数据流由 `{{}}` 绑定（View 字段 → 形参实参透传）承担；命令式访问走
+使用处 `id` + `with_widget_by_id`（对外契约以使用处写的 `id` 为准，模板内部 id 不对外）。
+
 ### 展开语义（源码 `expand_custom_components`，必须发生在 `locate()` 之前）
 
 - **克隆内联**：使用点被替换为定义体克隆，形参 `{{slot}}` 就地替换为实参——展开产物全是普通内置
@@ -133,7 +186,12 @@ register_custom_widget("Gauge", gauge_factory);                // 注册；同�
   使用处 `id` 自动回填 `set_dsl_id`。
 - 属性读取辅助全集：`get_attr_string / get_attr_float / get_attr_bool / get_attr_color /
   get_attr_color_style / get_attr_url`（`core::ui::custom_widget` 门面再导出）。
-- 事件（`@click` 等回投 `Clickable`）与其余能力位覆写的端到端实机核实仍在推进（Roadmap M22·B4）。
+- **回调与伪类（B4①/B4③，已交付）**：组件自身覆写 `is_interactive()` 能力位 +
+  `on_mouse_press`/`on_mouse_release`/`on_mouse_hover` 三个通用钩子后，在 `.ui` 里**自己**写的
+  `@click: "handler"` 由注册表以本组件 id 派发回投 View 回调（按下即派发、恒消费返 `true`；
+  ScrollView 内命中由容器代转）；`:hover`/`:pressed` 伪类色由工厂经
+  `get_pseudo_color(component, "hover", "background-color")` 自读，框架不做通用兜底、未声明即
+  `None`。活样板与门禁见示例 `GaugeWidget`（example 门禁⑪–⑬）。
 
 ### 逐帧自绘动画：`wants_tick` + `tick`
 
@@ -181,7 +239,9 @@ total_registered_count();  // 内置静态 + 注册表；registered_count() 保�
 
 - 跨文件级联加载（`X.ui` 定义、`Y.ui` 使用）二期；当前仅**同一解析单元**内即扫即注。
 - 混合模板串内槽位传运行期绑定实参的重命名场景见上文 ⚠️ 边界。
-- `signal`/方法级对外 API（QML 的 `function`/`signal`）本期不做；对外契约 = 使用处 `id` + `{{}}` 绑定。
+- 自定义 `signal`（QML 带载荷的 `signal`/`function` 语义：模板内部对外发射具名事件）**本期不做**；
+  回调只有「handler 名字符串」一种契约（三种接法见上文「回调声明」节），值回推靠 `{{}}` 绑定、
+  命令式访问靠使用处 `id` + `with_widget_by_id`。
 - 设计器工具箱/属性面板消费 `custom_entries()` 的交互面归 C2。
 
 ## 示例
@@ -194,8 +254,9 @@ total_registered_count();  // 内置静态 + 注册表；registered_count() 保�
   `font-color` / `border-color` / `unfilled-color`，另有 `font-size` / `wave-speed` / `wave-phase` / `text`）。
   它覆写 `tick` 驱动水面持续流动，并同时验证工厂自读初值、`set_attr` 重放数值/枚举/颜色三类绑定。
   注：`Render` 只有矩形裁剪，圆形内水面靠「逐列解析求交」折返成填充带（见 `wave_band_points`）。
-- 无头门禁：`huiyu-gui-core` `ui::component_registry`（12 测）/ `ui::custom_widget`（6 测，含 `tick` 钩子
-  由注册表驱动）/ `catalog`（3 测）；`huiyu-gui-example` `view::custom_component`（10 测，含「工厂必须
+- 无头门禁：`huiyu-gui-core` `ui::component_registry`（14 测，含回调形参替换与使用处 `@event`
+  透传两条）/ `ui::custom_widget`（6 测，含 `tick` 钩子
+  由注册表驱动）/ `catalog`（3 测）；`huiyu-gui-example` `view::custom_component`（13 测，含「工厂必须
   应用 layout 几何」与默认色对齐参考面板）。
 - 实机取证（`tools/drive.ps1` 截图）：水波纹球在位、随 `score` 联动升降、形状/波动开关按钮生效；
   波动关闭后经「最小化→还原」强制全量重绘帧，球体区域像素级不变（B 通道在全量与增量两条渲染

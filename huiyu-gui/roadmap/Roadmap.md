@@ -12,13 +12,12 @@
 `app_main!` 统一入口、触摸接通、能力补齐、文档站点、Chart 19 种、Html #1–#12/#14、
 wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已完成基线2026-10)
 
-> **剩余里程碑按轻重缓急排序**（原 P1 的 M11、M14 与 P2 的 M10、M12、M13、M16 已交付关闭，见下方「已关闭里程碑」）：
+> **剩余里程碑按轻重缓急排序**（原 P1 的 M11、M14 与 P2 的 M10、M12、M13、M16、M18 已交付关闭，见下方「已关闭里程碑」）：
 > **M6 平台交付缺口**（Android 真嵌代码已交付、仅剩真机安装验收=环境阻塞；iOS 真机是平台硬缺口）
 > → **M8 Scene3D 收尾**（G2 已关闭归档，仅剩 G4 分数缩放的实机回归即可关闭里程碑）
 > → **M19 macOS 高分屏渲染性能**（P1；N1 + N4 + T3①–⑥ 已交付，余 N5 现场取证 / T3⑦ 移动端 / T3⑧ 每带开销）
 > → **M15 拖拽体系与类 IDEA 交互**（A/B/C 三组 + B1/B2/B3 后续增强已全部交付并归档，仅余实机手感确认）
 > → **M17 应用层能力下沉**（L3–L8 已交付，余 L1/L2 并轨 M9 A1/A2/C1）
-> → **M18 常驻导航层扩展**（A/B 组已交付，余 C 组 overlay F1–F3）
 > → **M9 DSL 可视化设计器**（全新绿地大项，周期最长，排最后）；
 > **M20 设计区域对标 Qt Creator/Designer**（M9 画布编辑面的体验细化，按用户诉求 2026-10-30 立项，
 > 只消费 M9 已交付底座、不重复立项，可与其并行推进）；
@@ -144,6 +143,8 @@ F3/F4 另以 AVD 真机取证（install→launch→screencap），F5「开独立
 > **A/B/C 三组全部交付（2026-10-29，含原「本期仅登记」的 C3）** →
 > [RoadmapFinished · M15](RoadmapFinished.md#m15--拖拽体系与类-idea-交互p2已交付)；
 > **后续增强 B1副栏起拖 / B2 Tree 嵌套跨父级搬运 / B3 Table 拖列头改列序已交付（2026-10-30）**；
+> **再后续增强 B1 拖出成独立顶层窗 / B3 后半 Table 行拖表头按列分组 / C2 项目树拖到编辑区四缘分屏
+> （含分屏态随整树重建往返存活的框架修复）已交付（2026-10-31）**；
 > 分层与钩子族全表见 ReadMe §6.11.9，用户指南见 `documents/drag_drop.md`。
 > 与 M16 关系：Splitter 属指针跟随的「自理拖拽」，不是 DnD（源-落点）语义，二者解耦。
 
@@ -163,13 +164,24 @@ F3/F4 另以 AVD 真机取证（install→launch→screencap），F5「开独立
 > （2026-10-30）并归档** → [RoadmapFinished · M15](RoadmapFinished.md#m15--拖拽体系与类-idea-交互p2已交付)；
 > 详见各组件文档 `documents/{tab,tree,table}.md`。
 
-- [ ] 拖出窗口浮为独立顶层窗（B1 后续增强）
-- [ ] Table 行拖到表头 = 按列分组（B3 后半，本期不展开）
-- [ ] 项目树「拖到内容区四缘 = 分屏打开」（C2 登记）：需落点 Tab **拥有内容区**——工作台 `editor_tabs`
-      只是 34px 标签带（编辑区为带外共享 `Code`），`drag_split_intent` 在零高内容区恒返 `None`；
-      该形态已在示例页 `ac/tab` 用内容型 Tab 完整实装，编辑区容器化（归 M16 S1 同型下钻）后可直接接用
+- [x] 拖出标签页浮为独立顶层窗（B1 后续增强，2026-10-31 交付）：框架侧新增 `Tab::detach_page`（移出主栏页并
+      回吐 `TabDynamicPage` 数据）+ `Tab::drag_detach_intent`（落点在内容区外=拆出，与 `drag_split_intent` 互补）
+      两原语；设计器侧接线为标签右键菜单「拆出为独立窗口」→ `nav_context` 携文档路径 + `navigate_to_view("ui/detached_editor")`
+      （`Window` 根 → 桌面多窗下 `CreateWindowForView` 新建真实系统顶层窗，与 F5 独立预览同源）。真机验证：拆出后
+      出现第二顶层窗「Huiyu-gui-designer · 独立编辑窗口」，面包屑/语言芯片/行号/语法高亮/状态栏齐备。
+      **触发口径说明**：框架 DnD 是**窗口内**语义（OS 拖放首期只进不出），指针拖出 OS 窗外的释放不回投 Tab `@drop`，
+      故「拖到窗口外」手势不可靠触发——改以右键菜单为可靠入口（IDEA 同款 Move Tab to New Window），`drag_detach_intent`
+      供仍可回投的落点带复用。独立窗自成一份文档态，与工作台共享 `current_code_text` 解耦（本期不做跨窗双向同步）。
+- [x] Table 行拖到表头 = 按列分组（B3 后半，2026-10-31 交付）：见 `documents/{table,drag_drop}.md`。
+- [x] 项目树「拖到编辑区四缘 = 分屏打开」（C2，2026-10-31 交付）：编辑区容器化后落点 Tab 拥有内容区，
+      `drag_split_intent` 命中四缘分屏生效。**附带框架真 bug 修复**：分屏态此前不随整树重建存活
+      （`data_pages_snapshot`/`restore_data_pages` 只往返 pages+selected、`set_pages_from_data` 清空 `split_pages`，
+      故 `open_file→switch_mode`/resize/最大化触发的重建会把分屏抹平回主栏）——新增 `TabSplitState`
+      （titles/vertical/selected/ratio）随快照携带、回注时按副栏标题重放 `move_tab_to_split`。真机验证分屏渲染 + 门禁
+      `split_state_survives_tree_rebuild_roundtrip` 通过。
 - 不做：OS 拖放首期只进不出（拖出到 OS 登记不做，Web/Android 未接该事件）；拖选区到非文本
-  `drop-target` 仍交应用侧 `@drop` 消化；不做跨层/跨窗口吸附与拖出为独立浮窗
+  `drop-target` 仍交应用侧 `@drop` 消化；不做跨层吸附。**「拖出为独立浮窗」已改由右键菜单「拆出为独立窗口」
+  交付（见上 B1），非以 OS 窗外拖拽手势触发**
 
 **验收**：A 组以事件时序/命中单测 + 既有拖拽组件全量回归门禁为准（无头可验部分）；
 B/C 组以设计器与示例工程实机操作可用性为准（交用户确认）；B1 完成即本里程碑核心验收线
@@ -183,13 +195,14 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
 > 却在应用工程里手写」的代码，登记下沉项。**L3–L8 已交付**（后台任务投递原语 / DPI 清单烘焙 /
 > 语言与文件 IO 去重 / SDK-adb 定位链 / `Event::text()` / `nav_context` 带载荷导航）→
 > [RoadmapFinished · M17](RoadmapFinished.md#m17--应用层能力下沉p2已交付部分)（含四屏重构与 L1/L2 的关系）。
+> **L1/L2 已于 2026-10-31 随 M9 A1/A2/C1 底座落地同批拆除应用影子**（见下方两条对勾与交付注）。
 > 判据（越界线）：能力与具体业务（设备调试、设计器交互编排）无关、任何宿主 app 都需要；
 > 或框架已有权威源而应用侧只是复制/影子实现（双份维护必漂移）。
 > **边界**：adb 子命令封装、`logcat` 行解析、设备轮询业务逻辑、画布增删改的交互编排等**属应用域**，
 > 不下沉；本里程碑只收其中越界的通用件。L1/L2 与 **M9 A1/A2/C1** 是同一目标的两侧——M9 是「框架该长出」，
 > L1/L2 是「应用已抢先手搓了影子实现、待框架落地后拆除」，合并推进不重复立项。
 
-- [ ] L1 `.ui` 有损序列化器 → 框架无损 AST + 序列化器（并轨 M9 A1/C1）：
+- [x] L1 `.ui` 有损序列化器 → 框架无损 AST + 序列化器（并轨 M9 A1/C1，2026-10-31 交付）：
       `huiyu-gui-designer/src/design.rs` 自造了一整套「结构树 ↔ `.ui` 文本」双向逻辑——
       `Prop`/`DesignNode` AST、`ser_props`/`ser_node`/`serialize_fragment` 序列化、
       `node_at_mut`/`flatten_tree`/`describe` 路径定位与展平。tokenizer/parser/AST 的权威家在
@@ -198,7 +211,12 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
       **并行运转的第二套**——双份维护、必然漂移，且当前无法对真实 `.ui` 做 diff-free 往返。
       验收 = 框架侧 A1/C1 落地后 designer 删除本地 AST/序列化器改调框架门面；canvas 往返 diff-free
       测试进框架门禁
-- [ ] L2 组件元数据目录（属性表/默认模板/事件）→ 框架 catalog（并轨 M9 A2）：
+      **交付注**：`design.rs` 已删净有损影子（`Prop`/`DesignNode` AST、`ser_props`/`ser_node`/`serialize_fragment`、
+      `node_at_mut`/`flatten_tree`/`describe`/`default_canvas`，均经 grep 核无外部调用者）；拖入模板改由框架 CST
+      渲染（`UiNode::set_attr_raw` + `to_styled`，见 `design.rs::template_text_in_layout`），不再有第二套序列化器。
+      canvas 往返 diff-free 由框架常驻门禁 `huiyu-gui-ui::tree::ast::tests::diff_free_ac_corpus_all` + `edit` 往返测覆盖；
+      designer 侧新增 `container_template_seeds_children_and_roundtrips`（模板 `to_styled` 写回幂等）钉住门面接线。
+- [x] L2 组件元数据目录（属性表/默认模板/事件）→ 框架 catalog（并轨 M9 A2，2026-10-31 交付）：
       `design.rs` 的 `PALETTE`（9 条手写清单）+ `make_template`（逐 tag 硬编码默认属性，如 Button 的
       `width:120px`/`background-color:#0a7fd4`）复制了框架 `create_widget` 工厂臂才拥有的「组件能有哪些
       属性、默认值几何、发什么事件」知识。框架组件/属性增减时应用清单不随之同步 → 工具箱与真实能力脱节。
@@ -206,6 +224,11 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
       派生工具箱、默认模板与属性面板选项，落实「零手工同步」。
       验收 = designer 工具箱/模板/属性面板全部读 catalog，仓内不再有手写 `PALETTE`/`make_template`；
       catalog 与工厂臂一致性单测常驻门禁
+      **交付注**：catalog 新增 `TOOLBOX`（tag→中文显示名，按类别排列）与 `TEMPLATES`（tag→默认属性 +
+      示例子件，`TemplateSpec`/`TemplateChild`）两张权威表 + 门面 `toolbox()`/`template()`；designer 手写
+      `PALETTE`/`make_template` 已删，`palette_items` 从 `catalog::toolbox` 派生、模板默认属性经 `catalog::template`
+      取。属性面板 `build_prop_rows` 早先已读 catalog。新增常驻门禁⑨–⑫（工具箱项均可构造主名 / 均有可见模板 /
+      模板表 tag 均登记 / 显示名含 tag 本体），core catalog 门禁由 8 项增至 12 项（全量 304 测绿）。
 
 **建议交付序**：L1/L2 随 M9 A1/A2/C1 主体落地时顺带拆除应用影子实现（不单列排期）。
 `design.rs` 依此**留在应用侧**（曾核实「原样搬入 core」不可行：`#[derive(FieldAccessor)]` 展开体引用
@@ -216,53 +239,13 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
 
 ---
 
-## M18 · 常驻导航层扩展（多例 / 自由停靠 / 覆盖式）（P2）
+## M18 · 常驻导航层扩展（多例 / 自由停靠 / 覆盖式）（P2）——已关闭
 
-> 触发来源：用户诉求（2026-10-27）——在 §3.8 常驻导航层（PersistentLayer / Rail）现有能力基础上，
-> 追加三项扩展：**① 多条边同时挂常驻层（多例）② 自由定位 / 角落停靠 ③ 半透明覆盖内容式停靠（overlay）**。
-> **A 组（多例 D1/D2/D3）+ B 组（角落停靠 E1/E2）已全部交付** →
-> [RoadmapFinished · M18](RoadmapFinished.md#m18--常驻导航层扩展p2已交付部分)；
-> 余下 **C 组 overlay（F1–F3）**——它要打破贯穿布局/事件的「矩形不相交」前提，故放最后。
->
-> **立项时现状缺口（仍是 C 组的施工依据，源码为准）**（`persistent_layer.rs` + `widget_factory.rs` + `app.rs`）：
-> ① **全局单例**：`PERSISTENT_SPEC`/`PERSISTENT` 原为进程级单槽，`set_spec` 再调即覆盖——已由 D1 多槽化解决；
-> ② **仅四边贴靠**：`Dock` 只有单轴条带，无自由坐标 / 角落 / 二维 extent——已由 E1 `LayerAnchor` 补角落，
-> 内部自由矩形仍缺（归 C 组）；
-> ③ **强制矩形不相交**：事件路由靠「内容 ≥ dock、常驻 < dock、两层在停靠轴严格不相交」做**绝对坐标双发**、
-> 免坐标换算（`inset_layouts` + `app.rs` 双发）——这与「半透明覆盖内容」的诉求**天然冲突**，覆盖态必须改走
-> overlay 命中优先通道，不能沿用双发（**C 组要解决的核心**）；
-> ④ **高亮映射单播**：`rail_active_key(ui_name)` 是「内容视图 → 单个高亮 key」的全局唯一映射——已由 D3
-> 「registry 成员资格守卫」达成按 rail 归属语义，不再污染其它 rail。
-
-**C 覆盖式（overlay）常驻层（打破不相交前提）**
-
-- [ ] F1 overlay 通道接入：覆盖式常驻层**不再**要求与内容矩形不相交，改复用框架既有浮层 z-order 与命中优先
-      （`register_overlay` / Overlay 绘制层，见 ReadMe §2.3、§4 浮层与 FloatLayout/Dialog 路径）——
-      rail 在上层命中，事件优先派发 rail、被覆盖内容不重复触发；渲染在内容之后叠加（沿用
-      `render_persistent_tree_sync` 但走 overlay 绘制序）。
-      验收 = 半透明覆盖条带下，点击条带区只触发 rail、点击裸露内容区正常；无双触发/无穿透误命
-- [ ] F2 事件模型双轨：把「不相交双发」（贴边让位型）与「overlay 命中优先」（覆盖型）两条路径在同一多例常驻层
-      中共存——每个实例按声明（贴边 vs 覆盖）选择去冲突策略；`app.rs` 事件派发按实例策略分派。
-      验收 = 同屏并存「左贴边让位 rail（双发）+ 顶部半透明覆盖条（overlay）」交互互不串扰，各自事件语义正确
-- [ ] F3 命中/穿透粒度：覆盖层是否吃鼠标（`is_interactive` 门禁、镂空聚光灯可点穿）按需登记，与 §2.3 Mask/scrim
-      语义对齐。验收 = 覆盖层可配「拦截 / 仅装饰穿透」两态并生效
-
-**边界与明确不做（本期只登记）**
-
-- 常驻层「运行时拖动 rail 改厚度/换边」已由 **M15 C3**（`layer-dock` / `layer-strip` 把手）交付，不再列为待办。
-- 多例上限量、跨窗口常驻层共享（多 `window_id` 各一套）不在本期范围。
-
-**建议交付序**：F1 → F2 → F3（覆盖式最难：先打通 overlay 单实例通道，再做双轨事件分派，最后做穿透粒度）。
-
-**验收**：C 组以「贴边让位 + 半透明覆盖」同屏并存、事件无双触发/无穿透误命的实机交互可用性为准
-（交用户确认）。全部完成后回写 ReadMe §3.8「现状与边界」（届时「仅四边 / 单例 / 不相交」三条限制需相应改写）。
-
-> 源码锚点：规格/实例静态与几何派生见 `huiyu-gui-core/src/ui/persistent_layer.rs`；构建/同步/叠加/幂等早退见
-> `huiyu-gui-core/src/ui/widget_factory.rs` 的 `ensure_persistent_layer`/`sync_persistent_active`/
-> `render_persistent_tree_sync`/`is_persistent`；内容内缩落位与事件双发见 `huiyu-gui-core/src/app/app.rs`
-> （`inset_layouts`/`place_rail_layouts` 调用点、`rail_id` 双发、`handle_window_resize`）；overlay 命中优先范式参照
-> `documents/float_layout.md`、`documents/mask.md` 与 `widget_factory.rs` overlay 注册路径；活样板
-> `huiyu-gui-designer/{assets/ui/rail.ui, src/view/rail.rs}`、装配点 `huiyu-gui-designer/src/main.rs::configure`。
+> A 组（多例 D1/D2/D3）+ B 组（角落停靠 E1/E2）+ C 组（overlay F1 命中优先通道 / F2 事件双轨 /
+> F3 拦截-穿透粒度）**全部交付**——C 组于 2026-10-31 交付，打破贯穿布局/事件的「矩形不相交」前提；
+> 无头门禁 6 项进常驻（core 304 → 310 测绿），实机可用性按 Roadmap 口径交用户确认。完整记录归档于
+> [RoadmapFinished · M18](RoadmapFinished.md#m18--常驻导航层扩展p2已交付部分)；使用文档见
+> ReadMe §3.8（已按双轨口径改写）。
 
 ---
 
@@ -837,6 +820,10 @@ B1 → B2 → B0 → B3 → B4（源码通道）→ C1 → C2 → C3；D1–D6 �
 > 以下里程碑整体交付完毕，完整记录归档于 [RoadmapFinished.md](RoadmapFinished.md)。
 > （M15 的代码已全部交付，待用户实机确认手感后随下次整理整章移入本表。）
 
+- **M18 · 常驻导航层扩展（多例 / 自由停靠 / 覆盖式）（P2）** → [归档](RoadmapFinished.md#m18--常驻导航层扩展p2已交付部分)：
+  A 组多例（D1 多槽化 / D2 多边内缩 / D3 独立高亮）+ B 组角落停靠（E1 `LayerAnchor` / E2 resize 联动）+
+  C 组 overlay（F1 命中优先通道 / F2 事件双轨 / F3 拦截-穿透粒度，2026-10-31）全部交付；无头门禁 6 项进常驻
+  （core 304 → 310）。完整记录见 [RoadmapFinished · M18](RoadmapFinished.md#m18--常驻导航层扩展p2已交付部分)。
 - **M16 · Splitter 容器化与多面板分隔（P2）** →
   [归档](RoadmapFinished.md#m16--splitter-容器化与多面板分隔p2已关闭)：S1 容器化 + S2 多条分隔条 N 面板 +
   S3 事件与数据绑定 + S4 方向增强（由嵌套承载）+ S5 样式主题化 + S6 重建态快照下钻，及后项 ①②③（Tab 页内冒泡 /
