@@ -167,18 +167,58 @@ pub fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
         && b.1 < a.1 + a.3
 }
 
-/// **M20·S2 框选取组**：`groups` 为「父 UI 路径 → 其**直接**子件的渲染矩形列表（下标即子序）」，
-/// 返回与橡皮筋 `band` 相交子件**最多**的那一组 `(父路径, 命中子下标升序)`；一组都不相交 → `None`。
+/// **M20·S2 完全包含判定**：外框 `outer` 是否**完整罩住**内框 `inner`（inner 有正面积且四边都被
+/// outer 覆盖）。仅边/角相接或只盖住一部分都不算「包含」。区别于 [`overlaps`]（只要有一点重叠）：
+/// 本函数用于判断「用户把这个件整个框进去了」，是选粒度时的关键信号——整个罩住的容器应作为
+/// 一个原子被选中，而不是钻进它内部去框它的孩子。
+pub fn contains(outer: (f32, f32, f32, f32), inner: (f32, f32, f32, f32)) -> bool {
+    inner.2 > 0.0
+        && inner.3 > 0.0
+        && outer.2 > 0.0
+        && outer.3 > 0.0
+        && outer.0 <= inner.0
+        && outer.1 <= inner.1
+        && outer.0 + outer.2 >= inner.0 + inner.2
+        && outer.1 + outer.3 >= inner.1 + inner.3
+}
+
+/// **M20·S2 框选候选组**：某父容器下的一批**直接子件**，连同父容器自身的渲染矩形。
+///
+/// `parent` 为父 UI 路径（空串=画布根）；`children[i]` 为子序 i 的子件矩形（下标即路径末段）；
+/// `container` 为父容器自身的矩形（画布根无自身矩形 → `None`）。带上 `container` 是为了让
+/// [`marquee_select`] 能识别「橡皮筋把这个容器整个罩住了」，从而**不钻进它内部**去选它的孩子。
+#[derive(Clone, Debug)]
+pub struct MarqueeGroup {
+    pub parent: String,
+    pub container: Option<(f32, f32, f32, f32)>,
+    pub children: Vec<(f32, f32, f32, f32)>,
+}
+
+/// **M20·S2 框选取组**：`groups` 为「父容器 → 其**直接**子件渲染矩形」（下标即子序，见 [`MarqueeGroup`]，
+/// 调用侧按**深度前序**展开，浅层组先入表），返回 `(父路径, 命中子下标升序)`；一组都不相 → `None`。
 ///
 /// 只在一父之下取组是**刻意的语义收窄**（同 Roadmap 对 S2 的限定）：多选一旦跨父，
 /// 「拖主体 = 在该件的兄弟间重排」这类顺序布局操作就没有确定的兄弟列表可言；
-/// Qt Designer 的编辑面多选同样限定在同一层级。命中数相同时取先遍历到的组（浅层优先，
-/// 因为调用侧按深度前序展开，容器整体比其内部子件先成组——框住一个容器连同它的两个孩子时，
-/// 选容器更符合直觉）。
-pub fn marquee_select(groups: &[(String, Vec<(f32, f32, f32, f32)>)], band: (f32, f32, f32, f32)) -> Option<(String, Vec<usize>)> {
+/// Qt Designer 的编辑面多选同样限定在同一层级。
+///
+/// 选哪一组按以下直觉（修正旧实现「只比命中件数、平局取浅层」导致的两个误选）：
+/// 1. **不钻进被整个罩住的容器**——若橡皮筋把某容器完整框住，就把它当作一个原子选中，
+///    跳过它的子件组（否则框住「容器 + 其旁兄弟」时会因容器里孩子多而把兄弟整批漏掉，
+///    或框住单个容器却选中它内部的孩子）。
+/// 2. 在其余候选里，先比**被完整罩住的子件数**（越多越像是用户真正想要的整片），
+///    再比**相交子件数**；两档都相同才取**先遍历的浅层组**（选容器而非其内部子件更符合直觉）。
+pub fn marquee_select(groups: &[MarqueeGroup], band: (f32, f32, f32, f32)) -> Option<(String, Vec<usize>)> {
     let mut best: Option<(String, Vec<usize>)> = None;
-    for (parent, rects) in groups {
-        let hits: Vec<usize> = rects
+    let mut best_key = (0usize, 0usize);
+    for group in groups {
+        // 规则 1：容器被橡皮筋整个罩住 → 选容器本身（其所在的上层组会含它），不下钻到子件组。
+        if let Some(container) = group.container {
+            if contains(band, container) {
+                continue;
+            }
+        }
+        let hits: Vec<usize> = group
+            .children
             .iter()
             .enumerate()
             .filter(|(_, rect)| overlaps(**rect, band))
@@ -187,9 +227,12 @@ pub fn marquee_select(groups: &[(String, Vec<(f32, f32, f32, f32)>)], band: (f32
         if hits.is_empty() {
             continue;
         }
-        let better = best.as_ref().map(|(_, prev)| hits.len() > prev.len()).unwrap_or(true);
-        if better {
-            best = Some((parent.clone(), hits));
+        let fulls = group.children.iter().filter(|rect| contains(band, **rect)).count();
+        let key = (fulls, hits.len());
+        // 严格大于才替换：相等时保留先入表的浅层组（前序展开保证容器比其子件组先被看到）。
+        if best.is_none() || key > best_key {
+            best_key = key;
+            best = Some((group.parent.clone(), hits));
         }
     }
     best
@@ -1601,7 +1644,7 @@ mod tests {
     }
 
     /// **M20·S2 门禁**：橡皮筋框选的三件几何原语——归一（不必判断拖动方向）、相交（零面积不命中）、
-    /// 取组（只在同一个父下成组、命中最多者胜、平局取浅层）。
+    /// 包含（整片罩住才算）、取组（不下钻被罩住的容器、先比完整罩住数再比相交数、平局取浅层）。
     #[test]
     fn marquee_geometry_normalizes_and_groups_by_parent() {
         // 归一：往右下拖与往左上回拉得到同一个框；越出左上角的部分夹回 0
@@ -1620,16 +1663,30 @@ mod tests {
         assert!(!overlaps(a, (5.0, 10.0, 10.0, 10.0)), "下边界相接不算相交");
         assert!(!overlaps(a, (20.0, 20.0, 5.0, 5.0)));
 
-        // 取组：根下两件 + 容器 "0" 内两件。
+        // 包含：只有四边都被罩住才算，擦边/罩一半都不算；零面积内外框都不算
+        assert!(contains((0.0, 0.0, 10.0, 10.0), (2.0, 2.0, 3.0, 3.0)));
+        assert!(contains((0.0, 0.0, 10.0, 10.0), (0.0, 0.0, 10.0, 10.0)), "同框视为罩住");
+        assert!(!contains((0.0, 0.0, 10.0, 10.0), (5.0, 5.0, 10.0, 10.0)), "越出一角不算罩住");
+        assert!(!contains((0.0, 0.0, 10.0, 10.0), (0.0, 0.0, 0.0, 5.0)), "零面积内框不算罩住");
+
+        // 取组：根下两件 + 容器 "0"（矩形 0,0,10,10）内两件（嵌套在首件里）。
         let groups = vec![
-            (String::new(), vec![(0.0, 0.0, 10.0, 10.0), (30.0, 0.0, 10.0, 10.0)]),
-            ("0".to_string(), vec![(2.0, 2.0, 3.0, 3.0), (4.0, 4.0, 3.0, 3.0)]),
+            MarqueeGroup {
+                parent: String::new(),
+                container: None,
+                children: vec![(0.0, 0.0, 10.0, 10.0), (30.0, 0.0, 10.0, 10.0)],
+            },
+            MarqueeGroup {
+                parent: "0".to_string(),
+                container: Some((0.0, 0.0, 10.0, 10.0)),
+                children: vec![(2.0, 2.0, 3.0, 3.0), (4.0, 4.0, 3.0, 3.0)],
+            },
         ];
-        // 大框扫过整片：根组命中 2 = 深层组命中 2 → 平局取先遍历的浅层（选容器而非它的孩子）
+        // 大框把容器 "0" 整个罩住 → 规则 1 跳过其子件组，选浅层的容器 + 旁兄弟（不是钻进孩子）
         assert_eq!(marquee_select(&groups, (0.0, 0.0, 100.0, 100.0)), Some((String::new(), vec![0, 1])));
-        // 只框到第一件内部的一角：两组各命中 1 → 仍取根组（得到单选，调用侧降级为单选语义）
-        assert_eq!(marquee_select(&groups, (1.0, 1.0, 2.0, 2.0)), Some((String::new(), vec![0])));
-        // 只跨过根组：返回该组已命中的那几件（升序下标）
+        // 只框到容器内部一小角（罩住两个孩子、但没罩住容器本身）→ 下钻选中里面的孩子
+        assert_eq!(marquee_select(&groups, (1.0, 1.0, 6.0, 6.0)), Some(("0".to_string(), vec![0, 1])));
+        // 只跨过根组的第二件：返回该件（升序下标）
         assert_eq!(marquee_select(&groups, (28.0, 0.0, 20.0, 20.0)), Some((String::new(), vec![1])));
         // 什么都没框到 → None（调用侧据此取消选中）
         assert_eq!(marquee_select(&groups, (500.0, 500.0, 10.0, 10.0)), None);

@@ -16,6 +16,7 @@ mod device;
 mod design;
 mod canvas;
 mod project;
+mod runner;
 mod view;
 
 use huiyu_gui::core::app::app::Application;

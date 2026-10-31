@@ -14,6 +14,8 @@
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::huiyu_gui_macros::view;
 
+use crate::project;
+
 /// 常驻导航层视图模型。rail.ui 中各按钮用静态底色 + `:active` 高亮，无 `{{占位符}}`，故无字段。
 #[view("ui/rail.ui")]
 pub struct RailView {}
@@ -42,9 +44,11 @@ impl RailView {
     async fn nav_wizard(&mut self) {
         global_api::get_instance().navigate_to_view_in_place("ui/wizard");
     }
-    /// 「调试」：切换到调试模式。
+    /// 「调试」：M22 起**不再打开独立页 `ui/debug`**——带 [`project::PENDING_DEBUG_KEY`] 信号
+    /// 切到工作台（`ui/main`，原地导航必重建），工作台 `on_create` 消费该信号后在编辑视图内
+    /// 就地进入调试态：输出面板切「调试控制台」并显现「▶运行/■停止/执行器」调试工具条。
     #[callback]
     async fn nav_debug(&mut self) {
-        global_api::get_instance().navigate_to_view_in_place("ui/debug");
+        global_api::get_instance().navigate_to_view_in_place_with("ui/main", project::PENDING_DEBUG_KEY, "1");
     }
 }

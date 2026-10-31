@@ -3015,6 +3015,36 @@ mod tests {
         assert_eq!(s.collapsed_side(0), Some(CollapseSide::Prev));
     }
 
+    /// M21·E7 设计器三面板：`boundaries` 声明 + 第二条 Next 箭头把右栏（无 min-width）
+    /// 压到 0 宽完全隐藏，再点恢复原比例——编辑页「属性/大纲停靠栏」折叠语义的回归锚。
+    #[test]
+    fn three_panel_collapse_hides_right_panel_and_restores() {
+        use crate::operation::clickable::Clickable;
+        use huiyu_gui_ui::tree::tokenizer::AttrValue;
+        let mut s = new_splitter(); // 600x400
+        let mut p0 = comp("SplitterPanel", 910);
+        p0.attributes.insert("min-width".to_string(), AttrValue::String("160px".to_string()));
+        let mut p1 = comp("SplitterPanel", 911);
+        p1.attributes.insert("min-width".to_string(), AttrValue::String("320px".to_string()));
+        let p2 = comp("SplitterPanel", 912); // 右栏不声明 min-width：可压到 0
+        s.build_children(&[p0, p1, p2]);
+        s.set_boundaries(&[0.24, 0.80]);
+        s.collapsible = true;
+        // 第二条 Next 侧：收起右栏
+        let (cx, cy) = collapse_center(&s, 1, CollapseSide::Next);
+        assert!(s.handle_mouse_click(cx, cy), "第二条 Next 折叠按钮应消费按下");
+        let r2 = s.panel_rect(2);
+        assert!(r2.2 < 1.0, "右栏应被压到 0 宽，实得 {}", r2.2);
+        assert_eq!(s.collapsed_side(1), Some(CollapseSide::Next));
+        assert!(s.take_collapse_change().is_some(), "折叠应登记 @change");
+        // 再点（条已随折叠移动，按新几何重新取点）→ 恢复
+        let (cx2, cy2) = collapse_center(&s, 1, CollapseSide::Next);
+        assert!(s.handle_mouse_click(cx2, cy2));
+        assert!((s.boundaries[1] - 0.80).abs() < 1e-3, "展开应回到快照 0.80，实得 {}", s.boundaries[1]);
+        assert_eq!(s.collapsed_side(1), None);
+        assert!(s.panel_rect(2).2 > 1.0, "右栏应恢复宽度");
+    }
+
     /// ③ S4 嵌套：内层条上的折叠按钮由内层消费，但事件源 id 只有外层持有
     /// → `@change` 须以**内层子件 id** 冒泡，且外层几何不受牵连。
     #[test]

@@ -4,7 +4,8 @@
 #   dbg_stack_slot 调用栈行（当前帧高亮烤入） dbg_bp_slot 断点列表（启/禁态烤入）
 #   dbg_code_slot 挂起源码（高亮行/文件切换烤入） dbg_watch_slot 监视表达式（增删实时）
 #   dbg_log_slot 构建/调试日志 dbg_locals_slot 局部变量（index/load 刷新）
-# 会话时序（继续→1.8s 后命中断点）由常驻 FrameAnimation 帧 tick 模拟；真实 DAP/进程附加保持数据模拟。
+# M21·E10：▶ 空闲态按所选执行器**真实运行**（桌面=cargo run / Android=adb 流水线），输出经帧 tick 回显日志区；
+# Paused 态的继续/单步与断点命中时序（≈1.8s 后命中）仍是 FrameAnimation 帧 tick 模拟，真实 DAP 留待后续。
 HLayout {
     width: match_parent
     height: match_parent
@@ -50,6 +51,10 @@ HLayout {
             Button { text: "" icon: "assets/image/undo.png" icon-width: 16px icon-height: 16px width: 40px height: 30px background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_step_in" }
             Button { text: "↰" width: 40px height: 30px font-size: 15px color: #c8c8d0 background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_step_out" }
             Button { text: "⟳" width: 40px height: 30px font-size: 15px color: #c8c8d0 background-color: #26262c border-width: 0 border-radius: 6px :hover { background-color: #333340 } @click: "on_restart" }
+            # M21·E10 执行器切换：▶ 按所选执行器真实运行（桌面=cargo run 本机进程 / Android=adb 流水线跑工作台选中设备）
+            Label { text: "执行器" font-size: 11.5px color: #8a8a95 width: wrap_content height: wrap_content }
+            Button { text: {{exec_desktop_text}} @click: "exec_pick_desktop" width: wrap_content height: 30px font-size: 12px color: #c8c8d0 background-color: #26262c border-width: 0 border-radius: 6px padding-left: 10px padding-right: 10px :hover { background-color: #333340 } }
+            Button { text: {{exec_android_text}} @click: "exec_pick_android" width: wrap_content height: 30px font-size: 12px color: #c8c8d0 background-color: #26262c border-width: 0 border-radius: 6px padding-left: 10px padding-right: 10px :hover { background-color: #333340 } }
             Label { text: {{dbg_frame_fn}} font-size: 12px color: #4aa3ff width: 0 height: wrap_content weight: 1 }
             Label { text: {{dbg_frame_loc}} font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
         }

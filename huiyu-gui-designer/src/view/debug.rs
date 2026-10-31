@@ -1,17 +1,23 @@
-//! 调试模式视图（`ui/debug`，crate 内 `assets/ui/debug.ui`）——对齐原型屏④，调试会话模拟器。
+//! 调试模式视图（`ui/debug`，crate 内 `assets/ui/debug.ui`）——对齐原型屏④。
 //!
-//! 交互真实 + 数据模拟：继续(▶)/停止(■)/单步跳过/进入/跳出/重启、栈帧切换、断点启/禁、
-//! 监视表达式增删、断点条件应用均为页内真实状态机；进程/断点命中/变量值皆为模拟数据。
-//! 继续→约 1.8s（≈54 帧 @30fps）后命中断点由常驻 FrameAnimation 帧 tick 驱动（回调内早退）。
+//! M21·E10 起 ▶ 运行为**真实执行**：按工具条所选执行器（桌面=cargo run 本机进程 /
+//! Android=adb 流水线打包→安装→启动）实际启动目标工程，进程输出经帧 tick 回显日志区，
+//! ■ 停止真杀进程树；执行器选择与运行配置（crate 名/包名/方向）沿用工作台设置
+//! （[`crate::runner`] 进程级共享）。断点命中/栈帧/变量等**调试器语义仍是模拟器**
+//! （Paused 态的继续/单步走旧状态机），真实 rust-gdb/DAP 接入留待后续阶段。
+//! 交互真实 + 数据模拟：单步跳过/进入/跳出/重启、栈帧切换、断点启/禁、
+//! 监视表达式增删、断点条件应用均为页内真实状态机；变量值皆为模拟数据。
 //! 左栈帧/断点、中代码/日志、右监视/局部变量六个区域经 `update_region` 整块重建（文本烤入），
 //! 与向导 wiz_slot 同法——普通容器运行期不支持 visible 显隐，区域重建是框架既有用法。
-//! 真实调试后端（rust-gdb/cdb 附加、DAP 协议）接入留待后续阶段。
 
 use tracing::debug;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::component::widget::common::MessageType;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::huiyu_gui_macros::view;
+
+use crate::device::{self, pipeline};
+use crate::runner;
 
 /// 调用栈帧：(帧号, 函数名, 源文件, 行号)。原型 STACK 常量同构。
 const FRAMES: [(&str, &str, &str, usize); 6] = [
@@ -269,6 +275,18 @@ pub struct DebugView {
     /// 会话心跳帧开关（常驻 tick，非 Running 态回调内早退）
     pub dbg_running: bool,
 
+    // ===== M21·E10 真实运行（执行器 + 真实进程会话） =====
+    /// 执行器「桌面」按钮文本（`{{exec_desktop_text}}`，选中态 `●` 前缀）
+    pub exec_desktop_text: String,
+    /// 执行器「Android 设备」按钮文本（`{{exec_android_text}}`）
+    pub exec_android_text: String,
+    /// 当前执行器（[`runner::EXEC_DESKTOP`] / [`runner::EXEC_ANDROID`]，进程级记忆）
+    pub executor: usize,
+    /// 真实会话种类：0=无 1=桌面 cargo run 进程 2=Android adb 流水线（Running 态数据来源分流）
+    pub real_kind: usize,
+    /// Android 日志尾部上一帧快照（`render_tail` 无节流位，按变化重建日志区）
+    pub real_tail: String,
+
     // ===== 会话状态机（仅视图内部读写，不进 DSL） =====
     /// 当前会话状态（见 [`S_IDLE`] 等常量）
     pub session: usize,
@@ -335,21 +353,107 @@ impl DebugView {
         self.hits = 12;
         self.seed = 7;
         self.log_seq = 6;
+        // M21·E10：执行器按进程级记忆播种；视图重建（切出再切回）时若真实进程/流水线
+        // 仍在跑则重附加继续回显日志，不重复启动、也不丢 Running 态。
+        self.executor = runner::executor();
+        self.real_kind = 0;
+        self.real_tail.clear();
+        self.sync_exec_texts();
         self.dbg_running = true;
         self.sync_bar();
         self.render_all();
-        self.status_label = "调试已停止 · 点 ▶ 启动会话（模拟附加进程 24817）".to_string();
+        if runner::desktop_running() {
+            self.real_kind = 1;
+            self.session = S_RUNNING;
+            self.push_log("已重新附加运行中的桌面进程（cargo run）".to_string());
+            self.status_label = "🖥 真实会话进行中 · cargo run（重进已重附加）".to_string();
+            self.render_log();
+        } else if pipeline::is_running() {
+            self.real_kind = 2;
+            self.session = S_RUNNING;
+            self.push_log(format!("已重新附加运行中的流水线（{}）", pipeline::stage().label()));
+            self.status_label = format!("📱 流水线运行中：{}", pipeline::stage().label());
+            self.render_log();
+        } else {
+            self.status_label = "调试就绪 · 点 ▶ 按所选执行器运行实际代码".to_string();
+        }
     }
 
-    /// 心跳帧：仅 Running 态推进「等待命中」计时（≈1.8s 后暂停并刷新变量）。
+    /// 心跳帧：真实会话分流回显进程/流水线输出；模拟会话推进「等待命中」计时。
     #[callback]
     async fn on_dbg_tick(&mut self) {
+        if self.real_kind == 1 {
+            self.tick_desktop();
+            return;
+        }
+        if self.real_kind == 2 {
+            self.tick_android();
+            return;
+        }
         if self.session != S_RUNNING {
             return;
         }
         self.ticks += 1;
         if self.ticks >= 54 {
             self.on_breakpoint_hit();
+        }
+    }
+
+    /// 桌面真实会话 tick：增量取 cargo/应用输出行入日志；进程退出即收尾。
+    fn tick_desktop(&mut self) {
+        if let Some(lines) = runner::take_new_lines() {
+            for l in lines {
+                self.push_log(l);
+            }
+            trim_log(&mut self.logs, 60);
+            self.render_log();
+        }
+        if !runner::desktop_running() {
+            // 收尾前把退出行（`◼ 进程退出…`）一并取干，避免末条日志丢失。
+            if let Some(lines) = runner::take_new_lines() {
+                for l in lines {
+                    self.push_log(l);
+                }
+            }
+            trim_log(&mut self.logs, 60);
+            self.real_kind = 0;
+            // 回到 Idle（非 Stopped）：▶ 可直接再次真实启动，无需过重启确认。
+            self.session = S_IDLE;
+            self.ticks = 0;
+            self.status_label = "⏹ 真实会话已结束（进程退出）· 点 ▶ 再次运行".to_string();
+            self.render_log();
+            global_api::notification("调试", "桌面进程已退出，真实会话结束", MessageType::Info, 2400);
+        }
+    }
+
+    /// Android 真实会话 tick：流水线日志尾按变化重建日志区；流水线停即收尾。
+    fn tick_android(&mut self) {
+        let tail = pipeline::render_tail();
+        if tail != self.real_tail {
+            self.real_tail = tail;
+            self.logs = self.real_tail.lines().map(|s| s.to_string()).collect();
+            trim_log(&mut self.logs, 60);
+            self.render_log();
+        }
+        if !pipeline::is_running() {
+            self.real_kind = 0;
+            self.session = S_IDLE;
+            self.ticks = 0;
+            let msg = pipeline::message();
+            let (title, kind) = match pipeline::stage() {
+                pipeline::Stage::Done => ("真实运行成功", MessageType::Success),
+                pipeline::Stage::Failed => ("真实运行失败", MessageType::Error),
+                pipeline::Stage::Cancelled => ("真实运行已取消", MessageType::Warning),
+                _ => ("流水线结束", MessageType::Info),
+            };
+            self.status_label = format!("📱 流水线收尾：{msg}");
+            global_api::notification(title, &msg, kind, 3200);
+        } else {
+            // 阶段跃变才写状态文本（逐帧同值赋值会触发绑定重放/重绘）。
+            let text = format!("📱 流水线：{} · {}", pipeline::stage().label(), pipeline::message());
+            if text != self.status_label {
+                self.status_label = text;
+            }
         }
     }
 
@@ -444,57 +548,189 @@ impl DebugView {
 
     // ===== 工具条回调 =====
 
-    /// ▶ 继续/启动：Idle/Paused → Running（帧 tick 约 1.8s 后命中）。
+    /// ▶ 运行：Idle → **按所选执行器真实启动**（桌面 cargo run / Android adb 流水线）；
+    /// Paused → 继续模拟会话（帧 tick ≈1.8s 后命中断点）；Stopped → 弹重启确认。
     #[callback]
     async fn on_run(&mut self) {
-        if self.session == S_RUNNING {
-            global_api::notification("调试", "调试会话已在运行中", MessageType::Warning, 2000);
+        // 真实会话在跑：不重复启动（进程已退但 tick 未收敛时补复位，继续走下方分发）。
+        if self.real_kind == 1 && runner::desktop_running() {
+            global_api::notification("调试", "真实会话已在运行中", MessageType::Warning, 2000);
             return;
         }
-        if self.session == S_STOPPED {
-            global_api::notification("调试", STOPPED_HINT, MessageType::Warning, 2200);
-            global_api::show_dialog_by_ui_name("ui/debug");
+        if self.real_kind == 2 && pipeline::is_running() {
+            global_api::notification("调试", "流水线已在运行中", MessageType::Warning, 2000);
             return;
         }
-        self.session = S_RUNNING;
-        self.ticks = 0;
-        self.push_log("▶ 已继续执行，等待下一次断点命中…".to_string());
-        self.status_label = "🐞 运行中 pid 24817 · rust-gdb 13.1".to_string();
-        self.render_log();
-        global_api::notification("调试", "已继续执行，等待下一次断点命中…", MessageType::Success, 2200);
+        if self.real_kind > 0 {
+            self.real_kind = 0;
+        }
+        match self.session {
+            S_STOPPED => {
+                global_api::notification("调试", STOPPED_HINT, MessageType::Warning, 2200);
+                global_api::show_dialog_by_ui_name("ui/debug");
+            }
+            S_PAUSED => {
+                self.session = S_RUNNING;
+                self.ticks = 0;
+                self.push_log("▶ 已继续执行（模拟），等待下一次断点命中…".to_string());
+                self.status_label = "🐞 运行中（模拟会话）· rust-gdb 13.1".to_string();
+                self.render_log();
+            }
+            S_RUNNING => {
+                global_api::notification("调试", "调试会话已在运行中", MessageType::Warning, 2000);
+            }
+            _ => self.start_real_session().await,
+        }
     }
 
-    /// ■ 停止：会话结束，需重启确认才能继续。
+    /// 真实启动分发：Android 走既有流水线（需 adb + 在线设备），桌面 spawn cargo run。
+    async fn start_real_session(&mut self) {
+        if self.executor == runner::EXEC_ANDROID {
+            let Some(adb) = device::adb_path() else {
+                self.push_log("✗ 未启动：未找到 adb，无法打包/安装".to_string());
+                self.status_label = "未找到 adb，无法打包/安装".to_string();
+                self.render_log();
+                global_api::notification("调试", "未找到 adb（装 Android Platform-Tools 或在工作台手填路径）", MessageType::Error, 3000);
+                return;
+            };
+            let Some(dev) = device::selected_device() else {
+                self.push_log("✗ 未启动：无在线设备/模拟器".to_string());
+                self.status_label = "未找到在线设备/模拟器（可先启动 AVD；设备每 2s 自动刷新）".to_string();
+                self.render_log();
+                global_api::notification("调试", "未找到在线设备，请先在工作台设备页连接/选中设备", MessageType::Error, 3000);
+                return;
+            };
+            let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let started = pipeline::start(
+                pipeline::Mode::Full,
+                adb,
+                dev.serial.clone(),
+                runner::crate_name(),
+                runner::app_id(),
+                runner::orientation(),
+                root,
+            );
+            if started {
+                self.real_kind = 2;
+                self.session = S_RUNNING;
+                self.ticks = 0;
+                self.real_tail.clear();
+                self.push_log(format!("▶ 真实运行（Android）：打包→安装→启动 → {}", dev.display_name()));
+                self.status_label = format!("📱 流水线启动：→ {}", dev.display_name());
+                self.render_log();
+                global_api::notification("调试", &format!("流水线已启动 → {}", dev.display_name()), MessageType::Success, 2400);
+            } else {
+                global_api::notification("调试", "流水线已在运行中，请先停止", MessageType::Warning, 2000);
+            }
+            return;
+        }
+        let krate = runner::crate_name();
+        match runner::start_desktop(&krate) {
+            Ok(()) => {
+                self.real_kind = 1;
+                self.session = S_RUNNING;
+                self.ticks = 0;
+                self.push_log(format!("▶ 真实运行（桌面）：cargo run -p {krate}"));
+                self.status_label = format!("🖥 真实运行中 · cargo run -p {krate}");
+                self.render_log();
+                global_api::notification("调试", &format!("已真实启动：cargo run -p {krate}"), MessageType::Success, 2400);
+            }
+            Err(e) => {
+                self.push_log(format!("✗ 真实运行启动失败：{e}"));
+                self.status_label = format!("启动失败：{e}");
+                self.render_log();
+                global_api::notification("调试", &format!("真实运行启动失败：{e}"), MessageType::Error, 3000);
+            }
+        }
+    }
+
+    /// ■ 停止：真实会话真杀进程/取消流水线（收尾由 tick 收敛）；模拟会话直接置结束态。
     #[callback]
     async fn on_stop(&mut self) {
+        if self.real_kind == 1 {
+            if runner::stop_desktop() {
+                self.push_log("⏹ 已请求终止（杀进程树 taskkill，含 cargo 拉起的子进程）".to_string());
+            } else {
+                self.push_log("⏹ 终止请求失败（进程可能已自行退出）".to_string());
+            }
+            self.status_label = "⏹ 正在停止真实会话…".to_string();
+            self.render_log();
+            global_api::notification("调试", "已请求终止桌面进程", MessageType::Warning, 2200);
+            return;
+        }
+        if self.real_kind == 2 {
+            if pipeline::is_running() {
+                pipeline::cancel();
+                self.push_log("⏹ 已请求停止流水线（下个输出/步边界收尾）".to_string());
+                self.status_label = "⏹ 正在停止流水线…".to_string();
+                self.render_log();
+                global_api::notification("调试", "已请求停止流水线（下个边界收尾）", MessageType::Warning, 2400);
+            }
+            return;
+        }
         if self.session == S_STOPPED {
             global_api::notification("调试", "会话已处于停止状态", MessageType::Info, 1800);
             return;
         }
         self.session = S_STOPPED;
         self.ticks = 0;
-        self.push_log("⏹ 调试会话已停止（进程 24817 已分离）".to_string());
+        self.push_log("⏹ 调试会话已停止（模拟进程 24817 已分离）".to_string());
         self.status_label = "⏹ 已停止 · 调试会话已结束".to_string();
         self.render_log();
         global_api::notification("调试", "调试会话已停止（进程 24817 已分离）", MessageType::Error, 2400);
     }
 
-    /// ⟳ 重启：运行中直接重附加提示；已结束弹确认框。
+    /// ⟳ 重启：真实会话在跑时直接提示；已结束弹确认框（重启回到模拟附加）。
     #[callback]
     async fn on_restart(&mut self) {
         if self.session == S_STOPPED {
             global_api::show_dialog_by_ui_name("ui/debug");
             return;
         }
+        if self.real_kind > 0 {
+            global_api::notification("调试", "真实会话进行中，重启请先 ■ 停止", MessageType::Warning, 2200);
+            return;
+        }
         self.session = S_PAUSED;
         self.frame = 0;
         self.hl_line = 9;
         self.hits = 0;
-        self.push_log("⟳ 调试会话已重启，进程 24817 重新附加".to_string());
+        self.push_log("⟳ 调试会话已重启（模拟附加进程 24817）".to_string());
         self.status_label = "🐞 已暂停 · src/device_monitor.rs:9（会话重启）".to_string();
         self.sync_bar();
         self.render_all();
         global_api::notification("调试", "调试会话已重启，进程 24817 重新附加", MessageType::Success, 2200);
+    }
+
+    // ===== M21·E10 执行器切换 =====
+
+    /// 换发两个执行器按钮文本（选中态 `●`）。
+    fn sync_exec_texts(&mut self) {
+        self.exec_desktop_text = runner::exec_button_text(self.executor, runner::EXEC_DESKTOP);
+        self.exec_android_text = runner::exec_button_text(self.executor, runner::EXEC_ANDROID);
+    }
+
+    #[callback]
+    async fn exec_pick_desktop(&mut self) { self.pick_executor(runner::EXEC_DESKTOP).await; }
+    #[callback]
+    async fn exec_pick_android(&mut self) { self.pick_executor(runner::EXEC_ANDROID).await; }
+
+    /// 切换执行器：真实会话在跑时禁止（防按钮点了半天没反应误判），空闲态即时换发并进程级记忆。
+    async fn pick_executor(&mut self, which: usize) {
+        if self.real_kind > 0 {
+            global_api::notification("调试", "真实会话运行中，切执行器请先 ■ 停止", MessageType::Warning, 2200);
+            return;
+        }
+        if which == self.executor {
+            return;
+        }
+        self.executor = which;
+        runner::set_executor(which);
+        self.sync_exec_texts();
+        self.push_log(format!("执行器已切换：{}", runner::executor_label(which)));
+        self.status_label = format!("执行器：{}", runner::executor_label(which));
+        self.render_log();
+        global_api::notification("执行器", &format!("已选择：{}", runner::executor_label(which)), MessageType::Success, 2000);
     }
 
     #[callback]

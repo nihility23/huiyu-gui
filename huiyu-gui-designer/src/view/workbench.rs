@@ -12,6 +12,7 @@ use huiyu_gui::core::app::nav_context;
 use huiyu_gui::core::catalog;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::task;
+use huiyu_gui::core::theme::{current_theme_name, get_theme, set_theme_by_name, Color};
 use huiyu_gui::core::component::widget::code::{Code, CodeLang};
 use huiyu_gui::core::component::widget::common::MessageType;
 use huiyu_gui::core::component::widget::tab::{SplitZone, TabDynamicPage};
@@ -24,12 +25,13 @@ use crate::canvas::DesignCanvas;
 use crate::device::{self, logcat, pipeline, screenshot, DeviceItem};
 use crate::design::{self, DesignPropRow, DesignTreeNode, PaletteItem};
 use crate::project::{self, OpenFileItem, ProjectNode};
+use crate::runner;
 use crate::view::detached_editor::DETACHED_DOC_KEY;
 
 /// 默认卸载/查询包名（示例工程身份，与 Cargo.toml metadata.hygui 一致）。
-const DEFAULT_PKG: &str = "com.huiyu.gui.example";
+const DEFAULT_PKG: &str = runner::DEFAULT_PKG;
 /// 默认被打包 crate 名（首期 F3 打包目标固定 huiyu-gui-example）。
-const DEFAULT_CRATE: &str = "huiyu-gui-example";
+const DEFAULT_CRATE: &str = runner::DEFAULT_CRATE;
 
 /// Phase 2 编辑器页演示用的 Rust 源码样例（覆盖 fn/let/关键字/类型/字符串/注释/数字）。
 const CODE_SAMPLE_RUST: &str = r#"//! Huiyu Studio · 代码编辑器演示（Phase 2）
@@ -776,6 +778,16 @@ pub struct WorkbenchView {
     pub out_app: String,
     /// 「调试控制台」页签正文（rust-gdb 命令回显，数据模拟）。
     pub out_console: String,
+
+    // ===== M22 就地调试（常驻条「调试」切进工作台，不再打开独立页 `ui/debug`）=====
+    /// 是否处于「就地调试」态：`true` = `dbg_bar_slot` 已显现「▶运行/■停止/执行器」工具条，
+    /// 输出面板锁在「调试控制台」页。由常驻条 nav_debug（经 [`project::PENDING_DEBUG_KEY`] 信号）
+    /// 或菜单 F5 / 命令面板的 `mode_debug` 置位；视图重建（再次导航）即回落到 `false`。
+    pub debug_mode: bool,
+    /// 真实调试会话种类：0=无 1=桌面 cargo run 子进程 2=Android adb 流水线（帧 tick 输出分流依据）。
+    pub dbg_real_kind: usize,
+    /// Android 调试会话日志尾上一帧快照（[`pipeline::render_tail`] 无节流位，按变化换发控制台正文）。
+    pub dbg_tail: String,
     /// 双击判定：上次点击的项目树文件路径（框架 `Tree` 无 doubleclick 事件，应用层合成）。
     pub last_click_path: String,
     /// 双击判定：上次点击的毫秒时间戳（同一路径 500ms 内二次点击视为双击）。
@@ -821,6 +833,35 @@ pub struct WorkbenchView {
     pub commands: Vec<CommandItem>,
     /// 面板底部计数提示（`{{command_query_hint}}`，随过滤实时反映「共 N 条 / 无匹配」）。
     pub command_query_hint: String,
+
+    // ===== M21·E9 主题驱动语义色（设置对话框可切换 light/gray/dark_gray，整屏跟随）=====
+    // DSL 不支持颜色属性引用主题，故主要表面/文字色经这些 String 绑定字段单源换发
+    // （先例：`output_color` / `out_tab_*_bg`）。取值由 `refresh_theme_colors` 从全局
+    // Theme 映射：背景/表面/表面文字/文字三级（按深浅主题自适应）/强调/次级按钮底。
+    /// 整体窗口背景（Theme.background_color）
+    pub c_bg: String,
+    /// 面板/卡片表面（Theme.surface_color）
+    pub c_panel: String,
+    /// 次级表面：页签条/输入暂存/浮层（面板色向背景/文字各混合而成）
+    pub c_panel2: String,
+    /// 三级表面：小按钮底（向文字方向加深/减淡）
+    pub c_panel3: String,
+    /// 边框/分隔条（Theme.border_color）
+    pub c_border: String,
+    /// 浮层描边（向背景方向收一点）
+    pub c_border2: String,
+    /// 主文字（Theme.on_surface_color）
+    pub c_text: String,
+    /// 次要文字（主文字与背景 62/38 混合）
+    pub c_text_muted: String,
+    /// 弱化文字（主文字与背景 36/64 混合，hint 级）
+    pub c_text_dim: String,
+    /// 强调色（Theme.primary_color，标题/状态栏模式/主按钮）
+    pub c_accent: String,
+    /// 强调色上的文字（Theme.on_primary_color，主按钮前景）
+    pub c_on_accent: String,
+    /// 设置对话框当前主题回显（`{{theme_text}}`）
+    pub theme_text: String,
 }
 
 impl WorkbenchView {
@@ -881,7 +922,7 @@ impl WorkbenchView {
             0 => (self.out_issues.clone(), OUT_COLOR_ISSUES, "诊断快照（模拟 rust-analyzer）· 双击项目树 .ui 行可进设计模式"),
             1 => (self.out_build.clone(), OUT_COLOR_BUILD, "cargo / 流水线实时日志（真实）"),
             2 => (self.out_app.clone(), OUT_COLOR_APP, "应用运行期日志（数据模拟）"),
-            _ => (self.out_console.clone(), OUT_COLOR_CONSOLE, "rust-gdb 会话回显（数据模拟，配合调试模式）"),
+            _ => (self.out_console.clone(), OUT_COLOR_CONSOLE, "调试控制台 · 工具条 ▶ 按所选执行器真实运行回显"),
         };
         self.output_text = text;
         self.output_color = color.to_string();
@@ -909,12 +950,163 @@ impl WorkbenchView {
         self.sync_output();
     }
 
+    // ===== M22 就地调试：工具条插槽重建 / 控制台输出回流（纯逻辑与 DSL 片段可无头进门禁）=====
+
+    /// 生成调试工具条 DSL 片段（文本**烤入**，不得含字面 `{{`/`}}`——`update_region` 运行期走
+    /// 同一 tokenizer，非法词法会 panic 打死 UI 循环，硬约束同调试视图各区片段）。执行器按钮的
+    /// `●/○` 选中态按 [`runner::executor`] 当前值烤入，切换执行器后重注入即换发。
+    fn debug_bar_fragment() -> String {
+        let exec = runner::executor();
+        let desk = runner::exec_button_text(exec, runner::EXEC_DESKTOP);
+        let droid = runner::exec_button_text(exec, runner::EXEC_ANDROID);
+        format!(
+            "HLayout {{ width: match_parent height: 36px space: 8px padding-left: 6px padding-right: 6px v-align: center background-color: #2d2d31\n\
+            \x20   Button {{ text: \"\" icon: \"assets/image/play.png\" icon-width: 16px icon-height: 16px width: 40px height: 28px background-color: #26262c border-width: 0 border-radius: 6px :hover {{ background-color: #333340 }} @click: \"dbg_run\" }}\n\
+            \x20   Button {{ text: \"\" icon: \"assets/image/stop.png\" icon-width: 16px icon-height: 16px width: 40px height: 28px background-color: #26262c border-width: 0 border-radius: 6px :hover {{ background-color: #333340 }} @click: \"dbg_stop\" }}\n\
+            \x20   Label {{ text: \"执行器\" font-size: 11.5px color: #c8c8d0 width: wrap_content height: wrap_content }}\n\
+            \x20   Button {{ text: \"{}\" @click: \"dbg_exec_desktop\" width: wrap_content height: 28px font-size: 12px color: #c8c8d0 background-color: #26262c border-width: 0 border-radius: 6px padding-left: 10px padding-right: 10px :hover {{ background-color: #333340 }} }}\n\
+            \x20   Button {{ text: \"{}\" @click: \"dbg_exec_android\" width: wrap_content height: 28px font-size: 12px color: #c8c8d0 background-color: #26262c border-width: 0 border-radius: 6px padding-left: 10px padding-right: 10px :hover {{ background-color: #333340 }} }}\n\
+            \x20   Label {{ text: \"调试输出 · ▶ 按所选执行器真实运行\" font-size: 11.5px color: #4aa3ff width: 0 height: wrap_content weight: 1 }}\n\
+            }}\n",
+            desk, droid
+        )
+    }
+
+    /// 把 `dbg_bar_slot` 插槽重建为调试工具条（进入调试态与切换执行器后各调一次换发选中态）。
+    fn render_debug_bar(&mut self) {
+        global_api::get_instance().update_region("dbg_bar_slot", &Self::debug_bar_fragment());
+    }
+
+    /// 进入「就地调试」：输出面板锁到调试控制台、显现调试工具条；已有真实会话（桌面进程 /
+    /// 流水线在跑）则重附加继续回显，不重复启动（与常驻条切出再切入的续接语义同调试页旧口径）。
+    fn enter_debug(&mut self) {
+        self.debug_mode = true;
+        self.dbg_real_kind = if runner::desktop_running() {
+            1
+        } else if pipeline::is_running() {
+            2
+        } else {
+            0
+        };
+        self.dbg_tail.clear();
+        self.set_out_tab(3);
+        self.render_debug_bar();
+        self.status_mode = "调试".to_string();
+        self.status_label = match self.dbg_real_kind {
+            1 => "🖥 调试 · 桌面进程运行中（重进已重附加）".to_string(),
+            2 => "📱 调试 · 流水线运行中（重进已重附加）".to_string(),
+            _ => "调试就绪 · 点工具条 ▶ 按所选执行器运行实际代码".to_string(),
+        };
+    }
+
+    /// 向「调试控制台」页签正文追加一段（保最近 300 行；种子模拟文首次被真实输出顶掉）。
+    /// 仅当前停在调试控制台页才投影到面板，与其它页签「切回即可见」口径一致。
+    fn append_console(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        if self.out_console.trim().is_empty() || self.out_console.trim() == OUT_CONSOLE_SEED.trim() {
+            self.out_console = text.to_string();
+        } else {
+            let mut lines: Vec<&str> = self.out_console.lines().collect();
+            lines.extend(text.lines());
+            let start = lines.len().saturating_sub(300);
+            self.out_console = lines[start..].join("\n");
+        }
+        if self.out_tab == 3 {
+            self.sync_output();
+        }
+    }
+
+    /// 帧 tick 的调试分流：桌面真会话取 `runner` 增量行入控制台、进程退出即收尾回 Idle；
+    /// Android 真会话按 `render_tail`（不推进节流位，不与「编译输出」的 `snapshot_tail` 互噬）
+    /// 变化整体换发控制台正文，流水线停即收尾。
+    fn tick_debug_output(&mut self) {
+        if self.dbg_real_kind == 1 {
+            if let Some(lines) = runner::take_new_lines() {
+                for l in lines {
+                    self.append_console(&l);
+                }
+            }
+            if !runner::desktop_running() {
+                // 收尾前把退出行（`◼ 进程退出…`）一并取干，避免末条日志丢失。
+                if let Some(lines) = runner::take_new_lines() {
+                    for l in lines {
+                        self.append_console(&l);
+                    }
+                }
+                self.dbg_real_kind = 0;
+                self.status_label = "⏹ 真实会话已结束（进程退出）· 点 ▶ 再次运行".to_string();
+                global_api::notification("调试", "桌面进程已退出，真实会话结束", MessageType::Info, 2400);
+            }
+            return;
+        }
+        if self.dbg_real_kind == 2 {
+            let tail = pipeline::render_tail();
+            if tail != self.dbg_tail {
+                self.dbg_tail = tail;
+                if !self.dbg_tail.is_empty() {
+                    self.out_console = self.dbg_tail.clone();
+                    if self.out_tab == 3 {
+                        self.sync_output();
+                    }
+                }
+            }
+            if !pipeline::is_running() {
+                self.dbg_real_kind = 0;
+                self.status_label = format!("📱 流水线收尾：{}", pipeline::message());
+            }
+        }
+    }
+
     /// 当前毫秒时间戳（双击判定用；获取失败返 0，只会退化为“永不成双”）。
     fn now_millis() -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0)
+    }
+
+    /// 颜色 → `#rrggbb` 文本（DSL 颜色属性运行期绑定的统一载体格式）。
+    fn hex(c: &Color) -> String {
+        format!("#{:02x}{:02x}{:02x}", c.red, c.green, c.blue)
+    }
+
+    /// 两色按权重混合（`wa` 为 `a` 的占比），用于从主题基色派生次级表面/文字层级。
+    fn mix(a: &Color, b: &Color, wa: f32) -> Color {
+        let w = wa.clamp(0.0, 1.0);
+        let m = |x: u8, y: u8| (x as f32 * w + y as f32 * (1.0 - w)).round() as u8;
+        Color::rgb(m(a.red, b.red), m(a.green, b.green), m(a.blue, b.blue))
+    }
+
+    /// 从全局 Theme 重算整屏语义色（`{{c_*}}` 绑定单源）与设置对话框的主题回显。
+    /// 启动 `on_create` 与主题切换回调共用；切换后需另发一次全量重绘让容器按新色重建。
+    fn refresh_theme_colors(&mut self) {
+        let t = get_theme();
+        // 文字层级按主题明暗自适应：深色主题文字要“变暗分级”，浅色主题反之“变亮分级”。
+        let dark = (t.on_surface_color.red as u16 + t.on_surface_color.green as u16 + t.on_surface_color.blue as u16)
+            > (t.background_color.red as u16 + t.background_color.green as u16 + t.background_color.blue as u16);
+        let (c_panel2, c_panel3, c_border2) = if dark {
+            (Self::mix(&t.surface_color, &t.on_surface_color, 0.10),
+             Self::mix(&t.surface_color, &t.on_surface_color, 0.20),
+             Self::mix(&t.border_color, &t.background_color, 0.50))
+        } else {
+            (Self::mix(&t.surface_color, &t.background_color, 0.45),
+             Self::mix(&t.surface_color, &t.on_surface_color, 0.10),
+             Self::mix(&t.border_color, &t.background_color, 0.30))
+        };
+        self.c_bg = Self::hex(&t.background_color);
+        self.c_panel = Self::hex(&t.surface_color);
+        self.c_panel2 = Self::hex(&c_panel2);
+        self.c_panel3 = Self::hex(&c_panel3);
+        self.c_border = Self::hex(&t.border_color);
+        self.c_border2 = Self::hex(&c_border2);
+        self.c_text = Self::hex(&t.on_surface_color);
+        self.c_text_muted = Self::hex(&Self::mix(&t.on_surface_color, &t.background_color, 0.62));
+        self.c_text_dim = Self::hex(&Self::mix(&t.on_surface_color, &t.background_color, 0.36));
+        self.c_accent = Self::hex(&t.primary_color);
+        self.c_on_accent = Self::hex(&t.on_primary_color);
+        self.theme_text = current_theme_name();
     }
 
     /// 发起一次设备截屏（校验 adb + 在线设备）；成功回投经帧 tick 写 screenshot_path。
@@ -1570,6 +1762,8 @@ impl WorkbenchView {
     /// 视图创建：拉起设备轮询线程（幂等）+ 初始文案。
     async fn on_create(&mut self) {
         debug!("[Workbench] view created");
+        // M21·E9：整屏语义色首帧从全局 Theme 播种（后续切换由设置对话框回调重算+全量重绘）。
+        self.refresh_theme_colors();
         // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护。
         device::ensure_polling();
         self.adb_status = device::adb_status_text();
@@ -1577,6 +1771,9 @@ impl WorkbenchView {
         self.pkg = DEFAULT_PKG.to_string();
         self.crate_pkg = DEFAULT_CRATE.to_string();
         self.orientation = String::new();
+        // M21·E10：运行配置镜像进 runner（调试页真实运行按“沿用工作台设置”取值）。
+        runner::set_crate_name(&self.crate_pkg);
+        runner::set_app_id(&self.pkg);
         self.pipeline_status = "流水线空闲".to_string();
         // F4 设备截屏：初始空图 + 提示 + 轮询关。
         self.screenshot_path = String::new();
@@ -1642,6 +1839,11 @@ impl WorkbenchView {
             // 从 ②设计/③向导/④调试 原地导航回工作台：视图重建，据当前工程根重新扫描恢复项目树。
             self.project_root_input = root;
             self.do_open_project();
+        }
+        // M22 就地调试：常驻条「调试」带 pending_debug 信号切来时，不开 `ui/debug` 独立页，
+        // 重建完成后直接在本视图进入调试态（锁调试控制台页签 + 显现调试工具条插槽）。
+        if project::take_pending_debug() {
+            self.enter_debug();
         }
     }
 
@@ -1715,6 +1917,11 @@ impl WorkbenchView {
             } else {
                 "未采集".to_string()
             };
+        }
+        // M22 就地调试：真实会话输出回流「调试控制台」（桌面 cargo 增量行 / Android 流水线日志尾），
+        // 进程或流水线收尾即回空闲（▶ 可直接再次启动，无需其它复位动作）。
+        if self.debug_mode && self.dbg_real_kind > 0 {
+            self.tick_debug_output();
         }
     }
 
@@ -1909,6 +2116,7 @@ impl WorkbenchView {
     #[callback]
     async fn cb_pkg(&mut self, event: &Event) {
         self.pkg = event.text();
+        runner::set_app_id(&self.pkg);
     }
 
     /// 「卸载应用」：对选中设备卸载包名（先停再卸，避免常驻进程拦卸载）。
@@ -1968,10 +2176,127 @@ impl WorkbenchView {
     async fn mode_wizard(&mut self) {
         global_api::get_instance().navigate_to_view_in_place("ui/wizard");
     }
-    /// 活动栏/菜单「调试」：原地切到调试模式独立视图 `ui/debug`。
+    /// 活动栏/菜单/命令面板「调试」：M22 起**不再开独立页 `ui/debug`**，就地进入调试态——
+    /// 输出面板切到「调试控制台」并显现「▶运行 / ■停止 / 执行器」调试工具条。
     #[callback]
     async fn mode_debug(&mut self) {
-        global_api::get_instance().navigate_to_view_in_place("ui/debug");
+        self.enter_debug();
+    }
+
+    // ===== M22 就地调试工具条动作（`dbg_bar_slot` 重建片段的 @click 经宏分发表落回本视图）=====
+
+    /// ▶ 运行：按所选执行器**真实启动**（桌面=cargo run 本机进程 / Android=adb 流水线打包→
+    /// 安装→启动），输出回流「调试控制台」；已在跑则拒绝重复启动（与旧调试页同口径）。
+    #[callback]
+    async fn dbg_run(&mut self) {
+        if runner::desktop_running() {
+            global_api::notification("调试", "桌面进程已在运行，请先 ■ 停止", MessageType::Warning, 2000);
+            return;
+        }
+        if pipeline::is_running() {
+            global_api::notification("调试", "流水线已在运行，请先 ■ 停止", MessageType::Warning, 2000);
+            return;
+        }
+        self.debug_mode = true;
+        self.set_out_tab(3);
+        if runner::executor() == runner::EXEC_ANDROID {
+            let Some(adb) = device::adb_path() else {
+                self.append_console("✗ 未启动：未找到 adb，无法打包/安装");
+                self.status_label = "未找到 adb，无法打包/安装".to_string();
+                global_api::notification("调试", "未找到 adb（装 Android Platform-Tools 或在设备页手填路径）", MessageType::Error, 3000);
+                return;
+            };
+            let Some(dev) = device::selected_device() else {
+                self.append_console("✗ 未启动：无在线设备/模拟器");
+                self.status_label = "未找到在线设备/模拟器（可先启动 AVD；设备每 2s 自动刷新）".to_string();
+                global_api::notification("调试", "未找到在线设备，请先连接/选中设备", MessageType::Error, 3000);
+                return;
+            };
+            let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            if pipeline::start(
+                pipeline::Mode::Full,
+                adb,
+                dev.serial.clone(),
+                runner::crate_name(),
+                runner::app_id(),
+                runner::orientation(),
+                root,
+            ) {
+                self.dbg_real_kind = 2;
+                self.dbg_tail.clear();
+                self.append_console(&format!("▶ 真实运行（Android）：打包→安装→启动 → {}", dev.display_name()));
+                self.status_label = format!("📱 流水线启动：→ {}", dev.display_name());
+                global_api::notification("调试", &format!("流水线已启动 → {}", dev.display_name()), MessageType::Success, 2400);
+            }
+            return;
+        }
+        let krate = runner::crate_name();
+        match runner::start_desktop(&krate) {
+            Ok(()) => {
+                self.dbg_real_kind = 1;
+                self.append_console(&format!("▶ 真实运行（桌面）：cargo run -p {krate}"));
+                self.status_label = format!("🖥 真实运行中 · cargo run -p {krate}");
+                global_api::notification("调试", &format!("已真实启动：cargo run -p {krate}"), MessageType::Success, 2400);
+            }
+            Err(e) => {
+                self.append_console(&format!("✗ 真实运行启动失败：{e}"));
+                self.status_label = format!("启动失败：{e}");
+                global_api::notification("调试", &format!("真实运行启动失败：{e}"), MessageType::Error, 3000);
+            }
+        }
+    }
+
+    /// ■ 停止：真杀桌面进程树 / 取消流水线（收尾与末行日志由帧 tick 收敛）；空闲只回显。
+    /// 菜单「停止调试 (Shift+F5)」、工具条 ■ 与命令面板 stop 调试入口共用本回调。
+    #[callback]
+    async fn dbg_stop(&mut self) {
+        if self.dbg_real_kind == 1 {
+            if runner::stop_desktop() {
+                self.append_console("⏹ 已请求终止（杀进程树，含 cargo 拉起的子进程）");
+            } else {
+                self.append_console("⏹ 终止请求失败（进程可能已自行退出）");
+            }
+            self.status_label = "⏹ 正在停止真实会话…".to_string();
+            global_api::notification("调试", "已请求终止桌面进程", MessageType::Warning, 2200);
+            return;
+        }
+        if self.dbg_real_kind == 2 {
+            if pipeline::is_running() {
+                pipeline::cancel();
+                self.append_console("⏹ 已请求停止流水线（下个输出/步边界收尾）");
+                self.status_label = "⏹ 正在停止流水线…".to_string();
+                global_api::notification("调试", "已请求停止流水线（下个边界收尾）", MessageType::Warning, 2400);
+            }
+            return;
+        }
+        self.status_label = "当前无运行中的调试会话".to_string();
+    }
+
+    /// 执行器「桌面」：空闲态切换并进程级记忆（[`runner`] 单源，与设计器/设备页配置同源）。
+    #[callback]
+    async fn dbg_exec_desktop(&mut self) {
+        self.pick_dbg_executor(runner::EXEC_DESKTOP).await;
+    }
+    /// 执行器「Android 设备」：同上。
+    #[callback]
+    async fn dbg_exec_android(&mut self) {
+        self.pick_dbg_executor(runner::EXEC_ANDROID).await;
+    }
+
+    /// 切执行器共用体：真实会话在跑时禁止（防「点了半天没反应」误判）；空闲即时换发——
+    /// 重注入工具条片段烤入新的 `●/○` 选中态并回显日志。
+    async fn pick_dbg_executor(&mut self, which: usize) {
+        if self.dbg_real_kind > 0 {
+            global_api::notification("调试", "真实会话运行中，切执行器请先 ■ 停止", MessageType::Warning, 2200);
+            return;
+        }
+        if which == runner::executor() {
+            return;
+        }
+        runner::set_executor(which);
+        self.render_debug_bar();
+        self.append_console(&format!("执行器已切换：{}", runner::executor_label(which)));
+        self.status_label = format!("执行器：{}", runner::executor_label(which));
     }
 
     // ===== IDE 外壳（Phase 5）：欢迎页 —— 最近项目 / 快速入口 =====
@@ -2055,9 +2380,53 @@ impl WorkbenchView {
     async fn on_menu_redo(&mut self) {
         self.do_redo();
     }
+    /// M21·E9「选项…」：打开设置对话框（Dialog 显隐只认 show/hide_dialog_by_ui_name，
+    /// `visible: {{}}` 绑定不会补登 Overlay——先例见 designer.ui 页面设置）。
+    /// 打开前重算一次语义色，保证回显与整屏当前主题一致。
     #[callback]
     async fn on_menu_options(&mut self) {
-        self.status_label = "选项设置（占位）".to_string();
+        self.refresh_theme_colors();
+        global_api::show_dialog_by_ui_name("ui/main");
+    }
+
+    /// 设置对话框「确定」：仅收起 Dialog（主题点击即生效，无草稿态）。
+    #[callback]
+    async fn settings_ok(&mut self) {
+        global_api::hide_dialog_by_ui_name("ui/main");
+    }
+    /// 设置对话框「取消 / 关闭」：收起 Dialog。
+    #[callback]
+    async fn settings_no(&mut self) {
+        global_api::hide_dialog_by_ui_name("ui/main");
+    }
+
+    /// 主题切换共用体：set_theme_by_name → 重算 `{{c_*}}` 语义色 → 全量重绘整屏。
+    /// 主题未注册时只回显不动屏（与 example launcher 的 switch_theme 同链路，多一步绑定字段换发）。
+    fn do_set_theme(&mut self, name: &str) {
+        debug!("[Workbench] switch theme: {}", name);
+        if set_theme_by_name(name) {
+            self.refresh_theme_colors();
+            global_api::get_instance().request_redraw();
+            self.status_label = format!("已切换主题：{}", self.theme_text);
+        } else {
+            self.status_label = format!("主题未注册：{name}");
+        }
+    }
+
+    /// 设置对话框「白色（Light）」：切 light 主题并整屏换发。
+    #[callback]
+    async fn theme_light(&mut self) {
+        self.do_set_theme("light");
+    }
+    /// 设置对话框「灰色（Gray）」：切 gray 主题并整屏换发。
+    #[callback]
+    async fn theme_gray(&mut self) {
+        self.do_set_theme("gray");
+    }
+    /// 设置对话框「深灰（Dark Gray）」：切 dark_gray 主题并整屏换发（设计器初始主题）。
+    #[callback]
+    async fn theme_dark_gray(&mut self) {
+        self.do_set_theme("dark_gray");
     }
     #[callback]
     async fn on_menu_about(&mut self) {
@@ -2084,16 +2453,18 @@ impl WorkbenchView {
         }
     }
 
-    /// F3 crate 名 Input `@confirm` 存值（打包目标 crate）。
+    /// F3 crate 名 Input `@confirm` 存值（打包目标 crate；镜像给调试页真实运行）。
     #[callback]
     async fn cb_crate_pkg(&mut self, event: &Event) {
         self.crate_pkg = event.text();
+        runner::set_crate_name(&self.crate_pkg);
     }
 
-    /// F3 屏幕方向 Input `@confirm` 存值（`--orientation`）。
+    /// F3 屏幕方向 Input `@confirm` 存值（`--orientation`；镜像给调试页真实运行）。
     #[callback]
     async fn cb_orientation(&mut self, event: &Event) {
         self.orientation = event.text();
+        runner::set_orientation(&self.orientation);
     }
 
     /// F4「截屏」：立即抓取选中设备一帧（exec-out screencap → 唯一命名临时 PNG → Image 缩显）。
@@ -2731,6 +3102,18 @@ mod tests {
         assert_eq!(OUT_CONSOLE_SEED.lines().count(), 4);
     }
 
+    /// M22 就地调试门禁：调试工具条重建片段走运行期 `update_region → parse_layout` 同一条
+    /// 解析路径——字面 `{{`/`}}` 会被词法器读成插值 token 并 panic 打死 UI 循环（同调试视图
+    /// 区域片段的卡死回归），故双查：① 不含字面双花括号；② 真解析器能解出非空组件树。
+    #[test]
+    fn debug_bar_fragment_is_parseable_dsl() {
+        let frag = WorkbenchView::debug_bar_fragment();
+        assert!(!frag.contains("{{"), "调试工具条片段含字面 {{{{");
+        assert!(!frag.contains("}}"), "调试工具条片段含字面 }}}}");
+        let tree = huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout(&frag);
+        assert!(!tree.is_empty(), "调试工具条片段解析失败");
+    }
+
     /// M21·E2 门禁：按时间合批的撤销环入栈，且 undo/redo 逐级回退/前进往返一致。
     #[test]
     fn doc_undo_redo_roundtrip_and_time_batching() {
@@ -2989,5 +3372,33 @@ mod tests {
         // 加分屏存档 → 签名变（副栏页集合变了）。
         let split = vec![SplitOpen { path: "/p/b.rs".to_string(), zone: SplitZone::Right }];
         assert_ne!(tabs_signature(&files, &none), tabs_signature(&files, &split), "分屏形态变化必须重注");
+    }
+
+    /// M21·E9 门禁：设置对话框切换主题时，整屏语义色 `{{c_*}}` 随全局 Theme 单源换发。
+    /// 无头直调 `refresh_theme_colors`（不依赖窗口/渲染），钉住 light↔dark_gray 两套语义色
+    /// 互异且回显主题名——这是「白色主题整屏跟随」的核心逻辑（GUI 点击链路复用 example 已验证
+    /// 的 `set_theme_by_name + request_redraw`，此处只测设计器新增的色映射）。
+    #[test]
+    fn e9_refresh_theme_colors_follows_active_theme() {
+        // 白色主题：浅背景 + 深文字（light 预设 background #f5f5f5 / on_surface #212121）。
+        assert!(set_theme_by_name("light"), "light 应已预注册");
+        let mut light = WorkbenchView::default();
+        light.refresh_theme_colors();
+        assert_eq!(light.c_bg, "#f5f5f5", "light 背景色");
+        assert_eq!(light.c_text, "#212121", "light 表面文字色");
+        assert_eq!(light.theme_text, "light", "回显当前主题名");
+
+        // 深灰主题：深背景 + 浅文字（dark_gray 预设 background #26262a / on_surface #dcdcdc）。
+        assert!(set_theme_by_name("dark_gray"), "dark_gray 应已预注册");
+        let mut dark = WorkbenchView::default();
+        dark.refresh_theme_colors();
+        assert_eq!(dark.c_bg, "#26262a", "dark_gray 背景色");
+        assert_eq!(dark.c_text, "#dcdcdc", "dark_gray 表面文字色");
+        assert_eq!(dark.theme_text, "dark_gray");
+
+        // 两套语义色必须整体翻转（背景/文字互斥），钉住「整屏跟随」而非局部漏换。
+        assert_ne!(light.c_bg, dark.c_bg, "切主题背景必须换发");
+        assert_ne!(light.c_text, dark.c_text, "切主题文字必须换发");
+        assert_ne!(light.c_panel, dark.c_panel, "面板色应随主题派生而变");
     }
 }

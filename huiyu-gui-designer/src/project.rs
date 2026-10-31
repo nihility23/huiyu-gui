@@ -24,6 +24,16 @@ pub fn take_pending_project_root() -> Option<String> {
     nav_context::take(PENDING_ROOT_KEY)
 }
 
+/// 「就地调试」信号键：常驻条「调试」按钮切到工作台（`ui/main`）时写入，工作台 `on_create`
+/// 经 [`take_pending_debug`] 消费即清——据此在**编辑视图内**切到调试输出并显现调试工具条，
+/// 而非再打开独立的 `ui/debug` 页面。
+pub const PENDING_DEBUG_KEY: &str = "designer.pending_debug";
+
+/// 取出并清除「就地调试」请求（消费式，一次性）。命中返回 `true`。
+pub fn take_pending_debug() -> bool {
+    nav_context::take(PENDING_DEBUG_KEY).is_some()
+}
+
 /// 记录当前已打开的工程根（工作台成功打开工程时调用）。
 pub fn set_current_project_root(path: &str) {
     nav_context::set(CURRENT_ROOT_KEY, path);
