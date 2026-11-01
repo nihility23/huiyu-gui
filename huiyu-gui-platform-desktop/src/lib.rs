@@ -26,7 +26,7 @@ mod webview;
 pub mod dpi_awareness;
 
 use huiyu_gui_core::app::app::{Application, UserEvent};
-use huiyu_gui_core::event::UiMessage;
+use huiyu_gui_core::event::{InnerEvent, UiMessage};
 use executor::Executor;
 use handler::DesktopApp;
 use std::sync::Arc;
@@ -88,6 +88,13 @@ pub fn run() {
         .spawn(move || {
             rt.block_on(async move {
                 let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
+                // 滚动诊断（HYGUI_WHEEL_DIAG，默认关）：原始轮=winit 线程收到的滚轮数,
+                // 处理轮=合并后 UI 循环真正处理的滚轮数,队列=合并前排队的消息数。
+                // raw≫processed 且队列持续增长 → coalescer 对触控板未生效/循环跟不上。
+                let diag = std::env::var("HYGUI_WHEEL_DIAG").is_ok();
+                let mut processed_wheels: u64 = 0;
+                let mut max_queue: usize = 0;
+                let mut last_log = std::time::Instant::now();
                 loop {
                     let msg = match pending.pop_front() {
                         Some(m) => m,
@@ -96,10 +103,39 @@ pub fn run() {
                             None => break,
                         },
                     };
+                    let queue_len = ui_receiver.len();
+                    let is_wheel = matches!(msg, UiMessage::InnerEvent(_, InnerEvent::MouseWheelEvent(..)));
                     // 鼠标移动/滚轮事件合并：高频事件连续到达时排空队列中同类事件，
                     // 移动取最新位置、滚轮累计增量，一次处理 + 一次渲染。此前逐事件
                     // 处理+渲染会造成排队延迟，8ms 节流跳过渲染则直接丢帧。
                     let msg = Application::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
+                    if is_wheel {
+                        processed_wheels += 1;
+                        if queue_len > max_queue {
+                            max_queue = queue_len;
+                        }
+                    }
+                    if diag && last_log.elapsed().as_millis() >= 500 {
+                        use std::io::Write;
+                        let raw = handler::WHEEL_RAW.load(std::sync::atomic::Ordering::Relaxed);
+                        if let Ok(mut f) = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open("/tmp/hy_wheel.log")
+                        {
+                            let _ = writeln!(
+                                f,
+                                "raw={} processed_wheels={} queue_now={} max_queue={} pending={}",
+                                raw,
+                                processed_wheels,
+                                queue_len,
+                                max_queue,
+                                pending.len()
+                            );
+                        }
+                        last_log = std::time::Instant::now();
+                        max_queue = 0;
+                    }
                     Application::handle_ui_message(&windows, msg).await;
                 }
             });
