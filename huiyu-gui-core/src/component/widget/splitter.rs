@@ -1434,7 +1434,10 @@ impl Splitter {
                 return true;
             }
             if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
-                code.scroll_by(-delta_y);
+                // 滑块正被拖拽时吞弃合成滚轮增量（门控同 Tree/TextArea），防 2 倍速
+                if !code.is_scrollbar_dragging {
+                    code.scroll_by(-delta_y);
+                }
                 return true;
             }
             if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
@@ -1465,8 +1468,9 @@ impl Splitter {
         false
     }
 
-    /// 抬起：复位所有子件按下/拖拽态（Button 高亮 / Input 选区拖拽 / Slider 拖拽）。
-    pub fn handle_content_mouse_release(&mut self) {
+    /// 抬起：复位所有子件按下/拖拽态（Button 高亮 / Input 选区拖拽 / Slider 拖拽 /
+    /// Tab 页内件拖拽态）。`x/y` 为抬起点，仅透传给 Tab 的通用抬起兜底钩子。
+    pub fn handle_content_mouse_release(&mut self, x: f32, y: f32) {
         for c in self.children.iter() {
             if let Ok(mut w) = c.widget.lock() {
                 if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
@@ -1488,10 +1492,19 @@ impl Splitter {
                         tree.handle_mouse_released();
                     }
                 }
+                // TabControl：转发抬起到页内件（Code 扩选/滚动条滑块、页内 Splitter 条等），
+                // 冒泡事件（@select / 页内 Splitter @change 等）一并回收上抛。
+                if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    tab.handle_mouse_release(x, y);
+                    let bubbled = tab.take_pending_events();
+                    if !bubbled.is_empty() {
+                        self.pending_events.extend(bubbled);
+                    }
+                }
                 // S4：嵌套 Splitter——内层条拖拽结束，按「抬起定值」冒泡内层 @change，
                 // 并递归复位更深层子件的按下/拖拽态（其冒泡事件一并回收）。
                 if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
-                    inner.handle_content_mouse_release();
+                    inner.handle_content_mouse_release(x, y);
                     if inner.is_dragging {
                         inner.handle_mouse_release();
                         self.pending_events.push(Event::new(EventType::Change, c.id).with_value(inner.split_ratio));
@@ -1541,9 +1554,23 @@ impl Splitter {
                         tree.handle_mouse_drag(my);
                         changed = true;
                     }
+                } else if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                    // 页内件拖拽续传（Code 扩选 / Code 滚动条滑块）：Tab 自述页内拖拽态才转发，
+                    // 避免把普通移动当成拖拽触发整页 hover 扫描；冒泡事件（@select 等）一并回收。
+                    if tab.is_inner_code_dragging() && tab.handle_content_mouse_move(mx, my) {
+                        changed = true;
+                    }
+                    let bubbled = tab.take_pending_events();
+                    if !bubbled.is_empty() {
+                        self.pending_events.extend(bubbled);
+                    }
                 }
                 // S4：嵌套 Splitter——内层条处于拖拽态时把移动喂给它（内层自行 relayout），
                 // 比例有变化即冒泡内层 @input（事件 id 用内层子件 id，与顶层语义一致）。
+                // 未拖内层条时须递归下钻内层的面板子件（与 handle_content_wheel/
+                // handle_content_mouse_release 的嵌套臂同款）——设计器编辑区是
+                // 「外层 Splitter → 内层 Splitter → Tab → Code」三层嵌套，缺此 else 臂时
+                // 外层只扫到内层 Splitter 就终止，页内 Code 滚动条拖拽续传永不可达。
                 if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
                     if inner.is_dragging {
                         let old = inner.split_ratio;
@@ -1552,6 +1579,12 @@ impl Splitter {
                             self.pending_events.push(Event::new(EventType::Input, cid).with_value(inner.split_ratio));
                         }
                         changed = true;
+                    } else if inner.has_children() && inner.handle_content_drag(mx, my, render) {
+                        changed = true;
+                    }
+                    let bubbled = inner.take_pending_events();
+                    if !bubbled.is_empty() {
+                        self.pending_events.extend(bubbled);
                     }
                 }
             }
@@ -2776,7 +2809,7 @@ mod tests {
             "内层拖拽应以内层 id 冒泡 @input（实得 {} 条事件）",
             inputs.len()
         );
-        s.handle_content_mouse_release();
+        s.handle_content_mouse_release(bar_x, bar_y);
         let changes = s.take_pending_events();
         assert!(
             changes.iter().any(|e| e.event_type == EventType::Change && e.widget_id == 901),
@@ -2811,13 +2844,71 @@ mod tests {
         assert!(changed && (ratio - 0.75).abs() < 0.02, "内层比例应跟手到 0.75，实得 {}", ratio);
         assert_eq!(s.boundaries, outer_before, "拖内层条不得改动外层边界");
         // 内层抬起：宿主代喂的复位路径
-        s.handle_content_mouse_release();
+        s.handle_content_mouse_release(ix + iw / 2.0, iy + ih * 0.75);
         assert!(!s.is_inner_bar_dragging(), "抬起后内层应退出拖拽态");
         let changes = s.take_pending_events();
         assert!(
             changes.iter().any(|e| e.event_type == EventType::Change && e.widget_id == 901),
             "抬起应以内层 id 冒泡 @change（实得 {} 条事件）",
             changes.len()
+        );
+    }
+
+    /// 三层嵌套拖拽下钻：外层 → 内层 Splitter → 更深层子件（Tab 页内 Code 滚动条同路径）。
+    /// 此前 `handle_content_drag` 的嵌套臂只喂「内层条自身在拖」一种情形，未拖条时不递归下钻，
+    /// 导致设计器「外 Splitter → 内 Splitter → Tab → Code」的滚动条拖拽续传永不可达（问题依旧根因）。
+    #[test]
+    fn nested_drag_drills_into_grandchildren() {
+        // 构造：外层水平分栏（左面板=内层纵向 Splitter）；再向内层顶面板塞一个孙层 Splitter(921)
+        let mut s = nested_outer();
+        // 孙层按内层顶面板矩形流式布好几何（镜像 relayout 级联的产物；直接构造 Widget 绕开 DSL 工厂）
+        let (bx, by, bw, bh) = {
+            let p = inner_ptr(&s);
+            let g = p.lock().unwrap();
+            let inner = g.as_any().downcast_ref::<Splitter>().unwrap();
+            inner.panel_rect(0)
+        };
+        let mut leaf = Splitter::new(bx, by, bw, bh);
+        leaf.direction = SplitDirection::Horizontal;
+        let leaf_ptr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(leaf) as Box<dyn Widget>));
+        {
+            let p = inner_ptr(&s);
+            let mut g = p.lock().unwrap();
+            let inner = g.as_any_mut().downcast_mut::<Splitter>().unwrap();
+            inner.children.push(SplitterChild {
+                widget: leaf_ptr.clone(),
+                id: 921,
+                tag: "Splitter".to_string(),
+                click_handler: None,
+                panel: 0,
+            });
+        }
+        // 模拟「按下已深钻命中孙层分隔条并起拖」的续传态（hit_content_child 的 S4 臂同款入口）
+        {
+            let mut g = leaf_ptr.lock().unwrap();
+            let leaf = g.as_any_mut().downcast_mut::<Splitter>().unwrap();
+            leaf.is_dragging = true;
+            leaf.dragging_bar = Some(0);
+        }
+        // 拖到孙层 0.8 处（水平方向跟手吃 x）
+        let target = bx + bw * 0.8;
+        let mut render = NoopRender;
+        let changed = s.handle_content_drag(target, by + bh / 2.0, &mut render);
+        assert!(changed, "外层拖拽应递归下钻到孙层 Splitter 并报告变化");
+        {
+            let g = leaf_ptr.lock().unwrap();
+            let leaf = g.as_any().downcast_ref::<Splitter>().unwrap();
+            assert!(
+                (leaf.boundaries[0] - 0.8).abs() < 0.02,
+                "孙层边界应跟手到 0.8，实得 {}",
+                leaf.boundaries[0]
+            );
+        }
+        let inputs = s.take_pending_events();
+        assert!(
+            inputs.iter().any(|e| e.event_type == EventType::Input && e.widget_id == 921),
+            "孙层拖拽应以孙层 id 冒泡 @input（实得 {} 条事件）",
+            inputs.len()
         );
     }
 

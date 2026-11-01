@@ -3722,21 +3722,28 @@ impl WidgetRegistry {
                         }
                     } else if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
                         // Code：非只读时点击聚焦并定位光标；只读则仅滚动、不抢占编辑焦点。
-                        let was_focused = code.is_focused;
-                        if !code.readonly {
-                            code.set_focused(true);
-                            // M15·B4 残余：与 TextArea/Input/RichEditor 同法——已声明为可拖拽源且按下
-                            // 落在已有非空选区内时让位给 DnD 总线（保留选区供拖动搬运），
-                            // 不启动原生「按下拖动扩展选区」，也不动光标。
-                            let dnd_take = self.draggable_ids.contains(id) && code.press_starts_text_drag(x, y);
-                            if !dnd_take {
-                                code.start_drag_selection(x, y, render);
-                                self.dragging_widget_id = Some(*id);
+                        // 滚动条滑块优先：不论只读态都起拖滑块（后续移动经拖拽链续传）。
+                        if code.scrollbar_thumb_hit(x, y) {
+                            code.begin_scrollbar_drag(y);
+                            self.dragging_widget_id = Some(*id);
+                            self.dirty_widgets.insert(*id);
+                        } else {
+                            let was_focused = code.is_focused;
+                            if !code.readonly {
+                                code.set_focused(true);
+                                // M15·B4 残余：与 TextArea/Input/RichEditor 同法——已声明为可拖拽源且按下
+                                // 落在已有非空选区内时让位给 DnD 总线（保留选区供拖动搬运），
+                                // 不启动原生「按下拖动扩展选区」，也不动光标。
+                                let dnd_take = self.draggable_ids.contains(id) && code.press_starts_text_drag(x, y);
+                                if !dnd_take {
+                                    code.start_drag_selection(x, y, render);
+                                    self.dragging_widget_id = Some(*id);
+                                }
                             }
-                        }
-                        self.dirty_widgets.insert(*id);
-                        if !was_focused && !code.readonly {
-                            events.push(Event::new(EventType::Focus, *id));
+                            self.dirty_widgets.insert(*id);
+                            if !was_focused && !code.readonly {
+                                events.push(Event::new(EventType::Focus, *id));
+                            }
                         }
                     } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
@@ -3776,7 +3783,8 @@ impl WidgetRegistry {
                             use crate::operation::clickable::Clickable;
                             // S3：按下仅起始拖拽、不再发 @change（改由拖拽发 @input、抬起发 @change）。
                             // S1：未命中分隔条 → 下钻面板子件分发交互。
-                            if splitter.handle_mouse_click(x, y) {
+                            let bar_hit = splitter.handle_mouse_click(x, y);
+                            if bar_hit {
                                 self.dirty_widgets.insert(*id);
                             } else if splitter.hit_content_child(x, y, render) {
                                 self.dirty_widgets.insert(*id);
@@ -5291,9 +5299,10 @@ impl WidgetRegistry {
                         // S3：抬起派发 @change（定值）——拖拽结束后的最终比例。
                         events.push(Event::new(EventType::Change, *id).with_value(splitter.split_ratio));
                     }
-                    // S1：子件抬起复位（Button 按下态 / Input·TextArea 选区拖拽 / Slider 拖拽）+ 冒泡回收
+                    // S1：子件抬起复位（Button 按下态 / Input·TextArea 选区拖拽 / Slider 拖拽 /
+                    // Tab 页内 Code 拖选与滚动条拖拽）+ 冒泡回收
                     if splitter.has_children() {
-                        splitter.handle_content_mouse_release();
+                        splitter.handle_content_mouse_release(x, y);
                         events.extend(splitter.take_pending_events());
                         self.dirty_widgets.insert(*id);
                     }
@@ -5406,8 +5415,14 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
-                // Code：结束原生拖动扩展选区，非空选区则派发 @select（M15·B4 残余）
+                // Code：结束滚动条拖拽 / 结束原生拖动扩展选区（非空选区派发 @select，M15·B4 残余）
                 if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.end_scrollbar_drag() {
+                        self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    }
                     if code.is_dragging {
                         if let Some(selected_text) = code.end_drag_selection() {
                             self.dirty_widgets.insert(*id);
@@ -5683,9 +5698,14 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(drag_id);
                         }
                     }
-                    // Code: 拖拽选区（M15·B4 残余，与 TextArea/RichEditor 同法）
+                    // Code: 滚动条拖拽 / 拖拽选区（滚动条与 TextArea/RichEditor 同法；
+                    // 选区 M15·B4 残余）
                     if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
-                        if code.is_dragging && !code.readonly {
+                        if code.is_scrollbar_dragging {
+                            any_dragging = true;
+                            code.scroll_from_drag(y);
+                            self.dirty_widgets.insert(drag_id);
+                        } else if code.is_dragging && !code.readonly {
                             any_dragging = true;
                             if code.update_drag_selection(x, y, render) {
                                 self.dirty_widgets.insert(drag_id);
