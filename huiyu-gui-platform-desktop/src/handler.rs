@@ -318,16 +318,22 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 physical_width,
                 physical_height,
             );
-            render.set_scale_factor(scale_factor * window_def.config.render_scale.max(0.01));
+            // C3「性能档」：HYGUI_RENDER_SCALE 覆盖 render_scale 初值（present 主要耗时在
+            // raster_copy 段，降分辨率按像素数二次方 shrink 光栅成本）。set_scale_factor 与
+            // Window.render_scale 必须同值，否则 resize_surface 封顶与渲染缩放口径分叉、
+            // 封顶被抵消（见 core window.rs M19·T2 实测坑注释）。输入坐标仍用真 scale_factor。
+            let render_scale = huiyu_gui_core::window::window::startup_render_scale(window_def.config.render_scale);
+            render.set_scale_factor(scale_factor * render_scale.max(0.01));
             render.set_window_id(window_id);
             let win = Window {
                 winit_window: arc_win.clone(),
                 surface,
                 window_attr,
                 scale_factor,
-                // M19·T2：读 DSL 窗口属性 `render-scale`（缺省 1.0 → resize_surface 恒等分支，
-                // 桌面数值逐位不变）。Retina 软路径可用 0.5 档把光栅/上传像素数降到 1/4。
-                render_scale: window_def.config.render_scale,
+                // M19·T2：读 DSL `render-scale`（缺省 1.0 → resize_surface 恒等分支，桌面数值
+                // 逐位不变）；C3 性能档经 HYGUI_RENDER_SCALE 覆盖。Retina 软路径 0.5 档把光栅/
+                // 上传像素数降到 1/4。
+                render_scale,
                 last_physical_size: (physical_width, physical_height),
                 render,
                 view_id: Some(view_id),
@@ -1220,16 +1226,19 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         physical_width,
                         physical_height,
                     );
-                    render.set_scale_factor(scale_factor * window_config.render_scale.max(0.01));
+                    // C3「性能档」：动态建窗同样应用 HYGUI_RENDER_SCALE 覆盖；与首窗路径一致，
+                    // set_scale_factor 与 Window.render_scale 必须同值（口径分叉会抵消封顶）。
+                    let render_scale = huiyu_gui_core::window::window::startup_render_scale(window_config.render_scale);
+                    render.set_scale_factor(scale_factor * render_scale.max(0.01));
                     render.set_window_id(window_id);
                     let win = Window {
                         winit_window: arc_win.clone(),
                         surface,
                         window_attr,
                         scale_factor,
-                        // M19·T2：动态建窗同样读 DSL `render-scale`（缺省 1.0 恒等，零回归）。
-                        // 下面紧接着的 resize_surface() 会按该比例封顶渲染缓冲尺寸。
-                        render_scale: window_config.render_scale,
+                        // M19·T2：动态建窗同样读 DSL `render-scale`（缺省 1.0 恒等，零回归）；
+                        // C3 性能档经 HYGUI_RENDER_SCALE 覆盖。下面 resize_surface() 按此封顶缓冲。
+                        render_scale,
                         last_physical_size: (physical_width, physical_height),
                         render,
                         view_id: Some(view_id),

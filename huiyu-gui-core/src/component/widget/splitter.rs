@@ -1033,30 +1033,44 @@ impl Splitter {
         false
     }
 
-    /// 驱动面板内动画子件逐帧推进；返回 true 表示有变化需重绘宿主 Splitter。
+    /// 驱动面板内动画子件逐帧推进；返回 `(needs_repaint, keep_alive)`：
+    /// - `needs_repaint`：本帧确有子件**像素变化**（Loading 旋转 / Sprite 切帧 / Carousel 轮播 /
+    ///   Tree·List·Table·TextArea·RichEditor 滚动惯性推进），宿主 Splitter 需整帧重绘方能反映；
+    /// - `keep_alive`：面板内仍有**在跑的动画**需继续被 LoadingTick 驱动（即便本帧无任何视觉变化，
+    ///   典型即 `running: true` 的 FrameAnimation 心跳帧）。
+    ///
+    /// 二者必须分离：running 但本帧未触发、或未产生视觉差分的 FrameAnimation 只置 `keep_alive`、
+    /// **绝不置 `needs_repaint`**——否则设计器编辑区 Splitter 面板内的常驻心跳帧（`running: true`
+    /// `@triggered: on_frame_tick`）会让宿主每帧 `mark_dirty_full` → 全屏 present（软高分下≈32ms/帧）
+    /// 钉死 UI 线程，体感「打开工程后卡死、项目树点不开」。其 `@triggered` 回调若真改动模型字段，
+    /// 会经绑定重放（`set_widget_attr` 内部件穿透）按值差分标脏真正的目标控件，无需本处每帧空刷。
     /// FrameAnimation 的 `@triggered` 事件按子件 component id 冒泡进 `pending_events`
     /// （与 ScrollView 同款，registry `tick_loading_widgets` 取出后走既有 Triggered 派发链，
     /// 经 callback_handlers 命中 View 的 on_frame_tick）。
-    pub fn tick_animations(&mut self) -> bool {
+    pub fn tick_animations(&mut self) -> (bool, bool) {
         let now_ms = crate::common::time_compat::SystemTime::now()
             .duration_since(crate::common::time_compat::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        let mut any = false;
+        let mut repaint = false;
+        let mut keep = false;
         for c in self.children.iter() {
             let cid = c.id;
             let Ok(mut w) = c.widget.lock() else { continue };
             if let Some(loading) = w.as_any_mut().downcast_mut::<crate::component::widget::loading::Loading>() {
                 loading.tick();
-                any = true;
+                // 加载指示器逐帧自转：每帧都是真实像素变化，需重绘。
+                repaint = true;
+                keep = true;
                 continue;
             }
             if let Some(sprite) = w.as_any_mut().downcast_mut::<crate::component::widget::sprite_animation::SpriteAnimation>() {
                 if sprite.tick(now_ms) {
-                    any = true;
+                    repaint = true;
+                    keep = true;
                 } else if sprite.is_playing() {
-                    // 播放中但未切帧：保持驱动（返回 true 使 LoadingTick 不关闭）
-                    any = true;
+                    // 播放中但本帧未切帧：仅保持驱动（keep_alive），不重绘。
+                    keep = true;
                 }
                 continue;
             }
@@ -1065,75 +1079,85 @@ impl Splitter {
                 if triggered && fa.on_triggered.is_some() {
                     let event = Event::new(EventType::Triggered, cid).with_value(fa.current_frame as f64);
                     self.pending_events.push(event);
-                    any = true;
-                } else if fa.is_running() {
-                    any = true;
+                }
+                // FrameAnimation 非可视（render 空实现），其视觉副作用全部来自 @triggered 回调
+                // 去 dirty 真正的目标控件；running 只需保持驱动，本帧从不因它重绘宿主 Splitter。
+                if fa.is_running() {
+                    keep = true;
                 }
                 continue;
             }
             if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
                 if carousel.autoplay && carousel.get_item_count() > 1 {
                     carousel.update();
-                    // 即便本次未切换，仍需保持 tick 驱动（返回 true 使 LoadingTick 不关闭）
-                    any = true;
+                    // 轮播切换为真实像素变化，保持重绘 + 驱动（与设计器无关，行为对齐改造前）。
+                    repaint = true;
+                    keep = true;
                 }
                 continue;
             }
             // 嵌套滚动类宿主：先推进自身滚动动画，再递归其内部动画（与顶层驱动路径同语义）
             if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
-                if inner.tick_animations() {
-                    any = true;
-                }
+                let (sub_repaint, sub_keep) = inner.tick_animations();
+                repaint |= sub_repaint;
+                keep |= sub_keep;
                 let bubbled = inner.take_pending_events();
                 if !bubbled.is_empty() {
+                    // 子件冒泡事件（FrameAnimation @triggered 等）仅需继续派发，不直接重绘本 Splitter。
                     self.pending_events.extend(bubbled);
-                    any = true;
+                    keep = true;
                 }
                 continue;
             }
             if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                 if scroll.advance_scroll_anim() || scroll.tick_animations() {
-                    any = true;
+                    repaint = true;
+                    keep = true;
                 }
                 let bubbled = scroll.take_pending_events();
                 if !bubbled.is_empty() {
                     self.pending_events.extend(bubbled);
-                    any = true;
+                    keep = true;
                 }
                 continue;
             }
             if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                 if list.advance_scroll_anim() {
-                    any = true;
+                    repaint = true;
+                    keep = true;
                 }
                 continue;
             }
             if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                 if tree.advance_scroll_anim() {
-                    any = true;
+                    repaint = true;
+                    keep = true;
                 }
                 continue;
             }
             if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                 if table.advance_scroll_anim() {
-                    any = true;
+                    repaint = true;
+                    keep = true;
                 }
                 continue;
             }
             if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                 if ta.advance_scroll_anim() {
-                    any = true;
+                    repaint = true;
+                    keep = true;
                 }
                 continue;
             }
             if let Some(re) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                 if re.advance_scroll_anim() {
-                    any = true;
+                    repaint = true;
+                    keep = true;
                 }
                 continue;
             }
         }
-        any
+        (repaint, keep)
     }
 
     // ---- 属性读取辅助（镜像 dialog.rs）----
@@ -1267,6 +1291,76 @@ impl Splitter {
                     return true;
                 }
             }
+            // Tree：展开/折叠 + 选中，内部 handle_mouse_pressed 已就地切换 expanded 态，
+            // 这里仅按子件 id 冒泡 @click（与主注册表顶层 Tree 分支同口径）。
+            // 缺此分支时点击会落到末尾 Label 兜底被吞掉，导致 SplitterPanel 内的树「点不开」。
+            if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                if let Some(click_info) = tree.handle_mouse_pressed(mx, my) {
+                    let data_str = click_info.key.clone();
+                    let cloned_any = tree.get_selected_cloned_any();
+                    let mut event = Event::new(EventType::Click, cid)
+                        .with_item(click_info.row_index, data_str.clone());
+                    if let Some(any) = cloned_any {
+                        event = event.with_item_any(any);
+                    }
+                    self.pending_events.push(event);
+                    if let Some(ref handler) = click_info.child_handler {
+                        let cloned_any2 = tree.get_selected_cloned_any();
+                        let mut child_event = Event::new(EventType::Click, cid)
+                            .with_item(click_info.row_index, data_str)
+                            .with_value(handler.clone());
+                        if let Some(any) = cloned_any2 {
+                            child_event = child_event.with_item_any(any);
+                        }
+                        self.pending_events.push(child_event);
+                    }
+                }
+                return true;
+            }
+            // TabControl：标签条切换/关闭/新增、内容区自理点击，与主注册表顶层 Tab 分支同口径。
+            // Splitter 拿不到 registry 的 dragging_widget_id/Overlay 登记，故溢出滚动条拖拽
+            // (StripThumb) 仅吞下不续传；其余动作一律冒泡语义事件、命中即返回 true 触发整屏重绘。
+            if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                use crate::component::widget::tab::TabStripAction;
+                let old_index = tab.selected_index;
+                match tab.handle_mouse_pressed(mx, my) {
+                    TabStripAction::Selected(_) => {
+                        if tab.selected_index != old_index {
+                            let title = tab.get_selected_title().unwrap_or_default();
+                            self.pending_events.push(
+                                Event::new(EventType::Change, cid).with_item(tab.selected_index, title),
+                            );
+                        }
+                    }
+                    TabStripAction::Closed(idx, title) => {
+                        self.pending_events.push(Event::new(EventType::Close, cid).with_item(idx, title));
+                    }
+                    TabStripAction::Added(idx, title) => {
+                        self.pending_events.push(Event::new(EventType::Add, cid).with_item(idx, title));
+                    }
+                    TabStripAction::SplitMerged(_split_index, new_main) => {
+                        if tab.selected_index != old_index {
+                            let title = tab.get_selected_title().unwrap_or_default();
+                            self.pending_events.push(
+                                Event::new(EventType::Change, cid).with_item(new_main, title),
+                            );
+                        }
+                    }
+                    TabStripAction::Ignored => {
+                        // 内容区：交页内子件自理（Code 聚焦/拖选等），回收其冒泡事件
+                        if let Some(handler_name) = tab.handle_content_click(mx, my) {
+                            if !handler_name.is_empty() {
+                                self.pending_events.push(Event::new(EventType::Click, cid).with_value(handler_name));
+                            }
+                        }
+                        let bubbled = tab.take_pending_events();
+                        self.pending_events.extend(bubbled);
+                    }
+                    // StripThumb / Scrolled / SplitSelected：仅重绘，无业务语义事件
+                    _ => {}
+                }
+                return true;
+            }
             // Splitter（S4 嵌套）：按下命中内层条则由内层起拖（拖拽续传/抬起见
             // handle_content_drag / handle_content_mouse_release）；未命中条则继续向更深处下钻，
             // 使内层面板里的 Input/Button 等叶子仍各走各的分支。
@@ -1310,6 +1404,12 @@ impl Splitter {
                 if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if ta.is_dragging {
                         ta.end_drag_selection();
+                    }
+                }
+                // Tree：滚动条拖拽抬起复位，避免残留 is_dragging_scrollbar 态
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    if tree.is_scrolling() {
+                        tree.handle_mouse_released();
                     }
                 }
                 // S4：嵌套 Splitter——内层条拖拽结束，按「抬起定值」冒泡内层 @change，
@@ -1358,6 +1458,11 @@ impl Splitter {
                         }
                     } else if ta.is_scrollbar_dragging {
                         ta.scroll_from_drag(my, render);
+                        changed = true;
+                    }
+                } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    if tree.is_scrolling() {
+                        tree.handle_mouse_drag(my);
                         changed = true;
                     }
                 }
@@ -3071,6 +3176,63 @@ mod tests {
             let inner = g.as_any().downcast_ref::<Splitter>().unwrap();
             assert_eq!(inner.collapsed_side(0), Some(CollapseSide::Prev), "内层应记下折叠侧");
             assert!(!inner.is_dragging, "点按钮不得让内层进入拖拽态");
+        }
+    }
+
+    /// 交互下钻补漏回归：SplitterPanel 内的 Tree 必须被 `hit_content_child` 分派到展开/折叠臂。
+    /// 缺该分支时点击落末尾 Label 兜底被吞、树「点不开」——正是设计器项目树复现的功能缺陷；
+    /// 而每帧 present 风暴会掩盖此缺失（风暴杀掉后缺陷才暴露），故用本确定性测试锁死分派路径。
+    #[test]
+    fn panel_tree_click_dispatches_to_expand_and_bubbles() {
+        use crate::component::widget::tree::{AnyTreeItemData, Tree, TreeItemData};
+
+        let mut s = new_splitter(); // 600x400 横分栏 ratio 0.5 → 左面板约 298 宽
+        s.build_children(&[comp("Tree", 3301), comp("Label", 3302)]);
+
+        // 灌入「一个父节点 + 一个子节点」：初始折叠 → 仅 1 行可见（父节点）。
+        let wp = s.find_widget_by_id(3301).expect("Tree 应作为面板子件存在");
+        let (tx, ty) = wp.lock().unwrap().get_position();
+        let row_h = wp.lock().unwrap().as_any().downcast_ref::<Tree>().expect("子件应为 Tree").row_height;
+        {
+            let mut g = wp.lock().unwrap();
+            let t = g.as_any_mut().downcast_mut::<Tree>().unwrap();
+            let child: Box<dyn TreeItemData> = Box::new("A1".to_string());
+            let root_a = AnyTreeItemData::new_with_children(Box::new("A".to_string()), vec![child]);
+            t.set_data_from_items(vec![Box::new(root_a) as Box<dyn TreeItemData>]);
+        }
+
+        // 折叠态：子节点行（row 1）不可命中（visible_count==1）。
+        assert!(
+            wp.lock().unwrap().as_any().downcast_ref::<Tree>().unwrap()
+                .get_clicked_node_info(tx + 40.0, ty + row_h * 1.5)
+                .is_none(),
+            "折叠时子节点尚未展开，row 1 不应命中"
+        );
+
+        // 点击 row 0（父节点行）→ 应经 Tree 臂展开并冒泡 @click。
+        let mut render = NoopRender;
+        assert!(
+            s.hit_content_child(tx + 40.0, ty + row_h * 0.5, &mut render),
+            "点击应命中 Tree 子件"
+        );
+        let evs = s.take_pending_events();
+        assert!(
+            evs.iter().any(|e| e.event_type == EventType::Click
+                && e.widget_id == 3301
+                && e.item_index == Some(0)),
+            "Tree 父节点点击应以子件 id 冒泡 @click(row 0)（实得 {} 条）",
+            evs.len()
+        );
+
+        // 展开生效：子节点行现可命中（visible_count==2）——「树能点开」的功能性证据。
+        {
+            let g = wp.lock().unwrap();
+            let t = g.as_any().downcast_ref::<Tree>().unwrap();
+            assert!(
+                t.get_clicked_node_info(tx + 40.0, ty + row_h * 1.5).is_some(),
+                "点击后父节点应展开，子节点 row 1 现可命中"
+            );
+            assert_eq!(t.get_selected_key().as_deref(), Some("A"), "点击应选中父节点 A");
         }
     }
 }

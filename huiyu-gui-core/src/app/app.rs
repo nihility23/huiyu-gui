@@ -699,6 +699,9 @@ impl Application {
                     tracing::debug!("navigate_to_view: '{ui_name}' 已由平台窗口后端接管（不建系统窗口）");
                     return;
                 }
+                // HYGUI_PERF 门控：导航全链耗时（原地导航含整视图重建 + 布局重排 + 首帧渲染提交）。
+                let t_nav = crate::common::perf::enabled()
+                    .then(crate::common::time_compat::Instant::now);
                 let actual_window_id = if window_id == 0 {
                     // `window_id == 0` 语义是「由发起回调的当前窗口承接原地替换」。多窗口并存
                     // （Window 根视图按规则各自开新窗）时，固定取 `keys().next()` 会把导航打到
@@ -812,6 +815,13 @@ impl Application {
                         }
                     }
                 }
+                if let Some(t_nav) = t_nav {
+                    crate::common::perf::mark(
+                        "app.navigate",
+                        t_nav.elapsed().as_micros(),
+                        &format!("ui={},new_window={}", ui_name, new_window),
+                    );
+                }
             }
             UiMessage::UpdateRegion { window_id, slot, content } => {
                 let actual_window_id = if window_id == 0 {
@@ -918,7 +928,7 @@ impl Application {
                     let (no_dirty, no_overlay_dirty, no_overlay_change,
                          overlay_just_changed, overlay_just_removed,
                          needs_full_render, has_overlay, overlay_dirty,
-                         has_notifications) = {
+                         has_notifications, dirty_count, widget_total) = {
                         let registry = widget_registry.lock().unwrap();
                         let no_dirty = registry.get_dirty_widgets().is_empty();
                         let no_overlay_dirty = !registry.is_overlay_dirty();
@@ -931,6 +941,9 @@ impl Application {
                             registry.has_overlay(),
                             registry.is_overlay_dirty(),
                             registry.has_notifications(),
+                            // 性能诊断附加指标：脏组件数 / 组件总数（门内才组串，门关仅一次 len）
+                            registry.get_dirty_widgets().len(),
+                            registry.widget_count(),
                         )
                     };
 
@@ -1017,6 +1030,23 @@ impl Application {
                             (t3 - t2).as_micros(),
                             (t3 - t0).as_micros()
                         );
+                        // HYGUI_PERF 门控诊断：全量帧耗时 + 分段 + 脏占比（needs_full_render 与
+                        // 帧不可复用两类原因合并计数，占比高即说明增量渲染退化成全量）。
+                        if crate::common::perf::enabled() {
+                            crate::common::perf::mark(
+                                "render.full",
+                                (t3 - t0).as_micros(),
+                                &format!(
+                                    "draw_tree={}us,overlay={}us,present={}us,dirty={}/{},full_flag={}",
+                                    (t1 - t0).as_micros(),
+                                    (t2 - t1).as_micros(),
+                                    (t3 - t2).as_micros(),
+                                    dirty_count,
+                                    widget_total,
+                                    needs_full_render,
+                                ),
+                            );
+                        }
                     } else if overlay_just_removed && !has_overlay {
                         // Overlay 移除且无剩余 overlay → 恢复背景 + 渲染脏组件（不含 overlay）。
                         // 若同帧内既有注销又有注册/仍有其他 overlay（unregister 总会置
@@ -1142,6 +1172,21 @@ impl Application {
                             (t3 - t2).as_micros(),
                             (t3 - t0).as_micros()
                         );
+                        // HYGUI_PERF 门控诊断：增量帧耗时 + 分段 + 脏组件数占比。
+                        if crate::common::perf::enabled() {
+                            crate::common::perf::mark(
+                                "render.incr",
+                                (t3 - t0).as_micros(),
+                                &format!(
+                                    "scroll_offset={}us,draw={}us,present={}us,dirty={}/{}",
+                                    (t1 - t0).as_micros(),
+                                    (t2 - t1).as_micros(),
+                                    (t3 - t2).as_micros(),
+                                    dirty_count,
+                                    widget_total,
+                                ),
+                            );
+                        }
                     }
                     
                     {

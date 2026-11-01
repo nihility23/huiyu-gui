@@ -67,10 +67,6 @@ Window {
                 MenuItem { label: "运行" shortcut: "Ctrl+R" @click: "on_run" }
                 MenuItem { label: "停止" @click: "on_stop" }
             }
-            Menu { label: "调试"
-                MenuItem { label: "调试模式" shortcut: "F5" @click: "mode_debug" }
-                MenuItem { label: "停止调试" shortcut: "Shift+F5" @click: "dbg_stop" }
-            }
             Menu { label: "帮助"
                 MenuItem { label: "关于 Huiyu-gui-designer" @click: "on_menu_about" }
             }
@@ -204,20 +200,12 @@ Window {
                     space: 6px
                     padding: 8px
                     background-color: {{c_panel}}
-                    # 就地调试工具条插槽：非常驻调试模式下为 0 高占位；点常驻条「调试」进入
-                    # 调试态后，由 WorkbenchView::render_debug_bar 经 update_region 整块重建为
-                    # 「▶运行 / ■停止 / 执行器（桌面·Android）」工具条（普通容器不支持运行期 visible，
-                    # 故用插槽重建显隐，与 pages/debug.ui 各区同法）。
-                    HLayout { id: "dbg_bar_slot" width: match_parent height: wrap_content space: 0 background-color: {{c_panel2}}
-                        Label { text: "" width: 0 height: 0 }
-                    }
-                    # 输出面板四页签（对齐原型 outTabs）：点击切换正文，各页签内容互不覆盖；
-                    # 「编译输出」为实时累加区（push_output / 流水线日志），其余三页为模拟数据。
+                    # 输出面板三页签（对齐原型 outTabs）：点击切换正文，各页签内容互不覆盖；
+                    # 「编译输出」为实时累加区（push_output / 流水线日志），其余两页为模拟数据。
                     HLayout { width: match_parent height: 26px space: 6px padding-left: 6px v-align: center
                         Button { text: {{out_tab_issues_text}} width: wrap_content height: 22px font-size: 11.5px color: {{c_text}} background-color: {{out_tab_issues_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: {{c_panel3}} } @click: "out_tab_issues" }
                         Button { text: {{out_tab_build_text}} width: wrap_content height: 22px font-size: 11.5px color: {{c_text}} background-color: {{out_tab_build_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: {{c_panel3}} } @click: "out_tab_build" }
                         Button { text: {{out_tab_app_text}} width: wrap_content height: 22px font-size: 11.5px color: {{c_text}} background-color: {{out_tab_app_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: {{c_panel3}} } @click: "out_tab_app" }
-                        Button { text: {{out_tab_console_text}} width: wrap_content height: 22px font-size: 11.5px color: {{c_text}} background-color: {{out_tab_console_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: {{c_panel3}} } @click: "out_tab_console" }
                         Label { text: "" width: 0 height: wrap_content weight: 1 }
                         Label { text: {{out_tab_hint}} font-size: 10.5px color: {{c_text_dim}} width: wrap_content height: wrap_content }
                     }
@@ -234,7 +222,7 @@ Window {
                             weight: 1
                             background-color: {{c_bg}} border-radius: 6px padding: 8px
                             VLayout { width: match_parent height: wrap_content space: 0
-                                # 正文色随页签切换（诊断/构建/运行/调试各配一色），原型同页签分色
+                                # 正文色随页签切换（诊断/构建/运行各配一色），原型同页签分色
                                 Label { text: {{output_text}} font-size: 12px color: {{output_color}} width: match_parent height: wrap_content multiline: true }
                             }
                         }

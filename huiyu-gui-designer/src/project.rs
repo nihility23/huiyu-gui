@@ -6,6 +6,8 @@
 //! `.git/` 等巨型目录拖垮 UI，扫描时跳过这些目录、限制递归深度与单目录条目数。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use huiyu_gui::core::app::nav_context;
 
 /// 跨视图传值已归框架导航上下文袋（`huiyu_gui::core::app::nav_context`，M17 L8）：
@@ -15,23 +17,13 @@ use huiyu_gui::core::app::nav_context;
 ///   `Application::navigate_to_view_in_place_with("ui/main", PENDING_ROOT_KEY, root)` 写入并导航，
 ///   工作台 `on_create` 经 [`take_pending_project_root`] 取回即清。
 /// - `CURRENT_ROOT_KEY`：当前已打开工程根（持久式 `get`）。工作台 `do_open_project` 打开后置备，
-///   从 ②设计/③向导/④调试 原地导航回工作台时 `on_create` 据此重扫项目树，避免返回后项目树丢失。
+///   从 ②设计/③向导 原地导航回工作台时 `on_create` 据此重扫项目树，避免返回后项目树丢失。
 pub const PENDING_ROOT_KEY: &str = "designer.pending_project_root";
 const CURRENT_ROOT_KEY: &str = "designer.current_project_root";
 
 /// 工作台取出并清空待打开的工程根（取后即消费，避免下次进入工作台重复打开）。
 pub fn take_pending_project_root() -> Option<String> {
     nav_context::take(PENDING_ROOT_KEY)
-}
-
-/// 「就地调试」信号键：常驻条「调试」按钮切到工作台（`ui/main`）时写入，工作台 `on_create`
-/// 经 [`take_pending_debug`] 消费即清——据此在**编辑视图内**切到调试输出并显现调试工具条，
-/// 而非再打开独立的 `ui/debug` 页面。
-pub const PENDING_DEBUG_KEY: &str = "designer.pending_debug";
-
-/// 取出并清除「就地调试」请求（消费式，一次性）。命中返回 `true`。
-pub fn take_pending_debug() -> bool {
-    nav_context::take(PENDING_DEBUG_KEY).is_some()
 }
 
 /// 记录当前已打开的工程根（工作台成功打开工程时调用）。
@@ -87,7 +79,14 @@ pub fn scan_dir(dir: &Path, depth: usize) -> Vec<ProjectNode> {
             Some(n) => n,
             None => continue,
         };
-        if p.is_dir() {
+        // 用 DirEntry::file_type 判目录：Windows 上它直接取 readdir 已返回的条目类型，
+        // 不再对每个条目补一次 path().is_dir() 的 stat 系统调用（叠 Defender 实时扫描时，
+        // 冷启动整树逐条目 stat 正是「第一次打开项目树加载慢」的主因）。异常回退到 is_dir。
+        let is_dir = entry
+            .file_type()
+            .map(|ft| ft.is_dir())
+            .unwrap_or_else(|_| p.is_dir());
+        if is_dir {
             if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
                 continue;
             }
@@ -131,6 +130,99 @@ fn file_icon(path: &Path) -> &'static str {
     } else {
         "assets/image/document.png"
     }
+}
+
+// ==================== 项目树后台扫描（C4：scan_dir 移出 UI 线程） ====================
+//
+// 存在理由：[`scan_dir`] 的同步递归 `fs::read_dir` 曾在 UI 线程直接跑——大工程根下
+// 每个条目还要付一次 `is_dir()` stat（Windows 上叠 Defender 实时扫描，单次可达 0.1ms+），
+// 实测打开 workspace 根**三分钟未完成一次扫描**，整个窗口无响应（基线日志中完成打点始终缺失）。
+// 改为「提交 → 后台线程跑 → 按代次回投 → 帧 tick 取回」：与 `logcat::snapshot`、
+// `screenshot::take_pending`、`task::spawn` 同一仓内既有回投模式，框架不代管重绘。
+//
+// 代次（generation）语义：每次提交令 `GEN` +1 并作为在途槽键；提交新扫描即作废旧结果
+// （连点「打开工程」只落最后一次），视图重建后的新实例凭同一 `GEN` 仍能取回在途结果。
+
+/// 最近一次提交的扫描代次（`submit_project_scan` 自增；0 = 从未提交）。
+static SCAN_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// 在途扫描槽：`(代次, 完成标志, 结果)`。后台线程完成后**仅当代次仍是自己那次提交**才写
+/// 标志与结果（新提交覆盖槽后旧线程作废，不会把过期树喂给新代次）；
+/// [`take_scan_result`] 取走即清空，天然一次性消费。
+static SCAN_INFLIGHT: Mutex<Option<(u64, Arc<AtomicBool>, Vec<ProjectNode>)>> = Mutex::new(None);
+
+/// 最近一次提交扫描的**有效工程根**（供 tick 回填时组装提示文案，与结果同代次）。
+static SCAN_ROOT: Mutex<String> = Mutex::new(String::new());
+
+/// 提交一次工程根后台扫描：起线程跑 [`scan_dir`]，结果按代次回投给帧 tick。
+///
+/// 立即返回（零阻塞）；同一时刻至多一条在途扫描，新提交会覆盖旧槽——旧线程仍会跑完，
+/// 但其代次已不被 [`take_scan_result`] 认可，天然作废。HYGUI_PERF 门控下 `designer.scan_dir`
+/// 打点随扫描在后台线程输出（耗时即真实磁盘遍历时长）。
+pub fn submit_project_scan(root: &str) {
+    let gid = SCAN_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let done = Arc::new(AtomicBool::new(false));
+    let root = root.to_string();
+    *SCAN_ROOT.lock().unwrap_or_else(|p| p.into_inner()) = root.clone();
+    {
+        let mut slot = SCAN_INFLIGHT.lock().unwrap_or_else(|p| p.into_inner());
+        *slot = Some((gid, done.clone(), Vec::new()));
+    }
+    std::thread::spawn(move || {
+        let t_scan = huiyu_gui::core::common::perf::enabled()
+            .then(std::time::Instant::now);
+        let nodes = scan_dir(Path::new(&root), 0);
+        let n = nodes.len();
+        if let Some(t_scan) = t_scan {
+            huiyu_gui::core::common::perf::mark(
+                "designer.scan_dir",
+                t_scan.elapsed().as_micros(),
+                &format!("top_entries={},root={}", n, root),
+            );
+        }
+        if let Ok(mut slot) = SCAN_INFLIGHT.lock() {
+            // 代次守卫：提交过更新扫描则本次结果作废（新槽的完成标志恒 false、由其线程自行置位）。
+            if slot.as_ref().map(|(g, _, _)| *g == gid) == Some(true) {
+                if let Some((_, flag, result)) = slot.as_mut() {
+                    *result = nodes;
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    });
+}
+
+/// 帧 tick 取回：在途扫描已完成且代次仍是最新时取走结果（一次性），否则 `None`。
+///
+/// 每帧成本：一次原子读 + 至多一次锁——未完成即早退，符合本仓 tick「脏才写字段」惯例。
+pub fn take_scan_result() -> Option<Vec<ProjectNode>> {
+    let gid = SCAN_GEN.load(Ordering::SeqCst);
+    if gid == 0 {
+        return None;
+    }
+    let slot = SCAN_INFLIGHT.lock().unwrap_or_else(|p| p.into_inner());
+    let finished = slot.as_ref().map(|(g, flag, _)| *g == gid && flag.load(Ordering::SeqCst));
+    drop(slot);
+    if finished != Some(true) {
+        return None;
+    }
+    let taken = SCAN_INFLIGHT.lock().unwrap_or_else(|p| p.into_inner()).take();
+    taken.filter(|(g, _, _)| *g == gid).map(|(_, _, v)| v)
+}
+
+/// 当前是否有在途扫描（供 UI 显示「扫描中…」并防止重复提交同根）。
+pub fn scan_inflight() -> bool {
+    let gid = SCAN_GEN.load(Ordering::SeqCst);
+    gid != 0
+        && SCAN_INFLIGHT
+            .lock()
+            .map(|s| s.as_ref().map(|(_, flag, _)| !flag.load(Ordering::SeqCst)).unwrap_or(false))
+            .unwrap_or(false)
+}
+
+/// 最近一次提交扫描的有效工程根（与 [`take_scan_result`] 回填的结果同代次）。
+pub fn scanned_root() -> String {
+    SCAN_ROOT.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
 /// 打开文档列表项（编辑器页顶部「已打开编辑器」List 的数据）。
@@ -523,6 +615,37 @@ mod tests {
         ];
         let g = IncludeGraph::from_files(&files);
         assert!(g.incoming("p/a.ui").is_empty());
+    }
+
+    /// C4 后台扫描回投契约：`submit_project_scan` 零阻塞返回、结果异步经 `take_scan_result` 一次性取回。
+    /// 本测试是进程级 SCAN_* 静态的唯一消费者（其余单测不触碰），故并行安全。
+    #[test]
+    fn background_scan_submits_then_delivers_once() {
+        use std::time::{Duration, Instant};
+        // 造一个含两个子目录 + 一文件的小树（跳过 target/.git 等巨型目录，扫描必然很快）。
+        let base = std::env::temp_dir().join(format!("hygui_scan_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base); // 清理上次可能残留，确保条目数确定
+        let _ = std::fs::create_dir_all(base.join("sub_a"));
+        let _ = std::fs::create_dir_all(base.join("sub_b"));
+        let _ = std::fs::write(base.join("a.txt"), b"x");
+
+        submit_project_scan(&base.to_string_lossy());
+        // 提交后立即返回，不应是同步结果（此时多半在途）；轮询至多 2s 等回投。
+        let start = Instant::now();
+        let nodes = loop {
+            if let Some(n) = take_scan_result() {
+                break n;
+            }
+            if start.elapsed() > Duration::from_secs(2) {
+                panic!("后台扫描未在 2s 内回投结果");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        // 目录在前、文件在后：应见 sub_a / sub_b / a.txt 三项。
+        assert_eq!(nodes.len(), 3, "顶层条目数应为 3：{:?}", nodes.iter().map(|n| &n.name).collect::<Vec<_>>());
+        // 一次性消费：再取应为 None。
+        assert!(take_scan_result().is_none(), "结果应被一次性取走");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

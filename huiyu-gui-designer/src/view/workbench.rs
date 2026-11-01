@@ -70,7 +70,7 @@ fn parse_level(text: &str) -> Option<char> {
     }
 }
 
-// ===== 输出面板四页签（对齐原型 `outTabs` + `#outLog` 页签内 HTML 映射）=====
+// ===== 输出面板三页签（对齐原型 `outTabs` + `#outLog` 页签内 HTML 映射）=====
 
 /// 「编译输出」页签初始占位文本（首次追加时替换）。
 const OUT_IDLE: &str = "Huiyu Studio 就绪。";
@@ -78,7 +78,6 @@ const OUT_IDLE: &str = "Huiyu Studio 就绪。";
 const OUT_COLOR_ISSUES: &str = "#ff9c9c";
 const OUT_COLOR_BUILD: &str = "#3fb950";
 const OUT_COLOR_APP: &str = "#79c0ff";
-const OUT_COLOR_CONSOLE: &str = "#d2a8ff";
 /// 页签选中 / 未选中底色（选中态蓝底，未选中与面板 `#1b1e26` 同色以融为一条）。
 const OUT_BG_ON: &str = "#223a55";
 const OUT_BG_OFF: &str = "#1b1e26";
@@ -93,11 +92,6 @@ const OUT_ISSUES_SEED: &str = "✗ 错误  ui/DeviceCard.ui   34  'color' 属性
 const OUT_APP_SEED: &str = "[INFO] 设备监控中心 已启动 · 24 台设备在线\n\
 [INFO] .ui 热重载已启用 · 采集周期 5s · 加密通道已开启\n\
 [WARN] 终端 D-04 心跳超时，状态切换为 离线";
-/// 「调试控制台」页签种子内容（原型 rust-gdb 会话回显 4 行）。
-const OUT_CONSOLE_SEED: &str = "rust-gdb> break src/device_monitor.rs:9\n\
-Breakpoint 1 at 0x55d2a41: file src/device_monitor.rs, line 9.\n\
-rust-gdb> continue\n\
-Breakpoint 1 hit (第 12 次)";
 
 /// 页签文案：选中态加 `● ` 前缀（`Button.text` 走运行期绑定，无需重建子树）。纯函数，可单测。
 fn tab_label(index: usize, cur: usize, name: &str) -> String {
@@ -612,7 +606,6 @@ fn all_commands() -> Vec<CommandItem> {
     [
         CommandItem::new("mode_editor", "编辑器 · 源码文本面"),
         CommandItem::new("mode_designer", "设计模式（Ctrl+D）· 画布所见即所得"),
-        CommandItem::new("mode_debug", "调试模式（F5）"),
         CommandItem::new("mode_wizard", "新建项目向导"),
         CommandItem::new("go_home", "返回首页（Ctrl+H）"),
         CommandItem::new("file_open_project", "打开工程…（原生目录选择器）"),
@@ -754,19 +747,17 @@ pub struct WorkbenchView {
     pub include_ref_text: String,
 
     // ===== 编辑工作台细节（对齐原型 `outTabs` 页签切换 / 项目树双击 / toast 通知）=====
-    /// 输出面板当前页签：0=问题 1=编译输出 2=应用程序输出 3=调试控制台（仅视图内部读写）。
+    /// 输出面板当前页签：0=问题 1=编译输出 2=应用程序输出（仅视图内部读写）。
     pub out_tab: usize,
-    /// 四个页签按钮文案（选中态加 `● ` 前缀 + 诊断计数徽章，`Button.text` 运行期绑定）。
+    /// 三个页签按钮文案（选中态加 `● ` 前缀 + 诊断计数徽章，`Button.text` 运行期绑定）。
     pub out_tab_issues_text: String,
     pub out_tab_build_text: String,
     pub out_tab_app_text: String,
-    pub out_tab_console_text: String,
-    /// 四个页签按钮底色（选中态蓝底，未选中与面板同色以融为一条）。
+    /// 三个页签按钮底色（选中态蓝底，未选中与面板同色以融为一条）。
     pub out_tab_issues_bg: String,
     pub out_tab_build_bg: String,
     pub out_tab_app_bg: String,
-    pub out_tab_console_bg: String,
-    /// 输出面板正文色（`{{output_color}}`，随页签切换：诊断/构建/运行/调试各配一色）。
+    /// 输出面板正文色（`{{output_color}}`，随页签切换：诊断/构建/运行各配一色）。
     pub output_color: String,
     /// 页签条右端一句话提示（`{{out_tab_hint}}`）。
     pub out_tab_hint: String,
@@ -776,18 +767,7 @@ pub struct WorkbenchView {
     pub out_issues: String,
     /// 「应用程序输出」页签正文（运行期日志，数据模拟）。
     pub out_app: String,
-    /// 「调试控制台」页签正文（rust-gdb 命令回显，数据模拟）。
-    pub out_console: String,
 
-    // ===== M22 就地调试（常驻条「调试」切进工作台，不再打开独立页 `ui/debug`）=====
-    /// 是否处于「就地调试」态：`true` = `dbg_bar_slot` 已显现「▶运行/■停止/执行器」工具条，
-    /// 输出面板锁在「调试控制台」页。由常驻条 nav_debug（经 [`project::PENDING_DEBUG_KEY`] 信号）
-    /// 或菜单 F5 / 命令面板的 `mode_debug` 置位；视图重建（再次导航）即回落到 `false`。
-    pub debug_mode: bool,
-    /// 真实调试会话种类：0=无 1=桌面 cargo run 子进程 2=Android adb 流水线（帧 tick 输出分流依据）。
-    pub dbg_real_kind: usize,
-    /// Android 调试会话日志尾上一帧快照（[`pipeline::render_tail`] 无节流位，按变化换发控制台正文）。
-    pub dbg_tail: String,
     /// 双击判定：上次点击的项目树文件路径（框架 `Tree` 无 doubleclick 事件，应用层合成）。
     pub last_click_path: String,
     /// 双击判定：上次点击的毫秒时间戳（同一路径 500ms 内二次点击视为双击）。
@@ -921,8 +901,7 @@ impl WorkbenchView {
         let (text, color, hint) = match self.out_tab {
             0 => (self.out_issues.clone(), OUT_COLOR_ISSUES, "诊断快照（模拟 rust-analyzer）· 双击项目树 .ui 行可进设计模式"),
             1 => (self.out_build.clone(), OUT_COLOR_BUILD, "cargo / 流水线实时日志（真实）"),
-            2 => (self.out_app.clone(), OUT_COLOR_APP, "应用运行期日志（数据模拟）"),
-            _ => (self.out_console.clone(), OUT_COLOR_CONSOLE, "调试控制台 · 工具条 ▶ 按所选执行器真实运行回显"),
+            _ => (self.out_app.clone(), OUT_COLOR_APP, "应用运行期日志（数据模拟）"),
         };
         self.output_text = text;
         self.output_color = color.to_string();
@@ -930,133 +909,22 @@ impl WorkbenchView {
         self.refresh_out_tabs();
     }
 
-    /// 刷新四个页签按钮的文案与底色（选中态加 `● ` 前缀 + 蓝底；诊断页带条数徽章）。
+    /// 刷新三个页签按钮的文案与底色（选中态加 `● ` 前缀 + 蓝底；诊断页带条数徽章）。
     fn refresh_out_tabs(&mut self) {
         let cur = self.out_tab;
         let issues = self.out_issues.lines().count();
         self.out_tab_issues_text = tab_label(0, cur, &format!("问题 · {issues}"));
         self.out_tab_build_text = tab_label(1, cur, "编译输出");
         self.out_tab_app_text = tab_label(2, cur, "应用程序输出");
-        self.out_tab_console_text = tab_label(3, cur, "调试控制台");
         self.out_tab_issues_bg = tab_bg(0, cur).to_string();
         self.out_tab_build_bg = tab_bg(1, cur).to_string();
         self.out_tab_app_bg = tab_bg(2, cur).to_string();
-        self.out_tab_console_bg = tab_bg(3, cur).to_string();
     }
 
     /// 切换输出面板页签并重投正文。
     fn set_out_tab(&mut self, index: usize) {
         self.out_tab = index;
         self.sync_output();
-    }
-
-    // ===== M22 就地调试：工具条插槽重建 / 控制台输出回流（纯逻辑与 DSL 片段可无头进门禁）=====
-
-    /// 生成调试工具条 DSL 片段（文本**烤入**，不得含字面 `{{`/`}}`——`update_region` 运行期走
-    /// 同一 tokenizer，非法词法会 panic 打死 UI 循环，硬约束同调试视图各区片段）。执行器按钮的
-    /// `●/○` 选中态按 [`runner::executor`] 当前值烤入，切换执行器后重注入即换发。
-    fn debug_bar_fragment() -> String {
-        let exec = runner::executor();
-        let desk = runner::exec_button_text(exec, runner::EXEC_DESKTOP);
-        let droid = runner::exec_button_text(exec, runner::EXEC_ANDROID);
-        format!(
-            "HLayout {{ width: match_parent height: 36px space: 8px padding-left: 6px padding-right: 6px v-align: center background-color: #2d2d31\n\
-            \x20   Button {{ text: \"\" icon: \"assets/image/play.png\" icon-width: 16px icon-height: 16px width: 40px height: 28px background-color: #26262c border-width: 0 border-radius: 6px :hover {{ background-color: #333340 }} @click: \"dbg_run\" }}\n\
-            \x20   Button {{ text: \"\" icon: \"assets/image/stop.png\" icon-width: 16px icon-height: 16px width: 40px height: 28px background-color: #26262c border-width: 0 border-radius: 6px :hover {{ background-color: #333340 }} @click: \"dbg_stop\" }}\n\
-            \x20   Label {{ text: \"执行器\" font-size: 11.5px color: #c8c8d0 width: wrap_content height: wrap_content }}\n\
-            \x20   Button {{ text: \"{}\" @click: \"dbg_exec_desktop\" width: wrap_content height: 28px font-size: 12px color: #c8c8d0 background-color: #26262c border-width: 0 border-radius: 6px padding-left: 10px padding-right: 10px :hover {{ background-color: #333340 }} }}\n\
-            \x20   Button {{ text: \"{}\" @click: \"dbg_exec_android\" width: wrap_content height: 28px font-size: 12px color: #c8c8d0 background-color: #26262c border-width: 0 border-radius: 6px padding-left: 10px padding-right: 10px :hover {{ background-color: #333340 }} }}\n\
-            \x20   Label {{ text: \"调试输出 · ▶ 按所选执行器真实运行\" font-size: 11.5px color: #4aa3ff width: 0 height: wrap_content weight: 1 }}\n\
-            }}\n",
-            desk, droid
-        )
-    }
-
-    /// 把 `dbg_bar_slot` 插槽重建为调试工具条（进入调试态与切换执行器后各调一次换发选中态）。
-    fn render_debug_bar(&mut self) {
-        global_api::get_instance().update_region("dbg_bar_slot", &Self::debug_bar_fragment());
-    }
-
-    /// 进入「就地调试」：输出面板锁到调试控制台、显现调试工具条；已有真实会话（桌面进程 /
-    /// 流水线在跑）则重附加继续回显，不重复启动（与常驻条切出再切入的续接语义同调试页旧口径）。
-    fn enter_debug(&mut self) {
-        self.debug_mode = true;
-        self.dbg_real_kind = if runner::desktop_running() {
-            1
-        } else if pipeline::is_running() {
-            2
-        } else {
-            0
-        };
-        self.dbg_tail.clear();
-        self.set_out_tab(3);
-        self.render_debug_bar();
-        self.status_mode = "调试".to_string();
-        self.status_label = match self.dbg_real_kind {
-            1 => "🖥 调试 · 桌面进程运行中（重进已重附加）".to_string(),
-            2 => "📱 调试 · 流水线运行中（重进已重附加）".to_string(),
-            _ => "调试就绪 · 点工具条 ▶ 按所选执行器运行实际代码".to_string(),
-        };
-    }
-
-    /// 向「调试控制台」页签正文追加一段（保最近 300 行；种子模拟文首次被真实输出顶掉）。
-    /// 仅当前停在调试控制台页才投影到面板，与其它页签「切回即可见」口径一致。
-    fn append_console(&mut self, text: &str) {
-        if text.trim().is_empty() {
-            return;
-        }
-        if self.out_console.trim().is_empty() || self.out_console.trim() == OUT_CONSOLE_SEED.trim() {
-            self.out_console = text.to_string();
-        } else {
-            let mut lines: Vec<&str> = self.out_console.lines().collect();
-            lines.extend(text.lines());
-            let start = lines.len().saturating_sub(300);
-            self.out_console = lines[start..].join("\n");
-        }
-        if self.out_tab == 3 {
-            self.sync_output();
-        }
-    }
-
-    /// 帧 tick 的调试分流：桌面真会话取 `runner` 增量行入控制台、进程退出即收尾回 Idle；
-    /// Android 真会话按 `render_tail`（不推进节流位，不与「编译输出」的 `snapshot_tail` 互噬）
-    /// 变化整体换发控制台正文，流水线停即收尾。
-    fn tick_debug_output(&mut self) {
-        if self.dbg_real_kind == 1 {
-            if let Some(lines) = runner::take_new_lines() {
-                for l in lines {
-                    self.append_console(&l);
-                }
-            }
-            if !runner::desktop_running() {
-                // 收尾前把退出行（`◼ 进程退出…`）一并取干，避免末条日志丢失。
-                if let Some(lines) = runner::take_new_lines() {
-                    for l in lines {
-                        self.append_console(&l);
-                    }
-                }
-                self.dbg_real_kind = 0;
-                self.status_label = "⏹ 真实会话已结束（进程退出）· 点 ▶ 再次运行".to_string();
-                global_api::notification("调试", "桌面进程已退出，真实会话结束", MessageType::Info, 2400);
-            }
-            return;
-        }
-        if self.dbg_real_kind == 2 {
-            let tail = pipeline::render_tail();
-            if tail != self.dbg_tail {
-                self.dbg_tail = tail;
-                if !self.dbg_tail.is_empty() {
-                    self.out_console = self.dbg_tail.clone();
-                    if self.out_tab == 3 {
-                        self.sync_output();
-                    }
-                }
-            }
-            if !pipeline::is_running() {
-                self.dbg_real_kind = 0;
-                self.status_label = format!("📱 流水线收尾：{}", pipeline::message());
-            }
-        }
     }
 
     /// 当前毫秒时间戳（双击判定用；获取失败返 0，只会退化为“永不成双”）。
@@ -1442,6 +1310,10 @@ impl WorkbenchView {
     }
 
     /// 扫描工程目录并刷新侧栏项目树（`project_root_input` 为空则用当前工作目录）。
+    ///
+    /// C4：磁盘遍历已移出 UI 线程——本函数只解析有效根、置「扫描中…」态并**提交后台扫描**，
+    /// 立即返回（不再阻塞事件循环）。真正的树数据由 [`on_frame_tick`] 经
+    /// [`project::take_scan_result`] 取回后调 [`apply_scanned_tree`] 回填。
     fn do_open_project(&mut self) {
         let root = if self.project_root_input.trim().is_empty() {
             std::env::current_dir()
@@ -1450,7 +1322,18 @@ impl WorkbenchView {
         } else {
             self.project_root_input.trim().to_string()
         };
-        let nodes = project::scan_dir(std::path::Path::new(&root), 0);
+        // 记录当前工程根：供从 ②设计/③向导 原地导航回本工作台时恢复项目树。
+        project::set_current_project_root(&root);
+        // 提交后台扫描（零阻塞）；结果按代次回投给帧 tick。
+        project::submit_project_scan(&root);
+        self.status_label = format!("正在扫描工程：{} …", root);
+        self.switch_mode(1, "编辑器", "项目");
+    }
+
+    /// 把后台扫描取回的项目树回填侧栏（由 [`on_frame_tick`] 在结果就绪那一帧调用）。
+    /// 参数 `nodes` 为 [`project::scan_dir`] 的产物；根路径经 [`project::scanned_root`] 同代次取回。
+    fn apply_scanned_tree(&mut self, nodes: Vec<ProjectNode>) {
+        let root = project::scanned_root();
         let n = nodes.len();
         self.project_tree = nodes;
         self.side_hint = format!(
@@ -1459,9 +1342,6 @@ impl WorkbenchView {
         );
         self.status_label = format!("已打开工程：{}", root);
         self.push_output(&format!("扫描工程目录 {} → {} 个顶层条目", root, n));
-        // 记录当前工程根：供从 ②设计/③向导/④调试 原地导航回本工作台时恢复项目树。
-        project::set_current_project_root(&root);
-        self.switch_mode(1, "编辑器", "项目");
     }
 
     /// 重建大纲派生态：从当前文档文本即时构建 CST 画布 → 展平「大纲」+ 刷新选中属性描述。
@@ -1510,7 +1390,17 @@ impl WorkbenchView {
         if path.is_empty() || !path.to_lowercase().ends_with(".ui") {
             return;
         }
+        // HYGUI_PERF 门控：引用图同样在主线程全量读盘（与 scan_dir 同族卡顿候选）。
+        let t_graph = huiyu_gui::core::common::perf::enabled()
+            .then(std::time::Instant::now);
         let graph = project::include_graph_for(self.project_root_input.trim());
+        if let Some(t_graph) = t_graph {
+            huiyu_gui::core::common::perf::mark(
+                "designer.include_graph",
+                t_graph.elapsed().as_micros(),
+                &format!("root={}", self.project_root_input.trim()),
+            );
+        }
         let norm = project::norm_path_sep(path);
         let incoming = graph.incoming(&norm);
         let outgoing = graph.outgoing(&norm);
@@ -1790,13 +1680,12 @@ impl WorkbenchView {
         self.side_title = "工程".to_string();
         self.side_hint = "尚未打开工程。\n「文件 › 打开工程」选择一个 Rust 工作区目录后，此处显示项目树。".to_string();
         self.editor_hint = "代码编辑器即将上线（Phase 2 新增 Code 组件：语法高亮 + 行号 + 等宽，支持 .rs/.ui/.toml）。\n当前为占位页。".to_string();
-        // 输出面板四页签（对齐原型 outTabs）：默认停在「问题」页（与原型一致），
-        // 「编译输出」为真实累加区，其余三页为模拟数据；流水线启动时自动切到编译输出。
+        // 输出面板三页签（对齐原型 outTabs）：默认停在「问题」页（与原型一致），
+        // 「编译输出」为真实累加区，其余两页为模拟数据；流水线启动时自动切到编译输出。
         self.out_tab = 0;
         self.out_build = OUT_IDLE.to_string();
         self.out_issues = OUT_ISSUES_SEED.to_string();
         self.out_app = OUT_APP_SEED.to_string();
-        self.out_console = OUT_CONSOLE_SEED.to_string();
         self.last_click_path = String::new();
         self.last_click_ms = 0;
         self.context_tab_index = usize::MAX;
@@ -1836,14 +1725,9 @@ impl WorkbenchView {
             self.project_root_input = root;
             self.do_open_project();
         } else if let Some(root) = project::get_current_project_root() {
-            // 从 ②设计/③向导/④调试 原地导航回工作台：视图重建，据当前工程根重新扫描恢复项目树。
+            // 从 ②设计/③向导 原地导航回工作台：视图重建，据当前工程根重新扫描恢复项目树。
             self.project_root_input = root;
             self.do_open_project();
-        }
-        // M22 就地调试：常驻条「调试」带 pending_debug 信号切来时，不开 `ui/debug` 独立页，
-        // 重建完成后直接在本视图进入调试态（锁调试控制台页签 + 显现调试工具条插槽）。
-        if project::take_pending_debug() {
-            self.enter_debug();
         }
     }
 
@@ -1855,6 +1739,10 @@ impl WorkbenchView {
     async fn on_frame_tick(&mut self) {
         if device::take_devices_dirty() {
             self.refresh_devices_text();
+        }
+        // C4：取回后台项目树扫描结果（代次就绪那一帧一次性拿），回填侧栏并刷新提示。
+        if let Some(nodes) = project::take_scan_result() {
+            self.apply_scanned_tree(nodes);
         }
         if let Some(text) = logcat::snapshot(parse_level(&self.level), &self.keyword) {
             self.log_text = text;
@@ -1917,11 +1805,6 @@ impl WorkbenchView {
             } else {
                 "未采集".to_string()
             };
-        }
-        // M22 就地调试：真实会话输出回流「调试控制台」（桌面 cargo 增量行 / Android 流水线日志尾），
-        // 进程或流水线收尾即回空闲（▶ 可直接再次启动，无需其它复位动作）。
-        if self.debug_mode && self.dbg_real_kind > 0 {
-            self.tick_debug_output();
         }
     }
 
@@ -2176,129 +2059,6 @@ impl WorkbenchView {
     async fn mode_wizard(&mut self) {
         global_api::get_instance().navigate_to_view_in_place("ui/wizard");
     }
-    /// 活动栏/菜单/命令面板「调试」：M22 起**不再开独立页 `ui/debug`**，就地进入调试态——
-    /// 输出面板切到「调试控制台」并显现「▶运行 / ■停止 / 执行器」调试工具条。
-    #[callback]
-    async fn mode_debug(&mut self) {
-        self.enter_debug();
-    }
-
-    // ===== M22 就地调试工具条动作（`dbg_bar_slot` 重建片段的 @click 经宏分发表落回本视图）=====
-
-    /// ▶ 运行：按所选执行器**真实启动**（桌面=cargo run 本机进程 / Android=adb 流水线打包→
-    /// 安装→启动），输出回流「调试控制台」；已在跑则拒绝重复启动（与旧调试页同口径）。
-    #[callback]
-    async fn dbg_run(&mut self) {
-        if runner::desktop_running() {
-            global_api::notification("调试", "桌面进程已在运行，请先 ■ 停止", MessageType::Warning, 2000);
-            return;
-        }
-        if pipeline::is_running() {
-            global_api::notification("调试", "流水线已在运行，请先 ■ 停止", MessageType::Warning, 2000);
-            return;
-        }
-        self.debug_mode = true;
-        self.set_out_tab(3);
-        if runner::executor() == runner::EXEC_ANDROID {
-            let Some(adb) = device::adb_path() else {
-                self.append_console("✗ 未启动：未找到 adb，无法打包/安装");
-                self.status_label = "未找到 adb，无法打包/安装".to_string();
-                global_api::notification("调试", "未找到 adb（装 Android Platform-Tools 或在设备页手填路径）", MessageType::Error, 3000);
-                return;
-            };
-            let Some(dev) = device::selected_device() else {
-                self.append_console("✗ 未启动：无在线设备/模拟器");
-                self.status_label = "未找到在线设备/模拟器（可先启动 AVD；设备每 2s 自动刷新）".to_string();
-                global_api::notification("调试", "未找到在线设备，请先连接/选中设备", MessageType::Error, 3000);
-                return;
-            };
-            let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-            if pipeline::start(
-                pipeline::Mode::Full,
-                adb,
-                dev.serial.clone(),
-                runner::crate_name(),
-                runner::app_id(),
-                runner::orientation(),
-                root,
-            ) {
-                self.dbg_real_kind = 2;
-                self.dbg_tail.clear();
-                self.append_console(&format!("▶ 真实运行（Android）：打包→安装→启动 → {}", dev.display_name()));
-                self.status_label = format!("📱 流水线启动：→ {}", dev.display_name());
-                global_api::notification("调试", &format!("流水线已启动 → {}", dev.display_name()), MessageType::Success, 2400);
-            }
-            return;
-        }
-        let krate = runner::crate_name();
-        match runner::start_desktop(&krate) {
-            Ok(()) => {
-                self.dbg_real_kind = 1;
-                self.append_console(&format!("▶ 真实运行（桌面）：cargo run -p {krate}"));
-                self.status_label = format!("🖥 真实运行中 · cargo run -p {krate}");
-                global_api::notification("调试", &format!("已真实启动：cargo run -p {krate}"), MessageType::Success, 2400);
-            }
-            Err(e) => {
-                self.append_console(&format!("✗ 真实运行启动失败：{e}"));
-                self.status_label = format!("启动失败：{e}");
-                global_api::notification("调试", &format!("真实运行启动失败：{e}"), MessageType::Error, 3000);
-            }
-        }
-    }
-
-    /// ■ 停止：真杀桌面进程树 / 取消流水线（收尾与末行日志由帧 tick 收敛）；空闲只回显。
-    /// 菜单「停止调试 (Shift+F5)」、工具条 ■ 与命令面板 stop 调试入口共用本回调。
-    #[callback]
-    async fn dbg_stop(&mut self) {
-        if self.dbg_real_kind == 1 {
-            if runner::stop_desktop() {
-                self.append_console("⏹ 已请求终止（杀进程树，含 cargo 拉起的子进程）");
-            } else {
-                self.append_console("⏹ 终止请求失败（进程可能已自行退出）");
-            }
-            self.status_label = "⏹ 正在停止真实会话…".to_string();
-            global_api::notification("调试", "已请求终止桌面进程", MessageType::Warning, 2200);
-            return;
-        }
-        if self.dbg_real_kind == 2 {
-            if pipeline::is_running() {
-                pipeline::cancel();
-                self.append_console("⏹ 已请求停止流水线（下个输出/步边界收尾）");
-                self.status_label = "⏹ 正在停止流水线…".to_string();
-                global_api::notification("调试", "已请求停止流水线（下个边界收尾）", MessageType::Warning, 2400);
-            }
-            return;
-        }
-        self.status_label = "当前无运行中的调试会话".to_string();
-    }
-
-    /// 执行器「桌面」：空闲态切换并进程级记忆（[`runner`] 单源，与设计器/设备页配置同源）。
-    #[callback]
-    async fn dbg_exec_desktop(&mut self) {
-        self.pick_dbg_executor(runner::EXEC_DESKTOP).await;
-    }
-    /// 执行器「Android 设备」：同上。
-    #[callback]
-    async fn dbg_exec_android(&mut self) {
-        self.pick_dbg_executor(runner::EXEC_ANDROID).await;
-    }
-
-    /// 切执行器共用体：真实会话在跑时禁止（防「点了半天没反应」误判）；空闲即时换发——
-    /// 重注入工具条片段烤入新的 `●/○` 选中态并回显日志。
-    async fn pick_dbg_executor(&mut self, which: usize) {
-        if self.dbg_real_kind > 0 {
-            global_api::notification("调试", "真实会话运行中，切执行器请先 ■ 停止", MessageType::Warning, 2200);
-            return;
-        }
-        if which == runner::executor() {
-            return;
-        }
-        runner::set_executor(which);
-        self.render_debug_bar();
-        self.append_console(&format!("执行器已切换：{}", runner::executor_label(which)));
-        self.status_label = format!("执行器：{}", runner::executor_label(which));
-    }
-
     // ===== IDE 外壳（Phase 5）：欢迎页 —— 最近项目 / 快速入口 =====
 
     /// 最近项目点击：按 index 取目录路径，设为工程根并扫描打开（切到编辑器模式）。
@@ -2561,12 +2321,6 @@ impl WorkbenchView {
     async fn out_tab_app(&mut self) {
         self.set_out_tab(2);
     }
-    /// 页签「调试控制台」：rust-gdb 命令回显（数据模拟）。
-    #[callback]
-    async fn out_tab_console(&mut self) {
-        self.set_out_tab(3);
-    }
-
     /// M15·C2 项目树文件行拖到编辑区容器 Tab 的打开 + **四缘分屏**：`project_tree` 声明 `draggable`、
     /// `editor_tabs` 声明 `drop-target` + `@drop` 即得——源（Tree）≠ 落点（Tab）→ 框架不自动接管，
     /// `Drop` 路由到落点并携被拖行的原结构体快照（[`ProjectNode`]，`id` 即绝对路径）与 `value="x,y"` 落点坐标。
@@ -3011,7 +2765,6 @@ impl WorkbenchView {
         match id {
             "mode_editor" => self.mode_editor().await,
             "mode_designer" => self.mode_designer().await,
-            "mode_debug" => self.mode_debug().await,
             "mode_wizard" => self.mode_wizard().await,
             "go_home" => self.go_home().await,
             "file_open_project" => self.on_menu_open().await,
@@ -3094,24 +2847,11 @@ mod tests {
         assert_eq!(tab_bg(0, 4), OUT_BG_OFF);
     }
 
-    /// 页签种子内容必须与原型 `#outLog` 各页映射行数一致（诊断 5 / 运行 3 / 调试 4）。
+    /// 页签种子内容必须与原型 `#outLog` 各页映射行数一致（诊断 5 / 运行 3）。
     #[test]
     fn out_tab_seeds_have_expected_lines() {
         assert_eq!(OUT_ISSUES_SEED.lines().count(), 5);
         assert_eq!(OUT_APP_SEED.lines().count(), 3);
-        assert_eq!(OUT_CONSOLE_SEED.lines().count(), 4);
-    }
-
-    /// M22 就地调试门禁：调试工具条重建片段走运行期 `update_region → parse_layout` 同一条
-    /// 解析路径——字面 `{{`/`}}` 会被词法器读成插值 token 并 panic 打死 UI 循环（同调试视图
-    /// 区域片段的卡死回归），故双查：① 不含字面双花括号；② 真解析器能解出非空组件树。
-    #[test]
-    fn debug_bar_fragment_is_parseable_dsl() {
-        let frag = WorkbenchView::debug_bar_fragment();
-        assert!(!frag.contains("{{"), "调试工具条片段含字面 {{{{");
-        assert!(!frag.contains("}}"), "调试工具条片段含字面 }}}}");
-        let tree = huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout(&frag);
-        assert!(!tree.is_empty(), "调试工具条片段解析失败");
     }
 
     /// M21·E2 门禁：按时间合批的撤销环入栈，且 undo/redo 逐级回退/前进往返一致。

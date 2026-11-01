@@ -627,7 +627,7 @@ O(N×按钮数) 样板，收敛为「框架渲染 1~N 个 RailView + 内建 `:ac
 - `struct PersistentLayer { view_id, ui_name, anchor }`：已构建常驻层的运行时状态（M18·E1 起 `dock` 字段升级为 `anchor`）。
 - 两个进程级 `static`（M18·D1 由单槽 `Option` 改为 **`Vec` 多槽**）：`PERSISTENT_SPEC: Vec<(String, LayerAnchor)>`（configure 登记的规格，此刻尚无窗口尺寸）与 `PERSISTENT: Vec<PersistentLayer>`（首次有真实尺寸后写入的已构建层）。登记顺序即构建顺序；同名 `ui_name` 去重。
 - `NAV_GROUP = "nav"`：rail 各按钮统一所属的互斥选组名。
-- `rail_active_key(ui_name)`：内容视图 `ui_name` → rail 上应 active 的按钮 `active-value` 的**集中映射**（单一映射源，内容视图无需感知高亮）。
+- `rail_active_key(ui_name)`：内容视图 `ui_name` → rail 上应 active 的按钮 `active-value` 的**查表映射**（单一读取源，内容视图无需感知高亮）。映射本身**不内置于框架**——由应用装配期经 `global_api::register_rail_active_key(ui_name, key)` 登记（存于 `RAIL_ACTIVE_KEYS` 表，同名去重；`clear_persistent_layers` 时随规格表一同清空）。
 - `content_area(&[LayerAnchor], win_w, win_h) -> (dx, dy, avail_w, avail_h)`：**多边/角落合成内缩**核心（详见「布局」节）。
 - `resolved_rect(&LayerAnchor, &[LayerAnchor], win_w, win_h) -> (x, y, w, h)`：某锚在**多锚并存**下的实际矩形（保证各 rail 互不相交）；`resolved_rail_rect(&Dock, &[Dock], ..)` 为四边条带兼容别名，内部转 `resolved_rect`。
 - `inset_layouts_multi(&mut layouts, (dx, dy))` / `place_rail_layouts_at(&mut layouts, rx, ry)`：内容层平移让位 / 常驻层落位到指定原点（递归子节点）。
@@ -642,6 +642,7 @@ configure 阶段（可多次登记多例）：
         LayerAnchor::Corner { corner: Corner::BottomRight, w: 160.0, h: 28.0 }) // 角落停靠
     global_api::set_persistent_layer_overlay("ui/banner",
         0., 0., f32::INFINITY, 32., LayerPass::Blocking)     // 覆盖式全宽半透明顶条（M18·F1/F3）
+    global_api::register_rail_active_key("ui/home", "welcome") // 内容视图→rail 高亮项映射（应用登记）
         │
         ▼  首次进入「有真实窗口尺寸」的 首帧渲染 / NavigateToView / handle_window_resize 公共入口
 ensure_persistent_layer(win_w, win_h)   // 幂等：尺寸为 0 早退；遍历全部规格，逐条按 ui_name 判重构建
@@ -745,7 +746,7 @@ VLayout {
 
 RailView（`huiyu-gui-designer/src/view/rail.rs`）是**全仓唯一**持有这 5 个 `nav_*` 回调之处，各回调仅
 `navigate_to_view_in_place("ui/xxx")`；当前项高亮无需任何模型字段，由框架 `sync_persistent_active` 依
-`rail_active_key` 映射自动点亮。
+应用登记的 `rail_active_key` 映射表自动点亮。
 
 > rail 内部**主轴朝向需匹配停靠方位**：`Left/Right` 竖条带用 `VLayout` + `height: match_parent`；
 > `Top/Bottom` 横条带用 `HLayout` + `width: match_parent`；`Corner` 角落块是其 `w × h` 矩形内的任意小布局。
@@ -770,6 +771,9 @@ fn configure(_app: &mut Application) {
     set_theme_by_type(ThemeType::DarkGray);
     // 常驻导航层（Rail）：左侧 48px Activity Bar；首次有真实窗口尺寸时框架惰性构建 ui/rail。
     global_api::set_persistent_layer("ui/rail", global_api::Dock::Left(48.0));
+    // rail 高亮映射（应用业务约定，框架不内置具体视图名）：导航到内容视图时点亮对应按钮。
+    global_api::register_rail_active_key("ui/welcome", "welcome");
+    global_api::register_rail_active_key("ui/main", "edit");
 }
 ```
 
@@ -828,6 +832,7 @@ fn configure(_app: &mut Application) {
 | `global_api::set_persistent_layer(ui_name, dock)` | `common/global_api.rs` | 登记四边条带常驻层规格；**可多次调用登记多例**（同名去重） |
 | `global_api::set_persistent_layer_anchor(ui_name, anchor)` | 同上 | 登记任意停靠锚（四边 `Edge` / 角落 `Corner` / 覆盖 `Overlay`）的常驻层规格（M18·E1/F1） |
 | `global_api::set_persistent_layer_overlay(ui_name, x, y, w, h, pass)` | 同上 | 登记覆盖式常驻层（M18·F1/F3）：`w/h` 传 `f32::INFINITY` = 沿该轴拉伸到窗口边 |
+| `global_api::register_rail_active_key(ui_name, key)` | 同上 | 登记「内容视图 → rail 高亮项」映射（应用业务约定，框架不内置具体视图名；同名去重） |
 | `global_api::Dock::Left(w)`（`pub use persistent_layer::Dock`） | 同上 | 四边停靠方位与条带厚度 |
 | `global_api::LayerAnchor` / `Corner` / `LayerPass`（`pub use`） | 同上 | 停靠锚（`Edge`/`Corner`/`Overlay`）、角落方位与覆盖层命中粒度枚举 |
 | `WidgetFactory::ensure_persistent_layer / sync_persistent_active / render_persistent_tree_sync / is_persistent / clear_persistent_layers` | `ui/widget_factory.rs` | 框架内部各站点调用（应用侧一般无需直接调） |
@@ -841,7 +846,7 @@ fn configure(_app: &mut Application) {
 - **rail 内部布局＝任意组件树，但朝向需匹配停靠方位**：`Left/Right` 竖条用 `VLayout` + `height: match_parent`，`Top/Bottom` 横条用 `HLayout` + `width: match_parent`，`Corner`/`Overlay` 为其 `w × h` 矩形内任意小布局；否则内容在窄条内排布观感不符。designer 当前仅用 `Left`（overlay 通道已就绪，尚无活样板接线）。
 - **多例高亮各自独立 ✓**（M18·D3）：`sync_persistent_active` 经 `has_active_key` 成员守卫，仅对拥有该 `active-value` 的 rail 施加，导航一条 rail 不清空其它 rail 的高亮。
 - **内容层布局＝完全任意**：主内容视图照常书写任何 `.ui`，框架自动以 `content_area` 合成可用区缩减并 `inset_layouts_multi` 平移让位，无需内容侧感知。
-- 内容视图**不再** `Include` 导航片段，也**无需**任何 `nav_bg_*` 字段；`rail_active_key` 是 `ui_name → 高亮 key` 的唯一映射源，**新增根视图时在此加一行即可**。
+- 内容视图**不再** `Include` 导航片段，也**无需**任何 `nav_bg_*` 字段；`rail_active_key` 是 `ui_name → 高亮 key` 的唯一读取源，映射由应用经 `register_rail_active_key` 登记，**新增根视图时在应用 `configure` 里加一行登记即可**（框架不感知具体视图名）。
 
 > 源码锚点：核心状态 / 几何（`content_area` / `resolved_rect`）见 `huiyu-gui-core/src/ui/persistent_layer.rs`；
 > 构建 / 同步 / 叠加 / 守卫见 `huiyu-gui-core/src/ui/widget_factory.rs` 的 `ensure_persistent_layer` /

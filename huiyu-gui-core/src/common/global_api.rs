@@ -134,6 +134,19 @@ pub fn set_persistent_layer_overlay(ui_name: &str, x: f32, y: f32, w: f32, h: f3
     WidgetFactory::set_persistent_layer_anchor(ui_name, LayerAnchor::overlay_pass(x, y, w, h, pass))
 }
 
+/// 登记一条「内容视图 → 常驻层高亮项」映射（configure 阶段调用，同名 `ui_name` 去重）。
+///
+/// rail 上按钮统一挂 `active-group: "nav"` 并以 `active-value` 作项 key；导航到某内容视图时，
+/// 框架经 `sync_persistent_active` 查本表点亮对应按钮。视图与按钮的对应关系属**应用业务约定**，
+/// 由应用自行登记，框架不再内置任何具体视图名映射。示例：
+/// ```ignore
+/// global_api::register_rail_active_key("ui/welcome", "welcome");
+/// global_api::register_rail_active_key("ui/settings", "tools");
+/// ```
+pub fn register_rail_active_key(ui_name: &str, key: &'static str) {
+    crate::ui::persistent_layer::register_rail_active_key(ui_name, key)
+}
+
 
 // ==================== 视图注册表查询 ====================
 
