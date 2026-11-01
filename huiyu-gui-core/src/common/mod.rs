@@ -19,3 +19,5 @@ pub mod global_api;
 /// 后台任务 → 帧 tick 回投原语：起线程跑阻塞活儿、结果入 FIFO 队列、UI 逐帧取回，
 /// 收敛应用层反复手写的「thread::spawn + static Mutex + 原子脏标记 + tick 取回」样板。
 pub mod task;
+/// 性能诊断插桩：`HYGUI_PERF` 环境变量门控的单行耗时日志（见模块头用法约定）。
+pub mod perf;

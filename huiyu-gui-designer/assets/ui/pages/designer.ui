@@ -55,11 +55,11 @@ HLayout {
                 Tooltip { width: 32px height: 26px text: {{redo_text}} direction: bottom delay: 0 }
             }
             FrameLayout { width: 32px height: 26px
-                Button { text: "" icon: "assets/image/grid.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{grid_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "toggle_grid" }
+                Button { text: "" icon: "assets/image/24gl-grid.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{grid_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "toggle_grid" }
                 Tooltip { width: 32px height: 26px text: {{grid_text}} direction: bottom delay: 0 }
             }
             FrameLayout { width: 32px height: 26px
-                Button { text: "" icon: "assets/image/align.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{guide_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "toggle_guide" }
+                Button { text: "" icon: "assets/image/settings.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: {{guide_bg}} border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "toggle_guide" }
                 Tooltip { width: 32px height: 26px text: {{guide_text}} direction: bottom delay: 0 }
             }
             FrameLayout { width: 32px height: 26px
@@ -72,11 +72,11 @@ HLayout {
                 Tooltip { width: 32px height: 26px text: "放大" direction: bottom delay: 0 }
             }
             FrameLayout { width: 32px height: 26px
-                Button { text: "" icon: "assets/image/setting.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "open_page_settings" }
+                Button { text: "" icon: "assets/image/hammer-2.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "open_page_settings" }
                 Tooltip { width: 32px height: 26px text: "页面设置" direction: bottom delay: 0 }
             }
             FrameLayout { width: 32px height: 26px
-                Button { text: "" icon: "assets/image/signal.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "open_signals" }
+                Button { text: "" icon: "assets/image/signal-1.png" icon-width: 18px icon-height: 18px width: 32px height: 26px background-color: #1e1e1e border: 1px solid #33333a border-radius: 5px :hover { background-color: #333a44 } @click: "open_signals" }
                 Tooltip { width: 32px height: 26px text: "信号与槽" direction: bottom delay: 0 }
             }
             Label { text: {{page_size_text}} font-size: 11.5px color: #8a8a95 width: 0 height: wrap_content weight: 1 }

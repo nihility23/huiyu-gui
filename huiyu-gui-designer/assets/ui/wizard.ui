@@ -46,7 +46,6 @@ Window {
                     MenuItem { label: "欢迎页" @click: "nav_welcome" }
                     MenuItem { label: "主编辑工作区" @click: "nav_edit" }
                     MenuItem { label: "设计模式" @click: "nav_designer" }
-                    MenuItem { label: "调试模式" @click: "nav_debug" }
                 }
             }
             Button { text: "返回首页" width: 88px height: 24px font-size: 12px color: #8b93a3 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "go_home" }

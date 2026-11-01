@@ -4086,7 +4086,7 @@ impl ScrollView {
                         any_released = true;
                     } else if splitter.is_inner_bar_dragging() {
                         // S4 嵌套条抬起：内层复位拖拽态并以子件 id 冒泡 @change（与拖拽期 @input 对称）
-                        splitter.handle_content_mouse_release();
+                        splitter.handle_content_mouse_release(mx, my);
                         self.pending_events.borrow_mut().extend(splitter.take_pending_events());
                         self.mark_child_dirty(widget_ptr);
                         any_released = true;

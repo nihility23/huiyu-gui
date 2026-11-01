@@ -578,10 +578,6 @@ impl WizardView {
     }
     #[callback]
     async fn nav_wizard(&mut self) {}
-    #[callback]
-    async fn nav_debug(&mut self) {
-        global_api::get_instance().navigate_to_view_in_place("ui/debug");
-    }
 }
 
 // ==================== 无头单测（纯函数） ====================

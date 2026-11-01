@@ -348,6 +348,10 @@ pub struct Code {
     pub sel_end: Option<(usize, usize)>,
     /// 是否正在进行原生「按下拖动扩展选区」（供注册表移动/抬起链判定）。
     pub is_dragging: bool,
+    /// 是否正在拖拽纵向滚动条滑块（供注册表/宿主移动/抬起链判定；与 `is_dragging` 互斥）。
+    pub is_scrollbar_dragging: bool,
+    /// 起拖时鼠标 y 与滑块顶部的偏移（拖拽 1:1 直接落位用）。
+    pub scrollbar_drag_offset: f32,
     /// 选区高亮底色。
     pub selection_color: Color,
     /// M15·B4 残余：渲染期缓存的等宽几何三标量 `(单字符宽, 内容区绝对 x, 有效行高)`。
@@ -397,6 +401,8 @@ impl Code {
             sel_start: None,
             sel_end: None,
             is_dragging: false,
+            is_scrollbar_dragging: false,
+            scrollbar_drag_offset: 0.0,
             selection_color: Color::rgb(38, 79, 120),
             dnd_geom: RefCell::new(None),
             token_cache: RefCell::new(HashMap::new()),
@@ -487,6 +493,60 @@ impl Code {
     /// 滚动一帧（delta 语义：正值=向下）。供中心滚轮派发调用。
     pub fn scroll_by(&mut self, delta: f32) {
         self.scroll_y = (self.scroll_y + delta).clamp(0.0, self.max_scroll());
+    }
+
+    // ===== 纵向滚动条拖拽（与 TextArea/RichEditor 同族的按下-拖动-抬起链） =====
+
+    /// 滚动条几何 `(track_x, track_w, track_top, track_h, thumb_h, thumb_y)`；
+    /// 内容未溢出（无滚动条）时返回 `None`。与 `render` 末尾的滑块绘制段严格同口径
+    /// （bar_w=8、滑块最低高 24、按 `scroll_y/max_scroll` 比例落位）。
+    fn scrollbar_geom(&self) -> Option<(f32, f32, f32, f32, f32, f32)> {
+        let ch = self.content_height();
+        if ch <= self.height || self.height <= 0.0 {
+            return None;
+        }
+        let track_h = self.height;
+        let thumb_h = (self.height / ch * track_h).max(24.0);
+        let max_s = self.max_scroll();
+        let t = if max_s > 0.0 { self.scroll_y / max_s } else { 0.0 };
+        let thumb_y = self.y + (track_h - thumb_h) * t;
+        let bar_w = 8.0;
+        Some((self.x + self.width - bar_w - 1.0, bar_w, self.y, track_h, thumb_h, thumb_y))
+    }
+
+    /// 按下点是否命中滚动条滑块（x 向 ±3px 容差、y 向滑块段，与 RichEditor 同法）。
+    /// 几何只用组件自身字段，无需 render 上下文——Tab/Splitter 页内桥（无 render）同样可用。
+    pub fn scrollbar_thumb_hit(&self, x: f32, y: f32) -> bool {
+        if let Some((sx, sw, _, _, th, ty)) = self.scrollbar_geom() {
+            x >= sx - 3.0 && x <= sx + sw + 3.0 && y >= ty && y <= ty + th
+        } else {
+            false
+        }
+    }
+
+    /// 起拖滚动条滑块：记录按下点与滑块顶部的偏移（1:1 直接落位，Code 无滚动动画）。
+    pub fn begin_scrollbar_drag(&mut self, y: f32) {
+        if let Some((_, _, _, _, _, ty)) = self.scrollbar_geom() {
+            self.is_scrollbar_dragging = true;
+            self.scrollbar_drag_offset = y - ty;
+        }
+    }
+
+    /// 拖拽续传：把鼠标 y 按滑块在轨道上的比例映射为 `scroll_y`（1:1 直接落位）。
+    pub fn scroll_from_drag(&mut self, y: f32) {
+        if let Some((_, _, track_top, track_h, thumb_h, _)) = self.scrollbar_geom() {
+            let max_scroll = self.max_scroll();
+            let denom = (track_h - thumb_h).max(1.0);
+            let ratio = ((y - track_top - self.scrollbar_drag_offset) / denom).clamp(0.0, 1.0);
+            self.scroll_y = ratio * max_scroll;
+        }
+    }
+
+    /// 结束滚动条拖拽；返回是否确有进行中的拖拽需收尾（调用方据此标脏/清拖拽目标）。
+    pub fn end_scrollbar_drag(&mut self) -> bool {
+        let was = self.is_scrollbar_dragging;
+        self.is_scrollbar_dragging = false;
+        was
     }
 
     // ===== Phase 3：编辑能力（光标 / 增删改），仅在 `!readonly` 且聚焦时生效 =====

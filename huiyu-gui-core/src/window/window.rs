@@ -53,18 +53,25 @@ impl PresentSurface for SoftbufferSurface {
         // M19·T0 分相计时（upload 侧）：buffer_mut（取回后备缓冲，mac 上含 softbuffer
         // 内部整幅分配/拷贝的摊销）与 submit（present_with_damage/present，mac cg 后端
         // 实测忽略脏区整幅上传）分开计。render_to_buffer 自身的 raster/copy 两相在其内部计。
+        // HYGUI_PERF 门控：把 present 拆成 buffer_mut / raster_copy / submit 三段落 INFO，
+        // 定位单次交互帧 ~30ms 究竟卡在「取缓冲等待」「CPU 光栅+像素重排」还是「OS 上传提交」——
+        // 三者只有 raster_copy 随 render_scale 降低而 shrink，据此决定 C3 降载手段是否对症。
+        let perf_on = crate::common::perf::enabled();
         let wait_start = Instant::now();
         let mut buffer = self.surface.buffer_mut().unwrap();
-        let wait_us = wait_start.elapsed().as_micros() as f64;
+        let t_bm = Instant::now();
+        let wait_us = (t_bm - wait_start).as_micros() as f64;
         // buffer 不含上一帧内容（首帧 / resize / age()!=1）时，无法只更新脏区，
         // 告知渲染层本帧整幅拷贝并全量提交。
         if buffer.age() != 1 {
             render.force_full_damage();
         }
         render.render_to_buffer(buffer.as_mut());
+        let t_rtc = Instant::now();
         let bw = buffer.width().get();
         let bh = buffer.height().get();
         let submit_start = Instant::now();
+
         match render.take_present_damage() {
             // 局部提交：只上传本帧变化的矩形（clamp 到 buffer 边界，丢弃空/越界矩形）。
             Some(rects) => {
@@ -92,12 +99,52 @@ impl PresentSurface for SoftbufferSurface {
                 buffer.present().unwrap();
             }
         }
+        if perf_on {
+            let end = Instant::now();
+            crate::common::perf::mark(
+                "present.surface",
+                (end - wait_start).as_micros(),
+                &format!(
+                    "buffer_mut={}us,raster_copy={}us,submit={}us,buf={}x{}",
+                    (t_bm - wait_start).as_micros(),
+                    (t_rtc - t_bm).as_micros(),
+                    (end - submit_start).as_micros(),
+                    bw,
+                    bh,
+                ),
+            );
+        }
         tracing::debug!(
             "surface cost: buffer_mut {:.3} us, submit {:.3} us, buffer {}x{}",
             wait_us,
             submit_start.elapsed().as_micros() as f64,
             bw, bh
         );
+    }
+}
+
+/// C3「性能档」启动覆盖：环境变量 `HYGUI_RENDER_SCALE` 指定初始渲染分辨率封顶系数
+/// （仅 `(0, 4]` 生效；未设/越界/web(wasm) 无 env 能力时回退入参 `default`）。
+///
+/// 定位：present 的主要耗时经插桩证实落在 `render_to_buffer` 的 raster_copy 段
+/// （实测 `buffer_mut≈0us / raster_copy≈34ms / submit≈2ms @2560×1680`），而该段的 CPU
+/// 光栅像素数随 `render_scale` 二次方 shrink。桌面 handler 建窗时读取本值作为初始
+/// `render_scale`，即可在不改 DSL、不触碰输入坐标口径（仍用真 `scale_factor`）的前提下
+/// 压低重载交互帧的 present 延迟。运行期亦可经 `global_api::set_*_render_scale` 动态切换。
+pub fn startup_render_scale(default: f32) -> f32 {
+    static CACHED: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    let override_val = *CACHED.get_or_init(|| {
+        std::env::var("HYGUI_RENDER_SCALE")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|r| *r > 0.0 && *r <= 4.0)
+    });
+    match override_val {
+        Some(r) => {
+            tracing::info!("HYGUI_RENDER_SCALE={r} 生效（性能档：覆盖 render_scale 初值 {default}）");
+            r
+        }
+        None => default,
     }
 }
 
@@ -394,6 +441,10 @@ impl Window {
             return;
         }
         self.sync_theme_clear_color();
+        // HYGUI_PERF 门控分段计时：prep(resize+clear) / tree(整树重绘) / overlay 合成 / present 提交。
+        // 门关时 t_* 全为 None，除几次分支与 Option 写入外零开销（Instant::now 不被调用）。
+        let perf_on = crate::common::perf::enabled();
+        let t0 = perf_on.then(Instant::now);
         self.resize_surface();
         // 整帧即将重建，旧背景快照随之作废：先清除（与 render_dirty_window 全量分支同语义），
         // 否则后续 overlay 帧 restore_background 会回滚到陈旧画面。
@@ -403,6 +454,7 @@ impl Window {
         let widget_registry = self
             .view_id
             .and_then(|view_id| WidgetFactory::get_widget_registry_sync(view_id));
+        let t1 = perf_on.then(Instant::now);
         if let Some(view_id) = self.view_id {
             if let Some(registry) = &widget_registry {
                 let registry = registry.lock().unwrap();
@@ -412,6 +464,7 @@ impl Window {
             // 内容层之后叠加常驻层（Rail）：其布局已在与内容不相交的左侧条带，天然互不覆盖。
             WidgetFactory::render_persistent_tree_sync(self.render.as_mut());
         }
+        let t2 = perf_on.then(Instant::now);
         // Overlay 合成（与 render_dirty_window 全量分支对齐）：SpeedDial 等常驻浮层的
         // Widget::render 为空实现（浮层范式），其像素仅靠 save_background→render_overlays
         // 合成上屏。此前本函数缺此步，任何 needs_full_redraw 帧（鼠标移入/焦点恢复/
@@ -430,7 +483,24 @@ impl Window {
                 registry.render_notifications(self.render.as_mut());
             }
         }
+        let t3 = perf_on.then(Instant::now);
         self.present();
+        let t4 = perf_on.then(Instant::now);
+        if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4)) = (t0, t1, t2, t3, t4) {
+            crate::common::perf::mark(
+                "window.draw",
+                (t4 - t0).as_micros(),
+                &format!(
+                    "prep={}us,tree={}us,overlay={}us,present={}us,size={}x{}",
+                    (t1 - t0).as_micros(),
+                    (t2 - t1).as_micros(),
+                    (t3 - t2).as_micros(),
+                    (t4 - t3).as_micros(),
+                    size.width,
+                    size.height,
+                ),
+            );
+        }
         // 全量重绘完成（已整幅提交），后续 OS 自发重绘请求走增量脏渲染路径；
         // 同时清除全量上传标志（本次 draw 已覆盖其效果）。
         self.needs_full_redraw = false;

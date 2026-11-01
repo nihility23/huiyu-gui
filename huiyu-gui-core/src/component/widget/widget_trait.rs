@@ -615,6 +615,15 @@ pub type WidgetPtr = Arc<Mutex<Box<dyn Widget>>>;
 pub struct WidgetRegistry {
     widgets: HashMap<u64, WidgetPtr>,
     dirty_widgets: HashSet<u64>,
+    /// `{{}}` 绑定重放去重记忆表：`(widget_id, attr_name) → 上次下发的值字符串`。
+    /// 每次事件回调后 `apply_attr_bindings` 会把全部绑定整体重放一遍（含设计器保活帧 tick
+    /// 每帧一次）。原先仅 Label 的 text 有「值不变不标脏」守卫，其余组件（Button/Icon/…）
+    /// 的任意绑定即使值没变也会 `dirty_widgets.insert` → 脏集合每帧恒非空 → `render_dirty_window`
+    /// 的空短路失效 → 每帧强制 present。本表把「值未变即不标脏」泛化到所有组件所有属性：
+    /// `w.set_attr` 照常调用（幂等、无副作用），只在**值与上次不同**时才登记脏。
+    /// 安全性：整树重建后 `build_widgets_for_view_sync` 无条件 `request_full_render()` 兜底，
+    /// 即便记忆表陈旧也有一帧全屏重绘刷净，不会残留未更新像素。
+    attr_value_memo: HashMap<(u64, String), String>,
     reverse_bindings: HashMap<u64, String>,
     select_just_collapsed: bool,
     /// 标记是否需要全量渲染（如 Tree 从无数据变为有数据时）
@@ -731,6 +740,7 @@ impl WidgetRegistry {
         Self {
             widgets: HashMap::new(),
             dirty_widgets: HashSet::new(),
+            attr_value_memo: HashMap::new(),
             reverse_bindings: HashMap::new(),
             select_just_collapsed: false,
             needs_full_render: false,
@@ -799,6 +809,8 @@ impl WidgetRegistry {
             self.overlay_entries.retain(|e| e.source_id != *id);
             self.overlay_inner_sources.remove(id);
         }
+        // 绑定去重记忆表：随组件销毁剔除，避免残留 (id,attr) 无界增长。
+        self.attr_value_memo.retain(|(wid, _), _| !ids.contains(wid));
         // 组件集合变化，鼠标处理缓存失效
         self.mouse_ids = std::cell::RefCell::new(None);
         // 悬停/拖拽目标若已被销毁，重置状态机，避免残留 id 引用已失效组件
@@ -880,6 +892,7 @@ impl WidgetRegistry {
         self.widgets.clear();
         self.dirty_widgets.clear();
         self.reverse_bindings.clear();
+        self.attr_value_memo.clear();
         self.tickable_ids.clear();
         self.overlay_entries.clear();
         self.mouse_ids = RefCell::new(None);
@@ -971,6 +984,12 @@ impl WidgetRegistry {
         self.dirty_widgets.insert(id);
     }
 
+    /// 清空 `{{}}` 绑定去重记忆表：整树重建后组件实例是全新的，需让重建尾部的绑定重放
+    /// 对每条绑定都「视作首次」下发并标脏，配合本路径末尾的 `request_full_render` 保证像素正确。
+    pub fn clear_binding_memo(&mut self) {
+        self.attr_value_memo.clear();
+    }
+
     /// 设置指定 widget 的属性值（用于 {{}} 绑定），并标记为脏
     pub fn set_widget_attr(&mut self, id: u64, attr_name: &str, value: &str) {
         // M15 A3 运行期双路径：`draggable`/`drop-target` 是注册表级 DnD 能力位（不属组件字段），
@@ -1011,18 +1030,18 @@ impl WidgetRegistry {
                         .downcast_ref::<crate::component::widget::label::Label>()
                         .map(|l| l.text != value)
                         .unwrap_or(false);
-                // Label 绑定值未变 → 不标脏：绑定重放发生在每次事件派发之后，画布拖拽等高频增量帧
-                // 里若把「文本没变的 Label」也登记进脏集合，它会在一帧不变化的情况下被反复叠画到
-                // 上一帧 pixmap 上；其增量自擦除（bg 覆盖宽/prev_bg_w 条带）与抗锯齿边缘只要有一丝
-                // 测量偏差，就会逐帧累积成叠印残影（ecg_status 在 canvas 拖拽后叠印即此路径）。
-                // 文本未变的 Label 像素沿用上一帧即可，无需参与本帧合成；真正变化的组件会各自标脏。
-                let label_text_unchanged = attr_name == "text"
-                    && !text_changed
-                    && w.as_any()
-                        .downcast_ref::<crate::component::widget::label::Label>()
-                        .is_some();
+                // 泛化「值不变不标脏」到所有组件所有属性（详见 attr_value_memo 字段注释）：
+                // 与上次下发的值逐字相同 → 像素沿用上一帧即可，本帧不登记脏，避免绑定重放把
+                // 未变组件塞进脏集合导致 render_dirty_window 空短路失效、每帧强制 present。
+                let memo_key = (id, attr_name.to_string());
+                let attr_unchanged = self
+                    .attr_value_memo
+                    .get(&memo_key)
+                    .map(|prev| prev == value)
+                    .unwrap_or(false);
                 w.set_attr(attr_name, value);
-                if !label_text_unchanged {
+                self.attr_value_memo.insert(memo_key, value.to_string());
+                if !attr_unchanged {
                     self.dirty_widgets.insert(id);
                 }
                 if text_changed {
@@ -1069,22 +1088,44 @@ impl WidgetRegistry {
         }
         // 兜底：id 可能是 ScrollView 内部缓存组件（或其 Badge 子组件），
         // 这些组件不在顶层 widgets 中，经 ScrollView 穿透设置并登记局部重绘
+        //
+        // 内部件穿透的「值不变只下发不标脏」去重（详见 attr_value_memo 字段注释）：
+        // 绑定重放每帧都会把页内件的 {{}} 属性整体重推一遍。此处**照常下发最新值**（不提前
+        // return，绝不与模型脱节），仅当本次值与上次「不同」时才把容器标脏 + 置全屏。
+        // 若不去重，Splitter/Tab 页内件每帧重放都会 dirty 容器 + needs_full_render=true →
+        // 编辑器视图每帧强制一次 2560×1680 全屏 present（实测 present≈32ms 钉死 UI 线程，
+        // 表现为「打开工程后卡死、项目树点不开」）。
+        //
+        // 关键安全点：页内交互控件（Tree/Tab/Table…）自身在顶层 widgets 中注册，其点击/展开
+        // 后的重绘由 `handle_mouse_click` 里各自的 `dirty_widgets.insert + needs_full_render`
+        // 独立触发（见 Tree 分支），**不依赖**本处的重放标脏；故本处按值去重不会让展开结果画不出来。
+        let inner_memo_key = (id, attr_name.to_string());
+        let inner_changed = self
+            .attr_value_memo
+            .get(&inner_memo_key)
+            .map(|prev| prev != value)
+            .unwrap_or(true);
+        self.attr_value_memo.insert(inner_memo_key, value.to_string());
         for (sid, widget_ptr) in self.widgets.iter() {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     if scroll.set_inner_widget_attr(id, attr_name, value) {
                         // 内部子组件重绘由该 ScrollView 的渲染路径驱动，需把容器本身登记为脏
-                        self.dirty_widgets.insert(*sid);
+                        if inner_changed {
+                            self.dirty_widgets.insert(*sid);
+                        }
                         return;
                     }
                 }
                 // Splitter：S1 兜底——id 可能是其面板内部子件（不进主注册表），穿透设置并标脏容器
                 if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     if splitter.set_inner_widget_attr(id, attr_name, value) {
-                        self.dirty_widgets.insert(*sid);
                         // M21·E6：下钻已兼及 Splitter→Tab 页内件——页内件不在脏区体系内，
                         // 需整帧重绘才能刷新其像素（与下方顶层 Tab 分支同处理）。
-                        self.needs_full_render = true;
+                        if inner_changed {
+                            self.dirty_widgets.insert(*sid);
+                            self.needs_full_render = true;
+                        }
                         return;
                     }
                 }
@@ -1093,29 +1134,37 @@ impl WidgetRegistry {
                 // collect_dirty 侧注释），需整帧重绘才能刷新其像素。
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     if tab.set_inner_widget_attr(id, attr_name, value) {
-                        self.dirty_widgets.insert(*sid);
-                        self.needs_full_render = true;
+                        if inner_changed {
+                            self.dirty_widgets.insert(*sid);
+                            self.needs_full_render = true;
+                        }
                         return;
                     }
                 }
                 // Dialog：id 可能是其内容子组件（不进主注册表），穿透设置并重注册 Overlay 刷新面板
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
                     if dialog.set_inner_widget_attr(id, attr_name, value) {
-                        self.pending_overlay_reregister.insert(*sid);
+                        if inner_changed {
+                            self.pending_overlay_reregister.insert(*sid);
+                        }
                         return;
                     }
                 }
                 // Drawer：同 Dialog，id 可能是其内容子组件，穿透设置并重注册 Overlay 刷新面板
                 if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
                     if drawer.set_inner_widget_attr(id, attr_name, value) {
-                        self.pending_overlay_reregister.insert(*sid);
+                        if inner_changed {
+                            self.pending_overlay_reregister.insert(*sid);
+                        }
                         return;
                     }
                 }
                 // FloatLayout：同 Dialog，id 可能是其内容子组件，穿透设置并重注册 Overlay 刷新面板
                 if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
                     if fl.set_inner_widget_attr(id, attr_name, value) {
-                        self.pending_overlay_reregister.insert(*sid);
+                        if inner_changed {
+                            self.pending_overlay_reregister.insert(*sid);
+                        }
                         return;
                     }
                 }
@@ -1324,6 +1373,11 @@ impl WidgetRegistry {
 
     pub fn get_dirty_widgets(&self) -> &HashSet<u64> {
         &self.dirty_widgets
+    }
+
+    /// 已注册组件总数（性能诊断用：与脏组件数对照给 `dirty=n/total` 附加指标）。
+    pub fn widget_count(&self) -> usize {
+        self.widgets.len()
     }
 
     pub fn needs_full_render(&self) -> bool {
@@ -1709,7 +1763,14 @@ impl WidgetRegistry {
                     if let Some(fa) = w.as_any_mut().downcast_mut::<crate::component::widget::frame_animation::FrameAnimation>() {
                         if fa.tick() {
                             has_anim = true;
-                            self.dirty_widgets.insert(id);
+                            // FrameAnimation 是非可视组件（render() 空实现），它本身不产生任何像素，
+                            // 绝不能把「自己」登记进脏集合——否则一个 `running: true` 的帧驱动器（设计器
+                            // 用它做设备/logcat 保活轮询）会让脏集合每帧恒非空，render_dirty_window 的
+                            // 「脏集合空 + 无全屏标志即早退」短路永久失效，于是每帧都强制 present（vsync
+                            // 全幅提交，桌面软高分下约 32ms/帧），UI 线程被钉死在满负荷重绘，鼠标事件排队
+                            // 体感「卡死」。它的视觉副作用全部来自 @triggered 回调去 dirty 真正的目标控件：
+                            // 回调改了字段 → 目标控件入脏集合 → 本帧正常重绘；回调没改任何东西 → 脏集合为空
+                            // → render_dirty_window 早退，不再空刷。故此处只发事件、不自标脏。
                             if fa.on_triggered.is_some() {
                                 let event = crate::event::event::Event::new(
                                     crate::event::event::EventType::Triggered,
@@ -2095,24 +2156,30 @@ impl WidgetRegistry {
 
         // M21·E6：驱动顶层 Splitter 面板内动画子件并回收其冒泡事件（FrameAnimation
         // @triggered 等）——面板子件不在主注册表，需宿主 tick_animations 下钻推进。
+        // tick_animations 把「有在跑动画需继续驱动」(keep_alive) 与「本帧确有像素变化」(needs_repaint)
+        // 分开返回：仅 needs_repaint 时才标脏宿主 Splitter 全屏；keep_alive 只置 has_anim 让 LoadingTick
+        // 保活轮询。否则编辑器面板内的常驻心跳帧（running 的 FrameAnimation）会每帧空标脏 → 每帧全屏
+        // present（≈32ms/帧）钉死 UI 线程（设计器「打开工程后卡死、项目树点不开」即此）。
         for (spid, sptr) in splitter_entries {
-            let (advanced, inner_events) = if let Ok(mut w) = sptr.lock() {
+            let (needs_repaint, keep_alive, inner_events) = if let Ok(mut w) = sptr.lock() {
                 match w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                     Some(splitter) => {
-                        let adv = splitter.tick_animations();
-                        (adv, splitter.take_pending_events())
+                        let (repaint, keep) = splitter.tick_animations();
+                        (repaint, keep, splitter.take_pending_events())
                     }
-                    None => (false, Vec::new()),
+                    None => (false, false, Vec::new()),
                 }
             } else {
-                (false, Vec::new())
+                (false, false, Vec::new())
             };
             if !inner_events.is_empty() {
                 events.extend(inner_events);
             }
-            if advanced {
+            if keep_alive {
                 has_anim = true;
-                // 面板子件不在脏区体系内，需整帧重绘宿主 Splitter 才能反映其变化
+            }
+            if needs_repaint {
+                // 面板子件真实变化且不在脏区体系内，需整帧重绘宿主 Splitter 才能反映其变化
                 self.mark_dirty_full(spid);
             }
         }
@@ -3126,7 +3193,7 @@ impl WidgetRegistry {
                                         .with_value(label).with_item_index(index as usize));
                                     menu.hide();
                                     overlay_action = Some(OverlayAction::Unregister(hit_source_id));
-                                    self.needs_full_render = true;
+                                    // 注销 Overlay 置 overlay_removed → 半增量分支恢复背景擦残留，无需强制全量
                                 }
                                 MenuClickAction::Branch => {
                                     // 命中分支/分割线/留白：保持菜单展开，无需变更 Overlay
@@ -3134,7 +3201,7 @@ impl WidgetRegistry {
                                 MenuClickAction::Close => {
                                     menu.hide();
                                     overlay_action = Some(OverlayAction::Unregister(hit_source_id));
-                                    self.needs_full_render = true;
+                                    // 注销 Overlay 置 overlay_removed → 半增量分支恢复背景擦残留，无需强制全量
                                 }
                             }
                         }
@@ -3144,7 +3211,7 @@ impl WidgetRegistry {
                         if dlg.is_visible {
                             dlg.set_result_cancel();
                             overlay_action = Some(OverlayAction::Unregister(hit_source_id));
-                            self.needs_full_render = true;
+                            // 注销 Overlay 置 overlay_removed → 半增量分支恢复背景擦残留，无需强制全量
                             events.push(Event::new(EventType::Close, hit_source_id));
                         }
                     }
@@ -3153,7 +3220,7 @@ impl WidgetRegistry {
                         if dlg.is_visible {
                             dlg.set_result(crate::component::widget::message_dialog::MessageBoxResult::Ok);
                             overlay_action = Some(OverlayAction::Unregister(hit_source_id));
-                            self.needs_full_render = true;
+                            // 注销 Overlay 置 overlay_removed → 半增量分支恢复背景擦残留，无需强制全量
                             events.push(Event::new(EventType::Confirm, hit_source_id));
                         }
                     }
@@ -3163,7 +3230,7 @@ impl WidgetRegistry {
                             dlg.cancel();
                             dlg.hide();
                             overlay_action = Some(OverlayAction::Unregister(hit_source_id));
-                            self.needs_full_render = true;
+                            // 注销 Overlay 置 overlay_removed → 半增量分支恢复背景擦残留，无需强制全量
                             events.push(Event::new(EventType::Cancel, hit_source_id));
                         }
                     }
@@ -3172,7 +3239,7 @@ impl WidgetRegistry {
                         if dlg.is_visible {
                             dlg.hide();
                             overlay_action = Some(OverlayAction::Unregister(hit_source_id));
-                            self.needs_full_render = true;
+                            // 注销 Overlay 置 overlay_removed → 半增量分支恢复背景擦残留，无需强制全量
                             events.push(Event::new(EventType::Close, hit_source_id));
                         }
                     }
@@ -3655,21 +3722,28 @@ impl WidgetRegistry {
                         }
                     } else if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
                         // Code：非只读时点击聚焦并定位光标；只读则仅滚动、不抢占编辑焦点。
-                        let was_focused = code.is_focused;
-                        if !code.readonly {
-                            code.set_focused(true);
-                            // M15·B4 残余：与 TextArea/Input/RichEditor 同法——已声明为可拖拽源且按下
-                            // 落在已有非空选区内时让位给 DnD 总线（保留选区供拖动搬运），
-                            // 不启动原生「按下拖动扩展选区」，也不动光标。
-                            let dnd_take = self.draggable_ids.contains(id) && code.press_starts_text_drag(x, y);
-                            if !dnd_take {
-                                code.start_drag_selection(x, y, render);
-                                self.dragging_widget_id = Some(*id);
+                        // 滚动条滑块优先：不论只读态都起拖滑块（后续移动经拖拽链续传）。
+                        if code.scrollbar_thumb_hit(x, y) {
+                            code.begin_scrollbar_drag(y);
+                            self.dragging_widget_id = Some(*id);
+                            self.dirty_widgets.insert(*id);
+                        } else {
+                            let was_focused = code.is_focused;
+                            if !code.readonly {
+                                code.set_focused(true);
+                                // M15·B4 残余：与 TextArea/Input/RichEditor 同法——已声明为可拖拽源且按下
+                                // 落在已有非空选区内时让位给 DnD 总线（保留选区供拖动搬运），
+                                // 不启动原生「按下拖动扩展选区」，也不动光标。
+                                let dnd_take = self.draggable_ids.contains(id) && code.press_starts_text_drag(x, y);
+                                if !dnd_take {
+                                    code.start_drag_selection(x, y, render);
+                                    self.dragging_widget_id = Some(*id);
+                                }
                             }
-                        }
-                        self.dirty_widgets.insert(*id);
-                        if !was_focused && !code.readonly {
-                            events.push(Event::new(EventType::Focus, *id));
+                            self.dirty_widgets.insert(*id);
+                            if !was_focused && !code.readonly {
+                                events.push(Event::new(EventType::Focus, *id));
+                            }
                         }
                     } else if w.as_clickable().is_some() {
                         if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
@@ -3709,7 +3783,8 @@ impl WidgetRegistry {
                             use crate::operation::clickable::Clickable;
                             // S3：按下仅起始拖拽、不再发 @change（改由拖拽发 @input、抬起发 @change）。
                             // S1：未命中分隔条 → 下钻面板子件分发交互。
-                            if splitter.handle_mouse_click(x, y) {
+                            let bar_hit = splitter.handle_mouse_click(x, y);
+                            if bar_hit {
                                 self.dirty_widgets.insert(*id);
                             } else if splitter.hit_content_child(x, y, render) {
                                 self.dirty_widgets.insert(*id);
@@ -5224,9 +5299,10 @@ impl WidgetRegistry {
                         // S3：抬起派发 @change（定值）——拖拽结束后的最终比例。
                         events.push(Event::new(EventType::Change, *id).with_value(splitter.split_ratio));
                     }
-                    // S1：子件抬起复位（Button 按下态 / Input·TextArea 选区拖拽 / Slider 拖拽）+ 冒泡回收
+                    // S1：子件抬起复位（Button 按下态 / Input·TextArea 选区拖拽 / Slider 拖拽 /
+                    // Tab 页内 Code 拖选与滚动条拖拽）+ 冒泡回收
                     if splitter.has_children() {
-                        splitter.handle_content_mouse_release();
+                        splitter.handle_content_mouse_release(x, y);
                         events.extend(splitter.take_pending_events());
                         self.dirty_widgets.insert(*id);
                     }
@@ -5339,8 +5415,14 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
-                // Code：结束原生拖动扩展选区，非空选区则派发 @select（M15·B4 残余）
+                // Code：结束滚动条拖拽 / 结束原生拖动扩展选区（非空选区派发 @select，M15·B4 残余）
                 if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.end_scrollbar_drag() {
+                        self.dirty_widgets.insert(*id);
+                        if self.dragging_widget_id == Some(*id) {
+                            self.dragging_widget_id = None;
+                        }
+                    }
                     if code.is_dragging {
                         if let Some(selected_text) = code.end_drag_selection() {
                             self.dirty_widgets.insert(*id);
@@ -5616,9 +5698,14 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(drag_id);
                         }
                     }
-                    // Code: 拖拽选区（M15·B4 残余，与 TextArea/RichEditor 同法）
+                    // Code: 滚动条拖拽 / 拖拽选区（滚动条与 TextArea/RichEditor 同法；
+                    // 选区 M15·B4 残余）
                     if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
-                        if code.is_dragging && !code.readonly {
+                        if code.is_scrollbar_dragging {
+                            any_dragging = true;
+                            code.scroll_from_drag(y);
+                            self.dirty_widgets.insert(drag_id);
+                        } else if code.is_dragging && !code.readonly {
                             any_dragging = true;
                             if code.update_drag_selection(x, y, render) {
                                 self.dirty_widgets.insert(drag_id);
@@ -7837,6 +7924,18 @@ impl WidgetRegistry {
                             // 同上：旧实现只钳下界（无上界），现经 handle_wheel_scroll 用渲染缓存钳双界
                             rich.handle_wheel_scroll(-delta_y);
                         }
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
+                // Splitter：面板子件（如设计器左侧项目树 Tree、编辑区 Tab 页内 Code）不进主 self.widgets，
+                // 上面各顶层分支都触达不到——按命中矩形下钻子件滚动（与按下下钻 `hit_content_child` 同族）。
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.handle_content_wheel(x, y, delta_x, delta_y) {
+                        // 与 `tick_cursor_blink` 的 Splitter 分支同口径：只标脏宿主 Splitter、走增量重绘。
+                        // Splitter::render → render_full 会先铺满面板背景覆盖整个组件矩形（天然擦净旧滚动
+                        // 像素），再按面板裁剪重绘子件（Tree/Code）——滚动不残影。故无需 needs_full_render：
+                        // 曾每滚轮格强制全量渲染（clear 整窗 + 全 registry 重绘 + ~48ms 全幅 present @2560×1680），
+                        // 而滚动只改子件内部偏移、不改面板几何，增量帧（dirty_widgets 命中宿主 id）即足够且更省。
                         self.dirty_widgets.insert(*id);
                     }
                 }
@@ -10373,6 +10472,31 @@ impl WidgetRegistry {
             self.mark_dirty(scroll_id);
             return true;
         }
+        // 3. Splitter 面板路径：嵌套在 SplitterPanel 里的 Tree（如设计器项目树 `project_tree`）
+        //    不进主注册表、也不在插槽 ScrollView 内，前两条路径都搜不到——须经 Splitter 递归下钻
+        //    children/containers（含嵌套 Splitter/Tab 页内件）按 DSL id 命中。命中后页内容不在脏区
+        //    体系内，需标脏宿主 Splitter 整帧重绘（与 `with_tab_by_id` 的 M21·E6 path 3、
+        //    `set_tree_data_from_items` 的 M16·S1 Splitter 穿透同口径）。返回是否命中。
+        let mut splitter_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_ptr) = splitter.find_inner_widget_by_dsl_id(id) {
+                        splitter_hit = Some((*sid, inner_ptr));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((splitter_id, ptr)) = splitter_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    f(tree);
+                }
+            }
+            self.mark_dirty_full(splitter_id);
+            return true;
+        }
         false
     }
 
@@ -10961,7 +11085,7 @@ impl WidgetRegistry {
         }
         if let Some(entry) = overlay_entry {
             self.register_overlay(entry);
-            self.needs_full_render = true;
+            // 顶层件注册 Overlay 会置 overlay_changed → render_dirty_window 走半增量合成分支，无需强制全量（与 show_dialog/show_popup 一致）
         }
     }
 
@@ -10980,7 +11104,7 @@ impl WidgetRegistry {
         if should_unregister {
             self.unregister_overlay(id);
             self.overlay_inner_sources.remove(&id);
-            self.needs_full_render = true;
+            // 注销 Overlay 置 overlay_removed+overlay_changed → render_dirty_window 半增量分支恢复背景擦残留，无需强制全量
         }
     }
 
@@ -11028,7 +11152,7 @@ impl WidgetRegistry {
         }
         if let Some(entry) = overlay_entry {
             self.register_overlay(entry);
-            self.needs_full_render = true;
+            // 顶层件注册 Overlay 会置 overlay_changed → render_dirty_window 走半增量合成分支，无需强制全量（与 show_dialog/show_popup 一致）
         }
     }
 
@@ -11047,7 +11171,7 @@ impl WidgetRegistry {
         if should_unregister {
             self.unregister_overlay(id);
             self.overlay_inner_sources.remove(&id);
-            self.needs_full_render = true;
+            // 注销 Overlay 置 overlay_removed+overlay_changed → render_dirty_window 半增量分支恢复背景擦残留，无需强制全量
         }
     }
 
@@ -11222,7 +11346,7 @@ impl WidgetRegistry {
         }
         if let Some(entry) = overlay_entry {
             self.register_overlay(entry);
-            self.needs_full_render = true;
+            // 顶层件注册 Overlay 会置 overlay_changed → render_dirty_window 走半增量合成分支，无需强制全量（与 show_dialog/show_popup 一致）
         }
     }
 
@@ -11240,7 +11364,7 @@ impl WidgetRegistry {
         }
         if should_unregister {
             self.unregister_overlay(id);
-            self.needs_full_render = true;
+            // 注销 Overlay 置 overlay_removed+overlay_changed → render_dirty_window 半增量分支恢复背景擦残留，无需强制全量
         }
     }
 
@@ -11258,7 +11382,7 @@ impl WidgetRegistry {
         }
         if let Some(entry) = overlay_entry {
             self.register_overlay(entry);
-            self.needs_full_render = true;
+            // 顶层件注册 Overlay 会置 overlay_changed → render_dirty_window 走半增量合成分支，无需强制全量（与 show_dialog/show_popup 一致）
         }
     }
 
@@ -11276,7 +11400,7 @@ impl WidgetRegistry {
         }
         if should_unregister {
             self.unregister_overlay(id);
-            self.needs_full_render = true;
+            // 注销 Overlay 置 overlay_removed+overlay_changed → render_dirty_window 半增量分支恢复背景擦残留，无需强制全量
         }
     }
 
@@ -11294,7 +11418,7 @@ impl WidgetRegistry {
         }
         if let Some(entry) = overlay_entry {
             self.register_overlay(entry);
-            self.needs_full_render = true;
+            // 顶层件注册 Overlay 会置 overlay_changed → render_dirty_window 走半增量合成分支，无需强制全量（与 show_dialog/show_popup 一致）
         }
     }
 
@@ -11312,7 +11436,7 @@ impl WidgetRegistry {
         }
         if should_unregister {
             self.unregister_overlay(id);
-            self.needs_full_render = true;
+            // 注销 Overlay 置 overlay_removed+overlay_changed → render_dirty_window 半增量分支恢复背景擦残留，无需强制全量
         }
     }
 
@@ -11330,7 +11454,7 @@ impl WidgetRegistry {
         }
         if let Some(entry) = overlay_entry {
             self.register_overlay(entry);
-            self.needs_full_render = true;
+            // 顶层件注册 Overlay 会置 overlay_changed → render_dirty_window 走半增量合成分支，无需强制全量（与 show_dialog/show_popup 一致）
         }
     }
 
@@ -11348,7 +11472,7 @@ impl WidgetRegistry {
         }
         if should_unregister {
             self.unregister_overlay(id);
-            self.needs_full_render = true;
+            // 注销 Overlay 置 overlay_removed+overlay_changed → render_dirty_window 半增量分支恢复背景擦残留，无需强制全量
         }
     }
 
@@ -11405,7 +11529,7 @@ impl WidgetRegistry {
         }
         if let Some(entry) = overlay_entry {
             self.register_overlay(entry);
-            self.needs_full_render = true;
+            // 顶层件注册 Overlay 会置 overlay_changed → render_dirty_window 走半增量合成分支，无需强制全量（与 show_popup 一致）
             return true;
         }
         false
@@ -15342,10 +15466,11 @@ mod overlay_visible_binding_tests {
         assert!(!reg.has_overlay());
         assert!(!reg.needs_full_render);
 
-        // 跃变为显示：注册 Overlay 并请求全量渲染
+        // 跃变为显示：注册 Overlay 并置 overlay_changed（浮层显隐走半增量合成分支绘制，
+        // 与 show_dialog/show_popup/show_float_layout 同口径——刻意不请求整屏全量渲染）。
         reg.set_widget_attr(7, "visible", "true");
         assert!(reg.has_overlay());
-        assert!(reg.needs_full_render);
+        assert!(reg.overlay_changed, "显示跃变应登记 Overlay 变化以触发合成绘制");
 
         // 同值重复重放：Overlay 仍在，但不再触发任何变化标志
         reg.overlay_changed = false;

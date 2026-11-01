@@ -2,7 +2,8 @@
 # 由框架独占、跨 navigate_to_view 不销毁，固定停靠窗口左侧条带（见 global_api::set_persistent_layer）。
 # 内容视图无需再 Include 本片段：框架自动把内容内缩让位 48px，并把渲染/鼠标双发到本层。
 # 高亮内建 :active 状态：active-group: "nav" 互斥单选，active-value 对应各内容视图；
-# 导航时由框架 sync_persistent_active 依当前内容 ui_name 自动点亮对应项（无需各视图维护底色字段）。
+# 导航时由框架 sync_persistent_active 依当前内容 ui_name 自动点亮对应项（无需各视图维护底色字段；
+# 内容视图 → active-value 的映射由 main.rs configure 经 global_api::register_rail_active_key 登记）。
 # 高亮优先级 active 压过 hover（见 Button::render），悬停非当前/当前项均不破坏当前项高亮。
 # 配色对齐原型：rail bg #0d0f14 / border #2e3340 / active bg #2a2f3a / base bg #1b1e26 / active bar #4a94ff。
 # M15·C3 可停靠面板把手（纯 DSL 声明，框架消化，本视图无需任何回调）：
@@ -28,7 +29,6 @@ VLayout {
     Button { text: "" icon: "assets/image/edit.png" icon-width: 22px icon-height: 22px width: 40px height: 40px h-align: center background-color: #1b1e26 border-width: 0 border-radius: 8px active-group: "nav" active-value: "edit" :hover { background-color: #22262f } :active { background-color: #2a2f3a active-bar-color: #4a94ff active-bar-width: 3px } @click: "nav_edit" }
     Button { text: "" icon: "assets/image/design.png" icon-width: 22px icon-height: 22px width: 40px height: 40px h-align: center background-color: #1b1e26 border-width: 0 border-radius: 8px active-group: "nav" active-value: "designer" :hover { background-color: #22262f } :active { background-color: #2a2f3a active-bar-color: #4a94ff active-bar-width: 3px } @click: "nav_designer" }
     Button { text: "" icon: "assets/image/wizard.png" icon-width: 22px icon-height: 22px width: 40px height: 40px h-align: center background-color: #1b1e26 border-width: 0 border-radius: 8px active-group: "nav" active-value: "wizard" :hover { background-color: #22262f } :active { background-color: #2a2f3a active-bar-color: #4a94ff active-bar-width: 3px } @click: "nav_wizard" }
-    Button { text: "" icon: "assets/image/debug.png" icon-width: 22px icon-height: 22px width: 40px height: 40px h-align: center background-color: #1b1e26 border-width: 0 border-radius: 8px active-group: "nav" active-value: "debug" :hover { background-color: #22262f } :active { background-color: #2a2f3a active-bar-color: #4a94ff active-bar-width: 3px } @click: "nav_debug" }
 
     Label { text: "" width: 40px height: 8px background-color: #0d0f14 layer-strip: "ui/rail" }
 }

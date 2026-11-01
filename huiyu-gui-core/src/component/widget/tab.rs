@@ -2142,7 +2142,7 @@ impl TabControl {
                         }
                         // 面板内深层子件（Button 按下态 / 嵌套条拖拽态）同样需抬起清理，
                         // 其冒泡事件（含嵌套层 @change）一并回收上抛。
-                        splitter.handle_content_mouse_release();
+                        splitter.handle_content_mouse_release(x, y);
                         let bubbled = splitter.take_pending_events();
                         if !bubbled.is_empty() {
                             self.pending_events.extend(bubbled);
@@ -2155,9 +2155,12 @@ impl TabControl {
                             any_released = true;
                         }
                     }
-                    // M15·C2：页内 Code 结束原生拖动扩展选区；非空选区以子件 id 冒泡 @select
+                    // M15·C2：页内 Code 结束滚动条拖拽 / 结束原生拖动扩展选区；非空选区以子件 id 冒泡 @select
                     //（与 registry 顶层 Code 抬起臂同语义；事件经 pending_events 由顶层统一回收）。
                     if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                        if code.end_scrollbar_drag() {
+                            any_released = true;
+                        }
                         if code.is_dragging {
                             if let Some(selected_text) = code.end_drag_selection() {
                                 if *cid != 0 {
@@ -2961,12 +2964,13 @@ impl TabControl {
         false
     }
 
-    /// M15·C2 页内是否有 Code 正在原生拖动扩展选区。按下时 registry 据此把本 Tab 登记为
-    /// 拖拽目标（后续移动经快速路径转发），抬起时据此清除目标。
+    /// M15·C2 页内是否有 Code 正在原生拖动扩展选区**或拖拽滚动条滑块**。按下时 registry 据此
+    /// 把本 Tab 登记为拖拽目标（后续移动经快速路径转发），抬起时据此清除目标。
     pub fn is_inner_code_dragging(&self) -> bool {
         self.find_interactive_widgets().iter().any(|wp| {
             wp.lock().ok()
-                .and_then(|w| w.as_any().downcast_ref::<crate::component::widget::code::Code>().map(|c| c.is_dragging))
+                .and_then(|w| w.as_any().downcast_ref::<crate::component::widget::code::Code>()
+                    .map(|c| c.is_dragging || c.is_scrollbar_dragging))
                 .unwrap_or(false)
         })
     }
@@ -2985,7 +2989,10 @@ impl TabControl {
                     let (wx, wy) = code.get_position();
                     let (ww, wh) = code.get_size();
                     if x >= wx && x <= wx + ww && adjusted_y >= wy && adjusted_y <= wy + wh {
-                        code.scroll_by(delta);
+                        // 滑块正被拖拽时吞弃合成滚轮增量（门控同 Tree/TextArea），防 2 倍速
+                        if !code.is_scrollbar_dragging {
+                            code.scroll_by(delta);
+                        }
                         consumed = true;
                     }
                 }
@@ -3255,8 +3262,13 @@ impl TabControl {
                     }
                     // M15·C2：页内 Code 按下——聚焦 + 缓存几何落光标并起原生拖动扩展选区
                     //（与 registry 顶层 Code 臂同语义；Tab 桥无 render 上下文，走无 render 缓存版）。
+                    // 滚动条滑块优先：命中则起拖滑块（后续移动经 handle_content_mouse_move 拖拽臂续传）。
                     if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
-                        code.start_drag_selection_cached(mx, adjusted_y);
+                        if code.scrollbar_thumb_hit(mx, adjusted_y) {
+                            code.begin_scrollbar_drag(adjusted_y);
+                        } else {
+                            code.start_drag_selection_cached(mx, adjusted_y);
+                        }
                         return Some(String::new());
                     }
                     // M22·B4①/A5 通用按下兜底臂：页内的 B 通道自定义组件不匹配上面任何内置分支，
@@ -3469,8 +3481,13 @@ impl TabControl {
                         continue;
                     }
                 }
-                // M15·C2：Code 拖选中——拖动扩展选区（无 render，走缓存几何反算），拖拽态不做 bounds 检查
+                // M15·C2：Code 拖选中——拖动扩展选区 / 滚动条滑块拖拽（无 render，缓存几何反算），拖拽态不做 bounds 检查
                 if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                    if code.is_scrollbar_dragging {
+                        code.scroll_from_drag(adjusted_y);
+                        changed = true;
+                        continue;
+                    }
                     if code.is_dragging {
                         if code.update_drag_selection_cached(mx, adjusted_y) {
                             changed = true;
@@ -4422,6 +4439,16 @@ impl TabControl {
                 let dy = self.y - self.content_built_y.get();
                 for widget_ptr in &widgets {
                     if let Ok(mut w) = widget_ptr.lock() {
+                        // 非容器页模板（如设计器编辑区 Code 单件）内容须随栏位矩形 resize：
+                        // 旧实现只平移、从不 set_size，导致外层 Splitter 拖动改变 Tab 尺寸时
+                        // 编辑区不跟手放大/缩小（页内件在构建期一次性铺满后便被冻结）。
+                        // 每帧按当前栏位内容矩形铺满，内缩口径与 build_page_widgets 的 +8/-16 一致。
+                        let target_w = (pw - 16.0).max(0.0);
+                        let target_h = (ph - 16.0).max(0.0);
+                        let (bw, bh) = w.get_size();
+                        if (bw - target_w).abs() > 0.5 || (bh - target_h).abs() > 0.5 {
+                            w.set_size(target_w, target_h);
+                        }
                         // 应用滚动偏移
                         let (wx, wy) = w.get_position();
                         w.set_position(wx, wy + dy - scroll);

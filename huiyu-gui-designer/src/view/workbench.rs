@@ -12,6 +12,7 @@ use huiyu_gui::core::app::nav_context;
 use huiyu_gui::core::catalog;
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::task;
+use huiyu_gui::core::theme::{current_theme_name, get_theme, set_theme_by_name, Color};
 use huiyu_gui::core::component::widget::code::{Code, CodeLang};
 use huiyu_gui::core::component::widget::common::MessageType;
 use huiyu_gui::core::component::widget::tab::{SplitZone, TabDynamicPage};
@@ -24,12 +25,13 @@ use crate::canvas::DesignCanvas;
 use crate::device::{self, logcat, pipeline, screenshot, DeviceItem};
 use crate::design::{self, DesignPropRow, DesignTreeNode, PaletteItem};
 use crate::project::{self, OpenFileItem, ProjectNode};
+use crate::runner;
 use crate::view::detached_editor::DETACHED_DOC_KEY;
 
 /// 默认卸载/查询包名（示例工程身份，与 Cargo.toml metadata.hygui 一致）。
-const DEFAULT_PKG: &str = "com.huiyu.gui.example";
+const DEFAULT_PKG: &str = runner::DEFAULT_PKG;
 /// 默认被打包 crate 名（首期 F3 打包目标固定 huiyu-gui-example）。
-const DEFAULT_CRATE: &str = "huiyu-gui-example";
+const DEFAULT_CRATE: &str = runner::DEFAULT_CRATE;
 
 /// Phase 2 编辑器页演示用的 Rust 源码样例（覆盖 fn/let/关键字/类型/字符串/注释/数字）。
 const CODE_SAMPLE_RUST: &str = r#"//! Huiyu Studio · 代码编辑器演示（Phase 2）
@@ -68,7 +70,7 @@ fn parse_level(text: &str) -> Option<char> {
     }
 }
 
-// ===== 输出面板四页签（对齐原型 `outTabs` + `#outLog` 页签内 HTML 映射）=====
+// ===== 输出面板三页签（对齐原型 `outTabs` + `#outLog` 页签内 HTML 映射）=====
 
 /// 「编译输出」页签初始占位文本（首次追加时替换）。
 const OUT_IDLE: &str = "Huiyu Studio 就绪。";
@@ -76,7 +78,6 @@ const OUT_IDLE: &str = "Huiyu Studio 就绪。";
 const OUT_COLOR_ISSUES: &str = "#ff9c9c";
 const OUT_COLOR_BUILD: &str = "#3fb950";
 const OUT_COLOR_APP: &str = "#79c0ff";
-const OUT_COLOR_CONSOLE: &str = "#d2a8ff";
 /// 页签选中 / 未选中底色（选中态蓝底，未选中与面板 `#1b1e26` 同色以融为一条）。
 const OUT_BG_ON: &str = "#223a55";
 const OUT_BG_OFF: &str = "#1b1e26";
@@ -91,11 +92,6 @@ const OUT_ISSUES_SEED: &str = "✗ 错误  ui/DeviceCard.ui   34  'color' 属性
 const OUT_APP_SEED: &str = "[INFO] 设备监控中心 已启动 · 24 台设备在线\n\
 [INFO] .ui 热重载已启用 · 采集周期 5s · 加密通道已开启\n\
 [WARN] 终端 D-04 心跳超时，状态切换为 离线";
-/// 「调试控制台」页签种子内容（原型 rust-gdb 会话回显 4 行）。
-const OUT_CONSOLE_SEED: &str = "rust-gdb> break src/device_monitor.rs:9\n\
-Breakpoint 1 at 0x55d2a41: file src/device_monitor.rs, line 9.\n\
-rust-gdb> continue\n\
-Breakpoint 1 hit (第 12 次)";
 
 /// 页签文案：选中态加 `● ` 前缀（`Button.text` 走运行期绑定，无需重建子树）。纯函数，可单测。
 fn tab_label(index: usize, cur: usize, name: &str) -> String {
@@ -610,7 +606,6 @@ fn all_commands() -> Vec<CommandItem> {
     [
         CommandItem::new("mode_editor", "编辑器 · 源码文本面"),
         CommandItem::new("mode_designer", "设计模式（Ctrl+D）· 画布所见即所得"),
-        CommandItem::new("mode_debug", "调试模式（F5）"),
         CommandItem::new("mode_wizard", "新建项目向导"),
         CommandItem::new("go_home", "返回首页（Ctrl+H）"),
         CommandItem::new("file_open_project", "打开工程…（原生目录选择器）"),
@@ -752,19 +747,17 @@ pub struct WorkbenchView {
     pub include_ref_text: String,
 
     // ===== 编辑工作台细节（对齐原型 `outTabs` 页签切换 / 项目树双击 / toast 通知）=====
-    /// 输出面板当前页签：0=问题 1=编译输出 2=应用程序输出 3=调试控制台（仅视图内部读写）。
+    /// 输出面板当前页签：0=问题 1=编译输出 2=应用程序输出（仅视图内部读写）。
     pub out_tab: usize,
-    /// 四个页签按钮文案（选中态加 `● ` 前缀 + 诊断计数徽章，`Button.text` 运行期绑定）。
+    /// 三个页签按钮文案（选中态加 `● ` 前缀 + 诊断计数徽章，`Button.text` 运行期绑定）。
     pub out_tab_issues_text: String,
     pub out_tab_build_text: String,
     pub out_tab_app_text: String,
-    pub out_tab_console_text: String,
-    /// 四个页签按钮底色（选中态蓝底，未选中与面板同色以融为一条）。
+    /// 三个页签按钮底色（选中态蓝底，未选中与面板同色以融为一条）。
     pub out_tab_issues_bg: String,
     pub out_tab_build_bg: String,
     pub out_tab_app_bg: String,
-    pub out_tab_console_bg: String,
-    /// 输出面板正文色（`{{output_color}}`，随页签切换：诊断/构建/运行/调试各配一色）。
+    /// 输出面板正文色（`{{output_color}}`，随页签切换：诊断/构建/运行各配一色）。
     pub output_color: String,
     /// 页签条右端一句话提示（`{{out_tab_hint}}`）。
     pub out_tab_hint: String,
@@ -774,8 +767,7 @@ pub struct WorkbenchView {
     pub out_issues: String,
     /// 「应用程序输出」页签正文（运行期日志，数据模拟）。
     pub out_app: String,
-    /// 「调试控制台」页签正文（rust-gdb 命令回显，数据模拟）。
-    pub out_console: String,
+
     /// 双击判定：上次点击的项目树文件路径（框架 `Tree` 无 doubleclick 事件，应用层合成）。
     pub last_click_path: String,
     /// 双击判定：上次点击的毫秒时间戳（同一路径 500ms 内二次点击视为双击）。
@@ -821,6 +813,35 @@ pub struct WorkbenchView {
     pub commands: Vec<CommandItem>,
     /// 面板底部计数提示（`{{command_query_hint}}`，随过滤实时反映「共 N 条 / 无匹配」）。
     pub command_query_hint: String,
+
+    // ===== M21·E9 主题驱动语义色（设置对话框可切换 light/gray/dark_gray，整屏跟随）=====
+    // DSL 不支持颜色属性引用主题，故主要表面/文字色经这些 String 绑定字段单源换发
+    // （先例：`output_color` / `out_tab_*_bg`）。取值由 `refresh_theme_colors` 从全局
+    // Theme 映射：背景/表面/表面文字/文字三级（按深浅主题自适应）/强调/次级按钮底。
+    /// 整体窗口背景（Theme.background_color）
+    pub c_bg: String,
+    /// 面板/卡片表面（Theme.surface_color）
+    pub c_panel: String,
+    /// 次级表面：页签条/输入暂存/浮层（面板色向背景/文字各混合而成）
+    pub c_panel2: String,
+    /// 三级表面：小按钮底（向文字方向加深/减淡）
+    pub c_panel3: String,
+    /// 边框/分隔条（Theme.border_color）
+    pub c_border: String,
+    /// 浮层描边（向背景方向收一点）
+    pub c_border2: String,
+    /// 主文字（Theme.on_surface_color）
+    pub c_text: String,
+    /// 次要文字（主文字与背景 62/38 混合）
+    pub c_text_muted: String,
+    /// 弱化文字（主文字与背景 36/64 混合，hint 级）
+    pub c_text_dim: String,
+    /// 强调色（Theme.primary_color，标题/状态栏模式/主按钮）
+    pub c_accent: String,
+    /// 强调色上的文字（Theme.on_primary_color，主按钮前景）
+    pub c_on_accent: String,
+    /// 设置对话框当前主题回显（`{{theme_text}}`）
+    pub theme_text: String,
 }
 
 impl WorkbenchView {
@@ -880,8 +901,7 @@ impl WorkbenchView {
         let (text, color, hint) = match self.out_tab {
             0 => (self.out_issues.clone(), OUT_COLOR_ISSUES, "诊断快照（模拟 rust-analyzer）· 双击项目树 .ui 行可进设计模式"),
             1 => (self.out_build.clone(), OUT_COLOR_BUILD, "cargo / 流水线实时日志（真实）"),
-            2 => (self.out_app.clone(), OUT_COLOR_APP, "应用运行期日志（数据模拟）"),
-            _ => (self.out_console.clone(), OUT_COLOR_CONSOLE, "rust-gdb 会话回显（数据模拟，配合调试模式）"),
+            _ => (self.out_app.clone(), OUT_COLOR_APP, "应用运行期日志（数据模拟）"),
         };
         self.output_text = text;
         self.output_color = color.to_string();
@@ -889,18 +909,16 @@ impl WorkbenchView {
         self.refresh_out_tabs();
     }
 
-    /// 刷新四个页签按钮的文案与底色（选中态加 `● ` 前缀 + 蓝底；诊断页带条数徽章）。
+    /// 刷新三个页签按钮的文案与底色（选中态加 `● ` 前缀 + 蓝底；诊断页带条数徽章）。
     fn refresh_out_tabs(&mut self) {
         let cur = self.out_tab;
         let issues = self.out_issues.lines().count();
         self.out_tab_issues_text = tab_label(0, cur, &format!("问题 · {issues}"));
         self.out_tab_build_text = tab_label(1, cur, "编译输出");
         self.out_tab_app_text = tab_label(2, cur, "应用程序输出");
-        self.out_tab_console_text = tab_label(3, cur, "调试控制台");
         self.out_tab_issues_bg = tab_bg(0, cur).to_string();
         self.out_tab_build_bg = tab_bg(1, cur).to_string();
         self.out_tab_app_bg = tab_bg(2, cur).to_string();
-        self.out_tab_console_bg = tab_bg(3, cur).to_string();
     }
 
     /// 切换输出面板页签并重投正文。
@@ -915,6 +933,48 @@ impl WorkbenchView {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0)
+    }
+
+    /// 颜色 → `#rrggbb` 文本（DSL 颜色属性运行期绑定的统一载体格式）。
+    fn hex(c: &Color) -> String {
+        format!("#{:02x}{:02x}{:02x}", c.red, c.green, c.blue)
+    }
+
+    /// 两色按权重混合（`wa` 为 `a` 的占比），用于从主题基色派生次级表面/文字层级。
+    fn mix(a: &Color, b: &Color, wa: f32) -> Color {
+        let w = wa.clamp(0.0, 1.0);
+        let m = |x: u8, y: u8| (x as f32 * w + y as f32 * (1.0 - w)).round() as u8;
+        Color::rgb(m(a.red, b.red), m(a.green, b.green), m(a.blue, b.blue))
+    }
+
+    /// 从全局 Theme 重算整屏语义色（`{{c_*}}` 绑定单源）与设置对话框的主题回显。
+    /// 启动 `on_create` 与主题切换回调共用；切换后需另发一次全量重绘让容器按新色重建。
+    fn refresh_theme_colors(&mut self) {
+        let t = get_theme();
+        // 文字层级按主题明暗自适应：深色主题文字要“变暗分级”，浅色主题反之“变亮分级”。
+        let dark = (t.on_surface_color.red as u16 + t.on_surface_color.green as u16 + t.on_surface_color.blue as u16)
+            > (t.background_color.red as u16 + t.background_color.green as u16 + t.background_color.blue as u16);
+        let (c_panel2, c_panel3, c_border2) = if dark {
+            (Self::mix(&t.surface_color, &t.on_surface_color, 0.10),
+             Self::mix(&t.surface_color, &t.on_surface_color, 0.20),
+             Self::mix(&t.border_color, &t.background_color, 0.50))
+        } else {
+            (Self::mix(&t.surface_color, &t.background_color, 0.45),
+             Self::mix(&t.surface_color, &t.on_surface_color, 0.10),
+             Self::mix(&t.border_color, &t.background_color, 0.30))
+        };
+        self.c_bg = Self::hex(&t.background_color);
+        self.c_panel = Self::hex(&t.surface_color);
+        self.c_panel2 = Self::hex(&c_panel2);
+        self.c_panel3 = Self::hex(&c_panel3);
+        self.c_border = Self::hex(&t.border_color);
+        self.c_border2 = Self::hex(&c_border2);
+        self.c_text = Self::hex(&t.on_surface_color);
+        self.c_text_muted = Self::hex(&Self::mix(&t.on_surface_color, &t.background_color, 0.62));
+        self.c_text_dim = Self::hex(&Self::mix(&t.on_surface_color, &t.background_color, 0.36));
+        self.c_accent = Self::hex(&t.primary_color);
+        self.c_on_accent = Self::hex(&t.on_primary_color);
+        self.theme_text = current_theme_name();
     }
 
     /// 发起一次设备截屏（校验 adb + 在线设备）；成功回投经帧 tick 写 screenshot_path。
@@ -1250,6 +1310,10 @@ impl WorkbenchView {
     }
 
     /// 扫描工程目录并刷新侧栏项目树（`project_root_input` 为空则用当前工作目录）。
+    ///
+    /// C4：磁盘遍历已移出 UI 线程——本函数只解析有效根、置「扫描中…」态并**提交后台扫描**，
+    /// 立即返回（不再阻塞事件循环）。真正的树数据由 [`on_frame_tick`] 经
+    /// [`project::take_scan_result`] 取回后调 [`apply_scanned_tree`] 回填。
     fn do_open_project(&mut self) {
         let root = if self.project_root_input.trim().is_empty() {
             std::env::current_dir()
@@ -1258,18 +1322,35 @@ impl WorkbenchView {
         } else {
             self.project_root_input.trim().to_string()
         };
-        let nodes = project::scan_dir(std::path::Path::new(&root), 0);
+        // 记录当前工程根：供从 ②设计/③向导 原地导航回本工作台时恢复项目树。
+        project::set_current_project_root(&root);
+        // 提交后台扫描（零阻塞）；结果按代次回投给帧 tick。
+        project::submit_project_scan(&root);
+        self.status_label = format!("正在扫描工程：{} …", root);
+        self.switch_mode(1, "编辑器", "项目");
+    }
+
+    /// 把后台扫描取回的项目树回填侧栏（由 [`on_frame_tick`] 在结果就绪那一帧调用）。
+    /// 参数 `nodes` 为 [`project::scan_dir`] 的产物；根路径经 [`project::scanned_root`] 同代次取回。
+    fn apply_scanned_tree(&mut self, nodes: Vec<ProjectNode>) {
+        let root = project::scanned_root();
         let n = nodes.len();
-        self.project_tree = nodes;
+        self.project_tree = nodes.clone();
+        // 主动把扫描结果一次性注入 Splitter 面板内的项目树 Tree widget。
+        // 根因：本回填由 `on_frame_tick`（`FrameAnimation @triggered` 回调）触发，其分发路径
+        // （app.rs LoadingTick）在回调后只重放 `{{}}` 属性绑定（`apply_attr_bindings`），不含
+        // `data:`/`options:` 行数据绑定——Tree 的 `data:{{project_tree}}` 属 options 绑定，不会被
+        // 自动推到组件。此前只有下一次点击（点击路径补 `sync_view_data`）才把已填充的模型推进
+        // Tree，表现为「点『打开工程』第一次不显、第二次才显」。这里经命令式通道直接下钻注入，
+        // 使首点即显（`set_data` 按 key 重建整树并自动标脏宿主 Splitter，见 with_tree_by_id path 3）。
+        // 闭包按 `FnMut` 契约不能移走 `nodes`，故在体内 `clone`（一次性注入，成本可忽）。
+        global_api::with_tree_by_id("project_tree", |tree| tree.set_data(nodes.clone()));
         self.side_hint = format!(
             "工程根：{}\n共 {} 个顶层条目；点文件打开、点目录展开/折叠。",
             root, n
         );
         self.status_label = format!("已打开工程：{}", root);
         self.push_output(&format!("扫描工程目录 {} → {} 个顶层条目", root, n));
-        // 记录当前工程根：供从 ②设计/③向导/④调试 原地导航回本工作台时恢复项目树。
-        project::set_current_project_root(&root);
-        self.switch_mode(1, "编辑器", "项目");
     }
 
     /// 重建大纲派生态：从当前文档文本即时构建 CST 画布 → 展平「大纲」+ 刷新选中属性描述。
@@ -1318,7 +1399,17 @@ impl WorkbenchView {
         if path.is_empty() || !path.to_lowercase().ends_with(".ui") {
             return;
         }
+        // HYGUI_PERF 门控：引用图同样在主线程全量读盘（与 scan_dir 同族卡顿候选）。
+        let t_graph = huiyu_gui::core::common::perf::enabled()
+            .then(std::time::Instant::now);
         let graph = project::include_graph_for(self.project_root_input.trim());
+        if let Some(t_graph) = t_graph {
+            huiyu_gui::core::common::perf::mark(
+                "designer.include_graph",
+                t_graph.elapsed().as_micros(),
+                &format!("root={}", self.project_root_input.trim()),
+            );
+        }
         let norm = project::norm_path_sep(path);
         let incoming = graph.incoming(&norm);
         let outgoing = graph.outgoing(&norm);
@@ -1570,6 +1661,8 @@ impl WorkbenchView {
     /// 视图创建：拉起设备轮询线程（幂等）+ 初始文案。
     async fn on_create(&mut self) {
         debug!("[Workbench] view created");
+        // M21·E9：整屏语义色首帧从全局 Theme 播种（后续切换由设置对话框回调重算+全量重绘）。
+        self.refresh_theme_colors();
         // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护。
         device::ensure_polling();
         self.adb_status = device::adb_status_text();
@@ -1577,6 +1670,9 @@ impl WorkbenchView {
         self.pkg = DEFAULT_PKG.to_string();
         self.crate_pkg = DEFAULT_CRATE.to_string();
         self.orientation = String::new();
+        // M21·E10：运行配置镜像进 runner（调试页真实运行按“沿用工作台设置”取值）。
+        runner::set_crate_name(&self.crate_pkg);
+        runner::set_app_id(&self.pkg);
         self.pipeline_status = "流水线空闲".to_string();
         // F4 设备截屏：初始空图 + 提示 + 轮询关。
         self.screenshot_path = String::new();
@@ -1593,13 +1689,12 @@ impl WorkbenchView {
         self.side_title = "工程".to_string();
         self.side_hint = "尚未打开工程。\n「文件 › 打开工程」选择一个 Rust 工作区目录后，此处显示项目树。".to_string();
         self.editor_hint = "代码编辑器即将上线（Phase 2 新增 Code 组件：语法高亮 + 行号 + 等宽，支持 .rs/.ui/.toml）。\n当前为占位页。".to_string();
-        // 输出面板四页签（对齐原型 outTabs）：默认停在「问题」页（与原型一致），
-        // 「编译输出」为真实累加区，其余三页为模拟数据；流水线启动时自动切到编译输出。
+        // 输出面板三页签（对齐原型 outTabs）：默认停在「问题」页（与原型一致），
+        // 「编译输出」为真实累加区，其余两页为模拟数据；流水线启动时自动切到编译输出。
         self.out_tab = 0;
         self.out_build = OUT_IDLE.to_string();
         self.out_issues = OUT_ISSUES_SEED.to_string();
         self.out_app = OUT_APP_SEED.to_string();
-        self.out_console = OUT_CONSOLE_SEED.to_string();
         self.last_click_path = String::new();
         self.last_click_ms = 0;
         self.context_tab_index = usize::MAX;
@@ -1639,7 +1734,7 @@ impl WorkbenchView {
             self.project_root_input = root;
             self.do_open_project();
         } else if let Some(root) = project::get_current_project_root() {
-            // 从 ②设计/③向导/④调试 原地导航回工作台：视图重建，据当前工程根重新扫描恢复项目树。
+            // 从 ②设计/③向导 原地导航回工作台：视图重建，据当前工程根重新扫描恢复项目树。
             self.project_root_input = root;
             self.do_open_project();
         }
@@ -1653,6 +1748,10 @@ impl WorkbenchView {
     async fn on_frame_tick(&mut self) {
         if device::take_devices_dirty() {
             self.refresh_devices_text();
+        }
+        // C4：取回后台项目树扫描结果（代次就绪那一帧一次性拿），回填侧栏并刷新提示。
+        if let Some(nodes) = project::take_scan_result() {
+            self.apply_scanned_tree(nodes);
         }
         if let Some(text) = logcat::snapshot(parse_level(&self.level), &self.keyword) {
             self.log_text = text;
@@ -1909,6 +2008,7 @@ impl WorkbenchView {
     #[callback]
     async fn cb_pkg(&mut self, event: &Event) {
         self.pkg = event.text();
+        runner::set_app_id(&self.pkg);
     }
 
     /// 「卸载应用」：对选中设备卸载包名（先停再卸，避免常驻进程拦卸载）。
@@ -1968,12 +2068,6 @@ impl WorkbenchView {
     async fn mode_wizard(&mut self) {
         global_api::get_instance().navigate_to_view_in_place("ui/wizard");
     }
-    /// 活动栏/菜单「调试」：原地切到调试模式独立视图 `ui/debug`。
-    #[callback]
-    async fn mode_debug(&mut self) {
-        global_api::get_instance().navigate_to_view_in_place("ui/debug");
-    }
-
     // ===== IDE 外壳（Phase 5）：欢迎页 —— 最近项目 / 快速入口 =====
 
     /// 最近项目点击：按 index 取目录路径，设为工程根并扫描打开（切到编辑器模式）。
@@ -2055,9 +2149,53 @@ impl WorkbenchView {
     async fn on_menu_redo(&mut self) {
         self.do_redo();
     }
+    /// M21·E9「选项…」：打开设置对话框（Dialog 显隐只认 show/hide_dialog_by_ui_name，
+    /// `visible: {{}}` 绑定不会补登 Overlay——先例见 designer.ui 页面设置）。
+    /// 打开前重算一次语义色，保证回显与整屏当前主题一致。
     #[callback]
     async fn on_menu_options(&mut self) {
-        self.status_label = "选项设置（占位）".to_string();
+        self.refresh_theme_colors();
+        global_api::show_dialog_by_ui_name("ui/main");
+    }
+
+    /// 设置对话框「确定」：仅收起 Dialog（主题点击即生效，无草稿态）。
+    #[callback]
+    async fn settings_ok(&mut self) {
+        global_api::hide_dialog_by_ui_name("ui/main");
+    }
+    /// 设置对话框「取消 / 关闭」：收起 Dialog。
+    #[callback]
+    async fn settings_no(&mut self) {
+        global_api::hide_dialog_by_ui_name("ui/main");
+    }
+
+    /// 主题切换共用体：set_theme_by_name → 重算 `{{c_*}}` 语义色 → 全量重绘整屏。
+    /// 主题未注册时只回显不动屏（与 example launcher 的 switch_theme 同链路，多一步绑定字段换发）。
+    fn do_set_theme(&mut self, name: &str) {
+        debug!("[Workbench] switch theme: {}", name);
+        if set_theme_by_name(name) {
+            self.refresh_theme_colors();
+            global_api::get_instance().request_redraw();
+            self.status_label = format!("已切换主题：{}", self.theme_text);
+        } else {
+            self.status_label = format!("主题未注册：{name}");
+        }
+    }
+
+    /// 设置对话框「白色（Light）」：切 light 主题并整屏换发。
+    #[callback]
+    async fn theme_light(&mut self) {
+        self.do_set_theme("light");
+    }
+    /// 设置对话框「灰色（Gray）」：切 gray 主题并整屏换发。
+    #[callback]
+    async fn theme_gray(&mut self) {
+        self.do_set_theme("gray");
+    }
+    /// 设置对话框「深灰（Dark Gray）」：切 dark_gray 主题并整屏换发（设计器初始主题）。
+    #[callback]
+    async fn theme_dark_gray(&mut self) {
+        self.do_set_theme("dark_gray");
     }
     #[callback]
     async fn on_menu_about(&mut self) {
@@ -2084,16 +2222,18 @@ impl WorkbenchView {
         }
     }
 
-    /// F3 crate 名 Input `@confirm` 存值（打包目标 crate）。
+    /// F3 crate 名 Input `@confirm` 存值（打包目标 crate；镜像给调试页真实运行）。
     #[callback]
     async fn cb_crate_pkg(&mut self, event: &Event) {
         self.crate_pkg = event.text();
+        runner::set_crate_name(&self.crate_pkg);
     }
 
-    /// F3 屏幕方向 Input `@confirm` 存值（`--orientation`）。
+    /// F3 屏幕方向 Input `@confirm` 存值（`--orientation`；镜像给调试页真实运行）。
     #[callback]
     async fn cb_orientation(&mut self, event: &Event) {
         self.orientation = event.text();
+        runner::set_orientation(&self.orientation);
     }
 
     /// F4「截屏」：立即抓取选中设备一帧（exec-out screencap → 唯一命名临时 PNG → Image 缩显）。
@@ -2190,12 +2330,6 @@ impl WorkbenchView {
     async fn out_tab_app(&mut self) {
         self.set_out_tab(2);
     }
-    /// 页签「调试控制台」：rust-gdb 命令回显（数据模拟）。
-    #[callback]
-    async fn out_tab_console(&mut self) {
-        self.set_out_tab(3);
-    }
-
     /// M15·C2 项目树文件行拖到编辑区容器 Tab 的打开 + **四缘分屏**：`project_tree` 声明 `draggable`、
     /// `editor_tabs` 声明 `drop-target` + `@drop` 即得——源（Tree）≠ 落点（Tab）→ 框架不自动接管，
     /// `Drop` 路由到落点并携被拖行的原结构体快照（[`ProjectNode`]，`id` 即绝对路径）与 `value="x,y"` 落点坐标。
@@ -2640,7 +2774,6 @@ impl WorkbenchView {
         match id {
             "mode_editor" => self.mode_editor().await,
             "mode_designer" => self.mode_designer().await,
-            "mode_debug" => self.mode_debug().await,
             "mode_wizard" => self.mode_wizard().await,
             "go_home" => self.go_home().await,
             "file_open_project" => self.on_menu_open().await,
@@ -2723,12 +2856,11 @@ mod tests {
         assert_eq!(tab_bg(0, 4), OUT_BG_OFF);
     }
 
-    /// 页签种子内容必须与原型 `#outLog` 各页映射行数一致（诊断 5 / 运行 3 / 调试 4）。
+    /// 页签种子内容必须与原型 `#outLog` 各页映射行数一致（诊断 5 / 运行 3）。
     #[test]
     fn out_tab_seeds_have_expected_lines() {
         assert_eq!(OUT_ISSUES_SEED.lines().count(), 5);
         assert_eq!(OUT_APP_SEED.lines().count(), 3);
-        assert_eq!(OUT_CONSOLE_SEED.lines().count(), 4);
     }
 
     /// M21·E2 门禁：按时间合批的撤销环入栈，且 undo/redo 逐级回退/前进往返一致。
@@ -2989,5 +3121,33 @@ mod tests {
         // 加分屏存档 → 签名变（副栏页集合变了）。
         let split = vec![SplitOpen { path: "/p/b.rs".to_string(), zone: SplitZone::Right }];
         assert_ne!(tabs_signature(&files, &none), tabs_signature(&files, &split), "分屏形态变化必须重注");
+    }
+
+    /// M21·E9 门禁：设置对话框切换主题时，整屏语义色 `{{c_*}}` 随全局 Theme 单源换发。
+    /// 无头直调 `refresh_theme_colors`（不依赖窗口/渲染），钉住 light↔dark_gray 两套语义色
+    /// 互异且回显主题名——这是「白色主题整屏跟随」的核心逻辑（GUI 点击链路复用 example 已验证
+    /// 的 `set_theme_by_name + request_redraw`，此处只测设计器新增的色映射）。
+    #[test]
+    fn e9_refresh_theme_colors_follows_active_theme() {
+        // 白色主题：浅背景 + 深文字（light 预设 background #f5f5f5 / on_surface #212121）。
+        assert!(set_theme_by_name("light"), "light 应已预注册");
+        let mut light = WorkbenchView::default();
+        light.refresh_theme_colors();
+        assert_eq!(light.c_bg, "#f5f5f5", "light 背景色");
+        assert_eq!(light.c_text, "#212121", "light 表面文字色");
+        assert_eq!(light.theme_text, "light", "回显当前主题名");
+
+        // 深灰主题：深背景 + 浅文字（dark_gray 预设 background #26262a / on_surface #dcdcdc）。
+        assert!(set_theme_by_name("dark_gray"), "dark_gray 应已预注册");
+        let mut dark = WorkbenchView::default();
+        dark.refresh_theme_colors();
+        assert_eq!(dark.c_bg, "#26262a", "dark_gray 背景色");
+        assert_eq!(dark.c_text, "#dcdcdc", "dark_gray 表面文字色");
+        assert_eq!(dark.theme_text, "dark_gray");
+
+        // 两套语义色必须整体翻转（背景/文字互斥），钉住「整屏跟随」而非局部漏换。
+        assert_ne!(light.c_bg, dark.c_bg, "切主题背景必须换发");
+        assert_ne!(light.c_text, dark.c_text, "切主题文字必须换发");
+        assert_ne!(light.c_panel, dark.c_panel, "面板色应随主题派生而变");
     }
 }

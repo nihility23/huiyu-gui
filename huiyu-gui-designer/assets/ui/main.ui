@@ -1,7 +1,8 @@
 # Huiyu Studio · 主编辑工作区（`ui/main`）—— 对齐原型屏①。
 # 由首页（ui/welcome）经 navigate_to_view_in_place 原地切换而来；on_create 消费待打开工程根、呈现左侧项目树。
 # 结构：品牌标题栏 → 菜单栏 → 主体三区（左项目树 | 中编辑器[已打开+Code+底部输出] | 右属性/大纲）→ 状态栏。
-# 配色对齐原型：bg #12141a / panel #1b1e26 / panel2 #22262f / panel3 #2a2f3a / border #2e3340 / accent #2f81f7。
+# M21·E9：配色改为主题驱动——表面/文字经 `{{c_*}}` 绑定 WorkbenchView 语义色字段
+# （refresh_theme_colors 从全局 Theme 映射），设置对话框可在 白色/灰色/深灰 三主题间切换、整屏跟随。
 # 交互见 WorkbenchView（src/view/workbench.rs）。
 Window {
     title: "Huiyu-gui-designer"
@@ -9,13 +10,13 @@ Window {
     height: 840px
     min-width: 1020px
     min-height: 680px
-    background-color: #12141a
+    background-color: {{c_bg}}
 
     VLayout {
         width: match_parent
         height: match_parent
         space: 0
-        background-color: #12141a
+        background-color: {{c_bg}}
         # M21·E1/E2 应用内全局快捷键（与焦点无关）：Ctrl+F 开查找、Esc 关、Ctrl+Z/Y 撤销重做。
         @globalkeydown: "on_global_key"
 
@@ -27,9 +28,9 @@ Window {
             padding-left: 12px
             padding-right: 14px
             v-align: center
-            background-color: #0d0f14
+            background-color: {{c_panel2}}
             Image { src: "assets/image/huiyu.png" width: 18px height: 18px }
-            Label { text: "Huiyu-gui-designer" font-size: 12.5px font-weight: bold color: #4a94ff width: wrap_content height: wrap_content }
+            Label { text: "Huiyu-gui-designer" font-size: 12.5px font-weight: bold color: {{c_accent}} width: wrap_content height: wrap_content }
             # 菜单栏内联在顶部标题栏（与其他视图统一位置，对齐原型 titlebar 内的 menubar）
             MenuBar {
                 id: "main_menu"
@@ -38,7 +39,7 @@ Window {
                 weight: 1
                 font-size: 13px
                 item-padding: 32px
-                background-color: #0d0f14
+                background-color: {{c_panel2}}
                 Menu { label: "文件"
                 MenuItem { label: "新建项目" shortcut: "Ctrl+N" @click: "mode_wizard" }
                 MenuItem { label: "打开项目" shortcut: "Ctrl+O" @click: "on_menu_open" }
@@ -66,15 +67,11 @@ Window {
                 MenuItem { label: "运行" shortcut: "Ctrl+R" @click: "on_run" }
                 MenuItem { label: "停止" @click: "on_stop" }
             }
-            Menu { label: "调试"
-                MenuItem { label: "调试模式" shortcut: "F5" @click: "mode_debug" }
-                MenuItem { label: "停止调试" shortcut: "Shift+F5" @click: "on_stop" }
-            }
             Menu { label: "帮助"
                 MenuItem { label: "关于 Huiyu-gui-designer" @click: "on_menu_about" }
             }
             }
-            Button { text: "搜索命令…    Ctrl+K" width: wrap_content height: 24px font-size: 12px color: #8b93a3 background-color: #22262f border: 1px solid #3a4050 border-radius: 5px padding: 10px :hover { color: #4a94ff } @click: "open_command_palette" }
+            Button { text: "搜索命令…    Ctrl+K" width: wrap_content height: 24px font-size: 12px color: {{c_text_muted}} background-color: {{c_panel}} border-width: 1px border-color: {{c_border}} border-radius: 5px padding: 10px :hover { color: {{c_accent}} } @click: "open_command_palette" }
         }
 
         # ===== 主体：左项目 | 中编辑器 | 右属性/大纲（M21·E4 停靠化 + E7 三面板化）=====
@@ -87,8 +84,8 @@ Window {
             direction: horizontal
             collapsible: true
             boundaries: "0.24,0.80"
-            bar-color: #3a4050
-            background-color: #12141a
+            bar-color: {{c_border}}
+            background-color: {{c_bg}}
 
             # ---- 左：项目树（过滤 + 路径 + 打开 + Tree + 属性/大纲）----
             SplitterPanel { min-width: 160px
@@ -97,13 +94,13 @@ Window {
                 height: match_parent
                 space: 8px
                 padding: 10px
-                background-color: #1b1e26
+                background-color: {{c_panel}}
                 HLayout { width: match_parent height: 24px space: 6px v-align: center
-                    Label { text: {{side_title}} font-size: 12px font-weight: bold color: #c4cad4 width: 0 height: wrap_content weight: 1 }
+                    Label { text: {{side_title}} font-size: 12px font-weight: bold color: {{c_text}} width: 0 height: wrap_content weight: 1 }
                     Label { text: "Debug" font-size: 10.5px color: #3fb950 width: wrap_content height: wrap_content }
                 }
-                Input { placeholder: "工程目录路径（留空=当前目录）" width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_project_root" }
-                Button { text: "打开工程" width: match_parent height: 30px font-size: 12px color: #ffffff background-color: #2f81f7 border-width: 0 border-radius: 6px :hover { background-color: #4a94ff } @click: "open_project" }
+                Input { placeholder: "工程目录路径（留空=当前目录）" width: match_parent height: 30px font-size: 12px color: {{c_text}} background-color: {{c_bg}} border-width: 1px border-color: {{c_border}} border-radius: 4px @confirm: "cb_project_root" }
+                Button { text: "打开工程" width: match_parent height: 30px font-size: 12px color: {{c_on_accent}} background-color: {{c_accent}} border-width: 0 border-radius: 6px :hover { background-color: {{c_accent}} } @click: "open_project" }
                 Tree {
                     id: "project_tree"
                     width: match_parent
@@ -115,11 +112,11 @@ Window {
                     @click: "click_tree_item"
                     TreeItemLayout {
                         HLayout { width: match_parent height: 28px space: 4px padding-left: 4px v-align: center
-                            Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 12px color: #c9cfd9 }
+                            Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 12px color: {{c_text}} }
                         }
                     }
                 }
-                Label { text: {{side_hint}} font-size: 11px color: #5c6472 width: match_parent height: wrap_content multiline: true }
+                Label { text: {{side_hint}} font-size: 11px color: {{c_text_dim}} width: match_parent height: wrap_content multiline: true }
             }
             }
 
@@ -129,12 +126,12 @@ Window {
                 width: match_parent
                 height: match_parent
                 space: 0
-                background-color: #12141a
+                background-color: {{c_bg}}
 
                 # 面包屑
-                HLayout { width: match_parent height: 28px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: #1b1e26
-                    Label { text: {{current_file_path}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
-                    Label { text: {{current_code_lang}} font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }
+                HLayout { width: match_parent height: 28px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: {{c_panel}}
+                    Label { text: {{current_file_path}} font-size: 11.5px color: {{c_text_muted}} width: 0 height: wrap_content weight: 1 multiline: true }
+                    Label { text: {{current_code_lang}} font-size: 10.5px color: {{c_text_dim}} width: wrap_content height: wrap_content }
                 }
 
                 # M21·E4：编辑区与底部输出用纵向 Splitter 包裹，可拖分隔条改高度 + 条带箭头折叠/恢复。
@@ -147,8 +144,8 @@ Window {
                     ratio: 0.7
                     min-ratio: 0.3
                     max-ratio: 0.85
-                    bar-color: #3a4050
-                    background-color: #12141a
+                    bar-color: {{c_border}}
+                    background-color: {{c_bg}}
                 # 顶部可关闭标签条 + 编辑区容器：标签页随 open_files 动态注入、可关闭；整树重建后由框架动态页回注不丢。
                 # 标签项由 WorkbenchView::sync_editor_tabs 命令式填充（type_key="code" 引用下方命名模板）。
                 # M15·C2：editor_tabs 由「纯标签带(34px) + 带外共享 Code」改为**拥有内容区的容器 Tab**——
@@ -161,7 +158,7 @@ Window {
                     tab-height: 34
                     tab-style: "line"
                     closable: true
-                    background-color: #1b1e26
+                    background-color: {{c_panel}}
                     # M15·C2：项目树文件行拖到本标签（标签带/内容区） → 打开该文件（新标签并切到它）。
                     drop-target: true
                     @drop: "on_project_drop"
@@ -188,7 +185,7 @@ Window {
                             # 拖完由 `insert_str → @input` 回写 `current_code_text`，与逐键输入同一条链路。
                             draggable: true
                             drop-target: true
-                            background-color: #1b1e26
+                            background-color: {{c_panel}}
                             @input: "on_code_input"
                         }
                     }
@@ -202,33 +199,18 @@ Window {
                     height: match_parent
                     space: 6px
                     padding: 8px
-                    background-color: #1b1e26
-                    # 输出面板四页签（对齐原型 outTabs）：点击切换正文，各页签内容互不覆盖；
-                    # 「编译输出」为实时累加区（push_output / 流水线日志），其余三页为模拟数据。
+                    background-color: {{c_panel}}
+                    # 输出面板三页签（对齐原型 outTabs）：点击切换正文，各页签内容互不覆盖；
+                    # 「编译输出」为实时累加区（push_output / 流水线日志），其余两页为模拟数据。
                     HLayout { width: match_parent height: 26px space: 6px padding-left: 6px v-align: center
-                        Button { text: {{out_tab_issues_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_issues_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_issues" }
-                        Button { text: {{out_tab_build_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_build_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_build" }
-                        Button { text: {{out_tab_app_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_app_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_app" }
-                        Button { text: {{out_tab_console_text}} width: wrap_content height: 22px font-size: 11.5px color: #d7dce4 background-color: {{out_tab_console_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: #2f3a46 } @click: "out_tab_console" }
+                        Button { text: {{out_tab_issues_text}} width: wrap_content height: 22px font-size: 11.5px color: {{c_text}} background-color: {{out_tab_issues_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: {{c_panel3}} } @click: "out_tab_issues" }
+                        Button { text: {{out_tab_build_text}} width: wrap_content height: 22px font-size: 11.5px color: {{c_text}} background-color: {{out_tab_build_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: {{c_panel3}} } @click: "out_tab_build" }
+                        Button { text: {{out_tab_app_text}} width: wrap_content height: 22px font-size: 11.5px color: {{c_text}} background-color: {{out_tab_app_bg}} border-width: 0 border-radius: 5px padding: 10px :hover { background-color: {{c_panel3}} } @click: "out_tab_app" }
                         Label { text: "" width: 0 height: wrap_content weight: 1 }
-                        Label { text: {{out_tab_hint}} font-size: 10.5px color: #5c6472 width: wrap_content height: wrap_content }
-                    }
-                    # F3 一键打包→安装→启动：工具条（阶段状态 + crate/包名/方向输入 + 三个动作）。
-                    # 动作同时绑定顶部「构建」菜单 Ctrl+B/R/S；流水线后台跑，逐行日志经帧 tick 回投下方面板。
-                    HLayout { width: match_parent height: 30px space: 6px padding-left: 6px v-align: center
-                        Label { text: {{pipeline_status}} font-size: 11.5px color: #4a94ff width: 150px height: wrap_content }
-                        Input { placeholder: "crate（默认 huiyu-gui-example）" width: 170px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_crate_pkg" }
-                        Input { placeholder: "包名 applicationId" width: 170px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_pkg" }
-                        Input { placeholder: "方向(留空/landscape/portrait)" width: 150px height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_orientation" }
-                        Label { text: "" width: 0 height: wrap_content weight: 1 }
-                        Button { text: "打包→安装→启动" width: 120px height: 26px font-size: 11px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "on_build" }
-                        Button { text: "安装→启动" width: 86px height: 26px font-size: 11px color: #ffffff background-color: #0a7fd4 border-width: 0 border-radius: 6px :hover { background-color: #2b97e6 } @click: "on_run" }
-                        Button { text: "停止" width: 54px height: 26px font-size: 11px color: #ffffff background-color: #b8354a border-width: 0 border-radius: 6px :hover { background-color: #d0475c } @click: "on_stop" }
-                        Label { text: "|" font-size: 12px color: #3a4050 width: wrap_content height: wrap_content }
-                        Button { text: "截屏" width: 54px height: 26px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 6px :hover { background-color: #3a4050 } @click: "on_shot_refresh" }
-                        Button { text: {{shot_poll_text}} width: 62px height: 26px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 6px :hover { background-color: #3a4050 } @click: "on_toggle_shot_poll" }
+                        Label { text: {{out_tab_hint}} font-size: 10.5px color: {{c_text_dim}} width: wrap_content height: wrap_content }
                     }
                     # 下区：左「编译输出」滚动 + 右「设备截屏」缩显（F4）。
+                    # （M21·E8：F3 打包/安装/停止/截屏工具条行已按需求移除，动作仍保留在「构建」菜单与命令面板。）
                     HLayout {
                         width: match_parent
                         height: 0
@@ -238,9 +220,9 @@ Window {
                             width: 0
                             height: match_parent
                             weight: 1
-                            background-color: #12141a border-radius: 6px padding: 8px
+                            background-color: {{c_bg}} border-radius: 6px padding: 8px
                             VLayout { width: match_parent height: wrap_content space: 0
-                                # 正文色随页签切换（诊断/构建/运行/调试各配一色），原型同页签分色
+                                # 正文色随页签切换（诊断/构建/运行各配一色），原型同页签分色
                                 Label { text: {{output_text}} font-size: 12px color: {{output_color}} width: match_parent height: wrap_content multiline: true }
                             }
                         }
@@ -248,9 +230,9 @@ Window {
                             width: 220px
                             height: match_parent
                             space: 4px
-                            background-color: #12141a border-radius: 6px padding: 6px
-                            Image { src: {{screenshot_path}} fit: contain width: match_parent height: 0 weight: 1 background-color: #0d0f14 border-radius: 4px }
-                            Label { text: {{shot_hint}} font-size: 10.5px color: #5c6472 width: match_parent height: wrap_content multiline: true }
+                            background-color: {{c_bg}} border-radius: 6px padding: 6px
+                            Image { src: {{screenshot_path}} fit: contain width: match_parent height: 0 weight: 1 background-color: {{c_panel2}} border-radius: 4px }
+                            Label { text: {{shot_hint}} font-size: 10.5px color: {{c_text_dim}} width: match_parent height: wrap_content multiline: true }
                         }
                     }
                 }
@@ -272,11 +254,11 @@ Window {
                 height: match_parent
                 space: 8px
                 padding: 10px
-                background-color: #1b1e26
-                HLayout { width: match_parent height: 24px space: 6px v-align: center padding-left: 6px background-color: #22262f border-radius: 3px
-                    Label { text: "属性 / 大纲" font-size: 12px color: #c8c8cf width: 0 height: wrap_content weight: 1 }
+                background-color: {{c_panel}}
+                HLayout { width: match_parent height: 24px space: 6px v-align: center padding-left: 6px background-color: {{c_panel2}} border-radius: 3px
+                    Label { text: "属性 / 大纲" font-size: 12px color: {{c_text}} width: 0 height: wrap_content weight: 1 }
                     # 仅重算本栏「大纲 / 属性」——预览面板已移除，本视图的 refresh_preview 亦只做这件事。
-                    Button { text: "刷新" width: 44px height: 20px font-size: 11px color: #c9cfd9 background-color: #2a2f3a border-width: 0 border-radius: 4px :hover { color: #4a94ff } @click: "refresh_preview" }
+                    Button { text: "刷新" width: 44px height: 20px font-size: 11px color: {{c_text}} background-color: {{c_panel3}} border-width: 0 border-radius: 4px :hover { color: {{c_accent}} } @click: "refresh_preview" }
                 }
                 # 大纲：当前打开 `.ui` 的组件树（据文件文本经 CST 即时展平）；点行选中后编辑其属性。
                 Tree {
@@ -290,7 +272,7 @@ Window {
                     @drop: "on_outline_reorder"
                     TreeItemLayout {
                         HLayout { width: match_parent height: 24px space: 4px padding-left: 4px v-align: center
-                            Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 11px color: #c9cfd9 }
+                            Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 11px color: {{c_text}} }
                         }
                     }
                 }
@@ -309,17 +291,17 @@ Window {
                         }
                     }
                 }
-                Input { placeholder: "属性名(点上方表单行自动填，或手填)" width: match_parent height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_prop_key" }
-                Input { placeholder: "属性值(文本带引号/尺寸带px)" width: match_parent height: 26px font-size: 11px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @confirm: "cb_prop_value" }
+                Input { placeholder: "属性名(点上方表单行自动填，或手填)" width: match_parent height: 26px font-size: 11px color: {{c_text}} background-color: {{c_bg}} border-width: 1px border-color: {{c_border}} border-radius: 4px @confirm: "cb_prop_key" }
+                Input { placeholder: "属性值(文本带引号/尺寸带px)" width: match_parent height: 26px font-size: 11px color: {{c_text}} background-color: {{c_bg}} border-width: 1px border-color: {{c_border}} border-radius: 4px @confirm: "cb_prop_value" }
                 HLayout { width: match_parent height: 28px space: 6px
-                    Button { text: "应用属性" width: 0 height: match_parent weight: 1 font-size: 11px color: #ffffff background-color: #2f81f7 border-width: 0 border-radius: 5px :hover { background-color: #4a94ff } @click: "apply_prop" }
+                    Button { text: "应用属性" width: 0 height: match_parent weight: 1 font-size: 11px color: {{c_on_accent}} background-color: {{c_accent}} border-width: 0 border-radius: 5px :hover { background-color: {{c_accent}} } @click: "apply_prop" }
                     Button { text: "删除节点" width: 0 height: match_parent weight: 1 font-size: 11px color: #ffffff background-color: #b8354a border-width: 0 border-radius: 5px :hover { background-color: #d0475c } @click: "delete_selected" }
                 }
                 # D2 Include 引用图：当前 `.ui` 片段的引用关系（↖ 谁引用它 / ↘ 它引用谁）；点行跳转打开对应片段。
-                HLayout { width: match_parent height: 24px space: 6px v-align: center padding-left: 6px background-color: #22262f border-radius: 3px
-                    Label { text: "引用关系 (Include)" font-size: 12px color: #c8c8cf width: 0 height: wrap_content weight: 1 }
+                HLayout { width: match_parent height: 24px space: 6px v-align: center padding-left: 6px background-color: {{c_panel2}} border-radius: 3px
+                    Label { text: "引用关系 (Include)" font-size: 12px color: {{c_text}} width: 0 height: wrap_content weight: 1 }
                 }
-                Label { text: {{include_ref_text}} font-size: 10.5px color: #8b93a3 width: match_parent height: wrap_content multiline: true }
+                Label { text: {{include_ref_text}} font-size: 10.5px color: {{c_text_muted}} width: match_parent height: wrap_content multiline: true }
                 Tree {
                     id: "include_refs"
                     width: match_parent
@@ -345,12 +327,12 @@ Window {
             padding-left: 12px
             padding-right: 12px
             v-align: center
-            background-color: #1b1e26
-            Label { text: {{status_mode}} font-size: 11.5px color: #4a94ff width: wrap_content height: wrap_content }
-            Label { text: "·" font-size: 11.5px color: #3a4050 width: wrap_content height: wrap_content }
-            Label { text: {{status_label}} font-size: 11.5px color: #8b93a3 width: 0 height: wrap_content weight: 1 multiline: true }
-            Label { text: "UTF-8" font-size: 11.5px color: #8b93a3 width: wrap_content height: wrap_content }
-            Label { text: {{current_code_lang}} font-size: 11.5px color: #8b93a3 width: wrap_content height: wrap_content }
+            background-color: {{c_panel}}
+            Label { text: {{status_mode}} font-size: 11.5px color: {{c_accent}} width: wrap_content height: wrap_content }
+            Label { text: "·" font-size: 11.5px color: {{c_border}} width: wrap_content height: wrap_content }
+            Label { text: {{status_label}} font-size: 11.5px color: {{c_text_muted}} width: 0 height: wrap_content weight: 1 multiline: true }
+            Label { text: "UTF-8" font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
+            Label { text: {{current_code_lang}} font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
             Label { text: "就绪" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
         }
     }
@@ -367,8 +349,8 @@ Window {
         min-width: 520px
         min-height: 100px
         visible: {{find_visible}}
-        background-color: #22262f
-        border-color: #33333a
+        background-color: {{c_panel2}}
+        border-color: {{c_border2}}
         border-width: 1px
         border-radius: 8px
         VLayout {
@@ -376,20 +358,20 @@ Window {
             height: match_parent
             space: 6px
             padding: 8px
-            Label { text: "查找 / 替换（Ctrl+F 打开 · Esc 关闭）" width: match_parent height: 20px font-size: 11.5px color: #4a94ff }
+            Label { text: "查找 / 替换（Ctrl+F 打开 · Esc 关闭）" width: match_parent height: 20px font-size: 11.5px color: {{c_accent}} }
             HLayout { width: match_parent height: 30px space: 6px v-align: center
-                Label { text: "查找" width: 36px height: 24px font-size: 12px color: #c8c8cf }
-                Input { placeholder: "关键字" width: 250px height: 28px font-size: 12px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @input: "cb_find_text" }
-                Button { text: "上一个" width: 64px height: 28px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "find_prev" }
-                Button { text: "下一个" width: 64px height: 28px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "find_next" }
-                Label { text: {{find_hit_text}} width: 130px height: 24px font-size: 11px color: #8b93a3 }
+                Label { text: "查找" width: 36px height: 24px font-size: 12px color: {{c_text}} }
+                Input { placeholder: "关键字" width: 250px height: 28px font-size: 12px color: {{c_text}} background-color: {{c_bg}} border-width: 1px border-color: {{c_border}} border-radius: 4px @input: "cb_find_text" }
+                Button { text: "上一个" width: 64px height: 28px font-size: 11px color: {{c_text}} background-color: {{c_panel3}} border-width: 0 border-radius: 5px :hover { background-color: {{c_border}} } @click: "find_prev" }
+                Button { text: "下一个" width: 64px height: 28px font-size: 11px color: {{c_text}} background-color: {{c_panel3}} border-width: 0 border-radius: 5px :hover { background-color: {{c_border}} } @click: "find_next" }
+                Label { text: {{find_hit_text}} width: 130px height: 24px font-size: 11px color: {{c_text_muted}} }
             }
             HLayout { width: match_parent height: 30px space: 6px v-align: center
-                Label { text: "替换" width: 36px height: 24px font-size: 12px color: #c8c8cf }
-                Input { placeholder: "替换为(留空=删除)" width: 250px height: 28px font-size: 12px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @input: "cb_replace_text" }
-                Button { text: "替换" width: 64px height: 28px font-size: 11px color: #ffffff background-color: #2f81f7 border-width: 0 border-radius: 5px :hover { background-color: #4a94ff } @click: "find_replace" }
+                Label { text: "替换" width: 36px height: 24px font-size: 12px color: {{c_text}} }
+                Input { placeholder: "替换为(留空=删除)" width: 250px height: 28px font-size: 12px color: {{c_text}} background-color: {{c_bg}} border-width: 1px border-color: {{c_border}} border-radius: 4px @input: "cb_replace_text" }
+                Button { text: "替换" width: 64px height: 28px font-size: 11px color: {{c_on_accent}} background-color: {{c_accent}} border-width: 0 border-radius: 5px :hover { background-color: {{c_accent}} } @click: "find_replace" }
                 Button { text: "全部" width: 64px height: 28px font-size: 11px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 5px :hover { background-color: #38bf8d } @click: "find_replace_all" }
-                Button { text: "关闭" width: 56px height: 28px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "find_close" }
+                Button { text: "关闭" width: 56px height: 28px font-size: 11px color: {{c_text}} background-color: {{c_panel3}} border-width: 0 border-radius: 5px :hover { background-color: {{c_border}} } @click: "find_close" }
             }
         }
     }
@@ -406,8 +388,8 @@ Window {
         min-width: 420px
         min-height: 240px
         visible: {{command_visible}}
-        background-color: #22262f
-        border-color: #33333a
+        background-color: {{c_panel2}}
+        border-color: {{c_border2}}
         border-width: 1px
         border-radius: 8px
         VLayout {
@@ -415,8 +397,8 @@ Window {
             height: match_parent
             space: 6px
             padding: 10px
-            Label { text: "命令面板（Ctrl+K 打开 · 回车执行首项 · Esc 关闭）" width: match_parent height: 20px font-size: 11.5px color: #4a94ff }
-            Input { placeholder: "输入命令关键字过滤…" width: match_parent height: 30px font-size: 12px color: #d7dce4 background-color: #12141a border: 1px solid #3a4050 border-radius: 4px @input: "cb_command_query" @confirm: "run_first_command" }
+            Label { text: "命令面板（Ctrl+K 打开 · 回车执行首项 · Esc 关闭）" width: match_parent height: 20px font-size: 11.5px color: {{c_accent}} }
+            Input { placeholder: "输入命令关键字过滤…" width: match_parent height: 30px font-size: 12px color: {{c_text}} background-color: {{c_bg}} border-width: 1px border-color: {{c_border}} border-radius: 4px @input: "cb_command_query" @confirm: "run_first_command" }
             List {
                 id: "command_list"
                 width: match_parent
@@ -426,13 +408,13 @@ Window {
                 @click: "run_command"
                 ListItemLayout {
                     HLayout { width: match_parent height: 34px space: 4px padding-left: 8px v-align: center
-                        Label { text: $name width: match_parent height: match_parent v-align: center font-size: 12px color: #c9cfd9 }
+                        Label { text: $name width: match_parent height: match_parent v-align: center font-size: 12px color: {{c_text}} }
                     }
                 }
             }
             HLayout { width: match_parent height: 28px space: 6px v-align: center
-                Label { text: {{command_query_hint}} font-size: 10.5px color: #5c6472 width: 470px height: wrap_content }
-                Button { text: "关闭" width: 56px height: 26px font-size: 11px color: #d7dce4 background-color: #2a2f3a border-width: 0 border-radius: 5px :hover { background-color: #3a4050 } @click: "close_command_palette" }
+                Label { text: {{command_query_hint}} font-size: 10.5px color: {{c_text_dim}} width: 470px height: wrap_content }
+                Button { text: "关闭" width: 56px height: 26px font-size: 11px color: {{c_text}} background-color: {{c_panel3}} border-width: 0 border-radius: 5px :hover { background-color: {{c_border}} } @click: "close_command_palette" }
             }
         }
     }
@@ -449,5 +431,39 @@ Window {
         ContextMenuSeparator { }
         ContextMenuItem { label: "关闭所有" }
         @select: "on_tab_menu_select"
+    }
+
+    # ===== M21·E9 设置对话框（编辑 › 选项…）：主题切换，整屏跟随 =====
+    # 显隐只认 show_dialog_by_ui_name / hide_dialog_by_ui_name（Overlay 注册在 show 时才发生，
+    # `visible: {{}}` 绑定不会补登浮层，先例见 designer.ui 页面设置）。三个主题按钮即时生效：
+    # 点击即 set_theme_by_name + refresh_theme_colors + 全量重绘，回显当前主题名。
+    Dialog {
+        x: 420px
+        y: 220px
+        width: 420px
+        height: 320px
+        title: "设置"
+        content: ""
+        modal: true
+        visible: false
+        show-buttons: true
+        background-color: {{c_panel}}
+        border-color: {{c_border2}}
+        border-width: 1px
+        @confirm: "settings_ok"
+        @cancel: "settings_no"
+        @close: "settings_no"
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 6px
+            padding: 4px
+            Label { text: "界面主题" width: match_parent height: 20px font-size: 12px color: {{c_text_muted}} }
+            Label { text: {{theme_text}} width: match_parent height: 22px font-size: 12.5px font-weight: bold color: {{c_accent}} }
+            Button { text: "白色（Light）" width: match_parent height: 30px font-size: 12px color: {{c_text}} background-color: {{c_panel3}} border-width: 0 border-radius: 5px :hover { background-color: {{c_border}} } @click: "theme_light" }
+            Button { text: "灰色（Gray）" width: match_parent height: 30px font-size: 12px color: {{c_text}} background-color: {{c_panel3}} border-width: 0 border-radius: 5px :hover { background-color: {{c_border}} } @click: "theme_gray" }
+            Button { text: "深灰（Dark Gray）" width: match_parent height: 30px font-size: 12px color: {{c_text}} background-color: {{c_panel3}} border-width: 0 border-radius: 5px :hover { background-color: {{c_border}} } @click: "theme_dark_gray" }
+            Label { text: "切换即对整屏生效（背景/面板/文字/浮层跟随主题）；确定仅关闭本对话框。" width: match_parent height: 60px font-size: 11px color: {{c_text_dim}} multiline: true }
+        }
     }
 }

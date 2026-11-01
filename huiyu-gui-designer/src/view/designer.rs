@@ -14,7 +14,7 @@ use huiyu_gui::common::{value, Value};
 use huiyu_gui::huiyu_gui_graphics::render::Render;
 use huiyu_gui::huiyu_gui_macros::view;
 
-use crate::canvas::{align_rects, distribute_rects, marquee_select, norm_rect, unify_size_rects, AlignKind, Axis, drag_rect, DesignCanvas, Snap};
+use crate::canvas::{align_rects, distribute_rects, marquee_select, norm_rect, unify_size_rects, AlignKind, Axis, drag_rect, DesignCanvas, MarqueeGroup, Snap};
 use crate::design::{self, DesignTreeNode, PaletteItem};
 use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
 
@@ -846,18 +846,29 @@ impl DesignerView {
         self.push_overlay(MARQUEE_SOURCE_ID, overlay);
     }
 
-    /// **M20·S2 兄弟分组**：把当前预览布局树按「父 UI 路径 → 其**直接**子件渲染矩形」展开
-    /// （下标即子序，与 UI 路径末段一致），交 [`marquee_select`] 取组。几何取自**缩放后**片段，
-    /// 与橡皮筋同坐标系（橡皮筋另加回滚动偏移）。`layouts[0]` 是包裹层，对应画布根（父路径空串）。
-    /// 按**前序**展开：浅层组先入表，[`marquee_select`] 的平局规则据此偏向容器整体。
-    fn sibling_groups(&self) -> Vec<(String, Vec<(f32, f32, f32, f32)>)> {
+    /// **M20·S2 兄弟分组**：把当前预览布局树按「父容器 → 其**直接**子件渲染矩形 + 父容器自身矩形」
+    /// 展开成 [`MarqueeGroup`]（子件下标即路径末段），交 [`marquee_select`] 取组。几何取自**缩放后**
+    /// 片段，与橡皮筋同坐标系（橡皮筋另加回滚动偏移）。`layouts[0]` 是包裹层，对应画布根（父路径空串、
+    /// 无自身矩形 → container=None）。按**前序**展开：浅层组先入表，[`marquee_select`] 的平局规则据此
+    /// 偏向容器整体；每个子件组带上其父容器矩形，好让「橡皮筋整个罩住某容器」时不钻进它的孩子。
+    fn sibling_groups(&self) -> Vec<MarqueeGroup> {
         let vp = self.canvas_viewport();
         let (layouts, _map) = self.canvas.pick_geometry_at(vp.0 as u32, vp.1 as u32, self.zoom);
-        fn walk(node: &LayoutResult, path: &str, out: &mut Vec<(String, Vec<(f32, f32, f32, f32)>)>) {
+        fn walk(node: &LayoutResult, path: &str, out: &mut Vec<MarqueeGroup>) {
             if node.children.is_empty() {
                 return;
             }
-            out.push((path.to_string(), node.children.iter().map(|c| (c.x, c.y, c.width, c.height)).collect()));
+            // 画布根（空路径）无自身矩形；其余容器带上自己的渲染矩形，供取组时判定「是否被整个罩住」。
+            let container = if path.is_empty() {
+                None
+            } else {
+                Some((node.x, node.y, node.width, node.height))
+            };
+            out.push(MarqueeGroup {
+                parent: path.to_string(),
+                container,
+                children: node.children.iter().map(|c| (c.x, c.y, c.width, c.height)).collect(),
+            });
             for (i, child) in node.children.iter().enumerate() {
                 let child_path = if path.is_empty() { format!("{i}") } else { format!("{path}.{i}") };
                 walk(child, &child_path, out);

@@ -16,6 +16,7 @@ mod device;
 mod design;
 mod canvas;
 mod project;
+mod runner;
 mod view;
 
 use huiyu_gui::core::app::app::Application;
@@ -28,6 +29,11 @@ fn configure(_app: &mut Application) {
     // 常驻导航层（Rail）：由框架独占、跨导航不销毁，停靠左侧 48px 条带；
     // 首次有真实窗口尺寸时框架按此规格惰性构建 `ui/rail` 视图并自动让内容内缩。
     global_api::set_persistent_layer("ui/rail", global_api::Dock::Left(48.0));
+    // rail 高亮映射（本应用业务约定，框架不内置）：导航到某内容视图时点亮 Activity Bar 对应按钮。
+    global_api::register_rail_active_key("ui/welcome", "welcome");
+    global_api::register_rail_active_key("ui/main", "edit");
+    global_api::register_rail_active_key("ui/designer", "designer");
+    global_api::register_rail_active_key("ui/wizard", "wizard");
 }
 
 /// 桌面日志初始化：开发工具保留控制台，日志直接可见（不打 windows_subsystem）。

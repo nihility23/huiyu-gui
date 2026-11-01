@@ -299,10 +299,14 @@ impl ViewRegistry {
 
             if let Some(handler_name) = handler_name {
                 if let Some(view_ref) = view_info.get_view_ref() {
+                    // HYGUI_PERF 门控：回调执行与回调后的绑定重放分段计时（门关零开销）。
+                    let perf_on = crate::common::perf::enabled();
+                    let t0 = perf_on.then(crate::common::time_compat::Instant::now);
                     {
                         let mut view = view_ref.lock().await;
                         view.handle_callback(&handler_name, &event).await;
                     }
+                    let t1 = perf_on.then(crate::common::time_compat::Instant::now);
                     // 回调可能修改了模型字段：回调结束后把 {{}} 绑定属性的最新值推送回组件
                     // （model→widget 方向），使 Badge.value 等绑定属性随计数等状态动态更新；
                     // set_widget_attr 支持穿透 ScrollView 内部组件，视图未重建时也能生效
@@ -311,6 +315,19 @@ impl ViewRegistry {
                     // 回调若改动了被布局绑定的模型字段（如 width 绑定值），需重排布局。
                     // 无布局绑定的视图在 apply_layout_bindings 内立即早返回，不产生额外重建。
                     WidgetFactory::apply_layout_bindings(view_id).await;
+                    if let (Some(t0), Some(t1)) = (t0, t1) {
+                        let t2 = crate::common::time_compat::Instant::now();
+                        crate::common::perf::mark(
+                            "callback",
+                            (t2 - t0).as_micros(),
+                            &format!(
+                                "handler={},cb={}us,bindings={}us",
+                                handler_name,
+                                (t1 - t0).as_micros(),
+                                (t2 - t1).as_micros(),
+                            ),
+                        );
+                    }
                     return true;
                 }
             }
@@ -2302,6 +2319,10 @@ impl WidgetFactory {
 
             // 2. 推送 {{}} 属性绑定最新值（重建后组件实例是全新的，
             // 绑定值需从 view 字段重放，否则 Badge.value 等动态属性回退为缺省值）
+            // 重建前清空绑定去重记忆表：新实例须让每条绑定都「视作首次」下发标脏，
+            // 否则陈旧 memo 会把未变绑定判为 unchanged 而跳过脏登记（本路径末尾另有
+            // request_full_render 兜底，但清表可让增量/全量两条渲染路径语义都保持一致）。
+            widget_registry.clear_binding_memo();
             if let Some(ref vr) = view_info.view_ref {
                 if let Ok(v) = vr.try_lock() {
                     for (widget_id, attr_list) in &view_info.attr_bindings {
@@ -2600,6 +2621,7 @@ impl WidgetFactory {
     /// `unregister_view` 内有 `is_persistent` 守卫会跳过常驻层，唯有先清空实例表使守卫放行，才能真正销毁这些 rail 视图。
     pub async fn clear_persistent_layers() {
         crate::ui::persistent_layer::clear_specs();
+        crate::ui::persistent_layer::clear_rail_active_keys();
         for rail_id in crate::ui::persistent_layer::take_built_ids() {
             Self::unregister_view(rail_id).await;
         }
@@ -3560,7 +3582,7 @@ impl WidgetFactory {
                 // Tab 的模板池），若漏入本跳过列表则主递归会对它调 create_widget 落未知分支、
                 // 并继续递归其内 Code 把模板件建进主注册表（覆盖标签条致其不可见）。
                 if (component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate") && !component.children.is_empty() {
-                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, false);
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
                 continue;
@@ -3731,15 +3753,18 @@ impl WidgetFactory {
                 // 但它们的 @change/@input 回调与 {{}} 数据绑定仍需按子组件 id 注册，
                 // 供事件下钻/绑定回推经宿主的 set_inner_widget_attr / find_widget_by_id 命中。
                 if !component.children.is_empty() {
-                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, false);
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if component.tag == "Splitter" {
                 // M16·S1：Splitter 面板子件由 create_widget 内 build_children 创建并内部持有
                 // （不进主 registry、不走主递归），但其 {{}} 绑定与 @event 回调仍需按子件 id 注册
                 // （同 Dialog 范式，复用同一登记函数；SplitterPanel 纯布局壳属性由 is_layout_attr 过滤）。
+                // M 修复：Splitter 子件点击以子件自身 cid 冒泡，故 include_click=true 按 id 直查注册 @click，
+                // 使 SplitterPanel 内 Tree/Table 的行级 @click（如项目树 click_tree_item）能被派发，
+                // 且事件 value 留空保证回调 `key` 从 item_data 正确取到行数据路径。
                 if !component.children.is_empty() {
-                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, true);
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if component.tag == "MenuBar" || component.tag == "ToolBar" || component.tag == "SpeedDial" {
@@ -3759,7 +3784,7 @@ impl WidgetFactory {
             if component.tag == "Tab" && !component.children.is_empty() {
                 for tab_page in &component.children {
                     if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem" || tab_page.tag == "TabTemplate") && !tab_page.children.is_empty() {
-                        Self::register_dialog_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                        Self::register_dialog_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, false);
                         // M15·C0：页面内容子件由 Tab 内部持有，能力位需按 id 另行登记
                         Self::register_dnd_caps_tree(&tab_page.children, registry);
                     }
@@ -3900,8 +3925,16 @@ impl WidgetFactory {
     /// `@change`/`@input`/`@select` 等回调按子组件 component.id 注册到 callback_handlers，
     /// `{{}}`/反引号数据绑定登记到 bindings/attr_bindings/options_bindings（以 component.id 为目标），
     /// 供事件下钻（Dialog.handle_* 冒泡的 pending_events）与绑定回推（经 set_widget_attr 兜底
-    /// 穿透到 Dialog.set_inner_widget_attr）命中。`@click` 不在此注册——内部 Button 点击以
+    /// 穿透到 Dialog.set_inner_widget_attr）命中。默认 `@click` 不在此注册——内部 Button 点击以
     /// handler 名作为事件 value 冒泡，走 trigger_event_with_callback 的 value 兜底路由（同 ScrollView）。
+    ///
+    /// `include_click=true` 时改为按子件 `component.id` 注册 `@click`：**Splitter 专用**。
+    /// Splitter 的面板子件点击事件以子件自身 cid 为 `event.widget_id` 冒泡（见 splitter.rs
+    /// `hit_content_child`），且 Tree/Table/List 这类「行级 @click」回调的 `key: Value` 参数
+    /// 由宏优先读 `event.value`——若走 value 兜底把 handler 名塞进 event.value，`key` 会被
+    /// 误读成 handler 名而非行数据路径。故这类子件必须以 id 直查注册、事件 value 留空，
+    /// `key` 方能从 `item_data` 正确回落。Button 子件仍带 value=handler，直查命中同名 handler，
+    /// 不会双触发（trigger 内直查成功即跳过 value 兜底）。
     fn register_dialog_inner_bindings(
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
@@ -3909,6 +3942,7 @@ impl WidgetFactory {
         options_bindings: &mut Vec<(String, u64)>,
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+        include_click: bool,
     ) {
         for component in components {
             // 跳过纯数据模板标签（其本身不是可交互/可绑定控件）
@@ -3917,9 +3951,9 @@ impl WidgetFactory {
             }
 
             for (attr_name, attr_value) in &component.attributes {
-                // @event 回调（@click 除外：走 value 冒泡兜底路由）
+                // @event 回调（@click 默认除外：走 value 冒泡兜底路由；include_click 时按 id 直查注册）
                 if let Some(event_name) = attr_name.strip_prefix('@') {
-                    if event_name != "click" {
+                    if include_click || event_name != "click" {
                         if let AttrValue::String(handler) = attr_value {
                             if event_name == "filter-method" {
                                 callback_handlers.insert((component.id, EventType::Filter), handler.clone());
@@ -3947,7 +3981,7 @@ impl WidgetFactory {
 
             // 递归容器子件（VLayout/HLayout/Box 等），叶子按 id 登记
             if !component.children.is_empty() {
-                Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, include_click);
             }
         }
     }

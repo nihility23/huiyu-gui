@@ -734,18 +734,34 @@ pub fn place_rail_layouts_at(layouts: &mut Vec<LayoutResult>, rx: f32, ry: f32) 
     }
 }
 
+/// configure 阶段登记的「内容视图 → rail 高亮项」映射表：`(内容 ui_name, active-value key)`。
+///
+/// 存在理由：哪些内容视图对应 rail 上哪个按钮，是**应用层业务约定**（视图命名、按钮分组
+/// 随应用而异），不该硬编码进框架。故本表只存不改——由应用经
+/// `global_api::register_rail_active_key` 在装配期登记，框架导航时查表点亮。
+static RAIL_ACTIVE_KEYS: Lazy<RwLock<Vec<(String, &'static str)>>> = Lazy::new(|| RwLock::new(Vec::new()));
+
+/// 登记一条「内容视图 → rail 高亮 key」映射（应用装配阶段调用）。同名 `ui_name` 去重（仅更新 key）。
+pub fn register_rail_active_key(ui_name: &str, key: &'static str) {
+    let mut v = RAIL_ACTIVE_KEYS.write().unwrap();
+    if let Some(pos) = v.iter().position(|(n, _)| n == ui_name) {
+        v[pos].1 = key;
+    } else {
+        v.push((ui_name.to_string(), key));
+    }
+}
+
 /// 内容视图 ui_name → RailView 上应 active 的按钮 `active-value`（选组 "nav" 内）。
 ///
+/// 查应用装配期登记的 [`RAIL_ACTIVE_KEYS`] 表；未登记的内容视图返回 `None`（不高亮）。
 /// 集中置于本模块，使 `sync_persistent_active` 有单一映射源；内容视图无需感知常驻层高亮。
 pub fn rail_active_key(ui_name: &str) -> Option<&'static str> {
-    match ui_name {
-        "ui/welcome" => Some("welcome"),
-        "ui/main" => Some("edit"),
-        "ui/designer" => Some("designer"),
-        "ui/wizard" => Some("wizard"),
-        "ui/debug" => Some("debug"),
-        _ => None,
-    }
+    RAIL_ACTIVE_KEYS.read().unwrap().iter().find(|(n, _)| n == ui_name).map(|(_, k)| *k)
+}
+
+/// 清空「内容视图 → rail 高亮 key」映射表（热重载/重装配时随 [`clear_specs`] 一同重置）。
+pub fn clear_rail_active_keys() {
+    RAIL_ACTIVE_KEYS.write().unwrap().clear();
 }
 
 #[cfg(test)]
