@@ -10,7 +10,7 @@ use crate::style::color::Color;
 /// 渐变曲线枚举
 /// 
 /// 定义颜色过渡时的缓动函数类型。
-#[derive(Copy, Clone,Eq,PartialEq,Debug)]
+#[derive(Copy, Clone,Eq,PartialEq,Debug,Hash)]
 pub enum  GradientCurve{
     // 线性
     Linear,

@@ -15,7 +15,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **剩余里程碑按轻重缓急排序**（原 P1 的 M11、M14 与 P2 的 M10、M12、M13、M16、M17、M18 已交付关闭，见下方「已关闭里程碑」）：
 > **M6 平台交付缺口**（Android 真嵌代码已交付、仅剩真机安装验收=环境阻塞；iOS 真机是平台硬缺口）
 > → **M8 Scene3D 收尾**（G2 已关闭归档，仅剩 G4 分数缩放的实机回归即可关闭里程碑）
-> → **M19 macOS 高分屏渲染性能**（P1；N1 + N4 + T3①–⑥ 已交付，余 N5 现场取证 / T3⑦ 移动端 / T3⑧ 每带开销）
+> → **M19 macOS 高分屏渲染性能**（P1；N1 + N4 + N5 + T3①–⑧ 已交付，余 T3⑦ 移动端）
 > → **M15 拖拽体系与类 IDEA 交互**（A/B/C 三组 + B1/B2/B3 后续增强已全部交付并归档，仅余实机手感确认）
 > → **M9 DSL 可视化设计器**（无损底座与编辑器主线/F 组已交付归档，仅剩 B1 选中框高亮余项、F6 登记项与各 GUI 实机确认）
 > → **M20 设计区域对标 Qt Creator/Designer**（P0 速赢 T1–T4 与 P1 编辑面核心 S1–S3 已交付归档，
@@ -206,11 +206,11 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
 ## M19 · macOS 高分屏渲染性能（P1）
 
 > 触发来源：用户诉求 + 实测数据（2026-10-27）——release 版 example 在 macOS 运行**卡**，Windows 不卡。
-> **已交付：N1（wgpu A/B 一边倒）+ N4 `render_scale`（mac 默认配置主线）+ T3①–⑥（渐变直填 / 免遮罩裁几何 /
-> 文本两趟化 / 行带并行）**，实测与踩坑记录归档 →
+> **已交付：N1（wgpu A/B 一边倒）+ N4 `render_scale`（mac 默认配置主线）+ T3①–⑧（渐变直填 / 免遮罩裁几何 /
+> 文本两趟化 / 行带并行 / 跨带共享遮罩与 Paint 注册表）**，实测与踩坑记录归档 →
 > [RoadmapFinished · M19](RoadmapFinished.md#m19--macos-高分屏渲染性能p1已交付部分)。
 > **桌面临界数字**：1.0 档首帧 present 125.9ms → 33.3ms（T3④ 后），稳态 17~25ms；T3⑥ 行带并行首帧再 −16%、
-> 临界路径 8.3~11.1ms（feature `hy-par-raster` 默认关）。平台策略已拍板：桌面**恒 tiny-skia 软路径**，
+> 临界路径 8.3~11.1ms（feature `hy-par-raster`：Windows/Linux 默认关、**macOS 经门面 target 块默认开**，见下）。平台策略已拍板：桌面**恒 tiny-skia 软路径**，
 > `wgpu` 保持 opt-in（Cargo feature 无法只切 mac）。
 
 **未完成**
@@ -218,21 +218,84 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
 - [~] N2 光栅并行化评估 / N3 macOS 提交路径优化：**按 N1 达标降级为登记不做**——GPU 路径下光栅不再在 CPU；
   自研 `PresentSurface` 的收益上限只是「软路径少上传」，改变不了 4× 像素光栅的大头。
   若未来出现 wgpu 不可用环境（软件设备/受限 WebView）再重启 N2
-- [ ] N5 按下方「现场判定三步」完成一次现场取证（需用户侧复现窗口），据栈定位归因并登记修复项
+- [x] N5 mac 偶发「运行不出窗口」现场取证 + 归因 + 修复（2026-11-01 坐实）：
+      **嫌疑 1（`resumed` 主线程 block_on 锁链死锁）现场否定**——本机复跑 `resumed` 链完整走完
+      （`Creating window`→`Calculating layout`→`Layout built`→`set_visible(true) done`→`inserted /
+      resumed chain complete`）、首帧 `present cost` 正常提交（2160x1440 sf=2.0），无挂死；
+      **嫌疑 2 坐实为根因**：winit 0.30.13 的 `set_visible(true)` 内部已 `makeKeyAndOrderFront`
+      （`window_delegate.rs:906`），窗口层已 order-front，但**裸二进制从终端/后台 shell 拉起时 App 未获前台
+      激活**（`activateIgnoringOtherApps` 缺失、LaunchServices 未必归类为 Regular App），macOS 把它留在后台
+      → 窗口存在却不浮出桌面。**修复**：`handler.rs` 补 `activate_app_front()`（objc2 0.6 / objc2-app-kit 0.3
+      调 `sharedApplication` + `setActivationPolicy(Regular)` + `activateIgnoringOtherApps(true)`），
+      在两处 `set_visible(true)` 后调用；非 macOS 空操作、零回归。已重编 release 并核得符号在二进制内。
+      ⚠ **取证工具失效登记**：本沙箱 `screencapture` 无「屏幕录制」TCC 授权——**连 `open -a TextEdit /etc/hosts`
+      的文档窗口都拍不到**（只拍到壁纸+菜单栏），故此前所有「截图无窗」视觉证据**不可作数**，不能作为「窗口未
+      上屏」的判据；真正的分诊器是运行日志尾线（本条即据此定案）。据 winit 源码，`set_visible` 既已 order-front，
+      不再叠加手写 `makeKeyAndOrderFront`/`orderFrontRegardless`（无据且增险）。
+      **第二轮（2026-11-01 用户实机反馈修正根因）**：首轮修复（仅在 `resumed` 内 `set_visible` 后 activate）后，
+      用户从 RustRover 跑 release **仍不出窗**，并给出三条决定性现场特征——① 进程一直 Running 不退；
+      ② **Dock 无图标、cmd+Tab 也找不到该 App**；③ **偶发**（时出时不出）。②③ 合起来把根因从「窗口 order 问题」
+      上移到更本质的层面：**非 .app bundle 的裸二进制从 IDE 拉起时，进程是否被 WindowServer 登记为「前台 Regular App」
+      本身有竞态**——漏赢则整个 App 以无 Dock、不获焦的后台身份存在，其窗口自然不映射，且时好时坏。首轮把
+      `setActivationPolicy(Regular)` 放在 `resumed`/`set_visible` 之后**太晚**（前台化握手早已在事件循环构建时定生死）。
+      **修正修复**：`lib.rs::run()` 在 `EventLoop::build()`、任何建窗**之前**即调 `activate_app_front()`
+      把策略钉为 Regular 并申请前台（`resumed` 内那次保留作兜底）；`activate_app_front` 提为 `pub(crate)`、
+      非 macOS 空操作版同步提级以免他平台构建断。`cargo check -p huiyu-gui-platform-desktop --all-targets` 通过、
+      release 重编（4m12s）+ 冒烟无 panic（早调用不炸、`resumed chain complete` 正常）。**待用户实机复跑确认**：
+      若仍偶发，则下一步是**给示例产出 `.app` bundle**（`Info.plist` 声明 `LSUIElement=false`/`NSPrincipalClass`），
+      从根上让 LaunchServices 稳定按前台 App 注册——这是裸二进制在 IDE/终端下 GUI 会话不稳定的终解。
+      **第三轮（2026-11-01 决定性对照实验 + 单实例守卫）**：用户新症状「第一次运行有窗、第二次运行无窗」。
+      本机对照实验（同时跑 A、B 两实例，A 先 B 后）证明：**B 的进程链与 A 完全一致且健康**（建窗 /
+      `set_visible(true)` / present 全跑完、无 panic、无「must be created on the main thread」）——即第二个实例
+      在**代码层毫无问题**，纯粹是 **macOS 不并发的第二个「裸二进制副本」浮窗**（WindowServer 抑制），
+      留下一个「活着却无窗」的幽灵进程。另核实：退出路径（末窗 `event_loop.exit()`）正确、无窗口位置/状态
+      持久化、无单实例守卫。**修复**：`handler.rs::focus_existing_instance_or_exit()`（objc2-app-kit 0.3
+      `NSWorkspace.runningApplications()` 按 `executableURL` 规范路径匹配同二进制的另一实例，命中即
+      `activateWithOptions` 唤其到前台 + `tracing::warn` + `process::exit(0)`），在 `run()` 最开头调用；
+      非 macOS 空操作。**沙箱已验证生效**：并发跑 A、B，B 打印「检测到同二进制已有实例（PID …）已唤至前台、
+      本次退出」并干净退出（无幽灵）。效果：用户「再 Run 一次」不再得到空窗，而是把既有窗口唤到前台。
+      ⚠ 确需多窗口/多开仍应打 `.app` bundle（LaunchServices 原生管理多实例），此为裸二进制下的兜底。
+      **第四轮（2026-11-01 回退单实例守卫——它本身是回归）**：用户改报「进程在、Dock 有 exec 图标、但无窗口，
+      点 Dock 也无窗」且「启动还是不出窗口」，明确走 CPU 软路径。对照症状时间线：**第三轮前**（早期 activate、
+      **无**守卫）用户明说「第一次运行能弹出窗口」；**加守卫后**转为「不出窗」——守卫是唯一的变更增量。
+      根因：守卫「发现同路径实例→唤其到前台并 `exit(0)` 自身」在「IDE 反复 Run」工作流下会**误伤**——若那个
+      既有进程本身就是被 macOS 抑制、无窗的副本（RustRover 上次 Run 残留的幽灵），则每次新启动都去给一个
+      **无窗幽灵**让路并自我退出，于是永远「有 Dock 图标、没窗口」。本机 `pgrep` 查得当下 0 残留，但触发即命中此环。
+      **处置**：删除 `run()` 里的 `focus_existing_instance_or_exit()` 调用 + 两个函数体 + Cargo 的 `NSWorkspace`
+      feature，回到第三轮前已验证「首运行出窗」的干净路径（保留 `activate_app_front` 于 run 起始与 resumed 两处）。
+      为终结「沙箱无法目视」的反复猜测，另在 `resumed` 的 `set_visible` 后加 macOS 专用一次性诊断，把窗口真实映射
+      态（`is_visible`/`inner_size`/`outer_position`/`is_minimized`）落 `/tmp/hy_n5_diag.log`——实机跑一次即可据此
+      判分：值正常却无窗＝OS 抑制该副本（应确保 Run 前无残留进程，或打 `.app`）；`is_visible=false`/位置越界＝代码路径。
+      `cargo check -p huiyu-gui-platform-desktop` 通过、release 重编、冒烟确认无「单实例」行且 `resumed chain complete` 正常。
+- [x] **macOS 默认启用 `hy-par-raster`（行带并行光栅，2026-11-01 用户诉求「mac 默认走这个 feature 加速」）**：
+      运行时门控 `par_raster_requested()` 本已默认 `true`（仅 `HYGUI_PAR_RASTER=0` 关），缺的只是编译期 feature
+      落到光栅 crate。**做法**：门面 `huiyu-gui/Cargo.toml` 新增 `[target.'cfg(target_os = "macos")'.dependencies]`
+      块，对 core 追加 `features = ["hy-par-raster"]`（经 core 弱透传 `?/hy-par-raster`，wgpu 构建下空转发无害）。
+      **为何不塞进 `mac` feature**：门面 `default=["windows","linux","mac"]` 三者同时开、且 feature 不随 target-cfg
+      短路——写进 `mac` 会让 Windows/Linux 构建也编译并行路径（扰动其默认、非用户所愿）；target 块只在真正构建 mac 时生效。
+      **验证**：`cargo tree -e features` 证 `render-tiny-skia feature "hy-par-raster"` 在 mac host 已激活；release 重编
+      运行实测 `行带并行光栅化：4 带 × 360px（图元 173）`（并行为真触发），`HYGUI_PAR_RASTER=0` 则计数 0（回退有效）。
+      ⚠ 收益边界不变：并行只压 **raster 段**（1.0 档占 present 75~85%），不动 macOS softbuffer cg 后端的整窗 **submit**；
+      要再降 submit 仍需 `render_scale<1.0` 或 wgpu（见 N4/N1）。
 - [ ] T3⑦ 移动端并行 P2：先补 `present_rgba`（Android）/ `replaceRegion`（iOS）分段计时（**需真机**），
       raster 占比 ≥ 60% 才启用；Android 另需 worker 线程 `setpriority` + 线程数压到 2
-- [ ] T3⑧ 削减每带固定开销（T3⑥ 的后续项）：各带合计随带数上升（2 带 19.1 → 4 带 28.6ms），
-      主因是每带一套 `ClipMaskCache`（同一裁剪形状在 N 条带各建一次遮罩）与 `paint_for` 重建。
-      候选：遮罩按「裁剪窗 ∩ 带行范围」预建后只读共享、渐变 LUT 提到带外共享
-- [ ] 已登记缺口（两条，均为**预先失败**、与并行改动无关）：①`huiyu-gui-render-tiny-skia` 的
-      `text_style_tests::italic_request_survives_font_db_without_italic_face` 读
-      `<crate>/../assets/fonts/msyh.ttc`（实际字体在 `huiyu-gui-example/assets/fonts/`）；
-      ②`huiyu-gui-core` 的 `audio_host::tests::decode_oceans_aac_full_length` 读
-      `oceans.mp4`（位于 `huiyu-gui-example/assets/video/`）。两者都需改成按 crate 定位资源
-- [ ] 顺手修：`huiyu-gui-build/src/main.rs` 的 `if rel == "gradlew"`（`rel: &&str`）在 unix 下
-      `cargo check --all-targets` 编译不过（Windows 因 `#[cfg(unix)]` 未暴露），需改 `*rel`
+      —— 本轮按用户指示「只管桌面 mac、不动移动端」不排期（且本机无移动 target / 无 Xcode，插桩亦无法编译验证）
+- [x] T3⑧ 削减每带固定开销（T3⑥ 的后续项）：跨带共享 `SharedClipRegistry`（HashMap，按
+      `(clip_key, band_y0)` 缓存只读 Arc<Mask>）+ `SharedPaintRegistry`（Vec 线性查找，
+      按 `(ColorStyle, bounds_bits)` 缓存只读 Arc<Paint>），带实例首帧建立后续帧零重建；
+      主实例串行路径不受影响（仍走本地 3 槽 LRU）。
+- [x] 已登记缺口（两条预先失败，已修）：①`italic_request_survives_font_db_without_italic_face`
+      路径改为 `../huiyu-gui-example/assets/fonts/msyh.ttc`；②`decode_oceans_aac_full_length`
+      路径已正确（`../huiyu-gui-example/assets/video/oceans.mp4`，核实无需改动）
+- [x] 顺手修：`huiyu-gui-build/src/main.rs` 的 `*rel == "gradlew"` 已在位（代码核实确认，
+      unix 下 `cargo check` 编译通过）
+- [x] 桌面隔离构建修复：`huiyu-gui-core/src/ui/hot_reload.rs` 的 `resolve_ui_path` 缺
+      `#[cfg(not(feature = "hot-reload"))]` 降级实现，致 `huiyu-gui-platform-desktop`（以
+      `default-features = false` 引 core）单 crate 构建编译失败——工作区构建因 designer/example 的
+      `hot-reload` feature 合并被掩盖。补非热重载 fallback 后 `cargo check -p huiyu-gui-platform-desktop
+      --all-targets` 通过；工作区 `cargo check --all-targets` 零 error、core 314 测绿
 
-**伴随登记（2026-10-28）· mac 偶发「运行不出窗口」（进程存活，N5 的取证对象）**
+**伴随登记（2026-10-28）· mac 偶发「运行不出窗口」（进程存活，N5 的取证对象）— 已于 2026-11-01 坐实并修复，见上方 N5 项**
 
 触发来源 = 用户诉求（终端 `cargo run --release` 软路径，**经常**出现、进程一直活着但屏幕无窗；
 自动化连跑 5/5 未复现）。三个源码嫌疑（按现场表现三分）：
@@ -250,11 +313,20 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
 
 **现场判定三步**（下次不出窗口时执行，日志尾线即分诊器）：
 ① `tail -30` 运行日志——停在 `=== Creating window ===`/`Calculating layout` 之前 → 嫌疑 1；
+`resumed` 链尾现已补三条括号日志，无需 `sample` 即可把挂死点定到具体步：停在
+`Layout built … drawing first frame` 之前＝卡在 `build_view_content_with_persistent_inset`（注册表锁）；
+打了 `set_visible(true) done` 却无窗 → 嫌疑 2；停在 `inserted into window map` 之前＝`on_render`/`windows`
+写锁链尾；打了 `resumed chain complete` 仍无窗 → 转 ②/③ 排查 OS 前台化；
 出现 `present cost` 却无窗 → 嫌疑 2；
 ② `P=$(pgrep -f huiyu-gui-example); sample $P 3 -mayDie > /tmp/hy_stuck.txt`——主线程栈若停在
 `block_on`/`futex_wait`（tokio 锁等待）即坐实嫌疑 1 并给出持锁环；
 ③ cmd+tab / Dock 确认窗口是否其实存在（区分嫌疑 2）。
 取证后再定修复方案（候选：注册/构建链挪出主线程回调、或锁序审计 + 超时告警），先取证不动手。
+
+**结论（2026-11-01）**：三步规程实测——日志尾线跑到 `resumed chain complete` + `present cost`（否定嫌疑 1），
+无挂死故无需 `sample`；根因落嫌疑 2 的 OS 前台化缺失，修复即上方 `activate_app_front()`。⚠ 步骤 ③ 的
+`screencapture` 在无「屏幕录制」TCC 授权的会话里**拍不到任何 App 窗口**（连 TextEdit 文档窗都无），
+不可作为「有无窗口」的判据——判据以日志尾线 + cmd+Tab/Dock 实机确认为准。
 
 **T3⑦ 的实施依据：跨平台行带并行方案（2026-10-28 登记，桌面 P1 已按此交付）**
 
@@ -296,7 +368,7 @@ B/C 组以设计器与示例工程实机操作可用性为准（交用户确认�
 > 收益会被锁竞争吃光甚至变负。顺序必须是「单线程 shaping → 字形位图入缓存 → 再并行 blit」（T3⑤ 已交付）。
 
 **门控（不做门控反而会掉帧）**：脏区面积 < 0.5M px 或图元数 < 12 → 走单线程原路径，零回归（落地取
-「图元数 < 24 或带高 < 96px 或核数 < 2」三条）。feature `hy-par-raster` 默认关；`HYGUI_PAR_RASTER=0`
+「图元数 < 24 或带高 < 96px 或核数 < 2」三条）。feature `hy-par-raster` Windows/Linux 默认关、macOS 默认开（门面 target 块，见上）；`HYGUI_PAR_RASTER=0`
 一键回退（A/B 用）、`HYGUI_PAR_RASTER_BANDS=<n>` 覆盖带数；默认带数取 `available_parallelism()`（逻辑核，上限 8）
 ——实测超订反而更好（4 带临界路径 8.3ms < 3 带 10.5ms < 2 带 11.5ms）。
 

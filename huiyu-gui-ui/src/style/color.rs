@@ -7,7 +7,7 @@
 /// 
 /// 使用 8 位无符号整数表示每个颜色通道，
 /// 范围为 0-255。
-#[derive(Debug,Clone, Copy, PartialEq, Eq)]
+#[derive(Debug,Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Color{
     /// 红色通道 (0-255)
     pub red: u8,

@@ -67,6 +67,10 @@ pub struct TinySkiaRender {
     clip_mask_misses: AtomicUsize,
     /// 上一次打印命中率时的访问总数（每新增 600 次才打一条 debug，不刷屏）。
     clip_stats_reported: usize,
+    /// 跨带共享的惰性裁剪遮罩/渐变 Paint 注册表（M19·T3⑧）。
+    /// 主实例与全部带实例持同一份 `Arc`；单线程路径恒为空（本实例自己的 LRU 已覆盖）。
+    clip_registry: Arc<Mutex<SharedClipRegistry>>,
+    paint_registry: Arc<Mutex<SharedPaintRegistry>>,
     /// 文本宽度缓存：(文本内容, 字号 bits, 加粗, 斜体, 字体族) → 逻辑像素宽度
     /// 避免每次 render 都重新做完整的 cosmic-text shaping（极昂贵）
     text_width_cache: Arc<Mutex<TextWidthCache>>,
@@ -211,6 +215,64 @@ struct ClipMaskCache {
     /// 是页内多个不同视口（ScrollView + Table + Tab 等）交替裁剪时每帧固定耗时的主因）。
     filled: (u32, u32, u32, u32),
 }
+
+/// `draw_path` 中遮罩的来源——本地 LRU 取出的 Owned，或跨带注册表给的只读 Shared。
+/// 统一接口让后续 `fill_path`/`stroke_path` 只见到 `&Mask`，不必区分出处。
+enum ClipMask {
+    Owned(tiny_skia::Mask),
+    Shared(Arc<tiny_skia::Mask>),
+}
+impl ClipMask {
+    fn as_mask(&self) -> &tiny_skia::Mask {
+        match self {
+            ClipMask::Owned(m) => m,
+            ClipMask::Shared(m) => m,
+        }
+    }
+}
+
+/// 跨带共享的裁剪遮罩条目键：`[裁剪矩形四边 bits, 带起点 y0]`。
+///
+/// y0 必须进键：遮罩与 pixmap 同尺寸，带实例的遮罩只有带高、矩形落在带内坐标，
+/// 不同带的同一裁剪窗对应**不同的行段**，绝不能互相冒用（表现为整带内容被裁没）。
+type ClipRegistryKey = ([u32; 4], i32);
+type PaintRegistryKey = (ColorStyle, [u32; 4]);
+/// 跨带共享的惰性裁剪遮罩注册表（M19·T3⑧）。
+///
+/// 背景：行带并行把「同一裁剪形状在 N 条带各建一次遮罩」的固定开销放大了 N 倍——
+/// 带实例各自只有 [`CLIP_MASK_SLOTS`] 槽，超过槽数的视口在**每条带里**都反复重建
+/// （实测各带合计随带数近似线性上升：2 带 19.1ms → 4 带 28.6ms，主因即在此）。
+/// 本注册表按「裁剪矩形签名 × 带」缓存只读遮罩：同一形状在同一带上只建一次、
+/// 此后只查不写；不同带各用各的行段，语义与每带独立 LRU 完全等价。
+///
+/// 刻意采用**惰性**而非预建：预建要在光栅前预测哪些形状真正走遮罩路径
+/// （全幅裁剪 / 完整落在裁剪窗内的形状会免遮罩直绘），预测失准就白建 N 份；
+/// 惰性路径与绘制时的判定是同一处代码，不可能错配。
+#[derive(Default)]
+struct SharedClipRegistry {
+    entries: std::collections::HashMap<ClipRegistryKey, Arc<tiny_skia::Mask>>,
+}
+
+/// 遮罩注册表的容量闸（条目数）。正常页面「视口数 × 带数」远小于此；
+/// 超限即整体清空（惰性重建），宁可偶尔多建一次，也不让长会话无界吃内存。
+const CLIP_REGISTRY_CAP: usize = 64;
+
+/// 跨带共享的渐变 Paint 注册表（M19·T3⑧ 的 `paint_for` 重建部分）。
+///
+/// 同一渐变 + 同一包围盒在每条带各构造一次 Paint（色标排序 + LinearGradient
+/// 分配）；命中键只需「样式 bits + 逻辑包围盒」，与带无关（Paint 在路径坐标系，
+/// 设备平移由 fill/stroke 的 transform 统一施加），故跨带共享是纯赚。
+///
+/// 使用 Vec 线性查找而非 HashMap：`ColorStyle::Gradient` 内含 `f32`（不实现 `Eq`），
+/// 无法做 HashMap key。但同帧内不同渐变数量典型 1~3 个（整窗背景 + 至多一两个组件），
+/// 线性扫描在 64 条目上限下的代价可忽略。
+#[derive(Default)]
+struct SharedPaintRegistry {
+    entries: Vec<(PaintRegistryKey, Arc<Paint<'static>>)>,
+}
+
+/// Paint 注册表的容量闸，同 [`CLIP_REGISTRY_CAP`] 的理由。
+const PAINT_REGISTRY_CAP: usize = 64;
 
 /// 一帧的提交决策（由 [`TinySkiaRender::take_frame_damage`] 归一得出，与旧各呈现路径里的
 /// `full_damage` / `use_full` / `out.is_empty()` 三段判定等价）。
@@ -859,6 +921,8 @@ impl TinySkiaRender {
             clip_mask_hits: AtomicUsize::new(0),
             clip_mask_misses: AtomicUsize::new(0),
             clip_stats_reported: 0,
+            clip_registry: Arc::clone(&self.clip_registry),
+            paint_registry: Arc::clone(&self.paint_registry),
             text_width_cache: Arc::clone(&self.text_width_cache),
             text_bitmap_cache: Arc::clone(&self.text_bitmap_cache),
             text_snapshot: Some(snapshot),
@@ -1163,6 +1227,8 @@ impl TinySkiaRender {
             clip_mask_hits: AtomicUsize::new(0),
             clip_mask_misses: AtomicUsize::new(0),
             clip_stats_reported: 0,
+            clip_registry: Arc::new(Mutex::new(SharedClipRegistry::default())),
+            paint_registry: Arc::new(Mutex::new(SharedPaintRegistry::default())),
             text_width_cache: Arc::new(Mutex::new(TextWidthCache::new())),
             text_bitmap_cache: Arc::new(Mutex::new(TextBitmapCache::new())),
             text_snapshot: None,
@@ -2512,7 +2578,12 @@ impl TinySkiaRender {
         // 一次全屏 mask，是"只重绘一小块动画、却仍耗时数毫秒"的主要来源。
         // clip 不同时也不再整幅 `clear()`：只清上一轮 `fill_path` 真正写过的那块区域，
         // 代价与裁剪窗口面积成正比而非与全屏面积成正比（见 [`ClipMaskCache::filled`]）。
-        let (clip, clip_cache) = if let Some(rect) = &draw_attr.clip_mask {
+        //
+        // M19·T3⑧：带实例（行带并行）优先走跨带共享注册表。注册表挂靠在主实例上
+        // （`Arc<Mutex<SharedClipRegistry>>`），带实例创建/销毁不影响其内容，因此
+        // 同一 (clip_key, y0) 在**首帧建立后续帧只读命中**——消除了行带并行下「带渲染器
+        // 每帧重建全部遮罩」的 N× 固定开销。主实例（串行路径）仍走本地 3 槽 LRU，行为不变。
+        let (clip, clip_lru) = if let Some(rect) = &draw_attr.clip_mask {
             let sf = self.scale_factor;
             let cw = rect.get_width() * sf;
             let ch = rect.get_height() * sf;
@@ -2550,6 +2621,7 @@ impl TinySkiaRender {
                 // 遮罩与 pixmap 同尺寸 —— 带模式下就是带尺寸，故裁剪矩形也必须换算到带内
                 // 坐标后再填，否则整块遮罩会落在带外（表现为带内什么都没被裁）。
                 let y_off = self.band_y0.unwrap_or(0) as f32;
+                let y0_int = self.band_y0.unwrap_or(0);
                 let local_rect = tiny_skia::Rect::from_xywh(
                     tiny_rect.x(),
                     tiny_rect.y() - y_off,
@@ -2559,42 +2631,61 @@ impl TinySkiaRender {
                 .unwrap_or(tiny_rect);
                 let region = mask_fill_region(local_rect, self.width, self.height);
                 let clip_path = PathBuilder::from_rect(local_rect);
-                let mut slots = self.clip_mask.lock().unwrap();
-                let entry = match slots.iter().position(|c| c.key == key) {
-                    // 命中：取出该槽（绘制后放回末尾，维持 LRU 顺序），零成本复用。
-                    Some(pos) => {
+
+                if self.band_y0.is_some() {
+                    // T3⑧：带实例走共享注册表，命中即 Arc clone（只读共享），
+                    // 未命中则新建后入表（本带后续同 clip 形状直接命中，跨帧亦保持）。
+                    let reg_key: ClipRegistryKey = (key, y0_int);
+                    let mut reg = self.clip_registry.lock().unwrap();
+                    if let Some(mask_arc) = reg.entries.get(&reg_key) {
                         self.clip_mask_hits.fetch_add(1, Ordering::Relaxed);
-                        slots.remove(pos)
-                    }
-                    // 未命中：优先复用最旧的槽（只清它自己写过的区域，代价与旧 clip 面积
-                    // 成正比），不足槽数时新建。`Mask::new` 已是零填充，无需 clear。
-                    None => {
+                        (Some(ClipMask::Shared(Arc::clone(mask_arc))), None)
+                    } else {
                         self.clip_mask_misses.fetch_add(1, Ordering::Relaxed);
-                        if slots.len() >= CLIP_MASK_SLOTS {
-                            let mut c = slots.remove(0);
-                            let (ox, oy, ow, oh) = c.filled;
-                            clear_mask_region(&mut c.mask, ox, oy, ow, oh);
-                            c.mask.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
-                            c.key = key;
-                            c.filled = region;
-                            c
-                        } else {
-                            ClipMaskCache {
-                                mask: {
-                                    let mut m = tiny_skia::Mask::new(self.width, self.height).unwrap();
-                                    m.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
-                                    m
-                                },
-                                key,
-                                filled: region,
+                        let mut m = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                        m.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                        let arc = Arc::new(m);
+                        if reg.entries.len() >= CLIP_REGISTRY_CAP {
+                            reg.entries.clear();
+                        }
+                        reg.entries.insert(reg_key, Arc::clone(&arc));
+                        (Some(ClipMask::Shared(arc)), None)
+                    }
+                } else {
+                    // 主实例串行路径：保持本地 3 槽 LRU，行为完全不变。
+                    let mut slots = self.clip_mask.lock().unwrap();
+                    let entry = match slots.iter().position(|c| c.key == key) {
+                        Some(pos) => {
+                            self.clip_mask_hits.fetch_add(1, Ordering::Relaxed);
+                            slots.remove(pos)
+                        }
+                        None => {
+                            self.clip_mask_misses.fetch_add(1, Ordering::Relaxed);
+                            if slots.len() >= CLIP_MASK_SLOTS {
+                                let mut c = slots.remove(0);
+                                let (ox, oy, ow, oh) = c.filled;
+                                clear_mask_region(&mut c.mask, ox, oy, ow, oh);
+                                c.mask.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                                c.key = key;
+                                c.filled = region;
+                                c
+                            } else {
+                                ClipMaskCache {
+                                    mask: {
+                                        let mut m = tiny_skia::Mask::new(self.width, self.height).unwrap();
+                                        m.fill_path(&clip_path, tiny_skia::FillRule::Winding, true, Transform::identity());
+                                        m
+                                    },
+                                    key,
+                                    filled: region,
+                                }
                             }
                         }
-                    }
-                };
-                // 缓存锁到此释放：绘制阶段只借 mask 本体（与 pixmap 各持一把锁）。
-                drop(slots);
-                let (mask, key, filled) = (entry.mask, entry.key, entry.filled);
-                (Some(mask), Some((key, filled)))
+                    };
+                    drop(slots);
+                    let (mask, lru_key, filled) = (entry.mask, entry.key, entry.filled);
+                    (Some(ClipMask::Owned(mask)), Some((lru_key, filled)))
+                }
             }
         } else {
             (None, None)
@@ -2630,14 +2721,15 @@ impl TinySkiaRender {
         }
 
         if let Some(fill_attr) = &draw_attr.fill_attr {
-            self.draw_fill_path_with_clip(path, fill_attr, clip.as_ref(), transform, even_odd);
+            self.draw_fill_path_with_clip(path, fill_attr, clip.as_ref().map(ClipMask::as_mask), transform, even_odd);
         }
         if let Some(stroke_path) = &draw_attr.stroke_attr {
-            self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref(), transform);
+            self.draw_stroke_path_with_clip(path, stroke_path, clip.as_ref().map(ClipMask::as_mask), transform);
         }
 
         // 归还 mask 到缓存末尾（LRU 最新）；超出槽数时丢弃最旧一槽（防御）。
-        if let (Some(mask), Some((key, filled))) = (clip, clip_cache) {
+        // 只归还 Owned（串行路径的本地 LRU）；Shared 已在跨带注册表中持久化，无需归还。
+        if let (Some(ClipMask::Owned(mask)), Some((key, filled))) = (clip, clip_lru) {
             let mut slots = self.clip_mask.lock().unwrap();
             slots.push(ClipMaskCache { mask, key, filled });
             if slots.len() > CLIP_MASK_SLOTS {
@@ -2889,8 +2981,53 @@ impl TinySkiaRender {
     ///   再由 `fill_path`/`stroke_path` 把同一个 `transform` 同时作用于 path 几何与 shader
     ///   （见 tiny-skia painter.rs），从而让渐变随图形一起缩放到设备坐标、始终对齐包围盒。
     ///
+    /// M19·T3⑧：带模式下渐变 Paint 走跨带共享注册表，命中即 Arc clone，消除 N×
+    /// 色标排序与 LinearGradient 构造开销。
+    ///
     /// 返回 `None` 表示该渐变退化到无法绘制（无有效色标），调用方应跳过绘制而非回退黑色。
     fn paint_for(&self, color_style: &ColorStyle, bounds: Rect) -> Option<Paint<'static>> {
+        // 快速分支：纯色/透明无需缓存，直接构造（成本近零、且占绝大多数图元）。
+        match color_style {
+            ColorStyle::Color(color) => {
+                let mut paint = Paint::default();
+                paint.anti_alias = true;
+                paint.set_color(tiny_skia::Color::from_rgba8(color.red, color.green, color.blue, color.alpha));
+                return Some(paint);
+            }
+            ColorStyle::None => {
+                let paint = Paint::default();
+                return Some(paint);
+            }
+            ColorStyle::Gradient(_) => {}
+        }
+        // 渐变分支：带模式走注册表，串行模式直接构造（同旧行为）。
+        if self.band_y0.is_some() {
+            let bkey = [
+                bounds.x().to_bits(),
+                bounds.y().to_bits(),
+                bounds.width().to_bits(),
+                bounds.height().to_bits(),
+            ];
+            let reg_key: PaintRegistryKey = (color_style.clone(), bkey);
+            let reg = self.paint_registry.lock().unwrap();
+            if let Some((_, p)) = reg.entries.iter().find(|(k, _)| *k == reg_key) {
+                return Some((**p).clone());
+            }
+            drop(reg);
+            let paint = Self::build_paint(color_style, bounds)?;
+            let mut reg = self.paint_registry.lock().unwrap();
+            if reg.entries.len() >= PAINT_REGISTRY_CAP {
+                reg.entries.clear();
+            }
+            reg.entries.push((reg_key, Arc::new(paint.clone())));
+            Some(paint)
+        } else {
+            Self::build_paint(color_style, bounds)
+        }
+    }
+
+    /// 无缓存的原始 Paint 构造（串行路径或注册表 miss 时调用）。
+    fn build_paint(color_style: &ColorStyle, bounds: Rect) -> Option<Paint<'static>> {
         let mut paint = Paint::default();
         paint.anti_alias = true;
         match color_style {
@@ -4026,7 +4163,12 @@ mod text_style_tests {
 
     #[test]
     fn italic_request_survives_font_db_without_italic_face() {
-        let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../assets/fonts/msyh.ttc"))
+        // 字体只内嵌在示例工程（与 core audio_host 测试同一约定）：
+        // CARGO_MANIFEST_DIR = huiyu-gui-render-tiny-skia，需上溯一级到仓库根再进 huiyu-gui-example。
+        let data = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../huiyu-gui-example/assets/fonts/msyh.ttc"
+        ))
             .expect("仓库内嵌的字体文件应可读");
         let mut db = cosmic_text::fontdb::Database::new();
         db.load_font_data(data);

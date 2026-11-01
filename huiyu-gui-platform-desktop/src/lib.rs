@@ -45,6 +45,13 @@ pub fn run() {
     // 系统幂等拒绝，无副作用。
     dpi_awareness::set_process_dpi_aware();
 
+    // N5 修复（时序）：非 .app bundle 的裸二进制从 IDE / 终端拉起时，进程是否被 WindowServer 归类为
+    // 「前台 Regular App」存在竞态——漏赢即表现为「进程常驻、无 Dock 图标、cmd+Tab 找不到、窗口时出时不出」
+    // （用户 2026-11-01 现场三特征全中）。故在事件循环构建、任何窗口创建**之前**，就主动把激活策略钉为
+    // Regular 并申请前台，让进程从与 WindowServer 首次握手起即以前台 App 身份注册。resumed 内 set_visible
+    // 之后仍再调一次做兜底（见 handler.rs）。非 macOS 目标此调用为空操作。
+    handler::activate_app_front();
+
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
     let proxy = Arc::new(event_loop.create_proxy());
 

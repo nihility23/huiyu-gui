@@ -147,6 +147,16 @@ fn resolve_ui_path(path_str: &str) -> PathBuf {
     p
 }
 
+/// 未启用 `hot-reload` 时的降级：路径解析原样返回。
+///
+/// `register_view_for_hot_reload` 是跨平台恒可用函数，其体内无条件调用 `resolve_ui_path`
+/// （同处调用的 `watch_ui_file` 此时已是空操作，见下），故须给出非热重载形态的实现，
+/// 桌面 backend 以 `default-features = false` 引入 core（不带 `hot-reload`）时才能通过编译。
+#[cfg(not(feature = "hot-reload"))]
+fn resolve_ui_path(path_str: &str) -> PathBuf {
+    PathBuf::from(path_str)
+}
+
 /// 未启用 `hot-reload` 时的降级：启动空操作。
 #[cfg(not(feature = "hot-reload"))]
 pub fn start_hot_reload() {}
