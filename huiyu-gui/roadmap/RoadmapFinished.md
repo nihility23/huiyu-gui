@@ -640,7 +640,9 @@ example android 已开启）；manifest 补 INTERNET。
 
 > 触发来源：用户诉求（2026-10-26）——对齐 IntelliJ IDEA 的拖拽能力（标签页拖出分屏、项目树/列表行重排、组件箱拖入画布）。
 > 交付状态：**A/B/C 三组全部交付（2026-10-29，含原「本期仅登记」的 C3）**；**后续增强 B1 副栏起拖 /
-> B2 Tree 嵌套跨父级搬运 / B3 Table 拖列头改列序已交付（2026-10-30，见下「B 组后续增强」）**；
+> B2 Tree 嵌套跨父级搬运 / B3 Table 拖列头改列序已交付（2026-10-30，见下「B 组后续增强」）**；**再后续增强
+> B1 拖出成独立顶层窗 / B3 后半 Table 行拖表头按列分组 / C2 项目树拖到编辑区四缘分屏（含分屏态随整树重建往返
+> 存活的框架修复）已交付（2026-10-31，见下「B/C 组再后续增强」）**；
 > 余下仅实机手感确认与已登记不做项，
 > 进行中条目见 [Roadmap.md · M15](Roadmap.md#m15--拖拽体系与类-idea-交互p2)。
 > 分层与钩子族全表见 ReadMe §6.11.9；用户指南见 `documents/drag_drop.md`。
@@ -747,6 +749,23 @@ Splitter 拖动），彼此不可组合，无统一拖拽源 / 落点命中 / �
   **不回写嵌套模型**，持久化交应用侧 `@drop`。详见 `documents/tree.md`。（根源仍沿用行插入根重排 + 回写不变）
 - **B3 Table 拖列头改列序（前半）**：表头列拖动 = 可滚组（`FixedColumn::None`）内改列序，
   锁定列不参与，行数据不动；`Restructured` 不回写模型。详见 `documents/table.md`。
+
+**B/C 组再后续增强（2026-10-31 交付）**
+
+- **B1 拖出标签页浮为独立顶层窗**：框架侧新增 `Tab::detach_page`（移出主栏页并回吐 `TabDynamicPage` 数据）
+  + `Tab::drag_detach_intent`（落点在内容区外=拆出，与 `drag_split_intent` 互补）两原语；设计器侧接线为标签右键
+  菜单「拆出为独立窗口」→ `nav_context` 携文档路径 + `navigate_to_view("ui/detached_editor")`（`Window` 根 →
+  桌面多窗下 `CreateWindowForView` 新建真实系统顶层窗，与 M9·F5 独立预览同源）。真机验证：拆出后出现第二顶层窗
+  「Huiyu-gui-designer · 独立编辑窗口」，面包屑/语言芯片/行号/语法高亮/状态栏齐备。**触发口径**：框架 DnD 是
+  **窗口内**语义（OS 拖放首期只进不出，指针拖出 OS 窗外的释放不回投 Tab `@drop`），故「拖到窗口外」手势不可靠
+  触发——改以右键菜单为可靠入口（IDEA 同款 Move Tab to New Window），`drag_detach_intent` 供仍可回投的落点带复用；
+  独立窗自成一份文档态，与工作台共享 `current_code_text` 解耦（本期不做跨窗双向同步）。
+- **B3 后半 Table 行拖到表头 = 按列分组**：见 `documents/{table,drag_drop}.md`。
+- **C2 项目树「拖到编辑区四缘 = 分屏打开」**：编辑区容器化后落点 Tab 拥有内容区，`drag_split_intent` 命中四缘分屏
+  生效。**附带框架真 bug 修复**：分屏态此前不随整树重建存活（`data_pages_snapshot`/`restore_data_pages` 只往返
+  pages+selected、`set_pages_from_data` 清空 `split_pages`，故 `open_file→switch_mode`/resize/最大化触发的重建会把
+  分屏抹平回主栏）——新增 `TabSplitState`（titles/vertical/selected/ratio）随快照携带、回注时按副栏标题重放
+  `move_tab_to_split`。真机验证分屏渲染 + 门禁 `split_state_survives_tree_rebuild_roundtrip` 通过。
 
 **验收**：A 组以事件时序/命中单测 + 既有拖拽组件全量回归门禁为准；B/C 组以设计器与示例工程实机操作可用性为准
 （交用户确认）；B1 完成即本里程碑核心验收线（「类 IDEA 标签分屏」对外可用）。
@@ -971,8 +990,10 @@ S6 以无头单测覆盖「嵌套重排 / 跨层寻址 / 快照下钻」为准�
 ## M19 · macOS 高分屏渲染性能（P1）——已交付部分
 
 > 触发来源：用户诉求 + 实测数据（2026-10-27）——release 版 example 在 macOS 卡、Windows 不卡。
-> 已交付 **N1 / N4 + T3①–⑥**（性能改进主体）；余下 N5 现场取证、T3⑦ 移动端、T3⑧ 每带开销、两条预失单测与 gradlew
-> 顺手修见 [Roadmap.md · M19](Roadmap.md#m19--macos-高分屏渲染性能p1)。
+> 已交付 **N1 / N4 + T3①–⑥**（性能改进主体）与 **N5 不出窗定案 + macOS 默认 `hy-par-raster` + T3⑧ 每带开销
+> 削减 + 两条预失单测修复 + gradlew 顺手修 + 桌面隔离构建修复**（2026-11-01，见下「后续交付」）；
+> 余下 T3⑦ 移动端并行（需真机）、N2/N3（按 N1 达标降级登记不做）见
+> [Roadmap.md · M19](Roadmap.md#m19--macos-高分屏渲染性能p1)。
 
 **实测取证（本机 macOS 13.6.7 Retina，release，fat LTO + opt-level=3）**：启动中心 1080×720 → 物理 2160×1440
 @ scale 2.0；首帧 present **107 993 µs ≈ 108 ms**（含图元光栅 + pixmap→buffer 整幅 swizzle + CG 上传）
@@ -1077,6 +1098,86 @@ buffer_mut 3µs~5.8ms + submit 29µs~29.6ms**，raster 恒占 **75~95%**。桶�
 瓶颈属 macOS 提交路径范畴）；⑤ T3④ 后稳态 raster 占比从 85% 落到 ~78%，2 物理核并行收益上限随之降到 ~1.25×
 ——每完成一个 P0 单点，并行的账面收益就再薄一层，「先单点、后并行」第三次被数据证实。
 
+**后续交付（2026-11-01）**
+
+- **N5 mac 偶发「运行不出窗口」——现场取证 + 归因 + 修复（最终定案）**：症状 = mac 上进程一直活着、`set_visible(true)`
+  /`resumed chain complete` 全跑完，但屏幕看不到窗，且**时灵时不灵**。经五轮排查（前四轮均为必要排除 / 中间修正，
+  非最终根因，一并留档以免重蹈）：
+  - **① 嫌疑「`resumed` 主线程 block_on 锁链死锁」现场否定**——复跑 `resumed` 链完整走完（`Creating window`→
+    `Calculating layout`→`Layout built`→`set_visible(true) done`→`inserted / resumed chain complete`）、首帧
+    `present cost` 正常提交（2160×1440 sf=2.0），无挂死。
+  - **② 前台化缺失（`activate_app_front`，必要但非充分）**：`handler.rs` 补 `activate_app_front()`（objc2 0.6 /
+    objc2-app-kit 0.3 调 `sharedApplication` + `setActivationPolicy(Regular)` + `activateIgnoringOtherApps(true)`），
+    并从 `resumed` 提到 `lib.rs::run()` 建窗**之前**（早期把策略钉为 Regular 并申请前台，`resumed` 内那次留作兜底）；
+    非 macOS 空操作。IDE 跑裸二进制仍偶发不出窗，说明前台化不是根因。
+  - **③④ 单实例守卫（加了又删——它本身是回归）**：曾加 `focus_existing_instance_or_exit()`（`NSWorkspace`
+    按 `executableURL` 规范路径匹配同二进制另一实例 → 命中即 `activateWithOptions` 唤前台 + `exit(0)`），但在
+    「IDE 反复 Run」工作流下会**误伤**——若既有进程本身就是被 macOS 抑制的无窗幽灵，则每次新启动都去给它让路并
+    自我退出，转为「有 Dock 图标、没窗口」。故删除该调用 + 两个函数体 + Cargo 的 `NSWorkspace` feature，回到
+    第三轮前已验证「首运行出窗」的干净路径。
+  - **诊断插桩与判据**：在 `resumed` 的 `set_visible` 后加 macOS 专用一次性诊断，把窗口真实映射态
+    （`is_visible`/`inner_size`/`outer_position`/`is_minimized`）落 `/tmp/hy_n5_diag.log`；关键判据 =
+    `grep -c "present cost"` **仅 1 且发生在 set_visible 之前** → 映射后从未再 present = 空壳窗口。⚠ 取证工具失效登记：
+    本沙箱 `screencapture` 无「屏幕录制」TCC 授权，**连 TextEdit 文档窗都拍不到**，此前所有「截图无窗」视觉证据不作数，
+    真判据是运行日志尾线 + `sample`。
+  - **⑤ 最终根因 = macOS 主线程 ↔ UI 渲染线程 ABBA 死锁**：winit 0.30 的 mac 后端 `Window::inner_size()`/
+    `scale_factor()` 会 `dispatch_sync` 回主线程执行；UI 消息循环线程 `handle_ui_message(RenderRequest)` 在
+    **同时持 `windows` 读锁 + 窗口 Mutex**（`app.rs`）时调 `Window::get_size()`（→inner_size+scale_factor）与
+    `Window::resize_surface()`（→inner_size）；主线程此刻卡在 `window_event`→`block_on`→`window.lock()` 等同一把
+    窗口锁 → 主线程等锁、UI 线程等主线程执行 dispatch → **冻死**，窗口停在「映射后从未提交首帧」的空壳态。
+    `sample <pid>` 抓到两条互等栈（主线程 `pthread_mutex_firstfit_lock_slow` ↔ UI 线程
+    `inner_size → _dispatch_sync_f_slow → __DISPATCH_WAIT_FOR_QUEUE__`）坐实。「时灵时不灵」= 需两线程交叠才触发。
+  - **修复（mac 专属，其余平台逐字节不变）**：`window.rs` 新增 `register_main_thread()`（platform-desktop `run()`
+    起登记 winit 主线程 `ThreadId`）+ `on_main_thread()`（`OnceLock`，未登记恒回退 `true`=实时）；`get_size`/
+    `resize_surface` 在 `cfg(target_os="macos") && !on_main_thread()` 时改读主线程维护的缓存几何
+    `last_physical_size`/`scale_factor`（由 Resized→`sync_surface_transition`、ScaleFactorChanged、Moved、
+    draw→`resize_surface` 持续刷新，权威）；主线程与非 mac 一律维持实时 winit 调用。澄清：`present()` 只转
+    `SoftbufferSurface::present`（`buffer_mut`/`present`，**不经 winit 主线程 getter，非 hazard**）；
+    `draw`/`republish_existing`/`sync_surface_transition` 虽调 inner_size 但仅主线程执行，无需缓存化。
+  - **验证**：修复前恒 `present==1`（set_visible 前、冻死），修复后 6 轮 `open` 全部存活、set_visible 后 `present`
+    3~7；用户目视确认窗口正常显示、滚动与交互顺滑。诊断插桩随后从 `handler.rs` 清除（保留 `activate_app_front`
+    与 `needs_full_redraw` 补帧两个真修复）。
+  - **伴生定案（.app bundle = 独立于死锁的老问题）**：现代 macOS 对「非 .app 的裸二进制、从 IDE/终端直接 exec」的
+    GUI 程序，WindowServer 常拒绝合成其窗口（`lsappinfo` 查得 `CFBundleIdentifier=NULL`/`hasbundle=NULL`），故日常
+    开发应 `open` .app。`cargo hygui mac` 已固化组包（`build_mac`→`bundle_mac_app`：组 `Contents/MacOS`+`Resources`、
+    写 `Info.plist`+`PkgInfo`、拷二进制并 `#[cfg(unix)]` 置 0755、ad-hoc `codesign` 尽力而为失败不阻断；bundle 名/id
+    优先读 `[package.metadata.hygui]` 的 `mac-app-name`/`mac-bundle-id`，回退 crate 名 / `android_package`）；
+    **删除冗余手工 `bundle_mac_app.sh`**，并把 `report_artifacts` 的 macOS 分支改为**优先且仅提示 `.app`**
+    （附 `open` 运行方式 + 警示勿直接跑裸二进制），杜绝误跑。
+- **触摸板滚动卡顿（独立于死锁的另一 mac 卡顿根因）**：release 版触摸板滚动明显卡顿，一度误判为「单帧渲染成本高」。
+  真因 = 运行期 Loading 定时器每 33ms 无条件投 `LoadingTick`，在 UI 线程消息循环里**截断了鼠标事件合并器**
+  （`coalesce_mouse_events` 只合并相邻同类鼠标事件，被定时间隔 puncture 后合并失效），高频滚动手势在无界通道里
+  积压成队列 → 体感卡顿（与渲染墙钟无关）。修复：消除 tick 对合并窗口的 puncture、保留 `coalesce_mouse_events`
+  合并语义；用户实机确认滚动顺滑。
+- **macOS 默认启用 `hy-par-raster`（行带并行光栅，用户诉求「mac 默认走这个 feature 加速」）**：运行时门控
+  `par_raster_requested()` 本已默认 `true`（仅 `HYGUI_PAR_RASTER=0` 关），缺的只是编译期 feature 落到光栅 crate。
+  **做法**：门面 `huiyu-gui/Cargo.toml` 新增 `[target.'cfg(target_os = "macos")'.dependencies]` 块，对 core 追加
+  `features = ["hy-par-raster"]`（经 core 弱透传 `?/hy-par-raster`，wgpu 构建下空转发无害）。**为何不塞进 `mac`
+  feature**：门面 `default=["windows","linux","mac"]` 三者同时开、且 feature 不随 target-cfg 短路——写进 `mac` 会让
+  Windows/Linux 构建也编译并行路径（扰动其默认）；target 块只在真正构建 mac 时生效。**验证**：`cargo tree -e features`
+  证 `render-tiny-skia feature "hy-par-raster"` 在 mac host 已激活；release 重编运行实测 `行带并行光栅化：4 带 × 360px
+  （图元 173）`，`HYGUI_PAR_RASTER=0` 则计数 0（回退有效）。⚠ 收益边界不变：并行只压 **raster 段**（1.0 档占 present
+  75~85%），不动 macOS softbuffer cg 后端的整窗 **submit**；要再降 submit 仍需 `render_scale<1.0` 或 wgpu（见 N4/N1）。
+- **T3⑧ 削减每带固定开销（T3⑥ 的后续项）**：跨带共享 `SharedClipRegistry`（HashMap，按 `(clip_key, band_y0)`
+  缓存只读 `Arc<Mask>`）+ `SharedPaintRegistry`（Vec 线性查找，按 `(ColorStyle, bounds_bits)` 缓存只读
+  `Arc<Paint>`），带实例首帧建立后续帧零重建；主实例串行路径不受影响（仍走本地 3 槽 LRU）。
+- **两条预先失败单测修复（已登记缺口）**：① `italic_request_survives_font_db_without_italic_face` 路径改为
+  `../huiyu-gui-example/assets/fonts/msyh.ttc`；② `decode_oceans_aac_full_length` 路径已正确
+  （`../huiyu-gui-example/assets/video/oceans.mp4`，核实无需改动）。
+- **gradlew 可执行位顺手修**：`huiyu-gui-build/src/main.rs` 的 `*rel == "gradlew"` 已在位（代码核实确认，
+  unix 下 `cargo check` 编译通过）。
+- **桌面隔离构建修复**：`huiyu-gui-core/src/ui/hot_reload.rs` 的 `resolve_ui_path` 缺
+  `#[cfg(not(feature = "hot-reload"))]` 降级实现，致 `huiyu-gui-platform-desktop`（以 `default-features = false`
+  引 core）单 crate 构建编译失败——工作区构建因 designer/example 的 `hot-reload` feature 合并被掩盖。补非热重载
+  fallback 后 `cargo check -p huiyu-gui-platform-desktop --all-targets` 通过；工作区 `cargo check --all-targets`
+  零 error、core 测绿。
+
+**N5 取证规程留档（供后续同类「进程活着却无窗」复用）**：① `tail` 运行日志尾线——跑到 `resumed chain complete` +
+`present cost` 即否定主线程挂死；② `grep -c "present cost"`，若恒为 1 且都在 `set_visible` 之前 → 映射后未再提交，
+转 ③；③ `sample <pid>` 抓互等栈（判据：主线程 `pthread_mutex_firstfit_lock_slow` + 另一线程
+`inner_size→_dispatch_sync_f_slow→__DISPATCH_WAIT_FOR_QUEUE__` = ABBA 死锁）；④ `lsappinfo` 查
+`CFBundleIdentifier`/`hasbundle` 区分 bundle 与裸二进制。全程「先取证不动手」，症状相同不等于根因相同。
+
 ---
 
 ## M20 · 设计区域对标 Qt Creator / Qt Designer（P2）——已交付部分（里程碑仍在进行）
@@ -1169,6 +1270,39 @@ B4 复合命令（S2/S3 批量操作各写 N 条 `SetAttr`，空转守卫已把�
 跨视图/跨系统剪贴板（T3 的 `clipboard` 是视图内 `String`，接系统剪贴板需平台层能力下沉）、
 多选批量拖拽（把手只随主选，多选下画 8×N 个把手会让人误以为能一把拖齐）、
 对齐工具条垂直向四钮（那一排六钮已接近宽度上限，窄窗挤压，现靠 `min-width: 1020px` 兜住）。
+
+---
+
+## M21 · 编辑器界面对标 IntelliJ IDEA（P2）——已交付部分（里程碑仍在进行）
+
+> 触发来源：用户诉求（2026-10-30）——「编辑器界面感觉也不太合理」，对标 IntelliJ IDEA 的代码编辑器外壳
+> （编辑器 + 标签 + 工具窗 + 面包屑/状态栏）优化。已交付 **P0 速赢 E1–E3 + P1 停靠化 E4（2026-10-31）**；
+> 余 E5 每文件独立编辑态余项、E6–E11 见
+> [Roadmap.md · M21](Roadmap.md#m21--编辑器界面对标-intellij-idea-的体验优化p2)。本章是语法高亮底座（`Code`）、
+> 无损引擎（M9 A1/C1）、拖拽分屏（M15）、分隔条（M16 Splitter）的**消费方**，不重复立项、不改这些底座对外契约。
+
+**P0 低风险速赢 + P1 停靠化（E1–E4，2026-10-31 交付）**
+
+- **E1 编辑区查找/替换条**：`Code` 上方浮一条 `Ctrl+F` 唤起/`Esc` 收起的查找替换栏（查找/替换输入 + 上一个/
+  下一个/替换/全部替换 + 命中计数），靠读改 `current_code_text` 与文本定位实现，**不进 `Code` 内部**（唤起走
+  `@globalkeydown`，因 `Code` 无 `@keydown`）。落地：`workbench.rs` 纯函数 `count_matches`/`find_next_from`/
+  `find_last_before`/`match_ordinal`/`replace_one_at`/`replace_all` + `FloatLayout fl_find`（`visible:{{find_visible}}`）
+  + `on_global_key` 收 `Ctrl+f`/`Escape`；门禁测 `count_matches_*`/`find_navigation_*`/`replace_one_and_all_*` 全绿。
+- **E2 编辑区文档级撤销/重做**：为 `current_code_text` 建 undo/redo 环（粒度=一次连续输入批/粘贴/查找替换），接
+  `main.ui` 已有的 `on_menu_undo`/`on_menu_redo` 与 `Ctrl+Z`/`Ctrl+Y`，与画布 undo 栈互不串。落地：`workbench.rs`
+  纯函数 `doc_edit_record`/`doc_undo`/`doc_redo`（按 `UNDO_BATCH_MS` 合批、`UNDO_LIMIT` 封顶）+ `on_code_input`/
+  查找替换写回前记快照 + `on_global_key` 收 `Ctrl+z`/`Ctrl+y`；门禁测 `doc_undo_redo_roundtrip_and_time_batching` 全绿。
+- **E3 命令面板落地**：把静态「搜索命令…」Label 改为可唤起浮层（`Ctrl+K`），列动作（切模式/打开文件/触发构建·
+  保存等既有回调）按关键字过滤、回车执行。落地：`workbench.rs` `CommandItem`（`#[key] id`）+ 纯函数 `all_commands`/
+  `filter_commands` + `FloatLayout fl_command`（顶栏「搜索命令…」改 Button `@click:open_command_palette`、
+  `List data:{{commands}}` `@click:run_command`、`Input @confirm:run_first_command`）+ `dispatch_command` 复用既有
+  动作回调 + `on_global_key` 收 `Ctrl+k`/`Escape`（面板优先收起）；门禁测 `command_filter_matches_name_id_and_empty` 全绿。
+- **E4 工具窗停靠化（待实机确认手感）**：左栏（工程/大纲/属性/引用）与底栏（输出）用 **M16 Splitter** 包裹可拖拽
+  改尺寸，并以 rail 条带做面板切换/折叠，替代固定 240px 堆叠。落地：`main.ui` 主体改**嵌套双 Splitter**——外层
+  `Splitter{direction:horizontal collapsible}`（`SplitterPanel` 左栏 min-width 160px / 中栏 min-width 320px，
+  `ratio:0.24` 限 12%~50%）替掉固定 240px 左栏；中栏内编辑 `Tab` 与底部输出各入 `SplitterPanel`，由
+  `Splitter{direction:vertical collapsible ratio:0.7}` 包裹（原固定 240px 底栏改 `match_parent`）。条带箭头一键
+  折叠/恢复走 M16 ③ `collapsible`。编译 + designer 94 测全绿；拖动/折叠手感依 M9 口径交实机确认。
 
 ---
 

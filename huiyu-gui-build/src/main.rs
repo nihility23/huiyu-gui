@@ -349,7 +349,6 @@ r#"<?xml version="1.0" encoding="UTF-8"?>
 
     let rel = app_dir.strip_prefix(root).unwrap_or(&app_dir);
     println!("   已生成 .app bundle: {}  [{app_name} / {bundle_id}]", rel.display());
-    println!("   启动: open \"{}\"（或访达双击；勿再用 IDE 直接 Run 裸二进制）", app_dir.display());
     Ok(())
 }
 
@@ -796,6 +795,24 @@ fn resolve_pkg(mut o: Opts, root: &Path) -> Opts {
 
 /// 打包成功后打印该平台产物清单（相对仓根路径 + 体积）。
 fn report_artifacts(root: &Path, o: &Opts, name: &str) {
+    // macOS 优先且仅把 .app bundle 列为产物：现代 macOS 只正常合成「bundle 身份」的窗口，
+    // 裸二进制被 IDE/终端直接 exec 时常遭 WindowServer 拒绝合成（进程活着却看不到窗），
+    // 故不把 `target/<profile>/<pkg>` 列为可执行入口，防误跑（M19·N5）。
+    if name.starts_with("macOS") {
+        let (app_name, _) = mac_bundle_meta(root, &o.pkg);
+        let app = root.join("target").join(prof(o)).join(format!("{app_name}.app"));
+        if app.is_dir() {
+            let rel = app.strip_prefix(root).unwrap_or(&app);
+            let bin_rel = format!("target/{}/{}", prof(o), o.pkg);
+            println!("   产物清单 (macOS):");
+            println!("     ✅ .app bundle: {}  ← 以此为准", rel.display());
+            println!("       运行: open \"{}\"  （或访达双击；IDE 请配 Shell Script 运行配置执行该 open）", app.display());
+            println!("       注意: 裸二进制 {} 仅供 bundle 内部使用，请勿直接运行（非 bundle 身份窗口常被系统拒绝）", bin_rel);
+        } else {
+            println!("   产物清单: 未找到 .app bundle（请检查上方组包日志）");
+        }
+        return;
+    }
     let files: Vec<PathBuf> = if name.ends_with("桌面") {
         let bin = if name.starts_with("windows") {
             format!("{}.exe", o.pkg)
