@@ -15466,10 +15466,11 @@ mod overlay_visible_binding_tests {
         assert!(!reg.has_overlay());
         assert!(!reg.needs_full_render);
 
-        // 跃变为显示：注册 Overlay 并请求全量渲染
+        // 跃变为显示：注册 Overlay 并置 overlay_changed（浮层显隐走半增量合成分支绘制，
+        // 与 show_dialog/show_popup/show_float_layout 同口径——刻意不请求整屏全量渲染）。
         reg.set_widget_attr(7, "visible", "true");
         assert!(reg.has_overlay());
-        assert!(reg.needs_full_render);
+        assert!(reg.overlay_changed, "显示跃变应登记 Overlay 变化以触发合成绘制");
 
         // 同值重复重放：Overlay 仍在，但不再触发任何变化标志
         reg.overlay_changed = false;
