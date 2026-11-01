@@ -7907,6 +7907,18 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                // Splitter：面板子件（如设计器左侧项目树 Tree、编辑区 Tab 页内 Code）不进主 self.widgets，
+                // 上面各顶层分支都触达不到——按命中矩形下钻子件滚动（与按下下钻 `hit_content_child` 同族）。
+                if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
+                    if splitter.handle_content_wheel(x, y, delta_x, delta_y) {
+                        // 与 `tick_cursor_blink` 的 Splitter 分支同口径：只标脏宿主 Splitter、走增量重绘。
+                        // Splitter::render → render_full 会先铺满面板背景覆盖整个组件矩形（天然擦净旧滚动
+                        // 像素），再按面板裁剪重绘子件（Tree/Code）——滚动不残影。故无需 needs_full_render：
+                        // 曾每滚轮格强制全量渲染（clear 整窗 + 全 registry 重绘 + ~48ms 全幅 present @2560×1680），
+                        // 而滚动只改子件内部偏移、不改面板几何，增量帧（dirty_widgets 命中宿主 id）即足够且更省。
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
             }
         }
         // 循环外应用 Overlay 注销（避免与 self.widgets 借用冲突）
@@ -10438,6 +10450,31 @@ impl WidgetRegistry {
                 }
             }
             self.mark_dirty(scroll_id);
+            return true;
+        }
+        // 3. Splitter 面板路径：嵌套在 SplitterPanel 里的 Tree（如设计器项目树 `project_tree`）
+        //    不进主注册表、也不在插槽 ScrollView 内，前两条路径都搜不到——须经 Splitter 递归下钻
+        //    children/containers（含嵌套 Splitter/Tab 页内件）按 DSL id 命中。命中后页内容不在脏区
+        //    体系内，需标脏宿主 Splitter 整帧重绘（与 `with_tab_by_id` 的 M21·E6 path 3、
+        //    `set_tree_data_from_items` 的 M16·S1 Splitter 穿透同口径）。返回是否命中。
+        let mut splitter_hit: Option<(u64, WidgetPtr)> = None;
+        for (sid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
+                    if let Some(inner_ptr) = splitter.find_inner_widget_by_dsl_id(id) {
+                        splitter_hit = Some((*sid, inner_ptr));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((splitter_id, ptr)) = splitter_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    f(tree);
+                }
+            }
+            self.mark_dirty_full(splitter_id);
             return true;
         }
         false

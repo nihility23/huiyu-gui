@@ -1335,7 +1335,16 @@ impl WorkbenchView {
     fn apply_scanned_tree(&mut self, nodes: Vec<ProjectNode>) {
         let root = project::scanned_root();
         let n = nodes.len();
-        self.project_tree = nodes;
+        self.project_tree = nodes.clone();
+        // 主动把扫描结果一次性注入 Splitter 面板内的项目树 Tree widget。
+        // 根因：本回填由 `on_frame_tick`（`FrameAnimation @triggered` 回调）触发，其分发路径
+        // （app.rs LoadingTick）在回调后只重放 `{{}}` 属性绑定（`apply_attr_bindings`），不含
+        // `data:`/`options:` 行数据绑定——Tree 的 `data:{{project_tree}}` 属 options 绑定，不会被
+        // 自动推到组件。此前只有下一次点击（点击路径补 `sync_view_data`）才把已填充的模型推进
+        // Tree，表现为「点『打开工程』第一次不显、第二次才显」。这里经命令式通道直接下钻注入，
+        // 使首点即显（`set_data` 按 key 重建整树并自动标脏宿主 Splitter，见 with_tree_by_id path 3）。
+        // 闭包按 `FnMut` 契约不能移走 `nodes`，故在体内 `clone`（一次性注入，成本可忽）。
+        global_api::with_tree_by_id("project_tree", |tree| tree.set_data(nodes.clone()));
         self.side_hint = format!(
             "工程根：{}\n共 {} 个顶层条目；点文件打开、点目录展开/折叠。",
             root, n

@@ -1389,6 +1389,82 @@ impl Splitter {
         false
     }
 
+    /// S1：滚轮下钻——命中面板子件（含嵌套 Splitter/Tab 页内件/ScrollView）里可滚动者，按各自语义滚动。
+    /// 与 `hit_content_child`（按下下钻）同族：Path A 展平后面板子件**不进主 `WidgetRegistry.widgets`**，
+    /// registry 顶层 `handle_mouse_wheel` 的 self.widgets 循环触达不到——缺此下钻时，SplitterPanel 内的
+    /// Tree（设计器左侧项目树）/Tab 页内 Code（编辑区）滚轮全部失效。子件矩形是绝对窗口坐标
+    /// （`relayout` 按面板矩形 `set_position` 落位），故与顶层各分支同坐标系，直接按命中矩形判定。
+    /// 返回是否消费本次滚轮（消费后宿主只标脏本 Splitter、走增量重绘，见 registry Splitter 分支；
+    /// `Splitter::render`→`render_full` 铺面板背景覆盖整矩形后再重绘子件，滚动不残影）。
+    /// delta_y 语义「正值=向上」，与 `Tree/List/Table::scroll_by` 一致；TextArea/Code/Tab/ScrollView
+    /// 的滚动入口约定「正值=向下」，故传 `-delta_y`（与顶层各分支同口径）。
+    pub fn handle_content_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) -> bool {
+        for c in self.children.iter() {
+            let Ok(mut w) = c.widget.lock() else { continue };
+            let (cx, cy) = w.get_position();
+            let (cw, ch) = w.get_size();
+            // 只处理光标命中的子件矩形（多个面板子件互不重叠，命中即分发后结束）
+            if !(x >= cx && x <= cx + cw && y >= cy && y <= cy + ch) {
+                continue;
+            }
+            if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                // 滑块正被拖拽时吞弃合成滚轮增量（门控同顶层 Tree 分支），防 2 倍速
+                if !tree.is_scrolling() {
+                    tree.scroll_by(delta_y);
+                }
+                return true;
+            }
+            if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                if !list.is_scrolling() {
+                    list.scroll_by(delta_y);
+                }
+                return true;
+            }
+            if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                if !table.is_scrollbar_dragging() {
+                    table.scroll_by(delta_y);
+                    table.scroll_x_by(delta_x);
+                }
+                return true;
+            }
+            if let Some(ta) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
+                if !ta.is_scrollbar_dragging {
+                    ta.handle_wheel_scroll(-delta_y);
+                }
+                return true;
+            }
+            if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+                code.scroll_by(-delta_y);
+                return true;
+            }
+            if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
+                if !rich.is_scrollbar_dragging {
+                    rich.handle_wheel_scroll(-delta_y);
+                }
+                return true;
+            }
+            if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
+                // 页内容子件（Code 等）优先，未命中回退整页 scroll_offset（同顶层 Tab 分支）
+                if !tab.handle_content_wheel(x, y, -delta_y) {
+                    tab.handle_scroll(-delta_y);
+                }
+                return true;
+            }
+            if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
+                scroll.handle_wheel_x(x, y, delta_x);
+                scroll.handle_content_wheel(x, y, -delta_y);
+                return true;
+            }
+            // S4：嵌套 Splitter——下钻其面板子件（内层自行按更细矩形命中）
+            if let Some(inner) = w.as_any_mut().downcast_mut::<Splitter>() {
+                if inner.handle_content_wheel(x, y, delta_x, delta_y) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// 抬起：复位所有子件按下/拖拽态（Button 高亮 / Input 选区拖拽 / Slider 拖拽）。
     pub fn handle_content_mouse_release(&mut self) {
         for c in self.children.iter() {
