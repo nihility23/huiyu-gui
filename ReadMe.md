@@ -498,6 +498,46 @@ Dialog / Popup / Tooltip / 菜单等浮层**没有独立像素图层**，基础�
 
 整树重绘（切页 / `needs_full_render`）则清背景快照走全量分支，避免旧页快照残留。
 
+#### 全量重绘 vs 增量脏渲染（`needs_full_render`）
+
+`render_dirty_window`（`app.rs`）每帧在两条路里二选一：**增量脏渲染**（只重绘 `dirty_widgets`
+命中的组件，`render_dirty_widgets_only`）与**全量重绘**（`clear` 整帧 + 整棵
+`render_tree_for_view_sync` + 常驻层 + overlay + present）。`WidgetRegistry::needs_full_render`
+是切到后者的总开关——命中即下一帧强制走全量。绝大多数帧都该走增量，置全量是「重锤」，滥用会显著
+拖慢渲染（`widget_trait.rs` 现存 **89 处** `needs_full_render = true`，几乎全归下面三类成因）。
+
+**必须置全量的三类成因**：
+
+| 成因 | 典型场景 | 为何增量擦不净 |
+|------|----------|----------------|
+| 目标件不在脏区体系 | Tab 页内件 / ScrollView 内部件 / Splitter 面板子件 / Dialog·Drawer·FloatLayout 内容件设属性或下钻灌数据 | 这些子件不进顶层 `widgets`，`render_dirty_widgets_only` 根本触达不到，只能整树重画 |
+| 可见行数 / 命中区变化 | Tree 展开收起、Tab 切页 / 增删标签、Label 文本变短、Mask 显隐、Pagination 高亮 | 旧像素所在区域本帧不再被任何脏件覆盖，增量不清底 → 残影 |
+| 浮层 / 模态框**关闭** | ContextMenu 点外关闭、FileDialog / MessageBox / ProgressDialog / AnimalDialog 关闭 | 关闭帧要恢复被遮住的宿主内容；内部源件不在脏区体系 |
+
+**刻意不置全量（已降级为半增量合成）的关键边界**：
+
+- **顶层件浮层的显隐跃变**（`show_/hide_float_layout`、`show_/hide_speed_dial`、`show_/hide_dialog`、
+  `show_/hide_drawer`、`show_popup`、`show_/hide_tooltip` 等）：`register_overlay` 只置 `overlay_changed`、
+  `unregister_overlay` 置 `overlay_removed + overlay_changed`，自然落入上一节的半增量合成分支，
+  **不需要**全量——前提是浮层源件为**顶层件**且其 id 在 `widgets` 脏区体系内。给这类路径补
+  `needs_full_render` 属过度重锤（本轮即有一处旧测试误断言此标志、后按合成契约校正）。
+- **例外：通知**（`add_/remove_/update_notification`）**必须保持全量**——`notification_dirty` 不在
+  `render_dirty_window` 的渲染门控内，去全量则无脏信号 → 命中早退门 → 通知根本不绘制、消失也擦不掉残留。
+- **例外：内部件的浮层收起**（DatePicker / ColorPicker / Cascader / TreeSelect）——其宿主可能是
+  ScrollView **内部件**，脏区体系触不到输入框，收起仍须全量刷新。
+
+**两条通用红线**：
+
+1. **值不变不标脏**：绑定重放（`set_widget_attr` 等）在每次事件回调后整体跑一遍，同值重放**不得**置
+   `needs_full_render` / 登记 Overlay，否则每帧退化为整屏重合成（实测高分屏单帧 present ≈ 32 ms，直接
+   钉死 UI 线程，表现为「打开工程后卡死、项目树点不开」）。
+2. **别在 `on_update` 里放无条件全量副作用**（整屏标脏、`show_*` / `hide_*`）：`on_update` 位于渲染链
+   末端，这样做会自激成持续重绘循环（见 §3.7「六条易踩的时机语义」第 4 条）；显隐意图应用
+   `{{字段}}` 声明式绑定表达。
+
+> 源码锚点：两条路的分派见 `huiyu-gui-core/src/app/app.rs` 的 `render_dirty_window`；全部触发点可直接
+> 检索 `huiyu-gui-core/src/component/widget/widget_trait.rs` 内的 `needs_full_render = true`（按上表三类成因归类阅读即可）。
+
 #### 自绘组件与视频：共用同一管线
 
 - **Video**：原生端解码在后台线程，UI 侧只把最新帧作为 `Shape::Image` 塞进共享管线，没有
