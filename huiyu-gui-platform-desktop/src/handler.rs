@@ -20,7 +20,6 @@ use huiyu_gui_core::ui::WidgetFactory;
 // 建窗时经 core `create_render` 工厂装配渲染器（PC 默认 tiny-skia），返回 `Box<dyn Render>`；
 // 对其调 `set_scale_factor`/`set_window_id` 等 trait 方法无需 `Render` 在 scope（dyn Trait 自带方法集）。
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
@@ -31,11 +30,6 @@ use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel}
 /// 双击判定的位置容差（逻辑像素）：两次左键按下除时间窗外，横向/纵向偏移均需小于该值
 /// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
-
-/// 滚动诊断（HYGUI_WHEEL_DIAG）：winit 线程每收到一条原生滚轮事件自增一次，
-/// UI 循环侧对比「合并后实际处理数」即可判定 coalescer 对触控板高频事件是否真正折叠。
-/// 纯只增计数、Relaxed，默认无人读取 → 零行为影响。
-pub(crate) static WHEEL_RAW: AtomicU64 = AtomicU64::new(0);
 
 /// 取窗口当前**权威** DPI 缩放因子。
 ///
@@ -432,35 +426,6 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 // winit 不会把 App 带到前台，导致窗口「画好了却不浮出桌面」。此处补显式前台激活，
                 // 抢回焦点把已可见的窗口 surface 到桌面上来。非 mac 目标为空操作。
                 activate_app_front();
-                // N5 诊断（临时，沙箱无法目视时的取证手段）：把 set_visible 之后窗口的真实映射状态
-                // 落到固定文件。实机跑一次后读取即可判分——is_visible=false 或位置越界＝代码路径问题；
-                // 一切正常却仍无窗＝OS 未为该（重复/非 bundle）副本浮窗，属系统抑制而非框架 bug。
-                #[cfg(target_os = "macos")]
-                {
-                    use std::io::Write;
-                    let vis = arc_win.is_visible();
-                    let sz = arc_win.inner_size();
-                    let pos = arc_win
-                        .outer_position()
-                        .map(|p| (p.x, p.y))
-                        .unwrap_or((-99999, -99999));
-                    let min = arc_win.is_minimized();
-                    let line = format!(
-                        "pid={} set_visible后: is_visible={vis:?} inner={}x{} outer_pos={:?} minimized={:?}\n",
-                        std::process::id(),
-                        sz.width,
-                        sz.height,
-                        pos,
-                        min
-                    );
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open("/tmp/hy_n5_diag.log")
-                    {
-                        let _ = f.write_all(line.as_bytes());
-                    }
-                }
             }
             
             if let Some(sender) = &app.ui_sender {
@@ -1159,7 +1124,6 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 };
                 let pos = app.last_mouse_pos.clone().unwrap_or(Pos::new(0.0, 0.0));
                 if let Some(sender) = &app.ui_sender {
-                    WHEEL_RAW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let _ = sender.send(UiMessage::InnerEvent(wid, InnerEvent::MouseWheelEvent(wid, pos.x, pos.y, delta_x, delta_y)));
                 }
             }

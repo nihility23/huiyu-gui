@@ -87,6 +87,10 @@ huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false
 # 注：壳内 Java 类 FQN 恒为 `com.huiyu.gui.example.HuiyuActivity`（platform-android 硬编码其 JNI 符号），不受此值影响。
 [package.metadata.hygui]
 android-package = "com.huiyu.gui.example"
+# mac：`cargo hygui mac` 组装 .app bundle 时的显示名与应用标识（缺省 app 名=crate 名、
+# bundle id 沿用 android-package）。此处显式固定以保持既有应用身份（与手工验证的 HuiyuExample.app 一致）。
+mac-app-name = "HuiyuExample"
+mac-bundle-id = "com.huiyu.gui.example"
 
 # wasm 产物的速度/体积有三处杠杆，缺一处都会白干：
 # ① Rust 侧（无需在此配置）：wasm-pack 默认走 release 档，已吃满仓根 [profile.release] 的

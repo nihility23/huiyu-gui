@@ -270,7 +270,112 @@ fn build_linux(root: &Path, o: &Opts) -> Result<(), String> {
 }
 
 fn build_mac(root: &Path, o: &Opts) -> Result<(), String> {
-    build_desktop(root, o, "macos", "macOS")
+    build_desktop(root, o, "macos", "macOS")?;
+    // 编译成功后组装 .app bundle：现代 macOS 对「非 .app 的裸二进制、从 IDE/终端直接 exec」的
+    // GUI 程序，WindowServer 常不合成其窗口（进程健康、is_visible=true 却看不到）；而 `cargo build`
+    // 不产出 bundle。故在此补齐，让 `cargo hygui mac` 直接得到可 `open`/双击运行的成品（M19·N5）。
+    bundle_mac_app(root, o)
+}
+
+/// 把 `cargo build` 产出的 macOS 裸二进制组装成 `<profile>/<app_name>.app`。
+///
+/// 仅由 [`build_mac`] 调用（上游 [`build_desktop`] 已按主机 OS 拦截，非 mac 主机不会跑到这里），
+/// 但函数体跨平台可编译：可执行位用 `#[cfg(unix)]` 守护，`codesign` 尽力而为、失败不阻断。
+fn bundle_mac_app(root: &Path, o: &Opts) -> Result<(), String> {
+    let pkg = o.pkg.as_str();
+    let src_bin = root.join("target").join(prof(o)).join(pkg);
+    if !src_bin.is_file() {
+        return Err(format!("未找到裸二进制 {}（cargo build 未产出？）", src_bin.display()));
+    }
+    let (app_name, bundle_id) = mac_bundle_meta(root, pkg);
+    let app_dir = root.join("target").join(prof(o)).join(format!("{app_name}.app"));
+    let macos_dir = app_dir.join("Contents").join("MacOS");
+    let resources_dir = app_dir.join("Contents").join("Resources");
+
+    // 每次重建，避免残留旧 bundle 结构（同 crate 改名/换二进制后旧骨架会误导 LaunchServices）。
+    let _ = fs::remove_dir_all(&app_dir);
+    fs::create_dir_all(&macos_dir).map_err(|e| format!("创建 {} 失败: {e}", macos_dir.display()))?;
+    fs::create_dir_all(&resources_dir).map_err(|e| format!("创建 {} 失败: {e}", resources_dir.display()))?;
+
+    // 资源已随 build.rs 内嵌进二进制（与 Web 字体不同的分发策略），故 bundle 无需另拷 assets/。
+    let dst_bin = macos_dir.join(pkg);
+    fs::copy(&src_bin, &dst_bin).map_err(|e| format!("拷贝二进制到 bundle 失败: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&dst_bin, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("设置可执行位失败: {e}"))?;
+    }
+
+    let plist = format!(
+r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>{pkg}</string>
+    <key>CFBundleIdentifier</key><string>{bundle_id}</string>
+    <key>CFBundleName</key><string>{app_name}</string>
+    <key>CFBundleDisplayName</key><string>{app_name}</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>LSMinimumSystemVersion</key><string>10.13</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+</dict>
+</plist>
+"#
+    );
+    fs::write(app_dir.join("Contents").join("Info.plist"), plist.as_bytes())
+        .map_err(|e| format!("写 Info.plist 失败: {e}"))?;
+    fs::write(app_dir.join("Contents").join("PkgInfo"), b"APPL????")
+        .map_err(|e| format!("写 PkgInfo 失败: {e}"))?;
+
+    // ad-hoc 签名：给 LaunchServices 一个稳定代码身份，进一步稳化窗口/激活。失败只提示、不阻断
+    // （本机自研无 quarantine，不签也能跑）。
+    let signed = Command::new("codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(&app_dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if signed {
+        println!("   ad-hoc 签名完成");
+    } else {
+        println!("   跳过 ad-hoc 签名（codesign 不可用/失败，不影响本机运行）");
+    }
+
+    let rel = app_dir.strip_prefix(root).unwrap_or(&app_dir);
+    println!("   已生成 .app bundle: {}  [{app_name} / {bundle_id}]", rel.display());
+    println!("   启动: open \"{}\"（或访达双击；勿再用 IDE 直接 Run 裸二进制）", app_dir.display());
+    Ok(())
+}
+
+/// 读取被打包 crate `Cargo.toml` 里 `[package.metadata.hygui]` 下的字符串键（零依赖行扫描，
+/// 与 [`android_package`] 同款判据：只认 `key = "value"`，避免误匹同名前缀键）。
+fn cargo_hygui_meta(root: &Path, pkg: &str, key: &str) -> Option<String> {
+    let text = fs::read_to_string(root.join(pkg).join("Cargo.toml")).ok()?;
+    for line in text.lines() {
+        let l = line.trim();
+        let Some(rest) = l.strip_prefix(key) else { continue };
+        if !(rest.starts_with(' ') || rest.starts_with('=')) {
+            continue;
+        }
+        if let Some(v) = rest.split('"').nth(1).filter(|s| !s.is_empty()) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// mac bundle 的显示名与应用标识：优先 `mac-app-name` / `mac-bundle-id`；缺省 app 名取 crate 名，
+/// bundle id 沿用 [`android_package`]（其再缺省为 `com.huiyu.<crate 下划线名>`），保持应用身份一致。
+fn mac_bundle_meta(root: &Path, pkg: &str) -> (String, String) {
+    let app_name = cargo_hygui_meta(root, pkg, "mac-app-name").unwrap_or_else(|| pkg.to_string());
+    let bundle_id = cargo_hygui_meta(root, pkg, "mac-bundle-id").unwrap_or_else(|| android_package(root, pkg));
+    (app_name, bundle_id)
 }
 
 /// 桌面三档：`cargo build -p <crate> --bin <crate>`（crate 名来自 Opts.pkg），按 `--fast`/默认切档；

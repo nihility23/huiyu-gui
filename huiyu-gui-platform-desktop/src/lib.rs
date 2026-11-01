@@ -26,7 +26,7 @@ mod webview;
 pub mod dpi_awareness;
 
 use huiyu_gui_core::app::app::{Application, UserEvent};
-use huiyu_gui_core::event::{InnerEvent, UiMessage};
+use huiyu_gui_core::event::UiMessage;
 use executor::Executor;
 use handler::DesktopApp;
 use std::sync::Arc;
@@ -39,6 +39,11 @@ use winit::event_loop::{ControlFlow, EventLoop};
 /// 前置条件：已调用 `Application::new()` 并完成 `set_start_view()` 等装配。
 /// 自 core 的 `Application::exec()` native 分支逐行迁入，逻辑不变。
 pub fn run() {
+    // macOS 渲染线程死锁修复：登记当前（winit 主）线程 id，供 core 判定「几何 getter 可否实时调
+    // winit」。UI 消息循环线程随后从本线程 spawn 出去，据此识别为非主线程，渲染路径改走缓存几何，
+    // 避免持窗口锁时 `inner_size()` dispatch 回本线程、与本线程争锁死锁（见 core window.rs on_main_thread）。
+    huiyu_gui_core::window::window::register_main_thread();
+
     // DPI 感知的正式声明由 `dpi_awareness` 的 #[ctor] 在 CRT 启动阶段完成
     // （早于任何线程/窗口）。这里再调一次作为兜底：既覆盖极少数 ctor 未生效的链接
     // 形态，也强制引用该模块、避免其所在目标文件被链接器 dead-strip。重复声明会被
@@ -88,13 +93,6 @@ pub fn run() {
         .spawn(move || {
             rt.block_on(async move {
                 let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
-                // 滚动诊断（HYGUI_WHEEL_DIAG，默认关）：原始轮=winit 线程收到的滚轮数,
-                // 处理轮=合并后 UI 循环真正处理的滚轮数,队列=合并前排队的消息数。
-                // raw≫processed 且队列持续增长 → coalescer 对触控板未生效/循环跟不上。
-                let diag = std::env::var("HYGUI_WHEEL_DIAG").is_ok();
-                let mut processed_wheels: u64 = 0;
-                let mut max_queue: usize = 0;
-                let mut last_log = std::time::Instant::now();
                 loop {
                     let msg = match pending.pop_front() {
                         Some(m) => m,
@@ -103,39 +101,10 @@ pub fn run() {
                             None => break,
                         },
                     };
-                    let queue_len = ui_receiver.len();
-                    let is_wheel = matches!(msg, UiMessage::InnerEvent(_, InnerEvent::MouseWheelEvent(..)));
                     // 鼠标移动/滚轮事件合并：高频事件连续到达时排空队列中同类事件，
                     // 移动取最新位置、滚轮累计增量，一次处理 + 一次渲染。此前逐事件
                     // 处理+渲染会造成排队延迟，8ms 节流跳过渲染则直接丢帧。
                     let msg = Application::coalesce_mouse_events(&mut ui_receiver, &mut pending, msg);
-                    if is_wheel {
-                        processed_wheels += 1;
-                        if queue_len > max_queue {
-                            max_queue = queue_len;
-                        }
-                    }
-                    if diag && last_log.elapsed().as_millis() >= 500 {
-                        use std::io::Write;
-                        let raw = handler::WHEEL_RAW.load(std::sync::atomic::Ordering::Relaxed);
-                        if let Ok(mut f) = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open("/tmp/hy_wheel.log")
-                        {
-                            let _ = writeln!(
-                                f,
-                                "raw={} processed_wheels={} queue_now={} max_queue={} pending={}",
-                                raw,
-                                processed_wheels,
-                                queue_len,
-                                max_queue,
-                                pending.len()
-                            );
-                        }
-                        last_log = std::time::Instant::now();
-                        max_queue = 0;
-                    }
                     Application::handle_ui_message(&windows, msg).await;
                 }
             });

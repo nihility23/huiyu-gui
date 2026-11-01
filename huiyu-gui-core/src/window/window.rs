@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, ThreadId};
 use crate::common::time_compat::Instant;
 use winit::window::Window as WinitWindow;
 use huiyu_gui_graphics::render::Render;
@@ -11,6 +12,32 @@ use huiyu_gui_ui::tree::locate::WindowConfig;
 
 /// 「render_scale 不被当前后端支持」的告警去重标记（多窗口共享，只需提示一次）。
 static RENDER_SCALE_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// winit 主线程 id（macOS 渲染线程死锁修复用，见 [`on_main_thread`]）。
+static MAIN_THREAD_ID: std::sync::OnceLock<ThreadId> = std::sync::OnceLock::new();
+
+/// 由平台层在 winit 主线程（建窗 / 事件循环所在线程）尽早登记主线程 id；重复调用忽略。未登记时
+/// [`on_main_thread`] 恒为真，即一律走实时 winit 调用（与改动前逐字节一致，其它平台不受影响）。
+pub fn register_main_thread() {
+    let _ = MAIN_THREAD_ID.set(thread::current().id());
+}
+
+/// 当前线程是否 winit 主线程（未登记视为是，安全回退到既有实时行为）。
+///
+/// 存在理由（M19·mac 渲染线程死锁，实机 `sample` 坐实）：macOS 上 winit 的 `inner_size()` /
+/// `scale_factor()` 会 `dispatch_sync` 回主线程执行；而 UI 渲染线程在**持有窗口 Mutex**时调用它们
+/// （`RenderRequest`→`get_size`/`resize_surface`），主线程此刻正卡在 `window_event` 里等同一把窗口
+/// 锁 → 主线程等锁、UI 线程等主线程执行 dispatch → ABBA 死锁，窗口冻死（表现为「进程活着却不出窗」，
+/// 且因两线程交叠是概率事件而「有时出、有时不出」）。故让 macOS 的非主线程渲染路径改读主线程维护的
+/// 缓存几何（`last_physical_size`/`scale_factor`），不再触发 dispatch。Windows/Linux 的 winit getter
+/// 不要求主线程，行为零改动，故一切改动均以 `target_os = "macos"` 为门。
+#[inline]
+fn on_main_thread() -> bool {
+    match MAIN_THREAD_ID.get() {
+        Some(id) => *id == thread::current().id(),
+        None => true,
+    }
+}
 
 /// 窗口项类型别名（Arc 包装的 winit 窗口）
 type WindowItem = Arc<WinitWindow>;
@@ -417,6 +444,14 @@ impl Window {
     /// # 返回值
     /// 返回 (宽度, 高度) 元组
     pub fn get_size(&self) -> (u32, u32) {
+        // macOS：非主线程（UI 渲染线程）禁调 winit `inner_size()`/`scale_factor()`（会 dispatch 回
+        // 主线程、与主线程争窗口锁死锁，见 [`on_main_thread`]），改用主线程维护的缓存几何。主线程 /
+        // 其它平台维持实时调用不变。缓存物理尺寸 ÷ 缓存 scale 即逻辑尺寸，与实时算法等价。
+        if cfg!(target_os = "macos") && !on_main_thread() {
+            let sf = self.scale_factor.max(0.01) as f64;
+            let (w, h) = self.last_physical_size;
+            return ((w as f64 / sf) as u32, (h as f64 / sf) as u32);
+        }
         let logical_size = self.winit_window.inner_size().to_logical::<f32>(self.winit_window.scale_factor());
         (logical_size.width as u32, logical_size.height as u32)
     }
@@ -633,7 +668,15 @@ impl Window {
     }
 
     pub fn resize_surface(&mut self){
-        let physical_size = self.winit_window.inner_size();
+        // macOS 非主线程走缓存物理尺寸（避免 winit `inner_size()` dispatch 回主线程死锁，见
+        // [`on_main_thread`]）；主线程 / 其它平台维持实时 `inner_size()` 不变。缓存由主线程在
+        // Resized→sync_surface_transition、draw→resize_surface 时持续刷新，故对 UI 线程始终有效。
+        let physical_size = if cfg!(target_os = "macos") && !on_main_thread() {
+            let (w, h) = self.last_physical_size;
+            winit::dpi::PhysicalSize::new(w, h)
+        } else {
+            self.winit_window.inner_size()
+        };
         let (mut width, mut height) = (physical_size.width, physical_size.height);
         if width == 0 || height == 0 {
             // wasm 首帧前 / 桌面极端时序下 inner_size 可能为 0×0：沿用上一次有效尺寸，
