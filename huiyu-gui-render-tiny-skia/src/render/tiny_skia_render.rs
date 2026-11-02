@@ -38,6 +38,10 @@ pub struct TinySkiaRender {
     height: u32,
     /// 缩放因子（用于高 DPI 显示）
     scale_factor: f32,
+    /// LCD 子像素物理排列（见 [`SubpixelOrder`]）。初始值取进程级环境变量
+    /// `HYGUI_TEXT_SUBPIXEL_ORDER`（缺省 RGB，与既有行为一致）。渲染实例本就 per-window，
+    /// 故每个窗口各持一份，为将来「按屏配置」预留结构：BGR 面板的窗口据其在 blit 时交换 R/B。
+    subpixel_order: SubpixelOrder,
     /// 像素图缓冲区（线程安全）
     pixmap: RwLock<Pixmap>,
     /// 字体系统（用于文本渲染）
@@ -507,6 +511,27 @@ const TEXT_SUBPIXEL: bool = true;
 /// 失去子像素锐度）。取中间值可在保留大部分横向锐度的同时压掉"毛刺"般的彩色描边。默认 40。
 const TEXT_SUBPIXEL_FRINGE: u32 = 40;
 
+/// LCD 物理子像素排列。swash 的 `Format::Subpixel` 恒按 [左,中,右]→[R,G,B] 约定输出每像素
+/// 三通道覆盖度，该约定仅在 RGB 排列面板上正确；BGR 面板物理最左子像素是蓝，须把最左/最右
+/// 两槽对调（即写像素时交换 R/B 覆盖度），否则笔画边缘出现方向相反的彩色纹，观感比灰度 AA 更糊。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SubpixelOrder {
+    Rgb,
+    Bgr,
+}
+
+/// 从环境变量 `HYGUI_TEXT_SUBPIXEL_ORDER` 读取子像素排列：值为 `bgr`（不区分大小写）→ Bgr，
+/// 其余（含 `rgb` / 未设置）→ Rgb。**默认 Rgb 与既有行为完全一致**，不影响绝大多数 RGB 屏；
+/// BGR 扩展屏（低 DPI 才触发子像素）设为 `bgr` 即可消除彩边并恢复横向锐度。进程级读取一次缓存。
+/// Windows 无公开 API 可靠查询每显示器排列，故无法自动检测，只能显式配置。
+fn subpixel_order_from_env() -> SubpixelOrder {
+    static ORDER: std::sync::OnceLock<SubpixelOrder> = std::sync::OnceLock::new();
+    *ORDER.get_or_init(|| match std::env::var("HYGUI_TEXT_SUBPIXEL_ORDER") {
+        Ok(v) if v.trim().eq_ignore_ascii_case("bgr") => SubpixelOrder::Bgr,
+        _ => SubpixelOrder::Rgb,
+    })
+}
+
 /// 判断文本是否包含彩色位图字形（emoji / 符号象形）。
 ///
 /// LCD 子像素光栅化路径（[`rasterize_text_subpixel`]）以每像素 3 字节灰度覆盖度存储，
@@ -930,6 +955,7 @@ impl TinySkiaRender {
             damage: Mutex::new(Vec::new()),
             full_damage: AtomicBool::new(false),
             clear_rgba: self.clear_rgba,
+            subpixel_order: self.subpixel_order,
             output_size: (self.width, h),
             present_rects: Mutex::new(None),
             window_id: self.window_id,
@@ -1236,6 +1262,7 @@ impl TinySkiaRender {
             damage: Mutex::new(Vec::new()),
             full_damage: AtomicBool::new(true),
             clear_rgba: [30, 30, 35, 255],
+            subpixel_order: subpixel_order_from_env(),
             output_size: (width, height),
             present_rects: Mutex::new(None),
             window_id: 0,
@@ -2463,6 +2490,10 @@ impl TinySkiaRender {
         // 把红/绿/蓝子像素覆盖度分别混合到背景对应通道：dst = dst*(255-cov)/255 + text*cov/255。
         if cached.subpixel {
             let [tr, tg, tb] = cached.text_rgb;
+            // BGR 面板：swash 覆盖度按 [左,中,右]=[R,G,B] 约定产出，须把最左/最右两槽对调
+            // （即数据里 byte0 的 R 覆盖度送去写 B、byte2 的 B 覆盖度送去写 R），文字颜色 tr/tg/tb
+            // 不交换——颜色属于墨水本身，与物理子像素位置无关。均值型彩边抑制对调前后等价。
+            let bgr = self.subpixel_order == SubpixelOrder::Bgr;
             for by in 0..bmp_h {
                 let draw_y = origin_y + by;
                 if draw_y < 0 || (draw_y as u32) >= pixmap_height {
@@ -2486,8 +2517,11 @@ impl TinySkiaRender {
                         }
                     }
                     let src_idx = (src_row_start + bx as usize) * 3;
-                    let (cov_r, cov_g, cov_b) =
-                        (cached.data[src_idx], cached.data[src_idx + 1], cached.data[src_idx + 2]);
+                    let (cov_r, cov_g, cov_b) = if bgr {
+                        (cached.data[src_idx + 2], cached.data[src_idx + 1], cached.data[src_idx])
+                    } else {
+                        (cached.data[src_idx], cached.data[src_idx + 1], cached.data[src_idx + 2])
+                    };
                     if cov_r == 0 && cov_g == 0 && cov_b == 0 {
                         continue;
                     }
