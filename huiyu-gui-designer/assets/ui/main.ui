@@ -57,6 +57,10 @@ Window {
             Menu { label: "视图"
                 MenuItem { label: "设计模式" shortcut: "Ctrl+D" @click: "mode_designer" }
                 MenuSeparator { }
+                # M21·E10 跳到首个诊断（gutter 红点/波浪线由 Code 依 diagnostic_lines 渲染；
+                # 当前无外部编译器/DSL 校验数据源注入，接线属后续集成，无标记时状态栏回显提示）。
+                MenuItem { label: "跳到首个问题" @click: "on_jump_first_error" }
+                MenuSeparator { }
                 MenuItem { label: "返回首页" shortcut: "Ctrl+H" @click: "go_home" }
                 MenuSeparator { }
                 MenuItem { label: "符号查找面板" @click: "on_menu_options" }
@@ -128,9 +132,35 @@ Window {
                 space: 0
                 background-color: {{c_bg}}
 
-                # 面包屑
-                HLayout { width: match_parent height: 28px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: {{c_panel}}
-                    Label { text: {{current_file_path}} font-size: 11.5px color: {{c_text_muted}} width: 0 height: wrap_content weight: 1 multiline: true }
+                # M21·E6 面包屑：可点分段（数据 {{breadcrumb}}，点文件段直接打开 / 目录段回显路径）
+                # + 尾部成员下拉（{{members}}，点成员把光标跳到其首次出现行）。两枚 List 纵向紧凑呈现，
+                # 内联横向铺开属 GUI 排布手感，按 M9 口径交实机确认（纯逻辑分段/提取进 designer 门禁）。
+                HLayout { width: match_parent height: 30px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: {{c_panel}}
+                    List {
+                        id: "breadcrumb_bar"
+                        data: {{breadcrumb}}
+                        width: 0 height: 26px weight: 1
+                        item-height: 26px
+                        @click: "on_breadcrumb_click"
+                        ListItemLayout {
+                            HLayout { width: wrap_content height: 26px space: 2px v-align: center
+                                Label { text: $name font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
+                                Label { text: "›" font-size: 11.5px color: {{c_border}} width: wrap_content height: wrap_content }
+                            }
+                        }
+                    }
+                    List {
+                        id: "member_bar"
+                        data: {{members}}
+                        width: 150px height: 26px
+                        item-height: 26px
+                        @click: "on_member_click"
+                        ListItemLayout {
+                            HLayout { width: wrap_content height: 26px space: 2px v-align: center
+                                Label { text: $name font-size: 11px color: {{c_accent}} width: wrap_content height: wrap_content }
+                            }
+                        }
+                    }
                     Label { text: {{current_code_lang}} font-size: 10.5px color: {{c_text_dim}} width: wrap_content height: wrap_content }
                 }
 
@@ -187,6 +217,8 @@ Window {
                             drop-target: true
                             background-color: {{c_panel}}
                             @input: "on_code_input"
+                            # M21·E8 光标回报事件：光标落点变化（移动/编辑/点击）实时刷新状态栏行列。
+                            @cursorchange: "on_cursor_change"
                         }
                     }
                 }
@@ -333,6 +365,8 @@ Window {
             Label { text: {{status_label}} font-size: 11.5px color: {{c_text_muted}} width: 0 height: wrap_content weight: 1 multiline: true }
             Label { text: "UTF-8" font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
             Label { text: {{current_code_lang}} font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
+            # M21·E8 光标行列（随 Code @cursorchange 实时更新为「行 N · 列 M」，1 基）
+            Label { text: {{status_cursor}} font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
             Label { text: "就绪" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
         }
     }
@@ -426,8 +460,12 @@ Window {
         close-on-click-outside: true
         ContextMenuItem { label: "拆出为独立窗口" }
         ContextMenuSeparator { }
+        ContextMenuItem { label: "固定标签" }
+        ContextMenuItem { label: "取消固定" }
+        ContextMenuSeparator { }
         ContextMenuItem { label: "关闭当前" }
         ContextMenuItem { label: "关闭其他" }
+        ContextMenuItem { label: "关闭右侧" }
         ContextMenuSeparator { }
         ContextMenuItem { label: "关闭所有" }
         @select: "on_tab_menu_select"

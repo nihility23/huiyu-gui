@@ -3263,18 +3263,15 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   **G2 后端矩阵**（`WGPU_BACKEND` 已接通：Vulkan/DX12 全绿，GL 下 Scene3D 因 naga 不支持 depth
   `textureLoad` 整体不可用）→ **G2 关闭**；**G4 实机 200%** rect→物理与 scissor 折算精确无越界；
   剩余仅真机项 = G4 的 Windows 125%/150% 分数缩放（需改系统显示缩放）
-- **M9 · DSL 可视化设计器（P2，进行中）**：`.ui` 所见即所得编辑器——反解与元数据基座、编辑器核心、
-  无损往返与代码生成、工程化接入四大域 14 子项。**无损编辑引擎（凡可无头门禁的部分）已交付并进常驻门禁**：
-  A1 无损 CST（`ui/tree/ast.rs`，ac/*.ui 全集 parse→serialize 字节级 diff-free）、A2 组件 catalog
-  （`core/catalog.rs`，71 组件全量登记 + 5 一致性门禁）、A3 示例模板索引（`ui/tree/index.rs`）、
-  C1 规范化序列化不动点、B4 命令模式 undo/redo（`ui/tree/edit.rs`，撤销到中间态 = 重放该态）、
-  C2 ViewModel 骨架生成（`ui/tree/scaffold.rs`，冲突只提示不覆盖）、**B1 命中反查引擎**
-  （`ui/tree/hitmap.rs`，几何点命中 + widget id ↔ CST 路径索引）；且设计器“设计模式”画布已
-  **改以 A1 无损 CST 为单一权威源**（`designer/src/canvas.rs` + `view/designer.rs`，叠 B4 撤销/重做）；
-  余下 B1 画布鼠标命中接线/B2/B3/B5 画布渲染·属性面板/组件树拖拽/布局直接操纵与 C3/D 工程化接入属交互·视觉项，
-  需 designer 实机走查确认（进展逐项见 Roadmap）。
-  另含 **F 设备调试工作台**先行批次（类 HBuilder 真机调试：新 crate `huiyu-gui-designer`，设备自动发现/
-  配对向导与实时 logcat 已交付，一键打包安装启动/截屏预览/只读预览待推）
+- **M9 · DSL 可视化设计器（P2，代码已全部交付、仅余实机走查）**：`.ui` 所见即所得编辑器——反解与元数据基座、
+  编辑器核心、无损往返与代码生成、工程化接入四大域。**验收范围内代码全部交付并进常驻门禁**（designer 全量 98 测绿）：
+  无损引擎 A1 无损 CST（`ui/tree/ast.rs`，ac/*.ui 字节级 diff-free）/ A2 catalog（`core/catalog.rs`，71 组件 + 5 一致性门禁）/
+  A3 模板索引 / C1 规范化不动点 / B4 命令栈 undo-redo / C2 ViewModel 骨架 / B1 命中反查引擎（`ui/tree/hitmap.rs`）；
+  编辑器主线 **B1 画布（含选中框 + 8 向把手高亮，余项经 M20·S1 装饰型 Overlay 关闭）/ B2 组件树 / B3 属性面板 /
+  B5 布局直操 / C3 实时预览运行模式 / D1 载体 / D2 工程视图 / D3 最小闭环往返无损全部交付**；
+  **F 设备调试工作台**五大能力（F1 设备自动发现 / F2 实时 logcat / F3 一键打包→安装→启动 / F4 截屏预览 /
+  F5 运行期内容视图独立顶层窗）亦已交付（F3/F4 以 AVD 真机取证）。
+  仅剩各 GUI 交互项**用户实机确认**（依里程碑口径）与 F6/E 组「登记不展开」（不计入本期验收）；逐项见 Roadmap
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
   SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
 - **M11 · Tab 组件增强（P1，最急切）**：标签项自定义 DSL 模板、`tab-position` 四方位、
@@ -3325,13 +3322,20 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   **顺延下次**：R1 属性面板类型化（读 catalog 派生）、R2 增量刷新取代全量 rebuild、
   R3 布局容器可视承载（spacer/margin）、R4 设计期/预览期语义澄清，及 B4 复合命令（批量操作
   一次撤销）、跨视图/系统剪贴板、多选批量拖拽、对齐工具条垂直向四钮
-- **M21 · 编辑器界面对标 IntelliJ IDEA（P2，进行中）**：源码文本编辑面 E1–E11，与 M20 互补。
-  P0 速赢三项已交付并进常驻门禁（designer 94 全绿）：**E1 查找/替换条**（`Ctrl+F` 唤起 `FloatLayout` 浮条、
-  匹配/替换计数纯函数）、**E2 文档级撤销/重做**（`current_code_text` undo/redo 环按时间合批、`Ctrl+Z/Y`）、
+- **M21 · 编辑器界面对标 IntelliJ IDEA（P2，E1–E11 已交付待实机走查）**：源码文本编辑面，与 M20 互补。
+  P0 速赢三项已交付并进常驻门禁：**E1 查找/替换条**（`Ctrl+F` 唤起 `FloatLayout` 浮条、
+  匹配/替换计数纯函数）、**E2 文档级撤销/重做**（undo/redo 环按时间合批、`Ctrl+Z/Y`）、
   **E3 命令面板**（`Ctrl+K` 唤起、`filter_commands` 纯函数过滤、`dispatch_command` 复用既有动作回调）。
-  **E4 工具窗停靠化**已交付（`main.ui` 主体改嵌套双 `Splitter`：横向分左栏/编辑区、纵向分编辑器/输出面板，
-  `collapsible` 条带折叠，替掉固定 240px 堆叠），GUI 手感依 M9 口径待实机确认。
-  待做 E5–E11（每标签独立编辑器实例、可导航面包屑、行列/dirty 状态栏、`Code` 能力增强等）
+  **E4 工具窗停靠化**（`main.ui` 主体改嵌套双 `Splitter`，`collapsible` 条带折叠，替掉固定 240px 堆叠）。
+  **E5 每文档独立编辑态**（`DocState` 按路径寻址 `{text,lang,cursor,scroll,undo,redo}`，切标签不丢光标/滚动/撤销栈、
+  `tabs_signature` 短路防重注、整树重建经 `Code::restore_scroll_offset` 保滚动）、**E6 面包屑可导航**（两枚 `List`
+  承载可点分段 + 成员下拉，`breadcrumb_segments`/`code_members` 纯函数）、**E7 配色 DSL 可配 + 括号配对高亮**、
+  **E8 状态栏行列（`@cursorchange`）+ 标签 `●` dirty**、**E9 `CodeLang` 扩 json/c/cpp + 折叠/软换行/smart Home**、
+  **E10 诊断 gutter + 跳首个问题**（`diagnostic_lines`/`first_diagnostic_line`）、**E11 标签 pin/预览/关闭右侧**
+  （`pinned`/`preview` + `preview_reuse_index`）已交付；常驻门禁 designer 105 / core 326 全绿。
+  **如实登记的剩余**：同一 `.ui` 双栏各自编辑态、E11 中键关闭（均需 core 主路径改造）、E10 真实诊断数据源注入；
+  各 GUI 交互项（拖动手感/折叠/预览标签呈现）依 M9 口径待用户实机确认。
+
 - **M22 · 自定义组件双通道（P1，类 QML）**：A 通道 DSL 声明式（A0–A4+A6）与 B 通道 Rust 源码式
   （B0–B3+B5+B6 逐帧自绘钩子）均已闭环进常驻门禁，C1 catalog 第二来源、C3 文档与示例
   （ScoreCard/Gauge/WaterRipple 三活样板实机取证）已交付；B4①③（组件自身 `@click` 回投 + 伪类 `:hover`/`:pressed`

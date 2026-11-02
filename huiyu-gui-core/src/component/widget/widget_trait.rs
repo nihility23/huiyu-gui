@@ -3738,6 +3738,9 @@ impl WidgetRegistry {
                                 if !dnd_take {
                                     code.start_drag_selection(x, y, render);
                                     self.dragging_widget_id = Some(*id);
+                                    // M21·E8：点击定位后回报光标落点，供状态栏实时刷新行列。
+                                    events.push(Event::new(EventType::CursorChange, *id)
+                                        .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
                                 }
                             }
                             self.dirty_widgets.insert(*id);
@@ -7192,6 +7195,9 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                         let value = code.text.clone();
                         events.push(Event::new(EventType::Input, *id).with_value(value));
+                        // M21·E8：字符插入后光标右移，随全文之外再回报落点，供状态栏实时刷新行列。
+                        events.push(Event::new(EventType::CursorChange, *id)
+                            .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
                     }
                 }
                 if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
@@ -7455,6 +7461,10 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*id);
                             let value = code.text.clone();
                             events.push(Event::new(EventType::Input, *id).with_value(value));
+                            // M21·E8：命名按键（方向键/Home/End/退格/回车等）后光标可能位移，
+                            // 随全文之外再回报落点，供状态栏实时刷新行列（纯移动不改文本、不入撤销栈）。
+                            events.push(Event::new(EventType::CursorChange, *id)
+                                .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
                         }
                     }
                 }
@@ -9291,6 +9301,9 @@ impl WidgetRegistry {
             (tree.scroll_offset, 0.0)
         } else if let Some(table) = widget.as_any().downcast_ref::<crate::component::widget::table::Table>() {
             (table.scroll_offset_y, table.scroll_offset_x)
+        } else if let Some(code) = widget.as_any().downcast_ref::<crate::component::widget::code::Code>() {
+            // M21·E5：整树重建（resize/reload）后保住编辑器纵向滚动位置（Code 无横向溢出滚动条语义）。
+            (code.scroll_y, 0.0)
         } else {
             (0.0, 0.0)
         };
@@ -9505,6 +9518,11 @@ impl WidgetRegistry {
         if let Some(table) = widget.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
             table.restore_scroll_offset(offset);
             table.restore_scroll_offset_x(offset_x);
+            return true;
+        }
+        if let Some(code) = widget.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+            // M21·E5：回注纵向滚动（Code 内部按 max_scroll 夹取）。
+            code.restore_scroll_offset(offset);
             return true;
         }
         false
@@ -13076,6 +13094,22 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(c) = get_attr_color(component, "func-color") {
                 code.func_color = c;
+            }
+            // M21·E7：当前行底色与选区底色此前仅 `pub` 字段、DSL 写了被忽略——补齐双路径可读。
+            if let Some(c) = get_attr_color(component, "current-line-color") {
+                code.current_line_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "selection-color") {
+                code.selection_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "gutter-background-color") {
+                code.gutter_bg = c;
+            }
+            if let Some(c) = get_attr_color(component, "gutter-color") {
+                code.gutter_fg = c;
+            }
+            if let Some(b) = get_attr_bool(component, "word-wrap") {
+                code.word_wrap = b;
             }
             tracing::debug!("Created Code lang={:?} size ({}, {})", code.lang, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(code) as Box<dyn Widget>)))

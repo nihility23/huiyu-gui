@@ -553,6 +553,12 @@ example android 已开启）；manifest 补 INTERNET。
   为单一权威源（`DesignCanvas` 叠 B4 `Editor` + B1 `HitMap`），预览走 C1 `to_styled` 注 `preview_slot`、
   增删改走命令栈、新增 `undo_edit`/`redo_edit` 回调；`design.rs` 有损影子（M17·L1）在设计模式视图中被 CST 单一源取代
   （`workbench.rs` 内嵌副本未动）。designer 编译干净 + `canvas.rs` 8 无头测绿。
+- **B1 选中框绘制高亮余项（经 M20·S1 关闭，2026-10-30）**：立项时因「需在重建预览区叠加边框、回归风险高」
+  因回归风险而暂缓的选中框高亮，改由 **M20·S1 的装饰型 Overlay** 路径交付——`view/designer.rs`
+  `sync_selection_decoration` 在 `rebuild_design` 末尾随选中态把选中框 + 8 向把手注册为 `DECO_SOURCE_ID`
+  零面积 Overlay（core `is_decorative_overlay_bounds`：永盖兄弟之上、不吞点击/不截 hover/mousedrag），
+  **不改预览渲染主路径**；几何纯函数 `decoration_geometry`（缩放后矩形→窗口坐标 + 叠覆盖层原点/滚动偏移 + 视口裁剪）
+  与 `handle_hit`（角优先于边）进门禁。至此 M9 编辑器主线代码全部交付，designer 全量 98 测绿。
 - **B4 编辑操作与撤销**：`tree/edit.rs`——命令模式（SetAttr / Insert / Remove / Move）+ undo/redo 栈，
   命令自存快照可逆；6 门禁测（含「撤销到任意中间态 = 重放该态」且每步 parse→serialize 自洽 + to_styled 不动点）全绿。
 - **C1 `.ui` 序列化器**：`ast.rs::to_styled`——不依赖原 trivia 的规范化写回器；

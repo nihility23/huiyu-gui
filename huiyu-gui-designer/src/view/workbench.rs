@@ -321,6 +321,9 @@ pub struct DocState {
     pub path: String,
     /// 整文档文本（内存态权威源：未保存编辑在此留存，切回不被磁盘重读覆盖）
     pub text: String,
+    /// M21·E8 最近一次落盘（或首次打开读入）的基准文本：`text != saved_text` 即该文档「脏」
+    /// （未保存编辑），驱动标签 `●` 前缀。仅 [`doc_resume`] 首次建槽与保存动作改写。
+    pub saved_text: String,
     /// 语言键（rust/ui/toml/plain，与 `CodeLang::key()` 同口径）
     pub lang: String,
     /// 光标行（0 基，与 `Code::cursor_line` 同口径）
@@ -410,6 +413,10 @@ fn doc_resume(
     }
     let text = disk_text();
     doc_stash(states, path, lang, &text, None, None);
+    // 首次建槽：磁盘/样例初文即落盘基准，此刻非脏（后续编辑才转脏）。
+    if let Some(s) = states.iter_mut().find(|s| s.path == path) {
+        s.saved_text = text.clone();
+    }
     DocResume { text, lang: lang.to_string(), cursor: (0, 0), scroll: 0.0, fresh: true }
 }
 
@@ -464,6 +471,108 @@ fn clamp_cursor(text: &str, line: usize, col: usize) -> (usize, usize) {
     let lines: Vec<&str> = text.split('\n').collect();
     let l = line.min(lines.len() - 1);
     (l, col.min(lines[l].chars().count()))
+}
+
+/// M21·E8 该文档是否「脏」（有未保存编辑）：槽存在且内存文本与落盘基准不一致。纯函数，可单测。
+fn doc_is_dirty(states: &[DocState], path: &str) -> bool {
+    states.iter().find(|s| s.path == path).map(|s| s.text != s.saved_text).unwrap_or(false)
+}
+
+/// M21·E8 保存成功后把该文档槽的落盘基准刷新为当前内存文本（转非脏）。纯函数，可单测。
+fn doc_mark_saved(states: &mut Vec<DocState>, path: &str, lang: &str, saved: &str) {
+    let s = doc_slot(states, path, lang);
+    s.saved_text = saved.to_string();
+}
+
+/// M21·E8/E11 标签标题前缀：脏档加未保存圆点 `● `、固定标签加图钉 `📌 `（图钉在外、圆点在内）。
+/// 纯函数，可单测。
+fn tab_display(name: &str, dirty: bool, pinned: bool) -> String {
+    let mut out = String::new();
+    if pinned {
+        out.push_str("📌 ");
+    }
+    if dirty {
+        out.push_str("● ");
+    }
+    out.push_str(name);
+    out
+}
+
+/// M21·E8 解析 `@cursorchange` 事件载荷 `"line:col"`（均 0 基）为 `(行, 列)`；
+/// 无冒号/非数字则返 `None`。纯函数，可单测。
+fn parse_cursor_payload(s: &str) -> Option<(usize, usize)> {
+    let (l, c) = s.split_once(':')?;
+    Some((l.trim().parse::<usize>().ok()?, c.trim().parse::<usize>().ok()?))
+}
+
+/// M21·E11 「关闭右侧」应移除的模型索引（升序）：`anchor` 之后所有**未固定**标签。纯函数，可单测。
+fn indices_to_close_right(len: usize, anchor: usize, pinned: &[bool]) -> Vec<usize> {
+    ((anchor + 1)..len).filter(|&i| !pinned.get(i).copied().unwrap_or(false)).collect()
+}
+
+/// M21·E11 「关闭其他」应移除的模型索引（升序）：除 `anchor` 外所有**未固定**标签。纯函数，可单测。
+fn indices_to_close_others(len: usize, anchor: usize, pinned: &[bool]) -> Vec<usize> {
+    (0..len).filter(|&i| i != anchor && !pinned.get(i).copied().unwrap_or(false)).collect()
+}
+
+/// M21·E11 预览标签复用位：找出可被新预览档**原地替换**的既有预览标签索引——
+/// 即「处于预览态、未固定、且路径不同于待开文件」的首个标签。IDEA 语义：单击树短暂打开的
+/// 预览标签只占一枚，再单击别的文件即复用替换该枚（不堆叠）。无候选返 `None`。纯函数，可单测。
+fn preview_reuse_index(files: &[OpenFileItem], path: &str) -> Option<usize> {
+    files.iter().position(|f| f.preview && !f.pinned && f.path != path)
+}
+
+/// M21·E6 面包屑分段：把（含 Windows 反斜杠的）文档路径拆成可点分段 `(显示名, 累计全路径)` 序列。
+/// 目录段累计路径以原生分隔风格无关（统一 `/`），末段为文件名本身。空路径返空。纯函数，可单测。
+fn breadcrumb_segments(path: &str) -> Vec<(String, String)> {
+    let norm = path.replace('\\', "/");
+    let mut out = Vec::new();
+    let mut acc = String::new();
+    for (i, seg) in norm.split('/').filter(|s| !s.is_empty()).enumerate() {
+        if i > 0 {
+            acc.push('/');
+        }
+        acc.push_str(seg);
+        out.push((seg.to_string(), acc.clone()));
+    }
+    out
+}
+
+/// M21·E6 成员下拉：从源码文本粗提取「成员」名（Rust `fn`/`struct`/`enum`/`trait`/`impl`/`mod` 声明后的
+/// 标识符，及 `.ui` DSL 顶层 `Type {` 的标签）。启发式、够用即可，不追求 AST 完备。纯函数，可单测。
+fn code_members(text: &str) -> Vec<String> {
+    const KW: &[&str] = &["fn", "struct", "enum", "trait", "mod", "type"];
+    let mut out: Vec<String> = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim_start();
+        // 去可见性/修饰前缀，取首个关键字后的标识符。
+        let words: Vec<&str> = line.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+        if let Some(pos) = words.iter().position(|w| KW.contains(w)) {
+            if let Some(name) = words.get(pos + 1) {
+                if name.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false) && !out.iter().any(|s| s.as_str() == *name) {
+                    out.push(name.to_string());
+                }
+                continue;
+            }
+        }
+        // `.ui` DSL：形如 `Button {` 的顶层标签。
+        if let Some(idx) = line.find('{') {
+            let head = line[..idx].trim_end();
+            let mut it = head.split_whitespace();
+            if let (Some(w), None) = (it.next(), it.next()) {
+                if w.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) && !out.iter().any(|s| s.as_str() == w) {
+                    out.push(w.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// M21·E10 跳转首个诊断：给定错误/警告行号集合（0 基），返回最小者（即首处问题）；空集返 `None`。
+/// 纯函数，可单测。
+fn first_diagnostic_line(lines: &[usize]) -> Option<usize> {
+    lines.iter().copied().min()
 }
 
 /// 编辑器标签集合签名：已打开路径序 + 分屏存档 `(路径, 缘)` 序。
@@ -707,12 +816,20 @@ pub struct WorkbenchView {
     pub output_text: String,
     /// 状态栏当前模式标签
     pub status_mode: String,
+    /// M21·E8 状态栏光标行列（`{{status_cursor}}`，随 Code `@cursorchange` 实时更新为「行 N · 列 M」1 基）
+    pub status_cursor: String,
     /// 编辑器页当前文档文本（`{{current_code_text}}` 绑定到 Code.text；初始为内置 Rust 样例）
     pub current_code_text: String,
     /// 编辑器页当前文档语言（`{{current_code_lang}}` 绑定到 Code.language：rust/ui/toml/plain）
     pub current_code_lang: String,
     /// 当前打开文档路径（空 = 仅内置样例未打开真实文件；状态栏/标题回显用）
     pub current_file_path: String,
+    /// M21·E6 面包屑可点分段（`{{breadcrumb}}`，绑定编辑器顶部横向 List；`#[key] id` = 累计全路径，
+    /// `name` = 段显示名）。随 open_file 刷新；样例文档（空路径）为空。
+    pub breadcrumb: Vec<ProjectNode>,
+    /// M21·E6 成员下拉（`{{members}}`，绑定面包屑尾端 Select；数据 = 当前文档提取的成员名，
+    /// `#[key] id` = 成员名，选中跳转其首次出现行）。随活动文档文本刷新。
+    pub members: Vec<ProjectNode>,
     /// 项目树数据（`{{project_tree}}` 绑定到侧栏 Tree.data；Phase 3 打开工程后填充）
     pub project_tree: Vec<ProjectNode>,
     /// 已打开编辑器列表（`{{open_files}}` 绑定到编辑器页 Tab 条 List.data）
@@ -776,6 +893,11 @@ pub struct WorkbenchView {
     /// `usize::MAX` = 未命中任何标签）。分屏态下为**主栏条带索引**，经
     /// [`main_strip_model_indices`](Self::main_strip_model_indices) 折算回模型索引后消费。
     pub context_tab_index: usize,
+
+    /// M21·E11 预览标签置位：`click_tree_item` 单击（非双击）文件时置 `true`，`open_file` 消费后
+    /// 复位。为 `true` 时该次打开以预览态入条（复用既有预览标签、不堆叠）；其余打开入口
+    /// （命令面板 / 面包屑 / 引用跳转 / 关标签切换等）恒 `false` → 永久标签（零回归）。
+    pub pending_preview: bool,
 
     /// M15·C2 编辑器分屏副栏存档：(模型路径, 当时生效的分屏缘)。`sync_editor_tabs` 每次全量
     /// 重注页后按其重放 `move_tab_to_split`（切标签 / 整树重建不丢分屏形态）；副栏 × 合回
@@ -1111,6 +1233,37 @@ impl WorkbenchView {
         });
     }
 
+    /// M21·E6 据当前文档路径与文本刷新面包屑分段与成员下拉（非破坏性，只写投影字段）。
+    fn refresh_breadcrumb(&mut self) {
+        self.breadcrumb = breadcrumb_segments(&self.current_file_path)
+            .into_iter()
+            .map(|(name, full)| ProjectNode { id: full, name, ..Default::default() })
+            .collect();
+        self.members = code_members(&self.current_code_text)
+            .into_iter()
+            .map(|name| ProjectNode { id: name.clone(), name, ..Default::default() })
+            .collect();
+    }
+
+    /// M21·E6 把光标/滚动定位到 `needle` 首次出现的行（成员跳转 / 跳首个问题共用）。
+    /// 无头（页未渲染）时 `with_widget_by_id` 安全空转。
+    fn reveal_first_occurrence(&mut self, needle: &str) {
+        if needle.is_empty() {
+            return;
+        }
+        let text = self.current_code_text.clone();
+        let Some(l) = text.lines().position(|ln| ln.contains(needle)) else { return };
+        let byte = text.lines().nth(l).and_then(|s| s.find(needle)).unwrap_or(0);
+        let col = text.lines().nth(l).map(|s| s[..byte].chars().count()).unwrap_or(0);
+        self.status_cursor = format!("行 {} · 列 {}", l + 1, col + 1);
+        global_api::with_widget_by_id::<Code, _>("editor_code", move |code| {
+            code.cursor_line = l;
+            code.cursor_col = col;
+            code.current_line = l;
+            code.reveal_cursor();
+        });
+    }
+
     /// 打开一个文件到编辑器：取该文档编辑态（有槽用内存态、首次才读盘）→ 设语言 → 追加到已打开列表
     /// → 切到编辑器模式 → 同步标签条 → 把槽内光标/滚动回灌 live `Code`。
     fn open_file(&mut self, path: &str) {
@@ -1130,7 +1283,32 @@ impl WorkbenchView {
         self.current_code_text = resume.text;
         self.current_code_lang = resume.lang;
         self.current_file_path = path.to_string();
-        if !self.open_files.iter().any(|f| f.path == path) {
+        // M21·E6：据新文档路径/文本刷新面包屑分段与成员下拉。
+        self.refresh_breadcrumb();
+        // M21·E8：换档后光标复位到该档槽位置（1 基显示）。
+        {
+            let (l, c) = {
+                let s = self.doc_states.iter().find(|s| s.path == path);
+                (s.map(|s| s.cursor_line).unwrap_or(0), s.map(|s| s.cursor_col).unwrap_or(0))
+            };
+            self.status_cursor = format!("行 {} · 列 {}", l + 1, c + 1);
+        }
+        // M21·E11 入条：预览态（单击）复用既有预览标签原地替换、不堆叠；永久态（非单击）
+        // 若命中已存在的预览标签则提升为永久，否则追加。`pending_preview` 消费即复位。
+        let as_preview = std::mem::take(&mut self.pending_preview);
+        if as_preview {
+            if let Some(i) = preview_reuse_index(&self.open_files, path) {
+                let old = self.open_files[i].path.clone();
+                if old != path {
+                    self.doc_states.retain(|s| s.path != old);
+                }
+                self.open_files[i] = OpenFileItem { preview: true, ..OpenFileItem::new(&name, path) };
+            } else if !self.open_files.iter().any(|f| f.path == path) {
+                self.open_files.push(OpenFileItem { preview: true, ..OpenFileItem::new(&name, path) });
+            }
+        } else if let Some(f) = self.open_files.iter_mut().find(|f| f.path == path) {
+            f.preview = false; // 预览标签被再次「正式打开」→ 提升为永久
+        } else if !self.open_files.iter().any(|f| f.path == path) {
             self.open_files.push(OpenFileItem::new(&name, path));
         }
         // 换文档复位查找定位（命中下标属旧文档，不复位会指向错处/越界）。
@@ -1169,7 +1347,13 @@ impl WorkbenchView {
     /// 页内 `Code` 实例，使切标签连带丢掉该页的原生文本/光标/滚动（重注后由 [`apply_live_doc`](Self::apply_live_doc)
     /// 依槽态重建，故重注仍安全，但能免则免）。
     fn sync_editor_tabs(&mut self) {
-        let sig = tabs_signature(&self.open_files, &self.split_opens);
+        // M21·E8/E11：标签集合签名在「路径 + 分屏」之外再叠加**脏态与固定态**——脏/固定跃变
+        // 需重注以刷新标题 `●`/`📌` 前缀（普通连续输入只改文本、不改脏态，故仍短路，不扰光标）。
+        let mut sig = tabs_signature(&self.open_files, &self.split_opens);
+        for f in &self.open_files {
+            sig.push_str(if doc_is_dirty(&self.doc_states, &f.path) { "*" } else { "-" });
+            sig.push_str(if f.pinned { "P" } else { "-" });
+        }
         let sel = self
             .open_files
             .iter()
@@ -1192,29 +1376,52 @@ impl WorkbenchView {
             return;
         }
         self.editor_tabs_sig = sig;
+        // 显示标题（含 `●`/`📌` 前缀）：注入的 pages 标题与分屏重放/选中反查须同口径，
+        // 故在闭包外据 open_files 预计算**归属 path → 显示标题**的映射（避免闭包捕获 `&self`）。
+        let display_title = |name: &str, path: &str, pinned: bool| -> String {
+            tab_display(name, doc_is_dirty(&self.doc_states, path), pinned)
+        };
         let pages: Vec<TabDynamicPage> = self
             .open_files
             .iter()
             .map(|f| TabDynamicPage {
-                title: f.name.clone(),
+                title: display_title(&f.name, &f.path, f.pinned),
                 type_key: "code".to_string(),
                 vars: Default::default(),
             })
             .collect();
-        let splits = self.split_opens.clone();
+        // 预计算分屏存档的显示标题（按 path 反查 open_files 项），供重放反查主栏索引。
+        let split_titles: Vec<(String, _)> = self
+            .split_opens
+            .iter()
+            .map(|so| {
+                let title = self
+                    .open_files
+                    .iter()
+                    .find(|f| f.path == so.path)
+                    .map(|f| display_title(&f.name, &f.path, f.pinned))
+                    .unwrap_or_else(|| project::file_name_of(&so.path));
+                (title, so.zone)
+            })
+            .collect();
         let cur_title = if self.current_file_path.is_empty() {
             None
         } else {
-            Some(project::file_name_of(&self.current_file_path))
+            Some(
+                self.open_files
+                    .iter()
+                    .find(|f| f.path == self.current_file_path)
+                    .map(|f| display_title(&f.name, &f.path, f.pinned))
+                    .unwrap_or_else(|| project::file_name_of(&self.current_file_path)),
+            )
         };
         global_api::with_tab_by_id("editor_tabs", move |tab| {
             tab.set_pages_from_data(pages.clone());
             // M15·C2 分屏重放：全量重注后按存档 (路径, 缘) 的标题反查主栏索引并入副栏，
             // 使切标签 / 双击树 / 整树重建都不丢分屏形态（门禁：page_index_of_title_supports_split_replay）。
-            for so in &splits {
-                let title = project::file_name_of(&so.path);
-                if let Some(i) = tab.page_index_of_title(&title) {
-                    tab.move_tab_to_split(i, so.zone);
+            for (title, zone) in &split_titles {
+                if let Some(i) = tab.page_index_of_title(title) {
+                    tab.move_tab_to_split(i, *zone);
                 }
             }
             // 选中当前文档：分屏移出会使全量序 sel 错位，改按标题在重放后的主栏反查；
@@ -1271,6 +1478,45 @@ impl WorkbenchView {
         } else {
             self.status_label = format!("已关闭 {}", project::file_name_of(&closed_path));
         }
+    }
+
+    /// M21·E11 「关闭右侧」/「关闭其他」批量关闭：给定待关的**模型索引**集合，按降序逐一从
+    /// `open_files` 移除并同步剪除其分屏存档与文档槽，最后同步标签条；若当前文档在其中则切相邻或清空。
+    fn close_by_model_indices(&mut self, model_indices: &[usize]) {
+        if model_indices.is_empty() {
+            self.status_label = "没有可关闭的标签".to_string();
+            return;
+        }
+        // 收集被关路径（供剪除分屏/槽/判定当前档是否被波及），去重降序删除。
+        let mut paths: Vec<String> = Vec::new();
+        let mut idxs: Vec<usize> = model_indices.to_vec();
+        idxs.sort_unstable();
+        idxs.dedup();
+        for i in idxs.iter().rev() {
+            if *i < self.open_files.len() {
+                paths.push(self.open_files[*i].path.clone());
+                self.open_files.remove(*i);
+            }
+        }
+        for p in &paths {
+            self.split_opens.retain(|s| s.path != *p);
+            self.doc_states.retain(|s| s.path != *p);
+        }
+        self.sync_editor_tabs();
+        // 当前文档被关：切到末位或清空。
+        if paths.iter().any(|p| p.as_str() == self.current_file_path.as_str()) {
+            if let Some(next) = self.open_files.last() {
+                let p = next.path.clone();
+                self.open_file(&p);
+            } else {
+                self.current_file_path = String::new();
+                self.sync_active_text(String::new());
+                self.current_code_lang = "plain".to_string();
+                self.status_cursor = "行 1 · 列 1".to_string();
+                self.refresh_breadcrumb();
+            }
+        }
+        self.status_label = format!("已关闭 {} 个标签", paths.len());
     }
 
     /// M15·B1：把指定文档从编辑器标签条**拆出**为一个独立顶层窗口。
@@ -1703,11 +1949,15 @@ impl WorkbenchView {
         self.current_code_text = CODE_SAMPLE_RUST.to_string();
         self.current_code_lang = "rust".to_string();
         self.current_file_path = String::new();
+        // M21·E8 状态栏光标初值（首帧 1 基）。
+        self.status_cursor = "行 1 · 列 1".to_string();
         // M21·E5：样例文档也自成一份槽（键为空串）——首帧即建，使其键入的撤销历史有归属、
         // 不与真实文件的槽串栈（否则开第一个文件时会把样例前态当成该档的历史）。
         self.doc_states.clear();
         self.editor_tabs_sig.clear();
         self.sync_active_text(self.current_code_text.clone());
+        // M21·E6：样例文档也播种成员下拉（路径空 → 面包屑空）。
+        self.refresh_breadcrumb();
         // M21·E6：样例文档自成一份虚拟标签（路径空串 = welcome.rs）——编辑区首帧即有
         // 标签条 + Code 内容，不再是空白编辑器；打开首个真实文件后它留在标签条左侧，
         // 用户主动关掉全部标签后保持空白（那是明确意图，不自动回种）。
@@ -2128,8 +2378,12 @@ impl WorkbenchView {
         }
         let path = self.current_file_path.clone();
         let text = self.current_code_text.clone();
-        match std::fs::write(&path, text) {
+        match std::fs::write(&path, text.clone()) {
             Ok(_) => {
+                // M21·E8：落盘基准刷新为该档当前内存文本 → 转非脏 → 标签 `●` 前缀消失。
+                let lang = self.current_code_lang.clone();
+                doc_mark_saved(&mut self.doc_states, &path, &lang, &text);
+                self.sync_editor_tabs();
                 self.status_label = format!("已保存 {}", path);
                 self.push_output(&format!("已保存到 {}", path));
                 global_api::notification("保存", &format!("已保存 {}", project::file_name_of(&path)), MessageType::Success, 2000);
@@ -2298,6 +2552,9 @@ impl WorkbenchView {
             self.status_label = format!("目录：{}（展开/折叠）", project::file_name_of(&path));
             return;
         }
+        // M21·E11 预览标签：单击（非双击）文件 → 以预览态打开（复用唯一预览槽、不堆叠）；
+        // 双击 → 永久态（`open_file` 命中既有预览档则提升为永久）。`pending_preview` 由 open_file 消费即复位。
+        self.pending_preview = !doubled;
         self.open_file(&path);
         if doubled && path.to_lowercase().ends_with(".ui") {
             self.enter_designer_with(&path);
@@ -2495,6 +2752,37 @@ impl WorkbenchView {
                 }
                 self.close_tab_at(idx);
             }
+            "关闭右侧" => {
+                let Some(mi) = self.main_strip_model_indices().get(idx).copied() else {
+                    self.status_label = "目标标签已失效".to_string();
+                    return;
+                };
+                let pinned: Vec<bool> = self.open_files.iter().map(|f| f.pinned).collect();
+                let to_close = indices_to_close_right(self.open_files.len(), mi, &pinned);
+                self.close_by_model_indices(&to_close);
+            }
+            "固定标签" => {
+                let Some(mi) = self.main_strip_model_indices().get(idx).copied() else {
+                    self.status_label = "目标标签已失效".to_string();
+                    return;
+                };
+                if let Some(f) = self.open_files.get_mut(mi) {
+                    f.pinned = true;
+                }
+                self.sync_editor_tabs();
+                self.status_label = "已固定标签".to_string();
+            }
+            "取消固定" => {
+                let Some(mi) = self.main_strip_model_indices().get(idx).copied() else {
+                    self.status_label = "目标标签已失效".to_string();
+                    return;
+                };
+                if let Some(f) = self.open_files.get_mut(mi) {
+                    f.pinned = false;
+                }
+                self.sync_editor_tabs();
+                self.status_label = "已取消固定标签".to_string();
+            }
             _ => {}
         }
         self.context_tab_index = usize::MAX;
@@ -2512,13 +2800,79 @@ impl WorkbenchView {
         let new_text = event.text();
         let now = Self::now_millis();
         let (path, lang) = self.active_doc_key();
-        // 编辑前态先按时间合批记入该文档的撤销环，再推进其文本（同档连续快输入并成一组）。
-        let synced = doc_apply_input(&mut self.doc_states, &path, &lang, now, &new_text);
-        self.current_code_text = synced;
+        // M21·E8：纯光标移动（方向键/Home/End 等）也会随 `handle_key` 返 true 触发 @input，
+        // 但携全文未变——此时**不记撤销**（否则空快照污染该档撤销环），仅顺手 stash 光标。
+        let unchanged = self.doc_states.iter().find(|s| s.path == path).map(|s| s.text == new_text).unwrap_or(false);
+        if !unchanged {
+            let synced = doc_apply_input(&mut self.doc_states, &path, &lang, now, &new_text);
+            self.current_code_text = synced;
+            // M21·E6：文本变化后重取成员下拉（面包屑路径分段不受文本影响，无需重算）。
+            self.members = code_members(&self.current_code_text)
+                .into_iter()
+                .map(|name| ProjectNode { id: name.clone(), name, ..Default::default() })
+                .collect();
+        }
         self.stash_live_cursor();
         // `.ui` 双向联动：编辑器为权威源，输入即时重建大纲 / 属性表单。
         if self.is_ui_doc() {
             self.refresh_outline();
+        }
+    }
+
+    /// M21·E8 Code `@cursorchange`：光标落点变化（移动/编辑/点击定位）实时刷新状态栏行列。
+    /// 载荷 `"line:col"`（0 基）→ 显示「行 N · 列 M」（1 基）。与 `@input` 解耦，不入撤销栈。
+    #[callback]
+    async fn on_cursor_change(&mut self, event: &Event) {
+        let payload = event.text();
+        if let Some((l, c)) = parse_cursor_payload(&payload) {
+            self.status_cursor = format!("行 {} · 列 {}", l + 1, c + 1);
+        }
+    }
+
+    /// M21·E6 面包屑分段点击：`key` 为该段的累计全路径（`ProjectNode::id`）。
+    /// 命中的是**已存在的文件**（末段/同级文件）→ 直接打开；目录段 → 回显其路径供后续同级切换
+    /// （同级弹列依赖文件系统浏览，属 GUI 交互，交实机确认，此处先以状态栏回显兜底）。
+    #[callback]
+    async fn on_breadcrumb_click(&mut self, key: Value, _item_value: value::ItemValue<ProjectNode>) {
+        let path = key.as_str().unwrap_or("").to_string();
+        if path.is_empty() {
+            return;
+        }
+        if std::path::Path::new(&path).is_file() {
+            self.open_file(&path);
+        } else {
+            self.status_label = format!("面包屑目录：{}（点同级文件可切换）", path);
+        }
+    }
+
+    /// M21·E6 成员下拉点击：`key` 为成员名（`ProjectNode::id`），把光标/滚动定位到其首次出现行。
+    #[callback]
+    async fn on_member_click(&mut self, key: Value, _item_value: value::ItemValue<ProjectNode>) {
+        let name = key.as_str().unwrap_or("").to_string();
+        self.reveal_first_occurrence(&name);
+        self.status_label = format!("已跳转到成员：{name}");
+    }
+
+    /// M21·E10 跳到首个诊断：读 live `Code` 的 `diagnostic_lines`，取最小行（首处问题）后定位光标。
+    /// 当前无外部真实诊断数据源注入（编译器/DSL 校验接线属后续集成），无标记时回显提示。
+    #[callback]
+    async fn on_jump_first_error(&mut self) {
+        let mut diag: Vec<usize> = Vec::new();
+        global_api::with_widget_by_id::<Code, _>("editor_code", |code| {
+            diag = code.diagnostic_lines.iter().copied().collect();
+        });
+        match first_diagnostic_line(&diag) {
+            Some(line) => {
+                self.status_cursor = format!("行 {} · 列 1", line + 1);
+                global_api::with_widget_by_id::<Code, _>("editor_code", move |code| {
+                    code.cursor_line = line;
+                    code.cursor_col = 0;
+                    code.current_line = line;
+                    code.reveal_cursor();
+                });
+                self.status_label = format!("已跳到首个问题行：{}", line + 1);
+            }
+            None => self.status_label = "当前文档无诊断标记".to_string(),
         }
     }
 
@@ -3149,5 +3503,120 @@ mod tests {
         assert_ne!(light.c_bg, dark.c_bg, "切主题背景必须换发");
         assert_ne!(light.c_text, dark.c_text, "切主题文字必须换发");
         assert_ne!(light.c_panel, dark.c_panel, "面板色应随主题派生而变");
+    }
+
+    /// M21·E8 门禁：脏态判定（内存文本 vs 落盘基准）与保存转非脏；标签标题 `●`/`📌` 前缀次序。
+    #[test]
+    fn e8_dirty_state_and_tab_display_prefix() {
+        let mut states: Vec<DocState> = Vec::new();
+        // 首次建槽：磁盘初文即落盘基准 → 非脏。
+        doc_resume(&mut states, "a.rs", "rust", || "A0".to_string());
+        assert!(!doc_is_dirty(&states, "a.rs"), "刚读盘未编辑应非脏");
+        // 编辑 → 转脏。
+        doc_apply_input(&mut states, "a.rs", "rust", 1000, "A0x");
+        assert!(doc_is_dirty(&states, "a.rs"), "编辑后应转脏");
+        // 保存：以当前内存文本为基准 → 转非脏。
+        doc_mark_saved(&mut states, "a.rs", "rust", "A0x");
+        assert!(!doc_is_dirty(&states, "a.rs"), "保存后应非脏");
+        // 未知路径恒非脏（无槽）。
+        assert!(!doc_is_dirty(&states, "nope.rs"), "无槽路径不判脏");
+        // 标题前缀：脏 `● `、固定 `📌 `，图钉在外圆点在内。
+        assert_eq!(tab_display("a.rs", false, false), "a.rs");
+        assert_eq!(tab_display("a.rs", true, false), "● a.rs");
+        assert_eq!(tab_display("a.rs", false, true), "📌 a.rs");
+        assert_eq!(tab_display("a.rs", true, true), "📌 ● a.rs");
+    }
+
+    /// M21·E8 门禁：`@cursorchange` 载荷 `"line:col"`（0 基）解析；无冒号/非数字返 None。
+    #[test]
+    fn e8_parse_cursor_payload() {
+        assert_eq!(parse_cursor_payload("0:0"), Some((0, 0)));
+        assert_eq!(parse_cursor_payload("12:7"), Some((12, 7)));
+        assert_eq!(parse_cursor_payload(" 3 : 4 "), Some((3, 4)));
+        assert_eq!(parse_cursor_payload("no_colon"), None);
+        assert_eq!(parse_cursor_payload("a:1"), None);
+        assert_eq!(parse_cursor_payload("1:b"), None);
+    }
+
+    /// M21·E11 门禁：「关闭右侧 / 关闭其他」索引计算跳过固定标签、升序、锚点自身不入选。
+    #[test]
+    fn e11_close_right_and_others_skip_pinned() {
+        // 5 个标签，索引 2 固定。
+        let pinned = [false, false, true, false, false];
+        // 以 0 为锚关右侧：1..5 中跳过固定的 2 → [1,3,4]。
+        assert_eq!(indices_to_close_right(5, 0, &pinned), vec![1, 3, 4]);
+        // 以 3 为锚关右侧：仅 4。
+        assert_eq!(indices_to_close_right(5, 3, &pinned), vec![4]);
+        // 末位为锚关右侧：空。
+        assert!(indices_to_close_right(5, 4, &pinned).is_empty());
+        // 以 0 为锚关其他：除 0 外未固定的 1,3,4（跳过固定的 2）。
+        assert_eq!(indices_to_close_others(5, 0, &pinned), vec![1, 3, 4]);
+        // 无固定时关其他含全部非锚。
+        let none = [false; 3];
+        assert_eq!(indices_to_close_others(3, 1, &none), vec![0, 2]);
+    }
+
+    /// M21·E6 门禁：面包屑分段——反斜杠归一、末段为文件名、累计全路径逐段拼接、空路径返空。
+    #[test]
+    fn e6_breadcrumb_segments() {
+        let segs = breadcrumb_segments("C:\\proj\\src\\main.rs");
+        assert_eq!(segs.len(), 4);
+        assert_eq!(segs[0], ("C:".to_string(), "C:".to_string()));
+        assert_eq!(segs[1], ("proj".to_string(), "C:/proj".to_string()));
+        assert_eq!(segs[3], ("main.rs".to_string(), "C:/proj/src/main.rs".to_string()));
+        assert!(breadcrumb_segments("").is_empty());
+        assert!(breadcrumb_segments("///").is_empty());
+    }
+
+    /// M21·E6 门禁：成员提取——Rust 关键字后标识符去重、`.ui` 顶层大写标签命中。
+    #[test]
+    fn e6_code_members_extraction() {
+        let rs = "pub fn run() {}\nstruct Foo { }\n    fn helper() {}\nfn run() {}";
+        let m = code_members(rs);
+        assert!(m.contains(&"run".to_string()), "fn run 应命中：{m:?}");
+        assert!(m.contains(&"Foo".to_string()), "struct Foo 应命中：{m:?}");
+        assert!(m.contains(&"helper".to_string()), "缩进 fn helper 应命中：{m:?}");
+        assert_eq!(m.iter().filter(|x| *x == "run").count(), 1, "重复名应去重");
+        // `.ui` DSL：顶层 `Button {` 命中、小写属性行不命中。
+        let ui = "Window {\n  Button { text: \"hi\" }\n}\n";
+        let mu = code_members(ui);
+        assert!(mu.contains(&"Window".to_string()), "Window 标签应命中：{mu:?}");
+        assert!(mu.contains(&"Button".to_string()), "Button 标签应命中：{mu:?}");
+    }
+
+    /// M21·E10 门禁：跳首个诊断取最小行号；空集返 None。
+    #[test]
+    fn e10_first_diagnostic_line() {
+        assert_eq!(first_diagnostic_line(&[7, 2, 5]), Some(2));
+        assert_eq!(first_diagnostic_line(&[0]), Some(0));
+        assert_eq!(first_diagnostic_line(&[]), None);
+    }
+
+    /// M21·E11 门禁：预览标签复用只命中「处于预览态、未固定、且路径不同于待开文件」的首个标签；
+    /// 路径相同（重复单击同一文件）返 None（走原地高亮而非替换）。
+    #[test]
+    fn e11_preview_tab_reuse_single_slot() {
+        let mk = |name: &str, path: &str, preview: bool, pinned: bool| OpenFileItem {
+            value: name.to_string(),
+            name: name.to_string(),
+            path: path.to_string(),
+            tag: String::new(),
+            time: String::new(),
+            pinned,
+            preview,
+        };
+        // 一枚永久 + 一枚预览（b.rs）+ 一枚固定的预览态标签（c.rs）。
+        let files = vec![
+            mk("a.rs", "/p/a.rs", false, false),
+            mk("b.rs", "/p/b.rs", true, false),
+            mk("c.rs", "/p/c.rs", true, true),
+        ];
+        // 打开新文件 d.rs：应复用未固定的预览标签 b.rs（索引 1），跳过固定的 c.rs。
+        assert_eq!(preview_reuse_index(&files, "/p/d.rs"), Some(1));
+        // 再次单击已处于预览标签的 b.rs 本身：路径相同 → 不复用（None）。
+        assert_eq!(preview_reuse_index(&files, "/p/b.rs"), None);
+        // 无预览标签时返 None。
+        let perm = vec![mk("a.rs", "/p/a.rs", false, false)];
+        assert_eq!(preview_reuse_index(&perm, "/p/d.rs"), None);
     }
 }

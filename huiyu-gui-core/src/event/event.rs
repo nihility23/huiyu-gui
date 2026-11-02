@@ -142,6 +142,10 @@ pub enum EventType {
     SizeChange,
     /// 输入事件
     Input,
+    /// M21·E8 光标位置回报事件（`@cursorchange`，value = `"line:col"`，均 0 基）。
+    /// Code 在光标移动/编辑后随文本之外单独回报光标落点，供宿主状态栏实时刷新行列，
+    /// 与 `@input`（携全文、驱动文本回写/撤销）解耦——纯移动不改文本、不入撤销栈。
+    CursorChange,
     /// 清除事件
     Clear,
     /// 选择事件
@@ -225,6 +229,7 @@ impl EventType {
             "change" => Some(EventType::Change),
             "sizechange" => Some(EventType::SizeChange),
             "input" => Some(EventType::Input),
+            "cursorchange" => Some(EventType::CursorChange),
             "clear" => Some(EventType::Clear),
             "select" => Some(EventType::Select),
             "triggered" => Some(EventType::Triggered),
