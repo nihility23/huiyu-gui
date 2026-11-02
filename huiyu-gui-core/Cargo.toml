@@ -16,6 +16,9 @@ repository = {workspace = true}
 
 [dependencies]
 winit = { workspace = true }
+# 取 HWND 用：Windows 下用 `GetClientRect` 校正 winit `inner_size()` 的跨屏 DPI 滞后，
+# 避免渲染缓冲只有客户区一半、present 被 2× 拉伸导致文字发虚（见 common/win_client.rs）。
+raw-window-handle = { workspace = true }
 softbuffer = { workspace = true }
 once_cell = { workspace = true }
 regex = { workspace = true }
@@ -40,8 +43,11 @@ rusty_aac = { workspace = true, optional = true }
 rusty_h264 = { workspace = true }
 rusty_jpeg = { workspace = true }
 rusty_vp9 = { workspace = true }
-arboard = { workspace = true, optional = true }
-rfd = { workspace = true, optional = true }
+# 注：`arboard`（剪贴板）与 `rfd`（原生文件对话框）已下移至桌面专属
+# `[target.'cfg(any(windows, macos, linux))'.dependencies]`，与 nokhwa/nusb 同款门控——
+# 非桌面 target（Web/Android/iOS）即便开着 sys-clipboard/sys-filedialog 也不会把这两个无后端的
+# crate 拉进依赖图（rfd 在 Android/wasm 无后端、编译即报 `AsyncFilePickerDialogImpl` unsatisfied），
+# feature 在那些 target 上退化为空开关，源码侧 `#[cfg]` 一并对齐为正向桌面条件。
 
 # 注：原 `[target.'cfg(not(target_arch = "wasm32"))'.dependencies] tokio + rt-multi-thread`
 # 叠加块已随 Executor 移入各平台 backend 成员（仅其内部创建多线程 Runtime）。
@@ -61,6 +67,11 @@ nusb = { workspace = true, optional = true }
 # 注：`wgpu`/`pollster` 已上移至 `[dependencies]` 全 target 可选（M8 Web 接入需 wasm 亦解析 `dep:wgpu`）。
 # 3D 数学库（Scene3D 组件轨道相机/实体变换，feature "3d" 门控）。
 glam = { workspace = true, optional = true }
+# 系统剪贴板（arboard，`sys-clipboard` 门控）与原生文件对话框（rfd，`sys-filedialog` 门控）：
+# 二者均仅桌面三端有可用后端（rfd 在 Android/wasm 无后端、进依赖图即编译失败），故与 nokhwa/nusb
+# 同款收进本桌面专属块；非桌面 target 不引入，`platform::clipboard_get/put`、`picker_ops` 走各自降级分支。
+arboard = { workspace = true, optional = true }
+rfd = { workspace = true, optional = true }
 
 # 原生（非 wasm）通用设备后端：
 # - cpal：麦克风输入采集（Microphone 组件，`sys-microphone` 门控）；

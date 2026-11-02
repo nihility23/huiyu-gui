@@ -299,6 +299,7 @@ impl WebApp {
                     scale_factor,
                     render_scale,
                     last_physical_size: (physical_width, physical_height),
+                hwnd: 0,
                     view_id: Some(view_id),
                     needs_full_redraw: true,
                     needs_full_present: false,
@@ -356,6 +357,7 @@ impl WebApp {
                 scale_factor,
                 render_scale,
                 last_physical_size: (physical_width, physical_height),
+                hwnd: 0,
                 render: {
                     let mut r = huiyu_gui_core::window::window::create_render(physical_width, physical_height);
                     r.set_scale_factor(scale_factor);

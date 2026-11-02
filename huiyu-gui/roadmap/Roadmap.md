@@ -450,14 +450,16 @@ _P1 编辑核心体验（对标 IDEA，尽量走 Overlay/外壳改造，不动 `
       「逐页文本回灌 / 按事件源栏位归属文档」的较大改造（每 Tab 页持独立 `DocState` + 逐页绑定解析），超本期。
 - [~] E6 面包屑可导航：静态路径 Label → 可点分段（点目录段弹同级切换打开）+ 尾部成员下拉（当前 `.ui` 组件树/
       当前文件符号，跳行）。验收 = 点分段切文件、点成员跳到对应行
-      **已交付（2026-11-02，待实机确认排布手感）**：静态路径 Label 换为两枚已验证的 `List`（`breadcrumb_bar`
-      `data:{{breadcrumb}}` + `member_bar` `data:{{members}}`）——core `Breadcrumb` 组件经核为 primitive
-      （无 data 绑定 / 不 emit click / `catalog` 虽标 `DATA_BOUND` 但未落实），增强它需触工厂臂 + 绑定分发 +
-      事件系统（违「不盲改渲染主路径」），故改用 `List` 承载。纯函数 `breadcrumb_segments`（反斜杠归一 +
-      累计全路径分段）、`code_members`（Rust 关键字后标识符 + `.ui` 顶层大写标签去重）进 designer 门禁；
-      回调 `on_breadcrumb_click`（`#[key]` 累计路径，是文件即 `open_file`、目录回显）、`on_member_click`
-      （`reveal_first_occurrence` 跳首个出现行）。门禁 `e6_breadcrumb_segments`/`e6_code_members_extraction`。
-      **实机确认项**：分段横排 + 尾部分隔符的内联铺排属 GUI 手感。
+      **已交付（2026-11-02，实机走查后定横排回退方案）**：走查发现「两枚纵向 `List` 塞 30px 行 → 竖排仅显约 1 段」，
+      经核框架**无 data 驱动横向排布容器**（布局子项只能是 DSL 静态声明、无数据注入臂：`HLayout`/`BoxLayout` 在
+      `locate.rs`/`collect_all_widgets` 只按 DSL `children` 铺设、无 `data:` 接收器）→ 采回退方案：面包屑降为**单枚可点横排
+      `Label`**（`{{breadcrumb_text}}`，点它在 全路径/尾三短段折叠 间切换，`on_breadcrumb_click` 无参）、成员改**数据驱动
+      `Select`**（`{{member_options}}` + `#[derive(SelectOption)]` 的 `MemberOption`，`@change`→`on_member_change` 跳首次出现行）
+      ——两者天然横排、随 30px 行高对齐。纯函数 `breadcrumb_segments`/`code_members` 保留；新增 `render_breadcrumb`
+      （折叠留尾 3 加 `… › ` 前缀 / 展开留全 / 空返样例提示）、`member_options_of`（名 → label=value 选项）进 designer 门禁。
+      core `Breadcrumb` 组件经核仍为 primitive（无 data 绑定 / 不 emit click），增强需触工厂臂 + 事件系统（违「不盲改渲染
+      主路径」），故不取。**门禁** `e6_breadcrumb_segments`/`e6_code_members_extraction`/`e6_render_breadcrumb_collapse`/`e6_member_options_mapping`。
+      **剩余（如实登记）**：面包屑分段不再可**逐段点击**打开同级（降为整串折叠切换），同级文件切换仍由项目树承载。
 - [~] E7 当前行/选区/括号可视化补齐：以 Overlay 在 `Code` 上画**括号匹配高亮**与**缩进参考线**；并把
       `current-line-color`/`selection-color` 补进工厂臂 + `set_attr` 双路径（现仅 `pub` 字段不可配）。
       验收 = 光标处配对括号同高亮、选区/当前行色可 DSL 配（色解析进 core 单测）
@@ -476,12 +478,22 @@ _P2 编辑能力内核与增强（较大，需 core 协同）_
       （`text != saved_text`）派生，`tab_display` 加 `●` 前缀（📌 外、● 内），`sync_editor_tabs` 把脏态并入
       `tabs_signature` 触发标题重注；`on_code_input` 的 unchanged 守卫防纯光标移动污染撤销栈。门禁
       `e8_dirty_state_and_tab_display_prefix`/`e8_parse_cursor_payload`；core 光标回报事件测。
+      **实机走查修复（2026-11-02）**：走查发现 `editor_code` 嵌于 Tab 页 `TabTemplate` 内、只走 `TabControl` 的
+      页内转发臂（`handle_key_event`/`handle_char_input`/按下臂），而这些臂原仅冒泡 `@input`/`@select`、**从不发
+      `CursorChange`** → 状态栏行列在设计器里根本不刷新。修复＝tab.rs 三臂各补一条按子件 id `cid` 冒泡的
+      `CursorChange`（携 `line:col`、`cid!=0` 守卫，与 registry 顶层臂同语义，只追加 `pending_events` push、不碰渲染主路径）；
+      同步更新 3 条 M15·C2 页内事件计数门禁测（`inner_code_press_*`/`inner_code_selection_*`/`inner_code_bubbles_input_*`）
+      显式钉死新增 CursorChange。core 全绿。
       **实机确认项**：光标落点变化实时刷新行列的端到端手感。
 - [~] E9 `Code` 组件能力增强：代码折叠（花括号/块）、Word Wrap 开关、更多语言（json/c/cpp/…）、smart Home
       （首个非空白列）。验收 = 折叠可收放、开关换行不破坏等宽坐标反算（`dnd_geom`）、新增语言有 `tokenize` 单测
-      **已交付（2026-11-02，待实机确认折叠/软换行手感）**：`CodeLang` 扩 `Json/CCpp`（`tokenize`/`classify_word`
+      **已交付（2026-11-02，实机走查后补 UI 触发点）**：`CodeLang` 扩 `Json/CCpp`（`tokenize`/`classify_word`
       core 单测覆盖）；smart Home（首个非空白列，再按toggle回原列）core 单测；折叠（花括号块收放）与 Word Wrap
-      开关以纯函数落 core 单测，等宽坐标反算 `dnd_geom` 不破。
+      开关以纯函数落 core 单测，等宽坐标反算 `dnd_geom` 不破。走查发现设计器**无折叠/换行 UI 入口**（内核字段在但
+      无人调）→ 补：core 新增 `Code::toggle_fold_at_cursor`（`foldable_regions` 反查包含光标的最内层锚点切换，
+      无命中返 `false`，core 单测 `toggle_fold_at_cursor_picks_innermost_and_reports_miss`）；视图菜单补「切换自动换行」
+      `toggle_word_wrap`（翻转 `code_word_wrap` → `word-wrap: {{code_word_wrap}}` 声明式绑定重放推达页内 `Code`）与
+      「折叠/展开当前行块」`toggle_fold_current`（`with_widget_by_id::<Code>` 命令式，不碰渲染主路径）。
       **实机确认项**：折叠可收放、开关换行不破坏等宽坐标的渲染联动。
 - [~] E10 诊断回显 gutter：把编译/DSL 校验错误行以 **gutter 图标 + 波浪线**呈现（复用 F 组构建/问题面板数据源），
       支持跳到首个错误。验收 = 错误行现标记、悬浮显示 message

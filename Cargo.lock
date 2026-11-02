@@ -2261,6 +2261,7 @@ dependencies = [
  "once_cell",
  "openh264",
  "qrcode",
+ "raw-window-handle",
  "regex",
  "rfd",
  "rodio",

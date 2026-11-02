@@ -1118,6 +1118,26 @@ impl Code {
         }
     }
 
+    /// M21·E9 折叠/展开光标所在（或最内层包含光标）的花括号块：按 [`foldable_regions`]
+    /// 反查包含 `cursor_line` 的最深锚点后切换其折叠态（[`toggle_fold`] 同一状态模型）。
+    /// 光标不在任何跨行块内返回 `false`（调用方可回显提示）。供宿主 UI 命令式触发。
+    pub fn toggle_fold_at_cursor(&mut self) -> bool {
+        let regions = foldable_regions(&self.owned_lines());
+        // 最内层 = 锚点行最大且仍 ≤ 光标行的包含区间（嵌套时先折叠最里层，IDEA 同口径）。
+        let anchor = regions
+            .iter()
+            .filter(|(a, b)| *a <= self.cursor_line && self.cursor_line <= *b)
+            .map(|(a, _)| *a)
+            .max();
+        match anchor {
+            Some(a) => {
+                self.toggle_fold(a);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// M21·E10 诊断回显：灌入错误/警告行号（0 基），gutter 画标记、行下画波浪线。
     /// 数据源由宿主提供（复用问题面板 / 构建诊断），组件只按行号呈现。
     pub fn set_diagnostics(&mut self, lines: &[usize]) {
@@ -2002,6 +2022,30 @@ mod tests {
         assert!(code.diagnostic_lines.contains(&1));
         assert!(code.diagnostic_lines.contains(&2));
         assert!(!code.diagnostic_lines.contains(&0));
+    }
+
+    #[test]
+    fn toggle_fold_at_cursor_picks_innermost_and_reports_miss() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 300.0);
+        // 外层块 (0,4)，内层块 (1,3)：光标在最内层块内 → 折内层锚点 1。
+        code.text = "fn outer() {\n  if c {\n    a\n  }\n}".to_string();
+        code.cursor_line = 2;
+        assert!(code.toggle_fold_at_cursor());
+        assert!(code.collapsed.contains(&1));
+        assert!(!code.collapsed.contains(&0));
+        // 再按一次 → 展开内层（同锚点切换）。
+        assert!(code.toggle_fold_at_cursor());
+        assert!(!code.collapsed.contains(&1));
+        // 光标移到外层闭括号行：不再被内层块包含 → 命中外层锚点 0。
+        code.cursor_line = 4;
+        assert!(code.toggle_fold_at_cursor());
+        assert!(code.collapsed.contains(&0));
+        // 光标不在任何跨行块内 → 返 false（调用方回显提示）。
+        code.collapsed.clear();
+        code.text = "let x = 1;\nlet y = 2;".to_string();
+        code.cursor_line = 1;
+        assert!(!code.toggle_fold_at_cursor());
+        assert!(code.collapsed.is_empty());
     }
 
     #[test]

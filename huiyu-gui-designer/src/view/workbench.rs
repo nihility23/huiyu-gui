@@ -145,6 +145,38 @@ impl CommandItem {
     }
 }
 
+/// M21·E6 成员下拉选项（`{{member_options}}` 绑定 Select.options）：`#[derive(SelectOption)]`
+/// 经 `#[label]`/`#[value]` 取显示名与回投值（此处同为成员名）；`FieldAccessor` derive 产
+/// `FieldGettable`，满足 `#[view_impl]` 对视图 `Vec<T>` 字段的绑定/回写约束。
+#[derive(Clone, Debug, huiyu_gui::huiyu_gui_macros::FieldAccessor, huiyu_gui::huiyu_gui_macros::SelectOption)]
+pub struct MemberOption {
+    #[label]
+    pub label: String,
+    #[value]
+    pub value: String,
+}
+
+/// M21·E6 面包屑显示文本（横排回退方案，纯函数可单测）：分段以 ` › ` 连接。
+/// `expanded==false` 且段数 > 3 时只留尾 3 段并加 `… › ` 前缀（IDEA 折叠面包屑同口径）。
+/// 空路径（内置样例文档）返固定提示文本。
+fn render_breadcrumb(segments: &[(String, String)], expanded: bool) -> String {
+    if segments.is_empty() {
+        return "welcome.rs（内置样例）".to_string();
+    }
+    let names: Vec<&str> = segments.iter().map(|(n, _)| n.as_str()).collect();
+    let shown = if !expanded && names.len() > 3 {
+        format!("… › {}", names[names.len() - 3..].join(" › "))
+    } else {
+        names.join(" › ")
+    };
+    format!("{shown}（点切换全路径）")
+}
+
+/// M21·E6 成员名 → Select 选项（label=value=成员名）。纯函数，可单测。
+fn member_options_of(names: Vec<String>) -> Vec<MemberOption> {
+    names.into_iter().map(|n| MemberOption { label: n.clone(), value: n }).collect()
+}
+
 /// B3：属性值类型（[`catalog::AttrKind`]）→ 单字符控件标记（供属性面板行前缀，提示录入形态）。
 fn kind_label(kind: catalog::AttrKind) -> &'static str {
     use catalog::AttrKind as K;
@@ -824,12 +856,18 @@ pub struct WorkbenchView {
     pub current_code_lang: String,
     /// 当前打开文档路径（空 = 仅内置样例未打开真实文件；状态栏/标题回显用）
     pub current_file_path: String,
-    /// M21·E6 面包屑可点分段（`{{breadcrumb}}`，绑定编辑器顶部横向 List；`#[key] id` = 累计全路径，
-    /// `name` = 段显示名）。随 open_file 刷新；样例文档（空路径）为空。
-    pub breadcrumb: Vec<ProjectNode>,
-    /// M21·E6 成员下拉（`{{members}}`，绑定面包屑尾端 Select；数据 = 当前文档提取的成员名，
-    /// `#[key] id` = 成员名，选中跳转其首次出现行）。随活动文档文本刷新。
-    pub members: Vec<ProjectNode>,
+    /// M21·E6 面包屑横排文本（`{{breadcrumb_text}}`，绑定编辑器顶栏可点 Label）：
+    /// 当前路径按分隔符分段以 ` › ` 连接；折叠态只留尾 3 短段并加 `… › ` 前缀，点 Label 切换。
+    /// 横排降为文本是因框架无 data 驱动横向排布容器（布局子项仅 DSL 静态声明），走查后定案的回退方案。
+    pub breadcrumb_text: String,
+    /// M21·E6 面包屑折叠位（点 Label 在 全路径/尾三短段 间切换；不绑定，纯内部态）。
+    pub breadcrumb_expanded: bool,
+    /// M21·E6 成员下拉选项（`{{member_options}}`，绑定面包屑尾端 Select；数据 = 当前文档提取的
+    /// 成员名，label=value=成员名，`@change` 跳转其首次出现行）。随活动文档文本刷新。
+    pub member_options: Vec<MemberOption>,
+    /// M21·E9 编辑器软换行开关（`word_wrap: {{code_word_wrap}}` 声明式绑定 Code，视图为权威源；
+    /// 「视图→切换自动换行」翻转本字段即经绑定重放推达当前页 Code 实例，跨标签统一）。
+    pub code_word_wrap: bool,
     /// 项目树数据（`{{project_tree}}` 绑定到侧栏 Tree.data；Phase 3 打开工程后填充）
     pub project_tree: Vec<ProjectNode>,
     /// 已打开编辑器列表（`{{open_files}}` 绑定到编辑器页 Tab 条 List.data）
@@ -1233,16 +1271,10 @@ impl WorkbenchView {
         });
     }
 
-    /// M21·E6 据当前文档路径与文本刷新面包屑分段与成员下拉（非破坏性，只写投影字段）。
+    /// M21·E6 据当前文档路径与文本刷新面包屑横排文本与成员下拉选项（非破坏性，只写投影字段）。
     fn refresh_breadcrumb(&mut self) {
-        self.breadcrumb = breadcrumb_segments(&self.current_file_path)
-            .into_iter()
-            .map(|(name, full)| ProjectNode { id: full, name, ..Default::default() })
-            .collect();
-        self.members = code_members(&self.current_code_text)
-            .into_iter()
-            .map(|name| ProjectNode { id: name.clone(), name, ..Default::default() })
-            .collect();
+        self.breadcrumb_text = render_breadcrumb(&breadcrumb_segments(&self.current_file_path), self.breadcrumb_expanded);
+        self.member_options = member_options_of(code_members(&self.current_code_text));
     }
 
     /// M21·E6 把光标/滚动定位到 `needle` 首次出现的行（成员跳转 / 跳首个问题共用）。
@@ -2807,10 +2839,7 @@ impl WorkbenchView {
             let synced = doc_apply_input(&mut self.doc_states, &path, &lang, now, &new_text);
             self.current_code_text = synced;
             // M21·E6：文本变化后重取成员下拉（面包屑路径分段不受文本影响，无需重算）。
-            self.members = code_members(&self.current_code_text)
-                .into_iter()
-                .map(|name| ProjectNode { id: name.clone(), name, ..Default::default() })
-                .collect();
+            self.member_options = member_options_of(code_members(&self.current_code_text));
         }
         self.stash_live_cursor();
         // `.ui` 双向联动：编辑器为权威源，输入即时重建大纲 / 属性表单。
@@ -2829,28 +2858,40 @@ impl WorkbenchView {
         }
     }
 
-    /// M21·E6 面包屑分段点击：`key` 为该段的累计全路径（`ProjectNode::id`）。
-    /// 命中的是**已存在的文件**（末段/同级文件）→ 直接打开；目录段 → 回显其路径供后续同级切换
-    /// （同级弹列依赖文件系统浏览，属 GUI 交互，交实机确认，此处先以状态栏回显兜底）。
+    /// M21·E6 面包屑横排 Label 点击：在「全路径」与「尾三短段折叠」间切换（IDEA 折叠面包屑同口径）。
+    /// 横排降为单枚可点 Label（框架无 data 驱动横向排布容器），分段/打开交互由项目树承载。
     #[callback]
-    async fn on_breadcrumb_click(&mut self, key: Value, _item_value: value::ItemValue<ProjectNode>) {
-        let path = key.as_str().unwrap_or("").to_string();
-        if path.is_empty() {
-            return;
-        }
-        if std::path::Path::new(&path).is_file() {
-            self.open_file(&path);
-        } else {
-            self.status_label = format!("面包屑目录：{}（点同级文件可切换）", path);
-        }
+    async fn on_breadcrumb_click(&mut self) {
+        self.breadcrumb_expanded = !self.breadcrumb_expanded;
+        self.breadcrumb_text = render_breadcrumb(&breadcrumb_segments(&self.current_file_path), self.breadcrumb_expanded);
     }
 
-    /// M21·E6 成员下拉点击：`key` 为成员名（`ProjectNode::id`），把光标/滚动定位到其首次出现行。
+    /// M21·E6 成员下拉 `@change`：`event.value` = 选中成员名，把光标/滚动定位到其首次出现行。
     #[callback]
-    async fn on_member_click(&mut self, key: Value, _item_value: value::ItemValue<ProjectNode>) {
-        let name = key.as_str().unwrap_or("").to_string();
+    async fn on_member_change(&mut self, event: &Event) {
+        let name = event.text();
         self.reveal_first_occurrence(&name);
         self.status_label = format!("已跳转到成员：{name}");
+    }
+
+    /// M21·E9 切换编辑器软换行：翻转 `code_word_wrap` 字段 → `word_wrap: {{code_word_wrap}}` 声明式
+    /// 绑定经回调后重放推达当前页 `Code`（走绑定路、不碰渲染主路径，跨标签统一）。
+    #[callback]
+    async fn toggle_word_wrap(&mut self) {
+        self.code_word_wrap = !self.code_word_wrap;
+        self.status_label = if self.code_word_wrap { "已开启自动换行".to_string() } else { "已关闭自动换行".to_string() };
+    }
+
+    /// M21·E9 折叠/展开当前行块：经 `with_widget_by_id::<Code>` 命中当前页实例，调
+    /// `toggle_fold_at_cursor`（最内层包含光标的花括号块）。无命中块时状态栏回显提示。
+    /// 命令式改 `Code.collapsed` 属既有编辑态字段（与光标/滚动同级），不改渲染主路径。
+    #[callback]
+    async fn toggle_fold_current(&mut self) {
+        let mut folded = false;
+        global_api::with_widget_by_id::<Code, _>("editor_code", |code| {
+            folded = code.toggle_fold_at_cursor();
+        });
+        self.status_label = if folded { "已切换当前行块折叠态".to_string() } else { "当前行不在可折叠块内".to_string() };
     }
 
     /// M21·E10 跳到首个诊断：读 live `Code` 的 `diagnostic_lines`，取最小行（首处问题）后定位光标。
@@ -3582,6 +3623,39 @@ mod tests {
         let mu = code_members(ui);
         assert!(mu.contains(&"Window".to_string()), "Window 标签应命中：{mu:?}");
         assert!(mu.contains(&"Button".to_string()), "Button 标签应命中：{mu:?}");
+    }
+
+    /// M21·E6 门禁：面包屑横排文本——空路径返样例提示、≤3 段不折、>3 段折叠留尾 3、展开态留全。
+    #[test]
+    fn e6_render_breadcrumb_collapse() {
+        // 空分段（内置样例）→ 固定提示。
+        assert!(render_breadcrumb(&[], false).contains("内置样例"));
+        let s = |n: &str| (n.to_string(), format!("/p/{n}"));
+        // 3 段：未折叠也全展示（不 >3）。
+        let three = vec![s("a"), s("b"), s("main.rs")];
+        let t3 = render_breadcrumb(&three, false);
+        assert!(t3.contains("a › b › main.rs"), "3 段应全展示：{t3}");
+        assert!(!t3.contains('…'), "≤3 段不加省略前缀：{t3}");
+        // 5 段：折叠态只留尾 3（c/d/main.rs）+ `… › ` 前缀，丢弃 a、b。
+        let five = vec![s("a"), s("b"), s("c"), s("d"), s("main.rs")];
+        let f5 = render_breadcrumb(&five, false);
+        assert!(f5.starts_with("… › c › d › main.rs"), "折叠留尾 3：{f5}");
+        assert!(!f5.contains("> a") && !f5.contains("a ›"), "折叠丢弃首段：{f5}");
+        // 展开态：全 5 段、无省略前缀。
+        let e5 = render_breadcrumb(&five, true);
+        assert!(e5.contains("a › b › c › d › main.rs"), "展开留全：{e5}");
+        assert!(!e5.starts_with('…'), "展开不加省略前缀：{e5}");
+    }
+
+    /// M21·E6 门禁：成员名 → Select 选项（label=value=原名、顺序保持、空输入返空）。
+    #[test]
+    fn e6_member_options_mapping() {
+        let opts = member_options_of(vec!["run".to_string(), "Foo".to_string()]);
+        assert_eq!(opts.len(), 2);
+        assert_eq!(opts[0].label, "run");
+        assert_eq!(opts[0].value, "run");
+        assert_eq!(opts[1].label, "Foo");
+        assert!(member_options_of(Vec::new()).is_empty());
     }
 
     /// M21·E10 门禁：跳首个诊断取最小行号；空集返 None。

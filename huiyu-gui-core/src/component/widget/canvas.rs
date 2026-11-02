@@ -20,7 +20,7 @@ use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::transform::Affine;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::font::{Font, FontWeight};
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use std::sync::Arc as StdArc;
@@ -285,6 +285,23 @@ impl Canvas {
         self.mark_paint_origin();
         let text_shape = Text::new(x, y, text)
             .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+        self.shapes.push(Shape::Text(
+            huiyu_gui_graphics::shape::ShapeAttr(text_shape, draw_attr)
+        ));
+        self.dirty = true;
+    }
+
+    /// 绘制加粗文本（增量 API，不影响既有 `draw_text` 调用方）：同 [`Self::draw_text`]，
+    /// 但字体字重为 Bold（字重经 Font 传入光栅化器，由渲染层真正按粗体字形渲染）。
+    /// 用于小字号、低对比背景（如波形网格上的逐搏心率标注）等需要提高笔画覆盖率、
+    /// 增强可读性的场景。
+    pub fn draw_text_bold(&mut self, x: i32, y: i32, text: String, font_size: f32, color: Color) {
+        self.mark_paint_origin();
+        let mut font = Font::new("Microsoft YaHei".to_string(), font_size);
+        font.weight = FontWeight::Bold;
+        let text_shape = Text::new(x, y, text).with_font(font);
         let draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
         self.shapes.push(Shape::Text(

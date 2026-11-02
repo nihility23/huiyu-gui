@@ -2227,6 +2227,11 @@ impl TabControl {
                             self.pending_events.push(crate::event::event::Event::new(
                                 crate::event::event::EventType::Input, *cid)
                                 .with_value(code.text.clone()));
+                            // M21·E8：页内 Code 逐字符输入后光标右移，随全文之外再回报落点冒泡 @cursorchange
+                            //（与 registry 顶层 Code 字符臂同语义——顶层臂只覆盖直接持有的 Code，Tab 桥需自发）。
+                            self.pending_events.push(crate::event::event::Event::new(
+                                crate::event::event::EventType::CursorChange, *cid)
+                                .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
                         }
                         return true;
                     }
@@ -2273,6 +2278,11 @@ impl TabControl {
                                 self.pending_events.push(crate::event::event::Event::new(
                                     crate::event::event::EventType::Input, *cid)
                                     .with_value(code.text.clone()));
+                                // M21·E8：页内 Code 命名按键（方向键/Home/End/退格/回车等）后光标位移，
+                                // 随全文之外再回报落点冒泡 @cursorchange（与 registry 顶层 Code 按键臂同语义）。
+                                self.pending_events.push(crate::event::event::Event::new(
+                                    crate::event::event::EventType::CursorChange, *cid)
+                                    .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
                             }
                             return true;
                         }
@@ -3268,6 +3278,12 @@ impl TabControl {
                             code.begin_scrollbar_drag(adjusted_y);
                         } else {
                             code.start_drag_selection_cached(mx, adjusted_y);
+                            // M21·E8：点击定位后回报光标落点冒泡 @cursorchange（与 registry 顶层 Code 按下臂同语义）。
+                            if *cid != 0 {
+                                self.pending_events.push(crate::event::event::Event::new(
+                                    crate::event::event::EventType::CursorChange, *cid)
+                                    .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
+                            }
                         }
                         return Some(String::new());
                     }
@@ -5605,7 +5621,12 @@ mod split_tests {
         let cw = inject_page_code(&mut tab, 0, 777, "editor_code");
 
         assert!(tab.handle_content_click(100.0, 100.0).is_some(), "应命中页内 Code");
-        assert!(tab.take_pending_events().is_empty(), "按下不应派发任何事件");
+        // M21·E8：页内 Code 按下点击定位 → 以子件 id 冒泡一条 @cursorchange（与 registry 顶层按下臂同语义），
+        // 仍不派 @input/@select。
+        let evs = tab.take_pending_events();
+        assert_eq!(evs.len(), 1, "按下应仅派发一条 @cursorchange，实际 {} 条", evs.len());
+        assert!(matches!(evs[0].event_type, crate::event::event::EventType::CursorChange), "按下应派发 @cursorchange");
+        assert_eq!(evs[0].widget_id, 777, "事件源 id 应为页内子件 id");
         {
             let w = cw.lock().unwrap();
             let c = w.as_any().downcast_ref::<crate::component::widget::code::Code>().unwrap();
@@ -5638,10 +5659,12 @@ mod split_tests {
         }
         assert!(tab.handle_mouse_release(100.0, 100.0));
         let evs = tab.take_pending_events();
-        assert_eq!(evs.len(), 1, "非空选区抬起应上抛一条 @select，实际 {} 条", evs.len());
-        assert!(matches!(evs[0].event_type, crate::event::event::EventType::Select));
-        assert_eq!(evs[0].widget_id, 777, "事件源 id 应为页内子件 id");
-        assert_eq!(evs[0].value.clone().map(|v| v.to_string()), Some("fn".to_string()));
+        // M15·C2 抬起非空选区冒泡 @select + M21·E8 按下点击定位追加 @cursorchange → 共两条。
+        assert_eq!(evs.len(), 2, "抬起应上抛 @select、按下应上抛 @cursorchange，实际 {} 条", evs.len());
+        assert!(evs.iter().any(|e| matches!(e.event_type, crate::event::event::EventType::CursorChange)), "按下应冒泡 @cursorchange");
+        let sel = evs.iter().find(|e| matches!(e.event_type, crate::event::event::EventType::Select)).expect("应有一条 @select");
+        assert_eq!(sel.widget_id, 777, "事件源 id 应为页内子件 id");
+        assert_eq!(sel.value.clone().map(|v| v.to_string()), Some("fn".to_string()));
     }
 
     /// M15·C2：页内 Code 的逐字符 @input 与命名按键 @input 均按子件 id 冒泡（携实时全文）；
@@ -5657,17 +5680,20 @@ mod split_tests {
         assert!(tab.handle_char_input('a'));
         assert!(tab.handle_char_input('b'));
         let evs = tab.take_pending_events();
-        assert_eq!(evs.len(), 2, "两字符应各发一条 @input");
-        assert!(matches!(evs[0].event_type, crate::event::event::EventType::Input));
-        assert_eq!(evs[0].widget_id, 777);
-        assert_eq!(evs[1].value.clone().map(|v| v.to_string()), Some("ab".to_string()));
+        // M15·C2：两字符各冒泡一条 @input；M21·E8：按下 + 每字符再并行冒泡 @cursorchange。
+        let inputs: Vec<_> = evs.iter().filter(|e| matches!(e.event_type, crate::event::event::EventType::Input)).collect();
+        assert_eq!(inputs.len(), 2, "两字符应各发一条 @input");
+        assert_eq!(inputs[0].widget_id, 777);
+        assert_eq!(inputs[1].value.clone().map(|v| v.to_string()), Some("ab".to_string()));
+        assert!(evs.iter().any(|e| matches!(e.event_type, crate::event::event::EventType::CursorChange)), "输入应冒泡 @cursorchange");
 
         // 命名按键（退格）同样按子件 id 冒泡
         assert!(tab.handle_key_event("Backspace", crate::event::KeyMods::default()));
         let evs = tab.take_pending_events();
-        assert_eq!(evs.len(), 1, "退格应发一条 @input");
-        assert_eq!(evs[0].widget_id, 777);
-        assert_eq!(evs[0].value.clone().map(|v| v.to_string()), Some("a".to_string()));
+        let bs_input = evs.iter().find(|e| matches!(e.event_type, crate::event::event::EventType::Input)).expect("退格应发一条 @input");
+        assert_eq!(bs_input.widget_id, 777);
+        assert_eq!(bs_input.value.clone().map(|v| v.to_string()), Some("a".to_string()));
+        assert!(evs.iter().any(|e| matches!(e.event_type, crate::event::event::EventType::CursorChange)), "退格应冒泡 @cursorchange");
 
         // 失焦清除后不再吃字符
         assert!(tab.clear_input_focus(), "页内 Code 聚焦时 clear_input_focus 应报有变更");

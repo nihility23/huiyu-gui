@@ -421,6 +421,13 @@ pub struct Window{
     /// 连续多次 Resized 因此被合并，避免每帧全树重建 + 反复清空重烘焙画布（治性能成因1）。
     /// 非桌面平台不读写此槽（保持直接处理 Resized 的既有行为）。
     pub pending_resize: Option<(f32, f32, f32)>,
+    /// 建窗时缓存的 **HWND**（Windows；其它平台恒 0）。
+    ///
+    /// 存在理由：跨屏 DPI 切换瞬间 `winit_window.window_handle()` 会短暂返回 Err，此时若
+    /// 回退到 `inner_size()` 会拿到被 DPI 虚拟化的半尺寸（实测 3840×2034 客户区 → 1920×1017），
+    /// 于是整帧按半分辨率渲染再被 DWM 2× 拉伸 → 文字发虚。顶层窗口句柄生命周期内不变，
+    /// 建窗时取一次即可让 `physical_client_size()` 始终走 OS 真值。
+    pub hwnd: isize,
 }
 
 impl Window {
@@ -439,6 +446,41 @@ impl Window {
         self.scale_factor
     }
     
+    /// 窗口客户区的**真实物理像素尺寸**（OS 口径，Windows 下直取 `GetClientRect`）。
+    ///
+    /// 为什么不能只用 winit `inner_size()`（实测回归）：winit 0.30.13 在跨屏切换 DPI
+    /// （主屏 200% → 扩展屏 100%）后尺寸缓存滞后，实测在 3840×2034 客户区上返回
+    /// 1920×1017（正好一半）。按它建缓冲会让 pixmap 只有客户区一半，present 时被 DWM
+    /// 2× 拉伸——即用户反馈的「扩展屏上文字渲染发虚」。此处以 OS 客户区为唯一真源，
+    /// 取不到句柄 / 非 Windows 时回退 winit，行为与改动前一致。
+    pub fn physical_client_size(&self) -> (u32, u32) {
+        #[cfg(target_os = "windows")]
+        {
+            // 优先用建窗时缓存的 HWND：运行期 window_handle() 在跨屏 DPI 切换瞬间会失败，
+            // 一旦失败就只能回退到被虚拟化的 inner_size()（半尺寸）→ 文字发虚。
+            let hwnd = if self.hwnd != 0 {
+                self.hwnd
+            } else {
+                crate::common::win_client::hwnd_of(&self.winit_window)
+            };
+            if let Some((w, h)) = crate::common::win_client::client_size(hwnd) {
+                return (w, h);
+            }
+        }
+        let s = self.winit_window.inner_size();
+        (s.width, s.height)
+    }
+
+    /// 当前生效的设备缩放（OS 缩放 × render_scale 封顶），供尺寸换算复用。
+    #[inline]
+    fn effective_scale(&self) -> f32 {
+        if self.scale_factor > 0.01 {
+            self.scale_factor
+        } else {
+            self.winit_window.scale_factor() as f32
+        }
+    }
+
     /// 获取窗口逻辑尺寸（考虑缩放因子）
     /// 
     /// # 返回值
@@ -448,12 +490,15 @@ impl Window {
         // 主线程、与主线程争窗口锁死锁，见 [`on_main_thread`]），改用主线程维护的缓存几何。主线程 /
         // 其它平台维持实时调用不变。缓存物理尺寸 ÷ 缓存 scale 即逻辑尺寸，与实时算法等价。
         if cfg!(target_os = "macos") && !on_main_thread() {
-            let sf = self.scale_factor.max(0.01) as f64;
+            let sf = self.effective_scale().max(0.01);
             let (w, h) = self.last_physical_size;
-            return ((w as f64 / sf) as u32, (h as f64 / sf) as u32);
+            return ((w as f32 / sf) as u32, (h as f32 / sf) as u32);
         }
-        let logical_size = self.winit_window.inner_size().to_logical::<f32>(self.winit_window.scale_factor());
-        (logical_size.width as u32, logical_size.height as u32)
+        // 物理尺寸取 OS 真值（见 physical_client_size 注释），缩放取框架维护的 scale_factor
+        // （平台层在跨屏时已用 GetDpiForWindow 校正，比 winit 的陈旧值可靠）。
+        let (pw, ph) = self.physical_client_size();
+        let sf = self.effective_scale().max(0.01);
+        ((pw as f32 / sf) as u32, (ph as f32 / sf) as u32)
     }
 
     /// M16·②：按组件自述的光标形状设置平台光标（分隔条悬停/拖拽→ col/row-resize）。
@@ -471,8 +516,8 @@ impl Window {
         // （典型回归：任务栏最小化时 OS 先把窗口移出屏幕触发 Moved → 强制全量 draw() → 崩溃）。
         // 故此处直接跳过、且不复位 needs_full_redraw，待窗口恢复可见、尺寸有效后由下一次
         // RedrawRequested（恢复显示必然伴随）补画，兼顾防崩与画面完整。
-        let size = self.winit_window.inner_size();
-        if self.winit_window.is_minimized().unwrap_or(false) || size.width == 0 || size.height == 0 {
+        let (pw, ph) = self.physical_client_size();
+        if self.winit_window.is_minimized().unwrap_or(false) || pw == 0 || ph == 0 {
             return;
         }
         self.sync_theme_clear_color();
@@ -531,8 +576,8 @@ impl Window {
                     (t2 - t1).as_micros(),
                     (t3 - t2).as_micros(),
                     (t4 - t3).as_micros(),
-                    size.width,
-                    size.height,
+                    pw,
+                    ph,
                 ),
             );
         }
@@ -552,8 +597,8 @@ impl Window {
     pub fn republish_existing(&mut self) {
         // 同 draw()：窗口最小化 / 不可见时客户区为 0x0，buffer_mut/present 会 panic，
         // 且不复位标志，待恢复可见后由后续 RedrawRequested 补画。
-        let size = self.winit_window.inner_size();
-        if self.winit_window.is_minimized().unwrap_or(false) || size.width == 0 || size.height == 0 {
+        let (pw, ph) = self.physical_client_size();
+        if self.winit_window.is_minimized().unwrap_or(false) || pw == 0 || ph == 0 {
             return;
         }
         self.render.force_full_damage();
@@ -591,13 +636,11 @@ impl Window {
     /// 调用本方法，以 O(一次位图拷贝) 的代价让表面即时跟尺，过渡帧呈现「旧内容 +
     /// 主题色延伸」；昂贵的整树重建仍走既有去抖路径不变。
     pub fn sync_surface_transition(&mut self) {
-        let size = self.winit_window.inner_size();
-        if self.winit_window.is_minimized().unwrap_or(false)
-            || size.width == 0
-            || size.height == 0
-        {
+        let (pw, ph) = self.physical_client_size();
+        if self.winit_window.is_minimized().unwrap_or(false) || pw == 0 || ph == 0 {
             return;
         }
+        let size = winit::dpi::PhysicalSize::new(pw, ph);
         if self.last_physical_size == (size.width, size.height) {
             // 表面已跟到该尺寸（重复 Resized / 刚画过），不重复铺面提交
             return;
@@ -675,7 +718,10 @@ impl Window {
             let (w, h) = self.last_physical_size;
             winit::dpi::PhysicalSize::new(w, h)
         } else {
-            self.winit_window.inner_size()
+            {
+                let (w, h) = self.physical_client_size();
+                winit::dpi::PhysicalSize::new(w, h)
+            }
         };
         let (mut width, mut height) = (physical_size.width, physical_size.height);
         if width == 0 || height == 0 {

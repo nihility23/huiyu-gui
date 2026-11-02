@@ -61,6 +61,12 @@ Window {
                 # 当前无外部编译器/DSL 校验数据源注入，接线属后续集成，无标记时状态栏回显提示）。
                 MenuItem { label: "跳到首个问题" @click: "on_jump_first_error" }
                 MenuSeparator { }
+                # M21·E9 折叠/软换行补 UI 触发点（走查发现：内核已交付但设计器无入口、用户不可达）。
+                # 换行走声明式绑定 `word_wrap: {{code_word_wrap}}`（翻转即经绑定重放推给页内 Code，
+                # 对 Tab 页实例天然生效）；折叠走 with_widget_by_id::<Code> 命令式（toggle_fold_at_cursor）。
+                MenuItem { label: "切换自动换行" @click: "toggle_word_wrap" }
+                MenuItem { label: "折叠/展开当前行块" @click: "toggle_fold_current" }
+                MenuSeparator { }
                 MenuItem { label: "返回首页" shortcut: "Ctrl+H" @click: "go_home" }
                 MenuSeparator { }
                 MenuItem { label: "符号查找面板" @click: "on_menu_options" }
@@ -132,35 +138,12 @@ Window {
                 space: 0
                 background-color: {{c_bg}}
 
-                # M21·E6 面包屑：可点分段（数据 {{breadcrumb}}，点文件段直接打开 / 目录段回显路径）
-                # + 尾部成员下拉（{{members}}，点成员把光标跳到其首次出现行）。两枚 List 纵向紧凑呈现，
-                # 内联横向铺开属 GUI 排布手感，按 M9 口径交实机确认（纯逻辑分段/提取进 designer 门禁）。
+                # M21·E6 面包屑（横排回退方案）：框架无「data 驱动横向排布」容器（布局子项只能是
+                # DSL 静态声明，无数据注入臂）→ 分段串降为可点 Label（点它切换 全路径/尾三短段 折叠），
+                # 成员改数据驱动 Select 下拉（@change 跳首次出现行）——两者天然横排、随 30px 行高对齐。
                 HLayout { width: match_parent height: 30px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: {{c_panel}}
-                    List {
-                        id: "breadcrumb_bar"
-                        data: {{breadcrumb}}
-                        width: 0 height: 26px weight: 1
-                        item-height: 26px
-                        @click: "on_breadcrumb_click"
-                        ListItemLayout {
-                            HLayout { width: wrap_content height: 26px space: 2px v-align: center
-                                Label { text: $name font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
-                                Label { text: "›" font-size: 11.5px color: {{c_border}} width: wrap_content height: wrap_content }
-                            }
-                        }
-                    }
-                    List {
-                        id: "member_bar"
-                        data: {{members}}
-                        width: 150px height: 26px
-                        item-height: 26px
-                        @click: "on_member_click"
-                        ListItemLayout {
-                            HLayout { width: wrap_content height: 26px space: 2px v-align: center
-                                Label { text: $name font-size: 11px color: {{c_accent}} width: wrap_content height: wrap_content }
-                            }
-                        }
-                    }
+                    Label { text: {{breadcrumb_text}} font-size: 11.5px color: {{c_text_muted}} width: 0 height: wrap_content weight: 1 v-align: center @click: "on_breadcrumb_click" }
+                    Select { options: {{member_options}} placeholder: "成员" searchable: true width: 150px height: 26px font-size: 11px @change: "on_member_change" }
                     Label { text: {{current_code_lang}} font-size: 10.5px color: {{c_text_dim}} width: wrap_content height: wrap_content }
                 }
 
@@ -211,6 +194,9 @@ Window {
                             tab-size: 4
                             show-line-numbers: true
                             readonly: false
+                            # M21·E9 软换行开关：声明式绑定模型 bool 字段（视图为权威源，
+                            # 「视图→切换自动换行」翻转字段即经绑定重放推达当前页 Code 实例）。
+                            word-wrap: {{code_word_wrap}}
                             # M15·B4 残余：编辑区接入文字选区拖拽（框内拖=移动；跨框拖到别的 draggable 框=复制），
                             # 拖完由 `insert_str → @input` 回写 `current_code_text`，与逐键输入同一条链路。
                             draggable: true
