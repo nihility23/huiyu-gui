@@ -39,6 +39,14 @@ raw-window-handle = { workspace = true }
 # parent 直接用 winit `Window`（其自身 impl `HasWindowHandle`），无需再单独引入 windows / raw-window-handle。
 wry = { workspace = true, optional = true }
 
+# N5 修复：macOS 前台激活需直接调 AppKit 的 NSApplication。用 objc2 0.6 / objc2-app-kit 0.3
+# ——该组合已被 arboard / rfd / wry 拉入依赖图（复用现成副本，不新增版本），且 0.6 顶层导出
+# `MainThreadMarker`（0.5 无此类型，app-kit 0.2 的 sharedApplication 需要它，故不用 0.5/0.2）。
+# 仅需类方法 + 激活策略：sharedApplication 在 NSResponder 下，激活策略枚举在 NSRunningApplication 下。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSRunningApplication"] }
+
 [features]
 # 开启后：向 core 透传 sys-webview，并编译基于 wry 的 WebviewOps 实现（主线程持有 WebView）。
 sys-webview = ["huiyu-gui-core/sys-webview", "dep:wry"]

@@ -8,7 +8,7 @@ use crate::style::gradient::Gradient;
 /// 颜色样式枚举
 /// 
 /// 表示可用于绘制操作的样式类型。
-#[derive(Default,Debug,Clone)]
+#[derive(Default,Debug,Clone,PartialEq)]
 pub enum ColorStyle{
     /// 无样式（透明）
     #[default]

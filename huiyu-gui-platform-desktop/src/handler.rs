@@ -95,6 +95,38 @@ fn resolve_window_icon_path(declared: &str) -> String {
     huiyu_gui_core::common::global_api::get_default_window_icon()
 }
 
+/// N5 修复：macOS 上把本 App 强制激活、浮到桌面前台。
+///
+/// 存在理由（现场取证坐实，见 Roadmap M19·N5）：裸二进制从终端/后台 shell 拉起时，winit 已建窗、
+/// 已 `set_visible(true)`、首帧 present 也已提交，`resumed` 链完整跑完（**否定了嫌疑 1 的启动锁链死锁**），
+/// 但 winit 0.30.13 默认**不会** `activateIgnoringOtherApps`（尊重当前前台 App 的焦点），macOS 于是把
+/// 这个「非前台启动、LaunchServices 未必归类为普通 App」的进程留在后台——窗口存在却始终不浮出桌面，
+/// 表现为「进程活着、屏幕无窗」。这里补上正缺失的那一步：确保激活策略为 Regular 并主动抢回前台。
+///
+/// 必须在 AppKit 主线程调用；winit 的事件循环（含 `resumed`/建窗回调）即跑在主线程，故 `mtm` 恒可得。
+/// 非 macOS 目标此函数为空操作（不改动 android/其他 handler 的既有行为）。
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // activateIgnoringOtherApps 自 macOS 14 起标记弃用，但仍是「无视他 App 强抢前台」的稳妥写法
+pub(crate) fn activate_app_front() {
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        debug!("activate_app_front: 不在主线程，跳过前台激活（异常，应永不发生）");
+        return;
+    };
+    // 以下三者在 objc2-app-kit 0.3 均为安全方法：sharedApplication 的底层 objc 调用由传入的
+    // MainThreadMarker 证明主线程而封装为 safe，无需 unsafe 包裹。
+    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+    // Regular：确保是带 Dock 图标、可获焦的普通前台 App（裸二进制启动时可能未被这样归类）。
+    let _ = app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
+    // 关键：把本 App 提到最前抢回前台，让已 set_visible 的窗口真正浮到桌面上来。
+    app.activateIgnoringOtherApps(true);
+}
+
+/// 非 macOS 目标：前台激活是 winit/AppKit 专有问题，此处空操作，零回归。
+#[cfg(not(target_os = "macos"))]
+#[inline]
+pub(crate) fn activate_app_front() {}
+
+
 /// 桌面 ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct DesktopApp {
     pub(crate) executor: Executor,
@@ -362,6 +394,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 logical_width as u32,
                 logical_height as u32,
             ));
+            // N5 取证括号：`build_view_content_with_persistent_inset` 是 resumed 链里最可能持
+            // 全局注册表锁的 block_on（嫌疑 1 的候选挂死点）。打点其完成，可把「停在 Calculating
+            // layout 之前 vs 之后」这两种现场在日志里直接区分开，无需 `sample` 也能定到挂死步。
+            tracing::debug!("Layout built for window '{}' (view {}), drawing first frame", window_id, view_id);
             
             {
                 let mut win_guard = win.lock().unwrap();
@@ -371,6 +407,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             // 首次渲染完成，如果配置要求可见则将窗口设为可见，避免初始渲染前的尺寸闪烁
             if window_def.config.visible {
                 arc_win.set_visible(true);
+                // N5 取证括号：嫌疑 1 的表征即「窗口创建与 set_visible 排在链后、永不出窗」。
+                // 打过 set_visible 的完成点，「进程活着没窗口」就能被日志切分成两段：此行之前
+                // 挂死＝链上 block_on 卡在注册/构建锁；此行之后挂死＝可见性之后的收尾步骤。
+                tracing::debug!("Window '{}' set_visible(true) done", window_id);
                 // 关键修复：上面那次 draw() 是在窗口尚不可见时提交的，而对未映射
                 // 窗口的 present 不会被 Windows 合成器保留；窗口真正显示后画面会停留在
                 // 白屏（尤其无脏区来源的静态视图，如纯展示型登录页，直到用户手动 resize 才刷新）。
@@ -382,6 +422,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     win_guard.needs_full_redraw = true;
                 }
                 arc_win.request_redraw();
+                // N5 修复：窗口已 set_visible 且请求了首帧重绘，但 macOS 上从终端/后台 shell 启动时
+                // winit 不会把 App 带到前台，导致窗口「画好了却不浮出桌面」。此处补显式前台激活，
+                // 抢回焦点把已可见的窗口 surface 到桌面上来。非 mac 目标为空操作。
+                activate_app_front();
             }
             
             if let Some(sender) = &app.ui_sender {
@@ -401,6 +445,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 let mut windows = app.windows.write().await;
                 windows.insert(window_id, win);
             });
+            // N5 取证括号：`app.windows` 写锁与 `on_render` 的模型锁都在 set_visible 之后，
+            // 若挂死发生在可见性已达成、窗口却始终不上前台（嫌疑 2 与「链尾卡死」的分界），
+            // 本行是否打印即判据。resumed 链到此完整走完。
+            tracing::debug!("Window '{}' inserted into window map; resumed chain complete", window_id);
         }
 
         // 为首个窗口视图注册热重载：编辑 .ui 时 reload_view 重建的应是屏幕上实际存活的组件树，
@@ -1303,6 +1351,9 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             win_guard.needs_full_redraw = true;
                         }
                         arc_win.request_redraw();
+                        // N5 修复：运行期新开窗（导航）同样需显式前台激活，否则从终端启动的进程
+                        // 后续 navigate 出的窗口也会「画好但不浮到桌面」。user_event 跑在主线程，mtm 可得。
+                        activate_app_front();
                     }
                     
                     if let Some(sender) = &app.ui_sender {

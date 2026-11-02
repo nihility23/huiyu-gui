@@ -39,11 +39,23 @@ use winit::event_loop::{ControlFlow, EventLoop};
 /// 前置条件：已调用 `Application::new()` 并完成 `set_start_view()` 等装配。
 /// 自 core 的 `Application::exec()` native 分支逐行迁入，逻辑不变。
 pub fn run() {
+    // macOS 渲染线程死锁修复：登记当前（winit 主）线程 id，供 core 判定「几何 getter 可否实时调
+    // winit」。UI 消息循环线程随后从本线程 spawn 出去，据此识别为非主线程，渲染路径改走缓存几何，
+    // 避免持窗口锁时 `inner_size()` dispatch 回本线程、与本线程争锁死锁（见 core window.rs on_main_thread）。
+    huiyu_gui_core::window::window::register_main_thread();
+
     // DPI 感知的正式声明由 `dpi_awareness` 的 #[ctor] 在 CRT 启动阶段完成
     // （早于任何线程/窗口）。这里再调一次作为兜底：既覆盖极少数 ctor 未生效的链接
     // 形态，也强制引用该模块、避免其所在目标文件被链接器 dead-strip。重复声明会被
     // 系统幂等拒绝，无副作用。
     dpi_awareness::set_process_dpi_aware();
+
+    // N5 修复（时序）：非 .app bundle 的裸二进制从 IDE / 终端拉起时，进程是否被 WindowServer 归类为
+    // 「前台 Regular App」存在竞态——漏赢即表现为「进程常驻、无 Dock 图标、cmd+Tab 找不到、窗口时出时不出」
+    // （用户 2026-11-01 现场三特征全中）。故在事件循环构建、任何窗口创建**之前**，就主动把激活策略钉为
+    // Regular 并申请前台，让进程从与 WindowServer 首次握手起即以前台 App 身份注册。resumed 内 set_visible
+    // 之后仍再调一次做兜底（见 handler.rs）。非 macOS 目标此调用为空操作。
+    handler::activate_app_front();
 
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().unwrap();
     let proxy = Arc::new(event_loop.create_proxy());

@@ -3312,9 +3312,8 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   打破贯穿布局/事件的「矩形不相交」前提，贴边让位与半透明覆盖同屏并存。详见
   [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [RoadmapFinished · M18](huiyu-gui/roadmap/RoadmapFinished.md)
 - **M19 · macOS 高分屏渲染性能（P1，进行中）**：已交付 N1（wgpu A/B）+ N4 `render_scale` +
-  T3①–⑥（渐变直填/免遮罩裁几何/文本两趟化/行带并行），1.0 档首帧 present 125.9→33.3ms；
-  平台策略拍板桌面恒 tiny-skia 软路径、`wgpu` 保持 opt-in；余 N5 现场取证、T3⑦ 移动端并行（需真机）、
-  T3⑧ 每带固定开销削减
+  T3①–⑧（渐变直填/免遮罩裁几何/文本两趟化/行带并行/跨带共享遮罩与 Paint 注册表），1.0 档首帧 present 125.9→33.3ms；
+  平台策略拍板桌面恒 tiny-skia 软路径、`wgpu` 保持 opt-in；余 N5 现场取证、T3⑦ 移动端并行（需真机）
 - **M20 · 设计区域对标 Qt Creator / Qt Designer（P2，P0+P1 已交付）**：画布编辑面体验优化——
   速赢 **T1 撤销/重做接进 GUI**（工具条图标钮 + `@globalkeydown` Ctrl+Z/Y + 按态点亮）、
   **T2 画布键盘**（Delete/Esc/Tab/Shift+Tab 循环选中，文本框获焦让位）、**T3 右键上下文菜单**

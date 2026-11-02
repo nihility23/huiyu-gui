@@ -312,8 +312,14 @@ impl Application {
             other => return other,
         };
 
-        // 遇到跨窗口/不可合并事件即停止，保住原有的相对顺序
+        // 遇到跨窗口/需保序的事件即停止，保住原有的相对顺序。但周期性定时器 tick
+        // （LoadingTick/NotificationTick）与输入事件没有相对顺序要求，**不作为屏障**：
+        // 记录后继续排空。否则每 33ms 一发、且原生 backend 无条件投递的 LoadingTick 会把
+        // 触控板滚轮的高频事件段反复截断，合并形同虚设（实测 raw:processed 仅 1.5:1、
+        // 通道积压高达 300+ 条），使渲染帧远远落后于手指 → 触摸板滚动“卡”、鼠标滚轮顺滑。
         let mut stopped: Option<UiMessage> = None;
+        let mut saw_loading = false;
+        let mut saw_notify = false;
         while let Ok(next) = receiver.try_recv() {
             match next {
                 UiMessage::InnerEvent(w, InnerEvent::MouseMoveEvent(_, pos)) if w == first_wid => {
@@ -327,6 +333,12 @@ impl Application {
                         None => Some((x, y, dx, dy)),
                     };
                 }
+                UiMessage::LoadingTick => {
+                    saw_loading = true;
+                }
+                UiMessage::NotificationTick => {
+                    saw_notify = true;
+                }
                 other => {
                     stopped = Some(other);
                     break;
@@ -334,7 +346,7 @@ impl Application {
             }
         }
 
-        let mut batch: Vec<UiMessage> = Vec::with_capacity(3);
+        let mut batch: Vec<UiMessage> = Vec::with_capacity(5);
         if let Some(pos) = move_pos {
             batch.push(UiMessage::InnerEvent(
                 first_wid,
@@ -346,6 +358,15 @@ impl Application {
                 first_wid,
                 InnerEvent::MouseWheelEvent(first_wid, x, y, dx, dy),
             ));
+        }
+        // 定时器 tick 折叠为至多各一条，排在合并输入之后、需保序事件之前：动画/光标闪烁
+        // 仍被驱动（各 tick 依墙钟自推进，丢弃中间条不影响正确性），但不再逐条占用独立循环
+        // 迭代、也不再在其处截断下一轮排空。
+        if saw_notify {
+            batch.push(UiMessage::NotificationTick);
+        }
+        if saw_loading {
+            batch.push(UiMessage::LoadingTick);
         }
         if let Some(m) = stopped {
             batch.push(m);
