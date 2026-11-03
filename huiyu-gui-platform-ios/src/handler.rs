@@ -246,6 +246,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
                 scale_factor,
                 render_scale: 1.0,
                 last_physical_size: (physical_width, physical_height),
+                hwnd: 0,
                 render: {
                     let mut r = huiyu_gui_core::window::window::create_render(physical_width, physical_height);
                     r.set_scale_factor(scale_factor);
@@ -875,6 +876,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
                         scale_factor,
                         render_scale: 1.0,
                         last_physical_size: (physical_width, physical_height),
+                hwnd: 0,
                         render: {
                             let mut r = huiyu_gui_core::window::window::create_render(physical_width, physical_height);
                             r.set_scale_factor(scale_factor);

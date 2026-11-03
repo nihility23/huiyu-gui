@@ -367,6 +367,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 // 上传像素数降到 1/4。
                 render_scale,
                 last_physical_size: (physical_width, physical_height),
+                hwnd: huiyu_gui_core::common::win_client::hwnd_of(&arc_win),
                 render,
                 view_id: Some(view_id),
                 needs_full_redraw: true,
@@ -615,7 +616,8 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             match windows.get(&window_id) {
                                 Some(window) => {
                                     let win = window.lock().unwrap();
-                                    let inner = win.winit_window.inner_size();
+                                    let (ipw, iph) = win.physical_client_size();
+                                    let inner = winit::dpi::PhysicalSize::new(ipw, iph);
                                     if inner.width == 0 || inner.height == 0 {
                                         // 最小化 / 不可见瞬间真实尺寸无效，回落到 pending 值
                                         // （handle_window_resize 内的 draw 会自行按 0 尺寸跳过）。
@@ -755,7 +757,8 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             let device = win.render_device_scale();
                             win.render.set_scale_factor(device);
                             // 用当前真实物理尺寸与新 DPI 反推逻辑尺寸（0 尺寸瞬间忽略，交后续事件）。
-                            let inner = win.winit_window.inner_size();
+                            let (ipw, iph) = win.physical_client_size();
+                                    let inner = winit::dpi::PhysicalSize::new(ipw, iph);
                             if inner.width != 0 && inner.height != 0 {
                                 let logical = inner.to_logical::<f32>(live as f64);
                                 dpi_reflow = Some((logical.width, logical.height, live, win.view_id));
@@ -1288,6 +1291,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         // C3 性能档经 HYGUI_RENDER_SCALE 覆盖。下面 resize_surface() 按此封顶缓冲。
                         render_scale,
                         last_physical_size: (physical_width, physical_height),
+                hwnd: huiyu_gui_core::common::win_client::hwnd_of(&arc_win),
                         render,
                         view_id: Some(view_id),
                         needs_full_redraw: true,

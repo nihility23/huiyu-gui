@@ -16,6 +16,9 @@ repository = {workspace = true}
 
 [dependencies]
 winit = { workspace = true }
+# 取 HWND 用：Windows 下用 `GetClientRect` 校正 winit `inner_size()` 的跨屏 DPI 滞后，
+# 避免渲染缓冲只有客户区一半、present 被 2× 拉伸导致文字发虚（见 common/win_client.rs）。
+raw-window-handle = { workspace = true }
 softbuffer = { workspace = true }
 once_cell = { workspace = true }
 regex = { workspace = true }
@@ -40,8 +43,16 @@ rusty_aac = { workspace = true, optional = true }
 rusty_h264 = { workspace = true }
 rusty_jpeg = { workspace = true }
 rusty_vp9 = { workspace = true }
-arboard = { workspace = true, optional = true }
-rfd = { workspace = true, optional = true }
+# 定时器组件（Timer）：`cron` 解析 crontab 表达式、`chrono` 做「给定时刻 → 时区偏移」的
+# 纯查表换算（不调系统时钟，时钟基准仍走 common::time_compat）。两者皆纯 Rust 跨平台，
+# chrono 默认 features 含 `wasmbind`，故 wasm32 下本地时区可经 JS 查得，四端一致。
+cron = { workspace = true }
+chrono = { workspace = true }
+# 注：`arboard`（剪贴板）与 `rfd`（原生文件对话框）已下移至桌面专属
+# `[target.'cfg(any(windows, macos, linux))'.dependencies]`，与 nokhwa/nusb 同款门控——
+# 非桌面 target（Web/Android/iOS）即便开着 sys-clipboard/sys-filedialog 也不会把这两个无后端的
+# crate 拉进依赖图（rfd 在 Android/wasm 无后端、编译即报 `AsyncFilePickerDialogImpl` unsatisfied），
+# feature 在那些 target 上退化为空开关，源码侧 `#[cfg]` 一并对齐为正向桌面条件。
 
 # 注：原 `[target.'cfg(not(target_arch = "wasm32"))'.dependencies] tokio + rt-multi-thread`
 # 叠加块已随 Executor 移入各平台 backend 成员（仅其内部创建多线程 Runtime）。
@@ -61,6 +72,11 @@ nusb = { workspace = true, optional = true }
 # 注：`wgpu`/`pollster` 已上移至 `[dependencies]` 全 target 可选（M8 Web 接入需 wasm 亦解析 `dep:wgpu`）。
 # 3D 数学库（Scene3D 组件轨道相机/实体变换，feature "3d" 门控）。
 glam = { workspace = true, optional = true }
+# 系统剪贴板（arboard，`sys-clipboard` 门控）与原生文件对话框（rfd，`sys-filedialog` 门控）：
+# 二者均仅桌面三端有可用后端（rfd 在 Android/wasm 无后端、进依赖图即编译失败），故与 nokhwa/nusb
+# 同款收进本桌面专属块；非桌面 target 不引入，`platform::clipboard_get/put`、`picker_ops` 走各自降级分支。
+arboard = { workspace = true, optional = true }
+rfd = { workspace = true, optional = true }
 
 # 原生（非 wasm）通用设备后端：
 # - cpal：麦克风输入采集（Microphone 组件，`sys-microphone` 门控）；
@@ -76,7 +92,8 @@ if-addrs = { workspace = true, optional = true }
 # 其余 wasm 专属依赖（wasm-bindgen/web-sys/js-sys 等）已随事件循环接缝移入
 # huiyu-gui-platform-web（core 内 web_sys/wasm_bindgen 零使用）。
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-tokio_with_wasm = { version = "0.10", features = ["macros", "sync", "time", "rt"] }
+# ⚠ 0.10 整条线（0.10.0/0.10.1）已被作者 yank，0.9.2 才是其后继的稳定版，故锁 0.9。
+tokio_with_wasm = { version = "0.9", features = ["macros", "sync", "time", "rt"] }
 # std::time::Instant/SystemTime 在 wasm32-unknown-unknown 调用即 panic；common::time_compat 换用之。
 web-time = "1.1"
 

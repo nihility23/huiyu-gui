@@ -48,6 +48,8 @@ async fn show_dialog(&mut self) {
 | modal | 是否模态（阻塞底层交互） | boolean | true / false | true |
 | visible | 是否可见 | boolean | true / false | false |
 | show-buttons | 是否显示内置「确定/取消」按钮；`false` 时内容区铺满（做成全自定义） | boolean | true / false | true |
+| closable | 是否显示并启用右上角 × 关闭按钮；`false` 时隐藏（遮罩 / 内置按钮关闭不受影响） | boolean | true / false | true |
+| mask-closable | 点击遮罩（对话框外部）是否关闭；`false` 时只能走 × / 内置按钮关闭 | boolean | true / false | true |
 
 ## Dialog Events
 
@@ -94,6 +96,24 @@ async fn on_dialog_close(&mut self) {
 - `@confirm` / `@cancel` / `@close` 三者互斥，一次关闭只会触发其中之一；它们与 `@click` **同时**派发，可按需选用（用 `@click` + `value` 一个回调处理，或用三个语义化回调分别处理）。
 - 关闭后如使用 `visible` 双向绑定，需在回调里把绑定的 `show` 字段置为 `false` 以同步模型状态。
 :::
+
+## 关闭路径锁定（closable / mask-closable）
+
+Dialog 有三条用户关闭途径：右上角 ×、内置「确定/取消」按钮、点遮罩（模态/非模态都点外关）。两个开关分别锁住「×」与「点遮罩」，便于做强制确认类弹窗：
+
+```qml
+Dialog {
+    title: "操作确认"
+    closable: false       # 隐藏并禁用右上角 ×（禁用时 × 区域放行给标题栏拖拽）
+    mask-closable: false  # 点遮罩不再关闭（吞掉点击，保持显示）
+    show-buttons: true    # 只留「确定/取消」按钮这条关闭途径
+    @confirm: "on_force_confirm"
+}
+```
+
+- `closable: false` 只隐藏 ×：内置按钮与点遮罩仍可关闭；配合 `show-buttons: false` + `mask-closable: false` 可做成**只能由程序关闭**的弹窗（显隐走 `visible` 绑定 / `set_widget_attr`）。
+- `mask-closable: false` 不影响 × 与内置按钮：模态与非模态的点外关闭统一由它管（命名对齐 Drawer 的 `close-on-click-modal`，`modal` 本身是渲染语义不做关闭开关）。
+- 门禁测试：`default_close_paths_work`、`closable_false_blocks_close_button_click`、`mask_closable_false_blocks_outside_click_but_x_still_closes`（dialog.rs）。
 
 ## 自定义内容（对话框内放表单）
 
@@ -154,6 +174,13 @@ async fn on_dlg_inner_submit(&mut self) {
 - 内容子件不进入主 `WidgetRegistry`，故依赖全局遍历的编排（如表单校验 `register_form_item`）对其静默不生效。
 - 窗口 resize 触发整树重建后，内容子件的运行期交互态（焦点、临时输入等）会重置。
 :::
+
+## 内容子件按 id 寻址
+
+对话框内容子组件不进主注册表，但**只要写了 `id:`，就能被 `global_api::with_widget_by_id`
+命中** —— 内容子在构建时把模板的 `id:` 记进 `Widget::inner_dsl_entries` 明细交出
+（不要求子件覆写 `Widget::dsl_id`），嵌套容器逐层递归覆盖。内容不在脏区体系内，
+命中后走整帧重绘；`build_content_children` 重建内容后旧 `id` 立即失效。
 
 ## 相关组件
 

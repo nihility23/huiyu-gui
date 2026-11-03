@@ -133,7 +133,7 @@ register_component_def(ComponentDef {
 use huiyu_gui::core::component::widget::widget_trait::{Widget, widget_common_attr};
 use huiyu_gui::core::ui::custom_widget::{CustomWidget, CustomWidgetFactory};
 
-pub struct GaugeWidget { /* x,y,w,h,value,max,color,dsl_id */ }
+pub struct GaugeWidget { /* x,y,w,h,value,max,color（dsl_id 可选，见下） */ }
 
 impl Widget for GaugeWidget {
     fn render(&self, render: &mut dyn Render) { /* 自绘：Rectangle/Text + DrawAttr */ }
@@ -152,7 +152,7 @@ impl Widget for GaugeWidget {
             _ => widget_common_attr(self, name, value),   // 公共 width/height 几何兜底
         }
     }
-    fn dsl_id(&self) -> &str { &self.dsl }               // 供 with_widget_by_id 通配寻址
+    fn dsl_id(&self) -> &str { &self.dsl }               // 可选：仅为 dsl_id() 自述/兼容路径；按 id 寻址不依赖它
     fn set_dsl_id(&mut self, id: &str) { self.dsl = id.into(); }
 }
 
@@ -183,7 +183,11 @@ register_custom_widget("Gauge", gauge_factory);                // 注册；同�
 - **几何不在免费项内**：`create_widget` 外壳只收口 `hidden` 与 `set_dsl_id`，**不调 `set_position`/`set_size`**；
   内置臂在各自构造函数里吃 `layout`，B 通道工厂必须同样自取（已上无头门禁钉死）。
 - **外壳语义免费生效**（`create_widget` 统一收口，早于/后于 `_` 分支）：`hidden: true` 整子树不创建；
-  使用处 `id` 自动回填 `set_dsl_id`。
+  使用处 `id` 自动回填 `set_dsl_id`。主注册表内按 `id` 寻址由构建期 `WidgetRegistry::register_dsl_id`
+  索引承担（任何 tag 只要写了 `id:` 即可命中）；宿主内部件（`ScrollView` 内容 / `Tab` 页 / `Splitter`
+  面板 / `Dialog`、`Drawer`、`FloatLayout` 内容区）由宿主自持模板 `id:` 明细（`Widget::inner_dsl_entries`）
+  承担。故 `dsl_id`/`set_dsl_id` 只是**可选**覆写：**组件放在哪里、写不写这两方法，都不影响按 id 命中**，
+  它们只用于 `dsl_id()` 自述与旧路径兼容。
 - 属性读取辅助全集：`get_attr_string / get_attr_float / get_attr_bool / get_attr_color /
   get_attr_color_style / get_attr_url`（`core::ui::custom_widget` 门面再导出）。
 - **回调与伪类（B4①/B4③，已交付）**：组件自身覆写 `is_interactive()` 能力位 +
@@ -241,7 +245,8 @@ total_registered_count();  // 内置静态 + 注册表；registered_count() 保�
 - 混合模板串内槽位传运行期绑定实参的重命名场景见上文 ⚠️ 边界。
 - 自定义 `signal`（QML 带载荷的 `signal`/`function` 语义：模板内部对外发射具名事件）**本期不做**；
   回调只有「handler 名字符串」一种契约（三种接法见上文「回调声明」节），值回推靠 `{{}}` 绑定、
-  命令式访问靠使用处 `id` + `with_widget_by_id`。
+  命令式访问靠使用处 `id` + `with_widget_by_id`（该 `id` 已登记进主表索引；放在容器内部也同样可命中，
+  `T` 为实例本身类型即可）。
 - 设计器工具箱/属性面板消费 `custom_entries()` 的交互面归 C2。
 
 ## 示例

@@ -57,6 +57,16 @@ Window {
             Menu { label: "视图"
                 MenuItem { label: "设计模式" shortcut: "Ctrl+D" @click: "mode_designer" }
                 MenuSeparator { }
+                # M21·E10 跳到首个诊断（gutter 红点/波浪线由 Code 依 diagnostic_lines 渲染；
+                # 当前无外部编译器/DSL 校验数据源注入，接线属后续集成，无标记时状态栏回显提示）。
+                MenuItem { label: "跳到首个问题" @click: "on_jump_first_error" }
+                MenuSeparator { }
+                # M21·E9 折叠/软换行补 UI 触发点（走查发现：内核已交付但设计器无入口、用户不可达）。
+                # 换行走声明式绑定 `word_wrap: {{code_word_wrap}}`（翻转即经绑定重放推给页内 Code，
+                # 对 Tab 页实例天然生效）；折叠走 with_widget_by_id::<Code> 命令式（toggle_fold_at_cursor）。
+                MenuItem { label: "切换自动换行" @click: "toggle_word_wrap" }
+                MenuItem { label: "折叠/展开当前行块" @click: "toggle_fold_current" }
+                MenuSeparator { }
                 MenuItem { label: "返回首页" shortcut: "Ctrl+H" @click: "go_home" }
                 MenuSeparator { }
                 MenuItem { label: "符号查找面板" @click: "on_menu_options" }
@@ -128,9 +138,12 @@ Window {
                 space: 0
                 background-color: {{c_bg}}
 
-                # 面包屑
-                HLayout { width: match_parent height: 28px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: {{c_panel}}
-                    Label { text: {{current_file_path}} font-size: 11.5px color: {{c_text_muted}} width: 0 height: wrap_content weight: 1 multiline: true }
+                # M21·E6 面包屑（横排回退方案）：框架无「data 驱动横向排布」容器（布局子项只能是
+                # DSL 静态声明，无数据注入臂）→ 分段串降为可点 Label（点它切换 全路径/尾三短段 折叠），
+                # 成员改数据驱动 Select 下拉（@change 跳首次出现行）——两者天然横排、随 30px 行高对齐。
+                HLayout { width: match_parent height: 30px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: {{c_panel}}
+                    Label { text: {{breadcrumb_text}} font-size: 11.5px color: {{c_text_muted}} width: 0 height: wrap_content weight: 1 v-align: center @click: "on_breadcrumb_click" }
+                    Select { options: {{member_options}} placeholder: "成员" searchable: true width: 150px height: 26px font-size: 11px @change: "on_member_change" }
                     Label { text: {{current_code_lang}} font-size: 10.5px color: {{c_text_dim}} width: wrap_content height: wrap_content }
                 }
 
@@ -181,12 +194,17 @@ Window {
                             tab-size: 4
                             show-line-numbers: true
                             readonly: false
+                            # M21·E9 软换行开关：声明式绑定模型 bool 字段（视图为权威源，
+                            # 「视图→切换自动换行」翻转字段即经绑定重放推达当前页 Code 实例）。
+                            word-wrap: {{code_word_wrap}}
                             # M15·B4 残余：编辑区接入文字选区拖拽（框内拖=移动；跨框拖到别的 draggable 框=复制），
                             # 拖完由 `insert_str → @input` 回写 `current_code_text`，与逐键输入同一条链路。
                             draggable: true
                             drop-target: true
                             background-color: {{c_panel}}
                             @input: "on_code_input"
+                            # M21·E8 光标回报事件：光标落点变化（移动/编辑/点击）实时刷新状态栏行列。
+                            @cursorchange: "on_cursor_change"
                         }
                     }
                 }
@@ -333,6 +351,8 @@ Window {
             Label { text: {{status_label}} font-size: 11.5px color: {{c_text_muted}} width: 0 height: wrap_content weight: 1 multiline: true }
             Label { text: "UTF-8" font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
             Label { text: {{current_code_lang}} font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
+            # M21·E8 光标行列（随 Code @cursorchange 实时更新为「行 N · 列 M」，1 基）
+            Label { text: {{status_cursor}} font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
             Label { text: "就绪" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
         }
     }
@@ -426,8 +446,12 @@ Window {
         close-on-click-outside: true
         ContextMenuItem { label: "拆出为独立窗口" }
         ContextMenuSeparator { }
+        ContextMenuItem { label: "固定标签" }
+        ContextMenuItem { label: "取消固定" }
+        ContextMenuSeparator { }
         ContextMenuItem { label: "关闭当前" }
         ContextMenuItem { label: "关闭其他" }
+        ContextMenuItem { label: "关闭右侧" }
         ContextMenuSeparator { }
         ContextMenuItem { label: "关闭所有" }
         @select: "on_tab_menu_select"

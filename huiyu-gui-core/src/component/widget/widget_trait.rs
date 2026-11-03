@@ -317,13 +317,32 @@ pub trait Widget: Send {
     /// 新增可交互组件只需覆写本方法，无需在容器侧维护组件类型白名单/黑名单。
     fn is_interactive(&self) -> bool { false }
 
-    /// DSL 字符串 `id`（`id: "xxx"`）访问器：供 `with_widget_by_id` 通配命中任意组件。
-    /// 默认 `""`：未持有 DSL id 的组件（Label/Image/Button 等）保留默认即可，不会误命中；
-    /// 有 `pub id: String` 字段的组件在 `impl Widget` 里覆写这两个方法，即自动接入泛型门面。
+    /// DSL 字符串 `id`（`id: "xxx"`）访问器。
+    ///
+    /// **按 id 命令式寻址已与本方法解耦**：主注册表组件经 `WidgetRegistry` 的 `dsl_index`
+    /// 寻址（构建期按 `id:` 属性登记，与类型无关，见 [`WidgetRegistry::register_dsl_id`]），
+    /// 宿主内部件经 [`Widget::inner_dsl_entries`] 交出明细后同样按 id 命中——两者都不读
+    /// `dsl_id()`。故**新组件无需覆写本方法**即可被 `with_widget_by_id` 寻址；保留它只为
+    /// 「组件自身持有 `id: String` 字段」的类型，以及仍在按 `dsl_id()` 自比对的旧调用点。
+    /// 默认 `""`：不影响任何寻址。
     fn dsl_id(&self) -> &str { "" }
     /// DSL 字符串 `id` 写入器：`create_widget` 拿到 `Some(WidgetPtr)` 后统一回填，
     /// 无需在每个 tag 分支手写 `widget.id = id`。默认 no-op，与 `dsl_id` 成对覆写。
     fn set_dsl_id(&mut self, _id: &str) {}
+
+    /// 宿主自持的**内部件 id 明细**：返回 `(DSL id, 内部件)` 列表，供
+    /// [`WidgetRegistry::with_widget_by_id`] 在内部件上按 id 命中。
+    ///
+    /// 为什么需要它：ScrollView 内容 / Tab 页 / Splitter 面板 / Dialog、Drawer、
+    /// FloatLayout 内容区的子件由宿主内部创建并持有，**不进主注册表**，且建件发生在宿主
+    /// 内部方法里、拿不到 registry，因此无法写进 `dsl_index`；改由容器自持「DSL id → 子件」
+    /// 明细、经本方法统一交出，注册表按 id 逐容器询问。
+    ///
+    /// 明细里的 id 取自模板的 `id:` 属性（[`component_dsl_id`]），与内部件是否覆写
+    /// [`Widget::dsl_id`] 无关——**任何 tag 只要写了 `id:` 即可命中**。
+    /// 顺序即命中优先级（同 id 多份时取先出现者），实现应保证**当前可见内容优先**。
+    /// 默认空表（非容器组件）。
+    fn inner_dsl_entries(&self) -> Vec<(String, WidgetPtr)> { Vec::new() }
 
     // ===== M15 A3 拖拽（DnD）行级能力协议（默认不参与，List/Tree/Table/Tab 覆写）=====
 
@@ -625,6 +644,14 @@ pub struct WidgetRegistry {
     /// 即便记忆表陈旧也有一帧全屏重绘刷净，不会残留未更新像素。
     attr_value_memo: HashMap<(u64, String), String>,
     reverse_bindings: HashMap<u64, String>,
+    /// DSL 字符串 `id:` → 主注册表 widget id 的索引（方案 C：把「能否按 id 寻址」与组件
+    /// 类型解耦）。由 `WidgetFactory::build_widgets_recursive` 在 `create_widget` + `insert`
+    /// 之后按 `component.attributes["id"]` 登记：任何 tag 只要 DSL 写了 `id:` 就能被
+    /// [`Self::with_widget_by_id`] 命中，无需组件自带 `id` 字段、也无需覆写 [`Widget::dsl_id`]。
+    /// 只覆盖**进主注册表**的组件；宿主内部件（ScrollView/Tab 页/Splitter 面板等）不在
+    /// 主表，仍由 [`Self::with_widget_by_id`] 的下钻路径兜底。
+    /// 同名 id 以「先登记者为准」：比原「HashMap 遍历首个命中」更确定（后者迭代序不定）。
+    dsl_index: HashMap<String, u64>,
     select_just_collapsed: bool,
     /// 标记是否需要全量渲染（如 Tree 从无数据变为有数据时）
     needs_full_render: bool,
@@ -742,6 +769,7 @@ impl WidgetRegistry {
             dirty_widgets: HashSet::new(),
             attr_value_memo: HashMap::new(),
             reverse_bindings: HashMap::new(),
+            dsl_index: HashMap::new(),
             select_just_collapsed: false,
             needs_full_render: false,
             overlay_entries: Vec::new(),
@@ -811,6 +839,8 @@ impl WidgetRegistry {
         }
         // 绑定去重记忆表：随组件销毁剔除，避免残留 (id,attr) 无界增长。
         self.attr_value_memo.retain(|(wid, _), _| !ids.contains(wid));
+        // id 索引同理：局部子树重建（update_region）会先 drop 旧件再建新件。
+        self.dsl_index.retain(|_, wid| !ids.contains(wid));
         // 组件集合变化，鼠标处理缓存失效
         self.mouse_ids = std::cell::RefCell::new(None);
         // 悬停/拖拽目标若已被销毁，重置状态机，避免残留 id 引用已失效组件
@@ -851,12 +881,35 @@ impl WidgetRegistry {
         self.reverse_bindings.get(&widget_id).map(|s| s.as_str())
     }
 
+    /// 登记 DSL 字符串 `id:` → 主注册表 widget id（[`Self::with_widget_by_id`] 的写入端）。
+    /// 空 id 忽略；同名 id 保留先登记者，避免后插入的子树抢占先声明的同名组件。
+    pub fn register_dsl_id(&mut self, dsl_id: &str, widget_id: u64) {
+        if dsl_id.is_empty() {
+            return;
+        }
+        self.dsl_index.entry(dsl_id.to_string()).or_insert(widget_id);
+    }
+
+    /// 按 DSL 字符串 `id:` 解析主注册表中的组件（[`Self::with_widget_by_id`] 的读取端）。
+    /// 未登记、或登记后组件已被销毁时返回 `None`。
+    pub fn resolve_dsl_id(&self, dsl_id: &str) -> Option<(u64, WidgetPtr)> {
+        if dsl_id.is_empty() {
+            return None;
+        }
+        let widget_id = *self.dsl_index.get(dsl_id)?;
+        self.widgets.get(&widget_id).map(|p| (widget_id, p.clone()))
+    }
+
     pub fn insert(&mut self, id: u64, widget: WidgetPtr) {
         // 检测是否为动画组件，记录到 anim_widget_ids 以优化 tick_loading_widgets
         if let Ok(w) = widget.lock() {
             let is_anim = w.as_any().downcast_ref::<crate::component::widget::loading::Loading>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::sprite_animation::SpriteAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::frame_animation::FrameAnimation>().is_some()
+                // Timer 与 FrameAnimation 同构：非可视的 tick 驱动器。登记进本集合是为了让
+                // 「运行期经 `running: {{flag}}` 绑定才启动」的定时器也能被 tick 扫到（insert
+                // 时按 running 过滤会让后置启动的定时器永久无人驱动）；代价与 FrameAnimation 一致。
+                || w.as_any().downcast_ref::<crate::component::widget::timer::Timer>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::property_animation::PropertyAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::path_animation::PathAnimation>().is_some()
                 || w.as_any().downcast_ref::<crate::component::widget::behavior_animation::BehaviorAnimation>().is_some()
@@ -885,13 +938,21 @@ impl WidgetRegistry {
     }
 
     pub fn remove(&mut self, id: u64) -> Option<WidgetPtr> {
-        self.widgets.remove(&id)
+        let removed = self.widgets.remove(&id);
+        if removed.is_some() {
+            // id 索引与组件集合同生共死：留着会指向已销毁组件的旧 id。
+            self.dsl_index.retain(|_, wid| *wid != id);
+        }
+        removed
     }
 
     pub fn clear(&mut self) {
         self.widgets.clear();
         self.dirty_widgets.clear();
         self.reverse_bindings.clear();
+        // id 索引必须随整树清空：整树重建（resize/热重载/布局重排）后新实例会重新登记，
+        // 残留旧条目会让 with_widget_by_id 命中旧视图的已销毁组件。
+        self.dsl_index.clear();
         self.attr_value_memo.clear();
         self.tickable_ids.clear();
         self.overlay_entries.clear();
@@ -1779,6 +1840,24 @@ impl WidgetRegistry {
                                 events.push(event);
                             }
                         } else if fa.is_running() {
+                            has_anim = true;
+                        }
+                    }
+                    // Timer：到点即冒泡 @triggered（value = 累计触发次数）。与 FrameAnimation 同款
+                    // **绝不把自己登记进脏集合**：它 render() 空实现、不产生像素，一旦自身入脏，
+                    // 「脏集合空即早退」的短路就永久失效，整窗会被钉在每帧 present 上。真正的像素变化
+                    // 由 @triggered 回调去 dirty 目标控件产生；running 期间只置 has_anim 保住节拍。
+                    if let Some(tm) = w.as_any_mut().downcast_mut::<crate::component::widget::timer::Timer>() {
+                        if tm.tick(now_ms) {
+                            has_anim = true;
+                            if tm.on_triggered.is_some() {
+                                let event = crate::event::event::Event::new(
+                                    crate::event::event::EventType::Triggered,
+                                    id,
+                                ).with_value(tm.fire_count() as f64);
+                                events.push(event);
+                            }
+                        } else if tm.is_running() {
                             has_anim = true;
                         }
                     }
@@ -3738,6 +3817,9 @@ impl WidgetRegistry {
                                 if !dnd_take {
                                     code.start_drag_selection(x, y, render);
                                     self.dragging_widget_id = Some(*id);
+                                    // M21·E8：点击定位后回报光标落点，供状态栏实时刷新行列。
+                                    events.push(Event::new(EventType::CursorChange, *id)
+                                        .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
                                 }
                             }
                             self.dirty_widgets.insert(*id);
@@ -7192,6 +7274,9 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                         let value = code.text.clone();
                         events.push(Event::new(EventType::Input, *id).with_value(value));
+                        // M21·E8：字符插入后光标右移，随全文之外再回报落点，供状态栏实时刷新行列。
+                        events.push(Event::new(EventType::CursorChange, *id)
+                            .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
                     }
                 }
                 if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
@@ -7455,6 +7540,10 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*id);
                             let value = code.text.clone();
                             events.push(Event::new(EventType::Input, *id).with_value(value));
+                            // M21·E8：命名按键（方向键/Home/End/退格/回车等）后光标可能位移，
+                            // 随全文之外再回报落点，供状态栏实时刷新行列（纯移动不改文本、不入撤销栈）。
+                            events.push(Event::new(EventType::CursorChange, *id)
+                                .with_value(format!("{}:{}", code.cursor_line, code.cursor_col)));
                         }
                     }
                 }
@@ -9291,6 +9380,9 @@ impl WidgetRegistry {
             (tree.scroll_offset, 0.0)
         } else if let Some(table) = widget.as_any().downcast_ref::<crate::component::widget::table::Table>() {
             (table.scroll_offset_y, table.scroll_offset_x)
+        } else if let Some(code) = widget.as_any().downcast_ref::<crate::component::widget::code::Code>() {
+            // M21·E5：整树重建（resize/reload）后保住编辑器纵向滚动位置（Code 无横向溢出滚动条语义）。
+            (code.scroll_y, 0.0)
         } else {
             (0.0, 0.0)
         };
@@ -9505,6 +9597,11 @@ impl WidgetRegistry {
         if let Some(table) = widget.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
             table.restore_scroll_offset(offset);
             table.restore_scroll_offset_x(offset_x);
+            return true;
+        }
+        if let Some(code) = widget.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
+            // M21·E5：回注纵向滚动（Code 内部按 max_scroll 夹取）。
+            code.restore_scroll_offset(offset);
             return true;
         }
         false
@@ -10270,10 +10367,12 @@ impl WidgetRegistry {
     /// 通配版按 DSL 字符串 `id` 命中任意组件并执行回调：泛型参数 `T` 即目标组件类型
     /// （须 `Widget + 'static`），命中后标脏宿主 widget 触发重绘。返回是否命中。
     ///
-    /// 与手写的 `with_tree_by_id`/`with_list_by_id` 等同一惯例：先查主注册表，未命中再
-    /// 穿透插槽 ScrollView 内部缓存（`inner_widget_entries`）。匹配依据为 `Widget::dsl_id()`
-    /// （由 `create_widget` 统一从 `id:` 属性回填），故仅带字符串 id 的组件可被命中；
-    /// 空 id 直接返回 false，避免误命中未设置 id 的组件（其 `dsl_id()` 亦为空串）。
+    /// 查找顺序：① `dsl_index` 索引（构建期按 `id:` 属性登记，与组件类型、与组件是否
+    /// 有 `id` 字段均无关）→ ② 主注册表按 `dsl_id()` 比对（兼容旧路径）→ ③ 宿主内部件：
+    /// 逐个顶层容器问 [`Widget::inner_dsl_entries`]，覆盖 ScrollView 内容 / Tab 页 /
+    /// Splitter 面板 / Dialog、Drawer、FloatLayout 内容区，容器实现内部已递归下钻。
+    /// 于是**任何组件、在任何位置，只要写了 `id:` 即可被命中**。
+    /// 空 id 直接返回 false，避免误命中未设置 id 的组件。
     pub fn with_widget_by_id<T, F>(&mut self, id: &str, mut f: F) -> bool
     where
         T: Widget + 'static,
@@ -10281,6 +10380,22 @@ impl WidgetRegistry {
     {
         if id.is_empty() {
             return false;
+        }
+        // 0. id 索引路径（方案 C）：构建期已把 DSL `id:` 登记为 dsl_id → widget_id，与组件
+        //    类型无关——没有 `id` 字段、未覆写 `Widget::dsl_id` 的组件（Label/Input/Select…）
+        //    同样在此命中。类型不符时不短路，继续往下走下钻路径（同 id 可能落在内部件上）。
+        if let Some((wid, ptr)) = self.resolve_dsl_id(id) {
+            let mut applied = false;
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(t) = w.as_any_mut().downcast_mut::<T>() {
+                    f(t);
+                    applied = true;
+                }
+            }
+            if applied {
+                self.mark_dirty(wid);
+                return true;
+            }
         }
         // 1. 主注册表路径：先收集命中的 (widget_id, 指针)，锁外回调，避免同时持有多把 widget 锁
         let mut hit: Option<(u64, WidgetPtr)> = None;
@@ -10303,109 +10418,51 @@ impl WidgetRegistry {
             self.mark_dirty(wid);
             return true;
         }
-        // 2. 内部缓存路径（update_region 片段中的组件位于插槽 ScrollView 内部）
-        let mut inner_hit: Option<(u64, WidgetPtr)> = None;
-        for (sid, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                    for (_, inner) in scroll.inner_widget_entries() {
-                        let matched = match inner.lock() {
-                            Ok(iw) => iw
-                                .as_any()
-                                .downcast_ref::<T>()
-                                .map(|t| t.dsl_id() == id)
-                                .unwrap_or(false),
-                            Err(_) => false,
-                        };
-                        if matched {
-                            inner_hit = Some((*sid, inner));
-                            break;
-                        }
-                    }
+        // 2. 宿主内部件路径：ScrollView 内容 / Tab 页 / Splitter 面板 / Dialog、Drawer、
+        //    FloatLayout 内容区的子件都不进主注册表，由宿主自持「DSL id → 子件」明细
+        //    （见 Widget::inner_dsl_entries），此处按 id 逐容器询问；容器实现内部已递归
+        //    覆盖嵌套情形（Splitter 内嵌 Tab 页、ScrollView 内嵌 ScrollView 等）。
+        //    同 id 可能落在多个容器（同模版多页），故命中 id 后仍需确认类型：类型不符
+        //    则继续问下一个容器，而非直接放弃。
+        //    标脏口径按宿主类型区分：ScrollView 内容在脏区体系内，标脏即重绘；页内/
+        //    面板内件在脏区体系外，需整帧重绘才能反映回调改动（与 set_widget_attr 穿透同处理）。
+        let mut inner_hit: Option<(u64, WidgetPtr, bool)> = None;
+        'hosts: for (host_id, widget_ptr) in self.widgets.iter() {
+            // 先取出明细并释放宿主锁，再逐个试锁内部件：避免同时持有多把 widget 锁。
+            let (entries, needs_full_redraw) = match widget_ptr.lock() {
+                Ok(w) => (w.inner_dsl_entries(), !w.is_scroll_view()),
+                Err(_) => continue,
+            };
+            for (dsl, ptr) in entries {
+                if dsl != id {
+                    continue;
+                }
+                let matched = match ptr.lock() {
+                    Ok(w) => w.as_any().downcast_ref::<T>().is_some(),
+                    Err(_) => false,
+                };
+                if matched {
+                    inner_hit = Some((*host_id, ptr, needs_full_redraw));
+                    break 'hosts;
                 }
             }
-            if inner_hit.is_some() {
-                break;
-            }
         }
-        if let Some((scroll_id, ptr)) = inner_hit {
+        if let Some((host_id, ptr, needs_full_redraw)) = inner_hit {
+            let mut applied = false;
             if let Ok(mut w) = ptr.lock() {
                 if let Some(t) = w.as_any_mut().downcast_mut::<T>() {
                     f(t);
+                    applied = true;
                 }
             }
-            self.mark_dirty(scroll_id);
-            return true;
-        }
-        // 3. Tab 页子件路径（M15·C2 编辑区容器化）：页内容子件由 Tab 自持、不进主注册表，
-        //    按 dsl_id 下钻命中（同模板多页共享同 id，Tab 侧当前页优先保证命中可见页）。
-        //    页内件不在脏区体系内，需整帧重绘才能反映回调对子件的改动（与 set_widget_attr 穿透同处理）。
-        let mut tab_hit: Option<(u64, WidgetPtr)> = None;
-        for (tid, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if let Some(inner) = tab.find_widget_by_dsl_id(id) {
-                        let matched = match inner.lock() {
-                            Ok(iw) => iw
-                                .as_any()
-                                .downcast_ref::<T>()
-                                .map(|t| t.dsl_id() == id)
-                                .unwrap_or(false),
-                            Err(_) => false,
-                        };
-                        if matched {
-                            tab_hit = Some((*tid, inner));
-                            break;
-                        }
-                    }
+            if applied {
+                if needs_full_redraw {
+                    self.mark_dirty_full(host_id);
+                } else {
+                    self.mark_dirty(host_id);
                 }
+                return true;
             }
-            if tab_hit.is_some() {
-                break;
-            }
-        }
-        if let Some((tab_id, ptr)) = tab_hit {
-            if let Ok(mut w) = ptr.lock() {
-                if let Some(t) = w.as_any_mut().downcast_mut::<T>() {
-                    f(t);
-                }
-            }
-            self.mark_dirty_full(tab_id);
-            return true;
-        }
-        // 4. Splitter 面板路径（M21·E6：Splitter 内的 Tab 及页内容子件都不进主注册表，
-        //    设计器编辑区 `editor_code` 即 Splitter→Tab→页内件两层嵌套，前四路径都到不了）——
-        //    经 Splitter 递归下钻 children/containers（含其内 Tab 页内件、当前页优先）命中。
-        //    同 3. 的页内件语义：需整帧重绘才能反映回调对子件的改动。
-        let mut splitter_hit: Option<(u64, WidgetPtr)> = None;
-        for (sid, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
-                    if let Some(inner) = splitter.find_inner_widget_by_dsl_id(id) {
-                        let matched = match inner.lock() {
-                            Ok(iw) => iw
-                                .as_any()
-                                .downcast_ref::<T>()
-                                .map(|t| t.dsl_id() == id)
-                                .unwrap_or(false),
-                            Err(_) => false,
-                        };
-                        if matched {
-                            splitter_hit = Some((*sid, inner));
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((splitter_id, ptr)) = splitter_hit {
-            if let Ok(mut w) = ptr.lock() {
-                if let Some(t) = w.as_any_mut().downcast_mut::<T>() {
-                    f(t);
-                }
-            }
-            self.mark_dirty_full(splitter_id);
-            return true;
         }
         false
     }
@@ -11723,11 +11780,28 @@ pub fn ime_mode_of_widget(w: &dyn Widget) -> u8 {
     0
 }
 
+/// 取组件在 DSL 中声明的字符串 `id`（`id: "xxx"`）；未声明或非字符串返回 `None`。
+///
+/// 供宿主内部件（ScrollView 内容 / Tab 页 / Splitter 面板 / Dialog、Drawer、
+/// FloatLayout 内容区）旁挂 id 明细使用：这些子件不进主注册表，无法经
+/// [`WidgetRegistry::register_dsl_id`] 寻址，只能由宿主自持「DSL id → 子件」明细，
+/// 见 [`Widget::inner_dsl_entries`]。
+///
+/// 不读组件已回填的 [`Widget::dsl_id`]，直接看模板属性，因此与组件是否有 `id` 字段无关。
+pub fn component_dsl_id(component: &Component) -> Option<String> {
+    get_attr_string(component, "id")
+}
+
 /// 统一对外入口：调用 [`create_widget_inner`] 构建控件后，把 DSL `id:` 字符串回填到
-/// 覆写了 [`Widget::set_dsl_id`] 的组件（当前含 Tree/List/Tab/ScrollView/MenuBar/Canvas/
-/// Mask/MouseArea/Surface/SpeedDial/FloatLayout/Scene3D 等带 `id: String` 字段的组件），
-/// 使其可被 `global_api::with_widget_by_id` 按字符串 id 通配命中。无 `id` 字段的组件默认
-/// no-op，行为不变。这样新增带 id 组件只需覆写 `set_dsl_id`，无需再改各 tag 分支。
+/// 覆写了 [`Widget::set_dsl_id`] 的组件（当前含 Button/Tree/List/Tab/Table/ScrollView/
+/// MenuBar/Canvas/Code/Mask/MouseArea/Surface/SpeedDial/FloatLayout/Scene3D 等带
+/// `id: String` 字段的组件）。无 `id` 字段的组件默认 no-op，行为不变。
+///
+/// 注意回填的目的**已不是**让主注册表组件或宿主内部件按 id 可寻址——前者由
+/// [`WidgetRegistry::register_dsl_id`] 索引承担（见 `WidgetFactory::build_widgets_recursive`），
+/// 后者由容器的 [`Widget::inner_dsl_entries`] 明细承担，二者均直接读 `id:` 属性，
+/// 与组件有没有 `id` 字段无关。此处回填只为让「持有 `id: String` 字段的组件」自己知道
+/// 自己的 DSL id（供其内部逻辑/旧调用点使用），无此字段的组件默认 no-op，行为不变。
 pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> Option<WidgetPtr> {
     // 通用显隐位 `hidden: true`：不创建控件（全局唯一收口点，覆盖主递归与
     // ScrollView/Dialog/Drawer/FloatLayout/Tab/Badge 等所有宿主内部创建）。
@@ -12646,6 +12720,49 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             tracing::debug!("Created FrameAnimation at ({}, {}) running={}", layout.x, layout.y, fa.running);
             Some(Arc::new(Mutex::new(Box::new(fa) as Box<dyn Widget>)))
         }
+        "Timer" => {
+            let mut tm = crate::component::widget::timer::Timer::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            // 固定频率模式（毫秒），缺省 1000ms
+            if let Some(interval) = get_attr_float(component, "interval") {
+                tm.set_interval(interval.max(1.0) as u64);
+            }
+            // crontab 模式：声明即生效，**覆盖 interval**（两模式互斥，不做静默降级）
+            if let Some(expr) = get_attr_string(component, "cron") {
+                tm.set_cron(&expr);
+                if let Some(err) = tm.cron_error() {
+                    tracing::warn!("Timer 的 cron 表达式无法解析，该定时器将永不触发: {err}");
+                }
+            }
+            if let Some(repeat) = get_attr_bool(component, "repeat") {
+                tm.repeat = repeat;
+            }
+            // 时区偏移（分钟，东正西负）：未声明则按设备本地时区解释表达式
+            if let Some(offset) = get_attr_float(component, "timezone-offset") {
+                tm.set_timezone_offset(Some(offset as i32));
+            }
+            // 注册 @triggered 回调（与 FrameAnimation 同款，兼容 @trigger 写法）
+            if let Some(handler) = component.attributes.get("@triggered")
+                .or(component.attributes.get("@trigger"))
+                .and_then(|v| match v {
+                    AttrValue::String(s) => Some(s.clone()),
+                    _ => None,
+                }) {
+                tm.on_triggered = Some(handler);
+            }
+            // `running: true` 字面量在此烤入；`running: {{flag}}` 形态取不到布尔，
+            // 留待绑定回放经 `Timer::set_attr` 置位（与 FrameAnimation 同一双路径）。
+            if get_attr_bool(component, "running").unwrap_or(false) {
+                tm.start();
+            }
+
+            tracing::debug!("Created Timer at ({}, {}) mode={} interval={}ms cron={:?} running={}",
+                layout.x, layout.y, if tm.is_cron_mode() { "cron" } else { "interval" },
+                tm.interval_ms, tm.cron, tm.is_running());
+            Some(Arc::new(Mutex::new(Box::new(tm) as Box<dyn Widget>)))
+        }
         "PropertyAnimation" | "PropAnim" => {
             let mut pa = crate::component::widget::property_animation::PropertyAnimation::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -13076,6 +13193,22 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(c) = get_attr_color(component, "func-color") {
                 code.func_color = c;
+            }
+            // M21·E7：当前行底色与选区底色此前仅 `pub` 字段、DSL 写了被忽略——补齐双路径可读。
+            if let Some(c) = get_attr_color(component, "current-line-color") {
+                code.current_line_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "selection-color") {
+                code.selection_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "gutter-background-color") {
+                code.gutter_bg = c;
+            }
+            if let Some(c) = get_attr_color(component, "gutter-color") {
+                code.gutter_fg = c;
+            }
+            if let Some(b) = get_attr_bool(component, "word-wrap") {
+                code.word_wrap = b;
             }
             tracing::debug!("Created Code lang={:?} size ({}, {})", code.lang, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(code) as Box<dyn Widget>)))
@@ -13851,6 +13984,14 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 _ => false,
             };
 
+            // 表头配色：可选，未指定时渲染回退主题色（与本次改动前行为一致）
+            if let Some(AttrValue::String(s)) = component.attributes.get("header-bg-color") {
+                table.header_bg_color = Some(s.clone());
+            }
+            if let Some(AttrValue::String(s)) = component.attributes.get("header-text-color") {
+                table.header_text_color = Some(s.clone());
+            }
+
             // 解析列定义和行模板
             for child in &component.children {
                 match child.tag.as_str() {
@@ -13965,6 +14106,18 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 Some(AttrValue::String(s)) => dialog.show_buttons = s != "false" && s != "0",
                 _ => {}
             }
+            // 右上角 × 开关（`closable: false` 隐藏并禁用；遮罩/内置按钮关闭不受影响）
+            match component.attributes.get("closable") {
+                Some(AttrValue::Bool(b)) => dialog.closable = *b,
+                Some(AttrValue::String(s)) => dialog.closable = s != "false" && s != "0",
+                _ => {}
+            }
+            // 点遮罩（对话框外部）是否关闭（模态/非模态统一管；`mask-closable: false` 时只能走 × / 内置按钮）
+            match component.attributes.get("mask-closable") {
+                Some(AttrValue::Bool(b)) => dialog.mask_closable = *b,
+                Some(AttrValue::String(s)) => dialog.mask_closable = s != "false" && s != "0",
+                _ => {}
+            }
             // 记录 Overlay 源 id（事件打标签用），= Dialog 的 component.id
             dialog.dialog_id = component.id;
             // 构建自定义内容子组件：内容区绝对矩形 = 标题栏之下、内置按钮（若有）之上，
@@ -14016,6 +14169,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(r) = get_attr_float(component, "border-radius") {
                 fl.border_radius = r;
             }
+            // 右上角「收起」球开关（`collapsible: false` 隐藏并禁用；已收起态点球复展不受限）
+            match component.attributes.get("collapsible") {
+                Some(AttrValue::Bool(b)) => fl.collapsible = *b,
+                Some(AttrValue::String(s)) => fl.collapsible = s != "false" && s != "0",
+                _ => {}
+            }
             // 记录 Overlay 源 id（事件打标签用），= FloatLayout 的 component.id
             fl.float_id = component.id;
             // 构建自定义内容子组件：内容区绝对矩形 = 面板整块四边各留 PAD。
@@ -14066,6 +14225,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             match component.attributes.get("close-on-click-modal") {
                 Some(AttrValue::Bool(b)) => drawer.close_on_click_modal = *b,
                 Some(AttrValue::String(s)) => drawer.close_on_click_modal = s != "false" && s != "0",
+                _ => {}
+            }
+            // 右上角 ✕ 开关（`closable: false` 隐藏并禁用；遮罩关闭由 close-on-click-modal 独立管）
+            match component.attributes.get("closable") {
+                Some(AttrValue::Bool(b)) => drawer.closable = *b,
+                Some(AttrValue::String(s)) => drawer.closable = s != "false" && s != "0",
                 _ => {}
             }
             if let Some(bg) = get_attr_color_style(component, "background-color") {
@@ -14318,6 +14483,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(addable) = get_attr_bool(component, "addable") {
                 tab.addable = addable;
             }
+            // 锁定切换（switchable="false"）：点击主栏/副栏页签均不切换，程序化 select_page 仍可用
+            if let Some(sw) = get_attr_bool(component, "switchable") {
+                tab.switchable = sw;
+            }
             // 溢出滚动两端箭头图标（横向=左/右、竖向=上/下）：可经属性配置，缺省纯文字 "<"/">"
             if let Some(g) = get_attr_string(component, "scroll-arrow-prev")
                 .or_else(|| get_attr_string(component, "scroll-arrow-left")) {
@@ -14386,19 +14555,24 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                         if title.is_empty() {
                             continue;
                         }
-                        if child.children.is_empty() {
+                        // 页签禁用（disabled="true"）：灰显不可点，其余页正常切换
+                        let page_disabled = get_attr_bool(child, "disabled").unwrap_or(false);
+                        let page_idx = if child.children.is_empty() {
                             // 无内联内容：带 type 键则引用命名模板（内容构建/渲染时惰性解析），否则空页仅标题
                             match get_attr_string(child, "type")
                                 .or_else(|| get_attr_string(child, "template"))
                                 .or_else(|| get_attr_string(child, "key"))
                             {
-                                Some(k) => { tab.add_page_with_type(&title, &k); }
-                                None => { tab.add_page(&title); }
+                                Some(k) => tab.add_page_with_type(&title, &k),
+                                None => tab.add_page(&title),
                             }
                         } else {
                             // 有内联内容：单子直接取，多子包裹进 VLayout（first-child 包裹修复）
                             let content = wrap_content(child);
-                            tab.add_page_with_template(&title, content);
+                            tab.add_page_with_template(&title, content)
+                        };
+                        if page_disabled {
+                            tab.set_page_disabled(page_idx, true);
                         }
                     }
                     _ => {}
@@ -15516,8 +15690,9 @@ mod decorative_overlay_tests {
     }
 }
 
-/// 通配版 `with_widget_by_id` 单测：任意覆写了 `Widget::set_dsl_id` 的组件都能按 DSL
-/// `id:` 字符串被泛型门面命中并标脏，空 id / 类型不符则不命中。
+/// 通配版 `with_widget_by_id` 单测：覆写了 `Widget::set_dsl_id` 的组件按 DSL `id:` 被泛型
+/// 门面命中并标脏，空 id / 类型不符则不命中。主表路径自方案 C 起已不再依赖覆写（改为
+/// `dsl_index` 索引，见同模块 `dsl_index_*` 两条），这组用例保留覆盖「带 `id` 字段」的写法
 #[cfg(test)]
 mod with_widget_by_id_tests {
     use super::*;
@@ -15612,6 +15787,402 @@ mod with_widget_by_id_tests {
 
         // 未登记的 dsl_id 仍不命中（零回归：不得误命中页内件）
         assert!(!reg.with_widget_by_id::<Code, _>("absent_id", |_| {}));
+    }
+
+    /// 方案 C：id 索引让「能否按 id 寻址」与组件类型解耦——Label 未覆写 `Widget::dsl_id`
+    /// （默认恒为空串，原遍历路径永远命中不了），仅靠构建期登记的 dsl_id → widget_id
+    /// 即可被通配门面命中。
+    #[test]
+    fn dsl_index_addresses_widget_without_id_field() {
+        use crate::component::widget::label::Label;
+        let mut reg = WidgetRegistry::new();
+        reg.insert(41, Arc::new(Mutex::new(Box::new(Label::new(0.0, 0.0, "标题")) as Box<dyn Widget>)));
+        reg.register_dsl_id("lbl_title", 41);
+
+        assert_eq!(reg.resolve_dsl_id("lbl_title").map(|(id, _)| id), Some(41));
+        let mut text = String::new();
+        assert!(reg.with_widget_by_id::<Label, _>("lbl_title", |l| text = l.text.clone()));
+        assert_eq!(text, "标题", "索引路径应把回调送到同一个 Label 实例");
+        assert!(reg.dirty_widgets.contains(&41), "命中后应标脏该 widget");
+    }
+
+    /// 方案 C 的索引生命周期：同名保留先登记者；组件销毁/整表清空时索引同步剔除，
+    /// 避免残留条目指向已销毁组件（旧 `WidgetPtr` 被 Arc 挂着 = 幽灵控件）。
+    #[test]
+    fn dsl_index_follows_widget_lifecycle() {
+        use crate::component::widget::label::Label;
+        let mut reg = WidgetRegistry::new();
+        reg.insert(1, Arc::new(Mutex::new(Box::new(Label::new(0.0, 0.0, "a")) as Box<dyn Widget>)));
+        reg.insert(2, Arc::new(Mutex::new(Box::new(Label::new(0.0, 0.0, "b")) as Box<dyn Widget>)));
+        reg.register_dsl_id("dup", 1);
+        reg.register_dsl_id("dup", 2); // 同名：先登记者优先
+        assert_eq!(reg.resolve_dsl_id("dup").map(|(id, _)| id), Some(1));
+        reg.register_dsl_id("", 2); // 空 id 不登记
+        assert!(reg.resolve_dsl_id("").is_none(), "空 id 不解析");
+
+        // 局部子树重建：drop_widgets 一并剔除索引
+        reg.drop_widgets(&[2]);
+        assert!(reg.resolve_dsl_id("dup").is_some(), "先登记者 1 仍在");
+        reg.drop_widgets(&[1]);
+        assert!(reg.resolve_dsl_id("dup").is_none());
+
+        // 整树清空
+        reg.insert(3, Arc::new(Mutex::new(Box::new(Label::new(0.0, 0.0, "c")) as Box<dyn Widget>)));
+        reg.register_dsl_id("gone", 3);
+        reg.clear();
+        assert!(reg.resolve_dsl_id("gone").is_none());
+    }
+
+    /// 宿主内部件（任意 tag）：ScrollView 内容里的 Label 既无 `id` 字段、也未覆写
+    /// `Widget::dsl_id`，仍应按模板 `id:` 被命中——它是容器旁挂的明细（
+    /// `Widget::inner_dsl_entries`）交出来的，与组件类型无关。
+    /// ScrollView 内容在脏区体系内，命中后标脏宿主即可，不需整帧重绘。
+    #[test]
+    fn with_widget_by_id_hits_scrollview_content_child() {
+        use crate::component::widget::label::Label;
+        use crate::component::widget::scrollview::ScrollView;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mut label = Component::new("Label".to_string());
+        label.id = 5150;
+        label.attributes.insert("id".to_string(), AttrValue::String("slot_label".to_string()));
+        label.attributes.insert("text".to_string(), AttrValue::String("槽内标题".to_string()));
+
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(label));
+        let mut reg = WidgetRegistry::new();
+        reg.insert(2, Arc::new(Mutex::new(Box::new(sv) as Box<dyn Widget>)));
+
+        let mut text = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("slot_label", |l| text = l.text.clone()),
+            "ScrollView 内容子件应按 id 命中"
+        );
+        assert_eq!(text, "槽内标题", "回调应送到内容里的同一个 Label 实例");
+        assert!(reg.dirty_widgets.contains(&2), "命中后应标脏宿主 ScrollView");
+        assert!(!reg.needs_full_render, "内容在脏区体系内，无需整帧重绘");
+    }
+
+    /// 宿主内部件（任意 tag）：Tab 页里的 Label 同理可命中。页内寻址不再要求组件自己
+    /// 覆写 `Widget::dsl_id`（那正是此前“只有 15 类能下钻”的根因），改由 Tab 旁挂明细。
+    /// 页内件不在脏区体系内，命中后须整帧重绘。
+    #[test]
+    fn with_widget_by_id_hits_tab_page_label() {
+        use crate::component::widget::label::Label;
+        use crate::component::widget::tab::TabControl;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mut label = Component::new("Label".to_string());
+        label.id = 5152;
+        label.attributes.insert("id".to_string(), AttrValue::String("page_label".to_string()));
+        label.attributes.insert("text".to_string(), AttrValue::String("页内标题".to_string()));
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page_with_template("A", label);
+        let mut reg = WidgetRegistry::new();
+        reg.insert(4, Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)));
+
+        let mut text = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("page_label", |l| text = l.text.clone()),
+            "Tab 页内 Label 应按 id 命中"
+        );
+        assert_eq!(text, "页内标题");
+        assert!(reg.dirty_widgets.contains(&4), "命中后应标脏宿主 Tab");
+        assert!(reg.needs_full_render, "页内件不在脏区体系，命中后应请求全量渲染");
+    }
+
+    /// 宿主内部件（任意 tag）：Splitter 面板里的 Label 同理可命中；面板内件不在脏区
+    /// 体系内 → 整帧重绘。
+    #[test]
+    fn with_widget_by_id_hits_splitter_panel_child() {
+        use crate::component::widget::label::Label;
+        use crate::component::widget::splitter::Splitter;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mut label = Component::new("Label".to_string());
+        label.id = 5151;
+        label.attributes.insert("id".to_string(), AttrValue::String("panel_label".to_string()));
+        label.attributes.insert("text".to_string(), AttrValue::String("面板标题".to_string()));
+        let mut other = Component::new("Label".to_string());
+        other.id = 5153;
+
+        let mut sp = Splitter::new(0.0, 0.0, 600.0, 400.0);
+        sp.build_children(&[label, other]);
+        let mut reg = WidgetRegistry::new();
+        reg.insert(3, Arc::new(Mutex::new(Box::new(sp) as Box<dyn Widget>)));
+
+        let mut text = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("panel_label", |l| text = l.text.clone()),
+            "Splitter 面板子件应按 id 命中"
+        );
+        assert_eq!(text, "面板标题");
+        assert!(reg.dirty_widgets.contains(&3), "命中后应标脏宿主 Splitter");
+        assert!(reg.needs_full_render, "面板内件不在脏区体系，命中后应请求全量渲染");
+    }
+
+    /// 生命周期：宿主重建内容后旧 id 必须失效。Dialog 每次 `build_content_children` 都会
+    /// 先清空 `content_children`，明细随之剔除——不会把已销毁的内部件留在寻址表里。
+    #[test]
+    fn with_widget_by_id_forgets_inner_child_after_host_rebuild() {
+        use crate::component::widget::dialog::Dialog;
+        use crate::component::widget::label::Label;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mk_label = |cid: u64, dsl: &str, text: &str| {
+            let mut c = Component::new("Label".to_string());
+            c.id = cid;
+            c.attributes.insert("id".to_string(), AttrValue::String(dsl.to_string()));
+            c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+            c
+        };
+
+        let mut dlg = Dialog::new(0.0, 0.0, 400.0, 300.0, "提示");
+        dlg.build_content_children(&[mk_label(5160, "dlg_a", "第一次")], 0.0, 0.0, 400.0, 300.0);
+        let mut reg = WidgetRegistry::new();
+        reg.insert(5, Arc::new(Mutex::new(Box::new(dlg) as Box<dyn Widget>)));
+
+        assert!(
+            reg.with_widget_by_id::<Label, _>("dlg_a", |_| {}),
+            "重建前内容子件应按 id 命中"
+        );
+
+        // 宿主重建内容（旧子件被 drop）：替换为新 id 的子件
+        if let Some(ptr) = reg.widgets.get(&5).cloned() {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(d) = w.as_any_mut().downcast_mut::<Dialog>() {
+                    d.build_content_children(&[mk_label(5161, "dlg_b", "第二次")], 0.0, 0.0, 400.0, 300.0);
+                }
+            }
+        }
+
+        assert!(
+            !reg.with_widget_by_id::<Label, _>("dlg_a", |_| panic!("旧 id 不应再命中")),
+            "重建后旧 id 应失效（明细随宿主内容一起清空）"
+        );
+        let mut text = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("dlg_b", |l| text = l.text.clone()),
+            "重建后的新 id 应可命中"
+        );
+        assert_eq!(text, "第二次");
+    }
+
+    /// 生命周期·切页：Tab 的明细覆盖**全部页**（[`TabControl::page_search_order`]），
+    /// 故切页并不会让「旧页的 id」失效——两页都会建件且都可寻址。真正变化的是
+    /// **同 id 多页时的命中优先级**：切到哪页就命中哪页的实例。本测用两页共享同一
+    /// `id: "tpl_label"` 钉住这一口径（切页前命中页 A、切页后命中页 B）。
+    #[test]
+    fn with_widget_by_id_follows_active_tab_page() {
+        use crate::component::widget::label::Label;
+        use crate::component::widget::tab::TabControl;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mk_label = |cid: u64, text: &str| {
+            let mut c = Component::new("Label".to_string());
+            c.id = cid;
+            c.attributes.insert("id".to_string(), AttrValue::String("tpl_label".to_string()));
+            c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+            c
+        };
+
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page_with_template("A", mk_label(5170, "页A正文"));
+        tab.add_page_with_template("B", mk_label(5171, "页B正文"));
+        // 第三页用不冲突的 id，用来验证「非当前页也可寻址」这条契约
+        let mut c = Component::new("Label".to_string());
+        c.id = 5172;
+        c.attributes
+            .insert("id".to_string(), AttrValue::String("page_c_only".to_string()));
+        c.attributes
+            .insert("text".to_string(), AttrValue::String("页C正文".to_string()));
+        tab.add_page_with_template("C", c);
+        let mut reg = WidgetRegistry::new();
+        reg.insert(6, Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)));
+
+        // 默认选中页 0：同 id 先命中页 A 的实例
+        let mut text = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("tpl_label", |l| text = l.text.clone()),
+            "切页前应能按 id 命中当前页 A 的子件"
+        );
+        assert_eq!(text, "页A正文", "同 id 多页时应优先命中可见页（页 A）");
+        assert!(
+            reg.with_widget_by_id::<Label, _>("page_c_only", |_| {}),
+            "非当前页（页 C）的子件也应可寻址"
+        );
+
+        // 切到页 B
+        if let Some(ptr) = reg.widgets.get(&6).cloned() {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(t) = w.as_any_mut().downcast_mut::<TabControl>() {
+                    t.select_page(1);
+                }
+            }
+        }
+
+        // 切页后：同一 id 改为命中页 B 的实例（旧页 A 实例不再被选中）
+        let mut text_after = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("tpl_label", |l| text_after = l.text.clone()),
+            "切页后应能按 id 命中新当前页 B 的子件"
+        );
+        assert_eq!(text_after, "页B正文", "切页后同 id 应改命中新可见页（页 B）");
+
+        // 关键：切页**不会**销毁其它页的子件，故页 C 的唯一 id 依然命中
+        let mut text_c = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("page_c_only", |l| text_c = l.text.clone()),
+            "切页后被切走的页 C 仍可寻址（明细覆盖全部页）"
+        );
+        assert_eq!(text_c, "页C正文");
+        assert!(reg.needs_full_render, "页内件命中后应请求整帧重绘");
+    }
+
+    /// 生命周期·销毁：真正让页内 id 失效的是**页被移除**（`detach_page` 把 `TabPage`
+    /// 连同其 `content_dsl_ids` 明细一起 drop），而非切页。移除后旧 id 不再命中，
+    /// 其余页的 id 不受影响。
+    #[test]
+    fn with_widget_by_id_forgets_page_children_after_page_detached() {
+        use crate::component::widget::label::Label;
+        use crate::component::widget::tab::TabControl;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mk_label = |cid: u64, dsl: &str, text: &str| {
+            let mut c = Component::new("Label".to_string());
+            c.id = cid;
+            c.attributes.insert("id".to_string(), AttrValue::String(dsl.to_string()));
+            c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+            c
+        };
+
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page_with_template("A", mk_label(5172, "page_a", "页A正文"));
+        tab.add_page_with_template("B", mk_label(5173, "page_b", "页B正文"));
+        let mut reg = WidgetRegistry::new();
+        reg.insert(7, Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)));
+
+        assert!(reg.with_widget_by_id::<Label, _>("page_a", |_| {}), "移除前页 A 子件应命中");
+        assert!(reg.with_widget_by_id::<Label, _>("page_b", |_| {}), "移除前页 B 子件应命中");
+
+        // 移除页 A（拆出为独立窗的数据入口）：页对象 drop，明细随之删除
+        if let Some(ptr) = reg.widgets.get(&7).cloned() {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(t) = w.as_any_mut().downcast_mut::<TabControl>() {
+                    t.detach_page(0);
+                }
+            }
+        }
+
+        assert!(
+            !reg.with_widget_by_id::<Label, _>("page_a", |_| panic!("已移除页的 id 不应再命中")),
+            "页被移除后旧 id 应失效"
+        );
+        let mut text = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("page_b", |l| text = l.text.clone()),
+            "其余页的 id 不应受移除影响"
+        );
+        assert_eq!(text, "页B正文");
+    }
+
+    /// 生命周期·换内容：ScrollView 换内容模板（`set_content_template`）会清空子件缓存，
+    /// 明细随之清空——旧 id 失效、新 id 命中。内容在脏区体系内，命中后只需标脏宿主。
+    #[test]
+    fn with_widget_by_id_forgets_content_child_after_scrollview_rebuild() {
+        use crate::component::widget::label::Label;
+        use crate::component::widget::scrollview::ScrollView;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mk_label = |cid: u64, dsl: &str, text: &str| {
+            let mut c = Component::new("Label".to_string());
+            c.id = cid;
+            c.attributes.insert("id".to_string(), AttrValue::String(dsl.to_string()));
+            c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+            c
+        };
+
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(mk_label(5174, "content_old", "旧内容")));
+        let mut reg = WidgetRegistry::new();
+        reg.insert(8, Arc::new(Mutex::new(Box::new(sv) as Box<dyn Widget>)));
+
+        let mut text = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("content_old", |l| text = l.text.clone()),
+            "换内容前旧 id 应命中"
+        );
+        assert_eq!(text, "旧内容");
+
+        // 换内容模板：cached_widgets 被清空，旧明细一并失效
+        if let Some(ptr) = reg.widgets.get(&8).cloned() {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(s) = w.as_any_mut().downcast_mut::<ScrollView>() {
+                    s.set_content_template(Some(mk_label(5175, "content_new", "新内容")));
+                }
+            }
+        }
+
+        assert!(
+            !reg.with_widget_by_id::<Label, _>("content_old", |_| panic!("旧内容 id 不应再命中")),
+            "换内容后旧 id 应失效"
+        );
+        let mut text_new = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("content_new", |l| text_new = l.text.clone()),
+            "换内容后新 id 应可命中"
+        );
+        assert_eq!(text_new, "新内容");
+        assert!(!reg.needs_full_render, "内容在脏区体系内，无需整帧重绘");
+    }
+
+    /// 生命周期·重建面板：Splitter 重建子件（`build_children`）会先清空
+    /// `children`/`containers`，明细随之清空——旧 id 失效、新 id 命中。
+    #[test]
+    fn with_widget_by_id_forgets_panel_child_after_splitter_rebuild() {
+        use crate::component::widget::label::Label;
+        use crate::component::widget::splitter::Splitter;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mk_label = |cid: u64, dsl: &str, text: &str| {
+            let mut c = Component::new("Label".to_string());
+            c.id = cid;
+            c.attributes.insert("id".to_string(), AttrValue::String(dsl.to_string()));
+            c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+            c
+        };
+
+        let mut sp = Splitter::new(0.0, 0.0, 600.0, 400.0);
+        sp.build_children(&[mk_label(5176, "panel_old", "旧面板")]);
+        let mut reg = WidgetRegistry::new();
+        reg.insert(9, Arc::new(Mutex::new(Box::new(sp) as Box<dyn Widget>)));
+
+        let mut text = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("panel_old", |l| text = l.text.clone()),
+            "重建前旧 id 应命中"
+        );
+        assert_eq!(text, "旧面板");
+
+        // 重建面板（旧子件被 drop）
+        if let Some(ptr) = reg.widgets.get(&9).cloned() {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(s) = w.as_any_mut().downcast_mut::<Splitter>() {
+                    s.build_children(&[mk_label(5177, "panel_new", "新面板")]);
+                }
+            }
+        }
+
+        assert!(
+            !reg.with_widget_by_id::<Label, _>("panel_old", |_| panic!("旧面板 id 不应再命中")),
+            "重建后旧 id 应失效"
+        );
+        let mut text_new = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("panel_new", |l| text_new = l.text.clone()),
+            "重建后新 id 应可命中"
+        );
+        assert_eq!(text_new, "新面板");
     }
 }
 

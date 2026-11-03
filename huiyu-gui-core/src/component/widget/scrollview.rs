@@ -118,12 +118,26 @@ pub(crate) fn scroll_now_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// [`ScrollAnimator::jump_to`] 的三态结果：宿主要据此区分处理，三者对
+/// 「是否改写 offset / 是否需重绘」的结论各不相同（旧的二分 bool 会把「重复定位到
+/// 同一目标」误判成立位，把未追及的 offset 硬贴到动画目标上）。
+pub(crate) enum ScrollJump {
+    /// 立即贴位（渐进曲线关，或目标已在当前 offset 一步之内）：内部已转 Idle，
+    /// 宿主应把 offset 写为 `target`，并按“是否真产生了位移”决定是否重绘。
+    Settle,
+    /// 已转入 / 改向 Follow 追及：宿主不动 offset，交由逐帧 `step` 平滑落位（需重绘）。
+    Follow,
+    /// 与在跑的追及目标本就是同一位置：空操作，既不重启动画也不请求重绘。
+    Noop,
+}
+
 /// 可复用单轴滚动动画器：与 ScrollView 内置 ScrollAnim 同一套 FOLLOW 追及 + fling 惯性
 /// 语义，供 Tree / Table / TextArea / RichEditor 等「自带滚动条」组件以最小侵入接入
 /// 渐进曲线与惯性滑行（List 已内联同构逻辑，保持不动）。
 ///
 /// 与 ScrollView 的差异：offset 由宿主组件在 `step` 返回 Some 时代写裸字段（无网格吸附、
-/// 无 @scroll 冒泡等副作用）；这些组件没有轨道点击/程序化跳转，不使用 TWEEN 模式。
+/// 无 @scroll 冒泡等副作用）；这些组件的程序化跳转走 [`ScrollAnimator::jump_to`]
+/// （清速的贴位/追及/空操作三分，见 [`ScrollJump`]），不提供 ScrollView 的 TWEEN 定时曲线入口。
 /// 全部字段 `Copy`，宿主以 `Cell<ScrollAnimator>` 承载，兼容 `&self` 探测与 `&mut self`
 /// 推进两条访问路径。
 #[derive(Clone, Copy, Debug)]
@@ -163,6 +177,38 @@ impl ScrollAnimator {
     pub(crate) fn cancel(&mut self) {
         self.mode = SCROLL_MODE_IDLE;
         self.vel = 0.0;
+    }
+
+    /// 程序化跳转到**绝对偏移**（供宿主 `scroll_to_*` 系列调用）。目标先钳进 `[0, max]`，
+    /// 并清零惯性速度——绝不能改走 [`feed`](ScrollAnimator::feed)：触屏平台上离散滚轮格判定
+    /// 阈值（SCROLL_WHEEL_NOTCH_STEP）被置为不可达，一次大跳会被采成 fling 初速、冲过指定位置。
+    ///
+    /// 判定基准是**宿主当前 offset**（绝对跳转没有累加语义，不必像 `feed` 那样以动画目标为基准）：
+    /// 目标落在当前位一步之内即就地收敛，哪怕还有 Follow 在跑——等价于「停在原地」而非继续追旧目标。
+    /// 仅当「追及已在跑、且新目标与动画目标同为一步之内」时判为空操作，避免连发同一位置反复重启动画。
+    pub(crate) fn jump_to(&mut self, cur: f32, max: f32, target: f32, smooth_enabled: bool) -> ScrollJump {
+        let t = target.clamp(0.0, max);
+        let now = scroll_now_ms();
+        // 渐进曲线关，或目标就在当前 offset 上：瞬时贴位（内部转 Idle、清速）
+        if !smooth_enabled || (t - cur).abs() <= SCROLL_SETTLE_EPS {
+            self.cancel();
+            self.target = t;
+            self.smp_from = t;
+            self.smp_ms = now;
+            self.last_ms = now;
+            return ScrollJump::Settle;
+        }
+        // 同一目标的追及仍在跑（不带惯性）：重复请求，保持原状态、不空转重绘
+        if self.mode == SCROLL_MODE_FOLLOW && self.vel == 0.0 && (t - self.target).abs() <= SCROLL_SETTLE_EPS {
+            return ScrollJump::Noop;
+        }
+        self.vel = 0.0;
+        self.target = t;
+        self.smp_from = t;
+        self.smp_ms = now;
+        self.last_ms = now;
+        self.mode = SCROLL_MODE_FOLLOW;
+        ScrollJump::Follow
     }
 
     /// 采捕一次滚动输入（step 正值 = 增大 offset），更新 Follow 目标与惯性速度。
@@ -785,6 +831,7 @@ impl ScrollView {
             .filter(|c| {
                 if c.tag == "Loading" || c.tag == "Carousel" || c.tag == "SpriteAnimation"
                     || c.tag == "PropertyAnimation" || c.tag == "PathAnimation" || c.tag == "FrameAnimation" || c.tag == "Video"
+                    || c.tag == "Timer"
                     || c.tag == "SwipeLayout" || c.tag == "BehaviorAnimation"
                     || (cfg!(feature = "3d") && c.tag == "Scene3D") {
                     return true;
@@ -1103,7 +1150,7 @@ impl ScrollView {
                         tag: template.tag.clone(),
                         widget: w,
                         click_handler: None,
-                        binding_name: None,
+                        binding_name: crate::component::widget::widget_trait::component_dsl_id(template),
                         x, y, width, height,
                     });
                 }
@@ -1121,7 +1168,7 @@ impl ScrollView {
                         tag: template.tag.clone(),
                         widget: w,
                         click_handler: None,
-                        binding_name: None,
+                        binding_name: crate::component::widget::widget_trait::component_dsl_id(template),
                         x, y, width, height,
                     });
                 }
@@ -1178,7 +1225,7 @@ impl ScrollView {
                     tag: template.tag.clone(),
                     widget: w,
                     click_handler: None,
-                    binding_name: None,
+                    binding_name: crate::component::widget::widget_trait::component_dsl_id(template),
                     x, y, width, height,
                 });
             }
@@ -1201,7 +1248,7 @@ impl ScrollView {
                     tag: template.tag.clone(),
                     widget: w,
                     click_handler: None,
-                    binding_name: None,
+                    binding_name: crate::component::widget::widget_trait::component_dsl_id(template),
                     x, y, width, height,
                 });
             }
@@ -1241,7 +1288,7 @@ impl ScrollView {
                             tag: child.tag.clone(),
                             widget: w,
                             click_handler: None,
-                            binding_name: None,
+                            binding_name: crate::component::widget::widget_trait::component_dsl_id(child),
                             x: content_x, y: child_y, width: content_w, height: row_h,
                         });
                     }
@@ -1278,11 +1325,7 @@ impl ScrollView {
                         AttrValue::String(s) => Some(s.clone()),
                         _ => None,
                     });
-                let binding_name = template.attributes.get("id")
-                    .and_then(|v| match v {
-                        AttrValue::String(s) => Some(s.clone()),
-                        _ => None,
-                    });
+                let binding_name = crate::component::widget::widget_trait::component_dsl_id(template);
                 widgets.push(CachedWidget {
                     template_id: template.id,
                     tag: template.tag.clone(),
@@ -5050,6 +5093,12 @@ impl ScrollView {
                     if re.scroll_anim_active() {
                         return true;
                     }
+                } else if let Some(timer) = w.as_any().downcast_ref::<crate::component::widget::timer::Timer>() {
+                    // Timer 非可视且只在到点时发信号：按 liveness 判定（仅 running 才要求宿主
+                    // 保持逐帧驱动），停摆的定时器不应让空闲 ScrollView 在 Web 侧常驻 30fps。
+                    if timer.is_running() {
+                        return true;
+                    }
                 } else {
                     // Loading/Carousel/Video/PropertyAnimation… 等非嵌套 SV 动画子件：存在即需逐帧驱动。
                     return true;
@@ -5166,6 +5215,21 @@ impl ScrollView {
                         any = true;
                     } else if fa.is_running() {
                         any = true;
+                    }
+                    continue;
+                }
+                // Timer：到点冒泡 @triggered（value = 累计触发次数）供宿主 drain。
+                // 与 FrameAnimation 不同，这里**从不置 any**：any 会让宿主把整个 ScrollView 登记成脏
+                // 区逐帧重绘，而定时器不产生任何像素；是否需要继续被驱动已由 has_animation()
+                // 按 `is_running()` 的 liveness 判定，无需靠返回值保活。
+                if let Some(tm) = w.as_any_mut().downcast_mut::<crate::component::widget::timer::Timer>() {
+                    if tm.tick(now_ms) && tm.on_triggered.is_some() {
+                        let count = tm.fire_count();
+                        let event = crate::event::event::Event::new(
+                            crate::event::event::EventType::Triggered,
+                            child_id,
+                        ).with_value(count as f64);
+                        self.pending_events.borrow_mut().push(event);
                     }
                     continue;
                 }
@@ -6071,6 +6135,25 @@ impl Widget for ScrollView {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
 
+    /// 内部件 id 明细：内容子件按模板 `id:` 属性交出（存于 `CachedWidget::binding_name`），
+    /// 并逐子件**继续下钻**——内层 ScrollView / 内容区里的 Tab、Splitter 等同样持有
+    /// 自己的内部件，于是窗口里任意嵌套层级只要写了 `id:` 都能命中。
+    /// 缓存未建立时先惰性构建（同 `find_widget_by_id`），否则首次渲染前寻址会落空。
+    fn inner_dsl_entries(&self) -> Vec<(String, WidgetPtr)> {
+        self.ensure_content_widgets();
+        let cached = self.cached_widgets.borrow();
+        let mut entries = Vec::new();
+        for c in cached.iter() {
+            if let Some(name) = &c.binding_name {
+                entries.push((name.clone(), c.widget.clone()));
+            }
+            if let Ok(w) = c.widget.lock() {
+                entries.extend(w.inner_dsl_entries());
+            }
+        }
+        entries
+    }
+
     // ===== M15 A3 拖拽：ScrollView 支持下钻内部子件 + 悬停边缘自动滚动 =====
     fn has_drag_inner(&self) -> bool { true }
 
@@ -6623,5 +6706,57 @@ mod scrollbar_attach_tests {
         assert!(grid_dots(1000.0, 1000.0, 0.01).is_empty());
         // 合理间距下照常出点
         assert!(!grid_dots(1000.0, 1000.0, 24.0).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod scroll_animator_tests {
+    use super::*;
+
+    /// 程序化跳转：渐进开时转入 Follow 追及且**不携带惯性初速**（不会滑过目标）。
+    #[test]
+    fn jump_to_enters_follow_without_fling_velocity() {
+        let mut a = ScrollAnimator::new();
+        assert!(matches!(a.jump_to(0.0, 100.0, 60.0, true), ScrollJump::Follow), "渐进开 → 交由逐帧 step");
+        assert!(a.is_active());
+        assert_eq!(a.target, 60.0);
+        // 目标不会因残留速度被推过上限
+        for _ in 0..400 {
+            a.step(0.0, 100.0, true, true);
+        }
+        assert_eq!(a.target, 60.0, "清速后惯性不得推靶");
+    }
+
+    /// 连发同一位置：追及未完成时为空操作，**不得把未落位的 offset 硬贴到目标上**。
+    #[test]
+    fn jump_to_repeated_target_is_noop_while_following() {
+        let mut a = ScrollAnimator::new();
+        assert!(matches!(a.jump_to(0.0, 100.0, 60.0, true), ScrollJump::Follow));
+        assert!(matches!(a.jump_to(0.0, 100.0, 60.0 + SCROLL_SETTLE_EPS - 0.1, true), ScrollJump::Noop), "重复定位到同一目标");
+        assert!(a.is_active(), "追及未完成，动画应保持");
+        assert_eq!(a.target, 60.0, "空操作不得改写已在跑的动画目标");
+    }
+
+    /// 跳回当前 offset：即使旧追及仍在跑也应就地收敛（语义为「停在这里」而非继续追旧目标）。
+    #[test]
+    fn jump_to_current_offset_settles_running_follow() {
+        let mut a = ScrollAnimator::new();
+        assert!(matches!(a.jump_to(0.0, 100.0, 60.0, true), ScrollJump::Follow));
+        assert!(matches!(a.jump_to(10.0, 100.0, 10.0, true), ScrollJump::Settle));
+        assert!(!a.is_active());
+        assert_eq!(a.target, 10.0);
+    }
+
+    /// 渐进关→立即落位；目标越界钳进 [0,max]；已在目标上也不启动动画。
+    #[test]
+    fn jump_to_snaps_when_easing_off_and_clamps_target() {
+        let mut a = ScrollAnimator::new();
+        assert!(matches!(a.jump_to(0.0, 100.0, 60.0, false), ScrollJump::Settle));
+        assert_eq!(a.target, 60.0);
+        assert!(!a.is_active());
+        assert!(matches!(a.jump_to(0.0, 100.0, 60.0, false), ScrollJump::Settle), "已在目标上仍走贴位分支");
+        assert!(matches!(a.jump_to(60.0, 100.0, 99999.0, true), ScrollJump::Follow), "越界钳到 max 后因差值够大而转入 Follow");
+        assert_eq!(a.target, 100.0);
+        assert!(a.is_active());
     }
 }

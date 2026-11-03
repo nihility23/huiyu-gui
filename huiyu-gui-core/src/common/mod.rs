@@ -21,3 +21,5 @@ pub mod global_api;
 pub mod task;
 /// 性能诊断插桩：`HYGUI_PERF` 环境变量门控的单行耗时日志（见模块头用法约定）。
 pub mod perf;
+/// Windows 客户区真实物理尺寸查询（winit `inner_size()` 跨屏 DPI 滞后时的权威兜底）。
+pub mod win_client;

@@ -1,4 +1,4 @@
-# 片段：动画 SpriteAnimation / PropertyAnimation / FrameAnimation
+# 片段：动画 SpriteAnimation / PropertyAnimation / FrameAnimation / Timer
 VLayout {
     width: match_parent
     height: wrap_content
@@ -58,5 +58,21 @@ VLayout {
     FrameAnimation {
         running: true
         @triggered: "on_frame_tick"
+    }
+    Label { text: "Timer 固定频率（interval: 1000 → 每 1 秒 +1）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: {{timer_count}} font-size: 15px color: #409eff width: match_parent height: 26px }
+    Timer {
+        id: "demo_timer_1s"
+        interval: 1000
+        running: true
+        @triggered: "on_timer_tick"
+    }
+    Label { text: "Timer crontab（*/5 * * * * * → 每 5 秒整点 +1，六个字段：秒 分 时 日 月 周）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: {{cron_count}} font-size: 15px color: #67c23a width: match_parent height: 26px }
+    Timer {
+        id: "demo_timer_cron"
+        cron: "*/5 * * * * *"
+        running: true
+        @triggered: "on_cron_fire"
     }
 }

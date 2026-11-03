@@ -25,6 +25,12 @@ use crate::component::widget::widget_trait::{Widget, Clickable, ClickCallback, p
 /// 一个可交互的按钮UI元素，支持点击事件处理和多种视觉状态
 #[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Button {
+    /// DSL 字符串标识（`id: "xxx"`）：由 `create_widget` 从 `id:` 属性经
+    /// `Widget::set_dsl_id` 统一回填，供 `global_api::with_widget_by_id::<Button, _>`
+    /// 按字符串 id 命令式命中（与 Tree/List/Canvas 的同名字段同构）。
+    /// `#[bind(skip)]`：id 不是可绑定属性，不参与 `{{}}` 绑定重放。
+    #[bind(skip)]
+    pub id: String,
     /// 按钮的x坐标位置
     pub x: f32,
     /// 按钮的y坐标位置
@@ -139,6 +145,7 @@ impl Button {
     /// 创建一个新的按钮实例
     pub fn new(x: f32, y: f32, width: f32, height: f32, label: &str) -> Self {
         Self {
+            id: String::new(),
             x, y, width, height,
             label: label.to_string(),
             font_size: 14.0,
@@ -496,6 +503,16 @@ impl Widget for Button {
         self
     }
 
+    /// DSL 字符串 `id` 访问器：接入 `global_api::with_widget_by_id::<Button, _>` 通配命中。
+    fn dsl_id(&self) -> &str {
+        &self.id
+    }
+
+    /// DSL 字符串 `id` 写入器：`create_widget` 拿到 `id:` 属性后统一回填。
+    fn set_dsl_id(&mut self, id: &str) {
+        self.id = id.to_string();
+    }
+
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
         Some(self)
     }
@@ -593,5 +610,30 @@ mod tests {
         assert_eq!(b.padding_top, 4.0);
         assert!(b.set_bound_attr("padding-bottom", "6px"));
         assert_eq!(b.padding_bottom, 6.0);
+    }
+
+    /// `id:` 经 `create_widget` 统一回填到 `Widget::dsl_id`，使 Button 可被
+    /// `WidgetRegistry::with_widget_by_id::<Button, _>` 按字符串 id 命中并命令式改写。
+    #[test]
+    fn dsl_id_is_backfilled_and_addressable_by_id() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(r#"Button { id: "btn_save" text: "保存" width: 80px height: 30px }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Button 应创建成功");
+        assert_eq!(ptr.lock().unwrap().dsl_id(), "btn_save", "create_widget 应回填 id");
+
+        let mut reg = crate::component::widget::widget_trait::WidgetRegistry::new();
+        reg.insert(7, ptr);
+        // 空 id 不误命中（所有未声明 id 的 Button 其 dsl_id 亦为空串）。
+        assert!(!reg.with_widget_by_id::<Button, _>("", |_| {}), "空 id 不应命中任何组件");
+        assert!(
+            reg.with_widget_by_id::<Button, _>("btn_save", |b| b.label = "已保存".into()),
+            "带 id 的 Button 应被通配门面命中"
+        );
+        assert!(reg.with_widget_by_id::<Button, _>("btn_save", |b| {
+            assert_eq!(b.label, "已保存", "回调应拿到同一个实例");
+        }));
     }
 }

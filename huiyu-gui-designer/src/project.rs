@@ -238,6 +238,12 @@ pub struct OpenFileItem {
     pub tag: String,
     /// 最近打开时间描述（首页最近项目行：「今天 10:24」等；空则不显）。
     pub time: String,
+    /// M21·E11 标签是否固定（pin）：固定标签不被「关闭其他/右侧」与预览式自动关闭波及，
+    /// 标题前缀 `📌 `。默认 false。
+    pub pinned: bool,
+    /// M21·E11 标签是否为「预览态」（双击树短暂打开、再点其他文件即被复用替换）：
+    /// 标题以斜体语义呈现（此处仅内部标记）。默认 false。
+    pub preview: bool,
 }
 impl OpenFileItem {
     pub fn new(name: &str, path: &str) -> OpenFileItem {
@@ -251,6 +257,7 @@ impl OpenFileItem {
             path: path.to_string(),
             tag: tag.to_string(),
             time: time.to_string(),
+            ..Default::default()
         }
     }
 }

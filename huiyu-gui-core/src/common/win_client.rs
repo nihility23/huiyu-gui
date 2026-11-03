@@ -1,0 +1,137 @@
+//! 窗口客户区**真实物理像素尺寸**查询（Windows）。
+//!
+//! 存在理由（实测回归）：winit 0.30.13 在跨屏切换 DPI（主屏 200% → 扩展屏 100%）后，
+//! `Window::inner_size()` 会滞后于 OS 真实客户区——实测在 3840×2034 的客户区上返回
+//! 1920×1017（正好是真实值的一半）。若按它建渲染缓冲，pixmap 只有客户区一半，
+//! present 时被 DWM 2× 拉伸，表现为「拖到扩展屏后整屏文字发虚、笔画变糊」。
+//!
+//! 但直接调 `GetClientRect` 也不够：该 API 的结果取决于**调用线程的 DPI 上下文**。
+//! 实测（窗口位于 100% 扩展屏、客户区真值 1884×1001、系统 DPI 192 = 主屏 200%）：
+//!
+//! | 线程上下文 | GetClientRect |
+//! |---|---|
+//! | 进程自身（PMv2）/ PMv1 / UNAWARE | **1884×1001（真值）** |
+//! | SYSTEM_AWARE | 3768×2002（×2，**反向虚拟化**） |
+//!
+//! **坑（实测回归）**：曾为绕开 winit 陈旧值把线程切到 `SYSTEM_AWARE`，结果在
+//! 「主屏 200% + 扩展屏 100%」下拿到 2× 尺寸 —— 布局按 3768 计算，右侧 460px 诊断面板
+//! 被挤到窗口外、波形区只画得下 6 个导联（用户反馈「放大后诊断啥都没了」）。原因是
+//! SYSTEM_AWARE 语义下 Win32 会按 `系统DPI / 窗口DPI` 把客户区**放大**到系统 DPI 坐标。
+//!
+//! 正确做法：按**窗口自己的 DPI 感知上下文**取值（`GetWindowDpiAwarenessContext`）。
+//! PMv2 窗口在该上下文下直接返回物理像素，跨屏、系统缩放怎么改都不失真。
+
+/// 取指定 HWND 的客户区尺寸（**真实物理像素**）；失败返回 `None`。
+///
+/// 非 Windows 平台恒返回 `None`（调用方回退 winit），保持跨平台行为不变。
+#[cfg(target_os = "windows")]
+pub fn client_size(hwnd: isize) -> Option<(u32, u32)> {
+    use std::ffi::c_void;
+
+    if hwnd == 0 {
+        return None;
+    }
+
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetClientRect(hwnd: isize, rect: *mut Rect) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(name: *const u16) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+    }
+
+    /// 运行期解析 user32 里的导出符号（旧系统缺符号时返回 None，行为同改前）。
+    unsafe fn resolve(module: &str, name: &str) -> Option<*mut c_void> {
+        let module_name: Vec<u16> = format!("{}\0", module).encode_utf16().collect();
+        let handle = unsafe { LoadLibraryW(module_name.as_ptr()) };
+        if handle.is_null() {
+            return None;
+        }
+        let sym_name: Vec<u8> = format!("{}\0", name).into_bytes();
+        let addr = unsafe { GetProcAddress(handle, sym_name.as_ptr()) };
+        if addr.is_null() {
+            None
+        } else {
+            Some(addr)
+        }
+    }
+
+    // 线程 DPI 上下文切换：SetThreadDpiAwarenessContext / GetWindowDpiAwarenessContext 自
+    // Win10 1607 起提供，运行期解析，避免旧系统因符号缺失导致 exe 加载失败。
+    let set_ctx: Option<unsafe extern "system" fn(*mut c_void) -> *mut c_void> = unsafe {
+        resolve("user32.dll", "SetThreadDpiAwarenessContext")
+            .map(|addr| std::mem::transmute(addr))
+    };
+    let get_win_ctx: Option<unsafe extern "system" fn(isize) -> *mut c_void> = unsafe {
+        resolve("user32.dll", "GetWindowDpiAwarenessContext")
+            .map(|addr| std::mem::transmute(addr))
+    };
+
+    // 按**窗口自身**的 DPI 感知上下文取客户区（见模块头实测表）：PMv2 窗口在此上下文下
+    // 直接得到物理像素。此前写死 SYSTEM_AWARE 会在「窗口 DPI ≠ 系统 DPI」时拿到
+    // ×(系统DPI/96) 的反向虚拟化尺寸，把整页布局放大、右侧面板挤出屏幕。
+    let win_ctx = get_win_ctx.and_then(|get| unsafe {
+        let ctx = get(hwnd);
+        if ctx.is_null() { None } else { Some(ctx) }
+    });
+    let prev = match (set_ctx, win_ctx) {
+        (Some(set), Some(ctx)) => Some(unsafe { set(ctx) }),
+        _ => None,
+    };
+
+    let mut r = Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: hwnd 来自 winit 窗口句柄；Rect 为合法 C 布局栈结构体。
+    let ok = unsafe { GetClientRect(hwnd, &mut r) };
+
+    // 还原调用方原有上下文（prev 为 NULL 时表示切换失败/不可用，无需还原）。
+    if let (Some(set), Some(p)) = (set_ctx, prev) {
+        if !p.is_null() {
+            unsafe { set(p) };
+        }
+    }
+
+    if ok == 0 {
+        return None;
+    }
+    let w = (r.right - r.left).max(0) as u32;
+    let h = (r.bottom - r.top).max(0) as u32;
+    Some((w, h))
+}
+
+/// 非 Windows 平台无 Win32 客户区概念，恒 `None`。
+#[cfg(not(target_os = "windows"))]
+pub fn client_size(_hwnd: isize) -> Option<(u32, u32)> {
+    None
+}
+
+/// 取窗口原生句柄（Windows 为 HWND，其它平台恒 0）。
+///
+/// 建窗时调用一次并缓存：顶层窗口句柄生命周期内不变，可避开运行期
+/// `window_handle()` 在跨屏 DPI 切换瞬间的短暂失败（见 [`client_size`] 模块注释）。
+pub fn hwnd_of<W: raw_window_handle::HasWindowHandle>(window: &W) -> isize {
+    #[cfg(target_os = "windows")]
+    {
+        use raw_window_handle::RawWindowHandle;
+        if let Ok(handle) = window.window_handle() {
+            if let RawWindowHandle::Win32(w32) = handle.as_raw() {
+                return w32.hwnd.get() as isize;
+            }
+        }
+    }
+    let _ = window;
+    0
+}

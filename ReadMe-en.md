@@ -531,7 +531,7 @@ example app's "custom components" page driven by the same model field.
 |---------|-------|
 | Channel A extraction + expansion | inside `UiBuilder::parse` (and the cached path `parse_cache.rs`, and the fragment rebuild in `widget_factory.rs`): defs are extracted, removed from the tree, then usages are expanded **before `locate()`** |
 | Channel B factory lookup | the `_` arm of `create_widget_inner`: `lookup_custom_widget_factory(tag)` — a hit instantiates through the factory into the same `WidgetPtr` shape as built-in arms; a factory returning `None` logs debug only (registered ≠ unknown) |
-| Shared shell behaviour | `create_widget` (not `create_widget_inner`) applies the global `hidden: true` short-circuit and back-fills `id:` through `Widget::set_dsl_id` — **all three channels get these for free** |
+| Shared shell behaviour | `create_widget` (not `create_widget_inner`) applies the global `hidden: true` short-circuit and back-fills `id:` through `Widget::set_dsl_id` — **all three channels get these for free**. Addressing by `id` does **not** depend on that back-fill: main-registry widgets are served by the `WidgetRegistry::register_dsl_id` index (registered during `build_widgets_recursive`), and inner widgets under a host are served by the host-owned template `id:` entries (`Widget::inner_dsl_entries`) — any tag that writes `id:` is reachable without overriding `dsl_id`/`set_dsl_id` |
 | Name priority | **built-in tag/alias > A template > B factory**. `register_custom_widget` rejects empty names and built-in tags (returns `false` + `warn`, checked via `component_registry::is_builtin_tag`); co-existing with an A template of the same name warns that "B is unreachable"; re-registering the same name overrides + warns and returns `true` |
 | Unknown tag diagnostics | neither channel matched → `warn_unknown_tag_once(tag)` (process-wide de-duplication, one warning per tag) plus debug skip and continued rendering; `Component` is a reserved word and never reaches layout |
 | Component catalogue | `catalog::entry(tag)` (C1) resolves alias → static built-in table → A template (attrs = parameter table) → B factory (attrs from `describe_custom_widget`), returning `CatalogEntry { source, attrs }`; `custom_entries()` unions A∪B (same name listed once, as A); `total_registered_count()` adds them to the built-in `registered_count()` which intentionally keeps its static meaning |
@@ -678,7 +678,11 @@ impl Widget for GaugeWidget {
         }
     }
 
-    /// Overriding this pair is all it takes to be addressable by `with_widget_by_id` (§8.8).
+    /// Optional override kept for `dsl_id()` self-description and the legacy compare path.
+    /// Addressing by `id` does not depend on it — main-registry hits go through the
+    /// `WidgetRegistry` `dsl_id` index, and inner widgets under a host (`ScrollView` content /
+    /// a `Tab` page / a `Splitter` pane / `Dialog`, `Drawer`, `FloatLayout` content) go through the
+    /// host-owned template `id:` entries (`Widget::inner_dsl_entries`); see §8.8.
     fn dsl_id(&self) -> &str { &self.dsl }
     fn set_dsl_id(&mut self, id: &str) { self.dsl = id.to_string(); }
 }
@@ -725,7 +729,7 @@ Key points:
 |-------|---------|-------|
 | **Required (7)** | `render`, `set_position`, `set_size`, `get_position`, `get_size`, `as_any`, `as_any_mut` | everything else has a default implementation |
 | Interaction | `is_interactive` (default `false`), `as_clickable` (`None`), `cursor_shape` (`None`) | containers fold an `is_interactive` child into their hit set automatically |
-| Addressing | `dsl_id` / `set_dsl_id` (default empty) | override the pair → `with_widget_by_id` |
+| Addressing | `dsl_id` / `set_dsl_id` (default empty), `inner_dsl_entries` (default empty; meaningful for containers) | `dsl_id`/`set_dsl_id` are **optional** overrides kept for self-description and the legacy path only: main-registry hits go through the `dsl_id` index and inner-widget hits through the host-owned `id:` entries — **neither depends on the component fields** (§8.8) |
 | Binding replay | `set_attr(name, value)` (default handles only `width`/`height`) | two-path rule ② |
 | **Per-frame driving** | `wants_tick()` (default `false`), `tick(now_ms) -> bool` (default `false`) | override the pair to claim a ~30fps beat, see "animated self-drawing" below |
 | Drag & drop | `hit_drag_item`, `drag_item_any`, `drop_index_at`, the `dnd_*` hook family | see the DnD extension guide; new hooks must default to off |
@@ -735,7 +739,7 @@ Key points:
   Option<Box<dyn CustomWidget>>;` — a bare function pointer, not a closure, which is what lets it
   sit in a global table. `Box<dyn CustomWidget> → Box<dyn Widget>` relies on native trait upcasting;
   the registry takes the read lock, copies the pointer and releases it before calling the factory.
-- **Free capabilities**: `hidden: true`, `id:` back-fill, dirty-rectangle repaint, `{{}}` replay into
+- **Free capabilities**: `hidden: true`, `id:` back-fill, addressing by `id` (main registry via the index, inner widgets via the host-owned entries, both with zero overrides), dirty-rectangle repaint, `{{}}` replay into
   `set_attr`, and visibility through `catalog::entry("Gauge")` all work with no extra wiring (covered
   by headless tests). **Geometry is not one of them**: `set_position`/`set_size` are only called when
   the layout system re-flows, so the factory must apply the first-frame rect from `layout`.
@@ -862,9 +866,7 @@ impl CustomComponentDemo {
 }
 ```
 
-Imperative access: store `dsl: String` and override `Widget::dsl_id` / `set_dsl_id` — the
-`create_widget` shell back-fills it whenever the usage site writes `id: "…"` — and the component
-becomes addressable through the existing facades (a hit marks the widget dirty automatically):
+Imperative access needs no component code: write `id: "…"` at the usage site and the facades find it — main-registry widgets hit the `dsl_id` index, while inner widgets under a host (`ScrollView` content / a `Tab` page / a `Splitter` pane / `Dialog`, `Drawer`, `FloatLayout` content) are matched through the host-owned template `id:` entries, so **any tag, anywhere, is addressable as soon as it writes `id:`**. Storing a `dsl: String` and overriding `Widget::dsl_id` / `set_dsl_id` is purely optional (the `create_widget` shell back-fills it when `id:` is present) and does not affect reachability; a hit marks the host widget dirty automatically:
 
 ```rust
 global_api::with_widget_by_id::<GaugeWidget, _>("my_gauge", |g| { /* read/write */ });

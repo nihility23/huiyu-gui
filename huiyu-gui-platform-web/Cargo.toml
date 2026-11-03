@@ -17,7 +17,7 @@ repository = {workspace = true}
 # Web(wasm32) backend 成员：
 # 从 huiyu-gui-core 拆出的「非阻塞事件循环接缝」。core 只保留平台无关的应用状态与
 # 异步处理逻辑；本成员负责 EventLoop 构建（spawn_app）、ApplicationHandler 回调、
-# 窗口创建（with_append）与 tokio_with_wasm 单线程 LocalSet 执行器。
+# 窗口创建（with_append）与 tokio_with_wasm 单线程执行器（spawn 直连 JS 事件循环）。
 # ⚠ 与 huiyu-gui-platform-desktop 的 handler.rs 逻辑同源但形态不同：web 回调不可
 #   block_on，凡异步处经 executor.spawn 回投；启动窗口经 thread_local 暂存 +
 #   UserEvent::StartupWindowsReady 回投到持有 ActiveEventLoop 的回调再建窗。
@@ -34,11 +34,13 @@ huiyu-gui-ui = { workspace = true }
 winit = { workspace = true }
 tracing = { workspace = true }
 
-# wasm 专属依赖：LocalSet/Runtime/spawn 驱动 WindowMap RwLock 与 mpsc 通道（与 core
+# wasm 专属依赖：spawn/sync/time 直驱 WindowMap RwLock 与 mpsc 通道（与 core
 # 的 `tokio_with_wasm as tokio` 别名同源，保证通道类型跨 crate 一致）；panic hook 从
 # example 入口移入 start()。非 wasm 目标不引入这些依赖，避免 host 构建拉不起依赖图。
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-tokio_with_wasm = { version = "0.10", features = ["macros", "sync", "time", "rt"] }
+# ⚠ 0.10 整条线（0.10.0/0.10.1）已被作者 yank，0.9.2 才是其后继的稳定版，故锁 0.9。
+#   本成员与 core 必须同版，否则 `tokio_with_wasm as tokio` 别名下的通道类型跨 crate 不一致。
+tokio_with_wasm = { version = "0.9", features = ["macros", "sync", "time", "rt"] }
 console_error_panic_hook = "0.1"
 # GPU 直出（feature `wgpu` 开启）：handler 由 canvas 构造 `wgpu::SurfaceTarget::Canvas` 传 render-wgpu 建窗工厂。
 wgpu = { workspace = true, optional = true }

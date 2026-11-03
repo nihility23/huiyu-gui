@@ -990,11 +990,11 @@ fn picker_ops() -> Option<Arc<dyn FilePickerOps>> {
     }
     // 桌面未注入时回退内建 rfd 后端（与剪贴板回退 arboard 同款）。收进槽而非留在组件里，
     // 是为了让 open_native / Upload / global_api 的调用点在四端走同一条通路。
+    // cfg 与依赖的桌面 target 门控（rfd 仅 any(windows,macos,linux) 引入）严格对齐，
+    // 保证「编译本分支 ⟺ rfd 在依赖图内」，非桌面 target 走下方 `None` 降级分支。
     #[cfg(all(
         feature = "sys-filedialog",
-        not(target_arch = "wasm32"),
-        not(target_os = "android"),
-        not(target_os = "ios")
+        any(windows, target_os = "macos", target_os = "linux")
     ))]
     {
         static BUILTIN: OnceLock<Arc<dyn FilePickerOps>> = OnceLock::new();
@@ -1002,9 +1002,7 @@ fn picker_ops() -> Option<Arc<dyn FilePickerOps>> {
     }
     #[cfg(not(all(
         feature = "sys-filedialog",
-        not(target_arch = "wasm32"),
-        not(target_os = "android"),
-        not(target_os = "ios")
+        any(windows, target_os = "macos", target_os = "linux")
     )))]
     {
         None
@@ -1015,11 +1013,10 @@ fn picker_ops() -> Option<Arc<dyn FilePickerOps>> {
 // 剪贴板统一入口
 // ---------------------------------------------------------------------------
 
-/// 桌面内建 arboard 后端（仅非 wasm/android 且启用 `sys-clipboard` 时编译）。
+/// 桌面内建 arboard 后端（仅桌面三端且启用 `sys-clipboard` 时编译，与依赖的桌面 target 门控一致）。
 #[cfg(all(
     feature = "sys-clipboard",
-    not(target_arch = "wasm32"),
-    not(target_os = "android")
+    any(windows, target_os = "macos", target_os = "linux")
 ))]
 mod arboard_backend {
     thread_local! {
@@ -1050,21 +1047,80 @@ mod arboard_backend {
     }
 }
 
-/// 桌面内建 rfd 后端（仅启用 `sys-filedialog` 且非 wasm/android/ios 时编译）。
+/// 桌面内建 rfd 后端（仅桌面三端且启用 `sys-filedialog` 时编译，与依赖的桌面 target 门控一致）。
 ///
 /// 用 [`rfd::AsyncFileDialog`]：它在独立线程内跑原生对话框的事件循环并以 oneshot 回传
 /// 结果，`.await` 期间挂起当前异步任务而不阻塞 tokio 工作线程、也不占 UI 线程，
 /// 故可安全地在视图回调（`async fn`）与组件点击分发内直接调用。
 #[cfg(all(
     feature = "sys-filedialog",
-    not(target_arch = "wasm32"),
-    not(target_os = "android"),
-    not(target_os = "ios")
+    any(windows, target_os = "macos", target_os = "linux")
 ))]
 mod rfd_backend {
     use super::{BoxFuture, FilePickerOps};
 
-    /// 组装对话框：标题 + 过滤器（扩展名不带点，与 trait 同约定）。
+    /// 把裸 HWND 包成 `HasWindowHandle`，供 rfd 设父窗口。
+    ///
+    /// rfd 不设 parent 时：Win32 `IFileDialog::Show(NULL)` 没有 owner，对话框会被系统放到
+    /// **主屏左上角 (0,0)**、且不置顶——多屏环境下用户盯着扩展屏，就表现为「点了按钮却不弹文件框」
+    /// （实测：主屏 200%、应用窗口在扩展屏最大化时，对话框开在主屏 (0,0) 1794×807）。
+    /// 设了 owner 后由系统居中到父窗口所在屏，并随父窗口置顶。
+    #[cfg(target_os = "windows")]
+    struct RawHwnd(isize);
+
+    #[cfg(target_os = "windows")]
+    impl raw_window_handle::HasWindowHandle for RawHwnd {
+        fn window_handle(
+            &self,
+        ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+            use raw_window_handle::{HandleError, RawWindowHandle, Win32WindowHandle, WindowHandle};
+            let hwnd = std::num::NonZeroIsize::new(self.0).ok_or(HandleError::Unavailable)?;
+            let handle = Win32WindowHandle::new(hwnd);
+            // SAFETY: Win32WindowHandle 仅借用本结构体持有的 HWND 数值，窗口由框架持有且不会在
+            // 对话框存活期间销毁（调用点就在视图回调内、窗口必然存活）。
+            Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(handle)) })
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    impl raw_window_handle::HasDisplayHandle for RawHwnd {
+        fn display_handle(
+            &self,
+        ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+            use raw_window_handle::{DisplayHandle, RawDisplayHandle, WindowsDisplayHandle};
+            // SAFETY: Windows 显示句柄无状态，rfd 在 Windows 上也只用窗口句柄做 owner。
+            Ok(unsafe {
+                DisplayHandle::borrow_raw(RawDisplayHandle::Windows(WindowsDisplayHandle::new()))
+            })
+        }
+    }
+
+    /// 当前应用窗口的 HWND（**仅当**前台窗口属于本进程时返回，避免把对话框挂到别的程序上）。
+    #[cfg(target_os = "windows")]
+    fn owner_hwnd() -> Option<RawHwnd> {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetForegroundWindow() -> isize;
+            fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcessId() -> u32;
+        }
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd == 0 {
+            return None;
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == unsafe { GetCurrentProcessId() } {
+            Some(RawHwnd(hwnd))
+        } else {
+            None
+        }
+    }
+
+    /// 组装对话框：标题 + 过滤器（扩展名不带点，与 trait 同约定）+ 父窗口（Windows）。
     fn dialog(title: &str, filters: &[(&str, &[&str])]) -> rfd::AsyncFileDialog {
         let mut d = rfd::AsyncFileDialog::new();
         if !title.is_empty() {
@@ -1074,6 +1130,10 @@ mod rfd_backend {
             if !exts.is_empty() {
                 d = d.add_filter(*name, exts);
             }
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(owner) = owner_hwnd() {
+            d = d.set_parent(&owner);
         }
         d
     }
@@ -1127,16 +1187,14 @@ pub fn clipboard_get() -> Option<String> {
     }
     #[cfg(all(
         feature = "sys-clipboard",
-        not(target_arch = "wasm32"),
-        not(target_os = "android")
+        any(windows, target_os = "macos", target_os = "linux")
     ))]
     {
         arboard_backend::get_text()
     }
     #[cfg(not(all(
         feature = "sys-clipboard",
-        not(target_arch = "wasm32"),
-        not(target_os = "android")
+        any(windows, target_os = "macos", target_os = "linux")
     )))]
     {
         None
@@ -1151,16 +1209,14 @@ pub fn clipboard_put(text: &str) {
     }
     #[cfg(all(
         feature = "sys-clipboard",
-        not(target_arch = "wasm32"),
-        not(target_os = "android")
+        any(windows, target_os = "macos", target_os = "linux")
     ))]
     {
         arboard_backend::put_text(text);
     }
     #[cfg(not(all(
         feature = "sys-clipboard",
-        not(target_arch = "wasm32"),
-        not(target_os = "android")
+        any(windows, target_os = "macos", target_os = "linux")
     )))]
     {
         let _ = text;

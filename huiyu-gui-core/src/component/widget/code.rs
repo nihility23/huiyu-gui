@@ -42,6 +42,8 @@ pub enum CodeLang {
     Rust,
     Ui,
     Toml,
+    Json,
+    CCpp,
     Plain,
 }
 
@@ -51,6 +53,8 @@ impl CodeLang {
             "rust" | "rs" => CodeLang::Rust,
             "ui" | "huiyu" | "dsl" => CodeLang::Ui,
             "toml" | "cargo" => CodeLang::Toml,
+            "json" => CodeLang::Json,
+            "c" | "cpp" | "cc" | "cxx" | "c++" | "h" | "hpp" | "hh" => CodeLang::CCpp,
             _ => CodeLang::Plain,
         }
     }
@@ -67,12 +71,14 @@ impl CodeLang {
         CodeLang::from_str(ext)
     }
 
-    /// 语言键文本（对应 DSL `language` 属性取值：rust/ui/toml/plain）。
+    /// 语言键文本（对应 DSL `language` 属性取值：rust/ui/toml/json/cpp/plain）。
     pub fn key(self) -> &'static str {
         match self {
             CodeLang::Rust => "rust",
             CodeLang::Ui => "ui",
             CodeLang::Toml => "toml",
+            CodeLang::Json => "json",
+            CodeLang::CCpp => "cpp",
             CodeLang::Plain => "plain",
         }
     }
@@ -113,6 +119,195 @@ const UI_TYPES: &[&str] = &[
     "ScrollView", "Surface", "Mask", "Theme",
 ];
 
+/// C/C++ 关键字（含常见标准类型关键字与流程/存储控制字）。
+const C_KEYWORDS: &[&str] = &[
+    "auto", "break", "case", "const", "continue", "default", "do", "else", "enum", "extern",
+    "for", "goto", "if", "inline", "register", "restrict", "return", "sizeof", "static",
+    "struct", "switch", "typedef", "union", "volatile", "while", "_Bool",
+    // C++ 增量
+    "class", "namespace", "template", "typename", "public", "private", "protected", "virtual",
+    "override", "final", "new", "delete", "this", "using", "operator", "friend", "constexpr",
+    "true", "false", "nullptr",
+];
+
+/// C/C++ 常见类型名（视为类型色）。
+const C_TYPES: &[&str] = &[
+    "int", "char", "short", "long", "float", "double", "unsigned", "signed", "void",
+    "size_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t",
+    "uint64_t", "bool", "string", "vector", "map", "set",
+];
+
+/// JSON 字面量关键字（true/false/null）。JSON 的键由字符串+冒号识别（见 `tokenize` 字符串分支）。
+const JSON_KEYWORDS: &[&str] = &["true", "false", "null"];
+
+/// M21·E9 smart Home：行内首个非空白字符的列（0 基）；整行空白（含纯空行）返回 0。
+/// 纯函数，供 core 单测。
+pub fn first_non_blank_col(line: &str) -> usize {
+    let idx = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    // 整行皆空白（含纯空行）无「首个非空白列」，归 0；否则返回前导空白长度（tab 已展开口径下
+    // 以原始字符列计，渲染期光标列同样按原始字符列寻址，二者一致）。
+    if idx == line.chars().count() {
+        0
+    } else {
+        idx
+    }
+}
+
+/// M21·E7 括号匹配：给定光标 `(行, 列)`，返回与光标处（或其左一格）括号**配对的括号位置** `(行, 列)`；
+/// 光标不在括号上、或全文无配对则 `None`。逐行流扫描，跳过字符串字面量与 `//` 行注释；
+/// 跨行字符串按逐行独立处理（与分词器同限，作高亮启发足够）。纯函数，供 core 单测。
+pub fn match_bracket(text: &str, cursor_line: usize, cursor_col: usize) -> Option<(usize, usize)> {
+    bracket_pair(text, cursor_line, cursor_col).map(|(_, partner)| partner)
+}
+
+/// M21·E7 括号配对（含锚点）：返回 `((锚点行, 锚点列), (配对行, 配对列))`。锚点即光标处或其左一格的括号。
+/// 纯函数，供 core 单测与渲染高亮同用。
+pub fn bracket_pair(text: &str, cursor_line: usize, cursor_col: usize) -> Option<((usize, usize), (usize, usize))> {
+    let is_open = |c: char| matches!(c, '(' | '[' | '{');
+    let is_close = |c: char| matches!(c, ')' | ']' | '}');
+    let closes = |c: char| match c {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        _ => '\0',
+    };
+    let lines: Vec<Vec<char>> = text.split('\n').map(|l| l.chars().collect()).collect();
+    // 候选锚点：光标处字符，或光标左一格（多数编辑器在括号右侧也高亮其左括号）。
+    let row = lines.get(cursor_line)?;
+    let mut start: Option<(usize, usize)> = None;
+    for cc in [cursor_col, cursor_col.saturating_sub(1)] {
+        if cc < row.len() && (is_open(row[cc]) || is_close(row[cc])) {
+            start = Some((cursor_line, cc));
+            break;
+        }
+    }
+    let start = start?;
+    let mut stack: Vec<(usize, usize, char)> = Vec::new();
+    let mut map: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
+    for (li, row) in lines.iter().enumerate() {
+        let mut in_str = false;
+        let mut quote = '"';
+        let mut ci = 0usize;
+        while ci < row.len() {
+            let c = row[ci];
+            if !in_str && c == '/' && ci + 1 < row.len() && row[ci + 1] == '/' {
+                break; // 行注释，后续忽略
+            }
+            if in_str {
+                if c == '\\' {
+                    ci += 2;
+                    continue;
+                }
+                if c == quote {
+                    in_str = false;
+                }
+                ci += 1;
+                continue;
+            }
+            if c == '"' || c == '\'' {
+                in_str = true;
+                quote = c;
+                ci += 1;
+                continue;
+            }
+            if is_open(c) {
+                stack.push((li, ci, c));
+            } else if is_close(c) {
+                if let Some((ol, oc, obc)) = stack.pop() {
+                    if closes(obc) == c {
+                        map.insert((ol, oc), (li, ci));
+                        map.insert((li, ci), (ol, oc));
+                    }
+                }
+            }
+            ci += 1;
+        }
+    }
+    let partner = *map.get(&start)?;
+    Some((start, partner))
+}
+
+/// M21·E9 代码折叠：按花括号块给出可折叠区间 `(起始行, 结束行)`（0 基，仅收跨行的块，起始=锚点行）。
+/// 逐行计花括号并跳过字符串/行注释，栈配对 `{...}`；同不成对的左括号（如未闭合）自然被忽略。
+/// 纯函数，供 core 单测。
+pub fn foldable_regions(lines: &[String]) -> Vec<(usize, usize)> {
+    let mut stack: Vec<usize> = Vec::new();
+    let mut regions: Vec<(usize, usize)> = Vec::new();
+    for (li, line) in lines.iter().enumerate() {
+        let cs: Vec<char> = line.chars().collect();
+        let mut in_str = false;
+        let mut quote = '"';
+        let mut ci = 0usize;
+        while ci < cs.len() {
+            let c = cs[ci];
+            if !in_str && c == '/' && ci + 1 < cs.len() && cs[ci + 1] == '/' {
+                break;
+            }
+            if in_str {
+                if c == '\\' {
+                    ci += 2;
+                    continue;
+                }
+                if c == quote {
+                    in_str = false;
+                }
+                ci += 1;
+                continue;
+            }
+            if c == '"' || c == '\'' {
+                in_str = true;
+                quote = c;
+                ci += 1;
+                continue;
+            }
+            if c == '{' {
+                stack.push(li);
+            } else if c == '}' {
+                if let Some(o) = stack.pop() {
+                    if o < li {
+                        regions.push((o, li));
+                    }
+                }
+            }
+            ci += 1;
+        }
+    }
+    regions.sort_unstable();
+    regions
+}
+
+/// M21·E9 折叠态下的可见源行索引序列：对每个锚点在 `collapsed` 中的区间 `(a,b)`，隐藏 `a+1..=b`
+/// 各行（锚点行 `a` 自身保留显示）。区间重叠/嵌套按「任一道折叠命中即隐藏」处理。纯函数，供 core 单测。
+pub fn visible_line_indices(
+    total: usize,
+    collapsed: &std::collections::HashSet<usize>,
+    regions: &[(usize, usize)],
+) -> Vec<usize> {
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut hidden = vec![false; total];
+    let last = total - 1;
+    for &(a, b) in regions {
+        if collapsed.contains(&a) {
+            let hi = b.min(last);
+            for j in (a + 1)..=hi {
+                hidden[j] = true;
+            }
+        }
+    }
+    (0..total).filter(|&j| !hidden[j]).collect()
+}
+
+/// M21·E9 Word Wrap：一行 `char_count` 个字符在每视觉行最多 `max_cols` 列下折算出的视觉行数。
+/// `max_cols==0` 视为不换行（恒 1 行）。纯函数，供 core 单测。
+pub fn wrap_row_count(char_count: usize, max_cols: usize) -> usize {
+    if max_cols == 0 || char_count == 0 {
+        return 1;
+    }
+    (char_count + max_cols - 1) / max_cols
+}
+
 fn is_ident_start(c: char) -> bool {
     c == '_' || c.is_alphabetic()
 }
@@ -139,9 +334,9 @@ pub fn tokenize(line: &str, lang: CodeLang) -> Vec<(String, TokenKind)> {
     let trimmed = line.trim_start();
     let indent = &line[..line.len() - trimmed.len()];
     let line_comment_prefix: Option<&str> = match lang {
-        CodeLang::Rust => Some("//"),
+        CodeLang::Rust | CodeLang::CCpp => Some("//"),
         CodeLang::Ui | CodeLang::Toml => Some("#"),
-        CodeLang::Plain => None,
+        CodeLang::Json | CodeLang::Plain => None,
     };
     if let Some(pfx) = line_comment_prefix {
         if trimmed.starts_with(pfx) {
@@ -188,7 +383,18 @@ pub fn tokenize(line: &str, lang: CodeLang) -> Vec<(String, TokenKind)> {
                     break;
                 }
             }
-            out.push((s, TokenKind::String));
+            // JSON：字符串后紧跟 `:` 视为键（属性色），否则为值字符串。
+            let mut kind = TokenKind::String;
+            if lang == CodeLang::Json {
+                let mut k = i;
+                while k < n && b[k] == ' ' {
+                    k += 1;
+                }
+                if k < n && b[k] == ':' {
+                    kind = TokenKind::Property;
+                }
+            }
+            out.push((s, kind));
             continue;
         }
         // 数字
@@ -285,6 +491,24 @@ fn classify_word(word: &str, next: Option<char>, lang: CodeLang, _start: usize, 
                 TokenKind::Plain
             }
         }
+        CodeLang::CCpp => {
+            if C_KEYWORDS.contains(&word) {
+                TokenKind::Keyword
+            } else if C_TYPES.contains(&word) {
+                TokenKind::Type
+            } else if next == Some('(') {
+                TokenKind::Func
+            } else {
+                TokenKind::Plain
+            }
+        }
+        CodeLang::Json => {
+            if JSON_KEYWORDS.contains(&word) {
+                TokenKind::Keyword
+            } else {
+                TokenKind::Plain
+            }
+        }
         CodeLang::Plain => TokenKind::Plain,
     }
 }
@@ -354,6 +578,16 @@ pub struct Code {
     pub scrollbar_drag_offset: f32,
     /// 选区高亮底色。
     pub selection_color: Color,
+    /// M21·E9：是否按词软换行（Word Wrap）。为真时超宽行折为多视觉行显示、不出现横向溢出；
+    /// 为假时维持等宽单行口径（`dnd_geom` 反算不受影响）。默认关。
+    pub word_wrap: bool,
+    /// M21·E9：当前处于折叠（收起）态的锚点行集合（0 基，锚点=块起始行）。渲染期跳过其被折叠区间。
+    pub collapsed: std::collections::HashSet<usize>,
+    /// M21·E7：括号匹配高亮底色（内部固定语义色，非 DSL 配置项）。
+    pub bracket_match_color: Color,
+    /// M21·E10：诊断标记行集（0 基）。gutter 画圆点标记、对应行文字下方画波浪下划线。
+    /// 由宿主经 [`Code::set_diagnostics`] 灌入（复用问题面板数据源的错误行）。
+    pub diagnostic_lines: std::collections::HashSet<usize>,
     /// M15·B4 残余：渲染期缓存的等宽几何三标量 `(单字符宽, 内容区绝对 x, 有效行高)`。
     /// 等宽字体下仅凭三者即可在交互期无 render 反算「屏幕坐标 ↔ `(行, 列)`」，
     /// 与 [`Code::set_cursor_from_click`] 同一口径；`None` = 尚未渲染、未就绪。
@@ -404,6 +638,10 @@ impl Code {
             is_scrollbar_dragging: false,
             scrollbar_drag_offset: 0.0,
             selection_color: Color::rgb(38, 79, 120),
+            word_wrap: false,
+            collapsed: std::collections::HashSet::new(),
+            bracket_match_color: Color::rgba(90, 130, 90, 120),
+            diagnostic_lines: std::collections::HashSet::new(),
             dnd_geom: RefCell::new(None),
             token_cache: RefCell::new(HashMap::new()),
         }
@@ -495,6 +733,13 @@ impl Code {
         self.scroll_y = (self.scroll_y + delta).clamp(0.0, self.max_scroll());
     }
 
+    /// 整树重建后回注纵向滚动偏移（按当前 `max_scroll` 夹取，越界压回）。供 M21·E5
+    /// 框架滚动快照/回注机制（`collect_scroll_offsets`/`apply_scroll_offset`）在 resize/reload
+    /// 后保住 `Code` 的滚动位置，与 List/Tree/Table 的 `restore_scroll_offset` 同名同义。
+    pub fn restore_scroll_offset(&mut self, offset: f32) {
+        self.scroll_y = offset.clamp(0.0, self.max_scroll());
+    }
+
     // ===== 纵向滚动条拖拽（与 TextArea/RichEditor 同族的按下-拖动-抬起链） =====
 
     /// 滚动条几何 `(track_x, track_w, track_top, track_h, thumb_h, thumb_y)`；
@@ -582,6 +827,13 @@ impl Code {
             self.scroll_y = top + lh - self.height;
         }
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
+    }
+
+    /// M21·E6/E10 供宿主命令式滚动使当前光标行可见（成员跳转 / 跳首个问题）——外部改了
+    /// `cursor_line` 后调此即把该行滚入视口。公开的 `ensure_cursor_visible` 薄封装。
+    pub fn reveal_cursor(&mut self) {
+        self.current_line = self.cursor_line;
+        self.ensure_cursor_visible();
     }
 
     /// 在光标处插入一个字符（有非空选区先替换选区）。
@@ -723,7 +975,11 @@ impl Code {
                     self.cursor_col = self.cursor_col.min(llen);
                 }
             }
-            "Home" => self.cursor_col = 0,
+            // M21·E9 smart Home：先到首个非空白列，再按回列 0（光标已在缩进列则切换）。
+            "Home" => {
+                let ind = first_non_blank_col(&lines[cur_line]);
+                self.cursor_col = if self.cursor_col == ind { 0 } else { ind };
+            }
             "End" => self.cursor_col = lines[cur_line].chars().count(),
             _ => return false,
         }
@@ -852,8 +1108,43 @@ impl Code {
         self.ensure_cursor_visible();
     }
 
-    // ==================== M15·B4 残余：文字选区基座 + 拖拽缓存反算 ====================
+    /// M21·E9 代码折叠：切换某锚点行的折叠态（该锚点为 [`foldable_regions`] 给出的块起始行时有效）。
+    /// 折叠状态模型即 `collapsed` 集合；渲染折叠布局与光标几何联动属后续实机验证项。
+    pub fn toggle_fold(&mut self, line: usize) {
+        if self.collapsed.contains(&line) {
+            self.collapsed.remove(&line);
+        } else {
+            self.collapsed.insert(line);
+        }
+    }
 
+    /// M21·E9 折叠/展开光标所在（或最内层包含光标）的花括号块：按 [`foldable_regions`]
+    /// 反查包含 `cursor_line` 的最深锚点后切换其折叠态（[`toggle_fold`] 同一状态模型）。
+    /// 光标不在任何跨行块内返回 `false`（调用方可回显提示）。供宿主 UI 命令式触发。
+    pub fn toggle_fold_at_cursor(&mut self) -> bool {
+        let regions = foldable_regions(&self.owned_lines());
+        // 最内层 = 锚点行最大且仍 ≤ 光标行的包含区间（嵌套时先折叠最里层，IDEA 同口径）。
+        let anchor = regions
+            .iter()
+            .filter(|(a, b)| *a <= self.cursor_line && self.cursor_line <= *b)
+            .map(|(a, _)| *a)
+            .max();
+        match anchor {
+            Some(a) => {
+                self.toggle_fold(a);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// M21·E10 诊断回显：灌入错误/警告行号（0 基），gutter 画标记、行下画波浪线。
+    /// 数据源由宿主提供（复用问题面板 / 构建诊断），组件只按行号呈现。
+    pub fn set_diagnostics(&mut self, lines: &[usize]) {
+        self.diagnostic_lines = lines.iter().copied().collect();
+    }
+
+    // ==================== M15·B4 残余：文字选区基座 + 拖拽缓存反算 ====================
     /// 归一化选区为有序 `(起点, 终点)`（按 `(行, 列)` 字典序比较）；无选区或空选区返回 `None`。
     fn sel_ordered(&self) -> Option<((usize, usize), (usize, usize))> {
         let (a, b) = (self.sel_start?, self.sel_end?);
@@ -1361,6 +1652,41 @@ impl Widget for Code {
                 Self::draw_text(render, run_x, baseline, &tok, &font, color);
                 run_x += render.get_text_width_font(&tok, self.font_size, &self.font_family, false, false);
             }
+
+            // M21·E10 诊断波浪线：该行被标记为错误/警告时，在文字基线下方画一段段红色短划（近似波浪）。
+            if self.diagnostic_lines.contains(&idx) {
+                let uw = (run_x - (content_x + 4.0)).max(char_w);
+                let uy = top + lh - 3.0;
+                let dash = (char_w * 2.0).max(3.0);
+                let step = dash * 1.6;
+                let mut dx = 0.0;
+                let red = Color::rgb(210, 80, 90);
+                while dx < uw {
+                    let seg = (uw - dx).min(dash);
+                    Self::draw_rect(render, content_x + 4.0 + dx, uy, seg, 1.5, red);
+                    dx += step;
+                }
+            }
+        }
+
+        // M21·E7 括号匹配高亮：聚焦编辑态下，把光标处括号与其配对括号各画一块底色。
+        // 纯附加绘制，不改任何行几何 / dnd_geom / 光标反算口径；每帧扫描一次全文（仅聚焦时）。
+        if self.is_focused && !self.readonly {
+            if let Some((a, b)) = bracket_pair(&self.text, self.cursor_line, self.cursor_col) {
+                for (bi, bc) in [a, b] {
+                    if bi < first || bi >= last {
+                        continue;
+                    }
+                    let raw = lines.get(bi).copied().unwrap_or("");
+                    let expanded = self.expand_tabs(raw);
+                    let col = bc.min(expanded.chars().count());
+                    let prefix: String = expanded.chars().take(col).collect();
+                    let bx = content_x + 4.0
+                        + render.get_text_width_font(&prefix, self.font_size, &self.font_family, false, false);
+                    let btop = self.y + bi as f32 * lh - self.scroll_y;
+                    Self::draw_rect(render, bx, btop, char_w, lh, self.bracket_match_color);
+                }
+            }
         }
 
         // 编辑光标（聚焦且非只读时）：竖线绘制在光标列，随光标滚动。
@@ -1388,6 +1714,11 @@ impl Widget for Code {
                 let nx = self.x + gutter_w - nw - self.font_size * 0.5;
                 let color = if idx == self.current_line { self.fg } else { self.gutter_fg };
                 Self::draw_text(render, nx, baseline, &num, &font, color);
+                // M21·E10：错误/警告行在 gutter 左缘画一个红色圆点标记。
+                if self.diagnostic_lines.contains(&idx) {
+                    let d = (self.font_size * 0.4).max(4.0);
+                    Self::draw_rect(render, self.x + 2.0, top + (lh - d) * 0.5, d, d, Color::rgb(210, 80, 90));
+                }
             }
             render.pop_clip();
         }
@@ -1446,6 +1777,29 @@ impl Widget for Code {
             }
             "show-line-numbers" => self.show_line_numbers = matches!(value.trim(), "true" | "1" | "on"),
             "readonly" | "read-only" => self.readonly = matches!(value.trim(), "true" | "1" | "on"),
+            // M21·E9：Word Wrap 开关（`{{}}` 绑定运行期回推亦走此路径）。
+            "word-wrap" => self.word_wrap = matches!(value.trim(), "true" | "1" | "on"),
+            // M21·E7：配色双路径之运行期路（工厂臂负责静态路）。色串解析失败保持原值。
+            "current-line-color" => {
+                if let Ok(c) = Color::parse(value.trim()) {
+                    self.current_line_color = c;
+                }
+            }
+            "selection-color" => {
+                if let Ok(c) = Color::parse(value.trim()) {
+                    self.selection_color = c;
+                }
+            }
+            "gutter-background-color" => {
+                if let Ok(c) = Color::parse(value.trim()) {
+                    self.gutter_bg = c;
+                }
+            }
+            "gutter-color" => {
+                if let Ok(c) = Color::parse(value.trim()) {
+                    self.gutter_fg = c;
+                }
+            }
             _ => {}
         }
     }
@@ -1513,10 +1867,185 @@ mod tests {
         assert_eq!(CodeLang::from_path("C:\\proj\\layout.UI"), CodeLang::Ui);
         assert_eq!(CodeLang::from_path("Cargo.toml"), CodeLang::Toml);
         assert_eq!(CodeLang::from_path("README"), CodeLang::Plain);
-        assert_eq!(CodeLang::from_path("data.json"), CodeLang::Plain);
+        // M21·E9：新增 json/c/cpp 语言由扩展名推断
+        assert_eq!(CodeLang::from_path("data.json"), CodeLang::Json);
+        assert_eq!(CodeLang::from_path("main.cpp"), CodeLang::CCpp);
+        assert_eq!(CodeLang::from_path("util.h"), CodeLang::CCpp);
         // key() 与 DSL language 取值一致
         assert_eq!(CodeLang::from_path("x.rs").key(), "rust");
         assert_eq!(CodeLang::from_path("x.ui").key(), "ui");
+        assert_eq!(CodeLang::from_path("x.json").key(), "json");
+        assert_eq!(CodeLang::from_path("x.cpp").key(), "cpp");
+    }
+
+    // ==================== M21·E9 多语言 tokenize ====================
+
+    #[test]
+    fn json_tokenize_keys_values_literals() {
+        // 键（字符串后紧跟冒号）= Property；值字符串 = String；true/false/null = Keyword；数字 = Number。
+        let toks = tokenize(r#"{ "name": "x", "age": 3, "ok": true }"#, CodeLang::Json);
+        let find = |w: &str| toks.iter().find(|(t, _)| t == w).map(|(_, k)| *k);
+        assert_eq!(find("\"name\""), Some(TokenKind::Property));
+        assert_eq!(find("\"age\""), Some(TokenKind::Property));
+        assert_eq!(find("\"x\""), Some(TokenKind::String));
+        assert_eq!(find("true"), Some(TokenKind::Keyword));
+        assert_eq!(find("3"), Some(TokenKind::Number));
+    }
+
+    #[test]
+    fn ccpp_tokenize_keyword_type_func() {
+        let toks = tokenize("int main() { return 0; }", CodeLang::CCpp);
+        let find = |w: &str| toks.iter().find(|(t, _)| t == w).map(|(_, k)| *k);
+        assert_eq!(find("int"), Some(TokenKind::Type));
+        assert_eq!(find("main"), Some(TokenKind::Func));
+        assert_eq!(find("return"), Some(TokenKind::Keyword));
+        assert_eq!(find("0"), Some(TokenKind::Number));
+        // 行注释（//）识别
+        let cs = tokenize("// note", CodeLang::CCpp);
+        assert!(cs.iter().any(|(_, k)| *k == TokenKind::Comment));
+    }
+
+    #[test]
+    fn from_str_aliases_for_new_langs() {
+        assert_eq!(CodeLang::from_str("json"), CodeLang::Json);
+        assert_eq!(CodeLang::from_str("cpp"), CodeLang::CCpp);
+        assert_eq!(CodeLang::from_str("C++"), CodeLang::CCpp);
+        assert_eq!(CodeLang::from_str("hpp"), CodeLang::CCpp);
+        assert_eq!(CodeLang::from_str("unknown"), CodeLang::Plain);
+    }
+
+    // ==================== M21·E9 smart Home / 折叠 / 换行 纯函数 ====================
+
+    #[test]
+    fn first_non_blank_col_counts_indent() {
+        assert_eq!(first_non_blank_col("    x = 1"), 4);
+        assert_eq!(first_non_blank_col("\t\ty"), 2);
+        assert_eq!(first_non_blank_col("abc"), 0);
+        // 整行空白 / 空行 → 0
+        assert_eq!(first_non_blank_col("   "), 0);
+        assert_eq!(first_non_blank_col(""), 0);
+    }
+
+    #[test]
+    fn smart_home_moves_to_first_non_blank() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 300.0);
+        code.readonly = false;
+        code.text = "    fn a() {}".to_string();
+        code.cursor_line = 0;
+        code.cursor_col = 10;
+        // 第一次 Home → 首个非空白列 4；第二次 → 0；第三次 → 4（循环）。
+        assert!(code.move_cursor("Home"));
+        assert_eq!(code.cursor_col, 4);
+        assert!(code.move_cursor("Home"));
+        assert_eq!(code.cursor_col, 0);
+        assert!(code.move_cursor("Home"));
+        assert_eq!(code.cursor_col, 4);
+    }
+
+    #[test]
+    fn bracket_pair_matches_same_and_cross_line() {
+        // 同行：锚点 '(' 在 (0,0)，配对 ')' 在 (0,2)。
+        let bp = bracket_pair("(x)", 0, 0).unwrap();
+        assert_eq!(bp, ((0, 0), (0, 2)));
+        assert_eq!(match_bracket("(x)", 0, 0), Some((0, 2)));
+        // 光标在右括号上：锚点 (0,2) 配对 (0,0)。
+        assert_eq!(match_bracket("(x)", 0, 2), Some((0, 0)));
+        // 光标紧邻括号右侧（col=1 落在 'x'）→ 回退左一格取 '('。
+        assert_eq!(match_bracket("(x)", 0, 1), Some((0, 2)));
+        // 跨行配对。
+        assert_eq!(match_bracket("(\nx\n)", 0, 0), Some((2, 0)));
+        // 不匹配的类型不成对。
+        assert_eq!(match_bracket("[a)", 0, 0), None);
+        // 光标不在括号上。
+        assert_eq!(match_bracket("abc", 0, 1), None);
+    }
+
+    #[test]
+    fn foldable_regions_only_multiline_blocks() {
+        let lines = vec!["fn f() {".to_string(), "  body".to_string(), "}".to_string()];
+        assert_eq!(foldable_regions(&lines), vec![(0, 2)]);
+        // 单行花括号块不产折叠区（o<li 不成立）。
+        let one = vec!["a {} b".to_string()];
+        assert!(foldable_regions(&one).is_empty());
+        // 字符串内的花括号被跳过。
+        let s = vec!["let x = \"{".to_string(), "}\"".to_string()];
+        assert!(foldable_regions(&s).is_empty());
+    }
+
+    #[test]
+    fn visible_line_indices_hides_collapsed_body() {
+        use std::collections::HashSet;
+        let regions = vec![(0usize, 2usize)];
+        let mut collapsed = HashSet::new();
+        // 未折叠：全可见。
+        assert_eq!(visible_line_indices(3, &collapsed, &regions), vec![0, 1, 2]);
+        // 折叠锚点 0：隐藏 1..=2，仅留 0。
+        collapsed.insert(0);
+        assert_eq!(visible_line_indices(3, &collapsed, &regions), vec![0]);
+    }
+
+    #[test]
+    fn wrap_row_count_ceil_semantics() {
+        assert_eq!(wrap_row_count(10, 3), 4);
+        assert_eq!(wrap_row_count(6, 3), 2);
+        assert_eq!(wrap_row_count(0, 3), 1);
+        // max_cols==0 视为不换行。
+        assert_eq!(wrap_row_count(99, 0), 1);
+    }
+
+    // ==================== M21·E7 配色 set_attr 运行期路 ====================
+
+    #[test]
+    fn set_attr_parses_colors() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 300.0);
+        code.set_attr("current-line-color", "#ff0000");
+        assert_eq!(code.current_line_color, Color::rgb(255, 0, 0));
+        code.set_attr("selection-color", "#0080ff");
+        assert_eq!(code.selection_color, Color::rgb(0, 128, 255));
+        // 非法色串保持原值不覆盖。
+        let before = code.current_line_color;
+        code.set_attr("current-line-color", "not-a-color");
+        assert_eq!(code.current_line_color, before);
+    }
+
+    #[test]
+    fn toggle_fold_and_diagnostics_state() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 300.0);
+        code.text = "fn f() {\n  a\n}".to_string();
+        // 折叠/展开锚点 0。
+        code.toggle_fold(0);
+        assert!(code.collapsed.contains(&0));
+        code.toggle_fold(0);
+        assert!(!code.collapsed.contains(&0));
+        // 诊断行集合。
+        code.set_diagnostics(&[1, 2]);
+        assert!(code.diagnostic_lines.contains(&1));
+        assert!(code.diagnostic_lines.contains(&2));
+        assert!(!code.diagnostic_lines.contains(&0));
+    }
+
+    #[test]
+    fn toggle_fold_at_cursor_picks_innermost_and_reports_miss() {
+        let mut code = Code::new(0.0, 0.0, 400.0, 300.0);
+        // 外层块 (0,4)，内层块 (1,3)：光标在最内层块内 → 折内层锚点 1。
+        code.text = "fn outer() {\n  if c {\n    a\n  }\n}".to_string();
+        code.cursor_line = 2;
+        assert!(code.toggle_fold_at_cursor());
+        assert!(code.collapsed.contains(&1));
+        assert!(!code.collapsed.contains(&0));
+        // 再按一次 → 展开内层（同锚点切换）。
+        assert!(code.toggle_fold_at_cursor());
+        assert!(!code.collapsed.contains(&1));
+        // 光标移到外层闭括号行：不再被内层块包含 → 命中外层锚点 0。
+        code.cursor_line = 4;
+        assert!(code.toggle_fold_at_cursor());
+        assert!(code.collapsed.contains(&0));
+        // 光标不在任何跨行块内 → 返 false（调用方回显提示）。
+        code.collapsed.clear();
+        code.text = "let x = 1;\nlet y = 2;".to_string();
+        code.cursor_line = 1;
+        assert!(!code.toggle_fold_at_cursor());
+        assert!(code.collapsed.is_empty());
     }
 
     #[test]
@@ -1528,6 +2057,21 @@ mod tests {
         assert!(code.max_scroll() > 0.0);
         code.scroll_by(-1e9);
         assert_eq!(code.scroll_y, 0.0);
+    }
+
+    /// M21·E5 门禁：整树重建后回注滚动偏移按 `max_scroll` 夹取——越上界压回最大、负值压回 0、
+    /// 界内原样落位（供框架滚动快照/回注在 resize/reload 后保住编辑器滚动位置）。
+    #[test]
+    fn restore_scroll_offset_clamps() {
+        let mut code = Code::new(0.0, 0.0, 200.0, 100.0);
+        code.text = (0..100).map(|i| format!("line {}", i)).collect::<Vec<_>>().join("\n");
+        let max = code.max_scroll();
+        code.restore_scroll_offset(50.0);
+        assert_eq!(code.scroll_y, 50.0, "界内应原样落位");
+        code.restore_scroll_offset(max + 1e6);
+        assert_eq!(code.scroll_y, max, "越上界应压回 max_scroll");
+        code.restore_scroll_offset(-1.0);
+        assert_eq!(code.scroll_y, 0.0, "负值应压回 0");
     }
 
     /// 可编辑 Code 的辅助构造：非只读、光标置于文末。

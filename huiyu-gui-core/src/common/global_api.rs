@@ -366,11 +366,21 @@ pub fn video_command(cmd: &str) -> usize {
 // ==================== 按 id / name 命中特定组件 ====================
 
 /// 通配版：按 DSL 字符串 `id` 命中任意组件类型 `T` 并执行回调（转发
-/// [`WidgetFactory::with_widget_by_id`]）。`T` 为带字符串 `id` 的组件（其 `Widget::dsl_id()`
-/// 由 `create_widget` 从 `id:` 属性回填）——当前含 Tree/List/Tab/ScrollView/MenuBar/Canvas/
-/// Mask/MouseArea/Surface/SpeedDial/FloatLayout/Scene3D。取代逐组件的 `with_xxx_by_id`，
-/// 新增带 id 组件只需覆写 `Widget::set_dsl_id`、无需再加专名门面。命中后自动标脏宿主 widget
-/// 触发重绘，返回是否命中。
+/// [`WidgetFactory::with_widget_by_id`]）。三条命中依据：
+///
+/// ① **主注册表内一律命中**：构建期 `WidgetFactory::build_widgets_recursive` 会把 `id:`
+/// 登记进 `WidgetRegistry` 的 `dsl_id → widget_id` 索引，任何 tag 只要写了 `id:` 即可，
+/// 无需自带 `id` 字段、也无需覆写 `Widget::dsl_id`（Label / Input / Select / Button 等全部适用，
+/// O(1) 查表）。新增组件无需再加专名门面。
+/// ② 主表按 `Widget::dsl_id()` 的兼容比对（旧路径，索引未命中时兜底）。
+/// ③ **宿主内部件**同理可寻址：ScrollView 内容 / Tab 页 / Splitter 面板 / Dialog、Drawer、
+/// FloatLayout 内容区的子件不进主表，改由宿主自持「DSL id → 子件」明细，经
+/// [`Widget::inner_dsl_entries`] 统一交出，容器实现内部已递归下钻（多层嵌套同样覆盖）。
+/// 明细里的 id 取自模板的 `id:` 属性，与内部件是否覆写 `dsl_id` 无关。
+///
+/// 于是**任何组件、在任何位置，只要写了 `id:` 即可被命中**，无需自带 `id` 字段。
+/// 命中后自动标脏宿主 widget 触发重绘（宿主内部件路径按宿主类型区分：ScrollView 内容走脏区
+/// 标脏，页内/面板内件走整帧重绘），返回是否命中。
 /// ```ignore
 /// global_api::with_widget_by_id::<Mask>("dim_mask", |m| m.visible = false);
 /// ```
@@ -624,6 +634,20 @@ pub fn request_redraw_for_view(view_id: ViewId) {
 /// 请求指定视图所在窗口按脏区重绘（转发 [`Application::request_redraw_dirty_for_view`]）。
 pub fn request_redraw_dirty_for_view(view_id: ViewId) {
     Application::request_redraw_dirty_for_view(view_id)
+}
+
+/// 请求把某视图模型的**数据绑定字段**（`data:`/options：List/Table/Tree/Cascader 行 Vec、
+/// Select options）回推到组件，并刷新该视图所在窗口（转发 [`WidgetFactory::request_data_sync`]）。
+///
+/// 非阻塞、线程安全，**在回调内调用亦安全**（只投一条 UI 消息，不取视图锁）。需先拿到自己的
+/// `view_id`（如 [`get_current_view_id`]，或导航的返回值）。
+///
+/// 何时需要：只改 `{{}}` 属性绑定（text/value）无需调用，回调收尾会自动重放。但回调改的是
+/// **行数据模型**、且所在派发路径不自动补数据回推时必须显式调一次——异步回投、定时器 tick
+/// 回调（如 FrameAnimation 的 `@triggered`）、后台线程写完模型均属此类，否则画面停在旧数据、
+/// 要等下一次点击才更新。
+pub fn request_data_sync(view_id: ViewId) {
+    WidgetFactory::request_data_sync(view_id)
 }
 
 /// 运行期设置**当前活跃窗口**的渲染分辨率缩放比（M19·T2「性能档」，转发

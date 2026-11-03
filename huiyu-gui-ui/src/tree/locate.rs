@@ -1821,6 +1821,40 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                 content_height.max(100.0) + margins.1 + margins.3
             }
         }
+        "Table" => {
+            // Table 自带滚动，故 wrap_content 的语义是「表头 + 全部行」贴住内容：
+            // 行数取 `item-count`（数据回填后由 WidgetFactory 按真实行数写回，见
+            // `WidgetFactory::apply_table_content_height`），其次静态 `count`；两者都缺省
+            // 时视为 0 行——只留表头的高度。宁可等数据回填后由那次重排撑开，也不凭空给
+            // 一个大高度把页面撑出空白。
+            let header_height = {
+                let h = get_attr_as_float(component, "header-height", 0.0);
+                if h > 0.0 { h } else { get_attr_as_float(component, "header_height", 30.0) }
+            };
+            let row_height = {
+                let h = get_attr_as_float(component, "row-height", 0.0);
+                if h > 0.0 { h } else { get_attr_as_float(component, "row_height", 30.0) }
+            };
+            let row_count = component.attributes.get("item-count")
+                .or(component.attributes.get("count"))
+                .and_then(|v| match v {
+                    AttrValue::Number(n, _) => Some(*n as usize),
+                    _ => None,
+                })
+                .unwrap_or(0);
+
+            if dimension == "width" {
+                // 列宽之和（Column 未写 width 时按 150 计）；无 Column 子件则退回 200。
+                let cols_width: f32 = component.children.iter()
+                    .filter(|c| c.tag == "Column")
+                    .map(|c| get_attr_as_float(c, "width", 150.0))
+                    .sum();
+                if cols_width > 0.0 { cols_width + margins.0 + margins.2 } else { 200.0 + margins.0 + margins.2 }
+            } else {
+                let body_height = row_count as f32 * row_height;
+                (header_height + body_height).max(header_height) + margins.1 + margins.3
+            }
+        }
         "Select" => {
             // Select wrap_content: font_size + vertical_padding * 2
             let vertical_padding = 8.0;
@@ -1981,5 +2015,76 @@ Window {
         // 而非两项(220)，证明 hidden 不占据流式空间。
         let gap = c.y - a.y;
         assert!(approx_eq(gap, 110.0), "兄弟补位后间距应≈110，实得 {}", gap);
+    }
+
+    /// Table 的 `height: wrap_content`：表高 = 表头高 + 行数 × 行高。
+    /// 行数取 `item-count`（运行时由 `WidgetFactory::apply_table_content_height` 写回）；
+    /// 数据不够一页时表高随之收缩，溢出没了就自然无纵向滚动条。
+    #[test]
+    fn table_wrap_content_height_is_header_plus_rows() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    VLayout {
+        width: 800
+        height: 600
+        Table {
+            width: 800
+            height: wrap_content
+            row-height: 40
+            header-height: 50
+            item-count: 3
+            Column { field: "a" title: "A" width: 120 }
+            Column { field: "b" title: "B" width: 180 }
+        }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let table = &layouts[0].children[0].children[0];
+        assert_eq!(table.name, "Table");
+        // 50(表头) + 3 × 40 = 170
+        assert!(approx_eq(table.height, 170.0), "expected 170 got {}", table.height);
+    }
+
+    /// 行数缺省（数据绑定尚未回填）时只给表头高，不凭空撑开页面。
+    #[test]
+    fn table_wrap_content_height_without_rows_keeps_header_only() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    Table {
+        width: 800
+        height: wrap_content
+        Column { field: "a" title: "A" width: 120 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let table = &layouts[0].children[0];
+        // 默认表头高 30，行数 0
+        assert!(approx_eq(table.height, 30.0), "expected 30 got {}", table.height);
+    }
+
+    /// Table 的 `width: wrap_content`：列为各 Column 声明宽之和，无 Column 时退回 200。
+    #[test]
+    fn table_wrap_content_width_sums_columns() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    Table {
+        width: wrap_content
+        height: 200
+        Column { field: "a" title: "A" width: 120 }
+        Column { field: "b" title: "B" width: 180 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let table = &layouts[0].children[0];
+        assert!(approx_eq(table.width, 300.0), "expected 300 got {}", table.width);
     }
 }

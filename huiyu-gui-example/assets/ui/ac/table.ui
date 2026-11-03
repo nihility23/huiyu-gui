@@ -5,9 +5,12 @@ VLayout {
     space: 12px
     padding: 28px
     Label { text: "Table 表格" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    // 高度用 wrap_content：表高 = 表头 + 行数 × 行高，数据不够一页就收缩到末行下缘，
+    // 既不出现纵向滚动条、也不在底部留白（行数由数据回填后自动写回，无需手工声明）。
+    // 需要固定视口（如分页 / 巨量数据）时照旧写具体像素即可。
     Table {
         width: match_parent
-        height: 260px
+        height: wrap_content
         data: {{table_data}}
         border-width: 1
         editable: true
@@ -113,4 +116,46 @@ VLayout {
         Column { field: "city" title: "城市" width: 120 }
         Column { field: "status" title: "状态" width: 120 }
     }
+
+    # ===== 程序化滚动定位（scroll_to_* API：View 侧按 id 命令式调用）=====
+    # 组件带 id: 后即可被 `global_api::with_widget_by_id::<Table>("ac_scroll_table", |t| ..)` 命中
+    # （Table 已覆写 `Widget::dsl_id/set_dsl_id`，DSL 里的 `id` 属性由 create_widget 统一回填）。
+    # 下方按钮的 @click 回调分别调：scroll_to_row / scroll_row_into_view / scroll_to_bottom / scroll_to_top /
+    # scroll_to_offset / scroll_column_into_view / scroll_to_offset_x。
+    # 纵向：8 行 × 44px = 352px 超出 220px 表高；横向：可滚列总宽超出中部视口 → 两个方向都出现滚动条。
+    # 锁定列（姓名/状态）恒可见，不参与也不应参与横向定位（`scroll_column_into_view` 对它们返回 false）。
+    Label { text: "程序化滚动定位（scroll_to_row / scroll_row_into_view / scroll_to_bottom / scroll_column_into_view …）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Table {
+        id: "ac_scroll_table"
+        width: match_parent
+        height: 220px
+        row-height: 44px
+        data: {{wide_data}}
+        border-width: 1
+        border-color: #e4e7ed
+        column-line: true
+        Column { field: "name" title: "姓名" width: 120 fixed: "left" }
+        Column { field: "age" title: "年龄" width: 120 }
+        Column { field: "dept" title: "部门" width: 180 }
+        Column { field: "position" title: "职位" width: 220 }
+        Column { field: "city" title: "城市" width: 150 }
+        Column { field: "phone" title: "联系电话" width: 200 }
+        Column { field: "email" title: "邮箱" width: 300 }
+        Column { field: "entry" title: "入职日期" width: 180 }
+        Column { field: "performance" title: "绩效" width: 160 }
+        Column { field: "status" title: "状态" width: 100 fixed: "right" }
+    }
+    HLayout { width: match_parent height: wrap_content space: 10px
+        Button { text: "定位到第 6 行" width: 130px height: 34px font-size: 13px @click: "on_tbl_scroll_row" }
+        Button { text: "末行滚入可视区" width: 130px height: 34px font-size: 13px @click: "on_tbl_scroll_into_view" }
+        Button { text: "滚到底部" width: 96px height: 34px font-size: 13px @click: "on_tbl_scroll_bottom" }
+        Button { text: "回到顶部" width: 96px height: 34px font-size: 13px @click: "on_tbl_scroll_top" }
+        Button { text: "纵向偏移 120px" width: 130px height: 34px font-size: 13px @click: "on_tbl_scroll_offset" }
+    }
+    HLayout { width: match_parent height: wrap_content space: 10px
+        Button { text: "「邮箱」列滚入可视区" width: 170px height: 34px font-size: 13px @click: "on_tbl_scroll_col" }
+        Button { text: "横向偏移 600px" width: 140px height: 34px font-size: 13px @click: "on_tbl_scroll_offset_x" }
+        Button { text: "横向回到首列" width: 130px height: 34px font-size: 13px @click: "on_tbl_scroll_x_reset" }
+    }
+    Label { text: {{table_scroll_status}} font-size: 14px color: #409eff width: match_parent height: 26px }
 }

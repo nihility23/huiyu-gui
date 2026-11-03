@@ -69,6 +69,7 @@ async fn on_float_submit(&mut self) {
 | background-color | 面板背景色（支持渐变） | color | — | 主题弹层底色 |
 | border-color / border-width | 面板边框色 / 宽 | string / number | — | 主题边框 |
 | border-radius | 面板圆角半径 | number (px) | — | 8 |
+| collapsible | 是否显示并启用右上角「收起」球；`false` 时隐藏并禁用（已收起态点球复展不受限） | boolean | true / false | true |
 
 内容子组件的内容区为面板整块四边各留 16px 内边距的绝对矩形，子件在其中手动布局。
 
@@ -80,6 +81,7 @@ async fn on_float_submit(&mut self) {
 | 拖右下角手柄 | 缩放面板（14px 命中区，不小于 min-width / min-height） |
 | 拖 / 缩放到距窗口边缘 < 24px | 释放时自动吸边贴齐 |
 | 点右上角圆钮 | 收起为 56px 圆形悬浮球；点球复展（还原收起前矩形） |
+| 点右上角圆钮（`collapsible: false`） | 球隐藏且点击放行为拖拽移动；已收起态点球仍可复展（否则无法还原） |
 | 点面板外 | **不关闭**（非模态，事件穿透到底层） |
 
 ## 运行时 API（global_api）
@@ -91,6 +93,21 @@ async fn on_float_submit(&mut self) {
 | `toggle_float_layout_by_name(name)` | 按 `name` 切换显隐 |
 
 常规「随页面/随状态显隐」请优先写 `visible: {{字段}}`（由框架代管 Overlay 注册/注销）；按名命令式 API 面向无法用模型字段表达的临时触发场景。
+
+## 收起能力开关（collapsible）
+
+悬浮窗的「关闭」是收起为悬浮球（非模态、点外不关），`collapsible: false` 隐藏并禁用右上角收起球，点球区放行给拖拽移动：
+
+```qml
+FloatLayout {
+    name: "fl_locked"
+    collapsible: false   # 隐藏收起球；面板无法被用户收起，只能拖拽 / 缩放
+}
+```
+
+- 只锁「收起」入口：若面板已处于收起态（如程序化收起或上次会话遗留），点球复展不受 `collapsible` 限制，否则无法还原。
+- 悬浮窗本身点面板外不关闭（非模态固有），无需遮罩类开关。
+- 门禁测试：`default_ball_collapses_panel`、`collapsible_false_blocks_ball_click_and_falls_to_drag`、`collapsible_false_still_expands_from_ball`（float_layout.rs）。
 
 ## 支持的内容子组件
 
@@ -106,6 +123,13 @@ async fn on_float_submit(&mut self) {
 - 窗口 resize 触发整树重建后，面板回到声明坐标，运行期交互态（拖拽位置、收起态、焦点、临时输入）全部重置。
 - 必须声明在 `Window` 根部：若放进 `update_region` 插槽的 ScrollView 片段内，按名显隐 API 无法命中。
 :::
+
+## 内容子件按 id 寻址
+
+浮层内容子件不进主注册表，但**只要写了 `id:`，就能被 `global_api::with_widget_by_id`
+命中** —— 子件在构建时把模板的 `id:` 记进 `Widget::inner_dsl_entries` 明细交出
+（不要求子件覆写 `Widget::dsl_id`），嵌套容器逐层递归覆盖。内容不在脏区体系内，
+命中后走整帧重绘；内容重建后旧 `id` 立即失效。
 
 ## 相关组件
 

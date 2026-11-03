@@ -224,6 +224,25 @@ Splitter {
 - 有效比例被夹在 `[min_ratio, max_ratio]` 区间内（仅对二面板首条生效），且始终保证 `min_ratio ≤ max_ratio`；多面板时逐条受相邻条与面板 `min-width`/`min-height` 约束。**折叠不走这条约束**：收起只受该面板自己的 px 下限拦阻。
 :::
 
+## 面板子件按 id 寻址
+
+每个面板均为独立建件，其子组件不进主注册表，但**只要写了 `id:`，就能被
+`global_api::with_widget_by_id` 命中** —— 面板在构建时把模板的 `id:` 记进
+`Widget::inner_dsl_entries` 明细交出（不要求子件覆写 `Widget::dsl_id`），嵌套容器
+（如面板内的 Tab 页 / ScrollView 内容）逐层递归覆盖。面板内容不在脏区体系内，
+命中后走整帧重绘。
+
+## id 的生命周期与失效条件
+
+面板子件 id 遵循「**拖拽/折叠不失效、重建子件才失效**」的口径（门禁
+`with_widget_by_id_forgets_panel_child_after_splitter_rebuild`）：
+
+- **拖动分隔条 / 折叠 / resize 不失效**：这些只改几何（比例、面板尺寸），不重建子件，id 一直可命中。
+- **重建子件（`build_children`）后失效**：该入口开头清空 `children` / `containers` / `panel_roots`，
+  旧面板全部 id 立即失效，随后按新模板重建、新 id 开始可命中。整树重建（视图导航、resize 触发
+  rebuild）走 DSL 构建路径时同样经 `build_children` 重建——此时同 id 仍可命中，但指向新实例
+  （旧实例的运行时状态不保留）。
+
 ## 相关组件
 
 - [Container 容器](container.md)

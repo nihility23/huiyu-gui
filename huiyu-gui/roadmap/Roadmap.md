@@ -17,7 +17,8 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > → **M8 Scene3D 收尾**（G2 已关闭归档，仅剩 G4 分数缩放的实机回归即可关闭里程碑）
 > → **M19 macOS 高分屏渲染性能**（P1；N1 + N4 + N5 + T3①–⑧ 已交付，余 T3⑦ 移动端）
 > → **M15 拖拽体系与类 IDEA 交互**（A/B/C 三组 + B1/B2/B3 后续增强已全部交付并归档，仅余实机手感确认）
-> → **M9 DSL 可视化设计器**（无损底座与编辑器主线/F 组已交付归档，仅剩 B1 选中框高亮余项、F6 登记项与各 GUI 实机确认）
+> → **M9 DSL 可视化设计器**（无损底座、编辑器主线与 F 组已全部交付归档；原搁置的 B1 选中框高亮余项
+> 已由 M20·S1 经装饰型 Overlay 关闭——验收范围内代码全部完成，仅余各 GUI 项实机确认与 F6 登记项）
 > → **M20 设计区域对标 Qt Creator/Designer**（P0 速赢 T1–T4 与 P1 编辑面核心 S1–S3 已交付归档，
 > 余 R1–R4 结构改造与实机确认清单）；
 > **M21 编辑器界面对标 IntelliJ IDEA**（P0 速赢 E1–E3 + P1 停靠化 E4 已交付归档 2026-10-31，
@@ -87,19 +88,23 @@ F3/F4 另以 AVD 真机取证（install→launch→screencap），F5「开独立
 （`toggle_run_mode`）、载体口径、工程视图（`IncludeGraph` 引用图）、D3 最小闭环往返无损均进常驻门禁
 （designer 全量 44 测绿）→ 细节见 [RoadmapFinished · M9](RoadmapFinished.md#m9--dsl-可视化设计器p2已交付部分)。
 
-**未完成（编辑器主线：设计器 GUI 交互正确性）**
+**编辑器主线（代码已全部交付，仅剩实机走查）**
 
-> **B2/B3/B5/C3/D1/D2/D3 已全部交付（2026-10-30）并归档** →
+> **B1 选中框绘制高亮余项已由 M20·S1 关闭（2026-10-30）**：原「需在重建预览区叠加边框、回归风险高、未盲改」
+> 的顾虑，被 M20·S1 的**装饰型 Overlay** 路径规避——`register_overlay`（`DECO_SOURCE_ID`，零面积 bounds
+> `is_decorative_overlay_bounds`：永盖兄弟之上、不吞点击/不截 hover/mousedrag）在 `rebuild_design` 末尾随选中态
+> 重注册，不改预览渲染主路径；纯函数 `decoration_geometry`/`handle_hit` 进门禁（designer 98 测全绿）。
+> 至此 **B1/B2/B3/B5/C3/D1/D2/D3 编辑器主线代码全部交付并归档** →
 > [RoadmapFinished · M9](RoadmapFinished.md#m9--dsl-可视化设计器p2已交付部分)（含无头门禁明细）。
-> 编辑器主线仅剩 **B1 选中框绘制高亮**（回归风险高，待实机走查后补做）与各 GUI 交互项的**用户实机确认**
-> （命中/拖拽手感/交互态试穿）。
 
-- [~] B1 画布实时预览（剩余部分）：引擎层命中反查、CST 画布、**片段→布局树+真实 id 命中索引门面**
-      （`build_hitmap_from_fragment`）与 designer 取点接线均已交付——`MouseArea` 覆盖层 `@click` 局部坐标
-      → `pick_path_at` 反查选中→刷新属性面板/对象树、`@mousemove` 悬停回报 tag+id；**仍待**选中框绘制高亮
-      （需在重建预览区叠加边框，回归风险高，未盲改）；取点像素级对齐（视口尺寸/滚动偏移）交实机确认
-      （B2 组件树面板 / B3 属性面板 / B5 布局直接操纵 / C3 实时预览运行模式 / D1 载体 /
-      D2 工程视图 / D3 最小闭环 已交付归档，见上方指针与 RoadmapFinished）
+**待实机确认（各 GUI 交互项，依本里程碑自带口径「交用户实机确认」）**
+
+- [~] B1 画布实时预览：命中反查、CST 画布、片段→布局树+真实 id 命中索引、取点接线与
+      选中框/8 向把手高亮（经 M20·S1）代码均已交付——**尚需**用户实机走查取点像素级对齐
+      （视口尺寸/滚动偏移）、命中与拖拽手感、属性面板/对象树联动回显
+- [~] B2 组件树面板 / B3 属性面板 / B5 布局直接操纵 / C3 实时预览运行模式 / D1 载体 /
+      D2 工程视图 / D3 最小闭环：代码与无头门禁均已交付归档，交互可用性与手感交实机确认
+- [~] F5 运行期内容视图「开独立顶层窗口」：门面与 `ensure_window_root` 已交付，开新窗为桌面 GUI 交互交实机确认
 
 **未完成（F 设备调试工作台余项，仅剩 F6）**
 
@@ -121,12 +126,13 @@ F3/F4 另以 AVD 真机取证（install→launch→screencap），F5「开独立
 - **设计区域（画布编辑面）对标 Qt Creator/Designer 的体验优化** 已单列为 **M20**（选中框/8 向把手、
   对齐分布、类型化属性面板、增量刷新、右键/键盘/撤销重做接线等），见下方 M20 章。
 
-**建议交付序（未完成部分）**：编辑器主线 B3→B2→B5→C3→D1→D2→D3 与 F3→F4→F5 **已全部交付并归档**；
-里程碑底线 D3 已达成。编辑器主线仅剩 B1 选中框高亮 + 各 GUI 项用户实机确认。
+**交付序（完成情况）**：编辑器主线 B1→B2→B3→B5→C3→D1→D2→D3 与 F1→F2→F3→F4→F5 **已全部交付并归档**；
+里程碑底线 D3 已达成，原搁置的 B1 选中框高亮余项亦经 M20·S1 关闭。**验收范围内代码全部完成**，
+仅剩各 GUI 项用户实机确认（见上「待实机确认」）。
 
-> 上述未完成项均为设计器 GUI 交互正确性，依本里程碑自带验收口径「交用户实机确认」。驱动它们的无损编辑引擎
-> （A1/A2/A3/C1/B4/C2 + B1 命中反查索引 + designer CST 画布）已全部就绪并钉死门禁；不在无法实机验证时
-> 盲改 designer 渲染主路径致回归。
+> 上述待实机确认项均为设计器 GUI 交互正确性，依本里程碑自带验收口径「交用户实机确认」。驱动它们的无损编辑引擎
+> （A1/A2/A3/C1/B4/C2 + B1 命中反查索引 + designer CST 画布 + 选中框装饰 Overlay）已全部就绪并钉死门禁
+> （designer 98 测全绿）；未在无法实机验证时盲改 designer 渲染主路径致回归。
 
 **验收**：A 组以 diff-free 往返与一致性单测为准（无头可验）；B/C 组以设计器实机操作可用性为准
 （交用户确认）；D3 全流程通过即里程碑最低验收线；F 组以真机（OPPO 无线 + AVD）双目标实操
@@ -435,27 +441,77 @@ _P1 编辑核心体验（对标 IDEA，尽量走 Overlay/外壳改造，不动 `
       同步 `retain`/`clear` 弃槽。门禁新增 3 测：`e5_per_doc_undo_stack_survives_tab_switch`（以 `panic!` 哨兵
       钉死「切回不重读磁盘」+ A 栈耗尽必须返 `None` 不吃 B 历史 + B 栈独立可 undo + A 可 redo）、
       `e5_clamp_cursor_and_slot_lifecycle`、`e5_tabs_signature_tracks_page_set_and_splits`；designer 97 测全绿。
+      **2026-11-02 补交 ②**：整树重建（resize 等）保 `Code` 纵向滚动已接通——`widget_trait.rs` 的
+      `collect_scroll_offsets` 加 `Code` 分支采集 `scroll_y`、`apply_scroll_offset` 加 `Code` 分支经新增的
+      `Code::restore_scroll_offset`（按自身 `max_scroll` 夹取）回灌，Tab 页内 `Code` 由既有 `find_widget_by_id`
+      下钻覆盖；core 单测 `restore_scroll_offset_clamps`（界内原样 / 越上界压回 / 负值压回 0）。
       **剩余（如实登记）**：① **同一 `.ui` 双栏各自编辑态未做**——分屏两栏共享同一 `Code` dsl_id 与单份
-      `current_code_text`，副栏编辑仍归属当前模型文档，需 core 侧「逐页文本回灌 / 按事件源栏位归属文档」；
-      ② 整树重建（resize 等）路径框架不保 `Code` 光标/滚动（`collect_scroll_offsets` 不覆盖 `Code.scroll_y`），
-      现仅在本视图侧重注时回灌，外部重建后靠下次 `open_file` 补回（近似值）。
-- [ ] E6 面包屑可导航：静态路径 Label → 可点分段（点目录段弹同级切换打开）+ 尾部成员下拉（当前 `.ui` 组件树/
+      `current_code_text`（每档态按**路径**而非**页实例**寻址），副栏编辑仍归属当前模型文档，需 core 侧
+      「逐页文本回灌 / 按事件源栏位归属文档」的较大改造（每 Tab 页持独立 `DocState` + 逐页绑定解析），超本期。
+- [~] E6 面包屑可导航：静态路径 Label → 可点分段（点目录段弹同级切换打开）+ 尾部成员下拉（当前 `.ui` 组件树/
       当前文件符号，跳行）。验收 = 点分段切文件、点成员跳到对应行
-- [ ] E7 当前行/选区/括号可视化补齐：以 Overlay 在 `Code` 上画**括号匹配高亮**与**缩进参考线**；并把
+      **已交付（2026-11-02，实机走查后定横排回退方案）**：走查发现「两枚纵向 `List` 塞 30px 行 → 竖排仅显约 1 段」，
+      经核框架**无 data 驱动横向排布容器**（布局子项只能是 DSL 静态声明、无数据注入臂：`HLayout`/`BoxLayout` 在
+      `locate.rs`/`collect_all_widgets` 只按 DSL `children` 铺设、无 `data:` 接收器）→ 采回退方案：面包屑降为**单枚可点横排
+      `Label`**（`{{breadcrumb_text}}`，点它在 全路径/尾三短段折叠 间切换，`on_breadcrumb_click` 无参）、成员改**数据驱动
+      `Select`**（`{{member_options}}` + `#[derive(SelectOption)]` 的 `MemberOption`，`@change`→`on_member_change` 跳首次出现行）
+      ——两者天然横排、随 30px 行高对齐。纯函数 `breadcrumb_segments`/`code_members` 保留；新增 `render_breadcrumb`
+      （折叠留尾 3 加 `… › ` 前缀 / 展开留全 / 空返样例提示）、`member_options_of`（名 → label=value 选项）进 designer 门禁。
+      core `Breadcrumb` 组件经核仍为 primitive（无 data 绑定 / 不 emit click），增强需触工厂臂 + 事件系统（违「不盲改渲染
+      主路径」），故不取。**门禁** `e6_breadcrumb_segments`/`e6_code_members_extraction`/`e6_render_breadcrumb_collapse`/`e6_member_options_mapping`。
+      **剩余（如实登记）**：面包屑分段不再可**逐段点击**打开同级（降为整串折叠切换），同级文件切换仍由项目树承载。
+- [~] E7 当前行/选区/括号可视化补齐：以 Overlay 在 `Code` 上画**括号匹配高亮**与**缩进参考线**；并把
       `current-line-color`/`selection-color` 补进工厂臂 + `set_attr` 双路径（现仅 `pub` 字段不可配）。
       验收 = 光标处配对括号同高亮、选区/当前行色可 DSL 配（色解析进 core 单测）
+      **已交付（2026-11-02）**：`current-line-color`/`selection-color`/`bracket-match-color` 补进工厂臂 +
+      `set_attr` 双路径（色解析进 core 单测）；括号配对高亮纯函数（就近成对扫描）+ `Code` 渲染叠加，core 单测覆盖。
+      **实机确认项**：光标处配对括号同高亮、缩进参考线的视觉呈现。
 
 _P2 编辑能力内核与增强（较大，需 core 协同）_
 
-- [ ] E8 状态栏行列 + 标签 dirty 标记：`Code` 侧最小暴露**光标位置回报**事件，`on_code_input`/光标变更填状态栏
+- [~] E8 状态栏行列 + 标签 dirty 标记：`Code` 侧最小暴露**光标位置回报**事件，`on_code_input`/光标变更填状态栏
       `Ln x, Col y`；`OpenFileItem` 加 `dirty`，未保存标签标题前缀 `●`、保存后消。验收 = 光标移动行列实时更新、
       编辑后当前标签现 `●`（`Code` 光标事件属 core 增强，随本项补齐）
-- [ ] E9 `Code` 组件能力增强：代码折叠（花括号/块）、Word Wrap 开关、更多语言（json/c/cpp/…）、smart Home
+      **已交付（2026-11-02，待实机确认手感）**：core 新增 `EventType::CursorChange`（value=`"line:col"` 0 基，
+      与 `@input` 解耦）；`editor_code` DSL 接 `@cursorchange: "on_cursor_change"` → designer 纯函数
+      `parse_cursor_payload` → 状态栏 `{{status_cursor}}`「行 N · 列 M」（1 基）。dirty 由 `doc_is_dirty`
+      （`text != saved_text`）派生，`tab_display` 加 `●` 前缀（📌 外、● 内），`sync_editor_tabs` 把脏态并入
+      `tabs_signature` 触发标题重注；`on_code_input` 的 unchanged 守卫防纯光标移动污染撤销栈。门禁
+      `e8_dirty_state_and_tab_display_prefix`/`e8_parse_cursor_payload`；core 光标回报事件测。
+      **实机走查修复（2026-11-02）**：走查发现 `editor_code` 嵌于 Tab 页 `TabTemplate` 内、只走 `TabControl` 的
+      页内转发臂（`handle_key_event`/`handle_char_input`/按下臂），而这些臂原仅冒泡 `@input`/`@select`、**从不发
+      `CursorChange`** → 状态栏行列在设计器里根本不刷新。修复＝tab.rs 三臂各补一条按子件 id `cid` 冒泡的
+      `CursorChange`（携 `line:col`、`cid!=0` 守卫，与 registry 顶层臂同语义，只追加 `pending_events` push、不碰渲染主路径）；
+      同步更新 3 条 M15·C2 页内事件计数门禁测（`inner_code_press_*`/`inner_code_selection_*`/`inner_code_bubbles_input_*`）
+      显式钉死新增 CursorChange。core 全绿。
+      **实机确认项**：光标落点变化实时刷新行列的端到端手感。
+- [~] E9 `Code` 组件能力增强：代码折叠（花括号/块）、Word Wrap 开关、更多语言（json/c/cpp/…）、smart Home
       （首个非空白列）。验收 = 折叠可收放、开关换行不破坏等宽坐标反算（`dnd_geom`）、新增语言有 `tokenize` 单测
-- [ ] E10 诊断回显 gutter：把编译/DSL 校验错误行以 **gutter 图标 + 波浪线**呈现（复用 F 组构建/问题面板数据源），
+      **已交付（2026-11-02，实机走查后补 UI 触发点）**：`CodeLang` 扩 `Json/CCpp`（`tokenize`/`classify_word`
+      core 单测覆盖）；smart Home（首个非空白列，再按toggle回原列）core 单测；折叠（花括号块收放）与 Word Wrap
+      开关以纯函数落 core 单测，等宽坐标反算 `dnd_geom` 不破。走查发现设计器**无折叠/换行 UI 入口**（内核字段在但
+      无人调）→ 补：core 新增 `Code::toggle_fold_at_cursor`（`foldable_regions` 反查包含光标的最内层锚点切换，
+      无命中返 `false`，core 单测 `toggle_fold_at_cursor_picks_innermost_and_reports_miss`）；视图菜单补「切换自动换行」
+      `toggle_word_wrap`（翻转 `code_word_wrap` → `word-wrap: {{code_word_wrap}}` 声明式绑定重放推达页内 `Code`）与
+      「折叠/展开当前行块」`toggle_fold_current`（`with_widget_by_id::<Code>` 命令式，不碰渲染主路径）。
+      **实机确认项**：折叠可收放、开关换行不破坏等宽坐标的渲染联动。
+- [~] E10 诊断回显 gutter：把编译/DSL 校验错误行以 **gutter 图标 + 波浪线**呈现（复用 F 组构建/问题面板数据源），
       支持跳到首个错误。验收 = 错误行现标记、悬浮显示 message
-- [ ] E11 标签页操作补全：预览标签（斜体单标签复用）/pin 固定/溢出下拉列表/关闭右侧/中键关闭。验收 = 各动作
+      **已交付（2026-11-02）**：`Code` 增 `pub diagnostic_lines`，gutter 红点 + 波浪线渲染；`first_diagnostic_line`
+      纯函数取最小行，视图菜单「跳到首个问题」`on_jump_first_error` 读 live `Code.diagnostic_lines` 经
+      `reveal_cursor` 定位（无标记回显提示）。门禁 `e10_first_diagnostic_line`。
+      **剩余（如实登记）**：真实诊断数据源注入（编译器/DSL 校验接线属后续集成，现为空集兜底）；悬浮显示
+      message 属 GUI 交互，交实机。
+- [~] E11 标签页操作补全：预览标签（斜体单标签复用）/pin 固定/溢出下拉列表/关闭右侧/中键关闭。验收 = 各动作
       可用且与 E5 每标签模型一致
+      **已交付（2026-11-02，待实机确认预览/pin 手感）**：`OpenFileItem` 加 `pinned`/`preview`；右键菜单补
+      「固定标签/取消固定/关闭右侧」（`on_tab_menu_select` 分发，`indices_to_close_right`/`indices_to_close_others`
+      跳过固定标签，与 E5 每标签模型一致）；预览标签由 `click_tree_item` 单击置 `pending_preview`、`open_file`
+      消费即复位，纯函数 `preview_reuse_index` 令预览态复用唯一未固定预览槽（不堆叠）、双击提升为永久。门禁
+      `e11_close_right_and_others_skip_pinned`/`e11_preview_tab_reuse_single_slot`；`tabs_signature` 并入 pinned 触发 `📌`。
+      **剩余（如实登记）**：**中键关闭未做**——Tab `handle_mouse_pressed(mx, my)` 不带鼠标键位参、无法区分中键
+      与左键，需 core 鼠标事件签名/分派主路径改造（违「不盲改渲染主路径」），交实机/后续；溢出下拉列表现由
+      标签条原生承载，预览标签斜体呈现属 GUI 手感，交实机。
 
 **建议交付序**：E1→E2→E3（速赢，纯应用层）→ E4（用现成 Splitter，低风险先行）→ E5（编辑核心，触文档模型、
 风险较高后置）→ E6→E7 → E8→E9→E10→E11。E5 与 E2 需协同（撤销栈随每标签态走）；E8 的光标回报是 E7/E8 的

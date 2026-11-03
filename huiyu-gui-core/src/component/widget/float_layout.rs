@@ -34,6 +34,11 @@ pub struct FloatChild {
     pub widget: WidgetPtr,
     /// 子组件的 component.id（事件源 id，供 callback_handlers / 数据绑定按 id 命中）
     pub id: u64,
+    /// 模板上声明的 DSL `id:` 字符串（无则空串）。
+    /// 内容子件不进主注册表，按 id 寻址只能靠宿主自持这份明细
+    /// （见 [`Widget::inner_dsl_entries`]）；直接取模板属性而非 `Widget::dsl_id()`，
+    /// 故任何 tag 写了 `id:` 即可命中。
+    pub dsl_id: String,
     /// 相对面板原点的基准 X（拖拽/复位时按 `fl.x + base_x` 重算绝对坐标）
     pub base_x: f32,
     /// 相对面板原点的基准 Y
@@ -96,6 +101,8 @@ pub struct FloatLayout {
     // 收起（悬浮球）态
     /// 是否已收起为悬浮球
     pub collapsed: bool,
+    /// 是否显示并启用右上角「收起」球（`collapsible: false` 隐藏并禁用；已收起态点球复展不受限）
+    pub collapsible: bool,
     /// 收起前保存的面板矩形（复展时还原）
     saved_x: f32,
     saved_y: f32,
@@ -136,6 +143,7 @@ impl FloatLayout {
             drag_dy: 0.0,
             is_resizing: false,
             collapsed: false,
+            collapsible: true,
             saved_x: 0.0,
             saved_y: 0.0,
             saved_w: 0.0,
@@ -200,11 +208,11 @@ impl FloatLayout {
             return false;
         }
 
-        // ① 右上角「收起」按钮
+        // ① 右上角「收起」按钮（`collapsible: false` 时禁用，放行给面板拖拽移动）
         let (ccx, ccy) = self.collapse_center();
         let dxc = mx - ccx;
         let dyc = my - ccy;
-        if dxc * dxc + dyc * dyc <= (COLLAPSE_R + 2.0) * (COLLAPSE_R + 2.0) {
+        if self.collapsible && dxc * dxc + dyc * dyc <= (COLLAPSE_R + 2.0) * (COLLAPSE_R + 2.0) {
             self.collapse();
             return true;
         }
@@ -467,6 +475,7 @@ impl FloatLayout {
     pub fn create_overlay_entry(&self, source_id: u64, _window_width: f32, _window_height: f32) -> OverlayEntry {
         let (x, y, width, height) = (self.x, self.y, self.width, self.height);
         let collapsed = self.collapsed;
+        let collapsible = self.collapsible;
         let bg_opt = self.background_color.clone();
         let border_opt = self.border_color.clone();
         let bw_opt = self.border_width;
@@ -547,18 +556,20 @@ impl FloatLayout {
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(grip_color.clone())))));
             }
 
-            // 右上角「收起」小圆钮 + 字形「▾」
-            let (ccx, ccy) = (x + width - COLLAPSE_R - 6.0, y + COLLAPSE_R + 6.0);
-            let btn = Circle::new(ccx, ccy, COLLAPSE_R);
-            render.draw_shape(Shape::Circle(ShapeAttr(btn,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 40)))))));
-            let cg = "▾";
-            let cfs = 12.0;
-            let cgw = render.get_text_width(cg, cfs);
-            let ct = Text::new((ccx - cgw / 2.0) as i32, (ccy - cfs / 2.0) as i32, cg.to_string())
-                .with_font(Font::new(theme.font_family.clone(), cfs));
-            render.draw_shape(Shape::Text(ShapeAttr(ct,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
+            // 右上角「收起」小圆钮 + 字形「▾」（`collapsible: false` 时整块不绘）
+            if collapsible {
+                let (ccx, ccy) = (x + width - COLLAPSE_R - 6.0, y + COLLAPSE_R + 6.0);
+                let btn = Circle::new(ccx, ccy, COLLAPSE_R);
+                render.draw_shape(Shape::Circle(ShapeAttr(btn,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(0, 0, 0, 40)))))));
+                let cg = "▾";
+                let cfs = 12.0;
+                let cgw = render.get_text_width(cg, cfs);
+                let ct = Text::new((ccx - cgw / 2.0) as i32, (ccy - cfs / 2.0) as i32, cg.to_string())
+                    .with_font(Font::new(theme.font_family.clone(), cfs));
+                render.draw_shape(Shape::Text(ShapeAttr(ct,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
+            }
         });
 
         // 点击命中：收起态判球外接框，否则判面板矩形
@@ -706,6 +717,7 @@ impl FloatLayout {
             self.children.push(FloatChild {
                 widget,
                 id: c.id,
+                dsl_id: crate::component::widget::widget_trait::component_dsl_id(c).unwrap_or_default(),
                 base_x: x - self.x,
                 base_y: y - self.y,
                 w, h,
@@ -1004,6 +1016,22 @@ impl Widget for FloatLayout {
         // FloatLayout 主体不渲染，全部通过 Overlay 层渲染
     }
 
+    /// 内容子件 id 明细：按建件时旁挂的 DSL `id:`（[`FloatChild::dsl_id`]）逐条交出，
+    /// 并逐子件**继续下钻**（内容区再套容器时其内部件同样可命中）。
+    fn inner_dsl_entries(&self) -> Vec<(String, WidgetPtr)> {
+        let mut named: Vec<(String, WidgetPtr)> = self.children.iter()
+            .filter(|fc| !fc.dsl_id.is_empty())
+            .map(|fc| (fc.dsl_id.clone(), fc.widget.clone()))
+            .collect();
+        let all: Vec<WidgetPtr> = self.children.iter().map(|fc| fc.widget.clone()).collect();
+        for w in all {
+            if let Ok(cw) = w.lock() {
+                named.extend(cw.inner_dsl_entries());
+            }
+        }
+        named
+    }
+
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;
@@ -1053,5 +1081,91 @@ impl Widget for FloatLayout {
 
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
         None // FloatLayout 使用自定义点击处理
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 空操作渲染器：仅满足 `handle_mouse_click` 的 `&mut dyn Render` 形参
+    /// （本组测试无内容子件，命中判定不依赖绘制）。
+    struct NoopRender;
+    impl Render for NoopRender {
+        fn draw_shape(&mut self, _shape: Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// 可见面板：300×200 位于原点。
+    fn visible_float() -> FloatLayout {
+        let mut f = FloatLayout::new(0.0, 0.0, 300.0, 200.0);
+        f.show();
+        f
+    }
+
+    /// 收起球命中中心：collapse_center = (x+width-R-6, y+R+6)，命中半径 R+2
+    fn ball_hit() -> (f32, f32) {
+        (300.0 - COLLAPSE_R - 6.0, COLLAPSE_R + 6.0)
+    }
+
+    /// 默认可收起：点球收起为悬浮球（钉住默认值，防回归）。
+    #[test]
+    fn default_ball_collapses_panel() {
+        let mut f = visible_float();
+        let mut r = NoopRender;
+        let (bx, by) = ball_hit();
+        assert!(f.handle_mouse_click(bx, by, &mut r), "默认点收起球应命中面板");
+        assert!(f.collapsed, "点击收起球后面板应收起为悬浮球");
+    }
+
+    /// `collapsible: false`：收起球禁用，点球区放行为拖拽移动，面板保持展开。
+    #[test]
+    fn collapsible_false_blocks_ball_click_and_falls_to_drag() {
+        let mut f = visible_float();
+        f.collapsible = false;
+        let mut r = NoopRender;
+        let (bx, by) = ball_hit();
+        assert!(f.handle_mouse_click(bx, by, &mut r), "球区在面板内，点击仍算面板命中");
+        assert!(!f.collapsed, "collapsible=false 点球不应收起");
+        assert!(f.is_dragging, "球区放行后应落入拖拽移动分支");
+    }
+
+    /// `collapsible: false` 只关「收起」入口：已收起态点球仍应复展（否则无法还原）。
+    #[test]
+    fn collapsible_false_still_expands_from_ball() {
+        let mut f = visible_float();
+        f.collapsible = false;
+        f.collapse(); // 程序化收起（如上一次会话遗留的收起态）
+        let (bx, by) = (f.x + f.width / 2.0, f.y + f.height / 2.0);
+        let mut r = NoopRender;
+        assert!(f.handle_mouse_click(bx, by, &mut r), "收起态点球应复展");
+        assert!(!f.collapsed, "点球后面板应复展");
+        assert!((f.width - 300.0).abs() < 1e-4, "复展后应还原面板宽度");
     }
 }

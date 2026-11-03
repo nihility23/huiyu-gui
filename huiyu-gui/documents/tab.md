@@ -160,6 +160,7 @@ tab.set_pages_from_data(vec![
 | tab-position | 标签栏摆放方位（值需加引号） | string | `"top"` / `"bottom"` / `"left"` / `"right"` | `"top"` |
 | closable | 每个标签显示 × 删除按钮 | bool | true / false | false |
 | addable | 末尾显示 + 追加按钮 | bool | true / false | false |
+| switchable | 是否允许点击切换页（`false` 时点击主栏/副栏页签均不切换，仅程序化切换生效） | bool | true / false | true |
 | background-color | 内容区背景色（可渐变，值需加引号） | string | 颜色值 | 无 |
 | border-width | 边框宽度（px） | number | — | 无 |
 | border-color | 边框颜色（可渐变，值需加引号） | string | 颜色值 | 无 |
@@ -172,6 +173,7 @@ tab.set_pages_from_data(vec![
 |------|------|------|--------|--------|
 | title | 标签标题（`text` / `label` 为别名） | string | — | `""` |
 | type | 引用 `TabTemplate` 命名内容模板的键（`template` / `key` 为别名）；无内联子组件时生效 | string | — | 无 |
+| disabled | 该页禁用：页签灰显、悬停不高亮、点击不切换（`select_page` 程序化切换不受限） | bool | true / false | false |
 
 标签页的**子组件**作为该页内容模板（多个子组件自动包裹进 `VLayout` 整段渲染）；无子组件时，若带 `type` 键则引用命名模板作内容，否则该页仅显示标题占位。
 
@@ -212,6 +214,28 @@ Tab 通过标签条交互派发以下 DSL 事件（`@change` / `@close` / `@add`
 - 点击 × 会真实删除该页、点击 + 会真实追加页（默认标题「标签 N」）；应用可据 `@close`/`@add` 回调同步自身数据模型。
 - 内容页组件被缓存复用，切换页不会重建，避免输入焦点/状态丢失。
 :::
+
+## 锁定切换（switchable / disabled）
+
+两种粒度控制「用户能不能切页」，均**不影响程序化切换**（`select_page` / `select_split_page`）——受控切换语义：
+
+```xml
+<Tab tab-style: "line" switchable: "false">
+    <TabPage title: "首页" />
+    <TabPage title: "报表（未开放）" disabled: "true" />
+</Tab>
+```
+
+- `switchable="false"`（Tab 级）：点击主栏/副栏**任何**页签主体都不切换（返回 `Ignored`）；
+  ×/＋/溢出滚动箭头不受影响。
+- `disabled="true"`（写在 `TabPage`/`TabItem` 上）：仅该页签灰显、悬停不高亮、点击不切换；
+  其余页正常切换，该页的 × 仍可关。
+- 命令式 API：`set_page_disabled(index, true)` / `is_page_disabled(index)` 运行期改查禁用态
+  （改后需应用侧标脏重绘）；配合 `@change` 可做「未保存禁止离开当前页」的离开守卫——锁定后点击
+  不再触发 `@change`，守卫逻辑只需在程序化 `select_page` 前自行判定，无需回锁。
+- 锁不住的路径：拖拽排序与分屏由 `draggable` 开关控制（默认关）；`detach_page` 是程序化 API，
+  不受任何锁定影响。
+- 门禁：`switchable_false_blocks_strip_click` / `disabled_page_blocks_select_others_ok`。
 
 ## 标签拖拽排序与分屏（框架自动接管）
 
@@ -258,6 +282,28 @@ Tab 声明自身为**同源默认落点**，拖动期间总线将放置动作直
 于是已生效的分屏在 `open_file→switch_mode`/resize/最大化触发重建后被抹平回主栏。现新增 `TabSplitState`
 （`titles` / `vertical` / `selected` / `ratio`）随快照携带，`restore_data_pages` 在 `set_pages_from_data` 后按副栏标题
 `page_index_of_title` + `move_tab_to_split` 重放分屏，分屏态因此跨重建稳定存活（门禁 `split_state_survives_tree_rebuild_roundtrip`）。
+
+## 页内子件按 id 寻址
+
+各页内容（含 `TabTemplate` 命名模板页与 `data` 驱动的动态页）不进主注册表，但**只要写了
+`id:`，就能被 `global_api::with_widget_by_id` 命中** —— 页面建件时把模板的 `id:` 记进
+`Widget::inner_dsl_entries` 明细交出（不要求子件覆写 `Widget::dsl_id`），嵌套容器逐层递归覆盖。
+页内件不在脏区体系内，命中后走整帧重绘。
+
+## id 的生命周期与失效条件
+
+页内 id 遵循「**切页不销毁、移除/换数据才失效**」的口径（门禁
+`with_widget_by_id_follows_active_tab_page` / `with_widget_by_id_forgets_page_children_after_page_detached`）：
+
+- **切页（`select_page`）不失效**：所有页（含副栏）都会建件，切页只改选中索引、不清页缓存——
+  被切走的页其 id **依然可寻址**。同一 `id:` 出现在多页时，命中优先级跟随
+  `page_search_order`（主栏当前页 → 副栏当前页 → 其余各页），即「切到哪页就命中哪页的实例」。
+- **页被移除（`detach_page`）后失效**：`detach_page`（「拆出为独立窗口」的入口）把页对象连同
+  其明细一起 drop，该页全部 id 立即失效；其余页不受影响。
+- **数据页整体替换（`set_pages_from_data`）后失效**：data 驱动页随整树重建回注时整体替换页列表，
+  旧页对象 drop，旧 id 不再命中（除非新数据恰好带同 id 的件）。
+- **换方位（`set_tab_position`）后失效**：清空页子件与明细缓存后按新方位重建，旧 id 在重建前不可命中。
+- **整树重建**：页内件按模板重新建件，id 仍可命中，但指向新实例（旧实例的运行时状态不保留）。
 
 ## 相关组件
 

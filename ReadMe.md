@@ -2821,7 +2821,7 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
 |--------|------------------|
 | A 通道的提取与展开 | `UiBuilder::parse` 链：`parse_layout` → `extract_dsl_themes` → `extract_dsl_component_defs` → `expand_custom_components`（`ui/builder.rs`）；缓存路径 `ui/parse_cache.rs::parse_layout_cached` 与片段重建 `ui/widget_factory.rs`（`update_region`）同样**先提取再展开**，三处口径一致 |
 | B 通道的工厂查表 | `create_widget_inner` `match tag` 的 `_` 分支：`lookup_custom_widget_factory(tag)` 命中即由工厂实例化，产物与内置臂同一 `WidgetPtr` 形态；工厂返回 `None` 只记 debug（已注册 ≠ 未知） |
-| 外壳统一收口 | `create_widget`（**不是** `create_widget_inner`）负责 `hidden: true` 全局收口与 `id:` → `Widget::set_dsl_id` 回填，A/B/C 三通道**免费共享**这两件事 |
+| 外壳统一收口 | `create_widget`（**不是** `create_widget_inner`）负责 `hidden: true` 全局收口与 `id:` → `Widget::set_dsl_id` 回填，A/B/C 三通道**免费共享**这两件事。注意按 `id` 寻址**不依赖**这次回填：主注册表内由 `WidgetRegistry::register_dsl_id` 索引承担（构建期在 `build_widgets_recursive` 登记），宿主内部件由宿主自持的模板 `id:` 明细承担（`Widget::inner_dsl_entries`）——任何 tag 写了 `id:` 即可命中，无需覆写 `dsl_id`/`set_dsl_id` |
 | 同名优先级 | **内置 tag/别名 > A 模板 > B 工厂**：`register_custom_widget` 对空名与内置 tag 直接拒绝（返回 `false` + `warn`，判内置走 `component_registry::is_builtin_tag`）；与 A 模板同名时 warn「B 不可达」；同名重复注册 = 覆盖 + `warn`，返回 `true` |
 | 未知标签诊断 | 两通道均未命中 → `warn_unknown_tag_once(tag)`（进程级去重，同 tag 只首告一次）+ debug 跳过后继续渲染，不再「写错组件名 → 页面空白无处可查」；`Component` 是保留字，定义块本身不进布局 |
 | 组件目录（设计器/工具消费） | `catalog::entry(tag)` 动态查询层（C1）按「别名归一 → 内置静态表 → A 模板（属性 = 形参表）→ B 工厂（属性取自 `describe_custom_widget` 声明）」返回 `CatalogEntry{ source, attrs }`；另有 `custom_entries()`（A∪B 排序、同名只出 A 一条）与 `total_registered_count()`；`registered_count()`/`registered_tags()` 保持**内置静态口径不变** |
@@ -2960,7 +2960,10 @@ impl Widget for GaugeWidget {
         }
     }
 
-    /// 覆写这一对即自动接入 `with_widget_by_id`（B5 决定不新增 API，见 §11.8）。
+    /// 可选覆写：仅为 `dsl_id()` 自述与旧路径兼容。按 `id` 寻址不依赖它——主表命中走
+    /// `WidgetRegistry` 的 `dsl_id` 索引，宿主内部件（`ScrollView` 内容 / `Tab` 页 / `Splitter`
+    /// 面板 / `Dialog`、`Drawer`、`FloatLayout` 内容区）命中走宿主自持的模板 `id:` 明细
+    /// （`Widget::inner_dsl_entries`），见 §11.8。
     fn dsl_id(&self) -> &str { &self.dsl }
     fn set_dsl_id(&mut self, id: &str) { self.dsl = id.to_string(); }
 }
@@ -3004,7 +3007,7 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
 |------|------|------|
 | **必填 7 个** | `render` / `set_position` / `set_size` / `get_position` / `get_size` / `as_any` / `as_any_mut` | 除此之外 `Widget` 全部成员都有默认实现（实测口径） |
 | 交互能力位 | `is_interactive`（默认 `false`）/ `as_clickable`（默认 `None`）/ `cursor_shape`（默认 `None`） | 容器据 `is_interactive` 自动把本件纳入命中集合 |
-| 命令式寻址 | `dsl_id` / `set_dsl_id`（默认空） | 成对覆写即接入 `with_widget_by_id`（§11.8） |
+| 命令式寻址 | `dsl_id` / `set_dsl_id`（默认空）/ `inner_dsl_entries`（默认空表，仅容器有意义） | `dsl_id`/`set_dsl_id` 为**可选**覆写，仅用于自述与旧路径兼容：主表命中走 `dsl_id` 索引、宿主内部件命中走宿主自持的 `id:` 明细，**两者都不依赖组件字段**（§11.8） |
 | 绑定重放 | `set_attr(name, value)`（默认只兜 `width`/`height`） | 铁律路径 ②（§11.3） |
 | **逐帧驱动** | `wants_tick()`（默认 `false`）/ `tick(now_ms) -> bool`（默认 `false`） | 覆写这一对即申领 ~30fps 节拍，见下方「自绘动画」 |
 | 拖拽 | `hit_drag_item` / `drag_item_any` / `drop_index_at` / `dnd_*` 钩子族 | 按 §6.11.9 四步接入，新钩子默认关死 |
@@ -3015,7 +3018,7 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
 - **工厂签名**：`type CustomWidgetFactory = fn(&Component, &LayoutResult, f32) -> Option<Box<dyn CustomWidget>>;`
   ——是**裸函数指针**不是闭包（因此可进全局注册表）；`Box<dyn CustomWidget> → Box<dyn Widget>` 由 trait
   upcasting 原生转换，锁纪律为「读锁即取即放拷 `fn` 指针，不跨工厂调用持锁」。
-- **能免付费拿到能力**：`hidden: true` 收口、`id:` 回填、脏矩形增量重绘、`{{}}` 绑定重放到 `set_attr`、
+- **能免付费拿到能力**：`hidden: true` 收口、`id:` 回填、按 `id` 通配寻址（主表经索引、容器内部件经宿主明细，均零覆写）、脏矩形增量重绘、`{{}}` 绑定重放到 `set_attr`、
   经 catalog `entry("Gauge")` 可见——均无需额外接线（已有无头测钉死）。**但几何不在其内**：
   `set_position`/`set_size` 只在**布局重排**时被框架调用，首帧尺寸必须由工厂从 `layout` 应用
   （活样板 `GaugeWidget` 早期正是漏了这一步、门禁⑩已把它钉死）。
@@ -3199,8 +3202,11 @@ impl CustomComponentDemo {
 }
 ```
 
-命令式访问（可选）：给组件加 `dsl: String` 字段并覆写 `Widget::dsl_id` / `set_dsl_id`（`create_widget`
-外壳会在 `id:` 存在时统一回填，**三通道免费享用**），即自动接入：
+命令式访问（无需任何组件代码）：使用处写 `id: "my_gauge"`，门面 `with_widget_by_id` 即可命中——
+主注册表内走构建期 `dsl_id` 索引，宿主内部件（`ScrollView` 内容 / `Tab` 页 / `Splitter` 面板 /
+`Dialog`、`Drawer`、`FloatLayout` 内容区）走宿主自持的模板 `id:` 明细，**任何 tag、在任何位置
+都只要写 `id:`**；自定义组件如果需要 `dsl_id()` 自述，可加 `dsl: String` 字段并覆写 `Widget::dsl_id` /
+`set_dsl_id`（`create_widget` 外壳会在 `id:` 存在时统一回填，**三通道免费享用**，但不影响命中）：
 
 ```rust
 // 命中后框架自动标脏，无需手动请求重绘
@@ -3263,18 +3269,15 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   **G2 后端矩阵**（`WGPU_BACKEND` 已接通：Vulkan/DX12 全绿，GL 下 Scene3D 因 naga 不支持 depth
   `textureLoad` 整体不可用）→ **G2 关闭**；**G4 实机 200%** rect→物理与 scissor 折算精确无越界；
   剩余仅真机项 = G4 的 Windows 125%/150% 分数缩放（需改系统显示缩放）
-- **M9 · DSL 可视化设计器（P2，进行中）**：`.ui` 所见即所得编辑器——反解与元数据基座、编辑器核心、
-  无损往返与代码生成、工程化接入四大域 14 子项。**无损编辑引擎（凡可无头门禁的部分）已交付并进常驻门禁**：
-  A1 无损 CST（`ui/tree/ast.rs`，ac/*.ui 全集 parse→serialize 字节级 diff-free）、A2 组件 catalog
-  （`core/catalog.rs`，71 组件全量登记 + 5 一致性门禁）、A3 示例模板索引（`ui/tree/index.rs`）、
-  C1 规范化序列化不动点、B4 命令模式 undo/redo（`ui/tree/edit.rs`，撤销到中间态 = 重放该态）、
-  C2 ViewModel 骨架生成（`ui/tree/scaffold.rs`，冲突只提示不覆盖）、**B1 命中反查引擎**
-  （`ui/tree/hitmap.rs`，几何点命中 + widget id ↔ CST 路径索引）；且设计器“设计模式”画布已
-  **改以 A1 无损 CST 为单一权威源**（`designer/src/canvas.rs` + `view/designer.rs`，叠 B4 撤销/重做）；
-  余下 B1 画布鼠标命中接线/B2/B3/B5 画布渲染·属性面板/组件树拖拽/布局直接操纵与 C3/D 工程化接入属交互·视觉项，
-  需 designer 实机走查确认（进展逐项见 Roadmap）。
-  另含 **F 设备调试工作台**先行批次（类 HBuilder 真机调试：新 crate `huiyu-gui-designer`，设备自动发现/
-  配对向导与实时 logcat 已交付，一键打包安装启动/截屏预览/只读预览待推）
+- **M9 · DSL 可视化设计器（P2，代码已全部交付、仅余实机走查）**：`.ui` 所见即所得编辑器——反解与元数据基座、
+  编辑器核心、无损往返与代码生成、工程化接入四大域。**验收范围内代码全部交付并进常驻门禁**（designer 全量 98 测绿）：
+  无损引擎 A1 无损 CST（`ui/tree/ast.rs`，ac/*.ui 字节级 diff-free）/ A2 catalog（`core/catalog.rs`，71 组件 + 5 一致性门禁）/
+  A3 模板索引 / C1 规范化不动点 / B4 命令栈 undo-redo / C2 ViewModel 骨架 / B1 命中反查引擎（`ui/tree/hitmap.rs`）；
+  编辑器主线 **B1 画布（含选中框 + 8 向把手高亮，余项经 M20·S1 装饰型 Overlay 关闭）/ B2 组件树 / B3 属性面板 /
+  B5 布局直操 / C3 实时预览运行模式 / D1 载体 / D2 工程视图 / D3 最小闭环往返无损全部交付**；
+  **F 设备调试工作台**五大能力（F1 设备自动发现 / F2 实时 logcat / F3 一键打包→安装→启动 / F4 截屏预览 /
+  F5 运行期内容视图独立顶层窗）亦已交付（F3/F4 以 AVD 真机取证）。
+  仅剩各 GUI 交互项**用户实机确认**（依里程碑口径）与 F6/E 组「登记不展开」（不计入本期验收）；逐项见 Roadmap
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
   SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
 - **M11 · Tab 组件增强（P1，最急切）**：标签项自定义 DSL 模板、`tab-position` 四方位、
@@ -3325,13 +3328,20 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   **顺延下次**：R1 属性面板类型化（读 catalog 派生）、R2 增量刷新取代全量 rebuild、
   R3 布局容器可视承载（spacer/margin）、R4 设计期/预览期语义澄清，及 B4 复合命令（批量操作
   一次撤销）、跨视图/系统剪贴板、多选批量拖拽、对齐工具条垂直向四钮
-- **M21 · 编辑器界面对标 IntelliJ IDEA（P2，进行中）**：源码文本编辑面 E1–E11，与 M20 互补。
-  P0 速赢三项已交付并进常驻门禁（designer 94 全绿）：**E1 查找/替换条**（`Ctrl+F` 唤起 `FloatLayout` 浮条、
-  匹配/替换计数纯函数）、**E2 文档级撤销/重做**（`current_code_text` undo/redo 环按时间合批、`Ctrl+Z/Y`）、
+- **M21 · 编辑器界面对标 IntelliJ IDEA（P2，E1–E11 已交付待实机走查）**：源码文本编辑面，与 M20 互补。
+  P0 速赢三项已交付并进常驻门禁：**E1 查找/替换条**（`Ctrl+F` 唤起 `FloatLayout` 浮条、
+  匹配/替换计数纯函数）、**E2 文档级撤销/重做**（undo/redo 环按时间合批、`Ctrl+Z/Y`）、
   **E3 命令面板**（`Ctrl+K` 唤起、`filter_commands` 纯函数过滤、`dispatch_command` 复用既有动作回调）。
-  **E4 工具窗停靠化**已交付（`main.ui` 主体改嵌套双 `Splitter`：横向分左栏/编辑区、纵向分编辑器/输出面板，
-  `collapsible` 条带折叠，替掉固定 240px 堆叠），GUI 手感依 M9 口径待实机确认。
-  待做 E5–E11（每标签独立编辑器实例、可导航面包屑、行列/dirty 状态栏、`Code` 能力增强等）
+  **E4 工具窗停靠化**（`main.ui` 主体改嵌套双 `Splitter`，`collapsible` 条带折叠，替掉固定 240px 堆叠）。
+  **E5 每文档独立编辑态**（`DocState` 按路径寻址 `{text,lang,cursor,scroll,undo,redo}`，切标签不丢光标/滚动/撤销栈、
+  `tabs_signature` 短路防重注、整树重建经 `Code::restore_scroll_offset` 保滚动）、**E6 面包屑可导航**（两枚 `List`
+  承载可点分段 + 成员下拉，`breadcrumb_segments`/`code_members` 纯函数）、**E7 配色 DSL 可配 + 括号配对高亮**、
+  **E8 状态栏行列（`@cursorchange`）+ 标签 `●` dirty**、**E9 `CodeLang` 扩 json/c/cpp + 折叠/软换行/smart Home**、
+  **E10 诊断 gutter + 跳首个问题**（`diagnostic_lines`/`first_diagnostic_line`）、**E11 标签 pin/预览/关闭右侧**
+  （`pinned`/`preview` + `preview_reuse_index`）已交付；常驻门禁 designer 105 / core 326 全绿。
+  **如实登记的剩余**：同一 `.ui` 双栏各自编辑态、E11 中键关闭（均需 core 主路径改造）、E10 真实诊断数据源注入；
+  各 GUI 交互项（拖动手感/折叠/预览标签呈现）依 M9 口径待用户实机确认。
+
 - **M22 · 自定义组件双通道（P1，类 QML）**：A 通道 DSL 声明式（A0–A4+A6）与 B 通道 Rust 源码式
   （B0–B3+B5+B6 逐帧自绘钩子）均已闭环进常驻门禁，C1 catalog 第二来源、C3 文档与示例
   （ScoreCard/Gauge/WaterRipple 三活样板实机取证）已交付；B4①③（组件自身 `@click` 回投 + 伪类 `:hover`/`:pressed`

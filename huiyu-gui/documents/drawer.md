@@ -53,12 +53,13 @@ async fn close_drawer(&mut self) {
 | content | 内容文本（无自定义子件时的纯文本展示） | string | — | — |
 | visible | 是否可见 | boolean | true / false | false |
 | close-on-click-modal | 点击遮罩（面板外部）是否关闭抽屉 | boolean | true / false | true |
+| closable | 是否显示并启用右上角 ✕ 关闭按钮；`false` 时隐藏（遮罩关闭不受影响） | boolean | true / false | true |
 | background-color | 面板背景色（支持渐变） | color | — | 主题 `dialog_bg_color` |
 | border-color / border-width | 面板边框色 / 宽 | string / number | — | 主题边框 |
 
 ::: tip 与 Dialog 的差异
 - 面板**贴边定位**，无 `position` 九宫格、无标题栏拖动；
-- 无内置「确定 / 取消」按钮，关闭途径只有：**✕ / 点遮罩（可禁用）/ Esc / 编程 hide**；
+- 无内置「确定 / 取消」按钮，关闭途径只有：**✕（可禁用）/ 点遮罩（可禁用）/ Esc / 编程 hide**；
 - 左 / 右抽屉的 `height` 与上 / 下抽屉的 `width` 恒为窗口全尺寸，声明无效。
 :::
 
@@ -77,6 +78,23 @@ async fn on_drawer_close(&mut self) {
     debug!("抽屉已关闭");
 }
 ```
+
+## 关闭路径锁定（closable / close-on-click-modal）
+
+抽屉两条用户关闭途径各有独立开关，便于做强制阅读 / 强制填写的侧栏：
+
+```qml
+Drawer {
+    placement: right
+    closable: false             # 隐藏并禁用右上角 ✕（✕ 区落回面板内，不关闭）
+    close-on-click-modal: false # 点遮罩不再关闭（吞掉点击，保持显示）
+    @close: "on_drawer_close"
+}
+```
+
+- 两个开关都关掉后，抽屉只能经编程 `hide_drawer_by_ui_name` / `visible` 绑定关闭。
+- `closable` 只管 ✕；遮罩关闭由 `close-on-click-modal` 独立管，互不影响。
+- 门禁测试：`default_close_paths_work`、`closable_false_blocks_close_button_click`、`close_on_click_modal_false_blocks_mask_but_x_still_closes`（drawer.rs）。
 
 ## 自定义内容（抽屉内放表单）
 
@@ -124,6 +142,13 @@ async fn on_drawer_submit(&mut self) {
 - 内容子件不进入主 `WidgetRegistry`，故依赖全局遍历的编排（如表单校验）对其静默不生效。
 - 窗口 resize 触发整树重建后，内容子件的运行期交互态（焦点、临时输入等）会重置。
 :::
+
+## 内容子件按 id 寻址
+
+抽屉内容子组件不进主注册表，但**只要写了 `id:`，就能被 `global_api::with_widget_by_id`
+命中** —— 内容子在构建时把模板的 `id:` 记进 `Widget::inner_dsl_entries` 明细交出
+（不要求子件覆写 `Widget::dsl_id`），嵌套容器逐层递归覆盖。命中后走整帧重绘；
+内容重建后旧 `id` 立即失效。
 
 ## 相关组件
 
