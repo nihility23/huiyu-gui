@@ -218,8 +218,8 @@ fn array_span_method(args: &SpanArgs) -> (usize, usize) {
     (span, 1)
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 50 页）
-const PAGES: [&str; 50] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 51 页）
+const PAGES: [&str; 51] = [
     "ui/ac/overview",
     "ui/ac/button",
     "ui/ac/label",
@@ -237,6 +237,7 @@ const PAGES: [&str; 50] = [
     "ui/ac/collapse",
     "ui/ac/list_tree",
     "ui/ac/table",
+    "ui/ac/table_page",
     "ui/ac/tab",
     "ui/ac/date",
     "ui/ac/tooltip",
@@ -272,15 +273,20 @@ const PAGES: [&str; 50] = [
     "ui/ac/code_editor",
 ];
 
-/// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）
-const CANVAS_PAGE_INDEX: usize = 20;
+/// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）。
+/// ⚠ PAGES 中部插入/删除分类时须同步平移这两个常量。
+const CANVAS_PAGE_INDEX: usize = 21;
 
 /// 「曲面」分类的索引（切到该页后需在片段重建完成时提交一次 Surface 帧）
-const SURFACE_PAGE_INDEX: usize = 33;
+const SURFACE_PAGE_INDEX: usize = 34;
 
 /// 「表格」页程序化滚动演示表的 DSL `id`（见 table.ui）：Table 覆写了
 /// `Widget::dsl_id/set_dsl_id`，故可被 `with_widget_by_id::<Table>` 通配命中。
 const TABLE_SCROLL_ID: &str = "ac_scroll_table";
+
+/// 「分页表格」页演示表的 DSL `id`（见 table_page.ui）：注入残留滚动偏移的辅助按钮经
+/// `with_widget_by_id::<Table>` 直改 `scroll_offset_y`，复现修复前的越界偏移症状。
+const PAGED_TABLE_ID: &str = "ac_paged_table";
 
 /// 全部组件示例视图模型
 #[view("ui/ac/all_components.ui")]
@@ -318,6 +324,21 @@ pub struct AllComponents {
     pub wide_data: Vec<AcWideData>,
     /// Table 程序化滚动定位演示的回显（`{{table_scroll_status}}` 绑定）
     pub table_scroll_status: String,
+    /// 分页演示页（table_page.ui）全量数据源（30 条常驻，翻页只做切片、不重建数据）
+    pub paged_all_data: Vec<AcTableData>,
+    /// 当前页切片（`data: {{paged_data}}` 绑定 Table）：翻页回调改写后经数据回推换绑，
+    /// 触发 Table 换绑钳制残留滚动偏移（末页不满一屏 → 归零从首行渲染、滚动条消失）
+    pub paged_data: Vec<AcTableData>,
+    /// 生效总条数（`total: {{paged_total}}` 绑定 Pagination）：25↔30 切换演示「末页不满一屏」
+    pub paged_total: usize,
+    /// 每页条数（`page-size: {{paged_page_size}}` 绑定，@sizechange 回写）
+    pub paged_page_size: usize,
+    /// 当前页码，1 基（`current: {{paged_current}}` 绑定，@change 回写）
+    pub paged_current: usize,
+    /// 分页状态回显（`{{paged_status}}` 绑定）：共 X 条 · 每页 Y · 第 m/n 页 · 本页 k 条…
+    pub paged_status: String,
+    /// 总条数切换按钮文案（`text: {{paged_toggle_text}}` 绑定）
+    pub paged_toggle_text: String,
     /// Cascader 级联演示数据（children 递归）
     pub cascade_data: Vec<AcCascadeData>,
     /// TreeSelect 下拉树演示数据（复用 AcTreeData 结构，children 递归）
@@ -413,7 +434,7 @@ impl AllComponents {
         // 注册表格「单元格合并」span-method（table.ui 中 `span-method: "arraySpanMethod"` 按名引用）
         register_table_span_method("arraySpanMethod", array_span_method);
 
-        // 分类项顺序 == PAGES 顺序（共 47 页）；每项带一枚图标（assets/image 下的图片），
+        // 分类项顺序 == PAGES 顺序（共 51 页）；每项带一枚图标（assets/image 下的图片），
         // 经模板 `Image { src: "{{icon}}" }` 渲染在名称前（无对应图片的分类复用相近图标）。
         for (icon, title) in [
             ("assets/image/总览.png", "总览 Overview"),
@@ -433,6 +454,7 @@ impl AllComponents {
             ("assets/image/符号-折叠面板.png", "折叠面板 Collapse"),
             ("assets/image/列表.png", "列表与树 List/Tree"),
             ("assets/image/表格.png", "表格 Table"),
+            ("assets/image/表格.png", "分页表格 Paged Table"),
             ("assets/image/标签页.png", "标签页 Tab"),
             ("assets/image/日历.png", "日期/日历 DatePicker"),
             ("assets/image/文字提示.png", "文字提示 Tooltip"),
@@ -641,6 +663,24 @@ impl AllComponents {
                 name, age, dept, position, city, phone, email, entry, performance, status,
             ));
         }
+
+        // 分页演示数据源：30 条员工（全量常驻 paged_all_data，翻页只切片；
+        // paged_total 支持 25↔30 切换演示「末页不满一屏：滚动条消失、从首条渲染」）
+        const PAGED_CITIES: [&str; 5] = ["北京", "上海", "深圳", "杭州", "成都"];
+        const PAGED_STATUS: [&str; 3] = ["在职", "休假", "离职"];
+        for i in 0..30usize {
+            self.paged_all_data.push(AcTableData::new(
+                &format!("员工 {:02}", i + 1),
+                22 + (i % 25) as u32,
+                PAGED_CITIES[i % 5],
+                PAGED_STATUS[i % 3],
+            ));
+        }
+        self.paged_total = 30;
+        self.paged_page_size = 10;
+        self.paged_current = 1;
+        self.paged_toggle_text = "切到 25 条（末页 5 条不满屏）".to_string();
+        self.repage();
 
         self.badge_count = "0".to_string();
         self.canvas_dirty = false;
@@ -1258,6 +1298,83 @@ impl AllComponents {
         self.scroll_table_demo("scroll_to_offset_x(0.0) 回首列", |t| t.scroll_to_offset_x(0.0));
     }
 
+    // ===== 分页表格（Pagination 组件驱动翻页，table_page.ui） =====
+    /// 按当前页码/页大小/生效总条数从全量源切出 `paged_data` 并刷新状态回显。
+    /// 几何与 table_page.ui 表体一致：表头 30px、视口 280px → 可视区 250px、行高 30px，
+    /// 本页行数 ≤8 时不满一屏——换绑后滚动条消失、残留偏移被钳零、从首行渲染。
+    fn repage(&mut self) {
+        let size = self.paged_page_size.max(1);
+        let total = self.paged_total.min(self.paged_all_data.len());
+        let pages = ((total + size - 1) / size).max(1);
+        self.paged_current = self.paged_current.clamp(1, pages);
+        let start = (self.paged_current - 1) * size;
+        let end = (start + size).min(total);
+        self.paged_data = self.paged_all_data[start..end].to_vec();
+        let rows = self.paged_data.len();
+        let hint = if rows * 30 <= 250 { "（不满一屏：无滚动条，从首条渲染）" } else { "（超出视口：有纵向滚动条）" };
+        self.paged_status = format!("共 {total} 条 · 每页 {size} 条 · 第 {}/{} 页 · 本页 {rows} 条 {hint}", self.paged_current, pages);
+    }
+
+    /// Pagination @change（value=切换后的页码，1 基）：回写模型并切片重推。
+    /// 回调收尾框架自动重放 `{{}}` 绑定（total/page-size/current 同步回 Pagination），
+    /// 切片 Vec 经数据回推触发 Table set_data 换绑 → 残留 scroll_offset_y 钳回新可滚范围。
+    /// （数据回推在点击派发收尾里已有一次，这里显式 request_data_sync 兜底非该派发臂的时序。）
+    #[callback]
+    async fn on_paged_change(&mut self, event: &Event) {
+        self.paged_current = event.value.as_ref().and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0) as usize;
+        self.repage();
+        if let Some(view_id) = global_api::get_current_view_id() {
+            global_api::request_data_sync(view_id);
+        }
+    }
+
+    /// Pagination @sizechange（value=新的每页条数）：改页大小后页码可能被 widget 钳小，
+    /// repage 同法回钳模型 current 并重切数据。
+    #[callback]
+    async fn on_paged_size_change(&mut self, event: &Event) {
+        self.paged_page_size = event.value.as_ref().and_then(|v| v.as_f64()).unwrap_or(10.0).max(1.0) as usize;
+        self.repage();
+        if let Some(view_id) = global_api::get_current_view_id() {
+            global_api::request_data_sync(view_id);
+        }
+    }
+
+    /// 「切到 25 条 / 切回 30 条」：25 条时每页 10 条 → 末页仅 5 条不满一屏，
+    /// 正是「翻页后滚动条消失、从首条渲染」要实机确认的场景。
+    #[callback]
+    async fn on_paged_toggle_total(&mut self) {
+        self.paged_total = if self.paged_total == 30 { 25 } else { 30 };
+        self.paged_toggle_text = if self.paged_total == 30 {
+            "切到 25 条（末页 5 条不满屏）".to_string()
+        } else {
+            "切回 30 条（整三页每页 10 条）".to_string()
+        };
+        self.repage();
+        if let Some(view_id) = global_api::get_current_view_id() {
+            global_api::request_data_sync(view_id);
+        }
+    }
+
+    /// 「本页滚到底」：把当前页滚到最大偏移制造残留态——随后翻到不足一屏的末页，
+    /// 换绑即把残留偏移与动画目标一并钳回 0、从首行渲染（修复前该残留会令表体空白/缺行）。
+    /// `scroll_to_bottom` 返回 false 即本页无可滚范围（不满一屏），天然分出两个提示分支。
+    /// 注：直改 `scroll_offset_y` 的「注入越界偏移」在本框架下行不通——点击派发收尾会
+    /// `sync_view_data` 重推数据换绑，越界位当场即被钳制，恰好也是修复生效的旁证。
+    #[callback]
+    async fn on_paged_scroll_bottom(&mut self) {
+        let mut moved = false;
+        let hit = global_api::with_widget_by_id::<Table, _>(PAGED_TABLE_ID, |t| {
+            moved = t.scroll_to_bottom();
+        });
+        self.paged_status = if !hit {
+            format!("未命中 id={} 的 Table（请确认在「分页表格」分类页）", PAGED_TABLE_ID)
+        } else if !moved {
+            "本页不满一屏、无可滚范围（offset=0）→ 直接翻页即可验证从首条渲染".to_string()
+        } else {
+            "已滚到底（残留偏移就位）→ 现在翻到不满一屏的末页，滚动条消失且从首条渲染（残留被换绑钳零）".to_string()
+        };
+    }
+
     // ===== MenuBar / ToolBar @click 回调（更新 menu_toolbar_status 状态标签） =====
     /// 「新建」：演示命令式动态编辑 MenuBar 子菜单——每次点击经 with_menu_bar_by_id 定位
     /// DSL 中 `id="main_menu"` 的 MenuBar，向「文件」菜单末尾追加一个「动态项 #N」（带 @click）。
@@ -1818,6 +1935,12 @@ pub struct AcCodeEditor;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcCodeEditor {}
 
+/// 片段：分页表格（Pagination 组件驱动翻页 + Table 当前页换绑，回调全部在宿主 AllComponents）
+#[view("ui/ac/table_page.ui")]
+pub struct AcTablePage;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcTablePage {}
+
 /// 片段：画布
 #[view("ui/ac/canvas.ui")]
 pub struct AcCanvas;
@@ -2195,6 +2318,7 @@ mod tests {
             "ui/ac/float_layout",
             "ui/ac/drawer",
             "ui/ac/code_editor",
+            "ui/ac/table_page",
         ];
         for name in names {
             assert!(global_api::create_view(name).is_some(), "view '{}' not registered", name);

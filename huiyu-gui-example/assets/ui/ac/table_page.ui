@@ -1,0 +1,51 @@
+// 分页表格演示：Pagination 组件驱动翻页/每页条数，Table 随当前页切片换绑
+// 翻页链路：点页码卡片 → SV 内 diff 冒泡 @change（value=新页码）→ 回调切片 paged_data
+// → 框架回推数据 → Table set_data 换绑 → 残留 scroll_offset_y 自动钳回 [0, 新可滚范围]
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 12px
+    padding: 28px
+    Label { text: "分页表格 Pagination + Table" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "共 30 条、每页 10 条（整三页）。表体固定视口 280px（表头 30px + 可视约 8.3 行）：满页 10 条溢出 → 有纵向滚动条。" font-size: 14px color: #67c23a width: match_parent height: 26px }
+    Label { text: "点「切到 25 条」后翻到末页（仅 5 条、不满一屏）→ 滚动条消失且自动从首条渲染；可先点「本页滚到底」制造残留偏移再翻页，验证残留被换绑自动钳回顶部。" font-size: 14px color: #67c23a width: match_parent height: 40px }
+
+    HLayout { width: match_parent height: wrap_content space: 10px
+        Button { text: {{paged_toggle_text}} width: 230px height: 34px font-size: 13px @click: "on_paged_toggle_total" }
+        Button { text: "本页滚到底（准备残留偏移）" width: 220px height: 34px font-size: 13px @click: "on_paged_scroll_bottom" }
+    }
+
+    # 固定视口（非 wrap_content）才有「满页溢出出滚动条 / 末页不满滚动条消失」的对比
+    Table {
+        id: "ac_paged_table"
+        width: match_parent
+        height: 280px
+        row-height: 30px
+        stripe: true
+        data: {{paged_data}}
+        border-width: 1
+        border-color: #e4e7ed
+        selectable: true
+        Column { field: "name" title: "姓名" width: 150 }
+        Column { field: "age" title: "年龄" width: 90 }
+        Column { field: "city" title: "城市" width: 120 }
+        Column { field: "status" title: "状态" width: 120 }
+    }
+
+    # total/page-size/current 均由模型 {{}} 绑定：回调改字段后收尾自动重放，双向保持一致
+    # （widget 内部翻页自行 clamp，模型经 @change/@sizechange 事件 value 回写后再推下去）
+    Pagination {
+        total: {{paged_total}}
+        page-size: {{paged_page_size}}
+        current: {{paged_current}}
+        show-prev: true
+        show-next: true
+        page-size-options: "5,10,20"
+        width: match_parent
+        height: 40px
+        @change: "on_paged_change"
+        @sizechange: "on_paged_size_change"
+    }
+
+    Label { text: {{paged_status}} font-size: 14px color: #409eff width: match_parent height: 26px }
+}

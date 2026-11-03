@@ -648,6 +648,12 @@ const PAR_RASTER_MAX_BANDS: usize = 8;
 #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
 const PAR_RASTER_MIN_SHAPES: usize = 24;
 
+/// copy 相切带并行（M19·A）所需的最少像素数（设备像素）。本机探针实测整幅 swizzle
+/// 3.1 兆像素 2.78ms（≈0.9µs/千像素）：低于 0.5 兆像素时串行不足 0.5ms，
+/// 线程起停（数十 µs × 带数）与带宽争用会吃掉并行收益，不值得切带。
+#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+const PAR_COPY_MIN_PX: usize = 512 * 1024;
+
 /// 单测用的并行开关覆写：0=按环境变量，1=强制启用，2=强制禁用。
 ///
 /// 只在测试里存在：正确性测试必须能「同一帧、同一实例参数，只切换并行开关」做逐字节对照，
@@ -865,6 +871,49 @@ impl TinySkiaRender {
             return false;
         }
         self.rasterize_bands()
+    }
+
+    /// M19·A：copy 相整幅 swizzle（RGBA8 → 0RGB）按像素切带并行。
+    ///
+    /// 该环是无行间依赖的纯逐像素读写：src 只读共享、各带 dst 互不相交，直接按像素数
+    /// 切 `chunks_mut` 即可，无需任何中间缓冲。带数与光栅切带走同一套旋钮
+    /// （`HYGUI_PAR_RASTER` 总开关、`HYGUI_PAR_RASTER_BANDS` 带数覆写），一键回退同时
+    /// 覆盖两条并行路，A/B 实测口径一致。本机探针 @2160×1440：常驻串行 2.78ms →
+    /// 4 带 1.55ms（内存带宽界，≈1.8×）。
+    ///
+    /// 返回 `false` = 未接管（运行时关并行 / 像素数低于 [`PAR_COPY_MIN_PX`] / 核数不足），
+    /// dst 不被改写，调用方走串行等价路径——两条路必须逐字节一致（有单测对照）。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn copy_full_swizzle(&self, src: &[u8], dst: &mut [u32]) -> bool {
+        if !self.par_raster_requested() || dst.len() < PAR_COPY_MIN_PX {
+            return false;
+        }
+        let cores = match Self::par_band_override() {
+            Some(n) => n,
+            None => std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1),
+        };
+        let bands = cores.min(PAR_RASTER_MAX_BANDS);
+        if bands < 2 {
+            return false;
+        }
+        let band_px = dst.len().div_ceil(bands);
+        std::thread::scope(|s| {
+            for (k, chunk) in dst.chunks_mut(band_px).enumerate() {
+                // 调用点已把 src/dst 钳到同一像素数（len = min(buffer, pixmap/4)），
+                // 字节区间必然对齐；尾带按 chunk 实际长度截断。
+                let sub = &src[k * band_px * 4..][..chunk.len() * 4];
+                s.spawn(move || {
+                    for (i, rgba) in sub.chunks_exact(4).enumerate() {
+                        chunk[i] = (rgba[2] as u32)
+                            | ((rgba[1] as u32) << 8)
+                            | ((rgba[0] as u32) << 16);
+                    }
+                });
+            }
+        });
+        true
     }
 
     /// 第 `i` 带的带高：常规带为 `band_h`，最后一带截到画布底部。
@@ -3630,10 +3679,18 @@ impl Render for TinySkiaRender {
                     let dst = &mut buffer[..len];
                     // 批量处理：用 chunks_exact(4) 让编译器自动向量化，
                     // 远快于逐指针循环；颜色重排 RGBA8 → 0RGB（softbuffer 要求）。
-                    for (i, rgba) in src.chunks_exact(4).enumerate() {
-                        dst[i] = (rgba[2] as u32)          // R
-                            | ((rgba[1] as u32) << 8)      // G
-                            | ((rgba[0] as u32) << 16);    // B
+                    // M19·A：达到切带门槛且并行旋钮开时走行带并行（与串行逐字节等价，
+                    // 见 copy_full_swizzle；`HYGUI_PAR_RASTER=0` 两条并行路一并回退）。
+                    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+                    let par_done = self.copy_full_swizzle(src, dst);
+                    #[cfg(not(all(feature = "hy-par-raster", not(target_arch = "wasm32"))))]
+                    let par_done = false;
+                    if !par_done {
+                        for (i, rgba) in src.chunks_exact(4).enumerate() {
+                            dst[i] = (rgba[2] as u32)          // R
+                                | ((rgba[1] as u32) << 8)      // G
+                                | ((rgba[0] as u32) << 16);    // B
+                        }
                     }
                 }
                 *self.present_rects.lock().unwrap() = None;
@@ -4831,5 +4888,141 @@ mod par_raster_tests {
             assert_eq!(w, W as i32, "脏带应覆盖整行宽度");
             assert!(h > 0);
         }
+    }
+
+    /// M19·A：copy 相切带并行与串行必须**逐字节等价**；门槛以下/旋钮关闭时必须
+    /// 返回 false 且不触碰 dst（调用方据此走串行兜底）。尾带截断用非整除像素数覆盖。
+    #[test]
+    fn copy_full_swizzle_matches_serial() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let n = PAR_COPY_MIN_PX + 12345; // 故意非带数整除，压到尾带截断
+        let src: Vec<u8> = (0..n * 4).map(|i| (i % 253) as u8).collect();
+        let mut par = vec![0u32; n];
+        let mut ser = vec![0u32; n];
+        let r = new_render();
+
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+        assert!(r.copy_full_swizzle(&src, &mut par), "达门槛+强制开：应被并行接管");
+        PAR_RASTER_TEST_OVERRIDE.store(2, Ordering::Relaxed);
+        assert!(!r.copy_full_swizzle(&src, &mut ser), "旋钮关：不得接管，dst 原样");
+        assert!(ser.iter().all(|&v| v == 0), "未接管时不得改写 dst");
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+
+        // 串行参照：与 render_to_buffer use_full 分支同一份逐像素重排
+        for (i, rgba) in src.chunks_exact(4).enumerate() {
+            ser[i] = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
+        }
+        assert_eq!(par, ser, "并行/串行 swizzle 必须逐字节一致");
+
+        // 门槛以下：即便强制开也不接管（小缓冲不付线程起停）
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+        assert!(
+            !r.copy_full_swizzle(&src[..1024 * 4], &mut par[..1024]),
+            "低于 PAR_COPY_MIN_PX 应回退串行"
+        );
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+    }
+
+    /// M19 本机离线探针（`#[ignore]` 显式跑）：在 mac Retina 整幅尺寸（2160×1440 物理像素）
+    /// 上复刻 `render_to_buffer` copy 相与各候选方案的纯 CPU 环节，给「copy 切带并行 /
+    /// 常驻 staging / 只拷脏区」三条路的收益取舍提供同机实测数字。raster 相依赖真实场景
+    /// 图元构成，无法离线复刻——用交互帧总时长减去本探针实测的 copy 与已知 submit(~2ms) 即得。
+    /// 运行：`cargo test --release -p huiyu-gui-render-tiny-skia -- --ignored --nocapture perf_probe`
+    #[test]
+    #[ignore]
+    fn perf_probe_copy_phases() {
+        const PW: usize = 2160;
+        const PH: usize = 1440;
+        let npx = PW * PH;
+        let mut pm = tiny_skia::Pixmap::new(PW as u32, PH as u32).unwrap();
+        // 填充非零图案：避免零页快路径/压缩性干扰 memcpy 计时
+        {
+            let d = pm.data_mut();
+            for (i, b) in d.iter_mut().enumerate() {
+                *b = (i % 251) as u8;
+            }
+        }
+        let src_u32: Vec<u32> = (0..npx).map(|i| i as u32).collect();
+        let mut dst = vec![0u32; npx];
+
+        fn median(iters: usize, mut f: impl FnMut()) -> f64 {
+            f(); // 预热（页首次触碰/分支预测），不计入
+            let mut xs: Vec<f64> = Vec::with_capacity(iters);
+            for _ in 0..iters {
+                let t = std::time::Instant::now();
+                f();
+                xs.push(t.elapsed().as_secs_f64() * 1e6);
+            }
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            xs[xs.len() / 2]
+        }
+        fn swizzle(src: &[u8], d: &mut [u32]) {
+            for (i, rgba) in src.chunks_exact(4).enumerate() {
+                d[i] = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
+            }
+        }
+
+        // ① 现状：每帧新分配整幅缓冲 + 全幅 swizzle（softbuffer cg：buffer_mut 现造，
+        //    first-touch page fault 落在写入里；mac 因 age=0 每帧都走这条整幅路）
+        let fresh = median(9, || {
+            let mut d = vec![0u32; npx];
+            swizzle(pm.data(), &mut d);
+            std::hint::black_box(&d);
+        });
+        // ② 常驻复用：同尺寸缓冲复用后的全幅 swizzle（①-② = 分配+缺页的真实成本，即方案 B 上限）
+        let resident = median(9, || {
+            swizzle(pm.data(), &mut dst);
+            std::hint::black_box(&dst);
+        });
+        // ③ 方案 A 上限：copy 相 4 带并行（同 rasterize_bands 的 chunks_mut 切法，常驻缓冲）
+        let par4 = median(9, || {
+            let bands = 4usize;
+            let band_px = npx / bands;
+            std::thread::scope(|s| {
+                let src: &[u8] = pm.data();
+                let mut handles = Vec::new();
+                for (k, chunk) in dst.chunks_mut(band_px).enumerate() {
+                    let sub = &src[k * band_px * 4..(k + 1) * band_px * 4];
+                    handles.push(s.spawn(move || {
+                        for (i, rgba) in sub.chunks_exact(4).enumerate() {
+                            chunk[i] = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
+                        }
+                    }));
+                }
+                for h in handles {
+                    h.join().unwrap();
+                }
+            });
+            std::hint::black_box(&dst);
+        });
+        // ④ 方案 B 的 present 代价参照：等字节纯 memcpy（常驻 staging → 新 CGImage 缓冲）
+        let memcpy = median(9, || {
+            dst.copy_from_slice(&src_u32);
+            std::hint::black_box(&dst);
+        });
+        // ⑤ 方案 C：只拷脏区——悬停/按钮级小脏（400×68 物理 ≈0.9%）与半屏滚动（50%）
+        let dirty_1pct = median(9, || {
+            let (x, y, w, h) = (880usize, 700usize, 400usize, 68usize);
+            for row in y..y + h {
+                let base = row * PW + x;
+                let s = &pm.data()[base * 4..(base + w) * 4];
+                let d = &mut dst[base..base + w];
+                swizzle(s, d);
+            }
+            std::hint::black_box(&dst);
+        });
+        let dirty_50pct = median(9, || {
+            let s = &pm.data()[..PH / 2 * PW * 4];
+            let d = &mut dst[..PH / 2 * PW];
+            swizzle(s, d);
+            std::hint::black_box(&dst);
+        });
+        println!("=== copy 相本机探针 @{PW}x{PH}（{} MB/幅）===", npx * 4 / 1024 / 1024);
+        println!("整幅swizzle[每帧新分配]= {fresh:>9.0} us   ← mac 现状（age=0 逼整幅）");
+        println!("整幅swizzle[常驻缓冲]  = {resident:>9.0} us   ← B 省 {fresh:.0}→{resident:.0}");
+        println!("整幅swizzle[4带并行]   = {par4:>9.0} us   ← A 收益 {resident:.0}→{par4:.0}");
+        println!("整幅纯memcpy           = {memcpy:>9.0} us   ← B 模型下 present 补的整幅拷贝");
+        println!("只拷0.9%小脏区         = {dirty_1pct:>9.0} us   ← C 小脏帧收益");
+        println!("只拷50%脏区            = {dirty_50pct:>9.0} us   ← C 半屏帧（60%阈值内）");
     }
 }

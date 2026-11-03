@@ -572,6 +572,11 @@ pub struct Table {
     pub header_bg_color: Option<String>,
     /// 表头文字颜色（CSS 颜色串）；`None` 时回退主题 `on_surface_color`。
     pub header_text_color: Option<String>,
+    /// 是否启用斑马纹（隔行底纹，`stripe: true`）。默认 `false`。
+    pub stripe: bool,
+    /// 斑马纹行（0-based 奇数下标行）背景色（CSS 颜色串，支持渐变）；
+    /// `None` 时按主题 `surface_color` 自动取一暗/一亮档，保证浅/深色主题下都可见且不刺眼。
+    pub stripe_bg_color: Option<String>,
 
     /// 是否绘制行分隔线（相邻数据行之间的横线）。默认 `true`。
     pub show_row_line: bool,
@@ -675,6 +680,8 @@ impl Table {
             clicked_bg_color: None,
             header_bg_color: None,
             header_text_color: None,
+            stripe: false,
+            stripe_bg_color: None,
             show_row_line: true,
             row_line_width: None,
             row_line_color: None,
@@ -715,6 +722,21 @@ impl Table {
         self.checked_rows.clear();
         // M15·B3 后半：数据整体换绑后重建可见行槽位（未分组=恒等重建，分组=按新数据重新分桶）
         self.rebuild_row_slots();
+        // 换绑后行数/总高可能变小（典型如翻页翻到不足一屏的末页）：残留的 scroll_offset_y 若
+        // 仍按旧值算 start_row，会越过全部新行、使表体只剩背景一条不画。据新可滚范围钳回偏移，
+        // 动画目标同钳——不足一屏时 max=0 使 offset/target 一并归零、从首行起渲染；仍超一屏则
+        // 保留可见位置（纯字段更新不跳顶，零回归）。
+        // ⚠ 不得取消在跑的 Follow 动画：任一点击派发收尾都会 sync_view_data 无条件重推绑定数据
+        // 触发换绑，scroll_to_* 系列（渐进开时只设 target、由逐帧追及落位）正是在同一次点击里
+        // 启动的——换绑若复位动画，刚设的目标当场被抹掉、offset 纹丝不动（按钮看似失灵）。
+        // 目标在新范围内原样续跑，越界才钳到 max。
+        let max = self.get_max_scroll_offset_y();
+        self.scroll_offset_y = self.scroll_offset_y.min(max).max(0.0);
+        let mut a = self.y_anim.get();
+        if a.target > max {
+            a.target = max;
+        }
+        self.y_anim.set(a);
     }
 
     /// 设置表格数据，从泛型列表构建
@@ -2893,8 +2915,8 @@ impl Table {
         }
     }
 
-    /// 绘制行背景（悬停/选中/普通）
-    fn draw_row_background(&self, render: &mut dyn Render, y: f32, row_h: f32, is_hovered: bool, is_selected: bool) {
+    /// 绘制行背景（悬停/选中/斑马纹/普通）。`row_idx` 用于斑马纹奇偶判定。
+    fn draw_row_background(&self, render: &mut dyn Render, y: f32, row_h: f32, row_idx: usize, is_hovered: bool, is_selected: bool) {
         let theme = crate::theme::get_theme();
 
         let bg_style = if is_selected {
@@ -2909,6 +2931,13 @@ impl Table {
             } else {
                 ColorStyle::Color(theme.list_item_bg_hover)
             }
+        } else if self.stripe && row_idx % 2 == 1 {
+            // 斑马纹：0-based 奇数下标（视觉第 2/4/… 行）铺条纹底；悬停/选中优先级更高已短路。
+            if let Some(ref stripe_bg) = self.stripe_bg_color {
+                crate::ui::gradient_util::resolve_paint(Some(stripe_bg), theme.surface_color)
+            } else {
+                ColorStyle::Color(Self::stripe_fallback_color(theme.surface_color))
+            }
         } else if let Some(ref bg) = self.background_color {
             bg.clone()
         } else {
@@ -2918,6 +2947,23 @@ impl Table {
         let rect = Rectangle::new(self.x as i32, y as i32, self.width as i32, row_h as i32);
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+    }
+
+    /// 未显式指定 `stripe-bg-color` 时的条纹底色：按 `surface_color` 亮度自动微调——
+    /// 亮底向暗走、暗底向亮走，深浅主题皆能辨出隔行层次又不刺眼（约 ±6%）。
+    fn stripe_fallback_color(surface: huiyu_gui_ui::style::color::Color) -> huiyu_gui_ui::style::color::Color {
+        let lum = (surface.red as u32 * 299
+            + surface.green as u32 * 587
+            + surface.blue as u32 * 114)
+            / 1000;
+        let adjust = |c: u8| -> u8 {
+            if lum > 128 {
+                (c as i32 - 14).max(0) as u8
+            } else {
+                (c as i32 + 14).min(255) as u8
+            }
+        };
+        huiyu_gui_ui::style::color::Color::rgb(adjust(surface.red), adjust(surface.green), adjust(surface.blue))
     }
 
     /// 绘制一条行分隔线（横线）：其下缘对齐 `bottom_y`，横向铺满表格宽度。
@@ -3141,7 +3187,7 @@ impl Table {
         let is_selected = self.selected_row == Some(row_idx);
 
         // 行背景（整宽）
-        self.draw_row_background(render, y, self.row_height, is_hovered, is_selected);
+        self.draw_row_background(render, y, self.row_height, row_idx, is_hovered, is_selected);
 
         // 选择列行复选框（固定于左缘 gutter，不随横向滚动）
         if self.selectable {
@@ -3164,7 +3210,7 @@ impl Table {
         if flw > 0.0 {
             let x0 = self.x + self.gutter();
             render.push_clip(x0 as i32, y as i32, flw as u32, self.row_height as u32);
-            self.draw_row_background(render, y, self.row_height, is_hovered, is_selected);
+            self.draw_row_background(render, y, self.row_height, row_idx, is_hovered, is_selected);
             let mut x = x0;
             for col_idx in self.cols_in_group(FixedColumn::Left) {
                 self.render_row_cell(render, row_idx, col_idx, x, y, grid);
@@ -3178,7 +3224,7 @@ impl Table {
         if frw > 0.0 {
             let x0 = self.x + self.width - frw;
             render.push_clip(x0 as i32, y as i32, frw as u32, self.row_height as u32);
-            self.draw_row_background(render, y, self.row_height, is_hovered, is_selected);
+            self.draw_row_background(render, y, self.row_height, row_idx, is_hovered, is_selected);
             let mut x = x0;
             for col_idx in self.cols_in_group(FixedColumn::Right) {
                 self.render_row_cell(render, row_idx, col_idx, x, y, grid);
@@ -3315,7 +3361,7 @@ impl Table {
         let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
 
         // 行背景
-        self.draw_row_background(render, y, item_height, is_hovered, is_selected);
+        self.draw_row_background(render, y, item_height, row_idx, is_hovered, is_selected);
 
         let row_data = &self.data[row_idx];
         let key = row_data.key();
@@ -4094,5 +4140,47 @@ mod tests {
         assert!(t.scroll_column_into_view(3));
         assert_eq!(t.scroll_offset_x, 200.0, "c2 左缘 200 与视口左缘对齐");
         assert!(!t.scroll_column_into_view(3), "对齐后 c2(200..300) 完整可见：不动");
+    }
+
+    #[test]
+    fn rebind_to_shorter_page_clamps_residual_offset_to_top() {
+        // 先置于可滚溢出态并滚到底（offset=70）
+        let mut t = v_overflow_fixture();
+        assert!(t.scroll_to_bottom());
+        assert_eq!(t.scroll_offset_y, 70.0);
+        // 翻页到不足一屏：5 行 × 25 = 125 < 可视区 180 → 最大可滚 0
+        t.set_data((0..5).map(|i| format!("p{i}")).collect::<Vec<_>>());
+        assert_eq!(t.get_max_scroll_offset_y(), 0.0, "末页不满一屏：不可滚");
+        assert_eq!(t.scroll_offset_y, 0.0, "换绑后残留偏移钳回归零，从首行起渲染");
+        assert_eq!(t.y_anim.get().target, 0.0, "旧动画目标同钳到新范围，防被继续追及回越界位");
+        assert!(!t.scroll_anim_active(), "Idle 态不因换绑被复活");
+        assert!(t.scrollbar_y_rect().is_none(), "不满一屏：不出现滚动条");
+    }
+
+    /// 在范围内的 Follow 追及目标必须挺过换绑：真实链路上任一点击派发收尾都会
+    /// `sync_view_data` 无条件重推绑定数据 → Table 换绑，`scroll_to_offset` 等按钮正是在
+    /// 同一次点击里启动动画（渐进开、offset 本帧不落位）。若换绑复位动画，刚设的目标
+    /// 当场被抹掉、offset 纹丝不动——即「纵向偏移按钮不管用」回归的防波堤。
+    #[test]
+    fn rebind_keeps_in_range_follow_animation() {
+        let mut t = v_overflow_fixture();
+        t.smooth_enabled = true;
+        assert!(t.scroll_to_offset(30.0), "渐进开：启动追及即算有变化");
+        assert_eq!(t.scroll_offset_y, 0.0, "本帧不落位，交逐帧推进");
+        assert!(t.scroll_anim_active());
+        // 模拟点击收尾的数据重推：同长数据换绑（max 仍 70，目标 30 在范围内）
+        t.set_data((0..10).map(|i| format!("r{i}")).collect::<Vec<_>>());
+        assert!(t.scroll_anim_active(), "范围内目标不得被换绑取消");
+        assert_eq!(t.y_anim.get().target, 30.0, "目标原样保留");
+        assert!(t.advance_scroll_anim(), "换绑后追及应继续推进");
+        // 越界目标则钳到新 max：换绑到不足一屏后动画收敛回顶
+        t.set_data((0..5).map(|i| format!("p{i}")).collect::<Vec<_>>());
+        assert_eq!(t.y_anim.get().target, 0.0, "越界目标钳到 max=0");
+        for _ in 0..5000 {
+            if !t.advance_scroll_anim() {
+                break;
+            }
+        }
+        assert_eq!(t.scroll_offset_y, 0.0, "追及收敛到钳制后的目标：首行起渲染");
     }
 }
