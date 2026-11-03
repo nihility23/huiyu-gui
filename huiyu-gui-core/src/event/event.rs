@@ -558,6 +558,21 @@ pub enum UiMessage {
     /// 走 UiMessage 而非 `UserEvent`：后者在 web/android/ios 三个 backend 各自穷举 match，
     /// 新增变体会牵动四处无实质意义的改动；本消息只影响窗口渲染参数，无需回投 winit 主线程。
     SetRenderScale(WindowId, f32),
+    /// 显式请求把某视图的**模型数据**回推给组件并刷新其窗口（视图 ID）。
+    ///
+    /// 背景：本框架 model→widget 是「显式全量回推」而非响应式脏标记，`data:`/options 绑定
+    /// （Select options、List/Tree/Table/Cascader 的行 Vec）只在 `WidgetFactory::sync_view_data`
+    /// 里回推，而它只在「视图注册 / 点击派发 / `UpdateRegion` 片段重建」三条路径被调。
+    /// **异步回投、定时器 tick 回调、后台线程写完模型都不在其中**，需本消息显式触发。
+    ///
+    /// 走 UiMessage 而非让调用方直接 `await` sync_view_data：后者要异步锁视图的 `view_ref`，
+    /// 而回调执行期间正持着同一把锁（`trigger_event_with_callback`），直接 await 即自死锁；
+    /// 本消息在 UI 消息循环被取出时该锁已释放。入口见 `WidgetFactory::request_data_sync`。
+    /// 与 [`UiMessage::SetRenderScale`] 同理不走 `UserEvent`：后者在四个 backend 各自穷举 match，新增变体只会带来无实质意义的改动。
+    SyncViewData {
+        /// 目标视图 ID
+        view_id: u64,
+    },
 }
 
 /// 窗口句柄结构体

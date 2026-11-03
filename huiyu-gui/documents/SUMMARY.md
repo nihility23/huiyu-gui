@@ -100,6 +100,7 @@
 - [轮播图 carousel](carousel.md)
 - [精灵动画 spriteAnimation](sprite_animation.md)
 - [帧动画 frameAnimation](frame_animation.md)
+- [定时器 timer](timer.md)
 - [音频 audio](audio.md)
 - [视频 video](video.md)
 - [Html 网页](html.md)

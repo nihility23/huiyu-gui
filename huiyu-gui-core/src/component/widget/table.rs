@@ -27,7 +27,7 @@ use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
 use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index};
 use crate::component::widget::list::FieldGettable;
-use crate::component::widget::scrollview::ScrollAnimator;
+use crate::component::widget::scrollview::{ScrollAnimator, ScrollJump};
 use crate::operation::hoverable::Hoverable;
 
 use huiyu_gui_common::value::{Value, ItemValue};
@@ -497,6 +497,10 @@ pub struct Table {
     /// 表格控件的高度
     pub height: f32,
 
+    /// DSL `id`：供 View 侧以 `global_api::with_widget_by_id::<Table>(id, ..)` 命令式寻址
+    /// （滚动定位等运行期调用）。构建期由工厂统一经 `set_dsl_id` 回填。
+    pub id: String,
+
     /// 列定义
     columns: Vec<TableColumn>,
 
@@ -563,6 +567,11 @@ pub struct Table {
     /// 点击锁定（选中）状态下行背景颜色（可选，来自 `:clicked`）；
     /// 未配置时选中色回退到主题的 `list_item_bg_selected`。
     pub clicked_bg_color: Option<String>,
+    /// 表头背景色（CSS 颜色串，支持 `linear-gradient(...)`）；`None` 时回退主题 `surface_color`。
+    /// 与数据行同色时表头只剩一条行线，层次偏弱，需要「浅灰表头」风格时由 DSL 指定。
+    pub header_bg_color: Option<String>,
+    /// 表头文字颜色（CSS 颜色串）；`None` 时回退主题 `on_surface_color`。
+    pub header_text_color: Option<String>,
 
     /// 是否绘制行分隔线（相邻数据行之间的横线）。默认 `true`。
     pub show_row_line: bool,
@@ -634,6 +643,7 @@ impl Table {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
             x, y, width, height,
+            id: String::new(),
             columns: Vec::new(),
             data: Vec::new(),
             row_layout_template: None,
@@ -663,6 +673,8 @@ impl Table {
             border_radius: 0.0,
             hover_bg_color: None,
             clicked_bg_color: None,
+            header_bg_color: None,
+            header_text_color: None,
             show_row_line: true,
             row_line_width: None,
             row_line_color: None,
@@ -1138,6 +1150,165 @@ impl Table {
             return;
         }
         self.scroll_offset_x = offset.clamp(0.0, self.max_scroll_x());
+    }
+
+    // ========== 程序化滚动定位（scroll_to_* 系列，供 View 回调按 id 调用） ==========
+
+    /// 纵向可视区高度（表体带高，= 表高 - 表头高）。
+    fn viewport_height(&self) -> f32 {
+        (self.height - self.header_height).max(0.0)
+    }
+
+    /// 数据行下标 → 可见行槽位号（M15·B3 后半：分组带行占独立槽位、折叠组成员不入槽，
+    /// 故分组态下二者不可互用）。不在可见槽位表内（越界/折叠组成员）返回 `None`。
+    fn data_to_slot(&self, row: usize) -> Option<usize> {
+        self.row_slots
+            .iter()
+            .position(|s| matches!(s, RowSlot::Data(di) if *di == row))
+    }
+
+    /// 可滚列组内第 `real` 列的**局部坐标**（相对可滚内容左缘：前列宽累加）与该列宽；
+    /// 锁定列（左/右）与越界下标返回 `None`——它们恒可见，无需也不应参与横向定位。
+    fn scrollable_col_local(&self, real: usize) -> Option<(f32, f32)> {
+        let col = self.columns.get(real)?;
+        if col.fixed != FixedColumn::None {
+            return None;
+        }
+        let group = self.cols_in_group(FixedColumn::None);
+        let mut local = 0.0;
+        for &i in &group {
+            if i == real {
+                return Some((local, self.columns[i].width));
+            }
+            local += self.columns[i].width;
+        }
+        None
+    }
+
+    /// 内部：纵向绝对偏移跳转。返回 true 表示有位移或动画已启动（宿主应重绘）。
+    /// 三态含义见 [`ScrollJump`]：尤其 `Noop`（连发同一目标、追及未完）不得把未落位的
+    /// offset 贴到动画目标上，否则一帧硬跳、与渐进曲线语义相左。
+    fn do_scroll_to_y(&mut self, target: f32) -> bool {
+        let max = self.get_max_scroll_offset_y();
+        let mut a = self.y_anim.get();
+        let jumped = a.jump_to(self.scroll_offset_y, max, target, self.smooth_enabled);
+        self.y_anim.set(a);
+        match jumped {
+            ScrollJump::Settle => {
+                let new = a.target;
+                let changed = (new - self.scroll_offset_y).abs() > 0.01;
+                self.scroll_offset_y = new;
+                changed
+            }
+            ScrollJump::Follow => true,
+            ScrollJump::Noop => false,
+        }
+    }
+
+    /// 内部：横向绝对偏移跳转。语义与[`do_scroll_to_y`](Table::do_scroll_to_y) 一致。
+    fn do_scroll_to_x(&mut self, target: f32) -> bool {
+        let max = self.max_scroll_x();
+        let mut a = self.x_anim.get();
+        let jumped = a.jump_to(self.scroll_offset_x, max, target, self.smooth_enabled);
+        self.x_anim.set(a);
+        match jumped {
+            ScrollJump::Settle => {
+                let new = a.target;
+                let changed = (new - self.scroll_offset_x).abs() > 0.01;
+                self.scroll_offset_x = new;
+                changed
+            }
+            ScrollJump::Follow => true,
+            ScrollJump::Noop => false,
+        }
+    }
+
+    /// 垂直滚动到指定绝对偏移（像素，正值向下、内容上移；自动钳进 `[0, 最大可滚量]`）。
+    /// 返回 true 表示位置有变化或动画已启动。未开渐进曲线（DSL `scroll-easing="off"`）时
+    /// 与鼠标滚轮语义保持一致——立即贴位；开着则汇入既有渐进追及动画逐帧落位。
+    pub fn scroll_to_offset(&mut self, offset_y: f32) -> bool {
+        self.do_scroll_to_y(offset_y)
+    }
+
+    /// 垂直滚动使数据行 `row` 的**顶缘与表头下缘对齐**（分组态自动换算数据行→可见槽位）。
+    /// 末尾几行不足一屏时自动钳到底部（该行贴视口下缘而非强拉到顶部）。
+    /// 行越界、或属于已折叠组的成员（不可见）时返回 false。
+    pub fn scroll_to_row(&mut self, row: usize) -> bool {
+        let Some(slot) = self.data_to_slot(row) else {
+            return false;
+        };
+        let target = slot as f32 * self.row_height;
+        self.do_scroll_to_y(target)
+    }
+
+    /// 滚动使数据行 `row` **完整可见**：已完全可见时不动（返回 false，不产生空转重绘）；
+    /// 在下方被裁则最小滚动量上推至贴下缘、在上方被裁则下推至贴表头下缘；
+    /// 行高超过可视区时优先贴下缘（保证行尾可读）。
+    pub fn scroll_row_into_view(&mut self, row: usize) -> bool {
+        let Some(slot) = self.data_to_slot(row) else {
+            return false;
+        };
+        let top = slot as f32 * self.row_height;
+        let vp = self.viewport_height();
+        let bottom = top + self.row_height;
+        let cur = self.scroll_offset_y;
+        // 完整可见口径：顶缘已进入视口且下缘未超出（含 1px 容差）→ 不动、不产生空转重绘
+        if top >= cur && bottom <= cur + vp + 0.01 {
+            return false;
+        }
+        if top >= cur && bottom > cur + vp {
+            // 下方溢出：行高≤视口时贴下缘；行高>视口（贴下缘会把行头推出可视区）时贴顶部
+            let target = if self.row_height <= vp { bottom - vp } else { top };
+            return self.do_scroll_to_y(target);
+        }
+        if top < cur {
+            return self.do_scroll_to_y(top);
+        }
+        false
+    }
+
+    /// 垂直滚动到顶部（瞬时语义下即回首行；开渐进曲线时平滑回滚）。
+    pub fn scroll_to_top(&mut self) -> bool {
+        self.do_scroll_to_y(0.0)
+    }
+
+    /// 垂直滚动到底部（末行/末组带贴视口下缘）。传 `f32::MAX` 由内部按当前可滚范围钳位，
+    /// 因此数据行数与表高变动后无需调用方关心总高。
+    pub fn scroll_to_bottom(&mut self) -> bool {
+        self.do_scroll_to_y(f32::MAX)
+    }
+
+    /// 水平滚动到指定绝对偏移（像素，正值向右）。无横向溢出（未出现横滚动条）返回 false。
+    /// 锁定列不参与：本偏移只作于中部可滚视口（与鼠标/滚轮的 `scroll_x_by` 同一坐标系）。
+    pub fn scroll_to_offset_x(&mut self, offset_x: f32) -> bool {
+        if self.max_scroll_x() <= 0.0 {
+            return false;
+        }
+        self.do_scroll_to_x(offset_x)
+    }
+
+    /// 水平滚动使第 `col` 列（真实列下标）**完整可见**：已完整可见不动；溢出右缘则推到
+    /// 该列右缘贴视口右缘（列宽>视口时改为左缘对齐，避免右侧留白）；溢出左缘则左缘对齐。
+    /// 锁定列（`fixed: "left"/"right"`）恒可见 → 恒返回 false；越界下标同样返回 false。
+    pub fn scroll_column_into_view(&mut self, col: usize) -> bool {
+        let Some((local_x, width)) = self.scrollable_col_local(col) else {
+            return false;
+        };
+        let mid = self.mid_width();
+        if mid <= 0.0 {
+            return false;
+        }
+        let local_right = local_x + width;
+        let cur = self.scroll_offset_x;
+        if local_x >= cur && local_right <= cur + mid + 0.01 {
+            return false;
+        }
+        if local_x >= cur {
+            // 右缘溢出：列宽≤视口时右缘贴右；列宽>视口时左缘对齐（否则左边被裁且尾部留白）
+            let target = if width <= mid { local_right - mid } else { local_x };
+            return self.do_scroll_to_x(target.min(local_x));
+        }
+        self.do_scroll_to_x(local_x)
     }
 
     // ========== M15·B3 后半按列分组（行拖到表头 = 分组） ==========
@@ -2772,16 +2943,16 @@ impl Table {
     }
 
     /// 绘制垂直滚动条
+    ///
+    /// 几何一律取 [`scrollbar_y_rect`](Table::scrollbar_y_rect)：那里按 `slot_count()`（含分组
+    /// 带行）算总高，与 `get_max_scroll_offset_y` / `jump_scroll_y_to` / 命中测试同源。
+    /// 此前本处另按 `data.len()` 重算一遍，分组带行存在时滑块与可滚范围/点击热区错位。
+    /// 无溢出（数据不够一页）时 `scrollbar_y_rect` 返回 `None`，自然不画条。
     fn draw_scrollbar_y(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
-        let total_height = self.data.len() as f32 * self.row_height;
-        let available_height = self.height - self.header_height;
-        if total_height > available_height && total_height > 0.0 {
-            let max_scroll = total_height - available_height;
-            let scrollbar_height = (available_height * (available_height / total_height)).max(10.0);
-            let scrollbar_y = self.y + self.header_height + (self.scroll_offset_y / max_scroll) * (available_height - scrollbar_height);
+        if let Some((sx, sy, sh)) = self.scrollbar_y_rect() {
             // 滑块坐标/尺寸 round 而非截断：与内容滚动的取整节奏一致，快滑时不出现错峰跳格。
-            let rect = Rectangle::new((self.x + self.width - 8.0) as i32, scrollbar_y.round() as i32, 6, scrollbar_height.round() as i32);
+            let rect = Rectangle::new(sx as i32, sy.round() as i32, 6, sh.round() as i32);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }
@@ -2811,10 +2982,10 @@ impl Table {
     fn render_header(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 
-        // 表头背景
+        // 表头背景（可被 DSL `header-bg-color` 覆盖；支持渐变，缺省回退主题表面色）
+        let header_bg = crate::ui::gradient_util::resolve_paint(self.header_bg_color.as_ref(), theme.surface_color);
         let header_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.header_height as i32);
-        let header_bg = theme.surface_color;
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(header_bg)));
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(header_bg.clone()));
         render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect, draw_attr)));
 
         // 选择列表头复选框（点击可全选/取消全选）
@@ -2839,7 +3010,7 @@ impl Table {
             let x0 = self.x + self.gutter();
             render.push_clip(x0 as i32, self.y as i32, flw as u32, self.header_height as u32);
             let bg = Rectangle::new(x0 as i32, self.y as i32, flw as i32, self.header_height as i32);
-            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.surface_color)));
+            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(header_bg.clone()));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg, bg_attr)));
             let mut x = x0;
             for i in self.cols_in_group(FixedColumn::Left) {
@@ -2853,7 +3024,7 @@ impl Table {
             let x0 = self.x + self.width - frw;
             render.push_clip(x0 as i32, self.y as i32, frw as u32, self.header_height as u32);
             let bg = Rectangle::new(x0 as i32, self.y as i32, frw as i32, self.header_height as i32);
-            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.surface_color)));
+            let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(header_bg.clone()));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg, bg_attr)));
             let mut x = x0;
             for i in self.cols_in_group(FixedColumn::Right) {
@@ -2914,7 +3085,8 @@ impl Table {
         if Some(i) == self.group_column {
             title_with_sort.push_str("⊞");
         }
-        let text_color = theme.on_surface_color;
+        let text_color = crate::ui::gradient_util::resolve_paint(self.header_text_color.as_ref(), theme.on_surface_color)
+            .unwrap_or_color(theme.on_surface_color);
         let font_size = 13.0;
         // 表头标题同样按列宽裁剪（留左右内边距），避免长标题串到列分隔线。
         let avail_w = (col.width - 20.0).max(0.0);
@@ -3223,6 +3395,15 @@ impl Table {
 // ======================== 6. Widget trait 实现 ========================
 
 impl Widget for Table {
+    // ===== DSL id 寻址：覆写后即可被 WidgetRegistry::with_widget_by_id 通配命中（命中自动标脏重绘）=====
+    fn dsl_id(&self) -> &str {
+        &self.id
+    }
+
+    fn set_dsl_id(&mut self, id: &str) {
+        self.id = id.to_string();
+    }
+
     // ===== M15 A3 拖拽行级能力：Table 是行级拖拽源 + 行级落点 =====
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
         // 每次起拖评估先复位列拖标志，避免上一次残留（与 Tab drag_from_split 同法）。
@@ -3726,5 +3907,192 @@ mod tests {
         assert_eq!(t.slot_to_data(3), Some(3));
         assert_eq!(t.slot_to_data(4), None, "b 组带行");
         assert_eq!(t.slot_to_data(5), Some(2));
+    }
+
+    // ===== 程序化滚动定位（scroll_to_* 系列）=====
+
+    /// 纵向溢出场景：10 行 × 25px = 250px 总高 > 可视区 180px（高 200 - 表头 20）→ 最大可滚 70px。
+    /// 测试统一关渐进曲线走立即贴位语义，避免断言依赖逐帧时间。
+    fn v_overflow_fixture() -> Table {
+        let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.smooth_enabled = false;
+        t.inertia_enabled = false;
+        t.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data((0..10).map(|i| format!("r{i}")).collect::<Vec<_>>());
+        t
+    }
+
+    /// 横向场景：左锁列 60 + 可滚 8 列 × 100（总宽 800）+ 右锁列 60；表宽 300
+    /// → 中部视口 180px、最大横滚 620px。
+    fn h_overflow_fixture() -> Table {
+        let mut t = Table::new(0.0, 0.0, 300.0, 200.0);
+        t.smooth_enabled = false;
+        t.inertia_enabled = false;
+        t.add_column_fixed("id", "ID", 60.0, false, FixedColumn::Left, vec![]);
+        for i in 0..8 {
+            t.add_column_fixed(&format!("c{i}"), "C", 100.0, false, FixedColumn::None, vec![]);
+        }
+        t.add_column_fixed("op", "OP", 60.0, false, FixedColumn::Right, vec![]);
+        t
+    }
+
+    #[test]
+    fn scroll_to_offset_snaps_and_clamps_both_ends() {
+        let mut t = v_overflow_fixture();
+        assert_eq!(t.get_max_scroll_offset_y(), 70.0);
+        assert!(t.scroll_to_offset(50.0));
+        assert_eq!(t.scroll_offset_y, 50.0);
+        // 越界钳到上下边界
+        assert!(t.scroll_to_offset(999.0));
+        assert_eq!(t.scroll_offset_y, 70.0);
+        assert!(t.scroll_to_offset(-10.0));
+        assert_eq!(t.scroll_offset_y, 0.0);
+        // 已在目标位：无位移 → false（不触发重绘）
+        assert!(!t.scroll_to_offset(0.0));
+        // 无溢出的表格不可滚
+        let mut flat = Table::new(0.0, 0.0, 400.0, 300.0);
+        flat.header_height = 20.0;
+        flat.row_height = 25.0;
+        flat.smooth_enabled = false;
+        flat.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        flat.set_data(vec!["a".to_string()]);
+        assert!(!flat.scroll_to_offset(100.0));
+        assert_eq!(flat.scroll_offset_y, 0.0);
+    }
+
+    #[test]
+    fn scroll_to_row_snaps_last_rows_to_bottom() {
+        let mut t = v_overflow_fixture();
+        assert!(t.scroll_to_row(2));
+        assert_eq!(t.scroll_offset_y, 50.0, "行顶缘与表头下缘对齐：2 × 25");
+        // 末尾行不足一屏→ 钳到底（不强拉到顶部对齐）
+        assert!(t.scroll_to_row(9));
+        assert_eq!(t.scroll_offset_y, 70.0);
+        assert!(!t.scroll_to_row(10), "越界行返回 false");
+    }
+
+    #[test]
+    fn scroll_to_top_and_bottom_are_clamped_by_current_range() {
+        let mut t = v_overflow_fixture();
+        assert!(t.scroll_to_bottom());
+        assert_eq!(t.scroll_offset_y, 70.0, "传 f32::MAX 由内部钳到最大可滚量");
+        assert!(t.scroll_to_top());
+        assert_eq!(t.scroll_offset_y, 0.0);
+        assert!(!t.scroll_to_top(), "已在顶部 → 无变化");
+    }
+
+    #[test]
+    fn scroll_row_into_view_uses_minimum_delta_and_skips_visible() {
+        let mut t = v_overflow_fixture(); // 可视区 180px（表高 200 - 表头 20），当前 offset=0
+        assert!(!t.scroll_row_into_view(0), "首行已完整可见：不动");
+        assert!(!t.scroll_row_into_view(6), "行 6 下缘 175 仍在视口内：不动");
+        assert!(t.scroll_row_into_view(7));
+        assert_eq!(t.scroll_offset_y, 20.0, "最小滚动量上推：行 7 下缘 200 - 视口 180");
+        assert!(!t.scroll_row_into_view(1), "上方行已可见：不动");
+        assert!(t.scroll_row_into_view(0));
+        assert_eq!(t.scroll_offset_y, 0.0, "被裁在上→ 顶缘对齐");
+        assert!(t.scroll_row_into_view(9));
+        assert_eq!(t.scroll_offset_y, 70.0, "末行下缘 250 → 钳到底");
+        assert!(!t.scroll_row_into_view(99), "越界行返回 false");
+    }
+
+    #[test]
+    fn scroll_to_row_maps_data_index_through_group_slots() {
+        // 六行 b/a/b/a/b/a → 分组后槽位：0=组a带 1=行1 2=行3 3=行5 4=组b带 5=行0 6=行2 7=行4（共 8 槽）；
+        // 总高 8×25=200 > 可视区 180 → 最大可滚 20px（不溢出则定位目标会被钳回 0，测不出换算）
+        let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.smooth_enabled = false;
+        t.inertia_enabled = false;
+        t.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["b", "a", "b", "a", "b", "a"].into_iter().map(String::from).collect::<Vec<_>>());
+        assert!(t.set_group_column(Some(0)));
+        assert_eq!(t.row_slots.len(), 8);
+        // 数据行 0 落在槽 5（而非行号 0）：目标 125 钳到最大可滚 20px（未分组时行 0 就在顶部、不会滚）
+        assert!(t.scroll_to_row(0));
+        assert_eq!(t.scroll_offset_y, 20.0, "分组态按「数据行→槽位」换算定位");
+        // 折叠组 b（gi=1，成员行 0/2/4 不入槽）→ 只剩组 a 带 + 行 1/3/5：行 0 不可见
+        t.toggle_group_collapsed(1);
+        assert_eq!(t.slot_to_data(1), Some(1), "折叠后首个可见数据行为行 1（槽 1）");
+        assert!(!t.scroll_to_row(0), "折叠组成员不可见：返回 false 且不动");
+        // 既有语义（非本次引入）：toggle_group_collapsed 会把滚动位钳到新范围——
+        // 折叠后只余 4 槽（100px）不再溢出可视区 180px → 自动回到 0
+        assert_eq!(t.scroll_offset_y, 0.0);
+    }
+
+    #[test]
+    fn scroll_to_offset_with_easing_chases_and_ignores_duplicate_request() {
+        let mut t = v_overflow_fixture();
+        t.smooth_enabled = true;
+        assert!(t.scroll_to_offset(60.0), "渐进开：启动追及动画即算有变化");
+        assert_eq!(t.scroll_offset_y, 0.0, "本帧不落位，交 advance_scroll_anim 逐帧推进");
+        assert!(t.scroll_anim_active(), "jump_to 应转入 Follow 且清零惯性");
+        // 同一目标的重复请求：追及未完成 → 空操作（不得把未落位的 offset 硬贴到目标上）
+        assert!(!t.scroll_to_offset(60.0), "目标未变 → 不重启动画、不请求重绘");
+        assert!(t.scroll_anim_active(), "追及未完成，动画不得被取消");
+        assert_eq!(t.scroll_offset_y, 0.0, "空操作不得改写 offset");
+        // 改向新目标：同样不跳位，只重置动画目标
+        assert!(t.scroll_to_offset(30.0));
+        assert_eq!(t.scroll_offset_y, 0.0);
+        assert_eq!(t.y_anim.get().target, 30.0);
+        // 逐帧推进后应收敛到新目标并转 Idle
+        for _ in 0..5000 {
+            if !t.advance_scroll_anim() {
+                break;
+            }
+        }
+        assert_eq!(t.scroll_offset_y, 30.0, "渐进追及应收敛到最后一个绝对目标");
+        assert!(!t.scroll_anim_active());
+        assert!(!t.scroll_to_offset(30.0), "已在目标位 → 无变化");
+    }
+
+    #[test]
+    fn scroll_to_offset_x_requires_horizontal_overflow() {
+        let mut t = h_overflow_fixture();
+        assert_eq!(t.max_scroll_x(), 620.0);
+        assert!(t.scroll_to_offset_x(100.0));
+        assert_eq!(t.scroll_offset_x, 100.0);
+        assert!(t.scroll_to_offset_x(99999.0));
+        assert_eq!(t.scroll_offset_x, 620.0, "钳到最大横滚位");
+        // 无横向溢出的表格不应启动横动画
+        let mut narrow = Table::new(0.0, 0.0, 400.0, 300.0);
+        narrow.smooth_enabled = false;
+        narrow.add_column_fixed("a", "A", 100.0, false, FixedColumn::None, vec![]);
+        assert!(!narrow.scroll_to_offset_x(50.0));
+        assert!(!narrow.scroll_anim_active());
+    }
+
+    #[test]
+    fn scroll_column_into_view_skips_locked_and_avoids_trailing_gap() {
+        let mut t = h_overflow_fixture(); // 中部视口 180px；可滚列（真实下标 1..=8）局部坐标 0/100/.../700
+        assert!(!t.scroll_column_into_view(0), "左锁定列恒可见");
+        assert!(!t.scroll_column_into_view(9), "右锁定列恒可见");
+        assert!(!t.scroll_column_into_view(99), "越界列");
+        assert!(!t.scroll_column_into_view(1), "c0(0..100) 已完整可见：不动");
+        assert!(t.scroll_column_into_view(3));
+        // c2 右缘 300 贴视口右缘：300 - 180 = 120（而非把整列推到最左的 200）
+        assert_eq!(t.scroll_offset_x, 120.0);
+        assert!(!t.scroll_column_into_view(3), "c2(200..300) 此时恰填满视口右缘：不动");
+        assert!(t.scroll_column_into_view(6));
+        assert_eq!(t.scroll_offset_x, 420.0, "c5 右缘 600 → 600 - 180");
+        // 往回定位：c3(300..400) 已整体落在视口(420..600)左侧 → 左缘对齐
+        assert!(t.scroll_column_into_view(4));
+        assert_eq!(t.scroll_offset_x, 300.0, "c3 左缘 300 对齐视口左缘");
+        assert!(!t.scroll_column_into_view(4), "回推后 c3 已完整可见：不动");
+        assert!(t.scroll_column_into_view(5));
+        assert_eq!(t.scroll_offset_x, 320.0, "c4 右缘 500 → 500 - 180");
+        assert!(!t.scroll_column_into_view(5), "c4(400..500) 现完整可见：不动");
+        // 超出可滚范围时钳到底：c7 右缘 800 → 620，此时 c7(700..800) 完整可见
+        assert!(t.scroll_column_into_view(8));
+        assert_eq!(t.scroll_offset_x, 620.0);
+        assert!(!t.scroll_column_into_view(8), "钳到底后 c7 已完整可见：不反复启动动画");
+        // 溢出左缘 → 左缘对齐
+        t.scroll_offset_x = 500.0;
+        assert!(t.scroll_column_into_view(3));
+        assert_eq!(t.scroll_offset_x, 200.0, "c2 左缘 200 与视口左缘对齐");
+        assert!(!t.scroll_column_into_view(3), "对齐后 c2(200..300) 完整可见：不动");
     }
 }

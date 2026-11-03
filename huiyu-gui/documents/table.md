@@ -186,11 +186,41 @@ Table {
 此时列自定义单元格子件模板（`Column` 内的 `Image` / `Label` / `Button`）与 `span-method` **不生效**。
 :::
 
+## 高度自适应（`height: wrap_content`）
+
+Table 自带滚动，默认按 DSL 给定的固定高度呈现固定视口。把 `height` 写成 `wrap_content` 后，
+表高改为**贴合内容**：
+
+```
+Table {
+    width: match_parent
+    height: wrap_content
+    row-height: 44px
+    data: {{rows}}
+    Column { field: "name" title: "姓名" width: 150 }
+}
+```
+
+- 表高 = 表头高（`header-height`，默认 30）+ 行数 × 行高（`row-height`，默认 30）。
+- 行数取**实际回填的数据**：`data:` 绑定回推后由框架写回并重新量一次，**无需手工声明条数**；
+  数据增删后表高同步变化。
+- 数据不够一页时表高收缩到最后一行下缘 —— 既不出现纵向滚动条，也不在底部留白，
+  外层 `VLayout` / `ScrollView` 跟着收紧。行数超过高度时才出现纵向滚动条。
+- 需要固定视口（分页、巨量数据）时照旧写具体像素（如 `height: 240px`）即可，固定高度不受行数影响。
+- `width: wrap_content` 时表宽取各 `Column` 声明宽之和（无 `Column` 时退回 200）；
+  因表宽还会参与列宽自适应与横向滚动，一般仍建议写 `match_parent`。
+
+::: tip 固定高度 vs 自适应
+自适应高度适合「一页展示完的小表」；数据量不可控（几百上千行）时用固定高度 + 滚动条，
+否则整页会被表格拽得太高（外层滚动要拖很久才到底）。
+:::
+
 ## Table Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | data | 行数据（绑定 `Vec<T>`，T 需 `#[derive(FieldAccessor)]`） | — | — | — |
+| height | 表高；写 `wrap_content` 则按「表头 + 行数 × 行高」贴合内容（见「高度自适应」） | number (px) / `wrap_content` | — | — |
 | row-height | 数据行行高 | number (px) | — | — |
 | header-height | 表头行高 | number (px) | — | — |
 | span-method | 单元格合并计算函数的注册名（见下「单元格合并」），为字符串 | string | 已注册名字 | — |
@@ -244,6 +274,27 @@ Table {
 | `is_row_checked(idx)` / `toggle_row_checked(idx)` / `toggle_all()` | 查询 / 切换单行勾选、全选切换 |
 | `set_checked_rows(&[usize])` / `set_selectable(bool)` | 命令式设置勾选集合 / 开关选择列 |
 | `scroll_by(delta_y)` / `scroll_x_by(delta_x) -> bool` | 命令式滚动：纵/横轴推进指定像素（钳制到可滚范围）；横向返回是否真的动了 |
+| `scroll_to_offset(offset_y) -> bool` | 纵向跳转至**绝对像素偏移**（自动钳进 `[0, 最大可滚量]`，不能用负数表示到底） |
+| `scroll_to_row(row) -> bool` | 纵向跳转使第 `row` 个**数据行**顶对齐可视区顶部（分组态下按数据行号换算到槽位） |
+| `scroll_row_into_view(row) -> bool` | 仅在目标行**未完整可见**时才滚动，已完整可见则不动 |
+| `scroll_to_top() -> bool` / `scroll_to_bottom() -> bool` | 跳回顶部 / 滑到底部（底部按可滚上限钳制） |
+| `scroll_to_offset_x(offset_x) -> bool` | 横向跳转至绝对像素偏移（钳进 `[0, 最大可滚量]`） |
+| `scroll_column_into_view(col) -> bool` | 把第 `col` 列滚入中部可滚视口；锁定列与越界下标不动作 |
+
+上述 `scroll_to_*` 返回值统一为「本次是否产生位移或已启动追及动画」——与渐进曲线语义保持一致：
+开着 `scroll-easing` 时是逐帧追及到位（并非一帧硬跳），重复请求同一目标不会重复启动；
+已在目标位置，或该方向无溢出时返回 `false`。
+
+View 侧按 DSL `id` 命令式调用：先给 Table 写 `id:`，再按 id 寻址：
+
+```
+Table { id: "ac_scroll_table" height: 220px data: {{rows}} … }
+
+// 回调内
+global_api::with_widget_by_id::<Table, _>("ac_scroll_table", |t| {
+    t.scroll_row_into_view(7);
+});
+```
 
 ## 滚动渐进与惯性
 

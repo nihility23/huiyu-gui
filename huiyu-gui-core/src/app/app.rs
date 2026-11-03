@@ -870,6 +870,36 @@ impl Application {
                     }
                 }
             }
+            UiMessage::SyncViewData { view_id } => {
+                // 显式把视图模型的行数据回推给组件：本臂跑在 UI 消息循环里，此刻无人持该视图的
+                // view_ref 异步锁（回调已在 trigger_event_with_callback 内取放完毕），故 sync_view_data
+                // 内部再锁 view_ref 不会自死锁——这正是请求要经 UiMessage 投递、而不是在回调里直接
+                // await 的原因（见 WidgetFactory::request_data_sync）。
+                WidgetFactory::sync_view_data(view_id).await;
+                // 一并重放 {{}} 属性绑定与布局绑定（与回调收尾路径同三步；无布局绑定的视图在
+                // apply_layout_bindings 内立即早返回，不产生整树重建）。
+                WidgetFactory::apply_attr_bindings(view_id).await;
+                WidgetFactory::apply_layout_bindings(view_id).await;
+                // set_*_data / set_widget_attr 已把目标组件标脏（或置 needs_full_render），紧随其后
+                // 的脏区渲染即上屏。视图未挂窗口（常驻层视图、导航后的残留视图）时只同步数据不渲染。
+                // 定位窗口用 `windows.read().await` 而非 `get_window_id_by_view_id`（try_read 版）：
+                // 后者碰上新建窗口/导航正持写锁会静默返回 None、把本次刷新整次丢弃；本臂就跑在
+                // UI 循环内，等一把读锁不会与自身构成环。锁序 windows → window 与 UpdateRegion 臂同源。
+                let window_id = {
+                    let mut found: Option<u64> = None;
+                    let windows_read = windows.read().await;
+                    for (id, win) in windows_read.iter() {
+                        if win.lock().unwrap().view_id == Some(view_id) {
+                            found = Some(*id);
+                            break;
+                        }
+                    }
+                    found
+                };
+                if let Some(window_id) = window_id {
+                    Self::render_dirty_window(windows, window_id).await;
+                }
+            }
             UiMessage::CreateWindowForView { view_id } => {
                 tracing::debug!("CreateWindowForView received for view_id={}", view_id);
                 let pending = Self::get_instance().pending_create_windows.clone();

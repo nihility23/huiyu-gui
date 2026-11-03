@@ -275,6 +275,10 @@ struct CachedWidget {
     widget: WidgetPtr,
     /// @click 回调 handler 名称
     click_handler: Option<String>,
+    /// 模板上声明的 DSL `id:` 字符串（无则空串）。
+    /// 页内子件不进主注册表，按 id 寻址只能靠宿主自持这份明细（见 [`Widget::inner_dsl_entries`]）；
+    /// 直接取模板属性而非 `Widget::dsl_id()`，故任何 tag 写了 `id:` 即可命中。
+    dsl_id: String,
     /// 缓存的 x 坐标
     x: f32,
     /// 缓存的 y 坐标
@@ -296,10 +300,15 @@ pub struct TabPage {
     pub template_key: Option<String>,
     /// 标签页宽度（根据标题文本自动计算）
     pub width: f32,
+    /// 该页是否禁用：页签灰显、悬停不高亮、点击不切换（`select_page` 程序化切换不受限）
+    pub disabled: bool,
     /// 已创建的内容 widget 列表（用于交互，非容器模板的直接子组件）
     pub content_widgets: Vec<WidgetPtr>,
     /// content_widgets 中每个 widget 对应的 template_id（component.id）
     content_widget_ids: Vec<u64>,
+    /// content_widgets 中每个 widget 对应的 DSL `id:`（无 id 的为空串，按索引与 content_widgets 对齐），
+    /// 供页内子件按 id 寻址（同 [`CachedWidget::dsl_id`] 的用途）。
+    content_dsl_ids: Vec<String>,
     /// 所有叶子组件的缓存（交互+非交互），避免每帧 create_widget
     cached_widgets: Vec<CachedWidget>,
     /// 按 template_id 索引的缓存 map，加速查找
@@ -323,8 +332,10 @@ impl TabPage {
             content_template: None,
             template_key: None,
             width,
+            disabled: false,
             content_widgets: Vec::new(),
             content_widget_ids: Vec::new(),
+            content_dsl_ids: Vec::new(),
             cached_widgets: Vec::new(),
             cached_widget_map: HashMap::new(),
             cached_layout: None,
@@ -397,6 +408,10 @@ pub struct TabControl {
     pub closable: bool,
     /// 是否可添加（末尾显示 + 按钮，默认 false）
     pub addable: bool,
+    /// 是否允许点击切换页（默认 true）。`false` 时点击主栏/副栏页签主体均不再切换
+    /// （×/＋/滚动箭头不受影响），仅程序化 [`TabControl::select_page`] / [`TabControl::select_split_page`]
+    /// 仍可切换——受控切换语义（配合 `@change` 做离开守卫回锁）。
+    pub switchable: bool,
     /// 标签条视觉风格（Card 卡片 / Line 无边框下划线），默认 Card
     pub tab_style: TabStyle,
     /// T2/T3：标签栏摆放方位（Top 默认 / Bottom / Left / Right）。
@@ -494,6 +509,7 @@ impl TabControl {
             scroll_arrow_next: ">".to_string(),
             closable: false,
             addable: false,
+            switchable: true,
             tab_style: TabStyle::Card,
             tab_position: TabPosition::Top,
             item_template: None,
@@ -559,6 +575,19 @@ impl TabControl {
         page.template_key = Some(type_key.to_string());
         pages.push(page);
         index
+    }
+
+    /// 命令式设置某页禁用态：页签灰显、点击不切换（程序化 `select_page` 不受限）。
+    /// DSL 构建期的 `disabled` 属性走同一路径（`create_widget` 的 TabPage/TabItem 分支）。
+    pub fn set_page_disabled(&mut self, index: usize, disabled: bool) {
+        if let Some(page) = self.pages.borrow_mut().get_mut(index) {
+            page.disabled = disabled;
+        }
+    }
+
+    /// 查询某页是否禁用（索引越界返回 `false`）。
+    pub fn is_page_disabled(&self, index: usize) -> bool {
+        self.pages.borrow().get(index).map(|p| p.disabled).unwrap_or(false)
     }
 
     /// 解析某页的内容模板子树：优先内联 `content_template`，否则按 `template_key` 从命名池取（T4）。
@@ -879,6 +908,7 @@ impl TabControl {
             for p in pages.iter_mut() {
                 p.content_widgets.clear();
                 p.content_widget_ids.clear();
+                p.content_dsl_ids.clear();
                 p.cached_widgets.clear();
                 p.cached_widget_map.clear();
                 p.cached_layout = None;
@@ -1362,6 +1392,7 @@ impl TabControl {
             p.cached_widget_map.clear();
             p.content_widgets.clear();
             p.content_widget_ids.clear();
+            p.content_dsl_ids.clear();
             p.cached_layout = None;
         }
     }
@@ -1891,8 +1922,12 @@ impl TabControl {
                         None => TabStripAction::Ignored,
                     };
                 }
-                if self.select_split_page(index) {
-                    return TabStripAction::SplitSelected(index);
+                // 锁定守卫：switchable=false 或该页 disabled 时，点击副栏页签不切换（× 合回不受影响）
+                let disabled = self.split_pages.borrow().get(index).map(|p| p.disabled).unwrap_or(false);
+                if self.switchable && !disabled {
+                    if self.select_split_page(index) {
+                        return TabStripAction::SplitSelected(index);
+                    }
                 }
                 return TabStripAction::Ignored;
             }
@@ -1958,6 +1993,12 @@ impl TabControl {
 
         match hit {
             Hit::Sel(i) => {
+                // 锁定守卫：switchable=false 或该页 disabled 时，点击页签主体不切换
+                //（返回 Ignored 走内容区兑底，点在标签条上时 pane_at_content 为 None，无副作用）
+                let disabled = self.pages.borrow().get(i).map(|p| p.disabled).unwrap_or(false);
+                if !self.switchable || disabled {
+                    return TabStripAction::Ignored;
+                }
                 self.select_page(i);
                 self.is_pressed = true;
                 TabStripAction::Selected(i)
@@ -2097,7 +2138,8 @@ impl TabControl {
                         };
                         if on_close {
                             h_close = Some(i);
-                        } else {
+                        } else if !page.disabled {
+                            // 禁用页不给主体悬停态（避免可点暗示；× 悬停不受影响）
                             h_tab = Some(i);
                         }
                         break;
@@ -2661,17 +2703,23 @@ impl TabControl {
             }
         } else {
             let widget_pairs = self.create_widgets_from_template(template, cx + 8.0, content_y + 8.0, cw - 16.0, content_h - 16.0);
-            let (widgets, ids): (Vec<_>, Vec<_>) = widget_pairs.into_iter().unzip();
+            let (mut widgets, mut ids, mut dsl_ids) = (Vec::new(), Vec::new(), Vec::new());
+            for (w, id, dsl) in widget_pairs {
+                widgets.push(w);
+                ids.push(id);
+                dsl_ids.push(dsl);
+            }
             let mut pages = self.pane_pages(pane).borrow_mut();
             if let Some(page) = pages.get_mut(page_idx) {
                 page.content_widgets = widgets;
                 page.content_widget_ids = ids;
+                page.content_dsl_ids = dsl_ids;
             }
         }
     }
 
-    /// 从模板创建 widget 列表，返回 (WidgetPtr, template_id) 元组
-    fn create_widgets_from_template(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<(WidgetPtr, u64)> {
+    /// 从模板创建 widget 列表，返回 (WidgetPtr, template_id, DSL id) 元组
+    fn create_widgets_from_template(&self, template: &Component, x: f32, y: f32, width: f32, height: f32) -> Vec<(WidgetPtr, u64, String)> {
         // hidden 子树：不创建任何 widget（级联）。
         if huiyu_gui_ui::tree::locate::is_hidden_component(template) {
             return Vec::new();
@@ -2685,7 +2733,7 @@ impl TabControl {
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
             for (child_x, child_w, child_h, child) in child_positions {
                 if let Some(w) = self.create_single_widget(child, child_x, y, child_w, child_h) {
-                    widgets.push((w, child.id));
+                    widgets.push((w, child.id, crate::component::widget::widget_trait::component_dsl_id(child).unwrap_or_default()));
                 }
             }
         } else if template.tag == "VLayout" {
@@ -2724,13 +2772,13 @@ impl TabControl {
                     self.get_attr_px(child, "width").unwrap_or(width)
                 };
                 if let Some(w) = self.create_single_widget(child, x, child_y, child_w, child_h) {
-                    widgets.push((w, child.id));
+                    widgets.push((w, child.id, crate::component::widget::widget_trait::component_dsl_id(child).unwrap_or_default()));
                 }
                 child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
             }
         } else {
             if let Some(w) = self.create_single_widget(template, x, y, width, height) {
-                widgets.push((w, template.id));
+                widgets.push((w, template.id, crate::component::widget::widget_trait::component_dsl_id(template).unwrap_or_default()));
             }
         }
 
@@ -2835,6 +2883,7 @@ impl TabControl {
                     tag: template.tag.clone(),
                     widget: w,
                     click_handler,
+                    dsl_id: crate::component::widget::widget_trait::component_dsl_id(template).unwrap_or_default(),
                     x, y, width, height,
                 });
             }
@@ -2911,50 +2960,58 @@ impl TabControl {
         None
     }
 
-    /// M15·C2 按 `dsl_id()` 字符串取页内子件指针（供 `WidgetRegistry::with_widget_by_id` 穿透）。
-    /// 同模板多页共享同一 dsl_id，故按当前页优先遍历（同 [`search_cached_widget`](Self::search_cached_widget)）；
-    /// 缓存未建时先触发全页构建。命中后类型筛选由调用方（泛型下转）完成。
-    pub fn find_widget_by_dsl_id(&self, dsl_id: &str) -> Option<WidgetPtr> {
-        if dsl_id.is_empty() {
-            return None;
-        }
-        self.ensure_all_pages_widgets();
-        for pane in [TabPane::Main, TabPane::Split] {
-            if let Some(w) = self.search_page_dsl(pane, self.pane_index(pane), dsl_id) {
-                return Some(w);
-            }
-        }
+    /// 页内子件的**命令寻址遍历序**：主栏当前页 → 副栏当前页 → 其余各页。
+    /// 同模板多页实例化（`TabTemplate` + 动态页）使不同页的子件共享同一 `template_id`
+    /// 与同一 DSL `id`，寻址应先命中**可见页**而非页序首位的隐藏页。
+    fn page_search_order(&self) -> Vec<(TabPane, usize)> {
+        let mut order: Vec<(TabPane, usize)> = [TabPane::Main, TabPane::Split]
+            .iter()
+            .map(|p| (*p, self.pane_index(*p)))
+            .collect();
         for pane in [TabPane::Main, TabPane::Split] {
             let (len, cur) = {
                 let pages = self.pane_pages(pane).borrow();
                 (pages.len(), self.pane_index(pane))
             };
             for i in 0..len {
-                if i == cur {
-                    continue;
+                if i != cur {
+                    order.push((pane, i));
                 }
-                if let Some(w) = self.search_page_dsl(pane, i, dsl_id) {
-                    return Some(w);
-                }
+            }
+        }
+        order
+    }
+
+    /// M15·C2 按 DSL `id:` 取页内子件指针（供 `WidgetRegistry::with_widget_by_id` 穿透）。
+    /// 同模板多页共享同一 id，故按 [`page_search_order`](Self::page_search_order) 遍历（当前页优先）；
+    /// 缓存未建时先触发全页构建。命中后类型筛选由调用方（泛型下转）完成。
+    pub fn find_widget_by_dsl_id(&self, dsl_id: &str) -> Option<WidgetPtr> {
+        if dsl_id.is_empty() {
+            return None;
+        }
+        self.ensure_all_pages_widgets();
+        for (pane, page_idx) in self.page_search_order() {
+            if let Some(w) = self.search_page_dsl(pane, page_idx, dsl_id) {
+                return Some(w);
             }
         }
         None
     }
 
-    /// M15·C2 某栏某页内按 dsl_id 取叶子子件（cached 与 content 两条持有路径都查）。
+    /// M15·C2 某栏某页内按 DSL `id:` 取叶子子件（cached 与 content 两条持有路径都查）。
+    /// 两条路径都比对**建件时旁挂的 id 明细**（[`CachedWidget::dsl_id`] / [`TabPage::content_dsl_ids`]），
+    /// 不再依赖组件是否覆写 [`Widget::dsl_id`]——任何 tag 写了 `id:` 即可命中。
     fn search_page_dsl(&self, pane: TabPane, page_idx: usize, dsl_id: &str) -> Option<WidgetPtr> {
         let pages = self.pane_pages(pane).borrow();
         let page = pages.get(page_idx)?;
         for c in &page.cached_widgets {
-            if let Ok(w) = c.widget.lock() {
-                if w.dsl_id() == dsl_id {
-                    return Some(c.widget.clone());
-                }
+            if c.dsl_id == dsl_id {
+                return Some(c.widget.clone());
             }
         }
-        for w in &page.content_widgets {
-            if let Ok(widget) = w.lock() {
-                if widget.dsl_id() == dsl_id {
+        for (i, dsl) in page.content_dsl_ids.iter().enumerate() {
+            if dsl == dsl_id {
+                if let Some(w) = page.content_widgets.get(i) {
                     return Some(w.clone());
                 }
             }
@@ -4160,9 +4217,11 @@ impl TabControl {
             let slot_len = main_extent + if self.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 };
             let main_pos = main_offset + TAB_GAP * 0.5;
 
-            // 文字色：选中主色 / 悬停实色 / 其余半透明常规色
+            // 文字色：选中主色 / 禁用弱化灰 / 悬停实色 / 其余半透明常规色
             let text_color = if is_selected {
                 theme.primary_color
+            } else if page.disabled {
+                Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 110)
             } else if is_hovered {
                 theme.on_surface_color
             } else {
@@ -4613,6 +4672,41 @@ impl Widget for TabControl {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
 
+    /// 页内子件 id 明细：主/副两栏所有页按 `page_search_order`（当前页优先）逐页交出
+    /// 建件时旁挂的 DSL `id:`（[`CachedWidget::dsl_id`] / [`TabPage::content_dsl_ids`]），
+    /// 并逐子件**继续下钻**——页内再套 ScrollView/Splitter 等容器时其内部件同样可命中。
+    /// 缓存未建时先触发全页构建（否则切页前寻址会落空）。
+    fn inner_dsl_entries(&self) -> Vec<(String, WidgetPtr)> {
+        self.ensure_all_pages_widgets();
+        // 先取指针并释放 RefCell borrow，再逐个下钻（下钻可能重入其他容器的缓存）。
+        let mut named: Vec<(String, WidgetPtr)> = Vec::new();
+        let mut all: Vec<WidgetPtr> = Vec::new();
+        for (pane, page_idx) in self.page_search_order() {
+            let pages = self.pane_pages(pane).borrow();
+            let Some(page) = pages.get(page_idx) else { continue };
+            for c in &page.cached_widgets {
+                if !c.dsl_id.is_empty() {
+                    named.push((c.dsl_id.clone(), c.widget.clone()));
+                }
+                all.push(c.widget.clone());
+            }
+            for (i, w) in page.content_widgets.iter().enumerate() {
+                if let Some(dsl) = page.content_dsl_ids.get(i) {
+                    if !dsl.is_empty() {
+                        named.push((dsl.clone(), w.clone()));
+                    }
+                }
+                all.push(w.clone());
+            }
+        }
+        for w in all {
+            if let Ok(cw) = w.lock() {
+                named.extend(cw.inner_dsl_entries());
+            }
+        }
+        named
+    }
+
     // ===== M15 A3 拖拽行级能力：标签头 reorder 源/落点 + 当前页内容下钻 =====
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
         // M15·B1 后续增强：副栏迷你标签条页标题起拖 = 副栏页序重排 / 拖回主栏合回。
@@ -4984,6 +5078,8 @@ impl Widget for TabControl {
                 let tx = ta_x + (ta_w - tw) * 0.5;
                 let text_color = if is_selected {
                     theme.primary_color
+                } else if page.disabled {
+                    Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 110)
                 } else if is_hovered {
                     theme.on_surface_color
                 } else {
@@ -5402,6 +5498,74 @@ mod split_tests {
         assert_eq!(tab.selected_index, 1);
     }
 
+    /// 取主栏标签条第 index 个槽位中心的屏幕坐标（默认横向 Top 布局，测试辅助）。
+    fn strip_slot_center(tab: &TabControl, index: usize) -> (f32, f32) {
+        let (srx, sry, srw, srh) = tab.strip_rect();
+        let pages = tab.pages.borrow();
+        let mut main = tab.strip_content_main_start();
+        for (i, page) in pages.iter().enumerate() {
+            let extent = tab.page_main_extent(page);
+            if i == index {
+                return (main + extent * 0.5 - tab.strip_scroll, sry + srh * 0.5);
+            }
+            main += extent + if tab.close_on_main_axis() { TAB_CLOSE_W } else { 0.0 } + TAB_GAP;
+        }
+        (srx + srw * 0.5, sry + srh * 0.5)
+    }
+
+    /// 锁定切换（`switchable="false"`）：点击主栏页签主体不再切换（返回 Ignored），
+    /// 程序化 `select_page` 仍可切换（受控切换语义）。
+    #[test]
+    fn switchable_false_blocks_strip_click() {
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        tab.add_page("B");
+        let (x, y) = strip_slot_center(&tab, 1);
+
+        // 默认可切换：点击页 B 命中
+        let action = tab.handle_mouse_pressed(x, y);
+        assert!(matches!(action, TabStripAction::Selected(1)), "实际: {:?}", action);
+        assert_eq!(tab.selected_index, 1);
+        tab.handle_mouse_release(x, y);
+
+        // switchable=false：点击页签主体被拦下、选中不变；程序化切换不受影响
+        tab.switchable = false;
+        let action = tab.handle_mouse_pressed(x, y);
+        assert!(matches!(action, TabStripAction::Ignored), "实际: {:?}", action);
+        assert_eq!(tab.selected_index, 1, "锁定后点击不应切换");
+        tab.select_page(0);
+        assert_eq!(tab.selected_index, 0, "程序化 select_page 不受锁定影响");
+    }
+
+    /// 页签禁用（`disabled="true"`）：禁用页点击不切换（返回 Ignored）、悬停不高亮，
+    /// 其余页正常切换，程序化 `select_page` 仍可进入禁用页（受控语义）。
+    #[test]
+    fn disabled_page_blocks_select_others_ok() {
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page("A");
+        tab.add_page("B");
+        tab.add_page("C");
+        tab.set_page_disabled(1, true);
+        assert!(tab.is_page_disabled(1));
+        assert!(!tab.is_page_disabled(2));
+
+        // 点击禁用页 B：不切换
+        let (xb, yb) = strip_slot_center(&tab, 1);
+        let action = tab.handle_mouse_pressed(xb, yb);
+        assert!(matches!(action, TabStripAction::Ignored), "实际: {:?}", action);
+        assert_eq!(tab.selected_index, 0, "禁用页点击不应切换");
+
+        // 点击非禁用页 C：正常切换
+        let (xc, yc) = strip_slot_center(&tab, 2);
+        let action = tab.handle_mouse_pressed(xc, yc);
+        assert!(matches!(action, TabStripAction::Selected(2)), "实际: {:?}", action);
+        assert_eq!(tab.selected_index, 2, "非禁用页应正常切换");
+
+        // 程序化进入禁用页不受限
+        tab.select_page(1);
+        assert_eq!(tab.selected_index, 1);
+    }
+
     /// 副栏内多页同源重排（应用侧回写原语）：选中项跟着被拖页走。
     #[test]
     fn reorder_split_page_within_pane() {
@@ -5481,6 +5645,7 @@ mod split_tests {
             tag: "Splitter".to_string(),
             widget: sp.clone(),
             click_handler: None,
+            dsl_id: String::new(),
             x: 0.0,
             y: 40.0,
             width: 600.0,
@@ -5604,6 +5769,7 @@ mod split_tests {
             tag: "Code".to_string(),
             widget: cw.clone(),
             click_handler: None,
+            dsl_id: dsl_id.to_string(),
             x: 0.0,
             y: 40.0,
             width: 600.0,

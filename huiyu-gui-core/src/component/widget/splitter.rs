@@ -23,6 +23,11 @@ pub struct SplitterChild {
     pub widget: WidgetPtr,
     /// 子组件 component.id（事件源 id，供 callback_handlers / 数据绑定按 id 命中）
     pub id: u64,
+    /// 模板上声明的 DSL `id:` 字符串（无则空串）。
+    /// 面板子件不进主注册表，按 id 寻址只能靠宿主自持这份明细
+    /// （见 [`Widget::inner_dsl_entries`]）；直接取模板属性而非 `Widget::dsl_id()`，
+    /// 故任何 tag 写了 `id:` 即可命中。
+    pub dsl_id: String,
     /// 组件标签（供 downcast 分发）
     pub tag: String,
     /// `@click` 处理器名（内部 Button 点击时以事件 value 冒泡）
@@ -38,6 +43,8 @@ pub struct ContainerWidget {
     pub widget: WidgetPtr,
     /// 容器 component.id
     pub id: u64,
+    /// 模板上声明的 DSL `id:` 字符串（无则空串），供容器本身按 id 命址。
+    pub dsl_id: String,
     /// 容器 tag
     pub tag: String,
     /// 所属面板索引
@@ -612,6 +619,7 @@ impl Splitter {
             self.children.push(SplitterChild {
                 widget,
                 id: c.id,
+                dsl_id: crate::component::widget::widget_trait::component_dsl_id(c).unwrap_or_default(),
                 tag: c.tag.clone(),
                 click_handler,
                 panel,
@@ -636,6 +644,7 @@ impl Splitter {
                 self.containers.push(ContainerWidget {
                     widget,
                     id: c.id,
+                    dsl_id: crate::component::widget::widget_trait::component_dsl_id(c).unwrap_or_default(),
                     tag: c.tag.clone(),
                     panel,
                 });
@@ -935,10 +944,17 @@ impl Splitter {
 
     /// M21·E6：按 DSL 字符串 id 递归查找任意子件（含 Tab 页内容子件），
     /// 供 registry `with_widget_by_id` 穿透 Splitter 面板（如编辑区页内 `editor_code`）。
-    /// 自身 dsl_id 命中即返回；Tab 子件经 `find_widget_by_dsl_id` 下钻页内（当前页优先）。
+    /// 子件自身 dsl_id 命中即返回；Tab 子件经 `find_widget_by_dsl_id` 下钻页内（当前页优先）。
     pub fn find_inner_widget_by_dsl_id(&self, dsl_id: &str) -> Option<WidgetPtr> {
         if dsl_id.is_empty() {
             return None;
+        }
+        // 先按建件时旁挂的 id 明细直查（不依赖组件是否覆写 Widget::dsl_id）。
+        if let Some(c) = self.children.iter().find(|c| c.dsl_id == dsl_id) {
+            return Some(c.widget.clone());
+        }
+        if let Some(ct) = self.containers.iter().find(|ct| ct.dsl_id == dsl_id) {
+            return Some(ct.widget.clone());
         }
         let mut ptrs: Vec<WidgetPtr> = self.children.iter().map(|c| c.widget.clone()).collect();
         ptrs.extend(self.containers.iter().map(|ct| ct.widget.clone()));
@@ -980,6 +996,7 @@ impl Splitter {
         use crate::component::widget::frame_animation::FrameAnimation;
         use crate::component::widget::loading::Loading;
         use crate::component::widget::sprite_animation::SpriteAnimation;
+        use crate::component::widget::timer::Timer;
         for c in self.children.iter() {
             let Ok(w) = c.widget.lock() else { continue };
             if w.as_any().downcast_ref::<Loading>().is_some()
@@ -987,6 +1004,13 @@ impl Splitter {
                 || w.as_any().downcast_ref::<FrameAnimation>().is_some()
             {
                 return true;
+            }
+            // 定时器按 liveness 判定（同 ScrollView 口径）：非可视、只发信号，
+            // 停摆的 Timer 不应让面板宿主常驻逐帧驱动。
+            if let Some(timer) = w.as_any().downcast_ref::<Timer>() {
+                if timer.is_running() {
+                    return true;
+                }
             }
             if let Some(carousel) = w.as_any().downcast_ref::<crate::component::widget::carousel::Carousel>() {
                 if carousel.autoplay && carousel.get_item_count() > 1 {
@@ -1084,6 +1108,16 @@ impl Splitter {
                 // 去 dirty 真正的目标控件；running 只需保持驱动，本帧从不因它重绘宿主 Splitter。
                 if fa.is_running() {
                     keep = true;
+                }
+                continue;
+            }
+            // Timer：到点冒泡 @triggered（value = 累计触发次数）。与 FrameAnimation 同款非可视，
+            // **从不置 repaint**（否则宿主 Splitter 每帧 mark_dirty_full → 全屏 present 钉死 UI 线程）；
+            // 是否需继续驱动由 has_animation() 按 is_running() 的 liveness 判定，故也不置 keep。
+            if let Some(tm) = w.as_any_mut().downcast_mut::<crate::component::widget::timer::Timer>() {
+                if tm.tick(now_ms) && tm.on_triggered.is_some() {
+                    let event = Event::new(EventType::Triggered, cid).with_value(tm.fire_count() as f64);
+                    self.pending_events.push(event);
                 }
                 continue;
             }
@@ -2200,6 +2234,27 @@ impl Widget for Splitter {
         self.render_full(render, &theme);
     }
 
+    /// 面板子件 id 明细：按建件时旁挂的 DSL `id:`（[`SplitterChild::dsl_id`] /
+    /// [`ContainerWidget::dsl_id`]）逐条交出，并逐子件**继续下钻**——面板内再套 Splitter/
+    /// Tab/ScrollView 等容器时其内部件同样可命中。
+    fn inner_dsl_entries(&self) -> Vec<(String, WidgetPtr)> {
+        let mut named: Vec<(String, WidgetPtr)> = self.children.iter()
+            .filter(|c| !c.dsl_id.is_empty())
+            .map(|c| (c.dsl_id.clone(), c.widget.clone()))
+            .collect();
+        named.extend(self.containers.iter()
+            .filter(|ct| !ct.dsl_id.is_empty())
+            .map(|ct| (ct.dsl_id.clone(), ct.widget.clone())));
+        let mut all: Vec<WidgetPtr> = self.children.iter().map(|c| c.widget.clone()).collect();
+        all.extend(self.containers.iter().map(|ct| ct.widget.clone()));
+        for w in all {
+            if let Ok(cw) = w.lock() {
+                named.extend(cw.inner_dsl_entries());
+            }
+        }
+        named
+    }
+
     /// M16·②：光标形状——悬停/拖拽分隔条时请求主轴调整光标（水平布局=竖直条=col-resize）。
     ///
     /// 形状由已算好的 `hovered_bar`/`dragging_bar` 推导（不重复做命中测试）；再下钻子件，
@@ -2878,6 +2933,7 @@ mod tests {
             inner.children.push(SplitterChild {
                 widget: leaf_ptr.clone(),
                 id: 921,
+                dsl_id: String::new(),
                 tag: "Splitter".to_string(),
                 click_handler: None,
                 panel: 0,

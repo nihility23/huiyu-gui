@@ -43,6 +43,8 @@ pub struct Drawer {
     pub placement: DrawerPlacement,
     /// 点击遮罩（面板外部区域）是否关闭抽屉（`close-on-click-modal: false` 禁用）
     pub close_on_click_modal: bool,
+    /// 是否显示并启用右上角 ✕ 关闭按钮（`closable: false` 隐藏并禁用；遮罩关闭不受影响）
+    pub closable: bool,
 
     pub is_pressed: bool,
     pub is_hovered: bool,
@@ -75,6 +77,7 @@ impl Drawer {
             is_visible: false,
             placement: DrawerPlacement::Right,
             close_on_click_modal: true,
+            closable: true,
             is_pressed: false,
             is_hovered: false,
             title_bar_height: 36.0,
@@ -114,10 +117,12 @@ impl Drawer {
 
         self.is_pressed = true;
 
-        // 检查关闭按钮区域（右上角 X，标题栏 chrome，恒定可用）
+        // 检查关闭按钮区域（右上角 X，标题栏 chrome；`closable: false` 时禁用，落回面板内不关）
         let close_x = self.x + self.width - 30.0;
         let close_y = self.y + 5.0;
-        if mx >= close_x && mx <= close_x + 25.0 && my >= close_y && my <= close_y + 25.0 {
+        if self.closable
+            && mx >= close_x && mx <= close_x + 25.0 && my >= close_y && my <= close_y + 25.0
+        {
             self.hide();
             return Some(());
         }
@@ -308,6 +313,8 @@ impl Drawer {
         let bg_opt = self.background_color.clone();
         let border_opt = self.border_color.clone();
         let bw_opt = self.border_width;
+        // 是否绘制右上角 ✕ 关闭按钮
+        let closable = self.closable;
         // 自定义内容子组件：克隆其 WidgetPtr（Arc 廉价克隆），在 Overlay 内按绝对坐标自绘。
         let children: Vec<WidgetPtr> = self.content_children.iter()
             .map(|dc| dc.widget.clone())
@@ -362,28 +369,30 @@ impl Drawer {
                 .with_font(Font::new(theme.font_family.clone(), 14.0));
             render.draw_shape(Shape::Text(ShapeAttr(title_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color))))));
 
-            // 关闭按钮 (X)
-            let close_x = x + width - 30.0;
-            let close_y = y + (title_bar_height - 16.0) / 2.0;
-            let close_size = 5.0_f32;
-            let close_cx = close_x + 12.0;
-            let close_cy = close_y + 8.0;
-            let line_draw_attr = DrawAttr::new()
-                .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(theme.on_surface_color)));
-            let line1 = Line {
-                p1: Point::new((close_cx - close_size) as i32, (close_cy - close_size) as i32),
-                p2: Point::new((close_cx + close_size) as i32, (close_cy + close_size) as i32),
-                width: 2.0,
-                color: theme.on_surface_color,
-            };
-            let line2 = Line {
-                p1: Point::new((close_cx + close_size) as i32, (close_cy - close_size) as i32),
-                p2: Point::new((close_cx - close_size) as i32, (close_cy + close_size) as i32),
-                width: 2.0,
-                color: theme.on_surface_color,
-            };
-            render.draw_shape(Shape::Line(ShapeAttr(line1, line_draw_attr.clone())));
-            render.draw_shape(Shape::Line(ShapeAttr(line2, line_draw_attr)));
+            // 关闭按钮 (X)（`closable: false` 时整块不绘）
+            if closable {
+                let close_x = x + width - 30.0;
+                let close_y = y + (title_bar_height - 16.0) / 2.0;
+                let close_size = 5.0_f32;
+                let close_cx = close_x + 12.0;
+                let close_cy = close_y + 8.0;
+                let line_draw_attr = DrawAttr::new()
+                    .stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(theme.on_surface_color)));
+                let line1 = Line {
+                    p1: Point::new((close_cx - close_size) as i32, (close_cy - close_size) as i32),
+                    p2: Point::new((close_cx + close_size) as i32, (close_cy + close_size) as i32),
+                    width: 2.0,
+                    color: theme.on_surface_color,
+                };
+                let line2 = Line {
+                    p1: Point::new((close_cx + close_size) as i32, (close_cy - close_size) as i32),
+                    p2: Point::new((close_cx - close_size) as i32, (close_cy + close_size) as i32),
+                    width: 2.0,
+                    color: theme.on_surface_color,
+                };
+                render.draw_shape(Shape::Line(ShapeAttr(line1, line_draw_attr.clone())));
+                render.draw_shape(Shape::Line(ShapeAttr(line2, line_draw_attr)));
+            }
 
             // 内容文本（无自定义子件时的纯文本展示）
             if !content.is_empty() {
@@ -554,6 +563,7 @@ impl Drawer {
             self.content_children.push(DialogChild {
                 widget,
                 id: c.id,
+                dsl_id: crate::component::widget::widget_trait::component_dsl_id(c).unwrap_or_default(),
                 base_x: x - self.x,
                 base_y: y - self.y,
                 w, h,
@@ -844,6 +854,22 @@ impl Widget for Drawer {
     fn render(&self, _render: &mut dyn Render) {
         // Drawer 主体不渲染，全部通过 Overlay 层渲染
     }
+
+    /// 内容子件 id 明细：按建件时旁挂的 DSL `id:`（[`DialogChild::dsl_id`]）逐条交出，
+    /// 并逐子件**继续下钻**（内容区再套容器时其内部件同样可命中）。
+    fn inner_dsl_entries(&self) -> Vec<(String, WidgetPtr)> {
+        let mut named: Vec<(String, WidgetPtr)> = self.content_children.iter()
+            .filter(|dc| !dc.dsl_id.is_empty())
+            .map(|dc| (dc.dsl_id.clone(), dc.widget.clone()))
+            .collect();
+        let all: Vec<WidgetPtr> = self.content_children.iter().map(|dc| dc.widget.clone()).collect();
+        for w in all {
+            if let Ok(cw) = w.lock() {
+                named.extend(cw.inner_dsl_entries());
+            }
+        }
+        named
+    }
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;
@@ -888,5 +914,105 @@ impl Widget for Drawer {
 
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
         None // Drawer uses custom click handling
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 空操作渲染器：仅满足 `handle_mouse_click` 的 `&mut dyn Render` 形参
+    /// （本组测试无内容子件，命中判定不依赖绘制）。
+    struct NoopRender;
+    impl Render for NoopRender {
+        fn draw_shape(&mut self, _shape: Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// 可见抽屉：右侧滑出 300×400，位于原点。
+    fn visible_drawer() -> Drawer {
+        let mut d = Drawer::new(0.0, 0.0, 300.0, 400.0, "抽屉");
+        d.show();
+        d
+    }
+
+    /// ✕ 关闭按钮命中中心：close_x = x+width-30, close_y = y+5, 25×25
+    fn close_hit() -> (f32, f32) {
+        (300.0 - 30.0 + 12.0, 5.0 + 12.0)
+    }
+
+    /// 默认可关：✕ 与点遮罩两条路径都关闭（钉住两个开关的默认值，防回归）。
+    #[test]
+    fn default_close_paths_work() {
+        let mut r = NoopRender;
+        let mut d = visible_drawer();
+        let (cx, cy) = close_hit();
+        assert_eq!(d.handle_mouse_click(cx, cy, &mut r), Some(()), "默认点 ✕ 应关闭");
+        assert!(!d.is_visible);
+
+        let mut d = visible_drawer();
+        assert_eq!(
+            d.handle_mouse_click(-10.0, 200.0, &mut r),
+            Some(()),
+            "默认点遮罩（面板外）应关闭"
+        );
+        assert!(!d.is_visible);
+    }
+
+    /// `closable: false`：✕ 区点击被禁用（落回面板内不关），抽屉保持显示。
+    #[test]
+    fn closable_false_blocks_close_button_click() {
+        let mut d = visible_drawer();
+        d.closable = false;
+        let mut r = NoopRender;
+        let (cx, cy) = close_hit();
+        assert!(d.handle_mouse_click(cx, cy, &mut r).is_none(), "closable=false 点 ✕ 不应关闭");
+        assert!(d.is_visible, "点击 ✕ 区后抽屉应保持显示");
+    }
+
+    /// `close_on_click_modal: false`：点遮罩不再关闭（吞掉点击），但 ✕ 关闭路径不受影响。
+    #[test]
+    fn close_on_click_modal_false_blocks_mask_but_x_still_closes() {
+        let mut d = visible_drawer();
+        d.close_on_click_modal = false;
+        let mut r = NoopRender;
+        assert!(
+            d.handle_mouse_click(-10.0, 200.0, &mut r).is_none(),
+            "close_on_click_modal=false 点遮罩不应关闭"
+        );
+        assert!(d.is_visible, "点遮罩后抽屉应保持显示");
+        let (cx, cy) = close_hit();
+        assert_eq!(
+            d.handle_mouse_click(cx, cy, &mut r),
+            Some(()),
+            "✕ 关闭不应受 close_on_click_modal 影响"
+        );
+        assert!(!d.is_visible);
     }
 }

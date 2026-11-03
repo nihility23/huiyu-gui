@@ -60,6 +60,8 @@ pub mod code;
 pub mod rich_text;
 pub mod sprite_animation;
 pub mod frame_animation;
+// 定时器组件（非可视 tick 驱动器）：支持固定频率与 crontab 两种模式，与 FrameAnimation 同族。
+pub mod timer;
 pub mod property_animation;
 pub mod path_geom;
 pub mod path_animation;

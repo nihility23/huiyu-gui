@@ -116,9 +116,10 @@ mod run_pub {
         });
 
         // 通知更新定时器（100ms 检查通知是否到期，无淡出动画不需要高频）
+        // 注：Duration 取 std 路径——tokio_with_wasm 0.9 的 time 模块未重导出该类型（仅内部 use）。
         let notification_timer_sender = ui_sender.clone();
         executor.spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(100));
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
             loop {
                 interval.tick().await;
                 if notification_timer_active.load(Ordering::Relaxed) {
@@ -134,7 +135,7 @@ mod run_pub {
         // 桌面/Android/iOS 不做此门控：原生事件循环本就被 OS 消息驱动，保持既有行为。
         let loading_timer_sender = ui_sender.clone();
         executor.spawn(async move {
-            let mut interval = tokio::time::interval(tokio::time::Duration::from_millis(33));
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(33));
             loop {
                 interval.tick().await;
                 if loading_timer_active.load(Ordering::Relaxed) {

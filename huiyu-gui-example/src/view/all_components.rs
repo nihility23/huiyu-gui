@@ -20,7 +20,7 @@ use tracing::debug;
 use huiyu_gui::common::{value, Value};
 use huiyu_gui::core::component::widget::canvas::Canvas;
 use huiyu_gui::core::component::widget::surface::Surface;
-use huiyu_gui::core::component::widget::table::{register_table_span_method, SpanArgs};
+use huiyu_gui::core::component::widget::table::{register_table_span_method, SpanArgs, Table};
 use huiyu_gui::core::component::widget::tab::TabPosition;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::core::theme::Color;
@@ -278,6 +278,10 @@ const CANVAS_PAGE_INDEX: usize = 20;
 /// 「曲面」分类的索引（切到该页后需在片段重建完成时提交一次 Surface 帧）
 const SURFACE_PAGE_INDEX: usize = 33;
 
+/// 「表格」页程序化滚动演示表的 DSL `id`（见 table.ui）：Table 覆写了
+/// `Widget::dsl_id/set_dsl_id`，故可被 `with_widget_by_id::<Table>` 通配命中。
+const TABLE_SCROLL_ID: &str = "ac_scroll_table";
+
 /// 全部组件示例视图模型
 #[view("ui/ac/all_components.ui")]
 pub struct AllComponents {
@@ -312,6 +316,8 @@ pub struct AllComponents {
     pub styled_data: Vec<AcStyledData>,
     /// Table 横向滚动 + 锁定列演示数据（列总宽超出表格宽度）
     pub wide_data: Vec<AcWideData>,
+    /// Table 程序化滚动定位演示的回显（`{{table_scroll_status}}` 绑定）
+    pub table_scroll_status: String,
     /// Cascader 级联演示数据（children 递归）
     pub cascade_data: Vec<AcCascadeData>,
     /// TreeSelect 下拉树演示数据（复用 AcTreeData 结构，children 递归）
@@ -337,6 +343,10 @@ pub struct AllComponents {
     pub video_status: String,
     /// FrameAnimation 帧计数
     pub frame_count: u64,
+    /// Timer 固定频率模式累计触发次数（`{{timer_count}}` 绑定，事件 value 镜像）
+    pub timer_count: u64,
+    /// Timer crontab 模式累计触发次数（`{{cron_count}}` 绑定，事件 value 镜像）
+    pub cron_count: u64,
     /// FileDialog 原生文件选择结果（`{{file_status}}` 绑定）
     pub file_status: String,
     /// Dialog 自定义内容：姓名输入（`{{dlg_name}}` 双向绑定，演示对话框内表单输入）
@@ -644,6 +654,8 @@ impl AllComponents {
         self.audio_status = "就绪".to_string();
         self.video_status = "尚未选择视频".to_string();
         self.frame_count = 0;
+        self.timer_count = 0;
+        self.cron_count = 0;
         self.file_status = "尚未选择文件".to_string();
         self.dlg_name = String::new();
         self.dlg_enabled = false;
@@ -652,6 +664,7 @@ impl AllComponents {
         self.float_shown = false;
         self.float_visible_status = "悬浮窗：隐藏".to_string();
         self.menu_toolbar_status = "未触发".to_string();
+        self.table_scroll_status = "（点下方按钮试用程序化滚动定位 API）".to_string();
         self.dnd_drop_status = "（把文件从资源管理器拖进本区域松手试试）".to_string();
         self.c2_open_status = "（把左侧树节点拖到右侧标签页试试：四缘=分屏打开）".to_string();
         self.speed_dial_status = "未触发".to_string();
@@ -1183,6 +1196,68 @@ impl AllComponents {
             huiyu_gui::core::component::widget::common::MessageType::Warning, 2000);
     }
 
+    // ===== Table 程序化滚动定位（scroll_to_* API，按 DSL id 命令式寻址） =====
+    /// 定位演示表并执行一个滚动动作，把「是否产生位移/启动动画」回显到状态标签。
+    /// 回调在组件锁内同步执行，结果只能经捕获变量带出（`with_widget_by_id` 自身的
+    /// 返回值只表「是否命中」）；命中后框架自动标脏宿主组件，无需额外请求重绘。
+    fn scroll_table_demo<F>(&mut self, desc: &str, mut action: F)
+    where
+        F: FnMut(&mut Table) -> bool,
+    {
+        let mut moved = false;
+        let hit = global_api::with_widget_by_id::<Table, _>(TABLE_SCROLL_ID, |t| {
+            moved = action(t);
+        });
+        self.table_scroll_status = if !hit {
+            format!("{} → 未命中 id={} 的 Table（请确认在「表格 Table」分类页）", desc, TABLE_SCROLL_ID)
+        } else if moved {
+            format!("{} → 已定位（该表开着 scroll-easing 渐进曲线，逐帧追及到位）", desc)
+        } else {
+            format!("{} → 无需移动（已在目标位 / 目标不可见 / 该方向无溢出）", desc)
+        };
+    }
+
+    /// 「定位到第 6 行」：`scroll_to_row(5)` 把该行顶缘与表头下缘对齐（末尾行不够一屏时自动钳到底）。
+    #[callback]
+    async fn on_tbl_scroll_row(&mut self) {
+        self.scroll_table_demo("scroll_to_row(5) 第 6 行置顶", |t| t.scroll_to_row(5));
+    }
+    /// 「末行滚入可视区」：`scroll_row_into_view` 只走最小滚动量，已完整可见则不动。
+    #[callback]
+    async fn on_tbl_scroll_into_view(&mut self) {
+        self.scroll_table_demo("scroll_row_into_view(7) 末行滚入", |t| t.scroll_row_into_view(7));
+    }
+    /// 「滚到底部」：行数/表高变动后无需调用方关心总高（内部按当前可滚范围钳位）。
+    #[callback]
+    async fn on_tbl_scroll_bottom(&mut self) {
+        self.scroll_table_demo("scroll_to_bottom()", |t| t.scroll_to_bottom());
+    }
+    /// 「回到顶部」
+    #[callback]
+    async fn on_tbl_scroll_top(&mut self) {
+        self.scroll_table_demo("scroll_to_top()", |t| t.scroll_to_top());
+    }
+    /// 「纵向偏移 120px」：绝对像素定位，越界自动钳进 `[0, 最大可滚量]`。
+    #[callback]
+    async fn on_tbl_scroll_offset(&mut self) {
+        self.scroll_table_demo("scroll_to_offset(120.0)", |t| t.scroll_to_offset(120.0));
+    }
+    /// 「「邮箱」列滚入可视区」：列下标 6（0 基）；锁定列（0 姓名 / 9 状态）恒可见→返回 false。
+    #[callback]
+    async fn on_tbl_scroll_col(&mut self) {
+        self.scroll_table_demo("scroll_column_into_view(6) 邮箱列", |t| t.scroll_column_into_view(6));
+    }
+    /// 「横向偏移 600px」：偏移只作用于中部可滚视口（与鼠标滚轮同一坐标系）。
+    #[callback]
+    async fn on_tbl_scroll_offset_x(&mut self) {
+        self.scroll_table_demo("scroll_to_offset_x(600.0)", |t| t.scroll_to_offset_x(600.0));
+    }
+    /// 「横向回到首列」
+    #[callback]
+    async fn on_tbl_scroll_x_reset(&mut self) {
+        self.scroll_table_demo("scroll_to_offset_x(0.0) 回首列", |t| t.scroll_to_offset_x(0.0));
+    }
+
     // ===== MenuBar / ToolBar @click 回调（更新 menu_toolbar_status 状态标签） =====
     /// 「新建」：演示命令式动态编辑 MenuBar 子菜单——每次点击经 with_menu_bar_by_id 定位
     /// DSL 中 `id="main_menu"` 的 MenuBar，向「文件」菜单末尾追加一个「动态项 #N」（带 @click）。
@@ -1580,6 +1655,20 @@ impl AllComponents {
     #[callback]
     async fn on_frame_tick(&mut self) {
         self.frame_count = self.frame_count.wrapping_add(1);
+    }
+
+    // ===== 定时器 Timer =====
+    // @triggered 的 event.value 即组件自身的累计触发次数（fire_count），此处直接镜像到模型；
+    // 回调返回后框架自动重放 `{{}}` 绑定，无需手 request_redraw / request_data_sync。
+    /// 固定频率定时器到点（animation.ui 中 `interval: 1000` → 每秒一次）
+    #[callback]
+    async fn on_timer_tick(&mut self, event: &Event) {
+        self.timer_count = event.value.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
+    }
+    /// crontab 定时器到点（animation.ui 中 `cron: "*/5 * * * * *"` → 每 5 秒整点一次）
+    #[callback]
+    async fn on_cron_fire(&mut self, event: &Event) {
+        self.cron_count = event.value.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0) as u64;
     }
 }
 

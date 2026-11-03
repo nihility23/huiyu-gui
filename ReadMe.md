@@ -2821,7 +2821,7 @@ huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["i
 |--------|------------------|
 | A 通道的提取与展开 | `UiBuilder::parse` 链：`parse_layout` → `extract_dsl_themes` → `extract_dsl_component_defs` → `expand_custom_components`（`ui/builder.rs`）；缓存路径 `ui/parse_cache.rs::parse_layout_cached` 与片段重建 `ui/widget_factory.rs`（`update_region`）同样**先提取再展开**，三处口径一致 |
 | B 通道的工厂查表 | `create_widget_inner` `match tag` 的 `_` 分支：`lookup_custom_widget_factory(tag)` 命中即由工厂实例化，产物与内置臂同一 `WidgetPtr` 形态；工厂返回 `None` 只记 debug（已注册 ≠ 未知） |
-| 外壳统一收口 | `create_widget`（**不是** `create_widget_inner`）负责 `hidden: true` 全局收口与 `id:` → `Widget::set_dsl_id` 回填，A/B/C 三通道**免费共享**这两件事 |
+| 外壳统一收口 | `create_widget`（**不是** `create_widget_inner`）负责 `hidden: true` 全局收口与 `id:` → `Widget::set_dsl_id` 回填，A/B/C 三通道**免费共享**这两件事。注意按 `id` 寻址**不依赖**这次回填：主注册表内由 `WidgetRegistry::register_dsl_id` 索引承担（构建期在 `build_widgets_recursive` 登记），宿主内部件由宿主自持的模板 `id:` 明细承担（`Widget::inner_dsl_entries`）——任何 tag 写了 `id:` 即可命中，无需覆写 `dsl_id`/`set_dsl_id` |
 | 同名优先级 | **内置 tag/别名 > A 模板 > B 工厂**：`register_custom_widget` 对空名与内置 tag 直接拒绝（返回 `false` + `warn`，判内置走 `component_registry::is_builtin_tag`）；与 A 模板同名时 warn「B 不可达」；同名重复注册 = 覆盖 + `warn`，返回 `true` |
 | 未知标签诊断 | 两通道均未命中 → `warn_unknown_tag_once(tag)`（进程级去重，同 tag 只首告一次）+ debug 跳过后继续渲染，不再「写错组件名 → 页面空白无处可查」；`Component` 是保留字，定义块本身不进布局 |
 | 组件目录（设计器/工具消费） | `catalog::entry(tag)` 动态查询层（C1）按「别名归一 → 内置静态表 → A 模板（属性 = 形参表）→ B 工厂（属性取自 `describe_custom_widget` 声明）」返回 `CatalogEntry{ source, attrs }`；另有 `custom_entries()`（A∪B 排序、同名只出 A 一条）与 `total_registered_count()`；`registered_count()`/`registered_tags()` 保持**内置静态口径不变** |
@@ -2960,7 +2960,10 @@ impl Widget for GaugeWidget {
         }
     }
 
-    /// 覆写这一对即自动接入 `with_widget_by_id`（B5 决定不新增 API，见 §11.8）。
+    /// 可选覆写：仅为 `dsl_id()` 自述与旧路径兼容。按 `id` 寻址不依赖它——主表命中走
+    /// `WidgetRegistry` 的 `dsl_id` 索引，宿主内部件（`ScrollView` 内容 / `Tab` 页 / `Splitter`
+    /// 面板 / `Dialog`、`Drawer`、`FloatLayout` 内容区）命中走宿主自持的模板 `id:` 明细
+    /// （`Widget::inner_dsl_entries`），见 §11.8。
     fn dsl_id(&self) -> &str { &self.dsl }
     fn set_dsl_id(&mut self, id: &str) { self.dsl = id.to_string(); }
 }
@@ -3004,7 +3007,7 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
 |------|------|------|
 | **必填 7 个** | `render` / `set_position` / `set_size` / `get_position` / `get_size` / `as_any` / `as_any_mut` | 除此之外 `Widget` 全部成员都有默认实现（实测口径） |
 | 交互能力位 | `is_interactive`（默认 `false`）/ `as_clickable`（默认 `None`）/ `cursor_shape`（默认 `None`） | 容器据 `is_interactive` 自动把本件纳入命中集合 |
-| 命令式寻址 | `dsl_id` / `set_dsl_id`（默认空） | 成对覆写即接入 `with_widget_by_id`（§11.8） |
+| 命令式寻址 | `dsl_id` / `set_dsl_id`（默认空）/ `inner_dsl_entries`（默认空表，仅容器有意义） | `dsl_id`/`set_dsl_id` 为**可选**覆写，仅用于自述与旧路径兼容：主表命中走 `dsl_id` 索引、宿主内部件命中走宿主自持的 `id:` 明细，**两者都不依赖组件字段**（§11.8） |
 | 绑定重放 | `set_attr(name, value)`（默认只兜 `width`/`height`） | 铁律路径 ②（§11.3） |
 | **逐帧驱动** | `wants_tick()`（默认 `false`）/ `tick(now_ms) -> bool`（默认 `false`） | 覆写这一对即申领 ~30fps 节拍，见下方「自绘动画」 |
 | 拖拽 | `hit_drag_item` / `drag_item_any` / `drop_index_at` / `dnd_*` 钩子族 | 按 §6.11.9 四步接入，新钩子默认关死 |
@@ -3015,7 +3018,7 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
 - **工厂签名**：`type CustomWidgetFactory = fn(&Component, &LayoutResult, f32) -> Option<Box<dyn CustomWidget>>;`
   ——是**裸函数指针**不是闭包（因此可进全局注册表）；`Box<dyn CustomWidget> → Box<dyn Widget>` 由 trait
   upcasting 原生转换，锁纪律为「读锁即取即放拷 `fn` 指针，不跨工厂调用持锁」。
-- **能免付费拿到能力**：`hidden: true` 收口、`id:` 回填、脏矩形增量重绘、`{{}}` 绑定重放到 `set_attr`、
+- **能免付费拿到能力**：`hidden: true` 收口、`id:` 回填、按 `id` 通配寻址（主表经索引、容器内部件经宿主明细，均零覆写）、脏矩形增量重绘、`{{}}` 绑定重放到 `set_attr`、
   经 catalog `entry("Gauge")` 可见——均无需额外接线（已有无头测钉死）。**但几何不在其内**：
   `set_position`/`set_size` 只在**布局重排**时被框架调用，首帧尺寸必须由工厂从 `layout` 应用
   （活样板 `GaugeWidget` 早期正是漏了这一步、门禁⑩已把它钉死）。
@@ -3199,8 +3202,11 @@ impl CustomComponentDemo {
 }
 ```
 
-命令式访问（可选）：给组件加 `dsl: String` 字段并覆写 `Widget::dsl_id` / `set_dsl_id`（`create_widget`
-外壳会在 `id:` 存在时统一回填，**三通道免费享用**），即自动接入：
+命令式访问（无需任何组件代码）：使用处写 `id: "my_gauge"`，门面 `with_widget_by_id` 即可命中——
+主注册表内走构建期 `dsl_id` 索引，宿主内部件（`ScrollView` 内容 / `Tab` 页 / `Splitter` 面板 /
+`Dialog`、`Drawer`、`FloatLayout` 内容区）走宿主自持的模板 `id:` 明细，**任何 tag、在任何位置
+都只要写 `id:`**；自定义组件如果需要 `dsl_id()` 自述，可加 `dsl: String` 字段并覆写 `Widget::dsl_id` /
+`set_dsl_id`（`create_widget` 外壳会在 `id:` 存在时统一回填，**三通道免费享用**，但不影响命中）：
 
 ```rust
 // 命中后框架自动标脏，无需手动请求重绘

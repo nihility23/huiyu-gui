@@ -87,6 +87,10 @@ kurbo = "0.11.1"
 lyon = "1.0"
 softbuffer = "0.4.8"
 chrono = "0.4.41"
+# crontab 表达式解析（Timer 组件的 cron 模式）：纯 Rust、零 C/FFI、零平台耦合，四端
+# （桌面/Web wasm32/Android/iOS）均可编译。依赖 chrono `~0.4`（与本 workspace 的 chrono 同
+# 主版本，Cargo 合并为同一份产物，不会双份编译）。
+cron = "0.17"
 image = "0.25"
 lombok = "0.4.0"
 serde = { version = "1.0.219", features = ["derive"] }

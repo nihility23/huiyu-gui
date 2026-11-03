@@ -57,6 +57,7 @@ async fn on_frame_tick(&mut self) {
 ## 相关组件
 
 - [PropertyAnimation 属性动画](property_animation.md)
+- [Timer 定时器](timer.md)
 - [SpriteAnimation 精灵动画](sprite_animation.md)
 - [Loading 加载](loading.md)
 - [Canvas 画布](canvas.md)

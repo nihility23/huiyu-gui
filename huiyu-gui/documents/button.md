@@ -193,6 +193,7 @@ Button {
 | icon-width | 图标绘制宽度 | number (px) | — | 18 |
 | icon-height | 图标绘制高度 | number (px) | — | 18 |
 | font-size | 文字字号 | number (px) | — | 14 |
+| id | DSL 字符串标识，供 `global_api::with_widget_by_id::<Button, _>` 等门面命令式定位 | string | — | — |
 | width / height | 按钮尺寸 | number (px) | — | — |
 | background-color | 背景色，支持纯色或渐变（**渐变值须加引号**） | string | 颜色值 / `"linear-gradient(...)"` | 主题色 |
 | color | 文字颜色 | string | 颜色值 | 主题色 |
@@ -222,6 +223,40 @@ Button {
 | `set_font_size(f32)` | 运行期调整字号 |
 | `set_widget_attr(id, "text", ..)` | 动态改文案 |
 | `set_widget_attr(id, "background-color"/"color", ..)` | 动态改配色 |
+
+## 按 id 定位（命令式）
+
+`Button` 支持 DSL `id:` 字符串标识：构建期框架会按 `id` 属性在 `WidgetRegistry` 登记 `dsl_id → widget_id` 索引（主表内 O(1) 命中）；按钮位于宿主内部（`ScrollView` 内容 / `Tab` 页 / `Splitter` 面板 / `Dialog`、`Drawer`、`FloatLayout` 内容区）时，由宿主自持的模板 `id:` 明细（`Widget::inner_dsl_entries`）命中，容器实现内部递归下钻。因此可用通用门面 `global_api::with_widget_by_id::<Button, _>` 直接命中实例，无需先拿内部 `widget_id`。
+
+```ui
+Button {
+    id: "btn_save"
+    text: "保存"
+    @click: "on_save"
+}
+```
+
+```rust
+use huiyu_gui_core::component::widget::button::Button;
+
+// 命中即执行回调并自动标脏重绘；返回 false 表示未命中（id 拼错，或组件已随视图销毁）。
+let ok = global_api::with_widget_by_id::<Button, _>("btn_save", |b| {
+    b.label = "已保存".to_string();
+});
+
+// 多视图 Include 同一 .ui 时用限定视图变体，规避同名 id 命中非焦点视图。
+global_api::with_widget_by_id_in_view::<Button, _>(view_id, "btn_save", |b| {
+    b.set_enabled(false);
+});
+```
+
+要点：
+
+- 未声明 `id:` 的按钮零影响：不登记索引、`dsl_id()` 为空串，而门面遇到空 id 直接返回 `false`，不会误命中。
+- 命中只标脏该按钮（`mark_dirty`），由增量渲染刷新，不需要 `request_data_sync`；按钮位于 `ScrollView` 内容里同样走脏区标脏，位于 `Tab` 页 / `Splitter` 面板 / `Dialog`、`Drawer`、`FloatLayout` 内容区时改走整帧重绘（`mark_dirty_full`）。
+- `Button` 的 `id: String` 字段只是 `Widget::dsl_id()` 的自述与兼容路径依据：主表命中走构建期索引，宿主内部件（`ScrollView` 内容 / `Tab` 页 / `Splitter` 面板等）的命中改由宿主自持的模板 `id:` 明细承担（`Widget::inner_dsl_entries`），**不再依赖组件字段**——删掉该字段不影响任何位置的按 id 命中。
+- `id` 不是可绑定属性（`#[bind(skip)]`），不参与 `{{}}` 绑定重放，也不会被属性绑定改写。
+- 同名 `id` 以索引中**先登记者**为准，因此同一视图内的 `id` 应保持唯一。
 
 ## 相关组件
 

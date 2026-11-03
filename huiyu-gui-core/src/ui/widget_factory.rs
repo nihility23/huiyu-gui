@@ -1574,6 +1574,9 @@ impl WidgetFactory {
             }
         };
 
+        // Table 的 `height: wrap_content` 依赖实际行数：先记下本次回填的行数，待视图锁释放后
+        // 统一写回组件属性树并重排（不能在持锁期间做，`build_widgets_for_view_sync` 需 try_lock）。
+        let mut table_content_fit: Vec<(u64, usize)> = Vec::new();
         if let Some(vr) = view_ref {
             let v = vr.lock().await;
 
@@ -1657,6 +1660,7 @@ impl WidgetFactory {
                             // List/Tree 都不匹配：字段是 Vec<T>（get_field_as_any_vec 会误匹配任意
                             // Vec，导致后面的独立 Table 分支永远走不到），但目标 widget 其实是 Table。
                             if let Some(table_items) = v.get_field_as_table_items(field_name) {
+                                let table_rows = table_items.len();
                                 let table_cached: Vec<std::sync::Arc<dyn crate::component::widget::table::TableItemData>> = table_items.iter()
                                     .map(|item| std::sync::Arc::from(item.clone_box()))
                                     .collect();
@@ -1669,6 +1673,7 @@ impl WidgetFactory {
                                         vi.table_data_cache.insert(*widget_id, table_cached);
                                         tracing::debug!("SYNC: cached Table items for widget={} (via any_vec fallback)", widget_id);
                                     }
+                                    table_content_fit.push((*widget_id, table_rows));
                                 }
                             } else {
                                 tracing::debug!("SYNC: field='{}' data could not be set as List/Tree/Table for widget={}", field_name, widget_id);
@@ -1701,6 +1706,7 @@ impl WidgetFactory {
                     // 尝试 Table 数据绑定
                     tracing::debug!("SYNC: field='{}' got {} table items for widget={}", field_name, table_items.len(), widget_id);
 
+                    let table_rows = table_items.len();
                     let table_cached: Vec<std::sync::Arc<dyn crate::component::widget::table::TableItemData>> = table_items.iter()
                         .map(|item| std::sync::Arc::from(item.clone_box()))
                         .collect();
@@ -1715,6 +1721,7 @@ impl WidgetFactory {
                             vi.table_data_cache.insert(*widget_id, table_cached);
                             tracing::debug!("SYNC: cached Table items for widget={}", widget_id);
                         }
+                        table_content_fit.push((*widget_id, table_rows));
                     }
                 } else if let Some(single_item) = v.get_field_any(field_name) {
                     // 非 Vec 字段（如 Tree 的 tree_data: T）：通过 get_field_any 获取原始值
@@ -1753,6 +1760,36 @@ impl WidgetFactory {
                     tracing::debug!("get_select_options('{}') / get_field_as_any_vec returned None for widget id={}", field_name, widget_id);
                 }
             }
+        }
+
+        // 数据回填完毕、视图锁已释放：把真实行数写给声明了 `height: wrap_content` 的 Table 并
+        // 按新表高重排一次（行数未变则内部直接返回，不产生整树重建）。
+        if !table_content_fit.is_empty() {
+            Self::apply_table_content_height(view_id, &table_content_fit);
+        }
+    }
+
+    /// 请求把本视图**模型的数据绑定字段**回推到组件并刷新其窗口（非阻塞、线程安全）。
+    ///
+    /// 何时需要：本框架 model→widget 走「显式全量回推」而非响应式脏标记，`data:`/options 绑定
+    /// （Select options、List/Tree/Table/Cascader 的行 Vec）只在 [`Self::sync_view_data`] 里回推，
+    /// 而它只被三条路径调用：视图注册、点击派发（任一 handler 真跑过后）、`UpdateRegion` 片段重建。
+    /// **异步回投 / 定时器 tick 回调 / 后台线程写完模型都不在其中**，表现为「模型已变、画面要等
+    /// 下一次点击才更新」。只改 `{{}}` 属性绑定（text/value）无需本方法，回调收尾会自动重放。
+    ///
+    /// 为何不让调用方直接 `Self::sync_view_data(view_id).await`：该方法要异步锁视图的 `view_ref`，
+    /// 而回调（`handle_callback`）执行期间正持着同一把锁，回调内直接 await 即自死锁。本方法只投一条
+    /// [`UiMessage::SyncViewData`](crate::event::UiMessage::SyncViewData) 进 UI 消息循环（处理臂见
+    /// `Application::handle_ui_message`），消息被取出时那把锁已释放，处理体内再锁 view_ref 安全。
+    /// 后台线程调用亦安全：本函数全程只碰 `ui_sender` 无界通道，不取任何视图锁。
+    ///
+    /// ⚠ 高频源请自行节流：本消息不参与 `coalesce_mouse_events` 的鼠标事件合并，逐帧/逐包投递
+    /// 会在无界通道里积压成一串「数据回推 + 绑定重放 + 渲染」，画面要等队列排空才追上。
+    ///
+    /// 用法（异步任务里改完行数据后）：`global_api::request_data_sync(view_id);`
+    pub(crate) fn request_data_sync(view_id: ViewId) {
+        if let Some(sender) = crate::app::app::Application::get_ui_sender() {
+            let _ = sender.send(crate::event::UiMessage::SyncViewData { view_id });
         }
     }
 
@@ -3028,6 +3065,30 @@ impl WidgetFactory {
         }
     }
 
+    /// 把「实际数据行数」写回组件树中指定 Table 的 `item-count`，供布局引擎
+    /// （`calculate_content_size` 的 `"Table"` 分支）测算 `height: wrap_content`。
+    ///
+    /// 仅对 `height` 为 [`AttrValue::WrapContent`] 的表生效并返回 `true`：固定高度的表
+    /// 不受行数影响，不写属性也就不会触发重排（零回归、零开销）。行数未变同样返回 `false`。
+    fn set_table_row_count(components: &mut [Component], id: u64, rows: usize) -> bool {
+        for c in components.iter_mut() {
+            if c.id == id && c.tag == "Table" {
+                if !matches!(c.attributes.get("height"), Some(AttrValue::WrapContent)) {
+                    return false;
+                }
+                if matches!(c.attributes.get("item-count"), Some(AttrValue::Number(n, _)) if *n == rows as f32) {
+                    return false;
+                }
+                c.attributes.insert("item-count".to_string(), AttrValue::Number(rows as f32, None));
+                return true;
+            }
+            if !c.children.is_empty() && Self::set_table_row_count(&mut c.children, id, rows) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// 解析绑定表达式为字符串值：裸字段名整体取值；含 `{{}}` 的模板逐标记就地替换、
     /// 周围静态文本原样保留。与 [`apply_attr_bindings`] 的解析语义保持一致；字段缺失时返回 None。
     fn eval_layout_expr(view: &Box<dyn View>, expr: &str) -> Option<String> {
@@ -3145,6 +3206,45 @@ impl WidgetFactory {
         // request_full_render 全量重绘）。substituted 内布局属性已是具体值，非布局字段绑定仍
         // 为 Interpolation，会经其内部 attr_bindings 重放逻辑一并重新推送。
         Self::build_widgets_for_view_sync(view_id, &substituted, &new_layouts);
+    }
+
+    /// 数据回填后把 Table 的真实行数写回组件树，并按新表高**重排一次**：
+    /// 声明 `height: wrap_content` 的表高 = 表头 + 行数 × 行高，数据不够一页就收缩到
+    /// 最后一行下缘——既不出现纵向滚动条，也不在底部留白。
+    ///
+    /// 为何必须补这一步：locate 只读组件属性树（`&Component`），看不到行数据；而
+    /// `data: {{field}}` 首次布局时还是未解析的绑定，没有行数就算不出内容高度。故由
+    /// [`Self::sync_view_data`] 的 Table 分支在回填成功后调用本函数补写 `item-count`。
+    /// 行数未变时 [`Self::set_table_row_count`] 全返 `false`、本函数直接返回，不做整树重建
+    /// ——点击等高频 sync 路径因此不会产生额外开销。
+    fn apply_table_content_height(view_id: ViewId, updates: &[(u64, usize)]) {
+        let (mut components, win_w, win_h) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            match registry.get(view_id) {
+                Some(vi) => (vi.components.clone(), vi.window_width, vi.window_height),
+                None => return,
+            }
+        };
+        let mut changed = false;
+        for (id, rows) in updates {
+            changed |= Self::set_table_row_count(&mut components, *id, *rows);
+        }
+        if !changed {
+            return;
+        }
+        // 与 resize/布局绑定同口径：有常驻锚点时按合成可用区内缩再平移，避免重排后内容被
+        // 拽回 x=0 盖住停靠侧的常驻导航条。
+        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        let new_layouts = if anchors.is_empty() {
+            huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
+        } else {
+            let (dx, dy, aw, ah) =
+                crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
+            let mut l = huiyu_gui_ui::tree::locate::locate_with_size(&components, aw.max(1.0) as u32, ah.max(1.0) as u32);
+            crate::ui::persistent_layer::inset_layouts_multi(&mut l, (dx, dy));
+            l
+        };
+        Self::build_widgets_for_view_sync(view_id, &components, &new_layouts);
     }
 
     pub async fn on_view_leave(view_id: ViewId) {
@@ -3600,6 +3700,14 @@ impl WidgetFactory {
                 crate::component::widget::widget_trait::apply_inherited_bg(&widget, component, bg_map);
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
+
+                // 方案 C：把 DSL `id:` 登记为 dsl_id → widget_id 索引，使「能否按 id 寻址」与
+                // 组件类型解耦——任何 tag 只要写了 `id:` 就可被 `global_api::with_widget_by_id`
+                // 命中，无需自带 `id` 字段或覆写 `Widget::dsl_id`。只登记进主表的件；宿主内部件
+                // （ScrollView/Tab 页/Splitter 面板等）仍走下钻路径。
+                if let Some(huiyu_gui_ui::tree::tokenizer::AttrValue::String(dsl_id)) = component.attributes.get("id") {
+                    registry.register_dsl_id(dsl_id, layout.id);
+                }
 
                 // ScrollView：写入自身 registry id，供其 set_scroll_offset 在滚动时
                 // 冒泡 @scroll 事件（事件源 id 与 @scroll 回调注册的 layout.id 一致）。
@@ -4551,5 +4659,120 @@ mod tab_inner_binding_tests {
 
         assert!(registry.get(9).is_none(), "TabTemplate 命名模板池节点不应进主注册表");
         assert!(registry.get(2).is_none(), "命名模板内层 Code 不应泄漏进主注册表（否则覆盖标签条）");
+    }
+}
+
+/// Table `height: wrap_content` 的行数回写：数据回填后由 [`WidgetFactory::set_table_row_count`]
+/// 把实际行数写进组件属性树（`item-count`），供 locate 测算内容高度。
+/// 只有声明了 `wrap_content` 的表参与；固定高度的表不受行数影响，也不应触发重排。
+#[cfg(test)]
+mod table_content_height_tests {
+    use super::*;
+
+    fn table(id: u64, height: AttrValue) -> Component {
+        let mut c = Component::new("Table".to_string());
+        c.id = id;
+        c.attributes.insert("height".to_string(), height);
+        c
+    }
+
+    /// wrap_content 的表：写入行数，二次写入同行数时不再视为变更。
+    #[test]
+    fn wrap_content_table_gets_row_count_once() {
+        let mut comps = vec![table(7, AttrValue::WrapContent)];
+        assert!(WidgetFactory::set_table_row_count(&mut comps, 7, 3), "首次应写入行数");
+        assert!(matches!(comps[0].attributes.get("item-count"), Some(AttrValue::Number(n, _)) if *n == 3.0));
+        assert!(!WidgetFactory::set_table_row_count(&mut comps, 7, 3), "行数未变不应再触发重排");
+        assert!(WidgetFactory::set_table_row_count(&mut comps, 7, 5), "行数变了应重新写入");
+        assert!(matches!(comps[0].attributes.get("item-count"), Some(AttrValue::Number(n, _)) if *n == 5.0));
+    }
+
+    /// 固定高度的表：不写 `item-count`、永远返回 false（零回归：不产生额外重排）。
+    #[test]
+    fn fixed_height_table_is_untouched() {
+        let mut comps = vec![table(8, AttrValue::Number(240.0, Some("px".to_string())))];
+        assert!(!WidgetFactory::set_table_row_count(&mut comps, 8, 12));
+        assert!(comps[0].attributes.get("item-count").is_none(), "固定高表不应被写入行数");
+    }
+
+    /// 嵌在容器里的表同样能按 id 命中（页面内容多包在 VLayout/ScrollView 里）。
+    #[test]
+    fn nested_wrap_content_table_is_found_by_id() {
+        let mut inner = Component::new("VLayout".to_string());
+        inner.id = 20;
+        inner.children.push(table(21, AttrValue::WrapContent));
+        let mut outer = Component::new("VLayout".to_string());
+        outer.id = 1;
+        outer.children.push(inner);
+        let mut comps = vec![outer];
+
+        assert!(WidgetFactory::set_table_row_count(&mut comps, 21, 4));
+        assert!(matches!(
+            comps[0].children[0].children[0].attributes.get("item-count"),
+            Some(AttrValue::Number(n, _)) if *n == 4.0
+        ));
+    }
+}
+
+/// 方案 C：`build_widgets_recursive` 在 `create_widget` + `insert` 后把 DSL `id:` 登记为
+/// dsl_id → widget_id 索引，使「能否按 id 寻址」与组件类型解耦。
+#[cfg(test)]
+mod dsl_index_tests {
+    use super::*;
+    use crate::component::widget::label::Label;
+
+    fn label(id: u64, dsl_id: Option<&str>) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.id = id;
+        c.attributes.insert("text".to_string(), AttrValue::String("标题".to_string()));
+        if let Some(s) = dsl_id {
+            c.attributes.insert("id".to_string(), AttrValue::String(s.to_string()));
+        }
+        c
+    }
+
+    fn layout_of(id: u64) -> LayoutResult {
+        LayoutResult { id, name: "Label".to_string(), x: 0.0, y: 0.0, width: 100.0, height: 20.0, children: Vec::new() }
+    }
+
+    fn build(comps: &[Component], layouts: &[LayoutResult]) -> WidgetRegistry {
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        WidgetFactory::build_widgets_recursive(
+            comps, layouts, &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(),
+        );
+        registry
+    }
+
+    /// Label 没有 `id` 字段、未覆写 `Widget::dsl_id`，仍应被 DSL `id:` 索引命中。
+    #[test]
+    fn label_without_id_field_is_addressable_by_dsl_id() {
+        let comps = vec![label(11, Some("lbl_title"))];
+        let layouts = vec![layout_of(11)];
+        let mut reg = build(&comps, &layouts);
+
+        assert_eq!(reg.resolve_dsl_id("lbl_title").map(|(id, _)| id), Some(11));
+        let mut text = String::new();
+        assert!(reg.with_widget_by_id::<Label, _>("lbl_title", |l| text = l.text.clone()));
+        assert_eq!(text, "标题", "索引路径应把回调送到同一个 Label 实例");
+    }
+
+    /// 未写 `id:` 的组件不登记：同视图其余组件的 id 不受影响，空 id 也不会误命中。
+    #[test]
+    fn component_without_id_attr_is_not_registered() {
+        let comps = vec![label(21, None), label(22, Some("lbl_ok"))];
+        let layouts = vec![layout_of(21), layout_of(22)];
+        let reg = build(&comps, &layouts);
+
+        assert!(reg.resolve_dsl_id("lbl_ok").is_some());
+        assert!(reg.resolve_dsl_id("").is_none());
+        assert!(reg.resolve_dsl_id("lbl_missing").is_none());
     }
 }

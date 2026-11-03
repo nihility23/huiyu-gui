@@ -84,7 +84,7 @@ Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热�
 | `with_scrollview_by_id` / `with_scrollview_by_id_in_view` | `pub fn with_scrollview_by_id<F>(id: &str, f: F) -> bool` / `with_scrollview_by_id_in_view(view_id, id, f)` | 命中 `ScrollView`（读写 `scroll_offset_x` 等，需 `.ui` 写 `id:`）。 |
 | `with_menu_bar_by_id` / `with_menu_bar_by_id_in_view` | `pub fn with_menu_bar_by_id<F>(id: &str, f: F) -> bool` / `with_menu_bar_by_id_in_view(view_id, id, f)` | 命中 `MenuBar`。 |
 | `with_scene3d_by_id` | `pub fn with_scene3d_by_id<F>(id: &str, f: F) -> bool` | 命中 `Scene3D`（仅 `3d` feature），命中后自动标脏、下帧重新收集视口合成。 |
-| `with_widget_by_id` / `with_widget_by_id_in_view` | `pub fn with_widget_by_id<T, F>(id: &str, f: F) -> bool` / `with_widget_by_id_in_view::<T, F>(view_id, id, f)` | **通配版**：按 `id` 命中任意实现了 `Widget::set_dsl_id` 的组件类型 `T`（Canvas / Mask / MouseArea / Surface / SpeedDial / FloatLayout / Scene3D 等），免为每种类型再加专名门面。 |
+| `with_widget_by_id` / `with_widget_by_id_in_view` | `pub fn with_widget_by_id<T, F>(id: &str, f: F) -> bool` / `with_widget_by_id_in_view::<T, F>(view_id, id, f)` | **通配版**：按 `id` 命中任意组件类型 `T`，免为每种类型再加专名门面。三条命中依据：① 主注册表内经 `WidgetRegistry` 的 `dsl_id` 索引 O(1) 命中；② 主表按 `Widget::dsl_id()` 兼容比对；③ **宿主内部件**（`ScrollView` 内容 / `Tab` 页 / `Splitter` 面板 / `Dialog`、`Drawer`、`FloatLayout` 内容区）由宿主自持「DSL id → 子件」明细，经 `Widget::inner_dsl_entries` 统一交出并递归下钻。**任何 tag、在任何位置，只要 `.ui` 写了 `id:` 即可命中**，无需自带 `id` 字段或覆写 `dsl_id`。 |
 | `update_all_surfaces` | `pub fn update_all_surfaces<F>(f: F) -> usize` | 遍历所有 `Surface` 各回调一次并标脏，返回访问数量。 |
 | `any_surface_blank` | `pub fn any_surface_blank() -> bool` | **只读**探测：任一视图（含插槽 ScrollView 内部）存在**已创建但前台无内容**的 `Surface`（`!has_content()`）则返回 `true`。**不 `mark_dirty`**、不登记渲染，可安全在 `on_update` 每渲染调用；用于快速连点 `update_region` 把一次性脏标记提前消耗后的**自愈补绘**（详见 [Surface · 片段就绪首绘](surface.md)）。
 | `video_load_and_play` | `pub fn video_load_and_play(path: &str) -> usize` | 让视图中的 `Video` 载入并播放 `path`，返回命中数量。 |
@@ -119,6 +119,31 @@ global_api::with_tree_by_id("ac_tree", |tree| tree.expand_all());
 | `sync_list_data_to_cache` | `pub async fn sync_list_data_to_cache(view_id: ViewId)` | 同步 List / Tree 数据到 widget 与缓存（供 resize 重建后恢复）。 |
 | `sync_bindings_to_view` | `pub async fn sync_bindings_to_view(view_id: ViewId)` | 把输入组件当前值反向同步回模型字段（widget → model）。 |
 | `apply_attr_bindings` | `pub async fn apply_attr_bindings(view_id: ViewId)` | 把模型 `{{field}}` 绑定属性的当前值应用到对应 widget 属性（model → widget）。 |
+| `request_data_sync` | `pub fn request_data_sync(view_id: ViewId)` | **非阻塞、线程安全**地请求「回推数据 + 重放绑定 + 重绘所在窗口」：只向 UI 消息循环投一条 `UiMessage::SyncViewData`，由循环取出时执行 `sync_view_data` + `apply_attr_bindings` + `apply_layout_bindings` + 脏区渲染。回调内 / 异步任务 / 定时器 tick / 后台线程改完**行数据模型**（`data:`/options）后需要立刻上屏时用它，详见下条说明。 |
+
+### 何时需要 `request_data_sync`
+
+本框架 model → widget 走**显式全量回推**，不是响应式脏标记：`data:` / options 绑定（Select options、
+List / Tree / Table / Cascader 的行 Vec）只在 `sync_view_data` 里回推，而它仅被三条路径调用——
+**视图注册**、**点击派发**（任一 handler 真跑过后）、**`update_region` 片段重建**。
+
+- 异步回投、定时器 tick 回调（如 `FrameAnimation` / `Timer` 的 `@triggered`）、后台线程写完模型都**不在**这三条路径里，
+  表现为「模型已变、画面要等下一次点击才更新」——此时必须显式调一次 `request_data_sync`。
+- 只改 `{{}}` 属性绑定（text / value 等）**无需**调用，回调收尾会自动重放绑定。
+- **为什么不直接 `sync_view_data(view_id).await`**：该方法要异步锁视图的 `view_ref`，而回调
+  （`handle_callback`）执行期间正持着同一把锁，回调内直接 await 即自死锁。`request_data_sync` 全程
+  只碰 `ui_sender` 无界通道、不取任何视图锁，消息被取出时那把锁已释放，故**在回调内调用亦安全**。
+- ⚠ **高频源请自行节流**：该消息不参与鼠标事件的合并，逐帧 / 逐包投递会在无界通道里积压成一串
+  「数据回推 + 绑定重放 + 渲染」，画面要等队列排空才追上。
+
+```rust
+use huiyu_gui_core::common::global_api;
+
+// 后台任务 / 定时回调里改完模型行数据后，让本帧就反映到画面上
+// （view_id 取自 get_current_view_id() 或导航的返回值）
+self.rows.push(new_row);
+global_api::request_data_sync(view_id);
+```
 
 ## 9. 构建 / 布局 / 尺寸
 
@@ -176,5 +201,6 @@ global_api::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
 - [Include 文件引用](include.md)
 - [Container 容器](container.md)
 - [Canvas 画布](canvas.md)
+- [Timer 定时器](timer.md)
 
 > 事件分发流程图见仓库根 `ReadMe.md` §6.6。

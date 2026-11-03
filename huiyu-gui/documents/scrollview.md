@@ -230,6 +230,23 @@ struct ScrollAnim {
 > 两个常量用 `cfg!(target_os = "android")` 平台收紧（最大滑行距离 ~1520px → ~480px，贴近原生
 > 列表手感）；桌面/Web 取值不变，零回归。
 
+## 内容子件按 id 寻址
+
+内容区不进主注册表，但**任何 tag（含嵌套多层容器内的子件）只要写了 `id:`，都能被
+`global_api::with_widget_by_id` 命中** —— ScrollView 在构建内容时把模板的 `id:` 记进
+`Widget::inner_dsl_entries` 明细交出，不要求子件自带 `id` 字段或覆写 `Widget::dsl_id`。
+内容在脏区体系内，命中后只需标脏 ScrollView 本身（不一定整帧重绘）。
+
+## id 的生命周期与失效条件
+
+内容区 id 遵循「**滚动不失效、换模板才失效**」的口径（门禁
+`with_widget_by_id_forgets_content_child_after_scrollview_rebuild`）：
+
+- **滚动 / 惯性 / resize 不失效**：内容子件持续存活，滚动只改偏移与裁剪、不重建子件，id 一直可命中。
+- **换内容模板（`set_content_template`）后失效**：该入口在写入新模板的同时清空子件缓存——
+  旧内容的全部 id 立即失效；下一次按需建件后，新模板里的 id 开始可命中。
+- **整树重建**：内容按模板重新建件，id 仍可命中，但指向新实例（旧实例的运行时状态不保留）。
+
 ## 相关组件
 
 - [Container 布局容器](container.md)
