@@ -69,7 +69,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Badge", &["background-color", "color", "font-size", "hidden", "is-dot", "max", "show-zero", "type", "value"]),
     pair("Barcode", &["background-color", "color", "data", "font-size", "show-text", "text", "value"]),
     pair("BehaviorAnimation", &["curve", "source", "source-property", "source-range", "target", "target-property", "target-range"]),
-    pair("BoxLayout", &["background", "background-color", "border-color", "border-radius", "border-width"]),
+    pair("BoxLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("Breadcrumb", &["separator"]),
     pair("Button", &["active", "active-bar-color", "active-bar-width", "active-group", "active-value", "background-color", "border-color", "border-radius", "border-width", "color", "font-size", "icon", "icon-height", "icon-width", "text"]),
     pair("Calendar", &["first-day-of-week", "month", "selected-day", "year"]),
@@ -90,9 +90,9 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "id", "min-height", "min-width", "name", "visible"]),
     pair("FormItem", &["font-size", "hide-required-asterisk", "label", "label-position", "label-width", "max", "maxlength", "max-length", "message", "min", "minlength", "min-length", "pattern", "prop", "required", "show-message", "type"]),
     pair("FrameAnimation", &["running"]),
-    pair("FrameLayout", &["background", "background-color", "border-color", "border-radius", "border-width"]),
-    pair("GridLayout", &["background", "background-color", "border-color", "border-radius", "border-width"]),
-    pair("HLayout", &["background", "background-color", "border-color", "border-radius", "border-width"]),
+    pair("FrameLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
+    pair("GridLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
+    pair("HLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("Html", &["background-color", "hosts", "html", "id", "new-window", "src", "url", "visible"]),
     pair("Image", &["background-color", "border-color", "border-radius", "fit", "src"]),
     pair("Input", &["background-color", "border-color", "border-radius", "border-width", "clearable", "color", "controls", "controls-position", "disabled", "font-size", "maxlength", "minlength", "password", "password-hidden-icon", "password-visible-icon", "placeholder", "placeholder-font-color", "placeholder-font-size", "prefix-icon", "prefix-icon-height", "prefix-icon-width", "readonly", "show-password", "show-password-icon", "suffix-icon", "suffix-icon-height", "suffix-icon-width", "value"]),
@@ -126,7 +126,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("SwipeLayout", &["action-width", "item-height", "text"]),
     pair("Switch", &["checked", "color"]),
     pair("Tab", &["addable", "background-color", "border-color", "border-radius", "border-width", "closable", "id", "scroll-arrow-left", "scroll-arrow-next", "scroll-arrow-prev", "scroll-arrow-right", "switchable", "tab-height", "tab-position", "tab-style"]),
-    pair("Table", &["background-color", "border-color", "border-width", "checkbox-width", "column-line", "column-line-color", "column-line-width", "editable", "field", "fixed", "header", "header-bg-color", "header-height", "header-text-color", "hover-bg-color", "row-height", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia", "selectable", "span-method", "title", "width"]),
+    pair("Table", &["background-color", "border-color", "border-width", "checkbox-width", "column-line", "column-line-color", "column-line-width", "editable", "field", "fixed", "header", "header-bg-color", "header-height", "header-text-color", "hover-bg-color", "row-height", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia", "selectable", "span-method", "stripe", "stripe-bg-color", "title", "width"]),
     pair("TextArea", &["border-color", "border-radius", "border-width", "font-size", "line-height", "maxlength", "placeholder", "readonly", "resize", "rows", "scroll-easing", "scroll-inertia", "value", "wrap"]),
     // 定时器（非可视 tick 驱动器）：`cron` 声明即走 crontab 模式，否则按 `interval` 固定频率。
     pair("Timer", &["cron", "interval", "repeat", "running", "timezone-offset"]),
@@ -136,7 +136,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("TreeSelect", &["border-radius", "placeholder", "value"]),
     pair("Upload", &["accept", "max-files"]),
     pair("Video", &["autoplay", "background-color", "fit", "fps", "id", "loop", "src", "volume"]),
-    pair("VLayout", &["background", "background-color", "border-color", "border-radius", "border-width"]),
+    pair("VLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
 ];
 
 /// 框架通用属性（所有组件均可书写，由布局/样式/注册表**泛化消费**，非逐 tag 工厂臂读取）。
@@ -293,7 +293,7 @@ pub fn guess_kind(name: &str) -> AttrKind {
         }
         return AttrKind::Length;
     }
-    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "reverse" | "collapsible") {
+    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "reverse" | "collapsible" | "stripe") {
         return AttrKind::Bool;
     }
     if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language") {

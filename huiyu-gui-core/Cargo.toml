@@ -97,6 +97,18 @@ tokio_with_wasm = { version = "0.9", features = ["macros", "sync", "time", "rt"]
 # std::time::Instant/SystemTime 在 wasm32-unknown-unknown 调用即 panic；common::time_compat 换用之。
 web-time = "1.1"
 
+# macOS 专属：N3 Metal 呈现后端（`window::mac_surface`）——保留 tiny-skia CPU 光栅、只把最后
+# 上屏提交从 softbuffer 的 CoreGraphics 后端（每帧整幅 CGImage 重建 + WindowServer 整层重解码，
+# 实测 ~25ms submit 地板）换成 CAMetalLayer 驻留 drawable 池 + replaceRegion 提交。
+# 版本与 platform-ios 的 Metal 呈现面对齐（objc2 0.6 / 其余 0.3），且这些副本已被 softbuffer
+# 在 mac target 上拉入依赖图，不新增陌生版本。非 mac 目标不编译本模块、不引入这些依赖。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-core-foundation = "0.3"
+objc2-metal = "0.3"
+objc2-quartz-core = "0.3"
+
 [features]
 # 默认全开：桌面构建行为与改造前完全一致；
 # sys-*/hot-reload 为平台强相关能力，Web/Android 构建时按需关闭。

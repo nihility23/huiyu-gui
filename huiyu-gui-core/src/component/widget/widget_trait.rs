@@ -13478,6 +13478,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.set_border_radius(radius);
             }
             
+            layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created VLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
@@ -13504,6 +13505,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.set_border_radius(radius);
             }
             
+            layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created HLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
@@ -13530,6 +13532,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.set_border_radius(radius);
             }
             
+            layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created BoxLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
@@ -13556,6 +13559,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.set_border_radius(radius);
             }
             
+            layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created GridLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
@@ -13582,6 +13586,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.set_border_radius(radius);
             }
             
+            layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created FrameLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
@@ -13990,6 +13995,17 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(AttrValue::String(s)) = component.attributes.get("header-text-color") {
                 table.header_text_color = Some(s.clone());
+            }
+
+            // 斑马纹（隔行底纹）：`stripe: true` 开启；`stripe-bg-color` 自定义条纹色（缺省按主题自动取档）。
+            match component.attributes.get("stripe") {
+                Some(AttrValue::Bool(b)) => table.stripe = *b,
+                Some(AttrValue::String(s)) => table.stripe = s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => table.stripe = *n != 0.0,
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "stripe-bg-color") {
+                table.stripe_bg_color = Some(c);
             }
 
             // 解析列定义和行模板
@@ -15607,6 +15623,67 @@ fn get_attr_border(component: &Component) -> Option<(f32, huiyu_gui_ui::style::c
         }
         _ => None,
     }
+}
+
+/// 解析布局容器盒阴影简写 `box-shadow: "偏移X 偏移Y [模糊] [扩散] [颜色]"`（值为带引号字符串）。
+/// - 前导数值 token（可带 `px` 后缀）依次取 offset-x / offset-y / blur / spread，缺省 0；
+/// - 首个非数值 token 起为颜色串（`#rgb`/`#rrggbb`/`#rrggbbaa`/`rgb()`/`rgba()`/命名色），缺省半透黑。
+/// 未声明 `box-shadow`、或颜色串无法解析 → `None`（零回归：不画阴影、不占用绘制成本）。
+fn get_attr_box_shadow(
+    component: &Component,
+) -> Option<crate::component::widget::layout::BoxShadow> {
+    let raw = get_attr_string(component, "box-shadow")?;
+    let raw = raw.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    // 逐个取出前导数值 token，遇首个非数值 token 停手，其余整体作颜色串。
+    let mut nums: Vec<f32> = Vec::new();
+    let mut color_start: Option<usize> = None;
+    for (idx, tok) in raw.split_whitespace().enumerate() {
+        let numeric = tok
+            .strip_suffix("px")
+            .or_else(|| tok.strip_suffix("PX"))
+            .unwrap_or(tok)
+            .parse::<f32>()
+            .is_ok();
+        if numeric {
+            let cleaned = tok
+                .strip_suffix("px")
+                .or_else(|| tok.strip_suffix("PX"))
+                .unwrap_or(tok);
+            nums.push(cleaned.parse::<f32>().unwrap_or(0.0));
+        } else {
+            color_start = Some(idx);
+            break;
+        }
+    }
+    let color_str = match color_start {
+        Some(idx) => {
+            let mut it = raw.split_whitespace().skip(idx);
+            let head = it.next().unwrap_or("");
+            let rest = it.collect::<Vec<_>>().join(" ");
+            if rest.is_empty() {
+                head.to_string()
+            } else {
+                format!("{} {}", head, rest)
+            }
+        }
+        None => String::new(),
+    };
+    let color = if color_str.is_empty() {
+        huiyu_gui_ui::style::color::Color::rgba(0, 0, 0, 64)
+    } else {
+        parse_color(&color_str)?
+    };
+    let get = |i: usize| nums.get(i).copied().unwrap_or(0.0);
+    Some(crate::component::widget::layout::BoxShadow {
+        offset_x: get(0),
+        offset_y: get(1),
+        blur: get(2),
+        spread: get(3),
+        color,
+    })
 }
 
 // 全仓库唯一的颜色解析实现是 builder::parse_color；此处仅做再导出（re-export），

@@ -28,6 +28,22 @@ pub enum LayoutType {
     FrameLayout,
 }
 
+/// 盒阴影（CSS `box-shadow` 近似）。软渲管线无模糊原语，渲染时按 `blur` 切成
+/// 多层同心圆角矩形叠加、由外向内逐层累加透明度，逼近高斯衰减的柔和投影。
+#[derive(Clone, Copy, Debug)]
+pub struct BoxShadow {
+    /// 水平偏移（px，正向右）
+    pub offset_x: f32,
+    /// 垂直偏移（px，正向下）
+    pub offset_y: f32,
+    /// 模糊半径（px，0 = 硬边投影）
+    pub blur: f32,
+    /// 扩散半径（px，正向外扩张、负向内收缩）
+    pub spread: f32,
+    /// 阴影颜色（其 alpha 决定投影浓度）
+    pub color: Color,
+}
+
 /// 布局容器结构体
 /// 一个通用容器组件，用于组织和排列其他UI元素
 pub struct Layout {
@@ -49,6 +65,8 @@ pub struct Layout {
     pub border_color: Option<ColorStyle>,
     /// 边框圆角半径（可选）
     pub border_radius: Option<f32>,
+    /// 盒阴影（可选，DSL `box-shadow: "偏移X 偏移Y 模糊 扩散 颜色"`，绘制于背景之下）
+    pub box_shadow: Option<BoxShadow>,
 }
 
 impl Layout {
@@ -63,6 +81,7 @@ impl Layout {
             border_width: None,
             border_color: None,
             border_radius: None,
+            box_shadow: None,
         }
     }
 
@@ -89,12 +108,62 @@ impl Layout {
     pub fn set_border_radius(&mut self, radius: f32) {
         self.border_radius = Some(radius);
     }
+
+    /// 以填充（可选圆角）绘制一个矩形。
+    fn fill_rect(render: &mut dyn Render, x: f32, y: f32, w: f32, h: f32, radius: f32, style: ColorStyle) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let rect = if radius > 0.0 {
+            let r = Radius::new_with_same(Unit::Px(radius.max(0.0) as i32));
+            Rectangle::new_with_radius(x as i32, y as i32, w as i32, h as i32, r)
+        } else {
+            Rectangle::new(x as i32, y as i32, w as i32, h as i32)
+        };
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+    }
+
+    /// 绘制盒阴影：按 `blur` 切成 `n`（1~6）层同心圆角矩形，由外向内逐层填充。
+    /// 每层取相同低透明度 `per`，靠重叠累加在靠近本体处叠到目标浓度、向外自然衰减，
+    /// 在无模糊原语的软渲管线上近似柔和投影。层间 alpha 由 `1-(1-A)^(1/n)` 反解，
+    /// 使 `n` 层叠加后浓度恰等于 `color` 的 alpha，避免层数越多阴影越黑。
+    fn render_box_shadow(&self, render: &mut dyn Render, sh: BoxShadow, base_radius: f32) {
+        let blur = sh.blur.max(0.0);
+        // 层数：硬边 1 层；否则按模糊半径每 2px 一层，封顶 6 层控开销。
+        let layers = if blur <= 0.5 { 1usize } else { ((blur / 2.0).round() as usize).clamp(2, 6) };
+        let target_a = sh.color.alpha as f32 / 255.0;
+        let per_a = if layers == 1 {
+            target_a
+        } else {
+            1.0 - (1.0 - target_a).powf(1.0 / layers as f32)
+        };
+        let per_alpha = (per_a * 255.0).round().clamp(1.0, 255.0) as u8;
+
+        for i in 0..layers {
+            // i=0 最外（grow≈blur）、i 越大越靠内（grow→spread）。
+            let frac = (i + 1) as f32 / layers as f32;
+            let grow = sh.spread + blur * (1.0 - frac);
+            let x = self.x + sh.offset_x - grow;
+            let y = self.y + sh.offset_y - grow;
+            let w = self.width + grow * 2.0;
+            let h = self.height + grow * 2.0;
+            let r = (base_radius + grow.max(0.0)).max(0.0);
+            let style = ColorStyle::Color(Color::rgba(sh.color.red, sh.color.green, sh.color.blue, per_alpha));
+            Layout::fill_rect(render, x, y, w, h, r, style);
+        }
+    }
 }
 
 impl Widget for Layout {
     fn render(&self, render: &mut dyn Render) {
         let radius = self.border_radius.unwrap_or(0.0).min(self.width.min(self.height) / 2.0);
-        
+
+        // 阴影先绘于背景之下：本体矩形会被不透明背景覆盖，只余向外偏移/模糊的投影晕环可见。
+        if let Some(sh) = self.box_shadow {
+            self.render_box_shadow(render, sh, radius);
+        }
+
         if let Some(bg_style) = self.background.clone() {
             let draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(bg_style));

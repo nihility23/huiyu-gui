@@ -234,6 +234,8 @@ Table {
 | border-radius | 圆角半径 | number (px) | — | — |
 | hover-bg-color | 行悬停背景色 | string | 颜色值 | 主题色 |
 | :clicked 块 | 选中（锁定）行背景（`background-color`） | — | 颜色值 | 主题色 |
+| stripe | 斑马纹（隔行底纹）开关：`true` 时 0-based 奇数下标行（视觉第 2/4/… 行）铺条纹底色；优先级低于悬停/选中、高于 `background-color` | boolean | true / false | false |
+| stripe-bg-color | 斑马纹行背景色（支持 `linear-gradient(...)`）；未设置时按主题表面色自动取一暗/一亮档，保证浅/深色主题下都可见 | string | 颜色值 | 主题自适应 |
 | editable | 是否让所有列变为可编辑 | boolean | true / false | false |
 | selectable | 是否显示最左侧复选框选择列（行勾选 + 表头全选） | boolean | true / false | false |
 | checkbox-width | 选择列宽度（`selectable` 为 true 时生效） | number (px) | — | 40 |

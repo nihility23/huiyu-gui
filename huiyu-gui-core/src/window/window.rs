@@ -196,7 +196,37 @@ pub fn create_present_surface(window: WindowItem, width: u32, height: u32) -> Bo
         let _ = (window, width, height);
         panic!("render-wgpu 的呈现面须与渲染器共享 GpuContext，请用 create_window_parts");
     }
-    #[cfg(not(target_os = "ios"))]
+    // macOS（非 render-wgpu 的 CPU 软渲默认档，N3）：优先 Metal `CAMetalLayer` 呈现后端，
+    // 绕开 softbuffer CG 后端每帧整幅 CGImage 重建 + WindowServer 整层重解码的 ~25ms submit 地板。
+    // 构造失败（无 Metal 设备 / 非主线程 / 取层失败）或经环境变量 `HYGUI_SURFACE=softbuffer`
+    // 显式回退时，落回既有 [`SoftbufferSurface`]（纯增量、可回退）。
+    #[cfg(target_os = "macos")]
+    #[cfg(not(all(feature = "render-wgpu", any(windows, target_os = "macos", target_os = "linux"))))]
+    {
+        // softbuffer 自行感知尺寸，宽高不参与创建。
+        let _ = (width, height);
+        let force_softbuffer =
+            std::env::var("HYGUI_SURFACE").map_or(false, |v| v.eq_ignore_ascii_case("softbuffer"));
+        if force_softbuffer {
+            return Box::new(
+                SoftbufferSurface::new(window).expect("SoftbufferSurface 创建失败"),
+            );
+        }
+        match crate::window::mac_surface::MacSurface::new(window.clone()) {
+            Ok(surface) => {
+                tracing::info!("mac 呈现后端：Metal(CAMetalLayer)（N3；HYGUI_SURFACE=softbuffer 可回退）");
+                Box::new(surface)
+            }
+            Err(e) => {
+                tracing::warn!("mac Metal 表面构建失败，回退 softbuffer：{e}");
+                Box::new(
+                    SoftbufferSurface::new(window).expect("SoftbufferSurface 创建失败"),
+                )
+            }
+        }
+    }
+    // Windows / Linux（非 render-wgpu 软渲）：恒 [`SoftbufferSurface`]（行为不变）。
+    #[cfg(not(any(target_os = "ios", target_os = "macos")))]
     #[cfg(not(all(feature = "render-wgpu", any(windows, target_os = "macos", target_os = "linux"))))]
     {
         // softbuffer 自行感知尺寸，宽高不参与创建。
