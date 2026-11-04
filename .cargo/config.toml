@@ -25,10 +25,14 @@ linker = "rust-lld"
 rustflags = ["-C", "target-feature=+simd128"]
 
 # 五平台统一打包入口（huiyu-gui-build 编排工具，用法见 ReadMe §10.0.1）。
+# 语法：`cargo hygui <动作> [平台] [crate]`——动作 build（缺省）/ run / debug，平台缺省 desktop（= 本机）；
+# 旧写法 `cargo hygui android` 仍等价 `build android`。
 # 被打包 crate 默认取 workspace 根目录名（= huiyu-gui）；本仓库目标实为子目录 crate
 # huiyu-gui-example，故各快捷别名显式附带该位置参数。通用 `cargo hygui <platform>` 则按
 # 默认目录名（适合外部「目录名即 crate 名」的工程），也可显式传 crate：`cargo hygui android my_app`。
-# 例：cargo hygui-android --debug ／ cargo hygui android huiyu-gui-example
+# 例：cargo hygui-android --debug ／ cargo hygui android huiyu-gui-example ／ cargo hygui run android
+# 底层 cargo 构建参数可透传：cargo hygui build --cargo "-j 4 --offline" ／ cargo hygui android -- --timings
+# （--target/--profile/--target-dir/--manifest-path/-p/--bin/--lib 由工具决定，直传会报错）
 # 注：本包唯一 bin 名为 cargo-hygui（供 `cargo hygui` 外部子命令在仓内/仓外统一命中）。
 # 故意**不定义** `hygui` 别名：否则会与已安装的 cargo-hygui 外部子命令遮蔽冲突
 #（cargo 会警告、将来变硬错误 rust-lang/cargo#10049）。下面的 hygui-* 快捷别名不冲突，保留。
@@ -41,3 +45,10 @@ hygui-android = "run -p huiyu-gui-build --bin cargo-hygui -- android huiyu-gui-e
 hygui-ios = "run -p huiyu-gui-build --bin cargo-hygui -- ios huiyu-gui-example"
 hygui-init = "run -p huiyu-gui-build --bin cargo-hygui -- init huiyu-gui-example"
 hygui-all = "run -p huiyu-gui-build --bin cargo-hygui -- all huiyu-gui-example"
+# 运行 / 调试（单平台动作，不进多平台 steps）：桌面直接 cargo run、web 起内置静态服务器、
+# android 走 adb 安装并启动（多设备用 --device <serial> 指定，debug 动作额外拉 logcat）。
+hygui-run = "run -p huiyu-gui-build --bin cargo-hygui -- run huiyu-gui-example"
+hygui-run-web = "run -p huiyu-gui-build --bin cargo-hygui -- run web huiyu-gui-example"
+hygui-run-android = "run -p huiyu-gui-build --bin cargo-hygui -- run android huiyu-gui-example"
+hygui-debug = "run -p huiyu-gui-build --bin cargo-hygui -- debug huiyu-gui-example"
+hygui-debug-android = "run -p huiyu-gui-build --bin cargo-hygui -- debug android huiyu-gui-example"

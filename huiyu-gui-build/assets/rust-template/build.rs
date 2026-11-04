@@ -13,6 +13,10 @@
 //!    **字体除外（仅 Web）**：一份 msyh.ttc 近 19MB，内嵌后 wasm 达 26.7MB，首屏下载成了
 //!    最大瓶颈；改由打包工具随产物分发、宿主页启动前 fetch（见 huiyu-gui-build 的
 //!    `stage_web_fonts` 与 web 宿主页模板）。Android 无同源静态服务器可用，仍内嵌。
+//!    **自检（生成后立刻打印）**：扫到几个文件、总大小、逐文件清单（文件名 + 体积）——构建脚本的
+//!    stdout 默认不进构建日志，所以走 `cargo::warning=`；超过 40 个只列前 40 个（`cargo build -vv` 看全量）。
+//!    同时列出被跳过的文件与原因（`.ui` 由 `#[view]` 烤入 / 白名单外如视频 / Web 字体分发），
+//!    `assets/` 缺失或一个都没收录也会报警，把运行期的 `asset not found` 提前到构建期暴露。
 //!
 //! 本文件与 `app.manifest` 属「工具托管生成物」：如需定制，直接改 crate 目录里的副本即可——
 //! 工具只补不覆盖，代价是该副本不再跟随模板升级。事实源见 `huiyu-gui-build/assets/rust-template/`。
@@ -36,9 +40,43 @@ fn is_font_ext(ext: &str) -> bool {
     matches!(ext, "ttf" | "otf" | "ttc" | "otc" | "woff" | "woff2")
 }
 
+/// 逐文件清单与跳过清单在 warning 里的展示上限（超出部分只给数量，`cargo build -vv` 看全量）。
+const LIST_LIMIT: usize = 40;
+const SKIP_LIMIT: usize = 8;
+
+/// 构建脚本的 stdout 默认不进构建日志，`cargo::warning=` 是用户一定能看到的那条通道。
+fn warn(msg: &str) {
+    println!("cargo::warning={msg}");
+}
+
+/// 可读体积（B / KB / MB）。
+fn human_size(n: u64) -> String {
+    if n >= 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
+    } else if n >= 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{n} B")
+    }
+}
+
+/// `path` 相对 `assets_root` 的归一化路径（`/` 分隔，与内嵌键同形）。
+fn rel_to(assets_root: &Path, path: &Path) -> Option<String> {
+    path.strip_prefix(assets_root)
+        .ok()
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+}
+
 /// 递归收集 `dir` 下命中白名单的文件，产出 (内嵌键 "assets/<相对路径>", 绝对路径)。
+/// 未收录的文件连同原因记进 `skipped`——自检报告靠它解释「assets/ 里明明有视频却读不到」这类困惑。
 /// `embed_fonts` = false 时跳过字体（仅 Web：字体随产物分发，由宿主页预取）。
-fn collect(assets_root: &Path, dir: &Path, embed_fonts: bool, out: &mut Vec<(String, String)>) {
+fn collect(
+    assets_root: &Path,
+    dir: &Path,
+    embed_fonts: bool,
+    out: &mut Vec<(String, String)>,
+    skipped: &mut Vec<(String, &'static str)>,
+) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
@@ -46,35 +84,109 @@ fn collect(assets_root: &Path, dir: &Path, embed_fonts: bool, out: &mut Vec<(Str
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect(assets_root, &path, embed_fonts, out);
-        } else if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
-            let ext = ext.to_ascii_lowercase();
-            if is_embeddable(&ext) && !(is_font_ext(&ext) && !embed_fonts) {
-                if let Ok(rel) = path.strip_prefix(assets_root) {
-                    let rel = rel.to_string_lossy().replace('\\', "/");
-                    let key = format!("assets/{rel}");
-                    let abs = path.to_string_lossy().replace('\\', "/");
-                    out.push((key, abs));
-                }
-            }
+            collect(assets_root, &path, embed_fonts, out, skipped);
+            continue;
+        }
+        let Some(rel) = rel_to(assets_root, &path) else { continue };
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !is_embeddable(&ext) {
+            // 两两类「有意不内嵌」：`.ui` 已由 `#[view]` 宏烤入；视频等大体积媒体避免产物失控。
+            let why = if ext == "ui" {
+                ".ui: baked in by #[view]"
+            } else {
+                "not in the embed whitelist"
+            };
+            skipped.push((rel, why));
+        } else if is_font_ext(&ext) && !embed_fonts {
+            skipped.push((rel, "font: shipped by the bundler, fetched by the host page"));
+        } else {
+            out.push((format!("assets/{rel}"), path.to_string_lossy().replace('\\', "/")));
         }
     }
 }
 
 /// Web/Android：扫描 assets/ 生成 `$OUT_DIR/hygui_assets.rs` 资源表并置 cfg。
+/// 生成后立刻自检（收录了哪些文件 / 总大小 / 跳过了什么，走 `cargo::warning=`），让
+/// 「资源没被收录 → 运行期 asset not found」在构建期就暴露。
 fn emit_embedded_assets(embed_fonts: bool) {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     // 资源随 crate 归档：<crate>/assets（image/fonts/video 与 ui 同在；.ui 由 #[view] 宏另行烤入，此处白名单排除）。
     let assets_root = manifest_dir.join("assets");
     // 资源目录整体作为变更依赖：增删改任一资源都触发重跑（顺带解决改资源不重编的老坑）。
     println!("cargo:rerun-if-changed={}", assets_root.display());
+    let target_name = if embed_fonts { "android" } else { "wasm32" };
     if !assets_root.is_dir() {
+        warn(&format!(
+            "[hygui] {target_name}: no assets/ dir under {} - nothing embedded; this target has no \
+             usable runtime filesystem fallback, so any asset load will fail at runtime",
+            manifest_dir.display()
+        ));
         return;
     }
 
     let mut files = Vec::new();
-    collect(&assets_root, &assets_root, embed_fonts, &mut files);
+    let mut skipped = Vec::new();
+    collect(&assets_root, &assets_root, embed_fonts, &mut files, &mut skipped);
     files.sort(); // 稳定输出，避免无谓的抖动重编
+
+    let sizes: Vec<u64> = files
+        .iter()
+        .map(|(_, abs)| fs::metadata(abs).map(|m| m.len()).unwrap_or(0))
+        .collect();
+    let total: u64 = sizes.iter().sum();
+
+    // --- 自检报告：构建期就能看出资源到底被收录了没有 ------------------------------
+    if files.is_empty() {
+        warn(&format!(
+            "[hygui] {target_name}: assets/ under {} holds NO embeddable file \
+             (whitelist: ttf/otf/ttc/otc/woff/woff2 + png/jpg/jpeg/gif/bmp/webp/ico)",
+            assets_root.display()
+        ));
+    } else {
+        warn(&format!(
+            "[hygui] {target_name}: embedded {} asset(s), {} total{}",
+            files.len(),
+            human_size(total),
+            if embed_fonts {
+                " (fonts included)"
+            } else {
+                " (fonts excluded: shipped + fetched)"
+            }
+        ));
+        for ((key, _), size) in files.iter().zip(sizes.iter()).take(LIST_LIMIT) {
+            warn(&format!("[hygui]   {key}  {}", human_size(*size)));
+        }
+        if files.len() > LIST_LIMIT {
+            warn(&format!(
+                "[hygui]   ... and {} more (full list: cargo build -vv)",
+                files.len() - LIST_LIMIT
+            ));
+        }
+    }
+    if !skipped.is_empty() {
+        let shown = skipped.len().min(SKIP_LIMIT);
+        let mut list = skipped
+            .iter()
+            .take(shown)
+            .map(|(rel, why)| format!("assets/{rel} ({why})"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        if skipped.len() > shown {
+            list.push_str(&format!("; ... and {} more", skipped.len() - shown));
+        }
+        warn(&format!(
+            "[hygui] {target_name}: skipped {} file(s): {list}",
+            skipped.len()
+        ));
+    }
+    // 完整清单同时走 stdout：`cargo build -vv` 可见（带绝对路径，便于核对实际读的是哪份文件）。
+    for (key, abs) in &files {
+        println!("[hygui] {key} -> {abs}");
+    }
 
     let mut src = String::new();
     src.push_str("// 由 build.rs 自动生成，请勿手改：编译期内嵌 assets/ 资源表。\n");

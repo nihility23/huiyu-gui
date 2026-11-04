@@ -3138,6 +3138,10 @@ impl ScrollView {
                                     .with_value(cv),
                             );
                         }
+                        // 主体自身会随展开/收起改变外观（可搜索时变搜索框、箭头翻转、选中项
+                        // 文本变化），而下拉只是盖在上面的 Overlay。不标脏子组件的话增量帧
+                        // 只画 Overlay、主体停在上一次的画面（展开后仍显示旧选中项/箭头朝下）。
+                        self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
                 }
@@ -4863,6 +4867,23 @@ impl ScrollView {
         if !dirty.iter().any(|w| std::sync::Arc::ptr_eq(w, child)) {
             dirty.push(std::sync::Arc::clone(child));
         }
+    }
+
+    /// 把内容里的 `target` 登记为局部重绘目标；`target` 不属于本容器时返回 false。
+    ///
+    /// 内容子件不在 registry 的 `dirty_widgets` 体系内（那里按顶层 widget id 查表），
+    /// 故 registry 在「内部 Select 的搜索框文字变了」时只能反过来找宿主容器代标脏，
+    /// 否则打字后搜索框永远停在占位符/旧文字上。
+    pub fn mark_inner_dirty(&self, target: &WidgetPtr) -> bool {
+        let hit = self
+            .cached_widgets
+            .borrow()
+            .iter()
+            .any(|c| std::sync::Arc::ptr_eq(&c.widget, target));
+        if hit {
+            self.mark_child_dirty(target);
+        }
+        hit
     }
 
     /// 根据子组件指针找到其在模板中的 id（cached_widgets 中以指针匹配）
@@ -6758,5 +6779,56 @@ mod scroll_animator_tests {
         assert!(matches!(a.jump_to(60.0, 100.0, 99999.0, true), ScrollJump::Follow), "越界钳到 max 后因差值够大而转入 Follow");
         assert_eq!(a.target, 100.0);
         assert!(a.is_active());
+    }
+}
+
+/// **ScrollView 内 Select 点击后的主体重绘**：展开/收起/选项都会改变主体外观
+/// （可搜索时变搜索框、箭头翻转、选中项文本），而下拉只是盖在上面的 Overlay。
+///
+/// 回归点：本容器早退前漏了 `mark_child_dirty`，增量帧只画 Overlay，主体停在上一帧
+/// （实机表现为点开可搜索 Select 后仍显示旧选中项、箭头朝下，看不到搜索框）。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod inner_select_click_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    fn sv_with_searchable_select() -> ScrollView {
+        let mut select = Component::new("Select".to_string());
+        select.id = 7001;
+        select.attributes.insert("searchable".to_string(), AttrValue::Bool(true));
+        for label in ["A", "B", "C"] {
+            let mut opt = Component::new("Option".to_string());
+            opt.attributes.insert("label".to_string(), AttrValue::String(label.to_string()));
+            select.children.push(opt);
+        }
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(select));
+        sv
+    }
+
+    /// 点主体：展开 + 冒泡注册下拉 Overlay + 标脏子组件（主体需重画为搜索框）。
+    #[test]
+    fn click_marks_inner_select_dirty_for_body_repaint() {
+        let mut sv = sv_with_searchable_select();
+        let inner = sv.find_widget_by_id(7001).expect("内容模板里的 Select 应已建件");
+        let (cx, cy) = inner.lock().unwrap().get_position();
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(300, 200);
+        let dnd = std::collections::HashSet::new();
+        let handled = sv.handle_content_click(cx + 8.0, cy + 8.0, &dnd, &mut render);
+
+        assert!(handled.is_some(), "命中内部 Select 应被容器接管");
+        assert!(
+            inner.lock().unwrap().as_any().downcast_ref::<crate::component::widget::select::Select>().unwrap().is_expanded,
+            "点击主体应展开下拉"
+        );
+        assert!(
+            sv.dirty_children.borrow().iter().any(|c| std::sync::Arc::ptr_eq(c, &inner)),
+            "展开后必须把内部 Select 标脏，否则增量帧只画 Overlay、主体不重绘"
+        );
+        assert!(
+            matches!(sv.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Register(_)]),
+            "展开需冒泡注册下拉 Overlay"
+        );
     }
 }

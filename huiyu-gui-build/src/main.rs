@@ -8,7 +8,11 @@
 //! index.html 也以 `include_str!` 内嵌（assets/web-template/），每次构建生成到 `target/web/<crate>/`
 //! （与 wasm-pack 产物同处 target，不落地源码 crate 目录）；HLS/FLV 播放器库与适配层同样内嵌
 //! （`assets/web-template/vendor/` → 产物 `assets/js/vendor/`，仅 Web 使用、不进 Cargo 依赖树）。
-//! 因此 `cargo install` 到别处也能独立运行（不再依赖仓内 scripts/ 文件、也不依赖本机安装的 gradle）；仓根按运行期解析。
+//! 因此 `cargo install` 到别处也能独立运行（不再依赖仓内 scripts/ 文件、也不依赖本机安装的 gradle）；项目根按运行期解析。
+//!
+//! **workspace 与独立 crate（非 workspace）两种工程布局都支持**：项目根可以是 workspace 根、
+//! 一个自成工作区的独立 crate 目录（清单就在根上），或只装着 crate 子目录的容器目录；
+//! 源码目录统一由 [`crate_dir`] 判定（`<根>/<crate>/` 或根本身），产物一律落 `<根>/target/`。
 //!
 //! 除产物外，工具还**托管三类「生成物」**，缺失即补齐（已存在视为定制，不覆盖）：
 //! crate 根的 `build.rs` + `app.manifest`（Windows exe 的 PerMonitorV2 DPI 声明，见
@@ -21,18 +25,31 @@
 //!
 //! 用法（经仓根 `.cargo/config.toml` 别名，任意工作目录均可）：
 //! ```text
-//! cargo hygui init | windows | linux | mac | web | android | all [crate]
-//! cargo hygui android --fast         # release-fast 提速档（thin LTO）
-//! cargo hygui android --aab          # AAB（Play 上架格式）
+//! cargo hygui <动作> [平台] [crate]        # 动作: build（缺省）| run | debug
+//! cargo hygui android                        # 旧写法仍有效：等价 `build android`
+//! cargo hygui run                            # 本机桌面档：cargo run（缺省平台 = desktop）
+//! cargo hygui run android                    # 打包 APK → adb install → 启动；无设备时报错并给指引
+//! cargo hygui debug android                  # debug APK + 启动 + adb logcat（按进程过滤）
+//! cargo hygui run web                        # 构建产物 + 内置静态服务器（默认 127.0.0.1:8080）
+//! cargo hygui android --fast                 # release-fast 提速档（thin LTO）
+//! cargo hygui android --aab                  # AAB（Play 上架格式）
 //! cargo hygui android --orientation landscape   # 壳 Activity 锁横屏（清单占位符注入）
 //! cargo hygui android --permissions camera,microphone   # 壳工程清单只声明这些权限
-//! cargo hygui web --debug            # 调试产物（默认 release）
+//! cargo hygui web --debug                    # 调试产物（默认 release）
+//! cargo hygui build --cargo "-j 4 --offline" # 透传任意 cargo 构建参数（也支持 `-- ...` 写法）
 //! ```
+//!
+//! `run` / `debug` 是单平台动作（不进多平台 steps 表）：缺省档位与 `build` 一致（release），
+//! 加 `--debug` 切调试档；`debug` 动作则固定 debug 档，并在启动后持续输出日志
+//! （桌面注入 `RUST_BACKTRACE=1` + 默认 `RUST_LOG=debug`，Android 拉 `adb logcat`）。
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+
+/// Web `run`/`debug` 内置的静态服务器（零依赖，解释与取舍见模块头）。
+mod serve;
 
 /// 内嵌的 Android 打包脚本：运行时写入临时文件后交给 powershell 执行，
 /// 使 `cargo install` 到别处的二进制不依赖仓内 `scripts/` 文件。保持纯 ASCII。
@@ -120,7 +137,7 @@ const WEB_VENDOR_FILES: &[(&str, &[u8])] = &[
 /// 随产物分发，否则宿主页预取不到字体，wasm 内 shaping 会直接 panic。
 const WEB_ASSET_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "woff", "woff2"];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Platform {
     Windows,
     Linux,
@@ -133,7 +150,32 @@ enum Platform {
     Init,
 }
 
+/// 顶层动作：`build`（打包，缺省）/ `run`（打包并直接运行）/ `debug`（debug 档构建 + 运行 + 拉日志）。
+///
+/// 语法为 `cargo hygui <动作> [平台] [crate]`；**旧写法 `<平台> [crate]` 仍有效**（视为 `build <平台>`），
+/// 故既有文档、`.cargo/config.toml` 别名与 CI 脚本无需改写。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Action {
+    Build,
+    Run,
+    Debug,
+}
+
+impl Action {
+    fn label(self) -> &'static str {
+        match self {
+            Action::Build => "build",
+            Action::Run => "run",
+            Action::Debug => "debug",
+        }
+    }
+}
+
+/// Web 内置静态服务器的缺省端口（`--port` 可改）。8080 与 Web 端既有文档/示例一致。
+const DEFAULT_WEB_PORT: u16 = 8080;
+
 struct Opts {
+    action: Action,
     platform: Platform,
     debug: bool,
     /// release 提速档（thin LTO，profile=release-fast）：日常联调用，正式发版不带此参数。
@@ -150,7 +192,27 @@ struct Opts {
     /// 打包前重写清单中 `hygui:permissions` 标记之间的 `<uses-permission>` 块；
     /// `None` = 不动壳工程清单（沿用其既有声明，模板默认三组全开）。
     permissions: Option<Vec<String>>,
-    /// 被打包 crate 名（Cargo package 名）。由位置参数传入；缺省取 workspace 根目录名（见 resolve_pkg）。
+    /// 编译期 feature（`--features a,b`，可重复书写；逗号或空白分隔、去重保序）。
+    /// 三端同时生效：桌面走 `cargo build --features`、web 作为 wasm-pack 的 `[EXTRA_OPTIONS]`
+    /// 转给 cargo、android 经 `build_android.ps1 -Features` 拼进 cargo 命令行。
+    features: Vec<String>,
+    /// `--no-default-features`：关掉 crate 的默认 feature，只留 `--features` 显式列出的。
+    /// 与 cargo / wasm-pack 同名旗标，三端一致。
+    no_default_features: bool,
+    /// 透传给底层 cargo 的构建参数（`--cargo "…"`、`--` 之后，以及直接书写的常见 cargo 旗标
+    /// 如 `-j/--jobs`、`--offline`、`--timings`）。桌面/android 直接拼进 `cargo build|run`；
+    /// web 作为 wasm-pack 的 EXTRA_OPTIONS 转给 cargo build。由工具自身决定的参数
+    /// （--target / --profile / --target-dir / --manifest-path / -p / --bin / --lib）在解析期拒绝。
+    cargo: Vec<String>,
+    /// 仅 android(run/debug)：目标设备序列号（`adb devices` 的 serial）。缺省时自动选第一台
+    /// 已就绪设备；多设备并存时建议显式指定。
+    device: Option<String>,
+    /// 仅 web(run/debug)：内置静态服务器端口。
+    port: u16,
+    /// 仅 web(run/debug)：不自动打开浏览器（CI 或无桌面环境时用）。
+    no_open: bool,
+    /// 被打包 crate 名（Cargo package 名）。由位置参数传入；缺省取项目根清单的 `[package] name`，
+    /// 虚拟 workspace 根（无 `[package]`）则取目录名（见 [`resolve_pkg`]）。
     pkg: String,
 }
 
@@ -182,6 +244,57 @@ const PERMISSION_GROUPS: &[&str] = &["network", "camera", "microphone"];
 const PERMISSION_BLOCK_BEGIN: &str = "<!-- hygui:permissions:begin";
 const PERMISSION_BLOCK_END: &str = "<!-- hygui:permissions:end -->";
 
+/// 由**工具自身**决定的 cargo 参数 → 拒绝时给出的替代写法。
+///
+/// 这些旗标一旦透传就会与平台/档位/产物定位打架（例如 `--target` 会覆盖平台选定的三元组，
+/// android 的 `.so` 与 gradle 立即错位），故宁可在解析期报错也不要让 cargo 在后面抛晦涩信息。
+const CARGO_MANAGED: &[(&str, &str)] = &[
+    (
+        "--target",
+        "目标三元组由平台位置参数决定（desktop / web / android 各自固定）",
+    ),
+    ("--profile", "档位由 --debug / --fast / --release 决定"),
+    (
+        "--manifest-path",
+        "项目根由工具按位置参数与当前目录上溯推导，在目标工程目录内运行即可",
+    ),
+    (
+        "--target-dir",
+        "产物目录固定为 <项目根>/target（工具按此定位 .so / exe / APK）",
+    ),
+    (
+        "--package",
+        "crate 由位置参数给出：cargo hygui <动作> [平台] <crate>",
+    ),
+    ("-p", "crate 由位置参数给出：cargo hygui <动作> [平台] <crate>"),
+    ("--bin", "二进制名固定等于 crate 名"),
+    (
+        "--lib",
+        "构建目标由平台决定（android 走 --lib，桌面走 --bin）",
+    ),
+];
+
+/// 需要取值、且原样透传给 cargo 的旗标（取值是紧随其后的独立参数）。
+const CARGO_VALUE_FLAGS: &[&str] = &["--config", "--color", "--message-format", "-Z"];
+
+/// 无取值、可原样透传的 cargo 构建旗标（等号写法 `--jobs=4` 由长旗标兜底分支覆盖）。
+const CARGO_INERT_FLAGS: &[&str] = &[
+    "-v",
+    "-vv",
+    "--verbose",
+    "-q",
+    "--quiet",
+    "--offline",
+    "--locked",
+    "--frozen",
+    "--all-features",
+    "--keep-going",
+    "--ignore-rust-version",
+    "--future-incompat-report",
+    "--timings",
+    "--unit-graph",
+];
+
 /// 平台打包步骤函数指针（steps 表统一持有不同的 build_* 函数）。
 type StepFn = fn(&Path, &Opts) -> Result<(), String>;
 
@@ -194,11 +307,35 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // 先用（可能为空的位置）crate 名作线索定位仓根，再据仓根补全默认 crate 名。
+    // 先用（可能为空的位置）crate 名作线索定位项目根，再据根补全默认 crate 名。
     let root = repo_root(&opts.pkg);
-    println!("Workspace 根: {}", root.display());
     let opts = resolve_pkg(opts, &root);
-    println!("被打包 crate: {}", opts.pkg);
+    // 项目根收敛到 cargo 的实际构建根（workspace 根 / 独立 crate 目录 / 容器目录下沉）。
+    let root = normalize_root(root, &opts.pkg);
+    println!("项目根: {}", root.display());
+    println!(
+        "被打包 crate: {}（源码目录: {}）",
+        opts.pkg,
+        crate_dir(&root, &opts.pkg).display()
+    );
+    // 编译特性显式回显：三端同用一组 feature，日志里留证便于排查「以为开了其实没开」。
+    if !opts.features.is_empty() || opts.no_default_features {
+        let list = if opts.features.is_empty() {
+            "（无显式 feature）".to_string()
+        } else {
+            opts.features.join(",")
+        };
+        let ndf = if opts.no_default_features {
+            "，默认 feature 已关"
+        } else {
+            ""
+        };
+        println!("编译特性: {list}{ndf}");
+    }
+    // 透传参数也要回显：日志里留证，避免「以为传了其实没生效」。
+    if !opts.cargo.is_empty() {
+        println!("cargo 透传: {}", opts.cargo.join(" "));
+    }
     // 编译期输入（build.rs / app.manifest）由工具托管：缺失即补齐，已有副本视为定制不覆盖。
     if let Err(msg) = ensure_compile_inputs(&root, &opts.pkg) {
         eprintln!("错误: {msg}");
@@ -212,6 +349,28 @@ fn main() {
         }
         println!("\n全部完成 ✔");
         return;
+    }
+
+    // run / debug：单平台动作——打包后直接跑（桌面 cargo run / web 内置服务器 / android adb）。
+    // 不进下面的 steps 表：那套是多平台打包编排，而 run 的语义是「跑起来」而非「出产物」。
+    if opts.action != Action::Build {
+        println!(
+            "\n======== {} {}（{} 档）========",
+            opts.action.label(),
+            platform_label(opts.platform),
+            prof(&opts)
+        );
+        return match run_platform(&root, &opts) {
+            Ok(()) => println!("\n全部完成 ✔"),
+            Err(msg) => {
+                eprintln!(
+                    "  ✗ [{} {}] {msg}",
+                    opts.action.label(),
+                    platform_label(opts.platform)
+                );
+                std::process::exit(1);
+            }
+        };
     }
 
     let steps: Vec<(&str, StepFn)> = match opts.platform {
@@ -355,7 +514,7 @@ r#"<?xml version="1.0" encoding="UTF-8"?>
 /// 读取被打包 crate `Cargo.toml` 里 `[package.metadata.hygui]` 下的字符串键（零依赖行扫描，
 /// 与 [`android_package`] 同款判据：只认 `key = "value"`，避免误匹同名前缀键）。
 fn cargo_hygui_meta(root: &Path, pkg: &str, key: &str) -> Option<String> {
-    let text = fs::read_to_string(root.join(pkg).join("Cargo.toml")).ok()?;
+    let text = fs::read_to_string(crate_dir(root, pkg).join("Cargo.toml")).ok()?;
     for line in text.lines() {
         let l = line.trim();
         let Some(rest) = l.strip_prefix(key) else { continue };
@@ -377,8 +536,8 @@ fn mac_bundle_meta(root: &Path, pkg: &str) -> (String, String) {
     (app_name, bundle_id)
 }
 
-/// 桌面三档：`cargo build -p <crate> --bin <crate>`（crate 名来自 Opts.pkg），按 `--fast`/默认切档；
-/// 但 GUI 依赖本机系统库（X11/Cocoa/Win32），不做跨系统交叉——按主机 OS 拦截并提示。
+/// 桌面三档：`cargo build -p <pkg> --bin <pkg>`（crate 名来自 Opts.pkg，cwd 取 crate 源码目录），
+/// 按 `--fast`/默认切档；但 GUI 依赖本机系统库（X11/Cocoa/Win32），不做跨系统交叉——按主机 OS 拦截并提示。
 fn build_desktop(root: &Path, o: &Opts, want_os: &str, label: &str) -> Result<(), String> {
     if env::consts::OS != want_os {
         return Err(format!(
@@ -388,8 +547,13 @@ fn build_desktop(root: &Path, o: &Opts, want_os: &str, label: &str) -> Result<()
     }
     let pkg = o.pkg.as_str();
     let mut cmd = Command::new("cargo");
-    cmd.current_dir(root).args(["build", "-p", pkg, "--bin", pkg]);
+    // cwd 取 crate 源码目录而非项目根：非 workspace 下二分相同；容器目录（根只是装着 crate 的那层）
+    // 也能直接构建；workspace 成员仍会自然上溯到同一工作区，产物照旧落 `<工作区根>/target`。
+    cmd.current_dir(crate_dir(root, pkg))
+        .args(["build", "-p", pkg, "--bin", pkg]);
     apply_profile(&mut cmd, o);
+    apply_features(&mut cmd, o);
+    apply_cargo_args(&mut cmd, o);
     run(&mut cmd, &format!("cargo build（{label} 桌面）"))
 }
 
@@ -406,6 +570,8 @@ fn build_web(root: &Path, o: &Opts) -> Result<(), String> {
         return Err("未找到 wasm-pack，请先执行: cargo install wasm-pack --locked".into());
     }
     let pkg = o.pkg.as_str();
+    // wasm-pack 认的是「crate 目录」而非包名：workspace 下为 `<根>/<crate>/`，非 workspace 下就是根本身。
+    let crate_path = crate_dir(root, pkg);
     // 产物统一落 target/web/<crate>/（index.html + assets/js），不污染源码 crate 目录。
     let web_root = root.join("target").join("web").join(pkg);
     let out_dir = web_root.join("assets").join("js");
@@ -415,12 +581,20 @@ fn build_web(root: &Path, o: &Opts) -> Result<(), String> {
     println!("   外置资源: {staged} 项随产物分发（assets/hygui-assets.json）");
     let mut cmd = Command::new("wasm-pack");
     cmd.current_dir(root)
-        .args(["build", pkg, "--target", "web", "--out-dir"])
+        .arg("build")
+        .arg(&crate_path)
+        .args(["--target", "web", "--out-dir"])
         .arg(&out_dir);
     // wasm-pack 无自定义 profile 概念：--debug→--dev，其余走其 release（--fast 对 web 无效）。
     if o.debug {
         cmd.arg("--dev");
     }
+    // wasm-pack 0.13 没有 --features 旗标：它把位置参数 `[EXTRA_OPTIONS]` 原样转给 `cargo build`，
+    // 故 feature 选择按 `--features a,b` / `--no-default-features` 追加在末尾（实测两种写法都不报解析错，
+    // 但显式放在最后才不会与 wasm-pack 自身选项混淆）。
+    apply_features(&mut cmd, o);
+    // 透传的 cargo 参数同走 EXTRA_OPTIONS（与 feature 同理，放在最后）。
+    apply_cargo_args(&mut cmd, o);
     run(&mut cmd, "wasm-pack build（web/wasm → target/web/<crate>/assets/js）")?;
     // 播放器库/适配层紧跟 wasm-pack 写出：保证 debug/release 产物都自带，且不被其输出目录处理影响。
     write_web_vendor(&web_root)?;
@@ -477,7 +651,7 @@ fn precompress_web(web_root: &Path) {
 /// 由 [`notice_legacy_android_dir`] 打一行提示。判据只看存在性，故同一进程内多次调用结果一致
 /// （脚手架/注入 wrapper 与下游函数拿到的是同一个目录）。
 fn android_shell_dir(root: &Path, pkg: &str) -> PathBuf {
-    let legacy = root.join(pkg).join("android");
+    let legacy = crate_dir(root, pkg).join("android");
     if legacy.exists() {
         return legacy;
     }
@@ -486,7 +660,7 @@ fn android_shell_dir(root: &Path, pkg: &str) -> PathBuf {
 
 /// 遗留壳目录存在时提示一次：本次沿用它，迁入 target 由用户自行删除旧目录决定（工具不搬动）。
 fn notice_legacy_android_dir(root: &Path, pkg: &str) {
-    if root.join(pkg).join("android").is_dir() {
+    if crate_dir(root, pkg).join("android").is_dir() {
         println!(
             "   提示: 检测到遗留壳目录 {p}/android/，本次原样沿用它；新壳默认生成到 target/android/{p}/。\n\
              \x20    如需迁入 target，自行删除 {p}/android/ 后重新打包即可（工具不会自动搬动定制壳）。",
@@ -550,6 +724,15 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
         .arg(&script_path);
     cmd.arg("-RepoRoot").arg(root);
     cmd.arg("-Crate").arg(&o.pkg);
+    // crate 源码目录：非 workspace（独立 crate）下它就是根，脚本据此修正遗留壳目录与新鲜度检查。
+    cmd.arg("-CrateDir").arg(crate_dir(root, &o.pkg));
+    // 编译特性：脚本把它们拼进 `cargo build` 命令行（逗号列表走 -Features，与 CLI 的 --features a,b 同形）。
+    if o.no_default_features {
+        cmd.arg("-NoDefaultFeatures");
+    }
+    if !o.features.is_empty() {
+        cmd.arg("-Features").arg(o.features.join(","));
+    }
     if o.fast && !o.debug {
         cmd.arg("-Fast");
     }
@@ -558,6 +741,11 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
     }
     if o.aab {
         cmd.arg("-Aab");
+    }
+    if !o.cargo.is_empty() {
+        // 单字符串 + 脚本内按空白切分：PowerShell 会把以 `-` 开头的独立实参当成参数名，
+        // 逐个传会被解析失败；含空格的取值请用等号写法（`--config a=b`）。
+        cmd.arg("-ExtraCargoArgs").arg(o.cargo.join(" "));
     }
     if !o.orientation.is_empty() {
         // 方向经 gradle 属性 -> 清单占位符落地；老壳工程可能还没有占位符（模板加入前生成的）。
@@ -647,6 +835,51 @@ fn parse_permission_list(raw: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// 解析 `--features` 的取值：逗号或空白分隔，累积进 `out`（重复项按首次出现保序去重）。
+///
+/// 允许 `--features a,b` 与重复书写 `--features a --features b` 两种形式。纯空白取值报参数错误——
+/// 静默忽略会让人误以为 feature 已生效，实际却按默认档在编。与权限列表不同，feature 名不做
+/// 白名单校验（由 crate 自己定义，形如 `dep:serde` / `dep/feat` 的语法也合法）。
+fn push_features(out: &mut Vec<String>, raw: &str) -> Result<(), String> {
+    let mut seen_any = false;
+    for token in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+        let name = token.trim();
+        if name.is_empty() {
+            continue;
+        }
+        seen_any = true;
+        if !out.iter().any(|f| f == name) {
+            out.push(name.to_string());
+        }
+    }
+    if !seen_any {
+        return Err("`--features` 的取值为空；示例: --features wgpu,3d".into());
+    }
+    Ok(())
+}
+
+/// 解析 `--cargo "<args>"`：按空白切分后逐个追加（外层引号由 shell 消化）。
+/// 含空格**取值**的旗标请用等号写法（`--config net.retry=3` / `--message-format=json`）。
+fn push_cargo_args(out: &mut Vec<String>, raw: &str) -> Result<(), String> {
+    let mut seen = false;
+    for token in raw.split_whitespace() {
+        seen = true;
+        out.push(token.to_string());
+    }
+    if !seen {
+        return Err("`--cargo` 的取值为空；示例: --cargo \"-j 4 --offline\"".into());
+    }
+    Ok(())
+}
+
+/// 是否命中「由工具决定」的 cargo 旗标（同时认 `--target` 与 `--target=x` 两种写法）。
+fn managed_cargo_flag(arg: &str) -> Option<(&'static str, &'static str)> {
+    CARGO_MANAGED
+        .iter()
+        .copied()
+        .find(|(flag, _)| arg == *flag || arg.starts_with(&format!("{flag}=")))
+}
+
 /// 某权限组在清单里的声明行（含配套 `uses-feature required=false`：缺了会让无摄像头/麦克风的
 /// 设备装不上，与模板原意一致）。
 fn permission_manifest_lines(group: &str) -> &'static [&'static str] {
@@ -733,7 +966,293 @@ fn build_ios(root: &Path, o: &Opts) -> Result<(), String> {
     if o.debug {
         cmd.arg("-Dev");
     }
+    if !o.cargo.is_empty() {
+        // iOS 流水线由仓内脚本自驱 cargo check，未开透传入口；明确提示而不是默默吞掉。
+        println!("   提示: ios 链路由 scripts/ios 内部驱动 cargo，--cargo/-- 透传参数本次未生效");
+    }
     run(&mut cmd, "build_ios_windows.ps1（iOS 类型检查 → 生成 target/ios-bundle）")
+}
+
+// ---------------------------------------------------------------- run / debug ----
+
+/// `run` / `debug` 的单平台入口：把「怎么跑」分派到对应平台。
+///
+/// 与 `build` 的差异只在最后一步：桌面换成 `cargo run`，web 起内置静态服务器，android 走
+/// `adb install` + `am start`；构建本身完全复用 `build_*`，所以产物与打包档一致、不会双轨。
+fn run_platform(root: &Path, o: &Opts) -> Result<(), String> {
+    match o.platform {
+        Platform::Windows => run_desktop(root, o, "windows", "windows"),
+        Platform::Linux => run_desktop(root, o, "linux", "linux"),
+        Platform::Mac => run_desktop(root, o, "macos", "macOS"),
+        Platform::Web => run_web(root, o),
+        Platform::Android => run_android(root, o),
+        Platform::Ios => Err(
+            "iOS 运行/调试需 Mac + Xcode：先用 `cargo hygui ios` 生成 target/ios-bundle，再按 scripts/ios/README.md 在 Mac 上出包运行".into(),
+        ),
+        Platform::All => Err("run/debug 需指定单个平台（不支持 all）；示例: cargo hygui run android".into()),
+        Platform::Init => Err("init 只补齐生成物，不产生可运行产物".into()),
+    }
+}
+
+/// 桌面：`cargo run`（release 缺省，`--debug` 切 dev）。
+///
+/// macOS 例外：裸二进制常被 WindowServer 拒绝合成窗口（进程活着却看不到窗），故先组 `.app`
+/// bundle 再用 `open` 启动，与 [`report_artifacts`] “以 bundle 为准”的约定一致。
+fn run_desktop(root: &Path, o: &Opts, want_os: &str, label: &str) -> Result<(), String> {
+    if env::consts::OS != want_os {
+        return Err(format!(
+            "{label} 桌面运行依赖对应平台的 GUI 系统库，需在 {label} 主机上执行；当前主机: {}",
+            env::consts::OS
+        ));
+    }
+    let pkg = o.pkg.as_str();
+    if o.platform == Platform::Mac {
+        build_mac(root, o)?;
+        let (app_name, _) = mac_bundle_meta(root, pkg);
+        let app = root.join("target").join(prof(o)).join(format!("{app_name}.app"));
+        if !app.is_dir() {
+            return Err(format!("未找到 .app bundle {}（请检查上方组包日志）", app.display()));
+        }
+        println!("==> open \"{}\"（macOS 只合成 bundle 身份的窗口）", app.display());
+        return Command::new("open")
+            .arg(&app)
+            .status()
+            .map(|_| ())
+            .map_err(|e| format!("启动 .app 失败: {e}"));
+    }
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(crate_dir(root, pkg)).args(["run", "-p", pkg, "--bin", pkg]);
+    apply_profile(&mut cmd, o);
+    apply_features(&mut cmd, o);
+    apply_cargo_args(&mut cmd, o);
+    if o.action == Action::Debug {
+        // 调试态：崩溃带回溯、日志默认开到 debug；用户显式设了 RUST_LOG/RUST_BACKTRACE 则以他为准。
+        let log_set = env::var_os("RUST_LOG").is_some();
+        cmd.env("RUST_BACKTRACE", "1");
+        if !log_set {
+            cmd.env("RUST_LOG", "debug");
+        }
+        println!(
+            "   调试态: RUST_BACKTRACE=1，RUST_LOG={}（日志直通本终端；退出窗口即结束）",
+            if log_set {
+                env::var("RUST_LOG").unwrap_or_default()
+            } else {
+                "debug".to_string()
+            }
+        );
+    } else {
+        println!("   运行档: {}（退出窗口即结束；Ctrl+C 可中断）", prof(o));
+    }
+    run(&mut cmd, &format!("cargo run（{label} 桌面）"))
+}
+
+/// Web：构建产物后用内置静态服务器拉起（`--port` 缺省 8080，`--no-open` 不开浏览器）。
+///
+/// 不用 `file://` 直接开 index.html：`fetch` 与 `WebAssembly.instantiateStreaming` 在 file 协议下
+/// 会被 CORS 拦死；外部工具（python/npx）又依赖宿主环境且常把 `.wasm` MIME 给错。
+fn run_web(root: &Path, o: &Opts) -> Result<(), String> {
+    build_web(root, o)?;
+    let web_root = root.join("target").join("web").join(&o.pkg);
+    let index = web_root.join("index.html");
+    if !index.is_file() {
+        return Err(format!("web 产物缺宿主页 {}（请检查上方构建日志）", index.display()));
+    }
+    serve::serve(&web_root, o.port, !o.no_open)
+}
+
+/// Android：产出 APK → `adb install -r` → `am start`；`debug` 动作额外持续拉 logcat。
+///
+/// 设备选择：`--device <serial>` 指定；否则取 `adb devices` 里第一台 `device` 态设备，
+/// 多台时打印提示（避免默默装错机器）。未授权/无设备都有针对性指引，不把 adb 原始输出直接砸给用户。
+fn run_android(root: &Path, o: &Opts) -> Result<(), String> {
+    if o.aab {
+        return Err("run/debug 不支持 --aab（AAB 不能直接安装到设备）".into());
+    }
+    // 复用打包链路：debug 动作出 debug APK（SDK 自动签名），默认出 release APK（工具托管签名身份）。
+    build_android(root, o)?;
+    let apk = resolve_run_apk(root, &o.pkg, o.debug)?;
+    let adb = adb_tool()?;
+    let serial = pick_device(&adb, o.device.as_deref())?;
+    let app_id = android_package(root, &o.pkg);
+    println!("   目标设备: {serial}（{}）", adb.display());
+    println!("   安装: {} [{}]", apk.display(), fs::metadata(&apk).map(|m| human_size(m.len())).unwrap_or_default());
+
+    let out = Command::new(&adb)
+        .args(["-s", &serial, "install", "-r"])
+        .arg(&apk)
+        .output()
+        .map_err(|e| format!("调用 adb 失败（{}）: {e}", adb.display()))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    if !text.contains("Success") {
+        return Err(format!(
+            "安装到 {serial} 失败：\n{}{}",
+            text.trim(),
+            install_failure_hint(&text, &app_id)
+        ));
+    }
+    println!("   已安装（{app_id}）");
+
+    // 启动后端 Activity：FQN 固定（壳模板与 platform-android 的 JNI 符号名同源），不随包名变化。
+    let activity = "com.huiyu.gui.example.HuiyuActivity";
+    let _ = Command::new(&adb)
+        .args(["-s", &serial, "shell", "am", "force-stop", &app_id])
+        .status();
+    let mut start = Command::new(&adb);
+    start
+        .args(["-s", &serial, "shell", "am", "start", "-W", "-n"])
+        .arg(format!("{app_id}/{activity}"));
+    run(&mut start, &format!("adb am start（{app_id}/{activity}）"))?;
+
+    if o.action != Action::Debug {
+        println!("   已在 {serial} 启动；停止: adb -s {serial} shell am force-stop {app_id}");
+        return Ok(());
+    }
+    // debug：清旧日志 → 按进程过滤持续输出（拿不到 pid 时回落到 Rust/AndroidRuntime 两个 tag）。
+    println!("   调试: 拉取 logcat（Ctrl+C 停止）");
+    let _ = Command::new(&adb).args(["-s", &serial, "logcat", "-c"]).status();
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    let pid = adb_capture(&adb, &serial, &["shell", "pidof", &app_id]).filter(|p| !p.is_empty());
+    let mut lc = Command::new(&adb);
+    lc.args(["-s", &serial, "logcat", "-v", "time"]);
+    match pid {
+        Some(p) => {
+            let p = p.split_whitespace().next().unwrap_or("");
+            if p.is_empty() {
+                lc.args(["-s", "RustStdoutStderr", "AndroidRuntime"]);
+            } else {
+                println!("   过滤进程 pid={p}");
+                lc.arg("--pid").arg(p);
+            }
+        }
+        None => {
+            lc.args(["-s", "RustStdoutStderr", "AndroidRuntime"]);
+        }
+    }
+    run(&mut lc, "adb logcat（Ctrl+C 停止）")
+}
+
+/// 定位本次 run 要安装的 APK：优先 `<outputs>/apk/<档>/app-<档>.apk`，否则在该档目录里找首个非 unsigned 的包。
+fn resolve_run_apk(root: &Path, pkg: &str, debug: bool) -> Result<PathBuf, String> {
+    let profile = if debug { "debug" } else { "release" };
+    let dir = android_shell_dir(root, pkg)
+        .join("app")
+        .join("build")
+        .join("outputs")
+        .join("apk");
+    let exact = dir.join(profile).join(format!("app-{profile}.apk"));
+    if exact.is_file() {
+        return Ok(exact);
+    }
+    let mut found: Vec<PathBuf> = collect(&dir.join(profile), &["apk"])
+        .into_iter()
+        .filter(|p| !p.to_string_lossy().contains("unsigned"))
+        .collect();
+    if let Some(p) = found.drain(..).next() {
+        return Ok(p);
+    }
+    Err(format!(
+        "未找到 {profile} APK（{}）；先跑 `cargo hygui android{}` 出包",
+        dir.join(profile).display(),
+        if debug { " --debug" } else { "" }
+    ))
+}
+
+/// adb 可执行文件：先走 `huiyu-gui-build` 库层的 SDK 候选链（与设计器同源），再回退 PATH。
+fn adb_tool() -> Result<PathBuf, String> {
+    if let Some(p) = huiyu_gui_build::resolve_adb() {
+        return Ok(p);
+    }
+    let name = if cfg!(windows) { "adb.exe" } else { "adb" };
+    let ok = Command::new(name)
+        .arg("version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        return Ok(PathBuf::from(name));
+    }
+    Err("未找到 adb：请安装 Android SDK 的 platform-tools（或用 sdkmanager 装），\n\
+         本工具会自动探测 ANDROID_HOME / ANDROID_SDK_ROOT / HUIYU_ANDROID_SDK / 各盘符 X:\\Android\\Sdk，\n\
+         也可直接把 platform-tools 目录加进 PATH"
+        .into())
+}
+
+/// 选目标设备：`--device` 优先；否则取第一台 `device` 态设备（多台时提示用 --device）。
+fn pick_device(adb: &Path, want: Option<&str>) -> Result<String, String> {
+    let out = Command::new(adb)
+        .arg("devices")
+        .output()
+        .map_err(|e| format!("调用 adb 失败（{}）: {e}", adb.display()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut ready: Vec<String> = Vec::new();
+    let mut unauthorized: Vec<String> = Vec::new();
+    for line in text.lines().skip(1) {
+        let mut it = line.split_whitespace();
+        let Some(serial) = it.next() else { continue };
+        match it.next().unwrap_or("") {
+            "device" => ready.push(serial.to_string()),
+            "unauthorized" => unauthorized.push(serial.to_string()),
+            _ => {}
+        }
+    }
+    if let Some(w) = want {
+        if ready.iter().any(|s| s == w) {
+            return Ok(w.to_string());
+        }
+        return Err(format!(
+            "设备 `{w}` 未就绪；当前已就绪: {}（用 `adb devices` 核对序列号，授权后重试）",
+            if ready.is_empty() { "无".to_string() } else { ready.join(", ") }
+        ));
+    }
+    match ready.first() {
+        Some(s) => {
+            if ready.len() > 1 {
+                println!("   检测到 {} 台设备，默认用第一台 {s}（多设备请加 --device <serial>）", ready.len());
+            }
+            Ok(s.clone())
+        }
+        None if !unauthorized.is_empty() => Err(format!(
+            "检测到设备但未授权（{}）：请在手机上点「允许 USB 调试」后重试",
+            unauthorized.join(", ")
+        )),
+        None => Err("未检测到已连接的真机或模拟器：\n\
+             真机: 开发者选项里打开「USB 调试」并用数据线连接，首次需在手机上授权\n\
+             模拟器: 先启动一个 AVD（`emulator -list-avds` 可列出）"
+            .into()),
+    }
+}
+
+/// 执行 adb 子命令并取 stdout（失败/非零退出返回 `None`，由调用方回落）。
+fn adb_capture(adb: &Path, serial: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(adb).args(["-s", serial]).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// 把 adb install 的常见失败翻译成可执行的下一步（其余原样透出）。
+fn install_failure_hint(text: &str, app_id: &str) -> String {
+    if text.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+        || text.contains("INSTALL_FAILED_VERSION_DOWNGRADE")
+        || text.contains("signatures do not match")
+    {
+        format!("\n     签名或版本与已装包不一致：先卸载再装 — adb uninstall {app_id}")
+    } else if text.contains("INSTALL_FAILED_USER_RESTRICTED") {
+        "\n     系统禁止 USB 安装：在开发者选项里关闭「USB 安装 / 权限监控」（小米/OPPO/vivo 常见）".to_string()
+    } else if text.contains("no devices") || text.contains("device offline") {
+        "\n     设备掉线：重插数据线或重启 adb（adb kill-server && adb start-server）".to_string()
+    } else if text.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE") {
+        "\n     设备存储不足：清理空间后重试".to_string()
+    } else {
+        String::new()
+    }
 }
 
 // ---------------------------------------------------------------- 基础设施 ----
@@ -747,6 +1266,27 @@ fn apply_profile(cmd: &mut Command, o: &Opts) {
     } else {
         cmd.arg("--release");
     }
+}
+
+/// 把 feature 选择附加到 cargo / wasm-pack 命令行。
+///
+/// 两者旗标同名（`--features` / `--no-default-features`）：wasm-pack 把它当 `[EXTRA_OPTIONS]` 转给
+/// `cargo build`，所以 web 端不需要额外适配；android 端由 `build_android.ps1` 按同名参数拼接。
+fn apply_features(cmd: &mut Command, o: &Opts) {
+    if o.no_default_features {
+        cmd.arg("--no-default-features");
+    }
+    if !o.features.is_empty() {
+        cmd.arg("--features").arg(o.features.join(","));
+    }
+}
+
+/// 把 `--cargo` / `--` 的透传参数附加在工具自身参数之后。
+///
+/// 桌面直接把它们交给 `cargo build|run`；web 交给 wasm-pack 的 EXTRA_OPTIONS（其原样转给
+/// `cargo build`）。由工具决定的旗标已在解析期拒绝，故这里无需再过滤。
+fn apply_cargo_args(cmd: &mut Command, o: &Opts) {
+    cmd.args(&o.cargo);
 }
 
 /// 执行外部命令（输出直通终端），失败返回带退出码的错误。
@@ -782,15 +1322,132 @@ fn prof(o: &Opts) -> &'static str {
     }
 }
 
-/// 未用位置参数指定 crate 名时，取 workspace 根目录名作为被打包 crate（普通项目约定：目录名即 crate 名）。
+/// 未用位置参数指定 crate 名时的自动推导，以及「位置参数与清单包名」的对齐：
+/// - 缺省：项目根清单的 `[package] name`（**独立 crate** 自成一根，读清单最准）；虚拟 workspace 根
+///   没有 `[package]` → 退回根目录名（普通约定：目录名即成员名）；
+/// - 显式传入的名字若与清单包名只差 `-`/`_`（如目录名 `my-app`、包名 `my_app`），按清单修正：
+///   `cargo build -p` 不认形变名，不修正会报「包不存在」。
 fn resolve_pkg(mut o: Opts, root: &Path) -> Opts {
     if o.pkg.is_empty() {
-        o.pkg = root
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        // 独立 crate：根清单的 `[package] name` 才是真包名（目录名常与它不同形）；
+        // 虚拟 workspace 根没有 `[package]`，退回目录名（成员约定）。
+        o.pkg = if is_standalone_crate(root) {
+            cargo_package_name(&root.join("Cargo.toml"))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            root.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+    }
+    if let Some(name) = cargo_package_name(&crate_dir(root, &o.pkg).join("Cargo.toml")) {
+        if name != o.pkg && same_crate_name(&name, &o.pkg) {
+            o.pkg = name;
+        }
     }
     o
+}
+
+/// 把项目根收敛到 cargo 的实际构建根：
+/// - 自身有 `Cargo.toml`（workspace 根 / **独立 crate**）→ 就是它，`target/` 也在它下面；
+/// - 自身只是容器目录（如 `~/code/` 下只放着 `my_app/`）→ 下沉到 crate 目录，否则 `target/` 与
+///   `cargo build -p` 的工作区都会错位。
+fn normalize_root(root: PathBuf, pkg: &str) -> PathBuf {
+    if root.join("Cargo.toml").is_file() {
+        return root;
+    }
+    let nested = root.join(pkg);
+    if nested.join("Cargo.toml").is_file() {
+        return nested;
+    }
+    root
+}
+
+/// 被打包 crate 的源码目录（托管生成物、资源、清单元数据都落在这里）：
+/// workspace 布局为 `<root>/<pkg>/`，**非 workspace**（独立 crate）为 `<root>/` 本身。
+/// 判据是清单实际位置 + 包名匹配，两者并存时不会误判。
+fn crate_dir(root: &Path, pkg: &str) -> PathBuf {
+    let nested = root.join(pkg);
+    if nested.join("Cargo.toml").is_file() {
+        return nested;
+    }
+    if is_standalone_crate(root) && package_name_matches(root, pkg) {
+        return root.to_path_buf();
+    }
+    // 两者都不匹配：保留 `<root>/<pkg>`，让下游报错信息指向用户预期位置。
+    nested
+}
+
+/// `dir` 的清单包名是否等于（或 `-`/`_` 形变等于）`pkg`。
+fn package_name_matches(dir: &Path, pkg: &str) -> bool {
+    cargo_package_name(&dir.join("Cargo.toml")).is_some_and(|n| same_crate_name(&n, pkg))
+}
+
+/// `dir` 是否是**独立 crate**（清单就在该目录、且不属于上层 workspace）——
+/// 判据与 cargo 一致：清单里有 `[package]`，且要么自身声明了 `[workspace]`（cargo 的 opt-out），
+/// 要么上层根本没有清单。workspace 成员不满足（上层有清单但未声明 opt-out），
+/// 因此不会把成员目录误当成「根即 crate」，避免往成员目录写托管生成物。
+fn is_standalone_crate(dir: &Path) -> bool {
+    let manifest = dir.join("Cargo.toml");
+    if cargo_package_name(&manifest).is_none() {
+        return false;
+    }
+    if declares_workspace(&manifest) {
+        return true;
+    }
+    !has_enclosing_manifest(dir)
+}
+
+/// 清单是否声明了 `[workspace]` 段（自成工作区 / 脱离上层工作区）。
+fn declares_workspace(manifest: &Path) -> bool {
+    fs::read_to_string(manifest)
+        .map(|t| t.lines().any(|l| l.trim().replace(' ', "") == "[workspace]"))
+        .unwrap_or(false)
+}
+
+fn has_enclosing_manifest(dir: &Path) -> bool {
+    let mut p = dir.parent();
+    while let Some(d) = p {
+        if d.join("Cargo.toml").is_file() {
+            return true;
+        }
+        p = d.parent();
+    }
+    false
+}
+
+/// 读取清单 `[package] name`（虚拟 workspace 根没有该段 → `None`）；零依赖行扫描，
+/// 只认 `[package]` 段内的顶层 `name`，不会误取 `[package.metadata]` 或依赖名。
+fn cargo_package_name(manifest: &Path) -> Option<String> {
+    let text = fs::read_to_string(manifest).ok()?;
+    let mut in_package = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            in_package = l.replace(' ', "") == "[package]";
+            continue;
+        }
+        if !in_package {
+            continue;
+        }
+        let Some(rest) = l.strip_prefix("name") else { continue };
+        if !(rest.starts_with(' ') || rest.starts_with('=')) {
+            continue;
+        }
+        // TOML 字符串两种写法：`name = "x"` / `name = 'x'`
+        let quoted = rest.split('"').nth(1).or_else(|| rest.split('\'').nth(1));
+        if let Some(v) = quoted.filter(|s| !s.is_empty()) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// crate 名等价判定：目录名与包名常不同形（`my-app` vs `my_app`），cargo 包名也不区分 `-`/`_`。
+fn same_crate_name(a: &str, b: &str) -> bool {
+    a == b || a.replace('-', "_") == b.replace('-', "_")
 }
 
 /// 打包成功后打印该平台产物清单（相对仓根路径 + 体积）。
@@ -963,11 +1620,14 @@ fn write_local_properties(android_dir: &Path) {
 /// 补齐 crate 的编译期输入 `build.rs` 与 `app.manifest`（Windows 产物的 PerMonitorV2 DPI 声明）。
 /// 只补缺失、绝不覆盖已有副本（用户定制）；build.rs 在非 windows/msvc 目标自行短路，故各平台
 /// 统一调用无副作用（web/android 交叉编译也会跑该脚本，仅不追加链接参数）。
+///
+/// crate 目录由 [`crate_dir`] 判定：workspace 成员在 `<根>/<crate>/`，**非 workspace 独立 crate**
+/// 就是项目根本身（清单直接在根上），两种布局的生成物均落在源码目录旁。
 fn ensure_compile_inputs(root: &Path, pkg: &str) -> Result<(), String> {
-    let dir = root.join(pkg);
+    let dir = crate_dir(root, pkg);
     if !dir.join("Cargo.toml").is_file() {
         return Err(format!(
-            "未找到 crate 清单 {}；请确认位置参数 crate 名，或用 HYGUI_ROOT 指定 workspace 根",
+            "未找到 crate 清单 {}；请确认位置参数 crate 名，或用 HYGUI_ROOT 指定项目根（workspace 根或独立 crate 目录）",
             dir.join("Cargo.toml").display()
         ));
     }
@@ -994,7 +1654,7 @@ fn ensure_compile_inputs(root: &Path, pkg: &str) -> Result<(), String> {
 fn init_project(root: &Path, pkg: &str) -> Result<(), String> {
     notice_legacy_android_dir(root, pkg);
     let android_dir = android_shell_dir(root, pkg);
-    let on_legacy = android_dir == root.join(pkg).join("android");
+    let on_legacy = android_dir == crate_dir(root, pkg).join("android");
     if android_dir.exists() {
         println!("   已存在 {}，原样保留（不覆盖定制壳）", android_dir.display());
         write_local_properties(&android_dir);
@@ -1026,7 +1686,7 @@ fn init_project(root: &Path, pkg: &str) -> Result<(), String> {
 /// `com.huiyu.gui.example.HuiyuActivity`（platform-android 硬编码其 JNI 符号），与该包名无关。
 fn android_package(root: &Path, pkg: &str) -> String {
     let fallback = format!("com.huiyu.{}", pkg.replace('-', "_"));
-    let Ok(text) = fs::read_to_string(root.join(pkg).join("Cargo.toml")) else {
+    let Ok(text) = fs::read_to_string(crate_dir(root, pkg).join("Cargo.toml")) else {
         return fallback;
     };
     for line in text.lines() {
@@ -1116,7 +1776,7 @@ fn strip_source_map(bytes: &[u8]) -> &[u8] {
 /// 没有字体时仍写空清单——宿主页要的是「清单必然存在」这一不变式（缺失即部署不完整，硬报错）。
 fn stage_web_fonts(root: &Path, pkg: &str, web_root: &Path) -> Result<usize, String> {
     // 资源随 crate 归档：<crate>/assets（与 build.rs 内嵌、#[view] 宏同一目录约定）。
-    let assets_root = root.join(pkg).join("assets");
+    let assets_root = crate_dir(root, pkg).join("assets");
     let mut keys: Vec<String> = Vec::new();
     if assets_root.is_dir() {
         for path in collect(&assets_root, WEB_ASSET_EXTS) {
@@ -1378,13 +2038,17 @@ keyPassword={pass}
     Ok(true)
 }
 
-/// 仓根（被打包 workspace 的目录）：采用**运行期**解析，使 `cargo install` 装到别处的二进制也能工作。
+/// 项目根：采用**运行期**解析，使 `cargo install` 装到别处的二进制也能工作。
 /// 优先级：1. `HYGUI_ROOT` 环境变量；2. 从当前目录上溯按 crate 定位；3. 编译期清单目录父级兜底。
+///
+/// 结果可能是 workspace 根、**独立 crate**（非 workspace）目录，或仅含 `<crate>/` 的容器目录——
+/// 三者都由 [`normalize_root`] 收敛、由 [`crate_dir`] 区分源码位置，故非 workspace 工程同样可用。
 fn repo_root(crate_hint: &str) -> PathBuf {
     if let Some(v) = env::var_os("HYGUI_ROOT") {
         let p = PathBuf::from(v);
         if p.is_dir() {
-            return p;
+            // 规范化成绝对路径：下游把根当基准拼产物路径、并作为子进程 cwd，相对路径会双重相对。
+            return p.canonicalize().unwrap_or(p);
         }
         eprintln!("警告: HYGUI_ROOT 指向的目录不存在，忽略并继续自动定位: {}", p.display());
     }
@@ -1393,42 +2057,106 @@ fn repo_root(crate_hint: &str) -> PathBuf {
     } else {
         Some(crate_hint)
     };
-    if let Some(root) = find_workspace_root(hint) {
+    if let Some(root) = find_project_root(hint) {
         return root;
     }
     // 兜底：编译期路径（仅当在仓内以 `cargo hygui` / `cargo run -p` 调用时可用）。
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("未能定位 workspace 根；请在 workspace 目录内运行，或设置 HYGUI_ROOT 环境变量")
+        .expect("未能定位项目根；请在项目目录内运行，或设置 HYGUI_ROOT 环境变量")
         .to_path_buf()
 }
 
-/// 从当前工作目录逐级上溯定位仓根：
-/// - 有 crate 线索时，命中首个「自身含 `Cargo.toml` 且 `<dir>/<crate>/Cargo.toml` 存在」的目录（真正持有该 crate 的 workspace 根）；
-/// - 无线索时，命中首个含 `Cargo.toml` 的祖先即可（普通工程：目录名即 crate 名）。
+/// 从当前工作目录逐级上溯定位项目根，三种布局都支持：
+/// - **workspace**：命中「`<dir>/<crate>/Cargo.toml` 存在」的目录（在成员子目录里跑也照样上溯到工作面）；
+/// - **独立 crate**（非 workspace）：命中「自身是独立 crate 且包名等于 crate」的目录——清单就在根上；
+/// - **容器目录**（如 `~/code/` 下只放着 `my_app/`）：按上一条的 `<dir>/<crate>/Cargo.toml` 命中。
 ///
-/// 若带线索却未匹配到成员，退回首个含 `Cargo.toml` 的祖先（让 cargo 自行报 crate 不存在）。
-fn find_workspace_root(crate_hint: Option<&str>) -> Option<PathBuf> {
-    let mut first: Option<PathBuf> = None;
-    let mut dir = env::current_dir().ok();
-    while let Some(d) = dir.as_deref() {
-        if d.join("Cargo.toml").is_file() {
-            if first.is_none() {
-                first = Some(d.to_path_buf());
+/// 无线索（或线索未命中）时取**最近的**声明了 `[workspace]` 的祖先（成员上溯到工作区根；
+/// 自己写了 `[workspace]` 的独立 crate 停在自身），没有 workspace 则取最近的含清单祖先，仍无则 `None`
+/// （由编译期路径兜底）。
+fn find_project_root(crate_hint: Option<&str>) -> Option<PathBuf> {
+    let cwd = env::current_dir().ok()?;
+    if let Some(c) = crate_hint {
+        let mut dir = Some(cwd.as_path());
+        while let Some(d) = dir {
+            if d.join(c).join("Cargo.toml").is_file() {
+                return Some(d.to_path_buf());
             }
-            match crate_hint {
-                None => return Some(d.to_path_buf()),
-                Some(c) if d.join(c).join("Cargo.toml").is_file() => return Some(d.to_path_buf()),
-                _ => {}
+            if is_standalone_crate(d) && package_name_matches(d, c) {
+                return Some(d.to_path_buf());
+            }
+            dir = d.parent();
+        }
+    }
+    // 第二遍（无线索 / 线索未命中）：取**最近的**声明了 `[workspace]` 的祖先（cargo 的归属口径：
+    // workspace 成员上溯到工作区根；独立 crate 若自己写了 `[workspace]` 就停在自己），
+    // 都没有则取最近的含清单祖先（无 workspace 的独立 crate）。
+    let mut nearest: Option<PathBuf> = None;
+    let mut dir = Some(cwd.as_path());
+    while let Some(d) = dir {
+        let manifest = d.join("Cargo.toml");
+        if manifest.is_file() {
+            if declares_workspace(&manifest) {
+                return Some(d.to_path_buf());
+            }
+            if nearest.is_none() {
+                nearest = Some(d.to_path_buf());
             }
         }
-        dir = d.parent().map(Path::to_path_buf);
+        dir = d.parent();
     }
-    first
+    nearest
 }
 
 fn parse_args() -> Result<Opts, String> {
+    parse_from(env::args().skip(1))
+}
+
+/// 本机平台：`desktop` / `host` 关键字的取值，也是「只给动作不给平台」时的缺省值。
+fn host_platform() -> Platform {
+    match env::consts::OS {
+        "windows" => Platform::Windows,
+        "macos" => Platform::Mac,
+        // linux 与其余类 Unix 系统同一套 `cargo build` 链路（产物依赖系统 GUI 库，跨系统仍会被拦）。
+        _ => Platform::Linux,
+    }
+}
+
+fn platform_label(p: Platform) -> &'static str {
+    match p {
+        Platform::Windows => "windows",
+        Platform::Linux => "linux",
+        Platform::Mac => "mac",
+        Platform::Web => "web",
+        Platform::Android => "android",
+        Platform::Ios => "ios",
+        Platform::All => "all",
+        Platform::Init => "init",
+    }
+}
+
+fn parse_port(raw: &str) -> Result<u16, String> {
+    raw.trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|p| *p != 0)
+        .ok_or_else(|| format!("非法端口 `{}`：需 1-65535 的整数", raw.trim()))
+}
+
+/// 参数解析实现（单测直接喂参数序列，不碰进程环境）。
+///
+/// 语法：`cargo hygui <动作>? <平台>? [crate] [选项]`
+/// - 动作：`build`（缺省）/ `run` / `debug`；
+/// - 平台：`windows|win` · `linux` · `mac|macos|darwin` · `web|wasm` · `android` · `ios` · `all` ·
+///   `init|setup` · `desktop|host|native`（= 本机平台）；**给了动作未给平台时默认 desktop**；
+/// - 旧语法（平台在前、无动作）等价 `build <平台>`，保持向后兼容。
+fn parse_from<I>(raw: I) -> Result<Opts, String>
+where
+    I: Iterator<Item = String>,
+{
     let mut opts = Opts {
+        action: Action::Build,
         platform: Platform::All,
         debug: false,
         fast: false,
@@ -1436,48 +2164,60 @@ fn parse_args() -> Result<Opts, String> {
         no_sign: false,
         orientation: String::new(),
         permissions: None,
+        features: Vec::new(),
+        no_default_features: false,
+        cargo: Vec::new(),
+        device: None,
+        port: DEFAULT_WEB_PORT,
+        no_open: false,
         pkg: String::new(),
     };
     let mut got_platform = false;
+    let mut got_action = false;
+    // `debug` 动作固定 debug 档：显式给了 --release/--fast 属于自相矛盾，直接报错而非静默忽略。
+    let mut saw_release = false;
+    let mut saw_fast = false;
+    // `--port` / `--no-open` 只对 web 的 run/debug 有意义；显式给出却在别的平台上时报错。
+    let mut saw_port = false;
     // cargo 外部子命令约定：`cargo hygui …`（由 cargo-hygui bin 接住）会把子命令名 "hygui"
     // 作为首个参数传入；直接 `hygui …` 则不会。统一吞掉这个前导词，使两种入口解析一致。
-    let mut args = env::args().skip(1).peekable();
+    let mut args = raw.peekable();
     if args.peek().map(String::as_str) == Some("hygui") {
         args.next();
     }
-    // while-let 而非 for：`--orientation` 的取值是紧随其后的独立参数，需在同一迭代里再取一次。
+    // while-let 而非 for：`--orientation` / `--features` / `--device` 的取值是紧随其后的独立参数。
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "windows" | "win" => {
-                opts.platform = Platform::Windows;
-                got_platform = true;
+            // ---- 动作（缺省 build）----
+            "build" | "run" | "debug" => {
+                if got_action {
+                    return Err(format!("动作参数重复（已指定 `{}`）", opts.action.label()));
+                }
+                opts.action = match arg.as_str() {
+                    "run" => Action::Run,
+                    "debug" => Action::Debug,
+                    _ => Action::Build,
+                };
+                got_action = true;
             }
-            "linux" => {
-                opts.platform = Platform::Linux;
-                got_platform = true;
-            }
-            "mac" | "macos" | "darwin" => {
-                opts.platform = Platform::Mac;
-                got_platform = true;
-            }
-            "web" | "wasm" => {
-                opts.platform = Platform::Web;
-                got_platform = true;
-            }
-            "android" => {
-                opts.platform = Platform::Android;
-                got_platform = true;
-            }
-            "ios" => {
-                opts.platform = Platform::Ios;
-                got_platform = true;
-            }
-            "all" => {
-                opts.platform = Platform::All;
-                got_platform = true;
-            }
-            "init" | "setup" => {
-                opts.platform = Platform::Init;
+            // ---- 平台 ----
+            "windows" | "win" | "linux" | "mac" | "macos" | "darwin" | "web" | "wasm" | "android"
+            | "ios" | "all" | "init" | "setup" | "desktop" | "host" | "native" => {
+                if got_platform {
+                    return Err(format!("平台参数重复（已指定 {}）", platform_label(opts.platform)));
+                }
+                opts.platform = match arg.as_str() {
+                    "windows" | "win" => Platform::Windows,
+                    "linux" => Platform::Linux,
+                    "mac" | "macos" | "darwin" => Platform::Mac,
+                    "web" | "wasm" => Platform::Web,
+                    "android" => Platform::Android,
+                    "ios" => Platform::Ios,
+                    "init" | "setup" => Platform::Init,
+                    "all" => Platform::All,
+                    // desktop / host / native：本机平台
+                    _ => host_platform(),
+                };
                 got_platform = true;
             }
             "--debug" => {
@@ -1487,13 +2227,46 @@ fn parse_args() -> Result<Opts, String> {
             "--release" => {
                 opts.debug = false;
                 opts.fast = false;
+                saw_release = true;
             }
             "--fast" => {
                 opts.debug = false;
                 opts.fast = true;
+                saw_fast = true;
             }
             "--aab" => opts.aab = true,
             "--no-sign" => opts.no_sign = true,
+            "--no-open" => opts.no_open = true,
+            "--port" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| "`--port` 需跟随一个端口号；示例: --port 8081".to_string())?;
+                opts.port = parse_port(&raw)?;
+                saw_port = true;
+            }
+            // 等号写法（--port=8081）。
+            _ if arg.starts_with("--port=") => {
+                opts.port = parse_port(&arg["--port=".len()..])?;
+                saw_port = true;
+            }
+            "--device" => {
+                let raw = args.next().ok_or_else(|| {
+                    "`--device` 需跟随一个设备序列号（`adb devices` 输出第一列）".to_string()
+                })?;
+                let v = raw.trim();
+                if v.is_empty() {
+                    return Err("`--device` 取值为空".into());
+                }
+                opts.device = Some(v.to_string());
+            }
+            // 等号写法（--device=emulator-5554）。
+            _ if arg.starts_with("--device=") => {
+                let v = arg["--device=".len()..].trim();
+                if v.is_empty() {
+                    return Err("`--device` 取值为空".into());
+                }
+                opts.device = Some(v.to_string());
+            }
             "--orientation" | "--screen-orientation" => {
                 opts.orientation = args
                     .next()
@@ -1516,11 +2289,69 @@ fn parse_args() -> Result<Opts, String> {
             _ if arg.starts_with("--permissions=") => {
                 opts.permissions = Some(parse_permission_list(&arg["--permissions=".len()..])?);
             }
+            // 编译期 feature（三端透传）：逗号分隔，也可重复书写累积。
+            "--features" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| "`--features` 需跟随一个取值；示例: --features wgpu,3d".to_string())?;
+                push_features(&mut opts.features, &raw)?;
+            }
+            // 等号写法（--features=wgpu,3d）。
+            _ if arg.starts_with("--features=") => {
+                push_features(&mut opts.features, &arg["--features=".len()..])?;
+            }
+            "--no-default-features" => opts.no_default_features = true,
+            // ---- 透传给 cargo 的构建参数 ----
+            // 三种写法都汇进 `opts.cargo`：① `--cargo "…"`（整段按空白切分，可重复）
+            // ② `--` 之后原样透传（任意 cargo 旗标的兜底入口）③ 直接书写的常见 cargo 旗标。
+            "--cargo" | "--cargo-args" => {
+                let raw = args.next().ok_or_else(|| {
+                    format!("`{arg}` 需跟随 cargo 参数串；示例: --cargo \"-j 4 --offline\"")
+                })?;
+                push_cargo_args(&mut opts.cargo, &raw)?;
+            }
+            // 等号写法（--cargo="-j 4"）。
+            _ if arg.starts_with("--cargo=") || arg.starts_with("--cargo-args=") => {
+                let raw = arg.split_once('=').map(|(_, v)| v).unwrap_or("");
+                push_cargo_args(&mut opts.cargo, raw)?;
+            }
+            // `--` 之后不再解析：全部原样交给 cargo（cargo 自己校验拼写，比工具维护白名单更准）。
+            "--" => {
+                opts.cargo.extend(args.by_ref());
+                break;
+            }
+            "-j" | "--jobs" => {
+                let v = args.next().ok_or_else(|| {
+                    format!("`{arg}` 需跟随并行任务数；示例: {arg} 8")
+                })?;
+                opts.cargo.push("--jobs".to_string());
+                opts.cargo.push(v);
+            }
+            // cargo 的旧式短选项写法（-j4 / -j 8）。
+            _ if arg.starts_with("-j") && arg[2..].chars().all(|c| c.is_ascii_digit()) => {
+                opts.cargo.push(arg.clone())
+            }
+            _ if CARGO_INERT_FLAGS.contains(&arg.as_str()) => opts.cargo.push(arg.clone()),
+            _ if CARGO_VALUE_FLAGS.contains(&arg.as_str()) => {
+                let v = args
+                    .next()
+                    .ok_or_else(|| format!("`{arg}` 需跟随一个取值"))?;
+                opts.cargo.push(arg.clone());
+                opts.cargo.push(v);
+            }
             "-h" | "--help" => {
                 usage();
                 std::process::exit(0);
             }
-            // 非选项、非平台词的位置参数 = 被打包 crate 名（取首个）。
+            // 由工具决定的 cargo 参数：给出即报错，避免与平台/档位/产物定位静默打架。
+            _ if managed_cargo_flag(&arg).is_some() => {
+                let (flag, why) = managed_cargo_flag(&arg).unwrap();
+                return Err(format!("`{flag}` 由工具决定，不能直传：{why}"));
+            }
+            // 其余 `--xxx` / `--xxx=yyy` 一律视为 cargo 构建参数原样透传：新增旗标（如 cargo 未来
+            // 的 `--keep-going` 变体）无需工具跟着发版，拼错时 cargo 的报错也更准确。
+            _ if arg.starts_with("--") => opts.cargo.push(arg.clone()),
+            // 非选项、非平台/动作词的位置参数 = 被打包 crate 名（取首个）。
             other => {
                 if other.starts_with('-') {
                     return Err(format!("未知选项 `{other}`"));
@@ -1533,8 +2364,46 @@ fn parse_args() -> Result<Opts, String> {
             }
         }
     }
+    // 动作/平台缺省：`cargo hygui android` = build android（旧写法）；`cargo hygui run` = run 本机桌面。
+    if !got_action && !got_platform && opts.pkg.is_empty() {
+        return Err("缺少动作或平台参数；用法: cargo hygui <build|run|debug> [平台] [crate]".into());
+    }
     if !got_platform {
-        return Err("缺少平台参数".into());
+        opts.platform = host_platform();
+    }
+    if opts.action == Action::Debug {
+        if saw_release || saw_fast {
+            return Err("`debug` 动作固定 debug 档，不要同时给 --release / --fast".into());
+        }
+        opts.debug = true;
+    }
+    // run/debug 是单平台动作：all 无法定义「运行哪一个」，ios 需 Mac + Xcode，init 没有可运行产物。
+    if matches!(opts.action, Action::Run | Action::Debug) {
+        match opts.platform {
+            Platform::All => {
+                return Err("run/debug 只能指定单个平台（不支持 all）；示例: cargo hygui run android".into())
+            }
+            Platform::Init => {
+                return Err("init 只补齐生成物，不产生可运行产物；用 `cargo hygui init` 即可".into())
+            }
+            Platform::Ios => {
+                return Err("iOS 运行/调试需 Mac + Xcode：用 `cargo hygui ios` 生成 target/ios-bundle 后按 scripts/ios/README.md 操作".into())
+            }
+            _ => {}
+        }
+        if opts.aab {
+            return Err("run/debug 不支持 --aab（AAB 不能直接安装到设备）；去掉 --aab 出 APK 即可".into());
+        }
+    }
+    if opts.device.is_some()
+        && !(opts.platform == Platform::Android && matches!(opts.action, Action::Run | Action::Debug))
+    {
+        return Err("--device 只适用于 `run android` / `debug android`".into());
+    }
+    if (saw_port || opts.no_open)
+        && !(opts.platform == Platform::Web && matches!(opts.action, Action::Run | Action::Debug))
+    {
+        return Err("--port / --no-open 只适用于 `run web` / `debug web`".into());
     }
     if !opts.orientation.is_empty() {
         if !matches!(opts.platform, Platform::Android | Platform::All) {
@@ -1551,22 +2420,37 @@ fn parse_args() -> Result<Opts, String> {
     if opts.permissions.is_some() && !matches!(opts.platform, Platform::Android | Platform::All) {
         return Err("--permissions 只适用于 android（或 all 的 android 段）".into());
     }
+    // `--cargo "…"` / `--` 里同样可能混进由工具决定的旗标，与直写走同一套拒绝逻辑。
+    if let Some((flag, why)) = opts.cargo.iter().find_map(|a| managed_cargo_flag(a)) {
+        return Err(format!("`{flag}` 由工具决定，不能直传：{why}"));
+    }
     Ok(opts)
 }
 
 fn usage() {
-    println!("cargo hygui (huiyu-gui-build) —— 五平台统一打包入口（自带 Android 脚本与壳工程模板）");
+    println!("cargo hygui (huiyu-gui-build) —— 五平台统一入口：打包 / 运行 / 调试（自带 Android 脚本与壳工程模板）");
     println!();
-    println!("用法: cargo hygui <platform> [crate] [选项]   # 仓内走别名 / 仓外全局（cargo install 后由 cargo-hygui 子命令命中）");
+    println!("用法: cargo hygui <动作> [平台] [crate] [选项]");
+    println!("      动作缺省 build；平台缺省 desktop（= 本机）；旧写法 `cargo hygui android` 等价 `build android`");
+    println!("      项目根可为 workspace 根、独立 crate 目录（非 workspace）或只装着 crate 的容器目录");
     println!();
-    println!("平台:   init | windows | linux | mac | web | android | ios | all");
+    println!("动作:   build   打包产物（缺省）");
+    println!("        run     打包后直接跑：桌面 cargo run / web 建后用内置静态服务器 / android adb 安装并启动");
+    println!("        debug   debug 档 + 直接跑 + 拉日志（桌面 RUST_BACKTRACE=1、RUST_LOG；android adb logcat）");
+    println!();
+    println!("平台:   desktop | windows | linux | mac | web | android | ios | all | init");
+    println!("        desktop   本机桌面档（= 当前 OS 的 windows/linux/mac），动作后不写平台时的缺省值");
     println!("        init      不打包，只补齐工具托管的生成物（build.rs / app.manifest / target/android 壳工程 + wrapper + 签名配置）");
-    println!("        ios       非 Mac 侧：cargo check 校验 + 生成 Mac 一键包（target/ios-bundle）；真出 .app/.ipa 需 Mac+Xcode");
-    println!("crate:  被打包的 Cargo package 名（缺省取 workspace 根目录名）");
+    println!("        ios       非 Mac 侧：cargo check 校验 + 生成 Mac 一键包（target/ios-bundle）；不支持 run/debug");
+    println!("        all       仅 build：本机桌面 + web + android 逐个打包，失败汇总");
+    println!("crate:  被打包的 Cargo package 名（缺省取项目根清单的 [package] name，虚拟 workspace 根则取目录名）");
     println!("选项:   --release   默认档（速度优先：opt-level=3 + fat LTO + codegen-units=1；wasm 再经 wasm-opt -O3）");
     println!("        --fast      提速档 release-fast（thin LTO，首编快 40-60%，体积 +10-20%；桌面/android）");
-    println!("        --debug     调试档（wasm-pack --dev / gradle Debug）");
-    println!("        --aab       仅 android：出 Play 上架格式 AAB");
+    println!("        --debug     调试档（桌面 dev profile / wasm-pack --dev / gradle Debug；run 时也切到此档）");
+    println!("        --device <serial>    仅 run/debug android：指定设备（缺省取第一台已就绪设备）");
+    println!("        --port <n>           仅 run/debug web：内置静态服务器端口（缺省 {DEFAULT_WEB_PORT}）");
+    println!("        --no-open            仅 run/debug web：不自动打开浏览器");
+    println!("        --aab       仅 build android：出 Play 上架格式 AAB（run/debug 不支持）");
     println!("        --no-sign   仅 android(release)：不自动生成签名配置（改用自备 keystore.properties 或未签名）");
     println!("        --orientation <v>  仅 android：锁定屏幕方向（清单枚举值，缺省 unspecified 随系统自动旋转）");
     println!("                    可选: unspecified | portrait | landscape | sensor | fullSensor | nosensor |");
@@ -1574,27 +2458,49 @@ fn usage() {
     println!("                          user | userPortrait | userLandscape | fullUser | locked");
     println!("        --permissions <p>  仅 android：壳工程清单只声明这些权限（逗号分隔；缺省沿用壳工程既有声明）");
     println!("                    可选: all | none | network | camera | microphone（别名 internet/cam/mic）");
+    println!("        --features <list>      编译期 feature（桌面/web/android 三端透传）：逗号分隔，可重复书写");
+    println!("                    例: --features wgpu,3d（web 端作为 wasm-pack 的 extra options 转给 cargo）");
+    println!("        --no-default-features  关掉 crate 默认 feature，只留 --features 显式列出的（三端同名旗标）");
+    println!("        --cargo \"<args>\"       透传给底层 cargo 的构建参数（可重复；按空白切分）");
+    println!("        --                    其后的参数原样透传给 cargo（任意旗标/取值，不再解析）");
+    println!("        常用 cargo 旗标       可直接书写，自动透传：-j/--jobs N、-j8、-v/-vv、-q、--offline、");
+    println!("                              --locked、--frozen、--timings、--keep-going、--all-features、");
+    println!("                              --config K=V、--color WHEN、--message-format F、-Z FLAG");
+    println!("                              （--target/--profile/--target-dir/--manifest-path/-p/--bin/--lib");
+    println!("                               由工具决定，给出即报错；android 端由脚本拼进 cargo 命令行）");
     println!();
     println!("示例:");
-    println!("  cargo hygui init                  # 只补齐生成物（适合只用 cargo run / IDE 启动的开发流程）");
-    println!("  cargo hygui windows              # 本机 exe（跨系统平台会拦截提示）");
-    println!("  cargo hygui web                  # wasm-pack → target/web/<crate>/（index.html + assets/js + assets/js/vendor，serve 根即此目录）");
-    println!("  cargo hygui android --debug      # debug APK（自动签名可直接安装）");
-    println!("  cargo hygui android --fast       # release-fast APK（更快编译）");
+    println!("  cargo hygui build                     # 本机桌面 exe；等价 cargo hygui desktop / windows");
+    println!("  cargo hygui run                       # 本机桌面：release 档 cargo run（改代码快迭代加 --debug）");
+    println!("  cargo hygui debug                     # 本机桌面：debug 档运行 + RUST_BACKTRACE/RUST_LOG");
+    println!("  cargo hygui run --debug               # 把 run 的 release 档换成 debug 档（注入调试环境变量的场合用 debug 动作）");
+    println!("  cargo hygui debug android             # debug APK → adb install → 启动 → adb logcat（Ctrl+C 停）");
+    println!("  cargo hygui run android --device emulator-5554   # 多设备时指定目标");
+    println!("  cargo hygui run web --port 8081       # 构建后起内置静态服务器并开浏览器");
+    println!("  cargo hygui debug web --no-open       # web 调试档（--dev）+ 服务器、不开浏览器");
+    println!("  cargo hygui init                      # 只补齐生成物（适合只用 cargo run / IDE 启动的开发流程）");
+    println!("  cargo hygui android                   # 旧写法：release APK（= build android）");
+    println!("  cargo hygui android --debug           # debug APK（自动签名可直接安装）");
+    println!("  cargo hygui android --fast            # release-fast APK（更快编译）");
     println!("  cargo hygui android --orientation landscape   # 壳 Activity 锁横屏（同一壳工程随参数切换方向）");
     println!("  cargo hygui android --permissions camera,microphone  # 只声明摄像头+麦克风（不声明网络）");
-    println!("  cargo hygui android my_app       # 显式指定被打包 crate（缺壳工程会用内嵌模板脚手架到 target/android/my_app/）");
-    println!("  cargo hygui ios                  # 非 Mac 侧校验 + 生成 target/ios-bundle（按提示拷到 Mac 出包）");
-    println!("  cargo hygui all                  # 本机桌面 + web + android，失败汇总");
+    println!("  cargo hygui windows --features wgpu   # 以 wgpu 后端编桌面档（三端同一写法）");
+    println!("  cargo hygui build --cargo \"-j 4 --offline\"   # 并行度/离线模式透传给 cargo");
+    println!("  cargo hygui android -- --timings      # `--` 之后任意 cargo 参数（这里出编译耗时报告）");
+    println!("  cargo hygui android my_app            # 显式指定 crate（缺壳会用内嵌模板脚手架到 target/android/my_app/）");
+    println!("  cargo hygui ios                       # 非 Mac 侧校验 + 生成 target/ios-bundle（按提示拷到 Mac 出包）");
+    println!("  cargo hygui all                       # 本机桌面 + web + android，失败汇总");
     println!("  注: 工具托管的生成物（build.rs / app.manifest / target/android/<crate>/ 壳 + keystore.properties）只补缺失不覆盖");
     println!("      遗留的 <crate>/android/ 壳目录若仍存在，会被原样优先沿用（不迁移、不覆盖）");
     println!("      release 缺 keystore.properties 时自动生成开发用签名身份（密钥持久化在 ~/.huiyu-android/，不被 clean 影响）");
+    println!("      android 的 run/debug 依赖 adb：自动发现 SDK 下的 platform-tools，也可把 adb 挂进 PATH 或设 HUIYU_ANDROID_SDK");
     println!();
     println!("环境变量:");
-    println!("  HYGUI_ROOT   显式指定被打包仓根；缺省从当前目录上溯自动定位（独立二进制跨工程使用时尤为关键）");
+    println!("  HYGUI_ROOT   显式指定项目根（workspace 根或独立 crate 目录）；缺省从当前目录上溯自动定位（独立二进制跨工程使用时尤为关键）");
     println!("  HYGUI_NO_PRECOMPRESS=1  跳过 web release 产物的 brotli/gzip 预压缩旁挂（缺 node 时也会自动跳过）");
     println!("  ANDROID_NDK_HOME / JAVA_HOME / PATH(gradle) 缺省时脚本自动发现，显式设置则优先");
     println!("  HYGUI_KEYSTORE_DIR  覆盖工具生成的 release 签名身份存放目录（默认 <用户目录>/.huiyu-android）");
+    println!("  RUST_LOG / RUST_BACKTRACE  debug 动作只在未设置时给缺省值（RUST_LOG=debug、RUST_BACKTRACE=1）");
     println!("  local.properties 由脚手架按 ANDROID_HOME / ANDROID_SDK_ROOT 自动生成；缺失时 SDK 仍回退读该两个变量");
 }
 
@@ -1723,5 +2629,318 @@ mod tests {
         assert_eq!(fs::read_to_string(&manifest).unwrap(), before);
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    fn opts_with_pkg(pkg: &str) -> Opts {
+        Opts {
+            action: Action::Build,
+            platform: Platform::Init,
+            debug: false,
+            fast: false,
+            aab: false,
+            no_sign: false,
+            orientation: String::new(),
+            permissions: None,
+            features: Vec::new(),
+            no_default_features: false,
+            cargo: Vec::new(),
+            device: None,
+            port: DEFAULT_WEB_PORT,
+            no_open: false,
+            pkg: pkg.to_string(),
+        }
+    }
+
+    fn parse(args: &[&str]) -> Result<Opts, String> {
+        parse_from(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn action_platform_matrix() {
+        // 旧语法（平台在前）= build <平台>，保证既有文档/别名不失效。
+        let o = parse(&["hygui", "android"]).unwrap();
+        assert_eq!(o.action, Action::Build);
+        assert_eq!(o.platform, Platform::Android);
+
+        // 新语法：动作 + 平台。
+        let o = parse(&["build", "web"]).unwrap();
+        assert_eq!(o.action, Action::Build);
+        assert_eq!(o.platform, Platform::Web);
+
+        // 只给动作：平台缺省 desktop（本机），档位与 build 一致（release）。
+        let o = parse(&["run"]).unwrap();
+        assert_eq!(o.action, Action::Run);
+        assert_eq!(o.platform, host_platform());
+        assert!(!o.debug);
+
+        // debug 动作强制 debug 档。
+        let o = parse(&["debug", "android"]).unwrap();
+        assert_eq!(o.action, Action::Debug);
+        assert_eq!(o.platform, Platform::Android);
+        assert!(o.debug);
+
+        // desktop 关键字可写在动作后，位置参数仍是 crate 名。
+        let o = parse(&["run", "desktop", "my_app"]).unwrap();
+        assert_eq!(o.platform, host_platform());
+        assert_eq!(o.pkg, "my_app");
+
+        // 平台可写在动作前（`build` 缺省时不写动作）。
+        let o = parse(&["android", "run"]).unwrap();
+        assert_eq!(o.action, Action::Run);
+        assert_eq!(o.platform, Platform::Android);
+
+        // run android 的 --device / run web 的 --port。
+        let o = parse(&["run", "android", "--device", "emulator-5554"]).unwrap();
+        assert_eq!(o.device.as_deref(), Some("emulator-5554"));
+        let o = parse(&["run", "web", "--port=8081", "--no-open"]).unwrap();
+        assert_eq!(o.port, 8081);
+        assert!(o.no_open);
+    }
+
+    #[test]
+    fn invalid_combinations_are_rejected() {
+        assert!(parse(&[]).is_err(), "无参数应报错（不会默认跑 all）");
+        assert!(parse(&["run", "all"]).is_err(), "all 无法定义运行哪一个");
+        assert!(parse(&["run", "init"]).is_err());
+        assert!(parse(&["debug", "ios"]).is_err(), "iOS 运行需 Mac+Xcode");
+        assert!(parse(&["debug", "--release"]).is_err(), "debug 动作固定 debug 档");
+        assert!(parse(&["debug", "--fast"]).is_err());
+        assert!(parse(&["run", "android", "--aab"]).is_err(), "AAB 不能直接安装");
+        // --device 只在 android 的 run/debug 上有效
+        assert!(parse(&["run", "web", "--device", "x"]).is_err());
+        assert!(parse(&["android", "--device", "x"]).is_err());
+        // --port / --no-open 只在 web 的 run/debug 上有效
+        assert!(parse(&["run", "android", "--port", "9000"]).is_err());
+        assert!(parse(&["web", "--no-open"]).is_err());
+        assert!(parse(&["run", "web", "--port", "0"]).is_err());
+        assert!(parse(&["run", "web", "--port", "70000"]).is_err());
+        // 动作 / 平台重复
+        assert!(parse(&["run", "debug", "android"]).is_err());
+        assert!(parse(&["android", "web"]).is_err());
+        // 未知短选项仍然报错；长旗标则作为 cargo 构建参数透传（拼错由 cargo 自己报）
+        assert!(parse(&["run", "-x"]).is_err());
+        assert_eq!(parse(&["run", "--nope"]).unwrap().cargo, vec!["--nope"]);
+    }
+
+    #[test]
+    fn cargo_passthrough_flags_are_collected() {
+        // 直接书写的常见旗标：带取值的归一化成 `--jobs N`，其余原样保留
+        let o = parse(&[
+            "build",
+            "-j",
+            "4",
+            "--offline",
+            "-vv",
+            "--timings",
+            "--config",
+            "net.retry=3",
+        ])
+        .unwrap();
+        assert_eq!(
+            o.cargo,
+            vec!["--jobs", "4", "--offline", "-vv", "--timings", "--config", "net.retry=3"]
+        );
+
+        // `--cargo`（整段，按空白切分）与等号写法，可重复累积
+        let o = parse(&["android", "--cargo", "-j 8 --locked", "--cargo=--timings"]).unwrap();
+        assert_eq!(o.cargo, vec!["-j", "8", "--locked", "--timings"]);
+
+        // `--` 之后原样透传（含等号写法与未知旗标），且不再当 crate/平台解析
+        let o = parse(&["run", "web", "--", "other", "--message-format=json"]).unwrap();
+        assert_eq!(o.platform, Platform::Web);
+        assert!(o.pkg.is_empty());
+        assert_eq!(o.cargo, vec!["other", "--message-format=json"]);
+
+        // -j4 紧凑写法与 --jobs=4 等号写法
+        assert_eq!(parse(&["build", "-j4"]).unwrap().cargo, vec!["-j4"]);
+        assert_eq!(
+            parse(&["build", "--jobs=4"]).unwrap().cargo,
+            vec!["--jobs=4"]
+        );
+
+        // 缺值 / 空串取值属参数错误
+        assert!(parse(&["build", "--cargo"]).is_err());
+        assert!(parse(&["build", "--cargo", "   "]).is_err());
+        assert!(parse(&["build", "-j"]).is_err());
+        assert!(parse(&["build", "--config"]).is_err());
+    }
+
+    #[test]
+    fn tool_managed_cargo_flags_are_rejected() {
+        // 由平台/档位/产物定位决定的旗标：直写、等号、`--cargo` 与 `--` 四种入口都拒绝
+        for bad in [
+            vec!["build", "--target", "x86_64-unknown-linux-gnu"],
+            vec!["build", "--target=aarch64-linux-android"],
+            vec!["build", "--profile", "dev"],
+            vec!["build", "--target-dir", "out"],
+            vec!["build", "--manifest-path", "x/Cargo.toml"],
+            vec!["build", "-p", "other"],
+            vec!["build", "--bin", "other"],
+            vec!["build", "--lib"],
+            vec!["build", "--cargo", "--target-dir=out"],
+            vec!["build", "--", "--profile=dev"],
+        ] {
+            assert!(parse(&bad).is_err(), "{bad:?} 应被拒绝");
+        }
+    }
+
+    #[test]
+    fn package_name_scanner_reads_package_section_only() {
+        let dir = env::temp_dir().join(format!("hygui-pkg-name-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 虚拟 workspace 根：没有 [package] 段，不能误报成目录名或成员名
+        let virtual_root = dir.join("Cargo.toml");
+        fs::write(&virtual_root, "[workspace]\nresolver = \"2\"\nmembers = [\"a\"]\n").unwrap();
+        assert_eq!(cargo_package_name(&virtual_root), None);
+
+        // 有 [package] 时取 name；其后的 [package.metadata.*] 与依赖段里的 name 都不应抢走匹配
+        let pkg_manifest = dir.join("app.toml");
+        fs::write(
+            &pkg_manifest,
+            "[package]\nname = \"my_app\"\nversion = \"0.1.0\"\n\n[package.metadata.hygui]\nandroid-package = \"com.huiyu.my_app\"\n\n[dependencies]\nname = \"dep\"\n",
+        )
+        .unwrap();
+        assert_eq!(cargo_package_name(&pkg_manifest).as_deref(), Some("my_app"));
+
+        // 单引号写法与缺失文件
+        let literal = dir.join("lit.toml");
+        fs::write(&literal, "[package]\nname = 'lit'\n").unwrap();
+        assert_eq!(cargo_package_name(&literal).as_deref(), Some("lit"));
+        assert_eq!(cargo_package_name(&dir.join("missing.toml")), None);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn crate_dir_handles_workspace_and_standalone_layouts() {
+        let base = env::temp_dir().join(format!("hygui-crate-dir-{}", std::process::id()));
+        // workspace：根是虚拟清单，成员在 <根>/<crate>/
+        let ws = base.join("ws");
+        let member = ws.join("my_app");
+        fs::create_dir_all(&member).unwrap();
+        fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers = [\"my_app\"]\n").unwrap();
+        fs::write(member.join("Cargo.toml"), "[package]\nname = \"my_app\"\n").unwrap();
+        assert_eq!(crate_dir(&ws, "my_app"), member);
+
+        // 非 workspace：清单就在根上，crate 目录 = 根本身（目录名与包名不同形也认）
+        let solo = base.join("solo-dir");
+        fs::create_dir_all(&solo).unwrap();
+        fs::write(solo.join("Cargo.toml"), "[package]\nname = \"my_app\"\n").unwrap();
+        assert_eq!(crate_dir(&solo, "my_app"), solo);
+        assert_eq!(crate_dir(&solo, "my-app"), solo);
+
+        // 完全对不上：保留 <根>/<crate> 形状，让报错信息指向用户预期位置
+        assert_eq!(crate_dir(&ws, "other"), ws.join("other"));
+
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn root_is_normalized_to_the_cargo_build_root() {
+        let base = env::temp_dir().join(format!("hygui-root-norm-{}", std::process::id()));
+        // 自身有清单（workspace 根 / 独立 crate）：原样保留
+        let ws = base.join("ws");
+        fs::create_dir_all(ws.join("my_app")).unwrap();
+        fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers = [\"my_app\"]\n").unwrap();
+        fs::write(ws.join("my_app").join("Cargo.toml"), "[package]\nname = \"my_app\"\n").unwrap();
+        assert_eq!(normalize_root(ws.clone(), "my_app"), ws);
+
+        // 只是容器目录（自身无清单）：下沉到 crate 目录，否则 target/ 会与 cargo 落点错位
+        let container = base.join("code");
+        let nested = container.join("my_app");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("Cargo.toml"), "[package]\nname = \"my_app\"\n").unwrap();
+        assert_eq!(normalize_root(container, "my_app"), nested);
+
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn workspace_member_dir_is_not_a_standalone_crate() {
+        // 本 crate 就是 workspace 成员：上层有清单且未声明 `[workspace]` → 不能算独立 crate，
+        // 否则 crate_dir 会把它当「根即 crate」，把 build.rs / app.manifest 写进成员目录。
+        let member = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(!is_standalone_crate(member));
+        assert_eq!(
+            crate_dir(member, "huiyu-gui-build"),
+            member.join("huiyu-gui-build")
+        );
+        // 仓根是虚拟 workspace 根：成员在子目录，crate 目录 = <根>/<成员>/
+        let repo = member.parent().unwrap();
+        assert!(!is_standalone_crate(repo));
+        assert_eq!(crate_dir(repo, "huiyu-gui"), repo.join("huiyu-gui"));
+    }
+
+    #[test]
+    fn pkg_defaults_to_manifest_name_for_standalone_crate() {
+        let base = env::temp_dir().join(format!("hygui-pkg-resolve-{}", std::process::id()));
+        let solo = base.join("some-dir-name");
+        fs::create_dir_all(&solo).unwrap();
+        fs::write(solo.join("Cargo.toml"), "[package]\nname = \"real_app\"\n").unwrap();
+        // 缺省：读清单包名，而不是目录名（目录名常与包名不同形）
+        assert_eq!(resolve_pkg(opts_with_pkg(""), &solo).pkg, "real_app");
+        // 显式传形变名：按清单修正成真包名（否则 cargo build -p 找不到包）
+        assert_eq!(resolve_pkg(opts_with_pkg("real-app"), &solo).pkg, "real_app");
+        // 无关名字不动（交给后续「未找到 crate 清单 / 包不存在」报错）
+        assert_eq!(resolve_pkg(opts_with_pkg("other"), &solo).pkg, "other");
+
+        // 虚拟 workspace 根没有 [package]：退回目录名（成员约定）
+        let ws = base.join("myws");
+        fs::create_dir_all(ws.join("member")).unwrap();
+        fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers = [\"member\"]\n").unwrap();
+        fs::write(ws.join("member").join("Cargo.toml"), "[package]\nname = \"member\"\n").unwrap();
+        assert_eq!(resolve_pkg(opts_with_pkg(""), &ws).pkg, "myws");
+
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn features_are_split_deduped_and_repeatable() {
+        let mut f: Vec<String> = Vec::new();
+        push_features(&mut f, "wgpu, 3d").unwrap();
+        push_features(&mut f, "camera mic").unwrap();
+        push_features(&mut f, "wgpu").unwrap();
+        // 逗号与空白都算分隔；重复项按首次出现保序只留一个
+        assert_eq!(f, vec!["wgpu", "3d", "camera", "mic"]);
+        // 纯空白取值属参数错误（静默忽略会让人误以为 feature 已生效）
+        assert!(push_features(&mut f, " , ").is_err());
+        assert!(push_features(&mut f, "").is_err());
+        // cargo 原生写法（dep: / feat 组合）原样透传，不做白名单
+        let mut g: Vec<String> = Vec::new();
+        push_features(&mut g, "dep:serde").unwrap();
+        assert_eq!(g, vec!["dep:serde"]);
+    }
+
+    #[test]
+    fn cli_parses_features_for_every_platform() {
+        let o = parse_from(
+            vec!["android", "my_app", "--features", "wgpu,3d", "--no-default-features", "--debug"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(o.platform, Platform::Android);
+        assert_eq!(o.pkg, "my_app");
+        assert_eq!(o.features, vec!["wgpu", "3d"]);
+        assert!(o.no_default_features && o.debug);
+
+        // 等号写法 + 重复书写：累积去重，且不吞位置参数以外的任何东西
+        let o = parse_from(
+            vec!["--features=wgpu", "web", "--features", "3d, wgpu"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(o.platform, Platform::Web);
+        assert_eq!(o.features, vec!["wgpu", "3d"]);
+        assert!(o.pkg.is_empty());
+        assert!(!o.no_default_features);
+
+        // 缺值照旧报参数错误；拼错的长旗标现在归入 cargo 透传（由 cargo 自己报 unknown flag）
+        assert!(parse_from(vec!["web", "--features"].into_iter().map(String::from)).is_err());
+        let o = parse_from(vec!["web", "--feature", "wgpu"].into_iter().map(String::from)).unwrap();
+        assert_eq!(o.cargo, vec!["--feature"]);
+        assert_eq!(o.pkg, "wgpu", "位置参数仍当 crate 名");
     }
 }

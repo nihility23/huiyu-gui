@@ -9,6 +9,9 @@
 //!   视为分隔符且不识别括号）。字符串统一经共享的 `crate::ui::gradient_util::resolve_paint`
 //!   解析为 `ColorStyle`，渐变由 tiny-skia 后端按图形包围盒**原生绘制**（填充与描边均支持，
 //!   圆角与方角皆无需逐像素位图）。hover / clicked 态同样支持渐变。
+//! - **语义类型**：`type`（`default`/`primary`/`success`/`info`/`warning`/`danger`）配合
+//!   `plain`（朴素浅色）/ `round`（胶囊圆角）/ `circle`（圆形）对齐 Element UI 按钮体系；
+//!   未指定 `type` 时完全沿用主题配色（对既有 .ui 零回归）。
 
 use std::sync::Arc;
 
@@ -20,6 +23,191 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use crate::component::widget::widget_trait::{Widget, Clickable, ClickCallback, parse_color};
+
+/// 按钮语义类型，对应 Element UI 的 `type` 属性。
+///
+/// - 空串 → [`ButtonType::None`]：**不做任何推导**，配色/圆角完全沿用历史逻辑（既有 .ui 零回归）；
+/// - `"default"`：Element 默认按钮（白底 / `#dcdfe6` 描边 / `#606266` 文字，悬停转浅蓝）；
+/// - 其余五色与 Element 主题色一致，可与 `plain` / `round` / `circle` 组合。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonType {
+    /// 未指定（空串或无法识别的取值）
+    None,
+    /// 默认（白底灰边）
+    Default,
+    /// 主要（蓝）
+    Primary,
+    /// 成功（绿）
+    Success,
+    /// 信息（灰）
+    Info,
+    /// 警告（橙）
+    Warning,
+    /// 危险（红）
+    Danger,
+}
+
+/// `type` 配色所需的状态。只影响由 `type` 推导出的兜底色：
+/// 显式 `background-color` / `color` / `border-color` 与 `:hover`/`:clicked`/`:pressed`/`:active`
+/// 伪类色仍始终优先。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BtnTypeState {
+    /// 常规态
+    Normal,
+    /// 悬停态
+    Hover,
+    /// 按下 / 选中态
+    Active,
+    /// 禁用态
+    Disabled,
+}
+
+/// 某状态下的三色（背景 / 边框 / 文字）。
+#[derive(Debug, Clone, Copy)]
+struct TypeColors {
+    bg: Color,
+    border: Color,
+    text: Color,
+}
+
+impl ButtonType {
+    /// 从 DSL 字符串解析类型：空串或未知取值一律回落 [`ButtonType::None`]（保持历史外观）。
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "default" => ButtonType::Default,
+            "primary" => ButtonType::Primary,
+            "success" => ButtonType::Success,
+            "info" => ButtonType::Info,
+            "warning" => ButtonType::Warning,
+            "danger" => ButtonType::Danger,
+            _ => ButtonType::None,
+        }
+    }
+
+    /// 是否未指定类型（此时所有 type 推导整体失效）。
+    pub fn is_none(&self) -> bool {
+        matches!(self, ButtonType::None)
+    }
+
+    /// 该类型在某状态下的三色；[`ButtonType::None`] 返回 `None`（调用方回退主题色）。
+    fn colors(&self, plain: bool, state: BtnTypeState) -> Option<TypeColors> {
+        let base = match self {
+            ButtonType::None => return None,
+            // 默认按钮没有语义主色：走 Element 的白底 / 灰边 / 悬停浅蓝体系。
+            ButtonType::Default => {
+                return Some(match state {
+                    BtnTypeState::Normal => TypeColors {
+                        bg: Color::rgb(255, 255, 255),
+                        border: Color::rgb(220, 223, 230), // #dcdfe6
+                        text: Color::rgb(96, 98, 102),     // #606266
+                    },
+                    BtnTypeState::Hover => TypeColors {
+                        bg: Color::rgb(236, 245, 255),     // #ecf5ff
+                        border: Color::rgb(198, 226, 255), // #c6e2ff
+                        text: Color::rgb(64, 158, 255),    // #409eff
+                    },
+                    BtnTypeState::Active => TypeColors {
+                        bg: Color::rgb(236, 245, 255),
+                        border: Color::rgb(64, 158, 255),
+                        text: Color::rgb(64, 158, 255),
+                    },
+                    BtnTypeState::Disabled => TypeColors {
+                        bg: Color::rgb(255, 255, 255),
+                        border: Color::rgb(235, 238, 245), // #ebeef5
+                        text: Color::rgb(192, 196, 204),   // #c0c4cc
+                    },
+                });
+            }
+            ButtonType::Primary => Color::rgb(64, 158, 255), // #409EFF
+            ButtonType::Success => Color::rgb(103, 194, 58), // #67C23A
+            ButtonType::Info => Color::rgb(144, 147, 153),   // #909399
+            ButtonType::Warning => Color::rgb(230, 162, 60), // #E6A23C
+            ButtonType::Danger => Color::rgb(245, 108, 108), // #F56C6C
+        };
+
+        // plain 常规态：Element light-9 极浅底 + light-5 边框 + 主色文字；
+        // 悬停 / 按下反转为实心（白字），与 Element 一致。
+        let plain_bg = match self {
+            ButtonType::Primary => Color::rgb(236, 245, 255), // #ecf5ff
+            ButtonType::Success => Color::rgb(240, 249, 235), // #f0f9eb
+            ButtonType::Info => Color::rgb(244, 244, 245),    // #f4f4f5
+            ButtonType::Warning => Color::rgb(253, 246, 236), // #fdf6ec
+            ButtonType::Danger => Color::rgb(254, 240, 240),  // #fef0f0
+            _ => Color::rgb(255, 255, 255),
+        };
+        let white = Color::rgb(255, 255, 255);
+        let solid = TypeColors { bg: base, border: base, text: white };
+        Some(match state {
+            BtnTypeState::Normal => {
+                if plain {
+                    TypeColors { bg: plain_bg, border: lighten(&base, 0.6), text: base }
+                } else {
+                    solid
+                }
+            }
+            // plain 悬停即实心主色；实心按钮悬停向白提亮 20%（Element light-3）。
+            BtnTypeState::Hover => {
+                if plain {
+                    solid
+                } else {
+                    let c = lighten(&base, 0.2);
+                    TypeColors { bg: c, border: c, text: white }
+                }
+            }
+            // 按下 / 选中：向黑加深 10%（Element active 色）。
+            BtnTypeState::Active => {
+                let c = darken(&base, 0.1);
+                TypeColors { bg: c, border: c, text: white }
+            }
+            // 禁用：实心向白淡化 50%（Element light-5 + 白字）；plain 保持极浅底，
+            // 边框再淡一级（light-8 观感）、文字取淡化后的主色，与实心禁用态可区分。
+            BtnTypeState::Disabled => {
+                let faded = lighten(&base, 0.5);
+                if plain {
+                    TypeColors { bg: plain_bg, border: lighten(&base, 0.8), text: faded }
+                } else {
+                    TypeColors { bg: faded, border: faded, text: white }
+                }
+            }
+        })
+    }
+}
+
+/// 将颜色按比例向白色提亮，ratio 取值 0.0~1.0
+fn lighten(color: &Color, ratio: f32) -> Color {
+    let mix = |c: u8| -> u8 {
+        let v = c as f32 + (255.0 - c as f32) * ratio;
+        v.clamp(0.0, 255.0) as u8
+    };
+    Color::rgb(mix(color.red), mix(color.green), mix(color.blue))
+}
+
+/// 将颜色按比例向黑色压暗，ratio 取值 0.0~1.0
+fn darken(color: &Color, ratio: f32) -> Color {
+    let mix = |c: u8| -> u8 { (c as f32 * (1.0 - ratio)).clamp(0.0, 255.0) as u8 };
+    Color::rgb(mix(color.red), mix(color.green), mix(color.blue))
+}
+
+/// 无显式颜色字符串时取 type 推导色，否则回退主题色。
+fn color_or(t: Option<TypeColors>, pick: fn(&TypeColors) -> Color, fallback: Color) -> ColorStyle {
+    ColorStyle::Color(match t {
+        Some(c) => pick(&c),
+        None => fallback,
+    })
+}
+
+/// 显式颜色字符串（纯色/渐变）优先，其次 type 推导色，最后主题色。
+fn paint_or(
+    explicit: Option<&String>,
+    t: Option<TypeColors>,
+    pick: fn(&TypeColors) -> Color,
+    fallback: Color,
+) -> ColorStyle {
+    match explicit {
+        Some(_) => crate::ui::gradient_util::resolve_paint(explicit, fallback),
+        None => color_or(t, pick, fallback),
+    }
+}
 
 /// 按钮控件结构体
 /// 一个可交互的按钮UI元素，支持点击事件处理和多种视觉状态
@@ -66,6 +254,20 @@ pub struct Button {
     pub border_color: Option<String>,
     /// 边框圆角半径
     pub border_radius: f32,
+    /// 语义类型（DSL `type`）：`""` / `"default"` / `"primary"` / `"success"` / `"info"` /
+    /// `"warning"` / `"danger"`。空串表示不启用类型配色（完全沿用主题，零回归）；
+    /// `type` 是 Rust 关键字，故字段名取 `btn_type`。
+    #[bind("type")]
+    pub btn_type: String,
+    /// 朴素（浅色）风格（DSL `plain`）：配合 `type` 使用，常规态为浅色底 + 主色文字，悬停反转为实心。
+    #[bind("plain")]
+    pub is_plain: bool,
+    /// 圆角胶囊（DSL `round`）：圆角取短边一半，忽略 `border-radius`。
+    #[bind("round")]
+    pub is_round: bool,
+    /// 圆形（DSL `circle`）：同 `round`，配合等宽高等尺寸即为正圆，常用于仅图标按钮。
+    #[bind("circle")]
+    pub is_circle: bool,
     /// 悬停状态的背景颜色（可选）
     pub hover_bg_color: Option<String>,
     /// 悬停状态的边框颜色（可选）
@@ -157,6 +359,10 @@ impl Button {
             border_width: None,
             border_color: None,
             border_radius: 4.0,
+            btn_type: String::new(),
+            is_plain: false,
+            is_round: false,
+            is_circle: false,
             hover_bg_color: None,
             hover_border_color: None,
             hover_text_color: None,
@@ -252,6 +458,17 @@ impl Button {
     pub fn is_enabled(&self) -> bool {
         !self.is_disabled
     }
+
+    /// 实际绘制圆角：`round` / `circle` 取短边一半（胶囊/正圆），
+    /// 其余按 `border-radius` 且不超过短边一半（与历史公式一致）。
+    fn effective_radius(&self) -> f32 {
+        let short = self.width.min(self.height);
+        if self.is_round || self.is_circle {
+            short / 2.0
+        } else {
+            self.border_radius.min(short / 2.0)
+        }
+    }
 }
 
 impl Button {
@@ -265,41 +482,52 @@ impl Button {
 
         let theme = crate::theme::get_theme();
 
+        // ===== 语义类型（type / plain / round / circle）=====
+        // 未指定 type 时 `btn_type` 为 None，下列推导全部失效，配色/圆角逐像素沿用历史逻辑。
+        let btn_type = ButtonType::from_str(&self.btn_type);
+        let with_type = !btn_type.is_none();
+        let t_normal = btn_type.colors(self.is_plain, BtnTypeState::Normal);
+        let t_hover = btn_type.colors(self.is_plain, BtnTypeState::Hover);
+        let t_active = btn_type.colors(self.is_plain, BtnTypeState::Active);
+        let t_disabled = btn_type.colors(self.is_plain, BtnTypeState::Disabled);
+
         // 背景 ColorStyle：按状态优先级选择「自定义字符串或主题兜底」，字符串可为纯色或渐变；
         // 统一经共享的 resolve_paint 解析，渐变由渲染后端按矩形包围盒原生绘制（无需位图）。
+        // 优先级：伪类/显式色 > type 推导色 > 主题色。
         let bg_style: ColorStyle = if self.is_disabled {
-            ColorStyle::Color(theme.button_bg_disabled)
+            color_or(t_disabled, |c| c.bg, theme.button_bg_disabled)
         } else if self.is_active {
             // active 压在 pressed/hovered/normal 之上：悬停不覆盖当前项高亮。
-            crate::ui::gradient_util::resolve_paint(self.active_bg_color.as_ref(), theme.button_bg_normal)
+            paint_or(self.active_bg_color.as_ref(), t_active, |c| c.bg, theme.button_bg_normal)
         } else if self.is_pressed {
-            crate::ui::gradient_util::resolve_paint(self.pressed_bg_color.as_ref(), theme.button_bg_pressed)
+            paint_or(self.pressed_bg_color.as_ref(), t_active, |c| c.bg, theme.button_bg_pressed)
         } else if self.is_clicked && self.clicked_bg_color.is_some() {
-            crate::ui::gradient_util::resolve_paint(self.clicked_bg_color.as_ref(), theme.button_bg_normal)
+            paint_or(self.clicked_bg_color.as_ref(), t_active, |c| c.bg, theme.button_bg_normal)
         } else if self.is_hovered {
-            crate::ui::gradient_util::resolve_paint(self.hover_bg_color.as_ref(), theme.button_bg_hover)
+            paint_or(self.hover_bg_color.as_ref(), t_hover, |c| c.bg, theme.button_bg_hover)
         } else {
-            crate::ui::gradient_util::resolve_paint(self.bg_color.as_ref(), theme.button_bg_normal)
+            paint_or(self.bg_color.as_ref(), t_normal, |c| c.bg, theme.button_bg_normal)
         };
 
-        let actual_border_width = self.border_width.unwrap_or(2.0);
-        let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
+        // type 按钮对齐 Element 的 1px 描边（历史按钮缺省 2px，未指定 type 时不变）。
+        let actual_border_width = self.border_width.unwrap_or(if with_type { 1.0 } else { 2.0 });
+        let radius = self.effective_radius();
 
         // 边框 ColorStyle：与状态关联，同样支持纯色/渐变。
         let border_style: ColorStyle = if self.border_color.is_some() {
             crate::ui::gradient_util::resolve_paint(self.border_color.as_ref(), theme.button_border_normal)
         } else if self.is_disabled {
-            ColorStyle::Color(theme.button_border_disabled)
+            color_or(t_disabled, |c| c.border, theme.button_border_disabled)
         } else if self.is_active {
-            crate::ui::gradient_util::resolve_paint(self.active_border_color.as_ref(), theme.button_border_normal)
+            paint_or(self.active_border_color.as_ref(), t_active, |c| c.border, theme.button_border_normal)
         } else if self.is_pressed {
-            crate::ui::gradient_util::resolve_paint(self.pressed_border_color.as_ref(), theme.button_border_pressed)
+            paint_or(self.pressed_border_color.as_ref(), t_active, |c| c.border, theme.button_border_pressed)
         } else if self.is_clicked && self.clicked_border_color.is_some() {
-            crate::ui::gradient_util::resolve_paint(self.clicked_border_color.as_ref(), theme.button_border_normal)
+            paint_or(self.clicked_border_color.as_ref(), t_active, |c| c.border, theme.button_border_normal)
         } else if self.is_hovered {
-            crate::ui::gradient_util::resolve_paint(self.hover_border_color.as_ref(), theme.button_border_hover)
+            paint_or(self.hover_border_color.as_ref(), t_hover, |c| c.border, theme.button_border_hover)
         } else {
-            ColorStyle::Color(theme.button_border_normal)
+            color_or(t_normal, |c| c.border, theme.button_border_normal)
         };
 
         if radius > 0.0 {
@@ -348,29 +576,44 @@ impl Button {
             }
         }
 
+        // 当前状态对应的 type 文字色（未指定 type 时为 None，整体回退历史取值）。
+        let type_text = if self.is_disabled {
+            t_disabled.map(|c| c.text)
+        } else if self.is_active || self.is_pressed {
+            t_active.map(|c| c.text)
+        } else if self.is_hovered {
+            t_hover.map(|c| c.text)
+        } else {
+            t_normal.map(|c| c.text)
+        };
+
         // 文字颜色：状态优先级 active > pressed > clicked > hover > normal（禁用固定灰）。
         let text_color = if self.is_disabled {
-            Color::rgb(120, 120, 130)
+            type_text.unwrap_or(Color::rgb(120, 120, 130))
         } else if self.is_active && self.active_text_color.is_some() {
             self.active_text_color.as_ref().and_then(|c| parse_color(c))
                 .or_else(|| self.text_color.as_ref().and_then(|c| parse_color(c)))
+                .or(type_text)
                 .unwrap_or(Color::rgb(255, 255, 255))
         } else if self.is_pressed && self.pressed_text_color.is_some() {
             self.pressed_text_color.as_ref().and_then(|c| parse_color(c))
                 .or_else(|| self.text_color.as_ref().and_then(|c| parse_color(c)))
+                .or(type_text)
                 .unwrap_or(Color::rgb(255, 255, 255))
         } else if self.is_clicked && self.clicked_text_color.is_some() {
             self.clicked_text_color.as_ref().and_then(|c| parse_color(c))
                 .or_else(|| self.text_color.as_ref().and_then(|c| parse_color(c)))
+                .or(type_text)
                 .unwrap_or(Color::rgb(255, 255, 255))
         } else if self.is_hovered {
             self.hover_text_color.as_ref().and_then(|c| parse_color(c))
                 .or_else(|| self.text_color.as_ref().and_then(|c| parse_color(c)))
+                .or(type_text)
                 .unwrap_or(Color::rgb(255, 255, 255))
         } else if let Some(ref color) = self.text_color {
-            parse_color(color).unwrap_or(Color::rgb(255, 255, 255))
+            parse_color(color).or(type_text).unwrap_or(Color::rgb(255, 255, 255))
         } else {
-            theme.button_text_color
+            type_text.unwrap_or(theme.button_text_color)
         };
 
         // ===== 内容排布：图标 + 文本（任一或两者），整体水平垂直居中 =====
@@ -610,6 +853,211 @@ mod tests {
         assert_eq!(b.padding_top, 4.0);
         assert!(b.set_bound_attr("padding-bottom", "6px"));
         assert_eq!(b.padding_bottom, 6.0);
+    }
+
+    /// `type` / `plain` / `round` / `circle` 经派生宏接线回填；`round`/`circle` 覆盖 `border-radius`
+    /// 取短边一半（胶囊/正圆），关闭后恢复按 `border-radius` 取圆角且不超短边一半。
+    #[test]
+    fn type_plain_round_circle_are_bound_and_drive_radius() {
+        let mut b = Button::new(0.0, 0.0, 120.0, 40.0, "主要按钮");
+        // 缺省零回归：不填任何新属性时为空串 / false。
+        assert_eq!(b.btn_type, "");
+        assert!(!b.is_plain && !b.is_round && !b.is_circle);
+
+        assert!(b.set_bound_attr("type", "primary"));
+        assert_eq!(b.btn_type, "primary");
+        assert!(b.set_bound_attr("plain", "true"));
+        assert!(b.is_plain);
+        assert!(b.set_bound_attr("round", "1"));
+        assert!(b.is_round);
+        assert!(b.set_bound_attr("circle", "true"));
+        assert!(b.is_circle);
+
+        b.border_radius = 6.0;
+        assert_eq!(b.effective_radius(), 20.0, "round/circle 应取短边一半");
+        b.is_circle = false;
+        b.is_round = false;
+        assert_eq!(b.effective_radius(), 6.0, "关闭后回落到 border-radius");
+        b.border_radius = 100.0;
+        assert_eq!(b.effective_radius(), 20.0, "border-radius 不得超过短边一半");
+    }
+
+    /// 语义色对齐 Element UI：实心 = 主色 + 白字；plain = light-9 浅底 + 主色文字；
+    /// plain 悬停反转为实心；未指定 type 时不做任何推导（零回归）。
+    #[test]
+    fn type_palette_matches_element() {
+        let rgb = |c: Color| (c.red, c.green, c.blue);
+
+        let solid = ButtonType::Primary.colors(false, BtnTypeState::Normal).unwrap();
+        assert_eq!(rgb(solid.bg), (64, 158, 255));
+        assert_eq!(rgb(solid.border), (64, 158, 255));
+        assert_eq!(rgb(solid.text), (255, 255, 255));
+
+        let plain = ButtonType::Success.colors(true, BtnTypeState::Normal).unwrap();
+        assert_eq!(rgb(plain.bg), (240, 249, 235), "plain 常规态取 Element light-9");
+        assert_eq!(rgb(plain.text), (103, 194, 58), "plain 常规态文字为主色");
+
+        let plain_hover = ButtonType::Success.colors(true, BtnTypeState::Hover).unwrap();
+        assert_eq!(rgb(plain_hover.bg), (103, 194, 58), "plain 悬停反转为实心");
+        assert_eq!(rgb(plain_hover.text), (255, 255, 255));
+
+        // 禁用态：实心淡化为主色 light-5 + 白字；plain 保留极浅底、文字为主色淡化后的颜色。
+        let solid_disabled = ButtonType::Primary.colors(false, BtnTypeState::Disabled).unwrap();
+        assert_eq!(rgb(solid_disabled.bg), (159, 206, 255));
+        assert_eq!(rgb(solid_disabled.text), (255, 255, 255));
+        let plain_disabled = ButtonType::Primary.colors(true, BtnTypeState::Disabled).unwrap();
+        assert_eq!(rgb(plain_disabled.bg), (236, 245, 255), "plain 禁用保持 Element light-9 底");
+        assert_eq!(rgb(plain_disabled.text), (159, 206, 255), "plain 禁用文字为主色淡化后颜色");
+
+        // 未知取值 / 空串均按「未指定」处理，不影响历史外观。
+        assert!(ButtonType::from_str("").is_none());
+        assert!(ButtonType::from_str("whatever").is_none());
+        assert!(ButtonType::None.colors(false, BtnTypeState::Normal).is_none());
+    }
+
+    /// 记录首个矩形绘制的填充/描边/圆角，用于验证 type 配色与形状真正落到绘制指令上。
+    struct RecordingRender {
+        fill: Option<ColorStyle>,
+        stroke_width: Option<u32>,
+        radius_px: Option<i32>,
+    }
+    impl RecordingRender {
+        fn new() -> Self {
+            Self { fill: None, stroke_width: None, radius_px: None }
+        }
+        fn fill_rgb(&self) -> (u8, u8, u8) {
+            match self.fill.as_ref() {
+                Some(ColorStyle::Color(c)) => (c.red, c.green, c.blue),
+                _ => panic!("首个矩形应为纯色填充"),
+            }
+        }
+    }
+    impl Render for RecordingRender {
+        fn draw_shape(&mut self, shape: Shape) {
+            // 按钮的背景恒为首个矩形，后续（左侧竖条/文字）无需记录。
+            if self.fill.is_some() {
+                return;
+            }
+            if let Shape::Rectangle(ShapeAttr(rect, attr)) = shape {
+                if let Some(f) = attr.fill_attr {
+                    self.fill = Some(f.color_style);
+                }
+                if let Some(s) = attr.stroke_attr {
+                    self.stroke_width = Some(s.line_width);
+                }
+                self.radius_px = rect.radius.map(|r| match r.top_left {
+                    huiyu_gui_ui::style::unit::Unit::Px(v) => v,
+                    _ => -1,
+                });
+            }
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// 验 type 配色/形状真落到绘制指令：实心主色、plain 浅底、circle 半短边半径，
+    /// 且显式 background-color 压过 type 推导。
+    #[test]
+    fn render_applies_type_colors_and_shapes() {
+        let mut solid = Button::new(0.0, 0.0, 120.0, 40.0, "主要按钮");
+        solid.btn_type = "primary".to_string();
+        solid.border_radius = 4.0;
+        let mut r = RecordingRender::new();
+        solid.render(&mut r);
+        assert_eq!(r.fill_rgb(), (64, 158, 255), "实心主要按钮背景应为 #409EFF");
+        assert_eq!(r.stroke_width, Some(1), "type 按钮缺省 1px 描边");
+        assert_eq!(r.radius_px, Some(4));
+
+        let mut plain = Button::new(0.0, 0.0, 120.0, 40.0, "成功按钮");
+        plain.btn_type = "success".to_string();
+        plain.is_plain = true;
+        let mut r = RecordingRender::new();
+        plain.render(&mut r);
+        assert_eq!(r.fill_rgb(), (240, 249, 235), "plain 成功按钮取 Element light-9 底色");
+
+        let mut circle = Button::new(0.0, 0.0, 40.0, 40.0, "");
+        circle.btn_type = "danger".to_string();
+        circle.is_plain = true;
+        circle.is_circle = true;
+        let mut r = RecordingRender::new();
+        circle.render(&mut r);
+        assert_eq!(r.radius_px, Some(20), "circle 取短边一半，忽略 border-radius");
+
+        let mut custom = Button::new(0.0, 0.0, 120.0, 40.0, "自定义");
+        custom.btn_type = "primary".to_string();
+        custom.bg_color = Some("#123456".to_string());
+        let mut r = RecordingRender::new();
+        custom.render(&mut r);
+        assert_eq!(r.fill_rgb(), (0x12, 0x34, 0x56), "显式 background-color 优先于 type");
+
+        // 未指定 type：保留历史缺省（2px 描边），不触发任何 type 推导。
+        let legacy = Button::new(0.0, 0.0, 120.0, 40.0, "普通");
+        let mut r = RecordingRender::new();
+        legacy.render(&mut r);
+        assert_eq!(r.stroke_width, Some(2));
+
+        // 禁用态：主色向白淡化 50%（Element disabled 观感）。
+        let mut disabled = Button::new(0.0, 0.0, 120.0, 40.0, "禁用按钮");
+        disabled.btn_type = "primary".to_string();
+        disabled.is_disabled = true;
+        disabled.border_radius = 4.0;
+        let mut r = RecordingRender::new();
+        disabled.render(&mut r);
+        assert_eq!(r.fill_rgb(), (159, 206, 255), "禁用态应取主色 lighten 50%");
+    }
+
+    /// `create_widget` 应消费 `type`/`plain`/`round`/`circle` 与 `disabled`；未写 `border-radius` 时
+    /// type 按钮缺省 4px 圆角（与 Element 观感一致）。
+    #[test]
+    fn dsl_type_attrs_are_consumed_by_factory() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(r#"Button { type: "danger" plain: true disabled: true width: 100px height: 32px }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Button 应创建成功");
+        let mut guard = ptr.lock().unwrap();
+        let b = guard.as_any_mut().downcast_mut::<Button>().expect("应为 Button");
+        assert_eq!(b.btn_type, "danger");
+        assert!(b.is_plain);
+        assert!(b.is_disabled, "DSL `disabled: true` 应由工厂臂落到 is_disabled");
+        assert!(!b.is_enabled());
+        assert_eq!(b.border_radius, 4.0, "type 按钮未写 border-radius 时应缺省 4px");
+
+        // 未写 type 时保持历史方角（border-radius 缺省 0）。
+        let comps = parse_layout(r#"Button { text: "普通" width: 80px height: 30px }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Button 应创建成功");
+        let mut guard = ptr.lock().unwrap();
+        let b = guard.as_any_mut().downcast_mut::<Button>().expect("应为 Button");
+        assert_eq!(b.btn_type, "");
+        assert_eq!(b.border_radius, 0.0);
     }
 
     /// `id:` 经 `create_widget` 统一回填到 `Widget::dsl_id`，使 Button 可被

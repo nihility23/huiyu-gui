@@ -180,6 +180,10 @@ Table {
 - 颜色取主题键 `list_scrollbar_color`（与 List / Tree / Select / Tab 共用）。
 - 轨道横向跨度为**中部可滚视口**：选择列 gutter 与左右锁定列不参与，锁定列永远贴合表格左右缘。
 - 滚动位置（纵、横两轴）在**整树重建（窗口最大化 / resize / 热重载）后仍保留**：重建前采集 `(id, 纵向偏移, 横向偏移)`、数据回填后按新表宽重算的 `max_scroll_x()` 钳制回注（`restore_scroll_offset_x`）。
+- **翻页 / 筛选 / 换数据源后纵向回顶**：`data:` 整体换绑时，若新行集的 `#[key]` 序列与当前不同，纵向偏移自动复位到首行、横向按当前列宽钳制；
+  若 key 序列一致（点击、`UpdateRegion` 等把同一批行重推一遍），则原地保留滚动位置，不打断正在看的那一段。
+- **表高 / 行高 / 表头高变化后偏移自动钳进新范围**：拉高表体、改行高后旧偏移不会把表体顶成空白；
+  需要无条件回顶时显式调 `scroll_to_top()`。
 
 ::: warning
 声明了 `fixed` 列时，表头与数据行走「三分带」渲染（左锁带 / 可滚带 / 右锁带），可滚带需裁剪到中部视口：
@@ -230,6 +234,8 @@ Table {
 | border-radius | 圆角半径 | number (px) | — | — |
 | hover-bg-color | 行悬停背景色 | string | 颜色值 | 主题色 |
 | :clicked 块 | 选中（锁定）行背景（`background-color`） | — | 颜色值 | 主题色 |
+| stripe | 斑马纹（隔行底纹）开关：`true` 时 0-based 奇数下标行（视觉第 2/4/… 行）铺条纹底色；优先级低于悬停/选中、高于 `background-color` | boolean | true / false | false |
+| stripe-bg-color | 斑马纹行背景色（支持 `linear-gradient(...)`）；未设置时按主题表面色自动取一暗/一亮档，保证浅/深色主题下都可见 | string | 颜色值 | 主题自适应 |
 | editable | 是否让所有列变为可编辑 | boolean | true / false | false |
 | selectable | 是否显示最左侧复选框选择列（行勾选 + 表头全选） | boolean | true / false | false |
 | checkbox-width | 选择列宽度（`selectable` 为 true 时生效） | number (px) | — | 40 |

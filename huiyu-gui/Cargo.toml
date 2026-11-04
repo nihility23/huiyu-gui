@@ -102,6 +102,11 @@ android = [
     "dep:huiyu-gui-platform-android",
     "dep:android-activity",
 ]
+# Android NDK Camera2 采集后端（默认关）。开启后 huiyu-gui-platform-android 会编译
+# android_camera.rs，最终 .so 硬链接 libcamera2ndk.so / libmediandk.so；部分定制 ROM
+# 没有 libcamera2ndk.so，会让 System.loadLibrary 失败、应用启动即闪退。仅需要 Camera
+# 组件的 Android 应用再打开。
+android-camera = ["huiyu-gui-platform-android?/sys-camera"]
 # iOS 同 Android：设备采集/枚举走 core 内建后端（cpal / if-addrs 均支持该目标），
 # 只额外需要壳工程的权限声明（NSMicrophoneUsageDescription）。
 ios = ["tiny-skia", "huiyu-gui-core/sys-microphone", "huiyu-gui-core/sys-network", "dep:huiyu-gui-platform-ios"]

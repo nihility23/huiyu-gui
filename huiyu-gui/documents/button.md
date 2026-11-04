@@ -26,6 +26,62 @@ async fn on_button_click(&mut self) {
 }
 ```
 
+### 按钮类型（type）
+
+`type` 对齐 Element UI 的语义色，取值 `default` / `primary` / `success` / `info` / `warning` / `danger`：
+
+| type | 主色 | 说明 |
+|------|------|------|
+| `default` | — | 白底 / `#dcdfe6` 描边 / `#606266` 文字，悬停转浅蓝 |
+| `primary` | `#409EFF` | 主要操作 |
+| `success` | `#67C23A` | 成功 / 完成 |
+| `info` | `#909399` | 信息 / 中性 |
+| `warning` | `#E6A23C` | 警告 |
+| `danger` | `#F56C6C` | 危险 / 删除 |
+
+未写 `type`（或写成无法识别的值）时**不启用任何类型配色**，按钮完全沿用主题（对既有 `.ui` 逐像素零回归）。显式 `background-color` / `color` / `border-color` 与 `:hover` / `:clicked` / `:pressed` / `:active` 伪类色**始终优先**于 `type` 推导。
+
+```qml
+Button { text: "默认按钮" type: "default" width: 96px height: 40px }
+Button { text: "主要按钮" type: "primary" width: 96px height: 40px }
+Button { text: "成功按钮" type: "success" width: 96px height: 40px }
+Button { text: "信息按钮" type: "info"    width: 96px height: 40px }
+Button { text: "警告按钮" type: "warning" width: 96px height: 40px }
+Button { text: "危险按钮" type: "danger"  width: 96px height: 40px }
+```
+
+尺寸缺省值也随 `type` 调整：未写 `border-radius` 时缺省 4px 圆角、未写 `border-width` 时缺省 1px 描边（对齐 Element 观感）；未写 `type` 时仍是历史缺省（方角 / 2px）。
+
+### 朴素按钮（plain）
+
+`plain: true` 配合 `type` 得到「浅底 + 主色文字 + 浅色描边」的朴素样式（底色为 Element light-9，如 primary → `#ecf5ff`），悬停 / 按下反转为实心主色。
+
+```qml
+Button { text: "朴素按钮"  type: "default" plain: true width: 96px height: 40px }
+Button { text: "主要按钮"  type: "primary" plain: true width: 96px height: 40px }
+Button { text: "危险按钮"  type: "danger"  plain: true width: 96px height: 40px }
+```
+
+### 圆角与圆形（round / circle）
+
+- `round: true`：胶囊按钮，圆角直接取短边一半（忽略 `border-radius`）；
+- `circle: true`：同上，配合等宽高等尺寸即为正圆，最常用于仅图标按钮。
+
+```qml
+Button { text: "主要按钮" type: "primary" round: true width: 96px height: 40px }
+
+Button {
+    type: "primary"
+    plain: true
+    circle: true
+    width: 40px
+    height: 40px
+    icon: "assets/image/tool-fill.png"
+    icon-width: 20px
+    icon-height: 20px
+}
+```
+
 ### 自定义配色
 
 通过 `background-color`、`color` 等通用样式属性定制外观；`:hover { ... }` 块内声明悬停态样式。
@@ -91,11 +147,23 @@ Button {
 
 ### 禁用态
 
-按钮可禁用（`set_enabled(false)`），禁用时不响应点击与悬停。运行期也可通过 `set_widget_attr` 动态修改文字与配色（绑定 `{{}}` 重放即走此路径）。
+按钮可用 DSL `disabled: true` 声明禁用，也可在运行期用 `set_enabled(false)` 关闭交互。禁用后不响应点击、悬停与按下（不派发 `@click`、不进入 `:hover` / `:pressed` 态），配色随 `type` 淡化：
+
+- 实心按钮：主色向白淡化 50%（如 `primary` → `#9FCEFF`）+ 白字；
+- `plain` 按钮：保持极浅底，边框再淡一级，文字取淡化后的主色；
+- 未指定 `type` 时沿用主题禁用色。
+
+```qml
+Button { text: "禁用按钮" type: "primary" disabled: true width: 96px height: 40px }
+Button { text: "禁用朴素" type: "primary" plain: true disabled: true width: 96px height: 40px }
+Button { text: "禁用成功" type: "success" round: true disabled: true width: 96px height: 40px }
+```
 
 ```rust
-// 关闭交互
+// 运行期开关交互
 button.set_enabled(false);
+// 或经属性下发（与 DSL 同一路径，支持 `disabled: {{expr}}` 数据绑定）
+reg.set_widget_attr(widget_id, "disabled", "true");
 // 运行期改文案 / 配色（触发增量重绘）
 reg.set_widget_attr(widget_id, "text", "Submitted");
 reg.set_widget_attr(widget_id, "background-color", "#4caf7d");
@@ -189,6 +257,11 @@ Button {
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | text | 按钮文字（省略时配合 icon 即为仅图标按钮） | string | — | — |
+| type | 语义类型（对齐 Element UI）：`default` / `primary` / `success` / `info` / `warning` / `danger`；省略时不启用类型配色 | string | 见上表 | — |
+| plain | 朴素（浅色）风格：浅色底 + 主色文字，悬停反转为实心；需配合 `type` 使用 | boolean | true / false | false |
+| round | 胶囊圆角：圆角取短边一半（忽略 `border-radius`） | boolean | true / false | false |
+| circle | 圆形：同 `round`，配合等宽高等尺寸即为正圆 | boolean | true / false | false |
+| disabled | 禁用交互（不派发 `@click`、不响应悬停 / 按下），配色随 `type` 淡化 | boolean | true / false | false |
 | icon | 图标资源路径 | string(url) | 如 `"assets/image/tool-fill.png"` | — |
 | icon-width | 图标绘制宽度 | number (px) | — | 18 |
 | icon-height | 图标绘制高度 | number (px) | — | 18 |

@@ -1,43 +1,61 @@
-# 片段：按钮 Button
 VLayout {
     width: match_parent
     height: wrap_content
     space: 14px
     padding: 28px
     Label { text: "Button 按钮" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Label { text: "类型（type）实心按钮：default / primary / success / info / warning / danger" font-size: 14px color: #909399 width: match_parent height: 26px }
     HLayout {
         width: match_parent
         height: wrap_content
         space: 12px
-        Button { text: "主要按钮" width: 120px height: 40px background-color: #409EFF color: #ffffff border-width: 0 border-radius: 6px @click: "on_button_click" }
-        Button { text: "成功按钮" width: 120px height: 40px background-color: #67c23a color: #ffffff border-width: 0 border-radius: 6px @click: "on_button_click" }
-        Button { text: "危险按钮" width: 120px height: 40px background-color: #f56c6c color: #ffffff border-width: 0 border-radius: 6px @click: "on_button_click" }
-        Button { text: "禁用按钮" width: 120px height: 40px disabled: true }
+        Button { text: "默认按钮" type: "default" width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "主要按钮" type: "primary" width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "成功按钮" type: "success" width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "信息按钮" type: "info" width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "警告按钮" type: "warning" width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "危险按钮" type: "danger" width: 96px height: 40px @click: "on_button_click" }
     }
-    Label { text: "带边框 / 圆角 / 悬停样式：" font-size: 14px color: #909399 width: match_parent height: 26px }
+    Label { text: "朴素按钮（plain：浅色底 + 主色文字，悬停反转为实心）：" font-size: 14px color: #909399 width: match_parent height: 26px }
     HLayout {
         width: match_parent
         height: wrap_content
         space: 12px
-        Button { text: "圆角" width: 120px height: 40px border-width: 1 border-color: #409EFF border-radius: 20px background-color: #ffffff color: #409EFF :hover { background-color: #ecf5ff } @click: "on_button_click" }
-        Button { text: "朴素" width: 120px height: 40px border-width: 1 border-color: #dcdfe6 background-color: #ffffff color: #606266 @click: "on_button_click" }
+        Button { text: "朴素按钮" type: "default" plain: true width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "主要按钮" type: "primary" plain: true width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "成功按钮" type: "success" plain: true width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "信息按钮" type: "info" plain: true width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "警告按钮" type: "warning" plain: true width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "危险按钮" type: "danger" plain: true width: 96px height: 40px @click: "on_button_click" }
     }
-    Label { text: "仅图标 / 图标+文字：" font-size: 14px color: #909393 width: match_parent height: 26px }
+    Label { text: "圆角胶囊（round）与圆形（circle）：" font-size: 14px color: #909399 width: match_parent height: 26px }
     HLayout {
         width: match_parent
         height: wrap_content
         space: 12px
-        Button { width: 40px height: 40px icon: "assets/image/tool-fill.png" icon-width: 20px icon-height: 20px background-color: #409EFF border-width: 0 border-radius: 6px @click: "on_button_click" }
-        Button { text: "编辑" width: 120px height: 40px icon: "assets/image/edit-bold2-fill.png" icon-width: 18px icon-height: 18px background-color: #67c23a color: #ffffff border-width: 0 border-radius: 6px @click: "on_button_click" }
+        Button { text: "主要按钮" type: "primary" round: true width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "成功按钮" type: "success" round: true width: 96px height: 40px @click: "on_button_click" }
+        Button { text: "危险按钮" type: "danger" round: true width: 96px height: 40px @click: "on_button_click" }
+        Button { type: "primary" plain: true circle: true width: 40px height: 40px icon: "assets/image/tool-fill.png" icon-width: 20px icon-height: 20px @click: "on_button_click" }
+        Button { type: "success" plain: true circle: true width: 40px height: 40px icon: "assets/image/edit-bold2-fill.png" icon-width: 20px icon-height: 20px @click: "on_button_click" }
+        Button { type: "danger" plain: true circle: true width: 40px height: 40px icon: "assets/image/folder-fill.png" icon-width: 20px icon-height: 20px @click: "on_button_click" }
     }
-    Label { text: "渐变背景 / 渐变边框（linear-gradient，值需整体加引号）：" font-size: 14px color: #909393 width: match_parent height: 26px }
+    Label { text: "禁用 / 自定义配色 / :hover / 渐变：" font-size: 14px color: #909399 width: match_parent height: 26px }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        Button { text: "禁用按钮" type: "primary" width: 96px height: 40px disabled: true }
+        Button { text: "禁用朴素" type: "primary" plain: true width: 96px height: 40px disabled: true }
+        Button { text: "自定义圆角" width: 110px height: 40px border-width: 1 border-color: #409EFF border-radius: 20px background-color: #ffffff color: #409EFF :hover { background-color: #ecf5ff } @click: "on_button_click" }
+        Button { text: "编辑" width: 110px height: 40px icon: "assets/image/edit-bold2-fill.png" icon-width: 18px icon-height: 18px background-color: #67c23a color: #ffffff border-width: 0 border-radius: 6px @click: "on_button_click" }
+    }
     HLayout {
         width: match_parent
         height: wrap_content
         space: 12px
         Button { text: "横向渐变" width: 140px height: 44px background-color: "linear-gradient(to right, #2e72b8, #495ba8)" color: #ffffff border-width: 0 border-radius: 8px @click: "on_button_click" }
         Button { text: "纵向渐变" width: 140px height: 44px background-color: "linear-gradient(to bottom, #d69a1e, #e06a3f)" color: #ffffff border-width: 0 border-radius: 22px @click: "on_button_click" }
-        Button { width: 44px height: 44px icon: "assets/image/folder-fill.png" background-color: "linear-gradient(135deg, #249b9c, #2b0654)" border-width: 0 border-radius: 12px @click: "on_button_click" }
         Button { text: "渐变边框" width: 140px height: 44px background-color: #ffffff color: #303133 border-width: 2 border-radius: 0 border-color: "linear-gradient(to right, #f56c6c, #409eff)" @click: "on_button_click" }
     }
 }

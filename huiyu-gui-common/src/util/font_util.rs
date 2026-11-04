@@ -17,6 +17,25 @@ pub const FONT_CANDIDATE_PATHS: [&str; 5] = [
     "C:/Windows/Fonts/msyh.ttc",
 ];
 
+/// Android 系统 CJK 字体路径（按优先级）。
+///
+/// 为什么必须在这里兜底：fontdb 的 `load_system_fonts` 不覆盖 Android，
+/// `FontSystem::new()` 在 Android 上只解析到 **0 个字体**；而上面那套候选
+/// （`assets/` 内嵌 + `C:/Windows/Fonts`）在 Android 上同样全 miss。
+/// 一旦字库为空，shaping 里的 `FontFallbackIter` 拿不到任何 face，cosmic-text 会
+/// `expect("no default font found")` panic（渲染线程崩溃 → Activity 被销毁，
+/// 表现为「点开即闪退」）。
+///
+/// 注意这里**不走 AssetProvider**：Web/Android 注入的 `EmbeddedAssetProvider` 只认
+/// 编译期内嵌表，读不到系统目录，故由 [`load_msyh_font`] 直接 `std::fs` 读盘。
+/// 系统 CJK 字体在 AOSP 7+ 与各家 ROM 上均存在（TTC 取集合内首个字面即可）。
+pub const ANDROID_SYSTEM_FONT_PATHS: [&str; 4] = [
+    "/system/fonts/NotoSansCJK-Regular.ttc",
+    "/system/fonts/NotoSansSC-Regular.otf",
+    "/system/fonts/DroidSansFallback.ttf",
+    "/system/fonts/DroidSansFallbackLegacy.ttf",
+];
+
 /// 加载微软雅黑/黑体字体（自动搜索多个可能的路径）
 ///
 /// 按 [`FONT_CANDIDATE_PATHS`] 的优先级依次尝试，取第一个能成功加载的：
@@ -25,6 +44,7 @@ pub const FONT_CANDIDATE_PATHS: [&str; 5] = [
 /// 3. Windows 系统字体目录下的 simhei.ttf
 /// 4. 项目资源目录下的 msyh.ttc（微软雅黑字体集合）
 /// 5. Windows 系统字体目录下的 msyh.ttc
+/// 6. Android：系统 CJK 字体（见 [`ANDROID_SYSTEM_FONT_PATHS`]，直读 `/system/fonts`）
 ///
 /// # 返回值
 /// - 找到字体时返回字体数据的字节数组
@@ -38,6 +58,16 @@ pub fn load_msyh_font() -> Result<Vec<u8>, String> {
         }
     }
 
+    // Android 兜底：直读系统字体（内嵌提供者只认编译期内嵌表，读不到 /system/fonts）。
+    // 不补这一步，Android 上字库为空 → cosmic-text shaping panic → 应用启动即退出。
+    #[cfg(target_os = "android")]
+    {
+        for path in ANDROID_SYSTEM_FONT_PATHS.iter() {
+            if let Ok(data) = std::fs::read(path) {
+                return Ok(data);
+            }
+        }
+    }
     Err(format!(
         "Could not find font file; tried {:?}",
         FONT_CANDIDATE_PATHS

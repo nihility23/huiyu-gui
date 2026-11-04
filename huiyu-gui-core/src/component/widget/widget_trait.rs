@@ -1538,6 +1538,57 @@ impl WidgetRegistry {
         None
     }
 
+    /// 收集所有处于展开态的可搜索 Select：顶层注册表 + 容器内部。
+    ///
+    /// ScrollView 等容器缓存的 Select **不在** `widgets` 中，只在展开时经
+    /// `overlay_inner_sources` 登记一份指针。键盘处理若只扫顶层 `widgets`，
+    /// 「Select 写在片段/ScrollView 里」这一最常见写法在展开后打字毫无反应、
+    /// 下拉也不过滤。返回 (组件 id, 指针)，id 即事件源（内部件为模板 id）。
+    fn expanded_filterable_selects(&self) -> Vec<(u64, WidgetPtr)> {
+        let mut out: Vec<(u64, WidgetPtr)> = Vec::new();
+        for (id, ptr) in self.widgets.iter().chain(self.overlay_inner_sources.iter()) {
+            let hit = if let Ok(w) = ptr.lock() {
+                w.as_any()
+                    .downcast_ref::<crate::component::widget::select::Select>()
+                    .map(|s| s.is_expanded && s.is_filterable)
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if hit {
+                out.push((*id, std::sync::Arc::clone(ptr)));
+            }
+        }
+        out
+    }
+
+    /// 标脏展开态 Select 所在宿主：顶层件直接进 `dirty_widgets`；容器内部件（其 id 不在
+    /// `widgets` 里，直接塞 `dirty_widgets` 画不出来）改为标脏缓存它的那个 ScrollView。
+    fn mark_select_host_dirty(&mut self, id: u64, target: &WidgetPtr) {
+        if self.widgets.contains_key(&id) {
+            self.dirty_widgets.insert(id);
+            return;
+        }
+        let mut host: Option<u64> = None;
+        for (sid, widget) in self.widgets.iter() {
+            let hit = if let Ok(mut w) = widget.lock() {
+                w.as_any_mut()
+                    .downcast_mut::<crate::component::widget::scrollview::ScrollView>()
+                    .map(|s| s.mark_inner_dirty(target))
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if hit {
+                host = Some(*sid);
+                break;
+            }
+        }
+        if let Some(sid) = host {
+            self.dirty_widgets.insert(sid);
+        }
+    }
+
     /// 查找当前展开的 DatePicker（含顶层与 ScrollView 内部），返回其 id 与 widget 指针
     fn find_expanded_date_picker(&self) -> Option<(u64, WidgetPtr)> {
         for (id, widget) in self.widgets.iter() {
@@ -2401,9 +2452,17 @@ impl WidgetRegistry {
         let reregister_ids = std::mem::take(&mut self.pending_overlay_reregister);
         for id in reregister_ids {
             self.unregister_overlay(id);
-            // 先收集需要创建 overlay 的信息，避免借用冲突
+            // 先收集需要创建 overlay 的信息，避免借用冲突。
+            // 源组件可能不在顶层 widgets（片段/ScrollView 内的 Select 只在展开时经
+            // `overlay_inner_sources` 登记一份指针），两处都要查，否则搜索框打字后
+            // 下拉列表仍是旧的过滤结果。
+            let source = self
+                .widgets
+                .get(&id)
+                .cloned()
+                .or_else(|| self.overlay_inner_sources.get(&id).cloned());
             let overlay_to_register = {
-                if let Some(widget_ptr) = self.widgets.get(&id) {
+                if let Some(widget_ptr) = source {
                     if let Ok(w) = widget_ptr.lock() {
                         if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
                             if select.is_expanded {
@@ -2444,6 +2503,10 @@ impl WidgetRegistry {
             };
             if let Some(overlay) = overlay_to_register {
                 self.register_overlay(overlay);
+            } else if !self.widgets.contains_key(&id) {
+                // 内部件已收起（或不再需要 Overlay）：清掉源映射，
+                // 避免后续点击/悬停按旧 id 命中已失效的指针
+                self.overlay_inner_sources.remove(&id);
             }
         }
     }
@@ -2980,12 +3043,21 @@ impl WidgetRegistry {
                         let so = select.scroll_offset;
                         use crate::operation::clickable::Clickable;
                         select.handle_mouse_click(x, y + so);
-                        self.dirty_widgets.insert(hit_source_id);
-                    
+                        // 内部件的 id 不在 `widgets` 里，直接塞 dirty_widgets 画不出来（多选切选项
+                        // 后主体标签会不刷新），交由辅助方法反查宿主容器代标脏
+                        self.mark_select_host_dirty(hit_source_id, &widget);
+
                         if was_expanded && !select.is_expanded {
                             // Select 收起，注销 Overlay
                             overlay_action = Some(OverlayAction::Unregister(hit_source_id));
                             self.select_just_collapsed = true;
+                            // 片段/ScrollView 内的 Select 不在顶层 widgets：注销源映射，并请求整帧重绘
+                            // ——收起的增量帧只重画顶层脏件，够不到内部件主体，
+                            // 否则主体会停在搜索框/旧选中项上（与 DatePicker 收起路径同口径）
+                            if !self.widgets.contains_key(&hit_source_id) {
+                                self.overlay_inner_sources.remove(&hit_source_id);
+                                self.needs_full_render = true;
+                            }
                             if select.selected_index != old_index {
                                 events.push(Event::new(EventType::Change, hit_source_id).with_value(select.get_selected_value().unwrap_or("")));
                             }
@@ -3333,38 +3405,46 @@ impl WidgetRegistry {
             return events;
         }
 
-        // 2. 检查是否有展开的 Select，点击非 Overlay 区域时收起
-        // 检查是否有展开的 Select（含内部），点击非 Overlay 区域时收起
+        // 2. 检查是否有展开的 Select（含内部），点击非 Overlay 区域时收起
         let expanded_select = self.find_expanded_select();
 
         if let Some((select_id, widget)) = expanded_select {
             let mut overlay_action: Option<OverlayAction> = None;
             if let Ok(mut w) = widget.lock() {
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                        let was_expanded = select.is_expanded;
-                        let old_index = select.selected_index;
-                        // 屏幕坐标换算为内容坐标（内部 Select 需加回滚动偏移）
-                        let so = select.scroll_offset;
-                        use crate::operation::clickable::Clickable;
-                        select.handle_mouse_click(x, y + so);
-                        self.dirty_widgets.insert(select_id);
+                    let was_expanded = select.is_expanded;
+                    let old_index = select.selected_index;
+                    // 屏幕坐标换算为内容坐标（内部 Select 需加回滚动偏移）
+                    let so = select.scroll_offset;
+                    use crate::operation::clickable::Clickable;
+                    select.handle_mouse_click(x, y + so);
+                    // 内部件的 id 不在 `widgets` 里，直接塞 dirty_widgets 画不出来，
+                    // 交由辅助方法反查宿主容器代标脏
+                    self.mark_select_host_dirty(select_id, &widget);
 
-                        if was_expanded && !select.is_expanded {
-                            overlay_action = Some(OverlayAction::Unregister(select_id));
-                            self.select_just_collapsed = true;
-                            if select.selected_index != old_index {
-                                events.push(Event::new(EventType::Change, select_id).with_value(select.get_selected_value().unwrap_or("")));
-                            }
+                    if was_expanded && !select.is_expanded {
+                        overlay_action = Some(OverlayAction::Unregister(select_id));
+                        self.select_just_collapsed = true;
+                        // 片段/ScrollView 内的 Select 不在顶层 widgets：注销源映射，并请求整帧重绘
+                        // ——收起的增量帧只重画顶层脏件，够不到内部件主体，
+                        // 否则主体会停在搜索框/旧选中项上（与 DatePicker 收起路径同口径）
+                        if !self.widgets.contains_key(&select_id) {
+                            self.overlay_inner_sources.remove(&select_id);
+                            self.needs_full_render = true;
                         }
-                        // 多选：选项切换（此路径通常不发生，防御性处理）
-                        if let Some(cv) = select.take_pending_change() {
-                            events.push(Event::new(EventType::Change, select_id).with_value(cv));
-                            if select.is_expanded {
-                                overlay_action = Some(OverlayAction::Register(select.create_overlay_entry(select_id)));
-                            }
+                        if select.selected_index != old_index {
+                            events.push(Event::new(EventType::Change, select_id).with_value(select.get_selected_value().unwrap_or("")));
+                        }
+                    }
+                    // 多选：选项切换（此路径通常不发生，防御性处理）
+                    if let Some(cv) = select.take_pending_change() {
+                        events.push(Event::new(EventType::Change, select_id).with_value(cv));
+                        if select.is_expanded {
+                            overlay_action = Some(OverlayAction::Register(select.create_overlay_entry(select_id)));
                         }
                     }
                 }
+            }
             match overlay_action {
                 Some(OverlayAction::Register(entry)) => self.register_overlay(entry),
                 Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
@@ -7203,8 +7283,18 @@ impl WidgetRegistry {
     pub fn handle_char_input(&mut self, c: char) -> Vec<Event> {
         let mut events = Vec::new();
 
-        // 优先检查展开的 filterable Select，截获键盘输入
-        for (id, widget) in self.widgets.iter() {
+        // 优先检查展开的 filterable Select，截获键盘输入。
+        // 必须连片段/ScrollView 内部件一起扫：它们的 id 不在 `widgets` 里，只在展开时经
+        // `overlay_inner_sources` 登记一份指针；只扫顶层会漏掉「Select 写在片段里」这一最
+        // 常见写法，表现为搜索框打字无反应、下拉列表不刷新。
+        let filter_targets = self.expanded_filterable_selects();
+        // 是否存在展开的 filterable Select（决定是否需要跳过 Input/TextArea 的键盘处理）。
+        // 必须在下面的遍历循环之前一次性计算：循环体持有某个 widget 的锁后再遍历并 lock
+        // 同一批 widgets，会对同一个非重入 std::sync::Mutex 二次加锁 → 自死锁
+        // （表现为在输入框里打字时界面卡死）。
+        let has_filterable_select = !filter_targets.is_empty();
+        for (id, widget) in filter_targets {
+            let mut typed: Option<(String, bool)> = None;
             if let Ok(mut w) = widget.lock() {
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     if select.is_expanded && select.is_filterable {
@@ -7215,30 +7305,22 @@ impl WidgetRegistry {
                         select.filter_text.insert(byte_idx, c);
                         select.filter_cursor += 1;
                         select.update_filtered_indices();
-                        self.dirty_widgets.insert(*id);
-                        self.pending_overlay_reregister.insert(*id);
-                        events.push(Event::new(EventType::Input, *id).with_value(select.filter_text.clone()));
-                        // 如果有 filter_method，额外发出 Filter 事件
-                        if select.filter_method.is_some() {
-                            events.push(Event::new(EventType::Filter, *id).with_value(select.filter_text.clone()));
-                        }
+                        typed = Some((select.filter_text.clone(), select.filter_method.is_some()));
                     }
                 }
             }
-        }
-
-        // 是否存在展开的 filterable Select（决定是否需要跳过 Input/TextArea 的键盘处理）。
-        // 必须在下面的遍历循环之前一次性计算：循环体持有某个 widget 的锁后再遍历并 lock
-        // 同一批 widgets，会对同一个非重入 std::sync::Mutex 二次加锁 → 自死锁
-        // （表现为在输入框里打字时界面卡死）。
-        let has_filterable_select = self.widgets.values().any(|ptr| {
-            if let Ok(ww) = ptr.lock() {
-                if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                    return s.is_expanded && s.is_filterable;
+            if let Some((text, has_filter_method)) = typed {
+                // 内部件的 id 不在 `widgets`，直接塞 `dirty_widgets` 画不出来，交由辅助方法
+                // 反查宿主容器代标脏
+                self.mark_select_host_dirty(id, &widget);
+                self.pending_overlay_reregister.insert(id);
+                events.push(Event::new(EventType::Input, id).with_value(text.clone()));
+                // 如果有 filter_method，额外发出 Filter 事件
+                if has_filter_method {
+                    events.push(Event::new(EventType::Filter, id).with_value(text));
                 }
             }
-            false
-        });
+        }
 
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
@@ -7366,8 +7448,13 @@ impl WidgetRegistry {
             events.extend(self.drag_cancel_events());
         }
 
-        // 优先检查展开的 filterable Select，截获键盘输入
-        for (id, widget) in self.widgets.iter() {
+        // 优先检查展开的 filterable Select，截获键盘输入。
+        // 与 handle_char_input 同理：容器缓存的内容子件不在 `widgets` 里，必须用
+        // `expanded_filterable_selects` 一并纳入，否则片段里的 Select 键盘完全失效。
+        for (id, widget) in self.expanded_filterable_selects() {
+            let mut just_collapsed = false;
+            let mut change_events: Vec<Event> = Vec::new();
+            let mut snapshot: Option<(String, bool)> = None;
             if let Ok(mut w) = widget.lock() {
                 if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
                     if select.is_expanded && select.is_filterable {
@@ -7390,7 +7477,7 @@ impl WidgetRegistry {
                                 select.reset_filter_state();
                                 // 需要注销 overlay（通过 mark_overlay_reregister 会在 process 中发现 is_expanded=false 跳过注册）
                                 // 直接标记 select_just_collapsed 让调用方处理 overlay 注销
-                                self.select_just_collapsed = true;
+                                just_collapsed = true;
                                 true
                             }
                             "Enter" => {
@@ -7403,16 +7490,16 @@ impl WidgetRegistry {
                                             // 多选：切换该项并保持展开
                                             select.toggle_option(orig_idx);
                                             if let Some(cv) = select.take_pending_change() {
-                                                events.push(Event::new(EventType::Change, *id).with_value(cv));
+                                                change_events.push(Event::new(EventType::Change, id).with_value(cv));
                                             }
                                         } else {
                                             let old_index = select.selected_index;
                                             select.selected_index = orig_idx;
                                             select.is_expanded = false;
                                             select.reset_filter_state();
-                                            self.select_just_collapsed = true;
+                                            just_collapsed = true;
                                             if old_index != orig_idx {
-                                                events.push(Event::new(EventType::Change, *id).with_value(select.get_selected_value().unwrap_or("")));
+                                                change_events.push(Event::new(EventType::Change, id).with_value(select.get_selected_value().unwrap_or("")));
                                             }
                                         }
                                     }
@@ -7420,7 +7507,7 @@ impl WidgetRegistry {
                                     // 没有匹配选项，收起
                                     select.is_expanded = false;
                                     select.reset_filter_state();
-                                    self.select_just_collapsed = true;
+                                    just_collapsed = true;
                                 }
                                 true
                             }
@@ -7455,27 +7542,30 @@ impl WidgetRegistry {
                             _ => false,
                         };
                         if handled {
-                            self.dirty_widgets.insert(*id);
-                            self.pending_overlay_reregister.insert(*id);
-                            events.push(Event::new(EventType::Input, *id).with_value(select.filter_text.clone()));
-                            if select.filter_method.is_some() && key != "Escape" && key != "Enter" && key != "ArrowUp" && key != "ArrowDown" {
-                                events.push(Event::new(EventType::Filter, *id).with_value(select.filter_text.clone()));
-                            }
+                            snapshot = Some((select.filter_text.clone(), select.filter_method.is_some()));
                         }
                     }
+                }
+            }
+            // 选项切换/选中产生的 @change 先于 @input 发出，与原事件顺序一致
+            events.extend(change_events);
+            if just_collapsed {
+                self.select_just_collapsed = true;
+            }
+            if let Some((text, has_filter_method)) = snapshot {
+                // 内部件不在 `widgets` 里，需反查宿主容器代标脏
+                self.mark_select_host_dirty(id, &widget);
+                self.pending_overlay_reregister.insert(id);
+                events.push(Event::new(EventType::Input, id).with_value(text.clone()));
+                if has_filter_method && key != "Escape" && key != "Enter" && key != "ArrowUp" && key != "ArrowDown" {
+                    events.push(Event::new(EventType::Filter, id).with_value(text));
                 }
             }
         }
 
         // 同上：必须在遍历循环之前一次性计算，避免循环体持锁时对同一 Mutex 二次加锁自死锁。
-        let has_filterable_select = self.widgets.values().any(|ptr| {
-            if let Ok(ww) = ptr.lock() {
-                if let Some(s) = ww.as_any().downcast_ref::<crate::component::widget::select::Select>() {
-                    return s.is_expanded && s.is_filterable;
-                }
-            }
-            false
-        });
+        // 内部 Select（片段/ScrollView 内）也要算进来，否则搜索时按键会被 Input 分支吞掉。
+        let has_filterable_select = !self.expanded_filterable_selects().is_empty();
 
         // TreeSelect：Escape 收起展开的下拉树面板（注销 Overlay）
         if key == "Escape" {
@@ -8174,8 +8264,46 @@ impl WidgetRegistry {
 
     pub fn handle_ime_commit(&mut self, text: &str) -> Vec<Event> {
         let mut events = Vec::new();
+
+        // 展开的可搜索 Select 优先截获 IME 提交：中文等合成字符不经 KeyPressEvent 的
+        // `to_text`，只从这里到达；不在此接住就会「英文能过滤、打中文毫无反应」。
+        let filter_targets = self.expanded_filterable_selects();
+        let has_filterable_select = !filter_targets.is_empty();
+        for (id, widget) in filter_targets {
+            let mut typed: Option<(String, bool)> = None;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                    if select.is_expanded && select.is_filterable {
+                        let byte_idx = select.filter_text.char_indices()
+                            .nth(select.filter_cursor)
+                            .map(|(i, _)| i)
+                            .unwrap_or(select.filter_text.len());
+                        select.filter_text.insert_str(byte_idx, text);
+                        select.filter_cursor += text.chars().count();
+                        select.update_filtered_indices();
+                        typed = Some((select.filter_text.clone(), select.filter_method.is_some()));
+                    }
+                }
+            }
+            if let Some((value, has_filter_method)) = typed {
+                self.mark_select_host_dirty(id, &widget);
+                self.pending_overlay_reregister.insert(id);
+                events.push(Event::new(EventType::Input, id).with_value(value.clone()));
+                if has_filter_method {
+                    events.push(Event::new(EventType::Filter, id).with_value(value));
+                }
+            }
+        }
+        // 过滤结果已改变，立即重注册 Overlay：IME 链路的调用方（各平台 handler）
+        // 不会像 KeyPressEvent 那样代跑这一步，否则下拉列表停在旧结果上。
+        self.process_overlay_reregister();
+
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
+                // 展开的搜索框正在取字：不再把提交串写进其它输入框
+                if has_filterable_select {
+                    continue;
+                }
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly && !input.is_disabled {
                         input.commit_ime_text(text);
@@ -11837,7 +11965,25 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             button.set_font_size(font_size);
             button.border_width = border_width;
             button.border_color = border_color;
-            button.border_radius = border_radius.unwrap_or(0.0);
+
+            // 语义类型（Element 风格）：type / plain / round / circle。
+            // type 为空串时下列属性不产生任何视觉影响（完全沿用主题，零回归）。
+            if let Some(t) = get_attr_string(component, "type") {
+                button.btn_type = t;
+            }
+            if let Some(v) = get_attr_bool(component, "plain") {
+                button.is_plain = v;
+            }
+            if let Some(v) = get_attr_bool(component, "round") {
+                button.is_round = v;
+            }
+            if let Some(v) = get_attr_bool(component, "circle") {
+                button.is_circle = v;
+            }
+            // type 按钮未显式给 border-radius 时缺省 4px 圆角（对齐 Element 观感）；
+            // 未写 type 时保持历史方角（显式 border-radius 依旧优先）。
+            button.border_radius = border_radius
+                .unwrap_or(if button.btn_type.is_empty() { 0.0 } else { 4.0 });
 
             if let Some(bg) = get_attr_string(component, "background-color") {
                 button.bg_color = Some(bg);
@@ -11930,6 +12076,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(v) = get_attr_string(component, "active-value") {
                 button.active_value = Some(v);
+            }
+            // 禁用态：工厂臂历史遗漏，而 Link/Input/CheckBox 均在此阶段读 `disabled`。
+            // 补齐后 DSL `disabled: true` 才真正落到 `is_disabled`——type 的禁用配色
+            // 与 handle_click/hover/press 的拦截都依赖该字段。
+            if let Some(d) = get_attr_bool(component, "disabled") {
+                button.is_disabled = d;
             }
             
             tracing::debug!("Created Button: text={}, font_size={}, border_width={:?}, border_radius={:?}", 
@@ -13478,6 +13630,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.set_border_radius(radius);
             }
             
+            layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created VLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
@@ -13504,6 +13657,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.set_border_radius(radius);
             }
             
+            layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created HLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
@@ -13530,6 +13684,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.set_border_radius(radius);
             }
             
+            layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created BoxLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
@@ -13556,6 +13711,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.set_border_radius(radius);
             }
             
+            layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created GridLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
@@ -13582,6 +13738,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.set_border_radius(radius);
             }
             
+            layout.box_shadow = get_attr_box_shadow(component);
             tracing::debug!("Created FrameLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
@@ -13670,12 +13827,30 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 select.border_radius = border_radius;
             }
+            // placeholder / font-size 是字面量属性，不经运行期绑定回填，必须在此显式读取：
+            // 否则可搜索 Select 展开后搜索框只会显示内置默认「搜索...」，多选空态也只
+            // 显示默认「请选择」，与 DSL 声明的文案不符。
+            if let Some(placeholder) = get_attr_string(component, "placeholder") {
+                select.placeholder = placeholder;
+            }
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                select.font_size = font_size;
+            }
+            // 多选 chip 字号：缺省由组件按 `font-size - 2` 推导（比正文小一号），
+            // 写了 `chip-font-size` 则以声明值为准。
+            if let Some(chip_font_size) = get_attr_float(component, "chip-font-size") {
+                select.chip_font_size = Some(chip_font_size);
+            }
             if let Some(filterable) = get_attr_bool(component, "filterable")
                 .or_else(|| get_attr_bool(component, "searchable")) {
                 select.is_filterable = filterable;
             }
             if let Some(multiple) = get_attr_bool(component, "multiple") {
                 select.is_multiple = multiple;
+            }
+            // clearable：多选已选项的整体清除按钮 + chip 上的单个 ×（默认关，需显式声明）
+            if let Some(clearable) = get_attr_bool(component, "clearable") {
+                select.is_clearable = clearable;
             }
 
             if !component.hover_attributes.is_empty() {
@@ -13990,6 +14165,17 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(AttrValue::String(s)) = component.attributes.get("header-text-color") {
                 table.header_text_color = Some(s.clone());
+            }
+
+            // 斑马纹（隔行底纹）：`stripe: true` 开启；`stripe-bg-color` 自定义条纹色（缺省按主题自动取档）。
+            match component.attributes.get("stripe") {
+                Some(AttrValue::Bool(b)) => table.stripe = *b,
+                Some(AttrValue::String(s)) => table.stripe = s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => table.stripe = *n != 0.0,
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "stripe-bg-color") {
+                table.stripe_bg_color = Some(c);
             }
 
             // 解析列定义和行模板
@@ -15609,6 +15795,67 @@ fn get_attr_border(component: &Component) -> Option<(f32, huiyu_gui_ui::style::c
     }
 }
 
+/// 解析布局容器盒阴影简写 `box-shadow: "偏移X 偏移Y [模糊] [扩散] [颜色]"`（值为带引号字符串）。
+/// - 前导数值 token（可带 `px` 后缀）依次取 offset-x / offset-y / blur / spread，缺省 0；
+/// - 首个非数值 token 起为颜色串（`#rgb`/`#rrggbb`/`#rrggbbaa`/`rgb()`/`rgba()`/命名色），缺省半透黑。
+/// 未声明 `box-shadow`、或颜色串无法解析 → `None`（零回归：不画阴影、不占用绘制成本）。
+fn get_attr_box_shadow(
+    component: &Component,
+) -> Option<crate::component::widget::layout::BoxShadow> {
+    let raw = get_attr_string(component, "box-shadow")?;
+    let raw = raw.trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    // 逐个取出前导数值 token，遇首个非数值 token 停手，其余整体作颜色串。
+    let mut nums: Vec<f32> = Vec::new();
+    let mut color_start: Option<usize> = None;
+    for (idx, tok) in raw.split_whitespace().enumerate() {
+        let numeric = tok
+            .strip_suffix("px")
+            .or_else(|| tok.strip_suffix("PX"))
+            .unwrap_or(tok)
+            .parse::<f32>()
+            .is_ok();
+        if numeric {
+            let cleaned = tok
+                .strip_suffix("px")
+                .or_else(|| tok.strip_suffix("PX"))
+                .unwrap_or(tok);
+            nums.push(cleaned.parse::<f32>().unwrap_or(0.0));
+        } else {
+            color_start = Some(idx);
+            break;
+        }
+    }
+    let color_str = match color_start {
+        Some(idx) => {
+            let mut it = raw.split_whitespace().skip(idx);
+            let head = it.next().unwrap_or("");
+            let rest = it.collect::<Vec<_>>().join(" ");
+            if rest.is_empty() {
+                head.to_string()
+            } else {
+                format!("{} {}", head, rest)
+            }
+        }
+        None => String::new(),
+    };
+    let color = if color_str.is_empty() {
+        huiyu_gui_ui::style::color::Color::rgba(0, 0, 0, 64)
+    } else {
+        parse_color(&color_str)?
+    };
+    let get = |i: usize| nums.get(i).copied().unwrap_or(0.0);
+    Some(crate::component::widget::layout::BoxShadow {
+        offset_x: get(0),
+        offset_y: get(1),
+        blur: get(2),
+        spread: get(3),
+        color,
+    })
+}
+
 // 全仓库唯一的颜色解析实现是 builder::parse_color；此处仅做再导出（re-export），
 // 让各 widget 的 `use crate::component::widget::widget_trait::parse_color` 直接复用同一函数，
 // 不再另写一份包装函数体。
@@ -15687,6 +15934,143 @@ mod decorative_overlay_tests {
         // 有面积的 Overlay 照旧算遮挡（零回归保证）
         reg.register_overlay(entry((10.0, 10.0, 120.0, 40.0)));
         assert!(reg.has_blocking_overlay());
+    }
+}
+
+/// **片段/ScrollView 内 Select 的搜索链路**：展开后键盘字符必须写进它自己的
+/// `filter_text` 并重算 `filtered_indices`，同时把宿主容器标脏（内部件不在顶层
+/// `dirty_widgets` 体系里）。
+///
+/// 回归点：容器缓存的内部件不在注册表 `widgets` 中，只在展开时经
+/// `overlay_inner_sources` 登记指针；旧实现只扫顶层 → 展开后打字毫无反应、
+/// 下拉不过滤（示例页的 Select 全在 `content_slot` 的 ScrollView 里，必现）。
+#[cfg(test)]
+mod inner_select_filter_tests {
+    use super::*;
+    use crate::component::widget::scrollview::ScrollView;
+    use crate::component::widget::select::Select;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    /// 装配：ScrollView(id=2, 300x200) 的内容模板是一个 `searchable` 的 Select
+    ///（component.id=6001，选项 Apple/Banana/Cherry），并把它按「展开态」登记进
+    /// `overlay_inner_sources`（与点击展开后的状态同构）。
+    fn registry_with_expanded_inner_select() -> (WidgetRegistry, WidgetPtr) {
+        let mut select = Component::new("Select".to_string());
+        select.id = 6001;
+        select.attributes.insert("searchable".to_string(), AttrValue::Bool(true));
+        for (label, value) in [("Apple", "a"), ("Banana", "b"), ("Cherry", "c")] {
+            let mut opt = Component::new("Option".to_string());
+            opt.attributes.insert("label".to_string(), AttrValue::String(label.to_string()));
+            opt.attributes.insert("value".to_string(), AttrValue::String(value.to_string()));
+            select.children.push(opt);
+        }
+
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(select));
+        let mut reg = WidgetRegistry::new();
+        reg.insert(2, Arc::new(Mutex::new(Box::new(sv) as Box<dyn Widget>)));
+
+        // 内部件由 ensure_content_widgets 惰性建出，按模板 id 取指针
+        let inner = {
+            let host = reg.get(2).expect("宿主 ScrollView 应在顶层 map");
+            let w = host.lock().unwrap();
+            let sv = w.as_any().downcast_ref::<ScrollView>().expect("顶层件应为 ScrollView");
+            sv.find_widget_by_id(6001).expect("内容模板里的 Select 应已建件")
+        };
+        {
+            let mut w = inner.lock().unwrap();
+            let s = w.as_any_mut().downcast_mut::<Select>().expect("内部件应为 Select");
+            assert!(s.is_filterable, "searchable: true 应映射为 is_filterable");
+            s.is_expanded = true;
+        }
+        reg.overlay_inner_sources.insert(6001, Arc::clone(&inner));
+        (reg, inner)
+    }
+
+    fn filter_state(inner: &WidgetPtr) -> (String, Vec<usize>) {
+        let w = inner.lock().unwrap();
+        let s = w.as_any().downcast_ref::<Select>().unwrap();
+        (s.filter_text.clone(), s.filtered_indices.clone())
+    }
+
+    /// 字符输入：过滤生效 + 宿主容器被标脏 + 登记下拉重注册 + 派发 @input。
+    #[test]
+    fn char_input_filters_inner_select() {
+        let (mut reg, inner) = registry_with_expanded_inner_select();
+
+        let events = reg.handle_char_input('b');
+
+        let (text, filtered) = filter_state(&inner);
+        assert_eq!(text, "b", "字符应写进内部 Select 的搜索框");
+        assert_eq!(filtered, vec![1], "过滤后应只剩 Banana");
+        assert!(reg.dirty_widgets.contains(&2), "内部件不可直接标脏，须反查宿主 ScrollView");
+        assert!(reg.pending_overlay_reregister.contains(&6001), "过滤结果变了，下拉需重注册");
+        assert_eq!(
+            events.iter().filter(|e| e.event_type == crate::event::EventType::Input).count(),
+            1,
+            "应派发一次 @input（值为过滤串）"
+        );
+    }
+
+    /// 过滤串变化后下拉能以内部源快照重注册；Escape 收起后注销并清掉源映射
+    ///（否则下次展开前的命中会拿到已失效的指针）。
+    #[test]
+    fn key_event_collapses_and_releases_inner_select() {
+        let (mut reg, inner) = registry_with_expanded_inner_select();
+        let mods = crate::event::KeyMods::default();
+
+        reg.handle_char_input('a');
+        reg.handle_char_input('n');
+        assert_eq!(filter_state(&inner).0, "an", "连续字符应累积");
+        assert_eq!(filter_state(&inner).1, vec![1]);
+
+        // 内部 Select 不在顶层 widgets，旧实现此处根本建不出下拉
+        reg.process_overlay_reregister();
+        assert!(reg.has_overlay(), "内部 Select 的过滤结果变化后应能重注册下拉");
+
+        reg.handle_key_event("Escape", mods);
+        assert!(
+            !inner.lock().unwrap().as_any().downcast_ref::<Select>().unwrap().is_expanded,
+            "Escape 应收起下拉"
+        );
+        reg.process_overlay_reregister();
+        assert!(!reg.has_overlay(), "收起后下拉 Overlay 应被注销");
+        assert!(!reg.overlay_inner_sources.contains_key(&6001), "收起后应清掉内部源映射");
+    }
+
+    /// 点下拉面板外收起：与 Escape 同口径 —— 注销 Overlay、清掉内部源映射、标脏宿主
+    /// 并请求整帧重绘（否则主体会停在搜索框/旧选中项上）。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn click_outside_collapses_and_releases_inner_select() {
+        let (mut reg, inner) = registry_with_expanded_inner_select();
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(300, 200);
+
+        // 远离 Select 主体与下拉面板的空白处
+        reg.handle_mouse_click(2999.0, 2999.0, &mut render);
+
+        assert!(
+            !inner.lock().unwrap().as_any().downcast_ref::<Select>().unwrap().is_expanded,
+            "点面板外应收起下拉"
+        );
+        assert!(!reg.overlay_inner_sources.contains_key(&6001), "收起后应清掉内部源映射");
+        assert!(reg.needs_full_render, "内部 Select 收起后需整帧重绘以刷新主体");
+        assert!(reg.dirty_widgets.contains(&2), "内部件不可直接标脏，须反查宿主 ScrollView");
+    }
+
+    /// Backspace 在过滤串非空时逐字回退，回退到空则重新显示全部选项。
+    #[test]
+    fn backspace_rewidens_inner_filter() {
+        let (mut reg, inner) = registry_with_expanded_inner_select();
+        let mods = crate::event::KeyMods::default();
+
+        reg.handle_char_input('c');
+        assert_eq!(filter_state(&inner).1, vec![2]);
+
+        reg.handle_key_event("Backspace", mods);
+        let (text, filtered) = filter_state(&inner);
+        assert_eq!(text, "", "退格应清空过滤串");
+        assert_eq!(filtered, vec![0, 1, 2], "空过滤串应恢复全部选项");
     }
 }
 
