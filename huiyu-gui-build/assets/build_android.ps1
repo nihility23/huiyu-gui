@@ -5,7 +5,9 @@
 # which invokes this script with -RepoRoot <workspace-root> -Crate <crate>.
 #
 # Flow: cargo cross-compiles the cdylib .so -> copy into shell-project jniLibs -> gradle packaging.
-# The NDK sysroot / libunwind -L search paths are injected here (NOT hardcoded in .cargo/config.toml).
+# The NDK sysroot / libunwind -L search paths are injected here (NOT hardcoded in .cargo/config.toml),
+# and so is the cc-rs toolchain (CC/CXX/AR/RANLIB for aarch64-linux-android), so dependencies that
+# compile C/assembly (ring, openssl, zstd, ...) build without the NDK bin dir being on PATH.
 #
 # Manual usage (rare; from the repo root, or pass -RepoRoot explicitly):
 #   .\huiyu-gui-build\assets\build_android.ps1 -RepoRoot <repoRoot>              # debug APK
@@ -33,6 +35,10 @@
 param(
     [string]$Crate = 'huiyu-gui-example',
     [string]$RepoRoot = '',
+    # Source dir of the packed crate. Empty = <RepoRoot>\<Crate> (workspace layout). For a
+    # standalone (non-workspace) crate the crate IS the repo root, so huiyu-gui-build passes it
+    # explicitly; the legacy shell dir and the freshness guard below follow the same value.
+    [string]$CrateDir = '',
     [string]$NdkHome = $env:ANDROID_NDK_HOME,
     [switch]$Release,
     [switch]$Fast,
@@ -44,12 +50,16 @@ $ErrorActionPreference = 'Stop'
 # Repo root is passed in by the build tool (running from a temp file makes $PSScriptRoot useless);
 # manual runs fall back to the current directory.
 $repoRoot = if ($RepoRoot) { $RepoRoot } else { (Get-Location).Path }
+# Crate source dir: <repoRoot>\<Crate> in a workspace, or the repo root itself for a standalone
+# (non-workspace) crate. Never assume the subdirectory layout: a wrong guess silently disables the
+# legacy-shell fallback and makes the stale-artifact guard scan nothing.
+$crateDir = if ($CrateDir) { $CrateDir } else { Join-Path $repoRoot $Crate }
 # Shell project location: target\android\<crate> (same layout as the web/iOS pipelines, so the
 # source crate dir stays clean). A legacy <crate>\android dir is used AS-IS when present (never
 # migrated / never overwritten) because it may hold a hand-customized shell; huiyu-gui-build prints
 # the same precedence (android_shell_dir), so both paths agree for CLI and manual runs.
 $androidDir = Join-Path $repoRoot "target\android\$Crate"
-$legacyDir = Join-Path $repoRoot "$Crate\android"
+$legacyDir = Join-Path $crateDir 'android'
 if (Test-Path $legacyDir) {
     $androidDir = $legacyDir
     Write-Host "Using legacy shell project at $legacyDir (new location: target\android\$Crate)"
@@ -340,12 +350,60 @@ $rflags += " -L$($clangLib -replace '\\','/')"
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = $rflags
 Write-Host "RUSTFLAGS <- $($env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS)"
 
+# --- 1b. C / assembly toolchain for cc-rs -------------------------------------------------
+# Dependencies that compile C or assembly (ring for a TLS backend, openssl, zstd, ...) do it
+# through cc-rs, which needs a CROSS clang. The rust-lld setup above covers rustc's final link
+# only, so without this block such a crate dies with:
+#   error: failed to find tool "aarch64-linux-android-clang": program not found
+# The NDK ships no un-suffixed wrapper name, only <triple><api>-clang, so point cc-rs straight
+# at the API-matched wrapper ('<name>.cmd' on Windows) and hand over AR/RANLIB from the same
+# LLVM. Both env var spellings are exported: cc-rs probes CC_<triple> first, then
+# CC_<triple_with_underscores>, and a host compiler (MSVC cl.exe) must never win over these.
+$ndkBin = Join-Path $toolchainDir 'bin'
+$isWindowsHost = $IsWindows -or $env:OS -eq 'Windows_NT'
+$androidApi = [int]$apiMin.Name
+$ccTool = Join-Path $ndkBin "aarch64-linux-android$androidApi-clang$(if ($isWindowsHost) { '.cmd' })"
+$cxxTool = Join-Path $ndkBin "aarch64-linux-android$androidApi-clang++$(if ($isWindowsHost) { '.cmd' })"
+$ccTarget = ''
+if (-not (Test-Path $ccTool)) {
+    # Unusual NDK layout (no API-suffixed wrapper): plain driver + an explicit --target instead.
+    $exe = if ($isWindowsHost) { '.exe' } else { '' }
+    $ccTool = Join-Path $ndkBin "clang$exe"
+    $cxxTool = Join-Path $ndkBin "clang++$exe"
+    $ccTarget = "--target=aarch64-linux-android$androidApi"
+}
+$binExe = if ($isWindowsHost) { '.exe' } else { '' }
+$ccEnv = @{
+    'CC_aarch64-linux-android' = $ccTool
+    'CC_aarch64_linux_android' = $ccTool
+    'CXX_aarch64-linux-android' = $cxxTool
+    'CXX_aarch64_linux_android' = $cxxTool
+    'AR_aarch64-linux-android' = (Join-Path $ndkBin "llvm-ar$binExe")
+    'AR_aarch64_linux_android' = (Join-Path $ndkBin "llvm-ar$binExe")
+    'RANLIB_aarch64-linux-android' = (Join-Path $ndkBin "llvm-ranlib$binExe")
+    'RANLIB_aarch64_linux_android' = (Join-Path $ndkBin "llvm-ranlib$binExe")
+}
+if ($ccTarget) {
+    $ccEnv['CFLAGS_aarch64-linux-android'] = $ccTarget
+    $ccEnv['CFLAGS_aarch64_linux_android'] = $ccTarget
+    $ccEnv['CXXFLAGS_aarch64-linux-android'] = $ccTarget
+    $ccEnv['CXXFLAGS_aarch64_linux_android'] = $ccTarget
+}
+foreach ($k in $ccEnv.Keys) { [System.Environment]::SetEnvironmentVariable($k, $ccEnv[$k]) }
+# Build scripts that do their own NDK discovery (bindgen, cmake-driven crates) read these.
+if ([string]::IsNullOrWhiteSpace($env:ANDROID_NDK_HOME)) { $env:ANDROID_NDK_HOME = $NdkHome }
+if ([string]::IsNullOrWhiteSpace($env:ANDROID_NDK_ROOT)) { $env:ANDROID_NDK_ROOT = $NdkHome }
+Write-Host "CC <- $ccTool"
+
 # --- 2. cargo cross build (cdylib entry lives in the example crate) --------
 Push-Location $repoRoot
 try {
     # cargo profile: Fast uses the thin-LTO release-fast profile, but gradle still builds a Release variant.
     $profile = if ($Release) { if ($Fast) { 'release-fast' } else { 'release' } } else { 'debug' }
-    $cargoArgs = @('build', '-p', $Crate, '--target', $target)
+    # --lib: only the crate library (the cdylib .so) is needed. The app's own bins are host
+    # programs that make no sense for android -- linking them only costs time and warns about a
+    # missing _start entry symbol.
+    $cargoArgs = @('build', '-p', $Crate, '--lib', '--target', $target)
     if ($Release -and $Fast) { $cargoArgs += @('--profile', 'release-fast') }
     elseif ($Release) { $cargoArgs += '--release' }
     Write-Host "==> cargo $($cargoArgs -join ' ')"
@@ -356,9 +414,15 @@ try {
     $soSrc = Join-Path $repoRoot "target\$target\$profile\$soName"
     if (-not (Test-Path $soSrc)) { Write-Error "Artifact not found: $soSrc (did cargo build the $profile profile for $target?)" }
     # freshness guard: warn if the built .so predates the newest crate source (possible stale link).
-    $crateDir = Join-Path $repoRoot $Crate
-    $newest = Get-ChildItem $crateDir -Recurse -File -Include '*.rs','*.toml' -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    # In a standalone (non-workspace) crate $crateDir IS the repo root, so target\ is skipped (its
+    # output is newer by definition, and a populated target dir makes the scan crawl); only *.rs
+    # plus the crate's own manifest count -- an unrelated *.toml (e.g. .cargo\config.toml) would
+    # otherwise report a bogus "stale .so".
+    $buildRoot = Join-Path $repoRoot 'target'
+    $newest = (@(Get-Item (Join-Path $crateDir 'Cargo.toml')) + @(
+        Get-ChildItem $crateDir -Recurse -File -Include '*.rs' -ErrorAction SilentlyContinue |
+            Where-Object { -not $_.FullName.StartsWith($buildRoot, [System.StringComparison]::OrdinalIgnoreCase) }
+    )) | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     $soItem = Get-Item $soSrc
     if ($newest -and $newest.LastWriteTime -gt $soItem.LastWriteTime) {
         Write-Warning "target .so ($($soItem.LastWriteTime)) older than newest source '$($newest.Name)'; run 'cargo clean -p $Crate --target $target' if unexpected (a full 'cargo clean' also drops the shell project under target\android)."

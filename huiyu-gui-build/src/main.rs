@@ -8,7 +8,11 @@
 //! index.html 也以 `include_str!` 内嵌（assets/web-template/），每次构建生成到 `target/web/<crate>/`
 //! （与 wasm-pack 产物同处 target，不落地源码 crate 目录）；HLS/FLV 播放器库与适配层同样内嵌
 //! （`assets/web-template/vendor/` → 产物 `assets/js/vendor/`，仅 Web 使用、不进 Cargo 依赖树）。
-//! 因此 `cargo install` 到别处也能独立运行（不再依赖仓内 scripts/ 文件、也不依赖本机安装的 gradle）；仓根按运行期解析。
+//! 因此 `cargo install` 到别处也能独立运行（不再依赖仓内 scripts/ 文件、也不依赖本机安装的 gradle）；项目根按运行期解析。
+//!
+//! **workspace 与独立 crate（非 workspace）两种工程布局都支持**：项目根可以是 workspace 根、
+//! 一个自成工作区的独立 crate 目录（清单就在根上），或只装着 crate 子目录的容器目录；
+//! 源码目录统一由 [`crate_dir`] 判定（`<根>/<crate>/` 或根本身），产物一律落 `<根>/target/`。
 //!
 //! 除产物外，工具还**托管三类「生成物」**，缺失即补齐（已存在视为定制，不覆盖）：
 //! crate 根的 `build.rs` + `app.manifest`（Windows exe 的 PerMonitorV2 DPI 声明，见
@@ -150,7 +154,8 @@ struct Opts {
     /// 打包前重写清单中 `hygui:permissions` 标记之间的 `<uses-permission>` 块；
     /// `None` = 不动壳工程清单（沿用其既有声明，模板默认三组全开）。
     permissions: Option<Vec<String>>,
-    /// 被打包 crate 名（Cargo package 名）。由位置参数传入；缺省取 workspace 根目录名（见 resolve_pkg）。
+    /// 被打包 crate 名（Cargo package 名）。由位置参数传入；缺省取项目根清单的 `[package] name`，
+    /// 虚拟 workspace 根（无 `[package]`）则取目录名（见 [`resolve_pkg`]）。
     pkg: String,
 }
 
@@ -194,11 +199,17 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // 先用（可能为空的位置）crate 名作线索定位仓根，再据仓根补全默认 crate 名。
+    // 先用（可能为空的位置）crate 名作线索定位项目根，再据根补全默认 crate 名。
     let root = repo_root(&opts.pkg);
-    println!("Workspace 根: {}", root.display());
     let opts = resolve_pkg(opts, &root);
-    println!("被打包 crate: {}", opts.pkg);
+    // 项目根收敛到 cargo 的实际构建根（workspace 根 / 独立 crate 目录 / 容器目录下沉）。
+    let root = normalize_root(root, &opts.pkg);
+    println!("项目根: {}", root.display());
+    println!(
+        "被打包 crate: {}（源码目录: {}）",
+        opts.pkg,
+        crate_dir(&root, &opts.pkg).display()
+    );
     // 编译期输入（build.rs / app.manifest）由工具托管：缺失即补齐，已有副本视为定制不覆盖。
     if let Err(msg) = ensure_compile_inputs(&root, &opts.pkg) {
         eprintln!("错误: {msg}");
@@ -355,7 +366,7 @@ r#"<?xml version="1.0" encoding="UTF-8"?>
 /// 读取被打包 crate `Cargo.toml` 里 `[package.metadata.hygui]` 下的字符串键（零依赖行扫描，
 /// 与 [`android_package`] 同款判据：只认 `key = "value"`，避免误匹同名前缀键）。
 fn cargo_hygui_meta(root: &Path, pkg: &str, key: &str) -> Option<String> {
-    let text = fs::read_to_string(root.join(pkg).join("Cargo.toml")).ok()?;
+    let text = fs::read_to_string(crate_dir(root, pkg).join("Cargo.toml")).ok()?;
     for line in text.lines() {
         let l = line.trim();
         let Some(rest) = l.strip_prefix(key) else { continue };
@@ -377,8 +388,8 @@ fn mac_bundle_meta(root: &Path, pkg: &str) -> (String, String) {
     (app_name, bundle_id)
 }
 
-/// 桌面三档：`cargo build -p <crate> --bin <crate>`（crate 名来自 Opts.pkg），按 `--fast`/默认切档；
-/// 但 GUI 依赖本机系统库（X11/Cocoa/Win32），不做跨系统交叉——按主机 OS 拦截并提示。
+/// 桌面三档：`cargo build -p <pkg> --bin <pkg>`（crate 名来自 Opts.pkg，cwd 取 crate 源码目录），
+/// 按 `--fast`/默认切档；但 GUI 依赖本机系统库（X11/Cocoa/Win32），不做跨系统交叉——按主机 OS 拦截并提示。
 fn build_desktop(root: &Path, o: &Opts, want_os: &str, label: &str) -> Result<(), String> {
     if env::consts::OS != want_os {
         return Err(format!(
@@ -388,7 +399,10 @@ fn build_desktop(root: &Path, o: &Opts, want_os: &str, label: &str) -> Result<()
     }
     let pkg = o.pkg.as_str();
     let mut cmd = Command::new("cargo");
-    cmd.current_dir(root).args(["build", "-p", pkg, "--bin", pkg]);
+    // cwd 取 crate 源码目录而非项目根：非 workspace 下二分相同；容器目录（根只是装着 crate 的那层）
+    // 也能直接构建；workspace 成员仍会自然上溯到同一工作区，产物照旧落 `<工作区根>/target`。
+    cmd.current_dir(crate_dir(root, pkg))
+        .args(["build", "-p", pkg, "--bin", pkg]);
     apply_profile(&mut cmd, o);
     run(&mut cmd, &format!("cargo build（{label} 桌面）"))
 }
@@ -406,6 +420,8 @@ fn build_web(root: &Path, o: &Opts) -> Result<(), String> {
         return Err("未找到 wasm-pack，请先执行: cargo install wasm-pack --locked".into());
     }
     let pkg = o.pkg.as_str();
+    // wasm-pack 认的是「crate 目录」而非包名：workspace 下为 `<根>/<crate>/`，非 workspace 下就是根本身。
+    let crate_path = crate_dir(root, pkg);
     // 产物统一落 target/web/<crate>/（index.html + assets/js），不污染源码 crate 目录。
     let web_root = root.join("target").join("web").join(pkg);
     let out_dir = web_root.join("assets").join("js");
@@ -415,7 +431,9 @@ fn build_web(root: &Path, o: &Opts) -> Result<(), String> {
     println!("   外置资源: {staged} 项随产物分发（assets/hygui-assets.json）");
     let mut cmd = Command::new("wasm-pack");
     cmd.current_dir(root)
-        .args(["build", pkg, "--target", "web", "--out-dir"])
+        .arg("build")
+        .arg(&crate_path)
+        .args(["--target", "web", "--out-dir"])
         .arg(&out_dir);
     // wasm-pack 无自定义 profile 概念：--debug→--dev，其余走其 release（--fast 对 web 无效）。
     if o.debug {
@@ -477,7 +495,7 @@ fn precompress_web(web_root: &Path) {
 /// 由 [`notice_legacy_android_dir`] 打一行提示。判据只看存在性，故同一进程内多次调用结果一致
 /// （脚手架/注入 wrapper 与下游函数拿到的是同一个目录）。
 fn android_shell_dir(root: &Path, pkg: &str) -> PathBuf {
-    let legacy = root.join(pkg).join("android");
+    let legacy = crate_dir(root, pkg).join("android");
     if legacy.exists() {
         return legacy;
     }
@@ -486,7 +504,7 @@ fn android_shell_dir(root: &Path, pkg: &str) -> PathBuf {
 
 /// 遗留壳目录存在时提示一次：本次沿用它，迁入 target 由用户自行删除旧目录决定（工具不搬动）。
 fn notice_legacy_android_dir(root: &Path, pkg: &str) {
-    if root.join(pkg).join("android").is_dir() {
+    if crate_dir(root, pkg).join("android").is_dir() {
         println!(
             "   提示: 检测到遗留壳目录 {p}/android/，本次原样沿用它；新壳默认生成到 target/android/{p}/。\n\
              \x20    如需迁入 target，自行删除 {p}/android/ 后重新打包即可（工具不会自动搬动定制壳）。",
@@ -550,6 +568,8 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
         .arg(&script_path);
     cmd.arg("-RepoRoot").arg(root);
     cmd.arg("-Crate").arg(&o.pkg);
+    // crate 源码目录：非 workspace（独立 crate）下它就是根，脚本据此修正遗留壳目录与新鲜度检查。
+    cmd.arg("-CrateDir").arg(crate_dir(root, &o.pkg));
     if o.fast && !o.debug {
         cmd.arg("-Fast");
     }
@@ -782,15 +802,132 @@ fn prof(o: &Opts) -> &'static str {
     }
 }
 
-/// 未用位置参数指定 crate 名时，取 workspace 根目录名作为被打包 crate（普通项目约定：目录名即 crate 名）。
+/// 未用位置参数指定 crate 名时的自动推导，以及「位置参数与清单包名」的对齐：
+/// - 缺省：项目根清单的 `[package] name`（**独立 crate** 自成一根，读清单最准）；虚拟 workspace 根
+///   没有 `[package]` → 退回根目录名（普通约定：目录名即成员名）；
+/// - 显式传入的名字若与清单包名只差 `-`/`_`（如目录名 `my-app`、包名 `my_app`），按清单修正：
+///   `cargo build -p` 不认形变名，不修正会报「包不存在」。
 fn resolve_pkg(mut o: Opts, root: &Path) -> Opts {
     if o.pkg.is_empty() {
-        o.pkg = root
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        // 独立 crate：根清单的 `[package] name` 才是真包名（目录名常与它不同形）；
+        // 虚拟 workspace 根没有 `[package]`，退回目录名（成员约定）。
+        o.pkg = if is_standalone_crate(root) {
+            cargo_package_name(&root.join("Cargo.toml"))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| {
+            root.file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+    }
+    if let Some(name) = cargo_package_name(&crate_dir(root, &o.pkg).join("Cargo.toml")) {
+        if name != o.pkg && same_crate_name(&name, &o.pkg) {
+            o.pkg = name;
+        }
     }
     o
+}
+
+/// 把项目根收敛到 cargo 的实际构建根：
+/// - 自身有 `Cargo.toml`（workspace 根 / **独立 crate**）→ 就是它，`target/` 也在它下面；
+/// - 自身只是容器目录（如 `~/code/` 下只放着 `my_app/`）→ 下沉到 crate 目录，否则 `target/` 与
+///   `cargo build -p` 的工作区都会错位。
+fn normalize_root(root: PathBuf, pkg: &str) -> PathBuf {
+    if root.join("Cargo.toml").is_file() {
+        return root;
+    }
+    let nested = root.join(pkg);
+    if nested.join("Cargo.toml").is_file() {
+        return nested;
+    }
+    root
+}
+
+/// 被打包 crate 的源码目录（托管生成物、资源、清单元数据都落在这里）：
+/// workspace 布局为 `<root>/<pkg>/`，**非 workspace**（独立 crate）为 `<root>/` 本身。
+/// 判据是清单实际位置 + 包名匹配，两者并存时不会误判。
+fn crate_dir(root: &Path, pkg: &str) -> PathBuf {
+    let nested = root.join(pkg);
+    if nested.join("Cargo.toml").is_file() {
+        return nested;
+    }
+    if is_standalone_crate(root) && package_name_matches(root, pkg) {
+        return root.to_path_buf();
+    }
+    // 两者都不匹配：保留 `<root>/<pkg>`，让下游报错信息指向用户预期位置。
+    nested
+}
+
+/// `dir` 的清单包名是否等于（或 `-`/`_` 形变等于）`pkg`。
+fn package_name_matches(dir: &Path, pkg: &str) -> bool {
+    cargo_package_name(&dir.join("Cargo.toml")).is_some_and(|n| same_crate_name(&n, pkg))
+}
+
+/// `dir` 是否是**独立 crate**（清单就在该目录、且不属于上层 workspace）——
+/// 判据与 cargo 一致：清单里有 `[package]`，且要么自身声明了 `[workspace]`（cargo 的 opt-out），
+/// 要么上层根本没有清单。workspace 成员不满足（上层有清单但未声明 opt-out），
+/// 因此不会把成员目录误当成「根即 crate」，避免往成员目录写托管生成物。
+fn is_standalone_crate(dir: &Path) -> bool {
+    let manifest = dir.join("Cargo.toml");
+    if cargo_package_name(&manifest).is_none() {
+        return false;
+    }
+    if declares_workspace(&manifest) {
+        return true;
+    }
+    !has_enclosing_manifest(dir)
+}
+
+/// 清单是否声明了 `[workspace]` 段（自成工作区 / 脱离上层工作区）。
+fn declares_workspace(manifest: &Path) -> bool {
+    fs::read_to_string(manifest)
+        .map(|t| t.lines().any(|l| l.trim().replace(' ', "") == "[workspace]"))
+        .unwrap_or(false)
+}
+
+fn has_enclosing_manifest(dir: &Path) -> bool {
+    let mut p = dir.parent();
+    while let Some(d) = p {
+        if d.join("Cargo.toml").is_file() {
+            return true;
+        }
+        p = d.parent();
+    }
+    false
+}
+
+/// 读取清单 `[package] name`（虚拟 workspace 根没有该段 → `None`）；零依赖行扫描，
+/// 只认 `[package]` 段内的顶层 `name`，不会误取 `[package.metadata]` 或依赖名。
+fn cargo_package_name(manifest: &Path) -> Option<String> {
+    let text = fs::read_to_string(manifest).ok()?;
+    let mut in_package = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with('[') {
+            in_package = l.replace(' ', "") == "[package]";
+            continue;
+        }
+        if !in_package {
+            continue;
+        }
+        let Some(rest) = l.strip_prefix("name") else { continue };
+        if !(rest.starts_with(' ') || rest.starts_with('=')) {
+            continue;
+        }
+        // TOML 字符串两种写法：`name = "x"` / `name = 'x'`
+        let quoted = rest.split('"').nth(1).or_else(|| rest.split('\'').nth(1));
+        if let Some(v) = quoted.filter(|s| !s.is_empty()) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// crate 名等价判定：目录名与包名常不同形（`my-app` vs `my_app`），cargo 包名也不区分 `-`/`_`。
+fn same_crate_name(a: &str, b: &str) -> bool {
+    a == b || a.replace('-', "_") == b.replace('-', "_")
 }
 
 /// 打包成功后打印该平台产物清单（相对仓根路径 + 体积）。
@@ -963,11 +1100,14 @@ fn write_local_properties(android_dir: &Path) {
 /// 补齐 crate 的编译期输入 `build.rs` 与 `app.manifest`（Windows 产物的 PerMonitorV2 DPI 声明）。
 /// 只补缺失、绝不覆盖已有副本（用户定制）；build.rs 在非 windows/msvc 目标自行短路，故各平台
 /// 统一调用无副作用（web/android 交叉编译也会跑该脚本，仅不追加链接参数）。
+///
+/// crate 目录由 [`crate_dir`] 判定：workspace 成员在 `<根>/<crate>/`，**非 workspace 独立 crate**
+/// 就是项目根本身（清单直接在根上），两种布局的生成物均落在源码目录旁。
 fn ensure_compile_inputs(root: &Path, pkg: &str) -> Result<(), String> {
-    let dir = root.join(pkg);
+    let dir = crate_dir(root, pkg);
     if !dir.join("Cargo.toml").is_file() {
         return Err(format!(
-            "未找到 crate 清单 {}；请确认位置参数 crate 名，或用 HYGUI_ROOT 指定 workspace 根",
+            "未找到 crate 清单 {}；请确认位置参数 crate 名，或用 HYGUI_ROOT 指定项目根（workspace 根或独立 crate 目录）",
             dir.join("Cargo.toml").display()
         ));
     }
@@ -994,7 +1134,7 @@ fn ensure_compile_inputs(root: &Path, pkg: &str) -> Result<(), String> {
 fn init_project(root: &Path, pkg: &str) -> Result<(), String> {
     notice_legacy_android_dir(root, pkg);
     let android_dir = android_shell_dir(root, pkg);
-    let on_legacy = android_dir == root.join(pkg).join("android");
+    let on_legacy = android_dir == crate_dir(root, pkg).join("android");
     if android_dir.exists() {
         println!("   已存在 {}，原样保留（不覆盖定制壳）", android_dir.display());
         write_local_properties(&android_dir);
@@ -1026,7 +1166,7 @@ fn init_project(root: &Path, pkg: &str) -> Result<(), String> {
 /// `com.huiyu.gui.example.HuiyuActivity`（platform-android 硬编码其 JNI 符号），与该包名无关。
 fn android_package(root: &Path, pkg: &str) -> String {
     let fallback = format!("com.huiyu.{}", pkg.replace('-', "_"));
-    let Ok(text) = fs::read_to_string(root.join(pkg).join("Cargo.toml")) else {
+    let Ok(text) = fs::read_to_string(crate_dir(root, pkg).join("Cargo.toml")) else {
         return fallback;
     };
     for line in text.lines() {
@@ -1116,7 +1256,7 @@ fn strip_source_map(bytes: &[u8]) -> &[u8] {
 /// 没有字体时仍写空清单——宿主页要的是「清单必然存在」这一不变式（缺失即部署不完整，硬报错）。
 fn stage_web_fonts(root: &Path, pkg: &str, web_root: &Path) -> Result<usize, String> {
     // 资源随 crate 归档：<crate>/assets（与 build.rs 内嵌、#[view] 宏同一目录约定）。
-    let assets_root = root.join(pkg).join("assets");
+    let assets_root = crate_dir(root, pkg).join("assets");
     let mut keys: Vec<String> = Vec::new();
     if assets_root.is_dir() {
         for path in collect(&assets_root, WEB_ASSET_EXTS) {
@@ -1378,13 +1518,17 @@ keyPassword={pass}
     Ok(true)
 }
 
-/// 仓根（被打包 workspace 的目录）：采用**运行期**解析，使 `cargo install` 装到别处的二进制也能工作。
+/// 项目根：采用**运行期**解析，使 `cargo install` 装到别处的二进制也能工作。
 /// 优先级：1. `HYGUI_ROOT` 环境变量；2. 从当前目录上溯按 crate 定位；3. 编译期清单目录父级兜底。
+///
+/// 结果可能是 workspace 根、**独立 crate**（非 workspace）目录，或仅含 `<crate>/` 的容器目录——
+/// 三者都由 [`normalize_root`] 收敛、由 [`crate_dir`] 区分源码位置，故非 workspace 工程同样可用。
 fn repo_root(crate_hint: &str) -> PathBuf {
     if let Some(v) = env::var_os("HYGUI_ROOT") {
         let p = PathBuf::from(v);
         if p.is_dir() {
-            return p;
+            // 规范化成绝对路径：下游把根当基准拼产物路径、并作为子进程 cwd，相对路径会双重相对。
+            return p.canonicalize().unwrap_or(p);
         }
         eprintln!("警告: HYGUI_ROOT 指向的目录不存在，忽略并继续自动定位: {}", p.display());
     }
@@ -1393,38 +1537,56 @@ fn repo_root(crate_hint: &str) -> PathBuf {
     } else {
         Some(crate_hint)
     };
-    if let Some(root) = find_workspace_root(hint) {
+    if let Some(root) = find_project_root(hint) {
         return root;
     }
     // 兜底：编译期路径（仅当在仓内以 `cargo hygui` / `cargo run -p` 调用时可用）。
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("未能定位 workspace 根；请在 workspace 目录内运行，或设置 HYGUI_ROOT 环境变量")
+        .expect("未能定位项目根；请在项目目录内运行，或设置 HYGUI_ROOT 环境变量")
         .to_path_buf()
 }
 
-/// 从当前工作目录逐级上溯定位仓根：
-/// - 有 crate 线索时，命中首个「自身含 `Cargo.toml` 且 `<dir>/<crate>/Cargo.toml` 存在」的目录（真正持有该 crate 的 workspace 根）；
-/// - 无线索时，命中首个含 `Cargo.toml` 的祖先即可（普通工程：目录名即 crate 名）。
+/// 从当前工作目录逐级上溯定位项目根，三种布局都支持：
+/// - **workspace**：命中「`<dir>/<crate>/Cargo.toml` 存在」的目录（在成员子目录里跑也照样上溯到工作面）；
+/// - **独立 crate**（非 workspace）：命中「自身是独立 crate 且包名等于 crate」的目录——清单就在根上；
+/// - **容器目录**（如 `~/code/` 下只放着 `my_app/`）：按上一条的 `<dir>/<crate>/Cargo.toml` 命中。
 ///
-/// 若带线索却未匹配到成员，退回首个含 `Cargo.toml` 的祖先（让 cargo 自行报 crate 不存在）。
-fn find_workspace_root(crate_hint: Option<&str>) -> Option<PathBuf> {
-    let mut first: Option<PathBuf> = None;
-    let mut dir = env::current_dir().ok();
-    while let Some(d) = dir.as_deref() {
-        if d.join("Cargo.toml").is_file() {
-            if first.is_none() {
-                first = Some(d.to_path_buf());
+/// 无线索（或线索未命中）时取**最近的**声明了 `[workspace]` 的祖先（成员上溯到工作区根；
+/// 自己写了 `[workspace]` 的独立 crate 停在自身），没有 workspace 则取最近的含清单祖先，仍无则 `None`
+/// （由编译期路径兜底）。
+fn find_project_root(crate_hint: Option<&str>) -> Option<PathBuf> {
+    let cwd = env::current_dir().ok()?;
+    if let Some(c) = crate_hint {
+        let mut dir = Some(cwd.as_path());
+        while let Some(d) = dir {
+            if d.join(c).join("Cargo.toml").is_file() {
+                return Some(d.to_path_buf());
             }
-            match crate_hint {
-                None => return Some(d.to_path_buf()),
-                Some(c) if d.join(c).join("Cargo.toml").is_file() => return Some(d.to_path_buf()),
-                _ => {}
+            if is_standalone_crate(d) && package_name_matches(d, c) {
+                return Some(d.to_path_buf());
+            }
+            dir = d.parent();
+        }
+    }
+    // 第二遍（无线索 / 线索未命中）：取**最近的**声明了 `[workspace]` 的祖先（cargo 的归属口径：
+    // workspace 成员上溯到工作区根；独立 crate 若自己写了 `[workspace]` 就停在自己），
+    // 都没有则取最近的含清单祖先（无 workspace 的独立 crate）。
+    let mut nearest: Option<PathBuf> = None;
+    let mut dir = Some(cwd.as_path());
+    while let Some(d) = dir {
+        let manifest = d.join("Cargo.toml");
+        if manifest.is_file() {
+            if declares_workspace(&manifest) {
+                return Some(d.to_path_buf());
+            }
+            if nearest.is_none() {
+                nearest = Some(d.to_path_buf());
             }
         }
-        dir = d.parent().map(Path::to_path_buf);
+        dir = d.parent();
     }
-    first
+    nearest
 }
 
 fn parse_args() -> Result<Opts, String> {
@@ -1558,11 +1720,12 @@ fn usage() {
     println!("cargo hygui (huiyu-gui-build) —— 五平台统一打包入口（自带 Android 脚本与壳工程模板）");
     println!();
     println!("用法: cargo hygui <platform> [crate] [选项]   # 仓内走别名 / 仓外全局（cargo install 后由 cargo-hygui 子命令命中）");
+    println!("       项目根可为 workspace 根、独立 crate 目录（非 workspace）或只装着 crate 的容器目录");
     println!();
     println!("平台:   init | windows | linux | mac | web | android | ios | all");
     println!("        init      不打包，只补齐工具托管的生成物（build.rs / app.manifest / target/android 壳工程 + wrapper + 签名配置）");
     println!("        ios       非 Mac 侧：cargo check 校验 + 生成 Mac 一键包（target/ios-bundle）；真出 .app/.ipa 需 Mac+Xcode");
-    println!("crate:  被打包的 Cargo package 名（缺省取 workspace 根目录名）");
+    println!("crate:  被打包的 Cargo package 名（缺省取项目根清单的 [package] name，虚拟 workspace 根则取目录名）");
     println!("选项:   --release   默认档（速度优先：opt-level=3 + fat LTO + codegen-units=1；wasm 再经 wasm-opt -O3）");
     println!("        --fast      提速档 release-fast（thin LTO，首编快 40-60%，体积 +10-20%；桌面/android）");
     println!("        --debug     调试档（wasm-pack --dev / gradle Debug）");
@@ -1591,7 +1754,7 @@ fn usage() {
     println!("      release 缺 keystore.properties 时自动生成开发用签名身份（密钥持久化在 ~/.huiyu-android/，不被 clean 影响）");
     println!();
     println!("环境变量:");
-    println!("  HYGUI_ROOT   显式指定被打包仓根；缺省从当前目录上溯自动定位（独立二进制跨工程使用时尤为关键）");
+    println!("  HYGUI_ROOT   显式指定项目根（workspace 根或独立 crate 目录）；缺省从当前目录上溯自动定位（独立二进制跨工程使用时尤为关键）");
     println!("  HYGUI_NO_PRECOMPRESS=1  跳过 web release 产物的 brotli/gzip 预压缩旁挂（缺 node 时也会自动跳过）");
     println!("  ANDROID_NDK_HOME / JAVA_HOME / PATH(gradle) 缺省时脚本自动发现，显式设置则优先");
     println!("  HYGUI_KEYSTORE_DIR  覆盖工具生成的 release 签名身份存放目录（默认 <用户目录>/.huiyu-android）");
@@ -1723,5 +1886,129 @@ mod tests {
         assert_eq!(fs::read_to_string(&manifest).unwrap(), before);
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    fn opts_with_pkg(pkg: &str) -> Opts {
+        Opts {
+            platform: Platform::Init,
+            debug: false,
+            fast: false,
+            aab: false,
+            no_sign: false,
+            orientation: String::new(),
+            permissions: None,
+            pkg: pkg.to_string(),
+        }
+    }
+
+    #[test]
+    fn package_name_scanner_reads_package_section_only() {
+        let dir = env::temp_dir().join(format!("hygui-pkg-name-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 虚拟 workspace 根：没有 [package] 段，不能误报成目录名或成员名
+        let virtual_root = dir.join("Cargo.toml");
+        fs::write(&virtual_root, "[workspace]\nresolver = \"2\"\nmembers = [\"a\"]\n").unwrap();
+        assert_eq!(cargo_package_name(&virtual_root), None);
+
+        // 有 [package] 时取 name；其后的 [package.metadata.*] 与依赖段里的 name 都不应抢走匹配
+        let pkg_manifest = dir.join("app.toml");
+        fs::write(
+            &pkg_manifest,
+            "[package]\nname = \"my_app\"\nversion = \"0.1.0\"\n\n[package.metadata.hygui]\nandroid-package = \"com.huiyu.my_app\"\n\n[dependencies]\nname = \"dep\"\n",
+        )
+        .unwrap();
+        assert_eq!(cargo_package_name(&pkg_manifest).as_deref(), Some("my_app"));
+
+        // 单引号写法与缺失文件
+        let literal = dir.join("lit.toml");
+        fs::write(&literal, "[package]\nname = 'lit'\n").unwrap();
+        assert_eq!(cargo_package_name(&literal).as_deref(), Some("lit"));
+        assert_eq!(cargo_package_name(&dir.join("missing.toml")), None);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn crate_dir_handles_workspace_and_standalone_layouts() {
+        let base = env::temp_dir().join(format!("hygui-crate-dir-{}", std::process::id()));
+        // workspace：根是虚拟清单，成员在 <根>/<crate>/
+        let ws = base.join("ws");
+        let member = ws.join("my_app");
+        fs::create_dir_all(&member).unwrap();
+        fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers = [\"my_app\"]\n").unwrap();
+        fs::write(member.join("Cargo.toml"), "[package]\nname = \"my_app\"\n").unwrap();
+        assert_eq!(crate_dir(&ws, "my_app"), member);
+
+        // 非 workspace：清单就在根上，crate 目录 = 根本身（目录名与包名不同形也认）
+        let solo = base.join("solo-dir");
+        fs::create_dir_all(&solo).unwrap();
+        fs::write(solo.join("Cargo.toml"), "[package]\nname = \"my_app\"\n").unwrap();
+        assert_eq!(crate_dir(&solo, "my_app"), solo);
+        assert_eq!(crate_dir(&solo, "my-app"), solo);
+
+        // 完全对不上：保留 <根>/<crate> 形状，让报错信息指向用户预期位置
+        assert_eq!(crate_dir(&ws, "other"), ws.join("other"));
+
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn root_is_normalized_to_the_cargo_build_root() {
+        let base = env::temp_dir().join(format!("hygui-root-norm-{}", std::process::id()));
+        // 自身有清单（workspace 根 / 独立 crate）：原样保留
+        let ws = base.join("ws");
+        fs::create_dir_all(ws.join("my_app")).unwrap();
+        fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers = [\"my_app\"]\n").unwrap();
+        fs::write(ws.join("my_app").join("Cargo.toml"), "[package]\nname = \"my_app\"\n").unwrap();
+        assert_eq!(normalize_root(ws.clone(), "my_app"), ws);
+
+        // 只是容器目录（自身无清单）：下沉到 crate 目录，否则 target/ 会与 cargo 落点错位
+        let container = base.join("code");
+        let nested = container.join("my_app");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("Cargo.toml"), "[package]\nname = \"my_app\"\n").unwrap();
+        assert_eq!(normalize_root(container, "my_app"), nested);
+
+        fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn workspace_member_dir_is_not_a_standalone_crate() {
+        // 本 crate 就是 workspace 成员：上层有清单且未声明 `[workspace]` → 不能算独立 crate，
+        // 否则 crate_dir 会把它当「根即 crate」，把 build.rs / app.manifest 写进成员目录。
+        let member = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(!is_standalone_crate(member));
+        assert_eq!(
+            crate_dir(member, "huiyu-gui-build"),
+            member.join("huiyu-gui-build")
+        );
+        // 仓根是虚拟 workspace 根：成员在子目录，crate 目录 = <根>/<成员>/
+        let repo = member.parent().unwrap();
+        assert!(!is_standalone_crate(repo));
+        assert_eq!(crate_dir(repo, "huiyu-gui"), repo.join("huiyu-gui"));
+    }
+
+    #[test]
+    fn pkg_defaults_to_manifest_name_for_standalone_crate() {
+        let base = env::temp_dir().join(format!("hygui-pkg-resolve-{}", std::process::id()));
+        let solo = base.join("some-dir-name");
+        fs::create_dir_all(&solo).unwrap();
+        fs::write(solo.join("Cargo.toml"), "[package]\nname = \"real_app\"\n").unwrap();
+        // 缺省：读清单包名，而不是目录名（目录名常与包名不同形）
+        assert_eq!(resolve_pkg(opts_with_pkg(""), &solo).pkg, "real_app");
+        // 显式传形变名：按清单修正成真包名（否则 cargo build -p 找不到包）
+        assert_eq!(resolve_pkg(opts_with_pkg("real-app"), &solo).pkg, "real_app");
+        // 无关名字不动（交给后续「未找到 crate 清单 / 包不存在」报错）
+        assert_eq!(resolve_pkg(opts_with_pkg("other"), &solo).pkg, "other");
+
+        // 虚拟 workspace 根没有 [package]：退回目录名（成员约定）
+        let ws = base.join("myws");
+        fs::create_dir_all(ws.join("member")).unwrap();
+        fs::write(ws.join("Cargo.toml"), "[workspace]\nmembers = [\"member\"]\n").unwrap();
+        fs::write(ws.join("member").join("Cargo.toml"), "[package]\nname = \"member\"\n").unwrap();
+        assert_eq!(resolve_pkg(opts_with_pkg(""), &ws).pkg, "myws");
+
+        fs::remove_dir_all(&base).ok();
     }
 }

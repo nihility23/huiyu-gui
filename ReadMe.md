@@ -2233,7 +2233,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 |------|------|------|
 | 桌面 win/linux/mac | 无额外（Rust 工具链即可） | GUI 依赖主机系统库，跨系统构建自动拦截 |
 | web | `rustup target add wasm32-unknown-unknown`；`cargo install wasm-pack --locked` | wasm-pack 自带 binaryen（wasm-opt 后段） |
-| android | ① `rustup target add aarch64-linux-android`；② Android SDK（Android Studio 或 cmdline-tools 均可），再用 `sdkmanager` 装 `platform-tools`、`platforms;android-34`、`build-tools;34.0.0` 与 **`ndk;27.2.12479018`（r27 系，实测可用）**；③ JDK 17+（Temurin / Microsoft OpenJDK 17 等） | **NDK 必须落在 `<sdk>\ndk\<版本>` 下**（sdkmanager 默认即此布局），装到别处脚本发现不到（`ANDROID_NDK_HOME` 可显式指路）；Gradle 8.7 **无需安装**（工具内嵌 wrapper 钉定版本首跑联网拉取）；也无需 NDK clang 挂 PATH（链接走 rustup 自带 rust-lld，配置见仓根 `.cargo/config.toml`） |
+| android | ① `rustup target add aarch64-linux-android`；② Android SDK（Android Studio 或 cmdline-tools 均可），再用 `sdkmanager` 装 `platform-tools`、`platforms;android-34`、`build-tools;34.0.0` 与 **`ndk;27.2.12479018`（r27 系，实测可用）**；③ JDK 17+（Temurin / Microsoft OpenJDK 17 等） | **NDK 必须落在 `<sdk>\ndk\<版本>` 下**（sdkmanager 默认即此布局），装到别处脚本发现不到（`ANDROID_NDK_HOME` 可显式指路）；Gradle 8.7 **无需安装**（工具内嵌 wrapper 钉定版本首跑联网拉取）；也无需 NDK clang 挂 PATH（链接走 rustup 自带 rust-lld，配置见仓根 `.cargo/config.toml`；**含 C/汇编的依赖**如 ring/openssl/zstd 由脚本自动导出 `CC/CXX/AR/RANLIB_aarch64[-_]linux[-_]android` 指向 NDK 的 `<triple><api>-clang`，并把 `ANDROID_NDK_HOME` 补进子进程，无需你自己写包装脚本） |
 | ios | Mac 主机 + Xcode | Windows/Linux 主机不能出包，两阶段流程见 §10.4 |
 
 **Android 还要二选一**（脚本靠它定位 SDK 根，两者都没有必报 `NDK not found`）：
@@ -2271,7 +2271,7 @@ workspace 成员 [`huiyu-gui-build/`](huiyu-gui-build/src/main.rs)（零外部�
 cargo hygui <platform> [crate] [选项]
 
 平台：windows|win · linux · mac|macos|darwin · web|wasm · android · all
-crate：被打包的 Cargo package 名（可选；缺省取 workspace 根目录名，见下方要点）
+crate：被打包的 Cargo package 名（可选；缺省取项目根清单的 `[package] name`，虚拟 workspace 根则取目录名，见下方要点）
 选项：--release（缺省档）· --fast（release-fast：thin LTO 提速编译）· --debug · --aab（仅 android）· -h/--help
 ```
 
@@ -2281,7 +2281,7 @@ crate：被打包的 Cargo package 名（可选；缺省取 workspace 根目录�
 
 | 别名 | 等价于 | 说明 |
 |------|--------|------|
-| `cargo hygui <platform> [crate]` | 已安装的 `cargo-hygui` 外部子命令（仓内/仓外一致，需先 `cargo install` 一次；改源码即时生效则用下方 `hygui-*` 快捷别名） | 通用入口（crate 缺省取仓根目录名） |
+| `cargo hygui <platform> [crate]` | 已安装的 `cargo-hygui` 外部子命令（仓内/仓外一致，需先 `cargo install` 一次；改源码即时生效则用下方 `hygui-*` 快捷别名） | 通用入口（crate 缺省取项目根清单包名 / 目录名） |
 | `cargo hygui-win` / `hygui-linux` / `hygui-mac` | `… -- windows/linux/mac huiyu-gui-example` | 桌面档（需对应主机） |
 | `cargo hygui-web` | `… -- web huiyu-gui-example` | wasm 出包 |
 | `cargo hygui-android` | `… -- android huiyu-gui-example` | APK/AAB |
@@ -2367,14 +2367,18 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
 - iOS 不在工具的平台档里（链接/签名必须 Xcode），打包走 `scripts/ios/` 两段式流水线，见 §10.4；
 - 本工具为仓内开发/发布辅助（`publish = false`），不参与库发布与依赖树。
 - **被打包 crate（位置参数）**：工具内无硬编码包名。位置参数 `[crate]` 指定被打包
-  的 Cargo package 名（驱动 `cargo build -p`/`--bin`、`wasm-pack build`、android 的 `-Crate`与 `.so` 名）；
-  缺省取 workspace 根目录名（普通工程「目录名即 crate 名」直接适用）。本仓仓根名为 `huiyu-gui`
+  的 Cargo package 名（驱动 `cargo build -p`/`--bin`、`wasm-pack build`、android 的 `-Crate` 与 `.so` 名）；
+  缺省取项目根清单的 `[package] name`（**独立 crate** 直接读清单），虚拟 workspace 根没有 `[package]`
+  时退回根目录名（「目录名即 crate 名」的普通约定）。位置参数与清单包名只差 `-`/`_`（如目录名 `my-app`、
+  包名 `my_app`）时按清单修正——`cargo build -p` 不认形变名。本仓仓根名为 `huiyu-gui`
   而示例 crate 为 `huiyu-gui-example`，故走快捷别名（已附带该位置参数）或显式传入；
-- **仓根定位（运行期）**：工具不再烙死编译时绝对路径，按 `HYGUI_ROOT` 环境变量 → 从当前工作目录
-  逐级上溯（有 `[crate]` 时命中首个「含 `Cargo.toml` 且其下有 `<crate>/Cargo.toml`」的 workspace 根，
-  无则命中首个含 `Cargo.toml` 的祖先）→ 编译期 `CARGO_MANIFEST_DIR` 父级兜底 三级解析。
-  因此在仓内任意子目录执行 `cargo hygui` 均可；`cargo install` 到别处后，在其 workspace 目录内直接跑、
-  或设 `HYGUI_ROOT=<仓根>` 即可定位被打包工程（Android 脚本与壳工程模板已内嵌，无需随带仓内文件）。
+- **项目根定位（运行期）**：工具不烙死编译时绝对路径，按 `HYGUI_ROOT` 环境变量 → 从当前工作目录
+  逐级上溯 → 编译期 `CARGO_MANIFEST_DIR` 父级兜底三级解析。上溯命中规则覆盖三种工程布局：
+  **workspace**（命中其下有 `<crate>/Cargo.toml` 的目录，在成员子目录里跑也照样上溯到工作区根）、
+  **独立 crate / 非 workspace**（清单就在根上且包名匹配，或该 crate 自己声明了 `[workspace]` 脱离上层工作区）、
+  **容器目录**（如 `~/code/` 下只放着 `my_app/`，会下沉到 crate 目录，使 `target/` 与 cargo 落点一致）。
+  因此在工程内任意子目录执行 `cargo hygui` 均可；`cargo install` 到别处后，在工程目录内直接跑、
+  或设 `HYGUI_ROOT=<项目根>` 即可定位被打包工程（Android 脚本与壳工程模板已内嵌，无需随带仓内文件）。
 
 #### 10.0.2 复用到其他工作区 / 工程（独立二进制）
 
@@ -2402,17 +2406,20 @@ cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build 
 > （无预取逻辑），而 wasm 里已不含字体 → 这组合会让页面直接缺字；用 `Get-Command cargo-hygui` 看
 > `LastWriteTime` 即可判断 PATH 上那份是不是旧的。
 
-**仓根定位**（三级解析，决定去哪找 `<crate>/Cargo.toml` 与写产物）：
+**项目根定位**（三级解析，决定去哪找 crate 清单与写产物）：
 
-1. **`HYGUI_ROOT=<被打包 workspace 根>`**（最可靠，可在任意目录跑）；
-2. 从**当前工作目录逐级上溯**：命中首个「含 `Cargo.toml` 且其下有 `<crate>/Cargo.toml`」的目录（前提：你的工程是 workspace、目标 crate 是其成员子目录）；
+1. **`HYGUI_ROOT=<项目根>`**（最可靠，可在任意目录跑）；
+2. 从**当前工作目录逐级上溯**，三种布局都认：
+   - **workspace**：命中其下有 `<crate>/Cargo.toml` 的目录（在成员子目录里执行也会上溯到工作区根）；
+   - **独立 crate（非 workspace）**：清单就在根上、`[package] name` 与 `[crate]` 匹配，或该 crate 自己声明了 `[workspace]`（cargo 的 opt-out）；
+   - **容器目录**：如 `~/code/` 下只放着 `my_app/`，会下沉到 crate 目录，`target/` 与 cargo 落点一致；
 3. 编译期 `CARGO_MANIFEST_DIR` 父级兜底——仅当在源码仓内当场 `cargo run`/`cargo install --path` 时有意义；对「A 机安装、B 机使用」通常指向构建机路径、不可靠，故**外部使用请依赖 1 或 2**。
 
 **对各平台工具链的要求**（工具只负责编排、不改依赖；产物命名遵本项目约定，不满足会报错）：
 
 | 平台 | 需装什么（宿主机器） | 对目标 crate 的结构要求 |
 | --- | --- | --- |
-| 桌面 win/linux/mac | 仅 `rustup` 对应 target（linux `x86_64-unknown-linux-musl`，win/mac 默认可省）；GUI 依赖主机系统库，跨系统自动拦截 | crate 提供与**包同名**的 `--bin`（`cargo build -p <pkg> --bin <pkg>`）；`build.rs` + `app.manifest`（DPI 清单）缺失时由工具自动生成，故 Cargo.toml **不要**写 `build = "build.rs"`（依赖 cargo 自动发现） |
+| 桌面 win/linux/mac | 仅需 `rustup` 对应 target（linux `x86_64-unknown-linux-musl`，win/mac 默认可省）；GUI 依赖主机系统库，跨系统自动拦截 | crate 提供与**包同名**的 `--bin`（`cargo build -p <pkg> --bin <pkg>`，workspace 成员与独立 crate 均适用）；`build.rs` + `app.manifest`（DPI 清单）缺失时由工具自动生成，故 Cargo.toml **不要**写 `build = "build.rs"`（依赖 cargo 自动发现） |
 | web | `rustup target add wasm32-unknown-unknown` + `cargo install wasm-pack`（或 `avif`/`binaryen` 依赖由 wasm-pack 自拉） | crate 为 `crate-type=["cdylib"]` + `#[wasm_bindgen(start)]` web 入口（与本仓 example 同构）；宿主页 `index.html` 每次从内嵌模板生成到 `target/web/<crate>/`（源码 crate 目录不留 web 产物） |
 | android | `rustup target add aarch64-linux-android`；**NDK r27c**（含 clang）、**JDK 17+**、Android SDK（build-tools 34 / platform android-34；本仓实测位于 `android_tools/`）。自动发现顺序：SDK 目录一律先取壳工程 `local.properties` 的 `sdk.dir`（由脚手架按环境变量自动生成）、缺失时回退 `ANDROID_HOME`/`ANDROID_SDK_ROOT`，NDK 由 `<sdk>/ndk/<最新>` 定位（`ANDROID_NDK_HOME`/`-NdkHome` 显式指定优先；版本以 `-PndkVersion` 传给 gradle 供模板 strip）、SDK 同级目录找 `jdk`/`gradle`；JDK **按版本感知挑选**：`HYGUI_JAVA_HOME` → `JAVA_HOME` → `<sdk 同级>\jdk\*` → Android Studio / JetBrains JBR → 厂商 JDK 安装目录 → PATH 上 `<JAVA_HOME>\bin` 形状，取第一个 ≥17（仅有 JDK 8 的 `JAVA_HOME` 会被自动改用） | crate 开 `cdylib`（android-activity native-activity），`.so` 名=lib 名=crate 名 `-`→`_`；壳工程缺失时在 **`target/android/<crate>/`** 自动生成完整壳工程（遗留的 `<crate>/android/` 若存在则优先沿用、不迁移）（NativeActivity 子类 `HuiyuActivity`，**带 dex 以承载 SAF 文件选择**，类 FQN 因 JNI 符号被 platform-android 硬编码而固定为 `com.huiyu.gui.example.HuiyuActivity`；`ndkVersion` 走 `hasProperty` 条件行）+ 注入 wrapper；包名可经 `[package.metadata.hygui] android-package` 指定；release 缺 `keystore.properties` 时工具自动生成开发用签名身份（密钥持久化在 `~/.huiyu-android/`，`--no-sign` 可关） |
 
@@ -2424,7 +2431,7 @@ cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build 
   仍自动改用发现的 JDK 17 并 `BUILD SUCCESSFUL`）；本机一个 ≥17 的 JDK 都没有时才会保留原值并告警列出探测到的候选，
   此时用 `HYGUI_JAVA_HOME=<JDK 17+ 目录>` 显式指定即可。
 
-**最小复用示例**（假设你的 workspace：`~/code/myws/` 含成员 `my_app`，目录名=crate 名）：
+**最小复用示例**（workspace 版：假设你的 workspace：`~/code/myws/` 含成员 `my_app`，目录名=crate 名）：
 
 ```bash
 cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build
@@ -2432,11 +2439,30 @@ cd ~/code/myws
 cargo hygui init my_app                       # （可选）先生成 build.rs/app.manifest/target/android 壳，后续纯 cargo run 也带 DPI 声明
 cargo hygui web my_app                        # 出 target/web/my_app/（index.html + assets/js，不污染源码目录）
 cargo hygui android my_app --debug            # 出 debug APK（缺壳工程则自动生成到 target/android/my_app/ + 注入 wrapper）
-# 不在该 workspace 目录内时，显式指定仓根：
+# 不在该 workspace 目录内时，显式指定项目根：
 HYGUI_ROOT=~/code/myws cargo hygui android my_app --debug
 ```
 
-**局限**：与本项目强同构（bin 名=crate 名、lib/JS/`.so` 命名固定、目标 crate 名为 workspace 成员子目录、建 ASCII）；结构不同需改工具或手敲底层命令。只支持 win/linux/mac 桌面（按 host 拦截）+ web + android；iOS 需 Xcode 工具链，不在此工具内（走 `scripts/ios/`，见 §10.4）。
+**非 workspace（独立 crate）版**：`~/code/my_app/` 里直接放 `Cargo.toml` + `src/`，清单中加一行 `[workspace]`
+（让 cargo 自成工作区；若该目录上层还有别的 `Cargo.toml`，这行就是脱离上层工作区的必要标记），然后：
+
+```bash
+cd ~/code/my_app
+cargo hygui windows              # 无需 workspace、无需 members、也不用传 crate 名（缺省读清单包名）
+cargo hygui web                  # 产物落 my_app/target/web/<包名>/
+cargo hygui android --debug      # 壳工程生成到 my_app/target/android/<包名>/
+```
+
+工具会把 `build.rs` / `app.manifest` / 壳工程都写在 crate 源码目录旁与 `target/` 下，与 workspace 成员完全一致。
+
+- **独立 crate 的 android 链接器要自带**：本节平台表里说的 `linker = "rust-lld"` 来自**本仓**的
+  `.cargo/config.toml`，仓外目录的 crate 不会继承它——在自己 crate 根放一份同内容 `.cargo/config.toml`
+  （`[target.aarch64-linux-android]` 一节即可），否则 cargo 退回系统 `cc` 链接，在装了 NDK 的机器上也会报链接错。
+  桌面三档不需要它；web 想开 `+simd128` 再把 `[target.wasm32-unknown-unknown] rustflags` 一并写上（可选优化）。
+- **包名 / 应用身份仍按清单走**：独立 crate 下 `[package.metadata.hygui] android-package`、`mac-bundle-id`
+  同样在 crate 根清单里读（实测：目录名 `solo-android`、包名 `solo-app`、壳工程 `package=com.huiyu.solo` 三者各自生效）。
+
+**局限**：与本项目强同构（bin 名=crate 名、lib/JS/`.so` 命名固定、目标 crate 为 workspace 成员子目录**或独立 crate 根**、ASCII）；结构不同需改工具或手敲底层命令。只支持 win/linux/mac 桌面（按 host 拦截）+ web + android；iOS 需 Xcode 工具链，不在此工具内（走 `scripts/ios/`，见 §10.4）。
 
 ### 10.1 桌面（Windows / Linux / macOS）
 
@@ -2641,6 +2667,12 @@ Activity 本身也不能从 `ndk-context` 取：android-activity 0.6 用 `activi
   APK 无需附带 `assets/` 目录（Android 无同源静态服务器，故字体仍内嵌，与 Web 相反）。
 - 多 ABI：对每个目标（如 `armv7-linux-androideabi`、`x86_64-linux-android`）重复上述编译，
   把 `.so` 放到对应 `jniLibs/<abi>/` 子目录并在 `abiFilters` 中追加。
+- **含 C/汇编的依赖不用额外配置**：ring / openssl / zstd / libsqlite3-sys 这类 crate 由 cc-rs 编译，
+  脚本会导出 `CC/CXX/AR/RANLIB_aarch64[-_]linux[-_]android`（指向 NDK 的 `aarch64-linux-android<minSdk>-clang`
+  包装器与 `llvm-ar` / `llvm-ranlib`）并补 `ANDROID_NDK_HOME`，故 `cargo hygui android` 一条命令就够，
+  不需要把 NDK bin 挂 PATH、也不需要自写 CC 包装脚本。缺这层的典型报错就是
+  `failed to find tool "aarch64-linux-android-clang": program not found`（cc-rs 再退一步找 `clang.exe` 后失败）；
+  直接手敲 `cargo build --target aarch64-linux-android` 不经过本脚本，仍需自己设这些变量。
 - release 签名由工具**托管**：`cargo hygui android`（非 `--debug`）打包前检查壳目录（`target/android/<crate>/`）的 `keystore.properties`，
   缺失就用 keytool 生成一把**开发/测试用**身份，密钥与口令**持久化在仓库外**的用户目录（默认
   `~/.huiyu-android/huiyu-release.jks` + `huiyu-release.properties` 存口令，`HYGUI_KEYSTORE_DIR` 可改址）；
