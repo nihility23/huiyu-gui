@@ -478,6 +478,18 @@ fn shape_label(shape: &Shape) -> String {
     }
 }
 
+/// copy 相并行的**独立**回退旋钮：`HYGUI_PAR_COPY=0` 只关 copy 切带并行，不影响光栅切带
+/// （两者共用 `HYGUI_PAR_RASTER` 时只能整组开关，A/B 归因无法把 copy 段单独剥离——
+/// 实机出现「加了 A 后 present 总时上涨」的疑点，必须能三态对照：全并/仅关 copy/全串）。
+#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+fn par_copy_requested() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| match std::env::var("HYGUI_PAR_COPY") {
+        Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
+        Err(_) => true,
+    })
+}
+
 /// 是否采集分相计时与慢图元榜。默认开：单次 `Instant::now()` 的代价远小于「不知道慢在哪」
 /// 的代价。设 `HYGUI_RASTER_PROFILE=0` 可彻底关掉，用于排除插桩本身对微基准的影响。
 fn raster_profile_enabled() -> bool {
@@ -604,6 +616,117 @@ fn clear_mask_region(mask: &mut tiny_skia::Mask, x: u32, y: u32, w: u32, h: u32)
         let s = row * mw + x as usize;
         data[s..s + w as usize].fill(0);
     }
+}
+
+/// M20·D1：RGBA→预乘 转换的**跨帧缓存**条目。
+///
+/// 背景：`Image` 控件早已自带「缩放+预乘」双级缓存（image.rs `get_scaled_premultiplied`），
+/// 但 list/tree/table/upload/slider/carousel 等组件把**原始解码数据**经 `ImageData::new`
+/// 直喂渲染管线，后端旧实现每帧、每条带、每个图元都重做整图逐像素乘除 + Vec 分配——
+/// 实测分桶里 image 桶占图重页光栅总计算量的 93%，其中相当比重的就是这份重复转换。
+///
+/// 键为源像素 `Arc<Vec<u8>>` 的堆地址 + 源图尺寸。正确性论证：
+/// - 正式条目同时持有源 Arc **强引用**，只要缓存存活其 strong_count ≥ 2，生产方无法
+///   `Arc::get_mut` 原地改写像素，也不可能被 free 后地址复用 → 「同地址不同图」不存在；
+/// - 首见只记 `Weak` 标记不存数据：相机/视频这类每帧新 Arc 的流式源永远停在「首见」，
+///   付一次转换、不涨缓存、不拖源生命周期；标记若因源释放而失效，槽位直接给新地址复用；
+/// - 二见才计算并固化。并发下两线程同时二见各算各的，后写者胜——两份内容必然一致，无害。
+struct PremulEntry {
+    ptr: usize,
+    width: u32,
+    height: u32,
+    /// 首见弱标记（正式条目晋升后仍保留，仅用于区分状态）。
+    once: std::sync::Weak<Vec<u8>>,
+    /// 正式条目持有的源强引用（防地址复用错图的关键）。
+    src: Option<Arc<Vec<u8>>>,
+    premul: Option<Arc<Vec<u8>>>,
+}
+
+/// 缓存条目上限：典型页面静态图标/缩略图数量的量级（几十），满员按插入序淘汰最旧。
+const PREMUL_CACHE_CAP: usize = 64;
+
+static PREMUL_CACHE: Mutex<Vec<PremulEntry>> = Mutex::new(Vec::new());
+
+/// 纯函数版 RGBA→预乘转换（与改造前的内联实现逐像素同式，测试以此为对照）。
+fn premultiply_rgba(src: &[u8]) -> Arc<Vec<u8>> {
+    let mut premultiplied = Vec::with_capacity(src.len());
+    for chunk in src.chunks(4) {
+        let r = chunk[0] as u32;
+        let g = chunk[1] as u32;
+        let b = chunk[2] as u32;
+        let a = chunk[3] as u32;
+        premultiplied.push(((r * a + 128) / 255) as u8);
+        premultiplied.push(((g * a + 128) / 255) as u8);
+        premultiplied.push(((b * a + 128) / 255) as u8);
+        premultiplied.push(chunk[3]);
+    }
+    Arc::new(premultiplied)
+}
+
+/// 查/建 [`PREMUL_CACHE`]，返回 `data` 的预乘像素。尺寸与数据长度不符时不入表
+/// （后端随后 `PixmapRef::from_bytes` 也会拒画），直接现算保持与旧行为一致。
+fn premultiply_cached(data: &Arc<Vec<u8>>, width: u32, height: u32) -> Arc<Vec<u8>> {
+    let expected_len = width as usize * height as usize * 4;
+    if data.len() != expected_len || width == 0 || height == 0 {
+        return premultiply_rgba(data);
+    }
+    let ptr = Arc::as_ptr(data) as usize;
+    // 锁内只做决策：命中结果 / 是否二见晋升。用元组而非带载荷的枚举，
+    // 免得跨锁作用域搬 Arc 触发移动分析噪声。
+    let (hit, promote) = {
+        let mut cache = PREMUL_CACHE.lock().unwrap();
+        match cache.iter().position(|e| e.ptr == ptr && e.width == width && e.height == height) {
+            Some(idx) => match &cache[idx].premul {
+                Some(p) => {
+                    let p = Arc::clone(p);
+                    // LRU touch：移到表尾，头部淘汰时留下的是更久没被画的。
+                    let e = cache.remove(idx);
+                    cache.push(e);
+                    (Some(p), false)
+                }
+                // 槽在、数据还没算：源若仍活着则本次晋升；已死说明地址被新图复用，
+                // 重置标记等第二次命中再晋升。
+                None => {
+                    if cache[idx].once.upgrade().is_some() {
+                        (None, true)
+                    } else {
+                        cache[idx].once = Arc::downgrade(data);
+                        (None, false)
+                    }
+                }
+            },
+            None => {
+                if cache.len() >= PREMUL_CACHE_CAP {
+                    cache.remove(0);
+                }
+                cache.push(PremulEntry {
+                    ptr,
+                    width,
+                    height,
+                    once: Arc::downgrade(data),
+                    src: None,
+                    premul: None,
+                });
+                (None, false)
+            }
+        }
+    };
+    if let Some(p) = hit {
+        return p;
+    }
+    // 重计算放在锁外：行带并行下各线程互不阻塞；并发重复计算后写者胜，内容一致无害。
+    let out = premultiply_rgba(data);
+    if promote {
+        let mut cache = PREMUL_CACHE.lock().unwrap();
+        if let Some(e) = cache
+            .iter_mut()
+            .find(|e| e.ptr == ptr && e.width == width && e.height == height && e.premul.is_none())
+        {
+            e.src = Some(Arc::clone(data));
+            e.premul = Some(Arc::clone(&out));
+        }
+    }
+    out
 }
 
 /// 最近邻上采样的源索引表：输出第 `i` 个像素取源第 `i * src / dst` 个像素（整数除法向下取整）。
@@ -885,7 +1008,7 @@ impl TinySkiaRender {
     /// dst 不被改写，调用方走串行等价路径——两条路必须逐字节一致（有单测对照）。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn copy_full_swizzle(&self, src: &[u8], dst: &mut [u32]) -> bool {
-        if !self.par_raster_requested() || dst.len() < PAR_COPY_MIN_PX {
+        if !self.par_raster_requested() || !par_copy_requested() || dst.len() < PAR_COPY_MIN_PX {
             return false;
         }
         let cores = match Self::par_band_override() {
@@ -2008,25 +2131,15 @@ impl TinySkiaRender {
     /// 绘制文本（使用 cosmic-text 库进行高质量文本渲染）
     fn draw_image_shape(&self, img_data: &huiyu_gui_graphics::basic_shape::image_data::ImageData) {
         // RGBA → 预乘 alpha 转换。
-        // 该转换只取决于像素数据本身（与目标位置/尺寸无关），因此当调用方已提供
-        // 预乘数据（如 Image 控件缓存的缩放位图）时直接跳过，避免每次重绘都做
-        // 整图的逐像素乘除运算与整块内存分配。
+        // 该转换只取决于像素数据本身（与目标位置/尺寸无关），走 [`premultiply_cached`]
+        // 跨帧缓存：`Image` 控件已自带预乘缩放缓存（premultiplied=true 直接跳过），
+        // list/tree/table 等直喂原始解码数据的组件则二见起命中，不再每帧每带重算。
         let owned_premultiplied;
         let pixels: &[u8] = if img_data.premultiplied {
             &img_data.data
         } else {
-            let mut premultiplied = Vec::with_capacity(img_data.data.len());
-            for chunk in img_data.data.chunks(4) {
-                let r = chunk[0] as u32;
-                let g = chunk[1] as u32;
-                let b = chunk[2] as u32;
-                let a = chunk[3] as u32;
-                premultiplied.push(((r * a + 128) / 255) as u8);
-                premultiplied.push(((g * a + 128) / 255) as u8);
-                premultiplied.push(((b * a + 128) / 255) as u8);
-                premultiplied.push(chunk[3]);
-            }
-            owned_premultiplied = premultiplied;
+            owned_premultiplied =
+                premultiply_cached(&img_data.data, img_data.width, img_data.height);
             &owned_premultiplied
         };
 
@@ -2038,43 +2151,28 @@ impl TinySkiaRender {
                 let img_w = img_data.width as f32;
                 let img_h = img_data.height as f32;
 
-                // 创建裁剪 Mask（与 draw_path 逻辑一致）
-                let clip = if let Some(ref clip_rect) = img_data.clip {
-                    let cw = clip_rect.get_width() * sf;
-                    let ch = clip_rect.get_height() * sf;
-                    if cw <= 0.0 || ch <= 0.0 {
-                        return;
-                    }
-                    // M19·T3⑥：遮罩与 pixmap 同尺寸（带模式下即带尺寸），故裁剪矩形
-                    // 要换算到带内坐标；而 fill_rect 的几何走 scale_transform，已自带同一平移。
-                    let y_off = self.band_y0.unwrap_or(0) as f32;
-                    if let Some(tiny_rect) = tiny_skia::Rect::from_xywh(
-                        clip_rect.get_x() * sf,
-                        clip_rect.get_y() * sf - y_off,
-                        cw,
-                        ch
-                    ) {
-                        let mut mask = tiny_skia::Mask::new(self.width, self.height).unwrap();
-                        let clip_path = PathBuilder::from_rect(tiny_rect);
-                        mask.fill_path(
-                            &clip_path,
-                            tiny_skia::FillRule::Winding,
-                            true,
-                            Transform::identity()
-                        );
-                        Some(mask)
-                    } else {
-                        return;
-                    }
-                } else {
-                    None
+                // M20·D2：裁剪是轴对齐矩形。旧实现对 img_data.clip 每帧、每带、每图整幅
+                // `Mask::new` + `fill_path`（零初始化每带约 0.8MB + 路径填充），成本随
+                // 图元数 × 带数线性增长——实测图重页 image 桶占比的大头正是它（与 draw_path
+                // 同款 N× 固定开销税，矢量侧 T3⑧ 用共享注册表解过）。矩形遮罩在语义上
+                // ≡「只填充与求交矩形」，改为直接求交后零分配；求交在逻辑坐标完成，
+                // 带坐标平移统一交给 scale_transform，不再手工 y_off。
+                let (mut ix0, mut iy0) = (img_data.dst_x, img_data.dst_y);
+                let (mut ix1, mut iy1) = (
+                    img_data.dst_x + img_data.dst_w,
+                    img_data.dst_y + img_data.dst_h,
+                );
+                if let Some(c) = img_data.clip.as_ref() {
+                    ix0 = ix0.max(c.get_x());
+                    iy0 = iy0.max(c.get_y());
+                    ix1 = ix1.min(c.get_x() + c.get_width());
+                    iy1 = iy1.min(c.get_y() + c.get_height());
+                }
+                // 退化/空交集（含 NaN）→ 无可绘区域，与旧实现 cw<=0/ch<=0 提前返回同义。
+                let Some(fill_rect) = tiny_skia::Rect::from_xywh(ix0, iy0, ix1 - ix0, iy1 - iy0)
+                else {
+                    return;
                 };
-
-                // 目标矩形（逻辑像素）
-                let dst_rect = tiny_skia::Rect::from_xywh(
-                    img_data.dst_x, img_data.dst_y,
-                    img_data.dst_w, img_data.dst_h
-                ).unwrap_or_else(|| tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap());
 
                 // Pattern transform: 将源图像素映射到逻辑坐标
                 //   源图(0,0) → 逻辑(dst_x, dst_y)
@@ -2091,7 +2189,23 @@ impl TinySkiaRender {
                 // 放大场景下 Bilinear 与 Bicubic 视觉差异极小；小图（图标/头像）仍用 Bicubic 保住
                 // 清晰度（其目标像素少，Bicubic 代价可忽略）。阈值 30 万物理像素（≈550×550）。
                 let dst_phys_area = (img_data.dst_w * sf) * (img_data.dst_h * sf);
-                let quality = if dst_phys_area >= 300_000.0 {
+                // M20·D3：`Image` 控件命中「物理尺寸缓存位图」时，设备合成变换 ≈ 1:1 平移，
+                // 但 tiny-skia 的 Nearest 自动降档只检查传入的 pattern_transform（Retina 下为
+                // ≈1/sf），看不到它与 fill 的 scale_transform(×sf) 的合成结果 → 每帧白白对
+                // 整数采样点做 Bilinear 插值。这里自行判定合成 1:1 且设备偏移落在像素网格上：
+                // Nearest 与彼时 Bilinear 的取样点逐点一致（整数坐标 lerp 权重退化为端点），
+                // 是纯像素等价的速度优化。
+                let dev_sx = img_data.dst_w * sf / img_w;
+                let dev_sy = img_data.dst_h * sf / img_h;
+                let dev_ox = img_data.dst_x * sf;
+                let dev_oy = img_data.dst_y * sf;
+                let one_to_one = (dev_sx - 1.0).abs() <= 0.02
+                    && (dev_sy - 1.0).abs() <= 0.02
+                    && (dev_ox - dev_ox.round()).abs() <= 0.01
+                    && (dev_oy - dev_oy.round()).abs() <= 0.01;
+                let quality = if one_to_one {
+                    tiny_skia::FilterQuality::Nearest
+                } else if dst_phys_area >= 300_000.0 {
                     tiny_skia::FilterQuality::Bilinear
                 } else {
                     tiny_skia::FilterQuality::Bicubic
@@ -2122,8 +2236,9 @@ impl TinySkiaRender {
                     );
                 }
 
-                // fill_rect 使用 scale_transform 处理 DPI 缩放，与其他 Shape 一致
-                pixmap.fill_rect(dst_rect, &paint, self.scale_transform(), clip.as_ref());
+                // fill_rect 使用 scale_transform 处理 DPI 缩放，与其他 Shape 一致；
+                // 裁剪已折叠进 fill_rect（求交矩形），遮罩参数不再需要（M20·D2）。
+                pixmap.fill_rect(fill_rect, &paint, self.scale_transform(), None);
             }
         }
     }
@@ -5026,3 +5141,249 @@ mod par_raster_tests {
         println!("只拷50%脏区            = {dirty_50pct:>9.0} us   ← C 半屏帧（60%阈值内）");
     }
 }
+
+/// M20·D 图片热路径回归：预乘跨帧缓存 / 裁剪矩形求交 / 1:1 Nearest。
+///
+/// 三组用例各自盯死一条等价性红线：缓存结果必须与旧内联转换逐字节同式；矩形求交必须与
+/// 旧「整幅遮罩」在裁剪区内部逐像素同色、区外保持未触达；1:1 整数对齐绘制必须逐像素等于
+/// 源位图（Nearest 与彼时 Bilinear 在整数采样点同值）。任何一条偏掉都不许合入。
+#[cfg(test)]
+mod image_draw_perf_tests {
+    use super::*;
+    use huiyu_gui_graphics::basic_shape::image_data::ImageData;
+    use huiyu_gui_graphics::rect::Rect as GraphicsRect;
+
+    /// 确定性伪随机 RGBA（LCG），不引 rand。
+    fn pseudo_rgba(w: u32, h: u32, seed: u64) -> Vec<u8> {
+        let mut state = seed;
+        (0..w as usize * h as usize * 4)
+            .map(|_| {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (state >> 33) as u8
+            })
+            .collect()
+    }
+
+    /// 预乘缓存是进程级 static，两个缓存行为用例必须串行：一方灌满 cap 触发淘汰会
+    /// 把另一方尚未断言完的条目挤出去（与 par_raster_tests 的 LOCK 同法，分表互不干扰）。
+    static PREMUL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn premultiply_cached_matches_inline_formula_and_reuses_arc() {
+        let _g = PREMUL_TEST_LOCK.lock().unwrap();
+        let (w, h) = (37u32, 19u32);
+        let raw = Arc::new(pseudo_rgba(w, h, 1));
+        let want = premultiply_rgba(&raw);
+        // 首见只算不落表，结果与纯函数逐字节一致
+        let a = premultiply_cached(&raw, w, h);
+        assert_eq!(a.as_slice(), want.as_slice(), "首见结果必须与同式转换逐字节一致");
+        // 二见晋升
+        let b = premultiply_cached(&raw, w, h);
+        assert_eq!(b.as_slice(), want.as_slice());
+        // 三见命中缓存：返回同一个 Arc（零转换、零分配）
+        let c = premultiply_cached(&raw, w, h);
+        assert!(Arc::ptr_eq(&b, &c), "晋升后再见必须命中缓存返回同一 Arc");
+        // 同尺寸不同地址：不得误命中
+        let raw2 = Arc::new(pseudo_rgba(w, h, 1));
+        let d = premultiply_cached(&raw2, w, h);
+        assert!(!Arc::ptr_eq(&c, &d), "不同源 Arc 即便尺寸相同也不该复用同一条目直接返回旧数据");
+        assert_eq!(d.as_slice(), want.as_slice(), "内容相同则转换结果也应相同");
+    }
+
+    #[test]
+    fn premultiply_cache_never_stores_streaming_frames() {
+        let _g = PREMUL_TEST_LOCK.lock().unwrap();
+        // 模拟相机/视频：每帧都是全新的 Arc 且用完即弃——永远停在「首见」，
+        // 既不能入正式条目（否则 30fps × 数 MB 把缓存撑爆还拖住旧帧），也每次都算对。
+        let (w, h) = (16u32, 16u32);
+        let n = PREMUL_CACHE_CAP + 8;
+        let mut seen_ptrs: Vec<usize> = Vec::with_capacity(n);
+        for i in 0..n {
+            let frame = Arc::new(vec![(i as u8) ^ 0xA5; w as usize * h as usize * 4]);
+            seen_ptrs.push(Arc::as_ptr(&frame) as usize);
+            let out = premultiply_cached(&frame, w, h);
+            let a = (i as u8) ^ 0xA5;
+            let expect = ((a as u32 * a as u32 + 128) / 255) as u8;
+            // 不透明像素：预乘后 RGB 均等于 expect，A 原样
+            assert!(out.iter().enumerate().all(|(j, v)| if j % 4 == 3 { *v == a } else { *v == expect }),
+                "流式帧 #{i} 的转换结果必须逐字节正确");
+        }
+        let cache = PREMUL_CACHE.lock().unwrap();
+        // 只针对本用例见过的地址断言不晋升（别的用例的正式条目与我们无关）。
+        assert!(
+            cache.iter().all(|e| !(e.width == w && e.height == h && e.premul.is_some() && seen_ptrs.contains(&e.ptr))),
+            "只出现过一次的流式帧地址不得晋升为正式缓存条目"
+        );
+        assert!(cache.len() <= PREMUL_CACHE_CAP, "缓存长度不得超过上限");
+    }
+
+    /// 造一张不透明、像素值可区分坐标的源图。
+    fn checker_source(iw: u32, ih: u32) -> Arc<Vec<u8>> {
+        let mut px = vec![0u8; iw as usize * ih as usize * 4];
+        for y in 0..ih as usize {
+            for x in 0..iw as usize {
+                let i = (y * iw as usize + x) * 4;
+                px[i] = (x as u8).wrapping_mul(29).wrapping_add(7);
+                px[i + 1] = (y as u8).wrapping_mul(29).wrapping_add(3);
+                px[i + 2] = 200;
+                px[i + 3] = 255;
+            }
+        }
+        Arc::new(px)
+    }
+
+    #[test]
+    fn clipped_image_matches_intersection_reference() {
+        // sf=1：dst 逻辑 (4,2) 尺寸 16×12，源 8×8（2× 放大 → 走 shader 采样）；
+        // clip 逻辑 (8,6,6,6) 深居 dst 内部 → 求交即 (8,6)-(14,12)。
+        let src = checker_source(8, 8);
+        let mk_img = |clip: Option<GraphicsRect>| {
+            let mut img =
+                ImageData::new_premultiplied(Arc::clone(&src), 8, 8, 4.0, 2.0, 16.0, 12.0);
+            img.clip = clip;
+            img
+        };
+        let r_clip = TinySkiaRender::new(40, 24);
+        r_clip.draw_image_shape(&mk_img(Some(GraphicsRect::new(8.0, 6.0, 6.0, 6.0))));
+        let with_clip = r_clip.pixmap.read().unwrap().data().to_vec();
+
+        let r_full = TinySkiaRender::new(40, 24);
+        r_full.draw_image_shape(&mk_img(None));
+        let no_clip = r_full.pixmap.read().unwrap().data().to_vec();
+
+        let at = |buf: &[u8], x: usize, y: usize| [buf[(y * 40 + x) * 4], buf[(y * 40 + x) * 4 + 1], buf[(y * 40 + x) * 4 + 2], buf[(y * 40 + x) * 4 + 3]];
+        // 1) 裁剪区外、dst 区内：遮罩路径下这些像素不写入，求交路径同样不写入 → 保持透明
+        for y in 3..5usize {
+            for x in 5..7usize {
+                assert_eq!(at(&with_clip, x, y), [0, 0, 0, 0], "({x},{y}) 在 clip 外应未触达");
+            }
+        }
+        // 2) 交集区深部（远离两侧 AA 边缘）：同一 pattern transform 下取样同值
+        for y in 7..11usize {
+            for x in 9..13usize {
+                assert_eq!(at(&with_clip, x, y), at(&no_clip, x, y), "({x},{y}) 裁剪内外同点必须同色");
+            }
+        }
+        // 3) 参考图确实在 dst 内画了东西（防止两侧都空转的假阳性）
+        assert_ne!(at(&no_clip, 6, 4), [0, 0, 0, 0], "对照组应确实绘制了像素");
+    }
+
+    #[test]
+    fn one_to_one_premultiplied_draw_is_exact_blit() {
+        // Retina 语义：源 8×8 物理位图，dst 逻辑 (2,2) 尺寸 4×4，sf=2 → 设备 1:1、
+        // 整数偏移 (4,4) → 应走 Nearest，逐像素精确等于源。
+        let src = checker_source(8, 8);
+        let mut r = TinySkiaRender::new(16, 16);
+        r.scale_factor = 2.0;
+        r.draw_image_shape(&ImageData::new_premultiplied(Arc::clone(&src), 8, 8, 2.0, 2.0, 4.0, 4.0));
+        let out = r.pixmap.read().unwrap().data().to_vec();
+        for sy in 0..8usize {
+            for sx in 0..8usize {
+                let i = ((sy + 4) * 16 + sx + 4) * 4;
+                let j = (sy * 8 + sx) * 4;
+                assert_eq!(&out[i..i + 4], &src[j..j + 4], "1:1 设备 ({},{}) 应精确等于源像素", sx, sy);
+            }
+        }
+        // dst 设备矩形外未触达
+        assert_eq!(&out[0..4], &[0, 0, 0, 0], "1:1 绘制区外应保持未触达");
+    }
+
+    /// 复刻 D 改造**之前**的 `draw_image_shape` 路径（每帧内联预乘 + 每帧整幅 `Mask::new`
+    /// 遮罩裁剪），仅用于运行基准对照：与新版逐图元同规格绘制，二者之差即 D1+D2 的实际节省。
+    /// 只读访问 render 私有字段（测试模块 `use super::*` 同模块可见）。
+    fn old_path_draw_image(r: &TinySkiaRender, img: &ImageData) {
+        let mut premultiplied = Vec::with_capacity(img.data.len());
+        for chunk in img.data.chunks(4) {
+            let (rr, gg, bb, aa) = (chunk[0] as u32, chunk[1] as u32, chunk[2] as u32, chunk[3] as u32);
+            premultiplied.push(((rr * aa + 128) / 255) as u8);
+            premultiplied.push(((gg * aa + 128) / 255) as u8);
+            premultiplied.push(((bb * aa + 128) / 255) as u8);
+            premultiplied.push(chunk[3]);
+        }
+        let Some(src_ref) = tiny_skia::PixmapRef::from_bytes(&premultiplied, img.width, img.height) else { return };
+        let Ok(mut pixmap) = r.pixmap.write() else { return };
+        let sf = r.scale_factor;
+        let clip = if let Some(c) = img.clip.as_ref() {
+            let cw = c.get_width() * sf;
+            let ch = c.get_height() * sf;
+            if cw <= 0.0 || ch <= 0.0 {
+                return;
+            }
+            let y_off = r.band_y0.unwrap_or(0) as f32;
+            if let Some(tr) = tiny_skia::Rect::from_xywh(c.get_x() * sf, c.get_y() * sf - y_off, cw, ch) {
+                let mut mask = tiny_skia::Mask::new(r.width, r.height).unwrap();
+                mask.fill_path(&PathBuilder::from_rect(tr), tiny_skia::FillRule::Winding, true, Transform::identity());
+                Some(mask)
+            } else {
+                return;
+            }
+        } else {
+            None
+        };
+        let Some(dst_rect) = tiny_skia::Rect::from_xywh(img.dst_x, img.dst_y, img.dst_w, img.dst_h) else { return };
+        let pt = Transform::from_row(
+            img.dst_w / img.width as f32, 0.0, 0.0,
+            img.dst_h / img.height as f32, img.dst_x, img.dst_y,
+        );
+        let area = (img.dst_w * sf) * (img.dst_h * sf);
+        let q = if area >= 300_000.0 { tiny_skia::FilterQuality::Bilinear } else { tiny_skia::FilterQuality::Bicubic };
+        let mut paint = Paint::default();
+        paint.shader = tiny_skia::Pattern::new(src_ref, tiny_skia::SpreadMode::Pad, q, 1.0, pt);
+        pixmap.fill_rect(dst_rect, &paint, r.scale_transform(), clip.as_ref());
+    }
+
+    /// M20·D 运行基准（默认 `#[ignore]`，用 `--release --features hy-par-raster -- --ignored --nocapture perf_probe_draw_image_shape` 跑）：
+    ///
+    /// 2160×1440 画布铺 100 张带 clip 的 48×48 **非预乘**图标（复刻 list/tree/table 网格真实形态），
+    /// 单实例逐图元调用真实 `draw_image_shape`（不经行带并行，隔离 D 本身）。直接在本机给出：
+    /// - `新版稳态` = 预乘缓存命中后的每帧绘制墙钟（D1+D2+D3 全生效）
+    /// - `旧版路径` = [`old_path_draw_image`] 每帧整幅遮罩 + 逐帧预乘
+    /// - 二者之差 = D 的实际节省；`冷帧-稳帧` 之差单独反映 D1 预乘缓存一项的收益
+    #[test]
+    #[ignore]
+    fn perf_probe_draw_image_shape() {
+        use std::time::Instant;
+        let (w, h) = (2160u32, 1440u32);
+        let sf = 2.0f32;
+        let n = 100usize;
+        let mut imgs: Vec<ImageData> = Vec::new();
+        for i in 0..n {
+            let col = (i % 12) as f32;
+            let row = (i / 12) as f32;
+            let (iw, ih) = (48u32, 48u32);
+            let x = col * 60.0 + 10.0;
+            let y = row * 60.0 + 10.0;
+            let data = Arc::new(pseudo_rgba(iw, ih, i as u64 + 1));
+            let mut img = ImageData::new(data, iw, ih, x, y, iw as f32, ih as f32);
+            img.clip = Some(GraphicsRect::new(x, y, iw as f32, ih as f32));
+            imgs.push(img);
+        }
+
+        // 新版：冷帧（预乘表空）→ 稳态（命中，取 5 帧最小）
+        let mut r_new = TinySkiaRender::new(w, h);
+        r_new.scale_factor = sf;
+        let draw_new = |r: &TinySkiaRender| { for img in imgs.iter() { r.draw_image_shape(img); } };
+        let cold = { let t = Instant::now(); draw_new(&r_new); t.elapsed().as_secs_f64() * 1e6 };
+        let mut steady = f64::MAX;
+        for _ in 0..5 { let t = Instant::now(); draw_new(&r_new); steady = steady.min(t.elapsed().as_secs_f64() * 1e6); }
+
+        // 旧版：每帧整幅遮罩 + 逐帧预乘（取 5 帧最小）
+        let mut r_old = TinySkiaRender::new(w, h);
+        r_old.scale_factor = sf;
+        let mut old = f64::MAX;
+        for _ in 0..5 {
+            let t = Instant::now();
+            for img in imgs.iter() { old_path_draw_image(&r_old, img); }
+            old = old.min(t.elapsed().as_secs_f64() * 1e6);
+        }
+
+        println!("=== M20·D draw_image_shape 基准 @{w}x{h} sf={sf} n={n} 图标(带clip/非预乘) ===");
+        println!("新版冷帧(预乘空) = {cold:>9.0} us");
+        println!("新版稳态(D1+D2+D3) = {steady:>9.0} us   ← 实际生产帧成本");
+        println!("旧版路径(遮罩+逐帧预乘) = {old:>9.0} us");
+        println!("D 总节省(旧-新稳态) = {:>9.0} us  ({:.1}% of 旧版)", old - steady, (old - steady) * 100.0 / old);
+        println!("  其中 D1 预乘缓存(冷-稳) ≈ {:>9.0} us", cold - steady);
+        println!("  其中 D2 遮罩求交 + D3 ≈ 余量");
+    }
+}
+
