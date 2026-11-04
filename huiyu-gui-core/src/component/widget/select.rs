@@ -45,6 +45,21 @@ use huiyu_gui_ui::style::font::Font;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
+/// 多选已选项 chip 的绘制/命中几何。
+///
+/// 由 `render_chips` 在绘制时回填，供 `handle_mouse_click` 复用——点击路径拿不到
+/// `render` 引用，若改用字符数估算文本宽度，chip 与实际绘制位置就会错位。
+#[derive(Clone, Copy)]
+struct ChipGeom {
+    /// chip 矩形（含标签与右侧 ×）
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    /// 该 chip 对应的原始选项索引（删除时定位）
+    orig_idx: usize,
+}
+
 #[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Select {
     pub x: f32,
@@ -113,6 +128,18 @@ pub struct Select {
     /// 与 overlay render_fn 共享的滚动偏移（存储 偏移×100 的整数，保留亚像素）。
     /// 共享使滚动时无需重注册 overlay：render_fn 每帧读取最新值即可。
     dropdown_scroll_shared: Arc<AtomicI32>,
+    /// 是否可清除（`clearable`，仅多选生效）：主体右侧的整体清除按钮，
+    /// 以及已选项 chip 上的单个 ×。默认关闭，需 DSL 显式声明。
+    #[bind("clearable")]
+    pub is_clearable: bool,
+    /// 已选项 chip 的文字字号（DSL `chip-font-size`，可带 px）。
+    /// 缺省为 `font-size - 2`（比正文小一号，对齐 Element 的 tag 字号差），下限 10px。
+    #[bind("chip-font-size")]
+    pub chip_font_size: Option<f32>,
+    /// 最近一次 render_body 算出的 chip 几何缓存。绘制时回填、点击时读取，
+    /// 保证「看到的 ×」就是「点得中的 ×」。
+    #[bind(skip)]
+    chip_rects: std::cell::RefCell<Vec<ChipGeom>>,
 }
 
 impl Select {
@@ -121,6 +148,12 @@ impl Select {
     /// 下拉弹出面板最多同时显示的选项行数，超出则钳制高度并启用内部滚动，
     /// 避免选项过多时弹出面板过长（溢出窗口/滚动产生残影黑条）。
     const MAX_DROPDOWN_ROWS: usize = 8;
+    /// 已选项 chip：左右内边距、chip 间距、右侧删除 × 的占宽
+    const CHIP_PAD_X: f32 = 8.0;
+    const CHIP_GAP: f32 = 6.0;
+    const CHIP_DEL_W: f32 = 16.0;
+    /// 整体清除按钮直径
+    const CLEAR_BTN_SIZE: f32 = 14.0;
 
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         Self {
@@ -152,7 +185,16 @@ impl Select {
             filter_cursor: 0,
             dropdown_scroll: 0.0,
             dropdown_scroll_shared: Arc::new(AtomicI32::new(0)),
+            is_clearable: false,
+            chip_font_size: None,
+            chip_rects: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// 已选项 chip 的实际字号：显式 `chip-font-size` > `font-size - 2`（比正文小一号），
+    /// 并保底 10px 避免过小不可读。chip 高度、标签宽度测量与 × 居中均以此为准。
+    pub fn chip_font(&self) -> f32 {
+        self.chip_font_size.unwrap_or((self.font_size - 2.0).max(10.0))
     }
 
     /// wrap_content模式：高度由字体大小+内边距决定
@@ -281,6 +323,64 @@ impl Select {
         self.pending_change.take()
     }
 
+    /// 整体清除多选已选项（主体右侧的清除按钮）：清空 selected_set 并登记待派发
+    /// 的 @change（空串）。展开态保持不变——与点选项切换一致，不顺手收起下拉。
+    pub fn clear_selection(&mut self) -> bool {
+        if !self.is_multiple || self.selected_set.is_empty() {
+            return false;
+        }
+        self.selected_set.clear();
+        self.pending_change = Some(String::new());
+        true
+    }
+
+    /// 移除单个已选项（chip 上的 ×）：同步登记待派发的 @change。
+    pub fn remove_selected(&mut self, orig_idx: usize) -> bool {
+        if !self.is_multiple {
+            return false;
+        }
+        let Some(pos) = self.selected_set.iter().position(|&i| i == orig_idx) else {
+            return false;
+        };
+        self.selected_set.remove(pos);
+        self.pending_change = Some(self.get_selected_value_string());
+        true
+    }
+
+    /// 整体清除按钮的位置（左上角）；不可清除/非多选/无选中值/未悬停未聚焦未展开
+    /// 时返回 None。绘制与命中共用本几何，规避两处各算一套导致的点击错位。
+    fn clear_button_rect(&self) -> Option<(f32, f32)> {
+        if !self.is_clearable || !self.is_multiple || self.selected_set.is_empty() {
+            return None;
+        }
+        if !(self.is_hovered || self.is_focused || self.is_expanded) {
+            return None;
+        }
+        let size = Self::CLEAR_BTN_SIZE;
+        // 让开右侧下拉箭头（箭头中心固定在 width-10）
+        let x = self.x + self.width - 26.0 - size;
+        let y = self.y + (self.wrap_content_height() - size) / 2.0;
+        Some((x, y))
+    }
+
+    /// chip 行可用的右边界。只要开了清除能力且已有选中值就固定让出按钮宽度，
+    /// 不以 hover 态参与——否则鼠标一移入，chip 行就会重排跳动。
+    fn chip_limit_x(&self) -> f32 {
+        if self.is_clearable && self.is_multiple && !self.selected_set.is_empty() {
+            self.x + self.width - 26.0 - Self::CLEAR_BTN_SIZE - 4.0
+        } else {
+            self.x + self.width - 18.0
+        }
+    }
+
+    /// chip 上 × 的命中：只认 chip 右侧 CHIP_DEL_W 宽的区域，点标签本身不删除。
+    fn chip_delete_hit(&self, mx: f32, my: f32) -> Option<usize> {
+        self.chip_rects.borrow().iter()
+            .find(|c| mx >= c.x + c.w - Self::CHIP_DEL_W && mx <= c.x + c.w
+                && my >= c.y && my <= c.y + c.h)
+            .map(|c| c.orig_idx)
+    }
+
     /// 多选：当前选中的值列表（单选时返回单元素列表）
     pub fn get_selected_values(&self) -> Vec<String> {
         if self.is_multiple {
@@ -302,13 +402,6 @@ impl Select {
         } else {
             self.get_selected_value().unwrap_or_default().to_string()
         }
-    }
-
-    /// 多选：当前选中项的标签列表（用于主体文本显示）
-    fn selected_labels(&self) -> Vec<String> {
-        self.selected_set.iter()
-            .filter_map(|&i| self.options.get(i).map(|o| o.label.clone()))
-            .collect()
     }
 
     /// 设置多选选中的原始索引集合（供外部/回显使用）
@@ -420,6 +513,26 @@ impl Clickable for Select {
 
         tracing::debug!("Select handle_mouse_click: mx={}, my={}, x={}, y={}, w={}, display_h={}, in_main={}", 
             mx, my, self.x, self.y, self.width, display_h, in_main);
+
+        // 清除交互优先于主体 toggle：命中整体清除按钮或 chip 上的 × 时只改选中值，
+        // 不翻转展开态（否则想删一个标签却把下拉开/关了）。
+        if in_main && self.is_multiple && self.is_clearable {
+            if let Some((bx, by)) = self.clear_button_rect() {
+                let size = Self::CLEAR_BTN_SIZE;
+                if mx >= bx && mx <= bx + size && my >= by && my <= by + size {
+                    self.clear_selection();
+                    self.is_pressed = true;
+                    tracing::debug!("Select cleared all selections");
+                    return true;
+                }
+            }
+            if let Some(orig_idx) = self.chip_delete_hit(mx, my) {
+                self.remove_selected(orig_idx);
+                self.is_pressed = true;
+                tracing::debug!("Select removed selected option: {}", orig_idx);
+                return true;
+            }
+        }
 
         if in_main {
             self.is_focused = true;
@@ -687,57 +800,28 @@ impl Select {
         let text_x = self.x + 8.0;
         let text_y = self.y + (display_h - self.font_size) / 2.0;
 
-        if self.is_expanded && self.is_filterable {
-            // 展开且可过滤时，主体变为搜索输入框
-            if self.filter_text.is_empty() {
-                // 显示 placeholder
-                let ph_text = if self.placeholder.is_empty() { "搜索..." } else { &self.placeholder };
-                let text = Text::new(text_x as i32, text_y as i32, ph_text.to_string())
+        if self.is_multiple {
+            // 多选：已选项渲染为 chip（删除 × 需 clearable），
+            // 展开且可搜索时输入区接在 chip 行之后（与截图一致：chips + 光标 + 下拉）。
+            let mut input_x = text_x;
+            let has_chips = !self.selected_set.is_empty();
+            if has_chips {
+                input_x = self.render_chips(render, display_h) + 2.0;
+            }
+            if self.is_expanded && self.is_filterable {
+                // 已有 chip 时不再画占位符：它会和右侧清除按钮/箭头挤在一行。
+                self.render_filter_input(render, input_x, text_y, !has_chips);
+            } else if !has_chips {
+                // 空态：显示占位符
+                let ph_text = if self.placeholder.is_empty() { "请选择" } else { &self.placeholder };
+                let text = Text::new(input_x as i32, text_y as i32, ph_text.to_string())
                     .with_font(Font::new(theme.font_family.clone(), self.font_size));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.input_placeholder_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-            } else {
-                // 显示 filter_text + 光标
-                let text = Text::new(text_x as i32, text_y as i32, self.filter_text.clone())
-                    .with_font(Font::new(theme.font_family.clone(), self.font_size));
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
-                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-
-                // 渲染光标线
-                let text_before_cursor: String = self.filter_text.chars().take(self.filter_cursor).collect();
-                let cursor_x = text_x + render.get_text_width(&text_before_cursor, self.font_size);
-                let cursor_y1 = self.y + 4.0;
-                let cursor_y2 = self.y + display_h - 4.0;
-                let cursor_line = Line {
-                    p1: Point::new(cursor_x as i32, cursor_y1 as i32),
-                    p2: Point::new(cursor_x as i32, cursor_y2 as i32),
-                    width: 1.0,
-                    color: theme.input_cursor_color,
-                };
-                let cursor_draw_attr = DrawAttr::new()
-                    .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.input_cursor_color)));
-                render.draw_shape(Shape::Line(ShapeAttr(cursor_line, cursor_draw_attr)));
             }
-        } else if self.is_multiple {
-            // 多选：主体显示已选项标签拼接（无选中时显示占位符）
-            let labels = self.selected_labels();
-            let (disp, is_placeholder) = if labels.is_empty() {
-                (
-                    if self.placeholder.is_empty() { "请选择".to_string() } else { self.placeholder.clone() },
-                    true,
-                )
-            } else {
-                (labels.join(", "), false)
-            };
-            let text = Text::new(text_x as i32, text_y as i32, disp)
-                .with_font(Font::new(theme.font_family.clone(), self.font_size));
-            let color = if is_placeholder {
-                theme.input_placeholder_color
-            } else {
-                theme.select_option_text_color
-            };
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
-            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+        } else if self.is_expanded && self.is_filterable {
+            // 展开且可过滤时，主体变为搜索输入框（展开即聚焦：空文本也画光标）
+            self.render_filter_input(render, text_x, text_y, true);
         } else if !self.options.is_empty() {
             // 非过滤模式：显示选中项文本
             let text = Text::new(
@@ -748,6 +832,9 @@ impl Select {
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
+
+        // 多选整体清除按钮（悬停/聚焦/展开时出现在箭头左侧）
+        self.render_clear_button(render);
 
         // 下拉箭头（V/Λ 形）
         let arrow_cx = self.x + self.width - 10.0;
@@ -794,6 +881,191 @@ impl Select {
             render.draw_shape(Shape::Line(ShapeAttr(left_line, line_draw_attr.clone())));
             render.draw_shape(Shape::Line(ShapeAttr(right_line, line_draw_attr)));
         }
+    }
+
+    /// 展开态搜索输入区：文本/占位符 + 光标线。
+    ///
+    /// 展开即聚焦，所以光标无条件绘制（空文本时落在输入区起点）；多选时输入区
+    /// 紧跟在 chip 行之后。文本与光标都裁剪到输入区右界，超长文本不会压到
+    /// 清除按钮/下拉箭头上；多选已有 chip 时由 `show_placeholder=false` 不再画占位符。
+    fn render_filter_input(
+        &self,
+        render: &mut dyn Render,
+        start_x: f32,
+        text_y: f32,
+        show_placeholder: bool,
+    ) {
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
+
+        let theme = crate::theme::get_theme();
+        let display_h = self.wrap_content_height();
+
+        let (disp, color) = if self.filter_text.is_empty() {
+            (
+                if self.placeholder.is_empty() { "搜索...".to_string() } else { self.placeholder.clone() },
+                theme.input_placeholder_color,
+            )
+        } else {
+            (self.filter_text.clone(), theme.select_option_text_color)
+        };
+        let show_text = !self.filter_text.is_empty() || show_placeholder;
+
+        // 输入区右界：多选要让出清除按钮，其余让出下拉箭头
+        let clip_w = (self.chip_limit_x() - start_x).max(0.0);
+        render.push_clip(start_x as i32, self.y as i32, clip_w as u32, display_h as u32);
+
+        if show_text {
+            let text = Text::new(start_x as i32, text_y as i32, disp)
+                .with_font(Font::new(theme.font_family.clone(), self.font_size));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+        }
+
+        // 光标线：filter_cursor 处的字符宽度；空文本落在输入区起点
+        let text_before_cursor: String = self.filter_text.chars().take(self.filter_cursor).collect();
+        let cursor_x = start_x + if text_before_cursor.is_empty() {
+            0.0
+        } else {
+            render.get_text_width(&text_before_cursor, self.font_size)
+        };
+        let cursor_line = Line {
+            p1: Point::new(cursor_x as i32, (self.y + 4.0) as i32),
+            p2: Point::new(cursor_x as i32, (self.y + display_h - 4.0) as i32),
+            width: 1.0,
+            color: theme.input_cursor_color,
+        };
+        let cursor_draw_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.input_cursor_color)));
+        render.draw_shape(Shape::Line(ShapeAttr(cursor_line, cursor_draw_attr)));
+
+        render.pop_clip();
+    }
+
+    /// 多选已选项 chip 行：灰底圆角标签 + 右侧 ×，返回 chip 行末尾 x。
+    ///
+    /// 同时回填 `chip_rects`：点击路径拿不到 render，命中必须用这份与绘制同源的几何。
+    /// 超出 `chip_limit_x` 的 chip 直接不画，避免与清除按钮/下拉箭头重叠。
+    /// 删除 × 仅在 `clearable` 为真时才绘制与计入宽度——未开清除能力时必须
+    /// 「看不到」，否则是点了没反应的假按钮。
+    fn render_chips(&self, render: &mut dyn Render, display_h: f32) -> f32 {
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
+        use huiyu_gui_ui::style::radius::Radius;
+        use huiyu_gui_ui::style::unit::Unit;
+
+        let theme = crate::theme::get_theme();
+        let mut rects = self.chip_rects.borrow_mut();
+        rects.clear();
+
+        let chip_font = self.chip_font();
+        let chip_h = (chip_font + 8.0).min(display_h).max(16.0);
+        let chip_y = self.y + (display_h - chip_h) / 2.0;
+        let limit_x = self.chip_limit_x();
+        let mut cursor_x = self.x + 8.0;
+
+        let with_del = self.is_clearable;
+
+        for &orig_idx in &self.selected_set {
+            let Some(opt) = self.options.get(orig_idx) else { continue };
+            // 宽度测量与绘制必须同一字号，否则 chip 宽度与实际字形不匹配（标点/汉字尤明显）。
+            let label_w = render.get_text_width(&opt.label, chip_font);
+            let w = Self::CHIP_PAD_X * 2.0 + label_w
+                + if with_del { Self::CHIP_DEL_W } else { 0.0 };
+            if cursor_x + w > limit_x {
+                break;
+            }
+
+            // chip 底色（圆角矩形）
+            let radius = Radius::new_with_same(Unit::Px(3));
+            let bg = Rectangle::new_with_radius(
+                cursor_x as i32, chip_y as i32, w as i32, chip_h as i32, radius,
+            );
+            let bg_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_bg_hover)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg, bg_attr)));
+
+            // 标签文本：行盒垂直居中于 chip（chip 矮于字形时以 chip 顶为界，不出框）
+            let text_top = (chip_y + (chip_h - chip_font) / 2.0).max(chip_y);
+            let text = Text::new(
+                (cursor_x + Self::CHIP_PAD_X) as i32,
+                text_top as i32,
+                opt.label.clone(),
+            ).with_font(Font::new(theme.font_family.clone(), chip_font));
+            let text_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, text_attr)));
+
+            // 右侧 ×：中心对准文字行盒中心，并先取整再画——直接 `as i32` 会把两条
+            // 对角线的端点分别截断，左右/上下不对称；另向下补 1px 抵消汉字墨迹在行盒
+            // 内偏下的光学偏差（否则 × 看着浮在文字上方）。
+            if with_del {
+                let cx = (cursor_x + w - Self::CHIP_DEL_W / 2.0).round() as i32;
+                let cy = (text_top + chip_font / 2.0).round() as i32 + 1;
+                let r = 3;
+                let x_color = theme.input_placeholder_color;
+                let x_attr = DrawAttr::new()
+                    .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(x_color)));
+                let d1 = Line {
+                    p1: Point::new(cx - r, cy - r),
+                    p2: Point::new(cx + r, cy + r),
+                    width: 1.0,
+                    color: x_color,
+                };
+                let d2 = Line {
+                    p1: Point::new(cx + r, cy - r),
+                    p2: Point::new(cx - r, cy + r),
+                    width: 1.0,
+                    color: x_color,
+                };
+                render.draw_shape(Shape::Line(ShapeAttr(d1, x_attr.clone())));
+                render.draw_shape(Shape::Line(ShapeAttr(d2, x_attr)));
+            }
+
+            rects.push(ChipGeom { x: cursor_x, y: chip_y, w, h: chip_h, orig_idx });
+            cursor_x += w + Self::CHIP_GAP;
+        }
+
+        cursor_x
+    }
+
+    /// 多选整体清除按钮：灰底圆 + ×（与 Input 的清除按钮同范）。
+    /// 几何统一走 `clear_button_rect`，与命中判定同源。
+    fn render_clear_button(&self, render: &mut dyn Render) {
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        use huiyu_gui_graphics::basic_shape::circle::Circle;
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
+
+        let Some((bx, by)) = self.clear_button_rect() else { return };
+        let theme = crate::theme::get_theme();
+        let size = Self::CLEAR_BTN_SIZE;
+
+        let circle = Circle::new(bx + size / 2.0, by + size / 2.0, size / 2.0);
+        let bg_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.input_clear_button_bg)));
+        render.draw_shape(Shape::Circle(ShapeAttr(circle, bg_attr)));
+
+        let x_color = theme.input_clear_x_color;
+        let pad = 4.0;
+        let x_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(x_color)));
+        let d1 = Line {
+            p1: Point::new((bx + pad) as i32, (by + pad) as i32),
+            p2: Point::new((bx + size - pad) as i32, (by + size - pad) as i32),
+            width: 1.0,
+            color: x_color,
+        };
+        let d2 = Line {
+            p1: Point::new((bx + size - pad) as i32, (by + pad) as i32),
+            p2: Point::new((bx + pad) as i32, (by + size - pad) as i32),
+            width: 1.0,
+            color: x_color,
+        };
+        render.draw_shape(Shape::Line(ShapeAttr(d1, x_attr.clone())));
+        render.draw_shape(Shape::Line(ShapeAttr(d2, x_attr)));
     }
 
     /// 渲染下拉弹出内容（在 Overlay 层调用）
@@ -1010,5 +1282,275 @@ impl Select {
     fn render_internal(&self, render: &mut dyn Render) {
         // 只渲染主体部分，下拉弹出内容由 Overlay 层渲染
         self.render_body(render);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 空操作渲染器：只关心 chip 几何与线条数量。
+    /// `get_text_width` 按每字符 8px 返回，使 chip 宽度可预期。
+    struct NoopRender {
+        shapes: usize,
+        lines: usize,
+    }
+    impl NoopRender {
+        fn new() -> Self {
+            Self { shapes: 0, lines: 0 }
+        }
+    }
+    impl Render for NoopRender {
+        fn draw_shape(&mut self, shape: Shape) {
+            self.shapes += 1;
+            if let Shape::Line(_) = shape {
+                self.lines += 1;
+            }
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// 多选 + 可清除：240×32 @ (0,0)，选项 opt0..opt3（正文 12 → 行高 32；chip 字号缺省 10 → chip 高 18）。
+    fn multi_select() -> Select {
+        let mut s = Select::new(0.0, 0.0, 240.0, 32.0);
+        s.is_multiple = true;
+        s.is_clearable = true;
+        s.options = (0..4)
+            .map(|i| SelectOption::new(&format!("opt{}", i), &format!("v{}", i)))
+            .collect();
+        s.update_filtered_indices();
+        s
+    }
+
+    /// chip 几何与绘制同源：自 x+8 起、宽 = 内边距 16 + 标签宽(4×8) + 删除区 16；
+    /// chip 高由 chip 字号（缺省比正文小一号）决定。
+    #[test]
+    fn chips_geometry_matches_render_layout() {
+        let mut s = multi_select();
+        s.set_selected_indices(vec![0, 1]);
+        let mut r = NoopRender::new();
+        s.render(&mut r);
+        let rects = s.chip_rects.borrow().clone();
+        assert_eq!(rects.len(), 2);
+        assert_eq!(rects[0].orig_idx, 0);
+        assert_eq!((rects[0].x, rects[0].y), (8.0, 7.0)); // 行高 32、chip 高 18 → 垂直居中
+        assert_eq!((rects[0].w, rects[0].h), (64.0, 18.0));
+        assert_eq!(rects[1].x, 8.0 + 64.0 + Select::CHIP_GAP);
+    }
+
+    /// chip 字号：缺省比正文小一号（`font-size - 2`，保底 10px），`chip-font-size` 可覆盖；
+    /// 尺寸变化只影响 chip 自身高度，命中几何仍与绘制同源。
+    #[test]
+    fn chip_font_defaults_smaller_and_is_configurable() {
+        let mut s = multi_select(); // font_size = 12
+        assert_eq!(s.chip_font(), 10.0, "缺省比正文小一号");
+        s.font_size = 8.0;
+        assert_eq!(s.chip_font(), 10.0, "过小时保底 10px");
+        s.font_size = 18.0;
+        assert_eq!(s.chip_font(), 16.0);
+
+        // DSL 属性经派生宏回填（可带 px）。
+        assert!(s.set_bound_attr("chip-font-size", "13px"));
+        assert_eq!(s.chip_font_size, Some(13.0));
+        assert_eq!(s.chip_font(), 13.0, "显式值优先于推导");
+
+        s.set_selected_indices(vec![0]);
+        let mut r = NoopRender::new();
+        s.render(&mut r);
+        let c = s.chip_rects.borrow()[0];
+        assert_eq!(c.h, 21.0, "chip 高 = chip 字号 + 8");
+        assert_eq!(c.y, (s.wrap_content_height() - 21.0) / 2.0, "chip 仍在行内垂直居中");
+    }
+
+    /// `create_widget` 应消费 `chip-font-size`；未声明时由 `font-size - 2` 推导（字段保持 None）。
+    #[test]
+    fn dsl_chip_font_size_is_consumed_by_factory() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let build = |src: &str| {
+            let comps = parse_layout(src);
+            let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+            crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+                .expect("Select 应创建成功")
+        };
+
+        let ptr = build(
+            r#"Select { multiple: true clearable: true font-size: 16px chip-font-size: 13px width: 240px height: 32px }"#,
+        );
+        {
+            let mut guard = ptr.lock().unwrap();
+            let s = guard.as_any_mut().downcast_mut::<Select>().expect("应为 Select");
+            assert!(s.is_multiple && s.is_clearable);
+            assert_eq!(s.chip_font_size, Some(13.0), "DSL `chip-font-size` 应落到字段");
+            assert_eq!(s.chip_font(), 13.0);
+        }
+
+        // 未声明 chip-font-size：按正文小一号推导。
+        let ptr = build(r#"Select { multiple: true font-size: 16px width: 240px height: 32px }"#);
+        let mut guard = ptr.lock().unwrap();
+        let s = guard.as_any_mut().downcast_mut::<Select>().expect("应为 Select");
+        assert_eq!(s.chip_font_size, None);
+        assert_eq!(s.chip_font(), 14.0, "16 - 2");
+    }
+
+    /// 溢出裁剪：放不下的 chip 不画，避免压到右侧清除按钮/下拉箭头。
+    #[test]
+    fn chips_beyond_limit_are_skipped() {
+        let mut s = multi_select();
+        s.width = 120.0; // 右界 = 120 - 26 - 14 - 4 = 76，第二个 chip 起点 78 已越界
+        s.set_selected_indices(vec![0, 1, 2]);
+        let mut r = NoopRender::new();
+        s.render(&mut r);
+        assert_eq!(s.chip_rects.borrow().len(), 1, "仅第一个 chip 放得下");
+    }
+
+    /// 整体清除：清空 selected_set 并登记空串 @change（只登记一次）。
+    #[test]
+    fn clear_selection_empties_set_and_queues_empty_change() {
+        let mut s = multi_select();
+        s.set_selected_indices(vec![0, 2]);
+        assert!(s.clear_selection());
+        assert!(s.selected_set.is_empty());
+        assert_eq!(s.take_pending_change().as_deref(), Some(""));
+        assert!(s.take_pending_change().is_none(), "@change 只登记一次");
+        assert!(!s.clear_selection(), "已空再清为 no-op");
+    }
+
+    /// 单选/无选中值时整体清除不生效（防误清单选的 selected_index）。
+    #[test]
+    fn clear_selection_noop_for_single_or_empty() {
+        let mut single = Select::new(0.0, 0.0, 240.0, 32.0);
+        single.options = vec![SelectOption::new("a", "a")];
+        single.set_selected_indices(vec![0]);
+        assert!(!single.clear_selection(), "单选不支持清除");
+        assert_eq!(single.selected_index, 0);
+
+        let mut empty = multi_select();
+        assert!(!empty.clear_selection());
+        assert!(empty.take_pending_change().is_none(), "无选中不派发 @change");
+    }
+
+    /// 删单个 chip：@change 为剩余项逗号拼接；未选中的索引不移除。
+    #[test]
+    fn remove_selected_drops_one_and_queues_remaining() {
+        let mut s = multi_select();
+        s.set_selected_indices(vec![0, 2]);
+        assert!(s.remove_selected(0));
+        assert_eq!(s.selected_set, vec![2]);
+        assert_eq!(s.take_pending_change().as_deref(), Some("v2"));
+        assert!(!s.remove_selected(1), "未选中的索引不移除");
+        assert!(s.take_pending_change().is_none());
+    }
+
+    /// chip 上的 × 只认右侧 CHIP_DEL_W 区，点标签本身不删。
+    #[test]
+    fn chip_delete_hit_only_covers_x_zone() {
+        let mut s = multi_select();
+        s.set_selected_indices(vec![0, 1]);
+        let mut r = NoopRender::new();
+        s.render(&mut r);
+        let c = s.chip_rects.borrow()[1];
+        let y = c.y + c.h / 2.0;
+        assert_eq!(s.chip_delete_hit(c.x + c.w - Select::CHIP_DEL_W / 2.0, y), Some(1));
+        assert_eq!(s.chip_delete_hit(c.x + c.w - Select::CHIP_DEL_W - 1.0, y), None, "标签区不删");
+        assert_eq!(s.chip_delete_hit(c.x + c.w + 1.0, y), None, "chip 外不删");
+        assert_eq!(s.chip_delete_hit(c.x + c.w - 2.0, c.y - 1.0), None, "行外不删");
+    }
+
+    /// 点 chip × → 删该项、不翻转展开态，并派发剩余项 @change。
+    #[test]
+    fn chip_delete_click_removes_without_toggling_expanded() {
+        let mut s = multi_select();
+        s.set_selected_indices(vec![0, 1]);
+        let mut r = NoopRender::new();
+        s.render(&mut r);
+        let c = s.chip_rects.borrow()[1];
+        let (mx, my) = (c.x + c.w - Select::CHIP_DEL_W / 2.0, c.y + c.h / 2.0);
+        let expanded_before = s.is_expanded;
+        assert!(s.handle_mouse_click(mx, my));
+        assert_eq!(s.selected_set, vec![0]);
+        assert_eq!(s.is_expanded, expanded_before, "删 chip 不翻转下拉展开态");
+        assert_eq!(s.take_pending_change().as_deref(), Some("v0"));
+    }
+
+    /// 整体清除按钮：悬停/聚焦/展开时才出现；点击清空且不展开下拉。
+    #[test]
+    fn clear_button_click_clears_all() {
+        let mut s = multi_select();
+        s.set_selected_indices(vec![0, 1]);
+        assert!(s.clear_button_rect().is_none(), "静默态不显示清除按钮");
+
+        s.is_hovered = true;
+        let (bx, by) = s.clear_button_rect().expect("悬停时应出现清除按钮");
+        let (mx, my) = (bx + Select::CLEAR_BTN_SIZE / 2.0, by + Select::CLEAR_BTN_SIZE / 2.0);
+        assert!(s.handle_mouse_click(mx, my));
+        assert!(s.selected_set.is_empty());
+        assert!(!s.is_expanded, "点整体清除不应展开下拉");
+        assert_eq!(s.take_pending_change().as_deref(), Some(""));
+    }
+
+    /// 未开 clearable：chip 不画 ×（宽度也不算删除区），清除点击不生效，落在主体仍只切展开态。
+    #[test]
+    fn clearable_off_disables_clear_ui_and_hits() {
+        let mut s = multi_select();
+        s.is_clearable = false;
+        s.is_hovered = true;
+        s.set_selected_indices(vec![0, 1]);
+        let mut r = NoopRender::new();
+        s.render(&mut r);
+        let c = s.chip_rects.borrow()[0];
+        assert_eq!(c.w, 48.0, "无 × 时 chip 宽 = 内边距 16 + 标签 32");
+        assert!(s.clear_button_rect().is_none(), "未开 clearable 不画整体清除按钮");
+
+        let (mx, my) = (c.x + c.w - 4.0, c.y + c.h / 2.0);
+        assert!(s.handle_mouse_click(mx, my));
+        assert_eq!(s.selected_set, vec![0, 1], "无 clearable 不删项");
+        assert!(s.is_expanded, "点击落入主体 toggle");
+        assert!(s.take_pending_change().is_none());
+    }
+
+    /// 展开即聚焦：可搜索 Select 展开后即使文本为空也绘制光标线（不靠先点输入区）。
+    /// 折叠态只有下拉箭头的 2 条线，展开态多出光标 1 条。
+    #[test]
+    fn expanded_filterable_draws_caret() {
+        let mut s = Select::new(0.0, 0.0, 240.0, 32.0);
+        s.is_filterable = true;
+        s.options = vec![SelectOption::new("a", "a")];
+        let mut collapsed = NoopRender::new();
+        s.render(&mut collapsed);
+
+        s.is_expanded = true;
+        s.reset_filter_state();
+        let mut expanded = NoopRender::new();
+        s.render(&mut expanded);
+        assert_eq!(collapsed.lines, 2, "折叠态仅箭头");
+        assert_eq!(expanded.lines, 3, "展开态 = 箭头 + 光标");
+        assert!(expanded.shapes > collapsed.shapes);
     }
 }

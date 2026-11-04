@@ -54,7 +54,12 @@ param(
     # Extra cargo features, comma separated (forwarded as `--features`). Empty = crate defaults only.
     [string]$Features = '',
     # Drop the crate's default feature set (forwarded as `--no-default-features`).
-    [switch]$NoDefaultFeatures
+    [switch]$NoDefaultFeatures,
+    # Extra cargo build flags handed over by huiyu-gui-build (CLI `--cargo "..."` / `--`
+    # passthrough), space separated and appended AFTER the managed profile/feature flags. The
+    # CLI already rejects tool-managed ones (--target / --profile / --target-dir / ...), so
+    # anything arriving here is safe to forward. Values containing spaces must use `key=value`.
+    [string]$ExtraCargoArgs = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -548,6 +553,8 @@ try {
     # Feature selection: same flags cargo takes, so the CLI's `--features a,b` maps 1:1 here.
     if ($NoDefaultFeatures) { $cargoArgs += '--no-default-features' }
     if ($Features) { $cargoArgs += @('--features', $Features) }
+    # Extra flags from the CLI: keep them last so cargo sees them after the managed ones.
+    if ($ExtraCargoArgs) { $cargoArgs += @($ExtraCargoArgs -split '\s+' | Where-Object { $_ }) }
     Write-Host "==> cargo $($cargoArgs -join ' ')"
     & cargo @cargoArgs
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }

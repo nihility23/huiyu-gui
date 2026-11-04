@@ -53,7 +53,7 @@ Select {
 
 ### 可搜索（filterable / searchable）
 
-开启 `filterable`（或等价别名 `searchable`）后，展开下拉时可通过输入过滤选项。
+开启 `filterable`（或等价别名 `searchable`）后，展开下拉时可通过输入过滤选项。**展开即获得焦点**：主体变为搜索框并直接显示输入光标，不必先点一下输入区，键入字符（含输入法提交）立即过滤。
 
 ```qml
 Select {
@@ -66,17 +66,27 @@ Select {
 
 ### 可多选（multiple）
 
-开启 `multiple` 后，点击选项不再收起下拉，而是切换该项的选中状态，可同时选中多个；主体区域以逗号拼接显示全部已选项的 label，`@change` 在每次切换后立即派发，`event.value` 为已选中 value 的逗号拼接串。可与 `filterable` 组合使用（搜索 + 多选）。
+开启 `multiple` 后，点击选项不再收起下拉，而是切换该项的选中状态，可同时选中多个；`@change` 在每次切换后立即派发，`event.value` 为已选中 value 的逗号拼接串。可与 `filterable` 组合使用（搜索 + 多选）。
+
+已选项在主体里渲染为 chip（灰底圆角标签）；开启 `clearable` 后，每个 chip 右侧出现删除 ×，chip 行最右侧还会出现整体清除按钮（悬停 / 聚焦 / 展开时可见）。未开启 `clearable` 时既不绘制 × 也不响应清除点击。删除单个 chip 或整体清除都只改选中值，不会翻转下拉展开态，`@change` 同步派发（清空后 `event.value` 为空串）。
+
+chip 文字默认比正文小一号（`font-size - 2`，下限 10px），与 Element 的 tag 观感一致；需要更大或更小时用 `chip-font-size` 显式指定。chip 高度随 chip 字号自适应（字号 + 8px），并在行内垂直居中，× 对准文字行盒中心。
 
 ```qml
 Select {
     width: 240px
     placeholder: "可多选"
     multiple: true
+    clearable: true
+    chip-font-size: 12px     # 可选，缺省为 font-size - 2
     options: {{options}}
     @change: "on_select_change"
 }
 ```
+
+::: tip chip 宽度
+chip 按可用宽度左起排布，放不下的 chip 直接不绘制（不与箭头/清除按钮重叠），建议多选 Select 给足 `width`。
+:::
 
 ## Select Attributes
 
@@ -84,9 +94,11 @@ Select {
 |------|------|------|--------|--------|
 | options / data | 选项集合，绑定 `#[derive(SelectOption)]` 的 `Vec` 模型字段 | — | — | — |
 | font-size | 文字字号 | number (px) | — | 14 |
+| chip-font-size | 多选 chip 的文字字号（同时决定 chip 高度） | number (px) | — | font-size - 2（下限 10） |
 | filterable | 是否可搜索过滤 | boolean | true / false | false |
 | searchable | filterable 的别名，是否可搜索 | boolean | true / false | false |
 | multiple | 是否可多选 | boolean | true / false | false |
+| clearable | 多选是否可清除（chip 上的单个 × 与整体清除按钮）；仅 `multiple` 生效 | boolean | true / false | false |
 | background-color | 背景色 | string | 颜色值 | 主题色 |
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
@@ -143,7 +155,9 @@ Select 位于 ScrollView 内部时，选项数据在视图重建（resize / relo
 | `set_selected_indices(Vec<usize>)` | 批量设置选中项（多选） |
 | `toggle_option(orig_idx)` | 切换某项选中态（多选） |
 | `get_selected_value()` / `get_selected_values()` / `get_selected_value_string()` | 读取当前选中值（单选/多选/逗号串） |
-| `clear()` | 清空选中 |
+| `clear_selection()` | 清空多选已选项，`@change` 同步派发空串 |
+| `remove_selected(orig_idx)` | 移除多选中的单个已选项 |
+| `clear()` | 清空**选项集**（并重置选中），非「清空选中」 |
 
 ## 相关组件
 

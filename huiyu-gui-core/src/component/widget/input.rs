@@ -1660,6 +1660,12 @@ impl Widget for Input {
             // DSL 构建期以 `value:` 书写初值，`{{}}` 动态绑定推送亦走 "value"，与 "text" 同义；
             // 同步把光标置到末尾，与用户输入后的行为一致。
             "text" | "value" => {
+                // 绑定重放（每次事件回调后属性绑定会整表重推一遍）常把「未变的全文」推回来：
+                // 此时不动文本也不动光标/选区，否则用户点在中段编辑会被逐键弹回末尾
+                // （退格删到末尾字符、插入落到尾部），表现为「输不进去 / 改错位置」。
+                if self.text == value {
+                    return;
+                }
                 self.text = value.to_string();
                 self.cursor = value.chars().count();
                 return;

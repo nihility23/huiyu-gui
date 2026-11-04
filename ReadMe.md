@@ -2270,12 +2270,16 @@ workspace 成员 [`huiyu-gui-build/`](huiyu-gui-build/src/main.rs)（零外部�
 到别处也能独立运行（不再依赖仓内 scripts/ 文件、也不再需要本机安装 gradle）；各平台链路的细节事实源见 §10.1–10.3，工具只做编排、探测与拦截提示：
 
 ```text
-cargo hygui <platform> [crate] [选项]
+cargo hygui <动作> [平台] [crate] [选项]
 
-平台：windows|win · linux · mac|macos|darwin · web|wasm · android · all
+动作：build（缺省，打包产物）· run（打包后直接跑）· debug（debug 档 + 跑 + 拉日志）
+平台：desktop|host|native（= 本机，动作后不写平台时的缺省）· windows|win · linux · mac|macos|darwin · web|wasm · android · ios · all · init
 crate：被打包的 Cargo package 名（可选；缺省取项目根清单的 `[package] name`，虚拟 workspace 根则取目录名，见下方要点）
-选项：--release（缺省档）· --fast（release-fast：thin LTO 提速编译）· --debug · --aab（仅 android）· --features <list>（三端透传）· --no-default-features · -h/--help
+选项：--release（缺省档）· --fast（release-fast：thin LTO 提速编译）· --debug · --device <serial>（run/debug android）· --port <n> / --no-open（run/debug web）· --aab（仅 build android）· --orientation <值> / --permissions <p>（仅 android）· --features <list>（三端透传）· --no-default-features · --cargo "<args>" / -- <cargo 参数…>（底层 cargo 透传）· -h/--help
 ```
+
+**旧写法照旧有效**：`cargo hygui android`（平台在前、无动作）等价 `cargo hygui build android`，故既有文档、CI 与
+各 `hygui-*` 别名无需改写。动作与平台先后顺序不限（`cargo hygui android run` 与 `cargo hygui run android` 等价）。
 
 **快捷别名**（`.cargo/config.toml` 已入库，参数可继续追加，如 `cargo hygui-android --aab`）：
 因本仓根目录名为 `huiyu-gui`（门面 crate）、而真正的示例 crate 为 `huiyu-gui-example`，
@@ -2283,20 +2287,23 @@ crate：被打包的 Cargo package 名（可选；缺省取项目根清单的 `[
 
 | 别名 | 等价于 | 说明 |
 |------|--------|------|
-| `cargo hygui <platform> [crate]` | 已安装的 `cargo-hygui` 外部子命令（仓内/仓外一致，需先 `cargo install` 一次；改源码即时生效则用下方 `hygui-*` 快捷别名） | 通用入口（crate 缺省取项目根清单包名 / 目录名） |
+| `cargo hygui <动作> [平台] [crate]` | 已安装的 `cargo-hygui` 外部子命令（仓内/仓外一致，需先 `cargo install` 一次；改源码即时生效则用下方 `hygui-*` 快捷别名） | 通用入口（crate 缺省取项目根清单包名 / 目录名） |
 | `cargo hygui-win` / `hygui-linux` / `hygui-mac` | `… -- windows/linux/mac huiyu-gui-example` | 桌面档（需对应主机） |
 | `cargo hygui-web` | `… -- web huiyu-gui-example` | wasm 出包 |
 | `cargo hygui-android` | `… -- android huiyu-gui-example` | APK/AAB |
 | `cargo hygui-init` | `… -- init huiyu-gui-example` | 只补齐工具托管生成物（build.rs / app.manifest / android 壳工程 / 签名配置），不打包 |
 | `cargo hygui-all` | `… -- all huiyu-gui-example` | 本机桌面 + web + android，失败不中断、末尾汇总 |
+| `cargo hygui-run` / `hygui-debug` | `… -- run/debug huiyu-gui-example` | 本机桌面运行 / 调试档运行（带回溯与日志） |
+| `cargo hygui-run-web` | `… -- run web huiyu-gui-example` | 出 web 产物后起内置静态服务器（缺省 127.0.0.1:8080） |
+| `cargo hygui-run-android` / `hygui-debug-android` | `… -- run/debug android huiyu-gui-example` | adb 安装并启动（debug 再拉 logcat） |
 
 **各档实际执行的底层命令与产物**：
 
 | 平台档 | 工具实际链路 | 产物位置（release；--debug 时 `release`→`debug`） |
 |--------|-------------|------|
-| windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release [--features <list>]`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
-| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`；`--features <list>` 作 wasm-pack 的 extra options 转给 `cargo build`）→ **写出播放器库到 `assets/js/vendor/`**（hls.js / mpegts.js / 适配层） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/js/vendor/`：视频流播放器库；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
-| android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab][-Orientation <方向>][-Features <列表>][-NoDefaultFeatures]`（壳工程缺失时先用内嵌模板脚手架生成到 **`target/android/<crate>/`**（与 web/iOS 同处 target，不污染源码 crate；遗留的 `<crate>/android/` 若存在则**原样优先沿用**、不迁移不覆盖；NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `target/android/huiyu-gui-example/app/build/outputs/`（apk / bundle） |
+| windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release [--features <list>] [<cargo 透传参数>]`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
+| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`；`--features <list>` 与 `--cargo`/`--` 参数作 wasm-pack 的 extra options 转给 `cargo build`）→ **写出播放器库到 `assets/js/vendor/`**（hls.js / mpegts.js / 适配层） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/js/vendor/`：视频流播放器库；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
+| android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab][-Orientation <方向>][-Features <列表>][-NoDefaultFeatures][-ExtraCargoArgs "<args>"]`（壳工程缺失时先用内嵌模板脚手架生成到 **`target/android/<crate>/`**（与 web/iOS 同处 target，不污染源码 crate；遗留的 `<crate>/android/` 若存在则**原样优先沿用**、不迁移不覆盖；NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `target/android/huiyu-gui-example/app/build/outputs/`（apk / bundle） |
 
 示例矩阵：
 
@@ -2311,8 +2318,32 @@ cargo hygui android --aab          # release AAB（Play 上架格式）
 cargo hygui android --orientation landscape   # 锁定横屏（壳 Activity 的 screenOrientation，经清单占位符注入）
 cargo hygui android --permissions camera,microphone   # 仅声明摄像头+麦克风权限（不声明网络）
 cargo hygui windows --features wgpu    # 编译期 feature（桌面/web/android 同一写法，逗号分隔、可重复书写）
+cargo hygui build --cargo "-j 4 --offline"   # 并行度/离线模式等任意 cargo 构建参数透传
+cargo hygui android -- --timings      # `--` 之后原样透传（这里出编译耗时报告）
 cargo hygui all                    # 一次出本机三档，失败项末尾汇总后非零退出
+cargo hygui run                    # 本机桌面（release 档）直接跑
+cargo hygui debug                  # 本机桌面 debug 档 + RUST_BACKTRACE/RUST_LOG
+cargo hygui run web --port 8081    # 出包后起内置静态服务器（换端口）
+cargo hygui run android            # 打包 → adb 安装 → 启动
+cargo hygui debug android --device emulator-5554   # 指定模拟器 + 持续拉 logcat
 ```
+
+**运行 / 调试（`run` / `debug` 动作）**：两者是**单平台动作**（不进多平台 steps），构建完全复用上表的
+`build_*` 链路（产物与打包档同源，不存在「另一个简化的 run 构建」），只把最后一步换成「跑起来」。缺省档位与
+`build` 一致（release），`--debug` 切调试档；`debug` 动作固定 debug 档并带调试信息（桌面注入 `RUST_BACKTRACE=1`、
+未设 `RUST_LOG` 时给 `debug`，两者都已显式设置则以用户为准；android 启动后持续拉 `adb logcat`）：
+
+| 动作 × 平台 | 工具实际链路 |
+|-------------|-------------|
+| `run` / `debug`（desktop） | `cargo run -p <crate> --bin <crate> [--release｜--profile release-fast]`（macOS 先组 `.app` bundle 再 `open`，避开 WindowServer 不合成裸二进制窗口的老坑）；退出窗口即结束 |
+| `run web` / `debug web` | 先走 web 档出包，再用**内置零依赖静态服务器**把 `target/web/<crate>/` 供出来：`127.0.0.1:8080`（`--port` 改）、自动开浏览器（`--no-open` 关）、`.wasm` 给 `application/wasm`、`Cache-Control: no-store`（改码即生效，不吃旧 wasm 缓存）、有 `.br`/`.gz` 旁挂时直传压好的字节；Ctrl+C 停止 |
+| `run android` / `debug android` | 打包 APK → `adb install -r` → `am start -W -n <appId>/com.huiyu.gui.example.HuiyuActivity`；设备自动选（第一台 `device` 态，多台用 `--device <serial>`），无设备 / 未授权 / 装不上（签名冲突、USB 安装被禁、空间不足）都给可执行的下一步；`debug` 再按 pid 过滤拉 logcat |
+
+不是所有组合都成立，参数阶段就会拦住并提示：`run/debug` 不支持 `all`（无法定义跑哪一个）、`ios`（需 Mac + Xcode）
+与 `init`；`--aab` 只属 build（AAB 不能直装）；`--device` 仅 android、`--port`/`--no-open` 仅 web；
+`debug` 动作与 `--release`/`--fast` 互斥（自相矛盾，报错而不静默忽略）。android 的 run/debug 依赖 `adb`
+（自动探测 SDK 下的 `platform-tools`，也可挂进 PATH 或设 `HUIYU_ANDROID_SDK`），web 的内置服务器只绑回环地址、
+不外暴。
 
 要点：
 
@@ -2363,6 +2394,17 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
   `[EXTRA_OPTIONS]` 转给 `cargo build`（wasm-pack 0.13 自身无 `--features` 旗标，故追加在命令行末尾）。
   不传 = 完全沿用 crate 的默认 feature（既有行为零变化）；`all` 时同一组 feature 同时作用于三端，
   feature 只对单端有效时需自行取舍；启动日志会回显一行 `编译特性: …` 便于核对是否真生效；
+- **cargo 参数透传 `--cargo "<args>"` / `--`**（build / run / debug 均可用）：把底层 cargo 的构建参数原样
+  交给它。三种写法可混用且可重复：`--cargo "-j 4 --offline"`（按空白切分）、`--` 之后的全部参数（不再解析，
+  任意旗标都行）、以及直接书写常见旗标（`-j/--jobs N`、`-j8`、`-v/-vv`、`-q`、`--offline`、`--locked`、
+  `--frozen`、`--timings`、`--keep-going`、`--all-features`、`--config K=V`、`--color WHEN`、
+  `--message-format F`、`-Z FLAG`；其余 `--xxx`/`--xxx=yyy` 一律原样透传，拼错由 cargo 报错）。落地位置：
+  桌面与 `run` 拼到 `cargo build|run` 末尾、android 经 `-ExtraCargoArgs` 拼到脚本内 `cargo build` 末尾、
+  web 作为 wasm-pack 的 extra options 转给 `cargo build`；启动日志回显一行 `cargo 透传: …` 供核对。
+  **由工具决定的参数不能透传**：`--target` / `--profile` / `--target-dir` / `--manifest-path` / `-p` /
+  `--bin` / `--lib`（含 `=` 写法及 `--cargo`/`--` 里的同款），解析期即报错（退出码 2）并给出替代写法——
+  目标三元组、档位、产物目录与构建目标是各平台链路的前提，放开就错位。含空格的取值请用等号写法
+  （`--config net.retry=3`）；iOS 链路由 `scripts/ios/` 自驱 cargo，透传参数不生效（会打印提示）；
 - **产物清单**：每个平台成功后自动打印产物路径 + 体积 + 修改时间（相对仓根），便于快速定位 exe / pkg / APK；
 - **资源收录自检**（web/android）：被打包 crate 的 `build.rs` 在生成内嵌资源表后，用 `cargo::warning=` 打印
   `[hygui] android: embedded 54 asset(s), 20.2 MB total (fonts included)` 与逐文件「键 + 体积」（超 40 个只列
@@ -2419,8 +2461,8 @@ cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build 
 
 | 方式 | 前提与行为 |
 | --- | --- |
-| `cargo hygui <platform> [crate]`（**任意目录，含本仓**） | 命中 PATH 上的 `cargo-hygui.exe` 外部子命令（需先 `cargo install` 一次；改源码后需重装才生效） |
-| `cargo hygui-win` / `-web` / `-android` / `-all` …（**仅本仓**） | 快捷别名 `= cargo run -p huiyu-gui-build --bin cargo-hygui -- <platform> huiyu-gui-example`，免安装、改源码即时生效 |
+| `cargo hygui <动作> [平台] [crate]`（**任意目录，含本仓**） | 命中 PATH 上的 `cargo-hygui.exe` 外部子命令（需先 `cargo install` 一次；改源码后需重装才生效） |
+| `cargo hygui-win` / `-web` / `-android` / `-all` / `-run` / `-run-android` / `-debug` …（**仅本仓**） | 快捷别名 `= cargo run -p huiyu-gui-build --bin cargo-hygui -- <动作> [<平台>] huiyu-gui-example`，免安装、改源码即时生效 |
 
 > ⚠ 本仓**故意不再定义 `hygui` 别名**：若同时存在 `hygui` 别名与已安装的 `cargo-hygui`，cargo 会报「别名遮蔽外部子命令」（将来变硬错误，rust-lang/cargo#10049）。仓内统一靠子命令，仓外也一样。cargo 外部子命令会把子命令名 `hygui` 作为首参传入，工具内部已自动吞掉。
 >
@@ -2534,7 +2576,12 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
    module script 引用 `./assets/js/huiyu_gui_example.js`，并在其之前同步加载
    `./assets/js/vendor/{hls.light.min.js,mpegts.js,hyvideo.js}`；页面还内置 panic/异常回显诊断，
    无需手写 `<canvas>`（winit 以 `with_append(true)` 自动挂载）。
-2. **必须经 HTTP(S) 访问**（浏览器禁止 `file://` 加载 wasm），任意静态服务器即可：
+2. **必须经 HTTP(S) 访问**（浏览器禁止 `file://` 加载 wasm）——首选工具内置的零依赖静态服务器：
+   ```bash
+   cargo hygui run web huiyu-gui-example        # 出包 + 起 127.0.0.1:8080（--port 改端口、--no-open 不开浏览器）
+   ```
+   它把 `target/web/<crate>/` 作为站点根，正确给 `.wasm` 的 `application/wasm`、`Cache-Control: no-store`（改码即生效）、
+   并在 `.br`/`.gz` 旁挂存在时直传（配合下一条的预压缩）。也可换任意外部静态服务器（需自行保证上面两点）：
    ```bash
    npx --yes http-server target/web/huiyu-gui-example -p 8080 -c-1   # 根 = target/web/<crate>
    # 访问 http://localhost:8080/
@@ -2608,8 +2655,9 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
     浏览器按 `Accept-Encoding` 透明解压，宿主页与 Rust 侧均无需改动。
     - **首选：直传预压缩旁挂**——release 构建（`cargo hygui web`，非 `--dev`）会自动用内嵌
       Node 脚本（brotli q11 + gzip）为 `.wasm` / 字体生成 `.br` / `.gz` 旁挂文件；服务器开启
-      静态预压缩直传即可（nginx `gzip_static on` + `brotli_static on`、Caddy `encode`，
-      CDN/Netlify/Vercel 多数自动识别）。`HYGUI_NO_PRECOMPRESS=1` 可跳过预压缩。
+      静态预压缩直传即可（`cargo hygui run web` 内置服务器已自动识别并直传；
+      nginx `gzip_static on` + `brotli_static on`、Caddy `encode`，CDN/Netlify/Vercel 多数自动识别）。
+      `HYGUI_NO_PRECOMPRESS=1` 可跳过预压缩。
     - **次选：运行期压缩**——未预压缩（debug 构建）时开服务器 gzip/brotli（nginx `gzip on` +
       `gzip_types` 含 `application/wasm` 与字体 MIME），浏览器同样透明解压；
       `scripts/web-probe/serve.js --compress` 即这种对照。

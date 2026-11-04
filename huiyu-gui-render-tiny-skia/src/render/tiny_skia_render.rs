@@ -123,6 +123,16 @@ pub struct TinySkiaRender {
     /// 由 [`TinySkiaRender::new`] 装完字体后探测一次，供 [`TinySkiaRender::style_attrs`]
     /// 判断能否按请求样式直接取字面。
     slant_styles: Vec<Style>,
+    /// 请求的字体族在库中不存在时的替代族（见 [`TinySkiaRender::family_for`]）。
+    ///
+    /// 主题与各组件把族名写死成桌面字体（`Microsoft YaHei` / 微软雅黑 等），非桌面平台的
+    /// 字体库里通常没有这些族名，shaping 会退到「库内首个 face」；Android 的
+    /// `NotoSansCJK-Regular.ttc` 首个 face 是 Noto Sans CJK JP，汉字会呈日文字形。
+    /// 装完字体后按简体优先探测一次可用的 CJK 族，绘制时用它替换不存在的请求族。
+    family_fallback: Option<String>,
+    /// 库内实际存在的字体族名（原样 + 全小写各存一份），供 [`TinySkiaRender::family_for`]
+    /// 判断请求族是否可用（免去每次 shaping 都加锁查 db）。
+    known_families: std::collections::HashSet<String>,
 
     /// 行带渲染器的带起点（设备像素，M19·T3⑥）。
     ///
@@ -1132,6 +1142,8 @@ impl TinySkiaRender {
             present_rects: Mutex::new(None),
             window_id: self.window_id,
             slant_styles: self.slant_styles.clone(),
+            family_fallback: self.family_fallback.clone(),
+            known_families: self.known_families.clone(),
             band_y0: Some(y0),
             full_h: self.full_h,
             band_pool: Mutex::new(Vec::new()),
@@ -1409,6 +1421,44 @@ impl TinySkiaRender {
             }
         }
 
+        // 族名替身探测（成因见字段 [`TinySkiaRender::family_fallback`] 的说明）：把库里
+        // 真实存在的族名收进集合，再按「简体优先」挑一个 CJK 族做缺省替代。
+        let known_families: std::collections::HashSet<String> = font_system
+            .db()
+            .faces()
+            .flat_map(|face| face.families.iter())
+            .flat_map(|(name, _)| [name.clone(), name.to_ascii_lowercase()])
+            .collect();
+        // 简体优先的 CJK 族候选：TTC 合集里 SC 与 JP/TC/KR/HK 是并列的多个 face。
+        // 桌面 / Web 上先命中系统或内嵌的雅黑类族，避免误报「找不到 CJK 族」。
+        const CJK_FAMILY_CANDIDATES: [&str; 12] = [
+            "Noto Sans CJK SC",
+            "Noto Sans SC",
+            "Source Han Sans SC",
+            "Microsoft YaHei UI",
+            "Microsoft YaHei",
+            "SimSun",
+            "SimHei",
+            "PingFang SC",
+            "Hiragino Sans GB",
+            "Noto Sans CJK TC",
+            "Noto Sans CJK JP",
+            "Droid Sans Fallback",
+        ];
+        let family_fallback = CJK_FAMILY_CANDIDATES
+            .into_iter()
+            .find(|candidate| known_families.contains(*candidate))
+            .map(|candidate| candidate.to_string());
+        match family_fallback.as_deref() {
+            Some(fallback) => tracing::debug!(
+                "字体族替身: 请求族不在库中时改用 '{}'（库内族名 {} 条）",
+                fallback,
+                known_families.len()
+            ),
+            None => tracing::debug!(
+                "字体库中无已知 CJK 族名，请求族照原样交给 cosmic-text 兜底（桌面通常无需替身）"
+            ),
+        }
         let swash_cache = SwashCache::new();
 
         Self {
@@ -1439,6 +1489,8 @@ impl TinySkiaRender {
             present_rects: Mutex::new(None),
             window_id: 0,
             slant_styles,
+            family_fallback,
+            known_families,
             band_y0: None,
             full_h: height,
             band_pool: Mutex::new(Vec::new()),
@@ -1514,6 +1566,23 @@ impl TinySkiaRender {
         }
     }
 
+    /// 把请求的字体族解析为库中实际存在的族。
+    ///
+    /// 请求的族名不在字体库里时（Android 没有 `Microsoft YaHei`、Web 只内嵌了 msyh），
+    /// 直接用 `Family::Name(请求名)` 会让 cosmic-text 走 fallback：按库内 face 顺序取第一个
+    /// 覆盖该脚本的字面——Android 的 NotoSansCJK 合集首个 face 是 JP，汉字会画成日文字形。
+    /// 故此处替换为装字体时探测到的简体优先替身族（见 [`TinySkiaRender::family_fallback`]）。
+    fn family_for<'a>(&'a self, requested: &'a str) -> Family<'a> {
+        if self.known_families.contains(requested) {
+            return Family::Name(requested);
+        }
+        match self.family_fallback.as_deref() {
+            Some(fallback) => Family::Name(fallback),
+            // 没有替身可用：保持原行为，交给 cosmic-text 自行 fallback。
+            None => Family::Name(requested),
+        }
+    }
+
     /// 文本宽度测量核心：按字号与可选加粗/斜体/字体族做 cosmic-text shaping，返回逻辑像素宽度。
     /// 带 (text, size, bold, italic, family) 缓存，避免重复 shaping。
     fn measure_text_width(&self, text: &str, font_size: f32, bold: bool, italic: bool, family: Option<&str>) -> f32 {
@@ -1529,6 +1598,12 @@ impl TinySkiaRender {
         let metrics = Metrics::new(physical_font_size, line_height);
 
         let mut font_system = self.font_system.lock().unwrap();
+        // `Attrs::new()` 用的是 `Family::SansSerif`，实际查 db 里的 sans-serif 族名（桌面是
+        // Arial 等真实族名，Android / Web 的字体库里没有）。查不到就会回退到库内首个 face
+        // （JP 字形），测出的 advance 与实绘字面（见 `draw_text_shape` 的族名替身）不一致。
+        let sans_family = font_system.db().family_name(&Family::SansSerif).to_string();
+        let sans_present = self.known_families.contains(&sans_family)
+            || self.known_families.contains(&sans_family.to_ascii_lowercase());
         let mut buffer = Buffer::new(&mut font_system, metrics);
         let mut buffer = buffer.borrow_with(&mut font_system);
         buffer.set_size(None, None);
@@ -1544,7 +1619,11 @@ impl TinySkiaRender {
             attrs = attrs.style(self.style_attrs(FontStyle::Italic).0);
         }
         if let Some(fam) = family {
-            attrs = attrs.family(Family::Name(fam));
+            attrs = attrs.family(self.family_for(fam));
+        } else if !sans_present {
+            // 库内没有 db 的缺省族：改用替身族，保证测量与实际绘制是同一个字面；
+            // 桌面有真实缺省族，不进此分支，测量行为与改动前完全一致。
+            attrs = attrs.family(self.family_for(&sans_family));
         }
         buffer.set_text(text, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(true);
@@ -2355,7 +2434,7 @@ impl TinySkiaRender {
         // 样式经 style_attrs 折算：无真斜体字面时退化为 Normal 字面 + FAKE_ITALIC 合成斜体。
         let (style, flags) = self.style_attrs(text.font.style);
         let attrs = Attrs::new()
-            .family(Family::Name(&text.font.family))
+            .family(self.family_for(&text.font.family))
             .weight(map_weight(text.font.weight))
             .style(style)
             .cache_key_flags(flags);
@@ -2500,7 +2579,7 @@ impl TinySkiaRender {
             // （下方光栅化循环按该标记对轮廓做 14° 斜切）。
             let (style, flags) = self.style_attrs(text.font.style);
             let attrs = Attrs::new()
-                .family(Family::Name(&text.font.family))
+                .family(self.family_for(&text.font.family))
                 .weight(map_weight(text.font.weight))
                 .style(style)
                 .cache_key_flags(flags);
