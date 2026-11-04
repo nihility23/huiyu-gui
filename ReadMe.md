@@ -2272,7 +2272,7 @@ cargo hygui <platform> [crate] [选项]
 
 平台：windows|win · linux · mac|macos|darwin · web|wasm · android · all
 crate：被打包的 Cargo package 名（可选；缺省取项目根清单的 `[package] name`，虚拟 workspace 根则取目录名，见下方要点）
-选项：--release（缺省档）· --fast（release-fast：thin LTO 提速编译）· --debug · --aab（仅 android）· -h/--help
+选项：--release（缺省档）· --fast（release-fast：thin LTO 提速编译）· --debug · --aab（仅 android）· --features <list>（三端透传）· --no-default-features · -h/--help
 ```
 
 **快捷别名**（`.cargo/config.toml` 已入库，参数可继续追加，如 `cargo hygui-android --aab`）：
@@ -2292,9 +2292,9 @@ crate：被打包的 Cargo package 名（可选；缺省取项目根清单的 `[
 
 | 平台档 | 工具实际链路 | 产物位置（release；--debug 时 `release`→`debug`） |
 |--------|-------------|------|
-| windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
-| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`）→ **写出播放器库到 `assets/js/vendor/`**（hls.js / mpegts.js / 适配层） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/js/vendor/`：视频流播放器库；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
-| android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab][-Orientation <方向>]`（壳工程缺失时先用内嵌模板脚手架生成到 **`target/android/<crate>/`**（与 web/iOS 同处 target，不污染源码 crate；遗留的 `<crate>/android/` 若存在则**原样优先沿用**、不迁移不覆盖；NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `target/android/huiyu-gui-example/app/build/outputs/`（apk / bundle） |
+| windows / linux / mac | `cargo build -p huiyu-gui-example --bin huiyu-gui-example --release [--features <list>]`，先按主机 OS 拦截 | `target/release/huiyu-gui-example(.exe)` |
+| web | 探测 `wasm-pack` → 用内嵌模板生成宿主页到 target/web/<crate>/ → **外置字体拷入产物并写清单 `assets/hygui-assets.json`** → `wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-example/assets/js`（--debug 加 `--dev`；`--features <list>` 作 wasm-pack 的 extra options 转给 `cargo build`）→ **写出播放器库到 `assets/js/vendor/`**（hls.js / mpegts.js / 适配层） | `target/web/huiyu-gui-example/`（`index.html` + `assets/js/`：glue.js+`.wasm`；+ `assets/js/vendor/`：视频流播放器库；+ `assets/hygui-assets.json` 与 `assets/fonts/`），serve 根即此目录（不污染源码 crate） |
+| android | 内嵌 `build_android.ps1` 落临时文件后 `powershell -File … -RepoRoot <仓根> -Crate <crate> [-Release][-Fast][-Aab][-Orientation <方向>][-Features <列表>][-NoDefaultFeatures]`（壳工程缺失时先用内嵌模板脚手架生成到 **`target/android/<crate>/`**（与 web/iOS 同处 target，不污染源码 crate；遗留的 `<crate>/android/` 若存在则**原样优先沿用**、不迁移不覆盖；NativeActivity 子类 + SAF 回投 Activity，example 也用同一模板、不再入库）；**自动注入内嵌 Gradle Wrapper** 后走 `gradlew.bat`（钉定 gradle 8.7）而非本机 gradle；自动发现 NDK/JDK → 交叉编译 → jniLibs → gradle） | `target/android/huiyu-gui-example/app/build/outputs/`（apk / bundle） |
 
 示例矩阵：
 
@@ -2308,6 +2308,7 @@ cargo hygui android --debug        # debug APK（自动签名，可直接 adb in
 cargo hygui android --aab          # release AAB（Play 上架格式）
 cargo hygui android --orientation landscape   # 锁定横屏（壳 Activity 的 screenOrientation，经清单占位符注入）
 cargo hygui android --permissions camera,microphone   # 仅声明摄像头+麦克风权限（不声明网络）
+cargo hygui windows --features wgpu    # 编译期 feature（桌面/web/android 同一写法，逗号分隔、可重复书写）
 cargo hygui all                    # 一次出本机三档，失败项末尾汇总后非零退出
 ```
 
@@ -2345,6 +2346,14 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
   **不传 = 不动清单**（沿用壳工程既有声明，模板默认三组全开），故既有流程零变化；老壳工程没有标记行时
   工具只告警不改文件（同 `--orientation` 的占位符策略）。注意：它只管**声明**，CAMERA / RECORD_AUDIO
   的运行期授权框仍由应用调用（见 `documents/permissions.md`）；
+- **编译期 feature `--features` / `--no-default-features`**（三端通用）：取逗号分隔的 feature 名，可重复书写
+  （`--features a,b` 与 `--features a --features b` 等价，重复项去重保序，纯空白取值报参数错误）；
+  `--no-default-features` 关掉 crate 默认 feature，只留显式列出的。三端落地同源：桌面拼到
+  `cargo build -p <crate> --bin <crate>`、android 经 `build_android.ps1 -Features <列表> -NoDefaultFeatures`
+  拼到 `cargo build -p <crate> --lib --target aarch64-linux-android`、web 作为 wasm-pack 的
+  `[EXTRA_OPTIONS]` 转给 `cargo build`（wasm-pack 0.13 自身无 `--features` 旗标，故追加在命令行末尾）。
+  不传 = 完全沿用 crate 的默认 feature（既有行为零变化）；`all` 时同一组 feature 同时作用于三端，
+  feature 只对单端有效时需自行取舍；启动日志会回显一行 `编译特性: …` 便于核对是否真生效；
 - **产物清单**：每个平台成功后自动打印产物路径 + 体积 + 修改时间（相对仓根），便于快速定位 exe / pkg / APK；
 - **自带打包文件（工具托管生成物）**：编排脚本、Gradle 壳工程模板（含 SAF 回投 Activity）、编译期输入模板
   （`build.rs` + `app.manifest`，Windows 产物的 PerMonitorV2 DPI 声明）与 Gradle Wrapper 均内嵌于

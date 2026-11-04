@@ -17,6 +17,7 @@
 #   ...\build_android.ps1 -RepoRoot <r> -Release -Fast                            # release-fast profile (thin LTO; faster to build, bigger .so)
 #   ...\build_android.ps1 -RepoRoot <r> -NdkHome D:\other\ndk                     # explicit NDK (default: $env:ANDROID_NDK_HOME)
 #   ...\build_android.ps1 -RepoRoot <r> -Orientation landscape                    # lock the Activity orientation
+#   ...\build_android.ps1 -RepoRoot <r> -Release -Features wgpu,3d                # extra cargo features (comma separated)
 #
 # Prereqs: rustup target aarch64-linux-android installed. A pinned Gradle wrapper is injected into the
 #   shell project by huiyu-gui-build, so a machine-installed gradle is NOT required (gradlew.bat / ./gradlew
@@ -43,7 +44,11 @@ param(
     [switch]$Release,
     [switch]$Fast,
     [switch]$Aab,
-    [string]$Orientation = ''
+    [string]$Orientation = '',
+    # Extra cargo features, comma separated (forwarded as `--features`). Empty = crate defaults only.
+    [string]$Features = '',
+    # Drop the crate's default feature set (forwarded as `--no-default-features`).
+    [switch]$NoDefaultFeatures
 )
 
 $ErrorActionPreference = 'Stop'
@@ -406,6 +411,9 @@ try {
     $cargoArgs = @('build', '-p', $Crate, '--lib', '--target', $target)
     if ($Release -and $Fast) { $cargoArgs += @('--profile', 'release-fast') }
     elseif ($Release) { $cargoArgs += '--release' }
+    # Feature selection: same flags cargo takes, so the CLI's `--features a,b` maps 1:1 here.
+    if ($NoDefaultFeatures) { $cargoArgs += '--no-default-features' }
+    if ($Features) { $cargoArgs += @('--features', $Features) }
     Write-Host "==> cargo $($cargoArgs -join ' ')"
     & cargo @cargoArgs
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }

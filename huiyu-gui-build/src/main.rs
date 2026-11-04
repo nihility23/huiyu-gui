@@ -124,7 +124,7 @@ const WEB_VENDOR_FILES: &[(&str, &[u8])] = &[
 /// 随产物分发，否则宿主页预取不到字体，wasm 内 shaping 会直接 panic。
 const WEB_ASSET_EXTS: &[&str] = &["ttf", "otf", "ttc", "otc", "woff", "woff2"];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Platform {
     Windows,
     Linux,
@@ -154,6 +154,13 @@ struct Opts {
     /// 打包前重写清单中 `hygui:permissions` 标记之间的 `<uses-permission>` 块；
     /// `None` = 不动壳工程清单（沿用其既有声明，模板默认三组全开）。
     permissions: Option<Vec<String>>,
+    /// 编译期 feature（`--features a,b`，可重复书写；逗号或空白分隔、去重保序）。
+    /// 三端同时生效：桌面走 `cargo build --features`、web 作为 wasm-pack 的 `[EXTRA_OPTIONS]`
+    /// 转给 cargo、android 经 `build_android.ps1 -Features` 拼进 cargo 命令行。
+    features: Vec<String>,
+    /// `--no-default-features`：关掉 crate 的默认 feature，只留 `--features` 显式列出的。
+    /// 与 cargo / wasm-pack 同名旗标，三端一致。
+    no_default_features: bool,
     /// 被打包 crate 名（Cargo package 名）。由位置参数传入；缺省取项目根清单的 `[package] name`，
     /// 虚拟 workspace 根（无 `[package]`）则取目录名（见 [`resolve_pkg`]）。
     pkg: String,
@@ -210,6 +217,20 @@ fn main() {
         opts.pkg,
         crate_dir(&root, &opts.pkg).display()
     );
+    // 编译特性显式回显：三端同用一组 feature，日志里留证便于排查「以为开了其实没开」。
+    if !opts.features.is_empty() || opts.no_default_features {
+        let list = if opts.features.is_empty() {
+            "（无显式 feature）".to_string()
+        } else {
+            opts.features.join(",")
+        };
+        let ndf = if opts.no_default_features {
+            "，默认 feature 已关"
+        } else {
+            ""
+        };
+        println!("编译特性: {list}{ndf}");
+    }
     // 编译期输入（build.rs / app.manifest）由工具托管：缺失即补齐，已有副本视为定制不覆盖。
     if let Err(msg) = ensure_compile_inputs(&root, &opts.pkg) {
         eprintln!("错误: {msg}");
@@ -404,6 +425,7 @@ fn build_desktop(root: &Path, o: &Opts, want_os: &str, label: &str) -> Result<()
     cmd.current_dir(crate_dir(root, pkg))
         .args(["build", "-p", pkg, "--bin", pkg]);
     apply_profile(&mut cmd, o);
+    apply_features(&mut cmd, o);
     run(&mut cmd, &format!("cargo build（{label} 桌面）"))
 }
 
@@ -439,6 +461,10 @@ fn build_web(root: &Path, o: &Opts) -> Result<(), String> {
     if o.debug {
         cmd.arg("--dev");
     }
+    // wasm-pack 0.13 没有 --features 旗标：它把位置参数 `[EXTRA_OPTIONS]` 原样转给 `cargo build`，
+    // 故 feature 选择按 `--features a,b` / `--no-default-features` 追加在末尾（实测两种写法都不报解析错，
+    // 但显式放在最后才不会与 wasm-pack 自身选项混淆）。
+    apply_features(&mut cmd, o);
     run(&mut cmd, "wasm-pack build（web/wasm → target/web/<crate>/assets/js）")?;
     // 播放器库/适配层紧跟 wasm-pack 写出：保证 debug/release 产物都自带，且不被其输出目录处理影响。
     write_web_vendor(&web_root)?;
@@ -570,6 +596,13 @@ fn build_android(root: &Path, o: &Opts) -> Result<(), String> {
     cmd.arg("-Crate").arg(&o.pkg);
     // crate 源码目录：非 workspace（独立 crate）下它就是根，脚本据此修正遗留壳目录与新鲜度检查。
     cmd.arg("-CrateDir").arg(crate_dir(root, &o.pkg));
+    // 编译特性：脚本把它们拼进 `cargo build` 命令行（逗号列表走 -Features，与 CLI 的 --features a,b 同形）。
+    if o.no_default_features {
+        cmd.arg("-NoDefaultFeatures");
+    }
+    if !o.features.is_empty() {
+        cmd.arg("-Features").arg(o.features.join(","));
+    }
     if o.fast && !o.debug {
         cmd.arg("-Fast");
     }
@@ -665,6 +698,29 @@ fn parse_permission_list(raw: &str) -> Result<Vec<String>, String> {
         .filter(|g| want.contains(g))
         .map(|g| g.to_string())
         .collect())
+}
+
+/// 解析 `--features` 的取值：逗号或空白分隔，累积进 `out`（重复项按首次出现保序去重）。
+///
+/// 允许 `--features a,b` 与重复书写 `--features a --features b` 两种形式。纯空白取值报参数错误——
+/// 静默忽略会让人误以为 feature 已生效，实际却按默认档在编。与权限列表不同，feature 名不做
+/// 白名单校验（由 crate 自己定义，形如 `dep:serde` / `dep/feat` 的语法也合法）。
+fn push_features(out: &mut Vec<String>, raw: &str) -> Result<(), String> {
+    let mut seen_any = false;
+    for token in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+        let name = token.trim();
+        if name.is_empty() {
+            continue;
+        }
+        seen_any = true;
+        if !out.iter().any(|f| f == name) {
+            out.push(name.to_string());
+        }
+    }
+    if !seen_any {
+        return Err("`--features` 的取值为空；示例: --features wgpu,3d".into());
+    }
+    Ok(())
 }
 
 /// 某权限组在清单里的声明行（含配套 `uses-feature required=false`：缺了会让无摄像头/麦克风的
@@ -766,6 +822,19 @@ fn apply_profile(cmd: &mut Command, o: &Opts) {
         cmd.args(["--profile", "release-fast"]);
     } else {
         cmd.arg("--release");
+    }
+}
+
+/// 把 feature 选择附加到 cargo / wasm-pack 命令行。
+///
+/// 两者旗标同名（`--features` / `--no-default-features`）：wasm-pack 把它当 `[EXTRA_OPTIONS]` 转给
+/// `cargo build`，所以 web 端不需要额外适配；android 端由 `build_android.ps1` 按同名参数拼接。
+fn apply_features(cmd: &mut Command, o: &Opts) {
+    if o.no_default_features {
+        cmd.arg("--no-default-features");
+    }
+    if !o.features.is_empty() {
+        cmd.arg("--features").arg(o.features.join(","));
     }
 }
 
@@ -1590,6 +1659,14 @@ fn find_project_root(crate_hint: Option<&str>) -> Option<PathBuf> {
 }
 
 fn parse_args() -> Result<Opts, String> {
+    parse_from(env::args().skip(1))
+}
+
+/// 参数解析实现（单测直接喂参数序列，不碰进程环境）。
+fn parse_from<I>(raw: I) -> Result<Opts, String>
+where
+    I: Iterator<Item = String>,
+{
     let mut opts = Opts {
         platform: Platform::All,
         debug: false,
@@ -1598,12 +1675,14 @@ fn parse_args() -> Result<Opts, String> {
         no_sign: false,
         orientation: String::new(),
         permissions: None,
+        features: Vec::new(),
+        no_default_features: false,
         pkg: String::new(),
     };
     let mut got_platform = false;
     // cargo 外部子命令约定：`cargo hygui …`（由 cargo-hygui bin 接住）会把子命令名 "hygui"
     // 作为首个参数传入；直接 `hygui …` 则不会。统一吞掉这个前导词，使两种入口解析一致。
-    let mut args = env::args().skip(1).peekable();
+    let mut args = raw.peekable();
     if args.peek().map(String::as_str) == Some("hygui") {
         args.next();
     }
@@ -1678,6 +1757,18 @@ fn parse_args() -> Result<Opts, String> {
             _ if arg.starts_with("--permissions=") => {
                 opts.permissions = Some(parse_permission_list(&arg["--permissions=".len()..])?);
             }
+            // 编译期 feature（三端透传）：逗号分隔，也可重复书写累积。
+            "--features" => {
+                let raw = args
+                    .next()
+                    .ok_or_else(|| "`--features` 需跟随一个取值；示例: --features wgpu,3d".to_string())?;
+                push_features(&mut opts.features, &raw)?;
+            }
+            // 等号写法（--features=wgpu,3d）。
+            _ if arg.starts_with("--features=") => {
+                push_features(&mut opts.features, &arg["--features=".len()..])?;
+            }
+            "--no-default-features" => opts.no_default_features = true,
             "-h" | "--help" => {
                 usage();
                 std::process::exit(0);
@@ -1737,6 +1828,9 @@ fn usage() {
     println!("                          user | userPortrait | userLandscape | fullUser | locked");
     println!("        --permissions <p>  仅 android：壳工程清单只声明这些权限（逗号分隔；缺省沿用壳工程既有声明）");
     println!("                    可选: all | none | network | camera | microphone（别名 internet/cam/mic）");
+    println!("        --features <list>      编译期 feature（桌面/web/android 三端透传）：逗号分隔，可重复书写");
+    println!("                    例: --features wgpu,3d（web 端作为 wasm-pack 的 extra options 转给 cargo）");
+    println!("        --no-default-features  关掉 crate 默认 feature，只留 --features 显式列出的（三端同名旗标）");
     println!();
     println!("示例:");
     println!("  cargo hygui init                  # 只补齐生成物（适合只用 cargo run / IDE 启动的开发流程）");
@@ -1746,6 +1840,7 @@ fn usage() {
     println!("  cargo hygui android --fast       # release-fast APK（更快编译）");
     println!("  cargo hygui android --orientation landscape   # 壳 Activity 锁横屏（同一壳工程随参数切换方向）");
     println!("  cargo hygui android --permissions camera,microphone  # 只声明摄像头+麦克风（不声明网络）");
+    println!("  cargo hygui windows --features wgpu              # 以 wgpu 后端编桌面档（三端同一写法）");
     println!("  cargo hygui android my_app       # 显式指定被打包 crate（缺壳工程会用内嵌模板脚手架到 target/android/my_app/）");
     println!("  cargo hygui ios                  # 非 Mac 侧校验 + 生成 target/ios-bundle（按提示拷到 Mac 出包）");
     println!("  cargo hygui all                  # 本机桌面 + web + android，失败汇总");
@@ -1897,6 +1992,8 @@ mod tests {
             no_sign: false,
             orientation: String::new(),
             permissions: None,
+            features: Vec::new(),
+            no_default_features: false,
             pkg: pkg.to_string(),
         }
     }
@@ -2010,5 +2107,52 @@ mod tests {
         assert_eq!(resolve_pkg(opts_with_pkg(""), &ws).pkg, "myws");
 
         fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn features_are_split_deduped_and_repeatable() {
+        let mut f: Vec<String> = Vec::new();
+        push_features(&mut f, "wgpu, 3d").unwrap();
+        push_features(&mut f, "camera mic").unwrap();
+        push_features(&mut f, "wgpu").unwrap();
+        // 逗号与空白都算分隔；重复项按首次出现保序只留一个
+        assert_eq!(f, vec!["wgpu", "3d", "camera", "mic"]);
+        // 纯空白取值属参数错误（静默忽略会让人误以为 feature 已生效）
+        assert!(push_features(&mut f, " , ").is_err());
+        assert!(push_features(&mut f, "").is_err());
+        // cargo 原生写法（dep: / feat 组合）原样透传，不做白名单
+        let mut g: Vec<String> = Vec::new();
+        push_features(&mut g, "dep:serde").unwrap();
+        assert_eq!(g, vec!["dep:serde"]);
+    }
+
+    #[test]
+    fn cli_parses_features_for_every_platform() {
+        let o = parse_from(
+            vec!["android", "my_app", "--features", "wgpu,3d", "--no-default-features", "--debug"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(o.platform, Platform::Android);
+        assert_eq!(o.pkg, "my_app");
+        assert_eq!(o.features, vec!["wgpu", "3d"]);
+        assert!(o.no_default_features && o.debug);
+
+        // 等号写法 + 重复书写：累积去重，且不吞位置参数以外的任何东西
+        let o = parse_from(
+            vec!["--features=wgpu", "web", "--features", "3d, wgpu"]
+                .into_iter()
+                .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(o.platform, Platform::Web);
+        assert_eq!(o.features, vec!["wgpu", "3d"]);
+        assert!(o.pkg.is_empty());
+        assert!(!o.no_default_features);
+
+        // 缺值 / 拼错旗标照旧报参数错误
+        assert!(parse_from(vec!["web", "--features"].into_iter().map(String::from)).is_err());
+        assert!(parse_from(vec!["web", "--feature", "wgpu"].into_iter().map(String::from)).is_err());
     }
 }
