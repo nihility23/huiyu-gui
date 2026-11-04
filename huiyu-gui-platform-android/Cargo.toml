@@ -19,6 +19,11 @@ repository = {workspace = true}
 # （android.webkit.WebView 叠加到 NativeActivity 窗口，Java 桥 HuiyuWebview）；
 # 关闭时注入 no-op 桩，Html 仅占位色块。无新增外部依赖（jni/ndk-context 已是 android 目标依赖）。
 sys-webview = []
+# NDK Camera2 采集后端（src/android_camera.rs）。默认关：该模块手写 extern 声明并挂
+# `#[link(name = "camera2ndk")]` / `#[link(name = "mediandk")]`，会把 libcamera2ndk.so 变成
+# 最终 .so 的硬依赖（DT_NEEDED + BIND_NOW 立即绑定）；部分定制 ROM 不提供该库，导致
+# System.loadLibrary 失败、应用启动即闪退。只有需要 Camera 组件的应用才显式开启。
+sys-camera = []
 
 # Android backend 成员：
 # 与 huiyu-gui-platform-desktop 结构一致的原生事件循环接缝（回调体一致）。
@@ -50,6 +55,8 @@ ndk-context = "0.1"
 tracing-subscriber = { workspace = true }
 # surface.rs 直写窗口后备缓冲用：NativeWindow::lock / set_buffers_geometry。
 # 与 softbuffer 的 android 后端取自同一 crate（0.9，已在依赖树内），不新增编译单元。
-ndk = "0.9"
+# 只开 nativewindow + rwh_06：ndk 0.9 自身没有 camera 模块（相机符号在 android_camera.rs 里
+# 手写），这里按最小面收窄，避免把用不到的 ffi 绑定与链接参数带进产物。
+ndk = { version = "0.9", default-features = false, features = ["nativewindow", "rwh_06"] }
 # surface.rs 从 winit 窗口句柄取 ANativeWindow 指针（与 winit 0.30 的 window_handle() 同源）。
 raw-window-handle = { workspace = true }

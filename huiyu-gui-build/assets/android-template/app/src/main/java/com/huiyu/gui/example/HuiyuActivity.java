@@ -32,7 +32,7 @@ import java.io.OutputStream;
  * 派生，而 platform-android 侧的导出符号已硬编码该名字，与 gradle 的 namespace/applicationId
  * （com.huiyu.gui.example）无关，故第三方工程勿改此路径与类名，否则 SAF 回投断链。
  * lib_name meta-data 机制不变：{@code super.onCreate} 仍按清单加载
- * {@code libhuiyu_gui_example.so} 并进入 {@code android_main}。
+ * {@code lib{{CRATE_UNDER}}.so} 并进入 {@code android_main}。
  */
 public class HuiyuActivity extends NativeActivity {
 
@@ -43,7 +43,16 @@ public class HuiyuActivity extends NativeActivity {
         // 直接报 UnsatisfiedLinkError（OPPO 真机实证；模拟器 ART 宽容故能成）。这里显式
         // loadLibrary 把同一 .so 注册进 ClassLoader：重复 dlopen 返回同一句柄，开销为零，
         // 且早于 super.onCreate 完成，不影响 NativeActivity 自身的入口查找。
-        System.loadLibrary("huiyu_gui_example");
+        // ⚠ 库名必须与清单 android.app.lib_name 一致（此处由模板变量 {{CRATE_UNDER}} 渲染，
+        // 即 lib{{CRATE_UNDER}}.so）。早期模板把示例工程名 huiyu_gui_example 写死在这里，
+        // 第三方工程改名后 dlopen 找不到库，表现为“点开即闪退”。异常在此吞掉：真不匹配时
+        // 退化为「能启动、SAF 回投失效」，而不是启动崩溃。
+        try {
+            System.loadLibrary("{{CRATE_UNDER}}");
+        } catch (Throwable t) {
+            Log.e("HuiyuGui", "HuiyuActivity 静态块加载 lib{{CRATE_UNDER}}.so 失败"
+                    + "（清单 android.app.lib_name 是否与之一致？），SAF 回投将不可用", t);
+        }
     }
 
     /** startActivityForResult 请求码（与 Rust 侧协议对应，仅内部使用）。 */

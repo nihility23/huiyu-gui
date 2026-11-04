@@ -31,6 +31,12 @@
 #   without hardcoding a version (template reads project.ndkVersion when the property is present).
 #   -Orientation is handed over as -PscreenOrientation; the shell manifest reads it through the
 #   ${screenOrientation} placeholder (absent/unset means the template default 'unspecified').
+# Preflight: section 1c resolves everything BEFORE the first cargo/gradle process, prints one report
+#   (cargo + rustup std, SDK, NDK path + Pkg.Revision, link API level + shell minSdk, cc wrapper,
+#   JDK path + version, gradle launcher) and hard-fails with exit code 1 plus the exact fix when a
+#   prerequisite is missing (cargo, rustup std for the target, JDK 17+, gradle launcher, NDK
+#   clang/llvm-ar/llvm-ranlib). Without it the same gaps surface as opaque errors hundreds of lines
+#   deep inside gradle, or (JDK too old) as an AGP "variant ... Java 8" mismatch.
 # NOTE: keep this file ASCII-only. Windows PowerShell 5.1 reads BOM-less files as ANSI (GBK on zh-CN
 # hosts); non-ASCII bytes break parsing in ways that silently change/kill the script.
 param(
@@ -52,6 +58,21 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Fatal stop for environment problems found BEFORE cargo/gradle run: one readable block (what is
+# wrong + how to fix it) and exit code 1, instead of a PowerShell exception dump or - worse - a
+# warning that lets the build continue into an opaque failure further down.
+function Stop-Build {
+    param([string]$Problem, [string]$Fix)
+    Write-Host ''
+    Write-Host '==> environment preflight FAILED'
+    Write-Host ''
+    Write-Host $Problem
+    if ($Fix) {
+        Write-Host ''
+        Write-Host "fix: $Fix"
+    }
+    exit 1
+}
 # Repo root is passed in by the build tool (running from a temp file makes $PSScriptRoot useless);
 # manual runs fall back to the current directory.
 $repoRoot = if ($RepoRoot) { $RepoRoot } else { (Get-Location).Path }
@@ -259,10 +280,11 @@ if ($picked) {
     } else {
         Write-Host "JAVA_HOME ok: $picked (Java $((Get-JavaMajor $picked)))"
     }
-} elseif (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
-    Write-Warning ("JAVA_HOME '$($env:JAVA_HOME)' is Java $((Get-JavaMajor $env:JAVA_HOME)) and no JDK $MIN_JAVA+ was discovered. Probed: $(if ($probed) { $probed -join '; ' } else { 'nothing usable' }). Point HYGUI_JAVA_HOME (or JAVA_HOME) at a JDK $MIN_JAVA+, or install one under $(if ($toolsRoot) { Join-Path $toolsRoot 'jdk' } else { '<tools-root>\jdk' }) - the gradle step will likely fail.")
 } else {
-    Write-Warning "JAVA_HOME unset and no JDK $MIN_JAVA+ discovered (probed: $(if ($probed) { $probed -join '; ' } else { 'nothing usable' })); gradle needs java on PATH."
+    # Nothing >= $MIN_JAVA anywhere. Deliberately NOT warned-and-continued here: section 1c prints
+    # the full probe list in one report and hard-fails, because letting gradle start anyway reports
+    # it as an AGP "variant ... Java 8" mismatch that says nothing about the JDK.
+    # (Unchanged JAVA_HOME is left as-is so the report can show what was actually tried.)
 }
 if (-not (Get-Command gradle -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $androidDir 'gradlew.bat'))) {
     if ($toolsRoot) {
@@ -300,7 +322,7 @@ if ([string]::IsNullOrWhiteSpace($NdkHome)) {
         "                      set ANDROID_NDK_HOME to the android-ndk-rXX root (or pass -NdkHome).`r`n" +
         "If no SDK is installed at all, install one first (Android Studio or cmdline-tools), or point`r`n" +
         "ANDROID_HOME / local.properties sdk.dir at an existing SDK directory."
-    Write-Error $msg
+    Stop-Build $msg
 }
 # NDK prebuilt folder name for the current host platform
 $hostTag = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture) {
@@ -313,7 +335,7 @@ $hostTag = switch ([System.Runtime.InteropServices.RuntimeInformation]::OSArchit
 }
 $toolchainDir = Join-Path $NdkHome "toolchains\llvm\prebuilt\$hostTag"
 if (-not (Test-Path $toolchainDir)) {
-    Write-Error "NDK layout mismatch: $toolchainDir does not exist (check -NdkHome points at the android-ndk-rXX root)"
+    Stop-Build "NDK layout mismatch: $toolchainDir does not exist (check -NdkHome points at the android-ndk-rXX root)" "point ANDROID_NDK_HOME or -NdkHome at a complete NDK root, or reinstall it: sdkmanager --install ndk;<version>"
 }
 # Sysroot stub-lib search dirs. rust-lld resolves `-l<name>` against the FIRST -L dir that has the
 # file, and each NDK per-API dir is a *symbol-filtered* stub set: a lib present in an older dir may
@@ -322,6 +344,9 @@ if (-not (Test-Path $toolchainDir)) {
 # cpal/sys-audio exists from API 29+; the linked .so then needs device API>=29 at runtime), then
 # clang runtime libs (libunwind; version dir by wildcard).
 $sysrootBase = Join-Path $toolchainDir 'sysroot\usr\lib\aarch64-linux-android'
+if (-not (Test-Path $sysrootBase)) {
+    Stop-Build "NDK sysroot missing: $sysrootBase" "the NDK at '$NdkHome' looks partial (cancelled sdkmanager install?) - reinstall it: sdkmanager --install ndk;<version>"
+}
 $sysrootLib = Join-Path $sysrootBase '21'
 $apiFallback = Get-ChildItem $sysrootBase -Directory | Where-Object { [int]$_.Name -ge 31 } | Sort-Object { [int]$_.Name } | Select-Object -First 1
 # The lowest API dir that covers minSdk 24 (app/build.gradle). FIRST in the search order, on two
@@ -337,10 +362,14 @@ $apiMin = Get-ChildItem $sysrootBase -Directory |
     Where-Object { $_.Name -match '^\d+$' -and [int]$_.Name -ge 24 } |
     Sort-Object { [int]$_.Name } | Select-Object -First 1
 if (-not $apiMin) {
-    Write-Error "NDK sysroot has no API>=24 lib dir under $sysrootBase (needed for libcamera2ndk.so / AImage*)"
+    Stop-Build "NDK sysroot has no API>=24 lib dir under $sysrootBase (needed for libcamera2ndk.so / AImage*)" "this NDK is too old or partial - install NDK r27: sdkmanager --install ndk;<version>"
 }
-$clangDir = Get-ChildItem (Join-Path $toolchainDir 'lib\clang') -Directory | Select-Object -First 1
-if (-not $clangDir) { Write-Error "NDK missing lib\clang\<ver>\lib\linux\aarch64 under: $toolchainDir" }
+$clangRoot = Join-Path $toolchainDir 'lib\clang'
+if (-not (Test-Path $clangRoot)) {
+    Stop-Build "NDK missing lib\clang under $toolchainDir" "the NDK at '$NdkHome' looks partial - reinstall it: sdkmanager --install ndk;<version>"
+}
+$clangDir = Get-ChildItem $clangRoot -Directory | Select-Object -First 1
+if (-not $clangDir) { Stop-Build "NDK has no lib\clang\<version> dir under $clangRoot" "the NDK at '$NdkHome' looks partial - reinstall it: sdkmanager --install ndk;<version>" }
 $clangLib = Join-Path $clangDir.FullName "lib\linux\aarch64"
 # rust-lld search order comes from -L; injected via env var so it only affects this script process.
 # CAUTION: env vars are parsed as plain strings; on Windows the quotes in `-L "path"` are NOT
@@ -399,6 +428,111 @@ foreach ($k in $ccEnv.Keys) { [System.Environment]::SetEnvironmentVariable($k, $
 if ([string]::IsNullOrWhiteSpace($env:ANDROID_NDK_HOME)) { $env:ANDROID_NDK_HOME = $NdkHome }
 if ([string]::IsNullOrWhiteSpace($env:ANDROID_NDK_ROOT)) { $env:ANDROID_NDK_ROOT = $NdkHome }
 Write-Host "CC <- $ccTool"
+
+# --- 1c. environment preflight (one report; fail BEFORE cargo/gradle) ----------------------
+# Everything a build needs is validated here in one pass, so a broken environment produces a short
+# actionable block instead of a gradle/rustc stack hundreds of lines deep. The report is printed
+# FIRST (including the values that WERE resolved), then the missing pieces fail hard with exit 1.
+# On top of what sections 1/1a/1b discovered, this checks:
+#   * cargo on PATH, and rustup's prebuilt std for the target (else every dependency dies with
+#     "can't find crate for `core`");
+#   * a JDK >= $MIN_JAVA actually present (gradle would report it as an AGP variant mismatch);
+#   * a gradle launcher (wrapper or PATH) so packaging cannot fail on "gradle not recognized";
+#   * the cc-rs tools (clang wrapper / llvm-ar / llvm-ranlib) the 1b block points at.
+function Assert-Tool {
+    param([string]$Path, [string]$What, [string]$Fix)
+    if (-not (Test-Path $Path)) { Stop-Build "$What not found: $Path" $Fix }
+}
+$cargoCmd = Get-Command cargo -ErrorAction SilentlyContinue
+if (-not $cargoCmd) {
+    Stop-Build 'cargo is not on PATH.' 'install Rust from https://rustup.rs, then reopen the terminal (PATH is captured when the shell starts).'
+}
+$cargoVer = 'unknown'
+try { $cargoVer = (& cargo --version 2>&1 | Out-String).Trim() } catch { }
+$rustcCmd = Get-Command rustc -ErrorAction SilentlyContinue
+$stdDir = $null
+if ($rustcCmd) {
+    $rustSysroot = ''
+    try { $rustSysroot = (& rustc --print sysroot 2>&1 | Out-String).Trim() } catch { }
+    if ($rustSysroot -and (Test-Path (Join-Path $rustSysroot "lib\rustlib\$target"))) {
+        $stdDir = Join-Path $rustSysroot "lib\rustlib\$target"
+    }
+}
+$jdkDir = $env:JAVA_HOME
+$jdkMajor = if ($jdkDir) { Get-JavaMajor $jdkDir } else { $null }
+# Full version for the report (Get-JavaMajor only keeps the major, e.g. 17.0.20.1 -> 17).
+$jdkVer = if ($jdkMajor) { "Java $jdkMajor" } else { 'unreadable' }
+if ($jdkDir -and (Test-Path (Join-Path $jdkDir 'release'))) {
+    $jm = Select-String -Path (Join-Path $jdkDir 'release') -Pattern 'JAVA_VERSION="?([^"\s]+)"?' | Select-Object -First 1
+    if ($jm) { $jdkVer = "Java $($jm.Matches[0].Groups[1].Value)" }
+}
+$jdkState = if (-not $jdkDir) { 'unset' } else { "'$jdkDir' ($jdkVer)" }
+# NDK revision straight from the NDK itself (folder names vary: 27.2.x, android-ndk-r27c).
+$ndkRev = 'unknown'
+$ndkPropsFile = Join-Path $NdkHome 'source.properties'
+if (Test-Path $ndkPropsFile) {
+    $revLine = Get-Content $ndkPropsFile | Where-Object { $_ -match '^\s*Pkg\.Revision' } | Select-Object -First 1
+    if ($revLine) { $ndkRev = ($revLine -split '=', 2)[1].Trim() }
+}
+# minSdk as declared by the shell project, to cross-check against the stub API used for linking.
+$minSdk = 'unknown'
+$appGradleFile = Join-Path $androidDir 'app\build.gradle'
+if (Test-Path $appGradleFile) {
+    $m = Select-String -Path $appGradleFile -Pattern 'minSdk(?:Version)?\s*=?\s*(\d+)' | Select-Object -First 1
+    if ($m) { $minSdk = $m.Matches[0].Groups[1].Value }
+}
+$gradlewName = if ($isWindowsHost) { 'gradlew.bat' } else { 'gradlew' }
+$gradlewPath = Join-Path $androidDir $gradlewName
+$hasGradle = $true
+$gradleOnPath = Get-Command gradle -ErrorAction SilentlyContinue
+if (Test-Path $gradlewPath) {
+    $gradleText = "wrapper $gradlewName"
+    $wrapperProps = Join-Path $androidDir 'gradle\wrapper\gradle-wrapper.properties'
+    if (Test-Path $wrapperProps) {
+        $urlLine = Get-Content $wrapperProps | Where-Object { $_ -match '^\s*distributionUrl' } | Select-Object -First 1
+        if ($urlLine -match 'gradle-([0-9][^-]+?)-\w+\.zip') {
+            $distVer = $Matches[1]
+            $dists = if ($env:GRADLE_USER_HOME) { Join-Path $env:GRADLE_USER_HOME 'wrapper\dists' }
+                elseif ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.gradle\wrapper\dists' }
+                else { $null }
+            if ($dists -and -not (Test-Path (Join-Path $dists "gradle-$distVer-bin"))) {
+                $gradleText += " ($distVer, NOT cached yet - first run downloads it)"
+            } else {
+                $gradleText += " ($distVer, distribution cached)"
+            }
+        }
+    }
+} elseif ($gradleOnPath) {
+    $gradleText = "PATH $($gradleOnPath.Source)"
+} else {
+    $hasGradle = $false
+    $gradleText = 'MISSING'
+}
+Write-Host ''
+Write-Host '--- environment preflight --------------------------------------------------------------'
+Write-Host "  cargo        $cargoVer"
+Write-Host "  rust std     $(if ($stdDir) { $stdDir } else { "MISSING for $target" })"
+Write-Host "  SDK          $(if ($SdkDir) { $SdkDir } else { 'not resolved (relies on local.properties)' })"
+Write-Host "  NDK          $NdkHome (Pkg.Revision $ndkRev, host $hostTag)"
+Write-Host "  API          link stubs API $androidApi, shell minSdk $minSdk, clang $($clangDir.Name)"
+Write-Host "  cc-rs        $ccTool"
+Write-Host "  JDK          $(if ($jdkDir) { "$jdkDir ($jdkVer, min $MIN_JAVA)" } else { 'MISSING (JAVA_HOME unset)' })"
+Write-Host "  gradle       $gradleText"
+Write-Host "  artifact     $target / $abi -> $soName"
+Write-Host ''
+# Hard failures last, so the report above always shows what was (and was not) resolved.
+if (-not $stdDir) {
+    Stop-Build "Rust std for target '$target' is not installed ($(if ($rustcCmd) { 'rustc found, but its toolchain lacks the target' } else { 'rustc is not on PATH' }))." "rustup target add $target"
+}
+if (-not $jdkDir -or -not $jdkMajor -or $jdkMajor -lt $MIN_JAVA) {
+    Stop-Build ("no JDK $MIN_JAVA+ for gradle. JAVA_HOME=$jdkState`r`n  probed: $(if ($probed) { $probed -join '; ' } else { 'nothing usable' })") ("point HYGUI_JAVA_HOME (wins over JAVA_HOME) or JAVA_HOME at a JDK $MIN_JAVA+, or install one under $(if ($toolsRoot) { Join-Path $toolsRoot 'jdk' } else { '<tools-root>\jdk' })")
+}
+if (-not $hasGradle) {
+    Stop-Build "no Gradle launcher for the shell project '$androidDir' (no $gradlewName, no gradle on PATH)." "run through 'cargo hygui android' (the tool injects the pinned wrapper), or install Gradle and put it on PATH."
+}
+Assert-Tool $ccTool 'C compiler (NDK clang wrapper)' "the NDK at '$NdkHome' looks partial - reinstall it: sdkmanager --install ndk;<version>"
+Assert-Tool (Join-Path $ndkBin "llvm-ar$binExe") 'llvm-ar (NDK bin)' "the NDK at '$NdkHome' looks partial - reinstall it: sdkmanager --install ndk;<version>"
+Assert-Tool (Join-Path $ndkBin "llvm-ranlib$binExe") 'llvm-ranlib (NDK bin)' "the NDK at '$NdkHome' looks partial - reinstall it: sdkmanager --install ndk;<version>"
 
 # --- 2. cargo cross build (cdylib entry lives in the example crate) --------
 Push-Location $repoRoot

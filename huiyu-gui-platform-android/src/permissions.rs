@@ -11,7 +11,9 @@
 //! cpal，运行在 `mic-*` 线程）在开流前调 `platform::ensure_permission("android.permission.RECORD_AUDIO", stop)`。
 //! 30s 轮询发生在采集线程内，UI 消息循环不受影响。
 
+#[cfg(feature = "sys-camera")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "sys-camera")]
 use std::time::{Duration, Instant};
 
 use huiyu_gui_core::platform::PermissionOps;
@@ -93,6 +95,9 @@ pub(crate) fn request(permission: &str) -> Result<(), String> {
 /// 确保已授予 `permission`：已授予直接返回；否则弹窗并**轮询等待**（上限 30s）。
 /// 全程在调用线程内（摄像头/麦克风的采集线程），`stop` 置位则立即放弃。
 /// 返回 `Err((_, false))` 表示「真失败」（需报终态），`Err((_, true))` 表示「用户已取消」（静默）。
+// 唯一调用方是 android_camera.rs（相机授权）；关掉 sys-camera 后不再有引用，
+// 用同一开关门控，避免 dead_code 警告。
+#[cfg(feature = "sys-camera")]
 pub(crate) fn ensure(permission: &str, stop: &AtomicBool) -> Result<(), (String, bool)> {
     if is_granted(permission) {
         return Ok(());

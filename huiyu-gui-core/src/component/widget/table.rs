@@ -715,14 +715,39 @@ impl Table {
         self.checked_rows.clear();
         // M15·B3 后半：数据整体换绑后重建可见行槽位（未分组=恒等重建，分组=按新数据重新分桶）
         self.rebuild_row_slots();
+        // 可滚范围随可见行数缩小：旧偏移必须立刻钳回新范围（分组/翻页/换数据源共用此入口）
+        self.clamp_scroll_offsets();
+    }
+
+    /// 整体换绑行数据：识别本次是否换了一批行，并据此决定滚动落位。
+    ///
+    /// 翻页、筛选、换数据源时行 key 序列必然变化 → 纵向回顶、横向按当前列宽钳制。
+    /// 若沿用上一页的偏移：新页行数更少时渲染起点落在可见槽位之外（表体整片空白、
+    /// 纵向滑块干脆不出现），行数刚好不够旧偏移时又被钳成末行（滑块贴死轨道底、
+    /// 第一屏直接跳到末屏）——即「翻页后滚动条与行数对不上」的两副面孔。
+    /// 点击/UpdateRegion 等高频路径会把**同一批行**重推一遍（key 序列一致），
+    /// 此时原地保留滚动位置，不打断用户正在看的那一段。
+    fn replace_data(&mut self, items: Vec<Box<dyn TableItemData>>) {
+        let same_rows = self.same_row_keys(&items);
+        self.data = items;
+        self.reset_edit_state_on_rebind();
+        if !same_rows {
+            self.reset_scroll_position_on_data_swap();
+        }
+    }
+
+    /// 新行集与当前行集是否「同一批行」：长度一致且同序 key 全等。
+    fn same_row_keys(&self, items: &[Box<dyn TableItemData>]) -> bool {
+        self.data.len() == items.len()
+            && self.data.iter().zip(items.iter()).all(|(old, new)| old.key() == new.key())
     }
 
     /// 设置表格数据，从泛型列表构建
     pub fn set_data<T: TableItemData + 'static>(&mut self, items: Vec<T>) {
-        self.data = items.into_iter()
+        let items: Vec<Box<dyn TableItemData>> = items.into_iter()
             .map(|item| Box::new(item) as Box<dyn TableItemData>)
             .collect();
-        self.reset_edit_state_on_rebind();
+        self.replace_data(items);
         // 如果有排序列，重新排序
         if self.sort_column.is_some() {
             self.apply_sort();
@@ -731,8 +756,7 @@ impl Table {
 
     /// 从 Box<dyn TableItemData> 列表设置表格数据
     pub fn set_data_from_items(&mut self, items: Vec<Box<dyn TableItemData>>) {
-        self.data = items;
-        self.reset_edit_state_on_rebind();
+        self.replace_data(items);
         if self.sort_column.is_some() {
             self.apply_sort();
         }
@@ -741,13 +765,10 @@ impl Table {
     /// 从 Box<dyn Any + Send + Sync> 列表设置表格数据
     /// 返回 true 表示设置成功
     pub fn set_data_any(&mut self, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
-        self.data = items.into_iter()
-            .map(|item| {
-                let any_table_item = AnyTableItemData::new(item);
-                Box::new(any_table_item) as Box<dyn TableItemData>
-            })
+        let items: Vec<Box<dyn TableItemData>> = items.into_iter()
+            .map(|item| Box::new(AnyTableItemData::new(item)) as Box<dyn TableItemData>)
             .collect();
-        self.reset_edit_state_on_rebind();
+        self.replace_data(items);
         if self.sort_column.is_some() {
             self.apply_sort();
         }
@@ -756,8 +777,7 @@ impl Table {
 
     /// 清空所有数据
     pub fn clear_data(&mut self) {
-        self.data.clear();
-        self.reset_edit_state_on_rebind();
+        self.replace_data(Vec::new());
         self.selected_row = None;
         self.selected_col = None;
     }
@@ -990,11 +1010,15 @@ impl Table {
     /// 设置行高度
     pub fn set_row_height(&mut self, height: f32) {
         self.row_height = height;
+        // 行高参与可滚范围：变高后旧偏移可能越过末行，立即钳制
+        self.clamp_scroll_offsets();
     }
 
     /// 设置表头高度
     pub fn set_header_height(&mut self, height: f32) {
         self.header_height = height;
+        // 表头高参与表体带高：变矮后可视区变大、可滚范围变小，立即钳制
+        self.clamp_scroll_offsets();
     }
 
     // ========== 选中查询 ==========
@@ -1150,6 +1174,36 @@ impl Table {
             return;
         }
         self.scroll_offset_x = offset.clamp(0.0, self.max_scroll_x());
+    }
+
+    /// 把双轴滚动偏移钳进当前数据/尺寸下的可滚范围，并复位两轴动画状态机。
+    ///
+    /// 可滚范围由「可见槽位高」与「可滚列总宽」决定，数据换绑、行高/表头高、表宽/表高
+    /// 任一项变化都会让它缩小（甚至缩成 0）。缩小时若不钳制：
+    /// - `start_row = scroll_offset_y / row_height` 越过末行 → 渲染一行都取不到，表体空白；
+    /// - `scrollbar_y_rect` 里 `offset / max` 比例 > 1 → 滑块被画到轨道之外（表现为“滑块
+    ///   已经在最大滚动位置，内容却是空的”）。
+    /// 同时复位动画状态机：旧 target 比新范围大时会被逐帧继续追及，越界反复再现。
+    fn clamp_scroll_offsets(&mut self) {
+        self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, self.get_max_scroll_offset_y());
+        self.scroll_offset_x = self.scroll_offset_x.clamp(0.0, self.max_scroll_x());
+        self.reset_scroll_anim_state();
+    }
+
+    /// 换了一批行（翻页/筛选/换数据源）后的滚动落位：纵向回到首行，横向按当前列宽钳制。
+    /// 纵向必须回顶而非“钳到新范围”：旧偏移落在新页中间同样让用户看不清新页从头开始的内容。
+    fn reset_scroll_position_on_data_swap(&mut self) {
+        self.scroll_offset_y = 0.0;
+        self.scroll_offset_x = self.scroll_offset_x.clamp(0.0, self.max_scroll_x());
+        self.reset_scroll_anim_state();
+    }
+
+    /// 清空双轴动画状态机（瞬时落位/换行/尺寸变化后调用）。
+    fn reset_scroll_anim_state(&mut self) {
+        if self.y_anim.get().is_active() || self.x_anim.get().is_active() {
+            self.y_anim.set(ScrollAnimator::new());
+            self.x_anim.set(ScrollAnimator::new());
+        }
     }
 
     // ========== 程序化滚动定位（scroll_to_* 系列，供 View 回调按 id 调用） ==========
@@ -1402,7 +1456,7 @@ impl Table {
         self.group_column = normalized;
         self.rebuild_row_slots();
         // 分组/解除后总行数变了（带行入槽、折叠减行），滚动位钳到新范围。
-        self.scroll_offset_y = self.scroll_offset_y.min(self.get_max_scroll_offset_y());
+        self.clamp_scroll_offsets();
         true
     }
 
@@ -1419,7 +1473,7 @@ impl Table {
             self.collapsed_groups.insert(key);
         }
         self.rebuild_row_slots();
-        self.scroll_offset_y = self.scroll_offset_y.min(self.get_max_scroll_offset_y());
+        self.clamp_scroll_offsets();
     }
 
     /// span-method 与分组互斥：分组激活时不合并单元格（合并锚点几何假定槽位=数据序，
@@ -3675,6 +3729,9 @@ impl Widget for Table {
     fn set_size(&mut self, width: f32, height: f32) {
         self.width = width;
         self.height = height;
+        // 尺寸变化同样改变可滚范围（拉高后内容不再溢出、拉窄后列宽溢出变小）：
+        // 不钳则拆分器拖大表高后表体下半屏永远拉不出内容
+        self.clamp_scroll_offsets();
     }
 
     fn get_position(&self) -> (f32, f32) {
@@ -4094,5 +4151,36 @@ mod tests {
         assert!(t.scroll_column_into_view(3));
         assert_eq!(t.scroll_offset_x, 200.0, "c2 左缘 200 与视口左缘对齐");
         assert!(!t.scroll_column_into_view(3), "对齐后 c2(200..300) 完整可见：不动");
+    }
+
+    #[test]
+    fn data_swap_resets_vertical_scroll_while_same_rows_keep_it() {
+        let mut t = v_overflow_fixture(); // 10 行 × 25，可视区 180 → 最大可滚 70
+        assert!(t.scroll_to_offset(70.0));
+        // 翻页到 9 行的新页（新页自身仍有 45px 可滚）→ 必须回首行，而不是钳到新末行
+        t.set_data((0..9).map(|i| format!("p2r{i}")).collect::<Vec<_>>());
+        assert_eq!(t.get_max_scroll_offset_y(), 45.0);
+        assert_eq!(t.scroll_offset_y, 0.0);
+        // 同一批行被点击/UpdateRegion 重推：原地保留，不打断阅读位置
+        assert!(t.scroll_to_offset(45.0));
+        t.set_data((0..9).map(|i| format!("p2r{i}")).collect::<Vec<_>>());
+        assert_eq!(t.scroll_offset_y, 45.0);
+        // 换到不再溢出的短页：偏移随可滚范围归零（表体不空白、滑块不出现）
+        t.set_data(vec!["only".to_string()]);
+        assert_eq!(t.scroll_offset_y, 0.0);
+        assert_eq!(t.get_max_scroll_offset_y(), 0.0);
+        // 换行后动画状态机被复位，不会逐帧把旧越界目标追回来
+        t.set_data((0..10).map(|i| format!("p3r{i}")).collect::<Vec<_>>());
+        assert!(!t.scroll_anim_active());
+    }
+
+    #[test]
+    fn shrink_height_clamps_vertical_scroll() {
+        let mut t = v_overflow_fixture();
+        assert!(t.scroll_to_offset(70.0));
+        // 拆分器/布局把表拉高到不再溢出：旧偏移钳成 0（否则渲染起点越过末行、表体整片空白）
+        t.set_size(400.0, 300.0);
+        assert_eq!(t.get_max_scroll_offset_y(), 0.0);
+        assert_eq!(t.scroll_offset_y, 0.0);
     }
 }

@@ -2223,6 +2223,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | release 编译档 | 工作区根已配好 `opt-level=3` + `lto="fat"` + `codegen-units=1` + `panic="unwind"` + `strip=false`（**速度优先、保留符号以便回溯/profiling**），无需额外配置；另有体积/编译速度权衡用的 `release-fast`（thin LTO + `codegen-units=16`，经 `--fast` 选用，见 §10.0.1） |
 | dev 性能档 | `[profile.dev]` 已开 `opt-level=2`，日常 `cargo run` 即可演示，无需 release 编译 |
 | UI 资源 | `#[view]` 宏在**编译期**把 `.ui`（含 `Include` 展开）烤入二进制；图片等小资源由 `build.rs` 扫**应用 crate 内 `assets/`**（资源随 crate 归档，如 `huiyu-gui-example/assets/{image,fonts,video}`；桌面运行期由 `FsAssetProvider` 回退到各成员 crate 的 `assets/` 解析，引用串仍写 `assets/...`）经 `include_bytes!` 内嵌（Android 连字体一起内嵌），**无文件系统也能跑**；**Web 的字体不内嵌**（近 19MB 会把 wasm 顶到 26.7MB），改由打包工具随产物分发 + 宿主页 `init()` 前预取（见 §10.2）；**iOS 两个分支都不命中**（`build.rs` 只认 wasm32/android），见图资源缺口 §10.4 |
+| 资源收录自检 | `build.rs` 生成 `hygui_assets.rs` 后以 `cargo::warning=` 打印：`[hygui] android: embedded 54 asset(s), 20.2 MB total (fonts included)` + 逐文件「内嵌键 + 体积」（超 40 个只列前 40，`cargo build -vv` 看全量，stdout 侧带绝对路径）+ 被跳过文件的**原因**（`.ui` 由 `#[view]` 烤入 / 白名单外如视频 / Web 字体走分发）；`assets/` 缺失或一个可内嵌文件都没有同样报警——资源漏收在构建期就能看见，不必等运行期 `asset not found` |
 | 发布前自检 | `cargo check --workspace`；web：`cargo check -p huiyu-gui-platform-web --target wasm32-unknown-unknown`；android：`cargo check -p huiyu-gui-platform-android --target aarch64-linux-android`；iOS：`cargo check -p huiyu-gui-platform-ios --target aarch64-apple-ios`（均需 EXIT=0） |
 
 #### 首次环境前置安装清单（按平台）
@@ -2244,7 +2245,8 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 
 `JAVA_HOME` 停在 Java 8 不用清空：脚本逐个候选探测主版本、取第一个 ≥17 覆盖（候选含 Android Studio /
 JetBrains 自带 JBR、厂商 JDK 目录等，见 §10.0.2），实测全局 `JAVA_HOME=D:\soft\java8` 也能自动改用发现的 JDK 17；
-本机一个 ≥17 都没有时再用 `HYGUI_JAVA_HOME=<JDK17 目录>` 显式指定。
+本机一个 ≥17 都没有时**环境预检直接报错退出**（不会拖到 gradle 里报“变体与 Java 8 不兼容”），此时用
+`HYGUI_JAVA_HOME=<JDK17 目录>` 显式指定。
 
 **出错自查三步**（均为实测踩坑）：
 
@@ -2324,9 +2326,16 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
   **JDK 是版本感知选取**——候选（`HYGUI_JAVA_HOME` 显式指定 → `JAVA_HOME` → `<sdk 同级>\jdk\*` → Android Studio /
   JetBrains 自带 JBR → `Program Files` 下厂商 JDK 目录 → PATH 上形如 `<JAVA_HOME>\bin` 的条目）逐个探测主版本，
   取第一个 ≥17 者写入 `JAVA_HOME`，故**全局 `JAVA_HOME` 停在 JDK 8 也会被自动改用发现的 JDK 17**（AGP 8.5.2 要
-  JDK 17+，老值会让 gradle 在依赖解析阶段报晦涩的“变体与 Java 8 不兼容”），一个 ≥17 都没有时保留原值并在告警里
-  列出探测结果；发现的 NDK 版本会以 `-PndkVersion=<ver>` 传给 gradle，脚手架模板据此设置 AGP `ndkVersion` 完成
+  JDK 17+，老值会让 gradle 在依赖解析阶段报晦涩的“变体与 Java 8 不兼容”），一个 ≥17 都没有时**环境预检直接
+  失败退出**并列出探测到的候选；发现的 NDK 版本会以 `-PndkVersion=<ver>` 传给 gradle，脚手架模板据此设置 AGP `ndkVersion` 完成
   `.so` strip（硬编码 `ndkVersion` 的定制壳如 example 会忽略该属性，行为不变）；
+- **环境预检**（android 档）：`build_android.ps1` 在拉起第一个 cargo/gradle 进程前，先打印一段
+  `--- environment preflight ---` 报告：`cargo --version`、rustup 为 `aarch64-linux-android` 预置的 std 目录、SDK 根、
+  NDK 路径 + `Pkg.Revision` + host tag、链接用的 stub API 级别与壳工程 `minSdk`（交叉核对）、cc-rs 用的 clang 包装器、
+  `JAVA_HOME` 路径 + 完整版本、gradle 启动器（wrapper 版本 + 发行包是否已缓存）。缺关键项时**直接退出码 1**并给出
+  `fix:` 行（cargo 不在 PATH、`rustup target add` 未装、找不到 ≥17 的 JDK、gradle 启动器或 NDK 的 clang / llvm-ar /
+  llvm-ranlib 缺失、NDK 半装），不再让这些缺口拖到 gradle 深处才炸成一段看不懂的日志；报告总在失败前打印，
+  便于对照“检测到了什么 / 缺了什么”；
 - **编译提速档 `--fast`**：release 默认档为速度优先（`opt-level=3` + fat LTO + `codegen-units=1`），日常联调/真机验证可用
   `--fast` 切到 `release-fast`（thin LTO + codegen-units=16），全量首编快约 40–60%，代价产物体积 +10–20%；
   对桌面与 android 生效（web 走 wasm-pack 自身档位、不传该 profile，故 web 始终吃满 release 档的 fat LTO），
@@ -2355,6 +2364,12 @@ cargo hygui all                    # 一次出本机三档，失败项末尾汇�
   不传 = 完全沿用 crate 的默认 feature（既有行为零变化）；`all` 时同一组 feature 同时作用于三端，
   feature 只对单端有效时需自行取舍；启动日志会回显一行 `编译特性: …` 便于核对是否真生效；
 - **产物清单**：每个平台成功后自动打印产物路径 + 体积 + 修改时间（相对仓根），便于快速定位 exe / pkg / APK；
+- **资源收录自检**（web/android）：被打包 crate 的 `build.rs` 在生成内嵌资源表后，用 `cargo::warning=` 打印
+  `[hygui] android: embedded 54 asset(s), 20.2 MB total (fonts included)` 与逐文件「键 + 体积」（超 40 个只列
+  前 40，`cargo build -vv` 看全量），被跳过的文件连原因一起列出（`.ui` 由 `#[view]` 宏烤入 / 白名单外如视频 /
+  Web 字体走分发）；`assets/` 缺失或一个可内嵌文件都没有时同样报警。故「图片/字体到底有没有被收录」在构建期
+  就能确认，不再拖到运行期报 `asset not found`；该自检只在**工具生成的那份 `build.rs`** 里（已定制的老副本
+  需自行同步模板，事实源 `huiyu-gui-build/assets/rust-template/build.rs`）；
 - **自带打包文件（工具托管生成物）**：编排脚本、Gradle 壳工程模板（含 SAF 回投 Activity）、编译期输入模板
   （`build.rs` + `app.manifest`，Windows 产物的 PerMonitorV2 DPI 声明）与 Gradle Wrapper 均内嵌于
   `huiyu-gui-build`（`assets/{build_android.ps1,android-template/,rust-template/,android-wrapper/,web-template/}`）。
@@ -2437,7 +2452,7 @@ cargo install --git https://gitee.com/nihility123/huiyu-gui.git huiyu-gui-build 
 - **Gradle 无需预装**：内嵌 Gradle Wrapper 已钉定 **8.7**，首次跑自动下载到 `~/.gradle/wrapper/dists`（`distributionUrl` 默认**国内腾讯镜像** `mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip`；海外可改回 `services.gradle.org`）。
 - **AGP 8.5.2 需 JDK 17+**（本仓按 17）：脚本会**逐个候选探测 Java 主版本**并取第一个 ≥17 覆盖 `JAVA_HOME`，因此
   全局 `JAVA_HOME` 停在 JDK 8 也不再报“变体与 Java 8 不兼容”（实测：导出 `ANDROID_NDK_HOME` + `JAVA_HOME=D:\soft\java8`
-  仍自动改用发现的 JDK 17 并 `BUILD SUCCESSFUL`）；本机一个 ≥17 的 JDK 都没有时才会保留原值并告警列出探测到的候选，
+  仍自动改用发现的 JDK 17 并 `BUILD SUCCESSFUL`）；本机一个 ≥17 的 JDK 都没有时，环境预检**直接失败退出**并列出探测到的候选，
   此时用 `HYGUI_JAVA_HOME=<JDK 17+ 目录>` 显式指定即可。
 
 **最小复用示例**（workspace 版：假设你的 workspace：`~/code/myws/` 含成员 `my_app`，目录名=crate 名）：
@@ -2673,7 +2688,9 @@ Activity 本身也不能从 `ndk-context` 取：android-activity 0.6 用 `activi
 要点：
 
 - 资源与桌面/Web 同理：`.ui` 编译期内嵌，字体/图片由 `build.rs` 扫 `assets/` 的 `include_bytes!` 注入，
-  APK 无需附带 `assets/` 目录（Android 无同源静态服务器，故字体仍内嵌，与 Web 相反）。
+  APK 无需附带 `assets/` 目录（Android 无同源静态服务器，故字体仍内嵌，与 Web 相反）。构建脚本跑完会打印
+  `[hygui] android: embedded N asset(s), X MB total` 与逐文件体积清单（超 40 个只列前 40，`cargo build -vv`
+  看全量），被跳过的文件连原因一起列出（`.ui` / 视频 / 白名单外），资源漏收在构建期即暴露。
 - 多 ABI：对每个目标（如 `armv7-linux-androideabi`、`x86_64-linux-android`）重复上述编译，
   把 `.so` 放到对应 `jniLibs/<abi>/` 子目录并在 `abiFilters` 中追加。
 - **含 C/汇编的依赖不用额外配置**：ring / openssl / zstd / libsqlite3-sys 这类 crate 由 cc-rs 编译，

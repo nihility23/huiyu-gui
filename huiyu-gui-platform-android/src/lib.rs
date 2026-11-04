@@ -46,7 +46,7 @@ mod surface;
 #[cfg(all(target_os = "android", feature = "sys-webview"))]
 mod webview;
 // Camera 组件的 NDK Camera2 采集后端（android_camera.rs）：由 android_platform::install 注入。
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "sys-camera"))]
 mod android_camera;
 // 运行期 hazardous 权限桥（JNI 查询 + 壳 Activity 弹框）：cameras/microphone 共用。
 #[cfg(target_os = "android")]

@@ -538,6 +538,7 @@ pub fn install() {
     huiyu_gui_core::platform::set_permission_ops(Arc::new(crate::permissions::AndroidPermissions));
     // Camera 组件：NDK Camera2 采集后端（纯 FFI，无 Java 桥类）；open 只受理请求并在采集
     // 线程里等权限/建会话，终态与帧回报走 Camera::report_opened / report_error / publish。
+    #[cfg(feature = "sys-camera")]
     huiyu_gui_core::platform::set_camera_ops(Arc::new(crate::android_camera::AndroidCamera));
     // Html 组件 WebView：feature `sys-webview` 开时注入 JNI 真嵌实现（见 [`crate::webview`]，
     // 把 android.webkit.WebView 叠加到 NativeActivity 窗口）；关时注入 no-op 桩——
