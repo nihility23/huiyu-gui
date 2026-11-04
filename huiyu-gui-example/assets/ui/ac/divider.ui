@@ -11,6 +11,10 @@ VLayout {
     Divider { width: match_parent height: 12px orientation: horizontal style: dashed color: #c0c4cc }
     Label { text: "点线：" font-size: 14px color: #909399 width: match_parent height: 24px }
     Divider { width: match_parent height: 12px orientation: horizontal style: dotted color: #c0c4cc }
+    Label { text: "带文字（居中 / 左 / 右，左·右可配距近端距离 text-offset）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Divider { width: match_parent height: 20px orientation: horizontal text: "Section Title" text-align: center color: #dcdfe6 }
+    Divider { width: match_parent height: 20px orientation: horizontal text: "左对齐" text-align: left text-offset: 24px color: #dcdfe6 }
+    Divider { width: match_parent height: 20px orientation: horizontal text: "右对齐" text-align: right text-offset: 24px color: #dcdfe6 }
     Label { text: "可拖拽双面板分栏（内嵌子件）：" font-size: 14px color: #909399 width: match_parent height: 24px }
     Splitter { width: match_parent height: 180px direction: horizontal ratio: 0.5 min-ratio: 0.2 max-ratio: 0.8
         SplitterPanel {

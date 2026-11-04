@@ -1182,8 +1182,15 @@ impl AllComponents {
 
     #[callback]
     async fn on_slider_input(&mut self, event: &Event) {
-        let v = event.value.as_ref().and_then(|x| x.as_f32()).unwrap_or(0.0);
-        debug!("[AllComponents] Slider input: {}", v);
+        // 区间模式载荷为 Array([下界, 上界])；单值模式为标量 F32
+        if let Some(arr) = event.value.as_ref().and_then(|x| x.as_array()) {
+            let lo = arr.first().and_then(|v| v.as_f32()).unwrap_or(0.0);
+            let hi = arr.get(1).and_then(|v| v.as_f32()).unwrap_or(0.0);
+            debug!("[AllComponents] Slider range input: [{}, {}]", lo, hi);
+        } else {
+            let v = event.value.as_ref().and_then(|x| x.as_f32()).unwrap_or(0.0);
+            debug!("[AllComponents] Slider input: {}", v);
+        }
     }
 
     #[callback]

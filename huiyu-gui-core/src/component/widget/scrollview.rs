@@ -1802,7 +1802,7 @@ impl ScrollView {
         let select_ptrs: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter()
-                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "ColorPicker" || c.tag == "Cascader" || c.tag == "TreeSelect" || c.tag == "Tooltip")
+                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "ColorPicker" || c.tag == "Cascader" || c.tag == "TreeSelect" || c.tag == "Tooltip" || c.tag == "Pagination")
                 .map(|c| c.widget.clone())
                 .collect()
         };
@@ -1859,6 +1859,13 @@ impl ScrollView {
                 if let Some(tip) = w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>() {
                     tip.hide();
                     should_unregister = true;
+                }
+                // 内部 Pagination：每页条数下拉 Overlay 定锚屏幕坐标、不随内容滚动，滚动即收起
+                if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                    if pg.collapse_size_dropdown() {
+                        should_unregister = true;
+                        visual_changed = true;
+                    }
                 }
             }
             if should_unregister {
@@ -2844,7 +2851,7 @@ impl ScrollView {
                         let tid = self.template_id_of(&widget_ptr);
                         self.pending_events.borrow_mut().push(
                             crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
-                                .with_value(slider.value),
+                                .with_value(slider.event_value()),
                         );
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
@@ -2854,9 +2861,20 @@ impl ScrollView {
                 // 跳转框占据 focused_child（字符/按键经 handle_char_input/key_event 转发）
                 if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
                     use crate::operation::clickable::Clickable;
+                    // 内部件每页条数下拉浮层按屏幕坐标定锚，需把当前滚动偏移告知组件
+                    pg.scroll_offset = self.scroll_offset;
                     let before = pg.snapshot();
+                    let was_expanded = pg.size_expanded;
                     if pg.handle_mouse_click(mx, adjusted_y) {
                         let tid = self.template_id_of(&widget_ptr);
+                        // 每页条数下拉展开/收起冒泡 Overlay 给 registry（与内部 Select 同路径）
+                        if pg.size_dropdown && tid != 0 {
+                            if pg.size_expanded && !was_expanded {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(pg.create_overlay_entry(tid)));
+                            } else if !pg.size_expanded && was_expanded {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                            }
+                        }
                         let after = pg.snapshot();
                         if after.page_size != before.page_size && tid != 0 {
                             self.pending_events.borrow_mut().push(
@@ -3839,13 +3857,13 @@ impl ScrollView {
     /// 实时更新值、登记局部重绘，并把值变化以 (id, value) 冒泡给 registry 用于派发
     /// `@input`（内部组件的 @event handler 以 component.id 注册，template_id 与之相等）。
     /// 与 `handle_content_mouse_move` 不同：拖拽时鼠标可能移出容器 bounds，故不做 is_inside 早退。
-    pub fn handle_content_drag(&mut self, mx: f32, my: f32, render: &dyn Render) -> (bool, Vec<(u64, f32)>) {
+    pub fn handle_content_drag(&mut self, mx: f32, my: f32, render: &dyn Render) -> (bool, Vec<(u64, huiyu_gui_common::Value)>) {
         // 内容空间坐标：y 需加回滚动偏移；拖拽中不做 bounds 早退
         let adjusted_y = my + self.scroll_offset;
         // 横向滚动：拖拽路径同样把屏幕 x 折算为内容空间 x（Splitter/Slider/Input/TextArea/RichEditor 均以其内容位置为基准）。
         let mx = mx + self.scroll_offset_x;
         let mut any_dragging = false;
-        let mut inputs: Vec<(u64, f32)> = Vec::new();
+        let mut inputs: Vec<(u64, huiyu_gui_common::Value)> = Vec::new();
         // 内部 Canvas 拖拽：目标已登记 → 派发 @mousedrag（画布局部坐标），按 event_throttle_ms 前缘节流。
         // 拖拽态必须保持（即使本采样点被节流丢弃），直到抬起清除目标。
         let dragging_canvas = self.dragging_canvas.borrow().clone();
@@ -3895,7 +3913,7 @@ impl ScrollView {
                         // 比例、无需 Render）。比例变化以**子件 id** 冒泡 @input，与顶层同口径。
                         any_dragging = true;
                         if changed {
-                            inputs.push((cid, ratio));
+                            inputs.push((cid, ratio.into()));
                         }
                         // 面板几何已变：仅标脏子件清不掉旧条轨迹，整块重绘
                         self.mark_child_dirty(widget_ptr);
@@ -3920,12 +3938,12 @@ impl ScrollView {
                     if slider.is_dragging {
                         any_dragging = true;
                         use crate::operation::hoverable::Hoverable;
-                        let old_value = slider.value;
+                        let old_key = slider.drag_key();
                         slider.handle_mouse_move(mx, adjusted_y);
-                        // 值变化才登记重绘并冒泡 @input（避免无变化时空转重绘）
-                        if slider.value != old_value {
+                        // 值变化才登记重绘并冒泡 @input（区间模式任一柄变化即派发并携带双值）
+                        if slider.drag_key() != old_key {
                             let tid = self.template_id_of(widget_ptr);
-                            inputs.push((tid, slider.value));
+                            inputs.push((tid, slider.event_value()));
                             self.mark_child_dirty(widget_ptr);
                         }
                     }

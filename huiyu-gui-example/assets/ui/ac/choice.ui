@@ -14,6 +14,16 @@ VLayout {
         Switch { checked: true width: 60px height: 32px @change: "on_switch_change" }
         Switch { width: 60px height: 32px @change: "on_switch_change" }
     }
+    Label { text: "两侧外部标签：开态显示 active-* 于右侧、关态显示 inactive-* 于左侧（随状态只显示一侧）" font-size: 14px color: #909399 width: match_parent height: 24px }
+    HLayout { width: match_parent height: wrap_content space: 40px v-align: center
+        Switch { width: 96px height: 32px active-text: "启用" inactive-text: "停用" @change: "on_switch_change" }
+        Switch { checked: true width: 96px height: 32px active-text: "开" inactive-text: "关" text-color: #409eff inactive-color: #f56c6c @change: "on_switch_change" }
+    }
+    Label { text: "标签带图片（active-image / inactive-image，可叠加文字，图片按轨道高度等比缩放）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    HLayout { width: match_parent height: wrap_content space: 40px v-align: center
+        Switch { checked: true width: 120px height: 32px active-image: "assets/image/tool-fill.png" active-text: "已就绪" inactive-image: "assets/image/folder-fill.png" inactive-text: "未就绪" @change: "on_switch_change" }
+        Switch { width: 120px height: 32px active-image: "assets/image/edit-bold2-fill.png" inactive-image: "assets/image/edit-bold2-fill.png" @change: "on_switch_change" }
+    }
     RadioGroup { width: 320px height: 40px spacing: 24px
         Radio { label: "男" value: 1 }
         Radio { label: "女" value: 2 }

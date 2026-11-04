@@ -7,4 +7,23 @@ VLayout {
     Label { text: "Slider 滑块" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     Slider { width: 360px height: 40px min: 0 max: 100 value: 50 show-value: true @input: "on_slider_input" @change: "on_slider_change" }
     Slider { width: 360px height: 40px min: 0 max: 200 value: 120 show-value: true fill-color: #67c23a @change: "on_slider_change" }
+
+    # 区间（双柄）模式：range: true，value 为下界、end-value 为上界；拖动任一柄选择一段区间
+    Label { text: "【区间 range】双柄选择一段区间，事件 @change/@input 载荷为 [下界, 上界]" font-size: 14px color: #606266 width: match_parent height: 22px }
+    Slider { width: 360px height: 40px min: 0 max: 100 value: 30 end-value: 70 range: true show-value: true range-color: #409eff @input: "on_slider_input" @change: "on_slider_change" }
+
+    # 样式设置：圆形手柄 + 分段刻度
+    Label { text: "【样式】圆形手柄 handle-shape: circle + 分段刻度 show-marks" font-size: 14px color: #606266 width: match_parent height: 22px }
+    Slider { width: 360px height: 40px min: 0 max: 100 step: 10 value: 40 handle-shape: circle show-marks: true track-thickness: 6 fill-color: #e6a23c @change: "on_slider_change" }
+
+    # 区间 + 圆柄 + 刻度组合
+    Slider { width: 360px height: 40px min: 0 max: 100 step: 20 value: 20 end-value: 80 range: true handle-shape: circle show-marks: true range-color: #67c23a @change: "on_slider_change" }
+
+    # 竖直方向：orientation: vertical（值自底向上递增），需给控件足够高度、较窄宽度
+    Label { text: "【垂直 / 垂直区间】orientation: vertical" font-size: 14px color: #606266 width: match_parent height: 22px }
+    HLayout { width: match_parent height: wrap_content space: 24px
+        Slider { width: 40px height: 160px min: 0 max: 100 value: 30 orientation: vertical show-value: true handle-shape: circle @change: "on_slider_change" }
+        Slider { width: 40px height: 160px min: 0 max: 100 value: 70 orientation: vertical fill-color: #e6a23c show-value: true @change: "on_slider_change" }
+        Slider { width: 40px height: 160px min: 0 max: 100 value: 20 end-value: 60 range: true orientation: vertical range-color: #409eff show-value: true @change: "on_slider_change" }
+    }
 }

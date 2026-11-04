@@ -8,7 +8,10 @@ use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
+use huiyu_gui_common::Value;
 use huiyu_gui_ui::style::color::Color;
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
 use std::sync::Arc;
 
 /// 解码后的图标数据（设置属性时解码缓存，渲染时直接使用）
@@ -85,6 +88,20 @@ pub struct Slider {
     pub handle_height: f32,
     /// 滑轨厚度（0 表示默认 3px）
     pub track_thickness: f32,
+    /// 是否为区间（双柄）模式：true 时同时拖拽 value（下界柄）与 end_value（上界柄）
+    pub range: bool,
+    /// 区间模式的上界值（需按 min/max 且不小于 value 夹取，不参与字段宏，由 set_attr 手动处理）
+    #[bind(skip)]
+    pub end_value: f32,
+    /// 区间模式下当前拖拽的手柄：0=下界(value)，1=上界(end_value)
+    #[bind(skip)]
+    dragging_handle: usize,
+    /// 手柄形状："rect"/"square"（矩形，默认）或 "circle"/"round"（圆形）
+    pub handle_shape: String,
+    /// 是否在轨道上按 step 绘制分段刻度
+    pub show_marks: bool,
+    /// 区间选中段（两柄之间）的独立颜色（未设置则回退 fill_color/color/默认蓝）
+    pub range_color: Option<Color>,
     /// 默认图标路径（绘制在手柄上）
     #[bind(skip)]
     pub icon: Option<String>,
@@ -119,6 +136,12 @@ impl Slider {
             handle_width: 0.0,
             handle_height: 0.0,
             track_thickness: 0.0,
+            range: false,
+            end_value: 100.0,
+            dragging_handle: 0,
+            handle_shape: "rect".to_string(),
+            show_marks: false,
+            range_color: None,
             icon: None,
             hover_icon: None,
             active_icon: None,
@@ -130,10 +153,31 @@ impl Slider {
         self.min_value = min;
         self.max_value = max;
         self.value = self.value.clamp(min, max);
+        self.end_value = self.end_value.clamp(min, max);
+        if self.end_value < self.value {
+            self.end_value = self.value;
+        }
     }
 
     pub fn set_value(&mut self, value: f32) {
         self.value = value.clamp(self.min_value, self.max_value);
+        // 区间模式：下界不得越过上界
+        if self.range && self.value > self.end_value {
+            self.value = self.end_value;
+        }
+    }
+
+    /// 设置区间上界值（夹取到 [value, max]）
+    pub fn set_end_value(&mut self, value: f32) {
+        self.end_value = value.clamp(self.min_value, self.max_value).max(self.value);
+    }
+
+    /// 开启/关闭区间（双柄）模式；开启时若上界尚未有效设定，默认拉到 max
+    pub fn set_range_mode(&mut self, on: bool) {
+        self.range = on;
+        if on && self.end_value < self.value {
+            self.end_value = self.max_value;
+        }
     }
 
     pub fn set_step(&mut self, step: f32) {
@@ -189,24 +233,32 @@ impl Slider {
         }
     }
 
-    /// 计算手柄矩形（手柄中心对齐轨道上的当前位置）
+    /// 计算手柄矩形（手柄中心对齐轨道上的当前位置；圆形手柄附加圆角半径）
     fn calc_handle_rect(&self, handle_pos: f32) -> huiyu_gui_graphics::basic_shape::rectangle::Rectangle {
         let (handle_w, handle_h) = self.calc_handle_size();
-        match self.orientation {
+        let circle = self.handle_is_circle();
+        let radius = handle_w.min(handle_h) as i32 / 2;
+        let (x, y) = match self.orientation {
             LayoutDirection::Horizontal => {
                 let handle_y = self.y + (self.height - handle_h) / 2.0;
-                huiyu_gui_graphics::basic_shape::rectangle::Rectangle::new(
-                    (handle_pos - handle_w / 2.0) as i32, handle_y as i32, handle_w as i32, handle_h as i32)
+                ((handle_pos - handle_w / 2.0) as i32, handle_y as i32)
             }
             LayoutDirection::Vertical => {
                 let handle_x = self.x + (self.width - handle_w) / 2.0;
-                huiyu_gui_graphics::basic_shape::rectangle::Rectangle::new(
-                    handle_x as i32, (handle_pos - handle_h / 2.0) as i32, handle_w as i32, handle_h as i32)
+                (handle_x as i32, (handle_pos - handle_h / 2.0) as i32)
             }
+        };
+        let (w, h) = (handle_w as i32, handle_h as i32);
+        if circle {
+            huiyu_gui_graphics::basic_shape::rectangle::Rectangle::new_with_radius(
+                x, y, w, h, Radius::new_with_same(Unit::Px(radius)))
+        } else {
+            huiyu_gui_graphics::basic_shape::rectangle::Rectangle::new(x, y, w, h)
         }
     }
 
-    fn update_value_from_position(&mut self, mx: f32, my: f32) {
+    /// 位置 (mx,my) 折算为目标值（按 step 对齐；不处理区间上下界关系）
+    fn target_value_from_position(&self, mx: f32, my: f32) -> f32 {
         let percent = match self.orientation {
             LayoutDirection::Horizontal => {
                 ((mx - self.x) / self.width).clamp(0.0, 1.0)
@@ -217,8 +269,57 @@ impl Slider {
         };
 
         let raw_value = self.min_value + percent * (self.max_value - self.min_value);
-        let stepped_value = (raw_value / self.step).round() * self.step;
-        self.set_value(stepped_value);
+        if self.step > 0.0 {
+            (raw_value / self.step).round() * self.step
+        } else {
+            raw_value
+        }
+    }
+
+    fn update_value_from_position(&mut self, mx: f32, my: f32) {
+        let target = self.target_value_from_position(mx, my);
+        if self.range && self.dragging_handle == 1 {
+            self.set_end_value(target);
+        } else {
+            self.set_value(target);
+        }
+    }
+
+    /// 区间模式下按下时选择距离更近的手柄作为拖拽目标（0=下界，1=上界）
+    fn pick_nearest_handle(&mut self, mx: f32, my: f32) {
+        let target = self.target_value_from_position(mx, my);
+        let d_value = (target - self.value).abs();
+        let d_end = (target - self.end_value).abs();
+        self.dragging_handle = if d_end < d_value { 1 } else { 0 };
+    }
+
+    /// 值 → 手柄中心在主轴上的像素坐标
+    fn value_to_pos(&self, v: f32) -> f32 {
+        let percent = ((v - self.min_value) / (self.max_value - self.min_value)).clamp(0.0, 1.0);
+        match self.orientation {
+            LayoutDirection::Horizontal => self.x + self.width * percent,
+            LayoutDirection::Vertical => self.y + self.height * (1.0 - percent),
+        }
+    }
+
+    /// 事件载荷：单值模式为 `F32(value)`；区间模式为 `Array([value, end_value])`
+    pub fn event_value(&self) -> Value {
+        if self.range {
+            Value::Array(vec![Value::F32(self.value), Value::F32(self.end_value)])
+        } else {
+            Value::F32(self.value)
+        }
+    }
+
+    /// 拖拽前后变化比较键：单值比较 value；区间比较 (value, end_value)。
+    /// 单值模式第二元素取固定哨兵（NEG_INFINITY 自等，避免 NAN != NAN 恒真导致空转动）
+    pub fn drag_key(&self) -> (f32, f32) {
+        if self.range { (self.value, self.end_value) } else { (self.value, f32::NEG_INFINITY) }
+    }
+
+    /// 手柄是否为圆形（circle/round 视为圆形，其余为矩形）
+    fn handle_is_circle(&self) -> bool {
+        matches!(self.handle_shape.trim().to_lowercase().as_str(), "circle" | "round")
     }
 
     fn is_point_inside(&self, mx: f32, my: f32) -> bool {
@@ -233,6 +334,9 @@ impl Clickable for Slider {
             self.is_focused = true;
             self.is_dragging = true;
             self.is_pressed = true;
+            if self.range {
+                self.pick_nearest_handle(mx, my);
+            }
             self.update_value_from_position(mx, my);
             return true;
         }
@@ -304,33 +408,65 @@ impl Slider {
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(track_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(track_rect, draw_attr)));
 
-        // 已填充部分（fill-color 优先，其次解析 color 属性，最后默认蓝色）
-        let percent = (self.value - self.min_value) / (self.max_value - self.min_value);
-        let filled_rect = match self.orientation {
-            LayoutDirection::Horizontal => {
-                Rectangle::new(self.x as i32, (self.y + self.height/2.0 - thickness/2.0) as i32, (self.width * percent) as i32, thickness as i32)
+        // 分段刻度（show-marks）：按 step 在轨道上绘制刻度线，绘于填充与手柄之下作为背景
+        if self.show_marks && self.step > 0.0 && (self.max_value - self.min_value) / self.step <= 40.0 {
+            let tick_color = Color::rgb(120, 120, 130);
+            let tick_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tick_color)));
+            let mut v = self.min_value;
+            while v <= self.max_value + 1e-6 {
+                let p = self.value_to_pos(v);
+                let tick = match self.orientation {
+                    LayoutDirection::Horizontal => Rectangle::new(
+                        (p - 1.0) as i32,
+                        (self.y + self.height / 2.0 - (thickness / 2.0 + 3.0)) as i32,
+                        2, (thickness + 6.0) as i32),
+                    LayoutDirection::Vertical => Rectangle::new(
+                        (self.x + self.width / 2.0 - (thickness / 2.0 + 3.0)) as i32,
+                        (p - 1.0) as i32,
+                        (thickness + 6.0) as i32, 2),
+                };
+                render.draw_shape(Shape::Rectangle(ShapeAttr(tick, tick_attr.clone())));
+                v += self.step;
             }
-            LayoutDirection::Vertical => {
-                let filled_height = self.height * percent;
-                Rectangle::new((self.x + self.width/2.0 - thickness/2.0) as i32, (self.y + self.height - filled_height) as i32, thickness as i32, filled_height as i32)
+        }
+
+        // 已填充段：
+        //  - 单值：轨道起点到 value 手柄之间
+        //  - 区间：两手柄之间（range-color 优先，其次 fill-color/color，最后默认蓝）
+        let start_pos = if self.range {
+            self.value_to_pos(self.value)
+        } else {
+            match self.orientation {
+                LayoutDirection::Horizontal => self.x,
+                LayoutDirection::Vertical => self.y + self.height,
             }
         };
+        let end_pos = self.value_to_pos(if self.range { self.end_value } else { self.value });
+        let (f_lo, f_hi) = if start_pos <= end_pos { (start_pos, end_pos) } else { (end_pos, start_pos) };
 
-        let filled_color = self.fill_color
-            .or_else(|| self.color.as_ref().and_then(|c| Color::parse(c).ok()))
-            .unwrap_or(Color::rgb(100, 150, 250));
+        let filled_color = if self.range {
+            self.range_color.or(self.fill_color)
+                .or_else(|| self.color.as_ref().and_then(|c| Color::parse(c).ok()))
+                .unwrap_or(Color::rgb(100, 150, 250))
+        } else {
+            self.fill_color
+                .or_else(|| self.color.as_ref().and_then(|c| Color::parse(c).ok()))
+                .unwrap_or(Color::rgb(100, 150, 250))
+        };
         let filled_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(filled_color)));
+        let filled_len = (f_hi - f_lo).max(0.0) as i32;
+        let filled_rect = match self.orientation {
+            LayoutDirection::Horizontal => {
+                Rectangle::new(f_lo as i32, (self.y + self.height / 2.0 - thickness / 2.0) as i32, filled_len, thickness as i32)
+            }
+            LayoutDirection::Vertical => {
+                Rectangle::new((self.x + self.width / 2.0 - thickness / 2.0) as i32, f_lo as i32, thickness as i32, filled_len)
+            }
+        };
         render.draw_shape(Shape::Rectangle(ShapeAttr(filled_rect, filled_draw_attr)));
 
-        // 手柄（自定义颜色优先，否则按交互状态取默认色）
-        let handle_pos = match self.orientation {
-            LayoutDirection::Horizontal => self.x + self.width * percent,
-            LayoutDirection::Vertical => self.y + self.height * (1.0 - percent),
-        };
-
-        let handle_rect = self.calc_handle_rect(handle_pos);
-
+        // 手柄（自定义颜色优先，否则按交互状态取默认色）；区间模式绘制两个手柄
         let handle_color = self.handle_color.unwrap_or_else(|| {
             if self.is_focused || self.is_dragging {
                 Color::rgb(150, 200, 255)
@@ -340,52 +476,59 @@ impl Slider {
                 Color::rgb(100, 100, 110)
             }
         });
-
         let handle_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(handle_color)));
-
-        let (hx, hy, hw, hh) = (handle_rect.x, handle_rect.y, handle_rect.width, handle_rect.height);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(handle_rect, handle_draw_attr)));
-
-        let border_width = 1;
         let border_color = Color::rgb(120, 120, 130);
         let border_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
 
-        let h_top = Rectangle::new(hx, hy, hw, border_width);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(h_top, border_draw_attr.clone())));
-        let h_bottom = Rectangle::new(hx, hy + hh - border_width, hw, border_width);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(h_bottom, border_draw_attr.clone())));
-        let h_left = Rectangle::new(hx, hy, border_width, hh);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(h_left, border_draw_attr.clone())));
-        let h_right = Rectangle::new(hx + hw - border_width, hy, border_width, hh);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(h_right, border_draw_attr)));
+        let is_circle = self.handle_is_circle();
+        let mut handle_positions = vec![self.value_to_pos(self.value)];
+        if self.range {
+            handle_positions.push(self.value_to_pos(self.end_value));
+        }
 
-        // 手柄图标（等比缩放居中绘制在手柄内，按状态切换：拖拽 > 悬停 > 默认）
-        if let Some(icon) = self.current_icon() {
-            let scale = (hw as f32 / icon.width as f32).min(hh as f32 / icon.height as f32);
-            let dw = icon.width as f32 * scale;
-            let dh = icon.height as f32 * scale;
-            let dx = hx as f32 + (hw as f32 - dw) / 2.0;
-            let dy = hy as f32 + (hh as f32 - dh) / 2.0;
-            let img_data = ImageData::new(icon.data.clone(), icon.width, icon.height, dx, dy, dw, dh);
-            render.draw_shape(Shape::Image(img_data));
+        for pos in handle_positions {
+            let handle_rect = self.calc_handle_rect(pos);
+            let (hx, hy, hw, hh) = (handle_rect.x, handle_rect.y, handle_rect.width, handle_rect.height);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(handle_rect, handle_draw_attr.clone())));
+
+            // 矩形手柄四边描边；圆形手柄跳过描边（外观更干净）
+            if !is_circle {
+                let bw = 1;
+                render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(hx, hy, hw, bw), border_draw_attr.clone())));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(hx, hy + hh - bw, hw, bw), border_draw_attr.clone())));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(hx, hy, bw, hh), border_draw_attr.clone())));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(hx + hw - bw, hy, bw, hh), border_draw_attr.clone())));
+            }
+
+            // 手柄图标（等比缩放居中绘制在手柄内，按状态切换：拖拽 > 悬停 > 默认）
+            if let Some(icon) = self.current_icon() {
+                let scale = (hw as f32 / icon.width as f32).min(hh as f32 / icon.height as f32);
+                let dw = icon.width as f32 * scale;
+                let dh = icon.height as f32 * scale;
+                let dx = hx as f32 + (hw as f32 - dw) / 2.0;
+                let dy = hy as f32 + (hh as f32 - dh) / 2.0;
+                let img_data = ImageData::new(icon.data.clone(), icon.width, icon.height, dx, dy, dw, dh);
+                render.draw_shape(Shape::Image(img_data));
+            }
         }
 
         if self.show_value {
-            let value_text = format!("{:.0}", self.value);
-            let text_x = match self.orientation {
-                LayoutDirection::Horizontal => self.x + self.width + 6.0,
-                LayoutDirection::Vertical => self.x + self.width + 6.0,
+            let value_text = if self.range {
+                format!("{:.0},{:.0}", self.value, self.end_value)
+            } else {
+                format!("{:.0}", self.value)
             };
+            let text_x = self.x + self.width + 6.0;
             // 数值文本垂直居中：Text y 为顶边，按 (h - font_size)/2 计算
-            //（原实现 y + height/2 + 4 把文本顶到滑轨下方，视觉上贴底不居中）
             let font_size = 14.0; // 与 Text::new 默认字体 (Font::default size=14) 一致
             let text_y = self.y + (self.height - font_size) / 2.0;
 
-            // 清除文本区域旧内容（文本在控件区域之外，需要单独清除）
-            // 背景盒与左侧主背景矩形取相同的纵向范围（含手柄溢出），避免两框上下错位
-            let text_bg = Rectangle::new(text_x as i32, bg_y, 30, bg_h);
+            // 清除文本区域旧内容（文本在控件区域之外，需要单独清除）；
+            // 宽度按字符数自适应（区间两数更宽），背景盒纵向范围与主背景盒一致避免错位
+            let text_w = (value_text.chars().count() as f32 * font_size * 0.65 + 8.0).max(30.0) as i32;
+            let text_bg = Rectangle::new(text_x as i32, bg_y, text_w, bg_h);
             let text_bg_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(30, 30, 35, 255))));
             render.draw_shape(Shape::Rectangle(ShapeAttr(text_bg, text_bg_draw_attr)));
@@ -443,6 +586,19 @@ impl Widget for Slider {
                 }
                 return;
             }
+            // end-value 为区间上界，需夹取到 [value, max]，同 value 走手动处理。
+            "end-value" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.set_end_value(v);
+                }
+                return;
+            }
+            // range 开启/关闭区间模式：走 setter，保证上界初值联动（与静态路径同口径）。
+            "range" => {
+                let on = matches!(value.trim().to_lowercase().as_str(), "true" | "1" | "yes" | "on");
+                self.set_range_mode(on);
+                return;
+            }
             // color 作为填充色的低优先级后备（fill-color 优先），需附带副作用。
             "color" => {
                 self.color = Some(value.to_string());
@@ -457,6 +613,17 @@ impl Widget for Slider {
             "icon" => { self.set_icon(value); return; }
             "hover-icon" => { self.set_hover_icon(value); return; }
             "active-icon" => { self.set_active_icon(value); return; }
+            // orientation 是 LayoutDirection 枚举，派生宏不支持枚举类型（会跳过），
+            // 故在动态绑定/数据驱动路径（set_attr）手动解析，与 create_widget 静态字面量
+            // 路径保持同一口径，满足「双路径铁律」——否则 `orientation: vertical` 仅静态生效、
+            // 无法 `orientation: {{var}}` 绑定或运行时切换，滑块恒为水平。
+            "orientation" | "direction" => {
+                match value.trim().to_lowercase().as_str() {
+                    "vertical" | "v" => self.set_orientation(LayoutDirection::Vertical),
+                    _ => self.set_orientation(LayoutDirection::Horizontal),
+                }
+                return;
+            }
             _ => {}
         }
         // 其余可解析字段（min/max/track-color/fill-color/handle-color/handle-* 等）交由派生宏。
@@ -472,4 +639,108 @@ impl crate::component::widget::widget_trait::Clickable for Slider {
     fn on_click(&mut self) {}
 
     fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::component::widget::widget_trait::Widget;
+
+    /// orientation 经派生宏被跳过（枚举类型不解析），须由 set_attr 动态绑定路径手动解析；
+    /// 本测试锁定「双路径铁律」：`set_attr("orientation", ...)` 能真的切换方向，
+    /// 而非恒为水平（仅 create_widget 静态字面量路径生效）。
+    #[test]
+    fn set_attr_orientation_binds_vertical_and_horizontal() {
+        let mut s = Slider::new(0.0, 0.0, 40.0, 160.0);
+        assert_eq!(s.orientation, LayoutDirection::Horizontal, "默认应为水平");
+
+        s.set_attr("orientation", "vertical");
+        assert_eq!(s.orientation, LayoutDirection::Vertical, "vertical 应切到竖直");
+
+        s.set_attr("orientation", "V");
+        assert_eq!(s.orientation, LayoutDirection::Vertical, "大写 V 别名亦应识别为竖直");
+
+        s.set_attr("orientation", "horizontal");
+        assert_eq!(s.orientation, LayoutDirection::Horizontal, "horizontal 应切回水平");
+
+        // direction 作为别名同样走同一分支；非法值兜底为水平。
+        s.set_attr("direction", "vertical");
+        assert_eq!(s.orientation, LayoutDirection::Vertical, "direction 别名应生效");
+        s.set_attr("orientation", "diagonal");
+        assert_eq!(s.orientation, LayoutDirection::Horizontal, "未知值应兜底为水平");
+    }
+
+    /// 区间模式：开启后事件载荷为 Array([下界, 上界])，且上界初值拉到 max
+    #[test]
+    fn range_mode_event_value_is_array_of_bounds() {
+        let mut s = Slider::new(0.0, 0.0, 200.0, 20.0);
+        s.set_attr("range", "true");
+        assert!(s.range, "range=true 应进入区间模式");
+        assert_eq!(s.end_value, s.max_value, "开启区间时上界应默认拉到 max");
+
+        match s.event_value() {
+            Value::Array(v) => {
+                assert_eq!(v.len(), 2, "区间事件载荷应含两个值");
+                assert_eq!(v[0].as_f32(), Some(s.value));
+                assert_eq!(v[1].as_f32(), Some(s.end_value));
+            }
+            _ => panic!("区间模式事件载荷应为 Array"),
+        }
+    }
+
+    /// 单值模式事件载荷仍是标量 F32（不回归）
+    #[test]
+    fn single_mode_event_value_is_scalar() {
+        let s = Slider::new(0.0, 0.0, 200.0, 20.0);
+        assert!(!s.range);
+        match s.event_value() {
+            Value::F32(v) => assert_eq!(v, s.value),
+            _ => panic!("单值模式事件载荷应为 F32"),
+        }
+    }
+
+    /// end-value 需夹取到 [value, max]，且不得越过下界
+    #[test]
+    fn set_attr_end_value_clamps_between_value_and_max() {
+        let mut s = Slider::new(0.0, 0.0, 200.0, 20.0);
+        s.set_attr("min", "0");
+        s.set_attr("max", "100");
+        s.set_attr("value", "40");
+        s.set_attr("range", "true");
+        s.set_attr("end-value", "999");
+        assert_eq!(s.end_value, 100.0, "上界超过 max 应夹到 max");
+        s.set_attr("end-value", "10");
+        assert_eq!(s.end_value, 40.0, "上界低于下界应回夹到 value");
+    }
+
+    /// handle-shape / show-marks / range-color 走派生宏绑定（kebab-case）
+    #[test]
+    fn style_attrs_are_bindable() {
+        let mut s = Slider::new(0.0, 0.0, 200.0, 20.0);
+        s.set_attr("handle-shape", "circle");
+        assert!(s.handle_is_circle(), "circle 应识别为圆形手柄");
+        s.set_attr("handle-shape", "rect");
+        assert!(!s.handle_is_circle(), "rect 应为矩形手柄");
+
+        s.set_attr("show-marks", "true");
+        assert!(s.show_marks, "show-marks 布尔应绑定生效");
+
+        s.set_attr("range-color", "#ff0000");
+        assert_eq!(s.range_color, Some(Color::rgb(255, 0, 0)), "range-color 应解析为红色");
+    }
+
+    /// 区间模式拖拽比较键：仅下界或上界变化都应视为改变，且单值模式不因子哨兵恒变
+    #[test]
+    fn drag_key_detects_bound_change_only() {
+        let mut s = Slider::new(0.0, 0.0, 200.0, 20.0);
+        let before = s.drag_key();
+        s.set_value(s.value);
+        assert_eq!(s.drag_key(), before, "单值模式重复设同值不应判定为变化");
+
+        s.set_attr("range", "true");
+        s.set_end_value(70.0);
+        let before_r = s.drag_key();
+        s.set_end_value(80.0);
+        assert_ne!(s.drag_key(), before_r, "区间上界变化应判定为变化");
+    }
 }
