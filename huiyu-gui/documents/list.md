@@ -76,6 +76,21 @@ List {
 |------|
 | 列表条目模板容器。其第一个子节点作为条目布局模板，按 `data` 逐条实例化；模板内用 `$字段名` 取当前项字段、`$index` 取序号。 |
 
+::: tip 条目内垂直对齐（v-align）
+模板内 `HLayout` 上的 `v-align` 会作用于整行子件：高度小于行高的子件（如 40px 行内的 28px `Button`）在行内居中，
+命中区与绘制同步（按钮下沿可点、行顶留白不再可点）。子件自身写 `v-align` 可覆盖模板声明；两者都不写时保持
+「叶子贴顶、嵌套布局行内居中」的旧行为。
+
+```qml
+ListItemLayout {
+    HLayout { height: 40px width: match_parent padding-left: 8px v-align: center
+        Label { text: $name weight: 1 height: match_parent v-align: center }
+        Button { text: "查看" width: 60px height: 28px @click: "click_list_item" }
+    }
+}
+```
+:::
+
 ## List Events
 
 | 事件名 | 触发时机 | 回调参数 |

@@ -5696,18 +5696,37 @@ impl ScrollView {
                 body + pt + pb
             }
             "Collapse" => {
+                // 必须与 Collapse 组件自身的绘制几何同源：面板头固定 `header-height`（默认 40），
+                // 展开内容 = 内容行数 × `content-line-height`（默认 22）+ 上下 `content-padding`（默认 16）。
+                // 旧实现按 36/64 估算，比组件真实几何小（3 项全收起：108 < 120），本容器就把更矮的
+                // 高度写回组件——外边框落在最后一个面板头内部、末条分割线越过框外，视觉上表现为
+                // 「全部收起后最后一格比其它格窄」。两侧口径统一后，边框正好压在最末一条分割线上。
+                let header_h = self.get_attr_px(c, "header-height").unwrap_or(40.0).max(1.0);
+                let line_h = self.get_attr_px(c, "content-line-height").unwrap_or(22.0).max(1.0);
+                let padding = self.get_attr_px(c, "content-padding").unwrap_or(16.0).max(0.0);
                 let mut total = 0.0f32;
                 for item in &c.children {
-                    total += self.get_attr_px(item, "height").unwrap_or(36.0);
+                    // 单项可用 `height` 覆盖面板头高度（历史用法，保留兼容）
+                    total += self.get_attr_px(item, "height").unwrap_or(header_h);
                     let open = match item.attributes.get("expanded") {
                         Some(AttrValue::Bool(b)) => *b,
+                        Some(AttrValue::String(s)) => s.eq_ignore_ascii_case("true"),
                         _ => false,
                     };
                     if open {
-                        total += self.get_attr_px(item, "content-height").unwrap_or(64.0);
+                        // 行数与 Collapse::content_line_count 一致：只按显式换行计，空串按 1 行。
+                        let lines = item.attributes.get("content")
+                            .or_else(|| item.attributes.get("text"))
+                            .and_then(|v| match v {
+                                AttrValue::String(s) => Some(s.lines().count().max(1)),
+                                _ => None,
+                            })
+                            .unwrap_or(1) as f32;
+                        total += self.get_attr_px(item, "content-height")
+                            .unwrap_or(lines * line_h + padding * 2.0);
                     }
                 }
-                total.max(36.0)
+                total.max(header_h)
             }
             "TextArea" => {
                 // 多行文本：未显式指定高度时按 rows 计算，避免被默认 40px 压成单行

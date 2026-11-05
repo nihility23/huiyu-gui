@@ -13393,6 +13393,13 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(offset) = get_attr_float(component, "text-offset") {
                 divider.set_text_offset(offset);
             }
+            // 文字字号与颜色（与线条 color 独立），DSL 两条路径口径一致
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                divider.set_font_size(font_size);
+            }
+            if let Some(text_color) = get_attr_color(component, "text-color") {
+                divider.set_text_color(text_color);
+            }
 
             tracing::debug!("Created Divider at ({}, {}) size ({}, {}), orientation={:?}",
                 layout.x, layout.y, layout.width, layout.height, divider.orientation);
@@ -13665,13 +13672,39 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             );
 
             if let Some(mode) = get_attr_string(component, "mode") {
-                collapse.mode = match mode.to_lowercase().as_str() {
-                    "accordion" => crate::component::widget::collapse::CollapseMode::Accordion,
-                    _ => crate::component::widget::collapse::CollapseMode::Multiple,
-                };
+                collapse.set_mode(crate::component::widget::collapse::CollapseMode::from_str(&mode));
             }
             if let Some(header_height) = get_attr_float(component, "header-height") {
-                collapse.header_height = header_height;
+                collapse.set_header_height(header_height);
+            }
+            // 内容几何：与布局侧（locate / ScrollView 自然高度）的取值口径保持一致，
+            // 否则两侧各按自己的默认值估算，容器高度会对不上组件实际绘制范围。
+            if let Some(v) = get_attr_float(component, "content-line-height") {
+                collapse.set_content_line_height(v);
+            }
+            if let Some(v) = get_attr_float(component, "content-padding") {
+                collapse.set_content_padding(v);
+            }
+            if let Some(c) = get_attr_color(component, "background-color") {
+                collapse.bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "header-color") {
+                collapse.header_bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "header-text-color") {
+                collapse.header_text_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "content-color") {
+                collapse.content_bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "text-color") {
+                collapse.content_text_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "border-color") {
+                collapse.border_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "arrow-color") {
+                collapse.arrow_color = c;
             }
 
             // 解析子组件作为面板项

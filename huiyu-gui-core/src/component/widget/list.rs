@@ -359,6 +359,39 @@ impl List {
         })
     }
 
+    /// 读取字符串属性（如 `v-align`），仅匹配 `AttrValue::String`。
+    fn get_attr_string(&self, component: &Component, key: &str) -> Option<String> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::String(s) => Some(s.clone()),
+            _ => None,
+        })
+    }
+
+    /// 行内交叉轴（垂直）定位：优先级为子件自身 `v-align` → 行模板 `v-align` → `default_align`。
+    /// 绘制与命中（`get_clicked_child`）必须共用本方法，否则小高度子件（如 28px 按钮落在
+    /// 40px 行内）会「画在中间、点在上边」。无任何 v-align 声明时保持旧行为：
+    /// 叶子组件贴顶、嵌套布局行内居中。
+    fn child_y_in_row(
+        &self,
+        layout: &Component,
+        child: &Component,
+        top: f32,
+        area_height: f32,
+        child_height: f32,
+        default_align: &str,
+    ) -> f32 {
+        let align = self
+            .get_attr_string(child, "v-align")
+            .or_else(|| self.get_attr_string(layout, "v-align"))
+            .unwrap_or_else(|| default_align.to_string());
+        let slack = (area_height - child_height).max(0.0);
+        match align.to_ascii_lowercase().as_str() {
+            "center" => top + slack / 2.0,
+            "bottom" => top + slack,
+            _ => top,
+        }
+    }
+
     pub fn set_item_layout_template(&mut self, template: Component) {
         // 行高必须与绘制几何一致：render 用模板自身的 height 属性（如 ListItemLayout 内层
         // HLayout height:44px）作为行高，而 get_clicked_item_index / 滞轮 / 滚动条范围计算
@@ -647,21 +680,24 @@ impl List {
             };
 
             let tag = child.tag.as_str();
+            // 行内交叉轴对齐：子件 v-align 优先，行模板 v-align 兜底；两者都未声明时
+            // 叶子贴顶、嵌套布局居中，保持既有渲染结果不变。
+            let default_align = if matches!(tag, "HLayout" | "BoxLayout" | "VLayout") { "center" } else { "top" };
+            let child_y = self.child_y_in_row(layout, child, item_y, item_height, child_height, default_align);
             match tag {
                 "Label" | "Text" => {
-                    self.render_label_at(render, child, child_x, item_y, child_width, child_height, index);
+                    self.render_label_at(render, child, child_x, child_y, child_width, child_height, index);
                 }
                 "Image" => {
-                    self.render_image_at(render, child, child_x, item_y, child_width, child_height, index);
+                    self.render_image_at(render, child, child_x, child_y, child_width, child_height, index);
                 }
                 "Button" => {
                     let is_hovered = self.hovered_index == Some(index);
-                    self.render_button_at(render, child, child_x, item_y, child_width, child_height, index, is_hovered);
+                    self.render_button_at(render, child, child_x, child_y, child_width, child_height, index, is_hovered);
                 }
                 "HLayout" | "BoxLayout" | "VLayout" => {
-                    // 嵌套子布局（如类型芯片）：在行内垂直居中后递归渲染。
-                    let cy = item_y + (item_height - child_height) / 2.0;
-                    self.render_nested_hlayout(render, child, child_x, cy, child_width, child_height, index);
+                    // 嵌套子布局（如类型芯片）：按上面的对齐结果定位后递归渲染。
+                    self.render_nested_hlayout(render, child, child_x, child_y, child_width, child_height, index);
                 }
                 _ => {}
             }
@@ -704,7 +740,8 @@ impl List {
             } else {
                 self.get_attr_px(child, "height").unwrap_or(height)
             };
-            let cy = y + (height - ch) / 2.0;
+            // 嵌套盒内同样遵循 v-align（子件 → 盒 → 默认居中），与行内口径一致。
+            let cy = self.child_y_in_row(layout, child, y, height, ch, "center");
             match child.tag.as_str() {
                 "Label" | "Text" => self.render_label_at(render, child, cx, cy, cw, ch, index),
                 "Image" => self.render_image_at(render, child, cx, cy, cw, ch, index),
@@ -1219,13 +1256,19 @@ impl List {
                 self.get_attr_px(child, "height").unwrap_or(item_height)
             };
 
+            // 命中区与绘制同口径：同样按 v-align 求子件的行内 y，否则居中后按钮的下半截点不动、
+            // 行顶空白反而可点（28px 按钮落在 40px 行内偏移 6px 时即可复现）。
+            let tag = child.tag.as_str();
+            let default_align = if matches!(tag, "HLayout" | "BoxLayout" | "VLayout") { "center" } else { "top" };
+            let child_y = self.child_y_in_row(template, child, item_y, item_height, child_height, default_align);
+
             // 检查点击是否落在该子组件区域内
             if mx >= child_x && mx <= child_x + child_width
-                && my >= item_y && my <= item_y + child_height
+                && my >= child_y && my <= child_y + child_height
             {
                 // 查找 @click handler
                 if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
-                    return Some((handler.clone(), child_x, item_y, child_width, child_height));
+                    return Some((handler.clone(), child_x, child_y, child_width, child_height));
                 }
             }
         }
@@ -1572,5 +1615,85 @@ impl List {
     /// 清除悬停状态
     pub fn clear_hover(&mut self) {
         self.hovered_index = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    fn text(s: &str) -> AttrValue {
+        AttrValue::String(s.to_string())
+    }
+
+    /// 复刻 `list_tree.ui` 的行模板：40px HLayout 内放 28px「查看」按钮。
+    fn row_template(child_v_align: Option<&str>, row_v_align: Option<&str>) -> Component {
+        let mut button = Component::new("Button".to_string());
+        button.attributes.insert("text".to_string(), text("查看"));
+        button.attributes.insert("width".to_string(), px(60.0));
+        button.attributes.insert("height".to_string(), px(28.0));
+        button.attributes.insert("@click".to_string(), text("click_list_item"));
+        if let Some(a) = child_v_align {
+            button.attributes.insert("v-align".to_string(), text(a));
+        }
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        row.attributes.insert("height".to_string(), px(40.0));
+        if let Some(a) = row_v_align {
+            row.attributes.insert("v-align".to_string(), text(a));
+        }
+        row.children.push(button);
+        row
+    }
+
+    fn list_with_row(row: Component) -> List {
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.set_item_layout_template(row);
+        list.set_item_count(3);
+        list
+    }
+
+    /// 交叉轴对齐：28px 子件落在 40px 行内，center 偏移 6、bottom 偏移 12、top 与未声明为 0；
+    /// 子件自身 v-align 覆盖行模板，行模板覆盖默认值。
+    #[test]
+    fn child_y_follows_child_then_row_v_align() {
+        let list = List::new(0.0, 0.0, 300.0, 200.0);
+
+        let row = row_template(Some("center"), None);
+        assert_eq!(list.child_y_in_row(&row, &row.children[0], 100.0, 40.0, 28.0, "top"), 106.0);
+        let row = row_template(Some("bottom"), None);
+        assert_eq!(list.child_y_in_row(&row, &row.children[0], 100.0, 40.0, 28.0, "top"), 112.0);
+        let row = row_template(Some("top"), Some("center"));
+        assert_eq!(list.child_y_in_row(&row, &row.children[0], 100.0, 40.0, 28.0, "center"), 100.0,
+                   "子件显式 top 应覆盖行模板的 center");
+
+        // 子件不声明 → 继承行模板
+        let row = row_template(None, Some("center"));
+        assert_eq!(list.child_y_in_row(&row, &row.children[0], 100.0, 40.0, 28.0, "top"), 106.0);
+        // 两处都不声明 → 保持旧的叶子贴顶
+        let row = row_template(None, None);
+        assert_eq!(list.child_y_in_row(&row, &row.children[0], 100.0, 40.0, 28.0, "top"), 100.0);
+        // 等高子件无论对齐都不会产生偏移
+        let row = row_template(Some("center"), None);
+        assert_eq!(list.child_y_in_row(&row, &row.children[0], 100.0, 40.0, 40.0, "top"), 100.0);
+    }
+
+    /// 命中区与绘制同口径：按钮本体落在行内 6..34，行顶 0..6 与底部留白不再可点，
+    /// 行索引按行高平移。
+    #[test]
+    fn centered_button_click_hit_area_follows_v_align() {
+        let list = list_with_row(row_template(Some("center"), None));
+        assert_eq!(list.row_height(), 40.0, "行高取自模板 height");
+
+        assert!(list.get_clicked_child(10.0, 20.0, 0).is_some(), "按钮中部（行内 y=20）应命中");
+        assert!(list.get_clicked_child(10.0, 8.0, 0).is_some(), "按钮上沿（行内 y=6 起）应命中");
+        assert!(list.get_clicked_child(10.0, 2.0, 0).is_none(), "按钮上方的行顶留白不应命中");
+        assert!(list.get_clicked_child(10.0, 36.0, 0).is_none(), "按钮下方留白不应命中");
+        assert!(list.get_clicked_child(10.0, 60.0, 1).is_some(), "第二行按钮中部（40+20）应命中");
     }
 }

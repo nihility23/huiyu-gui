@@ -1596,6 +1596,29 @@ impl Tree {
         })
     }
 
+    /// 读取字符串属性（如 `v-align`），仅匹配 `AttrValue::String`。
+    fn get_attr_string(&self, component: &Component, key: &str) -> Option<String> {
+        component.attributes.get(key).and_then(|v| match v {
+            AttrValue::String(s) => Some(s.clone()),
+            _ => None,
+        })
+    }
+
+    /// 行内交叉轴（垂直）定位：优先级为子件自身 `v-align` → 行模板 `v-align` → 贴顶。
+    /// 绘制与命中（`get_clicked_child`）必须共用本方法，否则小高度子件（如 28px 按钮落在
+    /// 40px 行内）会「画在中间、点在上边」。
+    fn child_y_in_row(&self, layout: &Component, child: &Component, top: f32, area_height: f32, child_height: f32) -> f32 {
+        let align = self
+            .get_attr_string(child, "v-align")
+            .or_else(|| self.get_attr_string(layout, "v-align"));
+        let slack = (area_height - child_height).max(0.0);
+        match align.as_deref().map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("center") => top + slack / 2.0,
+            Some("bottom") => top + slack,
+            _ => top,
+        }
+    }
+
     /// 解析模板文本中的变量插值：
     /// - $index / {{index}} → 当前项索引
     /// - $key / {{key}} → 当前节点 key
@@ -1902,13 +1925,15 @@ impl Tree {
                 self.get_attr_px(child, "height").unwrap_or(item_h)
             };
 
+            // 行内交叉轴对齐：子件 v-align 优先、行模板 v-align 兜底，未声明时仍贴顶。
+            let child_y = self.child_y_in_row(layout, child, item_y, item_h, child_height);
             let tag = child.tag.as_str();
             match tag {
                 "Label" | "Text" => {
-                    self.render_label_at(render, child, child_x, item_y, child_width, child_height, index, key, display_value, node_data);
+                    self.render_label_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, node_data);
                 }
                 "Button" => {
-                    self.render_button_at(render, child, child_x, item_y, child_width, child_height, index, key, display_value, is_hovered, node_data);
+                    self.render_button_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, is_hovered, node_data);
                 }
                 _ => {}
             }
@@ -2283,8 +2308,11 @@ impl Tree {
                 self.get_attr_px(child, "height").unwrap_or(item_height)
             };
 
+            // 命中区与绘制同口径：同样按 v-align 求子件的行内 y。
+            let child_y = self.child_y_in_row(template, child, item_y, item_height, child_height);
+
             if mx >= child_x && mx <= child_x + child_width
-                && my >= item_y && my <= item_y + child_height
+                && my >= child_y && my <= child_y + child_height
             {
                 if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
                     return Some(handler.clone());
@@ -3020,5 +3048,33 @@ mod tests {
         assert!(Tree::is_within_subtree(&[0], &[0]));
         assert!(!Tree::is_within_subtree(&[1, 0], &[0]));
         assert!(!Tree::is_within_subtree(&[0], &[0, 1]));
+    }
+
+    /// 行模板交叉轴对齐：40px 行内的 28px「查看」按钮按 v-align 居中后，
+    /// 绘制与命中区同步落在行内 6..34（不再贴行顶）。
+    #[test]
+    fn row_template_v_align_centers_button_and_hit_area() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 300.0);
+        tree.set_data(vec![TNode::leaf("A"), TNode::leaf("B")]);
+
+        let mut button = Component::new("Button".to_string());
+        button.attributes.insert("text".to_string(), AttrValue::String("查看".to_string()));
+        button.attributes.insert("width".to_string(), AttrValue::Number(60.0, Some("px".to_string())));
+        button.attributes.insert("height".to_string(), AttrValue::Number(28.0, Some("px".to_string())));
+        button.attributes.insert("v-align".to_string(), AttrValue::String("center".to_string()));
+        button.attributes.insert("@click".to_string(), AttrValue::String("click_node".to_string()));
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("height".to_string(), AttrValue::Number(40.0, Some("px".to_string())));
+        row.children.push(button);
+        tree.set_item_layout_template(row);
+        assert_eq!(tree.row_height, 40.0, "行高取自模板 height");
+
+        // 行首内容区 = x(0) + 箭头列(20)，按钮宽 60 → 命中区 x 为 20..80
+        assert_eq!(tree.get_clicked_child(30.0, 20.0, 0).as_deref(), Some("click_node"), "按钮中部应命中");
+        assert_eq!(tree.get_clicked_child(30.0, 8.0, 0).as_deref(), Some("click_node"), "按钮上沿（6 起）应命中");
+        assert_eq!(tree.get_clicked_child(30.0, 2.0, 0), None, "按钮上方的行顶留白不应命中");
+        assert_eq!(tree.get_clicked_child(30.0, 36.0, 0), None, "按钮下方留白不应命中");
+        assert_eq!(tree.get_clicked_child(30.0, 60.0, 1).as_deref(), Some("click_node"), "第二行按钮中部（40+20）应命中");
     }
 }

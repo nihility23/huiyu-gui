@@ -6,12 +6,12 @@
 
 ## 代码演示
 
-### 基础用法
+### 手风琴模式
 
 ```qml
 Collapse {
     width: match_parent
-    mode: accordion              # accordion / multiple
+    mode: accordion              # 同时只展开一个面板
     CollapseItem {
         title: "Panel 1 - Introduction"
         content: "This is the content of panel 1."
@@ -29,16 +29,52 @@ Collapse {
 }
 ```
 
+### 多开模式
+
+```qml
+Collapse {
+    width: match_parent
+    mode: multiple               # 可同时展开多个面板（缺省值）
+    CollapseItem { title: "Panel 1" content: "First panel." expanded: true }
+    CollapseItem { title: "Panel 2" content: "Second panel." expanded: true }
+    CollapseItem { title: "Panel 3" content: "Third panel." }
+}
+```
+
+### 运行期切换模式
+
+`mode` 支持以 `{{}}` 绑定模型字段，切换后立即生效；切到手风琴模式时只会保留第一个已展开面板。
+
+```qml
+Collapse {
+    width: match_parent
+    mode: {{collapse_mode}}      # 模型字段取值 "accordion" / "multiple"
+    CollapseItem { title: "Panel 1" content: "Content 1." }
+    CollapseItem { title: "Panel 2" content: "Content 2." }
+}
+```
+
 ## Collapse Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | mode | 展开模式 | string | accordion / multiple | multiple |
-| header-height | 面板头高度 | number (px) | — | — |
-| background-color | 背景色 | string | 颜色值 | — |
-| border-width | 边框宽度 | number (px) | — | — |
-| border-color | 边框颜色 | string | 颜色值 | — |
-| border-radius | 圆角半径 | number (px) | — | — |
+| header-height | 面板头高度（每个标题格的高度） | number (px) | — | 40 |
+| content-line-height | 展开内容行高 | number (px) | — | 22 |
+| content-padding | 展开内容上下内边距 | number (px) | — | 16 |
+| background-color | 整体底色（面板以外区域） | string | 颜色值 | rgb(38,38,46) |
+| header-color | 面板头背景色 | string | 颜色值 | rgb(55,55,65) |
+| header-text-color | 面板头文字色 | string | 颜色值 | rgb(220,220,230) |
+| content-color | 展开内容背景色 | string | 颜色值 | rgb(42,42,50) |
+| text-color | 展开内容文字色 | string | 颜色值 | rgb(180,180,195) |
+| border-color | 分割线与外边框颜色 | string | 颜色值 | rgb(70,70,82) |
+| arrow-color | 展开箭头颜色 | string | 颜色值 | rgb(160,160,175) |
+
+::: tip 高度与分割线
+组件总高 = Σ(面板头高度 + 展开内容高度)，展开内容高度 = 内容行数 × `content-line-height` + 2 × `content-padding`。
+所有面板收起时每个标题格等高，最后一条分割线与外边框底边重合，不会出现末格被压窄的情况。
+`header-height` / `content-line-height` / `content-padding` 为正值，越界值会被钳制（前两者 ≥ 1，后者 ≥ 0）。
+:::
 
 ## CollapseItem Attributes（子节点）
 

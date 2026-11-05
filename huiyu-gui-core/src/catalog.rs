@@ -6,7 +6,7 @@
 //! # 权威源
 //! - **可构造 tag 集 + 每 tag 属性集**：[`crate::component::widget::widget_trait::create_widget`]
 //!   的 match 臂。本表的 `ATTRS` 由脚本从工厂臂逐 tag 抽取 `get_attr_*(component, "k")` /
-//!   `*_attrs.get("k")` / `pseudo_color(x, "k")` 所得（549 条 / 71 tag），是工厂**实际消费**的属性名。
+//!   `*_attrs.get("k")` / `pseudo_color(x, "k")` 所得（551 条 / 71 tag），是工厂**实际消费**的属性名。
 //! - **事件集**：[`crate::event::EventType::from_str`]（DSL `@event`）。门禁直接调用其校验，不复制列表。
 //!
 //! 派生信息（类别 / 子件性 / 值类型 / 单位）为**启发式**，仅供 B3 属性面板初分类渲染；
@@ -79,12 +79,14 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Chart", &["background-color", "bubble-size", "categories", "categories-y", "colors", "matrix", "max-value", "points", "series-name", "series-name2", "show-value", "title", "type", "value-position", "values", "values2"]),
     pair("CheckBox", &["border-color", "border-radius", "border-width", "checked", "color", "disabled", "font-family", "font-size", "font-weight", "size", "text"]),
     pair("Code", &["background-color", "code", "color", "comment-color", "font-family", "font-size", "func-color", "keyword-color", "lang", "language", "line-height", "number-color", "readonly", "read-only", "show-line-numbers", "string-color", "tab-size", "text", "type-color", "value"]),
-    pair("Collapse", &["content", "disabled", "expanded", "header-height", "mode", "text", "title"]),
+    // Collapse 的目录项同时登记面板（Collapse）与子项（CollapseItem）可写属性：
+    // mode/几何/配色由面板消费，title/content/expanded/disabled 由子项消费。
+    pair("Collapse", &["arrow-color", "background-color", "border-color", "content", "content-color", "content-line-height", "content-padding", "disabled", "expanded", "header-color", "header-height", "header-text-color", "mode", "text", "text-color", "title"]),
     pair("ColorPicker", &["color", "format", "show-alpha", "value"]),
     pair("ContextMenu", &["close-on-click-outside", "name"]),
     pair("DatePicker", &["day", "month", "placeholder", "range", "year"]),
     pair("Dialog", &["background-color", "border-color", "border-width", "closable", "content", "mask-closable", "modal", "show-buttons", "title", "visible"]),
-    pair("Divider", &["color", "margin", "orientation", "style", "text", "text-align", "text-offset", "thickness"]),
+    pair("Divider", &["color", "font-size", "margin", "orientation", "style", "text", "text-align", "text-color", "text-offset", "thickness"]),
     pair("Drawer", &["background-color", "border-color", "border-width", "closable", "close-on-click-modal", "content", "placement", "title", "visible"]),
     pair("FileDialog", &["filters", "mode", "title"]),
     pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "id", "min-height", "min-width", "name", "visible"]),

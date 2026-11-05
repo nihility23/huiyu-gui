@@ -562,7 +562,7 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
     }
 
     let (x, y, mut width, mut height) = calculate_position_and_size(component, context);
-    
+
     let id = component.id;
     let name = component.tag.clone();
     
@@ -924,7 +924,12 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 h
             }
             _ => {
-                let h = if total_weight_y > 0 {
+                let h = if child.tag == "Collapse" {
+                    // Collapse 自带内容布局（面板头 + 展开内容），高度由自身内容决定，
+                    // 不能走「剩余空间均分」：均分给出与内容无关的高度，外边框会横切
+                    // 最后一个面板头、末条分割线落到框外（视觉上「最后一格间距变窄」）。
+                    calculate_content_size(child, "height")
+                } else if total_weight_y > 0 {
                     if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                         weight_available_height * (*w as f32) / (total_weight_y as f32)
                     } else {
@@ -1862,6 +1867,51 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                 150.0 + margins.0 + margins.2
             } else {
                 font_size + vertical_padding * 2.0 + margins.1 + margins.3
+            }
+        }
+        "Collapse" => {
+            // 折叠面板是自绘容器：CollapseItem 不参与布局，高度必须由本分支给出，
+            // 且与 `Collapse` 组件自身的几何同源——面板头 `header-height`（默认 40），
+            // 展开内容 = 行数 × `content-line-height`（默认 22）+ 上下 `content-padding`（默认 16）。
+            // 口径一致后外边框正好压在最末一条分割线上；若布局给的高度偏小，边框会横切
+            // 最后一个面板头、末条分割线落到框外（视觉上「全部收起时最后一格间距变窄」）。
+            // ScrollView 内部的同源实现见 `scrollview.rs::compute_natural_height`。
+            if dimension == "width" {
+                300.0 + margins.0 + margins.2
+            } else {
+                let header_h = {
+                    let v = get_attr_as_float(component, "header-height", 0.0);
+                    if v > 0.0 { v } else { get_attr_as_float(component, "header_height", 40.0) }
+                };
+                let line_h = {
+                    let v = get_attr_as_float(component, "content-line-height", 0.0);
+                    if v > 0.0 { v } else { get_attr_as_float(component, "content_line_height", 22.0) }
+                };
+                let padding = {
+                    let v = get_attr_as_float(component, "content-padding", 0.0);
+                    if v >= 0.0 && component.attributes.contains_key("content-padding") {
+                        v
+                    } else {
+                        get_attr_as_float(component, "content_padding", 16.0)
+                    }
+                };
+                let mut total = 0.0;
+                for item in &component.children {
+                    if item.tag != "CollapseItem" && item.tag != "Item" {
+                        continue;
+                    }
+                    total += get_attr_as_float(item, "height", header_h).max(1.0);
+                    let open = matches!(get_bool_attr(item, "expanded"), Some(true));
+                    if open {
+                        let lines = match item.attributes.get("content").or_else(|| item.attributes.get("text")) {
+                            Some(AttrValue::String(s)) => s.lines().count().max(1),
+                            _ => 1,
+                        } as f32;
+                        let explicit = get_attr_as_float(item, "content-height", 0.0);
+                        total += if explicit > 0.0 { explicit } else { lines * line_h + padding * 2.0 };
+                    }
+                }
+                total.max(header_h) + margins.1 + margins.3
             }
         }
         _ => {
