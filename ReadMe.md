@@ -985,7 +985,8 @@ Dialog {
 | `x` / `y` | 绝对坐标（在 Box / 绝对布局中生效） |
 | `width` / `height` | 尺寸，支持 `px` / `50%`（百分比）/ `match_parent` / `wrap_content`（详见 [§4.1](#41-尺寸与单位)） |
 | `margin` | 外边距（像素） |
-| `padding` | 内边距（像素，容器类生效） |
+| `padding` | 内边距（像素，容器类生效；1~4 值简写，写了任一边 `padding-*` 则整体不生效） |
+| `padding-left` / `padding-top` / `padding-right` / `padding-bottom` | 单边内边距，优先于 `padding` 简写（口径见 [§7.7](#77-自绘容器的统一布局口径)） |
 | `space` | 布局容器内子组件间距（像素） |
 | `weight` | 布局中子组件的相对权重 |
 | `background-color` / `background` | 背景色：`#rrggbb` / `#rrggbbaa`，或颜色关键字 |
@@ -995,7 +996,8 @@ Dialog {
 | `border-width` / `border-color` | 分别设置边框宽度 / 颜色 |
 | `border-radius` | 圆角半径（像素） |
 | `h-align` / `v-align` | 内容对齐（Label 支持 `left/center/right`、`top/center/bottom`；布局支持 `start/center/end/stretch`） |
-| `visible` | 是否可见：`true` / `false` |
+| `hidden` | 通用显隐位：不渲染、不占布局空间、不建控件、不参与交互，且**级联**整棵子树（与 `visible` 的区别见 [§7.7](#77-自绘容器的统一布局口径)） |
+| `visible` | 是否可见：`true` / `false`（保留实例，仅切换显示） |
 
 ### 4.3 颜色
 
@@ -1956,6 +1958,7 @@ HLayout {                 # 水平排列
 - `HLayout` 子组件从左到右；`VLayout` 从上到下；`BoxLayout` 自由 / 盒式定位；`GridLayout` 网格排列。
 - 四者统一支持 `background` / `background-color`、`border`、`border-radius`。
 - `space`：子组件间距；`weight`：按比例分配剩余空间。
+- `padding-left` / `padding-top` / `padding-right` / `padding-bottom`：四边内边距，优先于 `padding` 简写；`hidden: true` 的子件不建件、不占位。精确口径（含 9 个自绘容器）见 [§7.7](#77-自绘容器的统一布局口径)。
 
 ### 7.3 `ScrollView`（滚动容器）
 
@@ -2046,6 +2049,72 @@ Tab {
 > - 判断组件是否需要再包 `ScrollView`：上表组件自身已处理溢出，直接给定高度即可；**不在表内**的组件（如长 `VLayout`、图片集）需要滚动时才包 `ScrollView`。
 > - 滚动条底色与窗口/容器主题无关（是组件内部逻辑），若需自定义颜色可改 `theme.list_scrollbar_color`（对 List/Tree/Table/Select/TreeSelect 生效）。
 > - **滚动位置在整树重建（resize / reload / 热重载）后保留，纵横两轴均覆盖**：`get_all_scroll_offsets()` 采集 `(组件 id, 纵向偏移, 横向偏移)`，`restore_scroll_offsets()` 在数据回填后回注（`WidgetFactory::build_widgets_for_view_sync`）。对应恢复入口：`ScrollView::restore_scroll_offset[_x]`（须先 `prepare_layout`）、`Table::restore_scroll_offset[_x]`、`Tab::restore_strip_scroll`（标签条横向）；List/Tree 无横向溢出能力。采集与回注均**递归下钻** `ScrollView` / `Tab` / `Splitter` 的内部子件（这些子件不在主 `widgets` 表内），故分隔面板里的 List/Tree 滚动位置、Tab 页内的滚动件同样跨重建保留；`Tree` 展开态（`get_all_tree_states`）与 `Splitter` 分隔比例（`get_all_splitter_ratios`）走同一套下钻口径。新增可滚轴时必须同步扩展该三元组，否则表现为「窗口一最大化就弹回起始位置」。
+
+### 7.7 自绘容器的统一布局口径
+
+`Table` / `ScrollView` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 这 9 个容器的子件由**容器自己**建件与落位（不经过主布局引擎），但它们与顶层布局容器读的是**同一份 `.ui` 声明**，必须给出同样的几何。为此九者共用一套实现（`huiyu-gui-core/src/component/widget/layout_util.rs`），口径与主引擎（`huiyu-gui-ui/src/tree/locate.rs`）同源：
+
+| 规则 | 结论 |
+|------|------|
+| 内边距 | `padding-left/top/right/bottom` 优先；**四边都为 0 时**才回落 `padding` 简写（1~4 值，如 `padding: 10px 20px`）。只要写了任一边，简写整体不再参与 |
+| 间距 | `space` 只插在**相邻可见**子件之间：gap 总数 = `space × (可见子件数 − 1)`，首个之前、末个之后都不留 |
+| 隐藏 | `hidden: true` 的子件**不建件、不占位、不占 gap**，且级联——隐藏一个容器即整棵子树跳过（`Badge` 例外，保留其自有语义） |
+| 权重 | `weight: N` 吃「可用尺寸 − 固定尺寸合计 − gap 总数」后的余量，按 `N / ΣN` 分配 |
+
+分配公式（竖向 / 横向同构）：
+
+```text
+内容框宽 = 容器宽 − padding-left − padding-right
+内容框高 = 容器高 − padding-top  − padding-bottom
+可分配   = 内容框(宽|高) − Σ固定(宽|高) − gap 总数
+weight 子件 = 可分配 × weight / Σweight
+match_parent 子件（横向）= 可分配 / match_parent 子件数
+```
+
+固定尺寸只算**显式声明**的 `width` / `height`；`weight` 子件与 `match_parent` 子件都不计入固定合计。
+
+```qml
+# 同一份声明放进 Tab 页模板、Dialog / Drawer / FloatLayout 内容区、Splitter 面板或 ScrollView 内容模板，
+# 子件的 x / y / 宽高结果一致（ScrollView 的内容宽另扣 10px 滚动条列）
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 12px
+    padding-left: 16px
+    padding-top: 12px
+    padding-right: 4px
+    padding-bottom: 8px
+
+    Label { text: "标题" width: match_parent height: 24px }      # y = 12
+    Label { text: "第二行" width: match_parent height: 20px }    # y = 12 + 24 + 12 = 48
+    BoxLayout { width: match_parent weight: 1 }                  # 吃剩余高度
+    Label { text: "备用行" width: match_parent height: 20px hidden: true }   # 不建件、不占位、不占 gap
+}
+```
+
+九者的差异只在「读属性的那一层」：
+
+| 容器 | 读在哪 | 说明 |
+|------|--------|------|
+| `Table` | 行模板 `HLayout` | 行内只做**水平**流，`padding-top/bottom` 不参与；行高由 `row-height` 决定，行模板声明 `height` 时以模板为准 |
+| `Table`（列模板） | 单元格内 | 左右内边距固定 8px；子件间距取**首个可见子件**的 `space`（缺省 6px） |
+| `ScrollView` | 内容模板的 `VLayout` / `Form` | 四边 `padding-*`；内容宽 = 容器宽 − 10px 滚动条独占列 |
+| `ScrollView` | 内容模板的 `HLayout` / `BoxLayout` | 只认 `padding-left/right`，高度方向由子件自身或自然高度决定 |
+| `List` / `Tree` | 行模板 `HLayout` | 只认 `padding-left/right`；`Tree` 另按 `indent-width × depth` 留出缩进列 |
+| `Tab` | 页模板 `VLayout` / `HLayout` | 未声明高的子件**填满**页内容区 |
+| `Dialog` / `Drawer` / `FloatLayout` | 内容区 | 内容区本身**不带**内边距：单子容器直接展开（读容器自身的 `space` / `padding-*`），多子走隐式竖排（`space` 固定 8px、未声明高按 32px 兜底） |
+| `Splitter` | 面板内容 | 同上，但隐式竖排 `space` 固定 0；面板尺寸另受 `min-width` / `min-height` 约束 |
+
+> **口诀**：属性写在**容器节点**上才生效。`padding-*` / `space` 写在 `VLayout`、`HLayout`、`BoxLayout`、`Form` 上，不是写在 `Dialog` / `Splitter` / `Tab` 自身。
+
+四条容易踩的坑：
+
+- **内容区没有留白**：`Dialog` / `Drawer` / `FloatLayout` / `Splitter` 多子时走的是隐式竖排，没有容器节点承载 `padding`；要留白请外包一层 `VLayout` 并声明 `padding-*`。
+- **子件挤成 32px**：隐式竖排里未声明 `height` 的子件按 32px 兜底（只有单个子件时铺满），显式写 `height` 或用 `weight: 1`。
+- **`padding` 与 `padding-*` 不叠加**：只要写了任一边 `padding-*`，简写整体被忽略（不是逐边合并）；需要四边同值就只写 `padding`。
+- **`hidden` 之后无法按 id 命中**：隐藏子树不建件，`find_widget_by_id` 拿不到；需要保留实例只改可见性请用 `visible`。
+
+> 完整对照（四边回落优先级、各容器落点逐项说明、`ScrollView` 里 `weight` 的余量来源等）见 [container.md · 自绘容器的统一布局口径](huiyu-gui/documents/container.md#自绘容器的统一布局口径)。
 
 ---
 
