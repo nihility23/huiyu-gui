@@ -39,6 +39,14 @@ fn on_main_thread() -> bool {
     }
 }
 
+/// [`on_main_thread`] 的对外只读视图：供 core 其它模块（如 app 的 UI 消息处理）在调用
+/// **winit 主线程专用接口**（`request_redraw` / `inner_size` / `scale_factor` / `id` 等，mac 上均
+/// `dispatch_sync` 回主线程）前做门控——UI 循环线程持窗口 Mutex 时调它们会与主线程争锁构成 ABBA 死锁。
+#[inline]
+pub fn is_main_thread() -> bool {
+    on_main_thread()
+}
+
 /// 窗口项类型别名（Arc 包装的 winit 窗口）
 type WindowItem = Arc<WinitWindow>;
 
@@ -428,6 +436,14 @@ impl WindowAttr{
 pub struct Window{
     /// winit 窗口实例
     pub winit_window: WindowItem,
+    /// 建窗时（winit 主线程）缓存的窗口 id（= `winit_window.id()`）。
+    ///
+    /// 存在理由（M19 同源）：macOS 上 winit `Window::id()` 取 `windowNumber` 会
+    /// `dispatch_sync` 回主线程执行。若 UI 渲染线程在**持有窗口 Mutex**时调用它
+    /// （`present` 的 mac Metal「回投主线程」路径需据此定位窗口），主线程此刻正卡在
+    /// `window_event` 里等同一把窗口锁 → ABBA 死锁（进程活着却卡死/不出窗）。id 建窗后
+    /// 恒定不变，故建窗时在主线程取一次缓存，`get_id()` 直返缓存、永不再触碰 winit。
+    pub id: u64,
     /// 呈现表面（软缓冲 / Metal 等平台实现，见 [`PresentSurface`]）
     pub surface: Box<dyn PresentSurface>,
     /// 渲染器实例
@@ -656,7 +672,33 @@ impl Window {
     }
 
     /// 呈现渲染缓冲区到屏幕
+    ///
+    /// 线程口径：表面 `requires_main_thread_present()` 为真才需回投主线程（当前仅 mac Metal 在
+    /// `HYGUI_METAL_XACT=1` 回退档下如此）；默认 MacSurface 走 `presentsWithTransaction(false)`，
+    /// 任意线程 present 即时上屏，UI 循环线程直接提交、主线程零参与（softbuffer / 其它平台同）。
     pub fn present(&mut self){
+        // mac Metal 事件路径回投主线程：MacSurface 的 nextDrawable + presentsWithTransaction 提交与
+        // 主线程 CATransaction 绑定，必须在主线程执行才即时上屏。点击/事件的重绘跑在专用
+        // huiyu-ui-loop 线程（handle_ui_message→render_dirty_window→本方法），此处 inline present 会把
+        // 真正上屏推迟到主线程被下一个 OS 事件唤醒——表现为「点击后画面不动、再动一下才刷新」，且与
+        // 单次 present 的 CPU 成本无关（帧本身很便宜）。故非主线程遇需主线程的表面时不在本线程提交，
+        // 只置 needs_full_present 并**非阻塞**唤醒主线程，交由主线程 user_event→republish_existing 在
+        // 正确线程 force_full_damage + present 落屏（与窗口 Moved 复用同一 republish 通道）。
+        // ⚠ 本分支在**持有本窗口 Mutex**（render_dirty_window 的 `let mut win = window.lock()`）时执行，
+        // 故路径上任何 winit 主线程专用接口都会 dispatch_sync 回主线程、与主线程争锁构成 ABBA 死锁
+        // （首帧后冻住、没有窗口，违反 M19 铁律）。据此本分支严格只用：
+        //   ① `self.get_id()` —— 现直返建窗缓存的 `id` 字段，不再触碰 `winit_window.id()`（后者 mac 上
+        //      会取 windowNumber 同步派发回主线程，正是上一版残留死锁点）；
+        //   ② `Application::republish_window` —— 仅 `event_loop_proxy.send_event`，非阻塞、线程安全
+        //      （与 close_window/drag_window 同源）。
+        // softbuffer / 其它表面 requires_main_thread_present()==false，不进此分支，行为逐字节不变；
+        // 主线程自身（draw / republish / RedrawRequested 增量）on_main_thread()==true，照常 inline present。
+        if !on_main_thread() && self.surface.requires_main_thread_present() {
+            self.needs_full_present = true;
+            let window_id = self.get_id();
+            crate::app::app::Application::republish_window(window_id);
+            return;
+        }
         let start_time = Instant::now();
         // 提交逻辑（取回缓冲、脏矩形局部/全量提交）内聚于具体呈现表面实现，
         // 使 core 与 softbuffer/Metal 解耦（见 [`PresentSurface`]）。
@@ -807,7 +849,9 @@ impl Window {
     }
 
     pub fn get_id(&self) -> u64{
-        self.winit_window.id().into()
+        // 直返建窗时缓存的 id（见 `Window::id` 字段注释）：绝不可改回 `self.winit_window.id()`——
+        // 后者在 macOS 上会 dispatch_sync 回主线程，被 UI 线程持窗口锁调用时即构成 ABBA 死锁。
+        self.id
     }
 
     /// 设置窗口标题（链式调用）

@@ -475,8 +475,14 @@ impl Application {
                 };
                 if applied {
                     // 让 OS 也排一次重绘，与既有 set_visible 后的补帧路径保持一致（桌面有效）。
-                    if let Some(window) = windows.read().await.get(&target) {
-                        window.lock().unwrap().winit_window.request_redraw();
+                    // ⚠ 仅主线程可调：本函数跑在 UI 消息循环线程，mac 上 `request_redraw()` 会
+                    // `dispatch_sync` 回主线程，而此处正持该窗口 Mutex——主线程在 window_event 里
+                    // 等同一把锁即 ABBA 死锁（M19 铁律）。非主线程直接跳过：紧随其后的 RenderRequest
+                    // 会走完整重绘 + present，不依赖这次 OS 侧提示。
+                    if crate::window::window::is_main_thread() {
+                        if let Some(window) = windows.read().await.get(&target) {
+                            window.lock().unwrap().winit_window.request_redraw();
+                        }
                     }
                     // 复用全量重绘路径；async fn 自递归必须装箱（否则 future 尺寸无穷）。
                     Box::pin(Self::handle_ui_message(windows, UiMessage::RenderRequest(target))).await;
@@ -1311,6 +1317,20 @@ impl Application {
     pub fn drag_window(window_id: u64) {
         if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
             let _ = proxy.send_event(UserEvent::DragWindow(window_id));
+        }
+    }
+
+    /// 非阻塞唤醒 winit 主线程执行一次「呈现面重提交」：由 [`crate::window::window::Window::present`]
+    /// 在 UI 线程检测到当前表面 `requires_main_thread_present()`（mac Metal）时调用——UI 线程已持
+    /// 窗口锁把本帧绘进 pixmap，此处仅经 `event_loop_proxy` 投递 [`UserEvent::RepublishWindow`]，
+    /// 主线程收到后取窗口锁走 `republish_existing()` 提交。
+    ///
+    /// ⚠ 切勿在此路径改用 `winit_window.request_redraw()`：macOS 上 winit 会 `dispatch_sync` 回主线程，
+    /// 而调用方此刻正持有该窗口 Mutex，主线程 `window_event` 又要取同一把锁 → ABBA 死锁（首帧后冻住、
+    /// 没有窗口）。`EventLoopProxy::send_event` 非阻塞、线程安全，令 UI 线程可尽快释放窗口锁。
+    pub fn republish_window(window_id: u64) {
+        if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
+            let _ = proxy.send_event(UserEvent::RepublishWindow(window_id));
         }
     }
 
@@ -2541,6 +2561,13 @@ pub enum UserEvent {
     /// core 写信号发现变化时投递本事件唤醒事件循环，随即走 `about_to_wait` 检测跃迁弹/收键盘。
     /// 变体无条件定义（跨 target 类型一致）；无 IME 轮询的 backend 兜底忽略。
     ImePoll,
+    /// mac Metal 事件路径的「主线程重提交」唤醒：UI 线程持窗口锁绘好 pixmap 并置
+    /// `needs_full_present` 后，**绝不能在持锁态同步调用 `winit_window.request_redraw()`**——
+    /// macOS 上 winit 会 `dispatch_sync` 回主线程，而主线程正欲取同一把窗口锁 → ABBA 死锁
+    /// （首帧后冻住、窗口永不合成、即「没有窗口」）。改为经 `event_loop_proxy` 投递本**非阻塞**
+    /// 事件唤醒主线程，主线程 `user_event` 中（无 UI 等锁阻塞下）取窗口锁走 `republish_existing()`
+    /// 提交。仅 mac+Metal 触发；其它 backend 兜底忽略。变体无条件定义（跨 target 类型一致）。
+    RepublishWindow(u64),
 }
 
 /// Html 原生侧回投的 DSL 事件载荷（纯 owned、可跨线程经 `event_loop_proxy` 投递）。

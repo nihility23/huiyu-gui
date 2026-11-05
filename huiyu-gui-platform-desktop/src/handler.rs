@@ -359,6 +359,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             render.set_window_id(window_id);
             let win = Window {
                 winit_window: arc_win.clone(),
+                id: window_id,
                 surface,
                 window_attr,
                 scale_factor,
@@ -525,6 +526,21 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             UserEvent::StartupWindowsReady => {}
             // Android 软键盘唤醒专用空操作；桌面有物理键盘无 IME 轮询，兜底忽略。
             UserEvent::ImePoll => {}
+            // mac Metal 事件路径重提交唤醒：UI 线程已持锁绘好 pixmap 并置 needs_full_present，
+            // 经此非阻塞事件回投主线程。本回调运行于主线程，此刻无 UI 线程等锁阻塞，可安全取窗口锁
+            // 走 republish_existing()（内部 force_full_damage + present，on_main_thread()==true 即时上屏）。
+            // 锁序同 DragWindow：先释放 windows 读锁再锁窗口，避免持表锁争窗口 Mutex。
+            UserEvent::RepublishWindow(window_id) => {
+                let handle = {
+                    app.windows.blocking_read().get(&window_id).cloned()
+                };
+                if let Some(w) = handle {
+                    let mut win = w.lock().unwrap();
+                    if win.needs_full_present {
+                        win.republish_existing();
+                    }
+                }
+            }
             // Html 组件 webview 指令：本回调运行于主线程，直接对真实 `WebView` 增删改查。
             // WebView2 要求 controller 与父窗口同一 UI 线程创建，故 `build_as_child` 必须在此调用；
             // parent 用 winit `Window` 本体（其自身 impl `HasWindowHandle`），同线程同父合法。
@@ -1284,6 +1300,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     render.set_window_id(window_id);
                     let win = Window {
                         winit_window: arc_win.clone(),
+                        id: window_id,
                         surface,
                         window_attr,
                         scale_factor,
