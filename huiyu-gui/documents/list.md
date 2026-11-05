@@ -167,6 +167,7 @@ List 声明自己为**同源默认落点**，因此 DSL 只需一行 `draggable:
 
 ## 相关组件
 
+- [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
 - [Table 表格](table.md)
 - [Tree 树形控件](tree.md)
 - [ScrollView 滚动容器](scrollview.md)

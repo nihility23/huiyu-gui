@@ -249,6 +249,7 @@ struct ScrollAnim {
 
 ## 相关组件
 
+- [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
 - [Container 布局容器](container.md)
 - [List 列表](list.md)
 - [Table 表格](table.md)

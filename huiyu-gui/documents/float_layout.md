@@ -133,6 +133,7 @@ FloatLayout {
 
 ## 相关组件
 
+- [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
 - [Dialog 对话框](dialog.md)
 - [Drawer 侧滑抽屉](drawer.md)
 - [Popup 弹出面板](popup.md)

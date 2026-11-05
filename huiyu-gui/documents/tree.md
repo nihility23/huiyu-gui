@@ -187,6 +187,7 @@ Tree 也声明自身为**同源默认落点**：只写一行 `draggable: true`�
 
 ## 相关组件
 
+- [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
 - [List 列表](list.md)
 - [Collapse 折叠面板](collapse.md)
 - [Checkbox 多选框](checkbox.md)
