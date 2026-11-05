@@ -1520,7 +1520,13 @@ fn expand_box_shorthand(attr: &AttrValue) -> Option<(f32, f32, f32, f32)> {
     Some((left, top, right, bottom))
 }
 
-fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
+/// 读取组件四边内边距 `(left, top, right, bottom)`：`padding-left/top/right/bottom`
+/// 优先，全 0 时回落 CSS 风格 `padding` 简写（1~4 个值）。
+///
+/// `pub` 供 `huiyu-gui-core` 中自绘容器（List/Tree/Table/Tab/ScrollView/Dialog/
+/// Drawer/FloatLayout/Splitter）复用——这些容器不走本文件的主布局流程，但必须与
+/// 顶层容器对同一份 .ui 声明出同样的内缩，否则页面上的 `padding-*` 在模板内会静默失效。
+pub fn get_padding(component: &Component) -> (f32, f32, f32, f32) {
     let padding_left = get_attr_as_float(component, "padding-left", 0.0)
         .max(get_attr_as_float(component, "padding_left", 0.0));
     let padding_top = get_attr_as_float(component, "padding-top", 0.0)

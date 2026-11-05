@@ -23,6 +23,7 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
+use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index,
     row_text_width, row_label_text_x, row_button_text_x};
 use crate::component::widget::list::FieldGettable;
@@ -1571,30 +1572,15 @@ impl Tree {
     // ========== 模板辅助方法（与 List 一致） ==========
 
     fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
-        component.attributes.get(key).and_then(|v| match v {
-            AttrValue::Number(n, unit) => {
-                let unit_str = unit.as_deref();
-                Some(match unit_str {
-                    Some("hx") => *n,
-                    Some("dp") => n * 96.0 / 160.0,
-                    Some("pt") => n * 96.0 / 72.0,
-                    Some("px") => *n,
-                    _ => *n,
-                })
-            }
-            _ => None,
-        })
+        layout_util::attr_px(component, key)
     }
 
     fn is_match_parent(&self, component: &Component, key: &str) -> bool {
-        matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
+        layout_util::is_match_parent(component, key)
     }
 
     fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {
-        component.attributes.get(key).and_then(|v| match v {
-            AttrValue::Weight(n) => Some(*n as f32),
-            _ => None,
-        })
+        layout_util::attr_weight(component, key)
     }
 
     /// 读取字符串属性（如 `v-align`），仅匹配 `AttrValue::String`。
@@ -1674,22 +1660,22 @@ impl Tree {
         item_x: f32,
         item_y: f32,
         item_w: f32,
-        item_h: f32,
+        _item_h: f32,
     ) -> Vec<(f32, f32, f32, &'a Component)> {
         // (x, y, width, component)
         let mut positions = Vec::new();
-        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
-        let padding_left = self.get_attr_px(layout, "padding-left").unwrap_or(0.0);
-        let padding_right = self.get_attr_px(layout, "padding-right").unwrap_or(0.0);
-        let n = layout.children.len();
-        // 与 List 同口径：间距按 n-1 个 gap 一次预留，弹性子件只吃「扣完间距与内边距」
-        // 的剩余宽度。此前完全忽略 space/padding（`space: 8px` 在 Tree 上是无效属性）。
-        let gap_total = if n > 1 { space * (n as f32 - 1.0) } else { 0.0 };
+        let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
+        let (padding_left, _padding_top, padding_right, _padding_bottom) = layout_util::padding(layout);
+        // hidden 子件不参与水平流（不占位、不占 gap）。
+        let children = layout_util::visible_children(layout);
+        // 与 List 同口径：间距按可见子件 n-1 个 gap 一次预留，弹性子件只吃「扣完间距与
+        // 内边距」的剩余宽度。
+        let gap_total = layout_util::gap_total(space, children.len());
         let mut fixed_total = 0.0f32;
         let mut match_parent_count = 0usize;
         let mut total_weight = 0.0f32;
 
-        for child in &layout.children {
+        for child in &children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -1708,7 +1694,8 @@ impl Tree {
         };
 
         let mut x_offset = padding_left;
-        for (ci, child) in layout.children.iter().enumerate() {
+        let mut placed = 0usize;
+        for child in &children {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -1716,17 +1703,14 @@ impl Tree {
             } else {
                 self.get_attr_px(child, "width").unwrap_or(80.0)
             };
-            let _h = if self.is_match_parent(child, "height") {
-                item_h
-            } else {
-                self.get_attr_px(child, "height").unwrap_or(item_h)
-            };
 
-            positions.push((item_x + x_offset, item_y, w, child));
-            x_offset += w;
-            if ci + 1 < n {
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
                 x_offset += space;
             }
+            positions.push((item_x + x_offset, item_y, w, *child));
+            x_offset += w;
+            placed += 1;
         }
         positions
     }

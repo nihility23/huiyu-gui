@@ -5,6 +5,7 @@
 //! 差异仅在：面板贴边定位（由 locate 按 placement 算好）、无内置确定/取消按钮、
 //! 无标题栏拖动，关闭途径 = ✕ / 点遮罩（可关）/ Esc，统一派发 @close。
 
+use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr};
 // 内容子组件条目结构字段无 Dialog 专有语义（widget/id/基准坐标/尺寸/tag/@click handler），直接复用
 use crate::component::widget::dialog::DialogChild;
@@ -454,12 +455,14 @@ impl Drawer {
         let tag = c.tag.as_str();
         if tag == "VLayout" || tag == "Box" || tag == "BoxLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
-            let pad = Self::attr_px(c, "padding").unwrap_or(0.0);
-            self.emit_vertical(&c.children, x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0), space, _chain);
+            // 四边内边距与主布局引擎同源（此前只认 `padding` 简写，页面上写的
+            // `padding-left/top/right/bottom` 在抽屉内容里静默失效）。
+            let (pl, pt, pr, pb) = layout_util::padding(c);
+            self.emit_vertical(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else if tag == "HLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
-            let pad = Self::attr_px(c, "padding").unwrap_or(0.0);
-            self.emit_horizontal(&c.children, x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0), space, _chain);
+            let (pl, pt, pr, pb) = layout_util::padding(c);
+            self.emit_horizontal(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else {
             // 叶子：创建子件（沿用其自身 width/height，缺失则铺满）
             let leaf_w = if Self::is_match_parent(c, "width") { w } else { Self::attr_px(c, "width").unwrap_or(w) };
@@ -470,13 +473,12 @@ impl Drawer {
 
     /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
     fn emit_vertical(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
-        let n = kids.len();
+        // hidden 子件不占位、也不占 gap：先过滤再统计，否则 gap 总数会偏大。
+        let visible = layout_util::visible_slice(kids);
+        let n = visible.len();
         let mut total_weight = 0.0f32;
         let mut fixed_height = 0.0f32;
-        for kid in kids {
-            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
-                continue;
-            }
+        for kid in &visible {
             if Self::is_match_parent(kid, "height") {
                 // match_parent 不参与权重/固定累加
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -485,14 +487,10 @@ impl Drawer {
                 fixed_height += Self::attr_px(kid, "height").unwrap_or(0.0);
             }
         }
-        let gaps = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
-        let weight_available = (h - fixed_height - gaps).max(0.0);
+        let weight_available = (h - fixed_height - layout_util::gap_total(space, n)).max(0.0);
         let mut child_y = y;
-        for (i, kid) in kids.iter().enumerate() {
-            // hidden 子项：不 emit、不推进 child_y（不占位，兄弟自动补位）。
-            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
-                continue;
-            }
+        let mut placed = 0usize;
+        for kid in &visible {
             let child_h = if Self::is_match_parent(kid, "height") {
                 h
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -501,22 +499,25 @@ impl Drawer {
                 Self::attr_px(kid, "height").unwrap_or(if n == 1 { h } else { 32.0 })
             };
             let child_w = if Self::is_match_parent(kid, "width") { w } else { Self::attr_px(kid, "width").unwrap_or(w) };
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                child_y += space;
+            }
             self.emit_subtree(kid, x, child_y, child_w, child_h, chain);
-            child_y += child_h + if i < n - 1 { space } else { 0.0 };
+            child_y += child_h;
+            placed += 1;
         }
     }
 
     /// 横排布局（HLayout 语义）：space + weight / match_parent 分宽，剩余宽度按 match_parent 平分
     fn emit_horizontal(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
-        let n = kids.len();
-        let gaps = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
+        // hidden 子件不占位、也不占 gap。
+        let visible = layout_util::visible_slice(kids);
+        let n = visible.len();
         let mut fixed_width = 0.0f32;
         let mut total_weight = 0.0f32;
         let mut match_count = 0usize;
-        for kid in kids {
-            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
-                continue;
-            }
+        for kid in &visible {
             if Self::is_match_parent(kid, "width") {
                 match_count += 1;
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -525,13 +526,10 @@ impl Drawer {
                 fixed_width += Self::attr_px(kid, "width").unwrap_or(80.0);
             }
         }
-        let remaining = (w - fixed_width - gaps).max(0.0);
+        let remaining = (w - fixed_width - layout_util::gap_total(space, n)).max(0.0);
         let mut child_x = x;
-        for (i, kid) in kids.iter().enumerate() {
-            // hidden 子项：不 emit、不推进 child_x（不占位）。
-            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
-                continue;
-            }
+        let mut placed = 0usize;
+        for kid in &visible {
             let child_w = if Self::is_match_parent(kid, "width") {
                 if match_count > 0 { remaining / match_count as f32 } else { 0.0 }
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -540,8 +538,13 @@ impl Drawer {
                 Self::attr_px(kid, "width").unwrap_or(80.0)
             };
             let child_h = if Self::is_match_parent(kid, "height") { h } else { Self::attr_px(kid, "height").unwrap_or(h) };
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                child_x += space;
+            }
             self.emit_subtree(kid, child_x, y, child_w, child_h, chain);
-            child_x += child_w + if i < n - 1 { space } else { 0.0 };
+            child_x += child_w;
+            placed += 1;
         }
     }
 
@@ -1014,5 +1017,49 @@ mod tests {
             "✕ 关闭不应受 close_on_click_modal 影响"
         );
         assert!(!d.is_visible);
+    }
+
+    /// 内容模板的 `padding-*` / `space` / `hidden` 与主布局同口径：
+    /// 四边内边距生效（此前只认 `padding` 简写），hidden 兄弟不占位也不占 gap。
+    #[test]
+    fn content_honors_side_padding_space_and_skips_hidden() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        fn label(id: u64, h: f32) -> Component {
+            let mut c = Component::new("Label".to_string());
+            c.id = id;
+            c.attributes.insert("height".to_string(), px(h));
+            c
+        }
+
+        let mut hidden = label(612, 24.0);
+        hidden.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+
+        let mut v = Component::new("VLayout".to_string());
+        v.id = 910;
+        v.attributes.insert("space".to_string(), px(12.0));
+        v.attributes.insert("padding-left".to_string(), px(10.0));
+        v.attributes.insert("padding-top".to_string(), px(6.0));
+        v.attributes.insert("padding-right".to_string(), px(4.0));
+        v.attributes.insert("padding-bottom".to_string(), px(8.0));
+        v.children.push(label(611, 20.0));
+        v.children.push(hidden);
+        v.children.push(label(613, 30.0));
+
+        // 内容区 (0,44,300,300)：单子容器按自身 space/padding 铺进内容区
+        let mut d = Drawer::new(0.0, 0.0, 300.0, 400.0, "t");
+        d.build_content_children(&[v], 0.0, 44.0, 300.0, 300.0);
+
+        let rect = |id: u64| {
+            let w = d.find_widget_by_id(id).expect("内容子件应已建件");
+            let w = w.lock().unwrap();
+            let (x, y) = w.get_position();
+            let (sw, sh) = w.get_size();
+            (x, y, sw, sh)
+        };
+        assert_eq!(rect(611), (10.0, 50.0, 286.0, 20.0), "内容框 = 内容区 - 四边 padding");
+        assert_eq!(rect(613).1, 82.0, "50 + 20 + space(12)：hidden 不占位也不占 gap");
+        assert!(d.find_widget_by_id(612).is_none(), "hidden 子件不应建件");
     }
 }

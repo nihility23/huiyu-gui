@@ -14,6 +14,8 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
+use crate::component::widget::layout_util;
+
 use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, OverlayEntry};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -1176,46 +1178,10 @@ impl ScrollView {
             // 读取容器内边距，把子项排进 [x+pl, y+pt]、宽 (width-pl-pr) 的内容盒内，
             // 与主布局引擎 locate.rs 语义一致（此前内部布局忽略 padding，页面声明的
             // padding 在滚动容器内失效，内容紧贴左/上边缘）。
-            let (pl, pt, pr, pb) = self.get_container_padding(template);
-            let content_x = x + pl;
-            let content_w = (width - pl - pr).max(0.0);
-            let content_h = (height - pt - pb).max(0.0);
-            let mut child_y = y + pt;
-            let mut fixed_height = 0.0f32;
-            let mut total_weight = 0.0f32;
-            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
-            for child in &template.children {
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                if self.is_match_parent(child, "height") {
-                } else if let Some(w) = self.get_attr_weight(child, "weight") {
-                    total_weight += w;
-                } else {
-                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
-                }
-            }
-            let weight_available = (content_h - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
-            for (i, child) in template.children.iter().enumerate() {
-                // hidden 子项：不收集、不推进 child_y（不占位，兄弟自动补位）。
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                let child_w = if self.is_match_parent(child, "width") {
-                    content_w
-                } else {
-                    self.get_attr_px(child, "width").unwrap_or(content_w)
-                };
-                let child_h = if self.is_match_parent(child, "height") {
-                    content_h
-                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
-                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
-                } else {
-                    // 未显式指定高度时按内容自然高度（wrap_content），避免默认填满容器
-                    self.compute_natural_height(child, child_w)
-                };
-                widgets.extend(self.collect_all_widgets(child, content_x, child_y, child_w, child_h));
-                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            for (cx, cy, cw, ch, child) in
+                self.calc_vlayout_child_positions(template, x, y, width, height)
+            {
+                widgets.extend(self.collect_all_widgets(child, cx, cy, cw, ch));
             }
         } else if template.tag == "GridLayout" {
             // 网格容器：先创建自身（绘制背景/边框），再按列数行优先排列并递归创建子组件（叠于其上）
@@ -1257,16 +1223,19 @@ impl ScrollView {
             // 自身 widget（渲染标签/必填星号/错误提示）并把字段子控件排到 label 右侧/下方的内容区。
             // 主布局引擎能正确处理，但 ScrollView 内容模板走此内部布局，若不特判则 Form 会落入
             // 叶子分支（create_widget 返回 None）导致整个表单及其子控件被丢弃（表现为表单页空白）。
-            let (pl, pt, pr, _pb) = self.get_container_padding(template);
+            let (pl, pt, pr, _pb) = layout_util::padding(template);
             let content_x = x + pl;
             let content_w = (width - pl - pr).max(0.0);
-            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
-            let n = template.children.len();
+            let space = layout_util::attr_px(template, "space").unwrap_or(0.0);
+            // hidden 行不创建、不占位、也不占 gap（与 compute_natural_height 的 Form 分支同口径）。
+            let children = layout_util::visible_children(template);
             let mut child_y = y + pt;
-            for (i, child) in template.children.iter().enumerate() {
-                // hidden 子项：不创建、不推进 child_y（不占位）。
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
+            let mut placed = 0usize;
+            for child in &children {
+                let child = *child;
+                // 相邻行之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+                if placed > 0 {
+                    child_y += space;
                 }
                 if child.tag == "FormItem" {
                     let (row_h, (fx, fy, fw, fh)) = self.form_item_geom(template, child, content_x, child_y, content_w);
@@ -1295,12 +1264,13 @@ impl ScrollView {
                     if let Some(field) = child.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog" && !huiyu_gui_ui::tree::locate::is_hidden_component(c)) {
                         widgets.extend(self.collect_all_widgets(field, fx, fy, fw, fh));
                     }
-                    child_y += row_h + if i + 1 < n { space } else { 0.0 };
+                    child_y += row_h;
                 } else {
                     let ch = self.compute_natural_height(child, content_w);
                     widgets.extend(self.collect_all_widgets(child, content_x, child_y, content_w, ch));
-                    child_y += ch + if i + 1 < n { space } else { 0.0 };
+                    child_y += ch;
                 }
+                placed += 1;
             }
         } else if template.tag == "PathLayout" {
             // M10·PathLayout：容器自身无渲染（子件沿声明式路径分布、各自建独立 widget）。
@@ -1404,48 +1374,15 @@ impl ScrollView {
             if self.container_has_visual(template) {
                 positions.push((x, y, width, height, template.id));
             }
-            // 与 collect_all_widgets 保持同源：应用容器 padding，绘制与命中用同一套几何。
-            let (pl, pt, pr, pb) = self.get_container_padding(template);
-            let content_x = x + pl;
-            let content_w = (width - pl - pr).max(0.0);
-            let content_h = (height - pt - pb).max(0.0);
-            let mut child_y = y + pt;
-            let mut fixed_height = 0.0f32;
-            let mut total_weight = 0.0f32;
-            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
-            for child in &template.children {
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                if self.is_match_parent(child, "height") {
-                    // match_parent 高度不占固定空间
-                } else if let Some(w) = self.get_attr_weight(child, "weight") {
-                    total_weight += w;
-                } else {
-                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
-                }
-            }
-            let weight_available = (content_h - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
-            for (i, child) in template.children.iter().enumerate() {
-                // hidden 子项：不收集、不推进 child_y（不占位，兄弟自动补位）。
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                let child_w = if self.is_match_parent(child, "width") {
-                    content_w
-                } else {
-                    self.get_attr_px(child, "width").unwrap_or(content_w)
-                };
-                let child_h = if self.is_match_parent(child, "height") {
-                    content_h
-                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
-                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
-                } else {
-                    // 未显式指定高度时按内容自然高度（wrap_content），避免默认填满容器
-                    self.compute_natural_height(child, child_w)
-                };
-                self.collect_layout_positions(child, content_x, child_y, child_w, child_h, positions);
-                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            // 与 collect_all_widgets 保持同源：padding/space/hidden 同一套口径出同一套几何，
+            // 绘制与命中才不会错位。
+            let pt = layout_util::padding(template).1;
+            let mut max_bottom = y + pt;
+            for (cx, cy, cw, ch, child) in
+                self.calc_vlayout_child_positions(template, x, y, width, height)
+            {
+                max_bottom = max_bottom.max(cy + ch);
+                self.collect_layout_positions(child, cx, cy, cw, ch, positions);
             }
             // 透明容器（无 background/border）不建自身矩形，最后一个叶子底边之后的
             // padding-bottom 就没有任何条目承载，prepare_layout 聚合的内容 extent 会丢失
@@ -1454,7 +1391,7 @@ impl ScrollView {
             // id 未命中自然跳过、命中同步同理；有视觉容器禁用此标记——其真实矩形已入列，
             // 同 id 零高度条目会在 sync_hit_geometry 的 HashMap 中覆盖它、压扁命中区。
             if !self.container_has_visual(template) {
-                positions.push((x, child_y + pb, width, 0.0, template.id));
+                positions.push((x, max_bottom + layout_util::padding(template).3, width, 0.0, template.id));
             }
         } else if template.tag == "GridLayout" {
             // 与 collect_all_widgets 一致：容器自身矩形先入列（背在子组件之下先绘制），再子组件网格位
@@ -5668,28 +5605,29 @@ impl ScrollView {
         }
         match c.tag.as_str() {
             "VLayout" => {
-                let (pl, pt, pr, pb) = self.get_container_padding(c);
+                let (pl, pt, pr, pb) = layout_util::padding(c);
                 let inner_w = (width - pl - pr).max(0.0);
-                let space = self.get_attr_px(c, "space").unwrap_or(0.0);
-                let n = c.children.len();
+                let space = layout_util::attr_px(c, "space").unwrap_or(0.0);
+                // hidden 子件不占位也不占 gap，与 calc_vlayout_child_positions 同口径。
+                let children = layout_util::visible_children(c);
                 let mut total = pt + pb;
-                for (i, ch) in c.children.iter().enumerate() {
-                    let cw = if self.is_match_parent(ch, "width") { inner_w }
-                        else { self.get_attr_px(ch, "width").unwrap_or(inner_w) };
+                for (i, ch) in children.iter().enumerate() {
+                    let cw = if layout_util::is_match_parent(ch, "width") { inner_w }
+                        else { layout_util::attr_px(ch, "width").unwrap_or(inner_w) };
                     total += self.compute_natural_height(ch, cw);
-                    if i + 1 < n {
+                    if i + 1 < children.len() {
                         total += space;
                     }
                 }
                 total
             }
             "HLayout" | "BoxLayout" => {
-                let (pl, pt, pr, pb) = self.get_container_padding(c);
+                let (pl, pt, pr, pb) = layout_util::padding(c);
                 let inner_w = (width - pl - pr).max(0.0);
-                let body = c.children.iter()
+                let body = layout_util::visible_children(c).iter()
                     .map(|ch| {
-                        let cw = if self.is_match_parent(ch, "width") { inner_w }
-                            else { self.get_attr_px(ch, "width").unwrap_or(inner_w) };
+                        let cw = if layout_util::is_match_parent(ch, "width") { inner_w }
+                            else { layout_util::attr_px(ch, "width").unwrap_or(inner_w) };
                         self.compute_natural_height(ch, cw)
                     })
                     .fold(0.0f32, f32::max);
@@ -5737,23 +5675,26 @@ impl ScrollView {
             }
             "Form" => {
                 // Form：纵向堆叠其 FormItem（及任意非浮动子项），行间 space，含自身上下 padding。
-                let (pl, pt, pr, pb) = self.get_container_padding(c);
+                let (pl, pt, pr, pb) = layout_util::padding(c);
                 let inner_w = (width - pl - pr).max(0.0);
-                let space = self.get_attr_px(c, "space").unwrap_or(0.0);
-                let n = c.children.len();
+                let space = layout_util::attr_px(c, "space").unwrap_or(0.0);
+                // hidden 行不占位也不占 gap，与 calc_vlayout_child_positions 同口径。
+                let children = layout_util::visible_children(c);
                 let mut total = pt + pb;
-                for (i, ch) in c.children.iter().enumerate() {
-                    if i + 1 < n {
+                for (i, ch) in children.iter().enumerate() {
+                    total += self.compute_natural_height(ch, inner_w);
+                    if i + 1 < children.len() {
                         total += space;
                     }
-                    total += self.compute_natural_height(ch, inner_w);
                 }
                 total
             }
             "FormItem" => {
                 // FormItem 行高：与 form_item_geom 同一算法（label 带 + 字段高 + 错误带 + 行内间距）。
                 // 此处无需父 Form 的 label-width（不影响高度），仅按 label-position 决定是否加标签带。
-                let field = c.children.iter().find(|ch| ch.tag != "Popup" && ch.tag != "Dialog");
+                let field = c.children.iter().find(|ch| {
+                    ch.tag != "Popup" && ch.tag != "Dialog" && !layout_util::is_hidden(ch)
+                });
                 let field_h = field
                     .and_then(|f| self.get_attr_px(f, "height"))
                     .unwrap_or(34.0)
@@ -5934,6 +5875,70 @@ impl ScrollView {
             positions.push((item_x + x_offset, w, h, *child));
             // 下一项需多前进一步 space（最后一项不需要）
             x_offset += w + if i + 1 < n { space } else { 0.0 };
+        }
+        positions
+    }
+
+    /// 计算 VLayout 中每个子组件的纵向位置与尺寸，返回 `(x, y, width, height, component)`。
+    ///
+    /// 与上面 HLayout 同口径：`padding-*` 收缩内容框、`space` 只在相邻可见子件之间插入
+    /// （共 n-1 个 gap）、hidden 子件不占位也不占 gap。此前 `collect_all_widgets` 与
+    /// `collect_layout_positions` 各手写一份累加逻辑，gap 按**含 hidden** 的子件数算，
+    /// 导致 weight 可用高度少算、hidden 之后的兄弟多插一段间距。
+    ///
+    /// 未声明高度的子件按内容自然高度落位（滚动容器内「不填满」的既有语义），
+    /// 与 `compute_natural_height` 同源。
+    fn calc_vlayout_child_positions<'a>(
+        &self,
+        layout: &'a Component,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
+        let (pl, pt, pr, pb) = layout_util::padding(layout);
+        let content_w = (width - pl - pr).max(0.0);
+        let content_h = (height - pt - pb).max(0.0);
+        let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
+        let children = layout_util::visible_children(layout);
+
+        let mut fixed_height = 0.0f32;
+        let mut total_weight = 0.0f32;
+        for child in &children {
+            if layout_util::is_match_parent(child, "height") {
+                // match_parent 高度不占固定空间
+            } else if let Some(w) = layout_util::attr_weight(child, "weight") {
+                total_weight += w;
+            } else {
+                fixed_height += layout_util::attr_px(child, "height").unwrap_or(0.0);
+            }
+        }
+        let weight_available =
+            (content_h - fixed_height - layout_util::gap_total(space, children.len())).max(0.0);
+
+        let mut positions = Vec::with_capacity(children.len());
+        let mut y_offset = pt;
+        let mut placed = 0usize;
+        for child in children {
+            let child_w = if layout_util::is_match_parent(child, "width") {
+                content_w
+            } else {
+                layout_util::attr_px(child, "width").unwrap_or(content_w)
+            };
+            let child_h = if layout_util::is_match_parent(child, "height") {
+                content_h
+            } else if let Some(weight) = layout_util::attr_weight(child, "weight") {
+                if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
+            } else {
+                self.compute_natural_height(child, child_w)
+            };
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                y_offset += space;
+            }
+            positions.push((x + pl, y + y_offset, child_w, child_h, child));
+            y_offset += child_h;
+            placed += 1;
         }
         positions
     }
@@ -6876,6 +6881,62 @@ mod scroll_animator_tests {
         assert!(matches!(a.jump_to(60.0, 100.0, 99999.0, true), ScrollJump::Follow), "越界钳到 max 后因差值够大而转入 Follow");
         assert_eq!(a.target, 100.0);
         assert!(a.is_active());
+    }
+}
+
+/// **滚动容器内 VLayout 的 padding-* / space / hidden 口径**：与主布局引擎、行模板同一套规则
+/// （`layout_util` 单一实现）。
+///
+/// 回归点：`collect_all_widgets` 的 VLayout 分支曾手写一份累加逻辑——`padding-left/top/...`
+/// 被整体忽略、gap 按含 hidden 的子件数算。表现为同一份 .ui 声明在顶层容器里生效、在滚动
+/// 容器内静默失效，且隐藏项会在兄弟之间留出一个空 gap。
+#[cfg(test)]
+mod vlayout_layout_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    fn label(id: u64, height: f32) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.id = id;
+        c.attributes.insert("height".to_string(), px(height));
+        c
+    }
+
+    #[test]
+    fn padding_space_and_hidden_use_the_shared_rules() {
+        // 300x200 内容区：VLayout padding 8/12/4/6 + space 10，中间夹一个 hidden 子件。
+        let mut hidden = label(8102, 50.0);
+        hidden.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 8100;
+        root.attributes.insert("space".to_string(), px(10.0));
+        root.attributes.insert("padding-left".to_string(), px(8.0));
+        root.attributes.insert("padding-top".to_string(), px(12.0));
+        root.attributes.insert("padding-right".to_string(), px(4.0));
+        root.attributes.insert("padding-bottom".to_string(), px(6.0));
+        root.children.push(label(8101, 40.0));
+        root.children.push(hidden);
+        root.children.push(label(8103, 30.0));
+
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(root));
+
+        let first = sv.find_widget_by_id(8101).expect("首个可见 Label 应已建件");
+        let (fx, fy) = first.lock().unwrap().get_position();
+        let (fw, _fh) = first.lock().unwrap().get_size();
+        assert_eq!((fx, fy), (8.0, 12.0), "内容盒起点 = padding-left / padding-top");
+        // 根宽取 inner_width()（已扣右侧滚动条独占列 10px）：290 - 8 - 4 = 278
+        assert_eq!(fw, 300.0 - SCROLLBAR_W - 8.0 - 4.0, "内容盒宽 = 内容区宽 - padding-left - padding-right");
+
+        let third = sv.find_widget_by_id(8103).expect("第三个 Label 应已建件");
+        let (_, ty) = third.lock().unwrap().get_position();
+        assert_eq!(ty, 62.0, "12 + 40 + space(10)：hidden 兄弟既不占位也不占 gap");
+        assert!(sv.find_widget_by_id(8102).is_none(), "hidden 子件不应建件");
     }
 }
 

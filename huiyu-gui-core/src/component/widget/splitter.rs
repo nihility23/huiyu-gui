@@ -1,6 +1,7 @@
 //! 分隔器控件模块
 //! 提供可拖拽的分隔条，用于分隔两个可视区域
 
+use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::Widget;
 use crate::component::widget::widget_trait::WidgetPtr;
 use crate::event::event::{Event, EventType};
@@ -630,6 +631,11 @@ impl Splitter {
     /// Path A：递归展平 DSL 子树。容器 → 建 Layout widget 进 self.containers + 递归子件；
     /// 叶子 → create_and_push 进 self.children。布局信息完全由 relayout 在面板矩形上重跑。
     fn create_flow(&mut self, c: &Component, panel: usize) {
+        // hidden 子树：不建 widget、不递归——与 Dialog/Drawer/FloatLayout 的 emit_subtree 同口径。
+        // 若在此建了却不在 relayout 里落位，hidden 子件会停留在占位矩形（整面板大小）上被画出来。
+        if layout_util::is_hidden(c) {
+            return;
+        }
         if Self::is_layout_container(&c.tag) {
             // 容器：创建 Layout widget（只用于背景绘制）
             use crate::component::widget::widget_trait::create_widget;
@@ -742,15 +748,16 @@ impl Splitter {
         let tag = c.tag.as_str();
         if tag == "VLayout" || tag == "Box" || tag == "BoxLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
-            let pad = Self::attr_px(c, "padding").unwrap_or(0.0);
+            // 四边内边距与主布局引擎同源（此前只认 `padding` 简写）。
+            let (pl, pt, pr, pb) = layout_util::padding(c);
             // 容器本身铺满当前区域
             self.apply_container_rect(c.id, x, y, w, h);
-            self.flow_vertical(&c.children, x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0), space);
+            self.flow_vertical(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space);
         } else if tag == "HLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
-            let pad = Self::attr_px(c, "padding").unwrap_or(0.0);
+            let (pl, pt, pr, pb) = layout_util::padding(c);
             self.apply_container_rect(c.id, x, y, w, h);
-            self.flow_horizontal(&c.children, x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0), space);
+            self.flow_horizontal(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space);
         } else {
             // 叶子：应用矩形
             self.apply_leaf_rect(c.id, x, y, w, h);
@@ -759,10 +766,12 @@ impl Splitter {
 
     /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
     fn flow_vertical(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
-        let n = kids.len();
+        // hidden 子件不占位、也不占 gap（此前既跳过判断也没有，hidden 兄弟会留空洞）。
+        let visible = layout_util::visible_slice(kids);
+        let n = visible.len();
         let mut total_weight = 0.0f32;
         let mut fixed_height = 0.0f32;
-        for kid in kids {
+        for kid in &visible {
             if Self::is_match_parent(kid, "height") {
                 // match_parent 不参与权重/固定累加
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -771,10 +780,10 @@ impl Splitter {
                 fixed_height += Self::attr_px(kid, "height").unwrap_or(0.0);
             }
         }
-        let gaps = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
-        let weight_available = (h - fixed_height - gaps).max(0.0);
+        let weight_available = (h - fixed_height - layout_util::gap_total(space, n)).max(0.0);
         let mut child_y = y;
-        for (i, kid) in kids.iter().enumerate() {
+        let mut placed = 0usize;
+        for kid in &visible {
             let child_h = if Self::is_match_parent(kid, "height") {
                 h
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -783,19 +792,25 @@ impl Splitter {
                 Self::attr_px(kid, "height").unwrap_or(if n == 1 { h } else { 32.0 })
             };
             let child_w = if Self::is_match_parent(kid, "width") { w } else { Self::attr_px(kid, "width").unwrap_or(w) };
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                child_y += space;
+            }
             self.flow_subtree(kid, x, child_y, child_w, child_h);
-            child_y += child_h + if i < n - 1 { space } else { 0.0 };
+            child_y += child_h;
+            placed += 1;
         }
     }
 
     /// 横排布局（HLayout 语义）：space + fixed width / weight / match_parent
     fn flow_horizontal(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
-        let n = kids.len();
-        let gaps = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
+        // hidden 子件不占位、也不占 gap。
+        let visible = layout_util::visible_slice(kids);
+        let n = visible.len();
         let mut fixed_width = 0.0f32;
         let mut total_weight = 0.0f32;
         let mut match_count = 0usize;
-        for kid in kids {
+        for kid in &visible {
             if Self::is_match_parent(kid, "width") {
                 match_count += 1;
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -804,9 +819,10 @@ impl Splitter {
                 fixed_width += Self::attr_px(kid, "width").unwrap_or(80.0);
             }
         }
-        let remaining = (w - fixed_width - gaps).max(0.0);
+        let remaining = (w - fixed_width - layout_util::gap_total(space, n)).max(0.0);
         let mut child_x = x;
-        for (i, kid) in kids.iter().enumerate() {
+        let mut placed = 0usize;
+        for kid in &visible {
             let child_w = if Self::is_match_parent(kid, "width") {
                 if match_count > 0 { remaining / match_count as f32 } else { 0.0 }
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
@@ -815,8 +831,13 @@ impl Splitter {
                 Self::attr_px(kid, "width").unwrap_or(80.0)
             };
             let child_h = if Self::is_match_parent(kid, "height") { h } else { Self::attr_px(kid, "height").unwrap_or(h) };
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                child_x += space;
+            }
             self.flow_subtree(kid, child_x, y, child_w, child_h);
-            child_x += child_w + if i < n - 1 { space } else { 0.0 };
+            child_x += child_w;
+            placed += 1;
         }
     }
 
@@ -2471,6 +2492,53 @@ mod tests {
         let mut c = Component::new(tag.to_string());
         c.id = id;
         c
+    }
+
+    /// 面板内单子容器的 `padding-*` / `space` / `hidden` 与主布局同口径：
+    /// 内容框按四边内缩，hidden 兄弟不占位、也不占 gap。
+    #[test]
+    fn panel_content_honors_side_padding_space_and_skips_hidden() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        fn label(id: u64, h: f32) -> Component {
+            let mut c = comp("Label", id);
+            c.attributes.insert("height".to_string(), px(h));
+            c
+        }
+
+        let mut hidden = label(502, 24.0);
+        hidden.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+
+        let mut v = comp("VLayout", 901);
+        v.attributes.insert("space".to_string(), px(12.0));
+        v.attributes.insert("padding-left".to_string(), px(10.0));
+        v.attributes.insert("padding-top".to_string(), px(6.0));
+        v.attributes.insert("padding-right".to_string(), px(4.0));
+        v.attributes.insert("padding-bottom".to_string(), px(8.0));
+        v.children.push(label(501, 20.0));
+        v.children.push(hidden);
+        v.children.push(label(503, 30.0));
+
+        let mut p0 = comp("SplitterPanel", 900);
+        p0.children.push(v);
+        let mut p1 = comp("SplitterPanel", 902);
+        p1.children.push(comp("Label", 504));
+
+        // 600x400 横分、条厚 4、ratio 0.5 → 面板宽 298
+        let mut s = new_splitter();
+        s.build_children(&[p0, p1]);
+
+        let rect = |id: u64| {
+            let w = s.find_widget_by_id(id).expect("面板子件应已建件");
+            let w = w.lock().unwrap();
+            let (x, y) = w.get_position();
+            let (sw, sh) = w.get_size();
+            (x, y, sw, sh)
+        };
+        assert_eq!(rect(501), (10.0, 6.0, 284.0, 20.0), "起点 = padding-left/top，宽扣 padding-right");
+        assert_eq!(rect(503).1, 38.0, "6 + 20 + space(12)：hidden 兄弟不占位也不占 gap");
+        assert!(s.find_widget_by_id(502).is_none(), "hidden 子件不应建件");
     }
 
     /// M15·C0：面板子件按 component id 可被拖拽总线寻址（不在主注册表顶层 map），

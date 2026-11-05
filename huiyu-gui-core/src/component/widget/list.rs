@@ -13,6 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index,
     row_text_width, row_label_text_x, row_button_text_x};
 use crate::component::widget::scrollview::{
@@ -328,24 +329,14 @@ impl List {
         self.data.get(index).and_then(|item| item.get_value(field_name))
     }
 
+    // 三个属性读取器统一委托 layout_util：单位换算/权重/填充口径与其它自绘容器
+    // 同源，避免各处各写一份实现后悄悄漂移。
     fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
-        component.attributes.get(key).and_then(|v| match v {
-            AttrValue::Number(n, unit) => {
-                let unit_str = unit.as_deref();
-                Some(match unit_str {
-                    Some("hx") => *n,
-                    Some("dp") => n * 96.0 / 160.0,
-                    Some("pt") => n * 96.0 / 72.0,
-                    Some("px") => *n,
-                    _ => *n,
-                })
-            }
-            _ => None,
-        })
+        layout_util::attr_px(component, key)
     }
 
     fn is_match_parent(&self, component: &Component, key: &str) -> bool {
-        matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
+        layout_util::is_match_parent(component, key)
     }
 
     #[allow(dead_code)]
@@ -354,10 +345,7 @@ impl List {
     }
 
     fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {
-        component.attributes.get(key).and_then(|v| match v {
-            AttrValue::Weight(n) => Some(*n as f32),
-            _ => None,
-        })
+        layout_util::attr_weight(component, key)
     }
 
     /// 读取字符串属性（如 `v-align`），仅匹配 `AttrValue::String`。
@@ -571,42 +559,45 @@ impl List {
                 text_w + 20.0
             }
             "HLayout" | "BoxLayout" | "VLayout" => {
-                let space = self.get_attr_px(child, "space").unwrap_or(0.0);
-                let pl = self.get_attr_px(child, "padding-left").unwrap_or(0.0);
-                let pr = self.get_attr_px(child, "padding-right").unwrap_or(0.0);
+                let space = layout_util::attr_px(child, "space").unwrap_or(0.0);
+                let (pl, _pt, pr, _pb) = layout_util::padding(child);
+                // hidden 子件不占位也不占 gap；间距只按 n-1 个 gap 计（此前每个子件后
+                // 都补一段 space，估算宽度比实际宽出正好一个 space）。
+                let grandchildren = layout_util::visible_children(child);
                 let mut w = pl + pr;
-                for gc in &child.children {
+                for gc in &grandchildren {
                     if self.is_match_parent(gc, "width") || self.get_attr_weight(gc, "weight").is_some() {
                         continue;
                     }
-                    w += self.estimate_child_width(gc, index) + space;
+                    w += self.estimate_child_width(gc, index);
                 }
-                w.max(24.0)
+                (w + layout_util::gap_total(space, grandchildren.len())).max(24.0)
             }
             _ => 80.0,
         }
     }
 
     /// 计算HLayout中每个子组件的水平位置和宽度
-    fn calc_hlayout_child_positions<'a>(&self, layout: &'a Component, _item_y: f32, item_height: f32, index: usize) -> Vec<(f32, f32, &'a Component)> {
+    fn calc_hlayout_child_positions<'a>(&self, layout: &'a Component, _item_y: f32, _item_height: f32, index: usize) -> Vec<(f32, f32, &'a Component)> {
         // (x, width, component)
         let mut positions = Vec::new();
         let total_width = self.width;
-        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
-        let padding_left = self.get_attr_px(layout, "padding-left").unwrap_or(0.0);
-        let padding_right = self.get_attr_px(layout, "padding-right").unwrap_or(0.0);
+        // 与其它自绘容器同口径：`padding-*` 收缩可用宽，`space` 只在相邻可见子件之间插入。
+        let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
+        let (padding_left, _padding_top, padding_right, _padding_bottom) = layout_util::padding(layout);
         let inner_start = padding_left;
         let mut match_parent_count = 0usize;
         let mut total_weight = 0.0f32;
 
+        // hidden 子件不参与水平流（不占位、不占 gap）。
+        let children = layout_util::visible_children(layout);
         // 第一遍：统计固定宽度(含估算)、match_parent数量和weight总和。
-        // 间距按「整行 n 个子件共 n-1 个 gap」一次预留，不能只在固定宽子件后面累加：
+        // 间距按「可见子件共 n-1 个 gap」一次预留，不能只在固定宽子件后面累加：
         // 漏算弹性子件两侧的 gap 会把那几段间距当成弹性空间分配出去，行内容比 List 宽
         // 出一截，行末按钮右端被自身裁剪切掉（list_tree.ui 行末按钮实测少 8px）。
-        let n = layout.children.len();
-        let gap_total = if n > 1 { space * (n as f32 - 1.0) } else { 0.0 };
+        let gap_total = layout_util::gap_total(space, children.len());
         let mut fixed_total = 0.0f32;
-        for child in &layout.children {
+        for child in &children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
             } else if let Some(_weight) = self.get_attr_weight(child, "weight") {
@@ -627,8 +618,8 @@ impl List {
 
         // 第二遍：计算每个子组件的位置
         let mut x_offset = inner_start;
-        let count = layout.children.len();
-        for (ci, child) in layout.children.iter().enumerate() {
+        let mut placed = 0usize;
+        for child in &children {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -637,17 +628,13 @@ impl List {
                 self.estimate_child_width(child, index)
             };
 
-            let _h = if self.is_match_parent(child, "height") {
-                item_height
-            } else {
-                self.get_attr_px(child, "height").unwrap_or(item_height)
-            };
-
-            positions.push((self.x + x_offset, w, child));
-            x_offset += w;
-            if ci + 1 < count {
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
                 x_offset += space;
             }
+            positions.push((self.x + x_offset, w, *child));
+            x_offset += w;
+            placed += 1;
         }
         positions
     }
@@ -726,13 +713,15 @@ impl List {
         }
 
         // 子件水平排列
-        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
-        let padding_left = self.get_attr_px(layout, "padding-left").unwrap_or(0.0);
+        let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
+        let (padding_left, _pt, padding_right, _pb) = layout_util::padding(layout);
         let mut cx = x + padding_left;
-        let count = layout.children.len();
-        for (ci, child) in layout.children.iter().enumerate() {
+        // hidden 子件不参与水平流（不占位、不占 gap）。
+        let children = layout_util::visible_children(layout);
+        let mut placed = 0usize;
+        for child in &children {
             let cw = if self.is_match_parent(child, "width") || self.get_attr_weight(child, "weight").is_some() {
-                (x + width - self.get_attr_px(layout, "padding-right").unwrap_or(0.0) - cx).max(0.0)
+                (x + width - padding_right - cx).max(0.0)
             } else {
                 self.estimate_child_width(child, index)
             };
@@ -755,10 +744,11 @@ impl List {
                 }
                 _ => {}
             }
-            cx += cw;
-            if ci + 1 < count {
+            if placed > 0 {
                 cx += space;
             }
+            cx += cw;
+            placed += 1;
         }
     }
 

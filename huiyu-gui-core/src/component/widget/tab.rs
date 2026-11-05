@@ -15,6 +15,7 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
+use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, DndAuto,
     row_text_width, row_label_text_x, row_button_text_x};
 use crate::operation::hoverable::Hoverable;
@@ -3655,31 +3656,18 @@ impl TabControl {
 
     // ========== 模板辅助方法（与 List/Tree 一致） ==========
 
+    // 三个属性读取器统一委托 layout_util：单位换算/权重/match_parent 判定与其它
+    // 自绘容器同源。
     fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
-        component.attributes.get(key).and_then(|v| match v {
-            AttrValue::Number(n, unit) => {
-                let unit_str = unit.as_deref();
-                Some(match unit_str {
-                    Some("hx") => *n,
-                    Some("dp") => n * 96.0 / 160.0,
-                    Some("pt") => n * 96.0 / 72.0,
-                    Some("px") => *n,
-                    _ => *n,
-                })
-            }
-            _ => None,
-        })
+        layout_util::attr_px(component, key)
     }
 
     fn is_match_parent(&self, component: &Component, key: &str) -> bool {
-        matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
+        layout_util::is_match_parent(component, key)
     }
 
     fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {
-        component.attributes.get(key).and_then(|v| match v {
-            AttrValue::Weight(n) => Some(*n as f32),
-            _ => None,
-        })
+        layout_util::attr_weight(component, key)
     }
 
     /// 计算 HLayout 中每个子组件的水平位置和宽度
@@ -3693,21 +3681,16 @@ impl TabControl {
     ) -> Vec<(f32, f32, f32, &'a Component)> {
         // (x, width, height, component)
         let mut positions = Vec::new();
-        // 与 List/Tree 行模板同口径：`padding-left/right` 收缩可用宽，`space` 只插在子件之间。
-        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
-        let padding_left = self.get_attr_px(layout, "padding-left").unwrap_or(0.0);
-        let padding_right = self.get_attr_px(layout, "padding-right").unwrap_or(0.0);
-        let mut visible_count = 0usize;
+        // 与 List/Tree 行模板同口径：`padding-*` 收缩可用宽，`space` 只插在相邻可见子件之间。
+        let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
+        let (padding_left, _padding_top, padding_right, _padding_bottom) = layout_util::padding(layout);
+        // hidden 子项不参与水平流（不占位、也不占 gap）。
+        let children = layout_util::visible_children(layout);
         let mut match_parent_count = 0usize;
         let mut total_weight = 0.0f32;
         let mut fixed_total = 0.0f32;
 
-        for child in &layout.children {
-            // hidden 子项不参与水平流（不占位）。
-            if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                continue;
-            }
-            visible_count += 1;
+        for child in &children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -3719,11 +3702,7 @@ impl TabControl {
 
         // 间距按「可见子件共 n-1 个 gap」一次预留：逐个子件累加会把弹性子件
         // 两侧的 gap 也当成弹性空间分出去，行内容比容器宽出一截。
-        let gap_total = if visible_count > 1 {
-            space * (visible_count as f32 - 1.0)
-        } else {
-            0.0
-        };
+        let gap_total = layout_util::gap_total(space, children.len());
         let remaining_width =
             (item_w - padding_left - padding_right - fixed_total - gap_total).max(0.0);
         let match_parent_width = if match_parent_count > 0 {
@@ -3734,11 +3713,7 @@ impl TabControl {
 
         let mut x_offset = padding_left;
         let mut placed = 0usize;
-        for child in &layout.children {
-            // hidden 子项：不列入、不推进 x_offset（不占位）。
-            if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                continue;
-            }
+        for child in &children {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -3756,7 +3731,7 @@ impl TabControl {
             if placed > 0 {
                 x_offset += space;
             }
-            positions.push((item_x + x_offset, w, h, child));
+            positions.push((item_x + x_offset, w, h, *child));
             x_offset += w;
             placed += 1;
         }
@@ -3777,23 +3752,16 @@ impl TabControl {
         item_w: f32,
         item_h: f32,
     ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
-        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
-        let padding_left = self.get_attr_px(layout, "padding-left").unwrap_or(0.0);
-        let padding_right = self.get_attr_px(layout, "padding-right").unwrap_or(0.0);
-        let padding_top = self.get_attr_px(layout, "padding-top").unwrap_or(0.0);
-        let padding_bottom = self.get_attr_px(layout, "padding-bottom").unwrap_or(0.0);
+        let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
+        let (padding_left, padding_top, padding_right, padding_bottom) = layout_util::padding(layout);
         let inner_w = (item_w - padding_left - padding_right).max(0.0);
         let inner_h = (item_h - padding_top - padding_bottom).max(0.0);
 
-        let mut visible_count = 0usize;
+        // hidden 子项不参与纵向流（不占位、也不占 gap）。
+        let children = layout_util::visible_children(layout);
         let mut total_weight = 0.0f32;
         let mut fixed_height = 0.0f32;
-        for child in &layout.children {
-            // hidden 子项不参与纵向流（不占位）。
-            if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                continue;
-            }
-            visible_count += 1;
+        for child in &children {
             if self.is_match_parent(child, "height") {
                 // match_parent 高度不参与权重/固定高度累加
             } else if let Some(w) = self.get_attr_weight(child, "weight") {
@@ -3803,21 +3771,13 @@ impl TabControl {
             }
         }
 
-        let gap_total = if visible_count > 1 {
-            space * (visible_count as f32 - 1.0)
-        } else {
-            0.0
-        };
+        let gap_total = layout_util::gap_total(space, children.len());
         let weight_available = (inner_h - fixed_height - gap_total).max(0.0);
 
         let mut positions = Vec::new();
         let mut y_offset = padding_top;
         let mut placed = 0usize;
-        for child in &layout.children {
-            // hidden 子项：不列入、不推进 y_offset（不占位）。
-            if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                continue;
-            }
+        for child in &children {
             let h = if self.is_match_parent(child, "height") {
                 inner_h
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -3835,7 +3795,7 @@ impl TabControl {
             if placed > 0 {
                 y_offset += space;
             }
-            positions.push((item_x + padding_left, item_y + y_offset, w, h, child));
+            positions.push((item_x + padding_left, item_y + y_offset, w, h, *child));
             y_offset += h;
             placed += 1;
         }
