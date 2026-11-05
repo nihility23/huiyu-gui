@@ -15,7 +15,8 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
-use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, DndAuto};
+use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, DndAuto,
+    row_text_width, row_label_text_x, row_button_text_x};
 use crate::operation::hoverable::Hoverable;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -4101,12 +4102,8 @@ impl TabControl {
                 _ => None,
             });
 
-        let text_width = raw_text.len() as f32 * font_size * 0.6;
-        let text_x = match h_align.as_deref() {
-            Some("center") => x + (width - text_width) / 2.0,
-            Some("right") => x + width - text_width - 5.0,
-            _ => x + 10.0,
-        };
+        let text_width = row_text_width(render, &raw_text, font_size);
+        let text_x = row_label_text_x(text_width, x, width, h_align.as_deref());
 
         let text_y = y + (height - font_size) / 2.0;
 
@@ -4159,9 +4156,14 @@ impl TabControl {
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
-        // 按钮文本居中
-        let text_width = raw_text.len() as f32 * font_size * 0.6;
-        let text_x = x + (width - text_width) / 2.0;
+        // 按钮文本：默认水平居中；`h-align: left/right` 贴内缘（此前该属性被完全忽略）
+        let h_align = component.attributes.get("h-align")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                _ => None,
+            });
+        let text_width = row_text_width(render, &raw_text, font_size);
+        let text_x = row_button_text_x(text_width, x, width, h_align.as_deref());
         let text_y = y + (height - font_size) / 2.0;
         let text_obj = Text::new(text_x as i32, text_y as i32, raw_text)
             .with_font(Font::new(theme.font_family.clone(), font_size));

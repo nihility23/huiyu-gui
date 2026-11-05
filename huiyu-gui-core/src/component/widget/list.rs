@@ -13,7 +13,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index};
+use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index,
+    row_text_width, row_label_text_x, row_button_text_x};
 use crate::component::widget::scrollview::{
     ScrollAnim, scroll_now_ms, SCROLL_MODE_FOLLOW, SCROLL_MODE_IDLE, SCROLL_FOLLOW_TAU,
     SCROLL_FLING_TAU, SCROLL_FLING_MIN_VEL, SCROLL_FLING_MAX_VEL, SCROLL_SETTLE_EPS,
@@ -595,29 +596,29 @@ impl List {
         let padding_left = self.get_attr_px(layout, "padding-left").unwrap_or(0.0);
         let padding_right = self.get_attr_px(layout, "padding-right").unwrap_or(0.0);
         let inner_start = padding_left;
-        let mut x_offset = inner_start;
         let mut match_parent_count = 0usize;
         let mut total_weight = 0.0f32;
 
-        // 第一遍：统计固定宽度(含估算)、match_parent数量和weight总和；固定档累加含 space 间距。
+        // 第一遍：统计固定宽度(含估算)、match_parent数量和weight总和。
+        // 间距按「整行 n 个子件共 n-1 个 gap」一次预留，不能只在固定宽子件后面累加：
+        // 漏算弹性子件两侧的 gap 会把那几段间距当成弹性空间分配出去，行内容比 List 宽
+        // 出一截，行末按钮右端被自身裁剪切掉（list_tree.ui 行末按钮实测少 8px）。
         let n = layout.children.len();
+        let gap_total = if n > 1 { space * (n as f32 - 1.0) } else { 0.0 };
+        let mut fixed_total = 0.0f32;
         for child in &layout.children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
             } else if let Some(_weight) = self.get_attr_weight(child, "weight") {
                 total_weight += _weight;
             } else {
-                let w = self.estimate_child_width(child, index);
-                x_offset += w + space;
+                fixed_total += self.estimate_child_width(child, index);
             }
-        }
-        // 收尾多余的一个 space
-        if n > 0 {
-            x_offset -= space;
         }
 
         // match_parent / weight 的子组件平分剩余宽度
-        let remaining_width = (total_width - x_offset - padding_right).max(0.0);
+        let remaining_width =
+            (total_width - inner_start - fixed_total - gap_total - padding_right).max(0.0);
         let match_parent_width = if match_parent_count > 0 {
             remaining_width / match_parent_count as f32
         } else {
@@ -842,12 +843,8 @@ impl List {
                 _ => None,
             });
 
-        let text_width = text.len() as f32 * font_size * 0.6;
-        let text_x = match h_align.as_deref() {
-            Some("center") => x + (width - text_width) / 2.0,
-            Some("right") => x + width - text_width - 5.0,
-            _ => x + 10.0,
-        };
+        let text_width = row_text_width(render, &text, font_size);
+        let text_x = row_label_text_x(text_width, x, width, h_align.as_deref());
 
         let text_y = y + (height - font_size) / 2.0;
 
@@ -916,9 +913,10 @@ impl List {
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
-        // 按钮文本居中
-        let text_width = text.len() as f32 * font_size * 0.6;
-        let text_x = x + (width - text_width) / 2.0;
+        // 按钮文本：默认水平居中；`h-align: left/right` 贴内缘（此前该属性被完全忽略）
+        let h_align = self.get_attr_string(component, "h-align");
+        let text_width = row_text_width(render, &text, font_size);
+        let text_x = row_button_text_x(text_width, x, width, h_align.as_deref());
         let text_y = y + (height - font_size) / 2.0;
         let text_obj = Text::new(text_x as i32, text_y as i32, text)
             .with_font(Font::new(theme.font_family.clone(), font_size));
@@ -1695,5 +1693,52 @@ mod tests {
         assert!(list.get_clicked_child(10.0, 2.0, 0).is_none(), "按钮上方的行顶留白不应命中");
         assert!(list.get_clicked_child(10.0, 36.0, 0).is_none(), "按钮下方留白不应命中");
         assert!(list.get_clicked_child(10.0, 60.0, 1).is_some(), "第二行按钮中部（40+20）应命中");
+    }
+
+    /// 复刻 `list_tree.ui` 行模板的水平分配：`padding-left: 8` + `space: 8` 下
+    /// 「序号 30 / 名称 weight / 按钮 60」应刚好铺满 List 宽度，行末按钮不再被裁 8px。
+    ///
+    /// 旧实现只在固定宽子件后面累加 space，收尾又只减一次，漏算了 weight 子件两侧的两个
+    /// gap → 剩余宽度多出 16px，整行内容越界，按钮右端被 List 自身裁剪切掉。
+    #[test]
+    fn row_template_spaces_fit_inside_list_width() {
+        let mut idx = Component::new("Label".to_string());
+        idx.attributes.insert("text".to_string(), text("{{index}}"));
+        idx.attributes.insert("width".to_string(), px(30.0));
+
+        let mut name = Component::new("Label".to_string());
+        name.attributes.insert("text".to_string(), text("$name"));
+        name.attributes.insert("width".to_string(), px(0.0));
+        name.attributes.insert("weight".to_string(), AttrValue::Weight(1));
+
+        let mut button = Component::new("Button".to_string());
+        button.attributes.insert("text".to_string(), text("查看"));
+        button.attributes.insert("width".to_string(), px(60.0));
+        button.attributes.insert("height".to_string(), px(28.0));
+        button.attributes.insert("@click".to_string(), text("click_list_item"));
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        row.attributes.insert("height".to_string(), px(40.0));
+        row.attributes.insert("space".to_string(), px(8.0));
+        row.attributes.insert("padding-left".to_string(), px(8.0));
+        row.children.push(idx);
+        row.children.push(name);
+        row.children.push(button);
+
+        let mut list = List::new(0.0, 0.0, 794.0, 200.0);
+        list.set_item_layout_template(row);
+        let row = list.item_layout_template.clone().expect("行模板应已装入");
+        let pos = list.calc_hlayout_child_positions(&row, 0.0, 40.0, 0);
+
+        assert_eq!(pos.len(), 3);
+        assert_eq!((pos[0].0, pos[0].1), (8.0, 30.0), "首个子件从 padding-left 起、宽 30");
+        assert_eq!((pos[1].0, pos[1].1), (46.0, 680.0), "weight 子件宽 = 794-8-90(固定)-16(两个 gap)");
+        assert_eq!((pos[2].0, pos[2].1), (734.0, 60.0));
+        assert_eq!(pos[2].0 + pos[2].1, list.width, "行末按钮右端应与 List 右边界齐平");
+
+        // 命中区同口径：按钮覆盖 734..794，越过右边界不再命中
+        assert!(list.get_clicked_child(793.0, 20.0, 0).is_some());
+        assert!(list.get_clicked_child(795.0, 20.0, 0).is_none());
     }
 }

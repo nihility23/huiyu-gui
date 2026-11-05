@@ -16064,6 +16064,81 @@ fn get_attr_box_shadow(
 // 不再另写一份包装函数体。
 pub(crate) use crate::ui::builder::parse_color;
 
+// ========== 行模板（List/Tree/Tab）自绘文本的度量与水平对齐 ==========
+//
+// 这三处的行内文字不走 `Button`/`Label` 组件的排版，而是各自 `render_*_at` 直接摆位置。
+// 旧实现用 `text.len() as f32 * font_size * 0.6` 估算字宽：`len()` 是 **UTF-8 字节数**，
+// 一个汉字算 3 字节，两个汉字（"查看"）被估成 6×字号×0.6 ≈ 50px，而真实字宽仅约 2×字号，
+// 于是居中偏左近 12px、右对齐越界；同一个按钮在通用 `Button` 组件里却是用实测字宽居中的，
+// 两条路径观感不一致（"Tree 居中、List 不居中"的错觉即源于此）。
+
+/// 行模板自绘文本的实测宽度（逻辑像素）。
+///
+/// 优先用渲染器实测 advance（带缓存，与 [`Widget`] 内 `Button` 的
+/// `render.get_text_width` 同口径）；渲染器未实现测量（返回 0/非有限值）时回落到
+/// 按字符数估算：CJK 按 1.0 字宽、其余按 0.6，与 `List::estimate_child_width` 同口径。
+pub(crate) fn row_text_width(render: &dyn Render, text: &str, font_size: f32) -> f32 {
+    let measured = render.get_text_width(text, font_size);
+    if measured.is_finite() && measured > 0.0 {
+        return measured;
+    }
+    let cjk = text.chars().filter(|c| (*c as u32) > 0x2e80).count() as f32;
+    let other = text.chars().count() as f32 - cjk;
+    other * font_size * 0.6 + cjk * font_size
+}
+
+/// 行模板内 `Label` 文本的水平起点：`center` 按实测字宽在槽内居中、`right` 贴右内缘
+/// （留 5px）、其余（含未声明/`left`）左内缩 10px——与旧实现逐像素一致，仅把字宽换成实测值。
+pub(crate) fn row_label_text_x(text_width: f32, x: f32, width: f32, h_align: Option<&str>) -> f32 {
+    match h_align.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("center") => x + (width - text_width) / 2.0,
+        Some("right") => (x + width - text_width - 5.0).max(x),
+        _ => x + 10.0,
+    }
+}
+
+/// 行模板内 `Button` 文本的水平起点：默认居中（与通用 `Button` 一致），
+/// 显式 `h-align: left`/`right` 时贴内缘并留 8px 呼吸（同 `Button` 的 `inner_pad`）。
+pub(crate) fn row_button_text_x(text_width: f32, x: f32, width: f32, h_align: Option<&str>) -> f32 {
+    match h_align.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("left") => x + 8.0,
+        Some("right") => (x + width - text_width - 8.0).max(x),
+        _ => x + (width - text_width) / 2.0,
+    }
+}
+
+/// 行模板文本水平对齐规则单测：按实测字宽（而非 UTF-8 字节数）摆位。
+#[cfg(test)]
+mod row_template_text_tests {
+    use super::{row_button_text_x, row_label_text_x};
+
+    /// "查看" 实测约 28px（2×14）；旧的字节估算会算成 6×14×0.6 = 50.4px，居中偏左近 12px。
+    #[test]
+    fn label_text_x_centers_and_right_aligns_by_measured_width() {
+        // 60px 槽内 28px 文字 → 左留白 16，两侧对称
+        assert_eq!(row_label_text_x(28.0, 0.0, 60.0, Some("center")), 16.0);
+        // 大小写/空白不敏感
+        assert_eq!(row_label_text_x(28.0, 0.0, 60.0, Some(" Center ")), 16.0);
+        // right：贴右内缘留 5px
+        assert_eq!(row_label_text_x(28.0, 0.0, 60.0, Some("right")), 27.0);
+        // 未声明 / left：左内缩 10px（保持旧行为）
+        assert_eq!(row_label_text_x(28.0, 0.0, 60.0, None), 10.0);
+        assert_eq!(row_label_text_x(28.0, 0.0, 60.0, Some("left")), 10.0);
+        // 文字比槽宽时 right 不越到槽左侧外
+        assert_eq!(row_label_text_x(80.0, 0.0, 60.0, Some("right")), 0.0);
+    }
+
+    /// 按钮默认居中；显式 `h-align` 才贴内缘（旧实现完全忽略该属性）。
+    #[test]
+    fn button_text_x_defaults_to_center_and_honors_h_align() {
+        assert_eq!(row_button_text_x(28.0, 0.0, 60.0, None), 16.0);
+        assert_eq!(row_button_text_x(28.0, 0.0, 60.0, Some("center")), 16.0);
+        assert_eq!(row_button_text_x(28.0, 0.0, 60.0, Some("left")), 8.0);
+        assert_eq!(row_button_text_x(28.0, 0.0, 60.0, Some("right")), 24.0);
+        assert_eq!(row_button_text_x(80.0, 0.0, 60.0, Some("right")), 0.0);
+    }
+}
+
 /// 浮层 `visible` 绑定的状态跃变语义单测（见 [`WidgetRegistry::set_widget_attr`] 的 visible 分支）。
 #[cfg(test)]
 mod overlay_visible_binding_tests {
