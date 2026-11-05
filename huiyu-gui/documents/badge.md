@@ -91,6 +91,54 @@ Badge {
 }
 ```
 
+### 标记偏移与字号
+
+`offset-x` / `offset-y` 在 `corner` 锚点基础上再叠加像素偏移（负值向内收）；`font-size` 调整标记文字字号，标记胶囊高度随字号自适应。
+
+```qml
+Badge {
+    value: "6"
+    type: primary
+    offset-x: 8px
+    offset-y: 8px
+    font-size: 16px
+    Label { text: "Inbox" }
+}
+```
+
+### 隐藏标记与零值
+
+`hidden: true` 只隐藏标记、包裹的内容照常显示；`show-zero: false` 时 `value` 为 `0` 不显示标记（默认 `true`，即显示 `0`）。
+
+```qml
+# 内容照常显示，不画标记
+Badge {
+    value: "99"
+    hidden: true
+    Label { text: "Inbox" }
+}
+
+# 计数为 0 时不显示标记
+Badge {
+    value: "0"
+    show-zero: false
+    Label { text: "Comments" }
+}
+```
+
+### 包裹图标
+
+内容可以是 `Image` 等任意组件，标记锚定内容右上角并溢出绘制；只需「提示有无」时配合 `is-dot` 用小圆点。
+
+```qml
+Badge {
+    width: 44px
+    height: 40px
+    is-dot: true
+    Image { src: "assets/image/notice.png" width: match_parent height: match_parent fit: contain }
+}
+```
+
 ### 文字颜色与描边
 
 `text-color` 自定义标记文字色（默认白色）；`border-color` 设置后启用描边（配合 `border-width`，缺色回退白色）。

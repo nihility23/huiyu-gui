@@ -2332,6 +2332,20 @@ mod tests {
         }
     }
 
+    /// 全部分类片段的语法守护：片段只在宏展开期被内嵌为字符串，语法问题（如串内裸写
+    /// `\"` 转义——词法器的字符串规则不支持转义、会在运行期切页时 panic）要到运行期才暴露。
+    /// 这里按 `PAGES` 逐页解析一遍，把问题前移到测试。
+    #[test]
+    fn all_snippets_parse() {
+        for name in super::PAGES {
+            let view = global_api::create_view(name)
+                .unwrap_or_else(|| panic!("view '{name}' 未注册"));
+            let ui = view.get_ui_content();
+            huiyu_gui::core::ui::builder::UiBuilder::parse(&ui)
+                .unwrap_or_else(|e| panic!("{name} 片段解析失败：{e}"));
+        }
+    }
+
     /// 片段语法守护：`.ui` 在宏展开期只被内嵌为字符串，语法/属性写法错误要等运行期
     /// `update_region_from_view` 才暴露，故把「片段能被 DSL 解析器接受」前移到测试。
     /// 这里盯的是 choice 片段里新增的 Switch 颜色 / 尺寸写法。
@@ -2399,6 +2413,120 @@ mod tests {
         );
         assert_eq!(slider.track_thickness, 6.0);
         assert_eq!(slider.value, 120.0);
+    }
+
+    /// badge 片段的示例守护：先确认整段仍可解析，再核对「偏移与字号 / 隐藏与零值 /
+    /// 包裹图标」三段示例都还在，并走一遍「解析 → 布局 → 建控件」确认属性真的落到控件上。
+    /// 这些属性只由工厂在创建期读取，DSL 里写成错的属性名不会报错、只会在页面上「没效果」，
+    /// 故需要测试盯住。
+    #[test]
+    fn badge_snippet_examples_apply() {
+        use huiyu_gui::core::component::widget::badge::Badge;
+        use huiyu_gui::huiyu_gui_ui::tree::tokenizer::{parse_layout, Component};
+
+        /// 递归统计满足条件的 Badge 节点（说明文案里的同名字样不参与，只看解析结果）
+        fn count_badges(nodes: &[Component], pred: &dyn Fn(&Component) -> bool) -> usize {
+            nodes
+                .iter()
+                .map(|n| {
+                    let here = usize::from(n.tag == "Badge" && pred(n));
+                    here + count_badges(&n.children, pred)
+                })
+                .sum()
+        }
+        let has_attr = |n: &Component, key: &str| n.attributes.contains_key(key);
+
+        let view = global_api::create_view("ui/ac/badge").unwrap();
+        let ui = view.get_ui_content();
+        huiyu_gui::core::ui::builder::UiBuilder::parse(&ui)
+            .unwrap_or_else(|e| panic!("ui/ac/badge 片段解析失败：{e}"));
+        let comps = parse_layout(&ui);
+        assert!(
+            count_badges(&comps, &|n| has_attr(n, "offset-x")) >= 3,
+            "片段应保留偏移示例（正/负偏移 + 图标偏移）"
+        );
+        assert!(
+            count_badges(&comps, &|n| has_attr(n, "hidden")) >= 2,
+            "片段应保留 hidden 示例"
+        );
+        assert!(
+            count_badges(&comps, &|n| has_attr(n, "show-zero")) >= 2,
+            "片段应保留 show-zero 示例"
+        );
+        assert!(
+            count_badges(&comps, &|n| has_attr(n, "font-size")) >= 2,
+            "片段应保留标记字号示例"
+        );
+        assert_eq!(
+            count_badges(&comps, &|n| n.children.iter().any(|c| c.tag == "Image")),
+            4,
+            "片段应保留 4 个包裹 Image 的示例"
+        );
+
+        // 属性 → 控件：负偏移、字号、隐藏与零值都必须由工厂读入
+        let comps = parse_layout(
+            r#"Badge { width: 60px height: 32px value: "0" show-zero: false hidden: true
+                       offset-x: -6px offset-y: 4px font-size: 16px
+                       Image { src: "assets/image/bubble.png" width: 40px height: 40px } }"#,
+        );
+        let layouts = huiyu_gui::huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Badge 应被工厂创建");
+        let w = ptr.lock().unwrap();
+        let badge = w
+            .as_any()
+            .downcast_ref::<Badge>()
+            .expect("应可 downcast 回 Badge");
+        assert!(badge.hidden, "hidden: true 只隐藏标记、内容照常绘制");
+        assert!(!badge.show_zero);
+        assert_eq!(badge.offset_x, -6.0, "负偏移应原样保留");
+        assert_eq!(badge.offset_y, 4.0);
+        assert_eq!(badge.font_size, 16.0);
+        assert_eq!(badge.content_count(), 1, "包裹的 Image 应作为内容子件被创建");
+    }
+
+    /// List 点击后「选中行 == 悬停行」守护：`draw_item_background` 对 selected 与 hovered
+    /// 各画一次，悬停索引一旦陈旧（ScrollView 滚动只移内容、不产生 MouseMoveEvent）就会
+    /// 出现「点 A 亮 A、另一行也亮」。这里锁定按下/提交会把行级悬停钉到命中行，
+    /// 且行高取行模板高度（85px 落第 2 行而非按默认 50px 算出的第 1 行）。
+    #[test]
+    fn list_click_pins_hover_to_clicked_row() {
+        use huiyu_gui::core::component::widget::list::List;
+        use huiyu_gui::core::operation::hoverable::Hoverable;
+        use huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(
+            r#"List { width: 300px height: 200px item-count: 5
+                      ListItemLayout { HLayout { height: 40px width: match_parent } } }"#,
+        );
+        let layouts = huiyu_gui::huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("List 应被工厂创建");
+        let mut w = ptr.lock().unwrap();
+        // 建控件阶段不落布局，命中前先给出与绘制一致的几何
+        w.set_position(0.0, 0.0);
+        w.set_size(300.0, 200.0);
+        let list = w
+            .as_any_mut()
+            .downcast_mut::<List>()
+            .expect("应可 downcast 回 List");
+
+        list.handle_mouse_move(10.0, 5.0);
+        assert_eq!(list.get_hovered_index(), Some(0), "光标在第 0 行");
+        // 第 2 行占 [80,120)
+        list.handle_mouse_pressed(10.0, 85.0);
+        assert_eq!(
+            list.get_hovered_index(),
+            Some(2),
+            "按下即把行级悬停钉到命中行（否则旧悬停行会一起亮）"
+        );
+        let _ = list.build_pending_click_events(1);
+        assert_eq!(list.get_selected_index(), Some(2), "行高按模板 40px 命中，应选中第 2 行");
+        assert_eq!(
+            list.get_hovered_index(),
+            Some(2),
+            "提交后悬停必须归到选中行，否则会多亮一行"
+        );
     }
 
     /// shell 必须含 content_slot 插槽；每个片段必须有非空内容

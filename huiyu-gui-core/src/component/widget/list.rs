@@ -1098,12 +1098,32 @@ impl List {
             self.scrollbar_drag_start_offset = self.scroll_offset;
             // 按在自身滚动条上：进入 1:1 拖拽，取消任何待提交点击（不选中）。
             self.pending_press = None;
+            self.hovered_index = None;
         } else {
             // 命中某项只暂存为待提交，不即时改选中/派发——选中 + @click 延迟到抬起后的
             // MouseClickEvent（见 build_pending_click_events）。触屏滚动不产生该事件→不误触。
             let clicked = self.get_clicked_item_index(mx, my);
             self.pending_press = clicked.map(|index| (index, mx, my));
+            // 行级悬停钉到按下行：滚轮/惯性/程序化滚动只移动内容、不产生 MouseMoveEvent，
+            // `hovered_index` 可能仍停在滚动前的旧行；不校正就会与提交后的选中行叠加成
+            // 「点 A 亮 A、另一行也亮」的双高亮（见 draw_item_background）。
+            self.hovered_index = clicked;
         }
+    }
+
+    /// 行数口径：`render` 在「无数据但有行模板」时兜底画 5 行演示内容。命中/悬停必须与
+    /// 绘制同口径，否则会命中到不存在的行或漏掉可悬停行。
+    fn effective_row_count(&self) -> usize {
+        if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count }
+    }
+
+    /// 行高口径：`render` 按行模板自身的 height 绘制，故命中/悬停/滚动范围也必须用同一值。
+    /// 两套口径（模板高度 vs `item_height`）一旦不一致，就表现为「点这行、亮的是另一行」。
+    fn row_height(&self) -> f32 {
+        self.item_layout_template
+            .as_ref()
+            .and_then(|t| self.get_attr_px(t, "height"))
+            .unwrap_or(self.item_height)
     }
 
     /// 根据鼠标坐标计算点击了哪个列表项（返回项索引）
@@ -1111,11 +1131,13 @@ impl List {
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
             return None;
         }
-        let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
+        let count = self.effective_row_count();
         if count == 0 { return None; }
+        let row_h = self.row_height();
+        if row_h <= 0.0 { return None; }
 
         let relative_y = my - self.y;
-        let index = ((relative_y + self.scroll_offset) / self.item_height).floor() as usize;
+        let index = ((relative_y + self.scroll_offset) / row_h).floor() as usize;
         if index < count { Some(index) } else { None }
     }
 
@@ -1173,6 +1195,9 @@ impl List {
             None => return Vec::new(),
         };
         self.selected_index = Some(index);
+        // 选中与悬停归一：按下之后可能又发生滚动/移动，提交时再钉一次，保证重绘只有
+        // 一行高亮（陈旧 hovered_index 会额外点亮一行）。
+        self.hovered_index = Some(index);
         let data_str = self.get_item_display_value(index).unwrap_or_default();
         let mut events = Vec::new();
         let mut event = Event::new(EventType::Click, id).with_item(index, data_str.clone());
@@ -1310,11 +1335,7 @@ impl Widget for List {
         let theme = crate::theme::get_theme();
 
         // 兜底：如果item_count为0但有模板，使用测试数据渲染
-        let effective_count = if self.item_count == 0 && self.item_layout_template.is_some() {
-            5
-        } else {
-            self.item_count
-        };
+        let effective_count = self.effective_row_count();
 
         if effective_count == 0 && self.item_layout_template.is_none() {
             return;
@@ -1339,7 +1360,7 @@ impl Widget for List {
         }
 
         if let Some(ref template) = self.item_layout_template {
-            let template_height = self.get_attr_px(template, "height").unwrap_or(self.item_height);
+            let template_height = self.row_height();
 
             for i in 0..effective_count {
                 let item_y = self.y + (i as f32) * template_height - self.scroll_offset;
@@ -1468,10 +1489,16 @@ impl Hoverable for List {
             return;
         }
 
+        // 与命中/绘制同一行高与行数口径：口径不一致时悬停行会与光标实际所在行错开。
+        let row_h = self.row_height();
+        if row_h <= 0.0 {
+            self.hovered_index = None;
+            return;
+        }
         let relative_y = my - self.y + self.scroll_offset;
-        let item_index = (relative_y / self.item_height) as usize;
+        let item_index = (relative_y / row_h) as usize;
 
-        if item_index < self.item_count {
+        if item_index < self.effective_row_count() {
             self.hovered_index = Some(item_index);
         } else {
             self.hovered_index = None;

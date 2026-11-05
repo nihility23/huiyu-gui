@@ -4773,7 +4773,14 @@ impl WidgetRegistry {
                 } else if let Some(sv) =
                     w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
                 {
+                    let before = events.len();
                     events.extend(sv.commit_pending_list_clicks());
+                    // 内层 List 的选中变化只在容器内部登记了脏子件；容器自身不标脏时 registry
+                    // 不会重绘该 ScrollView，选中高亮就停在上一次点击的行（旧选中行残留），
+                    // 必须把容器一并标脏，让本次点击当帧就重绘。
+                    if events.len() > before {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
             }
         }

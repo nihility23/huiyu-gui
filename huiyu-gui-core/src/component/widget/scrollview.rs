@@ -2078,10 +2078,13 @@ impl ScrollView {
             return true;
         }
         self.prepare_layout();
-        if self.forward_wheel_to_inner(mx, my, delta) {
-            return true;
+        if !self.forward_wheel_to_inner(mx, my, delta) {
+            self.handle_scroll(delta);
         }
-        self.handle_scroll(delta);
+        // 内容已相对光标位移，按新偏移重算内部 List/Tree 的行级悬停；否则高亮停在滚动前的
+        // 旧行，点击后又亮起选中行 → 两行同时高亮。渐进/惯性动画期间偏移仍逐帧变化，此处
+        // 覆盖首帧；动画残差由下一次真实 MouseMove 或点击提交（List 把悬停钉到选中行）校正。
+        self.refresh_inner_row_hover(mx, my);
         true
     }
 
@@ -2219,6 +2222,48 @@ impl ScrollView {
             }
         }
         false
+    }
+
+    /// 滚动后按当前光标重算内部 List/Tree 的行级悬停。
+    ///
+    /// 滚轮/惯性只移动内容、不产生 MouseMoveEvent，`hovered_index` 会停在滚动前的旧行：
+    /// 渲染时光标所在行不着色、旧行反而亮着；紧接着点击再亮起选中行就成了「两行同时高亮」。
+    /// 命中口径与 hover 主路径一致（屏幕坐标折算内容空间），仅在行索引真变化时标脏。
+    fn refresh_inner_row_hover(&mut self, mx: f32, my: f32) {
+        let adjusted_y = my + self.scroll_offset;
+        let mx = mx + self.scroll_offset_x;
+        let target: Option<(WidgetPtr, bool)> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter()
+                .find(|c| {
+                    (c.tag == "List" || c.tag == "Tree")
+                        && mx >= c.x && mx <= c.x + c.width
+                        && adjusted_y >= c.y && adjusted_y <= c.y + c.height
+                })
+                .map(|c| (c.widget.clone(), c.tag == "List"))
+        };
+        let (widget_ptr, is_list) = match target {
+            Some(t) => t,
+            None => return,
+        };
+        let mut changed = false;
+        if let Ok(mut w) = widget_ptr.lock() {
+            use crate::operation::hoverable::Hoverable;
+            if is_list {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    let before = list.get_hovered_index();
+                    list.handle_mouse_move(mx, adjusted_y);
+                    changed = before != list.get_hovered_index();
+                }
+            } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                let before = tree.get_hovered_row_index();
+                tree.handle_mouse_move(mx, adjusted_y);
+                changed = before != tree.get_hovered_row_index();
+            }
+        }
+        if changed {
+            self.mark_child_dirty(&widget_ptr);
+        }
     }
 
     /// 触控板横向手势（滚轮 delta_x）：转发给光标所在的内部 Table，推动其自带的横向滚动条。
@@ -3651,17 +3696,22 @@ impl ScrollView {
                     }
                 } else if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     use crate::operation::hoverable::Hoverable;
-                    let was_hovered = list.is_hovered();
+                    // 必须比行级索引而非 is_hovered()：行 A→B 时「是否有悬停」不变，只比布尔
+                    // 会漏掉整条行切换；且不登记脏子件时，本容器渲染会命中「无脏子组件早退」，
+                    // 悬停高亮永远停在某一帧，表现为光标在此行、亮的却是旧行。
+                    let was_index = list.get_hovered_index();
                     list.handle_mouse_move(mx, adjusted_y);
-                    if was_hovered != list.is_hovered() {
+                    if was_index != list.get_hovered_index() {
                         changed = true;
+                        self.mark_child_dirty(m);
                     }
                 } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     use crate::operation::hoverable::Hoverable;
-                    let was_hovered = tree.is_hovered();
+                    let was_row = tree.get_hovered_row_index();
                     tree.handle_mouse_move(mx, adjusted_y);
-                    if was_hovered != tree.is_hovered() {
+                    if was_row != tree.get_hovered_row_index() {
                         changed = true;
+                        self.mark_child_dirty(m);
                     }
                 } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     // 内部 Table：行悬停高亮 + 下拉(枚举)列选项面板悬停高亮（面板展开时）。
