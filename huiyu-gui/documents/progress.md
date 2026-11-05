@@ -54,6 +54,16 @@ Progress {
 }
 ```
 
+### 百分比文字位置
+
+`show-percentage` 打开后，`text-position` 控制文字沿主轴的位置：`start`（头部）/ `center`（居中，默认）/ `end`（尾部）。主轴随 `orientation` 切换——水平沿宽度（start=左、end=右），垂直沿高度（因自底向上填充，start=底、end=顶）。
+
+```qml
+Progress { width: 200px show-percentage: true text-position: start }
+Progress { width: 200px show-percentage: true text-position: center }
+Progress { width: 200px show-percentage: true text-position: end }
+```
+
 ## Progress Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -61,6 +71,7 @@ Progress {
 | value | 当前进度值 | number | — | — |
 | min / max | 取值范围 | number | — | 0 / 100 |
 | show-percentage | 是否显示百分比文字 | boolean | true / false | false |
+| text-position | 百分比文字位置（沿主轴，随方向切换） | string | start / center / end | center |
 | indeterminate | 不确定进度动画 | boolean | true / false | false |
 | orientation | 方向 | string | horizontal / vertical | horizontal |
 | status | 进度状态 | string | normal / success / warning / error | normal |

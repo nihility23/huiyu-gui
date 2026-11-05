@@ -40,13 +40,25 @@ Divider {
 }
 ```
 
+### 文字左 / 中 / 右定位
+
+文字默认居中（`text-align: center`）。设为 `left` / `right` 时，`text-offset` 表示文字距分割线近端（左对齐距开头、右对齐距结尾）的距离；居中时 `text-offset` 无意义。
+
+```qml
+Divider { width: match_parent text: "左对齐" text-align: left  text-offset: 24px }
+Divider { width: match_parent text: "居中"   text-align: center }
+Divider { width: match_parent text: "右对齐" text-align: right text-offset: 24px }
+```
+
 ## Divider Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | orientation | 方向 | string | horizontal / vertical | horizontal |
 | style | 线型 | string | solid / dashed / dotted | solid |
-| text | 分割线中间文字 | string | — | — |
+| text | 分割线文字 | string | — | — |
+| text-align | 文字水平位置 | string | left / center / right | center |
+| text-offset | 文字距近端距离（左=距开头 / 右=距结尾，center 无效） | number (px) | — | 0 |
 | color | 线条颜色 | string | 颜色值 | 主题色 |
 | thickness | 线宽 | number (px) | — | — |
 | margin | 线外边距 | number (px) | — | — |

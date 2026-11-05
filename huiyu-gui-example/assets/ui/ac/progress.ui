@@ -8,6 +8,10 @@ VLayout {
     Progress { width: 360px height: 20px value: 60 min: 0 max: 100 show-percentage: true }
     Progress { width: 360px height: 20px value: 100 min: 0 max: 100 status: success show-percentage: true }
     Progress { width: 360px height: 20px value: 40 min: 0 max: 100 status: warning show-percentage: true }
+    Label { text: "文字位置（text-position: start / center / end，默认 center）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Progress { width: 360px height: 18px value: 65 min: 0 max: 100 show-percentage: true text-position: start }
+    Progress { width: 360px height: 18px value: 65 min: 0 max: 100 show-percentage: true text-position: center }
+    Progress { width: 360px height: 18px value: 65 min: 0 max: 100 show-percentage: true text-position: end }
     Label { text: "倒角 / 圆角（border-radius，不超过厚度一半自动收敛为胶囊）：" font-size: 14px color: #909399 width: match_parent height: 26px }
     VLayout { width: match_parent height: wrap_content space: 12px
         Progress { width: 360px height: 16px value: 70 min: 0 max: 100 border-radius: 4px show-percentage: true }

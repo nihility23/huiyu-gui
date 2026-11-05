@@ -50,6 +50,10 @@ pub struct Divider {
     pub font_size: f32,
     /// 文本颜色
     pub text_color: Color,
+    /// 文本水平位置："left" / "center" / "right"（默认 center，向后兼容）
+    pub text_align: String,
+    /// 文本距近端（left=距开头/right=距结尾）的距离（像素，center 时无意义）
+    pub text_offset: f32,
 }
 
 impl Divider {
@@ -64,6 +68,8 @@ impl Divider {
             text: None,
             font_size: 12.0,
             text_color: Color::rgb(160, 160, 170),
+            text_align: "center".to_string(),
+            text_offset: 0.0,
         }
     }
 
@@ -79,6 +85,8 @@ impl Divider {
             text: Some(text.to_string()),
             font_size: 12.0,
             text_color: Color::rgb(160, 160, 170),
+            text_align: "center".to_string(),
+            text_offset: 0.0,
         }
     }
 
@@ -105,6 +113,16 @@ impl Divider {
     pub fn set_text(&mut self, text: &str) {
         self.text = Some(text.to_string());
     }
+
+    /// 设置文本水平位置（"left" / "center" / "right"，其余值按 center 处理）
+    pub fn set_text_align(&mut self, align: &str) {
+        self.text_align = align.to_lowercase();
+    }
+
+    /// 设置文本距近端的距离（像素，负值夹到 0）
+    pub fn set_text_offset(&mut self, offset: f32) {
+        self.text_offset = offset.max(0.0);
+    }
 }
 
 impl Divider {
@@ -124,19 +142,22 @@ impl Divider {
         if let Some(ref text) = self.text {
             // 带文本的分割线：文本两侧各一条线
             let text_width = render.get_text_width(text, self.font_size);
-            let text_x = self.x + (self.width - text_width) / 2.0;
+            let line_start = self.x + self.margin;
+            let line_end = self.x + self.width - self.margin;
+            // 依 text_align / text_offset 计算文字左起点
+            let text_x = self.compute_text_x(text_width, line_start, line_end);
             let text_padding = 8.0;
 
             // 左侧线条
             let left_end = text_x - text_padding;
-            if left_end > self.x + self.margin {
-                self.draw_line(render, self.x + self.margin, line_y, left_end, line_y);
+            if left_end > line_start {
+                self.draw_line(render, line_start, line_y, left_end, line_y);
             }
 
             // 右侧线条
             let right_start = text_x + text_width + text_padding;
-            if right_start < self.x + self.width - self.margin {
-                self.draw_line(render, right_start, line_y, self.x + self.width - self.margin, line_y);
+            if right_start < line_end {
+                self.draw_line(render, right_start, line_y, line_end, line_y);
             }
 
             // 文本
@@ -148,6 +169,18 @@ impl Divider {
         } else {
             // 普通分割线
             self.draw_line(render, self.x + self.margin, line_y, self.x + self.width - self.margin, line_y);
+        }
+    }
+
+    /// 依据 text_align/text_offset 计算文字左起点 x（纯几何，供单测）。
+    /// - left：文字距分割线开头 `text_offset`
+    /// - right：文字距分割线结尾 `text_offset`
+    /// - center（含未知值）：整体居中，向后兼容
+    fn compute_text_x(&self, text_width: f32, line_start: f32, line_end: f32) -> f32 {
+        match self.text_align.as_str() {
+            "left" => line_start + self.text_offset,
+            "right" => line_end - self.text_offset - text_width,
+            _ => self.x + (self.width - text_width) / 2.0,
         }
     }
 
@@ -253,5 +286,108 @@ impl Widget for Divider {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    /// 运行时属性回填（DSL `{{}}` 绑定/设计器实时编辑）：与 create_widget 工厂臂口径一致，
+    /// Divider 无 BindableWidget 派生宏，故手写全部强类型分支，未识别项交公共几何兜底。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "orientation" => match value.to_lowercase().as_str() {
+                "vertical" | "v" => self.set_orientation(LayoutDirection::Vertical),
+                _ => self.set_orientation(LayoutDirection::Horizontal),
+            },
+            "style" => match value.to_lowercase().as_str() {
+                "dashed" => self.set_style(DividerStyle::Dashed),
+                "dotted" => self.set_style(DividerStyle::Dotted),
+                _ => self.set_style(DividerStyle::Solid),
+            },
+            "color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.set_color(c);
+                }
+            }
+            "thickness" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.set_thickness(v);
+                }
+            }
+            "margin" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.set_margin(v);
+                }
+            }
+            "text" => self.set_text(value),
+            "text-align" => self.set_text_align(value),
+            "text-offset" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.set_text_offset(v);
+                }
+            }
+            _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::component::widget::widget_trait::Widget;
+
+    fn divider_with_text() -> Divider {
+        // x=0, y=0, width=100, height=20
+        let mut d = Divider::with_text(0.0, 0.0, 100.0, 20.0, "标题");
+        d.text_align = "center".to_string();
+        d
+    }
+
+    #[test]
+    fn compute_text_x_center_is_backward_compatible() {
+        let d = divider_with_text();
+        // 居中：x + (width - text_width)/2 = 0 + (100-20)/2 = 40
+        assert_eq!(d.compute_text_x(20.0, 0.0, 100.0), 40.0);
+    }
+
+    #[test]
+    fn compute_text_x_left_uses_offset_from_start() {
+        let mut d = divider_with_text();
+        d.set_text_align("left");
+        d.set_text_offset(10.0);
+        // 左：line_start(0) + offset(10) = 10
+        assert_eq!(d.compute_text_x(20.0, 0.0, 100.0), 10.0);
+    }
+
+    #[test]
+    fn compute_text_x_right_uses_offset_from_end() {
+        let mut d = divider_with_text();
+        d.set_text_align("RIGHT"); // 大小写归一
+        d.set_text_offset(10.0);
+        // 右：line_end(100) - offset(10) - text_width(20) = 70
+        assert_eq!(d.compute_text_x(20.0, 0.0, 100.0), 70.0);
+    }
+
+    #[test]
+    fn compute_text_x_respects_margin() {
+        let mut d = divider_with_text();
+        d.set_margin(5.0);
+        d.set_text_align("left");
+        d.set_text_offset(0.0);
+        // line_start = x + margin = 5；左：5 + 0 = 5
+        assert_eq!(d.compute_text_x(20.0, 5.0, 95.0), 5.0);
+    }
+
+    #[test]
+    fn set_text_offset_clamps_negative() {
+        let mut d = divider_with_text();
+        d.set_text_offset(-30.0);
+        assert_eq!(d.text_offset, 0.0);
+    }
+
+    #[test]
+    fn set_attr_routes_new_attrs() {
+        let mut d = divider_with_text();
+        d.set_attr("text-align", "left");
+        d.set_attr("text-offset", "24px");
+        assert_eq!(d.text_align, "left");
+        assert_eq!(d.text_offset, 24.0);
     }
 }

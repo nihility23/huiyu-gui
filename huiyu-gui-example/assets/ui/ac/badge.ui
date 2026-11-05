@@ -2,15 +2,37 @@
 VLayout {
     width: match_parent
     height: wrap_content
-    space: 12px
+    space: 16px
     padding: 28px
     Label { text: "Badge 徽标" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    HLayout { width: match_parent height: 56px space: 40px v-align: center
-        Badge { width: 60px height: 36px value: "3" Label { text: "Inbox" width: match_parent height: match_parent h-align: center v-align: center } }
-        Badge { width: 76px height: 36px value: "128" max: 99 Label { text: "Messages" width: match_parent height: match_parent h-align: center v-align: center } }
-        Badge { width: 52px height: 36px is-dot: true Label { text: "Todo" width: match_parent height: match_parent h-align: center v-align: center } }
-        Badge { width: 52px height: 36px value: "5" type: success Label { text: "Done" width: match_parent height: match_parent h-align: center v-align: center } }
+    Label { text: "type 主题：primary / success / warning / error / info（error 为默认红，danger 是同义旧名）。" font-size: 14px color: #67c23a width: match_parent height: 24px }
+
+    Label { text: "【主题类型】" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    HLayout { width: match_parent height: 44px space: 32px v-align: center
+        Badge { width: 52px height: 32px value: "1" type: primary  Label { text: "Primary" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 52px height: 32px value: "2" type: success  Label { text: "Success" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 52px height: 32px value: "3" type: warning  Label { text: "Warning" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 52px height: 32px value: "4" type: error    Label { text: "Error"   width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 52px height: 32px value: "5" type: info     Label { text: "Info"    width: match_parent height: match_parent h-align: center v-align: center } }
+    }
+
+    Label { text: "【自定义内容】value 任意文本 + prefix/suffix 前后缀（如 \"共 8 条\"）+ max 溢出" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    HLayout { width: match_parent height: 44px space: 32px v-align: center
+        Badge { width: 60px height: 32px value: "New" type: warning Label { text: "Feature" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 60px height: 32px value: "8" prefix: "共 " suffix: " 条" type: primary Label { text: "Records" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 76px height: 32px value: "128" max: 99 Label { text: "Messages" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 52px height: 32px is-dot: true type: error Label { text: "Todo" width: match_parent height: match_parent h-align: center v-align: center } }
+    }
+
+    Label { text: "【定位角 + 配色自定义】corner 四角定位 + text-color 文字色 + border-color 描边" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    HLayout { width: match_parent height: 48px space: 40px v-align: center
+        Badge { width: 64px height: 40px value: "TL" corner: top-left background-color: #1e1e23 Label { text: "左上" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 64px height: 40px value: "BR" corner: bottom-right background-color: #1e1e23 Label { text: "右下" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 64px height: 40px value: "99" corner: top-right text-color: #303133 border-color: #f56c6c border-width: 2px color: #fde2e2 background-color: #1e1e23 Label { text: "描边" width: match_parent height: match_parent h-align: center v-align: center } }
+    }
+
+    Label { text: "【动态计数】绑定模型字段 badge_count，点击「+1」由属性绑定自动刷新" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    HLayout { width: match_parent height: 44px space: 32px v-align: center
         Badge { width: 96px height: 36px value: {{badge_count}} type: primary Button { text: "点击 +1" width: match_parent height: match_parent @click: "on_badge_click" } }
     }
-    Label { text: "最后一枚徽标的计数绑定模型字段 badge_count：点击「+1」后由属性绑定自动刷新。" font-size: 13px color: #909399 width: match_parent height: wrap_content }
 }

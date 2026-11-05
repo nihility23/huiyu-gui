@@ -345,7 +345,7 @@ impl FloatLayout {
             if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                 if slider.handle_mouse_click(mx, my) {
                     self.pending_events.push(
-                        Event::new(EventType::Change, cid).with_value(slider.value),
+                        Event::new(EventType::Change, cid).with_value(slider.event_value()),
                     );
                     return true;
                 }

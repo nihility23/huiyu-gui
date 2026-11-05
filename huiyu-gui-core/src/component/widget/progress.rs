@@ -67,6 +67,8 @@ pub struct Progress {
     pub border_radius: f32,
     /// 条形高度（当方向为水平时为条形高度，垂直时为条形宽度）
     pub bar_thickness: f32,
+    /// 百分比文字位置："start" / "center" / "end"（默认 center，向后兼容）
+    pub text_position: String,
 }
 
 impl Progress {
@@ -85,6 +87,7 @@ impl Progress {
             track_color: None,
             border_radius: 0.0,
             bar_thickness: 0.0, // 0 表示自动（使用控件高度/宽度）
+            text_position: "center".to_string(),
         }
     }
 
@@ -171,21 +174,47 @@ impl Progress {
             LayoutDirection::Vertical => self.render_vertical(render, fill_color, track_color),
         }
 
-        // 绘制百分比文本（在进度条水平和垂直正中间）
+        // 绘制百分比文字（位置由 text_position 决定：start/center/end，默认居中向后兼容）
         if self.show_percentage && !self.indeterminate {
             let percentage = self.get_percentage();
             let percent_text = format!("{:.0}%", percentage);
             let font_size = 10.0;
-            // 使用渲染器测量文本宽度，实现水平居中
+            // 使用渲染器测量文本宽度，实现按位置对齐
             let text_width = render.get_text_width(&percent_text, font_size);
-            let text_x = self.x + (self.width - text_width) / 2.0;
-            let text_y = self.y + (self.height - font_size) / 2.0;
+            let (text_x, text_y) = self.compute_text_pos(font_size, text_width);
             let text_color = Color::rgb(220, 220, 220);
             let text_shape = Text::new(text_x as i32, text_y as i32, percent_text)
                 .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
             let text_draw_attr = DrawAttr::new()
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_draw_attr)));
+        }
+    }
+
+    /// 计算百分比文字左上角坐标（纯几何，供单测）。
+    /// 主轴随 orientation 切换：水平沿宽度、垂直沿高度（垂直填充自底向上，故 end=顶部、start=底部）；
+    /// 副轴恒居中。贴端保留 4px 内缩避免文字与端点齐平被裁。center 分支与旧渲染完全一致。
+    fn compute_text_pos(&self, font_size: f32, text_width: f32) -> (f32, f32) {
+        const PAD: f32 = 4.0;
+        match self.orientation {
+            LayoutDirection::Horizontal => {
+                let text_y = self.y + (self.height - font_size) / 2.0;
+                let text_x = match self.text_position.as_str() {
+                    "start" => self.x + PAD,
+                    "end" => self.x + self.width - text_width - PAD,
+                    _ => self.x + (self.width - text_width) / 2.0,
+                };
+                (text_x, text_y)
+            }
+            LayoutDirection::Vertical => {
+                let text_x = self.x + (self.width - text_width) / 2.0;
+                let text_y = match self.text_position.as_str() {
+                    "start" => self.y + self.height - font_size - PAD,
+                    "end" => self.y + PAD,
+                    _ => self.y + (self.height - font_size) / 2.0,
+                };
+                (text_x, text_y)
+            }
         }
     }
 
@@ -336,5 +365,61 @@ impl Widget for Progress {
         }
         // 未识别的属性回落到公共 width/height 兜底。
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::component::widget::widget_trait::Widget;
+
+    #[test]
+    fn center_horizontal_is_backward_compatible() {
+        let mut p = Progress::new(0.0, 0.0, 200.0, 20.0);
+        p.text_position = "center".to_string();
+        let (x, y) = p.compute_text_pos(10.0, 30.0);
+        assert_eq!(x, (200.0 - 30.0) / 2.0); // 85，与旧渲染一致
+        assert_eq!(y, (20.0 - 10.0) / 2.0);   // 5
+    }
+
+    #[test]
+    fn start_horizontal_uses_pad() {
+        let mut p = Progress::new(0.0, 0.0, 200.0, 20.0);
+        p.text_position = "start".to_string();
+        let (x, _) = p.compute_text_pos(10.0, 30.0);
+        assert_eq!(x, 4.0);
+    }
+
+    #[test]
+    fn end_horizontal_uses_track_right_minus_pad() {
+        let mut p = Progress::new(0.0, 0.0, 200.0, 20.0);
+        p.text_position = "end".to_string();
+        let (x, _) = p.compute_text_pos(10.0, 30.0);
+        assert_eq!(x, 200.0 - 30.0 - 4.0); // 166
+    }
+
+    #[test]
+    fn end_vertical_is_at_top() {
+        let mut p = Progress::new(0.0, 0.0, 20.0, 200.0);
+        p.orientation = LayoutDirection::Vertical;
+        p.text_position = "end".to_string();
+        let (_, y) = p.compute_text_pos(10.0, 8.0);
+        assert_eq!(y, 4.0); // 顶部（垂直填充自底向上，end=顶）
+    }
+
+    #[test]
+    fn start_vertical_is_at_bottom() {
+        let mut p = Progress::new(0.0, 0.0, 20.0, 200.0);
+        p.orientation = LayoutDirection::Vertical;
+        p.text_position = "start".to_string();
+        let (_, y) = p.compute_text_pos(10.0, 8.0);
+        assert_eq!(y, 200.0 - 10.0 - 4.0); // 底部
+    }
+
+    #[test]
+    fn set_attr_binds_text_position() {
+        let mut p = Progress::new(0.0, 0.0, 200.0, 20.0);
+        p.set_attr("text-position", "end");
+        assert_eq!(p.text_position, "end");
     }
 }
