@@ -613,10 +613,11 @@ impl Dialog {
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.emit_horizontal(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else {
-            // 叶子：创建子件（沿用其自身 width/height，缺失则铺满）
-            let leaf_w = if Self::is_match_parent(c, "width") { w } else { Self::attr_px(c, "width").unwrap_or(w) };
-            let leaf_h = if Self::is_match_parent(c, "height") { h } else { Self::attr_px(c, "height").unwrap_or(h) };
-            self.create_and_push(c, x, y, leaf_w, leaf_h);
+            // 叶子：尺寸已由父级（emit_vertical / emit_horizontal）按
+            // `width`/`height` → `match_parent` → `weight` 的顺序解析完毕，这里直接沿用。
+            // 若再按声明值重读一遍，`height: 0 weight: 1` 这类写法会被压成 0 高（weight 白算），
+            // 与主布局引擎 / Tab 页模板 / Splitter 面板的口径不一致。
+            self.create_and_push(c, x, y, w, h);
         }
     }
 
@@ -1212,5 +1213,44 @@ mod tests {
         assert_eq!(rect(601), (30.0, 52.0, 346.0, 20.0), "内容框 = 内容区 - 四边 padding");
         assert_eq!(rect(603).1, 84.0, "52 + 20 + space(12)：hidden 不占位也不占 gap");
         assert!(d.find_widget_by_id(602).is_none(), "hidden 子件不应建件");
+    }
+
+    /// `weight: 1` 子件在对话框内容区也吃掉余高：声明里的 `height: 0` 只是占位写法，
+    /// 不能反过来把父级分到的份额压成 0（与主布局 / Tab 页模板 / Splitter 面板同口径）。
+    #[test]
+    fn content_honors_weight_children() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+
+        let mut fixed = Component::new("Label".to_string());
+        fixed.id = 611;
+        fixed.attributes.insert("height".to_string(), px(20.0));
+
+        let mut grown = Component::new("Label".to_string());
+        grown.id = 612;
+        grown.attributes.insert("height".to_string(), px(0.0));
+        // `weight: 1` 在 tokenizer 里走专门分支，落成 AttrValue::Weight（不是 Number）。
+        grown.attributes.insert("weight".to_string(), AttrValue::Weight(1));
+
+        let mut v = Component::new("VLayout".to_string());
+        v.id = 901;
+        v.attributes.insert("space".to_string(), px(12.0));
+        v.attributes.insert("padding-left".to_string(), px(10.0));
+        v.attributes.insert("padding-top".to_string(), px(6.0));
+        v.attributes.insert("padding-right".to_string(), px(4.0));
+        v.attributes.insert("padding-bottom".to_string(), px(8.0));
+        v.children.push(fixed);
+        v.children.push(grown);
+
+        let mut d = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d.build_content_children(&[v], 20.0, 46.0, 360.0, 200.0);
+
+        let w = d.find_widget_by_id(612).expect("weight 子件应已建件");
+        let w = w.lock().unwrap();
+        let (x, y) = w.get_position();
+        let (sw, sh) = w.get_size();
+        // 内容框 186 高：186 − 固定 20 − gap 12 = 154 全给 weight 子件
+        assert_eq!((x, y, sw, sh), (30.0, 84.0, 346.0, 154.0), "weight 子件应吃满余高");
     }
 }

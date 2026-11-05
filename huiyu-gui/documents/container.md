@@ -208,6 +208,8 @@ VLayout {
 
 这段放进 `Tab` 的页面模板、`Dialog` / `Drawer` / `FloatLayout` 的内容区、`Splitter` 的面板，或 `ScrollView` 的内容模板，子件的 x / y / 宽高结果一致（`ScrollView` 的内容宽另扣滚动条，见下表）。
 
+> 🧪 **现场验证**：示例中心 → 「布局口径对比 →」（`huiyu-gui-example/assets/ui/ac/layout_parity.ui`）把同一份 `ParityPane` 声明实例化到 Tab 页模板、Dialog 内容区、Drawer 内容区、Splitter 面板四处；`scripts/verify_layout_parity.ps1` 会自动构建、进入该页并截三张图（Tab+Splitter / Drawer / Dialog）到 `target/layout-parity-shots/`，逐张核对 A/B 行间距 12px、左右留白 16 / 4、绿色 `weight` 行贴到 8px 下边距。
+
 ### 各容器的落点
 
 | 容器 | 属性读在哪一层 | 生效的属性 | 说明 |
