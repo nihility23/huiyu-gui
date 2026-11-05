@@ -11,6 +11,21 @@ VLayout {
     Divider { width: match_parent height: 12px orientation: horizontal style: dashed color: #c0c4cc }
     Label { text: "点线：" font-size: 14px color: #909399 width: match_parent height: 24px }
     Divider { width: match_parent height: 12px orientation: horizontal style: dotted color: #c0c4cc }
+    Label { text: "带文字（居中 / 左 / 右，左·右可配距近端距离 text-offset）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Divider { width: match_parent height: 20px orientation: horizontal text: "Section Title" text-align: center color: #dcdfe6 }
+    Divider { width: match_parent height: 20px orientation: horizontal text: "左对齐" text-align: left text-offset: 24px color: #dcdfe6 }
+    Divider { width: match_parent height: 20px orientation: horizontal text: "右对齐" text-align: right text-offset: 24px color: #dcdfe6 }
+    Label { text: "粗细（thickness，整数像素；不足 1px 按 1px 绘制）：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Divider { width: match_parent height: 12px orientation: horizontal style: solid thickness: 1px color: #c0c4cc }
+    Divider { width: match_parent height: 12px orientation: horizontal style: solid thickness: 2px color: #909399 }
+    Divider { width: match_parent height: 16px orientation: horizontal style: solid thickness: 4px color: #409eff }
+    Label { text: "虚线 / 点线同样可配粗细与颜色：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Divider { width: match_parent height: 12px orientation: horizontal style: dashed thickness: 2px color: #e6a23c }
+    Divider { width: match_parent height: 16px orientation: horizontal style: dotted thickness: 3px color: #67c23a }
+    Label { text: "带文字：文字水平中线压在分割线上，font-size / text-color / thickness 可组合：" font-size: 14px color: #909399 width: match_parent height: 24px }
+    Divider { width: match_parent height: 28px orientation: horizontal text: "12px 常规文字" text-align: center color: #dcdfe6 text-color: #606266 }
+    Divider { width: match_parent height: 32px orientation: horizontal text: "18px 文字 + 2px 虚线" text-align: center style: dashed thickness: 2px color: #409eff font-size: 18px text-color: #409eff }
+    Divider { width: match_parent height: 32px orientation: horizontal text: "左对齐 + 3px 橙色线" text-align: left text-offset: 12px thickness: 3px color: #e6a23c font-size: 16px text-color: #e6a23c }
     Label { text: "可拖拽双面板分栏（内嵌子件）：" font-size: 14px color: #909399 width: match_parent height: 24px }
     Splitter { width: match_parent height: 180px direction: horizontal ratio: 0.5 min-ratio: 0.2 max-ratio: 0.8
         SplitterPanel {

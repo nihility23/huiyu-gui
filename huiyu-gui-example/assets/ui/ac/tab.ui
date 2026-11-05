@@ -160,4 +160,33 @@ VLayout {
             TabPage { title: "占位二" Label { text: "主栏至少两页才可分屏：本页保证分屏后两侧非空" font-size: 15px color: #606266 } }
         }
     }
+
+    # ===== 页面模板布局：VLayout / HLayout 的 padding-* 与 space 分配 =====
+    # 模板根节点直接是布局组件时，子件由框架按「内容框扣 padding + 相邻可见子件间插 space」排布；
+    # hidden 子件不占位也不占 gap。行末按钮贴在 padding-right 内侧。
+    Label { text: "页面模板布局（模板根的 VLayout/HLayout 支持 padding-*；space 只插在相邻子件之间）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Tab {
+        id: "ac_tpl_layout_tab"
+        width: match_parent
+        height: 220px
+        tab-height: 36px
+        TabPage { title: "纵向 VLayout" VLayout {
+            space: 10px
+            padding-top: 10px
+            padding-bottom: 10px
+            padding-left: 16px
+            padding-right: 16px
+            Label { text: "VLayout 的 padding-* 现在收缩内容框：本页内容四周各内缩 10~16px" height: 24px font-size: 14px color: #606266 }
+            Label { text: "space 只在相邻可见子件之间插入；本行用 weight 吃掉余高（未声明高度的子件默认填满内容框）" width: 0px height: 0px weight: 1 font-size: 14px color: #909399 }
+            Button { text: "底部按钮" width: 120px height: 32px }
+        } }
+        TabPage { title: "横向 HLayout" HLayout {
+            space: 12px
+            padding-left: 16px
+            padding-right: 16px
+            Label { text: "HLayout 页面模板" width: 140px height: 28px }
+            Label { text: "子件按 space 排布，行末按钮贴右内缘" width: 0px weight: 1 height: 28px }
+            Button { text: "查看" width: 60px height: 28px h-align: center }
+        } }
+    }
 }

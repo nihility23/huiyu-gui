@@ -184,6 +184,7 @@ async fn on_dlg_inner_submit(&mut self) {
 
 ## 相关组件
 
+- [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
 - [Popup 弹出面板](popup.md)
 - [Notification 通知](notification.md)
 - [Button 按钮](button.md)

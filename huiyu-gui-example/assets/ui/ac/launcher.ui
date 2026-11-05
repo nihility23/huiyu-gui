@@ -64,6 +64,20 @@ Window {
                 Label { text: "Huiyu GUI 示例中心" font-size: 22px font-weight: bold color: #1f2329 width: wrap_content height: 30px }
                 Label { text: "选择一个示例应用进入" font-size: 13px color: #909399 width: wrap_content height: 22px }
             }
+            # 布局口径对比入口：品牌栏右侧固定位（不随卡片网格滚动），
+            # 逻辑坐标约 x 872..1040 / y 25..63（客户区 1080x720 时），供截图脚本定点点击。
+            Button {
+                text: "布局口径对比 →"
+                width: 168px
+                height: 38px
+                font-size: 13px
+                color: #ffffff
+                background-color: #409EFF
+                border-width: 0
+                border-radius: 8px
+                :hover { background-color: #66b1ff }
+                @click: "goto_layout_parity"
+            }
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 

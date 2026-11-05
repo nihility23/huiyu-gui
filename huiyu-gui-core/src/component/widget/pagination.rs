@@ -14,7 +14,7 @@ use huiyu_gui_ui::style::font::Font;
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 
-use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::widget_trait::{OverlayEntry, Widget};
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
 
@@ -66,6 +66,10 @@ const CARD_W: f32 = 32.0;
 const CARD_H: f32 = 28.0;
 const GAP: f32 = 6.0;
 const FONT: f32 = 12.0;
+
+/// 每页条数下拉浮层的行高与内边距（面板几何/渲染/命中三处共用）
+const SIZE_ITEM_H: f32 = 28.0;
+const SIZE_PAD: f32 = 4.0;
 
 /// 文本宽度估算（与 locate.rs estimate_text_width 约定一致：CJK 1.0em、ASCII 0.6em）
 /// 因 handle_mouse_move 无 render 参数，命中布局必须与渲染一样使用纯估算
@@ -133,6 +137,15 @@ pub struct Pagination {
     /// 是否显示每页条数选择
     #[bind("show-size-changer", "show-size")]
     pub show_size: bool,
+    /// 每页条数选择器呈现形式：true=下拉浮层（点触发按钮弹层覆盖兄弟节点），false=内联 chips
+    #[bind(skip)]
+    pub size_dropdown: bool,
+    /// 每页条数下拉是否处于展开态（仅 size_dropdown=true 时有意义）
+    #[bind(skip)]
+    pub size_expanded: bool,
+    /// ScrollView 内部件时内容坐标→屏幕坐标的滚动偏移（顶层为 0），用于下拉浮层定锚
+    #[bind(skip)]
+    pub scroll_offset: f32,
     /// 悬停命中的元素索引（handle_move 时刷新）
     #[bind(skip)]
     hover_idx: Option<usize>,
@@ -162,6 +175,9 @@ impl Pagination {
             show_next: false,
             show_jumper: true,
             show_size: true,
+            size_dropdown: true,
+            size_expanded: false,
+            scroll_offset: 0.0,
             hover_idx: None,
             jumper_focused: false,
             jumper_text: String::new(),
@@ -262,15 +278,25 @@ impl Pagination {
             push_btn(&mut els, &mut x, cy, PgCell::Last, "尾页".to_string(), false, cur >= count);
         }
 
-        // ---- 每页条数内联 chips ----
+        // ---- 每页条数选择：下拉触发按钮 / 内联 chips ----
         if self.show_size && !self.page_size_options.is_empty() {
             x += 4.0;
-            for s in self.page_size_options.clone() {
-                let text = format!("{}条/页", s);
+            if self.size_dropdown {
+                // 折叠态：仅显示当前 "N条/页 ▾" 单按钮，点击弹出浮层列表
+                let text = format!("{}条/页 ▾", self.page_size);
                 let w = estimate_text_width(&text, FONT) + 14.0;
-                let active = s == self.page_size;
-                els.push(PgElement { kind: PgCell::SizeOption(s), x, y: cy, w, h: CARD_H, text, active, disabled: false, plain: false });
+                let active = self.size_expanded;
+                els.push(PgElement { kind: PgCell::SizeOption(self.page_size), x, y: cy, w, h: CARD_H, text, active, disabled: false, plain: false });
                 x += w + 4.0;
+            } else {
+                // 内联 chips：每个可选项平铺一排，点击直接切换
+                for s in self.page_size_options.clone() {
+                    let text = format!("{}条/页", s);
+                    let w = estimate_text_width(&text, FONT) + 14.0;
+                    let active = s == self.page_size;
+                    els.push(PgElement { kind: PgCell::SizeOption(s), x, y: cy, w, h: CARD_H, text, active, disabled: false, plain: false });
+                    x += w + 4.0;
+                }
             }
         }
 
@@ -327,7 +353,11 @@ impl Pagination {
                 }
                 PgCell::EllipsisNext => self.current = self.current.saturating_sub(5).max(1),
                 PgCell::SizeOption(s) => {
-                    if s != self.page_size && s > 0 {
+                    if self.size_dropdown {
+                        // 下拉模式：点击触发按钮切换展开（调用方据 size_expanded 变化注册/注销 Overlay）
+                        self.size_expanded = !self.size_expanded;
+                        return true;
+                    } else if s != self.page_size && s > 0 {
                         self.page_size = s;
                         self.clamp_current();
                     }
@@ -459,6 +489,140 @@ impl Pagination {
 
     pub fn is_jumper_focused(&self) -> bool {
         self.jumper_focused
+    }
+
+    /// 每页条数下拉当前是否处于展开态（且下拉模式启用）——供 registry 点外收起/Overlay 命中判定
+    pub fn is_size_expanded(&self) -> bool {
+        self.size_dropdown && self.show_size && !self.page_size_options.is_empty() && self.size_expanded
+    }
+
+    /// 收起每页条数下拉，返回是否发生变化
+    pub fn collapse_size_dropdown(&mut self) -> bool {
+        if self.size_expanded {
+            self.size_expanded = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 触发按钮矩形（content 坐标）：从 elements() 里取 SizeOption，命中/几何口径一致
+    fn size_toggle_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        self.elements()
+            .iter()
+            .find(|e| matches!(e.kind, PgCell::SizeOption(_)))
+            .map(|e| (e.x, e.y, e.w, e.h))
+    }
+
+    /// 下拉列表面板几何（**屏幕坐标**）：(x, y, w, h, item_h)
+    ///
+    /// 面板定锚在触发按钮正下方；内部件按 scroll_offset 把 content 坐标折算成屏幕坐标，
+    /// 与 Select/DatePicker 的 Overlay 定锚口径一致（面板不随内容滚动）。
+    pub fn size_panel_geom(&self) -> (f32, f32, f32, f32, f32) {
+        let (tx, ty, tw, th) = self.size_toggle_rect().unwrap_or((self.x, self.y, 96.0, CARD_H));
+        let screen_ty = ty - self.scroll_offset;
+        let n = self.page_size_options.len().max(1) as f32;
+        let panel_w = tw.max(96.0);
+        let panel_h = SIZE_PAD * 2.0 + n * SIZE_ITEM_H;
+        let panel_y = screen_ty + th + 2.0;
+        (tx, panel_y, panel_w, panel_h, SIZE_ITEM_H)
+    }
+
+    /// 命中下拉面板中的某个条数值（屏幕坐标），越界或未落在面板返回 None
+    fn size_item_at(&self, mx: f32, my: f32) -> Option<usize> {
+        let (px, py, pw, ph, ih) = self.size_panel_geom();
+        if mx < px || mx > px + pw || my < py || my > py + ph {
+            return None;
+        }
+        let rel = my - py - SIZE_PAD;
+        if rel < 0.0 {
+            return None;
+        }
+        let idx = (rel / ih) as usize;
+        self.page_size_options.get(idx).copied()
+    }
+
+    /// 处理下拉浮层内的点击（屏幕坐标）：命中条选项则切换 page_size 并夹取当前页，随后收起。
+    /// 调用方以 snapshot diff 判定是否派发 @sizechange/@change。
+    pub fn handle_overlay_click(&mut self, mx: f32, my: f32) {
+        if let Some(s) = self.size_item_at(mx, my) {
+            if s != self.page_size && s > 0 {
+                self.page_size = s;
+                self.clamp_current();
+            }
+        }
+        self.size_expanded = false;
+    }
+
+    /// 创建每页条数下拉浮层的 Overlay 条目（展开时调用），source_id 为组件在 registry 中的 id
+    pub fn create_overlay_entry(&self, source_id: u64) -> OverlayEntry {
+        let (px, py, pw, ph, ih) = self.size_panel_geom();
+        let pad = SIZE_PAD;
+        // 渲染所需状态快照（面板内容确定，无动态 hover，避免重注册）
+        let options = self.page_size_options.clone();
+        let current = self.page_size;
+        let bounds = (px, py, pw, ph);
+
+        let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
+            Box::new(move |render: &mut dyn Render| {
+                Pagination::render_size_panel(render, px, py, pw, ph, pad, ih, &options, current);
+            });
+        let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
+            Box::new(move |mx: f32, my: f32| -> bool {
+                mx >= px && mx <= px + pw && my >= py && my <= py + ph
+            });
+
+        OverlayEntry { source_id, render_fn, click_fn, bounds }
+    }
+
+    /// 渲染每页条数下拉面板（Overlay 层，屏幕坐标）：圆角背景 + 边框 + 逐行选项，当前项高亮
+    fn render_size_panel(
+        render: &mut dyn Render,
+        px: f32, py: f32, pw: f32, ph: f32,
+        pad: f32, ih: f32,
+        options: &[usize],
+        current: usize,
+    ) {
+        let theme = crate::theme::get_theme();
+        let primary = Color::rgb(64, 159, 255);
+        let border_c = Color::rgb(220, 221, 230);
+        let text_c = Color::rgb(96, 98, 102);
+        let panel_bg = Color::rgb(255, 255, 255);
+
+        // 面板底板 + 描边
+        let rect = Rectangle::new_with_radius(
+            px as i32, py as i32, pw as i32, ph as i32,
+            Radius::new_with_same(Unit::Px(4)),
+        );
+        let draw = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(panel_bg)))
+            .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(border_c)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw)));
+
+        // 逐行选项
+        let mut ry = py + pad;
+        for &s in options {
+            let active = s == current;
+            let (bg, fg) = if active {
+                (primary, Color::rgb(255, 255, 255))
+            } else {
+                (panel_bg, text_c)
+            };
+            if active {
+                let row = Rectangle::new((px + 2.0) as i32, ry as i32, (pw - 4.0) as i32, ih as i32);
+                let rdraw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(row, rdraw)));
+            }
+            let label = format!("{}条/页", s);
+            let tw = estimate_text_width(&label, FONT);
+            let tx = px + (pw - tw) / 2.0;
+            let ty = ry + (ih - FONT) / 2.0;
+            let text = Text::new(tx as i32, ty as i32, label)
+                .with_font(Font::new(theme.font_family.clone(), FONT));
+            let tdraw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(fg)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, tdraw)));
+            ry += ih;
+        }
     }
 
     fn is_point_inside(&self, mx: f32, my: f32) -> bool {
@@ -638,6 +802,15 @@ impl Widget for Pagination {
                 }
                 return;
             }
+            "size-mode" | "page-size-mode" | "size-dropdown" => {
+                // 每页条数选择器形式：dropdown/select=下拉浮层（默认），chips/inline=内联 chips
+                match value.trim().to_lowercase().as_str() {
+                    "chips" | "inline" | "buttons" | "false" => self.size_dropdown = false,
+                    _ => self.size_dropdown = true,
+                }
+                self.size_expanded = false;
+                return;
+            }
             _ => {}
         }
         if self.set_bound_attr(attr_name, value) {
@@ -651,4 +824,97 @@ impl crate::component::widget::widget_trait::Clickable for Pagination {
     fn on_click(&mut self) {}
 
     fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 默认为下拉形式，且初始收起
+    #[test]
+    fn default_is_dropdown_and_collapsed() {
+        let pg = Pagination::new(0.0, 0.0, 400.0, 40.0);
+        assert!(pg.size_dropdown);
+        assert!(!pg.size_expanded);
+        assert!(!pg.is_size_expanded());
+    }
+
+    /// set_attr size-mode 在下拉/内联 chips 间切换
+    #[test]
+    fn set_attr_size_mode_toggles_dropdown_and_chips() {
+        let mut pg = Pagination::new(0.0, 0.0, 400.0, 40.0);
+        pg.set_attr("size-mode", "chips");
+        assert!(!pg.size_dropdown);
+        pg.set_attr("size-mode", "dropdown");
+        assert!(pg.size_dropdown);
+        pg.set_attr("page-size-mode", "inline");
+        assert!(!pg.size_dropdown);
+    }
+
+    /// 下拉模式 elements() 仅产出一个触发按钮（文本含 ▾），chips 模式产出全部可选项
+    #[test]
+    fn elements_dropdown_single_trigger_vs_chips_all_options() {
+        let mut pg = Pagination::new(0.0, 0.0, 400.0, 40.0);
+        pg.page_size_options = vec![10, 20, 50];
+        pg.page_size = 20;
+        pg.size_dropdown = true;
+        let els_dd = pg.elements();
+        let dd: Vec<&PgElement> = els_dd.iter().filter(|e| matches!(e.kind, PgCell::SizeOption(_))).collect();
+        assert_eq!(dd.len(), 1);
+        assert!(dd[0].text.contains('▾'));
+        assert!(dd[0].text.starts_with("20"));
+
+        pg.size_dropdown = false;
+        let els_chips = pg.elements();
+        let chips: Vec<&PgElement> = els_chips.iter().filter(|e| matches!(e.kind, PgCell::SizeOption(_))).collect();
+        assert_eq!(chips.len(), 3);
+    }
+
+    /// 点击触发按钮切换展开态；下拉展开时 is_size_expanded 为真
+    #[test]
+    fn click_trigger_toggles_expanded() {
+        // 足够宽，确保各元素（含每页条数触发按钮）都落在控件 bounds 内
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.size_dropdown = true;
+        let (tx, ty, tw, th) = pg.size_toggle_rect().expect("dropdown mode should expose a size trigger");
+        let (cx, cy) = (tx + tw / 2.0, ty + th / 2.0);
+        assert!(pg.apply_click(cx, cy));
+        assert!(pg.size_expanded);
+        assert!(pg.is_size_expanded());
+        assert!(pg.collapse_size_dropdown());
+        assert!(!pg.size_expanded);
+    }
+
+    /// 下拉面板内命中某个条选项：切换 page_size 并收起
+    #[test]
+    fn overlay_click_selects_size_and_collapses() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.page_size_options = vec![10, 20, 50];
+        pg.page_size = 10;
+        pg.size_dropdown = true;
+        pg.size_expanded = true;
+        let (_px, py, _pw, _ph, ih) = pg.size_panel_geom();
+        // 第二行（20 条/页）中心：py + SIZE_PAD + ih*1.5
+        let my = py + SIZE_PAD + ih * 1.5;
+        let mx = _px + 4.0;
+        pg.handle_overlay_click(mx, my);
+        assert_eq!(pg.page_size, 20);
+        assert!(!pg.size_expanded);
+    }
+
+    /// chips 模式点击某个 chip 直接切换 page_size（不展开下拉）
+    #[test]
+    fn chips_click_switches_page_size_directly() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.page_size_options = vec![10, 20, 50];
+        pg.page_size = 10;
+        pg.size_dropdown = false;
+        let chip = pg.elements().into_iter()
+            .find(|e| e.kind == PgCell::SizeOption(50))
+            .expect("chips mode should expose SizeOption(50)");
+        let (cx, cy) = (chip.x + chip.w / 2.0, chip.y + chip.h / 2.0);
+        pg.apply_click(cx, cy);
+        assert_eq!(pg.page_size, 50);
+        assert!(!pg.size_expanded);
+    }
 }

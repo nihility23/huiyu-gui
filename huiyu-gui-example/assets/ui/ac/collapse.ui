@@ -5,11 +5,24 @@ VLayout {
     space: 12px
     padding: 28px
     Label { text: "Collapse 折叠面板" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+
+    # 手风琴模式：同时只展开一个面板，展开另一个会先收起当前项。
+    Label { text: "手风琴模式（mode: accordion）· 全部收起时每个标题格等高" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
     Collapse {
         width: match_parent
         mode: accordion
-        CollapseItem { title: "面板一 · 介绍" content: "这是第一个折叠面板的内容。" expanded: true }
+        CollapseItem { title: "面板一 · 介绍" content: "这是第一个折叠面板的内容。" }
         CollapseItem { title: "面板二 · 特性" content: "支持手风琴模式与多开模式。" }
         CollapseItem { title: "面板三 · 用法" content: "点击标题栏展开或收起。" }
+    }
+
+    # 多开模式：各面板互不影响，可同时展开多个。
+    Label { text: "多开模式（mode: multiple）· 可同时展开多个面板" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+    Collapse {
+        width: match_parent
+        mode: multiple
+        CollapseItem { title: "面板一 · 默认展开" content: "多开模式下展开面板互不影响。" expanded: true }
+        CollapseItem { title: "面板二 · 也可展开" content: "同时展开不会收起面板一。" expanded: true }
+        CollapseItem { title: "面板三 · 点击展开" content: "点击标题栏切换本面板。" }
     }
 }

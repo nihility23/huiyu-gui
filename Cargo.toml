@@ -8,6 +8,7 @@ members = [
     "huiyu-gui-macros",
     "huiyu-gui-render-tiny-skia",
     "huiyu-gui-render-wgpu",
+    "huiyu-gui-render-vello-cpu",
     "huiyu-gui-ui",
     "huiyu-gui-common",
     "huiyu-gui",
@@ -69,7 +70,8 @@ huiyu-gui-core = { path = "huiyu-gui-core" , version = "0.1.0"}
 huiyu-gui-graphics = { path = "huiyu-gui-graphics" , version = "0.1.0"}
 huiyu-gui-macros = { path = "huiyu-gui-macros", version = "0.1.0"}
 huiyu-gui-render-tiny-skia = { path = "huiyu-gui-render-tiny-skia" , version = "0.1.0"}
-huiyu-gui-render-wgpu = { path = "huiyu-gui-render-wgpu" , version = "0.1.0"}
+huiyu-gui-render-wgpu = { path = "huiyu-gui-render-wgpu" , version = "0.1.0" }
+huiyu-gui-render-vello-cpu = { path = "huiyu-gui-render-vello-cpu" , version = "0.1.0" }
 huiyu-gui-ui = { path = "huiyu-gui-ui" , version = "0.1.0"}
 huiyu-gui-platform-desktop = { path = "huiyu-gui-platform-desktop", version = "0.1.0" }
 huiyu-gui-platform-android = { path = "huiyu-gui-platform-android", version = "0.1.0" }
@@ -110,6 +112,11 @@ quote = "1.0.40"
 syn = { version = "2.0.103", features = ["full", "parsing", "extra-traits"] }
 proc-macro2 = "1.0"
 cosmic-text = "0.14"
+# 字体查询（cosmic-text 内部依赖的同一份 crate）。render-vello-cpu 需要按 fontdb::ID
+# 取回字体原始字节来构造 peniko::FontData（vello 的 peniko 0.6 与 cosmic-text 0.14
+# 依赖的 peniko 0.3 不同源，`Font::as_peniko()` 无法跨版本复用）。cosmic-text 已把
+# 该版本引入依赖图，此处仅显式声明以取得类型与 API，不新增编译产物。
+fontdb = { version = "0.16", default-features = false, features = ["std"] }
 # 直接驱动 swash 做 LCD 子像素字形光栅化（方案3 spike）。
 # 版本必须与 cosmic-text 0.14.2 依赖的 swash 完全一致，否则 Font::as_swash() 返回的
 # swash::FontRef 类型与本 crate 直接引入的 swash 不兼容。用 = 精确锁定。
@@ -169,6 +176,10 @@ rfd = "0.15"
 # GPU 直出后端（可选 feature "render-wgpu"，用户侧经门面 feature "wgpu"）：WgpuRender GPU 光栅
 # + GpuPresent 直出 swapchain，替代 tiny-skia CPU 光栅软路径（桌面 opt-in、Web 默认）。
 # `wgpu`/`pollster` 声明为全 target 可选（桌面原生后端 / wasm WebGPU），默认关闭、零回归。
+# 纯 CPU 稀疏条带光栅化器（linebender vello 系列的 CPU 分支，render-vello-cpu 后端用）。
+# 关默认 features（默认带 png）：只取 std + text（glyph_run 矢量字形）+ u8 管线
+# （OptimizeSpeed 的快速路径），不引入 PNG 解码与多线程渲染。
+vello_cpu = { version = "0.3", default-features = false, features = ["std", "text", "u8_pipeline"] }
 wgpu = "30"
 # 同步驱动 request_adapter/request_device 的 async future（wgpu 原生后端首次 poll 即完成）。
 pollster = "0.4"

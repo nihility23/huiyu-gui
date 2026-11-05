@@ -14,6 +14,8 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
+use crate::component::widget::layout_util;
+
 use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, OverlayEntry};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -1176,46 +1178,10 @@ impl ScrollView {
             // 读取容器内边距，把子项排进 [x+pl, y+pt]、宽 (width-pl-pr) 的内容盒内，
             // 与主布局引擎 locate.rs 语义一致（此前内部布局忽略 padding，页面声明的
             // padding 在滚动容器内失效，内容紧贴左/上边缘）。
-            let (pl, pt, pr, pb) = self.get_container_padding(template);
-            let content_x = x + pl;
-            let content_w = (width - pl - pr).max(0.0);
-            let content_h = (height - pt - pb).max(0.0);
-            let mut child_y = y + pt;
-            let mut fixed_height = 0.0f32;
-            let mut total_weight = 0.0f32;
-            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
-            for child in &template.children {
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                if self.is_match_parent(child, "height") {
-                } else if let Some(w) = self.get_attr_weight(child, "weight") {
-                    total_weight += w;
-                } else {
-                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
-                }
-            }
-            let weight_available = (content_h - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
-            for (i, child) in template.children.iter().enumerate() {
-                // hidden 子项：不收集、不推进 child_y（不占位，兄弟自动补位）。
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                let child_w = if self.is_match_parent(child, "width") {
-                    content_w
-                } else {
-                    self.get_attr_px(child, "width").unwrap_or(content_w)
-                };
-                let child_h = if self.is_match_parent(child, "height") {
-                    content_h
-                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
-                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
-                } else {
-                    // 未显式指定高度时按内容自然高度（wrap_content），避免默认填满容器
-                    self.compute_natural_height(child, child_w)
-                };
-                widgets.extend(self.collect_all_widgets(child, content_x, child_y, child_w, child_h));
-                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            for (cx, cy, cw, ch, child) in
+                self.calc_vlayout_child_positions(template, x, y, width, height)
+            {
+                widgets.extend(self.collect_all_widgets(child, cx, cy, cw, ch));
             }
         } else if template.tag == "GridLayout" {
             // 网格容器：先创建自身（绘制背景/边框），再按列数行优先排列并递归创建子组件（叠于其上）
@@ -1257,16 +1223,19 @@ impl ScrollView {
             // 自身 widget（渲染标签/必填星号/错误提示）并把字段子控件排到 label 右侧/下方的内容区。
             // 主布局引擎能正确处理，但 ScrollView 内容模板走此内部布局，若不特判则 Form 会落入
             // 叶子分支（create_widget 返回 None）导致整个表单及其子控件被丢弃（表现为表单页空白）。
-            let (pl, pt, pr, _pb) = self.get_container_padding(template);
+            let (pl, pt, pr, _pb) = layout_util::padding(template);
             let content_x = x + pl;
             let content_w = (width - pl - pr).max(0.0);
-            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
-            let n = template.children.len();
+            let space = layout_util::attr_px(template, "space").unwrap_or(0.0);
+            // hidden 行不创建、不占位、也不占 gap（与 compute_natural_height 的 Form 分支同口径）。
+            let children = layout_util::visible_children(template);
             let mut child_y = y + pt;
-            for (i, child) in template.children.iter().enumerate() {
-                // hidden 子项：不创建、不推进 child_y（不占位）。
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
+            let mut placed = 0usize;
+            for child in &children {
+                let child = *child;
+                // 相邻行之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+                if placed > 0 {
+                    child_y += space;
                 }
                 if child.tag == "FormItem" {
                     let (row_h, (fx, fy, fw, fh)) = self.form_item_geom(template, child, content_x, child_y, content_w);
@@ -1295,12 +1264,13 @@ impl ScrollView {
                     if let Some(field) = child.children.iter().find(|c| c.tag != "Popup" && c.tag != "Dialog" && !huiyu_gui_ui::tree::locate::is_hidden_component(c)) {
                         widgets.extend(self.collect_all_widgets(field, fx, fy, fw, fh));
                     }
-                    child_y += row_h + if i + 1 < n { space } else { 0.0 };
+                    child_y += row_h;
                 } else {
                     let ch = self.compute_natural_height(child, content_w);
                     widgets.extend(self.collect_all_widgets(child, content_x, child_y, content_w, ch));
-                    child_y += ch + if i + 1 < n { space } else { 0.0 };
+                    child_y += ch;
                 }
+                placed += 1;
             }
         } else if template.tag == "PathLayout" {
             // M10·PathLayout：容器自身无渲染（子件沿声明式路径分布、各自建独立 widget）。
@@ -1404,48 +1374,15 @@ impl ScrollView {
             if self.container_has_visual(template) {
                 positions.push((x, y, width, height, template.id));
             }
-            // 与 collect_all_widgets 保持同源：应用容器 padding，绘制与命中用同一套几何。
-            let (pl, pt, pr, pb) = self.get_container_padding(template);
-            let content_x = x + pl;
-            let content_w = (width - pl - pr).max(0.0);
-            let content_h = (height - pt - pb).max(0.0);
-            let mut child_y = y + pt;
-            let mut fixed_height = 0.0f32;
-            let mut total_weight = 0.0f32;
-            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
-            for child in &template.children {
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                if self.is_match_parent(child, "height") {
-                    // match_parent 高度不占固定空间
-                } else if let Some(w) = self.get_attr_weight(child, "weight") {
-                    total_weight += w;
-                } else {
-                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
-                }
-            }
-            let weight_available = (content_h - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
-            for (i, child) in template.children.iter().enumerate() {
-                // hidden 子项：不收集、不推进 child_y（不占位，兄弟自动补位）。
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                let child_w = if self.is_match_parent(child, "width") {
-                    content_w
-                } else {
-                    self.get_attr_px(child, "width").unwrap_or(content_w)
-                };
-                let child_h = if self.is_match_parent(child, "height") {
-                    content_h
-                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
-                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
-                } else {
-                    // 未显式指定高度时按内容自然高度（wrap_content），避免默认填满容器
-                    self.compute_natural_height(child, child_w)
-                };
-                self.collect_layout_positions(child, content_x, child_y, child_w, child_h, positions);
-                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            // 与 collect_all_widgets 保持同源：padding/space/hidden 同一套口径出同一套几何，
+            // 绘制与命中才不会错位。
+            let pt = layout_util::padding(template).1;
+            let mut max_bottom = y + pt;
+            for (cx, cy, cw, ch, child) in
+                self.calc_vlayout_child_positions(template, x, y, width, height)
+            {
+                max_bottom = max_bottom.max(cy + ch);
+                self.collect_layout_positions(child, cx, cy, cw, ch, positions);
             }
             // 透明容器（无 background/border）不建自身矩形，最后一个叶子底边之后的
             // padding-bottom 就没有任何条目承载，prepare_layout 聚合的内容 extent 会丢失
@@ -1454,7 +1391,7 @@ impl ScrollView {
             // id 未命中自然跳过、命中同步同理；有视觉容器禁用此标记——其真实矩形已入列，
             // 同 id 零高度条目会在 sync_hit_geometry 的 HashMap 中覆盖它、压扁命中区。
             if !self.container_has_visual(template) {
-                positions.push((x, child_y + pb, width, 0.0, template.id));
+                positions.push((x, max_bottom + layout_util::padding(template).3, width, 0.0, template.id));
             }
         } else if template.tag == "GridLayout" {
             // 与 collect_all_widgets 一致：容器自身矩形先入列（背在子组件之下先绘制），再子组件网格位
@@ -1802,7 +1739,7 @@ impl ScrollView {
         let select_ptrs: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter()
-                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "ColorPicker" || c.tag == "Cascader" || c.tag == "TreeSelect" || c.tag == "Tooltip")
+                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "ColorPicker" || c.tag == "Cascader" || c.tag == "TreeSelect" || c.tag == "Tooltip" || c.tag == "Pagination")
                 .map(|c| c.widget.clone())
                 .collect()
         };
@@ -1859,6 +1796,13 @@ impl ScrollView {
                 if let Some(tip) = w.as_any_mut().downcast_mut::<crate::component::widget::tooltip::Tooltip>() {
                     tip.hide();
                     should_unregister = true;
+                }
+                // 内部 Pagination：每页条数下拉 Overlay 定锚屏幕坐标、不随内容滚动，滚动即收起
+                if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                    if pg.collapse_size_dropdown() {
+                        should_unregister = true;
+                        visual_changed = true;
+                    }
                 }
             }
             if should_unregister {
@@ -2071,10 +2015,13 @@ impl ScrollView {
             return true;
         }
         self.prepare_layout();
-        if self.forward_wheel_to_inner(mx, my, delta) {
-            return true;
+        if !self.forward_wheel_to_inner(mx, my, delta) {
+            self.handle_scroll(delta);
         }
-        self.handle_scroll(delta);
+        // 内容已相对光标位移，按新偏移重算内部 List/Tree 的行级悬停；否则高亮停在滚动前的
+        // 旧行，点击后又亮起选中行 → 两行同时高亮。渐进/惯性动画期间偏移仍逐帧变化，此处
+        // 覆盖首帧；动画残差由下一次真实 MouseMove 或点击提交（List 把悬停钉到选中行）校正。
+        self.refresh_inner_row_hover(mx, my);
         true
     }
 
@@ -2212,6 +2159,48 @@ impl ScrollView {
             }
         }
         false
+    }
+
+    /// 滚动后按当前光标重算内部 List/Tree 的行级悬停。
+    ///
+    /// 滚轮/惯性只移动内容、不产生 MouseMoveEvent，`hovered_index` 会停在滚动前的旧行：
+    /// 渲染时光标所在行不着色、旧行反而亮着；紧接着点击再亮起选中行就成了「两行同时高亮」。
+    /// 命中口径与 hover 主路径一致（屏幕坐标折算内容空间），仅在行索引真变化时标脏。
+    fn refresh_inner_row_hover(&mut self, mx: f32, my: f32) {
+        let adjusted_y = my + self.scroll_offset;
+        let mx = mx + self.scroll_offset_x;
+        let target: Option<(WidgetPtr, bool)> = {
+            let cw = self.interactive_widgets.borrow();
+            cw.iter()
+                .find(|c| {
+                    (c.tag == "List" || c.tag == "Tree")
+                        && mx >= c.x && mx <= c.x + c.width
+                        && adjusted_y >= c.y && adjusted_y <= c.y + c.height
+                })
+                .map(|c| (c.widget.clone(), c.tag == "List"))
+        };
+        let (widget_ptr, is_list) = match target {
+            Some(t) => t,
+            None => return,
+        };
+        let mut changed = false;
+        if let Ok(mut w) = widget_ptr.lock() {
+            use crate::operation::hoverable::Hoverable;
+            if is_list {
+                if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                    let before = list.get_hovered_index();
+                    list.handle_mouse_move(mx, adjusted_y);
+                    changed = before != list.get_hovered_index();
+                }
+            } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                let before = tree.get_hovered_row_index();
+                tree.handle_mouse_move(mx, adjusted_y);
+                changed = before != tree.get_hovered_row_index();
+            }
+        }
+        if changed {
+            self.mark_child_dirty(&widget_ptr);
+        }
     }
 
     /// 触控板横向手势（滚轮 delta_x）：转发给光标所在的内部 Table，推动其自带的横向滚动条。
@@ -2844,7 +2833,7 @@ impl ScrollView {
                         let tid = self.template_id_of(&widget_ptr);
                         self.pending_events.borrow_mut().push(
                             crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
-                                .with_value(slider.value),
+                                .with_value(slider.event_value()),
                         );
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
@@ -2854,9 +2843,20 @@ impl ScrollView {
                 // 跳转框占据 focused_child（字符/按键经 handle_char_input/key_event 转发）
                 if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
                     use crate::operation::clickable::Clickable;
+                    // 内部件每页条数下拉浮层按屏幕坐标定锚，需把当前滚动偏移告知组件
+                    pg.scroll_offset = self.scroll_offset;
                     let before = pg.snapshot();
+                    let was_expanded = pg.size_expanded;
                     if pg.handle_mouse_click(mx, adjusted_y) {
                         let tid = self.template_id_of(&widget_ptr);
+                        // 每页条数下拉展开/收起冒泡 Overlay 给 registry（与内部 Select 同路径）
+                        if pg.size_dropdown && tid != 0 {
+                            if pg.size_expanded && !was_expanded {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(pg.create_overlay_entry(tid)));
+                            } else if !pg.size_expanded && was_expanded {
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                            }
+                        }
                         let after = pg.snapshot();
                         if after.page_size != before.page_size && tid != 0 {
                             self.pending_events.borrow_mut().push(
@@ -3633,17 +3633,22 @@ impl ScrollView {
                     }
                 } else if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     use crate::operation::hoverable::Hoverable;
-                    let was_hovered = list.is_hovered();
+                    // 必须比行级索引而非 is_hovered()：行 A→B 时「是否有悬停」不变，只比布尔
+                    // 会漏掉整条行切换；且不登记脏子件时，本容器渲染会命中「无脏子组件早退」，
+                    // 悬停高亮永远停在某一帧，表现为光标在此行、亮的却是旧行。
+                    let was_index = list.get_hovered_index();
                     list.handle_mouse_move(mx, adjusted_y);
-                    if was_hovered != list.is_hovered() {
+                    if was_index != list.get_hovered_index() {
                         changed = true;
+                        self.mark_child_dirty(m);
                     }
                 } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     use crate::operation::hoverable::Hoverable;
-                    let was_hovered = tree.is_hovered();
+                    let was_row = tree.get_hovered_row_index();
                     tree.handle_mouse_move(mx, adjusted_y);
-                    if was_hovered != tree.is_hovered() {
+                    if was_row != tree.get_hovered_row_index() {
                         changed = true;
+                        self.mark_child_dirty(m);
                     }
                 } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     // 内部 Table：行悬停高亮 + 下拉(枚举)列选项面板悬停高亮（面板展开时）。
@@ -3839,13 +3844,13 @@ impl ScrollView {
     /// 实时更新值、登记局部重绘，并把值变化以 (id, value) 冒泡给 registry 用于派发
     /// `@input`（内部组件的 @event handler 以 component.id 注册，template_id 与之相等）。
     /// 与 `handle_content_mouse_move` 不同：拖拽时鼠标可能移出容器 bounds，故不做 is_inside 早退。
-    pub fn handle_content_drag(&mut self, mx: f32, my: f32, render: &dyn Render) -> (bool, Vec<(u64, f32)>) {
+    pub fn handle_content_drag(&mut self, mx: f32, my: f32, render: &dyn Render) -> (bool, Vec<(u64, huiyu_gui_common::Value)>) {
         // 内容空间坐标：y 需加回滚动偏移；拖拽中不做 bounds 早退
         let adjusted_y = my + self.scroll_offset;
         // 横向滚动：拖拽路径同样把屏幕 x 折算为内容空间 x（Splitter/Slider/Input/TextArea/RichEditor 均以其内容位置为基准）。
         let mx = mx + self.scroll_offset_x;
         let mut any_dragging = false;
-        let mut inputs: Vec<(u64, f32)> = Vec::new();
+        let mut inputs: Vec<(u64, huiyu_gui_common::Value)> = Vec::new();
         // 内部 Canvas 拖拽：目标已登记 → 派发 @mousedrag（画布局部坐标），按 event_throttle_ms 前缘节流。
         // 拖拽态必须保持（即使本采样点被节流丢弃），直到抬起清除目标。
         let dragging_canvas = self.dragging_canvas.borrow().clone();
@@ -3895,7 +3900,7 @@ impl ScrollView {
                         // 比例、无需 Render）。比例变化以**子件 id** 冒泡 @input，与顶层同口径。
                         any_dragging = true;
                         if changed {
-                            inputs.push((cid, ratio));
+                            inputs.push((cid, ratio.into()));
                         }
                         // 面板几何已变：仅标脏子件清不掉旧条轨迹，整块重绘
                         self.mark_child_dirty(widget_ptr);
@@ -3920,12 +3925,12 @@ impl ScrollView {
                     if slider.is_dragging {
                         any_dragging = true;
                         use crate::operation::hoverable::Hoverable;
-                        let old_value = slider.value;
+                        let old_key = slider.drag_key();
                         slider.handle_mouse_move(mx, adjusted_y);
-                        // 值变化才登记重绘并冒泡 @input（避免无变化时空转重绘）
-                        if slider.value != old_value {
+                        // 值变化才登记重绘并冒泡 @input（区间模式任一柄变化即派发并携带双值）
+                        if slider.drag_key() != old_key {
                             let tid = self.template_id_of(widget_ptr);
-                            inputs.push((tid, slider.value));
+                            inputs.push((tid, slider.event_value()));
                             self.mark_child_dirty(widget_ptr);
                         }
                     }
@@ -5600,46 +5605,66 @@ impl ScrollView {
         }
         match c.tag.as_str() {
             "VLayout" => {
-                let (pl, pt, pr, pb) = self.get_container_padding(c);
+                let (pl, pt, pr, pb) = layout_util::padding(c);
                 let inner_w = (width - pl - pr).max(0.0);
-                let space = self.get_attr_px(c, "space").unwrap_or(0.0);
-                let n = c.children.len();
+                let space = layout_util::attr_px(c, "space").unwrap_or(0.0);
+                // hidden 子件不占位也不占 gap，与 calc_vlayout_child_positions 同口径。
+                let children = layout_util::visible_children(c);
                 let mut total = pt + pb;
-                for (i, ch) in c.children.iter().enumerate() {
-                    let cw = if self.is_match_parent(ch, "width") { inner_w }
-                        else { self.get_attr_px(ch, "width").unwrap_or(inner_w) };
+                for (i, ch) in children.iter().enumerate() {
+                    let cw = if layout_util::is_match_parent(ch, "width") { inner_w }
+                        else { layout_util::attr_px(ch, "width").unwrap_or(inner_w) };
                     total += self.compute_natural_height(ch, cw);
-                    if i + 1 < n {
+                    if i + 1 < children.len() {
                         total += space;
                     }
                 }
                 total
             }
             "HLayout" | "BoxLayout" => {
-                let (pl, pt, pr, pb) = self.get_container_padding(c);
+                let (pl, pt, pr, pb) = layout_util::padding(c);
                 let inner_w = (width - pl - pr).max(0.0);
-                let body = c.children.iter()
+                let body = layout_util::visible_children(c).iter()
                     .map(|ch| {
-                        let cw = if self.is_match_parent(ch, "width") { inner_w }
-                            else { self.get_attr_px(ch, "width").unwrap_or(inner_w) };
+                        let cw = if layout_util::is_match_parent(ch, "width") { inner_w }
+                            else { layout_util::attr_px(ch, "width").unwrap_or(inner_w) };
                         self.compute_natural_height(ch, cw)
                     })
                     .fold(0.0f32, f32::max);
                 body + pt + pb
             }
             "Collapse" => {
+                // 必须与 Collapse 组件自身的绘制几何同源：面板头固定 `header-height`（默认 40），
+                // 展开内容 = 内容行数 × `content-line-height`（默认 22）+ 上下 `content-padding`（默认 16）。
+                // 旧实现按 36/64 估算，比组件真实几何小（3 项全收起：108 < 120），本容器就把更矮的
+                // 高度写回组件——外边框落在最后一个面板头内部、末条分割线越过框外，视觉上表现为
+                // 「全部收起后最后一格比其它格窄」。两侧口径统一后，边框正好压在最末一条分割线上。
+                let header_h = self.get_attr_px(c, "header-height").unwrap_or(40.0).max(1.0);
+                let line_h = self.get_attr_px(c, "content-line-height").unwrap_or(22.0).max(1.0);
+                let padding = self.get_attr_px(c, "content-padding").unwrap_or(16.0).max(0.0);
                 let mut total = 0.0f32;
                 for item in &c.children {
-                    total += self.get_attr_px(item, "height").unwrap_or(36.0);
+                    // 单项可用 `height` 覆盖面板头高度（历史用法，保留兼容）
+                    total += self.get_attr_px(item, "height").unwrap_or(header_h);
                     let open = match item.attributes.get("expanded") {
                         Some(AttrValue::Bool(b)) => *b,
+                        Some(AttrValue::String(s)) => s.eq_ignore_ascii_case("true"),
                         _ => false,
                     };
                     if open {
-                        total += self.get_attr_px(item, "content-height").unwrap_or(64.0);
+                        // 行数与 Collapse::content_line_count 一致：只按显式换行计，空串按 1 行。
+                        let lines = item.attributes.get("content")
+                            .or_else(|| item.attributes.get("text"))
+                            .and_then(|v| match v {
+                                AttrValue::String(s) => Some(s.lines().count().max(1)),
+                                _ => None,
+                            })
+                            .unwrap_or(1) as f32;
+                        total += self.get_attr_px(item, "content-height")
+                            .unwrap_or(lines * line_h + padding * 2.0);
                     }
                 }
-                total.max(36.0)
+                total.max(header_h)
             }
             "TextArea" => {
                 // 多行文本：未显式指定高度时按 rows 计算，避免被默认 40px 压成单行
@@ -5650,23 +5675,26 @@ impl ScrollView {
             }
             "Form" => {
                 // Form：纵向堆叠其 FormItem（及任意非浮动子项），行间 space，含自身上下 padding。
-                let (pl, pt, pr, pb) = self.get_container_padding(c);
+                let (pl, pt, pr, pb) = layout_util::padding(c);
                 let inner_w = (width - pl - pr).max(0.0);
-                let space = self.get_attr_px(c, "space").unwrap_or(0.0);
-                let n = c.children.len();
+                let space = layout_util::attr_px(c, "space").unwrap_or(0.0);
+                // hidden 行不占位也不占 gap，与 calc_vlayout_child_positions 同口径。
+                let children = layout_util::visible_children(c);
                 let mut total = pt + pb;
-                for (i, ch) in c.children.iter().enumerate() {
-                    if i + 1 < n {
+                for (i, ch) in children.iter().enumerate() {
+                    total += self.compute_natural_height(ch, inner_w);
+                    if i + 1 < children.len() {
                         total += space;
                     }
-                    total += self.compute_natural_height(ch, inner_w);
                 }
                 total
             }
             "FormItem" => {
                 // FormItem 行高：与 form_item_geom 同一算法（label 带 + 字段高 + 错误带 + 行内间距）。
                 // 此处无需父 Form 的 label-width（不影响高度），仅按 label-position 决定是否加标签带。
-                let field = c.children.iter().find(|ch| ch.tag != "Popup" && ch.tag != "Dialog");
+                let field = c.children.iter().find(|ch| {
+                    ch.tag != "Popup" && ch.tag != "Dialog" && !layout_util::is_hidden(ch)
+                });
                 let field_h = field
                     .and_then(|f| self.get_attr_px(f, "height"))
                     .unwrap_or(34.0)
@@ -5847,6 +5875,70 @@ impl ScrollView {
             positions.push((item_x + x_offset, w, h, *child));
             // 下一项需多前进一步 space（最后一项不需要）
             x_offset += w + if i + 1 < n { space } else { 0.0 };
+        }
+        positions
+    }
+
+    /// 计算 VLayout 中每个子组件的纵向位置与尺寸，返回 `(x, y, width, height, component)`。
+    ///
+    /// 与上面 HLayout 同口径：`padding-*` 收缩内容框、`space` 只在相邻可见子件之间插入
+    /// （共 n-1 个 gap）、hidden 子件不占位也不占 gap。此前 `collect_all_widgets` 与
+    /// `collect_layout_positions` 各手写一份累加逻辑，gap 按**含 hidden** 的子件数算，
+    /// 导致 weight 可用高度少算、hidden 之后的兄弟多插一段间距。
+    ///
+    /// 未声明高度的子件按内容自然高度落位（滚动容器内「不填满」的既有语义），
+    /// 与 `compute_natural_height` 同源。
+    fn calc_vlayout_child_positions<'a>(
+        &self,
+        layout: &'a Component,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
+        let (pl, pt, pr, pb) = layout_util::padding(layout);
+        let content_w = (width - pl - pr).max(0.0);
+        let content_h = (height - pt - pb).max(0.0);
+        let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
+        let children = layout_util::visible_children(layout);
+
+        let mut fixed_height = 0.0f32;
+        let mut total_weight = 0.0f32;
+        for child in &children {
+            if layout_util::is_match_parent(child, "height") {
+                // match_parent 高度不占固定空间
+            } else if let Some(w) = layout_util::attr_weight(child, "weight") {
+                total_weight += w;
+            } else {
+                fixed_height += layout_util::attr_px(child, "height").unwrap_or(0.0);
+            }
+        }
+        let weight_available =
+            (content_h - fixed_height - layout_util::gap_total(space, children.len())).max(0.0);
+
+        let mut positions = Vec::with_capacity(children.len());
+        let mut y_offset = pt;
+        let mut placed = 0usize;
+        for child in children {
+            let child_w = if layout_util::is_match_parent(child, "width") {
+                content_w
+            } else {
+                layout_util::attr_px(child, "width").unwrap_or(content_w)
+            };
+            let child_h = if layout_util::is_match_parent(child, "height") {
+                content_h
+            } else if let Some(weight) = layout_util::attr_weight(child, "weight") {
+                if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
+            } else {
+                self.compute_natural_height(child, child_w)
+            };
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                y_offset += space;
+            }
+            positions.push((x + pl, y + y_offset, child_w, child_h, child));
+            y_offset += child_h;
+            placed += 1;
         }
         positions
     }
@@ -6521,10 +6613,20 @@ impl Widget for ScrollView {
                         let mut oy2 = vy + ch;
                         if let Some(badge) = w.as_any().downcast_ref::<crate::component::widget::badge::Badge>() {
                             if let Some((bx, by, bw, bh)) = badge.overflow_rect(&*render) {
-                                ox1 = ox1.min(bx);
-                                oy1 = oy1.min(by);
-                                ox2 = ox2.max(bx + bw);
-                                oy2 = oy2.max(by + bh);
+                                // overflow_rect 是**内容空间**坐标（徽标 `x/y` 恒为布局坐标），
+                                // 而这里的裁剪框是**屏幕空间**（`vy = cy - scroll_offset`）。
+                                // 直接把内容 y 混进屏幕 y 会让 clip 顶边在滚动后落回组件顶边，
+                                // 标记向上溢出的那截不被重绘——表现为滚动后徽标数字上半截停在
+                                // 旧值、下半截已是新值。故只取「相对自身矩形的越界量」再扩到
+                                // 屏幕矩形上，与两套坐标系无关（横向同理，兼容 scroll_offset_x）。
+                                let ext_l = (cx - bx).max(0.0);
+                                let ext_t = (cy - by).max(0.0);
+                                let ext_r = (bx + bw - (cx + cw)).max(0.0);
+                                let ext_b = (by + bh - (cy + ch)).max(0.0);
+                                ox1 -= ext_l;
+                                oy1 -= ext_t;
+                                ox2 += ext_r;
+                                oy2 += ext_b;
                             }
                         }
                         // Slider 的 show-value 数值文本绘制在自身矩形右侧之外（x+width+6），
@@ -6782,6 +6884,62 @@ mod scroll_animator_tests {
     }
 }
 
+/// **滚动容器内 VLayout 的 padding-* / space / hidden 口径**：与主布局引擎、行模板同一套规则
+/// （`layout_util` 单一实现）。
+///
+/// 回归点：`collect_all_widgets` 的 VLayout 分支曾手写一份累加逻辑——`padding-left/top/...`
+/// 被整体忽略、gap 按含 hidden 的子件数算。表现为同一份 .ui 声明在顶层容器里生效、在滚动
+/// 容器内静默失效，且隐藏项会在兄弟之间留出一个空 gap。
+#[cfg(test)]
+mod vlayout_layout_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    fn label(id: u64, height: f32) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.id = id;
+        c.attributes.insert("height".to_string(), px(height));
+        c
+    }
+
+    #[test]
+    fn padding_space_and_hidden_use_the_shared_rules() {
+        // 300x200 内容区：VLayout padding 8/12/4/6 + space 10，中间夹一个 hidden 子件。
+        let mut hidden = label(8102, 50.0);
+        hidden.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 8100;
+        root.attributes.insert("space".to_string(), px(10.0));
+        root.attributes.insert("padding-left".to_string(), px(8.0));
+        root.attributes.insert("padding-top".to_string(), px(12.0));
+        root.attributes.insert("padding-right".to_string(), px(4.0));
+        root.attributes.insert("padding-bottom".to_string(), px(6.0));
+        root.children.push(label(8101, 40.0));
+        root.children.push(hidden);
+        root.children.push(label(8103, 30.0));
+
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(root));
+
+        let first = sv.find_widget_by_id(8101).expect("首个可见 Label 应已建件");
+        let (fx, fy) = first.lock().unwrap().get_position();
+        let (fw, _fh) = first.lock().unwrap().get_size();
+        assert_eq!((fx, fy), (8.0, 12.0), "内容盒起点 = padding-left / padding-top");
+        // 根宽取 inner_width()（已扣右侧滚动条独占列 10px）：290 - 8 - 4 = 278
+        assert_eq!(fw, 300.0 - SCROLLBAR_W - 8.0 - 4.0, "内容盒宽 = 内容区宽 - padding-left - padding-right");
+
+        let third = sv.find_widget_by_id(8103).expect("第三个 Label 应已建件");
+        let (_, ty) = third.lock().unwrap().get_position();
+        assert_eq!(ty, 62.0, "12 + 40 + space(10)：hidden 兄弟既不占位也不占 gap");
+        assert!(sv.find_widget_by_id(8102).is_none(), "hidden 子件不应建件");
+    }
+}
+
 /// **ScrollView 内 Select 点击后的主体重绘**：展开/收起/选项都会改变主体外观
 /// （可搜索时变搜索框、箭头翻转、选中项文本），而下拉只是盖在上面的 Overlay。
 ///
@@ -6830,5 +6988,120 @@ mod inner_select_click_tests {
             matches!(sv.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Register(_)]),
             "展开需冒泡注册下拉 Overlay"
         );
+    }
+}
+
+/// **滚动容器内 Badge 标记溢出区的增量重绘**：标记中心对齐组件右上角，向上/右各溢出
+/// 半个标记尺寸；增量帧的裁剪区必须一并覆盖这半截。
+///
+/// 回归点：`Badge::overflow_rect` 返回的是**内容空间**坐标（`x/y` 恒为布局坐标），而局部
+/// 重绘的裁剪框是**屏幕空间**（`vy = cy - scroll_offset`）。旧实现直接把两者求并集，滚动后
+/// `min(vy, by) == vy`，clip 顶边回落到组件顶边 → 标记向上溢出的那截不被重绘。实机表现即
+/// 「只有与内容交汇的那半截数字变了，红框里（按钮上方）那半截还是旧值」。
+///
+/// 未滚动（offset=0）时两套坐标系重合，故只有滚动后才会复现——这里用「先滚 30px 再改主题色
+/// 只把 Badge 标脏」精确走到该路径。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod badge_mark_overflow_repaint_tests {
+    use super::*;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+    use huiyu_gui_ui::tree::tokenizer::Component;
+
+    const W: usize = 300;
+    const H: usize = 300;
+    const BADGE_ID: u64 = 7201;
+    /// 徽标在内容空间的布局 y（= 上方占位 Label 的高度）
+    const BADGE_LAYOUT_Y: f32 = 300.0;
+    /// 滚动偏移：让徽标屏幕顶边落在 270，标记向上溢出的那半截留在 261..270
+    const OFFSET: f32 = 30.0;
+
+    fn px(size: f32) -> AttrValue {
+        AttrValue::Number(size, Some("px".to_string()))
+    }
+
+    /// 内容 = 300px 占位 + 一个 primary 徽标（总高 336，可滚 36px）
+    fn sv_with_badge_below_spacer() -> ScrollView {
+        let mut spacer = Component::new("Label".to_string());
+        spacer.id = 7200;
+        spacer.attributes.insert("height".to_string(), px(BADGE_LAYOUT_Y));
+
+        let mut badge = Component::new("Badge".to_string());
+        badge.id = BADGE_ID;
+        badge.attributes.insert("width".to_string(), px(96.0));
+        badge.attributes.insert("height".to_string(), px(36.0));
+        badge.attributes.insert("value".to_string(), AttrValue::String("1".to_string()));
+        badge.attributes.insert("type".to_string(), AttrValue::String("primary".to_string()));
+
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 7199;
+        root.children.push(spacer);
+        root.children.push(badge);
+
+        let mut sv = ScrollView::new(0.0, 0.0, W as f32, H as f32);
+        sv.set_content_template(Some(root));
+        sv
+    }
+
+    fn render_frame(sv: &ScrollView, render: &mut TinySkiaRender, buf: &mut [u32]) {
+        sv.render(render);
+        render.render_to_buffer(buf);
+    }
+
+    /// 缓冲区为 0x00RRGGBB 打包（见 render_to_buffer 里 RGBA8 → 0RGB 的重排）
+    fn channels(v: u32) -> (u32, u32, u32) {
+        ((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff)
+    }
+
+    /// #409EFF：B 通道显著领先
+    fn is_mark_blue(v: u32) -> bool {
+        let (r, g, b) = channels(v);
+        b > g + 40 && b > r + 40
+    }
+
+    /// #67C23A：G 通道显著领先（与蓝色、白色文字都区分得开）
+    fn is_mark_green(v: u32) -> bool {
+        let (r, g, b) = channels(v);
+        g > b + 40 && g > r + 40
+    }
+
+    fn row_has(buf: &[u32], row: usize, pred: fn(u32) -> bool) -> bool {
+        buf[row * W..(row + 1) * W].iter().any(|&v| pred(v))
+    }
+
+    #[test]
+    fn scrolled_badge_repaints_mark_overflow_on_incremental_frame() {
+        let mut sv = sv_with_badge_below_spacer();
+        let mut render = TinySkiaRender::new(W as u32, H as u32);
+        let mut buf = vec![0u32; W * H];
+        render_frame(&sv, &mut render, &mut buf);
+
+        sv.restore_scroll_offset(OFFSET);
+        render_frame(&sv, &mut render, &mut buf);
+
+        let badge = sv.find_widget_by_id(BADGE_ID).expect("内容模板里的 Badge 应已建件");
+        let (bx, by) = badge.lock().unwrap().get_position();
+        assert!(bx.abs() < 0.5, "徽标 x 应在内容原点，实际 {bx}");
+        assert!((by - BADGE_LAYOUT_Y).abs() < 0.5, "徽标布局 y 应为 {BADGE_LAYOUT_Y}，实际 {by}");
+        let comp_top = (by - OFFSET).round() as usize;
+        assert_eq!(comp_top, 270, "徽标屏幕顶边应为 270（布局 y − 滚动偏移）");
+
+        // 上一帧里「还在组件矩形之上」的标记行 = 向上溢出的那半截
+        let overflow_rows: Vec<usize> = (0..comp_top).filter(|&r| row_has(&buf, r, is_mark_blue)).collect();
+        assert!(!overflow_rows.is_empty(), "标记应向上溢出组件矩形，否则本测试取样区间为空");
+        assert!(row_has(&buf, comp_top + 5, is_mark_blue), "组件矩形内应已画出标记作对照");
+
+        // 只改主题色 + 标脏：本帧走局部重绘，不重绘其它区域
+        badge.lock().unwrap().set_attr("type", "success");
+        sv.mark_child_dirty(&badge);
+        render_frame(&sv, &mut render, &mut buf);
+
+        assert!(row_has(&buf, comp_top + 5, is_mark_green), "组件矩形内的标记应已重绘为 success 色");
+        for r in &overflow_rows {
+            assert!(
+                row_has(&buf, *r, is_mark_green),
+                "第 {r} 行（组件矩形之上的标记溢出区）也必须随脏子组件重绘；\
+                 旧实现把 clip 顶边落回组件顶边，这半截会停在上一帧的 primary 蓝"
+            );
+        }
     }
 }

@@ -18,6 +18,9 @@ pub use huiyu_gui_macros;
 // 依赖图内无 render-tiny-skia，本重导出随之 cfg 掉（与 `wgpu` 互斥）。
 #[cfg(feature = "tiny-skia")]
 pub use huiyu_gui_render_tiny_skia;
+// vello_cpu 纯 CPU 软渲后端（门面 feature `vello-cpu`，默认关），与 tiny-skia 并列可选。
+#[cfg(feature = "vello-cpu")]
+pub use huiyu_gui_render_vello_cpu;
 pub use huiyu_gui_ui;
 
 // 平台 backend 成员（事件循环接缝）按对应 feature 转接：应用侧经门面即可拿到

@@ -61,6 +61,11 @@ Tree {
 }
 ```
 
+::: tip 节点行内垂直对齐（v-align）
+模板 `HLayout` 上的 `v-align` 作用于整行子件：比行高矮的子件（如 36px 行内的 26px `Button`）在行内居中，
+命中区与绘制同步。子件自身写 `v-align` 可覆盖模板声明；两者都不写时子件贴行顶（与旧行为一致）。
+:::
+
 ### 可搜索过滤（searchable）
 
 `searchable: true` 开启过滤能力（关键词经命令式 `set_search_keyword` 接入，常搭配一个搜索 `Input`）；命中节点及其祖先链保留可见，未命中隐藏。配合 `id` 供 `global_api::with_tree_by_id` 定位。
@@ -182,6 +187,7 @@ Tree 也声明自身为**同源默认落点**：只写一行 `draggable: true`�
 
 ## 相关组件
 
+- [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
 - [List 列表](list.md)
 - [Collapse 折叠面板](collapse.md)
 - [Checkbox 多选框](checkbox.md)

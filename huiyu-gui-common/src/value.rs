@@ -19,6 +19,8 @@ pub enum Value {
     F64(f64),
     Char(char),
     String(String),
+    /// 数组：供 Slider 区间模式等需一次携带多个值的场景使用
+    Array(Vec<Value>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +98,14 @@ impl Value {
         }
     }
 
+    /// 尝试将值作为数组获取：`Array` 变体返回其元素切片，否则 `None`
+    pub fn as_array(&self) -> Option<&[Value]> {
+        match self {
+            Value::Array(v) => Some(v),
+            _ => None,
+        }
+    }
+
     /// 将值转换为字符串表示
     ///
     /// 根据当前值的类型，返回其对应的字符串形式
@@ -118,6 +128,7 @@ impl Value {
             Value::F64(v) => v.to_string(),
             Value::Char(v) => v.to_string(),
             Value::String(v) => v.clone(),
+            Value::Array(v) => v.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(","),
         }
     }
 }
@@ -196,4 +207,8 @@ impl From<String> for Value {
 
 impl From<&str> for Value {
     fn from(v: &str) -> Self { Value::String(v.to_string()) }
+}
+
+impl From<Vec<Value>> for Value {
+    fn from(v: Vec<Value>) -> Self { Value::Array(v) }
 }

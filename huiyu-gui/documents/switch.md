@@ -36,6 +36,39 @@ Switch {
 }
 ```
 
+### 多色示例
+
+同一行并排放多个不同颜色的开关，用于对照 `color` 的效果：
+
+```qml
+HLayout {
+    width: match_parent
+    height: wrap_content
+    space: 24px
+    v-align: center
+    Switch { checked: true width: 60px height: 32px @change: "on_switch_change" }
+    Switch { checked: true color: #4caf7d width: 60px height: 32px @change: "on_switch_change" }
+    Switch { checked: true color: #e6a23c width: 60px height: 32px @change: "on_switch_change" }
+    Switch { checked: true color: #f56c6c width: 60px height: 32px @change: "on_switch_change" }
+    Switch { checked: true color: #8e44ad width: 60px height: 32px @change: "on_switch_change" }
+}
+```
+
+### 尺寸
+
+绘制尺寸不等于 `width` / `height`：胶囊高取 `height / 2`、宽取 `width × 2/3`（下限分别为 12px / 24px），再在布局区域内水平垂直居中；滑块直径 = 胶囊高 − 4px。故同样的 `width` / `height` 可得到三档观感：
+
+```qml
+Switch { checked: true color: #409eff width: 44px height: 24px }
+Switch { checked: true color: #409eff width: 60px height: 32px }
+Switch { checked: true color: #409eff width: 80px height: 44px }
+```
+
+::: tip 颜色作用范围
+- `color` 只作用于**选中态**轨道；选中态 hover 时各通道再 ×1.15 提亮。
+- 未选中态轨道为源码固定灰（`#5a5a60`，hover 时 `#787880`），滑块恒为白色 —— 因此给一个未选中的 Switch 设 `color` 看不到效果，切换为开后才生效。
+:::
+
 ## Switch Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |

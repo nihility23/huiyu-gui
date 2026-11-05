@@ -54,6 +54,17 @@ pub enum CollapseMode {
     Accordion,
 }
 
+impl CollapseMode {
+    /// 解析 DSL / `{{}}` 绑定的模式字符串：`accordion`（含别名 `single`）→ 手风琴，
+    /// 其余（含 `multiple`）→ 多开。缺省与旧行为一致，落在多开模式。
+    pub fn from_str(value: &str) -> Self {
+        match value.trim().to_lowercase().as_str() {
+            "accordion" | "single" => CollapseMode::Accordion,
+            _ => CollapseMode::Multiple,
+        }
+    }
+}
+
 /// 折叠面板控件结构体
 /// 提供可折叠/展开的面板列表，支持手风琴模式
 pub struct Collapse {
@@ -99,6 +110,8 @@ pub struct Collapse {
     pub hovered_header: Option<usize>,
     /// 边框圆角半径
     pub border_radius: f32,
+    /// 整体底色（面板以外区域的填充色）
+    pub bg_color: Color,
 }
 
 impl Collapse {
@@ -122,6 +135,7 @@ impl Collapse {
             arrow_color: Color::rgb(160, 160, 175),
             hovered_header: None,
             border_radius: 0.0,
+            bg_color: Color::rgb(38, 38, 46),
         }
     }
 
@@ -133,6 +147,40 @@ impl Collapse {
     /// 添加面板项（带展开状态）
     pub fn add_item_with_expanded(&mut self, title: &str, content: &str, expanded: bool) {
         self.items.push(CollapseItem::new(title, content).with_expanded(expanded));
+    }
+
+    /// 设置展开模式。切入手风琴时立即收敛为「最多一个展开」：
+    /// 保留声明顺序上的第一个已展开面板，其余收起（多开模式的既有状态不会带进手风琴）。
+    pub fn set_mode(&mut self, mode: CollapseMode) {
+        self.mode = mode;
+        if mode == CollapseMode::Accordion {
+            let mut kept = false;
+            for item in &mut self.items {
+                if !item.is_expanded {
+                    continue;
+                }
+                if kept {
+                    item.is_expanded = false;
+                } else {
+                    kept = true;
+                }
+            }
+        }
+    }
+
+    /// 面板头高度（`header-height`）：非正值钳到 1，避免整块压成负高。
+    pub fn set_header_height(&mut self, height: f32) {
+        self.header_height = height.max(1.0);
+    }
+
+    /// 内容行高（`content-line-height`）：同时参与 `content_height` 与布局侧高度测算。
+    pub fn set_content_line_height(&mut self, height: f32) {
+        self.content_line_height = height.max(1.0);
+    }
+
+    /// 内容内边距（`content-padding`）：展开面板的上下留白，负值钳到 0。
+    pub fn set_content_padding(&mut self, padding: f32) {
+        self.content_padding = padding.max(0.0);
     }
 
     /// 切换指定面板的展开/折叠状态
@@ -268,7 +316,7 @@ impl Collapse {
         // 整体背景
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
         let bg_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(38, 38, 46))));
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
 
         let mut current_y = self.y;
@@ -434,6 +482,68 @@ impl Widget for Collapse {
     fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
         Some(self)
     }
+
+    /// 运行时属性回填（DSL `{{}}` 绑定 / 设计器实时编辑）：与 create_widget 工厂臂口径一致，
+    /// Collapse 无 BindableWidget 派生宏，故手写强类型分支，未识别项交公共几何兜底。
+    ///
+    /// 重点覆盖 `mode`：构建期写在 `.ui` 里只能决定初始模式，而「多开 / 手风琴」属于
+    /// 用户偏好，需要随模型实时切换（`mode: {{collapseMode}}`），故必须走 set_attr。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "mode" => self.set_mode(CollapseMode::from_str(value)),
+            "header-height" | "header_height" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.set_header_height(v);
+                }
+            }
+            "content-line-height" | "content_line_height" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.set_content_line_height(v);
+                }
+            }
+            "content-padding" | "content_padding" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.set_content_padding(v);
+                }
+            }
+            "background-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.bg_color = c;
+                }
+            }
+            "header-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.header_bg_color = c;
+                }
+            }
+            "header-text-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.header_text_color = c;
+                }
+            }
+            "content-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.content_bg_color = c;
+                }
+            }
+            "text-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.content_text_color = c;
+                }
+            }
+            "border-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.border_color = c;
+                }
+            }
+            "arrow-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.arrow_color = c;
+                }
+            }
+            _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
+    }
 }
 
 /// Collapse 实现 Clickable 仅为满足 `as_clickable` 门禁所需（点击展开/收起与事件
@@ -444,4 +554,198 @@ impl crate::component::widget::widget_trait::Clickable for Collapse {
     fn on_click(&mut self) {}
 
     fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 三个等长内容面板、头高 40（默认）的样本：all-collapsed 总高 = 3 × 40 = 120。
+    fn sample(mode: CollapseMode) -> Collapse {
+        let mut c = Collapse::new(0.0, 0.0, 300.0, 120.0);
+        c.set_mode(mode);
+        c.items = vec![
+            CollapseItem::new("P1", "line1"),
+            CollapseItem::new("P2", "line2"),
+            CollapseItem::new("P3", "line3"),
+        ];
+        c
+    }
+
+    fn expanded_count(c: &Collapse) -> usize {
+        c.items.iter().filter(|i| i.is_expanded).count()
+    }
+
+    /// `total_height` 必须与布局侧估算（locate / ScrollView 自然高度）算出同一个值：
+    /// 头高 × 项数 + 展开内容（行数 × 行高 + 上下内边距）。两者口径一旦分叉，
+    /// 外边框就会落在最后一个面板头内部（末条分割线跑到框外）。
+    #[test]
+    fn total_height_matches_header_plus_expanded_content() {
+        let mut c = sample(CollapseMode::Multiple);
+        assert_eq!(c.total_height(), 120.0, "全收起 = 3 × 40");
+        c.items[0].is_expanded = true;
+        // 1 行内容：22 × 1 + 16 × 2 = 54
+        assert_eq!(c.total_height(), 174.0);
+        c.items[1].is_expanded = true;
+        assert_eq!(c.total_height(), 228.0);
+    }
+
+    /// 多开模式：多个面板可同时展开。
+    #[test]
+    fn multiple_mode_allows_several_panels_expanded() {
+        let mut c = sample(CollapseMode::Multiple);
+        c.toggle(0);
+        c.toggle(1);
+        assert_eq!(expanded_count(&c), 2);
+        c.toggle(0);
+        assert_eq!(expanded_count(&c), 1);
+        assert!(c.items[1].is_expanded);
+    }
+
+    /// 手风琴模式：展开任一面板都会先收起其它面板；再点已展开项则整体收起（不会自动跳到别人）。
+    #[test]
+    fn accordion_mode_keeps_at_most_one_panel_expanded() {
+        let mut c = sample(CollapseMode::Accordion);
+        c.toggle(1);
+        assert_eq!(expanded_count(&c), 1);
+        assert!(c.items[1].is_expanded);
+        c.toggle(2);
+        assert_eq!(expanded_count(&c), 1);
+        assert!(c.items[2].is_expanded, "新点击项展开，旧项收起");
+        assert!(!c.items[1].is_expanded);
+        c.toggle(2);
+        assert_eq!(expanded_count(&c), 0, "点击已展开项 → 全部收起");
+    }
+
+    /// 从多开切到手风琴：立即收敛为最多一个展开（保留声明顺序上的第一个展开项）。
+    #[test]
+    fn switching_to_accordion_collapses_extra_panels() {
+        let mut c = sample(CollapseMode::Multiple);
+        c.expand_all();
+        assert_eq!(expanded_count(&c), 3);
+        c.set_attr("mode", "accordion");
+        assert_eq!(c.mode, CollapseMode::Accordion);
+        assert_eq!(expanded_count(&c), 1);
+        assert!(c.items[0].is_expanded);
+        // 切回多开：既有状态不再被强行收敛
+        c.set_attr("mode", "multiple");
+        c.expand_all();
+        assert_eq!(expanded_count(&c), 3);
+    }
+
+    /// `mode` 由 `{{}}` 绑定运行时下发（`mode: {{collapseMode}}`），大小写/空白均容忍。
+    #[test]
+    fn set_attr_routes_mode_and_content_geometry() {
+        let mut c = sample(CollapseMode::Multiple);
+        c.set_attr("mode", " ACCORDION ");
+        assert_eq!(c.mode, CollapseMode::Accordion);
+        c.set_attr("mode", "single");
+        assert_eq!(c.mode, CollapseMode::Accordion);
+        c.set_attr("header-height", "50px");
+        assert_eq!(c.header_height, 50.0);
+        c.set_attr("content-line-height", "24");
+        assert_eq!(c.content_line_height, 24.0);
+        c.set_attr("content-padding", "8");
+        assert_eq!(c.content_padding, 8.0);
+        assert_eq!(c.total_height(), 3.0 * 50.0, "几何改动即时反映到总高");
+        // 未识别属性回落到公共几何兜底
+        c.set_attr("width", "320");
+        assert_eq!(c.width, 320.0);
+    }
+
+    #[test]
+    fn geometry_setters_never_collapse_to_zero() {
+        let mut c = sample(CollapseMode::Multiple);
+        c.set_header_height(0.0);
+        assert_eq!(c.header_height, 1.0);
+        c.set_content_line_height(0.0);
+        assert_eq!(c.content_line_height, 1.0);
+        c.set_content_padding(-8.0);
+        assert_eq!(c.content_padding, 0.0);
+    }
+
+    /// 面板头命中按「头高 + 展开内容」累加，和渲染同源：全收起时三格等分。
+    #[test]
+    fn hit_test_header_follows_collapsed_layout() {
+        let c = sample(CollapseMode::Multiple);
+        assert_eq!(c.hit_test_header(100.0, 10.0), Some(0));
+        assert_eq!(c.hit_test_header(100.0, 50.0), Some(1));
+        assert_eq!(c.hit_test_header(100.0, 100.0), Some(2));
+        assert_eq!(c.hit_test_header(100.0, 130.0), None, "超出总高不命中");
+    }
+}
+
+/// 像素级回归：**全部收起时必须每格等高**。
+///
+/// 旧实现的根因是布局侧按 36/64 估算（108）把组件高度压得比真实内容（120）矮，
+/// 外边框画在 108 —— 正好横切第 3 个面板头内部，末条分割线（119）落到框外，
+/// 于是「最后一格」看起来比其它格窄。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod render_tests {
+    use super::*;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+
+    const W: usize = 120;
+    const H: usize = 160;
+    /// 取右侧空白列，避开箭头（x+12）与标题（x+32 起）
+    const X: usize = 110;
+
+    fn channels(v: u32) -> (u32, u32, u32) {
+        ((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff)
+    }
+
+    fn render_rows(c: &Collapse) -> Vec<u32> {
+        let mut render = TinySkiaRender::new(W as u32, H as u32);
+        render.set_scale_factor(1.0);
+        Collapse::render(c, &mut render);
+        let mut buf = vec![0u32; W * H];
+        render.render_to_buffer(&mut buf);
+        (0..H).map(|y| buf[y * W + X]).collect()
+    }
+
+    fn line_rows(c: &Collapse) -> Vec<usize> {
+        let border = {
+            let b = c.border_color;
+            (b.red as u32, b.green as u32, b.blue as u32)
+        };
+        render_rows(c)
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| {
+                let (r, g, b) = channels(**v);
+                // 半像素抗锯齿会让边框色略淡，按通道距离判定
+                (r as i32 - border.0 as i32).abs() + (g as i32 - border.1 as i32).abs()
+                    + (b as i32 - border.2 as i32).abs()
+                    < 30
+            })
+            .map(|(y, _)| y)
+            .collect()
+    }
+
+    #[test]
+    fn collapsed_box_has_no_extra_line_inside_the_last_header() {
+        let mut c = Collapse::new(0.0, 0.0, W as f32, 120.0);
+        c.items = vec![
+            CollapseItem::new("A", "c1"),
+            CollapseItem::new("B", "c2"),
+            CollapseItem::new("C", "c3"),
+        ];
+        assert_eq!(c.total_height(), 120.0, "三格各 40，与高度一致");
+
+        let rows = line_rows(&c);
+        // 分割线应只出现在面板边界：顶/顶部内线/第二条内线/底面
+        for y in &rows {
+            assert!(
+                *y <= 1 || (39..=41).contains(y) || (79..=81).contains(y) || *y >= 118,
+                "第 {} 行出现多余分割线（应只在面板边界），全部线行={:?}",
+                y, rows
+            );
+        }
+        // 末格内部（80..118）不得有线条——旧实现会在 108 处横切一刀
+        assert!(
+            !rows.iter().any(|y| (82..=117).contains(y)),
+            "末格内部出现了分割线，全部线行={:?}",
+            rows
+        );
+    }
 }

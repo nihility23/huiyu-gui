@@ -245,5 +245,6 @@ Splitter {
 
 ## 相关组件
 
+- [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
 - [Container 容器](container.md)
 - [ScrollView 滚动容器](scrollview.md)

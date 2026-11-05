@@ -227,14 +227,15 @@ the **window** and they support `position` nine-slice placement (`center`, `top-
 |-----------|-------|
 | `x` / `y` | absolute coordinates (effective in box/absolute layouts) |
 | `width` / `height` | see [§4.1](#41-sizes-and-units) |
-| `margin` / `padding` / `space` | outer margin / inner padding (containers) / child gap (layout containers) |
+| `margin` / `padding` / `space` | outer margin / inner padding (containers) / child gap (layout containers). `padding` takes a 1–4 value shorthand |
+| `padding-left` / `padding-top` / `padding-right` / `padding-bottom` | per-side padding; declaring any side makes the `padding` shorthand inert (see [§7.6](#76-unified-layout-semantics-for-self-drawn-containers)) |
 | `weight` | relative share inside a layout |
 | `background-color` / `background` | `#rgb` / `#rrggbb` / `#rrggbbaa`, keyword, or `url(...)` |
 | `color` | foreground / text colour |
 | `font-size`, `font-family`, `font-weight`, `line-height` | text styling |
 | `border` | shorthand `"1px solid #888888"`; also `border-width` / `border-color` / `border-radius` |
 | `h-align` / `v-align` | Label: `left/center/right`, `top/center/bottom`; layouts: `start/center/end/stretch` |
-| `visible` / `hidden` | visibility; `hidden: true` is short-circuited once, centrally, in `create_widget` |
+| `visible` / `hidden` | `visible: false` keeps the instance and only switches drawing; `hidden: true` is short-circuited once, centrally, in `create_widget` — the node is not built at all, takes no room and cascades down the subtree (see [§7.6](#76-unified-layout-semantics-for-self-drawn-containers)) |
 | `draggable` / `drop-target` / `layer-dock` / `layer-strip` | registry-level capability bits, consumed by the widget registry (never forwarded to the component) |
 
 `catalog::UNIVERSAL_ATTRS` is the authoritative list of these generic attributes.
@@ -466,6 +467,9 @@ HLayout {
 
 `HLayout` left-to-right, `VLayout` top-to-bottom, `BoxLayout` free/box positioning,
 `GridLayout` grid. All four take `background(-color)`, `border*`, `space` and `weight`.
+Padding is declared per side (`padding-left/top/right/bottom`, which override the `padding`
+shorthand) and `hidden: true` children are skipped entirely; the exact contract, shared with the
+nine self-drawn containers, is in [§7.6](#76-unified-layout-semantics-for-self-drawn-containers).
 
 ### 7.3 `ScrollView`
 
@@ -493,7 +497,88 @@ themselves — do not wrap them in a `ScrollView`. Scroll offsets, tree expansio
 ratios are captured and re-injected across full-tree rebuilds (resize / reload / hot reload),
 recursively descending into container internals.
 
-### 7.6 Animation driving model
+### 7.6 Unified layout semantics for self-drawn containers
+
+Nine containers — `Table`, `ScrollView`, `List`, `Tree`, `Tab`, `Dialog`, `Drawer`, `FloatLayout`
+and `Splitter` — build and position their own children (they bypass the main layout engine), yet
+they read the **same `.ui` declaration**, so they have to produce the same geometry as a top-level
+layout container. All nine therefore share one implementation,
+`huiyu-gui-core/src/component/widget/layout_util.rs`, whose rules are sourced from the main engine
+(`huiyu-gui-ui/src/tree/locate.rs`):
+
+| Rule | Behaviour |
+|------|-----------|
+| Padding | `padding-left/top/right/bottom` win; the `padding` shorthand (1–4 values, e.g. `padding: 10px 20px`) is consulted **only when all four sides are 0**. Declaring any single side disables the shorthand entirely |
+| Spacing | `space` is inserted **between adjacent visible children** only: total gap = `space × (visible children − 1)`, nothing before the first or after the last child |
+| Hidden | a `hidden: true` child is **not built, takes no room and no gap**, and the flag cascades — hiding a container skips its whole subtree (`Badge` is exempt and keeps its own semantics) |
+| Weight | `weight: N` divides what remains after "available size − sum of fixed sizes − total gap", in proportion to `N / ΣN` |
+
+Allocation is identical on both axes:
+
+```text
+content   = container size − padding (per axis)
+available = content − Σ fixed sizes − total gap
+weight child        = available × weight / Σweight
+match_parent child  = available / number of match_parent children   (main axis)
+```
+
+Only explicitly declared `width` / `height` count as fixed sizes; `weight` and `match_parent`
+children never do.
+
+```qml
+# The same declaration placed in a Tab page template, in Dialog / Drawer / FloatLayout content,
+# in a Splitter panel or in a ScrollView content template yields identical child geometry
+# (ScrollView content width is narrower by the 10 px scrollbar column)
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 12px
+    padding-left: 16px
+    padding-top: 12px
+    padding-right: 4px
+    padding-bottom: 8px
+
+    Label { text: "Title" width: match_parent height: 24px }      # y = 12
+    Label { text: "Second" width: match_parent height: 20px }     # y = 12 + 24 + 12 = 48
+    BoxLayout { width: match_parent weight: 1 }                   # takes the remaining height
+    Label { text: "Spare" width: match_parent height: 20px hidden: true }   # not built, no room, no gap
+}
+```
+
+The nine differ only in **which node the attributes are read from**:
+
+| Container | Read at | Notes |
+|-----------|---------|-------|
+| `Table` | row template `HLayout` | rows flow **horizontally** only, `padding-top/bottom` is ignored; row height comes from `row-height`, overridden by a template `height` |
+| `Table` (column template) | inside the cell | fixed 8 px left/right cell padding; the child gap is taken from the **first visible child's** `space` (default 6 px) |
+| `ScrollView` | content template `VLayout` / `Form` | all four `padding-*`; content width = container width − 10 px scrollbar column |
+| `ScrollView` | content template `HLayout` / `BoxLayout` | only `padding-left/right`; the height comes from the child itself or its natural height |
+| `List` / `Tree` | row template `HLayout` | only `padding-left/right`; `Tree` additionally reserves `indent-width × depth` for the indent column |
+| `Tab` | page template `VLayout` / `HLayout` | a child without an explicit height **fills** the page content area |
+| `Dialog` / `Drawer` / `FloatLayout` | content area | the content area itself carries **no** padding: a single child container expands as-is (its own `space` / `padding-*` apply), several children fall back to an implicit vertical stack (`space` fixed at 8 px, undeclared height floored at 32 px) |
+| `Splitter` | panel content | as above, but the implicit stack uses `space: 0`; panel size is additionally bounded by `min-width` / `min-height` |
+
+> Rule of thumb: the attribute takes effect only where it is written on a **container node** —
+> `padding-*` / `space` belong on `VLayout`, `HLayout`, `BoxLayout` or `Form`, never on
+> `Dialog` / `Splitter` / `Tab` itself.
+
+Four pitfalls worth knowing up front:
+
+- **A content area with no breathing room**: `Dialog` / `Drawer` / `FloatLayout` / `Splitter` with
+  several children use an implicit stack that has no container node to carry `padding`; wrap the
+  children in a `VLayout` and declare `padding-*` there.
+- **Children collapsing to 32 px**: inside the implicit stack an undeclared `height` falls back to
+  32 px (a single child fills the area); declare `height` or use `weight: 1`.
+- **`padding` and `padding-*` do not add up**: declaring any side makes the shorthand inert rather
+  than merging per side — write only `padding` for four equal sides.
+- **`hidden` children cannot be addressed by id**: hidden subtrees are never built, so
+  `find_widget_by_id` cannot reach them; use `visible` when the instance must survive.
+
+> Full cross-reference (four-side fallback precedence, per-container breakdown, where `weight`
+> headroom comes from inside a `ScrollView`) lives in
+> [container.md · Unified layout semantics](huiyu-gui/documents/container.md#自绘容器的统一布局口径).
+
+### 7.7 Animation driving model
 
 Animation advance and repaint happen in the tokio UI loop on a 33 ms tick (~30 fps), not on the winit
 thread and not on a separate render thread; video/audio decoding is the only truly independent

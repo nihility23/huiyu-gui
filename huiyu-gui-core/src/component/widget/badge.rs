@@ -9,7 +9,7 @@
 
 use std::cell::RefCell;
 
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
@@ -23,7 +23,8 @@ use huiyu_gui_ui::style::unit::Unit;
 use crate::component::widget::widget_trait::{Clickable, ClickCallback, Widget, WidgetPtr};
 
 /// 徽标控件结构体
-/// 包裹内容并在右上角显示标记，支持数字溢出（max+）、小圆点（is-dot）等模式
+/// 包裹内容并在角上显示标记，支持数字溢出（max+）、小圆点（is-dot）、
+/// 前后缀文本、自定义文字/描边配色、四角定位与偏移等自定义能力
 #[derive(huiyu_gui_macros::BindableWidget)]
 pub struct Badge {
     /// 控件的x坐标位置
@@ -42,7 +43,7 @@ pub struct Badge {
     pub is_dot: bool,
     /// 是否隐藏徽标（内容仍正常显示）
     pub hidden: bool,
-    /// 主题类型：primary / success / warning / info / danger（默认 danger 红色）
+    /// 主题类型：primary / success / warning / error(danger) / info（默认 error 红色）
     #[bind("type")]
     pub badge_type: String,
     /// value 为 "0" 时是否显示徽标（Element 默认 true）
@@ -51,9 +52,36 @@ pub struct Badge {
     pub color: Option<Color>,
     /// 徽标文字字号
     pub font_size: f32,
+    /// 徽标标记内容前缀文本（拼在计数/值前面，如 "共"）
+    pub prefix: String,
+    /// 徽标标记内容后缀文本（拼在计数/值后面，如 "条"）
+    pub suffix: String,
+    /// 徽标文字颜色（覆盖默认白色）
+    pub text_color: Option<Color>,
+    /// 徽标描边颜色（设置后启用描边）
+    pub border_color: Option<Color>,
+    /// 徽标描边宽度（像素，默认 0 无描边；设了 border-color 时至少 1）
+    pub border_width: f32,
+    /// 徽标标记定位角：top-right（默认）/ top-left / bottom-right / bottom-left
+    pub corner: String,
+    /// 标记相对默认锚点的水平偏移（正数向右，像素）
+    pub offset_x: f32,
+    /// 标记相对默认锚点的垂直偏移（正数向下，像素）
+    pub offset_y: f32,
     /// 背景色（用于增量重绘时清除自身区域残影，可选）
     pub background_color: Option<ColorStyle>,
+    /// 布局空间里的徽标原点（构建期由布局引擎给出），用于算出「当前渲染原点相对布局原点的位移」。
+    ///
+    /// 内容子件的坐标由布局引擎按此原点算出，而滚动容器（ScrollView）每帧只平移徽标本身
+    /// （`set_position` → `render` → 复位），不会递归平移宿主内部持有的子件。故渲染时须按
+    /// 位移把子件搬到屏幕坐标，否则滚动后只有标记跟着走、包裹的文字/图片钉在布局绝对位置。
+    #[bind(skip)]
+    base_x: f32,
+    #[bind(skip)]
+    base_y: f32,
     /// 包裹的子组件（id 为子组件的 component.id，事件转发时作为事件 widget_id）
+    /// 其坐标持久保存在布局空间（与徽标 `base_x/base_y` 同源），渲染期平移后立即复位，
+    /// 这样 ScrollView 以「内容坐标」（`鼠标 y + scroll_offset`）做的命中判定仍然成立。
     content_widgets: RefCell<Vec<(u64, WidgetPtr)>>,
     /// 点击回调（满足 Clickable trait 接口，徽标本身不直接响应点击）
     click_callback: Option<ClickCallback>,
@@ -64,14 +92,24 @@ impl Badge {
         Self {
             x, y, width, height,
             value: String::new(),
-            max: Some(99),
+            max: None,
             is_dot: false,
             hidden: false,
             badge_type: String::new(),
             show_zero: true,
             color: None,
             font_size: 12.0,
+            prefix: String::new(),
+            suffix: String::new(),
+            text_color: None,
+            border_color: None,
+            border_width: 0.0,
+            corner: String::new(),
+            offset_x: 0.0,
+            offset_y: 0.0,
             background_color: None,
+            base_x: x,
+            base_y: y,
             content_widgets: RefCell::new(Vec::new()),
             click_callback: None,
         }
@@ -122,16 +160,18 @@ impl Badge {
     }
 
     /// 主题类型对应的徽标背景色（Element 色板）
+    /// `error` 与历史别名 `danger` 同色（红）；空/未知值回退红色（默认）。
     fn theme_color(&self) -> Color {
         if let Some(c) = self.color {
             return c;
         }
-        match self.badge_type.as_str() {
+        match self.badge_type.trim().to_lowercase().as_str() {
             "primary" => Color::rgb(64, 158, 255),   // #409EFF
             "success" => Color::rgb(103, 194, 58),   // #67C23A
             "warning" => Color::rgb(230, 162, 60),   // #E6A23C
             "info" => Color::rgb(144, 147, 153),     // #909399
-            _ => Color::rgb(245, 108, 108),          // danger #F56C6C（默认）
+            // error 为主名，danger 为兼容别名，二者同为红色，亦为未指定 type 时的默认色
+            "error" | "danger" | _ => Color::rgb(245, 108, 108), // #F56C6C
         }
     }
 
@@ -143,7 +183,8 @@ impl Badge {
         if self.is_dot {
             return true;
         }
-        if self.value.is_empty() {
+        // 值与前后缀文本全为空时无内容可显示
+        if self.value.trim().is_empty() && self.prefix.is_empty() && self.suffix.is_empty() {
             return false;
         }
         // show-zero 为 false 且 value 是数字 0 时隐藏
@@ -157,8 +198,8 @@ impl Badge {
         true
     }
 
-    /// 徽标最终显示文本（处理 max 溢出：数字超过 max 显示 "{max}+"）
-    fn display_text(&self) -> String {
+    /// 徽标核心显示文本（处理 max 溢出：数字超过 max 显示 "{max}+"；未设 max 则原样显示）
+    fn core_text(&self) -> String {
         if let Some(max) = self.max {
             if let Ok(v) = self.value.trim().parse::<i64>() {
                 if v > max {
@@ -169,11 +210,35 @@ impl Badge {
         self.value.clone()
     }
 
+    /// 徽标最终显示文本 = 前缀 + 核心 + 后缀（供自定义展示，如 "共 3 条"）
+    fn display_text(&self) -> String {
+        let core = self.core_text();
+        if self.prefix.is_empty() && self.suffix.is_empty() {
+            core
+        } else {
+            format!("{}{}{}", self.prefix, core, self.suffix)
+        }
+    }
+
+    /// 标记中心锚点（依 corner 取组件四角之一，再叠加 offset）
+    fn mark_anchor(&self) -> (f32, f32) {
+        let corner = self.corner.trim().to_lowercase().replace('_', "-");
+        let (mut cx, mut cy) = match corner.as_str() {
+            "top-left" | "left-top" => (self.x, self.y),
+            "bottom-left" | "left-bottom" => (self.x, self.y + self.height),
+            "bottom-right" | "right-bottom" => (self.x + self.width, self.y + self.height),
+            // 默认 top-right（Element 风格：中心对齐内容右上角）
+            _ => (self.x + self.width, self.y),
+        };
+        cx += self.offset_x;
+        cy += self.offset_y;
+        (cx, cy)
+    }
+
     /// 计算标记（小圆点或数字胶囊）的包围盒
     fn mark_rect(&self, render: &dyn Render) -> (f32, f32, f32, f32) {
-        // 标记中心对齐内容右上角（各溢出半个尺寸，Element 风格）
-        let cx = self.x + self.width;
-        let cy = self.y;
+        // 标记中心对齐所选角（默认右上角，各溢出半个尺寸，Element 风格）
+        let (cx, cy) = self.mark_anchor();
         if self.is_dot {
             let s = 8.0f32;
             (cx - s / 2.0, cy - s / 2.0, s, s)
@@ -219,10 +284,23 @@ impl Badge {
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
         }
 
-        // 2. 渲染包裹的子组件内容（子组件坐标已由布局引擎计算为绝对坐标）
+        // 2. 渲染包裹的子组件内容。
+        // 子件坐标是「布局空间」的绝对坐标（按构建期徽标原点算出），而滚动容器只平移徽标本身：
+        // ScrollView 每帧 `set_position` → `render` → 复位，不会递归平移宿主内部子件。故这里
+        // 先按「当前原点 - 布局原点」的位移把子件搬到屏幕坐标，画完立即复位——复位是必需的，
+        // 容器的事件命中仍以内容坐标（鼠标坐标 + scroll_offset）与子件布局坐标比对。
+        let (dx, dy) = (self.x - self.base_x, self.y - self.base_y);
+        let shifted = dx.abs() > f32::EPSILON || dy.abs() > f32::EPSILON;
         for (_, widget) in self.content_widgets.borrow().iter() {
-            if let Ok(w) = widget.lock() {
+            if let Ok(mut w) = widget.lock() {
+                if !shifted {
+                    w.render(render);
+                    continue;
+                }
+                let (ox, oy) = w.get_position();
+                w.set_position(ox + dx, oy + dy);
                 w.render(render);
+                w.set_position(ox, oy);
             }
         }
 
@@ -234,7 +312,14 @@ impl Badge {
         let mark_color = self.theme_color();
         let radius = Radius::new_with_same(Unit::Px((mh / 2.0) as i32));
         let mark_rect = Rectangle::new_with_radius(mx as i32, my as i32, mw as i32, mh as i32, radius);
-        let mark_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(mark_color)));
+        let mut mark_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(mark_color)));
+        // 描边：设了 border-color 时至少 1px；仅设 border-width 也可启用（缺色回退白色）
+        let bw = if self.border_color.is_some() { self.border_width.max(1.0) } else { self.border_width };
+        if bw > 0.0 {
+            let bc = self.border_color.unwrap_or(Color::rgb(255, 255, 255));
+            mark_attr = mark_attr
+                .stroke_attr(StrokeAttr::new().line_width(bw as u32).color_style(ColorStyle::Color(bc)));
+        }
         render.draw_shape(Shape::Rectangle(ShapeAttr(mark_rect, mark_attr)));
 
         if !self.is_dot {
@@ -244,8 +329,9 @@ impl Badge {
             let ty = my + (mh - self.font_size) / 2.0;
             let mark_text = Text::new(tx as i32, ty as i32, text)
                 .with_font(Font::new(crate::theme::get_theme().font_family.clone(), self.font_size));
+            let text_color = self.text_color.unwrap_or(Color::rgb(255, 255, 255));
             let text_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(mark_text, text_attr)));
         }
     }
@@ -403,3 +489,207 @@ impl Clickable for Badge {
         self.click_callback = Some(callback);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn badge() -> Badge {
+        Badge::new(10.0, 20.0, 100.0, 50.0)
+    }
+
+    /// 默认不再强塞 max=99：value 数字原样显示；显式设 max 且超过才出 "{max}+"。
+    #[test]
+    fn max_is_opt_in_no_default_clamp() {
+        let mut b = badge();
+        b.value = "128".to_string();
+        assert_eq!(b.max, None, "默认无 max");
+        assert_eq!(b.display_text(), "128", "未设 max 时不截断");
+        b.max = Some(99);
+        assert_eq!(b.display_text(), "99+", "超过 max 显示 max+");
+    }
+
+    /// prefix/suffix 拼在核心文本两侧，实现"自定义展示什么"。
+    #[test]
+    fn prefix_suffix_compose_display_text() {
+        let mut b = badge();
+        b.value = "8".to_string();
+        b.prefix = "共 ".to_string();
+        b.suffix = " 条".to_string();
+        assert_eq!(b.display_text(), "共 8 条");
+    }
+
+    /// 值与前后缀均为空 → 不显示标记；仅有前后缀文本时仍显示。
+    #[test]
+    fn visibility_depends_on_composed_content() {
+        let mut b = badge();
+        assert!(!b.is_mark_visible(), "空内容不显示");
+        b.prefix = "新".to_string();
+        assert!(b.is_mark_visible(), "仅前缀也算有内容");
+        let mut dot = badge();
+        dot.is_dot = true;
+        assert!(dot.is_mark_visible(), "圆点恒显示（未隐藏时）");
+    }
+
+    /// type 支持 error 主名与 danger 旧别名，且大小写/空白归一；默认（空）为红。
+    #[test]
+    fn type_error_alias_and_normalization() {
+        let red = Color::rgb(245, 108, 108);
+        let mut b = badge();
+        assert_eq!(b.theme_color(), red, "未指定 type 默认红");
+        b.badge_type = "error".to_string();
+        assert_eq!(b.theme_color(), red);
+        b.badge_type = "DANGER ".to_string();
+        assert_eq!(b.theme_color(), red, "danger 为兼容别名");
+        b.badge_type = "Primary".to_string();
+        assert_eq!(b.theme_color(), Color::rgb(64, 158, 255), "大小写归一");
+        // color 覆盖主题色
+        b.color = Some(Color::rgb(1, 2, 3));
+        assert_eq!(b.theme_color(), Color::rgb(1, 2, 3));
+    }
+
+    /// corner 四角定位锚点 + offset 叠加。
+    #[test]
+    fn mark_anchor_follows_corner_and_offset() {
+        let mut b = badge(); // x=10 y=20 w=100 h=50
+        assert_eq!(b.mark_anchor(), (110.0, 20.0), "默认右上");
+        b.corner = "top-left".to_string();
+        assert_eq!(b.mark_anchor(), (10.0, 20.0));
+        b.corner = "bottom_right".to_string();
+        assert_eq!(b.mark_anchor(), (110.0, 70.0), "下划线别名归一");
+        b.corner = "bottom-left".to_string();
+        b.offset_x = 5.0;
+        b.offset_y = -3.0;
+        assert_eq!(b.mark_anchor(), (15.0, 67.0), "偏移叠加");
+    }
+
+    /// 新属性均可经派生宏按 DSL 名（kebab）绑定回填。
+    #[test]
+    fn new_attrs_are_bindable() {
+        let mut b = badge();
+        assert!(b.set_bound_attr("prefix", "共 "));
+        assert!(b.set_bound_attr("suffix", " 条"));
+        assert!(b.set_bound_attr("corner", "bottom-left"));
+        assert!(b.set_bound_attr("offset-x", "6px"));
+        assert!(b.set_bound_attr("text-color", "#303133"));
+        assert!(b.set_bound_attr("border-color", "#f56c6c"));
+        assert!(b.set_bound_attr("border-width", "2"));
+        assert_eq!(b.prefix, "共 ");
+        assert_eq!(b.suffix, " 条");
+        assert_eq!(b.corner, "bottom-left");
+        assert_eq!(b.offset_x, 6.0);
+        assert_eq!(b.text_color, Some(Color::rgb(48, 49, 51)));
+        assert_eq!(b.border_color, Some(Color::rgb(245, 108, 108)));
+        assert_eq!(b.border_width, 2.0);
+    }
+
+    /// 空操作渲染器：本组测试只关心绘制时的坐标，不校验像素。
+    struct NoopRender;
+    impl Render for NoopRender {
+        fn draw_shape(&mut self, _shape: Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    /// 位置探针：渲染时把自身当前坐标写入共享日志，用于观察「子件画在哪儿」。
+    struct PosProbe {
+        x: f32,
+        y: f32,
+        log: std::sync::Arc<std::sync::Mutex<Vec<(f32, f32)>>>,
+    }
+
+    impl Widget for PosProbe {
+        fn render(&self, _render: &mut dyn Render) {
+            self.log.lock().unwrap().push((self.x, self.y));
+        }
+        fn set_position(&mut self, x: f32, y: f32) {
+            self.x = x;
+            self.y = y;
+        }
+        fn set_size(&mut self, _width: f32, _height: f32) {}
+        fn get_position(&self) -> (f32, f32) {
+            (self.x, self.y)
+        }
+        fn get_size(&self) -> (f32, f32) {
+            (10.0, 10.0)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// 根因回归：滚动容器只平移徽标本身（每帧 `set_position` → `render` → 复位），
+    /// 内部内容子件若不自带平移，滚动后包裹的文字/图片会钉在布局绝对位置，
+    /// 而标记（按实时 `self.x/self.y` 计算）却跟着走——即「徽标文字不随滚动条滚动」。
+    #[test]
+    fn content_follows_scrolled_badge_origin() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let probe: WidgetPtr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(PosProbe {
+            x: 10.0,
+            y: 20.0,
+            log: log.clone(),
+        }) as Box<dyn Widget>));
+        let mut b = Badge::new(10.0, 20.0, 80.0, 32.0);
+        b.set_children(vec![(1, probe.clone())]);
+        let mut render = NoopRender;
+
+        // 未滚动：子件就画在布局坐标
+        b.render(&mut render);
+        assert_eq!(*log.lock().unwrap(), vec![(10.0_f32, 20.0_f32)]);
+
+        // 滚动 48px：容器只把徽标本身移到 (10, -28)
+        b.set_position(10.0, -28.0);
+        b.render(&mut render);
+        assert_eq!(
+            log.lock().unwrap().last().copied(),
+            Some((10.0, -28.0)),
+            "子件必须随徽标原点一起平移，否则文字钉在布局绝对位置"
+        );
+        // 渲染后复位：容器的事件命中仍按内容坐标与子件布局坐标比对
+        assert_eq!(probe.lock().unwrap().get_position(), (10.0, 20.0), "渲染后必须复位布局坐标");
+
+        // 容器渲染结束会把徽标位置复位，再画（如脏子件重绘）应回到原处
+        b.set_position(10.0, 20.0);
+        b.render(&mut render);
+        assert_eq!(log.lock().unwrap().last().copied(), Some((10.0, 20.0)));
+    }
+
+    /// 子件自定义了相对位置（非填满整块）时同样按同一位移平移，不会被拉回徽标原点。
+    #[test]
+    fn content_keeps_relative_offset_while_scrolled() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let probe: WidgetPtr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(PosProbe {
+            x: 16.0,
+            y: 26.0,
+            log: log.clone(),
+        }) as Box<dyn Widget>));
+        let mut b = Badge::new(10.0, 20.0, 80.0, 32.0);
+        b.set_children(vec![(1, probe)]);
+        let mut render = NoopRender;
+
+        b.set_position(10.0, -4.0); // 上滚 24px
+        b.render(&mut render);
+        assert_eq!(log.lock().unwrap().last().copied(), Some((16.0, 2.0)));
+    }
+}
+

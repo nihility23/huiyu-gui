@@ -1774,8 +1774,11 @@ impl TinySkiaRender {
     }
 
     /// 生成圆角矩形的矢量路径
-    /// 使用二次贝塞尔曲线近似四分之一圆弧
-    /// 对于二次贝塞尔曲线近似 90° 圆弧，控制点距圆心距离 = r / cos(45°) = r * sqrt(2)
+    /// 每段 90° 圆角用**三次贝塞尔**逼近四分之一圆弧，控制点沿切线方向外延
+    /// `K * r`（`K = 4(√2−1)/3`，即著名的 kappa 常数），这是单段三次曲线对 90° 圆弧的
+    /// 最优近似：最大径向误差约 0.027%，`r = 短边/2` 的正圆按钮肉眼即为真圆。
+    /// 旧实现用单段二次贝塞尔（控制点取角点），对角方向外凸约 6%，四角拼起来是「方圆形
+    /// (squircle)」而非圆，正是圆形按钮「不够圆」的根因。
     /// 顺时针方向绘制：左上 → 右上 → 右下 → 左下
     fn round_rectangle_path(&self, rectangle: &Rectangle) -> Path {
         let radius = rectangle.radius.unwrap();
@@ -1808,43 +1811,47 @@ impl TinySkiaRender {
     ) -> Path {
         let mut pb = PathBuilder::new();
 
+        // 单段三次贝塞尔逼近 90° 圆弧的 kappa 常数：K = 4(√2−1)/3 ≈ 0.5522847。
+        // 控制点沿圆弧两端切线方向外延 K*r，即可让曲线最大径向误差降到约 0.027%。
+        const K: f32 = 0.5522847498;
+
         // 从左上角圆弧的起点开始（顺时针方向）
         pb.move_to(x, y + tl);
 
-        // 左上角圆弧：从 (x, y+tl) 到 (x+tl, y)
-        // 圆心 (x+tl, y+tl)，控制点在圆心处（二次贝塞尔近似90°圆弧的控制点就是圆心）
+        // 左上角圆弧：从 (x, y+tl) 到 (x+tl, y)，圆心 (x+tl, y+tl)。
+        // 起点切线向上 (0,-1)、终点切线向右 (+1,0)，据此放控制点。
         if tl > 0.0 {
-            pb.quad_to(x, y, x + tl, y);
+            pb.cubic_to(x, y + tl - K * tl, x + tl - K * tl, y, x + tl, y);
         } else {
             pb.line_to(x, y);
         }
 
         // 上边 → 右上角
         pb.line_to(x + w - tr, y);
-        // 右上角：从 (x+w-tr, y) 到 (x+w, y+tr)
-        // 圆心 (x+w-tr, y+tr)
+        // 右上角：从 (x+w-tr, y) 到 (x+w, y+tr)，圆心 (x+w-tr, y+tr)。
+        // 起点切线向右 (+1,0)、终点切线向下 (0,+1)。
         if tr > 0.0 {
-            pb.quad_to(x + w, y, x + w, y + tr);
+            pb.cubic_to(x + w - tr + K * tr, y, x + w, y + tr - K * tr, x + w, y + tr);
         } else {
             pb.line_to(x + w, y);
         }
 
         // 右边 → 右下角
         pb.line_to(x + w, y + h - br);
-        // 右下角：从 (x+w, y+h-br) 到 (x+w-br, y+h)
-        // 圆心 (x+w-br, y+h-br)
+        // 右下角：从 (x+w, y+h-br) 到 (x+w-br, y+h)，圆心 (x+w-br, y+h-br)。
+        // 起点切线向下 (0,+1)、终点切线向左 (-1,0)。
         if br > 0.0 {
-            pb.quad_to(x + w, y + h, x + w - br, y + h);
+            pb.cubic_to(x + w, y + h - br + K * br, x + w - br + K * br, y + h, x + w - br, y + h);
         } else {
             pb.line_to(x + w, y + h);
         }
 
         // 下边 → 左下角
         pb.line_to(x + bl, y + h);
-        // 左下角：从 (x+bl, y+h) 到 (x, y+h-bl)
-        // 圆心 (x+bl, y+h-bl)
+        // 左下角：从 (x+bl, y+h) 到 (x, y+h-bl)，圆心 (x+bl, y+h-bl)。
+        // 起点切线向左 (-1,0)、终点切线向上 (0,-1)。
         if bl > 0.0 {
-            pb.quad_to(x, y + h, x, y + h - bl);
+            pb.cubic_to(x + bl - K * bl, y + h, x, y + h - bl + K * bl, x, y + h - bl);
         } else {
             pb.line_to(x, y + h);
         }

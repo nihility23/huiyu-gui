@@ -27,6 +27,7 @@ huiyu-gui-common = { workspace = true }
 huiyu-gui-macros = { workspace = true }
 huiyu-gui-render-tiny-skia = { workspace = true, optional = true }
 huiyu-gui-render-wgpu = { workspace = true, optional = true }
+huiyu-gui-render-vello-cpu = { workspace = true, optional = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-ui = { workspace = true }
 # 注：`wgpu`/`pollster` 已随呈现层（GpuPresent）与建窗工厂外迁至 render-wgpu，core 去 wgpu 化：
@@ -133,6 +134,10 @@ hy-par-raster = ["huiyu-gui-render-tiny-skia?/hy-par-raster"]
 # 建窗工厂（WgpuRender + GpuPresent 共享 GpuContext）。与 tiny-skia 完全隔离：
 # 不 implied tiny-skia；光栅/出帧均在 GPU，依赖图内无 CPU 光栅。core 自身不再依赖 wgpu/pollster。
 render-wgpu = ["dep:huiyu-gui-render-wgpu"]
+# vello_cpu 纯 CPU 稀疏条带光栅化后端（feature 门控，默认关）：与 tiny-skia 并列的第三个
+# CPU 后端，同样出预乘 RGBA8 像素、复用 core 的 softbuffer 呈现面。不隐含 tiny-skia；两者
+# 同时开启时 create_render 优先本后端（它是纯 opt-in 开关，排后则永远拿不到）。
+render-vello-cpu = ["dep:huiyu-gui-render-vello-cpu"]
 # 原生文件对话框（rfd）
 sys-filedialog = ["dep:rfd"]
 # 系统剪贴板（arboard）

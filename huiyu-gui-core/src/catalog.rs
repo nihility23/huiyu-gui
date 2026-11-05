@@ -6,7 +6,7 @@
 //! # 权威源
 //! - **可构造 tag 集 + 每 tag 属性集**：[`crate::component::widget::widget_trait::create_widget`]
 //!   的 match 臂。本表的 `ATTRS` 由脚本从工厂臂逐 tag 抽取 `get_attr_*(component, "k")` /
-//!   `*_attrs.get("k")` / `pseudo_color(x, "k")` 所得（549 条 / 71 tag），是工厂**实际消费**的属性名。
+//!   `*_attrs.get("k")` / `pseudo_color(x, "k")` 所得（551 条 / 71 tag），是工厂**实际消费**的属性名。
 //! - **事件集**：[`crate::event::EventType::from_str`]（DSL `@event`）。门禁直接调用其校验，不复制列表。
 //!
 //! 派生信息（类别 / 子件性 / 值类型 / 单位）为**启发式**，仅供 B3 属性面板初分类渲染；
@@ -66,7 +66,7 @@ const fn pair(tag: &'static str, attrs: &'static [&'static str]) -> (&'static st
 pub const ATTRS: &[(&str, &[&str])] = &[
     pair("AnimalDialog", &["title"]),
     pair("Audio", &["autoplay", "loop", "src", "volume"]),
-    pair("Badge", &["background-color", "color", "font-size", "hidden", "is-dot", "max", "show-zero", "type", "value"]),
+    pair("Badge", &["background-color", "border-color", "border-width", "color", "corner", "font-size", "hidden", "is-dot", "max", "offset-x", "offset-y", "prefix", "show-zero", "suffix", "text-color", "type", "value"]),
     pair("Barcode", &["background-color", "color", "data", "font-size", "show-text", "text", "value"]),
     pair("BehaviorAnimation", &["curve", "source", "source-property", "source-range", "target", "target-property", "target-range"]),
     pair("BoxLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
@@ -79,12 +79,14 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Chart", &["background-color", "bubble-size", "categories", "categories-y", "colors", "matrix", "max-value", "points", "series-name", "series-name2", "show-value", "title", "type", "value-position", "values", "values2"]),
     pair("CheckBox", &["border-color", "border-radius", "border-width", "checked", "color", "disabled", "font-family", "font-size", "font-weight", "size", "text"]),
     pair("Code", &["background-color", "code", "color", "comment-color", "font-family", "font-size", "func-color", "keyword-color", "lang", "language", "line-height", "number-color", "readonly", "read-only", "show-line-numbers", "string-color", "tab-size", "text", "type-color", "value"]),
-    pair("Collapse", &["content", "disabled", "expanded", "header-height", "mode", "text", "title"]),
+    // Collapse 的目录项同时登记面板（Collapse）与子项（CollapseItem）可写属性：
+    // mode/几何/配色由面板消费，title/content/expanded/disabled 由子项消费。
+    pair("Collapse", &["arrow-color", "background-color", "border-color", "content", "content-color", "content-line-height", "content-padding", "disabled", "expanded", "header-color", "header-height", "header-text-color", "mode", "text", "text-color", "title"]),
     pair("ColorPicker", &["color", "format", "show-alpha", "value"]),
     pair("ContextMenu", &["close-on-click-outside", "name"]),
     pair("DatePicker", &["day", "month", "placeholder", "range", "year"]),
     pair("Dialog", &["background-color", "border-color", "border-width", "closable", "content", "mask-closable", "modal", "show-buttons", "title", "visible"]),
-    pair("Divider", &["color", "margin", "orientation", "style", "text", "thickness"]),
+    pair("Divider", &["color", "font-size", "margin", "orientation", "style", "text", "text-align", "text-color", "text-offset", "thickness"]),
     pair("Drawer", &["background-color", "border-color", "border-width", "closable", "close-on-click-modal", "content", "placement", "title", "visible"]),
     pair("FileDialog", &["filters", "mode", "title"]),
     pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "id", "min-height", "min-width", "name", "visible"]),
@@ -108,7 +110,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("PathAnimation", &["auto-start", "duration", "easing", "path", "path-preset", "repeat", "rotate-along", "target"]),
     pair("PathLayout", &["distribute", "offset", "path", "path-preset", "rotate-along", "spacing"]),
     pair("Popup", &["background-color", "border-color", "border-width", "close-on-click-outside", "content", "name", "padding", "shadow", "visible"]),
-    pair("Progress", &["bar-thickness", "border-radius", "fill-color", "indeterminate", "max", "min", "orientation", "show-percentage", "status", "track-color", "value"]),
+    pair("Progress", &["bar-thickness", "border-radius", "fill-color", "indeterminate", "max", "min", "orientation", "show-percentage", "status", "text-position", "track-color", "value"]),
     pair("ProgressDialog", &["max", "message", "min", "progress", "title"]),
     pair("PropertyAnimation", &["auto-start", "duration", "easing", "entity", "from", "loop", "property", "reverse", "target", "to"]),
     pair("QrCode", &["background-color", "color", "data", "level", "quiet-zone", "text", "value"]),
@@ -117,14 +119,14 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Scene3D", &["id"]),
     pair("ScrollView", &["background-color", "border-color", "border-radius", "border-width", "grid-color", "grid-size", "scroll-easing", "scroll-inertia", "scroll-speed", "space"]),
     pair("Select", &["background-color", "border-color", "border-radius", "border-width", "chip-font-size", "clearable", "filterable", "multiple", "searchable"]),
-    pair("Slider", &["active-icon", "fill-color", "handle-color", "handle-height", "handle-width", "hover-icon", "icon", "max", "min", "orientation", "show-value", "step", "track-color", "track-thickness", "value"]),
+    pair("Slider", &["active-icon", "end-value", "fill-color", "handle-color", "handle-height", "handle-shape", "handle-width", "hover-icon", "icon", "max", "min", "orientation", "range", "range-color", "show-marks", "show-value", "step", "track-color", "track-thickness", "value"]),
     pair("SpeedDial", &["arrangement", "background-color", "direction", "disabled", "enabled", "icon", "icon-color", "id", "item-shape", "item-size", "item-width", "name", "panel-bg-color", "panel-radius", "show-panel-bg", "spacing", "visible"]),
     pair("Splitter", &["background-color", "bar-color", "bar-thickness", "collapsible", "direction", "max-ratio", "min-ratio", "ratio"]),
     pair("SpriteAnimation", &["auto-play", "background-color", "cols", "columns", "flip-horizontal", "flip-vertical", "fps", "frame-paths", "frames", "loop", "rows", "src", "total-frames"]),
     pair("Steps", &["current"]),
     pair("Surface", &["background-color", "border-color", "border-radius", "border-width", "id", "z-order-on-top"]),
     pair("SwipeLayout", &["action-width", "item-height", "text"]),
-    pair("Switch", &["checked", "color"]),
+    pair("Switch", &["active-image", "active-text", "checked", "color", "inactive-color", "inactive-image", "inactive-text", "text-color"]),
     pair("Tab", &["addable", "background-color", "border-color", "border-radius", "border-width", "closable", "id", "scroll-arrow-left", "scroll-arrow-next", "scroll-arrow-prev", "scroll-arrow-right", "switchable", "tab-height", "tab-position", "tab-style"]),
     pair("Table", &["background-color", "border-color", "border-width", "checkbox-width", "column-line", "column-line-color", "column-line-width", "editable", "field", "fixed", "header", "header-bg-color", "header-height", "header-text-color", "hover-bg-color", "row-height", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia", "selectable", "span-method", "stripe", "stripe-bg-color", "title", "width"]),
     pair("TextArea", &["border-color", "border-radius", "border-width", "font-size", "line-height", "maxlength", "placeholder", "readonly", "resize", "rows", "scroll-easing", "scroll-inertia", "value", "wrap"]),

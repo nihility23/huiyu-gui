@@ -16,6 +16,7 @@ pub mod permissions;
 pub mod html;
 pub mod richtext;
 pub mod layout_bind;
+pub mod layout_parity;
 pub mod custom_component;
 pub mod borderless_window;
 pub mod all_components;

@@ -8,6 +8,7 @@
 //! - 拖拽改由面板空白处发起（Dialog 用标题栏）；
 //! - 新增右下角 resize 手柄、拖近窗口边缘自动吸边、可收起为圆形悬浮球（点球复展）。
 
+use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::{
     Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr,
 };
@@ -345,7 +346,7 @@ impl FloatLayout {
             if let Some(slider) = w.as_any_mut().downcast_mut::<crate::component::widget::slider::Slider>() {
                 if slider.handle_mouse_click(mx, my) {
                     self.pending_events.push(
-                        Event::new(EventType::Change, cid).with_value(slider.value),
+                        Event::new(EventType::Change, cid).with_value(slider.event_value()),
                     );
                     return true;
                 }
@@ -613,12 +614,14 @@ impl FloatLayout {
         let tag = c.tag.as_str();
         if tag == "VLayout" || tag == "Box" || tag == "BoxLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
-            let pad = Self::attr_px(c, "padding").unwrap_or(0.0);
-            self.emit_vertical(&c.children, x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0), space, _chain);
+            // 四边内边距与主布局引擎同源（此前只认 `padding` 简写，页面上写的
+            // `padding-left/top/right/bottom` 在浮动面板内容里静默失效）。
+            let (pl, pt, pr, pb) = layout_util::padding(c);
+            self.emit_vertical(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else if tag == "HLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
-            let pad = Self::attr_px(c, "padding").unwrap_or(0.0);
-            self.emit_horizontal(&c.children, x + pad, y + pad, (w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0), space, _chain);
+            let (pl, pt, pr, pb) = layout_util::padding(c);
+            self.emit_horizontal(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else {
             let leaf_w = if Self::is_match_parent(c, "width") { w } else { Self::attr_px(c, "width").unwrap_or(w) };
             let leaf_h = if Self::is_match_parent(c, "height") { h } else { Self::attr_px(c, "height").unwrap_or(h) };
@@ -627,76 +630,76 @@ impl FloatLayout {
     }
 
     fn emit_vertical(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
-        let n = kids.len();
+        // hidden 子件不占位、也不占 gap：先过滤再统计，否则 gap 总数会偏大。
+        let visible = layout_util::visible_slice(kids);
+        let n = visible.len();
         let mut total_weight = 0.0f32;
         let mut fixed_height = 0.0f32;
-        for kid in kids {
-            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
-                continue;
-            }
+        for kid in &visible {
             if Self::is_match_parent(kid, "height") {
-            } else if let Some(wt) = Self::attr_weight(kid, "height") {
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 total_weight += wt;
             } else {
                 fixed_height += Self::attr_px(kid, "height").unwrap_or(0.0);
             }
         }
-        let gaps = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
-        let weight_available = (h - fixed_height - gaps).max(0.0);
+        let weight_available = (h - fixed_height - layout_util::gap_total(space, n)).max(0.0);
         let mut child_y = y;
-        for (i, kid) in kids.iter().enumerate() {
-            // hidden 子项：不 emit、不推进 child_y（不占位，兄弟自动补位）。
-            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
-                continue;
-            }
+        let mut placed = 0usize;
+        for kid in &visible {
             let child_h = if Self::is_match_parent(kid, "height") {
                 h
-            } else if let Some(wt) = Self::attr_weight(kid, "height") {
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 if total_weight > 0.0 { weight_available * wt / total_weight } else { 0.0 }
             } else {
                 Self::attr_px(kid, "height").unwrap_or(if n == 1 { h } else { 32.0 })
             };
             let child_w = if Self::is_match_parent(kid, "width") { w } else { Self::attr_px(kid, "width").unwrap_or(w) };
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                child_y += space;
+            }
             self.emit_subtree(kid, x, child_y, child_w, child_h, chain);
-            child_y += child_h + if i < n - 1 { space } else { 0.0 };
+            child_y += child_h;
+            placed += 1;
         }
     }
 
     fn emit_horizontal(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
-        let n = kids.len();
-        let gaps = if n > 1 { space * (n - 1) as f32 } else { 0.0 };
+        // hidden 子件不占位、也不占 gap。
+        let visible = layout_util::visible_slice(kids);
+        let n = visible.len();
         let mut fixed_width = 0.0f32;
         let mut total_weight = 0.0f32;
         let mut match_count = 0usize;
-        for kid in kids {
-            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
-                continue;
-            }
+        for kid in &visible {
             if Self::is_match_parent(kid, "width") {
                 match_count += 1;
-            } else if let Some(wt) = Self::attr_weight(kid, "width") {
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 total_weight += wt;
             } else {
                 fixed_width += Self::attr_px(kid, "width").unwrap_or(80.0);
             }
         }
-        let remaining = (w - fixed_width - gaps).max(0.0);
+        let remaining = (w - fixed_width - layout_util::gap_total(space, n)).max(0.0);
         let mut child_x = x;
-        for (i, kid) in kids.iter().enumerate() {
-            // hidden 子项：不 emit、不推进 child_x（不占位）。
-            if huiyu_gui_ui::tree::locate::is_hidden_component(kid) {
-                continue;
-            }
+        let mut placed = 0usize;
+        for kid in &visible {
             let child_w = if Self::is_match_parent(kid, "width") {
                 if match_count > 0 { remaining / match_count as f32 } else { 0.0 }
-            } else if let Some(wt) = Self::attr_weight(kid, "width") {
+            } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 if total_weight > 0.0 { remaining * wt / total_weight } else { 0.0 }
             } else {
                 Self::attr_px(kid, "width").unwrap_or(80.0)
             };
             let child_h = if Self::is_match_parent(kid, "height") { h } else { Self::attr_px(kid, "height").unwrap_or(h) };
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                child_x += space;
+            }
             self.emit_subtree(kid, child_x, y, child_w, child_h, chain);
-            child_x += child_w + if i < n - 1 { space } else { 0.0 };
+            child_x += child_w;
+            placed += 1;
         }
     }
 
@@ -1167,5 +1170,66 @@ mod tests {
         assert!(f.handle_mouse_click(bx, by, &mut r), "收起态点球应复展");
         assert!(!f.collapsed, "点球后面板应复展");
         assert!((f.width - 300.0).abs() < 1e-4, "复展后应还原面板宽度");
+    }
+
+    /// 内容模板的 `padding-*` / `space` / `hidden` 与主布局同口径：
+    /// 四边内边距生效（此前只认 `padding` 简写），hidden 兄弟不占位也不占 gap。
+    #[test]
+    fn content_honors_side_padding_space_and_skips_hidden() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        fn label(id: u64, h: f32) -> Component {
+            let mut c = Component::new("Label".to_string());
+            c.id = id;
+            c.attributes.insert("height".to_string(), px(h));
+            c
+        }
+
+        let mut hidden = label(622, 24.0);
+        hidden.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+
+        let mut v = Component::new("VLayout".to_string());
+        v.id = 920;
+        v.attributes.insert("space".to_string(), px(12.0));
+        v.attributes.insert("padding-left".to_string(), px(10.0));
+        v.attributes.insert("padding-top".to_string(), px(6.0));
+        v.attributes.insert("padding-right".to_string(), px(4.0));
+        v.attributes.insert("padding-bottom".to_string(), px(8.0));
+        v.children.push(label(621, 20.0));
+        v.children.push(hidden);
+        v.children.push(label(623, 30.0));
+
+        let mut f = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
+        f.build_content_children(&[v], 0.0, 0.0, 320.0, 220.0);
+
+        let rect = |id: u64| {
+            let w = f.find_widget_by_id(id).expect("内容子件应已建件");
+            let w = w.lock().unwrap();
+            let (x, y) = w.get_position();
+            let (sw, sh) = w.get_size();
+            (x, y, sw, sh)
+        };
+        assert_eq!(rect(621), (10.0, 6.0, 306.0, 20.0), "内容框 = 浮窗 - 四边 padding");
+        assert_eq!(rect(623).1, 38.0, "6 + 20 + space(12)：hidden 不占位也不占 gap");
+        assert!(f.find_widget_by_id(622).is_none(), "hidden 子件不应建件");
+
+        // `weight` 只由 key=="weight" 产生：此前误读成宽/高键，权重子件被当 32px 固定高。
+        let mut grow = Component::new("VLayout".to_string());
+        grow.id = 930;
+        grow.children.push(label(631, 20.0));
+        let mut weight_label = Component::new("Label".to_string());
+        weight_label.id = 632;
+        weight_label.attributes.insert("weight".to_string(), AttrValue::Weight(1));
+        grow.children.push(weight_label);
+
+        let mut f2 = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
+        f2.build_content_children(&[grow], 0.0, 0.0, 320.0, 220.0);
+        let g = f2.find_widget_by_id(632).expect("权重子件应已建件");
+        let g = g.lock().unwrap();
+        let (gx, gy) = g.get_position();
+        let (_, gh) = g.get_size();
+        assert_eq!((gx, gy), (0.0, 20.0));
+        assert!((gh - 200.0).abs() < 0.01, "weight:1 应吃掉剩余高 220 - 20，实际 {gh}");
     }
 }

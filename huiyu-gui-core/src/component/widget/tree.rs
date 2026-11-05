@@ -23,7 +23,9 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
-use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index};
+use crate::component::widget::layout_util;
+use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index,
+    row_text_width, row_label_text_x, row_button_text_x};
 use crate::component::widget::list::FieldGettable;
 use crate::component::widget::scrollview::ScrollAnimator;
 use crate::operation::hoverable::Hoverable;
@@ -1570,30 +1572,38 @@ impl Tree {
     // ========== 模板辅助方法（与 List 一致） ==========
 
     fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
-        component.attributes.get(key).and_then(|v| match v {
-            AttrValue::Number(n, unit) => {
-                let unit_str = unit.as_deref();
-                Some(match unit_str {
-                    Some("hx") => *n,
-                    Some("dp") => n * 96.0 / 160.0,
-                    Some("pt") => n * 96.0 / 72.0,
-                    Some("px") => *n,
-                    _ => *n,
-                })
-            }
-            _ => None,
-        })
+        layout_util::attr_px(component, key)
     }
 
     fn is_match_parent(&self, component: &Component, key: &str) -> bool {
-        matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
+        layout_util::is_match_parent(component, key)
     }
 
     fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {
+        layout_util::attr_weight(component, key)
+    }
+
+    /// 读取字符串属性（如 `v-align`），仅匹配 `AttrValue::String`。
+    fn get_attr_string(&self, component: &Component, key: &str) -> Option<String> {
         component.attributes.get(key).and_then(|v| match v {
-            AttrValue::Weight(n) => Some(*n as f32),
+            AttrValue::String(s) => Some(s.clone()),
             _ => None,
         })
+    }
+
+    /// 行内交叉轴（垂直）定位：优先级为子件自身 `v-align` → 行模板 `v-align` → 贴顶。
+    /// 绘制与命中（`get_clicked_child`）必须共用本方法，否则小高度子件（如 28px 按钮落在
+    /// 40px 行内）会「画在中间、点在上边」。
+    fn child_y_in_row(&self, layout: &Component, child: &Component, top: f32, area_height: f32, child_height: f32) -> f32 {
+        let align = self
+            .get_attr_string(child, "v-align")
+            .or_else(|| self.get_attr_string(layout, "v-align"));
+        let slack = (area_height - child_height).max(0.0);
+        match align.as_deref().map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("center") => top + slack / 2.0,
+            Some("bottom") => top + slack,
+            _ => top,
+        }
     }
 
     /// 解析模板文本中的变量插值：
@@ -1650,34 +1660,42 @@ impl Tree {
         item_x: f32,
         item_y: f32,
         item_w: f32,
-        item_h: f32,
+        _item_h: f32,
     ) -> Vec<(f32, f32, f32, &'a Component)> {
         // (x, y, width, component)
         let mut positions = Vec::new();
-        let mut x_offset = 0.0f32;
+        let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
+        let (padding_left, _padding_top, padding_right, _padding_bottom) = layout_util::padding(layout);
+        // hidden 子件不参与水平流（不占位、不占 gap）。
+        let children = layout_util::visible_children(layout);
+        // 与 List 同口径：间距按可见子件 n-1 个 gap 一次预留，弹性子件只吃「扣完间距与
+        // 内边距」的剩余宽度。
+        let gap_total = layout_util::gap_total(space, children.len());
+        let mut fixed_total = 0.0f32;
         let mut match_parent_count = 0usize;
         let mut total_weight = 0.0f32;
 
-        for child in &layout.children {
+        for child in &children {
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 total_weight += weight;
             } else {
-                let w = self.get_attr_px(child, "width").unwrap_or(80.0);
-                x_offset += w;
+                fixed_total += self.get_attr_px(child, "width").unwrap_or(80.0);
             }
         }
 
-        let remaining_width = (item_w - x_offset).max(0.0);
+        let remaining_width =
+            (item_w - padding_left - padding_right - fixed_total - gap_total).max(0.0);
         let match_parent_width = if match_parent_count > 0 {
             remaining_width / match_parent_count as f32
         } else {
             0.0
         };
 
-        let mut x_offset = 0.0f32;
-        for child in &layout.children {
+        let mut x_offset = padding_left;
+        let mut placed = 0usize;
+        for child in &children {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
@@ -1685,14 +1703,14 @@ impl Tree {
             } else {
                 self.get_attr_px(child, "width").unwrap_or(80.0)
             };
-            let _h = if self.is_match_parent(child, "height") {
-                item_h
-            } else {
-                self.get_attr_px(child, "height").unwrap_or(item_h)
-            };
 
-            positions.push((item_x + x_offset, item_y, w, child));
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                x_offset += space;
+            }
+            positions.push((item_x + x_offset, item_y, w, *child));
             x_offset += w;
+            placed += 1;
         }
         positions
     }
@@ -1902,13 +1920,15 @@ impl Tree {
                 self.get_attr_px(child, "height").unwrap_or(item_h)
             };
 
+            // 行内交叉轴对齐：子件 v-align 优先、行模板 v-align 兜底，未声明时仍贴顶。
+            let child_y = self.child_y_in_row(layout, child, item_y, item_h, child_height);
             let tag = child.tag.as_str();
             match tag {
                 "Label" | "Text" => {
-                    self.render_label_at(render, child, child_x, item_y, child_width, child_height, index, key, display_value, node_data);
+                    self.render_label_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, node_data);
                 }
                 "Button" => {
-                    self.render_button_at(render, child, child_x, item_y, child_width, child_height, index, key, display_value, is_hovered, node_data);
+                    self.render_button_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, is_hovered, node_data);
                 }
                 _ => {}
             }
@@ -1971,12 +1991,8 @@ impl Tree {
                 _ => None,
             });
 
-        let text_width = text.len() as f32 * font_size * 0.6;
-        let text_x = match h_align.as_deref() {
-            Some("center") => x + (width - text_width) / 2.0,
-            Some("right") => x + width - text_width - 5.0,
-            _ => x + 10.0,
-        };
+        let text_width = row_text_width(render, &text, font_size);
+        let text_x = row_label_text_x(text_width, x, width, h_align.as_deref());
 
         let text_y = y + (height - font_size) / 2.0;
 
@@ -2058,9 +2074,10 @@ impl Tree {
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
-        // 按钮文本居中
-        let text_width = text.len() as f32 * font_size * 0.6;
-        let text_x = x + (width - text_width) / 2.0;
+        // 按钮文本：默认水平居中；`h-align: left/right` 贴内缘（此前该属性被完全忽略）
+        let h_align = self.get_attr_string(component, "h-align");
+        let text_width = row_text_width(render, &text, font_size);
+        let text_x = row_button_text_x(text_width, x, width, h_align.as_deref());
         let text_y = y + (height - font_size) / 2.0;
         let text_obj = Text::new(text_x as i32, text_y as i32, text)
             .with_font(Font::new(theme.font_family.clone(), font_size));
@@ -2283,8 +2300,11 @@ impl Tree {
                 self.get_attr_px(child, "height").unwrap_or(item_height)
             };
 
+            // 命中区与绘制同口径：同样按 v-align 求子件的行内 y。
+            let child_y = self.child_y_in_row(template, child, item_y, item_height, child_height);
+
             if mx >= child_x && mx <= child_x + child_width
-                && my >= item_y && my <= item_y + child_height
+                && my >= child_y && my <= child_y + child_height
             {
                 if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
                     return Some(handler.clone());
@@ -3020,5 +3040,85 @@ mod tests {
         assert!(Tree::is_within_subtree(&[0], &[0]));
         assert!(!Tree::is_within_subtree(&[1, 0], &[0]));
         assert!(!Tree::is_within_subtree(&[0], &[0, 1]));
+    }
+
+    /// 行模板交叉轴对齐：40px 行内的 28px「查看」按钮按 v-align 居中后，
+    /// 绘制与命中区同步落在行内 6..34（不再贴行顶）。
+    #[test]
+    fn row_template_v_align_centers_button_and_hit_area() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 300.0);
+        tree.set_data(vec![TNode::leaf("A"), TNode::leaf("B")]);
+
+        let mut button = Component::new("Button".to_string());
+        button.attributes.insert("text".to_string(), AttrValue::String("查看".to_string()));
+        button.attributes.insert("width".to_string(), AttrValue::Number(60.0, Some("px".to_string())));
+        button.attributes.insert("height".to_string(), AttrValue::Number(28.0, Some("px".to_string())));
+        button.attributes.insert("v-align".to_string(), AttrValue::String("center".to_string()));
+        button.attributes.insert("@click".to_string(), AttrValue::String("click_node".to_string()));
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("height".to_string(), AttrValue::Number(40.0, Some("px".to_string())));
+        row.children.push(button);
+        tree.set_item_layout_template(row);
+        assert_eq!(tree.row_height, 40.0, "行高取自模板 height");
+
+        // 行首内容区 = x(0) + 箭头列(20)，按钮宽 60 → 命中区 x 为 20..80
+        assert_eq!(tree.get_clicked_child(30.0, 20.0, 0).as_deref(), Some("click_node"), "按钮中部应命中");
+        assert_eq!(tree.get_clicked_child(30.0, 8.0, 0).as_deref(), Some("click_node"), "按钮上沿（6 起）应命中");
+        assert_eq!(tree.get_clicked_child(30.0, 2.0, 0), None, "按钮上方的行顶留白不应命中");
+        assert_eq!(tree.get_clicked_child(30.0, 36.0, 0), None, "按钮下方留白不应命中");
+        assert_eq!(tree.get_clicked_child(30.0, 60.0, 1).as_deref(), Some("click_node"), "第二行按钮中部（40+20）应命中");
+    }
+
+    /// Tree 行模板同样遵守 `space` / `padding-left`（旧实现两者都被忽略）：
+    /// `padding-left: 6` + `space: 8` 下「序号 42 / 名称 weight / id 80 / 按钮 60」
+    /// 应铺满内容区，行末按钮贴右边界（400）。
+    #[test]
+    fn row_template_honors_space_and_padding() {
+        let mut tree = Tree::new(0.0, 0.0, 400.0, 300.0);
+        tree.set_data(vec![TNode::leaf("A")]);
+
+        let mut idx = Component::new("Label".to_string());
+        idx.attributes.insert("text".to_string(), AttrValue::String("#$index".to_string()));
+        idx.attributes.insert("width".to_string(), AttrValue::Number(42.0, Some("px".to_string())));
+
+        let mut name = Component::new("Label".to_string());
+        name.attributes.insert("text".to_string(), AttrValue::String("$name".to_string()));
+        name.attributes.insert("width".to_string(), AttrValue::Number(0.0, Some("px".to_string())));
+        name.attributes.insert("weight".to_string(), AttrValue::Weight(1));
+
+        let mut node_id = Component::new("Label".to_string());
+        node_id.attributes.insert("text".to_string(), AttrValue::String("id={{id}}".to_string()));
+        node_id.attributes.insert("width".to_string(), AttrValue::Number(80.0, Some("px".to_string())));
+
+        let mut button = Component::new("Button".to_string());
+        button.attributes.insert("text".to_string(), AttrValue::String("查看".to_string()));
+        button.attributes.insert("width".to_string(), AttrValue::Number(60.0, Some("px".to_string())));
+        button.attributes.insert("height".to_string(), AttrValue::Number(26.0, Some("px".to_string())));
+        button.attributes.insert("@click".to_string(), AttrValue::String("click_tree_item".to_string()));
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("height".to_string(), AttrValue::Number(36.0, Some("px".to_string())));
+        row.attributes.insert("space".to_string(), AttrValue::Number(8.0, Some("px".to_string())));
+        row.attributes.insert("padding-left".to_string(), AttrValue::Number(6.0, Some("px".to_string())));
+        row.children.push(idx);
+        row.children.push(name);
+        row.children.push(node_id);
+        row.children.push(button);
+        tree.set_item_layout_template(row);
+
+        let row = tree.item_layout_template.as_ref().expect("行模板应已装入");
+        // 行内容区 = x(0) + 箭头列(20)，宽 400-20=380
+        let pos = tree.calc_hlayout_child_positions(row, 20.0, 0.0, 380.0, 36.0);
+        assert_eq!(pos.len(), 4);
+        assert_eq!((pos[0].0, pos[0].2), (26.0, 42.0), "首个子件从 padding-left 起（20+6）");
+        assert_eq!((pos[1].0, pos[1].2), (76.0, 168.0), "weight 子件宽 = 380-6-182(固定)-24(三个 gap)");
+        assert_eq!((pos[2].0, pos[2].2), (252.0, 80.0));
+        assert_eq!((pos[3].0, pos[3].2), (340.0, 60.0));
+        assert_eq!(pos[3].0 + pos[3].2, 400.0, "行末按钮右端应与 Tree 右边界齐平");
+
+        // 命中区与绘制同口径：按钮覆盖 340..400
+        assert_eq!(tree.get_clicked_child(350.0, 10.0, 0).as_deref(), Some("click_tree_item"));
+        assert_eq!(tree.get_clicked_child(330.0, 10.0, 0), None, "按钮左侧的 id 标签无 @click，不应返回处理器");
     }
 }

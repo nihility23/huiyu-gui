@@ -2,7 +2,7 @@
 
 ## 概述
 
-徽标（Badge）用于包裹任意内容（图标、文本、按钮等），并在其**右上角**显示一个标记（数字 / 文字 / 小圆点），常见于消息计数、未读提醒等场景。实现参照 Element UI 的 Badge：标记中心对齐内容右上角，向上、向右各溢出半个标记尺寸。
+徽标（Badge）用于包裹任意内容（图标、文本、按钮等），并在其**角上**（默认右上角）显示一个标记（数字 / 文字 / 小圆点），常见于消息计数、未读提醒等场景。实现参照 Element UI 的 Badge：默认标记中心对齐内容右上角，向上、向右各溢出半个标记尺寸。标记的展示内容、文字/描边配色、定位角与偏移均可自定义。
 
 Badge 是一个**容器**：它的子组件由 Badge 内部创建并渲染（不进入全局组件注册表），以此保证"先画内容、后画徽标标记"的层级顺序。
 
@@ -30,7 +30,7 @@ Badge {
 
 ### 最大值溢出
 
-设置 `max` 后，当 `value` 为数字且超过 `max` 时显示 `{max}+`（下例 value=128 > max=99，显示 `99+`）。
+`max` 为**可选**：默认不设置时，`value` 数字原样显示（不再自动截断为 99+）。仅当显式设置 `max` 且 `value` 为数字并超过 `max` 时显示 `{max}+`（下例 value=128 > max=99，显示 `99+`）。
 
 ```qml
 Badge {
@@ -53,13 +53,104 @@ Badge {
 
 ### 主题类型
 
-`type` 指定徽标背景色，可选 `primary` / `success` / `warning` / `info` / `danger`（默认 `danger`）。
+`type` 指定徽标背景色，可选 `primary` / `success` / `warning` / `error` / `info`（默认 `error` 红色）。`error` 与历史别名 `danger` 同色，值大小写不敏感。
 
 ```qml
 Badge {
     value: "5"
     type: success
     Label { text: "Done" }
+}
+```
+
+### 自定义展示内容
+
+标记内容完全可自定义：`value` 可为任意文本（数字 / `"New"` / `"共 8 条"`），并用 `prefix` / `suffix` 在核心内容两侧拼接装饰文案（`max` 溢出只作用于中间的 `value` 数字部分）。
+
+```qml
+# 显示「共 8 条」
+Badge {
+    value: "8"
+    prefix: "共 "
+    suffix: " 条"
+    type: primary
+    Label { text: "Records" }
+}
+```
+
+### 定位角与偏移
+
+`corner` 决定标记锚定到内容的哪个角，可选 `top-right`（默认）/ `top-left` / `bottom-right` / `bottom-left`；`offset-x` / `offset-y` 在锚点基础上再叠加像素偏移（正数分别向右、向下）。
+
+```qml
+Badge {
+    value: "1"
+    corner: bottom-left
+    offset-x: 4px
+    Label { text: "Todo" }
+}
+```
+
+### 标记偏移与字号
+
+`offset-x` / `offset-y` 在 `corner` 锚点基础上再叠加像素偏移（负值向内收）；`font-size` 调整标记文字字号，标记胶囊高度随字号自适应。
+
+```qml
+Badge {
+    value: "6"
+    type: primary
+    offset-x: 8px
+    offset-y: 8px
+    font-size: 16px
+    Label { text: "Inbox" }
+}
+```
+
+### 隐藏标记与零值
+
+`hidden: true` 只隐藏标记、包裹的内容照常显示；`show-zero: false` 时 `value` 为 `0` 不显示标记（默认 `true`，即显示 `0`）。
+
+```qml
+# 内容照常显示，不画标记
+Badge {
+    value: "99"
+    hidden: true
+    Label { text: "Inbox" }
+}
+
+# 计数为 0 时不显示标记
+Badge {
+    value: "0"
+    show-zero: false
+    Label { text: "Comments" }
+}
+```
+
+### 包裹图标
+
+内容可以是 `Image` 等任意组件，标记锚定内容右上角并溢出绘制；只需「提示有无」时配合 `is-dot` 用小圆点。
+
+```qml
+Badge {
+    width: 44px
+    height: 40px
+    is-dot: true
+    Image { src: "assets/image/notice.png" width: match_parent height: match_parent fit: contain }
+}
+```
+
+### 文字颜色与描边
+
+`text-color` 自定义标记文字色（默认白色）；`border-color` 设置后启用描边（配合 `border-width`，缺色回退白色）。
+
+```qml
+Badge {
+    value: "99"
+    color: #fde2e2
+    text-color: #303133
+    border-color: #f56c6c
+    border-width: 2px
+    Label { text: "Hot" }
 }
 ```
 
@@ -109,26 +200,36 @@ async fn on_badge_click(&mut self) {
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | value | 徽标显示内容 | string | — | `""`（空则不显示标记） |
-| max | 最大值，`value` 为数字且超过时显示 `{max}+` | number | — | 99 |
+| max | 最大值，`value` 为数字且超过时显示 `{max}+`（不设置则不截断） | number | — | — |
 | is-dot | 是否以小圆点显示 | boolean | true / false | false |
 | hidden | 是否隐藏标记（内容仍显示） | boolean | true / false | false |
-| type | 主题类型 | string | primary / success / warning / info / danger | danger |
+| type | 主题类型 | string | primary / success / warning / error / info | error |
 | show-zero | `value` 为数字 0 时是否显示 | boolean | true / false | true |
 | color | 自定义徽标背景色（覆盖 `type`） | string | 颜色值 | — |
+| prefix | 标记内容前缀文本（拼在 `value` 前） | string | — | `""` |
+| suffix | 标记内容后缀文本（拼在 `value` 后） | string | — | `""` |
+| corner | 标记定位角 | string | top-right / top-left / bottom-right / bottom-left | top-right |
+| offset-x | 标记水平偏移（正数向右，px） | number (px) | — | 0 |
+| offset-y | 标记垂直偏移（正数向下，px） | number (px) | — | 0 |
+| text-color | 标记文字颜色 | string | 颜色值 | 白色 |
+| border-color | 标记描边颜色（设置后启用描边） | string | 颜色值 | — |
+| border-width | 标记描边宽度（px） | number (px) | — | 0 |
 | font-size | 徽标文字字号 | number (px) | — | 12 |
 | background-color | 组件背景色（增量重绘时清除残影） | string | 颜色值 | — |
 
-主题色对照：`primary` #409EFF、`success` #67C23A、`warning` #E6A23C、`info` #909399、`danger` #F56C6C。
+主题色对照：`primary` #409EFF、`success` #67C23A、`warning` #E6A23C、`info` #909399、`error` #F56C6C（别名 `danger` 与之同色）。
 
 ## Badge Events
 
 Badge 本身不响应点击、不派发事件。交互事件由被包裹的子组件（如 `Button`）通过 Badge 转发，以**子组件自身 id** 派发（如子 `Button` 的 `@click`）。
 
 ::: warning 注意
-- 标记是否显示遵循：`hidden` 为真 → 不显示；`is-dot` 为真 → 显示圆点；`value` 为空 → 不显示；`show-zero` 为假且 `value` 是数字 0 → 不显示。
-- `max` 溢出仅对**可解析为整数**的 `value` 生效；非数字 `value`（如 `"New"`）原样显示。
-- 运行时可经 `{{}}` 绑定动态更新的属性为：`value`、`max`、`is-dot`、`hidden`、`show-zero`、`type`；`color`、`font-size`、`background-color` 仅在构造时读取。
-- 标记会溢出子组件自身矩形向上、向右各约半个标记尺寸；在 ScrollView 等容器内做局部重绘时，裁剪区已自动扩展至标记包围盒，避免数字顶部被裁。
+- 标记是否显示遵循：`hidden` 为真 → 不显示；`is-dot` 为真 → 显示圆点；`value` 与 `prefix`、`suffix` 全为空 → 不显示；`show-zero` 为假且 `value` 是数字 0 → 不显示。
+- `max` 为可选，未设置时不对数字做截断（原样显示）；设置后溢出仅对**可解析为整数**的 `value` 生效，非数字 `value`（如 `"New"`）原样显示，且 `prefix`/`suffix` 仍会拼在其两侧。
+- `corner` 默认 `top-right`（相对内容右上溢出），选择其它角时标记改锚定对应角；`offset-x`/`offset-y` 在锚点上叠加偏移。
+- 运行时可经 `{{}}` 绑定动态更新的属性为：`value`、`max`、`is-dot`、`hidden`、`show-zero`、`type`、`color`、`prefix`、`suffix`、`corner`、`offset-x`、`offset-y`、`text-color`、`border-color`、`border-width`、`font-size`。
+- 标记会溢出子组件自身矩形（默认向上、向右各约半个标记尺寸；选其它角则向对应方向溢出）；在 ScrollView 等容器内做局部重绘时，裁剪区已自动扩展至标记包围盒，避免标记被裁。扩展量按「相对组件矩形的越界量」计算，容器滚动后同样成立——否则滚动状态下改 `value`/`type` 只会重绘与内容交叠的那半截，溢出到组件之外的部分会停在旧值。
+- 放进 ScrollView 等滚动内容里时，包裹的内容与标记**一起**随内容滚动：容器每帧只平移 Badge 本身，内部内容子件由 Badge 在渲染时按同一位移跟随，滚动后文字不会钉在原位置。
 :::
 
 ## 相关组件

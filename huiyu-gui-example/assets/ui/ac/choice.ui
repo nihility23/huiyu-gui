@@ -10,9 +10,31 @@ VLayout {
         CheckBox { text: "选项 B" width: 120px height: 32px @change: "on_checkbox_change" }
         CheckBox { text: "禁用项" disabled: true width: 120px height: 32px }
     }
+    Label { text: "文本样式只由属性决定：font-size / font-weight / color 与勾选态无关，勾选/取消都不改字重、不改字色" font-size: 13px color: #909399 width: match_parent height: 26px }
+    # 下面「加粗」来自 font-weight: bold 属性本身，不是勾选造成的；勾选前后文字样式完全一致。
+    HLayout { width: match_parent height: wrap_content space: 24px v-align: center
+        CheckBox { text: "常规 14" font-size: 14px checked: true width: 130px height: 32px @change: "on_checkbox_change" }
+        CheckBox { text: "加粗 16" font-size: 16px font-weight: bold width: 140px height: 32px @change: "on_checkbox_change" }
+        CheckBox { text: "主色 14" font-size: 14px color: #409eff width: 140px height: 32px @change: "on_checkbox_change" }
+    }
+    Label { text: "默认主题色：选中 / 未选中（未选中为灰色轨道，hover 时略亮）" font-size: 13px color: #909399 width: match_parent height: 26px }
     HLayout { width: match_parent height: wrap_content space: 24px v-align: center
         Switch { checked: true width: 60px height: 32px @change: "on_switch_change" }
         Switch { width: 60px height: 32px @change: "on_switch_change" }
+    }
+    Label { text: "自定义开启色：color 只影响选中态，未选中仍是灰色轨道" font-size: 13px color: #909399 width: match_parent height: 26px }
+    HLayout { width: match_parent height: wrap_content space: 24px v-align: center
+        Switch { checked: true color: #4caf7d width: 60px height: 32px @change: "on_switch_change" }
+        Switch { checked: true color: #e6a23c width: 60px height: 32px @change: "on_switch_change" }
+        Switch { checked: true color: #f56c6c width: 60px height: 32px @change: "on_switch_change" }
+        Switch { checked: true color: #8e44ad width: 60px height: 32px @change: "on_switch_change" }
+        Switch { color: #4caf7d width: 60px height: 32px @change: "on_switch_change" }
+    }
+    Label { text: "尺寸：胶囊高 = height/2、宽 = width×2/3，随 width/height 等比缩放" font-size: 13px color: #909399 width: match_parent height: 26px }
+    HLayout { width: match_parent height: 56px space: 24px v-align: center
+        Switch { checked: true color: #409eff width: 44px height: 24px @change: "on_switch_change" }
+        Switch { checked: true color: #409eff width: 60px height: 32px @change: "on_switch_change" }
+        Switch { checked: true color: #409eff width: 80px height: 44px @change: "on_switch_change" }
     }
     RadioGroup { width: 320px height: 40px spacing: 24px
         Radio { label: "男" value: 1 }

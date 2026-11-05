@@ -1612,6 +1612,29 @@ impl WidgetRegistry {
         None
     }
 
+    /// 查找当前展开的每页条数下拉（Pagination，含顶层与 ScrollView 内部），返回其 id 与 widget 指针
+    fn find_expanded_pagination(&self) -> Option<(u64, WidgetPtr)> {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(pg) = w.as_any().downcast_ref::<crate::component::widget::pagination::Pagination>() {
+                    if pg.is_size_expanded() {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        for (id, widget) in self.overlay_inner_sources.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(pg) = w.as_any().downcast_ref::<crate::component::widget::pagination::Pagination>() {
+                    if pg.is_size_expanded() {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// 查找当前展开的 ColorPicker（含顶层与 ScrollView 内部），返回其 id 与 widget 指针
     fn find_open_color_picker(&self) -> Option<(u64, WidgetPtr)> {
         for (id, widget) in self.widgets.iter() {
@@ -3196,6 +3219,27 @@ impl WidgetRegistry {
                             crate::component::widget::tree_select::TreeSelectClickAction::Ignored => {}
                         }
                     }
+                    // Pagination：每页条数下拉展开时，面板内的点击都经 Overlay 命中回到这里
+                    // （选中某条数→切换 page_size + 收起并派发 @sizechange）。面板几何已在屏幕坐标，
+                    // 直接用命中点 x,y（内部件滚动偏移已烘进 create_overlay_entry 的定锚，无需再加 so）。
+                    if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                        let before = pg.snapshot();
+                        pg.handle_overlay_click(x, y);
+                        self.dirty_widgets.insert(hit_source_id);
+                        overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                        // 内部件不在顶层 widgets：注销源映射并全量重绘以刷新分页条
+                        if !self.widgets.contains_key(&hit_source_id) {
+                            self.overlay_inner_sources.remove(&hit_source_id);
+                        }
+                        self.needs_full_render = true;
+                        let after = pg.snapshot();
+                        if after.page_size != before.page_size {
+                            events.push(Event::new(EventType::SizeChange, hit_source_id).with_value(after.page_size as f64));
+                        }
+                        if after.current != before.current {
+                            events.push(Event::new(EventType::Change, hit_source_id).with_value(after.current as f64));
+                        }
+                    }
                     // MenuBar：下拉展开时，面板/菜单栏上的点击都经 Overlay 命中回到这里
                     // （选中子项、切换到另一顶级菜单、再次点击同项收起）。
                     // 屏幕坐标换算为内容坐标（内部 MenuBar 需加回滚动偏移）
@@ -3623,6 +3667,23 @@ impl WidgetRegistry {
             return events;
         }
 
+        // 2.69 检查是否有展开的 Pagination 每页条数下拉（含内部），点击面板外时收起
+        let expanded_pg = self.find_expanded_pagination();
+        if let Some((pg_id, widget)) = expanded_pg {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
+                    pg.collapse_size_dropdown();
+                    self.unregister_overlay(pg_id);
+                    if !self.widgets.contains_key(&pg_id) {
+                        self.overlay_inner_sources.remove(&pg_id);
+                    }
+                    self.dirty_widgets.insert(pg_id);
+                    self.needs_full_render = true;
+                }
+            }
+            return events;
+        }
+
         // 2.7 检查是否有展开的 MenuBar（含内部），点击非 Overlay 区域时收起下拉面板
         let expanded_mb = self.find_expanded_menu_bar();
         if let Some((mb_id, widget)) = expanded_mb {
@@ -3939,7 +4000,7 @@ impl WidgetRegistry {
                             use crate::operation::clickable::Clickable;
                             slider.handle_mouse_click(x, y);
                             self.dirty_widgets.insert(*id);
-                            events.push(Event::new(EventType::Change, *id).with_value(slider.value));
+                            events.push(Event::new(EventType::Change, *id).with_value(slider.event_value()));
                         }
                         if let Some(splitter) = w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>() {
                             use crate::operation::clickable::Clickable;
@@ -3975,14 +4036,23 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Change, *id).with_value(carousel.current_index as f64));
                             }
                         }
-                        // Pagination（顶层）：卡片/chips/跳转框均自绘命中，状态 diff 后派发
-                        // @change（页码）/@sizechange（每页条数）；命中区变化需全量重绘擦除旧高亮
+                        // Pagination（顶层）：卡片/跳转框均自绘命中，状态 diff 后派发
+                        // @change（页码）/@sizechange（每页条数）；命中区变化需全量重绘擦除旧高亮。
+                        // 每页条数为下拉模式时，点击触发按钮切换展开：展开→注册 Overlay，收起→注销。
                         if let Some(pg) = w.as_any_mut().downcast_mut::<crate::component::widget::pagination::Pagination>() {
                             use crate::operation::clickable::Clickable;
                             let before = pg.snapshot();
+                            let was_expanded = pg.size_expanded;
                             if pg.handle_mouse_click(x, y) {
                                 self.dirty_widgets.insert(*id);
                                 self.needs_full_render = true;
+                                if pg.size_dropdown {
+                                    if pg.size_expanded && !was_expanded {
+                                        overlay_actions.push(OverlayAction::Register(pg.create_overlay_entry(*id)));
+                                    } else if !pg.size_expanded && was_expanded {
+                                        overlay_actions.push(OverlayAction::Unregister(*id));
+                                    }
+                                }
                                 let after = pg.snapshot();
                                 if after.page_size != before.page_size {
                                     events.push(Event::new(EventType::SizeChange, *id).with_value(after.page_size as f64));
@@ -4142,6 +4212,12 @@ impl WidgetRegistry {
                             let new_checked = switch.checked;
                             self.dirty_widgets.insert(*id);
                             if old_checked != new_checked {
+                                // 外部标签绘于胶囊 bounds 之外，增量重绘只刷新 Switch 自身区域、
+                                // 无法清除上一状态留在两侧的旧标签像素（残影）。带标签时切换强制
+                                // 一次全量渲染（clear + 父背景 + 重绘），杜绝旧标签残留。
+                                if switch.has_external_label() {
+                                    self.needs_full_render = true;
+                                }
                                 events.push(Event::new(EventType::Change, *id).with_value(new_checked));
                             }
                         }
@@ -4697,7 +4773,14 @@ impl WidgetRegistry {
                 } else if let Some(sv) =
                     w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
                 {
+                    let before = events.len();
                     events.extend(sv.commit_pending_list_clicks());
+                    // 内层 List 的选中变化只在容器内部登记了脏子件；容器自身不标脏时 registry
+                    // 不会重绘该 ScrollView，选中高亮就停在上一次点击的行（旧选中行残留），
+                    // 必须把容器一并标脏，让本次点击当帧就重绘。
+                    if events.len() > before {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
             }
         }
@@ -5803,11 +5886,11 @@ impl WidgetRegistry {
                         if slider.is_dragging {
                             any_dragging = true;
                             use crate::operation::hoverable::Hoverable;
-                            let old_value = slider.value;
+                            let old_key = slider.drag_key();
                             slider.handle_mouse_move(x, y);
-                            // 拖动实时派发 @input（Element 语义）
-                            if slider.value != old_value {
-                                events.push(Event::new(EventType::Input, drag_id).with_value(slider.value));
+                            // 拖动实时派发 @input（Element 语义；区间模式任一柄变化即派发并携带双值）
+                            if slider.drag_key() != old_key {
+                                events.push(Event::new(EventType::Input, drag_id).with_value(slider.event_value()));
                             }
                             self.dirty_widgets.insert(drag_id);
                         }
@@ -6080,11 +6163,11 @@ impl WidgetRegistry {
                     if slider.is_dragging {
                         any_dragging = true;
                         use crate::operation::hoverable::Hoverable;
-                        let old_value = slider.value;
+                        let old_key = slider.drag_key();
                         slider.handle_mouse_move(x, y);
-                        // 拖动实时派发 @input（Element 语义）
-                        if slider.value != old_value {
-                            events.push(Event::new(EventType::Input, *id).with_value(slider.value));
+                        // 拖动实时派发 @input（Element 语义；区间模式任一柄变化即派发并携带双值）
+                        if slider.drag_key() != old_key {
+                            events.push(Event::new(EventType::Input, *id).with_value(slider.event_value()));
                         }
                         self.dirty_widgets.insert(*id);
                         self.dragging_widget_id = Some(*id);
@@ -12693,6 +12776,23 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(v) = get_attr_float(component, "track-thickness") {
                 slider.track_thickness = v;
             }
+            // 区间（双柄）模式：先开启区间（联动上界初值），再按声明覆写上界
+            if let Some(on) = get_attr_bool(component, "range") {
+                slider.set_range_mode(on);
+            }
+            if let Some(ev) = get_attr_float(component, "end-value") {
+                slider.set_end_value(ev);
+            }
+            // 样式设置：手柄形状 / 分段刻度 / 区间选中段独立色
+            if let Some(shape) = get_attr_string(component, "handle-shape") {
+                slider.handle_shape = shape;
+            }
+            if let Some(marks) = get_attr_bool(component, "show-marks") {
+                slider.show_marks = marks;
+            }
+            if let Some(color) = get_attr_string(component, "range-color") {
+                slider.set_attr("range-color", &color);
+            }
 
             tracing::debug!("Created Slider at ({}, {}) size ({}, {}), value={}, range=[{}, {}]",
                 layout.x, layout.y, layout.width, layout.height, slider.value, slider.min_value, slider.max_value);
@@ -13203,6 +13303,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(radius) = get_attr_float(component, "border-radius") {
                 progress.border_radius = radius;
             }
+            // 百分比文字位置：start / center / end（默认 center）
+            if let Some(pos) = get_attr_string(component, "text-position") {
+                progress.text_position = pos.to_lowercase();
+            }
 
             tracing::debug!("Created Progress at ({}, {}) size ({}, {}), value={}, range=[{}, {}]",
                 layout.x, layout.y, layout.width, layout.height, progress.value, progress.min_value, progress.max_value);
@@ -13281,6 +13385,20 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(text) = get_attr_string(component, "text") {
                 divider.set_text(&text);
+            }
+            // 文字水平位置（left/center/right，默认 center）与距近端偏距
+            if let Some(align) = get_attr_string(component, "text-align") {
+                divider.set_text_align(&align);
+            }
+            if let Some(offset) = get_attr_float(component, "text-offset") {
+                divider.set_text_offset(offset);
+            }
+            // 文字字号与颜色（与线条 color 独立），DSL 两条路径口径一致
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                divider.set_font_size(font_size);
+            }
+            if let Some(text_color) = get_attr_color(component, "text-color") {
+                divider.set_text_color(text_color);
             }
 
             tracing::debug!("Created Divider at ({}, {}) size ({}, {}), orientation={:?}",
@@ -13554,13 +13672,39 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             );
 
             if let Some(mode) = get_attr_string(component, "mode") {
-                collapse.mode = match mode.to_lowercase().as_str() {
-                    "accordion" => crate::component::widget::collapse::CollapseMode::Accordion,
-                    _ => crate::component::widget::collapse::CollapseMode::Multiple,
-                };
+                collapse.set_mode(crate::component::widget::collapse::CollapseMode::from_str(&mode));
             }
             if let Some(header_height) = get_attr_float(component, "header-height") {
-                collapse.header_height = header_height;
+                collapse.set_header_height(header_height);
+            }
+            // 内容几何：与布局侧（locate / ScrollView 自然高度）的取值口径保持一致，
+            // 否则两侧各按自己的默认值估算，容器高度会对不上组件实际绘制范围。
+            if let Some(v) = get_attr_float(component, "content-line-height") {
+                collapse.set_content_line_height(v);
+            }
+            if let Some(v) = get_attr_float(component, "content-padding") {
+                collapse.set_content_padding(v);
+            }
+            if let Some(c) = get_attr_color(component, "background-color") {
+                collapse.bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "header-color") {
+                collapse.header_bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "header-text-color") {
+                collapse.header_text_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "content-color") {
+                collapse.content_bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "text-color") {
+                collapse.content_text_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "border-color") {
+                collapse.border_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "arrow-color") {
+                collapse.arrow_color = c;
             }
 
             // 解析子组件作为面板项
@@ -13786,6 +13930,27 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 if let Some(color) = parse_color(&color_str) {
                     switch.active_color = Some(color);
                 }
+            }
+            // 关态轨道色 / 标签文字色
+            if let Some(color) = get_attr_color(component, "inactive-color") {
+                switch.inactive_color = Some(color);
+            }
+            if let Some(color) = get_attr_color(component, "text-color") {
+                switch.text_color = Some(color);
+            }
+            // 两侧外部标签文字（开态右、关态左，随状态只显示一侧）
+            if let Some(t) = get_attr_string(component, "active-text") {
+                switch.set_active_text(&t);
+            }
+            if let Some(t) = get_attr_string(component, "inactive-text") {
+                switch.set_inactive_text(&t);
+            }
+            // 两侧外部标签图片（需解码，走带加载的 setter）
+            if let Some(p) = get_attr_string(component, "active-image") {
+                switch.set_active_image(&p);
+            }
+            if let Some(p) = get_attr_string(component, "inactive-image") {
+                switch.set_inactive_image(&p);
             }
 
             tracing::debug!("Created Switch: checked={}, color={:?}", checked, switch.active_color);
@@ -15031,6 +15196,31 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(font_size) = get_attr_float(component, "font-size") {
                 badge.font_size = font_size;
             }
+            // 自定义展示内容：前后缀文本、定位角、偏移、文字色、描边
+            if let Some(prefix) = get_attr_string(component, "prefix") {
+                badge.prefix = prefix;
+            }
+            if let Some(suffix) = get_attr_string(component, "suffix") {
+                badge.suffix = suffix;
+            }
+            if let Some(corner) = get_attr_string(component, "corner") {
+                badge.corner = corner;
+            }
+            if let Some(ox) = get_attr_float(component, "offset-x") {
+                badge.offset_x = ox;
+            }
+            if let Some(oy) = get_attr_float(component, "offset-y") {
+                badge.offset_y = oy;
+            }
+            if let Some(tc) = get_attr_color(component, "text-color") {
+                badge.text_color = Some(tc);
+            }
+            if let Some(bc) = get_attr_color(component, "border-color") {
+                badge.border_color = Some(bc);
+            }
+            if let Some(bw) = get_attr_float(component, "border-width") {
+                badge.border_width = bw;
+            }
             if let Some(bg) = get_attr_color_style(component, "background-color") {
                 badge.background_color = Some(bg);
             }
@@ -15155,7 +15345,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             };
             for key in ["total", "page-size", "current", "page-size-options",
                 "show-total", "show-first", "show-last", "show-prev", "show-next",
-                "show-jumper", "show-size-changer"] {
+                "show-jumper", "show-size-changer", "size-mode"] {
                 if let Some(v) = component.attributes.get(key).and_then(attr_text) {
                     pg.set_attr(key, &v);
                 }
@@ -15733,6 +15923,9 @@ pub(crate) fn compute_inherited_bg_map(
 /// 供各构建路径在 `create_widget` 返回后统一调用，避免为 `create_widget` 增加父上下文参数
 /// 而波及全部 40+ 组件的调用点。
 ///
+/// 特例 `CheckBox`：它同样只画小方框与文字、不自铺整块背景，而增量重绘不替控件清底，
+/// 故需要同一份继承底色来"同色擦除"上一帧字形（否则勾选/取消勾选后文字逐帧叠印变粗）。
+///
 /// 特例 `Badge`：其内容子件（Label）由工厂内部创建、不进 registry，主树注入够不到，
 /// 故这里下转 Badge 并把 `bg_map` 转交 [`Badge::inject_inherited_bg`]，沿完整祖先链为其子 Label 播种继承色。
 pub(crate) fn apply_inherited_bg(
@@ -15744,6 +15937,16 @@ pub(crate) fn apply_inherited_bg(
         if let Ok(mut w) = widget.lock() {
             if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
                 badge.inject_inherited_bg(bg_map);
+            }
+        }
+        return;
+    }
+    if component.tag == "CheckBox" {
+        if let Some(&bgs) = bg_map.get(&component.id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                    checkbox.set_inherited_bg(Some(bgs));
+                }
             }
         }
         return;
@@ -15860,6 +16063,81 @@ fn get_attr_box_shadow(
 // 让各 widget 的 `use crate::component::widget::widget_trait::parse_color` 直接复用同一函数，
 // 不再另写一份包装函数体。
 pub(crate) use crate::ui::builder::parse_color;
+
+// ========== 行模板（List/Tree/Tab）自绘文本的度量与水平对齐 ==========
+//
+// 这三处的行内文字不走 `Button`/`Label` 组件的排版，而是各自 `render_*_at` 直接摆位置。
+// 旧实现用 `text.len() as f32 * font_size * 0.6` 估算字宽：`len()` 是 **UTF-8 字节数**，
+// 一个汉字算 3 字节，两个汉字（"查看"）被估成 6×字号×0.6 ≈ 50px，而真实字宽仅约 2×字号，
+// 于是居中偏左近 12px、右对齐越界；同一个按钮在通用 `Button` 组件里却是用实测字宽居中的，
+// 两条路径观感不一致（"Tree 居中、List 不居中"的错觉即源于此）。
+
+/// 行模板自绘文本的实测宽度（逻辑像素）。
+///
+/// 优先用渲染器实测 advance（带缓存，与 [`Widget`] 内 `Button` 的
+/// `render.get_text_width` 同口径）；渲染器未实现测量（返回 0/非有限值）时回落到
+/// 按字符数估算：CJK 按 1.0 字宽、其余按 0.6，与 `List::estimate_child_width` 同口径。
+pub(crate) fn row_text_width(render: &dyn Render, text: &str, font_size: f32) -> f32 {
+    let measured = render.get_text_width(text, font_size);
+    if measured.is_finite() && measured > 0.0 {
+        return measured;
+    }
+    let cjk = text.chars().filter(|c| (*c as u32) > 0x2e80).count() as f32;
+    let other = text.chars().count() as f32 - cjk;
+    other * font_size * 0.6 + cjk * font_size
+}
+
+/// 行模板内 `Label` 文本的水平起点：`center` 按实测字宽在槽内居中、`right` 贴右内缘
+/// （留 5px）、其余（含未声明/`left`）左内缩 10px——与旧实现逐像素一致，仅把字宽换成实测值。
+pub(crate) fn row_label_text_x(text_width: f32, x: f32, width: f32, h_align: Option<&str>) -> f32 {
+    match h_align.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("center") => x + (width - text_width) / 2.0,
+        Some("right") => (x + width - text_width - 5.0).max(x),
+        _ => x + 10.0,
+    }
+}
+
+/// 行模板内 `Button` 文本的水平起点：默认居中（与通用 `Button` 一致），
+/// 显式 `h-align: left`/`right` 时贴内缘并留 8px 呼吸（同 `Button` 的 `inner_pad`）。
+pub(crate) fn row_button_text_x(text_width: f32, x: f32, width: f32, h_align: Option<&str>) -> f32 {
+    match h_align.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("left") => x + 8.0,
+        Some("right") => (x + width - text_width - 8.0).max(x),
+        _ => x + (width - text_width) / 2.0,
+    }
+}
+
+/// 行模板文本水平对齐规则单测：按实测字宽（而非 UTF-8 字节数）摆位。
+#[cfg(test)]
+mod row_template_text_tests {
+    use super::{row_button_text_x, row_label_text_x};
+
+    /// "查看" 实测约 28px（2×14）；旧的字节估算会算成 6×14×0.6 = 50.4px，居中偏左近 12px。
+    #[test]
+    fn label_text_x_centers_and_right_aligns_by_measured_width() {
+        // 60px 槽内 28px 文字 → 左留白 16，两侧对称
+        assert_eq!(row_label_text_x(28.0, 0.0, 60.0, Some("center")), 16.0);
+        // 大小写/空白不敏感
+        assert_eq!(row_label_text_x(28.0, 0.0, 60.0, Some(" Center ")), 16.0);
+        // right：贴右内缘留 5px
+        assert_eq!(row_label_text_x(28.0, 0.0, 60.0, Some("right")), 27.0);
+        // 未声明 / left：左内缩 10px（保持旧行为）
+        assert_eq!(row_label_text_x(28.0, 0.0, 60.0, None), 10.0);
+        assert_eq!(row_label_text_x(28.0, 0.0, 60.0, Some("left")), 10.0);
+        // 文字比槽宽时 right 不越到槽左侧外
+        assert_eq!(row_label_text_x(80.0, 0.0, 60.0, Some("right")), 0.0);
+    }
+
+    /// 按钮默认居中；显式 `h-align` 才贴内缘（旧实现完全忽略该属性）。
+    #[test]
+    fn button_text_x_defaults_to_center_and_honors_h_align() {
+        assert_eq!(row_button_text_x(28.0, 0.0, 60.0, None), 16.0);
+        assert_eq!(row_button_text_x(28.0, 0.0, 60.0, Some("center")), 16.0);
+        assert_eq!(row_button_text_x(28.0, 0.0, 60.0, Some("left")), 8.0);
+        assert_eq!(row_button_text_x(28.0, 0.0, 60.0, Some("right")), 24.0);
+        assert_eq!(row_button_text_x(80.0, 0.0, 60.0, Some("right")), 0.0);
+    }
+}
 
 /// 浮层 `visible` 绑定的状态跃变语义单测（见 [`WidgetRegistry::set_widget_attr`] 的 visible 分支）。
 #[cfg(test)]
@@ -17272,5 +17550,57 @@ mod dnd_takeover_tests {
         assert_eq!(dnd_mapped_index(1, 3, 1), 2);
         assert_eq!(dnd_mapped_index(2, 3, 1), 3);
         assert_eq!(dnd_mapped_index(4, 3, 1), 4);
+    }
+}
+
+/// Switch 外部标签切换防残影的行为验证：
+/// 外部标签（active-text/inactive-text、active-image/inactive-image）绘于胶囊 bounds 之外、
+/// 随开/关换侧，增量重绘只刷新 Switch 自身区域无法清除另一侧旧标签像素。故带标签的开关在
+/// 点击切换时须置 `needs_full_render`，走整帧 clear + 父背景重绘消除残影；无标签开关仍走
+/// 增量渲染（track+knob 不透明自覆盖，无残影），不应触发全量重绘。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod switch_toggle_render_tests {
+    use super::*;
+    use crate::component::widget::switch::Switch;
+
+    fn click_center(reg: &mut WidgetRegistry, id: u64) {
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(300, 200);
+        reg.handle_mouse_click(30.0, 16.0, &mut render);
+        let _ = id;
+    }
+
+    #[test]
+    fn labeled_switch_toggle_requests_full_render() {
+        let mut reg = WidgetRegistry::new();
+        let mut sw = Switch::new(0.0, 0.0, 96.0, 32.0);
+        sw.set_active_text("开");
+        sw.set_inactive_text("关");
+        reg.insert(1, Arc::new(Mutex::new(Box::new(sw) as Box<dyn Widget>)));
+        assert!(!reg.needs_full_render, "初始不应为全量渲染");
+
+        click_center(&mut reg, 1);
+
+        let w = reg.get(1).expect("Switch 应在注册表");
+        assert!(
+            w.lock().unwrap().as_any().downcast_ref::<Switch>().unwrap().checked,
+            "点击应切换 checked"
+        );
+        assert!(reg.needs_full_render, "带外部标签的开关切换须强制全量渲染以清除旧标签残影");
+    }
+
+    #[test]
+    fn plain_switch_toggle_stays_incremental() {
+        let mut reg = WidgetRegistry::new();
+        let sw = Switch::new(0.0, 0.0, 60.0, 32.0);
+        reg.insert(2, Arc::new(Mutex::new(Box::new(sw) as Box<dyn Widget>)));
+
+        click_center(&mut reg, 2);
+
+        let w = reg.get(2).expect("Switch 应在注册表");
+        assert!(
+            w.lock().unwrap().as_any().downcast_ref::<Switch>().unwrap().checked,
+            "点击应切换 checked"
+        );
+        assert!(!reg.needs_full_render, "无标签开关走增量渲染，不应触发全量重绘");
     }
 }

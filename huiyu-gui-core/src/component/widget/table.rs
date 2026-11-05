@@ -25,6 +25,7 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
+use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index};
 use crate::component::widget::list::FieldGettable;
 use crate::component::widget::scrollview::{ScrollAnimator, ScrollJump};
@@ -1502,23 +1503,11 @@ impl Table {
     // ========== 模板辅助方法 ==========
 
     fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
-        component.attributes.get(key).and_then(|v| match v {
-            AttrValue::Number(n, unit) => {
-                let unit_str = unit.as_deref();
-                Some(match unit_str {
-                    Some("hx") => *n,
-                    Some("dp") => n * 96.0 / 160.0,
-                    Some("pt") => n * 96.0 / 72.0,
-                    Some("px") => *n,
-                    _ => *n,
-                })
-            }
-            _ => None,
-        })
+        layout_util::attr_px(component, key)
     }
 
     fn is_match_parent(&self, component: &Component, key: &str) -> bool {
-        matches!(component.attributes.get(key), Some(AttrValue::MatchParent))
+        layout_util::is_match_parent(component, key)
     }
 
     /// 解析模板文本中的变量插值（支持数据项字段值）
@@ -1552,7 +1541,12 @@ impl Table {
         result
     }
 
-    /// 计算 HLayout 中每个子组件的水平位置和宽度
+    /// 计算 HLayout 行模板（`TableRowLayout`）中每个子组件的水平位置和宽度。
+    ///
+    /// 与 List/Tree 行模板、Tab 页面模板同口径：`padding-left/right` 收缩可用宽，
+    /// `space` 只在相邻可见子件之间插入（共 n-1 个 gap），`weight` 吃扣完固定宽与
+    /// 间距后的余宽，hidden 子件不占位。此前只认像素宽与 `match_parent`，行模板里
+    /// 声明的 `space` / `padding-*` / `weight` 全部静默失效。
     fn calc_hlayout_child_positions<'a>(
         &self,
         layout: &'a Component,
@@ -1561,41 +1555,57 @@ impl Table {
         item_w: f32,
         item_h: f32,
     ) -> Vec<(f32, f32, f32, &'a Component)> {
-        let mut positions = Vec::new();
-        let mut x_offset = 0.0f32;
-        let mut match_parent_count = 0usize;
+        let children = layout_util::visible_children(layout);
+        let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
+        let (padding_left, _padding_top, padding_right, _padding_bottom) =
+            layout_util::padding(layout);
+        let gap_total = layout_util::gap_total(space, children.len());
 
-        for child in &layout.children {
-            if self.is_match_parent(child, "width") {
+        let mut fixed_total = 0.0f32;
+        let mut match_parent_count = 0usize;
+        let mut total_weight = 0.0f32;
+        for child in &children {
+            if layout_util::is_match_parent(child, "width") {
                 match_parent_count += 1;
+            } else if let Some(weight) = layout_util::attr_weight(child, "weight") {
+                total_weight += weight;
             } else {
-                let w = self.get_attr_px(child, "width").unwrap_or(80.0);
-                x_offset += w;
+                fixed_total += layout_util::attr_px(child, "width").unwrap_or(80.0);
             }
         }
 
-        let remaining_width = (item_w - x_offset).max(0.0);
+        let remaining_width =
+            (item_w - padding_left - padding_right - fixed_total - gap_total).max(0.0);
         let match_parent_width = if match_parent_count > 0 {
             remaining_width / match_parent_count as f32
         } else {
             0.0
         };
 
-        let mut x_offset = 0.0f32;
-        for child in &layout.children {
-            let w = if self.is_match_parent(child, "width") {
+        let mut positions = Vec::with_capacity(children.len());
+        let mut x_offset = padding_left;
+        let mut placed = 0usize;
+        for child in children {
+            let w = if layout_util::is_match_parent(child, "width") {
                 match_parent_width
+            } else if let Some(weight) = layout_util::attr_weight(child, "weight") {
+                if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
             } else {
-                self.get_attr_px(child, "width").unwrap_or(80.0)
+                layout_util::attr_px(child, "width").unwrap_or(80.0)
             };
-            let _h = if self.is_match_parent(child, "height") {
+            let _h = if layout_util::is_match_parent(child, "height") {
                 item_h
             } else {
-                self.get_attr_px(child, "height").unwrap_or(item_h)
+                layout_util::attr_px(child, "height").unwrap_or(item_h)
             };
 
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                x_offset += space;
+            }
             positions.push((item_x + x_offset, item_y, w, child));
             x_offset += w;
+            placed += 1;
         }
         positions
     }
@@ -1795,8 +1805,11 @@ impl Table {
     // ========== 列单元格自定义模板 ==========
 
     /// 计算某列单元格模板内各子组件在单元格矩形 [cell_x, cell_w] 内的横向排布：
-    /// 返回 `(子件 x, 子件宽, 子件)`。固定宽度按 `width` 取值，`match_parent` 均分剩余；
-    /// 子件之间留 `space`（默认 6px）间隙，内容区左右各留 8px 内边距。
+    /// 返回 `(子件 x, 子件宽, 子件)`。固定宽度按 `width` 取值，`match_parent` 均分
+    /// 剩余宽，`weight` 吃余宽；子件之间留 `space`（默认 6px）间隙，内容区左右各留 8px。
+    ///
+    /// 列模板本身没有容器节点可读 `space`/`padding`，故间距沿用历史约定：由首个可见
+    /// 子件的 `space` 声明（默认 6px）给出，单元格内边距固定 8px。
     fn cell_child_positions<'a>(
         &self,
         children: &'a [Component],
@@ -1804,35 +1817,45 @@ impl Table {
         cell_w: f32,
     ) -> Vec<(f32, f32, &'a Component)> {
         let pad = 8.0f32;
-        let gap = children
+        let visible: Vec<&'a Component> = children
+            .iter()
+            .filter(|c| !layout_util::is_hidden(c))
+            .collect();
+        let gap = visible
             .first()
-            .and_then(|c| self.get_attr_px(c, "space"))
+            .and_then(|c| layout_util::attr_px(c, "space"))
             .unwrap_or(6.0);
         let avail = (cell_w - pad * 2.0).max(0.0);
 
         let mut fixed = 0.0f32;
         let mut mp_count = 0usize;
-        for c in children {
-            if self.is_match_parent(c, "width") {
+        let mut total_weight = 0.0f32;
+        for c in &visible {
+            if layout_util::is_match_parent(c, "width") {
                 mp_count += 1;
+            } else if let Some(w) = layout_util::attr_weight(c, "weight") {
+                total_weight += w;
             } else {
-                fixed += self.get_attr_px(c, "width").unwrap_or(80.0);
+                fixed += layout_util::attr_px(c, "width").unwrap_or(80.0);
             }
         }
-        let gaps = gap * children.len().saturating_sub(1) as f32;
+        let gaps = layout_util::gap_total(gap, visible.len());
+        let remaining = (avail - fixed - gaps).max(0.0);
         let mp_w = if mp_count > 0 {
-            ((avail - fixed - gaps).max(0.0)) / mp_count as f32
+            remaining / mp_count as f32
         } else {
             0.0
         };
 
         let mut x = cell_x + pad;
-        let mut out = Vec::with_capacity(children.len());
-        for c in children {
-            let w = if self.is_match_parent(c, "width") {
+        let mut out = Vec::with_capacity(visible.len());
+        for c in visible {
+            let w = if layout_util::is_match_parent(c, "width") {
                 mp_w
+            } else if let Some(weight) = layout_util::attr_weight(c, "weight") {
+                if total_weight > 0.0 { remaining * weight / total_weight } else { 0.0 }
             } else {
-                self.get_attr_px(c, "width").unwrap_or(80.0)
+                layout_util::attr_px(c, "width").unwrap_or(80.0)
             };
             out.push((x, w, c));
             x += w + gap;
@@ -3796,6 +3819,48 @@ mod tests {
 
     fn col_fields(t: &Table) -> Vec<String> {
         t.get_columns().iter().map(|c| c.field.clone()).collect()
+    }
+
+    // ===== 行模板（TableRowLayout/HLayout）布局口径 =====
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    fn cell(tag: &str, width: f32) -> Component {
+        let mut c = Component::new(tag.to_string());
+        c.attributes.insert("width".to_string(), px(width));
+        c
+    }
+
+    /// 行模板此前只认像素宽与 `match_parent`：`space` / `padding-*` / `weight` 全部静默失效。
+    /// 现与 List/Tree/Tab 同口径——padding 收缩内容盒、gap 共 n-1 个、weight 吃余宽、
+    /// hidden 子件不占位也不占 gap。
+    #[test]
+    fn row_template_honors_space_padding_weight_and_hidden() {
+        let mut weight_cell = cell("Label", 0.0);
+        weight_cell.attributes.insert("weight".to_string(), AttrValue::Weight(1));
+
+        let mut hidden_cell = cell("Label", 50.0);
+        hidden_cell.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("space".to_string(), px(8.0));
+        row.attributes.insert("padding-left".to_string(), px(6.0));
+        row.attributes.insert("padding-right".to_string(), px(4.0));
+        row.children.push(cell("Label", 40.0));
+        row.children.push(hidden_cell);
+        row.children.push(weight_cell);
+        row.children.push(cell("Label", 60.0));
+
+        let t = Table::new(0.0, 0.0, 400.0, 300.0);
+        let pos = t.calc_hlayout_child_positions(&row, 0.0, 0.0, 400.0, 30.0);
+        assert_eq!(pos.len(), 3, "hidden 单元格不参与行布局");
+        // 400 - 6 - 4 - 40 - 60 - 8*2 = 274 给 weight 单元格
+        assert_eq!((pos[0].0, pos[0].2), (6.0, 40.0), "首格从 padding-left 起");
+        assert_eq!((pos[1].0, pos[1].2), (54.0, 274.0), "weight 格吃扣完固定宽与间距后的余宽");
+        assert_eq!((pos[2].0, pos[2].2), (336.0, 60.0));
+        assert_eq!(pos[2].0 + pos[2].2, 396.0, "末格右端 = 400 - padding-right");
     }
 
     #[test]

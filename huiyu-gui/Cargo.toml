@@ -24,6 +24,8 @@ huiyu-gui-common = { workspace = true }
 huiyu-gui-graphics = { workspace = true }
 huiyu-gui-macros = { workspace = true }
 huiyu-gui-render-tiny-skia = { workspace = true, optional = true }
+# vello_cpu 纯 CPU 光栅后端（门面 feature `vello-cpu` 开启，与 tiny-skia 并列、互斥可选）。
+huiyu-gui-render-vello-cpu = { workspace = true, optional = true }
 huiyu-gui-ui = { workspace = true }
 
 # 三平台 backend 成员（事件循环接缝）作为 optional 依赖，由下方平台 feature 择一开启。
@@ -114,6 +116,11 @@ ios = ["tiny-skia", "huiyu-gui-core/sys-microphone", "huiyu-gui-core/sys-network
 # 由桌面/Android/iOS 平台 feature 默认引入；另经 `?/soft` 转发 platform-web（仅当其已被 `web` 启用）：
 # web+tiny-skia 双开即切 Web 软渲回退（platform-web 内 soft 优先于 wgpu，core create_render 同序 tiny-skia 优先）。
 tiny-skia = ["huiyu-gui-core/tiny-skia", "dep:huiyu-gui-render-tiny-skia", "huiyu-gui-platform-web?/soft"]
+# vello_cpu 纯 CPU 软渲（第三后端，默认关）：与 tiny-skia 并列，同时开启时 core `create_render`
+# 优先 vello-cpu（平台 feature 必然连带 tiny-skia，本后端只在显式开启时生效）。
+# 装配 core 的 `render-vello-cpu` feature + 重导出 render-vello-cpu crate 的 `VelloCpuRender`。
+# 验证用：`cargo run -p huiyu-gui-example --features vello-cpu`。
+vello-cpu = ["huiyu-gui-core/render-vello-cpu", "dep:huiyu-gui-render-vello-cpu"]
 # M19·T3⑥ 行带并行光栅化（默认关，透传 core 同名 feature）：
 # `cargo build --release -p huiyu-gui-example --features hy-par-raster`；运行时仍可用
 # `HYGUI_PAR_RASTER=0` 关掉做对照实测。

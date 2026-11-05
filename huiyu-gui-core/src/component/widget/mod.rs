@@ -21,6 +21,9 @@ pub mod slider;
 pub mod dialog;
 pub mod drawer;
 pub mod float_layout;
+// 自绘容器的模板布局公共口径（padding-* / space / hidden 过滤），
+// 供 List/Tree/Table/Tab/ScrollView/Dialog/Drawer/FloatLayout/Splitter 复用。
+pub(crate) mod layout_util;
 pub mod list;
 pub mod tab;
 pub mod scrollview;

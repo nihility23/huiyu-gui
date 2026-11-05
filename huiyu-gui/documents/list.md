@@ -76,6 +76,21 @@ List {
 |------|
 | 列表条目模板容器。其第一个子节点作为条目布局模板，按 `data` 逐条实例化；模板内用 `$字段名` 取当前项字段、`$index` 取序号。 |
 
+::: tip 条目内垂直对齐（v-align）
+模板内 `HLayout` 上的 `v-align` 会作用于整行子件：高度小于行高的子件（如 40px 行内的 28px `Button`）在行内居中，
+命中区与绘制同步（按钮下沿可点、行顶留白不再可点）。子件自身写 `v-align` 可覆盖模板声明；两者都不写时保持
+「叶子贴顶、嵌套布局行内居中」的旧行为。
+
+```qml
+ListItemLayout {
+    HLayout { height: 40px width: match_parent padding-left: 8px v-align: center
+        Label { text: $name weight: 1 height: match_parent v-align: center }
+        Button { text: "查看" width: 60px height: 28px @click: "click_list_item" }
+    }
+}
+```
+:::
+
 ## List Events
 
 | 事件名 | 触发时机 | 回调参数 |
@@ -97,6 +112,22 @@ List 每次命中条目都会**无条件**更新 `selected_index` 并派发一�
 **推荐应用层去重**（不改框架语义）：视图模型记录当前页码，切换回调开头对「页码未变」直接 `return`。
 示例见 `huiyu-gui-example` 的 `ac/all_components`：`apply_category(index)` 开头 `if index == self.current_page { return; }`。
 :::
+
+## 数据换源与选中状态
+
+选中、悬停与「待提交点击」都以**行索引**记录，只对当前这批数据有效。`data` 重新下发（切换分类、过滤搜索、增删条目）时：
+
+| 情形 | 行级状态处理 |
+|------|--------------|
+| 行数变化 | 选中与悬停一并清空——同一索引已指向另一项，保留就会「串」到新数据的同号行 |
+| 行数不变（原地刷新） | 保留选中与悬停，仅防越界；抬起时照常提交本次点击 |
+| 内容变矮导致滚动偏移越界 | 偏移自动钳回新的可滚上限，避免露出空白、命中行整体错位 |
+
+若换数据后仍要停在某一项，请在数据推送完成后用命令式通道重新指定，而不是依赖旧索引残留：
+
+```rust
+global_api::with_list_by_id("ac_category_list", |list| list.set_selected_index(index));
+```
 
 ## 滚动渐进与惯性
 
@@ -136,6 +167,7 @@ List 声明自己为**同源默认落点**，因此 DSL 只需一行 `draggable:
 
 ## 相关组件
 
+- [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
 - [Table 表格](table.md)
 - [Tree 树形控件](tree.md)
 - [ScrollView 滚动容器](scrollview.md)
