@@ -6589,10 +6589,20 @@ impl Widget for ScrollView {
                         let mut oy2 = vy + ch;
                         if let Some(badge) = w.as_any().downcast_ref::<crate::component::widget::badge::Badge>() {
                             if let Some((bx, by, bw, bh)) = badge.overflow_rect(&*render) {
-                                ox1 = ox1.min(bx);
-                                oy1 = oy1.min(by);
-                                ox2 = ox2.max(bx + bw);
-                                oy2 = oy2.max(by + bh);
+                                // overflow_rect 是**内容空间**坐标（徽标 `x/y` 恒为布局坐标），
+                                // 而这里的裁剪框是**屏幕空间**（`vy = cy - scroll_offset`）。
+                                // 直接把内容 y 混进屏幕 y 会让 clip 顶边在滚动后落回组件顶边，
+                                // 标记向上溢出的那截不被重绘——表现为滚动后徽标数字上半截停在
+                                // 旧值、下半截已是新值。故只取「相对自身矩形的越界量」再扩到
+                                // 屏幕矩形上，与两套坐标系无关（横向同理，兼容 scroll_offset_x）。
+                                let ext_l = (cx - bx).max(0.0);
+                                let ext_t = (cy - by).max(0.0);
+                                let ext_r = (bx + bw - (cx + cw)).max(0.0);
+                                let ext_b = (by + bh - (cy + ch)).max(0.0);
+                                ox1 -= ext_l;
+                                oy1 -= ext_t;
+                                ox2 += ext_r;
+                                oy2 += ext_b;
                             }
                         }
                         // Slider 的 show-value 数值文本绘制在自身矩形右侧之外（x+width+6），
@@ -6898,5 +6908,120 @@ mod inner_select_click_tests {
             matches!(sv.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Register(_)]),
             "展开需冒泡注册下拉 Overlay"
         );
+    }
+}
+
+/// **滚动容器内 Badge 标记溢出区的增量重绘**：标记中心对齐组件右上角，向上/右各溢出
+/// 半个标记尺寸；增量帧的裁剪区必须一并覆盖这半截。
+///
+/// 回归点：`Badge::overflow_rect` 返回的是**内容空间**坐标（`x/y` 恒为布局坐标），而局部
+/// 重绘的裁剪框是**屏幕空间**（`vy = cy - scroll_offset`）。旧实现直接把两者求并集，滚动后
+/// `min(vy, by) == vy`，clip 顶边回落到组件顶边 → 标记向上溢出的那截不被重绘。实机表现即
+/// 「只有与内容交汇的那半截数字变了，红框里（按钮上方）那半截还是旧值」。
+///
+/// 未滚动（offset=0）时两套坐标系重合，故只有滚动后才会复现——这里用「先滚 30px 再改主题色
+/// 只把 Badge 标脏」精确走到该路径。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod badge_mark_overflow_repaint_tests {
+    use super::*;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+    use huiyu_gui_ui::tree::tokenizer::Component;
+
+    const W: usize = 300;
+    const H: usize = 300;
+    const BADGE_ID: u64 = 7201;
+    /// 徽标在内容空间的布局 y（= 上方占位 Label 的高度）
+    const BADGE_LAYOUT_Y: f32 = 300.0;
+    /// 滚动偏移：让徽标屏幕顶边落在 270，标记向上溢出的那半截留在 261..270
+    const OFFSET: f32 = 30.0;
+
+    fn px(size: f32) -> AttrValue {
+        AttrValue::Number(size, Some("px".to_string()))
+    }
+
+    /// 内容 = 300px 占位 + 一个 primary 徽标（总高 336，可滚 36px）
+    fn sv_with_badge_below_spacer() -> ScrollView {
+        let mut spacer = Component::new("Label".to_string());
+        spacer.id = 7200;
+        spacer.attributes.insert("height".to_string(), px(BADGE_LAYOUT_Y));
+
+        let mut badge = Component::new("Badge".to_string());
+        badge.id = BADGE_ID;
+        badge.attributes.insert("width".to_string(), px(96.0));
+        badge.attributes.insert("height".to_string(), px(36.0));
+        badge.attributes.insert("value".to_string(), AttrValue::String("1".to_string()));
+        badge.attributes.insert("type".to_string(), AttrValue::String("primary".to_string()));
+
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 7199;
+        root.children.push(spacer);
+        root.children.push(badge);
+
+        let mut sv = ScrollView::new(0.0, 0.0, W as f32, H as f32);
+        sv.set_content_template(Some(root));
+        sv
+    }
+
+    fn render_frame(sv: &ScrollView, render: &mut TinySkiaRender, buf: &mut [u32]) {
+        sv.render(render);
+        render.render_to_buffer(buf);
+    }
+
+    /// 缓冲区为 0x00RRGGBB 打包（见 render_to_buffer 里 RGBA8 → 0RGB 的重排）
+    fn channels(v: u32) -> (u32, u32, u32) {
+        ((v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff)
+    }
+
+    /// #409EFF：B 通道显著领先
+    fn is_mark_blue(v: u32) -> bool {
+        let (r, g, b) = channels(v);
+        b > g + 40 && b > r + 40
+    }
+
+    /// #67C23A：G 通道显著领先（与蓝色、白色文字都区分得开）
+    fn is_mark_green(v: u32) -> bool {
+        let (r, g, b) = channels(v);
+        g > b + 40 && g > r + 40
+    }
+
+    fn row_has(buf: &[u32], row: usize, pred: fn(u32) -> bool) -> bool {
+        buf[row * W..(row + 1) * W].iter().any(|&v| pred(v))
+    }
+
+    #[test]
+    fn scrolled_badge_repaints_mark_overflow_on_incremental_frame() {
+        let mut sv = sv_with_badge_below_spacer();
+        let mut render = TinySkiaRender::new(W as u32, H as u32);
+        let mut buf = vec![0u32; W * H];
+        render_frame(&sv, &mut render, &mut buf);
+
+        sv.restore_scroll_offset(OFFSET);
+        render_frame(&sv, &mut render, &mut buf);
+
+        let badge = sv.find_widget_by_id(BADGE_ID).expect("内容模板里的 Badge 应已建件");
+        let (bx, by) = badge.lock().unwrap().get_position();
+        assert!(bx.abs() < 0.5, "徽标 x 应在内容原点，实际 {bx}");
+        assert!((by - BADGE_LAYOUT_Y).abs() < 0.5, "徽标布局 y 应为 {BADGE_LAYOUT_Y}，实际 {by}");
+        let comp_top = (by - OFFSET).round() as usize;
+        assert_eq!(comp_top, 270, "徽标屏幕顶边应为 270（布局 y − 滚动偏移）");
+
+        // 上一帧里「还在组件矩形之上」的标记行 = 向上溢出的那半截
+        let overflow_rows: Vec<usize> = (0..comp_top).filter(|&r| row_has(&buf, r, is_mark_blue)).collect();
+        assert!(!overflow_rows.is_empty(), "标记应向上溢出组件矩形，否则本测试取样区间为空");
+        assert!(row_has(&buf, comp_top + 5, is_mark_blue), "组件矩形内应已画出标记作对照");
+
+        // 只改主题色 + 标脏：本帧走局部重绘，不重绘其它区域
+        badge.lock().unwrap().set_attr("type", "success");
+        sv.mark_child_dirty(&badge);
+        render_frame(&sv, &mut render, &mut buf);
+
+        assert!(row_has(&buf, comp_top + 5, is_mark_green), "组件矩形内的标记应已重绘为 success 色");
+        for r in &overflow_rows {
+            assert!(
+                row_has(&buf, *r, is_mark_green),
+                "第 {r} 行（组件矩形之上的标记溢出区）也必须随脏子组件重绘；\
+                 旧实现把 clip 顶边落回组件顶边，这半截会停在上一帧的 primary 蓝"
+            );
+        }
     }
 }
