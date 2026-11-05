@@ -249,20 +249,54 @@ impl List {
     /// 设置 List 数据，支持 Vec<基础类型/String/impl FieldGettable>
     /// 基础类型和 String 通过 value 字段访问，FieldGettable 通过字段名访问
     pub fn set_data<T: ListItemData + 'static>(&mut self, items: Vec<T>) {
+        let old_len = self.item_count;
         self.item_count = items.len();
         self.data = items.into_iter().map(|item| Box::new(item) as Box<dyn ListItemData>).collect();
+        self.sync_row_state_after_reload(old_len);
     }
 
     /// 清空数据
     pub fn clear_data(&mut self) {
+        let old_len = self.item_count;
         self.item_count = 0;
         self.data.clear();
+        self.sync_row_state_after_reload(old_len);
     }
 
     /// 直接设置已装箱的数据（用于 set_list_data_any 内部调用）
     pub fn set_data_boxed(&mut self, items: Vec<Box<dyn ListItemData>>) {
+        let old_len = self.item_count;
         self.item_count = items.len();
         self.data = items;
+        self.sync_row_state_after_reload(old_len);
+    }
+
+    /// 数据换源后同步行级状态（选中 / 悬停 / 待提交 / 滚动位置）。
+    ///
+    /// 行级状态里的索引只对旧数据集有意义：行数一变，同一个索引就指向了另一项，
+    /// 旧实现原样保留 `selected_index`，表现为「切数据/切分类后高亮串到别的行」。
+    /// 故行数变化时选中与悬停一并作废；行数不变视为原地刷新，保留高亮但防越界。
+    fn sync_row_state_after_reload(&mut self, old_len: usize) {
+        let new_len = self.item_count;
+        if new_len != old_len {
+            self.selected_index = None;
+            self.hovered_index = None;
+            // 待提交记录的是旧序的行索引，换源后提交会落到错误的行（选中串行的又一条路径）。
+            // 行数不变时不丢弃：同值数据重放期间抬起仍应照常提交本次点击。
+            self.pending_press = None;
+        } else {
+            if self.selected_index.map_or(false, |i| i >= new_len) {
+                self.selected_index = None;
+            }
+            if self.hovered_index.map_or(false, |i| i >= new_len) {
+                self.hovered_index = None;
+            }
+        }
+        // 数据变少后旧偏移可能越过新内容底部：既露出空白，也让命中行整体错位。
+        let max = self.get_max_scroll_offset();
+        if self.scroll_offset > max {
+            self.restore_scroll_offset(max);
+        }
     }
 
     /// M15·B2 把第 `from` 行移到扁平插入位 `insert`（**移除前**语义，即「插在第几行之前」）之间，
@@ -341,7 +375,20 @@ impl List {
     }
 
     pub fn set_item_count(&mut self, count: usize) {
+        // 绑定重放会按同值反复下发：行数没变就不触碰行级状态，避免把按键/按下中途的交互清掉。
+        if count == self.item_count {
+            return;
+        }
         self.item_count = count;
+        // 行数收缩后旧索引已越界：立即作废，否则行数再次增长时旧高亮会「复活」到新数据的同号行；
+        // 行数变化同样令按下时记录的行索引不可信。
+        if self.selected_index.map_or(false, |i| i >= count) {
+            self.selected_index = None;
+        }
+        if self.hovered_index.map_or(false, |i| i >= count) {
+            self.hovered_index = None;
+        }
+        self.pending_press = None;
     }
 
     pub fn get_selected_index(&self) -> Option<usize> {
@@ -926,8 +973,7 @@ impl List {
     }
 
     fn get_max_scroll_offset(&self) -> f32 {
-        let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
-        let total_height = count as f32 * self.item_height;
+        let total_height = self.content_height();
         if total_height > self.height {
             total_height - self.height
         } else {
@@ -1068,8 +1114,7 @@ impl List {
 
     fn scrollbar_rect(&self) -> Option<(f32, f32, f32)> {
         // 返回 (scrollbar_x, scrollbar_y, scrollbar_height)
-        let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
-        let total_height = count as f32 * self.item_height;
+        let total_height = self.content_height();
         if total_height > self.height && total_height > 0.0 {
             let max_scroll = total_height - self.height;
             let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
@@ -1126,6 +1171,13 @@ impl List {
             .unwrap_or(self.item_height)
     }
 
+    /// 内容总高 = 行数 × 行高，与 `render` 同一口径。
+    /// 滚动范围、滚动条滑块长度/落位、拖滑块换算全部以它为准：只要这里和绘制口径分叉，
+    /// 滑块比例与内容就会错峰，拖拽落位也会整体偏移（命中到相邻行）。
+    fn content_height(&self) -> f32 {
+        self.effective_row_count() as f32 * self.row_height()
+    }
+
     /// 根据鼠标坐标计算点击了哪个列表项（返回项索引）
     pub fn get_clicked_item_index(&self, mx: f32, my: f32) -> Option<usize> {
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
@@ -1155,7 +1207,7 @@ impl List {
     /// 用于 List 模板中 Button 等子组件的点击事件
     pub fn get_clicked_child(&self, mx: f32, my: f32, item_index: usize) -> Option<(String, f32, f32, f32, f32)> {
         let template = self.item_layout_template.as_ref()?;
-        let item_height = self.get_attr_px(template, "height").unwrap_or(self.item_height);
+        let item_height = self.row_height();
         let item_y = self.y - self.scroll_offset + item_index as f32 * item_height;
 
         // 复用 calc_hlayout_child_positions 的逻辑计算子组件位置
@@ -1234,8 +1286,7 @@ impl List {
 
     pub fn handle_mouse_drag(&mut self, my: f32) {
         if self.is_dragging_scrollbar {
-            let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
-            let total_height = count as f32 * self.item_height;
+            let total_height = self.content_height();
             if total_height > self.height && total_height > 0.0 {
                 let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
                 let scrollable_range = self.height - scrollbar_height;
@@ -1251,8 +1302,7 @@ impl List {
 
     fn draw_scrollbar(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
-        let count = if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count };
-        let total_height = count as f32 * self.item_height;
+        let total_height = self.content_height();
         if total_height > self.height && total_height > 0.0 {
             let max_scroll = total_height - self.height;
             let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
@@ -1273,8 +1323,10 @@ impl Widget for List {
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
         let idx = self.get_clicked_item_index(x, y)?;
         let text = self.get_item_display_value(idx).unwrap_or_default();
-        let item_y = self.y + idx as f32 * self.item_height - self.scroll_offset;
-        Some((idx, text, (self.x, item_y, self.width, self.item_height)))
+        // 与命中/绘制同行高口径：用 item_height 会在模板行高不同时把拖动行框画偏一行。
+        let row_h = self.row_height();
+        let item_y = self.y + idx as f32 * row_h - self.scroll_offset;
+        Some((idx, text, (self.x, item_y, self.width, row_h)))
     }
     fn drag_item_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
         self.get_item_cloned_any(index)
@@ -1283,15 +1335,15 @@ impl Widget for List {
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
             return None;
         }
-        if self.item_count == 0 || self.item_height <= 0.0 {
+        if self.item_count == 0 || self.row_height() <= 0.0 {
             return Some(0);
         }
-        let rel = (y - self.y + self.scroll_offset) / self.item_height;
+        let rel = (y - self.y + self.scroll_offset) / self.row_height();
         let idx = rel.floor().max(0.0) as usize;
         Some(idx.min(self.item_count))
     }
     fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
-        let y = self.y + index as f32 * self.item_height - self.scroll_offset;
+        let y = self.y + index as f32 * self.row_height() - self.scroll_offset;
         Some((self.x, y - 1.0, self.width, 2.0))
     }
     fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
@@ -1301,11 +1353,13 @@ impl Widget for List {
         let edge = 24.0;
         let before = self.scroll_offset;
         self.cancel_scroll_anim();
+        // 边缘自动滚动一次推进一行，行距必须与绘制行高一致（否则滚过一整行仍停在同一行）。
+        let row_h = self.row_height();
         if y < self.y + edge {
-            self.scroll_offset = (self.scroll_offset - self.item_height).max(0.0);
+            self.scroll_offset = (self.scroll_offset - row_h).max(0.0);
         } else if y > self.y + self.height - edge {
             let max = self.get_max_scroll_offset();
-            self.scroll_offset = (self.scroll_offset + self.item_height).min(max);
+            self.scroll_offset = (self.scroll_offset + row_h).min(max);
         } else {
             return false;
         }

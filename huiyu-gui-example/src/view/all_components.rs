@@ -2529,6 +2529,134 @@ mod tests {
         );
     }
 
+    /// 数据换源后行级状态必须失效：行数一变，同一索引就指向另一项，旧选中/悬停会「串」到
+    /// 新数据的同号行；越界滚动偏移还会让命中行整体错位（点这行、亮别的行）。
+    #[test]
+    fn list_data_reload_resets_stale_row_state() {
+        use huiyu_gui::core::component::widget::list::List;
+        use huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(
+            r#"List { width: 300px height: 100px item-count: 8
+                      ListItemLayout { HLayout { height: 40px width: match_parent } } }"#,
+        );
+        let layouts = huiyu_gui::huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("List 应被工厂创建");
+        let mut w = ptr.lock().unwrap();
+        w.set_position(0.0, 0.0);
+        w.set_size(300.0, 100.0);
+        let list = w
+            .as_any_mut()
+            .downcast_mut::<List>()
+            .expect("应可 downcast 回 List");
+
+        // 选中第 2 行并滚到内容底部（8×40=320 > 100，可滚 220）
+        list.handle_mouse_pressed(10.0, 85.0);
+        let _ = list.build_pending_click_events(1);
+        assert_eq!(list.get_selected_index(), Some(2));
+        list.scroll_offset = 220.0;
+
+        // 行数变化（8 → 3）：旧索引已指向别的项 → 选中与悬停一并作废
+        list.set_data(vec!["a".to_string(), "b".to_string(), "c".to_string()]);
+        assert_eq!(
+            list.get_selected_index(),
+            None,
+            "换数据后旧选中不得串到新数据的同号行"
+        );
+        assert_eq!(list.get_hovered_index(), None);
+        // 内容缩为 3×40=120（可滚 20）：越界偏移必须钳回，否则命中行整体上移错位
+        assert_eq!(list.scroll_offset, 20.0, "越界滚动偏移应钳回新内容的可滚上限");
+
+        // 行数不变视为原地刷新：保留高亮（仅防越界）
+        list.handle_mouse_pressed(10.0, 45.0);
+        let _ = list.build_pending_click_events(1);
+        let selected = list.get_selected_index();
+        assert!(selected.is_some(), "按下应命中一行");
+        list.set_data(vec!["x".to_string(), "y".to_string(), "z".to_string()]);
+        assert_eq!(
+            list.get_selected_index(),
+            selected,
+            "行数不变视为原地刷新，选中应保留"
+        );
+    }
+
+    /// 行高口径唯一：模板 40px 时，命中、拖动行框、插入线、落点插入位全部按 40px 计算。
+    /// 退回 `item_height`（陈旧值 50）会让拖动行框/插入线整体偏一行，落点也插错位置。
+    #[test]
+    fn list_row_geometry_follows_template_height() {
+        use huiyu_gui::core::component::widget::list::List;
+        use huiyu_gui::core::component::widget::widget_trait::Widget;
+        use huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(
+            r#"List { width: 300px height: 100px item-count: 8
+                      ListItemLayout { HLayout { height: 40px width: match_parent } } }"#,
+        );
+        let layouts = huiyu_gui::huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("List 应被工厂创建");
+        let mut w = ptr.lock().unwrap();
+        w.set_position(0.0, 0.0);
+        w.set_size(300.0, 100.0);
+        let list = w
+            .as_any_mut()
+            .downcast_mut::<List>()
+            .expect("应可 downcast 回 List");
+        // 模拟几何分叉：item_height 仍是默认 50，绘制/命中口径是模板的 40
+        list.item_height = 50.0;
+
+        let (idx, _, (_, ry, rw, rh)) = list.hit_drag_item(10.0, 45.0).expect("第 1 行应命中");
+        assert_eq!(idx, 1);
+        assert_eq!((ry, rh), (40.0, 40.0), "拖动行框应按模板行高 40px 定位与取高");
+        assert_eq!(rw, 300.0);
+        assert_eq!(
+            list.drag_insert_rect(2).map(|r| r.1),
+            Some(79.0),
+            "插入线画在第 2 行上沿（2×40-1）"
+        );
+        assert_eq!(
+            list.drop_index_at(10.0, 95.0),
+            Some(2),
+            "落点插入位按 40px 行高换算，不应按 50px 算成第 1 行"
+        );
+    }
+
+    /// CheckBox 的文字样式由属性决定、与勾选态无关：创建期 font-size / font-family /
+    /// font-weight / color 都要落到控件字段上，且勾选/取消勾选不得改动它们。
+    #[test]
+    fn checkbox_text_style_attrs_reach_component() {
+        use huiyu_gui::core::component::widget::check_box::CheckBox;
+        use huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(
+            r#"CheckBox { width: 200px height: 32px text: "选项" checked: true
+                          font-size: 18px font-family: "SimSun" font-weight: bold color: #f56c6c }"#,
+        );
+        let layouts = huiyu_gui::huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("CheckBox 应被工厂创建");
+        let mut w = ptr.lock().unwrap();
+        let cb = w
+            .as_any_mut()
+            .downcast_mut::<CheckBox>()
+            .expect("应可 downcast 回 CheckBox");
+
+        assert_eq!(cb.label, "选项");
+        assert!(cb.checked);
+        assert_eq!(cb.font_size, 18.0, "font-size 应落到字段");
+        assert_eq!(cb.font_family, "SimSun", "font-family 应落到字段");
+        assert_eq!(cb.font_weight, "bold", "font-weight 应落到字段");
+        assert_eq!(cb.color.as_deref(), Some("#f56c6c"), "color 应落到字段");
+
+        // 取消勾选只切状态位，文字样式字段保持原值
+        cb.toggle();
+        assert!(!cb.checked);
+        assert_eq!(cb.font_size, 18.0);
+        assert_eq!(cb.font_weight, "bold");
+        assert_eq!(cb.color.as_deref(), Some("#f56c6c"));
+    }
+
     /// shell 必须含 content_slot 插槽；每个片段必须有非空内容
     #[test]
     fn shell_has_slot_and_snippets_parse() {

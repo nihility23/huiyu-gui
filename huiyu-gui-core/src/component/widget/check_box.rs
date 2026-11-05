@@ -109,6 +109,11 @@ pub struct CheckBox {
     /// 特殊：切为禁用时需连带清除 focus/hover/pressed 态，故不参与字段宏，由 set_attr 手动处理。
     #[bind(skip)]
     pub is_disabled: bool,
+    /// 无显式背景色时的继承底色来源（构建期注入，见 [`crate::component::widget::label::BgSource`]）。
+    /// 本组件只画小方框与文字、不铺整块背景，而增量重绘不会替控件清底，故重绘前需按
+    /// 此色覆盖自身矩形，擦掉上一帧字形（否则文字逐帧叠印，表现为越点越粗）。
+    #[bind(skip)]
+    pub inherited_bg: Option<crate::component::widget::label::BgSource>,
 }
 
 impl CheckBox {
@@ -132,6 +137,7 @@ impl CheckBox {
             border_radius: 0.0,
             color: None,
             is_disabled: false,
+            inherited_bg: None,
         }
     }
 
@@ -154,6 +160,7 @@ impl CheckBox {
             border_radius: 0.0,
             color: None,
             is_disabled: false,
+            inherited_bg: None,
         }
     }
 
@@ -163,6 +170,38 @@ impl CheckBox {
 
     pub fn toggle(&mut self) {
         self.set_checked(!self.checked);
+    }
+
+    /// 设置构建期注入的继承底色来源（仅供 render 铺底使用）。
+    pub fn set_inherited_bg(&mut self, src: Option<crate::component::widget::label::BgSource>) {
+        self.inherited_bg = src;
+    }
+
+    /// 重绘前铺底用的颜色：继承纯色祖先 > 主题背景 / 主题面兜底。
+    ///
+    /// 增量重绘复用上一帧像素、不替控件清底（ScrollView 局部重绘的约定是「子组件自身在
+    /// 其边界内完整重绘（含背景）」）。本组件只画小方框与文字，一旦不清底，本帧字形就会
+    /// 叠在上一帧字形上：抗锯齿边缘逐次加深，看起来正是「勾选后字变粗、取消勾选也不回退」。
+    fn erase_bg_color(&self) -> huiyu_gui_ui::style::color::Color {
+        use crate::component::widget::label::BgSource;
+        let theme = crate::theme::get_theme();
+        match self.inherited_bg {
+            Some(BgSource::Explicit(c)) => c,
+            Some(BgSource::ThemeBackground) => theme.background_color,
+            Some(BgSource::ThemeSurface) | None => theme.surface_color,
+        }
+    }
+
+    /// 字重解析：文字外观只由 `font-weight` 决定，与 `checked` 完全无关。
+    fn resolved_weight(&self) -> huiyu_gui_ui::style::font::FontWeight {
+        use huiyu_gui_ui::style::font::FontWeight;
+        match self.font_weight.trim().to_lowercase().as_str() {
+            "bold" => FontWeight::Bold,
+            "thin" => FontWeight::Thin,
+            "light" => FontWeight::Light,
+            "medium" => FontWeight::Medium,
+            _ => FontWeight::Normal,
+        }
     }
 
     #[allow(dead_code)]
@@ -185,10 +224,8 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         use huiyu_gui_ui::style::unit::Unit;
 
         let theme = crate::theme::get_theme();
-
-        // 不再用固定深色矩形填充整个包围盒来"清除残影"：
-        // 该做法在浅色主题下会在复选框背后留下不透明的暗色方块。
-        // 复选框自身仅需绘制小方框与文字，背景保持透明即可。
+        // 文字外观只由 font-* / color 属性决定，与 checked 无关（勾选不换字重、不换字色）。
+        let weight = self.resolved_weight();
 
         let bg_color = if self.is_disabled {
             theme.checkbox_bg_disabled
@@ -206,6 +243,37 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         let box_x = self.x;
         let box_y = self.y + (self.height - box_size) / 2.0;
         let radius = self.border_radius.min(box_size / 2.0);
+
+        // 先用父级底色覆盖自身可见区域，擦掉上一帧留下的字形与方框：
+        // 增量重绘复用上一帧像素、不替控件清底，而本组件为规避"浅色主题下暗色方块"
+        // 早已去掉了整块填充，于是每次重绘都把文字再叠一层——勾选/取消勾选（含 hover）
+        // 后字越点越粗、颜色越点越深且不可逆。底色取构建期注入的继承纯色祖先，
+        // 与父容器同色，擦除无缝、不产生可见色块（渐变/图片背景与 Label 同口径，
+        // 退化为主题 surface 兜底）。
+        {
+            let erase = self.erase_bg_color();
+            // 文字可能探出 width（调用方未按文字宽度设宽），铺底也要覆盖到字形右缘，
+            // 否则文字变长/变短后尾部会残留。测量用的字体族与字重须与下面实际绘制一致。
+            let text_w = if self.label.is_empty() {
+                0.0
+            } else {
+                render.get_text_width_font(
+                    &self.label,
+                    self.font_size,
+                    &self.font_family,
+                    matches!(weight, huiyu_gui_ui::style::font::FontWeight::Bold),
+                    false,
+                )
+            };
+            let cover_w = self.width.max(box_size + 6.0 + text_w + 2.0);
+            let cover_rect = Rectangle::new(
+                self.x as i32, self.y as i32,
+                cover_w as i32, self.height as i32,
+            );
+            let cover_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(erase)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(cover_rect, cover_attr)));
+        }
 
         // 边框颜色：禁用时用禁用边框色，选中时与填充色一致，hover 时用主题色，否则用普通边框色
         let border_color = if self.is_disabled {
@@ -328,7 +396,7 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
         }
 
         if !self.label.is_empty() {
-            use huiyu_gui_ui::style::font::{Font, FontWeight};
+            use huiyu_gui_ui::style::font::Font;
 
             let text_x = self.x + box_size + 6.0;
             let font_size = self.font_size;
@@ -340,14 +408,6 @@ impl crate::component::widget::widget_trait::Widget for CheckBox {
                 parse_border_color(c)
             } else {
                 theme.checkbox_text_color
-            };
-
-            let weight = match self.font_weight.to_lowercase().as_str() {
-                "bold" => FontWeight::Bold,
-                "thin" => FontWeight::Thin,
-                "light" => FontWeight::Light,
-                "medium" => FontWeight::Medium,
-                _ => FontWeight::Normal,
             };
 
             let font = Font {
@@ -457,5 +517,88 @@ impl CheckBoxGroup {
             .filter(|(_, cb)| cb.checked)
             .map(|(i, _)| i)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::component::widget::label::BgSource;
+    use crate::component::widget::widget_trait::Widget;
+    use huiyu_gui_ui::style::color::Color;
+    use huiyu_gui_ui::style::font::FontWeight;
+
+    fn sample() -> CheckBox {
+        CheckBox::with_size(10.0, 20.0, 120.0, 32.0, "选项 A")
+    }
+
+    /// 勾选 / 取消勾选只切 checked：文字样式与颜色字段原样保留（外观与勾选态无关）。
+    #[test]
+    fn toggle_keeps_text_style_untouched() {
+        let mut cb = sample();
+        cb.font_size = 15.0;
+        cb.font_family = "SimSun".to_string();
+        cb.font_weight = "medium".to_string();
+        cb.color = Some("#1f2329".to_string());
+
+        cb.toggle();
+        assert!(cb.checked);
+        assert_eq!(cb.font_size, 15.0);
+        assert_eq!(cb.font_family, "SimSun");
+        assert_eq!(cb.font_weight, "medium");
+        assert_eq!(cb.color.as_deref(), Some("#1f2329"));
+
+        cb.toggle();
+        assert!(!cb.checked);
+        assert_eq!(cb.font_size, 15.0);
+        assert_eq!(cb.font_weight, "medium");
+        assert_eq!(cb.color.as_deref(), Some("#1f2329"));
+    }
+
+    /// 文本样式属性运行期可配（绑定重放走 set_attr），且不触碰勾选态。
+    #[test]
+    fn set_attr_binds_text_style() {
+        let mut cb = sample();
+        cb.set_attr("font-weight", "bold");
+        cb.set_attr("font-size", "18px");
+        cb.set_attr("font-family", "SimSun");
+        cb.set_attr("color", "#f56c6c");
+
+        assert_eq!(cb.font_weight, "bold");
+        assert_eq!(cb.font_size, 18.0);
+        assert_eq!(cb.font_family, "SimSun");
+        assert_eq!(cb.color.as_deref(), Some("#f56c6c"));
+        assert!(!cb.checked, "改样式不应影响勾选态");
+    }
+
+    /// 字重只由 font-weight 决定：勾选 / 取消勾选都不改变它。
+    #[test]
+    fn resolved_weight_ignores_checked() {
+        let mut cb = sample();
+        assert_eq!(cb.resolved_weight(), FontWeight::Normal);
+        cb.set_attr("font-weight", "bold");
+        assert_eq!(cb.resolved_weight(), FontWeight::Bold);
+        cb.toggle();
+        assert_eq!(cb.resolved_weight(), FontWeight::Bold);
+        cb.toggle();
+        assert_eq!(cb.resolved_weight(), FontWeight::Bold);
+
+        // 未声明 font-weight 时勾选也不会被改成加粗
+        let mut plain = sample();
+        plain.toggle();
+        assert_eq!(plain.resolved_weight(), FontWeight::Normal);
+    }
+
+    /// 铺底色随继承来源变化：未注入时用主题 surface，注入纯色祖先时用该色。
+    #[test]
+    fn erase_bg_color_follows_inherited_source() {
+        let mut cb = sample();
+        assert_eq!(cb.erase_bg_color(), crate::theme::get_theme().surface_color);
+
+        cb.set_inherited_bg(Some(BgSource::Explicit(Color::rgb(1, 2, 3))));
+        assert_eq!(cb.erase_bg_color(), Color::rgb(1, 2, 3));
+
+        cb.set_inherited_bg(Some(BgSource::ThemeBackground));
+        assert_eq!(cb.erase_bg_color(), crate::theme::get_theme().background_color);
     }
 }

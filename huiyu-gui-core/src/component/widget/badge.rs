@@ -70,7 +70,18 @@ pub struct Badge {
     pub offset_y: f32,
     /// 背景色（用于增量重绘时清除自身区域残影，可选）
     pub background_color: Option<ColorStyle>,
+    /// 布局空间里的徽标原点（构建期由布局引擎给出），用于算出「当前渲染原点相对布局原点的位移」。
+    ///
+    /// 内容子件的坐标由布局引擎按此原点算出，而滚动容器（ScrollView）每帧只平移徽标本身
+    /// （`set_position` → `render` → 复位），不会递归平移宿主内部持有的子件。故渲染时须按
+    /// 位移把子件搬到屏幕坐标，否则滚动后只有标记跟着走、包裹的文字/图片钉在布局绝对位置。
+    #[bind(skip)]
+    base_x: f32,
+    #[bind(skip)]
+    base_y: f32,
     /// 包裹的子组件（id 为子组件的 component.id，事件转发时作为事件 widget_id）
+    /// 其坐标持久保存在布局空间（与徽标 `base_x/base_y` 同源），渲染期平移后立即复位，
+    /// 这样 ScrollView 以「内容坐标」（`鼠标 y + scroll_offset`）做的命中判定仍然成立。
     content_widgets: RefCell<Vec<(u64, WidgetPtr)>>,
     /// 点击回调（满足 Clickable trait 接口，徽标本身不直接响应点击）
     click_callback: Option<ClickCallback>,
@@ -97,6 +108,8 @@ impl Badge {
             offset_x: 0.0,
             offset_y: 0.0,
             background_color: None,
+            base_x: x,
+            base_y: y,
             content_widgets: RefCell::new(Vec::new()),
             click_callback: None,
         }
@@ -271,10 +284,23 @@ impl Badge {
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
         }
 
-        // 2. 渲染包裹的子组件内容（子组件坐标已由布局引擎计算为绝对坐标）
+        // 2. 渲染包裹的子组件内容。
+        // 子件坐标是「布局空间」的绝对坐标（按构建期徽标原点算出），而滚动容器只平移徽标本身：
+        // ScrollView 每帧 `set_position` → `render` → 复位，不会递归平移宿主内部子件。故这里
+        // 先按「当前原点 - 布局原点」的位移把子件搬到屏幕坐标，画完立即复位——复位是必需的，
+        // 容器的事件命中仍以内容坐标（鼠标坐标 + scroll_offset）与子件布局坐标比对。
+        let (dx, dy) = (self.x - self.base_x, self.y - self.base_y);
+        let shifted = dx.abs() > f32::EPSILON || dy.abs() > f32::EPSILON;
         for (_, widget) in self.content_widgets.borrow().iter() {
-            if let Ok(w) = widget.lock() {
+            if let Ok(mut w) = widget.lock() {
+                if !shifted {
+                    w.render(render);
+                    continue;
+                }
+                let (ox, oy) = w.get_position();
+                w.set_position(ox + dx, oy + dy);
                 w.render(render);
+                w.set_position(ox, oy);
             }
         }
 
@@ -555,6 +581,115 @@ mod tests {
         assert_eq!(b.text_color, Some(Color::rgb(48, 49, 51)));
         assert_eq!(b.border_color, Some(Color::rgb(245, 108, 108)));
         assert_eq!(b.border_width, 2.0);
+    }
+
+    /// 空操作渲染器：本组测试只关心绘制时的坐标，不校验像素。
+    struct NoopRender;
+    impl Render for NoopRender {
+        fn draw_shape(&mut self, _shape: Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    /// 位置探针：渲染时把自身当前坐标写入共享日志，用于观察「子件画在哪儿」。
+    struct PosProbe {
+        x: f32,
+        y: f32,
+        log: std::sync::Arc<std::sync::Mutex<Vec<(f32, f32)>>>,
+    }
+
+    impl Widget for PosProbe {
+        fn render(&self, _render: &mut dyn Render) {
+            self.log.lock().unwrap().push((self.x, self.y));
+        }
+        fn set_position(&mut self, x: f32, y: f32) {
+            self.x = x;
+            self.y = y;
+        }
+        fn set_size(&mut self, _width: f32, _height: f32) {}
+        fn get_position(&self) -> (f32, f32) {
+            (self.x, self.y)
+        }
+        fn get_size(&self) -> (f32, f32) {
+            (10.0, 10.0)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// 根因回归：滚动容器只平移徽标本身（每帧 `set_position` → `render` → 复位），
+    /// 内部内容子件若不自带平移，滚动后包裹的文字/图片会钉在布局绝对位置，
+    /// 而标记（按实时 `self.x/self.y` 计算）却跟着走——即「徽标文字不随滚动条滚动」。
+    #[test]
+    fn content_follows_scrolled_badge_origin() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let probe: WidgetPtr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(PosProbe {
+            x: 10.0,
+            y: 20.0,
+            log: log.clone(),
+        }) as Box<dyn Widget>));
+        let mut b = Badge::new(10.0, 20.0, 80.0, 32.0);
+        b.set_children(vec![(1, probe.clone())]);
+        let mut render = NoopRender;
+
+        // 未滚动：子件就画在布局坐标
+        b.render(&mut render);
+        assert_eq!(*log.lock().unwrap(), vec![(10.0_f32, 20.0_f32)]);
+
+        // 滚动 48px：容器只把徽标本身移到 (10, -28)
+        b.set_position(10.0, -28.0);
+        b.render(&mut render);
+        assert_eq!(
+            log.lock().unwrap().last().copied(),
+            Some((10.0, -28.0)),
+            "子件必须随徽标原点一起平移，否则文字钉在布局绝对位置"
+        );
+        // 渲染后复位：容器的事件命中仍按内容坐标与子件布局坐标比对
+        assert_eq!(probe.lock().unwrap().get_position(), (10.0, 20.0), "渲染后必须复位布局坐标");
+
+        // 容器渲染结束会把徽标位置复位，再画（如脏子件重绘）应回到原处
+        b.set_position(10.0, 20.0);
+        b.render(&mut render);
+        assert_eq!(log.lock().unwrap().last().copied(), Some((10.0, 20.0)));
+    }
+
+    /// 子件自定义了相对位置（非填满整块）时同样按同一位移平移，不会被拉回徽标原点。
+    #[test]
+    fn content_keeps_relative_offset_while_scrolled() {
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let probe: WidgetPtr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(PosProbe {
+            x: 16.0,
+            y: 26.0,
+            log: log.clone(),
+        }) as Box<dyn Widget>));
+        let mut b = Badge::new(10.0, 20.0, 80.0, 32.0);
+        b.set_children(vec![(1, probe)]);
+        let mut render = NoopRender;
+
+        b.set_position(10.0, -4.0); // 上滚 24px
+        b.render(&mut render);
+        assert_eq!(log.lock().unwrap().last().copied(), Some((16.0, 2.0)));
     }
 }
 

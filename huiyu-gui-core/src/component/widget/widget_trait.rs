@@ -15890,6 +15890,9 @@ pub(crate) fn compute_inherited_bg_map(
 /// 供各构建路径在 `create_widget` 返回后统一调用，避免为 `create_widget` 增加父上下文参数
 /// 而波及全部 40+ 组件的调用点。
 ///
+/// 特例 `CheckBox`：它同样只画小方框与文字、不自铺整块背景，而增量重绘不替控件清底，
+/// 故需要同一份继承底色来"同色擦除"上一帧字形（否则勾选/取消勾选后文字逐帧叠印变粗）。
+///
 /// 特例 `Badge`：其内容子件（Label）由工厂内部创建、不进 registry，主树注入够不到，
 /// 故这里下转 Badge 并把 `bg_map` 转交 [`Badge::inject_inherited_bg`]，沿完整祖先链为其子 Label 播种继承色。
 pub(crate) fn apply_inherited_bg(
@@ -15901,6 +15904,16 @@ pub(crate) fn apply_inherited_bg(
         if let Ok(mut w) = widget.lock() {
             if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
                 badge.inject_inherited_bg(bg_map);
+            }
+        }
+        return;
+    }
+    if component.tag == "CheckBox" {
+        if let Some(&bgs) = bg_map.get(&component.id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
+                    checkbox.set_inherited_bg(Some(bgs));
+                }
             }
         }
         return;

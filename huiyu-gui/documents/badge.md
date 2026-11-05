@@ -229,6 +229,7 @@ Badge 本身不响应点击、不派发事件。交互事件由被包裹的子�
 - `corner` 默认 `top-right`（相对内容右上溢出），选择其它角时标记改锚定对应角；`offset-x`/`offset-y` 在锚点上叠加偏移。
 - 运行时可经 `{{}}` 绑定动态更新的属性为：`value`、`max`、`is-dot`、`hidden`、`show-zero`、`type`、`color`、`prefix`、`suffix`、`corner`、`offset-x`、`offset-y`、`text-color`、`border-color`、`border-width`、`font-size`。
 - 标记会溢出子组件自身矩形（默认向上、向右各约半个标记尺寸；选其它角则向对应方向溢出）；在 ScrollView 等容器内做局部重绘时，裁剪区已自动扩展至标记包围盒，避免标记被裁。
+- 放进 ScrollView 等滚动内容里时，包裹的内容与标记**一起**随内容滚动：容器每帧只平移 Badge 本身，内部内容子件由 Badge 在渲染时按同一位移跟随，滚动后文字不会钉在原位置。
 :::
 
 ## 相关组件
