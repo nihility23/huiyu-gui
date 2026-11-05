@@ -2738,44 +2738,12 @@ impl TabControl {
                 }
             }
         } else if template.tag == "VLayout" {
-            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
-            let mut total_weight = 0.0f32;
-            let mut fixed_height = 0.0f32;
-            for child in &template.children {
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                if self.is_match_parent(child, "height") {
-                    // match_parent 高度不参与权重/固定高度累加
-                } else if let Some(w) = self.get_attr_weight(child, "weight") {
-                    total_weight += w;
-                } else {
-                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
-                }
-            }
-            let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
-            let mut child_y = y;
-            for (i, child) in template.children.iter().enumerate() {
-                // hidden 子项：不创建、不推进 child_y（不占位）。
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                let child_h = if self.is_match_parent(child, "height") {
-                    height
-                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
-                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
-                } else {
-                    self.get_attr_px(child, "height").unwrap_or(height)
-                };
-                let child_w = if self.is_match_parent(child, "width") {
-                    width
-                } else {
-                    self.get_attr_px(child, "width").unwrap_or(width)
-                };
-                if let Some(w) = self.create_single_widget(child, x, child_y, child_w, child_h) {
+            for (child_x, child_y, child_w, child_h, child) in
+                self.calc_vlayout_child_positions(template, x, y, width, height)
+            {
+                if let Some(w) = self.create_single_widget(child, child_x, child_y, child_w, child_h) {
                     widgets.push((w, child.id, crate::component::widget::widget_trait::component_dsl_id(child).unwrap_or_default()));
                 }
-                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
             }
         } else {
             if let Some(w) = self.create_single_widget(template, x, y, width, height) {
@@ -2834,42 +2802,10 @@ impl TabControl {
                 widgets.extend(self.collect_all_widgets(child, child_x, y, child_w, child_h));
             }
         } else if template.tag == "VLayout" {
-            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
-            let mut total_weight = 0.0f32;
-            let mut fixed_height = 0.0f32;
-            for child in &template.children {
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                if self.is_match_parent(child, "height") {
-                    // match_parent 高度不参与权重/固定高度累加
-                } else if let Some(w) = self.get_attr_weight(child, "weight") {
-                    total_weight += w;
-                } else {
-                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
-                }
-            }
-            let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
-            let mut child_y = y;
-            for (i, child) in template.children.iter().enumerate() {
-                // hidden 子项：不创建、不推进 child_y（不占位）。
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                let child_h = if self.is_match_parent(child, "height") {
-                    height
-                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
-                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
-                } else {
-                    self.get_attr_px(child, "height").unwrap_or(height)
-                };
-                let child_w = if self.is_match_parent(child, "width") {
-                    width
-                } else {
-                    self.get_attr_px(child, "width").unwrap_or(width)
-                };
-                widgets.extend(self.collect_all_widgets(child, x, child_y, child_w, child_h));
-                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            for (child_x, child_y, child_w, child_h, child) in
+                self.calc_vlayout_child_positions(template, x, y, width, height)
+            {
+                widgets.extend(self.collect_all_widgets(child, child_x, child_y, child_w, child_h));
             }
         } else {
             // 叶子组件：创建并缓存
@@ -3757,33 +3693,47 @@ impl TabControl {
     ) -> Vec<(f32, f32, f32, &'a Component)> {
         // (x, width, height, component)
         let mut positions = Vec::new();
-        let mut x_offset = 0.0f32;
+        // 与 List/Tree 行模板同口径：`padding-left/right` 收缩可用宽，`space` 只插在子件之间。
+        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
+        let padding_left = self.get_attr_px(layout, "padding-left").unwrap_or(0.0);
+        let padding_right = self.get_attr_px(layout, "padding-right").unwrap_or(0.0);
+        let mut visible_count = 0usize;
         let mut match_parent_count = 0usize;
         let mut total_weight = 0.0f32;
+        let mut fixed_total = 0.0f32;
 
         for child in &layout.children {
             // hidden 子项不参与水平流（不占位）。
             if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
                 continue;
             }
+            visible_count += 1;
             if self.is_match_parent(child, "width") {
                 match_parent_count += 1;
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 total_weight += weight;
             } else {
-                let w = self.get_attr_px(child, "width").unwrap_or(80.0);
-                x_offset += w;
+                fixed_total += self.get_attr_px(child, "width").unwrap_or(80.0);
             }
         }
 
-        let remaining_width = (item_w - x_offset).max(0.0);
+        // 间距按「可见子件共 n-1 个 gap」一次预留：逐个子件累加会把弹性子件
+        // 两侧的 gap 也当成弹性空间分出去，行内容比容器宽出一截。
+        let gap_total = if visible_count > 1 {
+            space * (visible_count as f32 - 1.0)
+        } else {
+            0.0
+        };
+        let remaining_width =
+            (item_w - padding_left - padding_right - fixed_total - gap_total).max(0.0);
         let match_parent_width = if match_parent_count > 0 {
             remaining_width / match_parent_count as f32
         } else {
             0.0
         };
 
-        let mut x_offset = 0.0f32;
+        let mut x_offset = padding_left;
+        let mut placed = 0usize;
         for child in &layout.children {
             // hidden 子项：不列入、不推进 x_offset（不占位）。
             if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
@@ -3802,8 +3752,92 @@ impl TabControl {
                 self.get_attr_px(child, "height").unwrap_or(item_h)
             };
 
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                x_offset += space;
+            }
             positions.push((item_x + x_offset, w, h, child));
             x_offset += w;
+            placed += 1;
+        }
+        positions
+    }
+
+    /// 计算 VLayout 中每个子组件的纵向位置与尺寸，返回 `(x, y, width, height, component)`。
+    ///
+    /// 与 [`Self::calc_hlayout_child_positions`] 同口径：`padding-*` 收缩内容框（起点从
+    /// `padding-top` 起、宽高扣内边距），`space` 只在相邻可见子件之间插入（共 n-1 个 gap），
+    /// hidden 子件既不到位置也不占 gap。此前三处 VLayout 分支各自手写一份累加逻辑，
+    /// padding 全被忽略、gap 还按含 hidden 的子件数算，容易三处漂移，现统一收在这里。
+    fn calc_vlayout_child_positions<'a>(
+        &self,
+        layout: &'a Component,
+        item_x: f32,
+        item_y: f32,
+        item_w: f32,
+        item_h: f32,
+    ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
+        let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
+        let padding_left = self.get_attr_px(layout, "padding-left").unwrap_or(0.0);
+        let padding_right = self.get_attr_px(layout, "padding-right").unwrap_or(0.0);
+        let padding_top = self.get_attr_px(layout, "padding-top").unwrap_or(0.0);
+        let padding_bottom = self.get_attr_px(layout, "padding-bottom").unwrap_or(0.0);
+        let inner_w = (item_w - padding_left - padding_right).max(0.0);
+        let inner_h = (item_h - padding_top - padding_bottom).max(0.0);
+
+        let mut visible_count = 0usize;
+        let mut total_weight = 0.0f32;
+        let mut fixed_height = 0.0f32;
+        for child in &layout.children {
+            // hidden 子项不参与纵向流（不占位）。
+            if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                continue;
+            }
+            visible_count += 1;
+            if self.is_match_parent(child, "height") {
+                // match_parent 高度不参与权重/固定高度累加
+            } else if let Some(w) = self.get_attr_weight(child, "weight") {
+                total_weight += w;
+            } else {
+                fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
+            }
+        }
+
+        let gap_total = if visible_count > 1 {
+            space * (visible_count as f32 - 1.0)
+        } else {
+            0.0
+        };
+        let weight_available = (inner_h - fixed_height - gap_total).max(0.0);
+
+        let mut positions = Vec::new();
+        let mut y_offset = padding_top;
+        let mut placed = 0usize;
+        for child in &layout.children {
+            // hidden 子项：不列入、不推进 y_offset（不占位）。
+            if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
+                continue;
+            }
+            let h = if self.is_match_parent(child, "height") {
+                inner_h
+            } else if let Some(weight) = self.get_attr_weight(child, "weight") {
+                if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
+            } else {
+                self.get_attr_px(child, "height").unwrap_or(inner_h)
+            };
+            let w = if self.is_match_parent(child, "width") {
+                inner_w
+            } else {
+                self.get_attr_px(child, "width").unwrap_or(inner_w)
+            };
+
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            if placed > 0 {
+                y_offset += space;
+            }
+            positions.push((item_x + padding_left, item_y + y_offset, w, h, child));
+            y_offset += h;
+            placed += 1;
         }
         positions
     }
@@ -3960,42 +3994,10 @@ impl TabControl {
                 self.collect_layout_positions(child, child_x, y, child_w, child_h, positions);
             }
         } else if template.tag == "VLayout" {
-            let space = self.get_attr_px(template, "space").unwrap_or(0.0);
-            let mut total_weight = 0.0f32;
-            let mut fixed_height = 0.0f32;
-            for child in &template.children {
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                if self.is_match_parent(child, "height") {
-                    // match_parent 高度不参与权重/固定高度累加
-                } else if let Some(w) = self.get_attr_weight(child, "weight") {
-                    total_weight += w;
-                } else {
-                    fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
-                }
-            }
-            let weight_available = (height - fixed_height - space * (if template.children.len() > 0 { template.children.len() - 1 } else { 0 }) as f32).max(0.0);
-            let mut child_y = y;
-            for (i, child) in template.children.iter().enumerate() {
-                // hidden 子项：不创建、不推进 child_y（不占位）。
-                if huiyu_gui_ui::tree::locate::is_hidden_component(child) {
-                    continue;
-                }
-                let child_h = if self.is_match_parent(child, "height") {
-                    height
-                } else if let Some(weight) = self.get_attr_weight(child, "weight") {
-                    if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
-                } else {
-                    self.get_attr_px(child, "height").unwrap_or(height)
-                };
-                let child_w = if self.is_match_parent(child, "width") {
-                    width
-                } else {
-                    self.get_attr_px(child, "width").unwrap_or(width)
-                };
-                self.collect_layout_positions(child, x, child_y, child_w, child_h, positions);
-                child_y += child_h + if i < template.children.len() - 1 { space } else { 0.0 };
+            for (child_x, child_y, child_w, child_h, child) in
+                self.calc_vlayout_child_positions(template, x, y, width, height)
+            {
+                self.collect_layout_positions(child, child_x, child_y, child_w, child_h, positions);
             }
         } else {
             // 叶子组件
@@ -6030,5 +6032,116 @@ mod split_tests {
         assert!(tab.drag_detach_intent(90.0, 200.0), "左越界");
         assert!(tab.drag_detach_intent(510.0, 200.0), "右越界");
         assert!(tab.drag_detach_intent(300.0, 360.0), "下越界");
+    }
+}
+
+#[cfg(test)]
+mod template_layout_tests {
+    use super::{AttrValue, Component, TabControl};
+
+    /// 页面模板里的 HLayout 与 List/Tree 行模板同口径：`padding-left/right` 收缩可用宽、
+    /// `space` 只在相邻子件之间插入（共 n-1 个 gap），hidden 子件不占位。
+    /// `padding-left: 6` + `padding-right: 4` + `space: 8` 下
+    /// 「42 固定 / 权重 / 80 固定 / 60 固定」应铺满 400 宽，行末子件停在 padding 内侧（496）。
+    #[test]
+    fn hlayout_honors_space_and_padding() {
+        let tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+
+        let mut fixed = Component::new("Label".to_string());
+        fixed.attributes.insert("text".to_string(), AttrValue::String("序号".to_string()));
+        fixed.attributes.insert("width".to_string(), AttrValue::Number(42.0, Some("px".to_string())));
+
+        // hidden 子件：既不出现在结果里，也不占 gap
+        let mut hidden = Component::new("Label".to_string());
+        hidden.attributes.insert("text".to_string(), AttrValue::String("隐藏".to_string()));
+        hidden.attributes.insert("width".to_string(), AttrValue::Number(50.0, Some("px".to_string())));
+        hidden.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+
+        let mut stretch = Component::new("Label".to_string());
+        stretch.attributes.insert("text".to_string(), AttrValue::String("标题".to_string()));
+        stretch.attributes.insert("width".to_string(), AttrValue::Number(0.0, Some("px".to_string())));
+        stretch.attributes.insert("weight".to_string(), AttrValue::Weight(1));
+
+        let mut tail = Component::new("Label".to_string());
+        tail.attributes.insert("text".to_string(), AttrValue::String("说明".to_string()));
+        tail.attributes.insert("width".to_string(), AttrValue::Number(80.0, Some("px".to_string())));
+
+        let mut button = Component::new("Button".to_string());
+        button.attributes.insert("text".to_string(), AttrValue::String("查看".to_string()));
+        button.attributes.insert("width".to_string(), AttrValue::Number(60.0, Some("px".to_string())));
+        button.attributes.insert("height".to_string(), AttrValue::Number(28.0, Some("px".to_string())));
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("height".to_string(), AttrValue::Number(36.0, Some("px".to_string())));
+        row.attributes.insert("space".to_string(), AttrValue::Number(8.0, Some("px".to_string())));
+        row.attributes.insert("padding-left".to_string(), AttrValue::Number(6.0, Some("px".to_string())));
+        row.attributes.insert("padding-right".to_string(), AttrValue::Number(4.0, Some("px".to_string())));
+        row.children.push(fixed);
+        row.children.push(hidden);
+        row.children.push(stretch);
+        row.children.push(tail);
+        row.children.push(button);
+
+        let pos = tab.calc_hlayout_child_positions(&row, 100.0, 0.0, 400.0, 36.0);
+        assert_eq!(pos.len(), 4, "hidden 子件不应列入布局位置");
+        assert_eq!((pos[0].0, pos[0].1), (106.0, 42.0), "首个子件从 padding-left 起（100+6）");
+        assert_eq!((pos[1].0, pos[1].1), (156.0, 184.0), "权重子件宽 = 400-10(padding)-182(固定)-24(三个 gap)");
+        assert_eq!((pos[2].0, pos[2].1), (348.0, 80.0));
+        assert_eq!((pos[3].0, pos[3].1), (436.0, 60.0));
+        assert_eq!(pos[3].0 + pos[3].1, 496.0, "行末子件右端应停在 padding-right 内侧");
+    }
+
+    /// VLayout 同口径：`padding-*` 收缩内容框、`space` 只在可见子件之间插入，
+    /// hidden 子件不占位也不占 gap（旧实现 padding 全忽略、gap 还按含 hidden 的子件数算）。
+    /// 400×300 内容框、padding 上 4 / 下 6 / 左 5 / 右 5、space 10 下，
+    /// 「30 高 / hidden 100 / 权重 / 40 高」应纵向铺满，末子件下缘停在 padding-bottom 内侧（294）。
+    #[test]
+    fn vlayout_honors_space_and_padding() {
+        let tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+
+        let mut head = Component::new("Label".to_string());
+        head.attributes.insert("text".to_string(), AttrValue::String("标题".to_string()));
+        head.attributes.insert("height".to_string(), AttrValue::Number(30.0, Some("px".to_string())));
+
+        let mut hidden = Component::new("Label".to_string());
+        hidden.attributes.insert("text".to_string(), AttrValue::String("隐藏".to_string()));
+        hidden.attributes.insert("height".to_string(), AttrValue::Number(100.0, Some("px".to_string())));
+        hidden.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+
+        let mut stretch = Component::new("Label".to_string());
+        stretch.attributes.insert("text".to_string(), AttrValue::String("正文".to_string()));
+        stretch.attributes.insert("weight".to_string(), AttrValue::Weight(1));
+
+        let mut foot = Component::new("Input".to_string());
+        foot.attributes.insert("height".to_string(), AttrValue::Number(40.0, Some("px".to_string())));
+
+        let mut column = Component::new("VLayout".to_string());
+        column.attributes.insert("space".to_string(), AttrValue::Number(10.0, Some("px".to_string())));
+        column.attributes.insert("padding-top".to_string(), AttrValue::Number(4.0, Some("px".to_string())));
+        column.attributes.insert("padding-bottom".to_string(), AttrValue::Number(6.0, Some("px".to_string())));
+        column.attributes.insert("padding-left".to_string(), AttrValue::Number(5.0, Some("px".to_string())));
+        column.attributes.insert("padding-right".to_string(), AttrValue::Number(5.0, Some("px".to_string())));
+        column.children.push(head);
+        column.children.push(hidden);
+        column.children.push(stretch);
+        column.children.push(foot);
+
+        let pos = tab.calc_vlayout_child_positions(&column, 0.0, 0.0, 400.0, 300.0);
+        assert_eq!(pos.len(), 3, "hidden 子件不应列入布局位置");
+        // 内容框 = 400-10 宽 × 300-10 高；权重子件高 = 290-70(固定)-20(两个 gap)
+        assert_eq!((pos[0].0, pos[0].1, pos[0].2, pos[0].3), (5.0, 4.0, 390.0, 30.0), "首个子件从 padding-left/top 起");
+        assert_eq!((pos[1].1, pos[1].2, pos[1].3), (44.0, 390.0, 200.0), "权重子件吃满扣掉 padding 与 gap 后的余高");
+        assert_eq!((pos[2].1, pos[2].3), (254.0, 40.0));
+        assert_eq!(pos[2].1 + pos[2].3, 294.0, "末子件下缘应停在 padding-bottom 内侧");
+
+        // 未声明高度的子件填满内容框高度（旧实现填的是含 padding 的整框）
+        let mut solo = Component::new("VLayout".to_string());
+        solo.attributes.insert("padding-top".to_string(), AttrValue::Number(4.0, Some("px".to_string())));
+        solo.attributes.insert("padding-bottom".to_string(), AttrValue::Number(6.0, Some("px".to_string())));
+        let mut leaf = Component::new("Label".to_string());
+        leaf.attributes.insert("text".to_string(), AttrValue::String("铺满".to_string()));
+        solo.children.push(leaf);
+        let pos = tab.calc_vlayout_child_positions(&solo, 0.0, 0.0, 400.0, 300.0);
+        assert_eq!((pos[0].1, pos[0].3), (4.0, 290.0), "默认高度应扣掉上下 padding");
     }
 }
