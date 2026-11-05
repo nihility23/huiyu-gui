@@ -244,26 +244,45 @@ pub fn create_present_surface(window: WindowItem, width: u32, height: u32) -> Bo
 /// - **默认关** → [`TinySkiaRender`](huiyu_gui_render_tiny_skia)（CPU 软渲，行为不变）；
 /// - **开启** → GPU 光栅后端 [`WgpuRender`](huiyu_gui_render_wgpu::WgpuRender)。
 ///
+/// 另有 `render-vello-cpu`（用户侧经门面 feature `vello-cpu` 开启）：纯 CPU 的 vello 后端
+/// [`VelloCpuRender`](huiyu_gui_render_vello_cpu::VelloCpuRender)，与 tiny-skia 同为软渲、
+/// 复用同一份 softbuffer 呈现面，只替换光栅化实现。
+///
 /// 同 [`create_present_surface`]：单开 `render-wgpu` 时渲染器需与呈现面共享 `GpuContext`，
 /// 不在此单独构造（改由 [`create_window_parts`]），误调即 `panic` 提示。
 ///
-/// **`tiny-skia` 优先**：双开（Web 经门面 `web`+`tiny-skia` 组合，core 连带 render-wgpu+软渲
-/// 能力）时仍构 TinySkiaRender——Web 软渲回退分支（platform-web handler `soft` 路径）调本
-/// 函数取光栅器，GPU 呈现代码已在其 cfg 块外不参与。
+/// **装配优先级**：`render-vello-cpu` → `tiny-skia`。vello 排前是因为它**只能**靠用户显式开启
+/// （门面各平台 feature 必然连带 tiny-skia，若让 tiny-skia 抢先，`vello-cpu` 永远拿不到）；
+/// 它不改变任何既有构建——未开该 feature 时分支不参与编译，`tiny-skia` 仍是默认行为。
+/// 双开（Web 经门面 `web`+`tiny-skia` 组合，core 连带 render-wgpu+软渲能力）时仍构
+/// TinySkiaRender——Web 软渲回退分支（platform-web handler `soft` 路径）调本函数取光栅器，
+/// GPU 呈现代码已在其 cfg 块外不参与。
 pub fn create_render(width: u32, height: u32) -> Box<dyn Render> {
-    #[cfg(all(feature = "render-wgpu", not(feature = "tiny-skia")))]
+    #[cfg(feature = "render-vello-cpu")]
+    {
+        Box::new(huiyu_gui_render_vello_cpu::VelloCpuRender::new(width, height))
+    }
+    #[cfg(all(feature = "tiny-skia", not(feature = "render-vello-cpu")))]
+    {
+        Box::new(huiyu_gui_render_tiny_skia::TinySkiaRender::new(width, height))
+    }
+    #[cfg(all(
+        feature = "render-wgpu",
+        not(feature = "tiny-skia"),
+        not(feature = "render-vello-cpu")
+    ))]
     {
         let _ = (width, height);
         panic!("render-wgpu 的渲染器须与呈现面共享 GpuContext，请用 create_window_parts");
     }
-    #[cfg(feature = "tiny-skia")]
-    {
-        Box::new(huiyu_gui_render_tiny_skia::TinySkiaRender::new(width, height))
-    }
-    #[cfg(not(any(feature = "tiny-skia", feature = "render-wgpu")))]
+    #[cfg(not(any(
+        feature = "tiny-skia",
+        feature = "render-vello-cpu",
+        feature = "render-wgpu"
+    )))]
     {
         let _ = (width, height);
-        panic!("无渲染器可用：需开启 feature `tiny-skia` 或 `render-wgpu`（择一）");
+        panic!("无渲染器可用：需开启 feature `tiny-skia`、`render-vello-cpu` 或 `render-wgpu`（择一）");
     }
 }
 

@@ -2325,6 +2325,75 @@ mod tests {
         }
     }
 
+    /// 片段语法守护：`.ui` 在宏展开期只被内嵌为字符串，语法/属性写法错误要等运行期
+    /// `update_region_from_view` 才暴露，故把「片段能被 DSL 解析器接受」前移到测试。
+    /// 这里盯的是 choice 片段里新增的 Switch 颜色 / 尺寸写法。
+    #[test]
+    fn choice_snippet_parses() {
+        let view = global_api::create_view("ui/ac/choice").unwrap();
+        let ui = view.get_ui_content();
+        huiyu_gui::core::ui::builder::UiBuilder::parse(&ui)
+            .unwrap_or_else(|e| panic!("ui/ac/choice 片段解析失败：{e}"));
+    }
+
+    /// slider 片段的垂直示例守护：先确认整段仍可解析，再走「解析 → 布局 → 建控件」全链路，
+    /// 确认 `orientation: vertical` 真的落到控件上。`orientation` 是 `LayoutDirection`，
+    /// 不在派生宏支持的类型表里，运行期 `set_attr` 无效——只有 widget_factory 建控件时读取
+    /// 才生效，若不校验，示例写成「看着对但方向没变」也不会被发现。
+    #[test]
+    fn slider_snippet_applies_vertical_orientation() {
+        use huiyu_gui::huiyu_gui_ui::tree::tokenizer::{parse_layout, AttrValue, Component};
+
+        /// 递归统计真正带 `orientation: vertical` 的 Slider 节点
+        /// （不复用说明文案里的同名字样，只看解析结果）。
+        fn count_vertical_sliders(nodes: &[Component]) -> usize {
+            nodes
+                .iter()
+                .map(|n| {
+                    let here = usize::from(
+                        n.tag == "Slider"
+                            && matches!(
+                                n.attributes.get("orientation"),
+                                Some(AttrValue::String(s)) if s == "vertical"
+                            ),
+                    );
+                    here + count_vertical_sliders(&n.children)
+                })
+                .sum()
+        }
+
+        let view = global_api::create_view("ui/ac/slider").unwrap();
+        let ui = view.get_ui_content();
+        huiyu_gui::core::ui::builder::UiBuilder::parse(&ui)
+            .unwrap_or_else(|e| panic!("ui/ac/slider 片段解析失败：{e}"));
+        assert_eq!(
+            count_vertical_sliders(&parse_layout(&ui)),
+            4,
+            "片段应保留 4 个垂直方向示例"
+        );
+
+        let comps = parse_layout(
+            r#"Slider { width: 32px height: 140px orientation: vertical min: 0 max: 200
+                       value: 120 step: 10 track-thickness: 6px show-value: true }"#,
+        );
+        assert_eq!(comps.len(), 1, "DSL 应解析出单个 Slider");
+        let layouts = huiyu_gui::huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Slider 应被工厂创建");
+        let w = ptr.lock().unwrap();
+        let slider = w
+            .as_any()
+            .downcast_ref::<huiyu_gui::core::component::widget::slider::Slider>()
+            .expect("应可 downcast 回 Slider");
+        assert_eq!(
+            slider.orientation,
+            huiyu_gui::core::component::widget::common::LayoutDirection::Vertical,
+            "orientation: vertical 必须由工厂在创建期读入"
+        );
+        assert_eq!(slider.track_thickness, 6.0);
+        assert_eq!(slider.value, 120.0);
+    }
+
     /// shell 必须含 content_slot 插槽；每个片段必须有非空内容
     #[test]
     fn shell_has_slot_and_snippets_parse() {

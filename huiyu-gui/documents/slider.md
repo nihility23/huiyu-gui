@@ -31,6 +31,8 @@ async fn on_slider_change(&mut self, event: &Event) {
 
 ### 垂直方向
 
+设置 `orientation: vertical`（也接受简写 `v`）后，滑轨在控件内**水平居中**，已填充段从**底部**向上生长，数值越大手柄越高；`@input` / `@change` 与水平方向完全一致。
+
 ```qml
 Slider {
     width: 40px
@@ -41,6 +43,27 @@ Slider {
     value: 30
 }
 ```
+
+垂直滑块通常并排摆放成一组（音量 / 均衡器等），轨道厚度、手柄尺寸、配色均可逐个调整：
+
+```qml
+HLayout {
+    width: match_parent
+    height: 176px
+    space: 56px
+    v-align: center
+    Slider { width: 32px height: 140px orientation: vertical min: 0 max: 100 value: 30 step: 5 show-value: true @input: "on_slider_input" @change: "on_slider_change" }
+    Slider { width: 32px height: 140px orientation: vertical min: 0 max: 100 value: 60 fill-color: #67c23a handle-color: #ffffff @change: "on_slider_change" }
+    Slider { width: 32px height: 140px orientation: vertical min: 0 max: 200 value: 120 step: 10 track-thickness: 6px track-color: #3a3a40 fill-color: #e6a23c show-value: true @change: "on_slider_change" }
+    Slider { width: 36px height: 140px orientation: vertical min: 0 max: 100 value: 80 handle-width: 24px handle-height: 14px handle-color: #f56c6c show-value: true @change: "on_slider_change" }
+}
+```
+
+::: tip 垂直方向的尺寸约定
+- 手柄默认尺寸为 `handle-width = max(width × 0.5, 8px)`、`handle-height = 10px`；水平方向则相反（宽 10px、高取 `height × 0.5`，最小 8px）。
+- `width` 只决定手柄宽度与轨道居中位置；绘制时另有一个铺底清残影的色盒向左、右各溢出 `手柄宽/2 + 2px`，视觉宽度会略大于 `width`。
+- `show-value` 的数值文本画在控件**右侧**（`x + width + 6`，盒宽 30px），因此并排时相邻间距建议 ≥ `手柄宽/2 + 38px`，避免文本压到下一个滑块（上例手柄宽 16 / 24，间距 56px）。
+:::
 
 ### 自定义手柄图标与配色
 
