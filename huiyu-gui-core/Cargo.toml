@@ -41,9 +41,12 @@ image = { workspace = true }
 qrcode = { workspace = true }
 rodio = { workspace = true, optional = true }
 rusty_aac = { workspace = true, optional = true }
-rusty_h264 = { workspace = true }
-rusty_jpeg = { workspace = true }
-rusty_vp9 = { workspace = true }
+# 视频解码三件套（`video` 门控，默认关）：rusty_h264 解 MP4/裸 H.264、rusty_vp9 解
+# WebM/MKV 的 VP9、rusty_jpeg 解 MJPEG。关闭后 core 不拉入任何视频解码器，
+# `Video` 组件退化为占位（渲染错误文案），不编译解封装/解码线程。
+rusty_h264 = { workspace = true, optional = true }
+rusty_jpeg = { workspace = true, optional = true }
+rusty_vp9 = { workspace = true, optional = true }
 # 定时器组件（Timer）：`cron` 解析 crontab 表达式、`chrono` 做「给定时刻 → 时区偏移」的
 # 纯查表换算（不调系统时钟，时钟基准仍走 common::time_compat）。两者皆纯 Rust 跨平台，
 # chrono 默认 features 含 `wasmbind`，故 wasm32 下本地时区可经 JS 查得，四端一致。
@@ -61,7 +64,8 @@ chrono = { workspace = true }
 # 原生桌面（Windows/macOS/Linux）专属依赖：摄像头采集（Camera 组件后端）。
 # Web/Android/iOS 不引入该依赖，camera.rs 内以 cfg 门控走 stub（open 返回 false）。
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
-nokhwa = { workspace = true }
+# `camera` 门控（默认关）：关闭时不引入 nokhwa，`Camera` 只走平台能力槽（桌面未注入即不可用）。
+nokhwa = { workspace = true, optional = true }
 # 摄像头录像（H.264 编码 + MP4 封装，`sys-camera-record` 门控）：openh264 为 C 源码构建，
 # 仅桌面三端可用；Web/Android/iOS 不引入，record 系列 API 随之为不可用（返回 false）。
 openh264 = { workspace = true, optional = true }
@@ -111,16 +115,13 @@ objc2-metal = "0.3"
 objc2-quartz-core = "0.3"
 
 [features]
-# 默认全开：桌面构建行为与改造前完全一致；
-# sys-*/hot-reload 为平台强相关能力，Web/Android 构建时按需关闭。
-# 注：本阶段仅建立 feature 骨架，源码层 `#[cfg(feature)]` 门控随阶段 1 事件循环重构一并落地。
+# 默认只开「桌面平台底座 + 无重依赖的系统能力」；采集/播放类重能力（camera/audio/video）
+# 一律默认关，由使用方按需显式开启（示例/设计器已显式开启，行为与改造前一致）。
+# 注：帧率敏感或体积敏感的裁剪打包（如纯静态界面）可只留 tiny-skia。
 default = [
     "tiny-skia",
     "sys-filedialog",
     "sys-clipboard",
-    "sys-audio",
-    "sys-microphone",
-    "sys-camera-record",
     "sys-network",
     "sys-usb",
     "hot-reload",
@@ -142,6 +143,23 @@ render-vello-cpu = ["dep:huiyu-gui-render-vello-cpu"]
 sys-filedialog = ["dep:rfd"]
 # 系统剪贴板（arboard）
 sys-clipboard = ["dep:arboard"]
+# ---------------------------------------------------------------------------
+# 采集/播放类重能力（三项独立开关，均**默认关**，按需裁剪）
+#
+# 三者互相独立：只做音频播放的应用不必拉入 nokhwa 与视频解码器，反之亦然。
+# 关闭时对应组件仍存在（DSL 里照常解析、布局照常参与），只是退化为占位/不可用：
+# - `camera` 关 → 桌面不引入 nokhwa，`Camera::supported()` 仅取决于平台能力槽；
+# - `audio`  关 → 无 rodio/cpal，`Audio` 播放静音、`Microphone` 无内建采集后端；
+# - `video`  关 → 无 rusty_h264/vp9/jpeg，`Video` 只渲染「解码未启用」占位文案。
+# ---------------------------------------------------------------------------
+# 摄像头采集（桌面 nokhwa 采集线程 + 录像落盘）。录像（H.264 编码 + MP4 封装）随采集一并
+# 开启：只预览不录像也无需再开第二次；若确需区分，可直接只开 `sys-camera-record` 而关本项
+# （此时采集走平台能力槽，录像能力保留）。
+camera = ["dep:nokhwa", "sys-camera-record"]
+# 音频：播放（rodio 输出 + rusty_aac 解码）+ 采集（cpal 输入流、电平/PCM 读取、WAV 落盘）。
+audio = ["sys-audio", "sys-microphone"]
+# 视频引擎（MP4/H.264、裸流、MKV/WebM 的 VP9、MJPEG 解码 + 解封装 + 播放线程）。
+video = ["dep:rusty_h264", "dep:rusty_jpeg", "dep:rusty_vp9"]
 # 音频播放（rodio 输出 + rusty_aac 解码）
 sys-audio = ["dep:rodio", "dep:rusty_aac"]
 # 麦克风采集（cpal 输入流 + 电平/PCM 读取 + WAV 录音落盘）。关闭后 core 无内建采集后端，
@@ -165,8 +183,9 @@ sys-webview = []
 # HLS(M3U8) 远程点播：手写 HTTP/1.1(明文无 TLS, 仅 std::net) + m3u8 播放列表解析 +
 # MPEG-TS 解封装，复用既有 rusty_h264/rusty_aac 解码链。默认关（零回归）；
 # 依赖仅 std::net，wasm32 目标不可用（std::net 在 wasm32-unknown-unknown 调用即 panic），
-# 故仅桌面/Android 构建按需开启；视频解码仍需 sys-audio 才有声音（否则仅画面）。
-sys-hls = []
+# 故仅桌面/Android 构建按需开启；隐式开启 `video`（HLS 复用视频引擎的解码线程与 h264 解码器），
+# 声音仍需 `audio`（否则仅画面）。
+sys-hls = ["video"]
 # 3D 渲染能力（Scene3D 组件 + GpuPresent 3D 合成）：render3d PBR 子系统与视口收集器已
 # 外迁至 render-wgpu（本 feature 透传开启 `huiyu-gui-render-wgpu/3d` 并 re-export 为
 # `core::render3d`）；不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。

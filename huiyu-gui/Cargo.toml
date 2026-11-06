@@ -46,11 +46,12 @@ wasm-bindgen = { workspace = true, optional = true }
 android-activity = { workspace = true, optional = true }
 
 [features]
-# 对外仅暴露六个平台开关（不再透出 sys-* 细粒度能力 feature）。
-# 桌面三平台映射同一组系统能力（文件对话框/剪贴板/音频/麦克风/摄像头录像/热重载），在任一
+# 对外暴露平台开关 + 三项按需能力开关（camera/audio/video，均默认关）。
+# 桌面三平台映射同一组系统能力（文件对话框/剪贴板/网卡/USB/热重载），在任一
 # 桌面目标上同时开启无副作用：对应 crate 的后端按 target-cfg 只在当前平台编译。
-# 注：`sys-camera-record`（openh264 编码 + mp4 封装）仅桌面三端可用（需 C 工具链），
-# 故只在 windows/linux/mac 三个平台 feature 中透传；Android/iOS 不开启，录像 API 返回 false。
+# 采集/播放类重能力（摄像头采集、音频、视频解码）不随平台 feature 开启——它们的依赖重
+# （nokhwa / rodio+cpal / rusty_h264+vp9+jpeg），做纯界面应用的应用方一并拖进来不划算，
+# 故拆成独立开关由使用方显式开启（本仓 example / designer 已开启，行为与改造前一致）。
 # default 含全部桌面平台 = 改造前 core default 行为，桌面零回归；
 # Web/Android/iOS 用户用 default-features = false + 对应平台 feature（无 sys-*）。
 default = ["windows", "linux", "mac"]
@@ -58,9 +59,6 @@ windows = [
     "tiny-skia",
     "huiyu-gui-core/sys-filedialog",
     "huiyu-gui-core/sys-clipboard",
-    "huiyu-gui-core/sys-audio",
-    "huiyu-gui-core/sys-microphone",
-    "huiyu-gui-core/sys-camera-record",
     "huiyu-gui-core/sys-network",
     "huiyu-gui-core/sys-usb",
     "huiyu-gui-core/hot-reload",
@@ -70,9 +68,6 @@ linux = [
     "tiny-skia",
     "huiyu-gui-core/sys-filedialog",
     "huiyu-gui-core/sys-clipboard",
-    "huiyu-gui-core/sys-audio",
-    "huiyu-gui-core/sys-microphone",
-    "huiyu-gui-core/sys-camera-record",
     "huiyu-gui-core/sys-network",
     "huiyu-gui-core/sys-usb",
     "huiyu-gui-core/hot-reload",
@@ -82,15 +77,12 @@ mac = [
     "tiny-skia",
     "huiyu-gui-core/sys-filedialog",
     "huiyu-gui-core/sys-clipboard",
-    "huiyu-gui-core/sys-audio",
-    "huiyu-gui-core/sys-microphone",
-    "huiyu-gui-core/sys-camera-record",
     "huiyu-gui-core/sys-network",
     "huiyu-gui-core/sys-usb",
     "huiyu-gui-core/hot-reload",
     "dep:huiyu-gui-platform-desktop",
 ]
-# 受限平台：无系统对话框/剪贴板/音频后端与文件监听，仅保留软渲底座 + 对应 backend 成员。
+# 受限平台：无系统对话框/剪贴板/文件监听，仅保留软渲底座 + 对应 backend 成员。
 # web 默认走 wgpu GPU 直出（异步 device + WebGPU canvas）；显式转发 platform-web/wgpu
 #（依赖已关默认，不再经其 default 隐式开启）。
 # 软渲回退：叠加 `tiny-skia` 即可（其经 `?/soft` 转接 platform-web 的 soft 优先级路径，
@@ -99,7 +91,6 @@ mac = [
 web = ["dep:huiyu-gui-platform-web", "dep:wasm-bindgen", "huiyu-gui-core/render-wgpu", "huiyu-gui-platform-web/wgpu"]
 android = [
     "tiny-skia",
-    "huiyu-gui-core/sys-microphone",
     "huiyu-gui-core/sys-network",
     "dep:huiyu-gui-platform-android",
     "dep:android-activity",
@@ -107,11 +98,11 @@ android = [
 # Android NDK Camera2 采集后端（默认关）。开启后 huiyu-gui-platform-android 会编译
 # android_camera.rs，最终 .so 硬链接 libcamera2ndk.so / libmediandk.so；部分定制 ROM
 # 没有 libcamera2ndk.so，会让 System.loadLibrary 失败、应用启动即闪退。仅需要 Camera
-# 组件的 Android 应用再打开。
+# 组件的 Android 应用再打开（与核心 `camera` feature 配合）。
 android-camera = ["huiyu-gui-platform-android?/sys-camera"]
-# iOS 同 Android：设备采集/枚举走 core 内建后端（cpal / if-addrs 均支持该目标），
-# 只额外需要壳工程的权限声明（NSMicrophoneUsageDescription）。
-ios = ["tiny-skia", "huiyu-gui-core/sys-microphone", "huiyu-gui-core/sys-network", "dep:huiyu-gui-platform-ios"]
+# iOS 同 Android：设备采集/枚举经 platform-ios 注入的能力槽，只额外需要壳工程的权限声明
+# （NSMicrophoneUsageDescription / NSCameraUsageDescription）；音频后端需显式开 `audio`。
+ios = ["tiny-skia", "huiyu-gui-core/sys-network", "dep:huiyu-gui-platform-ios"]
 # 渲染器选择（桌面与 `wgpu` 互斥）：装配 CPU 软渲（core tiny-skia feature + 重导出的 render-tiny-skia crate）。
 # 由桌面/Android/iOS 平台 feature 默认引入；另经 `?/soft` 转发 platform-web（仅当其已被 `web` 启用）：
 # web+tiny-skia 双开即切 Web 软渲回退（platform-web 内 soft 优先于 wgpu，core create_render 同序 tiny-skia 优先）。
@@ -130,11 +121,18 @@ hy-par-raster = ["huiyu-gui-core/hy-par-raster"]
 # 呈现层外迁后 core 已不含 wgpu 依赖，仅留薄壳工厂转发）。桌面默认仍 tiny-skia（零回归）、
 # `wgpu` 仅显式 opt-in；Web 默认已切 `wgpu`（见上方 `web` feature）。
 wgpu = ["huiyu-gui-core/render-wgpu"]
-# 受限平台按需能力透传（应用侧无需直接依赖 core 声明细粒度 sys-* feature）：
-# audio：rodio/cpal 音频后端（Android 目标 M2 验证通路）。
-audio = ["huiyu-gui-core/sys-audio"]
+# 按需能力开关（应用侧无需直接依赖 core 声明细粒度 sys-* feature）：
+# audio：音频播放（rodio）+ 采集（cpal）后端；四端均可，Web 端仍由 platform-web 注入能力槽。
+audio = ["huiyu-gui-core/audio"]
+# camera：摄像头采集（桌面内建 nokhwa 采集线程 + 录像落盘）。关闭时 `Camera` 只走平台能力槽；
+# Android 另需叠加 `android-camera`（NDK Camera2 后端，默认关）。
+camera = ["huiyu-gui-core/camera"]
+# video：视频解码与播放引擎（MP4/H.264、裸流、MKV/WebM 的 VP9、MJPEG）。
+# 关闭时 `Video` 组件仍可解析布局，但不解码，渲染「未启用」占位文案。
+video = ["huiyu-gui-core/video"]
 # HLS(M3U8) 远程点播（默认关）：透传 core 的 `sys-hls`（手写 HTTP/1.1 明文 + m3u8 解析 +
-# MPEG-TS 解封装，仅 std::net）。仅桌面/Android 原生目标有意义（wasm32 无 std::net，且内建引擎不能 spawn）；
+# MPEG-TS 解封装，仅 std::net）；隐式开启 `video`。仅桌面/Android 原生目标有意义
+#（wasm32 无 std::net，且内建引擎不能 spawn）。
 # 验证用：`cargo run -p huiyu-gui-example --features hls`。
 hls = ["huiyu-gui-core/sys-hls"]
 # 3D 渲染能力（Scene3D 组件留 core + render3d PBR 子系统/视口收集器/3D 合成均属 render-wgpu crate）：

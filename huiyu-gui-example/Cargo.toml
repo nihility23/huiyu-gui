@@ -53,17 +53,20 @@ hy-par-raster = ["huiyu-gui/hy-par-raster"]
 tracing = { workspace = true }
 
 # core 相关能力均由门面按平台 feature 转接（tiny-skia 底座常开，不再直依）：
-# - 桌面/原生：门面默认 windows/linux/mac（sys-audio/剪贴板/文件对话框/热重载）；
+# - 桌面/原生：门面默认 windows/linux/mac（剪贴板/文件对话框/网卡/USB/热重载）+ 本表显式叠加的
+#   camera/audio/video；
 # - Web(wasm32)：门面 default-features=false + web；
-# - Android：门面 android + audio（验证 rodio/cpal（AAudio）在 android 目标的编译通路 M2；
+# - Android：门面 android + audio + video（验证 rodio/cpal（AAudio）在 android 目标的编译通路 M2；
 #   剪贴板/文件选择经 platform-android 能力槽注入，无需 sys-*）；
-# - iOS：门面 ios（剪贴板经 platform-ios 能力槽注入）。
+# - iOS：门面 ios + audio + video（剪贴板经 platform-ios 能力槽注入）。
 # 事件循环接缝已拆出：门面据平台 feature 择一启用对应 backend 成员。
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 # 桌面：走门面默认 windows/linux/mac feature，供 `app_main!` 经 `$crate::platform_desktop` 取入口。
 # 额外开 `webview`：使 ac/html 演示页在本地验证时真正叠加 wry webview（未开则 Html 仅占位色块）。
-huiyu-gui = { workspace = true, features = ["webview"] }
+# 额外开 `camera`/`audio`/`video`：门面这三项能力默认关闭（按需裁剪），本 example 的
+# ac/camera、ac/microphone、video/audio 演示页需要它们，故在此显式开启以保持零回归。
+huiyu-gui = { workspace = true, features = ["webview", "camera", "audio", "video"] }
 tracing-subscriber = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -74,17 +77,18 @@ wasm-bindgen = { workspace = true }
 # console_error_panic_hook 已随 panic 装配移入 platform-web 的 start()。
 
 [target.'cfg(target_os = "android")'.dependencies]
-# Android：门面关默认、开 android + audio（$crate::platform_android）；同 Web 走显式 path。
+# Android：门面关默认、开 android + audio + video（$crate::platform_android）；同 Web 走显式 path。
 # webview：Html 组件 JNI 真嵌 android.webkit.WebView（M6·Android 真嵌 WebView；需壳工程
 # 模板同步 HuiyuWebview.java 与 INTERNET 权限，本 example 的 android/ 已同步）。
-huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["android", "audio", "webview"] }
+huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["android", "audio", "video", "webview"] }
 # 与 winit 0.30.13 依赖的 android-activity 同主版本（0.6）：版本对齐后
 # AndroidApp 类型才能直接传入 platform-android::run，feature 也才会合并。
 android-activity = { version = "0.6", features = ["native-activity"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-# iOS：门面关默认、仅开 ios feature（$crate::platform_ios）。
-huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["ios"] }
+# iOS：门面关默认、开 ios + audio + video（$crate::platform_ios）。
+# audio/video 在门面属按需能力（默认关），本 example 的演示页需要，故显式开启。
+huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["ios", "audio", "video"] }
 
 # huiyu-gui-build 工具配置：`cargo hygui android` 用内嵌模板脚手架生成 android/ 壳工程时，
 # 以此作 namespace / applicationId（缺省 `com.huiyu.<crate 下划线名>`；此处显式固定以保持既有应用身份）。
