@@ -188,7 +188,26 @@ wgpu = ["huiyu-gui/wgpu"]
 3d = ["huiyu-gui/3d"]
 ```
 
-### 3.5 Example application
+### 3.5 Media capabilities (opt-in, off by default)
+
+Webcam, audio and video decoding are **separate opt-in features** — they pull heavy dependencies
+(`nokhwa`, `rodio` + `cpal`, `rusty_h264` / `rusty_vp9` / `rusty_jpeg`), so a pure-UI app need not
+carry them:
+
+```toml
+[features]
+camera = ["huiyu-gui/camera"]   # desktop webcam capture + H.264/MP4 recording
+audio  = ["huiyu-gui/audio"]    # playback (rodio) + microphone capture (cpal)
+video  = ["huiyu-gui/video"]    # H.264 / VP9 / MJPEG decode + playback engine
+```
+
+With a feature off the component still parses and participates in layout, it just degrades:
+`Camera::supported()` reflects only an injected platform backend, `Audio` plays nothing, and `Video`
+renders a “decoding not enabled” placeholder. `hls` implies `video`; `android-camera` adds the NDK
+Camera2 backend on top of `camera`. The in-repo `huiyu-gui-example` and `huiyu-gui-designer` enable
+all three, so the demo pages behave as before.
+
+### 3.6 Example application
 
 `huiyu-gui-example/` is a live reference: `assets/ui/ac/*.ui` plus `src/view/*.rs` cover every
 component, including the custom-component page (A/B channels side by side, [§8](#8-custom-components)).

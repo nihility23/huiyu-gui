@@ -1,7 +1,8 @@
 //! 摄像头采集门面（非 DSL 组件，纯静态 API）
 //!
 //! 采集后端按平台分叉，但**帧的消费侧完全平台无关**：
-//! - **桌面**（Windows=MSMF / macOS=AVFoundation / Linux=V4L2）：core 内建 `nokhwa` 采集线程；
+//! - **桌面**（Windows=MSMF / macOS=AVFoundation / Linux=V4L2）：core 内建 `nokhwa` 采集线程，
+//!   需开着 `camera` feature（默认关；关闭时与其余平台一致，只走能力槽）；
 //! - **Web**：`huiyu-gui-platform-web` 注入 [`CameraOps`](crate::platform::CameraOps)，`getUserMedia`
 //!   拿流后由离屏 `<canvas>` 逐帧取 RGBA；
 //! - **Android**：`huiyu-gui-platform-android` 注入实现，NDK `ACameraManager` + `AImageReader` 采集；
@@ -132,10 +133,13 @@ static CAMERAS: Lazy<Mutex<HashMap<String, CameraInstance>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 
 /// 是否具备 core 内建的桌面摄像头采集后端（nokhwa）。
-/// 其余平台不编译 nokhwa，改由 [`CameraOps`](crate::platform::CameraOps) 能力槽注入。
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+///
+/// 需**同时**满足两个条件：桌面三端目标（其余目标不编译 nokhwa，改由
+/// [`CameraOps`](crate::platform::CameraOps) 能力槽注入）**且**开着 `camera` feature
+/// （默认关——未开时不引入 nokhwa，桌面同样退化为能力槽，未注入即 `supported()` 为 false）。
+#[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
 const BUILTIN_CAMERA: bool = true;
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+#[cfg(not(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux"))))]
 const BUILTIN_CAMERA: bool = false;
 
 /// 摄像头门面（非 DSL 组件）：全部静态方法，按逻辑 id 操作全局注册表。
@@ -200,8 +204,9 @@ impl Camera {
         }
 
         // 桌面走内建 nokhwa 采集线程（句柄回填到实例上，close 时交后台回收）；
-        // 其余平台转交注入的 CameraOps 后端，未注入则确实不支持。
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        // 其余平台（以及未开 `camera` feature 的桌面构建）转交注入的 CameraOps 后端，
+        // 未注入则确实不支持。
+        #[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
         let started = {
             let handle = Self::spawn_worker(
                 id.to_string(),
@@ -219,7 +224,7 @@ impl Camera {
             }
             true
         };
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        #[cfg(not(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux"))))]
         let started = crate::platform::open_camera_view(id, index, width, height, fps);
 
         if started {
@@ -441,10 +446,10 @@ impl Camera {
     ///
     /// 无摄像头后端（或枚举失败）时返回空表，不报错。
     pub fn list_devices() -> Vec<CameraDevice> {
-        // 与 open 同款分叉：桌面用内建后端，其余平台转交注入的 CameraOps。
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        // 与 open 同款分叉：桌面（且开了 `camera`）用内建后端，其余转交注入的 CameraOps。
+        #[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
         let list = Self::query_builtin_devices();
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        #[cfg(not(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux"))))]
         let list = crate::platform::list_camera_devices();
         list
     }
@@ -640,7 +645,7 @@ impl Camera {
     }
 
     /// 桌面内建枚举（nokhwa）：一次系统级设备查询，不打开任何设备。
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
     fn query_builtin_devices() -> Vec<CameraDevice> {
         use nokhwa::utils::ApiBackend;
 
@@ -684,7 +689,7 @@ impl Camera {
     }
 
     /// 原生桌面采集线程：打开流 -> 循环取帧 -> 按源像素格式转 RGBA -> 预降采样 -> 写共享状态。
-    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
     fn spawn_worker(
         id: String,
         shared: Arc<Mutex<CameraShared>>,
@@ -734,7 +739,7 @@ fn paint_frame_to_surface(surface: &mut Surface, rgba: &Arc<Vec<u8>>, fw: u32, f
 }
 
 /// 原生摄像头采集主循环（nokhwa）。线程私有，不跨线程持有 Camera 对象。
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
 fn camera_worker(
     id: String,
     shared: Arc<Mutex<CameraShared>>,
@@ -867,7 +872,7 @@ fn camera_worker(
 
 /// 把整幅 RGBA 预降采样到预览目标尺寸（image crate 双线性 Triangle，采集线程执行）。
 /// 数据/尺寸不符时原样返回（保留整幅帧），成功时返回缩放后数据与尺寸。
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
 fn downsample_rgba(
     rgba: Vec<u8>,
     fw: u32,
@@ -884,7 +889,7 @@ fn downsample_rgba(
 }
 
 /// 源帧格式 -> RGBA8888（非预乘，alpha=255）。
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[cfg(all(feature = "camera", any(windows, target_os = "macos", target_os = "linux")))]
 fn buffer_to_rgba(
     format: nokhwa::utils::FrameFormat,
     res: nokhwa::utils::Resolution,

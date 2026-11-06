@@ -15,7 +15,17 @@
 `Microphone` 标签不会被 `create_widget` 解析——它是**纯静态 API 门面**（按 `id` 管理多路采集），在 Rust 回调中命令式调用；DSL 侧只需要普通 `Label` / `Progress` 承接数值，用 `{{字段}}` 绑定。
 :::
 
-非桌面端（含 Android/iOS 的 Web 形态自建宿主）的能力由平台 crate 在启动时经 `platform::set_microphone_ops` 注入；原生内建后端由 core 的 `sys-microphone` feature 门控（默认开启）。两端都没有时 `open` 返回 `false`，`error` 给出原因。
+非桌面端（含 Android/iOS 的 Web 形态自建宿主）的能力由平台 crate 在启动时经 `platform::set_microphone_ops` 注入；原生内建后端由 core 的 `sys-microphone` feature 门控（**默认关闭**，由门面 `audio` 一并开启——见下方「能力开关」）。两端都没有时 `open` 返回 `false`，`error` 给出原因。
+
+::: warning 能力开关（默认关）
+`cpal` 采集后端由 core 的 `sys-microphone` feature 门控，门面侧统一经 `audio` 开启（它同时打开
+播放后端 `sys-audio`）。未开启时 `cpal` 不进依赖图，`Microphone::supported()` 只取决于平台能力槽
+（Web 恒可，其余未注入即 `false`），`list_devices()` 返回空表。
+
+```toml
+huiyu-gui = { version = "0.1", features = ["audio"] }
+```
+:::
 
 ## 代码演示
 

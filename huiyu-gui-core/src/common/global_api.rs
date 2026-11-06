@@ -675,7 +675,8 @@ pub fn camera_open(id: &str, index: usize, width: u32, height: u32, fps: u32) ->
 }
 
 /// 当前平台是否具备可用的摄像头采集后端（转发 [`Camera::supported`]）。
-/// 桌面内建 nokhwa 恒为真；Web/Android/iOS 取决于对应 backend 是否已注入能力槽。
+/// 桌面在开启 `camera` feature（默认关）时内建 nokhwa、恒为真；未开该 feature 或 Web/Android/iOS
+/// 时取决于对应 backend 是否已注入能力槽。
 pub fn camera_supported() -> bool {
     Camera::supported()
 }

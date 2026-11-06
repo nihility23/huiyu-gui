@@ -17,6 +17,20 @@
 
 非桌面端的能力由平台 crate 在启动时经 `platform::set_camera_ops` 注入；未注入（如自建宿主）时 `open` 返回 `false` 且 `error` 给出「当前平台不支持摄像头采集」。
 
+::: warning 能力开关（默认关）
+桌面内建采集后端（`nokhwa`）由 core 的 `camera` feature 门控，**默认关闭**（门面 `huiyu-gui` 同样默认关）。
+未开启时 `nokhwa` 不进依赖图，`Camera::supported()` 只取决于平台能力槽是否注入（桌面未注入即 `false`），
+`open` 返回 `false` 并在 `error` 给出原因。需要摄像头预览/录像时显式开启：
+
+```toml
+huiyu-gui = { version = "0.1", features = ["camera"] }
+# Android 还需叠加 NDK Camera2 后端（默认关，部分 ROM 缺 libcamera2ndk.so 会闪退）：
+huiyu-gui = { version = "0.1", features = ["android", "camera", "android-camera"] }
+```
+
+录像（H.264 编码 + MP4 落盘）随 `camera` 一并开启（底层是 `sys-camera-record`）；只预览不录像无需额外开关。
+:::
+
 ## 代码演示
 
 DSL 侧声明承接画面的曲面：

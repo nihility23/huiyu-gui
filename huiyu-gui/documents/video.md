@@ -11,6 +11,20 @@ H.264 解码用 [`rust_h264`](https://crates.io/crates/rust_h264)，MP4 解封�
 组件**不含任何控制条**（无播放/暂停/进度条 UI），仅渲染画面区域。播放控制全部通过
 `set_attr`（或 DSL 属性）触发，进度与结束通过 `@time`/`@ended` 回调暴露给上层编排。
 
+::: warning 能力开关（默认关）
+解码与解封装（`rusty_h264` / `rusty_vp9` / `rusty_jpeg` + 三个解封装器）由 core 的 `video` feature
+门控，**默认关闭**——纯界面应用不必为它拖入解码器。未开启时组件与布局照常工作，但不下码：
+`src` 加载后画面区域显示「视频解码未启用（构建未开 feature `video`）」，进度/结束回调静默不发。
+
+```toml
+huiyu-gui = { version = "0.1", features = ["video"] }
+# 要声音再叠 "audio"；HLS(M3U8) 远程点播开 "hls"（它隐式开启 video）
+huiyu-gui = { version = "0.1", features = ["video", "audio", "hls"] }
+```
+
+Web(wasm32) 端播放的是浏览器原生 `<video>`，**不受该开关影响**（那里本就没有 Rust 解码线程）。
+:::
+
 支持两种输入：
 
 - **MP4（H.264/AVC，含 AAC 音轨）**：读取真实 PTS 与关键帧表，音视频同步播放，支持 seek；
