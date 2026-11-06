@@ -2,7 +2,7 @@
 
 ## 概述
 
-文字提示（Tooltip）在目标区域旁弹出简短说明文本，带指向箭头，通过 **Overlay 层**渲染并可覆盖兄弟组件。支持 12 个方向定位、显示延迟、淡入动画和窗口边界自动修正。可在 `.ui` 文件中通过 `Tooltip` 标签声明。
+文字提示（Tooltip）在目标区域旁弹出简短说明文本，带指向箭头，通过 **Overlay 层**渲染并可覆盖兄弟组件。支持 12 个方向定位、显示延迟、淡入动画和窗口边界自动修正。气泡的**底色 / 边框 / 文字 / 箭头颜色、圆角、线宽、内边距、字体族与字重**均可由 DSL 配置，超出 `max-width` 的文本自动折行。可在 `.ui` 文件中通过 `Tooltip` 标签声明。
 
 ## 代码演示
 
@@ -28,19 +28,87 @@ Tooltip {
 }
 ```
 
+### 自定义气泡样式
+
+气泡的底色/边框/文字/箭头颜色、圆角、字重均可配置；`arrow-color` 不写则跟随 `bg-color`。
+
+```qml
+Tooltip {
+    text: "白底灰边、箭头与边框同色"
+    direction: left
+    bg-color: #ffffff
+    border-color: #909399
+    text-color: #303133
+    arrow-color: #909399
+    arrow-size: 10px
+    border-radius: 10px
+    font-weight: bold
+}
+```
+
+```qml
+# 方角粗边框，或直接关掉指向箭头（关闭后气泡会自动贴回 gap 处）
+Tooltip { text: "方角粗边" direction: bottom bg-color: #1f2329 border-color: #409eff border-radius: 0 border-width: 2px }
+Tooltip { text: "无箭头" direction: right show-arrow: false }
+```
+
+### 长文本自动折行
+
+超出 `max-width` 的文本会逐字折行并逐行绘制；行高为 `font-size + 2`。
+
+> 硬换行看的是**真实换行符**：`.ui` 词法不对字符串做转义解析，写 `\n` 会原样显示两个字符；
+> 需要换行请由 Rust 侧 `text` 赋值、`{{}}` 绑定值携带 `\n`，或直接依赖 `max-width` 自动折行。
+
+```qml
+Tooltip {
+    text: "这是一段很长的提示文本，超过 max-width 后会自动折行显示，不再被截断为首行。"
+    max-width: 160px
+    padding-h: 14px
+    padding-v: 8px
+}
+```
+
 ## Tooltip Attributes
+
+### 行为与定位
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | text | 提示文本 | string | — | `""` |
 | direction | 相对目标的弹出方向 | string | top / top-left(tl) / top-right(tr) / bottom(b) / bottom-left(bl) / bottom-right(br) / left(l) / left-top(lt) / left-bottom(lb) / right(r) / right-top(rt) / right-bottom(rb) | top |
 | delay | 显示延迟（毫秒） | number | — | 500 |
-| gap | 提示框与目标的间距（px） | number | — | 8 |
-| max-width | 文本最大宽度（超出换行） | number (px) | — | 300 |
+| gap | 提示框与目标的间距（px）；箭头顶端停在距目标 `gap` 处 | number | — | 8 |
+
+### 气泡样式
+
+| 参数 | 说明 | 类型 | 可选值 | 默认值 |
+|------|------|------|--------|--------|
+| bg-color | 气泡背景色 | string | 颜色值 | rgb 55,55,65 |
+| border-color | 气泡边框色 | string | 颜色值 | rgb 90,90,105 |
+| border-width | 边框线宽（0 = 不描边） | number (px) | — | 1 |
+| border-radius | 气泡圆角半径 | number (px) | — | 6 |
+| text-color | 提示文字颜色 | string | 颜色值 | rgb 230,230,240 |
+| arrow-color | 箭头填充色，**不写则跟随 `bg-color`** | string | 颜色值 | 跟随底色 |
+| arrow-size | 箭头顶点伸出气泡边缘的长度（同时是底边的一半） | number (px) | — | 6 |
+| show-arrow | 是否绘制指向箭头；`false` 时定位也不再为箭头预留空间 | bool | true / false | true |
+| padding-h / padding-v | 气泡内边距（水平 / 垂直） | number (px) | — | 10 / 6 |
+
+### 文本样式
+
+| 参数 | 说明 | 类型 | 可选值 | 默认值 |
+|------|------|------|--------|--------|
 | font-size | 文字字号 | number (px) | — | 12 |
-| background-color | 可见目标框背景色（设置后把悬停锚点区域画出来，否则不可见） | string | 颜色值 | — |
-| target-text | 目标框内显示文本（提示用户在哪里悬停） | string | — | — |
-| target-text-color | 目标框文字颜色 | string | 颜色值 | — |
+| font-family | 文字字体族 | string | — | `"Microsoft YaHei"` |
+| font-weight | 文字字重 | string | normal / bold / medium / light / thin（数字写法 `600`~`900` 等同 bold，其余回落 normal） | normal |
+| max-width | 文本最大宽度（超出自动逐字折行） | number (px) | — | 300 |
+
+### 目标锚点框（可选可见）
+
+| 参数 | 说明 | 类型 | 可选值 | 默认值 |
+|------|------|------|------|--------|
+| background-color | **悬停锚点框**背景色（非气泡底色）；设置后把自身 x/y/width/height 画出来，否则锚点不可见 | string | 颜色值 | — |
+| target-text | 锚点框内显示文本（提示用户在哪里悬停） | string | — | — |
+| target-text-color | 锚点框文字颜色 | string | 颜色值 | rgb 255,255,255 |
 
 ## Tooltip API
 
@@ -50,18 +118,40 @@ Tooltip {
 | `hide()` | 隐藏并重置淡入状态 | — |
 | `update()` | 推进淡入动画（每帧调用） | — |
 | `get_opacity()` | 当前淡入透明度（0~1） | `f32` |
-| `create_overlay_entry(source_id)` | 生成 Overlay 渲染条目 | `OverlayEntry` |
+| `plan()` | 产出本次弹出的「几何 + 样式 + 已折好的文本行」快照，`Widget::render` 与 Overlay 共用同一份 | `BubblePlan` |
+| `create_overlay_entry(source_id)` | 生成 Overlay 渲染条目（刷新区域取 `plan.overlay_bounds()` = 气泡 ∪ 箭头） | `OverlayEntry` |
 | `registry.show_tooltip(widget_id)` | 由回调按 ID 触发显示 | — |
+
+`BubblePlan` 的公开字段（`x/y/w/h`、`lines`、`arrow`、`radius`、`font_weight` …）可用于自定义绘制或测试断言；
+`parse_font_weight(s)`（模块级公开函数）对 `bold` / `thin` / `light` / `medium` 的取值与 CheckBox 的 `resolved_weight` 一致，
+并额外接受数字写法 `600`~`900`（归为 Bold）；其余无法识别的写法回落 Normal。
 
 ::: warning 注意
 - Tooltip 的 `x/y/width/height` 表示**目标区域**（锚点），提示框实际位置依 `direction` 环绕该区域计算。
 - 淡入按帧递增 `0.1`，约 10 帧到全不透明；隐藏后立即复位。
 - 超出窗口边界时会自动向内修正位置。
-- 文本宽度按字符数估算并受 `max-width` 限制，超出换行；背景/边框/文字/箭头颜色取自内置深色配色，当前 DSL 不解析颜色属性。
+- **箭头**：底边贴在气泡填充区边界（内缩一个 `border-width` 以盖住该段边框），顶点朝目标伸出 `arrow-size`，
+  两条斜边按 `border-color` 描出，与气泡边框连成一体。正方向（top/bottom/left/right）箭头对准目标中心，
+  角落变体对准目标边缘内侧 16px，并会被夹到圆角之外（不会咬掉圆角）。
+- 文本宽度按字符估算（CJK≈1em、ASCII≈0.58em），超出 `max-width` 时**逐字折行并逐行绘制**；
+  含**真实换行符**的文本先按换行分段（`.ui` 字面量不解析 `\n` 转义）。行高为 `font-size + 2`，整块文本在气泡内水平/垂直居中。
+- 气泡边框采用「外层铺边框色 + 内层铺底色」而非 stroke，避免整数截断产生的毛边；`border-width: 0` 时只铺底色。
 - Tooltip 的 Overlay `click_fn` 恒返回 `false`，即不拦截鼠标点击；Overlay 层对悬停与点击均穿透，不影响下方组件交互。
 - 在 ScrollView 内声明时，悬停目标区即注册气泡 Overlay（**不受视口裁剪**，可浮出容器边缘）；离开目标区/移出容器时自动注销，内容滚动时也会强制注销。
+:::
+
+::: tip 数据绑定
+静态属性由 `create_widget` 工厂臂读取，而 `{{}}` 绑定与设计器的实时改属性走 `Widget::set_attr`；
+上表全部属性名（含 `bg-color` / `font-weight` / `show-arrow`）在两条路径上的语义一致。
+绑定路径下 `arrow-color` 传空串表示**恢复跟随气泡底色**。
+
+> Tooltip 早期未覆写 `set_attr`，而 trait 默认实现只识别 `width` / `height`，
+> 所以设计器里 `Tooltip { text: {{undo_text}} }` 这类绑定会被**静默丢弃**；现在已补全 override
+> 并以 `widget_common_attr` 兜底其余通用属性。
 :::
 
 ## 相关组件
 
 - [Popup 弹出面板](popup.md)
+- [ContextMenu 右键菜单](context_menu.md)
+- [Label 文本标签](label.md)

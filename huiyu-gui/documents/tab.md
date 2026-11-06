@@ -215,6 +215,13 @@ Tab 通过标签条交互派发以下 DSL 事件（`@change` / `@close` / `@add`
 - 内容页组件被缓存复用，切换页不会重建，避免输入焦点/状态丢失。
 :::
 
+::: tip 页内 Calendar 的 `@change`
+TabPage 内容里的 `Calendar` 与顶层同语义：点单元格选中以 `年-月-日` 派发，开启 `clearable` 后点头部 `×`
+清除则以**空串**派发，两者均以**该日历自身的组件 id** 为事件源进 `Tab.pending_events` 并上冒。
+此前该分支只吞下点击不派发任何事件，页内日历的 `@change` 一直是断的。
+详见 [Calendar 日历](calendar.md)。
+:::
+
 ## 锁定切换（switchable / disabled）
 
 两种粒度控制「用户能不能切页」，均**不影响程序化切换**（`select_page` / `select_split_page`）——受控切换语义：

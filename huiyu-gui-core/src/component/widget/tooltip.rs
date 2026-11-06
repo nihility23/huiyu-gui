@@ -1,14 +1,19 @@
 //! 工具提示控件模块
 //! 提供悬浮提示组件，支持12个方向定位和 Overlay 层渲染
 
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_graphics::basic_shape::line::Line;
+use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
+use huiyu_gui_graphics::basic_shape::triangle::Triangle;
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use huiyu_gui_ui::style::font::Font;
+use huiyu_gui_ui::style::font::{Font, FontWeight};
+use huiyu_gui_ui::style::radius::Radius;
+use huiyu_gui_ui::style::unit::Unit;
 use crate::component::widget::widget_trait::{Widget, OverlayEntry};
 
 /// 提示框方向枚举
@@ -62,6 +67,22 @@ impl TooltipDirection {
     }
 }
 
+/// 角落变体（top-left / right-bottom 等）箭头沿气泡边线的落点偏移
+const ARROW_CORNER: f32 = 16.0;
+
+/// 字重字符串解析（DSL `font-weight`：normal / bold / medium / light / thin）。
+/// 与 CheckBox 的口径一致：无法识别的取值回落 Normal，数字写法只认 `>=600` 为粗体。
+pub fn parse_font_weight(s: &str) -> FontWeight {
+    match s.trim().to_lowercase().as_str() {
+        "bold" => FontWeight::Bold,
+        "thin" => FontWeight::Thin,
+        "light" => FontWeight::Light,
+        "medium" => FontWeight::Medium,
+        "600" | "700" | "800" | "900" => FontWeight::Bold,
+        _ => FontWeight::Normal,
+    }
+}
+
 /// 工具提示控件结构体
 /// 悬浮提示框，在 Overlay 层渲染，支持12个方向和箭头指示
 pub struct Tooltip {
@@ -89,7 +110,7 @@ pub struct Tooltip {
     pub is_fading: bool,
     /// 提示框与目标的间距
     pub gap: f32,
-    /// 箭头大小（高度）
+    /// 箭头大小（顶点伸出气泡边缘的长度，同时是底边的一半）
     pub arrow_size: f32,
     /// 内边距（水平）
     pub padding_h: f32,
@@ -101,10 +122,20 @@ pub struct Tooltip {
     pub border_color: Color,
     /// 文字颜色
     pub text_color: Color,
-    /// 箭头颜色
-    pub arrow_color: Color,
+    /// 箭头颜色：`None` 表示跟随 `bg_color`（只写 `bg-color` 时箭头与气泡同色，不必再配一遍）
+    pub arrow_color: Option<Color>,
+    /// 边框线宽（DSL `border-width`，0 = 不描边）
+    pub border_width: f32,
+    /// 气泡圆角半径（DSL `border-radius`）
+    pub border_radius: f32,
+    /// 是否绘制指向箭头（DSL `show-arrow: false` 关闭，关闭后位置也不再为箭头预留空间）
+    pub show_arrow: bool,
     /// 字体大小
     pub font_size: f32,
+    /// 文字字体族（DSL `font-family`）
+    pub font_family: String,
+    /// 文字字重（DSL `font-weight`）
+    pub font_weight: FontWeight,
     /// 最大宽度
     pub max_width: f32,
     /// 窗口宽度（用于边界检测）
@@ -141,8 +172,13 @@ impl Tooltip {
             bg_color: Color::rgb(55, 55, 65),
             border_color: Color::rgb(90, 90, 105),
             text_color: Color::rgb(230, 230, 240),
-            arrow_color: Color::rgb(55, 55, 65),
+            arrow_color: None,
+            border_width: 1.0,
+            border_radius: 6.0,
+            show_arrow: true,
             font_size: 12.0,
+            font_family: "Microsoft YaHei".to_string(),
+            font_weight: FontWeight::Normal,
             max_width: 300.0,
             window_width: 800.0,
             window_height: 600.0,
@@ -189,28 +225,76 @@ impl Tooltip {
         self.fade_in_progress.min(1.0)
     }
 
-    /// 按字符估算文本像素宽度（CJK 全角字符≈fs，ASCII≈0.55fs）。
-    /// 旧实现用 `str::len()`（字节数）估算，UTF-8 下一个中文占 3 字节，
-    /// 会把宽度放大到实际 2~3 倍，导致气泡尺寸虚高、居中的文本反而偏到左上角。
-    fn measure_text(text: &str, fs: f32) -> f32 {
-        text.chars()
-            .map(|c| if (c as u32) > 0x2E7F { fs } else { fs * 0.55 })
-            .sum()
+    /// 单字符估算宽度：CJK 全角≈1em，ASCII≈0.58em。
+    /// 旧实现用 `str::len()`（字节数）估算，UTF-8 下一个中文占 3 字节，会把宽度放大到
+    /// 实际 2~3 倍；而 0.55 的 ASCII 系数又低估英文宽度，长英文文本会探出气泡右缘。
+    fn char_width(c: char, fs: f32) -> f32 {
+        if (c as u32) > 0x2E7F { fs } else { fs * 0.58 }
     }
 
-    /// 估算提示框尺寸
+    /// 按字符估算文本像素宽度（CJK 感知）
+    fn measure_text(text: &str, fs: f32) -> f32 {
+        text.chars().map(|c| Self::char_width(c, fs)).sum()
+    }
+
+    /// 行高：字号 + 2px 行间距（沿用旧的气泡高度口径）
+    fn line_height(&self) -> f32 {
+        self.font_size + 2.0
+    }
+
+    /// 箭头在定位上实际占用的长度：`show-arrow: false` 时归零，
+    /// 关闭箭头后气泡会自动贴回 `gap` 处，不会留下一段空洞。
+    fn arrow_len(&self) -> f32 {
+        if self.show_arrow { self.arrow_size } else { 0.0 }
+    }
+
+    /// 文本折行：先按 `\n` 分段，再按 `max-width` 逐字累加切分。
+    /// 折行必须在组件侧完成：渲染层的文本位图缓存只有一行高，把整段长文本交给
+    /// 单个 `Text` 只会画出首行（旧实现算出了行数却从不真正换行）。
+    fn wrap_lines(&self) -> Vec<String> {
+        let fs = self.font_size;
+        let max_w = if self.max_width > 0.0 { self.max_width } else { f32::MAX };
+        let mut lines: Vec<String> = Vec::new();
+        for segment in self.text.split('\n') {
+            if segment.is_empty() {
+                lines.push(String::new());
+                continue;
+            }
+            let mut current = String::new();
+            let mut cur_w = 0.0;
+            for c in segment.chars() {
+                let cw = Self::char_width(c, fs);
+                if !current.is_empty() && cur_w + cw > max_w {
+                    lines.push(std::mem::take(&mut current));
+                    cur_w = 0.0;
+                }
+                cur_w += cw;
+                current.push(c);
+            }
+            if !current.is_empty() {
+                lines.push(current);
+            }
+        }
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines
+    }
+
+    /// 估算提示框尺寸（宽度受 `max-width` 约束，高度按实际行数）
     fn get_tooltip_size(&self) -> (f32, f32) {
-        let text_width = Self::measure_text(&self.text, self.font_size);
-        let lines = (text_width / self.max_width).ceil() as i32;
-        let lines = lines.max(1);
-        let height = lines as f32 * (self.font_size + 2.0);
-        (text_width.min(self.max_width) + self.padding_h * 2.0, height + self.padding_v * 2.0)
+        let lines = self.wrap_lines();
+        let content_w = lines.iter()
+            .map(|l| Self::measure_text(l, self.font_size))
+            .fold(0.0_f32, f32::max);
+        let content_h = lines.len() as f32 * self.line_height();
+        (content_w + self.padding_h * 2.0, content_h + self.padding_v * 2.0)
     }
 
     /// 根据方向计算提示框位置，带边界检测自动翻转
     fn get_position(&self) -> (f32, f32) {
         let (tw, th) = self.get_tooltip_size();
-        let arrow = self.arrow_size;
+        let arrow = self.arrow_len();
         let gap = self.gap;
 
         let target_cx = self.x + self.target_width / 2.0;
@@ -243,255 +327,307 @@ impl Tooltip {
         (tx, ty)
     }
 
-    /// 计算箭头位置和方向
-    fn get_arrow_info(&self, tooltip_x: f32, tooltip_y: f32) -> ArrowInfo {
+    /// 生成一份可 move 进 Overlay 闭包的「几何 + 样式」快照。
+    /// 此前 `Widget::render` 与 Overlay 闭包各抄了一遍定位/箭头/绘制算法，任一处
+    /// 改动都会让两条路径分叉；现在都只算一次并由 [`render_bubble`] 单点绘制。
+    pub fn plan(&self) -> BubblePlan {
         let (tw, th) = self.get_tooltip_size();
-        let _target_cx = self.x + self.target_width / 2.0;
-        let _target_cy = self.y + self.target_height / 2.0;
-
-        match self.direction {
-            TooltipDirection::Top | TooltipDirection::TopLeft | TooltipDirection::TopRight => {
-                // 箭头在底部，指向下方
-                let ax = match self.direction {
-                    TooltipDirection::TopLeft => tooltip_x + 16.0,
-                    TooltipDirection::TopRight => tooltip_x + tw - 16.0,
-                    _ => tooltip_x + tw / 2.0,
-                };
-                ArrowInfo {
-                    points: vec![
-                        (ax, tooltip_y + th),
-                        (ax - self.arrow_size, tooltip_y + th + self.arrow_size),
-                        (ax + self.arrow_size, tooltip_y + th + self.arrow_size),
-                    ],
-                }
-            }
-            TooltipDirection::Bottom | TooltipDirection::BottomLeft | TooltipDirection::BottomRight => {
-                // 箭头在顶部，指向上方
-                let ax = match self.direction {
-                    TooltipDirection::BottomLeft => tooltip_x + 16.0,
-                    TooltipDirection::BottomRight => tooltip_x + tw - 16.0,
-                    _ => tooltip_x + tw / 2.0,
-                };
-                ArrowInfo {
-                    points: vec![
-                        (ax, tooltip_y),
-                        (ax - self.arrow_size, tooltip_y - self.arrow_size),
-                        (ax + self.arrow_size, tooltip_y - self.arrow_size),
-                    ],
-                }
-            }
-            TooltipDirection::Left | TooltipDirection::LeftTop | TooltipDirection::LeftBottom => {
-                // 箭头在右侧，指向右方
-                let ay = match self.direction {
-                    TooltipDirection::LeftTop => tooltip_y + 16.0,
-                    TooltipDirection::LeftBottom => tooltip_y + th - 16.0,
-                    _ => tooltip_y + th / 2.0,
-                };
-                ArrowInfo {
-                    points: vec![
-                        (tooltip_x + tw, ay),
-                        (tooltip_x + tw + self.arrow_size, ay - self.arrow_size),
-                        (tooltip_x + tw + self.arrow_size, ay + self.arrow_size),
-                    ],
-                }
-            }
-            TooltipDirection::Right | TooltipDirection::RightTop | TooltipDirection::RightBottom => {
-                // 箭头在左侧，指向左方
-                let ay = match self.direction {
-                    TooltipDirection::RightTop => tooltip_y + 16.0,
-                    TooltipDirection::RightBottom => tooltip_y + th - 16.0,
-                    _ => tooltip_y + th / 2.0,
-                };
-                ArrowInfo {
-                    points: vec![
-                        (tooltip_x, ay),
-                        (tooltip_x - self.arrow_size, ay - self.arrow_size),
-                        (tooltip_x - self.arrow_size, ay + self.arrow_size),
-                    ],
-                }
-            }
+        let (tx, ty) = self.get_position();
+        BubblePlan {
+            x: tx,
+            y: ty,
+            w: tw,
+            h: th,
+            lines: self.wrap_lines(),
+            direction: self.direction,
+            target: (self.x, self.y, self.target_width, self.target_height),
+            bg: self.bg_color,
+            border: self.border_color,
+            text: self.text_color,
+            arrow: self.arrow_color.unwrap_or(self.bg_color),
+            border_width: self.border_width,
+            radius: self.border_radius,
+            arrow_size: self.arrow_size,
+            show_arrow: self.show_arrow,
+            padding_h: self.padding_h,
+            padding_v: self.padding_v,
+            font_size: self.font_size,
+            line_height: self.line_height(),
+            font_family: self.font_family.clone(),
+            font_weight: self.font_weight,
         }
     }
 
     /// 创建 Overlay 条目（用于在 Overlay 层渲染）
     pub fn create_overlay_entry(&self, source_id: u64) -> OverlayEntry {
-        let (tw, th) = self.get_tooltip_size();
-        let (tx, ty) = self.get_position();
-        let bounds = (tx, ty, tw, th + self.arrow_size + self.gap);
+        let plan = self.plan();
+        let bounds = plan.overlay_bounds();
+        let alpha = (self.get_opacity() * 255.0) as u8;
 
-        // 克隆渲染所需数据
-        let text = self.text.clone();
-        let direction = self.direction;
-        let opacity = self.get_opacity();
-        let bg_color = self.bg_color;
-        let border_color = self.border_color;
-        let text_color = self.text_color;
-        let arrow_color = self.arrow_color;
-        let font_size = self.font_size;
-        let padding_h = self.padding_h;
-        let padding_v = self.padding_v;
-        let arrow_size = self.arrow_size;
-        let target_x = self.x;
-        let target_y = self.y;
-        let target_width = self.target_width;
-        let target_height = self.target_height;
-        let window_width = self.window_width;
-        let window_height = self.window_height;
-        let gap = self.gap;
-        let max_width = self.max_width;
+        let render_fn: crate::component::widget::widget_trait::OverlayRenderFn =
+            Box::new(move |render: &mut dyn Render| render_bubble(render, &plan, alpha));
+        let click_fn: crate::component::widget::widget_trait::OverlayClickFn =
+            Box::new(move |_x, _y| {
+                // Tooltip 不拦截点击
+                false
+            });
 
-        let render_fn: crate::component::widget::widget_trait::OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
-            let alpha = (opacity * 255.0) as u8;
-
-            // 重新计算位置（因为闭包中无法持有 &self）
-            // CJK 感知的文本宽度估算（与 Self::measure_text 保持一致）：
-            // 旧实现用 text.len()（UTF-8 字节数，中文≈3字节）会把宽度放大约 3 倍，
-            // 导致气泡虚宽、左侧对齐绘制的文本看起来偏到左上而非居中。
-            let est_w: f32 = text.chars()
-                .map(|c| if (c as u32) > 0x2E7F { font_size } else { font_size * 0.55 })
-                .sum();
-            let text_width = est_w.min(max_width);
-            let lines = (est_w / max_width).ceil() as i32;
-            let lines = lines.max(1);
-            let tt_h = lines as f32 * (font_size + 2.0);
-            let tt_w = text_width + padding_h * 2.0;
-            let tt_h = tt_h + padding_v * 2.0;
-
-            let target_cx = target_x + target_width / 2.0;
-            let target_cy = target_y + target_height / 2.0;
-            let target_right = target_x + target_width;
-            let target_bottom = target_y + target_height;
-
-            let (mut tx, mut ty) = match direction {
-                TooltipDirection::Top => (target_cx - tt_w / 2.0, target_y - tt_h - gap - arrow_size),
-                TooltipDirection::TopLeft => (target_x, target_y - tt_h - gap - arrow_size),
-                TooltipDirection::TopRight => (target_right - tt_w, target_y - tt_h - gap - arrow_size),
-                TooltipDirection::Bottom => (target_cx - tt_w / 2.0, target_bottom + gap + arrow_size),
-                TooltipDirection::BottomLeft => (target_x, target_bottom + gap + arrow_size),
-                TooltipDirection::BottomRight => (target_right - tt_w, target_bottom + gap + arrow_size),
-                TooltipDirection::Left => (target_x - tt_w - gap - arrow_size, target_cy - tt_h / 2.0),
-                TooltipDirection::LeftTop => (target_x - tt_w - gap - arrow_size, target_y),
-                TooltipDirection::LeftBottom => (target_x - tt_w - gap - arrow_size, target_bottom - tt_h),
-                TooltipDirection::Right => (target_right + gap + arrow_size, target_cy - tt_h / 2.0),
-                TooltipDirection::RightTop => (target_right + gap + arrow_size, target_y),
-                TooltipDirection::RightBottom => (target_right + gap + arrow_size, target_bottom - tt_h),
-            };
-
-            if tx < 0.0 { tx = 4.0; }
-            if ty < 0.0 { ty = 4.0; }
-            if tx + tt_w > window_width { tx = window_width - tt_w - 4.0; }
-            if ty + tt_h > window_height { ty = window_height - tt_h - 4.0; }
-
-            // 绘制背景
-            let bg = Color::rgba(bg_color.red, bg_color.green, bg_color.blue, alpha);
-            let bg_rect = Rectangle::new(tx as i32, ty as i32, tt_w as i32, tt_h as i32);
-            let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
-
-            // 绘制边框
-            let bc = Color::rgba(border_color.red, border_color.green, border_color.blue, alpha);
-            let bw = 1.0_f32;
-            let top_line = Rectangle::new(tx as i32, ty as i32, tt_w as i32, bw as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(top_line, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-            let bottom_line = Rectangle::new(tx as i32, (ty + tt_h - bw) as i32, tt_w as i32, bw as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_line, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-            let left_line = Rectangle::new(tx as i32, ty as i32, bw as i32, tt_h as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(left_line, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-            let right_line = Rectangle::new((tx + tt_w - bw) as i32, ty as i32, bw as i32, tt_h as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(right_line, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-
-            // 绘制箭头（三角形）
-            let ac = Color::rgba(arrow_color.red, arrow_color.green, arrow_color.blue, alpha);
-            let arrow_points = match direction {
-                TooltipDirection::Top | TooltipDirection::TopLeft | TooltipDirection::TopRight => {
-                    let ax = match direction {
-                        TooltipDirection::TopLeft => tx + 16.0,
-                        TooltipDirection::TopRight => tx + tt_w - 16.0,
-                        _ => tx + tt_w / 2.0,
-                    };
-                    vec![
-                        (ax, ty + tt_h),
-                        (ax - arrow_size, ty + tt_h + arrow_size),
-                        (ax + arrow_size, ty + tt_h + arrow_size),
-                    ]
-                }
-                TooltipDirection::Bottom | TooltipDirection::BottomLeft | TooltipDirection::BottomRight => {
-                    let ax = match direction {
-                        TooltipDirection::BottomLeft => tx + 16.0,
-                        TooltipDirection::BottomRight => tx + tt_w - 16.0,
-                        _ => tx + tt_w / 2.0,
-                    };
-                    vec![
-                        (ax, ty),
-                        (ax - arrow_size, ty - arrow_size),
-                        (ax + arrow_size, ty - arrow_size),
-                    ]
-                }
-                TooltipDirection::Left | TooltipDirection::LeftTop | TooltipDirection::LeftBottom => {
-                    let ay = match direction {
-                        TooltipDirection::LeftTop => ty + 16.0,
-                        TooltipDirection::LeftBottom => ty + tt_h - 16.0,
-                        _ => ty + tt_h / 2.0,
-                    };
-                    vec![
-                        (tx + tt_w, ay),
-                        (tx + tt_w + arrow_size, ay - arrow_size),
-                        (tx + tt_w + arrow_size, ay + arrow_size),
-                    ]
-                }
-                TooltipDirection::Right | TooltipDirection::RightTop | TooltipDirection::RightBottom => {
-                    let ay = match direction {
-                        TooltipDirection::RightTop => ty + 16.0,
-                        TooltipDirection::RightBottom => ty + tt_h - 16.0,
-                        _ => ty + tt_h / 2.0,
-                    };
-                    vec![
-                        (tx, ay),
-                        (tx - arrow_size, ay - arrow_size),
-                        (tx - arrow_size, ay + arrow_size),
-                    ]
-                }
-            };
-
-            // 用三角形绘制箭头
-            use huiyu_gui_graphics::basic_shape::triangle::Triangle;
-            use huiyu_gui_graphics::basic_shape::point::Point;
-            let tri = Triangle {
-                p1: Point::new(arrow_points[0].0 as i32, arrow_points[0].1 as i32),
-                p2: Point::new(arrow_points[1].0 as i32, arrow_points[1].1 as i32),
-                p3: Point::new(arrow_points[2].0 as i32, arrow_points[2].1 as i32),
-            };
-            let arrow_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(ac)));
-            render.draw_shape(Shape::Triangle(ShapeAttr(tri, arrow_draw_attr)));
-
-            // 绘制文本
-            let tc = Color::rgba(text_color.red, text_color.green, text_color.blue, alpha);
-            let text_x = tx + padding_h;
-            // Text.y 为文本左上角，气泡内垂直居中应为 顶部 + (高 - 字号)/2
-            let text_y = ty + (tt_h - font_size) / 2.0;
-            let text_shape = Text::new(text_x as i32, text_y as i32, text.clone())
-                .with_font(Font::new("Microsoft YaHei".to_string(), font_size));
-            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tc)));
-            render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_draw_attr)));
-        });
-
-        let click_fn: crate::component::widget::widget_trait::OverlayClickFn = Box::new(move |_x, _y| {
-            // Tooltip 不拦截点击
-            false
-        });
-
-        OverlayEntry {
-            source_id,
-            render_fn,
-            click_fn,
-            bounds,
-        }
+        OverlayEntry { source_id, render_fn, click_fn, bounds }
     }
 }
 
-/// 箭头信息（内部使用）
-struct ArrowInfo {
-    points: Vec<(f32, f32)>,
+/// 气泡绘制快照：几何 + 样式 + 已拆好的文本行（可 `Clone` 迚进 Overlay 闭包）
+#[derive(Clone)]
+pub struct BubblePlan {
+    /// 气泡左上角 X
+    pub x: f32,
+    /// 气泡左上角 Y
+    pub y: f32,
+    /// 气泡宽
+    pub w: f32,
+    /// 气泡高
+    pub h: f32,
+    /// 折行后的文本行
+    pub lines: Vec<String>,
+    /// 弹出方向
+    pub direction: TooltipDirection,
+    /// 目标锚点区 `(x, y, width, height)`
+    pub target: (f32, f32, f32, f32),
+    pub bg: Color,
+    pub border: Color,
+    pub text: Color,
+    /// 箭头填充色（未单独配置时等于 `bg`）
+    pub arrow: Color,
+    pub border_width: f32,
+    pub radius: f32,
+    pub arrow_size: f32,
+    pub show_arrow: bool,
+    pub padding_h: f32,
+    pub padding_v: f32,
+    pub font_size: f32,
+    pub line_height: f32,
+    pub font_family: String,
+    pub font_weight: FontWeight,
+}
+
+/// 箭头几何：三个顶点 + 两条需要描边的斜边（底边落在气泡填充区内，不描）
+struct ArrowShape {
+    tri: [(f32, f32); 3],
+    sides: [((f32, f32), (f32, f32)); 2],
+}
+
+impl BubblePlan {
+    /// 箭头沿气泡边线的锚点：夹到圆角之外，避免箭头咬掉圆角导致接缝错位
+    fn clamp_anchor(&self, v: f32, vertical: bool) -> f32 {
+        let pad = self.radius + self.arrow_size * 0.5;
+        let (lo, hi) = if vertical {
+            (self.y + pad, self.y + self.h - pad)
+        } else {
+            (self.x + pad, self.x + self.w - pad)
+        };
+        if hi <= lo {
+            if vertical { self.y + self.h / 2.0 } else { self.x + self.w / 2.0 }
+        } else {
+            v.max(lo).min(hi)
+        }
+    }
+
+    /// 计算箭头几何：底边贴在气泡**填充区**边界（内缩一个线宽以盖住该段边框），
+    /// 顶点**朝目标**伸出 `arrow_size`。
+    /// 旧实现把顶点画在气泡边上、底边凸向外侧，箭头整体倒置，看起来像气泡被咬了
+    /// 一块而不是指向目标；且角落变体落点硬编码在气泡自算的 16px，与目标无关。
+    fn arrow_shape(&self) -> Option<ArrowShape> {
+        if !self.show_arrow || self.arrow_size <= 0.0 {
+            return None;
+        }
+        let a = self.arrow_size;
+        // 底边内缩量：有边框时贴到填充区边界，无边框时不内缩
+        let inset = if self.border_width > 0.0 { self.border_width } else { 0.0 };
+        let (tx, ty, tw, th) = self.target;
+        let cx = tx + tw / 2.0;
+        let cy = ty + th / 2.0;
+        let tr = tx + tw;
+        let tb = ty + th;
+        let br = self.x + self.w;
+        let bb = self.y + self.h;
+
+        match self.direction {
+            TooltipDirection::Top | TooltipDirection::TopLeft | TooltipDirection::TopRight => {
+                // 气泡在目标上方：箭头在底边，顶点朝下指向目标
+                let raw = match self.direction {
+                    TooltipDirection::TopLeft => tx + ARROW_CORNER,
+                    TooltipDirection::TopRight => tr - ARROW_CORNER,
+                    _ => cx,
+                };
+                let ax = self.clamp_anchor(raw, false);
+                let base_y = bb - inset;
+                let tip = (ax, bb + a);
+                Some(ArrowShape {
+                    tri: [(ax - a, base_y), tip, (ax + a, base_y)],
+                    sides: [((ax - a, base_y), tip), (tip, (ax + a, base_y))],
+                })
+            }
+            TooltipDirection::Bottom | TooltipDirection::BottomLeft | TooltipDirection::BottomRight => {
+                // 气泡在目标下方：箭头在顶边，顶点朝上指向目标
+                let raw = match self.direction {
+                    TooltipDirection::BottomLeft => tx + ARROW_CORNER,
+                    TooltipDirection::BottomRight => tr - ARROW_CORNER,
+                    _ => cx,
+                };
+                let ax = self.clamp_anchor(raw, false);
+                let base_y = self.y + inset;
+                let tip = (ax, self.y - a);
+                Some(ArrowShape {
+                    tri: [(ax - a, base_y), tip, (ax + a, base_y)],
+                    sides: [((ax - a, base_y), tip), (tip, (ax + a, base_y))],
+                })
+            }
+            TooltipDirection::Left | TooltipDirection::LeftTop | TooltipDirection::LeftBottom => {
+                // 气泡在目标左侧：箭头在右边，顶点朝右指向目标
+                let raw = match self.direction {
+                    TooltipDirection::LeftTop => ty + ARROW_CORNER,
+                    TooltipDirection::LeftBottom => tb - ARROW_CORNER,
+                    _ => cy,
+                };
+                let ay = self.clamp_anchor(raw, true);
+                let base_x = br - inset;
+                let tip = (br + a, ay);
+                Some(ArrowShape {
+                    tri: [(base_x, ay - a), tip, (base_x, ay + a)],
+                    sides: [((base_x, ay - a), tip), (tip, (base_x, ay + a))],
+                })
+            }
+            TooltipDirection::Right | TooltipDirection::RightTop | TooltipDirection::RightBottom => {
+                // 气泡在目标右侧：箭头在左边，顶点朝左指向目标
+                let raw = match self.direction {
+                    TooltipDirection::RightTop => ty + ARROW_CORNER,
+                    TooltipDirection::RightBottom => tb - ARROW_CORNER,
+                    _ => cy,
+                };
+                let ay = self.clamp_anchor(raw, true);
+                let base_x = self.x + inset;
+                let tip = (self.x - a, ay);
+                Some(ArrowShape {
+                    tri: [(base_x, ay - a), tip, (base_x, ay + a)],
+                    sides: [((base_x, ay - a), tip), (tip, (base_x, ay + a))],
+                })
+            }
+        }
+    }
+
+    /// Overlay 需要刷新的外接矩形：气泡 ∪ 箭头（不再包含 `gap` 那段空白）
+    pub fn overlay_bounds(&self) -> (f32, f32, f32, f32) {
+        let a = if self.show_arrow { self.arrow_size } else { 0.0 };
+        let (mut x0, mut y0, mut x1, mut y1) = (self.x, self.y, self.x + self.w, self.y + self.h);
+        match self.direction {
+            TooltipDirection::Top | TooltipDirection::TopLeft | TooltipDirection::TopRight => y1 += a,
+            TooltipDirection::Bottom | TooltipDirection::BottomLeft | TooltipDirection::BottomRight => y0 -= a,
+            TooltipDirection::Left | TooltipDirection::LeftTop | TooltipDirection::LeftBottom => x1 += a,
+            TooltipDirection::Right | TooltipDirection::RightTop | TooltipDirection::RightBottom => x0 -= a,
+        }
+        (x0, y0, x1 - x0, y1 - y0)
+    }
+}
+
+/// 叠加淡入透明度
+fn fade(c: Color, alpha: u8) -> Color {
+    Color::rgba(c.red, c.green, c.blue, alpha)
+}
+
+/// 气泡（背景 + 边框 + 箭头 + 多行文本）的唯一绘制实现
+fn render_bubble(render: &mut dyn Render, p: &BubblePlan, alpha: u8) {
+    let bw = if p.border_width > 0.0 { p.border_width } else { 0.0 };
+    let bg = fade(p.bg, alpha);
+    let bc = fade(p.border, alpha);
+
+    // 主体：外层铺边框色 + 内层铺底色（与 CheckBox 同款，避开 stroke 的整数截断毛边）
+    if bw > 0.0 {
+        if p.radius > 0.0 {
+            let outer = Rectangle::new_with_radius(p.x as i32, p.y as i32, p.w as i32, p.h as i32,
+                Radius::new_with_same(Unit::Px(p.radius as i32)));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(outer,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+            let inner_w = (p.w - bw * 2.0).max(0.0);
+            let inner_h = (p.h - bw * 2.0).max(0.0);
+            if inner_w > 0.0 && inner_h > 0.0 {
+                let inner_r = (p.radius - bw).max(0.0);
+                let inner = Rectangle::new_with_radius((p.x + bw) as i32, (p.y + bw) as i32,
+                    inner_w as i32, inner_h as i32, Radius::new_with_same(Unit::Px(inner_r as i32)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(inner,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+            }
+        } else {
+            let outer = Rectangle::new(p.x as i32, p.y as i32, p.w as i32, p.h as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(outer,
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
+            let inner_w = (p.w - bw * 2.0).max(0.0);
+            let inner_h = (p.h - bw * 2.0).max(0.0);
+            if inner_w > 0.0 && inner_h > 0.0 {
+                let inner = Rectangle::new((p.x + bw) as i32, (p.y + bw) as i32, inner_w as i32, inner_h as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(inner,
+                    DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+            }
+        }
+    } else if p.radius > 0.0 {
+        let body = Rectangle::new_with_radius(p.x as i32, p.y as i32, p.w as i32, p.h as i32,
+            Radius::new_with_same(Unit::Px(p.radius as i32)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(body,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+    } else {
+        let body = Rectangle::new(p.x as i32, p.y as i32, p.w as i32, p.h as i32);
+        render.draw_shape(Shape::Rectangle(ShapeAttr(body,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg))))));
+    }
+
+    // 箭头：先用填充三角盖住底边那一段边框（消除接缝），再描两条斜边
+    if let Some(shape) = p.arrow_shape() {
+        let ac = fade(p.arrow, alpha);
+        let tri = Triangle {
+            p1: Point::new(shape.tri[0].0 as i32, shape.tri[0].1 as i32),
+            p2: Point::new(shape.tri[1].0 as i32, shape.tri[1].1 as i32),
+            p3: Point::new(shape.tri[2].0 as i32, shape.tri[2].1 as i32),
+        };
+        render.draw_shape(Shape::Triangle(ShapeAttr(tri,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(ac))))));
+        if bw > 0.0 {
+            let stroke = DrawAttr::new().stroke_attr(StrokeAttr::new()
+                .line_width((bw as u32).max(1))
+                .color_style(ColorStyle::Color(bc)));
+            for (start, end) in shape.sides.iter() {
+                let l = Line {
+                    p1: Point::new(start.0 as i32, start.1 as i32),
+                    p2: Point::new(end.0 as i32, end.1 as i32),
+                    width: bw,
+                    color: p.border,
+                };
+                render.draw_shape(Shape::Line(ShapeAttr(l, stroke.clone())));
+            }
+        }
+    }
+
+    // 文本：逐行绘制（渲染层单个 Text 只有一行高，长文本必须先折行）
+    let tc = fade(p.text, alpha);
+    let content_w = (p.w - p.padding_h * 2.0).max(0.0);
+    let block_h = p.lines.len() as f32 * p.line_height;
+    // 整块文本在气泡内垂直居中（单行时与旧口径等价）
+    let top = p.y + (p.h - block_h) / 2.0;
+    for (i, line) in p.lines.iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let lw = render.get_text_width(line, p.font_size).min(content_w).max(0.0);
+        let lx = p.x + p.padding_h + (content_w - lw) / 2.0;
+        let ly = top + i as f32 * p.line_height + (p.line_height - p.font_size) / 2.0;
+        let font = Font {
+            family: p.font_family.clone(),
+            size: p.font_size,
+            weight: p.font_weight,
+            ..Default::default()
+        };
+        let t = Text::new(lx as i32, ly as i32, line.clone()).with_font(font);
+        render.draw_shape(Shape::Text(ShapeAttr(t,
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tc))))));
+    }
 }
 
 impl Widget for Tooltip {
@@ -511,7 +647,7 @@ impl Widget for Tooltip {
                 // Text.y 为文本左上角，目标框内垂直居中应为 顶部 + (高 - 字号)/2
                 let ty = self.y + (self.target_height - tfs) / 2.0;
                 let text_shape = Text::new(tx as i32, ty as i32, self.target_text.clone())
-                    .with_font(Font::new("Microsoft YaHei".to_string(), tfs));
+                    .with_font(Font::new(self.font_family.clone(), tfs));
                 render.draw_shape(Shape::Text(ShapeAttr(
                     text_shape,
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c))),
@@ -523,52 +659,69 @@ impl Widget for Tooltip {
             return;
         }
 
-        let opacity = self.get_opacity();
-        let alpha = (opacity * 255.0) as u8;
-        let (tw, th) = self.get_tooltip_size();
-        let (tx, ty) = self.get_position();
+        let alpha = (self.get_opacity() * 255.0) as u8;
+        render_bubble(render, &self.plan(), alpha);
+    }
 
-        // 绘制背景
-        let bg = Color::rgba(self.bg_color.red, self.bg_color.green, self.bg_color.blue, alpha);
-        let bg_rect = Rectangle::new(tx as i32, ty as i32, tw as i32, th as i32);
-        let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
-
-        // 绘制边框
-        let bc = Color::rgba(self.border_color.red, self.border_color.green, self.border_color.blue, alpha);
-        let bw = 1.0_f32;
-        let top_line = Rectangle::new(tx as i32, ty as i32, tw as i32, bw as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(top_line, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-        let bottom_line = Rectangle::new(tx as i32, (ty + th - bw) as i32, tw as i32, bw as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom_line, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-        let left_line = Rectangle::new(tx as i32, ty as i32, bw as i32, th as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(left_line, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-        let right_line = Rectangle::new((tx + tw - bw) as i32, ty as i32, bw as i32, th as i32);
-        render.draw_shape(Shape::Rectangle(ShapeAttr(right_line, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bc))))));
-
-        // 绘制箭头
-        let arrow_info = self.get_arrow_info(tx, ty);
-        let ac = Color::rgba(self.arrow_color.red, self.arrow_color.green, self.arrow_color.blue, alpha);
-        use huiyu_gui_graphics::basic_shape::triangle::Triangle;
-        use huiyu_gui_graphics::basic_shape::point::Point;
-        let tri = Triangle {
-            p1: Point::new(arrow_info.points[0].0 as i32, arrow_info.points[0].1 as i32),
-            p2: Point::new(arrow_info.points[1].0 as i32, arrow_info.points[1].1 as i32),
-            p3: Point::new(arrow_info.points[2].0 as i32, arrow_info.points[2].1 as i32),
-        };
-        let arrow_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(ac)));
-        render.draw_shape(Shape::Triangle(ShapeAttr(tri, arrow_draw_attr)));
-
-        // 绘制文本（在气泡内水平/垂直居中）
-        let tc = Color::rgba(self.text_color.red, self.text_color.green, self.text_color.blue, alpha);
-        let text_w = Self::measure_text(&self.text, self.font_size).min(self.max_width);
-        let text_x = tx + (tw - text_w) / 2.0;
-        // Text.y 为文本左上角，气泡内垂直居中应为 顶部 + (高 - 字号)/2
-        let text_y = ty + (th - self.font_size) / 2.0;
-        let text_shape = Text::new(text_x as i32, text_y as i32, self.text.clone())
-            .with_font(Font::new("Microsoft YaHei".to_string(), self.font_size));
-        let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tc)));
-        render.draw_shape(Shape::Text(ShapeAttr(text_shape, text_draw_attr)));
+    /// DSL 静态属性走 `create_widget` 工厂臂，而 `{{}}` 绑定与设计器实时改属性走这里。
+    /// trait 默认实现只识别 width/height，不 override 会让其余属性被静默丢弃
+    /// （设计器里 `Tooltip { text: {{undo_text}} }` 的绑定此前就一直是无效的）。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        use crate::component::widget::tooltip::TooltipDirection as D;
+        let v = value.trim();
+        match attr_name {
+            "text" => self.text = value.to_string(),
+            "direction" => self.direction = D::from_str(value),
+            "delay" => {
+                if let Some(f) = crate::ui::attr_parse::parse_f32(v) { self.delay_ms = f.max(0.0) as u64; }
+            }
+            "gap" => {
+                if let Some(f) = crate::ui::attr_parse::parse_f32(v) { self.gap = f.max(0.0); }
+            }
+            "max-width" => {
+                if let Some(f) = crate::ui::attr_parse::parse_f32(v) { self.max_width = f.max(1.0); }
+            }
+            "font-size" => {
+                if let Some(f) = crate::ui::attr_parse::parse_f32(v) { self.font_size = f.max(1.0); }
+            }
+            "font-family" => self.font_family = value.to_string(),
+            "font-weight" => self.font_weight = parse_font_weight(value),
+            "bg-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(v) { self.bg_color = c; }
+            }
+            "border-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(v) { self.border_color = c; }
+            }
+            "text-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(v) { self.text_color = c; }
+            }
+            // 空串表示恢复“跟随气泡底色”
+            "arrow-color" => {
+                self.arrow_color = if v.is_empty() { None } else { crate::ui::builder::parse_color(v) };
+            }
+            "border-width" => {
+                if let Some(f) = crate::ui::attr_parse::parse_f32(v) { self.border_width = f.max(0.0); }
+            }
+            "border-radius" => {
+                if let Some(f) = crate::ui::attr_parse::parse_f32(v) { self.border_radius = f.max(0.0); }
+            }
+            "arrow-size" => {
+                if let Some(f) = crate::ui::attr_parse::parse_f32(v) { self.arrow_size = f.max(0.0); }
+            }
+            "show-arrow" => self.show_arrow = crate::ui::attr_parse::parse_bool(v),
+            "padding-h" => {
+                if let Some(f) = crate::ui::attr_parse::parse_f32(v) { self.padding_h = f.max(0.0); }
+            }
+            "padding-v" => {
+                if let Some(f) = crate::ui::attr_parse::parse_f32(v) { self.padding_v = f.max(0.0); }
+            }
+            "background-color" => self.target_bg_color = crate::ui::builder::parse_color(v),
+            "target-text" => self.target_text = value.to_string(),
+            "target-text-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(v) { self.target_text_color = c; }
+            }
+            _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -595,5 +748,283 @@ impl Widget for Tooltip {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use huiyu_gui_graphics::shape::Shape;
+
+    /// 记录全部绘制图元，用于断言箭头朝向/颜色/折行真正落到了绘制指令上
+    struct Recorder {
+        shapes: Vec<Shape>,
+    }
+    impl Recorder {
+        fn new() -> Self {
+            Self { shapes: Vec::new() }
+        }
+        fn triangles(&self) -> Vec<((i32, i32), (i32, i32), (i32, i32))> {
+            self.shapes.iter().filter_map(|s| match s {
+                Shape::Triangle(ShapeAttr(t, _)) => Some(((t.p1.x, t.p1.y), (t.p2.x, t.p2.y), (t.p3.x, t.p3.y))),
+                _ => None,
+            }).collect()
+        }
+        fn stroke_lines(&self) -> usize {
+            self.shapes.iter().filter(|s| matches!(s, Shape::Line(_))).count()
+        }
+        fn rect_fills(&self) -> Vec<(i32, i32, i32, i32, (u8, u8, u8))> {
+            self.shapes.iter().filter_map(|s| match s {
+                Shape::Rectangle(ShapeAttr(r, attr)) => match &attr.fill_attr {
+                    Some(f) => match &f.color_style {
+                        ColorStyle::Color(c) => Some((r.x, r.y, r.width, r.height, (c.red, c.green, c.blue))),
+                        _ => None,
+                    },
+                    None => None,
+                },
+                _ => None,
+            }).collect()
+        }
+        fn texts(&self) -> Vec<(String, String, FontWeight)> {
+            self.shapes.iter().filter_map(|s| match s {
+                Shape::Text(ShapeAttr(t, _)) => Some((t.content.clone(), t.font.family.clone(), t.font.weight)),
+                _ => None,
+            }).collect()
+        }
+    }
+    impl Render for Recorder {
+        fn draw_shape(&mut self, shape: Shape) {
+            self.shapes.push(shape);
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, font_size: f32) -> f32 {
+            text.chars().count() as f32 * font_size * 0.58
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// 目标锚点区固定在 (100,100)-(160,120)，与 tooltip.ui 里的演示尺寸同量级
+    fn fixture(text: &str, direction: TooltipDirection) -> Tooltip {
+        let mut t = Tooltip::new();
+        t.text = text.to_string();
+        t.direction = direction;
+        t.x = 100.0;
+        t.y = 100.0;
+        t.target_width = 60.0;
+        t.target_height = 20.0;
+        t.is_visible = true;
+        t.fade_in_progress = 1.0;
+        t
+    }
+
+    /// 箭头顶点必须朝目标伸出（旧实现顶点贴着气泡边缘、底边凸向外，整体倒置）
+    #[test]
+    fn arrow_apex_points_at_the_target() {
+        let t = fixture("上方弹出的提示", TooltipDirection::Top);
+        let p = t.plan();
+        let s = p.arrow_shape().expect("默认应绘制箭头");
+        // 顶点（第二个点）要比底边两点更靠目标一侧：目标在气泡下方 → 顶点 y 更大
+        assert!(s.tri[1].1 > s.tri[0].1, "箭头顶点应朝目标伸出，不得倒置");
+        // 顶点落在目标上边缘 - gap 处（而不是贴着气泡边）
+        assert!((s.tri[1].1 - (t.y - t.gap)).abs() < 1.0, "顶点应指向目标而非停在气泡边缘");
+        // 底边内缩一个线宽，正好盖住气泡底边那段边框（消除接缝）
+        assert!((s.tri[0].1 - (p.y + p.h - p.border_width)).abs() < 1.0);
+        let mut r = Recorder::new();
+        render_bubble(&mut r, &p, 255);
+        assert_eq!(r.stroke_lines(), 2, "箭头应补 2 条描边斜边");
+
+        // 左右向同样不得倒置：Left 时气泡在目标左侧，箭头在右边、顶点朝右
+        let t2 = fixture("左侧弹出的提示", TooltipDirection::Left);
+        let p2 = t2.plan();
+        let s2 = p2.arrow_shape().unwrap();
+        assert!(s2.tri[1].0 > s2.tri[0].0, "Left 方向的箭头顶点应朝右指向目标");
+    }
+
+    /// 角落变体的箭头落点应跟着目标走，并被夹到圆角之外
+    #[test]
+    fn corner_arrow_follows_target_and_avoids_rounded_corner() {
+        let t = fixture("右上角对齐弹出", TooltipDirection::TopRight);
+        let p = t.plan();
+        let s = p.arrow_shape().unwrap();
+        let target_right = t.x + t.target_width;
+        assert!((s.tri[1].0 - (target_right - ARROW_CORNER)).abs() < 1.0,
+            "角落箭头应落在目标右边缘内侧 16px，而非气泡自算的位置");
+
+        // 圆角很大时（pad = 30 + 3 > 16）落点被夹到圆角外，不会咬掉圆角
+        let mut big = fixture("右上角对齐弹出", TooltipDirection::TopRight);
+        big.border_radius = 30.0;
+        let bp = big.plan();
+        let bs = bp.arrow_shape().unwrap();
+        let hi = bp.x + bp.w - bp.radius - bp.arrow_size * 0.5;
+        assert!((bs.tri[1].0 - hi).abs() < 1.0, "落点应被夹住以免压到圆角");
+    }
+
+    /// arrow-color 缺省跟随气泡底色，显式配置后生效
+    #[test]
+    fn arrow_color_follows_bg_unless_configured() {
+        let mut t = fixture("提示", TooltipDirection::Right);
+        t.bg_color = Color::rgb(10, 20, 30);
+        assert_eq!(t.plan().arrow, Color::rgb(10, 20, 30), "未写 arrow-color 时箭头应跟随底色");
+        t.arrow_color = Some(Color::rgb(200, 0, 0));
+        assert_eq!(t.plan().arrow, Color::rgb(200, 0, 0));
+    }
+
+    /// 关闭箭头后既不画图元，也不在定位上预留那 6px
+    #[test]
+    fn hiding_arrow_reclaims_its_reserved_space() {
+        let mut t = fixture("提示", TooltipDirection::Top);
+        let with = t.plan();
+        t.show_arrow = false;
+        let without = t.plan();
+        assert!((without.y - (with.y + t.arrow_size)).abs() < 1.0, "关闭箭头后气泡应贴回 gap 处");
+        let mut r = Recorder::new();
+        render_bubble(&mut r, &without, 255);
+        assert!(r.triangles().is_empty(), "show-arrow: false 不应画出三角形");
+        assert_eq!(r.stroke_lines(), 0);
+    }
+
+    /// 长文本必须真正折行并逐行绘制（渲染层单个 Text 只有一行高）
+    #[test]
+    fn long_text_is_wrapped_and_drawn_line_by_line() {
+        let mut t = fixture(&"A".repeat(80), TooltipDirection::Top);
+        t.max_width = 100.0;
+        let p = t.plan();
+        assert!(p.lines.len() >= 5, "超宽文本应折行，实际 {} 行", p.lines.len());
+        for line in &p.lines {
+            assert!(Tooltip::measure_text(line, t.font_size) <= 100.0 + 1e-3, "折行不得超出 max-width");
+        }
+        assert!(p.h > t.font_size * 2.0, "气泡高度应随行数增长");
+        let mut r = Recorder::new();
+        render_bubble(&mut r, &p, 255);
+        assert_eq!(r.texts().len(), p.lines.len(), "每行都要单独画一次");
+    }
+
+    /// `\n` 应作为硬换行保留
+    #[test]
+    fn newline_makes_a_hard_break() {
+        let t = fixture("第一行\n第二行", TooltipDirection::Top);
+        let p = t.plan();
+        assert_eq!(p.lines, vec!["第一行".to_string(), "第二行".to_string()]);
+    }
+
+    /// 边框用「外层铺边框色 + 内层铺底色」而非 stroke，避免整数截断毛边
+    #[test]
+    fn bubble_body_uses_layered_rects_for_border() {
+        let t = fixture("提示", TooltipDirection::Bottom);
+        let p = t.plan();
+        let mut r = Recorder::new();
+        render_bubble(&mut r, &p, 255);
+        let fills = r.rect_fills();
+        assert_eq!(fills.len(), 2, "应为外层边框色 + 内层底色");
+        assert_eq!(fills[0].4, (t.border_color.red, t.border_color.green, t.border_color.blue));
+        assert_eq!(fills[1].4, (t.bg_color.red, t.bg_color.green, t.bg_color.blue));
+        assert_eq!(fills[1].0, (p.x + p.border_width) as i32, "内层应内缩一个线宽");
+        assert_eq!(fills[0].4, (90, 90, 105), "缺省边框色");
+    }
+
+    /// `border-width: 0` 时应只铺一层底色，不再多铺一层边框色
+    #[test]
+    fn zero_border_width_draws_single_fill() {
+        let mut t = fixture("提示", TooltipDirection::Top);
+        t.border_width = 0.0;
+        let mut r = Recorder::new();
+        render_bubble(&mut r, &t.plan(), 255);
+        assert_eq!(r.rect_fills().len(), 1);
+    }
+
+    /// Overlay 刷新区应紧贴气泡 + 箭头，不再把 gap 那段空白也算进去
+    #[test]
+    fn overlay_bounds_cover_arrow_but_not_gap() {
+        let t = fixture("提示", TooltipDirection::Top);
+        let p = t.plan();
+        let (bx, by, bw, bh) = p.overlay_bounds();
+        assert_eq!((bx, by), (p.x, p.y));
+        assert_eq!(bw, p.w);
+        assert!((bh - (p.h + p.arrow_size)).abs() < 1e-3);
+        assert!(bh < p.h + p.arrow_size + t.gap, "不应包含 gap 空白");
+    }
+
+    /// DSL 样式属性必须由工厂臂消费（此前颜色/字体全部写死，一个都读不到）
+    #[test]
+    fn dsl_style_attrs_are_consumed_by_factory() {
+        use huiyu_gui_ui::tree::locate::locate;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let src = r#"Tooltip {
+            text: "样式提示" direction: bottom bg-color: #2b6cb0 border-color: #90cdf4
+            border-width: 2px text-color: #e6fffa arrow-color: #f56565 border-radius: 10px
+            arrow-size: 9px show-arrow: false font-family: "SimSun" font-weight: bold
+            padding-h: 14px padding-v: 8px max-width: 160px gap: 12 delay: 200
+            width: 80px height: 24px
+        }"#;
+        let comps = parse_layout(src);
+        let layouts = locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Tooltip 应创建成功");
+        let mut guard = ptr.lock().unwrap();
+        let tip = guard.as_any_mut().downcast_mut::<Tooltip>().expect("应为 Tooltip");
+        assert_eq!(tip.bg_color, Color::rgb(0x2b, 0x6c, 0xb0));
+        assert_eq!(tip.border_color, Color::rgb(0x90, 0xcd, 0xf4));
+        assert_eq!(tip.text_color, Color::rgb(0xe6, 0xff, 0xfa));
+        assert_eq!(tip.arrow_color, Some(Color::rgb(0xf5, 0x65, 0x65)));
+        assert_eq!(tip.border_width, 2.0);
+        assert_eq!(tip.border_radius, 10.0);
+        assert_eq!(tip.arrow_size, 9.0);
+        assert!(!tip.show_arrow, "DSL `show-arrow: false` 应关掉箭头");
+        assert_eq!(tip.font_family, "SimSun");
+        assert_eq!(tip.font_weight, FontWeight::Bold);
+        assert_eq!(tip.padding_h, 14.0);
+        assert_eq!(tip.padding_v, 8.0);
+        assert_eq!(tip.max_width, 160.0);
+        assert_eq!(tip.gap, 12.0);
+        assert_eq!(tip.delay_ms, 200);
+        assert_eq!(tip.direction, TooltipDirection::Bottom);
+    }
+
+    /// `{{}}` 绑定与设计器实时改属性走 `set_attr`：trait 默认实现只认 width/height，
+    /// 不 override 会让设计器里 `Tooltip { text: {{undo_text}} }` 静默失效。
+    #[test]
+    fn set_attr_applies_bindings_and_keeps_common_attrs() {
+        let mut t = Tooltip::new();
+        t.set_attr("text", "绑定后的提示");
+        t.set_attr("direction", "right-top");
+        t.set_attr("bg-color", "#ff0000");
+        t.set_attr("font-weight", "bold");
+        t.set_attr("show-arrow", "false");
+        t.set_attr("border-radius", "12px");
+        t.set_attr("width", "120px");
+        assert_eq!(t.text, "绑定后的提示");
+        assert_eq!(t.direction, TooltipDirection::RightTop);
+        assert_eq!(t.bg_color, Color::rgb(255, 0, 0));
+        assert_eq!(t.font_weight, FontWeight::Bold);
+        assert!(!t.show_arrow);
+        assert_eq!(t.border_radius, 12.0);
+        assert_eq!(t.target_width, 120.0, "width 应仍由公共属性路径落到目标区宽度");
+
+        // arrow-color 传空串 → 恢复跟随底色
+        t.set_attr("arrow-color", "");
+        assert_eq!(t.arrow_color, None);
     }
 }

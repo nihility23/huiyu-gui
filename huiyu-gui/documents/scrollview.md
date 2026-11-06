@@ -135,6 +135,14 @@ ScrollView {
 内部组件（Button/Input/Select…）通常直接在自己的节点上写 `@click` / `@change` 即可，事件会正常派发；ScrollView 的这几个事件用于在容器层统一处理内容点击/滚动的少数场景（如滚动时隐藏悬浮元素、依据偏移做滚动阴影）。
 :::
 
+::: tip 内容区 Calendar / DatePicker 的 `@change`
+内容模板里的 `Calendar` / `DatePicker` 与顶层同语义：选中日期以 `年-月-日`（范围模式为 `开始 ~ 结束`）派发，
+开启 `clearable` 后点 `×` 清除则派发一次 **`value` 为空串**的 `@change`——两者均以**该子件自身的组件 id**
+为事件源冒泡（`has handler` 不需要写在容器上）。早期本路径只吞下点击不派发任何事件，页内日历的 `@change`
+一直是断的；清除若不发显式空值，就会出现「画面清空了、业务侧毫无察觉」。
+详见 [Calendar 日历](calendar.md)、[DatePicker 日期选择器](date_picker.md)。
+:::
+
 ::: warning 注意
 - 滚动默认走「清空内容区 + 视口裁剪内整页重绘」，不复用上一帧像素；早期为移动端性能启用的「条带 blit 复用」（只平移旧像素、仅补绘新露出窄条）会残留未被补绘条带覆盖的旧帧像素，叠加后形成竖直拖影（Android 触屏拖动最明显），已在所有平台默认关闭；仅保留 `HYGUI_SCROLL_BLIT=1` 环境变量供性能对比时临时开启。
 - ScrollView 内部的 Select / RadioGroup 等组件的状态（选中项）在视图重建后会保留，其浮层（下拉面板）以 Overlay 渲染，不随内容滚动。

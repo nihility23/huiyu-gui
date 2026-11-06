@@ -3124,6 +3124,13 @@ impl WidgetRegistry {
                                     overlay_action = Some(OverlayAction::Register(e));
                                 }
                             }
+                            crate::component::widget::date_picker::DatePickerClickAction::Clear => {
+                                // 点 × 清除：面板本就是收起态（展开时不给清除入口），无需动 Overlay；
+                                // 但内部 DatePicker 不在顶层 widgets，增量渲染刷不掉输入框里的旧日期，
+                                // 需全量重绘；@change 必须无条件派发空值（不能沿用 Close 的有值才发）。
+                                self.needs_full_render = true;
+                                events.push(Event::new(EventType::Change, hit_source_id).with_value(""));
+                            }
                             crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
                         }
                     }
@@ -3529,6 +3536,11 @@ impl WidgetRegistry {
                             if let Some(e) = entry {
                                 overlay_action = Some(OverlayAction::Register(e));
                             }
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::Clear => {
+                            // 点 × 清除：不动 Overlay（面板本就收起），全量重绘输入框并派发空值 @change
+                            self.needs_full_render = true;
+                            events.push(Event::new(EventType::Change, dp_id).with_value(""));
                         }
                         crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
                     }
@@ -4029,6 +4041,11 @@ impl WidgetRegistry {
                             } else {
                                 self.dirty_widgets.insert(*id);
                             }
+                            // 点头部 × 清除：handle_click 返回 None（不是选中），需另走 pending 通道
+                            // 冒泡一次空值 @change，否则界面清空了而绑定/业务侧毫无察觉
+                            if let Some(cv) = calendar.take_pending_change() {
+                                events.push(Event::new(EventType::Change, *id).with_value(cv));
+                            }
                         }
                         if let Some(carousel) = w.as_any_mut().downcast_mut::<crate::component::widget::carousel::Carousel>() {
                             if carousel.handle_click(x, y) {
@@ -4084,6 +4101,11 @@ impl WidgetRegistry {
                                     if let Some(e) = entry {
                                         overlay_actions.push(OverlayAction::Register(e));
                                     }
+                                }
+                                crate::component::widget::date_picker::DatePickerClickAction::Clear => {
+                                    // 点 × 清除：顶层 DatePicker 输入框本身在脏集合里会被增量重绘，
+                                    // 无需全量；@change 无条件派发空值
+                                    events.push(Event::new(EventType::Change, *id).with_value(""));
                                 }
                                 crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
                             }
@@ -13492,6 +13514,48 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(font_size) = get_attr_float(component, "font-size") {
                 tooltip.font_size = font_size;
             }
+            // 气泡本体样式：此前工厂臂只读了 text/direction/delay/gap/max-width/font-size，
+            // 背景/边框/文字/箭头/圆角/字重全部写死，DSL 一个都配不上。
+            if let Some(c) = get_attr_color(component, "bg-color") {
+                tooltip.bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "border-color") {
+                tooltip.border_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "text-color") {
+                tooltip.text_color = c;
+            }
+            // arrow-color 不写则保持 None，渲染时跟随 bg-color（见 Tooltip::plan）
+            if let Some(c) = get_attr_color(component, "arrow-color") {
+                tooltip.arrow_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "border-width") {
+                tooltip.border_width = w.max(0.0);
+            }
+            if let Some(r) = get_attr_float(component, "border-radius") {
+                tooltip.border_radius = r.max(0.0);
+            }
+            if let Some(a) = get_attr_float(component, "arrow-size") {
+                tooltip.arrow_size = a.max(0.0);
+            }
+            // 布尔量双读：兼容词法 Bool 与字符串写法（与 DatePicker 的 range 同款）
+            if let Some(s) = get_attr_string(component, "show-arrow") {
+                tooltip.show_arrow = !(s == "false" || s == "0");
+            } else if let Some(b) = get_attr_bool(component, "show-arrow") {
+                tooltip.show_arrow = b;
+            }
+            if let Some(f) = get_attr_string(component, "font-family") {
+                tooltip.font_family = f;
+            }
+            if let Some(w) = get_attr_string(component, "font-weight") {
+                tooltip.font_weight = crate::component::widget::tooltip::parse_font_weight(&w);
+            }
+            if let Some(p) = get_attr_float(component, "padding-h") {
+                tooltip.padding_h = p.max(0.0);
+            }
+            if let Some(p) = get_attr_float(component, "padding-v") {
+                tooltip.padding_v = p.max(0.0);
+            }
             // 可见目标框：设置 background-color 后把悬停锚点区域画出来（否则不可见用户不知在哪悬停）
             if let Some(bg) = get_attr_color(component, "background-color") {
                 tooltip.target_bg_color = Some(bg);
@@ -13523,6 +13587,13 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(first_day) = get_attr_float(component, "first-day-of-week") {
                 calendar.first_day_of_week = first_day as u32;
+            }
+            // 清除能力（DSL `clearable: true`，opt-in）：与 DatePicker 的 range 同款双读法，
+            // 同时兼容词法 Bool 与字符串写法，不写则保持默认关闭
+            if let Some(c) = get_attr_string(component, "clearable") {
+                calendar.clearable = c == "true" || c == "1";
+            } else if matches!(component.attributes.get("clearable"), Some(AttrValue::Bool(true))) {
+                calendar.clearable = true;
             }
 
             tracing::debug!("Created Calendar at ({}, {}) size ({}, {}), year={}, month={}",
@@ -13586,6 +13657,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 datepicker.range = r == "true" || r == "1";
             } else if matches!(component.attributes.get("range"), Some(AttrValue::Bool(true))) {
                 datepicker.range = true;
+            }
+            // 清除能力（DSL `clearable: true`，opt-in，与 Input/Select 同语义）
+            if let Some(c) = get_attr_string(component, "clearable") {
+                datepicker.clearable = c == "true" || c == "1";
+            } else if matches!(component.attributes.get("clearable"), Some(AttrValue::Bool(true))) {
+                datepicker.clearable = true;
             }
 
             tracing::debug!("Created DatePicker at ({}, {})", layout.x, layout.y);

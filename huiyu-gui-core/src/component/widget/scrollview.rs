@@ -2724,7 +2724,26 @@ impl ScrollView {
                     }
                 }
                 if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
-                    if calendar.handle_click(mx, adjusted_y).is_some() {
+                    let picked = calendar.handle_click(mx, adjusted_y);
+                    // 点头部 × 清除：清除不算选中（handle_click 返回 None），需另走 pending 通道取空值
+                    let cleared = calendar.take_pending_change();
+                    if picked.is_some() || cleared.is_some() {
+                        // 选中/清除均以组件 id 冒泡 @change（与顶层 Calendar 语义一致）。此前本臂
+                        // 只吞下点击不派发任何事件，页内 Calendar 的 @change 一直是断的；
+                        // 清除若不补此通道就会出现「画面清空了、绑定与业务侧毫无察觉」。
+                        let tid = self.template_id_of(&widget_ptr);
+                        if tid != 0 {
+                            let val = match picked {
+                                Some((cy, cm, cd)) => Some(format!("{}-{}-{}", cy, cm, cd)),
+                                None => cleared,
+                            };
+                            if let Some(v) = val {
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                        .with_value(v),
+                                );
+                            }
+                        }
                         return Some(String::new());
                     }
                 }
@@ -3170,6 +3189,17 @@ impl ScrollView {
                             self.mark_child_dirty(&widget_ptr);
                         }
                         crate::component::widget::date_picker::DatePickerClickAction::KeepExpanded(_) => {
+                            self.mark_child_dirty(&widget_ptr);
+                        }
+                        crate::component::widget::date_picker::DatePickerClickAction::Clear => {
+                            // 点 × 清除：面板本就收起（展开时不给清除入口），无需动 Overlay；
+                            // @change 无条件冒泡空值（不能沿用 Close 的有值才发）
+                            if tid != 0 {
+                                self.pending_events.borrow_mut().push(
+                                    crate::event::event::Event::new(crate::event::event::EventType::Change, tid)
+                                        .with_value(""),
+                                );
+                            }
                             self.mark_child_dirty(&widget_ptr);
                         }
                         crate::component::widget::date_picker::DatePickerClickAction::Ignored => {}
@@ -7046,6 +7076,88 @@ mod inner_select_click_tests {
         assert!(
             matches!(sv.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Register(_)]),
             "展开需冒泡注册下拉 Overlay"
+        );
+    }
+}
+
+/// **ScrollView 内 Calendar 的 @change 冒泡**：页内日历此前只吞下点击不派发任何事件（选中与
+/// 清除都是哑的）。清除尤其需要一个不依赖选中值的显式通道：点 × 后
+/// `get_selected_date()` 返回 None，沿用「有值才派发」口径就等于什么都没发。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod inner_calendar_change_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    const CAL_ID: u64 = 7401;
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    /// 内容 = 一个开启 clearable 的 2026 年 9 月日历
+    fn sv_with_calendar() -> ScrollView {
+        let mut cal = Component::new("Calendar".to_string());
+        cal.id = CAL_ID;
+        cal.attributes.insert("clearable".to_string(), AttrValue::Bool(true));
+        cal.attributes.insert("year".to_string(), AttrValue::Number(2026.0, None));
+        cal.attributes.insert("month".to_string(), AttrValue::Number(9.0, None));
+        cal.attributes.insert("width".to_string(), px(320.0));
+        cal.attributes.insert("height".to_string(), px(300.0));
+
+        let mut sv = ScrollView::new(0.0, 0.0, 360.0, 320.0);
+        sv.set_content_template(Some(cal));
+        sv
+    }
+
+    /// 选中与清除都应以子件 id 冒泡 @change，清除那次携空串。
+    #[test]
+    fn inner_calendar_select_and_clear_both_bubble_change() {
+        let mut sv = sv_with_calendar();
+        let inner = sv.find_widget_by_id(CAL_ID).expect("内容模板里的 Calendar 应已建件");
+        let (cx, cy) = inner.lock().unwrap().get_position();
+        let (cw, _ch) = inner.lock().unwrap().get_size();
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(360, 320);
+        let dnd = std::collections::HashSet::new();
+
+        // 第 3 行第 0 列单元格中心（2026-09 为该月内日期，一定能选中一个当月日）
+        let cell_w = cw / 7.0;
+        let cell_h = (300.0 - 28.0 - 22.0) / 6.0;
+        let gx = cx + cell_w * 0.5;
+        let gy = cy + 28.0 + 22.0 + cell_h * 3.5;
+        assert!(
+            sv.handle_content_click(gx, gy, &dnd, &mut render).is_some(),
+            "命中内部 Calendar 应被容器接管"
+        );
+        let evs = sv.take_pending_events();
+        let picked = evs
+            .iter()
+            .find(|e| e.event_type == crate::event::event::EventType::Change && e.widget_id == CAL_ID)
+            .expect("页内 Calendar 选中应冒泡 @change");
+        assert!(
+            picked.value.as_ref().and_then(|v| v.as_str()).map(|s| !s.is_empty()) == Some(true),
+            "选中那次应携日期值"
+        );
+        assert!(inner.lock().unwrap().as_any().downcast_ref::<crate::component::widget::calendar::Calendar>()
+            .unwrap().get_selected_date().is_some(), "应已选中一个日期");
+
+        // 头部 × 中心（与 Calendar::clear_rect 同源）
+        let clear_x = cx + cw - cell_w - 4.0 - 8.0;
+        let clear_y = cy + 14.0;
+        assert!(
+            sv.handle_content_click(clear_x, clear_y, &dnd, &mut render).is_some(),
+            "命中 × 也应被容器接管"
+        );
+        let evs2 = sv.take_pending_events();
+        let cleared = evs2
+            .iter()
+            .find(|e| e.event_type == crate::event::event::EventType::Change && e.widget_id == CAL_ID)
+            .expect("清除应冒泡空值 @change");
+        assert_eq!(cleared.value.as_ref().and_then(|v| v.as_str()), Some(""), "清除应携空串");
+        assert!(
+            inner.lock().unwrap().as_any().downcast_ref::<crate::component::widget::calendar::Calendar>()
+                .unwrap().get_selected_date().is_none(),
+            "清除后应不再处于选中态"
         );
     }
 }

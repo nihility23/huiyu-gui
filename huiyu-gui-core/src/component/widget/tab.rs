@@ -3224,7 +3224,23 @@ impl TabControl {
                         }
                     }
                     if let Some(calendar) = w.as_any_mut().downcast_mut::<crate::component::widget::calendar::Calendar>() {
-                        if calendar.handle_click(mx, adjusted_y).is_some() {
+                        let picked = calendar.handle_click(mx, adjusted_y);
+                        // 点头部 × 清除：清除不算选中（handle_click 返回 None），另走 pending 通道取空值
+                        let cleared = calendar.take_pending_change();
+                        if picked.is_some() || cleared.is_some() {
+                            // 选中/清除均以页内子件 id 冒泡 @change（与 registry 顶层 Calendar 臂同语义）。
+                            // 此前本臂只吞下点击不派发任何事件，页内 Calendar 的 @change 一直是断的。
+                            if *cid != 0 {
+                                let val = match picked {
+                                    Some((cy, cm, cd)) => Some(format!("{}-{}-{}", cy, cm, cd)),
+                                    None => cleared,
+                                };
+                                if let Some(v) = val {
+                                    self.pending_events.push(crate::event::event::Event::new(
+                                        crate::event::event::EventType::Change, *cid)
+                                        .with_value(v));
+                                }
+                            }
                             return Some(String::new());
                         }
                     }
