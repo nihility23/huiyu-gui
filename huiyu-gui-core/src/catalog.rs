@@ -72,7 +72,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("BoxLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("Breadcrumb", &["separator"]),
     pair("Button", &["active", "active-bar-color", "active-bar-width", "active-group", "active-value", "background-color", "border-color", "border-radius", "border-width", "circle", "color", "disabled", "font-size", "icon", "icon-height", "icon-width", "plain", "round", "text", "type"]),
-    pair("Calendar", &["first-day-of-week", "month", "selected-day", "year"]),
+    pair("Calendar", &["clearable", "first-day-of-week", "month", "selected-day", "year"]),
     pair("Canvas", &["background-color", "border-color", "border-radius", "border-width", "id"]),
     pair("Carousel", &["autoplay", "interval"]),
     pair("Cascader", &["placeholder", "value"]),
@@ -84,7 +84,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Collapse", &["arrow-color", "background-color", "border-color", "content", "content-color", "content-line-height", "content-padding", "disabled", "expanded", "header-color", "header-disabled-color", "header-disabled-text-color", "header-height", "header-hover-color", "header-hover-text-color", "header-text-color", "mode", "text", "text-color", "title"]),
     pair("ColorPicker", &["color", "format", "show-alpha", "value"]),
     pair("ContextMenu", &["close-on-click-outside", "name"]),
-    pair("DatePicker", &["day", "month", "placeholder", "range", "year"]),
+    pair("DatePicker", &["clearable", "day", "month", "placeholder", "range", "year"]),
     pair("Dialog", &["background-color", "border-color", "border-width", "closable", "content", "mask-closable", "modal", "show-buttons", "title", "visible"]),
     pair("Divider", &["color", "font-size", "margin", "orientation", "style", "text", "text-align", "text-color", "text-offset", "thickness"]),
     pair("Drawer", &["background-color", "border-color", "border-width", "closable", "close-on-click-modal", "content", "placement", "title", "visible"]),
@@ -133,7 +133,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     // 定时器（非可视 tick 驱动器）：`cron` 声明即走 crontab 模式，否则按 `interval` 固定频率。
     pair("Timer", &["cron", "interval", "repeat", "running", "timezone-offset"]),
     pair("ToolBar", &["button-width"]),
-    pair("Tooltip", &["background-color", "delay", "direction", "font-size", "gap", "max-width", "target-text", "target-text-color", "text"]),
+    pair("Tooltip", &["arrow-color", "arrow-size", "background-color", "bg-color", "border-color", "border-radius", "border-width", "delay", "direction", "font-family", "font-size", "font-weight", "gap", "max-width", "padding-h", "padding-v", "show-arrow", "target-text", "target-text-color", "text", "text-color"]),
     pair("Tree", &["background-color", "border", "border-color", "border-radius", "border-width", "checkable", "drop-into", "id", "indent-width", "row-height", "scroll-easing", "scroll-inertia", "searchable"]),
     pair("TreeSelect", &["border-radius", "placeholder", "value"]),
     pair("Upload", &["accept", "max-files"]),
@@ -295,7 +295,7 @@ pub fn guess_kind(name: &str) -> AttrKind {
         }
         return AttrKind::Length;
     }
-    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle") {
+    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow") {
         return AttrKind::Bool;
     }
     if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language") {

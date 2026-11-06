@@ -51,6 +51,32 @@ async fn on_date_range_change(&mut self, ev: &Event) {
 }
 ```
 
+### 清除已选日期
+
+`clearable: true`（默认关闭）后，**鼠标悬停到输入框上**时，右侧的 📅 会变成一个 `×`：点一下即清空选中值、输入框回到占位文本，并派发一次 **`value` 为空串**的 `@change`。面板展开时不出现 `×`（此时输入框区域的点击专心用于收起面板）；无选中值时也不出现。
+
+范围模式下一次清除会**连起止两段一并清空**；即使只选了开始日期（尚未选结束）也能清。
+
+```qml
+DatePicker {
+    width: 180px
+    height: 32px
+    year: 2026
+    month: 9
+    day: 29
+    clearable: true
+    @change: "on_date_change"
+}
+```
+
+```rust
+#[callback]
+async fn on_date_change(&mut self, ev: &Event) {
+    // 选中：Some("2026-09-29")；清除：Some("")
+    info!("[zoo] 日期: {:?}", ev.value());
+}
+```
+
 ## DatePicker Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -59,6 +85,7 @@ async fn on_date_range_change(&mut self, ev: &Event) {
 | month | 初始月份 | number | 1 ~ 12 | 当前月 |
 | day | 初始选中日，设置后输入框显示 `YYYY-MM-DD`（范围模式忽略） | number | 1 ~ 31 | 无（未选中） |
 | range | 是否为开始/结束范围选择模式 | boolean | true / false | false |
+| clearable | 是否允许清除已选日期（悬停时 📅 变 `×`） | boolean | true / false | false |
 | placeholder | 未选择时输入框的占位文本 | string | — | 「请选择日期」/「选择日期范围」 |
 
 ## DatePicker API
@@ -66,22 +93,30 @@ async fn on_date_range_change(&mut self, ev: &Event) {
 | 方法 | 说明 | 返回 |
 |------|------|------|
 | `get_selected_date()` | 获取当前选中日期字符串（范围模式为 `开始 ~ 结束`） | `Option<String>` |
-| `handle_click(mx, my)` | 处理点击：展开/收起面板、切月、选中日期，返回状态是否变化 | `bool` |
-| `handle_mouse_move(mx, my)` | 更新输入框/单元格/月份按钮的悬停状态 | `bool` |
+| `has_value()` | 是否已有可清除的选中值（范围模式看起止任一端） | `bool` |
+| `clear()` | 清空选中值与显示文本（**不动浏览年月**，也不补发 `@change`） | — |
+| `is_clear_button_clicked(mx, my)` | 点击是否落在 `×` 上（**不检查悬停**，以便触屏使用） | `bool` |
+| `handle_click(mx, my, source_id)` | 处理点击，返回需注册的 Overlay 动作（`Open`/`Close`/`KeepExpanded`/`Clear`/`Ignored`） | `DatePickerClickAction` |
+| `handle_mouse_move(mx, my)` | 更新输入框/单元格/月份按钮的悬停状态 | `(bool, bool)` |
 
 ## DatePicker Events
 
 | 事件名 | 说明 | 回调参数 |
 |--------|------|----------|
-| @change | 选中日期（单选）或确定范围（`range` 模式，且开始与结束均已选定）后收起面板时派发 | `&Event`，`value` 为日期串：单选 `YYYY-MM-DD`；范围 `YYYY-MM-DD ~ YYYY-MM-DD` |
+| @change | 选中日期（单选）或确定范围（`range` 模式，且开始与结束均已选定）后收起面板时派发；开启 `clearable` 后点 `×` 清除时也派发 | `&Event`，`value` 为日期串：单选 `YYYY-MM-DD`，范围 `YYYY-MM-DD ~ YYYY-MM-DD`，**清除为空串** |
 
 > 范围模式下，仅选好开始（未选结束）时不派发 `@change`；须待两次点击确定完整区间后一次性派发。
+>
+> DatePicker 位于 **ScrollView 内容区**时，收起面板的 `@change` 与 `clearable` 清除的空值同样以**该选择器自身的组件 id** 冒泡，
+> 与顶层一致（清除走独立的 `DatePickerClickAction::Clear` 分支，不能沿用 Close 的「有值才发」口径）。
 
 ::: warning 注意
-- 未选中日期时输入框以占位色显示 `年/月`，右侧带 📅 图标。
+- 未选中日期时输入框以占位色显示 `年/月`，右侧带 📅 图标；开启 `clearable` 且有值且悬停时，该图标被 `×` 取代（二者同位，不并存）。
+- 命中判定**不看悬停**（与 Input 的 `clearable` 同口径），否则触屏设备（不产生 mouse_move）将完全没有清除能力。
+- 清除只清 `selected_day` / `range_start` / `range_end` / 显示文本，**不动 `view_*` 浏览年月**：清除后重新展开仍停在上次浏览的月份。
 - 面板固定高度 240px；单选模式宽度取 `max(width, 240)`，**范围模式为左右两列并排，总宽为其两倍**。点击面板外区域会收起。
 - 范围模式两个日历各自可独立翻月；选定开始后端会自动将右列对齐到开始的下一个月。
-- 切换上/下月会清空当前选中；仅当月日期可被选中。
+- 切换上/下月会清空当前选中（这是 Calendar/DatePicker 的既有语义，与 `clearable` 无关）；仅当月日期可被选中。
 - 面板向**下**弹出，需保证下方有足够空间，建议置于 ScrollView/窗口上部时注意裁剪。
 :::
 

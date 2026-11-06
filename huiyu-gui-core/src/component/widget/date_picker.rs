@@ -30,6 +30,10 @@ pub enum DatePickerClickAction {
     Open(Option<OverlayEntry>),
     /// 面板已收起，需注销 Overlay 并标记脏（entry 为 Some 表示本次选中了日期）
     Close(Option<OverlayEntry>),
+    /// 已点击 × 清除按钮：选中值被清空，面板本就是收起态故无需动 Overlay，
+    /// 但必须重绘输入框并派发空值 @change（不能沿用 Close 的「有值才派发」口径，
+    /// 否则清除后 get_selected_date() 返回 None，调用方什么都不会发）。
+    Clear,
 }
 
 /// 日期选择器组件
@@ -50,6 +54,8 @@ pub struct DatePicker {
     pub selected_day: Option<u32>,
     /// 是否为范围（开始/结束）选择模式（DSL `range: true` 开启）
     pub range: bool,
+    /// 是否允许清除已选日期（DSL `clearable: true` 开启，默认关闭）
+    pub clearable: bool,
     /// 范围选择的开始日期 (年, 月, 日)
     pub range_start: Option<(i32, u32, u32)>,
     /// 范围选择的结束日期 (年, 月, 日)
@@ -114,6 +120,9 @@ impl DatePicker {
     const GAP: f32 = 4.0;
     /// 范围双日历：每面板 6 行 × 7 列 = 42 个单元格，用于编码 hover 所属面板
     const CELLS_PER_PANEL: i32 = 42;
+    /// 清除按钮（×）边长与右侧内缩，与 Input 的 clearable 完全同参
+    const CLEAR_SIZE: f32 = 16.0;
+    const CLEAR_INSET: f32 = 8.0;
 
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
         let (ty, tm, td) = Self::today();
@@ -123,6 +132,7 @@ impl DatePicker {
             month: tm,
             selected_day: None,
             range: false,
+            clearable: false,
             range_start: None,
             range_end: None,
             view_year: ty,
@@ -226,6 +236,94 @@ impl DatePicker {
         }
     }
 
+    /// 是否已有可清除的选中值。范围模式只要起止任一端存在即算有值，
+    /// 否则「只点了开始日期」这种半成品状态会没有清除入口、又只能展开面板才能重置。
+    pub fn has_value(&self) -> bool {
+        if self.range {
+            self.range_start.is_some() || self.range_end.is_some()
+        } else {
+            self.selected_day.is_some()
+        }
+    }
+
+    /// 清空选中值（范围模式连同起止一并清空）。
+    /// 只清值、不动 `view_*` 浏览年月：清除后重新展开仍停在上次浏览的月份。
+    pub fn clear(&mut self) {
+        self.selected_day = None;
+        self.range_start = None;
+        self.range_end = None;
+        self.display_text = String::new();
+    }
+
+    /// 清除按钮几何 (x, y, size)；`clearable` 未开启、无值或面板展开时返回 None。
+    /// 绘制与命中判定共用此一处，保证 × 出现在哪就能点哪；
+    /// 面板展开时不给清除入口，是为了让输入框区域的点击专心用于收起面板。
+    fn clear_rect(&self) -> Option<(f32, f32, f32)> {
+        if !self.clearable || self.is_expanded || !self.has_value() {
+            return None;
+        }
+        let x = self.x + self.width - Self::CLEAR_SIZE - Self::CLEAR_INSET;
+        let y = self.y + (self.height - Self::CLEAR_SIZE) / 2.0;
+        Some((x, y, Self::CLEAR_SIZE))
+    }
+
+    /// × 是否应绘制：在 `clear_rect` 基础上再要求鼠标悬停（与 Input 的 clearable 观感一致，
+    /// 常态仍显示 📅 日历图标）。
+    fn clear_button_shown(&self) -> bool {
+        self.clear_rect().is_some() && self.is_hovered
+    }
+
+    /// 点击是否落在清除按钮上。**不**检查 `is_hovered`，与 Input 同口径，
+    /// 否则触屏设备（不会产生 mouse_move）将完全没有清除能力。
+    pub fn is_clear_button_clicked(&self, mx: f32, my: f32) -> bool {
+        match self.clear_rect() {
+            Some((x, y, size)) => mx >= x && mx <= x + size && my >= y && my <= y + size,
+            None => false,
+        }
+    }
+
+    /// 绘制 ×：圆形底 + 两条对角线，复用 theme.input_clear_button_bg / input_clear_x_color
+    /// 两个色位，与 Input 的清除按钮同一套视觉，不另立配色口径。
+    fn render_clear_button(&self, render: &mut dyn Render) {
+        let (bx, by, size) = match self.clear_rect() {
+            Some(r) => r,
+            None => return,
+        };
+
+        use huiyu_gui_graphics::basic_shape::circle::Circle;
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
+
+        let theme = crate::theme::get_theme();
+
+        let bg_circle = Circle::new(bx + size / 2.0, by + size / 2.0, size / 2.0);
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.input_clear_button_bg)));
+        render.draw_shape(Shape::Circle(ShapeAttr(bg_circle, bg_draw_attr)));
+
+        let x_color = theme.input_clear_x_color;
+        let line_width = 1.6f32;
+        let pad = 4.5f32;
+        let x_draw_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(line_width as u32).color_style(ColorStyle::Color(x_color)));
+
+        let diag1 = Line {
+            p1: Point::new((bx + pad) as i32, (by + pad) as i32),
+            p2: Point::new((bx + size - pad) as i32, (by + size - pad) as i32),
+            width: line_width,
+            color: x_color,
+        };
+        render.draw_shape(Shape::Line(ShapeAttr(diag1, x_draw_attr.clone())));
+
+        let diag2 = Line {
+            p1: Point::new((bx + size - pad) as i32, (by + pad) as i32),
+            p2: Point::new((bx + pad) as i32, (by + size - pad) as i32),
+            width: line_width,
+            color: x_color,
+        };
+        render.draw_shape(Shape::Line(ShapeAttr(diag2, x_draw_attr)));
+    }
+
     /// 单个月历列宽（与输入框等宽，最小 240）
     fn month_col_w(&self) -> f32 {
         self.width.max(240.0)
@@ -266,6 +364,11 @@ impl DatePicker {
     pub fn handle_click(&mut self, mx: f32, my: f32, source_id: u64) -> DatePickerClickAction {
         // 点击输入框区域：切换展开
         if mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height {
+            // 清除优先于展开切换：命中 × 只清值，不应顺带把面板展开出去
+            if self.is_clear_button_clicked(mx, my) {
+                self.clear();
+                return DatePickerClickAction::Clear;
+            }
             if self.is_expanded {
                 self.is_expanded = false;
                 return DatePickerClickAction::Close(None);
@@ -841,6 +944,12 @@ impl Widget for DatePicker {
         render.draw_shape(Shape::Text(ShapeAttr(text_shape,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
 
+        // 输入框右侧图标：开启清除且有值且悬停时以 × 取代 📅（二者同位，不并存）
+        if self.clear_button_shown() {
+            self.render_clear_button(render);
+            return;
+        }
+
         // 日历图标
         let icon_text = "📅";
         let icon_x = self.x + self.width - 24.0;
@@ -867,5 +976,140 @@ impl Widget for DatePicker {
             return;
         }
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+/// **日历选择器的清除能力（`clearable`）**：opt-in、只在收起态且有值时给入口，
+/// 命中判定不看悬停（触屏也要能清），清除只清值不动浏览年月，
+/// 且必须走新的 `Clear` 动作码而非沿用 `Close` 的「有选中值才派发 @change」口径。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DP_X: f32 = 10.0;
+    const DP_Y: f32 = 40.0;
+    const DP_W: f32 = 200.0;
+    const DP_H: f32 = 36.0;
+    /// × 的几何中心（与 `clear_rect` 同源：右缘内缩 8、边长 16、垂直居中）
+    const CLEAR_CX: f32 = DP_X + DP_W - 16.0 - 8.0 + 8.0;
+    const CLEAR_CY: f32 = DP_Y + (DP_H - 16.0) / 2.0 + 8.0;
+
+    /// 已选中 2026-09-29 的单选选择器
+    fn picker() -> DatePicker {
+        let mut dp = DatePicker::new(DP_X, DP_Y, DP_W, DP_H);
+        dp.year = 2026;
+        dp.month = 9;
+        dp.selected_day = Some(29);
+        dp.view_year = 2026;
+        dp.view_month = 9;
+        dp.display_text = "2026-09-29".to_string();
+        dp
+    }
+
+    /// 默认关闭：点 × 位置应仍走「展开面板」的原路径，老项目零行为变化。
+    #[test]
+    fn clearable_off_keeps_legacy_expand_on_click() {
+        let mut dp = picker();
+        assert!(!dp.clearable, "clearable 应为 opt-in");
+        assert!(!dp.is_clear_button_clicked(CLEAR_CX, CLEAR_CY));
+        let action = dp.handle_click(CLEAR_CX, CLEAR_CY, 1);
+        assert!(matches!(action, DatePickerClickAction::Open(_)), "未开启清除时该点应仍展开面板");
+        assert_eq!(dp.selected_day, Some(29), "不应误清");
+    }
+
+    /// 有值才有清除入口；面板展开时也不给（输入框区域的点击专心用于收起面板）。
+    #[test]
+    fn clear_entry_requires_value_and_collapsed_panel() {
+        let mut dp = picker();
+        dp.clearable = true;
+        assert!(dp.is_clear_button_clicked(CLEAR_CX, CLEAR_CY));
+
+        dp.clear();
+        assert!(!dp.is_clear_button_clicked(CLEAR_CX, CLEAR_CY), "空值时不应有清除入口");
+
+        let mut dp2 = picker();
+        dp2.clearable = true;
+        dp2.is_expanded = true;
+        assert!(!dp2.is_clear_button_clicked(CLEAR_CX, CLEAR_CY), "展开态不应有清除入口");
+    }
+
+    /// 命中区与绘制区同源：矩形两对角点命中，左移到日期文本区不命中。
+    #[test]
+    fn clear_hit_matches_draw_rect() {
+        let mut dp = picker();
+        dp.clearable = true;
+        // clear_rect = [186,202] × [50,66]（右缘内缩 8、边长 16、在 36px 框内垂直居中）
+        assert!(dp.is_clear_button_clicked(DP_X + DP_W - 24.0, DP_Y + 10.0), "左上角应命中");
+        assert!(dp.is_clear_button_clicked(DP_X + DP_W - 8.0, DP_Y + 26.0), "右下角应命中");
+        assert!(!dp.is_clear_button_clicked(DP_X + DP_W - 40.0, CLEAR_CY), "日期文本区不应命中");
+    }
+
+    /// `Clear` 动作码：单选清干净且不动浏览年月；范围模式连起止一并清。
+    #[test]
+    fn clear_action_empties_value_but_keeps_viewed_month() {
+        let mut dp = picker();
+        dp.clearable = true;
+        dp.view_year = 2031;
+        dp.view_month = 3;
+        let action = dp.handle_click(CLEAR_CX, CLEAR_CY, 7);
+        assert!(matches!(action, DatePickerClickAction::Clear), "命中 × 应返回 Clear而非展开/收起");
+        assert_eq!(dp.selected_day, None);
+        assert!(dp.display_text.is_empty());
+        assert!(!dp.is_expanded, "清除不应顺带展开面板");
+        assert_eq!((dp.view_year, dp.view_month), (2031, 3), "清除只清值，不动浏览年月");
+
+        let mut rp = picker();
+        rp.range = true;
+        rp.clearable = true;
+        rp.selected_day = None;
+        rp.range_start = Some((2026, 9, 1));
+        rp.range_end = Some((2026, 9, 9));
+        rp.display_text = "2026-09-01 ~ 2026-09-09".to_string();
+        assert!(rp.has_value());
+        rp.clear();
+        assert!(rp.range_start.is_none() && rp.range_end.is_none(), "范围模式应起止一并清空");
+        assert!(!rp.has_value());
+    }
+
+    /// 只点了开始日期的半成品状态也算有值：否则既没清除入口、又只能展开面板才能重置。
+    #[test]
+    fn half_range_start_alone_is_clearable() {
+        let mut dp = picker();
+        dp.range = true;
+        dp.clearable = true;
+        dp.selected_day = None;
+        dp.display_text.clear();
+        dp.range_start = Some((2026, 9, 1));
+        assert!(dp.has_value());
+        assert!(dp.is_clear_button_clicked(CLEAR_CX, CLEAR_CY));
+    }
+
+    /// DSL 静态写法经工厂臂落字段，`{{}}` 绑定与设计器实时编辑走 `Widget::set_attr`，两通道同口径。
+    #[test]
+    fn dsl_clearable_reaches_field_via_factory_and_set_attr() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(r#"DatePicker { clearable: true width: 200px height: 36px }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("DatePicker 应创建成功");
+        assert!(
+            ptr.lock().unwrap().as_any().downcast_ref::<DatePicker>().unwrap().clearable,
+            "`clearable: true` 应经工厂臂落字段"
+        );
+
+        // 未写 clearable 的老项目仍应保持关闭
+        let plain = parse_layout(r#"DatePicker { width: 200px height: 36px }"#);
+        let plain_layouts = huiyu_gui_ui::tree::locate::locate(&plain);
+        let pptr = crate::component::widget::widget_trait::create_widget(&plain[0], &plain_layouts[0], 1.0)
+            .expect("DatePicker 应创建成功");
+        assert!(!pptr.lock().unwrap().as_any().downcast_ref::<DatePicker>().unwrap().clearable);
+
+        // 运行期通道：派生宏按 bool 字段自动映射，无需手写分支
+        let mut guard = pptr.lock().unwrap();
+        guard.set_attr("clearable", "true");
+        assert!(guard.as_any().downcast_ref::<DatePicker>().unwrap().clearable, "set_attr 应能开启清除能力");
+        guard.set_attr("clearable", "false");
+        assert!(!guard.as_any().downcast_ref::<DatePicker>().unwrap().clearable);
     }
 }

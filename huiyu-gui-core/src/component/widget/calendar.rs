@@ -32,6 +32,8 @@ pub struct Calendar {
     pub month: u32,
     /// 选中的日期（日，1-31），None 表示未选中
     pub selected_day: Option<u32>,
+    /// 是否允许清除选中日期（DSL `clearable: true` 开启，默认关闭）
+    pub clearable: bool,
     /// 今天的年份
     pub today_year: i32,
     /// 今天的月份（1-12）
@@ -84,7 +86,17 @@ pub struct Calendar {
     day_text_widths: RefCell<[f32; 31]>,
     /// 日期文本宽度是否已计算
     day_widths_computed: Cell<bool>,
+    /// 本次交互是否由用户点 × 清除了选中值（供事件派发层取用空值 @change）
+    pending_clear: bool,
 }
+
+/// Calendar 点击命中头部「下一月」区域的哨兵日号（合法日号只到 31）
+const HIT_NEXT_MONTH: u32 = 32;
+/// Calendar 点击命中头部清除按钮的哨兵日号
+const HIT_CLEAR: u32 = 33;
+/// 头部清除按钮（×）边长与距「下一月」按钮带的间隙
+const CLEAR_SIZE: f32 = 16.0;
+const CLEAR_GAP: f32 = 4.0;
 
 impl Calendar {
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
@@ -95,6 +107,7 @@ impl Calendar {
             year: today_year,
             month: today_month,
             selected_day: None,
+            clearable: false,
             today_year,
             today_month,
             today_day,
@@ -121,6 +134,7 @@ impl Calendar {
             cached_month: Cell::new(0),
             day_text_widths: RefCell::new([0.0; 31]),
             day_widths_computed: Cell::new(false),
+            pending_clear: false,
         }
     }
 
@@ -222,6 +236,95 @@ impl Calendar {
         }
     }
 
+    /// 是否已有可清除的选中值
+    pub fn has_value(&self) -> bool {
+        self.selected_day.is_some()
+    }
+
+    /// 清空选中日期。
+    /// 注意：与 `prev_month`/`next_month` 不同，本方法不触发翻月；也不记 `pending_clear`，
+    /// 因为程序化调用（事件回调里 `clear()`）不应自己补发 @change，否则会形同重入。
+    pub fn clear(&mut self) {
+        self.selected_day = None;
+    }
+
+    /// 取走并复位「用户点 × 清除」标志：清除后 `get_selected_date()` 返回 None，
+    /// 沿用「有选中值才派发 @change」的旧口径就会出现“点了 ×、界面清空了、
+    /// 但绑定/业务侧不知道”的断层，故需要一个不依赖选中值的显式冒泡通道。
+    /// 返回 Some("") 表示应派发一次空值 @change。
+    pub fn take_pending_change(&mut self) -> Option<String> {
+        if self.pending_clear {
+            self.pending_clear = false;
+            Some(String::new())
+        } else {
+            None
+        }
+    }
+
+    /// 头部清除按钮几何 (x, y, size)；`clearable` 未开启或无选中值时返回 None。
+    /// 位于「下一月」按钮带左侧，绘制与命中共用此处，保证看到就能点到。
+    /// 不要求悬停才显示（与 DatePicker 有别）：Calendar 本身就是一个展开的大面板，
+    /// 且没有控件级 hover 字段，要求悬停反而会让触屏无处可点。
+    fn clear_rect(&self) -> Option<(f32, f32, f32)> {
+        if !self.clearable || !self.has_value() {
+            return None;
+        }
+        let cell_width = self.width / 7.0;
+        let x = self.x + self.width - cell_width - CLEAR_GAP - CLEAR_SIZE;
+        let y = self.y + (self.header_height - CLEAR_SIZE) / 2.0;
+        Some((x, y, CLEAR_SIZE))
+    }
+
+    /// 点击是否落在头部清除按钮上
+    pub fn is_clear_button_clicked(&self, mx: f32, my: f32) -> bool {
+        match self.clear_rect() {
+            Some((x, y, size)) => mx >= x && mx <= x + size && my >= y && my <= y + size,
+            None => false,
+        }
+    }
+
+    /// 绘制 ×：圆形底 + 两条对角线，与 Input / DatePicker 的 clearable 共用同一套视觉与色位。
+    fn render_clear_button(&self, render: &mut dyn Render) {
+        let (bx, by, size) = match self.clear_rect() {
+            Some(r) => r,
+            None => return,
+        };
+
+        use huiyu_gui_graphics::attr::StrokeAttr;
+        use huiyu_gui_graphics::basic_shape::circle::Circle;
+        use huiyu_gui_graphics::basic_shape::line::Line;
+        use huiyu_gui_graphics::basic_shape::point::Point;
+
+        let theme = crate::theme::get_theme();
+
+        let bg_circle = Circle::new(bx + size / 2.0, by + size / 2.0, size / 2.0);
+        let bg_draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.input_clear_button_bg)));
+        render.draw_shape(Shape::Circle(ShapeAttr(bg_circle, bg_draw_attr)));
+
+        let x_color = theme.input_clear_x_color;
+        let line_width = 1.6f32;
+        let pad = 4.5f32;
+        let x_draw_attr = DrawAttr::new()
+            .stroke_attr(StrokeAttr::new().line_width(line_width as u32).color_style(ColorStyle::Color(x_color)));
+
+        let diag1 = Line {
+            p1: Point::new((bx + pad) as i32, (by + pad) as i32),
+            p2: Point::new((bx + size - pad) as i32, (by + size - pad) as i32),
+            width: line_width,
+            color: x_color,
+        };
+        render.draw_shape(Shape::Line(ShapeAttr(diag1, x_draw_attr.clone())));
+
+        let diag2 = Line {
+            p1: Point::new((bx + size - pad) as i32, (by + pad) as i32),
+            p2: Point::new((bx + pad) as i32, (by + size - pad) as i32),
+            width: line_width,
+            color: x_color,
+        };
+        render.draw_shape(Shape::Line(ShapeAttr(diag2, x_draw_attr)));
+    }
+
     /// 获取选中的日期 (year, month, day)
     pub fn get_selected_date(&self) -> Option<(i32, u32, u32)> {
         self.selected_day.map(|d| (self.year, self.month, d))
@@ -298,13 +401,17 @@ impl Calendar {
         let header_y = self.y;
         if my >= header_y && my <= header_y + self.header_height {
             let cell_width = self.width / 7.0;
+            // 清除按钮（×）优先：位于 prev/next 两带之间的空白区，与两者不重叠
+            if self.is_clear_button_clicked(mx, my) {
+                return Some((self.year, self.month, HIT_CLEAR));
+            }
             // 上一月按钮区域
             if mx >= self.x && mx < self.x + cell_width {
                 return Some((self.year, self.month, 0)); // 0 表示上一月
             }
             // 下一月按钮区域
             if mx >= self.x + self.width - cell_width && mx <= self.x + self.width {
-                return Some((self.year, self.month, 32)); // 32 表示下一月
+                return Some((self.year, self.month, HIT_NEXT_MONTH));
             }
             return None;
         }
@@ -334,7 +441,7 @@ impl Calendar {
         None
     }
 
-    /// 处理鼠标点击，返回选中的日期
+    /// 处理鼠标点击，返回选中的日期（翻月/清除不算选中，返回 None）
     pub fn handle_click(&mut self, mx: f32, my: f32) -> Option<(i32, u32, u32)> {
         let result = self.hit_test(mx, my)?;
         let (_, _, day) = result;
@@ -343,8 +450,14 @@ impl Calendar {
             self.prev_month();
             return None;
         }
-        if day == 32 {
+        if day == HIT_NEXT_MONTH {
             self.next_month();
+            return None;
+        }
+        if day == HIT_CLEAR {
+            // 只清值不翻月；清完记 pending_clear 供上层冒泡空值 @change
+            self.clear();
+            self.pending_clear = true;
             return None;
         }
 
@@ -435,6 +548,9 @@ impl Widget for Calendar {
         let title_draw_attr = DrawAttr::new()
             .fill_attr(FillAttr::new().color_style(ColorStyle::Color(self.header_text_color)));
         render.draw_shape(Shape::Text(ShapeAttr(title_text, title_draw_attr)));
+
+        // 开启 clearable 且有选中日期时，头部补绘 × 清除按钮
+        self.render_clear_button(render);
 
         // ===== 星期标题行 =====
         let weekday_y = self.y + self.header_height;
@@ -564,5 +680,160 @@ impl Widget for Calendar {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        // 本组件未派生 BindableWidget，可绑定字段需在此逐个接手，否则 `{{}}` 绑定与设计器实时编辑会默默失效
+        match attr_name {
+            "clearable" => {
+                self.clearable = crate::ui::attr_parse::parse_bool(value);
+                return;
+            }
+            _ => {}
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+/// **日历控件的清除能力（`clearable`）**：opt-in、头部 × 只在有选中日期时出现，
+/// 命中走 `HIT_CLEAR` 哨兵（与翻月的 0/32 同机制），清除后必须经 `take_pending_change`
+/// 冒泡一次空值 @change——否则界面清空了而绑定与业务侧毫无察觉。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CAL_W: f32 = 320.0;
+    const CAL_H: f32 = 300.0;
+    const HEADER_H: f32 = 28.0;
+
+    /// 头部 × 的中心（与 `clear_rect` 同源：位「下一月」按钮带左侧 4px，边长 16）
+    fn clear_center() -> (f32, f32) {
+        let cell_width = CAL_W / 7.0;
+        let x = CAL_W - cell_width - 4.0 - 16.0;
+        (x + 8.0, (HEADER_H - 16.0) / 2.0 + 8.0)
+    }
+
+    /// 「下一月」按钮带中心（用于确认 × 不抢占翻月命中）
+    fn next_center() -> (f32, f32) {
+        let cell_width = CAL_W / 7.0;
+        (CAL_W - cell_width / 2.0, HEADER_H / 2.0)
+    }
+
+    /// 已选中 2026-09-29 的日历
+    fn calendar() -> Calendar {
+        let mut c = Calendar::new(0.0, 0.0, CAL_W, CAL_H);
+        c.year = 2026;
+        c.month = 9;
+        c.selected_day = Some(29);
+        c
+    }
+
+    /// 默认关闭：该点仍只是头部空白区，不产生任何清除副作用。
+    #[test]
+    fn clearable_off_leaves_header_untouched() {
+        let mut c = calendar();
+        assert!(!c.clearable, "clearable 应为 opt-in");
+        let (mx, my) = clear_center();
+        assert!(!c.is_clear_button_clicked(mx, my));
+        assert!(c.hit_test(mx, my).is_none(), "未开启清除时该点应仍是头部空白区");
+        assert!(c.handle_click(mx, my).is_none());
+        assert_eq!(c.selected_day, Some(29), "不应误清");
+        assert_eq!(c.take_pending_change(), None);
+    }
+
+    /// × 命中走哨兵 33，且不抢占 prev/next 两带的既有命中（0 / 32）。
+    #[test]
+    fn clear_button_uses_sentinel_and_does_not_steal_month_nav() {
+        let mut c = calendar();
+        c.clearable = true;
+        let (mx, my) = clear_center();
+        assert_eq!(c.hit_test(mx, my), Some((2026, 9, HIT_CLEAR)), "× 应命中清除哨兵");
+        let (nx, ny) = next_center();
+        assert_eq!(c.hit_test(nx, ny), Some((2026, 9, HIT_NEXT_MONTH)), "下一月带不应被抢占");
+        assert_eq!(c.hit_test(10.0, 14.0), Some((2026, 9, 0)), "上一月带不应被抢占");
+    }
+
+    /// 点 × 后：选中清空、月份不动，并恰好好冒泡一次空值 @change（pending 为一次性）。
+    #[test]
+    fn clicking_clear_empties_selection_and_bubbles_once() {
+        let mut c = calendar();
+        c.clearable = true;
+        let (mx, my) = clear_center();
+        assert!(c.handle_click(mx, my).is_none(), "清除不是选中，不应返回日期元组");
+        assert_eq!(c.selected_day, None);
+        assert_eq!((c.year, c.month), (2026, 9), "清除不应顺带翻月");
+        assert!(c.get_selected_date().is_none());
+        assert_eq!(c.take_pending_change(), Some(String::new()), "应冒泡一次空值 @change");
+        assert_eq!(c.take_pending_change(), None, "pending 为一次性，不得重复派发");
+    }
+
+    /// 无选中值时不给清除入口（避免点空白处误触发一次空 @change）。
+    #[test]
+    fn no_clear_entry_without_selection() {
+        let mut c = calendar();
+        c.clearable = true;
+        c.selected_day = None;
+        let (mx, my) = clear_center();
+        assert!(!c.is_clear_button_clicked(mx, my), "无选中值时不应出现清除入口");
+        assert!(c.handle_click(mx, my).is_none());
+        assert_eq!(c.take_pending_change(), None);
+    }
+
+    /// 正常选中不走 pending 通道；程序化 `clear()` 也不补发事件（否则会形同回调重入）。
+    #[test]
+    fn normal_selection_and_programmatic_clear_are_not_pendings() {
+        let mut c = calendar();
+        c.clearable = true;
+        c.select_day(15);
+        assert_eq!(c.get_selected_date(), Some((2026, 9, 15)));
+        assert_eq!(c.take_pending_change(), None, "选中不经 pending 通道");
+        c.clear();
+        assert!(c.selected_day.is_none());
+        assert_eq!((c.year, c.month), (2026, 9), "clear() 只清值不翻月");
+        assert_eq!(c.take_pending_change(), None, "程序化 clear() 不应补发 @change");
+    }
+
+    /// 翻月本就清空选中（既有语义），但不算用户清除，不应误发空值 @change。
+    #[test]
+    fn month_nav_still_drops_selection_without_clear_pending() {
+        let mut c = calendar();
+        c.clearable = true;
+        let (nx, ny) = next_center();
+        assert!(c.handle_click(nx, ny).is_none());
+        assert_eq!((c.year, c.month), (2026, 10));
+        assert_eq!(c.selected_day, None, "翻月本就清空选中");
+        assert_eq!(c.take_pending_change(), None, "翻月不算用户清除");
+    }
+
+    /// DSL 静态写法经工厂臂落字段，`{{}}` 绑定与设计器实时编辑走手写的 `Widget::set_attr`。
+    #[test]
+    fn dsl_clearable_reaches_field_via_factory_and_set_attr() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let src = r#"Calendar { clearable: true width: 320px height: 300px year: 2026 month: 9 selected-day: 29 }"#;
+        let comps = parse_layout(src);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Calendar 应创建成功");
+        {
+            let guard = ptr.lock().unwrap();
+            let c = guard.as_any().downcast_ref::<Calendar>().unwrap();
+            assert!(c.clearable, "`clearable: true` 应经工厂臂落字段");
+            assert_eq!(c.selected_day, Some(29));
+        }
+
+        let plain = parse_layout(r#"Calendar { width: 320px height: 300px }"#);
+        let plain_layouts = huiyu_gui_ui::tree::locate::locate(&plain);
+        let pptr = crate::component::widget::widget_trait::create_widget(&plain[0], &plain_layouts[0], 1.0)
+            .expect("Calendar 应创建成功");
+        let mut guard = pptr.lock().unwrap();
+        assert!(
+            !guard.as_any().downcast_ref::<Calendar>().unwrap().clearable,
+            "未写 clearable 时应默认关闭"
+        );
+        guard.set_attr("clearable", "true");
+        assert!(guard.as_any().downcast_ref::<Calendar>().unwrap().clearable, "set_attr 应能开启清除能力");
+        guard.set_attr("clearable", "false");
+        assert!(!guard.as_any().downcast_ref::<Calendar>().unwrap().clearable);
     }
 }

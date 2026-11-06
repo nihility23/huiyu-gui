@@ -1106,6 +1106,18 @@ impl AllComponents {
     #[callback]
     async fn on_select_change(&mut self, _event: &Event) { debug!("[AllComponents] Select changed"); }
 
+    /// DatePicker / Calendar 的 `@change`：选中携日期串，点 × 清除携**空串**
+    ///（只有开了 `clearable: true` 才可能收到空值）。清除时也弹通知，便于实机确认事件确实发出去了。
+    #[callback]
+    async fn on_date_clear(&mut self, event: &Event) {
+        let v = event.value.as_ref().and_then(|x| x.as_str()).unwrap_or("").to_string();
+        debug!("[AllComponents] Date @change -> {:?}", v);
+        if v.is_empty() {
+            global_api::notification("日期已清除", "@change 携空值（clearable）",
+                huiyu_gui::core::component::widget::common::MessageType::Info, 1600);
+        }
+    }
+
     /// TreeSelect 勾选变化 → `@change`（event.value=选中叶子 id 以逗号连接）：回显到状态标签。
     #[callback]
     async fn on_tree_select_change(&mut self, event: &Event) {
