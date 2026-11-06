@@ -8,9 +8,11 @@
 //!
 //! - 内边距：`padding-left/top/right/bottom` 优先，回落 `padding` 简写（与主引擎同源）；
 //! - 间距：只在**相邻可见**子件之间插入，共 `n - 1` 个 gap；
-//! - hidden 子件：不占位、不占 gap（级联）。
+//! - hidden 子件：不占位、不占 gap（级联）；
+//! - 尺寸：显式像素 > `wrap_content` 内容测量（[`size_or`]，与主引擎 `get_dimension` 同源）
+//!   > 宿主兜底，三者不可混为一谈。
 
-use huiyu_gui_ui::tree::locate::{get_padding, is_hidden_component};
+use huiyu_gui_ui::tree::locate::{content_size, get_padding, is_hidden_component};
 use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
 
 /// 读取像素属性：`px` / `dp` / `pt` / `hx` 换算与各容器原 `get_attr_px` 一致。
@@ -25,6 +27,26 @@ pub(crate) fn attr_px(c: &Component, key: &str) -> Option<f32> {
         }),
         _ => None,
     })
+}
+
+/// 子件落位尺寸：显式像素 > `wrap_content` 的内容自然尺寸 > 调用方兜底值。
+///
+/// 自绘容器不经过主布局引擎，历史上写成 `attr_px(c, "width").unwrap_or(80.0)`：那会把
+/// `width: wrap_content` 当成「没写宽度」落到魔法缺省，于是文字类组件（Label / Button /
+/// 内联文字 Switch …）在 ScrollView、Tab、Table 等容器内被压成 80×40，胶囊与文字被截断、
+/// 兄弟件叠在一起。本函数只接管**显式声明的** `wrap_content`（口径与主引擎 `get_dimension`
+/// 同源），未写属性时仍沿用各容器原有兜底，行为零回归。
+pub(crate) fn size_or(c: &Component, key: &str, fallback: f32) -> f32 {
+    attr_px(c, key).or_else(|| wrap_size(c, key)).unwrap_or(fallback)
+}
+
+/// 显式声明了 `wrap_content` 时的内容自然尺寸；其它取值（像素 / match_parent / 未写）返回 `None`。
+pub(crate) fn wrap_size(c: &Component, key: &str) -> Option<f32> {
+    if matches!(c.attributes.get(key), Some(AttrValue::WrapContent)) {
+        Some(content_size(c, if key == "height" { "height" } else { "width" }))
+    } else {
+        None
+    }
 }
 
 /// 读取权重（`weight: N`）；`width: 0px weight: 1` 的写法走这里。
@@ -108,7 +130,28 @@ mod tests {
         assert_eq!(attr_weight(&c, "height"), Some(1.0));
     }
 
-    /// gap 只在可见子件之间插入：hidden 既不占位也不占 gap。
+    /// 容器内的 `wrap_content` 必须由内容测量接管（内联文字 Switch 的胶囊盒按文字撑开），
+    /// 而「未写该属性」仍落到调用方兜底值——否则所有历史声明的落位几何都会被改写。
+    #[test]
+    fn size_or_measures_wrap_content_but_keeps_legacy_fallback_when_absent() {
+        let mut c = comp("Switch");
+        c.attributes.insert("inline-text".to_string(), AttrValue::Bool(true));
+        c.attributes.insert("active-text".to_string(), AttrValue::String("完整展示多个内容".to_string()));
+        c.attributes.insert("width".to_string(), AttrValue::WrapContent);
+        c.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        assert!(size_or(&c, "width", 80.0) > 150.0, "wrap_content 必须按文字撑开, got {}", size_or(&c, "width", 80.0));
+        assert!((size_or(&c, "height", 40.0) - 22.0).abs() < 0.5, "盒高应为胶囊高 14+8");
+
+        // 未写该属性：保持调用方兜底，不被内容测量接管（零回归）。
+        let bare = comp("Switch");
+        assert_eq!(size_or(&bare, "width", 80.0), 80.0);
+        // 显式像素优先于一切。
+        let mut fixed = comp("Switch");
+        num(&mut fixed, "width", 76.0);
+        assert_eq!(size_or(&fixed, "width", 80.0), 76.0);
+    }
+
+    /// gap 只在可见子件之间插入：hidden 子件不占位也不占 gap。
     #[test]
     fn gap_and_visible_children_skip_hidden() {
         let mut c = comp("VLayout");

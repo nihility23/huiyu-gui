@@ -695,7 +695,8 @@ impl Button {
 
 /// 将文本按可用宽度裁剪：超出则以省略号（...）截断，保证测量宽度不超过 `max_w`。
 /// 采用与居中排布一致的 `get_text_width` 度量，从末尾逐字回退直至放得下。
-fn truncate_text_to_width(render: &dyn Render, text: &str, font_size: f32, max_w: f32) -> String {
+/// `pub(crate)` 供同样需要「放不下就截断」的组件复用（如 Switch 内联文字），避免各处再抄一份。
+pub(crate) fn truncate_text_to_width(render: &dyn Render, text: &str, font_size: f32, max_w: f32) -> String {
     const ELLIPSIS: &str = "...";
     let ellipsis_w = render.get_text_width(ELLIPSIS, font_size);
     // 连省略号都放不下：不显示文本

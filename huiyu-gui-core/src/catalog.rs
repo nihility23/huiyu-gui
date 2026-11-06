@@ -118,7 +118,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("RichEditor", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "id", "line-height", "name", "placeholder", "readonly", "rows", "scroll-easing", "scroll-inertia", "value"]),
     pair("Scene3D", &["id"]),
     pair("ScrollView", &["background-color", "border-color", "border-radius", "border-width", "grid-color", "grid-size", "scroll-easing", "scroll-inertia", "scroll-speed", "space"]),
-    pair("Select", &["background-color", "border-color", "border-radius", "border-width", "chip-font-size", "clearable", "filterable", "multiple", "searchable"]),
+    pair("Select", &["background-color", "border-color", "border-radius", "border-width", "chip-font-size", "clearable", "disabled", "filterable", "multiple", "searchable"]),
     pair("Slider", &["active-icon", "end-value", "fill-color", "handle-color", "handle-height", "handle-shape", "handle-width", "hover-icon", "icon", "max", "min", "orientation", "range", "range-color", "show-marks", "show-value", "step", "track-color", "track-thickness", "value"]),
     pair("SpeedDial", &["arrangement", "background-color", "direction", "disabled", "enabled", "icon", "icon-color", "id", "item-shape", "item-size", "item-width", "name", "panel-bg-color", "panel-radius", "show-panel-bg", "spacing", "visible"]),
     pair("Splitter", &["background-color", "bar-color", "bar-thickness", "collapsible", "direction", "max-ratio", "min-ratio", "ratio"]),
@@ -126,7 +126,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Steps", &["current"]),
     pair("Surface", &["background-color", "border-color", "border-radius", "border-width", "id", "z-order-on-top"]),
     pair("SwipeLayout", &["action-width", "item-height", "text"]),
-    pair("Switch", &["active-image", "active-text", "checked", "color", "inactive-color", "inactive-image", "inactive-text", "text-color"]),
+    pair("Switch", &["active-image", "active-text", "checked", "color", "font-size", "inactive-color", "inactive-image", "inactive-text", "inline-prompt", "inline-text", "text-color"]),
     pair("Tab", &["addable", "background-color", "border-color", "border-radius", "border-width", "closable", "id", "scroll-arrow-left", "scroll-arrow-next", "scroll-arrow-prev", "scroll-arrow-right", "switchable", "tab-height", "tab-position", "tab-style"]),
     pair("Table", &["background-color", "border-color", "border-width", "checkbox-width", "column-line", "column-line-color", "column-line-width", "editable", "field", "fixed", "header", "header-bg-color", "header-height", "header-text-color", "hover-bg-color", "row-height", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia", "selectable", "span-method", "stripe", "stripe-bg-color", "title", "width"]),
     pair("TextArea", &["border-color", "border-radius", "border-width", "font-size", "line-height", "maxlength", "placeholder", "readonly", "resize", "rows", "scroll-easing", "scroll-inertia", "value", "wrap"]),
@@ -134,7 +134,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Timer", &["cron", "interval", "repeat", "running", "timezone-offset"]),
     pair("ToolBar", &["button-width"]),
     pair("Tooltip", &["background-color", "delay", "direction", "font-size", "gap", "max-width", "target-text", "target-text-color", "text"]),
-    pair("Tree", &["background-color", "border", "border-color", "border-radius", "border-width", "checkable", "id", "indent-width", "row-height", "scroll-easing", "scroll-inertia", "searchable"]),
+    pair("Tree", &["background-color", "border", "border-color", "border-radius", "border-width", "checkable", "drop-into", "id", "indent-width", "row-height", "scroll-easing", "scroll-inertia", "searchable"]),
     pair("TreeSelect", &["border-radius", "placeholder", "value"]),
     pair("Upload", &["accept", "max-files"]),
     pair("Video", &["autoplay", "background-color", "fit", "fps", "id", "loop", "src", "volume"]),
@@ -295,7 +295,7 @@ pub fn guess_kind(name: &str) -> AttrKind {
         }
         return AttrKind::Length;
     }
-    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle") {
+    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle") {
         return AttrKind::Bool;
     }
     if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language") {

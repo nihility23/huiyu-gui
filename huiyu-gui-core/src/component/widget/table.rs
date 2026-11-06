@@ -2031,7 +2031,7 @@ impl Table {
             } else if let Some(weight) = layout_util::attr_weight(child, "weight") {
                 total_weight += weight;
             } else {
-                fixed_total += layout_util::attr_px(child, "width").unwrap_or(80.0);
+                fixed_total += layout_util::size_or(child, "width", 80.0);
             }
         }
 
@@ -2052,12 +2052,12 @@ impl Table {
             } else if let Some(weight) = layout_util::attr_weight(child, "weight") {
                 if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
             } else {
-                layout_util::attr_px(child, "width").unwrap_or(80.0)
+                layout_util::size_or(child, "width", 80.0)
             };
             let _h = if layout_util::is_match_parent(child, "height") {
                 item_h
             } else {
-                layout_util::attr_px(child, "height").unwrap_or(item_h)
+                layout_util::size_or(child, "height", item_h)
             };
 
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
@@ -2297,7 +2297,7 @@ impl Table {
             } else if let Some(w) = layout_util::attr_weight(c, "weight") {
                 total_weight += w;
             } else {
-                fixed += layout_util::attr_px(c, "width").unwrap_or(80.0);
+                fixed += layout_util::size_or(c, "width", 80.0);
             }
         }
         let gaps = layout_util::gap_total(gap, visible.len());
@@ -2316,7 +2316,7 @@ impl Table {
             } else if let Some(weight) = layout_util::attr_weight(c, "weight") {
                 if total_weight > 0.0 { remaining * weight / total_weight } else { 0.0 }
             } else {
-                layout_util::attr_px(c, "width").unwrap_or(80.0)
+                layout_util::size_or(c, "width", 80.0)
             };
             out.push((x, w, c));
             x += w + gap;

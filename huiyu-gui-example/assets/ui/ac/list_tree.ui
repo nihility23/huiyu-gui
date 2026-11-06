@@ -17,7 +17,7 @@ VLayout {
             }
         }
     }
-    Label { text: "Tree 树形（自定义样式：行模板由外部 tree_item.ui 引入）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Label { text: "Tree 树形（行模板由外部 tree_item.ui 引入；默认展开到第 2 层 + 默认选中「子节点 B」）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
     Input { id: "ac_tree_search" placeholder: "输入关键词实时过滤树节点" clearable: true width: match_parent height: 38px font-size: 15px @input: "on_tree_search" }
     Tree {
         id: "ac_tree"
@@ -25,12 +25,39 @@ VLayout {
         height: 240px
         checkable: true
         searchable: true
+        default-expand-level: 2
+        default-selected: "3"
         data: {{tree_data}}
         @click: "click_tree_item"
         // 自定义 item 样式：通过 Include 引入外部 ui 文件作为行模板（解析前文本展开）
         TreeItemLayout {
             Include { src: "tree_item.ui" }
         }
+    }
+
+    Label { text: "Tree 带复选框（checkable）+ 默认全展开 + 默认勾选/选中：default-expand-all、default-checked / default-selected 均按 #[key] 匹配" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Tree {
+        id: "ac_tree_defaults"
+        width: match_parent
+        height: 180px
+        checkable: true
+        default-expand-all: true
+        default-selected: "4"
+        default-checked: "5"
+        data: {{tree_data}}
+        @click: "click_tree_item"
+    }
+
+    Label { text: "Tree 不带复选框（不写 checkable / 写 checkable: false）：整列不绘制，点行首只选中不勾选，其余默认值不变" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    Tree {
+        id: "ac_tree_no_checkbox"
+        width: match_parent
+        height: 180px
+        checkable: false
+        default-expand-all: true
+        default-selected: "4"
+        data: {{tree_data}}
+        @click: "click_tree_item"
     }
 
     # ===== M15·B2 同源拖拽重排（框架自动接管）=====
@@ -51,12 +78,16 @@ VLayout {
         }
     }
 
-    Label { text: "Tree 根层拖拽重排（只接管根层：Vec 根列表与模型一一对应；拖子节点不接管，交应用侧 @drop 自行改父子）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    # 落点按行高三分区：上/下三分之一是同档位的「插到该行前/后」，中间三分之一是「放进该行节点内部」。
+    # 根层源：前/后档走根重排（回写绑定的 Vec 模型）；中间档默认不开，因为根列表与模型条数
+    # 一一对应，就地改父子不会回流模型；声明 `drop-into: true` 后中间档才改为父子结构（子节点源不受开关限制）。
+    Label { text: "Tree 拖拽：行上/下沿 = 同级换序（回写模型）；行中间 = 放入该节点内部（开了 drop-into，仅改控件结构）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
     Tree {
         id: "ac_dnd_tree"
         width: match_parent
         height: 170px
         draggable: true
+        drop-into: true
         data: {{dnd_tree_data}}
     }
 

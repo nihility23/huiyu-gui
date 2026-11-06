@@ -5607,6 +5607,8 @@ impl ScrollView {
         if let Some(h) = self.get_attr_px(c, "height") {
             return h;
         }
+        // 注：`wrap_content` 只在下面的叶子分支接管——容器（VLayout/HLayout/Form/Collapse …）
+        // 已有更精确的自有自然高算法，不能抢先把它们交给通用内容测量去估。
         match c.tag.as_str() {
             "VLayout" => {
                 let (pl, pt, pr, pb) = layout_util::padding(c);
@@ -5617,7 +5619,7 @@ impl ScrollView {
                 let mut total = pt + pb;
                 for (i, ch) in children.iter().enumerate() {
                     let cw = if layout_util::is_match_parent(ch, "width") { inner_w }
-                        else { layout_util::attr_px(ch, "width").unwrap_or(inner_w) };
+                        else { layout_util::size_or(ch, "width", inner_w) };
                     total += self.compute_natural_height(ch, cw);
                     if i + 1 < children.len() {
                         total += space;
@@ -5631,7 +5633,7 @@ impl ScrollView {
                 let body = layout_util::visible_children(c).iter()
                     .map(|ch| {
                         let cw = if layout_util::is_match_parent(ch, "width") { inner_w }
-                            else { layout_util::attr_px(ch, "width").unwrap_or(inner_w) };
+                            else { layout_util::size_or(ch, "width", inner_w) };
                         self.compute_natural_height(ch, cw)
                     })
                     .fold(0.0f32, f32::max);
@@ -5716,9 +5718,11 @@ impl ScrollView {
                 rows * font_size * line_height + 16.0 + 2.0 + 34.0
             }
             _ => {
-                // 其它叶子控件：若无显式高度，使用一个保守的默认自然高度
+                // 叶子控件：显式 `height: wrap_content` 与「未写 height」不是一回事——前者必须
+                // 按内容测量（与主布局引擎 `get_dimension` 同源），否则内联文字 Switch 这类
+                // 组件会被缺省 40 高压扁，胶囊里放不下自己的文字；后者仍沿用历史缺省。
                 let _ = width;
-                40.0
+                layout_util::wrap_size(c, "height").unwrap_or(40.0)
             }
         }
     }
@@ -5848,7 +5852,7 @@ impl ScrollView {
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 total_weight += weight;
             } else {
-                let w = self.get_attr_px(child, "width").unwrap_or(80.0);
+                let w = layout_util::size_or(child, "width", 80.0);
                 x_offset += w;
             }
         }
@@ -5868,12 +5872,12 @@ impl ScrollView {
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
             } else {
-                self.get_attr_px(child, "width").unwrap_or(80.0)
+                layout_util::size_or(child, "width", 80.0)
             };
             let h = if self.is_match_parent(child, "height") {
                 item_h
             } else {
-                self.get_attr_px(child, "height").unwrap_or(item_h)
+                layout_util::size_or(child, "height", item_h)
             };
 
             positions.push((item_x + x_offset, w, h, *child));
@@ -5927,7 +5931,7 @@ impl ScrollView {
             let child_w = if layout_util::is_match_parent(child, "width") {
                 content_w
             } else {
-                layout_util::attr_px(child, "width").unwrap_or(content_w)
+                layout_util::size_or(child, "width", content_w)
             };
             let child_h = if layout_util::is_match_parent(child, "height") {
                 content_h
@@ -6941,6 +6945,57 @@ mod vlayout_layout_tests {
         let (_, ty) = third.lock().unwrap().get_position();
         assert_eq!(ty, 62.0, "12 + 40 + space(10)：hidden 兄弟既不占位也不占 gap");
         assert!(sv.find_widget_by_id(8102).is_none(), "hidden 子件不应建件");
+    }
+}
+
+/// **容器内的 `wrap_content` 必须与主布局引擎同源**：自绘容器不复用 `locate()`，历史上
+/// 把 `width: wrap_content` 当成「没写宽度」落到魔法缺省 80×40。
+///
+/// 回归点（实机取证）：All Components 页右栏就是 ScrollView，内联文字 Switch 的胶囊因此
+/// 被压成 80×40 —— 「完整展示多个内容」被误当溢出截断、下一个兄弟件叠在胶囊上。
+#[cfg(test)]
+mod wrap_content_layout_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    #[test]
+    fn inline_switch_wrap_content_fits_text_and_siblings_dodge_it() {
+        let mut sw = Component::new("Switch".to_string());
+        sw.id = 8301;
+        sw.attributes.insert("inline-text".to_string(), AttrValue::Bool(true));
+        sw.attributes.insert("active-text".to_string(), AttrValue::String("完整展示多个内容".to_string()));
+        sw.attributes.insert("inactive-text".to_string(), AttrValue::String("否".to_string()));
+        sw.attributes.insert("width".to_string(), AttrValue::WrapContent);
+        sw.attributes.insert("height".to_string(), AttrValue::WrapContent);
+
+        let mut sib = Component::new("Label".to_string());
+        sib.id = 8302;
+        sib.attributes.insert("text".to_string(), AttrValue::String("后".to_string()));
+        sib.attributes.insert("width".to_string(), px(40.0));
+        sib.attributes.insert("height".to_string(), px(20.0));
+
+        let mut row = Component::new("HLayout".to_string());
+        row.id = 8300;
+        row.attributes.insert("space".to_string(), px(24.0));
+        row.children.push(sw);
+        row.children.push(sib);
+
+        let mut sv = ScrollView::new(0.0, 0.0, 600.0, 200.0);
+        sv.set_content_template(Some(row));
+
+        let switch = sv.find_widget_by_id(8301).expect("行内 Switch 应已建件");
+        let (sx, _sy) = switch.lock().unwrap().get_position();
+        let (sw_w, sw_h) = switch.lock().unwrap().get_size();
+        assert!(sw_w > 150.0, "wrap_content 胶囊应按文字撑开，实得 {sw_w}");
+        assert!((sw_h - 22.0).abs() < 0.5, "盒高应取胶囊高 14+8，实得 {sw_h}");
+
+        let label = sv.find_widget_by_id(8302).expect("兄弟 Label 应已建件");
+        let (lx, _ly) = label.lock().unwrap().get_position();
+        assert!(lx >= sx + sw_w - 0.5, "兄弟件必须排在胶囊右缘之后，否则两个胶囊叠在一起: lx={lx} right={}", sx + sw_w);
     }
 }
 

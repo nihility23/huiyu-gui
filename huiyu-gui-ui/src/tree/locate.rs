@@ -1709,6 +1709,16 @@ fn estimate_text_width(text: &str, font_size: f32) -> f32 {
     }).sum::<f32>() * font_size
 }
 
+/// `wrap_content` 的内容自然尺寸（对外出口）。
+///
+/// 主布局引擎经 `get_dimension` 内部调用本实现；自绘容器（ScrollView / List / Table /
+/// Tab / Tree / Dialog / Drawer / FloatLayout / Splitter）不走 `locate()`，其「子件尺寸」
+/// 历史上把 `wrap_content` 与「未写该属性」混为一谈、一律落到 80/40 之类的魔法缺省，
+/// 于是同一份声明在顶层正常、在容器内被压扁。容器侧统一改经本函数取数，保证两侧同源。
+pub fn content_size(component: &Component, dimension: &str) -> f32 {
+    calculate_content_size(component, dimension)
+}
+
 fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
     let tag = component.tag.as_str();
     
@@ -1873,6 +1883,36 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                 150.0 + margins.0 + margins.2
             } else {
                 font_size + vertical_padding * 2.0 + margins.1 + margins.3
+            }
+        }
+        "Switch" => {
+            // 内联文字模式（`inline-text` / `inline-prompt`）：胶囊即布局盒，尺寸必须容纳文字，
+            // 否则文字会被误截断。口径与 `Switch::inline_capsule_height` /
+            // `Switch::inline_needed_width` 同源：胶囊高 = 字号 + 上下呼吸(8)、
+            // 滑块直径 = 胶囊高 - 4、胶囊宽 = 字宽 + 滑块直径 + 4 + 两侧呼吸(16)。
+            // 宽取**两态文字较长者**，使开关切换时胶囊不跳宽；渲染侧另按实测字宽撑开
+            // （`Switch::auto_width`），本处估算只负责让兄弟件避开胶囊实际占位。
+            // 未启用内联文字（或文字不是字面量）时保持历史缺省 100 / 50，零回归。
+            let inline = matches!(get_bool_attr(component, "inline-text"), Some(true))
+                || matches!(get_bool_attr(component, "inline-prompt"), Some(true));
+            let cap_h = font_size + 8.0;
+            let text_w = ["active-text", "inactive-text"]
+                .iter()
+                .filter_map(|key| match component.attributes.get(*key) {
+                    Some(AttrValue::String(s)) if !s.is_empty() => Some(estimate_text_width(s, font_size)),
+                    _ => None,
+                })
+                .fold(0.0f32, f32::max);
+            let fitted = inline && text_w > 0.0;
+            if dimension == "width" {
+                if !fitted {
+                    100.0 + margins.0 + margins.2
+                } else {
+                    // +4 为估算余量：estimate_text_width 按 CJK 1em / ASCII 0.6em 粗算，宁可宽不可窄
+                    text_w + (cap_h - 4.0) + 4.0 + 16.0 + 4.0 + margins.0 + margins.2
+                }
+            } else {
+                if !fitted { 50.0 } else { cap_h + margins.1 + margins.3 }
             }
         }
         "Collapse" => {
@@ -2142,5 +2182,63 @@ Window {
         let layouts = locate(&parse_layout(dsl));
         let table = &layouts[0].children[0];
         assert!(approx_eq(table.width, 300.0), "expected 300 got {}", table.width);
+    }
+
+    /// Switch 启用内联文字（`inline-text`）后，胶囊即布局盒，`wrap_content` 必须按文字撑开，
+    /// 否则渲染侧会把「完整展示多个内容」误当溢出截断、且兄弟件会与胶囊重叠。
+    /// 口径：字宽(8×14=112) + 滑块直径(22-4=18) + 呼吸与估算余量(24) → 明显大于历史缺省 100。
+    #[test]
+    fn switch_wrap_content_width_fits_inline_text() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    HLayout {
+        width: 800
+        height: 100
+        space: 20
+        Switch {
+            inline-text: true
+            active-text: "完整展示多个内容"
+            inactive-text: "否"
+            width: wrap_content
+            height: wrap_content
+        }
+        Label { text: "后" width: 40 height: 20 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let sw = &layouts[0].children[0].children[0];
+        assert_eq!(sw.name, "Switch");
+        assert!(sw.width > 150.0, "内联文字 Switch 的 wrap_content 盒宽应被撑开, got {}", sw.width);
+        // 盒高 = 胶囊高 = font_size + 上下呼吸(8) = 22，且两态取较长者故切换不跳宽
+        assert!(approx_eq(sw.height, 22.0), "expected 22 got {}", sw.height);
+        // 兄弟件确实排在撑开之后的位置，证明布局侧占位与渲染侧一致
+        let sib = &layouts[0].children[0].children[1];
+        let right = sw.x + sw.width;
+        assert!(sib.x >= right - 0.5, "兄弟应从胶囊右缘排开: sib.x={} sw.right={}", sib.x, right);
+    }
+
+    /// 零回归：未启用内联文字时，Switch 的 `wrap_content` 仍是历史缺省 100 / 50，
+    /// 文字（若有）画在胶囊外部、不参与盒尺寸估算。
+    #[test]
+    fn switch_wrap_content_without_inline_text_keeps_legacy_default() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    Switch {
+        active-text: "开"
+        inactive-text: "关"
+        width: wrap_content
+        height: wrap_content
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let sw = &layouts[0].children[0];
+        assert!(approx_eq(sw.width, 100.0), "expected 100 got {}", sw.width);
+        assert!(approx_eq(sw.height, 50.0), "expected 50 got {}", sw.height);
     }
 }

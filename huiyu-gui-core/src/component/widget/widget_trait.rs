@@ -7566,9 +7566,9 @@ impl WidgetRegistry {
                                 true
                             }
                             "Enter" => {
-                                // 选中当前 hover 的选项或第一个过滤选项
-                                let target_idx = select.hovered_index
-                                    .or(select.filtered_indices.first().copied());
+                                // 选中当前 hover 的选项；hover 落在禁用项（或尚无 hover）时
+                                // 退到可见列表里第一个可用项，全不可用则不动
+                                let target_idx = select.enter_target();
                                 if let Some(orig_idx) = target_idx {
                                     if select.filtered_indices.contains(&orig_idx) {
                                         if select.is_multiple {
@@ -7597,31 +7597,13 @@ impl WidgetRegistry {
                                 true
                             }
                             "ArrowUp" => {
-                                // 在过滤选项中向上移动 hover
-                                let current_display = select.hovered_index
-                                    .and_then(|idx| select.filtered_indices.iter().position(|&i| i == idx));
-                                if let Some(pos) = current_display {
-                                    if pos > 0 {
-                                        let new_orig = select.filtered_indices[pos - 1];
-                                        select.set_hovered_index(Some(new_orig));
-                                    }
-                                } else if !select.filtered_indices.is_empty() {
-                                    select.set_hovered_index(Some(select.filtered_indices[0]));
-                                }
+                                // 在过滤选项中向上移动 hover（跳过禁用项）
+                                select.move_hover_by(-1);
                                 true
                             }
                             "ArrowDown" => {
-                                // 在过滤选项中向下移动 hover
-                                let current_display = select.hovered_index
-                                    .and_then(|idx| select.filtered_indices.iter().position(|&i| i == idx));
-                                if let Some(pos) = current_display {
-                                    if pos + 1 < select.filtered_indices.len() {
-                                        let new_orig = select.filtered_indices[pos + 1];
-                                        select.set_hovered_index(Some(new_orig));
-                                    }
-                                } else if !select.filtered_indices.is_empty() {
-                                    select.set_hovered_index(Some(select.filtered_indices[0]));
-                                }
+                                // 在过滤选项中向下移动 hover（跳过禁用项）
+                                select.move_hover_by(1);
                                 true
                             }
                             _ => false,
@@ -13940,13 +13922,28 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(color) = get_attr_color(component, "text-color") {
                 switch.text_color = Some(color);
             }
-            // 两侧外部标签文字（开态右、关态左，随状态只显示一侧）
+            // 两侧标签文字（开态右、关态左，随状态只显示一侧；开 inline-text 则画在胶囊内部）
             if let Some(t) = get_attr_string(component, "active-text") {
                 switch.set_active_text(&t);
             }
             if let Some(t) = get_attr_string(component, "inactive-text") {
                 switch.set_inactive_text(&t);
             }
+            // 内联文字模式：同一对 active/inactive-text 改画在胶囊**内部**、与滑块分居两侧
+            // （`inline-prompt` 为 Element 风格别名）。
+            if let Some(inline) = get_attr_bool(component, "inline-text")
+                .or_else(|| get_attr_bool(component, "inline-prompt")) {
+                switch.inline_text = inline;
+            }
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                switch.font_size = font_size;
+            }
+            // 自适应宽度：`width` 缺省或写 `wrap_content` 时，内联胶囊按文字实测宽度撑开
+            // （布局侧的估算只保证兄弟件不重叠，最终以渲染实测为准，避免估算偏差导致误截断）。
+            switch.auto_width = matches!(
+                component.attributes.get("width"),
+                None | Some(AttrValue::WrapContent)
+            );
             // 两侧外部标签图片（需解码，走带加载的 setter）
             if let Some(p) = get_attr_string(component, "active-image") {
                 switch.set_active_image(&p);
@@ -13973,10 +13970,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     let value = get_attr_string(child, "value")
                         .or_else(|| get_attr_string(child, "key"))
                         .unwrap_or_else(|| label.clone());
+                    // 逐项可用性：`Option { label: "二线" disabled: true }` 即不可选（灰显、点不动）
+                    let disabled = get_attr_bool(child, "disabled").unwrap_or(false);
                     
                     if !label.is_empty() {
-                        options.push(crate::component::widget::select::SelectOption::new(&label, &value));
-                        tracing::debug!("Added option: label={}, value={}", label, value);
+                        options.push(crate::component::widget::select::SelectOption::with_disabled(&label, &value, disabled));
+                        tracing::debug!("Added option: label={}, value={}, disabled={}", label, value, disabled);
                     }
                 }
             }
@@ -14018,6 +14017,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // clearable：多选已选项的整体清除按钮 + chip 上的单个 ×（默认关，需显式声明）
             if let Some(clearable) = get_attr_bool(component, "clearable") {
                 select.is_clearable = clearable;
+            }
+            // disabled：整个控件禁用（点了不开下拉、不聚焦），与 Input/CheckBox 同语义
+            if let Some(disabled) = get_attr_bool(component, "disabled") {
+                select.is_disabled = disabled;
             }
 
             if !component.hover_attributes.is_empty() {
@@ -14129,12 +14132,55 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 tree.indent_width = indent;
             }
 
-            if let Some(AttrValue::Bool(v)) = component.attributes.get("checkable") {
-                tree.checkable = *v;
-            } else if let Some(AttrValue::String(v)) = component.attributes.get("checkable") {
-                tree.checkable = v == "true" || v == "1";
-            } else if let Some(AttrValue::Number(v, _)) = component.attributes.get("checkable") {
-                tree.checkable = *v != 0.0;
+            // 断言类开关属性：`checkable: true`、`checkable: "false"`、`checkable: 0` 三种写法都认
+            let flag = |name: &str| -> Option<bool> {
+                match component.attributes.get(name) {
+                    Some(AttrValue::Bool(b)) => Some(*b),
+                    Some(AttrValue::String(s)) => Some(!matches!(
+                        s.trim().to_ascii_lowercase().as_str(),
+                        "0" | "false" | "off" | "no" | "none"
+                    )),
+                    Some(AttrValue::Number(n, _)) => Some(*n != 0.0),
+                    _ => None,
+                }
+            };
+            // 取值类属性折文本：`default-selected: 3` 这种裸数字写法也要能按 key 命中
+            let text = |name: &str| -> Option<String> {
+                match component.attributes.get(name) {
+                    Some(AttrValue::String(s)) | Some(AttrValue::Color(s)) => Some(s.clone()),
+                    Some(AttrValue::Number(n, _)) => Some(format!("{}", n)),
+                    Some(AttrValue::Bool(b)) => Some(b.to_string()),
+                    _ => None,
+                }
+            };
+
+            // 复选框显隐：`checkable`（历史名）与 `show-checkbox`（Element Plus 口径）等价
+            if let Some(v) = flag("checkable").or_else(|| flag("show-checkbox")) {
+                tree.checkable = v;
+            }
+
+            // M15·B2 增强：`drop-into: true` 让根层源也可放入节点内部（改父子）；
+            // 不写即保持旧的「根层只做同级换序 + 回写绑定模型」手感。
+            if let Some(v) = flag("drop-into") {
+                tree.drop_into = v;
+            }
+
+            // 初始展开/选中/勾选（数据首次到达时应用一次，见 Tree::apply_defaults）
+            if let Some(v) = flag("default-expand-all") {
+                tree.default_expand_all = v;
+            }
+            if let Some(level) = get_attr_float(component, "default-expand-level") {
+                tree.default_expand_level = level.max(0.0) as usize;
+            }
+            if let Some(spec) = text("default-expanded") {
+                tree.default_expanded_paths = crate::component::widget::tree::Tree::parse_path_list(&spec);
+            }
+            if let Some(v) = text("default-selected") {
+                let v = v.trim();
+                tree.default_selected = if v.is_empty() { None } else { Some(v.to_string()) };
+            }
+            if let Some(v) = text("default-checked") {
+                tree.default_checked_keys = crate::component::widget::tree::Tree::parse_key_list(&v);
             }
 
             // searchable: 是否可搜索过滤（实际关键词经 set_search_keyword 命令式接入）

@@ -3696,7 +3696,7 @@ impl TabControl {
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 total_weight += weight;
             } else {
-                fixed_total += self.get_attr_px(child, "width").unwrap_or(80.0);
+                fixed_total += layout_util::size_or(child, "width", 80.0);
             }
         }
 
@@ -3719,12 +3719,12 @@ impl TabControl {
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
             } else {
-                self.get_attr_px(child, "width").unwrap_or(80.0)
+                layout_util::size_or(child, "width", 80.0)
             };
             let h = if self.is_match_parent(child, "height") {
                 item_h
             } else {
-                self.get_attr_px(child, "height").unwrap_or(item_h)
+                layout_util::size_or(child, "height", item_h)
             };
 
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
@@ -3767,7 +3767,7 @@ impl TabControl {
             } else if let Some(w) = self.get_attr_weight(child, "weight") {
                 total_weight += w;
             } else {
-                fixed_height += self.get_attr_px(child, "height").unwrap_or(0.0);
+                fixed_height += layout_util::size_or(child, "height", 0.0);
             }
         }
 
@@ -3783,12 +3783,12 @@ impl TabControl {
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 if total_weight > 0.0 { weight_available * weight / total_weight } else { 0.0 }
             } else {
-                self.get_attr_px(child, "height").unwrap_or(inner_h)
+                layout_util::size_or(child, "height", inner_h)
             };
             let w = if self.is_match_parent(child, "width") {
                 inner_w
             } else {
-                self.get_attr_px(child, "width").unwrap_or(inner_w)
+                layout_util::size_or(child, "width", inner_w)
             };
 
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。

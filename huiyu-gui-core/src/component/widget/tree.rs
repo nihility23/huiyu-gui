@@ -34,6 +34,15 @@ use huiyu_gui_common::value::{Value, ItemValue};
 
 // ======================== 1. 数据接口 ========================
 
+/// 属性文本 → 开关：`0` / `false` / `off` / `no` / `none` 视为关闭，其余（含缺省）视为开启。
+/// 与 ScrollView 的 `scroll-easing` 等开关同一口径，不区分大小写。
+fn parse_flag(value: &str) -> bool {
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no" | "none"
+    )
+}
+
 /// 树节点数据项的统一访问接口
 ///
 /// 类似 List 的 ListItemData，但额外提供 key（唯一标识）和 children（子节点列表）
@@ -688,8 +697,28 @@ pub struct Tree {
     /// 选择模式
     pub selection_mode: SelectionMode,
 
-    /// 是否显示复选框
+    /// 是否显示复选框（DSL `checkable`，别名 `show-checkbox`）
     pub checkable: bool,
+
+    /// M15·B2 后续增强：DSL `drop-into` —— 是否允许把**根层**节点也拖入另一节点内部成为其子。
+    /// 默认 false：根层源沿用「按行插入根重排」，与平铺绑定列表（`Vec<T>` 根层一一映射）的
+    /// 既有手感及模型回写逐字一致；true 时根层源落在某行中间三分之一即就地改父子。
+    /// 开启后拖放悬停还会亮整行表达「放入内部」（见 `drop_into_preview`）。
+    pub drop_into: bool,
+
+    /// 默认展开全部（`default-expand-all`）：数据首次到达时把整棵树铺开
+    pub default_expand_all: bool,
+    /// 默认展开到第 N 层（`default-expand-level`）：根层为第 1 层，`0` / `1` 表示不展开
+    pub default_expand_level: usize,
+    /// 默认展开的节点索引路径（`default-expanded: "0,1/0"`）；
+    /// 与 `default-expand-all` 同时存在时以前者为准
+    pub default_expanded_paths: Vec<Vec<usize>>,
+    /// 默认选中节点（`default-selected`）：先按 `#[key]` 匹配，未命中再按索引路径 `"0/1"`
+    pub default_selected: Option<String>,
+    /// 默认勾选的节点 key 列表（`default-checked: "k1,k2"`）：仅 `checkable` 时生效
+    pub default_checked_keys: Vec<String>,
+    /// 默认值是否已应用：只在数据首次到达时应用一次，之后的数据刷新不覆盖用户交互
+    defaults_applied: bool,
 
     /// 是否可搜索（由 DSL `searchable` 属性驱动）：为 true 时才允许按关键词过滤节点；
     /// 为 false 时即使设置了 `search_keyword` 也不生效（始终显示全部节点）。
@@ -709,6 +738,9 @@ pub struct Tree {
     pub is_focused: bool,
     /// 当前悬停的行索引（扁平化后的可见行号）
     hovered_row_index: Option<usize>,
+    /// 拖放悬停当前落在「放入节点内部」档的行号（仅 `drop-into` 开启时登记）：
+    /// 整行亮色表达 Into，期间抑制插入线（线表达的是同级插入，与 Into 语义相反）。
+    drop_into_preview: Option<usize>,
     /// 是否处于按下状态
     #[allow(dead_code)]
     is_pressed: bool,
@@ -760,6 +792,13 @@ impl Tree {
             selected_path: None,
             selection_mode: SelectionMode::Single,
             checkable: false,
+            drop_into: false,
+            default_expand_all: false,
+            default_expand_level: 0,
+            default_expanded_paths: Vec::new(),
+            default_selected: None,
+            default_checked_keys: Vec::new(),
+            defaults_applied: false,
             searchable: false,
             search_keyword: String::new(),
             filter_visible: HashSet::new(),
@@ -767,6 +806,7 @@ impl Tree {
             scroll_offset: 0.0,
             is_focused: false,
             hovered_row_index: None,
+            drop_into_preview: None,
             is_pressed: false,
             is_dragging_scrollbar: false,
             scrollbar_drag_start_y: 0.0,
@@ -792,6 +832,7 @@ impl Tree {
             .collect();
         // 数据更换后旧路径集合失效，按当前关键词重建过滤集。
         self.rebuild_filter();
+        self.apply_defaults(false);
     }
 
     /// 清空所有数据
@@ -800,6 +841,8 @@ impl Tree {
         self.selected_path = None;
         self.filter_visible.clear();
         self.filter_expand.clear();
+        // 退回「无数据」态：下次填充数据时重新应用 DSL 里的默认展开/选中/勾选
+        self.defaults_applied = false;
     }
 
     /// 获取根节点数量
@@ -832,6 +875,7 @@ impl Tree {
         self.restore_expanded_states(&old_expanded);
         // 数据重建后按当前关键词重建过滤集。
         self.rebuild_filter();
+        self.apply_defaults(false);
     }
 
     /// 从 Box<dyn TreeItemData> 列表设置树的数据（推荐使用此方法）
@@ -846,6 +890,7 @@ impl Tree {
         self.restore_expanded_states(&old_expanded);
         // 数据重建后按当前关键词重建过滤集。
         self.rebuild_filter();
+        self.apply_defaults(false);
     }
 
     /// 收集当前所有节点的展开状态（按 key 索引）
@@ -1271,12 +1316,8 @@ impl Tree {
         }
     }
 
-    /// M15·T3 **落点路径解析**：把窗口坐标 `(x, y)` 折算为命中的目标节点路径 + 三分区放置模式。
-    /// 光标落在表体之外、无有效行高、或越过末行（尾部空白区）返回 `None`（由调用方回退到根层重排）。
-    pub fn resolve_drop_target(&self, x: f32, y: f32) -> Option<(Vec<usize>, TreeDropMode)> {
-        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
-            return None;
-        }
+    /// 光标 `y` 命中的**可见行号**：行高无效、落在表体上方、或越过末行（尾部空白区）返回 `None`。
+    fn drop_row_at(&self, y: f32) -> Option<usize> {
         if self.row_height <= 0.0 {
             return None;
         }
@@ -1288,6 +1329,16 @@ impl Tree {
         if row >= self.visible_count() {
             return None;
         }
+        Some(row)
+    }
+
+    /// M15·T3 **落点路径解析**：把窗口坐标 `(x, y)` 折算为命中的目标节点路径 + 三分区放置模式。
+    /// 光标落在表体之外、无有效行高、或越过末行（尾部空白区）返回 `None`（由调用方回退到根层重排）。
+    pub fn resolve_drop_target(&self, x: f32, y: f32) -> Option<(Vec<usize>, TreeDropMode)> {
+        if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
+            return None;
+        }
+        let row = self.drop_row_at(y)?;
         let (path, _, _) = self.get_node_at_row_index(row)?;
         let row_top = self.y + row as f32 * self.row_height - self.scroll_offset;
         Some((path, self.drop_mode_in_row(y, row_top)))
@@ -1473,9 +1524,15 @@ impl Tree {
     /// 恢复展开态：对每个路径调用 expand_node（数据重建后默认全折叠，需重新展开）。
     /// 路径在当前树中不存在时由 expand_node 静默跳过。
     pub fn restore_expanded_paths(&mut self, paths: &[Vec<usize>]) {
+        // 必须先全折叠再按快照展开：`default-expand-all` 已在数据到达时把整棵树铺开，
+        // 靠「只补展开」无法表达「用户当时是折叠的」，重建后会把用户折叠过的分支又弹开。
+        // 快照本身记录的就是全部 expanded 节点的路径，先折叠再展开结果与快照严格一致。
+        self.collapse_all();
         for path in paths {
             self.expand_node(path);
         }
+        // 已有用户态快照接管：后续数据刷新不再重放 DSL 默认值覆盖它
+        self.defaults_applied = true;
     }
 
     /// 恢复选中路径（数据重建后调用）：仅当路径在当前树中确实存在时才设置，避免残留越界路径。
@@ -1485,6 +1542,177 @@ impl Tree {
                 self.selected_path = Some(p.clone());
             }
         }
+    }
+
+    // ========== 默认展开 / 默认选中 / 默认勾选 ==========
+
+    /// 解析索引路径：`"1/0"` → `[1, 0]`。任一层不是数字则整条作废——
+    /// 属性写错的代价只是默认值没生效，不影响其它属性也不 panic。
+    pub fn parse_path(spec: &str) -> Option<Vec<usize>> {
+        let mut path = Vec::new();
+        for seg in spec.split('/') {
+            let seg = seg.trim();
+            if seg.is_empty() {
+                continue;
+            }
+            path.push(seg.parse::<usize>().ok()?);
+        }
+        if path.is_empty() { None } else { Some(path) }
+    }
+
+    /// 解析路径列表（`default-expanded`）：`"0,1/0"` → `[[0], [1, 0]]`，非法片段单独丢弃。
+    pub fn parse_path_list(spec: &str) -> Vec<Vec<usize>> {
+        spec.split(',').filter_map(|s| Self::parse_path(s)).collect()
+    }
+
+    /// 解析 key 列表（`default-checked`）：`"k1, k2"` → `["k1", "k2"]`。
+    pub fn parse_key_list(spec: &str) -> Vec<String> {
+        spec.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// 按 `#[key]` 查节点路径（先序第一个命中）；key 不唯一时只认第一个。
+    pub fn find_path_by_key(&self, key: &str) -> Option<Vec<usize>> {
+        let mut path = Vec::new();
+        Self::find_path_by_key_in(&self.roots, key, &mut path)
+    }
+
+    fn find_path_by_key_in(nodes: &[InternalTreeNode], key: &str, path: &mut Vec<usize>) -> Option<Vec<usize>> {
+        for (i, node) in nodes.iter().enumerate() {
+            path.push(i);
+            if node.data.key() == key {
+                let found = path.clone();
+                path.pop();
+                return Some(found);
+            }
+            if let Some(found) = Self::find_path_by_key_in(&node.children, key, path) {
+                path.pop();
+                return Some(found);
+            }
+            path.pop();
+        }
+        None
+    }
+
+    /// 展开到第 `level` 层：第 N 层节点可见 = 展开深度 1..N-1 的父节点（根为第 1 层）。
+    fn expand_to_level(&mut self, level: usize) {
+        fn rec(node: &mut InternalTreeNode, depth: usize, level: usize) {
+            if depth < level && !node.children.is_empty() {
+                node.expanded = true;
+            }
+            for child in &mut node.children {
+                rec(child, depth + 1, level);
+            }
+        }
+        for root in &mut self.roots {
+            rec(root, 1, level);
+        }
+    }
+
+    /// 默认展开：`default-expand-all` 优先，否则叠加 `default-expanded` 路径与 `default-expand-level`。
+    fn apply_default_expansion(&mut self) {
+        if self.default_expand_all {
+            self.expand_all();
+            return;
+        }
+        let paths = self.default_expanded_paths.clone();
+        for path in &paths {
+            self.expand_node(path);
+        }
+        if self.default_expand_level > 1 {
+            self.expand_to_level(self.default_expand_level);
+        }
+    }
+
+    /// 默认选中：`default-selected` 先当 `#[key]`、再当索引路径解析；命中后展开其祖先链，
+    /// 否则会出现「选中了却看不见」（路径埋在折叠的父节点里）。
+    fn apply_default_selection(&mut self) {
+        let Some(sel) = self.default_selected.clone() else { return };
+        let Some(path) = self.resolve_selector(&sel) else { return };
+        for depth in 1..path.len() {
+            self.expand_node(&path[..depth]);
+        }
+        self.selected_path = Some(path);
+    }
+
+    /// 默认勾选：按 key 定位并联动子孙/祖先（`set_checked_synced`），与手点复选框结果一致。
+    fn apply_default_checks(&mut self) {
+        if !self.checkable {
+            return;
+        }
+        let keys = self.default_checked_keys.clone();
+        for key in &keys {
+            if let Some(path) = self.find_path_by_key(key) {
+                self.set_checked_synced(&path, true);
+            }
+        }
+    }
+
+    /// 把默认值应用到当前数据上。
+    ///
+    /// `force = false`：仅在数据首次到达时应用一次——之后应用侧刷新 `data` 绑定不会把
+    /// 用户手动折叠/切换的展开与选中态冲掉；`force = true`：运行期改这些属性时立即重放。
+    fn apply_defaults(&mut self, force: bool) {
+        if self.roots.is_empty() || (self.defaults_applied && !force) {
+            return;
+        }
+        self.defaults_applied = true;
+        self.apply_default_expansion();
+        self.apply_default_selection();
+        self.apply_default_checks();
+    }
+
+    /// `default-selected` 取值解析：先按 key，未命中且能解析成索引路径且节点存在时按路径。
+    fn resolve_selector(&self, spec: &str) -> Option<Vec<usize>> {
+        self.find_path_by_key(spec).or_else(|| {
+            Self::parse_path(spec).filter(|p| self.find_node_by_path(p).is_some())
+        })
+    }
+
+    /// 运行时切换复选框显隐：打开时补做默认勾选；关掉时节点自身 checked 态保留，
+    /// 重新打开仍然在（不静默清掉用户已勾选的内容）。
+    pub fn set_checkable(&mut self, checkable: bool) {
+        if self.checkable == checkable {
+            return;
+        }
+        self.checkable = checkable;
+        if checkable {
+            self.apply_default_checks();
+        }
+    }
+
+    /// 运行时设默认展开全部，并当场重放（无需重建组件）。
+    pub fn set_default_expand_all(&mut self, expand_all: bool) {
+        self.default_expand_all = expand_all;
+        self.apply_defaults(true);
+    }
+
+    /// 运行时设默认展开层级（根层为第 1 层）并当场重放。
+    pub fn set_default_expand_level(&mut self, level: usize) {
+        self.default_expand_level = level;
+        self.apply_defaults(true);
+    }
+
+    /// 运行时设默认展开的索引路径（`"0,1/0"`）并当场重放。
+    pub fn set_default_expanded(&mut self, spec: &str) {
+        self.default_expanded_paths = Tree::parse_path_list(spec);
+        self.apply_defaults(true);
+    }
+
+    /// 运行时设默认选中节点（`#[key]` 或索引路径）并当场重放。
+    pub fn set_default_selected(&mut self, spec: &str) {
+        let spec = spec.trim();
+        self.default_selected = if spec.is_empty() { None } else { Some(spec.to_string()) };
+        self.apply_defaults(true);
+    }
+
+    /// 运行时设默认勾选的 key（`"k1,k2"`，需 `checkable`）并当场重放。
+    pub fn set_default_checked(&mut self, spec: &str) {
+        self.default_checked_keys = Tree::parse_key_list(spec);
+        self.apply_defaults(true);
     }
 
     // ========== 可见行计算 ==========
@@ -1681,7 +1909,7 @@ impl Tree {
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 total_weight += weight;
             } else {
-                fixed_total += self.get_attr_px(child, "width").unwrap_or(80.0);
+                fixed_total += layout_util::size_or(child, "width", 80.0);
             }
         }
 
@@ -1701,7 +1929,7 @@ impl Tree {
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
             } else {
-                self.get_attr_px(child, "width").unwrap_or(80.0)
+                layout_util::size_or(child, "width", 80.0)
             };
 
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
@@ -2540,6 +2768,27 @@ impl Tree {
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
     }
 
+    /// 绘制 `drop-into` 的 Into 档整行提示：行内铺一层主色淡底 + 上下各一条主色细边，
+    /// 与「同级插入」的插入线在观感上彻底分开（颜色全部由主题 `primary_color` 派生，不硬编码）。
+    fn draw_drop_into_band(&self, render: &mut dyn Render, row: usize) {
+        let theme = crate::theme::get_theme();
+        let y = self.y + row as f32 * self.row_height - self.scroll_offset;
+        let h = self.row_height.max(1.0);
+        let edge = 2.0;
+        let primary = ColorStyle::Color(theme.primary_color);
+        let wash = ColorStyle::Color(Color { alpha: 48, ..theme.primary_color });
+
+        let band = Rectangle::new(self.x as i32, y as i32, self.width as i32, h as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(wash));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(band, draw_attr)));
+        let top = Rectangle::new(self.x as i32, y as i32, self.width as i32, edge as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(primary.clone()));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
+        let bottom = Rectangle::new(self.x as i32, (y + h - edge) as i32, self.width as i32, edge as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(primary));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
+    }
+
     /// 绘制滚动条
     fn draw_scrollbar(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
@@ -2604,6 +2853,11 @@ impl Widget for Tree {
         Some(idx.min(self.visible_count()))
     }
     fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
+        // Into 档由整行亮色表达（`drop-into` 开启时登记），此时不能再画插入线——
+        // 线说的是「插到这行之前」，与即将发生的「放入该行内部」语义相反。
+        if self.drop_into_preview.is_some() {
+            return None;
+        }
         let y = self.y + index as f32 * self.row_height - self.scroll_offset;
         Some((self.x, y - 1.0, self.width, 2.0))
     }
@@ -2630,6 +2884,29 @@ impl Widget for Tree {
         true
     }
 
+    /// M15·B2 增强：拖放悬停预览——`drop-into` 开启且光标落在某行中间三分之一（Into 档）时，
+    /// 记下该行供整行亮色绘制；其余档（同级插入）仍由插入线表达。
+    /// 关闭时一律不登记，观感与旧版逐字一致（零回归）。
+    fn dnd_set_preview(&mut self, x: f32, y: f32) -> bool {
+        let next = if self.drop_into {
+            match self.resolve_drop_target(x, y) {
+                Some((_, TreeDropMode::Into)) => self.drop_row_at(y),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if next == self.drop_into_preview {
+            return false;
+        }
+        self.drop_into_preview = next;
+        true
+    }
+
+    fn dnd_clear_preview(&mut self) -> bool {
+        self.drop_into_preview.take().is_some()
+    }
+
     fn dnd_auto_drop(&mut self, src_index: Option<usize>, x: f32, y: f32) -> DndAuto {
         // 过滤态下行号与路径集合缓存均按当前顺序编址，换序会使缓存失效 → 不接管。
         if self.filter_active() {
@@ -2644,6 +2921,18 @@ impl Widget for Tree {
         // 根层源：沿用既有「按行插入根重排」——与旧行为/绑定行模型回写完全一致，
         // 不因引入三分区而改变平铺树拖拽手感（中点仍按行号归入相邻根之间）。
         if src_path.len() == 1 {
+            // DSL `drop-into: true` 时，根层源落在某行中间三分之一 = 就地放入该节点内部（改父子）。
+            // 只此一档改走搬运；Before/After 仍走根重排，保住绑定行模型的 `Reordered` 回写通道。
+            // 这正是「子节点拖出成根后再拖不回父节点」的缺口：根层源此前一律只做同级换序。
+            if self.drop_into {
+                if let Some((target_path, TreeDropMode::Into)) = self.resolve_drop_target(x, y) {
+                    if self.drag_move_valid(&src_path, &target_path, TreeDropMode::Into)
+                        && self.move_node(&src_path, &target_path, TreeDropMode::Into)
+                    {
+                        return DndAuto::Restructured;
+                    }
+                }
+            }
             let Some(insert_row) = self.drop_index_at(x, y) else {
                 return DndAuto::Ignored;
             };
@@ -2703,6 +2992,12 @@ impl Widget for Tree {
             }
         }
 
+        // M15·B2 增强：`drop-into` 的 Into 档——整行亮色提示「松手就放入该节点内部」。
+        // 放在行内容之后、滚动条之前，仍在裁剪区内，不会涂到行外的列内容。
+        if let Some(row) = self.drop_into_preview {
+            self.draw_drop_into_band(render, row);
+        }
+
         self.draw_scrollbar(render);
 
         // 恢复裁剪区域
@@ -2714,6 +3009,27 @@ impl Widget for Tree {
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;
+    }
+
+    /// 运行时属性回填（DSL `{{}}` 绑定 / `set_widget_attr` / 设计器实时编辑）：
+    /// 与 create_widget 的 Tree 分支同一口径，未识别项交公共几何兜底。
+    ///
+    /// 默认值类属性（`default-*`）写完立即重放：构建期写在 `.ui` 里只能命中「数据到达前」这一次，
+    /// 运行期再改就得当场生效，否则用户看不到反馈。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            // 复选框：`show-checkbox` 为 Element Plus 口径别名，与 `checkable` 等价
+            "checkable" | "show-checkbox" => self.set_checkable(parse_flag(value)),
+            "drop-into" => self.drop_into = parse_flag(value),
+            "default-expand-all" => self.set_default_expand_all(parse_flag(value)),
+            "default-expand-level" => {
+                self.set_default_expand_level(value.trim().parse::<usize>().unwrap_or(0))
+            }
+            "default-expanded" => self.set_default_expanded(value),
+            "default-selected" => self.set_default_selected(value),
+            "default-checked" => self.set_default_checked(value),
+            _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
     }
 
     fn set_size(&mut self, width: f32, height: f32) {
@@ -3034,6 +3350,117 @@ mod tests {
         assert_eq!(child_labels(&tree2, &[2]), vec!["A1".to_string()]);
     }
 
+    /// 默认（未开 `drop-into`）：根层源落在某行中间也只走同级换序，平铺绑定手感逐字不变。
+    #[test]
+    fn root_source_without_drop_into_stays_flat() {
+        let mut tree = sample_tree();
+        // 源 C(row6) 放到 A(row0) 行中间 y=15（Into 档）→ 未开开关 → 仍按行插入根重排。
+        let out = Widget::dnd_auto_drop(&mut tree, Some(6), 10.0, 15.0);
+        assert!(matches!(out, DndAuto::Reordered { from: 2, to: 0 }), "应回 Reordered: {out:?}");
+        assert_eq!(tree.root_count(), 3, "C 仍应是根节点");
+        assert_eq!(
+            child_labels(&tree, &[1]),
+            vec!["A1".to_string(), "A2".to_string(), "A3".to_string()],
+            "换序后 A 的子节点不变（A 现居根索引 1）"
+        );
+    }
+
+    /// 开启 `drop-into`：根层源落在某行中间 = 就地放入该节点内部（改父子）。
+    #[test]
+    fn root_source_with_drop_into_nests_into_node() {
+        let mut tree = sample_tree();
+        tree.drop_into = true;
+        let out = Widget::dnd_auto_drop(&mut tree, Some(6), 10.0, 15.0);
+        assert!(matches!(out, DndAuto::Restructured), "Into 档应回 Restructured: {out:?}");
+        assert_eq!(tree.root_count(), 2, "C 已不再是根");
+        assert_eq!(
+            child_labels(&tree, &[0]),
+            vec!["A1".to_string(), "A2".to_string(), "A3".to_string(), "C".to_string()],
+            "C 应追加为 A 的末子"
+        );
+    }
+
+    /// 用户场景闭环：子节点拖出提升为根 → 再拖回原父节点内部。开 `drop-into` 后两步都成立
+    /// （旧实现第二步只会把根节点换个序，永远拖不回去）。
+    #[test]
+    fn drag_child_out_to_root_and_back_with_drop_into() {
+        let mut tree = sample_tree();
+        tree.drop_into = true;
+        // 第一步：A1(row1) 拖到 B(row4) 行下沿（After）→ 提升为根（末子被摘后行序为
+        // A/A2/A3/B/B1/A1/C，故 A1 现居 row5、根索引 2）。
+        let out = Widget::dnd_auto_drop(&mut tree, Some(1), 10.0, 4.0 * 30.0 + 25.0);
+        assert!(matches!(out, DndAuto::Restructured), "拖出到 B 之后应改结构: {out:?}");
+        assert_eq!(tree.root_count(), 4, "A/B/C/A1 四个根");
+        assert_eq!(child_labels(&tree, &[0]), vec!["A2".to_string(), "A3".to_string()]);
+
+        // 第二步：把拖出来的 A1(row5) 拖回 A(row0) 行中间 → 重新成为 A 的子。
+        let out2 = Widget::dnd_auto_drop(&mut tree, Some(5), 10.0, 15.0);
+        assert!(matches!(out2, DndAuto::Restructured), "拖回 A 内部应改结构: {out2:?}");
+        assert_eq!(tree.root_count(), 3, "A1 回到子层，根数复原为 A/B/C");
+        assert_eq!(
+            child_labels(&tree, &[0]),
+            vec!["A2".to_string(), "A3".to_string(), "A1".to_string()],
+            "A1 应追加回 A 的末子"
+        );
+    }
+
+    /// 钉住旧边界：不开 `drop-into` 时，拖出来的子节点再拖向父节点行中间只得到根层换序。
+    #[test]
+    fn dragged_out_root_cannot_go_back_without_drop_into() {
+        let mut tree = sample_tree();
+        assert!(tree.move_node(&[0, 0], &[1], TreeDropMode::After), "A1 提升为根");
+        let out = Widget::dnd_auto_drop(&mut tree, Some(5), 10.0, 15.0);
+        assert!(matches!(out, DndAuto::Reordered { .. }), "未开开关应只换序: {out:?}");
+        assert_eq!(tree.root_count(), 4, "A1 仍留在根层");
+    }
+
+    /// `drop-into` 的视觉反馈：Into 档亮整行并抑制插入线；Before/After 档不登记；
+    /// 开关关闭时任何档位都不登记（保持旧观感）。
+    #[test]
+    fn drop_into_preview_bands_only_in_into_zone() {
+        let mut tree = sample_tree();
+        tree.drop_into = true;
+        assert!(Widget::dnd_set_preview(&mut tree, 10.0, 15.0), "Into 档应标脏重绘");
+        assert_eq!(tree.drop_into_preview, Some(0));
+        assert_eq!(Widget::drag_insert_rect(&tree, 1), None, "Into 档不应再画插入线");
+        assert!(Widget::dnd_clear_preview(&mut tree));
+        assert_eq!(tree.drop_into_preview, None);
+        assert!(Widget::drag_insert_rect(&tree, 1).is_some(), "清除后插入线回到旧行为");
+
+        // Before 档（行顶）不该亮整行：登记值仍为 None，返回 false 不标脏。
+        assert!(!Widget::dnd_set_preview(&mut tree, 10.0, 5.0));
+        assert_eq!(tree.drop_into_preview, None);
+
+        // 关闭时任何档位都不登记。
+        let mut off = sample_tree();
+        assert!(!Widget::dnd_set_preview(&mut off, 10.0, 15.0));
+        assert_eq!(off.drop_into_preview, None);
+    }
+
+    /// DSL 静态字面量通道：`drop-into: true` 必须由工厂臂（`create_widget`）落到字段，
+    /// 否则 `.ui` 里写了也白写（布尔属性不走运行期 `set_attr` 那条路）；不写则保持旧默认 false。
+    #[test]
+    fn dsl_drop_into_attr_is_consumed_by_factory() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(r#"Tree { draggable: true drop-into: true width: 200px height: 170px }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Tree 应创建成功");
+        let guard = ptr.lock().unwrap();
+        let tree = guard.as_any().downcast_ref::<Tree>().expect("应为 Tree");
+        assert!(tree.drop_into, "DSL `drop-into: true` 应由工厂臂落到 drop_into");
+
+        // 未声明即保持旧手感（根层一律同级换序）。
+        let comps = parse_layout(r#"Tree { draggable: true width: 200px height: 170px }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Tree 应创建成功");
+        let guard = ptr.lock().unwrap();
+        let tree = guard.as_any().downcast_ref::<Tree>().expect("应为 Tree");
+        assert!(!tree.drop_into, "未声明 drop-into 时缺省为 false");
+    }
+
     #[test]
     fn is_within_subtree_prefix_semantics() {
         assert!(Tree::is_within_subtree(&[0, 1, 2], &[0]));
@@ -3120,5 +3547,138 @@ mod tests {
         // 命中区与绘制同口径：按钮覆盖 340..400
         assert_eq!(tree.get_clicked_child(350.0, 10.0, 0).as_deref(), Some("click_tree_item"));
         assert_eq!(tree.get_clicked_child(330.0, 10.0, 0), None, "按钮左侧的 id 标签无 @click，不应返回处理器");
+    }
+
+    // ======================== 默认展开 / 默认选中 / 默认勾选 ========================
+
+    /// 三层样本：A( A1( A1a ), A2 ), B —— 全展开时可见 5 行。
+    fn nested_nodes() -> Vec<TNode> {
+        vec![
+            TNode::with(
+                "A",
+                vec![TNode::with("A1", vec![TNode::leaf("A1a")]), TNode::leaf("A2")],
+            ),
+            TNode::leaf("B"),
+        ]
+    }
+
+    /// `default-expand-level: 2` 只展开根层：第 2 层可见、第 3 层叶子仍隐藏。
+    #[test]
+    fn default_expand_level_opens_exact_levels() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.default_expand_level = 2;
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.visible_count(), 4, "A / A1 / A2 / B：A1a 藏在未展开的 A1 里");
+        assert_eq!(tree.collect_expanded_paths(), vec![vec![0usize]], "只有根 A 被展开");
+    }
+
+    /// `default-expand-all` 优先：整棵树铺开（与 `default-expand-level` 同时写也不打折）。
+    #[test]
+    fn default_expand_all_wins_over_level() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.default_expand_all = true;
+        tree.default_expand_level = 2;
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.visible_count(), 5);
+        // expand_all 会把叶子也置成 expanded，故只看关键分支是否已铺开
+        let expanded = tree.collect_expanded_paths();
+        assert!(expanded.contains(&vec![0usize]) && expanded.contains(&vec![0, 0]), "A 与 A1 都展开");
+    }
+
+    /// `default-expanded` 按索引路径指定要展开的节点（不改动其它分支）。
+    #[test]
+    fn default_expanded_paths_open_listed_nodes() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.default_expanded_paths = Tree::parse_path_list("0/0, 9");
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.collect_expanded_paths(), vec![vec![0usize, 0]], "A1 展开（A 不展开时子行仍不可见）");
+        assert_eq!(tree.visible_count(), 2, "A 未展开，故只看到 A 与 B");
+    }
+
+    /// 默认选中按 `#[key]` 命中，并自动展开祖先链——否则会出现「选中了却看不见」。
+    #[test]
+    fn default_selected_by_key_expands_ancestors() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.default_selected = Some("A1a".to_string());
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.get_selected_path(), Some(&[0usize, 0, 0][..]));
+        assert_eq!(tree.get_selected_key().as_deref(), Some("A1a"));
+        assert_eq!(tree.visible_count(), 5, "选中项所在分支被展开，应能看到它");
+    }
+
+    /// key 未命中时 `default-selected` 退回索引路径解释（`"1"` → 第 2 个根节点）。
+    #[test]
+    fn default_selected_falls_back_to_index_path() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.default_selected = Some("1".to_string());
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.get_selected_key().as_deref(), Some("B"));
+    }
+
+    /// `default-checked` 按 key 勾选并联动祖先：叶子全选中会把父节点顶成全选，
+    /// 兄弟未选则父节点成半选（与手点复选框同一收尾）。
+    #[test]
+    fn default_checked_keys_sync_ancestors() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.checkable = true;
+        tree.default_checked_keys = Tree::parse_key_list("A1a");
+        tree.set_data(nested_nodes());
+        // A1 只有一个子节点 A1a → 全选；A 的另一个子节点 A2 未选 → 半选
+        assert_eq!(tree.get_checked_keys(), vec!["A1".to_string(), "A1a".to_string()]);
+        let a = tree.find_node_by_path(&[0]).expect("根 A 应存在");
+        assert!(!a.checked && a.indeterminate, "子节点没全选 → 父节点半选");
+    }
+
+    /// 默认值只应用一次：应用侧反复推送 `data` 不会把用户折叠过的分支又弹开。
+    #[test]
+    fn defaults_apply_once_and_survive_data_refresh() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.default_expand_all = true;
+        tree.default_selected = Some("B".to_string());
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.visible_count(), 5);
+
+        // 用户手动收起 A
+        tree.collapse_node(&[0]);
+        assert_eq!(tree.visible_count(), 2);
+
+        // 再次推送同一份数据（sync_view_data 的常规节奏）
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.visible_count(), 2, "用户折叠态不应被默认值重置");
+        assert_eq!(tree.get_selected_key().as_deref(), Some("B"));
+    }
+
+    /// 复选框可配：`checkable` 关掉后点行首不再勾选；`show-checkbox` 是等价别名。
+    #[test]
+    fn checkable_toggle_gates_checkbox_hit() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 300.0);
+        tree.set_data(vec![TNode::leaf("A")]);
+        tree.set_attr("checkable", "false");
+        assert!(!tree.checkable);
+        // 关掉时点复选框列 = 普通选中，不产生勾选
+        tree.handle_mouse_pressed(25.0, 10.0);
+        assert!(tree.get_checked_keys().is_empty());
+
+        tree.set_attr("show-checkbox", "true");
+        assert!(tree.checkable);
+        tree.handle_mouse_pressed(25.0, 10.0);
+        assert_eq!(tree.get_checked_keys(), vec!["A".to_string()]);
+    }
+
+    /// 运行期改默认值立即重放（不必重建组件）：`set_attr("default-expand-level", "3")` 当场展开。
+    #[test]
+    fn set_attr_replays_defaults_at_runtime() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.visible_count(), 2, "默认全折叠");
+
+        tree.set_attr("default-expand-level", "3");
+        assert_eq!(tree.visible_count(), 5);
+
+        tree.set_attr("default-selected", "1");
+        assert_eq!(tree.get_selected_key().as_deref(), Some("B"));
+        // 未识别属性回落到公共几何兜底
+        tree.set_attr("width", "260");
+        assert_eq!(tree.width, 260.0);
     }
 }

@@ -44,16 +44,25 @@ impl ComponentItem {
 }
 
 /// Select 下拉选项
+///
+/// `#[disabled]` 标记的字段由 `SelectOption` 派生宏读入，使绑定型下拉可逐项指定可用性
+/// （true 即该项灰显不可选）。缺省 `false`，不写则该选项照常可选。
 #[derive(SelectOption, Clone)]
 pub struct AcOption {
     #[label]
     pub label: String,
     #[value]
     pub value: String,
+    #[disabled]
+    pub disabled: bool,
 }
 impl AcOption {
     pub fn new(value: &str, label: &str) -> AcOption {
-        AcOption { label: label.to_string(), value: value.to_string() }
+        AcOption { label: label.to_string(), value: value.to_string(), disabled: false }
+    }
+    /// 指定可用性的选项：`disabled=true` 在下拉里灰显、点不动、键盘跳过
+    pub fn with_disabled(value: &str, label: &str, disabled: bool) -> AcOption {
+        AcOption { label: label.to_string(), value: value.to_string(), disabled }
     }
 }
 
@@ -332,6 +341,8 @@ pub struct AllComponents {
     pub gender_options: Vec<AcOption>,
     /// 表单「爱好」多选下拉选项
     pub hobby_options: Vec<AcOption>,
+    /// 「下拉选择」页的可用性演示选项（经 `#[disabled]` 字段逐项指定哪些不可选）
+    pub limited_options: Vec<AcOption>,
     /// List 演示数据
     pub list_data: Vec<AcListItem>,
     /// Tree 演示数据
@@ -546,6 +557,12 @@ impl AllComponents {
         self.hobby_options.push(AcOption::new("travel", "旅游"));
         self.hobby_options.push(AcOption::new("coding", "编程"));
 
+        // 「下拉选择」页可用性演示：两个模型侧置为不可选（绑定路径），两个可选
+        self.limited_options.push(AcOption::new("economy", "经济舱"));
+        self.limited_options.push(AcOption::with_disabled("premium", "超级经济舱（已满）", true));
+        self.limited_options.push(AcOption::new("business", "商务舱"));
+        self.limited_options.push(AcOption::with_disabled("first", "头等舱（未开放）", true));
+
         // List 演示数据
         for n in ["Apple", "Banana", "Cherry", "Date", "Elderberry"] {
             self.list_data.push(AcListItem::new(n));
@@ -557,8 +574,8 @@ impl AllComponents {
         }
         self.dnd_tree_data = vec![
             AcTreeData::new(1, "根节点 Alpha（可拖）").with_children(vec![
-                AcTreeData::new(11, "子节点（拖它不接管）"),
-                AcTreeData::new(12, "子节点（拖它不接管）"),
+                AcTreeData::new(11, "子节点（可拖出成根，也能再拖回行中间）"),
+                AcTreeData::new(12, "子节点（可拖出成根，也能再拖回行中间）"),
             ]),
             AcTreeData::new(2, "根节点 Bravo（可拖）"),
             AcTreeData::new(3, "根节点 Charlie（可拖）"),

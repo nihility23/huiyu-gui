@@ -61,13 +61,14 @@ pub fn make_options(input: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-#[proc_macro_derive(SelectOption, attributes(label, value))]
+#[proc_macro_derive(SelectOption, attributes(label, value, disabled))]
 pub fn select_option(item: TokenStream) -> TokenStream {
     let input = parse_macro_input!(item as DeriveInput);
     let struct_name = &input.ident;
     
     let mut label_field: Option<Ident> = None;
     let mut key_field: Option<Ident> = None;
+    let mut disabled_field: Option<(Ident, syn::Type)> = None;
     
     if let Data::Struct(data_struct) = &input.data {
         if let Fields::Named(fields_named) = &data_struct.fields {
@@ -80,6 +81,10 @@ pub fn select_option(item: TokenStream) -> TokenStream {
                     } else if attr.path().is_ident("value") {
                         if let Some(ident) = &field.ident {
                             key_field = Some(ident.clone());
+                        }
+                    } else if attr.path().is_ident("disabled") {
+                        if let Some(ident) = &field.ident {
+                            disabled_field = Some((ident.clone(), field.ty.clone()));
                         }
                     }
                 }
@@ -107,13 +112,28 @@ pub fn select_option(item: TokenStream) -> TokenStream {
         }
     };
     
+    // 可选的可用性字段：`bool` 直取，`Option<bool>` 缺省视为可用
+    let disabled_expr = match &disabled_field {
+        Some((ident, ty)) => {
+            let ty_str = quote!(#ty).to_string().replace(' ', "");
+            if ty_str == "Option<bool>" {
+                quote! { self.#ident.unwrap_or(false) }
+            } else {
+                quote! { self.#ident }
+            }
+        }
+        None => quote! { false },
+    };
+    
     let expanded = quote! {
         impl #struct_name {
             pub fn to_select_option(&self) -> ::huiyu_gui::core::component::widget::select::SelectOption {
-                ::huiyu_gui::core::component::widget::select::SelectOption::new(
+                let mut __opt = ::huiyu_gui::core::component::widget::select::SelectOption::new(
                     &::std::format!("{}", self.#label_field),
                     &::std::format!("{}", self.#key_field)
-                )
+                );
+                __opt.disabled = #disabled_expr;
+                __opt
             }
             
             pub fn to_select_options(items: &[Self]) -> Vec<::huiyu_gui::core::component::widget::select::SelectOption> {

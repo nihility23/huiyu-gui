@@ -88,6 +88,43 @@ Select {
 chip 按可用宽度左起排布，放不下的 chip 直接不绘制（不与箭头/清除按钮重叠），建议多选 Select 给足 `width`。
 :::
 
+### 禁用选项（逐项指定可用 / 不可用）
+
+每个选项都可单独声明「是否可用」。不可用项**仍显示在下拉里**，只是灰显、点不动、键盘方向键自动跳过——点击禁用项时下拉保持展开，用户可直接改选别的项。
+
+内联写法：在 `Option` 子节点上写 `disabled: true`。
+
+```qml
+Select {
+    width: 220px
+    placeholder: "仅一等/三等可选"
+    Option { label: "一等座" value: "1" }
+    Option { label: "二等座（售罄）" value: "2" disabled: true }
+    Option { label: "三等座" value: "3" }
+    @change: "on_select_change"
+}
+```
+
+绑定写法：给选项模型的可用性字段加 `#[disabled]` 标记（字段类型 `bool` 或 `Option<bool>`），随 `options` 绑定一并推送即可。
+
+```rust
+#[derive(SelectOption, Clone)]
+pub struct ZooOption {
+    #[label] pub label: String,
+    #[value] pub value: String,
+    #[disabled] pub disabled: bool,   // true 即该项不可选；不标该字段则全部可选
+}
+```
+
+运行期也可逐项改写：`select.set_option_disabled(idx, true)`（见下「运行时方法」）。
+
+::: warning 注意
+- 禁用只拦「用户交互」，不改已选中的值：先选中再把该项置为禁用，主体仍照常回显该项，也仍可从多选 chip 的 × 或整体清除按钮把它移除。
+- 程序化赋值（`select_by_index` / `select_by_value` / `set_selected_indices`）**不受**禁用限制，便于表单回显历史值。
+- `disabled` 与 Radio / CheckBox 的可用性无关；`Radio` 组件共用 `SelectOption`，但不消费该标记。
+- 整个控件级别的禁用另用 `disabled: true`（写在 `Select` 上），此时点了不开下拉、不聚焦、不显示清除按钮。
+:::
+
 ## Select Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -99,6 +136,7 @@ chip 按可用宽度左起排布，放不下的 chip 直接不绘制（不与箭
 | searchable | filterable 的别名，是否可搜索 | boolean | true / false | false |
 | multiple | 是否可多选 | boolean | true / false | false |
 | clearable | 多选是否可清除（chip 上的单个 × 与整体清除按钮）；仅 `multiple` 生效 | boolean | true / false | false |
+| disabled | 整个控件禁用：点了不开下拉、不聚焦、不响应清除，主体灰显 | boolean | true / false | false |
 | background-color | 背景色 | string | 颜色值 | 主题色 |
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
@@ -111,6 +149,7 @@ chip 按可用宽度左起排布，放不下的 chip 直接不绘制（不与箭
 |------|------|------|--------|--------|
 | label | 选项显示文字（缺失时回退 text / value） | string | — | — |
 | value | 选项值（缺失时回退 key 或 label） | string | — | 同 label |
+| disabled | 该项是否不可选（灰显、点不动、键盘跳过；仍留在列表里） | boolean | true / false | false |
 
 ## Select Events
 
@@ -153,7 +192,9 @@ Select 位于 ScrollView 内部时，选项数据在视图重建（resize / relo
 | `add_option(label, value)` / `add_options(..)` | 追加选项 |
 | `select_by_index(usize)` / `select_by_value(&str) -> bool` | 按索引 / 值选中（单选） |
 | `set_selected_indices(Vec<usize>)` | 批量设置选中项（多选） |
-| `toggle_option(orig_idx)` | 切换某项选中态（多选） |
+| `toggle_option(orig_idx)` | 切换某项选中态（多选）；禁用项直接忽略 |
+| `set_option_disabled(orig_idx, bool) -> bool` | 逐项指定可用性（越界返回 false） |
+| `is_option_disabled(orig_idx) -> bool` | 读取某项可用性（越界视为不可用） |
 | `get_selected_value()` / `get_selected_values()` / `get_selected_value_string()` | 读取当前选中值（单选/多选/逗号串） |
 | `clear_selection()` | 清空多选已选项，`@change` 同步派发空串 |
 | `remove_selected(orig_idx)` | 移除多选中的单个已选项 |

@@ -31,6 +31,39 @@ use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel}
 /// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 
+/// M15·B3：取本次文件拖放的**落点**——当前光标在该窗口客户区内的逻辑坐标。
+///
+/// 存在理由：OS 跨应用文件拖放期间，鼠标被源进程（资源管理器）的 OLE 拖放循环捕获，本窗口
+/// 收不到 `CursorMoved`，故 `Application::last_mouse_pos` 会停留在「拖放前鼠标离开窗口那一刻」
+/// 的陈旧坐标上；拿它去命中 `drop-target` 就会第一次碰巧命中、之后每次都落空（用户反馈的
+/// 「只能拖一次」）。落点只能直读 OS 当前光标（见
+/// [`win_client::cursor_in_client`](huiyu_gui_core::common::win_client::cursor_in_client)），
+/// 其返回物理像素，按 DPI 折算逻辑像素后与 CursorMoved 同口径。
+fn os_drop_cursor_pos(app: &mut Application, window_id: WindowId) -> Option<Pos> {
+    let wid: u64 = window_id.into();
+    // DPI 先行求取：read_scale_factor 内部自取 windows 读锁，避免与下面的读锁嵌套。
+    let scale_factor = app.read_scale_factor(wid);
+    let (px, py) = {
+        let windows = app.windows.blocking_read();
+        let win = windows.get(&wid)?.lock().ok()?;
+        huiyu_gui_core::common::win_client::cursor_in_client(
+            huiyu_gui_core::common::win_client::hwnd_of(&win.winit_window),
+        )?
+    };
+    Some(Pos::new(px / scale_factor, py / scale_factor))
+}
+
+/// M15·B3：为「拖放批次结束」主动制造一个必然到来的窗口事件（详见 `DroppedFile` 分支注释）。
+fn request_drop_flush_redraw(app: &Application, window_id: WindowId) {
+    let wid: u64 = window_id.into();
+    let windows = app.windows.blocking_read();
+    if let Some(window) = windows.get(&wid) {
+        if let Ok(win) = window.lock() {
+            win.winit_window.request_redraw();
+        }
+    }
+}
+
 /// 取窗口当前**权威** DPI 缩放因子。
 ///
 /// 存在理由：实测 winit 0.30.13 跨屏（200% 主屏 → 100% 扩展屏）拖拽时既不派发
@@ -131,9 +164,13 @@ pub(crate) fn activate_app_front() {}
 pub(crate) struct DesktopApp {
     pub(crate) executor: Executor,
     /// M15·B3：OS 文件拖放路径缓冲。winit 每拖入一个文件发一次 `DroppedFile`，无批次结束标志，
-    /// 故先在此累积，于其后首个非拖放事件（如 CursorMoved）合并为一个 `FileDropEvent` 派发，
-    /// 使一次放下多个文件只触发一次 `@drop`。
+    /// 故先在此累积，于其后首个非拖放事件合并为一个 `FileDropEvent` 派发，
+    /// 使一次放下多个文件只触发一次 `@drop`。该「其后首个事件」由 `DroppedFile` 分支主动
+    /// 请求的重绘保证（见 [`request_drop_flush_redraw`]），不再依赖用户把鼠标移回窗口。
     pub(crate) pending_files: Vec<String>,
+    /// M15·B3：本批拖放的落点（客户区逻辑坐标）。在**本批首个** `DroppedFile` 到达时经
+    /// [`os_drop_cursor_pos`] 实时抓取，派发时优先用它，见该函数注释。
+    pub(crate) pending_pos: Option<Pos>,
     /// Html 组件的真实 WebView 表（键 `(window_id, handle)`）。`wry::WebView` 是 `!Send`，
     /// Windows 的 WebView2 更硬性要求 controller 与父窗口同一 UI 线程；故只能由主线程
     /// （本壳各回调）直接持有并操作，随窗口关闭而 drop 销毁。仅 feature `sys-webview` 下存在。
@@ -568,9 +605,15 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
         let app = huiyu_gui_core::common::global_api::get_instance();
         // M15·B3 OS 文件拖放合并派发：缓冲非空且本次不是 DroppedFile（新路径仍在到达途中）时，
         // 把已累积文件作为一个落点事件下发并清空缓冲。
+        // 落点优先取本批首个 DroppedFile 时抓到的实时光标位置，仅当抓取失败才回退 last_mouse_pos
+        // （拖放期间 last_mouse_pos 永不更新，回退值大概率已陈旧失配）。
         if !self.pending_files.is_empty() && !matches!(&event, WindowEvent::DroppedFile(_)) {
             let files = std::mem::take(&mut self.pending_files);
-            let pos = app.last_mouse_pos.clone().unwrap_or_else(|| Pos::new(0.0, 0.0));
+            let pos = self
+                .pending_pos
+                .take()
+                .or_else(|| app.last_mouse_pos.clone())
+                .unwrap_or_else(|| Pos::new(0.0, 0.0));
             if let Some(sender) = &app.ui_sender {
                 let _ = sender.send(UiMessage::InnerEvent(
                     window_id.into(),
@@ -977,11 +1020,25 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             }
             WindowEvent::DroppedFile(path) => {
                 // OS 拖入一个文件：累积到缓冲，等待批次结束后合并派发（见函数开头）。
+                //
+                // 落点必须在本批第一个文件到达时实时抓取（拖放期间无 CursorMoved 可用，
+                // 否则命中的是拖放前的陈旧鼠标位），后续同批文件沿用同一落点。
+                if self.pending_files.is_empty() {
+                    self.pending_pos = os_drop_cursor_pos(app, window_id);
+                }
                 self.pending_files.push(path.to_string_lossy().to_string());
+                // 批次结束信号必须自己制造：winit 0.30.13 的 Windows 后端 `IDropTarget::Drop`
+                // 只发 `DroppedFile`，既不发 `DragLeave` 也不发 `HoveredFileCancelled`
+                // （platform_impl/windows/drop_handler.rs 的 Drop 实现），而事件循环默认
+                // `ControlFlow::Wait`——松手后鼠标若不回到本窗口，就没有任何窗口事件来触发上面的
+                // 合并派发，整批路径会一直悬挂到**下一次**拖放才被错发（表现为「只能拖一次」）。
+                // 请求一帧重绘即以下一帧 RedrawRequested（非拖放事件）充当批次结束点。
+                request_drop_flush_redraw(app, window_id);
             }
             WindowEvent::HoveredFileCancelled => {
-                // 拖放被取消（文件拖离窗口）：丢弃缓冲，不派发。
+                // 拖放被取消（文件拖离窗口）：丢弃缓冲与落点，不派发。
                 self.pending_files.clear();
+                self.pending_pos = None;
             }
             WindowEvent::Touch(touch) => {
                 // 触屏设备 winit 只派发 Touch（无 CursorMoved/MouseInput），此处合成鼠标语义：

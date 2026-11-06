@@ -648,7 +648,8 @@ example android 已开启）；manifest 补 INTERNET。
 > 交付状态：**A/B/C 三组全部交付（2026-10-29，含原「本期仅登记」的 C3）**；**后续增强 B1 副栏起拖 /
 > B2 Tree 嵌套跨父级搬运 / B3 Table 拖列头改列序已交付（2026-10-30，见下「B 组后续增强」）**；**再后续增强
 > B1 拖出成独立顶层窗 / B3 后半 Table 行拖表头按列分组 / C2 项目树拖到编辑区四缘分屏（含分屏态随整树重建往返
-> 存活的框架修复）已交付（2026-10-31，见下「B/C 组再后续增强」）**；
+> 存活的框架修复）已交付（2026-10-31，见下「B/C 组再后续增强」）**；**缺陷修复「Tree 子节点拖出成根后拖不回去」
+> 已交付（2026-11-06，新增 DSL 开关 `drop-into`，见下「B 组缺陷修复」）**；
 > 余下仅实机手感确认与已登记不做项，
 > 进行中条目见 [Roadmap.md · M15](Roadmap.md#m15--拖拽体系与类-idea-交互p2)。
 > 分层与钩子族全表见 ReadMe §6.11.9；用户指南见 `documents/drag_drop.md`。
@@ -703,6 +704,12 @@ Splitter 拖动），彼此不可组合，无统一拖拽源 / 落点命中 / �
   （`item_data`=换行拼接绝对路径、`item_data_any`=`Vec<String>`、`value`="x,y"），未命中整批丢弃。
   首期只做**只进不出的 Drop 目标**；拖出到 OS 登记不做，Web/Android 未接该事件。
   验收 = 无头测 `os_file_drop_routes_to_declared_target` + 示例页 `ac/list_tree.ui` 的 `ac_drop_zone` 拖入区。
+  **后续缺陷修复（2026-11-06，“只能拖一次”）**：原口径“于其后首个非拖放事件合并派发”不成立——拖放结束后鼠标若不再
+  进窗就没有任何窗口事件，而事件循环跑 `ControlFlow::Wait`，整批路径会悬挂到**下一次**拖放才被错发；且拖放期间 OLE
+  独占鼠标、目标窗收不到 `CursorMoved`，用缓存的 `last_mouse_pos` 做落点只有第一次碰巧能命中。现改为：收到 `DroppedFile`
+  即 `request_redraw` 用一个必然到来的 `RedrawRequested` 充当批次终点，并在本批**首个**路径到达时用
+  `GetCursorPos`+`ScreenToClient`（新增 `win_client::cursor_in_client`，非 Windows 返 `None` 保持旧行为）实时抓落点存
+  `pending_pos`，派发时优先取它。验收 = 实机连续三次跨进程文件拖放均即时回显路径（拖放模拟器：`target/dnd_run.ps1`）。
 - **B4 文字选区拖拽（2026-10-29）——TextArea/RichEditor/Input/Code 四控件同源移动 + 跨控件复制，零 `@drop` 代码**：
   四控件同时声明 `draggable: true` + `drop-target: true` 即得：选中文字拖到本框别处 = 就地移动（删原选区→按位移校正
   落点插入；落点在选区内/紧贴不接管）；拖到另一个文本框 = 复制插入；只读框两侧均不生效。总线新增三个默认关死钩子：
@@ -772,6 +779,23 @@ Splitter 拖动），彼此不可组合，无统一拖拽源 / 落点命中 / �
   pages+selected、`set_pages_from_data` 清空 `split_pages`，故 `open_file→switch_mode`/resize/最大化触发的重建会把
   分屏抹平回主栏）——新增 `TabSplitState`（titles/vertical/selected/ratio）随快照携带、回注时按副栏标题重放
   `move_tab_to_split`。真机验证分屏渲染 + 门禁 `split_state_survives_tree_rebuild_roundtrip` 通过。
+
+**B 组缺陷修复（2026-11-06 交付）**
+
+- **B2 Tree「子节点拖出成根后拖不回去」**：用户实测缺陷。根因是 B2 一期有意保守分流——`dnd_auto_drop` 里
+  `src_path.len() == 1` 的根层源**一律**走 `root_insert_index_at_row` + `reorder_root`（`Reordered`，回写 `Vec<T>` 模型），
+  从不进三分区的 `move_node`；于是被提升为根的那一行再拖向任何父节点行中间，也只会被解释成「插到这行前/后」，
+  永远回不到子层。当时如此设计是因为根列表与绑定的 `Vec<T>` 根字段一一对应，就地改父子不会回流模型。
+  **现以显式 DSL 开关兑现当初「引入声明后应重估根层能否进三分区」的决策口径**：新增 `drop-into`（默认 `false`，
+  零回归）——开启后根层源**仅 Into 档**改走 `move_node`（`Restructured`，只改控件结构、不回写模型），
+  上/下沿仍走 `reorder_root`（`Reordered`，回写通道不动）；判据取开关而非「目标有无子节点」，故父节点被掏空后
+  仍能把行拖回其内部。配套预览：悬停期间该行整行主色淡底 + 上下细边提示「松手即放入」，同时抑制插入线
+  （插入线语义是「插到这行之前」，与 Into 相反）。落点非法（放进自己子树等）退回换序。链路四处同步：
+  `catalog.rs` 属性登记、`create_widget` 臂 `flag("drop-into")`、`Tree::set_attr` 运行期路径、`guess_kind` Bool 名单。
+  验收 = tree 单测新增 6 项（三分区预览档 / 开关关闭保持平铺旧手感 / 开启后 Into 档改结构 / 拖出成根再拖回闭环 /
+  DSL 属性由工厂臂落地 / 未声明缺省 false）+ core `--lib` 509 passed / 0 failed / 4 ignored + ui 67 passed +
+  catalog 门禁 `every_catalog_attr_is_consumed` 通过；实机两步闭环（拖子节点成根 → 拖回 Alpha 行中间复原父子结构，
+  中途截图见整行 Into 高亮且无插入线）在示例页 `ac/list_tree.ui`（已接 `drop-into: true`）复验通过。详见 `documents/tree.md`。
 
 **验收**：A 组以事件时序/命中单测 + 既有拖拽组件全量回归门禁为准；B/C 组以设计器与示例工程实机操作可用性为准
 （交用户确认）；B1 完成即本里程碑核心验收线（「类 IDEA 标签分屏」对外可用）。
