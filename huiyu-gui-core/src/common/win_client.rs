@@ -1,4 +1,4 @@
-//! 窗口客户区**真实物理像素尺寸**查询（Windows）。
+//! 窗口客户区**真实物理像素**查询（Windows）：客户区尺寸与当前光标落点。
 //!
 //! 存在理由（实测回归）：winit 0.30.13 在跨屏切换 DPI（主屏 200% → 扩展屏 100%）后，
 //! `Window::inner_size()` 会滞后于 OS 真实客户区——实测在 3840×2034 的客户区上返回
@@ -115,6 +115,51 @@ pub fn client_size(hwnd: isize) -> Option<(u32, u32)> {
 /// 非 Windows 平台无 Win32 客户区概念，恒 `None`。
 #[cfg(not(target_os = "windows"))]
 pub fn client_size(_hwnd: isize) -> Option<(u32, u32)> {
+    None
+}
+
+/// 取**当前光标**落在指定 HWND 客户区内的物理像素坐标；失败返回 `None`。
+///
+/// 存在理由（OS 文件拖放「只能拖一次」的根因）：跨应用拖放期间鼠标被**源进程**（资源管理器）
+/// 的 OLE 拖放循环捕获，目标窗口既不收 `WM_MOUSEMOVE`，winit 也就不发 `CursorMoved`，
+/// 于是应用侧缓存的 `last_mouse_pos` 长期停留在「拖放前鼠标离开本窗口那一刻」的陈旧值上。
+/// 拿它去命中 `drop-target` 就会时灵时不灵（第一次拖之前若刚好在窗口内动过鼠标则命中，
+/// 之后每次拖放都落空）。`Window::cursor_position` 在本 winit 版本（0.30.13）并不存在，
+/// 故直读 OS 现状：`GetCursorPos` 在 PMv2 进程里返回物理屏幕坐标，`ScreenToClient` 按
+/// **窗口自身** DPI 上下文折算为客户区物理像素（与 [`client_size`] 同口径，无需切上下文）。
+/// 调用方再按 DPI 折成逻辑像素以匹配组件坐标。
+#[cfg(target_os = "windows")]
+pub fn cursor_in_client(hwnd: isize) -> Option<(f32, f32)> {
+    if hwnd == 0 {
+        return None;
+    }
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    // 两个 API 自 Win2000 即存在于 user32，可直接静态链接（同 GetClientRect）。
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetCursorPos(point: *mut Point) -> i32;
+        fn ScreenToClient(hwnd: isize, point: *mut Point) -> i32;
+    }
+
+    let mut p = Point { x: 0, y: 0 };
+    // SAFETY: Point 为合法 C 布局（两个 i32）的栈结构体；hwnd 来自 winit 窗口句柄。
+    if unsafe { GetCursorPos(&mut p) } == 0 {
+        return None;
+    }
+    if unsafe { ScreenToClient(hwnd, &mut p) } == 0 {
+        return None;
+    }
+    Some((p.x as f32, p.y as f32))
+}
+
+/// 非 Windows 平台无 Win32 光标 API，恒 `None`（调用方回退缓存鼠标位，行为同改前）。
+#[cfg(not(target_os = "windows"))]
+pub fn cursor_in_client(_hwnd: isize) -> Option<(f32, f32)> {
     None
 }
 

@@ -65,10 +65,62 @@ Collapse {
 | background-color | 整体底色（面板以外区域） | string | 颜色值 | rgb(38,38,46) |
 | header-color | 面板头背景色 | string | 颜色值 | rgb(55,55,65) |
 | header-text-color | 面板头文字色 | string | 颜色值 | rgb(220,220,230) |
+| header-hover-color | 面板头悬停背景色 | string | 颜色值 | rgb(65,65,78) |
+| header-hover-text-color | 面板头悬停文字色 | string | 颜色值 | rgb(240,240,250) |
+| header-disabled-color | 禁用面板头背景色 | string | 颜色值 | rgb(45,45,52) |
+| header-disabled-text-color | 禁用面板头文字色（箭头同步取该色） | string | 颜色值 | rgb(100,100,110) |
 | content-color | 展开内容背景色 | string | 颜色值 | rgb(42,42,50) |
 | text-color | 展开内容文字色 | string | 颜色值 | rgb(180,180,195) |
 | border-color | 分割线与外边框颜色 | string | 颜色值 | rgb(70,70,82) |
 | arrow-color | 展开箭头颜色 | string | 颜色值 | rgb(160,160,175) |
+
+### 配色
+
+共 11 处颜色各自独立，可只写其中几处（未写的仍走内置默认）。内置默认是**深色主题**一档，
+放进白底页面会显成两块黑板，因此浅色场景至少要配套补齐悬停与禁用两态，否则鼠标一移到标题上就跳回内置深色。
+
+```qml
+# 浅色主题：11 处全配，悬停转品牌蓝、禁用转灰档
+Collapse {
+    width: match_parent
+    mode: accordion
+    background-color: #ffffff
+    header-color: #f5f7fa
+    header-text-color: #303133
+    header-hover-color: #e9f2fd        # 悬停头底
+    header-hover-text-color: #409eff   # 悬停标题文字
+    header-disabled-color: #f3f3f3     # 禁用头底
+    header-disabled-text-color: #c0c4cc # 禁用标题文字（箭头同取此色）
+    content-color: #ffffff
+    text-color: #606266
+    border-color: #dcdfe6
+    arrow-color: #909399
+    CollapseItem { title: "面板一" content: "悬停标题可看到两态换色。" expanded: true }
+    CollapseItem { title: "面板二" content: "未写的那处仍走内置默认。" }
+    CollapseItem { title: "禁用面板" content: "点不动，走 disabled 两色。" disabled: true }
+}
+```
+
+只想换标题强调色时，不必整套重写——其余色位保持内置深色档即可：
+
+```qml
+# 部分覆盖：深蓝标题 + 内置深色内容区
+Collapse {
+    width: match_parent
+    header-color: #409eff
+    header-text-color: #ffffff
+    arrow-color: #ffffff
+    border-color: #337ecc
+    CollapseItem { title: "蓝档 · 标题色来自 header-color" content: "未写 content-color / text-color，仍为内置深色。" expanded: true }
+}
+```
+
+::: tip 配色口径
+- 头底三档互斥优先级为 `禁用 > 悬停 > 常态`：`disabled: true` 的格子不会因鼠标悬停改变颜色。
+- 箭头常态取 `arrow-color`，禁用态取 `header-disabled-text-color`，无单独的禁用箭头色。
+- 分割线与外框共用 `border-color` 一处；`background-color` 只在总高小于组件高度（如展开动画中）时露出。
+- 11 处色位均支持 `{{}}` 绑定运行期下发（如随主题切换），与静态写法同一份字段。
+:::
 
 ::: tip 高度与分割线
 组件总高 = Σ(面板头高度 + 展开内容高度)，展开内容高度 = 内容行数 × `content-line-height` + 2 × `content-padding`。

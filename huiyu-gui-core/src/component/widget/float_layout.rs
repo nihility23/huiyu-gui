@@ -623,8 +623,8 @@ impl FloatLayout {
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.emit_horizontal(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else {
-            let leaf_w = if Self::is_match_parent(c, "width") { w } else { Self::attr_px(c, "width").unwrap_or(w) };
-            let leaf_h = if Self::is_match_parent(c, "height") { h } else { Self::attr_px(c, "height").unwrap_or(h) };
+            let leaf_w = if Self::is_match_parent(c, "width") { w } else { layout_util::size_or(c, "width", w) };
+            let leaf_h = if Self::is_match_parent(c, "height") { h } else { layout_util::size_or(c, "height", h) };
             self.create_and_push(c, x, y, leaf_w, leaf_h);
         }
     }
@@ -640,7 +640,7 @@ impl FloatLayout {
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 total_weight += wt;
             } else {
-                fixed_height += Self::attr_px(kid, "height").unwrap_or(0.0);
+                fixed_height += layout_util::size_or(kid, "height", 0.0);
             }
         }
         let weight_available = (h - fixed_height - layout_util::gap_total(space, n)).max(0.0);
@@ -652,9 +652,9 @@ impl FloatLayout {
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 if total_weight > 0.0 { weight_available * wt / total_weight } else { 0.0 }
             } else {
-                Self::attr_px(kid, "height").unwrap_or(if n == 1 { h } else { 32.0 })
+                layout_util::size_or(kid, "height", if n == 1 { h } else { 32.0 })
             };
-            let child_w = if Self::is_match_parent(kid, "width") { w } else { Self::attr_px(kid, "width").unwrap_or(w) };
+            let child_w = if Self::is_match_parent(kid, "width") { w } else { layout_util::size_or(kid, "width", w) };
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
             if placed > 0 {
                 child_y += space;
@@ -678,7 +678,7 @@ impl FloatLayout {
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 total_weight += wt;
             } else {
-                fixed_width += Self::attr_px(kid, "width").unwrap_or(80.0);
+                fixed_width += layout_util::size_or(kid, "width", 80.0);
             }
         }
         let remaining = (w - fixed_width - layout_util::gap_total(space, n)).max(0.0);
@@ -690,9 +690,9 @@ impl FloatLayout {
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 if total_weight > 0.0 { remaining * wt / total_weight } else { 0.0 }
             } else {
-                Self::attr_px(kid, "width").unwrap_or(80.0)
+                layout_util::size_or(kid, "width", 80.0)
             };
-            let child_h = if Self::is_match_parent(kid, "height") { h } else { Self::attr_px(kid, "height").unwrap_or(h) };
+            let child_h = if Self::is_match_parent(kid, "height") { h } else { layout_util::size_or(kid, "height", h) };
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
             if placed > 0 {
                 child_x += space;

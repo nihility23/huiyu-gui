@@ -13,15 +13,28 @@ pub struct SelectOption {
     pub label: String,
     /// 选项对应的值
     pub value: String,
+    /// 该选项是否不可用（`disabled`）：下拉里灰显、点不动、键盘跳过。
+    /// 只影响交互与配色，不影响是否显示，也不影响已选中值的回显。
+    pub disabled: bool,
 }
 
 /// 选择选项的实现方法
 impl SelectOption {
-    /// 创建一个新的选择选项
+    /// 创建一个新的选择选项（默认可用）
     pub fn new(label: &str, value: &str) -> Self {
         Self {
             label: label.to_string(),
             value: value.to_string(),
+            disabled: false,
+        }
+    }
+
+    /// 创建一个指定可用性的选项（`disabled=true` 即不可选）
+    pub fn with_disabled(label: &str, value: &str, disabled: bool) -> Self {
+        Self {
+            label: label.to_string(),
+            value: value.to_string(),
+            disabled,
         }
     }
 }
@@ -132,6 +145,10 @@ pub struct Select {
     /// 以及已选项 chip 上的单个 ×。默认关闭，需 DSL 显式声明。
     #[bind("clearable")]
     pub is_clearable: bool,
+    /// 整个控件是否禁用（DSL `disabled`）：禁用后点不开下拉、不聚焦、不显示清除按钮，
+    /// 主体按禁用配色灰显。已选中值仍照常回显（不清 selected）。
+    #[bind("disabled")]
+    pub is_disabled: bool,
     /// 已选项 chip 的文字字号（DSL `chip-font-size`，可带 px）。
     /// 缺省为 `font-size - 2`（比正文小一号，对齐 Element 的 tag 字号差），下限 10px。
     #[bind("chip-font-size")]
@@ -186,6 +203,7 @@ impl Select {
             dropdown_scroll: 0.0,
             dropdown_scroll_shared: Arc::new(AtomicI32::new(0)),
             is_clearable: false,
+            is_disabled: false,
             chip_font_size: None,
             chip_rects: std::cell::RefCell::new(Vec::new()),
         }
@@ -303,9 +321,25 @@ impl Select {
         }
     }
 
+    /// 判断某个原始索引选项当前是否可用（越界视为不可用）
+    pub fn is_option_disabled(&self, orig_idx: usize) -> bool {
+        self.options.get(orig_idx).map_or(true, |opt| opt.disabled)
+    }
+
+    /// 指定某个原始索引选项的可用性（越界忽略）。不影响已选中的值——
+    /// 先选中再把该项置为禁用时，主体仍照常回显，只是下拉里点不动。
+    pub fn set_option_disabled(&mut self, orig_idx: usize, disabled: bool) -> bool {
+        let Some(opt) = self.options.get_mut(orig_idx) else {
+            return false;
+        };
+        opt.disabled = disabled;
+        true
+    }
+
     /// 多选：切换某选项的选中状态，下拉保持展开，并记录待派发的 @change 值
     pub fn toggle_option(&mut self, orig_idx: usize) {
-        if orig_idx >= self.options.len() {
+        // 禁用项不可切换（点击路径已拦一处，此处兜住命令式调用）
+        if self.is_option_disabled(orig_idx) {
             return;
         }
         match self.selected_set.iter().position(|&i| i == orig_idx) {
@@ -350,7 +384,7 @@ impl Select {
     /// 整体清除按钮的位置（左上角）；不可清除/非多选/无选中值/未悬停未聚焦未展开
     /// 时返回 None。绘制与命中共用本几何，规避两处各算一套导致的点击错位。
     fn clear_button_rect(&self) -> Option<(f32, f32)> {
-        if !self.is_clearable || !self.is_multiple || self.selected_set.is_empty() {
+        if self.is_disabled || !self.is_clearable || !self.is_multiple || self.selected_set.is_empty() {
             return None;
         }
         if !(self.is_hovered || self.is_focused || self.is_expanded) {
@@ -503,10 +537,53 @@ impl Select {
         self.dropdown_scroll = 0.0;
         self.dropdown_scroll_shared.store(0, Ordering::Relaxed);
     }
+
+    /// Enter 键的落点：当前 hover（须仍在可见列表且可用），否则可见列表里第一个可用项。
+    /// 全为禁用项（或列表为空）时返回 None，由调用方决定收起。
+    pub fn enter_target(&self) -> Option<usize> {
+        let hover_ok = self.hovered_index
+            .filter(|&idx| self.filtered_indices.contains(&idx) && !self.is_option_disabled(idx));
+        hover_ok.or_else(|| {
+            self.filtered_indices.iter().copied()
+                .find(|&idx| !self.is_option_disabled(idx))
+        })
+    }
+
+    /// 键盘导航：在当前可见列表中相对 hover 移动一格，沿途跳过禁用项。
+    /// - 无 hover 时：`delta>0` 从首项向后找、`delta<0` 从末项向前找；
+    /// - 首/尾不循环（与旧行为一致），走到边界仍无可用项则保持原 hover。
+    /// 返回 hover 是否发生位移。
+    pub fn move_hover_by(&mut self, delta: i32) -> bool {
+        let len = self.filtered_indices.len() as i32;
+        if len == 0 {
+            self.set_hovered_index(None);
+            return false;
+        }
+        let step = if delta < 0 { -1 } else { 1 };
+        let current = self.hovered_index
+            .and_then(|idx| self.filtered_indices.iter().position(|&i| i == idx));
+        let mut pos = match current {
+            Some(p) => p as i32 + step,
+            None => if step > 0 { 0 } else { len - 1 },
+        };
+        while (0..len).contains(&pos) {
+            let orig_idx = self.filtered_indices[pos as usize];
+            if !self.is_option_disabled(orig_idx) {
+                self.set_hovered_index(Some(orig_idx));
+                return true;
+            }
+            pos += step;
+        }
+        false
+    }
 }
 
 impl Clickable for Select {
     fn handle_mouse_click(&mut self, mx: f32, my: f32) -> bool {
+        // 控件级禁用：不展开、不聚焦、不响应清除。返回 false 让点击落到下层。
+        if self.is_disabled {
+            return false;
+        }
         let display_h = self.wrap_content_height();
         let in_main = mx >= self.x && mx <= self.x + self.width
             && my >= self.y && my <= self.y + display_h;
@@ -564,6 +641,10 @@ impl Clickable for Select {
                 if clicked_display_index < visible_count {
                     // 通过 filtered_indices 映射回原始索引
                     let orig_idx = self.filtered_indices[clicked_display_index];
+                    // 禁用项：吞掉该次点击（不选中也不收起），下拉保持展开供用户选其它项
+                    if self.is_option_disabled(orig_idx) {
+                        return true;
+                    }
                     if self.is_multiple {
                         // 多选：切换选中态，下拉保持展开，不重置过滤
                         self.toggle_option(orig_idx);
@@ -599,6 +680,12 @@ impl Clickable for Select {
 
 impl Hoverable for Select {
     fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        // 控件级禁用：不高亮主体、不展开下拉选项 hover
+        if self.is_disabled {
+            self.is_hovered = false;
+            self.set_hovered_index(None);
+            return;
+        }
         let display_h = self.wrap_content_height();
         let in_main = mx >= self.x && mx <= self.x + self.width
             && my >= self.y && my <= self.y + display_h;
@@ -624,8 +711,13 @@ impl Hoverable for Select {
             && my >= list_y && my <= list_y + list_height {
             let hovered_display_idx = ((my - list_y + scroll) / item_h) as usize;
             if hovered_display_idx < visible_count {
-                // 通过 filtered_indices 映射回原始索引
-                self.set_hovered_index(Some(self.filtered_indices[hovered_display_idx]));
+                // 通过 filtered_indices 映射回原始索引；禁用项不登记 hover（不画高亮底）
+                let orig_idx = self.filtered_indices[hovered_display_idx];
+                if self.is_option_disabled(orig_idx) {
+                    self.set_hovered_index(None);
+                } else {
+                    self.set_hovered_index(Some(orig_idx));
+                }
             } else {
                 self.set_hovered_index(None);
             }
@@ -708,9 +800,13 @@ impl Select {
 
         let theme = crate::theme::get_theme();
         let display_h = self.wrap_content_height();
+        // 禁用态：正文降到禁用前景色（否则灰底上黑字看着仍可点）
+        let fg_color = if self.is_disabled { theme.input_fg_disabled } else { theme.select_option_text_color };
 
         // 主体背景色（纯色或渐变；hover 对纯色作增亮，渐变原样透传）
-        let bg_style: ColorStyle = if self.is_hovered {
+        let bg_style: ColorStyle = if self.is_disabled {
+            ColorStyle::Color(theme.input_bg_disabled)
+        } else if self.is_hovered {
             if let Some(ref hover_bg) = self.hover_bg_color {
                 crate::ui::gradient_util::resolve_paint(Some(hover_bg), theme.select_option_bg_hover)
             } else if let Some(bg) = &self.background_color {
@@ -816,7 +912,8 @@ impl Select {
                 let ph_text = if self.placeholder.is_empty() { "请选择" } else { &self.placeholder };
                 let text = Text::new(input_x as i32, text_y as i32, ph_text.to_string())
                     .with_font(Font::new(theme.font_family.clone(), self.font_size));
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.input_placeholder_color)));
+                let ph_color = if self.is_disabled { theme.input_fg_disabled } else { theme.input_placeholder_color };
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(ph_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
             }
         } else if self.is_expanded && self.is_filterable {
@@ -829,7 +926,7 @@ impl Select {
                 text_y as i32,
                 self.options[self.selected_index].label.clone(),
             ).with_font(Font::new(theme.font_family.clone(), self.font_size));
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(fg_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
@@ -839,7 +936,7 @@ impl Select {
         // 下拉箭头（V/Λ 形）
         let arrow_cx = self.x + self.width - 10.0;
         let arrow_cy = self.y + display_h / 2.0;
-        let arrow_color = theme.select_arrow_color;
+        let arrow_color = if self.is_disabled { theme.input_fg_disabled } else { theme.select_arrow_color };
         let arrow_size = 3.5_f32;
         let line_width = 1.5;
 
@@ -1102,6 +1199,8 @@ impl Select {
         for (display_idx, &orig_idx) in self.filtered_indices.iter().enumerate() {
             let option_y = list_y + (display_idx as f32) * item_h;
             let option = &self.options[orig_idx];
+            // 禁用项：文字降到禁用前景色（hover 高亮已由交互层拦住，不会落到此项）
+            let label_color = if option.disabled { theme.input_fg_disabled } else { theme.select_option_text_color };
 
             if Some(orig_idx) == self.hovered_index || self.is_option_selected(orig_idx) {
                 let option_rect = Rectangle::new(self.x as i32, option_y as i32, self.width as i32, item_h as i32);
@@ -1116,7 +1215,7 @@ impl Select {
                     (option_y + (item_h - self.font_size) / 2.0) as i32,
                     "✓".to_string(),
                 ).with_font(Font::new(theme.font_family.clone(), self.font_size));
-                let check_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+                let check_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(label_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(check, check_attr)));
             }
 
@@ -1125,7 +1224,7 @@ impl Select {
                 (option_y + (item_h - self.font_size) / 2.0) as i32,
                 option.label.clone(),
             ).with_font(Font::new(theme.font_family.clone(), self.font_size));
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(label_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
     }
@@ -1210,6 +1309,8 @@ impl Select {
                         continue;
                     }
                     let option = &options[orig_idx];
+                    // 禁用项：文字灰显（与 render_dropdown 同口径；hover 底色由交互层拦住）
+                    let label_color = if option.disabled { theme.input_fg_disabled } else { theme.select_option_text_color };
 
                     let is_selected = if is_multiple {
                         selected_set.contains(&orig_idx)
@@ -1229,7 +1330,7 @@ impl Select {
                             (option_y + (item_h_val - font_size) / 2.0) as i32,
                             "✓".to_string(),
                         ).with_font(Font::new(theme.font_family.clone(), font_size));
-                        let check_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+                        let check_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(label_color)));
                         render.draw_shape(Shape::Text(ShapeAttr(check, check_attr)));
                     }
 
@@ -1238,7 +1339,7 @@ impl Select {
                         (option_y + (item_h_val - font_size) / 2.0) as i32,
                         option.label.clone(),
                     ).with_font(Font::new(theme.font_family.clone(), font_size));
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.select_option_text_color)));
+                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(label_color)));
                     render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
                 }
                 render.pop_clip();
@@ -1552,5 +1653,178 @@ mod tests {
         assert_eq!(collapsed.lines, 2, "折叠态仅箭头");
         assert_eq!(expanded.lines, 3, "展开态 = 箭头 + 光标");
         assert!(expanded.shapes > collapsed.shapes);
+    }
+
+    // ---------- 选项级可用/不可用 ----------
+
+    /// 单选 + 4 个选项（索引 1、3 置为禁用）：240×32 @ (0,0)
+    fn select_with_disabled() -> Select {
+        let mut s = Select::new(0.0, 0.0, 240.0, 32.0);
+        s.options = (0..4)
+            .map(|i| SelectOption::with_disabled(
+                &format!("opt{}", i),
+                &format!("v{}", i),
+                i == 1 || i == 3,
+            ))
+            .collect();
+        s.update_filtered_indices();
+        s
+    }
+
+    /// 下拉列表第 `display_idx` 行的命中 y（未滚动、主体顶在 y=0）
+    fn option_hit_y(s: &Select, display_idx: usize) -> f32 {
+        let item_h = s.dropdown_item_height();
+        s.wrap_content_height() + (display_idx as f32) * item_h + item_h / 2.0
+    }
+
+    /// 单选：点禁用项吞掉点击（不选中也不收起），点可用项照旧选中并收起。
+    #[test]
+    fn click_on_disabled_option_is_swallowed() {
+        let mut s = select_with_disabled();
+        s.is_expanded = true;
+
+        assert!(s.handle_mouse_click(100.0, option_hit_y(&s, 1)), "禁用项仍应吃掉该次点击");
+        assert_eq!(s.selected_index, 0, "禁用项不应被选中");
+        assert!(s.is_expanded, "点禁用项不应收起下拉");
+
+        assert!(s.handle_mouse_click(100.0, option_hit_y(&s, 2)));
+        assert_eq!(s.selected_index, 2);
+        assert!(!s.is_expanded, "点可用项应选中并收起");
+    }
+
+    /// 多选：禁用项既切不动也不派发 @change；可用项正常切换。命令式 `toggle_option` 一并拦住。
+    #[test]
+    fn disabled_option_cannot_be_toggled_in_multiple() {
+        let mut s = multi_select();
+        s.options[1].disabled = true;
+        s.is_expanded = true;
+
+        assert!(s.handle_mouse_click(100.0, option_hit_y(&s, 1)));
+        assert!(s.selected_set.is_empty(), "禁用项不应进入 selected_set");
+        assert!(s.take_pending_change().is_none(), "不应登记 @change");
+        assert!(s.is_expanded, "多选切项不收起，点禁用项也不应收起");
+
+        assert!(s.handle_mouse_click(100.0, option_hit_y(&s, 0)));
+        assert_eq!(s.selected_set, vec![0]);
+        assert!(s.take_pending_change().is_some());
+
+        s.toggle_option(1);
+        assert_eq!(s.selected_set, vec![0], "命令式切换也不应落到禁用项");
+        assert!(s.take_pending_change().is_none());
+    }
+
+    /// hover：禁用项不登记（不画高亮底），可用项照旧。
+    #[test]
+    fn hover_skips_disabled_option() {
+        let mut s = select_with_disabled();
+        s.is_expanded = true;
+
+        s.handle_mouse_move(100.0, option_hit_y(&s, 1));
+        assert_eq!(s.get_hovered_index(), None, "禁用项不应登记 hover");
+        assert!(s.is_hovered, "仍在下拉范围内，主体应算 hover");
+
+        s.handle_mouse_move(100.0, option_hit_y(&s, 2));
+        assert_eq!(s.get_hovered_index(), Some(2));
+    }
+
+    /// 键盘导航：方向键跳过禁用项、首尾不循环；Enter 取当前 hover，无 hover 则取第一个可用项。
+    #[test]
+    fn keyboard_navigation_skips_disabled_options() {
+        let mut s = select_with_disabled(); // 1、3 禁用
+        s.is_expanded = true;
+
+        assert!(s.move_hover_by(1), "无 hover 向下→第一个可用项");
+        assert_eq!(s.get_hovered_index(), Some(0));
+        assert_eq!(s.enter_target(), Some(0));
+
+        assert!(s.move_hover_by(1), "向后一格跳过禁用的 1");
+        assert_eq!(s.get_hovered_index(), Some(2));
+
+        assert!(!s.move_hover_by(1), "末尾 3 禁用且再往后越界→保持不动");
+        assert_eq!(s.get_hovered_index(), Some(2));
+
+        assert!(s.move_hover_by(-1), "向前一格跳过禁用的 1 → 0");
+        assert_eq!(s.get_hovered_index(), Some(0));
+        assert!(!s.move_hover_by(-1), "首项不循环");
+
+        s.set_hovered_index(Some(1));
+        assert_eq!(s.enter_target(), Some(0), "hover 落在禁用项时退到第一个可用项");
+        s.set_hovered_index(None);
+        assert_eq!(s.enter_target(), Some(0));
+
+        // 全部禁用：无落点、不位移（由调用方 Enter 分支决定收起）
+        for opt in s.options.iter_mut() {
+            opt.disabled = true;
+        }
+        assert_eq!(s.enter_target(), None);
+        assert!(!s.move_hover_by(-1));
+        assert_eq!(s.get_hovered_index(), None);
+    }
+
+    /// `is_option_disabled`/`set_option_disabled` 语义：越界视为不可用、置禁用不清已选。
+    #[test]
+    fn option_disabled_accessors_are_bounded() {
+        let mut s = select_with_disabled();
+        assert!(s.is_option_disabled(1) && s.is_option_disabled(3));
+        assert!(!s.is_option_disabled(0));
+        assert!(s.is_option_disabled(99), "越界视为不可用");
+
+        assert!(s.set_option_disabled(1, false));
+        assert!(!s.is_option_disabled(1));
+        assert!(!s.set_option_disabled(99, true), "越界忽略");
+
+        // 回显不受禁用影响：先选中再把该项置为禁用，值仍在
+        s.select_by_index(0);
+        s.set_option_disabled(0, true);
+        assert_eq!(s.get_selected_value(), Some("v0"));
+    }
+
+    /// 控件级 `disabled`：点不开下拉、不聚焦、不 hover，也不画/不响应整体清除按钮。
+    #[test]
+    fn disabled_control_ignores_click_and_hover() {
+        let mut s = select_with_disabled();
+        s.set_attr("disabled", "true");
+        assert!(s.is_disabled, "运行期 set_attr 应能写入 disabled");
+
+        assert!(!s.handle_mouse_click(100.0, 10.0), "禁用后主体点击不消费");
+        assert!(!s.is_expanded);
+        assert!(!s.is_focused);
+        s.handle_mouse_move(100.0, 10.0);
+        assert!(!s.is_hovered, "禁用不应亮 hover 底色");
+
+        let mut m = multi_select();
+        m.set_attr("disabled", "true");
+        m.is_hovered = true;
+        m.set_selected_indices(vec![0]);
+        assert!(m.clear_button_rect().is_none(), "禁用不应出现整体清除按钮");
+        assert!(!m.handle_mouse_click(m.width - 40.0, 16.0));
+        assert_eq!(m.selected_set, vec![0], "禁用不应清空已选");
+    }
+
+    /// `create_widget` 应消费 `Option` 子节点的 `disabled` 与控件级 `disabled`。
+    #[test]
+    fn dsl_option_disabled_is_consumed_by_factory() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let src = r#"Select { width: 240px height: 32px multiple: true disabled: true
+            Option { label: "一线" value: "1" }
+            Option { label: "二线" value: "2" disabled: true }
+            Option { label: "三线" value: "3" }
+        }"#;
+        let comps = parse_layout(src);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Select 应创建成功");
+        let mut guard = ptr.lock().unwrap();
+        let s = guard.as_any_mut().downcast_mut::<Select>().expect("应为 Select");
+
+        assert!(s.is_disabled, "控件级 disabled 应落到字段");
+        assert!(s.is_multiple);
+        assert_eq!(s.options.len(), 3);
+        assert!(!s.options[0].disabled, "未声明即可用");
+        assert!(s.options[1].disabled, "Option 的 disabled: true 应生效");
+        assert!(!s.options[2].disabled);
+        // 禁用项仍在可见列表里（只是点不动），不过滤掉
+        assert_eq!(s.filtered_indices, vec![0, 1, 2]);
     }
 }

@@ -541,6 +541,28 @@ impl Widget for Collapse {
                     self.arrow_color = c;
                 }
             }
+            // 悬停 / 禁用两态配色：与工厂臂同口径，绑定下发时也能整套换色。
+            // 箭头在禁用态取 `header-disabled-text-color`，无需单独的禁用箭头色。
+            "header-hover-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.header_hover_bg_color = c;
+                }
+            }
+            "header-hover-text-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.header_hover_text_color = c;
+                }
+            }
+            "header-disabled-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.header_disabled_bg_color = c;
+                }
+            }
+            "header-disabled-text-color" => {
+                if let Some(c) = crate::ui::builder::parse_color(value) {
+                    self.header_disabled_text_color = c;
+                }
+            }
             _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
         }
     }
@@ -673,6 +695,65 @@ mod tests {
         assert_eq!(c.hit_test_header(100.0, 100.0), Some(2));
         assert_eq!(c.hit_test_header(100.0, 130.0), None, "超出总高不命中");
     }
+
+    /// 11 处配色必须两条通道同口径：DSL 静态写法经 `create_widget` 工厂臂落字段，
+    /// `{{}}` 绑定与设计器实时编辑走 `Widget::set_attr`。少接一处就会出现
+    /// 「常态能换色、鼠标一移上去跳回内置深色常量」，浅色主题面板尤其刺眼。
+    #[test]
+    fn dsl_color_attrs_reach_fields_via_factory_and_set_attr() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let src = r#"Collapse {
+            mode: accordion
+            background-color: #ffffff
+            header-color: #f0f0f0
+            header-text-color: #303030
+            header-hover-color: #00ff00
+            header-hover-text-color: #0000ff
+            header-disabled-color: #ff00ff
+            header-disabled-text-color: #808080
+            content-color: #eeeeee
+            text-color: #606060
+            border-color: #d0d0d0
+            arrow-color: #a0a0a0
+            CollapseItem { title: "T1" content: "c1" disabled: true }
+        }"#;
+        let comps = parse_layout(src);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Collapse 应创建成功");
+
+        {
+            let guard = ptr.lock().unwrap();
+            let c = guard.as_any().downcast_ref::<Collapse>().expect("应为 Collapse");
+            assert_eq!(c.mode, CollapseMode::Accordion);
+            assert_eq!(c.bg_color, Color::rgb(255, 255, 255));
+            assert_eq!(c.header_bg_color, Color::rgb(240, 240, 240));
+            assert_eq!(c.header_text_color, Color::rgb(48, 48, 48));
+            assert_eq!(c.header_hover_bg_color, Color::rgb(0, 255, 0));
+            assert_eq!(c.header_hover_text_color, Color::rgb(0, 0, 255));
+            assert_eq!(c.header_disabled_bg_color, Color::rgb(255, 0, 255));
+            assert_eq!(c.header_disabled_text_color, Color::rgb(128, 128, 128));
+            assert_eq!(c.content_bg_color, Color::rgb(238, 238, 238));
+            assert_eq!(c.content_text_color, Color::rgb(96, 96, 96));
+            assert_eq!(c.border_color, Color::rgb(208, 208, 208));
+            assert_eq!(c.arrow_color, Color::rgb(160, 160, 160));
+            assert_eq!(c.items.len(), 1);
+            assert!(c.items[0].disabled, "子节点 disabled 应透传");
+        }
+
+        // 运行期下发（绑定 / 实时编辑）与工厂臂同一份字段，两态色不可漏。
+        let mut guard = ptr.lock().unwrap();
+        guard.set_attr("header-hover-color", "#ffcc00");
+        guard.set_attr("header-hover-text-color", "#112233");
+        guard.set_attr("header-disabled-color", "#001122");
+        guard.set_attr("header-disabled-text-color", "#334455");
+        let c = guard.as_any().downcast_ref::<Collapse>().unwrap();
+        assert_eq!(c.header_hover_bg_color, Color::rgb(255, 204, 0));
+        assert_eq!(c.header_hover_text_color, Color::rgb(17, 34, 51));
+        assert_eq!(c.header_disabled_bg_color, Color::rgb(0, 17, 34));
+        assert_eq!(c.header_disabled_text_color, Color::rgb(51, 68, 85));
+    }
 }
 
 /// 像素级回归：**全部收起时必须每格等高**。
@@ -747,5 +828,27 @@ mod render_tests {
             "末格内部出现了分割线，全部线行={:?}",
             rows
         );
+    }
+
+    /// 三档头底色（常态 / 悬停 / 禁用）必须真的画到像素上：只接了 DSL 解析、
+    /// 却在 render 分支里读错字段，单测中的字段断言不会报错但画面仍是内置深色。
+    /// 三色刻意拉开通道距离，避开抗锯齿混色带来的判定歧义。
+    #[test]
+    fn dsl_colors_paint_header_rows_including_hover_and_disabled() {
+        let mut c = Collapse::new(0.0, 0.0, W as f32, 120.0);
+        c.header_bg_color = Color::rgb(255, 204, 0);
+        c.header_hover_bg_color = Color::rgb(0, 255, 0);
+        c.header_disabled_bg_color = Color::rgb(255, 0, 255);
+        c.hovered_header = Some(0);
+        c.items = vec![
+            CollapseItem::new("H", "c"),
+            CollapseItem::new("N", "c"),
+            CollapseItem::new("D", "c").with_disabled(true),
+        ];
+
+        let rows = render_rows(&c);
+        assert_eq!(channels(rows[20]), (0, 255, 0), "第 0 格悬停应取 hover 档");
+        assert_eq!(channels(rows[60]), (255, 204, 0), "第 1 格常态应取 header-color");
+        assert_eq!(channels(rows[100]), (255, 0, 255), "第 2 格禁用应取 disabled 档");
     }
 }

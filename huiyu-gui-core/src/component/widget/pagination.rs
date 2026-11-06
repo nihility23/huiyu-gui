@@ -3,7 +3,7 @@
 //! 首页/尾页/上一页/下一页按钮、每页条数内联选择、页码跳转输入框，
 //! 除页数卡片外各部分均可通过属性配置显隐
 
-use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
@@ -71,12 +71,69 @@ const FONT: f32 = 12.0;
 const SIZE_ITEM_H: f32 = 28.0;
 const SIZE_PAD: f32 = 4.0;
 
+/// 页码区槽位数（含首尾页与省略号占位）的生效区间
+/// 少于 5 时两个省略号无法对称铺开（1 … x … N 最少需要 5 个槽位）
+const MIN_SLOTS: usize = 5;
+const MAX_SLOTS: usize = 21;
+
 /// 文本宽度估算（与 locate.rs estimate_text_width 约定一致：CJK 1.0em、ASCII 0.6em）
 /// 因 handle_mouse_move 无 render 参数，命中布局必须与渲染一样使用纯估算
 fn estimate_text_width(text: &str, font_size: f32) -> f32 {
     text.chars()
         .map(|c| if (c as u32) > 0x2E80 { 1.0 } else { 0.6 })
         .sum::<f32>() * font_size
+}
+
+/// 把 content 坐标的矩形换算为像素对齐的整数矩形（渲染专用）。
+///
+/// 布局阶段 `elements()` 为了与点击/悬停命中共用同一份纯估算结果，允许产生小数与
+/// 小数宽高；渲染时若直接 `as i32` 截断，左边界向内缩、右边界也因此少 1px，相邻卡片
+/// 时而相接时而留缝。这里左右/上下边界各自四舍五入，保证边框落在整像素上、卡片首尾相接。
+fn pixel_rect(x: f32, y: f32, w: f32, h: f32) -> (i32, i32, i32, i32) {
+    let x0 = x.round();
+    let y0 = y.round();
+    let x1 = (x + w).round();
+    let y1 = (y + h).round();
+    (
+        x0 as i32,
+        y0 as i32,
+        (x1 - x0).max(1.0) as i32,
+        (y1 - y0).max(1.0) as i32,
+    )
+}
+
+/// 画一个「实心边框 + 内缩 1px 填底色」的圆角矩形，代替 `stroke_attr` 描边。
+///
+/// 1 逻辑像素的描边是**居中**施加在路径上的：路径边界落在整像素时，线宽会平均跨到
+/// 相邻两个像素，各覆盖 50%，呈现为一圈 2 像素宽的浅灰软边——小尺寸卡片上尤其显得
+/// 「发糊」。改成先铺边框色再内缩 1px 填底色后，边框恒占 1 个整像素，边界锐利。
+/// `fill` 与 `border` 同色时（选中态）内层填充与边框同色，等效实心。
+fn draw_outlined_rect(
+    render: &mut dyn Render,
+    x: i32, y: i32, w: i32, h: i32,
+    radius: f32,
+    fill: Color,
+    border: Color,
+) {
+    let outer = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border)));
+    render.draw_shape(Shape::Rectangle(ShapeAttr(
+        Rectangle::new_with_radius(x, y, w, h, Radius::new_with_same(Unit::Px(radius as i32))),
+        outer,
+    )));
+    // 宽/高不足 3px 时内缩框会突出外框，只保留实心边框色块
+    if w < 3 || h < 3 {
+        return;
+    }
+    let iw = w - 2;
+    let ih = h - 2;
+    let inner = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill)));
+    render.draw_shape(Shape::Rectangle(ShapeAttr(
+        Rectangle::new_with_radius(
+            x + 1, y + 1, iw, ih,
+            Radius::new_with_same(Unit::Px(((radius - 1.0).max(0.0)) as i32)),
+        ),
+        inner,
+    )));
 }
 
 /// push 一个文本按钮式元素（宽度按文本估算 + 左右内边距 16px）
@@ -120,6 +177,9 @@ pub struct Pagination {
     /// 当前页码（1-based）
     #[bind(skip)]
     pub current: usize,
+    /// 页码区最多展示的槽位数（含首尾页与省略号，生效值取 `[5, 21]` 内奇数，默认 7）
+    #[bind(skip)]
+    pub pager_count: usize,
     /// 每页条数可选项
     pub page_size_options: Vec<usize>,
     /// 是否显示总条数
@@ -167,6 +227,7 @@ impl Pagination {
             total: 100,
             page_size: 10,
             current: 1,
+            pager_count: 7,
             page_size_options: vec![10, 20, 50, 100],
             show_total: true,
             show_first: true,
@@ -202,6 +263,30 @@ impl Pagination {
     ///
     /// 渲染、点击命中、悬停命中三处共用此函数，保证命中区与绘制完全一致
     pub fn elements(&self) -> Vec<PgElement> {
+        // 页码槽位按 `pager-count` 生成；控件宽度不够时按 2 递减回收空间：
+        // 页数卡片越过右边界后既不在自身清底矩形内、又会被相邻改动带着留残影，
+        // 与其画出界不如按可用宽度少显几页。
+        let mut slots = self.effective_slot_count();
+        loop {
+            let els = self.layout_elements(slots);
+            let right = els.last().map(|e| e.x + e.w).unwrap_or(0.0);
+            if slots <= MIN_SLOTS || self.width <= 1.0 || right <= self.x + self.width {
+                return els;
+            }
+            slots -= 2;
+        }
+    }
+
+    /// 页码区期望的槽位数（含首尾页与省略号占位）
+    ///
+    /// `pager-count` 夹取到 `[5, 21]` 后取奇数：省略号左右对称补位，偶数会多出一个半页位。
+    pub fn effective_slot_count(&self) -> usize {
+        let n = self.pager_count.clamp(MIN_SLOTS, MAX_SLOTS);
+        if n % 2 == 0 { n + 1 } else { n }
+    }
+
+    /// 按指定页码槽位数排版一版元素（`elements` 的宽度收缩循环会多次调用）
+    fn layout_elements(&self, page_slots: usize) -> Vec<PgElement> {
         let count = self.page_count();
         let cur = self.current;
         let cy = self.y + (self.height - CARD_H) / 2.0;
@@ -225,31 +310,34 @@ impl Pagination {
         }
 
         // ---- 页数卡片序列（省略号样式） ----
-        // 规则：总页数 <= 7 全显；否则恒显首尾页，当前页 ±1 窗口并夹取到合法区间，间隙用省略号
+        // 槽位数上限 n 由 pager-count 决定（默认 7），n 个槽位含首尾页与省略号占位：
+        //   总页数 <= n      → 全部显示
+        //   当前页靠左       → 1..=(n-2) 后置省略号 末页
+        //   当前页靠右       → 1 前置省略号 (末页-n+3)..=末页
+        //   当前页居中       → 1 前置省略号 当前页邻域(n-4 个) 后置省略号 末页
+        // 三种省略号布局都恰好占满 n 个槽位，卡片总数不随当前页漂移。
+        let n = page_slots.max(MIN_SLOTS);
         let mut cells: Vec<PgCell> = Vec::new();
-        if count <= 7 {
+        if count <= n {
             cells.extend((1..=count).map(PgCell::Page));
-        } else {
-            // 窗口起止：当前页 ±1 并夹取，靠边界时自动扩到 3 页窗口（保证与首/尾页间隙 > 1）
-            let mut start = cur.saturating_sub(1).max(2);
-            let mut end = (cur + 1).min(count - 1);
-            if cur <= 3 {
-                start = 2;
-                end = 4;
-            } else if cur >= count - 2 {
-                start = count - 3;
-                end = count - 1;
-            }
+        } else if cur <= n - 2 {
+            // 靠左：首段连续页已能容纳当前页，只需尾部省略号
+            cells.extend((1..=n - 2).map(PgCell::Page));
+            cells.push(PgCell::EllipsisNext);
+            cells.push(PgCell::Page(count));
+        } else if cur >= count - (n - 3) {
+            // 靠右：尾段连续页已能容纳当前页，只需前置省略号
             cells.push(PgCell::Page(1));
-            if start > 2 {
-                // 省略号位于当前页之前：点击向前跳 5 页
-                cells.push(PgCell::EllipsisPrev);
-            }
-            cells.extend((start..=end).map(PgCell::Page));
-            if end < count - 1 {
-                // 省略号位于当前页之后：点击向后跳 5 页
-                cells.push(PgCell::EllipsisNext);
-            }
+            cells.push(PgCell::EllipsisPrev);
+            cells.extend((count - (n - 3)..=count).map(PgCell::Page));
+        } else {
+            // 居中：两侧省略号，中间段 n-4 个连续页，尽量以当前页居中并夹取到 [2, count-1]
+            let inner = n - 4;
+            let start = cur.saturating_sub(inner / 2).max(2).min(count - inner - 1);
+            cells.push(PgCell::Page(1));
+            cells.push(PgCell::EllipsisPrev);
+            cells.extend((start..=start + inner - 1).map(PgCell::Page));
+            cells.push(PgCell::EllipsisNext);
             cells.push(PgCell::Page(count));
         }
 
@@ -364,6 +452,9 @@ impl Pagination {
                 }
                 PgCell::JumperBox => {
                     self.jumper_focused = true;
+                    // 重新聚焦从空白开始：失焦会保留上次输入（见 clear_interaction），
+                    // 不清理会让新敲的数字接在旧值后面
+                    self.jumper_text.clear();
                     return true; // 聚焦本身就是状态变化（需要重绘光标）
                 }
                 PgCell::JumpGo => {
@@ -418,12 +509,14 @@ impl Pagination {
         false
     }
 
-    /// 回车键（提交跳转）
+    /// 回车键（提交跳转）。
+    ///
+    /// 聚焦时恒返回 true：即便页码未变（输入当前页或非法数字），聚焦态与输入缓存也已清空，
+    /// 宿主必须据此重绘并释放 focused_child，否则界面会停在“仍聚焦、仍有文字”的旧画面上。
     pub fn on_enter(&mut self) -> bool {
         if !self.jumper_focused {
             return false;
         }
-        let before = self.current;
         if let Ok(p) = self.jumper_text.parse::<usize>() {
             let c = self.page_count();
             if (1..=c).contains(&p) {
@@ -432,7 +525,7 @@ impl Pagination {
         }
         self.jumper_focused = false;
         self.jumper_text.clear();
-        self.current != before
+        true
     }
 
     /// 取消跳转输入聚焦（Esc 或焦点转移）
@@ -455,13 +548,17 @@ impl Pagination {
     }
 
     /// 清除全部交互态（聚焦/悬停），返回是否变化
+    ///
+    /// **不清 `jumper_text`**：失焦保留输入与 Input 失焦保留文本同口径。更关键的是，宿主
+    /// 在派发点击前会先统一失焦（`clear_base_layer_focus_and_hover`），若这里把缓存清掉，
+    /// 点「Go」时输入已丢失、永远解析为空 —— 表现为 Go 点了没任何反应。
+    /// 文本的清理只交给提交（Go / Enter）与取消（Esc）两处。
     pub fn clear_interaction(&mut self) -> bool {
         let mut changed = false;
         if self.hover_idx.take().is_some() {
             changed = true;
         }
         if std::mem::take(&mut self.jumper_focused) {
-            self.jumper_text.clear();
             changed = true;
         }
         changed
@@ -589,18 +686,12 @@ impl Pagination {
         let text_c = Color::rgb(96, 98, 102);
         let panel_bg = Color::rgb(255, 255, 255);
 
-        // 面板底板 + 描边
-        let rect = Rectangle::new_with_radius(
-            px as i32, py as i32, pw as i32, ph as i32,
-            Radius::new_with_same(Unit::Px(4)),
-        );
-        let draw = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(panel_bg)))
-            .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(border_c)));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw)));
+        // 面板底板 + 边框（取整对齐像素，边框恒占 1 个整像素，与触发按钮同一种画法）
+        let (bx, by, bw, bh) = pixel_rect(px, py, pw, ph);
+        draw_outlined_rect(render, bx, by, bw, bh, 4.0, panel_bg, border_c);
 
         // 逐行选项
-        let mut ry = py + pad;
+        let mut ry = by as f32 + pad;
         for &s in options {
             let active = s == current;
             let (bg, fg) = if active {
@@ -609,15 +700,16 @@ impl Pagination {
                 (panel_bg, text_c)
             };
             if active {
-                let row = Rectangle::new((px + 2.0) as i32, ry as i32, (pw - 4.0) as i32, ih as i32);
+                let (rx, ry0, rw, rh) = pixel_rect(bx as f32 + 2.0, ry, (bw as f32 - 4.0).max(1.0), ih);
                 let rdraw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg)));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(row, rdraw)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(rx, ry0, rw, rh), rdraw)));
             }
             let label = format!("{}条/页", s);
-            let tw = estimate_text_width(&label, FONT);
-            let tx = px + (pw - tw) / 2.0;
-            let ty = ry + (ih - FONT) / 2.0;
-            let text = Text::new(tx as i32, ty as i32, label)
+            // 同上：真实字宽居中，不用估算（估算偏差会让选项文字偏离面板中线）
+            let tw = render.get_text_width(&label, FONT);
+            let tx = (bx as f32 + (bw as f32 - tw) / 2.0).round() as i32;
+            let ty = (ry + (ih - FONT) / 2.0).round() as i32;
+            let text = Text::new(tx, ty, label)
                 .with_font(Font::new(theme.font_family.clone(), FONT));
             let tdraw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(fg)));
             render.draw_shape(Shape::Text(ShapeAttr(text, tdraw)));
@@ -664,9 +756,11 @@ impl Pagination {
         let card_bg = Color::rgb(255, 255, 255);
 
         // 先用不透明背景填充自身区域，清除旧内容（避免增量渲染残影）
+        // 矩形取整对齐像素：宽度/坐标可能是小数，直接截断会在右/下缘留下 1px 未清除的旧像素
+        let (bx, by, bw, bh) = pixel_rect(self.x, self.y, self.width, self.height);
         let bg_draw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.background_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(
-            Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32),
+            Rectangle::new(bx, by, bw, bh),
             bg_draw,
         )));
 
@@ -676,7 +770,7 @@ impl Pagination {
 
             // 纯展示文本（总条数 / 跳转至 标签）
             if e.plain {
-                let text = Text::new(e.x as i32, (e.y + (e.h - FONT) / 2.0) as i32, e.text.clone())
+                let text = Text::new(e.x.round() as i32, (e.y + (e.h - FONT) / 2.0).round() as i32, e.text.clone())
                     .with_font(Font::new(theme.font_family.clone(), FONT));
                 let draw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_c)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, draw)));
@@ -699,29 +793,25 @@ impl Pagination {
                 (border_c, text_c, card_bg)
             };
 
-            let rect = Rectangle::new_with_radius(
-                e.x as i32, e.y as i32, e.w as i32, e.h as i32,
-                Radius::new_with_same(Unit::Px(4)),
-            );
-            let draw = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fill)))
-                .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(border_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw)));
+            let (x, y, w, h) = pixel_rect(e.x, e.y, e.w, e.h);
+            draw_outlined_rect(render, x, y, w, h, 4.0, fill, border_color);
 
-            // 卡片文本水平/垂直居中（宽度用同一估算函数，保证与命中布局一致）
+            // 卡片文本水平/垂直居中：宽度用渲染器的真实字宽测量（`estimate_text_width` 按
+            // CJK 1.0em / ASCII 0.6em 粗估，与真实字宽可差好几像素，直接拿它居中会让文字
+            // 偏离卡片中心、贴着某侧边框，视觉上发“糊”）。命中区仍用估算，二者不互相影响。
             if !display_text.is_empty() || jumper_active {
-                let tw = estimate_text_width(&display_text, FONT);
-                let tx = e.x + (e.w - tw) / 2.0;
-                let ty = e.y + (e.h - FONT) / 2.0;
-                let text = Text::new(tx as i32, ty as i32, display_text)
+                let tw = render.get_text_width(&display_text, FONT);
+                let tx = (e.x + ((e.w - tw) / 2.0).max(2.0)).round() as i32;
+                let ty = (e.y + (e.h - FONT) / 2.0).round() as i32;
+                let text = Text::new(tx, ty, display_text)
                     .with_font(Font::new(theme.font_family.clone(), FONT));
                 let tdraw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(tcolor)));
                 render.draw_shape(Shape::Text(ShapeAttr(text, tdraw)));
 
                 // 聚焦光标（输入文本后绘制竖线）
                 if jumper_active {
-                    let cx = e.x + (e.w + tw) / 2.0 + 1.0;
-                    let cursor = Rectangle::new(cx as i32, (e.y + 6.0) as i32, 1, (e.h - 12.0) as i32);
+                    let cx = (e.x + ((e.w + tw) / 2.0).round() + 1.0).round() as i32;
+                    let cursor = Rectangle::new(cx, (e.y + 6.0).round() as i32, 1, (e.h - 12.0).round() as i32);
                     let cdraw = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(primary)));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(cursor, cdraw)));
                 }
@@ -788,6 +878,13 @@ impl Widget for Pagination {
                 if let Ok(v) = value.parse::<usize>() {
                     self.current = v;
                     self.clamp_current();
+                }
+                return;
+            }
+            "pager-count" | "max-buttons" => {
+                // 页码区槽位数：存原值，夹取与奇偶取整交给 effective_slot_count
+                if let Ok(v) = value.parse::<usize>() {
+                    self.pager_count = v;
                 }
                 return;
             }
@@ -916,5 +1013,216 @@ mod tests {
         pg.apply_click(cx, cy);
         assert_eq!(pg.page_size, 50);
         assert!(!pg.size_expanded);
+    }
+
+    /// 点击跳转框聚焦后输入数字回车：跳页、清空输入、失焦
+    #[test]
+    fn jumper_click_type_enter_jumps() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.total = 30;
+        pg.page_size = 10;
+        pg.current = 1;
+        let jump = pg.elements().into_iter()
+            .find(|e| e.kind == PgCell::JumperBox)
+            .expect("jumper mode should expose JumperBox");
+        let (cx, cy) = (jump.x + jump.w / 2.0, jump.y + jump.h / 2.0);
+        assert!(pg.apply_click(cx, cy));
+        assert!(pg.is_jumper_focused());
+        assert!(pg.on_char('3'));
+        assert_eq!(pg.jumper_text, "3");
+        assert!(pg.on_enter());
+        assert_eq!(pg.current, 3);
+        assert!(pg.jumper_text.is_empty());
+        assert!(!pg.is_jumper_focused());
+    }
+
+    /// 回车提交后即便页码未变也必须返回 true：宿主需依此重绘并释放聚焦缓存，
+    /// 否则界面会停在「仍聚焦、仍有文字」的旧画面（曾因此表现为回车后整窗卡死）。
+    #[test]
+    fn jumper_enter_same_page_still_reports_change() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.total = 30;
+        pg.page_size = 10;
+        pg.current = 2;
+        pg.jumper_focused = true;
+        pg.jumper_text = "2".to_string();
+        assert!(pg.on_enter());
+        assert_eq!(pg.current, 2);
+        assert!(pg.jumper_text.is_empty());
+        assert!(!pg.is_jumper_focused());
+        // 未聚焦时回车无事可做
+        assert!(!pg.on_enter());
+    }
+
+    /// 越界页码不跳页，但输入缓存与聚焦态同样清空
+    #[test]
+    fn jumper_enter_out_of_range_clears_input() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.total = 30;
+        pg.page_size = 10;
+        pg.current = 1;
+        pg.jumper_focused = true;
+        pg.jumper_text = "99".to_string();
+        assert!(pg.on_enter());
+        assert_eq!(pg.current, 1);
+        assert!(pg.jumper_text.is_empty());
+        assert!(!pg.is_jumper_focused());
+    }
+
+    /// 失焦必须保留输入：宿主派发点击前会统一失焦，否则点 Go 时输入已丢、永远解析为空
+    #[test]
+    fn blur_keeps_jumper_text_so_go_can_commit() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.total = 30;
+        pg.page_size = 10;
+        pg.current = 1;
+        pg.jumper_focused = true;
+        pg.jumper_text = "3".to_string();
+        assert!(pg.clear_interaction());
+        assert!(!pg.is_jumper_focused());
+        assert_eq!(pg.jumper_text, "3");
+
+        let go = pg.elements().into_iter()
+            .find(|e| e.kind == PgCell::JumpGo)
+            .expect("jumper mode should expose JumpGo");
+        let (gx, gy) = (go.x + go.w / 2.0, go.y + go.h / 2.0);
+        assert!(pg.apply_click(gx, gy));
+        assert_eq!(pg.current, 3);
+        assert!(pg.jumper_text.is_empty());
+        assert!(!pg.is_jumper_focused());
+    }
+
+    /// 重新聚焦跳转框从空白开始，不接着上次遗留的数字追加
+    #[test]
+    fn refocus_jumper_box_starts_empty() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.jumper_text = "12".to_string();
+        let jump = pg.elements().into_iter()
+            .find(|e| e.kind == PgCell::JumperBox)
+            .expect("jumper mode should expose JumperBox");
+        let (cx, cy) = (jump.x + jump.w / 2.0, jump.y + jump.h / 2.0);
+        assert!(pg.apply_click(cx, cy));
+        assert!(pg.is_jumper_focused());
+        assert!(pg.jumper_text.is_empty());
+    }
+
+    /// 槽位数：默认 7，偶数向上取奇数，超范围夹取到 [5, 21]
+    #[test]
+    fn pager_count_normalizes_to_odd_in_range() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        assert_eq!(pg.effective_slot_count(), 7);
+        pg.pager_count = 9;
+        assert_eq!(pg.effective_slot_count(), 9);
+        pg.pager_count = 8;
+        assert_eq!(pg.effective_slot_count(), 9);
+        pg.pager_count = 3;
+        assert_eq!(pg.effective_slot_count(), 5);
+        pg.pager_count = 99;
+        assert_eq!(pg.effective_slot_count(), 21);
+        // DSL 与 set_widget_attr 共用 set_attr 入口
+        pg.set_attr("pager-count", "11");
+        assert_eq!(pg.effective_slot_count(), 11);
+    }
+
+    /// 居中时「页码卡片 + 省略号」恰好占满 pager-count 个槽位，首尾页恒显
+    #[test]
+    fn pager_count_fills_slots_with_ellipsis() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.total = 1000;
+        pg.page_size = 10; // 100 页
+        pg.current = 50;
+        for n in [5usize, 7, 9, 11, 21] {
+            pg.pager_count = n;
+            let els = pg.elements();
+            let slots = els.iter().filter(|e| matches!(e.kind,
+                PgCell::Page(_) | PgCell::EllipsisPrev | PgCell::EllipsisNext)).count();
+            assert_eq!(slots, n, "pager-count={} 时槽位数应为 {}", n, n);
+            assert!(els.iter().any(|e| e.kind == PgCell::Page(1)), "首页恒显");
+            assert!(els.iter().any(|e| e.kind == PgCell::Page(100)), "尾页恒显");
+            assert!(els.iter().any(|e| e.kind == PgCell::Page(50)), "当前页必须在列");
+        }
+    }
+
+    /// 靠边界时只出现一个省略号，另一侧连续页铺满槽位
+    #[test]
+    fn pager_count_edges_show_single_ellipsis() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.total = 1000;
+        pg.page_size = 10;
+        pg.pager_count = 7;
+
+        pg.current = 2; // 靠左：尾部省略
+        let pages: Vec<usize> = pg.elements().iter()
+            .filter_map(|e| match &e.kind { PgCell::Page(p) => Some(*p), _ => None })
+            .collect();
+        assert_eq!(pages, vec![1, 2, 3, 4, 5, 100]);
+
+        pg.current = 99; // 靠右：前置省略
+        let pages: Vec<usize> = pg.elements().iter()
+            .filter_map(|e| match &e.kind { PgCell::Page(p) => Some(*p), _ => None })
+            .collect();
+        assert_eq!(pages, vec![1, 96, 97, 98, 99, 100]);
+    }
+
+    /// 控件宽度不足时自动收缩槽位，不把页码卡片画到右边界外
+    #[test]
+    fn narrow_width_shrinks_page_slots() {
+        let mut pg = Pagination::new(0.0, 0.0, 200.0, 40.0);
+        pg.total = 1000;
+        pg.page_size = 10;
+        pg.pager_count = 21;
+        pg.current = 50;
+        pg.show_total = false;
+        pg.show_first = false;
+        pg.show_last = false;
+        pg.show_jumper = false;
+        pg.show_size = false;
+        let els = pg.elements();
+        let right = els.last().map(|e| e.x + e.w).unwrap_or(0.0);
+        assert!(right <= pg.x + pg.width + 0.01,
+            "元素右边界 {} 不应越过控件右边界 {}", right, pg.x + pg.width);
+        let slots = els.iter().filter(|e| matches!(e.kind,
+            PgCell::Page(_) | PgCell::EllipsisPrev | PgCell::EllipsisNext)).count();
+        assert!(slots < 21, "窄宽度下应收缩槽位，实际 {}", slots);
+    }
+
+    /// 文档 `documents/pagination.md` 里 pager-count 的两张对照表就是这些序列，
+    /// 排版算法一改就会先在这里失败，避免文档与实际行为脱钩。
+    #[test]
+    fn doc_examples_pager_count_sequences() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.total = 1000;
+        pg.page_size = 10; // 100 页
+        pg.current = 50;
+        let render = |pg: &Pagination| -> String {
+            pg.elements().iter().filter_map(|e| match &e.kind {
+                PgCell::Page(p) => Some(p.to_string()),
+                PgCell::EllipsisPrev | PgCell::EllipsisNext => Some("…".to_string()),
+                _ => None,
+            }).collect::<Vec<_>>().join(" ")
+        };
+
+        // 同数据、不同槽位数：卡片总数随之变化，当前页位置不变
+        pg.pager_count = 5;
+        assert_eq!(render(&pg), "1 … 50 … 100");
+        pg.pager_count = 7;
+        assert_eq!(render(&pg), "1 … 49 50 51 … 100");
+        pg.pager_count = 9;
+        assert_eq!(render(&pg), "1 … 48 49 50 51 52 … 100");
+        pg.pager_count = 11;
+        assert_eq!(render(&pg), "1 … 47 48 49 50 51 52 53 … 100");
+
+        // 三种形态：靠左 / 靠右（pager-count = 7）
+        pg.pager_count = 7;
+        pg.current = 1;
+        assert_eq!(render(&pg), "1 2 3 4 5 … 100");
+        pg.current = 99;
+        assert_eq!(render(&pg), "1 … 96 97 98 99 100");
+
+        // 页数不够槽位数：全部平铺，不出现省略号
+        pg.total = 80;
+        pg.current = 3;
+        pg.pager_count = 9;
+        assert_eq!(render(&pg), "1 2 3 4 5 6 7 8");
     }
 }

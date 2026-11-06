@@ -66,7 +66,78 @@ Switch { checked: true color: #409eff width: 80px height: 44px }
 
 ::: tip 颜色作用范围
 - `color` 只作用于**选中态**轨道；选中态 hover 时各通道再 ×1.15 提亮。
-- 未选中态轨道为源码固定灰（`#5a5a60`，hover 时 `#787880`），滑块恒为白色 —— 因此给一个未选中的 Switch 设 `color` 看不到效果，切换为开后才生效。
+- `inactive-color` 作用于**未选中态**轨道；未选中 hover 时在同一色基础上 ×1.15 提亮，未配置则退回内置灰（`#5a5a60`，hover `#787880`）。滑块恒为白色 —— 因此给一个未选中的 Switch 设 `color` 看不到效果，切换为开后才生效。
+:::
+
+### 附加文字（标签在胶囊外侧）
+
+`active-text` / `inactive-text` 是**同一对**文案的两个状态：开态显示 `active-text`、关态显示 `inactive-text`，且永远只显示一侧。默认（不写 `inline-text`）文字画在胶囊**外部** —— 开态贴右、关态贴左，`width` 只约束胶囊本体，标签画在盒外：
+
+```qml
+Switch {
+    checked: true
+    active-text: "开"
+    inactive-text: "关"
+    width: 60px
+    height: 32px
+    font-size: 16px
+    text-color: #303133
+    @change: "on_switch_change"
+}
+```
+
+`active-image` / `inactive-image` 同理，为两侧标签配一张图（图片在左、文字在右，按轨道高等比缩放）。因外部标签会随开关换到另一侧，增量重清单刷不清旧像素，框架在切换时会自动强制一次全量重绘防残影。
+
+### 内联文字 inline-text
+
+`inline-text: true`（别名 `inline-prompt`，Element 风格写法）把同一对 `active-text` / `inactive-text` 改画进胶囊**内部**、与滑块分居两侧：开态滑块在右、文字贴左内缘；关态滑块在左、文字贴右内缘。
+
+与外部标签模式的**几何口径不同**：内联模式下**布局盒即胶囊**，不再取 `height / 2`、`width × 2/3`（否则你得写 1.5 倍宽，反直觉）；盒高不足 `font-size + 8` 时自动兜底，文字纵向居中。
+
+```qml
+Switch { inline-text: true active-text: "是" inactive-text: "否" width: 76px height: 28px @change: "on_switch_change" }
+```
+
+宽度有两种行为：
+
+- 写固定 `width`：胶囊止于该宽，文字放不下时**自动以省略号截断**，绝不越出胶囊。
+- 省略 `width` 或写 `width: wrap_content`：胶囊按文字**实测宽度**自适应撑开、完整显示；且宽度取开 / 关两态文字较长者，故切换时胶囊不跳宽。
+
+```qml
+HLayout {
+    width: match_parent
+    height: wrap_content
+    space: 24px
+    v-align: center
+    # 关态自定义底色 + 内联单字符
+    Switch { inline-text: true inactive-color: #f56c6c active-text: "Y" inactive-text: "N" width: 76px height: 28px }
+    # 固定宽 100px 装不下「完整展示多个内容」→ 截断为「完整展…」（本行用的是别名 inline-prompt）
+    Switch { inline-prompt: true checked: true active-text: "完整展示多个内容" inactive-text: "否" width: 100px height: 28px }
+    # wrap_content → 按文字撑开，完整显示
+    Switch { inline-text: true checked: true color: #4caf7d active-text: "完整展示多个内容" inactive-text: "否" width: wrap_content height: wrap_content }
+}
+```
+
+内联文字压在色块上，缺省为**白色**，可用 `text-color` 覆写；字号取 `font-size`（缺省 14）。
+
+放进**自绘容器**（ScrollView / Tab / Table / Tree / Dialog / Drawer / FloatLayout / Splitter）里口径不变：
+
+```qml
+ScrollView {
+    width: match_parent
+    height: 76px
+    HLayout { width: match_parent height: wrap_content space: 24px v-align: center padding: 12px
+        # 容器不再把 wrap_content 当成「没写宽度」落到 80×40
+        Switch { inline-text: true checked: true color: #409eff active-text: "ScrollView 内自适应" inactive-text: "否" width: wrap_content height: wrap_content }
+        Switch { inline-text: true active-text: "开" inactive-text: "关" width: 76px height: 28px }
+        Button { text: "Button 也按文字撑开" width: wrap_content height: 28px }
+    }
+}
+```
+
+::: warning 内联模式的两点边界
+- 内联文字属于胶囊内部内容（胶囊每帧整块重画），因此切换**不再**触发全量重绘；而 `active-image` / `inactive-image` 仍画在胶囊外部，与 `inline-text` 同时配置时图片依旧在两侧。
+- `active-text` / `inactive-text` 若写成 `{{字段}}` 绑定，布局阶段读不到字面量、`wrap_content` 的盒宽估算会退回缺省值；此时渲染侧仍会按实测字宽把胶囊撑开（保证不截断），但**兄弟组件可能与之重叠**。文字来自运行期绑定时，请显式给固定 `width` 并接受截断，或为 Switch 留足间距。
 :::
 
 ## Switch Attributes
@@ -74,8 +145,28 @@ Switch { checked: true color: #409eff width: 80px height: 44px }
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | checked | 初始是否开启 | boolean | true / false | false |
-| color | 开启态颜色 | string | 颜色值 | 主题色 |
-| width / height | 开关尺寸 | number (px) | — | — |
+| color | 开启态轨道颜色 | string | 颜色值 | 主题色 |
+| inactive-color | 未选中态轨道颜色 | string | 颜色值 | `#5a5a60` |
+| active-text | 开启态标签文字 | string | — | — |
+| inactive-text | 关闭态标签文字 | string | — | — |
+| active-image / inactive-image | 开启 / 关闭态标签图片路径 | string | 资源路径 | — |
+| text-color | 标签文字颜色 | string | 颜色值 | 外部模式 `#606266`、内联模式白色 |
+| font-size | 标签文字字号（外部与内联共用） | number (px) | — | 14 |
+| inline-text | 文字画在胶囊**内部**、与滑块分居两侧 | boolean | true / false | false |
+| inline-prompt | `inline-text` 的别名（Element 风格） | boolean | true / false | false |
+| width / height | 开关尺寸；内联模式下即胶囊尺寸，`wrap_content` 按文字撑开 | number (px) / wrap_content | — | 见下文备注 |
+
+::: tip width / height 的四种取值含义
+- 外部标签模式：`width` / `height` 是**布局盒**，胶囊按 `×2/3`、`÷2` 缩水并在盒内居中。
+- 内联模式 + 固定 px：盒即胶囊，文字放不下则截断。
+- 内联模式 + `wrap_content`：盒按文字实测宽度撑开（高 = `font-size + 8`）。
+- 未启用内联文字时 `wrap_content` 仍回退到历史缺省 100 / 50（零回归）。
+
+另：`wrap_content` 在**自绘容器内**（ScrollView / List / Table / Tab / Tree / Dialog / Drawer /
+FloatLayout / Splitter）与顶层同口径。这些容器不复用主布局引擎，历史上把 `wrap_content`
+当成「没写该属性」一律落到 80×40 之类的魔法缺省，于是同一段声明放进容器就被压扁；
+现统一经 `layout_util::size_or` 走与主引擎同一份内容测量。
+:::
 
 ## Switch Events
 
@@ -95,7 +186,14 @@ Switch { checked: true color: #409eff width: 80px height: 44px }
 | `set_checked(bool)` | 运行期设置开关态 |
 | `toggle()` | 切换开关 |
 | `checked`（字段） | 直接读取当前状态 |
+| `set_active_text(&str)` / `set_inactive_text(&str)` | 运行期改标签文字 |
+| `set_active_image(&str)` / `set_inactive_image(&str)` | 运行期改标签图片（设置即解码缓存） |
 | `set_widget_attr(id, "color", ..)` | 动态改开启态颜色 |
+| `set_widget_attr(id, "inline-text" / "font-size" / "text-color", ..)` | 动态切内联模式、改字号与文字色 |
+
+::: tip 运行期开内联文字
+`inline-text` 为 `{{}}` 绑定回填时，只改组件字段、不会重跑布局测量（`auto_width` 也只由工厂臂根据 DSL 的 `width` 形态判定）。因此运行期把文字从外部搬到内部时，请同时用 `set_widget_attr(id, "width", ..)` 给定宽度，或重建该组件。
+:::
 
 ## 相关组件
 

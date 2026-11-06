@@ -1763,7 +1763,7 @@ async fn on_drop(&mut self, event: &Event) {
 | `Tab` | 主标签条内拖动=页序重排；拖到内容区**四缘各 25%**（左/右=竖分栏、上/下=横分栏）=拆到副栏，该缘高亮预览 | 落在中间（Center）、或主栏仅剩一页 |
 | `List` | 整行拖拽换序（`reorder_row`） | — |
 | `Table` | 整行拖拽换序（`reorder_row`） | **排序激活时**（`sort_column.is_some()`）不改数据 |
-| `Tree` | **仅根层**换序（`reorder_root`，子节点随父整棵位移） | **过滤生效时**、拖的是**非根层**节点 |
+| `Tree` | 根层换序（`reorder_root`，子节点随父整棵位移）；非根层按落点三分区跨父级搬运（`move_node`）；`drop-into: true` 时根层源的 Into 档也改搬运 | **过滤生效时**（一律不接管） |
 
 Tab 分屏的副栏带迷你标签条 + 可拖分隔条（`split_bar` 属指针跟随的「自理拖拽」改 `split_ratio`，与 DnD 解耦）；
 合回靠点副栏迷你标签条上该页右侧的 **×** 把手（与 `closable` 无关）。副栏页当前**不起拖**（`hit_drag_item` 只命中主条带）。
@@ -1778,7 +1778,12 @@ Tab 分屏的副栏带迷你标签条 + 可拖分隔条（`split_bar` 属指针�
 > 框架只改视图内顺序，下一次数据同步会覆盖回来。组件自身声明的「不接管」条件优先级更高。
 
 **OS 跨应用文件拖放（仅桌面）**：平台侧（`huiyu-gui-platform-desktop/src/handler.rs`）把 winit 的一批 `DroppedFile`
-事件缓冲合并（winit 无批次结束标志，故于其后**首个非拖放事件**时统一派发），合成一个 `InnerEvent::FileDropEvent`；
+事件缓冲合并，合成一个 `InnerEvent::FileDropEvent`。批次终点与落点两处都不能靠 winit：其 `Drop` 实现**只发路径、
+无任何批次结束标志**，而事件循环跑 `ControlFlow::Wait`——若坐等「其后首个非拖放事件」来冲刷，松手后鼠标不再进窗就没有
+窗口事件，整批路径会一直悬挂到**下一次**拖放才被错发（表现为「只能拖一次」）；故收到 `DroppedFile` 时立刻
+`request_redraw`，用一个必然到来的 `RedrawRequested` 充当批次终点。落点坐标在**本批首个** `DroppedFile` 到达时经
+`GetCursorPos` + `ScreenToClient` 实时抓取（`win_client::cursor_in_client`，折 DPI 后存 `pending_pos`）——拖放期间 OLE 独占鼠标，
+目标窗口收不到 `CursorMoved`，缓存的 `last_mouse_pos` 还是拖之前的旧值，直接用它第一次碰巧能命中、之后每次落点失配。
 `app.rs` 派发 → `WidgetRegistry::handle_file_drop` 命中光标处声明了 `drop-target: true` 的组件，向它发 `@drop`：
 
 | 字段 | 内容 |
@@ -1885,7 +1890,7 @@ Drop 目标；把内容拖出到 OS 不做。
 | 容器下钻 | `dnd_inner_find(id)` | `None` | **按 id** 取内部子件（C0：内层子件不进主注册表，故能力位与寻址都靠它） |
 | 同源接管 | `dnd_self_target_default()` | `false` | `true`=写了 `draggable` 就默认也是自身落点；List/Tree/Table/Tab |
 | 同源接管 | `owns_drag_drop_zone(x,y)` | `false` | `true`=该坐标由源容器独占（防内层 drop-target 抢走）；Tab 四缘分屏 |
-| 同源接管 | `dnd_set_preview` / `dnd_clear_preview` | `false` | 拖拽悬停期登记/清除预览意图（四缘高亮）；Tab |
+| 同源接管 | `dnd_set_preview` / `dnd_clear_preview` | `false` | 拖拽悬停期登记/清除预览意图（Tab 四缘高亮、Table 分组列、Tree `drop-into` 的整行 Into 提示） |
 | 同源接管 | `dnd_auto_drop(src_index,x,y)` | `Ignored` | 同源落地就地处理，返回 `DndAuto::{Ignored, Reordered{from,to}, Restructured}` |
 | 文字 | `dnd_accepts_text()` / `dnd_insert_text(text,x,y)` | `false` | 接收文字选区并在落点光标处插入；**四个文本控件**（只读保护在 `dnd_insert_text` 内部判，不靠能力位） |
 | text 语义 | `dnd_text_snapshot()` | `None` | 落地改文后的**全文快照**，总线据此在 `@drop` 之后补发 `@input` |

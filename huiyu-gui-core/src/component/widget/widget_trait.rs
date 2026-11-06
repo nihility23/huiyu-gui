@@ -7202,8 +7202,10 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    use crate::operation::hoverable::Hoverable;
-                    table.handle_mouse_move(x, y);
+                    // 悬停格变化才标脏：行 hover 高亮与单元格悬浮提示（超长文本全量显示）依赖此项。
+                    if table.handle_mouse_move_changed(x, y) {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     tab.handle_mouse_move(x, y);
@@ -7564,9 +7566,9 @@ impl WidgetRegistry {
                                 true
                             }
                             "Enter" => {
-                                // 选中当前 hover 的选项或第一个过滤选项
-                                let target_idx = select.hovered_index
-                                    .or(select.filtered_indices.first().copied());
+                                // 选中当前 hover 的选项；hover 落在禁用项（或尚无 hover）时
+                                // 退到可见列表里第一个可用项，全不可用则不动
+                                let target_idx = select.enter_target();
                                 if let Some(orig_idx) = target_idx {
                                     if select.filtered_indices.contains(&orig_idx) {
                                         if select.is_multiple {
@@ -7595,31 +7597,13 @@ impl WidgetRegistry {
                                 true
                             }
                             "ArrowUp" => {
-                                // 在过滤选项中向上移动 hover
-                                let current_display = select.hovered_index
-                                    .and_then(|idx| select.filtered_indices.iter().position(|&i| i == idx));
-                                if let Some(pos) = current_display {
-                                    if pos > 0 {
-                                        let new_orig = select.filtered_indices[pos - 1];
-                                        select.set_hovered_index(Some(new_orig));
-                                    }
-                                } else if !select.filtered_indices.is_empty() {
-                                    select.set_hovered_index(Some(select.filtered_indices[0]));
-                                }
+                                // 在过滤选项中向上移动 hover（跳过禁用项）
+                                select.move_hover_by(-1);
                                 true
                             }
                             "ArrowDown" => {
-                                // 在过滤选项中向下移动 hover
-                                let current_display = select.hovered_index
-                                    .and_then(|idx| select.filtered_indices.iter().position(|&i| i == idx));
-                                if let Some(pos) = current_display {
-                                    if pos + 1 < select.filtered_indices.len() {
-                                        let new_orig = select.filtered_indices[pos + 1];
-                                        select.set_hovered_index(Some(new_orig));
-                                    }
-                                } else if !select.filtered_indices.is_empty() {
-                                    select.set_hovered_index(Some(select.filtered_indices[0]));
-                                }
+                                // 在过滤选项中向下移动 hover（跳过禁用项）
+                                select.move_hover_by(1);
                                 true
                             }
                             _ => false,
@@ -13706,6 +13690,20 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(c) = get_attr_color(component, "arrow-color") {
                 collapse.arrow_color = c;
             }
+            // 悬停 / 禁用两态的头底与文字色：与常态同样开放给 DSL，否则整套配色只能覆盖常态，
+            // 鼠标一移上去就跳回内置深色常量（浅色主题面板尤其明显）。
+            if let Some(c) = get_attr_color(component, "header-hover-color") {
+                collapse.header_hover_bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "header-hover-text-color") {
+                collapse.header_hover_text_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "header-disabled-color") {
+                collapse.header_disabled_bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "header-disabled-text-color") {
+                collapse.header_disabled_text_color = c;
+            }
 
             // 解析子组件作为面板项
             for child in &component.children {
@@ -13938,13 +13936,28 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(color) = get_attr_color(component, "text-color") {
                 switch.text_color = Some(color);
             }
-            // 两侧外部标签文字（开态右、关态左，随状态只显示一侧）
+            // 两侧标签文字（开态右、关态左，随状态只显示一侧；开 inline-text 则画在胶囊内部）
             if let Some(t) = get_attr_string(component, "active-text") {
                 switch.set_active_text(&t);
             }
             if let Some(t) = get_attr_string(component, "inactive-text") {
                 switch.set_inactive_text(&t);
             }
+            // 内联文字模式：同一对 active/inactive-text 改画在胶囊**内部**、与滑块分居两侧
+            // （`inline-prompt` 为 Element 风格别名）。
+            if let Some(inline) = get_attr_bool(component, "inline-text")
+                .or_else(|| get_attr_bool(component, "inline-prompt")) {
+                switch.inline_text = inline;
+            }
+            if let Some(font_size) = get_attr_float(component, "font-size") {
+                switch.font_size = font_size;
+            }
+            // 自适应宽度：`width` 缺省或写 `wrap_content` 时，内联胶囊按文字实测宽度撑开
+            // （布局侧的估算只保证兄弟件不重叠，最终以渲染实测为准，避免估算偏差导致误截断）。
+            switch.auto_width = matches!(
+                component.attributes.get("width"),
+                None | Some(AttrValue::WrapContent)
+            );
             // 两侧外部标签图片（需解码，走带加载的 setter）
             if let Some(p) = get_attr_string(component, "active-image") {
                 switch.set_active_image(&p);
@@ -13971,10 +13984,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     let value = get_attr_string(child, "value")
                         .or_else(|| get_attr_string(child, "key"))
                         .unwrap_or_else(|| label.clone());
+                    // 逐项可用性：`Option { label: "二线" disabled: true }` 即不可选（灰显、点不动）
+                    let disabled = get_attr_bool(child, "disabled").unwrap_or(false);
                     
                     if !label.is_empty() {
-                        options.push(crate::component::widget::select::SelectOption::new(&label, &value));
-                        tracing::debug!("Added option: label={}, value={}", label, value);
+                        options.push(crate::component::widget::select::SelectOption::with_disabled(&label, &value, disabled));
+                        tracing::debug!("Added option: label={}, value={}, disabled={}", label, value, disabled);
                     }
                 }
             }
@@ -14016,6 +14031,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // clearable：多选已选项的整体清除按钮 + chip 上的单个 ×（默认关，需显式声明）
             if let Some(clearable) = get_attr_bool(component, "clearable") {
                 select.is_clearable = clearable;
+            }
+            // disabled：整个控件禁用（点了不开下拉、不聚焦），与 Input/CheckBox 同语义
+            if let Some(disabled) = get_attr_bool(component, "disabled") {
+                select.is_disabled = disabled;
             }
 
             if !component.hover_attributes.is_empty() {
@@ -14127,12 +14146,55 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 tree.indent_width = indent;
             }
 
-            if let Some(AttrValue::Bool(v)) = component.attributes.get("checkable") {
-                tree.checkable = *v;
-            } else if let Some(AttrValue::String(v)) = component.attributes.get("checkable") {
-                tree.checkable = v == "true" || v == "1";
-            } else if let Some(AttrValue::Number(v, _)) = component.attributes.get("checkable") {
-                tree.checkable = *v != 0.0;
+            // 断言类开关属性：`checkable: true`、`checkable: "false"`、`checkable: 0` 三种写法都认
+            let flag = |name: &str| -> Option<bool> {
+                match component.attributes.get(name) {
+                    Some(AttrValue::Bool(b)) => Some(*b),
+                    Some(AttrValue::String(s)) => Some(!matches!(
+                        s.trim().to_ascii_lowercase().as_str(),
+                        "0" | "false" | "off" | "no" | "none"
+                    )),
+                    Some(AttrValue::Number(n, _)) => Some(*n != 0.0),
+                    _ => None,
+                }
+            };
+            // 取值类属性折文本：`default-selected: 3` 这种裸数字写法也要能按 key 命中
+            let text = |name: &str| -> Option<String> {
+                match component.attributes.get(name) {
+                    Some(AttrValue::String(s)) | Some(AttrValue::Color(s)) => Some(s.clone()),
+                    Some(AttrValue::Number(n, _)) => Some(format!("{}", n)),
+                    Some(AttrValue::Bool(b)) => Some(b.to_string()),
+                    _ => None,
+                }
+            };
+
+            // 复选框显隐：`checkable`（历史名）与 `show-checkbox`（Element Plus 口径）等价
+            if let Some(v) = flag("checkable").or_else(|| flag("show-checkbox")) {
+                tree.checkable = v;
+            }
+
+            // M15·B2 增强：`drop-into: true` 让根层源也可放入节点内部（改父子）；
+            // 不写即保持旧的「根层只做同级换序 + 回写绑定模型」手感。
+            if let Some(v) = flag("drop-into") {
+                tree.drop_into = v;
+            }
+
+            // 初始展开/选中/勾选（数据首次到达时应用一次，见 Tree::apply_defaults）
+            if let Some(v) = flag("default-expand-all") {
+                tree.default_expand_all = v;
+            }
+            if let Some(level) = get_attr_float(component, "default-expand-level") {
+                tree.default_expand_level = level.max(0.0) as usize;
+            }
+            if let Some(spec) = text("default-expanded") {
+                tree.default_expanded_paths = crate::component::widget::tree::Tree::parse_path_list(&spec);
+            }
+            if let Some(v) = text("default-selected") {
+                let v = v.trim();
+                tree.default_selected = if v.is_empty() { None } else { Some(v.to_string()) };
+            }
+            if let Some(v) = text("default-checked") {
+                tree.default_checked_keys = crate::component::widget::tree::Tree::parse_key_list(&v);
             }
 
             // searchable: 是否可搜索过滤（实际关键词经 set_search_keyword 命令式接入）
@@ -14277,11 +14339,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 table.hover_bg_color = Some(hover_bg);
             }
 
-            // 行分隔线：默认开启。`row-line: false` 关闭；`row-line-color` / `row-line-width` 自定义样式。
+            // 行分隔线：未写时默认开启。`row-line: false` 关闭；`row-line-color` / `row-line-width` 自定义样式。
+            // 显式写过本开关即视为「要画这族线」，不再强制要求同时配 `border-color`。
             match component.attributes.get("row-line") {
-                Some(AttrValue::Bool(b)) => table.show_row_line = *b,
-                Some(AttrValue::String(s)) => table.show_row_line = s != "false" && s != "0",
-                Some(AttrValue::Number(n, _)) => table.show_row_line = *n != 0.0,
+                Some(AttrValue::Bool(b)) => table.show_row_line = Some(*b),
+                Some(AttrValue::String(s)) => table.show_row_line = Some(s != "false" && s != "0"),
+                Some(AttrValue::Number(n, _)) => table.show_row_line = Some(*n != 0.0),
                 _ => {}
             }
             if let Some(c) = get_attr_string(component, "row-line-color") {
@@ -14293,11 +14356,11 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 }
             }
 
-            // 列分隔线：默认关闭。`column-line: true` 开启；`column-line-color` / `column-line-width` 自定义样式。
+            // 列分隔线：未写时默认关闭。`column-line: true` 开启；`column-line-color` / `column-line-width` 自定义样式。
             match component.attributes.get("column-line") {
-                Some(AttrValue::Bool(b)) => table.show_column_line = *b,
-                Some(AttrValue::String(s)) => table.show_column_line = s != "false" && s != "0",
-                Some(AttrValue::Number(n, _)) => table.show_column_line = *n != 0.0,
+                Some(AttrValue::Bool(b)) => table.show_column_line = Some(*b),
+                Some(AttrValue::String(s)) => table.show_column_line = Some(s != "false" && s != "0"),
+                Some(AttrValue::Number(n, _)) => table.show_column_line = Some(*n != 0.0),
                 _ => {}
             }
             if let Some(c) = get_attr_string(component, "column-line-color") {
@@ -14306,6 +14369,81 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(w) = get_attr_float(component, "column-line-width") {
                 if w > 0.0 {
                     table.column_line_width = Some(w);
+                }
+            }
+
+            // 表头行线 / 列线：与表体同名的两族各自独立，不写则继承表体同族开关与样式。
+            // 典型用法：表头要网格、表体只要横线 → `column-line: false` + `header-column-line: true`；
+            // 只要内线不要外框 → `border: false` + `column-line-color: #e4e7ed`。
+            match component.attributes.get("header-row-line") {
+                Some(AttrValue::Bool(b)) => table.header_row_line = Some(*b),
+                Some(AttrValue::String(s)) => table.header_row_line = Some(s != "false" && s != "0"),
+                Some(AttrValue::Number(n, _)) => table.header_row_line = Some(*n != 0.0),
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "header-row-line-color") {
+                table.header_row_line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "header-row-line-width") {
+                if w > 0.0 {
+                    table.header_row_line_width = Some(w);
+                }
+            }
+            match component.attributes.get("header-column-line") {
+                Some(AttrValue::Bool(b)) => table.header_column_line = Some(*b),
+                Some(AttrValue::String(s)) => table.header_column_line = Some(s != "false" && s != "0"),
+                Some(AttrValue::Number(n, _)) => table.header_column_line = Some(*n != 0.0),
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "header-column-line-color") {
+                table.header_column_line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "header-column-line-width") {
+                if w > 0.0 {
+                    table.header_column_line_width = Some(w);
+                }
+            }
+
+            // 外框开关：`border: false` 只关掉四周一圈（内线仍按各自配置画），
+            // `border: true` 即便没写 `border-color`/`border-width` 也按主题色画一圈；
+            // `border: 1px solid #ccc` 简写同 Tree：仅在未显式写单值时填充。
+            match component.attributes.get("border") {
+                Some(AttrValue::Bool(b)) => table.show_border = Some(*b),
+                Some(AttrValue::String(s)) => {
+                    let v = s.trim().to_ascii_lowercase();
+                    table.show_border = match v.as_str() {
+                        "false" | "0" | "off" | "none" => Some(false),
+                        "true" | "1" | "on" => Some(true),
+                        _ => None,
+                    };
+                }
+                Some(AttrValue::Border(w, _style, color)) => {
+                    if table.border_width.is_none() {
+                        if let AttrValue::Number(n, _) = **w {
+                            table.border_width = Some(n);
+                        }
+                    }
+                    if table.border_color.is_none() {
+                        match &**color {
+                            AttrValue::Color(s) | AttrValue::String(s) => table.border_color = Some(s.clone()),
+                            _ => {}
+                        }
+                    }
+                    table.show_border = Some(true);
+                }
+                _ => {}
+            }
+
+            // 单行颜色直写（免注册回调）：`row-bg-color: "2=#FFF7E6, u1004=#F0F9EB"`，
+            // 选择子可为可见行下标或行 `key()`；与 `row-style` 回调并存（回调字段优先，缺的由此补齐）。
+            if let Some(spec) = get_attr_string(component, "row-bg-color") {
+                for (sel, color) in crate::component::widget::table::Table::parse_row_color_spec(&spec) {
+                    table.set_row_bg_color(&sel, Some(&color));
+                }
+            }
+            if let Some(spec) = get_attr_string(component, "row-text-color") {
+                for (sel, color) in crate::component::widget::table::Table::parse_row_color_spec(&spec) {
+                    table.set_row_text_color(&sel, Some(&color));
                 }
             }
 
@@ -14343,72 +14481,165 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 table.stripe_bg_color = Some(c);
             }
 
+            // 单行自定义样式：`row-style: "注册名"` 对应 register_table_row_style 登记的回调
+            if let Some(name) = get_attr_string(component, "row-style") {
+                table.set_row_style(Some(name));
+            }
+
+            // 列宽拖拽开关：`column-resizable: false` 关闭（默认开启）
+            let table_resizable = match component.attributes.get("column-resizable") {
+                Some(AttrValue::Bool(b)) => *b,
+                Some(AttrValue::String(s)) => s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => *n != 0.0,
+                _ => true,
+            };
+            table.columns_resizable = table_resizable;
+
+            // 树形表格：`tree: true` 开启；`expand-all: true` 默认展开全部节点
+            match component.attributes.get("tree") {
+                Some(AttrValue::Bool(b)) => table.tree_enabled = *b,
+                Some(AttrValue::String(s)) => table.tree_enabled = s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => table.tree_enabled = *n != 0.0,
+                _ => {}
+            }
+            match component.attributes.get("expand-all") {
+                Some(AttrValue::Bool(b)) => table.tree_default_expand_all = *b,
+                Some(AttrValue::String(s)) => table.tree_default_expand_all = s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => table.tree_default_expand_all = *n != 0.0,
+                _ => {}
+            }
+
             // 解析列定义和行模板
+            //
+            // 多级表头：`Column` 内再嵌 `Column`/`TableColumnLayout` 时，外层只贡献表头
+            // 分组标题（写入叶子的 header_chain），不产出列；不含列子节点的 `Column`
+            // 才是叶子列，其子节点（Label/Button/Image 等）作为该列的单元格模板。
+
+            // 逐层解析列（递归展开嵌套表头分组，按声明顺序产出叶子列）。
+            fn parse_table_columns(
+                nodes: &[Component],
+                prefix: &[String],
+                table_editable: bool,
+                table_resizable: bool,
+                out: &mut Vec<crate::component::widget::table::TableColumn>,
+            ) {
+                use crate::component::widget::table::{FixedColumn, TableColumn};
+                for child in nodes {
+                    if child.tag != "TableColumnLayout" && child.tag != "Column" {
+                        continue;
+                    }
+                    let field = child.attributes.get("field")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let title = child.attributes.get("title")
+                        .or(child.attributes.get("header"))
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+
+                    // 含列子节点 → 表头分组：压入标题链后递归，不产出列。
+                    if child.children.iter().any(|c| c.tag == "Column" || c.tag == "TableColumnLayout") {
+                        let mut next = prefix.to_vec();
+                        if !title.is_empty() {
+                            next.push(title.clone());
+                        }
+                        parse_table_columns(&child.children, &next, table_editable, table_resizable, out);
+                        continue;
+                    }
+
+                    let width = child.attributes.get("width")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => s.parse::<f32>().ok(),
+                            AttrValue::Number(n, _) => Some(*n),
+                            _ => None,
+                        })
+                        .unwrap_or(100.0);
+                    let editable = child.attributes.get("editable")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => s.parse::<bool>().ok(),
+                            AttrValue::Number(n, _) => Some(*n != 0.0),
+                            AttrValue::Bool(b) => Some(*b),
+                            _ => None,
+                        })
+                        .unwrap_or(false) || table_editable;
+                    // 锁定列：`fixed: "left" | "right"`，`fixed: true` 等同 left（对齐 Element UI）
+                    let fixed = match child.attributes.get("fixed") {
+                        Some(AttrValue::String(s)) => match s.as_str() {
+                            "right" => FixedColumn::Right,
+                            "left" | "true" | "1" => FixedColumn::Left,
+                            _ => FixedColumn::None,
+                        },
+                        Some(AttrValue::Bool(b)) => if *b { FixedColumn::Left } else { FixedColumn::None },
+                        Some(AttrValue::Number(n, _)) => if *n != 0.0 { FixedColumn::Left } else { FixedColumn::None },
+                        _ => FixedColumn::None,
+                    };
+                    // 列宽约束：`min-width` 拖拽下限（默认 40），`max-width` 拖拽上限（缺省不限）
+                    let min_width = child.attributes.get("min-width")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => s.parse::<f32>().ok(),
+                            AttrValue::Number(n, _) => Some(*n),
+                            _ => None,
+                        })
+                        .unwrap_or(40.0);
+                    let max_width = child.attributes.get("max-width")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => s.parse::<f32>().ok(),
+                            AttrValue::Number(n, _) => Some(*n),
+                            _ => None,
+                        });
+                    // `resizable: false` 禁止拖拽本列宽度（缺省跟随表级 column-resizable）
+                    let resizable = match child.attributes.get("resizable") {
+                        Some(AttrValue::Bool(b)) => *b,
+                        Some(AttrValue::String(s)) => s != "false" && s != "0",
+                        Some(AttrValue::Number(n, _)) => *n != 0.0,
+                        _ => table_resizable,
+                    };
+
+                    // 表头标题链：祖先分组标题 + 本列标题
+                    let mut chain = prefix.to_vec();
+                    chain.push(title.clone());
+
+                    out.push(
+                        TableColumn::new(&field, &title, width)
+                            .with_editable(editable)
+                            .with_template(child.children.clone())
+                            .with_fixed(fixed)
+                            .with_header_chain(chain)
+                            .with_width_range(min_width, max_width)
+                            .with_resizable(resizable),
+                    );
+                }
+            }
+
+            let base_header_h = table.header_height;
+            let mut parsed_columns: Vec<crate::component::widget::table::TableColumn> = Vec::new();
+            parse_table_columns(
+                &component.children,
+                &[],
+                table_editable,
+                table_resizable,
+                &mut parsed_columns,
+            );
+            for col in parsed_columns {
+                table.push_column(col);
+            }
+            // 多级表头：`header-height` 视作**单层**高度，按层数放大为表头总高。
+            let col_depth = table.header_depth();
+            if col_depth > 1 {
+                table.header_height = base_header_h * col_depth as f32;
+            }
+
+            // 行模板（类似 TreeItemLayout）
             for child in &component.children {
-                match child.tag.as_str() {
-                    "TableColumnLayout" | "Column" => {
-                        // 解析列定义
-                        let field = child.attributes.get("field")
-                            .and_then(|v| match v {
-                                AttrValue::String(s) => Some(s.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        let title = child.attributes.get("title")
-                            .or(child.attributes.get("header"))
-                            .and_then(|v| match v {
-                                AttrValue::String(s) => Some(s.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        let width = child.attributes.get("width")
-                            .and_then(|v| match v {
-                                AttrValue::String(s) => s.parse::<f32>().ok(),
-                                AttrValue::Number(n, _) => Some(*n),
-                                _ => None,
-                            })
-                            .unwrap_or(100.0);
-                        let editable = child.attributes.get("editable")
-                            .and_then(|v| match v {
-                                AttrValue::String(s) => s.parse::<bool>().ok(),
-                                AttrValue::Number(n, _) => Some(*n != 0.0),
-                                AttrValue::Bool(b) => Some(*b),
-                                _ => None,
-                            })
-                            .unwrap_or(false) || table_editable;
-                        // 锁定列：`fixed: "left" | "right"`，`fixed: true` 等同 left（对齐 Element UI）
-                        let fixed = match child.attributes.get("fixed") {
-                            Some(AttrValue::String(s)) => match s.as_str() {
-                                "right" => crate::component::widget::table::FixedColumn::Right,
-                                "left" | "true" | "1" => crate::component::widget::table::FixedColumn::Left,
-                                _ => crate::component::widget::table::FixedColumn::None,
-                            },
-                            Some(AttrValue::Bool(b)) => if *b {
-                                crate::component::widget::table::FixedColumn::Left
-                            } else {
-                                crate::component::widget::table::FixedColumn::None
-                            },
-                            Some(AttrValue::Number(n, _)) => if *n != 0.0 {
-                                crate::component::widget::table::FixedColumn::Left
-                            } else {
-                                crate::component::widget::table::FixedColumn::None
-                            },
-                            _ => crate::component::widget::table::FixedColumn::None,
-                        };
-                        // 列内自定义单元格模板：Column { ... Label/Button/Image 子节点 }
-                        if child.children.is_empty() {
-                            table.add_column_fixed(&field, &title, width, editable, fixed, Vec::new());
-                        } else {
-                            table.add_column_fixed(&field, &title, width, editable, fixed, child.children.clone());
-                        }
+                if child.tag == "TableRowLayout" {
+                    if let Some(first_child) = child.children.first() {
+                        table.set_row_layout_template(first_child.clone());
                     }
-                    "TableRowLayout" => {
-                        // 行模板（类似 TreeItemLayout）
-                        if let Some(first_child) = child.children.first() {
-                            table.set_row_layout_template(first_child.clone());
-                        }
-                    }
-                    _ => {}
                 }
             }
 
@@ -15343,7 +15574,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     _ => None,
                 }
             };
-            for key in ["total", "page-size", "current", "page-size-options",
+            for key in ["total", "page-size", "current", "pager-count", "page-size-options",
                 "show-total", "show-first", "show-last", "show-prev", "show-next",
                 "show-jumper", "show-size-changer", "size-mode"] {
                 if let Some(v) = component.attributes.get(key).and_then(attr_text) {

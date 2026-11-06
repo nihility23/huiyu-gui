@@ -634,7 +634,7 @@ impl Dialog {
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 total_weight += wt;
             } else {
-                fixed_height += Self::attr_px(kid, "height").unwrap_or(0.0);
+                fixed_height += layout_util::size_or(kid, "height", 0.0);
             }
         }
         let weight_available = (h - fixed_height - layout_util::gap_total(space, n)).max(0.0);
@@ -646,9 +646,9 @@ impl Dialog {
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 if total_weight > 0.0 { weight_available * wt / total_weight } else { 0.0 }
             } else {
-                Self::attr_px(kid, "height").unwrap_or(if n == 1 { h } else { 32.0 })
+                layout_util::size_or(kid, "height", if n == 1 { h } else { 32.0 })
             };
-            let child_w = if Self::is_match_parent(kid, "width") { w } else { Self::attr_px(kid, "width").unwrap_or(w) };
+            let child_w = if Self::is_match_parent(kid, "width") { w } else { layout_util::size_or(kid, "width", w) };
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
             if placed > 0 {
                 child_y += space;
@@ -660,6 +660,10 @@ impl Dialog {
     }
 
     /// 横排布局（HLayout 语义）：space + weight / match_parent 分宽，剩余宽度按 match_parent 平分
+    ///
+    /// 子件尺寸一律经 `layout_util::size_or`：显式像素 > `wrap_content` 内容测量（与主布局
+    /// 引擎同源）> 兜底值。把 `wrap_content` 当成「没写宽度」落到 80/40，会让文字类子件
+    /// （如内联文字 Switch）在对话框里被截断并与兄弟重叠。
     fn emit_horizontal(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
         // hidden 子件不占位、也不占 gap。
         let visible = layout_util::visible_slice(kids);
@@ -673,7 +677,7 @@ impl Dialog {
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 total_weight += wt;
             } else {
-                fixed_width += Self::attr_px(kid, "width").unwrap_or(80.0);
+                fixed_width += layout_util::size_or(kid, "width", 80.0);
             }
         }
         let remaining = (w - fixed_width - layout_util::gap_total(space, n)).max(0.0);
@@ -685,9 +689,9 @@ impl Dialog {
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 if total_weight > 0.0 { remaining * wt / total_weight } else { 0.0 }
             } else {
-                Self::attr_px(kid, "width").unwrap_or(80.0)
+                layout_util::size_or(kid, "width", 80.0)
             };
-            let child_h = if Self::is_match_parent(kid, "height") { h } else { Self::attr_px(kid, "height").unwrap_or(h) };
+            let child_h = if Self::is_match_parent(kid, "height") { h } else { layout_util::size_or(kid, "height", h) };
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
             if placed > 0 {
                 child_x += space;

@@ -139,6 +139,7 @@ pub fn run() {
     let mut desktop = DesktopApp {
         executor,
         pending_files: Vec::new(),
+        pending_pos: None,
         #[cfg(feature = "sys-webview")]
         webviews: std::collections::HashMap::new(),
         #[cfg(feature = "sys-webview")]

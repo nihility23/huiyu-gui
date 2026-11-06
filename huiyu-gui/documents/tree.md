@@ -2,7 +2,7 @@
 
 ## 概述
 
-树形控件（Tree）用清晰的层级结构展示信息，可展开或折叠，并支持复选框勾选。节点数据由 Rust 模型字段绑定（递归 `children` 结构）。
+树形控件（Tree）用清晰的层级结构展示信息，可展开或折叠，并支持复选框勾选。节点数据由 Rust 模型字段绑定（递归 `children` 结构）。复选框可显示可不显示，展开与选中状态支持在 DSL 里声明初始值（默认展开 / 默认选中 / 默认勾选）。
 
 ## 代码演示
 
@@ -35,6 +35,8 @@ async fn click_tree_item(&mut self, key: Value, item_value: value::ItemValue<Zoo
 
 ### 带复选框
 
+`checkable: true` 显示复选框（写 `false` 或不写则整列不绘制、点行首只选中不勾选）。`show-checkbox` 是等价别名，与 Element Plus 口径一致：
+
 ```qml
 Tree {
     width: match_parent
@@ -44,6 +46,53 @@ Tree {
     @click: "click_tree_item"
 }
 ```
+
+### 默认展开 / 默认选中 / 默认勾选
+
+初始状态也是 DSL 属性，在**数据首次到达时**应用一次：
+
+| 属性 | 作用 | 取值 | 默认值 |
+|------|------|------|--------|
+| default-expand-all | 整棵树铺开 | boolean | false |
+| default-expand-level | 展开到第 N 层（根层为第 1 层，`2` = 露出子节点） | number | 0（全折叠） |
+| default-expanded | 指定展开的节点，索引路径逗号分隔 | string，如 `"0,1/0"` | — |
+| default-selected | 默认选中节点：先按 `#[key]` 匹配，未命中再当索引路径 | string | — |
+| default-checked | 默认勾选的节点 key，逗号分隔（需 `checkable`） | string | — |
+
+优先级：`default-expand-all` 最高；否则 `default-expanded` 与 `default-expand-level` 可叠加生效。
+
+```qml
+Tree {
+    id: "org_tree"
+    width: match_parent
+    height: 240px
+    checkable: true              // 带复选框
+    default-expand-level: 2      // 展开根层，露出第 2 层
+    default-selected: "3"        // 选中 #[key] = 3 的节点
+    default-checked: "11,12"     // 预勾选 #[key] = 11、12
+    data: {{tree_data}}
+    @click: "click_tree_item"
+}
+```
+
+```qml
+# 1) 全部铺开
+Tree { default-expand-all: true data: {{tree_data}} }
+
+# 2) 只展开指定分支（索引路径：根 → 子 → 孙，下标从 0 开始）
+Tree { default-expanded: "0,1/0" data: {{tree_data}} }
+
+# 3) 不带复选框：勾选类属性不生效，展开/选中照常
+Tree { checkable: false default-expand-level: 2 default-selected: "3" data: {{tree_data}} }
+```
+
+::: tip 默认值的几条约定
+- **只应用一次**：数据首次到达时生效；之后应用侧刷新 `data`（`sync_view_data` 每次都会重推）不会把用户手动折叠/切换的展开与选中改回去。`clear_data()` 之后再填数据会重新应用。
+- **选中兼带展开**：`default-selected` 命中节点时自动展开它的祖先链，避免「选中了却看不见」。
+- **勾选联动与手点一致**：`default-checked` 走与点击复选框同一套收尾（叶子勾满会把父节点顶成全选，只勾一部分则父节点成半选）。
+- **key 的来源**：`#[key]` 字段（即 `TreeItemData::key()`）；key 重复时取先序第一个匹配。
+- **路径写法**：`default-expanded` 的路径用 `/` 分层、用 `,` 分条，必须整体加双引号（否则逗号会被 DSL 当成属性分隔符）。
+:::
 
 ### 自定义节点模板
 
@@ -97,7 +146,13 @@ async fn on_tree_search(&mut self, event: &Event) {
 |------|------|------|--------|--------|
 | data | 树节点数据（含 `children` 递归字段，`#[key]` 标记唯一键） | — | — | — |
 | id | 字符串标识，供 `global_api::with_tree_by_id` 命令式定位 | string | — | — |
-| checkable | 节点是否显示复选框 | boolean | true / false | false |
+| checkable | 节点是否显示复选框（`show-checkbox` 为等价别名） | boolean | true / false | false |
+| drop-into | 是否允许把**根层**节点也放入另一节点内部（改父子）；详见[拖拽重排与嵌套搬运](#根层拖拽-平铺换序) | boolean | true / false | false |
+| default-expand-all | 数据首次到达时展开全部节点（优先于另两个展开属性） | boolean | true / false | false |
+| default-expand-level | 默认展开到第 N 层（根层为第 1 层） | number | ≥ 0 的整数，`0` / `1` 为不展开 | 0 |
+| default-expanded | 默认展开的节点索引路径 | string | 如 `"0,1/0"`（`/` 分层、`,` 分条） | — |
+| default-selected | 默认选中的节点（先按 `#[key]`，未命中再当索引路径） | string | `#[key]` 值或 `"0/1"` | — |
+| default-checked | 默认勾选的节点 key（需 `checkable`） | string | 逗号分隔的 `#[key]` 值 | — |
 | searchable | 是否可搜索过滤（关键词经 `set_search_keyword` 接入） | boolean | true / false | false |
 | row-height | 节点行高 | number (px) | — | — |
 | indent-width | 每级缩进宽度 | number (px) | — | — |
@@ -128,14 +183,31 @@ async fn on_tree_search(&mut self, event: &Event) {
 
 | 方法 | 说明 |
 |------|------|
-| `set_data(Vec<T>)` / `set_data_any` / `clear_data()` | 运行时替换 / 清空树数据 |
+| `set_data(Vec<T>)` / `set_data_any` / `clear_data()` | 运行时替换 / 清空树数据（`clear_data` 后再次填数据会重新应用默认值） |
 | `set_search_keyword(&str)` / `search_keyword()` | 设置 / 读取过滤关键词（需 `searchable`） |
 | `expand_all()` / `collapse_all()` | 展开全部 / 折叠全部 |
 | `expand_node(path)` / `collapse_node(path)` | 按路径展开 / 折叠单节点 |
+| `find_path_by_key(key)` | 按 `#[key]` 查节点索引路径（默认值解析与外部定位共用） |
+| `set_checkable(bool)` | 切换复选框显隐（打开时补做默认勾选） |
+| `set_default_expand_all(bool)` / `set_default_expand_level(n)` / `set_default_expanded(spec)` | 改默认展开并当场重放 |
+| `set_default_selected(spec)` / `set_default_checked(spec)` | 改默认选中 / 默认勾选并当场重放 |
 | `set_checked(path, bool)` / `set_checked_synced(path, bool)` | 设置勾选（后者联动子孙/祖先） |
 | `get_checked_keys()` | 读取全部已勾选节点的 `#[key]` |
 | `get_selected_key()` / `get_selected_path()` / `get_selected_display_value()` | 读取当前选中节点 |
 | `set_selection_mode(mode)` | 单选 / 多选 / 不选 |
+
+默认值类属性也可运行期下发（写后立即重放，与 DSL 属性同一套解析）：
+
+```rust
+huiyu_gui_core::common::global_api::with_tree_by_id("org_tree", |tree| {
+    tree.set_checkable(false);            // 隐藏复选框
+    tree.set_default_expand_all(true);    // 铺开整棵树
+    tree.set_default_selected("3");       // 选中 #[key] = 3
+    tree.set_default_checked("11,12");    // 预勾选（需 checkable）
+});
+```
+
+等价写法（`set_attr` 走 `Widget` trait，与 `{{}}` 绑定同一入口）：`tree.set_attr("default-selected", "3")`。
 
 ## 滚动渐进与惯性
 
@@ -154,7 +226,8 @@ Tree 自带的纵向滚动（鼠标滚轮 / Android 触屏拖动合成的滚轮�
 ## 拖拽重排与嵌套搬运（框架自动接管）
 
 Tree 也声明自身为**同源默认落点**：只写一行 `draggable: true`（无需 `drop-target`、无需 `@drop`）即可拖动节点：
-拖动时插入指示跟随光标、贴近上/下缘自动滚动。根据起拖源层与落点位置，分两种语义：
+拖动时插入指示跟随光标、贴近上/下缘自动滚动。根据起拖源层与落点位置，分两种语义（根层能否进「放入内部」
+取决于 `drop-into`）：
 
 ### 根层拖拽 = 平铺换序
 
@@ -163,6 +236,19 @@ Tree 也声明自身为**同源默认落点**：只写一行 `draggable: true`�
 - 子节点随父整棵位移，展开/折叠态与勾选态跟着走（它们存于节点自身）；选中路径按首级索引同步位移，
   悬停行则置空（旧行号已不再对应原来那行）。
 - 松手后框架把同一步移动写回 `data: {{field}}` 的 `Vec<T>` 根字段（回写前提同 [List 行拖拽重排](list.md)）。
+- **默认只认上/下沿两档**：`Vec<T>` 根字段与根层一一对应，就地改父子不会回流模型，故根层源落在行中间
+  也仍按行插入换序。要让根层源也能「放入内部」，声明 `drop-into: true`：
+
+```text
+Tree { draggable: true drop-into: true data: {{tree_data}} }
+```
+
+开启后根层源同样按三分区分流，只有**中间 1/3（Into）**改走搬运（`Restructured`，不回写模型），
+上/下沿仍是换序（`Reordered`，回写模型）；悬停期间该行以整行主色淡底 + 上下细边提示「松手即放入」，
+此时不再画插入线（线说的是「插到这行之前」，与 Into 语义相反）。落点非法（如放进自己的子树）则退回换序。
+
+> 典型缺口即「把子节点拖出提升为根后拖不回父节点」：不开 `drop-into` 时，拖出来的那一行已成根层源，
+> 再拖向任何父节点都只会同级换序。开了 `drop-into` 即可拖回（父节点被掏空后仍成立，判据是开关而非目标有无子）。
 
 ### 嵌套节点 = 跨父级搬运（M15·B2 一期）
 
