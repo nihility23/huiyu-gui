@@ -5,7 +5,7 @@ VLayout {
     space: 16px
     padding: 28px
     Label { text: "Pagination 分页" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
-    Label { text: "页数卡片始终显示（1,2,…,N 省略号样式）；总条数/首页/尾页/上下页/跳转/每页条数均可配。" font-size: 14px color: #67c23a width: match_parent height: 26px }
+    Label { text: "页数卡片始终显示（1,2,…,N 省略号样式，pager-count 可调槽位数）；总条数/首页/尾页/上下页/跳转/每页条数均可配。" font-size: 14px color: #67c23a width: match_parent height: 26px }
     Label { text: "每页条数默认为下拉（点「N条/页 ▾」弹层选择）；size-mode: chips 可切回内联平铺，page-size-options 可自定义选项。" font-size: 14px color: #67c23a width: match_parent height: 26px }
 
     Label { text: "【基础分页】共 95 条，含总数、首页/尾页、每页条数下拉、跳转框" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
@@ -13,6 +13,12 @@ VLayout {
 
     Label { text: "【多页省略号】共 500 条，当前第 5 页 → 首尾恒显、中间省略号" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
     Pagination { total: 500 page-size: 10 current: 5 width: match_parent height: 40px }
+
+    Label { text: "【自定义页码槽位】pager-count: 9 → 共 1000 条（100 页）当前第 50 页，页码区恰好 9 个槽位" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Pagination { total: 1000 page-size: 10 current: 50 pager-count: 9 width: match_parent height: 40px }
+
+    Label { text: "【最紧凑】pager-count: 5 → 1 … 当前页 … 末页；小于 5 按 5 处理，偶数向上取整数" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Pagination { total: 1000 page-size: 10 current: 50 pager-count: 5 width: match_parent height: 40px }
 
     Label { text: "【自定义每页条数选项】page-size-options: 5,10,20,50 + 上/下页" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
     Pagination { total: 300 page-size: 20 current: 8 show-prev: true show-next: true page-size-options: "5,10,20,50" width: match_parent height: 40px }

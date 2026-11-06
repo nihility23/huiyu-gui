@@ -117,6 +117,81 @@ VLayout {
         Column { field: "status" title: "状态" width: 120 }
     }
 
+    # ===== 斑马线 / 行样式 / 列宽拖拽 / 省略悬浮全显 =====
+    # stripe: true 开斑马纹（stripe-bg-color 可自定义条纹色）；
+    # row-style: "注册名" 按行给背景与文字上色（register_table_row_style 登记），
+    # 优先级：选中态 > 悬停态 > 行样式 > 斑马纹 > 表级背景；
+    # 表头列右缘 ±3.5px 拖拽即可调宽（光标变左右双向箭头），表级 column-resizable: false 可关；
+    # min-width / max-width 约束拖拽范围，单列 resizable: false 禁止调宽；
+    # 单元格文本超宽会截断为「…」，鼠标悬停该格时在表内浮层显示全文（最长不超过表宽）。
+    Label { text: "斑马线 + 单行自定义样式 + 列宽拖拽（min/max 约束）+ 超长文本省略与悬浮全显" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Table {
+        width: match_parent
+        height: 260px
+        data: {{wide_data}}
+        stripe: true
+        row-style: "acRowStyle"
+        row-height: 36px
+        border-width: 1
+        border-color: #e4e7ed
+        column-line: true
+        Column { field: "name" title: "姓名（可拖 100~220）" width: 150 min-width: 100 max-width: 220 }
+        Column { field: "age" title: "年龄（不可拖）" width: 110 min-width: 80 resizable: false }
+        Column { field: "city" title: "城市（80~180）" width: 120 min-width: 80 max-width: 180 }
+        Column { field: "status" title: "状态（行样式着色）" width: 140 min-width: 90 }
+        Column { field: "email" title: "邮箱（超长文本，悬停显示全文）" width: 200 min-width: 120 }
+    }
+
+    # ===== 多级表头 =====
+    # Column 内再嵌 Column 即表头分组：外层只贡献分组标题，叶子列才绑定字段。
+    # header-height 视作**单层**高度，表头总高 = 单层高 × 层数（此处三层 → 102px）；
+    # 相邻同前缀的列横向合并，短链列（如「状态」）纵向贯通到底；仅叶子层可点击排序。
+    Label { text: "多级表头（Column 嵌套分组：基本信息 / 联系方式）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Table {
+        width: match_parent
+        height: 260px
+        data: {{wide_data}}
+        header-height: 34px
+        row-height: 34px
+        border-width: 1
+        border-color: #e4e7ed
+        column-line: true
+        Column { title: "基本信息"
+            Column { title: "身份"
+                Column { field: "name" title: "姓名" width: 130 min-width: 100 }
+                Column { field: "age" title: "年龄" width: 90 min-width: 60 resizable: false }
+            }
+            Column { field: "dept" title: "部门" width: 150 min-width: 100 }
+        }
+        Column { title: "联系方式"
+            Column { field: "phone" title: "电话" width: 170 min-width: 120 }
+            Column { field: "email" title: "邮箱" width: 240 min-width: 150 }
+        }
+        Column { field: "status" title: "状态" width: 110 min-width: 80 }
+    }
+
+    # ===== 多级树形数据 =====
+    # tree: true 开启树形表格，数据源的 children 递归展开为可见行（行索引 = 展开后的可见序）；
+    # expand-all: true 默认展开全部节点；点首列节点前的 ▾/▸ 箭头切换展开/折叠（折叠父节点会收起整棵子树）。
+    # 子行在首列自动缩进，层级深度由数据决定（可任意多级）。
+    # 行类型只需普通派生结构体 + `children: Vec<Self>` 字段，TableItemData 由 blanket impl 兜底。
+    Label { text: "多级树形数据（tree / expand-all：首列箭头展开折叠，子行逐级缩进）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Table {
+        width: match_parent
+        height: 300px
+        data: {{tree_table_data}}
+        tree: true
+        expand-all: true
+        row-height: 34px
+        border-width: 1
+        border-color: #e4e7ed
+        column-line: true
+        stripe: true
+        Column { field: "name" title: "部门 / 小组" width: 320 min-width: 200 }
+        Column { field: "owner" title: "负责人" width: 140 min-width: 100 }
+        Column { field: "count" title: "人数" width: 100 min-width: 80 resizable: false }
+    }
+
     # ===== 程序化滚动定位（scroll_to_* API：View 侧按 id 命令式调用）=====
     # 组件带 id: 后即可被 `global_api::with_widget_by_id::<Table>("ac_scroll_table", |t| ..)` 命中
     # （Table 已覆写 `Widget::dsl_id/set_dsl_id`，DSL 里的 `id` 属性由 create_widget 统一回填）。

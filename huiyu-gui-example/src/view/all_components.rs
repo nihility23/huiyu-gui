@@ -20,7 +20,9 @@ use tracing::debug;
 use huiyu_gui::common::{value, Value};
 use huiyu_gui::core::component::widget::canvas::Canvas;
 use huiyu_gui::core::component::widget::surface::Surface;
-use huiyu_gui::core::component::widget::table::{register_table_span_method, SpanArgs, Table};
+use huiyu_gui::core::component::widget::table::{
+    register_table_row_style, register_table_span_method, RowStyleArgs, SpanArgs, Table, TableRowStyle,
+};
 use huiyu_gui::core::component::widget::tab::TabPosition;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::core::theme::Color;
@@ -191,6 +193,26 @@ impl AcStyledData {
     }
 }
 
+/// 「表格」页多级树形数据演示行：普通派生结构体 + `children` 字段即可。
+///
+/// 表格行的 `TableItemData` 由 `FieldAccessor` 派生自动兜底实现（blanket impl），
+/// 其中 `children()` 会读取名为 `children` 的字段（要求 `Vec<Self>`）——因此只要
+/// 声明 `children: Vec<Self>`，该类型就自动成为可展开的树形行，无需手写 trait。
+/// 树形表格按 `key()`（此处回退到 `name`）+ `children()` 递归展开，
+/// 行索引为展开后的可见序；DSL 开 `tree: true` 生效（`expand-all: true` 默认全展开）。
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct AcTableTreeNode {
+    pub name: String,
+    pub owner: String,
+    pub count: u32,
+    pub children: Vec<AcTableTreeNode>,
+}
+impl AcTableTreeNode {
+    pub fn new(name: &str, owner: &str, count: u32, children: Vec<AcTableTreeNode>) -> AcTableTreeNode {
+        AcTableTreeNode { name: name.to_string(), owner: owner.to_string(), count, children }
+    }
+}
+
 /// 表格单元格合并（span-method）演示：把「姓名」「城市」列中**相邻同值**的单元格纵向合并（rowspan）。
 ///
 /// 语义与 Element UI 的 `objectSpanMethod` 一致：某格若与上一行同列同值 → 返回 `(0, 0)` 被上方锚点覆盖；
@@ -216,6 +238,17 @@ fn array_span_method(args: &SpanArgs) -> (usize, usize) {
         i += 1;
     }
     (span, 1)
+}
+
+/// 表格「单行自定义样式」演示（table.ui 中 `row-style: "acRowStyle"` 按名引用）：
+/// 按行内容给背景/文字上色，优先级为「选中 > 悬停 > 行样式 > 斑马纹 > 表级背景」。
+/// 返回 `None` 表示该行沿用斑马纹与默认文字色。
+fn ac_row_style(args: &RowStyleArgs) -> Option<TableRowStyle> {
+    match args.row.get_value("status").as_deref() {
+        Some("离职") => Some(TableRowStyle::new(Some("#fef0f0"), Some("#c45656"))),
+        Some("休假") => Some(TableRowStyle::new(Some("#fdf6ec"), Some("#b88230"))),
+        _ => None,
+    }
 }
 
 /// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 51 页）
@@ -322,6 +355,9 @@ pub struct AllComponents {
     pub styled_data: Vec<AcStyledData>,
     /// Table 横向滚动 + 锁定列演示数据（列总宽超出表格宽度）
     pub wide_data: Vec<AcWideData>,
+    /// Table 多级树形数据演示（table.ui 中 `tree: true` 的表；行类型手写 `TableItemData`
+    /// 并覆写 `children`，展开态由组件内部按 key 维护）
+    pub tree_table_data: Vec<AcTableTreeNode>,
     /// Table 程序化滚动定位演示的回显（`{{table_scroll_status}}` 绑定）
     pub table_scroll_status: String,
     /// 分页演示页（table_page.ui）全量数据源（30 条常驻，翻页只做切片、不重建数据）
@@ -433,6 +469,8 @@ impl AllComponents {
 
         // 注册表格「单元格合并」span-method（table.ui 中 `span-method: "arraySpanMethod"` 按名引用）
         register_table_span_method("arraySpanMethod", array_span_method);
+        // 注册表格「单行自定义样式」回调（table.ui 中 `row-style: "acRowStyle"` 按名引用）
+        register_table_row_style("acRowStyle", ac_row_style);
 
         // 分类项顺序 == PAGES 顺序（共 51 页）；每项带一枚图标（assets/image 下的图片），
         // 经模板 `Image { src: "{{icon}}" }` 渲染在名称前（无对应图片的分类复用相近图标）。
@@ -663,6 +701,26 @@ impl AllComponents {
                 name, age, dept, position, city, phone, email, entry, performance, status,
             ));
         }
+
+        // 多级树形数据演示（tree: true + expand-all: true）：三级组织架构，
+        // 首列绘制 ▾/▸ 箭头与缩进，点箭头或选中行首列左侧区域切换展开/折叠。
+        self.tree_table_data = vec![
+            AcTableTreeNode::new("技术中心", "王总", 42, vec![
+                AcTableTreeNode::new("前端组", "李工", 12, vec![
+                    AcTableTreeNode::new("基础平台", "张三", 5, vec![]),
+                    AcTableTreeNode::new("业务开发", "李四", 7, vec![]),
+                ]),
+                AcTableTreeNode::new("后端组", "赵工", 18, vec![
+                    AcTableTreeNode::new("网关服务", "王五", 6, vec![]),
+                    AcTableTreeNode::new("存储服务", "赵六", 8, vec![]),
+                ]),
+            ]),
+            AcTableTreeNode::new("市场中心", "孙总", 15, vec![
+                AcTableTreeNode::new("华东区", "孙七", 8, vec![]),
+                AcTableTreeNode::new("华南区", "周八", 7, vec![]),
+            ]),
+            AcTableTreeNode::new("职能中心", "吴总", 9, vec![]),
+        ];
 
         // 分页演示数据源：30 条员工（全量常驻 paged_all_data，翻页只切片；
         // paged_total 支持 25↔30 切换演示「末页不满一屏：滚动条消失、从首条渲染」）

@@ -133,6 +133,175 @@ register_table_span_method("arraySpanMethod", array_span_method);
 - 合并后的跨行/跨列单元格**同样支持双击内联编辑**：编辑框铺满整个合并区；点击被覆盖区域会归并到其锚点格再编辑。
 :::
 
+### 斑马纹（stripe）
+
+`stripe: true` 开启隔行底纹：0-based 奇数下标行（视觉第 2/4/… 行）铺条纹色，`stripe-bg-color` 可自定义。
+
+```qml
+Table {
+    data: {{wide_data}}
+    stripe: true
+    stripe-bg-color: #f7f9fc     # 不写则按主题自动取档
+    Column { field: "name" title: "姓名" width: 150 }
+    Column { field: "age"  title: "年龄" width: 90 }
+}
+```
+
+绘制优先级：**选中行 > 悬停行 > 行样式（row-style） > 斑马纹 > 表级 `background-color`**。
+
+### 单行自定义样式（row-style）
+
+需要按行内容给背景/文字上色时，用 `row-style` 指定一个**已注册的回调名**（每行一次，返回该行的覆盖样式或 `None` 表示沿用默认）。
+
+`.ui` 中引用注册名：
+
+```qml
+Table {
+    data: {{wide_data}}
+    row-style: "acRowStyle"
+    stripe: true
+    Column { field: "name" title: "姓名" width: 150 }
+    Column { field: "status" title: "状态" width: 140 }
+}
+```
+
+Rust 侧定义并注册（`RowStyleArgs` 携带当前行与行下标，`TableRowStyle` 只含背景色与文字色两项）：
+
+```rust
+use huiyu_gui_core::component::widget::table::{
+    register_table_row_style, RowStyleArgs, TableRowStyle,
+};
+
+/// 「离职」行标红，「休假」行标橙，其余行返回 None（沿用斑马纹 / 默认色）
+fn ac_row_style(args: &RowStyleArgs) -> Option<TableRowStyle> {
+    match args.row.get_value("status").as_deref() {
+        Some("离职") => Some(TableRowStyle::new(Some("#fef0f0"), Some("#c45656"))),
+        Some("休假") => Some(TableRowStyle::new(Some("#fdf6ec"), Some("#b88230"))),
+        _ => None,
+    }
+}
+
+// 在视图 on_create（或应用 configure）里登记一次：
+register_table_row_style("acRowStyle", ac_row_style);
+```
+
+::: tip
+- 回调按**可见行下标**逐行调用，滚动时每帧都会重算，不必手动标脏。
+- 只支持背景色与文字色；选中/悬停态仍以交互态颜色为准（选中行强制主题前景色）。
+- 与 `span-method` 合并单元格共存：合并区按锚点行的行号取样式。
+:::
+
+### 列宽控制与拖拽调宽
+
+列宽由 `Column` 的 `width` 给定，并可加约束与开关：
+
+| 属性 | 说明 | 默认值 |
+|------|------|--------|
+| `width` | 列宽 | 100 |
+| `min-width` | 拖拽/自适应时的最小宽度 | 40 |
+| `max-width` | 拖拽/自适应时的最大宽度（不写即无上限） | — |
+| `resizable` | 该列是否允许拖拽调宽 | 跟随表级 `column-resizable`（默认 true） |
+
+```qml
+Table {
+    data: {{wide_data}}
+    column-resizable: true        # 表级总开关，写 false 则所有列都禁拖
+    Column { field: "name"   title: "姓名（可拖 100~220）" width: 150 min-width: 100 max-width: 220 }
+    Column { field: "age"    title: "年龄（不可拖）"       width: 110 min-width: 80  resizable: false }
+    Column { field: "email"  title: "邮箱（≥120）"         width: 200 min-width: 120 }
+}
+```
+
+- 热区在**表头列右缘 ±3.5px**：悬停时光标变为左右双向箭头（`ColResize`），按下拖动即改宽，宽度钳在 `[min-width, max-width]`。
+- 可滚列与**左锁定列**（`fixed: "left"`）均可调宽；右锁定列贴右缘、向外拖会被容器裁掉，故不参与。
+- `min-width` / `max-width` 同时约束**列宽自适应**：列总宽不足表宽时按比例拉伸，同样不会突破上下限。
+- 拖拽调宽只改组件内部的列宽状态（不回写 `data:` 行模型、不派发 `@drop`）；要持久化列宽请自行读 `get_columns()` 保存。
+- 表头带右缘热区优先于「列拖改序 / 行拖分组」：命中热区时不起拖列。
+
+### 超长文本省略与悬浮显示全文
+
+默认列渲染（未使用 `TableRowLayout` 行模板）自动处理溢出：文本宽于 `列宽 - 左右内边距` 时截断并以 `…` 结尾，**鼠标悬停该格**时在表格内浮层显示全文（最长不超过表宽，放不下时翻到格子上下方并贴表格边缘钳制）。
+
+```qml
+Table {
+    data: {{wide_data}}
+    Column { field: "email" title: "邮箱（超长，悬停看全文）" width: 200 min-width: 120 }
+}
+```
+
+::: tip
+- 仅「真的被截断」的格子才弹浮层；文字能放下时悬停无浮层。
+- 浮层是表格自绘的（单元格不是独立组件，无法用 [Tooltip](tooltip.md) 按矩形命中），随悬停格移动，切行/移出即消失。
+- 双击进入单元格编辑时浮层自动隐藏，避免压住编辑框。
+- 列内自定义单元格模板（`Column` 里写 `Label`/`Button` 等）由模板自身决定是否省略。
+:::
+
+### 多级表头
+
+`Column` 内再嵌 `Column` 即成表头分组：外层只贡献分组标题，**叶子列**（不含 `Column` 子节点的那个）才绑定 `field`。
+
+```qml
+Table {
+    data: {{wide_data}}
+    header-height: 34px      # 注意：这里是**单层**高度
+    Column { title: "基本信息"
+        Column { title: "身份"
+            Column { field: "name" title: "姓名" width: 130 min-width: 100 }
+            Column { field: "age"  title: "年龄" width: 90  min-width: 60 resizable: false }
+        }
+        Column { field: "dept" title: "部门" width: 180 }
+    }
+    Column { title: "联系方式"
+        Column { field: "phone" title: "电话" width: 200 }
+        Column { field: "email" title: "邮箱" width: 260 }
+    }
+    Column { field: "status" title: "状态" width: 120 }
+}
+```
+
+- **表头总高 = `header-height` × 层数**（上例三层 → 102px），故 `header-height` 可理解为「单层高度」。
+- 相邻同前缀的叶子列横向合并为一个分组格；短链路列（如「状态」，只有一层）**纵向贯通到底**。
+- 仅**叶子层**可点击排序（上层分组标题带点下去不排序）；列拖改序仍以叶子列为单位。
+- 缩进只是视觉分组，行数据与 `field` 绑定方式与单层表头完全一致。
+
+### 多级树形数据（tree）
+
+行数据带子行时，开 `tree: true` 即把表格当树用（数据自带子行时组件也会自动进入树形模式）：首列绘制 `▾ / ▸` 箭头与层级缩进，按「展开集合」递归展平，行下标为**展开后的可见序**（与 Element UI 的 tree-table 一致）。
+
+```qml
+Table {
+    data: {{tree_table_data}}
+    tree: true
+    expand-all: true          # 默认展开全部节点；不写则只显顶层
+    row-height: 34px
+    stripe: true
+    Column { field: "name"  title: "组织"   width: 220 }
+    Column { field: "owner" title: "负责人" width: 160 }
+    Column { field: "count" title: "人数"   width: 100 resizable: false }
+}
+```
+
+行类型只需**普通派生结构体**——声明 `children: Vec<Self>` 即可，`TableItemData` 由 `FieldAccessor` 的 blanket 实现兜底，其中 `children()` 会自动读取该字段：
+
+```rust
+#[derive(Clone, Debug, Default, huiyu_gui_macros::FieldAccessor)]
+pub struct OrgRow {
+    pub name: String,
+    pub owner: String,
+    pub count: u32,
+    pub children: Vec<OrgRow>,   // 空 vec 即叶子行
+}
+```
+
+::: tip
+- `children` 字段名即约定；若子行字段叫别的名字（如 `kids`），或需要临时拼装异构子行，就手写 `TableItemData` 并覆写 `children()`，再经 `Table::set_data_from_items` 绑定。
+- `key()` 用于记住展开状态：无 `key`/`id` 字段时回退到 `display_value()`（默认取 `name`/`label`/`title`），故**兄弟节点名不要重复**，否则展开态会互相串联。
+- `expand-all: true` 下用户仍可手动折叠某个节点（首次手动切换即物化为显式展开集合）。
+- 折叠父节点会一并收起整棵子树；树形模式下行拖拽换序不接管（层级重排语义不明），仍派发 `@drop` 交应用侧。
+- 树形 + `span-method` 合并、树形 + `fixed` 锁定列可共存，但首列的缩进/箭头只在默认列渲染模式绘制。
+- 命令式：`expand_all_tree_rows()` / `collapse_all_tree_rows()` / `toggle_tree_row(row)` / `set_tree(bool)`。
+:::
+
 ### 选择列（复选框）
 
 设置 `selectable: true` 后，表格最左侧固定出现一列**复选框**（gutter，不随横向滚动）：每行一个可勾选框，表头为**全选框**（部分勾选时显示 indeterminate 短横线）。可用 `checkbox-width` 调整该列宽度。
@@ -226,21 +395,37 @@ Table {
 | data | 行数据（绑定 `Vec<T>`，T 需 `#[derive(FieldAccessor)]`） | — | — | — |
 | height | 表高；写 `wrap_content` 则按「表头 + 行数 × 行高」贴合内容（见「高度自适应」） | number (px) / `wrap_content` | — | — |
 | row-height | 数据行行高 | number (px) | — | — |
-| header-height | 表头行高 | number (px) | — | — |
+| header-height | 表头**单层**高度；多级表头时表头总高 = 本值 × 层数 | number (px) | — | 30 |
 | span-method | 单元格合并计算函数的注册名（见下「单元格合并」），为字符串 | string | 已注册名字 | — |
 | background-color | 背景色 | string | 颜色值 | — |
-| border-width | 边框宽度；未设置 `border-width`/`border-color` 时，表格默认不绘制外框线、表头底线及列分隔线（获得焦点时仍会显示焦点描边） | number (px) | — | — |
-| border-color | 边框颜色 | string | 颜色值 | — |
+| border-width | 边框宽度。未设置 `border-width`/`border-color` 时，表格既不画外框、也不画任何行/列分隔线（获得焦点时仍显示焦点描边）——要么整圈框 + 网格，要么一条线都没有。外框在内容之后绘制，且与背景/裁剪区共用同一套像素对齐边界，小数坐标（比例布局、125%/150% DPI）下也不会被裁掉 1px | number (px) | — | — |
+| border-color | 边框颜色；同时作为行线/列线/表头层间线/合并区线的主色（未单独配 `row-line-color` / `column-line-color` 时继承它） | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | — |
+| row-line | 行分隔线（含表头底线、多级表头层间线、合并区底缘线）开关；受外框开关注约束：未配 `border-width`/`border-color` 时即便为 `true` 也不绘制 | boolean | true / false | true |
+| row-line-color | 行分隔线颜色；不写则沿用 `border-color`，两者都无则回退主题色 | string | 颜色值 | 继承 `border-color` |
+| row-line-width | 行分隔线宽度 | number (px) | — | 1 |
+| column-line | 竖向列分隔线开关；同样受外框开关注约束。开启后竖线从表头贯穿到表格底边——数据不满一屏时末行以下的空白区也画，不会中途断掉 | boolean | true / false | false |
+| column-line-color | 列分隔线颜色；不写则沿用 `border-color`，两者都无则回退主题色 | string | 颜色值 | 继承 `border-color` |
+| column-line-width | 列分隔线宽度 | number (px) | — | 1 |
 | hover-bg-color | 行悬停背景色 | string | 颜色值 | 主题色 |
 | :clicked 块 | 选中（锁定）行背景（`background-color`） | — | 颜色值 | 主题色 |
 | stripe | 斑马纹（隔行底纹）开关：`true` 时 0-based 奇数下标行（视觉第 2/4/… 行）铺条纹底色；优先级低于悬停/选中、高于 `background-color` | boolean | true / false | false |
 | stripe-bg-color | 斑马纹行背景色（支持 `linear-gradient(...)`）；未设置时按主题表面色自动取一暗/一亮档，保证浅/深色主题下都可见 | string | 颜色值 | 主题自适应 |
+| row-style | 单行自定义样式回调的注册名（见「单行自定义样式」），每行返回背景/文字色或 `None` | string | 已注册名字 | — |
+| column-resizable | 表头列右缘拖拽调宽总开关；`false` 时所有列均不可拖（单列 `resizable` 仍可再关） | boolean | true / false | true |
+| tree | 树形表格开关：行数据带子行时按展开集合递归展平，首列绘制箭头与缩进 | boolean | true / false | false |
+| expand-all | 树形表格默认全展开（`tree: true` 时生效）；仍可手动折叠单个节点 | boolean | true / false | false |
 | editable | 是否让所有列变为可编辑 | boolean | true / false | false |
 | selectable | 是否显示最左侧复选框选择列（行勾选 + 表头全选） | boolean | true / false | false |
 | checkbox-width | 选择列宽度（`selectable` 为 true 时生效） | number (px) | — | 40 |
 | scroll-easing | 滚动渐进（缓动）曲线开关：滚轮/触屏逐格输入补间追及到位（纵、横双轴共用） | string | `on` / `off` | `on` |
 | scroll-inertia | 惯性（fling）开关：连续滚动松手后按末速度指数衰减滑行（纵、横双轴共用） | string | `on` / `off` | `on` |
+
+::: tip 边框与分隔线的一致性
+- 外框、行线、列线共用**同一个开关**：配了 `border-width`/`border-color` 就是「外框一圈 + 内部网格」，没配就一条线都不画，不会出现「有横线没外框」或「外框浅灰内线深灰」。
+- 四处内部线（行线、列线、表头层间线、合并区线）取自同一支画笔：`row-line-color` / `column-line-color` → `border-color` → 主题色，逐级回退。
+- 外框在内容之后绘制，四条边不会被表头底色、行背景、分隔线盖掉；四边首尾相接，角上不留缝。
+:::
 
 ## Column Attributes（子节点）
 
@@ -252,6 +437,10 @@ Table {
 | editable | 单元格是否可编辑 | boolean | true / false | false |
 | options | 列级下拉枚举选项（编辑时以下拉形式选择），逗号分隔字符串 | string | `"在职,离职,休假"` | — |
 | fixed | 锁定该列于表格左/右缘，不随横向滚动条移动（见「横向滚动与锁定列」） | string | `"left"` / `"right"` / 不写 | — |
+| min-width | 列宽下限（拖拽/自适应均不可低于此值） | number (px) | — | 40 |
+| max-width | 列宽上限（不写则无上限） | number (px) | — | — |
+| resizable | 该列是否允许拖拽调宽 | boolean | true / false | 跟随表级 `column-resizable` |
+| 嵌套 `Column` | `Column` 内再写 `Column` 即表头分组（多级表头）：外层只贡献分组标题，叶子列才绑定 `field` | — | — | — |
 
 ## Table Events
 
@@ -277,6 +466,8 @@ Table {
 | `get_row_count()` / `get_col_count()` / `get_columns()` | 读取行列信息 |
 | `get_selected_key()` / `get_selected_display_value()` | 读取当前选中行 |
 | `get_checked_keys()` / `checked_row_indices()` | 读取已勾选行的 `#[key]` 列表 / 行下标列表（需 `selectable`） |
+| `set_row_style(Some(name)/None)` / `set_columns_resizable(bool)` | 运行期切换行样式回调 / 列拖拽调宽总开关 |
+| `set_tree(bool)` / `expand_all_tree_rows()` / `collapse_all_tree_rows()` / `toggle_tree_row(row)` | 树形模式开关、全部展开/折叠、切换单行展开态（返回是否真的切换了） |
 | `is_row_checked(idx)` / `toggle_row_checked(idx)` / `toggle_all()` | 查询 / 切换单行勾选、全选切换 |
 | `set_checked_rows(&[usize])` / `set_selectable(bool)` | 命令式设置勾选集合 / 开关选择列 |
 | `scroll_by(delta_y)` / `scroll_x_by(delta_x) -> bool` | 命令式滚动：纵/横轴推进指定像素（钳制到可滚范围）；横向返回是否真的动了 |

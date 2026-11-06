@@ -58,6 +58,20 @@ pub trait TableItemData: Send + Sync + 'static {
 
     /// 将自身 clone 为 Box<dyn TableItemData>，用于缓存
     fn clone_box(&self) -> Box<dyn TableItemData>;
+
+    /// 子行数据（树形表格，DSL `tree: true`）：返回非空时该行可展开/折叠。
+    ///
+    /// 默认 `None`（普通扁平表格）。树形模式下表格按「已展开 key 集合」把顶层行递归
+    /// 展开为可见扁平行，行索引即展开后的可见序（与 Element UI 的 tree-table 一致）。
+    ///
+    /// 取值来源有两条：
+    /// 1. `FieldGettable` 的 blanket 实现会读取 `children` 字段（需为 `Vec<Self>`），
+    ///    故 `#[derive(FieldAccessor)]` 且含 `children: Vec<Self>` 的结构体开箱即可作树形行；
+    /// 2. 结构不自洽（如 `children: Vec<u64>`）或需要拼装其它类型时，手写
+    ///    `TableItemData` 实现并覆写本方法，再经 [`Table::set_data_from_items`] 绑定。
+    fn children(&self) -> Option<Vec<Box<dyn TableItemData>>> {
+        None
+    }
 }
 
 use std::sync::RwLock;
@@ -191,6 +205,20 @@ where
 
     fn clone_box(&self) -> Box<dyn TableItemData> {
         Box::new(self.clone())
+    }
+
+    /// 树形表格：`FieldAccessor` 派生会为每个字段生成 `get_field_any`（返回字段的
+    /// 真实类型），据此把 `children: Vec<Self>` 识别为子行 —— 与 Tree 组件读取 children
+    /// 的方式一致，使派生结构体开箱即可用于多级树形表格。
+    ///
+    /// 若类型没有 `children` 字段、或字段不是 `Vec<Self>`（downcast 失败），恒为叶子。
+    fn children(&self) -> Option<Vec<Box<dyn TableItemData>>> {
+        let any = self.get_field_any("children")?;
+        let kids = any.downcast_ref::<Vec<T>>()?;
+        if kids.is_empty() {
+            return None;
+        }
+        Some(kids.iter().cloned().map(|c| Box::new(c) as Box<dyn TableItemData>).collect())
     }
 }
 
@@ -341,6 +369,17 @@ pub struct TableColumn {
     pub cell_template: Vec<Component>,
     /// 列锁定方式（默认不锁定）：横向滚动时该列固定在左/右缘不动。
     pub fixed: FixedColumn,
+    /// 拖拽调整列宽时的最小宽度（像素，默认 40）。`min-width` DSL 可覆盖。
+    pub min_width: f32,
+    /// 拖拽调整列宽时的最大宽度（像素）；`None` = 不设上限。`max-width` DSL 可覆盖。
+    pub max_width: Option<f32>,
+    /// 是否允许通过拖拽表头列右缘调整本列宽度（默认 `true`）。
+    pub resizable: bool,
+    /// 多级表头标题链：自顶层分组到本列标题（末项恒等于 `title`）。
+    ///
+    /// 扁平表头为 `[title]`；`Column { Column { ... } }` 嵌套时由 DSL 解析器写入
+    /// 完整链路，表头总高按最大链长分层绘制（相邻同前缀列横向合并）。
+    pub header_chain: Vec<String>,
 }
 
 impl TableColumn {
@@ -353,7 +392,43 @@ impl TableColumn {
             editable: false,
             cell_template: Vec::new(),
             fixed: FixedColumn::None,
+            min_width: 40.0,
+            max_width: None,
+            resizable: true,
+            header_chain: vec![title.to_string()],
         }
+    }
+
+    /// 把宽度钳进本列的 `[min_width, max_width]` 区间（拖拽/自适应分摊共用）。
+    pub fn clamp_width(&self, w: f32) -> f32 {
+        let mut v = w.max(self.min_width.max(8.0));
+        if let Some(max) = self.max_width {
+            if max > 0.0 {
+                v = v.min(max.max(self.min_width.max(8.0)));
+            }
+        }
+        v
+    }
+
+    /// 设置列宽可调区间（`min-width` / `max-width`）。
+    pub fn with_width_range(mut self, min_width: f32, max_width: Option<f32>) -> Self {
+        self.min_width = min_width.max(8.0);
+        self.max_width = max_width;
+        self
+    }
+
+    /// 设置是否允许拖拽调整本列宽度（`resizable: false`）。
+    pub fn with_resizable(mut self, resizable: bool) -> Self {
+        self.resizable = resizable;
+        self
+    }
+
+    /// 设置多级表头标题链（末项应为 `title`）。
+    pub fn with_header_chain(mut self, chain: Vec<String>) -> Self {
+        if !chain.is_empty() {
+            self.header_chain = chain;
+        }
+        self
     }
 
     pub fn with_alignment(mut self, align: Alignment) -> Self {
@@ -416,6 +491,64 @@ static TABLE_SPAN_METHODS: once_cell::sync::Lazy<RwLock<HashMap<String, SpanMeth
 pub fn register_table_span_method(name: &str, f: SpanMethodFn) {
     let mut map = TABLE_SPAN_METHODS.write().unwrap();
     map.insert(name.to_string(), f);
+}
+
+// ======================== 2.6 单行自定义样式（row-style） ========================
+
+/// row-style 回调入参：当前行数据与下标，便于按内容/奇偶/业务规则取色。
+pub struct RowStyleArgs<'a> {
+    /// 当前行数据
+    pub row: &'a dyn TableItemData,
+    /// 当前行下标（展开后的可见序）
+    pub row_index: usize,
+    /// 当前行的 key（`TableItemData::key`）
+    pub key: String,
+    /// 全量行数据（按相邻行比较时使用）
+    pub rows: &'a [Box<dyn TableItemData>],
+}
+
+/// 单行自定义样式结果：背景与文字色，均为 CSS 颜色串（支持渐变），`None` 表示沿用默认。
+#[derive(Clone, Debug, Default)]
+pub struct TableRowStyle {
+    pub bg: Option<String>,
+    pub text: Option<String>,
+}
+
+impl TableRowStyle {
+    pub fn new(bg: Option<&str>, text: Option<&str>) -> Self {
+        Self {
+            bg: bg.map(|s| s.to_string()),
+            text: text.map(|s| s.to_string()),
+        }
+    }
+}
+
+/// 行样式计算函数：返回 `None` 表示该行用默认样式。
+pub type RowStyleFn = fn(&RowStyleArgs) -> Option<TableRowStyle>;
+
+/// 全局 row-style 注册表（名字 → 纯函数）。DSL 里 `row-style: "名字"` 按名查找，
+/// 与 `TABLE_SPAN_METHODS` 同构；用 [`register_table_row_style`] 登记。
+static TABLE_ROW_STYLES: once_cell::sync::Lazy<RwLock<HashMap<String, RowStyleFn>>> =
+    once_cell::sync::Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 注册一个命名行样式函数，供 DSL `row-style: "名字"` 引用。
+///
+/// 一般在应用 `configure` 或视图 `on_create` 里调用一次即可。
+/// 优先级：选中态 > 悬停态 > 行样式 > 斑马纹 > 表级背景。
+pub fn register_table_row_style(name: &str, f: RowStyleFn) {
+    let mut map = TABLE_ROW_STYLES.write().unwrap();
+    map.insert(name.to_string(), f);
+}
+
+/// 悬浮提示（tooltip）待绘状态：渲染数据行时若命中「被截断的悬停单元格」则记下文本与格位，
+/// 表体绘制完成后在表格矩形内自绘一个浮层展示全文。
+#[derive(Clone, Debug)]
+struct CellTooltip {
+    text: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
 }
 
 /// 单元格合并状态（渲染 / 命中测试内部使用）。
@@ -643,6 +776,37 @@ pub struct Table {
     row_slots: Vec<RowSlot>,
     /// 行拖悬停期间被点亮为「松手即分组」预览的表头列（拖拽总线经 dnd_set_preview 写入，render 只读）。
     group_preview_col: Cell<Option<usize>>,
+
+    /// 单行样式回调注册名（DSL `row-style: "名字"`）；`None` 时不生效。
+    pub row_style: Option<String>,
+    /// 行样式查询的单行缓存（同一行连续绘制多格：背景/多列文本各查一次会重复跑回调）。
+    row_style_cache: RefCell<Option<(usize, Option<TableRowStyle>)>>,
+
+    /// 是否允许拖拽表头列右缘调整列宽（DSL `column-resizable: false` 关闭）。
+    pub columns_resizable: bool,
+    /// 正在拖拽列宽的列下标 / 起拖屏幕 x / 起拖时列宽。`Some` 即「列宽拖拽中」，
+    /// 并入 [`is_scrollbar_dragging`](Table::is_scrollbar_dragging) 以复用宿主的拖拽转发与抬起复位。
+    resize_col: Option<usize>,
+    resize_start_x: f32,
+    resize_start_width: f32,
+    /// 最近一次鼠标位置（窗口坐标）：`cursor_shape` 无坐标入参，靠它判断是否落在列宽热区。
+    mouse_pos: Cell<(f32, f32)>,
+
+    /// 树形表格（DSL `tree: true`，或绑定数据存在 children 时自动开启）。
+    pub tree_enabled: bool,
+    /// 树形表格是否默认展开全部节点（DSL `expand-all: true`）。
+    pub tree_default_expand_all: bool,
+    /// 原始（顶层）行数据；树形模式下 `data` 是由它按展开态展开后的可见扁平行。
+    source_data: Vec<Box<dyn TableItemData>>,
+    /// 已展开的树节点 key 集合（按 key 而非下标存储，换绑/排序后仍稳定）。
+    tree_expanded: HashSet<String>,
+    /// 与 `data` 平行的层级深度（0 = 顶层）。
+    tree_depth: Vec<usize>,
+    /// 与 `data` 平行的「有子行」标记（决定是否画折叠箭头）。
+    tree_has_children: Vec<bool>,
+
+    /// 本轮渲染命中的悬浮提示（渲染行时写入，表体绘制完成后读取并自绘）。
+    cell_tooltip: RefCell<Option<CellTooltip>>,
 }
 
 impl Table {
@@ -708,6 +872,20 @@ impl Table {
             collapsed_groups: HashSet::new(),
             row_slots: Vec::new(),
             group_preview_col: Cell::new(None),
+            row_style: None,
+            row_style_cache: RefCell::new(None),
+            columns_resizable: true,
+            resize_col: None,
+            resize_start_x: 0.0,
+            resize_start_width: 0.0,
+            mouse_pos: Cell::new((-1.0, -1.0)),
+            tree_enabled: false,
+            tree_default_expand_all: false,
+            source_data: Vec::new(),
+            tree_expanded: HashSet::new(),
+            tree_depth: Vec::new(),
+            tree_has_children: Vec::new(),
+            cell_tooltip: RefCell::new(None),
         }
     }
 
@@ -719,6 +897,8 @@ impl Table {
         self.editing_row = None;
         self.editing_col = None;
         self.editing_text = String::new();
+        // 行样式缓存按行下标记忆，换绑后必须失效
+        *self.row_style_cache.borrow_mut() = None;
         // 勾选态按行下标存储，数据重新绑定后下标语义改变，需清空
         self.checked_rows.clear();
         // M15·B3 后半：数据整体换绑后重建可见行槽位（未分组=恒等重建，分组=按新数据重新分桶）
@@ -742,19 +922,29 @@ impl Table {
 
     /// 设置表格数据，从泛型列表构建
     pub fn set_data<T: TableItemData + 'static>(&mut self, items: Vec<T>) {
-        self.data = items.into_iter()
+        let items: Vec<Box<dyn TableItemData>> = items
+            .into_iter()
             .map(|item| Box::new(item) as Box<dyn TableItemData>)
             .collect();
-        self.reset_edit_state_on_rebind();
-        // 如果有排序列，重新排序
-        if self.sort_column.is_some() {
-            self.apply_sort();
-        }
+        self.set_data_from_items(items);
     }
 
-    /// 从 Box<dyn TableItemData> 列表设置表格数据
+    /// 从 Box<dyn TableItemData> 列表设置表格数据。
+    ///
+    /// 树形模式（`tree: true`，或数据自带 children）下先存为顶层数据 `source_data`，
+    /// 再按展开态展开为可见扁平行 `data`；普通表格直接搬入 `data`。
     pub fn set_data_from_items(&mut self, items: Vec<Box<dyn TableItemData>>) {
-        self.data = items;
+        self.source_data = items;
+        if !self.tree_enabled && self.source_data.iter().any(|i| i.children().map_or(false, |c| !c.is_empty())) {
+            self.tree_enabled = true;
+        }
+        if self.tree_enabled {
+            self.rebuild_tree_view();
+        } else {
+            self.data = std::mem::take(&mut self.source_data);
+            self.tree_depth.clear();
+            self.tree_has_children.clear();
+        }
         self.reset_edit_state_on_rebind();
         if self.sort_column.is_some() {
             self.apply_sort();
@@ -764,22 +954,157 @@ impl Table {
     /// 从 Box<dyn Any + Send + Sync> 列表设置表格数据
     /// 返回 true 表示设置成功
     pub fn set_data_any(&mut self, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
-        self.data = items.into_iter()
-            .map(|item| {
-                let any_table_item = AnyTableItemData::new(item);
-                Box::new(any_table_item) as Box<dyn TableItemData>
-            })
+        let items: Vec<Box<dyn TableItemData>> = items
+            .into_iter()
+            .map(|item| Box::new(AnyTableItemData::new(item)) as Box<dyn TableItemData>)
             .collect();
-        self.reset_edit_state_on_rebind();
-        if self.sort_column.is_some() {
-            self.apply_sort();
-        }
+        self.set_data_from_items(items);
         true
     }
+
+    // ========== 树形表格（多级树形数据） ==========
+
+    /// 开启/关闭树形模式（`tree: true`）。切换后按当前顶层数据重新展开。
+    pub fn set_tree(&mut self, enabled: bool) {
+        if self.tree_enabled == enabled {
+            return;
+        }
+        self.tree_enabled = enabled;
+        if enabled {
+            // 由当前可见数据回填顶层数据（首轮从未展开过时 data 即顶层数据）
+            if self.source_data.is_empty() && !self.data.is_empty() {
+                self.source_data = std::mem::take(&mut self.data);
+            }
+            self.rebuild_tree_view();
+        } else {
+            self.data = std::mem::take(&mut self.source_data);
+            self.tree_depth.clear();
+            self.tree_has_children.clear();
+            self.tree_expanded.clear();
+            self.rebuild_row_slots();
+        }
+        self.scroll_offset_y = self.scroll_offset_y.min(self.get_max_scroll_offset_y());
+    }
+
+    /// 展开全部树节点（命令式；DSL 用 `expand-all: true` 在建构期生效）。
+    pub fn expand_all_tree_rows(&mut self) {
+        if !self.tree_enabled {
+            return;
+        }
+        Self::collect_tree_keys(&self.source_data, &mut self.tree_expanded);
+        self.rebuild_tree_view();
+    }
+
+    /// 折叠全部树节点。
+    pub fn collapse_all_tree_rows(&mut self) {
+        self.tree_expanded.clear();
+        // 同时关掉「默认全展开」：否则重建时 expand_all 分支会把节点又全部展开
+        self.tree_default_expand_all = false;
+        if self.tree_enabled {
+            self.rebuild_tree_view();
+            self.scroll_offset_y = self.scroll_offset_y.min(self.get_max_scroll_offset_y());
+        }
+    }
+
+    /// 递归收集带子行的节点 key（供 `expand_all_tree_rows` 使用）。
+    fn collect_tree_keys(nodes: &[Box<dyn TableItemData>], out: &mut HashSet<String>) {
+        for n in nodes {
+            if let Some(kids) = n.children() {
+                if !kids.is_empty() {
+                    out.insert(n.key());
+                    Self::collect_tree_keys(&kids, out);
+                }
+            }
+        }
+    }
+
+    /// 按展开态把 `source_data` 递归展开为可见扁平行（`data`），并记录层级深度/子行标记。
+    fn rebuild_tree_view(&mut self) {
+        self.data.clear();
+        self.tree_depth.clear();
+        self.tree_has_children.clear();
+        let src = std::mem::take(&mut self.source_data);
+        let expand_all = self.tree_default_expand_all;
+        Self::flatten_tree(&src, 0, &self.tree_expanded, expand_all, &mut self.data, &mut self.tree_depth, &mut self.tree_has_children);
+        self.source_data = src;
+        self.rebuild_row_slots();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flatten_tree(
+        nodes: &[Box<dyn TableItemData>],
+        depth: usize,
+        expanded: &HashSet<String>,
+        expand_all: bool,
+        out: &mut Vec<Box<dyn TableItemData>>,
+        depths: &mut Vec<usize>,
+        has_children: &mut Vec<bool>,
+    ) {
+        for n in nodes {
+            let kids = n.children().unwrap_or_default();
+            let has = !kids.is_empty();
+            let key = n.key();
+            let open = has && (expand_all || expanded.contains(&key));
+            out.push(n.clone_box());
+            depths.push(depth);
+            has_children.push(has);
+            if open {
+                Self::flatten_tree(&kids, depth + 1, expanded, expand_all, out, depths, has_children);
+            }
+        }
+    }
+
+    /// 某可见行是否处于展开态（树形表格）。
+    fn tree_row_expanded(&self, row_idx: usize) -> bool {
+        match self.data.get(row_idx) {
+            Some(d) => self.tree_expanded.contains(&d.key()) || self.tree_default_expand_all,
+            None => false,
+        }
+    }
+
+    /// 切换某可见行（节点）的展开/折叠；返回是否真的发生了变化。
+    pub fn toggle_tree_row(&mut self, row_idx: usize) -> bool {
+        if !self.tree_enabled || !self.tree_has_children.get(row_idx).copied().unwrap_or(false) {
+            return false;
+        }
+        let Some(row) = self.data.get(row_idx) else { return false };
+        let key = row.key();
+        // 「默认全展开」是隐式态：首次手动切换时先物化成显式集合，再切目标节点，
+        // 否则 expand_all 会在重建时无条件展开，用户点了折叠也展不开。
+        if self.tree_default_expand_all {
+            Self::collect_tree_keys(&self.source_data, &mut self.tree_expanded);
+            self.tree_default_expand_all = false;
+        }
+        if !self.tree_expanded.remove(&key) {
+            self.tree_expanded.insert(key);
+        }
+        // 展开/折叠会改变行序：退出编辑态并重建可见行
+        self.editing_row = None;
+        self.editing_col = None;
+        self.editing_text.clear();
+        *self.row_style_cache.borrow_mut() = None;
+        self.rebuild_tree_view();
+        self.scroll_offset_y = self.scroll_offset_y.min(self.get_max_scroll_offset_y());
+        true
+    }
+
+    /// 树形模式下某可见行的缩进深度。
+    fn tree_indent_of(&self, row_idx: usize) -> usize {
+        if self.tree_enabled {
+            self.tree_depth.get(row_idx).copied().unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
 
     /// 清空所有数据
     pub fn clear_data(&mut self) {
         self.data.clear();
+        self.source_data.clear();
+        self.tree_depth.clear();
+        self.tree_has_children.clear();
+        self.tree_expanded.clear();
         self.reset_edit_state_on_rebind();
         self.selected_row = None;
         self.selected_col = None;
@@ -982,6 +1307,141 @@ impl Table {
         );
     }
 
+    /// 追加一个已配置好的列（DSL 多级表头解析走此入口，可携带 header_chain / 宽度约束）。
+    pub fn push_column(&mut self, col: TableColumn) {
+        self.columns.push(col);
+    }
+
+    /// 当前列数。
+    pub fn column_count(&self) -> usize {
+        self.columns.len()
+    }
+
+    /// 读取第 `col` 列当前宽度（像素）。
+    pub fn column_width(&self, col: usize) -> Option<f32> {
+        self.columns.get(col).map(|c| c.width)
+    }
+
+    /// 命令式设置某列宽度（自动钳进该列 `min-width`/`max-width` 区间）。
+    pub fn set_column_width(&mut self, col: usize, width: f32) -> bool {
+        let Some(c) = self.columns.get_mut(col) else { return false };
+        let w = c.clamp_width(width);
+        let changed = (w - c.width).abs() >= 0.01;
+        c.width = w;
+        if changed {
+            self.scroll_offset_x = self.scroll_offset_x.min(self.max_scroll_x());
+        }
+        changed
+    }
+
+    /// 开关全部列的拖拽调宽能力（DSL `column-resizable: false`）。
+    pub fn set_columns_resizable(&mut self, resizable: bool) {
+        self.columns_resizable = resizable;
+        for c in self.columns.iter_mut() {
+            c.resizable = resizable;
+        }
+    }
+
+    // ========== 多级表头几何 ==========
+
+    /// 表头层数（= 最长标题链长度；扁平表头为 1）。
+    pub fn header_depth(&self) -> usize {
+        self.columns.iter().map(|c| c.header_chain.len()).max().unwrap_or(1).max(1)
+    }
+
+    /// 单层表头高度（`header_height` 为表头总高，多级均分）。
+    fn header_level_h(&self) -> f32 {
+        self.header_height / self.header_depth() as f32
+    }
+
+    /// 某列在表头第 `level` 层对应的标题链节点下标（短链列的上层由节点 0 纵向贯通）。
+    fn header_node_at(&self, col: usize, level: usize, depth: usize) -> usize {
+        let chain = &self.columns[col].header_chain;
+        let start = depth.saturating_sub(chain.len());
+        if level < start { 0 } else { (level - start).min(chain.len().saturating_sub(1)) }
+    }
+
+    /// 某列标题链第 `k` 个节点在表头中的起始层与跨越层数（叶子节点恒占最后一层）。
+    fn header_node_span(&self, col: usize, k: usize, depth: usize) -> (usize, usize) {
+        let len = self.columns[col].header_chain.len().max(1);
+        let start = depth.saturating_sub(len);
+        let begin = if k == 0 { 0 } else { start + k };
+        let end = if k + 1 == len { depth } else { (start + k + 1).min(depth) };
+        (begin, end.saturating_sub(begin).max(1))
+    }
+
+    // ========== 列宽拖拽（表头列右缘热区） ==========
+
+    /// 表头带内命中「列右缘调宽热区」时返回该列下标。
+    ///
+    /// 热区宽 ±3px，仅可滚带与左锁定带参与（右锁定带贴右缘，向外拖会被容器裁掉）；
+    /// 可滚带只认落在中部视口内的右缘，避免“看不见的列也能拖”。
+    fn hit_resize_border(&self, mx: f32, my: f32) -> Option<usize> {
+        if !self.columns_resizable || self.columns.is_empty() {
+            return None;
+        }
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.header_height {
+            return None;
+        }
+        const HOT: f32 = 3.5;
+        let mut best: Option<(usize, f32)> = None;
+        for side in [FixedColumn::Left, FixedColumn::None] {
+            let mut x = self.group_origin_x(side);
+            for &i in &self.cols_in_group(side) {
+                let right = x + self.columns[i].width;
+                if side == FixedColumn::None {
+                    let mid0 = self.mid_x0();
+                    let mid1 = mid0 + self.mid_width();
+                    if right < mid0 + 1.0 || right > mid1 - 1.0 {
+                        x = right;
+                        continue;
+                    }
+                }
+                if self.columns[i].resizable {
+                    let d = (mx - right).abs();
+                    if d <= HOT && best.map_or(true, |(_, bd)| d < bd) {
+                        best = Some((i, d));
+                    }
+                }
+                x = right;
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    // ========== 单行自定义样式（row-style） ==========
+
+    /// 设置行样式回调注册名（`None` 关闭）。
+    pub fn set_row_style(&mut self, name: Option<String>) {
+        self.row_style = name;
+        *self.row_style_cache.borrow_mut() = None;
+    }
+
+    /// 取某行的自定义样式（带单行缓存：同一行背景 + 多列文本连续查询不重复跑回调）。
+    fn row_style_at(&self, row_idx: usize) -> Option<TableRowStyle> {
+        let name = self.row_style.as_ref()?;
+        if let Some((ri, cached)) = &*self.row_style_cache.borrow() {
+            if *ri == row_idx {
+                return cached.clone();
+            }
+        }
+        let f = {
+            let map = TABLE_ROW_STYLES.read().unwrap();
+            map.get(name).copied()
+        };
+        let Some(f) = f else { return None };
+        let row = self.data.get(row_idx)?;
+        let args = RowStyleArgs {
+            row: &**row,
+            row_index: row_idx,
+            key: row.key(),
+            rows: &self.data,
+        };
+        let out = f(&args);
+        *self.row_style_cache.borrow_mut() = Some((row_idx, out.clone()));
+        out
+    }
+
     /// 设置行布局模板（从 UI 文件的 TableRowLayout 解析而来）
     pub fn set_row_layout_template(&mut self, template: Component) {
         self.row_layout_template = Some(template);
@@ -1066,7 +1526,8 @@ impl Table {
         if total > 0.0 && total < avail {
             let scale = avail / total;
             for col in self.columns.iter_mut() {
-                col.width *= scale;
+                // 分摊后仍需满足各列 min/max 约束（否则 max-width 会被自适应拉伸突破）
+                col.width = col.clamp_width(col.width * scale);
             }
         }
     }
@@ -1448,7 +1909,7 @@ impl Table {
     /// span-method 与分组互斥：分组激活时不合并单元格（合并锚点几何假定槽位=数据序，
     /// 与分组带行插入冲突），命中链与渲染链统一走本门控。
     fn span_fn_active(&self) -> Option<SpanMethodFn> {
-        if self.group_column.is_some() {
+        if self.group_column.is_some() || self.tree_enabled {
             None
         } else {
             self.span_fn()
@@ -2021,16 +2482,31 @@ impl Table {
             return None;
         }
 
+        // 列宽拖拽热区优先：表头带内列右缘 ±3px 直接进入调宽拖拽，不触发排序/列序拖拽。
+        if my >= self.y && my <= self.y + self.header_height {
+            if let Some(ci) = self.hit_resize_border(mx, my) {
+                self.cancel_scroll_anim(true);
+                self.resize_col = Some(ci);
+                self.resize_start_x = mx;
+                self.resize_start_width = self.columns[ci].width;
+                return None;
+            }
+        }
+
         // 检查是否点击了表头（hit_col 同时覆盖锁定列带与可滚带）
         if my >= self.y && my <= self.y + self.header_height {
+            // 多级表头：仅最底层（叶子标题行）参与排序，上层分组标题点击不排序
+            let leaf_top = self.y + self.header_height - self.header_level_h();
             if let Some(i) = self.hit_col(mx) {
-                self.sort_by_column(i);
-                return Some(TableClickInfo {
-                    row_index: 0,
-                    col_index: i,
-                    key: String::new(),
-                    child_handler: None,
-                });
+                if my >= leaf_top {
+                    self.sort_by_column(i);
+                    return Some(TableClickInfo {
+                        row_index: 0,
+                        col_index: i,
+                        key: String::new(),
+                        child_handler: None,
+                    });
+                }
             }
             return None;
         }
@@ -2060,6 +2536,15 @@ impl Table {
 
         self.selected_row = Some(row_index);
         self.selected_col = Some(col_index);
+
+        // 树形表格：点击首列折叠箭头切换展开/折叠（节点行仍照常选中与派发）
+        if self.tree_enabled && col_index == 0 && self.tree_has_children.get(row_index).copied().unwrap_or(false) {
+            let indent = self.tree_indent_of(row_index) as f32 * 14.0;
+            let ax = self.col_x(0) + 4.0 + indent;
+            if mx >= ax - 2.0 && mx <= ax + 14.0 {
+                self.toggle_tree_row(row_index);
+            }
+        }
 
         let key = self.data[row_index].key();
 
@@ -2397,20 +2882,19 @@ impl Table {
         let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, text_attr)));
 
-        // 合并区分隔线：右缘按列分隔线配置、底缘按行分隔线配置各自绘制（跨越合并宽高）
+        // 合并区分隔线：右缘按列分隔线配置、底缘按行分隔线配置各自绘制（跨越合并宽高）。
+        // 线色与内部网格/外框同源（line_paint），不在此处另算一套。
         if self.show_column_line {
             let clw = self.column_line_width.unwrap_or(1.0).max(1.0);
-            let style = crate::ui::gradient_util::resolve_paint(self.column_line_color.as_ref(), theme.border_color);
-            let vr = Rectangle::new((x + w - clw) as i32, y as i32, clw as i32, h as i32);
-            let vr_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(vr, vr_attr)));
+            if self.has_visible_border() {
+                let vr = Rectangle::new((x + w - clw) as i32, y as i32, clw as i32, h as i32);
+                let vr_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(self.line_paint(self.column_line_color.as_ref())));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(vr, vr_attr)));
+            }
         }
         if self.show_row_line {
-            let rlw = self.row_line_width.unwrap_or(1.0).max(1.0);
-            let style = crate::ui::gradient_util::resolve_paint(self.row_line_color.as_ref(), theme.border_color);
-            let hr = Rectangle::new(x as i32, (y + h - rlw) as i32, w as i32, rlw as i32);
-            let hr_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(hr, hr_attr)));
+            self.draw_row_line_span(render, x, w, y + h);
         }
     }
 
@@ -2718,14 +3202,20 @@ impl Table {
     pub fn handle_mouse_released(&mut self) {
         self.is_dragging_scrollbar_y = false;
         self.is_dragging_scrollbar_x = false;
+        // 列宽拖拽收尾：列宽变后横向可滚范围可能变小，残留偏移钳回
+        if self.resize_col.take().is_some() {
+            let max = self.max_scroll_x();
+            self.scroll_offset_x = self.scroll_offset_x.min(max);
+        }
     }
 
-    /// 是否正在拖拽自身的滚动条。
+    /// 是否正在拖拽自身的滚动条或列宽。
     ///
     /// 宿主（顶层 registry / 外层 ScrollView）据此判定「本次鼠标移动该不该喂给表格」：
     /// 表格不是自述拖拽态的公开字段，宿主需要这个只读判定来保持拖拽目标、驱动增量重绘。
+    /// 列宽拖拽与滚动条拖拽共用同一条拖拽转发/抬起复位通道，故一并归入。
     pub fn is_scrollbar_dragging(&self) -> bool {
-        self.is_dragging_scrollbar_y || self.is_dragging_scrollbar_x
+        self.is_dragging_scrollbar_y || self.is_dragging_scrollbar_x || self.resize_col.is_some()
     }
 
     /// 供外层滚动容器转发的悬停处理：更新悬停行/列，
@@ -2737,8 +3227,23 @@ impl Table {
         old_row != self.hovered_row || old_col != self.hovered_col
     }
 
-    /// 处理滚动条拖拽；返回滚动偏移是否真的变了（调用方据此标脏重绘）
+    /// 处理滚动条拖拽 / 列宽拖拽；返回视觉是否真的变了（调用方据此标脏重绘）
     pub fn handle_mouse_drag(&mut self, mx: f32, my: f32) -> bool {
+        // 列宽拖拽：按「起拖列宽 + 位移」重算，并按列 min/max 约束钳位
+        if let Some(ci) = self.resize_col {
+            if ci >= self.columns.len() {
+                self.resize_col = None;
+                return false;
+            }
+            let target = self.columns[ci].clamp_width(self.resize_start_width + (mx - self.resize_start_x));
+            if (target - self.columns[ci].width).abs() >= 0.5 {
+                self.columns[ci].width = target;
+                let max = self.max_scroll_x();
+                self.scroll_offset_x = self.scroll_offset_x.min(max);
+                return true;
+            }
+            return false;
+        }
         let old_offset_x = self.scroll_offset_x;
         let old_offset_y = self.scroll_offset_y;
         // 垂直滚动条拖拽
@@ -2884,11 +3389,45 @@ impl Table {
         self.border_color.is_some() || self.border_width.is_some()
     }
 
+    /// 是否绘制整副「框」：显式配置过边框，或处于聚焦态（焦点描边）。
+    ///
+    /// 外框与内部的行/列分隔线共用这一个开关：配了边框就是外框 + 完整网格，
+    /// 没配就一条线都不画。否则会出现「有横线没有外框」「外框浅灰内线深灰」
+    /// 这类半截观感 —— 要么有框都有，要么都没有。
+    fn has_visible_border(&self) -> bool {
+        self.has_custom_border() || self.is_focused
+    }
+
+    /// 行线 / 列线的画笔：专属色（`row-line-color` / `column-line-color`）优先，
+    /// 其次沿用表级 `border-color`，两者都没有才回退主题色。四处线（行线、列线、
+    /// 表头层间线、合并区线）统一走这里，保证内线与外框同色。
+    fn line_paint(&self, specific: Option<&String>) -> ColorStyle {
+        crate::ui::gradient_util::resolve_paint(
+            specific.or(self.border_color.as_ref()),
+            crate::theme::get_theme().border_color,
+        )
+    }
+
+    /// 表格矩形按像素对齐后的整数边界 `(x, y, w, h)`：背景、裁剪区与外框共用同一套。
+    ///
+    /// 布局给的坐标/尺寸常是小数（比例分配、125%/150% DPI 缩放），若各处自行
+    /// `as i32` 截断：裁剪区到 `x + 1123` 为止，而右边框按 `x + width - 1 = x + 1124`
+    /// 算出来 —— 整条右边就被裁掉，表现为「四边不齐、有的边没了」。统一 round 后
+    /// 三者严丝合缝：四边矩形必然落在裁剪区之内。
+    fn pixel_rect(&self) -> (i32, i32, i32, i32) {
+        (
+            self.x.round() as i32,
+            self.y.round() as i32,
+            (self.width.round() as i32).max(1),
+            (self.height.round() as i32).max(1),
+        )
+    }
+
     /// 绘制边框
     fn draw_border(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 
-        if !self.has_custom_border() && !self.is_focused {
+        if !self.has_visible_border() {
             return;
         }
 
@@ -2902,33 +3441,35 @@ impl Table {
         };
 
         let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
+        // 与背景/裁剪区同一套像素对齐边界（见 pixel_rect）
+        let (bx, by, bw, bh) = self.pixel_rect();
+        let t = actual_border_width.round().max(1.0) as i32;
 
         if radius > 0.0 {
             let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-            let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
+            let border_rect = Rectangle::new_with_radius(bx, by, bw, bh, rounded_radius);
             let border_draw_attr = DrawAttr::new()
                 .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
         } else {
             match border_style {
                 // 纯色：四矩形填充（保持既有像素观感、规避 stroke 截断毛边）。
+                // 四条边用同一套整数边界首尾相接：上/下铺满整宽，左/右铺满整高，
+                // 不会因取整差异在角上缺 1px。
                 ColorStyle::Color(border_color) => {
-                    let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
-                    let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
-                    let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
-                    let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
+                    for (x, y, w, h) in [
+                        (bx, by, bw, t),                      // 上
+                        (bx, by + bh - t, bw, t),             // 下
+                        (bx, by, t, bh),                      // 左
+                        (bx + bw - t, by, t, bh),             // 右
+                    ] {
+                        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
+                        render.draw_shape(Shape::Rectangle(ShapeAttr(Rectangle::new(x, y, w, h), draw_attr)));
+                    }
                 }
                 // 渐变：改走一次描边（四矩形各自渐变会割裂）。
                 ColorStyle::Gradient(_) => {
-                    let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+                    let rect = Rectangle::new(bx, by, bw, bh);
                     let draw_attr = DrawAttr::new()
                         .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
                     render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
@@ -2938,9 +3479,16 @@ impl Table {
         }
     }
 
-    /// 绘制行背景（悬停/选中/斑马纹/普通）。`row_idx` 用于斑马纹奇偶判定。
+    /// 绘制行背景（悬停/选中/自定义行样式/斑马纹/普通）。`row_idx` 用于样式与斑马纹判定。
+    /// 优先级：选中 > 悬停 > 行样式（row-style） > 斑马纹 > 表级背景。
     fn draw_row_background(&self, render: &mut dyn Render, y: f32, row_h: f32, row_idx: usize, is_hovered: bool, is_selected: bool) {
         let theme = crate::theme::get_theme();
+
+        let custom_bg = if is_selected || is_hovered {
+            None
+        } else {
+            self.row_style_at(row_idx).and_then(|s| s.bg)
+        };
 
         let bg_style = if is_selected {
             if let Some(ref clicked_bg) = self.clicked_bg_color {
@@ -2954,6 +3502,9 @@ impl Table {
             } else {
                 ColorStyle::Color(theme.list_item_bg_hover)
             }
+        } else if let Some(ref bg) = custom_bg {
+            // 单行自定义背景（row-style 回调）：优先于斑马纹，低于悬停/选中
+            crate::ui::gradient_util::resolve_paint(Some(bg), theme.surface_color)
         } else if self.stripe && row_idx % 2 == 1 {
             // 斑马纹：0-based 奇数下标（视觉第 2/4/… 行）铺条纹底；悬停/选中优先级更高已短路。
             if let Some(ref stripe_bg) = self.stripe_bg_color {
@@ -2989,23 +3540,33 @@ impl Table {
         huiyu_gui_ui::style::color::Color::rgb(adjust(surface.red), adjust(surface.green), adjust(surface.blue))
     }
 
-    /// 绘制一条行分隔线（横线）：其下缘对齐 `bottom_y`，横向铺满表格宽度。
-    /// 宽度默认 1px、颜色默认主题 `border_color`，可经 `row-line-width` / `row-line-color` 覆盖。
-    fn draw_row_line_at(&self, render: &mut dyn Render, bottom_y: f32) {
-        let theme = crate::theme::get_theme();
+    /// 在 `[x, x + span_w]` 区间内画一条横线：下缘对齐 `bottom_y`。
+    /// 宽度默认 1px，颜色走 [`line_paint`](Table::line_paint)（专属色 → `border-color` → 主题色）。
+    /// 表头层间线与合并区底缘线复用本方法，避免各自算一套线色。
+    fn draw_row_line_span(&self, render: &mut dyn Render, x: f32, span_w: f32, bottom_y: f32) {
+        if !self.has_visible_border() {
+            return;
+        }
         let w = self.row_line_width.unwrap_or(1.0).max(1.0);
-        let style = crate::ui::gradient_util::resolve_paint(self.row_line_color.as_ref(), theme.border_color);
-        let rect = Rectangle::new(self.x as i32, (bottom_y - w) as i32, self.width as i32, w as i32);
+        let style = self.line_paint(self.row_line_color.as_ref());
+        let rect = Rectangle::new(x as i32, (bottom_y - w) as i32, span_w as i32, w as i32);
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
     }
 
+    /// 绘制一条行分隔线（横线）：其下缘对齐 `bottom_y`，横向铺满表格宽度。
+    fn draw_row_line_at(&self, render: &mut dyn Render, bottom_y: f32) {
+        self.draw_row_line_span(render, self.x, self.width, bottom_y);
+    }
+
     /// 绘制一条列分隔线（竖线）：其右缘对齐 `right_x`，纵向覆盖 `[top_y, top_y+height]`。
-    /// 宽度默认 1px、颜色默认主题 `border_color`，可经 `column-line-width` / `column-line-color` 覆盖。
+    /// 宽度默认 1px，颜色同 [`draw_row_line_span`](Table::draw_row_line_span)。
     fn draw_column_line_at(&self, render: &mut dyn Render, right_x: f32, top_y: f32, height: f32) {
-        let theme = crate::theme::get_theme();
+        if !self.has_visible_border() {
+            return;
+        }
         let w = self.column_line_width.unwrap_or(1.0).max(1.0);
-        let style = crate::ui::gradient_util::resolve_paint(self.column_line_color.as_ref(), theme.border_color);
+        let style = self.line_paint(self.column_line_color.as_ref());
         let rect = Rectangle::new((right_x - w) as i32, top_y as i32, w as i32, height as i32);
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
@@ -3047,13 +3608,17 @@ impl Table {
 
     // ========== 表头渲染 ==========
 
-    /// 渲染表头行
+    /// 渲染表头带（多级表头：按最长标题链分层，相邻同前缀列横向合并成组标题）。
     fn render_header(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
+        let depth = self.header_depth();
+        let level_h = self.header_level_h();
 
-        // 表头背景（可被 DSL `header-bg-color` 覆盖；支持渐变，缺省回退主题表面色）
+        // 表头背景（可被 DSL `header-bg-color` 覆盖；支持渐变，缺省回退主题表面色）。
+        // 宽度取与背景/外框同源的像素对齐宽，避免右侧差 1px 露出底色缝。
         let header_bg = crate::ui::gradient_util::resolve_paint(self.header_bg_color.as_ref(), theme.surface_color);
-        let header_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.header_height as i32);
+        let (px, py, pw, _) = self.pixel_rect();
+        let header_rect = Rectangle::new(px, py, pw, self.header_height.round() as i32);
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(header_bg.clone()));
         render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect, draw_attr)));
 
@@ -3067,10 +3632,9 @@ impl Table {
         // 锁定带并以不透明表头底色铺底，遮挡滚到其下方的可滚列。无锁定列时可滚带
         // 覆盖全部列、锁定带为空，与旧的逐列累加循环等价。
         render.push_clip(self.mid_x0() as i32, self.y as i32, self.mid_width().max(0.0) as u32, self.header_height as u32);
-        let mut x_offset = self.group_origin_x(FixedColumn::None);
-        for i in self.cols_in_group(FixedColumn::None) {
-            self.render_header_cell(render, i, x_offset);
-            x_offset += self.columns[i].width;
+        let origin = self.group_origin_x(FixedColumn::None);
+        for level in 0..depth {
+            self.render_header_level(render, FixedColumn::None, origin, level, depth, level_h);
         }
         render.pop_clip();
 
@@ -3081,10 +3645,8 @@ impl Table {
             let bg = Rectangle::new(x0 as i32, self.y as i32, flw as i32, self.header_height as i32);
             let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(header_bg.clone()));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg, bg_attr)));
-            let mut x = x0;
-            for i in self.cols_in_group(FixedColumn::Left) {
-                self.render_header_cell(render, i, x);
-                x += self.columns[i].width;
+            for level in 0..depth {
+                self.render_header_level(render, FixedColumn::Left, x0, level, depth, level_h);
             }
             render.pop_clip();
         }
@@ -3095,10 +3657,8 @@ impl Table {
             let bg = Rectangle::new(x0 as i32, self.y as i32, frw as i32, self.header_height as i32);
             let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(header_bg.clone()));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg, bg_attr)));
-            let mut x = x0;
-            for i in self.cols_in_group(FixedColumn::Right) {
-                self.render_header_cell(render, i, x);
-                x += self.columns[i].width;
+            for level in 0..depth {
+                self.render_header_level(render, FixedColumn::Right, x0, level, depth, level_h);
             }
             render.pop_clip();
         }
@@ -3109,63 +3669,102 @@ impl Table {
         }
     }
 
-    /// 渲染单个表头单元格（排序高亮 / 列分隔线 / 标题文本）；x_offset 为该列左缘屏幕 x。
-    fn render_header_cell(&self, render: &mut dyn Render, i: usize, x_offset: f32) {
+    /// 渲染某一层表头：把相邻「标题链同前缀」的列合并成一组，标题绘制于合并区内。
+    /// 叶子层额外绘制排序高亮 / 分组预览高亮 / 排序箭头 / 分组标记；上层分组列不参与排序。
+    fn render_header_level(
+        &self,
+        render: &mut dyn Render,
+        side: FixedColumn,
+        origin_x: f32,
+        level: usize,
+        depth: usize,
+        level_h: f32,
+    ) {
         let theme = crate::theme::get_theme();
-        let col = &self.columns[i];
-
-        // 排序列高亮
-        if Some(i) == self.sort_column {
-            let sort_color = Color::rgba(
-                theme.primary_color.red,
-                theme.primary_color.green,
-                theme.primary_color.blue,
-                40,
-            );
-            let sort_rect = Rectangle::new(x_offset as i32, self.y as i32, col.width as i32, self.header_height as i32);
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(sort_color)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(sort_rect, draw_attr)));
-        }
-
-        // M15·B3 后半：行拖悬停本列表头 → 「松手即按此列分组」预览高亮（比排序高亮更实，区分两态）
-        if self.group_preview_col.get() == Some(i) {
-            let pv = Color::rgba(
-                theme.primary_color.red,
-                theme.primary_color.green,
-                theme.primary_color.blue,
-                88,
-            );
-            let r = Rectangle::new(x_offset as i32, self.y as i32, col.width as i32, self.header_height as i32);
-            let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(pv)));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(r, attr)));
-        }
-
-        // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
-        if self.show_column_line {
-            self.draw_column_line_at(render, x_offset + col.width, self.y, self.header_height);
-        }
-
-        // 标题文本（含排序指示器；分组列尾部加 ⊞ 标记，解除前持久提示当前分组列）
-        let mut title_with_sort = if Some(i) == self.sort_column {
-            format!("{} {}", col.title, if self.sort_ascending { "↑" } else { "↓" })
-        } else {
-            col.title.clone()
-        };
-        if Some(i) == self.group_column {
-            title_with_sort.push_str("⊞");
+        let cols = self.cols_in_group(side);
+        if cols.is_empty() || level_h <= 0.0 {
+            return;
         }
         let text_color = crate::ui::gradient_util::resolve_paint(self.header_text_color.as_ref(), theme.on_surface_color)
             .unwrap_or_color(theme.on_surface_color);
         let font_size = 13.0;
-        // 表头标题同样按列宽裁剪（留左右内边距），避免长标题串到列分隔线。
-        let avail_w = (col.width - 20.0).max(0.0);
-        let display_title = self.fit_text(&*render, &title_with_sort, font_size, avail_w);
-        let text_x = x_offset + 10.0;
-        let text_y = self.y + (self.header_height - font_size) / 2.0;
-        let text = Text::new(text_x as i32, text_y as i32, display_title)
-            .with_font(Font::new(theme.font_family.clone(), font_size));
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-        render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+        let mut x = origin_x;
+        let mut i = 0usize;
+        while i < cols.len() {
+            let c0 = cols[i];
+            let k0 = self.header_node_at(c0, level, depth);
+            let (begin0, span0) = self.header_node_span(c0, k0, depth);
+            if begin0 != level {
+                // 该列当前节点自上层起绘（纵向贯通），本层不重复画
+                x += self.columns[c0].width;
+                i += 1;
+                continue;
+            }
+            let prefix = self.columns[c0].header_chain[..=k0].to_vec();
+            let mut width = self.columns[c0].width;
+            let mut row_span = span0;
+            let mut j = i + 1;
+            while j < cols.len() {
+                let cj = cols[j];
+                let kj = self.header_node_at(cj, level, depth);
+                let (bj, sj) = self.header_node_span(cj, kj, depth);
+                if bj != level {
+                    break;
+                }
+                let chain_j = &self.columns[cj].header_chain;
+                if chain_j.len() <= kj || chain_j[..=kj] != prefix[..] {
+                    break;
+                }
+                width += self.columns[cj].width;
+                row_span = row_span.min(sj);
+                j += 1;
+            }
+            let cell_y = self.y + level as f32 * level_h;
+            let cell_h = level_h * row_span as f32;
+            let is_leaf = level + 1 == depth;
+
+            // 排序高亮 / 分组预览高亮：仅叶子单列（多级下不铺满整条表头，避免误读）
+            if is_leaf && j == i + 1 {
+                if Some(c0) == self.sort_column || self.group_preview_col.get() == Some(c0) {
+                    let alpha: u8 = if Some(c0) == self.group_preview_col.get() { 88 } else { 40 };
+                    let hl = Color::rgba(theme.primary_color.red, theme.primary_color.green, theme.primary_color.blue, alpha);
+                    let r = Rectangle::new(x as i32, self.y as i32, width as i32, self.header_height as i32);
+                    let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(hl)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(r, attr)));
+                }
+            }
+
+            // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
+            if self.show_column_line {
+                self.draw_column_line_at(render, x + width, cell_y, cell_h);
+            }
+            // 层间横线（受 `row-line` 控制）：仅在单元格未贯通到底时补一条
+            if self.show_row_line && level + row_span < depth {
+                self.draw_row_line_span(render, x, width, cell_y + cell_h);
+            }
+
+            // 标题（叶子列额外携带排序箭头与分组标记）
+            let mut title = self.columns[c0].header_chain[k0].clone();
+            if is_leaf {
+                if Some(c0) == self.sort_column {
+                    title = format!("{} {}", title, if self.sort_ascending { "↑" } else { "↓" });
+                }
+                if Some(c0) == self.group_column {
+                    title.push_str("⊞");
+                }
+            }
+            let avail_w = (width - 20.0).max(0.0);
+            let display_title = self.fit_text(&*render, &title, font_size, avail_w);
+            let text_x = x + 10.0;
+            let text_y = cell_y + (cell_h - font_size) / 2.0;
+            let text = Text::new(text_x as i32, text_y as i32, display_title)
+                .with_font(Font::new(theme.font_family.clone(), font_size));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+
+            x += width;
+            i = j;
+        }
     }
 
     // ========== 数据行渲染 ==========
@@ -3334,13 +3933,46 @@ impl Table {
             // 获取单元格值：优先编辑覆盖缓存，其次 get_value(field)，回退到 display_value
             let cell_text = self.cell_text(row_idx, &col.field, &**row_data);
 
+            // 树形表格：首列额外绘制展开/折叠箭头与层级缩进（叶子行只缩进占位、上下对齐）
+            let tree_indent = if self.tree_enabled && col_idx == 0 {
+                let depth = self.tree_indent_of(row_idx);
+                let has_kids = self.tree_has_children.get(row_idx).copied().unwrap_or(false);
+                if has_kids {
+                    let arrow = if self.tree_row_expanded(row_idx) { "▾" } else { "▸" };
+                    let ax = x_offset + 4.0 + depth as f32 * 14.0;
+                    let ay = y + (self.row_height - 12.0) / 2.0;
+                    let obj = Text::new(ax as i32, ay as i32, arrow.to_string())
+                        .with_font(Font::new(theme.font_family.clone(), 12.0));
+                    let attr = DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color)));
+                    render.draw_shape(Shape::Text(ShapeAttr(obj, attr)));
+                }
+                depth as f32 * 14.0 + 14.0
+            } else {
+                0.0
+            };
+
             let font_size = 13.0;
-            let left_pad = 10.0;
+            let left_pad = 10.0 + tree_indent;
             let right_pad = 10.0;
             // 可用宽度 = 列宽 - 左右内边距；超出则截断加省略号，保证文本不越过本列分隔线。
             let avail_w = (col.width - left_pad - right_pad).max(0.0);
             let display_text = self.fit_text(&*render, &cell_text, font_size, avail_w);
             let text_w = self.measure_width(&*render, &display_text, font_size);
+
+            // 悬浮显示全内容：本格被悬停且文本被截断时记下全文与格位，表体画完后自绘浮层
+            if self.hovered_row == Some(row_idx)
+                && self.hovered_col == Some(col_idx)
+                && display_text != cell_text
+            {
+                *self.cell_tooltip.borrow_mut() = Some(CellTooltip {
+                    text: cell_text.clone(),
+                    x: x_offset,
+                    y,
+                    w: col.width,
+                    h: self.row_height,
+                });
+            }
 
             // 文本对齐：以实测宽度定位（旧实现用 len()*字号*0.6 估算，CJK 按字节失真致居中/右对齐错位）。
             let text_x = match col.align {
@@ -3353,10 +3985,14 @@ impl Table {
             // 文本垂直居中
             let text_y = y + (self.row_height - font_size) / 2.0;
 
+            // 文字色：选中态用主题 on_surface，否则允许 row-style 回调覆盖
             let text_color = if is_selected {
                 theme.on_surface_color
             } else {
-                theme.list_item_text_color
+                self.row_style_at(row_idx)
+                    .and_then(|s| s.text)
+                    .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
+                    .unwrap_or(theme.list_item_text_color)
             };
 
             let text = Text::new(text_x as i32, text_y as i32, display_text)
@@ -3459,6 +4095,65 @@ impl Table {
             }
         }
     }
+
+    /// 自绘单元格悬浮提示：文本超出列宽被截断时，在格子上/下方弹一个浮层展示全文。
+    ///
+    /// 不用框架顶层 Tooltip 组件：它按组件矩形命中，而表格单元格不是独立组件；
+    /// 这里复用悬停态已算好的 (row, col) 与格位，浮层钳在表格矩形内并避开表头。
+    fn draw_cell_tooltip(&self, render: &mut dyn Render) {
+        let tip = match self.cell_tooltip.borrow().clone() {
+            Some(t) => t,
+            None => return,
+        };
+        if tip.text.is_empty() || self.is_editing() {
+            return;
+        }
+        let theme = crate::theme::get_theme();
+        let font_size = 12.0;
+        let pad_x = 8.0;
+        let max_w = (self.width - 8.0).max(60.0);
+        let text_w = self.measure_width(&*render, &tip.text, font_size);
+        let box_w = (text_w + pad_x * 2.0).min(max_w);
+        let box_h = 22.0;
+        let body_top = self.y + self.header_height;
+
+        // 默认贴在格下，放不下则翻到格上；横向优先对齐格左缘，右侧不够时改用格右缘对齐
+        let mut bx = tip.x;
+        if bx + box_w > self.x + self.width - 4.0 {
+            bx = (tip.x + tip.w - box_w)
+                .min(self.x + self.width - 4.0 - box_w)
+                .max(self.x + 4.0);
+        }
+        bx = bx.max(self.x + 4.0);
+        let mut by = tip.y + tip.h + 2.0;
+        if by + box_h > self.y + self.height - 2.0 {
+            by = tip.y - box_h - 2.0;
+        }
+        if by < body_top + 2.0 {
+            by = body_top + 2.0;
+        }
+        if by + box_h > self.y + self.height - 2.0 {
+            return;
+        }
+        if bx + box_w > self.x + self.width - 2.0 {
+            bx = self.x + self.width - 2.0 - box_w;
+        }
+
+        let bg = Rectangle::new(bx as i32, by as i32, box_w as i32, box_h as i32);
+        let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgba(48, 48, 54, 240))));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(bg, bg_attr)));
+        let border = Rectangle::new(bx as i32, by as i32, box_w as i32, 1);
+        let border_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(border, border_attr)));
+
+        let avail = (box_w - pad_x * 2.0).max(0.0);
+        let text = self.fit_text(&*render, &tip.text, font_size, avail);
+        let text_y = by + (box_h - font_size) / 2.0;
+        let obj = Text::new((bx + pad_x) as i32, text_y as i32, text)
+            .with_font(Font::new(theme.font_family.clone(), font_size));
+        let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
+        render.draw_shape(Shape::Text(ShapeAttr(obj, attr)));
+    }
 }
 
 // ======================== 6. Widget trait 实现 ========================
@@ -3482,6 +4177,10 @@ impl Widget for Table {
         }
         // M15·B3 表头带命中 → 列拖（仅可滚组列参与改序，锁定列不作起拖源）。
         if y <= self.y + self.header_height {
+            // 列右缘调宽热区不起列序拖拽：两者同在表头带，靠热区宽度区分语义
+            if self.hit_resize_border(x, y).is_some() {
+                return None;
+            }
             if let Some(i) = self.hit_col(x) {
                 if self.cols_in_group(FixedColumn::None).contains(&i) {
                     self.drag_col_source.set(Some(i));
@@ -3638,6 +4337,12 @@ impl Widget for Table {
     fn render(&self, render: &mut dyn Render) {
         let has_data = !self.data.is_empty();
         let has_template = self.row_layout_template.is_some();
+        // 每轮重绘重集：本轮渲染到哪一格被截断悬停，就在表体画完后为它画浮层
+        *self.cell_tooltip.borrow_mut() = None;
+
+        // 背景 / 裁剪区 / 外框共用同一套像素对齐边界（见 pixel_rect）：小数坐标下
+        // 若背景与裁剪区各自 `as i32` 截断，右侧/底部会多出或少掉 1px，外框随之缺失。
+        let (px, py, pw, ph) = self.pixel_rect();
 
         // 先绘制背景，覆盖旧内容
         {
@@ -3647,15 +4352,13 @@ impl Widget for Table {
             } else {
                 ColorStyle::Color(theme.surface_color)
             };
-            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            let bg_rect = Rectangle::new(px, py, pw, ph);
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
         }
 
-        self.draw_border(render);
-
         // 裁剪内容区域
-        render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
+        render.push_clip(px, py, pw as u32, ph as u32);
 
         // 渲染表头
         self.render_header(render);
@@ -3726,14 +4429,78 @@ impl Widget for Table {
                 }
             }
 
+            // 竖线补齐到底：数据不满一屏时，末行以下的空白区继续画列分隔线。
+            // 列是贯穿整个表体的，只在行内画会让竖线到末行就断掉，看上去
+            // 「上半有框、下半没框」。横线不补（空白区没有行）。
+            if self.show_column_line && self.has_visible_border() {
+                let content_bottom = self.y + self.header_height
+                    + self.slot_count() as f32 * self.row_height
+                    - self.scroll_offset_y;
+                let table_bottom = self.y + self.height;
+                if content_bottom < table_bottom - 0.5 {
+                    let gap = table_bottom - content_bottom;
+                    // 可滚带先裁剪到中部视口，竖线不落到左右锁定带上（锁定带尾列已各自画到列底）
+                    render.push_clip(
+                        self.mid_x0() as i32,
+                        content_bottom as i32,
+                        self.mid_width().max(0.0) as u32,
+                        gap as u32,
+                    );
+                    let mut x = self.group_origin_x(FixedColumn::None);
+                    for &i in &self.cols_in_group(FixedColumn::None) {
+                        x += self.columns[i].width;
+                        self.draw_column_line_at(render, x, content_bottom, gap);
+                    }
+                    render.pop_clip();
+                    for side in [FixedColumn::Left, FixedColumn::Right] {
+                        let mut x = self.group_origin_x(side);
+                        for &i in &self.cols_in_group(side) {
+                            x += self.columns[i].width;
+                            self.draw_column_line_at(render, x, content_bottom, gap);
+                        }
+                    }
+                }
+            }
+
             render.pop_clip();
         }
 
         self.draw_scrollbar_y(render);
         self.draw_scrollbar_x(render);
 
+        // 列宽拖拽提示线：在表格最上层描一道主色竖线，标示当前正在调的列边界
+        if let Some(ci) = self.resize_col {
+            if ci < self.columns.len() {
+                let theme = crate::theme::get_theme();
+                let right = self.col_x(ci) + self.columns[ci].width;
+                let rect = Rectangle::new((right - 1.0) as i32, self.y as i32, 2, self.height as i32);
+                let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color)));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
+            }
+        }
+
+        // 外框最后画：表头底色、行背景与行/列分隔线都是「铺满整表矩形」的，
+        // 若先画外框会被它们逐条盖掉（顶部被表头底色、左右被行背景、底部被末行背景/行线），
+        // 表现为四条边时有时无。挪到内容之后画，保证有框就有完整一圈、无框则一条都不画。
+        self.draw_border(render);
+
+        // 悬浮提示浮层（最后画，盖在行/滚动条之上）
+        self.draw_cell_tooltip(render);
+
         // 恢复裁剪区域
         render.pop_clip();
+    }
+
+    // ===== M16·② 光标形状：悬在列右缘热区或正拖拽调宽 → 左右调整光标 =====
+    fn cursor_shape(&self) -> Option<crate::operation::cursor::CursorShape> {
+        if self.resize_col.is_some() {
+            return Some(crate::operation::cursor::CursorShape::ColResize);
+        }
+        let (mx, my) = self.mouse_pos.get();
+        if self.hit_resize_border(mx, my).is_some() {
+            return Some(crate::operation::cursor::CursorShape::ColResize);
+        }
+        None
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
@@ -3779,6 +4546,8 @@ impl Clickable for Table {
 
 impl Hoverable for Table {
     fn handle_mouse_move(&mut self, mx: f32, my: f32) {
+        // 光标坐标快照：cursor_shape 无坐标入参，靠它判断是否落在列宽热区
+        self.mouse_pos.set((mx, my));
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
             self.hovered_row = None;
             self.hovered_col = None;
@@ -4247,5 +5016,299 @@ mod tests {
             }
         }
         assert_eq!(t.scroll_offset_y, 0.0, "追及收敛到钳制后的目标：首行起渲染");
+    }
+
+    // ===== 外框一致性 =====
+
+    /// 小数坐标下（比例布局 / 125% DPI 缩放）背景、裁剪区与外框必须共用同一套像素对齐
+    /// 边界：若四边各自 `as i32` 截断，右边框会算到 `x + width - 1`（比裁剪区右缘多 1px）
+    /// 而整条被裁掉，表现就是用户反馈的「四边不齐、有的边没了」。
+    #[test]
+    fn border_sides_share_pixel_aligned_rect() {
+        for (x, y, w, h) in [
+            (28.4f32, 100.6f32, 1123.6f32, 220.4f32),
+            (0.0f32, 0.0f32, 400.0f32, 300.0f32),
+        ] {
+            let mut t = Table::new(x, y, w, h);
+            t.border_width = Some(1.0);
+            t.border_color = Some("#e4e7ed".to_string());
+
+            let (bx, by, bw, bh) = t.pixel_rect();
+            let thick = 1;
+            let sides = [
+                (bx, by, bw, thick),                  // 上
+                (bx, by + bh - thick, bw, thick),     // 下
+                (bx, by, thick, bh),                  // 左
+                (bx + bw - thick, by, thick, bh),     // 右
+            ];
+            for (sx, sy, sw, sh) in sides {
+                assert!(sx >= bx && sy >= by, "边框越出上/左边界，会被裁剪区截掉");
+                assert!(sx + sw <= bx + bw, "右边框越出右边界（整条会被裁掉）");
+                assert!(sy + sh <= by + bh, "下边框越出下边界（整条会被裁掉）");
+            }
+            // 四边首尾相接：上下铺满整宽、左右铺满整高，角上不留 1px 缺口
+            assert_eq!(sides[0].2, bw);
+            assert_eq!(sides[1].2, bw);
+            assert_eq!(sides[2].3, bh);
+            assert_eq!(sides[3].3, bh);
+        }
+    }
+
+    // ===== 列宽约束 / 拖拽调宽 =====
+
+    #[test]
+    fn column_width_is_clamped_by_min_and_max() {
+        let mut t = Table::new(0.0, 0.0, 300.0, 200.0);
+        t.push_column(TableColumn::new("value", "V", 100.0).with_width_range(60.0, Some(160.0)));
+        assert_eq!(t.column_count(), 1);
+        assert_eq!(t.column_width(0), Some(100.0));
+        assert!(t.set_column_width(0, 40.0));
+        assert_eq!(t.column_width(0), Some(60.0), "低于 min-width 钳到下限");
+        assert!(t.set_column_width(0, 999.0));
+        assert_eq!(t.column_width(0), Some(160.0), "高于 max-width 钳到上限");
+        assert!(!t.set_column_width(0, 160.0), "宽度未变 → false（不标脏）");
+        assert!(!t.set_column_width(9, 100.0), "越界列不动作");
+    }
+
+    /// 表头列右缘 ±3.5px 热区进入调宽拖拽，按「起拖列宽 + 位移」重算并受 min/max 约束。
+    #[test]
+    fn header_right_edge_drag_resizes_column_within_bounds() {
+        let mut t = Table::new(0.0, 0.0, 300.0, 200.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.push_column(TableColumn::new("value", "V", 100.0).with_width_range(60.0, Some(150.0)));
+
+        // 列右缘 x=100：热区命中 → 进入调宽而非排序
+        assert!(t.handle_mouse_pressed(100.5, 10.0).is_none());
+        assert_eq!(t.resize_col, Some(0));
+        assert!(t.is_scrollbar_dragging(), "调宽与滚动拖拽共用同一条拖拽通道");
+        assert!(t.handle_mouse_drag(160.5, 10.0), "右拖 60px → 宽度变化");
+        assert_eq!(t.column_width(0), Some(150.0), "超出 max-width 钳到 150");
+        assert!(t.handle_mouse_drag(20.5, 10.0));
+        assert_eq!(t.column_width(0), Some(60.0), "左拖到底钳到 min-width");
+        t.handle_mouse_released();
+        assert_eq!(t.resize_col, None, "抬起后退出调宽态");
+        assert!(!t.is_scrollbar_dragging());
+
+        // `resizable: false` 的列不产生热区（点击落到排序分支，但不进入调宽态）
+        let mut fixed = Table::new(0.0, 0.0, 300.0, 200.0);
+        fixed.header_height = 20.0;
+        fixed.push_column(TableColumn::new("value", "V", 100.0).with_resizable(false));
+        let _ = fixed.handle_mouse_pressed(100.0, 10.0);
+        assert_eq!(fixed.resize_col, None);
+        assert!(!fixed.is_scrollbar_dragging());
+    }
+
+    // ===== 多级表头 =====
+
+    #[test]
+    fn multi_level_header_depth_span_and_leaf_only_sort() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
+        t.header_height = 60.0;
+        t.row_height = 25.0;
+        t.push_column(TableColumn::new("a", "A", 100.0).with_header_chain(vec!["总计".into(), "销量".into(), "A".into()]));
+        t.push_column(TableColumn::new("b", "B", 100.0).with_header_chain(vec!["总计".into(), "销量".into(), "B".into()]));
+        t.push_column(TableColumn::new("c", "C", 100.0).with_header_chain(vec!["备注".into()]));
+        assert_eq!(t.header_depth(), 3, "表头层数取最长标题链");
+        assert_eq!(t.header_level_h(), 20.0, "表头总高按层均分");
+        // 长链列逐层各占一格；短链列由节点 0 从顶层纵向贯通到底
+        assert_eq!(t.header_node_span(0, 0, 3), (0, 1));
+        assert_eq!(t.header_node_span(0, 1, 3), (1, 1));
+        assert_eq!(t.header_node_span(0, 2, 3), (2, 1));
+        assert_eq!(t.header_node_span(2, 0, 3), (0, 3));
+
+        // 上层分组标题带点击不排序；叶子层才排序
+        assert!(t.handle_mouse_pressed(50.0, 10.0).is_none());
+        assert_eq!(t.sort_column, None, "顶层分组标题不参与排序");
+        assert!(t.handle_mouse_pressed(50.0, 50.0).is_some());
+        assert_eq!(t.sort_column, Some(0), "叶子层点击按列排序");
+    }
+
+    // ===== 单行自定义样式（row-style） =====
+
+    fn odd_row_highlight(args: &RowStyleArgs) -> Option<TableRowStyle> {
+        if args.row_index % 2 == 1 {
+            Some(TableRowStyle::new(Some("#FFF7E6"), Some("#FF6600")))
+        } else {
+            None
+        }
+    }
+
+    #[test]
+    fn row_style_callback_applies_per_row() {
+        register_table_row_style("unit-test-odd-row", odd_row_highlight);
+        let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["r0".to_string(), "r1".to_string()]);
+        t.set_row_style(Some("unit-test-odd-row".to_string()));
+        assert_eq!(t.row_style.as_deref(), Some("unit-test-odd-row"));
+        assert!(t.row_style_at(0).is_none(), "偶数行不命中回调 → 回退斑马纹/默认色");
+        let s = t.row_style_at(1).expect("奇数行命中行样式");
+        assert_eq!(s.bg.as_deref(), Some("#FFF7E6"));
+        assert_eq!(s.text.as_deref(), Some("#FF6600"));
+        // 关闭后不再生效
+        t.set_row_style(None);
+        assert!(t.row_style_at(1).is_none());
+    }
+
+    // ===== 多级树形数据 =====
+
+    /// 手写 `TableItemData` 的行类型：子行字段叫 `kids` 而非 `children`，
+    /// 无法被 blanket 实现自动识别，故手写本 trait 并覆写 `children`。
+    /// （字段名就叫 `children: Vec<Self>` 的派生结构体走自动识别，见 `derived_children_field_is_auto_detected`。）
+    #[derive(Clone)]
+    struct TreeNode {
+        name: String,
+        kids: Vec<TreeNode>,
+    }
+
+    impl TreeNode {
+        fn leaf(name: &str) -> Self {
+            Self { name: name.to_string(), kids: vec![] }
+        }
+        fn branch(name: &str, kids: Vec<TreeNode>) -> Self {
+            Self { name: name.to_string(), kids }
+        }
+    }
+
+    impl TableItemData for TreeNode {
+        fn key(&self) -> String { self.name.clone() }
+        fn get_value(&self, field_name: &str) -> Option<String> {
+            if field_name.is_empty() || field_name == "value" || field_name == "name" {
+                Some(self.name.clone())
+            } else {
+                None
+            }
+        }
+        fn display_value(&self) -> String { self.name.clone() }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
+        fn clone_box(&self) -> Box<dyn TableItemData> { Box::new(self.clone()) }
+        fn children(&self) -> Option<Vec<Box<dyn TableItemData>>> {
+            if self.kids.is_empty() {
+                None
+            } else {
+                Some(self.kids.iter().map(|k| Box::new(k.clone()) as Box<dyn TableItemData>).collect())
+            }
+        }
+    }
+
+    fn tree_fixture() -> Table {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.add_column_fixed("value", "名称", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec![
+            TreeNode::branch("A", vec![TreeNode::branch("A1", vec![TreeNode::leaf("A1x")]), TreeNode::leaf("A2")]),
+            TreeNode::leaf("B"),
+        ]);
+        t
+    }
+
+    #[test]
+    fn tree_rows_flatten_by_children_and_toggle_depth() {
+        let mut t = tree_fixture();
+        assert!(t.tree_enabled, "数据自带 children → 自动进入树形模式");
+        assert_eq!(t.data.len(), 2, "默认折叠：只显示顶层两行");
+        assert_eq!(t.tree_indent_of(0), 0);
+        assert!(!t.toggle_tree_row(1), "叶子行不可切换");
+
+        assert!(t.toggle_tree_row(0));
+        assert_eq!(t.data.len(), 4, "展开 A → A / A1 / A2 / B");
+        assert_eq!(t.tree_indent_of(1), 1, "子行缩进一层");
+        assert!(t.toggle_tree_row(1));
+        assert_eq!(t.data.len(), 5, "再展开 A1 → 叶行 A1x");
+        assert_eq!(t.tree_indent_of(2), 2, "孙行缩进两层");
+
+        assert!(t.toggle_tree_row(0), "折叠 A 会一并收起其子树");
+        assert_eq!(t.data.len(), 2);
+
+        // 关闭树形模式 → 回退为顶层数据（多级子行不再展开）
+        t.set_tree(false);
+        assert_eq!(t.data.len(), 2);
+        assert_eq!(t.tree_indent_of(0), 0);
+    }
+
+    #[test]
+    fn tree_expand_all_then_collapse_all() {
+        let mut t = tree_fixture();
+        t.expand_all_tree_rows();
+        assert_eq!(t.data.len(), 5, "expand_all 递归展开全部节点");
+        t.collapse_all_tree_rows();
+        assert_eq!(t.data.len(), 2, "collapse_all 只余顶层");
+
+        // `expand-all: true` 的隐式态下，手动折叠仍应生效（首次切换物化为显式集合）
+        let mut t2 = tree_fixture();
+        t2.tree_default_expand_all = true;
+        t2.expand_all_tree_rows();
+        assert_eq!(t2.data.len(), 5);
+        assert!(t2.toggle_tree_row(0));
+        assert_eq!(t2.data.len(), 2, "默认全展开下也能折叠单个节点");
+    }
+
+    /// 模拟 `#[derive(FieldAccessor)]` 生成物的行类型（与示例工程的 `AcTableTreeNode` 一致）：
+    /// 只实现 `FieldGettable`，`TableItemData` 全靠 blanket impl，
+    /// 因此无需手写 trait —— blanket 会读 `children` 字段（`get_field_any` 返回实际类型）。
+    ///
+    /// 注：core 内部不能直接用 `#[derive(FieldAccessor)]`（宏生成的是 `huiyu_gui::` 路径），
+    /// 故此处手写 `FieldGettable` 以等价验证。
+    #[derive(Clone, Debug, Default)]
+    struct DerivedNode {
+        name: String,
+        owner: String,
+        children: Vec<DerivedNode>,
+    }
+
+    impl DerivedNode {
+        fn new(name: &str, owner: &str, children: Vec<DerivedNode>) -> Self {
+            Self { name: name.to_string(), owner: owner.to_string(), children }
+        }
+    }
+
+    impl FieldGettable for DerivedNode {
+        fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value> {
+            match name {
+                "name" => Some(huiyu_gui_common::Value::String(self.name.clone())),
+                "owner" => Some(huiyu_gui_common::Value::String(self.owner.clone())),
+                _ => None,
+            }
+        }
+        fn get_field_any(&self, name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+            match name {
+                "children" => Some(Box::new(self.children.clone())),
+                _ => None,
+            }
+        }
+    }
+
+    #[test]
+    fn derived_children_field_is_auto_detected() {
+        // 叶子：children 为空 → 恒为叶子行
+        let leaf = DerivedNode::new("前端组", "张三", vec![]);
+        assert!(leaf.children().is_none(), "空 children 视为叶子");
+
+        // 父节点：children 非空 → 可展开
+        let root = DerivedNode::new(
+            "技术中心",
+            "李四",
+            vec![DerivedNode::new("前端组", "张三", vec![DerivedNode::new("基础平台", "王五", vec![])])],
+        );
+        let kids = root.children().expect("应自动识别 children 字段");
+        assert_eq!(kids.len(), 1);
+        assert_eq!(kids[0].get_value("name").as_deref(), Some("前端组"));
+        assert_eq!(kids[0].get_value("owner").as_deref(), Some("张三"));
+
+        // 接入表格后按可见序展平（多级）
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.add_column_fixed("name", "名称", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec![root, DerivedNode::new("市场中心", "赵六", vec![])]);
+        assert!(t.tree_enabled, "派生结构体的 children → 自动进入树形模式");
+        assert_eq!(t.data.len(), 2, "默认折叠：只显顶层");
+        t.expand_all_tree_rows();
+        assert_eq!(t.data.len(), 4, "展开后：技术中心/前端组/基础平台/市场中心");
+        assert_eq!(t.tree_indent_of(2), 2, "孙行缩进两层");
     }
 }

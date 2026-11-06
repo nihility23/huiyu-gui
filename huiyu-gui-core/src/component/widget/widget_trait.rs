@@ -7202,8 +7202,10 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    use crate::operation::hoverable::Hoverable;
-                    table.handle_mouse_move(x, y);
+                    // 悬停格变化才标脏：行 hover 高亮与单元格悬浮提示（超长文本全量显示）依赖此项。
+                    if table.handle_mouse_move_changed(x, y) {
+                        self.dirty_widgets.insert(*id);
+                    }
                 }
                 if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                     tab.handle_mouse_move(x, y);
@@ -14343,72 +14345,165 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 table.stripe_bg_color = Some(c);
             }
 
+            // 单行自定义样式：`row-style: "注册名"` 对应 register_table_row_style 登记的回调
+            if let Some(name) = get_attr_string(component, "row-style") {
+                table.set_row_style(Some(name));
+            }
+
+            // 列宽拖拽开关：`column-resizable: false` 关闭（默认开启）
+            let table_resizable = match component.attributes.get("column-resizable") {
+                Some(AttrValue::Bool(b)) => *b,
+                Some(AttrValue::String(s)) => s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => *n != 0.0,
+                _ => true,
+            };
+            table.columns_resizable = table_resizable;
+
+            // 树形表格：`tree: true` 开启；`expand-all: true` 默认展开全部节点
+            match component.attributes.get("tree") {
+                Some(AttrValue::Bool(b)) => table.tree_enabled = *b,
+                Some(AttrValue::String(s)) => table.tree_enabled = s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => table.tree_enabled = *n != 0.0,
+                _ => {}
+            }
+            match component.attributes.get("expand-all") {
+                Some(AttrValue::Bool(b)) => table.tree_default_expand_all = *b,
+                Some(AttrValue::String(s)) => table.tree_default_expand_all = s != "false" && s != "0",
+                Some(AttrValue::Number(n, _)) => table.tree_default_expand_all = *n != 0.0,
+                _ => {}
+            }
+
             // 解析列定义和行模板
+            //
+            // 多级表头：`Column` 内再嵌 `Column`/`TableColumnLayout` 时，外层只贡献表头
+            // 分组标题（写入叶子的 header_chain），不产出列；不含列子节点的 `Column`
+            // 才是叶子列，其子节点（Label/Button/Image 等）作为该列的单元格模板。
+
+            // 逐层解析列（递归展开嵌套表头分组，按声明顺序产出叶子列）。
+            fn parse_table_columns(
+                nodes: &[Component],
+                prefix: &[String],
+                table_editable: bool,
+                table_resizable: bool,
+                out: &mut Vec<crate::component::widget::table::TableColumn>,
+            ) {
+                use crate::component::widget::table::{FixedColumn, TableColumn};
+                for child in nodes {
+                    if child.tag != "TableColumnLayout" && child.tag != "Column" {
+                        continue;
+                    }
+                    let field = child.attributes.get("field")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    let title = child.attributes.get("title")
+                        .or(child.attributes.get("header"))
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+
+                    // 含列子节点 → 表头分组：压入标题链后递归，不产出列。
+                    if child.children.iter().any(|c| c.tag == "Column" || c.tag == "TableColumnLayout") {
+                        let mut next = prefix.to_vec();
+                        if !title.is_empty() {
+                            next.push(title.clone());
+                        }
+                        parse_table_columns(&child.children, &next, table_editable, table_resizable, out);
+                        continue;
+                    }
+
+                    let width = child.attributes.get("width")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => s.parse::<f32>().ok(),
+                            AttrValue::Number(n, _) => Some(*n),
+                            _ => None,
+                        })
+                        .unwrap_or(100.0);
+                    let editable = child.attributes.get("editable")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => s.parse::<bool>().ok(),
+                            AttrValue::Number(n, _) => Some(*n != 0.0),
+                            AttrValue::Bool(b) => Some(*b),
+                            _ => None,
+                        })
+                        .unwrap_or(false) || table_editable;
+                    // 锁定列：`fixed: "left" | "right"`，`fixed: true` 等同 left（对齐 Element UI）
+                    let fixed = match child.attributes.get("fixed") {
+                        Some(AttrValue::String(s)) => match s.as_str() {
+                            "right" => FixedColumn::Right,
+                            "left" | "true" | "1" => FixedColumn::Left,
+                            _ => FixedColumn::None,
+                        },
+                        Some(AttrValue::Bool(b)) => if *b { FixedColumn::Left } else { FixedColumn::None },
+                        Some(AttrValue::Number(n, _)) => if *n != 0.0 { FixedColumn::Left } else { FixedColumn::None },
+                        _ => FixedColumn::None,
+                    };
+                    // 列宽约束：`min-width` 拖拽下限（默认 40），`max-width` 拖拽上限（缺省不限）
+                    let min_width = child.attributes.get("min-width")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => s.parse::<f32>().ok(),
+                            AttrValue::Number(n, _) => Some(*n),
+                            _ => None,
+                        })
+                        .unwrap_or(40.0);
+                    let max_width = child.attributes.get("max-width")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => s.parse::<f32>().ok(),
+                            AttrValue::Number(n, _) => Some(*n),
+                            _ => None,
+                        });
+                    // `resizable: false` 禁止拖拽本列宽度（缺省跟随表级 column-resizable）
+                    let resizable = match child.attributes.get("resizable") {
+                        Some(AttrValue::Bool(b)) => *b,
+                        Some(AttrValue::String(s)) => s != "false" && s != "0",
+                        Some(AttrValue::Number(n, _)) => *n != 0.0,
+                        _ => table_resizable,
+                    };
+
+                    // 表头标题链：祖先分组标题 + 本列标题
+                    let mut chain = prefix.to_vec();
+                    chain.push(title.clone());
+
+                    out.push(
+                        TableColumn::new(&field, &title, width)
+                            .with_editable(editable)
+                            .with_template(child.children.clone())
+                            .with_fixed(fixed)
+                            .with_header_chain(chain)
+                            .with_width_range(min_width, max_width)
+                            .with_resizable(resizable),
+                    );
+                }
+            }
+
+            let base_header_h = table.header_height;
+            let mut parsed_columns: Vec<crate::component::widget::table::TableColumn> = Vec::new();
+            parse_table_columns(
+                &component.children,
+                &[],
+                table_editable,
+                table_resizable,
+                &mut parsed_columns,
+            );
+            for col in parsed_columns {
+                table.push_column(col);
+            }
+            // 多级表头：`header-height` 视作**单层**高度，按层数放大为表头总高。
+            let col_depth = table.header_depth();
+            if col_depth > 1 {
+                table.header_height = base_header_h * col_depth as f32;
+            }
+
+            // 行模板（类似 TreeItemLayout）
             for child in &component.children {
-                match child.tag.as_str() {
-                    "TableColumnLayout" | "Column" => {
-                        // 解析列定义
-                        let field = child.attributes.get("field")
-                            .and_then(|v| match v {
-                                AttrValue::String(s) => Some(s.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        let title = child.attributes.get("title")
-                            .or(child.attributes.get("header"))
-                            .and_then(|v| match v {
-                                AttrValue::String(s) => Some(s.clone()),
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-                        let width = child.attributes.get("width")
-                            .and_then(|v| match v {
-                                AttrValue::String(s) => s.parse::<f32>().ok(),
-                                AttrValue::Number(n, _) => Some(*n),
-                                _ => None,
-                            })
-                            .unwrap_or(100.0);
-                        let editable = child.attributes.get("editable")
-                            .and_then(|v| match v {
-                                AttrValue::String(s) => s.parse::<bool>().ok(),
-                                AttrValue::Number(n, _) => Some(*n != 0.0),
-                                AttrValue::Bool(b) => Some(*b),
-                                _ => None,
-                            })
-                            .unwrap_or(false) || table_editable;
-                        // 锁定列：`fixed: "left" | "right"`，`fixed: true` 等同 left（对齐 Element UI）
-                        let fixed = match child.attributes.get("fixed") {
-                            Some(AttrValue::String(s)) => match s.as_str() {
-                                "right" => crate::component::widget::table::FixedColumn::Right,
-                                "left" | "true" | "1" => crate::component::widget::table::FixedColumn::Left,
-                                _ => crate::component::widget::table::FixedColumn::None,
-                            },
-                            Some(AttrValue::Bool(b)) => if *b {
-                                crate::component::widget::table::FixedColumn::Left
-                            } else {
-                                crate::component::widget::table::FixedColumn::None
-                            },
-                            Some(AttrValue::Number(n, _)) => if *n != 0.0 {
-                                crate::component::widget::table::FixedColumn::Left
-                            } else {
-                                crate::component::widget::table::FixedColumn::None
-                            },
-                            _ => crate::component::widget::table::FixedColumn::None,
-                        };
-                        // 列内自定义单元格模板：Column { ... Label/Button/Image 子节点 }
-                        if child.children.is_empty() {
-                            table.add_column_fixed(&field, &title, width, editable, fixed, Vec::new());
-                        } else {
-                            table.add_column_fixed(&field, &title, width, editable, fixed, child.children.clone());
-                        }
+                if child.tag == "TableRowLayout" {
+                    if let Some(first_child) = child.children.first() {
+                        table.set_row_layout_template(first_child.clone());
                     }
-                    "TableRowLayout" => {
-                        // 行模板（类似 TreeItemLayout）
-                        if let Some(first_child) = child.children.first() {
-                            table.set_row_layout_template(first_child.clone());
-                        }
-                    }
-                    _ => {}
                 }
             }
 
@@ -15343,7 +15438,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     _ => None,
                 }
             };
-            for key in ["total", "page-size", "current", "page-size-options",
+            for key in ["total", "page-size", "current", "pager-count", "page-size-options",
                 "show-total", "show-first", "show-last", "show-prev", "show-next",
                 "show-jumper", "show-size-changer", "size-mode"] {
                 if let Some(v) = component.attributes.get(key).and_then(attr_text) {

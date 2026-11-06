@@ -4533,8 +4533,12 @@ impl ScrollView {
 
     /// 转发按键事件到内容组件
     pub fn handle_key_event(&mut self, key: &str, mods: crate::event::KeyMods) -> bool {
-        // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历
-        if let Some(wp) = self.focused_child.borrow().as_ref() {
+        // 优化：只处理当前聚焦的输入组件（缓存），避免对全部交互组件加锁遍历。
+        // 取指针后立刻克隆并释放 `borrow()`：下方 Pagination 跳转框提交/取消需要写回
+        // `focused_child`，若仍持有读借用再 `borrow_mut()` 会触发 RefCell 重入 panic，
+        // 直接打死 UI 线程（表现为回车后整个界面卡死不再刷新）。
+        let focused = self.focused_child.borrow().clone();
+        if let Some(wp) = focused.as_ref() {
             if let Ok(mut w) = wp.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly {
