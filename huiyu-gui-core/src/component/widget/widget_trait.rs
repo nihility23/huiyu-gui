@@ -14325,11 +14325,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 table.hover_bg_color = Some(hover_bg);
             }
 
-            // 行分隔线：默认开启。`row-line: false` 关闭；`row-line-color` / `row-line-width` 自定义样式。
+            // 行分隔线：未写时默认开启。`row-line: false` 关闭；`row-line-color` / `row-line-width` 自定义样式。
+            // 显式写过本开关即视为「要画这族线」，不再强制要求同时配 `border-color`。
             match component.attributes.get("row-line") {
-                Some(AttrValue::Bool(b)) => table.show_row_line = *b,
-                Some(AttrValue::String(s)) => table.show_row_line = s != "false" && s != "0",
-                Some(AttrValue::Number(n, _)) => table.show_row_line = *n != 0.0,
+                Some(AttrValue::Bool(b)) => table.show_row_line = Some(*b),
+                Some(AttrValue::String(s)) => table.show_row_line = Some(s != "false" && s != "0"),
+                Some(AttrValue::Number(n, _)) => table.show_row_line = Some(*n != 0.0),
                 _ => {}
             }
             if let Some(c) = get_attr_string(component, "row-line-color") {
@@ -14341,11 +14342,11 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 }
             }
 
-            // 列分隔线：默认关闭。`column-line: true` 开启；`column-line-color` / `column-line-width` 自定义样式。
+            // 列分隔线：未写时默认关闭。`column-line: true` 开启；`column-line-color` / `column-line-width` 自定义样式。
             match component.attributes.get("column-line") {
-                Some(AttrValue::Bool(b)) => table.show_column_line = *b,
-                Some(AttrValue::String(s)) => table.show_column_line = s != "false" && s != "0",
-                Some(AttrValue::Number(n, _)) => table.show_column_line = *n != 0.0,
+                Some(AttrValue::Bool(b)) => table.show_column_line = Some(*b),
+                Some(AttrValue::String(s)) => table.show_column_line = Some(s != "false" && s != "0"),
+                Some(AttrValue::Number(n, _)) => table.show_column_line = Some(*n != 0.0),
                 _ => {}
             }
             if let Some(c) = get_attr_string(component, "column-line-color") {
@@ -14354,6 +14355,81 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(w) = get_attr_float(component, "column-line-width") {
                 if w > 0.0 {
                     table.column_line_width = Some(w);
+                }
+            }
+
+            // 表头行线 / 列线：与表体同名的两族各自独立，不写则继承表体同族开关与样式。
+            // 典型用法：表头要网格、表体只要横线 → `column-line: false` + `header-column-line: true`；
+            // 只要内线不要外框 → `border: false` + `column-line-color: #e4e7ed`。
+            match component.attributes.get("header-row-line") {
+                Some(AttrValue::Bool(b)) => table.header_row_line = Some(*b),
+                Some(AttrValue::String(s)) => table.header_row_line = Some(s != "false" && s != "0"),
+                Some(AttrValue::Number(n, _)) => table.header_row_line = Some(*n != 0.0),
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "header-row-line-color") {
+                table.header_row_line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "header-row-line-width") {
+                if w > 0.0 {
+                    table.header_row_line_width = Some(w);
+                }
+            }
+            match component.attributes.get("header-column-line") {
+                Some(AttrValue::Bool(b)) => table.header_column_line = Some(*b),
+                Some(AttrValue::String(s)) => table.header_column_line = Some(s != "false" && s != "0"),
+                Some(AttrValue::Number(n, _)) => table.header_column_line = Some(*n != 0.0),
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "header-column-line-color") {
+                table.header_column_line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "header-column-line-width") {
+                if w > 0.0 {
+                    table.header_column_line_width = Some(w);
+                }
+            }
+
+            // 外框开关：`border: false` 只关掉四周一圈（内线仍按各自配置画），
+            // `border: true` 即便没写 `border-color`/`border-width` 也按主题色画一圈；
+            // `border: 1px solid #ccc` 简写同 Tree：仅在未显式写单值时填充。
+            match component.attributes.get("border") {
+                Some(AttrValue::Bool(b)) => table.show_border = Some(*b),
+                Some(AttrValue::String(s)) => {
+                    let v = s.trim().to_ascii_lowercase();
+                    table.show_border = match v.as_str() {
+                        "false" | "0" | "off" | "none" => Some(false),
+                        "true" | "1" | "on" => Some(true),
+                        _ => None,
+                    };
+                }
+                Some(AttrValue::Border(w, _style, color)) => {
+                    if table.border_width.is_none() {
+                        if let AttrValue::Number(n, _) = **w {
+                            table.border_width = Some(n);
+                        }
+                    }
+                    if table.border_color.is_none() {
+                        match &**color {
+                            AttrValue::Color(s) | AttrValue::String(s) => table.border_color = Some(s.clone()),
+                            _ => {}
+                        }
+                    }
+                    table.show_border = Some(true);
+                }
+                _ => {}
+            }
+
+            // 单行颜色直写（免注册回调）：`row-bg-color: "2=#FFF7E6, u1004=#F0F9EB"`，
+            // 选择子可为可见行下标或行 `key()`；与 `row-style` 回调并存（回调字段优先，缺的由此补齐）。
+            if let Some(spec) = get_attr_string(component, "row-bg-color") {
+                for (sel, color) in crate::component::widget::table::Table::parse_row_color_spec(&spec) {
+                    table.set_row_bg_color(&sel, Some(&color));
+                }
+            }
+            if let Some(spec) = get_attr_string(component, "row-text-color") {
+                for (sel, color) in crate::component::widget::table::Table::parse_row_color_spec(&spec) {
+                    table.set_row_text_color(&sel, Some(&color));
                 }
             }
 

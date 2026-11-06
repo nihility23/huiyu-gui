@@ -44,6 +44,38 @@ VLayout {
         Column { field: "status" title: "状态" width: 120 }
     }
 
+    Label { text: "线族分列配置（外框 / 表体行列线 / 表头行列线各自开关）+ 单行颜色" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    // 线一共五族，各有自己的开关 / 颜色 / 宽度：外框（border / border-color / border-width）、
+    // 表体行线（row-line*）、表体列线（column-line*）、表头行线（header-row-line*）、表头列线（header-column-line*）。
+    // 显式写过某族的开关（或配过它的色/宽）就只画那一族，不必再配 border-color；表头两族完全不写时
+    // 开关与意图整体继承表体同族（否则只写 column-line: true 会让竖线在表头与表体之间断开）。
+    // 本例：不要外框（border: false）、表体要横竖线、表头只要横线不要竖线（header-column-line: false）。
+    //
+    // 单行颜色免注册回调：row-bg-color / row-text-color 直接写「行下标 或 行 key = 颜色」（此处行 key 回退到姓名）。
+    // 与 row-style 回调逐字段合并：回调已给出的字段优先（本例「离职 / 休假」行走回调色），回调没给的字段由直写补齐。
+    Table {
+        width: match_parent
+        height: 260px
+        data: {{table_data}}
+        row-style: "acRowStyle"
+        border: false
+        row-line: true
+        row-line-color: #e4e7ed
+        column-line: true
+        column-line-color: #dcdfe6
+        column-line-width: 2
+        header-row-line: true
+        header-row-line-color: #c0c4cc
+        header-row-line-width: 2
+        header-column-line: false
+        row-bg-color: "1=#FFF7E6, 孙七=#F0F9EB"
+        row-text-color: "1=#B88230"
+        Column { field: "name" title: "姓名（第 2 行与孙七行直写底色）" width: 180 }
+        Column { field: "age" title: "年龄" width: 90 }
+        Column { field: "city" title: "城市" width: 120 }
+        Column { field: "status" title: "状态（离职/休假行走回调色，高于直写）" width: 200 }
+    }
+
     Label { text: "横向滚动 + 锁定列（列总宽超出表格宽度时，底部出现横向滚动条）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     // 可滚列总宽 1510px + 锁定列 220px = 1730px：宽度用 match_parent 后表格实际宽由视口给定，
     // 拉到 1730px 可保证常规 1920 宽屏下中部视口仍然不够宽→ 横条恒定可见（窗口够宽时不溢出则不出条，属正常行为）。
@@ -145,7 +177,8 @@ VLayout {
     # ===== 多级表头 =====
     # Column 内再嵌 Column 即表头分组：外层只贡献分组标题，叶子列才绑定字段。
     # header-height 视作**单层**高度，表头总高 = 单层高 × 层数（此处三层 → 102px）；
-    # 相邻同前缀的列横向合并，短链列（如「状态」）纵向贯通到底；仅叶子层可点击排序。
+    # 相邻同前缀的列横向合并，链长不足层数时缺的层由叶子格纵向补齐（部门 / 电话 / 邮箱跨下两层），
+    # 只有一层的「状态」整格贯通；合并格四边按实际边界绘线，不会因合并而少边框。仅叶子格可点击排序。
     Label { text: "多级表头（Column 嵌套分组：基本信息 / 联系方式）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     Table {
         width: match_parent

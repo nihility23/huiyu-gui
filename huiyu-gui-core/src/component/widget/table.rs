@@ -712,18 +712,45 @@ pub struct Table {
     /// `None` 时按主题 `surface_color` 自动取一暗/一亮档，保证浅/深色主题下都可见且不刺眼。
     pub stripe_bg_color: Option<String>,
 
-    /// 是否绘制行分隔线（相邻数据行之间的横线）。默认 `true`。
-    pub show_row_line: bool,
+    /// 外框显式开关（DSL `border: false` / `border: true`）；`None` 时沿用旧口径
+    /// （配过 `border-color` / `border-width` 或处于聚焦态才画）。
+    /// 只影响外框本身：关掉外框不会连带关掉行线/列线。
+    pub show_border: Option<bool>,
+
+    /// 是否绘制行分隔线（相邻数据行之间的横线）。`None`=未写 DSL，生效值按 `true`。
+    /// 显式写过本开关（`row-line: true/false`）本身即构成「要画这族线」的意图，无需再配外框。
+    pub show_row_line: Option<bool>,
     /// 行分隔线宽度（px）；`None` 时默认 1。
     pub row_line_width: Option<f32>,
     /// 行分隔线颜色（CSS 颜色串，支持渐变）；`None` 时回退主题 `border_color`。
     pub row_line_color: Option<String>,
-    /// 是否绘制列分隔线（相邻列之间的竖线）。默认 `false`。
-    pub show_column_line: bool,
+    /// 是否绘制列分隔线（相邻列之间的竖线）。`None`=未写 DSL，生效值按 `false`。
+    pub show_column_line: Option<bool>,
     /// 列分隔线宽度（px）；`None` 时默认 1。
     pub column_line_width: Option<f32>,
     /// 列分隔线颜色（CSS 颜色串，支持渐变）；`None` 时回退主题 `border_color`。
     pub column_line_color: Option<String>,
+
+    /// 表头行线（表头底线 + 多级表头层间线 + 表头合并格底缘线）开关；
+    /// `None` 时继承 `show_row_line`。表头与表体分属两族，可各自独立显隐与配色。
+    pub header_row_line: Option<bool>,
+    /// 表头行线宽度；`None` 时继承 `row_line_width`，再继承 1。
+    pub header_row_line_width: Option<f32>,
+    /// 表头行线颜色；`None` 时继承 `row_line_color` → `border_color` → 主题色。
+    pub header_row_line_color: Option<String>,
+    /// 表头列线（多级表头合并格右缘线）开关；`None` 时继承 `show_column_line`。
+    pub header_column_line: Option<bool>,
+    /// 表头列线宽度；`None` 时继承 `column_line_width`，再继承 1。
+    pub header_column_line_width: Option<f32>,
+    /// 表头列线颜色；`None` 时继承 `column_line_color` → `border_color` → 主题色。
+    pub header_column_line_color: Option<String>,
+
+    /// 单行背景覆盖表（DSL `row-bg-color: "2=#FFF7E6, u4=#F0F9EB"`）：
+    /// 键既可是可见行下标（`"2"`），也可是行 `key()`；同行两者都命中时以 key 为准。
+    /// 与 `row-style` 回调并存：回调给出的字段优先，缺失的字段由本表补齐。
+    row_bg_map: HashMap<String, String>,
+    /// 单行文字色覆盖表（DSL `row-text-color`），键值语义同 `row_bg_map`。
+    row_text_map: HashMap<String, String>,
 
     /// 行点击回调
     click_callback: Option<TableClickCallback>,
@@ -847,12 +874,21 @@ impl Table {
             header_text_color: None,
             stripe: false,
             stripe_bg_color: None,
-            show_row_line: true,
+            show_border: None,
+            show_row_line: None,
             row_line_width: None,
             row_line_color: None,
-            show_column_line: false,
+            show_column_line: None,
             column_line_width: None,
             column_line_color: None,
+            header_row_line: None,
+            header_row_line_width: None,
+            header_row_line_color: None,
+            header_column_line: None,
+            header_column_line_width: None,
+            header_column_line_color: None,
+            row_bg_map: HashMap::new(),
+            row_text_map: HashMap::new(),
             click_callback: None,
             sort_column: None,
             sort_ascending: true,
@@ -1354,20 +1390,32 @@ impl Table {
         self.header_height / self.header_depth() as f32
     }
 
-    /// 某列在表头第 `level` 层对应的标题链节点下标（短链列的上层由节点 0 纵向贯通）。
-    fn header_node_at(&self, col: usize, level: usize, depth: usize) -> usize {
-        let chain = &self.columns[col].header_chain;
-        let start = depth.saturating_sub(chain.len());
-        if level < start { 0 } else { (level - start).min(chain.len().saturating_sub(1)) }
+    /// 某列在表头第 `level` 层对应的标题链节点下标。
+    ///
+    /// 链首恒对齐第 0 层，其后逐层推进一个节点，层数用完后停在叶子节点（由叶子向下贯通）。
+    fn header_node_at(&self, col: usize, level: usize) -> usize {
+        let len = self.columns[col].header_chain.len().max(1);
+        level.min(len - 1)
     }
 
-    /// 某列标题链第 `k` 个节点在表头中的起始层与跨越层数（叶子节点恒占最后一层）。
+    /// 某列标题链第 `k` 个节点在表头中的起始层与跨越层数。
+    ///
+    /// 非叶节点恒占 1 层，叶子节点占 `[k, depth)`：链比表头短时缺的层一律由**叶子**补齐。
+    /// 旧口径相反——让短链列的上层分组节点向下扩层、叶子仍钉在最后一层，于是同一分组标题
+    /// 在不同列上要求的层数不一致（横向合并时只能取最小值），中间那层既没格子绘制文字，
+    /// 也没人绘制它的右缘列线与底缘行线，表现为多级表头里一整片「边框消失」的空洞。
     fn header_node_span(&self, col: usize, k: usize, depth: usize) -> (usize, usize) {
         let len = self.columns[col].header_chain.len().max(1);
-        let start = depth.saturating_sub(len);
-        let begin = if k == 0 { 0 } else { start + k };
-        let end = if k + 1 == len { depth } else { (start + k + 1).min(depth) };
+        let begin = k.min(depth.saturating_sub(1));
+        let end = if k + 1 >= len { depth } else { (k + 1).min(depth) };
         (begin, end.saturating_sub(begin).max(1))
+    }
+
+    /// 某列**叶子格**的顶缘 y：链长 `len` 的列，其叶子格自第 `len - 1` 层起向下贯通到底，
+    /// 故可排序带随链长而变（短链列整个表头带都可点），不能统一按最底层算。
+    fn header_leaf_top(&self, col: usize) -> f32 {
+        let len = self.columns.get(col).map(|c| c.header_chain.len().max(1)).unwrap_or(1);
+        self.y + (len - 1).min(self.header_depth() - 1) as f32 * self.header_level_h()
     }
 
     // ========== 列宽拖拽（表头列右缘热区） ==========
@@ -1417,8 +1465,109 @@ impl Table {
         *self.row_style_cache.borrow_mut() = None;
     }
 
-    /// 取某行的自定义样式（带单行缓存：同一行背景 + 多列文本连续查询不重复跑回调）。
+    /// 解析 DSL 单行配色串：`"2=#FFF7E6, 4=#F0F9EB"`（也接受 `:` 作分隔符、`,` `;` 空格作项分隔符）。
+    /// 返回 `(行选择子, 颜色串)` 列表；无 `=` 也无 `:` 的整段（如只写一个颜色）视作无效并跳过。
+    /// 选择子必带，因此渐变值里的逗号（`linear-gradient(90deg,#fff,#000)`）会被当作项分隔拆碎后
+    /// 回拼到上一条的颜色段上；若嫌绕，这种需求更适合走 `row-style` 回调。
+    /// 公开给 DSL 侧（`widget_trait`）与命令式调用复用，避免两处各写一份解析。
+    pub fn parse_row_color_spec(spec: &str) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for item in spec.split([',', ';', ' ']) {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            match item.find(['=', ':']) {
+                Some(pos) => {
+                    let (sel, color) = (item[..pos].trim(), item[pos + 1..].trim());
+                    if !sel.is_empty() && !color.is_empty() {
+                        out.push((sel.to_string(), color.to_string()));
+                    }
+                }
+                // 不含选择子的残段：上一个条目本身未闭合（典型为渐变值里的逗号），拼回去
+                None => {
+                    if let Some(last) = out.last_mut() {
+                        last.1.push(',');
+                        last.1.push_str(item);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// 命令式设置单行背景覆盖：`selector` 为可见行下标（`"2"`）或行 `key()`；`color` 为 `None` 则撤销。
+    pub fn set_row_bg_color(&mut self, selector: &str, color: Option<&str>) {
+        Self::apply_row_color(&mut self.row_bg_map, selector, color);
+    }
+
+    /// 命令式设置单行文字色覆盖（语义同 [`set_row_bg_color`](Table::set_row_bg_color)）。
+    pub fn set_row_text_color(&mut self, selector: &str, color: Option<&str>) {
+        Self::apply_row_color(&mut self.row_text_map, selector, color);
+    }
+
+    /// 批量导入 DSL 解析结果（后写覆盖先写）。
+    pub fn set_row_color_map(&mut self, bg: Vec<(String, String)>, text: Vec<(String, String)>) {
+        self.row_bg_map = bg.into_iter().collect();
+        self.row_text_map = text.into_iter().collect();
+    }
+
+    /// 清空全部单行颜色覆盖（换绑整套数据等场合可用）。
+    pub fn clear_row_colors(&mut self) {
+        self.row_bg_map.clear();
+        self.row_text_map.clear();
+    }
+
+    fn apply_row_color(map: &mut HashMap<String, String>, selector: &str, color: Option<&str>) {
+        match color {
+            Some(c) => {
+                map.insert(selector.to_string(), c.to_string());
+            }
+            None => {
+                map.remove(selector);
+            }
+        }
+    }
+
+    /// 某行在 DSL 直写表里的覆盖样式（下标与 key 双通道，key 优先）；无命中返回 `None`。
+    fn row_color_at(&self, row_idx: usize) -> Option<TableRowStyle> {
+        if self.row_bg_map.is_empty() && self.row_text_map.is_empty() {
+            return None;
+        }
+        let Some(row) = self.data.get(row_idx) else { return None };
+        let key = row.key();
+        let idx = row_idx.to_string();
+        let bg = self.row_bg_map.get(key.as_str()).or_else(|| self.row_bg_map.get(&idx)).cloned();
+        let text = self.row_text_map.get(key.as_str()).or_else(|| self.row_text_map.get(&idx)).cloned();
+        if bg.is_none() && text.is_none() {
+            return None;
+        }
+        Some(TableRowStyle { bg, text })
+    }
+
+    /// 取某行的生效样式 = `row-style` 回调结果（按行下标缓存）叠加 DSL 直写覆盖。
+    /// 同一字段上回调优先（它能看完整表数据再决定），回调没给出的字段由直写表补齐。
     fn row_style_at(&self, row_idx: usize) -> Option<TableRowStyle> {
+        let mut out = self.row_style_callback_at(row_idx);
+        let dsl = self.row_color_at(row_idx);
+        match (&mut out, dsl) {
+            (Some(s), Some(d)) => {
+                if s.bg.is_none() {
+                    s.bg = d.bg;
+                }
+                if s.text.is_none() {
+                    s.text = d.text;
+                }
+                out
+            }
+            (Some(_), None) => out,
+            (None, Some(d)) => Some(d),
+            (None, None) => None,
+        }
+    }
+
+    /// 取 `row-style` 回调对该行的结果（带单行缓存：同一行背景 + 多列文本连续查询不重复跑回调）。
+    fn row_style_callback_at(&self, row_idx: usize) -> Option<TableRowStyle> {
         let name = self.row_style.as_ref()?;
         if let Some((ri, cached)) = &*self.row_style_cache.borrow() {
             if *ri == row_idx {
@@ -1849,6 +1998,9 @@ impl Table {
     fn rebuild_row_slots(&mut self) {
         self.groups.clear();
         self.row_slots.clear();
+        // 行序/行集变了（排序、分组、拖拽换序、树展开）：按行下标记忆的样式缓存当场作废，
+        // 否则排序后首个绘制行可能复用上一帧「同下标不同数据」的旧背景色（改了数据不改背景）。
+        *self.row_style_cache.borrow_mut() = None;
         if self.group_column.is_some() && !self.group_column.map_or(false, |c| c < self.columns.len()) {
             self.group_column = None;
         }
@@ -2495,10 +2647,10 @@ impl Table {
 
         // 检查是否点击了表头（hit_col 同时覆盖锁定列带与可滚带）
         if my >= self.y && my <= self.y + self.header_height {
-            // 多级表头：仅最底层（叶子标题行）参与排序，上层分组标题点击不排序
-            let leaf_top = self.y + self.header_height - self.header_level_h();
+            // 多级表头：仅叶子格所在层带参与排序，上层分组标题点击不排序；
+            // 叶子格顶缘按列取（短链列的叶子自上面几层就开始贯通）。
             if let Some(i) = self.hit_col(mx) {
-                if my >= leaf_top {
+                if my >= self.header_leaf_top(i) {
                     self.sort_by_column(i);
                     return Some(TableClickInfo {
                         row_index: 0,
@@ -2882,20 +3034,10 @@ impl Table {
         let text_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, text_attr)));
 
-        // 合并区分隔线：右缘按列分隔线配置、底缘按行分隔线配置各自绘制（跨越合并宽高）。
-        // 线色与内部网格/外框同源（line_paint），不在此处另算一套。
-        if self.show_column_line {
-            let clw = self.column_line_width.unwrap_or(1.0).max(1.0);
-            if self.has_visible_border() {
-                let vr = Rectangle::new((x + w - clw) as i32, y as i32, clw as i32, h as i32);
-                let vr_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(self.line_paint(self.column_line_color.as_ref())));
-                render.draw_shape(Shape::Rectangle(ShapeAttr(vr, vr_attr)));
-            }
-        }
-        if self.show_row_line {
-            self.draw_row_line_span(render, x, w, y + h);
-        }
+        // 合并区分隔线：右缘走**表体列线**这一族、底缘走**表体行线**这一族，
+        // 开关与取色都在 draw_* 内部解析（跨越合并宽高，不能借外框开关一刀切）。
+        self.draw_column_line_at(render, x + w, y, h);
+        self.draw_row_line_span(render, x, w, y + h);
     }
 
     // ========== 首列复选框（选择列）辅助 ==========
@@ -3380,31 +3522,128 @@ impl Table {
 
     // ========== 渲染辅助方法 ==========
 
-    /// 是否显式配置过边框（`border-color` 或 `border-width`）。
+    /// 是否显式配置过外框（`border-color` 或 `border-width`）。
     ///
-    /// 未配置时，表格默认不再绘制外框线、表头底线、列分隔线（避免主题默认
-    /// 深灰色 `border_color` 在浅色页面上表现为一条不请自来的"灰色框线"），
-    /// 仅在获得焦点时保留焦点描边。
+    /// 未配置时，表格默认不画外框（避免主题默认深灰色 `border_color` 在浅色页面上
+    /// 表现为一条不请自来的"灰色框线"），仅在获得焦点时保留焦点描边。
     fn has_custom_border(&self) -> bool {
         self.border_color.is_some() || self.border_width.is_some()
     }
 
-    /// 是否绘制整副「框」：显式配置过边框，或处于聚焦态（焦点描边）。
+    /// 表级「要画线」意图：显式配过外框、或写了 `border: true`，或处于聚焦态。
     ///
-    /// 外框与内部的行/列分隔线共用这一个开关：配了边框就是外框 + 完整网格，
-    /// 没配就一条线都不画。否则会出现「有横线没有外框」「外框浅灰内线深灰」
-    /// 这类半截观感 —— 要么有框都有，要么都没有。
-    fn has_visible_border(&self) -> bool {
-        self.has_custom_border() || self.is_focused
+    /// 五组线（外框 / 表体行线 / 表体列线 / 表头行线 / 表头列线）默认都跟着这个意图走
+    /// ——旧行为「要么整圈框 + 网格，要么一条线都没有」原样保留，零回归。
+    fn border_intent(&self) -> bool {
+        self.show_border == Some(true) || self.has_custom_border() || self.is_focused
     }
 
-    /// 行线 / 列线的画笔：专属色（`row-line-color` / `column-line-color`）优先，
-    /// 其次沿用表级 `border-color`，两者都没有才回退主题色。四处线（行线、列线、
-    /// 表头层间线、合并区线）统一走这里，保证内线与外框同色。
+    /// 某族线是否被用户点名要过：显式写过该族开关、或配过该族颜色/宽度即算
+    /// （不必再借表级边框意图）。典型用法：只要内线不要外框 → `border: false` + `column-line: true`。
+    fn line_intent(explicit: bool, color: Option<&String>, width: Option<f32>) -> bool {
+        explicit || color.is_some() || width.is_some()
+    }
+
+    /// 表体行线开关生效值：未写 DSL 时默认开（旧行为）。
+    fn row_line_on(&self) -> bool {
+        self.show_row_line.unwrap_or(true)
+    }
+
+    /// 表体列线开关生效值：未写 DSL 时默认关（旧行为）。
+    fn column_line_on(&self) -> bool {
+        self.show_column_line.unwrap_or(false)
+    }
+
+    /// 表体行线这一族是否被点名过。
+    fn row_line_intent(&self) -> bool {
+        Self::line_intent(self.show_row_line.is_some(), self.row_line_color.as_ref(), self.row_line_width)
+    }
+
+    /// 表体列线这一族是否被点名过。
+    fn column_line_intent(&self) -> bool {
+        Self::line_intent(self.show_column_line.is_some(), self.column_line_color.as_ref(), self.column_line_width)
+    }
+
+    /// 外框这一圈是否绘制（`border: false` 可单独关掉外框，不影响任何内线）。
+    pub fn border_visible(&self) -> bool {
+        self.show_border.unwrap_or(true) && self.border_intent()
+    }
+
+    /// 表体行线（相邻数据行之间、末行底缘）是否绘制。
+    pub fn row_line_visible(&self) -> bool {
+        self.row_line_on() && (self.border_intent() || self.row_line_intent())
+    }
+
+    /// 表体列线（数据区竖线、末行以下补齐段）是否绘制。
+    pub fn column_line_visible(&self) -> bool {
+        self.column_line_on() && (self.border_intent() || self.column_line_intent())
+    }
+
+    /// 表头行线（表头底线 + 多级表头层间线）是否绘制。
+    ///
+    /// 表头族被点名单独配置（开关 / 色 / 宽任一）时按自己的开关判定；完全没碰过表头族时
+    /// 开关与意图都跟随表体行线——否则 `column-line: true` 这类只写表体的配置会让竖线
+    /// 在表头与表体之间断开。
+    pub fn header_row_line_visible(&self) -> bool {
+        let own = Self::line_intent(
+            self.header_row_line.is_some(),
+            self.header_row_line_color.as_ref(),
+            self.header_row_line_width,
+        );
+        let show = self.header_row_line.unwrap_or_else(|| self.row_line_on());
+        show && (self.border_intent() || own || self.row_line_intent())
+    }
+
+    /// 表头列线（表头各层格的右缘竖线）是否绘制；继承口径同 [`header_row_line_visible`](Table::header_row_line_visible)。
+    pub fn header_column_line_visible(&self) -> bool {
+        let own = Self::line_intent(
+            self.header_column_line.is_some(),
+            self.header_column_line_color.as_ref(),
+            self.header_column_line_width,
+        );
+        let show = self.header_column_line.unwrap_or_else(|| self.column_line_on());
+        show && (self.border_intent() || own || self.column_line_intent())
+    }
+
+    /// 行线 / 列线的画笔：专属色（`row-line-color` / `column-line-color` 等）优先，
+    /// 其次沿用表级 `border-color`，两者都没有才回退主题色。
+    /// 表头两族先把自己的专属色拼到继承链头部，再走本方法（见 `header_*_line_attrs`）。
     fn line_paint(&self, specific: Option<&String>) -> ColorStyle {
         crate::ui::gradient_util::resolve_paint(
             specific.or(self.border_color.as_ref()),
             crate::theme::get_theme().border_color,
+        )
+    }
+
+    /// 表体行线的（宽度, 画笔）。
+    fn body_row_line_attrs(&self) -> (f32, ColorStyle) {
+        (
+            self.row_line_width.unwrap_or(1.0).max(1.0),
+            self.line_paint(self.row_line_color.as_ref()),
+        )
+    }
+
+    /// 表头行线的（宽度, 画笔）：未单独配置时逐级继承表体行线 → `border-color` → 主题色。
+    fn header_row_line_attrs(&self) -> (f32, ColorStyle) {
+        (
+            self.header_row_line_width.or(self.row_line_width).unwrap_or(1.0).max(1.0),
+            self.line_paint(self.header_row_line_color.as_ref().or(self.row_line_color.as_ref())),
+        )
+    }
+
+    /// 表体列线的（宽度, 画笔）。
+    fn body_column_line_attrs(&self) -> (f32, ColorStyle) {
+        (
+            self.column_line_width.unwrap_or(1.0).max(1.0),
+            self.line_paint(self.column_line_color.as_ref()),
+        )
+    }
+
+    /// 表头列线的（宽度, 画笔）：未单独配置时逐级继承表体列线 → `border-color` → 主题色。
+    fn header_column_line_attrs(&self) -> (f32, ColorStyle) {
+        (
+            self.header_column_line_width.or(self.column_line_width).unwrap_or(1.0).max(1.0),
+            self.line_paint(self.header_column_line_color.as_ref().or(self.column_line_color.as_ref())),
         )
     }
 
@@ -3427,7 +3666,7 @@ impl Table {
     fn draw_border(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 
-        if !self.has_visible_border() {
+        if !self.border_visible() {
             return;
         }
 
@@ -3541,35 +3780,67 @@ impl Table {
     }
 
     /// 在 `[x, x + span_w]` 区间内画一条横线：下缘对齐 `bottom_y`。
-    /// 宽度默认 1px，颜色走 [`line_paint`](Table::line_paint)（专属色 → `border-color` → 主题色）。
-    /// 表头层间线与合并区底缘线复用本方法，避免各自算一套线色。
-    fn draw_row_line_span(&self, render: &mut dyn Render, x: f32, span_w: f32, bottom_y: f32) {
-        if !self.has_visible_border() {
-            return;
-        }
-        let w = self.row_line_width.unwrap_or(1.0).max(1.0);
-        let style = self.line_paint(self.row_line_color.as_ref());
+    /// 线宽与画笔由调用方按族解析后传入，本方法不再自行判开关（保证「同一条几何、不同族样式」可复用）。
+    fn fill_hline(render: &mut dyn Render, x: f32, span_w: f32, bottom_y: f32, w: f32, style: ColorStyle) {
         let rect = Rectangle::new(x as i32, (bottom_y - w) as i32, span_w as i32, w as i32);
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
     }
 
-    /// 绘制一条行分隔线（横线）：其下缘对齐 `bottom_y`，横向铺满表格宽度。
+    /// 画一条竖线：右缘对齐 `right_x`，纵向覆盖 `[top_y, top_y + height]`。样式同 [`fill_hline`](Table::fill_hline)。
+    fn fill_vline(render: &mut dyn Render, right_x: f32, top_y: f32, height: f32, w: f32, style: ColorStyle) {
+        let rect = Rectangle::new((right_x - w) as i32, top_y as i32, w as i32, height as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+    }
+
+    /// 表体行线：在 `[x, x + span_w]` 区间内画一条横线，下缘对齐 `bottom_y`。
+    /// 开关（`row-line` / 边框意图）与样式（`row-line-color` / `row-line-width`）均在内部解析，
+    /// 调用处只保留结构条件（该不该画在这一行），不必各自重复一套取色。
+    fn draw_row_line_span(&self, render: &mut dyn Render, x: f32, span_w: f32, bottom_y: f32) {
+        if !self.row_line_visible() {
+            return;
+        }
+        let (w, style) = self.body_row_line_attrs();
+        Self::fill_hline(render, x, span_w, bottom_y, w, style);
+    }
+
+    /// 表体行线（整宽版）：下缘对齐 `bottom_y`，横向铺满表格宽度。
     fn draw_row_line_at(&self, render: &mut dyn Render, bottom_y: f32) {
         self.draw_row_line_span(render, self.x, self.width, bottom_y);
     }
 
-    /// 绘制一条列分隔线（竖线）：其右缘对齐 `right_x`，纵向覆盖 `[top_y, top_y+height]`。
-    /// 宽度默认 1px，颜色同 [`draw_row_line_span`](Table::draw_row_line_span)。
-    fn draw_column_line_at(&self, render: &mut dyn Render, right_x: f32, top_y: f32, height: f32) {
-        if !self.has_visible_border() {
+    /// 表头行线（表头底线 / 多级表头层间线）：`header-row-line*` 一族自己的开关与样式。
+    fn draw_header_row_line_span(&self, render: &mut dyn Render, x: f32, span_w: f32, bottom_y: f32) {
+        if !self.header_row_line_visible() {
             return;
         }
-        let w = self.column_line_width.unwrap_or(1.0).max(1.0);
-        let style = self.line_paint(self.column_line_color.as_ref());
-        let rect = Rectangle::new((right_x - w) as i32, top_y as i32, w as i32, height as i32);
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+        let (w, style) = self.header_row_line_attrs();
+        Self::fill_hline(render, x, span_w, bottom_y, w, style);
+    }
+
+    /// 表头行线（整宽版）：下缘对齐 `bottom_y`，横向铺满表格宽度。
+    fn draw_header_row_line_at(&self, render: &mut dyn Render, bottom_y: f32) {
+        self.draw_header_row_line_span(render, self.x, self.width, bottom_y);
+    }
+
+    /// 表体列线：右缘对齐 `right_x`，纵向覆盖 `[top_y, top_y + height]`。
+    /// 开关与样式（`column-line*`）同样在内部解析。
+    fn draw_column_line_at(&self, render: &mut dyn Render, right_x: f32, top_y: f32, height: f32) {
+        if !self.column_line_visible() {
+            return;
+        }
+        let (w, style) = self.body_column_line_attrs();
+        Self::fill_vline(render, right_x, top_y, height, w, style);
+    }
+
+    /// 表头列线（表头各层格右缘竖线）：`header-column-line*` 一族自己的开关与样式。
+    fn draw_header_column_line_at(&self, render: &mut dyn Render, right_x: f32, top_y: f32, height: f32) {
+        if !self.header_column_line_visible() {
+            return;
+        }
+        let (w, style) = self.header_column_line_attrs();
+        Self::fill_vline(render, right_x, top_y, height, w, style);
     }
 
     /// 绘制垂直滚动条
@@ -3663,13 +3934,12 @@ impl Table {
             render.pop_clip();
         }
 
-        // 表头底线：作为表头与首行之间的行分隔线（默认开启，受 `row-line` 控制）
-        if self.show_row_line {
-            self.draw_row_line_at(render, self.y + self.header_height);
-        }
+        // 表头底线：表头与首行之间的那条横线，属**表头行线**一族（`header-row-line*`，
+        // 未单独配置时继承 `row-line*`），故不再跟着表体行线的开关走。
+        self.draw_header_row_line_at(render, self.y + self.header_height);
     }
 
-    /// 渲染某一层表头：把相邻「标题链同前缀」的列合并成一组，标题绘制于合并区内。
+    /// 渲染某一层表头：把相邻「标题链同前缀、且占同样层数」的列合并成一组，标题绘制于合并区内。
     /// 叶子层额外绘制排序高亮 / 分组预览高亮 / 排序箭头 / 分组标记；上层分组列不参与排序。
     fn render_header_level(
         &self,
@@ -3692,7 +3962,7 @@ impl Table {
         let mut i = 0usize;
         while i < cols.len() {
             let c0 = cols[i];
-            let k0 = self.header_node_at(c0, level, depth);
+            let k0 = self.header_node_at(c0, level);
             let (begin0, span0) = self.header_node_span(c0, k0, depth);
             if begin0 != level {
                 // 该列当前节点自上层起绘（纵向贯通），本层不重复画
@@ -3702,13 +3972,15 @@ impl Table {
             }
             let prefix = self.columns[c0].header_chain[..=k0].to_vec();
             let mut width = self.columns[c0].width;
-            let mut row_span = span0;
+            let row_span = span0;
             let mut j = i + 1;
             while j < cols.len() {
                 let cj = cols[j];
-                let kj = self.header_node_at(cj, level, depth);
+                let kj = self.header_node_at(cj, level);
                 let (bj, sj) = self.header_node_span(cj, kj, depth);
-                if bj != level {
+                // 层位不同（已被上层格贯通占用）或跨层数不等 → 不能并到同一合并格，
+                // 否则取小层数会在合并格下方留出一条无人绘线的空洞带（边框消失）。
+                if bj != level || sj != span0 {
                     break;
                 }
                 let chain_j = &self.columns[cj].header_chain;
@@ -3716,7 +3988,6 @@ impl Table {
                     break;
                 }
                 width += self.columns[cj].width;
-                row_span = row_span.min(sj);
                 j += 1;
             }
             let cell_y = self.y + level as f32 * level_h;
@@ -3734,13 +4005,11 @@ impl Table {
                 }
             }
 
-            // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
-            if self.show_column_line {
-                self.draw_column_line_at(render, x + width, cell_y, cell_h);
-            }
-            // 层间横线（受 `row-line` 控制）：仅在单元格未贯通到底时补一条
-            if self.show_row_line && level + row_span < depth {
-                self.draw_row_line_span(render, x, width, cell_y + cell_h);
+            // 表头两族线：竖线画在合并格右缘（覆盖本格实际跨的层高），
+            // 横线仅在单元格未贯通到底时补一条底缘（开关 `header-column-line` / `header-row-line`）。
+            self.draw_header_column_line_at(render, x + width, cell_y, cell_h);
+            if level + row_span < depth {
+                self.draw_header_row_line_span(render, x, width, cell_y + cell_h);
             }
 
             // 标题（叶子列额外携带排序箭头与分组标记）
@@ -4001,10 +4270,8 @@ impl Table {
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
-        // 列分隔线（默认关闭，仅 `column-line: true` 时绘制）
-        if self.show_column_line {
-            self.draw_column_line_at(render, x_offset + col.width, y, self.row_height);
-        }
+        // 列分隔线（表体列线一族，`column-line*`；开关与取色在 draw 内部解析）
+        self.draw_column_line_at(render, x_offset + col.width, y, self.row_height);
     }
 
     /// 使用模板渲染数据行
@@ -4411,11 +4678,9 @@ impl Widget for Table {
                     }
                 }
 
-                // 行分隔线（默认开启）：画在本行底缘，模板行、普通行与分组带行均适用。
+                // 行分隔线（表体行线一族，默认开启）：画在本行底缘，模板行、普通行与分组带行均适用。
                 // 合并区会在 pass 2 用底色覆盖其内部线段，并在自身底缘重绘，故合并不产生多余横线。
-                if self.show_row_line {
-                    self.draw_row_line_at(render, row_y + self.row_height);
-                }
+                self.draw_row_line_at(render, row_y + self.row_height);
             }
 
             // pass 2：合并锚点统一置顶绘制（覆盖跨行/跨列区域，规避被后续行背景覆盖）
@@ -4432,7 +4697,7 @@ impl Widget for Table {
             // 竖线补齐到底：数据不满一屏时，末行以下的空白区继续画列分隔线。
             // 列是贯穿整个表体的，只在行内画会让竖线到末行就断掉，看上去
             // 「上半有框、下半没框」。横线不补（空白区没有行）。
-            if self.show_column_line && self.has_visible_border() {
+            if self.column_line_visible() {
                 let content_bottom = self.y + self.header_height
                     + self.slot_count() as f32 * self.row_height
                     - self.scroll_offset_y;
@@ -5111,7 +5376,7 @@ mod tests {
         t.push_column(TableColumn::new("c", "C", 100.0).with_header_chain(vec!["备注".into()]));
         assert_eq!(t.header_depth(), 3, "表头层数取最长标题链");
         assert_eq!(t.header_level_h(), 20.0, "表头总高按层均分");
-        // 长链列逐层各占一格；短链列由节点 0 从顶层纵向贯通到底
+        // 长链列逐层各占一格；单层短链列由唯一节点从顶层纵向贯通到底
         assert_eq!(t.header_node_span(0, 0, 3), (0, 1));
         assert_eq!(t.header_node_span(0, 1, 3), (1, 1));
         assert_eq!(t.header_node_span(0, 2, 3), (2, 1));
@@ -5122,6 +5387,60 @@ mod tests {
         assert_eq!(t.sort_column, None, "顶层分组标题不参与排序");
         assert!(t.handle_mouse_pressed(50.0, 50.0).is_some());
         assert_eq!(t.sort_column, Some(0), "叶子层点击按列排序");
+    }
+
+    /// 混合链长（三层 / 两层 / 一层并存）的多级表头：每列的各节点层区间必须不重叠地
+    /// 铺满 `[0, depth)`。旧口径让短链列的上层节点向下扩层、叶子又钉在最后一层，
+    /// 横向合并只能取最小层数，中间那层没人画格、也就没人画它的右缘列线与底缘行线，
+    /// 表头因此出现一整片「边框消失」的空洞（合并单元格越少线）。
+    #[test]
+    fn multi_level_header_mixed_depth_tiles_without_holes() {
+        // 与示例 ac/table.ui 同构：基本信息→身份→姓名/年龄、基本信息→部门、联系方式→电话、状态
+        let mut t = Table::new(0.0, 0.0, 990.0, 300.0);
+        t.header_height = 90.0;
+        for chain in [
+            vec!["基本信息", "身份", "姓名"],
+            vec!["基本信息", "身份", "年龄"],
+            vec!["基本信息", "部门"],
+            vec!["联系方式", "电话"],
+            vec!["状态"],
+        ] {
+            let mut col = TableColumn::new("f", chain[chain.len() - 1], 100.0);
+            col.header_chain = chain.iter().map(|s| s.to_string()).collect();
+            t.push_column(col);
+        }
+        let depth = t.header_depth();
+        assert_eq!(depth, 3);
+
+        // 逐列：叶子节点吃掉缺的层，各节点层区间恰好铺满表头
+        for ci in 0..t.columns.len() {
+            let len = t.columns[ci].header_chain.len();
+            let mut covered = vec![0usize; depth];
+            for k in 0..len {
+                let (begin, span) = t.header_node_span(ci, k, depth);
+                assert_eq!(begin, k, "列 {} 节点 {} 应起于第 {} 层", ci, k, k);
+                for cell in covered.iter_mut().skip(begin).take(span) {
+                    *cell += 1;
+                }
+            }
+            assert!(
+                covered.iter().all(|&n| n == 1),
+                "列 {} 的表头层覆盖出现空洞/重叠: {:?}",
+                ci,
+                covered
+            );
+        }
+        // 两层链（部门 / 电话）：分组格占第 0 层，叶子格纵向跨越第 1~2 层
+        assert_eq!(t.header_node_span(2, 0, 3), (0, 1), "部门列的「基本信息」只占顶层");
+        assert_eq!(t.header_node_span(2, 1, 3), (1, 2), "部门列的叶子格向下贯通剩余两层");
+        // 第 1 层应取到叶子节点（旧口径此处仍返回上层分组节点，导致该层整格漏画）
+        assert_eq!(t.header_node_at(2, 1), 1);
+
+        // 叶子格顶缘随链长而变：两层链的叶子自第 1 层起可排序，单层链整个表头带都可排序
+        assert_eq!(t.header_leaf_top(2), 30.0);
+        assert_eq!(t.header_leaf_top(4), 0.0);
+        assert!(t.handle_mouse_pressed(250.0, 40.0).is_some(), "两层链叶子的上沿格也应能排序");
+        assert_eq!(t.sort_column, Some(2));
     }
 
     // ===== 单行自定义样式（row-style） =====
@@ -5151,6 +5470,183 @@ mod tests {
         // 关闭后不再生效
         t.set_row_style(None);
         assert!(t.row_style_at(1).is_none());
+    }
+
+    /// DSL 单行配色串的解析：`,` `;` 空格作项分隔，`=` `:` 作选择子与颜色的分隔。
+    /// 渐变值里的逗号会被项分隔符拆碎，故无选择子的残段要回拼到上一条（否则整条颜色失真）。
+    #[test]
+    fn parse_row_color_spec_splits_items_and_rejoins_gradient_commas() {
+        assert_eq!(
+            Table::parse_row_color_spec("2=#FFF7E6, u4=#F0F9EB"),
+            vec![
+                ("2".to_string(), "#FFF7E6".to_string()),
+                ("u4".to_string(), "#F0F9EB".to_string()),
+            ]
+        );
+        // `:` 作键值分隔、`;` 作项分隔同样可用
+        assert_eq!(
+            Table::parse_row_color_spec("1:#ff0000;3:#0000ff"),
+            vec![
+                ("1".to_string(), "#ff0000".to_string()),
+                ("3".to_string(), "#0000ff".to_string()),
+            ]
+        );
+        // 渐变：逗号被当成项分隔，残段（无选择子）回拼进上一条的值
+        let g = Table::parse_row_color_spec("0=linear-gradient(90deg,#ffffff,#ff0000)");
+        assert_eq!(g.len(), 1, "渐变不该被拆成多条");
+        assert_eq!(g[0].0, "0");
+        assert_eq!(g[0].1, "linear-gradient(90deg,#ffffff,#ff0000)");
+        // 无选择子 / 无颜色 → 整条丢弃（首个残段没有可回拼的上一条）
+        assert!(Table::parse_row_color_spec("#FFF7E6").is_empty());
+        assert!(Table::parse_row_color_spec("=red").is_empty());
+        assert!(Table::parse_row_color_spec("2=").is_empty());
+        assert!(Table::parse_row_color_spec("").is_empty());
+    }
+
+    /// 只回背景、不回文字色的行样式回调（用于验证与 DSL 直写的逐字段合并）。
+    fn callback_bg_only(args: &RowStyleArgs) -> Option<TableRowStyle> {
+        if args.row_index == 1 {
+            Some(TableRowStyle::new(Some("#000000"), None))
+        } else {
+            None
+        }
+    }
+
+    /// 回调与 DSL 直写并存时按字段合并：回调已给出的字段保持优先，回调没给的字段由直写补齐。
+    #[test]
+    fn row_style_callback_and_dsl_map_merge_field_wise() {
+        register_table_row_style("unit-test-bg-only", callback_bg_only);
+        let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["r0".to_string(), "r1".to_string(), "r2".to_string()]);
+        t.set_row_style(Some("unit-test-bg-only".to_string()));
+        t.set_row_color_map(
+            vec![
+                ("1".to_string(), "#FFF7E6".to_string()),
+                ("r2".to_string(), "#F0F9EB".to_string()),
+            ],
+            vec![("1".to_string(), "#123456".to_string())],
+        );
+
+        let s = t.row_style_at(1).expect("回调命中行 1");
+        assert_eq!(s.bg.as_deref(), Some("#000000"), "回调已给出的背景不该被 DSL 覆盖");
+        assert_eq!(s.text.as_deref(), Some("#123456"), "回调未给出的文字色由 DSL 补齐");
+        // 回调未命中的行仍走 DSL 直写（此处按 key 命中）
+        let s2 = t.row_style_at(2).expect("DSL 命中行 2");
+        assert_eq!(s2.bg.as_deref(), Some("#F0F9EB"));
+        assert_eq!(s2.text, None);
+        assert!(t.row_style_at(0).is_none(), "两条通道都没命中");
+    }
+
+    /// 只认 key = r1 的行样式回调（用于验证行序变化后缓存必须作废）。
+    fn callback_by_key(args: &RowStyleArgs) -> Option<TableRowStyle> {
+        if args.key == "r1" {
+            Some(TableRowStyle::new(Some("#FFF7E6"), None))
+        } else {
+            None
+        }
+    }
+
+    /// 行样式缓存的键只是行下标：排序换序后同一行下标对应另一条数据，
+    /// 不作废就会把上一轮那行的背景色画到这一行上（换序后首个绘制行尤其明显）。
+    #[test]
+    fn reordering_rows_invalidates_row_style_cache() {
+        register_table_row_style("unit-test-key-row", callback_by_key);
+        let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["r1".to_string(), "r0".to_string(), "r2".to_string()]);
+        t.set_row_style(Some("unit-test-key-row".to_string()));
+
+        assert!(t.row_style_at(0).is_some(), "初始首行是 r1 → 回调命中");
+        t.sort_column = Some(0);
+        t.sort_ascending = true;
+        t.apply_sort();
+        assert_eq!(t.data[0].key(), "r0", "升序后首行应变为 r0");
+        assert!(t.row_style_cache.borrow().is_none(), "换序后必须作废行样式缓存");
+        assert!(t.row_style_at(0).is_none(), "换序后不该复用上一轮的旧背景");
+        assert!(t.row_style_at(1).is_some(), "r1 落到第 1 行，按新序命中");
+    }
+
+    /// DSL 静态通道：五族线的开关 / 色 / 宽与单行颜色直写都必须由工厂臂（`create_widget`）落到字段，
+    /// 否则 `.ui` 里写了也白写（布尔与字符串属性不走运行期 `set_attr` 那条路）。
+    /// 顺带钉住词法层的两个易碎点：双引号串内的 `#RRGGBB` 与逗号不被拆散、`border` 的三种写法都能吃下。
+    #[test]
+    fn dsl_line_family_and_row_color_attrs_reach_fields() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        // Table 不可 Clone（内含回调与 RefCell），故以闭包在锁内就地断言
+        let inspect = |src: &str, f: &dyn Fn(&Table)| {
+            let comps = parse_layout(src);
+            let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+            let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+                .expect("Table 应创建成功");
+            let guard = ptr.lock().unwrap();
+            f(guard.as_any().downcast_ref::<Table>().expect("应为 Table"));
+        };
+
+        // 五族开关的多种写法：false / true / "on" / 1
+        inspect(
+            r#"Table {
+                width: 400px height: 200px
+                border: false
+                row-line: true
+                column-line: "on"
+                header-row-line: 1
+                header-column-line: false
+                header-column-line-color: #ff0000
+                header-row-line-width: 2
+                row-bg-color: "1=#FFF7E6, u4=#F0F9EB"
+                row-text-color: "1=#B88230"
+                Column { field: "name" title: "N" width: 100 }
+            }"#,
+            &|t| {
+                assert_eq!(t.show_border, Some(false), "border: false 应只关掉外框而不牵连内线");
+                assert_eq!(t.show_row_line, Some(true));
+                assert_eq!(t.show_column_line, Some(true), "字符串 on/off 形态同样可用");
+                assert_eq!(t.header_row_line, Some(true), "数值 1 等价 true");
+                assert_eq!(t.header_column_line, Some(false), "表头列线可单独关闭");
+                assert_eq!(t.header_column_line_color.as_deref(), Some("#ff0000"));
+                assert_eq!(t.header_row_line_width, Some(2.0));
+                // 引号内的逗号与 `#` 未被词法层拆散，两个选择子都进了直写表
+                assert_eq!(t.row_bg_map.get("1").map(String::as_str), Some("#FFF7E6"));
+                assert_eq!(t.row_bg_map.get("u4").map(String::as_str), Some("#F0F9EB"));
+                assert_eq!(t.row_text_map.get("1").map(String::as_str), Some("#B88230"));
+            },
+        );
+
+        // 简写形态：只在未显式写单值时回填 border_width / border_color，并把开关置真
+        // （词法层会把 3 位色扩成 6 位：#ccc → #cccccc）
+        inspect(
+            r#"Table { width: 400px height: 200px border: 1px solid #ccc }"#,
+            &|t| {
+                assert_eq!(t.show_border, Some(true));
+                assert_eq!(t.border_width, Some(1.0));
+                assert_eq!(t.border_color.as_deref(), Some("#cccccc"));
+            },
+        );
+
+        // 单值写在前面时不被简写覆盖
+        inspect(
+            r#"Table { width: 400px height: 200px border-width: 3 border-color: #e4e7ed border: 1px solid #ccc }"#,
+            &|t| {
+                assert_eq!(t.border_width, Some(3.0), "显式 border-width 不该被简写回填覆盖");
+                assert_eq!(t.border_color.as_deref(), Some("#e4e7ed"));
+                assert_eq!(t.show_border, Some(true));
+            },
+        );
+
+        // 全不写 → 五族开关维持「未表态」，观感由表级意图与默认值决定（零回归）
+        inspect(r#"Table { width: 400px height: 200px }"#, &|t| {
+            assert_eq!(t.show_border, None);
+            assert_eq!(t.show_row_line, None);
+            assert_eq!(t.show_column_line, None);
+            assert_eq!(t.header_row_line, None);
+            assert_eq!(t.header_column_line, None);
+        });
     }
 
     // ===== 多级树形数据 =====
@@ -5310,5 +5806,308 @@ mod tests {
         t.expand_all_tree_rows();
         assert_eq!(t.data.len(), 4, "展开后：技术中心/前端组/基础平台/市场中心");
         assert_eq!(t.tree_indent_of(2), 2, "孙行缩进两层");
+    }
+}
+
+// 多级表头合并区的边框像素级回归：几何公式只能证明层数算得对，真正要守的是「合并格四边有线」。
+// 混合链长（三层 / 两层 / 一层）下逐层取样列线，并反向断言合并区内部不被补上多余线。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod merged_header_border_tests {
+    use super::*;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+
+    const PW: usize = 900;
+    const PH: usize = 300;
+
+    /// 表头三层 × 单层高 30px：链长 3/3/2/2/2/1，叶子格向下补齐缺的层。
+    fn mixed_table() -> Table {
+        let mut t = Table::new(0.0, 0.0, PW as f32, PH as f32);
+        t.header_height = 90.0;
+        t.row_height = 30.0;
+        // 线色取品红，与表头底色 / 正文墨迹都不重色，便于逐像素辨认
+        t.border_color = Some("#ff00ff".to_string());
+        t.border_width = Some(1.0);
+        t.show_column_line = Some(true);
+        t.show_row_line = Some(true);
+        for (chain, w) in [
+            (vec!["基本信息", "身份", "姓名"], 130.0),
+            (vec!["基本信息", "身份", "年龄"], 90.0),
+            (vec!["基本信息", "部门"], 150.0),
+            (vec!["联系方式", "电话"], 170.0),
+            (vec!["联系方式", "邮箱"], 240.0),
+            (vec!["状态"], 110.0),
+        ] {
+            let title = chain[chain.len() - 1].to_string();
+            let mut col = TableColumn::new("f", &title, w);
+            col.header_chain = chain.iter().map(|s| s.to_string()).collect();
+            t.push_column(col);
+        }
+        t
+    }
+
+    /// 渲染后取缓冲（0x00RRGGBB）。
+    fn pixels(t: &Table) -> Vec<u32> {
+        let mut render = TinySkiaRender::new(PW as u32, PH as u32);
+        render.set_scale_factor(1.0);
+        Widget::render(t, &mut render);
+        let mut buf = vec![0u32; PW * PH];
+        render.render_to_buffer(&mut buf);
+        buf
+    }
+
+    /// 本名列分隔线是否存在：竖线右缘对齐 `right_x`，故取像素列 `right_x - 1`；`bottom_y` 同取上邻行。
+    fn has_vline(buf: &[u32], right_x: usize, y: usize) -> bool {
+        let v = buf[y * PW + right_x - 1];
+        ((v >> 16) & 0xff) > 200 && ((v >> 8) & 0xff) < 80 && (v & 0xff) > 200
+    }
+
+    fn has_hline(buf: &[u32], x: usize, bottom_y: usize) -> bool {
+        let v = buf[(bottom_y - 1) * PW + x];
+        ((v >> 16) & 0xff) > 200 && ((v >> 8) & 0xff) < 80 && (v & 0xff) > 200
+    }
+
+    #[test]
+    fn merged_header_cells_keep_their_borders() {
+        let buf = pixels(&mixed_table());
+
+        // 第 0 层：基本信息（0~370）/ 联系方式（370~780）/ 状态（780~890，整格贯通）
+        // 「身份」与「基本信息」之间、以及合并区中间（x=220）不应出现竖线。
+        for y in [10usize, 20] {
+            assert!(has_vline(&buf, 370, y), "第 0 层基本信息右缘无线");
+            assert!(has_vline(&buf, 780, y), "第 0 层联系方式右缘无线");
+            assert!(!has_vline(&buf, 220, y), "合并区内部第 0 层不应补线");
+        }
+        // 层间线：基本信息（370 宽）与联系方式（410 宽）各自底缘
+        for x in [100usize, 300, 369, 400, 700] {
+            assert!(has_hline(&buf, x, 30), "第 0 层底缘层间线在 x={x} 缺失");
+        }
+
+        // 第 1 层：身份(0~220) / 部门(220~370、跨两层) / 电话 / 邮箱
+        // x=370 就是旧口径里那片空洞的右缘——当时该列本层整格未绘制，线也跟着消失。
+        for y in [40usize, 50] {
+            for right_x in [220usize, 370, 540, 780] {
+                assert!(has_vline(&buf, right_x, y), "第 1 层 x={right_x} 列线缺失（合并格右缘）");
+            }
+        }
+
+        // 第 2 层：姓名(0~130) / 年龄(130~220)，部门/电话/邮箱 由上一层的跨层格继续画线
+        for y in [65usize, 80] {
+            for right_x in [130usize, 220, 370, 540, 780] {
+                assert!(has_vline(&buf, right_x, y), "第 2 层 x={right_x} 列线缺失");
+            }
+        }
+
+        // 跨层合并格内部不得被补上横线：220~370 区间在 y=60 处仍是部门格内部
+        for x in [250usize, 300, 360] {
+            assert!(!has_hline(&buf, x, 60), "跨层合并格内部被画了横线 x={x}");
+        }
+        // 但同层的身份格底缘照旧有线
+        for x in [50usize, 150, 219] {
+            assert!(has_hline(&buf, x, 60), "身份格底缘层间线在 x={x} 缺失");
+        }
+    }
+}
+
+// 五组线（外框 / 表体行线 / 表体列线 / 表头行线 / 表头列线）分族开关、跨族继承、
+// 族内配色，以及单行颜色（DSL 直写 + `row-style` 回调）的像素级回归。
+// 几何全取整数（表头 30 + 4 行 × 30 = 150 = 画布高）；各族用互不相同的原色，
+// 这样「眼前这条线到底由哪一族画的」在像素上可以直接分辨，不至于靠回退链混为一谈。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod line_family_tests {
+    use super::*;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+
+    const PW: usize = 600;
+    const PH: usize = 150;
+
+    /// 三列 × 200（列右缘在 200 / 400 / 600）、四行数据的单层表头表。
+    fn fixture() -> Table {
+        let mut t = Table::new(0.0, 0.0, PW as f32, PH as f32);
+        t.header_height = 30.0;
+        t.row_height = 30.0;
+        t.add_column_fixed("value", "A", 200.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("other", "B", 200.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("more", "C", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec![
+            "u1".to_string(),
+            "u2".to_string(),
+            "u3".to_string(),
+            "u4".to_string(),
+        ]);
+        t
+    }
+
+    /// 渲染后取缓冲（0x00RRGGBB）。
+    fn pixels(t: &Table) -> Vec<u32> {
+        let mut render = TinySkiaRender::new(PW as u32, PH as u32);
+        render.set_scale_factor(1.0);
+        Widget::render(t, &mut render);
+        let mut buf = vec![0u32; PW * PH];
+        render.render_to_buffer(&mut buf);
+        buf
+    }
+
+    fn color(buf: &[u32], x: usize, y: usize) -> (u8, u8, u8) {
+        let v = buf[y * PW + x];
+        (
+            ((v >> 16) & 0xff) as u8,
+            ((v >> 8) & 0xff) as u8,
+            (v & 0xff) as u8,
+        )
+    }
+
+    const MAGENTA: (u8, u8, u8) = (255, 0, 255);
+    const BLUE: (u8, u8, u8) = (0, 0, 255);
+    const CYAN: (u8, u8, u8) = (0, 255, 255);
+    const GREEN: (u8, u8, u8) = (0, 255, 0);
+
+    /// 采样 x 均避开文字：表头标题居中于 100/300/500，数据文字只占首列（x<40），
+    /// 行背景取样固定在末列右侧 x=560。
+    #[test]
+    fn unset_table_draws_no_line_at_all() {
+        let t = fixture();
+        // 零回归：一个属性都没写时五组线全部不画（旧口径同样靠 `has_visible_border` 关掉全部）
+        assert!(!t.border_visible());
+        assert!(!t.row_line_visible());
+        assert!(!t.column_line_visible());
+        assert!(!t.header_row_line_visible());
+        assert!(!t.header_column_line_visible());
+
+        let buf = pixels(&t);
+        // 表头底线位（y=29）/ 首行底线位（y=59）/ 首列右缘位（x=199）都与同带无关点同色
+        assert_eq!(color(&buf, 250, 29), color(&buf, 250, 24), "默认不该有表头底线");
+        assert_eq!(color(&buf, 250, 59), color(&buf, 250, 50), "默认不该有行线");
+        assert_eq!(color(&buf, 199, 75), color(&buf, 190, 75), "默认不该有列线");
+        assert_eq!(color(&buf, 0, 75), color(&buf, 6, 75), "默认不该有外框");
+    }
+
+    #[test]
+    fn border_color_switches_the_whole_grid_on() {
+        let mut t = fixture();
+        t.border_color = Some("#ff00ff".to_string());
+        t.show_column_line = Some(true);
+        assert!(t.border_visible() && t.row_line_visible() && t.column_line_visible());
+        assert!(t.header_row_line_visible() && t.header_column_line_visible());
+
+        let buf = pixels(&t);
+        assert_eq!(color(&buf, 0, 75), MAGENTA, "左边外框");
+        assert_eq!(color(&buf, 250, 29), MAGENTA, "表头底线");
+        assert_eq!(color(&buf, 250, 59), MAGENTA, "表体行线");
+        assert_eq!(color(&buf, 199, 75), MAGENTA, "表体列线");
+        assert_eq!(color(&buf, 199, 15), MAGENTA, "表头列线");
+    }
+
+    /// 典型新需求「只要内线不要外框」：`border: false` + 只点名列线，不应连带关掉别的族。
+    #[test]
+    fn naming_one_family_draws_it_without_any_frame() {
+        let mut t = fixture();
+        t.show_border = Some(false);
+        t.show_column_line = Some(true);
+        t.column_line_color = Some("#ff00ff".to_string());
+        assert!(!t.border_visible(), "border: false 只关外框");
+        assert!(t.column_line_visible(), "显式写过开关即构成本族意图，不必再配 border-color");
+        assert!(t.header_column_line_visible(), "表头列线未单独配置 → 继承表体列线意图");
+        assert!(!t.row_line_visible() && !t.header_row_line_visible(), "没被点名的族保持默认");
+
+        let buf = pixels(&t);
+        assert_eq!(color(&buf, 199, 75), MAGENTA, "表体列线");
+        assert_eq!(color(&buf, 199, 15), MAGENTA, "表头列线（不让竖线在表头与表体之间断开）");
+        assert_ne!(color(&buf, 0, 75), MAGENTA, "外框不该被画");
+        assert_ne!(color(&buf, 250, 59), MAGENTA, "行线不该被画");
+        assert_ne!(color(&buf, 250, 29), MAGENTA, "表头底线不该被画");
+    }
+
+    /// 表头两族可单独关掉，不牵连表体同族。
+    #[test]
+    fn header_families_can_be_switched_off_alone() {
+        let mut t = fixture();
+        t.border_color = Some("#ff00ff".to_string());
+        t.show_column_line = Some(true);
+        t.header_column_line = Some(false);
+        t.header_row_line = Some(false);
+        assert!(t.row_line_visible() && t.column_line_visible());
+        assert!(!t.header_column_line_visible() && !t.header_row_line_visible());
+
+        let buf = pixels(&t);
+        assert_eq!(color(&buf, 199, 15), color(&buf, 190, 15), "表头列线被单独关掉");
+        assert_eq!(color(&buf, 250, 29), color(&buf, 250, 24), "表头底线被单独关掉");
+        assert_eq!(color(&buf, 199, 75), MAGENTA, "表体列线不受影响");
+        assert_eq!(color(&buf, 250, 59), MAGENTA, "表体行线不受影响");
+    }
+
+    /// 各族自己的颜色/宽度生效；表头族未配时逐级继承表体同族 → `border-color` → 主题。
+    #[test]
+    fn each_family_uses_its_own_color_and_width() {
+        let mut t = fixture();
+        t.border_color = Some("#ff00ff".to_string()); // 外框 + 表体列线（回退）
+        t.show_column_line = Some(true);
+        t.row_line_color = Some("#0000ff".to_string()); // 表体行线：蓝、宽 3
+        t.row_line_width = Some(3.0);
+        t.header_row_line_color = Some("#00ffff".to_string()); // 表头行线：青、宽继承 3
+        t.header_column_line_color = Some("#00ff00".to_string()); // 表头列线：绿、宽 5
+        t.header_column_line_width = Some(5.0);
+
+        let buf = pixels(&t);
+        assert_eq!(color(&buf, 0, 75), MAGENTA, "外框用 border-color");
+        assert_eq!(color(&buf, 199, 75), MAGENTA, "表体列线回退 border-color");
+        assert_eq!(color(&buf, 250, 59), BLUE, "表体行线用族内色");
+        assert_eq!(color(&buf, 250, 57), BLUE, "表体行线宽 3：上沿也在");
+        assert_eq!(color(&buf, 250, 56), color(&buf, 250, 50), "宽外不多画");
+        assert_eq!(color(&buf, 250, 29), CYAN, "表头行线用族内色");
+        assert_eq!(color(&buf, 250, 27), CYAN, "表头行线宽度继承表体行线");
+        assert_eq!(color(&buf, 199, 15), GREEN, "表头列线用自己的色");
+        assert_eq!(color(&buf, 195, 15), GREEN, "表头列线用自己的宽 5");
+        assert_eq!(color(&buf, 194, 15), color(&buf, 190, 15), "表头列线宽外不多画");
+    }
+
+    /// DSL 直写单行背景：选择子既可用可见行下标，也可用行 `key()`。
+    #[test]
+    fn dsl_row_bg_paints_only_the_matched_rows() {
+        let mut t = fixture();
+        t.set_row_color_map(
+            vec![
+                ("2".to_string(), "#FFF7E6".to_string()),
+                ("u4".to_string(), "#F0F9EB".to_string()),
+            ],
+            Vec::new(),
+        );
+        let buf = pixels(&t);
+        assert_eq!(color(&buf, 560, 105), (255, 247, 230), "下标选择子未生效");
+        assert_eq!(color(&buf, 560, 135), (240, 249, 235), "key 选择子未生效");
+        assert_eq!(color(&buf, 560, 45), color(&buf, 560, 75), "未命中的行保持默认底色");
+        assert_ne!(color(&buf, 560, 45), (255, 247, 230));
+    }
+
+    /// 奇数行走 `row-style` 回调，首行走 DSL 直写：两条通道都要真的落到像素上且互不串扰。
+    #[test]
+    fn row_bg_from_callback_and_dsl_both_reach_pixels() {
+        register_table_row_style("line-family-odd-row", odd_row_style);
+        let mut t = fixture();
+        t.set_row_style(Some("line-family-odd-row".to_string()));
+        t.set_row_color_map(
+            vec![("u1".to_string(), "#FFF7E6".to_string())],
+            Vec::new(),
+        );
+
+        let buf = pixels(&t);
+        assert_eq!(color(&buf, 560, 45), (255, 247, 230), "DSL 直写的行背景");
+        assert_eq!(color(&buf, 560, 75), (240, 249, 235), "回调给奇数行的背景");
+        assert_eq!(color(&buf, 560, 135), (240, 249, 235), "另一奇数行同样走回调");
+        let plain = color(&buf, 560, 105);
+        assert_ne!(plain, (255, 247, 230), "偶数行不该被 DSL 串色");
+        assert_ne!(plain, (240, 249, 235), "偶数行不该被回调串色");
+        // 悬停/选中优先级高于单行样式（旧口径不变）
+        t.selected_row = Some(0);
+        let picked = color(&pixels(&t), 560, 45);
+        assert_ne!(picked, (255, 247, 230), "选中行应用选中色而不是单行自定义背景");
+    }
+
+    /// 奇数下标行返回背景色（只回背景，文字色沿用默认）。
+    fn odd_row_style(args: &RowStyleArgs) -> Option<TableRowStyle> {
+        if args.row_index % 2 == 1 {
+            Some(TableRowStyle::new(Some("#F0F9EB"), None))
+        } else {
+            None
+        }
     }
 }

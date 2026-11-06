@@ -504,8 +504,11 @@ impl Parser {
             } else {
                 self.parse_attr_value()
             }
-        } else if key == "border" || key == "focus_border" {
-            // 专门处理 border 和 focus_border 属性，三个值
+        } else if (key == "border" || key == "focus_border") && self.is_border_shorthand() {
+            // CSS 三段简写（厚度 线型 颜色，如 `1px solid #ccc`）才走本分支。
+            // 其余写法（`border: false`、`border: "none"`、`border: #ccc`、`border: {{expr}}`）
+            // 是「开关 / 单值」语义，交给下面的一般分支：旧代码对 border 无条件按三段强读，
+            // 凑不满三段会在 unwrap() 上 panic，还会把下一个属性名当作三段之一吞掉。
             let val1 = self.parse_single_attr_value_border().unwrap();
             let val2 = self.parse_single_attr_value_border().unwrap();
             let val3 = self.parse_single_attr_value_border().unwrap();
@@ -573,6 +576,45 @@ impl Parser {
             }
             _ => None,
         }
+    }
+
+    /// 判断 border / focus_border 的后续 token 是否构成 CSS 三段简写（厚度 线型 颜色）。
+    /// 逐段消耗「数值（可带单位）/ 颜色 / 字符串 / 标识符」；遇到属性名（`Ident` 紧跟 `:`）、
+    /// 子组件标签（`Ident` 紧跟 `{`）、右花括号或不属于简写词形的 token 即停。
+    /// 只有能连足三段时才按简写读，否则归为「开关 / 单值」写法。
+    fn is_border_shorthand(&self) -> bool {
+        let mut parts = 0usize;
+        let mut k = self.pos;
+        while k < self.tokens.len() {
+            if matches!(self.tokens[k], Token::RBrace) {
+                break;
+            }
+            // 属性名或子组件标签：简写到此为止（剩余段数不足）
+            if let Token::Ident(_) = &self.tokens[k] {
+                if matches!(self.tokens.get(k + 1), Some(Token::Colon) | Some(Token::LBrace)) {
+                    break;
+                }
+            }
+            match &self.tokens[k] {
+                Token::Number(_) => {
+                    parts += 1;
+                    k += 1;
+                    // 单位跟在其后，与数值同属一段
+                    if matches!(self.tokens.get(k), Some(Token::Unit(_))) {
+                        k += 1;
+                    }
+                }
+                Token::Color(_) | Token::StringLit(_) | Token::Ident(_) => {
+                    parts += 1;
+                    k += 1;
+                }
+                _ => break,
+            }
+            if parts >= 3 {
+                return true;
+            }
+        }
+        false
     }
 
     /// 检查下一个 token 是否是一个属性名或者结束标记
@@ -775,6 +817,48 @@ mod tests {
         assert!(matches!(a.get("radius"), Some(AttrValue::Number(4.0, _))));
     }
 
+    /// `border` 早先被无条件按三段简写强读，`border: false` 这类开关写法会在 unwrap() 上 panic。
+    /// 现只在词形确实凑足三段时才走简写，单值写法（布尔 / 字符串 / 仅颜色）归为普通值。
+    #[test]
+    fn border_bool_and_string_switches_are_single_values() {
+        let a = attrs_of(r#"Table { border: false; row-line: true }"#);
+        assert!(matches!(a.get("border"), Some(AttrValue::Bool(false))),
+            "border: false 应为单值布尔，实际={:?}", a.get("border"));
+        assert!(matches!(a.get("row-line"), Some(AttrValue::Bool(true))), "相邻属性不得被简写吞掉");
+
+        let a = attrs_of(r#"Table { border: "none"; border-width: 2 }"#);
+        assert!(matches!(a.get("border"), Some(AttrValue::String(s)) if s == "none"),
+            "border: \"none\" 应为单值字符串，实际={:?}", a.get("border"));
+        assert!(matches!(a.get("border-width"), Some(AttrValue::Number(2.0, _))));
+    }
+
+    /// 只写颜色的 `border: #ff0000` 凑不满三段：旧实现会把下一个属性名当作第二段吞掉再 panic。
+    #[test]
+    fn border_color_only_does_not_swallow_next_attr() {
+        let a = attrs_of(r#"Box { border: #ff0000; color: #00ff00 }"#);
+        assert!(matches!(a.get("border"), Some(AttrValue::Color(c)) if c == "#ff0000"),
+            "实际={:?}", a.get("border"));
+        assert!(matches!(a.get("color"), Some(AttrValue::Color(c)) if c == "#00ff00"),
+            "下一个属性不得被当作简写段消耗，实际={:?}", a.get("color"));
+    }
+
+    /// 不带单位的三段（`1 solid #ccc`）仍属简写，保持原有行为。
+    #[test]
+    fn border_shorthand_without_unit() {
+        let a = attrs_of(r#"Button { border: 1 solid #cccccc; radius: 4px }"#);
+        assert!(matches!(a.get("border"), Some(AttrValue::Border(..))));
+        assert!(matches!(a.get("radius"), Some(AttrValue::Number(4.0, _))));
+    }
+
+    /// 单行配色串写在双引号内：`#` 颜色与逗号不得被拆开（否则 DSL 直写行颜色到不了组件）。
+    #[test]
+    fn row_color_spec_keeps_hash_and_comma_inside_quotes() {
+        let a = attrs_of(r#"Table { row-bg-color: "1=#FFF7E6, u4=#F0F9EB"; row-text-color: "1=#B88230" }"#);
+        assert!(matches!(a.get("row-bg-color"), Some(AttrValue::String(s)) if s == "1=#FFF7E6, u4=#F0F9EB"),
+            "实际={:?}", a.get("row-bg-color"));
+        assert!(matches!(a.get("row-text-color"), Some(AttrValue::String(s)) if s == "1=#B88230"));
+    }
+
     #[test]
     fn nested_children_with_semicolon() {
         let comps = parse_layout(
@@ -933,5 +1017,47 @@ mod tests {
         let a = attrs_of(r#"Html { url: url("https://x.com/a") }"#);
         assert!(matches!(a.get("url"), Some(AttrValue::Url(u)) if u == "https://x.com/a"),
             "属性名 url + url() 函数值应各自正确解析，实际={:?}", a.get("url"));
+    }
+
+    /// 全量资源门禁：随仓发布的每个 `.ui`（example + designer）都必须能被运行期词法分析器吃掉。
+    /// `ast::tests` 的 diff-free 门禁只管「读得进、写得回」（设计器那一半），本门禁补的是
+    /// 「造得出控件」（运行期构建那一半）——两者词法规则不同，`border: false` 被三段简写强读
+    /// 至 panic 那一类只走本条路径才会暴露（参见 `border_bool_and_string_switches_are_single_values`）。
+    #[test]
+    fn every_shipped_ui_asset_parses() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+            entries.sort();
+            for p in entries {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("ui") {
+                    out.push(p);
+                }
+            }
+        }
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let mut files = Vec::new();
+        walk(&root.join("huiyu-gui-example").join("assets").join("ui"), &mut files);
+        walk(&root.join("huiyu-gui-designer").join("assets").join("ui"), &mut files);
+        assert!(files.len() > 40, "扫到资源过少（仅 {}），疑似目录错位", files.len());
+
+        let mut bad: Vec<String> = Vec::new();
+        for f in &files {
+            let src = std::fs::read_to_string(f).unwrap();
+            // panic 即词法/语法不吃这种写法，catch_unwind 汇总后一次报全
+            let r = std::panic::catch_unwind(|| parse_layout(&src));
+            match r {
+                Ok(comps) if comps.is_empty() => bad.push(format!("{:?} 解析为空", f.file_name().unwrap())),
+                Ok(_) => {}
+                Err(_) => bad.push(format!("{:?} 解析 panic", f.file_name().unwrap())),
+            }
+        }
+        assert!(bad.is_empty(), "{} 个文件中有 {} 个无法构建：\n{}", files.len(), bad.len(), bad.join("\n"));
     }
 }
