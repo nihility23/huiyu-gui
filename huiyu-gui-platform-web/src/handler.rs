@@ -293,6 +293,7 @@ impl WebApp {
                 render.set_window_id(window_id);
                 let win = Window {
                     winit_window: arc_win2.clone(),
+                    id: window_id,
                     surface,
                     render,
                     window_attr,
@@ -352,6 +353,7 @@ impl WebApp {
             let surface = WebCanvasSurface::new(canvas);
             let win = Window {
                 winit_window: arc_win.clone(),
+                id: window_id,
                 surface: Box::new(surface),
                 window_attr,
                 scale_factor,
@@ -475,6 +477,9 @@ impl ApplicationHandler<UserEvent> for WebApp {
             UserEvent::StartupWindowsReady => {}
             // Android 软键盘唤醒专用空操作；Web 软键盘由浏览器聚焦自动弹，兜底忽略。
             UserEvent::ImePoll => {}
+            // mac Metal 主线程重提交唤醒为桌面专属路径；Web 呈现面同步落屏，
+            // requires_main_thread_present()==false 永不投递本事件，兜底忽略。
+            UserEvent::RepublishWindow(_) => {}
             // Web 的 Html 叠加由 `WebWebview` 直接操作 DOM（单线程），不经事件循环代理投递，
             // 故正常不会收到此事件；为跨 target 类型一致保留变体，兜底忽略。
             UserEvent::HtmlOp(_) => {}

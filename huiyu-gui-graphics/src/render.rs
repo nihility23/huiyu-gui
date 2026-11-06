@@ -355,4 +355,18 @@ pub trait PresentSurface: Send {
     /// 把 `render` 当前帧提交到屏幕：实现内部负责取回目标缓冲、按 `render` 的
     /// `force_full_damage`/`take_present_damage` 契约做局部或全量提交。
     fn present(&mut self, render: &mut dyn Render);
+
+    /// 本表面的 [`present`](Self::present) 是否**必须在 winit 主线程**执行才能可靠上屏。
+    ///
+    /// 默认 `false`：softbuffer（CoreGraphics 后备缓冲）、Android（ANativeWindow）、Web 的提交
+    /// 均为跨线程同步落屏，无主线程事务依赖，故事件线程 inline present 即可、行为不变。
+    ///
+    /// macOS `CAMetalLayer` 表面覆写为 `true`：其 `nextDrawable` 取回与 `presentsWithTransaction(true)`
+    /// 的屏幕合成绑定主线程 `CATransaction` 提交。若在非主线程（如 UI 消息循环线程）inline present,
+    /// 画面真正上屏会被推迟到主线程被下一个 OS 事件唤醒去 commit——表现为「点击后不动、再动一下才刷新」,
+    /// 且与单次 present 的 CPU 成本无关。core 的 `Window::present` 据此在**非主线程**遇需主线程的表面时,
+    /// 不在本线程提交,改置 `needs_full_present` + `request_redraw` 回投主线程 `RedrawRequested` 统一 present。
+    fn requires_main_thread_present(&self) -> bool {
+        false
+    }
 }

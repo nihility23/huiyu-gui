@@ -254,6 +254,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
 
             let win = Window {
                 winit_window: arc_win.clone(),
+                id: arc_win.id().into(),
                 surface: Box::new(surface),
                 window_attr,
                 scale_factor,
@@ -364,6 +365,9 @@ impl ApplicationHandler<UserEvent> for NativeApp {
             UserEvent::ImePoll => {
                 poll_ime_transition(true);
             }
+            // mac Metal 主线程重提交唤醒为桌面专属路径；Android 呈现面同步落屏，
+            // requires_main_thread_present()==false 永不投递本事件，兜底忽略。
+            UserEvent::RepublishWindow(_) => {}
             // Html 组件 webview 指令：本回调运行于 winit 主循环线程（android_native_app_glue 线程，
             // 非 Java UI 线程），据命令调 Java 桥 HuiyuWebview；桥内 runOnUiThread 落 UI 线程操作
             // 真实 WebView（桌面同位置直接操作主线程持有的 wry::WebView，Android 句柄全在 Java 侧）。
@@ -947,6 +951,7 @@ impl ApplicationHandler<UserEvent> for NativeApp {
                     
                     let win = Window {
                         winit_window: arc_win.clone(),
+                        id: arc_win.id().into(),
                         surface: Box::new(surface),
                         window_attr,
                         scale_factor,

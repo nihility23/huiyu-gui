@@ -27,10 +27,13 @@
 //! 驻留 IOSurface 双缓冲归后续 C+。空闲帧（`take_present_damage()` 返回 `Some(空)`）跳过整次
 //! present，避免白耗 GPU 与闪烁。
 //!
-//! 线程模型：`resize`/`present` 均在 winit 主事件循环回调（draw/present）内调用，满足
-//! Core Animation 主线程要求。objc2 的 `CAMetalLayer` 为 `MainThreadOnly`（`!Send`），而 core
-//! 的 `Window.surface: Box<dyn PresentSurface>` 要求 `Send`（`Window` 跨线程存在于
-//! `Arc<Mutex<Window>>`），故用 [`MainThreadLayer`] 做 `unsafe impl Send` 封装——见其 SAFETY 注释。
+//! 线程模型：`presentsWithTransaction` 默认 **false**，故 `resize`/`present` 可在任意单一线程
+//! （主线程 draw/present，或 huiyu-ui-loop 的事件重绘路径）调用——drawable 由 CA 直接排到下一
+//! vsync 上屏，不需要主线程事务。`HYGUI_METAL_XACT=1` 可切回旧的主线程同步模式（此时
+//! `requires_main_thread_present()` 为真，core 回投主线程）。objc2 的 `CAMetalLayer` 为
+//! `MainThreadOnly`（`!Send`），而 core 的 `Window.surface: Box<dyn PresentSurface>` 要求 `Send`
+//! （`Window` 跨线程存在于 `Arc<Mutex<Window>>`），故用 [`MainThreadLayer`] 做 `unsafe impl Send`
+//! 封装——见其 SAFETY 注释。
 
 use core::ffi::c_void;
 use core::ptr::NonNull;
@@ -77,6 +80,11 @@ pub struct MacSurface {
     cpu_buf: Vec<u32>,
     /// 当前物理尺寸。
     size: (u32, u32),
+    /// 是否 `presentsWithTransaction(true)`：是则本表面 present **必须**主线程执行（该模式下
+    /// drawable 要等主线程 AppKit 事务提交才上屏、且 `nextDrawable` 会阻塞等上一次提交）；
+    /// 否则 `false`——CA 自带事务，任意线程 present 都能在下一 vsync 直接上屏。
+    /// 由环境变量 `HYGUI_METAL_XACT=1` 显式开启（回退旧行为），默认关闭。
+    xact: bool,
 }
 
 impl MacSurface {
@@ -112,8 +120,20 @@ impl MacSurface {
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         // 允许对 drawable 纹理做 CPU replaceRegion 上传（framebufferOnly 会禁用该路径）。
         layer.setFramebufferOnly(false);
-        // macOS 上作为视图层级内的子层呈现须与 AppKit 合成事务同步，否则不显示 / 撕裂。
-        layer.setPresentsWithTransaction(true);
+        // `presentsWithTransaction` 默认关闭（改前恒为 true，是 mac 点击卡顿与 ABBA 死锁的共同源头）：
+        //   - true  → drawable 只在上一次主线程 AppKit/CATransaction 提交时才上屏；于是「事件重绘跑在
+        //     huiyu-ui-loop 线程再 inline present」要等主线程被下一个 OS 事件唤醒才看得到（点击后画面
+        //     不动、再动一下才刷新），且 `nextDrawable` 会阻塞等上一次提交——主线程又恰好要取本窗口
+        //     Mutex 时即 ABBA 冻死（滚动/连点必现）。
+        //   - false → 该 drawable 由 CA 直接排到下一 vsync 上屏（引擎托 CAMetalLayer 子层的通行做法），
+        //     任意线程 present 均即时可见，主线程完全不参与，卡顿与死锁两类问题一并消失。
+        // 需要旧行为时置 `HYGUI_METAL_XACT=1`（此时 `requires_main_thread_present()` 为真，
+        // core 会把非主线程 present 回投主线程 republish）。
+        let xact = matches!(
+            std::env::var("HYGUI_METAL_XACT").unwrap_or_default().trim(),
+            "1" | "true" | "yes"
+        );
+        layer.setPresentsWithTransaction(xact);
 
         // 4. 初始尺寸：物理尺寸 + scale → drawableSize(像素) / frame(点)。
         let physical = window.inner_size();
@@ -140,6 +160,7 @@ impl MacSurface {
             layer: MainThreadLayer(layer),
             cpu_buf: vec![0u32; (pw as usize) * (ph as usize)],
             size: (pw, ph),
+            xact,
         })
     }
 
@@ -185,6 +206,13 @@ impl PresentSurface for MacSurface {
         // drawableSize 用新物理尺寸；frame 跟随 superlayer 实际点尺寸。
         let layer = &self.layer.0;
         Self::apply_size_from_superlayer(layer, width, height);
+    }
+
+    /// 仅当 `HYGUI_METAL_XACT=1`（`presentsWithTransaction(true)`）时为真：该模式下 drawable 要等
+    /// 主线程事务提交才上屏，故非主线程 present 必须回投主线程 republish。默认 false —— CA 自带事务，
+    /// UI 线程 present 即时上屏，主线程零参与（不再有回投、也就没有「持窗口锁等主线程」的死锁面）。
+    fn requires_main_thread_present(&self) -> bool {
+        self.xact
     }
 
     fn present(&mut self, render: &mut dyn Render) {
