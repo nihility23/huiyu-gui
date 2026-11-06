@@ -9,6 +9,13 @@ VLayout {
         width: match_parent
         height: 200px
         data: {{list_data}}
+        // 行分隔线：写 row-line 即开；row-line-color / row-line-width 可单独配，
+        // 未配时颜色回退 border-color → 主题边框色、宽度回退 1px。
+        row-line: true
+        row-line-color: #ebeef5
+        // 行间距：只在行与行之间额外留白，行高（模板 40px）不变、末行之后不留。
+        // 行底色与 List 底色同源，故静止时观感是「行距加宽」；行线仍贴每行底缘，缝隙紧随其后。
+        row-gap: 4px
         ListItemLayout {
             HLayout { height: 40px width: match_parent space: 8px padding-left: 8px v-align: center
                 Label { text: $index width: 30px color: #909399 h-align: center v-align: center }

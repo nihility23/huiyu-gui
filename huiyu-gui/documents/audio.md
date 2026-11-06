@@ -13,6 +13,18 @@ mp3 / wav / flac / ogg(vorbis) / mp4(aac) 等常见格式。
 > `cpal::Stream`，不能放进要求 `Widget: Send` 的组件），各 Audio/Video 组件向宿主
 > 申请各自独立的 `Player` 句柄，互不干扰。
 
+::: warning 能力开关（默认关）
+音频后端（`rodio` 输出 + `rusty_aac` 解码 + `cpal` 采集）由 core 的 `audio` feature 门控，
+**默认关闭**。未开启时组件照常解析/布局，但**静音**：`AudioHost::new_player()` 恒返回错误，
+`Audio` 的播放命令全部空转，`Microphone` 退化为「无内建后端」（只剩平台能力槽）。
+
+```toml
+huiyu-gui = { version = "0.1", features = ["audio"] }
+```
+
+`Video` 的音轨同样依赖本开关：只开 `video` 不开 `audio` 时视频画面正常、无声。
+:::
+
 ## 代码演示
 
 ### 基础用法（自动播放、循环）

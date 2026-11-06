@@ -61,14 +61,64 @@ List {
 | data | 数据集合（绑定 `Vec<T>`，T 需 `#[derive(FieldAccessor)]`） | — | — | — |
 | item-count / count | 静态条目数量 | number | — | — |
 | item-height | 单条目的固定高度 | number (px) | — | — |
+| row-gap | 行间距：相邻两行之间额外留出的垂直空白（行高本身不变，末行之后不留） | number (px) | — | 0 |
 | background-color | 背景色 | string | 颜色值 | — |
-| border-width | 边框宽度 | number (px) | — | — |
-| border-color | 边框颜色 | string | 颜色值 | — |
-| border-radius | 圆角半径 | number (px) | — | — |
+| border | 外框总开关，也可写 `1px solid #ccc` 简写（同时给出宽度与颜色）；`false` 只关外框、不影响行线 | bool / 简写 | `true` / `false` | — |
+| border-width | 边框宽度 | number (px) | — | 1px |
+| border-color | 边框颜色 | string | 颜色值 | 主题色 |
+| border-radius | 圆角半径 | number (px) | — | 0 |
+| row-line | 行分隔线开关（每行底缘横线）；写 `row-line-color` / `row-line-width` 任一也会开启 | bool | `true` / `false` | `false` |
+| row-line-width | 行分隔线宽度 | number (px) | — | 1px |
+| row-line-color | 行分隔线颜色（支持渐变）；未写时回退 `border-color` → 主题边框色 | string | 颜色值 / 渐变 | 主题色 |
 | scroll-easing | 滚动渐进（缓动）曲线开关：滚轮/触屏逐格输入补间追及到位 | string | `on` / `off` | `on` |
 | scroll-inertia | 惯性（fling）开关：连续滚动松手后按末速度指数衰减滑行 | string | `on` / `off` | `on` |
 | :hover 块 | 条目悬停背景（background-color） | — | 颜色值 | 主题色 |
 | :clicked 块 | 条目选中（锁定）背景（background-color） | — | 颜色值 | — |
+
+## 行分隔线与边框
+
+行分隔线默认**不画**（保持既有列表外观），三种写法都会开启：
+
+```qml
+// 1) 只开线，颜色/宽度取默认（回退 border-color → 主题边框色）
+List { row-line: true ... }
+
+// 2) 只配颜色或宽度：配了任一项即视为「要画这族线」
+List { row-line-color: #ebeef5 ... }
+
+// 3) 完整样式
+List { row-line: true row-line-width: 1px row-line-color: #ebeef5 ... }
+```
+
+线贴每行底缘绘制，随内容一起滚动，并被裁剪在 List 边界内；`row-line: false` 优先关闭（即使配了颜色/宽度）。
+
+外框与行线互相独立：
+
+```qml
+// 只要行线不要外框
+List { border: false row-line: true row-line-color: #ebeef5 ... }
+
+// 外框用简写一次给全
+List { border: 1px solid #dcdfe6 border-radius: 8px ... }
+```
+
+## 行间距（row-gap）
+
+```qml
+List { item-height: 44px row-gap: 6px row-line: true row-line-color: #ebeef5 ... }
+```
+
+`row-gap` 只加宽**行与行之间的缝隙**，不改变行本身：
+
+| 项目 | 口径 |
+|------|------|
+| 行高 / 行背景 / 行内容 / 行分隔线 | 仍是 `item-height`（或行模板 `height`），不受 gap 影响 |
+| 行步进 | 行高 + `row-gap`，渲染与命中/悬停/拖拽插入线全部按它推进 |
+| 内容总高 | 条目数 × 步进 - `row-gap`，末行之后不再补空白 |
+| 缝隙观感 | 露出 List 底色（`background-color`，未配置时为列表底色）。普通行底色默认与它同源，所以**静止时只看得出「行距变大」**；要看见分隔带请配 `row-line` 行线，或让行底色不同（`:hover` / `:clicked` 块的高亮只铺行高，悬停/选中时缝隙才显形） |
+| 点击缝隙 | 算作上一行的延伸，不会点不动 |
+
+负值会被忽略（会让行互相压盖并破坏命中反算）。未写 `row-gap` 时行为与旧版完全一致。
 
 ## ListItemLayout（子节点）
 

@@ -2265,29 +2265,39 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 对外统一由门面 crate `huiyu-gui` 的 **6 个平台 feature**（`windows / linux / mac / web / android / ios`）择一开启，
 打包命令也随之按平台分道。以下均以仓库根为工作目录。
 
-#### 门面 feature 总览（`huiyu-gui/Cargo.toml` 的 `[features]`，共 14 个）
+#### 门面 feature 总览（`huiyu-gui/Cargo.toml` 的 `[features]`，共 18 个）
 
-最外层门面 crate 只暴露以下 14 个 feature（含 `default`），分三类。**渲染器与能力均为透传**——
+最外层门面 crate 只暴露以下 18 个 feature（含 `default`），分四类。**渲染器与能力均为透传**——
 真正的 `sys-*` 细粒度能力（filedialog/clipboard/camera-record/usb/hot-reload 等）由 core 定义、经平台
-开关转发，**不在门面这 14 个对外 feature 里**（故 `cargo` 层面看不到它们）。
+开关转发，**不在门面这 18 个对外 feature 里**（故 `cargo` 层面看不到它们）。
+
+> **采集/播放类重能力默认关**：`camera` / `audio` / `video` 三项不随平台 feature 开启（依赖重：
+> nokhwa / rodio+cpal / rusty_h264+vp9+jpeg），纯界面应用不必一并拖入。要摄像头预览、麦克风、
+> 音视频播放时显式叠加对应开关；本仓 `huiyu-gui-example` 与 `huiyu-gui-designer` 均已显式开启，
+> 演示页行为与改造前一致。三者关闭时组件仍存在（DSL 照常解析、布局照常参与），只是退化为占位
+> ——`Camera::supported()` 只取决于平台能力槽、`Audio` 静音、`Video` 显示「解码未启用」文案。
 
 | 分类 | feature | 引入内容 / 效果 | 默认 |
 |------|---------|----------------|------|
-| **平台开关** | `windows` / `linux` / `mac` | 各自 = `tiny-skia` + 一组 `sys-*`（filedialog/clipboard/audio/microphone/camera-record/network/usb）+ `hot-reload` + `platform-desktop` | `default` 含这三个 |
+| **平台开关** | `windows` / `linux` / `mac` | 各自 = `tiny-skia` + 一组 `sys-*`（filedialog/clipboard/network/usb）+ `hot-reload` + `platform-desktop`（不含 camera/audio/video） | `default` 含这三个 |
 | | `web` | `platform-web` + `wasm-bindgen` + `render-wgpu`（GPU 直出）+ `platform-web/wgpu`；叠加 `tiny-skia` 即软渲回退 | 否 |
-| | `android` | `tiny-skia` + `sys-microphone` + `sys-network` + `platform-android` + `android-activity` | 否 |
-| | `ios` | `tiny-skia` + `sys-microphone` + `sys-network` + `platform-ios` | 否 |
+| | `android` | `tiny-skia` + `sys-network` + `platform-android` + `android-activity` | 否 |
+| | `ios` | `tiny-skia` + `sys-network` + `platform-ios` | 否 |
 | **渲染器**（互斥） | `tiny-skia` | CPU 软渲底座（core `tiny-skia` + 重导出 render-tiny-skia，并 `?/soft` 转发 platform-web）；桌面三端默认引入 | 经平台档引入 |
 | | `wgpu` | GPU 直出全家桶（core `render-wgpu`），与 `tiny-skia` 互斥；桌面 opt-in、Web 默认已走此路 | 否 |
-| **可选能力** | `3d` | Scene3D 组件；开启即自动连带 `render-wgpu`（3D 合成在 GpuPresent 内完成） | 否 |
+| | `vello-cpu` | vello_cpu 纯 CPU 软渲（第三后端，core `render-vello-cpu`）；与 tiny-skia 同开时优先它 | 否 |
+| **可选能力** | `camera` | 摄像头采集（core `camera`：桌面 nokhwa 采集线程 + 录像落盘）；Android 需再叠 `android-camera` | 否 |
+| | `audio` | 音频播放（rodio）+ 采集（cpal）后端（core `audio`，四端适用） | 否 |
+| | `video` | 视频解码与播放引擎（core `video`：H.264/VP9/MJPEG 解码 + 解封装 + 播放线程） | 否 |
+| | `android-camera` | Android NDK Camera2 采集后端（另需 `camera`）；部分 ROM 缺 libcamera2ndk.so 会**启动即闪退**，故默认关 | 否 |
+| | `3d` | Scene3D 组件；开启即自动连带 `render-wgpu`（3D 合成在 GpuPresent 内完成） | 否 |
 | | `webview` | `Html` 系统 WebView 真嵌；`?` 按需转发已启用平台 backend 的 `sys-webview`（桌面/iOS/Android） | 否 |
-| | `audio` | 受限平台按需透传 core `sys-audio`（rodio/cpal，Android M2 通路） | 否 |
-| | `hls` | HLS(M3U8) 远程点播（core `sys-hls`，仅 std::net）；仅桌面/Android 原生目标有意义 | 否 |
+| | `hls` | HLS(M3U8) 远程点播（core `sys-hls`，仅 std::net）；**隐式开启 `video`**，仅桌面/Android 原生目标有意义 | 否 |
 | | `hy-par-raster` | M19·T3⑥ 行带并行光栅（透传 core 同名 feature）；运行时仍可用 `HYGUI_PAR_RASTER=0` 对照 | 否 |
-| **默认** | `default` | `= ["windows", "linux", "mac"]`（= 改造前 core default 行为，桌面零回归） | — |
+| **默认** | `default` | `= ["windows", "linux", "mac"]`（桌面平台底座；camera/audio/video 需显式开） | — |
 
 > 使用方式见本节末 [§10.5 库发布](#105-库发布cratesio)：桌面直接用 `default`，其余平台
-> `default-features = false` + 对应平台 feature；需要 GPU/3D/webview/HLS/并行光栅时额外叠加对应开关。
+> `default-features = false` + 对应平台 feature；需要摄像头/音视频/GPU/3D/webview/HLS/并行光栅时额外叠加对应开关。
 
 ### 10.0 通用前置
 
@@ -2959,15 +2969,21 @@ cargo publish --workspace
 # 桌面（默认即 windows+linux+mac 全开，可直接用默认 feature）
 huiyu-gui = "0.1"
 
-# Web / Android / iOS：关默认后只开对应平台
+# 需要摄像头 / 音频（播放+麦克风）/ 视频播放时显式叠加能力开关（三项默认关）：
+huiyu-gui = { version = "0.1", features = ["camera", "audio", "video"] }
+
+# Web / Android / iOS：关默认后只开对应平台（+ 所需能力开关）
 default-features = false
 huiyu-gui = { version = "0.1", features = ["web"] }      # 或 ["android"] / ["ios"]
+huiyu-gui = { version = "0.1", features = ["ios", "audio", "video"] }   # 叠加能力示例
 ```
 
 > 注意：`web`/`android`/`ios` 是「受限平台」档，**不转发** core 的
-> sys-filedialog/sys-clipboard/sys-audio/hot-reload（故 `cargo` 层面看不到这些 feature），但平台
+> sys-filedialog/sys-clipboard/sys-network/hot-reload（故 `cargo` 层面看不到这些 feature），但平台
 > 成员会**无条件注入自有实现**——iOS 的 `UIPasteboard` 剪贴板、`UIDocumentPicker` 文件选择、
 > `AVFoundation` 摄像头都在 `platform-ios` 内部装好（见 §10.4），Android 经 JNI 桥同理。
+> 音频/麦克风与视频解码**不在此列**：它们是按需能力，Android/iOS 同样要显式开 `audio` / `video`
+> （只额外需要壳工程的 `NSMicrophoneUsageDescription` / `NSCameraUsageDescription` 权限声明）。
 > `Html` 的原生叠加则需显式开 `webview` feature（桌面/iOS/Android 三档转发）。
 > 发布前建议跑一遍 §10.0 的四端发布前自检。
 

@@ -315,9 +315,11 @@ impl MicrophoneShared {
     }
 }
 
-/// 写盘线程的通道消息（原生）。
+/// 写盘线程的通道消息（原生）。字段只在 `sys-microphone` 的采集/写盘线程里被读取，
+/// 未开该 feature 时通道照旧存在（实例结构不变）但无人消费，故按需静音 dead_code。
 #[cfg(not(target_arch = "wasm32"))]
 enum RecordMsg {
+    #[cfg_attr(not(feature = "sys-microphone"), allow(dead_code))]
     Samples(Vec<i16>),
 }
 

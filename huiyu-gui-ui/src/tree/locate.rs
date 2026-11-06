@@ -1838,7 +1838,15 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
             if dimension == "width" {
                 200.0 + margins.0 + margins.2
             } else {
-                let content_height = item_count as f32 * item_height;
+                // 行间距只加在行与行之间（末行之后不留），与 List 绘制口径同源。
+                let row_gap = get_attr_as_float(component, "row-gap", 0.0)
+                    .max(get_attr_as_float(component, "row_gap", 0.0))
+                    .max(0.0);
+                let content_height = if item_count == 0 {
+                    0.0
+                } else {
+                    item_count as f32 * (item_height + row_gap) - row_gap
+                };
                 content_height.max(100.0) + margins.1 + margins.3
             }
         }
@@ -1872,7 +1880,15 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                     .sum();
                 if cols_width > 0.0 { cols_width + margins.0 + margins.2 } else { 200.0 + margins.0 + margins.2 }
             } else {
-                let body_height = row_count as f32 * row_height;
+                // 行间距只加在行与行之间（末行之后不留），与 Table 绘制口径同源。
+                let row_gap = get_attr_as_float(component, "row-gap", 0.0)
+                    .max(get_attr_as_float(component, "row_gap", 0.0))
+                    .max(0.0);
+                let body_height = if row_count == 0 {
+                    0.0
+                } else {
+                    row_count as f32 * (row_height + row_gap) - row_gap
+                };
                 (header_height + body_height).max(header_height) + margins.1 + margins.3
             }
         }
@@ -2142,6 +2158,44 @@ Window {
         assert_eq!(table.name, "Table");
         // 50(表头) + 3 × 40 = 170
         assert!(approx_eq(table.height, 170.0), "expected 170 got {}", table.height);
+    }
+
+    /// 行间距（`row-gap`）计入 `wrap_content` 的自然高度：只加在行与行之间，末行之后不留，
+    /// 与 List / Table 的绘制口径同源（否则自适应的表/列表会矮掉每个缝隙那么多）。
+    #[test]
+    fn wrap_content_height_includes_row_gap_between_rows_only() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    VLayout {
+        width: 800
+        height: 600
+        Table {
+            width: 800
+            height: wrap_content
+            row-height: 40
+            header-height: 50
+            row-gap: 10
+            item-count: 3
+            Column { field: "a" title: "A" width: 120 }
+        }
+        List {
+            width: 800
+            height: wrap_content
+            item-count: 3
+            row-gap: 10
+        }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let table = &layouts[0].children[0].children[0];
+        // 50(表头) + 3×40 + 2×10 = 190
+        assert!(approx_eq(table.height, 190.0), "expected 190 got {}", table.height);
+        let list = &layouts[0].children[0].children[1];
+        // 默认行高 50：3×50 + 2×10 = 170（末行之后不再补 10）
+        assert!(approx_eq(list.height, 170.0), "expected 170 got {}", list.height);
     }
 
     /// 行数缺省（数据绑定尚未回填）时只给表头高，不凭空撑开页面。
