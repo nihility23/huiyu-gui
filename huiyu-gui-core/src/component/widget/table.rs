@@ -648,6 +648,13 @@ pub struct Table {
     pub header_height: f32,
     /// 每行高度
     pub row_height: f32,
+    /// 行间距（DSL `row-gap`，px）：相邻两行之间额外留出的垂直空白，默认 0。
+    ///
+    /// 只加宽行与行之间的**缝隙**，行本身高度不变：行背景、单元格、行分隔线、单元格垂直
+    /// 居中仍按 `row_height` 计算，缝隙露出表格底色；末行之后不再补 gap。
+    /// 行步进（pitch）= 行高 + gap，表体内容总高 = 槽位数 × pitch - gap，
+    /// 渲染 / 命中 / 悬停 / 合并区 / 拖拽插入线 / 滚动条全部按这套口径。
+    pub row_gap: f32,
 
     /// 垂直滚动偏移量
     pub scroll_offset_y: f32,
@@ -846,6 +853,7 @@ impl Table {
             row_layout_template: None,
             header_height: 30.0,
             row_height: 30.0,
+            row_gap: 0.0,
             scroll_offset_y: 0.0,
             scroll_offset_x: 0.0,
             selected_row: None,
@@ -1681,9 +1689,26 @@ impl Table {
         }
     }
 
+    /// 行步进（pitch）= 行高 + 行间距：相邻两槽位顶缘之间的距离。
+    /// 行间距只落在这段缝隙里，行本身仍占 `row_height`；行槽位定位、命中反算、
+    /// 合并区高度、拖拽插入线都必须用它，否则配了 `row-gap` 后会整体错行。
+    fn row_pitch(&self) -> f32 {
+        self.row_height + self.row_gap.max(0.0)
+    }
+
+    /// 表体内容总高 = 槽位数 × 行步进 - 行间距（末行之后不留 gap）。
+    /// 滚动上限、滚动条比例、末行以下列线补齐、贴内容高度全部以它为准。
+    fn content_height(&self) -> f32 {
+        let count = self.slot_count();
+        if count == 0 {
+            return 0.0;
+        }
+        count as f32 * self.row_pitch() - self.row_gap.max(0.0)
+    }
+
     /// 最大垂直滚动偏移量（总高按**可见行槽位**计，分组带行同样占一行高）
     fn get_max_scroll_offset_y(&self) -> f32 {
-        let total_height = self.slot_count() as f32 * self.row_height;
+        let total_height = self.content_height();
         let available_height = self.height - self.header_height;
         if total_height > available_height {
             total_height - available_height
@@ -1870,7 +1895,7 @@ impl Table {
         let Some(slot) = self.data_to_slot(row) else {
             return false;
         };
-        let target = slot as f32 * self.row_height;
+        let target = slot as f32 * self.row_pitch();
         self.do_scroll_to_y(target)
     }
 
@@ -1881,7 +1906,8 @@ impl Table {
         let Some(slot) = self.data_to_slot(row) else {
             return false;
         };
-        let top = slot as f32 * self.row_height;
+        // 行顶按 pitch 递进；行高本身（不含行间距）决定下缘，行间距不需要滚进视口。
+        let top = slot as f32 * self.row_pitch();
         let vp = self.viewport_height();
         let bottom = top + self.row_height;
         let cur = self.scroll_offset_y;
@@ -1967,7 +1993,8 @@ impl Table {
         {
             return None;
         }
-        let rel = (my - self.y - self.header_height + self.scroll_offset_y) / self.row_height;
+        // 按 pitch 向下取整：落在行间距内视为上一行的延伸（与 List 同口径）。
+        let rel = (my - self.y - self.header_height + self.scroll_offset_y) / self.row_pitch();
         if rel < 0.0 {
             return None;
         }
@@ -1981,7 +2008,7 @@ impl Table {
 
     /// 槽位 `slot` 顶缘屏幕 y。
     fn slot_y(&self, slot: usize) -> f32 {
-        self.y + self.header_height + slot as f32 * self.row_height - self.scroll_offset_y
+        self.y + self.header_height + slot as f32 * self.row_pitch() - self.scroll_offset_y
     }
 
     /// 某数据行在分组列上的分组键（与排序同口径：`get_value(field)`，无值回退空串）。
@@ -2970,8 +2997,10 @@ impl Table {
         let theme = crate::theme::get_theme();
         let x = self.col_x(c);
         let w = self.col_x(c + cs) - x;
-        let y = self.y + self.header_height + (r as f32) * self.row_height - self.scroll_offset_y;
-        let h = rs as f32 * self.row_height;
+        let y = self.y + self.header_height + (r as f32) * self.row_pitch() - self.scroll_offset_y;
+        // 合并区高度 = 跨过的行步进之和 - 末尾那段行间距（末行之后不留 gap），
+        // 内部行间距被合并区底色覆盖，视觉上是一整块。
+        let h = (rs as f32 * self.row_pitch() - self.row_gap.max(0.0)).max(self.row_height);
 
         // 编辑态：合并锚点同样可编辑，铺满合并区绘制编辑框（白底 + 顶边主色 + 文本/光标）
         if self.editing_row == Some(r) && self.editing_col == Some(c) {
@@ -3297,7 +3326,8 @@ impl Table {
         // 行级模板路径
         if let Some(template) = self.row_layout_template.as_ref() {
             let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
-            let item_y = self.y + self.header_height - self.scroll_offset_y + row as f32 * item_height;
+            // 行高决定行内子件占位，行的落位步进是 pitch（含行间距）。
+            let item_y = self.y + self.header_height - self.scroll_offset_y + row as f32 * self.row_pitch();
             let child_positions = self.calc_hlayout_child_positions(template, self.x - self.scroll_offset_x, item_y, self.width, item_height);
             for (child_x, _child_y, child_width, child) in child_positions {
                 let child_height = if self.is_match_parent(child, "height") {
@@ -3322,7 +3352,7 @@ impl Table {
             return None;
         }
         let cell_x = self.col_x(col);
-        let cell_y = self.y + self.header_height - self.scroll_offset_y + row as f32 * self.row_height;
+        let cell_y = self.y + self.header_height - self.scroll_offset_y + row as f32 * self.row_pitch();
         let positions = self.cell_child_positions(&col_def.cell_template, cell_x, col_def.width);
         for (cx, cw, child) in positions {
             let ch = self
@@ -3392,7 +3422,7 @@ impl Table {
         if self.is_dragging_scrollbar_y {
             // 拖拽为 1:1 直接落位：幂等取消动画，防安卓触屏合成滚轮喂入的动画与拖拽叠加
             self.cancel_scroll_anim(false);
-            let total_height = self.slot_count() as f32 * self.row_height;
+            let total_height = self.content_height();
             let available_height = self.height - self.header_height;
             if total_height > available_height && total_height > 0.0 {
                 let scrollbar_height = (available_height * (available_height / total_height)).max(10.0);
@@ -3478,7 +3508,7 @@ impl Table {
 
     /// 点击纵向空轨道：滑块中心跳到光标处
     fn jump_scroll_y_to(&mut self, my: f32) {
-        let total_height = self.slot_count() as f32 * self.row_height;
+        let total_height = self.content_height();
         let available_height = self.height - self.header_height;
         if total_height <= available_height || total_height <= 0.0 {
             return;
@@ -3491,7 +3521,7 @@ impl Table {
     }
 
     fn scrollbar_y_rect(&self) -> Option<(f32, f32, f32)> {
-        let total_height = self.slot_count() as f32 * self.row_height;
+        let total_height = self.content_height();
         let available_height = self.height - self.header_height;
         if total_height > available_height && total_height > 0.0 {
             let max_scroll = total_height - available_height;
@@ -4494,7 +4524,7 @@ impl Widget for Table {
         if self.row_height <= 0.0 {
             return Some(self.data.len());
         }
-        let rel = (y - top + self.scroll_offset_y) / self.row_height;
+        let rel = (y - top + self.scroll_offset_y) / self.row_pitch();
         let idx = rel.floor().max(0.0) as usize;
         Some(idx.min(self.data.len()))
     }
@@ -4503,7 +4533,7 @@ impl Widget for Table {
         if self.drag_col_source.get().is_some() {
             return self.col_insert_rect(index);
         }
-        let y = self.y + self.header_height + index as f32 * self.row_height - self.scroll_offset_y;
+        let y = self.y + self.header_height + index as f32 * self.row_pitch() - self.scroll_offset_y;
         Some((self.x, y - 1.0, self.width, 2.0))
     }
     fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
@@ -4514,11 +4544,13 @@ impl Widget for Table {
         let edge = 24.0;
         let before = self.scroll_offset_y;
         self.cancel_scroll_anim(false);
+        // 一次推进一个行步进（行高 + 行间距），与绘制口径一致。
+        let step = self.row_pitch();
         if y < top + edge {
-            self.scroll_offset_y = (self.scroll_offset_y - self.row_height).max(0.0);
+            self.scroll_offset_y = (self.scroll_offset_y - step).max(0.0);
         } else if y > self.y + self.height - edge {
             let max = self.get_max_scroll_offset_y();
-            self.scroll_offset_y = (self.scroll_offset_y + self.row_height).min(max);
+            self.scroll_offset_y = (self.scroll_offset_y + step).min(max);
         } else {
             return false;
         }
@@ -4648,9 +4680,9 @@ impl Widget for Table {
                 self.span_fn_active().map(|f| self.build_span_grid(f))
             };
 
-            let start_row = (self.scroll_offset_y / self.row_height).floor() as usize;
+            let start_row = (self.scroll_offset_y / self.row_pitch()).floor() as usize;
             let available_height = self.height - self.header_height;
-            let visible_rows = (available_height / self.row_height).ceil() as usize + 1;
+            let visible_rows = (available_height / self.row_pitch()).ceil() as usize + 1;
 
             // pass 1：逐**可见行槽位**绘制——数据槽走原行绘制（内容按数据下标），
             // 分组带槽绘制带行（M15·B3 后半）；未分组时槽位=数据行号，与旧循环逐字等价。
@@ -4699,7 +4731,7 @@ impl Widget for Table {
             // 「上半有框、下半没框」。横线不补（空白区没有行）。
             if self.column_line_visible() {
                 let content_bottom = self.y + self.header_height
-                    + self.slot_count() as f32 * self.row_height
+                    + self.content_height()
                     - self.scroll_offset_y;
                 let table_bottom = self.y + self.height;
                 if content_bottom < table_bottom - 0.5 {
@@ -5283,6 +5315,74 @@ mod tests {
         assert_eq!(t.scroll_offset_y, 0.0, "追及收敛到钳制后的目标：首行起渲染");
     }
 
+    // ===== 行间距（row-gap）=====
+
+    /// 行间距只拓宽行步进：行高不变、表体总高 = 槽位 × 步进 - gap（末行之后不留），
+    /// 槽位定位与命中反算同口径（落在缝隙里仍命中上一行）。
+    #[test]
+    fn row_gap_widens_pitch_but_not_the_row_body() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.row_gap = 5.0;
+        t.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data((0..5).map(|i| format!("r{i}")).collect::<Vec<_>>());
+
+        assert_eq!(t.row_pitch(), 30.0);
+        assert_eq!(t.content_height(), 145.0, "5×30-5：末行之后不再补 gap");
+        assert_eq!(t.get_max_scroll_offset_y(), 0.0, "145 < 可视区 180：不溢出");
+
+        // 槽位顶缘按步进递进；行框高度仍是行高（不含行间距）
+        for slot in 0..5 {
+            assert_eq!(t.slot_y(slot), 20.0 + 30.0 * slot as f32);
+        }
+        let (_, _, rect) = t.hit_drag_item(10.0, t.slot_y(1) + 5.0).expect("第二行应可作为拖拽源");
+        assert_eq!(rect.3, 25.0, "行框高度不随行间距拉长");
+
+        // 命中按步进反算：缝隙（首行 45..50）算作上一行的延伸
+        assert_eq!(t.y_to_slot(44.0), Some(0));
+        assert_eq!(t.y_to_slot(47.0), Some(0), "缝隙归上一行");
+        assert_eq!(t.y_to_slot(50.0), Some(1), "第二行顶缘在 50");
+        assert_eq!(t.y_to_slot(146.0), Some(4));
+        assert_eq!(t.y_to_slot(170.0), None, "越过内容底部不再命中");
+        assert_eq!(t.y_to_slot(10.0), None, "表头带不算行");
+
+        // 零间距回到逐行紧贴的旧口径
+        let mut flat = Table::new(0.0, 0.0, 400.0, 200.0);
+        flat.header_height = 20.0;
+        flat.row_height = 25.0;
+        flat.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        flat.set_data((0..5).map(|i| format!("r{i}")).collect::<Vec<_>>());
+        assert_eq!(flat.content_height(), 125.0);
+        assert_eq!(flat.y_to_slot(45.0), Some(1), "未配行间距时 45 已属第二行");
+    }
+
+    /// 行间距同样进滚动口径：可滚总量与程序化定位按步进算，但需要滚进视口的只是行体本身。
+    #[test]
+    fn row_gap_keeps_scroll_range_and_positioning_in_sync() {
+        let mut t = v_overflow_fixture(); // 10 行 × 25、表头 20、可视区 180
+        t.row_gap = 5.0;
+        assert_eq!(t.row_pitch(), 30.0);
+        assert_eq!(t.content_height(), 295.0, "10×30-5");
+        assert_eq!(t.get_max_scroll_offset_y(), 115.0, "295-180");
+
+        // 行 3 顶缘对齐表头下缘：3 × 30 = 90
+        assert!(t.scroll_to_row(3));
+        assert_eq!(t.scroll_offset_y, 90.0, "定位目标按步进换算");
+        assert_eq!(t.slot_y(3), 20.0, "滚到位后行 3 顶缘贴表头下缘");
+
+        // 贴底：末行**行体**下缘贴表底，末行之后的 gap 不占位
+        assert!(t.scroll_to_bottom());
+        assert_eq!(t.scroll_offset_y, 115.0);
+        assert_eq!(t.slot_y(9) + t.row_height, 200.0);
+
+        // 「行完整可见」以行体下缘判定：行 6 顶缘 180、下缘 205 → 上推 25
+        assert!(t.scroll_to_top());
+        assert!(t.scroll_row_into_view(6));
+        assert_eq!(t.scroll_offset_y, 25.0);
+        assert!(!t.scroll_row_into_view(5), "行 5 下缘 175 已在视口内：不动");
+    }
+
     // ===== 外框一致性 =====
 
     /// 小数坐标下（比例布局 / 125% DPI 缩放）背景、裁剪区与外框必须共用同一套像素对齐
@@ -5571,25 +5671,25 @@ mod tests {
         assert!(t.row_style_at(1).is_some(), "r1 落到第 1 行，按新序命中");
     }
 
+    /// Table 不可 Clone（内含回调与 RefCell），故走一遍完整链路后在锁内就地断言。
+    fn inspect_table(src: &str, f: &dyn Fn(&Table)) {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(src);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Table 应创建成功");
+        let guard = ptr.lock().unwrap();
+        f(guard.as_any().downcast_ref::<Table>().expect("应为 Table"));
+    }
+
     /// DSL 静态通道：五族线的开关 / 色 / 宽与单行颜色直写都必须由工厂臂（`create_widget`）落到字段，
     /// 否则 `.ui` 里写了也白写（布尔与字符串属性不走运行期 `set_attr` 那条路）。
     /// 顺带钉住词法层的两个易碎点：双引号串内的 `#RRGGBB` 与逗号不被拆散、`border` 的三种写法都能吃下。
     #[test]
     fn dsl_line_family_and_row_color_attrs_reach_fields() {
-        use huiyu_gui_ui::tree::tokenizer::parse_layout;
-
-        // Table 不可 Clone（内含回调与 RefCell），故以闭包在锁内就地断言
-        let inspect = |src: &str, f: &dyn Fn(&Table)| {
-            let comps = parse_layout(src);
-            let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
-            let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
-                .expect("Table 应创建成功");
-            let guard = ptr.lock().unwrap();
-            f(guard.as_any().downcast_ref::<Table>().expect("应为 Table"));
-        };
-
         // 五族开关的多种写法：false / true / "on" / 1
-        inspect(
+        inspect_table(
             r#"Table {
                 width: 400px height: 200px
                 border: false
@@ -5620,7 +5720,7 @@ mod tests {
 
         // 简写形态：只在未显式写单值时回填 border_width / border_color，并把开关置真
         // （词法层会把 3 位色扩成 6 位：#ccc → #cccccc）
-        inspect(
+        inspect_table(
             r#"Table { width: 400px height: 200px border: 1px solid #ccc }"#,
             &|t| {
                 assert_eq!(t.show_border, Some(true));
@@ -5630,7 +5730,7 @@ mod tests {
         );
 
         // 单值写在前面时不被简写覆盖
-        inspect(
+        inspect_table(
             r#"Table { width: 400px height: 200px border-width: 3 border-color: #e4e7ed border: 1px solid #ccc }"#,
             &|t| {
                 assert_eq!(t.border_width, Some(3.0), "显式 border-width 不该被简写回填覆盖");
@@ -5640,12 +5740,30 @@ mod tests {
         );
 
         // 全不写 → 五族开关维持「未表态」，观感由表级意图与默认值决定（零回归）
-        inspect(r#"Table { width: 400px height: 200px }"#, &|t| {
+        inspect_table(r#"Table { width: 400px height: 200px }"#, &|t| {
             assert_eq!(t.show_border, None);
             assert_eq!(t.show_row_line, None);
             assert_eq!(t.show_column_line, None);
             assert_eq!(t.header_row_line, None);
             assert_eq!(t.header_column_line, None);
+        });
+    }
+
+    /// DSL 端到端：`row-gap` 经工厂臂落到字段；负值会让行互相压盖并破坏命中反算，直接忽略。
+    #[test]
+    fn dsl_row_gap_reaches_field_and_ignores_negative() {
+        inspect_table(r#"Table { width: 400px height: 200px row-height: 25px row-gap: 6px }"#, &|t| {
+            assert_eq!(t.row_gap, 6.0);
+            assert_eq!(t.row_pitch(), 31.0, "步进 = 行高 + 行间距");
+        });
+
+        inspect_table(r#"Table { width: 400px height: 200px row-height: 25px }"#, &|t| {
+            assert_eq!(t.row_gap, 0.0, "未写 row-gap 时保持零间距");
+            assert_eq!(t.content_height(), 0.0, "无数据时表体总高为 0");
+        });
+
+        inspect_table(r#"Table { width: 400px height: 200px row-height: 25px row-gap: -8px }"#, &|t| {
+            assert_eq!(t.row_gap, 0.0, "负间距应被忽略");
         });
     }
 
@@ -6109,5 +6227,34 @@ mod line_family_tests {
         } else {
             None
         }
+    }
+
+    /// 行间距在像素上就是一条露出底色的空带：行背景与行线仍贴各自的行体，不被 gap 拉长。
+    #[test]
+    fn row_gap_leaves_a_band_between_rows() {
+        let mut t = Table::new(0.0, 0.0, PW as f32, PH as f32);
+        t.header_height = 30.0;
+        t.row_height = 30.0;
+        t.row_gap = 10.0;
+        t.show_row_line = Some(true);
+        t.row_line_color = Some("#ff00ff".to_string());
+        t.stripe = true;
+        t.stripe_bg_color = Some("#00ff00".to_string());
+        t.add_column_fixed("value", "A", PW as f32, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["u1".to_string(), "u2".to_string()]);
+        assert_eq!(t.content_height(), 70.0, "2×40-10：末行之后不留 gap");
+
+        let buf = pixels(&t);
+        // 行体：首行 30..60（默认底色）、第二行 70..100（斑马纹绿）——行高不变
+        assert_ne!(color(&buf, 560, 35), GREEN, "首行不受斑马纹影响");
+        assert_eq!(color(&buf, 560, 75), GREEN, "第二行背景照旧只铺行高 30");
+        // 缝隙 60..70 露出表格底色，不被行背景覆盖
+        assert_ne!(color(&buf, 560, 65), GREEN, "行间距不该被行背景铺满");
+        assert_eq!(color(&buf, 560, 65), color(&buf, 560, 120), "缝隙露出的是表格底色");
+        // 行线仍贴各自行体的底缘（60 / 100），缝隙里没有线
+        assert_eq!(color(&buf, 250, 59), MAGENTA, "首行行线仍在行体底缘");
+        assert_eq!(color(&buf, 250, 99), MAGENTA, "第二行行线仍在行体底缘");
+        assert_ne!(color(&buf, 250, 65), MAGENTA, "缝隙里不该有线");
+        assert_ne!(color(&buf, 250, 85), MAGENTA, "第二行体内部不该有线");
     }
 }

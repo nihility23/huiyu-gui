@@ -14144,6 +14144,13 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(item_height) = get_attr_float(component, "item-height") {
                 list.item_height = item_height;
             }
+            // 行间距：行与行之间额外留出的垂直空白（行高本身不变，末行之后不留）。
+            // 负值会让行互相压盖并破坏命中反算，直接忽略。
+            if let Some(gap) = get_attr_float(component, "row-gap") {
+                if gap > 0.0 {
+                    list.row_gap = gap;
+                }
+            }
 
             if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 tracing::debug!("List background_color set to: {:?}", bg_color);
@@ -14157,6 +14164,53 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(border_radius) = get_attr_float(component, "border-radius") {
                 list.border_radius = border_radius;
+            }
+
+            // 外框总开关 + `border: 1px solid #x` 简写（与 Tree/Table 同一解析）：
+            // `border: false` 只关掉四周一圈（行分隔线不受影响）；简写仅在未显式写
+            // border-width / border-color 时填充，二者共存时以显式单值为准。
+            match component.attributes.get("border") {
+                Some(AttrValue::Bool(b)) => list.show_border = Some(*b),
+                Some(AttrValue::String(s)) => {
+                    let v = s.trim().to_ascii_lowercase();
+                    list.show_border = match v.as_str() {
+                        "false" | "0" | "off" | "none" => Some(false),
+                        "true" | "1" | "on" => Some(true),
+                        _ => None,
+                    };
+                }
+                Some(AttrValue::Border(w, _style, color)) => {
+                    if list.border_width.is_none() {
+                        if let AttrValue::Number(n, _) = **w {
+                            list.border_width = Some(n);
+                        }
+                    }
+                    if list.border_color.is_none() {
+                        match &**color {
+                            AttrValue::Color(s) | AttrValue::String(s) => list.border_color = Some(s.clone()),
+                            _ => {}
+                        }
+                    }
+                    list.show_border = Some(true);
+                }
+                _ => {}
+            }
+
+            // 行分隔线：List 旧行为没有行线，故未写任何一项时保持不画（零回归）；
+            // `row-line: true` 开启，只配 `row-line-color` / `row-line-width` 亦视为开启意图。
+            match component.attributes.get("row-line") {
+                Some(AttrValue::Bool(b)) => list.show_row_line = Some(*b),
+                Some(AttrValue::String(s)) => list.show_row_line = Some(s != "false" && s != "0"),
+                Some(AttrValue::Number(n, _)) => list.show_row_line = Some(*n != 0.0),
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "row-line-color") {
+                list.row_line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "row-line-width") {
+                if w > 0.0 {
+                    list.row_line_width = Some(w);
+                }
             }
 
             // 滚动渐进曲线 / 惯性开关（与 ScrollView 同一套语义，默认开）：
@@ -14363,6 +14417,13 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // 设置行高
             if let Some(row_height) = get_attr_float(component, "row-height") {
                 table.row_height = row_height;
+            }
+            // 行间距：行与行之间额外留出的垂直空白（行高本身不变，末行之后不留）。
+            // 负值会让行互相压盖并破坏命中反算，直接忽略。
+            if let Some(gap) = get_attr_float(component, "row-gap") {
+                if gap > 0.0 {
+                    table.row_gap = gap;
+                }
             }
             if let Some(header_height) = get_attr_float(component, "header-height") {
                 table.header_height = header_height;

@@ -147,6 +147,13 @@ pub struct List {
     pub item_count: usize,
     /// 每个列表项的高度
     pub item_height: f32,
+    /// 行间距（DSL `row-gap`，px）：相邻两行之间额外留出的垂直空白，默认 0。
+    ///
+    /// 只加宽行与行之间的**缝隙**，行本身的高度不变：行背景、行内容、行分隔线仍按
+    /// `row_height` 绘制，缝隙露出 List 底色；末行之后不再补 gap。
+    /// 因此内容总高 = 行数 × (行高 + gap) - gap，行步进（pitch）= 行高 + gap，
+    /// 渲染 / 命中 / 悬停 / 行拖拽全部按 pitch 推进。
+    pub row_gap: f32,
     /// 列表项的布局模板（可选）
     item_layout_template: Option<Component>,
 
@@ -209,6 +216,19 @@ pub struct List {
     /// 点击锁定（选中）状态下列表项的背景颜色（可选，来自 `:clicked`）；
     /// 未配置时选中色回退到主题的 `list_item_bg_selected`。
     pub clicked_bg_color: Option<String>,
+    /// 外框显式开关（DSL `border: false` / `border: true`）。`None` 时沿用旧口径——List 一直
+    /// 默认带一圈主题色边框，故不随 Table「默认不画」的口径改，避免既有界面掉框。
+    /// 只影响外框本身：关掉外框不波及行分隔线。
+    pub show_border: Option<bool>,
+    /// 是否绘制行分隔线（相邻列表项之间的横线）。`None`=未写 DSL。
+    ///
+    /// List 旧行为没有行线，故**未写任何行线属性时保持不画**（零回归）；显式写
+    /// `row-line: true`，或写了 `row-line-width` / `row-line-color` 任一，即构成画线意图。
+    pub show_row_line: Option<bool>,
+    /// 行分隔线宽度（px）；`None` 时默认 1。
+    pub row_line_width: Option<f32>,
+    /// 行分隔线颜色（CSS 颜色串，支持渐变）；`None` 时回退 `border-color` → 主题 `border_color`。
+    pub row_line_color: Option<String>,
     /// 模板 `Image` 子件的图标位图缓存：路径 → 已解码 RGBA。
     /// 列表项每次重绘都会走模板渲染，若无缓存则每帧每行重复解码图片（严重卡顿）。
     /// 用 `RefCell` 承载内部可变性：`Box<dyn Widget>` 仅需 `Send`（无需 `Sync`），
@@ -223,6 +243,7 @@ impl List {
             x, y, width, height,
             item_count: 0,
             item_height: 50.0,
+            row_gap: 0.0,
             item_layout_template: None,
             data: Vec::new(),
             selection_mode: SelectionMode::Single,
@@ -244,6 +265,10 @@ impl List {
             border_radius: 0.0,
             hover_bg_color: None,
             clicked_bg_color: None,
+            show_border: None,
+            show_row_line: None,
+            row_line_width: None,
+            row_line_color: None,
             icon_cache: RefCell::new(HashMap::new()),
         }
     }
@@ -948,8 +973,49 @@ impl List {
         }
     }
 
+    /// 行线这一族是否被点名过：显式写过 `row-line` 开关，或配过该族颜色/宽度，任一即算。
+    fn row_line_intent(&self) -> bool {
+        self.show_row_line.is_some() || self.row_line_color.is_some() || self.row_line_width.is_some()
+    }
+
+    /// 行分隔线是否绘制：`row-line: false` 优先关闭；否则须「点名过这一族」才画。
+    ///
+    /// 与 Table 的差别在默认值——Table 旧行为自带行线故默认开，List 旧行为没有行线，
+    /// 未写任何行线属性时保持不画，既有界面零变化。
+    pub fn row_line_visible(&self) -> bool {
+        self.show_row_line.unwrap_or(true) && self.row_line_intent()
+    }
+
+    /// 行分隔线的（宽度, 画笔）：专属色优先 → `border-color` → 主题 `border_color`，
+    /// 与表级边框同一套回退链。
+    fn row_line_attrs(&self) -> (f32, ColorStyle) {
+        let paint = crate::ui::gradient_util::resolve_paint(
+            self.row_line_color.as_ref().or(self.border_color.as_ref()),
+            crate::theme::get_theme().border_color,
+        );
+        (self.row_line_width.unwrap_or(1.0).max(1.0), paint)
+    }
+
+    /// 行线开关与样式一次性解析：`None` = 不画。供行循环外算一次、逐行复用
+    /// （逐行重算会每行跑一次 `resolve_paint`）。
+    fn row_line_paint(&self) -> Option<(f32, ColorStyle)> {
+        self.row_line_visible().then(|| self.row_line_attrs())
+    }
+
+    /// 在 `[x, x + span_w]` 内画一条横线，下缘对齐 `bottom_y`。
+    fn fill_hline(render: &mut dyn Render, x: f32, span_w: f32, bottom_y: f32, w: f32, style: ColorStyle) {
+        let rect = Rectangle::new(x as i32, (bottom_y - w) as i32, span_w as i32, w as i32);
+        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
+    }
+
     fn draw_border(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
+
+        // `border: false` 只关掉四周一圈；未写时沿用旧口径（恒画主题色边框）。
+        if self.show_border == Some(false) {
+            return;
+        }
 
         let actual_border_width = self.border_width.unwrap_or(1.0);
         let border_style = if let Some(ref color) = self.border_color {
@@ -1196,11 +1262,22 @@ impl List {
             .unwrap_or(self.item_height)
     }
 
-    /// 内容总高 = 行数 × 行高，与 `render` 同一口径。
+    /// 行步进（pitch）= 行高 + 行间距：相邻两行顶缘之间的距离。
+    /// 行间距只落在这段缝隙里，行本身仍占 `row_height`；渲染、命中、悬停、拖拽换行
+    /// 必须统一按本值推进，否则配了 `row-gap` 后会「点这行、亮的是上一行」。
+    fn row_pitch(&self) -> f32 {
+        self.row_height() + self.row_gap.max(0.0)
+    }
+
+    /// 内容总高 = 行数 × 行步进 - 行间距（末行之后不留 gap），与 `render` 同一口径。
     /// 滚动范围、滚动条滑块长度/落位、拖滑块换算全部以它为准：只要这里和绘制口径分叉，
     /// 滑块比例与内容就会错峰，拖拽落位也会整体偏移（命中到相邻行）。
     fn content_height(&self) -> f32 {
-        self.effective_row_count() as f32 * self.row_height()
+        let count = self.effective_row_count();
+        if count == 0 {
+            return 0.0;
+        }
+        count as f32 * self.row_pitch() - self.row_gap.max(0.0)
     }
 
     /// 根据鼠标坐标计算点击了哪个列表项（返回项索引）
@@ -1210,11 +1287,12 @@ impl List {
         }
         let count = self.effective_row_count();
         if count == 0 { return None; }
-        let row_h = self.row_height();
-        if row_h <= 0.0 { return None; }
+        let pitch = self.row_pitch();
+        if pitch <= 0.0 { return None; }
 
         let relative_y = my - self.y;
-        let index = ((relative_y + self.scroll_offset) / row_h).floor() as usize;
+        // 按 pitch 向下取整：行间距算作上一行的延伸（落在缝隙里仍命中上一行）。
+        let index = ((relative_y + self.scroll_offset) / pitch).floor() as usize;
         if index < count { Some(index) } else { None }
     }
 
@@ -1232,8 +1310,9 @@ impl List {
     /// 用于 List 模板中 Button 等子组件的点击事件
     pub fn get_clicked_child(&self, mx: f32, my: f32, item_index: usize) -> Option<(String, f32, f32, f32, f32)> {
         let template = self.item_layout_template.as_ref()?;
+        // 行高只决定行内子件的占位/居中线，行的落位步进是 pitch（含行间距）。
         let item_height = self.row_height();
-        let item_y = self.y - self.scroll_offset + item_index as f32 * item_height;
+        let item_y = self.y - self.scroll_offset + item_index as f32 * self.row_pitch();
 
         // 复用 calc_hlayout_child_positions 的逻辑计算子组件位置
         let child_positions = self.calc_hlayout_child_positions(template, item_y, item_height, item_index);
@@ -1355,8 +1434,9 @@ impl Widget for List {
         let idx = self.get_clicked_item_index(x, y)?;
         let text = self.get_item_display_value(idx).unwrap_or_default();
         // 与命中/绘制同行高口径：用 item_height 会在模板行高不同时把拖动行框画偏一行。
+        // 行框高度仍是行高（不含行间距），只是行首 y 按 pitch 递进。
         let row_h = self.row_height();
-        let item_y = self.y + idx as f32 * row_h - self.scroll_offset;
+        let item_y = self.y + idx as f32 * self.row_pitch() - self.scroll_offset;
         Some((idx, text, (self.x, item_y, self.width, row_h)))
     }
     fn drag_item_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
@@ -1366,15 +1446,16 @@ impl Widget for List {
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
             return None;
         }
-        if self.item_count == 0 || self.row_height() <= 0.0 {
+        if self.item_count == 0 || self.row_pitch() <= 0.0 {
             return Some(0);
         }
-        let rel = (y - self.y + self.scroll_offset) / self.row_height();
+        // 插入位与绘制同一 pitch 口径：落在行间距内视为「该行之后」，与插入线的落位一致。
+        let rel = (y - self.y + self.scroll_offset) / self.row_pitch();
         let idx = rel.floor().max(0.0) as usize;
         Some(idx.min(self.item_count))
     }
     fn drag_insert_rect(&self, index: usize) -> Option<(f32, f32, f32, f32)> {
-        let y = self.y + index as f32 * self.row_height() - self.scroll_offset;
+        let y = self.y + index as f32 * self.row_pitch() - self.scroll_offset;
         Some((self.x, y - 1.0, self.width, 2.0))
     }
     fn drag_edge_scroll(&mut self, x: f32, y: f32) -> bool {
@@ -1384,8 +1465,8 @@ impl Widget for List {
         let edge = 24.0;
         let before = self.scroll_offset;
         self.cancel_scroll_anim();
-        // 边缘自动滚动一次推进一行，行距必须与绘制行高一致（否则滚过一整行仍停在同一行）。
-        let row_h = self.row_height();
+        // 边缘自动滚动一次推进一行，行距必须与绘制步进一致（否则滚过一整行仍停在同一行）。
+        let row_h = self.row_pitch();
         if y < self.y + edge {
             self.scroll_offset = (self.scroll_offset - row_h).max(0.0);
         } else if y > self.y + self.height - edge {
@@ -1444,11 +1525,18 @@ impl Widget for List {
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
         }
 
+        // 行分隔线：开关与画笔在行循环外解析一次，循环内逐行复用（见 row_line_paint）。
+        // 横线贴每行底缘、随 scroll_offset 一起滚动，并被上方 push_clip 裁在 List 边界内；
+        // 每行都画在整行内容之后（见循环尾部），避免被铺满行高的模板子件底纹盖掉。
+        let row_line = self.row_line_paint();
+        // 行步进（行高 + 行间距）在循环外算一次：行依旧占满行高，缝隙露出 List 底色。
+        let row_pitch = self.row_pitch();
+
         if let Some(ref template) = self.item_layout_template {
             let template_height = self.row_height();
 
             for i in 0..effective_count {
-                let item_y = self.y + (i as f32) * template_height - self.scroll_offset;
+                let item_y = self.y + (i as f32) * row_pitch - self.scroll_offset;
 
                 if item_y + template_height < self.y || item_y > self.y + self.height {
                     continue;
@@ -1500,11 +1588,17 @@ impl Widget for List {
                         }
                     }
                 }
+
+                // 行线画在整行内容之后：模板子件若铺满行高（如 `height: match_parent`），
+                // 先画会被不透明底盖掉；后画则线恒在行底缘可见（与 Table 单元格同口径）。
+                if let Some((w, paint)) = &row_line {
+                    Self::fill_hline(render, self.x, self.width, item_y + template_height, *w, paint.clone());
+                }
             }
         } else {
             // 无模板时的默认渲染
             for i in 0..effective_count {
-                let item_y = self.y + (i as f32) * self.item_height - self.scroll_offset;
+                let item_y = self.y + (i as f32) * row_pitch - self.scroll_offset;
 
                 if item_y + self.item_height < self.y || item_y > self.y + self.height {
                     continue;
@@ -1521,6 +1615,10 @@ impl Widget for List {
                 ).with_font(Font::new(theme.font_family.clone(), 14.0));
                 let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color)));
                 render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
+
+                if let Some((w, paint)) = &row_line {
+                    Self::fill_hline(render, self.x, self.width, item_y + self.item_height, *w, paint.clone());
+                }
             }
         }
 
@@ -1575,7 +1673,7 @@ impl Hoverable for List {
         }
 
         // 与命中/绘制同一行高与行数口径：口径不一致时悬停行会与光标实际所在行错开。
-        let row_h = self.row_height();
+        let row_h = self.row_pitch();
         if row_h <= 0.0 {
             self.hovered_index = None;
             return;
@@ -1730,5 +1828,238 @@ mod tests {
         // 命中区同口径：按钮覆盖 734..794，越过右边界不再命中
         assert!(list.get_clicked_child(793.0, 20.0, 0).is_some());
         assert!(list.get_clicked_child(795.0, 20.0, 0).is_none());
+    }
+
+    /// 行线默认不画（List 旧行为即无行线）：任何一族属性被点名后开启，`row-line: false` 优先关闭。
+    #[test]
+    fn row_line_opens_only_when_named() {
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        assert!(!list.row_line_visible(), "未写任何行线属性 → 保持旧行为（不画）");
+        assert!(list.row_line_paint().is_none());
+
+        list.row_line_color = Some("#ebeef5".to_string());
+        assert!(list.row_line_visible(), "只配颜色也构成画线意图");
+        assert_eq!(list.row_line_paint().map(|(w, _)| w), Some(1.0), "宽度默认 1px");
+
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.row_line_width = Some(2.0);
+        assert!(list.row_line_visible(), "只配宽度也构成画线意图");
+        assert_eq!(list.row_line_attrs().0, 2.0);
+
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.show_row_line = Some(true);
+        assert!(list.row_line_visible(), "显式 row-line: true 开启");
+
+        // 开关显式 false 优先：配了颜色/宽度也不画
+        list.row_line_color = Some("#ebeef5".to_string());
+        list.row_line_width = Some(2.0);
+        list.show_row_line = Some(false);
+        assert!(!list.row_line_visible());
+    }
+
+    /// 渲染探针：记录所有矩形 `(x, y, w, h)`，用于验证行线/外框真的落到绘制指令上。
+    struct RectProbe {
+        rects: Vec<(i32, i32, i32, i32)>,
+    }
+
+    impl RectProbe {
+        fn new() -> Self {
+            Self { rects: Vec::new() }
+        }
+
+        /// 是否存在一条「横向铺满 `x..x+w`、高 `h`、下缘落在 `bottom_y`」的横线。
+        fn has_hline(&self, x: i32, w: i32, bottom_y: i32, h: i32) -> bool {
+            self.rects.iter().any(|&(rx, ry, rw, rh)| rx == x && rw == w && rh == h && ry + rh == bottom_y)
+        }
+
+        fn has_rect(&self, x: i32, y: i32, w: i32, h: i32) -> bool {
+            self.rects.contains(&(x, y, w, h))
+        }
+    }
+
+    impl huiyu_gui_graphics::render::Render for RectProbe {
+        fn draw_shape(&mut self, shape: Shape) {
+            if let Shape::Rectangle(ShapeAttr(rect, _)) = shape {
+                self.rects.push((rect.x, rect.y, rect.width, rect.height));
+            }
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    /// 行线落到绘制指令上：未点名不画；点名后每行底缘一条；宽度/颜色可改；关外框不连带关行线。
+    #[test]
+    fn render_draws_row_lines_only_when_enabled() {
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.item_height = 50.0;
+        list.set_item_count(4);
+
+        // 旧行为：没有行线属性 → 不画行线（只有行背景与四周外框）
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        assert!(!probe.has_hline(0, 300, 50, 1), "未点名行线时不应出现行分隔线");
+        assert!(probe.has_rect(0, 0, 1, 200), "默认仍画左侧外框（旧口径）");
+
+        // `row-line: true` → 每行底缘一条 1px 横线，铺满 List 宽度
+        list.show_row_line = Some(true);
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        for row in 1..=3 {
+            assert!(
+                probe.has_hline(0, 300, 50 * row, 1),
+                "第 {row} 行底缘应有一条 1px 行线"
+            );
+        }
+
+        // 自定义宽度：下缘仍对齐行底，线宽变 2
+        list.row_line_width = Some(2.0);
+        list.row_line_color = Some("#ebeef5".to_string());
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        assert!(probe.has_hline(0, 300, 100, 2), "row-line-width 应改变线宽");
+
+        // `border: false` 只关四周一圈，行线照旧
+        list.show_border = Some(false);
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        assert!(probe.has_hline(0, 300, 100, 2), "关外框不应连带关掉行线");
+        assert!(!probe.has_rect(0, 0, 1, 200), "`border: false` 应去掉左侧外框");
+        assert!(!probe.has_rect(0, 0, 300, 1), "`border: false` 应去掉上外框");
+    }
+
+    /// 走一遍完整链路（DSL → 工厂臂 → List 实例），验证属性真的落到字段上。
+    fn list_from_dsl(src: &str) -> List {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(src);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("List 应创建成功");
+        let mut guard = ptr.lock().unwrap();
+        let list = guard.as_any_mut().downcast_mut::<List>().expect("应为 List");
+        std::mem::replace(list, List::new(0.0, 0.0, 0.0, 0.0))
+    }
+
+    /// DSL 端到端：`row-line*` 与 `border`（开关 / `1px solid #x` 简写）经工厂臂落到 List 字段。
+    #[test]
+    fn dsl_row_line_and_border_attrs_reach_fields() {
+        let list = list_from_dsl(
+            r#"List { width: 300px height: 200px item-count: 4
+                      row-line: true row-line-width: 2px row-line-color: #ebeef5
+                      border: false }"#,
+        );
+        assert_eq!(list.show_row_line, Some(true));
+        assert_eq!(list.row_line_width, Some(2.0));
+        assert_eq!(list.row_line_color.as_deref(), Some("#ebeef5"));
+        assert_eq!(list.show_border, Some(false), "`border: false` 应关掉外框");
+        assert!(list.row_line_visible());
+
+        // `border: 1px solid #ccc` 简写填宽度与颜色（List 默认画框，故开关保持开启）
+        let list = list_from_dsl(r#"List { width: 300px height: 100px border: 1px solid #cccccc }"#);
+        assert_eq!(list.border_width, Some(1.0));
+        assert_eq!(list.border_color.as_deref(), Some("#cccccc"));
+        assert_eq!(list.show_border, Some(true));
+
+        // 什么都没写：行线不画、外框沿用旧口径（恒画）
+        let list = list_from_dsl(r#"List { width: 300px height: 100px }"#);
+        assert_eq!(list.show_row_line, None);
+        assert_eq!(list.show_border, None);
+        assert!(!list.row_line_visible());
+    }
+
+    /// 行间距只加宽行与行之间的**缝隙**：行高不变、行步进 = 行高 + gap、
+    /// 内容总高 = 行数 × 步进 - gap（末行之后不留），命中按步进反算。
+    #[test]
+    fn row_gap_offsets_rows_without_growing_them() {
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.item_height = 50.0;
+        list.row_gap = 10.0;
+        list.set_item_count(3);
+
+        assert_eq!(list.row_height(), 50.0, "行高不受行间距影响");
+        assert_eq!(list.row_pitch(), 60.0);
+        assert_eq!(list.content_height(), 170.0, "3×60-10：末行之后不再补 gap");
+
+        // 命中按步进反算：落在这 10px 缝隙里仍归上一行
+        assert_eq!(list.get_clicked_item_index(10.0, 49.0), Some(0));
+        assert_eq!(list.get_clicked_item_index(10.0, 55.0), Some(0), "缝隙算作上一行的延伸");
+        assert_eq!(list.get_clicked_item_index(10.0, 60.0), Some(1), "第二行顶缘在 60");
+        assert_eq!(list.get_clicked_item_index(10.0, 125.0), Some(2));
+        assert_eq!(list.get_clicked_item_index(10.0, 180.0), None, "越过内容底部不再命中");
+
+        // 零间距时回到逐行紧贴的旧口径
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.item_height = 50.0;
+        list.set_item_count(3);
+        assert_eq!(list.content_height(), 150.0);
+        assert_eq!(list.get_clicked_item_index(10.0, 50.0), Some(1));
+    }
+
+    /// 绘制同样按步进推进：行背景仍高 = 行高（缝隙露出 List 底色），行线也仍贴行底缘。
+    #[test]
+    fn render_steps_rows_by_pitch_with_row_gap() {
+        let mut list = List::new(0.0, 0.0, 300.0, 400.0);
+        list.item_height = 50.0;
+        list.row_gap = 10.0;
+        list.show_row_line = Some(true);
+        list.set_item_count(3);
+
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        for i in 0..3 {
+            let y = 60 * i;
+            assert!(probe.has_rect(0, y, 300, 50), "第 {i} 行背景应从 {y} 起、高仍是行高 50");
+            assert!(
+                probe.has_hline(0, 300, y + 50, 1),
+                "第 {i} 行行线贴行底缘（{})，不随 gap 下移",
+                y + 50
+            );
+        }
+        assert!(!probe.has_rect(0, 50, 300, 50), "行间距内不应被行背景覆盖");
+    }
+
+    /// 行内子件的绘制/命中同一口径：整行（含子件）随步进下移，缝隙不属于任何行内容。
+    #[test]
+    fn row_gap_shifts_child_hit_area() {
+        let mut list = list_with_row(row_template(Some("center"), None));
+        list.row_gap = 8.0;
+        assert_eq!(list.row_height(), 40.0);
+        assert_eq!(list.row_pitch(), 48.0);
+
+        assert!(list.get_clicked_child(10.0, 20.0, 0).is_some(), "第一行按钮未受影响");
+        // 第二行从 48 起，行内居中的 28px 按钮落 54..82
+        assert!(list.get_clicked_child(10.0, 60.0, 1).is_some(), "第二行按钮随整行下移一个 gap");
+        assert!(list.get_clicked_child(10.0, 44.0, 1).is_none(), "行间距不属于行内容");
+    }
+
+    /// DSL 端到端：`row-gap` 经工厂臂落到字段；负值会把行压盖并破坏命中反算，直接忽略。
+    #[test]
+    fn dsl_row_gap_reaches_field_and_ignores_negative() {
+        let list = list_from_dsl(r#"List { width: 300px height: 200px item-count: 3 row-gap: 12px }"#);
+        assert_eq!(list.row_gap, 12.0);
+        assert_eq!(list.row_pitch(), list.row_height() + 12.0);
+
+        let list = list_from_dsl(r#"List { width: 300px height: 200px item-count: 3 }"#);
+        assert_eq!(list.row_gap, 0.0, "未写 row-gap 时保持零间距");
+
+        let list = list_from_dsl(r#"List { width: 300px height: 200px item-count: 3 row-gap: -8px }"#);
+        assert_eq!(list.row_gap, 0.0, "负间距应被忽略");
     }
 }

@@ -164,6 +164,10 @@ VLayout {
         stripe: true
         row-style: "acRowStyle"
         row-height: 36px
+        // 行间距：只在行与行之间留白（行高 36px 与行内文字不受影响、末行之后不留）。
+        // 缝隙露出的是表格底色，而行样式/斑马纹只铺行高——所以「斑马纹行（浅灰）」与
+        // 「离职 / 休假着色行（浅红 / 浅橙）」的底纹下方能看到一条 6px 的表色窄带。
+        row-gap: 6px
         border-width: 1
         border-color: #e4e7ed
         column-line: true
