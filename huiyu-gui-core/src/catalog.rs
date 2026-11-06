@@ -81,7 +81,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Code", &["background-color", "code", "color", "comment-color", "font-family", "font-size", "func-color", "keyword-color", "lang", "language", "line-height", "number-color", "readonly", "read-only", "show-line-numbers", "string-color", "tab-size", "text", "type-color", "value"]),
     // Collapse 的目录项同时登记面板（Collapse）与子项（CollapseItem）可写属性：
     // mode/几何/配色由面板消费，title/content/expanded/disabled 由子项消费。
-    pair("Collapse", &["arrow-color", "background-color", "border-color", "content", "content-color", "content-line-height", "content-padding", "disabled", "expanded", "header-color", "header-height", "header-text-color", "mode", "text", "text-color", "title"]),
+    pair("Collapse", &["arrow-color", "background-color", "border-color", "content", "content-color", "content-line-height", "content-padding", "disabled", "expanded", "header-color", "header-disabled-color", "header-disabled-text-color", "header-height", "header-hover-color", "header-hover-text-color", "header-text-color", "mode", "text", "text-color", "title"]),
     pair("ColorPicker", &["color", "format", "show-alpha", "value"]),
     pair("ContextMenu", &["close-on-click-outside", "name"]),
     pair("DatePicker", &["day", "month", "placeholder", "range", "year"]),

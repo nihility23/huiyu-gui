@@ -13690,6 +13690,20 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(c) = get_attr_color(component, "arrow-color") {
                 collapse.arrow_color = c;
             }
+            // 悬停 / 禁用两态的头底与文字色：与常态同样开放给 DSL，否则整套配色只能覆盖常态，
+            // 鼠标一移上去就跳回内置深色常量（浅色主题面板尤其明显）。
+            if let Some(c) = get_attr_color(component, "header-hover-color") {
+                collapse.header_hover_bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "header-hover-text-color") {
+                collapse.header_hover_text_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "header-disabled-color") {
+                collapse.header_disabled_bg_color = c;
+            }
+            if let Some(c) = get_attr_color(component, "header-disabled-text-color") {
+                collapse.header_disabled_text_color = c;
+            }
 
             // 解析子组件作为面板项
             for child in &component.children {

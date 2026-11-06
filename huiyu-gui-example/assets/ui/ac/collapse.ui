@@ -25,4 +25,64 @@ VLayout {
         CollapseItem { title: "面板二 · 也可展开" content: "同时展开不会收起面板一。" expanded: true }
         CollapseItem { title: "面板三 · 点击展开" content: "点击标题栏切换本面板。" }
     }
+
+    # ===== 配色 =====
+    # 组件内置默认值是「深色主题」一档（头底 rgb(55,55,65) / 内容 rgb(42,42,50)），
+    # 放进白底页面会显成两块黑板。颜色共 11 处各自独立（未配的那处仍走内置默认）：
+    # 常态 background-color / header-color / header-text-color / content-color / text-color / border-color / arrow-color，
+    # 加上悬停与禁用两态的 header-hover-color / header-hover-text-color / header-disabled-color / header-disabled-text-color。
+    # 箭头在禁用态取 header-disabled-text-color，故无需单独的禁用箭头色。
+    Label { text: "浅色配色（白底页面用这套；悬停、禁用态一并配好，不会一移上去就跳回深色）" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+    Collapse {
+        width: match_parent
+        mode: accordion
+        background-color: #ffffff
+        header-color: #f5f7fa
+        header-text-color: #303133
+        header-hover-color: #e9f2fd
+        header-hover-text-color: #409eff
+        header-disabled-color: #f3f3f3
+        header-disabled-text-color: #c0c4cc
+        content-color: #ffffff
+        text-color: #606266
+        border-color: #dcdfe6
+        arrow-color: #909399
+        CollapseItem { title: "浅色 · 面板头 #f5f7fa" content: "鼠标移到标题上：底色转 #e9f2fd、文字与箭头转品牌蓝。" expanded: true }
+        CollapseItem { title: "浅色 · 内容区 #ffffff" content: "content-color 只管展开区，与标题格分开配。" }
+        CollapseItem { title: "禁用面板（走 disabled 两色）" content: "这一格点不动，底色 #f3f3f3、文字与箭头 #c0c4cc。" disabled: true }
+    }
+
+    # 只配其中几处：其余（整体底色 / 内容底 / 禁用态）保持内置深色档，
+    # 适合「深蓝标题 + 深色内容」的单色强调风——只想换标题色时不必整套重写。
+    Label { text: "部分覆盖（只改标题与分割线，内容区仍用内置深色档）" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+    Collapse {
+        width: match_parent
+        mode: multiple
+        header-color: #409eff
+        header-text-color: #ffffff
+        arrow-color: #ffffff
+        border-color: #337ecc
+        CollapseItem { title: "蓝档 · 展开看内置内容底色" content: "未写 content-color / text-color，这两处仍是内置的 rgb(42,42,50) 与 rgb(180,180,195)。" expanded: true }
+        CollapseItem { title: "蓝档 · 标题色来自 header-color" content: "分割线与外框同取 border-color 一处。" }
+    }
+
+    # 深色高对比：把 11 处逐一对齐一套冷色盘，适合暗色工作台。
+    Label { text: "深色高对比（navy 底 + 青蓝箭头，悬停亮一档）" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+    Collapse {
+        width: match_parent
+        mode: accordion
+        background-color: #0f1722
+        header-color: #17233a
+        header-text-color: #dbe7ff
+        header-hover-color: #1f3252
+        header-hover-text-color: #7dd3fc
+        header-disabled-color: #131c28
+        header-disabled-text-color: #4a5a70
+        content-color: #0f1722
+        text-color: #8fa8cc
+        border-color: #2b3d58
+        arrow-color: #38bdf8
+        CollapseItem { title: "深色 · 整套冷色盘" content: "底色 / 头底 / 内容底 / 分割线 四处拉开明度就能看出层次。" expanded: true }
+        CollapseItem { title: "深色 · 禁用格" content: "禁用格取 header-disabled-* 两色。" disabled: true }
+    }
 }
