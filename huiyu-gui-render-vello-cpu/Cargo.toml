@@ -14,11 +14,19 @@ keywords = {workspace = true}
 license = { workspace = true }
 repository = {workspace = true}
 
+[features]
+# 行带并行光栅化（默认关）：把整帧重绘的靶面按水平行带切开，多条带各用一份独立的
+# RenderContext + Resources 并行光栅化。vello_cpu 自身的 dispatcher 是单线程的，
+# 并行发生在**外层**（每条带一个单线程 ctx），不依赖 upper crate 的 multithreading feature。
+# 运行期可用 `HYGUI_PAR_RASTER=0` 一键回退，`HYGUI_PAR_RASTER_BANDS=<n>` 覆写带数。
+hy-par-raster = []
+
 [dependencies]
 # 纯 CPU 稀疏条带光栅化引擎（linebender / vello 项目）。
 # 只开 std + text + u8 管线：u8 管线是 OptimizeSpeed 的默认路径（应用渲染首选），
-# text 用于 glyph_run 矢量字形；不引入 std 之外的线程/PNG 能力——多线程渲染会带来
-# Resources 生命周期与 filter 限制（见 vello_cpu 文档），本后端保持单线程可预测。
+# text 用于 glyph_run 矢量字形；不引入 vello 自身的 multithreading（它要求 Resources 在
+# 多线程间共享，与字形图集的 `&mut` 独占相冲突）。行带并行改在外层做：每条带一份独立的
+# 单线程 ctx + Resources，见 `hy-par-raster` feature。
 vello_cpu = { workspace = true }
 cosmic-text = { workspace = true }
 # cosmic-text 只 re-export 家族/字重/样式枚举，不 re-export fontdb 的 ID 与数据访问

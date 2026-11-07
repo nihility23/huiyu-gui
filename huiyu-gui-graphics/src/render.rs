@@ -370,3 +370,259 @@ pub trait PresentSurface: Send {
         false
     }
 }
+
+// ============================ 行带并行的「页面适配」 ============================
+//
+// 两个 CPU 光栅后端（tiny-skia / vello_cpu）都按水平行带并行绘制，「本帧切几条带」由同一套
+// 判据决定。放在这里而不是各后端内部，是为了避免两份阈值各自漂移——它们来自同一台机器的
+// 同一批实测标定，一旦分叉，「换个后端同一页面档位不一样」这类问题极难复核。
+
+/// 图元的成本类型：插桩分桶与页面适配共用同一套分类。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShapeKind {
+    /// 矢量几何（矩形 / 圆 / 路径 / 线…）
+    Vector,
+    /// 文本（排版 + 字形位图 blit）
+    Text,
+    /// 位图（图片 / 视频帧）
+    Image,
+}
+
+impl ShapeKind {
+    /// 按图元变体归类；`Shape` 新增变体时只需在这里决定它算哪一类。
+    pub fn of(shape: &Shape) -> Self {
+        match shape {
+            Shape::Text(_) => ShapeKind::Text,
+            Shape::Image(_) => ShapeKind::Image,
+            _ => ShapeKind::Vector,
+        }
+    }
+}
+
+/// 行带并行的最大带数。超过物理核数再多切只是增加调度与写回开销；上限 8 也避免 4K 屏上
+/// 切出二十多条带后每带只剩几十行。
+pub const PAR_RASTER_MAX_BANDS: usize = 8;
+
+/// 每条带的最小高度（物理像素）。低于它时每带的固定开销（线程起停、带画布的载入与写回、
+/// 或每带重复遍历一遍全部图元）会盖过并行收益。
+pub const PAR_RASTER_MIN_BAND_H: u32 = 96;
+
+/// 判据①：矢量几何占本页**等效工作量**的比例（千分比）达到此值，才算「几何主导」。
+///
+/// 取 80% 而不是 50%：只有几何几乎独占成本时才值得为它换档。文本/图片只要掺进两成以上，
+/// 页面的并行特性就更接近 blit（延迟受限，多带仍能持续加速）：实测混合页（几何份额 555‰）
+/// 4 带与 2 带打平、文本页（47‰）4 带快 12%。
+pub const PAR_RASTER_VECTOR_SHARE_PERMILLE: usize = 800;
+
+/// 等效工作量权重：一段文本按几个「等效几何图元」计。
+///
+/// 本机标定（1920×1080 / sf=2 / 空载中位数）：1 个矢量图元 ≈ 22 µs，1 段文本 ≈ 96 µs
+/// （≈4.4 个几何图元——文本虽只做位图 blit，但位图面积大、每段还要过一次缓存查表）。
+/// 取整为 4 是为了让权重只表达「量级」，不让精度假象掩盖它本身是标定值。
+pub const PAR_RASTER_TEXT_WEIGHT: usize = 4;
+
+/// 等效工作量权重：一个位图图元（图片 / 视频帧）按几个「等效几何图元」计。
+///
+/// 1080p 视频帧的 blit 成本约为一段文本的 2 倍量级，故取文本权重的 2 倍。
+pub const PAR_RASTER_IMAGE_WEIGHT: usize = 8;
+
+/// 判据②：本页等效工作量低于此值就直接串行——**与构成无关**。
+///
+/// 切带的固定成本只跟画布大小有关：每带都要把对应行段载入、画完再写回，全帧合计是 2 倍
+/// 整幅字节的内存流量（1080p ≈ 16 MB，本机 ≈0.9 ms），再加线程起停。光栅化本身不到这个
+/// 量级时并行必亏——实测 36 等效图元的页面串行 0.75 ms、并行 1.67 ms（慢 123%）。
+/// 90 等效图元 × 22 µs ≈ 2 ms，与上面的固定成本同量级。按画布面积线性缩放。
+///
+/// 它顶替了原先「图元数 < 24 就不切」的粗判据：图元数与成本不成比例（1 段 5000 字的文本
+/// 是 1 个图元却远比 30 条分隔线贵），按等效工作量判才不会漏掉「少图元但贵」的页面。
+pub const PAR_RASTER_MIN_WORK_SHAPES: usize = 90;
+
+/// 判据③：几何主导页的等效工作量超过此值才把带数拉满。
+///
+/// 几何的带数收益边际递减：每带都要重跑全部图元的裁剪判断与路径构建，这份重复开销的**总量**
+/// 随带数线性增长。实测（4 逻辑核 / 2 物理核）：180 与 360 等效图元处 2 带与 4 带打平
+/// （重复测量互有胜负）；1200 个才拉开到 2 带 20.0 ms / 4 带 18.3 ms。205 × 22 µs ≈ 4.5 ms。
+pub const PAR_RASTER_FULL_BANDS_WORK_SHAPES: usize = 205;
+
+/// 页面构成：本帧图元按 [`ShapeKind`] 的计数。
+///
+/// 为什么用「画了什么」而不是「上一帧花了多久」：带并行下耗时无法可靠测量——4 条带跑在
+/// 2 个物理核上时每带的墙钟都被拉长约 2 倍，「最慢带 × 带数」会把串行成本估高 2.4 倍
+/// （实测 180 等效图元的页面估 9.5 ms / 真实 4.0 ms），照它分档会在 4 带与 2 带之间来回
+/// 振荡。计数只看本帧内容，与带数无关，稳定可复现。
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct PageMix {
+    /// 矢量几何图元数
+    pub vector_n: usize,
+    /// 文本图元数
+    pub text_n: usize,
+    /// 位图图元数
+    pub image_n: usize,
+}
+
+impl PageMix {
+    /// 累计一个图元。
+    pub fn add(&mut self, shape: &Shape) {
+        self.add_kind(ShapeKind::of(shape));
+    }
+
+    /// 按已分类的成本类型累计。
+    ///
+    /// 后端手里只有自己的待编码指令（拿不到 `Shape`）时用这个入口，免得为了计数再反查一遍类型。
+    pub fn add_kind(&mut self, kind: ShapeKind) {
+        match kind {
+            ShapeKind::Vector => self.vector_n += 1,
+            ShapeKind::Text => self.text_n += 1,
+            ShapeKind::Image => self.image_n += 1,
+        }
+    }
+
+    /// 本页的等效工作量（单位：等效几何图元）。
+    pub fn work_units(&self) -> usize {
+        self.vector_n
+            + self.text_n * PAR_RASTER_TEXT_WEIGHT
+            + self.image_n * PAR_RASTER_IMAGE_WEIGHT
+    }
+
+    /// 几何占等效工作量的比例（千分比）；空帧按「几何主导」处理，与适配引入前一致。
+    pub fn vector_permille(&self) -> usize {
+        let total = self.work_units();
+        if total == 0 {
+            return 1000;
+        }
+        self.vector_n * 1000 / total
+    }
+}
+
+/// 本机可用的满带数：逻辑核数，封顶 [`PAR_RASTER_MAX_BANDS`]。
+///
+/// wasm 没有线程（`available_parallelism` 恒为 1），显式短路省掉一次系统调用。
+pub fn full_band_count() -> usize {
+    if cfg!(target_arch = "wasm32") {
+        return 1;
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(PAR_RASTER_MAX_BANDS)
+}
+
+/// 页面适配：本帧该切几条带。返回 1 表示「不切，走串行」。
+///
+/// 三步判据，均由本机实测标定（1920×1080 / sf=2 / 空载中位数）：
+/// ① **绝对工作量**不到 [`PAR_RASTER_MIN_WORK_SHAPES`]（按画布面积缩放）→ 串行。切带的
+///    固定成本只跟画布大小有关，页面画得再少也照付。
+/// ② blit（文本/图片）主导 → **满带**。这类页面是延迟受限，多开线程能持续隐藏内存延迟。
+/// ③ 几何主导 → 按工作量分两档：中等用 2 带，够贵才满带。几何图元每进一条带都要重跑裁剪
+///    判断与路径构建，这份重复开销的总量随带数线性增长；打平区间取 2 带，是因为少一半
+///    线程就不必在「逻辑核 > 物理核」的机器上白白超订。
+///
+/// `width`/`height` 是本帧画布（物理像素），只用于按面积缩放工作量阈值——带画布的载入与
+/// 写回成本与像素数成正比，小窗口的 2 ms 与大窗口的并不是一回事。
+pub fn target_bands(mix: PageMix, width: u32, height: u32, full: usize) -> usize {
+    if full < 2 {
+        return full;
+    }
+    let scale = (width as f64 * height as f64) / (1920.0 * 1080.0);
+    let units = mix.work_units() as f64;
+    if units < PAR_RASTER_MIN_WORK_SHAPES as f64 * scale {
+        return 1;
+    }
+    if mix.vector_permille() < PAR_RASTER_VECTOR_SHARE_PERMILLE {
+        return full;
+    }
+    if units < PAR_RASTER_FULL_BANDS_WORK_SHAPES as f64 * scale {
+        2
+    } else {
+        full
+    }
+}
+
+/// 把「目标带数」落到画布上：返回 `(带数, 带高)`，`None` 表示不值得切。
+///
+/// 带数取「目标带数 / 上限 / 最小带高能切出的条数」三者最小，再按实际带高回算带数，
+/// 保证最后一带不会只剩几行。
+pub fn band_plan(want: usize, height: u32) -> Option<(usize, u32)> {
+    let by_height = (height / PAR_RASTER_MIN_BAND_H) as usize;
+    let bands = want.min(PAR_RASTER_MAX_BANDS).min(by_height);
+    if bands < 2 {
+        return None;
+    }
+    let band_h = height.div_ceil(bands as u32);
+    Some((height.div_ceil(band_h) as usize, band_h))
+}
+
+#[cfg(test)]
+mod page_adapt_tests {
+    use super::*;
+
+    fn mix(vector_n: usize, text_n: usize) -> PageMix {
+        PageMix {
+            vector_n,
+            text_n,
+            image_n: 0,
+        }
+    }
+
+    /// 1080p 下阈值取字面值，便于把「90 / 205」直接写进断言。
+    fn plan_1080p(m: PageMix, full: usize) -> Option<(usize, u32)> {
+        band_plan(target_bands(m, 1920, 1080, full), 1080)
+    }
+
+    #[test]
+    fn geometry_page_bands_follow_workload() {
+        let full = 4;
+        assert_eq!(plan_1080p(mix(PAR_RASTER_MIN_WORK_SHAPES - 1, 0), full), None);
+        assert_eq!(
+            plan_1080p(mix(PAR_RASTER_MIN_WORK_SHAPES, 0), full).map(|(n, _)| n),
+            Some(2)
+        );
+        assert_eq!(
+            plan_1080p(mix(PAR_RASTER_FULL_BANDS_WORK_SHAPES, 0), full).map(|(n, _)| n),
+            Some(full)
+        );
+    }
+
+    /// blit 主导页不进几何的两档分档：工作量够就用满带。
+    #[test]
+    fn blit_heavy_page_skips_geometry_tiers() {
+        let full = 4;
+        assert_eq!(target_bands(mix(0, 24), 1920, 1080, full), full);
+        // 60 段文本（等效 240）掺 100 个几何：几何份额 100×1000/340 ≈ 294‰
+        assert_eq!(mix(100, 60).vector_permille(), 294);
+        assert_eq!(target_bands(mix(100, 60), 1920, 1080, full), full);
+    }
+
+    /// 权重让「少图元但贵」的页面不被漏掉：23 段文本（等效 92）过门槛，24 条几何（24）不够。
+    #[test]
+    fn text_weight_lifts_blit_heavy_pages_over_threshold() {
+        let full = 4;
+        assert_eq!(
+            target_bands(
+                mix(0, PAR_RASTER_MIN_WORK_SHAPES / PAR_RASTER_TEXT_WEIGHT + 1),
+                1920,
+                1080,
+                full
+            ),
+            full
+        );
+        assert_eq!(target_bands(mix(24, 0), 1920, 1080, full), 1);
+    }
+
+    /// 阈值随画布面积缩放：同一份工作在小窗口上已够贵，在 1080p 上还不值。
+    #[test]
+    fn workload_threshold_scales_with_canvas_area() {
+        let full = 4;
+        assert!(target_bands(mix(20, 0), 320, 240, full) >= 2);
+        assert_eq!(target_bands(mix(20, 0), 1920, 1080, full), 1);
+    }
+
+    /// 单核机器上无论页面多贵都只能串行。
+    #[test]
+    fn single_core_never_splits() {
+        assert_eq!(target_bands(mix(5000, 0), 1920, 1080, 1), 1);
+        assert_eq!(band_plan(1, 1080), None);
+        // 画布太矮同样切不出两条够高的带
+        assert_eq!(band_plan(4, 120), None);
+    }
+}

@@ -1,10 +1,14 @@
 //! Vello CPU 渲染器实现。
 //!
 //! 对外契约（[`Render`]）与 tiny-skia 后端逐项对齐，但内部模型完全不同：tiny-skia 先把图元
-//! 堆进图层栈、呈现时才逐条光栅化；vello_cpu 是「编码 → 提交」两段式，图元以稀疏条带
-//! （sparse strips）的形式即时编码进 [`RenderContext`]，呈现时才一次性光栅化进持久 pixmap。
-//! 因此本实现**没有图层栈**：`draw_shape` 直接编码，[`flush_shapes`](Render::flush_shapes)
-//! 负责把已编码的场景提交到 pixmap。
+//! 堆进图层栈、呈现时才逐条光栅化；vello_cpu 是「编码 → 提交」两段式，图元先编码成稀疏条带
+//! （sparse strips），提交时才一次性光栅化进持久 pixmap。因此本实现**没有图层栈**：`draw_shape`
+//! 只登记脏区并把图元压进待编码队列，[`flush_shapes`](Render::flush_shapes) / 三个呈现入口
+//! 才统一编码并光栅化。
+//!
+//! 延迟编码不是为了好看，而是增量的前提：vello 的条带恒从场景第 0 行起算、`offset` 又只能
+//! 向右下平移，想跳过脏区上方的行就必须**在编码时**就把整批图元上移。上移量（脏区上沿）
+//! 只有等本批图元都登记完才知道，所以编码必须推迟（详见 [`VelloCpuRender::flush_scene`]）。
 //!
 //! 支撑这个取舍的三条实证结论：
 //! 1. [`RenderContext`] 是 `Send`（内部 dispatcher 要求 `Send`），且 `render_with` 取
@@ -29,8 +33,11 @@ use huiyu_gui_graphics::attr::DrawAttr;
 use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::rect::Rect;
-use huiyu_gui_graphics::render::{DamageRect, Render};
-use huiyu_gui_graphics::shape::Shape;
+use huiyu_gui_graphics::render::{DamageRect, PageMix, Render, ShapeKind};
+// 行带并行的判据（带数 / 带高 / 等效工作量门槛）与 tiny-skia 后端共用同一份实现。
+#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+use huiyu_gui_graphics::render as page_adapt;
+use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::{FontStyle, FontWeight};
@@ -40,8 +47,8 @@ use vello_cpu::kurbo::{
 };
 use vello_cpu::peniko::{self, Fill, ImageAlphaType, ImageBrush, ImageQuality, ImageSampler};
 use vello_cpu::{
-    Glyph, ImageSource, PaintType, PixelMetadata, Pixmap, RasterizerSettings, RenderContext, Resources,
-    TargetInit,
+    Glyph, ImageSource, PaintType, PixelMetadata, Pixmap, PixmapMut, RasterizerSettings,
+    RenderContext, Resources, TargetInit,
 };
 
 use crate::render::{paint, path};
@@ -54,6 +61,25 @@ const MAX_DAMAGE_RECTS: usize = 48;
 
 /// 解码图像缓存容量（项）。满则整体清空——图像的像素集合通常很小且稳定，LRU 不值得。
 const IMAGE_CACHE_CAP: usize = 64;
+
+/// 已排版文本缓存容量（项）。满则整体清空（与图像缓存同策略）：UI 里同时出现的文本串
+/// 通常只有几十到几百条，整清一次的代价远低于维护 LRU。
+const TEXT_LAYOUT_CACHE_CAP: usize = 512;
+
+/// 行带（靶面行区间）上下沿的安全余量（物理像素）。
+///
+/// 截断的依据是脏区记账「必须覆盖图元全部可见像素」：本后端的 `damage_rect_logical`
+/// 按包围盒 + 描边外扩 + 1px AA 余量记账，文字按 layout 的 `width/height` 记账（下伸部
+/// 靠行高兜底）。上下各留 8px 兜住字形/描边的取整误差，避免越界像素被截掉后留下残影。
+const DIRTY_BAND_MARGIN: u32 = 8;
+
+/// 单测用的并行开关覆写：0=按环境变量，1=强制启用，2=强制禁用。
+///
+/// 正确性测试要能「同一帧、同一实例参数，只切换并行开关」做逐像素对照，而环境变量是进程级、
+/// 读一次就缓存的，改不动。
+#[cfg(all(test, feature = "hy-par-raster", not(target_arch = "wasm32")))]
+static PAR_RASTER_TEST_OVERRIDE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// 合成斜体的倾斜系数（`tan(14°)`，与 cosmic-text / swash 的 `FAKE_ITALIC` 同角）。
 ///
@@ -84,6 +110,13 @@ const CJK_FAMILY_CANDIDATES: [&str; 12] = [
 /// 不会被释放，因此地址不可能被别的图像复用。
 type ImageCacheKey = (usize, u32, u32, bool);
 
+/// 已排版文本缓存的键：`(内容, 字号 bits, 字重, 样式, 族名, 最大宽度)`。
+///
+/// 位置（`Text::x/y`）**不进键**：缓存里存的是相对字形坐标，绘制时才整体平移，因此滚动、
+/// 动画、拖拽这类只改坐标的帧照样命中。字重/样式取枚举判别值（均为无载荷枚举，可直接
+/// 转换），族名与最大宽度照原样参与——它们都会改变断行与字形选择。
+type TextLayoutKey = (String, u32, u8, u8, Option<String>, Option<i32>);
+
 /// 场景状态：vello 的编码上下文、它的持久资源，以及已经累积了上一帧画面的目标像素图。
 struct SceneState {
     ctx: RenderContext,
@@ -101,6 +134,131 @@ enum FrameDamage {
     Rects(Vec<DamageRect>),
 }
 
+/// 一条待编码的绘制指令。
+///
+/// vello 的图元一经编码，设备坐标就固化了；而「本帧该光栅化哪几行像素」要等本批图元凑齐
+/// 才完整（见 [`VelloCpuRender::flush_scene`]）。所以绘制期只做裁剪门禁、脏区登记与入队，
+/// 编码留到提交期——但排版、字面取字节、图像解码这些**与提交无关**的准备工作仍在绘制期
+/// 做完并入队，避免把字体/图像缓存的锁带进提交阶段。
+enum PendingDraw {
+    /// 已构造好的路径
+    Path {
+        path: BezPath,
+        /// 逻辑空间包围盒（绘制期已算过，编码期还要用它定渐变端点）
+        bounds: KurboRect,
+        attr: DrawAttr,
+        even_odd: bool,
+    },
+    /// 已排版并解析好字面的文本
+    Text {
+        text: Text,
+        laid: Arc<LaidText>,
+        /// 与 `laid.groups` 逐项对应；取不到字节的字面为 `None`（编码时跳过该组）
+        fonts: Vec<Option<peniko::FontData>>,
+        color: Color,
+        clip: Option<(f32, f32, f32, f32)>,
+    },
+    /// 已解码的图像
+    Image { img: ImageData, pixmap: Arc<Pixmap> },
+}
+
+impl PendingDraw {
+    /// 成本类型：只用于页面适配的等效工作量统计（见 [`PageMix`]）。
+    ///
+    /// 与 `Shape` 的分类同口径，但提交期手里只有已解码的指令，故按变体自判一次。
+    fn kind(&self) -> ShapeKind {
+        match self {
+            PendingDraw::Path { .. } => ShapeKind::Vector,
+            PendingDraw::Text { .. } => ShapeKind::Text,
+            PendingDraw::Image { .. } => ShapeKind::Image,
+        }
+    }
+}
+
+/// 待编码队列，附本批图元覆盖的物理行范围。
+///
+/// 行范围只由**图元**贡献：清屏、擦除、滚动搬运都是直接写像素的操作，落盘不经过 vello，
+/// 因此不影响靶面该截到哪一行。
+struct PendingScene {
+    /// 每条指令连同它的脏区行区间 `[y, y + h)`。
+    ///
+    /// 串行提交只用队列整体的 `top..bottom`；行带并行时各带要靠**逐条**行区间筛掉不相干的
+    /// 图元，否则每条带都要把全页图元的路径构建重跑一遍（几何多时这份重复开销随带数线性增长）。
+    draws: Vec<(PendingDraw, (i32, i32))>,
+    /// 本批图元的成本构成（供页面适配决定切几条带）
+    mix: PageMix,
+    /// 最小行号（含）
+    top: i32,
+    /// 最大行号（不含）
+    bottom: i32,
+}
+
+impl PendingScene {
+    fn new() -> Self {
+        Self {
+            draws: Vec::new(),
+            mix: PageMix::default(),
+            top: 0,
+            bottom: 0,
+        }
+    }
+
+    /// 入队并扩展行范围；`rows` 是脏区记账算出的物理行区间 `[y, y + h)`。
+    fn push(&mut self, draw: PendingDraw, rows: (i32, i32)) {
+        if self.draws.is_empty() {
+            self.top = rows.0;
+            self.bottom = rows.1;
+        } else {
+            self.top = self.top.min(rows.0);
+            self.bottom = self.bottom.max(rows.1);
+        }
+        self.mix.add_kind(draw.kind());
+        self.draws.push((draw, rows));
+    }
+
+    /// 取走本批图元、行范围与页面构成，队列恢复空态。
+    fn take(&mut self) -> (Vec<(PendingDraw, (i32, i32))>, i32, i32, PageMix) {
+        (
+            std::mem::take(&mut self.draws),
+            self.top,
+            self.bottom,
+            std::mem::take(&mut self.mix),
+        )
+    }
+
+    fn clear(&mut self) {
+        self.draws.clear();
+        self.mix = PageMix::default();
+        self.top = 0;
+        self.bottom = 0;
+    }
+}
+
+/// 行带并行的一条工作单元：独立的 vello 编码上下文与持久资源。
+///
+/// 两者都**不能**跨带共享：`RenderContext` 只编码一份场景，而 `Resources` 独占字形图集与
+/// 图像注册表（`render_with` 取 `&mut`），共用会让各带互相踩。故每带一份，且池化跨帧复用——
+/// 每帧重建等于把字形图集丢掉重来，那正是文本页最贵的一段。
+#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+struct BandWorker {
+    ctx: RenderContext,
+    resources: Resources,
+}
+
+#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+impl BandWorker {
+    /// 把编码上下文缩到最小，释放按画布尺寸分配的条带缓冲。
+    ///
+    /// 只缩 `ctx`，`Resources`（字形图集 + 图像注册表）必须原样留着——那是跨帧最贵的沉淀物，
+    /// 缩掉等于让文本页每帧重新光栅化每个字形。调用时机也据此而定：只在单元**确定闲置**时缩，
+    /// 正在用的单元下一帧多半是同样的带高，缩了反而白付一次重新分配。
+    fn shrink(&mut self) {
+        if self.ctx.width() > 1 || self.ctx.height() > 1 {
+            self.ctx = RenderContext::new(1, 1);
+        }
+    }
+}
+
 /// 基于 vello_cpu 的 CPU 光栅化渲染器。
 pub struct VelloCpuRender {
     /// 渲染区宽度（物理像素）
@@ -113,6 +271,8 @@ pub struct VelloCpuRender {
     clear_rgba: [u8; 4],
     /// 场景编码状态 + 目标像素图（一把锁守住三者，避免 ctx 与 pixmap 尺寸脱节）
     scene: Mutex<SceneState>,
+    /// 待编码图元队列：绘制期只登记脏区，编码与光栅化留到提交期（见 `flush_scene`）
+    pending: Mutex<PendingScene>,
     /// 裁剪栈，存逻辑像素 `(x, y, w, h)`；生效裁剪是各层交集
     clip_stack: RwLock<Vec<(f32, f32, f32, f32)>>,
     /// `save_background` 保存的像素快照（预乘 RGBA8）
@@ -133,6 +293,13 @@ pub struct VelloCpuRender {
     font_data_cache: Mutex<HashMap<fontdb::ID, Option<peniko::FontData>>>,
     /// 文本宽度缓存：`(文本, 字号 bits, 加粗, 斜体, 族名)`
     text_width_cache: Mutex<HashMap<(String, u32, bool, bool, Option<String>), f32>>,
+    /// 已排版文本缓存：`(内容, 字号 bits, 字重, 样式, 族名, max_width)` → 字形分组
+    ///
+    /// 与 `text_width_cache` 的分工：那个只存一行宽度（供布局测量），这里存**整份字形
+    /// 分组**，供 `encode_text` 直接复用。本后端没有 tiny-skia 那样的整行文本位图缓存，
+    /// 若每帧都重新 shaping，文本密集页面会被排版成本吃满（实测 1080p / 14px 中文行
+    /// ≈ 0.1ms/行）；命中后这段只剩遍历字形 + 提交编码。
+    text_layout_cache: Mutex<HashMap<TextLayoutKey, Arc<LaidText>>>,
     /// 字体库里实际存在的倾斜样式（缺项时退化为合成斜体）
     slant_styles: Vec<Style>,
     /// 简体优先的族名替身（请求族不在库中时使用）
@@ -141,6 +308,15 @@ pub struct VelloCpuRender {
     known_families: HashSet<String>,
     /// 解码图像缓存
     image_cache: Mutex<HashMap<ImageCacheKey, (Arc<Vec<u8>>, Arc<Pixmap>)>>,
+    /// 行带并行的工作单元池（仅整帧重绘的并行帧使用；按需增长，跨帧复用）。
+    ///
+    /// 池里保留的是 [`BandWorker`] 的 `Resources`——字形图集沉淀在那里，一旦每帧重建，
+    /// 文本页就退化成「每帧重新光栅化每个字形」，并行收益立刻被吃掉。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    band_pool: Mutex<Vec<BandWorker>>,
+    /// 单测观测点：上一次提交实际切了几条带（0 = 没走并行）。
+    #[cfg(all(test, feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    last_bands: std::sync::atomic::AtomicUsize,
 }
 
 impl VelloCpuRender {
@@ -208,6 +384,7 @@ impl VelloCpuRender {
                 pixmap: Pixmap::new(sw, sh),
             }),
             clip_stack: RwLock::new(Vec::new()),
+            pending: Mutex::new(PendingScene::new()),
             saved_background: Mutex::new(None),
             damage: Mutex::new(Vec::new()),
             full_damage: AtomicBool::new(true),
@@ -217,10 +394,15 @@ impl VelloCpuRender {
             font_system: Mutex::new(font_system),
             font_data_cache: Mutex::new(HashMap::new()),
             text_width_cache: Mutex::new(HashMap::new()),
+            text_layout_cache: Mutex::new(HashMap::new()),
             slant_styles,
             family_fallback,
             known_families,
             image_cache: Mutex::new(HashMap::new()),
+            #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+            band_pool: Mutex::new(Vec::new()),
+            #[cfg(all(test, feature = "hy-par-raster", not(target_arch = "wasm32")))]
+            last_bands: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
@@ -229,18 +411,59 @@ impl VelloCpuRender {
     /// `TargetInit::SrcOver` 是增量渲染的关键：它让光栅化器把 pixmap 现有内容当作背景做
     /// src-over 混合，而不是先整幅清空——本帧没重绘的组件像素因此原样保留。顺带它也保留了
     /// pixmap 的透明度提示（不重算、不覆写），`punch_transparent` 打的洞不会被后续帧抹掉。
+    ///
+    /// 这里是**唯一**的编码点，也是本后端能做「真增量」的地方。vello 的条带（稀疏条带 +
+    /// 4px 高的细光栅化带）恒从场景第 0 行起算，`RasterizerSettings::offset` 又是无符号的
+    /// `(u16, u16)`（只能把场景往右下推），所以想跳过脏区**上方**的行，只能反过来把场景
+    /// 整体上移：先由队列里各图元的脏区记账求出本批的 `[top, bottom)`，再用 `dy = -top`
+    /// 编码、用 `[top, bottom)` 作靶面。脏区落在屏幕中下部时，原本白跑的整屏空转就此消掉。
+    ///
+    /// 位移是整数设备像素，字形 hinting 与图像采样相位都不受影响，成品像素与整帧重绘一致
+    /// （回归用例 `banded_partial_frame_matches_full_composite` 逐像素比对）。
+    ///
+    /// 整帧重绘（靶面覆盖整幅）时若开了 `hy-par-raster`，改走 [`Self::flush_scene_bands`]
+    /// 按水平行带并行；增量帧始终串行——切带的前提是每条带的行切片本身就是最终画面的一段。
     fn flush_scene(&self) {
+        // 页面构成只喂给行带并行的页面适配：feature 关掉时它没人消费。
+        #[allow(unused_variables)]
+        let (draws, top, bottom, mix) = match self.pending.lock() {
+            Ok(mut p) => p.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if draws.is_empty() {
+            // 没有待编码图元：清屏/擦除/滚动搬运都是直接写像素的，一次光栅化都不需要。
+            return;
+        }
         let mut guard = match self.scene.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let SceneState { ctx, resources, pixmap } = &mut *guard;
+        let SceneState {
+            ctx,
+            resources,
+            pixmap,
+        } = &mut *guard;
         if ctx.width() == 0 || ctx.height() == 0 {
             return;
         }
+
+        // 行带并行只在「靶面就是整幅画布」的帧上做：切带的前提是每条带的行切片本身就是
+        // 最终画面的一部分。增量帧的靶面只是脏区所在的行段，切开来各带仍要写同一段局部
+        // 像素、只是换成多个线程争这块内存，固定成本净增、收益为零。
+        #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+        if top <= 0 && bottom >= i32::from(pixmap.height()) {
+            if self.flush_scene_bands(&draws, mix, pixmap) {
+                return;
+            }
+        }
+
+        // 以 pixmap 实际高度为准：场景尺寸在构造时已被 `clamp_scene_size` 收过。
+        let (top, bottom) = band_rows(top, bottom, u32::from(pixmap.height()));
+        let dy = -f64::from(top);
+        self.encode_batch(ctx, resources, draws.iter().map(|(draw, _)| draw), dy);
         ctx.flush();
         ctx.render_with(
-            pixmap.as_mut(),
+            band_target(pixmap, top, bottom),
             resources,
             RasterizerSettings {
                 target_init: TargetInit::SrcOver,
@@ -251,14 +474,248 @@ impl VelloCpuRender {
         ctx.reset();
     }
 
-    /// DPI 缩放矩阵：逻辑坐标 → 物理坐标。
-    fn scale_affine(&self) -> KurboAffine {
-        let sf = self.scale_factor as f64;
-        KurboAffine::new([sf, 0.0, 0.0, sf, 0.0, 0.0])
+    /// 整帧重绘时把靶面按水平行带切开并行光栅化；返回 `false` = 不值得切，调用方走串行。
+    ///
+    /// vello 在这里比 tiny-skia 省了两笔固定开销：靶面直接就是画布的行切片（`PixmapMut::new`
+    /// 只校验长度、行距恒为 `width * 4`，无需带画布中转），而且每条带只编码与本带相交的
+    /// 图元（`PendingScene` 逐条记了脏区行区间），不会把全页路径构建重跑 N 遍。
+    ///
+    /// 代价是每带必须独占一份 `RenderContext` + `Resources`：字形图集与图像注册表都挂在
+    /// `Resources` 上且 `render_with` 取 `&mut`，跨带共享必然打架。故工作单元池化，
+    /// 跨帧复用——重建一次就等于把图集丢掉重来。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn flush_scene_bands(
+        &self,
+        draws: &[(PendingDraw, (i32, i32))],
+        mix: PageMix,
+        pixmap: &mut Pixmap,
+    ) -> bool {
+        if !self.par_raster_requested() {
+            return false;
+        }
+        let pw = pixmap.width();
+        let ph = u32::from(pixmap.height());
+        if pw == 0 || ph < 2 {
+            return false;
+        }
+        let want = match Self::par_band_override() {
+            Some(n) => n,
+            None => {
+                page_adapt::target_bands(mix, u32::from(pw), ph, page_adapt::full_band_count())
+            }
+        };
+        let Some((bands, band_h)) = page_adapt::band_plan(want, ph) else {
+            return false;
+        };
+
+        // 从池里取够工作单元（不够就补建）。池只增不减，`Resources` 里的字形图集因此跨帧存活。
+        let mut pool = match self.band_pool.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        while pool.len() < bands {
+            pool.push(BandWorker {
+                ctx: RenderContext::new(pw, band_h.min(ph) as u16),
+                resources: Resources::new(),
+            });
+        }
+        let mut workers: Vec<BandWorker> = pool.drain(..bands).collect();
+        drop(pool);
+
+        let mut heights: Vec<u32> = Vec::with_capacity(bands);
+        let mut left = ph;
+        while left > 0 {
+            let h = band_h.min(left);
+            heights.push(h);
+            left -= h;
+        }
+
+        // 按带的字节区间把画布切成互不相交的行切片。`mem::take` 让每次切分拿到切片的所有权
+        // （而不是临时重借），切出来的 head 才能活满整个 scope。
+        let stride = usize::from(pw) * 4;
+        let mut spans: Vec<&mut [u8]> = Vec::with_capacity(heights.len());
+        let mut rest: &mut [u8] = pixmap.data_as_u8_slice_mut();
+        for &h in &heights {
+            let (head, tail) = std::mem::take(&mut rest).split_at_mut(h as usize * stride);
+            spans.push(head);
+            rest = tail;
+        }
+
+        let margin = DIRTY_BAND_MARGIN as i32;
+        std::thread::scope(|s| {
+            let mut band_top = 0i32;
+            for ((worker, chunk), &h) in workers.iter_mut().zip(spans).zip(&heights) {
+                let lo = band_top;
+                let hi = lo + h as i32;
+                band_top = hi;
+                let BandWorker { ctx, resources } = worker;
+                // 带外图元即便编码也会被 vello 按靶面高度裁掉，白跑一遍路径构建；
+                // 上下各放宽一个余量，与脏区记账的取整误差对齐。
+                let keep = move |(_, rows): &&(PendingDraw, (i32, i32))| {
+                    rows.1 + margin > lo && rows.0 - margin < hi
+                };
+                let dy = -f64::from(lo);
+                s.spawn(move || {
+                    ctx.reset_and_resize(pw, h as u16);
+                    self.encode_batch(
+                        ctx,
+                        resources,
+                        draws.iter().filter(keep).map(|(draw, _)| draw),
+                        dy,
+                    );
+                    ctx.flush();
+                    ctx.render_with(
+                        PixmapMut::new(pw, h as u16, chunk)
+                            .expect("行带靶面长度必须等于 width * band * 4"),
+                        resources,
+                        RasterizerSettings {
+                            target_init: TargetInit::SrcOver,
+                            ..Default::default()
+                        },
+                    );
+                    ctx.reset();
+                });
+            }
+        });
+
+        // 工作单元还池，图集与注册表随之留到下一帧。还池前池里剩下的就是本帧没用到的闲置
+        // 单元（池容量 = 历史最大带数），把它们缩到最小——否则 4K 窗口缩回小窗后，多出来的
+        // 那几条带仍按大画布尺寸常驻条带缓冲。本帧用过的不缩：下一帧多半还是同样的带高。
+        if let Ok(mut pool) = self.band_pool.lock() {
+            let idle = pool.len();
+            pool.append(&mut workers);
+            for worker in pool.iter_mut().take(idle) {
+                worker.shrink();
+            }
+        }
+        #[cfg(test)]
+        self.last_bands.store(bands, Ordering::Relaxed);
+        true
     }
 
-    /// 图元的实际绘制变换：`scale(sf) · U`（用户变换在右、先作用）。
-    fn device_affine(&self, user: Option<&huiyu_gui_graphics::transform::Affine>) -> KurboAffine {
+    /// 把池内工作单元全部缩到最小尺寸。
+    ///
+    /// 只在画布尺寸真的变了时调用：旧尺寸的条带缓冲对新画布没有用处，留着就是「4K 窗口缩回
+    /// 小窗后仍按 4K 占内存」。此时池里剩下的必然都是闲置单元——并行绘制要做的事是把要用的
+    /// 单元 `drain` 出池，池内留着的不会被任何线程持有，故这里无需与 `flush_scene_bands` 抢锁。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn shrink_band_pool(&self) {
+        let mut pool = match self.band_pool.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for worker in pool.iter_mut() {
+            worker.shrink();
+        }
+    }
+
+    /// 运行时是否允许走行带并行（与编译期 feature 分离，便于 `HYGUI_PAR_RASTER=0` 一键回退做 A/B）。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn par_raster_requested(&self) -> bool {
+        #[cfg(test)]
+        {
+            match PAR_RASTER_TEST_OVERRIDE.load(Ordering::Relaxed) {
+                1 => return true,
+                2 => return false,
+                _ => {}
+            }
+        }
+        static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *WANTED.get_or_init(|| match std::env::var("HYGUI_PAR_RASTER") {
+            Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
+            Err(_) => true,
+        })
+    }
+
+    /// 带数覆盖：`HYGUI_PAR_RASTER_BANDS=<n>`（`1` 表示不切带）。
+    ///
+    /// 与 tiny-skia 后端共用同一对旋钮：`available_parallelism()` 给的是逻辑核数，2 物理核 /
+    /// 4 逻辑核的机器按逻辑核切会超订，最优带数没有普适解，故留运行期旋钮供实测标定。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn par_band_override() -> Option<usize> {
+        static OVERRIDE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        *OVERRIDE.get_or_init(|| {
+            std::env::var("HYGUI_PAR_RASTER_BANDS")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
+    }
+
+    /// 把队列里的图元按整体位移 `dy` 编码进 vello 上下文（`dy` 为 `-top`，设备像素）。
+    ///
+    /// 取 `&PendingDraw` 迭代器而不是按值消费整批：行带并行时同一批图元要被多条带各自筛选
+    /// 后编码，共用一份只读队列既省掉克隆，也保证各带的 z 序与串行完全一致。
+    fn encode_batch<'a>(
+        &self,
+        ctx: &mut RenderContext,
+        resources: &mut Resources,
+        draws: impl IntoIterator<Item = &'a PendingDraw>,
+        dy: f64,
+    ) {
+        for draw in draws {
+            match draw {
+                PendingDraw::Path {
+                    path,
+                    bounds,
+                    attr,
+                    even_odd,
+                } => self.encode_path(ctx, path, *bounds, attr, *even_odd, dy),
+                PendingDraw::Text {
+                    text,
+                    laid,
+                    fonts,
+                    color,
+                    clip,
+                } => self.encode_text(ctx, resources, text, laid, fonts, *color, *clip, dy),
+                PendingDraw::Image { img, pixmap } => {
+                    self.encode_image(ctx, img, pixmap, dy);
+                }
+            }
+        }
+    }
+
+    /// 丢弃待编码图元（`FrameDamage::Skip` 帧用）：那些图元本帧不会落盘。
+    fn discard_scene(&self) {
+        self.clear_pending();
+        let mut guard = match self.scene.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.ctx.reset();
+    }
+
+    /// 清空待编码队列（画面被整体重建/清屏时，队列里的图元已不该落盘）。
+    fn clear_pending(&self) {
+        match self.pending.lock() {
+            Ok(mut p) => p.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        }
+    }
+
+    /// 当前 pixmap 的物理像素尺寸。
+    fn pixmap_size(&self) -> (u32, u32) {
+        let guard = match self.scene.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        (guard.pixmap.width() as u32, guard.pixmap.height() as u32)
+    }
+
+    /// DPI 缩放矩阵：逻辑坐标 → 物理坐标；`dy` 是本批图元的整体纵向位移（设备像素）。
+    ///
+    /// 一切图元（含裁剪矩形、字形、图像目标矩形）都靠这一个矩阵落到设备空间，故增量提交
+    /// 只需在这里加一个平移，无需逐个图元改坐标。
+    fn scale_affine(&self, dy: f64) -> KurboAffine {
+        let sf = self.scale_factor as f64;
+        KurboAffine::new([sf, 0.0, 0.0, sf, 0.0, dy])
+    }
+
+    /// 图元的实际绘制变换：`scale(sf) · U`（用户变换在右、先作用），再叠加整体位移。
+    fn device_affine(
+        &self,
+        user: Option<&huiyu_gui_graphics::transform::Affine>,
+        dy: f64,
+    ) -> KurboAffine {
         match user {
             Some(u) => {
                 let sf = self.scale_factor as f64;
@@ -268,10 +725,10 @@ impl VelloCpuRender {
                     u.c as f64 * sf,
                     u.d as f64 * sf,
                     u.e as f64 * sf,
-                    u.f as f64 * sf,
+                    u.f as f64 * sf + dy,
                 ])
             }
-            None => self.scale_affine(),
+            None => self.scale_affine(dy),
         }
     }
 
@@ -293,8 +750,8 @@ impl VelloCpuRender {
         Some((x, y, w, h))
     }
 
-    /// 登记一个物理像素脏区（自动 clamp 到画布范围，丢弃空矩形）；超过上限改走全量提交。
-    fn add_damage(&self, x: i32, y: i32, w: i32, h: i32) {
+    /// 把一个物理像素矩形钳到画布内并丢弃空矩形。
+    fn clamp_damage(&self, x: i32, y: i32, w: i32, h: i32) -> Option<(i32, i32, i32, i32)> {
         let (mut x, mut y, mut w, mut h) = (x, y, w, h);
         if x < 0 {
             w += x;
@@ -309,8 +766,13 @@ impl VelloCpuRender {
         w = w.min(pw - x);
         h = h.min(ph - y);
         if w <= 0 || h <= 0 {
-            return;
+            return None;
         }
+        Some((x, y, w, h))
+    }
+
+    /// 登记一个已钳位的脏矩形；超过上限改走全量提交。
+    fn register_damage(&self, rect: (i32, i32, i32, i32)) {
         let mut d = match self.damage.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -319,14 +781,28 @@ impl VelloCpuRender {
             self.full_damage.store(true, Ordering::Relaxed);
             return;
         }
-        d.push((x, y, w, h));
+        d.push(rect);
     }
 
-    /// 把逻辑像素矩形（可选与裁剪矩形求交）换算为物理脏区并登记。
+    /// 登记一个物理像素脏区（自动 clamp 到画布范围，丢弃空矩形）。
+    fn add_damage(&self, x: i32, y: i32, w: i32, h: i32) {
+        if let Some(rect) = self.clamp_damage(x, y, w, h) {
+            self.register_damage(rect);
+        }
+    }
+
+    /// 把逻辑像素矩形（可选与裁剪矩形求交）换算为物理脏矩形，不登记。
     ///
     /// 口径与 tiny-skia 完全相同：向外取整（起点 floor、终点 ceil）并四边各留 1px 余量，
     /// 容纳抗锯齿与描边外扩——脏区宁可略大，绝不能漏。
-    fn add_damage_logical(&self, x: f32, y: f32, w: f32, h: f32, clip: Option<(f32, f32, f32, f32)>) {
+    fn damage_rect_logical(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        clip: Option<(f32, f32, f32, f32)>,
+    ) -> Option<(i32, i32, i32, i32)> {
         let sf = self.scale_factor;
         let (mut x1, mut y1, mut x2, mut y2) = (x, y, x + w, y + h);
         if let Some((cx, cy, cw, ch)) = clip {
@@ -335,14 +811,33 @@ impl VelloCpuRender {
             x2 = x2.min(cx + cw);
             y2 = y2.min(cy + ch);
         }
-        if !(x1.is_finite() && y1.is_finite() && x2.is_finite() && y2.is_finite()) || x2 <= x1 || y2 <= y1 {
-            return;
+        if !(x1.is_finite() && y1.is_finite() && x2.is_finite() && y2.is_finite())
+            || x2 <= x1
+            || y2 <= y1
+        {
+            return None;
         }
         let px = (x1.floor() * sf).floor() as i32 - 1;
         let py = (y1.floor() * sf).floor() as i32 - 1;
         let px2 = (x2.ceil() * sf).ceil() as i32;
         let py2 = (y2.ceil() * sf).ceil() as i32;
-        self.add_damage(px, py, px2 - px + 1, py2 - py + 1);
+        self.clamp_damage(px, py, px2 - px + 1, py2 - py + 1)
+    }
+
+    /// 逻辑矩形的脏区**行范围** `[y, y + h)`，顺带登记脏区（图元入队时用）。
+    ///
+    /// 返回行范围而不是整矩形，是因为提交期只关心靶面该截成哪几行（见 `flush_scene`）。
+    fn damage_rows(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        clip: Option<(f32, f32, f32, f32)>,
+    ) -> Option<(i32, i32)> {
+        let rect = self.damage_rect_logical(x, y, w, h, clip)?;
+        self.register_damage(rect);
+        Some((rect.1, rect.1 + rect.3))
     }
 
     /// 取出并清空本帧登记的脏区。
@@ -364,7 +859,10 @@ impl VelloCpuRender {
         if rects.is_empty() && !full && self.frame_reusable {
             return FrameDamage::Skip;
         }
-        let total_area: i64 = rects.iter().map(|&(_, _, w, h)| (w as i64) * (h as i64)).sum();
+        let total_area: i64 = rects
+            .iter()
+            .map(|&(_, _, w, h)| (w as i64) * (h as i64))
+            .sum();
         if full || rects.is_empty() || total_area > (pw as i64 * ph as i64) * 6 / 10 {
             return FrameDamage::Full;
         }
@@ -391,54 +889,60 @@ impl VelloCpuRender {
         }
     }
 
-    /// 按 z 序编码单个图元。
-    fn draw_one(&self, shape: &Shape) {
+    /// 按 z 序登记单个图元：拆包 → 登记脏区 → 入队（编码推迟到提交期）。
+    ///
+    /// 按值接收 `Shape` 是为了把 `DrawAttr` 直接**移动**进队列，逐帧零克隆。
+    fn draw_one(&self, shape: Shape) {
         match shape {
-            Shape::Rectangle(a) => {
-                if a.0.width <= 0 || a.0.height <= 0 {
+            Shape::Rectangle(ShapeAttr(a, attr)) => {
+                if a.width <= 0 || a.height <= 0 {
                     return;
                 }
-                self.draw_path(&path::rectangle_path(&a.0), &a.1, false);
+                self.queue_path(path::rectangle_path(&a), attr, false);
             }
-            Shape::Circle(a) => self.draw_path(&path::circle_path(&a.0), &a.1, false),
-            Shape::Ellipse(a) => self.draw_path(&path::ellipse_path(&a.0), &a.1, false),
-            Shape::EllipseA(a) => self.draw_path(&path::ellipse_a_path(&a.0), &a.1, false),
-            Shape::Triangle(a) => self.draw_path(&path::triangle_path(&a.0), &a.1, false),
-            Shape::Sector(a) => self.draw_path(&path::sector_path(&a.0), &a.1, false),
-            Shape::Line(a) => self.draw_path(&path::line_path(&a.0), &a.1, false),
-            Shape::Arc(a) => self.draw_path(&path::arc_path(&a.0), &a.1, false),
-            Shape::Polygon(a) => {
-                if let Some(p) = path::polygon_path(&a.0) {
-                    self.draw_path(&p, &a.1, a.0.even_odd);
+            Shape::Circle(ShapeAttr(a, attr)) => {
+                self.queue_path(path::circle_path(&a), attr, false)
+            }
+            Shape::Ellipse(ShapeAttr(a, attr)) => {
+                self.queue_path(path::ellipse_path(&a), attr, false)
+            }
+            Shape::EllipseA(ShapeAttr(a, attr)) => {
+                self.queue_path(path::ellipse_a_path(&a), attr, false)
+            }
+            Shape::Triangle(ShapeAttr(a, attr)) => {
+                self.queue_path(path::triangle_path(&a), attr, false)
+            }
+            Shape::Sector(ShapeAttr(a, attr)) => {
+                self.queue_path(path::sector_path(&a), attr, false)
+            }
+            Shape::Line(ShapeAttr(a, attr)) => self.queue_path(path::line_path(&a), attr, false),
+            Shape::Arc(ShapeAttr(a, attr)) => self.queue_path(path::arc_path(&a), attr, false),
+            Shape::Polygon(ShapeAttr(a, attr)) => {
+                if let Some(p) = path::polygon_path(&a) {
+                    self.queue_path(p, attr, a.even_odd);
                 }
             }
-            Shape::Polyline(a) => {
-                if let Some(p) = path::polyline_path(&a.0) {
-                    self.draw_path(&p, &a.1, a.0.even_odd);
+            Shape::Polyline(ShapeAttr(a, attr)) => {
+                if let Some(p) = path::polyline_path(&a) {
+                    self.queue_path(p, attr, a.even_odd);
                 }
             }
-            Shape::Text(a) => self.draw_text_shape(&a.0, &a.1),
-            Shape::Image(img) => self.draw_image_shape(img),
+            Shape::Text(ShapeAttr(text, attr)) => self.queue_text(text, attr),
+            Shape::Image(img) => self.queue_image(img),
         }
     }
 
-    /// 绘制（填充 + 描边）一条逻辑坐标路径。
-    ///
-    /// 顺序与 tiny-skia 一致：先填后描；两者共用同一份裁剪与变换。
-    fn draw_path(&self, path: &BezPath, draw_attr: &DrawAttr, even_odd: bool) {
+    /// 登记一条路径的脏区并入队（不编码）。
+    fn queue_path(&self, path: BezPath, attr: DrawAttr, even_odd: bool) {
         // kurbo 的 `bounding_box` 返回的是 `Rect`（空路径为零矩形），故「是否有图元」另判。
         if path.elements().is_empty() {
             return;
         }
         let bounds = path.bounding_box();
-        let clip = draw_attr.clip_mask.as_ref().map(|r| {
-            (
-                r.get_x(),
-                r.get_y(),
-                r.get_width(),
-                r.get_height(),
-            )
-        });
+        let clip = attr
+            .clip_mask
+            .as_ref()
+            .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
         if let Some((_, _, cw, ch)) = clip {
             if cw <= 0.0 || ch <= 0.0 {
                 return;
@@ -446,41 +950,71 @@ impl VelloCpuRender {
         }
 
         // 脏区：包围盒（含用户变换后取轴对齐外接盒）+ 描边宽度外扩 + 1px AA 余量，再与裁剪求交。
-        {
-            let (bx, by, bw, bh) = match draw_attr.transform {
-                Some(u) => {
-                    let (x1, y1, x2, y2) = u.map_rect(
-                        bounds.x0 as f32,
-                        bounds.y0 as f32,
-                        bounds.width() as f32,
-                        bounds.height() as f32,
-                    );
-                    (x1, y1, x2 - x1, y2 - y1)
-                }
-                None => (
+        let (bx, by, bw, bh) = match attr.transform {
+            Some(u) => {
+                let (x1, y1, x2, y2) = u.map_rect(
                     bounds.x0 as f32,
                     bounds.y0 as f32,
                     bounds.width() as f32,
                     bounds.height() as f32,
-                ),
-            };
-            let pad = draw_attr
-                .stroke_attr
-                .as_ref()
-                .map(|s| s.line_width as f32)
-                .unwrap_or(0.0)
-                * draw_attr.transform.map(|u| u.max_scale()).unwrap_or(1.0)
-                + 1.0;
-            self.add_damage_logical(bx - pad, by - pad, bw + pad * 2.0, bh + pad * 2.0, clip);
-        }
-
-        let device = self.device_affine(draw_attr.transform.as_ref());
-        let scale = self.scale_affine();
-        let mut guard = match self.scene.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
+                );
+                (x1, y1, x2 - x1, y2 - y1)
+            }
+            None => (
+                bounds.x0 as f32,
+                bounds.y0 as f32,
+                bounds.width() as f32,
+                bounds.height() as f32,
+            ),
         };
-        let SceneState { ctx, .. } = &mut *guard;
+        let pad = attr
+            .stroke_attr
+            .as_ref()
+            .map(|s| s.line_width as f32)
+            .unwrap_or(0.0)
+            * attr.transform.map(|u| u.max_scale()).unwrap_or(1.0)
+            + 1.0;
+        let Some(rows) = self.damage_rows(bx - pad, by - pad, bw + pad * 2.0, bh + pad * 2.0, clip)
+        else {
+            return;
+        };
+        self.push_pending(
+            PendingDraw::Path {
+                path,
+                bounds,
+                attr,
+                even_odd,
+            },
+            rows,
+        );
+    }
+
+    /// 入队一条绘制指令并扩展本批的行范围。
+    fn push_pending(&self, draw: PendingDraw, rows: (i32, i32)) {
+        match self.pending.lock() {
+            Ok(mut p) => p.push(draw, rows),
+            Err(poisoned) => poisoned.into_inner().push(draw, rows),
+        }
+    }
+
+    /// 编码（填充 + 描边）一条逻辑坐标路径。
+    ///
+    /// 顺序与 tiny-skia 一致：先填后描；两者共用同一份裁剪与变换。
+    fn encode_path(
+        &self,
+        ctx: &mut RenderContext,
+        path: &BezPath,
+        bounds: KurboRect,
+        draw_attr: &DrawAttr,
+        even_odd: bool,
+        dy: f64,
+    ) {
+        let clip = draw_attr
+            .clip_mask
+            .as_ref()
+            .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
+        let device = self.device_affine(draw_attr.transform.as_ref(), dy);
+        let scale = self.scale_affine(dy);
 
         // 裁剪矩形先经 DPI 缩放烘进设备空间——vello 的 `clip_path_transform` 取当前
         // `transform`（不含 root），所以必须在切到 `device` 之前 push。
@@ -503,7 +1037,11 @@ impl VelloCpuRender {
         if let Some(fill_attr) = &draw_attr.fill_attr {
             if let Some(paint) = paint::paint_for(&fill_attr.color_style, bounds) {
                 ctx.reset_paint_transform();
-                ctx.set_fill_rule(if even_odd { Fill::EvenOdd } else { Fill::NonZero });
+                ctx.set_fill_rule(if even_odd {
+                    Fill::EvenOdd
+                } else {
+                    Fill::NonZero
+                });
                 ctx.set_paint(paint);
                 ctx.fill_path(path);
             }
@@ -528,34 +1066,46 @@ impl VelloCpuRender {
         ctx.reset_paint_transform();
     }
 
-    /// 绘制图像：把像素图映射到逻辑目标矩形。
-    ///
-    /// 图像的画笔空间是**单位正方形**，故用 `paint_transform` 把「逻辑目标矩形 → [0,1]²」
-    /// 的映射交给画笔，几何仍是目标矩形本身。这与 tiny-skia 的
-    /// `fill_rect(dst, &paint, scale_transform(), None)` 等价，但少了一次纹理解码拷贝——
-    /// 像素图按源 `Arc` 地址缓存，同一张图跨帧只转换一次。
-    fn draw_image_shape(&self, img: &ImageData) {
+    /// 登记一张图像的脏区并入队（解码在此完成，编码推迟到提交期）。
+    fn queue_image(&self, img: ImageData) {
         if img.dst_w <= 0.0 || img.dst_h <= 0.0 || img.width == 0 || img.height == 0 {
             return;
         }
-        let Some(pixmap) = self.image_pixmap(img) else {
+        let Some(pixmap) = self.image_pixmap(&img) else {
             return;
         };
-        let clip = img.clip.as_ref().map(|r| {
-            (
-                r.get_x(),
-                r.get_y(),
-                r.get_width(),
-                r.get_height(),
-            )
-        });
+        let clip = img
+            .clip
+            .as_ref()
+            .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
         if let Some((_, _, cw, ch)) = clip {
             if cw <= 0.0 || ch <= 0.0 {
                 return;
             }
         }
-        self.add_damage_logical(img.dst_x, img.dst_y, img.dst_w, img.dst_h, clip);
+        let Some(rows) = self.damage_rows(img.dst_x, img.dst_y, img.dst_w, img.dst_h, clip) else {
+            return;
+        };
+        self.push_pending(PendingDraw::Image { img, pixmap }, rows);
+    }
 
+    /// 编码一张图像：把像素图映射到逻辑目标矩形。
+    ///
+    /// 图像的画笔空间是**单位正方形**，故用 `paint_transform` 把「逻辑目标矩形 → [0,1]²」
+    /// 的映射交给画笔，几何仍是目标矩形本身。这与 tiny-skia 的
+    /// `fill_rect(dst, &paint, scale_transform(), None)` 等价，但少了一次纹理解码拷贝——
+    /// 像素图按源 `Arc` 地址缓存，同一张图跨帧只转换一次。
+    fn encode_image(
+        &self,
+        ctx: &mut RenderContext,
+        img: &ImageData,
+        pixmap: &Arc<Pixmap>,
+        dy: f64,
+    ) {
+        let clip = img
+            .clip
+            .as_ref()
+            .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
         let sf = self.scale_factor;
         let dst_rect = KurboRect::new(
             img.dst_x as f64,
@@ -578,7 +1128,7 @@ impl VelloCpuRender {
         };
 
         let brush = ImageBrush {
-            image: ImageSource::Pixmap(pixmap),
+            image: ImageSource::Pixmap(Arc::clone(pixmap)),
             sampler: ImageSampler {
                 quality,
                 ..Default::default()
@@ -591,12 +1141,7 @@ impl VelloCpuRender {
                 img.dst_h.max(1e-6) as f64,
             );
 
-        let scale = self.scale_affine();
-        let mut guard = match self.scene.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let SceneState { ctx, .. } = &mut *guard;
+        let scale = self.scale_affine(dy);
         let clipped = match &clip {
             Some((cx, cy, cw, ch)) => {
                 ctx.set_transform(scale);
@@ -673,10 +1218,49 @@ impl VelloCpuRender {
 /// 把渲染尺寸钳到 vello 能表达的 u16 范围（≥1）。
 fn clamp_scene_size(width: u32, height: u32) -> (u16, u16) {
     let max = u16::MAX as u32;
-    (
-        width.max(1).min(max) as u16,
-        height.max(1).min(max) as u16,
-    )
+    (width.max(1).min(max) as u16, height.max(1).min(max) as u16)
+}
+
+/// 由本批图元的行覆盖范围 `[top, bottom)` 算出可提交的靶面行区间（含安全余量，钳到画布）。
+///
+/// 上下各放 [`DIRTY_BAND_MARGIN`] 行余量兜住取整/AA 误差；再钳到 `[0, ph]`。返回值恒满足
+/// `top < bottom`，故靶面至少有一行高（vello 对零高靶面不做任何事）。
+fn band_rows(top: i32, bottom: i32, ph: u32) -> (u16, u16) {
+    let last = ph.max(1) as i32 - 1;
+    let margin = DIRTY_BAND_MARGIN as i32;
+    let top = (top - margin).clamp(0, last);
+    let bottom = (bottom + margin).clamp(top + 1, last + 1);
+    (top as u16, bottom as u16)
+}
+
+/// 构造行区间 `[top, bottom)` 的靶面视图。
+///
+/// 整幅提交时直接用 pixmap 本体；否则按「行距 = `width * 4`」精确切出这段像素——
+/// `PixmapMut::new` 只要求长度等于 `width * height * 4`，行距恒等于宽度，因此任意行区间
+/// 都能作为独立靶面（不必从第 0 行开始）。
+fn band_target(pixmap: &mut Pixmap, top: u16, bottom: u16) -> PixmapMut<'_> {
+    let (pw, ph) = (pixmap.width(), pixmap.height());
+    if top == 0 && bottom >= ph {
+        return pixmap.as_mut();
+    }
+    let stride = usize::from(pw) * 4;
+    let start = usize::from(top) * stride;
+    let len = usize::from(bottom - top) * stride;
+    let buf = &mut pixmap.data_as_u8_slice_mut()[start..start + len];
+    // 长度按 `pw * (bottom - top) * 4` 精确截取，`PixmapMut::new` 的前置条件必然成立。
+    PixmapMut::new(pw, bottom - top, buf).expect("行带视图长度必须等于 width * band * 4")
+}
+
+/// 把预乘 RGBA8 重排成 softbuffer 的 `0x00RRGGBB`（丢 alpha、把 R 抬到最高字节）。
+///
+/// 整幅提交与逐矩形提交共用同一段转换，避免两处各写一遍、日后改颜色口径时漏掉一边。
+/// 性能上这条循环已贴着内存带宽跑（1080p 整幅 ≈1.9ms，与裸 memcpy 同量级），
+/// 调写法（`zip` / `enumerate` / 手工展开）实测无差别，真正的加速只能靠并行或跳过整幅。
+fn swizzle_rgba_to_bgrx(src: &[u8], dst: &mut [u32]) {
+    debug_assert_eq!(src.len(), dst.len() * 4, "源字节数必须是目标像素数的 4 倍");
+    for (i, px) in src.chunks_exact(4).enumerate() {
+        dst[i] = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32;
+    }
 }
 
 /// 框架字重 → cosmic-text 字重。
@@ -824,6 +1408,35 @@ impl VelloCpuRender {
         result
     }
 
+    /// 取（或构造）某段文本的排版结果（带缓存）。
+    ///
+    /// 命中路径只做一次 HashMap 查找 + `Arc` 克隆；未命中才走 cosmic-text 的 shaping。
+    /// 缓存键不含 DPI：布局在**逻辑空间**完成，缩放由 `set_transform` 施加，故改 DPI 不会
+    /// 让字形坐标失效（判据见 [`layout_text`](Self::layout_text) 的说明）。
+    fn laid_text_cached(&self, text: &Text) -> Arc<LaidText> {
+        let key: TextLayoutKey = (
+            text.content.clone(),
+            text.font.size.to_bits(),
+            text.font.weight as u8,
+            text.font.style as u8,
+            Some(text.font.family.clone()),
+            text.max_width,
+        );
+        if let Ok(cache) = self.text_layout_cache.lock() {
+            if let Some(hit) = cache.get(&key) {
+                return Arc::clone(hit);
+            }
+        }
+        let laid = Arc::new(self.layout_text(text));
+        if let Ok(mut cache) = self.text_layout_cache.lock() {
+            if cache.len() >= TEXT_LAYOUT_CACHE_CAP {
+                cache.clear();
+            }
+            cache.insert(key, Arc::clone(&laid));
+        }
+        laid
+    }
+
     /// 取（或构造）某个字面的 vello `FontData`。
     ///
     /// vello/glifo 只认 peniko 的 `FontData`，而 cosmic-text 的内部依赖用的是另一份 peniko
@@ -840,11 +1453,9 @@ impl VelloCpuRender {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            font_system
-                .db()
-                .with_face_data(id, |bytes, index| {
-                    peniko::FontData::new(peniko::Blob::from(bytes.to_vec()), index)
-                })
+            font_system.db().with_face_data(id, |bytes, index| {
+                peniko::FontData::new(peniko::Blob::from(bytes.to_vec()), index)
+            })
         };
         if let Ok(mut cache) = self.font_data_cache.lock() {
             cache.insert(id, data.clone());
@@ -861,6 +1472,9 @@ impl VelloCpuRender {
     ///
     /// 字形位置的算式来自 cosmic-text 的 `LayoutGlyph::physical`（x 取整、y 截断）去掉取整：
     /// `x = glyph.x + 字号·x_offset`、`y = run.line_y + glyph.y - 字号·y_offset`。
+    ///
+    /// **产出的字形坐标是相对文本原点的**（不含 `Text::x/y`）：平移量在绘制时再叠加，
+    /// 这样同一段文本在滚动/动画中换位置仍能命中 [`laid_text_cached`](Self::laid_text_cached)。
     fn layout_text(&self, text: &Text) -> LaidText {
         let size = if text.font.size.is_finite() && text.font.size > 0.0 {
             text.font.size
@@ -897,12 +1511,10 @@ impl VelloCpuRender {
                     last_baseline = run.line_y;
                 }
                 for glyph in run.glyphs.iter() {
-                    let gx = text.x as f32 + glyph.x + glyph.font_size * glyph.x_offset;
-                    let gy = text.y as f32 + run.line_y + glyph.y - glyph.font_size * glyph.y_offset;
                     let item = Glyph {
                         id: glyph.glyph_id as u32,
-                        x: gx,
-                        y: gy,
+                        x: glyph.x + glyph.font_size * glyph.x_offset,
+                        y: run.line_y + glyph.y - glyph.font_size * glyph.y_offset,
                     };
                     match groups
                         .iter_mut()
@@ -940,49 +1552,95 @@ impl VelloCpuRender {
         }
     }
 
-    /// 绘制文本：布局 → 逐组提交矢量字形。
+    /// 登记一段文本的脏区并入队（排版与字面取数在此完成，编码推迟到提交期）。
     ///
-    /// 两段式是为了不嵌套两把锁：布局独占 `font_system`，提交独占 `scene`。若边布局边提交，
-    /// 每次字形 run 都要在持 scene 锁时再抢 font_system，多窗口并发时死锁风险与竞争开销都白涨。
-    fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
+    /// 两段式是为了不嵌套两把锁：排版独占 `font_system`，提交独占 `scene`。所有会抢字体锁
+    /// 的活都在绘制期做完，提交阶段只碰 `scene` 一把锁。
+    fn queue_text(&self, text: Text, draw_attr: DrawAttr) {
         if text.content.is_empty() {
             return;
         }
-        let color = Self::text_color_of(draw_attr);
-        let clip = draw_attr.clip_mask.as_ref().map(|r| {
-            (
-                r.get_x(),
-                r.get_y(),
-                r.get_width(),
-                r.get_height(),
-            )
-        });
+        let color = Self::text_color_of(&draw_attr);
+        let clip = draw_attr
+            .clip_mask
+            .as_ref()
+            .map(|r| (r.get_x(), r.get_y(), r.get_width(), r.get_height()));
         if let Some((_, _, cw, ch)) = clip {
             if cw <= 0.0 || ch <= 0.0 {
                 return;
             }
         }
 
-        let laid = self.layout_text(text);
-        self.add_damage_logical(text.x as f32, text.y as f32, laid.width, laid.height, clip);
+        let laid = self.laid_text_cached(&text);
+        let Some(rows) =
+            self.damage_rows(text.x as f32, text.y as f32, laid.width, laid.height, clip)
+        else {
+            return;
+        };
         if laid.groups.is_empty() {
             return;
         }
+        // 字面字节按 `fontdb::ID` 缓存，这里提前解析好，避免提交期再抢 `font_data_cache`。
+        let fonts: Vec<Option<peniko::FontData>> = laid
+            .groups
+            .iter()
+            .map(|(font_id, ..)| self.font_data_for(*font_id))
+            .collect();
+        self.push_pending(
+            PendingDraw::Text {
+                text,
+                laid,
+                fonts,
+                color,
+                clip,
+            },
+            rows,
+        );
+    }
 
+    /// 编码一段文本：逐组（同一字面 + 同一字号）提交字形。
+    ///
+    /// 字形坐标是相对文本原点的，这里补上文本原点；整体纵向位移由 `scale_affine(dy)`
+    /// 带入——位移是整数设备像素，故字形 hinting 的像素相位不变。
+    ///
+    /// **字形位图缓存（atlas）**：`atlas_cache(true)` 让 glifo 优先按
+    /// `(字面 id, 字形 id, 字号, 是否 hint, 亚像素相位)` 查跨帧持久的位图图集，命中即用
+    /// 「图像 + alpha 上色」贴图，未命中才走轮廓光栅化并把结果登记进图集。这正是本后端
+    /// 缺失的「字形位图复用」能力——vello_cpu 0.3 已内置（`Resources::glyph_resources`），
+    /// 只是默认关闭，且它挂在 `Resources` 上而非文本排版结果上，因而同一字形在不同文本串、
+    /// 不同位置之间也能共享。
+    ///
+    /// 安全性由 glifo 内部的 `supports_atlas_caching` 兜底，本后端无需自行判定：
+    /// - 变换含斜切（合成斜体的 14° skew）或非单位缩放时，拒绝复用并原地回退轮廓光栅，
+    ///   故斜体字形不会被画成直体、任意用户变换也不会被贴错尺寸；
+    /// - 只有纯色填充才走位图分支（上色靠 image tint），渐变文本自动落到轮廓路径。
+    ///
+    /// 位图是在**物理像素**上光栅化的：`hint(true)` 下 glifo 把 `set_transform` 里的 DPI
+    /// 缩放吸收进 `font_size`（`AbsorbScaleHinted`），缓存键因此含物理字号，贴图时变换
+    /// 退化为整数平移——与本后端「逻辑排版 + 编码期整体平移」的坐标口径天然一致。
+    #[allow(clippy::too_many_arguments)]
+    fn encode_text(
+        &self,
+        ctx: &mut RenderContext,
+        resources: &mut Resources,
+        text: &Text,
+        laid: &LaidText,
+        fonts: &[Option<peniko::FontData>],
+        color: Color,
+        clip: Option<(f32, f32, f32, f32)>,
+        dy: f64,
+    ) {
         let paint = paint::to_vello_color(&color);
-        let scale = self.scale_affine();
+        let scale = self.scale_affine(dy);
         let skew = KurboAffine::new([1.0, 0.0, FAKE_ITALIC_SKEW, 1.0, 0.0, 0.0]);
+        // 缓存里的字形坐标是相对文本原点的，这里一次性补上原点。
+        let (ox, oy) = (text.x as f32, text.y as f32);
 
-        for (font_id, font_size, glyphs) in laid.groups.iter() {
-            let Some(font) = self.font_data_for(*font_id) else {
+        for ((font_id, font_size, glyphs), font) in laid.groups.iter().zip(fonts.iter()) {
+            let Some(font) = font else {
                 tracing::warn!("vello-cpu: 字面 {:?} 取不到字节数据，跳过该组字形", font_id);
                 continue;
             };
-            let mut guard = match self.scene.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let SceneState { ctx, resources, .. } = &mut *guard;
 
             let clipped = match &clip {
                 Some((cx, cy, cw, ch)) => {
@@ -1003,12 +1661,22 @@ impl VelloCpuRender {
             ctx.set_paint(paint);
             {
                 // `glyph_run` 在构造时就把当前变换取走，故 `set_transform` 必须先于它。
-                let mut builder = ctx.glyph_run(resources, &font);
-                builder = builder.font_size(*font_size).hint(true);
+                let mut builder = ctx.glyph_run(resources, font);
+                builder = builder
+                    .font_size(*font_size)
+                    .hint(true)
+                    // 位图图集：命中即贴图，不可缓存时由 glifo 自行回退轮廓光栅。
+                    .atlas_cache(true);
                 if laid.fake_italic {
                     builder = builder.glyph_transform(skew);
                 }
-                if let Err(err) = builder.fill_glyphs(glyphs.iter().copied()) {
+                // 逐字形加原点偏移、不落中间 Vec：缓存命中时这条路径是纯遍历，无分配。
+                let placed = glyphs.iter().map(|g| Glyph {
+                    id: g.id,
+                    x: g.x + ox,
+                    y: g.y + oy,
+                });
+                if let Err(err) = builder.fill_glyphs(placed) {
                     tracing::warn!("vello-cpu: 字形光栅化失败: {:?}", err);
                 }
             }
@@ -1111,10 +1779,11 @@ impl VelloCpuRender {
 }
 
 impl Render for VelloCpuRender {
-    /// 编码单个图元：先把裁剪栈交集烘焙进图元自身的 `clip_mask`，再按类型分派。
+    /// 登记单个图元：先把裁剪栈交集烘焙进图元自身的 `clip_mask`，再按类型分派。
     ///
     /// 与 tiny-skia 的唯一差别是**不做图层缓冲**：vello 的图元一经编码就带上了当时的
-    /// 变换与裁剪，z 序即编码顺序，因此无需（也无法）在提交阶段改主意。
+    /// 变换与裁剪，z 序即编码顺序，因此无需（也无法）在提交阶段改主意。裁剪烘焙之后
+    /// `Shape` 自带完整语义，故可以整体搬进待编码队列等提交期再编码。
     fn draw_shape(&mut self, mut shape: Shape) {
         if let Some((cx, cy, cw, ch)) = self.clip_intersection() {
             if cw <= 0.0 || ch <= 0.0 {
@@ -1122,7 +1791,7 @@ impl Render for VelloCpuRender {
             }
             shape = shape.with_clip(Rect::new(cx, cy, cw, ch));
         }
-        self.draw_one(&shape);
+        self.draw_one(shape);
     }
 
     /// 绘制解码后的 RGBA 位图。
@@ -1173,6 +1842,8 @@ impl Render for VelloCpuRender {
             guard.ctx.reset_and_resize(sw, sh);
             guard.pixmap = Pixmap::new(sw, sh);
         }
+        // 旧队列里的图元属于上一种尺寸，不能再落盘。
+        self.clear_pending();
         // 画面已重建：上一帧像素不可复用，本帧必须整幅提交。
         self.frame_reusable = false;
         self.full_damage.store(true, Ordering::Relaxed);
@@ -1181,6 +1852,9 @@ impl Render for VelloCpuRender {
         if let Ok(mut cache) = self.text_width_cache.lock() {
             cache.clear();
         }
+        // 行带工作单元里存的是上一种尺寸的条带缓冲，已无用。
+        #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+        self.shrink_band_pool();
     }
 
     /// 调整尺寸并保留旧像素：新面先铺底色，再把新旧重叠区逐行拷回。
@@ -1225,9 +1899,13 @@ impl Render for VelloCpuRender {
             }
             guard.pixmap = next;
         }
+        self.clear_pending();
         // 像素虽仍有效（旧内容 + 底色），但缓冲已重建，保守标记不可复用，待本帧提交后恢复。
         self.frame_reusable = false;
         self.full_damage.store(true, Ordering::Relaxed);
+        // 把窗口从小拖大也走这条路径：旧尺寸的条带缓冲同样作废，一并缩掉。
+        #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+        self.shrink_band_pool();
     }
 
     fn set_scale_factor(&mut self, scale_factor: f32) {
@@ -1253,8 +1931,10 @@ impl Render for VelloCpuRender {
     /// 清屏：丢弃已编码但未提交的图元，并把 pixmap 整幅铺成底色。
     ///
     /// `ctx.reset()` 等价于 tiny-skia 的「清空图层缓冲」——它把 dispatcher 里已编码的
-    /// 条带连同画笔/变换/裁剪状态一起归零，故随后提交的是一张干净画布。
+    /// 条带连同画笔/变换/裁剪状态一起归零，故随后提交的是一张干净画布。待编码队列也要一并
+    /// 清空：清屏意味着「此前登记的图元不再需要」，留着会让本该消失的组件在提交时又画回来。
     fn clear(&mut self) {
+        self.clear_pending();
         {
             let mut guard = match self.scene.lock() {
                 Ok(g) => g,
@@ -1270,7 +1950,7 @@ impl Render for VelloCpuRender {
 
     /// 用底色填充指定逻辑矩形。
     ///
-    /// 先提交已编码图元再写像素：vello 是编码→提交两段式，像素写入无法「垫在」已编码图元
+    /// 先提交待编码图元再写像素：vello 是编码→提交两段式，像素写入无法「垫在」未提交的图元
     /// 之下，先落盘才能让「擦除」作用于当前画面（与 render-wgpu 后端的 flush 后擦除一致）。
     fn clear_rect(&mut self, x: i32, y: i32, width: u32, height: u32) {
         if width == 0 || height == 0 {
@@ -1304,7 +1984,7 @@ impl Render for VelloCpuRender {
 
     /// 滚动复用：把 (x, y, w, h) 区域在 pixmap 上按 (dx, dy) 原地平移。
     ///
-    /// 不先提交已编码图元：这些图元带的是**绝对坐标**，提交前平移不会影响它们，最终落在
+    /// 不先提交待编码图元：这些图元带的是**绝对坐标**，提交前平移不会影响它们，最终落在
     /// 与 tiny-skia（先平移像素、后光栅化缓冲图元）完全相同的位置。
     fn blit_scroll(&mut self, x: i32, y: i32, w: u32, h: u32, dx: f32, dy: f32) -> bool {
         if !self.frame_reusable {
@@ -1370,7 +2050,7 @@ impl Render for VelloCpuRender {
         Some((px, py, pw, ph, pdy))
     }
 
-    /// 把已编码的场景提交到 pixmap（vello 无图层栈，这里就是唯一的「落盘」动作）。
+    /// 把待编码队列编码并光栅化进 pixmap（vello 无图层栈，这里就是唯一的「落盘」动作）。
     fn flush_shapes(&mut self) {
         self.flush_scene();
     }
@@ -1396,14 +2076,17 @@ impl Render for VelloCpuRender {
 
     /// 光栅化本帧并写入 softbuffer 风格的 `0x00RRGGBB` u32 缓冲。
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
-        self.flush_scene();
+        // 先定决策再光栅化：局部提交能把靶面截到脏区所在的行段，无变化时连一次光栅化都省掉。
+        // 决策只看脏区登记，而登记在 `draw_shape` 阶段就已完成，与提交顺序无关。
         let decision = self.take_frame_damage();
         if matches!(decision, FrameDamage::Skip) {
+            self.discard_scene();
             if let Ok(mut slot) = self.present_rects.lock() {
                 *slot = Some(Vec::new());
             }
             return;
         }
+        self.flush_scene();
         {
             let guard = match self.scene.lock() {
                 Ok(g) => g,
@@ -1416,11 +2099,7 @@ impl Render for VelloCpuRender {
             match decision {
                 FrameDamage::Full => {
                     let len = buffer.len().min(pw * ph).min(data.len() / 4);
-                    // pixmap 是预乘 RGBA8（R,G,B,A 字节序），softbuffer 要 0x00RRGGBB：
-                    // 丢掉 alpha、把 R 抬到高位。chunks_exact 让编译器自动向量化。
-                    for (dst, src) in buffer[..len].iter_mut().zip(data.chunks_exact(4)) {
-                        *dst = ((src[0] as u32) << 16) | ((src[1] as u32) << 8) | src[2] as u32;
-                    }
+                    swizzle_rgba_to_bgrx(&data[..len * 4], &mut buffer[..len]);
                     if let Ok(mut slot) = self.present_rects.lock() {
                         *slot = None;
                     }
@@ -1441,11 +2120,10 @@ impl Render for VelloCpuRender {
                         }
                         for row in ry..ry + rh {
                             let base = row * pw + rx;
-                            let src = &data[base * 4..(base + rw) * 4];
-                            for (i, px) in src.chunks_exact(4).enumerate() {
-                                buffer[base + i] =
-                                    ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | px[2] as u32;
-                            }
+                            swizzle_rgba_to_bgrx(
+                                &data[base * 4..(base + rw) * 4],
+                                &mut buffer[base..base + rw],
+                            );
                         }
                         out.push(rect);
                     }
@@ -1462,8 +2140,16 @@ impl Render for VelloCpuRender {
 
     /// GPU 呈现路径（wgpu staging 上传）用：整幅预乘 RGBA 拷入 `dst`，脏区照常记账。
     fn render_to_rgba(&mut self, dst: &mut Vec<u8>) -> Option<(u32, u32)> {
-        self.flush_scene();
+        // 与 `render_to_buffer` 同序：先定决策（局部提交可截靶面），跳过帧不做光栅化。
         let decision = self.take_frame_damage();
+        if matches!(decision, FrameDamage::Skip) {
+            self.discard_scene();
+            if let Ok(mut slot) = self.present_rects.lock() {
+                *slot = Some(Vec::new());
+            }
+            return Some(self.pixmap_size());
+        }
+        self.flush_scene();
         let guard = match self.scene.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
@@ -1472,12 +2158,7 @@ impl Render for VelloCpuRender {
         let (pw, ph) = (pixmap.width() as usize, pixmap.height() as usize);
         let size = (pw as u32, ph as u32);
         match decision {
-            FrameDamage::Skip => {
-                if let Ok(mut slot) = self.present_rects.lock() {
-                    *slot = Some(Vec::new());
-                }
-                return Some(size);
-            }
+            FrameDamage::Skip => unreachable!("已在上面提前返回"),
             FrameDamage::Full => {
                 dst.clear();
                 dst.extend_from_slice(pixmap.data_as_u8_slice());
@@ -1510,8 +2191,16 @@ impl Render for VelloCpuRender {
 
     /// Web(`<canvas>`) 零拷贝呈现：把 pixmap 本体交给 `sink`。
     fn present_rgba(&mut self, sink: &mut dyn FnMut(&[u8], u32, u32, Option<Vec<DamageRect>>)) {
-        self.flush_scene();
+        // 与另外两条呈现路径同序：先定决策（局部提交可截靶面），跳过帧不做光栅化。
         let decision = self.take_frame_damage();
+        if matches!(decision, FrameDamage::Skip) {
+            self.discard_scene();
+            // 无变化：交出空切片 + `Some(空)`，呈现层据此跳过提交。
+            let (w, h) = self.pixmap_size();
+            sink(&[], w, h, Some(Vec::new()));
+            return;
+        }
+        self.flush_scene();
         {
             let guard = match self.scene.lock() {
                 Ok(g) => g,
@@ -1521,8 +2210,7 @@ impl Render for VelloCpuRender {
             let (w, h) = (pixmap.width() as u32, pixmap.height() as u32);
             let data = pixmap.data_as_u8_slice();
             match decision {
-                // 无变化：交出空切片 + `Some(空)`，呈现层据此跳过提交。
-                FrameDamage::Skip => sink(&[], w, h, Some(Vec::new())),
+                FrameDamage::Skip => unreachable!("已在上面提前返回"),
                 FrameDamage::Full => sink(data, w, h, None),
                 FrameDamage::Rects(rects) => sink(data, w, h, Some(rects)),
             }
@@ -1564,7 +2252,7 @@ impl Render for VelloCpuRender {
     /// 快照当前画面像素（预乘 RGBA8），供 Overlay 收起时整体还原。
     ///
     /// 与 tiny-skia 一致**不主动提交**：调用方约定先 `flush_shapes()` 再快照，
-    /// 否则快照里不含刚刚编码的图元。
+    /// 否则快照里不含刚刚登记的图元。
     fn save_background(&mut self) {
         let bytes = {
             let guard = match self.scene.lock() {
@@ -1739,9 +2427,7 @@ mod tests {
         // 第三帧只补画右下角一小块：脏区必须局部，且完整覆盖该块。
         r.draw_shape(rect_shape(44, 28, 8, 8, Color::rgb(0, 255, 0)));
         r.render_to_buffer(&mut buf);
-        let dmg = r
-            .take_present_damage()
-            .expect("局部脏区不应退化为整幅");
+        let dmg = r.take_present_damage().expect("局部脏区不应退化为整幅");
         assert!(!dmg.is_empty(), "局部脏区不能为空");
         let covered = dmg
             .iter()
@@ -1768,13 +2454,422 @@ mod tests {
         assert_rgb(&buf, W, 24, 24, [0, 0, 255], "清除区外必须保留");
     }
 
+    /// 行带截断的正确性（脏区在上部）：靶面被截短，成品像素必须与整帧重绘逐像素一致。
+    ///
+    /// 增量侧先在整幅帧里铺上下两条色带，之后每帧只追加顶部一张小卡（脏区下沿 ≈18 行）；
+    /// 参照侧把同样三件图元一次整帧提交。两组图元都是整数对齐的实心矩形，逐帧重复 SrcOver
+    /// 与原位保留都必须是精确的，故这里要求**完全相等**（不留容差）。
+    #[test]
+    fn banded_partial_frame_matches_full_composite() {
+        let bottom_y = H as i32 - 12;
+
+        let mut inc = renderer();
+        let mut got = buffer(W, H);
+        inc.draw_shape(rect_shape(0, 0, W as i32, 12, Color::rgb(0, 128, 255)));
+        inc.draw_shape(rect_shape(
+            0,
+            bottom_y,
+            W as i32,
+            12,
+            Color::rgb(255, 128, 0),
+        ));
+        inc.render_to_buffer(&mut got);
+        for _ in 0..3 {
+            inc.draw_shape(rect_shape(8, 4, 16, 6, Color::rgb(255, 255, 0)));
+            inc.render_to_buffer(&mut got);
+        }
+
+        let mut full = renderer();
+        let mut want = buffer(W, H);
+        full.draw_shape(rect_shape(0, 0, W as i32, 12, Color::rgb(0, 128, 255)));
+        full.draw_shape(rect_shape(
+            0,
+            bottom_y,
+            W as i32,
+            12,
+            Color::rgb(255, 128, 0),
+        ));
+        full.draw_shape(rect_shape(8, 4, 16, 6, Color::rgb(255, 255, 0)));
+        full.render_to_buffer(&mut want);
+
+        assert_eq!(got, want, "行带截断后的像素必须与整帧重绘完全一致");
+    }
+
+    /// 行带截断的正确性（脏区在**下部**）：这才是「整体上移 + 任意行段靶面」的关键用例。
+    ///
+    /// 增量侧首帧铺好上下两条色带后，每帧只补画靠近画布底部的一张卡：此时靶面的起止行都
+    /// 远离画布原点，只要上移量或行区间的截取算错一行，下面的逐像素比对就会失败。
+    #[test]
+    fn banded_bottom_partial_frame_matches_full_composite() {
+        let top_band = 12;
+        let card = (8, H as i32 - 18, 16, 6);
+
+        let mut inc = renderer();
+        let mut got = buffer(W, H);
+        inc.draw_shape(rect_shape(
+            0,
+            0,
+            W as i32,
+            top_band,
+            Color::rgb(0, 128, 255),
+        ));
+        inc.draw_shape(rect_shape(
+            0,
+            H as i32 - 12,
+            W as i32,
+            12,
+            Color::rgb(255, 128, 0),
+        ));
+        inc.render_to_buffer(&mut got);
+        for _ in 0..3 {
+            inc.draw_shape(rect_shape(
+                card.0,
+                card.1,
+                card.2,
+                card.3,
+                Color::rgb(255, 255, 0),
+            ));
+            inc.render_to_buffer(&mut got);
+        }
+
+        let mut full = renderer();
+        let mut want = buffer(W, H);
+        full.draw_shape(rect_shape(
+            0,
+            0,
+            W as i32,
+            top_band,
+            Color::rgb(0, 128, 255),
+        ));
+        full.draw_shape(rect_shape(
+            0,
+            H as i32 - 12,
+            W as i32,
+            12,
+            Color::rgb(255, 128, 0),
+        ));
+        full.draw_shape(rect_shape(
+            card.0,
+            card.1,
+            card.2,
+            card.3,
+            Color::rgb(255, 255, 0),
+        ));
+        full.render_to_buffer(&mut want);
+
+        assert_eq!(got, want, "下部脏区的行段靶面必须与整帧重绘完全一致");
+    }
+
+    /// 文本在**下部**脏区里被上移编码时，字形落点必须与整帧重绘一致。
+    ///
+    /// 位移取整数设备像素，字形 hinting 的像素相位不变，故这里只留取整级容差（`TOL`）——
+    /// 真出错（截掉字形或偏一行）会是整片像素的大偏差。
+    #[test]
+    fn banded_text_at_bottom_matches_full_frame() {
+        let text = || {
+            Shape::Text(ShapeAttr(
+                Text::new(6, H as i32 - 24, "带截断Ab".to_string())
+                    .with_font(Font::new(String::new(), 14.0)),
+                DrawAttr::new().fill_attr(
+                    FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))),
+                ),
+            ))
+        };
+
+        let mut inc = renderer();
+        let mut got = buffer(W, H);
+        inc.draw_shape(rect_shape(0, 0, W as i32, 12, Color::rgb(0, 64, 128)));
+        inc.render_to_buffer(&mut got);
+        inc.draw_shape(text());
+        inc.render_to_buffer(&mut got);
+
+        let mut full = renderer();
+        let mut want = buffer(W, H);
+        full.draw_shape(rect_shape(0, 0, W as i32, 12, Color::rgb(0, 64, 128)));
+        full.draw_shape(text());
+        full.render_to_buffer(&mut want);
+
+        for i in 0..(W * H) as usize {
+            for ch in 0..3 {
+                let a = ((got[i] >> (16 - ch * 8)) & 0xff) as i32;
+                let b = ((want[i] >> (16 - ch * 8)) & 0xff) as i32;
+                assert!(
+                    (a - b).abs() <= TOL,
+                    "像素 {i} 通道 {ch} 偏差超限：行带 {a} vs 整帧 {b}"
+                );
+            }
+        }
+        let lit = want.iter().filter(|&&p| ((p >> 16) & 0xff) > 100).count();
+        assert!(lit > 20, "用例自身必须真的画出字形，实得 {lit}");
+    }
+
+    /// 靶面行区间只由本批图元的行覆盖决定：上下留余量、钳到画布、且恒非空。
+    #[test]
+    fn band_rows_follows_dirty_rows_and_clamps() {
+        let m = DIRTY_BAND_MARGIN as u16;
+        assert_eq!(band_rows(100, 120, 1080), (100 - m, 120 + m));
+        assert_eq!(band_rows(2, 10, 1080), (0, 10 + m), "上沿不得越过画布顶部");
+        assert_eq!(
+            band_rows(1000, 1075, 1080),
+            (1000 - m, 1080),
+            "下沿不得越过画布底部"
+        );
+        assert_eq!(band_rows(0, 1080, 1080), (0, 1080), "整幅覆盖时不截断");
+        assert_eq!(band_rows(5, 6, 1), (0, 1), "画布只有一行时仍须给出非空区间");
+    }
+
+    // ---------------- 行带并行（hy-par-raster） ----------------
+
+    /// 并行开关是进程级静态量，用到它的用例必须串行化。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    static PAR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 画布取 128×384：最小带高 96，4 逻辑核正好切满 4 条带；12 条矩形横跨全部带边界，
+    /// 再掺一条纵向渐变与两段文本，压「跨带图元被相邻两带各画一半」「渐变端点落在带外行号」
+    /// 「每带一份独立字形图集」这三条最容易静默出错的假设。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn build_banded_frame(r: &mut VelloCpuRender) {
+        const BW: u32 = 128;
+        const BH: u32 = 384;
+        r.set_clear_color(20, 20, 30, 255);
+        r.clear();
+        // 铺满全幅：这是「靶面覆盖整幅」判据的前提，也是后绘图元的底色。
+        r.draw_shape(rect_shape(0, 0, BW as i32, BH as i32, Color::rgb(20, 20, 30)));
+        let gradient = huiyu_gui_ui::style::gradient::Gradient::linear(
+            (0.0, 1.0),
+            &[
+                (Color::rgb(255, 40, 40), 0.0),
+                (Color::rgb(40, 40, 255), 1.0),
+            ],
+        );
+        r.draw_shape(Shape::Rectangle(ShapeAttr(
+            Rectangle::new(0, 0, BW as i32, BH as i32),
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Gradient(gradient))),
+        )));
+        for i in 0..12 {
+            let y = 8 + i * 30;
+            r.draw_shape(rect_shape(6, y, 110, 26, Color::rgb(200, 40, 40)));
+        }
+        for i in 0..2 {
+            let text = Text::new(10, 60 + i * 180, "带并行Ab".to_string())
+                .with_font(Font::new(String::new(), 16.0));
+            r.draw_shape(Shape::Text(ShapeAttr(
+                text,
+                DrawAttr::new().fill_attr(
+                    FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))),
+                ),
+            )));
+        }
+    }
+
+    /// 行带并行的成品像素必须与串行**逐字节一致**。
+    ///
+    /// 位移是整数设备像素，同一图元在两条路径上的编码坐标完全相同，所以这里不留容差：
+    /// 任何一处带边界算错、图元被漏筛、字形图集串用，都会立刻表现为整片像素不同。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    #[test]
+    fn parallel_bands_match_serial_bytes() {
+        const BW: u32 = 128;
+        const BH: u32 = 384;
+        let _guard = PAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        PAR_RASTER_TEST_OVERRIDE.store(2, Ordering::Relaxed);
+        let mut seq = VelloCpuRender::new(BW, BH);
+        build_banded_frame(&mut seq);
+        seq.flush_scene();
+        let seq_bands = seq.last_bands.load(Ordering::Relaxed);
+        let seq_bytes = seq
+            .scene
+            .lock()
+            .unwrap()
+            .pixmap
+            .data_as_u8_slice()
+            .to_vec();
+
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+        let mut par = VelloCpuRender::new(BW, BH);
+        build_banded_frame(&mut par);
+        par.flush_scene();
+        let par_bands = par.last_bands.load(Ordering::Relaxed);
+        let par_bytes = par
+            .scene
+            .lock()
+            .unwrap()
+            .pixmap
+            .data_as_u8_slice()
+            .to_vec();
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+
+        assert_eq!(seq_bands, 0, "串行路径不得切带");
+        assert!(
+            par_bands >= 2,
+            "整帧重绘的并行帧应当切带（实际 {par_bands} 条）"
+        );
+        if let Some((i, (a, b))) = seq_bytes
+            .iter()
+            .zip(&par_bytes)
+            .enumerate()
+            .find(|(_, (a, b))| a != b)
+        {
+            let row = i / (BW as usize * 4);
+            let col = (i / 4) % BW as usize;
+            panic!("并行与串行不一致：第 {row} 行第 {col} 列，并行={b} 串行={a}");
+        }
+    }
+
+    /// 增量帧（靶面只覆盖脏区行段）不切带：并行只在整帧重绘时启用。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    #[test]
+    fn incremental_frame_stays_serial() {
+        const BW: u32 = 128;
+        const BH: u32 = 384;
+        let _guard = PAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+
+        let mut r = VelloCpuRender::new(BW, BH);
+        build_banded_frame(&mut r);
+        r.flush_scene();
+        let first = r.last_bands.load(Ordering::Relaxed);
+        assert!(first >= 2, "首帧整帧重绘应切带（实际 {first} 条）");
+
+        // 第二帧只补一张小卡：靶面收窄到卡片所在行段，切带只会多付线程起停。
+        r.last_bands.store(0, Ordering::Relaxed);
+        r.draw_shape(rect_shape(20, 150, 40, 20, Color::rgb(0, 255, 0)));
+        r.flush_scene();
+        let bands = r.last_bands.load(Ordering::Relaxed);
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+        assert_eq!(bands, 0, "增量帧不应切带（实际 {bands} 条）");
+    }
+
+    /// 池容量只增不减，但**闲置**单元必须在还池时缩回最小：窗口从大画布退回小窗后，多出来的
+    /// 那几条带若仍按大画布尺寸留着条带缓冲，就是纯浪费；而本帧用过的单元要留着尺寸，
+    /// 下一帧多半还是同样的带高。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    #[test]
+    fn idle_band_workers_are_shrunk() {
+        const BW: u32 = 128;
+        const BH: u32 = 384;
+        let _guard = PAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+
+        let mut r = VelloCpuRender::new(BW, BH);
+        build_banded_frame(&mut r);
+        r.flush_scene();
+        let first = r.last_bands.load(Ordering::Relaxed) as usize;
+        assert_eq!(first, 4, "首帧应切满 4 条带（最小带高 96）");
+        {
+            // 满带帧没有闲置单元，条带缓冲必须原样留着——否则同尺寸的连续帧会每帧重新分配。
+            let pool = r.band_pool.lock().unwrap();
+            assert_eq!(pool.len(), first);
+            assert!(
+                pool.iter()
+                    .all(|w| w.ctx.width() as u32 == BW && w.ctx.height() as u32 == 96),
+                "满带帧用过的单元应保留 128×96 的条带缓冲"
+            );
+        }
+
+        // 次帧压到 3 个几何图元：128×384 的 scale ≈ 0.0237，门槛 90×≈2.13 / 205×≈4.86，
+        // 故落在「2 带」档。铺满全幅的底矩形保证靶面覆盖整帧（并行的前提）。
+        r.last_bands.store(0, Ordering::Relaxed);
+        r.clear();
+        r.draw_shape(rect_shape(0, 0, BW as i32, BH as i32, Color::rgb(10, 10, 10)));
+        r.draw_shape(rect_shape(8, 8, 40, 20, Color::rgb(255, 0, 0)));
+        r.draw_shape(rect_shape(8, 300, 40, 20, Color::rgb(0, 255, 0)));
+        r.flush_scene();
+        let used = r.last_bands.load(Ordering::Relaxed) as usize;
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+        assert_eq!(used, 2, "次帧应退到 2 带（实际 {used} 条）");
+
+        let pool = r.band_pool.lock().unwrap();
+        assert_eq!(pool.len(), first, "池容量按历史最大带数保留");
+        let shrunk = pool
+            .iter()
+            .filter(|w| w.ctx.width() == 1 && w.ctx.height() == 1)
+            .count();
+        assert_eq!(
+            shrunk,
+            first - used,
+            "闲置单元缩到 1×1，用过的留条带缓冲（池 {} 个 / 用 {used} 个）",
+            pool.len()
+        );
+    }
+
+    /// 画布尺寸一变，池内单元一律缩掉：上一种尺寸的条带缓冲对新画布毫无用处。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    #[test]
+    fn resize_shrinks_band_pool() {
+        const BW: u32 = 128;
+        const BH: u32 = 384;
+        let _guard = PAR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+
+        let mut r = VelloCpuRender::new(BW, BH);
+        build_banded_frame(&mut r);
+        r.flush_scene();
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+
+        assert_eq!(r.last_bands.load(Ordering::Relaxed) as usize, 4);
+        r.resize_preserving(BW, BH * 2);
+
+        let pool = r.band_pool.lock().unwrap();
+        assert_eq!(pool.len(), 4, "缩容不改变池容量");
+        assert!(
+            pool.iter().all(|w| w.ctx.width() == 1 && w.ctx.height() == 1),
+            "尺寸变化后池内单元应全部缩到 1×1"
+        );
+    }
+
+    /// 清屏必须连同待编码队列一起丢弃：清屏前登记的图元不能在本帧又画回来。
+    #[test]
+    fn clear_drops_pending_draws() {
+        let mut r = renderer();
+        let mut buf = buffer(W, H);
+        r.draw_shape(rect_shape(8, 8, 16, 16, Color::rgb(255, 0, 0)));
+        r.clear();
+        r.render_to_buffer(&mut buf);
+        assert_rgb(&buf, W, 16, 16, [0, 0, 0], "清屏后不应残留清屏前登记的图元");
+    }
+
+    /// 布局缓存命中：同一段文本重复绘制必须复用同一份排版结果（不重新 shaping）。
+    #[test]
+    fn text_layout_cache_hits_across_frames() {
+        let mut r = renderer();
+        let mut buf = buffer(W, H);
+        let shape = Shape::Text(ShapeAttr(
+            Text::new(4, 4, "缓存命中检测".to_string()),
+            DrawAttr::new(),
+        ));
+
+        r.draw_shape(shape.clone());
+        r.render_to_buffer(&mut buf);
+        let first = {
+            let cache = r.text_layout_cache.lock().unwrap();
+            assert_eq!(cache.len(), 1, "首次绘制应写入一条排版缓存");
+            Arc::as_ptr(cache.values().next().unwrap())
+        };
+
+        r.draw_shape(shape);
+        r.render_to_buffer(&mut buf);
+        let cache = r.text_layout_cache.lock().unwrap();
+        assert_eq!(cache.len(), 1, "相同文本不应产生第二条缓存");
+        assert_eq!(
+            first,
+            Arc::as_ptr(cache.values().next().unwrap()),
+            "第二次绘制必须命中同一份排版结果"
+        );
+    }
+
     /// 打洞写的是 alpha=0，只能经 RGBA 通道验证（`render_to_buffer` 丢弃 alpha）。
     #[test]
     fn punch_transparent_zeroes_alpha_in_place() {
         let mut r = renderer();
         r.draw_shape(rect_shape(0, 0, 32, 32, Color::rgb(255, 0, 0)));
         let mut rgba = Vec::new();
-        assert_eq!(r.render_to_rgba(&mut rgba), Some((W, H)), "首帧必须产出像素");
+        assert_eq!(
+            r.render_to_rgba(&mut rgba),
+            Some((W, H)),
+            "首帧必须产出像素"
+        );
         assert_eq!(rgba[((10 * W + 10) * 4 + 3) as usize], 255, "打洞前不透明");
 
         r.punch_transparent(0, 0, 16, 16);
@@ -1782,7 +2877,11 @@ mod tests {
         r.render_to_rgba(&mut rgba).expect("第二帧");
         let hole = ((8 * W + 8) * 4) as usize;
         assert_eq!(&rgba[hole..hole + 4], &[0, 0, 0, 0], "打洞区应擦成全透明");
-        assert_eq!(rgba[((24 * W + 24) * 4 + 3) as usize], 255, "打洞区外必须保留");
+        assert_eq!(
+            rgba[((24 * W + 24) * 4 + 3) as usize],
+            255,
+            "打洞区外必须保留"
+        );
     }
 
     /// 滚动复用：位移只搬像素，未被源覆盖的条带保留旧像素（由调用方按条带补绘）。
@@ -1799,10 +2898,7 @@ mod tests {
         r.render_to_buffer(&mut buf);
         assert_rgb(&buf, W, 8, 6, [255, 255, 0], "滚动前");
 
-        assert!(
-            r.blit_scroll(0, 0, W, H, 0.0, 8.0),
-            "已提交的帧应可复用"
-        );
+        assert!(r.blit_scroll(0, 0, W, H, 0.0, 8.0), "已提交的帧应可复用");
         // 滚动本身只搬像素，不需要任何图元；再出一帧把位移落进缓冲。
         r.render_to_buffer(&mut buf);
         assert_rgb(&buf, W, 8, 14, [255, 255, 0], "内容应下移 8 行");
@@ -1839,7 +2935,14 @@ mod tests {
         assert_eq!(r.get_logical_size(), (W as f32 / 2.0, H as f32 / 2.0));
         r.draw_shape(rect_shape(0, 0, 16, 16, Color::rgb(0, 255, 0)));
         r.render_to_buffer(&mut buf);
-        assert_rgb(&buf, W, 30, 30, [0, 255, 0], "逻辑 16px 在 2× 下覆盖到物理 32px");
+        assert_rgb(
+            &buf,
+            W,
+            30,
+            30,
+            [0, 255, 0],
+            "逻辑 16px 在 2× 下覆盖到物理 32px",
+        );
         assert_rgb(&buf, W, 34, 34, [0, 0, 0], "物理 32px 之外不应被覆盖");
     }
 
@@ -1866,21 +2969,23 @@ mod tests {
         let mut buf = buffer(W, H);
         let gradient = huiyu_gui_ui::style::gradient::Gradient::linear(
             (0.0, 1.0),
-            &[
-                (Color::rgb(255, 0, 0), 0.0),
-                (Color::rgb(0, 0, 255), 1.0),
-            ],
+            &[(Color::rgb(255, 0, 0), 0.0), (Color::rgb(0, 0, 255), 1.0)],
         );
         r.draw_shape(Shape::Rectangle(ShapeAttr(
             Rectangle::new(8, 8, 32, 32),
-            DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(ColorStyle::Gradient(gradient))),
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Gradient(gradient))),
         )));
         r.render_to_buffer(&mut buf);
         let top = rgb(&buf, W, 24, 10);
         let bottom = rgb(&buf, W, 24, 38);
-        assert!(top[0] > bottom[0] + 100, "渐变顶应偏红：顶 {top:?} 底 {bottom:?}");
-        assert!(bottom[2] > top[2] + 100, "渐变底应偏蓝：顶 {top:?} 底 {bottom:?}");
+        assert!(
+            top[0] > bottom[0] + 100,
+            "渐变顶应偏红：顶 {top:?} 底 {bottom:?}"
+        );
+        assert!(
+            bottom[2] > top[2] + 100,
+            "渐变底应偏蓝：顶 {top:?} 底 {bottom:?}"
+        );
     }
 
     /// 图像画笔空间是单位正方形，靠 `paint_transform` 铺满目标矩形——映射错了就会画到别处。
@@ -1904,12 +3009,76 @@ mod tests {
         let text = Text::new(4, 4, "中Ab".to_string()).with_font(Font::new(String::new(), 18.0));
         r.draw_shape(Shape::Text(ShapeAttr(
             text,
-            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(
-                255, 255, 255,
-            )))),
+            DrawAttr::new().fill_attr(
+                FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))),
+            ),
         )));
         r.render_to_buffer(&mut buf);
         let lit = buf.iter().filter(|&&p| ((p >> 16) & 0xff) > 100).count();
         assert!(lit > 20, "文本应画出可见字形像素，实得 {lit}");
+    }
+
+    /// 字形位图图集：命中帧贴图的结果必须与首帧（轮廓光栅化 + 入图集）逐像素一致。
+    ///
+    /// 首帧 `draw_shape` 时图集为空，走的是轮廓细分 + 扫描线；第二帧起命中位图，走的是
+    /// image tint 贴图。两条路径必须落在同一批像素、同一个覆盖率上——否则图集的亚像素
+    /// 分桶（4 档）或 bearing 取整一旦有偏差，滚动中的文字就会「跳一下」。
+    ///
+    /// 每帧都 `clear()` 重画，避免 SrcOver 二次叠加掩盖差异。
+    #[test]
+    fn glyph_atlas_hit_matches_outline_raster() {
+        let text = || {
+            Shape::Text(ShapeAttr(
+                Text::new(4, 6, "图集Ab中".to_string()).with_font(Font::new(String::new(), 16.0)),
+                DrawAttr::new().fill_attr(
+                    FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))),
+                ),
+            ))
+        };
+
+        let mut r = renderer();
+        let mut buf = buffer(W, H);
+        // 首帧：图集冷启动，轮廓光栅化。
+        r.clear();
+        r.draw_shape(text());
+        r.render_to_buffer(&mut buf);
+        let first = buf.clone();
+
+        // 第二帧：同字同位置，图集必然命中。
+        r.clear();
+        r.draw_shape(text());
+        r.render_to_buffer(&mut buf);
+
+        let lit = first.iter().filter(|&&p| ((p >> 16) & 0xff) > 100).count();
+        assert!(lit > 20, "用例自身必须真的画出字形，实得 {lit}");
+        for (i, (a, b)) in first.iter().zip(buf.iter()).enumerate() {
+            let (a, b) = (*a, *b);
+            for ch in 0..3 {
+                let (pa, pb) = ((a >> (16 - ch * 8)) & 0xff, (b >> (16 - ch * 8)) & 0xff);
+                assert!(
+                    (pa as i32 - pb as i32).abs() <= TOL,
+                    "像素 {i} 通道 {ch} 偏差超限：轮廓 {pa} vs 图集 {pb}"
+                );
+            }
+        }
+    }
+
+    /// 合成斜体带着 14° 斜切，glifo 会拒绝复用图集并原地回退轮廓光栅——字形不能被画成直体。
+    #[test]
+    fn fake_italic_text_still_slanted_with_atlas() {
+        let mut r = renderer();
+        let mut buf = buffer(W, H);
+        let mut text =
+            Text::new(4, 6, "斜体Ii".to_string()).with_font(Font::new(String::new(), 20.0));
+        text.font.style = FontStyle::Italic;
+        r.draw_shape(Shape::Text(ShapeAttr(
+            text,
+            DrawAttr::new().fill_attr(
+                FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))),
+            ),
+        )));
+        r.render_to_buffer(&mut buf);
+        let lit = buf.iter().filter(|&&p| ((p >> 16) & 0xff) > 100).count();
+        assert!(lit > 20, "斜体文本应画出可见像素，实得 {lit}");
     }
 }

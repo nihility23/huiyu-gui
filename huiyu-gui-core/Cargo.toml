@@ -128,9 +128,13 @@ default = [
 ]
 tiny-skia = ["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]
 tiny-skia-dep = ["dep:tiny-skia"]
-# M19·T3⑥ 行带并行光栅化的透传开关（默认关）：`?` 弱依赖语义——仅当 tiny-skia 后端已被
-# 启用时才作用到光栅 crate，wgpu 构建下为无副作用的空转发。
-hy-par-raster = ["huiyu-gui-render-tiny-skia?/hy-par-raster"]
+# M19·T3⑥ 行带并行光栅化的透传开关（默认关）：`?` 弱依赖语义——仅当对应 CPU 光栅后端
+# 已被启用时才作用到该 crate，wgpu 构建下为无副作用的空转发。两个 CPU 后端共用同一套
+# 「页面适配」判据与实测标定值，一起开关才能保证 A/B 口径一致。
+hy-par-raster = [
+    "huiyu-gui-render-tiny-skia?/hy-par-raster",
+    "huiyu-gui-render-vello-cpu?/hy-par-raster",
+]
 # wgpu GPU 光栅化后端（feature 门控，PC 默认关）：create_window_parts 据此转发 render-wgpu 的
 # 建窗工厂（WgpuRender + GpuPresent 共享 GpuContext）。与 tiny-skia 完全隔离：
 # 不 implied tiny-skia；光栅/出帧均在 GPU，依赖图内无 CPU 光栅。core 自身不再依赖 wgpu/pollster。
