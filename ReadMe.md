@@ -1314,13 +1314,13 @@ flowchart TD
 - **两段式线程**：winit 主线程只做“OS 事件 → `UiMessage`”的转换与投递，真正的组件命中、回调、重绘都在 tokio 异步 `handle_ui_message` 循环里执行。高频 `MouseMove` / `MouseWheel` 在进入处理前会被合并，避免堆积。IME Commit、`Html` 事件、`CloseRequested` 也一律**只投消息**，主线程不再 `block_on` 跑任何 UI 逻辑（详见 §6.12）。
 - **命中在注册表、回调经映射表**：`WidgetRegistry` 命中测试后把组件的内部状态改掉（如 focused/hovered/选中值）并**标脏**，同时把语义化 `Event` 收集返回；事件与 Rust 方法的桥接靠构建期从 `.ui` 的 `@click: "xxx"` 收集的 `callback_handlers: (widget_id, EventType) → handler 名` 映射。
 - **派发 = 「同步判路由」+「入队起任务」两步**：`route_event` 只同步算出本轮有没有 handler 命中（决定是否标脏/渲染），`spawn_callback` 把事件投进该视图的 FIFO。渲染**不等回调返回**——回调期间渲染照跑，`view_ref` 拿不到锁就沿用上帧、回调收尾再补投一次（§6.12）。
-- **回调前后各重绘一次**：命中产生 `Event` 前先重绘一次体现交互态（如选中高亮）；回调可能修改模型并经 `apply_attr_bindings` 回推组件，故回调任务收尾再补投一次重绘。自绘组件（Canvas/Surface）与部分态变化会按契约走全量或增量重绘。
+- **按下先绘一帧、回调终态由任务收尾补投**：命中产生 `Event` 前先重绘一次体现交互态（如选中高亮）；回调可能修改模型并经 `apply_attr_bindings` 回推组件，故回调任务收尾再补投一次重绘（其中的整表数据回灌 `sync_view_data` 只在低频事件后做，§6.12.4）。自绘组件（Canvas/Surface）与部分态变化会按契约走全量或增量重绘。
 
 ### 6.7 回调后自动重绘 vs 生命周期收尾手动重绘
 
 **结论：`#[callback]` 回调里基本不需要手动 `Application::get_instance().request_redraw()`；只有 `on_render` / `on_update` 这两条「生命周期收尾」才需要各自投递一次重绘。**
 
-事件回调（`@click` / `@change` / 画布鼠标事件等）被派发后，框架先渲染一帧体现交互态，回调本身作为**同 UI 线程的并发任务**执行（不再阻塞消息泵，见 §6.12），其**收尾必定补投一次脏渲染**（先 `sync_view_data` + `apply_attr_bindings` 把模型改动回推组件，再 `render_dirty_window`）。因此改动只要落到「组件状态 / `{{}}` 绑定 / 命令式 API 标脏」其中一条，画面就一定会刷新——只是「上屏的时刻」从「按下当帧」变为「回调返回后那一帧」；回调在 `await` 期间，其余渲染照常按节拍推进：
+事件回调（`@click` / `@change` / 画布鼠标事件等）被派发后，框架先渲染一帧体现交互态，回调本身作为**同 UI 线程的并发任务**执行（不再阻塞消息泵，见 §6.12），其**收尾必定补投一次脏渲染**（先 `apply_attr_bindings` 把 `{{}}` 绑定值回推组件，低频事件再补一次 `sync_view_data` 回灌行数据，最后投递 `RenderDirtyRequest`）。因此改动只要落到「组件状态 / `{{}}` 绑定 / 命令式 API 标脏」其中一条，画面就一定会刷新——只是「上屏的时刻」从「按下当帧」变为「回调返回后那一帧」；回调在 `await` 期间，其余渲染照常按节拍推进：
 
 | 你在回调里做的事 | 谁负责渲染 | 要不要手动 `request_redraw()` |
 |------|------|------|
@@ -1340,6 +1340,7 @@ flowchart TD
 
 **约定与注意**：
 
+- **唯一例外是高频事件的行数据**：`@scroll` / `@mousemove` / `@mousedrag` 的收尾**不做** `sync_view_data`（`data:` 绑定的 List/Tree/Table 不会自动重推），因为它们每帧都来，整表回灌是滚动卡顿的直接来源（§6.12.4）。`{{}}` 属性绑定在这类回调里照常自动回推；若滚动过程中确实要改行数据，请显式 `global_api::request_data_sync(view_id)`。
 - 全量投递（`request_redraw`）刷新某画布前，仍需先对其 `clear_damage_rects`（`update_all_canvases` 的整块重绘语义内部已处理）；全量渲染入口 `render_tree_for_view_sync` 会统一 `reset_all_canvas_damage`，不会因遗留脏子矩形留白。
 - 无背景的透明组件（如 Label）在**增量**重绘下会与上一帧叠印成乱码——`set_widget_attr` 在文本实际变化时已自动升级为全量，故绑定驱动的文本更新天然规避；自绘半透明内容也优先用全量语义的 `update_all_canvases`。
 - 外部高频动画 / ECG 式逐帧画布：请改用 `update_all_canvases_incremental`，不要用会强制全量的 `update_all_canvases`，以免每帧整树重建掉帧。
@@ -1945,7 +1946,7 @@ UI 泵（单任务）  recv() → route_event() 同步判路由 → spawn_callba
                                                     ↓
 每视图一条 FIFO ──► CallbackScheduler ──► 该视图空闲时起一个回调任务（UI 线程并发）
                                                     ↓
-                          View::handle_callback() → sync_view_data → apply_*_bindings → 补投渲染
+                          View::handle_callback() → apply_*_bindings → sync_view_data（仅低频事件）→ 补投渲染
 渲染（同线程）    每帧对各视图 view_ref 走 try_lock()：拿不到 = 有回调在跑 → 本帧沿用上帧
 ```
 
@@ -1975,7 +1976,16 @@ UI 泵（单任务）  recv() → route_event() 同步判路由 → spawn_callba
 - 渲染/只读取值路径上的 `view_ref` 已从 `lock().await` 降级为 `try_lock()`；拿不到锁记一条
   `perf|render.skip`（`reason=view_busy`）并登记该视图待补绘。生命周期路径（`on_create` / `on_destroy` / `on_leave`、
   注册、导航）仍用 `lock().await`——它们本就不与回调并发。
-- 回调任务**收尾无条件补投**一次脏渲染，故跳帧只丢中间态、**不丢终态**，无需应用侧做任何补偿。
+- 回调任务**收尾补投**一次脏渲染，故跳帧只丢中间态、**不丢终态**，无需应用侧做任何补偿。
+- 收尾里的 `sync_view_data`（模型行数据全量回灌）**按事件类型分档**：`Scroll` / `Wheel` /
+  `MouseMove` / `MouseDrag` 这类**每帧都来**的高频事件不回灌。它们是改造前从不走
+  `sync_view_data` 的路径（旧口径只有视图注册、点击派发、`UpdateRegion` 三条），而整表回灌要
+  逐绑定字段 `clone` 全部行 + 重建缓存 + 把目标组件标脏，Retina 软渲下每帧多付一次就等于
+  把滚动帧率砍半。回调里确实改了行数据时，用 `global_api::request_data_sync(view_id)` 显式要求。
+- 队列合并同理把 `Scroll` 也纳入「同件同类取最新」（其 `value` 是**绝对偏移**，非增量），
+  滚动积压时一轮即达终态；`Wheel` 仍逐条保留（`value` 是 delta，合并即丢滚动量）。
+- 收尾补投的 `RenderDirtyRequest` 参与 `coalesce_mouse_events` 的**段内折叠**（与定时器 tick 同级，
+  按窗口去重至多一条、排在合并输入之后），不再充当高频事件的排序屏障。
 - 极端情况（回调长期持锁）会连续跳帧，由 `render.skip` 计数 + 慢回调 `warn` 暴露。
 
 #### 6.12.5 回调里 `await` 框架服务：已降级为「下帧生效」（Phase 3）

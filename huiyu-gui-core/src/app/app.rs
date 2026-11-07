@@ -272,7 +272,9 @@ impl Application {
 
     /// 高频鼠标事件**整段**合并：一次性排空队列中连续的移动/滚轮事件段，跨类型也合并。
     /// 移动只保留最新位置；滚轮累计增量、位置取最新。合并结果按「移动 → 滚轮」两段回灌，
-    /// 停止处遇到的不可合并事件（点击/键盘/定时 tick 等）保持原序落在其后，不丢弃、不乱序。
+    /// 定时器 tick 与脏渲染请求（`RenderDirtyRequest`）**不作为排序屏障**、各自折叠至多一条
+    /// 排在合并输入之后；停止处遇到的真正需保序事件（点击/键盘等）保持原序落在其后，
+    /// 不丢弃、不乱序。
     ///
     /// 为什么必须跨类型合并：触屏拖动（Android 合成滚轮）每个采样点会同时投递一条
     /// MouseMoveEvent 与一条 MouseWheelEvent，而鼠标滚轮/触控板同样是 move 与 wheel 交替。
@@ -320,6 +322,12 @@ impl Application {
         let mut stopped: Option<UiMessage> = None;
         let mut saw_loading = false;
         let mut saw_notify = false;
+        // 脏渲染请求同样**不作为排序屏障**，按窗口去重后折到本段末尾（首见顺序）。
+        // 为什么必须折叠：回调收尾（`app::callback_pump::run_round`）每轮都投一条
+        // `RenderDirtyRequest`，它落在高频输入之间会把合并段反复截断——实测后果正是
+        // 「合并形同虚设、通道积压数百条、滚动跟手变卡」。折起来既不失序（渲染的永远是
+        // 处理到该处时的**当前**状态，前面的输入都已生效），又把每段的重绘次数压回一次。
+        let mut dirty_redraws: Vec<u64> = Vec::new();
         while let Ok(next) = receiver.try_recv() {
             match next {
                 UiMessage::InnerEvent(w, InnerEvent::MouseMoveEvent(_, pos)) if w == first_wid => {
@@ -338,6 +346,11 @@ impl Application {
                 }
                 UiMessage::NotificationTick => {
                     saw_notify = true;
+                }
+                UiMessage::RenderDirtyRequest(wid) => {
+                    if !dirty_redraws.contains(&wid) {
+                        dirty_redraws.push(wid);
+                    }
                 }
                 other => {
                     stopped = Some(other);
@@ -367,6 +380,11 @@ impl Application {
         }
         if saw_loading {
             batch.push(UiMessage::LoadingTick);
+        }
+        // 折叠的脏渲染请求排在**最后**（ ticks 之后、需保序事件之前）：此时本段合并出的输入
+        // 都已处理完，这一次重绘即可覆盖它们的终态。
+        for wid in dirty_redraws {
+            batch.push(UiMessage::RenderDirtyRequest(wid));
         }
         if let Some(m) = stopped {
             batch.push(m);
@@ -2035,17 +2053,24 @@ impl Application {
                         };
 
                         if let Some(view_id) = view_id {
-                            let mut any_handler_ran = false;
+                            let mut any_handler_ran_inline = false;
                             for widget_event in widget_events {
-                                if WidgetFactory::dispatch_event(view_id, widget_event).await {
-                                    any_handler_ran = true;
+                                if matches!(
+                                    WidgetFactory::dispatch_event_status(view_id, widget_event).await,
+                                    crate::ui::widget_factory::DispatchOutcome::RanInline
+                                ) {
+                                    any_handler_ran_inline = true;
                                 }
                             }
-                            // 点击回调可能增删/替换了数据绑定字段（Table/List/Tree/Cascader 的行 Vec 模型）。
-                            // WidgetFactory::dispatch_event 仅回推 {{}} 属性绑定（文本/值），不覆盖 `data:` 行数据；
-                            // 故此处补一次 sync_view_data 把最新模型行数据重新注入组件（与 UpdateRegion 路径一致）。
-                            // set_*_data 会把目标组件标脏 / 置 needs_full_render，紧随其后的 render_dirty_window 即重绘。
-                            if any_handler_ran {
+                            // 点击回调可能增删/替换了数据绑定字段（Table/List/Tree/Cascader 的行 Vec 模型），
+                            // dispatch_event 仅回推 {{}} 属性绑定（文本/值），不覆盖 `data:` 行数据，故要补
+                            // 一次 sync_view_data 把最新模型行数据重新注入组件（与 UpdateRegion 路径一致）。
+                            //
+                            // ⚠ Phase 2 起「回调后收尾」已归回调任务自己（`callback_pump::run_round`），
+                            // 本步因此**只在串行兜底路径**（无 TaskOps 槽位，回调已就地跑完）执行：事件
+                            // 已入队时在此同步，做的全是「回调前」的模型——白付一次整表全量回灌，还会把
+                            // 目标组件标脏、逼出紧随其后那一帧陈旧重绘（曾是点击卡顿的来源之一）。
+                            if any_handler_ran_inline {
                                 WidgetFactory::sync_view_data(view_id).await;
                             }
                         }
@@ -2109,14 +2134,18 @@ impl Application {
                             win.view_id
                         };
                         if let Some(view_id) = view_id {
-                            let mut any_handler_ran = false;
+                            let mut any_handler_ran_inline = false;
                             for widget_event in widget_events {
-                                if WidgetFactory::dispatch_event(view_id, widget_event).await {
-                                    any_handler_ran = true;
+                                if matches!(
+                                    WidgetFactory::dispatch_event_status(view_id, widget_event).await,
+                                    crate::ui::widget_factory::DispatchOutcome::RanInline
+                                ) {
+                                    any_handler_ran_inline = true;
                                 }
                             }
                             // @click 回调可能修改 List 行数据模型，补一次 sync_view_data 重新注入。
-                            if any_handler_ran {
+                            // 门控理由同上（按下派发处）：已入队的事件在此同步只会同步到「回调前」的模型。
+                            if any_handler_ran_inline {
                                 WidgetFactory::sync_view_data(view_id).await;
                             }
                         }

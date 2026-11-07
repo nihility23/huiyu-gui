@@ -126,12 +126,14 @@ global_api::with_tree_by_id("ac_tree", |tree| tree.expand_all());
 ### 何时需要 `request_data_sync`
 
 本框架 model → widget 走**显式全量回推**，不是响应式脏标记：`data:` / options 绑定（Select options、
-List / Tree / Table / Cascader 的行 Vec）只在 `sync_view_data` 里回推，而它仅被三条路径调用——
-**视图注册**、**点击派发**（任一 handler 真跑过后）、**`update_region` 片段重建**。
+List / Tree / Table / Cascader 的行 Vec）只在 `sync_view_data` 里回推，而它仅被四条路径调用——
+**视图注册**、**点击派发**（任一 handler 真跑过后）、**`update_region` 片段重建**、**低频事件的回调任务收尾**
+（`ReadMe.md` §6.12.4：`@scroll` / `@mousemove` / `@mousedrag` / `wheel` 这类每帧都来的事件**被排除**，
+以免整表全量重推把滚动拖成卡顿）。
 
-- 异步回投、定时器 tick 回调（如 `FrameAnimation` / `Timer` 的 `@triggered`）、后台线程写完模型都**不在**这三条路径里，
+- 异步回投、定时器 tick 回调（如 `FrameAnimation` / `Timer` 的 `@triggered`）、后台线程写完模型都**不在**上述路径里，
   表现为「模型已变、画面要等下一次点击才更新」——此时必须显式调一次 `request_data_sync`。
-- 只改 `{{}}` 属性绑定（text / value 等）**无需**调用，回调收尾会自动重放绑定。
+- 只改 `{{}}` 属性绑定（text / value 等）**无需**调用，回调收尾会自动重放绑定（这一步对所有事件都执行）。
 - **为什么不直接 `sync_view_data(view_id).await`**：该方法要异步锁视图的 `view_ref`，而回调
   （`handle_callback`）执行期间正持着同一把锁，回调内直接 await 即自死锁。`request_data_sync` 全程
   只碰 `ui_sender` 无界通道、不取任何视图锁，消息被取出时那把锁已释放，故**在回调内调用亦安全**。

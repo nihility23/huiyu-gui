@@ -36,6 +36,23 @@ pub type ViewId = u64;
 /// 视图引用类型（线程安全的异步互斥锁包装）
 pub type ViewRef = Arc<AsyncMutex<Box<dyn View>>>;
 
+/// [`WidgetFactory::dispatch_event_status`] 的返回值：回报本次派发**走到了哪一步**。
+///
+/// 为什么需要三态而不是 [`WidgetFactory::dispatch_event`] 那个 `bool`（命中与否）：Phase 2 起
+/// 路由命中即入队，`true` 只代表「已受理」，回调体还没跑。调用点若照旧在 `true` 之后立刻做
+/// `sync_view_data` + 渲染，做的全是**回调前**的状态——白花一次整表数据回灌（并把目标组件标脏，
+/// 逼出一帧陈旧重绘），而回调后的终态本就由任务收尾负责
+/// （见 `app::callback_pump::run_round`）。故泵侧那步收尾只该在
+/// [`DispatchOutcome::RanInline`]（无 TaskOps 槽位的串行兜底，回调已就地跑完）时保留。
+pub(crate) enum DispatchOutcome {
+    /// 该件未注册此事件的回调（调用方据此决定是否继续冒泡）。
+    Miss,
+    /// 已入该视图的 FIFO（或已为其起任务），回调体**尚未**执行完。
+    Enqueued,
+    /// 平台未注入 [`TaskOps`](crate::platform::TaskOps) 槽 → 回调（含收尾）已在本调用内串行跑完。
+    RanInline,
+}
+
 /// 视图信息结构体
 /// 存储一个视图的完整信息，包括组件树、布局结果、回调绑定等
 pub struct ViewInfo {
@@ -460,29 +477,42 @@ impl WidgetFactory {
     /// 其它窗口的输入、定时器全被拖住）。现在路由命中即入该视图的 FIFO，泵不再 await 回调体。
     ///
     /// **为何不动三十来处调用点**：`dispatch_event` 是全框架唯一的回调执行入口（`trigger_event`
-    /// 也走它），改这一处即四端全链覆盖。调用点随后仍会执行的那对 `sync_view_data` +
-    /// `render_dirty_window` 保留不删：它们做的是「回调前状态」的同步与渲染（正是按下态要立刻
-    /// 上屏的那一帧），而回调后的终态由任务收尾负责（见 `app::callback_pump::run_round`），
-    /// 两者叠加只是多一帧增量渲染，`render_dirty_window` 内部按脏标记短路。
+    /// 也走它），改这一处即四端全链覆盖。返回的 `bool` 语义由「已执行完」变为「已受理」，
+    /// 冒泡判断只看命中与否，与此正交，故绝大多数调用点无需改动。
+    ///
+    /// ⚠ **唯一需要区分「受理 / 跑完」的是泵侧紧接着要做收尾的地方**（点击派发后的
+    /// `sync_view_data` + 渲染）：那种收尾在已入队的事件上做的全是「回调前」的状态，白付一次
+    /// 整表数据回灌并逼出一帧陈旧重绘。这类调用点请改用 [`Self::dispatch_event_status`]，
+    /// 只在 [`DispatchOutcome::RanInline`]（无 TaskOps 槽位的串行兜底）时保留原有收尾。
     ///
     /// 返回是否命中 handler（false = 该件未注册此事件回调，调用方据此决定是否继续冒泡）。
-    /// ⚠ 语义由「已执行完」变为「已受理」：返回值不再表示回调体跑过，而表示路由命中——
-    /// 冒泡判断只看命中与否，与此语义正交。
     pub async fn dispatch_event(view_id: ViewId, event: Event) -> bool {
+        !matches!(
+            Self::dispatch_event_status(view_id, event).await,
+            DispatchOutcome::Miss
+        )
+    }
+
+    /// [`Self::dispatch_event`] 的**三态**版本：额外区分「已入队」与「已就地跑完」。
+    ///
+    /// 存在的意义见 [`DispatchOutcome`]。判定来源是 `callback_pump::CallbackScheduler::submit` 的
+    /// 返回值：`Some(..)` = 平台未注入 TaskOps 槽（core 单测 / headless），调度器不接管，本方法
+    /// 就地串行执行完毕，语义与改造前逐字一致。
+    pub(crate) async fn dispatch_event_status(view_id: ViewId, event: Event) -> DispatchOutcome {
         let Some((handler_name, view_ref)) = Self::callback_route(view_id, &event) else {
-            return false;
+            return DispatchOutcome::Miss;
         };
         let item = crate::app::callback_pump::PendingCallback {
             handler: handler_name,
             view_ref,
             event,
         };
-        // `Some(..)` = 平台未注入 TaskOps 槽（core 单测 / headless）：调度器不接管，
-        // 就地串行执行，语义与改造前逐字一致；`None` = 已起任务或已入 FIFO。
+        // `Some(item)` = 未接管，就地跑完；`None` = 已起任务或已入该视图的 FIFO。
         if let Some(item) = crate::app::callback_pump::CallbackScheduler::submit(view_id, item) {
             crate::app::callback_pump::CallbackScheduler::run_one(view_id, item).await;
+            return DispatchOutcome::RanInline;
         }
-        true
+        DispatchOutcome::Enqueued
     }
 
     /// [`Self::dispatch_event`] 的按件构造形式（对应旧 `ViewRegistry::trigger_event`）。

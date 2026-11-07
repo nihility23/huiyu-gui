@@ -27,16 +27,18 @@
 //! 回调体执行期间持有该视图 `view_ref` 异步锁（借用检查要求 `&mut Box<dyn View>` 必须来自
 //! guard）。渲染侧因此一律降级 `try_lock`：拿不到锁 = 该视图正跑回调 → 本帧沿用上一帧像素，
 //! 并记一条 `perf|render.skip|view_busy`（见 [`common::perf::render_skip`](crate::common::perf)）。
-//! **补绘由 [`run_round`] 的收尾负责**：每轮回调结束都会**无条件**补投一次脏渲染，故被跳过的
+//! **补绘由 [`run_round`] 的收尾负责**：每轮回调结束都会补投一次脏渲染，故被跳过的
 //! 帧不会丢终态——「登记」与「补投」因此是同一件事的两端，无需额外的脏标志表。
+//! 收尾里的**模型行数据回灌**则按事件类型分档（判据与量级分析见 [`needs_data_sync`]）：
+//! 高频的滚动/指针事件不回灌，否则每帧多付一次整表全量重推 + 由此逼出的重绘。
 //!
 //! ## 队列护栏
 //!
 //! 泵不再等回调，意味着慢回调期间事件会**堆积**（改造前是被回调天然「背压」掉的）。故 `push`
-//! 内建两条护栏：坐标语义的高频指针事件（`MouseMove` / `MouseDrag`）在同件同类下**合并取最新**，
-//! 以及每视图队列长度上限 [`MAX_QUEUE_PER_VIEW`]（溢出丢弃最旧并 `warn`）。取舍原则是「宁可
-//! 跳变也不无限滞后」。滚轮（`Wheel`）**不合并**——其 value 携带增量 delta，合并等于丢增量，
-//! 与泵侧 [`coalesce_mouse_events`](crate::app::app::Application::coalesce_mouse_events)
+//! 内建两条护栏：value 为**绝对量**的高频事件（`MouseMove` / `MouseDrag` / `Scroll`）在同件
+//! 同类下**合并取最新**，以及每视图队列长度上限 [`MAX_QUEUE_PER_VIEW`]（溢出丢弃最旧并 `warn`）。
+//! 取舍原则是「宁可跳变也不无限滞后」。滚轮（`Wheel`）**不合并**——其 value 携带增量 delta，
+//! 合并等于丢增量，与泵侧 [`coalesce_mouse_events`](crate::app::app::Application::coalesce_mouse_events)
 //! 「滚轮累加」的既有语义保持一致。
 //!
 //! ## Phase 3 · 重入降级（回调内 `await` 框架服务不再自锁）
@@ -276,8 +278,15 @@ fn push(st: &mut State, view_id: ViewId, item: PendingCallback) -> usize {
 
     // 合并护栏：`MouseMove` / `MouseDrag` 的 value 是**绝对坐标**，同一组件的两次移动事件
     // 天然是「后覆盖前」（回调体本身也是幂等地按坐标设位置），合并即去掉中间态；
-    // `Wheel` 不合并（携带增量），见模块头「队列护栏」。
-    if matches!(item.event.event_type, EventType::MouseMove | EventType::MouseDrag) {
+    // `Scroll` 同理——它由 `set_scroll_offset` 在每次偏移**实际变化**时冒泡，value 携带的是
+    // 「新偏移」这个绝对量（渐进/惯性动画逐帧落位也各发一条），故只保留最新一条即可让
+    // handler 看到终态。⚠ `Wheel` 不合并：其 value 携带**增量 delta**，合并等于丢增量，
+    // 与泵侧 [`coalesce_mouse_events`](crate::app::app::Application::coalesce_mouse_events)
+    // 「滚轮累加」的既有语义保持一致。
+    if matches!(
+        item.event.event_type,
+        EventType::MouseMove | EventType::MouseDrag | EventType::Scroll
+    ) {
         if let Some(slot) = queue.iter_mut().find(|p| {
             p.event.event_type == item.event.event_type && p.event.widget_id == item.event.widget_id
         }) {
@@ -329,22 +338,61 @@ async fn run_view_queue(view_id: ViewId, first: Option<PendingCallback>) {
     }
 }
 
-/// 一轮回调：执行回调体 → 模型数据重注入 → 补投渲染。
+/// 一轮回调：执行回调体 → （按需）模型数据重注入 → 补投渲染。
 ///
 /// 后两步是「收尾」，把改造前由泵在派发之后立刻执行的 `sync_view_data` +
 /// `render_dirty_window` 搬到回调自己的事务里——因为泵已经不等回调了，若还由泵去同步/渲染，
 /// 做的会是**回调前**的状态（决策 D1：派发即刻返回，回调自己负责把终态推上屏）。
 async fn run_round(view_id: ViewId, item: PendingCallback) {
     let PendingCallback { handler, view_ref, event } = item;
+    // 事件类型要在回调体被 move 之前取：下面的收尾分档判据用它。
+    let event_type = event.event_type;
     // 回调体 + `{{}}` 属性/布局绑定重放（持 view_ref 锁的区间即「渲染让路」的区间）。
+    // 绑定重放对所有事件一律执行——它是 per-attr 的短比较，成本与数据回灌不是一个量级。
     WidgetFactory::invoke_callback(view_id, view_ref, &handler, &event).await;
-    // 模型行数据（List/Table 的 `data:`）重注入：`invoke_callback` 只覆盖属性绑定。
-    WidgetFactory::sync_view_data(view_id).await;
+    // 模型行数据（List/Table/Tree 的 `data:`）重注入：**只在低频事件后做**，理由见
+    // [`needs_data_sync`]。高频事件处跳过不会丢终态——回调里真改了行数据模型的用户仍可用
+    // `global_api::request_data_sync(view_id)` 显式要求回灌。
+    if needs_data_sync(event_type) {
+        WidgetFactory::sync_view_data(view_id).await;
+    }
     // 收尾补投：**无条件**投一次增量脏渲染，保证回调期间被 `try_lock` 跳过的帧一定补回终态。
     // 跳帧计数不在此记账——渲染侧的 `perf|render.skip|view_busy`（`common::perf::render_skip`）
     // 已逐次输出，这里再打一条会污染按节点名 grep 的聚合结果。
-    // `render_dirty_window` 内部按脏标记短路，无变化时近零成本。
+    // `render_dirty_window` 内部按脏标记短路，无变化时近零成本；本消息在
+    // `coalesce_mouse_events` 里参与折叠，不会截断高频事件的合并段。
     Application::request_redraw_dirty_for_view(view_id);
+}
+
+/// 本次事件后是否需要做「模型 → 组件」的**全量行数据回灌**。
+///
+/// 判据不是拍脑袋，而是**回归修复**：改造前 `sync_view_data` 只挂在三条路径上（视图注册、
+/// 按下/抬起的点击派发、`UpdateRegion` 片段重建），滚轮/移动/拖拽这类**每帧都来**的事件从不
+/// 走它。Phase 2 把收尾搬进回调任务时改成了「每一轮都做」，于是每帧多付一次
+/// 逐绑定字段 `clone` 全部行 + `set_*_data` 重建缓存 + 把目标组件标脏（Table 的
+/// `height: wrap_content` 还要按行数重排），并紧接着逼出一帧本可避免的重绘。在 Retina 软渲
+/// （单帧光栅 ~29ms + 提交 ~9ms）下，这等于把滚动帧率直接砍半——即用户报的「滚动条变卡」。
+///
+/// 因此这里把高频坐标/增量类事件重新划出回灌范围，恢复改造前的成本剖面：
+/// - `Scroll` / `Wheel`：滚动每帧都派发（含渐进/惯性动画逐帧落位），首当其冲；
+/// - `MouseMove` / `MouseDrag`：指针采样率 90–240Hz，量级同样致命；
+/// - `Input`：拖动类（Slider / Splitter）与打字类的**实时**事件，逐采样点/逐字符派发，
+///   手势结束才有的 `Change` 仍走回灌（那才是「改完了」的时刻）。
+///
+/// 其余事件（点击、`@change`、键盘、定时器 tick、异步回投等）仍逐轮回灌——它们是低频离散
+/// 交互，且「点一下、行数据变了、画面立刻跟上」正是既有文档口径（见
+/// [`WidgetFactory::request_data_sync`]）。
+///
+/// [`WidgetFactory::request_data_sync`]: crate::ui::widget_factory::WidgetFactory::request_data_sync
+fn needs_data_sync(event_type: EventType) -> bool {
+    !matches!(
+        event_type,
+        EventType::Scroll
+            | EventType::Wheel
+            | EventType::MouseMove
+            | EventType::MouseDrag
+            | EventType::Input
+    )
 }
 
 /// 调度器队列逻辑单测（D4 全序 + 护栏）。
@@ -414,7 +462,8 @@ mod tests {
         assert_eq!(seqs(&st, vid + 1), vec![100]);
     }
 
-    /// 鼠标移动/拖拽按「同件同类取最新」合并；滚轮必须逐条保留（其 value 是增量 delta）。
+    /// 绝对量语义的高频事件（移动/拖拽/滚动）按「同件同类取最新」合并；滚轮必须逐条保留
+    /// （其 value 是增量 delta）。
     #[test]
     fn push_coalesces_pointer_moves_but_not_wheel() {
         let mut st = State::default();
@@ -445,6 +494,18 @@ mod tests {
             seqs(&st, vid).iter().filter(|s| **s >= 100).count(),
             3,
             "Wheel 携带增量，合并等于丢滚动量"
+        );
+
+        // `Scroll` 的 value 是**绝对偏移**（非增量），与 MouseMove 同档：同件同类只留最新一条。
+        // 滚动每帧都派发（含渐进/惯性动画落位），不合并就会让回调轮次数与积压事件数同步膨胀。
+        // 用另一个视图，避免干扰上面那段「就地替换」的顺序断言。
+        for i in 0..3 {
+            push(&mut st, vid + 10, item("on_scroll", EventType::Scroll, 9, 200 + i));
+        }
+        assert_eq!(
+            seqs(&st, vid + 10),
+            vec![202],
+            "Scroll 必须合并取最新偏移（handler 读到的仍是终态）"
         );
     }
 

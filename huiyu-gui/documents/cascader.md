@@ -45,8 +45,8 @@ pub struct AcCascadeData {
 分支深度可以不一致：面板列数取整棵树的**最大深度**，浅分支的末列项即叶子（点击直接选中）。
 
 > 运行期在定时器 tick / 后台线程里改动 `cascade_data` **不会**自动回推（`sync_view_data` 只被视图注册、
-> 点击派发、`update_region` 三条路径调用），需显式调一次 `global_api::request_data_sync(view_id)`，
-> 见 [WidgetFactory · 数据绑定同步](widget_factory.md)。
+> 点击派发、`update_region` 与**低频回调任务的收尾**调用，滚动/指针类高频事件被排除），需显式调一次
+> `global_api::request_data_sync(view_id)`，见 [WidgetFactory · 数据绑定同步](widget_factory.md)。
 
 ## 事件
 
