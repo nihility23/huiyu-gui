@@ -2319,6 +2319,7 @@ dependencies = [
  "huiyu-gui-ui",
  "if-addrs",
  "image",
+ "libc",
  "mp4",
  "nokhwa",
  "notify",

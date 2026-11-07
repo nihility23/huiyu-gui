@@ -507,29 +507,30 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 }
             }
             UserEvent::CloseWindow(window_id) => {
-                // 程序化关窗（Application::close_window / close_current_window）：本回调运行于
-                // winit 主线程，故就地执行与 WindowEvent::CloseRequested 完全一致的销毁流程——
-                // winit Window 的 drop（Windows DestroyWindow）必须在创建线程进行，
-                // 仅转发 UiMessage 到 tokio 循环 remove 会让 OS 窗口悬挂、末窗无法退出事件循环。
+                // 程序化关窗（Application::close_window 的泵未启动兜底路径）：Phase 1 起主线程
+                // **不再 block_on 跑用户 `on_view_leave`**（改造前它在这里同步跑完回调 + 摘表 +
+                // 退出判定，既停住 OS 事件泵、又让回调跑在非 UI-loop 线程上）。改投泵侧消息，
+                // 回调跑完后再由下面的 `DestroyWindow` 回投主线程做纯 OS 级销毁。
+                if let Some(sender) = &app.ui_sender {
+                    let _ = sender.send(UiMessage::CloseRequested(window_id));
+                }
+            }
+            // OS 级窗口销毁（UI 泵跑完 on_view_leave 后回投）。**必须留在主线程**，且本臂只做
+            // 三件无 UI 逻辑的事，故不违反「回调只在 UI 线程」的契约：
+            //   1) 丢弃该窗名下全部 Html WebView——WebView2 的 controller 只能在创建线程 drop；
+            //   2) 从窗口表移除——`winit::window::Window` 的 drop（DestroyWindow）必须在创建线程，
+            //      泵侧摘表会让 OS 窗口悬挂、末窗永不退出；
+            //   3) 末窗 `event_loop.exit()`——需要 ActiveEventLoop 句柄，泵侧拿不到。
+            // 锁序：取表写锁前不持任何锁；blocking_write 只等泵侧的瞬时读锁。
+            UserEvent::DestroyWindow(window_id) => {
                 #[cfg(feature = "sys-webview")]
                 self.webviews.retain(|(wid, _), _| *wid != window_id);
-                self.executor.block_on(async {
-                    let view_id = {
-                        let windows = app.windows.read().await;
-                        windows.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
-                    };
-
-                    if let Some(vid) = view_id {
-                        WidgetFactory::on_view_leave(vid).await;
-                    }
-
-                    let mut windows = app.windows.write().await;
+                let empty = {
+                    let mut windows = app.windows.blocking_write();
                     windows.remove(&window_id);
-                });
-                if self.executor.block_on(async {
-                    let windows = app.windows.read().await;
                     windows.is_empty()
-                }) {
+                };
+                if empty {
                     event_loop.exit();
                 }
             }
@@ -587,21 +588,23 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 #[cfg(not(feature = "sys-webview"))]
                 { let _ = cmd; }
             }
-            // Html 原生侧→DSL 回调事件（@load/@message/@navigate/@titlechange/@evalresult）：主线程
-            // 按句柄路由到对应组件的 DSL 回调。`dispatch_html_event` 为 core 恒可用函数；未开
-            // sys-webview 时不会有此类事件投递，兜底照常调用无害。
+            // Html 原生侧→DSL 回调事件（@load/@message/@navigate/@titlechange/@evalresult）：
+            // Phase 1 起主线程**不再 block_on 跑回调**（`dispatch_html_event` 内部就是
+            // `dispatch_event`，即用户回调），只转投 UI 泵。webview 自身的原生操作仍走
+            // `UserEvent::HtmlOp`（`wry::WebView` 是 `!Send`，只能在主线程摆弄）。
             UserEvent::HtmlEvent(msg) => {
-                self.executor.block_on(WidgetFactory::dispatch_html_event(
-                    msg.window_id,
-                    &msg.handle,
-                    msg.kind,
-                ));
+                if let Some(sender) = &app.ui_sender {
+                    let _ = sender.send(UiMessage::HtmlEvent(msg));
+                }
             }
         }
     }
 
     /// 窗口事件回调：处理窗口关闭、重绘、缩放、鼠标、键盘、输入法等事件
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+    ///
+    /// `_event_loop` 加下划线：Phase 1 起本回调**不再**直接 `event_loop.exit()`——末窗退出
+    /// 改由 `UserEvent::DestroyWindow`（泵跑完用户回调后回投）执行，主线程这里只投递消息。
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         let app = huiyu_gui_core::common::global_api::get_instance();
         // M15·B3 OS 文件拖放合并派发：缓冲非空且本次不是 DroppedFile（新路径仍在到达途中）时，
         // 把已累积文件作为一个落点事件下发并清空缓冲。
@@ -625,28 +628,13 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             WindowEvent::CloseRequested => {
                 warn!("The close button was pressed; stopping");
                 let window_id: u64 = window_id.into();
-                // 窗口关闭：先在主线程丢弃该窗名下全部 Html WebView（在本线程 drop 即销毁原生
-                // 子窗口），再走后续的视图 on_view_leave / windows 移除，防子窗口泄漏悬挂。
-                #[cfg(feature = "sys-webview")]
-                self.webviews.retain(|(wid, _), _| *wid != window_id);
-                self.executor.block_on(async {
-                    let view_id = {
-                        let windows = app.windows.read().await;
-                        windows.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
-                    };
-                    
-                    if let Some(vid) = view_id {
-                        WidgetFactory::on_view_leave(vid).await;
-                    }
-                    
-                    let mut windows = app.windows.write().await;
-                    windows.remove(&window_id);
-                });
-                if self.executor.block_on(async {
-                    let windows = app.windows.read().await;
-                    windows.is_empty()
-                }) {
-                    event_loop.exit();
+                // Phase 1（统一 UI 执行上下文）：改造前这里用两个 `block_on` 在主线程跑完
+                // 「视图 on_view_leave（**用户回调**）+ 摘表 + 末窗退出」，既停住 OS 事件泵，
+                // 又让回调跑在非 UI-loop 线程上——thread_local 契约当场失效。
+                // 现在主线程只做「投递」：回调交给 UI 泵，泵收尾后再投 `UserEvent::DestroyWindow`
+                // 回来做那三件必须在创建线程干的 OS 级动作（webview drop / Window drop / exit）。
+                if let Some(sender) = &app.ui_sender {
+                    let _ = sender.send(UiMessage::CloseRequested(window_id));
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -1204,57 +1192,28 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 }
             }
             WindowEvent::Ime(ime_event) => {
+                // Phase 1（统一 UI 执行上下文）：改造前 Commit 分支在**本线程**（winit 主线程）
+                // 用 `blocking_read` + 三连 `block_on` 跑完「编辑链 → 绑定同步 → 脏渲染 →
+                // 逐个派发 DSL 回调」，于是中文输入期间 OS 事件泵被完全停住、且用户回调
+                // 跑在非 UI-loop 线程上（thread_local 契约当场失效）。
+                // 现在主线程只投递文本/合成串，全链由 UI 泵的 `UiMessage::ImeCommit`/
+                // `ImePreedit` 臂执行（实现见 `Application::ime_event_to_window`）。
                 match ime_event {
                     Ime::Commit(text) => {
-                        let window_id: u64 = window_id.into();
-                        let windows = app.windows.blocking_read();
-                        if let Some(window) = windows.get(&window_id) {
-                            let view_id = {
-                                let win = window.lock().unwrap();
-                                win.view_id
-                            };
-                            let mut widget_events = Vec::new();
-                            if let Some(view_id) = view_id {
-                                if let Some(widget_registry) = global_api::get_widget_registry_sync(view_id) {
-                                    let mut registry = widget_registry.lock().unwrap();
-                                    widget_events = registry.handle_ime_commit(&text);
-                                }
-                            }
-                            drop(windows);
-                            if let Some(view_id) = view_id {
-                                self.executor.block_on(WidgetFactory::sync_bindings_to_view(view_id));
-                            }
-                            self.executor.block_on(Application::render_dirty_window(&app.windows, window_id));
-                            
-                            if !widget_events.is_empty() {
-                                if let Some(view_id) = view_id {
-                                    let view_registry = WidgetFactory::get_view_registry();
-                                    for widget_event in widget_events {
-                                        self.executor.block_on(async {
-                                            view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
-                                        });
-                                    }
-                                }
-                            }
+                        if let Some(sender) = &app.ui_sender {
+                            let _ = sender.send(UiMessage::ImeCommit(window_id.into(), text));
                         }
                     }
                     Ime::Preedit(text, _cursor) => {
-                        let window_id: u64 = window_id.into();
-                        let windows = app.windows.blocking_read();
-                        if let Some(window) = windows.get(&window_id) {
-                            {
-                                let win = window.lock().unwrap();
-                                if let Some(view_id) = win.view_id {
-                                    if let Some(widget_registry) = global_api::get_widget_registry_sync(view_id) {
-                                        let mut registry = widget_registry.lock().unwrap();
-                                        registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.clone()) });
-                                    }
-                                }
-                            }
-                            drop(windows);
-                            self.executor.block_on(Application::render_dirty_window(&app.windows, window_id));
+                        if let Some(sender) = &app.ui_sender {
+                            // 空串 = 合成结束，语义在泵侧统一折成 `None`。
+                            let _ = sender.send(UiMessage::ImePreedit(
+                                window_id.into(),
+                                if text.is_empty() { None } else { Some(text) },
+                            ));
                         }
                     }
+                    // Ime::Enabled/Disabled 只影响 OS 候选窗，框架无对应 UI 逻辑，维持忽略。
                     _ => {}
                 }
             }

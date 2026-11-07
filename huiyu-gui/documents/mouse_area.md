@@ -51,14 +51,22 @@ fn parse_xy(event: &Event) -> Option<(f32, f32)> {
 // @mousedrag：拖拽态下把绘制目标跟随到当前光标局部坐标，重绘 Canvas
 #[callback]
 async fn on_area_drag(&mut self, event: &Event) {
-    if let Some((lx, ly)) = parse_xy(event) {
-        // 交互态（小球位置 / 半径 / 是否拖拽）受 #[view] 字段类型限制，用 thread_local 承载
-        BALL.with(|b| b.set((lx, ly)));
-        self.status_label = format!("拖拽中 @ ({:.0}, {:.0})", lx, ly);
-        self.repaint();   // global_api::update_all_canvases 命中 ma_canvas 重排图元（回调后自动整帧重绘）
+    if self.dragging.get() {
+        if let Some((lx, ly)) = parse_xy(event) {
+            let (gx, gy) = self.grab.get();
+            self.ball.set(Some((lx - gx, ly - gy)));
+            self.status_label = format!("拖拽中 @ ({:.0}, {:.0})", lx, ly);
+            self.repaint();   // global_api::update_all_canvases 命中 ma_canvas 重排图元（回调后自动整帧重绘）
+        }
     }
 }
 ```
+
+交互态（小球位置 / 半径 / 是否拖拽 / 抓取偏移）直接放视图字段，用 `#[state]` 标记：
+坐标元组这类既无 DSL 文本可对偶、也不满足 `FromStr + Display` 的类型，标了 `#[state]`
+就会被 `#[view]` 宏的全部绑定臂跳过，于是状态跟着页面实例走（重复进入即复位），
+不再需要无键 `thread_local`（见 `view/mouse_area_demo.rs`）。用 `Cell` 承载是因为
+`repaint` 的绘制闭包交给全局画布遍历、闭包内不能再借用 `self`。
 
 ## MouseArea Attributes
 

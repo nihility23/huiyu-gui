@@ -18,8 +18,12 @@
 //! 回调后框架自动 `render_dirty_window`，无需手动 `request_redraw`）；`on_update` 比对画布尺寸在 resize 后重排。
 //! 底部状态文本经 `{{status_label}}` 属性绑定动态更新。
 //!
-//! 拖拽/悬停/半径等交互态受 `#[view]` 宏对字段类型的限制，用 thread_local 承载（演示视图单实例、
-//! 回调固定跑在 UI 线程，线程局部即可安全共享）。坐标一律为「区域/画布局部坐标」，绘制时再加回画布原点。
+//! 拖拽/悬停/半径等交互态用 `#[state]` 字段承载（Phase 4/决策 D5）：这些类型既没有可对偶
+//! 的 DSL 文本、也不满足宏旧要求的 `FromStr + Display`，改造前只能退到无键 `thread_local!`。
+//! 那带来两个真实缺陷：① 本页可被 `navigate_to_view_in_place` 反复进入，线程局部跨实例残留，
+//! 上次的小球位置/半径会「漏」进新一次访问；② 状态与视图实例无关，同页多实例必然串味。
+//! 收回字段后每个实例各持一份，进入页面即回到初始态。坐标一律为「区域/画布局部坐标」，
+//! 绘制时再加回画布原点。
 
 use tracing::debug;
 use std::cell::Cell;
@@ -33,19 +37,6 @@ use huiyu_gui::huiyu_gui_macros::view;
 const BALL_R_DEFAULT: f32 = 42.0;
 const BALL_R_MIN: f32 = 12.0;
 const BALL_R_MAX: f32 = 120.0;
-
-thread_local! {
-    /// 小球中心（局部坐标）。(-1,-1) 表示尚未初始化，首帧绘制时居中。
-    static BALL: Cell<(f32, f32)> = const { Cell::new((-1.0, -1.0)) };
-    /// 当前半径（滚轮缩放）
-    static RADIUS: Cell<f32> = const { Cell::new(BALL_R_DEFAULT) };
-    /// 拖拽态：Some=正在拖拽（按下后未抬起）
-    static DRAG: Cell<bool> = const { Cell::new(false) };
-    /// 按下点相对小球中心的抓取偏移（拖拽时保持，避免小球瞬移到光标处）
-    static GRAB: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
-    /// 悬停态（MouseArea containsMouse，经 @mouseenter/@mouseleave 维护）
-    static HOVER: Cell<bool> = const { Cell::new(false) };
-}
 
 /// 从事件的 `"x,y"` 局部坐标字符串解析出坐标。
 fn parse_xy(event: &Event) -> Option<(f32, f32)> {
@@ -62,6 +53,40 @@ pub struct MouseAreaDemo {
     /// 上次绘制时的画布尺寸（on_update 检测 resize 后按新尺寸重排）
     pub painted_w: f32,
     pub painted_h: f32,
+
+    // ===== 以下均为 `#[state]` 纯交互态：不参与任何 DSL 绑定臂（见宏文档决策 D5）=====
+    // 统一用 `Cell`（`Copy` 载荷）而非普通字段：回调里是 `&mut self`，本可直接读写；
+    // 但 `repaint` 绘制的闭包交给全局 canvas 遍历、不能再借用 self，故取值走 `get()` 快照。
+    /// 小球中心（局部坐标）。`None` = 尚未初始化，由 `repaint`/`paint` 首帧兜底居中
+    /// （取代旧 `thread_local` 的 `(-1,-1)` 哨兵，语义更直白）。
+    #[state]
+    pub ball: Cell<Option<(f32, f32)>>,
+    /// 当前半径（滚轮缩放）。`Cell<f32>` 的 `Default` 是 0.0 而非 [`BALL_R_DEFAULT`]，
+    /// 故在 `on_create` 里显式置为默认半径。
+    #[state]
+    pub radius: Cell<f32>,
+    /// 拖拽态：true = 正在拖拽（按下后未抬起）
+    #[state]
+    pub dragging: Cell<bool>,
+    /// 按下点相对小球中心的抓取偏移（拖拽时保持，避免小球瞬移到光标处）
+    #[state]
+    pub grab: Cell<(f32, f32)>,
+    /// 悬停态（MouseArea containsMouse，经 @mouseenter/@mouseleave 维护）
+    #[state]
+    pub hovering: Cell<bool>,
+}
+
+/// 一次重绘所需的交互态快照。
+///
+/// 存在的理由：`repaint` 里那段绘制闭包会被交给 `global_api::update_*_canvases` 遍历全部画布，
+/// 闭包内不能再借用 `self`（与 `&mut self` 冲突），故先把 `#[state]` 字段读成这份 `Copy` 快照。
+#[derive(Clone, Copy)]
+struct BallSnapshot {
+    /// 小球中心，`None` = 未初始化（paint 内按画布尺寸兜底居中）
+    ball: Option<(f32, f32)>,
+    r: f32,
+    hover: bool,
+    dragging: bool,
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -75,6 +100,10 @@ impl MouseAreaDemo {
     async fn on_create(&mut self) {
         debug!("[MouseAreaDemo] View created");
         self.status_label = "在区域内按下并拖动小球；滚轮缩放；双击复位".to_string();
+        // `#[state]` 字段随实例新建回到各自 `Default`（ball=None、dragging=false、
+        // grab=(0,0)、hovering=false），只有半径的默认值不是 `Cell<f32>::default()` 的 0.0，
+        // 需显式回到演示用的 [`BALL_R_DEFAULT`]。
+        self.radius.set(BALL_R_DEFAULT);
     }
 
     /// 首帧渲染收尾：布局完成后绘制一次并投递重绘刷上屏。
@@ -96,20 +125,26 @@ impl MouseAreaDemo {
     #[callback]
     async fn on_area_down(&mut self, event: &Event) {
         if let Some((lx, ly)) = parse_xy(event) {
-            let (bx, by) = BALL.with(|b| b.get());
-            let r = RADIUS.with(|r| r.get());
-            let on_ball = bx >= 0.0 && {
-                let dx = lx - bx;
-                let dy = ly - by;
-                (dx * dx + dy * dy) <= (r * r)
+            let ball = self.ball.get();
+            let r = self.radius.get();
+            // 旧 thread_local 用 (-1,-1) 当「未初始化」哨兵；迁移后 `None` 即该语义，
+            // 未初始化时按下点不可能是「球上」，故直接走「移到按下点」分支。
+            let on_ball = match ball {
+                Some((bx, by)) => {
+                    let dx = lx - bx;
+                    let dy = ly - by;
+                    (dx * dx + dy * dy) <= (r * r)
+                }
+                None => false,
             };
             if on_ball {
-                GRAB.with(|g| g.set((lx - bx, ly - by)));
+                let (bx, by) = ball.unwrap();
+                self.grab.set((lx - bx, ly - by));
             } else {
-                GRAB.with(|g| g.set((0.0, 0.0)));
-                BALL.with(|b| b.set((lx, ly)));
+                self.grab.set((0.0, 0.0));
+                self.ball.set(Some((lx, ly)));
             }
-            DRAG.with(|d| d.set(true));
+            self.dragging.set(true);
             self.status_label = format!("● 拖拽中… 小球已到 ({:.0}, {:.0})", lx, ly);
             self.repaint();
         }
@@ -118,11 +153,11 @@ impl MouseAreaDemo {
     /// @mousedrag：拖拽态下按抓取偏移让小球跟随光标。
     #[callback]
     async fn on_area_drag(&mut self, event: &Event) {
-        if DRAG.with(|d| d.get()) {
+        if self.dragging.get() {
             if let Some((lx, ly)) = parse_xy(event) {
-                let (gx, gy) = GRAB.with(|g| g.get());
+                let (gx, gy) = self.grab.get();
                 let (nx, ny) = (lx - gx, ly - gy);
-                BALL.with(|b| b.set((nx, ny)));
+                self.ball.set(Some((nx, ny)));
                 self.status_label = format!("● 拖拽中… 小球 @ ({:.0}, {:.0})", nx, ny);
                 self.repaint();
             }
@@ -132,7 +167,7 @@ impl MouseAreaDemo {
     /// @mouseup：结束拖拽。
     #[callback]
     async fn on_area_up(&mut self, event: &Event) {
-        DRAG.with(|d| d.set(false));
+        self.dragging.set(false);
         if let Some((lx, ly)) = parse_xy(event) {
             self.status_label = format!("已释放 @ ({:.0}, {:.0})", lx, ly);
         } else {
@@ -151,19 +186,19 @@ impl MouseAreaDemo {
 
     /// @doubleclick：把小球复位到画布中心并恢复默认半径。
     ///
-    /// **必须同时清 `DRAG` 与 `GRAB`**：桌面 handler 在双击的第二次按下时同帧连投
-    /// `MousePressedEvent`（→ @mousedown → `on_area_down` 置 `DRAG=true`、`GRAB=按下点-旧球心`）
+    /// **必须同时清 `dragging` 与 `grab`**：桌面 handler 在双击的第二次按下时同帧连投
+    /// `MousePressedEvent`（→ @mousedown → `on_area_down` 置 `dragging=true`、`grab=按下点-旧球心`）
     /// 和 `MouseDbClickEvent`（→ @doubleclick 本回调）。若此处只复位小球位置而不清这两个标志，
-    /// 按下-释放之间手指的自然抖动即会经快速路径 @mousedrag 用**陈旧 GRAB** 把刚复位居中的小球
-    /// 拽到 `光标 - 旧GRAB` 的错误偏移——用户即报告为「双击/拖动/滚轮时小球位置乱动」。清后拖拽链
-    /// 被 `on_area_drag` 的 `if DRAG.get()` 短路，位置保持稳定。
+    /// 按下-释放之间手指的自然抖动即会经快速路径 @mousedrag 用**陈旧 grab** 把刚复位居中的小球
+    /// 拽到 `光标 - 旧grab` 的错误偏移——用户即报告为「双击/拖动/滚轮时小球位置乱动」。清后拖拽链
+    /// 被 `on_area_drag` 的 `if self.dragging.get()` 短路，位置保持稳定。
     #[callback]
     async fn on_area_double(&mut self, _event: &Event) {
         let (w, h) = self.canvas_wh();
-        BALL.with(|b| b.set((w / 2.0, h / 2.0)));
-        RADIUS.with(|r| r.set(BALL_R_DEFAULT));
-        DRAG.with(|d| d.set(false));
-        GRAB.with(|g| g.set((0.0, 0.0)));
+        self.ball.set(Some((w / 2.0, h / 2.0)));
+        self.radius.set(BALL_R_DEFAULT);
+        self.dragging.set(false);
+        self.grab.set((0.0, 0.0));
         self.status_label = "双击：小球已复位居中，半径恢复默认".to_string();
         self.repaint();
     }
@@ -177,8 +212,8 @@ impl MouseAreaDemo {
             .nth(2)
             .and_then(|d| d.trim().parse::<f32>().ok())
             .unwrap_or(0.0);
-        let nr = (RADIUS.with(|r| r.get()) + delta * 4.0).clamp(BALL_R_MIN, BALL_R_MAX);
-        RADIUS.with(|r| r.set(nr));
+        let nr = (self.radius.get() + delta * 4.0).clamp(BALL_R_MIN, BALL_R_MAX);
+        self.radius.set(nr);
         self.status_label = format!("滚轮：小球半径 → {:.0}px", nr);
         self.repaint();
     }
@@ -186,7 +221,7 @@ impl MouseAreaDemo {
     /// @mouseenter：进入区域，开启悬停高亮。
     #[callback]
     async fn on_area_enter(&mut self, _event: &Event) {
-        HOVER.with(|h| h.set(true));
+        self.hovering.set(true);
         self.status_label = "→ 鼠标进入区域（containsMouse=true）".to_string();
         self.repaint();
     }
@@ -194,7 +229,7 @@ impl MouseAreaDemo {
     /// @mouseleave：离开区域，关闭悬停高亮。
     #[callback]
     async fn on_area_leave(&mut self, _event: &Event) {
-        HOVER.with(|h| h.set(false));
+        self.hovering.set(false);
         self.status_label = "← 鼠标离开区域（containsMouse=false）".to_string();
         self.repaint();
     }
@@ -202,7 +237,7 @@ impl MouseAreaDemo {
     /// @mousemove：非拖拽时实时回报光标坐标（经 event-throttle 节流，仅更新文本不重绘画布）。
     #[callback]
     async fn on_area_move(&mut self, event: &Event) {
-        if !DRAG.with(|d| d.get()) {
+        if !self.dragging.get() {
             if let Some((lx, ly)) = parse_xy(event) {
                 self.status_label = format!("光标悬停 @ ({:.0}, {:.0})", lx, ly);
             }
@@ -225,11 +260,25 @@ impl MouseAreaDemo {
 
     /// 依据当前状态重绘演示画布（全量语义，回调后框架自动整帧干净重绘，无需手动 request_redraw）。
     fn repaint(&mut self) {
+        // 首帧兜底居中并**写回字段**：`paint` 只拿到只读快照、无法自行持久化，故在此用当前
+        // 画布尺寸把 `ball = None` 落成中心点（对应原 thread_local 版本 paint 里的哨兵回写）。
+        if self.ball.get().is_none() {
+            let (w, h) = self.canvas_wh();
+            if w > 2.0 && h > 2.0 {
+                self.ball.set(Some((w / 2.0, h / 2.0)));
+            }
+        }
+        let snap = BallSnapshot {
+            ball: self.ball.get(),
+            r: self.radius.get(),
+            hover: self.hovering.get(),
+            dragging: self.dragging.get(),
+        };
         let mut painted = (0.0f32, 0.0f32);
         let f = |canvas: &mut Canvas| {
             if canvas.id == "ma_canvas" {
                 canvas.clear_damage_rects();
-                Self::paint(canvas);
+                Self::paint(canvas, &snap);
                 painted = (canvas.width, canvas.height);
             }
         };
@@ -242,7 +291,9 @@ impl MouseAreaDemo {
     }
 
     /// 核心绘制：浅色场景 + 网格 + 小球 + 悬停高亮框 + 提示文字。
-    fn paint(canvas: &mut Canvas) {
+    ///
+    /// 交互态一律经 `snap` 只读传入（理由见 [`BallSnapshot`]）。
+    fn paint(canvas: &mut Canvas, snap: &BallSnapshot) {
         canvas.clear_shapes();
         canvas.reset_transform();
 
@@ -251,15 +302,12 @@ impl MouseAreaDemo {
             return;
         }
 
-        // 小球尚未初始化 → 首帧居中
-        let mut ball = BALL.with(|b| b.get());
-        if ball.0 < 0.0 {
-            ball = (w / 2.0, h / 2.0);
-            BALL.with(|b| b.set(ball));
-        }
-        let r = RADIUS.with(|r| r.get());
-        let hover = HOVER.with(|hv| hv.get());
-        let dragging = DRAG.with(|d| d.get());
+        // 小球尚未初始化 → 本帧按画布尺寸居中（`repaint` 已尽量提前把结果写回字段，
+        // 这里再兜一层，使「尺寸刚可用的那一帧」也画在正确位置）。
+        let ball = snap.ball.unwrap_or((w / 2.0, h / 2.0));
+        let r = snap.r;
+        let hover = snap.hover;
+        let dragging = snap.dragging;
 
         let dark = Color::rgb(31, 35, 41);
         let gray = Color::rgb(144, 147, 153);

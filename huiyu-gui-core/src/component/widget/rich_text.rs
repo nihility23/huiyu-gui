@@ -2576,6 +2576,9 @@ fn load_image_rgba(path: &str) -> Option<(Arc<Vec<u8>>, u32, u32)> {
     }
 }
 
+// 【Phase 2 并发化的安全依据（审计结论）】与 `crate::platform::arboard_backend` 同型：
+// `with_clipboard` 的 `FnOnce -> R` 在同步段内取还借用，本文件全链路零 `.await`
+// （见 clipboard_get/clipboard_put 均为同步 fn），故 RefCell 借用不会跨任务交替点。
 #[cfg(all(feature = "sys-clipboard", any(windows, target_os = "macos", target_os = "linux")))]
 thread_local! {
     static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> = std::cell::RefCell::new(None);

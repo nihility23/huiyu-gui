@@ -92,6 +92,13 @@ rfd = { workspace = true, optional = true }
 cpal = { workspace = true, optional = true }
 if-addrs = { workspace = true, optional = true }
 
+# 类 Unix 原生目标（Linux/Android/macOS/iOS）：仅供 common::perf 取**本线程** CPU 时间，
+# 用来把「慢回调」分成两类——墙钟高而 CPU 低 = 在等（锁/IO/帧），两者同高 = 在烧 CPU。
+# 该判据是「回调不阻塞渲染」各项验收的分类依据，详见 common/perf.rs。
+# Windows 不用 libc，直连 kernel32::GetThreadTimes；wasm32 无此概念（该分支不编译）。
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+libc = { workspace = true }
+
 # wasm（Web）目标专属依赖：本模块的 WindowMap RwLock / mpsc 通道在 wasm 下经
 # `tokio_with_wasm as tokio` 别名重定向（由 JS 事件循环驱动）；time_compat 用 web-time。
 # 其余 wasm 专属依赖（wasm-bindgen/web-sys/js-sys 等）已随事件循环接缝移入

@@ -372,6 +372,14 @@ struct CachedWidget {
 // 用于区分「顶层 ScrollView」（用整页上一帧 front_buffer 平移复用）与
 // 「嵌套在祖先 ScrollView 内的 ScrollView」（必须用当前主缓冲区自我平移，
 // 否则会被父滚动的像素覆盖而钉在原位）。线程局部在渲染调用栈中自动递归生效。
+//
+// 【Phase 2 并发化的安全依据（审计结论，勿凭印象改动）】
+// 本标志的两个进入点（`ScrollView::render`、`ScrollNestGuard::host_content()` 于 tab.rs）
+// 都在**同步** `fn render(&self, ..)` 调用栈内：守卫从创建到 drop 之间只有同步调用
+// （子组件 render 也是同步 trait 方法），全链路**没有一个 `.await`**。
+// Phase 2 把回调改成「同 UI 线程的并发任务」后，任务只在 `.await` 处交替，
+// 而这里根本没有 `.await` 可供插入 → 任何时刻读到的 `IN_SCROLLVIEW` 都来自当前渲染栈，
+// 不会看到别的任务留下的残值。故无需改成视图字段或 task_local。
 thread_local! {
     static IN_SCROLLVIEW: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }

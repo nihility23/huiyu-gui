@@ -315,8 +315,18 @@ Window {
                         }
                     }
 
-                    # 占位格：补齐 5 列等宽
-                    BoxLayout { width: 0 height: match_parent weight: 1 }
+                    # 卡片：回调压力夹具（「回调不阻塞 UI 渲染」四端统一验收页，非组件展示）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #eafff3 border-radius: 10px h-align: center v-align: center
+                            Label { text: "压" font-size: 20px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
+                        Label { text: "回调压力夹具" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "等/烧 两类慢回调 · 帧节拍读数 · 顺序断言（验收用）" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "goto_callback_stress" }
+                        }
+                    }
                 }
             }
         }

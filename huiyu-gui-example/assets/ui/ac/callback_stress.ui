@@ -1,0 +1,141 @@
+# 回调压力夹具（callback stress）——「回调不阻塞 UI 渲染」四端统一验收页
+#
+# 这页不是为了好看，是为了**量**。六个按钮分别对应六类病因/出路，读数以**右上角的
+# Loading 转环**为主证据：它在渲染管线内自转（`WidgetRegistry::tick_loading_widgets`
+# 每帧把自己登记进脏集合），不取视图模型、不排回调队列——它转 = 帧还在按节拍提交。
+#
+#   ① await 300ms  —— 回调「在等」：让出 UI 线程，画面不该停（Loading 仍转、别的视图仍动）。
+#                     改造前做不到（泵 inline await 整个回调，期间零渲染）。
+#   ② 忙等 200ms    —— 回调「在烧」：不可抢占，四端都掉帧，且应自动留下一条
+#                     `perf|callback.slow`（判据：超阈 + 一次都没让出）。出路见 ⑤⑥。
+#   ③ 回调内 await sync_view_data —— 重入自锁：回调正持着本视图的 view_ref 异步锁，
+#                     再去 await 同一把锁即永久 park（改造前**点一下整卡**，需重启进程；
+#                     Phase 3 已降级成「转投消息、下帧生效」，故现在可以放心点）。
+#   ④ 计数 + 变长睡 —— 同视图并发正确性：order_text 必须恒为 1,2,3,…（决策 D4 全序不丢不重）。
+#   ⑤ 忙等改后台 run_blocking —— 同步重活出路(native)：活儿挪进 blocking 线程池，
+#                     UI 线程空闲，Loading 照常转；Web 上无处可挪 → 原地跑并留一条 warn。
+#   ⑥ 分片 chunked   —— 同步重活出路(web 亦可)：200 件 × 每件 1ms、每片 4 件、片间让出，
+#                     总时长不变甚至更长，但让出点之间画面能插进来。
+#
+# ⚠ 读数口径（Phase 2 之后必须按这个判，否则会误判）：本视图自己那个「帧 #N」计数**会**
+#   在慢回调期间停住——同视图回调全序排队（决策 D4），`@triggered` 帧心跳只能等在途回调后面。
+#   它衡量的已从「画面冻不冻」变成「本视图回调链的排队延迟」；画面冻没冻看 Loading 与
+#   `HYGUI_PERF=1` 下的 `perf|render.incr` 是否连续、`perf|pump.lag` 的处理耗时是否仍小。
+#
+# 判读方式（桌面/Android）：`HYGUI_PERF=1` 起进程，grep `perf|pump.lag`、`perf|render.incr`、
+# `perf|callback`、`perf|callback.slow`；Web 用既有 wasm A/B 脚本看帧率。
+# 交互逻辑见 view/callback_stress.rs（CallbackStress）。根为 VLayout：原地进入/返回。
+
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶栏：返回 / 标题 / 帧节拍读数（本夹具的核心证据）=====
+    HLayout {
+        width: match_parent
+        height: 56px
+        space: 12px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: 96px
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "回调压力夹具" font-size: 18px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+        # 帧节拍：`ticks` 每帧 +1，`gap_text` 是本视图两次回调之间的墙钟间隔。
+        # 注意它**不是**「画面在动」的证据（见文件头的读数口径）。
+        Label { text: {{tick_text}} font-size: 14px color: #17a673 font-weight: bold width: wrap_content height: wrap_content }
+        BoxLayout { width: 0 height: 1px weight: 1 }
+        Label { text: {{gap_text}} font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        # 「画面在动」的真证据：渲染管线内自转的加载环，不依赖视图模型与回调队列。
+        Loading { width: 28px height: 28px size: small }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 主体 =====
+    ScrollView {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+        background-color: #f0f2f5
+
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 14px
+            padding: 20px
+
+            # —— 三类回调按钮（一行排开，便于同一轮里连点对比）——
+            HLayout {
+                width: match_parent
+                height: 40px
+                space: 12px
+                v-align: center
+                Button { text: "① await 300ms" width: 148px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "cb_await" }
+                Button { text: "② 忙等 200ms" width: 132px height: 34px font-size: 13px color: #ffffff background-color: #e6a23c border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "cb_burn" }
+                Button { text: "③ 回调内 await 同步（已降级）" width: 236px height: 34px font-size: 13px color: #ffffff background-color: #f56c6c border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "cb_reentrant" }
+            }
+
+            # —— 同步重活的两条出路（⑤ 挪线程 / ⑥ 切片让出），与 ② 对照着点才有意义 ——
+            HLayout {
+                width: match_parent
+                height: 40px
+                space: 12px
+                v-align: center
+                Button { text: "⑤ 忙等改后台 run_blocking" width: 236px height: 34px font-size: 13px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "cb_blocking" }
+                Button { text: "⑥ 分片 chunked 200 件" width: 216px height: 34px font-size: 13px color: #ffffff background-color: #626a70 border-width: 0 border-radius: 6px :hover { background-color: #73767a } @click: "cb_chunked" }
+            }
+
+            # —— 顺序/不丢不重断言区：连点 ④，期望 order_text 为 1,2,3,… 无重复无缺号 ——
+            HLayout {
+                width: match_parent
+                height: 40px
+                space: 12px
+                v-align: center
+                Button { text: "④ 计数 + 随机睡（连点我）" width: 200px height: 34px font-size: 13px color: #ffffff background-color: #17a673 border-width: 0 border-radius: 6px :hover { background-color: #38bf8d } @click: "cb_counter" }
+                Button { text: "清零" width: 76px height: 34px font-size: 13px color: #606266 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 6px :hover { background-color: #f0f2f5 } @click: "cb_reset" }
+                Label { text: {{clicks_text}} font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+            }
+            Label { text: {{order_text}} font-size: 13px color: #909399 width: match_parent height: wrap_content multiline: true }
+
+            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+            # —— 结论区：每次回调结束时写下「回调体墙钟 + CPU 占比」的可读版本 ——
+            Label { text: {{result_text}} font-size: 13px color: #1f2329 width: match_parent height: wrap_content multiline: true }
+            Label { text: {{env_text}} font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+
+            # 帧心跳：只用于驱动上面的 tick/gap 读数，不做任何系统调用
+            FrameAnimation {
+                running: true
+                @triggered: "on_tick"
+            }
+        }
+    }
+
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 底部状态条 =====
+    HLayout {
+        width: match_parent
+        height: 48px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: {{status_label}} font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+    }
+}

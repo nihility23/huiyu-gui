@@ -369,6 +369,23 @@ pub trait PermissionOps: Send + Sync {
     fn request(&self, permission: &str) -> Result<(), String>;
 }
 
+/// UI 任务执行抽象（Phase 2 · D1/D2「回调不阻塞渲染」的平台接缝）。
+///
+/// core 的回调并发调度（[`crate::app::callback_pump`]）需要「起一个后台任务、但该任务**必须
+/// 仍在 UI 消息泵线程上执行**」的能力。这个保证只有持有 Runtime 的平台 backend 能给：
+/// - **原生三端**：UI Runtime 已换 `Builder::new_current_thread()` 且只由 `huiyu-ui-loop`
+///   线程 `block_on` 驱动，该 Runtime 上 `spawn` 的任务不会迁移线程，`thread_local!` 视图态
+///   契约由「注释里的约定」升级为运行时保证（见各平台 backend 的 `executor.rs`）；
+/// - **Web**：JS 单线程，`spawn_local` 天然同线程；
+/// - **未注入**（core 单测 / headless 无平台）：[`spawn_ui`] 返回 `false`，调用方必须退化为
+///   「就地 await」，即保持改造前的串行语义——测试无需真实平台即可跑通。
+///
+/// 载荷用 [`BoxFuture`]（native 带 `Send`、wasm 不带），故四端可用同一段 core 代码。
+pub trait TaskOps: Send + Sync {
+    /// 在 UI 线程所属 Runtime 上后台起一个任务（发射后不管，句柄由实现内部丢弃）。
+    fn spawn_ui(&self, fut: BoxFuture<()>);
+}
+
 /// 双槽容器（各自独立 Mutex 与否等价，统一一个锁简化访问）。
 struct Slots {
     clipboard: Option<Arc<dyn ClipboardOps>>,
@@ -382,12 +399,53 @@ struct Slots {
     network: Option<Arc<dyn NetworkOps>>,
     usb: Option<Arc<dyn UsbOps>>,
     permission: Option<Arc<dyn PermissionOps>>,
+    task: Option<Arc<dyn TaskOps>>,
 }
 
 static SLOTS: OnceLock<Mutex<Slots>> = OnceLock::new();
 
 fn slots() -> &'static Mutex<Slots> {
-    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None, microphone: None, network: None, usb: None, permission: None }))
+    SLOTS.get_or_init(|| Mutex::new(Slots { clipboard: None, picker: None, webview: None, video: None, browser: None, window: None, camera: None, microphone: None, network: None, usb: None, permission: None, task: None }))
+}
+
+/// 注入 UI 任务执行实现（平台 backend 在启动、UI 消息循环线程拉起**之前**调用）。
+///
+/// 顺序是硬要求：槽位晚于第一条消息到达的话，回调调度会因 [`spawn_ui`] 返回 `false`
+/// 而退化为串行 inline await——功能不错但白跑一遍并发改造，故各端均在 `run()` 建表处注入。
+pub fn set_task_ops(ops: Arc<dyn TaskOps>) {
+    let mut guard = slots().lock().expect("platform slots lock poisoned");
+    guard.task = Some(ops);
+}
+
+fn task_ops() -> Option<Arc<dyn TaskOps>> {
+    slots().lock().expect("platform slots lock poisoned").task.clone()
+}
+
+/// 起一个「保证跑在 UI 线程」的并发任务；返回是否真的交到了平台 Runtime 上。
+///
+/// `false` = 未注入槽位（core 单测 / headless），调用方**必须**自行就地 await 该 future
+/// 的等价逻辑，否则任务连队列都没有、会静默丢失（这是 [`crate::common::task::spawn`]
+/// 在 wasm 上踩过的坑，见其模块头）。
+///
+/// 需要先判断再决定是否构造 future 的调用方请改用 [`has_task_ops`]（本函数在 `false` 时
+/// 已消费掉载荷，无法退回）。
+pub fn spawn_ui(fut: BoxFuture<()>) -> bool {
+    match task_ops() {
+        Some(ops) => {
+            ops.spawn_ui(fut);
+            true
+        }
+        None => false,
+    }
+}
+
+/// 平台是否已注入 [`TaskOps`] 槽（即「本进程有没有能把回调起成并发任务的地方」）。
+///
+/// 与 [`spawn_ui`] 分开提供，是为了让调用方能在**构造 future 之前**分支：未注入时不排队、
+/// 不记账，直接 inline await 原有逻辑（改造前语义），从而不必把 already-boxed 的载荷
+/// 从失败分支里取回来。
+pub fn has_task_ops() -> bool {
+    task_ops().is_some()
 }
 
 /// 注入剪贴板实现（平台 backend 启动时调用；重复调用以最后一次为准）。
@@ -1019,6 +1077,12 @@ fn picker_ops() -> Option<Arc<dyn FilePickerOps>> {
     any(windows, target_os = "macos", target_os = "linux")
 ))]
 mod arboard_backend {
+    // 【Phase 2 并发化的安全依据（审计结论）】本句柄缓存是「同步栈内 RAII」：
+    // `with_clipboard` 收 `FnOnce(&mut Clipboard) -> R`，借用在同一次同步调用里
+    // 取得并归还，闭包不可能是 async（`R` 同步产出），故 `RefMut` 永不跨 `.await`，
+    // 也就不存在「别的回调任务插进来看到半截借用」或 `already borrowed` 的窗口。
+    // `clipboard_get`/`clipboard_put` 本身也是同步 fn，被 async 回调调用时同样在
+    // 一个不可分割的同步段内完成。
     thread_local! {
         /// 剪贴板句柄（arboard::Clipboard 非 Send，按线程惰性持有）
         static CLIPBOARD: std::cell::RefCell<Option<arboard::Clipboard>> =

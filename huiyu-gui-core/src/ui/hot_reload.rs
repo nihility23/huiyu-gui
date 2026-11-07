@@ -171,24 +171,22 @@ pub fn watch_ui_file(_path: PathBuf, _view_id: ViewId) {}
 /// # 参数
 /// - `view_id`: 需要热重载的视图 ID
 pub async fn register_view_for_hot_reload(view_id: ViewId) {
-    let ui_path = {
-        let view_registry = WidgetFactory::get_view_registry();
-        let registry = view_registry.lock().await;
-        registry.get(view_id).and_then(|v| {
-            v.get_view_ref().and_then(|vr| {
-                Some(async move {
-                    let v = vr.lock().await;
-                    v.get_ui_path().map(|p| p.to_string())
-                })
-            })
-        })
-    };
-    
-    if let Some(fut) = ui_path {
-        if let Some(ui_path) = fut.await {
-            // 解析为磁盘真实路径后再注册监控，避免 notify 报「既非文件也非目录」
-            let path = resolve_ui_path(&ui_path);
-            watch_ui_file(path, view_id);
+    // 直接按 view_id 回查**全局**注册表拿视图引用：旧写法先 `get_view_registry()` 整表深拷贝
+    // 再从中取，而副本里的 `view_ref` 与全局本就是同一个 `Arc`，那次克隆纯属白付成本。
+    let ui_path = match WidgetFactory::get_view_ref(view_id) {
+        Some(vr) => {
+            // 归类：注册期一次性读取（本函数只在视图刚建好时被调，其回调队列必为空）
+            // → 继续 `lock().await`：这里没有「下一帧补做」，try_lock 失败就等于这个视图
+            // 整场会话都没挂上热重载监控。持锁区间仅一次同步 `get_ui_path()`，不跨 await。
+            let view = vr.lock().await;
+            view.get_ui_path().map(|p| p.to_string())
         }
+        None => None,
+    };
+
+    if let Some(ui_path) = ui_path {
+        // 解析为磁盘真实路径后再注册监控，避免 notify 报「既非文件也非目录」
+        let path = resolve_ui_path(&ui_path);
+        watch_ui_file(path, view_id);
     }
 }

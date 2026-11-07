@@ -30,7 +30,9 @@ Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热�
 
 | 方法 | 签名 | 说明 |
 |------|------|------|
-| `get_view_registry` | `pub fn get_view_registry() -> Arc<AsyncMutex<ViewRegistry>>` | 获取 `ViewRegistry` 的**一次性克隆**包装（对其中 `window_width/height/dpi` 的写入会随克隆丢弃——写尺寸须走 `update_view_window_size`）。 |
+| `dispatch_event` | `pub async fn dispatch_event(view_id: ViewId, event: Event) -> bool` | **事件派发正门**：在短读锁内查全局注册表的回调路由（`(widget_id, event_type)`，`event.value` 兜底），锁住该视图模型执行 `handle_callback`，随后重放 `{{}}` 属性 / 布局绑定。返回是否真命中 handler（`false` = 未注册，调用方可继续冒泡）。全程**不克隆注册表**，每事件成本与全应用组件数无关。 |
+| `trigger_event` | `pub async fn trigger_event(view_id: ViewId, widget_id: u64, event_type: EventType) -> bool` | `dispatch_event` 的按件构造形式（内部 `Event::new(event_type, widget_id)`）。 |
+| `get_view_registry` | `pub fn get_view_registry() -> Arc<AsyncMutex<ViewRegistry>>` | ⚠ **已弃用**：返回 `ViewRegistry` 的**整体深拷贝**包装（逐视图递归拷整棵 DSL 组件树与全部绑定表）。对其中 `window_width/height/dpi` 的写入会随克隆丢弃（写尺寸须走 `update_view_window_size`）；用作派发入口则是每个事件白拷一次全应用组件树，请改走 `dispatch_event` / `trigger_event`。 |
 | `get_view_ref` | `pub fn get_view_ref(view_id: ViewId) -> Option<ViewRef>` | 获取指定视图的运行时模型引用。 |
 | `get_widget_registry_sync` | `pub fn get_widget_registry_sync(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>>` | 同步获取某视图的组件注册表。 |
 | `get_widget_registry` | `pub async fn get_widget_registry(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>>` | 异步版本（转调 `_sync`）。 |
@@ -154,7 +156,7 @@ global_api::request_data_sync(view_id);
 | `set_view_window_size` | `pub fn set_view_window_size(view_id: ViewId, width: u32, height: u32)` | 写入视图窗口尺寸并同步组件注册表。 |
 | `set_view_dpi` | `pub fn set_view_dpi(view_id: ViewId, dpi: f32)` | 写入视图 DPI。 |
 | `set_view_window_size_and_dpi` | `pub fn set_view_window_size_and_dpi(view_id: ViewId, width: u32, height: u32, dpi: f32)` | 同时写入尺寸与 DPI。 |
-| `update_view_window_size` | `pub fn update_view_window_size(view_id: ViewId, width: u32, height: u32, dpi: f32) -> Option<(u32, u32, Vec<Component>)>` | **resize 首选**：把新尺寸 / DPI 写入**全局**注册表并返回更新前旧尺寸与组件模板（避免经 `get_view_registry` 克隆写入被丢弃）。 |
+| `update_view_window_size` | `pub fn update_view_window_size(view_id: ViewId, width: u32, height: u32, dpi: f32) -> Option<(u32, u32, Vec<Component>)>` | **resize 首选**：把新尺寸 / DPI 写入**全局**注册表并返回更新前旧尺寸与组件模板（经已弃用的 `get_view_registry` 克隆写入会被静默丢弃）。 |
 | `view_window_size` | `pub fn view_window_size(view_id: ViewId) -> Option<(f32, f32)>` | 只读获取视图当前记录的窗口逻辑尺寸。 |
 | `update_view_layout_results` | `pub fn update_view_layout_results(view_id: ViewId, layout_results: Vec<LayoutResult>)` | 更新视图布局结果缓存。 |
 

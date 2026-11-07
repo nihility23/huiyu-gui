@@ -7,6 +7,9 @@
 //! 独立成员：`huiyu-gui-platform-desktop` / `huiyu-gui-platform-android` / `huiyu-gui-platform-web`。
 
 pub mod app;
+/// 回调并发调度器（Phase 2 · D1/D3/D4）：每视图一条 FIFO + 单在途任务，
+/// 把回调从「泵的 inline await」改成「UI 线程上的并发任务」，渲染因此不再等回调。
+pub(crate) mod callback_pump;
 /// 视图导航上下文（跨视图传值基座，M17 L8）：进程级 key→value 上下文袋，
 /// 供原地导航前写入、目标视图回读（消费式 `take` / 持久式 `get`）。
 pub mod nav_context;

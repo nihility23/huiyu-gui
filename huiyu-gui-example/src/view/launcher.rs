@@ -17,6 +17,7 @@
 //! - `ac/launcher` → USB 设备     `ac/usb`                 （VLayout 根，Usb 枚举/句柄/端点读写，v1 仅桌面）
 //! - `ac/launcher` → 运行期权限   `ac/permissions`         （VLayout 根，网络/摄像头/麦克风授权页，Android 主用）
 //! - `ac/launcher` → 无边框窗口   `ac/borderless_window`   （Window 根，borderless，唯一保留 Window 的示例）
+//! - `ac/launcher` → 回调压力夹具 `ac/callback_stress`      （VLayout 根，「回调不阻塞 UI 渲染」四端验收页）
 //!
 //! 导航约定：统一走 `navigate_to_view`，由**目标视图的根类型**决定导航方式：
 //! 目标是 `Window` 根 → 新开一个顶层窗口；目标是非 `Window` 根（如 `ac/all_components` 的 `VLayout`）
@@ -70,6 +71,8 @@ impl Launcher {
     #[callback] pub async fn goto_network(&mut self) { enter("ui/ac/network"); }
     #[callback] pub async fn goto_usb(&mut self) { enter("ui/ac/usb"); }
     #[callback] pub async fn goto_permissions(&mut self) { enter("ui/ac/permissions"); }
+    /// 回调压力夹具：验收「回调不阻塞 UI 渲染」用的一页读数（非组件展示，见 view/callback_stress.rs）
+    #[callback] pub async fn goto_callback_stress(&mut self) { enter("ui/ac/callback_stress"); }
 
     /// 无边框窗口演示：`ac/borderless_window` 根为 Window → `navigate_to_view` 另开新窗——
     /// 系统边框仅建窗时生效，原地导航复用旧窗口时 borderless 属性不起作用。

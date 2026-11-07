@@ -7883,7 +7883,7 @@ impl WidgetRegistry {
     /// - `ty` 为 `GlobalKeyDown` 时：向所有 `@globalkeydown` 组件发事件（携带按键供其内部 match），
     ///   并检查编程式快捷键 `global_shortcuts`，精确命中的组合向对应合成 id 发事件；
     /// - `ty` 为 `GlobalKeyUp` 时：仅向 `@globalkeyup` 组件派发。
-    /// 产生的事件经 `trigger_event_with_callback` 按 (widget_id, 事件类型) 路由到 View 回调。
+    /// 产生的事件经 `WidgetFactory::dispatch_event` 按 (widget_id, 事件类型) 路由到 View 回调。
     pub fn dispatch_global_key(&mut self, key: &str, ty: EventType) -> Vec<Event> {
         let mut events = Vec::new();
         match ty {
@@ -10053,7 +10053,7 @@ impl WidgetRegistry {
     /// 按字符串句柄（= Html 组件的 DSL `id`）查找其在主注册表中的数字 widget id。
     ///
     /// 供原生侧回投的 Html 事件（`@load`/`@message` 等）经 `handle` 定位到具体组件，
-    /// 再组装 `Event{widget_id}` 走 `trigger_event_with_callback` 路由。穿透 ScrollView 内层。
+    /// 再组装 `Event{widget_id}` 走 `WidgetFactory::dispatch_event` 路由。穿透 ScrollView 内层。
     pub fn find_html_widget_id_by_handle(&self, handle: &str) -> Option<u64> {
         for (id, widget) in &self.widgets {
             if let Ok(w) = widget.lock() {
