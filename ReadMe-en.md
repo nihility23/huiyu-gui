@@ -462,6 +462,19 @@ message-posted as well — no UI logic is `block_on`-ed on the OS thread any mor
 Interactive state (coordinates, radii, drag anchors) belongs in `#[state]` view fields
 ([§3.3](#33-the-three-macros)), not in keyless `thread_local!` blocks.
 
+**Scroll-frame cost structure** (full breakdown in the Chinese ReadMe section
+「滚动帧成本构成与两处冗余写入消除」): a three-phase offline probe on a text-heavy page at
+2160×1440 shows a scroll frame is dominated by *pixel writes*, not by computation. Two redundant
+full-viewport coats were therefore removed — and only on the full-redraw path: the container's
+`clear_rect` when an opaque solid background fill rewrites the same rect anyway, and a child's
+same-colour background coat when the parent just coated the area and nothing overlapping has been
+painted this frame (`HYGUI_CHILD_COAT=0` reverts; the eligibility check runs per frame per widget,
+so nothing is remembered across frames and an unmet precondition degrades within one frame).
+The `RGBA8 → 0RGB` present swizzle was also made vectorisable. Measured: 7.31 → 3.91 ms serial,
+5.71 → 4.14 ms with `hy-par-raster`. Guarded by tests that toggle *only* the switch and compare
+buffers pixel-for-pixel, plus a poison-colour test that floods the canvas red before forcing
+a full redraw and requires zero red pixels to survive.
+
 ### 6.5 Setting attributes at runtime
 
 ```rust

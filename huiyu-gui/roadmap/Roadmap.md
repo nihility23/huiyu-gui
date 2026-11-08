@@ -24,7 +24,10 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **M21 编辑器界面对标 IntelliJ IDEA**（P0 速赢 E1–E3 + P1 停靠化 E4 已交付归档 2026-10-31，
 > 余 E5 每文件独立编辑态余项（同 `.ui` 双栏各自编辑态、外部重建回灌）与 E6–E11）；
 > **M22 自定义组件双通道（类 QML）**（框架能力缺口而非体验细化：新增组件**不改框架一行源码、不往 core 的
-> match 里加 case**。A 组 DSL 声明式与 B 组 Rust 源码式两通道及 C1/C3 已交付归档，余 A5/B4 实机走查与 C2 设计器消费面）。
+> match 里加 case**。A 组 DSL 声明式与 B 组 Rust 源码式两通道及 C1/C3 已交付归档，余 A5/B4 实机走查与 C2 设计器消费面）；
+> **M23 事件泵与回调任务模型的实机缺口**（P1；由 2026-11-08 真机 `HYGUI_PERF` 三组对照验收立项，非新需求——
+> 登记「图上推断与真机读数不一致」之处；其中 G1「泵轮内联渲染不经 `try_lock`」已被改动实机**证伪并回退**，
+> 真实出路另立为 G8「长回调必须移出 UI 线程」框架能力项）。
 
 ---
 
@@ -636,6 +639,107 @@ D4 声明即默认（不引入 `default` 关键字、不动 tokenizer）/ D5 跨
 > 能力位与 `set_attr` 兜底见 `widget_trait.rs` 的 `pub trait Widget`（`L281`–`L483`）与 `widget_common_attr`（`L520`）；
 > catalog 抽臂派生见 `huiyu-gui-core/src/catalog.rs::factory_arm_tags`（`L310`）；宿主侧独立创建链见
 > `scrollview.rs::collect_all_widgets`、`tab.rs::create_widgets_from_template`（两处均调同一 `create_widget`）。
+
+---
+
+## M23 · 事件泵与回调任务模型：实机验证暴露的缺口（P1）
+
+> 触发来源：**实机数据**（2026-11-08，macOS 13.6.7 x86_64 / Release / `HYGUI_PERF=1`）。
+> 本节是对「回调不阻塞 UI 渲染」改造（D1 派发即返回 / D3 `try_lock` 让路 / D4 同视图 FIFO 单在途 /
+> D6 泵线程契约）的一次真机验收，**不是新需求**——它登记的是「图上推断与真机读数不一致」的部分。
+>
+> **读数口径须言明**：本机无法合成 OS 输入（无 Quartz、无 cliclick、System Events 报 `-1743`），
+> 故夹具起后台线程往 `Application::get_ui_sender()` 投 `UiMessage::InnerEvent(wid, MouseWheelEvent(..))`，
+> **只替换了「OS 监听器」一段**，winit 之后的全链（`coalesce_mouse_events` → `handle_inner_event` →
+> ScrollView → 回调路由 → 调度器 FIFO → `invoke_callback` → 收尾补投）逐字是产品代码。
+> 读数是真实机读数，触发是程序化的。
+>
+> **对照三组**（目标页 all_components 唯一 `@scroll` = `on_content_scroll`；480 条滚轮 @60Hz × 8s）：
+> `callback.slow` ref 0 / 在烧 60ms **96** / 在等 60ms **0**；`render.skip|view_busy` 0 / **0** / **737**；
+> `pump.stall` 17 / 45 / 4；在烧组 InnerEvent 轮次 102（**4.7:1 已合并**）、在等组 480（未合并）且
+> `pump.lag` p50 = **183us**（回调正持锁 60ms）。基线（零输入 10s）：`pump.lag` 452 / `pump.stall` 51
+> （`msg=InnerEvent` 占 **41**）/ `render.skip` 0 / `callback.slow` 0。
+>
+> **成立的部分**（就此关闭，无需再验）：D1 派发即返回 + `Enqueued` 分支得证（在等组泵轮 p50 183us，
+> 若为 `RanInline` 必然 ≥60ms —— 补上了 core 单测对该分支的零覆盖缺口）；两级高频合并成立（4.7:1）；
+> `callback.slow` 的 `wall>=16ms && yields==0` 判据精确命中分叉（只在「在烧」那侧报警）。
+
+**未完成**
+
+- [~] G1 **泵轮内联渲染纳入 `try_lock` 让路：前提已证伪，改动已回退**（2026-11-08 实机验证）：
+      原推断是「`render_dirty_window` / `UiMessage::RenderRequest` 两臂一次都没调用 `lock_for_render`，
+      故 `render.skip` 不覆盖泵轮内联渲染，在烧组恒 0 属覆盖缺口」。做法是在两臂入口各加一道
+      `WidgetFactory::view_lock_free(view_id)` 探针门控（只探测视图锁可用性、进入绘制前即释放，
+      不把 `view_ref` 叠进既有 `window → widget_registry` 锁序），复跑三组后**推断被推翻**，两点：
+      ① **不存在覆盖缺口**：该路径末尾的 `WidgetFactory::on_dirty_update(view_id).await` 内部**已经**走
+         `lock_for_render` → `render_skip("view_busy")`，在等组那 737 条正是从这里产出的；而
+         `render_tree_for_view_sync` 画的是 **widget 树**（`windows.read → window.lock → widget_registry.lock`），
+         与回调持有的 `ViewRef = Arc<AsyncMutex<Box<dyn View>>>` 是**两把不同的锁**，本就不该由视图锁门控。
+      ② **在烧组恒 0 是结构性的**：回调被 `debug_assert!(on_ui_thread())` 钉在泵线程，与泵**交替被轮询**
+         （`callback_pump.rs::run_view_queue` 注释），`yields==0` 的自旋从不返回执行器 ⇒ 泵得不到轮询 ⇒
+         泵重新拿到控制权时锁必然已释放 ⇒ `try_lock` 必然成功。故加了门控也读不到：在烧组 `render.skip`
+         **改前 0 / 改后仍 0**。
+      **且改动有害**：在等组把整帧交给视图锁门控后，回调 `await` 让出的 60ms 里每帧都被跳过 ——
+      `render.incr` **740 → 6**、`present.surface` **254 → 9**、`render.skip` **737 → 1097**，画面实质冻结，
+      直接打掉改造核心保证「回调等待多久，画面照旧按节拍更新」，故改动已全部回退（含临时夹具删净，回退后
+      Release 重建通过）。差值表（同一夹具、同一注入参数 480 条滚轮 @60Hz×8s，改前 → 改后）：
+
+      | 读数 | ref | 在烧 60ms | 在等 60ms |
+      |---|---|---|---|
+      | `render.skip` | 0 → 0 | **0 → 0** | **737 → 1097** |
+      | `render.incr` | 844 → 733 | 361 → 321 | **740 → 6** |
+      | `present.surface` | 249 → 250 | 229 → 226 | **254 → 9** |
+      | `callback.slow` | 0 → 0 | 96 → 86 | 0 → 0 |
+      | `pump.stall` | 17 → 20 | 45 → 58 | 4 → 4 |
+      | `InnerEvent` 泵轮次数 | 479 → 479 | 102 → 72 | 480 → 480 |
+
+      处置：G1 撤销改造主张（泵轮内联的锁序保持原样，widget 树锁与视图模型锁分离即正解），
+      其真实出路转入本章末尾的 G8。
+- [ ] G2 **`perf.rs` 对 `render.skip` 的文档语义与实测相反**：注释写「本帧沿用上一帧画面」，实测
+      `render.skip` 与 `render.incr` 在「在等」组 **1:1 紧邻**（737 vs 740）⇒ 每帧照画，被跳过的只是
+      `WidgetFactory::on_dirty_update` 这类依赖视图模型的收尾步骤。验收 = 注释改成实测口径
+- [ ] G3 `UiMessage::SyncViewData` **不参与 `coalesce_mouse_events`**（`request_data_sync` 的注释自陈），
+      逐帧/逐包投递会在无界通道积压成一串「数据回推 + 绑定重放 + 渲染」。验收 = 给它一个与脏渲染请求
+      同型的按 `view_id` 去重折叠，或给出「高频源必须自带节流」的强制门禁
+- [ ] G4 **后台解码线程的回流落点**：`component/widget/image.rs` 的 `spawn_background_decode` 起 `std::thread` 解完后投
+      `UiMessage::RenderRequest`，而该臂是**泵轮内联的 sync 全量分支**（含 `win.present()`）——
+      即后台回流一落地就在泵轮里同步画整帧（注：依 G1 的实测结论，这条路**不该**用视图锁门控，
+      问题不在「没让路」而在「全量帧的成本被压进了泵轮」）。基线 41 条 `msg=InnerEvent` stall 与之同型
+      （渲染内联在泵轮里，不是回调拖住的）。验收 = 该回流改投脏渲染（增量）路径，或量化其对 `pump.stall` 的贡献
+- [ ] G5 `LoadingTick` 由原生 backend **无条件每 33ms** 投递（desktop
+      `platform-desktop/src/lib.rs` 定时器线程；`handle_ui_message` 里 `!matches!(LoadingTick|NotificationTick)`
+      的保活门只管 Web 发送侧），与是否有动画在跑无关也占泵轮。验收 = 原生侧同样按 `loading_timer_active` 门控，
+      或证明空转成本可忽略并登记不做
+- [ ] G6 **`UserEvent` 通道整体不经过 UI 泵**，`pump.lag` 对它们零感知：
+      `DestroyWindow`/`DragWindow`/`SetWindowIcon`/`HtmlOp`/`HtmlEvent`/`ImePoll`/
+      `RepublishWindow`/`StartupWindowsReady`。它们是「主线程持窗口锁」的另一个互斥面，
+      却在现有读数里完全不可见。验收 = 给 `user_event` 臂补同型打点（`pump.user_event`）或明确登记为盲区
+- [~] G7 mac 呈现线程口径需按配置分别记录：`HYGUI_METAL_XACT` **未置位**（默认）时
+      `presentsWithTransaction(false)` ⇒ `requires_main_thread_present()` 为**假**，`present.surface` 里那
+      ~20ms 的 `raster_copy`（2160×1440）是**在 UI 线程内联付掉的**，不存在主线程回投；只有置 `1` 才会
+      走 `UserEvent::RepublishWindow`。原线程模型图把后者当成了默认路径 —— 属**文档/图口径修正**，非代码缺陷
+- [ ] G8 **长回调必须移出 UI 线程（框架能力项，由 G1 证伪引出，2026-11-08 经用户拍板单独立项）**：
+      G1 确立了一条比原设计更强的事实 —— 在 D6 泵线程契约下，`yields==0` 的同步回调（自旋 / 阻塞 IO / 重计算）
+      **无法靠 `try_lock` 让路治理**：它不返回执行器，让路点根本没机会被轮询；而把渲染改成受视图锁门控，又会连带
+      冻结「在等」这类正常让出的回调（实测在等组 `render.incr` 740 → 6）。即**回调独占 UI 线程这件事，渲染侧加不出
+      护栏，唯一出路是别让它独占**。要做三件事（方案待设计，本条只登记目标与验收口径）：
+      ① 给回调一个显式的后台执行形态（如 `#[callback(background)]` / `run_blocking` 原语），耗时体在其它线程跑，
+         只把结果投回泵；② 把现有 `callback.slow` 从「读数」补成「处置」—— 对 `yields==0 && wall>=阈值` 的回调
+         做降级 / 限流 / 门禁拒绝；③ 组件文档写死「长任务禁止在回调体里同步做」的边界与替代写法。
+      验收 = 有一条能拦住或转走的**框架门禁**（而非口头约定），并在同一夹具下复跑三组，
+      证明在烧场景的 `pump.lag` p50 与 `pump.stall` 回落到 ref 量级
+
+**验收（整体）**：G1 已按实机数据证伪并回退，其诉求由 G8 接手（G8 为本里程碑核心验收线，
+决定「长回调独占 UI 线程」到底有无框架级处置）；G2/G7 是事实口径修正，可先行；
+G3–G6 各自独立可验收，允许按数据降级为「登记不做」，但降级时须按维护规则 3 留一行原因。
+
+> 源码锚点：泵轮单轮打点与 `InnerEvent`/`RenderRequest` 两臂见 `huiyu-gui-core/src/app/app.rs`
+> （`handle_ui_message` / `handle_inner_event` / `render_dirty_window` / `coalesce_mouse_events`）；
+> 判据事实源见 `huiyu-gui-core/src/common/perf.rs`（`callback_slow` 的 `yields==0`、`render_skip`、
+> `PumpRound::drop` 同时产出 `pump.stall` + `pump.lag`）；让路侧的 7 个 `lock_for_render` 调用点见
+> `huiyu-gui-core/src/ui/widget_factory.rs`；调度器合并与 `MAX_QUEUE_PER_VIEW` 见
+> `huiyu-gui-core/src/app/callback_pump.rs`；mac 呈现线程门控见 `huiyu-gui-core/src/window/mac_surface.rs`
+> （`requires_main_thread_present`）与 `huiyu-gui-core/src/window/window.rs`（`present` 双路径）。
 
 ---
 
