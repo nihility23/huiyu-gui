@@ -117,13 +117,20 @@ mod run_pub {
         let executor = Executor::new();
 
         // UI 消息循环：钉死在专用线程上以 block_on 驱动，**不可**改回 executor.spawn。
-        // 多线程 Runtime 下 spawn 的任务在 recv().await 让出后可能被其它 worker 窃取
-        // 续跑而迁移线程；而 core（scrollview/rich_text）与示例视图（evenodd_mask/
-        // mouse_area_demo）的交互态都存于 thread_local!，前提是「所有回调在同一 UI 线程
-        // 顺序执行」。任务漂移会使 thread_local 在 worker 间分裂：拖拽松开后小球回弹到
-        // 拖动前位置、滚轮时两个位置交替跳动、悬停高亮一闪即没。Runtime::block_on 驱动
-        // 的未来永不迁移线程，专用线程即恢复该单线程契约；定时器类任务无状态、仍可 spawn。
+        // Phase 2（D2）起 UI Runtime 已是 current_thread 风味——其上 `spawn` 的任务不会迁移
+        // 线程，但泵本身仍必须由本线程**独占驱动**：单线程契约的依据从「block_on 驱动的未来
+        // 永不迁移」升级为「这条队列只有这一个驱动者」。core（scrollview/rich_text）与示例
+        // 视图（evenodd_mask/mouse_area_demo）的交互态存于 thread_local!，前提是「所有回调在
+        // 同一 UI 线程顺序执行」；泵若沦为多线程 Runtime 的任务，thread_local 会在 worker 间
+        // 分裂——拖拽松开后小球回弹到拖动前位置、滚轮时两个位置交替跳动、悬停高亮一闪即没。
+        // 回调改成并发任务后，「同一视图的回调不交错」由 core 的每视图 FIFO 保证
+        // （见 app::callback_pump），定时器类任务无状态、照旧 spawn。
         let rt = executor.runtime();
+        // Phase 2（D2）：把「起一个 UI 线程任务」的能力交给 core 的回调并发调度
+        // （`app::callback_pump`）。必须在 UI 循环线程拉起**之前**注入，否则头几条消息会因
+        // 槽位为空而退化回 inline await（功能正确，但等于白跑一遍并发化）。句柄与上面的 `rt`
+        // 必须是同一条 Runtime——任务只有被泵的 `block_on` 轮询才推进。
+        huiyu_gui_core::platform::set_task_ops(Arc::new(super::executor::UiTaskOps::new(rt.clone())));
         std::thread::Builder::new()
             .name("huiyu-ui-loop".to_string())
             .spawn(move || {

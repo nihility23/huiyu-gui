@@ -525,14 +525,40 @@ fn parse_view_attr_from_source(source: &str, target_struct: &str) -> Option<Stri
     None
 }
 
+/// 字段是否标了 `#[state]`（决策 D5：纯交互态字段，不参与 DSL 双向绑定）。
+///
+/// 背景：`#[view]` 为**每个**字段生成一对 `value.parse()` / `.to_string()` 臂，
+/// 于是坐标元组、拖拽锚点这类交互态只能塞进无键 `thread_local!`（既没有可对偶的
+/// DSL 文本，也常常不满足 `Clone`/`Display`）。`#[state]` 就是把这类字段从绑定臂里
+/// 摘出来的显式标记——字段照常存在于结构体、照常 `Default`，只是不再被读写为字符串。
+///
+/// 该属性只给本宏自己看：展开时会被 [`strip_state_attrs`] 剥掉，业务侧无需注册。
+fn field_is_state(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| attr.path().is_ident("state"))
+}
+
+/// 重发结构体定义前剥掉字段上的 `#[state]` 属性（其余 token 与逗号逐字保留）。
+///
+/// 不剥不行：属性宏的输出会在 name resolution 阶段被重新解析，届时已没有任何
+/// proc_macro 认领 `state` 这个名字，残留即 `unknown attribute` 编译错误。
+fn strip_state_attrs(
+    fields: &syn::punctuated::Punctuated<syn::Field, syn::Token![,]>,
+) -> syn::punctuated::Punctuated<syn::Field, syn::Token![,]> {
+    let mut emitted = fields.clone();
+    for field in emitted.iter_mut() {
+        field.attrs.retain(|attr| !attr.path().is_ident("state"));
+    }
+    emitted
+}
+
 /// 从同一源文件中解析指定结构体的字段定义
 /// 
 /// # 参数
 /// * `struct_name` - 目标结构体的标识符
 /// 
 /// # 返回值
-/// 字段名和类型的元组列表
-fn parse_struct_fields(struct_name: &Ident) -> Vec<(Ident, Type)> {
+/// `(字段名, 字段类型, 是否 #[state])` 的列表；第三位供调用方过滤绑定臂（决策 D5）
+fn parse_struct_fields(struct_name: &Ident) -> Vec<(Ident, Type, bool)> {
     let manifest_dir = match std::env::var("CARGO_MANIFEST_DIR") {
         Ok(dir) => dir,
         Err(_) => return Vec::new(),
@@ -542,7 +568,7 @@ fn parse_struct_fields(struct_name: &Ident) -> Vec<(Ident, Type)> {
     find_struct_fields_in_dir(&src_dir, &struct_name.to_string())
 }
 
-fn find_struct_fields_in_dir(dir: &Path, target_struct: &str) -> Vec<(Ident, Type)> {
+fn find_struct_fields_in_dir(dir: &Path, target_struct: &str) -> Vec<(Ident, Type, bool)> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return Vec::new(),
@@ -567,7 +593,7 @@ fn find_struct_fields_in_dir(dir: &Path, target_struct: &str) -> Vec<(Ident, Typ
     Vec::new()
 }
 
-fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Ident, Type)> {
+fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Ident, Type, bool)> {
     let file = match syn::parse_file(source) {
         Ok(f) => f,
         Err(_) => return Vec::new(),
@@ -583,7 +609,7 @@ fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Id
             if let syn::Fields::Named(fields_named) = &item_struct.fields {
                 for field in &fields_named.named {
                     if let Some(ident) = &field.ident {
-                        fields.push((ident.clone(), field.ty.clone()));
+                        fields.push((ident.clone(), field.ty.clone(), field_is_state(&field.attrs)));
                     }
                 }
             }
@@ -814,6 +840,22 @@ fn extract_generic_inner_type(ty_str: &str, type_name: &str) -> String {
 
 /// View macro: parses the UI file, generates struct + Default + helpers.
 /// Does NOT generate CallbackHandler impl (use #[view_impl] for that).
+///
+/// 字段属性 `#[state]`（决策 D5）：把字段标成**纯交互态**，跳过全部 DSL 绑定臂
+/// （`set_field_inner`/`get_field_inner`/select·list·tree·table 数据臂），
+/// 于是 `(f32, f32)`、`Cell<…>`、坐标锚点这类既无 DSL 文本可对偶、又不必满足
+/// `FromStr + Display + Clone` 的字段可以直接留在视图结构体里，不必再退到
+/// 无键 `thread_local!`（那正是多实例/多窗口下状态串味的根因）。
+/// 该属性在展开时被剥掉，字段本身照常存在、照常参与 `Default` 初始化。
+///
+/// ```ignore
+/// #[view("demo.ui")]
+/// pub struct Demo {
+///     pub count: i32,                 // 参与绑定：.ui 里可写 {{count}}
+///     #[state]
+///     pub drag_anchor: (f32, f32),    // 纯交互态：不进任何绑定臂
+/// }
+/// ```
 #[proc_macro_attribute]
 pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
     let ui_file_name = if attr.is_empty() {
@@ -916,11 +958,21 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
             if name_str == "ui_name" || name_str == "ui_str" {
                 return None;
             }
-            Some((name, &f.ty))
+            Some((name, &f.ty, field_is_state(&f.attrs)))
         })
         .collect();
 
-    let set_field_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+    // 决策 D5：`#[state]` 字段是纯交互态（坐标、锚点、瞬时标志…），既没有可对偶的 DSL
+    // 文本、也常不满足 Clone/Display/FromStr，故下面所有绑定臂生成器只吃这份过滤后的清单。
+    // 注意 `field_names`（Default 初始化用）**不**过滤——字段仍真实存在于结构体上。
+    let binding_fields: Vec<_> = user_fields
+        .iter()
+        .copied()
+        .filter(|(_, _, is_state)| !*is_state)
+        .map(|(name, ty, _)| (name, ty))
+        .collect();
+
+    let set_field_arms: Vec<_> = binding_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
         
@@ -953,7 +1005,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
-    let get_field_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+    let get_field_arms: Vec<_> = binding_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
         
@@ -976,7 +1028,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
-    let _get_select_options_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+    let _get_select_options_arms: Vec<_> = binding_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
 
@@ -1051,9 +1103,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     } else {
         let original_fields = original_fields.unwrap();
+        // `#[state]` 只是给宏看的标记，重发定义时必须剥掉，否则 name resolution 认不下这个属性。
+        let emitted_fields = strip_state_attrs(original_fields);
         quote! {
             #vis struct #struct_name {
-                #original_fields
+                #emitted_fields
                 pub ui_name: String,
                 pub ui_str: String,
                 pub ui_path: String,
@@ -1156,8 +1210,15 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     
     // Parse struct fields from the same source file
     let user_fields = parse_struct_fields(&struct_name);
-    
-    let get_select_options_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+    // 决策 D5：与 `view` 宏同口径——`#[state]` 字段不参与下面 6 处绑定臂生成。
+    // 两处必须同时过滤，否则 `get_field_any`/`get_tree_items` 等仍会要求该类型 Clone + Any。
+    let binding_fields: Vec<(Ident, Type)> = user_fields
+        .into_iter()
+        .filter(|(_, _, is_state)| !*is_state)
+        .map(|(name, ty, _)| (name, ty))
+        .collect();
+
+    let get_select_options_arms: Vec<_> = binding_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
 
@@ -1204,7 +1265,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     // 为每个 Vec<T> 字段生成 get_field_as_any_vec 的 match arm
     // 跳过 Select 选项类型（OptionSel 等），它们走 get_select_options 路径
-    let get_any_vec_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+    let get_any_vec_arms: Vec<_> = binding_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
 
@@ -1236,8 +1297,8 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
-    // 为所有字段生成 get_field_any 的 match arm（用于 Tree 等非 List 组件的数据绑定）
-    let get_field_any_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, _field_type)| {
+    // 为所有可绑定字段（跳过 `#[state]`）生成 get_field_any 的 match arm（用于 Tree 等非 List 组件的数据绑定）
+    let get_field_any_arms: Vec<proc_macro2::TokenStream> = binding_fields.iter().map(|(field_name, _field_type)| {
         let field_name_str = field_name.to_string();
         quote! {
             #field_name_str => Some(Box::new(self.#field_name.clone())),
@@ -1246,7 +1307,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     // get_field_as_tree_items: 使用全局类型转换注册表
     // 通过 get_field_any 获取字段值（Box<dyn Any>），然后尝试转换为 TreeItemData 列表
-    let get_tree_items_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, _field_type)| {
+    let get_tree_items_arms: Vec<proc_macro2::TokenStream> = binding_fields.iter().map(|(field_name, _field_type)| {
         let field_name_str = field_name.to_string();
         quote! {
             #field_name_str => {
@@ -1262,7 +1323,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     // M15·B2：为每个 Vec<T> 字段生成 reorder_field_items 的 match arm（同源拖拽重排回写模型）。
     // 识别口径与 get_any_vec_arms 严格一致：Select 选项字段与非 Vec 字段返回 false，不参与重排。
-    let reorder_vec_arms: Vec<_> = user_fields.iter().map(|(field_name, field_type)| {
+    let reorder_vec_arms: Vec<_> = binding_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
 
@@ -1299,7 +1360,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // downcast 成 Vec<Box<dyn Any>> 失败，进而把整个 Vec 当成"单条数据"包成一行，
     // 单元格退化到 display_value 的 `format!("{:?}", &dyn Any)`，打印出 "Any { .. }"。
     // Select 选项类型仍跳过（与 get_field_as_any_vec 一致），非 Vec 字段保留注册表回退。
-    let get_table_items_arms: Vec<proc_macro2::TokenStream> = user_fields.iter().map(|(field_name, field_type)| {
+    let get_table_items_arms: Vec<proc_macro2::TokenStream> = binding_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
         let ty_str = quote!(#field_type).to_string();
 

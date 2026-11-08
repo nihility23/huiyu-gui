@@ -511,8 +511,29 @@ pub enum UiMessage {
         /// 通知显示位置（六向，默认右上角）
         position: crate::component::widget::notification::NotificationPosition,
     },
-    /// 关闭窗口请求（窗口ID）
-    CloseWindow(WindowId),
+    /// OS 关窗请求（窗口ID）：标题栏 ✕ 与程序化 `Application::close_window` 的**统一入口**。
+    ///
+    /// 为什么经本消息绕一圈（Phase 1「统一 UI 执行上下文」）：改造前三处 winit backend 在
+    /// **winit 主线程** `block_on` 跑完「视图 `on_view_leave`（用户回调）+ 窗口表移除 +
+    /// 末窗 `event_loop.exit()`」全链，既停住 OS 事件泵，又让回调跑在非 UI-loop 线程上——
+    /// thread_local 契约在这条路径上当场不成立。现在 backend 只投递本消息，泵侧先跑
+    /// `on_view_leave`，再把「OS 级销毁」经 [`UserEvent::DestroyWindow`](crate::app::app::UserEvent)
+    /// 回投主线程（winit `Window` 的 drop 必须在创建线程、`exit()` 需要 `ActiveEventLoop`）。
+    /// 取代原 `CloseWindow` 变体：后者只 `windows.remove()`，既漏 `on_view_leave`、
+    /// 又漏 OS 窗口销毁，是个容易被误用的半成品入口。
+    CloseRequested(WindowId),
+    /// IME 提交串（窗口ID，文本）：桌面/Android/iOS 的 `WindowEvent::Ime(Commit)` 改造前在
+    /// winit 主线程 `block_on` 跑完「编辑链 + 绑定同步 + 脏渲染 + 回调派发」全链（停住 OS 泵、
+    /// 回调跑错线程），现只投递本消息交 UI 泵处理，见 `Application::ime_event_to_window`。
+    ImeCommit(WindowId, String),
+    /// IME 合成串（窗口ID，`None`=合成结束）：语义同 [`UiMessage::ImeCommit`]，
+    /// 与 [`UiMessage::ImeText`] 的 `kind=1` 分支对齐（Android JNI 拿不到窗口 id 才用 `ImeText`）。
+    ImePreedit(WindowId, Option<String>),
+    /// Html 组件 webview 的原生侧→DSL 回调事件（`@load`/`@message`/`@navigate`/`@titlechange`/
+    /// `@evalresult`/`@historystate`）：由 wry 回调经 `event_loop_proxy` 投到主线程后，主线程
+    /// **改投本消息**进 UI 泵（Phase 1），使 Html 事件的 DSL 回调与其它回调同线程执行。
+    /// 载荷与 [`UserEvent::HtmlEvent`](crate::app::app::UserEvent::HtmlEvent) 同源。
+    HtmlEvent(crate::app::app::HtmlEventMsg),
     /// 用户输入文本
     UserInput(String),
     /// 导航到视图消息
@@ -566,13 +587,44 @@ pub enum UiMessage {
     /// **异步回投、定时器 tick 回调、后台线程写完模型都不在其中**，需本消息显式触发。
     ///
     /// 走 UiMessage 而非让调用方直接 `await` sync_view_data：后者要异步锁视图的 `view_ref`，
-    /// 而回调执行期间正持着同一把锁（`trigger_event_with_callback`），直接 await 即自死锁；
+    /// 而回调执行期间正持着同一把锁（`WidgetFactory::dispatch_event`），直接 await 即自死锁；
     /// 本消息在 UI 消息循环被取出时该锁已释放。入口见 `WidgetFactory::request_data_sync`。
     /// 与 [`UiMessage::SetRenderScale`] 同理不走 `UserEvent`：后者在四个 backend 各自穷举 match，新增变体只会带来无实质意义的改动。
     SyncViewData {
         /// 目标视图 ID
         view_id: u64,
     },
+}
+
+impl UiMessage {
+    /// 变体名（供 `perf|pump.lag` 的 `msg=` 维度，见 `common::perf::pump_round`）。
+    ///
+    /// 存在理由：性能日志要能回答「是哪类消息把 UI 泵拖住了一帧」，而 `Debug` 派生输出会带上
+    /// 整个 `InnerEvent`/字符串内容，既不可 grep 也可能在热路径上做大对象格式化。本方法零分配、
+    /// 只回静态名。**新增变体时必须在此补一条**（无通配臂即编译期提醒）。
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            UiMessage::InnerEvent(..) => "InnerEvent",
+            UiMessage::RenderRequest(..) => "RenderRequest",
+            UiMessage::RenderDirtyRequest(..) => "RenderDirtyRequest",
+            UiMessage::NotificationTick => "NotificationTick",
+            UiMessage::LoadingTick => "LoadingTick",
+            UiMessage::ShowNotification { .. } => "ShowNotification",
+            UiMessage::CloseRequested(..) => "CloseRequested",
+            UiMessage::ImeCommit(..) => "ImeCommit",
+            UiMessage::ImePreedit(..) => "ImePreedit",
+            UiMessage::HtmlEvent(..) => "HtmlEvent",
+            UiMessage::UserInput(..) => "UserInput",
+            UiMessage::NavigateToView { .. } => "NavigateToView",
+            UiMessage::UpdateRegion { .. } => "UpdateRegion",
+            UiMessage::CreateWindowForView { .. } => "CreateWindowForView",
+            UiMessage::PasteResult(..) => "PasteResult",
+            UiMessage::FilePicked { .. } => "FilePicked",
+            UiMessage::ImeText { .. } => "ImeText",
+            UiMessage::SetRenderScale(..) => "SetRenderScale",
+            UiMessage::SyncViewData { .. } => "SyncViewData",
+        }
+    }
 }
 
 /// 窗口句柄结构体

@@ -202,6 +202,13 @@ windows = { version = "0.62", features = [
 ] }
 # 窗口原生句柄抽取/重建（winit 0.30 window_handle() 同源，worker 端 build_as_child 需 HasWindowHandle）。
 raw-window-handle = "0.6"
+# 线程 CPU 时间探针（common::perf 的 `cpu=` 维度，仅类 Unix 桌面/移动：Linux/Android/macOS/iOS）。
+# 之所以直接依赖而非手搓 `extern "C" getrusage`：`struct rusage` 的字段布局随目标 ABI 变化
+# （32 位目标的 `timeval` 是 32 位长整型），libc 替我们吸收掉这些差异。
+# Windows 侧不走 libc，改直连 `kernel32!GetThreadTimes`（见 perf.rs 内的 `extern "system"` 声明，
+# 与本仓既有的 win_client.rs/platform.rs 同款做法，不为一个 API 给 `windows` crate 加 feature）。
+# 版本 0.2.183 已被 winit/cpal/notify 等拉入依赖图，此处仅显式声明，不新增编译产物。
+libc = "0.2"
 # 3D 数学库（Scene3D 组件用，feature "3d" 门控）：SIMD 加速 vec4/mat4/quat。
 glam = "0.29"
 # glTF 2.0 解析（Scene3D·A2 模型加载，feature "3d" 门控）：纯 Rust，仅开 import

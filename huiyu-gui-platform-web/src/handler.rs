@@ -470,8 +470,40 @@ impl ApplicationHandler<UserEvent> for WebApp {
             // 运行时替换窗口图标为桌面概念；Web 页面图标由浏览器/标签管理，兜底忽略。
             UserEvent::SetWindowIcon(_, _) => {}
             UserEvent::CloseWindow(window_id) => {
+                // 程序化关窗（Application::close_window 的泵未启动兜底路径）：Phase 1 起统一
+                // 走泵侧 `UiMessage::CloseRequested`——先跑视图 `on_view_leave` 回调，再由
+                // 下面的 `DestroyWindow` 臂回投主线程做摘表 + 末窗退出。
                 if let Some(sender) = &app.ui_sender {
-                    let _ = sender.send(UiMessage::CloseWindow(window_id));
+                    let _ = sender.send(UiMessage::CloseRequested(window_id));
+                }
+            }
+            // OS 级窗口销毁（UI 泵跑完 `on_view_leave` 后回投，Phase 1）。留在主线程的理由是
+            // 「末窗 `event_loop.exit()` 需要 ActiveEventLoop 句柄」，与原生三平台同源。
+            //
+            // ⚠ Web 特例：JS 只有一条线程，「主线程」与 UI 泵**是同一条线程**，故 tokio 锁的
+            // `blocking_*` / `block_on` 在这里一律不可用（会当场 panic 或把页面永久卡住），
+            // 本臂只用 `try_write` / `try_read` 非阻塞版。另外 Web 的「窗口」是一个 DOM 容器，
+            // 没有必须在创建线程释放的 OS 句柄，所以摘表可以在此做、也可以说无所谓线程。
+            // 争锁失败（泵正持写锁跨 await 做导航/重排）时**不丢弃关窗**：记 warn 后经代理
+            // 重投本事件，下一轮事件循环再试（`send_event` 非阻塞）。
+            UserEvent::DestroyWindow(window_id) => {
+                let removed = match app.windows.try_write() {
+                    Ok(mut windows) => {
+                        windows.remove(&window_id);
+                        true
+                    }
+                    Err(_) => {
+                        warn!("wasm: 窗口表写锁被占，DestroyWindow({window_id}) 顺延重试");
+                        false
+                    }
+                };
+                if removed {
+                    let empty = matches!(app.windows.try_read(), Ok(ws) if ws.is_empty());
+                    if empty {
+                        event_loop.exit();
+                    }
+                } else if let Some(proxy) = app.event_loop_proxy.as_ref() {
+                    let _ = proxy.send_event(UserEvent::DestroyWindow(window_id));
                 }
             }
             UserEvent::StartupWindowsReady => {}
@@ -490,22 +522,20 @@ impl ApplicationHandler<UserEvent> for WebApp {
 
 
     /// 窗口事件回调（Web 非阻塞版）：异步处经 spawn 回投，无 block_on / blocking_read。
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+    ///
+    /// `_event_loop` 加下划线：Phase 1 起本回调**不再**直接 `event_loop.exit()`——关窗只投递
+    /// `UiMessage::CloseRequested`，末窗退出改由泵回投的 `UserEvent::DestroyWindow` 臂执行。
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
         let app = huiyu_gui_core::common::global_api::get_instance();
         let wid: u64 = window_id.into();
         match event {
             WindowEvent::CloseRequested => {
                 warn!("The close button was pressed (wasm); window id {}", wid);
+                // Phase 1（统一 UI 执行上下文）：与原生三平台同构——本回调只投递消息，
+                // 「视图 on_view_leave 回调」交 UI 泵执行，摘表 + 末窗退出由泵回投的
+                // `UserEvent::DestroyWindow` 臂完成（那里同样不 block_on，见其注释）。
                 if let Some(sender) = &app.ui_sender {
-                    let _ = sender.send(UiMessage::CloseWindow(wid));
-                }
-                // 非阻塞空判定：Web 典型为单窗口，最后一个窗口关闭即退出事件循环。
-                let last = match app.windows.try_read() {
-                    Ok(ws) => ws.len() <= 1,
-                    Err(_) => false,
-                };
-                if last {
-                    event_loop.exit();
+                    let _ = sender.send(UiMessage::CloseRequested(wid));
                 }
             }
             WindowEvent::RedrawRequested => {

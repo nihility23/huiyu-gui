@@ -340,22 +340,39 @@ impl Label {
             let bg_right = bg_x + draw_w_i; // 本帧背景覆盖 [bg_x, bg_right)
             let prev_w = self.prev_bg_w.get();
             let prev_right = bg_x + prev_w as i32;
-            if prev_right > bg_right {
+            // 【冗余铺底消除】父容器本帧刚把整块内容区铺成与本条目底色**同色**的不透明
+            // 纯色底，且这条带（含为擦除旧文字准备的 [bg_right, prev_right) 区段）此后
+            // 没被任何兄弟染指 → 下面两笔填充写入的颜色与「什么都不画」逐像素相同，
+            // 可以整块跳过。实测 raster 相耗时与「整视口铺底遍数」成正比，文本页滚动
+            // 时这一遍正好等于又铺了一整个视口，是滚动帧光栅化的主要重复开销。
+            // 判据与登记由 scrollview::child_coat_may_skip 逐帧核对：无论是否跳过都要
+            // 登记本条带，因为文字仍画在这里——后续与它重叠的兄弟据此不能再省。
+            // 用 band∪strip 的并集宽度作判据：条带颜色虽与底色相同，但它今日的旧职责
+            // 是覆盖上一个兄弟画到此处的像素，跳过就会让那个兄弟露出来，必须计入范围。
+            let coat_w = draw_w.max(prev_w);
+            let skip_bg = matches!(&bg_style, ColorStyle::Color(_))
+                && crate::component::widget::scrollview::child_coat_may_skip(
+                    (self.x, self.y, self.x + coat_w, self.y + self.height),
+                    bg_color,
+                );
+            if !skip_bg && prev_right > bg_right {
                 let strip_rect = Rectangle::new(bg_right, bg_y, prev_right - bg_right, bg_h);
                 let strip_attr = DrawAttr::new()
                     .fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
                 render.draw_shape(Shape::Rectangle(ShapeAttr(strip_rect, strip_attr)));
             }
             self.prev_bg_w.set(draw_w);
-            let bg_rect = if radius > 0.0 {
-                let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-                Rectangle::new_with_radius(bg_x, bg_y, draw_w_i, bg_h, rounded_radius)
-            } else {
-                Rectangle::new(bg_x, bg_y, draw_w_i, bg_h)
-            };
-            let draw_attr = DrawAttr::new()
-                .fill_attr(FillAttr::new().color_style(bg_style));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
+            if !skip_bg {
+                let bg_rect = if radius > 0.0 {
+                    let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
+                    Rectangle::new_with_radius(bg_x, bg_y, draw_w_i, bg_h, rounded_radius)
+                } else {
+                    Rectangle::new(bg_x, bg_y, draw_w_i, bg_h)
+                };
+                let draw_attr = DrawAttr::new()
+                    .fill_attr(FillAttr::new().color_style(bg_style));
+                render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, draw_attr)));
+            }
         }
 
         if has_border {

@@ -99,6 +99,13 @@ mod run_pub {
 
         let executor = Executor::new();
 
+        // Phase 2（D2）：注入「起一个 UI 线程任务」的能力，供 core 的回调并发调度使用。
+        // wasm 无需 Runtime 句柄（JS 事件循环即驱动者），但**注入动作不可省**——槽位为空时
+        // `platform::spawn_ui` 返回 false，回调会退化回 inline await（等于白跑一遍并发化）。
+        // 下面那条泵任务与本槽用的是同一个 `tokio_with_wasm::spawn`，任务由 JS 微任务队列
+        // 与泵交替推进，这正是「回调不冻结画面」在 Web 端的物理形态。
+        huiyu_gui_core::platform::set_task_ops(Arc::new(super::executor::UiTaskOps));
+
         executor.spawn(async move {
             let mut pending: std::collections::VecDeque<UiMessage> = std::collections::VecDeque::new();
             loop {

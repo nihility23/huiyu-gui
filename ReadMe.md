@@ -447,6 +447,39 @@ cosmic-text 的 `shape_until_scroll` 与 swash 的字形栅格化都要独占 `&
 `HYGUI_SCROLL_BLIT=1` 供性能对比时临时开启。resize 重建缓冲当帧标记
 `frame_reusable = false` 强制全量提交，之后恢复增量。
 
+#### 滚动帧成本构成与两处冗余写入消除
+
+离线探针（`scrollview.rs` 的 `scroll_frame_perf_probe`，文本密集页 @2160×1440 scale 2，
+中位数）把一帧滚动拆成三相计量，结论是**剩余成本几乎全在「往像素上写」而不是「算」**：
+
+| 相 | 内容 | 优化前 | 优化后（mac 口径） |
+|----|------|--------|--------------------|
+| 内容记录 | `ScrollView::render` 登记图元 + 立即执行的 `clear_rect` | 0.68ms | **0.03ms** |
+| raster | 图元 → pixmap（填充 + 文字混合） | 3.95ms | **3.17ms** |
+| copy | pixmap → 呈现缓冲（RGBA8→0RGB 重排） | 2.79ms 串行 / 1.54ms 并行 | **0.93ms** |
+| 合计 | | 7.31ms 串行 / 5.71ms 并行 | **4.14ms** |
+
+据此消掉两处整视口级别的重复写入，二者都只在**全量重绘路径**生效：
+
+- **容器 `clear_rect` 消除**：底色是不透明纯色时紧随其后的底色填充会逐像素改写同一矩形，
+  那一遍擦除纯属白付。前提条件 `int_scale && alpha == 255`：分数 DPI 下 `clear_rect` 的物理
+  取整与填充裁剪求交可能差一列，省掉擦除就会把陈旧像素留在那列上（正是「滚动残影」那类
+  **不可自愈**缺陷），故宁多付一遍铺底。
+- **子件同色铺底消除**（`ChildCoat`，`HYGUI_CHILD_COAT=0` 回退）：容器刚把整块内容区铺成
+  不透明纯色，视口内每个 Label 再铺一遍自己的同色底等于又写了一整个视口。是否可省**逐帧
+  逐件核对**：① 子件解析底色与父层底色含 alpha 全等；② 子件条带（含为擦旧文字准备的
+  `prev_bg_w` 区段）与本帧此前绘制过的兄弟矩形互不相交；③ 此前只画过 Label（非 Label 的
+  真实绘制范围无从确证 → 整帧作废）；④ 整数 DPI 且无网格底纹。任一不满足即退回自铺，
+  一帧内自愈、不留任何跨帧状态。
+- **copy 相 swizzle 向量化**：`chunks_exact(4).enumerate()` 的逐字节拼法无法向量化，改为
+  一次 4 字节读成 u32 后做 lane-wise 变换（`swizzle_rgba_to_0rgb`，纯安全代码、不依赖起址
+  对齐）。同尺寸整幅对照：4051µs（3.1GB/s）→ 1057µs（11.8GB/s）。
+
+守护测试：`child_coat_tests` 五条用例做「只切开关、逐像素比对」的等价性断言并校验省掉/
+保留的遍数下界（防止两边都没省的空转），外加毒色测试——整块画布涂红后逼一次全量重绘，
+结果不得残留任何毒色像素（整数与分数 DPI 两档都跑）。`swizzle_copy_tests` 对 swizzle
+逐字节比对历史实现（含非对齐起点、源/目的长度不等）。
+
 #### 脏区记账与提交决策
 
 每个光栅操作即时登记脏区（矢量图元集中在 `draw_path` 一处：包围盒含用户变换、描边宽度
@@ -617,9 +650,13 @@ impl ZooModel {
 5. **`on_update` 里改模型字段不会自动刷新 UI**。绑定重放只发生在事件回调之后与 `update_region`/整树重建
    路径上，而 `on_update` 处于渲染链**末端**，它写的字段要等下一次回调/刷新才会被采纳。需要即时生效请走
    `update_region_from_view` 等显式刷新入口。
-6. **钩子与事件回调串行**：每个钩子调用前都会锁住该视图的模型（`view_ref.lock().await`），因此钩子里
-   长耗时/await 不返回会直接阻塞该视图的事件处理与渲染（表现为界面无响应）；真耗时的 I/O 应放后台
-   线程经 `UserEvent`/`UserInput` 回投。
+6. **钩子与事件回调同视图全序、跨视图并发**：每个钩子/回调调用前都会锁住该视图的模型
+   （`view_ref.lock().await`），故同一视图的两次回调**永不重叠**（模型字段读写不会交错，这是既有前提）；
+   但回调已是「UI 线程上的并发任务」而非 inline await——回调里 `await` 任何东西（IO、定时、锁）
+   都**不再阻塞渲染**（渲染侧降级 `try_lock`，拿不到锁就沿用上帧并在回调收尾补投）。
+   仍然会卡住画面的只剩一种情况：**同步烧 CPU、一个 `.await` 让出点都没有**的回调体，
+   四端都不可抢占 → 请走 `task::run_blocking`（native）或 `task::chunked`（含 Web）
+   （完整口径、护栏与验收见 [§6.12](#612-回调执行模型并发排队与不阻塞渲染)）。
 
 > 另两条行为边界：**热重载**（改 `.ui` 文件）只重建组件树（`reload_view` → `build_widgets_for_view_sync`），
 > **不重跑** `on_create`/`on_render`/`on_destroy`，模型字段保持不变；**关闭窗口**只触发 `on_leave`，
@@ -1283,7 +1320,7 @@ if let Some(view_info) = registry.get_by_ui_name("zoo.ui") {
 
 ### 6.6 事件分发流程图
 
-输入事件与回调分发的完整链路（源码入口：`app.rs` 的 `window_event` / `handle_ui_message` / `handle_inner_event`，`widget_trait.rs` 的 `WidgetRegistry::handle_*`，`widget_factory.rs` 的 `ViewRegistry::trigger_event_with_callback`）：
+输入事件与回调分发的完整链路（源码入口：`app.rs` 的 `window_event` / `handle_ui_message` / `handle_inner_event`，`widget_trait.rs` 的 `WidgetRegistry::handle_*`，`widget_factory.rs` 的 `WidgetFactory::dispatch_event`）：
 
 ```mermaid
 flowchart TD
@@ -1296,26 +1333,27 @@ flowchart TD
     LOOP -->|"RenderRequest / RenderDirtyRequest"| RND["render_dirty_window()：增量 / 全量重绘"]
     HIE -->|"Pressed / Release / Move / Key / Wheel"| REG["WidgetRegistry：命中测试 + 更新组件状态（focused / hovered / value）"]
     REG -->|"标脏 dirty_widgets"| RND
-    REG -->|"产出语义 Event（Click / Change / Input …）"| CB["ViewRegistry::trigger_event_with_callback()"]
+    REG -->|"产出语义 Event（Click / Change / Input …）"| CB["route_event() 同步判路由 → spawn_callback() 入队"]
     CB --> MAP{"查 callback_handlers：(widget_id, event_type) → handler 名"}
-    MAP -->|"命中"| HC["View::handle_callback()：view_impl 分发到 callback 异步方法"]
+    MAP -->|"命中"| HC["回调任务（UI 线程并发任务）：View::handle_callback() 分发到 callback 异步方法"]
     MAP -->|"未命中 → 兜底取 event.value 作 handler 名"| HC
-    HC --> BIND["apply_attr_bindings()：模型改动回推组件（model → widget）"]
+    HC --> BIND["回调任务收尾：sync_view_data + apply_attr/layout_bindings（模型改动回推组件）"]
     BIND --> RND
     RND --> OUT["present：上传画面到窗口"]
 ```
 
 关键说明：
 
-- **两段式线程**：winit 主线程只做“OS 事件 → `UiMessage`”的转换与投递，真正的组件命中、回调、重绘都在 tokio 异步 `handle_ui_message` 循环里执行。高频 `MouseMove` / `MouseWheel` 在进入处理前会被合并，避免堆积。
+- **两段式线程**：winit 主线程只做“OS 事件 → `UiMessage`”的转换与投递，真正的组件命中、回调、重绘都在 tokio 异步 `handle_ui_message` 循环里执行。高频 `MouseMove` / `MouseWheel` 在进入处理前会被合并，避免堆积。IME Commit、`Html` 事件、`CloseRequested` 也一律**只投消息**，主线程不再 `block_on` 跑任何 UI 逻辑（详见 §6.12）。
 - **命中在注册表、回调经映射表**：`WidgetRegistry` 命中测试后把组件的内部状态改掉（如 focused/hovered/选中值）并**标脏**，同时把语义化 `Event` 收集返回；事件与 Rust 方法的桥接靠构建期从 `.ui` 的 `@click: "xxx"` 收集的 `callback_handlers: (widget_id, EventType) → handler 名` 映射。
-- **回调前后各重绘一次**：命中产生 `Event` 前先重绘一次体现交互态（如选中高亮）；回调可能修改模型并经 `apply_attr_bindings` 回推组件，故回调后再重绘一次。自绘组件（Canvas/Surface）与部分态变化会按契约走全量或增量重绘。
+- **派发 = 「同步判路由」+「入队起任务」两步**：`route_event` 只同步算出本轮有没有 handler 命中（决定是否标脏/渲染），`spawn_callback` 把事件投进该视图的 FIFO。渲染**不等回调返回**——回调期间渲染照跑，`view_ref` 拿不到锁就沿用上帧、回调收尾再补投一次（§6.12）。
+- **按下先绘一帧、回调终态由任务收尾补投**：命中产生 `Event` 前先重绘一次体现交互态（如选中高亮）；回调可能修改模型并经 `apply_attr_bindings` 回推组件，故回调任务收尾再补投一次重绘（其中的整表数据回灌 `sync_view_data` 只在低频事件后做，§6.12.4）。自绘组件（Canvas/Surface）与部分态变化会按契约走全量或增量重绘。
 
 ### 6.7 回调后自动重绘 vs 生命周期收尾手动重绘
 
 **结论：`#[callback]` 回调里基本不需要手动 `Application::get_instance().request_redraw()`；只有 `on_render` / `on_update` 这两条「生命周期收尾」才需要各自投递一次重绘。**
 
-事件回调（`@click` / `@change` / 画布鼠标事件等）派发结束后，框架**必定**自动渲染一帧（见 §6.6：`handle_inner_event` 分支末尾统一调 `render_dirty_window`，回调内先 `apply_attr_bindings` 把模型改动回推组件）。因此改动只要落到「组件状态 / `{{}}` 绑定 / 命令式 API 标脏」其中一条，画面就会自动刷新：
+事件回调（`@click` / `@change` / 画布鼠标事件等）被派发后，框架先渲染一帧体现交互态，回调本身作为**同 UI 线程的并发任务**执行（不再阻塞消息泵，见 §6.12），其**收尾必定补投一次脏渲染**（先 `apply_attr_bindings` 把 `{{}}` 绑定值回推组件，低频事件再补一次 `sync_view_data` 回灌行数据，最后投递 `RenderDirtyRequest`）。因此改动只要落到「组件状态 / `{{}}` 绑定 / 命令式 API 标脏」其中一条，画面就一定会刷新——只是「上屏的时刻」从「按下当帧」变为「回调返回后那一帧」；回调在 `await` 期间，其余渲染照常按节拍推进：
 
 | 你在回调里做的事 | 谁负责渲染 | 要不要手动 `request_redraw()` |
 |------|------|------|
@@ -1335,6 +1373,7 @@ flowchart TD
 
 **约定与注意**：
 
+- **唯一例外是高频事件的行数据**：`@scroll` / `@mousemove` / `@mousedrag` 的收尾**不做** `sync_view_data`（`data:` 绑定的 List/Tree/Table 不会自动重推），因为它们每帧都来，整表回灌是滚动卡顿的直接来源（§6.12.4）。`{{}}` 属性绑定在这类回调里照常自动回推；若滚动过程中确实要改行数据，请显式 `global_api::request_data_sync(view_id)`。
 - 全量投递（`request_redraw`）刷新某画布前，仍需先对其 `clear_damage_rects`（`update_all_canvases` 的整块重绘语义内部已处理）；全量渲染入口 `render_tree_for_view_sync` 会统一 `reset_all_canvas_damage`，不会因遗留脏子矩形留白。
 - 无背景的透明组件（如 Label）在**增量**重绘下会与上一帧叠印成乱码——`set_widget_attr` 在文本实际变化时已自动升级为全量，故绑定驱动的文本更新天然规避；自绘半透明内容也优先用全量语义的 `update_all_canvases`。
 - 外部高频动画 / ECG 式逐帧画布：请改用 `update_all_canvases_incremental`，不要用会强制全量的 `update_all_canvases`，以免每帧整树重建掉帧。
@@ -1558,7 +1597,7 @@ async fn on_global_prog(&mut self, event: &Event) {
 
 > `#[view_impl]` 宏会把**所有** `#[callback]` 方法纳入 `handle_callback` 分发表，因此编程式注册的 `on_global_prog` 即使不出现在任何 `.ui` 中也能被正确调用。`combo` 需使用与上表一致的组合编码（字母小写）。
 
-**实现链路（源码）**：`EventType::GlobalKeyDown/GlobalKeyUp`（`event.rs`）→ `build_widgets_recursive` 登记 `@globalkeydown` 并标记到 `WidgetRegistry::global_keydown_widgets`（`widget_factory.rs`）→ `app.rs` 的 `KeyPressEvent`/`KeyReleaseEvent` 分支在 `dispatch_key_down/up` 后追加 `dispatch_global_key`（`widget_trait.rs`）→ 事件经 `trigger_event_with_callback` 回到 View。编程式则用高位合成 widget id（从 `0xFFFF_FFFF_FFFF` 递减）登记到 `callback_handlers` 与 `global_shortcuts`。
+**实现链路（源码）**：`EventType::GlobalKeyDown/GlobalKeyUp`（`event.rs`）→ `build_widgets_recursive` 登记 `@globalkeydown` 并标记到 `WidgetRegistry::global_keydown_widgets`（`widget_factory.rs`）→ `app.rs` 的 `KeyPressEvent`/`KeyReleaseEvent` 分支在 `dispatch_key_down/up` 后追加 `dispatch_global_key`（`widget_trait.rs`）→ 事件经 `dispatch_event` 回到 View。编程式则用高位合成 widget id（从 `0xFFFF_FFFF_FFFF` 递减）登记到 `callback_handlers` 与 `global_shortcuts`。
 
 **注意**：
 - 全局派发**不依赖聚焦**，与输入框自身的 `@keydown` 会**同时触发**（一次按键各走各的），互不干扰。
@@ -1926,6 +1965,147 @@ Drop 目标；把内容拖出到 OS 不做。
 - **收尾队列**：`take_dnd_reorder() -> Option<(源 id, from, to)>`（同源重排回写模型）、`take_dnd_layer() -> Option<LayerDragRequest>`（常驻层换锚/改厚），二者都是「取出即清」，漏取会留到下一次抬起。
 - **数据取法**：`event.item_data_any` 优先 downcast 回原结构体，退化用 `event.source_index` 索引模型，两者都不可得（如 OS 文件落在应用内落点）就静默忽略，不要误当业务数据。
 
+### 6.12 回调执行模型：并发、排队与不阻塞渲染
+
+本节是「回调不阻塞 UI 渲染」改造（Phase 0–4）落地后的**唯一权威口径**。改回调链路、写耗时回调、
+或排查「画面卡住」之前先读完这里。
+
+#### 6.12.1 一句话模型
+
+回调**仍在 UI 线程上执行**，但从「泵 inline `await` 它」改成了「**同线程的并发任务**」：
+
+```text
+UI 泵（单任务）  recv() → route_event() 同步判路由 → spawn_callback() 入队 → 立刻回到 recv()
+                                                    ↓
+每视图一条 FIFO ──► CallbackScheduler ──► 该视图空闲时起一个回调任务（UI 线程并发）
+                                                    ↓
+                          View::handle_callback() → apply_*_bindings → sync_view_data（仅低频事件）→ 补投渲染
+渲染（同线程）    每帧对各视图 view_ref 走 try_lock()：拿不到 = 有回调在跑 → 本帧沿用上帧
+```
+
+于是「回调在等什么」与渲染彻底解耦：回调 `await` IO / 锁 / Promise 期间，泵已回到 `recv()`，
+其它视图、其它窗口、渲染管线全部照常推进。
+
+#### 6.12.2 四类平台的物理边界（必须分清，否则承诺不可兑现）
+
+| 回调慢的病因 | 判据（`perf|callback` 的 extra） | 桌面 | Web(wasm) | Android | iOS |
+|---|---|---|---|---|---|
+| **在等**（IO、锁、帧、Promise） | 墙钟高、`cpu%` 低 | ✅ 已不阻塞渲染 | ✅ 已不阻塞渲染 | ✅ | ✅ |
+| **在烧**（纯计算、零 `await` 点） | 墙钟高、`cpu%` ≈ 100% | ✅ 可挪 `task::run_blocking` | ⚠️ **JS 单线程不可达**，只能 `task::chunked` 分片让出 | ✅ 同桌面 | ✅ 同桌面 |
+
+> Web 侧「同步忙等冻结标签页」是语言契约，不是实现缺陷。任何声称能让 Web 也不阻塞同步回调的方案都不可信；
+> 框架在这里能做到的是把「静默卡死」变成「一条 `warn` + 可测的让出点」。
+
+#### 6.12.3 同视图全序（决策 D4）
+
+- **跨视图并发、同视图串行**：每个 `ViewId` 一条 `VecDeque` + 一个「在途」标记，至多一个在途任务。
+- 这是刻意保留的既有隐式前提：同一视图的模型字段读写、`sync_view_data` 时序**不会交叠**。
+  代价是「一个视图里有一个慢回调时，该视图的后续回调排队」——危害面从改造前的「整条泵瘫、四端一起停」
+  缩小为「单个视图让路」。
+- 判读方法见验收夹具第 ④ 个按钮（计数 + 变长睡）：读数必须恒为 `1,2,3,…`，**出现重复或跳号即并发化过头**。
+
+#### 6.12.4 渲染让路与补投（决策 D3）
+
+- 渲染/只读取值路径上的 `view_ref` 已从 `lock().await` 降级为 `try_lock()`；拿不到锁记一条
+  `perf|render.skip`（`reason=view_busy`）并登记该视图待补绘。生命周期路径（`on_create` / `on_destroy` / `on_leave`、
+  注册、导航）仍用 `lock().await`——它们本就不与回调并发。
+- 回调任务**收尾补投**一次脏渲染，故跳帧只丢中间态、**不丢终态**，无需应用侧做任何补偿。
+- 收尾里的 `sync_view_data`（模型行数据全量回灌）**按事件类型分档**：`Scroll` / `Wheel` /
+  `MouseMove` / `MouseDrag` 这类**每帧都来**的高频事件不回灌。它们是改造前从不走
+  `sync_view_data` 的路径（旧口径只有视图注册、点击派发、`UpdateRegion` 三条），而整表回灌要
+  逐绑定字段 `clone` 全部行 + 重建缓存 + 把目标组件标脏，Retina 软渲下每帧多付一次就等于
+  把滚动帧率砍半。回调里确实改了行数据时，用 `global_api::request_data_sync(view_id)` 显式要求。
+- 队列合并同理把 `Scroll` 也纳入「同件同类取最新」（其 `value` 是**绝对偏移**，非增量），
+  滚动积压时一轮即达终态；`Wheel` 仍逐条保留（`value` 是 delta，合并即丢滚动量）。
+- 收尾补投的 `RenderDirtyRequest` 参与 `coalesce_mouse_events` 的**段内折叠**（与定时器 tick 同级，
+  按窗口去重至多一条、排在合并输入之后），不再充当高频事件的排序屏障。
+- 极端情况（回调长期持锁）会连续跳帧，由 `render.skip` 计数 + 慢回调 `warn` 暴露。
+
+#### 6.12.5 回调里 `await` 框架服务：已降级为「下帧生效」（Phase 3）
+
+回调内 `await sync_view_data` / `apply_attr_bindings` / `apply_layout_bindings` /
+`platform::request_paste` / `request_file_pick` 等**本视图自身**的服务，改造前是**永久自锁**
+（回调持着本视图 `view_ref`，再 `await` 同一把锁即永远 park，只能重启进程）。
+
+现在这些入口统一走 `callback_pump::defer_if_reentrant(view_id)`：
+
+- 判据是 `tokio::task_local!` 里记的「当前在回调任务内 + 该 view_id」（用 task-local 而非 thread_local：
+  它随任务传播，wasm 同样可用，且并发任务交替时不会互相误判）。
+- 命中即**转投对应 `UiMessage` 并立即返回**，效果在下帧生效；同时记一条 `perf|callback.reentrant`
+  （`HYGUI_PERF=1` 下每次一条，用来把「靠降级才没卡死」的调用点揪出来）。
+- 因此**只有一套 async API**：回调里继续写 `.await` 即可，语义与本文其余章节一致，不需要同步/异步双份入口。
+
+#### 6.12.6 同步重活的两条出路
+
+| API | 平台 | 行为 |
+|---|---|---|
+| `task::run_blocking(f) -> Result<T, TaskPanic>` | native（桌面/Android/iOS） | 把纯计算挪到 blocking 线程池，`await` 它期间 UI 线程空闲。返回 `Err` 表示任务体 panic（不静默）。**Web 无处可挪**：原地执行并留一条 `warn` |
+| `task::chunked(total, per_chunk, work).await` | 全平台（Web 唯一手段） | 合作式分片：每片之间让出，让渲染能插进来。总时长不降反升（浏览器把 `yield_now` 钳到 ≥4ms/片），换来的是帧连续。单片粗到吃掉一帧时自动报 `perf|task.chunk.slow`，照它调小 `per_chunk` |
+
+`task::supports_background_thread() -> bool` 用于在运行期区分这两条路（wasm 返回 `false`）。
+Web Worker 真并行**不在本期**（需 COOP/COEP + atomics/bulk-memory，收益与风险均未定，另立 spike）。
+
+#### 6.12.7 UI 线程契约现在是运行时保证（决策 D2、D6）
+
+- 三个 native 平台的 `Executor` 持有**两个** runtime：`rt` 为 `Builder::new_current_thread()`，由 UI 泵独占驱动；
+  `bridge` 为多线程 runtime，仅供主线程 handler 的 `block_on` 桥接。`current_thread` 下 `rt.spawn` 的任务
+  **保证在驱动线程执行**，`thread_local` 契约从「注释里的约定」升级为运行时保证，并由 `Send` 在编译期把关。
+- `platform::spawn_ui(fut) -> bool` 是这层的统一入口（wasm 落到 `spawn_local`）；返回 `false` 表示当前无 UI runtime 可驱动。
+- 主线程 handler（winit / Android / iOS）**只投消息、不跑 UI 逻辑**：IME Commit、`Preedit`、
+  `Html` 事件、`CloseRequested` 全部改经 `ui_sender` 投 `UiMessage`。仍留在主线程的只有
+  `RedrawRequested` 的 `draw()` / `republish_existing()`（winit/macOS 契约）与 `ScaleFactorChanged` 的纯尺寸记账。
+- `invoke_callback` 内有 `debug_assert!(on_ui_thread())`（UI 线程 id 由泵首帧登记），把契约变成可执行断言。
+- `task::spawn` 在 wasm 不再静默丢弃任务体（debug 构建 `panic!`、release 记 `error!`）；
+  载荷已扩到 `Box<dyn Any + Send>`（`spawn_any` / `take_result_any`），旧 `String` API 原样保留。
+
+#### 6.12.8 `#[state]` 字段属性（决策 D5，Phase 4）
+
+`#[view]` 结构体里标了 `#[state]` 的字段是**纯交互态**：字段照常存在、照常参与 `Default`，
+但被宏的 8 处 DSL 绑定臂（`set_field` / `get_field` / `get_select_options` / `get_any_vec` /
+`get_field_any` / `get_tree_items` / `reorder_vec` / `get_table_items`）整体跳过，因此**类型不受
+`FromStr + Display` 之类绑定约束**，坐标元组、`Cell<_>`、句柄缓存都能直接放进视图模型。
+
+```rust
+#[view("ui/ac/mouse_area.ui")]
+pub struct MouseAreaDemo {
+    pub status_label: String,            // 参与 {{status_label}} 绑定
+    #[state] pub ball: Cell<Option<(f32, f32)>>,   // 只在 Rust 侧读写，不进任何绑定臂
+    #[state] pub radius: Cell<f32>,
+}
+```
+
+这解掉了交互态此前只能塞进**无键 `thread_local!`** 的根因（那两个历史包袱已在
+`huiyu-gui-example` 的 `ac/mouse_area`、`ac/evenodd_mask` 迁回视图字段）：线程局部跨视图实例残留，
+`navigate_to_view_in_place` 反复进入会把上次的小球位置/选区「漏」进来，同页多实例必然串味。
+迁回字段后每个实例各持一份，进入页面即回到初始态；`#[state]` 字段对绑定臂不可见这一点有单测把守
+（`callback_stress.rs::state_field_is_invisible_to_binding_arms`）。
+
+绘制闭包交给 `global_api::update_*_canvases` 时闭包内不能再借用 `self`，故取值走
+`Cell::get()` 读成值（载荷须是 `Copy`）或先取一份 `Copy` 快照——两处迁移分别示范了这两种写法。
+
+#### 6.12.9 仪表与验收
+
+| 节点 | 含义 |
+|---|---|
+| `perf|pump.lag` | UI 泵单轮「处理耗时 + 上一轮结束后的空等时长」，改造前后对比的主指标 |
+| `perf|pump.stall` | 单轮处理耗时超阈（泵被拖住的那一轮），`warn` 级、默认可见 |
+| `perf|render.skip`（`reason=view_busy`） | 本帧因视图有回调在跑而让路 |
+| `perf|callback` | 回调墙钟 + `cpu=<us>,cpu%=<占比>,scope=<thread\|proc\|none>`（Apple 系只有进程级近似；wasm 拿不到 CPU，`scope=none` 并只按墙钟判断） |
+| `perf|callback.slow` | 慢回调护栏（**不受门控**）：墙钟超阈 **且** 回调体一次都没让出（让出次数由任务体外的 `CountYields` 适配器统计）——即「在烧」 |
+| `perf|callback.reentrant` | 回调内 `await` 框架自身服务，已降级为转投消息 |
+| `perf|task.chunk.slow` | `task::chunked` 单片太粗，让出间隔已吃掉一帧 |
+
+旋钮：`HYGUI_PERF=1` 开流水账（wasm 无 env 能力，恒关闭）；`HYGUI_PERF_SLOW_CB=<us>` 改慢回调阈值（默认 16000）。
+
+**验收夹具**：`huiyu-gui-example` 的 `ac/callback_stress` 页，六个按钮分别覆盖
+① 等 300ms、② 忙等 200ms、③ 回调内 `await sync_view_data`、④ 计数 + 变长睡（全序断言）、
+⑤ 忙等改 `run_blocking`、⑥ `chunked` 分片，并当场显示回调体自己的墙钟与 CPU 占比。
+
+读「画面有没有被冻住」的**主证据是顶栏的 Loading 转环**——它由渲染管线逐帧自转
+（`WidgetRegistry::tick_loading_widgets`），既不取视图模型、也不排回调队列，**它转 = 帧还在提交**。
+页内那组「帧 #N / 帧间隔」读数**不是**冻结证据：帧心跳 `on_tick` 本身也是本视图的回调，
+按 §6.12.3 必须排队，故 `worst_gap_ms` 现在量的是「本视图回调链的排队延迟」。
+
 ---
 
 ## 7. 布局系统
@@ -2142,16 +2322,17 @@ VLayout {
             │   │       └─ 遍历 anim_children（内部动画子集缓存）逐一遍历推进
             │   ├─ 有动画推进/光标变/摄像头新帧 → render_dirty_window()
             │   └─ FrameAnimation @triggered / PropertyAnimation @finished 事件
-            │       → trigger_event_with_callback → render_dirty_window()
+            │       → dispatch_event → render_dirty_window()
             └─ 最终 present()：上传到屏幕（内联在同一 tokio 任务）
 ```
 
 | 角色 | 所在线程 | 说明 |
 |------|----------|------|
-| 动画节拍（33ms LoadingTick 定时器） | tokio runtime worker | 常驻发送；空闲时由 `has_animation_widgets()` 快速跳过遍历 + `render_dirty_window` 无脏早退，空转开销极小 |
-| 动画状态推进（tick/插值/帧号） | tokio worker（UI 消息循环任务） | 插值基于墙钟 `now_ms`，帧率上限 ≈30fps，与 vsync 解耦 |
-| 动画帧的合成与 present | 同上（同一任务内联执行） | 框架为 tiny-skia CPU 软渲染，**无独立渲染线程**；谁处理消息谁绘制 |
-| winit GUI 主线程 | OS 事件线程 | 只做「OS 事件 → UiMessage」投递，以及 `RedrawRequested` / `Occluded` / `Focused` 等系统重绘时机用 `block_on` 在本线程执行全量 `draw()` |
+| 动画节拍（33ms LoadingTick 定时器） | `huiyu-ui-loop` 线程上的 current_thread UI Runtime（`Executor::spawn`） | 常驻发送；空闲时由 `has_animation_widgets()` 快速跳过遍历 + `render_dirty_window` 无脏早退，空转开销极小 |
+| 动画状态推进（tick/插值/帧号） | 同上（UI 消息循环任务） | 插值基于墙钟 `now_ms`，帧率上限 ≈30fps，与 vsync 解耦 |
+| 事件回调执行 | **同一条 UI 线程**的并发任务（`callback_pump` 经 `spawn_ui` 起，见 §6.12） | 不再是泵内 inline `await`：回调 `await` 让出时泵与渲染照常轮询；同视图全序、跨视图并发 |
+| 动画帧的合成与 present | 同上（同一 Runtime 内联执行） | 框架为 tiny-skia CPU 软渲染，**无独立渲染线程**；谁处理消息谁绘制 |
+| winit GUI 主线程 | OS 事件线程 | 只做「OS 事件 → UiMessage」投递，以及 `RedrawRequested` / `Occluded` / `Focused` 等系统重绘时机用 `block_on`（走**多线程桥接 Runtime**）在本线程执行全量 `draw()`；建窗 / resize 重建等必须同步做完的桥接调用同样走 `bridge` |
 | 视频 / 音频解码 | 专属后台线程（`video_player.rs` 的 `thread::Spawn`） | 唯一真正独立于 UI 的媒体线程；只负责产帧写入共享状态，UI 侧 `tick` 读帧序号判断是否需要重绘，解码线程不直接绘制。**Web 例外**：Video 无 Rust 解码线程，浏览器 `<video>` 叠加层自解码（见 §3.6 与 [video.md](huiyu-gui/documents/video.md)） |
 | Web（wasm） | 浏览器主线程 | 单线程模型：同样的 33ms 定时器由 JS 事件循环驱动，动画 tick 与渲染全部在浏览器主线程完成 |
 
@@ -2215,7 +2396,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 
 3. 返回 (has_anim, events)：
    ├─ has_anim = true → 调用 render_dirty_window() 触发增量渲染 + present
-   └─ events 非空 → trigger_event_with_callback() + 再次 render_dirty_window
+   └─ events 非空 → dispatch_event() + 再次 render_dirty_window
 ```
 
 #### ScrollView 内部动画的特殊处理
@@ -2255,7 +2436,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 4. **动态改样式**：`@change` 回调里 `set_widget_attr(widget_id, "属性", 值)` 实时改外观（注意几何属性增量重绘残影）。
 5. **弹窗 / 通知**：`Dialog` / `Popup` / `Drawer` 默认 `visible: false`，回调里 `show_dialog_by_ui_name` / `show_popup_by_ui_name` / `show_drawer_by_ui_name`（反操作 `hide_*`）；通知用 `Application::notification(...)`。
 6. **动画**：属性动画用 `PropertyAnimation`（目标 + 属性 + 起止 + 缓动，`@finished` 组件内直调）；帧驱动用 `FrameAnimation` 的 `@triggered` 每帧回调 + `set_widget_attr` 联动；逐帧图片 / 精灵用 `SpriteAnimation`。示例见 `assets/animation.ui` 与 `huiyu-gui-example/src/view/animation.rs`。
-7. **鼠标交互层（拖拽 / 框选 / 手势热区）**：用 `MouseArea` 叠加在 `Canvas` / 内容之上（放进 `BoxLayout` 堆叠），`@mousedown`/`@mousedrag`/`@mouseup` 收 `"x,y"` 局部坐标驱动拖拽，`@wheel` 收 `"x,y,delta"`、`@doubleclick` 复位、`@mouseenter`/`@mouseleave` 高亮。交互态（坐标 / 半径等）受 `#[view]` 字段类型限制用 thread_local 承载，绘制走 Canvas 契约。可运行示例见 `huiyu-gui-example/assets/ui/ac/mouse_area.ui` 与 `huiyu-gui-example/src/view/mouse_area_demo.rs`（详见 [mouse_area.md](huiyu-gui/documents/mouse_area.md)）。
+7. **鼠标交互层（拖拽 / 框选 / 手势热区）**：用 `MouseArea` 叠加在 `Canvas` / 内容之上（放进 `BoxLayout` 堆叠），`@mousedown`/`@mousedrag`/`@mouseup` 收 `"x,y"` 局部坐标驱动拖拽，`@wheel` 收 `"x,y,delta"`、`@doubleclick` 复位、`@mouseenter`/`@mouseleave` 高亮。交互态（坐标 / 半径等）写在标了 `#[state]` 的视图字段上（不参与 DSL 绑定、类型不受 `FromStr + Display` 限制，见 §6.12.8），绘制走 Canvas 契约。可运行示例见 `huiyu-gui-example/assets/ui/ac/mouse_area.ui` 与 `huiyu-gui-example/src/view/mouse_area_demo.rs`（详见 [mouse_area.md](huiyu-gui/documents/mouse_area.md)）。
 
 ---
 
@@ -2880,7 +3061,7 @@ Activity 本身也不能从 `ndk-context` 取：android-activity 0.6 用 `activi
 
 | 模块 | 内容 |
 |------|------|
-| `lib.rs::run()` | winit `EventLoop` + UI 消息通道（专用 `huiyu-ui-loop` 线程 `block_on`，守住 thread_local 单线程契约）+ 通知/Loading 定时器 |
+| `lib.rs::run()` | winit `EventLoop` + UI 消息通道（专用 `huiyu-ui-loop` 线程以 current_thread UI Runtime `block_on` 驱动，`spawn_ui` 落在同一条队列 → 回调任务不迁移线程，thread_local 契约由 Runtime 保证，见 §6.12.7）+ 通知/Loading 定时器 |
 | `handler.rs` | 建全屏窗与事件转换，逐行沿用 android：`Touch`→鼠标语义、双击判定、`Resized`/`ScaleFactorChanged`、`Occluded`/`Focused`、软键盘 IME |
 | `metal_surface.rs` | `PresentSurface` 的 Metal 实现（建窗时注入，不走 core 工厂）：`CAMetalLayer` 挂到 winit `WinitView` 的 backing layer 作子层，每帧 `render_to_buffer` → `nextDrawable` → `replaceRegion` 整幅上传 → `present`；objc2 的 `MainThreadOnly` 以 `unsafe impl Send` 封装（见其 SAFETY 注释） |
 | `ios_platform.rs` | `UIPasteboard` 剪贴板、`UIDocumentPickerViewController` 文件选择（主线程 dispatch + delegate 回投） |
@@ -3337,7 +3518,7 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
 
 ```
 组件鼠标处理分支推 Event
-  → WidgetFactory::trigger_event_with_callback（按 (widget_id, event_type) 查 handler 名）
+  → WidgetFactory::dispatch_event（按 (widget_id, event_type) 查 handler 名）
   → view.handle_callback("toggle_led", &event)（#[view] 宏生成的路由）
   → View 的 #[callback] 方法执行
   → 自动 apply_attr_bindings / apply_layout_bindings（模型 → 组件回推，见 §11.6）

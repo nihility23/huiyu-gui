@@ -23,6 +23,8 @@ use crate::event::callback::CallbackHandler;
 use crate::event::{EventType, Event};
 use async_trait::async_trait;
 use tokio::sync::Mutex as AsyncMutex;
+// Phase 2 · D3：渲染侧让路锁（try_lock）的守卫类型，见 [`WidgetFactory::lock_for_render`]。
+use tokio::sync::MutexGuard as AsyncMutexGuard;
 // [未使用] use tracing::{debug, info};
 
 /// 视图 ID 计数器（全局原子计数器）
@@ -33,6 +35,23 @@ pub type ViewId = u64;
 
 /// 视图引用类型（线程安全的异步互斥锁包装）
 pub type ViewRef = Arc<AsyncMutex<Box<dyn View>>>;
+
+/// [`WidgetFactory::dispatch_event_status`] 的返回值：回报本次派发**走到了哪一步**。
+///
+/// 为什么需要三态而不是 [`WidgetFactory::dispatch_event`] 那个 `bool`（命中与否）：Phase 2 起
+/// 路由命中即入队，`true` 只代表「已受理」，回调体还没跑。调用点若照旧在 `true` 之后立刻做
+/// `sync_view_data` + 渲染，做的全是**回调前**的状态——白花一次整表数据回灌（并把目标组件标脏，
+/// 逼出一帧陈旧重绘），而回调后的终态本就由任务收尾负责
+/// （见 `app::callback_pump::run_round`）。故泵侧那步收尾只该在
+/// [`DispatchOutcome::RanInline`]（无 TaskOps 槽位的串行兜底，回调已就地跑完）时保留。
+pub(crate) enum DispatchOutcome {
+    /// 该件未注册此事件的回调（调用方据此决定是否继续冒泡）。
+    Miss,
+    /// 已入该视图的 FIFO（或已为其起任务），回调体**尚未**执行完。
+    Enqueued,
+    /// 平台未注入 [`TaskOps`](crate::platform::TaskOps) 槽 → 回调（含收尾）已在本调用内串行跑完。
+    RanInline,
+}
 
 /// 视图信息结构体
 /// 存储一个视图的完整信息，包括组件树、布局结果、回调绑定等
@@ -205,12 +224,37 @@ impl Clone for ViewInfo {
 
 /// 视图注册表结构体
 /// 管理所有已注册的视图，提供按 ID 或 UI 名称查找的功能
-#[derive(Clone)]
+///
+/// ⚠ 本类型的 `Clone` 是**深拷贝**（经 `ViewInfo::clone` 递归拷下每视图的整棵
+/// `components` DSL 树与全部绑定表），只该用于「快照出去、读完即弃」的场景；
+/// 把它当事件派发入口（旧 `get_view_registry()` 写法）会让每个事件都付一次全应用组件树
+/// 的拷贝成本，且对副本的写入静默丢失。派发请走 `WidgetFactory::dispatch_event`。
 pub struct ViewRegistry {
     /// 视图 ID 到视图信息的映射
     views: HashMap<ViewId, ViewInfo>,
     /// UI 名称到视图 ID 的映射（用于快速查找）
     ui_name_map: HashMap<String, ViewId>,
+}
+
+/// 全局注册表被整体深拷贝的次数，仅测试构建下存在。
+///
+/// 存在理由：改造前每个事件派发前都要经 `get_view_registry()` 整表克隆一次，成本随全 app
+/// 组件数增长，且落在 `perf|callback` 计时窗**之外**（量不到）。改造后派发只做短读锁快照，
+/// 正常情况下没有任何整表克隆者；本计数器即该结论的可执行守卫
+/// （见 `callback_dispatch_tests`）。
+#[cfg(test)]
+pub(crate) static VIEW_REGISTRY_CLONES: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+impl Clone for ViewRegistry {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        VIEW_REGISTRY_CLONES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self {
+            views: self.views.clone(),
+            ui_name_map: self.ui_name_map.clone(),
+        }
+    }
 }
 
 impl ViewRegistry {
@@ -278,61 +322,20 @@ impl ViewRegistry {
         self.views.get(&id).map(|v| v.get_widget_registry())
     }
 
+    /// 兼容旧入口：派发已改为只认**全局**注册表（见 [`WidgetFactory::dispatch_event`]），
+    /// 本方法不再读取 `self` 副本里的路由表——副本是快照，注册/重建后的最新
+    /// `callback_handlers` 可能不在里面，这正是旧写法「模型已变、画面等下一次点击」类问题的来源。
+    #[deprecated(note = "改走 WidgetFactory::dispatch_event / trigger_event（短读锁快照，不依赖本副本）")]
     pub async fn trigger_event(&self, view_id: ViewId, widget_id: u64, event_type: EventType) -> bool {
-        let event = Event::new(event_type, widget_id);
-        self.trigger_event_with_callback(view_id, event).await
+        let _ = self;
+        WidgetFactory::trigger_event(view_id, widget_id, event_type).await
     }
 
+    /// 兼容旧入口，语义与 [`Self::trigger_event`] 一致：一律按 `view_id` 回查**全局**注册表。
+    #[deprecated(note = "改走 WidgetFactory::dispatch_event（短读锁快照，不依赖本副本）")]
     pub async fn trigger_event_with_callback(&self, view_id: ViewId, event: Event) -> bool {
-        if let Some(view_info) = self.views.get(&view_id) {
-            // 优先通过 (widget_id, event_type) 查找注册的回调
-            let mut handler_name: Option<String> = view_info.get_callback_handler(event.widget_id, event.event_type)
-                .map(|s| s.clone());
-            // 兜底：List 子组件点击时，handler 名存储在 event.value 中
-            if handler_name.is_none() {
-                if let Some(ref value) = event.value {
-                    if let Some(s) = value.as_str() {
-                        handler_name = Some(s.to_string());
-                    }
-                }
-            }
-
-            if let Some(handler_name) = handler_name {
-                if let Some(view_ref) = view_info.get_view_ref() {
-                    // HYGUI_PERF 门控：回调执行与回调后的绑定重放分段计时（门关零开销）。
-                    let perf_on = crate::common::perf::enabled();
-                    let t0 = perf_on.then(crate::common::time_compat::Instant::now);
-                    {
-                        let mut view = view_ref.lock().await;
-                        view.handle_callback(&handler_name, &event).await;
-                    }
-                    let t1 = perf_on.then(crate::common::time_compat::Instant::now);
-                    // 回调可能修改了模型字段：回调结束后把 {{}} 绑定属性的最新值推送回组件
-                    // （model→widget 方向），使 Badge.value 等绑定属性随计数等状态动态更新；
-                    // set_widget_attr 支持穿透 ScrollView 内部组件，视图未重建时也能生效
-                    let _ = view_info;
-                    WidgetFactory::apply_attr_bindings(view_id).await;
-                    // 回调若改动了被布局绑定的模型字段（如 width 绑定值），需重排布局。
-                    // 无布局绑定的视图在 apply_layout_bindings 内立即早返回，不产生额外重建。
-                    WidgetFactory::apply_layout_bindings(view_id).await;
-                    if let (Some(t0), Some(t1)) = (t0, t1) {
-                        let t2 = crate::common::time_compat::Instant::now();
-                        crate::common::perf::mark(
-                            "callback",
-                            (t2 - t0).as_micros(),
-                            &format!(
-                                "handler={},cb={}us,bindings={}us",
-                                handler_name,
-                                (t1 - t0).as_micros(),
-                                (t2 - t1).as_micros(),
-                            ),
-                        );
-                    }
-                    return true;
-                }
-            }
-        }
-        false
+        let _ = self;
+        WidgetFactory::dispatch_event(view_id, event).await
     }
 
     pub fn clear(&mut self) {
@@ -431,9 +434,158 @@ impl WidgetFactory {
             .map(|c| Box::new(ContentView::new(ui_name, c)) as Box<dyn View>)
     }
 
+    /// 已弃用：返回的是全局注册表的**整体深拷贝**（逐视图递归拷下整棵 DSL 组件树与全部绑定表）。
+    ///
+    /// 旧调用点清一色是「克隆一份 → lock → 按 view_id 派发回调」，等于每个事件都付一次全应用
+    /// 组件树的拷贝成本，且该成本落在 `perf|callback` 计时窗**之外**（量不到）；对副本的写入还会
+    /// 静默丢失（历史上滚动条「外挂」、窗口尺寸回写两处回归皆源于此）。派发请改走
+    /// [`Self::dispatch_event`] / [`Self::trigger_event`]——它们只做短读锁快照，不拷表。
+    #[deprecated(note = "返回整体深拷贝快照；事件派发请改走 WidgetFactory::dispatch_event / trigger_event")]
     pub fn get_view_registry() -> Arc<AsyncMutex<ViewRegistry>> {
         let registry = VIEW_REGISTRY.read().unwrap().clone();
         Arc::new(AsyncMutex::new(registry))
+    }
+
+    /// 在**短读锁**窗口内快照一次派发所需的最小信息：回调 handler 名 + 视图运行时引用。
+    ///
+    /// 返回即释放 `VIEW_REGISTRY` 读锁——锁序铁律要求不得持全局锁跨 `.await` 再去锁 `view_ref`。
+    /// 只取路由两项，绝不 `clone()` 注册表或 `ViewInfo`，故每个事件的固定成本与全 app 组件数无关。
+    fn callback_route(view_id: ViewId, event: &Event) -> Option<(String, ViewRef)> {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let view_info = registry.get(view_id)?;
+        // 优先通过 (widget_id, event_type) 查找注册的回调
+        let mut handler_name: Option<String> = view_info
+            .get_callback_handler(event.widget_id, event.event_type)
+            .map(|s| s.clone());
+        // 兜底：List 子组件点击时，handler 名存储在 event.value 中（Dialog 子件路由同理，不可省略）
+        if handler_name.is_none() {
+            if let Some(ref value) = event.value {
+                if let Some(s) = value.as_str() {
+                    handler_name = Some(s.to_string());
+                }
+            }
+        }
+        let handler_name = handler_name?;
+        let view_ref = view_info.get_view_ref()?;
+        Some((handler_name, view_ref))
+    }
+
+    /// 事件派发入口：按 `(widget_id, event_type)`（`event.value` 兜底）查**全局**注册表的回调路由，
+    /// 再**交钥匙式**地把它交给回调并发调度器（Phase 2 · D1/D4），本方法随即返回。
+    ///
+    /// 改造前这里是 `invoke_callback(...).await`——回调多久，整条 UI 消息泵就停多久（画面、
+    /// 其它窗口的输入、定时器全被拖住）。现在路由命中即入该视图的 FIFO，泵不再 await 回调体。
+    ///
+    /// **为何不动三十来处调用点**：`dispatch_event` 是全框架唯一的回调执行入口（`trigger_event`
+    /// 也走它），改这一处即四端全链覆盖。返回的 `bool` 语义由「已执行完」变为「已受理」，
+    /// 冒泡判断只看命中与否，与此正交，故绝大多数调用点无需改动。
+    ///
+    /// ⚠ **唯一需要区分「受理 / 跑完」的是泵侧紧接着要做收尾的地方**（点击派发后的
+    /// `sync_view_data` + 渲染）：那种收尾在已入队的事件上做的全是「回调前」的状态，白付一次
+    /// 整表数据回灌并逼出一帧陈旧重绘。这类调用点请改用 [`Self::dispatch_event_status`]，
+    /// 只在 [`DispatchOutcome::RanInline`]（无 TaskOps 槽位的串行兜底）时保留原有收尾。
+    ///
+    /// 返回是否命中 handler（false = 该件未注册此事件回调，调用方据此决定是否继续冒泡）。
+    pub async fn dispatch_event(view_id: ViewId, event: Event) -> bool {
+        !matches!(
+            Self::dispatch_event_status(view_id, event).await,
+            DispatchOutcome::Miss
+        )
+    }
+
+    /// [`Self::dispatch_event`] 的**三态**版本：额外区分「已入队」与「已就地跑完」。
+    ///
+    /// 存在的意义见 [`DispatchOutcome`]。判定来源是 `callback_pump::CallbackScheduler::submit` 的
+    /// 返回值：`Some(..)` = 平台未注入 TaskOps 槽（core 单测 / headless），调度器不接管，本方法
+    /// 就地串行执行完毕，语义与改造前逐字一致。
+    pub(crate) async fn dispatch_event_status(view_id: ViewId, event: Event) -> DispatchOutcome {
+        let Some((handler_name, view_ref)) = Self::callback_route(view_id, &event) else {
+            return DispatchOutcome::Miss;
+        };
+        let item = crate::app::callback_pump::PendingCallback {
+            handler: handler_name,
+            view_ref,
+            event,
+        };
+        // `Some(item)` = 未接管，就地跑完；`None` = 已起任务或已入该视图的 FIFO。
+        if let Some(item) = crate::app::callback_pump::CallbackScheduler::submit(view_id, item) {
+            crate::app::callback_pump::CallbackScheduler::run_one(view_id, item).await;
+            return DispatchOutcome::RanInline;
+        }
+        DispatchOutcome::Enqueued
+    }
+
+    /// [`Self::dispatch_event`] 的按件构造形式（对应旧 `ViewRegistry::trigger_event`）。
+    pub async fn trigger_event(view_id: ViewId, widget_id: u64, event_type: EventType) -> bool {
+        Self::dispatch_event(view_id, Event::new(event_type, widget_id)).await
+    }
+
+    /// 派发执行段：持 `view_ref` 锁跑回调，结束后重放绑定。
+    ///
+    /// Phase 2 起本方法**不再由泵直接 await**，而是 [`Self::dispatch_event`] 交给
+    /// `app::callback_pump` 起的并发任务体调用（拆成两步正是为了让调度器只负责排队、
+    /// 执行细节仍留在这里）。路由段绝不能跨 await 持全局锁，见 [`Self::callback_route`]。
+    pub(crate) async fn invoke_callback(view_id: ViewId, view_ref: ViewRef, handler_name: &str, event: &Event) -> bool {
+        // HYGUI_PERF 门控：回调执行与回调后的绑定重放分段计时（门关零开销）。
+        let perf_on = crate::common::perf::enabled();
+        // CPU 时间起点：与 cb 墙钟相除即「在等（墙钟高/CPU 低）vs 在烧（两者同高）」的分类判据，
+        // 是本改造各项验收的依据（详见 common::perf 模块头）。门关时 `cpu_start()` 返回 None。
+        let c0 = crate::common::perf::cpu_start();
+        // ⚠ 墙钟取样**不进门内**（与上一行刻意不同）：慢回调护栏必须在默认日志里看得见——
+        // 性能问题最坏的形态就是静默。成本是每次回调 3 次时钟读（native 走 vDSO、web 走
+        // `performance.now`，都是常量级、无 syscall）；真正花钱的 CPU 采样仍严格留在门内。
+        let t0 = crate::common::time_compat::Instant::now();
+        // Phase 1（D6）契约护栏：回调必须跑在 UI 消息泵线程上——视图的交互态靠 thread_local
+        // 承载，跑错线程即静默读到空状态（历史上 IME/Html/CloseRequested 三条路径正是如此）。
+        // `on_ui_thread()` 在泵未登记时恒真，故 core 单测与 headless 路径不受影响。
+        debug_assert!(
+            crate::common::perf::on_ui_thread(),
+            "回调必须只在 UI 消息泵线程执行，thread_local 视图态会因跨线程丢失：handler={handler_name}, view={view_id:?}"
+        );
+        let cb_yields = {
+            // 归类：回调本体 → 必须 `lock().await`（借用检查：`&mut Box<dyn View>` 只能来自 guard）。
+            // 「持锁跨 await」正是 D3 要求渲染侧改 try_lock 的原因；同视图不重叠由 D4 的 FIFO 保证，
+            // 故此处不会再与自己的视图并发。
+            let mut view = view_ref.lock().await;
+            // Phase 3（重入降级）：只把**回调本体**包进「本任务正在为 view_id 跑回调」的
+            // task-local 作用域。下面的绑定重放与 `run_round` 的收尾三步必须留在作用域外——
+            // 它们是框架自己的收尾，被误判为重入就会永远差一帧。
+            // 第二个返回值 = 回调体让出过几次，是慢回调护栏「有没有占着线程」的判据来源。
+            let ((), yields) =
+                crate::app::callback_pump::scoped(view_id, view.handle_callback(handler_name, event)).await;
+            yields
+        };
+        let t1 = crate::common::time_compat::Instant::now();
+        let cb_wall_us = (t1 - t0).as_micros();
+        // 占比必须在绑定重放**之前**折算：`c0` 的对照窗口是回调体本身，往后取样会把 bindings
+        // 的 CPU 混进 cb 的占比里，判据即失真。门关时直接得空串（见 cpu_ratio_extra 首行判定）。
+        let cb_cpu_extra = crate::common::perf::cpu_ratio_extra(c0, cb_wall_us);
+        // 慢回调护栏（warn 级、不受门控）：墙钟超阈且回调体一次都没让出 = 全程占着 UI 线程在烧，
+        // 默认日志里必须点名。判据为何不是「CPU 占比 > 50%」见 perf::callback_slow 的文档。
+        crate::common::perf::callback_slow(handler_name, view_id, cb_wall_us, cb_yields, &cb_cpu_extra);
+        // 回调可能修改了模型字段：回调结束后把 {{}} 绑定属性的最新值推送回组件
+        // （model→widget 方向），使 Badge.value 等绑定属性随计数等状态动态更新；
+        // set_widget_attr 支持穿透 ScrollView 内部组件，视图未重建时也能生效
+        WidgetFactory::apply_attr_bindings(view_id).await;
+        // 回调若改动了被布局绑定的模型字段（如 width 绑定值），需重排布局。
+        // 无布局绑定的视图在 apply_layout_bindings 内立即早返回，不产生额外重建。
+        WidgetFactory::apply_layout_bindings(view_id).await;
+        if perf_on {
+            let t2 = crate::common::time_compat::Instant::now();
+            crate::common::perf::mark(
+                "callback",
+                (t2 - t0).as_micros(),
+                &format!(
+                    "handler={},cb={}us,bindings={}us,yields={}{}",
+                    handler_name,
+                    cb_wall_us,
+                    (t2 - t1).as_micros(),
+                    cb_yields,
+                    cb_cpu_extra,
+                ),
+            );
+        }
+        true
     }
 
     /// 获取指定视图的运行时引用
@@ -480,6 +632,44 @@ impl WidgetFactory {
         let mut registry = VIEW_REGISTRY.write().unwrap();
         if let Some(view_info) = registry.get_mut(view_id) {
             view_info.first_render_done = true;
+        }
+    }
+
+    /// 回退「首帧已渲染」标志。
+    ///
+    /// 专供 [`Self::render_tree_for_view_async`] 的让路分支使用：`on_render` 是**一次性事件投递**
+    /// （标志先消费再执行），若因拿不到锁而早退却不重新武装，该视图的 `@render` 回调就永久丢了。
+    fn clear_first_render_done(view_id: ViewId) {
+        let mut registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(view_info) = registry.get_mut(view_id) {
+            view_info.first_render_done = false;
+        }
+    }
+
+    /// 取视图锁的**让路版**（Phase 2 · D3）：`try_lock` 失败说明该视图正被回调（或某条生命周期
+    /// 路径）持锁，本函数记一条 `perf|render.skip|view_busy` 后返回 `None`，调用方本帧早退。
+    ///
+    /// 为什么必须让路而不是 `lock().await`：本次改造的目标是「回调等多久，画面照旧按节拍更新」，
+    /// 而回调体执行期间一直握着这把锁（借用检查要求 `&mut Box<dyn View>` 只能来自 guard）。
+    /// 渲染路径若在此 await，并发只是把「泵死等」换成「渲染排队等锁」，节拍指标依然不达标。
+    ///
+    /// 为什么早退不丢终态：跳帧可测（上面的 perf 节点），且回调任务的收尾
+    /// （`app::callback_pump::run_round`）**无条件**补投一次脏渲染 + 数据重注入，被让路的那一帧
+    /// 一定会被补回来。
+    ///
+    /// 分类铁律（Phase 2 逐处注释即据此）：
+    /// - **渲染 / 只读取值路径**（属性绑定重放、布局绑定解析、模型数据回推、画布读取）走本函数；
+    /// - **生命周期 / 结果不可丢路径**（`on_create` / `on_destroy` / `on_leave`、视图注册、导航、
+    ///   模型重排）继续 `lock().await`——它们没有「下一帧自动补做」，跳过即永久丢状态。
+    ///
+    /// `try_lock` 本就不阻塞，故写成同步函数，同步/异步上下文皆可复用。
+    fn lock_for_render<'a>(view_id: ViewId, view_ref: &'a ViewRef) -> Option<AsyncMutexGuard<'a, Box<dyn View>>> {
+        match view_ref.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(_) => {
+                crate::common::perf::render_skip("view_busy", view_id);
+                None
+            }
         }
     }
 
@@ -1451,6 +1641,9 @@ impl WidgetFactory {
         
         tracing::debug!("Calling on_create for view '{}' (id={})", view_name, view_id);
         {
+            // 归类：生命周期路径（D3 反面）→ 继续 `lock().await`。`on_create` 是一次性初始化投递，
+            // 没有「下一帧自动补做」；且本视图刚注册、尚无自己的回调在途（事件派发要等注册返回后
+            // 才可能命中），此处等锁既不会 park 泵太久，也不能跳过。
             let mut v = view_ref.lock().await;
             v.on_create().await;
         }
@@ -1521,6 +1714,12 @@ impl WidgetFactory {
         let Some(vr) = view_ref else {
             return false;
         };
+        // 归类：模型**写入**路径且返回值语义为「已回写」（true 时调用方不再 sync_view_data）——
+        // 让路即丢一次用户拖拽出的顺序（组件已按新序显示、模型与 `*_data_cache` 仍是旧序，一次
+        // resize 就会把顺序拽回旧序），属不可补投的状态变更，故继续 `lock().await`。
+        // ⚠ 代价：本函数由泵上的拖拽回调链调用（`app.rs` 两处），若同一视图正有异步回调在途，
+        // 泵会 park 到该回调让出为止。这是「写不可丢 > 单帧节拍」的刻意取舍，Phase 3 的重入降级
+        // 会把这类泵侧同步写路径统一改走消息队列。
         let mut v = vr.lock().await;
         if !v.reorder_field_items(&field_name, from, to) {
             return false;
@@ -1565,6 +1764,13 @@ impl WidgetFactory {
     ///    或刚在插槽 ScrollView 内部缓存中重建）需要重新收到模型数据。
     /// registry 的 set_* 方法已支持穿透 ScrollView/TabControl 内部缓存查找目标组件。
     pub async fn sync_view_data(view_id: ViewId) {
+        // Phase 3（重入降级）：本方法要取该视图的 `view_ref` 异步锁，而调用者若正是持着这把锁
+        // 跑回调的任务，`lock()` 都会与自身构成环（历史上「回调内 await sync_view_data」即整
+        // 应用永久卡死）。现在转投 `UiMessage::SyncViewData` 并立即返回：泵下一次取消息时
+        // （本回调让出或跑完之后）补做，语义由「死等」变「下帧生效」。
+        if crate::app::callback_pump::defer_if_reentrant(view_id) {
+            return;
+        }
         let (options_bindings, view_ref, widget_registry) = {
             let registry = VIEW_REGISTRY.read().unwrap();
             if let Some(view_info) = registry.get(view_id) {
@@ -1578,7 +1784,9 @@ impl WidgetFactory {
         // 统一写回组件属性树并重排（不能在持锁期间做，`build_widgets_for_view_sync` 需 try_lock）。
         let mut table_content_fit: Vec<(u64, usize)> = Vec::new();
         if let Some(vr) = view_ref {
-            let v = vr.lock().await;
+            // 归类：只读取值路径（D3）——model→widget 的行数据回推，调用点（注册 / 派发与回调收尾 /
+            // UpdateRegion 重建）都会再次执行；拿不到锁即该视图正跑回调，让路一帧由回调收尾补投。
+            let Some(v) = Self::lock_for_render(view_id, &vr) else { return; };
 
             for (field_name, widget_id) in &options_bindings {
                 if let Some(options) = v.get_select_options(field_name) {
@@ -1777,11 +1985,16 @@ impl WidgetFactory {
     /// **异步回投 / 定时器 tick 回调 / 后台线程写完模型都不在其中**，表现为「模型已变、画面要等
     /// 下一次点击才更新」。只改 `{{}}` 属性绑定（text/value）无需本方法，回调收尾会自动重放。
     ///
-    /// 为何不让调用方直接 `Self::sync_view_data(view_id).await`：该方法要异步锁视图的 `view_ref`，
-    /// 而回调（`handle_callback`）执行期间正持着同一把锁，回调内直接 await 即自死锁。本方法只投一条
-    /// [`UiMessage::SyncViewData`](crate::event::UiMessage::SyncViewData) 进 UI 消息循环（处理臂见
-    /// `Application::handle_ui_message`），消息被取出时那把锁已释放，处理体内再锁 view_ref 安全。
-    /// 后台线程调用亦安全：本函数全程只碰 `ui_sender` 无界通道，不取任何视图锁。
+    /// 何时**仍需要显式调用**本方法（而不是直接 await [`Self::sync_view_data`]）：调用点不在回调
+    /// 任务里，又拿不到 `.await` 上下文——后台线程、`spawn` 出去的独立任务、组件同步回调等。
+    /// 那几处 `sync_view_data` 要异步锁视图的 `view_ref`，而本方法全程只碰 `ui_sender` 无界通道，
+    /// 不取任何视图锁，故任何线程任何上下文都可安全调用。
+    ///
+    /// 至于「回调内直接 `await sync_view_data` 会不会自死锁」：Phase 3 起不会——`sync_view_data`
+    /// 自己就用 task-local 判出重入并转投同一条 [`UiMessage::SyncViewData`](crate::event::UiMessage::SyncViewData)
+    /// 后立即返回（见其函数头）。因此回调里**保持 `.await` 写法即可**，无需改用本方法；本方法
+    /// 保留给上面那些「连 await 都没有」的入口。两条路最终汇入同一个处理臂
+    /// `Application::handle_ui_message`，锁在彼处已释放，行为一致。
     ///
     /// ⚠ 高频源请自行节流：本消息不参与 `coalesce_mouse_events` 的鼠标事件合并，逐帧/逐包投递
     /// 会在无界通道里积压成一串「数据回推 + 绑定重放 + 渲染」，画面要等队列排空才追上。
@@ -1805,7 +2018,9 @@ impl WidgetFactory {
         };
 
         if let Some(vr) = view_ref {
-            let v = vr.lock().await;
+            // 归类：只读取值路径（D3）——仅服务于 resize 重建后的缓存恢复，下一次 resize /
+            // 回调收尾都会重跑，故让路不丢终态。
+            let Some(v) = Self::lock_for_render(view_id, &vr) else { return; };
             for (field_name, widget_id) in &options_bindings {
                 if let Some(_items) = v.get_field_as_any_vec(field_name) {
                     // 先尝试同步到 List
@@ -1903,6 +2118,9 @@ impl WidgetFactory {
         
         // Sync options from view to Select widgets if view_ref is provided
         if let Some(vr) = view_ref {
+            // 归类：生命周期路径（注册收尾的首次回灌）→ 继续 `lock().await`。理由同
+            // `register_view_with_box`：本视图刚登记、回调派发还进不来，等锁必不 park；
+            // 而一旦让路，Select/List 的空壳会一直空到下一次 sync 触发（可能没有）。
             let v = vr.lock().await;
             let (options_bindings, widget_registry) = {
                 let registry = VIEW_REGISTRY.read().unwrap();
@@ -2175,7 +2393,7 @@ impl WidgetFactory {
     /// 路由到对应视图/组件的 DSL `#[callback]`。
     ///
     /// 据 `window_id` 解析 `view_id`（需 windows 绑定已落定）、据 `handle` 在视图顶层注册表定位
-    /// 组件数字 id，组装 `Event` 后走 `trigger_event_with_callback`。载荷同时写入 `item_data`（供
+    /// 组件数字 id，组装 `Event` 后走 `WidgetFactory::dispatch_event`。载荷同时写入 `item_data`（供
     /// `String`/`&str` 回调参数取用）与 `value`（供 `Value` 参数取用）。锁序：windows(读瞬) → widget_registry → VIEW。
     pub async fn dispatch_html_event(
         window_id: u64,
@@ -2196,8 +2414,7 @@ impl WidgetFactory {
         let mut event = Event::new(event_type, widget_id);
         event.item_data = Some(payload.clone());
         event.value = Some(huiyu_gui_common::Value::String(payload));
-        let registry = WidgetFactory::get_view_registry();
-        registry.lock().await.trigger_event_with_callback(view_id, event).await;
+        Self::dispatch_event(view_id, event).await;
     }
 
     pub fn build_widgets_for_view_sync(view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {
@@ -2476,6 +2693,8 @@ impl WidgetFactory {
         };
         
         if let Some(view_ref) = view_ref {
+            // 归类：生命周期路径（热重载整页重建）→ 继续 `lock().await`：`reload_ui` 的返回值
+            // 决定是否重建组件树，跳过即等于这次热重载没发生，没有任何后续路径会补做。
             let mut v = view_ref.lock().await;
             if v.reload_ui() {
                 let ui_content = v.get_ui_content().to_string();
@@ -2868,8 +3087,13 @@ impl WidgetFactory {
         
         if first_render {
             if let Some(view_ref) = view_ref {
-                let mut v = view_ref.lock().await;
-                v.on_render().await;
+                // 归类：渲染路径（D3），但 `on_render` 是**一次性事件投递**——故拿不到锁时不是
+                // 简单早退，而是回退 `first_render_done` 标志，让下一帧重新投递：渲染不等锁，
+                // 事件也不丢（其它让路点都有「下一次自动补做」，唯独这里没有）。
+                match Self::lock_for_render(view_id, &view_ref) {
+                    Some(mut v) => v.on_render().await,
+                    None => Self::clear_first_render_done(view_id),
+                }
             }
         }
     }
@@ -2918,7 +3142,12 @@ impl WidgetFactory {
         };
         
         if let Some(view_ref) = view_ref {
-            let mut v = view_ref.lock().await;
+            // 归类：渲染路径（D3）——`on_update` 负责让自渲染画布按新尺寸重登记 shapes。
+            // 让路一帧不丢终态：调用点在 `render_dirty_window` 里已 clear 脏位之后，而回调收尾的
+            // `sync_view_data` 会重新标脏并补投一帧，下一次 `on_dirty_update` 即补回。
+            // ⚠ 不在此回置 full_render 标志「保证重试」——那会让回调在途期间每帧都全量重绘，
+            // 与本改造「渲染让路、不烧 CPU」的目标正相反。
+            let Some(mut v) = Self::lock_for_render(view_id, &view_ref) else { return; };
             v.on_update().await;
         }
     }
@@ -2937,7 +3166,12 @@ impl WidgetFactory {
         };
         
         if let Some(view_ref) = view_ref {
-            let mut v = view_ref.lock().await;
+            // 归类：渲染路径（D3），方向是 widget→model（把输入框当前文本写回字段）。调用点在泵内
+            // 的键入 / IME / 松键处理里，**必须先于**该视图的事件派发；此处若改为 `lock().await`
+            // 就等于让泵 park 在回调持有的锁上，节拍指标直接不达标，故只能让路。
+            // 后果有界：本函数每次都推送组件的**全量最新值**（非增量），下一次输入事件即把漏掉的
+            // 那次回写一并补上，不存在「丢字符」，只可能「模型晚一拍反映最新输入」。
+            let Some(mut v) = Self::lock_for_render(view_id, &view_ref) else { return; };
             for (field_name, value) in bindings {
                 v.set_field(&field_name, &value);
                 tracing::debug!("Synced binding: {} = {}", field_name, value);
@@ -2948,6 +3182,11 @@ impl WidgetFactory {
     /// 从 View 获取绑定字段的值，并应用到绑定的 Widget 属性上
     /// 在 on_create 后调用，实现 View→Widget 的初始数据同步
     pub async fn apply_attr_bindings(view_id: ViewId) {
+        // Phase 3（重入降级）：回调内 `await` 本方法 = 等自己正持着的那把 `view_ref` 锁，
+        // 改造前是永久自锁；现在转投 `UiMessage::SyncViewData` 并立即返回，下帧生效。
+        if crate::app::callback_pump::defer_if_reentrant(view_id) {
+            return;
+        }
         let (view_ref, attr_bindings, widget_registry) = {
             let view_registry = VIEW_REGISTRY.read().unwrap();
             if let Some(view_info) = view_registry.get(view_id) {
@@ -2958,7 +3197,11 @@ impl WidgetFactory {
         };
 
         if let Some(view_ref) = view_ref {
-            let v = view_ref.lock().await;
+            // 归类：只读取值路径（D3）——model→widget 的属性绑定重放（`{{}}` 取值整体替换 /
+            // 反引号模板插值）。它的取值与 `set_widget_attr` 全程无 `.await`，故持锁区间极短，
+            // 真撞上「回调在途」才会让路；下一次绑定变更（回调收尾、`UpdateRegion`、resize 重建）
+            // 都会重放**全部**绑定，被跳过的那次不会留下永久不一致。
+            let Some(v) = Self::lock_for_render(view_id, &view_ref) else { return; };
             let mut reg = widget_registry.lock().unwrap();
 
             for (widget_id, attr_list) in &attr_bindings {
@@ -3127,10 +3370,19 @@ impl WidgetFactory {
     /// 异步锁 view_ref 解析取值后释放，最后才调 build_widgets_for_view_sync（其内部自取
     /// VIEW 写锁 + widget 锁 + 对同一 view_ref 的 try_lock）。我方不并发持有任一把，无死锁。
     pub async fn apply_layout_bindings(view_id: ViewId) {
+        // Phase 3（重入降级）：回调内 `await` 本方法即等自己持有的那把 `view_ref` 锁 → 转投消息、
+        // 立即返回（判据与理由见 `app::callback_pump::defer_if_reentrant`）。放在函数最前，
+        // 让重入路径连「快照绑定表」这笔开销也省掉。
+        if crate::app::callback_pump::defer_if_reentrant(view_id) {
+            return;
+        }
         // 阶段1：短读锁快照所需数据后立即释放，避免与后续写锁/异步锁嵌套。
+        // 无布局绑定的视图（绝大多数）在锁内即早返回——不克隆 `components`：本函数随每个
+        // 回调后执行，那份 DSL 树克隆与被本次改造移除的「派发前整表克隆」是同一类白付成本。
         let (view_ref, layout_bindings, components, win_w, win_h, applied) = {
             let registry = VIEW_REGISTRY.read().unwrap();
             match registry.get(view_id) {
+                Some(vi) if vi.layout_bindings.is_empty() => return,
                 Some(vi) => (
                     vi.view_ref.clone(),
                     vi.layout_bindings.clone(),
@@ -3153,8 +3405,13 @@ impl WidgetFactory {
         // 阶段2：仅持异步 view 锁解析各布局绑定的当前值，解析完立即释放——随后
         // build_widgets_for_view_sync 内部会 try_lock 同一 view_ref 恢复数据，须保证其未被
         // 我方持有，否则 try_lock 失败会跳过 options/数据状态恢复。
+        // 归类：只读取值路径（D3）。此处必须让路而非 `lock().await`：本函数在每轮回调收尾都会
+        // 重放，让路的那一次由下一次重放补回；更重要的是它若 park，泵侧（导航 / resize / 常驻层
+        // relayout）会连着整树重建一起停住。
+        // 变更检测键含 `applied_layout`（上次已应用的解析值），故「跳过」不会污染该缓存——
+        // 下一次重放解析出的值仍与回调前的旧值不同，照常触发一次重排，不会把改动误判为「无变化」。
         let resolved: HashMap<u64, Vec<(String, String)>> = {
-            let v = view_ref.lock().await;
+            let Some(v) = Self::lock_for_render(view_id, &view_ref) else { return; };
             let mut out: HashMap<u64, Vec<(String, String)>> = HashMap::new();
             for (id, attrs) in &layout_bindings {
                 for (attr_name, expr) in attrs {
@@ -3254,6 +3511,9 @@ impl WidgetFactory {
         };
         
         if let Some(view_ref) = view_ref {
+            // 归类：生命周期路径（`on_leave` 一次性事件投递）→ 继续 `lock().await`。
+            // 导航必须等旧视图的离开回调跑完，否则其清理逻辑会在页面已切走之后才落地；
+            // 「等」的代价由 Phase 3 的重入降级兜底（回调内不再持锁等框架服务）。
             let mut v = view_ref.lock().await;
             v.on_leave().await;
         }
@@ -3272,9 +3532,16 @@ impl WidgetFactory {
             let mut registry = VIEW_REGISTRY.write().unwrap();
             registry.unregister(view_id)
         };
-        
+        // Phase 2（D4）：注销即清空该视图的回调 FIFO 与在途标记。否则排队中的事件会在任务里
+        // 继续跑一个已从注册表抹掉的视图（模型 Arc 仍被 PendingCallback 保活，回调看似「复活」
+        // 了一个已关闭的页面）。在途任务无需打断：它已取走自己的 view_ref，跑完发现队列空即退出。
+        crate::app::callback_pump::CallbackScheduler::forget(view_id);
+
         if let Some(view_info) = view_info {
             if let Some(view_ref) = view_info.get_view_ref() {
+                // 归类：生命周期路径（`on_destroy` 一次性投递，跳过即漏清理）→ 继续 `lock().await`。
+                // 上面的 `CallbackScheduler::forget` 已清空排队事件，故此处最多等「正在跑的那一条」
+                // 收尾，不会等一整串队列。
                 let mut v = view_ref.lock().await;
                 v.on_destroy().await;
             }
@@ -3299,6 +3566,9 @@ impl WidgetFactory {
         Self::close_video_for_view(view_id);
         let mut registry = VIEW_REGISTRY.write().unwrap();
         registry.unregister(view_id);
+        // 同 `unregister_view`：孤儿视图也不得在回调 FIFO 里留队列（其 view_ref 与窗口视图
+        // 共享同一模型 Arc，残留事件会在任务里改到活视图的模型）。
+        crate::app::callback_pump::CallbackScheduler::forget(view_id);
     }
 
     pub(crate) fn check_ui_is_window_root(ui_name: &str) -> bool {
@@ -3402,6 +3672,8 @@ impl WidgetFactory {
                 
                 tracing::debug!("Calling on_create for view '{}' (id={})", view_name, new_view_id);
                 {
+                    // 归类：生命周期路径（新视图 `on_create`）→ 继续 `lock().await`：视图刚登记，
+                    // 其回调队列此刻必然是空的，等锁不会 park 泵（见 `register_view_with_box` 同款说明）。
                     let mut v = view_ref.lock().await;
                     v.on_create().await;
                     
@@ -3965,7 +4237,7 @@ impl WidgetFactory {
     /// ScrollView 的子组件由其内部模板延迟创建（CachedWidget），不走 WidgetRegistry，
     /// 但它们的 data/options 等绑定仍需注册到 bindings/options_bindings，以便数据同步时能找到目标；
     /// @event 回调（如内部 Slider 的 @input/@change）同样需以 component.id 注册到
-    /// callback_handlers，否则 ScrollView 冒泡的事件在 trigger_event_with_callback 中查不到 handler。
+    /// callback_handlers，否则 ScrollView 冒泡的事件在 WidgetFactory::dispatch_event 中查不到 handler。
     fn register_scrollview_inner_bindings(
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
@@ -4034,7 +4306,7 @@ impl WidgetFactory {
     /// `{{}}`/反引号数据绑定登记到 bindings/attr_bindings/options_bindings（以 component.id 为目标），
     /// 供事件下钻（Dialog.handle_* 冒泡的 pending_events）与绑定回推（经 set_widget_attr 兜底
     /// 穿透到 Dialog.set_inner_widget_attr）命中。默认 `@click` 不在此注册——内部 Button 点击以
-    /// handler 名作为事件 value 冒泡，走 trigger_event_with_callback 的 value 兜底路由（同 ScrollView）。
+    /// handler 名作为事件 value 冒泡，走 WidgetFactory::dispatch_event 的 value 兜底路由（同 ScrollView）。
     ///
     /// `include_click=true` 时改为按子件 `component.id` 注册 `@click`：**Splitter 专用**。
     /// Splitter 的面板子件点击事件以子件自身 cid 为 `event.widget_id` 冒泡（见 splitter.rs
@@ -4098,7 +4370,7 @@ impl WidgetFactory {
     /// Badge 的子组件由工厂创建时内部持有（不进 WidgetRegistry，保证徽标 z-order），
     /// 其数据绑定注册到 bindings/options_bindings（以 component.id 为目标），
     /// @event 回调（含 @click——Badge 的事件转发以子组件 id 派发 Click 事件）
-    /// 注册到 callback_handlers，供 trigger_event_with_callback 查找 handler。
+    /// 注册到 callback_handlers，供 WidgetFactory::dispatch_event 查找 handler。
     fn register_badge_inner_bindings(
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
@@ -4774,5 +5046,402 @@ mod dsl_index_tests {
         assert!(reg.resolve_dsl_id("lbl_ok").is_some());
         assert!(reg.resolve_dsl_id("").is_none());
         assert!(reg.resolve_dsl_id("lbl_missing").is_none());
+    }
+}
+
+/// 事件派发去整表深拷贝（改造回归守卫）：
+///
+/// 改造前每个事件都要 `get_view_registry()` → `ViewRegistry::clone()`（逐视图递归拷整棵
+/// DSL 组件树 + 5 张绑定表 + 3 份数据缓存），成本随全 app 组件数线性增长，且落在
+/// `perf|callback` 计时窗**之外**（所以一直没被量到）。现在派发只走 [`WidgetFactory::dispatch_event`]
+/// 的短读锁快照，故这里锁死两件事：**派发零整表克隆**、**路由读的是活表而非快照**
+/// （后者是旧写法的语义缺陷——运行期改写 `callback_handlers` 后，派发仍命中克隆时点的旧 handler）。
+#[cfg(test)]
+mod callback_dispatch_tests {
+    use super::*;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    /// 测试视图 id 分配器：避开真实视图的自增 id 段，防跨测试相互串台。
+    static TEST_VIEW_ID: AtomicU64 = AtomicU64::new(900_000);
+
+    /// 记录回调命中情况的假视图：`View` 仅强制 `get_ui_content`/`get_ui_name`，
+    /// 其余（含 `handle_callback`）走 `CallbackHandler` 默认实现，这里覆写它。
+    struct SpyView {
+        ui_name: String,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl CallbackHandler for SpyView {
+        async fn handle_callback(&mut self, handler_name: &str, _event: &Event) {
+            self.calls.lock().unwrap().push(handler_name.to_string());
+        }
+    }
+
+    #[async_trait]
+    impl View for SpyView {
+        fn get_ui_content(&self) -> &str { "" }
+        fn get_ui_name(&self) -> &str { &self.ui_name }
+    }
+
+    /// 往**全局**注册表插一个假视图，返回其 id 与回调记录本。
+    ///
+    /// 直接构造 `ViewInfo` 而非走 `register_view_from_box`：后者要解析 DSL 并建组件树，
+    /// 会把本测试变成「解析器测试」；这里只关心派发如何查路由。
+    fn register_spy(ui_name: &str, routes: &[(u64, EventType, &str)]) -> (ViewId, Arc<Mutex<Vec<String>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let view_ref: ViewRef = Arc::new(AsyncMutex::new(Box::new(SpyView {
+            ui_name: ui_name.to_string(),
+            calls: calls.clone(),
+        }) as Box<dyn View>));
+
+        let mut callback_handlers = HashMap::new();
+        for (widget_id, event_type, handler) in routes {
+            callback_handlers.insert((*widget_id, event_type.clone()), handler.to_string());
+        }
+
+        let id = TEST_VIEW_ID.fetch_add(1, Relaxed);
+        let info = ViewInfo::new(
+            id,
+            "SpyView".to_string(),
+            ui_name.to_string(),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(Mutex::new(WidgetRegistry::new())),
+        )
+        .with_view_data(Some(view_ref), callback_handlers, HashMap::new(), Vec::new(), HashMap::new());
+
+        VIEW_REGISTRY.write().unwrap().register(info);
+        (id, calls)
+    }
+
+    /// 注销测试视图，避免污染同进程内其他测试对全局注册表的遍历。
+    fn unregister(view_id: ViewId) {
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// 派发路径不得触发任何整表克隆；同时验证计数器本身可观测（否则断言形同虚设）。
+    #[tokio::test]
+    async fn dispatch_event_never_clones_the_view_registry() {
+        let (view_id, calls) = register_spy("ui/__test_dispatch_no_clone", &[(7, EventType::Click, "on_spy")]);
+
+        let before = VIEW_REGISTRY_CLONES.load(Relaxed);
+        assert!(
+            WidgetFactory::dispatch_event(view_id, Event::new(EventType::Click, 7)).await,
+            "已注册的路由应派发成功"
+        );
+        assert_eq!(calls.lock().unwrap().as_slice(), ["on_spy".to_string()]);
+        assert_eq!(
+            VIEW_REGISTRY_CLONES.load(Relaxed),
+            before,
+            "派发一个事件竟触发了 ViewRegistry 整表深拷贝（回归）"
+        );
+
+        // 反向自检：旧入口克隆一次，计数器应 +1。若这里也是 before，说明上面那条
+        // assert_eq 只是因为计数器根本没接线而恒成立。
+        #[allow(deprecated)]
+        let _snapshot = WidgetFactory::get_view_registry();
+        assert_eq!(VIEW_REGISTRY_CLONES.load(Relaxed), before + 1, "克隆计数器应能观测到整表克隆");
+
+        unregister(view_id);
+    }
+
+    /// 路由必须查**活表**：注册之后再改 `callback_handlers`，下一次派发即应命中新 handler。
+    /// 旧的「先克隆再派发」写法在这里必然读到陈旧值。
+    #[tokio::test]
+    async fn dispatch_event_reads_live_route_table() {
+        let (view_id, calls) = register_spy("ui/__test_dispatch_live_route", &[(9, EventType::Click, "stale_handler")]);
+        VIEW_REGISTRY
+            .write()
+            .unwrap()
+            .get_mut(view_id)
+            .unwrap()
+            .callback_handlers
+            .insert((9, EventType::Click), "live_handler".to_string());
+
+        assert!(WidgetFactory::trigger_event(view_id, 9, EventType::Click).await);
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            ["live_handler".to_string()],
+            "派发应命中运行期改写后的最新路由（`trigger_event` 与 `dispatch_event` 同径）"
+        );
+
+        unregister(view_id);
+    }
+
+    /// `event.value` 兜底路由（List/Dialog 子件把 handler 名放在 value 里冒泡）与
+    /// 「查无路由返回 false」两条边界语义须与改造前逐行一致。
+    #[tokio::test]
+    async fn dispatch_event_keeps_value_fallback_and_miss_semantics() {
+        let (view_id, calls) = register_spy("ui/__test_dispatch_value_fallback", &[]);
+
+        let mut via_value = Event::new(EventType::Click, 11);
+        via_value.value = Some(huiyu_gui_common::Value::String("value_routed".to_string()));
+        assert!(WidgetFactory::dispatch_event(view_id, via_value).await, "value 兜底路由应命中");
+        assert_eq!(calls.lock().unwrap().as_slice(), ["value_routed".to_string()]);
+
+        // 未注册且无 value 兜底 → false（调用方据此决定是否继续冒泡）。
+        assert!(!WidgetFactory::dispatch_event(view_id, Event::new(EventType::Click, 12)).await);
+        // 视图本身不存在 → 同样 false，不得 panic。
+        assert!(!WidgetFactory::dispatch_event(u64::MAX, Event::new(EventType::Click, 12)).await);
+        assert_eq!(calls.lock().unwrap().len(), 1, "未命中的派发不应产生任何回调调用");
+
+        unregister(view_id);
+    }
+
+    /// 量化守卫（默认 `#[ignore]`，手动跑：`cargo test -p huiyu-gui-core --release -- --ignored --nocapture`）：
+    /// 造一个「12 视图 × 150 组件」的贴近真实编辑器规模的注册表，比较改造前后的单次派发前置成本——
+    /// 旧：`VIEW_REGISTRY.read().clone()`（整表深拷贝）；新：[`WidgetFactory::callback_route`]（短读锁取两项）。
+    #[tokio::test]
+    #[ignore = "手动跑的量化基准，不是回归断言"]
+    async fn bench_dispatch_prefix_cost() {
+        const VIEWS: u64 = 12;
+        const PER_VIEW: u64 = 150;
+        const OLD_ROUNDS: u128 = 200;
+        const NEW_ROUNDS: u128 = 20_000;
+
+        let mut ids = Vec::new();
+        for v in 0..VIEWS {
+            let components: Vec<Component> = (0..PER_VIEW)
+                .map(|i| {
+                    let mut c = Component::new("Label".to_string());
+                    c.id = v * 1000 + i;
+                    c.attributes
+                        .insert("text".to_string(), AttrValue::String(format!("视图 {v} 第 {i} 行文本")));
+                    c.attributes.insert("width".to_string(), AttrValue::String("match_parent".to_string()));
+                    c
+                })
+                .collect();
+            let layouts: Vec<LayoutResult> = (0..PER_VIEW)
+                .map(|i| LayoutResult {
+                    id: v * 1000 + i,
+                    name: "Label".to_string(),
+                    x: 0.0,
+                    y: i as f32 * 24.0,
+                    width: 800.0,
+                    height: 24.0,
+                    children: Vec::new(),
+                })
+                .collect();
+            let info = ViewInfo::new(
+                800_000 + v,
+                "SpyView".to_string(),
+                format!("ui/__test_bench_view_{v}"),
+                components,
+                layouts,
+                Arc::new(Mutex::new(WidgetRegistry::new())),
+            )
+            // 让被探测的 (0, Click) 真正**命中**路由：命中路径才会 clone handler 名与 ViewRef，
+            // 这才是改造后每个事件的真实前置成本（未命中的早返回会低估它）。
+            .with_view_data(
+                Some(Arc::new(AsyncMutex::new(Box::new(SpyView {
+                    ui_name: format!("ui/__test_bench_view_{v}"),
+                    calls: Arc::new(Mutex::new(Vec::new())),
+                }) as Box<dyn View>))),
+                HashMap::from([((0u64, EventType::Click), "bench_handler".to_string())]),
+                HashMap::new(),
+                Vec::new(),
+                HashMap::new(),
+            );
+            ids.push(VIEW_REGISTRY.write().unwrap().register(info));
+        }
+        let probe = Event::new(EventType::Click, 0);
+
+        let t0 = crate::common::time_compat::Instant::now();
+        for _ in 0..OLD_ROUNDS {
+            let snapshot = VIEW_REGISTRY.read().unwrap().clone();
+            std::hint::black_box(&snapshot);
+        }
+        let old_ns = t0.elapsed().as_nanos() / OLD_ROUNDS;
+
+        let t1 = crate::common::time_compat::Instant::now();
+        for _ in 0..NEW_ROUNDS {
+            let route = WidgetFactory::callback_route(ids[0], &probe);
+            std::hint::black_box(route);
+        }
+        let new_ns = t1.elapsed().as_nanos() / NEW_ROUNDS;
+
+        for id in ids {
+            unregister(id);
+        }
+        // 新路径只做「读锁 → 查一张 HashMap → 克隆一个 String + 一个 Arc」，与表内组件数无关。
+        println!(
+            "dispatch prefix: {} 视图 × {} 组件 → 旧(整表深拷贝)≈{:.0}us/事件, 新(短读锁快照)≈{:.2}us/事件",
+            VIEWS, PER_VIEW, old_ns as f64 / 1000.0, new_ns as f64 / 1000.0
+        );
+    }
+}
+
+/// Phase 3 重入降级回归守卫（对应验收矩阵「回调内 await 框架服务不死锁 · 新增单测」）。
+///
+/// 锁死的行为：回调体里 `await` 一个需要**本视图** `view_ref` 锁的框架服务（夹具 ③ 号按钮那一行
+/// `WidgetFactory::sync_view_data(view_id).await`）。改造前这一步与回调自己持有的锁构成环 ——
+/// 单线程 Runtime 上再无别的执行者，回调永久 park、整个应用无响应且只能重启进程。
+/// 现在它必须被识别为重入、转投 [`UiMessage::SyncViewData`](crate::event::UiMessage::SyncViewData)
+/// 并**立即返回**（下帧生效）。
+///
+/// 判据用超时而非「跑完即通过」：降级若失效，本测试是**挂死**而不是失败，CI 上的表现会是整轮
+/// 超时（难以定位），故这里显式套一层 timeout，把「死锁」折算成一条可读的断言失败。
+#[cfg(test)]
+mod callback_reentrancy_tests {
+    use super::*;
+    use crate::app::callback_pump::{defer_if_reentrant, CallbackScheduler, PendingCallback};
+    use std::sync::atomic::Ordering::Relaxed;
+    use std::time::Duration;
+
+    /// 与 `callback_dispatch_tests::TEST_VIEW_ID` 分段的测试 id 区，避免两个模块相互串台。
+    static REENTRANT_VIEW_ID: AtomicU64 = AtomicU64::new(940_000);
+
+    /// 回调体里直接 `await sync_view_data(自己)` 的视图（即「重入」本体）。
+    struct ReentrantView {
+        /// 本视图 id：注册前先算好，才能回调运行时知道自己在等谁的锁。
+        self_id: ViewId,
+        /// 记账：`sync_view_data` 返回后又跑到了这里 = 重入调用确实返回了。
+        reached: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl CallbackHandler for ReentrantView {
+        async fn handle_callback(&mut self, handler_name: &str, _event: &Event) {
+            // 被测调用：改造前这一行永不返回。
+            WidgetFactory::sync_view_data(self.self_id).await;
+            self.reached.lock().unwrap().push(format!("after:{handler_name}"));
+        }
+    }
+
+    #[async_trait]
+    impl View for ReentrantView {
+        fn get_ui_content(&self) -> &str {
+            ""
+        }
+        fn get_ui_name(&self) -> &str {
+            "ReentrantView"
+        }
+    }
+
+    /// 注册一个重入视图，返回 (view_id, 记账本, view_ref)。
+    fn register_reentrant(ui_name: &str) -> (ViewId, Arc<Mutex<Vec<String>>>, ViewRef) {
+        let reached = Arc::new(Mutex::new(Vec::new()));
+        let id = REENTRANT_VIEW_ID.fetch_add(1, Relaxed);
+        let view_ref: ViewRef = Arc::new(AsyncMutex::new(
+            Box::new(ReentrantView {
+                self_id: id,
+                reached: reached.clone(),
+            }) as Box<dyn View>,
+        ));
+
+        let mut callback_handlers = HashMap::new();
+        callback_handlers.insert((1u64, EventType::Click), "boom".to_string());
+        let info = ViewInfo::new(
+            id,
+            "ReentrantView".to_string(),
+            ui_name.to_string(),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(Mutex::new(WidgetRegistry::new())),
+        )
+        .with_view_data(Some(view_ref.clone()), callback_handlers, HashMap::new(), Vec::new(), HashMap::new());
+        VIEW_REGISTRY.write().unwrap().register(info);
+        (id, reached, view_ref)
+    }
+
+    fn unregister(view_id: ViewId) {
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// 超时上限：足够慢的机器上跑完一次「拿锁 → 转投消息 → 返回」，又远短于 CI 的整体超时。
+    const NO_DEADLOCK: Duration = Duration::from_secs(5);
+
+    /// ③ 号按钮的核心断言：回调内 `await sync_view_data(自己)` 必须返回。
+    #[tokio::test]
+    async fn sync_view_data_inside_callback_is_deferred_instead_of_deadlocking() {
+        let (view_id, reached, _view_ref) = register_reentrant("ui/__test_reentrant_sync");
+
+        let done = tokio::time::timeout(NO_DEADLOCK, WidgetFactory::dispatch_event(
+            view_id,
+            Event::new(EventType::Click, 1),
+        ))
+        .await;
+
+        assert!(done.is_ok(), "回调内 await sync_view_data 未返回：重入降级失效（自死锁回归）");
+        assert!(done.unwrap(), "已注册的路由应派发命中");
+        assert_eq!(
+            reached.lock().unwrap().as_slice(),
+            ["after:boom".to_string()],
+            "重入调用返回后，回调体应继续跑到结尾（不是被跳过）"
+        );
+
+        unregister(view_id);
+    }
+
+    /// 反向自检：重入判据**只**在「本任务正为该视图跑回调」时成立。
+    ///
+    /// 若这里也判为重入，泵侧与别的视图的正常同步会被无谓地推迟一帧 —— 等于把降级变成新的病。
+    #[tokio::test]
+    async fn reentrancy_guard_is_scoped_to_the_running_callbacks_view() {
+        let (view_id, _reached, view_ref) = register_reentrant("ui/__test_reentrant_scope");
+        let other = REENTRANT_VIEW_ID.fetch_add(1, Relaxed);
+
+        // 不在回调内：两个 id 都不该命中降级。
+        assert!(!defer_if_reentrant(view_id), "泵侧调用不得被判为重入");
+        assert!(!defer_if_reentrant(other), "别的视图的 id 不得被判为重入");
+
+        // 在回调内（手动建立 task-local 作用域，等价于 invoke_callback 包住回调体那段）：
+        // 只有本视图命中，别的视图仍不命中（跨视图并行时必须各判各的）。
+        // 第二元素是「让出次数」，本测试不关心（另有专门测试覆盖，见下方 scoped 计数那条）。
+        let ((hit_self, hit_other), _yields) = crate::app::callback_pump::scoped(view_id, async move {
+            (defer_if_reentrant(view_id), defer_if_reentrant(other))
+        })
+        .await;
+        assert!(hit_self, "回调内 await 自己视图的服务必须被判为重入并降级");
+        assert!(!hit_other, "同一回调里去等**别的视图**的锁是合法的，不得降级");
+
+        // 作用域结束后不得残留（task-local 随任务清理，绝不能漏到泵侧）。
+        assert!(!defer_if_reentrant(view_id), "scoped 结束后判据必须复位");
+
+        // 走一遍真实任务体也不得卡住（串行兜底路径：无 TaskOps 槽 → run_one 就地跑）。
+        let item = PendingCallback {
+            handler: "boom".to_string(),
+            view_ref,
+            event: Event::new(EventType::Click, 1),
+        };
+        tokio::time::timeout(NO_DEADLOCK, CallbackScheduler::run_one(view_id, item))
+            .await
+            .expect("兜底串行路径同样不得因重入而卡死");
+
+        unregister(view_id);
+    }
+
+    /// 让出计数（慢回调护栏的唯一输入）：[`scoped`](crate::app::callback_pump::scoped) 必须
+    /// 如实回报回调体让出过几次。
+    ///
+    /// 为什么这条值得单独测：护栏判据是「墙钟超阈 **且** 一次都没让出」。计数若恒为 0，
+    /// `task::chunked`、await IO 这些**正当**的长任务会被误报成违规（日志刷屏、真问题被淹）；
+    /// 反之若同步体也被计成让出，真正吃掉一帧的忙等就从此隐身。两个方向都会坏，且都得靠
+    /// 这个计数器本身正确 —— 而它在真机日志里是看不出来的。
+    #[tokio::test]
+    async fn scoped_counts_yield_points_of_the_callback_body() {
+        // 探针用的 view_id 只为建立 task-local 作用域，本测试不碰任何注册表。
+        let probe = REENTRANT_VIEW_ID.fetch_add(1, Relaxed);
+
+        let ((), yields_sync) = crate::app::callback_pump::scoped(probe, async {}).await;
+        assert_eq!(yields_sync, 0, "同步跑完的回调体不该被记成让出过");
+
+        let ((), yields_after_sleep) = crate::app::callback_pump::scoped(probe, async {
+            crate::common::task::sleep_ms(1).await;
+        })
+        .await;
+        assert!(
+            yields_after_sleep >= 1,
+            "await 过定时器就必须至少让出一次，实测 {yields_after_sleep}"
+        );
+
+        // 分片工具（Web 侧唯一出路）必须被识别为「让出过」，否则它每跑一次就挨一条 warn。
+        let ((), yields_chunked) = crate::app::callback_pump::scoped(probe, async {
+            // 6 件 / 每片 2 件 → 3 片 → 片间让出 2 次。
+            crate::common::task::chunked(6, 2, |_| {}).await;
+        })
+        .await;
+        assert!(yields_chunked >= 2, "分片 3 片应有 ≥2 个让出点，实测 {yields_chunked}");
     }
 }

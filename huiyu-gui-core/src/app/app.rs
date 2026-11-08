@@ -272,7 +272,9 @@ impl Application {
 
     /// 高频鼠标事件**整段**合并：一次性排空队列中连续的移动/滚轮事件段，跨类型也合并。
     /// 移动只保留最新位置；滚轮累计增量、位置取最新。合并结果按「移动 → 滚轮」两段回灌，
-    /// 停止处遇到的不可合并事件（点击/键盘/定时 tick 等）保持原序落在其后，不丢弃、不乱序。
+    /// 定时器 tick 与脏渲染请求（`RenderDirtyRequest`）**不作为排序屏障**、各自折叠至多一条
+    /// 排在合并输入之后；停止处遇到的真正需保序事件（点击/键盘等）保持原序落在其后，
+    /// 不丢弃、不乱序。
     ///
     /// 为什么必须跨类型合并：触屏拖动（Android 合成滚轮）每个采样点会同时投递一条
     /// MouseMoveEvent 与一条 MouseWheelEvent，而鼠标滚轮/触控板同样是 move 与 wheel 交替。
@@ -320,6 +322,12 @@ impl Application {
         let mut stopped: Option<UiMessage> = None;
         let mut saw_loading = false;
         let mut saw_notify = false;
+        // 脏渲染请求同样**不作为排序屏障**，按窗口去重后折到本段末尾（首见顺序）。
+        // 为什么必须折叠：回调收尾（`app::callback_pump::run_round`）每轮都投一条
+        // `RenderDirtyRequest`，它落在高频输入之间会把合并段反复截断——实测后果正是
+        // 「合并形同虚设、通道积压数百条、滚动跟手变卡」。折起来既不失序（渲染的永远是
+        // 处理到该处时的**当前**状态，前面的输入都已生效），又把每段的重绘次数压回一次。
+        let mut dirty_redraws: Vec<u64> = Vec::new();
         while let Ok(next) = receiver.try_recv() {
             match next {
                 UiMessage::InnerEvent(w, InnerEvent::MouseMoveEvent(_, pos)) if w == first_wid => {
@@ -338,6 +346,11 @@ impl Application {
                 }
                 UiMessage::NotificationTick => {
                     saw_notify = true;
+                }
+                UiMessage::RenderDirtyRequest(wid) => {
+                    if !dirty_redraws.contains(&wid) {
+                        dirty_redraws.push(wid);
+                    }
                 }
                 other => {
                     stopped = Some(other);
@@ -368,6 +381,11 @@ impl Application {
         if saw_loading {
             batch.push(UiMessage::LoadingTick);
         }
+        // 折叠的脏渲染请求排在**最后**（ ticks 之后、需保序事件之前）：此时本段合并出的输入
+        // 都已处理完，这一次重绘即可覆盖它们的终态。
+        for wid in dirty_redraws {
+            batch.push(UiMessage::RenderDirtyRequest(wid));
+        }
         if let Some(m) = stopped {
             batch.push(m);
         }
@@ -384,6 +402,10 @@ impl Application {
     ///
     /// 供平台 backend 使用（backend 的 UI 消息循环任务调用）。
     pub async fn handle_ui_message(windows: &WindowMap, msg: UiMessage) {
+        // UI 泵单轮打点（`perf|pump.lag`；单轮超阈另有 warn 级 `perf|pump.stall`，默认可见）。
+        // 句柄活到本函数末尾，故回调/渲染被 await 拖住的时长全部计入——「回调是否拖住了泵」
+        // 这一问的直接读数。故意插在 `match msg` 之前：`kind_name` 需要 msg 尚未被 move。
+        let _round = crate::common::perf::pump_round(msg.kind_name());
         // 动画定时器保活（Web 空闲门控，见 loading_timer_active）：任何非 tick 源消息都可能
         // 引入新动画/聚焦输入/摄像头启动，统一置回活跃；tick 消息自身不置（否则永不停止）。
         // 仅影响 Web 的发送侧门控，原生 backend 无条件发 LoadingTick 不受该标志影响。
@@ -593,9 +615,8 @@ impl Application {
                             }
                             // 处理 FrameAnimation 的 onTriggered 事件
                             if !anim_events.is_empty() {
-                                let view_registry = WidgetFactory::get_view_registry();
                                 for anim_event in anim_events {
-                                    view_registry.lock().await.trigger_event_with_callback(view_id, anim_event).await;
+                                    WidgetFactory::dispatch_event(view_id, anim_event).await;
                                 }
                                 // 回调可能更新了模型字段（如 frame_count）并经 apply_attr_bindings
                                 // 写回内部 Label，需再重绘一次把最新文本呈现出来。
@@ -643,9 +664,41 @@ impl Application {
                     }
                 }
             }
-            UiMessage::CloseWindow(window_id) => {
-                let mut windows_write = windows.write().await;
-                windows_write.remove(&window_id);
+            UiMessage::CloseRequested(window_id) => {
+                // Phase 1（统一 UI 执行上下文）：改造前这段流程整条跑在 winit 主线程的
+                // `block_on` 里（`WindowEvent::CloseRequested` / `UserEvent::CloseWindow` 两处），
+                // 于是用户的 `on_leave` 回调既停住 OS 事件泵、又跑在**非 UI-loop 线程**上。
+                // 现在 backend 只投递本消息：回调在本（泵）线程执行，OS 级销毁回投主线程。
+                let view_id = {
+                    let windows_read = windows.read().await;
+                    windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+                };
+                if let Some(vid) = view_id {
+                    WidgetFactory::on_view_leave(vid).await;
+                }
+                // 「窗口真正销毁」必须回事件循环主线程：winit `Window` 的 drop（Windows
+                // DestroyWindow / UIKit 主线程约束）只能在创建线程执行，末窗 `event_loop.exit()`
+                // 还需 `ActiveEventLoop` 句柄——两者泵侧都拿不到。无代理（core 单测 / headless
+                // 无窗口）时才退化为就地摘表，避免窗口永留表中影响后续断言。
+                Self::destroy_window(windows, window_id).await;
+            }
+            UiMessage::ImeCommit(window_id, text) => {
+                // 桌面/Android/iOS 的 `WindowEvent::Ime(Commit)`：改造前在 winit 主线程里
+                // `blocking_read` + 三连 `block_on`（编辑链 → 绑定同步 → 脏渲染 → 逐个派发回调），
+                // 中文打字期间 OS 泵被完全停住、回调线程也不对。现只投递字符串，全链在此执行。
+                Self::ime_event_to_window(windows, window_id, Self::IME_KIND_COMMIT, &text).await;
+            }
+            UiMessage::ImePreedit(window_id, text) => {
+                // 合成中/合成结束（`None` = 结束）。与 `ImeCommit` 同源，只把 preedit 文本交编辑链，
+                // 不产 widget 事件（`ime_event_to_window` 的 `kind=1` 分支已按此实现）。
+                Self::ime_event_to_window(windows, window_id, Self::IME_KIND_PREEDIT, &text.unwrap_or_default()).await;
+            }
+            UiMessage::HtmlEvent(msg) => {
+                // Html 组件 webview 的 `@load`/`@message`/… 回传：改造前主线程 `block_on` 直接
+                // `dispatch_html_event`（即在其上跑用户回调）。现由 backend 投到本消息，派发链
+                // 与点击回调走同一条泵线程；webview 自身的原生操作仍由其内部的
+                // `UserEvent::HtmlOp` 回投主线程（`wry::WebView` 是 `!Send`）。
+                WidgetFactory::dispatch_html_event(msg.window_id, &msg.handle, msg.kind).await;
             }
             UiMessage::UserInput(input) => {
                 warn!("user input: {:?}", input);
@@ -699,9 +752,8 @@ impl Application {
                             }
                             // FileDialog 认领后派发 @confirm(全路径)/@close（Upload 认领不产事件，表为空）。
                             if !picked_events.is_empty() {
-                                let view_registry = WidgetFactory::get_view_registry();
                                 for picked_event in picked_events {
-                                    view_registry.lock().await.trigger_event_with_callback(view_id, picked_event).await;
+                                    WidgetFactory::dispatch_event(view_id, picked_event).await;
                                 }
                             }
                         }
@@ -834,6 +886,10 @@ impl Application {
                                 WidgetFactory::sync_video_for_view(new_view_id);
                                 
                                 if let Some(vr) = WidgetFactory::get_view_ref(new_view_id) {
+                                    // 归类：生命周期路径（导航后新视图的一次性 `on_render` 投递）
+                                    // → 继续 `lock().await`：与 `render_tree_for_view_async` 的让路版
+                                    // 不同，此处没有「下一帧重投」的机制兜底，跳过即永久丢这个事件；
+                                    // 而新视图的回调队列此刻必为空，等锁不会 park 泵。
                                     let mut v = vr.lock().await;
                                     v.on_render().await;
                                     WidgetFactory::set_first_render_done(new_view_id);
@@ -877,10 +933,13 @@ impl Application {
                 }
             }
             UiMessage::SyncViewData { view_id } => {
-                // 显式把视图模型的行数据回推给组件：本臂跑在 UI 消息循环里，此刻无人持该视图的
-                // view_ref 异步锁（回调已在 trigger_event_with_callback 内取放完毕），故 sync_view_data
-                // 内部再锁 view_ref 不会自死锁——这正是请求要经 UiMessage 投递、而不是在回调里直接
-                // await 的原因（见 WidgetFactory::request_data_sync）。
+                // 显式把视图模型的行数据回推给组件：本臂跑在 UI 消息循环里，请求要经 UiMessage
+                // 投递而不是在回调里直接 await，是为了不与回调持有的 `view_ref` 异步锁正面相遇
+                // （见 `WidgetFactory::request_data_sync`）。
+                // Phase 2 起回调改同线程并发任务，本臂被处理时该视图的回调**可能仍在途**：
+                // 下面三步内部均为让路版 `try_lock`（D3），拿不到锁就跳过本次——不丢终态，因为
+                // 回调任务的收尾（`app::callback_pump::run_round`）会无条件补做同一组
+                // `sync_view_data` + 绑定重放 + 补投渲染。这正是「等锁」换成「下帧生效」的形态。
                 WidgetFactory::sync_view_data(view_id).await;
                 // 一并重放 {{}} 属性绑定与布局绑定（与回调收尾路径同三步；无布局绑定的视图在
                 // apply_layout_bindings 内立即早返回，不产生整树重建）。
@@ -915,13 +974,70 @@ impl Application {
         }
     }
 
+    /// `UiMessage::ImeText` 的 kind：提交串（等价桌面/iOS 的 `Ime::Commit`）。
+    pub(crate) const IME_KIND_COMMIT: i32 = 0;
+    /// `UiMessage::ImeText` 的 kind：合成串（等价 `Ime::Preedit`，空串=合成结束）。
+    pub(crate) const IME_KIND_PREEDIT: i32 = 1;
+    /// `UiMessage::ImeText` 的 kind：删除光标前 N 个字符（`text` 为 N 的十进制串）。
+    pub(crate) const IME_KIND_BACKSPACE: i32 = 2;
+    /// `UiMessage::ImeText` 的 kind：键盘弹起结果上报（仅写日志，不进编辑链）。
+    pub(crate) const IME_KIND_SHOWN_REPORT: i32 = 4;
+
+    /// 把一次 IME 输入汇入**指定窗口**的编辑链：commit→`handle_ime_commit`、
+    /// preedit→`handle_ime_preedit`、退格→N 次 Backspace 键事件、动作键→Enter 键事件，
+    /// 随后同步绑定、标脏重绘并派发产出的组件事件。
+    ///
+    /// 三条入口共用本函数：桌面/iOS/Android 的 `UiMessage::ImeCommit`/`ImePreedit`（Phase 1
+    /// 起自 winit 主线程迁入）与 Android JNI 的 `UiMessage::ImeText`（不带窗口 id，逐窗口尝试）。
+    /// 窗口/视图缺失时静默返回（与改造前主线程分支的 `if let Some` 语义一致）。
+    /// 锁序：windows(读瞬) → widget_registry → **释放后才 await**（`sync_bindings_to_view`
+    /// 与 `dispatch_event` 都要跨 await，绝不能持表锁或 registry 锁进入）。
+    async fn ime_event_to_window(windows: &WindowMap, window_id: u64, kind: i32, text: &str) {
+        let view_id = {
+            let windows_read = windows.read().await;
+            windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
+        };
+        let Some(view_id) = view_id else { return };
+        let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) else { return };
+        let widget_events = {
+            let mut registry = widget_registry.lock().unwrap();
+            match kind {
+                Self::IME_KIND_COMMIT => registry.handle_ime_commit(text),
+                Self::IME_KIND_PREEDIT => {
+                    // preedit：空串=合成结束（None），与 winit `Ime::Preedit` 的原始处理体对齐
+                    registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.to_string()) });
+                    Vec::new()
+                }
+                Self::IME_KIND_BACKSPACE => {
+                    // deleteSurroundingText(before, _)：按 before 个数连发 Backspace
+                    let n = text.parse::<usize>().unwrap_or(1).min(64);
+                    let mut evs = Vec::new();
+                    for _ in 0..n {
+                        evs.extend(registry.handle_key_event("Backspace", KeyMods::default()));
+                    }
+                    evs
+                }
+                _ => registry.handle_key_event("Enter", KeyMods::default()),
+                // ↑ kind=3（回车 / 键盘动作键 send 等）与未知 kind 的兜底，行为与改造前逐字一致。
+            }
+        };
+        WidgetFactory::sync_bindings_to_view(view_id).await;
+        Self::render_dirty_window(windows, window_id).await;
+        if !widget_events.is_empty() {
+            for widget_event in widget_events {
+                WidgetFactory::dispatch_event(view_id, widget_event).await;
+            }
+            Self::render_dirty_window(windows, window_id).await;
+        }
+    }
+
     /// 处理 Android 软键盘文本回投（`UiMessage::ImeText`）：kind 语义见 event.rs 变体注释。
-    /// 逐窗口尝试（同 PasteResult 模式）：commit→handle_ime_commit、preedit→handle_ime_preedit、
-    /// 删除→N 次 Backspace 键事件、动作键→Enter 键事件；随后同步绑定并标脏重绘、派发事件。
+    /// JNI 侧不带窗口 id，故逐窗口尝试（同 PasteResult 模式），每窗走 [`Self::ime_event_to_window`]
+    /// 这一条与桌面/iOS 共用的编辑链。
     async fn handle_ime_text(windows: &WindowMap, kind: i32, text: &str) {
         // 键盘弹起结果上报（壳 HuiyuIme.show 三重兜底后经 nText 回投）：仅写日志取证，
         // 不进编辑链——否则上报串会被当成 Enter/文本注入聚焦输入。
-        if kind == 4 {
+        if kind == Self::IME_KIND_SHOWN_REPORT {
             tracing::warn!("android IME 弹起结果: {text}");
             return;
         }
@@ -929,43 +1045,25 @@ impl Application {
         let window_keys: Vec<u64> = windows_read.keys().copied().collect();
         drop(windows_read);
         for window_id in window_keys {
-            let view_id = {
-                let windows_read = windows.read().await;
-                windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
-            };
-            let Some(view_id) = view_id else { continue };
-            let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) else { continue };
-            let widget_events = {
-                let mut registry = widget_registry.lock().unwrap();
-                match kind {
-                    0 => registry.handle_ime_commit(text),
-                    1 => {
-                        // preedit：空串=合成结束（None），与桌面 Ime::Preedit 处理体对齐
-                        registry.handle_ime_preedit(if text.is_empty() { None } else { Some(text.to_string()) });
-                        Vec::new()
-                    }
-                    2 => {
-                        // deleteSurroundingText(before, _)：按 before 个数连发 Backspace
-                        let n = text.parse::<usize>().unwrap_or(1).min(64);
-                        let mut evs = Vec::new();
-                        for _ in 0..n {
-                            evs.extend(registry.handle_key_event("Backspace", KeyMods::default()));
-                        }
-                        evs
-                    }
-                    _ => registry.handle_key_event("Enter", KeyMods::default()),
-                }
-            };
-            WidgetFactory::sync_bindings_to_view(view_id).await;
-            Self::render_dirty_window(windows, window_id).await;
-            if !widget_events.is_empty() {
-                let view_registry = WidgetFactory::get_view_registry();
-                for widget_event in widget_events {
-                    view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
-                }
-                Self::render_dirty_window(windows, window_id).await;
-            }
+            Self::ime_event_to_window(windows, window_id, kind, text).await;
         }
+    }
+
+    /// 销毁一个窗口的**OS 侧部分**：投递 [`UserEvent::DestroyWindow`] 回事件循环主线程。
+    ///
+    /// 为什么泵侧不自己 `windows.remove()`：`winit::window::Window` 的 drop 必须在创建线程
+    /// （Windows 侧 DestroyWindow、iOS/macOS 侧 UIKit 主线程约束），UI 线程摘表会让 OS 窗口
+    /// 悬挂、末窗也永不 `event_loop.exit()`；且 `exit()` 需要 `ActiveEventLoop` 句柄，泵侧拿不到。
+    /// 无 `event_loop_proxy`（core 单测、headless 无窗口）时才就地摘表兜底。
+    /// Web(wasm) 的「主线程」与泵是同一条 JS 线程、且 tokio 锁的 `blocking_*` 在 wasm 不可调用，
+    /// 故由 backend 自己在主线程用 `try_write` 非阻塞摘表（见 `platform-web` 的 `DestroyWindow` 臂）。
+    async fn destroy_window(windows: &WindowMap, window_id: u64) {
+        if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
+            let _ = proxy.send_event(UserEvent::DestroyWindow(window_id));
+            return;
+        }
+        let mut windows_write = windows.write().await;
+        windows_write.remove(&window_id);
     }
 
     /// 对指定窗口执行脏渲染：仅重新渲染标记为脏的 Widget，优化渲染性能。
@@ -1289,12 +1387,19 @@ impl Application {
         self.event_loop_proxy.as_ref().unwrap().send_event(user_event).unwrap();
     }
 
-    /// 关闭指定 ID 的窗口：投递 [`UserEvent::CloseWindow`] 回 winit 主线程销毁窗口。
+    /// 关闭指定 ID 的窗口：投递 [`UiMessage::CloseRequested`] 给 UI 消息循环。
     ///
-    /// 桌面端在主线程执行与点击标题栏关闭完全一致的销毁流程（含 webview 清理、
-    /// `on_view_leave` 回调、窗口表移除与**末窗退出事件循环**）；非桌面 backend 仅从
-    /// 窗口表移除。发送失败（事件循环已退出等）静默忽略，不会 panic。
+    /// Phase 1 起改走泵侧（改造前直投 `UserEvent::CloseWindow`，其主线程臂内联 `block_on`
+    /// 跑用户 `on_view_leave`，既停住 OS 泵又跑错线程）：泵先跑完视图离开回调，再把
+    /// 「OS 级销毁」（webview 清场、窗口 drop、末窗退出）经 [`UserEvent::DestroyWindow`]
+    /// 回投主线程执行。发送失败（事件循环已退出等）静默忽略，不会 panic。
     pub fn close_window(window_id: u64) {
+        if let Some(sender) = Self::get_ui_sender() {
+            let _ = sender.send(UiMessage::CloseRequested(window_id));
+            return;
+        }
+        // 泵尚未启动（理论上只出现在装配早期/无 UI 循环的 headless 场景）：退回事件循环代理，
+        // 由 backend 的 `UserEvent::CloseWindow` 臂再转投泵侧。
         if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
             let _ = proxy.send_event(UserEvent::CloseWindow(window_id));
         }
@@ -1948,18 +2053,24 @@ impl Application {
                         };
 
                         if let Some(view_id) = view_id {
-                            let view_registry = WidgetFactory::get_view_registry();
-                            let mut any_handler_ran = false;
+                            let mut any_handler_ran_inline = false;
                             for widget_event in widget_events {
-                                if view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await {
-                                    any_handler_ran = true;
+                                if matches!(
+                                    WidgetFactory::dispatch_event_status(view_id, widget_event).await,
+                                    crate::ui::widget_factory::DispatchOutcome::RanInline
+                                ) {
+                                    any_handler_ran_inline = true;
                                 }
                             }
-                            // 点击回调可能增删/替换了数据绑定字段（Table/List/Tree/Cascader 的行 Vec 模型）。
-                            // trigger_event_with_callback 仅回推 {{}} 属性绑定（文本/值），不覆盖 `data:` 行数据；
-                            // 故此处补一次 sync_view_data 把最新模型行数据重新注入组件（与 UpdateRegion 路径一致）。
-                            // set_*_data 会把目标组件标脏 / 置 needs_full_render，紧随其后的 render_dirty_window 即重绘。
-                            if any_handler_ran {
+                            // 点击回调可能增删/替换了数据绑定字段（Table/List/Tree/Cascader 的行 Vec 模型），
+                            // dispatch_event 仅回推 {{}} 属性绑定（文本/值），不覆盖 `data:` 行数据，故要补
+                            // 一次 sync_view_data 把最新模型行数据重新注入组件（与 UpdateRegion 路径一致）。
+                            //
+                            // ⚠ Phase 2 起「回调后收尾」已归回调任务自己（`callback_pump::run_round`），
+                            // 本步因此**只在串行兜底路径**（无 TaskOps 槽位，回调已就地跑完）执行：事件
+                            // 已入队时在此同步，做的全是「回调前」的模型——白付一次整表全量回灌，还会把
+                            // 目标组件标脏、逼出紧随其后那一帧陈旧重绘（曾是点击卡顿的来源之一）。
+                            if any_handler_ran_inline {
                                 WidgetFactory::sync_view_data(view_id).await;
                             }
                         }
@@ -1970,9 +2081,8 @@ impl Application {
                 // M18·D1 多例：事件已随来源 rail_id 收集，逐条按其视图触发。
                 let had_rail_click = !rail_events.is_empty();
                 if had_rail_click {
-                    let view_registry = WidgetFactory::get_view_registry();
                     for (rail_id, rail_event) in rail_events {
-                        view_registry.lock().await.trigger_event_with_callback(rail_id, rail_event).await;
+                        WidgetFactory::dispatch_event(rail_id, rail_event).await;
                     }
                 }
 
@@ -2024,15 +2134,18 @@ impl Application {
                             win.view_id
                         };
                         if let Some(view_id) = view_id {
-                            let view_registry = WidgetFactory::get_view_registry();
-                            let mut any_handler_ran = false;
+                            let mut any_handler_ran_inline = false;
                             for widget_event in widget_events {
-                                if view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await {
-                                    any_handler_ran = true;
+                                if matches!(
+                                    WidgetFactory::dispatch_event_status(view_id, widget_event).await,
+                                    crate::ui::widget_factory::DispatchOutcome::RanInline
+                                ) {
+                                    any_handler_ran_inline = true;
                                 }
                             }
                             // @click 回调可能修改 List 行数据模型，补一次 sync_view_data 重新注入。
-                            if any_handler_ran {
+                            // 门控理由同上（按下派发处）：已入队的事件在此同步只会同步到「回调前」的模型。
+                            if any_handler_ran_inline {
                                 WidgetFactory::sync_view_data(view_id).await;
                             }
                         }
@@ -2115,9 +2228,8 @@ impl Application {
                         WidgetFactory::sync_bindings_to_view(view_id).await;
                         
                         if !widget_events.is_empty() {
-                            let view_registry = WidgetFactory::get_view_registry();
                             for widget_event in widget_events {
-                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                WidgetFactory::dispatch_event(view_id, widget_event).await;
                             }
                         }
 
@@ -2261,17 +2373,15 @@ impl Application {
                     // 派发拖拽/移动期间产生的事件（如 Slider 拖动实时 @input）
                     if !drag_events.is_empty() {
                         if let Some(view_id) = view_id {
-                            let view_registry = WidgetFactory::get_view_registry();
                             for widget_event in drag_events {
-                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                WidgetFactory::dispatch_event(view_id, widget_event).await;
                             }
                         }
                     }
                     // 常驻层拖拽事件按其来源 rail_id 触发（回调在该 rail 的 ViewInfo.callback_handlers 内）。
                     if !rail_drag_events.is_empty() {
-                        let view_registry = WidgetFactory::get_view_registry();
                         for (rail_id, widget_event) in rail_drag_events {
-                            view_registry.lock().await.trigger_event_with_callback(rail_id, widget_event).await;
+                            WidgetFactory::dispatch_event(rail_id, widget_event).await;
                         }
                     }
                 }
@@ -2303,9 +2413,8 @@ impl Application {
                         }
 
                         if !widget_events.is_empty() {
-                            let view_registry = WidgetFactory::get_view_registry();
                             for widget_event in widget_events {
-                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                WidgetFactory::dispatch_event(view_id, widget_event).await;
                             }
                         }
                     }
@@ -2396,9 +2505,8 @@ impl Application {
 
                         if !widget_events.is_empty() {
                             if let Some(view_id) = view_id {
-                                let view_registry = WidgetFactory::get_view_registry();
                                 for widget_event in widget_events {
-                                    view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                    WidgetFactory::dispatch_event(view_id, widget_event).await;
                                 }
                             }
                         }
@@ -2434,9 +2542,8 @@ impl Application {
 
                         if !widget_events.is_empty() {
                             if let Some(view_id) = view_id {
-                                let view_registry = WidgetFactory::get_view_registry();
                                 for widget_event in widget_events {
-                                    view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                    WidgetFactory::dispatch_event(view_id, widget_event).await;
                                 }
                             }
                         }
@@ -2473,9 +2580,8 @@ impl Application {
                     // 派发滚动等滚轮产生的语义事件（@scroll 等），与点击/双击同经回调分发
                     if !widget_events.is_empty() {
                         if let Some(view_id) = view_id {
-                            let view_registry = WidgetFactory::get_view_registry();
                             for widget_event in widget_events {
-                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                WidgetFactory::dispatch_event(view_id, widget_event).await;
                             }
                         }
                     }
@@ -2509,9 +2615,8 @@ impl Application {
 
                     if !widget_events.is_empty() {
                         if let Some(view_id) = view_id {
-                            let view_registry = WidgetFactory::get_view_registry();
                             for widget_event in widget_events {
-                                view_registry.lock().await.trigger_event_with_callback(view_id, widget_event).await;
+                                WidgetFactory::dispatch_event(view_id, widget_event).await;
                             }
                         }
                         Self::render_dirty_window(windows, window_id).await;
@@ -2530,6 +2635,15 @@ pub enum UserEvent {
     UserInput(String),
     /// 关闭窗口事件（携带目标窗口 ID）
     CloseWindow(u64),
+    /// **OS 级**窗口销毁（携带目标窗口 ID）：Phase 1「统一 UI 执行上下文」新增。
+    ///
+    /// 由 UI 泵在处理完 [`UiMessage::CloseRequested`](crate::event::event::UiMessage::CloseRequested)
+    /// 的用户回调（`on_view_leave`）后投递，backend 在 `user_event`（事件循环主线程）里只做
+    /// 「无 UI 逻辑」的三件事：丢弃该窗名下主线程持有的 Html WebView、从窗口表移除
+    /// （`winit::window::Window` 的 drop 必须在创建线程）、末窗 `event_loop.exit()`。
+    /// 这些都必须留在主线程，且**不含任何用户回调**，故不违反「回调只在 UI 线程」的契约。
+    /// 取代原先 `CloseWindow` 臂里内联的 `block_on(on_view_leave)`（那正是被消灭的站点）。
+    DestroyWindow(u64),
     /// 拖动窗口事件（携带目标窗口 ID）：专供无边框（borderless）窗口自绘标题栏后
     /// 发起系统级窗口移动。因 `drag_window` 需在持有窗口的 winit 主线程调用，故由各
     /// backend 的回调经 `event_loop_proxy` 投递回主线程，在 `user_event` 中释完锁后执行。
@@ -2552,7 +2666,7 @@ pub enum UserEvent {
     /// Html 组件 webview **原生侧→DSL 回调**事件：由 wry 的 `on_page_load_handler` /
     /// `document_title_changed_handler` / `ipc_handler` / `navigation_handler` /
     /// `evaluate_script_with_callback` 捕获后经 `event_loop_proxy` 投递回主线程，在 `user_event`
-    /// 里按句柄解析 (view_id, widget_id) 并 `trigger_event_with_callback` 命中 DSL `@load`/`@message`/
+    /// 里按句柄解析 (view_id, widget_id) 并 `WidgetFactory::dispatch_event` 命中 DSL `@load`/`@message`/
     /// `@navigate`/`@titlechange`/`@evalresult` 回调。变体无条件定义；未开 backend 兜底忽略。
     HtmlEvent(HtmlEventMsg),
     /// 专供 Android 软键盘桥的**空操作唤醒事件**：`ime_mode` 信号由 huiyu-ui-loop 线程写入，

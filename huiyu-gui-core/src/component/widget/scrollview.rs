@@ -372,6 +372,14 @@ struct CachedWidget {
 // 用于区分「顶层 ScrollView」（用整页上一帧 front_buffer 平移复用）与
 // 「嵌套在祖先 ScrollView 内的 ScrollView」（必须用当前主缓冲区自我平移，
 // 否则会被父滚动的像素覆盖而钉在原位）。线程局部在渲染调用栈中自动递归生效。
+//
+// 【Phase 2 并发化的安全依据（审计结论，勿凭印象改动）】
+// 本标志的两个进入点（`ScrollView::render`、`ScrollNestGuard::host_content()` 于 tab.rs）
+// 都在**同步** `fn render(&self, ..)` 调用栈内：守卫从创建到 drop 之间只有同步调用
+// （子组件 render 也是同步 trait 方法），全链路**没有一个 `.await`**。
+// Phase 2 把回调改成「同 UI 线程的并发任务」后，任务只在 `.await` 处交替，
+// 而这里根本没有 `.await` 可供插入 → 任何时刻读到的 `IN_SCROLLVIEW` 都来自当前渲染栈，
+// 不会看到别的任务留下的残值。故无需改成视图字段或 task_local。
 thread_local! {
     static IN_SCROLLVIEW: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }
@@ -391,6 +399,114 @@ impl Drop for ScrollNestGuard {
     fn drop(&mut self) {
         IN_SCROLLVIEW.with(|c| c.set(self.0));
     }
+}
+
+/// 本帧「父层刚用不透明纯色铺满内容区」的记账状态（建立见 [`ChildCoatGuard`]）。
+struct ChildCoat {
+    /// 父层铺底的实际颜色（不透明纯色，含 alpha 一起比对）
+    color: huiyu_gui_ui::style::color::Color,
+    /// 自铺底以来被兄弟图元染指过的矩形（屏幕逻辑坐标 x0,y0,x1,y1）
+    painted: Vec<(f32, f32, f32, f32)>,
+}
+
+thread_local! {
+    static CHILD_COAT: std::cell::RefCell<Option<ChildCoat>> = const { std::cell::RefCell::new(None) };
+}
+
+/// RAII 守卫：ScrollView 在全量重绘路径铺完不透明纯色底后进入，离开时结束记账。
+///
+/// 只在**全量重绘路径**建立：局部重绘/条带补绘路径依赖子件自铺背景擦除上一帧旧像素
+/// （Label 的擦除条带、动态文本变短后的右侧残留都靠它），在那里省掉铺底会直接复现
+/// 本容器反复吃亏的残影缺陷。
+pub(crate) struct ChildCoatGuard;
+
+impl ChildCoatGuard {
+    /// 建立新一层记账。嵌套时外层记账此刻已经作废——内层容器渲染必然染指外层区域，
+    /// 把外层那份「画布还等于底色」的断言带回来是错的，故 [`Drop`] 恢复 `None`。
+    fn begin(color: huiyu_gui_ui::style::color::Color) -> Self {
+        CHILD_COAT.with(|c| {
+            *c.borrow_mut() = Some(ChildCoat { color, painted: Vec::new() })
+        });
+        ChildCoatGuard
+    }
+}
+
+impl Drop for ChildCoatGuard {
+    fn drop(&mut self) {
+        CHILD_COAT.with(|c| *c.borrow_mut() = None);
+    }
+}
+
+/// 子件询问并登记：`rect`（含其自身可能溢出的绘制范围）本帧是否仍完全等于父层底色
+/// `color`。返回 true 表示子件可以省掉自身那次**同色**铺底而不改变任何像素。
+///
+/// 无论返回与否，`rect` 都会被登记为「本帧该子件已在此绘制」——省掉的只是底色填充，
+/// 文字仍然要画上去，后续与它重叠的兄弟因此不能再省。这就是「跳过铺底」与「照常
+/// 铺底」逐像素等价的全部依据：只有当 rect 内此前只被这层同色底覆盖过时，两种做法
+/// 写入的颜色才完全相同。
+pub(crate) fn child_coat_may_skip(rect: (f32, f32, f32, f32), color: huiyu_gui_ui::style::color::Color) -> bool {
+    CHILD_COAT.with(|slot| match &mut *slot.borrow_mut() {
+        None => false,
+        Some(coat) => {
+            let skip = coat.color == color
+                && !coat.painted.iter().any(|p| rects_overlap(&p, &rect));
+            #[cfg(test)]
+            CHILD_COAT_STATS.fetch_add(if skip { 1 } else { 1 << 32 }, std::sync::atomic::Ordering::Relaxed);
+            coat.painted.push(rect);
+            skip
+        }
+    })
+}
+
+/// 整体作废本帧记账：父层底色之后又画了**真实绘制范围无法确证**的内容（非 Label 的
+/// 兄弟、网格底纹、条带补绘等）。保守退回「每个子件自铺背景」，一帧内即可自愈，
+/// 不需要任何额外状态跟踪。
+pub(crate) fn child_coat_invalidate() {
+    CHILD_COAT.with(|slot| *slot.borrow_mut() = None);
+}
+
+/// 矩形是否真的有重叠面积（边线相接不算）：与 [`child_coat_may_skip`] 的判据一致。
+fn rects_overlap(a: &(f32, f32, f32, f32), b: &(f32, f32, f32, f32)) -> bool {
+    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+}
+
+/// 单测用的铺底消除开关覆写：0=按环境变量，1=强制启用，2=强制禁用。
+///
+/// 正确性测试必须能在同一进程里只切换这一项做逐像素对照，不能依赖进程级 OnceLock
+/// 的环境变量（先到先得、无法回退，用例之间还会互相污染）。
+#[cfg(test)]
+static CHILD_COAT_TEST_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// 单测计数：低 32 位 = 省掉铺底的次数，高 32 位 = 照常铺底的次数。
+///
+/// 用于证明等价性用例不是「两条都没铺底所以当然相等」的空转断言。
+#[cfg(test)]
+static CHILD_COAT_STATS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 单测：读取并清零 [`CHILD_COAT_STATS`]，返回（省掉铺底次数, 照常铺底次数）。
+#[cfg(test)]
+pub(crate) fn child_coat_take_stats() -> (u64, u64) {
+    let v = CHILD_COAT_STATS.swap(0, std::sync::atomic::Ordering::Relaxed);
+    (v & 0xFFFF_FFFF, v >> 32)
+}
+
+/// 关掉子件冗余铺底消除（`HYGUI_CHILD_COAT=0`）：留实机 A/B 对照旋钮，口径与
+/// `HYGUI_SCROLL_BLIT` / `HYGUI_PAR_RASTER` 一致——收益是否存在必须能量出来，
+/// 而不是靠读注释。
+fn child_coat_enabled() -> bool {
+    #[cfg(test)]
+    {
+        match CHILD_COAT_TEST_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => return true,
+            2 => return false,
+            _ => {}
+        }
+    }
+    static WANTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WANTED.get_or_init(|| match std::env::var("HYGUI_CHILD_COAT") {
+        Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
+        Err(_) => true,
+    })
 }
 
 /// ScrollView 滚动容器组件
@@ -6047,6 +6163,11 @@ impl ScrollView {
     /// `dirty` 为 Some((top, bottom)) 时，只渲染与该纵向区间相交的子组件，
     /// 用于双缓冲滚动：滚动时只需重绘新露出的窄条，其余像素由上一帧平移复用。
     fn render_template_content(&self, render: &mut dyn Render, dirty: Option<(f32, f32)>) {
+        // 条带补绘路径不建立铺底记账，且它只补画窄带：带外的兄弟并未在本帧被重新铺底，
+        // 外层若还留着记账必须作废（否则会误以为整块区域仍等于父层底色）。
+        if dirty.is_some() {
+            child_coat_invalidate();
+        }
         self.prepare_layout();
 
         // 直接借用缓存布局中的 positions 迭代，避免每次滚动克隆整个位置数组
@@ -6107,6 +6228,13 @@ impl ScrollView {
             };
             if let Some(widget_ptr) = cached_widget_map.get(&comp_id) {
                 if let Ok(mut widget) = widget_ptr.lock() {
+                    // 只有 Label 能精确登记自己的真实绘制范围（背景条带宽度与实测文本宽
+                    // 都在它自己手里）；其他子件可能画出布局矩形之外（徽标外溢、阴影、
+                    // 图片、嵌套容器整块铺底），后续兄弟因此失去可靠的重叠判据，
+                    // 本帧剩余子件一律照常自铺背景。
+                    if !widget.as_any().is::<crate::component::widget::label::Label>() {
+                        child_coat_invalidate();
+                    }
                     let (ww, wh) = widget.get_size();
                     let (wx, wy) = widget.get_position();
                     // TextArea 正在拖拽右下角握把改变自身尺寸时，跳过"尺寸复位"：
@@ -6600,6 +6728,9 @@ impl Widget for ScrollView {
             // 重绘自身矩形（含背景），直接覆盖绘制即可。仅确认上一帧画面仍可复用。
             let reused = render.can_reuse_frame();
             if reused {
+                // 本路径靠子件自铺背景擦除旧像素，绝不能让子件省掉铺底；同时这些脏子件
+                // 的真实绘制范围（图片/徽标/阴影）无从确证，外层若有铺底记账一律作废。
+                child_coat_invalidate();
                 let _bg = self.background_color.as_ref().map(|cs| cs.unwrap_or_color(theme.surface_color)).unwrap_or(theme.surface_color);
                 let mut touches_decoration = false;
                 for child in dirty_children.iter() {
@@ -6713,10 +6844,34 @@ impl Widget for ScrollView {
 
         // ============ 全量重绘路径（首帧 / 尺寸变化 / 无滚动 / 无法复用）============
         // 仅清空内容区，滚动条列在 render_scrollbar 内单独局部清除
-        render.clear_rect(self.x as i32, self.y as i32, inner_w as u32, self.height as u32);
-
-        // 容器背景（限定内容区）
+        //
+        // 【冗余擦除消除】容器底色为**不透明纯色**时，紧随其后的底色填充会把同一矩形
+        // 逐像素改写，`clear_rect` 那一遍整视口写入（Retina 2160×1440 下 12MB）纯属白付。
+        // 实测依据：滚动帧 raster 相耗时与「整视口铺底遍数」成正比（条带 blit 对照下只画
+        // 8% 面积时 raster 3.95ms → 0.52ms），故省掉一遍铺底即省约 1/3 的 raster 耗时。
+        // 脏区记账不受影响：填充走 draw_shape 的快速矩形路径，内部按实际写入范围
+        // `add_damage_logical` 登记，覆盖范围与被省掉的擦除区一致。
+        //
+        // ⚠ 分数 DPI 下仍保留擦除：`clear_rect` 的物理取整（`(v*sf) as i32` 截断）与
+        // `fill_rect` 的裁剪求交可能差一物理像素列，省掉擦除就会把那列陈旧像素留在画面
+        // 上（正是本容器历史上「滚动残影」的那类不可自愈缺陷）。宁多付一遍铺底。
         let bg_style = self.background_color.clone().unwrap_or(ColorStyle::Color(theme.surface_color));
+        let sf = self.render_scale.get();
+        let int_scale = (sf - sf.round()).abs() < 0.01;
+        let bg_covers_clear = match &bg_style {
+            ColorStyle::Color(c) => c.alpha == 255,
+            // 渐变走独立填充函数，不透明性取决于色标，保守按「仍需擦除」处理
+            _ => false,
+        };
+        if !(int_scale && bg_covers_clear) {
+            render.clear_rect(self.x as i32, self.y as i32, inner_w as u32, self.height as u32);
+        }
+        // 铺底色实际用的不透明纯色（`bg_style` 随后被 DrawAttr 取走，这里先留一份）
+        let coat_color = match &bg_style {
+            ColorStyle::Color(c) if c.alpha == 255 => Some(*c),
+            _ => None,
+        };
+        // 容器背景（限定内容区）
         let bg_rect = Rectangle::new(self.x as i32, self.y as i32, inner_w as i32, self.height as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(bg_style)))));
@@ -6728,9 +6883,32 @@ impl Widget for ScrollView {
 
         // 渲染内容模板（裁剪 + 滚动偏移），裁剪区限定在内容区，不越界
         if self.content_template.borrow().is_some() {
+            // 【子件冗余铺底消除】容器刚把整块内容区铺成不透明纯色，视口内的文本类子件
+            // 再各铺一遍同色底就是重复写像素：实测 raster 相耗时与「整视口铺底遍数」
+            // 成正比，省掉这一遍可去掉约一半的填充面积（见 child_coat_may_skip 文档）。
+            // 记账成立的四条前提全部逐帧核对，任何一条不满足即退回子件自铺：
+            //  ① 本次铺底是不透明**纯色**（渐变由色标决定不透明性，不作保证）；
+            //  ② DPI 为整数（分数 DPI 下取整边界会让底色与裁剪区差一列，正是残影那类缺陷）；
+            //  ③ 没有网格底纹（线画在底色之上，子件省掉铺底就会让网格线从字间透出来）；
+            //  ④ 兄弟之间不重叠（由 Label 逐个登记自己的真实绘制范围来保证，见下）。
+            // 不能建立时也要作废外层记账：本容器的底色已经染指外层区域。
+            let _coat_guard = match coat_color {
+                Some(c)
+                    if int_scale && self.grid_size <= 0.0 && child_coat_enabled() =>
+                {
+                    Some(ChildCoatGuard::begin(c))
+                }
+                _ => {
+                    child_coat_invalidate();
+                    None
+                }
+            };
             render.push_clip(self.x as i32, self.y as i32, inner_w as u32, self.height as u32);
             self.render_template_content(render, None);
             render.pop_clip();
+        } else {
+            // 没有内容模板也要作废：外层若有记账，本容器的底色刚刚已把它盖掉了
+            child_coat_invalidate();
         }
 
         // 绘制滚动条（仅在滚动条独占列内局部更新）
@@ -7159,6 +7337,394 @@ mod inner_calendar_change_tests {
                 .unwrap().get_selected_date().is_none(),
             "清除后应不再处于选中态"
         );
+    }
+}
+
+/// 子件冗余铺底消除（ChildCoat）的等价性与陈旧像素守护测试。
+///
+/// 三条红线：
+///  ① 只切换 ChildCoat 这一个开关，同一页渲染出的呈现缓冲必须**逐像素相同**——
+///     省掉的那一遍铺底不许改变任何颜色；
+///  ② 该省的地方必须真的省了（`child_coat_take_stats` 计数），否则 ① 只是
+///     「两边都没省所以当然相等」的空转断言；
+///  ③ 把整块画布涂成毒色后逼一次全量重绘，画面里不得残留任何毒色——这一条同时
+///     钉住 Fix A（省掉 clear_rect）与 ChildCoat（依赖父层底色覆盖整块内容区）
+///     的前提：陈旧像素必须被写掉，而不是被「反正会重铺一遍」的假设放过。
+/// 用例共用一把锁：开关覆写是进程级 static，并行执行会互相污染。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod child_coat_tests {
+    use super::*;
+    use crate::component::widget::label::{BgSource, Label};
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+    use huiyu_gui_ui::style::color::Color;
+    use std::sync::atomic::Ordering;
+
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    const W: f32 = 320.0;
+    const H: f32 = 120.0;
+    /// 毒色（呈现缓冲是 0RGB：R 在 16..24 位）
+    const POISON: u32 = 0x00FF_0000;
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    fn label(id: u64, text: &str, w: f32, h: f32) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.id = id;
+        c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+        c.attributes.insert("width".to_string(), px(w));
+        c.attributes.insert("height".to_string(), px(h));
+        c
+    }
+
+    /// 文本列表页：12 行互不重叠、文本不溢出控件宽（VLayout 每行独占一段纵向区间）。
+    /// 行高 24 × 12 = 288 > 视口 120：内容必须真的可滚，否则 `restore_scroll_offset`
+    /// 会被钳回 0，第二帧走「无变化早退」，用例就成了空转。
+    fn text_list(sv: &mut ScrollView) {
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 91000;
+        for i in 0..12 {
+            root.children.push(label(91001 + i, &format!("第 {i} 行 文本"), 300.0, 24.0));
+        }
+        sv.set_content_template(Some(root));
+    }
+
+    /// 卡片页：容器铺 A 色、Label 显式 B 色（父层底色与子件底色不同色，不许省）。
+    fn card_list(sv: &mut ScrollView) {
+        sv.background_color = Some(ColorStyle::Color(Color::rgb(240, 245, 250)));
+        text_list(sv);
+        for i in 0..12 {
+            let w = sv.find_widget_by_id(91001 + i).expect("行内 Label 应已建件");
+            let mut guard = w.lock().unwrap();
+            if let Some(lab) = guard.as_any_mut().downcast_mut::<Label>() {
+                lab.set_background(Color::rgb(255, 255, 255));
+            }
+        }
+    }
+
+    /// 继承底色页：容器铺 A 色，Label 由框架注入 `BgSource::Explicit(A)`（同色，应省）。
+    fn inherited_list(sv: &mut ScrollView) {
+        sv.background_color = Some(ColorStyle::Color(Color::rgb(240, 245, 250)));
+        text_list(sv);
+        for i in 0..12 {
+            let w = sv.find_widget_by_id(91001 + i).expect("行内 Label 应已建件");
+            let mut guard = w.lock().unwrap();
+            if let Some(lab) = guard.as_any_mut().downcast_mut::<Label>() {
+                lab.set_inherited_bg(Some(BgSource::Explicit(Color::rgb(240, 245, 250))));
+            }
+        }
+    }
+
+    /// 溢出重叠页：SV 直接子级是 HLayout 摊平出来的两个 Label，A 的文字宽出自己的
+    /// 布局矩形（60）伸进 B 的地盘。行内第一个兄弟（A）此前无人绘制，省掉铺底是
+    /// **合法**的；B 与 A 的条带相交，必须照常自铺——否则 A 溢出的字形会从 B 的字间
+    /// 透出来，与参照缓冲必然不同。
+    fn overflow_overlap(sv: &mut ScrollView) {
+        let mut row = Component::new("HLayout".to_string());
+        row.id = 91100;
+        row.children.push(label(91101, "很长的一行文字用来溢出自己的布局矩形范围", 60.0, 24.0));
+        row.children.push(label(91102, "后", 200.0, 24.0));
+        sv.set_content_template(Some(row));
+    }
+
+    /// 按 `setup` 造页、依次滚到 `offsets` 并整帧渲染，返回最后的呈现缓冲。
+    /// `switch` = [`CHILD_COAT_TEST_OVERRIDE`]：1 强制开、2 强制关。
+    fn page_buf(setup: fn(&mut ScrollView), scale: f32, offsets: &[f32], switch: u8) -> Vec<u32> {
+        CHILD_COAT_TEST_OVERRIDE.store(switch, Ordering::Relaxed);
+        let mut sv = ScrollView::new(0.0, 0.0, W, H);
+        setup(&mut sv);
+        let (pw, ph) = ((W * scale) as usize, (H * scale) as usize);
+        let mut render = TinySkiaRender::new(pw as u32, ph as u32);
+        render.set_scale_factor(scale);
+        let mut buf = vec![0u32; pw * ph];
+        for o in offsets {
+            sv.restore_scroll_offset(*o);
+            sv.render(&mut render);
+            render.flush_shapes();
+            render.render_to_buffer(&mut buf);
+        }
+        CHILD_COAT_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+        buf
+    }
+
+    /// 关掉/打开 ChildCoat 渲染同一页，断言逐像素相同；`min_skip` / `min_paint`
+    /// 规定这一页**至少**要省掉几遍、至少要照常铺几遍——没有这两个下界，逐像素相同
+    /// 可能只是「两边都没省」的空转。
+    fn assert_identical(
+        setup: fn(&mut ScrollView),
+        scale: f32,
+        offsets: &[f32],
+        min_skip: u64,
+        min_paint: u64,
+    ) {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let reference = page_buf(setup, scale, offsets, 2);
+        child_coat_take_stats();
+        let got = page_buf(setup, scale, offsets, 1);
+        let (skipped, painted) = child_coat_take_stats();
+        assert_eq!(got, reference, "省掉子件同色铺底不得改变任何像素");
+        assert!(skipped >= min_skip, "省掉的遍数不达预期：skipped={skipped} painted={painted}");
+        assert!(painted >= min_paint, "该照常铺的被省了：skipped={skipped} painted={painted}");
+        if min_skip == 0 {
+            assert_eq!(skipped, 0, "本页不满足铺底消除前提，一遍都不许省（painted={painted}）");
+        }
+    }
+
+    /// 文本列表（同色 + 不重叠）：必须省，且省完画面不变。整数 DPI 与分数 DPI 都跑：
+    /// 分数 DPI 下容器根本不建立记账（`int_scale` 前提），画面同样不许变。
+    #[test]
+    fn text_list_skip_is_pixel_identical() {
+        // 12 行 × 4 帧：视口内约 5 行，省掉的遍数应达十几遍量级
+        let offs = [0.0, 12.0, 30.0, 55.0];
+        assert_identical(text_list, 2.0, &offs, 15, 0);
+        // 分数 DPI：容器压根不建立记账，`child_coat_may_skip` 走的是「无记账」分支
+        // （不计入 painted 数），这里只断言 skipped 恒为 0 且画面不变。
+        assert_identical(text_list, 1.25, &offs, 0, 0);
+    }
+
+    /// 框架注入的继承底色（DSL 里最常见的命中形态）：同色 → 应省。
+    #[test]
+    fn inherited_bg_skip_is_pixel_identical() {
+        let offs = [0.0, 20.0, 48.0];
+        assert_identical(inherited_list, 2.0, &offs, 10, 0);
+    }
+
+    /// 子件底色与父层不同（卡片/面板）：一律不许省，画面不许变。
+    #[test]
+    fn different_bg_never_skips() {
+        let offs = [0.0, 20.0, 48.0];
+        assert_identical(card_list, 2.0, &offs, 0, 10);
+    }
+
+    /// 兄弟矩形重叠（A 的文字溢出到 B 的地盘）：A 作为该行第一个被绘制的子件可以省，
+    /// B 与 A 的条带相交必须照常自铺；两者相加的画面必须与参照逐像素相同。
+    #[test]
+    fn overlapping_siblings_never_skip() {
+        assert_identical(overflow_overlap, 2.0, &[0.0], 1, 1);
+    }
+
+    /// 陈旧像素守护：把整块画布涂成毒色后逼一次全量重绘，结果里不得残留毒色。
+    /// 覆盖 Fix A（整数 DPI + 不透明纯色时省掉 clear_rect）与 ChildCoat 共同的前提。
+    fn assert_no_stale_poison(setup: fn(&mut ScrollView), scale: f32) {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        CHILD_COAT_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+        let mut sv = ScrollView::new(0.0, 0.0, W, H);
+        setup(&mut sv);
+        let (pw, ph) = ((W * scale) as usize, (H * scale) as usize);
+        let mut render = TinySkiaRender::new(pw as u32, ph as u32);
+        render.set_scale_factor(scale);
+        let mut buf = vec![0u32; pw * ph];
+        // 正常出一帧
+        sv.restore_scroll_offset(0.0);
+        sv.render(&mut render);
+        render.flush_shapes();
+        render.render_to_buffer(&mut buf);
+        // 涂毒：整块画布填成纯红（模拟「上一帧的陈旧像素」）
+        render.set_clear_color(255, 0, 0, 255);
+        render.clear_rect(0, 0, pw as u32, ph as u32);
+        // 逼全量重绘路径（偏移变化 → 早退/局部重绘/条带三条复用路都不成立）
+        sv.restore_scroll_offset(30.0);
+        sv.render(&mut render);
+        render.flush_shapes();
+        render.render_to_buffer(&mut buf);
+        CHILD_COAT_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+        let left = buf.iter().filter(|&&p| p == POISON).count();
+        assert_eq!(left, 0, "{scale} 倍缩放全量重绘后残留 {left} 个毒色像素（陈旧像素未被覆盖）");
+    }
+
+    #[test]
+    fn full_redraw_leaves_no_stale_pixels() {
+        // 2.0：省掉 clear_rect + 子件省掉铺底，两层消除同时生效
+        assert_no_stale_poison(text_list, 2.0);
+        // 1.25：分数 DPI 保留 clear_rect，且容器不建立铺底记账
+        assert_no_stale_poison(text_list, 1.25);
+    }
+}
+
+/// **滚动帧成本离线探针**（`#[ignore]`，只在本机显式跑，不参与常规回归）。
+///
+/// 用途：滚动回归修复后继续优化前，先定量回答「剩余时间花在哪一段」——
+/// ① 内容重绘（默认路径每格滚轮都把视口内全部子组件重新记录+光栅化）、
+/// ② raster（图层 → pixmap）、③ copy（pixmap → 呈现缓冲）三段各自的中位耗时，
+/// 以及 ④ 无变化帧的早退参照。尺寸取 mac Retina 当量：逻辑 1080×720、
+/// scale 2.0 → 物理 2160×1440（与 tiny_skia_render.rs 的 copy 相探针同口径）。
+///
+/// 运行（两次对照条带 blit 开关；文本位图缓存已在预热轮打满，读数属稳态）：
+/// ```text
+/// cargo test --release -p huiyu-gui-core --features tiny-skia -- \
+///     --ignored --nocapture scroll_frame_perf_probe
+/// HYGUI_SCROLL_BLIT=1 cargo test --release -p huiyu-gui-core --features tiny-skia -- \
+///     --ignored --nocapture scroll_frame_perf_probe
+/// ```
+#[cfg(all(test, feature = "tiny-skia"))]
+mod scroll_frame_perf_probe {
+    use super::*;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+
+    /// 逻辑视口尺寸与 Retina 缩放（物理 2160×1440）
+    const LW: f32 = 1080.0;
+    const LH: f32 = 720.0;
+    const SCALE: f32 = 2.0;
+    const PW: usize = 2160;
+    const PH: usize = 1440;
+    /// 内容行数与行高：400 行 × 44px，视口内约 16 行
+    const ROWS: usize = 400;
+    const ROW_H: f32 = 44.0;
+    /// 每轮滚动量（≈ 触摸板两帧合并后的位移）
+    const STEP: f32 = 30.0;
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    /// 文本密集内容：每行一条中英混排 Label（覆盖「滚动帧要重画视口内全部子件」的代价）
+    fn text_heavy_sv() -> ScrollView {
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 90000;
+        for i in 0..ROWS {
+            let mut lab = Component::new("Label".to_string());
+            lab.id = 90001 + i as u64;
+            lab.attributes.insert("height".to_string(), px(ROW_H));
+            lab.attributes.insert(
+                "text".to_string(),
+                AttrValue::String(format!("第 {i:>3} 行 · 中英混排 Sample Line 混合文本")),
+            );
+            root.children.push(lab);
+        }
+        let mut sv = ScrollView::new(0.0, 0.0, LW, LH);
+        sv.set_content_template(Some(root));
+        sv
+    }
+
+    fn median(mut xs: Vec<f64>) -> f64 {
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        xs[xs.len() / 2]
+    }
+
+    #[test]
+    #[ignore]
+    fn scroll_frame_cost_breakdown() {
+        let mut sv = text_heavy_sv();
+        let mut render = TinySkiaRender::new(PW as u32, PH as u32);
+        render.set_scale_factor(SCALE);
+        let mut buf = vec![0u32; PW * PH];
+        let max_scroll = (ROWS as f32 * ROW_H) - LH;
+
+        // 首帧：建件 + 布局 + 整页记录/光栅化 + copy（参照量，非稳态）
+        let t = std::time::Instant::now();
+        sv.render(&mut render);
+        render.flush_shapes();
+        render.render_to_buffer(&mut buf);
+        let first = t.elapsed().as_secs_f64() * 1e3;
+
+        // 预热：来回两轮把文本位图缓存打满（滚动帧的稳态成本才可比）
+        let mut off = 0.0f32;
+        for _ in 0..2 {
+            while off < max_scroll {
+                off = (off + STEP).min(max_scroll);
+                sv.restore_scroll_offset(off);
+                sv.render(&mut render);
+                render.flush_shapes();
+                render.render_to_buffer(&mut buf);
+            }
+            while off > 0.0 {
+                off = (off - STEP).max(0.0);
+                sv.restore_scroll_offset(off);
+                sv.render(&mut render);
+                render.flush_shapes();
+                render.render_to_buffer(&mut buf);
+            }
+        }
+
+        // 稳态滚动帧：分三相计时
+        let mut draw = Vec::new();
+        let mut raster = Vec::new();
+        let mut copy = Vec::new();
+        let mut idle = Vec::new();
+        for k in 0..24 {
+            off = ((k as f32 + 1.0) * STEP).min(max_scroll);
+            sv.restore_scroll_offset(off);
+            let t0 = std::time::Instant::now();
+            sv.render(&mut render);
+            let t1 = std::time::Instant::now();
+            render.flush_shapes();
+            let t2 = std::time::Instant::now();
+            render.render_to_buffer(&mut buf);
+            let t3 = std::time::Instant::now();
+            draw.push(t1.duration_since(t0).as_secs_f64() * 1e3);
+            raster.push(t2.duration_since(t1).as_secs_f64() * 1e3);
+            copy.push(t3.duration_since(t2).as_secs_f64() * 1e3);
+
+            // 同偏移再走一次：应命中「无变化早退」，给出空转帧参照
+            let e0 = std::time::Instant::now();
+            sv.render(&mut render);
+            render.flush_shapes();
+            render.render_to_buffer(&mut buf);
+            idle.push(e0.elapsed().as_secs_f64() * 1e3);
+        }
+
+        let (m_draw, m_raster, m_copy, m_idle) = (
+            median(draw),
+            median(raster),
+            median(copy),
+            median(idle),
+        );
+        println!(
+            "=== 滚动帧三相探针 @{PW}x{PH}（scale {SCALE}）scroll_blit={} ===",
+            scroll_blit_enabled()
+        );
+        println!("首帧整页            = {first:>7.2} ms");
+        println!("滚动帧 内容记录     = {m_draw:>7.2} ms   ← ScrollView::render（视口内子件重画）");
+        println!("滚动帧 raster→pixmap = {m_raster:>7.2} ms");
+        println!("滚动帧 copy→缓冲     = {m_copy:>7.2} ms   ← 脏区超 60% 即整幅 swizzle");
+        println!("滚动帧 合计          = {:>7.2} ms", m_draw + m_raster + m_copy);
+        println!("无变化帧（早退参照） = {m_idle:>7.2} ms");
+    }
+
+    /// **冷缓存对照**：全新渲染器 + 全新容器，一路下滚**从未进过视口**的行（文本位图
+    /// 缓存逐行冷启动）。这才是用户首次通读长页时的真实形态——稳态读数（上条用例）
+    /// 把 shaping 成本摊没了，会低估滚动中的单帧开销。
+    #[test]
+    #[ignore]
+    fn scroll_frame_cost_cold_content() {
+        let mut sv = text_heavy_sv();
+        let mut render = TinySkiaRender::new(PW as u32, PH as u32);
+        render.set_scale_factor(SCALE);
+        let mut buf = vec![0u32; PW * PH];
+
+        // 仅出首帧（offset=0），随后每步都在画新行
+        sv.render(&mut render);
+        render.flush_shapes();
+        render.render_to_buffer(&mut buf);
+
+        let mut draw = Vec::new();
+        let mut raster = Vec::new();
+        let mut copy = Vec::new();
+        for k in 0..24 {
+            let off = (k as f32 + 1.0) * STEP;
+            sv.restore_scroll_offset(off);
+            let t0 = std::time::Instant::now();
+            sv.render(&mut render);
+            let t1 = std::time::Instant::now();
+            render.flush_shapes();
+            let t2 = std::time::Instant::now();
+            render.render_to_buffer(&mut buf);
+            let t3 = std::time::Instant::now();
+            draw.push(t1.duration_since(t0).as_secs_f64() * 1e3);
+            raster.push(t2.duration_since(t1).as_secs_f64() * 1e3);
+            copy.push(t3.duration_since(t2).as_secs_f64() * 1e3);
+        }
+        let (m_draw, m_raster, m_copy) = (median(draw), median(raster), median(copy));
+        println!(
+            "=== 冷内容滚动帧探针 @{PW}x{PH}（每帧都是新行）scroll_blit={} ===",
+            scroll_blit_enabled()
+        );
+        println!("内容记录     = {m_draw:>7.2} ms   ← 含新行 shaping");
+        println!("raster→pixmap = {m_raster:>7.2} ms");
+        println!("copy→缓冲     = {m_copy:>7.2} ms");
+        println!("合计          = {:>7.2} ms", m_draw + m_raster + m_copy);
     }
 }
 

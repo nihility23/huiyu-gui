@@ -225,7 +225,7 @@ impl Drawer {
             }
             // CheckBox：切换勾选并冒泡 @change
             // 事件 value 用 bool（与顶层 CheckBox 点击路径一致），不能用 "true"/"" 字符串：
-            // 字符串会被 trigger_event_with_callback 的「handler 名兜底」当成处理函数名，
+            // 字符串会被 WidgetFactory::dispatch_event 的「handler 名兜底」当成处理函数名，
             // 进而在按下时立即触发 apply_attr_bindings，把尚未回写（MouseRelease 才 sync）的
             // 陈旧模型值 checked:{{...}} 推回组件，导致勾选被复位、表现为「点不中」。
             if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {

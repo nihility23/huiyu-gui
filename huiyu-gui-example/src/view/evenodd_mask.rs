@@ -38,20 +38,11 @@ const PALETTE: [(u8, u8, u8); 6] = [
     (245, 108, 108), (146, 84, 222), (23, 194, 166),
 ];
 
-// 鼠标框选演示的临时状态。Canvas 与视图均保持无状态（视图字段类型受 #[view] 宏限制，无法存放坐标元组），
-// 故用 thread_local 承载：演示视图为单实例、回调固定运行在 UI 线程，线程局部即可安全共享。
+// 鼠标框选的临时状态是纯交互态（坐标元组），既无对应的 DSL 文本可对偶、也不满足 `FromStr + Display`，
+// 改造前只能放进无键 thread_local（见本文件历史版本注释）。Phase 4 起 `#[view]` 宏支持字段属性
+// `#[state]` 把这类字段从绑定臂里摘出去，于是它们回到了视图实例上：状态随页面实例创建而复位，
+// 多实例/重复进入不再串味，也不再依赖「回调固定跑在 UI 线程」这一外部前提。
 // 坐标一律为「画布局部坐标」（相对 canvas.x / canvas.y），绘制时再加回画布原点。
-thread_local! {
-    // 拖拽锚点（按下点）：仅在「按下-拖拽」期间为 Some，抬起清空。
-    static DRAG_ANCHOR: Cell<Option<(f32, f32)>> = Cell::new(None);
-    // 当前选区矩形 (x0, y0, x1, y1)（已归一化，局部坐标）：抬起后仍保留以展示最终选框。
-    static SELECT_RECT: Cell<Option<(f32, f32, f32, f32)>> = Cell::new(None);
-}
-
-/// 读取当前选区矩形（无则 None），供 [`EvenOddMask::paint`] 在绘制末尾叠加选框。
-fn selection_rect() -> Option<(f32, f32, f32, f32)> {
-    SELECT_RECT.with(|r| r.get())
-}
 
 /// 从 Canvas 鼠标事件的 `event.value`（框架统一携带的画布局部坐标字符串 "x,y"）解析出坐标。
 fn parse_xy(event: &Event) -> Option<(f32, f32)> {
@@ -74,6 +65,15 @@ pub struct EvenOddMask {
     /// 上次绘制时的画布尺寸（用于 on_update 检测 resize 后按新尺寸重排）
     pub painted_w: f32,
     pub painted_h: f32,
+
+    // ===== `#[state]`：纯交互态，不参与任何 DSL 绑定臂（决策 D5）。用 `Cell` 是因为
+    // 绘制逻辑要跨 `update_*_canvases` 的闭包读取，而闭包内不能再借用 `self`。=====
+    /// 拖拽锚点（按下点）：仅在「按下-拖拽」期间为 Some，抬起清空。
+    #[state]
+    pub drag_anchor: Cell<Option<(f32, f32)>>,
+    /// 当前选区矩形 (x0, y0, x1, y1)（已归一化，局部坐标）：抬起后仍保留以展示最终选框。
+    #[state]
+    pub select_rect: Cell<Option<(f32, f32, f32, f32)>>,
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -132,8 +132,8 @@ impl EvenOddMask {
     #[callback]
     async fn on_canvas_down(&mut self, event: &Event) {
         if let Some((px, py)) = parse_xy(event) {
-            DRAG_ANCHOR.with(|a| a.set(Some((px, py))));
-            SELECT_RECT.with(|r| r.set(Some((px, py, px, py))));
+            self.drag_anchor.set(Some((px, py)));
+            self.select_rect.set(Some((px, py, px, py)));
             self.status_label = "框选中…（松开鼠标结束）".to_string();
             self.repaint();
         }
@@ -143,18 +143,18 @@ impl EvenOddMask {
     /// 脏区走增量重绘——演示 damage_rects + truncate_shapes：选区外的场景图元被逐图元剔除、不重画。
     #[callback]
     async fn on_canvas_drag(&mut self, event: &Event) {
-        if let Some((ax, ay)) = DRAG_ANCHOR.with(|a| a.get()) {
+        if let Some((ax, ay)) = self.drag_anchor.get() {
             if let Some((cx, cy)) = parse_xy(event) {
                 let new_rect = (ax.min(cx), ay.min(cy), ax.max(cx), ay.max(cy));
                 // 脏区带 = 上一帧选区 ∪ 本帧选区，确保擦除旧框与绘制新框都落在裁剪区内
-                let band = match SELECT_RECT.with(|r| r.get()) {
+                let band = match self.select_rect.get() {
                     Some((px0, py0, px1, py1)) => (
                         px0.min(new_rect.0), py0.min(new_rect.1),
                         px1.max(new_rect.2), py1.max(new_rect.3),
                     ),
                     None => new_rect,
                 };
-                SELECT_RECT.with(|r| r.set(Some(new_rect)));
+                self.select_rect.set(Some(new_rect));
                 self.repaint_partial(band);
             }
         }
@@ -164,13 +164,13 @@ impl EvenOddMask {
     /// 脏区带边缘留下的瑕疵，确保最终画面精确（抬起是离散事件，全量重绘代价可接受）。
     #[callback]
     async fn on_canvas_up(&mut self, event: &Event) {
-        if let Some((ax, ay)) = DRAG_ANCHOR.with(|a| a.get()) {
+        if let Some((ax, ay)) = self.drag_anchor.get() {
             if let Some((cx, cy)) = parse_xy(event) {
                 let rect = (ax.min(cx), ay.min(cy), ax.max(cx), ay.max(cy));
-                SELECT_RECT.with(|r| r.set(Some(rect)));
+                self.select_rect.set(Some(rect));
                 self.status_label = format!("已框选 {:.0}×{:.0} 像素选区", rect.2 - rect.0, rect.3 - rect.1);
             }
-            DRAG_ANCHOR.with(|a| a.set(None));
+            self.drag_anchor.set(None);
             self.repaint();
         }
     }
@@ -199,13 +199,15 @@ impl EvenOddMask {
     /// 状态 `Label` 也重新落字，从根本上避免增量路径下的聚光灯残影与文本叠印（见模块头注释）。
     /// 故此处**无需**再手动 `Application::request_redraw()`。
     fn repaint(&mut self) {
-        let (idx, mask) = (self.spot_index, self.mask_on);
+        // `sel` 一并取出：绘制闭包交给全局画布遍历，闭包内不能再借用 `self`，
+        // 故 `#[state]` 的选区矩形在这里经 `Cell::get()` 读成值（载荷是 Copy 元组）。
+        let (idx, mask, sel) = (self.spot_index, self.mask_on, self.select_rect.get());
         let mut painted = (0.0f32, 0.0f32);
         let f = |canvas: &mut Canvas| {
             if canvas.id == "mask_canvas" {
                 // 全量重绘：清空脏子矩形，令 Canvas::render 走整画布路径（不裁剪到子区域）。
                 canvas.clear_damage_rects();
-                Self::paint(canvas, idx, mask);
+                Self::paint(canvas, idx, mask, sel);
                 painted = (canvas.width, canvas.height);
             }
         };
@@ -224,10 +226,10 @@ impl EvenOddMask {
     /// 结束后框架自动的 `render_dirty_window` 即按脏区局部提交——**无需**再手动 `request_redraw_dirty()`。
     /// band 须覆盖「上一帧选区 ∪ 本帧选区」并留边距兜住描边与上方尺寸文字。
     fn repaint_partial(&mut self, band_local: (f32, f32, f32, f32)) {
-        let (idx, mask) = (self.spot_index, self.mask_on);
+        let (idx, mask, sel) = (self.spot_index, self.mask_on, self.select_rect.get());
         let f = |canvas: &mut Canvas| {
             if canvas.id == "mask_canvas" {
-                Self::paint(canvas, idx, mask);
+                Self::paint(canvas, idx, mask, sel);
                 // 局部坐标 → 绝对裁剪坐标，四周外扩 8px 余量
                 let pad = 8.0f32;
                 let (bx0, by0, bx1, by1) = band_local;
@@ -258,8 +260,14 @@ impl EvenOddMask {
     }
 
     /// 核心绘制：先画「模拟工作台」场景，再按 `mask_on` 叠加奇偶填充镂空蒙版。
+    /// `sel` 是当前选区矩形（画布局部坐标，来自视图的 `#[state] select_rect` 字段）。
     /// 返回本帧聚光灯镂空矩形 `(x, y, w, h)`（绝对逻辑像素）；画布过小无法布局时返回 `None`。
-    fn paint(canvas: &mut Canvas, spot_index: usize, mask_on: bool) -> Option<(f32, f32, f32, f32)> {
+    fn paint(
+        canvas: &mut Canvas,
+        spot_index: usize,
+        mask_on: bool,
+        sel: Option<(f32, f32, f32, f32)>,
+    ) -> Option<(f32, f32, f32, f32)> {
         canvas.clear_shapes();
         canvas.reset_transform();
 
@@ -337,8 +345,9 @@ impl EvenOddMask {
         }
 
         // ===== 鼠标框选选区（通用 Canvas 鼠标交互演示）=====
-        // 选区以「画布局部坐标」存于 thread_local，绘制时加回画布原点 (x, y)；置于蒙版之上确保始终可见。
-        if let Some((rx0, ry0, rx1, ry1)) = selection_rect() {
+        // 选区以「画布局部坐标」由调用方经 `sel` 传入（存于视图的 `#[state] select_rect` 字段），
+        // 绘制时加回画布原点 (x, y)；置于蒙版之上确保始终可见。
+        if let Some((rx0, ry0, rx1, ry1)) = sel {
             let (sx, sy, sw, sh) = (x + rx0, y + ry0, rx1 - rx0, ry1 - ry0);
             if sw > 1.0 && sh > 1.0 {
                 canvas.draw_rect_with_border(

@@ -4,7 +4,9 @@
 //! 支持矩形、圆形、椭圆、多边形、线条、圆弧、扇形和文本等基本图形的绘制。
 //! 使用 cosmic-text 库进行高质量文本渲染，支持字体加载和文本排版。
 
-use huiyu_gui_graphics::render::{Render, DamageRect, StaticBitmap};
+use huiyu_gui_graphics::render::{Render, DamageRect, StaticBitmap, ShapeKind};
+#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+use huiyu_gui_graphics::render::{self as page_adapt, PageMix};
 use huiyu_gui_graphics::shape::Shape;
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::arc::Arc as GraphicsArc;
@@ -26,6 +28,15 @@ use std::sync::{Arc, RwLock, Mutex};
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family, Weight, Style, CacheKey, CacheKeyFlags};
 use huiyu_gui_ui::style::font::{FontWeight, FontStyle};
 use huiyu_gui_common::util::font_util::load_msyh_font;
+
+// wasm32 的 std 没有时钟实现——`Instant::now()` 在 Web 上直接 panic（`time not implemented
+// on this platform`）。而「Web + 软渲」是受支持的组合（`cargo build --features "web tiny-skia"`），
+// 故 Web 目标改绑 `web-time`（基于 `performance.now()`），桌面仍是 std；两者 API 同形，
+// 调用点一行不改。这就是 `Cargo.toml` 里那个 wasm-only `web-time` 依赖的用处。
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 /// TinySkia 渲染器结构体
 /// 
@@ -344,16 +355,16 @@ impl RasterProfile {
     /// 登记一个图元的耗时：分桶、更新极值、必要时进慢图元榜。
     fn record(&mut self, shape: &Shape, us: f64) {
         self.shape_n += 1;
-        match shape {
-            Shape::Text(_) => {
+        match ShapeKind::of(shape) {
+            ShapeKind::Text => {
                 self.text_us += us;
                 self.text_n += 1;
             }
-            Shape::Image(_) => {
+            ShapeKind::Image => {
                 self.image_us += us;
                 self.image_n += 1;
             }
-            _ => {
+            ShapeKind::Vector => {
                 self.vector_us += us;
                 self.vector_n += 1;
             }
@@ -379,16 +390,16 @@ impl RasterProfile {
     /// `hy-par-raster` feature 时并行路径整体被 cfg 掉，此处一并消失，不留无调用者的孤儿。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
     fn record_bucket(&mut self, shape: &Shape, us: f64) {
-        match shape {
-            Shape::Text(_) => {
+        match ShapeKind::of(shape) {
+            ShapeKind::Text => {
                 self.text_us += us;
                 self.text_n += 1;
             }
-            Shape::Image(_) => {
+            ShapeKind::Image => {
                 self.image_us += us;
                 self.image_n += 1;
             }
-            _ => {
+            ShapeKind::Vector => {
                 self.vector_us += us;
                 self.vector_n += 1;
             }
@@ -502,7 +513,14 @@ fn par_copy_requested() -> bool {
 
 /// 是否采集分相计时与慢图元榜。默认开：单次 `Instant::now()` 的代价远小于「不知道慢在哪」
 /// 的代价。设 `HYGUI_RASTER_PROFILE=0` 可彻底关掉，用于排除插桩本身对微基准的影响。
+///
+/// wasm32 恒关：那里没有环境变量可读（`env::var` 恒 `Err`），若沿用桌面「Err 即默认开」的
+/// 口径，Web 上就会白付「每个图元一次 `performance.now()`」的代价，却连一条日志都打不出来
+/// （没有 subscriber），纯亏。与 `core::common::perf` 的 wasm 短路同策略。
 fn raster_profile_enabled() -> bool {
+    if cfg!(target_arch = "wasm32") {
+        return false;
+    }
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| match std::env::var("HYGUI_RASTER_PROFILE") {
         Ok(v) => !matches!(v.trim(), "0" | "false" | "off" | "no"),
@@ -764,22 +782,41 @@ fn upscale_row_swizzle(src_row: &[u8], dst_row: &mut [u32], xmap: &[usize], x0: 
     }
 }
 
-/// 行带并行光栅化的最小带高（设备像素，M19·T3⑥）。
+/// 把一段 RGBA8 像素重排为 softbuffer 要求的 0RGB，写入 `dst`（长度即像素数）。
 ///
-/// 一条带至少要够高，摊薄「建带渲染器 + 线程起停 + 写回拷贝」的固定开销：
-/// 带太矮时每带有效绘制面积不足，线程调度成本会盖过并行收益。
-#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-const PAR_RASTER_MIN_BAND_H: u32 = 96;
+/// 为什么不再是 `chunks_exact(4).enumerate()` 那种逐字节拼法：那个循环每次迭代做
+/// 4 次单字节加载 + 1 次带下标计算的跨步存储，LLVM 识别不出可向量化模式，只能按标量
+/// 发射。本机 @2160×1440 整幅 swizzle 实测 2.78ms（3.1 兆像素 ≈ 0.9ns/像素），远低于
+/// 这台机器的内存带宽界——瓶颈在指令数而非搬运量。
+///
+/// 改成「一次 4 字节读成 u32 → lane-wise 掩码/移位/或 → 连续写」后，同样的字节数可编译
+/// 为 SIMD。离线对照实测（`perf_probe_swizzle`，同缓冲同机，中位数）：
+///   逐字节拼法 1533us（8.1GB/s） → 本实现 971us（12.8GB/s），≈1.6×；
+///   与 `unsafe { align_to::<u32>() }` 版（1005us）同速，故不引入 unsafe，也不依赖
+///   src 起址对齐——未对齐时 `chunks_exact` 只是丢掉不足 4 字节的尾巴。
+///
+/// 输出与逐字节拼法**逐位一致**（含高位补 0、丢弃 alpha），有单测
+/// [`swizzle_rgba_to_0rgb_matches_reference`] 对随机数据比对参考实现；present 出去的
+/// 画面就是这里的输出，任何一位偏移都会表现为整屏色偏，故钉成测试而非肉眼验收。
+#[inline]
+fn swizzle_rgba_to_0rgb(src: &[u8], dst: &mut [u32]) {
+    for (slot, rgba) in dst.iter_mut().zip(src.chunks_exact(4)) {
+        // `chunks_exact(4)` 的块长恒为 4，转换不可能失败；写成 from_le_bytes 是为了
+        // 让编译器看到「一次 4 字节加载」而不是四次字节加载（后者会阻断向量化）。
+        // 内存字节 [R,G,B,A] 按小端解释 = R | G<<8 | B<<16 | A<<24；
+        // `from_le_bytes` 在小端平台上是恒等（会被优化掉），在大端上补齐「按字节序读」
+        // 的语义，两条平台结果一致。
+        let v = u32::from_le_bytes(rgba.try_into().unwrap());
+        *slot = ((v & 0x00FF_0000) >> 16) | (v & 0x0000_FF00) | ((v & 0x0000_00FF) << 16);
+    }
+}
 
-/// 行带并行的最大带数。超过物理核数再多切只是增加调度与写回开销；
-/// 上限 8 也避免 4K 屏上切出 20 多条带后每带只剩几十行。
-#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-const PAR_RASTER_MAX_BANDS: usize = 8;
-
-/// 触发行带并行所需的最少图元数。图元很少时顺序路径本就只有零点几毫秒，
-/// 切带反而要多付 n 次线程起停 + n 段写回。
-#[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-const PAR_RASTER_MIN_SHAPES: usize = 24;
+// 行带并行的判据（最小带高 / 最大带数 / 等效工作量门槛 / 页面构成）全部来自
+// [`page_adapt`]：vello 后端用的是同一份模型与同一批标定值，避免两个后端各自漂移。
+//
+// 这里只剩 tiny-skia 特有的两个量：带画布池（每带要一块独立 Pixmap 再拷回主画布）和
+// 文本快照（shaping 要独占字体系统，只能串行预热）。vello 的靶面本身就是画布的行切片，
+// 没有这两项固定成本。
 
 /// copy 相切带并行（M19·A）所需的最少像素数（设备像素）。本机探针实测整幅 swizzle
 /// 3.1 兆像素 2.78ms（≈0.9µs/千像素）：低于 0.5 兆像素时串行不足 0.5ms，
@@ -949,7 +986,7 @@ impl TinySkiaRender {
                 for layer in layers.iter() {
                     for shape in layer.shapes.iter() {
                         if profiling {
-                            let t = std::time::Instant::now();
+                            let t = Instant::now();
                             self.draw_one(shape);
                             prof.record(shape, t.elapsed().as_secs_f64() * 1e6);
                         } else {
@@ -1027,7 +1064,7 @@ impl TinySkiaRender {
                 .map(|n| n.get())
                 .unwrap_or(1),
         };
-        let bands = cores.min(PAR_RASTER_MAX_BANDS);
+        let bands = cores.min(page_adapt::PAR_RASTER_MAX_BANDS);
         if bands < 2 {
             return false;
         }
@@ -1038,11 +1075,7 @@ impl TinySkiaRender {
                 // 字节区间必然对齐；尾带按 chunk 实际长度截断。
                 let sub = &src[k * band_px * 4..][..chunk.len() * 4];
                 s.spawn(move || {
-                    for (i, rgba) in sub.chunks_exact(4).enumerate() {
-                        chunk[i] = (rgba[2] as u32)
-                            | ((rgba[1] as u32) << 8)
-                            | ((rgba[0] as u32) << 16);
-                    }
+                    swizzle_rgba_to_0rgb(sub, chunk);
                 });
             }
         });
@@ -1071,35 +1104,39 @@ impl TinySkiaRender {
         })
     }
 
+    /// 页面适配：本帧该切几条带。返回 1 表示「不切，走串行」。
+    ///
+    /// 判据全部在 [`page_adapt::target_bands`]（与 vello 后端共用同一份模型与标定值），
+    /// 这里只补上本实例的画布尺寸。标定依据见该函数的文档。
+    #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
+    fn target_bands(&self, mix: PageMix) -> usize {
+        page_adapt::target_bands(
+            mix,
+            self.width,
+            self.height,
+            page_adapt::full_band_count(),
+        )
+    }
+
     /// 行带并行的门槛：返回 `(带数, 带高)`；`None` 表示不值得切。
     ///
-    /// 三道判据都有实测依据：①图元太少时顺序路径本就不到 1ms，切带反而多付线程起停；
-    /// ②画布太矮时带高会低于 [`PAR_RASTER_MIN_BAND_H`]，每带的固定开销盖过收益；
-    /// ③核数不足 2 时并行没有意义。带数取「核数 / 上限 8 / 最小带高能切出的条数」三者最小，
-    /// 再按实际带高回算带数，保证最后一带不会只剩几行。
+    /// 本实例只负责两件 tiny-skia 特有的事：带渲染器自己不再切带（防递归），以及
+    /// `HYGUI_PAR_RASTER_BANDS` 的运行期覆写。其余（目标带数、核数 / 上限 / 最小带高的
+    /// 三重收窄、带高回算）都在 [`page_adapt::band_plan`]，与 vello 后端同一份。
     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
-    fn band_plan(&self, shape_count: usize) -> Option<(usize, u32)> {
+    fn band_plan(&self, mix: PageMix) -> Option<(usize, u32)> {
         // 带渲染器自己不再切带（防递归）
         if self.band_y0.is_some() {
             return None;
         }
-        if shape_count < PAR_RASTER_MIN_SHAPES {
-            return None;
-        }
-        let cores = match Self::par_band_override() {
+        let want = match Self::par_band_override() {
             Some(n) => n,
-            None => std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1),
+            None => self.target_bands(mix),
         };
-        let by_height = (self.height / PAR_RASTER_MIN_BAND_H) as usize;
-        let bands = cores.min(PAR_RASTER_MAX_BANDS).min(by_height);
-        if bands < 2 {
-            return None;
-        }
-        let band_h = self.height.div_ceil(bands as u32);
-        let bands = self.height.div_ceil(band_h) as usize;
-        Some((bands, band_h))
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1);
+        page_adapt::band_plan(want.min(cores), self.height)
     }
 
     /// 建一个「只画第 `[y0, y0+h)` 行」的带渲染器。
@@ -1167,8 +1204,16 @@ impl TinySkiaRender {
         // 先取成 &[Layer]：若让闭包直接捕获 `layers_guard`，整个 RwLockReadGuard 会被判为
         // 需要跨线程传递（它不是 Send），编译失败。
         let lr: &[Layer] = layers_guard.as_slice();
-        let shape_count: usize = lr.iter().map(|l| l.shapes.len()).sum();
-        let Some((bands, band_h)) = self.band_plan(shape_count) else {
+        // 一趟同时算图元总数与类型构成：页面适配要用后者决定切几条带。
+        let mut shape_count = 0usize;
+        let mut mix = PageMix::default();
+        for layer in lr {
+            for shape in layer.shapes.iter() {
+                shape_count += 1;
+                mix.add(shape);
+            }
+        }
+        let Some((bands, band_h)) = self.band_plan(mix) else {
             return false;
         };
 
@@ -1224,7 +1269,7 @@ impl TinySkiaRender {
                         for layer in lr.iter() {
                             for shape in layer.shapes.iter() {
                                 if profiling {
-                                    let t = std::time::Instant::now();
+                                    let t = Instant::now();
                                     band.draw_one(shape);
                                     band_prof.record_bucket(shape, t.elapsed().as_secs_f64() * 1e6);
                                 } else {
@@ -1301,11 +1346,16 @@ impl TinySkiaRender {
         }
 
         tracing::debug!(
-            "行带并行光栅化：{} 带 × {}px（脏带 {}，图元 {}）",
+            "行带并行光栅化：{} 带 × {}px（脏带 {}，图元 {}，构成 vector {}/text {}/image {}，等效工作量 {}，几何份额 {}‰）",
             bands,
             band_h,
             dirty_bands,
-            shape_count
+            shape_count,
+            mix.vector_n,
+            mix.text_n,
+            mix.image_n,
+            mix.work_units(),
+            mix.vector_permille()
         );
         true
     }
@@ -3181,7 +3231,7 @@ impl TinySkiaRender {
         let mut guard = self.pixmap.write().unwrap();
         let stride = self.width as usize * 4;
         let data = guard.data_mut();
-        let t_grad = std::time::Instant::now();
+        let t_grad = Instant::now();
 
         if row_span < half_level {
             // 行内恒定：每行一次取色 + 整段写。`t` 用绝对行号，写用带内行号。
@@ -3821,10 +3871,10 @@ impl Render for TinySkiaRender {
     fn render_to_buffer(&mut self, buffer: &mut [u32]) {
         // 分相计时：raster（图元进入 pixmap）与 copy（pixmap → softbuffer u32 重排）是两件
         // 完全不同的成本，混在一个总数里就没法判断该优化哪一段。逐帧一条 debug，见文件末尾注释。
-        let t_raster = std::time::Instant::now();
+        let t_raster = Instant::now();
         self.rasterize_layers();
         let raster_us = t_raster.elapsed().as_secs_f64() * 1e6;
-        let t_copy = std::time::Instant::now();
+        let t_copy = Instant::now();
 
         // 计算本帧脏区：full_damage（首帧/resize/清屏/矩形过多）或无脏区时整幅拷贝，
         // 否则只把变化的矩形从 pixmap 转换写入 buffer，供上层 present_with_damage 局部提交。
@@ -3887,11 +3937,9 @@ impl Render for TinySkiaRender {
                     #[cfg(not(all(feature = "hy-par-raster", not(target_arch = "wasm32"))))]
                     let par_done = false;
                     if !par_done {
-                        for (i, rgba) in src.chunks_exact(4).enumerate() {
-                            dst[i] = (rgba[2] as u32)          // R
-                                | ((rgba[1] as u32) << 8)      // G
-                                | ((rgba[0] as u32) << 16);    // B
-                        }
+                        // 批量重排：与并行带内走同一个函数，两条路逐字节一致（见
+                        // `copy_full_swizzle_matches_serial`）。
+                        swizzle_rgba_to_0rgb(src, dst);
                     }
                 }
                 *self.present_rects.lock().unwrap() = None;
@@ -3947,11 +3995,9 @@ impl Render for TinySkiaRender {
                         let base = row * pw + rx;
                         let s = &pixmap_data[base * 4..(base + rw) * 4];
                         let d = &mut buffer[base..base + rw];
-                        for (i, rgba) in s.chunks_exact(4).enumerate() {
-                            d[i] = (rgba[2] as u32)
-                                | ((rgba[1] as u32) << 8)
-                                | ((rgba[0] as u32) << 16);
-                        }
+                        // 逐行调用与整幅路径同一个重排函数：base*4 起址天然 4 字节对齐，
+                        // 走 lane-wise 快路（脏区行数多时同样受益）。
+                        swizzle_rgba_to_0rgb(s, d);
                     }
                     out.push(DamageRect { x: rx as u32, y: ry as u32, width: rw as u32, height: rh as u32 });
                 }
@@ -4932,6 +4978,24 @@ mod par_raster_tests {
         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(r, g, b))))
     }
 
+    /// 只关心「几何 : 文本」时的简写；本模块用不到图像图元。
+    fn mix(vector_n: usize, text_n: usize) -> PageMix {
+        PageMix { vector_n, text_n, image_n: 0 }
+    }
+
+    /// 满带数（几何主导时 `target_bands` 的返回值）：与后端共用同一份口径。
+    fn full_bands() -> usize {
+        page_adapt::full_band_count()
+    }
+
+    /// 单核机器上并行路径整体不可用，带数相关的断言无从成立。
+    fn single_core() -> bool {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            < 2
+    }
+
     /// 一帧覆盖全部关键路径的图元，且跨越全高（H=600）：
     /// 直填矩形 / 圆角卡片 / 被裁剪窗切掉右半的圆角卡片（走遮罩）/ 跨带渐变 / 文本。
     fn build_frame(render: &TinySkiaRender) {
@@ -4970,6 +5034,18 @@ mod par_raster_tests {
         }
     }
 
+    /// 文本密集帧：24 段文本、零几何——模拟「正文页」，全部成本都在位图 blit 上。
+    /// 内容刻意完全相同，让预热只光栅化一次，测试时间不随行数线性上涨。
+    fn build_text_heavy_frame(render: &TinySkiaRender) {
+        let mut layers = render.layers.write().unwrap();
+        for i in 0..24 {
+            layers[0].shapes.push(Shape::Text(ShapeAttr(
+                Text::new(8, 20 + i * 24, "正文样本文本".to_string()),
+                solid(30, 30, 30),
+            )));
+        }
+    }
+
     fn first_diff(a: &[u8], b: &[u8], w: u32) -> Option<(usize, usize, u8, u8)> {
         a.iter()
             .zip(b.iter())
@@ -4991,10 +5067,10 @@ mod par_raster_tests {
         PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
         let par = new_render();
         build_frame(&par);
-        // 本帧图元数与画布高度都必须满足并行门槛，否则这个测试会静默退化成顺序自比。
+        // 本帧等效工作量与画布高度都必须满足并行门槛，否则这个测试会静默退化成顺序自比。
         assert!(
-            par.band_plan(24 * 3 + 1 + 6).is_some(),
-            "测试帧应满足行带并行条件（高度 {} / 图元足够）",
+            par.band_plan(mix(24 * 3 + 1, 6)).is_some(),
+            "测试帧应满足行带并行条件（高度 {} / 工作量足够）",
             H
         );
         let ran = par.rasterize_bands();
@@ -5010,7 +5086,9 @@ mod par_raster_tests {
     #[test]
     fn band_plan_covers_full_canvas() {
         let r = TinySkiaRender::new(W, H);
-        let (n, band_h) = r.band_plan(PAR_RASTER_MIN_SHAPES).expect("600px 高应当切带");
+        let (n, band_h) = r
+            .band_plan(mix(page_adapt::PAR_RASTER_MIN_WORK_SHAPES, 0))
+            .expect("600px 高应当切带");
         assert!(n >= 2);
         let mut covered = 0;
         for i in 0..n {
@@ -5026,13 +5104,123 @@ mod par_raster_tests {
     fn band_plan_bails_when_not_worth_it() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
-        // 图元太少：顺序路径本来就快，切带只是白付线程开销
+        // 工作量太小：切带的固定成本（2 倍整幅字节的载入 + 写回）盖过收益
         assert!(TinySkiaRender::new(W, H)
-            .band_plan(PAR_RASTER_MIN_SHAPES - 1)
+            .band_plan(mix(1, 0))
             .is_none());
         // 窗口太矮：切出来的带会低于最小带高下限
-        assert!(TinySkiaRender::new(W, 120).band_plan(1000).is_none());
+        assert!(TinySkiaRender::new(W, 120)
+            .band_plan(mix(1000, 0))
+            .is_none());
         PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+    }
+
+    /// 几何主导页按**绝对工作量**分三档：不够贵→串行、中等→2 带、够贵→满带。
+    ///
+    /// 这是本特性最重要的一条回归：切带的固定开销（带画布载入/写回 ≈ 2 倍整幅字节）
+    /// 与「画了多少」无关，图元数刚过门槛的页面并行反而慢一倍以上（实测 36 图元：
+    /// 串行 0.75 ms / 4 带 1.67 ms）。用 1920×1080 建实例，让阈值取字面值。
+    #[test]
+    fn geometry_page_bands_follow_workload() {
+        if single_core() {
+            return;
+        }
+        let full = full_bands();
+        let r = TinySkiaRender::new(1920, 1080);
+
+        assert!(
+            r.band_plan(mix(page_adapt::PAR_RASTER_MIN_WORK_SHAPES - 1, 0))
+                .is_none(),
+            "光栅化本身不到切带成本，并行必亏，应走串行"
+        );
+        assert_eq!(
+            r.band_plan(mix(page_adapt::PAR_RASTER_MIN_WORK_SHAPES, 0))
+                .map(|(n, _)| n),
+            Some(2),
+            "中等工作量：2 带已吃到绝大部分加速，多切一份只是多一份图元遍历开销"
+        );
+        assert_eq!(
+            r.band_plan(mix(page_adapt::PAR_RASTER_FULL_BANDS_WORK_SHAPES, 0))
+                .map(|(n, _)| n),
+            Some(full),
+            "重负载几何页才值得拉满带数"
+        );
+    }
+
+    /// 阈值随画布面积线性缩放：同一份工作在小窗口上已够贵，在大窗口上还不值。
+    #[test]
+    fn workload_threshold_scales_with_canvas_area() {
+        if single_core() {
+            return;
+        }
+        let small = TinySkiaRender::new(320, 240); // 面积 ≈ 1080p 的 1/28
+        let large = TinySkiaRender::new(1920, 1080);
+        // 20 个等效图元：小画布上远超门槛，1080p 上远不到
+        assert!(small.band_plan(mix(20, 0)).is_some());
+        assert!(large.band_plan(mix(20, 0)).is_none());
+    }
+
+    /// 权重让「少图元但贵」的页面不被漏掉：24 个图元，全是文本 vs 全是几何。
+    ///
+    /// 前者等效工作量 96（越过门槛且 blit 主导 → 满带），后者只有 24（不够切带）。
+    /// 若按裸图元数判，两者会被一视同仁。
+    #[test]
+    fn text_weight_lifts_blit_heavy_pages_over_threshold() {
+        if single_core() {
+            return;
+        }
+        let r = TinySkiaRender::new(1920, 1080);
+        assert_eq!(
+            // 23 段文本 → 等效工作量 92，刚过 90 的门槛
+            r.band_plan(mix(
+                0,
+                page_adapt::PAR_RASTER_MIN_WORK_SHAPES / page_adapt::PAR_RASTER_TEXT_WEIGHT + 1,
+            ))
+            .map(|(n, _)| n),
+            Some(full_bands()),
+            "23 段文本的等效工作量已过门槛，且是 blit 主导 → 满带"
+        );
+        assert!(
+            r.band_plan(mix(24, 0)).is_none(),
+            "同样 24 个图元全是几何时只有 24 等效工作量，不该切带"
+        );
+    }
+
+    /// blit 主导页是延迟受限，工作量够就用满带——不进几何的两档分档。
+    #[test]
+    fn blit_heavy_page_takes_full_bands() {
+        if single_core() {
+            return;
+        }
+        let r = TinySkiaRender::new(1920, 1080);
+        // 60 段文本（等效 240）里掺 100 个几何：几何份额 1000×100/340 ≈ 294‰ < 800‰
+        let (n, _) = r
+            .band_plan(mix(100, 60))
+            .expect("混合页工作量足够，应切带");
+        assert_eq!(n, full_bands(), "blit 主导页多带能隐藏内存延迟，应满带");
+    }
+
+    /// 端到端：页面适配的结论必须真的落到带数上（`last_profile.par` 记录实际带数）。
+    #[test]
+    fn text_heavy_frame_uses_full_bands() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if single_core() {
+            return;
+        }
+        PAR_RASTER_TEST_OVERRIDE.store(1, Ordering::Relaxed);
+        let r = new_render();
+        build_text_heavy_frame(&r);
+        let ran = r.rasterize_bands();
+        PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
+        assert!(ran, "文本密集页应切带");
+
+        let par = r.last_profile.lock().unwrap().par;
+        let (bands, _, _, _) = par.expect("并行路径必须记录带数");
+        assert_eq!(
+            bands,
+            full_bands(),
+            "24 段文本 = 96 等效工作量（越过门槛）+ 零几何 → blit 主导 → 满带"
+        );
     }
 
     /// 带模式下的「免遮罩」判定必须按**整幅**高度算。
@@ -5150,7 +5338,7 @@ mod par_raster_tests {
             f(); // 预热（页首次触碰/分支预测），不计入
             let mut xs: Vec<f64> = Vec::with_capacity(iters);
             for _ in 0..iters {
-                let t = std::time::Instant::now();
+                let t = Instant::now();
                 f();
                 xs.push(t.elapsed().as_secs_f64() * 1e6);
             }
@@ -5226,6 +5414,102 @@ mod par_raster_tests {
         println!("只拷0.9%小脏区         = {dirty_1pct:>9.0} us   ← C 小脏帧收益");
         println!("只拷50%脏区            = {dirty_50pct:>9.0} us   ← C 半屏帧（60%阈值内）");
     }
+}
+
+/// copy 相像素重排回归：RGBA8 → 0RGB 的 lane-wise 写法必须与历史逐字节拼法
+/// 逐位一致（present 出去的画面就是它），并留一条整幅尺寸的离线对照探针。
+#[cfg(test)]
+mod swizzle_copy_tests {
+    use super::*;
+
+    /// 逐字节等价守护：lane-wise 写法与历史逐字节拼法必须给出完全相同的 u32 序列。
+    ///
+    /// 覆盖三种输入：4 字节对齐起点、非对齐起点（1/2/3 字节偏移，验证不依赖对齐）、
+    /// 以及 src 比 dst 长/短（尾带截断、源不足时多出的 dst 不得被改写）。
+    /// present 出去的画面就是这里的输出，任何一位偏移都会表现为整屏色偏，
+    /// 故把等价性钉成测试而不是靠肉眼验收。
+    #[test]
+    fn swizzle_rgba_to_0rgb_matches_reference() {
+        let n = 4096usize;
+        // 伪随机但可复现的图案：保证 R/G/B/A 四路各自都取到 0 与 255
+        let src: Vec<u8> = (0..n * 4).map(|i| ((i * 37 + i / 13) % 256) as u8).collect();
+        let reference = |bytes: &[u8], out: &mut [u32]| {
+            for (i, rgba) in bytes.chunks_exact(4).enumerate() {
+                out[i] = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
+            }
+        };
+
+        // 1) 对齐起点：快路
+        let mut got = vec![0u32; n];
+        let mut want = vec![0u32; n];
+        reference(&src, &mut want);
+        swizzle_rgba_to_0rgb(&src, &mut got);
+        assert_eq!(got, want, "对齐起点的 lane-wise 结果须与逐像素拼法一致");
+
+        // 2) 非对齐起点（1/2/3 字节偏移）：本实现不依赖起址对齐，结果仍须一致
+        for shift in 1..4usize {
+            let mut padded = vec![0u8; shift];
+            padded.extend_from_slice(&src);
+            let unaligned = &padded[shift..shift + n * 4];
+            let mut got2 = vec![0u32; n];
+            let mut want2 = vec![0u32; n];
+            reference(unaligned, &mut want2);
+            swizzle_rgba_to_0rgb(unaligned, &mut got2);
+            assert_eq!(got2, want2, "偏移 {shift} 字节起点须与参照一致");
+        }
+
+        // 3) dst 短于 src（尾带截断）与 src 短于 dst（源不足，只写完整像素）
+        let mut got3 = vec![0u32; n / 3];
+        swizzle_rgba_to_0rgb(&src, &mut got3);
+        assert_eq!(&got3[..], &want[..n / 3], "dst 截断只写前段");
+        let mut got4 = vec![0u32; n];
+        swizzle_rgba_to_0rgb(&src[..(n - 5) * 4], &mut got4);
+        assert_eq!(&got4[..n - 5], &want[..n - 5], "源不足时只写完整像素，余下保持原值");
+        assert!(got4[n - 5..].iter().all(|&v| v == 0), "不足部分不得被改写");
+    }
+
+    /// 本机离线探针（`#[ignore]` 显式跑）：整幅 swizzle 新旧两种写法在
+    /// 2160×1440（Retina 当量）上的中位数耗时，用于确认 lane-wise 改造确实省的是
+    /// copy 相而不是把成本挪到别处。
+    /// 运行：`cargo test --release -p huiyu-gui-render-tiny-skia -- --ignored --nocapture perf_probe_swizzle`
+    #[test]
+    #[ignore]
+    fn perf_probe_swizzle() {
+        const PW: usize = 2160;
+        const PH: usize = 1440;
+        let npx = PW * PH;
+        let src: Vec<u8> = (0..npx * 4).map(|i| (i % 251) as u8).collect();
+        let mut dst = vec![0u32; npx];
+
+        fn median(iters: usize, mut f: impl FnMut()) -> f64 {
+            f();
+            let mut v: Vec<f64> = Vec::with_capacity(iters);
+            for _ in 0..iters {
+                let t = std::time::Instant::now();
+                f();
+                v.push(t.elapsed().as_secs_f64() * 1e6);
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        }
+
+        let old = median(15, || {
+            for (i, rgba) in src.chunks_exact(4).enumerate() {
+                dst[i] = (rgba[2] as u32) | ((rgba[1] as u32) << 8) | ((rgba[0] as u32) << 16);
+            }
+            // 落地写入必须被消费掉，否则整循环会被判为死代码消除（首轮实测 0.04us 即此坑）
+            std::hint::black_box(&dst);
+        });
+        let new = median(15, || {
+            swizzle_rgba_to_0rgb(&src, &mut dst);
+            std::hint::black_box(&dst);
+        });
+        println!("=== 整幅 swizzle @2160x1440（{} 像素）中位数 ===", npx);
+        println!("逐像素拼法（旧） = {:>7.2} us  ({:.1} GB/s 写入)", old, (npx * 4) as f64 / (old / 1e6) / 1e9);
+        println!("lane-wise   （新） = {:>7.2} us  ({:.1} GB/s 写入)", new, (npx * 4) as f64 / (new / 1e6) / 1e9);
+        println!("收益 = {:.1}%", (old - new) / old * 100.0);
+    }
+
 }
 
 /// M20·D 图片热路径回归：预乘跨帧缓存 / 裁剪矩形求交 / 1:1 Nearest。

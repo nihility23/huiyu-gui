@@ -21,4 +21,6 @@ pub mod custom_component;
 pub mod borderless_window;
 pub mod all_components;
 pub mod exam;
+// 「回调不阻塞 UI 渲染」四端统一验收夹具（Phase 0 起建，逐阶段加读数）
+pub mod callback_stress;
 
