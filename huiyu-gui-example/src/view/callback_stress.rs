@@ -52,16 +52,6 @@
 //! ⚠ done 段（`cb_task_done` / `cb_task_flood_done`）**不在 DSL 里挂载**：回投按发起时记下的
 //! handler 名直接构造回调，不查事件路由表。M23·G8-C 交付了宏生成 handler 名编译期常量
 //! （`Self::HANDLER_CB_TASK_DONE` 等），Rust 侧 `Task::done()` 已改用常量（拼错即编译失败）。
-//!
-//! ## **临时**：M23·G8 真机补测的自驱动入口
-//!
-//! 本机无法合成 OS 输入（无 Quartz/cliclick，System Events 自动化权限被拒），「真人点按钮」
-//! 这条路在这台机器上做不到。于是 `g8_probe` 经 `HYGUI_G8_PROBE=<场景>` 环境变量在启动后
-//! 带一个导航参数进来（`g8_scene`），本页首帧心跳把它折成**一次真实的框架派发**
-//! （`WidgetFactory::dispatch_event`，`Click` + handler 名走 value 兜底路由），口径与手点的差别
-//! 见 [`CallbackStress::run_probe_scene`]。场景清单：`await` / `burn` / `blocking` / `chunked` /
-//! `task_auto` / `task_never` / `task_triple` / `flood_never` / `flood_auto` / `stale`。
-//! 环境变量缺席时这条路径完全不成立——它是验收脚手架，不是产品逻辑，本轮测完即可整块删除。
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -71,7 +61,7 @@ use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::perf;
 use huiyu_gui::core::common::task;
 use huiyu_gui::core::common::time_compat::Instant;
-use huiyu_gui::core::event::{Event, EventType};
+use huiyu_gui::core::event::Event;
 use huiyu_gui::core::ui::WidgetFactory;
 use huiyu_gui::huiyu_gui_macros::view;
 
@@ -175,18 +165,6 @@ pub struct CallbackStress {
     /// 用布尔而非直接存枚举，是为了让这个 `#[state]` 字段有 `Default`。
     #[state]
     pub flood_sync_auto: bool,
-    /// **临时**补测场景名（M23·G8 真机补测用，由 `g8_probe` 经导航上下文 `g8_scene` 带入）。
-    ///
-    /// ⚠ 这是**验收自驱动，不是产品逻辑**：正常点击进入本页时这里恒为空，本页行为零变化。
-    /// 存在理由只有一条——本机无法合成 OS 输入（无 Quartz/cliclick，System Events 自动化权限被拒），
-    /// 「真人点按钮」这条路做不到，于是把场景名带进导航上下文、由**首帧心跳**直接调用既有的
-    /// `cb_*` 方法。走的是同一批函数、同一个视图实例，读数与手点同口径；唯一的口径差别见
-    /// [`Self::run_probe_scene`] 的说明。
-    #[state]
-    pub probe_scene: String,
-    /// 场景是否已驱动过（只在首帧驱动一次，之后心跳恢复为纯心跳/洪水发起点）。
-    #[state]
-    pub probe_fired: bool,
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -195,18 +173,6 @@ impl CallbackStress {
     #[callback]
     async fn goto_examples_home(&mut self) {
         global_api::get_instance().navigate_to_view_in_place("ui/ac/launcher");
-    }
-
-    /// 视图创建：**只**把临时探针的场景名从导航上下文里取出来（消费式，取完即空）。
-    ///
-    /// 本页其余初值都由字段默认值与 DSL 承担，此前并没有 `on_create`；它被加上的唯一理由
-    /// 就是接住 [`g8_probe`](crate::g8_probe) 带进来的 `g8_scene`。手工点击进入本页时这里
-    /// 读到 `None` ⇒ `probe_scene` 为空串 ⇒ 后续所有探针分支都不成立，行为与改造前逐字一致。
-    async fn on_create(&mut self) {
-        self.probe_scene = huiyu_gui::core::app::nav_context::take("g8_scene").unwrap_or_default();
-        if !self.probe_scene.is_empty() {
-            self.status_label = format!("探针场景 {}：首帧心跳里自驱动", self.probe_scene);
-        }
     }
 
     /// 帧心跳：只读时间、写几个字符串字段，**不做任何系统调用**。
@@ -241,14 +207,6 @@ impl CallbackStress {
                 perf::cpu_scope(),
                 perf::slow_callback_us() / 1000
             );
-        }
-        // **临时**探针自驱动（口径见 [`Self::probe_scene`] 字段注释）：只在首帧做一次，
-        // 且导航参数缺席时这个分支永远不成立。放在洪水之前，是为了让 `flood_*` 场景
-        // 自己就是那 480 帧的发起点，而不是被上一轮的尾巴挤掉。
-        if !self.probe_fired && !self.probe_scene.is_empty() {
-            self.probe_fired = true;
-            let scene = std::mem::take(&mut self.probe_scene);
-            self.run_probe_scene(&scene, event).await;
         }
         if self.flood_left > 0 {
             self.flood_left -= 1;
@@ -630,64 +588,6 @@ impl CallbackStress {
         self.status_label = "洪水期间请勿点别的按钮：读数会混进同一张表".to_string();
     }
 
-    /// 场景名 → 要派发的 handler 序列（纯查表，抽出来是为了让单测能逐个验"名字确有其人"）。
-    ///
-    /// 空切片 = 未知场景（`run_probe_scene` 据此在屏上留话，不静默）。
-    fn probe_scene_handlers(scene: &str) -> &'static [&'static str] {
-        match scene {
-            "await" => &["cb_await"],
-            "burn" => &["cb_burn"],
-            "blocking" => &["cb_blocking"],
-            "chunked" => &["cb_chunked"],
-            "task_auto" => &["cb_task"],
-            "task_never" => &["cb_task_never"],
-            // 三条连发：`DEFAULT_IN_FLIGHT = 2` + `Latest` ⇒ 第三条必须挤掉第一条，期望正好
-            // 一条 `task.stale`、第一条算完后一条「结果无人认领」warn、只有两条 done 到场
-            // （补测项 ③ 的静态版：不看洪水也能验挤占口径）。
-            "task_triple" => &["cb_task", "cb_task", "cb_task"],
-            "flood_never" => &["cb_task_flood"],
-            "flood_auto" => &["cb_task_flood_auto"],
-            "stale" => &["cb_task_stale"],
-            _ => &[],
-        }
-    }
-
-    /// **临时**探针场景驱动：把场景名折成「派发哪个 handler、派发几次」，经**框架派发入口**投出去。
-    ///
-    /// 为什么不直接 `self.cb_burn().await`：那样这段慢活儿是挂在 `on_tick` 的回调体里跑的，
-    /// `perf|callback` / `perf|callback.slow` 的 `handler=` 维度会全记成 `on_tick`，而且占用的
-    /// 是本视图 FIFO 里「心跳」那个名额——与手点的口径就不是一回事了。改走
-    /// [`WidgetFactory::dispatch_event`] 才是同一条路：事件形态为 `Click` + `value` 带 handler 名
-    /// （框架自己的冒泡兜底路由，`Drawer` 内部 Button 就是这么投的），路由命中后与手点共用同一段
-    /// `invoke_callback` 与同一个 FIFO，`handler=` 记名、yields 计数、`needs_data_sync` 档位
-    /// （`Click` 属低频 ⇒ 回灌）都与手点逐字一致。
-    ///
-    /// ⚠ 与手点**仍有**一处差别，读数时必须算进去：探针跳过了组件自己的鼠标按下前置段
-    /// （命中测试、按下态/焦点变更）。因此 `callback.*`、`pump.*`、`task.*`、`render.*` 同口径可比，
-    /// 而「一次真点击的完整成本」在这里量不到——本机无法合成 OS 输入，这是能做到的最接近形态。
-    async fn run_probe_scene(&mut self, scene: &str, event: &Event) {
-        let handlers = Self::probe_scene_handlers(scene);
-        if handlers.is_empty() {
-            // 未知场景**不静默**：把名字留在屏上，日志与画面才对得上。
-            self.result_text = format!("未知探针场景 {scene:?}：未派发任何回调");
-            return;
-        }
-        let Some(view_id) = global_api::get_current_view_id() else {
-            self.result_text = format!("探针无法派发：取不到当前视图 id（场景 {scene}）");
-            return;
-        };
-        for handler in handlers {
-            let synth = Event::new(EventType::Click, event.widget_id).with_value(*handler);
-            let hit = WidgetFactory::dispatch_event(view_id, synth).await;
-            if !hit {
-                // 路由没命中 = 这个 handler 名在本视图压根不存在，比「点了没反应」更该响。
-                self.result_text = format!("探针派发 {handler} 未命中路由（场景 {scene}）");
-                return;
-            }
-        }
-        self.status_label = format!("探针已派发场景 {scene}（{} 次 Click 兜底路由）", handlers.len());
-    }
-
     /// 距基准的毫秒数（首次调用时在**本视图实例**上确立基准，见 [`Self::tick_base`] 字段注释）。
     fn elapsed_ms(&self) -> usize {
         let base = self.tick_base.get_or_init(Instant::now);
@@ -837,47 +737,5 @@ mod tests {
             }
         }
         assert!(found >= fields.len(), "夹具应有 {fields:?} 全部 {found} 处绑定");
-    }
-
-    /// **临时**（随探针一起删）：探针场景表里的 handler 名必须确有其人、且都在 DSL 挂过。
-    ///
-    /// 存在理由：场景表与派发都是**字符串**形态（`value` 兜底路由不看编译期名字），写错的后果是
-    /// 「日志里少一类读数、屏上什么都不显示」——补测最容易踩的正是这种静默缺数。这里把两侧钉住：
-    /// 每个已知场景都非空，且它要派的每个 handler 都在上面的挂载清单里（done 段不经本路径，不该出现）。
-    #[test]
-    fn probe_scenes_only_dispatch_mounted_callbacks() {
-        use crate::view::callback_stress::CallbackStress;
-
-        let mounted = [
-            "cb_await",
-            "cb_burn",
-            "cb_blocking",
-            "cb_chunked",
-            "cb_task",
-            "cb_task_never",
-            "cb_task_flood",
-            "cb_task_flood_auto",
-            "cb_task_stale",
-        ];
-        for scene in [
-            "await",
-            "burn",
-            "blocking",
-            "chunked",
-            "task_auto",
-            "task_never",
-            "task_triple",
-            "flood_never",
-            "flood_auto",
-            "stale",
-        ] {
-            let handlers = CallbackStress::probe_scene_handlers(scene);
-            assert!(!handlers.is_empty(), "场景 {scene} 没有映射到任何 handler");
-            for handler in handlers {
-                assert!(mounted.contains(handler), "场景 {scene} 派发未挂载的 {handler}");
-            }
-        }
-        // 未知场景必须落到空表（`run_probe_scene` 据此在屏上留话，而不是静默什么都不做）。
-        assert!(CallbackStress::probe_scene_handlers("no_such_scene").is_empty());
     }
 }

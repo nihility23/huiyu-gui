@@ -73,6 +73,12 @@ pub fn create_view(ui_name: &str) -> Option<Box<dyn View>> {
     WidgetFactory::create_view(ui_name)
 }
 
+/// 快照全部**编译期已注册**视图的 `ui_name`（已排序，转发 [`WidgetFactory::registered_view_names`]）。
+/// 供「以实际注册表为准」的全量自测使用，避免手写名单与被测集合漂移。
+pub fn registered_view_names() -> Vec<String> {
+    WidgetFactory::registered_view_names()
+}
+
 /// 判断指定 `ui_name` 的 `.ui` 根节点是否为 `Window`（转发 [`WidgetFactory::check_ui_is_window_root`]）。
 pub fn check_ui_is_window_root(ui_name: &str) -> bool {
     WidgetFactory::check_ui_is_window_root(ui_name)

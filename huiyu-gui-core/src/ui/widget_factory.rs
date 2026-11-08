@@ -434,6 +434,17 @@ impl WidgetFactory {
             .map(|c| Box::new(ContentView::new(ui_name, c)) as Box<dyn View>)
     }
 
+    /// 快照当前**编译期已注册**的全部视图 `ui_name`（`#[view]` 宏经 ctor 登记的工厂表）。
+    ///
+    /// 存在的意义：验收「全部组件是否可建可解析」时应以**实际注册表**为准，而不是各测试里
+    /// 手写的名单——手写名单会与被测集合漂移（新增页面漏登记、门禁却仍绿）。返回按名字排序，
+    /// 便于跨次读数比对。仅含工厂注册表，不含设计器运行期登记的 `CONTENT_VIEWS` 临时预览名。
+    pub fn registered_view_names() -> Vec<String> {
+        let mut names: Vec<String> = VIEW_FACTORY_REGISTRY.read().unwrap().keys().cloned().collect();
+        names.sort();
+        names
+    }
+
     /// 已弃用：返回的是全局注册表的**整体深拷贝**（逐视图递归拷下整棵 DSL 组件树与全部绑定表）。
     ///
     /// 旧调用点清一色是「克隆一份 → lock → 按 view_id 派发回调」，等于每个事件都付一次全应用

@@ -724,7 +724,7 @@ D4 声明即默认（不引入 `default` 关键字、不动 tokenizer）/ D5 跨
          `callback.slow` 从读数补成处置（降级/限流/门禁拒绝），见 `core/src/common/perf.rs`；
       ③ 宏生成 handler 名编译期常量（`HANDLER_XXX: &str`，杜绝字符串拼写错误），见 `macros/src/lib.rs`；
       ④ 组件文档 `documents/background_task.md`，写死「长任务禁止在回调体里同步做」边界。
-      **真机补测读数**（同夹具、`HYGUI_PERF=1`、临时探针经框架派发入口触发）：
+      **真机补测读数**（同夹具、`HYGUI_PERF=1`、经当时的临时探针走框架派发入口触发；探针属验收脚手架，测完已整块删除）：
       UI 段自身墙钟 `cb_task cb=33~60us`（vs `cb_burn` 200ms，约 4000× 改善）；
       `task.done_latency` p50=43~72us（pr=1 档）/ 15.8~17.2ms（串行光栅档，≤1 帧判据边际达标）；
       洪水 480 帧内 `TaskDone` 未被合并器折叠（447/422 条 done 到场）；stale 路径验证通过。

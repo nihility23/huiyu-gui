@@ -10,12 +10,6 @@
 
 pub mod view;
 
-/// **临时**：M23·G8 真机补测的场景探针（环境变量缺席时零行为变化，测完整块删除）。
-///
-/// 仅非 wasm 目标：Web 侧既无 OS 输入合成问题（另有 wasm A/B 脚本），也没有可起的线程。
-#[cfg(not(target_arch = "wasm32"))]
-pub mod g8_probe;
-
 use huiyu_gui::core::app::app::Application;
 use huiyu_gui::core::theme::{light_theme, register_theme, set_theme_by_type, Color, ThemeType};
 
@@ -31,11 +25,6 @@ fn configure(_app: &mut Application) {
     // M22·B 通道自定义组件注册（应用装配期、启动页解析前，一次注册全局可达）：
     // Gauge 工厂 + 属性元数据声明（后者供 catalog 第二来源/设计器目录），见 view/custom_component.rs。
     view::custom_component::register();
-
-    // **临时**（M23·G8 真机补测）：`HYGUI_G8_PROBE=<场景>` 时延时自导航到压力夹具。
-    // 环境变量没设时这里直接返回，产品路径零变化；测完随 g8_probe 模块整块删除。
-    #[cfg(not(target_arch = "wasm32"))]
-    g8_probe::spawn_if_requested();
 
     set_theme_by_type(ThemeType::Light);
 
