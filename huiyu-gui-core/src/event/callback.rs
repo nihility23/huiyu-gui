@@ -20,6 +20,9 @@ pub trait CallbackHandler: Send {
     /// - `handler_name`: 回调处理器的名称
     /// - `event`: 触发的事件对象
     async fn handle_callback(&mut self, handler_name: &str, _event: &Event) {
+        // 视图未声明任何 `#[callback]` 方法时走本默认实现：同样是「路由命中了名字、却没人处理」。
+        // 门控计数与宏生成的 fallback 分支保持一致，见 [`crate::common::perf::unhandled_callback`]。
+        crate::common::perf::unhandled_callback(handler_name);
         tracing::debug!("Unhandled callback: {}", handler_name);
     }
 }

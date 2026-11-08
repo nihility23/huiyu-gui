@@ -506,6 +506,9 @@ impl WidgetFactory {
             handler: handler_name,
             view_ref,
             event,
+            // 普通事件派发不带「显式跳过回灌」的结论：该维度只由 M23·G8-B 的后台任务回投
+            // （`app::background_task::dispatch`）设置，判据见 PendingCallback 字段文档。
+            skip_data_sync: false,
         };
         // `Some(item)` = 未接管，就地跑完；`None` = 已起任务或已入该视图的 FIFO。
         if let Some(item) = crate::app::callback_pump::CallbackScheduler::submit(view_id, item) {
@@ -526,6 +529,32 @@ impl WidgetFactory {
     /// `app::callback_pump` 起的并发任务体调用（拆成两步正是为了让调度器只负责排队、
     /// 执行细节仍留在这里）。路由段绝不能跨 await 持全局锁，见 [`Self::callback_route`]。
     pub(crate) async fn invoke_callback(view_id: ViewId, view_ref: ViewRef, handler_name: &str, event: &Event) -> bool {
+        // M23·G8-A 处置分级的**执行点**（L3）：必须问在入口而不是跑完再问——限流丢的是
+        // 「新到达」的事件，等回调跑完再判断，那一帧的成本已经付掉了，等于没限流。
+        // 判据与记账侧共用同一张表（见 `perf::check_admission`），故无第二份状态需要同步。
+        // 档位在此算一次、两处共用：入口的丢弃判定与尾部的 advice/升级。
+        let cb_high_freq = crate::app::callback_pump::is_high_frequency(event.event_type);
+        if let crate::common::perf::CallbackAdmission::Throttled { first } =
+            crate::common::perf::check_admission(handler_name, view_id, cb_high_freq)
+        {
+            if first {
+                // 绝不静默丢交互：本窗口首次丢弃必须让用户在场看见（与 wasm 上 `task::spawn`
+                // 静默失败同一个教训）。通知走 UiMessage，本处已在 UI 线程、未持任何视图锁。
+                crate::app::app::Application::notification(
+                    "回调过于频繁",
+                    &format!(
+                        "处理器 `{}` 近期反复阻塞渲染，其新到达事件已被临时限流；请改用后台执行形态（HYGUI_CALLBACK_GATE=warn 可回到只报不限流）。",
+                        handler_name
+                    ),
+                    crate::component::widget::common::MessageType::Warning,
+                    5000,
+                );
+            }
+            // 返回 `true` 而非 `false`：`false` 的语义是「该件未注册此事件回调」，会被调用方
+            // 当作未命中继续向上冒泡——那会让被限流的子件事实上改由父组件处理，语义更错。
+            // 「命中了、但按门禁没执行」属于已受理，只是没产生效果。
+            return true;
+        }
         // HYGUI_PERF 门控：回调执行与回调后的绑定重放分段计时（门关零开销）。
         let perf_on = crate::common::perf::enabled();
         // CPU 时间起点：与 cb 墙钟相除即「在等（墙钟高/CPU 低）vs 在烧（两者同高）」的分类判据，
@@ -562,7 +591,16 @@ impl WidgetFactory {
         let cb_cpu_extra = crate::common::perf::cpu_ratio_extra(c0, cb_wall_us);
         // 慢回调护栏（warn 级、不受门控）：墙钟超阈且回调体一次都没让出 = 全程占着 UI 线程在烧，
         // 默认日志里必须点名。判据为何不是「CPU 占比 > 50%」见 perf::callback_slow 的文档。
-        crate::common::perf::callback_slow(handler_name, view_id, cb_wall_us, cb_yields, &cb_cpu_extra);
+        // 第三个入参 `high_freq` 决定 advice 措辞与「能不能进 L3 处置」，判据与收尾回灌表同源
+        // （`callback_pump::is_high_frequency`），不在这里另立一张会漂移的表。
+        crate::common::perf::callback_slow(
+            handler_name,
+            view_id,
+            cb_wall_us,
+            cb_yields,
+            &cb_cpu_extra,
+            cb_high_freq,
+        );
         // 回调可能修改了模型字段：回调结束后把 {{}} 绑定属性的最新值推送回组件
         // （model→widget 方向），使 Badge.value 等绑定属性随计数等状态动态更新；
         // set_widget_attr 支持穿透 ScrollView 内部组件，视图未重建时也能生效
@@ -5404,6 +5442,7 @@ mod callback_reentrancy_tests {
             handler: "boom".to_string(),
             view_ref,
             event: Event::new(EventType::Click, 1),
+            skip_data_sync: false,
         };
         tokio::time::timeout(NO_DEADLOCK, CallbackScheduler::run_one(view_id, item))
             .await

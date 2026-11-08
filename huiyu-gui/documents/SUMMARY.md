@@ -12,6 +12,7 @@
 - [拖拽与放置 dragDrop](drag_drop.md)
 - [include 引入](include.md)
 - [自定义组件 customComponent](custom_component.md)
+- [后台任务 backgroundTask](background_task.md)
 - [颜色表示 color](color.md)
 - [属性动画 propertyAnimation](property_animation.md)
 - [行为联动动画 behaviorAnimation](behavior_animation.md)

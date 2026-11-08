@@ -353,6 +353,10 @@ impl Application {
                     }
                 }
                 other => {
+                    // 停止合并并保持原序。⚠ 新增 UiMessage 变体时**不要**顺手把它加进上面的
+                    // 折叠/非屏障名单：[`UiMessage::TaskDone`]（M23·G8-B 后台任务结果回投）正是
+                    // 靠「落在这里 ⇒ 是排序屏障」保住语义的——每条结果都对应一次必须交付的
+                    // done 回调，折叠它等于丢结果，跨过输入段重排它等于改事件时序。
                     stopped = Some(other);
                     break;
                 }
@@ -964,6 +968,15 @@ impl Application {
                 if let Some(window_id) = window_id {
                     Self::render_dirty_window(windows, window_id).await;
                 }
+            }
+            UiMessage::TaskDone { view_id, widget_id, handler, token, skip_data_sync } => {
+                // M23·G8-B 后台任务结果回投：本臂只做「交回该视图的回调 FIFO」，收尾三步
+                // （数据回灌 / 绑定重放 / 补投渲染）由回调事务自己完成
+                // （`app::callback_pump::run_round`），因此这里**不**再补一次 sync/render——
+                // 在此重复就等于对同一视图做两遍全量回灌，正是 G1 之前滚动帧率砍半的形态。
+                // 为什么不在后台线程直接 await 视图锁：`View` 非 `Send`，`&mut Box<dyn View>`
+                // 只能来自 UI 线程的 guard。判据与代价见 `app::background_task` 模块头。
+                crate::app::background_task::dispatch(view_id, widget_id, handler, token, skip_data_sync).await;
             }
             UiMessage::CreateWindowForView { view_id } => {
                 tracing::debug!("CreateWindowForView received for view_id={}", view_id);

@@ -198,6 +198,19 @@ pub enum EventType {
     HtmlEvalResult,
     /// Html 导航历史状态查询结果事件（`@historystate`，value/item_data = "can_back=true,can_forward=false"）。
     HtmlHistoryState,
+    /// M23·G8-B 后台任务结果回投事件（**不注册 DSL 名**，见 [`EventType::from_str`] 的说明）。
+    ///
+    /// 由 `app::background_task` 在后台段算完后经 [`UiMessage::TaskDone`] 投回 UI 泵、再按 token
+    /// 派发给出 done handler：`value = Some(U64(token))`，载荷本体在进程侧表里，由
+    /// `Task::take` 取回。之所以不给 `.ui` 写 `@taskdone`：本事件永远由框架自己发起，
+    /// 暴露进 DSL 只会牵动 catalog / 设计器面板 / 文档四处同步而无实际收益。
+    ///
+    /// 与高频档表（`callback_pump::is_high_frequency`）**不相交**：本事件是离散回投，一次结果
+    /// 一条派发，按表判据天然落低频档 ⇒ 收尾默认做一次数据回灌（「结果写回模型后画面自动跟上」）。
+    /// 发起方可用 `SyncMode::Never` 显式关掉回灌；`SyncMode::Auto`（默认）则回看**来源事件**的
+    /// 档位（来源是滚动/指针这类每帧事件时不回灌）。判据与代价见
+    /// [`crate::app::background_task::SyncMode`]。
+    TaskDone,
 }
 
 impl EventType {
@@ -594,6 +607,27 @@ pub enum UiMessage {
         /// 目标视图 ID
         view_id: u64,
     },
+    /// M23·G8-B 后台任务结果回投（出 UI 线程再回来的**唯一框架通道**）。
+    ///
+    /// 为什么要绕 UiMessage 而不是后台线程直接 await 视图锁：后台段跑在 `spawn_blocking`
+    /// 线程上，既没有 `CALLBACK_VIEW` task-local、也不能持 `view_ref`——`View` 非 `Send`，
+    /// `&mut Box<dyn View>` 只能来自 UI 线程的 guard。结果先落进程侧表（见
+    /// [`crate::app::background_task`]），本消息只携带定位用的 key + token；侧表不进
+    /// `Event` 字段的原因是 `Event::clone` 会抹掉 `item_data_any`、且它要求
+    /// `Send + Sync`（装箱结果只 `Send`），而 `UiMessage` 派生 `Clone + Debug`
+    /// 也装不下不 `Debug` 的结果本体。先例：[`UiMessage::FilePicked`] 同为 token 侧表。
+    ///
+    /// - `view_id` / `widget_id`：回投目标（发起时的当前视图 + 携带 handler 的组件）
+    /// - `handler`：done 回调的处理器名，与 `.ui` 里 `@taskdone="..."` 之外的手写名同域
+    /// - `token`：侧表 key，`Task::take` 据此取结果；`0` 表示已被清理（见 `TaskOutcome::Stale`）
+    /// - `skip_data_sync`：发起方声明「结果不进绑定数据」，用于高频来源的任务省掉一次全量回灌
+    TaskDone {
+        view_id: u64,
+        widget_id: u64,
+        handler: String,
+        token: u64,
+        skip_data_sync: bool,
+    },
 }
 
 impl UiMessage {
@@ -623,6 +657,7 @@ impl UiMessage {
             UiMessage::ImeText { .. } => "ImeText",
             UiMessage::SetRenderScale(..) => "SetRenderScale",
             UiMessage::SyncViewData { .. } => "SyncViewData",
+            UiMessage::TaskDone { .. } => "TaskDone",
         }
     }
 }

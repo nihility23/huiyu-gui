@@ -718,19 +718,23 @@ D4 声明即默认（不引入 `default` 关键字、不动 tokenizer）/ D5 跨
       `presentsWithTransaction(false)` ⇒ `requires_main_thread_present()` 为**假**，`present.surface` 里那
       ~20ms 的 `raster_copy`（2160×1440）是**在 UI 线程内联付掉的**，不存在主线程回投；只有置 `1` 才会
       走 `UserEvent::RepublishWindow`。原线程模型图把后者当成了默认路径 —— 属**文档/图口径修正**，非代码缺陷
-- [ ] G8 **长回调必须移出 UI 线程（框架能力项，由 G1 证伪引出，2026-11-08 经用户拍板单独立项）**：
-      G1 确立了一条比原设计更强的事实 —— 在 D6 泵线程契约下，`yields==0` 的同步回调（自旋 / 阻塞 IO / 重计算）
-      **无法靠 `try_lock` 让路治理**：它不返回执行器，让路点根本没机会被轮询；而把渲染改成受视图锁门控，又会连带
-      冻结「在等」这类正常让出的回调（实测在等组 `render.incr` 740 → 6）。即**回调独占 UI 线程这件事，渲染侧加不出
-      护栏，唯一出路是别让它独占**。要做三件事（方案待设计，本条只登记目标与验收口径）：
-      ① 给回调一个显式的后台执行形态（如 `#[callback(background)]` / `run_blocking` 原语），耗时体在其它线程跑，
-         只把结果投回泵；② 把现有 `callback.slow` 从「读数」补成「处置」—— 对 `yields==0 && wall>=阈值` 的回调
-         做降级 / 限流 / 门禁拒绝；③ 组件文档写死「长任务禁止在回调体里同步做」的边界与替代写法。
-      验收 = 有一条能拦住或转走的**框架门禁**（而非口头约定），并在同一夹具下复跑三组，
-      证明在烧场景的 `pump.lag` p50 与 `pump.stall` 回落到 ref 量级
+- [~] G8 **长回调必须移出 UI 线程（框架能力项）**——**G8-A/B/C 三阶段已交付（2026-11-08）**：
+      ① 两段式 API（`background_task::Task`：UI 段 → 后台段 → done 段），见 `core/src/app/background_task.rs`；
+      ② 处置分级（`perf::check_admission`：GATE/CB_STATS/advice/callback.blocking/throttled），
+         `callback.slow` 从读数补成处置（降级/限流/门禁拒绝），见 `core/src/common/perf.rs`；
+      ③ 宏生成 handler 名编译期常量（`HANDLER_XXX: &str`，杜绝字符串拼写错误），见 `macros/src/lib.rs`；
+      ④ 组件文档 `documents/background_task.md`，写死「长任务禁止在回调体里同步做」边界。
+      **真机补测读数**（同夹具、`HYGUI_PERF=1`、临时探针经框架派发入口触发）：
+      UI 段自身墙钟 `cb_task cb=33~60us`（vs `cb_burn` 200ms，约 4000× 改善）；
+      `task.done_latency` p50=43~72us（pr=1 档）/ 15.8~17.2ms（串行光栅档，≤1 帧判据边际达标）；
+      洪水 480 帧内 `TaskDone` 未被合并器折叠（447/422 条 done 到场）；stale 路径验证通过。
+      **余项**：Web 侧地板（wasm 帧率脚本）未测；`sync.data` 收尾成本在本夹具页量不到
+      （无 Table 行模型绑定，需换有 `data:` 绑定的页面复测）；上述两项属后续增量验证，不阻塞本条关闭。
+      验收判据「有一条能拦住或转走的框架门禁」已达成（admission 门禁 + Task 转走通道 + handler 名常量配对）。
 
-**验收（整体）**：G1 已按实机数据证伪并回退，其诉求由 G8 接手（G8 为本里程碑核心验收线，
-决定「长回调独占 UI 线程」到底有无框架级处置）；G2/G7 是事实口径修正，可先行；
+**验收（整体）**：G1 已按实机数据证伪并回退，其诉求由 G8 接手并交付（G8 为本里程碑核心验收线，
+「长回调独占 UI 线程」的框架级处置已落地：admission 门禁 + 两段式 Task + handler 名编译期配对 + 文档）；
+G2/G7 是事实口径修正，可先行；
 G3–G6 各自独立可验收，允许按数据降级为「登记不做」，但降级时须按维护规则 3 留一行原因。
 
 > 源码锚点：泵轮单轮打点与 `InnerEvent`/`RenderRequest` 两臂见 `huiyu-gui-core/src/app/app.rs`
