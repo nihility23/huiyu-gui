@@ -110,149 +110,149 @@ Window {
             VLayout {
                 width: match_parent
                 height: wrap_content
-                space: 16px
-                padding: 32px
+                space: 12px
+                padding: 20px
 
                 # 行 1（每行 5 列）：组件示例库 / 奇偶填充蒙版 / 富文本编辑器 / 布局属性绑定 / 摄像头实时预览
                 HLayout {
                     width: match_parent
-                    height: 110px
-                    space: 20px
+                    height: 100px
+                    space: 12px
 
                     # 卡片：组件示例库（ac）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
                         @click: "goto_ac_home"
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
                                 Label { text: "件" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
-                            Label { text: "组件示例库" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "组件示例库" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "全部 DSL 组件导航与演示" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "全部 DSL 组件导航与演示" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                     }
 
                     # 卡片：奇偶填充蒙版（Canvas 绘图示例）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
                         @click: "goto_evenodd_mask"
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #e8f7f5 border-radius: 10px h-align: center v-align: center
                                 Label { text: "蒙" font-size: 14px font-weight: bold color: #17c2a6 width: wrap_content height: wrap_content } }
-                            Label { text: "奇偶填充蒙版" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "奇偶填充蒙版" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Canvas 偶填充聚光灯蒙版" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "Canvas 偶填充聚光灯蒙版" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                     }
 
                     # 卡片：富文本编辑器（RichEditor 示例）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
                         @click: "goto_richtext"
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #fef0f0 border-radius: 10px h-align: center v-align: center
                                 Label { text: "富" font-size: 14px font-weight: bold color: #F56C6C width: wrap_content height: wrap_content } }
-                            Label { text: "富文本编辑器" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "富文本编辑器" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "加粗/斜体/列表/链接/内联图片" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "加粗/斜体/列表/链接/内联图片" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                     }
 
                     # 卡片：布局属性绑定（Phase 2 示例）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
                         @click: "goto_layout_bind"
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
                                 Label { text: "布" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
-                            Label { text: "布局属性绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "布局属性绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "width/padding 随模型实时重排" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "width/padding 随模型实时重排" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                     }
 
                     # 卡片：摄像头实时预览（Camera + Surface 示例）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
                         @click: "goto_camera"
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #eef0ff border-radius: 10px h-align: center v-align: center
                                 Label { text: "摄" font-size: 14px font-weight: bold color: #5b6bd8 width: wrap_content height: wrap_content } }
-                            Label { text: "摄像头实时预览" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "摄像头实时预览" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "Camera 采集 · Surface 帧上屏" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "Camera 采集 · Surface 帧上屏" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                     }
                 }
 
                 # 行 2（每行 5 列）：MouseArea / 健康体检系统 / Html 网页嵌入 / 无边框窗口 / 麦克风采集
                 HLayout {
                     width: match_parent
-                    height: 110px
-                    space: 20px
+                    height: 100px
+                    space: 12px
 
                     # 卡片：MouseArea 鼠标交互（拖拽 / 滚轮 / 悬停示例）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #ecf5ff border-radius: 10px h-align: center v-align: center
                                 Label { text: "标" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
-                            Label { text: "MouseArea 鼠标交互" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "MouseArea 鼠标交互" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "覆盖层拖拽 · 滚轮 · 双击 · 悬停" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "覆盖层拖拽 · 滚轮 · 双击 · 悬停" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_mouse_area"
                     }
 
                     # 卡片：健康体检系统（exam）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #fdf6ec border-radius: 10px h-align: center v-align: center
                                 Label { text: "检" font-size: 14px font-weight: bold color: #E6A23C width: wrap_content height: wrap_content } }
-                            Label { text: "健康体检系统" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "健康体检系统" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "体检医生与导检员工作台" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "体检医生与导检员工作台" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_exam_home"
                     }
 
                     # 卡片：Html 网页嵌入（webview 叠加示例）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
                                 Label { text: "网" font-size: 14px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
-                            Label { text: "Html 网页嵌入" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "Html 网页嵌入" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "wry/iframe 叠加原生网页 · JS 联动" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_html"
                     }
 
                     # 卡片：无边框窗口（Window borderless + 程序化关窗/拖动示例）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #f2ecff border-radius: 10px h-align: center v-align: center
                                 Label { text: "框" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
-                            Label { text: "无边框窗口" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "无边框窗口" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "borderless 自绘标题栏 · ✕关窗 · 拖动" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_borderless_window"
                     }
 
                     # 卡片：麦克风采集（Microphone 非 DSL 组件 + Progress 电平表 + WAV 录音）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #e9f9f3 border-radius: 10px h-align: center v-align: center
                                 Label { text: "麦" font-size: 14px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
-                            Label { text: "麦克风采集" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "麦克风采集" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "设备枚举 · 实时电平 · WAV 录音" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "设备枚举 · 实时电平 · WAV 录音" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_microphone"
                     }
                 }
@@ -260,71 +260,71 @@ Window {
                 # 行 3（每行 5 列）：网卡与网络状态 / USB 设备 / 运行期权限 + 2 个占位格补齐 5 列等宽
                 HLayout {
                     width: match_parent
-                    height: 110px
-                    space: 20px
+                    height: 100px
+                    space: 12px
 
                     # 卡片：网卡与网络状态（Network 非 DSL 组件）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #eef1ff border-radius: 10px h-align: center v-align: center
                                 Label { text: "卡" font-size: 14px font-weight: bold color: #6a5acd width: wrap_content height: wrap_content } }
-                            Label { text: "网卡与网络状态" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "网卡与网络状态" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "接口枚举 · 地址/状态 · 首选 IP" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "接口枚举 · 地址/状态 · 首选 IP" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_network"
                     }
 
                     # 卡片：USB 设备接入（Usb 非 DSL 组件，v1 仅桌面 nusb）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #fff3e8 border-radius: 10px h-align: center v-align: center
                                 Label { text: "U" font-size: 14px font-weight: bold color: #e6a23c width: wrap_content height: wrap_content } }
-                            Label { text: "USB 设备" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "USB 设备" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "枚举 · 打开句柄 · 端点读写 （仅桌面）" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "枚举 · 打开句柄 · 端点读写 （仅桌面）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_usb"
                     }
 
                     # 卡片：运行期权限授权页（网络 / 摄像头 / 麦克风，Android 运行期弹框）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #ffeef0 border-radius: 10px h-align: center v-align: center
                                 Label { text: "权" font-size: 14px font-weight: bold color: #d9534f width: wrap_content height: wrap_content } }
-                            Label { text: "运行期权限" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "运行期权限" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "网络 · 摄像头 · 麦克风授权（Android）" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "网络 · 摄像头 · 麦克风授权（Android）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_permissions"
                     }
 
                     # 卡片：自定义组件（M22 A/B 双通道同屏对比）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #fff3e8 border-radius: 10px h-align: center v-align: center
                                 Label { text: "件" font-size: 14px font-weight: bold color: #f4a443 width: wrap_content height: wrap_content } }
-                            Label { text: "自定义组件" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "自定义组件" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "DSL Component 模板 · Rust 源码工厂 双通道" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "DSL Component 模板 · Rust 源码工厂 双通道" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_custom_component"
                     }
 
                     # 卡片：回调压力夹具（「回调不阻塞 UI 渲染」四端统一验收页，非组件展示）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #eafff3 border-radius: 10px h-align: center v-align: center
                                 Label { text: "压" font-size: 14px font-weight: bold color: #17a673 width: wrap_content height: wrap_content } }
-                            Label { text: "回调压力夹具" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "回调压力夹具" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "等/烧 两类慢回调 · 帧节拍读数 · 顺序断言（验收用）" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "等/烧 两类慢回调 · 帧节拍读数 · 顺序断言（验收用）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_callback_stress"
                     }
                 }
@@ -332,19 +332,19 @@ Window {
                 # 行 4（每行 5 列）：事件冒泡与阻断（M24 stopPropagation 实机手感页）+ 占位格补齐
                 HLayout {
                     width: match_parent
-                    height: 110px
-                    space: 20px
+                    height: 100px
+                    space: 12px
 
                     # 卡片：事件冒泡与阻断（外层卡片 @click + 内层按钮三通道阻断演示）
                     VLayout {
-                        width: 0 height: match_parent weight: 1 space: 6px
-                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 12px
-                        HLayout { width: match_parent height: 32px space: 8px v-align: center
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #fdeef4 border-radius: 10px h-align: center v-align: center
                                 Label { text: "泡" font-size: 14px font-weight: bold color: #e91e63 width: wrap_content height: wrap_content } }
-                            Label { text: "事件冒泡与阻断" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: wrap_content weight: 1 }
+                            Label { text: "事件冒泡与阻断" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
                         }
-                        Label { text: "点内层按钮是否连带触发外层卡片 @click · stopPropagation" font-size: 11px color: #909399 width: match_parent height: 16px }
+                        Label { text: "点内层按钮是否连带触发外层卡片 @click · stopPropagation" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
                         @click: "goto_bubble_stop"
                     }
 

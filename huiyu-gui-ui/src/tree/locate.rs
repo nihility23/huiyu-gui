@@ -743,7 +743,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 debug!("DEBUG [{}] Child {}: height=MatchParent, match_parent_count_y={}", depth, child.tag, match_parent_count_y);
             }
             Some(AttrValue::WrapContent) => {
-                let content_size = calculate_content_size(child, "height");
+                let content_size = calculate_content_size_with_width(child, "height", available_width);
                 fixed_height += content_size;
                 debug!("DEBUG [{}] Child {}: height=WrapContent, content_size={}, added to fixed_height", depth, child.tag, content_size);
             }
@@ -752,7 +752,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                     total_weight_y += w;
                     debug!("[{}] Child {}: no height, weight={}, added to total_weight_y", depth, child.tag, w);
                 } else {
-                    let content_size = calculate_content_size(child, "height");
+                    let content_size = calculate_content_size_with_width(child, "height", available_width);
                     fixed_height += content_size;
                     debug!("[{}] Child {}: no height, no weight, content_size={}", depth, child.tag, content_size);
                 }
@@ -816,7 +816,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 Some(AttrValue::MatchParent) => 0.0,
                 Some(AttrValue::Weight(_)) => 0.0,
                 _ => {
-                    calculate_content_size(child, "height")
+                    calculate_content_size_with_width(child, "height", available_width)
                 }
             };
         }
@@ -919,7 +919,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 h
             }
             Some(AttrValue::WrapContent) => {
-                let h = calculate_content_size(child, "height");
+                let h = calculate_content_size_with_width(child, "height", available_width);
                 debug!("DEBUG [{}] Child {}: height=WrapContent, result={}", depth, child.tag, h);
                 h
             }
@@ -928,7 +928,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                     // Collapse 自带内容布局（面板头 + 展开内容），高度由自身内容决定，
                     // 不能走「剩余空间均分」：均分给出与内容无关的高度，外边框会横切
                     // 最后一个面板头、末条分割线落到框外（视觉上「最后一格间距变窄」）。
-                    calculate_content_size(child, "height")
+                    calculate_content_size_with_width(child, "height", available_width)
                 } else if total_weight_y > 0 {
                     if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
                         weight_available_height * (*w as f32) / (total_weight_y as f32)
@@ -1480,10 +1480,12 @@ fn get_dimension(component: &Component, attr_name: &str, available_width: f32, a
             }
         }
         Some(AttrValue::WrapContent) => {
-            calculate_content_size(component, attr_name)
+            // 计算高度时传递 available_width，用于多行 Label 行数估算
+            calculate_content_size_with_width(component, attr_name, available_width)
         }
         _ => {
-            calculate_content_size(component, attr_name)
+            // 计算高度时传递 available_width，用于多行 Label 行数估算
+            calculate_content_size_with_width(component, attr_name, available_width)
         }
     }
 }
@@ -1700,12 +1702,13 @@ fn get_borders(component: &Component) -> (f32, f32, f32, f32) {
     (border_left, border_top, border_right, border_bottom)
 }
 
-/// 估算文本视觉宽度（逻辑像素）：CJK/全角字符约 1em，ASCII 约 0.6em。
+/// 估算文本视觉宽度（逻辑像素）：CJK/全角字符约 1em，ASCII 约 0.75em。
 /// 用于布局引擎在无渲染器上下文时快速估算 wrap_content 尺寸。
+/// 注：ASCII 系数从 0.6 提升到 0.75，以更接近实际字体渲染宽度（尤其是等宽/混合字体）。
 fn estimate_text_width(text: &str, font_size: f32) -> f32 {
     text.chars().map(|c| {
         // CJK Unified Ideographs、假名、全角符号、韩文等宽字符阈值
-        if (c as u32) > 0x2E80 { 1.0 } else { 0.6 }
+        if (c as u32) > 0x2E80 { 1.0 } else { 0.75 }
     }).sum::<f32>() * font_size
 }
 
@@ -1719,7 +1722,9 @@ pub fn content_size(component: &Component, dimension: &str) -> f32 {
     calculate_content_size(component, dimension)
 }
 
-fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
+/// 带可用宽度上下文的内容尺寸测量。
+/// `available_width` 用于多行 Label 高度估算（当 dimension == "height" 且 multiline: true 时）。
+fn calculate_content_size_with_width(component: &Component, dimension: &str, available_width: f32) -> f32 {
     let tag = component.tag.as_str();
     
     // DSL 使用连字符 font-size，代码侧可能存为 font_size 或 font-size，两者都尝试。
@@ -1738,7 +1743,33 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
                     let text_width = estimate_text_width(text, font_size);
                     text_width + paddings.0 + paddings.2 + margins.0 + margins.2
                 } else {
-                    font_size + paddings.1 + paddings.3 + margins.1 + margins.3
+                    // 检查 multiline 属性，计算多行高度
+                    let is_multiline = get_bool_attr(component, "multiline").unwrap_or(false);
+                    if is_multiline {
+                        // 获取可用宽度：优先使用传入的 available_width，否则尝试从组件属性获取
+                        let content_width = if available_width > 0.0 {
+                            available_width - paddings.0 - paddings.2 - margins.0 - margins.2
+                        } else if let Some(AttrValue::Number(w, unit)) = component.attributes.get("width") {
+                            convert_to_px(*w, unit.as_deref()) - paddings.0 - paddings.2 - margins.0 - margins.2
+                        } else {
+                            0.0
+                        };
+                        
+                        if content_width > 0.0 {
+                            // 按可用宽度计算行数
+                            let text_width = estimate_text_width(text, font_size);
+                            let line_count = (text_width / content_width).ceil().max(1.0);
+                            // 行高与 label.rs 中 render_multiline 保持一致：font_size + 4.0
+                            let line_height = font_size + 4.0;
+                            line_count * line_height + paddings.1 + paddings.3 + margins.1 + margins.3
+                        } else {
+                            // 无法确定宽度，回退到单行高度
+                            font_size + paddings.1 + paddings.3 + margins.1 + margins.3
+                        }
+                    } else {
+                        // 单行模式
+                        font_size + paddings.1 + paddings.3 + margins.1 + margins.3
+                    }
                 }
             } else {
                 if dimension == "width" { 100.0 } else { font_size + paddings.1 + paddings.3 + margins.1 + margins.3 }
@@ -1980,6 +2011,11 @@ fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
             if dimension == "width" { 100.0 } else { 50.0 }
         }
     }
+}
+
+/// 无可用宽度上下文的内容尺寸测量（向后兼容包装器）。
+fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
+    calculate_content_size_with_width(component, dimension, 0.0)
 }
 
 fn count_tree_nodes(component: &Component) -> usize {
