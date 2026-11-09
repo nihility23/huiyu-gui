@@ -17,6 +17,16 @@
 //! 结束后的空等时长，见 [`pump_round`]）、`pump.stall`（单轮处理耗时超阈，即泵被拖住的那一轮）、
 //! `callback.reentrant`（回调里 await 了框架自己的服务，已降级为转投消息）、
 //! `task.chunk.slow`（`task::chunked` 的单片太粗，让出间隔已吃掉一帧）、
+//! `callback.blocking`（同一 handler 在违规窗口内**反复**阻塞渲染，分级见 [`callback_slow`]）、
+//! `callback.throttled`（高频慢回调被门禁限流丢弃，判据见 [`check_admission`]）、
+//! `callback.unhandled`（路由命中了 handler 名、视图侧却没有对应分支，门控级）、
+//! `task.inflight`（后台任务已受理并发起，见 [`crate::app::background_task`]）、
+//! `task.result_ready`（从 `start()` 到结果进侧表的墙钟，**含后台工作量**）、
+//! `task.done_latency`（结果入表 → 泵派发，即**回投唤醒延迟**，判据 ≤ 1 帧）、
+//! `task.take_wait`（结果入表 → done 段真正 `take` 到，含同视图 FIFO 排队）、
+//! `task.stale`（被 `TaskPolicy::Latest` 取代的旧任务，warn 级、默认可见）、
+//! `task.panic` / `task.take_mismatch`（后台段 panic 折成的错误 / done 端取的类型与发起端不符，
+//! 两者 warn 级——失败绝不只回一个 `None`），
 //! `designer.scan_dir`（项目树磁盘扫描）、`designer.navigate`（原地导航整视图重建）等。
 //!
 //! ## 为什么 `callback` 必须同时报墙钟与 CPU 时间
@@ -31,7 +41,26 @@
 //! 故 extra 里追加 `cpu=<us>,cpu%=<占比>,scope=<thread|proc|none>`。
 //! `scope=proc` 表示该平台（Apple 系）只能取**进程级** CPU 时间，多线程背景下只是近似值；
 //! `scope=none` 表示该 target 拿不到 CPU 时间（wasm32），此时只能按墙钟判断并注明不可测。
+//!
+//! ## 慢回调从「读数」补成「处置」（M23·G8-A）
+//!
+//! 只报一次 `callback.slow` 是不够的：它说了「慢」，没说「反复慢」，也没给出出路。故
+//! [`callback_slow`] 在既有判据之上分三档，判据一律沿用**让出次数**而非 `cpu%`——mac 的
+//! `scope=proc` 会把并行光栅线程的 CPU 算进分子，占比在该平台不可作主判据（上一节的口径）：
+//!
+//! - **L1** 单次命中：`warn` 一条 `callback.slow`，extra 追加 `advice=`（按高频/低频档给出
+//!   可执行的出路）与 `count=/window=`（该 handler 在本窗口内的累计违规）。
+//! - **L2** 窗口内累计 [`CB_BLOCKING_MIN`] 次：升级一条 `callback.blocking`，把「偶发一次」
+//!   与「反复违规」在日志里分开（两者治法不同：前者多半是某条数据变大了，后者是形态错了）。
+//! - **L3** 窗口内累计 [`CB_THROTTLE_MIN`] 次**且**该事件属高频档：按 [`callback_gate`]
+//!   （`HYGUI_CALLBACK_GATE`）执行处置。丢弃动作落在回调**入口**的 [`check_admission`]——
+//!   跑完再判断，成本已经付掉了。
+//!
+//! 一条不可协商的边界：**低频离散事件（点击/确认/改动/关闭）永不进 L3**。用户点一下就该有
+//! 反馈，丢弃它属于「静默丢交互」，比卡一下更糟；限流只针对每帧都来一条的高频事件。
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 /// 门控判定（进程级缓存）：`HYGUI_PERF` 存在且不为 `"0"`/空串时启用。
@@ -339,20 +368,355 @@ impl Drop for PumpRound {
 /// 开了 `HYGUI_PERF` 时 CPU 占比仍照原样附在同一行 extra 里，供人工分类与聚合。
 ///
 /// `cpu_extra` 由调用方用 [`cpu_ratio_extra`] 折好传入（门关时为空串，本函数不重复判断门控）。
-pub fn callback_slow(handler: &str, view_id: u64, wall_us: u128, yields: usize, cpu_extra: &str) {
+/// `high_freq` 由调用方按事件类型给出（判据与收尾回灌表同源，见
+/// [`crate::app::callback_pump::is_high_frequency`]），它同时决定 [`slow_advice`] 的措辞
+/// 和「能不能进 L3」。
+pub fn callback_slow(handler: &str, view_id: u64, wall_us: u128, yields: usize, cpu_extra: &str, high_freq: bool) {
     if !is_blocking_slow(wall_us, yields) {
         return;
     }
+    let advice = slow_advice(high_freq);
+    let (count, window_us) = record_violation(handler, view_id);
     warn_mark(
         "callback.slow",
         wall_us,
-        &format!("handler={},view={},yields=0{}", handler, view_id, cpu_extra),
+        &format!(
+            "handler={},view={},yields=0{},advice={},count={},window={}us",
+            handler, view_id, cpu_extra, advice, count, window_us
+        ),
     );
+    // L2 / L3 升级：只在**跨过阈值那一次**打，避免每条超阈回调都补一行同质记录污染聚合。
+    if is_escalation(count) {
+        callback_blocking(handler, view_id, count, window_us, advice);
+    }
+    if should_throttle(count, high_freq) {
+        enforce_gate(handler, view_id, count);
+    }
 }
 
 /// [`callback_slow`] 的判据部分（纯函数，便于单测：不碰全局、不格式化）。
 pub fn is_blocking_slow(wall_us: u128, yields: usize) -> bool {
     wall_us >= slow_callback_us() && yields == 0
+}
+
+// ==================== 慢回调处置分级（M23·G8-A）====================
+
+/// 违规计数窗口（us）：同一 `(handler, view)` 的阻塞型慢回调在这个窗口内**累计**计数。
+///
+/// 为什么是窗口而不是总计数：总计数会让「跑了半小时偶发三次」的正常程序一旦越过阈值就
+/// **永久**挂着限流态，而限流要回答的是「此刻是否还在反复卡」。窗口内没有新违规即自然
+/// 回落，不需要额外的清理线程或定时器。
+const CB_WINDOW_US: u128 = 5_000_000;
+
+/// L2 阈值：窗口内累计多少次 → 升级一条 [`callback_blocking`]。
+pub const CB_BLOCKING_MIN: u32 = 3;
+
+/// L3 阈值：窗口内累计多少次 → 进入 [`callback_gate`] 处置。
+///
+/// ⚠ 只有**高频档**事件能走到这一档（见 [`should_throttle`]）：用户点一下就该有反馈，
+/// 丢弃点击是「静默丢交互」，比卡一下更糟。
+pub const CB_THROTTLE_MIN: u32 = 10;
+
+/// [`CB_STATS`] 的自愈上限：表长越限即在下次记账时剪掉过期窗口。
+///
+/// key 里含 handler 名，理论上「动态拼出来的 handler 名」能让表无限增长，故留这一道。
+const CB_STATS_MAX: usize = 128;
+
+/// 处置策略（环境变量 `HYGUI_CALLBACK_GATE`，取值同名、大小写不敏感）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallbackGate {
+    /// 只升级日志、不改行为（**release 默认**）：保底不影响现网。
+    Warn,
+    /// 丢弃**新到达**的同 handler 事件（在途任务不取消——取消不了），计 [`check_admission`]。
+    /// 首次触发必投一条通知，否则就是静默丢交互（**debug 默认**：开发期把违规顶到眼前）。
+    Throttle,
+    /// `debug_assert!` 形态直接指名道姓，仅 dev 构建手工开启；release 下等价于 [`Self::Warn`]。
+    Panic,
+}
+
+/// 解析 `HYGUI_CALLBACK_GATE` 的取值（纯函数，便于单测；非法值按「未设置」处理）。
+///
+/// wasm 分支的 `callback_gate()` 不读 env（该 target 无环境变量能力），故仅原生侧被调用；
+/// 放行方式与同文件的 [`thread_matches`] 一致，且**单测仍需要它**（默认档由构建模式决定，
+/// 测一次就得改动一次全局，只有纯函数能任意断言）。
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn parse_gate(value: &str) -> Option<CallbackGate> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "warn" => Some(CallbackGate::Warn),
+        "throttle" => Some(CallbackGate::Throttle),
+        "panic" => Some(CallbackGate::Panic),
+        _ => None,
+    }
+}
+
+impl CallbackGate {
+    /// 处置档名，写进 extra 供 grep 分辨同一批日志跑在哪一档。
+    pub const fn name(self) -> &'static str {
+        match self {
+            CallbackGate::Warn => "warn",
+            CallbackGate::Throttle => "throttle",
+            CallbackGate::Panic => "panic",
+        }
+    }
+}
+
+/// 当前处置档（进程内 `OnceLock` 缓存）。
+///
+/// 默认按构建模式分档：debug `Throttle`、release `Warn`。之所以不让 release 也限流——
+/// 现网里一段偶发的重计算（首次加载大表、GC 抖动）会被用户感知为「点了没反应」，
+/// 而日志已经足够定位它；限流的价值在开发期复现高频卡顿，正好由 debug 档承担。
+/// wasm 无 env 能力：恒按构建模式默认。
+pub fn callback_gate() -> CallbackGate {
+    static GATE: OnceLock<CallbackGate> = OnceLock::new();
+    *GATE.get_or_init(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let parsed = std::env::var("HYGUI_CALLBACK_GATE").ok().and_then(|v| parse_gate(&v));
+        #[cfg(target_arch = "wasm32")]
+        let parsed: Option<CallbackGate> = None;
+        parsed.unwrap_or(if cfg!(debug_assertions) {
+            CallbackGate::Throttle
+        } else {
+            CallbackGate::Warn
+        })
+    })
+}
+
+/// 单个 `(handler, view)` 的违规窗口状态。
+struct CbWindow {
+    /// 窗口内累计的阻塞型慢回调次数（L2/L3 的判据）。
+    count: u32,
+    /// 窗口起点。
+    start: crate::common::time_compat::Instant,
+    /// 本窗口是否已为限流投过通知——只在**首次**丢弃时投一次，之后静默计数。
+    notified: bool,
+    /// 本窗口已累计丢弃的事件数（写进 `callback.throttled`）。
+    dropped: u32,
+}
+
+/// 违规计数表的键：handler 名 + 视图。
+///
+/// 键里带 `view_id` 是刻意的——同一个 handler 在两个视图里刷，是两处形态都错了，
+/// 合并计数会让其中一处永远够不到 L3 阈值。
+type CbKey = (String, u64);
+
+/// 违规计数表的值类型（别名仅为让 [`prune_cb_stats`] 能被单测直接构造）。
+type CbTable = HashMap<CbKey, CbWindow>;
+
+/// 违规计数表：`(handler, view)` → 窗口。
+///
+/// 只在**已判定为阻塞型慢回调**之后才碰这张表（[`callback_slow`] 首行即短路），故关着的
+/// 热路径依然是一次阈值比较；进入本表才付一次 Mutex + 一次 handler 名克隆。
+static CB_STATS: OnceLock<std::sync::Mutex<CbTable>> = OnceLock::new();
+
+fn cb_stats() -> &'static std::sync::Mutex<CbTable> {
+    CB_STATS.get_or_init(Default::default)
+}
+
+/// 记账前的**自愈**：先剪掉过期窗口；剪完仍超 [`CB_STATS_MAX`] 则整表重置。
+///
+/// 为什么要有第二道整表重置：键里含 handler 名，「动态拼出来的 handler 名」理论上能让表
+/// 无界增长，而过期剪枝只在窗口真的流走后才起作用。两权相较，宁可丢掉限流状态（最坏退化为
+/// L1 单条护栏）也不让一个诊断表变成内存泄漏点。
+///
+/// 返回整表重置时丢掉的条数（`None` = 未触发重置）。拆成独立函数是为了能**局部**测——
+/// 直接往全局表里灌 128+ 条会把同期跑的限流单测的窗口一起清掉（并发、必炸）。
+fn prune_cb_stats(table: &mut CbTable, now: crate::common::time_compat::Instant) -> Option<usize> {
+    if table.len() <= CB_STATS_MAX {
+        return None;
+    }
+    table.retain(|_, w| now.saturating_duration_since(w.start).as_micros() < CB_WINDOW_US);
+    if table.len() <= CB_STATS_MAX {
+        return None;
+    }
+    let dropped = table.len();
+    table.clear();
+    Some(dropped)
+}
+
+/// 记一次违规，返回 `(窗口内累计次数, 窗口已流逝 us)`。
+fn record_violation(handler: &str, view_id: u64) -> (u32, u128) {
+    let now = crate::common::time_compat::Instant::now();
+    let Ok(mut g) = cb_stats().lock() else {
+        // 计数表拿不到锁（理论上只在别处 panic 泄出时发生）：按「首次违规」继续报，
+        // 分级退化为 L1，但护栏本身绝不因内部状态问题而静默。
+        return (1, 0);
+    };
+    if let Some(dropped) = prune_cb_stats(&mut g, now) {
+        // 走 `tracing::warn!` 而**不是** `perf|` 节点：本行是诊断表自己的内部事件，
+        // 混进 `callback.blocking` 会让按节点名聚合的脚本把「丢了几条状态」当成违规读数。
+        tracing::warn!(
+            "perf: 慢回调违规计数表超过 {CB_STATS_MAX} 条且无一过期，整表重置 {dropped} 条（限流状态丢弃，护栏退化为逐条 callback.slow）"
+        );
+    }
+    let window = g.entry((handler.to_string(), view_id)).or_insert_with(|| CbWindow {
+        count: 0,
+        start: now,
+        notified: false,
+        dropped: 0,
+    });
+    // 窗口过期 → 整体重置（含 `notified`，让新一轮限流重新投一次通知，不让用户只被提示一次）。
+    if now.saturating_duration_since(window.start).as_micros() >= CB_WINDOW_US {
+        *window = CbWindow { count: 0, start: now, notified: false, dropped: 0 };
+    }
+    window.count += 1;
+    (window.count, now.saturating_duration_since(window.start).as_micros())
+}
+
+/// 两段式后台形态（`app::background_task::Task`）是否已被用起来——由 G8-B 在首次发起时置位。
+///
+/// 为什么要它：高频档的出路有两种，取决于框架侧有没有两段式通道；没有时只能建议
+/// `run_blocking`（整段挪走、结果靠应用自己取回），有时应优先建议 `task_start`
+/// （UI 段只取快照 + 起活儿，结果投回 done handler）。
+static TASK_FORM_USED: AtomicBool = AtomicBool::new(false);
+
+/// 由后台任务通道在首次真正发起两段式任务时调用（置位后 advice 改指 `task_start`）。
+///
+/// 调用点是 [`crate::app::background_task::TaskSpec::start`] —— 只在这里置位，因为只有
+/// 「真的起过一次活儿」才说明这条通道可用；`Task::of(..)` 建好 builder 却不 `start` 不算。
+pub(crate) fn note_task_form() {
+    TASK_FORM_USED.store(true, Ordering::Relaxed);
+}
+
+/// 慢回调的出路建议（写进 extra，让读数自带下一步动作，而不是只说「慢」）。
+///
+/// 高频/低频两档的治法相反：高频（滚动/指针/逐字符输入）每帧都来一条，同步忙等等于
+/// 逐帧吃掉帧节拍，只能**整段挪出 UI 线程**；低频离散事件一次交互只来一条，
+/// 分片让出（[`task::chunked`](crate::common::task::chunked)）就足以让画面继续按节拍走。
+fn slow_advice(high_freq: bool) -> &'static str {
+    match (high_freq, TASK_FORM_USED.load(Ordering::Relaxed)) {
+        // 已具备两段式通道时，高频档的正确形态是拆 UI 段 / 后台段
+        // （`app::background_task::Task::of(..).done(..).start(..)`），而不是在回调里 await。
+        (true, true) => "task_start",
+        (true, false) => "run_blocking",
+        (false, _) => "chunked",
+    }
+}
+
+/// 是否该把本次违规升级成 [`callback_blocking`]（纯函数，便于单测）。
+///
+/// 取「恰好跨过两个阈值」而非「≥」：L2 之后每条慢回调都补一行同质记录会让
+/// `callback.slow` 自己的计数失去意义。
+fn is_escalation(count: u32) -> bool {
+    count == CB_BLOCKING_MIN || count == CB_THROTTLE_MIN
+}
+
+/// 是否该进入处置档（纯函数，便于单测；低频事件无论累计多少次都不限流）。
+fn should_throttle(count: u32, high_freq: bool) -> bool {
+    high_freq && count >= CB_THROTTLE_MIN
+}
+
+/// L2/L3 升级记录（`warn`、不受门控）：`perf|callback.blocking`。
+///
+/// 耗时位放**窗口已流逝 us**而非单次耗时：本节点量的是「一段时间内的累计违规」，
+/// 与 `callback.slow` 的单次墙钟含义不同，靠节点名区分才不会被同一套 p50/p95 脚本混起来。
+fn callback_blocking(handler: &str, view_id: u64, count: u32, window_us: u128, advice: &str) {
+    warn_mark(
+        "callback.blocking",
+        window_us,
+        &format!(
+            "handler={},view={},count={},gate={},advice={}",
+            handler,
+            view_id,
+            count,
+            callback_gate().name(),
+            advice
+        ),
+    );
+}
+
+/// L3 的**记账侧**处置。真正的丢弃发生在回调入口（见 [`check_admission`]）。
+fn enforce_gate(handler: &str, view_id: u64, count: u32) {
+    match callback_gate() {
+        // warn 档：`callback.blocking` 已在 L2 / L3 各出一条，行为逐字不变。
+        CallbackGate::Warn => {}
+        // throttle 档：累计计数达到阈值本身**就是** [`check_admission`] 的判据，
+        // 此处无需另设状态位（多一份状态就多一份不同步的风险）。
+        CallbackGate::Throttle => {}
+        // panic 档：把「反复在 UI 线程整段执行高频重活」在 dev 构建里钉成硬失败。
+        CallbackGate::Panic => debug_assert!(
+            false,
+            "M23·G8 门禁（HYGUI_CALLBACK_GATE=panic）：handler={handler} view={view_id:?} 在 5s 窗口内阻塞型慢回调 {count} 次；高频事件在 UI 线程整段执行会逐帧吃掉节拍，改用两段式后台形态（见 perf::callback_slow 的 advice）"
+        ),
+    }
+}
+
+/// 回调入口的准入判定结果（[`check_admission`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallbackAdmission {
+    /// 照常执行。
+    Run,
+    /// 已被限流，调用方须**直接返回、不执行回调体**。
+    ///
+    /// `first` = 本窗口首次丢弃，调用方必须投一条通知（见模块头「绝不静默丢交互」）。
+    Throttled {
+        /// 是否本窗口首次丢弃。
+        first: bool,
+    },
+}
+
+/// L3 处置的**执行点**：回调执行前问一句「这个 handler 还在限流窗口里吗」。
+///
+/// 为什么必须落在入口而不是 `callback_slow` 里：限流丢的是「新到达」的事件，
+/// 等回调跑完再判断，那一帧的成本已经付掉了，等于没限流。
+///
+/// 判据与 L3 完全同源（同一张 [`CB_STATS`] 表 + 同一窗口 + 同一个 [`should_throttle`]），
+/// 因此没有第二份状态需要同步；丢弃期间不再产生新违规，窗口自然过期 → 自动恢复，无需定时器。
+///
+/// ⚠ `high_freq` 必须由调用方按**本次事件**的类型给出，且判据要用它而不是用窗口里记的档位：
+/// 「低频事件永不丢弃」这条边界若只落在记账侧（[`should_throttle`] 被 `callback_slow` 调用处），
+/// 执行侧就会漏看档位——一个恰好违规够多的 `Click` handler 会被静默丢掉点击。
+/// （单测 `low_frequency_violation_is_never_dropped` 正是这么被抓出来的。）
+pub fn check_admission(handler: &str, view_id: u64, high_freq: bool) -> CallbackAdmission {
+    if callback_gate() != CallbackGate::Throttle {
+        return CallbackAdmission::Run;
+    }
+    // 没产生过任何违规时这张表**根本不存在**（`OnceLock` 未初始化）：于是每个回调入口的
+    // 常态成本 = 两次分支，既不分配 handler 名的克隆，也不碰 Mutex。
+    let Some(stats) = CB_STATS.get() else {
+        return CallbackAdmission::Run;
+    };
+    let now = crate::common::time_compat::Instant::now();
+    let Ok(mut g) = stats.lock() else {
+        return CallbackAdmission::Run;
+    };
+    let Some(window) = g.get_mut(&(handler.to_string(), view_id)) else {
+        return CallbackAdmission::Run;
+    };
+    if !should_throttle(window.count, high_freq)
+        || now.saturating_duration_since(window.start).as_micros() >= CB_WINDOW_US
+    {
+        return CallbackAdmission::Run;
+    }
+    window.dropped += 1;
+    let first = !window.notified;
+    window.notified = true;
+    // 限流日志本身也要限流：60Hz 下逐条 warn 会让日志变成新的卡顿源。只在首次丢弃、
+    // 以及每丢弃 100 条时出一条（耗时位放累计丢弃数）。
+    if first || window.dropped % 100 == 0 {
+        warn_mark(
+            "callback.throttled",
+            window.dropped as u128,
+            &format!(
+                "handler={},view={},count={},dropped={},window={}us",
+                handler,
+                view_id,
+                window.count,
+                window.dropped,
+                now.saturating_duration_since(window.start).as_micros()
+            ),
+        );
+    }
+    CallbackAdmission::Throttled { first }
+}
+
+/// 路由命中了 handler 名、但视图侧 `match` 没有这条分支（名字打错 / 方法漏标 `#[callback]`）。
+///
+/// 今天这条只有 `tracing::debug!`，默认 INFO 级看不见——表现为「点了没反应且日志一片空白」，
+/// 正是本项目最忌讳的静默形态。G8-A 先按**门控**补一条可 grep 计数（不改默认行为），
+/// G8-C 由宏生成 handler 名常量把配对提前到编译期后，本节点退化为编译期漏配的兜底哨。
+/// 耗时位固定 0（本节点量的是「发生」而非「耗时」，与 [`render_skip`] 同一约定）。
+pub fn unhandled_callback(handler: &str) {
+    mark("callback.unhandled", 0, &format!("handler={handler}"));
 }
 
 /// 本帧为某视图让路（`perf|render.skip`）：渲染侧 `try_lock` 拿不到该视图的 `view_ref`
@@ -546,5 +910,163 @@ mod tests {
         );
         assert!(thread_matches(Some(me), me), "同线程 = 契约满足");
         assert!(!thread_matches(Some(me), other), "换了线程就是违规，必须能被断言抓住");
+    }
+
+    /// 处置档只能取那三个值（大小写/空格不敏感），非法值一律按「未设置」回落默认档。
+    ///
+    /// 测**纯函数** `parse_gate` 而不是 `callback_gate()`：后者写进程级 `OnceLock`，
+    /// 一旦某个测试设了 env，同一二进制里其它测试（以及下面依赖默认档的限流测试）就全乱套。
+    #[test]
+    fn gate_parses_only_the_three_dispositions() {
+        assert_eq!(parse_gate("warn"), Some(CallbackGate::Warn));
+        assert_eq!(parse_gate(" Throttle "), Some(CallbackGate::Throttle));
+        assert_eq!(parse_gate("PANIC"), Some(CallbackGate::Panic));
+        // 打错、空串、其它任意值：按未设置处理，绝不能悄悄当成某个档。
+        assert_eq!(parse_gate("throtle"), None);
+        assert_eq!(parse_gate(""), None);
+        assert_eq!(parse_gate("off"), None);
+    }
+
+    /// 出路建议必须按高频/低频分档——两档治法相反，给错建议比不给更坏。
+    #[test]
+    fn advice_splits_high_from_low_frequency() {
+        // 低频离散事件恒为分片让出（与两段式通道是否就绪无关）。
+        assert_eq!(slow_advice(false), "chunked");
+        // 高频档取决于两段式通道是否已被用起来（G8-B 置位），两种取值都必须点名可行出路。
+        let high = slow_advice(true);
+        assert!(
+            high == "run_blocking" || high == "task_start",
+            "高频档只能建议整段挪出（run_blocking）或两段式（task_start），实际为 {high}"
+        );
+    }
+
+    /// 升级只在**跨过阈值那一次**发生；限流只对高频事件生效（纯函数判据）。
+    #[test]
+    fn escalation_and_throttle_are_distinct_rules() {
+        assert!(!is_escalation(1), "首次违规只有一条 callback.slow，不该同时刷 blocking");
+        assert!(is_escalation(CB_BLOCKING_MIN), "L2 阈值处必须升级");
+        assert!(!is_escalation(CB_BLOCKING_MIN + 1), "阈值内逐条重复打只会污染聚合");
+        assert!(is_escalation(CB_THROTTLE_MIN), "L3 阈值处再升级一次（带 gate 名）");
+
+        assert!(!should_throttle(u32::MAX, false), "低频离散事件永不进 L3：丢点击 = 静默丢交互");
+        assert!(!should_throttle(CB_THROTTLE_MIN - 1, true), "未达阈值不得限流");
+        assert!(should_throttle(CB_THROTTLE_MIN, true), "高频 + 达阈值 = 进入处置档");
+    }
+
+    /// 反复违规要能把准入判定推到「丢弃」，且**首次**丢弃必须带通知标记。
+    ///
+    /// 为什么允许直接喂假墙钟而不真跑一段忙等：本测试钉的是「计数 → 窗口 → 准入」这条
+    /// **处置链**，墙钟阈值那一段已由 [`slow_guard_needs_long_wall_and_zero_yields`] 覆盖。
+    #[test]
+    fn repeated_high_freq_violation_reaches_throttle() {
+        // 默认档按构建模式分档：只有 Throttle 档才改行为，跑在 warn/panic 档时本测试不适用。
+        if callback_gate() != CallbackGate::Throttle {
+            return;
+        }
+        // 用独一无二的 handler 名，避免与其它测试共用 (handler, view) 键位互相污染计数。
+        let handler = "g8a_throttle_roundtrip";
+        let view_id = u64::MAX - 7;
+        let wall = slow_callback_us() + 1;
+
+        // 未违规前必须放行。
+        assert_eq!(check_admission(handler, view_id, true), CallbackAdmission::Run);
+        for _ in 0..CB_THROTTLE_MIN {
+            callback_slow(handler, view_id, wall, 0, "", true);
+        }
+        assert_eq!(
+            check_admission(handler, view_id, true),
+            CallbackAdmission::Throttled { first: true },
+            "达 L3 阈值后首个新到达事件应被限流，且必须要求调用方投通知（绝不静默丢交互）"
+        );
+        assert_eq!(
+            check_admission(handler, view_id, true),
+            CallbackAdmission::Throttled { first: false },
+            "同窗口内后续丢弃不再重复投通知（否则通知本身刷屏）"
+        );
+    }
+
+    /// 低频事件即便累计越过 L3 阈值，也**永远**照常执行。
+    ///
+    /// 这是整套处置分级里唯一涉及「丢用户交互」的边界，必须由测试钉死：
+    /// 限流判据在实现上分两处（[`should_throttle`] 记账侧 / [`check_admission`] 执行侧），
+    /// 只测一处就可能留下「入口按计数丢弃、不看高频」的漏网形态。
+    #[test]
+    fn low_frequency_violation_is_never_dropped() {
+        let handler = "g8a_low_freq_never_dropped";
+        let view_id = u64::MAX - 8;
+        let wall = slow_callback_us() + 1;
+        for _ in 0..CB_THROTTLE_MIN * 3 {
+            callback_slow(handler, view_id, wall, 0, "", false);
+        }
+        assert_eq!(
+            check_admission(handler, view_id, false),
+            CallbackAdmission::Run,
+            "点击/确认类事件被丢弃 = 静默丢交互，比卡一下更糟，任何档位都不允许"
+        );
+
+        // 同一个窗口、只换**本次事件**的档位：限流必须随档位生效，说明判据看的是「这次要不要丢」
+        // 而不是「这个 handler 曾经有多高频」——后者会让共享 handler 名的低频事件被误伤。
+        let hot = "g8a_tier_decided_per_event";
+        let hot_view = u64::MAX - 10;
+        for _ in 0..CB_THROTTLE_MIN {
+            callback_slow(hot, hot_view, wall, 0, "", true);
+        }
+        if callback_gate() == CallbackGate::Throttle {
+            assert_eq!(
+                check_admission(hot, hot_view, false),
+                CallbackAdmission::Run,
+                "已达限流窗口的 handler，其低频事件仍必须执行"
+            );
+            assert_eq!(
+                check_admission(hot, hot_view, true),
+                CallbackAdmission::Throttled { first: true },
+                "同一窗口的后续高频事件才允许被丢弃"
+            );
+        }
+    }
+
+    /// 违规计数表的自愈：未超限不动、过期剪掉、剪完仍超限则整表重置。
+    ///
+    /// 为什么**不**走全局表来测：灌 128+ 条会触发整表重置，把同期并发运行的
+    /// [`repeated_high_freq_violation_reaches_throttle`] 的窗口一起清掉——那是测试自己
+    /// 制造的假阴性。`prune_cb_stats` 收 `&mut` 表，就地构造就地断言，确定且无副作用。
+    #[test]
+    fn violation_table_prunes_expired_then_resets() {
+        let now = crate::common::time_compat::Instant::now();
+        let aged = now
+            .checked_sub(std::time::Duration::from_micros(CB_WINDOW_US as u64 + 1_000))
+            .expect("窗口长度远小于 Instant 可回溯范围");
+        let window = |start: crate::common::time_compat::Instant| CbWindow {
+            count: CB_THROTTLE_MIN,
+            start,
+            notified: true,
+            dropped: 1,
+        };
+
+        // ① 未超限：一条都不该被动。
+        let mut fresh: CbTable = (0..4)
+            .map(|i| ((format!("p_{i}"), 1u64), window(now)))
+            .collect();
+        assert_eq!(prune_cb_stats(&mut fresh, now), None);
+        assert_eq!(fresh.len(), 4, "表长没越上限时不得动任何条目（正常限流状态要保住）");
+
+        // ② 越限但有过期项：只剪过期的，活窗口一条不少。
+        let mut mixed: CbTable = (0..CB_STATS_MAX + 10)
+            .map(|i| {
+                (
+                    (format!("m_{i}"), 1u64),
+                    window(if i < 10 { aged } else { now }),
+                )
+            })
+            .collect();
+        assert_eq!(prune_cb_stats(&mut mixed, now), None, "剪完已回到上限内，不该整表重置");
+        assert_eq!(mixed.len(), CB_STATS_MAX, "过期项被剪光、活窗口保留到上限");
+
+        // ③ 越限且一条都没过期：宁可丢状态也不无界增长，并如实回报丢了几个。
+        let mut hot: CbTable = (0..CB_STATS_MAX + 10)
+            .map(|i| ((format!("h_{i}"), 1u64), window(now)))
+            .collect();
+        assert_eq!(prune_cb_stats(&mut hot, now), Some(CB_STATS_MAX + 10));
+        assert!(hot.is_empty(), "整表重置后必须为空（下一次违规重新起窗）");
     }
 }

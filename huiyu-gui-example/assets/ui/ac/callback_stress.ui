@@ -17,6 +17,27 @@
 #   ⑥ 分片 chunked   —— 同步重活出路(web 亦可)：200 件 × 每件 1ms、每片 4 件、片间让出，
 #                     总时长不变甚至更长，但让出点之间画面能插进来。
 #
+# —— 以下为 M23·G8-B 两段式（`background_task::Task`）的验收按钮 ——
+#   ⑦ cb_task       —— UI 段发起 → 后台段算 → done 段写回。与 ⑤ 的关键差别：⑤ 的回调体在
+#                     await run_blocking（本视图被同视图 FIFO 占住 200ms），⑦ 的 UI 段立即返回，
+#                     心跳/其它点击照常。收尾档 Auto：来源是点击（低频）⇒ 回灌一次行数据。
+#   ⑧ cb_task_never —— 同 ⑦ 但 SyncMode::Never：done 不回灌。⑦⑧ 对比 = 补测项⑦「每条结果
+#                     是否要付两帧」的读法（比 render.incr 次数与 sync.data 是否被拉起）。
+#   ⑨ cb_task_flood —— 帧节拍洪水：连续 480 帧（本机实测约 15.8s，帧节拍约 30Hz）每帧一条任务，in_flight=1 + Latest。
+#                     读 task.inflight 峰值、task.stale 条数、pump.lag/render.incr，并确认
+#                     TaskDone 不被合并器折叠（丢一条 = done 永不到场）。
+#   ⑩ cb_flood_auto —— 与 ⑨ 同形但 SyncMode::Auto（**故意**让每条 done 全量回灌）：
+#                     若这一档帧率明显差于 ⑨，说明默认档 Auto 对「每帧一条」仍太贵，须改 Never。
+#   ⑪ cb_task_stale —— 起 200ms 任务后立刻原地返回首页：验 `forget` 是否真挂上了视图注销路径。
+#                     只应看到「view=… 注销，清理 N 条」+「结果无人认领，已丢弃」两条 warn；
+#                     出现 Unhandled callback 或对已注销视图 dispatch = 挂钩失效，必须修。
+#
+# ⚠ ⑦~⑪ 的 done 处理器（cb_task_done / cb_task_flood_done）**不在本 DSL 里挂载**：回投走
+#   `background_task::dispatch`，它按发起时记下的 handler 名直接构造回调，不查事件路由表。
+#   M23·G8-C 已交付宏生成 handler 名常量（`Self::HANDLER_CB_TASK_DONE` 等），
+#   Rust 侧的 `Task::done()` 调用已改用编译期常量（拼写错误即刻编译失败），但 `@taskdone`
+#   本身仍不进 DSL（见 EventType::TaskDone 的说明：框架自己发起的事件暴露进 DSL 无实际收益）。
+#
 # ⚠ 读数口径（Phase 2 之后必须按这个判，否则会误判）：本视图自己那个「帧 #N」计数**会**
 #   在慢回调期间停住——同视图回调全序排队（决策 D4），`@triggered` 帧心跳只能等在途回调后面。
 #   它衡量的已从「画面冻不冻」变成「本视图回调链的排队延迟」；画面冻没冻看 Loading 与
@@ -110,6 +131,28 @@ VLayout {
                 Label { text: {{clicks_text}} font-size: 13px color: #606266 width: wrap_content height: wrap_content }
             }
             Label { text: {{order_text}} font-size: 13px color: #909399 width: match_parent height: wrap_content multiline: true }
+
+            # —— ⑦⑧：两段式（Task）本体，与 ②⑤⑥ 同为 200ms 的活儿，四种写法横向对照 ——
+            HLayout {
+                width: match_parent
+                height: 40px
+                space: 12px
+                v-align: center
+                Button { text: "⑦ 两段式 Task（Auto）" width: 210px height: 34px font-size: 13px color: #ffffff background-color: #7b5ee8 border-width: 0 border-radius: 6px :hover { background-color: #9b83f0 } @click: "cb_task" }
+                Button { text: "⑧ 两段式 Task（Never）" width: 214px height: 34px font-size: 13px color: #ffffff background-color: #5a3fd0 border-width: 0 border-radius: 6px :hover { background-color: #7a63dd } @click: "cb_task_never" }
+                Button { text: "⑪ 起任务后立刻离开（死视图）" width: 236px height: 34px font-size: 13px color: #ffffff background-color: #b4232c border-width: 0 border-radius: 6px :hover { background-color: #d0414b } @click: "cb_task_stale" }
+            }
+
+            # —— ⑨⑩：帧节拍洪水（480 帧 × 每帧一条），Never 与 Auto 两档对照收尾成本 ——
+            HLayout {
+                width: match_parent
+                height: 40px
+                space: 12px
+                v-align: center
+                Button { text: "⑨ 洪水 480 帧（Never）" width: 216px height: 34px font-size: 13px color: #ffffff background-color: #2f4b7c border-width: 0 border-radius: 6px :hover { background-color: #45648f } @click: "cb_task_flood" }
+                Button { text: "⑩ 洪水 480 帧（Auto·证伪）" width: 246px height: 34px font-size: 13px color: #ffffff background-color: #22395f border-width: 0 border-radius: 6px :hover { background-color: #3a5378 } @click: "cb_task_flood_auto" }
+            }
+            Label { text: {{flood_text}} font-size: 13px color: #2f4b7c width: match_parent height: wrap_content multiline: true }
 
             Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 

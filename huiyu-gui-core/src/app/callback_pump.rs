@@ -145,6 +145,16 @@ fn in_callback_for(view_id: ViewId) -> bool {
     CALLBACK_VIEW.try_with(|current| *current == view_id).unwrap_or(false)
 }
 
+/// 当前正在为哪个视图跑回调体（不在回调内返回 `None`）。
+///
+/// M23·G8-B 的发起端用它确定「后台任务的 done 该投回哪个视图」：在回调里发起时这个值比
+/// [`Application::get_current_view_id`](crate::app::app::Application::get_current_view_id) 更准
+/// ——后者反映的是**当前窗口**，多窗口并发时两件事可能不在一个视图上（task_local 随任务传播，
+/// 判据与 `defer_if_reentrant` 同源，见模块头 Phase 3 的说明）。
+pub(crate) fn current_callback_view() -> Option<ViewId> {
+    CALLBACK_VIEW.try_with(|current| *current).ok()
+}
+
 /// 框架服务入口的**重入降级**：若调用者正是持有该视图回调锁的任务，则把请求转投 UI 消息队列
 /// 并返回 `true`（调用方须立即 `return`）；否则返回 `false`，调用方按原路径同步做完。
 ///
@@ -181,6 +191,14 @@ pub(crate) struct PendingCallback {
     pub(crate) view_ref: ViewRef,
     /// 触发的事件（坐标/值/索引等载荷原样带走，不在队列里做二次加工）。
     pub(crate) event: Event,
+    /// M23·G8-B：**显式**跳过收尾的模型数据回灌（true = 本轮不回灌）。
+    ///
+    /// 为什么需要第三个维度而不是只看 `event_type`：后台任务的回投事件是 `TaskDone`，它本身
+    /// 不在高频档表里（离散回投），按表必然判定「回灌」。可发起方知道得更多——若它的来源是
+    /// 每帧都来的滚动事件，done 也会每帧来一条，一律回灌就等于把「滚动帧率砍半」那个回归从
+    /// 新路径请回来。故由 `background_task::SyncMode` 折算出这个布尔结论随队列项带走。
+    /// 普通事件派发恒为 `false`（语义与改造前逐字一致）。
+    pub(crate) skip_data_sync: bool,
 }
 
 /// 调度器内部状态。
@@ -266,9 +284,15 @@ impl CallbackScheduler {
     ///
     /// 在途任务无需打断：它已经取走了自己的 `view_ref`（Arc 保活），跑完发现队列为空即退出。
     pub(crate) fn forget(view_id: ViewId) {
-        let mut st = state();
-        st.queues.remove(&view_id);
-        st.inflight.remove(&view_id);
+        {
+            let mut st = state();
+            st.queues.remove(&view_id);
+            st.inflight.remove(&view_id);
+        }
+        // M23·G8-B：一并清掉该视图的在途后台任务归属与待取结果。不挂钩的后果是「导航走以后
+        // 后台任务算完照样把 done 投给一个已注销的视图」，且侧表随导航次数无界增长
+        // （记账边界见 [`crate::app::background_task::Task::forget_view`]）。
+        crate::app::background_task::Task::forget_view(view_id);
     }
 }
 
@@ -344,7 +368,7 @@ async fn run_view_queue(view_id: ViewId, first: Option<PendingCallback>) {
 /// `render_dirty_window` 搬到回调自己的事务里——因为泵已经不等回调了，若还由泵去同步/渲染，
 /// 做的会是**回调前**的状态（决策 D1：派发即刻返回，回调自己负责把终态推上屏）。
 async fn run_round(view_id: ViewId, item: PendingCallback) {
-    let PendingCallback { handler, view_ref, event } = item;
+    let PendingCallback { handler, view_ref, event, skip_data_sync } = item;
     // 事件类型要在回调体被 move 之前取：下面的收尾分档判据用它。
     let event_type = event.event_type;
     // 回调体 + `{{}}` 属性/布局绑定重放（持 view_ref 锁的区间即「渲染让路」的区间）。
@@ -353,7 +377,9 @@ async fn run_round(view_id: ViewId, item: PendingCallback) {
     // 模型行数据（List/Table/Tree 的 `data:`）重注入：**只在低频事件后做**，理由见
     // [`needs_data_sync`]。高频事件处跳过不会丢终态——回调里真改了行数据模型的用户仍可用
     // `global_api::request_data_sync(view_id)` 显式要求回灌。
-    if needs_data_sync(event_type) {
+    // `skip_data_sync` 是发起方（目前只有 M23·G8-B 的后台任务回投）带走的**显式**结论：
+    // 两个条件都判「该回灌」才回灌，任一说不回灌就跳过（判据来源见字段文档）。
+    if should_sync_view(skip_data_sync, event_type) {
         WidgetFactory::sync_view_data(view_id).await;
     }
     // 收尾补投：**无条件**投一次增量脏渲染，保证回调期间被 `try_lock` 跳过的帧一定补回终态。
@@ -362,6 +388,31 @@ async fn run_round(view_id: ViewId, item: PendingCallback) {
     // `render_dirty_window` 内部按脏标记短路，无变化时近零成本；本消息在
     // `coalesce_mouse_events` 里参与折叠，不会截断高频事件的合并段。
     Application::request_redraw_dirty_for_view(view_id);
+}
+
+/// 本次事件是否属**高频档**（每帧都可能来一条：滚动 / 指针采样 / 逐字符或逐采样点输入）。
+///
+/// 这张表与 [`needs_data_sync`] 共用不是巧合——两者判的是同一件事：「这类事件来得有多密」。
+/// 密 ⇒ 每帧白付一次全量行数据回灌（回归修复依据见 [`needs_data_sync`]）；密 ⇒ 同步忙等会
+/// 把帧节拍一条一条吃掉，于是它也是 M23·G8 处置分级里**唯一允许限流**的范围（见
+/// [`crate::common::perf::CB_THROTTLE_MIN`]：低频离散事件永不进 L3，丢点击属静默丢交互）。
+///
+/// 合并成一处而非两个各自的 `matches!` 列表，是为了杜绝「加了高频事件却忘了同步另一张表」
+/// 这类必然发生的漂移。
+///
+/// ⚠ [`EventType::TaskDone`](crate::event::EventType::TaskDone)（M23·G8-B 的后台任务回投）
+/// **不在**本表里，也不是「漏加」：它是离散回投，一条结果对应一次派发，按表判据天然落低频档。
+/// 它是否需要回灌由队列项的 `skip_data_sync`（由 `background_task::SyncMode` 折算）显式决定，
+/// 理由见 [`crate::app::background_task::SyncMode`]。
+pub(crate) fn is_high_frequency(event_type: EventType) -> bool {
+    matches!(
+        event_type,
+        EventType::Scroll
+            | EventType::Wheel
+            | EventType::MouseMove
+            | EventType::MouseDrag
+            | EventType::Input
+    )
 }
 
 /// 本次事件后是否需要做「模型 → 组件」的**全量行数据回灌**。
@@ -373,7 +424,8 @@ async fn run_round(view_id: ViewId, item: PendingCallback) {
 /// `height: wrap_content` 还要按行数重排），并紧接着逼出一帧本可避免的重绘。在 Retina 软渲
 /// （单帧光栅 ~29ms + 提交 ~9ms）下，这等于把滚动帧率直接砍半——即用户报的「滚动条变卡」。
 ///
-/// 因此这里把高频坐标/增量类事件重新划出回灌范围，恢复改造前的成本剖面：
+/// 因此这里把高频坐标/增量类事件重新划出回灌范围，恢复改造前的成本剖面（范围即
+/// [`is_high_frequency`]，那里的三条分类理由与本文档同源）：
 /// - `Scroll` / `Wheel`：滚动每帧都派发（含渐进/惯性动画逐帧落位），首当其冲；
 /// - `MouseMove` / `MouseDrag`：指针采样率 90–240Hz，量级同样致命；
 /// - `Input`：拖动类（Slider / Splitter）与打字类的**实时**事件，逐采样点/逐字符派发，
@@ -385,14 +437,15 @@ async fn run_round(view_id: ViewId, item: PendingCallback) {
 ///
 /// [`WidgetFactory::request_data_sync`]: crate::ui::widget_factory::WidgetFactory::request_data_sync
 fn needs_data_sync(event_type: EventType) -> bool {
-    !matches!(
-        event_type,
-        EventType::Scroll
-            | EventType::Wheel
-            | EventType::MouseMove
-            | EventType::MouseDrag
-            | EventType::Input
-    )
+    !is_high_frequency(event_type)
+}
+
+/// 本轮收尾到底要不要做数据回灌：**事件档位**与**发起方显式结论**两者都同意才做。
+///
+/// 抽成独立函数的唯一理由是让这条「与」关系可被单测直接喂参数——`run_round` 需要真实视图与
+/// 平台槽位，core 单测两者都没有（同 [`take_next_in`] 的取舍）。
+fn should_sync_view(skip_data_sync: bool, event_type: EventType) -> bool {
+    !skip_data_sync && needs_data_sync(event_type)
 }
 
 /// 调度器队列逻辑单测（D4 全序 + 护栏）。
@@ -429,12 +482,24 @@ mod tests {
 
     /// 造一条排队项：`item_index` 当作序号，便于断言顺序与「合并取了哪一个」。
     fn item(handler: &str, event_type: EventType, widget_id: u64, seq: usize) -> PendingCallback {
+        item_with_sync(handler, event_type, widget_id, seq, false)
+    }
+
+    /// [`item`] 的完整版：带上 `skip_data_sync`（M23·G8-B 后台任务回投专用维度）。
+    fn item_with_sync(
+        handler: &str,
+        event_type: EventType,
+        widget_id: u64,
+        seq: usize,
+        skip_data_sync: bool,
+    ) -> PendingCallback {
         let mut event = Event::new(event_type, widget_id);
         event.item_index = Some(seq);
         PendingCallback {
             handler: handler.to_string(),
             view_ref: null_view_ref(),
             event,
+            skip_data_sync,
         }
     }
 
@@ -578,5 +643,68 @@ mod tests {
         let st = state();
         assert!(!st.queues.contains_key(&vid));
         assert!(!st.inflight.contains(&vid));
+    }
+
+    /// 高频档表与回灌表**必须是同一张表**——两者现在共用一处 `matches!`，漂移在类型上不可能，
+    /// 但「有人把它拆成两个列表」是可发生的回退，故用断言钉住。
+    ///
+    /// 顺带钉住处置分级的边界：点击类必须落在低频档，否则 M23·G8 的限流会丢用户交互
+    /// （`perf::CB_THROTTLE_MIN` 文档里那条「低频离散事件永不进 L3」的实际生效处）。
+    #[test]
+    fn high_frequency_table_is_the_same_ruling_as_data_sync() {
+        for et in [
+            EventType::Scroll,
+            EventType::Wheel,
+            EventType::MouseMove,
+            EventType::MouseDrag,
+            EventType::Input,
+        ] {
+            assert!(is_high_frequency(et), "{et:?} 属每帧都来的高频档");
+            assert!(!needs_data_sync(et), "{et:?} 高频 ⇒ 不得每帧全量回灌行数据");
+        }
+        for et in [
+            EventType::Click,
+            EventType::Confirm,
+            EventType::Change,
+            EventType::Close,
+            EventType::KeyDown,
+        ] {
+            assert!(!is_high_frequency(et), "{et:?} 是离散交互，限流它 = 静默丢用户操作");
+            assert!(needs_data_sync(et), "{et:?} 一次交互一条，回灌得起也该回灌");
+        }
+    }
+
+    /// M23·G8-B 回投事件的收尾档位：**默认回灌**（结果写回模型后画面自动跟上），
+    /// 但发起方用 `SyncMode::Never` 显式说了不算——两条判据是「与」关系（见 [`should_sync_view`]）。
+    #[test]
+    fn task_done_syncs_by_default_but_honours_explicit_skip() {
+        assert!(
+            needs_data_sync(EventType::TaskDone),
+            "TaskDone 是离散回投、不入高频表 ⇒ 默认必须回灌，否则「后台算完、画面不动」"
+        );
+        assert!(should_sync_view(false, EventType::TaskDone), "默认档：回灌");
+        assert!(!should_sync_view(true, EventType::TaskDone), "显式 skip：不回灌");
+        // 高频档位优先：skip=false 也压不过「它是高频」，回灌不会因 G8-B 而回到每帧一次。
+        assert!(!should_sync_view(false, EventType::Scroll), "滚动仍不回灌（M23·G1 的帧率护栏）");
+        // 反方向同理成立：skip=true 对低频事件也生效（发起方是唯一能给离散回投关掉回灌的人，
+        // 普通事件派发恒传 false，见 PendingCallback 字段文档）。
+        assert!(!should_sync_view(true, EventType::Click), "任一判据说不回灌就不回灌");
+        assert!(should_sync_view(false, EventType::Click), "两个判据都同意才回灌");
+    }
+
+    /// 每条后台任务结果都必须保留：`TaskDone` **不得**参与高频合并（丢一条 = 丢一次结果交付，
+    /// 而 done handler 会因此等到 Stale）。
+    #[test]
+    fn task_done_is_never_coalesced() {
+        let mut st = State::default();
+        let vid = 7;
+        for i in 0..3 {
+            push(&mut st, vid, item_with_sync("on_export_done", EventType::TaskDone, 9, i, true));
+        }
+        assert_eq!(seqs(&st, vid), vec![0, 1, 2], "回投事件逐条保留，合并等于丢结果");
+        assert!(
+            st.queues.get(&vid).unwrap().iter().all(|p| p.skip_data_sync),
+            "skip 结论必须随队列项一起搬运（它来自发起方的 SyncMode）"
+        );
     }
 }

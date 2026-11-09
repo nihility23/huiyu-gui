@@ -353,6 +353,10 @@ impl Application {
                     }
                 }
                 other => {
+                    // 停止合并并保持原序。⚠ 新增 UiMessage 变体时**不要**顺手把它加进上面的
+                    // 折叠/非屏障名单：[`UiMessage::TaskDone`]（M23·G8-B 后台任务结果回投）正是
+                    // 靠「落在这里 ⇒ 是排序屏障」保住语义的——每条结果都对应一次必须交付的
+                    // done 回调，折叠它等于丢结果，跨过输入段重排它等于改事件时序。
                     stopped = Some(other);
                     break;
                 }
@@ -964,6 +968,15 @@ impl Application {
                 if let Some(window_id) = window_id {
                     Self::render_dirty_window(windows, window_id).await;
                 }
+            }
+            UiMessage::TaskDone { view_id, widget_id, handler, token, skip_data_sync } => {
+                // M23·G8-B 后台任务结果回投：本臂只做「交回该视图的回调 FIFO」，收尾三步
+                // （数据回灌 / 绑定重放 / 补投渲染）由回调事务自己完成
+                // （`app::callback_pump::run_round`），因此这里**不**再补一次 sync/render——
+                // 在此重复就等于对同一视图做两遍全量回灌，正是 G1 之前滚动帧率砍半的形态。
+                // 为什么不在后台线程直接 await 视图锁：`View` 非 `Send`，`&mut Box<dyn View>`
+                // 只能来自 UI 线程的 guard。判据与代价见 `app::background_task` 模块头。
+                crate::app::background_task::dispatch(view_id, widget_id, handler, token, skip_data_sync).await;
             }
             UiMessage::CreateWindowForView { view_id } => {
                 tracing::debug!("CreateWindowForView received for view_id={}", view_id);
@@ -2011,6 +2024,13 @@ impl Application {
                                 } else {
                                     registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut())
                                 };
+                                // M24·E1（Option C）：把本次命中事件按父链「自内向外」补齐祖先同型
+                                // 事件（顶层嵌套布局容器的 @click 由此才能在后代命中时被连带派发），
+                                // 途中遇 stop_propagation 或源件配了阻断即停止上抛。仅走主表父链的件
+                                // 会补齐；宿主内部件（ScrollView/Dialog/Splitter 页内件）不进本表、无父链，
+                                // 其冒泡仍由各自 take_pending_events 承担（无双轨）。放在表单校验之前，
+                                // 使补出的祖先事件不重复参与 Blur/Change 校验；无父链页面 bubble_events 内即短路。
+                                widget_events = registry.bubble_events(widget_events);
                                 // 失焦触发的 Blur/Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
                                 // 点击可能改变聚焦输入（Input/TextArea/RichEditor），重扫写入
@@ -2054,12 +2074,20 @@ impl Application {
 
                         if let Some(view_id) = view_id {
                             let mut any_handler_ran_inline = false;
+                            // M24·E3：开链前复位「即时阻断」标志，防上一次交互的置位泄漏到本次。
+                            WidgetFactory::reset_current_propagation_stop();
                             for widget_event in widget_events {
                                 if matches!(
                                     WidgetFactory::dispatch_event_status(view_id, widget_event).await,
                                     crate::ui::widget_factory::DispatchOutcome::RanInline
                                 ) {
                                     any_handler_ran_inline = true;
+                                }
+                                // M24·E3：某层回调体内调用 `global_api::stop_current_propagation()`
+                                // 即置位，本链剩余（更外层祖先）事件不再派发。仅串行兜底路径能即时读到
+                                // （并发回调路径祖先已先行入队），确定性阻断请用配置通道（见 bubble_events）。
+                                if WidgetFactory::is_current_propagation_stopped() {
+                                    break;
                                 }
                             }
                             // 点击回调可能增删/替换了数据绑定字段（Table/List/Tree/Cascader 的行 Vec 模型），

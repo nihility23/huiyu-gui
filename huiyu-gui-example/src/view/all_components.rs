@@ -2419,6 +2419,33 @@ mod tests {
         }
     }
 
+    /// 全量无头自测：以**实际工厂注册表**为准，逐个建视图实例并把整段 DSL 交给解析器走一遍。
+    ///
+    /// 存在理由：上面的 `ac_views_are_registered` 用的是手写名单，会与实际注册的页面漂移
+    /// （新增示例忘了登记，门禁照样绿）。这里改成枚举 `VIEW_FACTORY_REGISTRY`，覆盖 launcher
+    /// 各独立页（camera/microphone/html/richtext/custom_component/network/usb/permissions/…）、
+    /// exam 全套与所有 ac 片段——任何一页「建实例 panic」或「DSL 解析失败」都会被本测试抓到。
+    /// 这是「example 全部组件功能」在无 OS 输入合成条件下可证的最低口径（可建 + 语法/结构可解析）。
+    #[test]
+    fn every_registered_view_creates_and_parses() {
+        use huiyu_gui::core::ui::builder::UiBuilder;
+
+        let names = global_api::registered_view_names();
+        // 下限守住「枚举真的生效」：至少覆盖上面手写清单里的全部 ac 页。
+        assert!(
+            names.len() >= 48,
+            "注册视图仅 {} 个，枚举可能未取到工厂表",
+            names.len()
+        );
+        eprintln!("全量自测覆盖已注册视图 {} 个", names.len());
+        for name in &names {
+            let view = global_api::create_view(name)
+                .unwrap_or_else(|| panic!("view '{name}' 在工厂表里却建不出实例"));
+            let ui = view.get_ui_content();
+            UiBuilder::parse(&ui).unwrap_or_else(|e| panic!("{name} DSL 解析失败：{e}"));
+        }
+    }
+
     /// 全部分类片段的语法守护：片段只在宏展开期被内嵌为字符串，语法问题（如串内裸写
     /// `\"` 转义——词法器的字符串规则不支持转义、会在运行期切页时 panic）要到运行期才暴露。
     /// 这里按 `PAGES` 逐页解析一遍，把问题前移到测试。

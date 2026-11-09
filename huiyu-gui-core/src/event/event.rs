@@ -198,6 +198,19 @@ pub enum EventType {
     HtmlEvalResult,
     /// Html 导航历史状态查询结果事件（`@historystate`，value/item_data = "can_back=true,can_forward=false"）。
     HtmlHistoryState,
+    /// M23·G8-B 后台任务结果回投事件（**不注册 DSL 名**，见 [`EventType::from_str`] 的说明）。
+    ///
+    /// 由 `app::background_task` 在后台段算完后经 [`UiMessage::TaskDone`] 投回 UI 泵、再按 token
+    /// 派发给出 done handler：`value = Some(U64(token))`，载荷本体在进程侧表里，由
+    /// `Task::take` 取回。之所以不给 `.ui` 写 `@taskdone`：本事件永远由框架自己发起，
+    /// 暴露进 DSL 只会牵动 catalog / 设计器面板 / 文档四处同步而无实际收益。
+    ///
+    /// 与高频档表（`callback_pump::is_high_frequency`）**不相交**：本事件是离散回投，一次结果
+    /// 一条派发，按表判据天然落低频档 ⇒ 收尾默认做一次数据回灌（「结果写回模型后画面自动跟上」）。
+    /// 发起方可用 `SyncMode::Never` 显式关掉回灌；`SyncMode::Auto`（默认）则回看**来源事件**的
+    /// 档位（来源是滚动/指针这类每帧事件时不回灌）。判据与代价见
+    /// [`crate::app::background_task::SyncMode`]。
+    TaskDone,
 }
 
 impl EventType {
@@ -283,6 +296,15 @@ pub struct Event {
     /// 「被拖项原来的索引」，两者配合应用侧/模型侧才能正确回写顺序（重排后索引会位移）。
     /// 非拖拽事件恒为 `None`。
     pub source_index: Option<usize>,
+    /// M24·E1 冒泡阻断标志（默认 `false`）。
+    ///
+    /// 置为 `true` 表示「本事件在当前处理点后不再继续上抛」，供冒泡/宿主回收循环读到即停。
+    /// 语义与既有隐式冒泡**向后兼容**：`false` = 与今日逐字一致。置位入口（谁把它设为 `true`）
+    /// 由 E2（DSL `stop-propagation` 属性）与 E3（`global_api::set_widget_stop_propagation` /
+    /// `stop_current_propagation`）双通道提供；本字段只是两条通道共同写入的**唯一落点**，
+    /// 避免分裂成两套阻断实现。注意 handler 形参为 `&Event`（不可变），回调体内阻断须经
+    /// `global_api::stop_current_propagation()` 走门面置位，而非直接改本字段。
+    pub stop_propagation: bool,
 }
 
 // 手动实现 Clone：item_data_any 不参与 clone（仅用于事件分发时一次性传递）
@@ -297,6 +319,7 @@ impl Clone for Event {
             item_data: self.item_data.clone(),
             item_data_any: None,
             source_index: self.source_index,
+            stop_propagation: self.stop_propagation,
         }
     }
 }
@@ -317,6 +340,7 @@ impl Event {
             item_data: None,
             item_data_any: None,
             source_index: None,
+            stop_propagation: false,
         }
     }
 
@@ -375,6 +399,23 @@ impl Event {
         self
     }
 
+    /// M24·E1 设置冒泡阻断标志（链式调用）。默认 `false`；由 E2/E3 置位入口在命中派发时写入。
+    pub fn with_stop_propagation(mut self, stop: bool) -> Self {
+        self.stop_propagation = stop;
+        self
+    }
+
+    /// M24·E1 置位「不再上抛」（供冒泡/宿主回收循环内部按声明置位；回调体经 `&Event` 不可变，
+    /// 用户侧阻断请走 `global_api::stop_current_propagation()`）。
+    pub fn set_stop_propagation(&mut self) {
+        self.stop_propagation = true;
+    }
+
+    /// M24·E1 读取阻断标志：冒泡/宿主回收循环据此决定「读到即停」。
+    pub fn is_stopped(&self) -> bool {
+        self.stop_propagation
+    }
+
     /// 克隆事件（不包含 item_data_any）
     pub fn with_value_cloned(&self) -> Self {
         Self {
@@ -386,6 +427,7 @@ impl Event {
             item_data: self.item_data.clone(),
             item_data_any: None,
             source_index: self.source_index,
+            stop_propagation: self.stop_propagation,
         }
     }
 
@@ -594,6 +636,27 @@ pub enum UiMessage {
         /// 目标视图 ID
         view_id: u64,
     },
+    /// M23·G8-B 后台任务结果回投（出 UI 线程再回来的**唯一框架通道**）。
+    ///
+    /// 为什么要绕 UiMessage 而不是后台线程直接 await 视图锁：后台段跑在 `spawn_blocking`
+    /// 线程上，既没有 `CALLBACK_VIEW` task-local、也不能持 `view_ref`——`View` 非 `Send`，
+    /// `&mut Box<dyn View>` 只能来自 UI 线程的 guard。结果先落进程侧表（见
+    /// [`crate::app::background_task`]），本消息只携带定位用的 key + token；侧表不进
+    /// `Event` 字段的原因是 `Event::clone` 会抹掉 `item_data_any`、且它要求
+    /// `Send + Sync`（装箱结果只 `Send`），而 `UiMessage` 派生 `Clone + Debug`
+    /// 也装不下不 `Debug` 的结果本体。先例：[`UiMessage::FilePicked`] 同为 token 侧表。
+    ///
+    /// - `view_id` / `widget_id`：回投目标（发起时的当前视图 + 携带 handler 的组件）
+    /// - `handler`：done 回调的处理器名，与 `.ui` 里 `@taskdone="..."` 之外的手写名同域
+    /// - `token`：侧表 key，`Task::take` 据此取结果；`0` 表示已被清理（见 `TaskOutcome::Stale`）
+    /// - `skip_data_sync`：发起方声明「结果不进绑定数据」，用于高频来源的任务省掉一次全量回灌
+    TaskDone {
+        view_id: u64,
+        widget_id: u64,
+        handler: String,
+        token: u64,
+        skip_data_sync: bool,
+    },
 }
 
 impl UiMessage {
@@ -623,6 +686,7 @@ impl UiMessage {
             UiMessage::ImeText { .. } => "ImeText",
             UiMessage::SetRenderScale(..) => "SetRenderScale",
             UiMessage::SyncViewData { .. } => "SyncViewData",
+            UiMessage::TaskDone { .. } => "TaskDone",
         }
     }
 }
@@ -645,3 +709,33 @@ impl From<WindowHandle> for u64 {
         handle.0
     }
 }
+
+#[cfg(test)]
+mod stop_propagation_tests {
+    use super::{Event, EventType};
+
+    /// M24·E1：`stop_propagation` 默认 `false`——保证「不写阻断 = 与今日逐字一致」的向后兼容底线。
+    #[test]
+    fn defaults_to_false() {
+        let e = Event::new(EventType::Click, 7);
+        assert!(!e.is_stopped(), "新建事件默认不得阻断冒泡");
+    }
+
+    /// builder 与 setter/getter 往返：`with_stop_propagation` 链式置位、`set_stop_propagation` 就地置位。
+    #[test]
+    fn builder_and_setter_roundtrip() {
+        assert!(Event::new(EventType::Click, 1).with_stop_propagation(true).is_stopped());
+        let mut e = Event::new(EventType::Click, 2);
+        e.set_stop_propagation();
+        assert!(e.is_stopped());
+    }
+
+    /// Clone 与 `with_value_cloned` 都必须保留该标志：阻断意图若在手递/派发途中丢失即静默失效。
+    #[test]
+    fn clone_preserves_stop_propagation() {
+        let e = Event::new(EventType::Click, 3).with_stop_propagation(true);
+        assert!(e.clone().is_stopped(), "Clone 丢失 stop_propagation");
+        assert!(e.with_value_cloned().is_stopped(), "with_value_cloned 丢失 stop_propagation");
+    }
+}
+

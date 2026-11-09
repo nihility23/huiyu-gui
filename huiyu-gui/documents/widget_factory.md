@@ -197,6 +197,69 @@ global_api::register_global_shortcut("Ctrl+Alt+g", "on_global_prog");
 
 > 全局快捷键的 DSL 方式（`@globalkeydown`）、组合键编码规则与完整机制，见仓库根 `ReadMe.md` §6.10「键盘事件与全局快捷键」（不在本站点章节内）。
 
+## 13. 事件冒泡与阻断（stop-propagation）
+
+嵌套结构里「点内层件连带触发外层容器同型回调」即**事件冒泡**。框架对**主递归落入主表的件**（顶层
+`Window` / 布局容器里的件）维护一条**真父链**：命中某个后代件时，`WidgetRegistry::bubble_events` 会
+**自内向外**沿父链合成祖先的同型事件一并派发（内层先、外层后），于是不必逐层手写转发即可让祖先的
+`@click` 收到。参与冒泡的是离散交互事件族：`@click` / `@doubleclick` / `@contextmenu` / `@change` /
+`@input` / `@select`；指针移动 / 悬停 / 滚轮 / 键盘等高频或语义上不该冒泡的事件原样透传。
+
+> 宿主内部件（`ScrollView` 内容 / `Dialog` / `Splitter`、`Tab` 页内件）**不进主表、无父链**，其语义事件
+> 仍由各自宿主的上抛通道承担，不与本冒泡链形成双轨。合成的祖先事件不带 `value`，未注册该回调的祖先
+> 在派发时判 `Miss`、无副作用——因此**不写阻断 = 与旧版逐字一致**（向后兼容底线）。
+
+**阻断上抛**有两条通道，折叠进同一份配置、判据唯一（不会分叉）：
+
+*通道①·DSL 声明式*——在组件块里写 `stop-propagation`（与 `@click` 同级）：
+
+| 写法 | 含义 |
+|------|------|
+| 不写 `stop-propagation` | 该件事照旧沿父链上抛（默认） |
+| `stop-propagation: true` | 该件所有可冒泡事件命中后**不再上抛祖先** |
+| `stop-propagation: "click"` | 仅阻断 `@click` 一族 |
+| `stop-propagation: "click,change"` | 阻断列出的多事件（逗号分隔，事件名以 `@event` 名为准） |
+
+```qml
+VLayout {
+    @click: "on_card_click"            // ← 祖先监听：点卡片内任何后代都会收到
+    Button {
+        text: "删除"
+        @click: "on_delete"
+        stop-propagation: "click"      // ← 命中本按钮 @click 后不再上抛触发 on_card_click
+    }
+}
+```
+
+*通道②·代码经 `global_api` 门面*——与 `register_global_shortcut` 同款无 `self`、进程级透传函数：
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `set_widget_stop_propagation` | `pub fn set_widget_stop_propagation(view_id: ViewId, widget_id: u64, events: &[EventType])` | 动态版 DSL 属性：给某件某几类事件开阻断（`events` 为空 = 阻断全部可冒泡事件），可反复覆盖。落进与 DSL 同一份 `stop_propagation_config`。 |
+| `clear_widget_stop_propagation` | `pub fn clear_widget_stop_propagation(view_id: ViewId, widget_id: u64)` | 撤销该件预设的阻断，回到「照旧上抛」。 |
+| `stop_current_propagation` | `pub fn stop_current_propagation()` | **回调体内**即时阻断当前这条派发链：置位后本链剩余（更外层祖先）事件不再派发。 |
+
+```rust
+use huiyu_gui_core::common::global_api;
+use huiyu_gui_core::event::EventType;
+
+// ① 按件预设（装配期 / 运行期，等价 stop-propagation: "click"）
+global_api::set_widget_stop_propagation(view_id, btn_id, &[EventType::Click]);
+
+// ② 回调体内按条件即时阻断：仅编辑态拦下上抛、否则照旧放行
+#[callback]
+async fn on_delete(&mut self, event: &Event) {
+    self.do_delete();
+    if self.edit_mode {
+        global_api::stop_current_propagation(); // 本次不再上抛祖先 on_card_click
+    }
+}
+```
+
+> ⚠ `stop_current_propagation()` 只能在**串行兜底路径**（回调就地跑完，含无头单测 / headless）即时生效——
+> 并发回调路径下祖先事件已先行入队，读不到该标志。需要**确定性阻断**请用配置通道（DSL `stop-propagation`
+> 或 `set_widget_stop_propagation`），二者落进同一份配置、判据唯一。
+
 ---
 
 ## 相关组件

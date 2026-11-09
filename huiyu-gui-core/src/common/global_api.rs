@@ -73,6 +73,12 @@ pub fn create_view(ui_name: &str) -> Option<Box<dyn View>> {
     WidgetFactory::create_view(ui_name)
 }
 
+/// 快照全部**编译期已注册**视图的 `ui_name`（已排序，转发 [`WidgetFactory::registered_view_names`]）。
+/// 供「以实际注册表为准」的全量自测使用，避免手写名单与被测集合漂移。
+pub fn registered_view_names() -> Vec<String> {
+    WidgetFactory::registered_view_names()
+}
+
 /// 判断指定 `ui_name` 的 `.ui` 根节点是否为 `Window`（转发 [`WidgetFactory::check_ui_is_window_root`]）。
 pub fn check_ui_is_window_root(ui_name: &str) -> bool {
     WidgetFactory::check_ui_is_window_root(ui_name)
@@ -164,6 +170,46 @@ pub fn get_widget_registry_sync(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegis
 pub async fn get_widget_registry(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
     WidgetFactory::get_widget_registry(view_id).await
 }
+
+// ==================== M24·E3 事件冒泡阻断（代码通道，与 DSL `stop-propagation` 折叠同一配置） ====================
+
+/// 事件类型（转发 [`crate::event::EventType]）：[`set_widget_stop_propagation`] 的入参元素类型，
+/// 随门面一同导出，用户侧无需再深入 `crate::event` 取类型（与 `Dock`/`LayerAnchor` 同款约定）。
+pub use crate::event::EventType;
+
+/// 运行期给某视图的某组件登记「冒泡阻断」范围（DSL `stop-propagation` 的**动态版**，可反复覆盖）。
+///
+/// `events` 为空切片 = 阻断全部可冒泡事件；否则仅阻断列出的事件类型（如 `&[EventType::Click]`）。
+/// 与 DSL 通道折叠到注册表同一 `stop_propagation_config`，判据唯一；冒泡检测据此决定命中后是否
+/// 仍向父链上抛祖先同型事件。装配期或任意拿到 `view_id` 处皆可调用。示例：
+/// ```ignore
+/// global_api::set_widget_stop_propagation(view_id, btn_id, &[EventType::Click]);
+/// ```
+pub fn set_widget_stop_propagation(view_id: ViewId, widget_id: u64, events: &[EventType]) {
+    WidgetFactory::set_widget_stop_propagation(view_id, widget_id, events)
+}
+
+/// 撤销某组件的冒泡阻断预设（[`set_widget_stop_propagation`] 的反操作），回到「照旧上抛父链」。
+pub fn clear_widget_stop_propagation(view_id: ViewId, widget_id: u64) {
+    WidgetFactory::clear_widget_stop_propagation(view_id, widget_id)
+}
+
+/// 在**回调体内**即时阻断当前事件继续向父链冒泡（按条件拦截的编程式入口）。
+///
+/// handler 形参为 `&Event`（不可变），无法直接改事件字段，故走本进程级即时标志。仅在**串行兜底路径**
+/// （无 TaskOps 槽位、回调就地跑完，如 core 单测/headless）能即时生效——并发回调路径下祖先事件已先行
+/// 入队、同轮无法回收。需要**确定性**阻断时请优先用 [`set_widget_stop_propagation`] 或 DSL `stop-propagation`。
+/// 依「回调派发链路」锁序约束，须在 UI 线程回调作用域内调用，不得跨 await 持视图锁。示例：
+/// ```ignore
+/// #[callback]
+/// async fn on_confirm(&mut self, event: &Event) {
+///     if self.edit_mode { global_api::stop_current_propagation(); }
+/// }
+/// ```
+pub fn stop_current_propagation() {
+    WidgetFactory::stop_current_propagation()
+}
+
 
 /// 取指定视图的组件列表快照（转发 [`WidgetFactory::get_view_components`]）。
 pub fn get_view_components(view_id: ViewId) -> Option<Vec<Component>> {

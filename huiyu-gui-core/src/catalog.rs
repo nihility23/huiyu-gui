@@ -151,6 +151,9 @@ pub const UNIVERSAL_ATTRS: &[&str] = &[
     "border-radius", "border-style", "align", "gravity", "draggable", "drop-target",
     // M15·C3 常驻层把手（值为目标层 ui_name，由注册表消费、不下发给组件）。
     "layer-dock", "layer-strip",
+    // M24·E2 冒泡阻断（值为 true/all 或事件名列表，由 build 阶段折叠进注册表 stop_propagation_config、
+    // 不下发给组件；与 E3 global_api 共用同一配置，判据唯一）。
+    "stop-propagation",
 ];
 
 /// 别名 → 主 tag（工厂 match 臂 `| ` 分支）。仅登记主名进 ATTRS，别名供反查归一。

@@ -1,0 +1,131 @@
+# 事件冒泡与阻断演示页（bubble / stop-propagation）
+# 目的：现场核对 M24（Option C 真父链冒泡 + 阻断）在真实页面上的手感——
+#   外层卡片 VLayout 声明了 @click，点它内部的按钮时，事件会「自内向外」沿父链补齐、
+#   连带触发卡片的 @click；给内层按钮加阻断后，点它只触发按钮自身、不再上抛卡片。
+# 三条阻断通道各演示一种，全部折叠进同一份配置、判据唯一：
+#   ① 会冒泡的按钮    ：不写 stop-propagation —— 点它 → 按钮 + 卡片 计数一起 ++
+#   ② 已阻断的按钮    ：DSL 静态 `stop-propagation: true`（E2 构建期）—— 点它 → 仅按钮 ++
+#   ③ 可切换阻断的按钮：`stop-propagation: {{block}}`（E2 运行期绑定）—— 由下方开关实时切
+# 注意：本页内容**不放进 ScrollView/宿主**，卡片与按钮都经主递归落入主注册表、才有真父链；
+# 宿主内部件（ScrollView 内容 / Dialog / Splitter、Tab 页内件）不进主表、无此父链，冒泡归各自宿主。
+# 根为 VLayout（非 Window），原地进入/返回。
+
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 10px
+    padding: 20px
+    background-color: #f0f2f5
+
+    # —— 顶部栏：返回 / 标题 ——
+    HLayout {
+        width: match_parent
+        height: 44px
+        space: 12px
+        v-align: center
+        Button {
+            text: "← 返回首页"
+            width: 96px
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "事件冒泡与阻断（stopPropagation）演示" font-size: 16px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    Label {
+        text: "外层卡片有 @click。点下面每个按钮，观察「内层计数」与「外层卡片计数」是否一起变化：不阻断的会一起变、阻断了的只有内层变。"
+        font-size: 12px
+        color: #909399
+        width: match_parent
+        height: wrap_content
+        multiline: true
+    }
+
+    # ===== 外层卡片：冒泡靶（声明 @click，内部件命中后事件沿父链补齐到这里）=====
+    VLayout {
+        id: "card"
+        @click: "on_card_click"
+        width: match_parent
+        height: wrap_content
+        space: 8px
+        padding: 16px
+        background-color: #ffffff
+        border-width: 1px
+        border-radius: 8px
+        border-color: #dcdfe6
+
+        Label { text: {{card_info}} font-size: 14px font-weight: bold color: #e6a23c width: match_parent height: wrap_content }
+
+        Button {
+            text: "① 会冒泡的按钮（不写 stop-propagation）"
+            width: match_parent
+            height: 40px
+            font-size: 14px
+            color: #ffffff
+            background-color: #409EFF
+            border-width: 0
+            border-radius: 6px
+            :hover { background-color: #66b1ff }
+            @click: "on_plain_click"
+        }
+        Label { text: {{plain_info}} font-size: 12px color: #1f2329 width: match_parent height: wrap_content }
+
+        Button {
+            text: "② 已阻断的按钮（DSL stop-propagation: true）"
+            width: match_parent
+            height: 40px
+            font-size: 14px
+            color: #ffffff
+            background-color: #67C23A
+            border-width: 0
+            border-radius: 6px
+            :hover { background-color: #85ce61 }
+            @click: "on_blocked_click"
+            stop-propagation: true
+        }
+        Label { text: {{blocked_info}} font-size: 12px color: #1f2329 width: match_parent height: wrap_content }
+
+        Button {
+            text: "③ 可切换阻断的按钮（由下方开关控制）"
+            width: match_parent
+            height: 40px
+            font-size: 14px
+            color: #ffffff
+            background-color: #909399
+            border-width: 0
+            border-radius: 6px
+            :hover { background-color: #a6a9ad }
+            @click: "on_toggle_click"
+            stop-propagation: {{block}}
+        }
+        Label { text: {{toggle_info}} font-size: 12px color: #1f2329 width: match_parent height: wrap_content }
+    }
+
+    # ===== 卡片外：运行期阻断开关（实时切③按钮的阻断，本身不参与卡片冒泡）=====
+    HLayout {
+        width: match_parent
+        height: 44px
+        space: 16px
+        v-align: center
+        Button {
+            text: {{block_label}}
+            width: 240px
+            height: 38px
+            font-size: 14px
+            color: #ffffff
+            background-color: #F56C6C
+            border-width: 0
+            border-radius: 6px
+            :hover { background-color: #f78989 }
+            @click: "on_toggle_block"
+        }
+        Label { text: {{hint}} font-size: 12px color: #909399 width: wrap_content height: wrap_content multiline: true }
+    }
+}

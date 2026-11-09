@@ -1515,3 +1515,87 @@ B4 复合命令（S2/S3 批量操作各写 N 条 `SetAttr`，空转守卫已把�
 > 与 `widget_common_attr`；catalog 抽臂派生见 `huiyu-gui-core/src/catalog.rs::factory_arm_tags`；宿主侧独立创建链见
 > `scrollview.rs::collect_all_widgets`、`tab.rs::create_widgets_from_template`（两处均调同一 `create_widget`）；
 > 模板/工厂注册表与展开见 `huiyu-gui-core/src/ui/component_registry.rs`、`custom_widget.rs`。
+
+---
+
+## M24 · 事件冒泡阻断核心通道（Option C）——已交付部分
+
+> 触发来源：用户诉求（2026-11-08）——「必要的组件加上阻止事件冒泡」。
+> 机制方向经用户锁定为 **Option C（真父链冒泡）**，非立项初刻设想的宿主单层上抛（Option A）。
+> 本章归档 **E1–E4 核心通道交付记录**；进行中的未完成项（N1–N4 组件范围圈定、⑤ 实机手感）
+> 仍留在 [Roadmap.md · M24](Roadmap.md#m24--事件冒泡阻断能力stoppropagation必要组件按需拦截p2)。
+
+**Option C 机制（相对 Option A 的关键校正）**
+
+立项文本曾把消费落点写成「宿主单层上抛（Option A，Dialog/ScrollView 宿主经 `take_pending_events`
+上抛一层）」。逐路径核实后确认：框架**无经典父链**，冒泡实为「扁平命中 + 宿主 pending_events 上抛」，
+顶层嵌套布局容器（`VLayout`/`HLayout` 等）`is_interactive()=false`、根本不产 `@click`，故 Option A
+无法覆盖「点内层件连带触发外层容器同型回调」这一用户真实诉求。据此改走 **Option C**：
+为主递归落入主表的件补一条**真父链**，命中后代时**自内向外**合成祖先同型事件，`stop-propagation`
+抑制这次上抛。宿主内部件（ScrollView/Dialog/Splitter/Tab 页内件）不进主表、无父链，其冒泡仍由各自
+`take_pending_events` 承担（无双轨、不重复上抛）。
+
+**交付项**
+
+- **E1 事件模型基座 + 冒泡检测核心**：
+  - `Event` 增 `stop_propagation: bool`（默认 `false`，向后兼容底线），配套 `with_stop_propagation`
+    builder / `set_stop_propagation` setter / `is_stopped` getter，`Clone` 与 `with_value_cloned` 均保留该位
+    （`event/event.rs`，`stop_propagation_tests` 钉默认/builder+setter 往返/Clone 保位）。
+  - `WidgetRegistry` 新增 `widget_parents: HashMap<u64,u64>`（子→父）与
+    `stop_propagation_config: HashMap<u64, StopPropagation>`（`StopPropagation::All` /
+    `Events(HashSet<EventType>)`）；方法 `set_parent`/`parent_of`/`is_stop_configured`/`mark_widget_stop`/
+    `clear_widget_stop`/`is_bubbling_event`/`bubble_events`（`component/widget/widget_trait.rs`）。
+    `new`/`clear`/`remove`/`drop_widgets` 均已集成父链与阻断表的清理。
+  - `bubble_events` 为核心：`widget_parents` 空即短路（扁平页面零开销、零行为变化）；对
+    `is_bubbling_event`（`Click`/`DoubleClick`/`ContextMenu`/`Change`/`Input`/`Select`）族且源件在本表者，
+    源件配阻断或事件带 `stop_propagation` 则只发自身、否则沿父链逐层合成同型祖先事件（不带 value ⇒
+    未注册者判 Miss、无副作用），某层配阻断则该层仍发但不再更外层；含环保护。
+  - 父链登记在 `build_widgets_recursive`（`ui/widget_factory.rs`）：递归时透传 `parent_id` 并
+    `set_parent`（签名新增末参 `Option<u64>`，5 处调用点已补，主链传父 id、其余传 `None`）。
+  - 消费点接入 `app.rs` 点击派发：`handle_mouse_click` 产出 `widget_events` 后、`run_form_validation`
+    之前 `widget_events = registry.bubble_events(widget_events);`（补出的祖先事件不重复参与校验）。
+  - 无头单测 `widget_factory.rs::bubbling_tests`（9 测）：嵌套件得父链 / 无阻断时冒泡到祖先（[101,100]）/
+    配置阻断只内层 / 运行期 stop 标志阻断祖先 / 非冒泡族（`MouseDown`）透传 / DSL 属性登记并阻断 /
+    `parse_stop_propagation` 取值 / 代码通道 set-clear 与 DSL 等价 / 运行期 stop 标志往返。
+- **E2 通道①·DSL 声明式**：`build_widgets_recursive` 消费 `component.attributes.get("stop-propagation")`，
+  经模块级 `parse_stop_propagation(&AttrValue) -> Option<Option<Vec<EventType>>>`（`Bool(true)`/`"all"`/`"*"`/
+  `"true"` ⇒ `Some(None)` 全断；逗号分隔事件名列表 ⇒ `Some(Some(list))`；无法识别 ⇒ `None` 忽略、不改语义、
+  发 debug 日志）折叠进 `mark_widget_stop`。事件名解析以 `EventType::from_str` 为唯一权威源。
+  catalog 将 `stop-propagation` 归入 `UNIVERSAL_ATTRS`（不参与 `every_catalog_attr_is_consumed` 门禁，
+  故无需 `create_widget` 消费，与 `id`/`draggable`/`layer-dock` 同款）。
+- **E3 通道②·代码经 global_api 门面**：`common/global_api.rs` 新增三个无 `self`、进程级透传自由函数
+  （与 `set_persistent_layer`/`register_global_shortcut` 同款门面约定）：
+  `set_widget_stop_propagation(view_id, widget_id, &[EventType])` /
+  `clear_widget_stop_propagation(view_id, widget_id)` / `stop_current_propagation()`；并 `pub use EventType`。
+  逻辑仍在 `WidgetFactory`（`widget_factory.rs`）：`set/clear_widget_stop_propagation` 经
+  `get_widget_registry_sync` 落 `mark_widget_stop`/`clear_widget_stop`；`stop_current_propagation` /
+  `is_current_propagation_stopped` / `reset_current_propagation_stop` 走 thread_local
+  `CURRENT_PROP_STOP: Cell<bool>`。`app.rs` 点击派发循环：开链前 `reset_current_propagation_stop`、
+  逐条 `dispatch_event_status` 后 `if is_current_propagation_stopped() { break; }`。
+  无头单测：`bubbling_tests` 的 `runtime_stop_flag_roundtrip` + `callback_dispatch_tests` 的
+  `global_api_stop_facade_reaches_view_registry`（门面透传抵达视图 registry）。
+- **E4 两通道一致性**：DSL 属性与 `global_api::set_widget_stop_propagation` **折叠进同一**
+  `stop_propagation_config`（`mark_widget_stop`），判据唯一（`is_stop_configured`）、不分叉；
+  运行期即时阻断走 thread_local 标志、与配置通道互补。`code_channel_set_clear_parity_with_dsl`
+  钉两通道对同一 `(widget_id, EventType)` 效果等价。
+
+**边界与不做（登记）**：捕获阶段（capture）自上而下派发、跨视图冒泡、`preventDefault` 默认动作取消
+（本框架无浏览器默认动作语义）均不在范围；只做 bubbling-stop 这一条。运行期
+`stop_current_propagation()` 仅串行兜底路径（`RanInline`，含 core 单测/headless）能即时生效——并发回调
+路径祖先已先行入队，故**确定性阻断请用配置通道**（DSL 属性或 `set_widget_stop_propagation`），
+该边界已在代码注释与本记录如实标注。
+
+**验收依据（回归取证）**：`cargo test -p huiyu-gui-core --lib` 631 passed 全绿；
+`cargo test --workspace` ExitCode 0（各 crate 0 failed）；
+`cargo check -p huiyu-gui-example --target wasm32-unknown-unknown` Finished 零错误；
+`cargo check --workspace` 零错误（仅依赖 `block v0.1.6` future-incompat note，非本改动引入）。
+既有 value 兜底路由与「限流返回 `true`」两处回归不破（`callback_dispatch_tests` 全绿）。
+余项：N1–N4 组件范围是否预设默认阻断待用户圈定；⑤ 嵌套交互实机手感待用户确认。
+
+> 源码锚点：冒泡核心 `WidgetRegistry::bubble_events`/`is_bubbling_event`/`stop_propagation_config`/
+> `widget_parents` 见 `component/widget/widget_trait.rs`；父链登记与 DSL 消费见 `ui/widget_factory.rs`
+> （`build_widgets_recursive`/`parse_stop_propagation`）；即时阻断标志与消费见同文件 `CURRENT_PROP_STOP`
+> 及 `app/app.rs`（派发前 `bubble_events` + 派发循环 `is_current_propagation_stopped`→break）；
+> `Event::stop_propagation` 见 `event/event.rs`；`stop-propagation` 属性登记见 `catalog.rs`（`UNIVERSAL_ATTRS`）；
+> 代码通道门面见 `common/global_api.rs`（`set_widget_stop_propagation`/`clear_widget_stop_propagation`/
+> `stop_current_propagation`）。

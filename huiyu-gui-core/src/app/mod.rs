@@ -7,6 +7,10 @@
 //! 独立成员：`huiyu-gui-platform-desktop` / `huiyu-gui-platform-android` / `huiyu-gui-platform-web`。
 
 pub mod app;
+/// M23·G8-B 显式后台执行形态（`Task::of(..).done(..).start(闭包)` 两段式）：把同步烧 CPU 的
+/// 长活儿移出 UI 线程，结果经 `UiMessage::TaskDone` 投回 UI 泵、由 done 段（普通回调）写回模型。
+/// 边界铁律、平台差别与那处已知语义代价（done 不保证排在同视图后续点击之后）见模块头。
+pub mod background_task;
 /// 回调并发调度器（Phase 2 · D1/D3/D4）：每视图一条 FIFO + 单在途任务，
 /// 把回调从「泵的 inline await」改成「UI 线程上的并发任务」，渲染因此不再等回调。
 pub(crate) mod callback_pump;

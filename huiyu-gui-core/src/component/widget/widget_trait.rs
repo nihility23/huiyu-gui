@@ -760,6 +760,40 @@ pub struct WidgetRegistry {
     /// 命中刷新：进入目标区即注册气泡 Overlay、离开即注销，与 ScrollView 内部同构，但作用于
     /// 全局注册表里的顶层 Tooltip（工具条等普通布局因此也能悬浮弹提示，不再受 ScrollView 限制）。
     base_tooltip_hover: Option<u64>,
+    /// M24·E1（Option C 真父链冒泡）：主递归构建期登记的「子件 widget id → 直接父容器 widget id」
+    /// 单向映射。仅覆盖经 [`WidgetFactory::build_widgets_recursive`](crate::ui::widget_factory::WidgetFactory)
+    /// 主递归落入本注册表的组件（顶层 `Window`/布局容器 `VLayout`/`HLayout`/`BoxLayout` 及其中嵌套件）；
+    /// 由宿主内部创建持有的子件（ScrollView 内容 / Dialog、Splitter、Tab 页内件）**不进主表、无此父链**，
+    /// 其冒泡语义仍由各自宿主的 `take_pending_events()` 上抛承担（本映射不介入，避免与既有单层上抛双轨）。
+    /// 冒泡检测见 [`WidgetRegistry::bubble_events`]。整树重建（`clear`）后由构建期重放，无需手动清旧。
+    widget_parents: HashMap<u64, u64>,
+    /// M24·E1 冒泡阻断配置：widget id → 该件声明「命中后哪些事件不再上抛父链」的集合。
+    /// DSL `stop-propagation`（E2）与 `global_api::set_widget_stop_propagation`（E3）是它的两个写入端，
+    /// 读取端只有 [`WidgetRegistry::bubble_events`] 一处（保证「两套配置、一套阻断实现」不分叉）。
+    stop_propagation_config: HashMap<u64, StopPropagation>,
+}
+
+/// M24·E1 某组件的冒泡阻断范围（`stop_propagation_config` 的值域）。
+///
+/// 只表达「阻断哪些事件类型」，不含「是否阻断」之外的语义；`All` = 该件全部可冒泡事件都阻断，
+/// `Events` = 仅列出的事件类型阻断（其余照旧上抛）。DSL 与 global_api 双通道折叠成同一种形态，
+/// 由 [`WidgetRegistry::is_stop_configured`] 统一判定，杜绝两套判断口径漂移。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopPropagation {
+    /// 阻断该件全部可冒泡事件（DSL `stop-propagation: true`）。
+    All,
+    /// 仅阻断列出的事件类型（DSL `stop-propagation: "click,change"` / `set_widget_stop_propagation(&[..])`）。
+    Events(std::collections::HashSet<EventType>),
+}
+
+impl StopPropagation {
+    /// 给定事件类型是否落在本件的阻断范围内。
+    pub fn blocks(&self, event_type: EventType) -> bool {
+        match self {
+            StopPropagation::All => true,
+            StopPropagation::Events(set) => set.contains(&event_type),
+        }
+    }
 }
 
 impl WidgetRegistry {
@@ -811,6 +845,8 @@ impl WidgetRegistry {
             cursor_shape: None,
             cursor_applied: None,
             base_tooltip_hover: None,
+            widget_parents: HashMap::new(),
+            stop_propagation_config: HashMap::new(),
         }
     }
 
@@ -860,6 +896,10 @@ impl WidgetRegistry {
             self.drop_target_ids.remove(id);
             // M15·C3：把手随组件一同销毁，否则残留 id 会把无关拖放误识为换锚请求。
             self.layer_handles.remove(id);
+            // M24·E1：局部子树销毁时同步剪掉其父链/阻断记录，避免冒泡检测命中已销毁件。
+            self.widget_parents.remove(id);
+            self.widget_parents.retain(|_, p| *p != *id);
+            self.stop_propagation_config.remove(id);
         }
         if self.drag.source_id().map(|s| !self.widgets.contains_key(&s)).unwrap_or(false) {
             self.drag.reset();
@@ -942,6 +982,10 @@ impl WidgetRegistry {
         if removed.is_some() {
             // id 索引与组件集合同生共死：留着会指向已销毁组件的旧 id。
             self.dsl_index.retain(|_, wid| *wid != id);
+            // M24·E1：父链与阻断配置同样随组件销毁剔除——既删本件作为子/父的记录，也删其阻断声明。
+            self.widget_parents.remove(&id);
+            self.widget_parents.retain(|_, p| *p != id);
+            self.stop_propagation_config.remove(&id);
         }
         removed
     }
@@ -970,6 +1014,10 @@ impl WidgetRegistry {
         self.drag_source_index = None;
         self.drag_source_owner = None;
         self.dnd_reorder_pending = None;
+        // M24·E1：父链由构建期主递归重放，运行期阻断配置随之复位（整树重建 = 新实例，
+        // 与 dsl_index/tickable_ids 同口径清空，避免残留 id 引用已销毁组件）。
+        self.widget_parents.clear();
+        self.stop_propagation_config.clear();
     }
 
     /// 返回需要处理鼠标移动的 widget id 列表（懒计算并缓存）。
@@ -1051,6 +1099,105 @@ impl WidgetRegistry {
         self.attr_value_memo.clear();
     }
 
+    // ===== M24·E1（Option C 真父链冒泡 + stop-propagation 检测）=====
+
+    /// 构建期登记「子件 → 直接父容器」的单向父链（`parent == child` 自环忽略，防误登记成环）。
+    /// 仅主递归落入本表的件调用；宿主内部件不走此路径（其冒泡仍由宿主 `take_pending_events` 承担）。
+    pub fn set_parent(&mut self, child: u64, parent: u64) {
+        if child != parent {
+            self.widget_parents.insert(child, parent);
+        }
+    }
+
+    /// 取某件的直接父容器 id（无父链返回 `None`）。
+    pub fn parent_of(&self, child: u64) -> Option<u64> {
+        self.widget_parents.get(&child).copied()
+    }
+
+    /// 某件某事件类型是否被配置为「命中后不再上抛父链」——DSL（E2）与 global_api（E3）双通道
+    /// 折叠到这里的唯一判定，冒泡检测只读本方法，杜绝两套口径漂移。
+    pub fn is_stop_configured(&self, widget_id: u64, event_type: EventType) -> bool {
+        self.stop_propagation_config
+            .get(&widget_id)
+            .map(|cfg| cfg.blocks(event_type))
+            .unwrap_or(false)
+    }
+
+    /// 登记某件的冒泡阻断范围（E3 `set_widget_stop_propagation` / E2 DSL 的落点）。
+    /// `events` 为 `None` = 阻断全部可冒泡事件（`StopPropagation::All`）；
+    /// `Some(list)` = 仅阻断列出的事件类型。反复调用 = 覆盖（与「动态版 DSL 属性、可覆盖」一致）。
+    pub fn mark_widget_stop(&mut self, widget_id: u64, events: Option<Vec<EventType>>) {
+        let cfg = match events {
+            None => StopPropagation::All,
+            Some(list) => StopPropagation::Events(list.into_iter().collect()),
+        };
+        self.stop_propagation_config.insert(widget_id, cfg);
+    }
+
+    /// 撤销某件的冒泡阻断配置（E3 `clear_widget_stop_propagation`），回到「照旧上抛父链」。
+    pub fn clear_widget_stop(&mut self, widget_id: u64) {
+        self.stop_propagation_config.remove(&widget_id);
+    }
+
+    /// 是否参与父链冒泡的事件类型（离散交互事件族）。
+    ///
+    /// 只放行「点击/选中/取值」这类「内层动作可能连带触发外层同型回调」的事件；
+    /// 指针移动/悬停/滚轮/键盘等高频或语义上不该冒泡的派发原样保留。后续如需扩族，改这一处即可。
+    fn is_bubbling_event(event_type: EventType) -> bool {
+        matches!(
+            event_type,
+            EventType::Click
+                | EventType::DoubleClick
+                | EventType::ContextMenu
+                | EventType::Change
+                | EventType::Input
+                | EventType::Select
+        )
+    }
+
+    /// M24·E1 冒泡检测核心：把一次命中产出的事件按父链**自内向外**补齐祖先同型事件，供上层
+    /// 派发。规则：
+    /// - 仅对 [`is_bubbling_event`](Self::is_bubbling_event) 族且件确在本表（有父链可走）者补祖先事件；
+    /// - 走到某一层，若该层事件带 `stop_propagation`（运行期 `stop_current_propagation` 置位）
+    ///   或其源件按 [`is_stop_configured`](Self::is_stop_configured) 配了阻断 ⇒ **到此为止，不再上抛更外层**；
+    /// - 合成的祖先事件不带 value ⇒ 未注册该回调的祖先在派发时判 Miss、无副作用，向后兼容；
+    /// - 输出顺序保持「每个来源的链：子 → 父 → 祖父」，派发循环据此天然实现「内层先处理、可阻断外层」。
+    /// 非冒泡族事件原样透传。祖先 id 不在本表也照常合成（派发端按 (id,type) 查路由，命中才跑）。
+    pub fn bubble_events(&self, events: Vec<Event>) -> Vec<Event> {
+        // 无父链 ⇒ 无嵌套可冒泡，快速短路（绝大多数扁平页面走这条，零开销、零行为变化）。
+        if self.widget_parents.is_empty() {
+            return events;
+        }
+        let mut out = Vec::with_capacity(events.len());
+        for ev in events {
+            if !Self::is_bubbling_event(ev.event_type) || !self.widget_parents.contains_key(&ev.widget_id) {
+                out.push(ev);
+                continue;
+            }
+            // 源件已配阻断 ⇒ 只发自身、不上抛（emit 本件事件后即停）。
+            let source_stops = self.is_stop_configured(ev.widget_id, ev.event_type);
+            out.push(ev.clone());
+            if source_stops || ev.stop_propagation {
+                continue;
+            }
+            // 自内向外走父链，逐层合成同型祖先事件；某层配了阻断则该层仍发、但不再更外层。
+            let mut node = ev.widget_id;
+            let mut guard = std::collections::HashSet::new();
+            guard.insert(node);
+            while let Some(parent) = self.widget_parents.get(&node).copied() {
+                if !guard.insert(parent) {
+                    break; // 环保护
+                }
+                out.push(Event::new(ev.event_type, parent));
+                if self.is_stop_configured(parent, ev.event_type) {
+                    break;
+                }
+                node = parent;
+            }
+        }
+        out
+    }
+
     /// 设置指定 widget 的属性值（用于 {{}} 绑定），并标记为脏
     pub fn set_widget_attr(&mut self, id: u64, attr_name: &str, value: &str) {
         // M15 A3 运行期双路径：`draggable`/`drop-target` 是注册表级 DnD 能力位（不属组件字段），
@@ -1071,6 +1218,26 @@ impl WidgetRegistry {
             }
             "layer-strip" => {
                 self.set_layer_handle(id, value, crate::ui::persistent_layer::LayerHandleMode::Resize);
+                return;
+            }
+            // M24·E2 运行期双路径：`stop-propagation` 也是注册表级能力位（不属组件字段），
+            // `{{block}}` 绑定回灌经此折叠进与 DSL 字面量 / `global_api::set_widget_stop_propagation`
+            // **同一份** `stop_propagation_config`（判据唯一）。真值/`all`/`*`/事件名列表 ⇒ 开阻断；
+            // `false`/`0`/`off`/空 ⇒ 撤销（回到照旧冒泡）；其余无法识别取值保守撤销，绝不误阻断。
+            // 依 ReadMe §11.3「静态 + 运行期两处都接」铁律，与 draggable/drop-target 同族处理。
+            "stop-propagation" => {
+                let t = value.trim();
+                if t.is_empty()
+                    || t.eq_ignore_ascii_case("false")
+                    || t == "0"
+                    || t.eq_ignore_ascii_case("off")
+                {
+                    self.clear_widget_stop(id);
+                } else if let Some(events) = crate::ui::widget_factory::parse_stop_propagation_str(t) {
+                    self.mark_widget_stop(id, events);
+                } else {
+                    self.clear_widget_stop(id);
+                }
                 return;
             }
             _ => {}

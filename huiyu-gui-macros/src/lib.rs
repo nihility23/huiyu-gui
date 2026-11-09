@@ -1459,6 +1459,23 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
 
+    // M23·G8-C：为每个 #[callback] 方法生成 handler 名常量，把 `Task::done("xxx")` 等
+    // 字符串字面量引用提升到编译期——方法重命名时常量自动跟随，IDE 可跳转、拼写错误即编译错误。
+    // 命名规则：方法名 snake_case → 常量名 SCREAMING_SNAKE_CASE（前缀加 `HANDLER_` 避免与用户字段冲突）。
+    let handler_consts: Vec<proc_macro2::TokenStream> = callback_methods.iter().map(|(method_name, _)| {
+        let name_str = method_name.to_string();
+        let const_name = syn::Ident::new(
+            &format!("HANDLER_{}", name_str.to_uppercase()),
+            method_name.span(),
+        );
+        quote! {
+            /// 由 `#[view_impl]` 宏生成（M23·G8-C）：本回调 handler 名的编译期常量。
+            /// 供 `background_task::Task::done(Self::#const_name)` 等位置使用，杜绝字符串拼写错误。
+            #[allow(non_upper_case_globals)]
+            pub const #const_name: &'static str = #name_str;
+        }
+    }).collect();
+
     let match_arms: Vec<_> = callback_methods.iter().map(|(method_name, param_mode)| {
         let handler_str = method_name.to_string();
         match param_mode {
@@ -1504,6 +1521,12 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     } else {
         let fallback = quote! {
             _ => {
+                // M23·G8-A：走到这里说明路由表里有这个 handler 名、视图侧却没有对应方法
+                // （名字打错 / 方法漏标 `#[callback]`）。今天只有 debug 级一行，默认日志
+                // 看不见 = 用户点了没反应且日志一片空白，正是本项目最忌讳的静默形态。
+                // 本期先补 `HYGUI_PERF` 门控计数（不改默认行为）；G8-C 由宏生成 handler 名
+                // 常量把配对提前到编译期后，本节点退化为编译期漏配的兜底哨。
+                ::huiyu_gui::core::common::perf::unhandled_callback(handler_name);
                 tracing::debug!("Unhandled callback: {}", handler_name);
             }
         };
@@ -1653,6 +1676,11 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let expanded = quote! {
         #impl_block
+
+        // M23·G8-C：回调 handler 名常量（编译期配对，`Task::done` 等处可直接引用）。
+        impl #struct_name {
+            #(#handler_consts)*
+        }
 
         #callback_handler_impl
 

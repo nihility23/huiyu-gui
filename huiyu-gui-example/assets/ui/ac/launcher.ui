@@ -328,6 +328,32 @@ Window {
                         }
                     }
                 }
+
+                # 行 4（每行 5 列）：事件冒泡与阻断（M24 stopPropagation 实机手感页）+ 占位格补齐
+                HLayout {
+                    width: match_parent
+                    height: 200px
+                    space: 20px
+
+                    # 卡片：事件冒泡与阻断（外层卡片 @click + 内层按钮三通道阻断演示）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 10px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 18px
+                        BoxLayout { width: 44px height: 44px background-color: #fdeef4 border-radius: 10px h-align: center v-align: center
+                            Label { text: "泡" font-size: 20px font-weight: bold color: #e91e63 width: wrap_content height: wrap_content } }
+                        Label { text: "事件冒泡与阻断" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: 24px }
+                        Label { text: "点内层按钮是否连带触发外层卡片 @click · stopPropagation" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        BoxLayout { width: match_parent height: 0 weight: 1 v-align: bottom
+                            Button { text: "进入 →" width: 92px height: 34px font-size: 13px color: #ffffff background-color: #e91e63 border-width: 0 border-radius: 6px :hover { background-color: #f06292 } @click: "goto_bubble_stop" }
+                        }
+                    }
+
+                    # 占位格（保持 5 列等宽网格对齐）
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                }
             }
         }
     }

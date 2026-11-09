@@ -8,6 +8,7 @@
 pub mod launcher;
 pub mod evenodd_mask;
 pub mod mouse_area_demo;
+pub mod bubble_stop;
 pub mod camera;
 pub mod microphone;
 pub mod network;
