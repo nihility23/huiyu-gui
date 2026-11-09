@@ -27,7 +27,10 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > match 里加 case**。A 组 DSL 声明式与 B 组 Rust 源码式两通道及 C1/C3 已交付归档，余 A5/B4 实机走查与 C2 设计器消费面）；
 > **M23 事件泵与回调任务模型的实机缺口**（P1；由 2026-11-08 真机 `HYGUI_PERF` 三组对照验收立项，非新需求——
 > 登记「图上推断与真机读数不一致」之处；其中 G1「泵轮内联渲染不经 `try_lock`」已被改动实机**证伪并回退**，
-> 真实出路另立为 G8「长回调必须移出 UI 线程」框架能力项）。
+> 真实出路另立为 G8「长回调必须移出 UI 线程」框架能力项）；
+> **M24 事件冒泡阻断能力（stopPropagation）**（P2；用户诉求 2026-11-08 新需求——现框架冒泡仅由「handler 是否命中」
+> 隐式决定，无显式阻断开关/DSL 属性，嵌套交互（可点卡片内嵌按钮、行内嵌开关）无法「处理且不上抛」；
+> 配置走 **DSL 属性 + 代码经 `global_api` 门面** 双通道）。
 
 ---
 
@@ -744,6 +747,46 @@ G3–G6 各自独立可验收，允许按数据降级为「登记不做」，但
 > `huiyu-gui-core/src/ui/widget_factory.rs`；调度器合并与 `MAX_QUEUE_PER_VIEW` 见
 > `huiyu-gui-core/src/app/callback_pump.rs`；mac 呈现线程门控见 `huiyu-gui-core/src/window/mac_surface.rs`
 > （`requires_main_thread_present`）与 `huiyu-gui-core/src/window/window.rs`（`present` 双路径）。
+
+---
+
+## M24 · 事件冒泡阻断能力（stopPropagation，必要组件按需拦截）（P2）
+
+> 触发来源：**用户诉求**（2026-11-08）——「必要的组件加上阻止事件冒泡」。
+> 优先级说明（维护规则 3）：属框架事件能力补全，范围有界、无实测数据驱动，暂定 P2；
+> 若后续在真实页面暴露嵌套误触（点内层按钮连带触发外层容器 `@click`）严重影响可用性，可升 P1。
+
+**已交付：E1-E4 核心冒泡阻断通道（Option C，真父链冒泡）** → [归档](RoadmapFinished.md#m24--事件冒泡阻断核心通道option-c已交付部分)
+
+> 机制方向经用户锁定为 **Option C**（非早期的宿主单层上抛 Option A 设想）：给主递归嵌套布局容器
+> 补「点后代件连带派发容器同型 `@click`」的**真父链冒泡**（`WidgetRegistry::bubble_events`），
+> `stop-propagation` 抑制这次上抛。E1（`Event::stop_propagation` 字段 + 冒泡检测消费）、
+> E2（DSL `stop-propagation` 属性 + catalog `UNIVERSAL_ATTRS`）、E3（`global_api` set/clear/
+> `stop_current_propagation` 双通道门面）、E4（两通道折叠进同一 `stop_propagation_config`、判据唯一）
+> 均已交付并通过无头单测（core 631 passed、workspace test 全绿、wasm check Finished）。
+> 完整机制、示例与验收依据见 [RoadmapFinished · M24](RoadmapFinished.md#m24--事件冒泡阻断核心通道option-c已交付部分)。
+
+**未完成项（本期继续跟踪）**
+
+- [ ] N1–N4 必要组件范围圈定（默认为「可被交互父件嵌套的叶子交互件」：基础控件 / 列表族行内件 /
+      复合容器内部件 / overlay 常驻层）——**待用户确认是否需对特定组件预设备注阻断**。
+      当前交付的是**通用通道**：任何落入主表、有父链的件都可声明 `stop-propagation` 或经
+      `global_api` 动态阻断；未预设为任何具体组件默认开启（保持零行为变化）。
+- [~] ⑤ 嵌套交互实机手感（点内层只触发内层）——无头单测已钉住「阻断后父层同型 handler 不被调用、
+      不阻断时照旧冒泡」，并交付 example 演示页 `ac/bubble_stop`（`.ui`：外层卡片 `VLayout @click` +
+      三通道内层按钮——① 不阻断冒泡 / ② DSL 静态 `stop-propagation: true` / ③ 运行期 `stop-propagation:
+      {{block}}` 由卡片外开关实时切换，计数经 `{{}}` 绑定回灌）；配套无头自测：`bubbling_tests::
+      runtime_binding_blocks_via_set_widget_attr`（core）+ `view::bubble_stop` 2 测（example），四门禁全绿
+      （core 632、workspace 全过、example 46、wasm Finished）。真机手感待用户确认。
+
+> 源码锚点：冒泡检测核心 `WidgetRegistry::bubble_events` / `is_bubbling_event` /
+> `stop_propagation_config` / `widget_parents` 见 `huiyu-gui-core/src/component/widget/widget_trait.rs`；
+> 父链登记见 `huiyu-gui-core/src/ui/widget_factory.rs`（`build_widgets_recursive`）与 DSL 解析
+> `parse_stop_propagation`；运行期即时阻断标志与消费见同文件 `CURRENT_PROP_STOP` 及
+> `huiyu-gui-core/src/app/app.rs`（点击派发前的 `bubble_events` + 派发循环内 `is_current_propagation_stopped` → break）；
+> `Event::stop_propagation` 见 `huiyu-gui-core/src/event/event.rs`；DSL 属性登记见 `catalog.rs`（`UNIVERSAL_ATTRS`）；
+> 代码通道门面见 `huiyu-gui-core/src/common/global_api.rs`（`set_widget_stop_propagation` /
+> `clear_widget_stop_propagation` / `stop_current_propagation`）。
 
 ---
 

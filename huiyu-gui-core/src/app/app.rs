@@ -2024,6 +2024,13 @@ impl Application {
                                 } else {
                                     registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut())
                                 };
+                                // M24·E1（Option C）：把本次命中事件按父链「自内向外」补齐祖先同型
+                                // 事件（顶层嵌套布局容器的 @click 由此才能在后代命中时被连带派发），
+                                // 途中遇 stop_propagation 或源件配了阻断即停止上抛。仅走主表父链的件
+                                // 会补齐；宿主内部件（ScrollView/Dialog/Splitter 页内件）不进本表、无父链，
+                                // 其冒泡仍由各自 take_pending_events 承担（无双轨）。放在表单校验之前，
+                                // 使补出的祖先事件不重复参与 Blur/Change 校验；无父链页面 bubble_events 内即短路。
+                                widget_events = registry.bubble_events(widget_events);
                                 // 失焦触发的 Blur/Change 事件需驱动表单自动校验
                                 registry.run_form_validation(&mut widget_events);
                                 // 点击可能改变聚焦输入（Input/TextArea/RichEditor），重扫写入
@@ -2067,12 +2074,20 @@ impl Application {
 
                         if let Some(view_id) = view_id {
                             let mut any_handler_ran_inline = false;
+                            // M24·E3：开链前复位「即时阻断」标志，防上一次交互的置位泄漏到本次。
+                            WidgetFactory::reset_current_propagation_stop();
                             for widget_event in widget_events {
                                 if matches!(
                                     WidgetFactory::dispatch_event_status(view_id, widget_event).await,
                                     crate::ui::widget_factory::DispatchOutcome::RanInline
                                 ) {
                                     any_handler_ran_inline = true;
+                                }
+                                // M24·E3：某层回调体内调用 `global_api::stop_current_propagation()`
+                                // 即置位，本链剩余（更外层祖先）事件不再派发。仅串行兜底路径能即时读到
+                                // （并发回调路径祖先已先行入队），确定性阻断请用配置通道（见 bubble_events）。
+                                if WidgetFactory::is_current_propagation_stopped() {
+                                    break;
                                 }
                             }
                             // 点击回调可能增删/替换了数据绑定字段（Table/List/Tree/Cascader 的行 Vec 模型），

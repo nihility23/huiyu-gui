@@ -364,6 +364,15 @@ static GLOBAL_SHORTCUT_ID_COUNTER: std::sync::atomic::AtomicU64 =
 /// 据此表在重建后回注，使 `register_global_shortcut` 注册的快捷键不随重建丢失。
 static GLOBAL_SHORTCUTS: Lazy<RwLock<Vec<(u64, String, String)>>> = Lazy::new(|| RwLock::new(Vec::new()));
 
+// M24·E3 回调体内「即时阻断本次冒泡」的运行期标志（线程局部，随 UI 派发线程走）。
+//
+// `stop_current_propagation()` 置位、点击派发链在两次派发之间读取命中即跳过更外层祖先、开链前复位。
+// 只在串行兜底路径（回调就地跑完）能即时生效——并发回调路径下祖先事件先于回调体入队，本循环读不到，
+// 故确定性阻断请走配置通道（DSL `stop-propagation` / `set_widget_stop_propagation`），见相关方法文档。
+thread_local! {
+    static CURRENT_PROP_STOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 type ViewFactory = fn() -> Box<dyn View>;
 
 static VIEW_FACTORY_REGISTRY: Lazy<RwLock<HashMap<String, ViewFactory>>> = Lazy::new(|| {
@@ -650,6 +659,53 @@ impl WidgetFactory {
 
     pub(crate) async fn get_widget_registry(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
         Self::get_widget_registry_sync(view_id)
+    }
+
+    // ==================== M24·E3 冒泡阻断（代码通道·按件预设，折叠进注册表配置） ====================
+
+    /// 运行期给某视图的某组件登记「冒泡阻断」范围（等价 DSL `stop-propagation` 的动态版，可反复覆盖）。
+    ///
+    /// `events` 为空切片 = 阻断全部可冒泡事件；否则仅阻断列出的事件类型。落点与 DSL 通道共用注册表的
+    /// `stop_propagation_config`（判据唯一、不分叉），冒泡检测在 `bubble_events` 折叠祖先前即读该表。
+    pub(crate) fn set_widget_stop_propagation(view_id: ViewId, widget_id: u64, events: &[EventType]) {
+        let range = if events.is_empty() { None } else { Some(events.to_vec()) };
+        if let Some(reg) = Self::get_widget_registry_sync(view_id) {
+            if let Ok(mut r) = reg.lock() {
+                r.mark_widget_stop(widget_id, range);
+            }
+        }
+    }
+
+    /// 撤销某组件的冒泡阻断预设（[`Self::set_widget_stop_propagation`] 的反操作），回到「照旧上抛父链」。
+    pub(crate) fn clear_widget_stop_propagation(view_id: ViewId, widget_id: u64) {
+        if let Some(reg) = Self::get_widget_registry_sync(view_id) {
+            if let Ok(mut r) = reg.lock() {
+                r.clear_widget_stop(widget_id);
+            }
+        }
+    }
+
+    // ==================== M24·E3 冒泡阻断（回调体内即时阻断，运行期标志） ====================
+
+    /// 置位「当前正在派发的这条事件不再向父链上抛」。供 `#[callback]` 处理体内按条件调用
+    /// （handler 形参为 `&Event` 不可变，故不能直接改 event 字段，改走本进程级即时标志）。
+    ///
+    /// 消费点在 `app::app` 的点击派发循环：每次派发之间 [`Self::is_current_propagation_stopped`]，
+    /// 命中即跳过链中更外层祖先事件。因标志随线程走、且并发回调路径下祖先事件在同循环里**先于**回调体
+    /// 被入队，故本即时阻断**仅在串行兜底路径**（无 TaskOps 槽位、回调就地跑完，如 core 单测/headless）
+    /// 能即时生效；产品并派发路径请改用确定性的 [`Self::set_widget_stop_propagation`] / DSL 属性。
+    pub(crate) fn stop_current_propagation() {
+        CURRENT_PROP_STOP.with(|c| c.set(true));
+    }
+
+    /// 读取即时阻断标志（不消费）。
+    pub(crate) fn is_current_propagation_stopped() -> bool {
+        CURRENT_PROP_STOP.with(|c| c.get())
+    }
+
+    /// 复位即时阻断标志：点击派发循环在**开链之前**调用，防止上一次的置位泄漏到本次交互。
+    pub(crate) fn reset_current_propagation_stop() {
+        CURRENT_PROP_STOP.with(|c| c.set(false));
     }
 
     /// 分阶段加锁辅助：在**短 VIEW_REGISTRY 读锁**窗口内仅快照各视图 `widget_registry` 的 Arc，
@@ -1673,7 +1729,7 @@ impl WidgetFactory {
             let mut reg = widget_registry.lock().unwrap();
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -2151,7 +2207,7 @@ impl WidgetFactory {
             let mut reg = widget_registry.lock().unwrap();
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
             reg.set_reverse_bindings(reverse_bindings);
         }
         
@@ -2531,7 +2587,7 @@ impl WidgetFactory {
             tracing::debug!("Building widgets for view {}, components: {}, layouts: {}", view_id, components.len(), layout_results.len());
             let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(components, None, &mut bg_map);
-            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, &mut view_info.layout_bindings, dpi, &bg_map);
+            Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, &mut view_info.layout_bindings, dpi, &bg_map, None);
             widget_registry.set_reverse_bindings(reverse_bindings);
 
             // 回注编程式全局快捷键的回调路由：clear() 抹掉了 callback_handlers 里的
@@ -3691,7 +3747,7 @@ impl WidgetFactory {
                     let mut reg = widget_registry.lock().unwrap();
                     let mut bg_map = HashMap::new();
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
-            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map);
+            Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
                     reg.set_reverse_bindings(reverse_bindings);
                 }
                 
@@ -3885,6 +3941,8 @@ impl WidgetFactory {
                 &mut view_info.layout_bindings,
                 dpi,
                 &bg_map,
+                // M24·E1：插槽局部重建，片段根无主表父链（其宿主为 ScrollView 等），传 None。
+                None,
             );
             reg.extend_reverse_bindings(reverse);
             // 仅把插槽区域标脏：增量重绘会由该 widget 铺满自身矩形，覆盖旧内容。
@@ -3984,11 +4042,15 @@ impl WidgetFactory {
         layout_bindings: &mut HashMap<u64, Vec<(String, String)>>,
         dpi: f32,
         bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
+        // M24·E1（Option C）：本层组件的直接父容器 widget id（顶层/Window 内为 None）。
+        // 主递归落入注册表后据此登记父链，供 `WidgetRegistry::bubble_events` 自内向外冒泡检测。
+        parent_id: Option<u64>,
     ) {
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
                 if !component.children.is_empty() && !layout.children.is_empty() {
-                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map);
+                    // Window 非 widget，不作为父节点：子件沿用当前 parent_id（顶层为 None）。
+                    Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map, parent_id);
                 }
                 continue;
             }
@@ -4021,6 +4083,24 @@ impl WidgetFactory {
                 crate::component::widget::widget_trait::apply_inherited_bg(&widget, component, bg_map);
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
+                // M24·E1：主递归落入注册表 → 据入参 parent_id 登记父链，供冒泡检测自内向外走链。
+                if let Some(pid) = parent_id {
+                    registry.set_parent(layout.id, pid);
+                }
+
+                // M24·E2（通道①·DSL 声明式）：解析组件块里的 `stop-propagation` 属性，按声明把该件
+                // 登记进注册表的冒泡阻断配置——与 E3 global_api 折叠到同一 `stop_propagation_config`，
+                // 判据唯一、不分叉。取值 `true`/`all`/`*` = 阻断全部可冒泡事件；`"click"`/`"click,change"`
+                // = 仅阻断列出的事件族；不写该属性 = 零登记、照旧上抛（向后兼容）。
+                if let Some(v) = component.attributes.get("stop-propagation") {
+                    match parse_stop_propagation(v) {
+                        Some(events) => registry.mark_widget_stop(layout.id, events),
+                        None => tracing::debug!(
+                            "widget id={} 的 stop-propagation 取值 {:?} 无法识别，忽略（不改冒泡语义）",
+                            layout.id, v
+                        ),
+                    }
+                }
 
                 // 方案 C：把 DSL `id:` 登记为 dsl_id → widget_id 索引，使「能否按 id 寻址」与
                 // 组件类型解耦——任何 tag 只要写了 `id:` 就可被 `global_api::with_widget_by_id`
@@ -4204,7 +4284,7 @@ impl WidgetFactory {
                 // 侧早已跳过这三者，build 侧此前漏对，致启动即刷屏 Menu/MenuItem/MenuSeparator 三条 WARN）。
                 // 宿主自身节点属性的 @event/绑定已在上面一轮循环按 layout.id 登记，无需在此下钻。
             } else if !component.children.is_empty() && !layout.children.is_empty() {
-                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map);
+                Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map, Some(layout.id));
             }
 
             // Tab 控件的子组件（TabPage/TabItem/TabTemplate）不走主布局引擎，layout.children 为空，
@@ -4880,7 +4960,7 @@ mod tab_inner_binding_tests {
         WidgetFactory::build_widgets_recursive(
             &components, &layouts, &mut registry, &mut callback_handlers, &mut bindings,
             &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(),
+            1.0, &HashMap::new(), None,
         );
 
         assert_eq!(
@@ -4927,7 +5007,7 @@ mod tab_inner_binding_tests {
         WidgetFactory::build_widgets_recursive(
             &vec![tab], &vec![tab_layout], &mut registry, &mut callback_handlers, &mut bindings,
             &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(),
+            1.0, &HashMap::new(), None,
         );
 
         assert_eq!(
@@ -4975,7 +5055,7 @@ mod tab_inner_binding_tests {
         WidgetFactory::build_widgets_recursive(
             &vec![tab], &vec![tab_layout], &mut registry, &mut callback_handlers, &mut bindings,
             &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(),
+            1.0, &HashMap::new(), None,
         );
 
         assert!(registry.get(9).is_none(), "TabTemplate 命名模板池节点不应进主注册表");
@@ -5067,7 +5147,7 @@ mod dsl_index_tests {
         WidgetFactory::build_widgets_recursive(
             comps, layouts, &mut registry, &mut callback_handlers, &mut bindings,
             &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
-            1.0, &HashMap::new(),
+            1.0, &HashMap::new(), None,
         );
         registry
     }
@@ -5095,6 +5175,266 @@ mod dsl_index_tests {
         assert!(reg.resolve_dsl_id("lbl_ok").is_some());
         assert!(reg.resolve_dsl_id("").is_none());
         assert!(reg.resolve_dsl_id("lbl_missing").is_none());
+    }
+}
+
+/// M24·E2（通道①·DSL）：把组件块里的 `stop-propagation` 属性值解析为冒泡阻断范围。
+///
+/// 返回值三层语义，供 `build_widgets_recursive` 折叠到注册表的 `mark_widget_stop`：
+/// - `Some(None)` = 阻断**全部**可冒泡事件（对应 `true` / `all` / `*`）；
+/// - `Some(Some(list))` = 仅阻断 `list` 里的事件类型（对应 `"click"` / `"click,change"`）；
+/// - `None` = 取值无法识别（`false`、空串、含非法事件名），调用方**忽略**、不改冒泡语义。
+///
+/// 事件名一律走 `EventType::from_str` 这一唯一权威源，不在本处另立名单（避免与 DSL `@event` 口径漂移）。
+/// 只要有一项无法识别即整体判无效：绝不「部分生效」，防止用户少写/写错一个事件名就静默失去另一段阻断。
+/// M24·E2：`stop-propagation` 取值解析的**单一事实源**（字符串侧）。构建期 DSL 字面量
+/// （`"click,change"` / `"all"` / `true`）与运行期 `{{block}}` 绑定回灌（经
+/// [`WidgetRegistry::set_widget_attr`] 传入的 `"true"` / `"click"` 等）两处都走它，杜绝两套口径漂移。
+///
+/// 返回：`Some(None)`=阻断全部可冒泡事件；`Some(Some(list))`=仅阻断列出的事件；
+/// `None`=取值无法识别（`false`/空串/含非法事件名）。调用方据此决定「忽略」（构建期）
+/// 或「撤销阻断」（运行期）。事件名一律走 [`EventType::from_str`] 这一唯一权威源。
+pub(crate) fn parse_stop_propagation_str(t: &str) -> Option<Option<Vec<EventType>>> {
+    let t = t.trim();
+    if t.eq_ignore_ascii_case("all") || t == "*" || t.eq_ignore_ascii_case("true") {
+        return Some(None);
+    }
+    if t.is_empty() {
+        return None;
+    }
+    let mut list = Vec::new();
+    for part in t.split(',') {
+        let name = part.trim();
+        if name.is_empty() {
+            continue;
+        }
+        match EventType::from_str(name) {
+            Some(et) => list.push(et),
+            None => return None,
+        }
+    }
+    if list.is_empty() {
+        None
+    } else {
+        Some(Some(list))
+    }
+}
+
+fn parse_stop_propagation(value: &AttrValue) -> Option<Option<Vec<EventType>>> {
+    match value {
+        // `stop-propagation: true`（布尔）与裸 `true` 字符串都视为「阻断全部」。
+        AttrValue::Bool(true) => Some(None),
+        // 字符串 / 反引号模板：与运行期绑定回灌共用同一解析器（单一事实源）。
+        AttrValue::String(s) | AttrValue::Template(s) => parse_stop_propagation_str(s),
+        // 数字 / 颜色 / 插值绑定等静态不支持的形态：忽略（动态版走 set_widget_attr 运行期双路径 / E3 global_api）。
+        _ => None,
+    }
+}
+
+/// M24·E1（Option C）冒泡检测消费的地基回归：`build_widgets_recursive` 登记主表父链 +
+/// `WidgetRegistry::bubble_events` 自内向外补齐祖先同型事件、遇阻断即停。
+///
+/// 场景取「顶层 `VLayout` 内嵌 `Button`」——两者都经主递归落入注册表，故 Button 有指向
+/// VLayout 的父链。断言三件事：①父链确实登记；②不阻断时点击 Button 会补齐 VLayout 的
+/// 同型 Click；③给 Button 配了阻断后只剩 Button 自身那一条。
+#[cfg(test)]
+mod bubbling_tests {
+    use super::*;
+
+    /// 造 `VLayout(id=100) { Button(id=101) }` 两层树，走真实主递归，返回登记好父链的注册表。
+    fn build_nested() -> WidgetRegistry {
+        let mut button = Component::new("Button".to_string());
+        button.id = 101;
+        button.attributes.insert("text".to_string(), AttrValue::String("点我".to_string()));
+
+        let mut layout = Component::new("VLayout".to_string());
+        layout.id = 100;
+        layout.children.push(button);
+
+        let button_layout = LayoutResult { id: 101, name: "Button".to_string(), x: 10.0, y: 10.0, width: 80.0, height: 30.0, children: Vec::new() };
+        let layout_result = LayoutResult { id: 100, name: "VLayout".to_string(), x: 0.0, y: 0.0, width: 200.0, height: 200.0, children: vec![button_layout] };
+
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+
+        WidgetFactory::build_widgets_recursive(
+            &vec![layout], &vec![layout_result], &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(), None,
+        );
+        registry
+    }
+
+    /// 主递归应为内层 Button 登记指向 VLayout 的父链（consume-2 的落点）。
+    #[test]
+    fn nested_button_gets_parent_link_to_layout() {
+        let registry = build_nested();
+        assert_eq!(
+            registry.parent_of(101),
+            Some(100),
+            "VLayout 内嵌 Button：Button 应登记父链指向 VLayout"
+        );
+        // VLayout 为顶层件（parent=None），不应有父链。
+        assert_eq!(registry.parent_of(100), None, "顶层容器不应有父链");
+    }
+
+    /// 不阻断：点击内层 Button 补齐 VLayout 的同型 Click，顺序为「子 → 父」。
+    #[test]
+    fn click_bubbles_to_ancestor_without_block() {
+        let registry = build_nested();
+        let out = registry.bubble_events(vec![Event::new(EventType::Click, 101)]);
+        let ids: Vec<u64> = out.iter().map(|e| e.widget_id).collect();
+        assert_eq!(ids, vec![101, 100], "未配置阻断时点击内层件应补齐祖先同型事件（子先、父后）");
+    }
+
+    /// 给内层 Button 配了阻断（全部事件）：只发 Button 自身，不再上抛 VLayout。
+    #[test]
+    fn configured_stop_blocks_ancestor() {
+        let mut registry = build_nested();
+        registry.mark_widget_stop(101, None);
+        let out = registry.bubble_events(vec![Event::new(EventType::Click, 101)]);
+        let ids: Vec<u64> = out.iter().map(|e| e.widget_id).collect();
+        assert_eq!(ids, vec![101], "源件配置阻断后应只发自身、不再上抛父链");
+    }
+
+    /// 运行期 `stop_propagation` 标志（E3 `stop_current_propagation` 的落点）同样应阻断上抛。
+    #[test]
+    fn runtime_stop_propagation_flag_blocks_ancestor() {
+        let registry = build_nested();
+        let mut ev = Event::new(EventType::Click, 101);
+        ev.stop_propagation = true;
+        let out = registry.bubble_events(vec![ev]);
+        let ids: Vec<u64> = out.iter().map(|e| e.widget_id).collect();
+        assert_eq!(ids, vec![101], "事件带 stop_propagation 时应停止向父链补齐");
+    }
+
+    /// 非冒泡族事件（如鼠标移动）原样透传，不受父链影响（零回归面控制）。
+    #[test]
+    fn non_bubbling_event_passes_through() {
+        let registry = build_nested();
+        let out = registry.bubble_events(vec![Event::new(EventType::MouseDown, 101)]);
+        let ids: Vec<u64> = out.iter().map(|e| e.widget_id).collect();
+        assert_eq!(ids, vec![101], "非冒泡族事件不应补齐祖先事件");
+    }
+
+    /// E2 DSL：`build_widgets_recursive` 应把 Button 上的 `stop-propagation: "click"` 折叠进
+    /// 注册表阻断配置，使点击 Button 只发自身、不再上抛 VLayout（与 E3 折叠同一张表、判据唯一）。
+    #[test]
+    fn dsl_stop_propagation_attribute_registers_and_blocks() {
+        let mut button = Component::new("Button".to_string());
+        button.id = 101;
+        button.attributes.insert("text".to_string(), AttrValue::String("点我".to_string()));
+        button.attributes.insert("stop-propagation".to_string(), AttrValue::String("click".to_string()));
+
+        let mut layout = Component::new("VLayout".to_string());
+        layout.id = 100;
+        layout.children.push(button);
+
+        let button_layout = LayoutResult { id: 101, name: "Button".to_string(), x: 10.0, y: 10.0, width: 80.0, height: 30.0, children: Vec::new() };
+        let layout_result = LayoutResult { id: 100, name: "VLayout".to_string(), x: 0.0, y: 0.0, width: 200.0, height: 200.0, children: vec![button_layout] };
+
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        WidgetFactory::build_widgets_recursive(
+            &vec![layout], &vec![layout_result], &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(), None,
+        );
+
+        assert!(registry.is_stop_configured(101, EventType::Click), "DSL stop-propagation: \"click\" 应登记该件 Click 阻断");
+        assert!(!registry.is_stop_configured(101, EventType::Change), "只阻断 click，不应波及 Change");
+        let ids: Vec<u64> = registry.bubble_events(vec![Event::new(EventType::Click, 101)]).iter().map(|e| e.widget_id).collect();
+        assert_eq!(ids, vec![101], "DSL 阻断后点击 Button 不再补齐 VLayout 的 Click");
+    }
+
+    /// E2 运行期双路径：`{{block}}` 绑定经 `set_widget_attr("stop-propagation", v)` 折叠进阻断表——
+    /// 真值开阻断（点击不再补齐祖先）、`false` 撤销（恢复冒泡），与 DSL 字面量/global_api 同一张表、判据唯一。
+    #[test]
+    fn runtime_binding_blocks_via_set_widget_attr() {
+        let mut registry = build_nested();
+        // 初始未配阻断：点击内层补齐祖先（子 → 父）。
+        let ids: Vec<u64> = registry.bubble_events(vec![Event::new(EventType::Click, 101)]).iter().map(|e| e.widget_id).collect();
+        assert_eq!(ids, vec![101, 100], "未开启运行期阻断前点击应冒泡到祖先");
+        // 绑定回灌 "true" ⇒ 开阻断（折叠进配置，等价 DSL `stop-propagation: true`）。
+        registry.set_widget_attr(101, "stop-propagation", "true");
+        assert!(registry.is_stop_configured(101, EventType::Click), "{{block}}=true 应经 set_widget_attr 登记阻断");
+        let ids: Vec<u64> = registry.bubble_events(vec![Event::new(EventType::Click, 101)]).iter().map(|e| e.widget_id).collect();
+        assert_eq!(ids, vec![101], "开阻断后点击内层不应再补齐祖先");
+        // 绑定回灌 "false" ⇒ 撤销，恢复冒泡。
+        registry.set_widget_attr(101, "stop-propagation", "false");
+        assert!(!registry.is_stop_configured(101, EventType::Click), "{{block}}=false 应撤销阻断");
+        let ids: Vec<u64> = registry.bubble_events(vec![Event::new(EventType::Click, 101)]).iter().map(|e| e.widget_id).collect();
+        assert_eq!(ids, vec![101, 100], "撤销后点击应重新冒泡到祖先");
+        // 事件名列表形态："click" 只阻断 Click、波及 Change 之外；非法取值保守撤销。
+        registry.set_widget_attr(101, "stop-propagation", "click");
+        assert!(registry.is_stop_configured(101, EventType::Click) && !registry.is_stop_configured(101, EventType::Change), "列表形态只阻断列出的事件");
+        registry.set_widget_attr(101, "stop-propagation", "bogus");
+        assert!(!registry.is_stop_configured(101, EventType::Click), "无法识别取值应保守撤销、绝不误阻断");
+    }
+
+    /// `parse_stop_propagation` 的取值语义：bool/all/逗号列表/非法项各归其位。
+    #[test]
+    fn parse_stop_propagation_values() {
+        // 阻断全部
+        assert_eq!(parse_stop_propagation(&AttrValue::Bool(true)), Some(None));
+        assert_eq!(parse_stop_propagation(&AttrValue::String("all".to_string())), Some(None));
+        assert_eq!(parse_stop_propagation(&AttrValue::String("*".to_string())), Some(None));
+        // 单事件族
+        assert_eq!(
+            parse_stop_propagation(&AttrValue::String("click".to_string())),
+            Some(Some(vec![EventType::Click])),
+        );
+        // 多事件族（顺序保留、逐项 from_str）
+        assert_eq!(
+            parse_stop_propagation(&AttrValue::String("click, change".to_string())),
+            Some(Some(vec![EventType::Click, EventType::Change])),
+        );
+        // 无法识别：false / 空串 / 非法事件名 → None（调用方忽略、不改语义）
+        assert_eq!(parse_stop_propagation(&AttrValue::Bool(false)), None);
+        assert_eq!(parse_stop_propagation(&AttrValue::String(String::new())), None);
+        assert_eq!(parse_stop_propagation(&AttrValue::String("click,bogus".to_string())), None);
+    }
+
+    /// E3 配置通道落点：`mark_widget_stop` / `clear_widget_stop` 与 DSL 折叠同一注册表配置，
+    /// 对同一 `(widget, Click)` 效果等价——置阻断后冒泡不再补齐祖先，撤销后恢复（判据唯一、不分叉）。
+    #[test]
+    fn code_channel_set_clear_parity_with_dsl() {
+        let mut registry = WidgetRegistry::new();
+        registry.set_parent(101, 100);
+        // 未配置：点击内层补齐祖先（与 DSL 不写 stop-propagation 一致）。
+        let ids: Vec<u64> = registry.bubble_events(vec![Event::new(EventType::Click, 101)])
+            .iter().map(|e| e.widget_id).collect();
+        assert_eq!(ids, vec![101, 100], "未配置时应补齐祖先");
+        // 代码通道预设阻断（等价 DSL `stop-propagation: "click"` 的落点）。
+        registry.mark_widget_stop(101, Some(vec![EventType::Click]));
+        assert!(registry.is_stop_configured(101, EventType::Click));
+        let ids: Vec<u64> = registry.bubble_events(vec![Event::new(EventType::Click, 101)])
+            .iter().map(|e| e.widget_id).collect();
+        assert_eq!(ids, vec![101], "代码通道阻断后不再补齐祖先");
+        // 撤销：恢复冒泡。
+        registry.clear_widget_stop(101);
+        assert!(!registry.is_stop_configured(101, EventType::Click), "撤销后应回到照旧上抛");
+    }
+
+    /// E3 运行期即时阻断标志的复位/置位/再复位往返（线程局部，串行派发链据此跳过更外层祖先）。
+    #[test]
+    fn runtime_stop_flag_roundtrip() {
+        WidgetFactory::reset_current_propagation_stop();
+        assert!(!WidgetFactory::is_current_propagation_stopped(), "复位后应为未阻断");
+        WidgetFactory::stop_current_propagation();
+        assert!(WidgetFactory::is_current_propagation_stopped(), "置位后应为已阻断");
+        WidgetFactory::reset_current_propagation_stop();
+        assert!(!WidgetFactory::is_current_propagation_stopped(), "再次复位应清零");
     }
 }
 
@@ -5235,6 +5575,31 @@ mod callback_dispatch_tests {
         assert!(!WidgetFactory::dispatch_event(u64::MAX, Event::new(EventType::Click, 12)).await);
         assert_eq!(calls.lock().unwrap().len(), 1, "未命中的派发不应产生任何回调调用");
 
+        unregister(view_id);
+    }
+
+    /// E3 门面透传落地：`global_api::set_widget_stop_propagation` 应写进**该视图**注册表的阻断配置，
+    /// `clear` 撤销——证明门面只做透传、与 DSL 折叠同一 `stop_propagation_config`（判据唯一）。
+    #[test]
+    fn global_api_stop_facade_reaches_view_registry() {
+        let (view_id, _calls) = register_spy("ui/__test_global_stop_facade", &[]);
+        if let Some(reg) = WidgetFactory::get_widget_registry_sync(view_id) {
+            reg.lock().unwrap().set_parent(501, 500);
+        }
+        crate::common::global_api::set_widget_stop_propagation(view_id, 501, &[EventType::Click]);
+        if let Some(reg) = WidgetFactory::get_widget_registry_sync(view_id) {
+            assert!(
+                reg.lock().unwrap().is_stop_configured(501, EventType::Click),
+                "global_api 预设应折叠进该视图注册表（与 DSL 同一配置）"
+            );
+        }
+        crate::common::global_api::clear_widget_stop_propagation(view_id, 501);
+        if let Some(reg) = WidgetFactory::get_widget_registry_sync(view_id) {
+            assert!(
+                !reg.lock().unwrap().is_stop_configured(501, EventType::Click),
+                "clear 后该视图注册表应撤销阻断"
+            );
+        }
         unregister(view_id);
     }
 

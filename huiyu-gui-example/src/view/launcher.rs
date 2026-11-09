@@ -7,6 +7,7 @@
 //! - `ac/launcher` → 健康体检系统 `exam/exam_home`         （Window 根）
 //! - `ac/launcher` → 奇偶填充蒙版 `ac/evenodd_mask`        （VLayout 根，Canvas 绘图示例）
 //! - `ac/launcher` → MouseArea 交互 `ac/mouse_area`         （VLayout 根，仿 QML MouseArea 覆盖层示例）
+//! - `ac/launcher` → 事件冒泡与阻断 `ac/bubble_stop`        （VLayout 根，外层卡片 @click + 内层按钮三通道阻断，M24）
 //! - `ac/launcher` → 摄像头预览   `ac/camera`              （VLayout 根，Camera + Surface + MP4 录像示例）
 //! - `ac/launcher` → 网页嵌入     `ac/html`                （VLayout 根，Html + WebView 叠加示例）
 //! - `ac/launcher` → 富文本编辑器 `ac/richtext`            （VLayout 根，RichEditor 示例）
@@ -61,6 +62,8 @@ impl Launcher {
     #[callback] pub async fn goto_exam_home(&mut self) { enter("ui/exam/exam_home"); }
     #[callback] pub async fn goto_evenodd_mask(&mut self) { enter("ui/ac/evenodd_mask"); }
     #[callback] pub async fn goto_mouse_area(&mut self) { enter("ui/ac/mouse_area"); }
+    /// 事件冒泡与阻断演示：外层卡片 @click + 内层按钮（M24·Option C 真父链冒泡 + stop-propagation 三通道）
+    #[callback] pub async fn goto_bubble_stop(&mut self) { enter("ui/ac/bubble_stop"); }
     #[callback] pub async fn goto_camera(&mut self) { enter("ui/ac/camera"); }
     #[callback] pub async fn goto_html(&mut self) { enter("ui/ac/html"); }
     #[callback] pub async fn goto_richtext(&mut self) { enter("ui/ac/richtext"); }
