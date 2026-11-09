@@ -71,7 +71,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("BehaviorAnimation", &["curve", "source", "source-property", "source-range", "target", "target-property", "target-range"]),
     pair("BoxLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("Breadcrumb", &["separator"]),
-    pair("Button", &["active", "active-bar-color", "active-bar-width", "active-group", "active-value", "background-color", "border-color", "border-radius", "border-width", "circle", "color", "disabled", "font-size", "icon", "icon-height", "icon-width", "plain", "round", "text", "type"]),
+    pair("Button", &["active", "active-bar-color", "active-bar-width", "active-group", "active-value", "background-color", "border-color", "border-radius", "border-width", "circle", "color", "disabled", "font-size", "icon", "icon-height", "icon-width", "plain", "round", "size", "text", "type"]),
     pair("Calendar", &["clearable", "first-day-of-week", "month", "selected-day", "year"]),
     pair("Canvas", &["background-color", "border-color", "border-radius", "border-width", "id"]),
     pair("Carousel", &["autoplay", "interval"]),

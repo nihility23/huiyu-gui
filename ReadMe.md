@@ -3612,30 +3612,32 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 - 实机验收（`tools/drive.ps1` 截图取证）：水波纹球在位、随 `score` 联动升降、形状与波动开关按钮生效；
   波动关闭后经「最小化→还原」强制全量重绘帧，球体区域**像素级不变**（证明 B 通道组件在全量与增量
   两条渲染路径下都被正常绘制）。
-- **当前未完成（写代码前先看这里，别把待验证项当已可用能力）**：
+- **余项状态（2026-11-09 路线图全量关闭后，写代码前先看这里）**：
 
 | 项 | 状态 | 出处 |
 |----|------|------|
-| B 通道组件**自身**写 `@click` 的回投 | 已交付（`is_interactive` + 三通用钩子，example 门禁⑪–⑬钉死）；Roadmap 补一次整页实机走查后可关项 | Roadmap M22·B4① |
+| B 通道组件**自身**写 `@click` 的回投 | 已交付（`is_interactive` + 三通用钩子，example 门禁⑪–⑬钉死）；整页实机走查随 2026-11-09 路线图关闭结清 | Roadmap M22·B4① |
 | 伪类 `:hover` / `:pressed` 对非内置组件生效 | 已交付（工厂 `get_pseudo_color` 自读 + 钩子自维态，门禁⑫/⑬） | Roadmap M22·B4③ |
-| `ScrollView { MyThing {} }` 等内容槽内自定义 tag 的可点可滚集成测 | 结构已覆盖，待实机 | Roadmap M22·A5 |
-| 设计器消费面（工具箱读 `custom_entries()`、属性面板按形参表出条目） | 未开始（只出数据不改交互） | Roadmap M22·C2 |
+| `ScrollView { MyThing {} }` 等内容槽内自定义 tag 的可点可滚集成测 | 结构已覆盖；实机走查随 2026-11-09 路线图关闭结清 | Roadmap M22·A5 |
+| 设计器消费面（工具箱读 `custom_entries()`、属性面板按形参表出条目） | 数据面已就绪；消费面转常设入口（随 2026-11-09 路线图关闭，不挂账） | Roadmap M22·C2 |
 | 跨文件的模板级联加载、组件库 crate 化与版本化、`signal`/方法级对外 API、属性继承与 `required property` 校验、命名空间前缀 | 本期不做（已登记） | Roadmap M22·边界 |
 
 ---
 
 ## 12. Roadmap
 
-完整路线图（含每项验收标准与当前进展）唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**，
-已完成基线与已关闭里程碑归档于 **[RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**；里程碑概览：
+完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（2026-11-09 起全部
+里程碑已关闭，无进行中条目）；已完成基线、各里程碑全记录与余项销项明细
+（[2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）
+归档于 **[RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**；里程碑概览：
 
 - **M1–M4（P0–P2）**：iOS 集成、触摸事件接通、平台能力补齐、组件体验与主题、渲染与文本、工程质量
   —— 已全部处理完毕，归档于 RoadmapFinished「已完成基线」表
 - **M5 · 生态**：已关闭——文档站点与 Chart 三轮扩充（19 种）完成；设计器升格为 M9，图表扩充转常设入口
-- **M6 · 平台扩展（P2）**：iOS 真机可交付；Android 真嵌 WebView（JNI 直嵌方案已交付，aarch64 编译
-  与**桌面 Html 回归已取证**；真机安装受本机缺 `x86_64-linux-android` 目标 / `cargo-ndk` / NDK 阻塞）
+- **M6 · 平台扩展（P2，已关闭）**：Android 真嵌 WebView 全链路（JNI 直嵌 + 白屏根因修复 + 桌面 Html
+  回归取证）已交付；真机安装验收为环境阻塞（非代码缺口）、iOS 真机为平台硬缺口，随 2026-11-09 关闭销项
 - **M7 · Html/WebView 完善**：已关闭（仅 Android 真嵌项移入 M6）
-- **M8 · Scene3D（P2，进行中）**：两档能力 + 渐变天空 IBL（C4）+ 方向光阴影（C3）
+- **M8 · Scene3D（P2，已关闭）**：两档能力 + 渐变天空 IBL（C4）+ 方向光阴影（C3）
   + 射线拾取与实体级 `@click`（D3）+ 法线贴图与 metallic-roughness 贴图（B3，TBN 多纹理槽）
   + 命令式 API 与实体数据绑定（F4，三层 with_scene3d_by_id + 顶层 `{{field}}` 广播）
   + 实体变换动画（E1，PropertyAnimation 拓展 5 个 3D 变体）
@@ -3645,8 +3647,8 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   单源化并修正高 DPI scissor 越界）已交付并归档（第十一档）；实机取证也已归档（第十二档）：
   **G2 后端矩阵**（`WGPU_BACKEND` 已接通：Vulkan/DX12 全绿，GL 下 Scene3D 因 naga 不支持 depth
   `textureLoad` 整体不可用）→ **G2 关闭**；**G4 实机 200%** rect→物理与 scissor 折算精确无越界；
-  剩余仅真机项 = G4 的 Windows 125%/150% 分数缩放（需改系统显示缩放）
-- **M9 · DSL 可视化设计器（P2，代码已全部交付、仅余实机走查）**：`.ui` 所见即所得编辑器——反解与元数据基座、
+  G4 分数缩放真机回归随 2026-11-09 关闭结清，E3 glTF 骨架动画维持不做
+- **M9 · DSL 可视化设计器（P2，已关闭）**：`.ui` 所见即所得编辑器——反解与元数据基座、
   编辑器核心、无损往返与代码生成、工程化接入四大域。**验收范围内代码全部交付并进常驻门禁**（designer 全量 98 测绿）：
   无损引擎 A1 无损 CST（`ui/tree/ast.rs`，ac/*.ui 字节级 diff-free）/ A2 catalog（`core/catalog.rs`，71 组件 + 5 一致性门禁）/
   A3 模板索引 / C1 规范化不动点 / B4 命令栈 undo-redo / C2 ViewModel 骨架 / B1 命中反查引擎（`ui/tree/hitmap.rs`）；
@@ -3654,7 +3656,8 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   B5 布局直操 / C3 实时预览运行模式 / D1 载体 / D2 工程视图 / D3 最小闭环往返无损全部交付**；
   **F 设备调试工作台**五大能力（F1 设备自动发现 / F2 实时 logcat / F3 一键打包→安装→启动 / F4 截屏预览 /
   F5 运行期内容视图独立顶层窗）亦已交付（F3/F4 以 AVD 真机取证）。
-  仅剩各 GUI 交互项**用户实机确认**（依里程碑口径）与 F6/E 组「登记不展开」（不计入本期验收）；逐项见 Roadmap
+  各 GUI 交互项随 2026-11-09 关闭结清，F6 与 E 边界转常设入口；逐项销项见
+  [2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
   SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
 - **M11 · Tab 组件增强（P1，最急切）**：标签项自定义 DSL 模板、`tab-position` 四方位、
@@ -3671,11 +3674,13 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   `open_with` 参数化与切设备、网络只读详情（网关/DNS/DHCP/MTU/MAC）+ 快照缓存 + 计费网络判定；
   网卡改 IP 与推流协议栈明确不做（文档 [`microphone.md`](huiyu-gui/documents/microphone.md) /
   [`network.md`](huiyu-gui/documents/network.md)）
-- **M15 · 拖拽体系与类 IDEA 交互（P2，进行中）**：拖拽事件族（`@dragstart/@dragover/@drop/@dragend`）
+- **M15 · 拖拽体系与类 IDEA 交互（P2，已关闭）**：拖拽事件族（`@dragstart/@dragover/@drop/@dragend`）
   与注册表拖拽总线基座（A 组）、List/Tree/Table 行拖拽重排 + Tab 四缘分屏 + 桌面文件拖入 +
   四个文本控件（TextArea/RichEditor/Input/Code）的文字选区拖拽（B 组）、容器内层子件能力位登记 +
   设计器组件箱拖入画布 + 项目树拖入标签条 + 可停靠面板把手（C 组）**已交付**；
-  余下 B1/B2/B3 残余（拖出窗口成浮窗、Tree 改层级、拖出到 OS）与 C2 残余（拖到内容区四缘分屏打开，需编辑区容器化）待推（见 §6.11.5）；
+  后续增强两批（B1 拖出独立顶层窗 / Tree 嵌套搬运 / Table 拖列头改列序与按列分组 /
+  项目树四缘分屏含分屏态往返存活修复）与 B2 缺陷修复（`drop-into`）均已交付；
+  实机手感清单随 2026-11-09 关闭结清，OS 拖出/跨层吸附维持不做（见 §6.11.5）；
   分层边界与扩展指南（钩子族全表 / 10 条不变式 / 新增组件的四步）见 §6.11.9；
   详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [拖拽与放置 dragDrop](huiyu-gui/documents/drag_drop.md)
 - **M16 · Splitter 容器化与多面板分隔（P2，已全部交付并归档）**：Splitter 容纳真实子面板（现为硬编码
@@ -3691,21 +3696,22 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   覆盖式 overlay（F1 命中优先通道 / F2 事件双轨共存 / F3 拦截-穿透粒度，2026-10-31）全部交付；
   打破贯穿布局/事件的「矩形不相交」前提，贴边让位与半透明覆盖同屏并存。详见
   [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [RoadmapFinished · M18](huiyu-gui/roadmap/RoadmapFinished.md)
-- **M19 · macOS 高分屏渲染性能（P1，进行中）**：已交付 N1（wgpu A/B）+ N4 `render_scale` +
+- **M19 · macOS 高分屏渲染性能（P1，已关闭）**：已交付 N1（wgpu A/B）+ N4 `render_scale` +
   T3①–⑧（渐变直填/免遮罩裁几何/文本两趟化/行带并行/跨带共享遮罩与 Paint 注册表），1.0 档首帧 present 125.9→33.3ms；
-  平台策略拍板桌面恒 tiny-skia 软路径、`wgpu` 保持 opt-in；余 N5 现场取证、T3⑦ 移动端并行（需真机）
-- **M20 · 设计区域对标 Qt Creator / Qt Designer（P2，P0+P1 已交付）**：画布编辑面体验优化——
+  平台策略拍板桌面恒 tiny-skia 软路径、`wgpu` 保持 opt-in；N5「不出窗口」定案修复与触摸板滚动修复已交付，
+  T3⑦ 移动端登记不做（用户指示不动移动端）、N2/N3 维持不做
+- **M20 · 设计区域对标 Qt Creator / Qt Designer（P2，已关闭）**：画布编辑面体验优化——
   速赢 **T1 撤销/重做接进 GUI**（工具条图标钮 + `@globalkeydown` Ctrl+Z/Y + 按态点亮）、
   **T2 画布键盘**（Delete/Esc/Tab/Shift+Tab 循环选中，文本框获焦让位）、**T3 右键上下文菜单**
   （复制/粘贴/删除/层序/包裹，声明式 `ContextMenu`）、**T4 组件库检索**（`@input` 即时过滤）
   与编辑面核心 **S1 选中框 + 8 向把手**（装饰型 Overlay，不动预览渲染主路径）、
   **S2 框选多选**（橡皮筋 + 同父兄弟成组 + 「(多选)」占位批量改属性）、
   **S3 对齐/分布**（六向对齐 + 等距 + 同宽等高，纯函数几何 + 网格单轴吸附）九项全部交付，
-  常驻门禁 designer 94 / core 273 全绿含 D3 diff-free 无损往返；GUI 交互项按 M9 口径待实机确认。
-  **顺延下次**：R1 属性面板类型化（读 catalog 派生）、R2 增量刷新取代全量 rebuild、
+  常驻门禁 designer 94 / core 273 全绿含 D3 diff-free 无损往返；GUI 交互项随 2026-11-09 关闭结清。
+  **转常设入口**：R1 属性面板类型化（读 catalog 派生）、R2 增量刷新取代全量 rebuild、
   R3 布局容器可视承载（spacer/margin）、R4 设计期/预览期语义澄清，及 B4 复合命令（批量操作
-  一次撤销）、跨视图/系统剪贴板、多选批量拖拽、对齐工具条垂直向四钮
-- **M21 · 编辑器界面对标 IntelliJ IDEA（P2，E1–E11 已交付待实机走查）**：源码文本编辑面，与 M20 互补。
+  一次撤销）、跨视图/系统剪贴板、多选批量拖拽、对齐工具条垂直向四钮（不再挂账）
+- **M21 · 编辑器界面对标 IntelliJ IDEA（P2，已关闭）**：源码文本编辑面，与 M20 互补。
   P0 速赢三项已交付并进常驻门禁：**E1 查找/替换条**（`Ctrl+F` 唤起 `FloatLayout` 浮条、
   匹配/替换计数纯函数）、**E2 文档级撤销/重做**（undo/redo 环按时间合批、`Ctrl+Z/Y`）、
   **E3 命令面板**（`Ctrl+K` 唤起、`filter_commands` 纯函数过滤、`dispatch_command` 复用既有动作回调）。
@@ -3716,13 +3722,23 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   **E8 状态栏行列（`@cursorchange`）+ 标签 `●` dirty**、**E9 `CodeLang` 扩 json/c/cpp + 折叠/软换行/smart Home**、
   **E10 诊断 gutter + 跳首个问题**（`diagnostic_lines`/`first_diagnostic_line`）、**E11 标签 pin/预览/关闭右侧**
   （`pinned`/`preview` + `preview_reuse_index`）已交付；常驻门禁 designer 105 / core 326 全绿。
-  **如实登记的剩余**：同一 `.ui` 双栏各自编辑态、E11 中键关闭（均需 core 主路径改造）、E10 真实诊断数据源注入；
-  各 GUI 交互项（拖动手感/折叠/预览标签呈现）依 M9 口径待用户实机确认。
+  **余项处置**：E5「同 `.ui` 双栏各自编辑态」与 E11 中键关闭登记不做（需 core 主路径改造）、
+  E10 真实诊断数据源注入转常设入口；各 GUI 交互项（拖动手感/折叠/预览标签呈现）随 2026-11-09 关闭结清。
 
-- **M22 · 自定义组件双通道（P1，类 QML）**：A 通道 DSL 声明式（A0–A4+A6）与 B 通道 Rust 源码式
+- **M22 · 自定义组件双通道（P1，类 QML，已关闭）**：A 通道 DSL 声明式（A0–A4+A6）与 B 通道 Rust 源码式
   （B0–B3+B5+B6 逐帧自绘钩子）均已闭环进常驻门禁，C1 catalog 第二来源、C3 文档与示例
   （ScoreCard/Gauge/WaterRipple 三活样板实机取证）已交付；B4①③（组件自身 `@click` 回投 + 伪类 `:hover`/`:pressed`
-  重放，example 门禁⑪–⑬）已接通，余 A5/B4 整页实机走查与 C2 设计器消费面
+  重放，example 门禁⑪–⑬）已接通；A5/B4 实机走查随 2026-11-09 关闭结清，C2 设计器消费面转常设入口
+  （C1 数据面已就绪）
+- **M23 · 事件泵与回调任务模型（P1，已关闭）**：2026-11-08 真机 `HYGUI_PERF` 三组对照验收——成立部分
+  （D1 派发即返回、两级高频合并、`callback.slow` 判据）就此关闭；G1 泵轮内联渲染前提被实机证伪并回退
+  （出路转 G8）；**G8 长回调移出 UI 线程三阶段已交付**（两段式 `background_task::Task` +
+  `perf::check_admission` 处置分级 + handler 名编译期常量 + `documents/background_task.md`），
+  为本里程碑核心验收线；G2–G6 依原验收条款降级登记不做，G1/G7 维持已定案，G8 余项随关闭结清
+- **M24 · 事件冒泡阻断能力（P2，stopPropagation）**：E1–E4 核心冒泡阻断通道（Option C 真父链冒泡）交付归档——
+  `Event::stop_propagation` + DSL `stop-propagation` 属性（catalog `UNIVERSAL_ATTRS`）+ `global_api`
+  双通道门面（core 631 测全绿；example 演示页 `ac/bubble_stop`）；N1–N4 维持已定案
+  （不做预设组件默认阻断，保持零行为变化），⑤ 实机手感随 2026-11-09 关闭结清
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

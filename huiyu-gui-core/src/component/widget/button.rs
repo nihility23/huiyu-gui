@@ -70,6 +70,51 @@ struct TypeColors {
     text: Color,
 }
 
+/// 按钮尺寸规格，对齐 Element UI 的 `size` 属性。
+///
+/// - [`ButtonSize::None`]：未指定，使用 DSL 显式 height/font-size 或历史默认值（零回归）；
+/// - [`ButtonSize::Small`]：32px 高 / 12px 字号 / 14px 图标 / 2px 圆角；
+/// - [`ButtonSize::Middle`]：40px 高 / 14px 字号 / 16px 图标 / 4px 圆角（默认）；
+/// - [`ButtonSize::Large`]：48px 高 / 16px 字号 / 18px 图标 / 4px 圆角。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ButtonSize {
+    /// 未指定（空串或无法识别的取值）
+    None,
+    /// 小按钮
+    Small,
+    /// 中按钮（默认）
+    Middle,
+    /// 大按钮
+    Large,
+}
+
+impl ButtonSize {
+    /// 从 DSL 字符串解析尺寸：空串或未知取值一律回落 [`ButtonSize::None`]。
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "small" => ButtonSize::Small,
+            "middle" | "medium" | "default" => ButtonSize::Middle,
+            "large" => ButtonSize::Large,
+            _ => ButtonSize::None,
+        }
+    }
+
+    /// 是否未指定尺寸（此时不覆盖任何显式属性）。
+    pub fn is_none(&self) -> bool {
+        matches!(self, ButtonSize::None)
+    }
+
+    /// 该尺寸对应的（height, font_size, icon_size, border_radius）。
+    fn specs(&self) -> (f32, f32, f32, f32) {
+        match self {
+            ButtonSize::Small  => (32.0, 12.0, 14.0, 2.0),
+            ButtonSize::Middle => (40.0, 14.0, 16.0, 4.0),
+            ButtonSize::Large  => (48.0, 16.0, 18.0, 4.0),
+            ButtonSize::None   => (0.0, 0.0, 0.0, 0.0),
+        }
+    }
+}
+
 impl ButtonType {
     /// 从 DSL 字符串解析类型：空串或未知取值一律回落 [`ButtonType::None`]（保持历史外观）。
     pub fn from_str(s: &str) -> Self {
@@ -268,6 +313,12 @@ pub struct Button {
     /// 圆形（DSL `circle`）：同 `round`，配合等宽高等尺寸即为正圆，常用于仅图标按钮。
     #[bind("circle")]
     pub is_circle: bool,
+    /// 按钮尺寸（DSL `size`）：`""` / `"small"` / `"middle"` / `"large"`。
+    /// 空串表示不启用尺寸预设（完全沿用历史默认值，零回归）；
+    /// 指定后统一设置 height / font-size / icon 尺寸 / border-radius，
+    /// 但 DSL 显式给出的 height / font-size / icon-width / icon-height / border-radius 仍优先覆盖。
+    #[bind("size")]
+    pub btn_size: String,
     /// 悬停状态的背景颜色（可选）
     pub hover_bg_color: Option<String>,
     /// 悬停状态的边框颜色（可选）
@@ -363,6 +414,7 @@ impl Button {
             is_plain: false,
             is_round: false,
             is_circle: false,
+            btn_size: String::new(),
             hover_bg_color: None,
             hover_border_color: None,
             hover_text_color: None,
@@ -399,6 +451,22 @@ impl Button {
 
     pub fn set_font_size(&mut self, size: f32) {
         self.font_size = size;
+    }
+
+    /// 根据 `size` 预设统一设置 height / font-size / icon 尺寸 / border-radius。
+    /// 仅在 `btn_size` 非空时生效；[`ButtonSize::None`] 不做任何改动（零回归）。
+    /// 调用方（工厂臂）在 apply_size 之后再用显式属性覆盖，保证显式值优先。
+    pub fn apply_size(&mut self) {
+        let s = ButtonSize::from_str(&self.btn_size);
+        if s.is_none() {
+            return;
+        }
+        let (h, fs, icon, br) = s.specs();
+        self.height = h;
+        self.font_size = fs;
+        self.icon_width = icon;
+        self.icon_height = icon;
+        self.border_radius = br;
     }
 
     /// 设置图标源路径并解码缓存到位图字段。加载失败时清空位图（不绘制图标）。
@@ -777,6 +845,12 @@ impl Widget for Button {
             self.set_enabled(!matches!(value.trim(), "false" | "0" | "off"));
             return;
         }
+        // size 预设：设置后统一调整 height/font-size/icon/border-radius。
+        if attr_name == "size" {
+            self.btn_size = value.to_string();
+            self.apply_size();
+            return;
+        }
         // 其余可解析字段交由派生宏统一绑定。
         if self.set_bound_attr(attr_name, value) {
             return;
@@ -1084,5 +1158,51 @@ mod tests {
         assert!(reg.with_widget_by_id::<Button, _>("btn_save", |b| {
             assert_eq!(b.label, "已保存", "回调应拿到同一个实例");
         }));
+    }
+
+    /// `size` 预设统一设置 height/font-size/icon/border-radius；
+    /// 空串/未知取值不改动任何属性（零回归）；显式属性优先覆盖 size 预设。
+    #[test]
+    fn size_preset_drives_height_font_icon_radius() {
+        // ButtonSize::from_str 解析
+        assert!(ButtonSize::from_str("").is_none());
+        assert!(ButtonSize::from_str("unknown").is_none());
+        assert_eq!(ButtonSize::from_str("small"), ButtonSize::Small);
+        assert_eq!(ButtonSize::from_str("middle"), ButtonSize::Middle);
+        assert_eq!(ButtonSize::from_str("medium"), ButtonSize::Middle);
+        assert_eq!(ButtonSize::from_str("default"), ButtonSize::Middle);
+        assert_eq!(ButtonSize::from_str("large"), ButtonSize::Large);
+
+        // apply_size: small
+        let mut b = Button::new(0.0, 0.0, 120.0, 40.0, "小按钮");
+        b.btn_size = "small".to_string();
+        b.apply_size();
+        assert_eq!(b.height, 32.0);
+        assert_eq!(b.font_size, 12.0);
+        assert_eq!(b.icon_width, 14.0);
+        assert_eq!(b.icon_height, 14.0);
+        assert_eq!(b.border_radius, 2.0);
+
+        // apply_size: large
+        let mut b = Button::new(0.0, 0.0, 120.0, 40.0, "大按钮");
+        b.btn_size = "large".to_string();
+        b.apply_size();
+        assert_eq!(b.height, 48.0);
+        assert_eq!(b.font_size, 16.0);
+        assert_eq!(b.icon_width, 18.0);
+        assert_eq!(b.icon_height, 18.0);
+        assert_eq!(b.border_radius, 4.0);
+
+        // apply_size: 空串不改动
+        let mut b = Button::new(0.0, 0.0, 120.0, 40.0, "默认");
+        b.apply_size();
+        assert_eq!(b.height, 40.0, "未指定 size 时 height 不变");
+        assert_eq!(b.font_size, 14.0, "未指定 size 时 font_size 不变");
+
+        // set_attr 动态绑定 size
+        let mut b = Button::new(0.0, 0.0, 120.0, 40.0, "动态");
+        b.set_attr("size", "small");
+        assert_eq!(b.height, 32.0);
+        assert_eq!(b.font_size, 12.0);
     }
 }

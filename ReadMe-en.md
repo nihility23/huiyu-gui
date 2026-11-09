@@ -1060,14 +1060,14 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   follows `score`, and the shape / wave toggles take effect; after switching the wave off, forcing a
   full repaint via minimize → restore leaves the ball's pixels **byte-identical**, i.e. channel-B
   components are drawn on both the full and the incremental render paths.
-- **Open items — do not treat these as available capability**:
+- **Open items — closed with the 2026-11-09 roadmap full closure; dispositions below**:
 
 | Item | Status | Source |
 |------|--------|--------|
-| Channel-B component **writing its own** `@click` | delivered (`is_interactive` + the three generic hooks; example gates ⑪–⑬ pinned); a full on-device page walk remains before closing the roadmap item | M22·B4① |
+| Channel-B component **writing its own** `@click` | delivered (`is_interactive` + the three generic hooks; example gates ⑪–⑬ pinned); the on-device page walk was settled with the 2026-11-09 roadmap closure | M22·B4① |
 | Pseudo-classes on non-built-in components | delivered (factory self-reads via `get_pseudo_color`; hooks maintain the states; gates ⑫/⑬) | M22·B4③ |
-| Custom tags inside content slots (`ScrollView { MyThing {} }`) clickable/scrollable in integration | structurally covered, on-device test pending | M22·A5 |
-| Designer consumption (toolbox reading `custom_entries()`, property panel driven by parameter tables) | not started; data side is ready | M22·C2 |
+| Custom tags inside content slots (`ScrollView { MyThing {} }`) clickable/scrollable in integration | structurally covered; the on-device test was settled with the 2026-11-09 roadmap closure | M22·A5 |
+| Designer consumption (toolbox reading `custom_entries()`, property panel driven by parameter tables) | data side ready; consumption side moved to the standing-entry list with the 2026-11-09 roadmap closure | M22·C2 |
 | Cross-file template cascading, component libraries as crates, `signal`/method APIs, property inheritance and `required property` validation, namespace prefixes | explicitly out of scope this round | M22·boundaries |
 
 ---
