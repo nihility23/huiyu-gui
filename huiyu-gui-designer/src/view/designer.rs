@@ -1663,44 +1663,55 @@ impl DesignerView {
         self.drag_mode = String::new();
         self.drag_handle = -1;
         if let Some(picked) = self.pick_path_at(lx, ly) {
-            // 若命中的是当前选中节点的**祖先**（容器内纯文本子件未登记进命中表、只能命中其容器），
-            // 或退化命中根包裹层（picked 为空），都不让选中跳走——保持当前子件为拖拽目标，
-            // 使「嵌套子件拖拽重排」可被触发。
-            let prefix = format!("{picked}.");
-            let keep = !self.selected_path.is_empty()
-                && (picked.is_empty() || self.selected_path == picked || self.selected_path.starts_with(&prefix));
-            let path = if keep { self.selected_path.clone() } else { picked };
-            // M20·S2：点中具体组件即回到单选，旧多选组作废（多选只由空白处拖橡皮筋建立）。
-            self.selected_extra.clear();
-            if path != self.selected_path {
-                self.selected_path = path.clone();
-                self.rebuild_design();
-            }
-            self.status = format!("已选中：{} · {}", self.canvas.tag_at(&path), self.layout_mode_hint(&path));
-            // 判定拖拽模式：**M20·S1 八向把手命中优先**（命中即按把手朝向只改那一条边），其次靠
-            // 右下角色=改尺寸（保留旧手感：角把手比旧色窗小，点不中时仍能拖角），否则主体=重排
-            // （顺序布局）/自由改位（FloatLayout）。
-            // 几何比较统一在片段坐标系：片段坐标 = 屏幕坐标 + 竖直滚动偏移（不再除缩放倍率）。
-            let mut scroll_y = 0.0f32;
-            global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
-            let vp = self.canvas_viewport();
-            let (nx, ny, nw, nh) = self.node_bounds(&path, vp);
-            // 把手命中在**覆盖层局部坐标系**里做（与光标 `(lx, ly)` 同系）：片段矩形 y 减掉滚动偏移。
-            // 命中窗是固定屏幕像素（把手本身也按固定像素画），故不乘缩放倍率。
-            let hit = handle_at((nx, ny - scroll_y, nw, nh), lx, ly, HANDLE_HIT_PX);
-            self.drag_handle = hit.map(handle_index).unwrap_or(-1);
-            let corner = 20.0 * self.zoom_factor();
-            let near_corner = lx >= nx + nw - corner && (ly + scroll_y) >= ny + nh - corner;
-            self.drag_mode = if hit.is_some() {
-                "handle".to_string()
-            } else if self.canvas.is_layout_managed(&path) {
-                if near_corner { "resize".to_string() } else { "move".to_string() }
+            // M20·S2：命中包裹层根（picked 为空）= 点画布空白处 → 起橡皮筋，不进下面的组件选中分支。
+            // 只有命中具体组件（picked 非空）才走选中 + keep 逻辑（祖先容器命中时保持当前子件为拖拽目标）。
+            if picked.is_empty() {
+                // 空白画布 → 橡皮筋
+                self.drag_mode = "marquee".to_string();
+                self.marquee_active = true;
+                self.marquee_x0 = lx;
+                self.marquee_y0 = ly;
+                self.marquee_x1 = lx;
+                self.marquee_y1 = ly;
             } else {
-                "free".to_string()
-            };
+                // 命中具体组件 → 选中 + 判定拖拽模式
+                // 若命中的是当前选中节点的**祖先**（容器内纯文本子件未登记进命中表、只能命中其容器），
+                // 不让选中跳走——保持当前子件为拖拽目标，使「嵌套子件拖拽重排」可被触发。
+                let prefix = format!("{picked}.");
+                let keep = !self.selected_path.is_empty()
+                    && (self.selected_path == picked || self.selected_path.starts_with(&prefix));
+                let path = if keep { self.selected_path.clone() } else { picked };
+                // M20·S2：点中具体组件即回到单选，旧多选组作废（多选只由空白处拖橡皮筋建立）。
+                self.selected_extra.clear();
+                if path != self.selected_path {
+                    self.selected_path = path.clone();
+                    self.rebuild_design();
+                }
+                self.status = format!("已选中：{} · {}", self.canvas.tag_at(&path), self.layout_mode_hint(&path));
+                // 判定拖拽模式：**M20·S1 八向把手命中优先**（命中即按把手朝向只改那一条边），其次靠
+                // 右下角色=改尺寸（保留旧手感：角把手比旧色窗小，点不中时仍能拖角），否则主体=重排
+                // （顺序布局）/自由改位（FloatLayout）。
+                // 几何比较统一在片段坐标系：片段坐标 = 屏幕坐标 + 竖直滚动偏移（不再除缩放倍率）。
+                let mut scroll_y = 0.0f32;
+                global_api::with_scrollview_by_id("preview_slot", |sv| scroll_y = sv.scroll_offset);
+                let vp = self.canvas_viewport();
+                let (nx, ny, nw, nh) = self.node_bounds(&path, vp);
+                // 把手命中在**覆盖层局部坐标系**里做（与光标 `(lx, ly)` 同系）：片段矩形 y 减掉滚动偏移。
+                // 命中窗是固定屏幕像素（把手本身也按固定像素画），故不乘缩放倍率。
+                let hit = handle_at((nx, ny - scroll_y, nw, nh), lx, ly, HANDLE_HIT_PX);
+                self.drag_handle = hit.map(handle_index).unwrap_or(-1);
+                let corner = 20.0 * self.zoom_factor();
+                let near_corner = lx >= nx + nw - corner && (ly + scroll_y) >= ny + nh - corner;
+                self.drag_mode = if hit.is_some() {
+                    "handle".to_string()
+                } else if self.canvas.is_layout_managed(&path) {
+                    if near_corner { "resize".to_string() } else { "move".to_string() }
+                } else {
+                    "free".to_string()
+                };
+            }
         } else {
-            // **M20·S2 空白处按下 = 起橡皮筋**：既有选中先留着，松手时再定（框到 ≥2 件成组、
-            // 原地按下则按「点了空白」取消选中）。拖拽期间不碰文档，故 `on_canvas_drag` 也不重建预览。
+            // pick_path_at 返回 None = 完全在画布外 → 也起橡皮筋
             self.drag_mode = "marquee".to_string();
             self.marquee_active = true;
             self.marquee_x0 = lx;

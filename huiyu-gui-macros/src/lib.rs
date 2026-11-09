@@ -799,14 +799,23 @@ fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
                                 )
                             };
                         } else {
-                            // 结构体类型：直接使用 AST 中的 inner_ty（保留完整路径信息）
+                            // 结构体类型：优先取事件携带的行结构体（List 点击/拖拽链路随事件带 any）；
+                            // 组件未携带时（如 Tree 的 @click 只给显示文本）降级为 Value 变体而非
+                            // expect 崩溃——否则 Tree 绑定视图只要声明了 ItemValue<Struct> 参数，
+                            // 点树节点即崩 UI 线程（实机走查 designer 对象树复现，2026-11-09）。
                             return quote! {
-                                ::huiyu_gui::common::value::ItemValue::Struct(
-                                    __event.item_data_any.as_ref()
-                                        .and_then(|any| any.downcast_ref::<#inner_ty>())
-                                        .map(|v| v.clone())
-                                        .expect(&format!("Failed to downcast List data to {}", #inner_str))
-                                )
+                                match __event.item_data_any.as_ref()
+                                    .and_then(|any| any.downcast_ref::<#inner_ty>())
+                                    .map(|v| v.clone())
+                                {
+                                    Some(__v) =>
+                                        ::huiyu_gui::common::value::ItemValue::Struct(__v),
+                                    None => ::huiyu_gui::common::value::ItemValue::Value(
+                                        ::huiyu_gui::common::value::Value::String(
+                                            __event.item_data.clone().unwrap_or_default(),
+                                        )
+                                    ),
+                                }
                             };
                         }
                     }
@@ -815,12 +824,21 @@ fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
         }
     }
 
-    // 其他类型（裸结构体）：从 item_data_any downcast
+    // 其他类型（裸结构体）：优先从 item_data_any downcast；未携带时降级 Value 变体（同上，
+    // 避免 Tree 等只给显示文本的事件源把声明了结构体参数的回调崩掉）。
     quote! {
-        __event.item_data_any.as_ref()
+        match __event.item_data_any.as_ref()
             .and_then(|any| any.downcast_ref::<#ty>())
             .map(|v| v.clone())
-            .expect(&format!("Failed to downcast List data to {}", #ty_str))
+        {
+            Some(__v) =>
+                ::huiyu_gui::common::value::ItemValue::Struct(__v),
+            None => ::huiyu_gui::common::value::ItemValue::Value(
+                ::huiyu_gui::common::value::Value::String(
+                    __event.item_data.clone().unwrap_or_default(),
+                )
+            ),
+        }
     }
 }
 

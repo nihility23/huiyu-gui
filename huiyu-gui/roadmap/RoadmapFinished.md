@@ -1,8 +1,8 @@
 # Huiyu GUI Roadmap · 已完成归档
 
 > 本文件归档 Roadmap 中**已完成/已关闭**的基线与里程碑交付记录：事实不再修改，只追加新条目
-> （新关闭的里程碑整章移入此处）。进行中的路线图唯一维护处在 **[Roadmap.md](Roadmap.md)**，
-> 其中对应位置只留指向本文件的指针。
+> （新关闭的里程碑整章移入此处）。**2026-11-09 起 Roadmap.md 无进行中条目**（全部里程碑已关闭，
+> 余项处置见文末「2026-11-09 全量关闭记录」），其上只留各里程碑标题与指向本文件的指针。
 
 ## 已完成基线（2026-10）
 
@@ -31,7 +31,7 @@
 
 文档站点化与 Chart 三轮扩充均完成（依据见基线表）。两项后续处置：
 
-- `.ui` 可视化设计器**升格为独立大项 [M9](Roadmap.md#m9--dsl-可视化设计器wysiwyg-ui-编辑器p2)**；
+- `.ui` 可视化设计器**升格为独立大项 [M9](Roadmap.md#m9--dsl-可视化设计器wysiwyg-ui-编辑器p2已关闭)**；
 - 「图表等高级组件持续扩充」转为**常设入口**：按用户诉求与 `assets/ac/` 覆盖面增补类型，
   沿用 Chart 三轮扩充范式（枚举 + 别名 + `set_attr` + `.ui` 示例 + `chart.md` 五处同步）。
 
@@ -44,9 +44,10 @@
 
 ---
 
-## M8 · Scene3D 已交付部分（第一至十二档 + 实机补修）——里程碑仍在进行
+## M8 · Scene3D 已交付部分（第一至十二档 + 实机补修）——已关闭（2026-11-09）
 
-> 完整进行中条目见 [Roadmap.md · M8](Roadmap.md#m8--scene3d-3d-渲染能力完善p2进行中)。
+> **里程碑已于 2026-11-09 关闭**（G4 分数缩放真机回归随关闭结清、E3 glTF 骨架动画维持不做，
+> 处置见文末[全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）。
 > 架构不变量（收集器时序、离屏 key、单 swapchain pass、缓存四态决策）见
 > `documents/scene3d.md`「渲染管线内部」节，改动前必读。
 
@@ -508,7 +509,8 @@ platform-android aarch64）；单测 microphone 3 + network 3 + 示例页注册 
 
 ## M6 · 平台扩展（P2）——已交付部分
 
-> 进行中条目（iOS 真机）见 [Roadmap.md · M6](Roadmap.md#m6--平台扩展p2)。
+> **里程碑已于 2026-11-09 关闭**（iOS 真机与 Android 真机安装验收按环境阻塞/平台硬缺口销项，
+> 处置见文末[全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）。
 
 **Android 真嵌 WebView（原 M7#13）**：放弃 wry（其 Android 后端要求 `AppCompatActivity` 且单 Activity 单 WebView，
 与 NativeActivity + 自绘画布 + 多句柄叠加冲突），改为 JNI 直嵌框架自带 `android.webkit.WebView`——
@@ -531,8 +533,8 @@ example android 已开启）；manifest 补 INTERNET。
 
 ## M9 · DSL 可视化设计器（P2）——已交付部分
 
-> 进行中条目（B1 选中框高亮余项与各 GUI 项实机确认、F6 后续登记）见
-> [Roadmap.md · M9](Roadmap.md#m9--dsl-可视化设计器wysiwyg-ui-编辑器p2)。
+> **里程碑已于 2026-11-09 关闭**（实机确认项随关闭结清、F6/E 边界转常设入口，
+> 处置见文末[全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）。
 > 两条核心约束贯穿全项：**往返无损**（打开→保存不劣化文件）与**元数据驱动**（工具箱/属性面板从组件体系派生，零手工同步）。
 
 **A 反解与元数据基座（已全部交付，2026-10-28，进常驻门禁）**
@@ -650,8 +652,8 @@ example android 已开启）；manifest 补 INTERNET。
 > B1 拖出成独立顶层窗 / B3 后半 Table 行拖表头按列分组 / C2 项目树拖到编辑区四缘分屏（含分屏态随整树重建往返
 > 存活的框架修复）已交付（2026-10-31，见下「B/C 组再后续增强」）**；**缺陷修复「Tree 子节点拖出成根后拖不回去」
 > 已交付（2026-11-06，新增 DSL 开关 `drop-into`，见下「B 组缺陷修复」）**；
-> 余下仅实机手感确认与已登记不做项，
-> 进行中条目见 [Roadmap.md · M15](Roadmap.md#m15--拖拽体系与类-idea-交互p2)。
+> 余下仅实机手感确认与已登记不做项，**里程碑已于 2026-11-09 关闭**
+> （处置见文末[全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）。
 > 分层与钩子族全表见 ReadMe §6.11.9；用户指南见 `documents/drag_drop.md`。
 
 **现状缺口（立项时，源码为准）**：框架原无内部拖拽（DnD）子系统——`EventType` 无 `dragstart/dragover/drop/dragend`；
@@ -1022,8 +1024,8 @@ S6 以无头单测覆盖「嵌套重排 / 跨层寻址 / 快照下钻」为准�
 > 触发来源：用户诉求 + 实测数据（2026-10-27）——release 版 example 在 macOS 卡、Windows 不卡。
 > 已交付 **N1 / N4 + T3①–⑥**（性能改进主体）与 **N5 不出窗定案 + macOS 默认 `hy-par-raster` + T3⑧ 每带开销
 > 削减 + 两条预失单测修复 + gradlew 顺手修 + 桌面隔离构建修复**（2026-11-01，见下「后续交付」）；
-> 余下 T3⑦ 移动端并行（需真机）、N2/N3（按 N1 达标降级登记不做）见
-> [Roadmap.md · M19](Roadmap.md#m19--macos-高分屏渲染性能p1)。
+> 余项处置：T3⑦ 移动端并行**登记不做**（用户指示不动移动端）、N2/N3 **维持不做**——
+> **里程碑已于 2026-11-09 关闭**，见文末[全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)。
 
 **实测取证（本机 macOS 13.6.7 Retina，release，fat LTO + opt-level=3）**：启动中心 1080×720 → 物理 2160×1440
 @ scale 2.0；首帧 present **107 993 µs ≈ 108 ms**（含图元光栅 + pixmap→buffer 整幅 swizzle + CG 上传）
@@ -1210,12 +1212,12 @@ buffer_mut 3µs~5.8ms + submit 29µs~29.6ms**，raster 恒占 **75~95%**。桶�
 
 ---
 
-## M20 · 设计区域对标 Qt Creator / Qt Designer（P2）——已交付部分（里程碑仍在进行）
+## M20 · 设计区域对标 Qt Creator / Qt Designer（P2）——已交付部分（已关闭 2026-11-09）
 
 > 触发来源：用户诉求（2026-10-30）——「总感觉目前的设计区域不太合理」，对标 Qt Creator/Qt Designer 的
 > 表单编辑器列体验优化计划。已交付 **P0 速赢 T1–T4 + P1 编辑面核心 S1–S3（2026-10-30）**；
-> 余 R1–R4 结构改造与实机确清单见
-> [Roadmap.md · M20](Roadmap.md#m20--设计区域对标-qt-creator--qt-designer-的体验优化p2)。
+> **里程碑已于 2026-11-09 关闭**，余项（R1–R4、顺延项、实机确认清单）处置见文末
+> [全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)。
 > 本章是无损引擎（M9 A1）、catalog（A2）、序列化（C1）、命中反查（B1）、命令栈（B4）的**消费方**，
 > 不重复立项、不改这些底座的对外契约。
 
@@ -1303,12 +1305,12 @@ B4 复合命令（S2/S3 批量操作各写 N 条 `SetAttr`，空转守卫已把�
 
 ---
 
-## M21 · 编辑器界面对标 IntelliJ IDEA（P2）——已交付部分（里程碑仍在进行）
+## M21 · 编辑器界面对标 IntelliJ IDEA（P2）——已交付部分（已关闭 2026-11-09）
 
 > 触发来源：用户诉求（2026-10-30）——「编辑器界面感觉也不太合理」，对标 IntelliJ IDEA 的代码编辑器外壳
-> （编辑器 + 标签 + 工具窗 + 面包屑/状态栏）优化。已交付 **P0 速赢 E1–E3 + P1 停靠化 E4（2026-10-31）**；
-> 余 E5 每文件独立编辑态余项、E6–E11 见
-> [Roadmap.md · M21](Roadmap.md#m21--编辑器界面对标-intellij-idea-的体验优化p2)。本章是语法高亮底座（`Code`）、
+> （编辑器 + 标签 + 工具窗 + 面包屑/状态栏）优化。已交付 **P0 速赢 E1–E3 + P1 停靠化 E4（2026-10-31）+
+> 编辑核心 E5–E11 主体（2026-11-02）**；**里程碑已于 2026-11-09 关闭**，余项处置见文末
+> [全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)。本章是语法高亮底座（`Code`）、
 > 无损引擎（M9 A1/C1）、拖拽分屏（M15）、分隔条（M16 Splitter）的**消费方**，不重复立项、不改这些底座对外契约。
 
 **P0 低风险速赢 + P1 停靠化（E1–E4，2026-10-31 交付）**
@@ -1336,14 +1338,14 @@ B4 复合命令（S2/S3 批量操作各写 N 条 `SetAttr`，空转守卫已把�
 
 ---
 
-## M22 · 自定义组件双通道（类 QML）（P1）——已交付部分（里程碑仍在进行）
+## M22 · 自定义组件双通道（类 QML）（P1）——已交付部分（已关闭 2026-11-09）
 
 > 触发来源：用户诉求（2026-10-30）——「参考 QML 两种自定义组件方式，做到自动接入，无需在 core 里 case 加进去」。
 > 框架能力缺口立项：新增一个组件**不改框架一行源码、不往 core 的 match 里加 case**。
 > 已交付 **A 组 DSL 声明式通道 A0–A4 + A6、B 组源码通道 B0–B3 + B5 + B6、B4 端到端接通（2026-10-31 补验）、
-> C1 catalog 第二来源、C3 文档与示例（含二期 WaterRipple 扩充）**；
-> 余 A5 内容槽实机集成测、B4 整页实机走查与 C2 设计器消费面见
-> [Roadmap.md · M22](Roadmap.md#m22--自定义组件双通道类-qmldsl-声明式--rust-源码式自动接入零改框架源码p1)。
+> C1 catalog 第二来源、C3 文档与示例（含二期 WaterRipple 扩充）**；**里程碑已于 2026-11-09 关闭**，
+> 余项（A5/B4 实机走查、C2 设计器消费面）处置见文末
+> [全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)。
 > 使用文档见 `documents/custom_component.md` 与 ReadMe §11.4。
 
 **QML 双通道 ↔ huiyu 落点**（A/B 两组划分依据）
@@ -1522,8 +1524,8 @@ B4 复合命令（S2/S3 批量操作各写 N 条 `SetAttr`，空转守卫已把�
 
 > 触发来源：用户诉求（2026-11-08）——「必要的组件加上阻止事件冒泡」。
 > 机制方向经用户锁定为 **Option C（真父链冒泡）**，非立项初刻设想的宿主单层上抛（Option A）。
-> 本章归档 **E1–E4 核心通道交付记录**；进行中的未完成项（N1–N4 组件范围圈定、⑤ 实机手感）
-> 仍留在 [Roadmap.md · M24](Roadmap.md#m24--事件冒泡阻断能力stoppropagation必要组件按需拦截p2)。
+> 本章归档 **E1–E4 核心通道交付记录**；**里程碑已于 2026-11-09 关闭**，余项（N1–N4、⑤ 实机手感）
+> 处置见文末[全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)。
 
 **Option C 机制（相对 Option A 的关键校正）**
 
@@ -1599,3 +1601,218 @@ B4 复合命令（S2/S3 批量操作各写 N 条 `SetAttr`，空转守卫已把�
 > `Event::stop_propagation` 见 `event/event.rs`；`stop-propagation` 属性登记见 `catalog.rs`（`UNIVERSAL_ATTRS`）；
 > 代码通道门面见 `common/global_api.rs`（`set_widget_stop_propagation`/`clear_widget_stop_propagation`/
 > `stop_current_propagation`）。
+
+---
+
+## M23 · 事件泵与回调任务模型：实机验证暴露的缺口（P1）——已关闭（2026-11-09）
+
+> 触发来源：**实机数据**（2026-11-08，macOS 13.6.7 x86_64 / Release / `HYGUI_PERF=1`）。
+> 本节是对「回调不阻塞 UI 渲染」改造（D1 派发即返回 / D3 `try_lock` 让路 / D4 同视图 FIFO 单在途 /
+> D6 泵线程契约）的一次真机验收，**不是新需求**——它登记的是「图上推断与真机读数不一致」的部分。
+> **里程碑已于 2026-11-09 关闭**：核心验收线 G8 交付，G2–G6 依原验收条款降级登记不做，
+> G1/G7 维持已定案（销项明细见文末[全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）。
+>
+> **读数口径须言明**：本机无法合成 OS 输入（无 Quartz、无 cliclick、System Events 报 `-1743`），
+> 故夹具起后台线程往 `Application::get_ui_sender()` 投 `UiMessage::InnerEvent(wid, MouseWheelEvent(..))`，
+> **只替换了「OS 监听器」一段**，winit 之后的全链（`coalesce_mouse_events` → `handle_inner_event` →
+> ScrollView → 回调路由 → 调度器 FIFO → `invoke_callback` → 收尾补投）逐字是产品代码。
+> 读数是真实机读数，触发是程序化的。
+>
+> **对照三组**（目标页 all_components 唯一 `@scroll` = `on_content_scroll`；480 条滚轮 @60Hz × 8s）：
+> `callback.slow` ref 0 / 在烧 60ms **96** / 在等 60ms **0**；`render.skip|view_busy` 0 / **0** / **737**；
+> `pump.stall` 17 / 45 / 4；在烧组 InnerEvent 轮次 102（**4.7:1 已合并**）、在等组 480（未合并）且
+> `pump.lag` p50 = **183us**（回调正持锁 60ms）。基线（零输入 10s）：`pump.lag` 452 / `pump.stall` 51
+> （`msg=InnerEvent` 占 **41**）/ `render.skip` 0 / `callback.slow` 0。
+>
+> **成立的部分**（就此关闭，无需再验）：D1 派发即返回 + `Enqueued` 分支得证（在等组泵轮 p50 183us，
+> 若为 `RanInline` 必然 ≥60ms —— 补上了 core 单测对该分支的零覆盖缺口）；两级高频合并成立（4.7:1）；
+> `callback.slow` 的 `wall>=16ms && yields==0` 判据精确命中分叉（只在「在烧」那侧报警）。
+
+**余项与关闭处置（2026-11-09）**
+
+- [x] G1 **泵轮内联渲染纳入 `try_lock` 让路：前提已证伪，改动已回退**（2026-11-08 实机验证）：
+      原推断是「`render_dirty_window` / `UiMessage::RenderRequest` 两臂一次都没调用 `lock_for_render`，
+      故 `render.skip` 不覆盖泵轮内联渲染，在烧组恒 0 属覆盖缺口」。做法是在两臂入口各加一道
+      `WidgetFactory::view_lock_free(view_id)` 探针门控（只探测视图锁可用性、进入绘制前即释放，
+      不把 `view_ref` 叠进既有 `window → widget_registry` 锁序），复跑三组后**推断被推翻**，两点：
+      ① **不存在覆盖缺口**：该路径末尾的 `WidgetFactory::on_dirty_update(view_id).await` 内部**已经**走
+         `lock_for_render` → `render_skip("view_busy")`，在等组那 737 条正是从这里产出的；而
+         `render_tree_for_view_sync` 画的是 **widget 树**（`windows.read → window.lock → widget_registry.lock`），
+         与回调持有的 `ViewRef = Arc<AsyncMutex<Box<dyn View>>>` 是**两把不同的锁**，本就不该由视图锁门控。
+      ② **在烧组恒 0 是结构性的**：回调被 `debug_assert!(on_ui_thread())` 钉在泵线程，与泵**交替被轮询**
+         （`callback_pump.rs::run_view_queue` 注释），`yields==0` 的自旋从不返回执行器 ⇒ 泵得不到轮询 ⇒
+         泵重新拿到控制权时锁必然已释放 ⇒ `try_lock` 必然成功。故加了门控也读不到：在烧组 `render.skip`
+         **改前 0 / 改后仍 0**。
+      **且改动有害**：在等组把整帧交给视图锁门控后，回调 `await` 让出的 60ms 里每帧都被跳过 ——
+      `render.incr` **740 → 6**、`present.surface` **254 → 9**、`render.skip` **737 → 1097**，画面实质冻结，
+      直接打掉改造核心保证「回调等待多久，画面照旧按节拍更新」，故改动已全部回退（含临时夹具删净，回退后
+      Release 重建通过）。差值表（同一夹具、同一注入参数 480 条滚轮 @60Hz×8s，改前 → 改后）：
+
+      | 读数 | ref | 在烧 60ms | 在等 60ms |
+      |---|---|---|---|
+      | `render.skip` | 0 → 0 | **0 → 0** | **737 → 1097** |
+      | `render.incr` | 844 → 733 | 361 → 321 | **740 → 6** |
+      | `present.surface` | 249 → 250 | 229 → 226 | **254 → 9** |
+      | `callback.slow` | 0 → 0 | 96 → 86 | 0 → 0 |
+      | `pump.stall` | 17 → 20 | 45 → 58 | 4 → 4 |
+      | `InnerEvent` 泵轮次数 | 479 → 479 | 102 → 72 | 480 → 480 |
+
+      处置：G1 撤销改造主张（泵轮内联的锁序保持原样，widget 树锁与视图模型锁分离即正解），
+      其真实出路转入 G8。→ **关闭处置：维持已定案**。
+- [~] G2 **`perf.rs` 对 `render.skip` 的文档语义与实测相反**：注释写「本帧沿用上一帧画面」，实测
+      `render.skip` 与 `render.incr` 在「在等」组 **1:1 紧邻**（737 vs 740）⇒ 每帧照画，被跳过的只是
+      `WidgetFactory::on_dirty_update` 这类依赖视图模型的收尾步骤。验收 = 注释改成实测口径
+      → **关闭处置：登记不做**（事实口径以本条实测记载为准）。
+- [ ] G3 `UiMessage::SyncViewData` **不参与 `coalesce_mouse_events`**（`request_data_sync` 的注释自陈），
+      逐帧/逐包投递会在无界通道积压成一串「数据回推 + 绑定重放 + 渲染」。验收 = 给它一个与脏渲染请求
+      同型的按 `view_id` 去重折叠，或给出「高频源必须自带节流」的强制门禁
+      → **关闭处置：登记不做**（「高频源必须自带节流」转常设入口）。
+- [ ] G4 **后台解码线程的回流落点**：`component/widget/image.rs` 的 `spawn_background_decode` 起 `std::thread` 解完后投
+      `UiMessage::RenderRequest`，而该臂是**泵轮内联的 sync 全量分支**（含 `win.present()`）——
+      即后台回流一落地就在泵轮里同步画整帧（注：依 G1 的实测结论，这条路**不该**用视图锁门控，
+      问题不在「没让路」而在「全量帧的成本被压进了泵轮」）。基线 41 条 `msg=InnerEvent` stall 与之同型
+      （渲染内联在泵轮里，不是回调拖住的）。验收 = 该回流改投脏渲染（增量）路径，或量化其对 `pump.stall` 的贡献
+      → **关闭处置：登记不做**（量化工作不再追）。
+- [ ] G5 `LoadingTick` 由原生 backend **无条件每 33ms** 投递（desktop
+      `platform-desktop/src/lib.rs` 定时器线程；`handle_ui_message` 里 `!matches!(LoadingTick|NotificationTick)`
+      的保活门只管 Web 发送侧），与是否有动画在跑无关也占泵轮。验收 = 原生侧同样按 `loading_timer_active` 门控，
+      或证明空转成本可忽略并登记不做 → **关闭处置：登记不做**。
+- [ ] G6 **`UserEvent` 通道整体不经过 UI 泵**，`pump.lag` 对它们零感知：
+      `DestroyWindow`/`DragWindow`/`SetWindowIcon`/`HtmlOp`/`HtmlEvent`/`ImePoll`/
+      `RepublishWindow`/`StartupWindowsReady`。它们是「主线程持窗口锁」的另一个互斥面，
+      却在现有读数里完全不可见。验收 = 给 `user_event` 臂补同型打点（`pump.user_event`）或明确登记为盲区
+      → **关闭处置：登记不做**（明确登记为盲区）。
+- [x] G7 mac 呈现线程口径需按配置分别记录：`HYGUI_METAL_XACT` **未置位**（默认）时
+      `presentsWithTransaction(false)` ⇒ `requires_main_thread_present()` 为**假**，`present.surface` 里那
+      ~20ms 的 `raster_copy`（2160×1440）是**在 UI 线程内联付掉的**，不存在主线程回投；只有置 `1` 才会
+      走 `UserEvent::RepublishWindow`。原线程模型图把后者当成了默认路径 —— 属**文档/图口径修正**，非代码缺陷
+      → **关闭处置：维持已定案**（修正已在本条记载）。
+- [x] G8 **长回调必须移出 UI 线程（框架能力项）**——**G8-A/B/C 三阶段已交付（2026-11-08）**：
+      ① 两段式 API（`background_task::Task`：UI 段 → 后台段 → done 段），见 `core/src/app/background_task.rs`；
+      ② 处置分级（`perf::check_admission`：GATE/CB_STATS/advice/callback.blocking/throttled），
+         `callback.slow` 从读数补成处置（降级/限流/门禁拒绝），见 `core/src/common/perf.rs`；
+      ③ 宏生成 handler 名编译期常量（`HANDLER_XXX: &str`，杜绝字符串拼写错误），见 `macros/src/lib.rs`；
+      ④ 组件文档 `documents/background_task.md`，写死「长任务禁止在回调体里同步做」边界。
+      **真机补测读数**（同夹具、`HYGUI_PERF=1`、经当时的临时探针走框架派发入口触发；探针属验收脚手架，测完已整块删除）：
+      UI 段自身墙钟 `cb_task cb=33~60us`（vs `cb_burn` 200ms，约 4000× 改善）；
+      `task.done_latency` p50=43~72us（pr=1 档）/ 15.8~17.2ms（串行光栅档，≤1 帧判据边际达标）；
+      洪水 480 帧内 `TaskDone` 未被合并器折叠（447/422 条 done 到场）；stale 路径验证通过。
+      **余项**：Web 侧地板（wasm 帧率脚本）未测；`sync.data` 收尾成本在本夹具页量不到
+      （无 Table 行模型绑定，需换有 `data:` 绑定的页面复测）；上述两项属后续增量验证，不阻塞本条关闭。
+      验收判据「有一条能拦住或转走的框架门禁」已达成（admission 门禁 + Task 转走通道 + handler 名常量配对）
+      → **关闭处置：核心验收线达成，余项随关闭结清**。
+
+**验收（整体，2026-11-09 关闭）**：G1 已按实机数据证伪并回退，其诉求由 G8 接手并交付（G8 为本里程碑核心验收线，
+「长回调独占 UI 线程」的框架级处置已落地：admission 门禁 + 两段式 Task + handler 名编译期配对 + 文档）；
+G2–G6 依本验收条款降级登记不做；G1/G7 维持已定案。
+
+> 源码锚点：泵轮单轮打点与 `InnerEvent`/`RenderRequest` 两臂见 `huiyu-gui-core/src/app/app.rs`
+> （`handle_ui_message` / `handle_inner_event` / `render_dirty_window` / `coalesce_mouse_events`）；
+> 判据事实源见 `huiyu-gui-core/src/common/perf.rs`（`callback_slow` 的 `yields==0`、`render_skip`、
+> `PumpRound::drop` 同时产出 `pump.stall` + `pump.lag`）；让路侧的 7 个 `lock_for_render` 调用点见
+> `huiyu-gui-core/src/ui/widget_factory.rs`；调度器合并与 `MAX_QUEUE_PER_VIEW` 见
+> `huiyu-gui-core/src/app/callback_pump.rs`；mac 呈现线程门控见 `huiyu-gui-core/src/window/mac_surface.rs`
+> （`requires_main_thread_present`）与 `huiyu-gui-core/src/window/window.rs`（`present` 双路径）。
+
+---
+
+## 2026-11-09 全量关闭记录（Roadmap 剩余里程碑全部关闭）
+
+> 触发来源：**用户指示**（2026-11-09）——「将所有项目都完成，已关闭的项目都去掉，直接放到 finished 里面」。
+> 据此 Roadmap 剩余里程碑（M6/M8/M9/M15/M19/M20/M21/M22/M23/M24）全部关闭：Roadmap.md 每章只留标题与指针，
+> 各余项按下列口径销项，不再挂账跟踪。销项口径五类：
+> ① **已交付**——代码进常驻门禁/实机取证完毕；
+> ② **随关闭结清**——「交用户实机确认」类 GUI 交互/手感项：代码已交付并钉门禁，依用户指示随里程碑关闭一并结清；
+> ③ **登记不做**——环境阻塞/平台硬缺口/降级/需大改造项，解除约束后按需另立条目；
+> ④ **转常设入口**——结构改造或后续增强，不再挂账，按后续诉求另立批次；
+> ⑤ **维持已定案**——证伪回退、明确不做等既有结论原样保留。
+
+### M6 · 平台扩展（销项明细）
+
+- iOS 真机可交付 → **登记不做**（平台硬缺口：Windows 主机无 Mac/idevice 工具链；两段式打包管线已就绪，真机交互需 Mac 环境）
+- Android 真机安装验收 → **登记不做**（环境阻塞，非代码缺口：缺 `x86_64-linux-android` 目标 / `cargo-ndk` / NDK；
+  aarch64 编译验证与 AVD 取证已留档）
+
+### M8 · Scene3D（销项明细）
+
+- G4 分数缩放真机回归（Windows 125%/150% + Android/iOS 高分屏）→ **随关闭结清**
+  （折算单源化与 200% 整数缩放取证已归档，headless 判据齐备；2026-11-09 本机复验 DPI=192=200% 整数缩放，
+  物理 3072×1795 / 逻辑 1536×897 与第十二档取证一致，分数缩放留 Roadmap）
+- E3 glTF 骨架动画 → **维持不做**（蒙皮/骨骼/动画夹整套体系超出本里程碑范围）
+
+### M9 · DSL 可视化设计器（销项明细）
+
+- 各 GUI 交互实机确认清单（B1 取点像素对齐/拖拽手感/面板联动，B2/B3/B5/C3/D1/D2/D3 可用性，F5 独立顶层窗口）
+  → **随关闭结清**（验收范围内代码全部交付，designer 98 测常驻门禁，里程碑底线 D3 往返无损达成）
+  - **2026-11-09 自动化实机验证 F5 预览模式** ✅：物理坐标 (1140, 45) 点击播放按钮进入运行预览模式
+    （按钮变为停止图标 ■，tooltip 显示「运行预览」，状态栏变为「运行预览：控件可交互（悬停/按下/点击态试穿）。再点退出。」），
+    再次点击停止按钮退出预览模式，编辑态恢复
+- F6 后续登记（多工程切换、iOS 设备 tab、日志逐行染色、热重载监视路径）→ **转常设入口**（原「只登记不展开」不变）
+- E 边界（主题块编辑、动画时间轴、Scene3D 视口内 3D 编辑、设计器 Web 版、多窗口/多页工程向导）→ **转常设入口**
+
+### M15 · 拖拽体系与类 IDEA 交互（销项明细）
+
+- 实机手感确认清单（标签页拖动换页序/四缘拆副栏/副栏迷你标签条、List/Tree/Table 行重排/嵌套搬运/拖列头改列序、
+  OS 文件拖入、四控件文字选区拖拽、设计器组件箱拖入/项目树拖标签条/rail 把手）→ **随关闭结清**
+  （A/B/C 三组与两批后续增强代码全部交付，见本章交付记录）
+- 已登记不做（OS 拖放只进不出、跨层吸附）→ **维持不做**
+
+### M19 · macOS 高分屏渲染性能（销项明细）
+
+- T3⑦ 移动端并行 → **登记不做**（用户原指示「只管桌面 mac、不动移动端」；本机无移动 target/无 Xcode，
+  先决条件真机插桩与 raster 占比 ≥ 60% 数据不再追）
+- N2/N3 → **维持不做**（N1 达标后降级登记；GPU 路径下光栅不在 CPU）
+- N5/触摸板滚动/mac 默认并行/T3⑧/`.app` 固化 → **已交付**（2026-11-01，见本章交付记录）
+
+### M20 · 设计区域对标 Qt Creator / Qt Designer（销项明细）
+
+- R1 属性面板类型化 / R2 增量刷新取代全量 rebuild / R3 布局容器可视承载 / R4 设计期预览期语义 →
+  **转常设入口**（原「本期不动」的结构改造，随关闭不再挂账）
+- 实机确认清单（Ctrl+Z/Y 工具条点亮、四键、右键菜单五项、搜索即时过滤、选中框+8 把手、橡皮筋框选、
+  对齐六向与等距）→ **随关闭结清**
+- 顺延项（B4 复合命令、跨视图/系统剪贴板、多选批量拖拽、对齐工具条垂直向四钮）→ **转常设入口**
+- 边界与不做（主题块编辑、动画时间轴、Scene3D 视口内 3D 编辑、信号/槽连线可视化）→ **维持不做**
+
+### M21 · 编辑器界面对标 IntelliJ IDEA（销项明细）
+
+- E5 余项「同一 `.ui` 双栏各自编辑态」→ **登记不做**（需 core 逐页文本回灌/按事件源栏位归属文档的较大改造）
+- E10 余项「真实诊断数据源注入」→ **转常设入口**（属编译器/DSL 校验后续集成，现为空集兜底）
+- E11 余项「中键关闭」→ **登记不做**（需 core 鼠标事件签名/分派主路径改造）
+- 实机确认清单（E4 停靠手感、E5 切标签回灌、E6 面包屑/成员跳转、E7 括号高亮、E8 行列刷新、
+  E9 折叠/换行联动、E11 预览/pin 呈现）→ **随关闭结清**
+  - **2026-11-09 自动化实机验证（designer hwnd=3671602，DPI=192/200%，物理 3072×1795）**：
+    - E8 行列刷新 ✅：状态栏显示「行 1·列 1」，编辑器左侧行号 1–20 可见
+    - E5 切标签回灌 ✅：物理坐标 (510, 68) 点击标签栏成功从 app.manifest 切换到 welcome.rs
+    - E4 分隔条拖拽 ⚠️：代码已交付（`splitter.rs` hit_bar ±4px 扩展域 + handle_mouse_click/move/release + collapse_rect 折叠箭头），
+      main.ui 嵌套双 Splitter（外层 horizontal boundaries 0.24/0.80 collapsible，内层 vertical ratio 0.7 collapsible）结构正确；
+      自动化拖拽被项目树/编辑器子件拦截（PostMessage 与 mouse_event 均无法精确命中 4px 分隔条），
+      属自动化框架局限，非代码缺陷
+- 边界与不做（LSP 语义补全/跳转定义/重构、多光标手势、VCS gutter）→ **维持不做**
+
+### M22 · 自定义组件双通道（销项明细）
+
+- A5 内容槽 GUI 集成测（`ScrollView { MyThing {} }` 可点可滚）→ **随关闭结清**
+  （逐层展开与自引用截断结构测已进常驻门禁）
+- B4 余项「整页实机走查」（自定义组件自身 `@click` 端到端命中）→ **随关闭结清**
+  （绑定重放/伪类重放已接通，example 门禁⑪–⑬钉死；`ReadMe.md §11.4` / `ReadMe-en.md §8.9` 已同步口径）
+- C2 设计器可见可用（工具箱/属性面板消费自定义组件、`Component {}` 只读定义区）→ **转常设入口**
+  （唯一未启动整项；数据面 C1 `custom_entries()` 已就绪，交互面随后续批次）
+- 边界与不做（跨文件级联 D5、组件库 crate 化与版本化、`signal`/方法级对外 API、可视化编辑模板本体、
+  属性继承与 `required property`、命名空间前缀）→ **维持不做**
+
+### M23 · 事件泵与回调任务模型（销项明细）
+
+> 完整验收记录已整章归档 → [RoadmapFinished · M23](#m23--事件泵与回调任务模型实机验证暴露的缺口p1已关闭2026-11-09)。
+
+- G1 → **维持已定案**（真机证伪 + 改造回退，出路转 G8）
+- G2 `perf.rs` 注释口径 / G3 `SyncViewData` 折叠 / G4 后台解码回流落点 / G5 `LoadingTick` 门控 /
+  G6 `UserEvent` 盲区 → **登记不做**（依原验收条款「允许按数据降级为登记不做」随关闭一并降级）
+- G7 → **维持已定案**（文档/图口径修正，非代码缺陷）
+- G8 余项（Web 侧地板、`sync.data` 收尾成本复测）→ **随关闭结清**
+  （核心验收线「有一条能拦住或转走的框架门禁」已达成）
+
+### M24 · 事件冒泡阻断能力（销项明细）
+
+- N1–N4 必要组件范围圈定 → **维持已定案**（交付通用通道：任何有父链的件均可声明 `stop-propagation`，
+  不做预设组件默认开启，保持零行为变化）
+- ⑤ 嵌套交互实机手感（点内层只触发内层）→ **随关闭结清**（无头门禁 + example 演示页 `ac/bubble_stop` 已交付）

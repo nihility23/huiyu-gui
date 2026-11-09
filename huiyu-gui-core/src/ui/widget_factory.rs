@@ -4383,16 +4383,17 @@ impl WidgetFactory {
 
             // 注册绑定
             for (attr_name, attr_value) in &component.attributes {
-                // @event 回调注册（@click 除外——内部 Button 的 @click 已有 handler 名冒泡机制，
-                // 且冒泡事件的 widget_id 是 ScrollView 的 id，注册到内部 id 上反而不会被查到）
+                // @event 回调注册（含 @click）：内容子件点击的事件源 id 就是该子件自己的
+                // template_id（SV 通用按下兜底臂、List/Tree/Table 行级提交 push 的事件均
+                // 不带 handler 名 value），不登记 (子件 id, Click) 则 callback_route 查不到、
+                // 回调永不执行——M22 A5 自定义组件 @click 断链的根因。内部 Button 的事件
+                // value 虽自带 handler 名可走兜底，但登记后命中的 handler 名与其一致，语义不变。
                 if let Some(event_name) = attr_name.strip_prefix('@') {
-                    if event_name != "click" {
-                        if let AttrValue::String(handler) = attr_value {
-                            if event_name == "filter-method" {
-                                callback_handlers.insert((component.id, EventType::Filter), handler.clone());
-                            } else if let Some(event_type) = EventType::from_str(event_name) {
-                                callback_handlers.insert((component.id, event_type), handler.clone());
-                            }
+                    if let AttrValue::String(handler) = attr_value {
+                        if event_name == "filter-method" {
+                            callback_handlers.insert((component.id, EventType::Filter), handler.clone());
+                        } else if let Some(event_type) = EventType::from_str(event_name) {
+                            callback_handlers.insert((component.id, event_type), handler.clone());
                         }
                     }
                 }

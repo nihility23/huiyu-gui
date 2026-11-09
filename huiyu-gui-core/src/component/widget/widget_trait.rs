@@ -12210,7 +12210,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
     match tag {
         "Button" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
-            let font_size = get_attr_float(component, "font-size").unwrap_or(14.0);
+            let font_size = get_attr_float(component, "font-size");
             let border_width = get_attr_float(component, "border-width");
             let border_color = get_attr_string(component, "border-color");
             let border_radius = get_attr_float(component, "border-radius");
@@ -12218,9 +12218,11 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             let mut button = crate::component::widget::button::Button::new(
                 layout.x, layout.y, layout.width, layout.height, &text
             );
-            button.set_font_size(font_size);
             button.border_width = border_width;
             button.border_color = border_color;
+            if let Some(fs) = font_size {
+                button.set_font_size(fs);
+            }
 
             // 语义类型（Element 风格）：type / plain / round / circle。
             // type 为空串时下列属性不产生任何视觉影响（完全沿用主题，零回归）。
@@ -12236,10 +12238,20 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(v) = get_attr_bool(component, "circle") {
                 button.is_circle = v;
             }
+            // 尺寸预设：size 统一设置 height/font-size/icon/border-radius；
+            // 显式 height/font-size/icon-width/icon-height/border-radius 在下方逐个覆盖，保证显式值优先。
+            if let Some(s) = get_attr_string(component, "size") {
+                button.btn_size = s;
+            }
+            button.apply_size();
             // type 按钮未显式给 border-radius 时缺省 4px 圆角（对齐 Element 观感）；
             // 未写 type 时保持历史方角（显式 border-radius 依旧优先）。
-            button.border_radius = border_radius
-                .unwrap_or(if button.btn_type.is_empty() { 0.0 } else { 4.0 });
+            // 优先级：显式 border-radius > size 预设（apply_size 已设） > type 兜底。
+            if border_radius.is_some() {
+                button.border_radius = border_radius.unwrap();
+            } else if button.btn_size.is_empty() {
+                button.border_radius = if button.btn_type.is_empty() { 0.0 } else { 4.0 };
+            }
 
             if let Some(bg) = get_attr_string(component, "background-color") {
                 button.bg_color = Some(bg);
@@ -12340,7 +12352,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 button.is_disabled = d;
             }
             
-            tracing::debug!("Created Button: text={}, font_size={}, border_width={:?}, border_radius={:?}", 
+            tracing::debug!("Created Button: text={}, font_size={:?}, border_width={:?}, border_radius={:?}", 
                 text, font_size, border_width, button.border_radius);
             Some(Arc::new(Mutex::new(Box::new(button) as Box<dyn Widget>)))
         }
