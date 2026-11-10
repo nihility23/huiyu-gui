@@ -24,6 +24,11 @@ sys-webview = []
 # 最终 .so 的硬依赖（DT_NEEDED + BIND_NOW 立即绑定）；部分定制 ROM 不提供该库，导致
 # System.loadLibrary 失败、应用启动即闪退。只有需要 Camera 组件的应用才显式开启。
 sys-camera = []
+# wgpu GPU 直出（默认关，opt-in）：经 core 透传 `render-wgpu`，并把 handler 建窗从
+# 「`create_render` 软渲 + `AndroidSurface` 直写」切到 core `create_gpu_window_parts_mobile`
+# （WgpuRender + GpuPresent 共享 GpuContext）。不开时行为零回归（仍 tiny-skia）；
+# 门面 `wgpu` feature 在 android 目标上经 `platform-android?/render-wgpu` 连带打开本开关。
+render-wgpu = ["huiyu-gui-core/render-wgpu"]
 
 # Android backend 成员：
 # 与 huiyu-gui-platform-desktop 结构一致的原生事件循环接缝（回调体一致）。

@@ -10,8 +10,14 @@
 //! `SurfaceTarget` 有 `impl<'a, T: DisplayAndWindowHandle + 'a> From<T>` blanket，
 //! `Arc<W>` 经 rwh 0.6 对智能指针的 blanket impl 直接满足；winit 0.30 `Window` 实现 rwh 0.6）。
 
-// `Arc` 仅桌面工厂（rwh 泛型签名）使用；wasm 工厂收 SurfaceTarget，不需窗口句柄。
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+// `Arc` 供原生工厂（桌面 + Android/iOS，rwh 泛型签名）使用；wasm 工厂收 SurfaceTarget，不需窗口句柄。
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios"
+))]
 use std::sync::Arc;
 
 use huiyu_gui_graphics::render::{PresentSurface, Render};
@@ -20,11 +26,20 @@ use crate::gpu_present::GpuPresent;
 use crate::{GpuContext, WgpuRender};
 use crate::instance_from_env;
 
-/// GPU 直出建窗（桌面）：见模块注释。`width`/`height` 为物理像素（>0）。
+/// GPU 直出建窗（原生：桌面 / Android / iOS）：见模块注释。`width`/`height` 为物理像素（>0）。
 ///
-/// 调用点（core `create_window_parts` 薄壳）直接传 `Arc<winit::window::Window>`；
-/// 返回的 render 由调用方继续 `set_scale_factor` / `set_window_id`。
-#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+/// 调用点（core `create_window_parts` 桌面薄壳 / `create_gpu_window_parts_mobile` 移动端薄壳）
+/// 直接传 `Arc<winit::window::Window>`；winit 的 `HasWindowHandle` 在 Android 交付
+/// `WindowHandle::Android`（ANativeWindow 指针）、iOS 交付 `WindowHandle::UiKit`（UIView），wgpu
+/// 据各自后端（Vulkan/GLES、Metal）建 swapchain，与桌面同源。返回的 render 由调用方继续
+/// `set_scale_factor` / `set_window_id`。
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "android",
+    target_os = "ios"
+))]
 pub fn create_gpu_window_parts<W>(
     window: Arc<W>,
     width: u32,

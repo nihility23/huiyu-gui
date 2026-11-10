@@ -11,6 +11,8 @@
 //!   三成员唯一差异是壳类型名与呈现表面（Metal vs softbuffer），回调体一致。修改任一侧时请对照另两侧。
 
 use crate::executor::Executor;
+// Metal 呈现表面：仅 CPU 软渲路径需要；开 `render-wgpu` 时呈现面改由 GPU 直出提供，本导入不参与（避免 unused 告警）。
+#[cfg(not(feature = "render-wgpu"))]
 use crate::metal_surface::MetalSurface;
 use huiyu_gui_common::util::time_util;
 use huiyu_gui_core::app::app::{Application, UserEvent};
@@ -20,8 +22,11 @@ use huiyu_gui_core::ui::ViewId;
 use huiyu_gui_core::window::window::{Window, WindowAttr};
 use huiyu_gui_core::common::global_api;
 use huiyu_gui_core::ui::WidgetFactory;
-// 建窗时 render 经 core `create_render` 工厂返回 `Box<dyn Render>`：对 trait object 调用
-// `set_scale_factor` 由 vtable 解析，**无需**把 `Render` 导入 scope（导入反而触发 unused 警告）。
+// 软渲/GPU 装配助手 `make_window_parts` 的签名需命名 `Render`/`PresentSurface` 两个 trait（返回
+// `(Box<dyn Render>, Box<dyn PresentSurface>)`）；建窗后 draw/present 仍经 dyn vtable 调用。use 同时带
+// graphics crate 依赖（本成员已依赖 huiyu-gui-graphics）。不将二者引入旧注释所说的“unused”陷阱：
+// 本处确实作为名字出现在返回类型中。
+use huiyu_gui_graphics::render::{PresentSurface, Render};
 use std::sync::Arc;
 use tracing::{debug, warn};
 use winit::application::ApplicationHandler;
@@ -87,6 +92,31 @@ pub(crate) fn load_ui(app: &mut Application, executor: &Executor) {
     } else {
         panic!("start_view is required. Call app.set_start_view() before running the application.");
     }
+}
+
+/// 装配窗口的 (render, present surface) 二元组，按 feature 择一后端：
+/// - 默认（`tiny-skia`）：core `create_render` 软渲光栅 + `MetalSurface`(CAMetalLayer) 呈现；
+/// - 开 `render-wgpu`：core `create_gpu_window_parts_mobile` 一次建成共享 `GpuContext` 的
+///   `WgpuRender` + `GpuPresent`（GPU 光栅 + GPU 直出，wgpu 自建 Metal surface，与桌面 GPU 路径同源）。
+/// `scale_factor` 在返回前统一写入 render（两后端同受 `Render::set_scale_factor`）。
+fn make_window_parts(
+    arc_win: Arc<WinitWindow>,
+    physical_width: u32,
+    physical_height: u32,
+    scale_factor: f32,
+) -> (Box<dyn Render>, Box<dyn PresentSurface>) {
+    #[cfg(feature = "render-wgpu")]
+    let (mut render, surface) = huiyu_gui_core::window::window::create_gpu_window_parts_mobile(
+        arc_win, physical_width, physical_height,
+    );
+    #[cfg(not(feature = "render-wgpu"))]
+    let (mut render, surface) = {
+        let render = huiyu_gui_core::window::window::create_render(physical_width, physical_height);
+        let surface = MetalSurface::new(arc_win).unwrap();
+        (render, Box::new(surface) as Box<dyn PresentSurface>)
+    };
+    render.set_scale_factor(scale_factor);
+    (render, surface)
 }
 
 /// ApplicationHandler trait 实现：处理 winit 事件循环的各类回调
@@ -229,9 +259,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
             let win = event_loop.create_window(window_attrs).unwrap();
             let arc_win = Arc::new(win);
             arc_win.set_ime_allowed(true);
-            // iOS 呈现表面：Metal(CAMetalLayer) 而非 softbuffer。
-            let surface = MetalSurface::new(arc_win.clone()).unwrap();
-            
+
             let window_attr = WindowAttr::from_window_config(&window_def.config);
             
             let scale_factor = arc_win.scale_factor() as f32;
@@ -239,20 +267,17 @@ impl ApplicationHandler<UserEvent> for IosApp {
             let physical_width = physical_size.width;
             let physical_height = physical_size.height;
 
+            let (render, surface) = make_window_parts(arc_win.clone(), physical_width, physical_height, scale_factor);
             let win = Window {
                 winit_window: arc_win.clone(),
                 id: arc_win.id().into(),
-                surface: Box::new(surface),
+                surface,
                 window_attr,
                 scale_factor,
                 render_scale: 1.0,
                 last_physical_size: (physical_width, physical_height),
                 hwnd: 0,
-                render: {
-                    let mut r = huiyu_gui_core::window::window::create_render(physical_width, physical_height);
-                    r.set_scale_factor(scale_factor);
-                    r
-                },
+                render,
                 view_id: Some(view_id),
                 needs_full_redraw: true,
                 needs_full_present: false,
@@ -838,9 +863,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
                     let win = event_loop.create_window(window_attrs).unwrap();
                     let arc_win = Arc::new(win);
                     arc_win.set_ime_allowed(true);
-                    // iOS 呈现表面：Metal(CAMetalLayer) 而非 softbuffer。
-                    let surface = MetalSurface::new(arc_win.clone()).unwrap();
-                    
+
                     let window_attr = WindowAttr::from_window_config(&window_config);
                     
                     let scale_factor = arc_win.scale_factor() as f32;
@@ -848,20 +871,17 @@ impl ApplicationHandler<UserEvent> for IosApp {
                     let physical_width = physical_size.width;
                     let physical_height = physical_size.height;
                     
+                    let (render, surface) = make_window_parts(arc_win.clone(), physical_width, physical_height, scale_factor);
                     let win = Window {
                         winit_window: arc_win.clone(),
                         id: arc_win.id().into(),
-                        surface: Box::new(surface),
+                        surface,
                         window_attr,
                         scale_factor,
                         render_scale: 1.0,
                         last_physical_size: (physical_width, physical_height),
                 hwnd: 0,
-                        render: {
-                            let mut r = huiyu_gui_core::window::window::create_render(physical_width, physical_height);
-                            r.set_scale_factor(scale_factor);
-                            r
-                        },
+                        render,
                         view_id: Some(view_id),
                         needs_full_redraw: true,
                         needs_full_present: false,
