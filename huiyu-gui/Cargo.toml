@@ -111,6 +111,9 @@ tiny-skia = ["huiyu-gui-core/tiny-skia", "dep:huiyu-gui-render-tiny-skia", "huiy
 # 优先 vello-cpu（平台 feature 必然连带 tiny-skia，本后端只在显式开启时生效）。
 # 装配 core 的 `render-vello-cpu` feature + 重导出 render-vello-cpu crate 的 `VelloCpuRender`。
 # 验证用：`cargo run -p huiyu-gui-example --features vello-cpu`。
+# 移动端（Android/iOS）同适用：vello-cpu 为纯 CPU 光栅（不依赖 wgpu），各平台 handler 建窗经 core
+# `create_render` 装配——开本 feature 后 core 优先选 VelloCpuRender，软渲呈现面（AndroidSurface/
+# MetalSurface）不变，故无需平台侧额外接线。
 vello-cpu = ["huiyu-gui-core/render-vello-cpu", "dep:huiyu-gui-render-vello-cpu"]
 # M19·T3⑥ 行带并行光栅化（默认关，透传 core 同名 feature）：
 # `cargo build --release -p huiyu-gui-example --features hy-par-raster`；运行时仍可用
@@ -120,7 +123,15 @@ hy-par-raster = ["huiyu-gui-core/hy-par-raster"]
 # 与 tiny-skia 互斥隔离，开时渲染走 WgpuRender、present 走 GpuPresent（二者均属 render-wgpu crate，
 # 呈现层外迁后 core 已不含 wgpu 依赖，仅留薄壳工厂转发）。桌面默认仍 tiny-skia（零回归）、
 # `wgpu` 仅显式 opt-in；Web 默认已切 `wgpu`（见上方 `web` feature）。
-wgpu = ["huiyu-gui-core/render-wgpu"]
+# 移动端（Android/iOS）opt-in GPU 直出：经 `?/render-wgpu` 弱依赖语义——仅当对应平台 backend 已被
+# `android`/`ios` feature 启用时，才把其 render-wgpu 开关连带打开（handler 据此把建窗从「create_render
+# + AndroidSurface/MetalSurface 软渲」切到 core `create_gpu_window_parts_mobile` GPU 直出）。
+# 桌面/web 目标该两 `?` 依赖缺席 → 空转发，零副作用。
+wgpu = [
+    "huiyu-gui-core/render-wgpu",
+    "huiyu-gui-platform-android?/render-wgpu",
+    "huiyu-gui-platform-ios?/render-wgpu",
+]
 # 按需能力开关（应用侧无需直接依赖 core 声明细粒度 sys-* feature）：
 # audio：音频播放（rodio）+ 采集（cpal）后端；四端均可，Web 端仍由 platform-web 注入能力槽。
 audio = ["huiyu-gui-core/audio"]

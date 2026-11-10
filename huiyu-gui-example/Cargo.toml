@@ -66,7 +66,10 @@ tracing = { workspace = true }
 # 额外开 `webview`：使 ac/html 演示页在本地验证时真正叠加 wry webview（未开则 Html 仅占位色块）。
 # 额外开 `camera`/`audio`/`video`：门面这三项能力默认关闭（按需裁剪），本 example 的
 # ac/camera、ac/microphone、video/audio 演示页需要它们，故在此显式开启以保持零回归。
-huiyu-gui = { workspace = true, features = ["webview", "camera", "audio", "video"] }
+# 额外开 `3d`：Scene3D 组件 + render3d（经门面 3d 自动拉起 render-wgpu）。仅桌面默认开——
+# 不走 crate 级 default（default 不随 target 短路，会连带 Web/Android/iOS 拖进 wgpu），
+# 改落本 target 专属依赖块，使移动端保持 tiny-skia 软渲零回归。移动端如需 3d 自行显式开启。
+huiyu-gui = { workspace = true, features = ["webview", "camera", "audio", "video", "3d"] }
 tracing-subscriber = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

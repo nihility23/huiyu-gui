@@ -73,6 +73,16 @@ pub struct RepeaterRenderState {
     pub items: Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>,
 }
 
+/// Repeater 展开时的数据源上下文：顶层与嵌套内层走两套解析路径。
+///
+/// - [`ItemSource::View`]：顶层——按 Repeater 源组件 id 从 [`WidgetFactory::sync_view_data`] 预取的
+///   `update_map` 取视图 `Vec` 字段数据。
+/// - [`ItemSource::Outer`]：内层——按 `model` 字段名就地读「外层当前项」的子列表（无需锁）。
+enum ItemSource<'a> {
+    View(&'a HashMap<u64, &'a [std::sync::Arc<dyn crate::component::widget::list::ListItemData>]>),
+    Outer(&'a std::sync::Arc<dyn crate::component::widget::list::ListItemData>),
+}
+
 /// 视图信息结构体
 /// 存储一个视图的完整信息，包括组件树、布局结果、回调绑定等
 pub struct ViewInfo {
@@ -123,7 +133,15 @@ pub struct ViewInfo {
     pub repeater_state: HashMap<u64, RepeaterRenderState>,
     /// 注入子 widget_id → (repeater_id, item_index)：供事件回调反查「点的是第几项/该项数据」。
     /// 登记时包含注入项的**全部后代** id（点按钮落在后代节点上也能反查到所属项）。
+    /// 嵌套时为**就近**（最内层）Repeater 的 (rid, item_index)。
     pub repeater_item_index: HashMap<u64, (u64, usize)>,
+    /// 内层 Repeater id → (外层 Repeater id, 外层 item_index)：嵌套时记录每一层 Repeater 的
+    /// 直接外层归属，供 `repeater_context_path` 从就近 rid 逐层上溯还原 outer→inner 完整链。
+    pub repeater_enclosing: HashMap<u64, (u64, usize)>,
+    /// 每一层 Repeater（含嵌套内层）本轮展开的数据项快照：`repeater_id → items`。
+    /// 与 `repeater_item_index`/`repeater_enclosing` 同步重建（不跨轮累加、无泄漏）；
+    /// 供 `repeater_item_field` 按就近 rid 反查内层项字段（顶层另有 `repeater_state.items` 可回退）。
+    pub repeater_items: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
     /// 是否已完成首次渲染
     pub first_render_done: bool,
     /// 窗口宽度
@@ -156,6 +174,8 @@ impl ViewInfo {
             table_data_cache: HashMap::new(),
             repeater_state: HashMap::new(),
             repeater_item_index: HashMap::new(),
+            repeater_enclosing: HashMap::new(),
+            repeater_items: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -243,6 +263,8 @@ impl Clone for ViewInfo {
             table_data_cache,
             repeater_state: self.repeater_state.clone(),
             repeater_item_index: self.repeater_item_index.clone(),
+            repeater_enclosing: self.repeater_enclosing.clone(),
+            repeater_items: self.repeater_items.clone(),
             first_render_done: self.first_render_done,
             window_width: self.window_width,
             window_height: self.window_height,
@@ -3691,14 +3713,23 @@ impl WidgetFactory {
         let mut changed = false;
         // 本轮为所有出现过的 Repeater（含内容未变者）重新登记注入子 id → (repeater_id, item_index)。
         let mut repeater_item_index: HashMap<u64, (u64, usize)> = HashMap::new();
+        // 内层 Repeater id → (外层 Repeater id, 外层 item_index)：嵌套时逐层记录外层归属。
+        let mut repeater_enclosing: HashMap<u64, (u64, usize)> = HashMap::new();
+        // 每一层 Repeater（含内层）本轮数据项快照，供就近字段反查。
+        let mut repeater_items: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>> = HashMap::new();
 
+        let source = ItemSource::View(&update_map);
         Self::expand_repeaters_in(
             &mut components,
-            &update_map,
+            &source,
             &mut repeater_state,
+            None,
+            0,
             None,
             &mut changed,
             &mut repeater_item_index,
+            &mut repeater_enclosing,
+            &mut repeater_items,
         );
 
         if !changed {
@@ -3722,130 +3753,231 @@ impl WidgetFactory {
         if let Some(vi) = registry.get_mut(view_id) {
             vi.repeater_state = repeater_state;
             vi.repeater_item_index = repeater_item_index;
+            vi.repeater_enclosing = repeater_enclosing;
+            vi.repeater_items = repeater_items;
         }
     }
 
-    /// 在 `children` 这一层递归查找 Repeater 节点并就地展开：
-    /// - 命中的 Repeater（其 id 在 `update_map` 里且父容器为布局容器）：移除上一次的注入兄弟、
-    ///   按增量骨架重新烘值注入、写回 `repeater_state`、登记 `index_map`，置 `changed`。
-    /// - 其余子节点：下探其子树继续找（但**不**下探 Repeater 锚点自身的委托模板子节点——那是母版）。
+    /// 解析一个 Repeater 节点本轮的数据项（顶层/内层双轨）。
     ///
-    /// `parent_tag` 供非布局父容器告警（Repeater 须置于布局容器内方能参与排布）。
+    /// - 顶层（[`ItemSource::View`]）：按源组件 id 从 `update_map` 取预取的视图 `Vec` 数据。
+    /// - 内层（[`ItemSource::Outer`]）：读 `model` 字段名后调外层当前项的 `get_field_items` 就地取子列表。
+    fn resolve_items(
+        node: &Component,
+        source: &ItemSource,
+    ) -> Option<Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>> {
+        use crate::component::widget::repeater as repeater_mod;
+        match source {
+            ItemSource::View(map) => map.get(&node.id).map(|slice| slice.to_vec()),
+            ItemSource::Outer(outer) => {
+                let field = repeater_mod::repeater_model_field(node)?;
+                let boxes = outer.get_field_items(&field)?;
+                Some(boxes.into_iter().map(std::sync::Arc::from).collect())
+            }
+        }
+    }
+
+    /// 在 `children` 这一层递归查找 Repeater 节点并就地展开（支持任意深度嵌套）：
+    /// - 命中的 Repeater：解析本轮数据（`resolve_items`）后，按项克隆/烘值注入、登记 `index_map`，
+    ///   并**逐槽以 [`ItemSource::Outer`]、`depth + 1` 递归下探其注入节点的子树**展开内层 Repeater。
+    /// - 其余子节点：以**同一 `source`** 下探其子树（同一数据作用域内找更内层 Repeater）。
+    ///
+    /// `parent_tag` 供非布局父容器告警。`depth` 为当前 Repeater 嵌套深度（顶层为 0）。
+    /// `enclosing` 为本层直接外层 Repeater 的 (rid, item_index)（顶层为 `None`），用于记录
+    /// 本层命中的 Repeater → 外层归属（写入 `enclosing_map`）。
+    ///
+    /// 增量策略：顶层保留既有 `repeater_state` 记账与按 index 的骨架复用；**无嵌套**时启用
+    /// `already_built` 快路径。含内层 Repeater 时顶层强制重建（仅复用外层骨架保号），内层则每次
+    /// 全新换发 id、不做 state 记账（v1）。静态模板深度有限，`depth` 上限仅作异常兜底。
     fn expand_repeaters_in(
         children: &mut Vec<Component>,
-        update_map: &HashMap<u64, &[std::sync::Arc<dyn crate::component::widget::list::ListItemData>]>,
+        source: &ItemSource,
         repeater_state: &mut HashMap<u64, RepeaterRenderState>,
         parent_tag: Option<&str>,
+        depth: usize,
+        enclosing: Option<(u64, usize)>,
         changed: &mut bool,
         index_map: &mut HashMap<u64, (u64, usize)>,
+        enclosing_map: &mut HashMap<u64, (u64, usize)>,
+        items_log: &mut HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
     ) {
         use crate::component::widget::repeater as repeater_mod;
+
+        // 深度上限保护：静态模板深度有限、正常必然终止；异常自引用模板据此兜底。
+        const MAX_DEPTH: usize = 32;
+        if depth > MAX_DEPTH {
+            tracing::error!("Repeater 嵌套深度超过上限 {}，停止下探（疑似模板自引用）", MAX_DEPTH);
+            return;
+        }
 
         let mut idx = 0usize;
         while idx < children.len() {
             if children[idx].tag == "Repeater" {
                 let rid = children[idx].id;
-                if let Some(items) = update_map.get(&rid) {
+                // 记录本 Repeater 的直接外层归属（顶层 enclosing=None）。
+                if let Some(enc) = enclosing {
+                    enclosing_map.insert(rid, enc);
+                }
+                let is_top = depth == 0;
+
+                if let Some(items) = Self::resolve_items(&children[idx], source) {
+                    // 本轮已解析出数据项：无论顶层/内层、重建或快路径，均记录数据快照供就近反查。
+                    items_log.insert(rid, items.clone());
                     let templates: Vec<Component> = children[idx].children.clone();
                     let new_count = items.len();
+                    let nested = repeater_mod::has_nested_repeater(&templates);
 
                     let fields = repeater_mod::collect_template_fields(&templates);
-                    let sig = Self::repeater_signature(new_count, &fields, items);
-                    let old = repeater_state.get(&rid);
-                    let already_built =
-                        old.map_or(false, |st| st.signature == sig && st.slots.len() == new_count);
+                    let sig = Self::repeater_signature(new_count, &fields, &items);
+
+                    // 顶层：已有骨架（供按 index 保号复用）与 already_built 快路径（仅无嵌套时）。
+                    let old_slots: Vec<Vec<Component>> = if is_top {
+                        repeater_state.get(&rid).map(|st| st.slots.clone()).unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+
+                    let already_built = is_top
+                        && !nested
+                        && repeater_state
+                            .get(&rid)
+                            .map_or(false, |st| st.signature == sig && st.slots.len() == new_count);
 
                     if already_built {
                         // 注入兄弟已在树里（上次构建后随 components 持久化），无需重建，仅需登记反查索引。
                         if let Some(st) = repeater_state.get(&rid) {
                             Self::register_slots_index(st, rid, index_map);
                         }
-                    } else {
-                        if let Some(pt) = parent_tag {
-                            if !Self::is_layout_container_tag(pt) {
-                                tracing::warn!(
-                                    "Repeater(id={}) 位于非布局容器 '{}' 内，展开项可能无法正确排布（应置于 VLayout/HLayout/Box 等布局容器中）",
-                                    rid, pt
-                                );
-                            }
-                        }
-                        // 1. 收集旧注入兄弟的顶层 id（供移除）。
-                        let old_slots: Vec<Vec<Component>> =
-                            repeater_state.get(&rid).map(|st| st.slots.clone()).unwrap_or_default();
-                        let old_top_ids: std::collections::HashSet<u64> = old_slots
-                            .iter()
-                            .flat_map(|slot| slot.iter().map(|n| n.id))
-                            .collect();
-
-                        // 2. 按 index 增量构造新骨架（复用旧骨架保号，尾部新克隆换发新 id，超出截断）。
-                        let mut new_slots: Vec<Vec<Component>> = Vec::with_capacity(new_count);
-                        for i in 0..new_count {
-                            if i < old_slots.len() {
-                                new_slots.push(old_slots[i].clone());
-                            } else {
-                                let mut skeleton: Vec<Component> = Vec::with_capacity(templates.len());
-                                for t in &templates {
-                                    let mut c = t.clone();
-                                    c.assign_new_ids();
-                                    skeleton.push(c);
-                                }
-                                new_slots.push(skeleton);
-                            }
-                        }
-
-                        // 3. 从骨架 clone + 烘当前项值，得到注入节点。
-                        let mut injected: Vec<Component> = Vec::new();
-                        for (i, slot) in new_slots.iter().enumerate() {
-                            let item = &items[i];
-                            for node in slot {
-                                let mut baked = node.clone();
-                                repeater_mod::bake_component(&mut baked, item.as_ref(), i);
-                                injected.push(baked);
-                            }
-                        }
-
-                        // 4. 移除旧注入兄弟，重新定位 Repeater 下标，紧随其后 splice 注入节点。
-                        if !old_top_ids.is_empty() {
-                            children.retain(|c| !old_top_ids.contains(&c.id));
-                        }
-                        let rp = children
-                            .iter()
-                            .position(|c| c.id == rid && c.tag == "Repeater")
-                            .unwrap_or(idx);
-                        for (k, node) in injected.into_iter().enumerate() {
-                            children.insert(rp + 1 + k, node);
-                        }
-
-                        // 5. 写回记账、登记反查索引。
-                        let st = RepeaterRenderState { slots: new_slots, signature: sig, items: items.to_vec() };
-                        Self::register_slots_index(&st, rid, index_map);
-                        repeater_state.insert(rid, st);
-                        *changed = true;
+                        let injected_count = repeater_state
+                            .get(&rid)
+                            .map(|st| st.slots.iter().map(|s| s.len()).sum::<usize>())
+                            .unwrap_or(0);
+                        idx += 1 + injected_count;
+                        continue;
                     }
-                    // 跳过紧随其后的注入兄弟（它们是本轮产物，不再作为普通子节点下探）。
-                    let injected_count = repeater_state
-                        .get(&rid)
-                        .map(|st| st.slots.iter().map(|s| s.len()).sum::<usize>())
-                        .unwrap_or(0);
+
+                    if let Some(pt) = parent_tag {
+                        if !Self::is_layout_container_tag(pt) {
+                            tracing::warn!(
+                                "Repeater(id={}) 位于非布局容器 '{}' 内，展开项可能无法正确排布（应置于 VLayout/HLayout/Box 等布局容器中）",
+                                rid, pt
+                            );
+                        }
+                    }
+
+                    // 1. 旧注入兄弟的顶层 id（仅顶层 state 记账时存在，供移除）。
+                    let old_top_ids: std::collections::HashSet<u64> = old_slots
+                        .iter()
+                        .flat_map(|slot| slot.iter().map(|n| n.id))
+                        .collect();
+
+                    // 2. 构造新骨架：顶层按 index 复用旧骨架保号、尾部换发新 id；内层全部换发新 id。
+                    let mut new_slots: Vec<Vec<Component>> = Vec::with_capacity(new_count);
+                    for i in 0..new_count {
+                        if is_top && i < old_slots.len() {
+                            new_slots.push(old_slots[i].clone());
+                        } else {
+                            let mut skeleton: Vec<Component> = Vec::with_capacity(templates.len());
+                            for t in &templates {
+                                let mut c = t.clone();
+                                c.assign_new_ids();
+                                skeleton.push(c);
+                            }
+                            new_slots.push(skeleton);
+                        }
+                    }
+
+                    // 3. 从骨架 clone + 烘当前项值（遇内层 Repeater 自动止步）→ 注入节点。
+                    let mut injected: Vec<Component> = Vec::new();
+                    for (i, slot) in new_slots.iter().enumerate() {
+                        let item = &items[i];
+                        for node in slot {
+                            let mut baked = node.clone();
+                            repeater_mod::bake_component(&mut baked, item.as_ref(), i);
+                            injected.push(baked);
+                        }
+                    }
+
+                    // 4. 移除旧注入兄弟，重新定位 Repeater 下标，紧随其后 splice 注入节点。
+                    if !old_top_ids.is_empty() {
+                        children.retain(|c| !old_top_ids.contains(&c.id));
+                    }
+                    let rp = children
+                        .iter()
+                        .position(|c| c.id == rid && c.tag == "Repeater")
+                        .unwrap_or(idx);
+                    for (k, node) in injected.into_iter().enumerate() {
+                        children.insert(rp + 1 + k, node);
+                    }
+
+                    // 5. 逐注入顶层节点：先登记本层注入子树 id → (rid, i)（在内层展开注入新节点
+                    //    之前，避免其被内层新 id 的宽登记覆盖），含嵌套时再以 [`ItemSource::Outer`]、
+                    //    enclosing=(rid, i)、depth+1 下探其子树展开内层 Repeater（其产物随后登记为 (innerRid, j)）。
+                    {
+                        let mut pos = rp + 1;
+                        for (i, slot) in new_slots.iter().enumerate() {
+                            for _node in slot {
+                                if pos >= children.len() {
+                                    break;
+                                }
+                                Self::collect_ids_into(&children[pos], rid, i, index_map);
+                                if nested {
+                                    let child_tag = children[pos].tag.clone();
+                                    Self::expand_repeaters_in(
+                                        &mut children[pos].children,
+                                        &ItemSource::Outer(&items[i]),
+                                        repeater_state,
+                                        Some(&child_tag),
+                                        depth + 1,
+                                        Some((rid, i)),
+                                        changed,
+                                        index_map,
+                                        enclosing_map,
+                                        items_log,
+                                    );
+                                }
+                                pos += 1;
+                            }
+                        }
+                    }
+
+                    // 6. 顶层写回记账（内层不进 state）。
+                    if is_top {
+                        let st = RepeaterRenderState {
+                            slots: new_slots.clone(),
+                            signature: sig,
+                            items: items.clone(),
+                        };
+                        repeater_state.insert(rid, st);
+                    }
+                    *changed = true;
+
+                    let injected_count = new_slots.iter().map(|s| s.len()).sum::<usize>();
                     idx += 1 + injected_count;
                     continue;
                 }
-                // Repeater 但不在本轮 updates（其绑定字段本轮未下发）：登记已有反查索引，不下探模板。
-                if let Some(st) = repeater_state.get(&rid) {
-                    Self::register_slots_index(st, rid, index_map);
+                // Repeater 但本轮无数据：顶层登记已有反查索引，不下探模板。
+                if is_top {
+                    if let Some(st) = repeater_state.get(&rid) {
+                        Self::register_slots_index(st, rid, index_map);
+                    }
                 }
                 idx += 1;
                 continue;
             }
-            // 普通子节点：下探其子树找更内层的 Repeater。
+            // 普通子节点：以同一 source 下探其子树找更内层的 Repeater。
             let child_tag = children[idx].tag.clone();
             Self::expand_repeaters_in(
                 &mut children[idx].children,
-                update_map,
+                source,
                 repeater_state,
                 Some(&child_tag),
+                depth,
+                enclosing,
                 changed,
                 index_map,
+                enclosing_map,
+                items_log,
             );
             idx += 1;
         }
@@ -3931,19 +4063,72 @@ impl WidgetFactory {
         registry.get(view_id).and_then(|vi| vi.repeater_item_index.get(&widget_id).copied())
     }
 
-    /// 反查注入子件当前项的指定字段值（经 `repeater_context` 命中 Repeater 后读其展开数据快照）。
+    /// 反查注入子件**就近**（最内层）Repeater 当前项的指定字段值。
     ///
-    /// 读 `RepeaterRenderState::items` 而非 widget 实例内部数据：整树重建会清空 Repeater widget 的
-    /// items，而本快照随展开记账存续，保证回调反查在重建后仍可用。
+    /// 优先读 `repeater_items`（含嵌套内层的本轮快照），回退 `repeater_state.items`（顶层）。
+    /// 读数据快照而非 widget 实例内部数据：整树重建会清空 Repeater widget 的 items，
+    /// 而本快照随展开记账存续，保证回调反查在重建后仍可用。
     pub fn repeater_item_field(view_id: ViewId, widget_id: u64, field: &str) -> Option<String> {
         let (repeater_id, index) = Self::repeater_context(view_id, widget_id)?;
         let registry = VIEW_REGISTRY.read().unwrap();
         let vi = registry.get(view_id)?;
-        vi.repeater_state
-            .get(&repeater_id)?
-            .items
-            .get(index)?
-            .get_value(field)
+        let item = vi
+            .repeater_items
+            .get(&repeater_id)
+            .and_then(|its| its.get(index))
+            .or_else(|| vi.repeater_state.get(&repeater_id).and_then(|st| st.items.get(index)))?
+            .clone();
+        item.get_value(field)
+    }
+
+    /// 反查注入子件所属 Repeater 的**完整嵌套链**（outer → inner）：
+    /// `[(最外层 rid, index), …, (就近 rid, index)]`。
+    ///
+    /// 从就近 rid（[`repeater_context`]）出发，沿 `repeater_enclosing` 逐层上溯至顶层，再反转。
+    /// 单层 Repeater 时返回单元素；非注入子件返回 `None`。
+    pub fn repeater_context_path(view_id: ViewId, widget_id: u64) -> Option<Vec<(u64, usize)>> {
+        let nearest = Self::repeater_context(view_id, widget_id)?;
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let vi = registry.get(view_id)?;
+        // 内→外收集（nearest 先入），带上限保护避免环上引用无限。
+        let mut inner_to_outer = vec![nearest];
+        let mut cur = nearest.0;
+        let mut guard = 0usize;
+        while let Some(&(parent_rid, parent_idx)) = vi.repeater_enclosing.get(&cur) {
+            guard += 1;
+            if guard > 64 {
+                break;
+            }
+            inner_to_outer.push((parent_rid, parent_idx));
+            cur = parent_rid;
+        }
+        inner_to_outer.reverse();
+        Some(inner_to_outer)
+    }
+
+    /// 沿嵌套链反查字段值：**就近项优先**命中，未命中则逐层向外层项查找。
+    ///
+    /// 适用于内层委托引用了只在某外层项上才有的字段（如 `{{../x}}` 类需求的运行时替代）。
+    /// 逐级读 `repeater_items`（回退 `repeater_state.items`）对应项的 [`ListItemData::get_value`]。
+    ///
+    /// [`ListItemData::get_value`]: crate::component::widget::list::ListItemData::get_value
+    pub fn repeater_item_field_path(view_id: ViewId, widget_id: u64, field: &str) -> Option<String> {
+        let path = Self::repeater_context_path(view_id, widget_id)?;
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let vi = registry.get(view_id)?;
+        // 就近优先：从链尾（最内层）向外逐层试取。
+        for (rid, index) in path.iter().rev() {
+            let value = vi
+                .repeater_items
+                .get(rid)
+                .and_then(|its| its.get(*index))
+                .or_else(|| vi.repeater_state.get(rid).and_then(|st| st.items.get(*index)))
+                .and_then(|item| item.get_value(field));
+            if value.is_some() {
+                return value;
+            }
+        }
+        None
     }
 
     pub async fn on_view_leave(view_id: ViewId) {
@@ -6260,9 +6445,13 @@ mod repeater_expand_tests {
     ) -> bool {
         let map: HashMap<u64, &[Arc<dyn ListItemData>]> =
             [(50u64, it)].into_iter().collect();
+        let source = ItemSource::View(&map);
         let mut changed = false;
+        let mut enclosing_map = HashMap::new();
+        let mut items_log = HashMap::new();
         WidgetFactory::expand_repeaters_in(
-            children, &map, state, Some("VLayout"), &mut changed, index_map,
+            children, &source, state, Some("VLayout"), 0, None, &mut changed, index_map,
+            &mut enclosing_map, &mut items_log,
         );
         changed
     }
@@ -6398,6 +6587,103 @@ mod repeater_expand_tests {
         assert!(options_bindings.contains(&("rows".to_string(), 61u64)), "data 应登记 options 绑定");
         // 委托子节点（Label id=70/71 及其内 52/53）不得进主注册表建 widget。
         assert!(registry.get(70).is_none() && registry.get(71).is_none(), "委托子节点不应建 widget");
+    }
+
+    /// 外层数据项：含 `rows: Vec<TItem>` 子列表字段，`get_field_items` 转发子列表供内层展开。
+    #[derive(Clone)]
+    struct TGroup {
+        title: String,
+        rows: Vec<TItem>,
+    }
+    impl FieldGettable for TGroup {
+        fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value> {
+            if name == "title" {
+                Some(huiyu_gui_common::Value::String(self.title.clone()))
+            } else {
+                None
+            }
+        }
+        fn get_field_items(&self, name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
+            if name == "rows" {
+                Some(self.rows.iter().cloned().map(|i| Box::new(i) as Box<dyn ListItemData>).collect())
+            } else {
+                None
+            }
+        }
+    }
+
+    /// 两层嵌套展开：外层 Repeater 逐组展开，内层 Repeater 以「外层当前项」的 `rows` 就地展开，
+    /// `{{index}}` 为就近（内层）序号，并正确登记 enclosing / items_log / 分层 index_map。
+    #[test]
+    fn nested_repeater_expands_per_outer_item() {
+        let mut inner_label = Component::new("Label".to_string());
+        inner_label.id = 90;
+        inner_label.attributes.insert("text".to_string(), AttrValue::String("{{name}}#{{index}}".to_string()));
+        let mut inner_rep = Component::new("Repeater".to_string());
+        inner_rep.id = 80;
+        inner_rep.attributes.insert("model".to_string(), AttrValue::Interpolation("rows".to_string()));
+        inner_rep.children.push(inner_label);
+
+        let mut title_label = Component::new("Label".to_string());
+        title_label.id = 61;
+        title_label.attributes.insert("text".to_string(), AttrValue::Interpolation("title".to_string()));
+        let mut row_tmpl = Component::new("VLayout".to_string());
+        row_tmpl.id = 60;
+        row_tmpl.children.push(title_label);
+        row_tmpl.children.push(inner_rep);
+
+        let mut outer_rep = Component::new("Repeater".to_string());
+        outer_rep.id = 50;
+        outer_rep.attributes.insert("model".to_string(), AttrValue::Interpolation("groups".to_string()));
+        outer_rep.children.push(row_tmpl);
+        let mut children = vec![outer_rep];
+
+        let groups: Vec<Arc<dyn ListItemData>> = vec![
+            Arc::new(TGroup { title: "G1".into(), rows: vec![TItem { name: "a".into() }, TItem { name: "b".into() }] }) as Arc<dyn ListItemData>,
+            Arc::new(TGroup { title: "G2".into(), rows: vec![TItem { name: "x".into() }] }) as Arc<dyn ListItemData>,
+        ];
+
+        let map: HashMap<u64, &[Arc<dyn ListItemData>]> = [(50u64, groups.as_slice())].into_iter().collect();
+        let source = ItemSource::View(&map);
+        let mut state = HashMap::new();
+        let mut index_map = HashMap::new();
+        let mut enclosing_map = HashMap::new();
+        let mut items_log = HashMap::new();
+        let mut changed = false;
+        WidgetFactory::expand_repeaters_in(
+            &mut children, &source, &mut state, None, 0, None, &mut changed,
+            &mut index_map, &mut enclosing_map, &mut items_log,
+        );
+        assert!(changed);
+        assert_eq!(children.len(), 3, "外层应为 Repeater + 2 行");
+
+        for (i, expect) in [(0usize, ("G1", vec!["a", "b"])), (1, ("G2", vec!["x"]))] {
+            let row = &children[1 + i];
+            assert_eq!(row.tag, "VLayout");
+            match row.children[0].attributes.get("text") {
+                Some(AttrValue::String(s)) => assert_eq!(s, expect.0),
+                other => panic!("标题应为字面 String，实为 {other:?}"),
+            }
+            let inner_pos = row.children.iter().position(|c| c.tag == "Repeater").expect("应有内层 Repeater");
+            let inner_rid = row.children[inner_pos].id;
+            // 内层 model 绑定保持未烘（属内层作用域，外层烘值不下探）。
+            match row.children[inner_pos].attributes.get("model") {
+                Some(AttrValue::Interpolation(f)) => assert_eq!(f, "rows"),
+                other => panic!("内层 model 应保留 Interpolation(rows)，实为 {other:?}"),
+            }
+            assert_eq!(enclosing_map.get(&inner_rid), Some(&(50u64, i)), "内层外层归属登记");
+            assert!(items_log.contains_key(&inner_rid), "内层数据快照应登记");
+            let inner_injected = &row.children[inner_pos + 1..];
+            assert_eq!(inner_injected.len(), expect.1.len(), "第 {i} 组内层展开数应等于行数");
+            for (j, lbl) in inner_injected.iter().enumerate() {
+                match lbl.attributes.get("text") {
+                    Some(AttrValue::String(s)) => assert_eq!(s, &format!("{}#{}", expect.1[j], j), "内层烘值 name/就近 index"),
+                    other => panic!("内层 Label 应为字面 String，实为 {other:?}"),
+                }
+                assert_eq!(index_map.get(&lbl.id), Some(&(inner_rid, j)), "内层就近反查");
+            }
+            assert_eq!(index_map.get(&row.children[0].id), Some(&(50u64, i)), "外层标题反查 (50,i)");
+        }
     }
 }
 

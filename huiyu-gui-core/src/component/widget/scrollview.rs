@@ -6067,9 +6067,21 @@ impl ScrollView {
             } else if let Some(w) = layout_util::attr_weight(child, "weight") {
                 total_weight += w;
             } else {
-                fixed_height += layout_util::attr_px(child, "height").unwrap_or(0.0);
+                // 必须与下面落位分支同源：`compute_natural_height` 对显式 px 高度直接返回该值，
+                // 对 `wrap_content` / 未写高度则返回实测自然高。旧实现此处用
+                // `attr_px(child,"height").unwrap_or(0.0)`——`wrap_content` 子件（如图标 HLayout、
+                // 多行描述 Label）得到 0，未预留其自然高度；而落位按自然高放置，导致
+                // weight_available 被超配、弹性占位虚高，把末尾的「进入 →」按钮顶出父框——
+                // 这正是「weight=1 应分配剩余空间，却把兄弟挤出容器」的语义缺陷。
+                let child_w = if layout_util::is_match_parent(child, "width") {
+                    content_w
+                } else {
+                    layout_util::size_or(child, "width", content_w)
+                };
+                fixed_height += self.compute_natural_height(child, child_w);
             }
         }
+        // weight 只分配「真正剩余」的空间：父高度确定时子件总高恒 ≤ content_h，绝不把末尾兄弟顶出父框。
         let weight_available =
             (content_h - fixed_height - layout_util::gap_total(space, children.len())).max(0.0);
 

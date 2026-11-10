@@ -65,3 +65,8 @@ wry = { workspace = true, optional = true }
 [features]
 # 开启后：向 core 透传 sys-webview，并编译基于 wry 的 WebviewOps 实现（主线程持有 WebView）。
 sys-webview = ["huiyu-gui-core/sys-webview", "dep:wry"]
+# wgpu GPU 直出（默认关，opt-in）：经 core 透传 `render-wgpu`，并把 handler 建窗从
+# 「`create_render` 软渲 + `MetalSurface`(CAMetalLayer) 呈现」切到 core `create_gpu_window_parts_mobile`
+# （WgpuRender + GpuPresent 共享 GpuContext，wgpu 自建 Metal surface）。不开时行为零回归（仍 tiny-skia）。
+# 门面 `wgpu` feature 在 ios 目标上经 `platform-ios?/render-wgpu` 连带打开本开关。
+render-wgpu = ["huiyu-gui-core/render-wgpu"]

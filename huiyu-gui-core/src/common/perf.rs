@@ -139,8 +139,14 @@ pub fn slow_callback_us() -> u128 {
 pub fn cpu_us() -> Option<u128> {
     // RUSAGE_THREAD 只有 Linux 系（含 Android）有；Apple 系无 per-thread rusage，
     // 退化到 RUSAGE_SELF（进程级），口径由 cpu_scope() 如实标注，不冒充线程值。
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     let who = libc::RUSAGE_THREAD;
+    // Android（bionic）：内核 UAPI `RUSAGE_THREAD` = 1，getrusage 的 `who` 由 bionic 直传
+    // syscall（不经用户态解释），故取值 1 即线程口径，与 linux 语义一致、cpu_scope()="thread"
+    // 名副其实。但 libc crate 只在 `target_os="linux"` 下导出该常量（未在 android 暴露），
+    // 故此处以字面量补齐——否则 `cargo check --target *-linux-android` 直接编译失败。
+    #[cfg(target_os = "android")]
+    let who: i32 = 1;
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let who = libc::RUSAGE_SELF;
 

@@ -110,6 +110,54 @@ VLayout {
                     }
                 }
             }
+
+            Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+            # ===== 嵌套 Repeater 演示：外层逐组、内层逐项（任意深度） =====
+            Label {
+                text: "嵌套：外层 Repeater 绑定 groups（每组一个卡片），卡片内再放一个 Repeater 绑定该组的 rows 子列表（model: {{rows}} 读的是「外层当前项」的 rows 字段，须为 Vec<T> 且 T 实现 FieldAccessor）。{{index}} 为就近（最内层）序号。点行内按钮经 repeater_context / repeater_item_field 就近反查，并经 repeater_item_field_path 沿链向外层查 title。"
+                font-size: 13px
+                color: #606666
+                width: match_parent
+                height: wrap_content
+                multiline: true
+            }
+            VLayout {
+                id: nested_host
+                width: match_parent
+                height: wrap_content
+                space: 10px
+                padding: 12px
+                background-color: #eef1f6
+                border-width: 1px
+                border-color: #dcdfe6
+                border-radius: 8px
+
+                Repeater {
+                    # 外层：绑定视图 Vec 字段 groups
+                    model: {{groups}}
+                    # 外层委托：一个分组卡片（VLayout），内含标题 + 一个内层 Repeater
+                    VLayout {
+                        width: match_parent
+                        height: wrap_content
+                        space: 4px
+                        padding: 10px
+                        background-color: #ffffff
+                        border-radius: 6px
+                        Label { text: {{title}} font-size: 15px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                        # 内层 Repeater 必须置于外层委托内的布局容器中；model 读外层当前项的 rows 子列表
+                        HLayout {
+                            width: match_parent
+                            height: wrap_content
+                            space: 8px
+                            Repeater {
+                                model: {{rows}}
+                                Button { text: "{{name}} #{{index}}" width: wrap_content height: 30px font-size: 13px color: #409EFF background-color: #ecf5ff border-width: 0 border-radius: 6px @click: "click_nested_row" }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

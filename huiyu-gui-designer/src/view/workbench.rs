@@ -3044,7 +3044,13 @@ impl WorkbenchView {
 
     /// M21·E1/E2/E3 全局快捷键（声明在 `main.ui` 顶层 VLayout）：Ctrl+F 开查找、Ctrl+K 开命令面板、
     /// Esc 关（面板优先，其次查找）、Ctrl+Z/Y 撤销重做（作用于当前 Code 文档）。
-    /// 其余按键忽略，避免打字时频繁命中。
+    ///
+    /// **菜单里写了 `shortcut:` 提示的项都得在这里有分支**：那串提示只是渲染在菜单行尾的
+    /// 文本，框架不据它注册按键（与 designer 视图同一口径），故 Ctrl+N/O/S/D/H/Q/B/R 八个
+    /// 菜单已承诺的键在此一并接线，动作体直接 `await` 菜单那批回调——不另写一套语义。
+    /// 焦点不需让位：框架的 Code/Input 均不处理这类组合键（无原生撤销/换行冲突），
+    /// 而它们又都是不改动光标位置的动作。
+    /// 其余按键仍忽略，避免打字时频繁命中。
     #[callback]
     async fn on_global_key(&mut self, event: &Event) {
         let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -3060,6 +3066,14 @@ impl WorkbenchView {
             }
             "Ctrl+z" => self.do_undo(),
             "Ctrl+y" => self.do_redo(),
+            "Ctrl+n" => self.mode_wizard().await,
+            "Ctrl+o" => self.on_menu_open().await,
+            "Ctrl+s" => self.on_menu_save().await,
+            "Ctrl+h" => self.go_home().await,
+            "Ctrl+q" => self.on_menu_exit().await,
+            "Ctrl+d" => self.mode_designer().await,
+            "Ctrl+b" => self.on_build().await,
+            "Ctrl+r" => self.on_run().await,
             _ => {}
         }
     }

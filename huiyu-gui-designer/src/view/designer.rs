@@ -1233,6 +1233,76 @@ impl DesignerView {
         }
     }
 
+    /// **剪切**（Ctrl+X）：先把原文取进剪贴板、再删原件。等价于「复制 + Delete」，但只落
+    /// **一条** B4 RemoveNode（剪贴板已在内存里），故 Ctrl+Z 一次就把件放回原位、不用撤两下。
+    /// 取路径用克隆而非改写 `selected_path`：删除失败时画布没动，选中态也就该照原样留着。
+    fn do_cut(&mut self) {
+        if !self.has_target() {
+            self.status = "未选中节点：先在画布点一下组件，或按 Ctrl+A 全选顶层件".to_string();
+            return;
+        }
+        let Some(text) = self.canvas.node_text(&self.selected_path) else {
+            self.status = "剪切失败：选中节点已失效".to_string();
+            return;
+        };
+        let tag = self.canvas.tag_at(&self.selected_path);
+        let path = self.selected_path.clone();
+        self.clipboard = text;
+        if !self.canvas.remove_node(&path) {
+            self.status = "剪切失败：目标索引越界（原件已保留，未改动画布）".to_string();
+            return;
+        }
+        self.selected_path = String::new();
+        self.selected_extra.clear();
+        self.rebuild_design();
+        self.status = format!("已剪切 {tag}：Ctrl+V 粘贴到选中件之后（Ctrl+Z 可放回）");
+    }
+
+    /// **复制副本**（Ctrl+D）：就地克隆一份紧跟原件之后，不需经剪贴板中转。
+    /// 底层 [`DesignCanvas::duplicate_node`] 走 B4 InsertNode，一次撤销即可抹掉副本。
+    fn do_duplicate(&mut self) {
+        if !self.has_target() {
+            self.status = "未选中节点：先在画布点一下组件".to_string();
+            return;
+        }
+        let tag = self.canvas.tag_at(&self.selected_path);
+        let path = self.selected_path.clone();
+        match self.canvas.duplicate_node(&path) {
+            Some(new_path) => {
+                self.selected_path = new_path;
+                // 副本插在主选之后，旧多选组的下标全被顶歪 → 作废（与 [`Self::do_paste`] 同口径）。
+                self.selected_extra.clear();
+                self.rebuild_design();
+                self.status = format!("已复制出 {tag} 的副本（路径 {}，Ctrl+Z 可撤销）", self.selected_path);
+            }
+            None => self.status = "复制副本失败：选中节点已失效".to_string(),
+        }
+    }
+
+    /// **全选**（Ctrl+A）：把画布根的全部直接子件收进多选组（主取第一件）。
+    /// 只选顶层而不是一整棵树：[`Self::selection_set`] 的准入是「同父」，跨层混选会让对齐/分布
+    /// 没有确定的兄弟列表；深层件要靠框选（[`Self::finish_marquee`]）在同父内成组。
+    fn do_select_all(&mut self) {
+        let hits: Vec<usize> = (0..self.canvas.child_count()).collect();
+        let paths = marquee_paths("", &hits);
+        if paths.is_empty() {
+            self.status = "画布为空：先从左侧拖入一个组件".to_string();
+            return;
+        }
+        self.selected_path = paths[0].clone();
+        self.selected_extra = paths[1..].to_vec();
+        self.rebuild_design();
+        self.status = if paths.len() > 1 {
+            format!(
+                "已全选画布根的 {} 件顶层组件 · 属性面板填一次即批量写回这 {} 件（每件各一步撤销）",
+                paths.len(),
+                paths.len()
+            )
+        } else {
+            format!("画布根只有一件，已单选：{}（路径 0）", self.canvas.tag_at(&self.selected_path))
+        };
+    }
+
     /// **上/下移一层**（层序即父的子列表次序）：`forward=true` 为下移。两端如实回报。
     fn do_nudge(&mut self, forward: bool) {
         if !self.has_target() {
@@ -1445,15 +1515,21 @@ impl DesignerView {
     }
 
     /// **M20·T1/T2 画布键盘统一入口**（`@globalkeydown` 声明在 `assets/ui/designer.ui` 根容器）：
-    /// Ctrl+Z/Ctrl+Y 撤销重做、Delete 删选中、Esc 取消选中、Tab/Shift+Tab 沿对象树循环选中。
+    /// 三类动作都汇到这里——
+    /// * 历史与导航：Ctrl+Z/Y 撤销重做、Ctrl+S 保存、F5 刷新预览、Ctrl+= / Ctrl+- / Ctrl+0 缩放、
+    ///   Ctrl+W 回工作台、Ctrl+H 回首页、Ctrl+Q 关窗（后六个是「画布/文件」菜单里已承诺的提示）。
+    /// * 结构编辑：Delete 删选中、Ctrl+C/X/V/D 复制剪切粘贴副本、Ctrl+A 全选顶层件。
+    /// * 选中循环：Esc 取消选中、Tab/Shift+Tab 沿对象树前进/后退。
     ///
     /// 为何不走 MenuBar 的 `shortcut: "Ctrl+Z"`：那只是渲染在菜单行尾的**提示文本**，不注册按键；
     /// 也不走 `register_global_shortcut`：它把回调写进**所有视图**的分发表，在其他视图按到会刷
     /// `Unhandled callback` 噪声。本视图根容器的 `@globalkeydown` 天然只命中设计器。
-    /// 按键编码沿用框架 `combo_key_label` 口径（前缀 Ctrl+Shift+Alt+、字母小写、功能键固定名）。
+    /// 按键编码沿用框架 `combo_key_label` 口径（前缀 Ctrl+Shift+Alt+、字母小写、功能键固定名），
+    /// 菜单提示与这些分支的一致性由门禁测试钉住（见 `menu_shortcut_hints_are_all_bound_in_key_handlers`）。
     ///
-    /// Delete/Esc/Tab 均带 `!text_input_focused()` 守卫：框架的全局按键派发与焦点无关，
-    /// 不让位就会抢走输入框的换格/删字（典型误删：在属性输入框里按 Delete）。
+    /// **会改动选中集/文档的编辑键**都带 `!text_input_focused()` 守卫：框架的全局按键派发与焦点无关，
+    /// 不让位就会抢走输入框的换格/删字（典型误删：在属性输入框里按 Delete），也会把用户正要批量
+    /// 写回的选中组换掉。保存/缩放/导航不碰选中集，故不受焦点影响（输入框里按 Ctrl+S 也该存得下）。
     #[callback]
     async fn on_designer_key(&mut self, event: &Event) {
         let k = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1464,6 +1540,21 @@ impl DesignerView {
             "Escape" if !self.text_input_focused() => self.do_clear_selection(),
             "Tab" if !self.text_input_focused() => self.do_cycle_selection(true),
             "Shift+Tab" if !self.text_input_focused() => self.do_cycle_selection(false),
+            "Ctrl+c" if !self.text_input_focused() => self.do_copy(),
+            "Ctrl+v" if !self.text_input_focused() => self.do_paste(),
+            "Ctrl+x" if !self.text_input_focused() => self.do_cut(),
+            "Ctrl+d" if !self.text_input_focused() => self.do_duplicate(),
+            "Ctrl+a" if !self.text_input_focused() => self.do_select_all(),
+            // 以下六个是「菜单已写提示、按下却没反应」的补接：动作体直接复用菜单那批回调，不分叉语义。
+            "Ctrl+s" => self.save_canvas().await,
+            "F5" => self.refresh_preview().await,
+            // 物理 Ctrl+`=` 与 Ctrl+`+`（需 Shift）在框架里是两种编码，都算放大。
+            "Ctrl+=" | "Ctrl+Shift+=" => self.zoom_in().await,
+            "Ctrl+-" => self.zoom_out().await,
+            "Ctrl+0" => self.zoom_reset().await,
+            "Ctrl+w" => self.back_to_workbench().await,
+            "Ctrl+h" => self.go_home().await,
+            "Ctrl+q" => self.on_menu_exit().await,
             _ => {}
         }
     }
@@ -1503,13 +1594,22 @@ impl DesignerView {
     }
 
     /// 右键菜单叶子点击（`@select`）：按 label 分发到与工具条/键盘**同一批** `do_*` 动作体（避免三入口三套语义）。
+    ///
+    /// label 串两侧必须**逐字一致**：`Event::text()` 不 trim、也不做大小写归一，DSL 里多一个空格
+    /// 就静默落到 `_ => {}`（菜单点了什么也不发生、状态栏也不报错），故由门禁测试拦住。
     #[callback]
     async fn on_canvas_ctx_select(&mut self, event: &Event) {
         let label = event.text();
         match label.as_str() {
+            // 剪贴板组（与 designer.ui 菜单声明同序）：三项都只取主选件 selected_path。
+            "剪切节点" => self.do_cut(),
             "复制节点" => self.do_copy(),
             "粘贴到此处" => self.do_paste(),
+            // 编辑组
+            "复制副本" => self.do_duplicate(),
+            "全选顶层件" => self.do_select_all(),
             "删除节点" => self.do_delete_selected(),
+            // 层级组
             "上移一层" => self.do_nudge(false),
             "下移一层" => self.do_nudge(true),
             "在布局中包裹" => self.do_wrap(),
@@ -2639,11 +2739,177 @@ mod tests {
         assert_eq!(marquee_paths("0.1", &[3]), vec!["0.1.3".to_string()]);
         let group = marquee_paths("1", &[0, 2, 3]);
         assert!(group.iter().all(|p| same_parent(p, &group[0])), "展开出的一组必须两两同父");
+        // **Ctrl+A 全选**用的就是这一条展开（parent 空串 = 画布根）：顶层件两两同父，才能成一组
+        let all = marquee_paths("", &[0, 1, 2]);
+        assert_eq!(all, vec!["0".to_string(), "1".to_string(), "2".to_string()]);
+        assert!(all.iter().all(|p| same_parent(p, "0")), "顶层件应全部算同父（画布根）");
+    }
+
+    /// 把菜单里 `shortcut: "Ctrl+S"` 这类**提示文本**归一成 [`DesignerView::on_designer_key`] 匹配的
+    /// 按键编码（框架 `combo_key_label` 口径：前缀顺序 Ctrl+Shift+Alt+、基础键字母小写、
+    /// 功能键/符号固定名原样）。提示是给人看的，修饰键顺序与大小写都可能写歪
+    /// （`Ctrl+Shift+S` 与 `Shift+Ctrl+S` 是同一个键），而按键分支匹配的是框架产出的规范串——
+    /// 接线核对靠它把两侧对上。不含 `+` 的单段提示（`F5`/`Delete`）原样返回；
+    /// 末段为空（`Ctrl++`，即需 Shift 的加号）时基础键取 `+`。
+    fn combo_from_hint(hint: &str) -> String {
+        let hint = hint.trim();
+        let Some(at) = hint.rfind('+') else {
+            return hint.to_string();
+        };
+        let base = match &hint[at + 1..] {
+            "" => "+",
+            b => b,
+        };
+        let mods = hint[..at].to_lowercase();
+        let mut out = String::new();
+        if mods.contains("ctrl") {
+            out.push_str("Ctrl+");
+        }
+        if mods.contains("shift") {
+            out.push_str("Shift+");
+        }
+        if mods.contains("alt") {
+            out.push_str("Alt+");
+        }
+        out.push_str(&base.to_lowercase());
+        out
+    }
+
+    /// **门禁**：菜单里承诺过的每个 `shortcut:` 提示都必须在所属视图的按键入口里有分支。
+    ///
+    /// `MenuItem { shortcut: "Ctrl+S" }` 只是渲染在菜单行尾的**提示文本**，框架不据它注册按键；
+    /// 真按键由各视图根容器 `@globalkeydown` 的 match 分支处理。两侧不同步时编译与既有
+    /// 测试都不响，只在实机表现为「菜单写着 Ctrl+S，按下去没反应」——本测把这类缺口提前钉住。
+    ///
+    /// 欢迎页 `welcome.ui` **不纳入**：它的提示项全指向明确占位的 `on_menu_todo`（尚无键盘
+    /// 入口），属未立项能力而非接线漏项，跟进来只会把占位当成 bug 报。
+    #[test]
+    fn menu_shortcut_hints_are_all_bound_in_key_handlers() {
+        // 归一化本身的边界
+        assert_eq!(combo_from_hint("Ctrl+S"), "Ctrl+s");
+        assert_eq!(combo_from_hint("Shift+Ctrl+S"), "Ctrl+Shift+s", "修饰键按框架口径重排为 Ctrl+Shift+…、不丢弃任何一个");
+        assert_eq!(combo_from_hint("Ctrl+Shift+Z"), "Ctrl+Shift+z");
+        assert_eq!(combo_from_hint("F5"), "F5", "单段功能键原样返回");
+        assert_eq!(combo_from_hint("Ctrl++"), "Ctrl++", "末段为空时基础键取加号");
+        assert_eq!(combo_from_hint(""), "");
+
+        // (DSL、视图源码、已承诺条数)：条数锁死是为了「新增菜单项忘了接键盘」先在这条上响。
+        // designer.ui 那 16 = MenuBar 的 10 项 + 画布右键菜单的 6 项（两者都是行尾提示、都靠本视图接键）。
+        let cases: [(&str, &str, usize); 2] = [
+            ("designer.ui", include_str!("designer.rs"), 16),
+            ("main.ui", include_str!("workbench.rs"), 11),
+        ];
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ui/");
+        for (file, source, promised) in cases {
+            let path = dir.to_owned() + file;
+            let ui = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("读 {path}: {e}"));
+            let mut hints: Vec<String> = Vec::new();
+            for line in ui.lines().filter(|line| !line.trim_start().starts_with('#')) {
+                // 只取 `shortcut: "…"` 引号里那一段（行里后面还有 @click 的引号串，故再切一刀）
+                let Some(rest) = line.split("shortcut: \"").nth(1) else { continue };
+                let Some(hint) = rest.split('"').next().filter(|s| !s.is_empty()) else { continue };
+                hints.push(hint.to_string());
+            }
+            assert_eq!(hints.len(), promised, "{file} 的快捷键提示条数与预期不符，got {hints:?}");
+            let missing: Vec<String> = hints
+                .iter()
+                .map(|hint| combo_from_hint(hint))
+                // 分支形态有三种：`"x" =>`（无守卫）、`"x" if`（带焦点守卫）、`"x" |`（多编码合一支）
+                .filter(|combo| {
+                    ![
+                        " =>",
+                        " if",
+                        " |",
+                    ]
+                    .iter()
+                    .any(|sfx| source.contains(&format!("\"{combo}\"{sfx}")))
+                })
+                .collect();
+            assert!(missing.is_empty(), "{file} 里承诺的快捷键在视图侧没有对应按键分支：{missing:?}");
+        }
     }
 
     /// 从 .ui 文本里判断某回调名是否真被挂上了 `@click`（DSL↔视图接线核对用）。
     fn dsl_click_bound(ui_text: &str, handler: &str) -> bool {
         ui_text.contains(&format!("@click: \"{handler}\""))
+    }
+
+    /// 抽取 `.ui` 里所有 `ContextMenuItem { label: "…" }` 的标签文本（跳过 `#` 注释行；
+    /// 分割线行 `ContextMenuSeparator { }` 无 label、自然不入选）。
+    fn dsl_context_menu_labels(ui: &str) -> Vec<String> {
+        ui.lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .filter(|line| line.contains("ContextMenuItem"))
+            .filter_map(|line| {
+                let rest = line.split("label: \"").nth(1)?;
+                let label = rest.split('"').next()?;
+                (!label.is_empty()).then(|| label.to_string())
+            })
+            .collect()
+    }
+
+    /// **门禁**：`.ui` 里声明的每个右键菜单项都必须在所属视图的 `@select` 回调里有分发分支。
+    ///
+    /// 菜单项的 label 是运行期**唯一**的分发凭据（`@select` 声明在菜单级、逐项不能各挂回调，
+    /// 事件也只携 `value = label`），DSL 与视图两侧不逐字匹配时编译不响、只在实机表现为
+    /// 「菜单里那一项点了没反应」。本测把这类缺口钉住（与快捷键提示那条同口径）。
+    ///
+    /// 两侧都数一遍：文本侧负责「标签写没写进分发」，CST 侧负责「DSL 结构没垮」——花括号
+    /// 一旦失衡，解析器会把整棵菜单子树吞成断掉的树，按行数 label 照样绿、实机却少项。
+    #[test]
+    fn context_menu_items_are_all_dispatched_in_select_callbacks() {
+        // (DSL、视图源码、菜单 name、叶子项数、分割线数)：designer = canvas_ctx，main = editor_tab_menu
+        let cases: [(&str, &str, &str, usize, usize); 2] = [
+            ("designer.ui", include_str!("designer.rs"), "canvas_ctx", 9, 2),
+            ("main.ui", include_str!("workbench.rs"), "editor_tab_menu", 7, 3),
+        ];
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/ui/");
+        for (file, source, menu, items, separators) in cases {
+            let path = dir.to_owned() + file;
+            let ui = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("读 {path}: {e}"));
+            let labels = dsl_context_menu_labels(&ui);
+            assert_eq!(labels.len(), items, "{file} 的 {menu} 菜单项条数与预期不符，got {labels:?}");
+            // CST 侧：行数（含分割线）与叶子标签序列都要与文本侧一致。
+            let rows = dsl_context_menu_rows(&ui, menu);
+            assert_eq!(rows.len(), items + separators, "{file} 的 {menu} 菜单行数与预期不符，got {rows:?}");
+            let parsed: Vec<String> = rows.into_iter().filter(|(_, separator)| !separator).map(|(label, _)| label).collect();
+            assert_eq!(parsed, labels, "{file} 的 {menu}：CST 解出的标签与文本侧不一致");
+            // 分发分支只认 `"标签" =>` 这一种形态（match 臂左侧）；两侧逐字比对、不做 trim。
+            let missing: Vec<&String> = labels.iter().filter(|label| !source.contains(&format!("\"{label}\" =>"))).collect();
+            assert!(missing.is_empty(), "{file} 声明的菜单项在视图侧没有分发分支：{missing:?}");
+        }
+    }
+
+    /// 在 CST 里按 `name` 找 ContextMenu 节点（菜单现声明在 Window 根部，仍递归找以防将来挂位）。
+    fn dsl_find_context_menu<'a>(node: &'a huiyu_gui::huiyu_gui_ui::tree::ast::UiNode, name: &str) -> Option<&'a huiyu_gui::huiyu_gui_ui::tree::ast::UiNode> {
+        let hit = node.tag_name() == "ContextMenu"
+            && node.find_attr("name").map(|attr| attr.value_text().trim().trim_matches('"') == name).unwrap_or(false);
+        if hit {
+            return Some(node);
+        }
+        node.children().into_iter().find_map(|child| dsl_find_context_menu(child, name))
+    }
+
+    /// 以**解析器视角**数菜单行，返回 (标签, 是否分割线)；菜单不存在或进了不认识的子标签直接 panic。
+    fn dsl_context_menu_rows(ui: &str, name: &str) -> Vec<(String, bool)> {
+        use huiyu_gui::huiyu_gui_ui::tree::ast::UiDocument;
+        let doc = UiDocument::parse(ui);
+        let menu = doc
+            .roots
+            .iter()
+            .find_map(|root| dsl_find_context_menu(root, name))
+            .unwrap_or_else(|| panic!("{name} 菜单在 AST 里找不到（DSL 结构失衡？）"));
+        menu.children()
+            .into_iter()
+            .map(|child| match child.tag_name() {
+                "ContextMenuSeparator" => (String::new(), true),
+                "ContextMenuItem" => (
+                    child.find_attr("label").map(|attr| attr.value_text().trim().trim_matches('"').to_string()).unwrap_or_default(),
+                    false,
+                ),
+                other => panic!("{name} 里出现了框架不认的子标签 {other}"),
+            })
+            .collect()
     }
 
     /// **M20·S3 门禁**：对齐/分布的十个动作在 **DSL 与视图两侧都接得上**——DSL 里写了

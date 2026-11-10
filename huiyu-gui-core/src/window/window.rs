@@ -324,6 +324,25 @@ pub fn create_window_parts(
     }
 }
 
+/// 移动端（Android / iOS）GPU 直出建窗薄壳：开 `render-wgpu` 时供各平台 handler 一次取回
+/// 共享 `GpuContext` 的 (render, present)。
+///
+/// 与桌面 [`create_window_parts`] 的关键差异：移动端 **CPU 路径**的呈现面（platform-android 的
+/// `AndroidSurface` / platform-ios 的 `MetalSurface`）由各平台成员自持、core 无法构造，故 CPU 半边
+/// 不走任何 core 入口（handler 仍 `create_render` + 自建 surface）；这里只暴露 GPU 半边——开
+/// `render-wgpu` 时 handler 改调本工厂，转发 render-wgpu 的 [`create_gpu_window_parts`]（与桌面
+/// GPU 路径同源），`window`（[`WindowItem`] = `Arc<winit::Window>`）经 rwh blanket 满足其泛型句柄界。
+/// 调用点拿到 render 后仍自行 `set_scale_factor`。
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(feature = "render-wgpu")]
+pub fn create_gpu_window_parts_mobile(
+    window: WindowItem,
+    width: u32,
+    height: u32,
+) -> (Box<dyn Render>, Box<dyn PresentSurface>) {
+    huiyu_gui_render_wgpu::window_parts::create_gpu_window_parts(window, width, height)
+}
+
 /// 窗口属性结构体
 /// 定义了窗口的各种配置属性
 pub struct WindowAttr{

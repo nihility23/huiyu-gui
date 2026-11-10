@@ -131,6 +131,24 @@ pub fn collect_template_fields(nodes: &[Component]) -> Vec<String> {
     set.into_iter().collect()
 }
 
+/// 读 Repeater 节点 `model`/`data` 绑定的视图/外层项字段名（`AttrValue::Interpolation`）。
+///
+/// 顶层 Repeater 的该字段绑视图 `Vec` 字段；嵌套时内层 Repeater 的该字段绑「外层当前项」的
+/// `Vec` 子字段（经 [`ListItemData::get_field_items`] 就地取子列表）。取首个非空命中者。
+///
+/// [`ListItemData::get_field_items`]: crate::component::widget::list::ListItemData::get_field_items
+pub fn repeater_model_field(node: &Component) -> Option<String> {
+    for key in ["model", "data"] {
+        if let Some(AttrValue::Interpolation(name)) = node.attributes.get(key) {
+            let n = name.trim();
+            if !n.is_empty() {
+                return Some(n.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn gather_fields_node(node: &Component, out: &mut std::collections::BTreeSet<String>) {
     for map in [
         &node.attributes,
@@ -155,8 +173,27 @@ fn gather_fields_node(node: &Component, out: &mut std::collections::BTreeSet<Str
         }
     }
     for child in &node.children {
+        // 嵌套的内层 Repeater：其委托子节点属于内层项作用域，字段名不应计入外层签名；
+        // 但内层 `model` 绑定的字段（读自外层当前项的子列表）会影响展开结果，需计入以供
+        // 签名递归展开（见 `WidgetFactory::repeater_signature`）。
+        if child.tag == "Repeater" {
+            if let Some(f) = repeater_model_field(child) {
+                if f != "index" {
+                    out.insert(f);
+                }
+            }
+            continue;
+        }
         gather_fields_node(child, out);
     }
+}
+
+/// 委托模板子树里是否含更内层的 `Repeater`（任意深度）。
+///
+/// 用于顶层展开的快路径门控：`already_built` 仅在**无嵌套**时启用（含内层 Repeater 时强制重建，
+/// 保证内层数据变化不被陈旧签名漏判）。
+pub fn has_nested_repeater(nodes: &[Component]) -> bool {
+    nodes.iter().any(|n| n.tag == "Repeater" || has_nested_repeater(&n.children))
 }
 
 /// 从一段含 `{{token}}` 的文本里抽出字段名（忽略 `index`）。
@@ -191,6 +228,12 @@ fn gather_fields_text(text: &str, out: &mut std::collections::BTreeSet<String>) 
 ///
 /// `Repeater` 自身节点（含 `model`/`data` 绑定）不进入本函数——调用方只对委托克隆体烘值。
 pub fn bake_component(node: &mut Component, item: &dyn ListItemData, index: usize) {
+    // 遇内层 Repeater 止步：其 `model` 绑定与委托子树属于内层项作用域，须交给内层展开用
+    // 内层项数据烘值，外层烘值不得下探、也不得把内层 `model: {{rows}}` 误当外层字段烘成字面值。
+    // （单层 Repeater 的委托树内无 Repeater 子节点，本早退不触发，行为不变。）
+    if node.tag == "Repeater" {
+        return;
+    }
     let maps = [
         &mut node.attributes,
         &mut node.hover_attributes,
@@ -376,5 +419,71 @@ mod tests {
             root.children[0].attributes.get("text"),
             Some(AttrValue::String(s)) if s == "王五"
         ));
+    }
+
+    #[test]
+    fn bake_stops_at_nested_repeater() {
+        // 外层烘值不得下探内层 Repeater：内层 model 绑定与委托子树保持未烘。
+        let mut inner_label = node("Label");
+        inner_label.attributes.insert("text".into(), AttrValue::Interpolation("rowsname".into()));
+        let mut inner_rep = node("Repeater");
+        inner_rep.attributes.insert("model".into(), AttrValue::Interpolation("rows".into()));
+        inner_rep.children.push(inner_label);
+        let mut root = node("VLayout");
+        root.attributes.insert("x".into(), AttrValue::Interpolation("name".into()));
+        root.children.push(inner_rep);
+        let it = item(&[("name", "外层"), ("rowsname", "不应被烘")]);
+        bake_component(&mut root, &it, 0);
+        // 外层自身属性正常烘值。
+        assert!(matches!(root.attributes.get("x"), Some(AttrValue::String(s)) if s == "外层"));
+        // 内层 Repeater 的 model 与委托 Label 均未被外层烘值触碰。
+        assert!(matches!(root.children[0].attributes.get("model"), Some(AttrValue::Interpolation(f)) if f == "rows"));
+        assert!(matches!(
+            root.children[0].children[0].attributes.get("text"),
+            Some(AttrValue::Interpolation(s)) if s == "rowsname"
+        ));
+    }
+
+    #[test]
+    fn repeater_model_field_reads_model_then_data() {
+        let mut rep = node("Repeater");
+        assert_eq!(repeater_model_field(&rep), None);
+        rep.attributes.insert("data".into(), AttrValue::Interpolation("rows".into()));
+        assert_eq!(repeater_model_field(&rep).as_deref(), Some("rows"));
+        rep.attributes.insert("model".into(), AttrValue::Interpolation("items".into()));
+        // model 优先于 data。
+        assert_eq!(repeater_model_field(&rep).as_deref(), Some("items"));
+    }
+
+    #[test]
+    fn has_nested_repeater_detects_depth_any() {
+        let mut deep = node("Label");
+        deep.attributes.insert("text".into(), AttrValue::Interpolation("n".into()));
+        let mut inner_rep = node("Repeater");
+        inner_rep.children.push(deep);
+        let mut mid = node("VLayout");
+        mid.children.push(inner_rep);
+        assert!(has_nested_repeater(&[mid]));
+        let plain = node("Label");
+        assert!(!has_nested_repeater(&[plain]));
+    }
+
+    #[test]
+    fn collect_template_fields_counts_inner_model_not_inner_delegate() {
+        // 外层模板含内层 Repeater：应收集内层 model 字段名（rows），但**不**收集内层委托字段（rowsname）。
+        let mut inner_label = node("Label");
+        inner_label.attributes.insert("text".into(), AttrValue::Interpolation("rowsname".into()));
+        let mut inner_rep = node("Repeater");
+        inner_rep.attributes.insert("model".into(), AttrValue::Interpolation("rows".into()));
+        inner_rep.children.push(inner_label);
+        let mut title = node("Label");
+        title.attributes.insert("text".into(), AttrValue::Interpolation("title".into()));
+        let mut row = node("VLayout");
+        row.children.push(title);
+        row.children.push(inner_rep);
+        let fields = collect_template_fields(&[row]);
+        assert!(fields.contains(&"title".to_string()), "外层字段应收集");
+        assert!(fields.contains(&"rows".to_string()), "内层 model 字段应收集");
+        assert!(!fields.contains(&"rowsname".to_string()), "内层委托字段不应计入外层");
     }
 }
