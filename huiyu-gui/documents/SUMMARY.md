@@ -62,6 +62,7 @@
 - [图片 image](image.md)
 - [表格 table](table.md)
 - [列表 list](list.md)
+- [重复器 repeater](repeater.md)
 - [树 tree](tree.md)
 - [图表 chart](chart.md)
 - [富文本 richtext](richtext.md)

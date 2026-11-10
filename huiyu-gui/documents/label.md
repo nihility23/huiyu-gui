@@ -30,6 +30,28 @@ Label { text: "居中"   h-align: center v-align: center }
 Label { text: "右对齐" h-align: right }
 ```
 
+### 多行文本与行高
+
+`multiline: true` 时文本按控件宽度**逐字软换行**；配 `height: wrap_content` 让容器按行数自动撑高。
+行距由 `line-height` 控制，缺省（不写）= `font-size + 4px`，可显式加大或收紧：
+
+```qml
+Label {
+    text: "这是一段较长的说明文字，超出一行会按控件宽度自动折行"
+    font-size: 11px
+    line-height: 18px      # 不写则自动取 11 + 4 = 15px
+    width: match_parent
+    height: wrap_content   # 高度 = 行数 × 行高
+    multiline: true
+}
+```
+
+::: tip 多行文本始终贴盒顶排布
+多行块在其 `wrap_content` 盒内一律**从顶部起排**（不随 `v-align` 垂直居中），使「标题 ↔ 多行描述」的竖向间距恒定，不受布局侧行数估算与真实渲染行数偶尔 ±1 行偏差的影响。`v-align` 仅作用于**单行** Label（在其定高盒内垂直居中）。
+:::
+
+> `line-height` 参与渲染与高度估算两处且**同源**：改了行高，`wrap_content` 盒高会同步放大/收缩，容器一并让位。
+
 ### 带边框与背景的标签
 
 ```qml
@@ -60,6 +82,8 @@ Label { text: {{title}} }
 |------|------|------|--------|--------|
 | text | 文本内容 | string / 绑定 | — | — |
 | font-size | 文字字号 | number (px) | — | 14 |
+| line-height | 多行行高（仅 `multiline` 生效） | number (px) | — | font-size + 4 |
+| multiline | 是否按控件宽度软换行 | bool | true / false | false |
 | color | 文字颜色 | string | 颜色值 | 主题色 |
 | background-color | 背景色 | string | 颜色值 | — |
 | border-width | 边框宽度 | number (px) | — | — |
@@ -81,6 +105,7 @@ Label { text: {{title}} }
 | `set_widget_attr(id, "color"/"background-color", ..)` | 动态改前景 / 背景色 |
 | `set_font_size` / `set_color` / `set_background` | 直接持有 `Label` 时的命令式设值 |
 | `set_h_align` / `set_v_align` | 运行期改对齐（`HAlign`/`VAlign`） |
+| `set_widget_attr(id, "line-height", ..)` / `set_line_height` | 运行期改多行行高（`{{}}` 绑定同样支持 `line-height`/`line_height`） |
 
 ## 相关组件
 

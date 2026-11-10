@@ -53,6 +53,26 @@ pub(crate) enum DispatchOutcome {
     RanInline,
 }
 
+/// 单个 Repeater 的展开记账，供按 index 增量复用。
+///
+/// 存在理由：Repeater 的委托模板母版常驻在 Repeater 锚点节点的 children 里（未烘值），
+/// 每次展开需要「按序号稳定 id」——长度 3→5 时前 3 项应复用旧注入节点（保留其 id，使
+/// 事件回调、聚焦、后续按 id 的增量重绘不至整批错位），只在尾部增删。若每次从母版重新
+/// `assign_new_ids`，全部 id 都会翻新，序号复用无从谈起。故把每份注入项的**骨架**（已换发
+/// id、但仍保留 `{{字段}}` 未烘值形态）快照在此；展开时从骨架 clone 再烘当前项值（骨架恒
+/// pristine，可反复重烘）。
+#[derive(Default, Clone)]
+pub struct RepeaterRenderState {
+    /// 每个注入项的骨架（已 `assign_new_ids`、未烘值），下标即 item index。
+    pub slots: Vec<Vec<Component>>,
+    /// 上一次展开实际构建所用的变更签名（项数 + 各项被模板引用字段的值拼接）。
+    /// 与本次一致时跳过整树重建——否则每次点击驱动的 `sync_view_data` 都会重排稳定的 Repeater。
+    pub signature: String,
+    /// 最近一次展开的数据项快照（Arc 复用）。整树重建会清空 Repeater widget 实例的内部 items，
+    /// 故事件回调反查「该项字段值」改读本快照，与 widget 生命周期解耦。
+    pub items: Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>,
+}
+
 /// 视图信息结构体
 /// 存储一个视图的完整信息，包括组件树、布局结果、回调绑定等
 pub struct ViewInfo {
@@ -99,6 +119,11 @@ pub struct ViewInfo {
     pub tree_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::tree::TreeItemData>>>,
     /// 保存 Table 组件的数据（用于 resize 重建后恢复）
     pub table_data_cache: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::table::TableItemData>>>,
+    /// 每个 Repeater 的展开记账（注入项骨架 + 变更签名），供按 index 增量复用。
+    pub repeater_state: HashMap<u64, RepeaterRenderState>,
+    /// 注入子 widget_id → (repeater_id, item_index)：供事件回调反查「点的是第几项/该项数据」。
+    /// 登记时包含注入项的**全部后代** id（点按钮落在后代节点上也能反查到所属项）。
+    pub repeater_item_index: HashMap<u64, (u64, usize)>,
     /// 是否已完成首次渲染
     pub first_render_done: bool,
     /// 窗口宽度
@@ -129,6 +154,8 @@ impl ViewInfo {
             list_data_cache: HashMap::new(),
             tree_data_cache: HashMap::new(),
             table_data_cache: HashMap::new(),
+            repeater_state: HashMap::new(),
+            repeater_item_index: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -214,6 +241,8 @@ impl Clone for ViewInfo {
             list_data_cache,
             tree_data_cache,
             table_data_cache,
+            repeater_state: self.repeater_state.clone(),
+            repeater_item_index: self.repeater_item_index.clone(),
             first_render_done: self.first_render_done,
             window_width: self.window_width,
             window_height: self.window_height,
@@ -1888,6 +1917,9 @@ impl WidgetFactory {
         // Table 的 `height: wrap_content` 依赖实际行数：先记下本次回填的行数，待视图锁释放后
         // 统一写回组件属性树并重排（不能在持锁期间做，`build_widgets_for_view_sync` 需 try_lock）。
         let mut table_content_fit: Vec<(u64, usize)> = Vec::new();
+        // Repeater 的展开记账：目标 widget 是 Repeater 时把数据推给它、收集 (widget_id, 项 Arc 列表)，
+        // 待视图锁释放后统一克隆委托模板、按 index 增量烘值注入父容器并重排（不能在持锁期间做）。
+        let mut repeater_updates: Vec<(u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>)> = Vec::new();
         if let Some(vr) = view_ref {
             // 归类：只读取值路径（D3）——model→widget 的行数据回推，调用点（注册 / 派发与回调收尾 /
             // UpdateRegion 重建）都会再次执行；拿不到锁即该视图正跑回调，让路一帧由回调收尾补投。
@@ -1909,6 +1941,18 @@ impl WidgetFactory {
                         .into_iter()
                         .map(|item| std::sync::Arc::from(item))
                         .collect();
+
+                    // Repeater 优先：目标 widget 是 Repeater（非 List/Tree/Table）时把数据推给它，
+                    // 记账展开、跳过后续 List/Cascader/Tree/Table 分支。展开重排在视图锁释放后统一进行。
+                    {
+                        let repeater_items: Vec<Box<dyn crate::component::widget::list::ListItemData>> =
+                            cached_list.iter().map(|item| item.clone_box()).collect();
+                        let mut reg = widget_registry.lock().unwrap();
+                        if reg.set_repeater_data(*widget_id, repeater_items) {
+                            repeater_updates.push((*widget_id, cached_list));
+                            continue;
+                        }
+                    }
 
                     // 重新读取用于设置数据
                     let items_for_set = v.get_field_as_any_vec(field_name).unwrap_or_default();
@@ -2079,6 +2123,10 @@ impl WidgetFactory {
         // 按新表高重排一次（行数未变则内部直接返回，不产生整树重建）。
         if !table_content_fit.is_empty() {
             Self::apply_table_content_height(view_id, &table_content_fit);
+        }
+        // Repeater：把委托模板按项克隆、`{{字段}}`/`{{index}}` 烘值后注入父容器并重排重建。
+        if !repeater_updates.is_empty() {
+            Self::expand_repeater_content(view_id, &repeater_updates);
         }
     }
 
@@ -3609,7 +3657,297 @@ impl WidgetFactory {
         Self::build_widgets_for_view_sync(view_id, &components, &new_layouts);
     }
 
+    /// 数据到达后把每个 Repeater 的委托模板按项克隆、`{{字段}}`/`{{index}}` 烘成字面值、
+    /// **注入其父布局容器的 children**（紧邻 Repeater 锚点之后），再整树重排 + 重建。
+    ///
+    /// 仿 [`Self::apply_table_content_height`]：克隆 `ViewInfo.components` → 改树 → `locate_with_size`
+    /// （含常驻锚点内缩口径）→ [`Self::build_widgets_for_view_sync`]。与 Table 只补 `item-count` 不同，
+    /// Repeater 要真正把 N 份委托节点插进组件树，使展开项成为父布局直接成员、原生参与 locate/事件。
+    ///
+    /// 增量复用：每个 Repeater 的注入项「骨架」（已换发稳定 id、仍保留 `{{}}` 未烘值）快照在
+    /// [`RepeaterRenderState::slots`]；本次按 index 复用旧骨架（保留其 id）、只在尾部增删，再从骨架
+    /// clone + 烘当前项值注入。项数与模板引用字段值拼成的签名未变时整体跳过，不产生重建。
+    fn expand_repeater_content(
+        view_id: ViewId,
+        updates: &[(u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>)],
+    ) {
+        let (mut components, win_w, win_h, mut repeater_state) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            match registry.get(view_id) {
+                Some(vi) => (
+                    vi.components.clone(),
+                    vi.window_width,
+                    vi.window_height,
+                    vi.repeater_state.clone(),
+                ),
+                None => return,
+            }
+        };
+
+        // widget_id → 本次数据项。
+        let update_map: HashMap<u64, &[std::sync::Arc<dyn crate::component::widget::list::ListItemData>]> =
+            updates.iter().map(|(id, items)| (*id, items.as_slice())).collect();
+
+        let mut changed = false;
+        // 本轮为所有出现过的 Repeater（含内容未变者）重新登记注入子 id → (repeater_id, item_index)。
+        let mut repeater_item_index: HashMap<u64, (u64, usize)> = HashMap::new();
+
+        Self::expand_repeaters_in(
+            &mut components,
+            &update_map,
+            &mut repeater_state,
+            None,
+            &mut changed,
+            &mut repeater_item_index,
+        );
+
+        if !changed {
+            return;
+        }
+
+        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        let new_layouts = if anchors.is_empty() {
+            huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
+        } else {
+            let (dx, dy, aw, ah) =
+                crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
+            let mut l = huiyu_gui_ui::tree::locate::locate_with_size(&components, aw.max(1.0) as u32, ah.max(1.0) as u32);
+            crate::ui::persistent_layer::inset_layouts_multi(&mut l, (dx, dy));
+            l
+        };
+        Self::build_widgets_for_view_sync(view_id, &components, &new_layouts);
+
+        // 重建已把展开后的 `components` 写回 ViewInfo.components；此处再补写展开记账与反查索引。
+        let mut registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(vi) = registry.get_mut(view_id) {
+            vi.repeater_state = repeater_state;
+            vi.repeater_item_index = repeater_item_index;
+        }
+    }
+
+    /// 在 `children` 这一层递归查找 Repeater 节点并就地展开：
+    /// - 命中的 Repeater（其 id 在 `update_map` 里且父容器为布局容器）：移除上一次的注入兄弟、
+    ///   按增量骨架重新烘值注入、写回 `repeater_state`、登记 `index_map`，置 `changed`。
+    /// - 其余子节点：下探其子树继续找（但**不**下探 Repeater 锚点自身的委托模板子节点——那是母版）。
+    ///
+    /// `parent_tag` 供非布局父容器告警（Repeater 须置于布局容器内方能参与排布）。
+    fn expand_repeaters_in(
+        children: &mut Vec<Component>,
+        update_map: &HashMap<u64, &[std::sync::Arc<dyn crate::component::widget::list::ListItemData>]>,
+        repeater_state: &mut HashMap<u64, RepeaterRenderState>,
+        parent_tag: Option<&str>,
+        changed: &mut bool,
+        index_map: &mut HashMap<u64, (u64, usize)>,
+    ) {
+        use crate::component::widget::repeater as repeater_mod;
+
+        let mut idx = 0usize;
+        while idx < children.len() {
+            if children[idx].tag == "Repeater" {
+                let rid = children[idx].id;
+                if let Some(items) = update_map.get(&rid) {
+                    let templates: Vec<Component> = children[idx].children.clone();
+                    let new_count = items.len();
+
+                    let fields = repeater_mod::collect_template_fields(&templates);
+                    let sig = Self::repeater_signature(new_count, &fields, items);
+                    let old = repeater_state.get(&rid);
+                    let already_built =
+                        old.map_or(false, |st| st.signature == sig && st.slots.len() == new_count);
+
+                    if already_built {
+                        // 注入兄弟已在树里（上次构建后随 components 持久化），无需重建，仅需登记反查索引。
+                        if let Some(st) = repeater_state.get(&rid) {
+                            Self::register_slots_index(st, rid, index_map);
+                        }
+                    } else {
+                        if let Some(pt) = parent_tag {
+                            if !Self::is_layout_container_tag(pt) {
+                                tracing::warn!(
+                                    "Repeater(id={}) 位于非布局容器 '{}' 内，展开项可能无法正确排布（应置于 VLayout/HLayout/Box 等布局容器中）",
+                                    rid, pt
+                                );
+                            }
+                        }
+                        // 1. 收集旧注入兄弟的顶层 id（供移除）。
+                        let old_slots: Vec<Vec<Component>> =
+                            repeater_state.get(&rid).map(|st| st.slots.clone()).unwrap_or_default();
+                        let old_top_ids: std::collections::HashSet<u64> = old_slots
+                            .iter()
+                            .flat_map(|slot| slot.iter().map(|n| n.id))
+                            .collect();
+
+                        // 2. 按 index 增量构造新骨架（复用旧骨架保号，尾部新克隆换发新 id，超出截断）。
+                        let mut new_slots: Vec<Vec<Component>> = Vec::with_capacity(new_count);
+                        for i in 0..new_count {
+                            if i < old_slots.len() {
+                                new_slots.push(old_slots[i].clone());
+                            } else {
+                                let mut skeleton: Vec<Component> = Vec::with_capacity(templates.len());
+                                for t in &templates {
+                                    let mut c = t.clone();
+                                    c.assign_new_ids();
+                                    skeleton.push(c);
+                                }
+                                new_slots.push(skeleton);
+                            }
+                        }
+
+                        // 3. 从骨架 clone + 烘当前项值，得到注入节点。
+                        let mut injected: Vec<Component> = Vec::new();
+                        for (i, slot) in new_slots.iter().enumerate() {
+                            let item = &items[i];
+                            for node in slot {
+                                let mut baked = node.clone();
+                                repeater_mod::bake_component(&mut baked, item.as_ref(), i);
+                                injected.push(baked);
+                            }
+                        }
+
+                        // 4. 移除旧注入兄弟，重新定位 Repeater 下标，紧随其后 splice 注入节点。
+                        if !old_top_ids.is_empty() {
+                            children.retain(|c| !old_top_ids.contains(&c.id));
+                        }
+                        let rp = children
+                            .iter()
+                            .position(|c| c.id == rid && c.tag == "Repeater")
+                            .unwrap_or(idx);
+                        for (k, node) in injected.into_iter().enumerate() {
+                            children.insert(rp + 1 + k, node);
+                        }
+
+                        // 5. 写回记账、登记反查索引。
+                        let st = RepeaterRenderState { slots: new_slots, signature: sig, items: items.to_vec() };
+                        Self::register_slots_index(&st, rid, index_map);
+                        repeater_state.insert(rid, st);
+                        *changed = true;
+                    }
+                    // 跳过紧随其后的注入兄弟（它们是本轮产物，不再作为普通子节点下探）。
+                    let injected_count = repeater_state
+                        .get(&rid)
+                        .map(|st| st.slots.iter().map(|s| s.len()).sum::<usize>())
+                        .unwrap_or(0);
+                    idx += 1 + injected_count;
+                    continue;
+                }
+                // Repeater 但不在本轮 updates（其绑定字段本轮未下发）：登记已有反查索引，不下探模板。
+                if let Some(st) = repeater_state.get(&rid) {
+                    Self::register_slots_index(st, rid, index_map);
+                }
+                idx += 1;
+                continue;
+            }
+            // 普通子节点：下探其子树找更内层的 Repeater。
+            let child_tag = children[idx].tag.clone();
+            Self::expand_repeaters_in(
+                &mut children[idx].children,
+                update_map,
+                repeater_state,
+                Some(&child_tag),
+                changed,
+                index_map,
+            );
+            idx += 1;
+        }
+    }
+
+    /// 把某 Repeater 的注入骨架全部节点（含后代）id 登记到 `index_map`：`id → (repeater_id, item_index)`。
+    fn register_slots_index(
+        state: &RepeaterRenderState,
+        repeater_id: u64,
+        index_map: &mut HashMap<u64, (u64, usize)>,
+    ) {
+        for (i, slot) in state.slots.iter().enumerate() {
+            for node in slot {
+                Self::collect_ids_into(node, repeater_id, i, index_map);
+            }
+        }
+    }
+
+    fn collect_ids_into(
+        node: &Component,
+        repeater_id: u64,
+        item_index: usize,
+        index_map: &mut HashMap<u64, (u64, usize)>,
+    ) {
+        index_map.insert(node.id, (repeater_id, item_index));
+        for child in &node.children {
+            Self::collect_ids_into(child, repeater_id, item_index, index_map);
+        }
+    }
+
+    /// 变更签名：项数 + 模板引用字段名 + 各项这些字段的值。全等则重烘产物必与上次一致，可跳过重建。
+    fn repeater_signature(
+        count: usize,
+        fields: &[String],
+        items: &[std::sync::Arc<dyn crate::component::widget::list::ListItemData>],
+    ) -> String {
+        let mut s = String::new();
+        s.push_str(&count.to_string());
+        for f in fields {
+            s.push('\u{1}');
+            s.push_str(f);
+        }
+        for it in items {
+            s.push('\u{2}');
+            for f in fields {
+                s.push('\u{3}');
+                s.push_str(&it.get_value(f).unwrap_or_default());
+            }
+        }
+        s
+    }
+
+    /// 是否为「按 children 顺序排布子件」的布局容器。仅用于 Repeater 注入前的告警判断，
+    /// 不在名单内仍照常注入（best-effort），只是提示可能排布不符预期。
+    fn is_layout_container_tag(tag: &str) -> bool {
+        matches!(
+            tag,
+            "Box"
+                | "VLayout"
+                | "HLayout"
+                | "BoxLayout"
+                | "GridLayout"
+                | "FrameLayout"
+                | "Form"
+                | "PathLayout"
+                | "ScrollView"
+                | "Window"
+                | "Splitter"
+                | "Tab"
+                | "TabPage"
+                | "TabItem"
+                | "Drawer"
+                | "FloatLayout"
+                | "Stack"
+        )
+    }
+
+    /// 反查注入子件所属 Repeater 上下文：`widget_id → (repeater_id, item_index)`。
+    ///
+    /// 供事件回调 handler 回答「点的是第几项」。传注入项本身或其任意后代 id 均可命中。
+    pub fn repeater_context(view_id: ViewId, widget_id: u64) -> Option<(u64, usize)> {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        registry.get(view_id).and_then(|vi| vi.repeater_item_index.get(&widget_id).copied())
+    }
+
+    /// 反查注入子件当前项的指定字段值（经 `repeater_context` 命中 Repeater 后读其展开数据快照）。
+    ///
+    /// 读 `RepeaterRenderState::items` 而非 widget 实例内部数据：整树重建会清空 Repeater widget 的
+    /// items，而本快照随展开记账存续，保证回调反查在重建后仍可用。
+    pub fn repeater_item_field(view_id: ViewId, widget_id: u64, field: &str) -> Option<String> {
+        let (repeater_id, index) = Self::repeater_context(view_id, widget_id)?;
+        let registry = VIEW_REGISTRY.read().unwrap();
+        let vi = registry.get(view_id)?;
+        vi.repeater_state
+            .get(&repeater_id)?
+            .items
+            .get(index)?
+            .get_value(field)
+    }
+
     pub async fn on_view_leave(view_id: ViewId) {
+
         let view_ref = {
             let view_registry = VIEW_REGISTRY.read().unwrap();
             view_registry.get(view_id).and_then(|v| v.get_view_ref())
@@ -4204,7 +4542,7 @@ impl WidgetFactory {
                 }
                 
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" || attr_name == "data" {
+                    if attr_name == "options" || attr_name == "data" || attr_name == "model" {
                         options_bindings.push((field_name.clone(), layout.id));
                         tracing::debug!("Registered options binding: {} -> widget id={} (attr_name={})", field_name, layout.id, attr_name);
                     } else if Self::is_layout_attr(attr_name) {
@@ -4228,7 +4566,7 @@ impl WidgetFactory {
                 // 反引号 `...` 模板：内含 {{field}} 时才登记为单向属性绑定；
                 // 纯静态文本（无 {{}}）无需绑定，初值已由 get_attr_string 直接写入。
                 if let AttrValue::Template(tmpl) = attr_value {
-                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" {
+                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" && attr_name != "model" {
                         if Self::is_layout_attr(attr_name) {
                             let list = layout_bindings.entry(layout.id).or_default();
                             let pair = (attr_name.clone(), tmpl.clone());
@@ -4398,7 +4736,7 @@ impl WidgetFactory {
                     }
                 }
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" || attr_name == "data" {
+                    if attr_name == "options" || attr_name == "data" || attr_name == "model" {
                         options_bindings.push((field_name.clone(), component.id));
                     } else {
                         bindings.insert(field_name.clone(), component.id);
@@ -4410,7 +4748,7 @@ impl WidgetFactory {
                 }
                 // 反引号模板：内含 {{field}} 时登记单向绑定（同主路径）
                 if let AttrValue::Template(tmpl) = attr_value {
-                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" {
+                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" && attr_name != "model" {
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
                     }
                 }
@@ -4422,8 +4760,9 @@ impl WidgetFactory {
                 Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
             }
 
-            // 递归处理子组件
-            if !component.children.is_empty() {
+            // 递归处理子组件（Repeater 的委托子节点是克隆母版，不建 widget、不登记其 {{字段}}，
+            // 否则模板字段会被视图级绑定在烤入期消费成空；展开项作为兄弟节点在别处正常登记）。
+            if component.tag != "Repeater" && !component.children.is_empty() {
                 Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
             }
         }
@@ -4474,7 +4813,7 @@ impl WidgetFactory {
                     }
                 }
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" || attr_name == "data" {
+                    if attr_name == "options" || attr_name == "data" || attr_name == "model" {
                         options_bindings.push((field_name.clone(), component.id));
                     } else if !Self::is_layout_attr(attr_name) {
                         bindings.insert(field_name.clone(), component.id);
@@ -4483,14 +4822,14 @@ impl WidgetFactory {
                     }
                 }
                 if let AttrValue::Template(tmpl) = attr_value {
-                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" && !Self::is_layout_attr(attr_name) {
+                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" && attr_name != "model" && !Self::is_layout_attr(attr_name) {
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
                     }
                 }
             }
 
-            // 递归容器子件（VLayout/HLayout/Box 等），叶子按 id 登记
-            if !component.children.is_empty() {
+            // 递归容器子件（VLayout/HLayout/Box 等），叶子按 id 登记；Repeater 委托子节点不下探（同上）。
+            if component.tag != "Repeater" && !component.children.is_empty() {
                 Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, include_click);
             }
         }
@@ -4528,7 +4867,7 @@ impl WidgetFactory {
                     }
                 }
                 if let AttrValue::Interpolation(field_name) = attr_value {
-                    if attr_name == "options" || attr_name == "data" {
+                    if attr_name == "options" || attr_name == "data" || attr_name == "model" {
                         options_bindings.push((field_name.clone(), component.id));
                     } else {
                         bindings.insert(field_name.clone(), component.id);
@@ -4538,14 +4877,14 @@ impl WidgetFactory {
                 }
                 // 反引号模板：内含 {{field}} 时登记单向绑定（同主路径）
                 if let AttrValue::Template(tmpl) = attr_value {
-                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" {
+                    if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" && attr_name != "model" {
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
                     }
                 }
             }
 
-            // 递归处理子组件
-            if !component.children.is_empty() {
+            // 递归处理子组件（Repeater 委托子节点不下探，同其余内层登记器）
+            if component.tag != "Repeater" && !component.children.is_empty() {
                 Self::register_badge_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
             }
         }
@@ -5861,3 +6200,204 @@ mod callback_reentrancy_tests {
         assert!(yields_chunked >= 2, "分片 3 片应有 ≥2 个让出点，实测 {yields_chunked}");
     }
 }
+
+/// Repeater 展开：委托按项克隆注入父容器、`{{字段}}`/`{{index}}` 烘值、按 index 增量复用、事件反查。
+///
+/// 直接测 `WidgetFactory::expand_repeaters_in`（纯改树函数，不触全局注册表）与主递归的
+/// `model`/`data` 绑定登记，覆盖计划测试矩阵：展开数量、无残留 `{{}}`、增量复用保号 + 尾部增删、
+/// 反查索引、委托子节点不建 widget。
+#[cfg(test)]
+mod repeater_expand_tests {
+    use super::*;
+    use crate::component::widget::list::{FieldGettable, ListItemData};
+    use std::sync::Arc;
+
+    #[derive(Clone)]
+    struct TItem {
+        name: String,
+    }
+    impl FieldGettable for TItem {
+        fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value> {
+            if name == "name" {
+                Some(huiyu_gui_common::Value::String(self.name.clone()))
+            } else {
+                None
+            }
+        }
+    }
+    fn items(names: &[&str]) -> Vec<Arc<dyn ListItemData>> {
+        names.iter().map(|n| Arc::new(TItem { name: n.to_string() }) as Arc<dyn ListItemData>).collect()
+    }
+
+    /// 委托模板：`VLayout { Label(text: {{name}})  Label(text: "序号 {{index}}") }`。
+    fn make_delegate() -> Component {
+        let mut l1 = Component::new("Label".to_string());
+        l1.id = 52;
+        l1.attributes.insert("text".to_string(), AttrValue::Interpolation("name".to_string()));
+        let mut l2 = Component::new("Label".to_string());
+        l2.id = 53;
+        l2.attributes.insert("text".to_string(), AttrValue::String("序号 {{index}}".to_string()));
+        let mut row = Component::new("VLayout".to_string());
+        row.id = 51;
+        row.children.push(l1);
+        row.children.push(l2);
+        row
+    }
+    /// 父容器 children = `[Repeater(id=50){ 委托 }]`（用 model 绑定 items 字段）。
+    fn repeater_children() -> Vec<Component> {
+        let mut rep = Component::new("Repeater".to_string());
+        rep.id = 50;
+        rep.attributes.insert("model".to_string(), AttrValue::Interpolation("items".to_string()));
+        rep.children.push(make_delegate());
+        vec![rep]
+    }
+
+    fn run(
+        children: &mut Vec<Component>,
+        it: &[Arc<dyn ListItemData>],
+        state: &mut HashMap<u64, RepeaterRenderState>,
+        index_map: &mut HashMap<u64, (u64, usize)>,
+    ) -> bool {
+        let map: HashMap<u64, &[Arc<dyn ListItemData>]> =
+            [(50u64, it)].into_iter().collect();
+        let mut changed = false;
+        WidgetFactory::expand_repeaters_in(
+            children, &map, state, Some("VLayout"), &mut changed, index_map,
+        );
+        changed
+    }
+
+    /// 递归收集子树里是否残留未烘的 `{{` 标记。
+    fn has_residual(node: &Component) -> bool {
+        let hit = |m: &HashMap<String, AttrValue>| {
+            m.values().any(|v| match v {
+                AttrValue::Interpolation(_) => true,
+                AttrValue::Template(s) | AttrValue::String(s) => s.contains("{{"),
+                _ => false,
+            })
+        };
+        hit(&node.attributes)
+            || node.children.iter().any(has_residual)
+    }
+
+    #[test]
+    fn expands_one_clone_per_item_with_baked_values() {
+        let mut children = repeater_children();
+        let mut state = HashMap::new();
+        let mut index_map = HashMap::new();
+        let changed = run(&mut children, &items(&["A", "B", "C"]), &mut state, &mut index_map);
+        assert!(changed);
+        // Repeater 锚点保留在首位，其后紧跟 3 个注入兄弟。
+        assert_eq!(children.len(), 4, "应为 Repeater + 3 注入项");
+        assert_eq!(children[0].tag, "Repeater");
+        // 注入项已烘值、无残留 {{}}，且 {{index}} 落到序号。
+        for (i, row) in children[1..].iter().enumerate() {
+            assert!(!has_residual(row), "第 {i} 项仍有未烘值标记");
+            let name = match row.children[0].attributes.get("text") {
+                Some(AttrValue::String(s)) => s.clone(),
+                other => panic!("期望字面 String，实为 {other:?}"),
+            };
+            let idx = match row.children[1].attributes.get("text") {
+                Some(AttrValue::String(s)) => s.clone(),
+                other => panic!("期望字面 String，实为 {other:?}"),
+            };
+            let want = ["A", "B", "C"][i];
+            assert_eq!(name, want);
+            assert_eq!(idx, format!("序号 {i}"));
+        }
+        // 展开记账槽位数 = 模型长度。
+        assert_eq!(state.get(&50).unwrap().slots.len(), 3);
+    }
+
+    #[test]
+    fn same_count_and_values_skips_rebuild() {
+        let mut children = repeater_children();
+        let mut state = HashMap::new();
+        let mut index_map = HashMap::new();
+        assert!(run(&mut children, &items(&["A", "B"]), &mut state, &mut index_map));
+        let len_after_first = children.len();
+        // 相同数据再跑一次：签名一致 → 不产生变更（不重建）。
+        let changed = run(&mut children, &items(&["A", "B"]), &mut state, &mut index_map);
+        assert!(!changed, "数据未变不应触发重建");
+        assert_eq!(children.len(), len_after_first, "重复注入不应改变兄弟数量");
+    }
+
+    #[test]
+    fn incremental_reuse_keeps_head_ids_and_appends_tail() {
+        let mut children = repeater_children();
+        let mut state = HashMap::new();
+        let mut index_map = HashMap::new();
+        run(&mut children, &items(&["A", "B", "C"]), &mut state, &mut index_map);
+        let head_ids: Vec<u64> = children[1..].iter().map(|c| c.id).collect();
+
+        // 3 → 5：前 3 项复用旧 id（保号），尾部 +2。
+        let it5 = items(&["A", "B", "C", "D", "E"]);
+        run(&mut children, &it5, &mut state, &mut index_map);
+        assert_eq!(children.len(), 6, "Repeater + 5 注入项");
+        let new_head_ids: Vec<u64> = children[1..4].iter().map(|c| c.id).collect();
+        assert_eq!(head_ids, new_head_ids, "前 3 项应复用同一批 id");
+        assert_eq!(state.get(&50).unwrap().slots.len(), 5);
+
+        // 5 → 2：截断到 2，且仍是最初那两项的 id。
+        run(&mut children, &items(&["A", "B"]), &mut state, &mut index_map);
+        assert_eq!(children.len(), 3, "Repeater + 2 注入项");
+        let shrunk_ids: Vec<u64> = children[1..].iter().map(|c| c.id).collect();
+        assert_eq!(&head_ids[..2], &shrunk_ids[..], "保留项 id 不变");
+    }
+
+    #[test]
+    fn reverse_lookup_maps_injected_ids_to_repeater_index() {
+        let mut children = repeater_children();
+        let mut state = HashMap::new();
+        let mut index_map = HashMap::new();
+        run(&mut children, &items(&["A", "B"]), &mut state, &mut index_map);
+        // 注入项自身 + 其后代都应能反查到 (50, index)。
+        let row1 = &children[1];
+        let row2 = &children[2];
+        assert_eq!(index_map.get(&row1.id), Some(&(50u64, 0usize)));
+        assert_eq!(index_map.get(&row1.children[0].id), Some(&(50u64, 0usize)));
+        assert_eq!(index_map.get(&row2.id), Some(&(50u64, 1usize)));
+        assert_eq!(index_map.get(&row2.children[1].id), Some(&(50u64, 1usize)));
+    }
+
+    #[test]
+    fn model_and_data_both_register_options_binding_and_skip_delegate_children() {
+        // model / data 两种写法都应进 options_bindings；委托子节点不应建 widget。
+        let mut rep_model = Component::new("Repeater".to_string());
+        rep_model.id = 60;
+        rep_model.attributes.insert("model".to_string(), AttrValue::Interpolation("items".to_string()));
+        let mut rep_data = Component::new("Repeater".to_string());
+        rep_data.id = 61;
+        rep_data.attributes.insert("data".to_string(), AttrValue::Interpolation("rows".to_string()));
+        // 两个 Repeater 都带一个委托 Label（id=70/71），主递归不应为它们建 widget。
+        let mut d1 = make_delegate();
+        d1.id = 70;
+        let mut d2 = make_delegate();
+        d2.id = 71;
+        rep_model.children.push(d1);
+        rep_data.children.push(d2);
+
+        let comps = vec![rep_model, rep_data];
+        let lr = |id: u64| LayoutResult { id, name: "Repeater".to_string(), x: 0.0, y: 0.0, width: 10.0, height: 10.0, children: Vec::new() };
+        let layouts = vec![lr(60), lr(61)];
+
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        WidgetFactory::build_widgets_recursive(
+            &comps, &layouts, &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(), None,
+        );
+
+        assert!(options_bindings.contains(&("items".to_string(), 60u64)), "model 应登记 options 绑定");
+        assert!(options_bindings.contains(&("rows".to_string(), 61u64)), "data 应登记 options 绑定");
+        // 委托子节点（Label id=70/71 及其内 52/53）不得进主注册表建 widget。
+        assert!(registry.get(70).is_none() && registry.get(71).is_none(), "委托子节点不应建 widget");
+    }
+}
+

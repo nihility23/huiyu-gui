@@ -1,0 +1,380 @@
+//! 重复器 Repeater（类 QML Repeater）
+//!
+//! 一个**非可视化容器**：绑定视图 `Vec` 字段（`model: {{items}}` 或 `data: {{items}}`），
+//! 按数据项数量把「委托模板」（Repeater 的直接子节点）克隆若干份、`{{字段}}`/`{{index}}`
+//! 烘成字面值后**注入父布局容器的 children**，使展开项成为父布局的直接成员、原生参与
+//! locate 布局与事件派发。
+//!
+//! 本控件自身不绘制任何内容（`render` 为 no-op），也**不**把委托子节点建成 widget——
+//! 委托模板仅作为「克隆母版」保留在 [Repeater::delegate_templates] 与 Repeater 组件节点的
+//! children 中；真正的展开项由 [`crate::ui::widget_factory::WidgetFactory`] 在数据到达后
+//! 克隆、烘值、注入父容器并重排。故 Repeater 归类为**叶子控件**（locate 不下探其子节点布局）。
+//!
+//! [`crate::ui::widget_factory::WidgetFactory`]: crate::ui::widget_factory::WidgetFactory
+
+use huiyu_gui_graphics::render::Render;
+use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+use crate::component::widget::list::ListItemData;
+use crate::component::widget::widget_trait::Widget;
+
+/// 重复器控件。
+///
+/// 持有委托模板快照与最近一次同步的数据项。数据项仅用于命令式反查（`repeater_item_field`
+/// 之外的自检/调试）与长度门控；展开时实际烘值用的是 [`WidgetFactory::sync_view_data`] 现场
+/// 从模型读到的最新数据，二者内容一致。
+///
+/// [`WidgetFactory::sync_view_data`]: crate::ui::widget_factory::WidgetFactory::sync_view_data
+pub struct Repeater {
+    /// DSL 字符串 id（`id: "xxx"`）。
+    pub id: String,
+    /// 自身矩形（0 尺寸锚点，供 locate/工厂按位对齐；可视化全在注入到父容器的兄弟节点上）。
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// 委托模板（Repeater 直接子节点快照，保留原始 `{{字段}}` 未烘值形态）。
+    pub delegate_templates: Vec<Component>,
+    /// 数据源绑定的视图字段名（`model`/`data` 二者之一，取到哪个记哪个）。
+    pub model_field: Option<String>,
+    /// 最近一次同步的数据项（长度门控 + 反查用）。
+    pub items: Vec<Box<dyn ListItemData>>,
+}
+
+impl Repeater {
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
+        Self {
+            id: String::new(),
+            x,
+            y,
+            width,
+            height,
+            delegate_templates: Vec::new(),
+            model_field: None,
+            items: Vec::new(),
+        }
+    }
+
+    /// 快照委托模板（Repeater 的直接子节点整体作为母版）。
+    pub fn set_delegate_templates(&mut self, templates: Vec<Component>) {
+        self.delegate_templates = templates;
+    }
+
+    /// 设置数据项，返回**项数是否发生变化**（仿 List `set_data` 的长度门控：同长度不视为变更）。
+    pub fn set_items(&mut self, items: Vec<Box<dyn ListItemData>>) -> bool {
+        let changed = items.len() != self.items.len();
+        self.items = items;
+        changed
+    }
+
+    /// 展开数量 = 当前数据项数。
+    pub fn rendered_count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// 取第 `index` 项的指定字段值（供命令式反查当前项数据）。
+    pub fn item_field(&self, index: usize, field: &str) -> Option<String> {
+        self.items.get(index).and_then(|item| item.get_value(field))
+    }
+}
+
+impl Widget for Repeater {
+    // 自身不可视：可视化全在注入到父容器的展开项上。
+    fn render(&self, _render: &mut dyn Render) {}
+
+    fn set_position(&mut self, x: f32, y: f32) {
+        self.x = x;
+        self.y = y;
+    }
+
+    fn set_size(&mut self, width: f32, height: f32) {
+        self.width = width;
+        self.height = height;
+    }
+
+    fn get_position(&self) -> (f32, f32) {
+        (self.x, self.y)
+    }
+
+    fn get_size(&self) -> (f32, f32) {
+        (self.width, self.height)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn dsl_id(&self) -> &str {
+        &self.id
+    }
+
+    fn set_dsl_id(&mut self, id: &str) {
+        self.id = id.to_string();
+    }
+}
+
+// ============================ 模板烘值 / 字段收集（供 WidgetFactory 展开复用）============================
+
+/// 收集委托模板子树里引用到的全部 `{{字段名}}`（不含 `index`），去重后按字典序返回。
+///
+/// 用于展开时的「变更签名」：项数与这些字段的逐项值全部未变，即重烘产物必然与上次一致，
+/// 可安全跳过整树重建（避免每次点击驱动的 `sync_view_data` 都对稳定 Repeater 反复重排）。
+pub fn collect_template_fields(nodes: &[Component]) -> Vec<String> {
+    let mut set = std::collections::BTreeSet::new();
+    for node in nodes {
+        gather_fields_node(node, &mut set);
+    }
+    set.into_iter().collect()
+}
+
+fn gather_fields_node(node: &Component, out: &mut std::collections::BTreeSet<String>) {
+    for map in [
+        &node.attributes,
+        &node.hover_attributes,
+        &node.clicked_attributes,
+        &node.pressed_attributes,
+        &node.active_attributes,
+    ] {
+        for (_k, v) in map {
+            match v {
+                AttrValue::Interpolation(name) => {
+                    let n = name.trim();
+                    if !n.is_empty() && n != "index" {
+                        out.insert(n.to_string());
+                    }
+                }
+                AttrValue::Template(t) | AttrValue::String(t) => {
+                    gather_fields_text(t, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    for child in &node.children {
+        gather_fields_node(child, out);
+    }
+}
+
+/// 从一段含 `{{token}}` 的文本里抽出字段名（忽略 `index`）。
+fn gather_fields_text(text: &str, out: &mut std::collections::BTreeSet<String>) {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'{' && bytes[i + 1] == b'{' {
+            if let Some(rel) = text[i + 2..].find("}}") {
+                let key = text[i + 2..i + 2 + rel].trim();
+                if !key.is_empty() && key != "index" {
+                    out.insert(key.to_string());
+                }
+                i = i + 2 + rel + 2;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+}
+
+/// 就地把节点及其全部后代的 `{{字段}}`/`{{index}}` 用当前项数据烘成字面值。
+///
+/// 处理三种承载形态：
+/// - [`AttrValue::Interpolation`]：整值即一个绑定。命中 `index` → 索引；命中项字段 → 字段值，
+///   转成 [`AttrValue::String`]（此后不再是绑定，避免被视图级属性绑定二次消费而清空）；
+///   两者皆未命中则**原样保留** `Interpolation`，交视图字段绑定兜底（与自定义组件一致）。
+/// - [`AttrValue::Template`]：反引号模板，逐 `{{token}}` 文本替换；全部命中后无残留标记则转
+///   [`AttrValue::String`]，否则保留 `Template`（残留标记继续交视图绑定）。
+/// - [`AttrValue::String`]：双引号字面串，就地替换能命中的 `{{token}}`，未命中者保留原文。
+///
+/// `Repeater` 自身节点（含 `model`/`data` 绑定）不进入本函数——调用方只对委托克隆体烘值。
+pub fn bake_component(node: &mut Component, item: &dyn ListItemData, index: usize) {
+    let maps = [
+        &mut node.attributes,
+        &mut node.hover_attributes,
+        &mut node.clicked_attributes,
+        &mut node.pressed_attributes,
+        &mut node.active_attributes,
+    ];
+    for map in maps {
+        for (_k, v) in map.iter_mut() {
+            bake_attr_value(v, item, index);
+        }
+    }
+    for child in &mut node.children {
+        bake_component(child, item, index);
+    }
+}
+
+/// 解析单个 `{{token}}`：`index` → 序号字符串；否则取项字段值；皆无 → `None`。
+fn resolve_token(token: &str, item: &dyn ListItemData, index: usize) -> Option<String> {
+    let key = token.trim();
+    if key.is_empty() {
+        return None;
+    }
+    if key == "index" {
+        return Some(index.to_string());
+    }
+    item.get_value(key)
+}
+
+fn bake_attr_value(v: &mut AttrValue, item: &dyn ListItemData, index: usize) {
+    match v {
+        AttrValue::Interpolation(name) => {
+            // 命中 index 或项字段则烘成字面串；未命中保留绑定形态交视图兜底。
+            if let Some(val) = resolve_token(name, item, index) {
+                *v = AttrValue::String(val);
+            }
+        }
+        AttrValue::Template(t) => {
+            if t.contains("{{") {
+                let replaced = bake_text(t, item, index);
+                *v = if replaced.contains("{{") {
+                    AttrValue::Template(replaced)
+                } else {
+                    AttrValue::String(replaced)
+                };
+            }
+        }
+        AttrValue::String(s) => {
+            if s.contains("{{") {
+                *s = bake_text(s, item, index);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 文本内逐 `{{token}}` 替换：命中 index/项字段者内联，未命中者原样保留标记。
+fn bake_text(text: &str, item: &dyn ListItemData, index: usize) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if i + 1 < bytes.len() && bytes[i] == b'{' && bytes[i + 1] == b'{' {
+            match text[i + 2..].find("}}") {
+                Some(rel) => {
+                    let key = &text[i + 2..i + 2 + rel];
+                    match resolve_token(key, item, index) {
+                        Some(val) => out.push_str(&val),
+                        // 未命中：保留原始 {{key}} 片段，交视图字段绑定兜底。
+                        None => out.push_str(&text[i..i + 2 + rel + 2]),
+                    }
+                    i = i + 2 + rel + 2;
+                    continue;
+                }
+                None => {
+                    out.push('{');
+                    i += 1;
+                }
+            }
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// 一个最小的 FieldGettable 数据项：字段名 → 字符串值。
+    #[derive(Clone)]
+    struct MapItem {
+        fields: HashMap<String, String>,
+    }
+    impl crate::component::widget::list::FieldGettable for MapItem {
+        fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value> {
+            self.fields.get(name).map(|s| huiyu_gui_common::Value::String(s.clone()))
+        }
+    }
+    fn item(pairs: &[(&str, &str)]) -> MapItem {
+        let mut fields = HashMap::new();
+        for (k, v) in pairs {
+            fields.insert(k.to_string(), v.to_string());
+        }
+        MapItem { fields }
+    }
+    fn node(tag: &str) -> Component {
+        Component {
+            id: 999,
+            tag: tag.to_string(),
+            attributes: HashMap::new(),
+            hover_attributes: HashMap::new(),
+            clicked_attributes: HashMap::new(),
+            pressed_attributes: HashMap::new(),
+            active_attributes: HashMap::new(),
+            children: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn collect_template_fields_excludes_index() {
+        let mut label = node("Label");
+        label
+            .attributes
+            .insert("text".into(), AttrValue::Interpolation("name".into()));
+        let fields = collect_template_fields(&[label]);
+        assert_eq!(fields, vec!["name".to_string()]);
+    }
+
+    #[test]
+    fn bake_interpolation_resolves_item_field_and_index() {
+        let mut label = node("Label");
+        label
+            .attributes
+            .insert("text".into(), AttrValue::Interpolation("name".into()));
+        let it = item(&[("name", "张三")]);
+        bake_component(&mut label, &it, 3);
+        // 命中项字段 → 烘成字面 String
+        assert!(matches!(label.attributes.get("text"), Some(AttrValue::String(s)) if s == "张三"));
+    }
+
+    #[test]
+    fn bake_keeps_unmatched_interpolation_for_view_binding() {
+        let mut label = node("Label");
+        label
+            .attributes
+            .insert("text".into(), AttrValue::Interpolation("viewlevel".into()));
+        let it = item(&[("name", "张三")]);
+        bake_component(&mut label, &it, 0);
+        // 未命中项字段 → 保留 Interpolation，交视图绑定兜底
+        assert!(matches!(label.attributes.get("text"), Some(AttrValue::Interpolation(s)) if s == "viewlevel"));
+    }
+
+    #[test]
+    fn bake_mixed_string_and_template() {
+        let mut label = node("Label");
+        label.attributes.insert(
+            "text".into(),
+            AttrValue::String("序号 {{index}} · {{name}}".into()),
+        );
+        let it = item(&[("name", "李四")]);
+        bake_component(&mut label, &it, 7);
+        assert!(
+            matches!(label.attributes.get("text"), Some(AttrValue::String(s)) if s == "序号 7 · 李四")
+        );
+    }
+
+    #[test]
+    fn bake_recurses_into_children() {
+        let mut root = node("VLayout");
+        let mut child = node("Label");
+        child
+            .attributes
+            .insert("text".into(), AttrValue::Interpolation("name".into()));
+        root.children.push(child);
+        let it = item(&[("name", "王五")]);
+        bake_component(&mut root, &it, 1);
+        assert!(matches!(
+            root.children[0].attributes.get("text"),
+            Some(AttrValue::String(s)) if s == "王五"
+        ));
+    }
+}

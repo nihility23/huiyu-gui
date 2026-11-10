@@ -642,6 +642,13 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         return calculate_list_layout(parent, context, depth);
     }
 
+    if parent.tag == "Repeater" {
+        // Repeater 是叶子锚点：其直接子节点是委托模板母版，不参与布局、不建 widget。
+        // 返回空 children 使工厂的子递归自然跳过模板（规避 {{字段}} 抢占与重复渲染）；
+        // 真正的展开项由 WidgetFactory 注入父布局容器后另行布局。
+        return (Vec::new(), 0.0);
+    }
+
     if parent.tag == "Form" {
         return calculate_form_layout(parent, context, depth);
     }
@@ -1722,6 +1729,17 @@ pub fn content_size(component: &Component, dimension: &str) -> f32 {
     calculate_content_size(component, dimension)
 }
 
+/// 带可用宽度上下文的 `wrap_content` 内容尺寸（供自绘容器测量多行 Label 高度等）。
+///
+/// 多行 Label 的 `wrap_content` 高度必须由**实际可用宽度**决定行数；而 `width: match_parent`
+/// 的 Label 无法从自身属性取到像素宽（`content_size` 无宽度上下文时会落到「回退单行高度」，
+/// 与渲染侧按真实宽度软换行的行数不符，导致文字溢出容器）。自绘容器（ScrollView/List/Tab …）
+/// 在 `compute_natural_height` 里本就把子件宽度逐级透传下来，改经本出口即可与主布局
+/// `get_dimension`（内部同样传 available_width）同源，避免「顶层正常、滚动容器内被压扁」。
+pub fn content_size_with_width(component: &Component, dimension: &str, available_width: f32) -> f32 {
+    calculate_content_size_with_width(component, dimension, available_width)
+}
+
 /// 带可用宽度上下文的内容尺寸测量。
 /// `available_width` 用于多行 Label 高度估算（当 dimension == "height" 且 multiline: true 时）。
 fn calculate_content_size_with_width(component: &Component, dimension: &str, available_width: f32) -> f32 {
@@ -1756,11 +1774,34 @@ fn calculate_content_size_with_width(component: &Component, dimension: &str, ava
                         };
                         
                         if content_width > 0.0 {
-                            // 按可用宽度计算行数
-                            let text_width = estimate_text_width(text, font_size);
-                            let line_count = (text_width / content_width).ceil().max(1.0);
-                            // 行高与 label.rs 中 render_multiline 保持一致：font_size + 4.0
-                            let line_height = font_size + 4.0;
+                            // 按可用宽度逐字贪心折行统计行数——与渲染侧 `Label::render_multiline`
+                            // 的算法同源（逐字符累加宽度、放不下即断行）。此前用 `ceil(总估算宽 / 可用宽)`
+                            // 只按面积估行数，忽略成团字符/单词换行占不满行尾的空隙，常比真实折行少 1 行，
+                            // 于是 `wrap_content` 盒高矮于一行 → 多出的真实行溢出盒子、压到下一兄弟
+                            // （launcher 卡片描述文字重叠即此根因）。单字宽沿用 `estimate_text_width` 口径：
+                            // CJK/全角≈1em、其余≈0.75em。
+                            let mut line_count = 1.0f32;
+                            let mut cur_w = 0.0f32;
+                            for ch in text.chars() {
+                                if ch == '\n' {
+                                    line_count += 1.0;
+                                    cur_w = 0.0;
+                                    continue;
+                                }
+                                let coeff = if (ch as u32) > 0x2E80 { 1.0 } else { 0.75 };
+                                let cw = coeff * font_size;
+                                if cur_w > 0.0 && cur_w + cw > content_width {
+                                    line_count += 1.0;
+                                    cur_w = cw;
+                                } else {
+                                    cur_w += cw;
+                                }
+                            }
+                            // 行高与 label.rs 中 render_multiline 同源：显式 line-height(>0) 优先，
+                            // 否则回退 font_size + 4.0（见 Label::effective_line_height）。
+                            let lh_attr = get_attr_as_float(component, "line-height", 0.0)
+                                .max(get_attr_as_float(component, "line_height", 0.0));
+                            let line_height = if lh_attr > 0.0 { lh_attr } else { font_size + 4.0 };
                             line_count * line_height + paddings.1 + paddings.3 + margins.1 + margins.3
                         } else {
                             // 无法确定宽度，回退到单行高度
@@ -2007,12 +2048,15 @@ fn calculate_content_size_with_width(component: &Component, dimension: &str, ava
                 total.max(header_h) + margins.1 + margins.3
             }
         }
+        "Repeater" => {
+            // Repeater 是 0 尺寸锚点：自身不占空间（可视化全在注入父容器的展开项上）。
+            0.0
+        }
         _ => {
             if dimension == "width" { 100.0 } else { 50.0 }
         }
     }
 }
-
 /// 无可用宽度上下文的内容尺寸测量（向后兼容包装器）。
 fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
     calculate_content_size_with_width(component, dimension, 0.0)
@@ -2116,6 +2160,69 @@ Window {
         assert!(approx_eq(bottom.height, 240.0), "expected 240 got {}", bottom.height);
         assert!(approx_eq(bottom.x, 0.0), "expected x 0 got {}", bottom.x);
         assert!(approx_eq(bottom.y, 360.0), "expected y 360 got {}", bottom.y);
+    }
+
+    /// 多行 Label（`multiline: true` + `width: match_parent` + `height: wrap_content`）的高度
+    /// 必须由**可用宽度**决定行数：窄宽度行数多、宽宽度行数少；而无宽度上下文（`content_size`）
+    /// 对 match_parent 宽度取不到像素宽会退化成单行——这正是自绘容器（ScrollView 内卡片描述）
+    /// 此前丢弃 width 导致文字溢出卡片的根因，改走 [`content_size_with_width`] 传入落位宽度即修复。
+    #[test]
+    fn multiline_match_parent_label_height_is_width_aware() {
+        let dsl = r#"
+Window {
+    width: 400
+    height: 300
+    VLayout {
+        width: match_parent
+        height: wrap_content
+        Label {
+            text: "这是一段需要换行的较长中文描述文本用来验证多行高度是否随可用宽度变化"
+            font-size: 12px
+            width: match_parent
+            height: wrap_content
+            multiline: true
+        }
+    }
+}
+"#;
+        let tree = parse_layout(dsl);
+        let label = &tree[0].children[0].children[0];
+        assert_eq!(label.tag, "Label");
+        // 窄盒(120) 折出的行数 明显多于 宽盒(1000)。
+        let narrow = content_size_with_width(label, "height", 120.0);
+        let wide = content_size_with_width(label, "height", 1000.0);
+        assert!(narrow > wide, "窄宽度高度应大于宽宽度: narrow={narrow} wide={wide}");
+        // 无宽度上下文（match_parent 取不到像素宽）退化为单行高度，应显著小于窄盒多行高度。
+        let no_ctx = content_size(label, "height");
+        assert!(narrow > no_ctx * 2.0, "match_parent 多行 Label 无宽度上下文会误判单行: narrow={narrow} no_ctx={no_ctx}");
+    }
+
+    /// 多行 Label 的 `wrap_content` 高度必须按 **`line-height`** 行高累加（与 label.rs
+    /// `render_multiline`/`effective_line_height` 同源）：同一折行行数下，显式 `line-height: 32px`
+    /// 的盒高应是缺省（自动 = font_size+4 = 16）的 2 倍。若估算侧漏读 line-height，两值会相等，
+    /// 表现为「调了 line-height 但容器不跟着撑开」——正是本测试要拦的分叉。
+    #[test]
+    fn multiline_label_line_height_scales_wrap_content() {
+        // 30 个全角汉字 → estimate_text_width = 30×12 = 360px，可用宽 200 → 稳定折成 2 行。
+        let text = "中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文中文";
+        let base_dsl = format!(
+            "Window {{ width: 400 height: 300 VLayout {{ width: match_parent height: wrap_content \
+             Label {{ text: \"{text}\" font-size: 12px width: match_parent height: wrap_content multiline: true }} }} }}"
+        );
+        let lh_dsl = format!(
+            "Window {{ width: 400 height: 300 VLayout {{ width: match_parent height: wrap_content \
+             Label {{ text: \"{text}\" font-size: 12px line-height: 32px width: match_parent height: wrap_content multiline: true }} }} }}"
+        );
+        let base_label = &parse_layout(&base_dsl)[0].children[0].children[0];
+        let lh_label = &parse_layout(&lh_dsl)[0].children[0].children[0];
+
+        let h_default = content_size_with_width(base_label, "height", 200.0);
+        let h_big = content_size_with_width(lh_label, "height", 200.0);
+        // 盒无 padding/margin → h = 行数 × 行高。缺省行高 = font_size+4 = 16，line-height = 32 = 2×16，
+        // 同一折行行数下 h_big 恰为 h_default 的 2 倍。再加一道「多于一行」的下界，
+        // 证明 line-height 漏读时两值会相等（分叉），从而拦住渲染侧与估算侧不同源。
+        assert!(h_default > 16.0, "应折成多行（盒高 > 单行 16），实得 {h_default}");
+        assert!(approx_eq(h_big, h_default * 2.0), "line-height 应把盒高线性放大 2 倍: {h_big} vs {h_default}");
     }
 
     /// 通用 `hidden: true` 语义（类比 CSS display:none）：命中组件从布局移除、不占空间，

@@ -1592,7 +1592,8 @@ B4 复合命令（S2/S3 批量操作各写 N 条 `SetAttr`，空转守卫已把�
 `cargo check -p huiyu-gui-example --target wasm32-unknown-unknown` Finished 零错误；
 `cargo check --workspace` 零错误（仅依赖 `block v0.1.6` future-incompat note，非本改动引入）。
 既有 value 兜底路由与「限流返回 `true`」两处回归不破（`callback_dispatch_tests` 全绿）。
-余项：N1–N4 组件范围是否预设默认阻断待用户圈定；⑤ 嵌套交互实机手感待用户确认。
+余项（均已于 2026-11-09 定案）：N1–N4 **维持不做组件类型预设阻断**（交付通用按需通道，粒度天然是「件」级，
+见 `documents/widget_factory.md` §13「设计定案」）；⑤ 实机手感经用户确认（点① 冒泡、点②/开关后③ 阻断手感吻合）。
 
 > 源码锚点：冒泡核心 `WidgetRegistry::bubble_events`/`is_bubbling_event`/`stop_propagation_config`/
 > `widget_parents` 见 `component/widget/widget_trait.rs`；父链登记与 DSL 消费见 `ui/widget_factory.rs`
@@ -1813,6 +1814,7 @@ G2–G6 依本验收条款降级登记不做；G1/G7 维持已定案。
 
 ### M24 · 事件冒泡阻断能力（销项明细）
 
-- N1–N4 必要组件范围圈定 → **维持已定案**（交付通用通道：任何有父链的件均可声明 `stop-propagation`，
-  不做预设组件默认开启，保持零行为变化）
+- N1–N4 必要组件范围圈定 → **维持已定案**（2026-11-09 用户复申：不做组件类型预设阻断，交付通用按需通道；
+  粒度天然是「件」级，同型冒泡 + 祖先侧 opt-in 使误触发面很窄，宿主内部件 N2/N4 不在本通道覆盖；
+  定案依据与用法见 `documents/widget_factory.md` §13「设计定案」）
 - ⑤ 嵌套交互实机手感（点内层只触发内层）→ **随关闭结清**（无头门禁 + example 演示页 `ac/bubble_stop` 已交付）

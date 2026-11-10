@@ -120,8 +120,8 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > E1–E4 核心冒泡阻断通道（Option C 真父链冒泡）交付归档：`Event::stop_propagation` + DSL
 > `stop-propagation` 属性（catalog `UNIVERSAL_ATTRS`）+ `global_api` 双通道门面（core 631 测全绿；
 > example 演示页 `ac/bubble_stop`）。
-> 余项处置：N1–N4 **维持已定案**（交付通用通道，不做预设组件默认阻断，保持零行为变化）、
-> ⑤ 实机手感**随关闭结清** →
+> 余项处置：N1–N4 **维持已定案**（交付通用通道，不做预设组件默认阻断，保持零行为变化；定案见
+> `documents/widget_factory.md` §13）、⑤ 实机手感**经用户确认（2026-11-09）** →
 > [RoadmapFinished · M24](RoadmapFinished.md#m24--事件冒泡阻断核心通道option-c已交付部分)。
 
 ---

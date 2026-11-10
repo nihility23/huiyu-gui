@@ -81,6 +81,11 @@ pub struct Label {
     pub v_align: VAlign,
     /// 是否支持多行文本
     pub multiline: bool,
+    /// 多行行高（逻辑像素）。`0.0`（默认）= 自动，取 `font_size + 4.0`；
+    /// DSL `line-height: 18px` 或运行期 `{{}}` 绑定可显式指定，用于长描述需要
+    /// 更大/更紧行距时调整。**渲染侧与布局估算侧同源**（见 `effective_line_height`
+    /// 与 `locate::calculate_content_size_with_width`），否则盒高会与真实渲染行数分叉。
+    pub line_height: f32,
     /// 是否根据文本自动调整尺寸
     pub auto_size: bool,
     /// 控件是否可见
@@ -132,6 +137,7 @@ impl Label {
             h_align: HAlign::Left,
             v_align: VAlign::Center,
             multiline: false,
+            line_height: 0.0,
             auto_size: true,
             visible: true,
             opacity: 255,
@@ -157,6 +163,7 @@ impl Label {
             h_align: HAlign::Left,
             v_align: VAlign::Center,
             multiline: false,
+            line_height: 0.0,
             auto_size: false,
             visible: true,
             opacity: 255,
@@ -227,8 +234,20 @@ impl Label {
         self.multiline = multiline;
         if multiline && self.auto_size {
             let lines: Vec<&str> = self.text.split('\n').collect();
-            self.height = (lines.len() as f32) * (self.font_size + 4.0);
+            self.height = (lines.len() as f32) * self.effective_line_height();
         }
+    }
+
+    /// 设置多行行高（`line-height`）。`0.0` 复位为自动（`font_size + 4.0`）。
+    pub fn set_line_height(&mut self, height: f32) {
+        self.line_height = if height > 0.0 { height } else { 0.0 };
+    }
+
+    /// 实际生效的多行行高：显式 `line_height > 0` 用之，否则回退 `font_size + 4.0`。
+    /// **布局估算侧（`locate::calculate_content_size_with_width`）必须与此完全一致**，
+    /// 否则 wrap_content 盒高与渲染行数分叉，多行文字会溢出或留空。
+    pub fn effective_line_height(&self) -> f32 {
+        if self.line_height > 0.0 { self.line_height } else { self.font_size + 4.0 }
     }
 
     pub fn set_opacity(&mut self, opacity: u8) {
@@ -500,14 +519,19 @@ impl Label {
             }
             lines.push(cur); // 收尾当前行（空段也保留为空行，维持 \n 语义）
         }
-        let line_height = self.font_size + 4.0;
+        let line_height = self.effective_line_height();
         let total_text_height = lines.len() as f32 * line_height;
-        
-        let start_y = match self.v_align {
-            VAlign::Top => self.y,
-            VAlign::Center => self.y + (self.height - total_text_height) / 2.0,
-            VAlign::Bottom => self.y + self.height - total_text_height,
-        };
+
+        // 多行块在其定高盒内**一律贴顶起排**（等价 Top），不跟随 v_align（默认 Center）。
+        // 原因：多行 Label 的 `wrap_content` 盒高由布局侧按启发式估算（estimate_text_width）
+        // 的行数决定，而渲染侧按真实字体度量逐字软换行，两者行数常有 ±1 行偏差。若仍按
+        // Center 在盒内垂直居中，这个偏差会被转化为「首行相对盒顶的位移」——估算偏高时文字
+        // 整体下沉、偏低时整体上顶，于是同一列表里各卡片「标题↔描述副标题」的竖向间距忽宽
+        // 忽窄（launcher 卡片现象）。段落语义上自上而下生长，贴顶后首行与前一个兄弟的间距
+        // 恒等于容器 space，与盒高估准与否无关。单行 Label 仍保留 Center 默认，不受影响。
+        let _ = total_text_height; // 贴顶后不再需要按盒高回算起始 y，保留仅供调试参考
+        let _ = self.v_align;
+        let start_y = self.y;
 
         for (i, line) in lines.iter().enumerate() {
             let line_y = start_y + (i as f32) * line_height;
@@ -633,5 +657,45 @@ impl Widget for Label {
             return;
         }
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `line-height` 缺省（0.0）回退 `font_size + 4.0`；显式值优先；复位/负值仍回退自动。
+    /// 渲染侧（render_multiline）与布局估算侧（locate 按此同源取值）共用本判据，
+    /// 故此断言同时钉住「盒高与渲染行数不分叉」的口径一致性。
+    #[test]
+    fn effective_line_height_falls_back_to_font_size() {
+        let mut label = Label::new(0.0, 0.0, "x");
+        label.set_font_size(14.0);
+        assert_eq!(label.effective_line_height(), 18.0, "缺省应为 font_size + 4.0");
+
+        label.set_line_height(24.0);
+        assert_eq!(label.effective_line_height(), 24.0, "显式 line-height 应生效");
+
+        // 复位为自动
+        label.set_line_height(0.0);
+        assert_eq!(label.effective_line_height(), 18.0, "0 应复位为自动");
+
+        // 负值当作未设置（防御异常输入不把行高压成负数）
+        label.set_line_height(-5.0);
+        assert_eq!(label.effective_line_height(), 18.0, "负值应回落自动");
+    }
+
+    /// 运行期 `{{}}` 绑定经 set_attr → BindableWidget 的 f32 分支写入 line_height，
+    /// 验证 `line-height` 与 `line_height` 两种写法都能命中字段（与 DSL 静态属性名一致）。
+    #[test]
+    fn set_attr_binds_line_height_both_spellings() {
+        let mut label = Label::new(0.0, 0.0, "x");
+        label.set_font_size(12.0);
+        label.set_attr("line-height", "20px");
+        assert_eq!(label.line_height, 20.0);
+        assert_eq!(label.effective_line_height(), 20.0);
+
+        label.set_attr("line_height", "26");
+        assert_eq!(label.effective_line_height(), 26.0, "下划线写法同样命中");
     }
 }
