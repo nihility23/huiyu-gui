@@ -1352,8 +1352,7 @@ impl DesignerView {
         self.palette = palette_matching("");
         self.prop_hint = "直接修改下方属性值，失焦或回车即自动写回（可撤销）。清空不生效（防误删）；尺寸带 px（如 120px），颜色 #rrggbb，文本无需加引号。".to_string();
         self.designer_hint = "画布预览加载中…".to_string();
-        // [WALK-TEMP] 实机走查临时播种：右键菜单的剪切/副本/全选需要画布上真有顶层件（走查后改回 default()）。
-        self.canvas = DesignCanvas::with_seed("Button { text: \"AAA\" width: 160px height: 40px }\nLabel { text: \"BBB\" width: 160px height: 40px }\nButton { text: \"CCC\" width: 160px height: 40px }\n");
+        self.canvas = DesignCanvas::default();
         self.design_tree = self.canvas.flatten();
         // M20·S1：把手态播种为「无把手」（宏给字段的默认值是 0，那会被读成「拖中第一个把手 Nw」）。
         self.drag_handle = -1;
