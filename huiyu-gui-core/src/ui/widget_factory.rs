@@ -4394,6 +4394,23 @@ impl WidgetFactory {
                 }
             };
             slot_id = node.id;
+            // 拆子树前先检测旧子树是否含 Scene3D（须在 children 被替换前读）：若含，须失效
+            // present 侧 3D 视口缓存——旧子树的 widget 已随替换 drop，但缓存里的旧 id 视口
+            // 无人剔除，增量帧会沿用缓存继续合成（切页后 3D 残影「去不掉」根因）。与 Html/
+            // Video 同理，3D 合成状态脱离 widget 树存活，须显式清理。查不到本视图归属窗口
+            // （异常时序）则退化为全窗失效——宁多刷不可留残影。置位后由稍后的 present 消费。
+            #[cfg(feature = "3d")]
+            {
+                if node.children.iter().any(Self::subtree_has_scene3d) {
+                    let targets = match crate::app::app::Application::get_window_id_by_view_id(view_id) {
+                        Some(w) => vec![w],
+                        None => crate::app::app::Application::get_all_window_ids(),
+                    };
+                    for w in targets {
+                        crate::render3d::collector::invalidate_3d_viewports(w);
+                    }
+                }
+            }
             let mut ids = Vec::new();
             Self::collect_subtree_ids(node, &mut ids);
             ids.push(slot_id);
@@ -4515,6 +4532,17 @@ impl WidgetFactory {
             out.push(child.id);
             Self::collect_subtree_ids(child, out);
         }
+    }
+
+    /// 判断组件子树中是否含有 Scene3D 节点（按 DSL tag 判定，不依赖 widget 注册表覆盖面：
+    /// 内层 ScrollView 等容器中的 Scene3D 不一定进主注册表）。供 `update_region` 拆除
+    /// 插槽子树前检测，命中则失效 present 侧 3D 视口缓存。
+    #[cfg(feature = "3d")]
+    fn subtree_has_scene3d(component: &Component) -> bool {
+        if component.tag == "Scene3D" {
+            return true;
+        }
+        component.children.iter().any(Self::subtree_has_scene3d)
     }
 
     /// 按组件 id 查找组件引用。
