@@ -8978,6 +8978,27 @@ impl WidgetRegistry {
         self.set_list_data_in_tab_control(widget_id, items)
     }
 
+    /// 为 Repeater 组件设置数据（从 View 字段同步）。命中目标 widget 是 Repeater 才成功并返回 true。
+    ///
+    /// 与 List/Tree/Table 互斥：Repeater 在 [`Self::set_list_data_any`] 里 downcast 失败（它不是 List），
+    /// 故 [`crate::ui::widget_factory::WidgetFactory::sync_view_data`] 的 any_vec 分支须**先**调用本方法，
+    /// 命中即把展开重排记账、不再走 List/Cascader/Tree/Table 分支。
+    pub fn set_repeater_data(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::list::ListItemData>>) -> bool {
+        if let Some(widget_ptr) = self.widgets.get(&widget_id) {
+            if let Ok(mut w) = widget_ptr.lock() {
+                if let Some(repeater) = w
+                    .as_any_mut()
+                    .downcast_mut::<crate::component::widget::repeater::Repeater>()
+                {
+                    repeater.set_items(items);
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// 在 TabControl 的缓存 widget 中查找并设置 List 数据
     fn set_list_data_in_tab_control(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::list::ListItemData>>) -> bool {
         for (_, widget_ptr) in self.widgets.iter() {
@@ -12447,6 +12468,13 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 label.multiline = multiline;
             }
 
+            // 多行行高：`line-height`（兼容下划线写法）。缺省 0 → 自动 `font_size + 4.0`；
+            // 显式值同时参与渲染侧与布局估算侧（同源，见 Label::effective_line_height），
+            // 用于长描述需要更大/更紧行距时撑开或收紧 wrap_content 盒高。
+            if let Some(lh) = get_attr_float(component, "line-height").or_else(|| get_attr_float(component, "line_height")) {
+                label.set_line_height(lh);
+            }
+
             if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 label.set_background_style(bg_color);
             }
@@ -14303,6 +14331,28 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             tracing::debug!("Created Select at ({}, {}) size ({}, {}) with {} options", 
                 layout.x, layout.y, layout.width, layout.height, select.options.len());
             Some(Arc::new(Mutex::new(Box::new(select) as Box<dyn Widget>)))
+        }
+        "Repeater" => {
+            // 重复器（类 QML Repeater）：非可视化容器，自身不绘制、不把子节点建成 widget。
+            // 委托模板 = 其直接子节点整体快照（保留原始 {{字段}} 未烘值形态），交
+            // WidgetFactory 在数据到达后克隆、烘值、注入父布局容器并重排。
+            let mut repeater = crate::component::widget::repeater::Repeater::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(id) = get_attr_string(component, "id") {
+                repeater.id = id;
+            }
+            // 数据源属性名：model 与 data 二者之一，取到哪个记哪个（值以 Interpolation 承载）。
+            for key in ["model", "data"] {
+                if let Some(AttrValue::Interpolation(field)) = component.attributes.get(key) {
+                    repeater.model_field = Some(field.clone());
+                    break;
+                }
+            }
+            repeater.set_delegate_templates(component.children.clone());
+            tracing::debug!("Created Repeater anchor at ({}, {}) with {} delegate nodes",
+                layout.x, layout.y, repeater.delegate_templates.len());
+            Some(Arc::new(Mutex::new(Box::new(repeater) as Box<dyn Widget>)))
         }
         "List" => {
             let mut list = crate::component::widget::list::List::new(

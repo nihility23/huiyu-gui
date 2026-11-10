@@ -1,0 +1,128 @@
+# Repeater 重复器示例（launcher 独立入口）
+# - Repeater 是【非可视化容器】：绑定视图 Vec 字段（model / data 皆可），
+#   按数据项数把「委托模板」（Repeater 的直接子节点）克隆 N 份，{{字段}}/{{index}} 烘成
+#   当前项字面值后【注入父布局容器的 children】，展开项即成为父容器的直接成员，原生参与
+#   布局与事件派发。
+# - 「选中」按钮 @click 经 global_api::repeater_context(widget_id) 反查 (repeater_id, index)、
+#   经 repeater_item_field(widget_id, "name") 读出该项 name 字段，回显到底部状态。
+# - 「追加 / 移除末项」演示 Repeater 数据变化时的增量复用（项数变化只补/截尾部，
+#   保留原节点 id 与交互态；项数与模板引用字段同值则整次跳过重建）。
+# 根为 VLayout（非 Window），原地进入/返回。模型见 view/repeater.rs。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏：返回 + 标题 =====
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "Repeater 重复器 · model 绑定 Vec 字段 · 委托逐项克隆注入父布局" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 控制条：数据变化（验证增量复用） =====
+    HLayout {
+        width: match_parent
+        height: 52px
+        space: 10px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "数据变化：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Button { text: "追加一项" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "append_item" }
+        Button { text: "移除末项" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "remove_last" }
+        Button { text: "重置为 3 项" width: 108px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "reset_items" }
+        Label { text: "（当前 {{item_count}} 项）" font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 演示区 =====
+    ScrollView {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+        background-color: #f0f2f5
+
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 12px
+            padding: 24px
+
+            Label {
+                text: "Repeater 位于下方 VLayout 容器内，绑定视图 Vec 字段 items：每项 = 委托模板（HLayout）克隆一份、字段/index 占位符烘成当前项字面值，注入到父 VLayout 的 children 中；注入项就是父容器的直接成员，原生参与布局与事件。点「选中」经 repeater_context / repeater_item_field 反查当前项。"
+                font-size: 13px
+                color: #606266
+                width: match_parent
+                height: wrap_content
+                multiline: true
+            }
+
+            # Repeater 挂载的父布局容器（wrap_content 高度，随项数动态变化）
+            VLayout {
+                id: repeater_host
+                width: match_parent
+                height: wrap_content
+                space: 6px
+                padding: 12px
+                background-color: #f5f7fa
+                border-width: 1px
+                border-color: #dcdfe6
+                border-radius: 8px
+
+                Repeater {
+                    # model / data 皆可；绑定视图 Vec 字段（须 #[derive(FieldAccessor)]）
+                    model: {{items}}
+                    # 直接子节点即委托模板，每项复制一份注入父 VLayout
+                    HLayout {
+                        width: match_parent
+                        height: 40px
+                        space: 8px
+                        padding-left: 8px
+                        padding-right: 8px
+                        v-align: center
+                        background-color: #ffffff
+                        border-radius: 6px
+                        Label { text: "第 {{index}} 项" width: 80px color: #909399 v-align: center }
+                        Label { text: {{name}} width: 0 weight: 1 height: match_parent v-align: center font-size: 15px color: #303133 }
+                        Button { text: "选中" width: 60px height: 28px h-align: center v-align: center @click: "click_repeater_item" }
+                    }
+                }
+            }
+        }
+    }
+
+    # ===== 底部状态栏：反查回显 =====
+    HLayout {
+        width: match_parent
+        height: 48px
+        space: 12px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "反查回显：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Label { text: {{status_label}} font-size: 14px color: #409EFF width: 0 weight: 1 height: wrap_content }
+    }
+}

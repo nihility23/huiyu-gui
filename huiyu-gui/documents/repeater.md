@@ -1,0 +1,105 @@
+# Repeater 重复器
+
+## 概述
+
+重复器（Repeater）是一个**非可视化容器**：绑定一个视图 `Vec` 字段，按数据项数量把「委托模板」（Repeater 的**直接子节点**）克隆若干份，把模板里的 `{{字段}}`/`{{index}}` 烘成字面值后**注入父布局容器的 children**，使每个展开项都成为父布局的直接成员、原生参与布局与事件派发。
+
+与 [List](list.md) 的区别：List 自绘行、行内子件由 List 内部管理（点击靠 `item_index` 反算）；Repeater 把每一项**真正展开成父容器里的兄弟节点**，展开项就是普通的 `Label`/`Button`/`VLayout`……布局、命中、`@click` 全部沿用框架既有机制，无需专用行协议。
+
+## 代码演示
+
+```qml
+VLayout {                       # Repeater 必须置于某个布局容器内
+    Label { text: "总计 {{count}}" }   # 顶层视图字段绑定（与 Repeater 无关）
+    Repeater {
+        model: {{items}}        # 或 data: {{items}}；绑定视图 Vec 字段
+        VLayout {               # 直接子节点 = 委托模板，每项复制一份
+            height: 44px
+            Label { text: {{name}} }         # 读当前项字段
+            Label { text: "序号 {{index}}" }  # 读当前项索引
+            Button { text: "选中" @click: onPick }
+        }
+    }
+}
+```
+
+```rust
+#[derive(Clone, Debug, huiyu_gui_macros::FieldAccessor)]
+pub struct RowData {
+    pub name: String,
+}
+
+// 视图模型需持有绑定字段：pub items: Vec<RowData>
+```
+
+## 委托（delegate）
+
+Repeater 的**全部直接子节点**整体作为委托模板：
+
+- 单一子节点（如上面那个 `VLayout`）：每项复制一份该子树。
+- 多个直接子节点：**每个子节点各自复制一份**，展开项按「每项 × 每个模板节点」的顺序连续注入到 Repeater 之后。
+
+委托模板内可用两种占位：
+
+| 占位 | 含义 | 取值来源 |
+|------|------|----------|
+| `{{字段名}}` | 当前数据项的字段值 | `Vec<T>` 的 `T`（需 `#[derive(FieldAccessor)]`），语义同 [List 的 `$字段`](list.md) |
+| `{{index}}` | 当前项序号（从 0 起） | 框架注入 |
+
+`{{字段}}` 支持三种书写形态：整值绑定 `text: {{name}}`、反引号模板 `text: \`你好 {{name}}\``、以及双引号串内混排 `text: "序号 {{index}}"`。展开时逐项烘成字面值。
+
+::: tip 未命中项字段时回退视图绑定
+若委托里写了 `{{someField}}` 而当前数据项**没有**这个字段，Repeater 不会强行清空它，而是**原样保留**为绑定，交给视图级 `{{someField}}` 属性绑定兜底解析——与自定义组件的字段透传口径一致。
+:::
+
+## Repeater Attributes
+
+| 参数 | 说明 | 类型 | 可选值 | 默认值 |
+|------|------|------|--------|--------|
+| id | 组件字符串 id | string | — | — |
+| model | 数据集合，绑定视图 `Vec<T>` 字段 | `{{字段}}` | — | — |
+| data | 与 `model` 等价的别名，二者写哪个都识别 | `{{字段}}` | — | — |
+
+::: warning Repeater 必须位于布局容器内
+展开项是作为**父容器的兄弟节点**注入并参与排布的。若把 Repeater 直接放在某个非布局叶子组件里，展开项将无处正确排布（框架会告警）。请把它放进 `VLayout` / `HLayout` / `Box` / `GridLayout` / `ScrollView` 等布局容器中。
+:::
+
+## 更新与增量复用
+
+数据源变化时 Repeater 会重排整棵视图（与 `height: wrap_content` 的 Table 同一套「克隆组件树 → 改树 → 重定位 → 重建」流程）。为尽量保留交互态：
+
+- **按 index 增量复用**：项数 3→5 时前 3 项复用原有节点（保留其 id），只在尾部补 2 份；5→2 时截断尾部。
+- **同值跳过**：项数与模板引用字段的值都未变时，直接跳过重建——点击等高频 `sync_view_data` 路径不会反复重排一个内容稳定的 Repeater。
+
+## 事件与当前项反查
+
+注入项里的 `@click` 等事件照常工作（依赖新分配的唯一 id，彼此不冲突）。若回调需要知道「点的是第几项 / 该项的字段值」，可用命令式反查通道：
+
+```rust
+// event.widget_id 为被点击的注入子件（或其任意后代）id：
+if let Some((repeater_id, item_index)) =
+    WidgetFactory::repeater_context(view_id, event.widget_id) {
+    // 该项绑定字段值：
+    let name = WidgetFactory::repeater_item_field(view_id, event.widget_id, "name");
+    info!("第 {item_index} 项被点击，name = {name:?}（repeater={repeater_id}）");
+}
+```
+
+| API | 作用 |
+|------|------|
+| `WidgetFactory::repeater_context(view_id, widget_id)` | 反查注入子件所属的 `(repeater_id, item_index)`；传注入项本身或其任意后代 id 均可命中 |
+| `WidgetFactory::repeater_item_field(view_id, widget_id, field)` | 反查注入子件当前项的指定字段值 |
+
+::: tip 回调内的便捷门面
+在 `#[callback]` 里通常拿不到 `view_id`，可直接用 `global_api` 的同名门面（内部自取当前视图 id）：
+`global_api::repeater_context(event.widget_id)` 与 `global_api::repeater_item_field(event.widget_id, "name")`。
+:::
+
+## 暂不支持（v1）
+
+- 仅支持绑定视图 `Vec` 字段（`model` / `data: {{field}}`）；不支持 QML 的 `model: N` 静态计数与内联字面数组。
+- 不做虚拟化（与 List 首版口径一致），大列表性能留待后续。
+
+## 完整示例
+
+启动中心 → 「Repeater 重复器」卡片 → 进入独立演示页 `ac/repeater`：静态展开、反查当前项、数据变化（追加 / 移除 / 重置）触发按 index 增量复用一并演示。源码见 `huiyu-gui-example/src/view/repeater.rs` 与 `huiyu-gui-example/assets/ui/ac/repeater.ui`。

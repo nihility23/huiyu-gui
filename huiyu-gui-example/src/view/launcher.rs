@@ -19,6 +19,7 @@
 //! - `ac/launcher` → 运行期权限   `ac/permissions`         （VLayout 根，网络/摄像头/麦克风授权页，Android 主用）
 //! - `ac/launcher` → 无边框窗口   `ac/borderless_window`   （Window 根，borderless，唯一保留 Window 的示例）
 //! - `ac/launcher` → 回调压力夹具 `ac/callback_stress`      （VLayout 根，「回调不阻塞 UI 渲染」四端验收页）
+//! - `ac/launcher` → Repeater 重复器 `ac/repeater`          （VLayout 根，model 绑定 Vec · 委托逐项注入父布局）
 //!
 //! 导航约定：统一走 `navigate_to_view`，由**目标视图的根类型**决定导航方式：
 //! 目标是 `Window` 根 → 新开一个顶层窗口；目标是非 `Window` 根（如 `ac/all_components` 的 `VLayout`）
@@ -76,6 +77,8 @@ impl Launcher {
     #[callback] pub async fn goto_permissions(&mut self) { enter("ui/ac/permissions"); }
     /// 回调压力夹具：验收「回调不阻塞 UI 渲染」用的一页读数（非组件展示，见 view/callback_stress.rs）
     #[callback] pub async fn goto_callback_stress(&mut self) { enter("ui/ac/callback_stress"); }
+    /// Repeater 重复器：model 绑定视图 Vec 字段、委托逐项克隆注入父布局的独立示例页（见 view/repeater.rs）
+    #[callback] pub async fn goto_repeater(&mut self) { enter("ui/ac/repeater"); }
 
     /// 无边框窗口演示：`ac/borderless_window` 根为 Window → `navigate_to_view` 另开新窗——
     /// 系统边框仅建窗时生效，原地导航复用旧窗口时 borderless 属性不起作用。

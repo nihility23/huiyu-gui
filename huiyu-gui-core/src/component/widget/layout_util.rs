@@ -12,7 +12,7 @@
 //! - 尺寸：显式像素 > `wrap_content` 内容测量（[`size_or`]，与主引擎 `get_dimension` 同源）
 //!   > 宿主兜底，三者不可混为一谈。
 
-use huiyu_gui_ui::tree::locate::{content_size, get_padding, is_hidden_component};
+use huiyu_gui_ui::tree::locate::{content_size_with_width, get_padding, is_hidden_component};
 use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
 
 /// 读取像素属性：`px` / `dp` / `pt` / `hx` 换算与各容器原 `get_attr_px` 一致。
@@ -41,9 +41,19 @@ pub(crate) fn size_or(c: &Component, key: &str, fallback: f32) -> f32 {
 }
 
 /// 显式声明了 `wrap_content` 时的内容自然尺寸；其它取值（像素 / match_parent / 未写）返回 `None`。
+///
+/// 无可用宽度上下文的版本（多行 Label 高度会因取不到宽度回退单行）——仅在调用方本就无从得知
+/// 落位宽度时使用。若手头有子件的实际落位宽度，应改调 [`wrap_size_w`] 传入，以免滚动容器内的
+/// `width: match_parent` 多行 Label 被按单行测量、渲染时软换行溢出。
 pub(crate) fn wrap_size(c: &Component, key: &str) -> Option<f32> {
+    wrap_size_w(c, key, 0.0)
+}
+
+/// [`wrap_size`] 的带宽度上下文版本：`available_width` 为子件在容器内的实际落位宽度，
+/// 用于多行 Label 按宽度估算行数（与主布局 `get_dimension` 传 available_width 同源）。
+pub(crate) fn wrap_size_w(c: &Component, key: &str, available_width: f32) -> Option<f32> {
     if matches!(c.attributes.get(key), Some(AttrValue::WrapContent)) {
-        Some(content_size(c, if key == "height" { "height" } else { "width" }))
+        Some(content_size_with_width(c, if key == "height" { "height" } else { "width" }, available_width))
     } else {
         None
     }

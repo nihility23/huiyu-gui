@@ -348,8 +348,20 @@ Window {
                         @click: "goto_bubble_stop"
                     }
 
+                    # 卡片：Repeater 重复器（model 绑定视图 Vec 字段 · 委托逐项克隆注入父布局）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #f2ecff border-radius: 10px h-align: center v-align: center
+                                Label { text: "重" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
+                            Label { text: "Repeater 重复器" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "model 绑定 Vec · 委托逐项克隆注入父布局" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        @click: "goto_repeater"
+                    }
+
                     # 占位格（保持 5 列等宽网格对齐）
-                    VLayout { width: 0 height: match_parent weight: 1 }
                     VLayout { width: 0 height: match_parent weight: 1 }
                     VLayout { width: 0 height: match_parent weight: 1 }
                     VLayout { width: 0 height: match_parent weight: 1 }

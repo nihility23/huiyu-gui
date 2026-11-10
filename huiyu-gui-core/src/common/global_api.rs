@@ -696,6 +696,26 @@ pub fn request_data_sync(view_id: ViewId) {
     WidgetFactory::request_data_sync(view_id)
 }
 
+/// 反查**当前视图**内某注入子件所属 Repeater 的上下文 `(repeater_widget_id, item_index)`
+/// （转发 [`WidgetFactory::repeater_context`]，`view_id` 取 [`get_current_view_id`]）。
+///
+/// 供 Repeater 委托内 `@click` 回调回答「点的是第几项」：形参 `widget_id` 即回调
+/// `event.widget_id`（注入项自身或其任意后代 id 均可命中）。非 Repeater 注入子件返回 `None`。
+pub fn repeater_context(widget_id: u64) -> Option<(u64, usize)> {
+    let view_id = get_current_view_id()?;
+    WidgetFactory::repeater_context(view_id, widget_id)
+}
+
+/// 反查**当前视图**内某 Repeater 注入子件当前项的指定字段值
+/// （转发 [`WidgetFactory::repeater_item_field`]，`view_id` 取 [`get_current_view_id`]）。
+///
+/// 委托内 `@click` 回调可用 `event.widget_id` + 字段名读出被点项的数据（字段名即委托里
+/// `{{字段}}` 引用的名）。命中依赖 [`repeater_context`]，非注入子件返回 `None`。
+pub fn repeater_item_field(widget_id: u64, field: &str) -> Option<String> {
+    let view_id = get_current_view_id()?;
+    WidgetFactory::repeater_item_field(view_id, widget_id, field)
+}
+
 /// 运行期设置**当前活跃窗口**的渲染分辨率缩放比（M19·T2「性能档」，转发
 /// [`Application::set_render_scale`]）。`1.0` 逐像素（默认），`0.5` 只按 1/4 像素数
 /// 光栅化 + 上传（Retina 软路径提速），合法区间 `(0, 4]`。

@@ -5867,8 +5867,11 @@ impl ScrollView {
                 // 叶子控件：显式 `height: wrap_content` 与「未写 height」不是一回事——前者必须
                 // 按内容测量（与主布局引擎 `get_dimension` 同源），否则内联文字 Switch 这类
                 // 组件会被缺省 40 高压扁，胶囊里放不下自己的文字；后者仍沿用历史缺省。
-                let _ = width;
-                layout_util::wrap_size(c, "height").unwrap_or(40.0)
+                // 关键：把本叶子在容器内的实际落位宽度 `width` 透传给内容测量——多行 Label
+                // （`multiline: true` + `width: match_parent` + `height: wrap_content`）的行数
+                // 只能由宽度算出；丢宽度会让它按单行测量、而渲染时 `render_multiline` 按真实宽度
+                // 软换行成多行，文字便溢出卡片/重叠下一件（launcher 卡片描述即此场景）。
+                layout_util::wrap_size_w(c, "height", width).unwrap_or(40.0)
             }
         }
     }

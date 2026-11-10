@@ -115,6 +115,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("PropertyAnimation", &["auto-start", "duration", "easing", "entity", "from", "loop", "property", "reverse", "target", "to"]),
     pair("QrCode", &["background-color", "color", "data", "level", "quiet-zone", "text", "value"]),
     pair("Radio", &["border-color", "direction", "font-size", "item-height", "radio-size", "spacing"]),
+    pair("Repeater", &["data", "id", "model"]),
     pair("RichEditor", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "id", "line-height", "name", "placeholder", "readonly", "rows", "scroll-easing", "scroll-inertia", "value"]),
     pair("Scene3D", &["id"]),
     pair("ScrollView", &["background-color", "border-color", "border-radius", "border-width", "grid-color", "grid-size", "scroll-easing", "scroll-inertia", "scroll-speed", "space"]),
@@ -183,7 +184,7 @@ pub const CONTAINERS: &[&str] = &[
 ];
 
 /// 数据绑定类（支持 `data="{{list}}"` / `{{field}}` 行绑定）。
-pub const DATA_BOUND: &[&str] = &["List", "Tree", "Table", "Select", "Cascader", "TreeSelect", "Radio", "MenuBar", "ToolBar", "Steps", "Breadcrumb"];
+pub const DATA_BOUND: &[&str] = &["List", "Tree", "Table", "Select", "Cascader", "TreeSelect", "Radio", "MenuBar", "ToolBar", "Steps", "Breadcrumb", "Repeater"];
 
 /// 保留结构/元标签（M22 命名冲突守卫的补充权威源）：这些标签**由父容器在 `create_widget`
 /// 阶段就地解析并内部消费**、或为**框架特殊节点**，本身不建独立 widget、不进 `ATTRS`（非可创建
@@ -249,7 +250,7 @@ pub fn category(tag: &str) -> Category {
         "ScrollView" | "Collapse" | "Tab" | "Canvas" | "Mask" | "MouseArea" | "Surface" | "Carousel" | "Swipelayout" => Category::Container,
         "Label" | "Link" | "Divider" | "Image" | "Badge" | "QrCode" | "Barcode" | "Code" | "Tooltip" => Category::Basic,
         "Button" | "Input" | "TextArea" | "RichEditor" | "CheckBox" | "Switch" | "Radio" | "Slider" | "Select" | "ColorPicker" | "DatePicker" | "Cascader" | "TreeSelect" | "Upload" | "FormItem" => Category::Form,
-        "List" | "Tree" | "Table" => Category::Data,
+        "List" | "Tree" | "Table" | "Repeater" => Category::Data,
         "Loading" | "Progress" | "Notification" | "MessageBox" | "ProgressDialog" => Category::Feedback,
         "Breadcrumb" | "Steps" | "Pagination" | "MenuBar" | "ToolBar" | "SpeedDial" => Category::Navigation,
         "Video" | "Audio" | "SpriteAnimation" | "FrameAnimation" | "Scene3D" | "Html" => Category::Media,
@@ -476,6 +477,7 @@ pub const TOOLBOX: &[(&str, &str)] = &[
     ("List", "列表 List"),
     ("Tree", "树形控件 Tree"),
     ("Table", "表格 Table"),
+    ("Repeater", "重复器 Repeater"),
     // —— 反馈 Feedback ——
     ("Progress", "进度条 Progress"),
     ("Loading", "加载中 Loading"),
@@ -889,6 +891,16 @@ pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
                 ("background-color", "#f7f8fa"),
             ],
             children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Repeater",
+        TemplateSpec {
+            // 重复器：绑定视图 Vec 字段（model/data），直接子节点为委托模板，逐项克隆注入父布局容器。
+            props: &[("model", "{{items}}")],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"{{name}}\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+            ],
         },
     ),
     // ===================== 反馈 Feedback =====================

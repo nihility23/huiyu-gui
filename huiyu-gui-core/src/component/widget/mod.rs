@@ -25,6 +25,8 @@ pub mod float_layout;
 // 供 List/Tree/Table/Tab/ScrollView/Dialog/Drawer/FloatLayout/Splitter 复用。
 pub(crate) mod layout_util;
 pub mod list;
+// 重复器（类 QML Repeater）：绑定视图 Vec 字段，把委托模板克隆注入父布局容器展开。
+pub mod repeater;
 pub mod tab;
 pub mod scrollview;
 pub mod select;
