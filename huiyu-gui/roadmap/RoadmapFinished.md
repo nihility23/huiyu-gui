@@ -1818,3 +1818,125 @@ G2–G6 依本验收条款降级登记不做；G1/G7 维持已定案。
   粒度天然是「件」级，同型冒泡 + 祖先侧 opt-in 使误触发面很窄，宿主内部件 N2/N4 不在本通道覆盖；
   定案依据与用法见 `documents/widget_factory.md` §13「设计定案」）
 - ⑤ 嵌套交互实机手感（点内层只触发内层）→ **随关闭结清**（无头门禁 + example 演示页 `ac/bubble_stop` 已交付）
+
+---
+
+## M29 · 布局能力补齐（P1）——已交付部分（G0 + G1，2026-11-10）
+
+> **触发来源**：用户 2026-11-10「按收益最大化，先开始一部分」的点名开工；从 M29 六档里取
+> G0 + G1 两档（余下未完成项 —— 含本批新拆出的 G1b / G1c / G6 / G7 —— 留在
+> [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中)）。
+> **选取判据**：改动全部落在 `locate.rs` 局部、不动主遍历结构；新属性**默认值等于当前行为**；
+> 且 G0 处置的是当下唯一「正在误导用户」的真实缺陷。
+> **本批次不含 G5 别名**——立项时的「零逻辑成本」判断经源码核实为假，理由与更正见下文「立项口径更正」。
+
+### G0 · `align` / `gravity` 从空头登记变为真实消费 + 防复发门禁
+
+改造前的事实（不是推测）：`align` 与 `gravity` 自始登记在 `catalog::UNIVERSAL_ATTRS`，
+但**全仓零消费点** —— 写了既不报错、也完全不生效，而设计器属性面板（`workbench.rs:225` 消费
+`UNIVERSAL_ATTRS`）还把它当合法项渲染出来。同批核出另外两条同族死登记：`border-style`
+（全仓仅出现在 catalog 表里一处）、`opacity`（`widget_trait.rs` 有 `TODO: Widget trait 暂不支持
+opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量实测均为 **0**，故实现即纯增益、零回归面。
+
+- **语义定档**：`gravity` / `align` 同义，是 `h-align` + `v-align` 的**双轴复合简写**，
+  不引入第三套对齐语义。逐轴独立回落链条：**子件显式 `h-align`/`v-align` > 子件 `gravity`
+  > 容器显式 `h-align`/`v-align` > 容器 `gravity` > `left` / `top`**。
+  单方位词只定一个轴（`gravity: bottom` 不改变水平轴，继续回落容器默认），
+  组合值 `"left|bottom"` 逐轴各定其一。
+- **词表源**：救活 `huiyu-gui-ui/src/style/gravity.rs` 的 `Gravity` 枚举（此前是无人消费的
+  历史遗留代码），而非另造第二套词汇 —— 两套词汇迟早分叉，正是本档要堵的洞。
+  连字符写法归一为下划线后查表，大小写不敏感；不可识别的词按「该轴未声明」逐级回落，不猜方位。
+- **`border-style`**：从 `UNIVERSAL_ATTRS` **摘除**（彻底死登记，无任何接线可能，留着只是继续误导）。
+- **`opacity`**：本批**不接**。它需要 Widget trait 级 alpha 通道（`:2328` 的 TODO 是硬前提），
+  还要与伪类色、`Label` 自绘、动画目标属性三处对齐口径，与「不动主结构」的批次约束冲突
+  ⇒ 显式落进 `UNIVERSAL_ATTR_EXCEPTIONS` 表并写明理由，转为待排期项。
+- **门禁⑭（防复发，本档真正的长期价值）**：`catalog.rs` 新增
+  `every_universal_attr_has_a_consumption_point` —— `UNIVERSAL_ATTRS` 每一项都必须在
+  「工厂臂 `widget_trait.rs` / 布局 `locate.rs` / 构建期 `widget_factory.rs`」三处之一以
+  `"{attr}"` 字面量出现，否则必须在 `UNIVERSAL_ATTR_EXCEPTIONS` 里带一行理由显式认领。
+  配套三条同族门禁：
+  - `universal_attr_exceptions_are_still_needed` —— **反向追踪**：例外条目一旦有了消费点就该摘掉，
+    防这张表积累成「永久豁免清单」；
+  - `universal_attr_exceptions_carry_reasons` —— 表体卫生：理由长度阈值挡住「理由: 待定」这类占位；
+  - `strip_test_modules_actually_strips` —— **门禁的机器自检**：扫描前须真把 `#[cfg(test)]` 模块
+    整块剥掉（大括号配平），否则测试夹具里遍地的 `"gravity"` 字面量会让门禁悄悄退化成永远放行。
+    这条是防「静默失效」的 —— 静默失效比报错更难发现。
+  口径局限已在门禁文档注释里诚实标注：源码字面量级真验证能拦「登记了但完全没人读」，
+  拦不住「读了但读错分支」，后者仍由各条金标测试负责。
+- **反向对照已实测**（门禁不是写完就信）：临时往 `UNIVERSAL_ATTRS` 塞 `made-up-attr`
+  ⇒ 门禁⑭ 红并精确列出该属性；临时给已有消费点的 `gravity` 加例外条目 ⇒ 反向追踪门禁红。
+  两次对照通过后还原。
+
+### G1 · `justify-content` 主轴剩余空间分布
+
+- **取值**：`start`（缺省 = 历史行为）/ `end` / `center` / `space-between` / `space-around`
+  / `space-evenly`；另容忍 `flex-start` / `flex-end` 写法。
+- **实现口径**：**循环后整体平移**，不在循环内改起始 offset —— `offset_x/offset_y` 走到循环末尾
+  恰好已等于已用主轴长度（含 `(n−1)×space` 与逐件 margin），直接拿来算余量即可，省掉一次重复
+  测量 pass。`LayoutResult` 存**绝对坐标**，故平移必须**递归**到子树（`translate_result`），
+  只改顶层会让内容留在原地。
+- **流式下标必须单独记录**：`TabPage`/`TabItem` 在循环里 `continue` 不 push，浮层与 `hidden`
+  件 push 但不占流位 ⇒ 不能用子索引 `i` 反推，故新增 `flow_positions` 记下真正参与主轴分布的
+  `results` 下标。
+- **三条边界**：主轴方向存在 `weight` 时跳过（余量已被权重吃满，再分布是双重分配）；
+  内容溢出（`slack < 0`）时钳 0，绝不把子件往回推成重叠；`wrap_content` 容器里可用≈已用
+  ⇒ `slack≈0` ⇒ 各模式自动退化回 `start`，无需特判分支。
+- **作用面**：仅 `HLayout` / `VLayout`（顺序流容器有主轴）。`BoxLayout` / `FrameLayout`
+  是叠放语义、`GridLayout` 是等分单元语义，都**无主轴**，不消费该属性。
+
+### 交付物
+
+| 位置 | 内容 |
+|------|------|
+| `huiyu-gui-ui/src/tree/locate.rs` | `gravity_pair` / `effective_h_align` / `effective_v_align` / `translate_result`；顺序流与 Box 流两条路径的容器默认与子件覆盖共用同一回落出口；`justify-content` 分布段；新增 `use crate::style::gravity::Gravity` |
+| `huiyu-gui-core/src/catalog.rs` | `UNIVERSAL_ATTRS` 摘 `border-style`、加 `justify-content`；`guess_kind` 把 `align`/`gravity`/`justify-content`/`h-align`/`v-align` 归入 Enum；门禁⑭ 四条 + `UNIVERSAL_ATTR_EXCEPTIONS` + `strip_test_modules` |
+| `huiyu-gui/documents/container.md` | 「gravity / align（双轴对齐简写）」新节、`justify-content` 用法与三条边界、属性表两行、FAQ 两条（写了没反应的四种排查、组合值必须加引号）、实现位置补登 |
+
+### 验收
+
+1. **金标测试 8 条**（`locate.rs::tests`）：`gravity` 与 `align` 同义且等价于逐轴合写、
+   单轴 token 不拽另一轴、显式 `h-align` 压过简写、不可识别词逐级回落 + 缺省仍左上角（零回归）、
+   `justify-content` 五档逐位落位、负 slack 钳位、权重占满时不位移、平移递归到子树、
+   组合值引号硬约束。
+2. **门禁全绿**：`ui` 85 测 / `core` 654 测 / `common` 2 测，0 失败；
+   `designer` + `example` `cargo check` 通过。
+3. **零回归的实证**（不靠「默认值等于当前行为」这句话）：`grep` 全仓 `.ui` 资产，
+   `gravity` / `justify-content` / `border-style` 使用量 **0**，`align:` 命中全是 Divider 的
+   `text-align:`（另一属性）；同时 `c1_styled_fixed_point_over_corpus` 与
+   `every_shipped_ui_asset_parses` 两条语料级测试继续绿 ⇒ 既有页面逐位不变。
+4. **实测钉死的词法事实**（不是推断）：裸写 `gravity: left|bottom` 会走 `tokenizer.rs:278`
+   的「未识别字符」分支**直接 panic**（该处注释记载了历史上同类 panic 曾在 GUI 里打死 UI 线程
+   致整窗卡死的事故），而非静默忽略；而 `space-between` / `center_horizontal` 这类**连字符**
+   取值裸写合法。⇒ 文档措辞按实测写（「必须加引号，裸写会 panic」），并由
+   `composite_gravity_value_requires_quotes` 常驻钉住；将来若给词法器放开 `|`，该测试会红并提醒
+   同步放开文档。
+
+### 本批未覆盖面（已回登记为未完成项，勿当作已交付）
+
+| 档 | 缺口与实测依据 |
+|----|----------------|
+| **G1b** | 走 `layout_util.rs` 自建件落位的 9 类自绘容器（`Table` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `Splitter` / `ScrollView` / `FloatLayout`）**尚未**消费 `gravity` / `justify-content`。实测形态更细一层：`layout_util.rs` 内 `gravity` 与 `h-align` **零命中**，需要对齐的容器各自读逐轴且各写各的回落（`tab.rs:4077`/`:4138` 直接 `attributes.get("h-align")`、`list.rs:413`、`tree.rs:1827`、`widget_trait.rs:12491` 读 `v-align`），而 `FloatLayout` / `Dialog` / `Drawer` 这类走绝对定位者本就**无交叉轴语义** ⇒ 接入只能复用 `locate.rs` 的三个回落函数、**不得**另造词表，且无交叉轴语义者须在文档里**明确列为不适用**而不是留成静默无效 |
+| **G1c** | **五处同步的 ⑤ 演示页未做** —— example 资产与源码内 `justify-content` / `gravity` 零命中 ⇒ G0/G1 的同步口径**尚未闭环** |
+| **G6** | `opacity` 仍未接线（缺 Widget trait 级 alpha 通道），当前以门禁⑭ 例外表带理由认领 |
+| **G7** | 词法器未放开 `|` ⇒ 组合值裸写仍 panic，只能加引号 |
+| 判据 1 | `scripts/verify_layout_parity.ps1` **未跑**（需 GUI 会话做截屏比对）⇒「既有页面像素级不变」现阶段只有无头证据 |
+
+### 立项口径更正（G5 别名，勿再按原判断施工）
+
+原登记写的是「`Row` → `HLayout`、`Column` → `VLayout` 进 `ALIASES`，零逻辑成本」。经源码核实**为假**：
+
+1. **`Column` 这个名字已经被占用了**：它是 `Table` 的**列结构性 tag**（`RESERVED_TAGS` 在列，
+   `widget_trait.rs:14895`/`:14913` 与 `widget_factory.rs` 五处 `component.tag == "Column"` 消费）。
+   做别名等于把表格列定义抢成竖向容器，必破版。`Row` 同理需重新提名。
+2. **别名不是"加一行表"**：`ALIASES` 表 + `canonical()` 只在 catalog / designer 反查面消费，
+   **不在构建主路径上**。既有别名（`Text`/`TextInput`/`ProgressBar`…）的真实形态是**工厂 match 臂的
+   `|` 分支**（`widget_trait.rs:12449` `"Label" | "Text" =>`），与 catalog 注释所述一致。
+3. **容器 tag 是硬编码字符串匹配**：`VLayout` 在全仓有 40+ 处 `"VLayout"` 字面量判定
+   （`widget_factory.rs` 12 处、`tab.rs` 10 处、`scrollview.rs` 7 处、`list.rs` 6 处、
+   `locate.rs` 若干），布局侧 `is_vertical = parent.tag == "VLayout"` 更是只认一个名字。
+   ⇒ 只加 `ALIASES` 行的结果是**新的空头登记**：目录里查得到、设计器里拖得出、构建时认不出，
+   或更糟——被 `expand_custom_components` 之类按 tag 分流的路径静默走偏。
+
+**结论**：G5 的前置是「在 `locate` / 工厂之前的**某个统一位置**做 tag 归一（一次树遍历）」。
+该位置尚未定档，定档之前 G5 不得开工。已把这段事实与三条证据回写进
+[Roadmap · M29·G5](Roadmap.md#m29--布局能力补齐p1进行中)，就地替换原来的「零逻辑成本」表述。
