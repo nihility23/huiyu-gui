@@ -37,11 +37,32 @@ impl RepeaterItem {
     }
 }
 
+/// 嵌套演示的**内层**数据项：`name` 对应内层委托里的 `{{name}}`。
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct NestedRow {
+    #[key]
+    pub id: u64,
+    pub name: String,
+}
+
+/// 嵌套演示的**外层**数据项（一个分组）：`title` 对应外层委托 `{{title}}`，
+/// `rows: Vec<NestedRow>` 是内层 Repeater 的 `model: {{rows}}` 数据源——
+/// `#[derive(FieldAccessor)]` 为 `Vec` 字段生成 `get_field_items`，供内层就地取子列表。
+#[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
+pub struct NestedGroup {
+    #[key]
+    pub id: u64,
+    pub title: String,
+    pub rows: Vec<NestedRow>,
+}
+
 /// Repeater 演示视图模型
 #[view("ui/ac/repeater.ui")]
 pub struct RepeaterDemo {
     /// Repeater `model: {{items}}` 绑定的数据源；委托按此数量克隆展开并注入父布局
     pub items: Vec<RepeaterItem>,
+    /// 嵌套演示 `model: {{groups}}` 绑定的外层数据源；每个分组的 `rows` 再由内层 Repeater 展开
+    pub groups: Vec<NestedGroup>,
     /// 反查回显（`{{status_label}}` 绑定）：点第几项、该项 name；数据变化时的当前项数
     pub status_label: String,
     /// 当前项数（`{{item_count}}` 绑定），与 `items.len()` 同步，便于在页头读数显示
@@ -55,6 +76,25 @@ const SEED_ITEMS: [(u64, &str); 3] = [
     (3, "第三项"),
 ];
 
+/// 嵌套演示的种子分组：每个分组自带若干行（`rows`），由内层 Repeater 逐项展开。
+fn seed_groups() -> Vec<NestedGroup> {
+    vec![
+        NestedGroup {
+            id: 1,
+            title: "分组 A".to_string(),
+            rows: vec![
+                NestedRow { id: 11, name: "A-1".to_string() },
+                NestedRow { id: 12, name: "A-2".to_string() },
+            ],
+        },
+        NestedGroup {
+            id: 2,
+            title: "分组 B".to_string(),
+            rows: vec![NestedRow { id: 21, name: "B-1".to_string() }],
+        },
+    ]
+}
+
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl RepeaterDemo {
     /// 「← 返回首页」：本页根为 VLayout（非 Window），原地替换回启动中心（不新开窗口）
@@ -67,6 +107,7 @@ impl RepeaterDemo {
     async fn on_create(&mut self) {
         debug!("[RepeaterDemo] View created, seeding {} items", SEED_ITEMS.len());
         self.items = SEED_ITEMS.iter().map(|(id, name)| RepeaterItem::new(*id, name)).collect();
+        self.groups = seed_groups();
         self.item_count = self.items.len();
         self.status_label = "（尚未点击任何 Repeater 项）".to_string();
     }
@@ -86,6 +127,29 @@ impl RepeaterDemo {
             None => {
                 self.status_label = "未反查到 Repeater 项（该按钮不是注入子件？）".to_string();
                 debug!("[RepeaterDemo] reverse lookup missed widget_id={}", widget_id);
+            }
+        }
+    }
+
+    /// 嵌套内层行 `@click`：就近 `repeater_item_field` 读内层项 `name`；外层 `title` 不在
+    /// 内层项上，用 `repeater_item_field_path` 沿嵌套链向外层查找；`repeater_context_path`
+    /// 给出 outer→inner 完整链长（本例为 2）。
+    #[callback]
+    async fn click_nested_row(&mut self, event: &Event) {
+        let widget_id = event.widget_id;
+        match global_api::repeater_context(widget_id) {
+            Some((_inner_rid, inner_index)) => {
+                let row_name = global_api::repeater_item_field(widget_id, "name").unwrap_or_default();
+                let group_title = global_api::repeater_item_field_path(widget_id, "title").unwrap_or_default();
+                let depth = global_api::repeater_context_path(widget_id).map(|p| p.len()).unwrap_or(0);
+                self.status_label = format!(
+                    "嵌套点击：分组「{}」内第 {} 行 = {}（嵌套链深 {}）",
+                    group_title, inner_index + 1, row_name, depth
+                );
+                debug!("[RepeaterDemo] nested row clicked: group={} name={} depth={}", group_title, row_name, depth);
+            }
+            None => {
+                self.status_label = "未反查到嵌套内层项".to_string();
             }
         }
     }
@@ -139,7 +203,10 @@ mod tests {
         // Repeater 标签、model 绑定与关键回调齐备
         assert!(ui.contains("Repeater {"), "missing Repeater tag");
         assert!(ui.contains("model: {{items}}"), "missing model binding");
-        for h in ["click_repeater_item", "append_item", "remove_last", "reset_items", "goto_examples_home"] {
+        // 嵌套：外层 groups + 内层 rows 两个 model 绑定，及嵌套行点击回调。
+        assert!(ui.contains("model: {{groups}}"), "missing nested groups binding");
+        assert!(ui.contains("model: {{rows}}"), "missing nested rows binding");
+        for h in ["click_repeater_item", "append_item", "remove_last", "reset_items", "goto_examples_home", "click_nested_row"] {
             assert!(ui.contains(h), "missing callback {h}");
         }
     }

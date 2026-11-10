@@ -226,6 +226,7 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
     let mut set_arms = Vec::new();
     let mut get_arms = Vec::new();
     let mut get_field_any_arms = Vec::new();
+    let mut get_field_items_arms = Vec::new();
 
     // 查找被 #[key] 标记的字段
     let mut key_field_ident: Option<Ident> = None;
@@ -251,6 +252,21 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
         get_field_any_arms.push(quote! {
             #field_name_str => Some(Box::new(self.#field_ident.clone()) as Box<dyn ::std::any::Any + Send + Sync>),
         });
+
+        // get_field_items 只为 `Vec<T>` 字段生成：把子列表元素逐项包成 Box<dyn ListItemData>，
+        // 供嵌套 Repeater 就地读取「外层当前项」的子列表（元素需实现 ListItemData，
+        // 如 derive(FieldAccessor) 的子结构体或基础类型）。
+        if ty_str.starts_with("Vec<") {
+            get_field_items_arms.push(quote! {
+                #field_name_str => Some(
+                    self.#field_ident
+                        .iter()
+                        .cloned()
+                        .map(|i| Box::new(i) as Box<dyn ::huiyu_gui::core::component::widget::list::ListItemData>)
+                        .collect(),
+                ),
+            });
+        }
 
         let (_variant, extract_expr, wrap_expr) = match ty_str.as_str() {
             "bool" => ("Bool", quote! { if let ::huiyu_gui::common::Value::Bool(v) = value { self.#field_ident = v; } }, quote! { ::huiyu_gui::common::Value::Bool(self.#field_ident) }),
@@ -386,6 +402,13 @@ pub fn field_accessor_derive(input: TokenStream) -> TokenStream {
             fn get_field_any(&self, name: &str) -> Option<Box<dyn ::std::any::Any + Send + Sync>> {
                 match name {
                     #(#get_field_any_arms)*
+                    _ => None,
+                }
+            }
+
+            fn get_field_items(&self, name: &str) -> Option<Vec<Box<dyn ::huiyu_gui::core::component::widget::list::ListItemData>>> {
+                match name {
+                    #(#get_field_items_arms)*
                     _ => None,
                 }
             }

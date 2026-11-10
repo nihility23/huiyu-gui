@@ -38,6 +38,11 @@ pub trait ListItemData: Send + Sync + 'static {
     /// 的结构体）擦除成 `Box<dyn Any>`，导致 `display_value` 无法读取字段、
     /// 退化为 `format!("{:?}", &dyn Any)` 而显示 "Any { .. }"。
     fn clone_box(&self) -> Box<dyn ListItemData>;
+    /// 按字段名把某个 `Vec<T>` 字段取为子列表数据项，供嵌套 Repeater 就地读取
+    /// 「外层当前项」的子列表。默认 `None`（基础类型 / String / 无子列表字段的项）。
+    fn get_field_items(&self, _name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
+        None
+    }
 }
 
 // 基础类型的 ListItemData 实现：字段名为空或 "value" 时返回自身字符串值
@@ -98,6 +103,12 @@ pub trait FieldGettable {
         let _ = name;
         None
     }
+
+    /// 按字段名把某个 `Vec<T>` 字段取为子列表数据项，供嵌套 Repeater 读取「外层当前项」
+    /// 的子列表。由 `#[derive(FieldAccessor)]` 对 `Vec<T>` 字段生成；默认 `None`。
+    fn get_field_items(&self, _name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
+        None
+    }
 }
 
 impl<T> ListItemData for T
@@ -115,6 +126,10 @@ where
     }
     fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(self.clone()) }
     fn clone_box(&self) -> Box<dyn ListItemData> { Box::new(self.clone()) }
+    // 转发到 `FieldGettable::get_field_items`（完全限定以避开与 `ListItemData` 同名方法的歧义）。
+    fn get_field_items(&self, name: &str) -> Option<Vec<Box<dyn ListItemData>>> {
+        FieldGettable::get_field_items(self, name)
+    }
 }
 
 /// 选择模式枚举

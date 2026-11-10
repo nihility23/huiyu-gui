@@ -211,16 +211,27 @@ Window {
     # 按下/点击信号，右键恒经 @contextmenu 派发，故不需放开左键通道也不影响 B1 取点）。
     # `@select` 命中的是叶子项，回调按 label 分发；弹出前已把被右击组件设为当前选中，
     # 所以各项都作用于 selected_path（与工具条/键盘共用同一套 do_* 动作体，不分叉语义）。
+    # `shortcut:` **只是画在行尾的提示文字**（框架不给 ContextMenuItem 注册按键），真按键一律由
+    # `on_designer_key` 的分支落地——两边必须同键同义，改这里记得同步改视图侧，
+    # 测试 menu_shortcut_hints_are_all_bound_in_key_handlers 与 context_menu_items_are_all_dispatched_in_select_callbacks 会拦。
+    # 尺寸：本组件不声明 width，走浮层默认 200（够放标签 + 行尾提示不重叠）；绘制高度按项数自适应
+    # （项 32px、分割线 9px），声明的 height 只当弹出定位时的下限用；贴窗口右下缘会自动向左/上翻转避让。
     ContextMenu {
         name: "canvas_ctx"
         close-on-click-outside: true
-        ContextMenuItem { label: "复制节点" }
-        ContextMenuItem { label: "粘贴到此处" }
-        ContextMenuItem { label: "删除节点" }
+        # 剪贴板组：三项只作用于**主选件**（多选时不会把整组一起复制/剪切）。
+        ContextMenuItem { label: "剪切节点" shortcut: "Ctrl+X" }
+        ContextMenuItem { label: "复制节点" shortcut: "Ctrl+C" }
+        ContextMenuItem { label: "粘贴到此处" shortcut: "Ctrl+V" }
         ContextMenuSeparator { }
+        # 编辑组：副本=就地克隆(不经剪贴板)；全选只收画布根的顶层件（多选不变量是「同父」）。
+        ContextMenuItem { label: "复制副本" shortcut: "Ctrl+D" }
+        ContextMenuItem { label: "全选顶层件" shortcut: "Ctrl+A" }
+        ContextMenuItem { label: "删除节点" shortcut: "Delete" }
+        ContextMenuSeparator { }
+        # 层级组：这三个动作没有约定俗成的组合键，行尾留空即不画提示（免得承诺没接线的键）。
         ContextMenuItem { label: "上移一层" }
         ContextMenuItem { label: "下移一层" }
-        ContextMenuSeparator { }
         ContextMenuItem { label: "在布局中包裹" }
         @select: "on_canvas_ctx_select"
     }

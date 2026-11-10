@@ -36,6 +36,27 @@ pub const ANDROID_SYSTEM_FONT_PATHS: [&str; 4] = [
     "/system/fonts/DroidSansFallbackLegacy.ttf",
 ];
 
+/// iOS 系统 CJK 字体路径（按优先级）。
+///
+/// 与 [`ANDROID_SYSTEM_FONT_PATHS`] 同源、目的相同，但 iOS 的情形略不一样：
+/// fontdb 0.16 的 `load_system_fonts` 走的是**桌面路径扫描**（macOS `/System/Library/Fonts`
+/// 等，按 `target_os = "macos"` 分支），iOS（`target_os = "ios"`）走不到那条分支，
+/// `FontSystem::new()` 在 iOS 上多半同样解析不到 CJK 字面；而 [`FONT_CANDIDATE_PATHS`]
+/// （`assets/` 内嵌 + `C:/Windows/Fonts`）在 iOS 上也全 miss。字库一旦为空，shaping 里的
+/// `FontFallbackIter` 拿不到任何 face，cosmic-text 会 `expect("no default font found")` panic。
+///
+/// 这里同样**不走 AssetProvider**（`EmbeddedAssetProvider` 只认编译期内嵌表），由
+/// [`load_msyh_font`] 直接 `std::fs` 读盘。iOS 沙箱一般允许只读 `/System/Library/Fonts` 下的
+/// 系统字体（PingFang 为现代 iOS 的主 CJK 字体集合，含 SC/TC/HK 多字面，取首个即可）；
+/// 个别系统版本收紧权限时会全部 miss——此时返回 [`Err`]，交调用方 `FontSystem::new()`
+/// （fontdb 默认加载）已尽力加载的内容兜底，本分支只增不减、与 Android 口径一致。
+pub const IOS_SYSTEM_FONT_PATHS: [&str; 4] = [
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/STHeiti Light.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Heiti.ttc",
+];
+
 /// 加载微软雅黑/黑体字体（自动搜索多个可能的路径）
 ///
 /// 按 [`FONT_CANDIDATE_PATHS`] 的优先级依次尝试，取第一个能成功加载的：
@@ -45,6 +66,7 @@ pub const ANDROID_SYSTEM_FONT_PATHS: [&str; 4] = [
 /// 4. 项目资源目录下的 msyh.ttc（微软雅黑字体集合）
 /// 5. Windows 系统字体目录下的 msyh.ttc
 /// 6. Android：系统 CJK 字体（见 [`ANDROID_SYSTEM_FONT_PATHS`]，直读 `/system/fonts`）
+/// 7. iOS：系统 CJK 字体（见 [`IOS_SYSTEM_FONT_PATHS`]，直读 `/System/Library/Fonts`）
 ///
 /// # 返回值
 /// - 找到字体时返回字体数据的字节数组
@@ -63,6 +85,17 @@ pub fn load_msyh_font() -> Result<Vec<u8>, String> {
     #[cfg(target_os = "android")]
     {
         for path in ANDROID_SYSTEM_FONT_PATHS.iter() {
+            if let Ok(data) = std::fs::read(path) {
+                return Ok(data);
+            }
+        }
+    }
+
+    // iOS 兜底：直读系统字体（与 Android 对称；内嵌提供者读不到 /System/Library/Fonts）。
+    // 全 miss 时返回 Err，由调用方 FontSystem::new() 的 fontdb 默认加载继续兜底。
+    #[cfg(target_os = "ios")]
+    {
+        for path in IOS_SYSTEM_FONT_PATHS.iter() {
             if let Ok(data) = std::fs::read(path) {
                 return Ok(data);
             }

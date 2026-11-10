@@ -87,19 +87,73 @@ if let Some((repeater_id, item_index)) =
 
 | API | 作用 |
 |------|------|
-| `WidgetFactory::repeater_context(view_id, widget_id)` | 反查注入子件所属的 `(repeater_id, item_index)`；传注入项本身或其任意后代 id 均可命中 |
-| `WidgetFactory::repeater_item_field(view_id, widget_id, field)` | 反查注入子件当前项的指定字段值 |
+| `WidgetFactory::repeater_context(view_id, widget_id)` | 反查注入子件**就近**（嵌套时为最内层）的 `(repeater_id, item_index)`；传注入项本身或其任意后代 id 均可命中 |
+| `WidgetFactory::repeater_item_field(view_id, widget_id, field)` | 反查注入子件**就近项**的指定字段值 |
+| `WidgetFactory::repeater_context_path(view_id, widget_id)` | 沿嵌套链返回 **outer→inner 完整链** `[(rid, index), …]`；单层时单元素 |
+| `WidgetFactory::repeater_item_field_path(view_id, widget_id, field)` | 沿链反查字段：**就近项优先**命中，未命中则逐层向外层项查找 |
 
 ::: tip 回调内的便捷门面
 在 `#[callback]` 里通常拿不到 `view_id`，可直接用 `global_api` 的同名门面（内部自取当前视图 id）：
-`global_api::repeater_context(event.widget_id)` 与 `global_api::repeater_item_field(event.widget_id, "name")`。
+`global_api::repeater_context(event.widget_id)`、`global_api::repeater_item_field(event.widget_id, "name")`，
+以及嵌套用的 `global_api::repeater_context_path(event.widget_id)`、`global_api::repeater_item_field_path(event.widget_id, "name")`。
+:::
+
+## 嵌套（nested）
+
+Repeater 支持**逐项嵌套、任意深度**（类 QML）：内层 Repeater 的 `model` 绑定的不再是视图字段，
+而是「**外层当前项**」的一个 `Vec` 子字段——每个外层项按自己的子列表展开各自的内层内容。
+
+```qml
+VLayout {
+    Repeater {                       # 外层：model 绑视图字段 groups
+        model: {{groups}}
+        VLayout {                    # 外层委托（一个分组卡片）
+            Label { text: {{title}} }         # 外层项字段
+            HLayout {                # 内层 Repeater 须包在委托内的布局容器里
+                Repeater {           # 内层：model 绑「外层当前项」的 rows 子字段
+                    model: {{rows}}
+                    Label { text: "{{name}} #{{index}}" }   # 内层项字段 + 内层序号
+                }
+            }
+        }
+    }
+}
+```
+
+```rust
+#[derive(Clone, FieldAccessor)]
+pub struct NestedRow { pub name: String }        // 内层项：需 FieldAccessor
+
+#[derive(Clone, FieldAccessor)]
+pub struct NestedGroup {
+    pub title: String,
+    pub rows: Vec<NestedRow>,       // Vec<T> 字段：derive 生成 get_field_items 供内层取子列表
+}
+// 视图模型持有：pub groups: Vec<NestedGroup>
+```
+
+要点：
+
+- **数据来源双轨**：顶层 Repeater 的 `model` 绑视图 `Vec` 字段；内层 Repeater 的 `model` 读「外层当前项」
+  的 `Vec` 子字段（经 `#[derive(FieldAccessor)]` 为 `Vec` 字段生成的 `get_field_items` 就地取子列表）。
+- **`{{index}}` 就近**：每层委托里的 `{{index}}` 是**本层（就近）**序号，从 0 起。
+- **内层须置于布局容器内**：把内层 Repeater 放进外层委托内的 `VLayout`/`HLayout` 等布局容器（与顶层同规）。
+- **事件反查就近 + 路径**：`repeater_context`/`repeater_item_field` 返回**最内层**归属；要拿到外层字段，
+  用 `repeater_item_field_path` 沿链向外查找，`repeater_context_path` 得到 outer→inner 完整链。
+
+::: warning 嵌套场景的增量口径
+含内层 Repeater 的顶层委托**每次数据同步都会强制重建**（禁用「同值跳过」快路径），以保证内层数据变化
+不被陈旧签名漏判；内层项的 id 在每次外层重建时**全新换发**（不跨帧保留焦点/滚动位置）。单层 Repeater
+不受此影响，增量复用与同值跳过的行为完全不变。
 :::
 
 ## 暂不支持（v1）
 
 - 仅支持绑定视图 `Vec` 字段（`model` / `data: {{field}}`）；不支持 QML 的 `model: N` 静态计数与内联字面数组。
 - 不做虚拟化（与 List 首版口径一致），大列表性能留待后续。
+- 嵌套已支持逐项、任意深度，但内层委托**暂无 `{{../x}}` 之类的「显式引用外层序号/字段」语法**
+  （跨层取值可用 `repeater_item_field_path` 在回调内反查代替）；内层不做 id 稳定复用、不做虚拟化。
 
 ## 完整示例
 
-启动中心 → 「Repeater 重复器」卡片 → 进入独立演示页 `ac/repeater`：静态展开、反查当前项、数据变化（追加 / 移除 / 重置）触发按 index 增量复用一并演示。源码见 `huiyu-gui-example/src/view/repeater.rs` 与 `huiyu-gui-example/assets/ui/ac/repeater.ui`。
+启动中心 → 「Repeater 重复器」卡片 → 进入独立演示页 `ac/repeater`：静态展开、反查当前项、数据变化（追加 / 移除 / 重置）触发按 index 增量复用，以及**两层嵌套**（外层逐组、内层逐项 + 就近/沿链反查）一并演示。源码见 `huiyu-gui-example/src/view/repeater.rs` 与 `huiyu-gui-example/assets/ui/ac/repeater.ui`。

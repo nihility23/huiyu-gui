@@ -716,6 +716,23 @@ pub fn repeater_item_field(widget_id: u64, field: &str) -> Option<String> {
     WidgetFactory::repeater_item_field(view_id, widget_id, field)
 }
 
+/// 反查**当前视图**内某 Repeater 注入子件所属的完整嵌套链（outer → inner）
+/// （转发 [`WidgetFactory::repeater_context_path`]，`view_id` 取 [`get_current_view_id`]）。
+///
+/// 嵌套 Repeater 场景下返回从最外层到就近内层的 `[(rid, item_index), …]`；单层时单元素。
+/// 非注入子件返回 `None`。
+pub fn repeater_context_path(widget_id: u64) -> Option<Vec<(u64, usize)>> {
+    let view_id = get_current_view_id()?;
+    WidgetFactory::repeater_context_path(view_id, widget_id)
+}
+
+/// 沿嵌套链反查**当前视图**内某注入子件的字段值：就近项优先，未命中逐层向外查找
+/// （转发 [`WidgetFactory::repeater_item_field_path`]，`view_id` 取 [`get_current_view_id`]）。
+pub fn repeater_item_field_path(widget_id: u64, field: &str) -> Option<String> {
+    let view_id = get_current_view_id()?;
+    WidgetFactory::repeater_item_field_path(view_id, widget_id, field)
+}
+
 /// 运行期设置**当前活跃窗口**的渲染分辨率缩放比（M19·T2「性能档」，转发
 /// [`Application::set_render_scale`]）。`1.0` 逐像素（默认），`0.5` 只按 1/4 像素数
 /// 光栅化 + 上传（Retina 软路径提速），合法区间 `(0, 4]`。
