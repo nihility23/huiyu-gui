@@ -240,7 +240,7 @@ register_table_row_style("acRowStyle", ac_row_style);
 - 回调按**可见行下标**逐行调用，滚动时每帧都会重算，不必手动标脏。
 - 只支持背景色与文字色；选中/悬停态仍以交互态颜色为准（选中行强制主题前景色）。
 - 与 `span-method` 合并单元格共存：合并区按锚点行的行号取样式。
-- 只是想把某几行固定染个色、不想写回调？看下一节[单行颜色直写](#单行颜色直写-row-bg-color--row-text-color)。
+- 只是想把某几行固定染个色、不想写回调？看下一节[单行颜色直写](#单行颜色直写row-bg-color--row-text-color)。
 :::
 
 ### 单行颜色直写（row-bg-color / row-text-color）

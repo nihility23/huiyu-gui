@@ -143,13 +143,19 @@ pub const ATTRS: &[(&str, &[&str])] = &[
 ];
 
 /// 框架通用属性（所有组件均可书写，由布局/样式/注册表**泛化消费**，非逐 tag 工厂臂读取）。
-/// 属性面板对任意组件都追加这一组；不参与「工厂消费」一致性门禁（故独立登记）。
+/// 属性面板对任意组件都追加这一组；不参与「工厂消费」一致性门禁（故独立登记），
+/// 但受门禁⑭「每项必须有真实消费点」约束——**登记了却没人读 = 写了不报错也完全不生效**，
+/// 比没有这个属性更糟（M29·G0 的起因正是此处漏了守卫）。
 pub const UNIVERSAL_ATTRS: &[&str] = &[
     "id", "name", "width", "height", "x", "y", "weight", "min-width", "min-height",
     "max-width", "max-height", "visible", "hidden", "enabled", "disabled", "opacity",
     "margin", "padding", "background", "background-color", "color", "font-size",
     "font-family", "font-weight", "line-height", "border", "border-width", "border-color",
-    "border-radius", "border-style", "align", "gravity", "draggable", "drop-target",
+    // M29·G0：`align` / `gravity` 是 `h-align` + `v-align` 的双轴复合简写，由 locate 消费。
+    // M29·G1：`justify-content` 只对**顺序流**容器（VLayout / HLayout）有语义——泛化登记的
+    // 代价是面板上到处可见，写在叠放/网格里按「不识别即不生效」处理，不报错也不猜。
+    // `border-style` 已摘除：全仓零消费点的死登记（见门禁⑭的例外表口径）。
+    "border-radius", "align", "gravity", "justify-content", "draggable", "drop-target",
     // M15·C3 常驻层把手（值为目标层 ui_name，由注册表消费、不下发给组件）。
     "layer-dock", "layer-strip",
     // M24·E2 冒泡阻断（值为 true/all 或事件名列表，由 build 阶段折叠进注册表 stop_propagation_config、
@@ -302,7 +308,9 @@ pub fn guess_kind(name: &str) -> AttrKind {
     if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow") {
         return AttrKind::Bool;
     }
-    if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language") {
+    if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language"
+        // M29·G0/G1：三者的合法取值是封闭小词表（locate 侧按词查表，不识别即不生效）。
+        | "align" | "gravity" | "justify-content" | "h-align" | "v-align") {
         return AttrKind::Enum;
     }
     if matches!(name, "src" | "icon" | "href" | "url" | "html" | "frame-paths" | "path" | "path-preset" | "source" | "target" | "entity" | "separator" | "hosts" | "filters" | "accept" | "pattern" | "placeholder" | "prefix-icon" | "suffix-icon" | "active-icon" | "hover-icon" | "password-visible-icon" | "password-hidden-icon" | "show-password-icon") {
@@ -1295,5 +1303,160 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "RESERVED_TAGS 登记异常: {:?}", bad);
+    }
+
+    // ---------- M29·G0 泛化消费属性门禁 ----------
+
+    /// 布局定位源码——`UNIVERSAL_ATTRS` 里尺寸 / 对齐 / 显隐类属性的实际消费点之一。
+    const LOCATE_SRC: &str = include_str!("../../huiyu-gui-ui/src/tree/locate.rs");
+    /// 构建期源码——注册表折叠（常驻层把手、冒泡阻断）等泛化属性在此消费。
+    const BUILD_SRC: &str = include_str!("ui/widget_factory.rs");
+
+    /// 当前**确实没有**消费点的 `UNIVERSAL_ATTRS` 项，须逐条给出一行理由。
+    ///
+    /// 这张表的意义不是放行，而是把「空头登记」变成必须显式认领、且会被反向追踪的成本
+    /// （配套门禁 `universal_attr_exceptions_are_still_needed` 会盯着修好后忘摘的条目）。
+    const UNIVERSAL_ATTR_EXCEPTIONS: &[(&str, &str)] = &[
+        ("opacity", "Widget trait 尚无 alpha 通道（widget_trait.rs 的 `TODO: Widget trait 暂不支持 opacity`），静态属性未接线；已排期见 Roadmap M29·G0 后续档"),
+    ];
+
+    /// 只保留**非测试代码**：逐个删掉 `#[cfg(test)]` 紧随其后的 `mod … { … }` 整块。
+    ///
+    /// 为什么必须剥：属性名的字面量在本仓的测试夹具里遍地都是（例如新加的对齐用例直接写
+    /// `["gravity", "align"]` 作参数）。不剥的话，「实现被删光、只剩测试」这种最该拉响的
+    /// 情形会被当成「有消费点」放过去，门禁就白立了。
+    ///
+    /// 实现是从属性后第一个 `{` 起做大括号配平；字符串字面量里的括号不参与识别，
+    /// 因此误差只可能往「多删一点」的方向偏（门禁变严、宁可误报），不会漏报。
+    fn strip_test_modules(src: &str) -> String {
+        const ATTR: &str = "#[cfg(test)]";
+        let mut out = String::with_capacity(src.len());
+        let mut rest = src;
+        while let Some(at) = rest.find(ATTR) {
+            out.push_str(&rest[..at]);
+            let head = rest[at + ATTR.len()..].trim_start();
+            // 只摘测试模块；函数/静态项上的 cfg(test) 属性本身跳过即可，其内容照常保留。
+            if !(head.starts_with("mod ") || head.starts_with("pub mod ") || head.starts_with("pub(crate) mod ")) {
+                rest = &rest[at + ATTR.len()..];
+                continue;
+            }
+            let body = match head.find('{') {
+                Some(i) => &head[i..],
+                None => {
+                    rest = &rest[at + ATTR.len()..];
+                    continue;
+                }
+            };
+            let mut depth = 0i32;
+            let mut cut = body.len();
+            for (i, ch) in body.char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            cut = i + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            rest = &body[cut..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// 三处权威消费面的非测试源码拼接体（工厂臂 / 布局 / 构建期）。
+    fn universal_attr_scan_set() -> [String; 3] {
+        [
+            strip_test_modules(FACTORY_SRC),
+            strip_test_modules(LOCATE_SRC),
+            strip_test_modules(BUILD_SRC),
+        ]
+    }
+
+    /// 门禁⑭（M29·G0）：`UNIVERSAL_ATTRS` 每一项都必须在「工厂臂 / 布局 / 构建」三处之一
+    /// 以 `"{attr}"` 字面量出现；未出现者必须落在 [`UNIVERSAL_ATTR_EXCEPTIONS`] 里并写明理由。
+    ///
+    /// 立此门禁的是一条真实缺陷：`align` / `gravity` 长期只登记在表里、全仓无人读取，
+    /// 设计器属性面板却把它当合法项渲染出来 —— 用户写了不报错、也完全不生效，
+    /// 比压根没有这个属性更误导。只把属性摘掉而不留守卫 = 同一个坑再踩一次。
+    ///
+    /// 口径局限（诚实标注）：本门禁是**源码字面量**级真验证（与门禁③同族），能拦
+    /// 「登记了但完全没人读」，拦不住「读了但读错分支」—— 后者仍由各条金标测试负责。
+    #[test]
+    fn every_universal_attr_has_a_consumption_point() {
+        let scanned = universal_attr_scan_set();
+        let mut bad = Vec::new();
+        for a in UNIVERSAL_ATTRS {
+            let needle = format!("\"{}\"", a);
+            if scanned.iter().any(|src| src.contains(&needle)) {
+                continue;
+            }
+            if !UNIVERSAL_ATTR_EXCEPTIONS.iter().any(|(e, _)| e == a) {
+                bad.push(*a);
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "UNIVERSAL_ATTRS 含无人消费的属性名（写了既不报错、也完全不生效）: {:?}\n\
+             —— 要么补上消费点，要么显式登记进 UNIVERSAL_ATTR_EXCEPTIONS 并写明理由",
+            bad
+        );
+    }
+
+    /// 门禁⑭配套（反向追踪）：例外表里的每一项此刻仍须**无人消费**；
+    /// 一旦属性被接上了消费点，就必须把例外条目摘掉，免得这张表积累陈旧的「永久豁免」。
+    #[test]
+    fn universal_attr_exceptions_are_still_needed() {
+        let scanned = universal_attr_scan_set();
+        let stale: Vec<&str> = UNIVERSAL_ATTR_EXCEPTIONS
+            .iter()
+            .filter(|(a, _)| scanned.iter().any(|src| src.contains(&format!("\"{}\"", a))))
+            .map(|(a, _)| *a)
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "UNIVERSAL_ATTR_EXCEPTIONS 以下条目已有消费点、应摘除: {:?}",
+            stale
+        );
+    }
+
+    /// 门禁⑭配套（表体卫生）：例外条目必须带上一行理由，长度阈值挡住「理由: 待定」这类占位。
+    #[test]
+    fn universal_attr_exceptions_carry_reasons() {
+        let bad: Vec<&str> = UNIVERSAL_ATTR_EXCEPTIONS
+            .iter()
+            .filter(|(_, reason)| reason.trim().len() < 10)
+            .map(|(a, _)| *a)
+            .collect();
+        assert!(bad.is_empty(), "以下例外未写清理由: {:?}", bad);
+    }
+
+    /// 门禁⑭的**机器自检**：`strip_test_modules` 必须真的从三个扫描文件里删掉东西。
+    ///
+    /// 这条不是冗余：如果哪天 `#[cfg(test)]` 的书写形态变了（属性与 `mod` 之间插了别的
+    /// 属性、或测试改放独立目录），剥离会悄悄退化成空操作；而测试夹具里遍地是
+    /// `"gravity"` 这类字面量，届时门禁⑭将永远绿灯 —— 静默失效比报错更难发现。
+    #[test]
+    fn strip_test_modules_actually_strips() {
+        let sources = [
+            ("component/widget/widget_trait.rs", FACTORY_SRC),
+            ("huiyu-gui-ui/src/tree/locate.rs", LOCATE_SRC),
+            ("ui/widget_factory.rs", BUILD_SRC),
+        ];
+        for (name, src) in sources {
+            let stripped = strip_test_modules(src);
+            assert!(
+                stripped.len() < src.len(),
+                "{name} 没被剥出任何测试模块，门禁⑭将静默失效（测试字面量会被当成消费点）"
+            );
+            assert!(
+                !stripped.contains("mod tests {"),
+                "{name} 剥离后仍残留测试模块本体，门禁⑭的扫描集不可信"
+            );
+        }
     }
 }

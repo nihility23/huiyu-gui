@@ -88,10 +88,49 @@ HLayout {                 # 水平排列；VLayout 为垂直排列
 - `HLayout`：子组件从左到右排列；`VLayout`：从上到下排列。
 - `space`：子组件之间的间距（参与布局偏移计算）。
 - `weight`：在兄弟组件中按比例分配剩余空间。
+- `justify-content`：**主轴**剩余空间的分配方式（`space` 只管相邻间距，不管两端留白）。取值
+  `start` / `end` / `center` / `space-between` / `space-around` / `space-evenly`（缺省 `start`
+  = 历史行为）。横向时按左→右、纵向时按上→下平移整棵子树。
+
+```qml
+VLayout {
+    width: 200px
+    height: 400px
+    justify-content: "space-between"   # 连字符取值裸写亦可；只有含 `|` 的组合值必须加引号
+    Label { text: "置顶" width: 200px height: 100px }
+    Label { text: "居中" width: 200px height: 100px }
+    Label { text: "置底" width: 200px height: 100px }
+}
+```
+
+> ⚠ 三条边界，勿凭手感猜：
+> - **与 `weight` 互斥**：主轴方向存在 `weight` 子件时，余量已被权重吃满，`justify-content` 不再分布。
+>   两者是同一块空间的两种用法，不要混写。
+> - **容器必须是定尺的**：`wrap_content` 容器里可用≈已用、余量为 0，任何取值都退化回 `start`。
+>   内容溢出容器（余量为负）时钳 0，不会把子件往回推成重叠。
+> - **只在主布局引擎里生效**：`Tab` 页模板、`Dialog` / `Drawer` / `Splitter` 内容区、
+>   `List` / `Tree` / `Table` 行模板这 9 类自绘容器（见下文「自绘容器的统一布局口径」）目前
+>   **不消费** `justify-content`；写在那里不会报错，也完全不生效。
+
+### gravity / align（双轴对齐简写）
+
+`gravity` 与 `align` 同义（推荐 `gravity`），一行同时定 `h-align` + `v-align`，不引入第三套对齐语义。
+
+| 写法 | 等价于 | 说明 |
+|------|--------|------|
+| `gravity: center` | `h-align: center` + `v-align: center` | 双轴都定 |
+| `gravity: bottom` | 仅 `v-align: bottom` | **只定垂直轴**，水平轴继续回落容器默认（不会把另一轴拽回 left） |
+| `gravity: center_horizontal` | 仅 `h-align: center` | 连字符写法 `center-horizontal` 同等有效 |
+| `gravity: "left\|bottom"` | `h-align: left` + `v-align: bottom` | `\|` 不在词法器的标识符字符集内，**组合值必须加引号**，裸写会 panic |
+
+回落优先级（逐轴独立判定）：**子件显式 `h-align`/`v-align` > 子件 `gravity` > 容器显式 `h-align`/`v-align` > 容器 `gravity` > `left` / `top`**。
+词汇表为 `left` / `right` / `top` / `bottom` / `center` / `center_horizontal` / `center_vertical`，
+不可识别的词按「该轴未声明」逐级回落，不猜方位。
+
 
 ### BoxLayout（堆叠布局）
 
-`BoxLayout` 是**叠放**容器，不是线性流式布局：所有非浮层子件占据同一块可用区域，各自按 `h-align` / `v-align` 定位（容器级值作为默认，子件自身声明可覆盖），按 `.ui` 声明顺序绘制，**后声明者覆盖在上层**。它**不消费** `space` / `weight`，也不按行/列推进。
+`BoxLayout` 是**叠放**容器，不是线性流式布局：所有非浮层子件占据同一块可用区域，各自按 `h-align` / `v-align` 定位（容器级值作为默认，子件自身声明可覆盖；也可用 `gravity` 一行合写两轴），按 `.ui` 声明顺序绘制，**后声明者覆盖在上层**。它**不消费** `space` / `weight` / `justify-content`，也不按行/列推进。
 
 ```qml
 BoxLayout {
@@ -160,6 +199,8 @@ GridLayout {
 | border-radius | 圆角半径 | number (px) | — | — |
 | box-shadow | 阴影（多层圆角矩形叠加的软阴影，绘于背景之下，只余外偏移/模糊晕环可见） | string | `"偏移X 偏移Y [模糊] [扩散] [颜色]"`，数值可省 `px` 后缀，颜色支持 `#rrggbb` / `rgba(...)` 等；缺省半透黑 | —（无阴影） |
 | h-align / v-align | 子组件对齐：`BoxLayout` / `FrameLayout` 为叠放定位，`HLayout` / `VLayout` 为交叉轴对齐 | string | h：left / center / right；v：top / center / bottom | h: left，v: top |
+| gravity / align | `h-align` + `v-align` 的双轴复合简写（二者同义），逐轴独立回落，详见上文「gravity / align」 | string | left / right / top / bottom / center / center_horizontal / center_vertical，组合值用 `"a\|b"` | 不声明（等价于逐轴回落） |
+| justify-content | **主轴**剩余空间分配，仅 `HLayout` / `VLayout` 生效；与 `weight` 互斥，`wrap_content` 容器下自动退化 | string | start / end / center / space-between / space-around / space-evenly | start |
 
 ## 自绘容器的统一布局口径
 
@@ -243,11 +284,15 @@ VLayout {
 - **`hidden` 之后仍能按 id 命中**：不会。隐藏子树不建件，`find_widget_by_id` / DSL `id:` 命中都拿不到它；需要「保留实例只改可见性」请用 `visible` 绑定，`hidden` 面向的是「这一块这次不要」。
 - **`ScrollView` 内容宽度比容器窄**：内容宽 = 容器宽 − 10px 滚动条独占列，`width: match_parent` 的子件贴到的是内容区右缘而非滚动条上。
 - **`weight` 在滚动容器里的余量从哪来**：`ScrollView` 内容的**根容器**按视口高度参与分配，根上的 `weight` 子件能撑满可视区；再往里的嵌套容器拿到的是按内容算出的自然高度，其 `weight` 只能在自然高度内分余量（结果通常接近不生效）。想做「页脚贴底」这类布局，把 `weight` 写在根容器层。
+- **`justify-content` 写了没反应**：按顺序排查四种情形 —— ① 写在了 `Tab` / `Dialog` / `Drawer` / `Splitter` / `List` / `Tree` / `Table` 的模板里（自绘容器暂不消费它）；② 写在了 `BoxLayout` / `GridLayout` 上（无主轴）；③ 容器是 `wrap_content`（余量本就是 0）；④ 主轴方向还有 `weight` 子件（互斥）。
+- **`gravity: left|bottom` 直接把界面打死**：`|` 不在词法器的标识符字符集内，裸写组合值走的是「未识别字符」**panic** 分支（不是静默忽略）。组合值必须整体加引号 —— `gravity: "left|bottom"`。单个方位词、以及 `center_horizontal` 这类连字符写法都可裸写。
 
 ### 实现位置
 
 - 公共口径：`huiyu-gui-core/src/component/widget/layout_util.rs`（`attr_px` / `attr_weight` / `is_match_parent` / `is_hidden` / `padding` / `visible_children` / `visible_slice` / `gap_total`）
 - 主引擎同源：`huiyu-gui-ui/src/tree/locate.rs`（`get_padding` / `is_hidden_component`）
+- 对齐与分布：`huiyu-gui-ui/src/tree/locate.rs`（`gravity_pair` / `effective_h_align` / `effective_v_align` / `translate_result`），词汇表源为 `huiyu-gui-ui/src/style/gravity.rs` 的 `Gravity` 枚举
+- 自绘容器**尚未**接入 `justify-content` 与 `gravity`：`Table` / `List` / `Tree` / `Tab` 这类有交叉轴语义的容器目前只认逐轴 `h-align` / `v-align`（各自读取、回落层级与本表略有差异）；`FloatLayout` / `Dialog` / `Drawer` 走绝对定位，**本就没有**交叉轴对齐语义，写 `gravity` 不生效属**不适用**而非缺陷。接入时须与上面这组函数同一口径，不得另造词表
 
 ## 相关组件
 

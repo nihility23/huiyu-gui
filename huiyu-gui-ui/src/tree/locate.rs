@@ -4,6 +4,7 @@
 /// 璁＄畻姣忎釜缁勪欢鐨勪綅缃拰灏哄銆傛敮鎸佸绉嶅竷灞€妯″紡鍜岀獥鍙ｉ厤缃€?
 
 use tracing::{debug, warn};
+use crate::style::gravity::Gravity;
 use crate::tree::tokenizer::{AttrValue, Component};
 
 /// 灏嗘暟鍊艰浆鎹负鍍忕礌鍊硷紙鏍规嵁鍗曚綅绫诲瀷锛?
@@ -68,6 +69,91 @@ pub fn is_hidden_component(component: &Component) -> bool {
         return false;
     }
     get_bool_attr(component, "hidden").unwrap_or(false)
+}
+
+/// 解析 `gravity` / `align` 这对**双轴复合快捷写法**，拆成水平/垂直两个轴的取值。
+///
+/// 定位：`h-align`/`v-align` 是逐轴的定形写法，`gravity`/`align` 只是它们的一行式简写
+/// （二者同义，推荐 `gravity`），不引入第三套对齐语义。词表的**唯一来源**是 [`Gravity`]
+/// （`style::gravity`）——该枚举此前是无人消费的历史遗留代码，此处救活复用，避免另造
+/// 第二套词汇（两套词汇迟早分叉，正是 M29·G0 要堵的那类「登记了但没人消费」的洞）。
+///
+/// 值形态：
+/// - 单值 `gravity: center` → 两轴都定；`gravity: bottom` 只钉垂直轴，水平轴保持未声明，
+///   由调用方继续回落容器默认（这样简写不会把另一轴强行拽回 left/top）。
+/// - 组合值 `gravity: "left|bottom"` → 逐轴各定其一。分隔符兼容 `|` 与空格。
+/// - 连字符写法归一为下划线后再查表（`center-vertical` ≡ `center_vertical`）。
+/// - 大小写不敏感。
+///
+/// 词法硬约束：`|` **不在**主词法器的标识符字符类内，裸写 `gravity: left|bottom` 会落到
+/// `tokenizer.rs` 的「未识别字符」分支**直接 panic**（不是静默忽略），故组合值**必须**用引号
+/// 包裹；单个方位词可裸写（与 `h-align: center` 同）。连字符不受此限（`center_horizontal` /
+/// `center-horizontal` 裸写均可）。
+///
+/// 返回值：`(水平, 垂直)`，元素为 `None` 表示该轴未被简写声明（或词不可识别）。
+fn gravity_pair(component: &Component) -> (Option<String>, Option<String>) {
+    let raw = match get_attr_as_string(component, "gravity")
+        .or_else(|| get_attr_as_string(component, "align"))
+    {
+        Some(v) => v,
+        None => return (None, None),
+    };
+    let mut horizontal: Option<String> = None;
+    let mut vertical: Option<String> = None;
+    for token in raw.split(['|', ' ', '\t']) {
+        let key = token.trim().to_lowercase().replace('-', "_");
+        if key.is_empty() {
+            continue;
+        }
+        match Gravity::from(key.as_str()) {
+            Gravity::Left => horizontal = Some("left".to_string()),
+            Gravity::Right => horizontal = Some("right".to_string()),
+            Gravity::Top => vertical = Some("top".to_string()),
+            Gravity::Bottom => vertical = Some("bottom".to_string()),
+            Gravity::Center => {
+                horizontal = Some("center".to_string());
+                vertical = Some("center".to_string());
+            }
+            Gravity::CenterHorizontal => horizontal = Some("center".to_string()),
+            Gravity::CenterVertical => vertical = Some("center".to_string()),
+            // 不可识别的词按「该轴未声明」处理，交给下一级回落，绝不猜一个方位。
+            Gravity::None => {}
+        }
+    }
+    (horizontal, vertical)
+}
+
+/// 水平轴对齐的**有效值**，按三级回落定序：自身显式 `h-align` > 自身 `gravity`/`align` 简写
+/// > `fallback`。
+///
+/// 同一函数承担容器与子件两级：容器侧传 `"left"`（历史默认，逐位不变以保证零回归）得到容器
+/// 默认值；子件侧再把该容器默认值当作 `fallback` 传入，即自然形成
+/// 「子件显式 > 子件简写 > 容器显式 > 容器简写 > left」的完整链条。
+fn effective_h_align(component: &Component, fallback: &str) -> String {
+    let (h, _) = gravity_pair(component);
+    get_attr_as_string(component, "h-align")
+        .or(h)
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+/// 垂直轴对齐的有效值，三级回落同 [`effective_h_align`]，缺省为 `"top"`。
+fn effective_v_align(component: &Component, fallback: &str) -> String {
+    let (_, v) = gravity_pair(component);
+    get_attr_as_string(component, "v-align")
+        .or(v)
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+/// 沿给定方向**递归**平移整棵布局子树。
+///
+/// 必需递归：[`LayoutResult`] 存的是绝对坐标，只改顶层会让子件留在原地（表现为「容器动了、
+/// 内容没动」）。当前唯一调用点是 `justify-content` 的主轴剩余空间分配。
+fn translate_result(node: &mut LayoutResult, dx: f32, dy: f32) {
+    node.x += dx;
+    node.y += dy;
+    for child in node.children.iter_mut() {
+        translate_result(child, dx, dy);
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -787,12 +873,16 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     };
     
     let mut results = Vec::new();
+    // 流式子件在 `results` 中的下标（浮层/hidden 也 push 但不占流位、TabPage 根本不 push，
+    // 故不能用子索引 `i` 反推）——`justify-content` 的主轴平移只作用于这批下标。
+    let mut flow_positions: Vec<usize> = Vec::new();
     
     let is_vertical = parent.tag == "VLayout";
     // 交叉轴对齐默认：HLayout（水平，交叉轴=垂直）读 v-align，VLayout（垂直，交叉轴=水平）读 h-align。
-    // 子件自身的 h-align/v-align 可覆盖容器默认。默认 top/left → 交叉偏移 0，与既有布局完全兼容。
-    let container_h_align = get_attr_as_string(parent, "h-align").unwrap_or_else(|| "left".to_string());
-    let container_v_align = get_attr_as_string(parent, "v-align").unwrap_or_else(|| "top".to_string());
+    // 子件自身的 h-align/v-align（或 `gravity`/`align` 复合简写）可覆盖容器默认。
+    // 缺省仍是 top/left → 交叉偏移 0，与既有布局逐位一致（零回归）。
+    let container_h_align = effective_h_align(parent, "left");
+    let container_v_align = effective_v_align(parent, "top");
     let mut offset_x = 0.0f32;
     let mut offset_y = 0.0f32;
     
@@ -951,9 +1041,10 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         };
         
         // 交叉轴对齐偏移：HLayout 按 v-align 在垂直方向定位（相对 available_height），
-        // VLayout 按 h-align 在水平方向定位（相对 available_width）。子件覆盖容器默认。
+        // VLayout 按 h-align 在水平方向定位（相对 available_width）。子件覆盖容器默认，
+        // `gravity`/`align` 复合简写居中于两者之间（见 [`effective_h_align`] 的三级回落）。
         let cross_offset = if is_vertical {
-            let h_align = get_attr_as_string(child, "h-align").unwrap_or_else(|| container_h_align.clone());
+            let h_align = effective_h_align(child, &container_h_align);
             let slack = (available_width - child_width).max(0.0);
             match h_align.to_lowercase().as_str() {
                 "center" => slack / 2.0,
@@ -961,7 +1052,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 _ => 0.0,
             }
         } else {
-            let v_align = get_attr_as_string(child, "v-align").unwrap_or_else(|| container_v_align.clone());
+            let v_align = effective_v_align(child, &container_v_align);
             let slack = (available_height - child_height).max(0.0);
             match v_align.to_lowercase().as_str() {
                 "center" => slack / 2.0,
@@ -986,6 +1077,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         
         let child_result = locate_component(child, &child_context, i, depth);
         results.push(child_result);
+        flow_positions.push(results.len() - 1);
         
         let child_margins = get_margins(child);
         if is_vertical {
@@ -1007,6 +1099,65 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         }
     }
     
+    // `justify-content`：把主轴剩余空间按声明方式分配给流式子件（仅顺序流容器有主轴，
+    // BoxLayout/FrameLayout 的叠放语义无主轴，故不消费该属性）。
+    //
+    // 为何「循环后整体平移」而不是「循环内改起始 offset」：`offset_x/offset_y` 走到这里
+    // 恰好已等于已用主轴长度（含 (n−1)×space 与逐件 margin），直接拿来算余量即可，
+    // 省掉一次重复测量 pass；而平移要落到已生成的 `results` 上，必须递归（见
+    // [`translate_result`]，`LayoutResult` 存绝对坐标）。
+    //
+    // 三条边界：
+    // - 主轴方向存在 `weight` 时整段跳过——余量已被权重吃掉，再分布就是双重分配（互斥规则自然成立）；
+    // - `slack` 为负（内容溢出容器）时钳 0，绝不把内容往回推成重叠；
+    // - `wrap_content` 容器里可用≈已用 → `slack≈0` → 各模式自动退化为 `start`，无需特判。
+    let justify = get_attr_as_string(parent, "justify-content")
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default();
+    let main_used = if is_vertical { offset_y } else { offset_x };
+    let main_available = if is_vertical { available_height } else { available_width };
+    let main_weight = if is_vertical { total_weight_y } else { total_weight_x };
+    let flow_count = flow_positions.len();
+    let slack = (main_available - main_used).max(0.0);
+    // `start`/未声明 = 当前行为，直接不进入分布逻辑（默认零回归）。
+    if !matches!(justify.as_str(), "" | "start" | "flex-start")
+        && flow_count > 0
+        && main_weight == 0
+        && slack > 0.0
+    {
+        // (首件前置余量, 相邻两件之间再追加的余量)：第 k 个流式件平移 lead + gap×k。
+        let (lead, gap) = match justify.as_str() {
+            "end" | "flex-end" => (slack, 0.0),
+            "center" => (slack / 2.0, 0.0),
+            // 两端贴边，只匀中间 n−1 个缝
+            "space-between" => (0.0, if flow_count > 1 { slack / (flow_count - 1) as f32 } else { 0.0 }),
+            // 每件左右各半个缝 → 缝宽 slack/n，首件前留 gap/2（末件后同样剩 gap/2）
+            "space-around" => {
+                let gap = slack / flow_count as f32;
+                (gap / 2.0, gap)
+            }
+            // 含两端在内 n+1 个缝等宽
+            "space-evenly" => {
+                let gap = slack / (flow_count + 1) as f32;
+                (gap, gap)
+            }
+            // 不可识别的取值按 `start` 处理，不猜分布方式。
+            _ => (0.0, 0.0),
+        };
+        if lead != 0.0 || gap != 0.0 {
+            for (k, &result_index) in flow_positions.iter().enumerate() {
+                let delta = lead + gap * k as f32;
+                if delta != 0.0 {
+                    if is_vertical {
+                        translate_result(&mut results[result_index], 0.0, delta);
+                    } else {
+                        translate_result(&mut results[result_index], delta, 0.0);
+                    }
+                }
+            }
+        }
+    }
+
     let actual_height = if is_vertical { offset_y } else { available_height };
     (results, actual_height)
 }
@@ -1169,9 +1320,10 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     
     // Container-level h-align/v-align act as the default alignment for all children.
     // Each child may override them with its own h-align/v-align (frame-style per-child
-    // alignment), falling back to top-left when neither is specified.
-    let container_h_align = get_attr_as_string(parent, "h-align").unwrap_or_else(|| "left".to_string());
-    let container_v_align = get_attr_as_string(parent, "v-align").unwrap_or_else(|| "top".to_string());
+    // alignment), or with the `gravity`/`align` two-axis shorthand. Falling back to
+    // top-left when neither is specified keeps the legacy placement bit-for-bit.
+    let container_h_align = effective_h_align(parent, "left");
+    let container_v_align = effective_v_align(parent, "top");
     
     let mut results = Vec::new();
     let mut max_child_height = 0.0f32;
@@ -1226,9 +1378,10 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
         let (child_width, child_height) = child_sizes[i];
         let child_margins = get_margins(child);
         
-        // Child's own h-align/v-align overrides the container default.
-        let h_align = get_attr_as_string(child, "h-align").unwrap_or_else(|| container_h_align.clone());
-        let v_align = get_attr_as_string(child, "v-align").unwrap_or_else(|| container_v_align.clone());
+        // Child's own h-align/v-align overrides the container default; the `gravity`/`align`
+        // shorthand sits between the two (see [`effective_h_align`]'s three-tier fallback).
+        let h_align = effective_h_align(child, &container_h_align);
+        let v_align = effective_v_align(child, &container_v_align);
         
         let x = match h_align.to_lowercase().as_str() {
             "center" => start_x + (available_width - child_width - child_margins.0 - child_margins.2) / 2.0 + child_margins.0,
@@ -2437,5 +2590,215 @@ Window {
         let sw = &layouts[0].children[0];
         assert!(approx_eq(sw.width, 100.0), "expected 100 got {}", sw.width);
         assert!(approx_eq(sw.height, 50.0), "expected 50 got {}", sw.height);
+    }
+
+    // ---------- M29·G0 `gravity` / `align` 双轴复合快捷写法 ----------
+
+    /// 词法边界（实测钉死，非推断）：`|` **不在**主词法器的标识符字符类内，裸写
+    /// `gravity: left|bottom` 会走到 `tokenizer.rs` 的「未识别字符」分支**直接 panic**
+    /// （历史上这类 panic 曾在 GUI 里打死 UI 线程致整窗卡死），不是静默忽略。
+    /// 因此组合值**必须**加引号；单个方位词裸写合法。
+    ///
+    /// 若哪天给词法器加上了 `|`，本条会红——那时请同时放开文档里的「必须加引号」措辞，
+    /// 别让两边各说各话。
+    #[test]
+    fn composite_gravity_value_requires_quotes() {
+        let bare = std::panic::catch_unwind(|| {
+            parse_layout("Window { BoxLayout { Label { gravity: left|bottom } } }")
+        });
+        assert!(bare.is_err(), "裸写组合值当前应 panic（词法器不吃 `|`），如已放开请同步更新文档");
+
+        let quoted = std::panic::catch_unwind(|| {
+            parse_layout("Window { BoxLayout { Label { gravity: \"left|bottom\" } } }")
+        });
+        assert!(quoted.is_ok(), "引号包裹的组合值必须可解析");
+
+        let single = std::panic::catch_unwind(|| {
+            parse_layout("Window { BoxLayout { Label { gravity: bottom } } }")
+        });
+        assert!(single.is_ok(), "单个方位词裸写必须可解析（与 h-align: center 同）");
+    }
+
+    /// 取「Window → 第一个子容器 → 第一个子件」的布局结果（对齐类用例的公共入口）。
+    fn first_child(dsl: &str) -> LayoutResult {
+        locate(&parse_layout(dsl))[0].children[0].children[0].clone()
+    }
+
+    /// `gravity` 与 `align` 同义，且等价于 `h-align: center` + `v-align: center` 的合写：
+    /// 叠放容器（BoxLayout）可用区 200×100、子件 40×20 → 居中落位 (80, 40)。
+    /// 两个名字都必须真实生效——它们此前只在 `UNIVERSAL_ATTRS` 里空登记、全仓零消费点，
+    /// 写了不报错也完全不响，正是 M29·G0 要修的那类误导用户的缺陷。
+    #[test]
+    fn gravity_and_align_are_synonymous_two_axis_shorthands() {
+        let expected = first_child(r#"
+Window { width: 200 height: 200 BoxLayout { width: 200 height: 100
+    Label { width: 40 height: 20 h-align: center v-align: center }
+} }"#);
+        for key in ["gravity", "align"] {
+            let got = first_child(&format!(
+                "Window {{ width: 200 height: 200 BoxLayout {{ width: 200 height: 100 \
+                 Label {{ width: 40 height: 20 {key}: center }} }} }}"
+            ));
+            assert!(approx_eq(got.x, expected.x) && approx_eq(got.y, expected.y),
+                "{key}: center 应等价于 h-align/v-align 合写: got=({}, {}) expected=({}, {})",
+                got.x, got.y, expected.x, expected.y);
+        }
+        assert!(approx_eq(expected.x, 80.0) && approx_eq(expected.y, 40.0),
+            "居中基准本身要成立: got=({}, {})", expected.x, expected.y);
+    }
+
+    /// 简写的**单轴**语义：只写一个方位词时另一轴保持「未声明」，继续回落容器默认，
+    /// 绝不把另一轴强行拽回 left/top。组合值 `"left|bottom"` 则逐轴各定其一。
+    #[test]
+    fn gravity_single_token_leaves_other_axis_to_container_default() {
+        // 容器定水平（right），子件只定垂直（bottom）→ 水平沿用容器、垂直被子件覆盖。
+        let mixed = first_child(r#"
+Window { width: 200 height: 200 BoxLayout { width: 200 height: 100 h-align: right
+    Label { width: 40 height: 20 gravity: bottom }
+} }"#);
+        assert!(approx_eq(mixed.x, 160.0), "水平应沿用容器 h-align: right, got {}", mixed.x);
+        assert!(approx_eq(mixed.y, 80.0), "垂直应被子件 gravity: bottom 覆盖, got {}", mixed.y);
+
+        // 容器 gravity: center 定双轴，子件组合值把两轴都改判到左下。
+        let composed = first_child(r#"
+Window { width: 200 height: 200 BoxLayout { width: 200 height: 100 gravity: center
+    Label { width: 40 height: 20 gravity: "left|bottom" }
+} }"#);
+        assert!(approx_eq(composed.x, 0.0), "\"left|bottom\" 应把水平钉到 left, got {}", composed.x);
+        assert!(approx_eq(composed.y, 80.0), "\"left|bottom\" 应把垂直钉到 bottom, got {}", composed.y);
+
+        // 显式 `h-align` 优先级高于简写：简写不得反向覆盖定形写法。
+        let explicit_wins = first_child(r#"
+Window { width: 200 height: 200 BoxLayout { width: 200 height: 100
+    Label { width: 40 height: 20 gravity: "left|bottom" h-align: right }
+} }"#);
+        assert!(approx_eq(explicit_wins.x, 160.0), "显式 h-align 应压过 gravity, got {}", explicit_wins.x);
+        assert!(approx_eq(explicit_wins.y, 80.0), "未被子件显式声明的垂直轴仍走简写, got {}", explicit_wins.y);
+    }
+
+    /// 零回归：不认识方位词（`Gravity::None`）时按「该轴未声明」逐级回落，不猜方位；
+    /// 完全不写对齐时 BoxLayout 仍是历史左上角。
+    #[test]
+    fn unknown_gravity_token_falls_back_and_default_stays_top_left() {
+        let bogus = first_child(r#"
+Window { width: 200 height: 200 BoxLayout { width: 200 height: 100
+    Label { width: 40 height: 20 gravity: middle }
+} }"#);
+        assert!(approx_eq(bogus.x, 0.0) && approx_eq(bogus.y, 0.0),
+            "不可识别的词应逐级回落到缺省左上角: got=({}, {})", bogus.x, bogus.y);
+        let plain = first_child(r#"
+Window { width: 200 height: 200 BoxLayout { width: 200 height: 100
+    Label { width: 40 height: 20 }
+} }"#);
+        assert!(approx_eq(plain.x, 0.0) && approx_eq(plain.y, 0.0),
+            "未声明时应逐位保持既有左上角: got=({}, {})", plain.x, plain.y);
+    }
+
+    // ---------- M29·G1 `justify-content` 主轴剩余空间分布 ----------
+
+    /// 顺序流容器 200×400、三个 200×100 子件、`space` 缺省 → 已用 300、余量 100。
+    /// 逐档核对分布口径（`center` 用裸词、其余带引号，两种写法都要吃得下）。
+    #[test]
+    fn justify_content_distributes_main_axis_free_space() {
+        fn ys(justify: &str) -> Vec<f32> {
+            let extra = if justify.is_empty() {
+                String::new()
+            } else {
+                format!(" justify-content: {}", justify)
+            };
+            let dsl = format!(
+                "Window {{ width: 200 height: 600 VLayout {{ width: 200 height: 400{extra} \
+                 Label {{ width: 200 height: 100 }} \
+                 Label {{ width: 200 height: 100 }} \
+                 Label {{ width: 200 height: 100 }} }} }}"
+            );
+            locate(&parse_layout(&dsl))[0].children[0].children
+                .iter().map(|c| c.y).collect()
+        }
+
+        let start = ys("");
+        assert!(approx_eq(start[0], 0.0) && approx_eq(start[1], 100.0) && approx_eq(start[2], 200.0),
+            "未声明必须逐位维持既有顺序流: {:?}", start);
+
+        let end = ys("\"end\"");
+        assert!(approx_eq(end[0], 100.0) && approx_eq(end[2], 300.0),
+            "end 应整体贴主轴末端: {:?}", end);
+
+        let center = ys("center");
+        assert!(approx_eq(center[0], 50.0) && approx_eq(center[2], 250.0),
+            "center 应整体居中（上下各留 50）: {:?}", center);
+
+        let between = ys("\"space-between\"");
+        assert!(approx_eq(between[0], 0.0) && approx_eq(between[1], 150.0) && approx_eq(between[2], 300.0),
+            "space-between 首末贴边、缝宽 100/2=50: {:?}", between);
+
+        let around = ys("\"space-around\"");
+        assert!(approx_eq(around[0], 100.0 / 3.0 / 2.0)
+            && approx_eq(around[1], 150.0)
+            && approx_eq(around[2], 300.0 - 100.0 / 3.0 / 2.0),
+            "space-around 每侧半缝（缝宽 100/3）: {:?}", around);
+
+        let evenly = ys("\"space-evenly\"");
+        assert!(approx_eq(evenly[0], 25.0) && approx_eq(evenly[1], 150.0) && approx_eq(evenly[2], 275.0),
+            "space-evenly 含两端 4 缝等宽 100/4=25: {:?}", evenly);
+    }
+
+    /// 边界一：内容溢出（`slack` 为负）时钳 0，绝不把内容往回推成重叠。
+    #[test]
+    fn justify_content_clamps_negative_slack_on_overflow() {
+        fn ys(height: &str, justify: &str) -> Vec<f32> {
+            let dsl = format!(
+                "Window {{ width: 200 height: 600 VLayout {{ width: 200 height: {height}{justify} \
+                 Label {{ width: 200 height: 100 }} \
+                 Label {{ width: 200 height: 100 }} }} }}"
+            );
+            locate(&parse_layout(&dsl))[0].children[0].children
+                .iter().map(|c| c.y).collect()
+        }
+        // 容器高 150 < 两件合计 200 → slack = -50，钳 0，`end` 与缺省逐位相同。
+        let plain = ys("150", "");
+        let end = ys("150", " justify-content: \"end\"");
+        assert!(approx_eq(end[0], plain[0]) && approx_eq(end[1], plain[1]),
+            "内容溢出时不得回推造成重叠: plain={:?} end={:?}", plain, end);
+    }
+
+    /// 边界二：主轴 `weight` 已把余量吃满时，`justify-content` 不改变落位。
+    ///
+    /// 注：此例中 `slack` 本就是 0（权重分配恰好填满可用高），故断言的是**结果**不位移，
+    /// 并**不能**区分代码里 `main_weight == 0` 那道守卫与 `slack > 0.0` 钳位谁先短路——
+    /// 该守卫是按「权重与分布互斥」的规则加的纵深防御，此处只锁住用户可见的行为。
+    #[test]
+    fn justify_content_does_not_shift_when_main_axis_weight_fills_space() {
+        fn ys(justify: &str) -> Vec<f32> {
+            let dsl = format!(
+                "Window {{ width: 200 height: 600 VLayout {{ width: 200 height: 400{justify} \
+                 Label {{ width: 200 height: 100 }} \
+                 Label {{ width: 200 height: 0 weight: 1 }} }} }}"
+            );
+            locate(&parse_layout(&dsl))[0].children[0].children
+                .iter().map(|c| c.y).collect()
+        }
+        let plain = ys("");
+        let end = ys(" justify-content: \"end\"");
+        assert_eq!(plain.len(), 2, "两个流式子件都应落位");
+        assert!(approx_eq(plain[1], 100.0), "weight 子件应紧随其后: {:?}", plain);
+        assert!(approx_eq(end[0], plain[0]) && approx_eq(end[1], plain[1]),
+            "主轴被权重占满时不得再分布: plain={:?} end={:?}", plain, end);
+    }
+
+    /// 平移必须**递归**到子树：`LayoutResult` 存绝对坐标，只动容器会把内容留在原地。
+    #[test]
+    fn justify_content_translates_the_whole_subtree() {
+        let dsl = r#"
+Window { width: 200 height: 600 VLayout { width: 200 height: 400 justify-content: center
+    BoxLayout { width: 200 height: 100
+        Label { width: 40 height: 20 }
+    }
+} }"#;
+        let outer = &locate(&parse_layout(dsl))[0].children[0].children[0];
+        // 单件已用 100、可用 400 → slack 300，center 前置 150。
+        assert!(approx_eq(outer.y, 150.0), "容器应被整体下移 150, got {}", outer.y);
+        let inner = &outer.children[0];
+        assert!(approx_eq(inner.y, outer.y), "子件必须随子树一起平移: inner={} outer={}", inner.y, outer.y);
     }
 }
