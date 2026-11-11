@@ -57,7 +57,9 @@
 //! ⚠ 已审其余可能被回调 await 的框架入口：`platform::request_paste`（同步、内部 `spawn`）、
 //! `platform::pick_*` / `request_file_pick`（只等对话框槽）、`global_api` 的导航/弹窗系列（一律
 //! 转投 `UiMessage`）——它们都不取 `view_ref` 异步锁，不构成重入环，故**不在**降级表内。
-//! 需要降级的只有会锁视图的三个：`sync_view_data` / `apply_attr_bindings` / `apply_layout_bindings`。
+//! 需要降级的只有会锁视图的四个：`sync_view_data` / `apply_attr_bindings` /
+//! `apply_layout_bindings` / `apply_attr_bindings_min`（M25·B2 新增的字段级最小重放，
+//! 回调收尾的实际入口；全量入口仍留在表里供 `UpdateRegion` / `SyncViewData` 使用）。
 //!
 //! ## Phase 3 · 慢回调护栏的让出计数（附带的第二件事）
 //!
@@ -367,20 +369,64 @@ async fn run_view_queue(view_id: ViewId, first: Option<PendingCallback>) {
 /// 后两步是「收尾」，把改造前由泵在派发之后立刻执行的 `sync_view_data` +
 /// `render_dirty_window` 搬到回调自己的事务里——因为泵已经不等回调了，若还由泵去同步/渲染，
 /// 做的会是**回调前**的状态（决策 D1：派发即刻返回，回调自己负责把终态推上屏）。
+///
+/// M25·A0：`perf|callback` 这一行**在此输出**而不是在 `invoke_callback` 里——收尾三段中
+/// ①② 在 `invoke_callback` 内、③ 在此，只有在这里才四栏齐全（`cb/attr/layout/sync`）并能
+/// 带上 ① 的下发计数。此前 ③ 完全落在计时窗之外，「回灌占收尾成本多少」根本问不出来，
+/// 而 A0 的全部意义就是先算出这个下界、再决定 B 组做到哪一档。
 async fn run_round(view_id: ViewId, item: PendingCallback) {
     let PendingCallback { handler, view_ref, event, skip_data_sync } = item;
     // 事件类型要在回调体被 move 之前取：下面的收尾分档判据用它。
     let event_type = event.event_type;
     // 回调体 + `{{}}` 属性/布局绑定重放（持 view_ref 锁的区间即「渲染让路」的区间）。
     // 绑定重放对所有事件一律执行——它是 per-attr 的短比较，成本与数据回灌不是一个量级。
-    WidgetFactory::invoke_callback(view_id, view_ref, &handler, &event).await;
+    let round = WidgetFactory::invoke_callback(view_id, view_ref, &handler, &event).await;
     // 模型行数据（List/Table/Tree 的 `data:`）重注入：**只在低频事件后做**，理由见
     // [`needs_data_sync`]。高频事件处跳过不会丢终态——回调里真改了行数据模型的用户仍可用
     // `global_api::request_data_sync(view_id)` 显式要求回灌。
     // `skip_data_sync` 是发起方（目前只有 M23·G8-B 的后台任务回投）带走的**显式**结论：
     // 两个条件都判「该回灌」才回灌，任一说不回灌就跳过（判据来源见字段文档）。
-    if should_sync_view(skip_data_sync, event_type) {
-        WidgetFactory::sync_view_data(view_id).await;
+    let synced = should_sync_view(skip_data_sync, event_type);
+    let sync_start = crate::common::perf::now_opt();
+    if synced {
+        // M25·B4 收尾三档（前两档沿用 M23·G8 的定案，只在低频档内再细分）：
+        // - 高频 ⇒ 不回灌：由 [`should_sync_view`] 决定，本次改动**不动**那张分档表；
+        // - 低频 + 视图参与脏集协议 ⇒ 脏集为空即跳过整轮，非空则只回灌脏字段；
+        // - 低频 + 不参与 / 读不到脏集（视图未挂引用、或锁被回调持着而让路）⇒ **全量**，
+        //   与改造前逐字一致。把「读不到」当成「没有脏字段」就是静默丢数据，故宁可多回灌。
+        // `HYGUI_SYNC_STRICT=1` 强制走全量那条（回归保险 + 判据 6 的对照面，见 perf::sync_strict）。
+        let strict = crate::common::perf::sync_strict();
+        // 开关关闭（常态）时 `sync_strict()` 只读一次 OnceLock 布尔，零成本；开启时**跳过**脏集
+        // 读取——不是省那一次 try_lock，而是避免为一个回归调试开关凭空多出 `view_busy` 跳帧计数，
+        // 污染 V1/V2 的读数口径。
+        let dirty = if strict { None } else { WidgetFactory::view_dirty_fields(view_id) };
+        match plan_view_sync(dirty, strict) {
+            SyncPlan::Skip => {}
+            SyncPlan::Only(fields) => WidgetFactory::sync_view_data_for(view_id, &fields).await,
+            SyncPlan::Full => WidgetFactory::sync_view_data(view_id).await,
+        }
+    }
+    // ③ 也纳入计时（门关时 `now_opt()` 返回 `None` ⇒ 读数恒 0，一行都不多付）。
+    let sync_us = crate::common::perf::elapsed_us(&sync_start);
+    if crate::common::perf::enabled() && !round.throttled {
+        // 总时长取**四段之和**：段与段之间的框架开销（取快照、排队等锁）不计入，
+        // 好处是各栏严格可加、聚合不会把同一段时间算两遍；代价是它比「整轮墙钟」略小。
+        crate::common::perf::mark(
+            "callback",
+            round.cb_us + round.attr_us + round.layout_us + sync_us,
+            &format!(
+                "handler={},cb={}us,attr={}us,layout={}us,sync={}us,replay_calls={},replay_skipped={},yields={}{}",
+                handler,
+                round.cb_us,
+                round.attr_us,
+                round.layout_us,
+                sync_us,
+                round.replay.calls,
+                round.replay.skipped,
+                round.yields,
+                round.cb_cpu_extra,
+            ),
+        );
     }
     // 收尾补投：**无条件**投一次增量脏渲染，保证回调期间被 `try_lock` 跳过的帧一定补回终态。
     // 跳帧计数不在此记账——渲染侧的 `perf|render.skip|view_busy`（`common::perf::render_skip`）
@@ -446,6 +492,35 @@ fn needs_data_sync(event_type: EventType) -> bool {
 /// 平台槽位，core 单测两者都没有（同 [`take_next_in`] 的取舍）。
 fn should_sync_view(skip_data_sync: bool, event_type: EventType) -> bool {
     !skip_data_sync && needs_data_sync(event_type)
+}
+
+/// M25·B4 收尾第 ③ 段的三档决策结果。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SyncPlan {
+    /// 本轮**不回灌**（低频 + 视图参与脏集协议 + 脏集为空）。
+    Skip,
+    /// 只回灌列出的字段（低频 + 脏集非空）。
+    Only(Vec<String>),
+    /// 全量回灌 —— 与改造前逐字一致的那条路。
+    Full,
+}
+
+/// 把「脏集读数 + 回归开关」折成本轮回灌档位（M25·判据 6 的可测形态）。
+///
+/// 抽成纯函数的理由与 [`should_sync_view`] / [`take_next_in`] 完全同款：`run_round` 需要真实视图
+/// 与平台槽位，core 单测两者都没有，故只把**决策**拿出来直喂参数，执行侧留给 V2 实机与夹具。
+///
+/// `dirty` = [`WidgetFactory::view_dirty_fields`](crate::ui::widget_factory::WidgetFactory::view_dirty_fields)
+/// 的读数，其三态必须原样传进来：`None` 是**「未知」**（视图未参与协议 / 未挂 `view_ref` / 锁被
+/// 回调持着而让路），不是「没有脏字段」——把未知折成 Skip 就是静默丢数据，故折成 `Full`。
+/// `strict` = `HYGUI_SYNC_STRICT`：只用于把档位**退回全量**（回归保险），不参与任何其他判断。
+pub(crate) fn plan_view_sync(dirty: Option<Vec<String>>, strict: bool) -> SyncPlan {
+    match (strict, dirty) {
+        // 显式要求全量：脏集读数作废（对照面）。以及「未知 ⇒ 宁可多回灌」。
+        (true, _) | (false, None) => SyncPlan::Full,
+        (false, Some(fields)) if fields.is_empty() => SyncPlan::Skip,
+        (false, Some(fields)) => SyncPlan::Only(fields),
+    }
 }
 
 /// 调度器队列逻辑单测（D4 全序 + 护栏）。
@@ -706,5 +781,38 @@ mod tests {
             st.queues.get(&vid).unwrap().iter().all(|p| p.skip_data_sync),
             "skip 结论必须随队列项一起搬运（它来自发起方的 SyncMode）"
         );
+    }
+
+    /// M25·**判据 6**（三档交叉）：收尾第 ③ 段的档位必须在「高频 / 空脏集 / 非空脏集」三档上
+    /// 各自正确，且 `HYGUI_SYNC_STRICT` 只会把档位**退回全量**。
+    ///
+    /// 与 [`should_sync_view`] / `take_next_in` 同款取舍：`run_round` 要真实视图与平台 TaskOps
+    /// 槽位，core 单测两者都没有，故只把**决策**折成纯函数直喂参数。「非空脏集时确实只回灌这些
+    /// 字段」的执行侧由 `widget_factory::min_replay_tests` 的脏集三态那条 + V2 实机读数兜住。
+    #[test]
+    fn view_sync_plan_covers_the_three_tiers_and_strict_fallback() {
+        let fields = |names: &[&str]| -> Vec<String> { names.iter().map(|s| s.to_string()).collect() };
+
+        // 档 1（高频 ⇒ 不回灌）不归本函数管：`should_sync_view` 说不回灌时根本不会走到决策。
+        assert!(!should_sync_view(false, EventType::Scroll), "高频仍由上游短路，本函数无从参与");
+
+        // 档 2（低频 + 参与脏集协议 + 脏集为空）⇒ 跳过整轮。
+        assert_eq!(plan_view_sync(Some(vec![]), false), SyncPlan::Skip, "空脏集 ⇒ 整轮回灌跳过");
+
+        // 档 3（低频 + 脏集非空）⇒ 只回灌名单内的字段，且名单**原样搬运**（不得排序/去重/丢项）。
+        assert_eq!(
+            plan_view_sync(Some(fields(&["rows", "tree_data"])), false),
+            SyncPlan::Only(fields(&["rows", "tree_data"])),
+            "非空脏集必须折成脏字段名单，且顺序内容都不得改动"
+        );
+
+        // 最危险的一档（反向）：读不到脏集 = **「未知」**（未参与协议 / 未挂 view_ref / 锁被
+        // 回调持着而让路），绝不能折成 Skip —— 那等于静默丢数据，是判据 6 唯一不可原谅的反例。
+        assert_eq!(plan_view_sync(None, false), SyncPlan::Full, "「未知」必须退回全量");
+
+        // 回归保险：strict 下任何读数都作废并退回全量（对照面，用于 V2 实机做等量比对）。
+        assert_eq!(plan_view_sync(None, true), SyncPlan::Full);
+        assert_eq!(plan_view_sync(Some(vec![]), true), SyncPlan::Full, "strict 连「跳过整轮」也不允许");
+        assert_eq!(plan_view_sync(Some(fields(&["rows"])), true), SyncPlan::Full);
     }
 }

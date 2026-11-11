@@ -12,7 +12,9 @@
 //!
 //! 约定节点命名（第一段动作、第二段细分场景，小写点分）：
 //! `render.full` / `render.incr`（脏渲染两分支）、`render.skip`（本帧让路，extra 带原因）、
-//! `window.draw`（全量重建帧）、`callback`（DSL 事件回调链）、`callback.slow`（慢回调护栏，
+//! `window.draw`（全量重建帧）、`callback`（DSL 事件回调链，extra 按 M25·A0 分四栏
+//! `cb=/attr=/layout=/sync=`，并带 `replay_calls=/replay_skipped=` 两个下发计数）、
+//! `callback.slow`（慢回调护栏，
 //! `warn` 级、不受本门控，判据见 [`callback_slow`]）、`pump.lag`（UI 泵单轮：本轮处理耗时 + 上一轮
 //! 结束后的空等时长，见 [`pump_round`]）、`pump.stall`（单轮处理耗时超阈，即泵被拖住的那一轮）、
 //! `callback.reentrant`（回调里 await 了框架自己的服务，已降级为转投消息）、
@@ -126,6 +128,25 @@ pub fn slow_callback_us() -> u128 {
         #[cfg(target_arch = "wasm32")]
         let parsed: Option<u128> = None;
         parsed.filter(|v| *v > 0).unwrap_or(SLOW_CALLBACK_US)
+    })
+}
+
+// ==================== 回灌节流回退开关（M25·B4） ====================
+
+/// `HYGUI_SYNC_STRICT=1`：低频事件的收尾**一律全量回灌**，忽略视图侧脏字段集。
+///
+/// 存在理由与 `HYGUI_CALLBACK_GATE` 同一类：B4 把「低频 + 脏集」接进了用户可见的数据链，
+/// 一旦某个页面的回灌行为出现难以定位的偏差，维护者需要一个**一行环境变量**就能回到改造前
+/// 剖面的开关（也是判据 6 的对照面：喂参数直测「strict ⇒ 全量」）。
+/// 与 [`enabled`] 无关（本开关是**行为**开关，不是仪表开关），wasm 无 env 能力 ⇒ 恒 false。
+pub fn sync_strict() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let raw = std::env::var("HYGUI_SYNC_STRICT").ok();
+        #[cfg(target_arch = "wasm32")]
+        let raw: Option<String> = None;
+        matches!(raw.as_deref().map(str::trim), Some(v) if !v.is_empty() && v != "0")
     })
 }
 
@@ -249,6 +270,28 @@ pub const fn cpu_scope() -> &'static str {
 #[cfg(not(any(all(unix, not(target_arch = "wasm32")), target_os = "windows")))]
 pub const fn cpu_scope() -> &'static str {
     "none"
+}
+
+// ==================== 门关零开销的门控秒表（M25·A0） ====================
+
+/// 门控秒表起点：门关返回 `None`，**连时钟读数都不触碰**。
+///
+/// M25·A0 的「门关零开销」要求「不进门的分支不取样」：收尾三段（属性绑定 / 布局绑定 /
+/// 数据回灌）每轮回调都要跑，默认构建里绝不允许为了「以后可能要量」而常驻时钟读。
+/// 与 [`cpu_start`] 同构（那是对 CPU 采样做同样的门控）。
+#[inline]
+pub fn now_opt() -> Option<crate::common::time_compat::Instant> {
+    if enabled() {
+        Some(crate::common::time_compat::Instant::now())
+    } else {
+        None
+    }
+}
+
+/// [`now_opt`] 的配套读数（微秒）：起点为 `None`（门关）时恒 0，调用方因此无需再判一次门控。
+#[inline]
+pub fn elapsed_us(start: &Option<crate::common::time_compat::Instant>) -> u128 {
+    start.map(|t| t.elapsed().as_micros()).unwrap_or(0)
 }
 
 /// 门内取一次 CPU 起点采样（门关返回 `None`，热路径不触碰 syscall）。

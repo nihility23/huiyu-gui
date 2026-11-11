@@ -1099,6 +1099,24 @@ impl WidgetRegistry {
         self.attr_value_memo.clear();
     }
 
+    /// 只读查询：这条 `{{}}` 绑定的**本次值**是否与上次下发的值逐字相同（M25·A0 的计数判据）。
+    ///
+    /// 为什么要开这个口子而不是让调用方自己再记一份「上次值」：判据必须与
+    /// [`Self::set_widget_attr`] 里「值不变不标脏」的 memo **同源**，否则仪表报的
+    /// `replay_skipped` 和真实的短路行为会漂移（A0 的全部意义就是回答「B 组值不值得做」，
+    /// 一个会漂移的下界等于没有下界）。
+    ///
+    /// ⚠ 仅供记账调用，且只在 `HYGUI_PERF` 门内使用：key 含 `String`，查询本身要分配一次，
+    /// 门外的热路径绝不该付这笔钱（调用方负责门控）。能力位类属性（`draggable` /
+    /// `stop-propagation` 等）在 `set_widget_attr` 里提前 return、不写 memo ⇒ 本函数恒回
+    /// `false`，即「每次都算真下发」——与它们的实际行为一致。
+    pub fn is_binding_value_unchanged(&self, id: u64, attr_name: &str, value: &str) -> bool {
+        self.attr_value_memo
+            .get(&(id, attr_name.to_string()))
+            .map(|prev| prev == value)
+            .unwrap_or(false)
+    }
+
     // ===== M24·E1（Option C 真父链冒泡 + stop-propagation 检测）=====
 
     /// 构建期登记「子件 → 直接父容器」的单向父链（`parent == child` 自环忽略，防误登记成环）。

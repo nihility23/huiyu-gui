@@ -171,6 +171,9 @@ fn attr_values_equal(a: &AttrValue, b: &AttrValue) -> bool {
         (AttrValue::WrapContent, AttrValue::WrapContent) => true,
         (AttrValue::Weight(wa), AttrValue::Weight(wb)) => wa == wb,
         (AttrValue::Interpolation(ia), AttrValue::Interpolation(ib)) => ia == ib,
+        // M25·A3：必补此臂。落到尾部 `_ => false` 会让「同一个表达式没改」也被热重载 diff
+        // 判定为属性变化 ⇒ 每轮都无谓整树重建。
+        (AttrValue::Expression(ea), AttrValue::Expression(eb)) => ea == eb,
         (AttrValue::Template(ta), AttrValue::Template(tb)) => ta == tb,
         (AttrValue::Bool(ba), AttrValue::Bool(bb)) => ba == bb,
         (AttrValue::Border(ta, sa, ca), AttrValue::Border(tb, sb, cb)) => {

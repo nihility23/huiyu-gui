@@ -145,6 +145,13 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **为何两半必须同批**：表达式的「一条绑定引用多个字段」正是字段级 diff 所需的前置倒排索引；
 > 先做表达式再做最小回灌，会把绑定登记面（四处）与索引重建各做两遍。
 
+> **进度（2026-11-11）**：A / B / C 三组**全部交付**并已进常驻无头门禁（判据 1–7：ui 侧词法与金标表、
+> core 侧「判据 3~7」五测 + 三档决策纯函数测）；判据 8 的四条存量门禁**本轮实跑全绿**（见下「判据 8
+> 实跑记录」）；文档三面（`documents/binding_expression.md` 新建、`ReadMe.md` §5.2 与 §6.12.4、
+> `documents/widget_factory.md` §8）与示例演示页 `ac/binding_expression`
+> 同步落地。**余 V1 / V2 / V3 实机取证** ⇒ 本条维持「进行中」。各条**就地留因**已写明与规划文本的偏离
+> （维护规则第 3 条），下一轮读本节以代码为准，勿按本节早期行号定位——改造后 `widget_factory.rs` 已增长。
+
 ### 现状与成本剖面（2026-11-10 源码核实，开工前必读）
 
 - **只有整值插值，无表达式**：`AttrValue::Interpolation(String)` 走 `expect_ident()` +
@@ -180,90 +187,155 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ### A 组 · 表达式绑定（语法与求值）
 
-- [ ] **A0 收尾三分记账（前置档：先核算下界，再决定改造深度）**：`perf|callback` 的 `bindings=`
-  拆为 `attr=` / `layout=` / `sync=` 三栏，并加计数 `replay_calls=`（实际下发次数）与
-  `replay_skipped=`（同值短路次数）；③ `sync_view_data` 必须纳入计时（挪进同一 `perf::mark`
-  窗口，或独立节点 `perf|sync`）。**门关零开销**（不进门的分支不取样）。
-  判据：example `ac/layout_bind`、`ac/badge`、`exam` 三页各出一组 before 数字并记进本条；
-  **若 ①+② 占收尾总成本 < 20%，B 组按「只做 B1 + C2、B2/B3 缓做」收缩范围**——不达标不硬做。
-- [ ] **A1 表达式词法（独立子词法器，不动主 skip 表）**：主词法器新增
-  `#[regex(r"\{\{[^{}]*\}\}")]` 抢占最长匹配 → `Token::InterpRaw(String)`（整段原文，内部不再拆
-  token），表达式 token 化由新文件的自有扫描器完成；`{{` 内含运算符/括号不再触达 `:278` 的 panic 臂。
+- [x] **A0 收尾三分记账（前置档：先核算下界，再决定改造深度）**（2026-11-11 交付）：`perf|callback`
+  的 `bindings=` 已拆为 `attr=` / `layout=` / `sync=` 三栏，并加 `replay_calls=` / `replay_skipped=`
+  计数；③ 已纳入计时——记账点从 `invoke_callback` **搬到 `callback_pump::run_round`**（三段里唯一
+  四栏齐全之处，①② 在 `invoke_callback` 内、③ 在其后），`sync=` 用 `perf::now_opt()` 取样，
+  **门关恒 0、连一行都不多付**。
+  **就地留因（两处偏离）**：
+  ① 判据里「三页各出一组 before 数字」**未在实机采集**（本轮为无头交付）⇒「①+② 占比 < 20% 即收缩
+    B 组」这条阈值**未经核算**，B 组**按原范围全量交付**。降幅判定改用**结构性计数**
+    （`replay_calls` vs 全量 `calls`，由 `only_changed_fields_reach_their_own_widget` 与
+    `min_replay_equals_full_replay_over_random_sequence` 每次 `cargo test` 复现）。
+    ⇒ 若 V1 实机读数不达标，依 A0 结论回退 B2/B3 深度，**禁止改判据凑达标**。
+  ② 总时长取**四段之和**而非整轮墙钟：段间框架开销（取快照、排队等锁）不计入 ⇒ 各栏严格可加、
+    聚合不重复计时，代价是它比整轮墙钟略小（读 V1 按此口径）。
+- [x] **A1 表达式词法（独立子词法器，不动主 skip 表）**（2026-11-11 交付）：主词法器按定案新增
+  `RawToken::InterpRaw`（`#[regex(r"\{\{[^{}]*\}\}")]` 抢占最长匹配 ⇒ 整段原文、内部不再拆 token），
+  表达式 token 化由 `interp.rs` 自有子词法器完成；原 `panic!("Unexpected character in UI file")`
+  那条臂已改**容错**（历史炸点摘除，`tokenizer.rs` 内注释留案）。`{{` 内纯字段名仍判给
+  `AttrValue::Interpolation`、含运算符/函数/三元判给 `AttrValue::Expression`（分流口 `interp::is_pure_field`）。
   **语法边界写死**：表达式内不得出现 `}` 字符（字符串字面量含 `}` 属不支持域，按 A5 出诊断）。
+  门禁：`expression_forms_parse_to_expression`（判据 1 前半）+ 残留不支持写法的容错测。
   **被否备选（勿再走一遍）**：给主 `RawToken` 加 `+ - * / ( ) . ,` 运算符臂——`,;/` 在 skip 表里
   同时承担「属性分隔」与 `AttrValue::Values` 数组语义（如 `values: 1,2,3`），改 skip 即全局破；
   `px|hx|dp|pt|xh` 的 Unit 规则与 `-` 前导负数规则会与运算符抢匹配。
-- [ ] **A2 语法域（一期定死，不留开放清单）**：字面量＝数字（f64）/ 单双引号字符串 / `true` `false`；
-  标识符＝视图字段名；一元 `-` `!`；二元 `+ - * / %`；比较 `< <= > >= == !=`；逻辑 `&& ||`；
-  三元 `c ? a : b`；括号；函数白名单（定长表，未知名 ⇒ 诊断）＝
-  `min max abs clamp round floor ceil sgn len upper lower trim fmt`。
-  类型收敛：`+` 任一侧为字符串 ⇒ 拼接，否则数值加；结果按「文本」下发，布局类属性经既有
-  `parse_layout_value`（`:3452`）转换，**不新造第二套布局值解析**。
-- [ ] **A3 AST 与登记（编译期解析一次，禁止每帧重解析）**：`AttrValue` 新增
-  `Expression(String /*原文*/)`；**`Interpolation` 语义保持不变**（纯字段名继续走它 ⇒ 既有页面
-  零行为变化、既有门禁不破）。`ViewInfo` 加两张**按原文 interning** 的表：
-  `expr_ast: HashMap<String, std::sync::Arc<interp::Ast>>` 与
-  `expr_fields: HashMap<String, HashSet<String>>`（该表达式引用的字段集，喂 B1）；
-  `attr_bindings` 的既有类型 `HashMap<u64, Vec<(String, String)>>` **不动**（expr 列继续存原文，
-  以守住 designer 反查与 `:4423` 的 retain 路径）。求值结果类型**复用
-  `huiyu_gui_common::value::Value`**，不新建第三套值类型。四处登记点全部接 `Expression` 分支。
-- [ ] **A4 求值器落点**：新建 `huiyu-gui-ui/src/tree/interp.rs`（与 tokenizer/ast/edit/hitmap 同级）：
-  `parse(&str) -> Result<Ast, Diag>` + `eval(&Ast, &dyn Fn(&str) -> Option<String>) -> Value` +
-  `render_template(&str, eval_fn) -> String`（C2 的统一出口）。
-  **零新依赖**（不引 pest/nom）：语法封闭、无扩展需求，引库的收益不足以抵 wasm 体积与四端一致性代价
-  （与 `timer.rs` 引 `cron`/`chrono` 的先例不同，那两处是「自己写要错」的日历/时区换算）。
-- [ ] **A5 编译期与运行期诊断（绝不 panic）**：语法错 / 未知字段 / 未知函数 / 除零 ⇒
-  `warn_once`（复用 M22·A6 `warn_unknown_tag_once` 的进程级去重口径）+ 该属性**保持原值不变**；
-  除零**不得**下传 NaN（NaN 进布局计算会污染整页，参 Slider「勿用 NAN 作哨兵」的既有教训）。
-- [ ] **A6 设计器无损确认（近零改动）**：A1 无损 CST 的 `TokKind::Interp` 已按整段原文捕获
-  （`huiyu-gui-ui/src/tree/ast.rs:32` 的 `TokKind::Interp`）⇒ `parse → serialize` 字节级
-  diff-free 天然成立；
-  只需把含表达式的新 `.ui` 纳入 `d3_real_page` 取样清单。属性面板对 `Expression` 按
-  `AttrKind::Interp` 渲文本框即可，**表达式高亮/补全登记后项**（不排期）。
+- [x] **A2 语法域（一期定死，不留开放清单）**（2026-11-11 交付）：字面量＝数字（f64）/ 单双引号字符串 /
+  `true` `false`；标识符＝视图字段名；一元 `-` `!`；二元 `+ - * / %`；比较 `< <= > >= == !=`；
+  逻辑 `&& ||`（**短路已实现**）；三元 `c ? a : b`（可嵌套）；括号；函数白名单定长 13 个＝
+  `min max abs clamp round floor ceil sgn len upper lower trim fmt`（`Function::ALL`，arity 各异：
+  `min/max` 变长、`clamp` 3、`fmt` 2、其余 1；未知名/实参数不符 ⇒ 诊断并在文本里附全表）。
+  类型收敛：结果按「文本」下发（数值文本化不带 `.0` 尾巴），布局类属性经既有 `parse_layout_value`
+  转换，**未新造第二套布局值解析**（裸数字按 px 消费，与写 `240px` 同一条路）。
+  **就地留因（一处偏离）**：`+` 的判据落成为「**两侧都可转数** ⇒ 数值加，否则文本拼接」，
+  比规划文本的「任一侧为字符串 ⇒ 拼接」更宽——因为字段值**恒按文本承载**（`get_field` 只出字符串），
+  按原文实现会让 `{{n1 + n2}}`（两个数字字段）退化成 `"103"` 拼接，是静默错值。
+  `-` 一律按减法解释（不再走「整体当字段名 ⇒ 静默空值」的旧路）。
+- [x] **A3 AST 与登记（编译期解析一次，禁止每帧重解析）**（2026-11-11 交付）：`AttrValue` 已新增
+  `Expression(String /*原文，不含花括号*/)`；**`Interpolation` 语义逐字不变**（纯字段名继续走它 ⇒
+  既有页面零行为变化、既有门禁不破）。`attr_bindings` 的既有类型
+  `HashMap<u64, Vec<(String, String)>>` **未动**（expr 列继续存原文，入表时由 `wrap_expr_binding`
+  包回 `{{}}`，以守住 designer 反查与组件删除的 `retain` 路径）；求值结果类型**复用
+  `huiyu_gui_common::value::Value`**，未新建第三套值类型；四处登记点全部接住 `Expression`。
+  **就地留因（一处偏离）**：AST / 字段集的 intern 表**没有**放成 `ViewInfo` 的
+  `expr_ast` + `expr_fields` 两张字段，而是落在 `interp.rs` 的进程级
+  `AST_INTERN` / `FIELDS_INTERN`（`ast_of` / `bound_fields`，容量上限 4096、超出**只跳过登记不扩容**）。
+  理由：同一原文跨视图/跨轮复用，视图级两张表会各存一份、且必须随四处登记点各自失效；
+  进程级一处收口 ⇒ 既「禁止每帧重解析」，又不新增需要成对失效的状态。
+  失败项**不入表**（每次重算，避免把语法错固化成条目）。门禁 `ast_intern_reuses_same_arc`。
+- [x] **A4 求值器落点**（2026-11-11 交付）：已建 `huiyu-gui-ui/src/tree/interp.rs`（与
+  tokenizer/ast/edit/hitmap 同级，1381 行含测试）：`parse` / `ast_of` ⇒ `Ast`，
+  `eval(&Ast, &dyn Fn(&str) -> Option<String>) -> Result<Value, Diag>`，
+  `render_template(src, field) -> (String, Option<Diag>)`（C2 的统一出口），
+  `fields_of_binding` / `bound_fields`（喂 B1）。**零新依赖**（未引 pest/nom），定案理由不变。
+- [x] **A5 编译期与运行期诊断（绝不 panic）**（2026-11-11 交付）：语法错 / 未知字段 / 未知函数 /
+  实参数不符 / 除零 / 取模零 / 结果非有限 ⇒ 一律 `Err(Diag)` + 该属性**保持原值不变**，
+  日志走 `warn_diag_once`（进程级去重，键为 `src\u{1}offset`，同 M22·A6 口径）；
+  NaN/inf 由 `ok_num` 在出口处拦截，**绝不下传**（Slider「勿用 NAN 作哨兵」的同一条教训）。
+  纯字段名缺值沿用旧口径 ⇒ **空串且不出诊断**（既有页面写错字段名时行为逐字不变）。
+  门禁：`golden_eval_table_err_never_panics`（22 条反向逐条要求「诊断而非 panic」）+
+  `div_zero_is_diagnosis_not_nan` + `warn_diag_once_dedups`。
+- [x] **A6 设计器无损确认（近零改动）**（2026-11-11 交付）：A1 无损 CST 的 `TokKind::Interp` 本就按
+  **整段原文**捕获 ⇒ `parse → serialize` 字节级 diff-free 天然成立；含表达式的取样页已进清单
+  （**就地留因**：规划文本写的取样项是 `d3_real_page`，实际落点是常驻门禁
+  `d3_full_flow_roundtrip_is_lossless`，取样清单现为 `button.ui / form.ui / binding_expression.ui`）。
+  属性面板对表达式按 `AttrKind::Interp` 渲普通文本框即可，**表达式高亮/补全登记后项**（不排期）。
 
 ### B 组 · 字段级最小回灌
 
-- [ ] **B1 字段倒排索引（建表点与失效点必须成对）**：`ViewInfo` 新增
-  `field_attrs: HashMap<String, Vec<(u64, String)>>`（字段 → 绑它的 (widget, attr)）、
-  `bound_scalar_fields: HashSet<String>`（含从模板与表达式里抽出的**全部**字段名）、
-  `field_stamp: HashMap<String, Option<String>>`（上次求值快照，`None` = 未取过 = 必推）。
-  失效点：`attr_bindings.clear()`（`:2655`，整树重建）处同步清 `field_attrs` / `field_stamp`；
-  `attr_bindings.retain(..)`（`:4423`，组件删除）处同步摘除 ⇒ 防陈旧索引把属性推给已销毁 widget。
-- [ ] **B2 最小重放入口 `apply_attr_bindings_min(view_id)`**：替换 `invoke_callback:678` 的调用点；
-  原 `apply_attr_bindings` **保留为全量入口**（视图注册、`UpdateRegion`、首帧、热重载仍用它）。
-  流程：短读锁快照 `bound_scalar_fields` 键集 → **释放** → 锁视图 → 逐字段 `get_field` 与
-  `field_stamp` 比对 → 只对变化字段遍历 `field_attrs` 调 `set_widget_attr` → 写回 stamp。
-  两条铁律：① 首行必 `callback_pump::defer_if_reentrant(view_id)`，且**这是第四个锁视图的入口**，
-  必须同步更新 `app/callback_pump.rs:60` 那句「需要降级的只有会锁视图的三个」清单（该清单是已审
-  结论，漏更新即让下一个读代码的人重蹈自锁）；② 持 VIEW_REGISTRY 读锁期间**不得**调
-  `set_widget_attr`（锁序 `VIEW_REGISTRY → widget_registry → 单 widget`，ABBA 教训）。
-- [ ] **B3 布局绑定同享脏集**：`apply_layout_bindings` 复用 B2 的变化字段集作前置门（无布局绑定
-  字段变化 ⇒ 直接返回，连 `components` 克隆都省）；**`applied_layout` 兜底判据保留不删**
-  （两层独立：字段没变 / 字段变了但解析值与窗口尺寸都没变）。
-- [ ] **B4 集合字段（`data:` / `options`）不做自动 diff，改显式脏集**：
-  自动 diff 需逐元素比较，与被它替代的「整表 clone + 重建缓存」同量级 ⇒ **判定不划算，否决**。
-  落地：`ui/view.rs` 的 `View` trait 加 `fn dirty_fields(&self) -> &[String]` 与
-  `fn clear_dirty(&mut self)`（默认空实现 ⇒ 向后兼容零成本）；`#[view_impl]` 生成隐藏字段
-  `dirty_fields` + `pub fn mark_dirty(&mut self, field: &str)`；`set_field`（widget→model 回写）
-  自动登记。`sync_view_data` 增按脏集过滤的入口 `sync_view_data_for(view_id, &fields)`。
-  **收尾策略**：高频事件 ⇒ 不回灌（**不动 M23 已定案的分档**）；低频 + 脏集为空 ⇒ 跳过整轮；
-  低频 + 脏集非空 ⇒ 只回灌脏字段。
-  回归保险：回退开关 `HYGUI_SYNC_STRICT=1` 恢复「低频一律全量」；文档定位必须写死
-  「**`mark_dirty` 是回灌节流工具，不是响应式属性系统**」，不得暗示等价于 QML 的 property
-  change 通知（否则用户会拿它当脏标记框架用出不定行为）。
+- [x] **B1 字段倒排索引（建表点与失效点必须成对）**（2026-11-11 交付）：`ViewInfo` 已加
+  `field_attrs`（字段 → 绑它的条目）、`bound_scalar_fields`（键集，判据 3 的对照面）、
+  `field_stamp`（上次**推送之后**的字段值快照）、`attr_index_ready`（派生索引是否与两张绑定表对齐）。
+  **就地留因（三处偏离，均为「成对」这一目标的落地形态）**：
+  ① 条目类型不是 `Vec<(u64, String)>` 而是 `Vec<BoundAttr { widget_id, attr, expr, layout }>`——
+    带上 **expr 原文**（否则变化字段找不到求值输入）与 **`layout` 标记**（布局绑定只参与「变了没有」
+    的判定，绝不在 ① 段下发，必须留给 ② 段的重排通道）。
+  ② 失效点**不是**逐处手工同步 `clear()` / `retain()`，而是**一个建表点 + 三个失效点**：
+    建表点唯一（`ViewInfo::ensure_attr_index`，在最小重放的写锁窗口里惰性重建），
+    失效点只翻一个布尔（`with_view_data` / `with_layout_bindings` / `invalidate_attr_index`，
+    后者覆盖整树重建的 clear + 就地重登记与 `UpdateRegion` 的 retain）。
+    ⇒ 「八个入口各自维护一份索引」这个必然漂移的形态被结构性排除；重建时**同时清空 `field_stamp`**
+    （绑定集变了，沿用旧快照会把新增绑定判成「字段没变」而永不推送）。
+  ③ `field_stamp` 的 `None` 语义与规划文本**相反且必须相反**：规划写的是「`None` = 未取过 = 必推」，
+    落地为「**键不存在** = 没观测过 ⇒ 必推」，「键存在且值为 `None`」= 视图确实没这个字段 ⇒ **有效观测**、
+    不必每轮重复推。首轮无快照 ⇒ 全部推一次，这正是判据 5（最小 ≡ 全量）的地基。
+    ⚠ 渲染让路（`lock_for_render` 失败）时**绝不写快照**——写了等于把「没推」固化成「已推」。
+- [x] **B2 最小重放入口 `apply_attr_bindings_min(view_id)`**（2026-11-11 交付）：已替换 `invoke_callback`
+  的调用点（该处是**唯一**生产调用点），原 `apply_attr_bindings` **保留为全量入口**。
+  流程与规划一致：短锁把索引与快照搬到栈上 → **释放** → 锁视图 → 逐字段 `get_field` 与 `field_stamp`
+  比对 → 只对变化字段遍历 `field_attrs` 调 `set_widget_attr`（同一条绑定按 `seen` 去重）→ 推完写回快照。
+  **就地留因（两处）**：
+  ① 第一步用的是短**写**锁而非读锁（`take` / `ensure_attr_index` 都要改 `ViewInfo`），锁内不做任何
+    求值与下发；返回值为新增的 `MinReplay { calls, skipped, applied, changed_layout }`（规划未定返回形态，
+    `calls` 与 `ReplayOutcome::calls` 同口径以便直接对比降幅）。
+  ② 「保留全量入口」的实际覆盖面是**四处**调用点——视图注册（`register_view_with_box`）、建窗注册
+    （`register_view_with_components_and_view_ref`，注释记载的「组件重建晚于首轮 apply」重推路径）、
+    `UiMessage::UpdateRegion`、`UiMessage::SyncViewData`（含 `request_data_sync`）；
+    resize / 热重载的**整树重建**不经过这两者，而是 `build_widgets_for_view_sync` 内**内联**逐条重放
+    （M25·A3 已把它改走 `eval_binding_expr` 同一出口，补上了「重建后表达式绑定停在标记原文」的缺口）。
+  三条铁律全部落地：① 首行 `defer_if_reentrant`，且**第四个锁视图入口**已同步写进
+    `app/callback_pump.rs` 模块头那句「需要降级的只有会锁视图的…」清单；② 持 `VIEW_REGISTRY` 锁期间
+    绝不调 `set_widget_attr`（锁序不变）；③ **让路绝不写快照**（`applied = false` ⇒ 调用方按「未知」
+    退回全量语义，`changed_layout` 此时不可信）。
+- [x] **B3 布局绑定同享脏集**（2026-11-11 交付）：新增前置门 `apply_layout_bindings_gated(view_id, Option<bool>)`，
+  由 `invoke_callback` 用 ① 段 `MinReplay.changed_layout` 喂入——`Some(false)` ⇒ **直接 return**，
+  连 `components` 克隆都省；`None`（本轮没推 ⇒ 未知）⇒ 照常执行，宁可多排不可漏排。
+  **`applied_layout` 兜底判据保留不删**（两层独立：字段没变 / 字段变了但解析值与窗口尺寸都没变）。
+  口径提示：`changed_layout` 是**保守**判据（只要有一条变化字段挂在布局绑定上即为 `true`），
+  它只负责「要不要进 `apply_layout_bindings`」，进之后的比对逻辑一字未改 ⇒ 零行为变化风险。
+- [x] **B4 集合字段（`data:` / `options`）不做自动 diff，改显式脏集**（2026-11-11 交付）：
+  自动 diff 的否决结论成立并落地（逐元素比较与「整表 clone + 重建缓存」同量级 ⇒ 为省成本引入更高成本）。
+  已交付：`ui/view.rs` 的 `View` trait 加 `dirty_fields` / `clear_dirty`（默认实现 ⇒ 存量视图零成本）；
+  `#[view_impl]` 生成隐藏字段 `dirty_fields` + `pub fn mark_dirty(&mut self, field: &str)`（去重 push），
+  并对同名用户字段 `compile_error!`（保留名）；`set_field`（widget → model 回写）**自动登记**已落地。
+  新增 `sync_view_data_for(view_id, &dirty)`（空脏集 ⇒ 整轮直接返回）与 `view_dirty_fields(view_id)`
+  （同步 `try_lock` 读数，可在 `run_round` 安全调用）；三档决策折成纯函数
+  `plan_view_sync(dirty, strict) -> SyncPlan{Skip,Only,Full}`，判据 6 据此可直喂参数测。
+  收尾策略与规划一致：高频 ⇒ 不回灌（**M23 分档表一字未动**）；低频 + 空脏集 ⇒ 跳过整轮；
+  低频 + 非空 ⇒ 只回灌脏字段。回归保险 `HYGUI_SYNC_STRICT=1` ⇒ 低频一律全量（开启时**跳过**脏集读取，
+  免得为调试开关多出 `view_busy` 跳帧计数、污染 V1/V2 读数口径）。
+  **就地留因（两处偏离）**：
+  ① `View::dirty_fields()` 返回 **`Option<&[String]>`** 而非规划文本的 `&[String]`——必须能区分
+    「该视图**不参与**协议 / 未挂 `view_ref` / 锁被回调持着而让路」（= 未知）与「参与且本轮无脏字段」
+    （= 可跳过）。把未知折成 `Skip` 就是**静默丢数据**，故 `plan_view_sync` 里 `(false, None) ⇒ Full`。
+    `mark_dirty` 落在宏生成的**固有方法**（非 trait 方法）：trait 默认实现访问不到宏追加的隐藏字段。
+  ② `clear_dirty` 的默认实现为空，且口径写死「**让路早退不得清**」——清了等于宣布「已回灌」而实际什么都没做。
+  文档定位已按要求写死「**`mark_dirty` 是回灌节流工具，不是响应式属性系统**」
+  （`ReadMe.md` §6.12.4、`documents/binding_expression.md` §10、`documents/widget_factory.md` §8 三处同口径，
+  均明确不等价于 QML 的 property change 通知）。
 
 ### C 组 · 收口与一致性
 
-- [ ] **C1 五处同步的适用性判定（结论：本期不新增 DSL 属性名）**：表达式只改「值怎么算」，
-  不改「值下发给哪个属性」⇒ catalog `ATTRS`（字母序）与 `UNIVERSAL_ATTRS` **均不动**、
-  `create_widget` 工厂臂**不动**、组件结构体字段与 setter **不动**；属性读取面只需在
-  `ui/builder.rs:158` 的 `get_attr_string` 补 `Expression` ⇒ 回退原文（`{{..}}` 字面），与
-  `Interpolation` 同口径。自定义组件 B 通道实现者自读静态属性时读到的即该原文（铁律不变）。
-- [ ] **C2 模板扫描统一收口**：删除 `apply_attr_bindings` 内联扫描与 `eval_layout_expr` 两份副本，
-  两处改调 `interp::render_template`；模板内 `{{f}}` 与 `{{expr}}` 走同一求值出口
-  （防漂移，与 `is_high_frequency` / `needs_data_sync` 合并成一处 `matches!` 是同一条路数）。
-- [ ] **C3 作用域边界写死**：`{{}}` 表达式只看**视图字段**；行模板 `$field` / `$index`
-  **不参与**表达式求值（一期），文档与诊断都要体现，避免叠加 designer §2.4 的 `$`/`{{}}` 混用坑。
+- [x] **C1 五处同步的适用性判定（结论：本期不新增 DSL 属性名）**（2026-11-11 交付）：判定成立并照此执行
+  ——表达式只改「值怎么算」⇒ catalog `ATTRS` 与 `UNIVERSAL_ATTRS` **一字未动**、`create_widget` 工厂臂
+  **未动**、组件结构体字段与 setter **未动**；属性读取面在 `ui/builder.rs` 的 `get_attr_string` 补了
+  `Expression` ⇒ 回退原文（`{{..}}` 字面），与 `Interpolation` 同口径；自定义组件 B 通道实现者自读
+  静态属性读到的即该原文（铁律不变）。catalog 一致性门禁全绿（判据 8）。
+  **就地留因（一处既有差异，非本期引入）**：core 内 `widget_trait.rs` 另有一个**同名私有**
+  `get_attr_string`，只认 `String / Color / Url` ⇒ 对 `Interpolation / Expression / Template` 一律返回
+  `None`。C1 只要求补公开门面那一处，故私有版维持原状；两套读取口径的差异已写进
+  `ReadMe.md` §11.4 的对照表，避免后来者按公开版预期去读私有版。
+- [x] **C2 模板扫描统一收口**（2026-11-11 交付）：`apply_attr_bindings` 的内联字节扫描与
+  `eval_layout_expr` **两份副本都已删除**，收口成唯一下发出口 `WidgetFactory::eval_binding_expr`
+  （三形态：裸字段 / `{{表达式}}` / 反引号模板），模板渲染走 `interp::render_template`（失败标记出**空串**、
+  整句照常下发、只回传首条诊断，偏移换算回整串）。与「`is_high_frequency` / `needs_data_sync` 合并成一处
+  `matches!`」是同一条防漂移路数。
+- [x] **C3 作用域边界写死**（2026-11-11 交付）：`{{}}` 表达式只看**视图字段**——标识符词法类不含 `$ @`，
+  故 `{{len($items)}}` 出**定向诊断**「未知字段 `$items`（表达式只看视图字段；`$field` 行模板作用域不参与）」，
+  而不是静默空值。文档已体现（`documents/binding_expression.md` §6 作用域表、`ReadMe.md` §5.2）。
+  同批把「数据源绑定不接受表达式」也定成定向诊断而非静默丢弃：`wrap_expr_binding` 对
+  `options` / `data` / `model` 三处**不登记**表达式并给出「需要数据源字段名，表达式一期只产出标量文本」
+  的诊断 ⇒ 避免叠加 designer §2.4 记录的 `$`/`{{}}` 混用坑。
 
 ### 验收判据
 
@@ -288,16 +360,54 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
    `cargo check -p huiyu-gui-example --target wasm32-unknown-unknown`、`cargo check --workspace`；
    catalog 的一致性门禁不得因新增 `AttrValue` 变体而失配。
 
+**判据 → 常驻门禁落点（1–7 已于 2026-11-11 全部落地；8 的四条命令实跑记录见下）**
+
+| 判据 | 常驻测试 |
+|------|------|
+| 1 词法 | `tokenizer.rs::expression_forms_parse_to_expression` + 残留不支持写法的容错测（不 panic 即产物为属性值） |
+| 2 金标表 | `interp.rs::golden_eval_table_ok`（正向 **68** 条）+ `golden_eval_table_err_never_panics`（反向 **22** 条），条数下限 `>= 40` 断言在测试内钉死 |
+| 3 索引一致性 | `field_index_matches_the_produced_binding_tables` —— 输入来自**生产端** `build_widgets_recursive`（手写一张表去和派生索引比 = 与自己对齐，什么都没验到） |
+| 4 最小性 | `only_changed_fields_reach_their_own_widget`（**就地留因**：未新起 cfg(test) 计数 hook，观测量取 `MinReplay.calls` —— 它就是结构性下发计数，比 hook 少一处测试专用状态） |
+| 5 等价性 | `min_replay_equals_full_replay_over_random_sequence`（200 步、可复现伪随机源，失败可原样重跑） |
+| 6 三档交叉 | `callback_pump` 的 `plan_view_sync` 参数直喂测 + `dirty_set_three_states_and_partial_sync`（执行侧读数，含「未知 ⇒ Full」） |
+| 7 重入 | `apply_attr_bindings_min_inside_callback_is_deferred_too`（第四个入口进降级清单）+ `min_replay_inside_callback_is_deferred`（降级轮**不得写快照**） |
+
+**判据 8 实跑记录（2026-11-11，四条全绿，日志留 `target/`）**
+
+| 命令 | 结果 |
+|------|------|
+| `cargo test -p huiyu-gui-core --lib` | `661 passed; 0 failed; 3 ignored`（`m25_core_test.log`） |
+| `cargo test --workspace` | 33 个 `test result: ok` 行、**0 个 FAILED**（最大组 703 passed；`m25_test.log`） |
+| `cargo check -p huiyu-gui-example --target wasm32-unknown-unknown` | `Finished`，零 error（`m25_wasm_check.log`） |
+| `cargo check --workspace` | `Finished`，零 error（`m25_ws_check.log`） |
+
+新增 `AttrValue::Expression` 变体未使 catalog 一致性门禁失配（`catalog::tests::*` 全绿，含
+`every_factory_tag_is_registered` / `every_toolbox_tag_is_constructible` / `template_tags_all_registered`）；
+判据 3–7 的五个 core 侧常驻测试在 `--lib` 单独运行下亦逐个 `ok`，说明不依赖 `--workspace` 的构建顺序。
+
 **待实机确认（按维护规则留本文件）**
 
 - [~] **V1 成本达标**：`HYGUI_PERF=1` 下 `ac/layout_bind` + `exam` 的点击/输入回调帧，`attr=`
   在「只改一个字段」场景降幅 **≥ 50%**（按绑定条数折算），且日志出现 `replay_skipped > 0`；
   不达标 ⇒ 依 A0 记账结论回退或收缩 B 组，**禁止改判据凑达标**。
+  **状态（2026-11-11）**：读数口径已就绪（`attr=`/`layout=`/`sync=`/`replay_calls=`/`replay_skipped=`
+  五栏 + 门关零开销），降幅的**无头等价证据**已由判据 4 给出（只改 `a` ⇒ `calls == 1`）；
+  实机三页数字随 A0 留因 ① 一并欠采 ⇒ 本条仍需人跑一次并**记回本条**。
 - [~] **V2 不劣化**：Slider 拖动、触摸板滚动无掉帧，`callback_stress` 夹具读数不劣于 M23 归档口径。
+  **状态（2026-11-11）**：机制上零回归（高频档分档表一字未动、① 段的 per-attr 比较与改造前同批执行），
+  但「不劣化」是实机帧率判据，仍需按夹具取证。
 - [~] **V3 实机演示页**：四例逐帧截图吻合——`width: {{panel * 0.6}}`、
   ``text: `共 {{len(items)}} 项，剩余 {{total - used}}` ``、`visible: {{count > 0}}`、
   `background-color: {{ok ? "#2ecc71" : "#e74c3c"}}`；并验证 **ScrollView / Dialog / Badge
   内嵌件**里的表达式绑定同样生效（四处登记点的回归钉子）。
+  **状态（2026-11-11）**：页面已交付并可进入（`huiyu-gui-example` 的 `ac/binding_expression`，
+  launcher 有入口，`view/binding_expression.rs` 内含注册与布局根门禁测），逐帧截图仍待实机。
+  **就地留因（一处必须偏离规划文本）**：显隐例实际写的是 **`hidden: {{count == 0}}`** 而不是
+  `visible: {{count > 0}}` —— `is_layout_attr` 含 `hidden` 而**不含** `visible`，`visible` 运行期只有
+  `FloatLayout` / `SpeedDial` / `Scene3D` 三类宿主消费 ⇒ 照规划文本写会得到「表达式驱动显隐不生效」的
+  错误演示（该历史遗留到 M26 才统一，页面注释与本条留因同口径）。
+  页内还额外钉了**除零诊断**例（`total = 0` ⇒ 属性保持原值、绝不下传 NaN）与嵌套三元、`%` 取模、
+  ScrollView 内层跟随计算三处，覆盖比规划的四例更宽。
 
 ### 涉及文件
 
@@ -322,6 +432,22 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 - `huiyu-gui-example/src/view/mod.rs` + `assets/ui/ac/launcher.ui`：演示页注册与入口按钮
 - `ReadMe.md`：§5 数据绑定扩写表达式语法域；§6.12.4 收尾口径按「三段 + 脏集」改写
 - `huiyu-gui/documents/widget_factory.md`：绑定同步门面新增两入口 + 收尾分档表
+
+**交付补记（2026-11-11，实际改动面比上表略宽）**
+- 上表全部落地，另加：`documents/SUMMARY.md` 登记新章节（mdBook 不登记即站点不可达）、
+  新文档 `binding_expression.md` 与 `widget_factory.md` §8 互链。
+- `ReadMe.md` 顺带修正 **7 处会因 M25 失真的既有描述**（§1 特性句、§2.2 文档索引、§6.6 mermaid 与
+  两条正文、§6.7 上屏表、§11.3 ②、§11.4 `get_attr_string` 差异行、§11.6 步骤 1-2、§6.12.5 降级入口清单）
+  ——避免「代码改了文档没改」的静默失真。
+- 全量重放的真实覆盖面是**四处** `apply_attr_bindings` 调用点（视图注册 / 建窗注册 /
+  `UpdateRegion` / `SyncViewData`），另有整树重建 `build_widgets_for_view_sync` 的**内联**逐条重放
+  （共用 `eval_binding_expr` 出口）；文档与代码注释都按这一口径写，不写「三条路径」。
+- `ReadMe-en.md`（精简英文版，Roadmap 原表未列）同步修掉 **5 处会因 M25 失真的句子**：§1 特性句补表达式、
+  §5.1 收尾改 `apply_attr_bindings_min` 并补表达式段落、§6.4 派发链两行（`apply_layout_bindings_gated` /
+  `sync_view_data_for`）、高频档那条「`{{}}` 每次回调全量重放」的旧结论、重入降级清单
+  ——最后一处顺带纠正了**改造前就写错**的清单（原英文把 `request_paste` / `request_file_pick` 列进降级表，
+  而 `callback_pump.rs` 模块头 Phase 3 明确它们**不取视图锁、不在表内**，真正要降级的是四个锁视图入口）；
+  中文版 `ReadMe.md` §6.12.5 有**同一处旧误列**，已按同口径改为「四个锁视图入口 + 括号写明不在表内的原因」。
 
 ### 边界与不做（登记）
 

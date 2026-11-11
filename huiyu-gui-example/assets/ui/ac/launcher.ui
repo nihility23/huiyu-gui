@@ -395,8 +395,22 @@ Window {
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_repeater" }
                     }
 
+                    # 卡片：表达式绑定（M25·A 组，`{{}}` 里写算术/比较/三元/函数与模板混排）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
+                                Label { text: "表" font-size: 14px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
+                            Label { text: "表达式绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "{{w * 0.6}} / {{count > 0}} / {{ok ? 绿 : 红}} 与模板混排" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_binding_expression" }
+                    }
+
                     # 占位格（保持 5 列等宽网格对齐）
-                    VLayout { width: 0 height: match_parent weight: 1 }
                     VLayout { width: 0 height: match_parent weight: 1 }
                     VLayout { width: 0 height: match_parent weight: 1 }
                 }

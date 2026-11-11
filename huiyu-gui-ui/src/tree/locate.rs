@@ -2594,19 +2594,25 @@ Window {
 
     // ---------- M29·G0 `gravity` / `align` 双轴复合快捷写法 ----------
 
-    /// 词法边界（实测钉死，非推断）：`|` **不在**主词法器的标识符字符类内，裸写
-    /// `gravity: left|bottom` 会走到 `tokenizer.rs` 的「未识别字符」分支**直接 panic**
-    /// （历史上这类 panic 曾在 GUI 里打死 UI 线程致整窗卡死），不是静默忽略。
-    /// 因此组合值**必须**加引号；单个方位词裸写合法。
+    /// 词法边界（实测钉死，非推断）：`|` **不在**主词法器的标识符字符类内。
+    /// M25·A1 之前，裸写 `gravity: left|bottom` 会走到 `tokenizer.rs` 的「未识别字符」分支
+    /// **直接 panic**（历史上这类 panic 曾在 GUI 里打死 UI 线程致整窗卡死）；A1/A5 把该分支改成
+    /// 「跳过一字符 + 去重告警」后，裸写组合值**不再 panic，但也仍然不生效**——`left` 与 `bottom`
+    /// 退化成 `AttrValue::Values` 两段，落到 `gravity` 的取值口即「该轴未声明」逐级回落。
+    /// 因此结论不变：组合值**必须**加引号；单个方位词裸写合法。
     ///
-    /// 若哪天给词法器加上了 `|`，本条会红——那时请同时放开文档里的「必须加引号」措辞，
-    /// 别让两边各说各话。
+    /// 让裸写组合值真正生效（词法器放开 `|`）是 M29·G7，届时本条与
+    /// `documents/container.md` 的「必须加引号」措辞需一并改写，别让两边各说各话。
     #[test]
     fn composite_gravity_value_requires_quotes() {
-        let bare = std::panic::catch_unwind(|| {
-            parse_layout("Window { BoxLayout { Label { gravity: left|bottom } } }")
-        });
-        assert!(bare.is_err(), "裸写组合值当前应 panic（词法器不吃 `|`），如已放开请同步更新文档");
+        // 判据 1（M25·A1）：未识别字符不得再打死解析 ⇒ 这里**不加** catch_unwind，
+        // 若 panic 臂回归，本用例会直接变红。
+        let bare = parse_layout("Window { BoxLayout { Label { gravity: left|bottom } } }");
+        let gravity = &bare[0].children[0].children[0].attributes["gravity"];
+        assert!(
+            matches!(gravity, crate::tree::tokenizer::AttrValue::Values(v) if v.len() == 2),
+            "裸写组合值应退化为不生效的多值（不 panic），实际={gravity:?}"
+        );
 
         let quoted = std::panic::catch_unwind(|| {
             parse_layout("Window { BoxLayout { Label { gravity: \"left|bottom\" } } }")

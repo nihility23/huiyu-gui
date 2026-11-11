@@ -17,6 +17,8 @@ pub mod permissions;
 pub mod html;
 pub mod richtext;
 pub mod layout_bind;
+// M25·A 组表达式绑定实机页（算术/比较/三元/函数/模板混排 + 布局通道与内嵌件登记点）
+pub mod binding_expression;
 pub mod layout_parity;
 pub mod repeater;
 pub mod custom_component;
