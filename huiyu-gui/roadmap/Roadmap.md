@@ -736,7 +736,8 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **触发来源**：QML Layouts 对照 + 用户 2026-11-10「布局新增项」选型（＝盘点里的 L1 + L2 档）；
 > 同日用户「按收益最大化，先开始一部分」点名开工 ⇒ **G0 + G1 已交付**，依维护规则第 4 条归档于
 > **[RoadmapFinished · M29](RoadmapFinished.md#m29--布局能力补齐p1已交付部分g0--g12026-11-10)**；
-> 本段只留未完成项（G1b / G2 / G3 / G4 / G5 / G6 / G7）；**G1c 演示页 2026-11-11 补齐**（见下）。
+> 本段只留未完成项（G1b / G2 / G4 / G5 / G6 / G7）；**G1c 演示页 2026-11-11 补齐**、**G3 网格四项增强
+> 2026-11-11 交付**（均见下）。
 > **一句话目标**：补齐**主轴分布 / 换行 / 网格跨格 / 懒切页容器**，**不新增第二套布局引擎**。
 > **优先级依据**：P1 —— 不解锁新范式但天天用到；且完全不动 locate 主结构，风险面最小。
 >
@@ -749,7 +750,8 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 >   **主轴剩余空间分配**原完全空缺 ⇒ **已由 G1 补上**（仅 `HLayout`/`VLayout`；其余容器无主轴语义）。
 >   行号截至 G0/G1 改造前，改造后 `locate.rs` 已增长，定位以函数名为准。
 > - `GridLayout` **已有** `columns|cols` / `rows` / `space|gap|spacing` / `column-width|col-width` /
->   `row-height`（`:1276`–`:1310`），等分单元 row-major；**没有**跨格、列优先、自适应列数、单元格内对齐。
+>   `row-height`（`:1276`–`:1310`），等分单元 row-major；**没有**跨格、列优先、自适应列数、单元格内对齐
+>   —— 此条为**改造前事实**，四项已由下方的 **G3（2026-11-11）** 补齐，原句保留、只追加本标注。
 > - ~~**缺陷登记**：`align` 与 `gravity` 已在 `catalog.rs:152` 的 `UNIVERSAL_ATTRS` 里，但全仓无消费点~~
 >   **已处置（G0，2026-11-10）**：二者已被 locate 真正消费（复合简写语义），`border-style` 同批摘除，
 >   `opacity` 进例外表认领并转 G6；防复发的**门禁⑭**（`UNIVERSAL_ATTRS` 每项必须有消费点）已落地。
@@ -796,9 +798,50 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   `wrap_content` 在阅读上区分开。**真实成本不在排布循环**，而在容器 `wrap_content` 尺寸估算须按行数
   扩展（`content_size_with_context`，`:1722` 一带的注释正是「历史上 wrap_content 与未写该属性混为一谈」
   的事故现场）⇒ 两处必须同批改，否则多行内容溢出盒子压兄弟件。
-- [ ] **G3 `GridLayout` 四项增强**：子件 `col-span`/`row-span`、`flow: column`（列优先）、
-  `auto-fit` + `min-cell-width`（响应式列数）、单元格内 `h-align`/`v-align`。改造面限于
-  `calculate_grid_layout` 内部（`cols` 已是局部变量）。
+- [x] **G3 `GridLayout` 四项增强**（2026-11-11 交付）：子件 `col-span`/`row-span`、容器 `flow: column`
+  （列优先）、容器 `auto-fit` + `min-cell-width`（响应式列数）、单元格内 `h-align`/`v-align`（含 `gravity`
+  简写）。改造面**确如立项所述限于 `calculate_grid_layout` 内部** + 两个新增私有函数
+  （`grid_first_fit` / `grid_cell_free`）：主遍历、tag 集、工厂臂、组件结构体一字未动。
+  **四条定案语义**（原文没写、实现时拍的板，均已进 `documents/container.md`）：
+  ① 排布 = **密集 first-fit 占位模拟**（纯逻辑，先把每件解成「第几行第几列跨几格」再算行高，用以解开
+     「rows 依赖高度、高度依赖 rows」的鸡生蛋）；跨格件放不下即顺延下一空位，它空出的洞由后续件回填；
+     span 全为 1 且 row-major 时**精确退化**为既有的 `idx / cols`。
+  ② 显式 `rows` 仍是**硬规定**（不被模拟实际用掉的行数覆盖）⇒ `columns: 2 rows: 4` 这类既有页面的
+     行高照旧按 `rows` 等分，装不下也照旧溢出（改造前什么行为，改造后还是什么行为）。
+  ③ `flow: column` 只切换**候选位置的扫描序**（泳道高取既有 rows 推导值，一列自上而下装满才进下一列），
+     不改行列推导；未识别取值退化 `row`。
+  ④ 单元格内对齐走 locate **之后的 `translate_result` 平移**（与 G1 `justify-content` 同一手法、同一个
+     `effective_h_align`/`effective_v_align` 回落出口，不另造词表）：容器声明作整格缺省、子件覆盖，
+     未声明即 left/top；`match_parent` 子件 free≡0 ⇒ 位移恒 0，且 free 的三个减法**刻意与
+     `calculate_position_and_size` 同序**，连浮点尾数都不产生 ⇒ 「既有页面不变」是结构性保证而非测试碰巧。
+  **溢出与内存防线**（本轮自查排掉的三条真风险）：`columns: 1e6` / `rows: 1e9` 这类离谱声明既不会撑爆
+  占用位图也不会十亿次空扫（占用表宽夹 `sim_cols`、扫描行上界夹 `row_cap`）；两处 `(n + cols - 1) / cols`
+  改 `div_ceil` 避开 `usize` 溢出 panic；span 一律 `clamp(1, 轨道数)`，绝不出现 0 格件。
+  **实测数字（五条常驻金标，`locate.rs`）**：基线 `grid_equal_cell_placement_is_pinned_as_g3_baseline`
+  —— 320×220 / `columns: 3 space: 10` / 7 枚 `match_parent` ⇒ 单元 100×66.6667、落位 x `0/110/220`、
+  y `0/76.6667/153.3333`；另 `columns: 2 rows: 4` + 4 枚 ⇒ 100×50 且第 3 件落 (0,50)。**这条是改造前
+  先跑通、改造后仍绿**，容差取 0.01（比通用 `approx_eq` 紧 50 倍）。
+  `grid_col_span_merges_cells_by_two_tracks_plus_one_space` ⇒ `col-span: 2` 件宽 **210 = 2×100 + 1×10**、
+  `row-span: 2` 件高 **143.333 = 2×66.667 + 10**，并断言四件右/下缘都不越出 320×220。
+  `grid_flow_column_fills_one_lane_before_the_next` ⇒ 300×200 / 3 列 / `space: 0` / 6 件，缺省 row 逐位
+  `(0,0)(100,0)(200,0)(0,100)(100,100)(200,100)`，`flow: column` 逐位 `(0,0)(0,100)(100,0)(100,100)(200,0)(200,100)`，
+  且两种 flow 占用的坐标**集合相同**（换序不换形）。
+  `grid_auto_fit_derives_column_count_without_zero_division` ⇒ `min-cell-width: 100` + `space: 10`、容器宽
+  300/500/800 三档列数 **2/4/7**（格宽 145/117.5/105.714）；四条退化各测一次：宽 50 ⇒ 1 列、
+  `min-cell-width: 0px` ⇒ 整个 auto-fit 视同未声明（退回 8 列）、`auto-fit: false` ⇒ 忽略 min（8 列）、
+  `width: 0px` ⇒ 1 列且格宽 `is_finite()` ⇒ **无除零**。
+  `grid_cell_alignment_shares_the_box_fallback_and_defaults_to_top_left` ⇒ 300×200 / 3 列 / `space: 0`
+  的单元 100×200 配 40×20 子件（余量 60×180）：未声明恰 (0,0)（**精确相等**、非近似）、`center` ⇒ (30,90)、
+  `gravity: "right|bottom"` ⇒ (60,180)、容器 `h-align: center` 作整格缺省而子件 `h-align: left` 压过它、
+  且与同尺寸 `BoxLayout` 的居中结果**逐位一致**。
+  **零回归实证**：改造后 `cargo test -p huiyu-gui-ui` **106 测全绿**（改造前 101，新增即上述 5 条）、
+  `huiyu-gui-core` **662 测全绿**（含门禁③⑭）、`huiyu-gui-example` **55 测全绿**（新增 2 条页测）。
+  全仓 `.ui` 里用 `GridLayout` 的只有 `assets/ui/ac/grid.ui` 一个文件（grep 实测 7 处命中全在该页，
+  `overview.ui` 那条只是按钮文字）：改造前三枚网格全是 `columns:` + `match_parent` 子件、无 `rows`/span
+  ⇒ 「既有页面逐位不变」的回归面由基线金标 + 判据 1 重跑覆盖；本轮在该页**只追加**四枚新网格
+  （span / flow / auto-fit / 单元格对齐）、老三枚一字未改。G3 的实机面由该页两条常驻页测**从 DSL 侧**钉住，
+  **人工截屏取证未做** —— 判据 1 的 parity 页根本不含 `GridLayout` ⇒ 那次重跑只证「没碰别的容器」，
+  不证新网格的像素表现（如实登记，见下方判据 1 重跑那条与判据 6 的处置）。
 - [ ] **G4 新增 `StackLayout`**：`current: {{i}}`，**只布局并只渲染当前页**。净收益＝懒渲染 + 无装饰
   （现有 `Tab` 带 tab 条；`BoxLayout` 全量参与布局与绘制，切页即全画）。实现复用 BoxLayout 主体 +
   一层 `current` 过滤，**不新写布局**。
@@ -836,6 +879,19 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   摘 `border-style`）+ ④ `documents/container.md` + **门禁⑭**（泛化消费属性新增的长期守卫）；
   ⑤ 演示页**已于 2026-11-11 由 G1c 补齐** ⇒ G0/G1 的同步口径就此闭环。G1b/G6/G7 同为泛化消费，改 `locate` / 词法器即可，不动五处中的 ①②③；
   G4 新增 tag ⇒ ①②③④⑤ 全适用；G5 在定档后重估。
+- [x] **五处同步 · G3 实际落地（2026-11-11）**：**只做了 ④⑤**，③ 两张表**一项都没进** ⇒ 与上句「G0/G1/G2/G3
+  的属性 ⇒ 只进 `UNIVERSAL_ATTRS`」的原口径**偏离**，就地留因（三条均为源码级事实，非手感）：
+  ① **门禁③ `every_catalog_attr_is_consumed` 只扫 `FACTORY_SRC`（= `widget_trait.rs`）** 的 `"attr"` 字面量，
+     而 G3 五项由 `locate.rs` 消费、工厂里没有 ⇒ 写进 `ATTRS` 必红（该门禁的判据形态就是「工厂未消费即违规」）；
+  ② **`UNIVERSAL_ATTRS` 会被属性面板追加到每一个组件**（`catalog.rs:369` entry 注释原文「不含 UNIVERSAL 通用组，
+     **属性面板自行追加**」）⇒ 进表等于给 `Label`/`Button` 的面板挂上 `auto-fit`，是噪声不是能力；
+  ③ **同类先例已在表外**：`GridLayout` 的 `ATTRS` 实登记为 `background`/`background-color`/`border-*`/`box-shadow`
+     六项样式属性，`columns`/`rows`/`space` 与 `VLayout` 的 `orientation` **本就不在两张表内** ⇒ G3 沿用既有口径，
+     不是新立的例外。
+  实际交付：**④** `documents/container.md`（GridLayout 新子节 + 语义表 + 通用属性表 4 行 + 「写了没反应」排查条目）、
+  **⑤** `huiyu-gui-example/assets/ui/ac/grid.ui` 追加四个网格 + 两条常驻页测。**若日后要做「网格专有面板项」**，
+  属「按 tag 追加专有组」的新能力、须同步扩门禁③ 的扫描集（把 locate 纳入消费点集合）⇒ **应单独立项**，
+  不在本条顺手改门禁口径。
 
 **验收判据**
 
@@ -869,11 +925,31 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
    权重占满 ⇒ 不位移、平移**递归到子树**三条独立金标；G0 另有 4 条金标 + 门禁⑭ 四条。
 3. G2 换行金标：固定宽子件 + 容器宽 ⇒ **行数、每行 y、`wrap_content` 容器高**三者联合断言
    （钉「尺寸估算同步」这个坑，只测排布等于没测）。
-4. G3 跨格：`col-span: 2` 单元宽 == 两列宽 + 1×`space`；`auto-fit` 在容器宽三档取值下列数正确且**不除零**。
+4. ✅ **G3 跨格**（2026-11-11 已交付）：`col-span: 2` 单元宽 == 两列宽 + 1×`space`；`auto-fit` 在容器宽三档取值下列数正确且**不除零**。
+   实测：320×220 / `columns: 3 space: 10` ⇒ 单元 100×66.6667，故 `col-span: 2` 件宽恰 **210 = 2×100 + 1×10**、
+   `row-span: 2` 件高 **143.333 = 2×66.667 + 10**（金标 `grid_col_span_merges_cells_by_two_tracks_plus_one_space`）；
+   `auto-fit` + `min-cell-width: 100` + `space: 10` 三档容器宽 300/500/800 ⇒ 列数 **2/4/7**（格宽 145/117.5/105.714），
+   四条退化各测一次（宽 50 ⇒ 1 列、`min-cell-width: 0px` ⇒ 整个 auto-fit 视同未声明、`auto-fit: false` ⇒ 忽略 min、
+   `width: 0px` ⇒ 1 列且格宽 `is_finite()`）⇒ 全路径 `cols ≥ 1`，**无除零**
+   （金标 `grid_auto_fit_derives_column_count_without_zero_division`）。
 5. G4 懒渲染：N 页 `StackLayout`，`current` 切换 ⇒ 非当前页**不进布局、不进 render**（计数 hook）；
    并定死「切走的页 widget 实例存活还是重建」——**建议存活**，否则 `TextField` 输入态会丢（写进文档）。
 6. 越界绘制 ⇒ `needs_full_render` 必须置位：跨格、换行溢出、负 slack 三种情形各一条测试
    （增量渲染留残影在本案有先例，勿凭手感判断）。
+   - [~] **G3 的处置（2026-11-11，跨格那一档，如实留因）**：`needs_full_render` 是 **core 脏区体系**里的
+     registry 字段（`widget_trait.rs` 定义，由 `set_*_data` / show-hide / Splitter 回注等路径置位），
+     而 `locate.rs` 只产出 `LayoutResult` ⇒ **布局侧无权置位**，故本条要求的「置位测试」在 G3 里落不到
+     locate 上；改以两条实测代偿并写清覆盖面：
+     · **缩放路径本就不可能留残影** —— `app.rs::handle_window_resize` 在尺寸变化时走
+       `locate_with_size` + `build_widgets_for_view_sync`（**整树重建**），且**无论逻辑尺寸是否变化**
+       都无条件 `on_dirty_update` + `win.draw()`（整幅 present，为的是 DPI 变化时缓冲区物理尺寸对齐）
+       ⇒ `auto-fit` 随窗缩放的每一帧都是全量帧，不存在增量脏矩形漏画的空间；
+     · **不越界不变式**代偿「越界绘制」的风险面：金标 `grid_col_span_merges_cells_by_two_tracks_plus_one_space`
+       断言四件右/下缘不越 320×220，页测 `g3_grid_page_places_items_per_the_delivered_semantics` 对
+       `grid.ui` 全部 7 个网格逐件断言右/下缘不越容器盒；
+     · **未覆盖（诚实列出）**：显式 `rows` 下跨格仍可能溢出盒子 —— 那是定案语义 ② 保留的改造前既有行为
+       （「装不下即照旧溢出」），**不**在本批不变式覆盖范围内；另：三种情形的**渲染侧置位测试均仍未做**
+       （G1 的 `slack < 0` 金标只钉住布局侧不位移，不等于置位），换行那一档随 G2 一并处置。
 - [~] 实机：响应式表单页（`flex-wrap` + `justify-content` 随窗口缩放）、四页 `StackLayout` 切换手感。
 - [x] **判据 1 GUI 侧闭环**（2026-11-11，销 2026-11-10 登记的「脚本未跑」；原条目明写「脚本跑通即销本项」）：
   `scripts/verify_layout_parity.ps1` 已在本机跑通并出三张截图，读数见上条判据 1。
@@ -910,6 +986,12 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   必须放品牌栏固定位（新按钮插在 parity 按钮**之前** ⇒ parity 中心仍 `956,44` 不漂移，脚本定点 `774,44`
   并以 `handler=goto_layout_justify` 作进页正证），该结构由 `g1c_entry_is_pinned_in_the_non_scrolling_brand_bar`
   常驻钉住。取证脚本 `scripts/m29_g1c_cards.ps1` 即首次踩坑后留下的几何探针。
+- [x] **判据 1 在 G3 之后重跑（2026-11-11，零回归实证）**：`scripts/verify_layout_parity.ps1` **全量含 build**
+  跑通 ⇒ exit 0、打印 `on the parity page`、三张截图齐（client 2160x1440 / dpi 192 / scale 2.00）；
+  再以 `scripts/m29_parity_census.ps1` 对**新图**产数，读数与上方判据 1 表格**逐位相同**（四宿主 A/B/weight
+  三行全部等值：Tab `40..519.5 y198..221.5` / `y234..257.5` / `40,270 480x418`；Splitter `564..757.5 y156..179.5` /
+  `w199 y192..215.5` / `564,228 194x468`；Drawer `696,48/84/120 360x24/24/572`；Dialog `346,228/264/300 400x24/24/182`）
+  ⇒ G3 对 `calculate_grid_layout` 的改造没有触动四宿主 `ParityPane` 的一个像素；表格一字未改，**没有重抄数字**。
 - [~] **G1b 覆盖面**：9 类走 `layout_util.rs` 的自绘容器上写 `gravity` / `justify-content` **仍不生效**
   ⇒ G1b 之前，`documents/container.md` 已按实际作用面如实标注「自绘容器暂不消费」，不写成全容器通用。
 

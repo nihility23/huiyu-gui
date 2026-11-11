@@ -86,9 +86,12 @@ pub fn is_hidden_component(component: &Component) -> bool {
 /// - 大小写不敏感。
 ///
 /// 词法硬约束：`|` **不在**主词法器的标识符字符类内，裸写 `gravity: left|bottom` 会落到
-/// `tokenizer.rs` 的「未识别字符」分支**直接 panic**（不是静默忽略），故组合值**必须**用引号
-/// 包裹；单个方位词可裸写（与 `h-align: center` 同）。连字符不受此限（`center_horizontal` /
-/// `center-horizontal` 裸写均可）。
+/// `tokenizer.rs` 的「未识别字符」分支。该分支自 M25·A5 起**不再 panic**（旧行为会打死 UI
+/// 线程），改为跳过该片段 + 去重告警，于是 `left` 与 `bottom` 退化成 `AttrValue::Values` 两段
+/// ——对本函数即「该轴未被 `get_attr_as_string` 取到」⇒ **静默失效**，与上文单值回落
+/// 的形态撞在一起，比报错更难查。故组合值**必须**用引号包裹；单个方位词可裸写（与
+/// `h-align: center` 同）。连字符不受此限（`center_horizontal` / `center-horizontal` 裸写均可）。
+/// 放开裸写是 M29·G7；在此之前该约束由 `composite_gravity_value_requires_quotes` 常驻钉住。
 ///
 /// 返回值：`(水平, 垂直)`，元素为 `None` 表示该轴未被简写声明（或词不可识别）。
 fn gravity_pair(component: &Component) -> (Option<String>, Option<String>) {
@@ -147,7 +150,8 @@ fn effective_v_align(component: &Component, fallback: &str) -> String {
 /// 沿给定方向**递归**平移整棵布局子树。
 ///
 /// 必需递归：[`LayoutResult`] 存的是绝对坐标，只改顶层会让子件留在原地（表现为「容器动了、
-/// 内容没动」）。当前唯一调用点是 `justify-content` 的主轴剩余空间分配。
+/// 内容没动」）。调用点两处，都是「先按左上角落位算完，再把余量补成位移」的路子：
+/// `justify-content` 的主轴剩余空间分配（M29·G1）与 `GridLayout` 的单元格内对齐（M29·G3）。
 fn translate_result(node: &mut LayoutResult, dx: f32, dy: f32) {
     node.x += dx;
     node.y += dy;
@@ -1410,13 +1414,18 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
     (results, max_child_height)
 }
 
-// GridLayout: arrange non-floating children into an equal-cell grid (row-major flow).
-// Attributes:
+// GridLayout: arrange non-floating children into an equal-cell grid.
+// Container attributes:
 //   columns / cols : number of columns (default: derived from rows, or 1 row of all children)
-//   rows           : number of rows (optional)
+//   rows           : number of rows (optional; authoritative when given)
 //   space / gap / spacing : gap between cells
 //   column-width / col-width : fixed cell width (optional)
 //   row-height              : fixed cell height (optional)
+//   auto-fit + min-cell-width : responsive column count, overrides columns (M29·G3)
+//   flow                    : row (default) | column —— placement direction (M29·G3)
+// Child attributes:
+//   col-span / row-span     : cell merge (M29·G3)
+//   h-align / v-align / gravity : alignment inside the cell (M29·G3)
 fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
     let parent_borders = get_borders(parent);
     let parent_padding = context.parent_padding;
@@ -1431,23 +1440,116 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
         .max(get_attr_as_float(parent, "spacing", 0.0));
 
     // Collect grid cells (non-floating children participate in the grid flow).
-    let cell_count = parent.children.iter().filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c)).count();
+    let cells: Vec<&Component> = parent.children.iter()
+        .filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c))
+        .collect();
+    let cell_count = cells.len();
 
     let columns = get_attr_as_float(parent, "columns", 0.0)
         .max(get_attr_as_float(parent, "cols", 0.0)) as usize;
     let rows_attr = get_attr_as_float(parent, "rows", 0.0) as usize;
 
-    let cols = if columns > 0 {
+    // M29·G3 `auto-fit` + `min-cell-width`：列数由可用宽度反推，优先级高于 `columns`。
+    // n 列 + (n-1) 条缝要塞得进可用宽 ⇒ n ≤ (available + space) / (min + space)。
+    // 三条退化路径都必须保证 cols ≥ 1，下面 cell_width 拿 cols 当除数：
+    //   · 写了 auto-fit 却没给（或给 0）min-cell-width ⇒ 没有可 fit 的基准，视同未声明；
+    //   · 容器宽未定（≤0）⇒ 单列；
+    //   · 负 space 把分母吃平 ⇒ 单列。
+    let auto_fit = get_bool_attr(parent, "auto-fit").unwrap_or(false);
+    let min_cell_width = get_attr_as_float(parent, "min-cell-width", 0.0);
+    let auto_fit_on = auto_fit && min_cell_width > 0.0 && min_cell_width + space > 0.0;
+
+    let mut cols = if auto_fit_on {
+        if available_width > 0.0 {
+            ((available_width + space) / (min_cell_width + space)).floor().max(1.0) as usize
+        } else {
+            1
+        }
+    } else if columns > 0 {
         columns
     } else if rows_attr > 0 {
         if rows_attr >= cell_count { cell_count.max(1) } else { (cell_count + rows_attr - 1) / rows_attr }
     } else {
         cell_count.max(1)
     };
+    if auto_fit_on {
+        // auto-fit 下多出来的空轨道只会把每格挤瘦，塌缩到内容数（等价 CSS auto-fit 塌缩空轨）。
+        cols = cols.min(cell_count.max(1));
+    }
+    // 超声明的空轨道照旧留白（等分基准仍是 cols），但占位模拟只需建「实际用得上」的列：
+    // 每件至少占一格，起始列号不可能超过件数。这一步同时把 first-fit 的扫描宽度与占用表
+    // 行宽夹到内容数量级，`columns: 1e6` 这类离谱声明既不会撑爆位图也不会亿次空扫。
+    let sim_cols = cols.min(cell_count.max(1));
+
+    // M29·G3 `flow`：只切换**候选位置的扫描顺序**，不改行列推导（列优先要有一个确定的
+    // 泳道高度，取既有 rows 推导值；显式 `rows` 仍是硬规定）。未识别值退化为缺省 row。
+    let flow = get_attr_as_string(parent, "flow").unwrap_or_default().to_lowercase();
+    let column_flow = flow == "column";
+    let lane_rows = if rows_attr > 0 { rows_attr } else { cell_count.div_ceil(cols) };
+
+    // —— 占位模拟（纯逻辑，与像素无关）——
+    // 先解出每件落在第几行第几列、跨几格，再算行高：行数依赖占位结果、而 cell_height 又依赖
+    // 行数，只有在逻辑层先跑一遍才解得开这个环。span 全为 1 且 row-major 时，密集 first-fit
+    // 精确退化为既有的 `idx / cols` ⇒ 由基线测试逐位钉住零回归。
+    let mut occupancy: Vec<Vec<bool>> = Vec::new();
+    let mut placements: Vec<(usize, usize, usize, usize)> = Vec::with_capacity(cell_count);
+    for cell in &cells {
+        // 跨格夹到 `[1, 轨道数]`：`col-span: 99` 在 3 列网格上就是「占满整行」，
+        // 负数/NaN 落到下界 1，绝不出现 0 格件（那会让它谁都不占、后续全错位）。
+        let sc = (get_attr_as_float(cell, "col-span", 1.0).max(1.0) as usize).clamp(1, sim_cols);
+        let sr = (get_attr_as_float(cell, "row-span", 1.0).max(1.0) as usize).clamp(1, cell_count.max(1));
+
+        // 候选行上界分两档：
+        //   · 列优先先按**泳道高** `lane_rows` 扫（一列自上而下装满才进下一列），泳道内全占满
+        //     才放宽到已有行之后——所以第二档永远留作兜底，不会把「泳道还空着就窜到下一列」
+        //     这种错序当成合法解（本轮首版正是踩在这里：上界取了占用表已分配的行数，结果
+        //     column 与 row 输出逐位相同，`flow` 等于没写）；
+        //   · 行优先不设上界，占用表按需长行。
+        // 上界统一再夹一道 `cell_count`：每件至少占一格，任何一列的「第一个空位」行号必然
+        // ≤ 已放件数，故 `rows: 1e9` 这类离谱声明不会把扫描拉成十亿次空转。
+        let row_cap = lane_rows.min(cell_count.max(1));
+        let limits: [usize; 2] = if column_flow {
+            [row_cap.max(sr), occupancy.len().max(row_cap) + sr]
+        } else {
+            [occupancy.len() + sr, 0]
+        };
+        let mut placed = None;
+        for &limit in limits.iter() {
+            if limit == 0 {
+                break;
+            }
+            if let Some(p) = grid_first_fit(&occupancy, sc, sr, sim_cols, column_flow, limit) {
+                placed = Some(p);
+                break;
+            }
+        }
+        // 两档都扫空是不可能的（兜底档的最后一行整行空闲且 sc ≤ sim_cols），仍留一条自然落点
+        // 兜底：宁可往后排一行，也绝不让某件凭空消失或在这里 panic。
+        let (r, c) = placed.unwrap_or((occupancy.len(), 0));
+
+        // 占用表**只长不缩**：`Vec::resize_with` 在新长度更小时会把尾部截掉，而落位顺序与
+        // 行号无关（列优先下第 2 件常落在比第 1 件更靠前的行），直接 resize 会连带删掉
+        // 已登记的高行号占位，表现为后到的件把别人占过的格子又占一遍。
+        if let Some(extra) = (r + sr).checked_sub(occupancy.len()) {
+            if extra > 0 {
+                occupancy.resize_with(occupancy.len() + extra.max(1), || vec![false; sim_cols]);
+            }
+        }
+        for rr in r..r + sr {
+            for cc in c..c + sc {
+                occupancy[rr][cc] = true;
+            }
+        }
+        placements.push((r, c, sc, sr));
+    }
+
+    let rows_used = placements.iter().map(|p| p.0 + p.3).max().unwrap_or(0);
+    // 显式 `rows` 仍是硬规定（既有页面零回归，装不下即照旧溢出）；未声明时取占位模拟实际
+    // 用掉的行数，并与既有的 ceil(count/cols) 取大 —— span 全为 1 时两者逐位相等。
     let rows = if rows_attr > 0 {
         rows_attr
     } else {
-        (cell_count + cols - 1) / cols
+        rows_used.max(cell_count.div_ceil(cols))
     };
 
     let col_w = get_attr_as_float(parent, "column-width", 0.0)
@@ -1469,8 +1571,14 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
         0.0
     };
 
-    let mut results = Vec::new();
+    // M29·G3 单元格内对齐：容器声明作整格缺省、子件覆盖，走与 BoxLayout **同一个回落出口**
+    // （`effective_h_align`/`effective_v_align`，不另造词表）。未声明即 left/top ⇒ 位移恒 0。
+    let container_h_align = effective_h_align(parent, "left");
+    let container_v_align = effective_v_align(parent, "top");
+
+    let mut results = Vec::with_capacity(parent.children.len());
     let mut grid_index = 0usize;
+    let mut pending = placements.into_iter();
 
     for child in &parent.children {
         // Floating component: delegate to locate_component (position + percent size).
@@ -1485,20 +1593,48 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
             continue;
         }
 
-        let r = grid_index / cols;
-        let c = grid_index % cols;
+        // 取出预放结果；`cells` 与本循环用的是同一对过滤谓词，故序号必然一一对应。
+        let (r, c, sc, sr) = pending.next().unwrap_or((0, 0, 1, 1));
         let x = start_x + c as f32 * (cell_width + space);
         let y = start_y + r as f32 * (cell_height + space);
+        // 跨格后的格子 = sc 列宽 + 其间 sc-1 条缝（判据 4 的口径，行向同理）。
+        let box_w = cell_width * sc as f32 + space * sc.saturating_sub(1) as f32;
+        let box_h = cell_height * sr as f32 + space * sr.saturating_sub(1) as f32;
 
         let child_context = LayoutContext {
             parent_x: x,
             parent_y: y,
-            parent_width: cell_width,
-            parent_height: cell_height,
+            parent_width: box_w,
+            parent_height: box_h,
             parent_padding: get_padding(child),
         };
 
-        let child_result = locate_component(child, &child_context, grid_index, depth);
+        let mut child_result = locate_component(child, &child_context, grid_index, depth);
+
+        // 对齐量在 **locate 之后**以平移补齐（与 M29·G1 justify-content 同一手法）：先按既有的
+        // 「左上角落位」算完子件及其整棵子树，再把剩余量补成位移。于是
+        //   · 未声明对齐 ⇒ dx ≡ dy ≡ 0；
+        //   · `match_parent` 子件 ⇒ free ≡ 0（下面三个减法刻意与 `calculate_position_and_size`
+        //     同序，连浮点尾数都不产生）；
+        // 既有页面的落位不变是**结构性保证**，不是测试碰巧。
+        let pad = child_context.parent_padding;
+        let margins = get_margins(child);
+        let free_w = (((box_w - pad.0 - pad.2) - margins.0 - margins.2) - child_result.width).max(0.0);
+        let free_h = (((box_h - pad.1 - pad.3) - margins.1 - margins.3) - child_result.height).max(0.0);
+        let dx = match effective_h_align(child, &container_h_align).to_lowercase().as_str() {
+            "center" => free_w / 2.0,
+            "right" => free_w,
+            _ => 0.0,
+        };
+        let dy = match effective_v_align(child, &container_v_align).to_lowercase().as_str() {
+            "center" => free_h / 2.0,
+            "bottom" => free_h,
+            _ => 0.0,
+        };
+        if dx != 0.0 || dy != 0.0 {
+            translate_result(&mut child_result, dx, dy);
+        }
+
         results.push(child_result);
         grid_index += 1;
     }
@@ -1509,6 +1645,45 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
         0.0
     };
     (results, total_height)
+}
+
+/// M29·G3 网格占位模拟的可放性判定：自 `(r, c)` 起的 `sc × sr` 矩形是否既落在轨道内、
+/// 又还没被前面的件占掉。占用表只登记**已用行**，行号超出表尾即视作空闲行（调用方随后
+/// `resize_with` 补齐），这样扫描上界就不必与表的物理行数绑死。纯逻辑，不涉及任何像素。
+fn grid_cell_free(occ: &[Vec<bool>], r: usize, c: usize, sc: usize, sr: usize, cols: usize) -> bool {
+    c + sc <= cols
+        && (r..r + sr).all(|rr| rr >= occ.len() || (c..c + sc).all(|cc| !occ[rr][cc]))
+}
+
+/// M29·G3 密集 first-fit：按 `column_flow` 决定的候选扫描序（行优先＝先行后列、列优先＝先列后行），
+/// 在 `row_limit` 行 × `cols` 列的窗口里返回第一个能放下 `sc × sr` 的左上角；找不到返回 `None`，
+/// 由调用方放宽行上界重试。空洞会被后续件回填（密集排布），与 CSS Grid 的 `dense` 同口径。
+fn grid_first_fit(
+    occ: &[Vec<bool>],
+    sc: usize,
+    sr: usize,
+    cols: usize,
+    column_flow: bool,
+    row_limit: usize,
+) -> Option<(usize, usize)> {
+    if column_flow {
+        for c in 0..cols {
+            for r in 0..row_limit {
+                if grid_cell_free(occ, r, c, sc, sr, cols) {
+                    return Some((r, c));
+                }
+            }
+        }
+    } else {
+        for r in 0..row_limit {
+            for c in 0..cols {
+                if grid_cell_free(occ, r, c, sc, sr, cols) {
+                    return Some((r, c));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn calculate_list_layout(parent: &Component, context: &LayoutContext, _depth: usize) -> (Vec<LayoutResult>, f32) {
@@ -2806,5 +2981,243 @@ Window { width: 200 height: 600 VLayout { width: 200 height: 400 justify-content
         assert!(approx_eq(outer.y, 150.0), "容器应被整体下移 150, got {}", outer.y);
         let inner = &outer.children[0];
         assert!(approx_eq(inner.y, outer.y), "子件必须随子树一起平移: inner={} outer={}", inner.y, outer.y);
+    }
+
+    // ---------- M29·G3 `GridLayout` 四项增强 ----------
+    //
+    // 判据 1（零回归主判据）的**无头侧对照**：先把改造前 `calculate_grid_layout` 的等分落位
+    // 钉成基线，四项增强落地后本条必须逐位不变——新属性的缺省值就等于当前行为。
+    // 容差取 0.01（比全文件通用的 `approx_eq` 紧 50 倍），足以咬住行数列反推的任何漂移。
+    #[test]
+    fn grid_equal_cell_placement_is_pinned_as_g3_baseline() {
+        // ① 3 列 / space 10 / 7 枚 match_parent 子件，无 rows：
+        //    cell = (320-20)/3 = 100 宽、(220-20)/ceil(7/3)=200/3 高，步距 110 × 76.667。
+        let mut dsl = String::from(
+            "Window { width: 320 height: 220 GridLayout { width: 320 height: 220 columns: 3 space: 10",
+        );
+        for _ in 0..7 {
+            dsl.push_str(" Label { width: match_parent height: match_parent }");
+        }
+        dsl.push_str(" } }");
+        let cells = &locate(&parse_layout(&dsl))[0].children[0].children;
+        assert_eq!(cells.len(), 7, "七枚子件都应落位");
+        let want: [(f32, f32); 7] = [
+            (0.0, 0.0), (110.0, 0.0), (220.0, 0.0),
+            (0.0, 76.6667), (110.0, 76.6667), (220.0, 76.6667),
+            (0.0, 153.3333),
+        ];
+        for (i, (wx, wy)) in want.iter().enumerate() {
+            assert!((cells[i].x - wx).abs() < 0.01 && (cells[i].y - wy).abs() < 0.01,
+                "cell {i} 落位漂移: got=({},{}) want=({},{})", cells[i].x, cells[i].y, wx, wy);
+            assert!((cells[i].width - 100.0).abs() < 0.01
+                && (cells[i].height - 200.0 / 3.0).abs() < 0.01,
+                "cell {i} 尺寸漂移: got={}x{}", cells[i].width, cells[i].height);
+        }
+
+        // ② 显式 `rows` 是硬规定：2 列 4 行、只 4 枚子件（占满 2 行），行高仍按 4 行等分。
+        let dsl_rows = "Window { width: 200 height: 200 GridLayout { width: 200 height: 200 \
+            columns: 2 rows: 4 \
+            Label { width: match_parent height: match_parent } \
+            Label { width: match_parent height: match_parent } \
+            Label { width: match_parent height: match_parent } \
+            Label { width: match_parent height: match_parent } } }";
+        let got = &locate(&parse_layout(dsl_rows))[0].children[0].children;
+        assert!((got[0].width - 100.0).abs() < 0.01 && (got[0].height - 50.0).abs() < 0.01,
+            "显式 rows 下行高应仍按 rows 等分: got={}x{}", got[0].width, got[0].height);
+        assert!((got[2].x - 0.0).abs() < 0.01 && (got[2].y - 50.0).abs() < 0.01,
+            "第 3 件应落在第 2 行第 1 列: got=({},{})", got[2].x, got[2].y);
+    }
+
+    /// 判据 4（跨格）：`col-span: 2` 的格子宽 == **两列宽 + 1×space**；`row-span: 2` 同理。
+    /// 顺带钉住两条本轮定案的语义：占位用**密集 first-fit**（span 让出的空洞会被后续件回填），
+    /// 以及**跨格不得越出容器内容区**（行数由占位结果反推，故 cell_height 会自动收窄）——
+    /// 这正是本批「越界绘制 ⇒ 全量重绘」判据在布局侧的等价形态。
+    #[test]
+    fn grid_col_span_merges_cells_by_two_tracks_plus_one_space() {
+        let dsl = r#"
+Window { width: 320 height: 220
+    GridLayout { width: 320 height: 220 columns: 3 space: 10
+        Label { width: match_parent height: match_parent col-span: 2 }
+        Label { width: match_parent height: match_parent }
+        Label { width: match_parent height: match_parent }
+        Label { width: match_parent height: match_parent row-span: 2 }
+    }
+}
+"#;
+        let cells = &locate(&parse_layout(dsl))[0].children[0].children;
+        assert_eq!(cells.len(), 4);
+
+        let cell_w = (320.0 - 2.0 * 10.0) / 3.0; // 100
+        let cell_h = (220.0 - 2.0 * 10.0) / 3.0; // 占位实际用了 3 行 ⇒ 66.667
+        assert!((cells[0].width - (2.0 * cell_w + 10.0)).abs() < 0.01,
+            "col-span: 2 的格宽应为「两列宽 + 1×space」, got {}", cells[0].width);
+        assert!((cells[3].height - (2.0 * cell_h + 10.0)).abs() < 0.01,
+            "row-span: 2 的格高应为「两行高 + 1×space」, got {}", cells[3].height);
+
+        // 落位：A 占 (0,0..1)，B 回填 (0,2)，C 落 (1,0)，D 落 (1,1) 跨到第 3 行。
+        assert!((cells[0].x - 0.0).abs() < 0.01 && (cells[0].y - 0.0).abs() < 0.01, "A: {:?}", (cells[0].x, cells[0].y));
+        assert!((cells[1].x - 220.0).abs() < 0.01 && (cells[1].y - 0.0).abs() < 0.01,
+            "B 应密集回填到第 1 行第 3 列: {:?}", (cells[1].x, cells[1].y));
+        assert!((cells[2].x - 0.0).abs() < 0.01 && (cells[2].y - (cell_h + 10.0)).abs() < 0.01,
+            "C 应落在第 2 行第 1 列: {:?}", (cells[2].x, cells[2].y));
+        assert!((cells[3].x - 110.0).abs() < 0.01 && (cells[3].y - (cell_h + 10.0)).abs() < 0.01,
+            "D 应落在第 2 行第 2 列: {:?}", (cells[3].x, cells[3].y));
+
+        // 越界面：四件的右/下缘都不得越过容器内容区（0..320 × 0..220）。
+        for (i, c) in cells.iter().enumerate() {
+            assert!(c.x >= -0.01 && c.x + c.width <= 320.0 + 0.01, "cell {i} 横向越界: x={} w={}", c.x, c.width);
+            assert!(c.y >= -0.01 && c.y + c.height <= 220.0 + 0.01, "cell {i} 纵向越界: y={} h={}", c.y, c.height);
+        }
+    }
+
+    /// 判据 4（列优先）：`flow: column` 只改**候选扫描序**——先把一列填满再进下一列，
+    /// 用的还是同一批等分格子（占用坐标集合与 row 完全相同），因此行列推导、`space`、
+    /// 等分尺寸一概不变。
+    #[test]
+    fn grid_flow_column_fills_one_lane_before_the_next() {
+        fn placed(flow: &str) -> Vec<(f32, f32)> {
+            let extra = if flow.is_empty() { String::new() } else { format!(" flow: {}", flow) };
+            let mut dsl = format!(
+                "Window {{ width: 300 height: 200 GridLayout {{ width: 300 height: 200 columns: 3{extra}"
+            );
+            for _ in 0..6 {
+                dsl.push_str(" Label { width: match_parent height: match_parent }");
+            }
+            dsl.push_str(" } }");
+            locate(&parse_layout(&dsl))[0].children[0].children
+                .iter().map(|c| (c.x, c.y)).collect()
+        }
+
+        let row = placed("");
+        let col = placed("column");
+        assert_eq!(row.len(), 6);
+        // row-major（缺省）逐位仍是既有的 idx/cols：三列两行。
+        assert_eq!(row, vec![
+            (0.0, 0.0), (100.0, 0.0), (200.0, 0.0),
+            (0.0, 100.0), (100.0, 100.0), (200.0, 100.0),
+        ], "缺省流式必须逐位等于既有 row-major");
+        // column-major：每件先填满第 0 列（2 行泳道 = ceil(6/3)），再进第 1 列。
+        assert_eq!(col, vec![
+            (0.0, 0.0), (0.0, 100.0), (100.0, 0.0),
+            (100.0, 100.0), (200.0, 0.0), (200.0, 100.0),
+        ], "flow: column 应按列自上而下填: {:?}", col);
+
+        // 集合相同 ⇒ 换序没换形状（等分尺寸与轨道数都没被动过）。
+        let mut a = row.clone();
+        let mut b = col.clone();
+        a.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        b.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        assert_eq!(a, b, "两种 flow 占用同一批格子");
+    }
+
+    /// 判据 4（响应式列数）：`auto-fit` + `min-cell-width` 在容器宽三档取值下列数正确，
+    /// 且**任何退化都不产生 0 列**（`cell_width` 拿 cols 当除数，0 列即 NaN/Inf）。
+    #[test]
+    fn grid_auto_fit_derives_column_count_without_zero_division() {
+        // 返回「用了几列」+「单格宽」：列数 = 首行去重后的 x 个数。
+        fn fit(width: &str, min: &str, auto: &str) -> (usize, f32) {
+            let mut dsl = format!(
+                "Window {{ width: 900 height: 400 GridLayout {{ width: {width} height: 200 space: 10 \
+                 auto-fit: {auto} min-cell-width: {min}"
+            );
+            for _ in 0..8 {
+                dsl.push_str(" Label { width: match_parent height: match_parent }");
+            }
+            dsl.push_str(" } }");
+            let cells = &locate(&parse_layout(&dsl))[0].children[0].children;
+            let mut xs: Vec<f32> = cells.iter().map(|c| c.x).collect();
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+            (xs.len(), cells[0].width)
+        }
+
+        // 三档容器宽（space 10 / min 100）：n ≤ floor((W + 10) / 110)
+        let (cols300, w300) = fit("300px", "100px", "true");
+        assert_eq!(cols300, 2, "300px 只能塞 2 列: got width={w300}");
+        assert!(w300 >= 100.0 - 0.01 && (w300 - (300.0 - 10.0) / 2.0).abs() < 0.01,
+            "2 列应等分 300: got {w300}");
+
+        let (cols500, w500) = fit("500px", "100px", "true");
+        assert_eq!(cols500, 4, "500px 应 4 列: got width={w500}");
+        assert!((w500 - (500.0 - 30.0) / 4.0).abs() < 0.01, "4 列等分: got {w500}");
+
+        let (cols800, w800) = fit("800px", "100px", "true");
+        assert_eq!(cols800, 7, "800px 应 7 列（8 件里只用 7 列、余 1 件换行）: got width={w800}");
+        assert!((w800 - (800.0 - 60.0) / 7.0).abs() < 0.01, "7 列等分: got {w800}");
+
+        // 退化一：容器窄到塞不下一列 ⇒ 仍取 1 列，除数恒 ≥ 1。
+        let (cols50, w50) = fit("50px", "100px", "true");
+        assert_eq!(cols50, 1, "窄容器必须退化单列而不是 0 列: got width={w50}");
+        // 退化二：min-cell-width 写 0（漏写基准）⇒ 视同未声明 auto-fit，走既有推导。
+        let (cols_zero_min, _) = fit("500px", "0px", "true");
+        assert_eq!(cols_zero_min, 8, "min 为 0 时应等同未写 auto-fit（8 件排 1 行）");
+        // 退化三：auto-fit 关掉时 min-cell-width 必须完全不起作用。
+        let (cols_off, _) = fit("500px", "100px", "false");
+        assert_eq!(cols_off, 8, "auto-fit: false 时 min-cell-width 应被忽略");
+        // 退化四：容器宽 0（可用宽 ≤ 0）⇒ 单列且尺寸有限，绝不出现 NaN/Inf。
+        let (cols0, w0) = fit("0px", "100px", "true");
+        assert_eq!(cols0, 1, "零宽容器也必须 1 列");
+        assert!(w0.is_finite(), "cell_width 不得是 NaN/Inf: {w0}");
+    }
+
+    /// 单元格内对齐：复用 BoxLayout 的同一套回落出口，因此「同一块格子」里 grid 与 box
+    /// 的落位必须逐位相同；未声明时恒为左上角、`match_parent` 子件的位移恒为 0
+    /// （减法与 `calculate_position_and_size` 同序，连浮点尾数都不产生）。
+    #[test]
+    fn grid_cell_alignment_shares_the_box_fallback_and_defaults_to_top_left() {
+        fn cells(decl: &str) -> Vec<(f32, f32, f32, f32)> {
+            let dsl = format!(
+                "Window {{ width: 300 height: 200 GridLayout {{ width: 300 height: 200 columns: 3 space: 0 \
+                 Label {{ width: 40 height: 20 {decl} }} \
+                 Label {{ width: 40 height: 20 {decl} }} \
+                 Label {{ width: 40 height: 20 {decl} }} }} }}"
+            );
+            locate(&parse_layout(&dsl))[0].children[0].children
+                .iter().map(|c| (c.x, c.y, c.width, c.height)).collect()
+        }
+
+        // 格子 100×200，子件 40×20 ⇒ 余量 (60, 180)。
+        let plain = cells("");
+        assert_eq!(plain[0], (0.0, 0.0, 40.0, 20.0), "未声明必须仍是格子左上角: {:?}", plain[0]);
+        assert_eq!(plain[2].0, 200.0, "第 3 件的格起点不得被改造扰动");
+
+        let centered = cells("h-align: center v-align: center");
+        assert!((centered[0].0 - 30.0).abs() < 0.01 && (centered[0].1 - 90.0).abs() < 0.01,
+            "居中应各补一半余量: {:?}", centered[0]);
+        assert!((centered[1].0 - 130.0).abs() < 0.01, "平移量按格起点叠加: {:?}", centered[1]);
+
+        // 同一块 100×200 的区域交给 BoxLayout 居中，落位必须一致（同一出口、不造第二套词汇）。
+        let boxed = {
+            let dsl = "Window { width: 100 height: 200 BoxLayout { width: 100 height: 200 \
+                Label { width: 40 height: 20 h-align: center v-align: center } } }";
+            let c = &locate(&parse_layout(dsl))[0].children[0].children[0];
+            (c.x, c.y)
+        };
+        assert!((boxed.0 - centered[0].0).abs() < 0.01 && (boxed.1 - centered[0].1).abs() < 0.01,
+            "grid 单元格内对齐应与 box 同口径: box={:?} grid={:?}", boxed, (centered[0].0, centered[0].1));
+
+        // `gravity` 简写与容器级默认都在同一回落链上。
+        let br = cells("gravity: \"right|bottom\"");
+        assert!((br[0].0 - 60.0).abs() < 0.01 && (br[0].1 - 180.0).abs() < 0.01,
+            "gravity 组合值应把子件钉到格子右下: {:?}", br[0]);
+        let container_default = {
+            let dsl = "Window { width: 300 height: 200 GridLayout { width: 300 height: 200 columns: 3 \
+                space: 0 h-align: center \
+                Label { width: 40 height: 20 } \
+                Label { width: 40 height: 20 h-align: left } } }";
+            let c = &locate(&parse_layout(dsl))[0].children[0].children;
+            (c[0].x, c[1].x)
+        };
+        assert!((container_default.0 - 30.0).abs() < 0.01, "容器 h-align 应作整格缺省: {:?}", container_default);
+        assert!((container_default.1 - 100.0).abs() < 0.01, "子件显式 h-align 应压过容器默认: {:?}", container_default);
+
+        // `match_parent` 子件：格子被填满 ⇒ 余量恒 0 ⇒ 声明了对齐也不位移（零回归来源）。
+        let stretched = {
+            let dsl = "Window { width: 300 height: 200 GridLayout { width: 300 height: 200 columns: 3 space: 0 \
+                Label { width: match_parent height: match_parent h-align: right v-align: bottom } } }";
+            let c = &locate(&parse_layout(dsl))[0].children[0].children[0];
+            (c.x, c.y, c.width, c.height)
+        };
+        assert_eq!(stretched, (0.0, 0.0, 100.0, 200.0), "match_parent 无余量可分，必须逐位不变: {:?}", stretched);
     }
 }
