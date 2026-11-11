@@ -6715,3 +6715,46 @@ mod repeater_expand_tests {
     }
 }
 
+// update_region 拆除含 Scene3D 的插槽子树时，须失效 present 侧 3D 视口缓存（切页残影修复）。
+// 检测函数按 DSL tag 判定，不依赖 widget 注册表覆盖面（内层容器里的 Scene3D 不一定进主表）。
+#[cfg(all(test, feature = "3d"))]
+mod scene3d_detection_tests {
+    use super::*;
+
+    fn tree(tag: &str, children: Vec<Component>) -> Component {
+        let mut c = Component::new(tag.to_string());
+        c.children = children;
+        c
+    }
+
+    #[test]
+    fn scene3d_direct_child_is_detected() {
+        let root = tree("VLayout", vec![tree("Scene3D", vec![])]);
+        assert!(WidgetFactory::subtree_has_scene3d(&root));
+    }
+
+    #[test]
+    fn scene3d_in_nested_containers_is_detected() {
+        let root = tree("VLayout", vec![tree("ScrollView", vec![tree("HLayout", vec![
+            tree("Label", vec![]),
+            tree("Scene3D", vec![]),
+        ])])]);
+        assert!(WidgetFactory::subtree_has_scene3d(&root), "深层容器内的 Scene3D 须被检出");
+    }
+
+    #[test]
+    fn scene3d_as_root_is_detected() {
+        let root = tree("Scene3D", vec![]);
+        assert!(WidgetFactory::subtree_has_scene3d(&root));
+    }
+
+    #[test]
+    fn subtree_without_scene3d_is_not_flagged() {
+        let root = tree("VLayout", vec![
+            tree("ScrollView", vec![tree("Button", vec![]), tree("Label", vec![])]),
+            tree("Scene3DX", vec![]), // 近似 tag 不得误报
+        ]);
+        assert!(!WidgetFactory::subtree_has_scene3d(&root));
+    }
+}
+
