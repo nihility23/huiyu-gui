@@ -150,6 +150,29 @@ pub fn sync_strict() -> bool {
     })
 }
 
+/// `HYGUI_REPLAY_STRICT=1`：回调收尾的 ①② 两段**一律退回改造前的全量语义**
+/// （① 全量绑定重放、② 布局前置门恒开），忽略 B1 的字段快照与倒排索引。
+///
+/// 为什么与 [`sync_strict`] 分成两个旋钮而不是合并：两者管的段不同（本管 ①②、那管 ③），
+/// 合并后 V1 就无法单独回答「降幅究竟来自标量最小重放还是来自脏集回灌」——而这两笔成本
+/// 的回退代价完全不对称（① 是全表求值 + 下发，③ 是整表 clone + 重建缓存）。
+/// 判据落在 [`WidgetFactory::apply_callback_replay`] 的 `strict` 入参上，环境变量只在此读一次
+/// （与 `plan_view_sync` 同范式：判据可喂参数直测，无须进程级 env 竞争）。
+///
+/// 主要用途是 **V1 的 before/after 对照**：同一个 exe、同一次会话里交叉跑两档，消除「两个
+/// 构建、两个进程、机器热度不同」带来的绝对值噪声；同时也是 B2/B3 的运行期回退路径
+/// （Roadmap A0 留因 ①「不达标即回退」不必改码）。
+pub fn replay_strict() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let raw = std::env::var("HYGUI_REPLAY_STRICT").ok();
+        #[cfg(target_arch = "wasm32")]
+        let raw: Option<String> = None;
+        matches!(raw.as_deref().map(str::trim), Some(v) if !v.is_empty() && v != "0")
+    })
+}
+
 // ==================== 本线程 CPU 时间探针 ====================
 //
 // 判据（见模块头）：墙钟高而 CPU 低 = 在等；两者同高 = 在烧。缺这一维，后续所有

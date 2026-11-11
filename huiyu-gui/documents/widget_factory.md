@@ -141,6 +141,10 @@ global_api::with_tree_by_id("ac_tree", |tree| tree.expand_all());
 - ③ 的事件档位沿用既有定案：`Scroll` / `Wheel` / `MouseMove` / `MouseDrag` / `Input` 这类每帧都来的
   高频事件不回灌。低频档内的三档由 `View::dirty_fields()`（`#[view]` 宏生成）驱动，
   `HYGUI_SYNC_STRICT=1` 可把低频档一律退回全量（回归保险）。
+- ①② 同样有回归保险：`HYGUI_REPLAY_STRICT=1` 把字段级最小重放与布局前置门整体退回改造前的全量剖面，
+  与 ③ 的 `HYGUI_SYNC_STRICT` 配对，供同一 exe 交叉跑两档取证。两档**终值恒等、只有成本不同**
+  （门禁 `strict_replay_stage_matches_min_replay_end_state` 钉住），故读数里的降幅不会被「少推东西」污染——
+  比对时以 `replay_calls=` 相等为准、`replay_skipped=` 只反映省掉的下发数。
 - `mark_dirty` 是**回灌节流工具，不是响应式属性系统**：漏标只是这一轮不回灌、多标只是多回灌一条。
 - `apply_attr_bindings_min` 与其余三个会锁视图的入口共用三条铁律：**首行重入降级**（回调内 `await`
   自己 ⇒ 转投 `UiMessage::SyncViewData`、下帧生效）、**持 `VIEW_REGISTRY` 锁期间绝不下发**（先取快照

@@ -376,7 +376,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 | 命令 | 结果 |
 |------|------|
-| `cargo test -p huiyu-gui-core --lib` | `661 passed; 0 failed; 3 ignored`（`m25_core_test.log`） |
+| `cargo test -p huiyu-gui-core --lib` | `662 passed; 0 failed; 3 ignored`（`m25_core_test2.log`；较原记录 +1 = V1 对照档用的 `strict_replay_stage_matches_min_replay_end_state`） |
 | `cargo test --workspace` | 33 个 `test result: ok` 行、**0 个 FAILED**（最大组 703 passed；`m25_test.log`） |
 | `cargo check -p huiyu-gui-example --target wasm32-unknown-unknown` | `Finished`，零 error（`m25_wasm_check.log`） |
 | `cargo check --workspace` | `Finished`，零 error（`m25_ws_check.log`） |
@@ -387,27 +387,112 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 **待实机确认（按维护规则留本文件）**
 
-- [~] **V1 成本达标**：`HYGUI_PERF=1` 下 `ac/layout_bind` + `exam` 的点击/输入回调帧，`attr=`
+- [x] **V1 成本达标**：`HYGUI_PERF=1` 下 `ac/layout_bind` + `exam` 的点击/输入回调帧，`attr=`
   在「只改一个字段」场景降幅 **≥ 50%**（按绑定条数折算），且日志出现 `replay_skipped > 0`；
   不达标 ⇒ 依 A0 记账结论回退或收缩 B 组，**禁止改判据凑达标**。
-  **状态（2026-11-11）**：读数口径已就绪（`attr=`/`layout=`/`sync=`/`replay_calls=`/`replay_skipped=`
-  五栏 + 门关零开销），降幅的**无头等价证据**已由判据 4 给出（只改 `a` ⇒ `calls == 1`）；
-  实机三页数字随 A0 留因 ① 一并欠采 ⇒ 本条仍需人跑一次并**记回本条**。
+  **实机读数（2026-11-11 完成，Windows / 3072x1920 / DPI 192 / 逻辑 1080x720）**：before 档由新增的
+  运行期 kill-switch `HYGUI_REPLAY_STRICT=1` 复现（① 退回 `apply_attr_bindings` 全量、② 的门恒开），
+  **同一个 exe 交叉跑两档**，排除了构建差异与机器差异；采集器 `scripts/m25_v1b.ps1`，
+  日志 `target/m25_v/v1{,_b}_{after,before}.log`，解析 `scripts/m25_parse.ps1`。
+  | 腿 | 页 / handler | 帧数 | `attr=` p50（after → before） | 降幅 | `replay_calls` | `replay_skipped` |
+  |---|---|---|---|---|---|---|
+  | A | `ac/layout_bind` / `cycle_bg` | 60 | 329 → 972 us | **66.2%** | 3 → 3（相等） | 8 → 7 |
+  | B | `ac/binding_expression` / `toggle_ok` | 61 | 175 → 1031 us | **83.0%** | 2 → 2（相等） | 11 → 8 |
+  两腿 `replay_calls` **逐档相等** ⇒ 降幅不是「少推了东西」换来的（两档**真正变值**的绑定条数一致）。
+  计数口径按源码为准：strict 档 `skipped` 是 memo 同值命中、**仍照常 `set_widget_attr`**（纯浪费的下发），
+  min 档 `skipped` 是「字段没变 ⇒ 整条跳过」（取值与下发一起省），故 3/2 这条相等才说明得了问题；
+  与常驻门禁 `strict_replay_stage_matches_min_replay_end_state`（钉两档**绑定终值逐条相等**）互证；
+  `layout=` 一并从 63 / 86 us 归 **0**（B3 的门把「没有布局字段变」那轮的 DSL 树克隆 + 逐条求值整笔省下）。
+  **就地留因（判据点名的 `exam` 页构不成读数，不是漏采）**：`assets/ui/exam/*.ui` 九个页面里
+  **一条 `{{}}` 绑定都没有**（全目录 grep 零命中）⇒ `field_attrs` 为空，最小重放在写锁内即返回，
+  全量档同样空转 ⇒ 该腿按构造只能是定性证据。它实测到的恰是这条设计意图成立：进入 `exam` 的
+  那一帧 `attr=5us / calls=0 / skipped=0`，**无绑定页面不为收尾三段付任何固定成本**。
+  降幅证据因此由腿 A + 腿 B 给出（66.2% / 83.0%，均 ≥ 50%）。
 - [~] **V2 不劣化**：Slider 拖动、触摸板滚动无掉帧，`callback_stress` 夹具读数不劣于 M23 归档口径。
-  **状态（2026-11-11）**：机制上零回归（高频档分档表一字未动、① 段的 per-attr 比较与改造前同批执行），
-  但「不劣化」是实机帧率判据，仍需按夹具取证。
+  **实机读数（2026-11-11 完成，同一 exe 两档交叉）**：`scripts/m25_v2.ps1` 合成**真实输入**
+  （`SetCursorPos` + `WM_LBUTTONDOWN/UP` 拖 Slider、`WM_MOUSEWHEEL` 洪水 480 条 = M23 事件数口径：
+  先 20 条冲到底、退 10 条回中段、再 240 组 ±1 交替，避免单向钳位后事件空转），
+  每档跑 7 个相位；日志 `target/m25_v/v2_{after,before}.log` →
+  聚合 `scripts/m25_v2_parse.ps1` → `v2_{after,before}_metrics.txt`。
+  | 相位 | fps（after / before） | pump.stall | callback.slow | render.skip | 载体 handler `attr=` p50 | 同帧 `total` p50 |
+  |---|---|---|---|---|---|---|
+  | `ac_idle` | 0 / 0（无脏不画，事件驱动正常） | 0 / 0 | 0 / 0 | 0 / 0 | – | – |
+  | `ac_drag`（Slider 拖动） | 29.6 / 29.7 | 0 / 0 | 0 / 0 | 0 / 0 | `on_slider_input` 4 / 953 | 99 / 1050 |
+  | `wheel_idle` | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | – | – |
+  | `wheel_flood`（滚轮洪水） | 60.0 / 60.5 | 3 / 2 | 0 / 0 | 0 / 0 | `on_content_scroll` 5 / 982 | 109 / 1094 |
+  | `stress_idle` | 29.8 / 29.9 | 114 / 75 | 0 / 0 | 0 / 0 | `on_tick` 211 / 920 | 217 / 929 |
+  | `stress_burn`（忙等 200ms） | 27.5 / 28.5 | 42 / 30 | 6 / 6 | 0 / 0 | `cb_burn` 10 / 981 | 200031 / 201003 |
+  | `stress_await`（等 300ms） | 32.0 / 31.7 | 0 / 5 | 0 / 0 | 61 / 61 | `cb_await` 436 / 1510 | 309054 / 307679 |
+  **判读**：① 判据前半**达标**——七相位 fps 差最大 1.0（`stress_burn`，且该相位帧时被回调体自己的
+  200ms 忙等吃掉，与收尾成本无关），其余 ≤0.6%，非 `await` 相位 `render.skip` 两档同为 0 ⇒ 无掉帧回归；
+  ② 两高频载体的收尾单次成本降约 **10×**（`attr=` −99.5%），`total` 同幅收敛；
+  ③ M23 的三条**定性不变式**在 Windows 全部复现：在烧 ⇒ `callback.slow=6`（每次点击一条）、
+  在等 ⇒ `render.skip=61` 且 `callback.slow=0`、空闲 ⇒ `callback.slow=0`。
+  **就地留因（四项，均不改判据）**：
+  1. 「不劣于 **M23 归档口径**」的数值级对照**仍欠**：M23 归档采自另一台机 / 另一 DPI / 另一渲染后端，
+     绝对值不可跨平台比，本轮只比形状。可比的形状一致（在烧/在等/空闲三态、无 `callback.slow` 泄漏）；
+     不一致的是 `pump.lag:InnerEvent` 的合并比——本机 480 → 484/485 ≈ **1:1**，而 M23 的 ref 组是
+     **4.7:1**。这不是回归，而是**本机泵没有落后**（无积压可折）⇒ 该项要数值级闭合须在 M23 原采集机重跑。
+  2. `pump.stall` 在两档间**无一致方向**（`stress_idle` 114/75、`stress_burn` 42/30、`stress_await` 0/5），
+     且该页 `render.incr` p50 两档几乎相同（15722 / 15842us）恰压 16000us 阈值 ⇒ 判为阈值抖动跨越，
+     不是成本差异；`pump.stall` 本就不受门控、只按 `handle_us >= slow_callback_us()` 出 `warn`。
+  3. `wheel_flood` 的 `render.incr` total p50 4233 vs 1603 看着像回归，拆分量后排除
+     （`scripts/m25_v2_split.ps1`）：`present` p50 604 / 585 相同、`draw` p90 7715 / 6937 同量级、
+     ≥16ms 帧 1/975 vs 2/963、fps 60.0 / 60.5 ⇒ 归因软渲光栅与 OS 抖动，收尾三段不触碰光栅器。
+  4. **非钳位 setter 的读数口径**（V1/V2 通用陷阱）：演示页里 `panel ±80`、`ratio ±0.05` 这类
+     **带 clamp 的步进 setter** 连点到边界后字段值不再变化 ⇒ 该轮回调 `attr=` 会因「字段没变」直接归零，
+     读数看着极优但什么都没测到。取证必须选**必然变值的离散 setter**（V1 腿 B 用 `toggle_ok`、
+     V2 用拖动/滚轮这类每帧都改值的载体），或在两次点击之间插一次反向步进。
 - [~] **V3 实机演示页**：四例逐帧截图吻合——`width: {{panel * 0.6}}`、
   ``text: `共 {{len(items)}} 项，剩余 {{total - used}}` ``、`visible: {{count > 0}}`、
   `background-color: {{ok ? "#2ecc71" : "#e74c3c"}}`；并验证 **ScrollView / Dialog / Badge
   内嵌件**里的表达式绑定同样生效（四处登记点的回归钉子）。
-  **状态（2026-11-11）**：页面已交付并可进入（`huiyu-gui-example` 的 `ac/binding_expression`，
-  launcher 有入口，`view/binding_expression.rs` 内含注册与布局根门禁测），逐帧截图仍待实机。
+  **实机取证（2026-11-11 完成）**：`scripts/m25_v3.ps1` 进入 `ac/binding_expression` 后按 9 步点击采集。
+  观测量不靠肉眼比截图——每步以「**点击前**取的日志字符游标 → 下一个 `perf|render.incr` **或**
+  `perf|render.full` 帧边界」切出**一个整帧**（布局类变更走 full，只认 incr 会取到中间态），
+  再从 `Label::render called: x=,y=,w=,h=,text='..'` 读**机器可读终值**（数值与几何都在文本里，
+  比截图强），同时存 9 张 PNG `target/m25_v/v3_s{0..8}_*.png` 留视觉证据；汇总 `v3_labels.txt`。
+  | 规划例 | DSL | 实测帧内终值 |
+  |---|---|---|
+  | 布局类表达式 | `width: {{panel * ratio}}` | `panel 640 × ratio 0.6 = 384`；内层 Label 实测 **`w=348`** = 384 − 32 padding − 4 border（几何也算对上了）；`ratio 0.7` 时 `448 / w=412` |
+  | 模板混排 | `` text: `共 {{total}} 项 · 剩余 {{total - used}} · 已用 {{round(used / total * 100)}}%` `` | `共 20 项 · 剩余 12 · 已用 40%`（`used` 步进后） |
+  | 三元 | `{{ok ? "状态正常…" : "状态异常…"}}` | 翻转后 `状态异常（ok = false）` |
+  | 显隐 | `hidden: {{count == 0}}`（见下方既有留因） | `待办…` 块**整体消失**，其下提示行上移到 `y=337`（原内容在 348）⇒ 整棵子树不占位 |
+  **ScrollView 内嵌件**钉子同样命中（四处登记点里的内嵌件维度）：内层 `内层也跟着算：640 / 2 = 320 ·
+  不能被 7 整除` 随 `panel` 同步重算，复位后变 `560 / 2 = 280 · 能被 7 整除` ⇒ 表达式绑定确实推得进
+  ScrollView 内容子树，且走的是同一条通道。
+  **就地留因（内嵌件钉子只覆盖到 ScrollView 一处）**：`Dialog` / `Badge` 两处**没有可测对象**——
+  `binding_expression.ui` 里根本没有这两个 tag（grep 零命中）；`badge.ui` 26 个 `Badge` 中只有 1 个带
+  绑定（`value: {{badge_count}}`），而那是 **Badge 自身**的属性、其内嵌 `Button` 的 `text` 是字面量；
+  Dialog 内嵌件仅有的绑定在 `all_components.ui` L178-179（`text: {{dlg_name}}` / `checked: {{dlg_enabled}}`），
+  二者都是**纯字段**形态（`AttrValue::Interpolation`）而非表达式，且初值为空、要键盘输入才有可观测量。
+  ⇒ 不是「测不到」而是「**表达式**形态的内嵌件用例数为 0」。补齐须先在演示页新增内嵌件表达式用例，
+  **本轮不为凑判据改页面**，登记为覆盖面缺口（无头侧对应的是 `widget_factory.rs` 的
+  `tab_template_inner_bindings_are_collected` 一族登记点测试）。
   **就地留因（一处必须偏离规划文本）**：显隐例实际写的是 **`hidden: {{count == 0}}`** 而不是
   `visible: {{count > 0}}` —— `is_layout_attr` 含 `hidden` 而**不含** `visible`，`visible` 运行期只有
   `FloatLayout` / `SpeedDial` / `Scene3D` 三类宿主消费 ⇒ 照规划文本写会得到「表达式驱动显隐不生效」的
   错误演示（该历史遗留到 M26 才统一，页面注释与本条留因同口径）。
-  页内还额外钉了**除零诊断**例（`total = 0` ⇒ 属性保持原值、绝不下传 NaN）与嵌套三元、`%` 取模、
-  ScrollView 内层跟随计算三处，覆盖比规划的四例更宽。
+  页内还额外钉了**除零诊断**例与嵌套三元、`%` 取模、ScrollView 内层跟随计算三处，覆盖比规划的四例更宽。
+  **⚠ 实机暴露一处真缺陷（登记为待拍板，本轮只报、未改任何 Rust 源码）**：除零例的**失败降级粒度**，
+  三处口径两两不一致——
+  | 口径 | 说法 | 依据 |
+  |---|---|---|
+  | 运行期实测 | 任一标记失败 ⇒ **整个属性保持原值**（三个标记一起旧） | `eval_binding_expr` 拿到 `diag` 即 `return None`；`total=0` 后模板仍是 `共 20 项 · 剩余 12 · 已用 40%`，而**同帧**的比较类标签已更新为 `已全部用完`（⇒ 排除采样偏差：全日志 45956 行里模板从未出现 `共 0 项`，取证脚本 `scripts/m25_v3_trace.ps1` → `target/m25_v/v3_trace.txt`；本次运行里 `handler=zero_total` 出现两次（坐标标定阶段一次 + 取证一次），两次之后的模板帧都是旧值） |
+  | 解释器契约 | 失败标记出**空串**、其余标记照常、整串**照常下发** | `interp::render_template` 的文档 + 常驻门禁 `render_template_mixes_static_text_and_exprs`（`assert_eq!(s, "ab")` 把这条钉死） |
+  | 演示页注释 | 「只让那一个标记出诊断并**保留旧值**，其余标记照常渲染」 | `binding_expression.ui` L73 / L135 ⇒ 第三种口径，**没有任何一层实现它** |
+  定性：调用侧与**被门禁钉住的库契约**相悖——C2 收口时把「整值表达式失败 ⇒ 绝不下传 `NaN`/空串」这条
+  本该只管形态 2（`{{表达式}}` 整值）的政策，一并套到了形态 3（混排模板）上；改造前的内联扫描对模板是
+  无条件整串下发（复合标记根本不求值、缺字段出空串），故属**新引入的政策分歧**而非数值回归。
+  危害面有界：只影响「模板里含复合表达式且该表达式运行期出错」这一窄场景——纯字段缺值仍走 `Ok(空串)`、
+  不出诊断、不受影响。
+  **两种定案都成立、但必须选一个（需用户拍板，勿由实现侧默认）**：
+  - **(A) 维持属性级冻结**（安全性优先：宁可整串旧，也不下发带空洞的文本）⇒ 须改 `render_template`
+    的文档 + 那条门禁断言，并把演示页 L73/L135 注释改成属性级；
+  - **(B) 按门禁契约恢复标记级**（表达力优先：其余标记照常刷新）⇒ `eval_binding_expr` 需区分
+    「整值表达式」与「混排模板」，后者即便有诊断也下发 `out`；⚠ 布局属性走这条路时 `width=""`
+    会被 `parse_layout_value` 落成 `AttrValue::String` ⇒ 定 (B) 必须同时定死**布局侧**的失败态，
+    否则会换来「表达式一除零控件尺寸就漂」的新静默 bug。
 
 ### 涉及文件
 
@@ -448,6 +533,19 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   ——最后一处顺带纠正了**改造前就写错**的清单（原英文把 `request_paste` / `request_file_pick` 列进降级表，
   而 `callback_pump.rs` 模块头 Phase 3 明确它们**不取视图锁、不在表内**，真正要降级的是四个锁视图入口）；
   中文版 `ReadMe.md` §6.12.5 有**同一处旧误列**，已按同口径改为「四个锁视图入口 + 括号写明不在表内的原因」。
+- **实机取证轮（2026-11-11 收尾）交付物**：取证脚本 **19 个**（未纳入版本库，留 `scripts/`）——
+  `hygui_win.ps1`（窗口标定 + 合成鼠标/滚轮基座）、`m25_v1.ps1` / `m25_v1b.ps1`（V1 两腿两档交叉）、
+  `m25_v2.ps1` + `m25_v2_parse.ps1` + `m25_v2_split.ps1` + `m25_v2_probe.ps1`（V2 七相位帧指标）、
+  `m25_v3.ps1` + `m25_v3_trace.ps1` + `m25_v3_test.ps1`（V3 逐帧日志取证）、
+  `m25_parse.ps1` / `m25_grep_log.ps1`（日志读数）、`m25_discover.ps1` / `m25_click_probe.ps1` /
+  `m25_probe*.ps1`（坐标标定与入口探查）、`m25_ast_check.ps1`（脚本纯 ASCII 体检）。
+  原始证据留 `target/m25_v/`（两档日志 + metrics 七相位表 + `v3_trace.txt` 时序证据 + `wf_old.rs` 改造前对照源）。
+  本轮**唯一新增代码面**是运行期 kill-switch `HYGUI_REPLAY_STRICT`（①② 退回全量剖面，供同一 exe 交叉取
+  before 基线）；除它以外未动任何 Rust 源码。文档口径已回写：`ReadMe.md` / `ReadMe-en.md` /
+  `documents/binding_expression.md` / `documents/widget_factory.md`。
+- **本轮新登记的待拍板项**：V3 实机暴露的表达式失败降级**粒度分歧**（`eval_binding_expr` 的属性级冻结 /
+  `interp::render_template` 被门禁钉死的标记级下发 / `binding_expression.ui` 注释承诺的标记级保留旧值
+  ——三种口径并存，详见上表 V3 段 ⚠ 条目）。按「只报不改」登记，等用户定 (A) 或 (B) 后再动实现与门禁。
 
 ### 边界与不做（登记）
 

@@ -196,6 +196,9 @@ VLayout { hidden: {{count == 0}} }             # 比较驱动显隐
   需要降级的入口）。
 - 读数：`HYGUI_PERF=1` 下 `perf|callback` 分列 `attr=` / `layout=` / `sync=` 与
   `replay_calls=` / `replay_skipped=`；`HYGUI_SYNC_STRICT=1` 把 ③ 退回「低频一律全量」（回归对照）。
+- 对照开关（取证用，不改终值只改成本）：`HYGUI_REPLAY_STRICT=1` 把 ①② 退回改造前的**全量**剖面
+  （与 ③ 的 `HYGUI_SYNC_STRICT` 配对），同一 exe 交叉跑两档即可量化降幅；两档的**首帧与逐轮终值严格相等**
+  由门禁 `strict_replay_stage_matches_min_replay_end_state` 钉住。
 
 ## 11. 一期不做清单
 

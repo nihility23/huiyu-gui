@@ -896,22 +896,17 @@ impl WidgetFactory {
         // M25·A0：①② 分段计时 + 下发计数，读数交给 `run_round` 与 ③ 合并成一行
         // M25·B2：① 由全量重放换为**字段级最小重放**（回调收尾是每帧都跑的热路径）；
         // 全量入口 `apply_attr_bindings` 保留，仍供 UpdateRegion / SyncViewData / 对照测试使用。
-        let attr_start = crate::common::perf::now_opt();
-        let replay = WidgetFactory::apply_attr_bindings_min(view_id).await;
-        let attr_us = crate::common::perf::elapsed_us(&attr_start);
-        // 回调若改动了被布局绑定的模型字段（如 width 绑定值），需重排布局。
-        // M25·B3：门控入参取 ① 的读数——`applied=false`（让路/重入/无绑定）时布局侧同样未知，
-        // 必须传 `None` 走原路径；确证「没有布局字段变化」才连解析一起跳过。
-        // 无布局绑定的视图在 apply_layout_bindings 内立即早返回，不产生额外重建。
-        let layout_start = crate::common::perf::now_opt();
-        let layout_dirty = replay.applied.then_some(replay.changed_layout);
-        WidgetFactory::apply_layout_bindings_gated(view_id, layout_dirty).await;
+        // M25·V1：两档的分派收在 `apply_callback_replay` 里，`strict` 由 `HYGUI_REPLAY_STRICT`
+        // 决定（同一个 exe 里交叉跑 before/after，消除跨进程与机器热度差异；也是 B2/B3 的
+        // 运行期回退路径）。门关时两档的计时都是 0，不多付一次时钟读。
+        let (replay, attr_us, layout_us) =
+            WidgetFactory::apply_callback_replay(view_id, crate::common::perf::replay_strict()).await;
         CallbackRound {
             cb_us: cb_wall_us,
             cb_cpu_extra,
             yields: cb_yields,
             attr_us,
-            layout_us: crate::common::perf::elapsed_us(&layout_start),
+            layout_us,
             replay,
             throttled: false,
         }
@@ -2996,8 +2991,17 @@ impl WidgetFactory {
                                         .into_iter()
                                         .map(|item| item.clone_any())
                                         .collect();
-                                    widget_registry.set_tree_data_any(*widget_id, tree_items);
-                                    tracing::debug!("RE-SYNC: field='{}' got {} Tree items for widget={}", field_name, count, widget_id);
+                                    if widget_registry.set_tree_data_any(*widget_id, tree_items) {
+                                        tracing::debug!("RE-SYNC: field='{}' got {} Tree items for widget={}", field_name, count, widget_id);
+                                    } else if let Some(table_items) = v.get_field_as_table_items(field_name) {
+                                        // Tree also mismatched: target widget is actually a Table (get_field_as_any_vec matches
+                                        // any Vec, same as the initial SYNC any_vec fallback). After a full rebuild the fresh Table
+                                        // instance has no rows, so re-read from view_ref here; otherwise the table body goes blank
+                                        // after resize / maximize.
+                                        if widget_registry.set_table_data_from_items(*widget_id, table_items) {
+                                            tracing::debug!("RE-SYNC: field='{}' restored Table items for widget={}", field_name, widget_id);
+                                        }
+                                    }
                                 }
                             } else {
                                 tracing::debug!("RE-SYNC: field='{}' got {} List items for widget={}", field_name, count, widget_id);
@@ -3807,6 +3811,42 @@ impl WidgetFactory {
         drop(v);
         Self::restore_attr_index(view_id, field_attrs, field_stamp);
         outcome
+    }
+
+    /// 回调收尾 **①② 两段的分档执行**（M25·B2 的实际入口 + V1 的对照档）。
+    ///
+    /// 为什么把这两段包成一个函数、而不是在 `invoke_callback` 里直接写 `if`：判据要能**喂参数
+    /// 直测**（与 `callback_pump::plan_view_sync` 同一范式）。若把 `perf::replay_strict()` 嵌进
+    /// 调用点，单测就只能改环境变量，而 `OnceLock` 缓存 + 并行测试会让两档互相污染——读数看着
+    /// 「绿」，实际什么都没对照到。
+    ///
+    /// `strict` 两档语义：
+    /// - `false`（默认，B2/B3 交付形态）：① 走 [`Self::apply_attr_bindings_min`]（只推「字段值
+    ///   变过」的绑定），② 的门取 ① 的读数（`applied=false` ⇒ 未知 ⇒ 照跑原路径）；
+    /// - `true`（`HYGUI_REPLAY_STRICT=1`，逐字复现改造前剖面）：① 走 [`Self::apply_attr_bindings`]
+    ///   全量重放，② 的门恒开。返回的 [`MinReplay`] 只填与全量同口径的 `calls/skipped`，
+    ///   `applied`/`changed_layout` 一并置 `true` = 「本档不做任何跳过判定」。
+    ///
+    /// ⚠ 两档的**绑定终值必须逐条相等**（与判据 5 同一条约束），差异只在成本；常驻门禁
+    /// `strict_replay_stage_matches_min_replay_end_state` 钉这一点，V1 的降幅才有意义
+    /// （否则「快」可能是因为少推了东西）。
+    pub(crate) async fn apply_callback_replay(view_id: ViewId, strict: bool) -> (MinReplay, u128, u128) {
+        let attr_start = crate::common::perf::now_opt();
+        let replay = if strict {
+            let full = Self::apply_attr_bindings(view_id).await;
+            MinReplay { calls: full.calls, skipped: full.skipped, applied: true, changed_layout: true }
+        } else {
+            Self::apply_attr_bindings_min(view_id).await
+        };
+        let attr_us = crate::common::perf::elapsed_us(&attr_start);
+        let layout_start = crate::common::perf::now_opt();
+        let layout_dirty = if strict {
+            Some(true)
+        } else {
+            replay.applied.then_some(replay.changed_layout)
+        };
+        Self::apply_layout_bindings_gated(view_id, layout_dirty).await;
+        (replay, attr_us, crate::common::perf::elapsed_us(&layout_start))
     }
 
     /// 判定属性名是否为「布局类」属性：这类属性被 locate 在组件构建前消费
@@ -7278,6 +7318,84 @@ mod min_replay_tests {
         assert_eq!(text_of(&min_fx, 15), INIT, "缺字段的裸字段绑定必须保持原值");
         assert_eq!(text_of(&min_fx, 16), INIT, "语法错的表达式绑定必须保持原值，绝不下传空串");
         assert_ne!(text_of(&min_fx, 13), INIT, "模板绑定确实被推过（否则以上断言可能全是 INIT）");
+    }
+
+    /// **V1 对照档**：`HYGUI_REPLAY_STRICT` 的 `strict` 入参只许改变**成本**，不许改变**终值**。
+    ///
+    /// 为什么单独立一条而不靠判据 5 覆盖：判据 5 比的是两条**函数**（`apply_attr_bindings` vs
+    /// `_min`），而 V1 要拿它当「同一 exe 里交叉跑两档」的测量档，量的是 `apply_callback_replay`
+    /// 这个**分派点**——分派错了（例如 strict 档误走了门、或 `changed_layout` 填反）判据 5 看不见。
+    /// 附带钉住两件事：① strict 档的下发数必须**恒等于**可求值绑定条数（否则 after 的「快」可能
+    /// 只是少推了东西）；② 门关时两档的计时读数恒 0（kill-switch 不得在仪表之外引入开销）。
+    #[tokio::test]
+    async fn strict_replay_stage_matches_min_replay_end_state() {
+        let widgets = [21u64, 22, 23, 24, 25];
+        let attrs: &[(u64, &str, &str)] = &[
+            (21, "text", "a"),            // 形态 1：裸字段名，只依赖 a
+            (22, "text", "{{a + b}}"),    // 形态 2：表达式，跨两个字段
+            (23, "text", "{{b}}/{{a}}"),  // 形态 3：模板混排，跨两个字段
+            (24, "text", "no_such"),      // 负向：视图没这个字段 ⇒ 两档都必须保持原值
+            (25, "text", "b"),            // 只依赖 b 的绑定 ⇒ 改 a 时它就是被省下来的那一条
+        ];
+        let fields = [("a", "1"), ("b", "2")];
+        let strict_fx = register(&widgets, attrs, &[], &fields, None);
+        let min_fx = register(&widgets, attrs, &[], &fields, None);
+
+        // 池内只放数值：非数值会让 `a + b` 求值失败而**少推一条**，那条负向路径已由判据 5 覆盖，
+        // 在此只会把「两档各推几条」的期望复杂化，故本测用 24（缺字段）保留一条负向即可。
+        let pool = ["0", "5", "9"];
+        // 每轮必须真的把字段改成一个**新值**：写回同值 ⇒ 该字段「没变」，最小档会零下发，
+        // 下面的期望计数就错了（判据 4 已单独覆盖「同值不推」这一档，此处不重复掺进来）。
+        let mut prev = [("a".to_string(), "1".to_string()), ("b".to_string(), "2".to_string())];
+        let mut seed = 0x2026_1111_u64;
+        for step in 0..60usize {
+            let name = if lcg(&mut seed) % 2 == 0 { "a" } else { "b" };
+            let old = prev.iter_mut().find(|(k, _)| k == name).unwrap();
+            let mut idx = (lcg(&mut seed) as usize) % pool.len();
+            if pool[idx] == old.1 {
+                idx = (idx + 1) % pool.len();
+            }
+            let value = pool[idx];
+            old.1 = value.to_string();
+            strict_fx.set(name, value);
+            min_fx.set(name, value);
+
+            let (strict, s_attr, s_layout) = WidgetFactory::apply_callback_replay(strict_fx.view_id, true).await;
+            let (min, m_attr, m_layout) = WidgetFactory::apply_callback_replay(min_fx.view_id, false).await;
+
+            // 全量档每轮都推满四条可求值绑定（第五条缺字段 ⇒ 两侧都不推）。
+            assert_eq!(strict.calls, 4, "第 {step} 步 strict 档应等价于全量下发，实际 {strict:?}");
+            assert!(
+                strict.applied && strict.changed_layout,
+                "strict 档不做「有没有变」的判定 ⇒ 两个布尔必须恒真，实际 {strict:?}"
+            );
+            if step == 0 {
+                // 首轮无快照 ⇒ 最小档必须等价于全量（判据 5 的地基，也是「首帧不错」的前提）。
+                assert_eq!(min.calls, 4, "第 0 步最小档应整表推一次，实际 {min:?}");
+            } else {
+                // 只改一个字段 ⇒ 另一个字段独占的那条绑定（21 或 25）必须被整条省下。
+                assert_eq!(
+                    min.calls, 3,
+                    "第 {step} 步只改 {name}，另一字段独占的绑定应零下发（降幅正是 V1 要量的那笔）"
+                );
+                assert!(min.calls < strict.calls, "两档成本未分叉 ⇒ V1 量不到降幅，实际 {min:?}");
+            }
+
+            for id in widgets {
+                assert_eq!(
+                    text_of(&strict_fx, id),
+                    text_of(&min_fx, id),
+                    "第 {step} 步（{name}={value}）两档终值分叉：widget {id}"
+                );
+            }
+
+            // 门关 ⇒ 两档计时恒 0；门开（`HYGUI_PERF=1` 下跑测试）时不断言，避免依赖机器速度。
+            if !crate::common::perf::enabled() {
+                assert_eq!((s_attr, s_layout, m_attr, m_layout), (0, 0, 0, 0), "门关不得产生任何计时");
+            }
+        }
+        assert_eq!(text_of(&min_fx, 24), INIT, "缺字段的绑定在两档下都必须保持原值");
+        assert_ne!(text_of(&min_fx, 23), INIT, "模板绑定确实被推过（否则上面的相等断言全是空集自证）");
     }
 
     /// **判据 6（三档交叉）的执行侧读数**：`view_dirty_fields` 的三态必须严格区分

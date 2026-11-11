@@ -463,7 +463,11 @@ message-posted as well — no UI logic is `block_on`-ed on the OS thread any mor
   against a value snapshot; collection fields are re-pushed only when the view marked them dirty via
   `mark_dirty`, and an empty dirty set skips the whole round). Push row data unconditionally with
   `global_api::request_data_sync` when a high-frequency callback really mutates a collection; set
-  `HYGUI_SYNC_STRICT=1` to force the pre-M25 full behaviour for comparison.
+  `HYGUI_SYNC_STRICT=1` to force the pre-M25 full behaviour of stage ③ for comparison, and
+  `HYGUI_REPLAY_STRICT=1` to do the same for stages ①② (scalar binding replay + the layout gate).
+  Both switches exist for A/B evidence collection — run the **same binary** in two tiers; they never
+  change any bound end value, only the cost (pinned by the resident test
+  `strict_replay_stage_matches_min_replay_end_state`).
 - `await`-ing one of the four view-locking framework services of your own view inside a callback
   (`sync_view_data`, `apply_attr_bindings`, `apply_layout_bindings`, `apply_attr_bindings_min`) is
   auto-downgraded to "post a message, takes effect next frame" instead of self-deadlocking
@@ -476,7 +480,11 @@ message-posted as well — no UI logic is `block_on`-ed on the OS thread any mor
 - Guardrail: a callback whose wall time exceeds the threshold **and** that never yielded logs an
   ungated `perf|callback.slow` warning (`HYGUI_PERF_SLOW_CB=<us>`, default 16000).
   `HYGUI_PERF=1` turns on the detailed `perf|…` instrumentation log (unavailable on wasm, which has
-  no env access).
+  no env access); each `perf|callback` row carries `attr=/layout=/sync=` (the three tail stages,
+  strictly additive) plus `replay_calls=/replay_skipped=` delivery counters — all of them read 0 and
+  cost nothing with the gate off. `HYGUI_CALLBACK_GATE=<warn|throttle|panic>` picks the
+  slow-callback disposition (default `throttle` in debug, `warn` in release; an unrecognised value
+  falls back to that default rather than disabling the gate).
 
 Interactive state (coordinates, radii, drag anchors) belongs in `#[state]` view fields
 ([§3.3](#33-the-three-macros)), not in keyless `thread_local!` blocks.

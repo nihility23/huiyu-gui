@@ -2106,7 +2106,10 @@ UI 泵（单任务）  recv() → route_event() 同步判路由 → spawn_callba
   「读不到脏集」必须折成 `Full` 而不是 `Skip`——把未知当成「没有脏字段」就是静默丢数据。
   参与协议即 `#[view]` 宏生成的 `dirty_fields` / `mark_dirty`；**`mark_dirty` 是回灌节流工具，
   不是响应式属性系统**（漏标只是这一轮不回灌、多标只是多回灌一条，不构成任何一致性契约）。
-  回归保险：`HYGUI_SYNC_STRICT=1` 把低频档一律退回全量。
+  回归保险：`HYGUI_SYNC_STRICT=1` 把 ③ 的低频档一律退回全量；`HYGUI_REPLAY_STRICT=1` 把 ①② 两段
+  一并退回改造前的全量剖面（① 走 `apply_attr_bindings`、② 的前置门恒开）——两个开关是为**同一个 exe
+  交叉跑两档**取证而加的（V1 的 before 基线），常态一律不开；开启不改变任何绑定终值，只改成本
+  （由常驻门禁 `strict_replay_stage_matches_min_replay_end_state` 钉住）。
 - ① 的**已知语义差异**：外部代码直接 `set_widget_attr` 覆盖了某个绑定属性后，若绑定字段本身没再
   变，下一轮**不会**把它「纠正回」模型值（省下的正是这笔纯浪费的下发）。需要强制纠正走
   `request_data_sync` / `update_region`，或让页面经历一次 resize / 热重载的整树重建——**全量重放只留在
@@ -2190,12 +2193,14 @@ pub struct MouseAreaDemo {
 | `perf|pump.lag` | UI 泵单轮「处理耗时 + 上一轮结束后的空等时长」，改造前后对比的主指标 |
 | `perf|pump.stall` | 单轮处理耗时超阈（泵被拖住的那一轮），`warn` 级、默认可见 |
 | `perf|render.skip`（`reason=view_busy`） | 本帧因视图有回调在跑而让路 |
-| `perf|callback` | 回调墙钟 + `cpu=<us>,cpu%=<占比>,scope=<thread\|proc\|none>`（Apple 系只有进程级近似；wasm 拿不到 CPU，`scope=none` 并只按墙钟判断） |
+| `perf|callback` | 回调墙钟 + `handler=<名>,cb=<us>,attr=<us>,layout=<us>,sync=<us>,replay_calls=<实际下发条数>,replay_skipped=<短路条数>,yields=<让出次数>` 与 `cpu=<us>,cpu%=<占比>,scope=<thread\|proc\|none>`（Apple 系只有进程级近似；wasm 拿不到 CPU，`scope=none` 并只按墙钟判断）。`attr/layout/sync` 三栏严格对应收尾 ①②③ 三段、可相加；**门关时这些栏恒 0，一行都不多付** |
 | `perf|callback.slow` | 慢回调护栏（**不受门控**）：墙钟超阈 **且** 回调体一次都没让出（让出次数由任务体外的 `CountYields` 适配器统计）——即「在烧」 |
 | `perf|callback.reentrant` | 回调内 `await` 框架自身服务，已降级为转投消息 |
 | `perf|task.chunk.slow` | `task::chunked` 单片太粗，让出间隔已吃掉一帧 |
 
-旋钮：`HYGUI_PERF=1` 开流水账（wasm 无 env 能力，恒关闭）；`HYGUI_PERF_SLOW_CB=<us>` 改慢回调阈值（默认 16000）。
+旋钮：`HYGUI_PERF=1` 开流水账（wasm 无 env 能力，恒关闭）；`HYGUI_PERF_SLOW_CB=<us>` 改慢回调阈值（默认 16000）；
+`HYGUI_REPLAY_STRICT=1` / `HYGUI_SYNC_STRICT=1` 把收尾 ①② / ③ 退回改造前全量（**只用于对照取证**，见 §6.12.4）；
+`HYGUI_CALLBACK_GATE` 控 L3 限流档（debug 默认 `Throttle`、release 默认 `Warn`）。
 
 **验收夹具**：`huiyu-gui-example` 的 `ac/callback_stress` 页，六个按钮分别覆盖
 ① 等 300ms、② 忙等 200ms、③ 回调内 `await sync_view_data`、④ 计数 + 变长睡（全序断言）、
