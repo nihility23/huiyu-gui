@@ -2771,6 +2771,183 @@ mod tests {
         assert_eq!(cb.color.as_deref(), Some("#f56c6c"));
     }
 
+    // ---------- M29·G3 网格四项增强的演示页守护（五处同步的 ⑤） ----------
+    //
+    // 存在理由与 `g1c_page_*` 同族：演示页是用户对这套语义的第一手示范，页面改版时
+    // 数字会漂、声明会漏，而「漏一档」在肉眼截图里几乎看不出来。故这里既钉**覆盖面**
+    // （四项都得真的写在页面上），也钉**落位关系**（把页面 DSL 直接喂给 `locate`，
+    // 只比页内自洽的关系量，不抄 `locate.rs` 金标的绝对数字——抄来的数字会随改版失效）。
+
+    use huiyu_gui::huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    /// 取 `ui/ac/grid` 片段，包一层 Window 后走真实布局管线，返回 (DSL 节点, 布局结果) 双树。
+    /// 两者按子序 1:1 对齐（`locate` 对每个子节点恰产出一个结果，含 hidden 占位），
+    /// 因此可以边读声明边读几何，无需靠下标猜哪块网格是哪块。
+    fn grid_page() -> (Vec<Component>, Vec<huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult>) {
+        use huiyu_gui::huiyu_gui_ui::tree::locate::locate;
+        use huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout;
+        let view = global_api::create_view("ui/ac/grid").unwrap();
+        let ui = view.get_ui_content();
+        let dsl = format!("Window {{ width: 1080 height: 720 {ui} }}");
+        let comps = parse_layout(&dsl);
+        (comps.clone(), locate(&comps))
+    }
+
+    /// 并行下钻收集所有 `GridLayout` 节点对（声明 + 几何）。
+    fn collect_grids<'a>(
+        nodes: &'a [Component],
+        layouts: &'a [huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult],
+        out: &mut Vec<(&'a Component, &'a huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult)>,
+    ) {
+        for (n, l) in nodes.iter().zip(layouts.iter()) {
+            if n.tag == "GridLayout" {
+                out.push((n, l));
+            }
+            collect_grids(&n.children, &l.children, out);
+        }
+    }
+
+    /// 数值属性取值（未写 / 非数值都按 0，与各消费点同口径）；`space: 10px` → 10.0。
+    fn grid_num(node: &Component, key: &str) -> f32 {
+        match node.attributes.get(key) {
+            Some(AttrValue::Number(v, _)) => *v,
+            _ => 0.0,
+        }
+    }
+
+    /// 覆盖面：四项能力必须逐个出现在页面上，且既有的三个老网格一字未改（零回归的现场证据）。
+    #[test]
+    fn g3_grid_page_declares_every_delivered_semantics() {
+        let view = global_api::create_view("ui/ac/grid").unwrap();
+        let ui = view.get_ui_content();
+        for form in [
+            "col-span: 2",
+            "row-span: 2",
+            "flow: column",
+            "auto-fit: true",
+            "min-cell-width: 120px",
+            "h-align: center",
+            "v-align: top",
+        ] {
+            assert!(ui.contains(form), "G3 演示页缺少声明: {form}");
+        }
+        // 3 个既有网格 + 4 个 G3 新网格
+        assert_eq!(ui.matches("GridLayout {").count(), 7, "网格总数应为 3 旧 + 4 新");
+        // 老网格一字未改：既有标题与 8 枚可点 Button（3 列网格 6 枚 + 两列网格 2 枚）都还在
+        assert!(ui.contains("GridLayout 网格布局（3 列）"), "既有 3 列网格标题被改动");
+        assert_eq!(ui.matches("@click: \"on_button_click\"").count(), 8, "既有网格里的可点按钮数不应变化");
+    }
+
+    /// 落位关系：跨格、列优先、auto-fit、单元格内对齐各钉一条页内自洽的量。
+    #[test]
+    fn g3_grid_page_places_items_per_the_delivered_semantics() {
+        use huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult;
+        let (comps, layouts) = grid_page();
+        let mut grids = Vec::new();
+        collect_grids(&comps, &layouts, &mut grids);
+        assert_eq!(grids.len(), 7, "页面应有 7 个 GridLayout");
+
+        // 通用不变式（判据 6 的布局侧代偿）：任何格子都不得越出所在网格的盒外
+        for (_, grid) in &grids {
+            for ch in &grid.children {
+                assert!(
+                    ch.x + ch.width <= grid.x + grid.width + 0.5 && ch.y + ch.height <= grid.y + grid.height + 0.5,
+                    "网格子件越界: box=({},{},{},{}) grid=({},{},{},{})",
+                    ch.x, ch.y, ch.width, ch.height, grid.x, grid.y, grid.width, grid.height
+                );
+            }
+        }
+
+        let approx = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let find = |pred: &dyn Fn(&Component) -> bool| -> (Component, LayoutResult) {
+            grids
+                .iter()
+                .find(|(n, _)| pred(n))
+                .map(|(n, l)| ((*n).clone(), (*l).clone()))
+                .expect("缺少对应的 G3 演示网格")
+        };
+
+        // ① 跨格：col-span:2 的宽 == 2×单格宽 + 1×space；row-span:2 同理（判据 4 口径）
+        let (span_node, span_grid) = find(&|n| n.children.iter().any(|c| c.attributes.contains_key("col-span")));
+        let space = grid_num(&span_node, "space");
+        let cell_w = span_grid.children.iter().map(|c| c.width).fold(f32::INFINITY, f32::min);
+        let cell_h = span_grid.children.iter().map(|c| c.height).fold(f32::INFINITY, f32::min);
+        let wide = span_grid.children.iter().map(|c| c.width).fold(0.0f32, f32::max);
+        let tall = span_grid.children.iter().map(|c| c.height).fold(0.0f32, f32::max);
+        assert!(approx(wide, 2.0 * cell_w + space), "col-span:2 宽应 2×{cell_w}+{space}, got {wide}");
+        assert!(approx(tall, 2.0 * cell_h + space), "row-span:2 高应 2×{cell_h}+{space}, got {tall}");
+
+        // ② 列优先：第 1、2 件同列不同行（行优先下这两件必同行），且第 3 件起新列
+        let (flow_node, flow_grid) = find(&|n| n.attributes.contains_key("flow"));
+        assert_eq!(flow_node.attributes.get("flow"), Some(&AttrValue::String("column".to_string())));
+        let (c0, c1, c2) = (&flow_grid.children[0], &flow_grid.children[1], &flow_grid.children[2]);
+        assert!(approx(c0.x, c1.x) && c1.y > c0.y, "flow: column 下第 2 件应落在第 1 件正下方: {c0:?} {c1:?}");
+        assert!(c2.x > c0.x && approx(c2.y, c0.y), "泳道装满后第 3 件应起新列且回到首行: {c0:?} {c2:?}");
+
+        // ③ auto-fit：列数 = floor((内容宽 + space) / (min + space))，且每格宽 ≥ min-cell-width
+        //    内容宽取**实测**网格宽 ⇒ 与宿主窗口宽度无关（页面在 shell 里被换入时同样成立）
+        let (fit_node, fit_grid) = find(&|n| n.attributes.contains_key("auto-fit"));
+        let min_w = grid_num(&fit_node, "min-cell-width");
+        let fspace = grid_num(&fit_node, "space");
+        // 反推用的宽度口径与 locate 一致：网格盒宽再扣自身左右内边距
+        let fit_pad = grid_num(&fit_node, "padding");
+        let available = fit_grid.width - 2.0 * fit_pad;
+        let expect_cols = (((available + fspace) / (min_w + fspace)).floor() as usize).max(1);
+        let mut xs: Vec<f32> = fit_grid.children.iter().map(|c| c.x).collect();
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        xs.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        assert_eq!(xs.len(), expect_cols, "auto-fit 反推列数与实际占用的列数不一致（可用宽 {available}）");
+        let fit_cell = fit_grid.children.iter().map(|c| c.width).fold(0.0f32, f32::max);
+        assert!(fit_cell >= min_w - 0.5, "auto-fit 的单元格宽 {fit_cell} 不应低于 min-cell-width {min_w}");
+
+        // ④ 单元格内对齐：三枚子件同处一行的三个列 ⇒ 第 i 件的**本格**左缘 = 内容左缘 + i×(格宽+space)
+        //    容器 `h-align/v-align: center` 作整格缺省（余量分一半），子件 `left/top` 覆盖（余量为零），
+        //    `match_parent` 子件 free≡0 ⇒ 位移恒零（这条正是既有页面不变的结构性保证）。
+        let (align_node, align_grid) = find(&|n| n.attributes.contains_key("h-align"));
+        assert_eq!(align_grid.children.len(), 3, "对齐演示网格应有三枚子件");
+        // 单行三列的**声明侧**证明：columns 3 + 3 枚子件 ⇒ rows = ceil(3/3) = 1，
+        // 于是 DSL 顺序即列序，第 i 件的本格左缘可直接按列换算得出。
+        // （不能反过来用「三件 y 相同」当前提——纵向对齐本身就会把它们移出各自的格顶。）
+        assert_eq!(grid_num(&align_node, "columns"), 3.0, "对齐演示网格应声明 3 列");
+        let aspace = grid_num(&align_node, "space");
+        let apad = grid_num(&align_node, "padding");
+        let start_x = align_grid.x + apad;
+        let start_y = align_grid.y + apad;
+        // 格宽/格高取 match_parent 那枚的盒尺寸：它恰好铺满整格，是页内可测的轨道基准
+        let cell_w = align_grid.children.iter().map(|c| c.width).fold(0.0f32, f32::max);
+        let cell_h = align_grid.children.iter().map(|c| c.height).fold(0.0f32, f32::max);
+        let offs_x: Vec<f32> = align_grid
+            .children
+            .iter()
+            .enumerate()
+            .map(|(i, c)| c.x - (start_x + i as f32 * (cell_w + aspace)))
+            .collect();
+        assert!(
+            approx(offs_x[0], (cell_w - align_grid.children[0].width) / 2.0),
+            "容器 h-align: center 应把本格余量分一半, got {}",
+            offs_x[0]
+        );
+        assert!(
+            approx(offs_x[1], 0.0),
+            "子件 h-align: left 应压过容器缺省贴**本格**左缘, got {}",
+            offs_x[1]
+        );
+        assert!(approx(offs_x[2], 0.0), "match_parent 子件的横向位移应恒 0, got {}", offs_x[2]);
+        assert!(
+            approx(
+                align_grid.children[0].y - start_y,
+                (cell_h - align_grid.children[0].height) / 2.0
+            ),
+            "容器 v-align: center 应把本格余量分一半, got {}",
+            align_grid.children[0].y - start_y
+        );
+        assert!(
+            approx(align_grid.children[1].y, start_y),
+            "子件 v-align: top 应贴本格上缘, got {}",
+            align_grid.children[1].y - start_y
+        );
+    }
+
     /// shell 必须含 content_slot 插槽；每个片段必须有非空内容
     #[test]
     fn shell_has_slot_and_snippets_parse() {

@@ -33,7 +33,8 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 
 - 界面用 `.ui` 文本文件描述（类似 QML），按组件层级嵌套。
 - 业务逻辑用 Rust `struct` 编写，通过过程宏 `#[view("xxx.ui")]` 与 `#[view_impl]` 与 UI 关联。
-- 支持**数据绑定**：`{{字段}}` 模型绑定、`$字段` / `$index` 列表模板变量。
+- 支持**数据绑定**：`{{字段}}` 模型绑定、`{{表达式}}`（算术 / 比较 / 逻辑 / 三元 / 函数白名单 /
+  模板混排，见 [§5.2 表达式绑定](#52-表达式绑定)）、`$字段` / `$index` 列表模板变量。
 - 支持**事件绑定**：`@click` / `@change` 等指向 Rust 异步回调。
 - 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布（2D
   图层模型与管线详见 [§3.6](#36-2d-图层模型与渲染管线)）；
@@ -137,6 +138,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | USB 设备 | [usb.md](huiyu-gui/documents/usb.md) | `global_api::usb_*` 门面（桌面 nusb：枚举 / 打开句柄 / bulk+中断读写 / 2s 轮询热插拔；Web/Android/iOS 未接入） |
 | 运行期权限 | [permissions.md](huiyu-gui/documents/permissions.md) | `global_api::permission_*` 门面（仅 Android：查询 / 发起授权框；清单声明由打包参数 `--permissions` 决定）；示例页 `ac/permissions` |
 | 视图 / 命令门面 | [widget_factory.md](huiyu-gui/documents/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
+| 表达式绑定 | [binding_expression.md](huiyu-gui/documents/binding_expression.md) | `{{表达式}}` 语法域、函数白名单、类型收敛、`$field` 作用域边界、诊断口径 |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
 
@@ -1161,7 +1163,75 @@ Slider { fill-color: {{slider_fill}} }   # 绑定 String 字段
 
 `build_widgets_recursive` 会把 `{{field}}` 解析成 `attr_bindings`（widget_id → [(属性, 字段)]）与反向绑定表；当 Rust 侧修改字段并触发更新时，运行时经 `set_widget_attr → set_attr` 自动推送新值并重绘。
 
-### 5.2 列表 / 模板变量 `$field` / `$index`
+### 5.2 表达式绑定
+
+`{{}}` 里可以写表达式而不只是字段名。求值是**单向纯函数**（表达式 → 值，无副作用、无依赖追踪），
+实现集中在 `huiyu-gui-ui/src/tree/interp.rs`（独立子词法器 + 递归下降 + 求值 + `render_template`，
+零新依赖）。完整口径（函数语义表、诊断矩阵、不做清单、设计器无损性）见
+[binding_expression.md](huiyu-gui/documents/binding_expression.md)，可运行演示见示例应用 `ac/binding_expression`。
+
+**语法域（一期定死）**：数字（f64，不支持指数与单位后缀）/ 单双引号字符串 / `true` `false`；
+视图 `pub` 字段名；一元 `-` `!`；二元 `+ - * / %`；比较 `< <= > >= == !=`；逻辑 `&& ||`（**短路**）；
+三元 `c ? a : b`（可嵌套，括号内亦可）；括号；函数调用。
+**表达式内不得出现 `}` 字符**（`{{` 的匹配规则即 `[^{}]*`）；字符串字面量里的 `{{}}` 是普通文本。
+
+```qml
+VLayout {
+    width:  {{panel * ratio}}                 # 算术 → 布局通道（见下）
+    height: {{round(panel * ratio * 0.55)}}
+    hidden: {{count == 0}}                    # 比较 → 整棵子树不建件、不占位
+}
+Label {
+    text: {{ok ? "状态正常" : "状态异常"}}       # 三元
+    background-color: {{ok ? "#2ecc71" : "#e74c3c"}}
+}
+Label { text: `共 {{total}} 项 · 剩余 {{total - used}} · 已用 {{round(used / total * 100)}}%` }
+Label { text: {{min(panel, 320)}} / {{clamp(panel, 200, 400)}} / {{upper(keyword)}}
+        color: {{len(trim(keyword)) == 0 ? "#909399" : "#409EFF"}} }
+```
+
+**函数白名单**（定长表，不做动态注册；未知名 ⇒ 诊断）：
+`min max abs clamp round floor ceil sgn len upper lower trim fmt` —— `min`/`max` 变长实参，
+`clamp(v, lo, hi)` 与 `fmt(v, 小数位)` 固定 3 / 2 个，其余 1 个；`sgn(0) = 0`（刻意偏离 IEEE
+`signum`），`len` 按字符计（中文算 1）。
+
+**两条硬约束**（写表达式前必须知道，否则会拿到「保持原值」而不是想要的结果）：
+
+1. **字段值恒按文本承载**：表达式取到的是 `get_field()` 的字符串，数值化按 `trim().parse::<f64>()`
+   尝试。故算术操作数字段要用 `i32` / `f64` 等数值类型；`String` 里存的 `"220px"` **不能**参与算术。
+   `+` 是唯一会退化成文本拼接的运算符（两侧都可转数才做数值加）；`==` / `!=` 数值优先、否则按文本
+   比较（`{{flag == "true"}}` 成立）。
+2. **运行期显隐请写 `hidden`**：`hidden` 属布局类属性（由布局引擎消费 ⇒ 命中即整棵子树不占位），
+   而 `visible` **不是**布局属性，运行期只有 `FloatLayout` / `SpeedDial` / `Scene3D` 三类宿主读它
+   ⇒ 普通 `Label` / `Button` 上写 `visible: {{count > 0}}` 不生效。
+
+**布局类 vs 普通属性的下发通道**（属性名决定，二者不可互换）：
+
+| 通道 | 属性名 | 链路 |
+|---|---|---|
+| 布局 | `width` `height` `x` `y` `weight` `min_*` `max_*` `padding*` `margin*` `space` `gap` `hidden` | 求值 → `parse_layout_value`（`match_parent` / `wrap_content` / 带单位数值 / **裸数字按 px**）→ 写回组件属性树 → 重跑 locate → 复用 resize 的整树重建管线（保留滚动 / 焦点 / Tab / Tree 状态） |
+| 普通 | 其余全部 | 求值 → `set_widget_attr`（含同值短路） |
+
+**作用域（一期写死，互不污染）**：`{{}}` 只看**视图字段**；行模板的 `$field` / `$index` **不参与**
+表达式求值（`{{len($items)}}` ⇒ 「未知字段」诊断）。行内要按行算值，一期只能在 Rust 侧算好放进字段。
+
+**不参与表达式的地方**：`options:` / `data:` / `model` 要的是字段名（行集），表达式只产出标量文本
+⇒ 不登记并出**定向诊断**，而非静默丢弃。
+
+**失败口径（绝不 panic）**：语法错 / 未知字段 / 未知函数 / 实参个数不符 / 除零 / `clamp` 越界 ⇒
+一条**进程级去重**的 `warn` + 该属性**保持原值**；除零**绝不下传 NaN**（NaN 进布局会污染整页）。
+模板混排里某个标记失败只让那一个标记出空串，整句照常下发、其余标记不受影响。纯字段名缺失仍出
+**空串**且不出诊断（与改造前逐字节一致 ⇒ 既有页面零行为变化）。
+
+**值怎么上屏**：回调收尾是「三段 + 脏集」的最小回灌（① 标量绑定按字段快照只推变化过的字段
+② 布局重排复用同一判据作前置门 ③ 行数据回灌按事件档位与脏集折 Skip / Only / Full），
+详见 [§6.12.4](#6124-渲染让路与补投决策-d3) 与 [widget_factory.md · §8](huiyu-gui/documents/widget_factory.md)。
+`mark_dirty` 是**回灌节流工具，不是响应式属性系统**（与 QML 的 property change 通知不等价）。
+
+**一期不做**：`a.b` 嵌套路径、`arr[0]` 索引、方法调用、`parent.*` / 按 id 引用、`if` / `for` 语句块、
+赋值型双向绑定、嵌入 JS / Rhai 脚本引擎、响应式属性系统。
+
+### 5.3 列表 / 模板变量 `$field` / `$index`
 
 List / Tree / Table 等数据源组件，在子模板里用 `$字段名` 引用当前项字段，`$index` 为序号：
 
@@ -1180,7 +1250,7 @@ List {
 }
 ```
 
-### 5.3 数据模型宏
+### 5.4 数据模型宏
 
 ```rust
 // 选择器 / 单选组选项：需要 #[label] 与 #[value]
@@ -1337,7 +1407,7 @@ flowchart TD
     CB --> MAP{"查 callback_handlers：(widget_id, event_type) → handler 名"}
     MAP -->|"命中"| HC["回调任务（UI 线程并发任务）：View::handle_callback() 分发到 callback 异步方法"]
     MAP -->|"未命中 → 兜底取 event.value 作 handler 名"| HC
-    HC --> BIND["回调任务收尾：sync_view_data + apply_attr/layout_bindings（模型改动回推组件）"]
+    HC --> BIND["回调任务收尾：apply_attr_bindings_min + layout_bindings（门控）+ 低频 sync_view_data（按脏集分档）"]
     BIND --> RND
     RND --> OUT["present：上传画面到窗口"]
 ```
@@ -1347,17 +1417,18 @@ flowchart TD
 - **两段式线程**：winit 主线程只做“OS 事件 → `UiMessage`”的转换与投递，真正的组件命中、回调、重绘都在 tokio 异步 `handle_ui_message` 循环里执行。高频 `MouseMove` / `MouseWheel` 在进入处理前会被合并，避免堆积。IME Commit、`Html` 事件、`CloseRequested` 也一律**只投消息**，主线程不再 `block_on` 跑任何 UI 逻辑（详见 §6.12）。
 - **命中在注册表、回调经映射表**：`WidgetRegistry` 命中测试后把组件的内部状态改掉（如 focused/hovered/选中值）并**标脏**，同时把语义化 `Event` 收集返回；事件与 Rust 方法的桥接靠构建期从 `.ui` 的 `@click: "xxx"` 收集的 `callback_handlers: (widget_id, EventType) → handler 名` 映射。
 - **派发 = 「同步判路由」+「入队起任务」两步**：`route_event` 只同步算出本轮有没有 handler 命中（决定是否标脏/渲染），`spawn_callback` 把事件投进该视图的 FIFO。渲染**不等回调返回**——回调期间渲染照跑，`view_ref` 拿不到锁就沿用上帧、回调收尾再补投一次（§6.12）。
-- **按下先绘一帧、回调终态由任务收尾补投**：命中产生 `Event` 前先重绘一次体现交互态（如选中高亮）；回调可能修改模型并经 `apply_attr_bindings` 回推组件，故回调任务收尾再补投一次重绘（其中的整表数据回灌 `sync_view_data` 只在低频事件后做，§6.12.4）。自绘组件（Canvas/Surface）与部分态变化会按契约走全量或增量重绘。
+- **按下先绘一帧、回调终态由任务收尾补投**：命中产生 `Event` 前先重绘一次体现交互态（如选中高亮）；回调可能修改模型并经 `apply_attr_bindings_min`（字段级最小重放）回推组件，故回调任务收尾再补投一次重绘（其中的整表数据回灌 `sync_view_data` 只在低频事件后做、且按脏集分档，§6.12.4）。自绘组件（Canvas/Surface）与部分态变化会按契约走全量或增量重绘。
 
 ### 6.7 回调后自动重绘 vs 生命周期收尾手动重绘
 
 **结论：`#[callback]` 回调里基本不需要手动 `Application::get_instance().request_redraw()`；只有 `on_render` / `on_update` 这两条「生命周期收尾」才需要各自投递一次重绘。**
 
-事件回调（`@click` / `@change` / 画布鼠标事件等）被派发后，框架先渲染一帧体现交互态，回调本身作为**同 UI 线程的并发任务**执行（不再阻塞消息泵，见 §6.12），其**收尾必定补投一次脏渲染**（先 `apply_attr_bindings` 把 `{{}}` 绑定值回推组件，低频事件再补一次 `sync_view_data` 回灌行数据，最后投递 `RenderDirtyRequest`）。因此改动只要落到「组件状态 / `{{}}` 绑定 / 命令式 API 标脏」其中一条，画面就一定会刷新——只是「上屏的时刻」从「按下当帧」变为「回调返回后那一帧」；回调在 `await` 期间，其余渲染照常按节拍推进：
+事件回调（`@click` / `@change` / 画布鼠标事件等）被派发后，框架先渲染一帧体现交互态，回调本身作为**同 UI 线程的并发任务**执行（不再阻塞消息泵，见 §6.12），其**收尾必定补投一次脏渲染**（先 `apply_attr_bindings_min` 把 `{{}}` 绑定值按字段变化最小重放给组件，低频事件再按脏集分档补一次 `sync_view_data` 回灌行数据，最后投递 `RenderDirtyRequest`）。因此改动只要落到「组件状态 / `{{}}` 绑定 / 命令式 API 标脏」其中一条，画面就一定会刷新——只是「上屏的时刻」从「按下当帧」变为「回调返回后那一帧」；回调在 `await` 期间，其余渲染照常按节拍推进：
 
 | 你在回调里做的事 | 谁负责渲染 | 要不要手动 `request_redraw()` |
 |------|------|------|
-| 改 `self.字段`（被 `{{字段}}` 绑定到 Label/Badge 等） | `apply_attr_bindings`→`set_widget_attr` 标脏；**文本变化时自动置 `needs_full_render`** | ❌ 不需要 |
+| 改 `self.字段`（被 `{{字段}}` / `{{表达式}}` 绑定到 Label/Badge 等） | `apply_attr_bindings_min`→`set_widget_attr` 标脏；**文本变化时自动置 `needs_full_render`** | ❌ 不需要 |
+| 改 `Vec<行>`（`data:` / `options` 绑定的 List / Table / Tree / Select） | 低频事件收尾按**脏集**回灌（`sync_view_data` / `sync_view_data_for`）；布局类绑定命中时另走整树重排 | ❌ 不需要（但**高频事件后不回灌**，此时显式 `self.mark_dirty("字段")` 只影响低频档，或 `global_api::request_data_sync(view_id)`） |
 | `reg.set_widget_attr(id, …)` 运行时改属性 | 该方法内部 `mark_dirty` | ❌ 不需要 |
 | 命令式重绘 Canvas / Surface：`WidgetFactory::update_all_canvases` / `update_all_surfaces` | API 内部标脏宿主组件/容器**并登记 `needs_full_render`**，回调后自动整帧干净重绘 | ❌ 不需要 |
 | 高频局部刷新：`WidgetFactory::update_all_canvases_incremental` + `set_damage_rect` | API 只标脏、**不**强制全量，回调后按脏区增量提交 | ❌ 不需要 |
@@ -2010,11 +2081,41 @@ UI 泵（单任务）  recv() → route_event() 同步判路由 → spawn_callba
   `perf|render.skip`（`reason=view_busy`）并登记该视图待补绘。生命周期路径（`on_create` / `on_destroy` / `on_leave`、
   注册、导航）仍用 `lock().await`——它们本就不与回调并发。
 - 回调任务**收尾补投**一次脏渲染，故跳帧只丢中间态、**不丢终态**，无需应用侧做任何补偿。
-- 收尾里的 `sync_view_data`（模型行数据全量回灌）**按事件类型分档**：`Scroll` / `Wheel` /
-  `MouseMove` / `MouseDrag` 这类**每帧都来**的高频事件不回灌。它们是改造前从不走
-  `sync_view_data` 的路径（旧口径只有视图注册、点击派发、`UpdateRegion` 三条），而整表回灌要
-  逐绑定字段 `clone` 全部行 + 重建缓存 + 把目标组件标脏，Retina 软渲下每帧多付一次就等于
-  把滚动帧率砍半。回调里确实改了行数据时，用 `global_api::request_data_sync(view_id)` 显式要求。
+- 收尾本身是**三段**（M25 后每段都按「有没有真变化」最小化，判据合一处、不各立一套）：
+
+| 段 | 入口 | 触发范围 | 最小化判据 |
+|---|---|---|---|
+| ① 标量绑定重放 | `apply_attr_bindings_min` | **所有**事件（per-attr 短比较，成本与回灌不是一个量级） | 视图侧维护「字段值快照」，只推自上次观测以来**确实变过**的字段；未变字段其全部绑定整条跳过 |
+| ② 布局重排 | `apply_layout_bindings`（前置门 `apply_layout_bindings_gated`） | 同上 | 复用 ① 算出的「有无**布局绑定**字段变化」；无变化 ⇒ 连 DSL 树克隆都省。`applied_layout`（解析值 + 窗口尺寸）兜底判据**保留不删**，两层互补 |
+| ③ 行数据回灌 | `sync_view_data` / `sync_view_data_for` | **仅低频**事件（下表） | 按视图**脏集**折成 Skip / Only / Full 三档 |
+
+- ③ 的事件档位沿用 M23 定案、本期未动：`Scroll` / `Wheel` / `MouseMove` / `MouseDrag` /
+  `Input` 这类**每帧都来**的高频事件不回灌。它们是改造前从不走 `sync_view_data` 的路径
+  （旧口径只有视图注册、点击派发、`UpdateRegion` 三条），而整表回灌要逐绑定字段 `clone` 全部行
+  + 重建缓存 + 把目标组件标脏，Retina 软渲下每帧多付一次就等于把滚动帧率砍半。
+- 低频档内再按脏集分三档（集合类绑定**不做自动 diff**——逐元素比较与整表 clone 同量级，
+  属于「为省成本引入更高成本」，故改由视图侧显式声明）：
+
+| 条件 | 档位 | 效果 |
+|---|---|---|
+| 高频事件 | 不回灌 | 与改造前一致 |
+| 低频 + 视图参与脏集协议 + 脏集为空 | `Skip` | 整轮回灌跳过 |
+| 低频 + 脏集非空 | `Only(fields)` | 只回灌列出的字段 |
+| 低频 + 不参与协议 / 读不到脏集（未挂 `view_ref`、或锁被回调持着而让路） | `Full` | **全量**，与改造前逐字一致 |
+
+  「读不到脏集」必须折成 `Full` 而不是 `Skip`——把未知当成「没有脏字段」就是静默丢数据。
+  参与协议即 `#[view]` 宏生成的 `dirty_fields` / `mark_dirty`；**`mark_dirty` 是回灌节流工具，
+  不是响应式属性系统**（漏标只是这一轮不回灌、多标只是多回灌一条，不构成任何一致性契约）。
+  回归保险：`HYGUI_SYNC_STRICT=1` 把 ③ 的低频档一律退回全量；`HYGUI_REPLAY_STRICT=1` 把 ①② 两段
+  一并退回改造前的全量剖面（① 走 `apply_attr_bindings`、② 的前置门恒开）——两个开关是为**同一个 exe
+  交叉跑两档**取证而加的（V1 的 before 基线），常态一律不开；开启不改变任何绑定终值，只改成本
+  （由常驻门禁 `strict_replay_stage_matches_min_replay_end_state` 钉住）。
+- ① 的**已知语义差异**：外部代码直接 `set_widget_attr` 覆盖了某个绑定属性后，若绑定字段本身没再
+  变，下一轮**不会**把它「纠正回」模型值（省下的正是这笔纯浪费的下发）。需要强制纠正走
+  `request_data_sync` / `update_region`，或让页面经历一次 resize / 热重载的整树重建——**全量重放只留在
+  这几条**：四处 `apply_attr_bindings` 入口（视图注册、建窗注册、`UpdateRegion`、`SyncViewData` 消息），
+  外加整树重建 `build_widgets_for_view_sync` 内的内联逐条重放（与 `apply_attr_bindings` 共用同一求值出口）。
+- 回调里确实改了行数据时，仍可用 `global_api::request_data_sync(view_id)` 显式要求立刻回灌。
 - 队列合并同理把 `Scroll` 也纳入「同件同类取最新」（其 `value` 是**绝对偏移**，非增量），
   滚动积压时一轮即达终态；`Wheel` 仍逐条保留（`value` 是 delta，合并即丢滚动量）。
 - 收尾补投的 `RenderDirtyRequest` 参与 `coalesce_mouse_events` 的**段内折叠**（与定时器 tick 同级，
@@ -2023,9 +2124,11 @@ UI 泵（单任务）  recv() → route_event() 同步判路由 → spawn_callba
 
 #### 6.12.5 回调里 `await` 框架服务：已降级为「下帧生效」（Phase 3）
 
-回调内 `await sync_view_data` / `apply_attr_bindings` / `apply_layout_bindings` /
-`platform::request_paste` / `request_file_pick` 等**本视图自身**的服务，改造前是**永久自锁**
+回调内 `await sync_view_data` / `apply_attr_bindings` / `apply_attr_bindings_min` /
+`apply_layout_bindings` 这**四个会取本视图 `view_ref` 锁**的入口，改造前是**永久自锁**
 （回调持着本视图 `view_ref`，再 `await` 同一把锁即永远 park，只能重启进程）。
+（`platform::request_paste` / `pick_*` / `request_file_pick`、`global_api` 的导航与弹窗系列**不在**此表内：
+它们不取视图锁、本就构不成重入环，前两者是同步返回或只等对话框槽，后者一律转投 `UiMessage`。）
 
 现在这些入口统一走 `callback_pump::defer_if_reentrant(view_id)`：
 
@@ -2090,12 +2193,14 @@ pub struct MouseAreaDemo {
 | `perf|pump.lag` | UI 泵单轮「处理耗时 + 上一轮结束后的空等时长」，改造前后对比的主指标 |
 | `perf|pump.stall` | 单轮处理耗时超阈（泵被拖住的那一轮），`warn` 级、默认可见 |
 | `perf|render.skip`（`reason=view_busy`） | 本帧因视图有回调在跑而让路 |
-| `perf|callback` | 回调墙钟 + `cpu=<us>,cpu%=<占比>,scope=<thread\|proc\|none>`（Apple 系只有进程级近似；wasm 拿不到 CPU，`scope=none` 并只按墙钟判断） |
+| `perf|callback` | 回调墙钟 + `handler=<名>,cb=<us>,attr=<us>,layout=<us>,sync=<us>,replay_calls=<实际下发条数>,replay_skipped=<短路条数>,yields=<让出次数>` 与 `cpu=<us>,cpu%=<占比>,scope=<thread\|proc\|none>`（Apple 系只有进程级近似；wasm 拿不到 CPU，`scope=none` 并只按墙钟判断）。`attr/layout/sync` 三栏严格对应收尾 ①②③ 三段、可相加；**门关时这些栏恒 0，一行都不多付** |
 | `perf|callback.slow` | 慢回调护栏（**不受门控**）：墙钟超阈 **且** 回调体一次都没让出（让出次数由任务体外的 `CountYields` 适配器统计）——即「在烧」 |
 | `perf|callback.reentrant` | 回调内 `await` 框架自身服务，已降级为转投消息 |
 | `perf|task.chunk.slow` | `task::chunked` 单片太粗，让出间隔已吃掉一帧 |
 
-旋钮：`HYGUI_PERF=1` 开流水账（wasm 无 env 能力，恒关闭）；`HYGUI_PERF_SLOW_CB=<us>` 改慢回调阈值（默认 16000）。
+旋钮：`HYGUI_PERF=1` 开流水账（wasm 无 env 能力，恒关闭）；`HYGUI_PERF_SLOW_CB=<us>` 改慢回调阈值（默认 16000）；
+`HYGUI_REPLAY_STRICT=1` / `HYGUI_SYNC_STRICT=1` 把收尾 ①② / ③ 退回改造前全量（**只用于对照取证**，见 §6.12.4）；
+`HYGUI_CALLBACK_GATE` 控 L3 限流档（debug 默认 `Throttle`、release 默认 `Warn`）。
 
 **验收夹具**：`huiyu-gui-example` 的 `ac/callback_stress` 页，六个按钮分别覆盖
 ① 等 300ms、② 忙等 200ms、③ 回调内 `await sync_view_data`、④ 计数 + 变长睡（全序断言）、
@@ -3286,7 +3391,7 @@ VLayout {
 | 路径 | 时机 | 谁触发 | 组件侧落点 |
 |------|------|--------|------------|
 | **① 构建期静态初值** | 实例化一次（解析 → 布局 → `create_widget`） | 工厂 / `match` 臂自身 | 用 `get_attr_*` 家族读 `component.attributes` 写入字段 |
-| **② 运行期绑定重放** | 每次 `#[callback]` 执行完（以及布局绑定变化触发重排） | `WidgetFactory::apply_attr_bindings` → `WidgetRegistry::set_widget_attr` → `Widget::set_attr(name, value)` | 在 `set_attr` 里把字符串解析回写字段（框架随后自动标脏重绘） |
+| **② 运行期绑定重放** | 每次 `#[callback]` 执行完（以及布局绑定变化触发重排） | `WidgetFactory::apply_attr_bindings_min` → `WidgetRegistry::set_widget_attr` → `Widget::set_attr(name, value)` | 在 `set_attr` 里把字符串解析回写字段（框架随后自动标脏重绘） |
 
 - **新增属性必须两处都接**：只接 ① → 静态 `value: 66` 生效但 `value: {{score}}` 永远不动；只接 ② →
   首帧空值、点一下才跳出来。框架内 `Button` 的 `disabled` 曾踩此坑，后在 `Widget::set_attr` 显式补分支修复。
@@ -3432,7 +3537,7 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
 |------|--------------------------|---------------------------|----------|
 | `get_attr_float` | 只取 `Number(v, _)` 的 `v`，**不做单位换算** | 按 `hx/dp/pt/px` 换算（`dp`=×96/160、`pt`=×96/72） | 应用侧写 `16dp` 读到的仍是 `16.0`，需换算自己乘 |
 | `get_attr_color` | **只认 `AttrValue::Color`** | 额外接受 `AttrValue::String` | `color: #67C23A` 可取；`color: "red"`（带引号）**取不到**，裸写 `color: red` 为 Color 形态可取 |
-| `get_attr_string` | `Interpolation` 回 `"{{name}}"` 形态文本；`Template`（反引号）回含 `{{field}}` 的原始文本 | 不认 `Interpolation`/`Template`（返回 `None`） | 静态初值可能读到 `{{score}}` 字面串——要么先判前缀，要么交给路径 ② |
+| `get_attr_string` | `Interpolation` 与 `Expression`（M25 表达式）都回 `"{{原文}}"` 形态文本；`Template`（反引号）回含 `{{field}}` 的原始文本 | 不认 `Interpolation`/`Expression`/`Template`（返回 `None`） | 静态初值可能读到 `{{score}}` / `{{score * 2}}` 字面串——要么先判前缀，要么交给路径 ② |
 
   颜色解析全仓库唯一实现是 `ui/builder.rs::parse_color`：`#rgb` / `#rrggbb` / `#rrggbbaa` + 英文色名
   （`red`/`green`/…/`transparent`，大小写不敏感）。
@@ -3473,10 +3578,13 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
 
 组件侧**零额外代码**——链路全部由框架承担（三通道同一套）：
 
-1. `.ui` 里 `value: {{score}}` → 视图注册时登记 `attr_bindings`（widget_id → 属性名 + 字段名；
-   排查可开 tracing debug 看 `Registered binding` / `Applied attr binding` 日志）。
-2. 每次 `#[callback]` 方法执行完毕，框架自动跑 `apply_attr_bindings`：经 `#[view]` 宏生成的
-   `get_field("score")` 取字段最新值（字符串）。
+1. `.ui` 里 `value: {{score}}` 或 `value: {{score * 2 + 10}}` → 视图注册时登记 `attr_bindings`
+   （widget_id → 属性名 + **绑定原文**；排查可开 tracing debug 看 `Registered binding` /
+   `Applied attr binding` 日志）。
+2. 每次 `#[callback]` 方法执行完毕，框架自动跑 `apply_attr_bindings_min`：按**字段值快照**只重放
+   变化字段的绑定，取值仍经 `#[view]` 宏生成的 `get_field(...)`（字符串）+ `interp` 求值
+   （全量 `apply_attr_bindings` 只剩视图注册 / 建窗注册 / `UpdateRegion` / `SyncViewData` 四处入口，
+   resize 与热重载的整树重建另走内联重放，口径见 §6.12.4）。
 3. 对目标组件调用 `WidgetRegistry::set_widget_attr(id, "value", "82")` → `Widget::set_attr("value", "82")`
    → 组件回写字段；该函数同时**自动标脏**（`dirty_widgets.insert(id)`；Label 文本未变不标脏、
    `text` 变化则置 `needs_full_render`）。顶层查不到时还会穿透 ScrollView / Splitter / Dialog / Drawer /
@@ -3627,7 +3735,8 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 ## 12. Roadmap
 
 完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（**当前进行中：
-M25 · 表达式绑定与字段级最小回灌** 与 **M29 · 布局能力补齐**（G0 + G1 已于 2026-11-10 交付归档）；
+M25 · 表达式绑定与字段级最小回灌**（A/B/C 三组与判据 1–8 已于 2026-11-11 交付并进常驻无头门禁，
+余 V1–V3 实机取证）与 **M29 · 布局能力补齐**（G0 + G1 已于 2026-11-10 交付归档）；
 2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力
 整批登记为 **M26–M37**，判据已定、开工顺序待点名（M29 已被点名并部分交付），其中 M28 / M30 / M37 含未拍板不得开工的前置项；
 2026-11-09 曾按用户指示将当时全部里程碑关闭）；已完成基线、各里程碑全记录与余项销项明细
@@ -3747,7 +3856,10 @@ M25 · 表达式绑定与字段级最小回灌** 与 **M29 · 布局能力补齐
   skip 表吞 `,` 与未知字符 panic 两处硬约束）+ 回调收尾由「全量绑定重放 + 全量行数据回灌」降为
   **按字段最小回灌**（标量走值快照自动 diff，集合走 `mark_dirty` 显式脏集；高频档分案不动 M23 定案）。
   **A0 为前置记账档**：先把 `perf|callback` 的 `bindings=` 拆成 `attr=`/`layout=`/`sync=` 三栏并按实测
-  占比决定 B 组深度。范围与判据见 [Roadmap.md · M25](huiyu-gui/roadmap/Roadmap.md#m25--表达式绑定与字段级最小回灌p1进行中)
+  占比决定 B 组深度。**交付状态（2026-11-11）**：A/B/C 三组全量交付、判据 1–8 全绿进常驻门禁；
+  但 A0 的三页 before 数字**未实机采集** ⇒「占比 < 20% 即收缩 B 组」阈值未经核算，B 组按原范围全量交付，
+  降幅判定改用结构性计数（`replay_calls` vs 全量 `calls`）——实机读数仍欠在 V1，不达标即回退 B2/B3。
+  范围与判据见 [Roadmap.md · M25](huiyu-gui/roadmap/Roadmap.md#m25--表达式绑定与字段级最小回灌p1进行中)
 - **M26–M37 · 对照 QML 盘点立项批次（2026-11-10 登记，M29 已部分开工）**：P0–P3 四档 + 布局 L1/L2/L3 整批立项，
   各条含「触发来源 / 现状核实（带行号）/ 条目 / 可执行判据 / 五处同步适用性 / 边界与不做」。
   批次通用口径（五处同步适用性判法、与 M25 的依赖、既有定案不复推清单）与建议开工顺序见
@@ -3770,10 +3882,12 @@ M25 · 表达式绑定与字段级最小回灌** 与 **M29 · 布局能力补齐
   并新增**门禁⑭**「`UNIVERSAL_ATTRS` 每项必须有消费点」防复发；G1 交付 `justify-content` 六档主轴分布
   （仅 `HLayout`/`VLayout`；与 `weight` 互斥、负 slack 钳 0、`wrap_content` 自动退化；缺省值逐位等于改造前行为）。
   归档见 [RoadmapFinished · M29](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分g0--g12026-11-10)。
-  待开工：G1b 自绘 9 类容器覆盖面、G1c 演示页（五处同步的 ⑤，尚未闭环）、G2 换行（含容器 `wrap_content`
+  **G1c 演示页已于 2026-11-11 交付**（`ac/layout_justify`：六档分布 + 六例简写 + 5 条常驻无头测试 +
+  两只实机读数脚本 `m29_g1c_log.ps1` / `m29_g1c_census.ps1`，读数与金标逐位相等）⇒ 五处同步的 ⑤ 就此闭环。
+  待开工：G1b 自绘 9 类容器覆盖面、G2 换行（含容器 `wrap_content`
   尺寸估算同批改）、G3 `GridLayout` 跨格 / `flow: column` / `auto-fit` / 单元格内对齐、G4 懒切页
   `StackLayout`、G5 `Row`/`Column` 别名（**立项口径经核实为假，定档前不得开工**）、G6 `opacity` 接线、
-  G7 词法器放开 `|`（组合值裸写目前直接 panic）。
+  G7 词法器放开 `|`（组合值裸写自 M25·A5 起**不再 panic**，而是**静默不生效**，故仍必须加引号）。
   见 [Roadmap.md · M29](huiyu-gui/roadmap/Roadmap.md#m29--布局能力补齐p1进行中)
 - **M30 · 锚点布局体系（P2，待拍板）**：类 QML `anchors` 的关系定位（`anchor-*-to` / `anchor-margin-*` /
   `fill-to` / `center-in`），使窗口任意缩放不破版；需依赖图求解 + 环检测，落点在 `locate` 之前。

@@ -156,6 +156,10 @@ pub fn get_attr_string(component: &Component, key: &str) -> Option<String> {
         Some(AttrValue::Color(c)) => Some(c.clone()),
         Some(AttrValue::Url(u)) => Some(u.clone()),
         Some(AttrValue::Interpolation(s)) => Some(format!("{{{{{}}}}}", s)),
+        // M25·A3：表达式与纯字段绑定同口径——初值给出 `{{原文}}` 标记（而非已求不出的值），
+        // 随后 `apply_attr_bindings` 重放时会用求值结果覆盖。口径一致才能避开
+        // 「有绑定时无初值、无绑定时有初值」这类两边不一致的隐性分支。
+        Some(AttrValue::Expression(s)) => Some(format!("{{{{{}}}}}", s)),
         // 模板：初值直接用反引号内的原始文本（含 {{field}} 标记），随后的
         // apply_attr_bindings 会用模型字段就地替换；无标记时即为纯静态文本。
         Some(AttrValue::Template(s)) => Some(s.clone()),

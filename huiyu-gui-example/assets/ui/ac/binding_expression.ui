@@ -1,0 +1,185 @@
+# M25·表达式绑定演示页（Roadmap A 组实机页，对应 V3 的四例）：
+# `{{}}` 里不再只能写字段名，可以写算术/比较/逻辑/三元/函数调用，以及把它们混在一个模板里。
+# 四条通道在本页各自可见：
+#   ① 布局类表达式（width/height/hidden）→ layout_bindings → 解析为具体值后整树重排（apply_layout_bindings）；
+#   ② 普通属性表达式（background-color/color/text）→ attr_bindings → set_widget_attr；
+#   ③ 反引号模板里的多个标记 → 同一条求值出口（interp::render_template，C2 收口）；
+#   ④ 容器内嵌件（下方 ScrollView 内部）→ 四处登记点里的 register_scrollview_inner_bindings。
+# 语法边界（一期定死）：表达式内不得出现 `}`；只看视图字段，行模板的 `$field` 不参与（C3）。
+# 失败不 panic、不下传 NaN：除零/未知字段/语法错 ⇒ 去重诊断 + 该属性保持原值。
+# 根为 VLayout（非 Window），与其他示例页一致：原地进入、「← 返回首页」原地返回。模型见 view/binding_expression.rs。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏：标题 + 返回 =====
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+
+        Label { text: "表达式绑定 · 算术 / 比较 / 三元 / 函数 / 模板混排" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 控制条 1：算术与比例（驱动布局表达式） =====
+    HLayout {
+        width: match_parent
+        height: 52px
+        space: 10px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "panel / ratio：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Button { text: "panel −" width: 66px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "less_panel" }
+        Button { text: "panel +" width: 66px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "more_panel" }
+        Button { text: "ratio −" width: 66px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "less_ratio" }
+        Button { text: "ratio +" width: 66px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "more_ratio" }
+    }
+    # ===== 控制条 2：模板 / 三元 / 比较 / 除零 =====
+    HLayout {
+        width: match_parent
+        height: 52px
+        space: 10px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "used / count / ok / total：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Button { text: "used +" width: 62px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "more_used" }
+        Button { text: "used −" width: 62px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "less_used" }
+        Button { text: "待办 +" width: 62px height: 34px font-size: 14px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8 } @click: "more_count" }
+        Button { text: "清空待办" width: 78px height: 34px font-size: 14px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8 } @click: "clear_count" }
+        Button { text: "切换 ok" width: 72px height: 34px font-size: 14px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "toggle_ok" }
+        # total 置 0 ⇒ 模板里的 `used / total` 除零：只让那一个标记出诊断并保留旧值，其余标记照常渲染
+        Button { text: "total = 0" width: 82px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "zero_total" }
+        Button { text: "重置" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #606266 border-width: 0 border-radius: 6px :hover { background-color: #767a80 } @click: "reset_all" }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 演示区 =====
+    HLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 20px
+        padding: 24px
+        background-color: #f0f2f5
+
+        # —— 左：布局类表达式（width / height 直接由 `panel * ratio` 算出） ——
+        # 值形态：`{{panel * ratio}}` 求值为纯数字文本（无单位），由 parse_layout_value 归为
+        # AttrValue::Number(n, None)，locate 侧按 px 消费（与 `240px` 同一条解析路径，不新造第二套）。
+        VLayout {
+            id: expr_box
+            width: {{panel * ratio}}
+            height: {{panel * ratio * 0.55}}
+            space: 8px
+            padding: 16px
+            background-color: #409EFF
+            border: 2px solid #337ecc
+            border-radius: 10px
+
+            Label { text: "布局类表达式" font-size: 15px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+            # 模板混排：一句里三个标记，各自独立求值（其中某个失败不影响其余）
+            Label { text: `panel {{panel}} × ratio {{round(ratio * 100) / 100}} = {{round(panel * ratio)}}` font-size: 13px color: #ffffff width: match_parent height: wrap_content }
+            Label { text: `min(panel, 320) = {{min(panel, 320)}} · clamp(panel, 200, 400) = {{clamp(panel, 200, 400)}}` font-size: 13px color: #ecf5ff width: match_parent height: wrap_content }
+        }
+
+        # —— 右：普通属性表达式 + 三元 + 比较 + 函数 + hidden 级联 ——
+        VLayout {
+            width: 0
+            height: match_parent
+            weight: 1
+            space: 8px
+            padding: 16px
+            background-color: #ffffff
+            border: 1px solid #dcdfe6
+            border-radius: 10px
+
+            Label { text: "普通属性表达式" font-size: 15px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+
+            # 三元决定底色与文字：`ok` 是 bool 字段，取其文本 "true"/"false" 做真值判定
+            Label {
+                id: state_chip
+                text: {{ok ? "状态正常（ok = true）" : "状态异常（ok = false）"}}
+                background-color: {{ok ? "#2ecc71" : "#e74c3c"}}
+                color: #ffffff
+                font-size: 14px
+                font-weight: bold
+                h-align: center
+                v-align: center
+                width: match_parent
+                height: 36px
+                border-radius: 6px
+            }
+
+            # 算术 + 函数 + 除零哨兵：total 为 0 时 `used / total` 出诊断并保留上一次百分比文本
+            Label { text: `共 {{total}} 项 · 剩余 {{total - used}} · 已用 {{round(used / total * 100)}}%` font-size: 13px color: #606266 width: match_parent height: wrap_content }
+
+            # 字符串函数与 len（按字符计，中文算 1）
+            Label { text: `upper(keyword) = {{upper(keyword)}} · len = {{len(keyword)}} · 空判定 {{len(trim(keyword)) == 0}}` font-size: 13px color: #606266 width: match_parent height: wrap_content }
+
+            # 比较 + 逻辑：颜色与文案都由 `used` 落在哪个区间决定
+            Label { text: {{used >= total ? "已全部用完" : (used * 2 >= total ? "过半" : "不足一半")}} font-size: 13px color: #909399 width: match_parent height: wrap_content }
+
+            # `hidden` 是布局类属性（is_layout_attr）⇒ 走 layout_bindings：命中时整棵子树不占位、不渲染
+            VLayout {
+                id: todo_box
+                hidden: {{count == 0}}
+                width: match_parent
+                height: wrap_content
+                space: 4px
+                padding: 10px
+                background-color: #fdf6ec
+                border: 1px solid #f5dab1
+                border-radius: 8px
+                Label { text: `待办 {{count}} 项 · 提示：{{count > 3 ? "积压偏多" : "尚可"}}` font-size: 13px color: #b88230 width: match_parent height: wrap_content }
+            }
+            Label { text: "count == 0 时上面那块整体隐藏（hidden 走布局通道，整棵子树不占位）" font-size: 12px color: #c0c4cc width: match_parent height: wrap_content hidden: {{count > 0}} }
+        }
+    }
+
+    # ===== 底部：容器内嵌件的表达式绑定（四处登记点的第 ② 处） =====
+    # ScrollView 的子件由其内部创建、不进主注册表，历史上内层 `{{}}` 静默不绑定；
+    # 这里让内层 Label 的文本与底色都由表达式驱动，作为该登记点的实机钉子。
+    ScrollView {
+        width: match_parent
+        height: 96px
+        padding: 12px
+        background-color: #ffffff
+        border-top: 1px solid #e4e7ed
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 4px
+            Label { text: "ScrollView 内嵌件（同一条表达式通道）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+            Label {
+                id: inner_expr
+                text: `内层也跟着算：{{panel}} / 2 = {{round(panel / 2)}} · {{panel % 7 == 0 ? "能被 7 整除" : "不能被 7 整除"}}`
+                color: {{panel > 480 ? "#F56C6C" : "#409EFF"}}
+                font-size: 13px
+                width: match_parent
+                height: wrap_content
+            }
+        }
+    }
+}

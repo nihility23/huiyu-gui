@@ -121,11 +121,19 @@ VLayout {
 | `gravity: center` | `h-align: center` + `v-align: center` | 双轴都定 |
 | `gravity: bottom` | 仅 `v-align: bottom` | **只定垂直轴**，水平轴继续回落容器默认（不会把另一轴拽回 left） |
 | `gravity: center_horizontal` | 仅 `h-align: center` | 连字符写法 `center-horizontal` 同等有效 |
-| `gravity: "left\|bottom"` | `h-align: left` + `v-align: bottom` | `\|` 不在词法器的标识符字符集内，**组合值必须加引号**，裸写会 panic |
+| `gravity: "left\|bottom"` | `h-align: left` + `v-align: bottom` | `\|` 不在词法器的标识符字符集内，**组合值必须加引号**——裸写不报错但**静默不生效**（见下文「常见问题」） |
 
 回落优先级（逐轴独立判定）：**子件显式 `h-align`/`v-align` > 子件 `gravity` > 容器显式 `h-align`/`v-align` > 容器 `gravity` > `left` / `top`**。
 词汇表为 `left` / `right` / `top` / `bottom` / `center` / `center_horizontal` / `center_vertical`，
 不可识别的词按「该轴未声明」逐级回落，不猜方位。
+
+> 🧪 **现场验证**：示例中心 → 「分布与对齐简写」卡片（或品牌栏「分布与对齐 →」按钮）对应
+> `huiyu-gui-example/assets/ui/ac/layout_justify.ui`。上半区把 `justify-content` 六档排在**同一把尺子**上
+> （每行容器 400px + 三枚 100px 子件、无 `space` ⇒ 余量恒 100px，与 `locate.rs` 的无头金标同一道算题），
+> 实机相邻间距读数 `100 / 100 / 100 / 150 / 133.333 / 125`、前置余量 `0 / 100 / 50 / 0 / 16.667 / 25`；
+> 下半区六个 200×40 的 `BoxLayout` 宿主逐个演示简写取值形态与逐轴回落链。读数脚本
+> `scripts/m29_g1c_log.ps1`（取 `Label::render` 的布局盒，小数精确）与 `scripts/m29_g1c_census.ps1`
+> （像素普查，负责日志里根本没有的宿主绝对框）。
 
 
 ### BoxLayout（堆叠布局）
@@ -171,6 +179,40 @@ GridLayout {
 - 只给 `rows` 时列数 = `ceil(子件数 / rows)`；两属性同给时 `columns` 决定列数、`rows` 直接生效（超出 `rows` 的子件继续往下排）。
 - 浮层子件（`Popup` / `Dialog` 等）**不参与网格**，走自身 `x` / `y` 定位。
 
+#### 跨格 / 流向 / 响应式列数 / 单元格内对齐（M29·G3）
+
+四项能力都只在 `GridLayout` 上生效，写在别的容器上按「不识别即不生效」处理（不报错）。
+
+```qml
+GridLayout {
+    width: 320px
+    height: 220px
+    columns: 3          # 单元格 100 × 66.67（space 10 计入）
+    space: 10px
+    # flow: column      # 列优先：一列自上而下装满才进下一列
+    # auto-fit: true    # 列数改由宽度反推，优先级高于 columns
+    # min-cell-width: 100px
+
+    Label { text: "横幅" col-span: 2 }        # 宽 = 2×100 + 1×10 = 210
+    Label { text: "常规" }
+    Label { text: "竖块" row-span: 2 }        # 高 = 2×66.67 + 1×10 = 143.33
+    Label { text: "格内居中" h-align: center v-align: center }
+}
+```
+
+| 写法 | 位置 | 语义 |
+|------|------|------|
+| `col-span` / `row-span` | 子件 | 横向 / 纵向合并的格数，跨距含其间的 `space`；取值夹在 `[1, 轨道数]`，`col-span: 99` 在三列网格上就是「占满整行」 |
+| `flow` | 容器 | `row`（缺省）/ `column`。`column` 只改**填充方向**（先纵向装满一列），不改行列推导；无跨格件时两种方向占用的格子集合相同，写了 `col-span` / `row-span` 后落位会随方向改变 |
+| `auto-fit` + `min-cell-width` | 容器 | 列数 = `floor((可用宽 + space) / (min-cell-width + space))`，**优先级高于 `columns`**；空轨道塌缩到子件数，格宽随之变宽 |
+| `h-align` / `v-align` / `gravity` | 子件 + 容器 | 单元格**内**对齐。容器声明作整格缺省、子件覆盖，未声明即左上角；与 `BoxLayout` 用同一套回落链和同一个对齐词表 |
+
+排布是**密集 first-fit**（与 CSS Grid 的 `dense` 同口径）：跨格件放不下时顺延到下一个能容纳的位置，它空出来的洞会被后续件回填。
+
+`auto-fit` 的三条退化都必须留意（都是实测行为，不是理论）：`min-cell-width` 未写或为 0 ⇒ 整个 `auto-fit` 视同未声明（退回 `columns`）；容器宽未定（`wrap_content` 或未写）⇒ 单列；`auto-fit: false` ⇒ 只看 `min-cell-width` 不参与反推。三种情形都不会出现除零。
+
+> 🧪 以上数字由 `locate.rs` 的五条常驻金标钉住：`grid_equal_cell_placement_is_pinned_as_g3_baseline`（未启用新属性时的旧行为逐位不变）、`grid_col_span_merges_cells_by_two_tracks_plus_one_space`、`grid_flow_column_fills_one_lane_before_the_next`、`grid_auto_fit_derives_column_count_without_zero_division`、`grid_cell_alignment_shares_the_box_fallback_and_defaults_to_top_left`。
+
 ### 尺寸与单位
 
 | 写法 | 含义 |
@@ -190,6 +232,10 @@ GridLayout {
 | rows | `GridLayout` 行数 | number | — | 0（按列数反推） |
 | column-width / col-width | `GridLayout` 固定列宽 | number (px) | — | 0（等分容器宽） |
 | row-height | `GridLayout` 固定行高 | number (px) | — | 0（等分容器高） |
+| flow | `GridLayout` 填充方向（M29·G3，详见上文「跨格 / 流向 / 响应式列数」） | string | row / column | row |
+| auto-fit | `GridLayout` 列数由宽度反推，**优先级高于 `columns`**（M29·G3）；须与 `min-cell-width` 同写，否则视同未声明 | bool | true / false | false |
+| min-cell-width | 配合 `auto-fit` 的每格最小宽度（参与列数公式的分母） | number (px) | — | 0 |
+| col-span / row-span | **子件**在 `GridLayout` 中横向 / 纵向合并的格数，跨距含其间的 `space`（M29·G3） | number | ≥ 1 | 1 |
 | margin | 外边距 | number (px) | — | 0 |
 | padding | 内边距（1~4 值简写；写了任一边 `padding-*` 则整体不生效） | number (px) | 1 / 2 / 3 / 4 个值 | 0 |
 | padding-left / padding-top / padding-right / padding-bottom | 单边内边距（优先于 `padding` 简写） | number (px) | — | 0 |
@@ -198,7 +244,7 @@ GridLayout {
 | border | 边框 | string | `"1px solid #888888"` | — |
 | border-radius | 圆角半径 | number (px) | — | — |
 | box-shadow | 阴影（多层圆角矩形叠加的软阴影，绘于背景之下，只余外偏移/模糊晕环可见） | string | `"偏移X 偏移Y [模糊] [扩散] [颜色]"`，数值可省 `px` 后缀，颜色支持 `#rrggbb` / `rgba(...)` 等；缺省半透黑 | —（无阴影） |
-| h-align / v-align | 子组件对齐：`BoxLayout` / `FrameLayout` 为叠放定位，`HLayout` / `VLayout` 为交叉轴对齐 | string | h：left / center / right；v：top / center / bottom | h: left，v: top |
+| h-align / v-align | 子组件对齐：`BoxLayout` / `FrameLayout` 为叠放定位，`HLayout` / `VLayout` 为交叉轴对齐，`GridLayout` 为**单元格内**对齐（容器声明作整格缺省、子件覆盖） | string | h：left / center / right；v：top / center / bottom | h: left，v: top |
 | gravity / align | `h-align` + `v-align` 的双轴复合简写（二者同义），逐轴独立回落，详见上文「gravity / align」 | string | left / right / top / bottom / center / center_horizontal / center_vertical，组合值用 `"a\|b"` | 不声明（等价于逐轴回落） |
 | justify-content | **主轴**剩余空间分配，仅 `HLayout` / `VLayout` 生效；与 `weight` 互斥，`wrap_content` 容器下自动退化 | string | start / end / center / space-between / space-around / space-evenly | start |
 
@@ -285,7 +331,8 @@ VLayout {
 - **`ScrollView` 内容宽度比容器窄**：内容宽 = 容器宽 − 10px 滚动条独占列，`width: match_parent` 的子件贴到的是内容区右缘而非滚动条上。
 - **`weight` 在滚动容器里的余量从哪来**：`ScrollView` 内容的**根容器**按视口高度参与分配，根上的 `weight` 子件能撑满可视区；再往里的嵌套容器拿到的是按内容算出的自然高度，其 `weight` 只能在自然高度内分余量（结果通常接近不生效）。想做「页脚贴底」这类布局，把 `weight` 写在根容器层。
 - **`justify-content` 写了没反应**：按顺序排查四种情形 —— ① 写在了 `Tab` / `Dialog` / `Drawer` / `Splitter` / `List` / `Tree` / `Table` 的模板里（自绘容器暂不消费它）；② 写在了 `BoxLayout` / `GridLayout` 上（无主轴）；③ 容器是 `wrap_content`（余量本就是 0）；④ 主轴方向还有 `weight` 子件（互斥）。
-- **`gravity: left|bottom` 直接把界面打死**：`|` 不在词法器的标识符字符集内，裸写组合值走的是「未识别字符」**panic** 分支（不是静默忽略）。组合值必须整体加引号 —— `gravity: "left|bottom"`。单个方位词、以及 `center_horizontal` 这类连字符写法都可裸写。
+- **`gravity: left|bottom` 写了不响**：`|` 不在词法器的标识符字符集内，裸写组合值走的是「未识别字符」分支。该分支自 M25·A5 起**不再 panic**（旧行为会在 GUI 里打死 UI 线程），改为跳过该片段 + 去重告警 ⇒ `left` 与 `bottom` 退化成多值，落到 `gravity` 的取值口即「该轴未声明」逐级回落 —— **静默失效，比报错更难查**。组合值必须整体加引号 —— `gravity: "left|bottom"`。单个方位词、以及 `center_horizontal` 这类连字符写法都可裸写。放开裸写是 M29·G7，未放开前此约束由常驻测试 `composite_gravity_value_requires_quotes` 钉住。演示页 `huiyu-gui-example/assets/ui/ac/layout_justify.ui` 刻意**不写**裸版本（那会是个误导示范）。
+- **`col-span` / `auto-fit` / `flow` 写了没反应**：这三组（M29·G3）只由 `GridLayout` 的布局分支消费，按顺序排查 —— ① 父容器不是 `GridLayout`（写在 `HLayout` / `VLayout` / `BoxLayout` 上完全不识别，不报错）；② `auto-fit: true` 但没写 `min-cell-width`（或写成 `0px`）⇒ 整个 `auto-fit` 视同未声明，列数仍取 `columns`；③ 容器宽未定（`wrap_content` 或未写）⇒ 反推退化成单列，看起来像「`auto-fit` 没生效」；④ 显式写了 `rows` ⇒ 它仍是硬规定，`col-span` 装不下时照旧往下溢出（与旧行为一致，不是缺陷）。另：跨格件的尺寸是「格数 × 单元格 + (格数−1) × `space`」，若 `column-width` / `row-height` 给了固定值，跨距按固定值累加而非等分结果。
 
 ### 实现位置
 

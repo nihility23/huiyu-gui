@@ -170,6 +170,8 @@ pub fn get_pseudo_string(component: &Component, pseudo: &str, key: &str) -> Opti
         Some(AttrValue::Url(u)) => Some(u.clone()),
         Some(AttrValue::Template(s)) => Some(s.clone()),
         Some(AttrValue::Interpolation(s)) => Some(format!("{{{{{}}}}}", s)),
+        // M25·A3：表达式与纯字段绑定同口径（伪类表不做绑定重放，取到的就是标记原文）
+        Some(AttrValue::Expression(s)) => Some(format!("{{{{{}}}}}", s)),
         _ => None,
     }
 }

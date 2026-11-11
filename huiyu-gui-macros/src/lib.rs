@@ -969,6 +969,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         let has_ui_str_field = fields.iter().any(|field| {
             field.ident.as_ref().map(|ident| ident == "ui_str").unwrap_or(false)
         });
+        // M25·B4：`dirty_fields` 同样是宏追加的隐藏字段，用户源码里若有同名字段会撞成
+        // 「重复字段」这种极难定位的错误，故与 ui_* 同口径提前给出定向编译错误。
+        let has_dirty_field = fields.iter().any(|field| {
+            field.ident.as_ref().map(|ident| ident == "dirty_fields").unwrap_or(false)
+        });
 
         if has_ui_name_field {
             let expanded = quote! {
@@ -979,6 +984,12 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         if has_ui_str_field {
             let expanded = quote! {
                 compile_error!("Struct already has a 'ui_str' field, View macro will add this field automatically");
+            };
+            return expanded.into();
+        }
+        if has_dirty_field {
+            let expanded = quote! {
+                compile_error!("Struct already has a 'dirty_fields' field, View macro will add this field automatically (M25·B4 reserved name)");
             };
             return expanded.into();
         }
@@ -1120,6 +1131,9 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                 pub ui_name: String,
                 pub ui_str: String,
                 pub ui_path: String,
+                /// M25·B4 框架内部脏字段集（`mark_dirty` 写入、回调收尾消费），由宏自动生成。
+                #[doc(hidden)]
+                pub dirty_fields: ::std::vec::Vec<String>,
             }
 
             impl Default for #struct_name {
@@ -1128,6 +1142,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                         ui_name: #ui_name_value.to_string(),
                         ui_str: #ui_content.to_string(),
                         ui_path: #ui_path_lit.to_string(),
+                        dirty_fields: ::std::vec::Vec::new(),
                     }
                 }
             }
@@ -1152,6 +1167,10 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                 pub ui_name: String,
                 pub ui_str: String,
                 pub ui_path: String,
+                /// M25·B4 框架内部脏字段集（`mark_dirty` 写入、回调收尾消费），由宏自动生成。
+                /// 不参与任何 `{{}}` 绑定臂生成（`ui_*` 同理）——它由本宏追加，源码里不存在。
+                #[doc(hidden)]
+                pub dirty_fields: ::std::vec::Vec<String>,
             }
 
             impl Default for #struct_name {
@@ -1161,6 +1180,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                         ui_name: #ui_name_value.to_string(),
                         ui_str: #ui_content.to_string(),
                         ui_path: #ui_path_lit.to_string(),
+                        dirty_fields: ::std::vec::Vec::new(),
                     }
                 }
             }
@@ -1643,6 +1663,23 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             
             fn set_field(&mut self, name: &str, value: &str) {
                 self.set_field_inner(name, value);
+                // M25·B4：widget→model 的回写同样登记脏字段（「谁改了模型」不该只算用户代码，
+                // 输入框回写也是）。去重后再 push——本方法会在每轮回写被调用，不去重则脏集只增
+                // 不减，B4 的节流会退化成永远全量。
+                if !self.dirty_fields.iter().any(|f| f == name) {
+                    self.dirty_fields.push(name.to_string());
+                }
+            }
+
+            /// M25·B4：宏生成的结构体一律**参与**脏集协议（`dirty_fields` 字段由 `#[view]` 宏追加）。
+            /// 返回 `Some(..)` 而非空切片语义，是为了让手写 `impl View` 的类型（测试替身、
+            /// 设计器 `ContentView`）继续走全量回灌，判据见 trait 文档的三态说明。
+            fn dirty_fields(&self) -> Option<&[String]> {
+                Some(&self.dirty_fields)
+            }
+
+            fn clear_dirty(&mut self) {
+                self.dirty_fields.clear();
             }
             
             fn get_field(&self, name: &str) -> Option<String> {
@@ -1721,6 +1758,21 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         // M23·G8-C：回调 handler 名常量（编译期配对，`Task::done` 等处可直接引用）。
         impl #struct_name {
             #(#handler_consts)*
+
+            /// M25·B4 **回灌节流**声明：改完集合类绑定字段（`data:` / `options` 的行 Vec）后调它，
+            /// 告诉框架「这个字段变了」，下一轮低频回调收尾就只回灌这些字段。
+            ///
+            /// ⚠ 它是**节流工具，不是响应式属性系统**：不调用只会退化为「这一轮按脏集回灌」
+            /// （或让下一次全量路径补上），不会导致属性绑定（`{{}}`）失效——标量属性的最小重放
+            /// 由框架按字段快照自动判定（M25·B2），无需用户登记。反向也不成立：在这里多标
+            /// 一个字段只会多回灌一条，不会算错值。
+            ///
+            /// 用法：`self.items.push(x); self.mark_dirty("items");`
+            pub fn mark_dirty(&mut self, field: &str) {
+                if !self.dirty_fields.iter().any(|f| f == field) {
+                    self.dirty_fields.push(field.to_string());
+                }
+            }
         }
 
         #callback_handler_impl

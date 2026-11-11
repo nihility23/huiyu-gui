@@ -64,8 +64,28 @@ Window {
                 Label { text: "Huiyu GUI 示例中心" font-size: 22px font-weight: bold color: #1f2329 width: wrap_content height: 30px }
                 Label { text: "选择一个示例应用进入" font-size: 13px color: #909399 width: wrap_content height: 22px }
             }
-            # 布局口径对比入口：品牌栏右侧固定位（不随卡片网格滚动），
+            # 验收页入口：品牌栏右侧固定位（不随卡片网格滚动），
             # 逻辑坐标约 x 872..1040 / y 25..63（客户区 1080x720 时），供截图脚本定点点击。
+            #
+            # 下面两个按钮都必须声明在这个 weight:1 弹性体**之后**、且新按钮插在旧按钮**之前**：
+            # 弹性体吸收全部剩余宽度，所以两个按钮整体靠右排，后声明的那个右缘恒贴 padding-right
+            # ⇒ 「布局口径对比」永远占 872..1040（中心 956,44），scripts/verify_layout_parity.ps1
+            # 写死的入口坐标与判页 oracle 不会因为多一个按钮而漂移；新按钮落在它左边一格
+            # （690..858，中心 774,44），供 scripts/m29_g1c_log.ps1 定点点击。
+            # 卡片网格里那张同名卡片仍然保留（人手导航用），但**不能**拿它当脚本入口：
+            # 网格在 ScrollView 内，第 4 行在默认视口外根本不渲染（实测品牌栏下方只出 3 行 × 5 列）。
+            Button {
+                text: "分布与对齐 →"
+                width: 168px
+                height: 38px
+                font-size: 13px
+                color: #ffffff
+                background-color: #3f7fd9
+                border-width: 0
+                border-radius: 8px
+                :hover { background-color: #5c93e3 }
+                @click: "goto_layout_justify"
+            }
             Button {
                 text: "布局口径对比 →"
                 width: 168px
@@ -395,9 +415,37 @@ Window {
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_repeater" }
                     }
 
+                    # 卡片：表达式绑定（M25·A 组，`{{}}` 里写算术/比较/三元/函数与模板混排）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #e8f4ff border-radius: 10px h-align: center v-align: center
+                                Label { text: "表" font-size: 14px font-weight: bold color: #4a90d9 width: wrap_content height: wrap_content } }
+                            Label { text: "表达式绑定" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "{{w * 0.6}} / {{count > 0}} / {{ok ? 绿 : 红}} 与模板混排" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_binding_expression" }
+                    }
+
+                    # 卡片：主轴分布与 gravity 简写（M29·G1c，justify-content 六档 + gravity 逐轴回落）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #eef4ff border-radius: 10px h-align: center v-align: center
+                                Label { text: "距" font-size: 14px font-weight: bold color: #3f7fd9 width: wrap_content height: wrap_content } }
+                            Label { text: "分布与对齐简写" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "justify-content 六档落位 · gravity 逐轴回落链（验收用）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        # 弹性占位：吃掉描述与按钮之间的剩余高度，使「进入 →」贴卡片底部；weight=1 仅分配真正剩余空间，不会把按钮挤出父框。
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_justify" }
+                    }
+
                     # 占位格（保持 5 列等宽网格对齐）
-                    VLayout { width: 0 height: match_parent weight: 1 }
-                    VLayout { width: 0 height: match_parent weight: 1 }
                     VLayout { width: 0 height: match_parent weight: 1 }
                 }
             }

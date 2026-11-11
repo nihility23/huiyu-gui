@@ -20,6 +20,7 @@
 //! - `ac/launcher` → 无边框窗口   `ac/borderless_window`   （Window 根，borderless，唯一保留 Window 的示例）
 //! - `ac/launcher` → 回调压力夹具 `ac/callback_stress`      （VLayout 根，「回调不阻塞 UI 渲染」四端验收页）
 //! - `ac/launcher` → Repeater 重复器 `ac/repeater`          （VLayout 根，model 绑定 Vec · 委托逐项注入父布局）
+//! - `ac/launcher` → 表达式绑定   `ac/binding_expression`    （VLayout 根，`{{}}` 写算术/比较/三元/函数/模板混排，M25）
 //!
 //! 导航约定：统一走 `navigate_to_view`，由**目标视图的根类型**决定导航方式：
 //! 目标是 `Window` 根 → 新开一个顶层窗口；目标是非 `Window` 根（如 `ac/all_components` 的 `VLayout`）
@@ -69,7 +70,12 @@ impl Launcher {
     #[callback] pub async fn goto_html(&mut self) { enter("ui/ac/html"); }
     #[callback] pub async fn goto_richtext(&mut self) { enter("ui/ac/richtext"); }
     #[callback] pub async fn goto_layout_bind(&mut self) { enter("ui/ac/layout_bind"); }
+    /// 表达式绑定：`{{}}` 里写算术/比较/三元/函数与模板混排的独立演示页（M25·A 组，见 view/binding_expression.rs）
+    #[callback] pub async fn goto_binding_expression(&mut self) { enter("ui/ac/binding_expression"); }
     #[callback] pub async fn goto_layout_parity(&mut self) { enter("ui/ac/layout_parity"); }
+    /// 主轴分布与 gravity 简写：`justify-content` 六档 + `gravity` 逐轴回落链的独立演示页
+    /// （M29·G1c，五处同步的 ⑤，见 view/layout_justify.rs）
+    #[callback] pub async fn goto_layout_justify(&mut self) { enter("ui/ac/layout_justify"); }
     #[callback] pub async fn goto_custom_component(&mut self) { enter("ui/ac/custom_component"); }
     #[callback] pub async fn goto_microphone(&mut self) { enter("ui/ac/microphone"); }
     #[callback] pub async fn goto_network(&mut self) { enter("ui/ac/network"); }

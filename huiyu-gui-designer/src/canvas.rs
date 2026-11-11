@@ -1492,13 +1492,19 @@ mod tests {
         std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("读取 D3 验收页失败 {p}: {e}"))
     }
 
-    /// M9·D3 最小闭环验收（里程碑底线）：在两个真实页面 button.ui + form.ui 上无头走通
+    /// M9·D3 最小闭环验收（里程碑底线）：在真实页面上无头走通
     /// 「打开 → 改属性(B3) → 改尺寸(B5 直操等价) → 撤销回原 → 保存文本重开 diff-free」主干。
     /// GUI 命中/鼠标交互属 designer 实机走查项（另见冒烟）；此处锁死**往返无损**这一底线契约：
     /// 编辑器全部撤销后精确回到首次规范化文本，且该文本重开-重保存字节幂等（不劣化）。
+    ///
+    /// M25·A6：取样清单纳入 `binding_expression.ui`（含 `{{}}` **表达式**绑定的一页）。
+    /// 无损性的根据在 A1：主词法器把 `{{...}}` 整段按 `TokKind::Interp` 原文捕获（内部不再拆
+    /// token），故 `parse → serialize` 对含运算符/引号/逗号的表达式同样逐字节还原；表达式写法
+    /// 一旦在往返中被重新 tokenize 或重排空格，本条即失配——那正是「设计器存盘把好页面改坏」的
+    /// 事故形态，只看代码看不出来。
     #[test]
     fn d3_full_flow_roundtrip_is_lossless() {
-        for name in ["button.ui", "form.ui"] {
+        for name in ["button.ui", "form.ui", "binding_expression.ui"] {
             let content = d3_real_page(name);
             // ① 打开：解析为 CST 画布，顶层非空。
             let mut c = DesignCanvas::open(&content);

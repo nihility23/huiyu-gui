@@ -8,11 +8,14 @@
 //! - 单行书写多个属性时用 `;` 分隔：`Button { width: 100px; height: 40px; enabled: true }`
 //! - 多行逐行书写时 `;` 可写可不写（省略时靠换行分隔）
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, RwLock};
 
 use logos::Lexer;
 use logos::Logos;
+
+use super::interp;
 
 /// 全局组件 ID 计数器
 static COMPONENT_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -80,6 +83,11 @@ pub enum AttrValue {
     WrapContent,
     Weight(i32),                    // 权重值
     Interpolation(String),         // 如 {{username}}（整值即一个绑定，静态文本无法混排）
+    /// M25·A3：`{{}}` 内的**表达式原文**（不含花括号，如 `w * 0.6`、`count > 0`）。
+    /// 编译期由 `interp` 解析一次（进程级 intern），运行期每轮绑定重放按视图字段求值；
+    /// 任何失败 ⇒ 去重诊断 + **保持属性原值不变**。
+    /// 纯字段名仍走 [`AttrValue::Interpolation`]（⇒ 既有页面零行为变化）。
+    Expression(String),
     Template(String),              // 反引号 `...` 模板：内含 {{field}} 的文本模板，运行时就位替换（`""` 双引号则不替换，保持字面）
     Bool(bool),                    // 布尔值
     Values(Vec<AttrValue>),        // 一个属性的多个值（CSS 简写风格，如 margin: 10px 20px）
@@ -102,6 +110,9 @@ pub enum Token {
     TemplateLit(String),    // `模板`（反引号：内部 {{field}} 运行时替换）
     InterpolationStart,     // {{
     InterpolationEnd,       // }}
+    /// M25·A1：`{{...}}` 整段原文（主词法器抢占最长匹配后**不再拆内部 token**，
+    /// 交 `tree::interp` 的自有子词法器处理）
+    InterpRaw(String),
     Url(String),            // url(...) 里的内容
     Bool(bool),             // 布尔值
 }
@@ -128,6 +139,13 @@ enum RawToken {
     InterpolationStart,
     #[token("}}")]
     InterpolationEnd,
+    // M25·A1：`{{...}}` 整段抢占**最长匹配**，内部的运算符/括号/逗号/中文不被主词法器拆开。
+    // 语法边界写死：表达式内不得出现 `}` 字符（故 `[^{}]*` 已足够）；无法整体匹配时（如 `{{a}`）
+    // logos 自动回落到上面的 `{{` token，由解析侧容错处理。
+    // **被否备选（勿再走一遍）**：给主词法器加 `+ - * / ( ) ,` 运算符臂——`, ;` 在 skip 表里
+    // 同时承担「属性分隔」与 `AttrValue::Values` 数组语义（如 `values: 1,2,3`），改 skip 即全局破。
+    #[regex(r"\{\{[^{}]*\}\}")]
+    InterpRaw,
     #[token("{")]
     LBrace,
     #[token("}")]
@@ -184,6 +202,11 @@ fn convert_token(raw: RawToken, lex: &Lexer<RawToken>) -> Option<Token> {
         RawToken::RBrace => Some(Token::RBrace),
         RawToken::InterpolationStart => Some(Token::InterpolationStart),
         RawToken::InterpolationEnd => Some(Token::InterpolationEnd),
+        RawToken::InterpRaw => {
+            // 去掉首尾 `{{` `}}`，保留内部原文（含前后空白），由 `interp` 子词法器接手
+            let s = lex.slice();
+            Some(Token::InterpRaw(s[2..s.len() - 2].to_string()))
+        }
         RawToken::MatchParent => Some(Token::MatchParent),
         RawToken::WrapContent => Some(Token::WrapContent),
         RawToken::True => Some(Token::Bool(true)),
@@ -272,10 +295,25 @@ fn tokenize(input: &str) -> Vec<Token> {
                 }
             }
             Err(_) => {
-                // logos 遇到无法识别的字符时会跳过，继续解析
-                // 但我们保持与原有一致的行为：遇到非法字符 panic
-                let failed_slice = lex.slice();
-                panic!("Unexpected character in UI file: {:?}", failed_slice);
+                // M25·A5：未识别字符**不再 panic**。
+                // 旧行为在此 `panic!("Unexpected character in UI file")`，历史上曾在 GUI 里打死 UI 线程
+                // 致整窗卡死（见上方颜色/注释规则的注释）。表达式接入后，主词法器仍可能遇到残留的
+                // 畸形写法（如表达式外的裸中文、`{{` 落单），统一改为「跳过 + 去重告警」，
+                // 页面其余部分照常工作。
+                //
+                // **绝不能再手动 bump**：logos 派生的错误分支是
+                // `fn _error(lex) { lex.bump_unchecked(1); lex.error(); }`，而
+                // `error()` 内部 `token_end = source.find_boundary(token_end)` 已把游标推到
+                // **下一个字符边界**（对 `&str` 逐字节前跳到 UTF-8 边界），
+                // 即返回时游标必然已前进、`slice()` 就是那段非法文本；
+                // 此处再 bump 一次会跨进下一个字符中间，命中 logos 的
+                // `assert!(source.is_boundary(token_end), "Invalid Lexer bump")`。
+                let bad = lex.slice();
+                if bad.is_empty() {
+                    // 理论不可达（logos 保证前跳）；兜底「停词法」而非死循环，交给解析侧报结构错误
+                    break;
+                }
+                warn_lex_once(bad);
             }
         }
     }
@@ -374,6 +412,50 @@ fn parse_url_content(remainder: &str) -> UrlParseResult {
     }
 }
 
+/// 同一个非法片段的**进程级去重告警**表（口径同 `warn_unknown_tag_once`）。
+/// 以「整段非法文本」为键：多字节字符被 logos 前跳后可能一次覆盖多个字节，
+/// 按键去重比按字符去重更贴近「同一处写法只报一次」的意图。
+static LEX_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// 同一种非法写法只告警一次（畸形 .ui 往往同一字符成百次出现，不去重即刷屏）。
+/// 锁中毒由其它线程 panic 引起，与本模块无关 ⇒ 接管中毒内部数据而非 `unwrap`。
+fn warn_lex_once(bad: &str) {
+    let need_warn = LEX_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(bad.to_string());
+    if need_warn {
+        tracing::warn!("M25·A5: UI 文件含无法识别的文本 {:?}，已跳过（不再 panic）", bad);
+    }
+}
+
+/// 属性值/结构位置意外 token 的**进程级去重告警**表（口径同 [`warn_lex_once`]）
+static PARSE_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// 语法侧容错的告警出口：同一种意外 token（含 `None` = 文件提前结束）只报一次。
+fn warn_parse_once(tok: Option<&Token>) {
+    let key = format!("{tok:?}");
+    let need_warn = PARSE_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key);
+    if need_warn {
+        tracing::warn!("M25·A5: UI 文件结构异常，遇到意外 token {tok:?}，已跳过该处（不再 panic）");
+    }
+}
+
+/// `{{...}}` 的分流（M25·A1/A3）：
+/// - 纯字段名 ⇒ [`AttrValue::Interpolation`]，语义与历史完全一致（⇒ 既有页面零行为变化）；
+/// - 含运算符/函数/三元 ⇒ [`AttrValue::Expression`]，存原文（不含花括号）。
+fn interp_attr_value(raw: &str) -> AttrValue {
+    let inner = raw.trim();
+    if interp::is_pure_field(inner) {
+        AttrValue::Interpolation(inner.to_string())
+    } else {
+        AttrValue::Expression(inner.to_string())
+    }
+}
+
 // ======================== 3. 语法分析 (Parser) ========================
 
 struct Parser {
@@ -396,17 +478,40 @@ impl Parser {
         tok
     }
 
+    /// M25·A5：`expect` **不再 panic**。
+    ///
+    /// 命中则消费；不命中同样消费（保证游标必然前进）并去重告警；token 已耗尽时只告警不消费。
+    /// 畸形 .ui（尤其是词法侧跳过非法文本后留下的结构残渣）最多丢一段，不再打死 UI 线程。
     fn expect(&mut self, expected: Token) {
-        let got = self.consume();
+        let got = self.peek().cloned();
+        let Some(got) = got else {
+            warn_parse_once(None);
+            return;
+        };
+        self.pos += 1;
         if got != expected {
-            panic!("Expected {:?}, got {:?}", expected, got);
+            warn_parse_once(Some(&got));
         }
     }
 
+    /// [`Self::expect`] 的标识符版：同样「不命中 ⇒ 跳过 + 告警」，返回空名而非 panic。
+    /// 空 tag 会在 `widget_factory` 那侧命中「未知组件」去重告警，用户仍能看到问题出在哪。
     fn expect_ident(&mut self) -> String {
-        match self.consume() {
-            Token::Ident(s) => s,
-            other => panic!("Expected identifier, got {:?}", other),
+        let got = self.peek().cloned();
+        match got {
+            Some(Token::Ident(s)) => {
+                self.pos += 1;
+                s
+            }
+            Some(_) => {
+                self.pos += 1;
+                warn_parse_once(got.as_ref());
+                String::new()
+            }
+            None => {
+                warn_parse_once(None);
+                String::new()
+            }
         }
     }
 
@@ -497,12 +602,13 @@ impl Parser {
         self.expect(Token::Colon);
         
         let value = if key == "weight" {
-            if let Token::Number(n) = self.peek().unwrap() {
-                let n = *n as i32;
-                self.consume();
-                AttrValue::Weight(n)
-            } else {
-                self.parse_attr_value()
+            // `weight` 的数值简写；此处不得 `unwrap()`（文件截断时 peek 为 None ⇒ panic）
+            match self.peek().cloned() {
+                Some(Token::Number(n)) => {
+                    self.consume();
+                    AttrValue::Weight(n as i32)
+                }
+                _ => self.parse_attr_value(),
             }
         } else if (key == "border" || key == "focus_border") && self.is_border_shorthand() {
             // CSS 三段简写（厚度 线型 颜色，如 `1px solid #ccc`）才走本分支。
@@ -643,6 +749,48 @@ impl Parser {
         false
     }
 
+    /// 容错扫描：`{{` 未能被主词法器整体吞下（形如 `{{a}` 少一个右括号、`{{` 落单未闭合）时的残局。
+    ///
+    /// 旧实现用 `expect_ident()` + `expect(Token::InterpolationEnd)` 硬读，任何偏差都 panic
+    /// （与 `tokenize` 的旧 panic 臂同类的打死 UI 线程风险）。现改为：把到最近 `}}` / `}` / 输入
+    /// 结束之间可拼的文本收进 [`AttrValue::Expression`]，交 `interp` 在运行期出诊断 ⇒ 不 panic。
+    fn scan_interp_tolerant(&mut self) -> AttrValue {
+        let mut buf = String::new();
+        while let Some(tok) = self.peek().cloned() {
+            match tok {
+                Token::InterpolationEnd => {
+                    self.consume();
+                    break;
+                }
+                // 遇到 `}` 即组件结束，**不消费**，交外层循环收尾
+                Token::RBrace => break,
+                Token::Ident(s) | Token::StringLit(s) | Token::TemplateLit(s) => {
+                    buf.push_str(&s);
+                    self.consume();
+                }
+                Token::InterpRaw(s) => {
+                    buf.push_str(&s);
+                    self.consume();
+                }
+                Token::Number(n) => {
+                    buf.push_str(&n.to_string());
+                    self.consume();
+                }
+                Token::Unit(u) => {
+                    buf.push_str(&u);
+                    self.consume();
+                }
+                Token::InterpolationStart => {
+                    buf.push_str("{{");
+                    self.consume();
+                }
+                // 其余 token（`:` `,` `{` 等）无法拼为表达式文本：直接停止，不吃掉后续属性分隔结构
+                _ => break,
+            }
+        }
+        interp_attr_value(&buf)
+    }
+
     /// 解析单个属性值（现在不常用，但保留以防万一）
     fn parse_single_attr_value(&mut self) -> Option<AttrValue> {
         match self.peek() {
@@ -681,11 +829,20 @@ impl Parser {
                 self.consume();
                 Some(AttrValue::Template(s))
             }
+            Some(Token::InterpRaw(raw)) => {
+                let raw = raw.clone();
+                self.consume();
+                // 表达式后可跟单位（如 `width: {{w + 20}}px`）：主词法器把 `px` 当独立 Unit token，
+                // 不吞就会残留到下一轮 `parse_attribute` 并在 `expect_ident()` 上 panic。
+                // 单位在此丢弃：locate 拿到的是已解析的纯数值文本，带不带 `px` 对布局结果一致。
+                if matches!(self.peek(), Some(Token::Unit(_))) {
+                    self.consume();
+                }
+                Some(interp_attr_value(&raw))
+            }
             Some(Token::InterpolationStart) => {
                 self.consume(); // 吃掉 '{{'
-                let ident = self.expect_ident();
-                self.expect(Token::InterpolationEnd);
-                Some(AttrValue::Interpolation(ident))
+                Some(self.scan_interp_tolerant())
             }
             Some(Token::Bool(b)) => {
                 let b = *b;
@@ -708,6 +865,11 @@ impl Parser {
 
     /// 解析属性值
     fn parse_attr_value(&mut self) -> AttrValue {
+        // M25·A5：token 已耗尽（文件截断）不得 `unwrap()` panic，退化为空字符串
+        if self.peek().is_none() {
+            warn_parse_once(None);
+            return AttrValue::String(String::new());
+        }
         match self.peek().unwrap() {
             Token::Number(n) => {
                 let n = *n;
@@ -754,13 +916,34 @@ impl Parser {
                 self.consume();
                 AttrValue::Url(s)
             }
+            Token::InterpRaw(raw) => {
+                let raw = raw.clone();
+                self.consume();
+                // 同 `parse_single_attr_value`：丢弃紧随的单位，避免残留 token 打死解析
+                if matches!(self.peek(), Some(Token::Unit(_))) {
+                    self.consume();
+                }
+                interp_attr_value(&raw)
+            }
             Token::InterpolationStart => {
                 self.consume(); // 吃掉 '{{'
-                let ident = self.expect_ident();
-                self.expect(Token::InterpolationEnd);
-                AttrValue::Interpolation(ident)
+                self.scan_interp_tolerant()
             }
-            _ => panic!("Unexpected attribute value token: {:?}", self.peek()),
+            _ => {
+                // M25·A5（语法侧）：属性值位置的意外 token **不再 panic**。
+                // 进到此处意味着 `parse_attr_values` 一个值都没读到（如 `{{"}"}}` 这类
+                // 主词法器只能整段丢弃的畸形写法）。旧行为直接 `panic!`，曾在 GUI 里打死 UI 线程。
+                if matches!(self.peek(), Some(Token::RBrace)) {
+                    // `}` 是组件收尾，**必须留给外层**（消费掉会让 `expect(RBrace)` 越界）；
+                    // 外层循环见到 `}` 即 break ⇒ 不存在原地踏步。
+                    warn_parse_once(self.peek());
+                    return AttrValue::String(String::new());
+                }
+                // 其余 token 必须消费，否则外层 `parse_component` 循环会在同一位置死循环。
+                let tok = self.consume();
+                warn_parse_once(Some(&tok));
+                AttrValue::String(String::new())
+            }
         }
     }
 }
@@ -1059,5 +1242,90 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "{} 个文件中有 {} 个无法构建：\n{}", files.len(), bad.len(), bad.join("\n"));
+    }
+
+    // ==================== M25·A1/A3 表达式词法门禁（判据 1） ====================
+
+    /// 判据 1：表达式写法经 `parse_layout` 产出 `AttrValue::Expression` 且**不 panic**。
+    /// 改造前这些写法会一路走到 `tokenize` 的「未识别字符」panic 臂（曾在 GUI 里打死 UI 线程）。
+    #[test]
+    fn expression_forms_parse_to_expression() {
+        let cases: &[(&str, &str, &str)] = &[
+            (r#"Label { text: {{a + b}} }"#, "text", "a + b"),
+            (r#"Label { text: {{min(a, b)}} }"#, "text", "min(a, b)"),
+            (r#"Label { text: {{c ? "x" : "y"}} }"#, "text", "c ? \"x\" : \"y\""),
+            (r#"Label { width: {{w * 0.6}} }"#, "width", "w * 0.6"),
+            (r#"Label { visible: {{count > 0}} }"#, "visible", "count > 0"),
+            // 背景色三元（M25 触发来例）：色值里含 `"#`，故本行需用 `r##"…"##` 包裹
+            (r##"Label { background-color: {{ok ? "#2ecc71" : "#e74c3c"}} }"##, "background-color", "ok ? \"#2ecc71\" : \"#e74c3c\""),
+            // 前后空白不影响分流
+            (r#"Label { text: {{ w + 1 }} }"#, "text", "w + 1"),
+            // 带单位后缀：`px` 在此丢弃（否则残留 Unit token 会打死下一轮 `parse_attribute`），
+            // 表达式本身仍完整产出——对应判据 2 的「带单位结果」口径。
+            (r#"Label { width: {{w + 20}}px }"#, "width", "w + 20"),
+        ];
+        for (src, key, want) in cases {
+            let a = attrs_of(src);
+            assert!(
+                matches!(a.get(*key), Some(AttrValue::Expression(s)) if s == *want),
+                "{src} 应产出 Expression({want:?})，实际={:?}",
+                a.get(*key)
+            );
+        }
+    }
+
+    /// 零回归钉子（A3）：纯字段名继续走 `Interpolation`，语义与历史完全一致。
+    /// （存量 `.ui` 里的全部 `{{}}` 都是纯字段名，这一条决定既有页面行为不变）
+    #[test]
+    fn pure_field_still_yields_interpolation() {
+        let a = attrs_of(r#"Label { text: {{username}} }"#);
+        assert!(matches!(a.get("text"), Some(AttrValue::Interpolation(s)) if s == "username"));
+        // 带空白的同一字段名也归纯字段
+        let a = attrs_of(r#"Label { text: {{ username }} }"#);
+        assert!(matches!(a.get("text"), Some(AttrValue::Interpolation(s)) if s == "username"));
+        // 下划线/数字字段名同理
+        let a = attrs_of(r#"Label { text: {{c_accent2}} }"#);
+        assert!(matches!(a.get("text"), Some(AttrValue::Interpolation(s)) if s == "c_accent2"));
+        // 含 `-` 不再算纯字段名：旧实现把 `w-20` 当整体 Ident ⇒ `get_field` 必取不到 ⇒ 静默空值，
+        // 现按减法解释并走表达式通道（失败时还有诊断可看，不再是默默为空）
+        let a = attrs_of(r#"Label { width: {{w-20}} }"#);
+        assert!(matches!(a.get("width"), Some(AttrValue::Expression(s)) if s == "w-20"));
+    }
+
+    /// 判据 1（后半）：残留不支持写法走容错分支，出的是**属性值**而非 panic。
+    #[test]
+    fn malformed_and_unsupported_forms_do_not_panic() {
+        // `{{"}"}}`：内含 `}` ⇒ 主正则不匹配，且 logos 在此不做「回退到最近接受态」，
+        // 而是把 `{{"` 整段报 Err 丢弃 ⇒ 值位直接落到 `RBrace`，由 `parse_attr_value` 的容错臂接住；
+        // `{{字段}}`：中文在表达式内 ⇒ 运行期由 `interp` 出诊断；
+        // `{{a +}}`：语法错 ⇒ 运行期诊断（词法侧能整体吞下）。
+        for src in [
+            r#"Label { text: {{"}"}} }"#,
+            r#"Label { text: {{字段}} }"#,
+            r#"Label { text: {{a +}} }"#,
+            r#"Label { text: {{a b}} }"#,
+            r#"Label { gravity: left|bottom }"#,
+            r#"Label { text: {{unknown_fn(a)}} }"#,
+        ] {
+            let r = std::panic::catch_unwind(|| parse_layout(src));
+            assert!(r.is_ok(), "畸形/不支持写法不得 panic: {src}");
+        }
+    }
+
+    /// 表达式不得干扰多值与简写语义：`values: 1,2,3` 仍走 `Values`，`border` 上的 `{{}}` 归单值。
+    #[test]
+    fn expression_does_not_disturb_values_and_border() {
+        let a = attrs_of(r#"Chart { values: 1,2,3 }"#);
+        assert!(matches!(a.get("values"), Some(AttrValue::Values(v)) if v.len() == 3));
+        // `border` 的三段简写判定只看「数值/颜色/字符串/标识符」，`InterpRaw` 直接断路 ⇒ 归单值分支；
+        // 纯字段名依旧走 `Interpolation`（零回归），含运算符才走 `Expression`。
+        let a = attrs_of(r#"Button { border: {{ok}}; radius: 4px }"#);
+        assert!(matches!(a.get("border"), Some(AttrValue::Interpolation(s)) if s == "ok"),
+            "border 的纯字段绑定不得被三段简写吞掉，实际={:?}", a.get("border"));
+        assert!(matches!(a.get("radius"), Some(AttrValue::Number(4.0, _))), "相邻属性需完好");
+        let a = attrs_of(r#"Button { border: {{w > 0}}; radius: 4px }"#);
+        assert!(matches!(a.get("border"), Some(AttrValue::Expression(s)) if s == "w > 0"),
+            "border 的表达式不得被三段简写吞掉，实际={:?}", a.get("border"));
+        assert!(matches!(a.get("radius"), Some(AttrValue::Number(4.0, _))), "相邻属性需完好");
     }
 }

@@ -115,28 +115,62 @@ global_api::with_tree_by_id("ac_tree", |tree| tree.expand_all());
 
 ## 8. 数据绑定同步（View → Widget）
 
+回调收尾的**三段**（① 标量绑定重放 / ② 布局重排 / ③ 行数据回灌）都由本节入口承担。`{{}}` 的语法域与
+求值口径见 [表达式绑定 bindingExpression](binding_expression.md)，仓库级的分档说明见根 `ReadMe.md` §6.12.4。
+
 | 方法 | 签名 | 说明 |
 |------|------|------|
-| `sync_view_data` | `pub async fn sync_view_data(view_id: ViewId)` | 从视图读数据字段推送到 Select options / List / Tree / Table，并重建数据缓存。 |
+| `sync_view_data` | `pub async fn sync_view_data(view_id: ViewId)` | **全量**行数据回灌：从视图读数据字段推送到 Select options / List / Tree / Table，并重建数据缓存。 |
+| `sync_view_data_for` | `pub async fn sync_view_data_for(view_id: ViewId, dirty: &[String])` | M25·B4 **按脏集过滤**的回灌入口：只推名单内的字段，`dirty` 为空 ⇒ 整轮直接返回。存在的理由是集合类绑定（`data:` / options 的行 Vec）**不做自动 diff**——逐元素比较与被它替代的「整表 clone + 重建缓存」同量级，故改由视图侧 `mark_dirty("字段")` 显式声明改了哪个集合。框架侧由回调收尾按档位调用，应用一般无需直调。 |
 | `sync_list_data_to_cache` | `pub async fn sync_list_data_to_cache(view_id: ViewId)` | 同步 List / Tree 数据到 widget 与缓存（供 resize 重建后恢复）。 |
 | `sync_bindings_to_view` | `pub async fn sync_bindings_to_view(view_id: ViewId)` | 把输入组件当前值反向同步回模型字段（widget → model）。 |
-| `apply_attr_bindings` | `pub async fn apply_attr_bindings(view_id: ViewId)` | 把模型 `{{field}}` 绑定属性的当前值应用到对应 widget 属性（model → widget）。 |
-| `request_data_sync` | `pub fn request_data_sync(view_id: ViewId)` | **非阻塞、线程安全**地请求「回推数据 + 重放绑定 + 重绘所在窗口」：只向 UI 消息循环投一条 `UiMessage::SyncViewData`，由循环取出时执行 `sync_view_data` + `apply_attr_bindings` + `apply_layout_bindings` + 脏区渲染。回调内 / 异步任务 / 定时器 tick / 后台线程改完**行数据模型**（`data:`/options）后需要立刻上屏时用它，详见下条说明。 |
+| `apply_attr_bindings` | `pub async fn apply_attr_bindings(view_id: ViewId) -> ReplayOutcome` | **全量**重放：把模型 `{{}}` 绑定属性的当前值应用到对应 widget 属性（model → widget）。M25 后只剩**四处**入口用它——视图注册、建窗注册、`UpdateRegion` 片段重建、`SyncViewData` 消息（含 `request_data_sync`）——外加对照测试；回调收尾已改到下行的最小重放。 |
+| `apply_attr_bindings_min` | `pub async fn apply_attr_bindings_min(view_id: ViewId) -> MinReplay` | M25·B2 **字段级最小重放**（回调收尾的 ① 段专用）：按视图侧「字段值快照」只推自上次观测以来确实变过的字段，未变字段其全部绑定整条跳过。返回 `MinReplay { calls, skipped, applied, changed_layout }`——`calls` 与 `ReplayOutcome::calls` 同口径可直接对比降幅，`applied = false` 表示本轮一条都没推（渲染让路 / 重入降级），`changed_layout` 即 ② 段的前置门读数。首轮无快照 ⇒ 全部推一次，故**与全量重放的首帧终值严格相等**。 |
+| `apply_layout_bindings` | `pub async fn apply_layout_bindings(view_id: ViewId)` | 布局类 `{{}}` 绑定（`width` `height` `x` `y` `weight` `min_*/max_*` `padding*` `margin*` `space` `gap` `hidden`）求值后写回组件属性树并**重跑 locate 重排**（复用 resize 的整树重建管线，保留滚动 / 焦点 / Tab / Tree 展开态）。`applied_layout`（上次解析值 + 当时窗口尺寸）的兜底判据保留不删。 |
+| `apply_layout_bindings_gated` | `pub async fn apply_layout_bindings_gated(view_id: ViewId, bound_fields_dirty: Option<bool>)` | M25·B3 前置门包装：`Some(false)`（① 段确认无布局绑定字段变化）⇒ 直接返回，连 DSL 树克隆都省；`None`（未知）⇒ 照常执行，宁可多排不可漏排。 |
+| `request_data_sync` | `pub fn request_data_sync(view_id: ViewId)` | **非阻塞、线程安全**地请求「回推数据 + 重放绑定 + 重绘所在窗口」：只向 UI 消息循环投一条 `UiMessage::SyncViewData`，由循环取出时执行 `sync_view_data` + `apply_attr_bindings` + `apply_layout_bindings` + 脏区渲染（三步都是**全量**，与是否脏集无关）。回调内 / 异步任务 / 定时器 tick / 后台线程改完**行数据模型**（`data:`/options）后需要立刻上屏时用它，详见下条说明。 |
+
+### 回调收尾的三段与分档
+
+| 段 | 入口 | 触发范围 | 最小化判据 |
+|------|------|------|------|
+| ① 标量绑定重放 | `apply_attr_bindings_min` | **所有**事件（per-attr 短比较，成本与回灌不是一个量级） | 字段值快照：只推确实变过的字段 |
+| ② 布局重排 | `apply_layout_bindings_gated` → `apply_layout_bindings` | 同上 | 复用 ① 的 `changed_layout`；无变化即早退 |
+| ③ 行数据回灌 | `sync_view_data` / `sync_view_data_for` | **仅低频**事件 | 按视图脏集折 `Skip` / `Only(fields)` / `Full` 三档；**读不到脏集 ⇒ 未知，必须折成 `Full`** |
+
+- ③ 的事件档位沿用既有定案：`Scroll` / `Wheel` / `MouseMove` / `MouseDrag` / `Input` 这类每帧都来的
+  高频事件不回灌。低频档内的三档由 `View::dirty_fields()`（`#[view]` 宏生成）驱动，
+  `HYGUI_SYNC_STRICT=1` 可把低频档一律退回全量（回归保险）。
+- ①② 同样有回归保险：`HYGUI_REPLAY_STRICT=1` 把字段级最小重放与布局前置门整体退回改造前的全量剖面，
+  与 ③ 的 `HYGUI_SYNC_STRICT` 配对，供同一 exe 交叉跑两档取证。两档**终值恒等、只有成本不同**
+  （门禁 `strict_replay_stage_matches_min_replay_end_state` 钉住），故读数里的降幅不会被「少推东西」污染——
+  比对时以 `replay_calls=` 相等为准、`replay_skipped=` 只反映省掉的下发数。
+- `mark_dirty` 是**回灌节流工具，不是响应式属性系统**：漏标只是这一轮不回灌、多标只是多回灌一条。
+- `apply_attr_bindings_min` 与其余三个会锁视图的入口共用三条铁律：**首行重入降级**（回调内 `await`
+  自己 ⇒ 转投 `UiMessage::SyncViewData`、下帧生效）、**持 `VIEW_REGISTRY` 锁期间绝不下发**（先取快照
+  再放锁）、**渲染让路时绝不写快照**（写了就等于把「没推」固化成「已推」）。
+- 已知语义差异：外部 `set_widget_attr` 直接覆盖某绑定属性后，若绑定字段本身没再变，下一轮**不会**把它
+  纠正回模型值——需要强制纠正就走 `request_data_sync` / `update_region`，或经历一次整树重建。
 
 ### 何时需要 `request_data_sync`
 
-本框架 model → widget 走**显式全量回推**，不是响应式脏标记：`data:` / options 绑定（Select options、
-List / Tree / Table / Cascader 的行 Vec）只在 `sync_view_data` 里回推，而它仅被四条路径调用——
-**视图注册**、**点击派发**（任一 handler 真跑过后）、**`update_region` 片段重建**、**低频事件的回调任务收尾**
-（`ReadMe.md` §6.12.4：`@scroll` / `@mousemove` / `@mousedrag` / `wheel` 这类每帧都来的事件**被排除**，
-以免整表全量重推把滚动拖成卡顿）。
+本框架 model → widget 走**显式回推**，不是响应式脏标记：`data:` / options 绑定（Select options、
+List / Tree / Table / Cascader 的行 Vec）只在 `sync_view_data` / `sync_view_data_for` 里回推，而它们
+仅被四条路径调用——**视图注册**、**点击派发**（任一 handler 真跑过后）、**`update_region` 片段重建**、
+**低频事件的回调任务收尾**（`ReadMe.md` §6.12.4：`@scroll` / `@mousemove` / `@mousedrag` / `wheel` 这类
+每帧都来的事件**被排除**，以免整表全量重推把滚动拖成卡顿）。
 
 - 异步回投、定时器 tick 回调（如 `FrameAnimation` / `Timer` 的 `@triggered`）、后台线程写完模型都**不在**上述路径里，
   表现为「模型已变、画面要等下一次点击才更新」——此时必须显式调一次 `request_data_sync`。
-- 只改 `{{}}` 属性绑定（text / value 等）**无需**调用，回调收尾会自动重放绑定（这一步对所有事件都执行）。
+- 只改 `{{}}` 属性绑定（text / value 等）**无需**调用，回调收尾会自动重放绑定（这一步对所有事件都执行，
+  M25 后是按字段值快照的**最小**重放，未变字段整条跳过，终值与全量一致）。
+- ⚠ 改了**行数据**又走回调收尾时，M25·B4 后还要看脏集：视图参与脏集协议（`#[view]` 宏生成 `dirty_fields`）
+  而脏集为空 ⇒ 这一整轮回灌会被**跳过**。因此集合变更后请 `mark_dirty("字段名")`，或干脆显式
+  `request_data_sync(view_id)`（后者永远全量，不依赖脏集）。
 - **为什么不直接 `sync_view_data(view_id).await`**：该方法要异步锁视图的 `view_ref`，而回调
-  （`handle_callback`）执行期间正持着同一把锁，回调内直接 await 即自死锁。`request_data_sync` 全程
-  只碰 `ui_sender` 无界通道、不取任何视图锁，消息被取出时那把锁已释放，故**在回调内调用亦安全**。
+  （`handle_callback`）执行期间正持着同一把锁，回调内直接 await 即自死锁（现已被降级为「转投消息、
+  下帧生效」，但语义仍是「这帧不做」，故显式要求立刻上屏仍应写 `request_data_sync`）。`request_data_sync`
+  全程只碰 `ui_sender` 无界通道、不取任何视图锁，消息被取出时那把锁已释放，故**在回调内调用亦安全**。
 - ⚠ **高频源请自行节流**：该消息不参与鼠标事件的合并，逐帧 / 逐包投递会在无界通道里积压成一串
   「数据回推 + 绑定重放 + 渲染」，画面要等队列排空才追上。
 
@@ -289,5 +323,6 @@ async fn on_delete(&mut self, event: &Event) {
 - [Container 容器](container.md)
 - [Canvas 画布](canvas.md)
 - [Timer 定时器](timer.md)
+- [表达式绑定 bindingExpression](binding_expression.md)
 
 > 事件分发流程图见仓库根 `ReadMe.md` §6.6。

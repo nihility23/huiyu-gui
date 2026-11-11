@@ -1910,16 +1910,22 @@ opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量
    取值裸写合法。⇒ 文档措辞按实测写（「必须加引号，裸写会 panic」），并由
    `composite_gravity_value_requires_quotes` 常驻钉住；将来若给词法器放开 `|`，该测试会红并提醒
    同步放开文档。
+   > **2026-11-11 更正（口径已复核，勿再按上面第 4 条施工）**：该条写「实测钉死」但结论已不成立——
+   > M25·A5 早已把 `tokenizer.rs` 的「未识别字符」分支改为「跳过该非法片段 + `warn_lex_once` 去重告警」，
+   > 裸写组合值**不再 panic**，而是退化成 `AttrValue::Values(len==2)` ⇒ 落到 `gravity` 取值口即
+   > 「该轴未声明」逐级回落（**写了不响**）。`composite_gravity_value_requires_quotes` 现断言的正是
+   > 「不 panic 但不生效」，`documents/container.md` 与 [Roadmap · M29·G7](Roadmap.md#m29--布局能力补齐p1进行中)
+   > 的措辞已同步改写；「组合值必须加引号」这一结论本身不变。
 
 ### 本批未覆盖面（已回登记为未完成项，勿当作已交付）
 
 | 档 | 缺口与实测依据 |
 |----|----------------|
 | **G1b** | 走 `layout_util.rs` 自建件落位的 9 类自绘容器（`Table` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `Splitter` / `ScrollView` / `FloatLayout`）**尚未**消费 `gravity` / `justify-content`。实测形态更细一层：`layout_util.rs` 内 `gravity` 与 `h-align` **零命中**，需要对齐的容器各自读逐轴且各写各的回落（`tab.rs:4077`/`:4138` 直接 `attributes.get("h-align")`、`list.rs:413`、`tree.rs:1827`、`widget_trait.rs:12491` 读 `v-align`），而 `FloatLayout` / `Dialog` / `Drawer` 这类走绝对定位者本就**无交叉轴语义** ⇒ 接入只能复用 `locate.rs` 的三个回落函数、**不得**另造词表，且无交叉轴语义者须在文档里**明确列为不适用**而不是留成静默无效 |
-| **G1c** | **五处同步的 ⑤ 演示页未做** —— example 资产与源码内 `justify-content` / `gravity` 零命中 ⇒ G0/G1 的同步口径**尚未闭环** |
+| **G1c** | ~~**五处同步的 ⑤ 演示页未做**~~ **已于 2026-11-11 交付** —— 页面 `huiyu-gui-example/assets/ui/ac/layout_justify.ui` + 视图 `src/view/layout_justify.rs`（含 5 条常驻测试与入口门禁），实机两只 oracle `scripts/m29_g1c_log.ps1` / `scripts/m29_g1c_census.ps1` 双双 PASS 且读数与本页金标逐位相等 ⇒ ⑤ 补齐后 G0/G1 的同步口径就此闭环。详情见 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中) 的 G1c 条与「G1c 实机读数闭环」条 |
 | **G6** | `opacity` 仍未接线（缺 Widget trait 级 alpha 通道），当前以门禁⑭ 例外表带理由认领 |
-| **G7** | 词法器未放开 `|` ⇒ 组合值裸写仍 panic，只能加引号 |
-| 判据 1 | `scripts/verify_layout_parity.ps1` **未跑**（需 GUI 会话做截屏比对）⇒「既有页面像素级不变」现阶段只有无头证据 |
+| **G7** | 词法器未放开 `|` ⇒ 组合值裸写**静默不生效**（M25·A5 后不再 panic，见上方第 4 条的更正），只能加引号 |
+| 判据 1 | ~~脚本**未跑**（需 GUI 会话做截屏比对）⇒「既有页面像素级不变」现阶段只有无头证据~~ **2026-11-11 已跑通**：`-NoBuild` 下 client 2160x1440 / dpi 192 / scale 2.00，三张截图齐 ⇒ exit 0；四宿主等值读数与该脚本首次执行暴露的两条真缺陷见 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中) 判据 1 |
 
 ### 立项口径更正（G5 别名，勿再按原判断施工）
 

@@ -51,4 +51,68 @@ VLayout {
         Label { text: "备注信息" width: match_parent height: match_parent font-size: 16px }
         Switch { width: match_parent height: match_parent }
     }
+
+    # ===== M29·G3 跨格 / 流向 / 响应式列数 / 单元格内对齐 =====
+    # 上方三个网格是**改造前的既有用法**（只写 columns + space + match_parent 子件），
+    # 刻意一字不改地留在页面上：它们与下面四个新网格同屏，改版前后对照即零回归的现场证据。
+    Label { text: "跨格合并（col-span / row-span）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    GridLayout {
+        width: 420px
+        height: 200px
+        columns: 4
+        space: 10px
+        background-color: #f0f9eb
+        Label { text: "横跨两列" col-span: 2 width: match_parent height: match_parent font-size: 16px }
+        Label { text: "B" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "C" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "纵跨两行" row-span: 2 width: match_parent height: match_parent font-size: 16px }
+        Label { text: "E" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "F" width: match_parent height: match_parent font-size: 16px }
+    }
+    Label { text: "列优先填充（flow: column，与首个网格同为 3 列 6 件）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    GridLayout {
+        width: 420px
+        height: 150px
+        columns: 3
+        space: 10px
+        flow: column
+        background-color: #ecf5ff
+        Label { text: "1" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "2" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "3" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "4" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "5" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "6" width: match_parent height: match_parent font-size: 16px }
+    }
+    Label { text: "响应式列数（auto-fit + min-cell-width，拖动窗口宽度看列数变化）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    GridLayout {
+        width: match_parent
+        height: 160px
+        auto-fit: true
+        min-cell-width: 120px
+        space: 10px
+        background-color: #fdf6ec
+        Label { text: "A" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "B" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "C" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "D" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "E" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "F" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "G" width: match_parent height: match_parent font-size: 16px }
+        Label { text: "H" width: match_parent height: match_parent font-size: 16px }
+    }
+    Label { text: "单元格内对齐（容器 h-align/v-align 作整格缺省，子件可覆盖）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }
+    GridLayout {
+        width: 420px
+        height: 180px
+        columns: 3
+        space: 10px
+        padding: 10px
+        h-align: center
+        v-align: center
+        background-color: #fafbfc
+        Label { text: "跟随容器居中" width: 100px height: 28px font-size: 14px background-color: #e1f3d8 }
+        Label { text: "本格覆盖左上" width: 100px height: 28px font-size: 14px h-align: left v-align: top background-color: #fde2e2 }
+        Label { text: "填满整格" width: match_parent height: match_parent font-size: 14px }
+    }
 }
