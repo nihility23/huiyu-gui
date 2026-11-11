@@ -346,6 +346,16 @@ impl PresentSurface for GpuPresent {
             let drained_empty = drained.is_empty();
             // 消费「本帧跑过整树渲染」标志（按本窗 id，由全量渲染入口置位）。
             let full_tree = crate::render3d::collector::take_full_tree_render(window_id);
+            // 消费「视口缓存已失效」标志（update_region 拆除含 Scene3D 的子树时置位）：
+            // 清缓存并强制整幅重合成。必须先于下方「无脏区早退」——否则标志被早退吞掉，
+            // 缓存里的旧 3D 姿态继续每帧合成到新页面上（切页残影根因）。
+            if crate::render3d::collector::take_3d_viewports_invalidated(window_id) {
+                self.cached_viewports_3d.clear();
+                // 上一帧 swapchain 已把旧 3D 固化上屏，仅清缓存不重刷的话残影仍留在
+                // 2D 未重绘区域；置强制标志走一次完整 Clear + 全幅 blit（缓存已空，
+                // 本帧不会重合成任何 3D）覆盖掉。
+                self.needs_full_present = true;
+            }
             let src = w.frame_texture();
 
             let base_dirty = match w.take_present_damage() {

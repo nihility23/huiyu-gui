@@ -14,7 +14,7 @@
 1. [框架简介](#1-框架简介)
 2. [组件总索引](#2-组件总索引)
 3. [快速开始](#3-快速开始)
-4. [`.ui` 文件语法](#4ui-文件语法)
+4. [`.ui` 文件语法](#4-ui-文件语法)
 5. [数据绑定](#5-数据绑定)
 6. [事件与回调](#6-事件与回调)
 7. [布局系统](#7-布局系统)
@@ -37,7 +37,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 - 支持**事件绑定**：`@click` / `@change` 等指向 Rust 异步回调。
 - 不支持继承，采用**组合复用**架构；渲染基于 tiny-skia（CPU），增量脏矩形 + 持久画布（2D
   图层模型与管线详见 [§3.6](#36-2d-图层模型与渲染管线)）；
-  桌面呈现层可选启用 **wgpu GPU swapchain**（`gpu` feature，详见 [§3.4](#34-gpu-呈现层feature-gpu)）。
+  桌面可选启用 **wgpu GPU 直出**（GPU 光栅 + swapchain 呈现，`wgpu` / `3d` feature，详见 [§3.4](#34-gpu-直出后端wgpu--3d-feature)）。
 
 ---
 
@@ -3626,8 +3626,11 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 
 ## 12. Roadmap
 
-完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（2026-11-09 起全部
-里程碑已关闭，无进行中条目）；已完成基线、各里程碑全记录与余项销项明细
+完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（**当前进行中：
+M25 · 表达式绑定与字段级最小回灌** 与 **M29 · 布局能力补齐**（G0 + G1 已于 2026-11-10 交付归档）；
+2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力
+整批登记为 **M26–M37**，判据已定、开工顺序待点名（M29 已被点名并部分交付），其中 M28 / M30 / M37 含未拍板不得开工的前置项；
+2026-11-09 曾按用户指示将当时全部里程碑关闭）；已完成基线、各里程碑全记录与余项销项明细
 （[2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）
 归档于 **[RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**；里程碑概览：
 
@@ -3739,6 +3742,70 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
   `Event::stop_propagation` + DSL `stop-propagation` 属性（catalog `UNIVERSAL_ATTRS`）+ `global_api`
   双通道门面（core 631 测全绿；example 演示页 `ac/bubble_stop`）；N1–N4 维持已定案
   （不做预设组件默认阻断，保持零行为变化），⑤ 实机手感随 2026-11-09 关闭结清
+- **M25 · 表达式绑定与字段级最小回灌（P1，进行中）**：2026-11-10 立项（触发来源：对照 QML 能力盘点的
+  选型结论）。目标两半同批——`{{}}` 支持表达式（四则/比较/逻辑/三元/白名单函数，独立子词法器绕开主
+  skip 表吞 `,` 与未知字符 panic 两处硬约束）+ 回调收尾由「全量绑定重放 + 全量行数据回灌」降为
+  **按字段最小回灌**（标量走值快照自动 diff，集合走 `mark_dirty` 显式脏集；高频档分案不动 M23 定案）。
+  **A0 为前置记账档**：先把 `perf|callback` 的 `bindings=` 拆成 `attr=`/`layout=`/`sync=` 三栏并按实测
+  占比决定 B 组深度。范围与判据见 [Roadmap.md · M25](huiyu-gui/roadmap/Roadmap.md#m25--表达式绑定与字段级最小回灌p1进行中)
+- **M26–M37 · 对照 QML 盘点立项批次（2026-11-10 登记，M29 已部分开工）**：P0–P3 四档 + 布局 L1/L2/L3 整批立项，
+  各条含「触发来源 / 现状核实（带行号）/ 条目 / 可执行判据 / 五处同步适用性 / 边界与不做」。
+  批次通用口径（五处同步适用性判法、与 M25 的依赖、既有定案不复推清单）与建议开工顺序见
+  [Roadmap.md · 对照 QML 盘点立项批次](huiyu-gui/roadmap/Roadmap.md#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)
+- **M26 · 状态机与隐式动画（P0，待开工）**：`VisualState` / `VisualStateTransition` / `ImplicitAnimation`
+  三新件；补间**复用既有 `PropertyAnimation` 执行器**，只新增「赋值拦截 + 按 (target, property) 查声明表」，
+  且高频写入路径（Scroll/Drag/Input）一律不补间。注意 DSL 不复用已被占用的 `#[state]` 宏语义，
+  并与语义正交的 `BehaviorAnimation`（源量联动映射）显式区分命名。
+  见 [Roadmap.md · M26](huiyu-gui/roadmap/Roadmap.md#m26--状态机与隐式动画p0待开工)
+- **M27 · Loader 动态装载与按需实例化（P0，待开工）**：运行期按 `active: {{}}` 装载/卸载 `.ui` 子树，
+  未激活不建 widget、不请求资源；装载必须复用 `build_widgets_recursive`（含四处绑定登记点），
+  卸载必须与 `attr_bindings` / `field_attrs` 成对失效（泄漏判据：反复装卸 1000 次无单调增长）。
+  见 [Roadmap.md · M27](huiyu-gui/roadmap/Roadmap.md#m27--loader-动态装载与按需实例化p0待开工)
+- **M28 · 自定义组件对外契约（P2，待拍板）**：`signal` / `required property` / `property alias` 三项，
+  信号派发复用 `invoke_callback` 而不新建第二条链。**须先显式重开 M22 登记的「不做」边界**方可开工。
+  见 [Roadmap.md · M28](huiyu-gui/roadmap/Roadmap.md#m28--自定义组件对外契约p2待拍板)
+- **M29 · 布局能力补齐（P1，进行中）**：**G0 + G1 已交付（2026-11-10）**——G0 把 `align` / `gravity`
+  从 `UNIVERSAL_ATTRS` 的**空头登记**改为 locate 真正消费的**双轴复合简写**（逐轴回落链「子件显式 > 子件简写 >
+  容器显式 > 容器简写 > left/top」，词表源复用 `Gravity` 枚举而不另造词汇），`border-style` 同批摘除，
+  并新增**门禁⑭**「`UNIVERSAL_ATTRS` 每项必须有消费点」防复发；G1 交付 `justify-content` 六档主轴分布
+  （仅 `HLayout`/`VLayout`；与 `weight` 互斥、负 slack 钳 0、`wrap_content` 自动退化；缺省值逐位等于改造前行为）。
+  归档见 [RoadmapFinished · M29](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分g0--g12026-11-10)。
+  待开工：G1b 自绘 9 类容器覆盖面、G1c 演示页（五处同步的 ⑤，尚未闭环）、G2 换行（含容器 `wrap_content`
+  尺寸估算同批改）、G3 `GridLayout` 跨格 / `flow: column` / `auto-fit` / 单元格内对齐、G4 懒切页
+  `StackLayout`、G5 `Row`/`Column` 别名（**立项口径经核实为假，定档前不得开工**）、G6 `opacity` 接线、
+  G7 词法器放开 `|`（组合值裸写目前直接 panic）。
+  见 [Roadmap.md · M29](huiyu-gui/roadmap/Roadmap.md#m29--布局能力补齐p1进行中)
+- **M30 · 锚点布局体系（P2，待拍板）**：类 QML `anchors` 的关系定位（`anchor-*-to` / `anchor-margin-*` /
+  `fill-to` / `center-in`），使窗口任意缩放不破版；需依赖图求解 + 环检测，落点在 `locate` 之前。
+  **两条未拍板不得开工**：① anchors 与 `weight` / 交叉轴对齐 / M29 分布同时作用的优先级覆盖表；
+  ② 作用域只做 `FloatLayout` 内（建议先做）vs 全容器通用。不做 `ConstraintLayout`。
+  见 [Roadmap.md · M30](huiyu-gui/roadmap/Roadmap.md#m30--锚点布局体系p2待拍板)
+- **M31 · 数据密集视图基座（P1，待开工）**：List/Tree 补上 Table 已有的视口裁剪，抽公共
+  「可视区间 + 委托回收」基座供 List/Tree/`GridView` 三家共用，另加排序过滤代理（数据侧 `index→source`
+  映射，不重排数据）。现状依据：Table 已按 `start_row..visible_rows` 裁剪，List/Tree 仍全量遍历。
+  见 [Roadmap.md · M31](huiyu-gui/roadmap/Roadmap.md#m31--数据密集视图基座p1待开工)
+- **M32 · 通用手势识别层（P1，待开工）**：Tap/DoubleTap/LongPress/Pan/Swipe/Pinch/Rotate 识别器 +
+  互斥仲裁表；新增 `EventType` 必须同步 `from_str` 与高频分档；既有私有实现（SwipeLayout/Slider/
+  ScrollView）**不做**大爆炸替换。见 [Roadmap.md · M32](huiyu-gui/roadmap/Roadmap.md#m32--通用手势识别层p1待开工)
+- **M33 · 键盘导航、声明式动作与无障碍最小集（P1，待开工）**：焦点链与 `tab-index`、模态焦点封闭与归还、
+  `Action` + `shortcut` 一份定义多处引用、无障碍**只做数据面**（`accessible-*` + 可查询树，
+  不含 UIA/AX/ATK 平台桥接）。框架现状是「有聚焦态、无焦点链」。
+  见 [Roadmap.md · M33](huiyu-gui/roadmap/Roadmap.md#m33--键盘导航声明式动作与无障碍最小集p1待开工)
+- **M34 · 样式与视觉能力补齐（P2，待开工）**：`Style` 选择器块（tag/.class/#id/后代四类 + 层叠定案表）、
+  跟随系统深浅色（core 出一个 `system_color_scheme()` 抽象，四端各实现）、效果层
+  （`backdrop-blur` / glow / alpha-mask，**先过三后端成本闸门，无数字不实现**）、粒子（离屏 + 一次性纹理）。
+  自定义 shader 登记不做。见 [Roadmap.md · M34](huiyu-gui/roadmap/Roadmap.md#m34--样式与视觉能力补齐p2待开工)
+- **M35 · 文本能力补齐（P2，待开工）**：字体回退链与 emoji/图标字体按 run 切段渲染、通用 `elide` +
+  `max-lines`（统一取代各件局部实现）、RTL/bidi 基础、对外 `measure_text` API（必须复用
+  `content_size_with_context` 同一出口）。复杂脚本 shaping 需重依赖，另立条目。
+  见 [Roadmap.md · M35](huiyu-gui/roadmap/Roadmap.md#m35--文本能力补齐p2待开工)
+- **M36 · 应用级能力补齐（P3，待开工）**：i18n（`tr`/`tr_fmt` 只扩 M25 函数白名单两项）、
+  `Settings` 声明式持久化（原子替换）、系统托盘与 OS 通知（四端「可用/降级/不适用」须各有取证）、
+  argv 与单实例（web/Android 语义不适用则文档写死）。见 [Roadmap.md · M36](huiyu-gui/roadmap/Roadmap.md#m36--应用级能力补齐p3待开工)
+- **M37 · 网络与生态（P3，部分待拍板）**：WebSocket（**先出四端实现方案对照表**再写码，受「零 C/FFI」
+  与 wasm 体积约束）、上传下载增强（进度/取消/断点续传）、组件库版本化与命名空间（**须重开 M22 边界**）、
+  `test_driver` UI 自动化门面（是 M33 判据 5 与 M29 判据 1 的执行手段，若那两条先开工则本项提前半档）。
+  见 [Roadmap.md · M37](huiyu-gui/roadmap/Roadmap.md#m37--网络与生态p3待拍板部分)
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

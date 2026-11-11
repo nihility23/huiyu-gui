@@ -147,7 +147,7 @@ async fn on_tree_search(&mut self, event: &Event) {
 | data | 树节点数据（含 `children` 递归字段，`#[key]` 标记唯一键） | — | — | — |
 | id | 字符串标识，供 `global_api::with_tree_by_id` 命令式定位 | string | — | — |
 | checkable | 节点是否显示复选框（`show-checkbox` 为等价别名） | boolean | true / false | false |
-| drop-into | 是否允许把**根层**节点也放入另一节点内部（改父子）；详见[拖拽重排与嵌套搬运](#根层拖拽-平铺换序) | boolean | true / false | false |
+| drop-into | 是否允许把**根层**节点也放入另一节点内部（改父子）；详见[拖拽重排与嵌套搬运](#根层拖拽--平铺换序) | boolean | true / false | false |
 | default-expand-all | 数据首次到达时展开全部节点（优先于另两个展开属性） | boolean | true / false | false |
 | default-expand-level | 默认展开到第 N 层（根层为第 1 层） | number | ≥ 0 的整数，`0` / `1` 为不展开 | 0 |
 | default-expanded | 默认展开的节点索引路径 | string | 如 `"0,1/0"`（`/` 分层、`,` 分条） | — |
