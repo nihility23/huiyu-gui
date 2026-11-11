@@ -73,6 +73,9 @@ impl Launcher {
     /// 表达式绑定：`{{}}` 里写算术/比较/三元/函数与模板混排的独立演示页（M25·A 组，见 view/binding_expression.rs）
     #[callback] pub async fn goto_binding_expression(&mut self) { enter("ui/ac/binding_expression"); }
     #[callback] pub async fn goto_layout_parity(&mut self) { enter("ui/ac/layout_parity"); }
+    /// 主轴分布与 gravity 简写：`justify-content` 六档 + `gravity` 逐轴回落链的独立演示页
+    /// （M29·G1c，五处同步的 ⑤，见 view/layout_justify.rs）
+    #[callback] pub async fn goto_layout_justify(&mut self) { enter("ui/ac/layout_justify"); }
     #[callback] pub async fn goto_custom_component(&mut self) { enter("ui/ac/custom_component"); }
     #[callback] pub async fn goto_microphone(&mut self) { enter("ui/ac/microphone"); }
     #[callback] pub async fn goto_network(&mut self) { enter("ui/ac/network"); }

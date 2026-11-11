@@ -3882,10 +3882,12 @@ M25 · 表达式绑定与字段级最小回灌**（A/B/C 三组与判据 1–8 �
   并新增**门禁⑭**「`UNIVERSAL_ATTRS` 每项必须有消费点」防复发；G1 交付 `justify-content` 六档主轴分布
   （仅 `HLayout`/`VLayout`；与 `weight` 互斥、负 slack 钳 0、`wrap_content` 自动退化；缺省值逐位等于改造前行为）。
   归档见 [RoadmapFinished · M29](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分g0--g12026-11-10)。
-  待开工：G1b 自绘 9 类容器覆盖面、G1c 演示页（五处同步的 ⑤，尚未闭环）、G2 换行（含容器 `wrap_content`
+  **G1c 演示页已于 2026-11-11 交付**（`ac/layout_justify`：六档分布 + 六例简写 + 5 条常驻无头测试 +
+  两只实机读数脚本 `m29_g1c_log.ps1` / `m29_g1c_census.ps1`，读数与金标逐位相等）⇒ 五处同步的 ⑤ 就此闭环。
+  待开工：G1b 自绘 9 类容器覆盖面、G2 换行（含容器 `wrap_content`
   尺寸估算同批改）、G3 `GridLayout` 跨格 / `flow: column` / `auto-fit` / 单元格内对齐、G4 懒切页
   `StackLayout`、G5 `Row`/`Column` 别名（**立项口径经核实为假，定档前不得开工**）、G6 `opacity` 接线、
-  G7 词法器放开 `|`（组合值裸写目前直接 panic）。
+  G7 词法器放开 `|`（组合值裸写自 M25·A5 起**不再 panic**，而是**静默不生效**，故仍必须加引号）。
   见 [Roadmap.md · M29](huiyu-gui/roadmap/Roadmap.md#m29--布局能力补齐p1进行中)
 - **M30 · 锚点布局体系（P2，待拍板）**：类 QML `anchors` 的关系定位（`anchor-*-to` / `anchor-margin-*` /
   `fill-to` / `center-in`），使窗口任意缩放不破版；需依赖图求解 + 环检测，落点在 `locate` 之前。

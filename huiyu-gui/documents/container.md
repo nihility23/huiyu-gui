@@ -121,11 +121,19 @@ VLayout {
 | `gravity: center` | `h-align: center` + `v-align: center` | 双轴都定 |
 | `gravity: bottom` | 仅 `v-align: bottom` | **只定垂直轴**，水平轴继续回落容器默认（不会把另一轴拽回 left） |
 | `gravity: center_horizontal` | 仅 `h-align: center` | 连字符写法 `center-horizontal` 同等有效 |
-| `gravity: "left\|bottom"` | `h-align: left` + `v-align: bottom` | `\|` 不在词法器的标识符字符集内，**组合值必须加引号**，裸写会 panic |
+| `gravity: "left\|bottom"` | `h-align: left` + `v-align: bottom` | `\|` 不在词法器的标识符字符集内，**组合值必须加引号**——裸写不报错但**静默不生效**（见下文「常见问题」） |
 
 回落优先级（逐轴独立判定）：**子件显式 `h-align`/`v-align` > 子件 `gravity` > 容器显式 `h-align`/`v-align` > 容器 `gravity` > `left` / `top`**。
 词汇表为 `left` / `right` / `top` / `bottom` / `center` / `center_horizontal` / `center_vertical`，
 不可识别的词按「该轴未声明」逐级回落，不猜方位。
+
+> 🧪 **现场验证**：示例中心 → 「分布与对齐简写」卡片（或品牌栏「分布与对齐 →」按钮）对应
+> `huiyu-gui-example/assets/ui/ac/layout_justify.ui`。上半区把 `justify-content` 六档排在**同一把尺子**上
+> （每行容器 400px + 三枚 100px 子件、无 `space` ⇒ 余量恒 100px，与 `locate.rs` 的无头金标同一道算题），
+> 实机相邻间距读数 `100 / 100 / 100 / 150 / 133.333 / 125`、前置余量 `0 / 100 / 50 / 0 / 16.667 / 25`；
+> 下半区六个 200×40 的 `BoxLayout` 宿主逐个演示简写取值形态与逐轴回落链。读数脚本
+> `scripts/m29_g1c_log.ps1`（取 `Label::render` 的布局盒，小数精确）与 `scripts/m29_g1c_census.ps1`
+> （像素普查，负责日志里根本没有的宿主绝对框）。
 
 
 ### BoxLayout（堆叠布局）
@@ -285,7 +293,7 @@ VLayout {
 - **`ScrollView` 内容宽度比容器窄**：内容宽 = 容器宽 − 10px 滚动条独占列，`width: match_parent` 的子件贴到的是内容区右缘而非滚动条上。
 - **`weight` 在滚动容器里的余量从哪来**：`ScrollView` 内容的**根容器**按视口高度参与分配，根上的 `weight` 子件能撑满可视区；再往里的嵌套容器拿到的是按内容算出的自然高度，其 `weight` 只能在自然高度内分余量（结果通常接近不生效）。想做「页脚贴底」这类布局，把 `weight` 写在根容器层。
 - **`justify-content` 写了没反应**：按顺序排查四种情形 —— ① 写在了 `Tab` / `Dialog` / `Drawer` / `Splitter` / `List` / `Tree` / `Table` 的模板里（自绘容器暂不消费它）；② 写在了 `BoxLayout` / `GridLayout` 上（无主轴）；③ 容器是 `wrap_content`（余量本就是 0）；④ 主轴方向还有 `weight` 子件（互斥）。
-- **`gravity: left|bottom` 直接把界面打死**：`|` 不在词法器的标识符字符集内，裸写组合值走的是「未识别字符」**panic** 分支（不是静默忽略）。组合值必须整体加引号 —— `gravity: "left|bottom"`。单个方位词、以及 `center_horizontal` 这类连字符写法都可裸写。
+- **`gravity: left|bottom` 写了不响**：`|` 不在词法器的标识符字符集内，裸写组合值走的是「未识别字符」分支。该分支自 M25·A5 起**不再 panic**（旧行为会在 GUI 里打死 UI 线程），改为跳过该片段 + 去重告警 ⇒ `left` 与 `bottom` 退化成多值，落到 `gravity` 的取值口即「该轴未声明」逐级回落 —— **静默失效，比报错更难查**。组合值必须整体加引号 —— `gravity: "left|bottom"`。单个方位词、以及 `center_horizontal` 这类连字符写法都可裸写。放开裸写是 M29·G7，未放开前此约束由常驻测试 `composite_gravity_value_requires_quotes` 钉住。演示页 `huiyu-gui-example/assets/ui/ac/layout_justify.ui` 刻意**不写**裸版本（那会是个误导示范）。
 
 ### 实现位置
 

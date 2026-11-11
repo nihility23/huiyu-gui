@@ -160,6 +160,9 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   `#[logos(skip r"[ \t\n\r,;]+")]`（`:115`）会把函数实参的 `,` 当属性分隔符吞掉；词法器遇未识别字符
   **直接 `panic!("Unexpected character in UI file")`**（`:278`，该处注释记载了历史上 logos Err
   打死 UI 线程整窗卡死的事故）。⇒ 表达式**不可能**沿用主词法器，必须独立子词法器（定案 A1）。
+  **2026-11-11 注**：该 panic 已由本里程碑 **A5** 取消（现分支＝「跳过该非法片段 + `warn_lex_once`
+  去重告警」，定位以 `tokenizer.rs` 的 `Err(_) =>` 臂为准）⇒ 立项依据成立，但**引用时勿再把
+  「未识别字符会 panic」当作当前行为**（M29·G7 与 `documents/container.md` 的旧措辞已同批改过）。
 - **取值面只认精确字段名**：`#[view_impl]` 生成的 `get_field_inner` 是 `match name { "字段" => .. }`
   字符串臂（`huiyu-gui-macros/src/lib.rs:1180`、臂生成 `:1049`），**无路径拆分** ⇒ `a.b` 本期不做。
 - **收尾三段的真实成本**（每个回调之后，`invoke_callback` 尾部 ①② + `run_round` 尾部 ③）：
@@ -733,7 +736,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **触发来源**：QML Layouts 对照 + 用户 2026-11-10「布局新增项」选型（＝盘点里的 L1 + L2 档）；
 > 同日用户「按收益最大化，先开始一部分」点名开工 ⇒ **G0 + G1 已交付**，依维护规则第 4 条归档于
 > **[RoadmapFinished · M29](RoadmapFinished.md#m29--布局能力补齐p1已交付部分g0--g12026-11-10)**；
-> 本段只留未完成项（G1b / G1c / G2 / G3 / G4 / G5 / G6 / G7）。
+> 本段只留未完成项（G1b / G2 / G3 / G4 / G5 / G6 / G7）；**G1c 演示页 2026-11-11 补齐**（见下）。
 > **一句话目标**：补齐**主轴分布 / 换行 / 网格跨格 / 懒切页容器**，**不新增第二套布局引擎**。
 > **优先级依据**：P1 —— 不解锁新范式但天天用到；且完全不动 locate 主结构，风险面最小。
 >
@@ -774,9 +777,21 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   **明确列为不适用**，而不是留成静默无效。
   判据：有交叉轴语义的容器各一条「容器 `gravity` 生效」金标 + 不适用清单进 `documents/container.md`
   + 门禁⑭ 覆盖面不回退。
-- [ ] **G1c 演示页（五处同步的 ⑤，本批未做）**：`huiyu-gui-example` 内 `justify-content` 六档落位与
-  `gravity` 简写**无任何演示**（实测全仓 `.ui` 与 example 源码零命中），本批只动了 ③`UNIVERSAL_ATTRS`
-  + ④`documents/container.md` ⇒ **⑤ 补齐前 G0/G1 的同步口径不算闭环**（也是实机手感验收的前置）。
+- [x] **G1c 演示页（五处同步的 ⑤，2026-11-11 交付）**：补上 G0/G1 此前**只存在于无头金标**的实机面。
+  页面 `huiyu-gui-example/assets/ui/ac/layout_justify.ui` + 视图 `src/view/layout_justify.rs`
+  （根为 `VLayout`、原地导航，与 `layout_parity` 同一口径），入口两处：launcher **品牌栏固定按钮**
+  `分布与对齐 →`（脚本用）与卡片网格的「分布与对齐简写」卡片（人手用）。上半区 `justify-content` 六档、下半区 `gravity` 六例
+  （组合值 `"a|b"` / 单轴值 / 两轴都定 / 连字符写法 / 容器简写作默认被子件简写覆盖 /
+  子件显式 `h-align` 压过简写而另一轴仍走简写）——**刻意做成固定尺子**：每行容器 400px +
+  三枚 100px 子件、无 `space` ⇒ 主轴余量恒 100px，与常驻金标
+  `justify_content_distributes_main_axis_free_space` 是**同一道算题**，落位数字可逐位对照而非另抄一份。
+  页面自身由 5 条常驻无头测试钉住（`layout_justify_view_is_registered_and_layout_root` /
+  `g1c_page_declares_every_delivered_semantics`（覆盖面 + 取值形态）/
+  `g1c_page_reproduces_the_headless_justify_gold_numbers`（把页面 DSL 直接喂给 `locate`）/
+  `g1c_page_places_gravity_cells_per_the_fallback_chain` /
+  `g1c_entry_is_pinned_in_the_non_scrolling_brand_bar`（入口门禁）），
+  example 常驻测试现 **53 测全绿**（本页贡献 5 条）。裸写 `left|bottom` 的失效形态属 G7、已由
+  `composite_gravity_value_requires_quotes` 钉住 ⇒ **不**在页面上写裸版本（那会是「写了不响」的误导示范）。
 - [ ] **G2 换行**：`flex-wrap: true` + `line-spacing` ⇒ 属性名**定死为 `flex-wrap`**，与尺寸关键字
   `wrap_content` 在阅读上区分开。**真实成本不在排布循环**，而在容器 `wrap_content` 尺寸估算须按行数
   扩展（`content_size_with_context`，`:1722` 一带的注释正是「历史上 wrap_content 与未写该属性混为一谈」
@@ -806,16 +821,20 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   （`widget_trait.rs` 里 `TODO: Widget trait 暂不支持 opacity` 是硬前提），还要与伪类色、`Label` 自绘、
   动画目标属性三处对齐口径 ⇒ 与「不动主结构」的批次约束冲突，故单独成档；接上后**必须**同步摘除例外条目
   （否则 `universal_attr_exceptions_are_still_needed` 反向追踪会红）。
-- [ ] **G7 词法器放开 `|`**：组合值 `gravity: left|bottom` 当前**必须加引号**，裸写走
-  `tokenizer.rs:278` 的「未识别字符」分支**直接 panic**（该处注释记载了历史上同类 panic 曾在 GUI 里打死
-  UI 线程致整窗卡死的事故）。放开须与 M25·A1 子词法器同批评估 —— `px|hx|dp|pt|xh` 的 Unit 规则会与 `|`
-  抢最长匹配。`composite_gravity_value_requires_quotes` 常驻钉住现状态，改动时它会变红并提醒同步
+- [ ] **G7 词法器放开 `|`**：组合值 `gravity: left|bottom` 当前**必须加引号**才能生效。裸写**不再 panic**
+  —— M25·A5 已把 `tokenizer.rs` 的「未识别字符」分支（现 `:297`–`:317`，行号随该文件改动漂移，以
+  `Err(_) =>` 臂定位）改为「跳过该非法片段 + `warn_lex_once` 去重告警」（游标由 logos 的 `error()`
+  前跳到字符边界，**绝不能再手动 `bump`**，否则会命中 logos 的 `is_boundary` 断言）；后果是
+  `left` 与 `bottom` 退化成 `AttrValue::Values(len==2)`，落到 `gravity` 的取值口即「该轴未声明」
+  逐级回落 ⇒ 现状态从「炸」变成**写了不响**（静默失效，同样要防）。放开须与 M25·A1 子词法器同批评估
+  —— `px|hx|dp|pt|xh` 的 Unit 规则会与 `|` 抢最长匹配。`composite_gravity_value_requires_quotes`
+  （`locate.rs`，注释已按现状态改写）常驻钉住「组合值必须加引号」这一结论，改动时它会变红并提醒同步
   `documents/container.md` 的措辞。
 - [ ] **五处同步适用性**（G0/G1 已按此执行，实测结果记在下）：G0/G1/G2/G3 的属性**由 locate 泛化消费**
   ⇒ 只进 `UNIVERSAL_ATTRS` + ④⑤，**不进 `ATTRS` 字母序、不建工厂臂、不改组件结构体**（这正是 G0 里
   `align`/`gravity` 被误登记的成因）。**G0/G1 实际落地为**：③ `UNIVERSAL_ATTRS`（加 `justify-content`、
   摘 `border-style`）+ ④ `documents/container.md` + **门禁⑭**（泛化消费属性新增的长期守卫）；
-  ⑤ 演示页**未做** ⇒ 挂 G1c。G1b/G6/G7 同为泛化消费，改 `locate` / 词法器即可，不动五处中的 ①②③；
+  ⑤ 演示页**已于 2026-11-11 由 G1c 补齐** ⇒ G0/G1 的同步口径就此闭环。G1b/G6/G7 同为泛化消费，改 `locate` / 词法器即可，不动五处中的 ①②③；
   G4 新增 tag ⇒ ①②③④⑤ 全适用；G5 在定档后重估。
 
 **验收判据**
@@ -824,7 +843,26 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
    全绿；**未启用新属性时所有既有页面像素级不变**（新属性默认值必须等于当前行为）。
    **G0/G1 部分状态**：无头侧已实证（全仓 `.ui` 中 `gravity`/`justify-content`/`border-style` 使用量实测
    0，`c1_styled_fixed_point_over_corpus` 与 `every_shipped_ui_asset_parses` 两条语料级测试继续绿）；
-   **但 parity 脚本本身尚未跑**（需 GUI 会话）⇒ 见下方 `[~]`。
+   **GUI 侧 2026-11-11 已跑通**（`-NoBuild`，client 2160x1440 / dpi 192 / scale 2.00，三张截图齐 ⇒ 出口 0）。
+   **实测读数**（四个宿主同一份 `ParityPane` 声明，`Label::render` 布局盒 · logical px）：
+
+   | 宿主 | A 行 | B 行 | weight 行 | A→B / B→weight 间距 |
+   |---|---|---|---|---|
+   | ① Tab 页模板 | `40,198 480x24` | `40,234 480x24` | `40,270 480x418` | 12 / 12 |
+   | ④ Splitter 面板 | `564,156 194.72x24` | `564,192 194.72x24` | `564,228 194.72x468` | 12 / 12 |
+   | ③ Drawer | `696,48 360x24` | `696,84 360x24` | `696,120 360x572` | 12 / 12 |
+   | ② Dialog | `346,228 400x24` | `346,264 400x24` | `346,300 400x182` | 12 / 12 |
+
+   四宿主完全一致的四条：**间距 12px**（`space: 12px` 逐宿主等值）·**hidden 行既不建件也不占位也不占 gap**
+   （A/B 直接相邻，且红色 `#f56c6c` 连通域在普查中**恒为 0**）·**左 16 右 4**（`padding-left/right`，
+   Tab 宿主左缘 40 = 16 外容器 + 8 tab 页内缩 + 16 pane，右缘 520 = 524−4；Drawer/Dialog 面板左 36 右 24
+   ⇒ 差值恒 12 = 16−4，宿主自身留白另计）·**下缘 8**（Drawer weight 底 692 ⇒ 720−692 = 28 = 20+8）。
+   **取证手段（两个独立 oracle 互证，均为脚本产数、非目测）**：`scripts/m29_parity_census.ps1`
+   对三张截图做 LockBits + 连通域普查得矩形表；`scripts/m29_parity_log.ps1` 抓 debug exe 的
+   `Label::render` / `Button::render` 行得布局盒。**两者口径必须区分并如实留因**：普查宽度是
+   **绘制范围**而非布局盒 —— `label.rs:344` 按 `max(self.width, 文本实测宽 + 2)` 画背景（防残影机制），
+   文本比盒子宽的行会**画出界**（实测 Splitter 宿主 B 行普查 199 vs 布局盒 194.72，A 行两者相等），
+   这是 M29 之前就存在的组件行为、非本轮引入的布局漂移；**判布局一律以 `Label::render` 为准**。
 2. ✅ **G1 分布金标**（2026-11-10 已交付）：200×400 容器 + 3 个 200×100 子件（`slack = 100`），
    **六档**逐位断言 y（`start` 0/100/200、`end` 100/200/300、`center` 50/150/250、`space-between`
    0/150/300、`space-around` 16.67/150/283.33、`space-evenly` 25/150/275）；另含 `slack < 0` ⇒ 钳 0、
@@ -837,9 +875,41 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 6. 越界绘制 ⇒ `needs_full_render` 必须置位：跨格、换行溢出、负 slack 三种情形各一条测试
    （增量渲染留残影在本案有先例，勿凭手感判断）。
 - [~] 实机：响应式表单页（`flex-wrap` + `justify-content` 随窗口缩放）、四页 `StackLayout` 切换手感。
-- [~] **判据 1 尚未闭环**：`scripts/verify_layout_parity.ps1` 需 GUI 会话做截屏比对，2026-11-10 交付
-  G0/G1 时**未跑** ⇒「既有页面像素级不变」当前只有无头证据（语料级两条测试 + `.ui` 使用量 0 的 grep 实证），
-  脚本跑通即销本项。
+- [x] **判据 1 GUI 侧闭环**（2026-11-11，销 2026-11-10 登记的「脚本未跑」；原条目明写「脚本跑通即销本项」）：
+  `scripts/verify_layout_parity.ps1` 已在本机跑通并出三张截图，读数见上条判据 1。
+  **首次执行即暴露该脚本两条真缺陷**（此前它从未被跑过，故这两条不属于「回归」而属于「脚本本身不可用」）：
+  ① **锚错窗口** —— 用 `$proc.MainWindowHandle` 取句柄，而它在本 app 上解析到 winit 的 13x13
+  `Winit Thread Event Target` 辅助窗（客户区恒 0x0）⇒ 打印 `client: 0x0 px` 后 `New-Object Bitmap(0,0)`
+  抛「参数无效」；现改为按 pid `EnumWindows` 取**最大可见带标题窗**并轮询客户区 ≥200x200
+  （真窗建窗初期 `IsWindowVisible == false`，只拿句柄不足以证明可截可点）。
+  ② **判页 oracle 是否定式 ⇒ 锚错窗时反而「通过」**（假阳性）；改为**正/负成对**后取样点 `504,28` 又踩在
+  `② 打开 Dialog` 按钮**居中标签的白色字形**上 ⇒ 假失败。最终取样点由 `Button::render` 实测按钮盒
+  （`444,11 120x34` / `576,11 120x34`）推到**无字区** `452,28`（= `#409EFF`）与 `636,28`（= `#67C23A`），
+  并在启动中心同坐标取到 `255,255,255` 作为反证（取证脚本 `scripts/m29_oracle_probe.ps1`、
+  `scripts/m29_launcher_probe.ps1`），两页可分辨才算真阳性判据。**判据本身一字未改**。
+  仍未覆盖的部分（如实留因）：本条证的是**四宿主 ParityPane 等值**与「新属性未启用时页面不变」，
+  不是全示例页的像素差分基线 —— 后者归 **M37·W4**（本批末尾判据 3 已把「用 `test_driver` 门面重写 M29 判据 1」
+  列为该条的自证消费项）。
+- [x] **G1c 实机读数闭环（判据 2 的实机镜像，2026-11-11）**：`scripts/m29_g1c_log.ps1`（日志 oracle）
+  与 `scripts/m29_g1c_census.ps1`（像素普查）在同一次采集（client 2160x1440 / dpi 192 / scale 2.00）上
+  双双 PASS·exit 0，读数与无头金标**逐位相等**：六档前置余量 `0 / 100 / 50 / 0 / 16.667 / 25`、相邻间距
+  `100 / 100 / 100 / 150 / 133.333 / 125`（`space-between` 行末件贴容器右缘、`span=400` 签名成立）；
+  `gravity` 六例相对宿主框偏移 `(140,16) (0,16) (70,8) (70,0) (0,0) (0,16)`，行距 pitch `46.00` 由
+  **两对等-dy 行独立测得**而非假设；18 枚尺子件普查绘制尺寸恰 100x30（无防残影膨胀）。
+  改品牌栏加过入口后**重跑判据 1**（`verify_layout_parity.ps1 -NoBuild`）仍 `on the parity page`·exit 0。
+  **两条本轮实测出的取证口径（写死，防下一轮重踩）**：
+  ① **容器不进日志** —— 框架只有 `Label::render` / `Button::render` 两类 debug 日志，`BoxLayout`/`HLayout`
+  宿主框根本不打 ⇒ 凡「相对宿主」的量（`gravity` 的 dy、宿主绝对框）**只能由普查给**，而 lead/gap 全序
+  只能由日志给（普查给不出小数）—— 两只手段不是同一件事测两遍；
+  ② **普查坐标带 1 logical px 截断、与 DPI 无关** —— `label.rs:355` 把绘制矩形按 `self.x as i32` 取整
+  **之后**才乘 scale ⇒ `space-around` 首件布局值 202.66667 画在 202，普查读到 gap `134.0/133.0`
+  而非 133.333；普查容差据此定 1.1（**不是**为凑达标放宽：相邻合法值间隔 8/70，判据灵敏度未降），
+  且**判布局一律以日志为准**。
+  另登记一条入口事实：launcher 卡片网格在 `ScrollView` 内，**默认视口外的行连 `Button::render` 都不出**
+  （实测品牌栏下方只出 3 行 × 5 列）⇒ 脚本按「最后一行」点卡片会**静默点到别的页面**；验收页入口因此
+  必须放品牌栏固定位（新按钮插在 parity 按钮**之前** ⇒ parity 中心仍 `956,44` 不漂移，脚本定点 `774,44`
+  并以 `handler=goto_layout_justify` 作进页正证），该结构由 `g1c_entry_is_pinned_in_the_non_scrolling_brand_bar`
+  常驻钉住。取证脚本 `scripts/m29_g1c_cards.ps1` 即首次踩坑后留下的几何探针。
 - [~] **G1b 覆盖面**：9 类走 `layout_util.rs` 的自绘容器上写 `gravity` / `justify-content` **仍不生效**
   ⇒ G1b 之前，`documents/container.md` 已按实际作用面如实标注「自绘容器暂不消费」，不写成全容器通用。
 

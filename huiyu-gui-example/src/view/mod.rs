@@ -20,6 +20,8 @@ pub mod layout_bind;
 // M25·A 组表达式绑定实机页（算术/比较/三元/函数/模板混排 + 布局通道与内嵌件登记点）
 pub mod binding_expression;
 pub mod layout_parity;
+// M29·G1c 主轴分布与 gravity 简写实机页（justify-content 六档 + gravity 逐轴回落链，五处同步的 ⑤）
+pub mod layout_justify;
 pub mod repeater;
 pub mod custom_component;
 pub mod borderless_window;
