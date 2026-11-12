@@ -1146,6 +1146,37 @@ impl WidgetFactory {
         }
     }
 
+    /// 按 Dialog 的 `name` 显示对话框：遍历所有 view 的 widget_registry，
+    /// 命中同名 Dialog 则注册其 Overlay。
+    pub(crate) fn show_dialog_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_dialog_id_by_name(name) {
+                reg.show_dialog(id);
+            }
+        }
+    }
+
+    /// 按 Dialog 的 `name` 隐藏对话框（注销 Overlay）。
+    pub(crate) fn hide_dialog_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_dialog_id_by_name(name) {
+                reg.hide_dialog(id);
+            }
+        }
+    }
+
+    /// 按 Dialog 的 `name` 切换对话框显隐。
+    pub(crate) fn toggle_dialog_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_dialog_id_by_name(name) {
+                reg.toggle_dialog(id);
+            }
+        }
+    }
+
     /// 通过 ui_name 显示 Drawer（侧滑抽屉）
     /// 遍历所有 view 查找包含 Drawer 的 widget_registry 并显示
     pub(crate) fn show_drawer_by_ui_name(_ui_name: &str) {

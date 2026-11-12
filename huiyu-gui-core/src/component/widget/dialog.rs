@@ -57,6 +57,9 @@ pub struct DialogChild {
 
 /// 通用对话框结构体
 pub struct Dialog {
+    /// 组件名称标识（供 [`find_dialog_id_by_name`](crate::component::widget::widget_trait::WidgetRegistry::find_dialog_id_by_name)
+    /// 按名显隐；DSL 里用 `name: "xxx"` 声明，与 Popup/FloatLayout/SpeedDial 的 `name` 同口径）
+    pub name: String,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -107,6 +110,7 @@ pub struct Dialog {
 impl Dialog {
     pub fn new(x: f32, y: f32, width: f32, height: f32, title: &str) -> Self {
         Self {
+            name: String::new(),
             x, y, width, height,
             title: title.to_string(),
             content: String::new(),

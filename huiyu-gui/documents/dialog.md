@@ -37,12 +37,42 @@ async fn show_dialog(&mut self) {
 上述 `show_dialog_by_ui_name` 按当前视图的 `.ui` 文件定位其中声明的 Dialog。若视图中声明了多个 Dialog，配合 `visible` 属性的运行期更新（`set_widget_attr(widget_id, "visible", "true")`）控制具体弹窗。
 :::
 
+## 按名称打开 / 关闭
+
+给 `Dialog` 写 `name:` 后，可用**按名**的开关 API 精确控制某个对话框（区别于会忽略名称、只命中第一个 Dialog 的 `*_by_ui_name`）。这与 `Popup` / `FloatLayout` / `SpeedDial` 的按名口径一致：
+
+```qml
+Dialog {
+    name: "user_editor"
+    title: "新增用户"
+    # ...
+}
+```
+
+```rust
+// 打开：注册 Overlay 并显示同名 Dialog
+huiyu_gui_core::common::global_api::show_dialog_by_name("user_editor");
+// 关闭：注销 Overlay 并隐藏
+huiyu_gui_core::common::global_api::hide_dialog_by_name("user_editor");
+// 切换：当前可见则隐藏，反之显示
+huiyu_gui_core::common::global_api::toggle_dialog_by_name("user_editor");
+```
+
+| 全局 API | 作用 |
+|----------|------|
+| `show_dialog_by_name(name)` | 打开 `name` 匹配的 Dialog |
+| `hide_dialog_by_name(name)` | 关闭 `name` 匹配的 Dialog |
+| `toggle_dialog_by_name(name)` | 切换 `name` 匹配的 Dialog 显隐 |
+
+底层链路：`WidgetRegistry::find_dialog_id_by_name(name)` 逐个比对 `Dialog.name` 命中 widget id，再转 `show_dialog` / `hide_dialog` / `toggle_dialog`（后者读 `is_visible` 决定方向）。门禁测试：`create_widget_reads_dialog_name`、`find_dialog_by_name_show_hide_toggle`（widget_trait.rs）。
+
 ## Dialog Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | x / y | 弹窗位置（相对窗口） | number (px) | — | — |
 | width / height | 弹窗尺寸 | number (px) | — | — |
+| name | 组件名称标识（供按名显隐，见下文「按名称打开 / 关闭」） | string | — | "" |
 | title | 标题栏文字 | string | — | — |
 | content | 内容文本 | string | — | — |
 | modal | 是否模态（阻塞底层交互） | boolean | true / false | true |

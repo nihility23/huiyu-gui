@@ -103,6 +103,8 @@ Button {
 }
 ```
 
+> **伪类底色默认值**：`:hover` / `:active` 块内**省略 `background-color`** 时，背景默认 `transparent`（不再回落主题的 `button_bg_hover` / `button_bg_normal`），避免悬停 / 选中时把自定义底色盖成主题白底——无需再手写 `background-color: transparent`。显式声明的底色、以及完全没有该伪类块的情形均不受影响。
+
 ### 选中态（:clicked 伪类）
 
 与 `:hover` 对称的 `:clicked` 块声明「点击后锁定的选中态」样式，适合做工具栏高亮、可切换按钮等。点击后按钮保持 `:clicked` 配色，再次点击（`toggle_clicked`）恢复常规态。
@@ -275,7 +277,8 @@ Button {
 | border-color | 边框颜色，支持纯色或渐变（**渐变值须加引号**） | string | 颜色值 / `"linear-gradient(...)"` | — |
 | border-radius | 圆角半径 | number (px) | — | 0 |
 | visible | 是否可见 | boolean | true / false | true |
-| :hover 块 | 悬停态样式块，支持 `background-color` / `border-color` / `color` | — | 颜色值 / 渐变 | 主题色 |
+| :hover 块 | 悬停态样式块，支持 `background-color` / `border-color` / `color`；块内省略 `background-color` 时背景默认 `transparent`（不再回落主题 `button_bg_hover`） | — | 颜色值 / 渐变 | 底色 transparent，其余主题色 |
+| :active 块 | 当前项选中 / 激活态样式块（常驻导航层用），支持 `background-color` / `border-color` / `color` 及 `active-bar-color` / `active-bar-width`；省略 `background-color` 时背景默认 `transparent` | — | 颜色值 / 渐变 | 底色 transparent，其余主题色 |
 | :clicked 块 | 点击后锁定的选中态样式块，支持同上三属性 | — | 颜色值 | 同常规态 |
 | :pressed 块 | 鼠标按住期间的即时态样式块，支持同上三属性（含渐变），松开即恢复 | — | 颜色值 / 渐变 | 主题按下色 |
 

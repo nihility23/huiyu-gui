@@ -10157,6 +10157,20 @@ impl WidgetRegistry {
         None
     }
 
+    /// 按 name 查找 Dialog 的 widget id（供按名显隐门面使用，镜像 find_speed_dial_by_name）
+    pub fn find_dialog_id_by_name(&self, name: &str) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                    if dialog.name == name {
+                        return Some(*id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// 查找第一个 Drawer 类型的 widget id
     pub fn find_drawer_id(&self) -> Option<u64> {
         for (id, widget) in &self.widgets {
@@ -11517,6 +11531,20 @@ impl WidgetRegistry {
         }
     }
 
+    /// 切换 Dialog 显隐（当前可见则隐藏，反之显示）
+    pub fn toggle_dialog(&mut self, id: u64) {
+        let is_visible = self.widgets.get(&id).and_then(|widget| {
+            widget.lock().ok().and_then(|w| {
+                w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>().map(|d| d.is_visible)
+            })
+        }).unwrap_or(false);
+        if is_visible {
+            self.hide_dialog(id);
+        } else {
+            self.show_dialog(id);
+        }
+    }
+
     /// 显示 Drawer（注册 Overlay）
     pub fn show_drawer(&mut self, id: u64) {
         let mut overlay_entry = None;
@@ -12311,15 +12339,19 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             
             if !component.hover_attributes.is_empty() {
                 let hover_attrs = &component.hover_attributes;
-                
-                if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
-                    button.hover_bg_color = Some(color.clone());
+
+                if let Some(color) = pseudo_color(hover_attrs, "background-color") {
+                    button.hover_bg_color = Some(color);
+                } else if !hover_attrs.contains_key("background-color") {
+                    // :hover 块存在但未声明 background-color：默认透明，避免回落主题 button_bg_hover
+                    // 把自定义/透明底色盖成主题白底（此前须手写 `background-color: transparent` 才能抑制）。
+                    button.hover_bg_color = Some("transparent".to_string());
                 }
-                if let Some(AttrValue::String(color)) = hover_attrs.get("border-color") {
-                    button.hover_border_color = Some(color.clone());
+                if let Some(color) = pseudo_color(hover_attrs, "border-color") {
+                    button.hover_border_color = Some(color);
                 }
-                if let Some(AttrValue::String(color)) = hover_attrs.get("color") {
-                    button.hover_text_color = Some(color.clone());
+                if let Some(color) = pseudo_color(hover_attrs, "color") {
+                    button.hover_text_color = Some(color);
                 }
             }
             
@@ -12359,6 +12391,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
 
                 if let Some(color) = pseudo_color(active_attrs, "background-color") {
                     button.active_bg_color = Some(color);
+                } else if !active_attrs.contains_key("background-color") {
+                    // :active 块存在但未声明 background-color：默认透明（与 :hover 同口径），
+                    // 避免选中态回落主题底色盖住当前项原本背景。
+                    button.active_bg_color = Some("transparent".to_string());
                 }
                 if let Some(color) = pseudo_color(active_attrs, "border-color") {
                     button.active_border_color = Some(color);
@@ -15040,6 +15076,10 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             );
 
             // 解析属性
+            // 组件名（供 find_dialog_id_by_name 按名显隐）
+            if let Some(AttrValue::String(s)) = component.attributes.get("name") {
+                dialog.name = s.clone();
+            }
             if let Some(AttrValue::String(s)) = component.attributes.get("title") {
                 dialog.title = s.clone();
             }
@@ -17249,6 +17289,70 @@ mod with_widget_by_id_tests {
             "重建后的新 id 应可命中"
         );
         assert_eq!(text, "第二次");
+    }
+
+    /// 工厂臂应消费 Dialog 的 `name:`：DSL 写 `name: "xxx"` 后 `create_widget` 把它落到
+    /// `Dialog::name`（按名显隐的前提）。同时验证无 `name` 时保持空串（零回归）。
+    #[test]
+    fn create_widget_reads_dialog_name() {
+        use crate::component::widget::dialog::Dialog;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(r#"Dialog { name: "confirm_dlg" title: "提示" width: 400px height: 300px }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0).unwrap();
+        let w = ptr.lock().unwrap();
+        let d = w.as_any().downcast_ref::<Dialog>().expect("应建出 Dialog");
+        assert_eq!(d.name, "confirm_dlg", "DSL name 应落到 Dialog.name");
+        assert_eq!(d.title, "提示");
+
+        // 未写 name 时为空串：不影响既有按 ui_name/按第一个的寻址口径
+        let comps2 = parse_layout(r#"Dialog { title: "无名字" width: 400px height: 300px }"#);
+        let layouts2 = huiyu_gui_ui::tree::locate::locate(&comps2);
+        let ptr2 = crate::component::widget::widget_trait::create_widget(&comps2[0], &layouts2[0], 1.0).unwrap();
+        let w2 = ptr2.lock().unwrap();
+        assert_eq!(w2.as_any().downcast_ref::<Dialog>().unwrap().name, "", "未写 name 应为空串");
+    }
+
+    /// 按名定位 Dialog 后 show/hide/toggle 只作用于同名实例：验证 `find_dialog_id_by_name`
+    /// + registry 的 show_dialog/hide_dialog/toggle_dialog 协同（按名开关的核心链路）。
+    #[test]
+    fn find_dialog_by_name_show_hide_toggle() {
+        use crate::component::widget::dialog::Dialog;
+
+        let mut da = Dialog::new(0.0, 0.0, 400.0, 300.0, "A");
+        da.name = "dlg_a".to_string();
+        let mut db = Dialog::new(0.0, 0.0, 400.0, 300.0, "B");
+        db.name = "dlg_b".to_string();
+
+        let mut reg = WidgetRegistry::new();
+        reg.insert(1, Arc::new(Mutex::new(Box::new(da) as Box<dyn Widget>)));
+        reg.insert(2, Arc::new(Mutex::new(Box::new(db) as Box<dyn Widget>)));
+
+        let visible = |reg: &WidgetRegistry, id: u64| {
+            reg.widgets.get(&id).unwrap().lock().unwrap()
+                .as_any().downcast_ref::<Dialog>().unwrap().is_visible
+        };
+
+        // 按名命中：dlg_b → id 2（而非第一个 dlg_a）
+        assert_eq!(reg.find_dialog_id_by_name("dlg_b"), Some(2), "应按 name 命中对应实例");
+        assert_eq!(reg.find_dialog_id_by_name("missing"), None, "不存在的 name 应返回 None");
+
+        // 只显示 dlg_b：A 保持隐藏
+        reg.show_dialog(2);
+        assert!(!visible(&reg, 1), "未指定的 dlg_a 不应被打开");
+        assert!(visible(&reg, 2), "dlg_b 应已显示");
+
+        // toggle：可见 → 隐藏
+        reg.toggle_dialog(2);
+        assert!(!visible(&reg, 2), "toggle 后 dlg_b 应隐藏");
+        // 再 toggle：隐藏 → 显示
+        reg.toggle_dialog(2);
+        assert!(visible(&reg, 2), "再次 toggle 后 dlg_b 应显示");
+
+        // hide：显式关闭
+        reg.hide_dialog(2);
+        assert!(!visible(&reg, 2), "hide_dialog 后 dlg_b 应隐藏");
     }
 
     /// 生命周期·切页：Tab 的明细覆盖**全部页**（[`TabControl::page_search_order`]），

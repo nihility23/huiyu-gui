@@ -238,6 +238,22 @@ pub fn show_dialog_by_ui_name(ui_name: &str) {
     WidgetFactory::show_dialog_by_ui_name(ui_name)
 }
 
+/// 按 Dialog 的 `name` 显示对话框（转发 [`WidgetFactory::show_dialog_by_name`]）。
+/// DSL 里给 Dialog 写 `name: "xxx"` 即可用本入口按名打开（区别于忽略名称的 [`show_dialog_by_ui_name`]）。
+pub fn show_dialog_by_name(name: &str) {
+    WidgetFactory::show_dialog_by_name(name)
+}
+
+/// 按 Dialog 的 `name` 隐藏对话框（转发 [`WidgetFactory::hide_dialog_by_name`]）。
+pub fn hide_dialog_by_name(name: &str) {
+    WidgetFactory::hide_dialog_by_name(name)
+}
+
+/// 按 Dialog 的 `name` 切换对话框显隐（转发 [`WidgetFactory::toggle_dialog_by_name`]）。
+pub fn toggle_dialog_by_name(name: &str) {
+    WidgetFactory::toggle_dialog_by_name(name)
+}
+
 /// 通过 ui_name 显示 Drawer 侧滑抽屉（转发 [`WidgetFactory::show_drawer_by_ui_name`]）。
 pub fn show_drawer_by_ui_name(ui_name: &str) {
     WidgetFactory::show_drawer_by_ui_name(ui_name)

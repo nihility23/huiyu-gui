@@ -1135,6 +1135,131 @@ mod tests {
         assert_eq!(b.border_radius, 0.0);
     }
 
+    /// `:hover` / `:active` 伪类块存在但未声明 `background-color` 时，工厂应默认注入 `transparent`，
+    /// 而非让该状态回落主题底色（把自定义/透明底盖成主题白底，此前须手写 `transparent`）。
+    /// 显式声明的底色、以及完全没有伪类块的情形均不受影响（零回归）。
+    #[test]
+    fn pseudo_block_without_bg_defaults_to_transparent() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let build = |src: &str| {
+            let comps = parse_layout(src);
+            let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+            let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+                .expect("Button 应创建成功");
+            let mut guard = ptr.lock().unwrap();
+            guard.as_any_mut().downcast_mut::<Button>().expect("应为 Button").hover_bg_color.clone()
+        };
+
+        // :hover 块只改文字色、未写背景 → 背景默认透明
+        let comps = parse_layout(r#"Button { background-color: #1b1e26; :hover { color: #ffffff } }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0).unwrap();
+        let mut guard = ptr.lock().unwrap();
+        let b = guard.as_any_mut().downcast_mut::<Button>().unwrap();
+        assert_eq!(b.hover_bg_color.as_deref(), Some("transparent"), ":hover 未写背景应默认透明");
+
+        // :active 块只改文字色、未写背景 → 背景默认透明
+        let comps = parse_layout(r#"Button { background-color: #1b1e26; :active { color: #ffffff } }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0).unwrap();
+        let mut guard = ptr.lock().unwrap();
+        let b = guard.as_any_mut().downcast_mut::<Button>().unwrap();
+        assert_eq!(b.active_bg_color.as_deref(), Some("transparent"), ":active 未写背景应默认透明");
+
+        // :hover 显式写了命名色背景（走 AttrValue::String）→ 不得被透明默认覆盖
+        let explicit = build(r#"Button { :hover { background-color: gray } }"#);
+        assert_eq!(explicit.as_deref(), Some("gray"), "显式 :hover 背景不得被覆盖为透明");
+
+        // 完全没有 :hover 块 → 保持 None（沿用主题 hover 反馈，零回归）
+        let none_block = build(r#"Button { text: "普通" }"#);
+        assert_eq!(none_block, None, "无 :hover 块时不应注入透明（保留主题 hover 反馈）");
+    }
+
+    /// `:hover` 伪类块的底色/边框/文字此前只匹配 `AttrValue::String`，导致 hex 字面量（词法解析为
+    /// `AttrValue::Color`）被静默忽略、回落主题色。改用 `pseudo_color`（同时兼容 Color 与 String）后，
+    /// `:hover { background-color: #xxxxxx }` 等应正常落到对应字段。
+    #[test]
+    fn hover_pseudo_colors_accept_hex_literals() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(
+            r#"Button { width: 100px; height: 40px; :hover { background-color: #3a4050; border-color: #6ba1ff; color: #ffffff } }"#,
+        );
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("Button 应创建成功");
+        let mut guard = ptr.lock().unwrap();
+        let b = guard.as_any_mut().downcast_mut::<Button>().expect("应为 Button");
+        assert_eq!(b.hover_bg_color.as_deref(), Some("#3a4050"), ":hover hex 底色应生效");
+        assert_eq!(b.hover_border_color.as_deref(), Some("#6ba1ff"), ":hover hex 边框色应生效");
+        assert_eq!(b.hover_text_color.as_deref(), Some("#ffffff"), ":hover hex 文字色应生效");
+    }
+
+    /// 渲染侧验证：提取到 hex `:hover` 底色后，悬停时应真正绘制为该颜色（而非回落主题色）。
+    #[test]
+    fn hex_hover_bg_is_painted_on_hover() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+        let comps = parse_layout(r#"Button { background-color: #1b1e26; :hover { background-color: #3a4050 } }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0).unwrap();
+        let mut guard = ptr.lock().unwrap();
+        let b = guard.as_any_mut().downcast_mut::<Button>().unwrap();
+        b.is_hovered = true;
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        assert_eq!(r.fill_rgb(), (0x3a, 0x40, 0x50), "悬停时应绘制 hex :hover 底色 #3a4050");
+    }
+
+    /// 端到端验证真实 designer 资源：`:hover { background-color: #hex }` 现能被工厂提取为 hex 串。
+    /// 改造前 hex 被词法解析成 `AttrValue::Color`、而 hover 只认 `AttrValue::String` ⇒ 静默回落主题色。
+    #[test]
+    fn designer_ui_hex_hover_colors_are_extracted() {
+        use huiyu_gui_ui::tree::tokenizer::{parse_layout, AttrValue, Component};
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .join("huiyu-gui-designer")
+            .join("assets")
+            .join("ui")
+            .join("designer.ui");
+        let src = std::fs::read_to_string(&path).expect("应能读取 designer.ui");
+        let roots = parse_layout(&src);
+
+        fn collect<'a>(c: &'a Component, out: &mut Vec<&'a Component>) {
+            if c.tag == "Button" {
+                out.push(c);
+            }
+            for ch in &c.children {
+                collect(ch, out);
+            }
+        }
+        let mut buttons = Vec::new();
+        for r in &roots {
+            collect(r, &mut buttons);
+        }
+
+        let mut checked = 0;
+        for b in &buttons {
+            if let Some(AttrValue::Color(hex)) = b.hover_attributes.get("background-color") {
+                let single = vec![(*b).clone()];
+                let layouts = huiyu_gui_ui::tree::locate::locate(&single);
+                let ptr = crate::component::widget::widget_trait::create_widget(&single[0], &layouts[0], 1.0)
+                    .expect("Button 应创建成功");
+                let mut guard = ptr.lock().unwrap();
+                let widget = guard.as_any_mut().downcast_mut::<Button>().unwrap();
+                assert_eq!(
+                    widget.hover_bg_color.as_deref(),
+                    Some(hex.as_str()),
+                    "designer 里 hex :hover 背景应被提取（改造前被忽略）"
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "designer.ui 应至少含一个声明 hex :hover 背景的按钮");
+    }
+
     /// `id:` 经 `create_widget` 统一回填到 `Widget::dsl_id`，使 Button 可被
     /// `WidgetRegistry::with_widget_by_id::<Button, _>` 按字符串 id 命中并命令式改写。
     #[test]
