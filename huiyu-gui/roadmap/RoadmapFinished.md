@@ -1921,7 +1921,7 @@ opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量
 
 | 档 | 缺口与实测依据 |
 |----|----------------|
-| **G1b** | 走 `layout_util.rs` 自建件落位的 9 类自绘容器（`Table` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `Splitter` / `ScrollView` / `FloatLayout`）**尚未**消费 `gravity` / `justify-content`。实测形态更细一层：`layout_util.rs` 内 `gravity` 与 `h-align` **零命中**，需要对齐的容器各自读逐轴且各写各的回落（`tab.rs:4077`/`:4138` 直接 `attributes.get("h-align")`、`list.rs:413`、`tree.rs:1827`、`widget_trait.rs:12491` 读 `v-align`），而 `FloatLayout` / `Dialog` / `Drawer` 这类走绝对定位者本就**无交叉轴语义** ⇒ 接入只能复用 `locate.rs` 的三个回落函数、**不得**另造词表，且无交叉轴语义者须在文档里**明确列为不适用**而不是留成静默无效 |
+| **G1b** | ~~走 `layout_util.rs` 自建件落位的 9 类自绘容器（`Table` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `Splitter` / `ScrollView` / `FloatLayout`）**尚未**消费 `gravity` / `justify-content`~~ **已于 2026-11-11 交付** —— 九类全部改调 `locate.rs` 同一出口（容器侧 `layout_util.rs` 只做薄转发、不留第二份词表），三处无交叉轴语义者进 `documents/container.md` 的**不适用清单**。原登记的实测形态（`layout_util.rs` 内 `gravity` 零命中、`tab.rs:4077`/`:4138` 裸读、`list.rs:413`、`tree.rs:1827`、`widget_trait.rs:12491`）现已是「活读零命中」。完整记录见下文 [G1b 自绘容器接入](#m29--布局能力补齐p1已交付部分g1b-自绘容器接入2026-11-11) |
 | **G1c** | ~~**五处同步的 ⑤ 演示页未做**~~ **已于 2026-11-11 交付** —— 页面 `huiyu-gui-example/assets/ui/ac/layout_justify.ui` + 视图 `src/view/layout_justify.rs`（含 5 条常驻测试与入口门禁），实机两只 oracle `scripts/m29_g1c_log.ps1` / `scripts/m29_g1c_census.ps1` 双双 PASS 且读数与本页金标逐位相等 ⇒ ⑤ 补齐后 G0/G1 的同步口径就此闭环。详情见 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中) 的 G1c 条与「G1c 实机读数闭环」条 |
 | **G6** | `opacity` 仍未接线（缺 Widget trait 级 alpha 通道），当前以门禁⑭ 例外表带理由认领 |
 | **G7** | 词法器未放开 `|` ⇒ 组合值裸写**静默不生效**（M25·A5 后不再 panic，见上方第 4 条的更正），只能加引号 |
@@ -1946,3 +1946,140 @@ opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量
 **结论**：G5 的前置是「在 `locate` / 工厂之前的**某个统一位置**做 tag 归一（一次树遍历）」。
 该位置尚未定档，定档之前 G5 不得开工。已把这段事实与三条证据回写进
 [Roadmap · M29·G5](Roadmap.md#m29--布局能力补齐p1进行中)，就地替换原来的「零逻辑成本」表述。
+
+---
+
+## M29 · 布局能力补齐（P1）——已交付部分（G1b 自绘容器接入，2026-11-11）
+
+> **触发来源**：用户 2026-11-11「继续 roadmap 未完成的部分」⇒ 按 M29 既定开工队列取**首档 G1b**
+> （该档上方 G0/G1 于 2026-11-10 交付、G1c/G3 于同日交付，均见本文件与 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中)）。
+> **一句话交付**：`gravity` / `align` / `justify-content` 从「只有主引擎 `locate.rs` 消费」扩到
+> **9 类走 `layout_util.rs` 自建件落位的自绘容器**，而词汇表与算式**仍然只有一处**。
+> **判据（立项原文）**：有交叉轴语义的容器各一条「容器 `gravity` 生效」金标 + 不适用清单进
+> `documents/container.md` + 门禁⑭ 覆盖面不回退 —— 三条均已落实，见下「验收」。
+
+### 硬约束是怎么落实的（而不是靠一句「复用了主引擎」）
+
+改造前的形态（G0 归档时登记的实测事实）：`layout_util.rs` 内 `gravity` **零命中**，需要对齐的容器
+各自 `attributes.get("h-align")` 且各写各的回落（`tab.rs:4077`/`:4138`、`list.rs:413`、`tree.rs:1827`、
+`widget_trait.rs:12491`）。本轮把取值、回落链、算式**全部**留在 `locate.rs`，只导出九个 `pub fn`：
+
+| 出口（`huiyu-gui-ui/src/tree/locate.rs`） | 职责 |
+|---|---|
+| `gravity_pair` | **词表唯一来源**（映射 `style::gravity::Gravity`）：`center` 定两轴、`bottom`/`top` 只定垂直轴、`left`/`right` 只定水平轴，不可识别词按「该轴未声明」逐级回落，**绝不猜方位** |
+| `effective_h_align` / `effective_v_align` | 单件自身的五级回落（显式逐轴 > 自身简写 > `fallback`） |
+| `child_h_align` / `child_v_align` | 五级回落的完整版：`effective_*(child, &effective_*(container, fallback))` ⇒ 容器声明作整片缺省、子件覆盖 |
+| `h_align_shift` / `v_align_shift` | 方位 → 位移：`slack` 内部钳 0，`center` = `slack/2`、`right`/`bottom` = `slack`、其余 0 |
+| `justify_mode` / `justify_lead_gap` | 六档分布 → `(lead, gap)`，第 k 件位移 = `lead + gap×k`；`slack ≤ 0` 或 `n == 0` ⇒ `(0, 0)` |
+
+`huiyu-gui-core/src/component/widget/layout_util.rs` 一侧只加**四个薄转发**（`h_shift` / `v_shift` /
+`self_h_align` / `justify`），签名里就把边界钉死：
+
+- `justify(container, slack, flow_count, has_weight)` —— `has_weight` 这个参数是**故意的**：
+  「主轴存在 `weight` 子件时不再分布」（G1 定案）原是每条调用点都得自己记得的一句话，
+  收进签名后**漏判即编译不过**，而不是又一场静默双重分配；
+- `self_h_align(component, fallback)` 与 `h_shift(child, container, …)` 的**差别也是故意的**：
+  容器的对齐决定「件落在盒子的哪一侧」，不该顺带决定「件里的字怎么排」——叶子件的文字对齐只看
+  自己的声明（`Label` 缺省 left/center，等于其自有默认）。
+
+改完全仓的实际状态：`huiyu-gui-core` 的容器实现里 `get("h-align")` / `get("v-align")` / `get("gravity")`
+**零处活读**（仅 `layout_util.rs:117` 的一句说明性注释、catalog 登记表与各测试夹具还留着字面量）。
+
+### 结构性障碍：隐式竖排根本没有「容器节点」可取
+
+`Dialog` / `Drawer` / `FloatLayout` 的内容区多子时按**隐式 VLayout** 排（DSL 里那圈 `Dialog { … }`
+之下没有中间层），而 `build_content_children` 原签名收的是 `&[Component]` 切片 ⇒ 容器级声明**无处可取**，
+「在宿主上写 `gravity`」从结构上就不成立。处置：签名改为收 **宿主 `&Component`**
+（`dialog.rs:586` / `drawer.rs:437` / `float_layout.rs:597`），三处调用点由
+`build_content_children(&component.children, …)` 改传 `component`（`widget_trait.rs`）。
+`Splitter` 同理但更绕：面板内容流在 `relayout` 时才知道布局，故新增
+`panel_hosts: Vec<Component>`（`splitter.rs:115`）存**属性影子节点**——只拷 tag + attributes、
+**不深拷子树**；空 tag 空属性节点 = 「什么都没声明」= 回落链末档，因此**不需要** `Option` 分叉。
+
+### 九类容器的落位（每类都是「自建件的那段循环」，不碰主遍历）
+
+| 容器 | 接入点 | 消费的两件事 |
+|---|---|---|
+| `List` | `calc_hlayout_child_positions`（行模板水平主轴）· `render_nested_hlayout`（嵌套盒同主轴，含 `flex_present` 口径）· `child_y_in_row`（交叉轴） | 交叉轴 `gravity`/`v-align` + 主轴 `justify-content` |
+| `Tree` | `child_y_in_row` + 行内水平分布 | 同上 |
+| `Table` | `calc_hlayout_child_positions`（**行模板** `TableRowLayout`）+ `v_shift` | 同上 |
+| `Tab` | `calc_hlayout_child_positions` / `calc_vlayout_child_positions`（页模板两种流都接） | 同上 |
+| `ScrollView` | `calc_vlayout_child_positions` / `calc_hlayout_child_positions` 内容模板 | 同上；**GridLayout / PathLayout 档登记为不适用** |
+| `Dialog` | `build_content_children(host, …)` → 隐式竖排（取宿主声明）/ 单子容器（取容器自身声明） | 同上 |
+| `Drawer` | 同 `Dialog`，落点在 `emit_vertical` / `emit_horizontal` | 同上 |
+| `FloatLayout` | 同 `Dialog` | 同上 |
+| `Splitter` | `panel_hosts` + `flow_vertical` / `flow_horizontal` | 面板**内容流**；面板自身的 ratio/min-px 分配登记为不适用 |
+
+主轴余量口径九类统一：`main_slack = if mp_*_present { 0.0 } else { remaining / weight_available }`
++ `has_weight = total_weight > 0.0` ⇒「子件本就铺满」的两条路（match_parent 已吃掉、weight 已吃掉）
+都不会再分布一次。
+
+### 顺带修掉的一处同类缺陷（不是扩大范围，是同一处词表的另一半）
+
+`widget_trait.rs` 的 `Label` 工厂臂此前只认逐轴 `h-align`/`v-align`，写 `gravity: center` 的 Label
+**文字仍贴左上** —— 简写与逐轴不等价，正是 G0 门禁要堵的「登记了但没人读」形态。本批改调
+`effective_h_align` / `effective_v_align`（fallback 传 Label **自有默认** left / center，
+而不是布局轴的 top），于是「同一个简写在顶层生效、在工厂臂不生效」就此消失。
+
+### 门禁侧的新洞与补法
+
+`gravity` 落到工厂臂后，`h-align` / `v-align` 的字面量从 `widget_trait.rs` **搬进了** `locate.rs`
+⇒ 门禁③ `every_catalog_attr_is_consumed`（判据形态是「工厂源码里找 `"{attr}"` 字面量」）会把
+「换了读法、语义未变」误判成幽灵登记。补法不是放宽门禁，而是加**核销表 + 反向追踪**：
+
+- `LAYOUT_ENGINE_CONSUMED: &[("h-align", "h-align"), ("v-align", "v-align")]` —— 核销时**必须回
+  `LOCATE_SRC` 的非测试段实查该字面量确实存在**（`strip_test_modules` 先剥测试段），只列名放行
+  等于把门禁③ 的洞换个方向再挖一次；
+- 新常驻门禁 `layout_engine_consumed_exceptions_are_still_needed` —— 反向追踪：核销项若在工厂
+  源码里又出现字面量（有人图省事再解析一遍属性）就该摘掉条目，否则两条通路同时成立、
+  「单一出口」重新变成两份词表。
+
+门禁⑭ `every_universal_attr_has_a_consumption_point` 与例外表本轮**未动**，覆盖面因此没有回退
+（`catalog::` 20 测全绿，含三条同族卫生门禁与 `strip_test_modules_actually_strips` 自检）。
+
+### 交付物
+
+| 位置 | 内容 |
+|------|------|
+| `huiyu-gui-ui/src/tree/locate.rs` | 九个对齐/分布出口 `pub fn`（其中 `gravity_pair` 是词表唯一来源）；主引擎自身调用点一并改为经这套纯函数，不留「只有容器才这么算」的私有分支 |
+| `huiyu-gui-core/src/component/widget/layout_util.rs` | 薄转发四函数 + 模块头「对齐/分布转调主引擎同一出口，本模块不建第二份词表」的口径注 |
+| `list` / `tree` / `table` / `tab` / `scrollview` / `dialog` / `drawer` / `float_layout` / `splitter` | 九类容器的模板与内容流接入交叉轴 + 主轴分布；`dialog`/`drawer`/`float_layout` 的 `build_content_children` 改收宿主节点；`splitter` 新增 `panel_hosts` |
+| `huiyu-gui-core/src/component/widget/widget_trait.rs` | `Label` 工厂臂文字对齐改走 `effective_*`；三处 `build_content_children` 调用点传 `component` |
+| `huiyu-gui-core/src/catalog.rs` | `LAYOUT_ENGINE_CONSUMED` 核销表 + 门禁 `layout_engine_consumed_exceptions_are_still_needed` |
+| `huiyu-gui/documents/container.md` | 边界注改为「自绘容器同样消费」；回落链对自绘容器同样成立一段；属性表 `h-align`/`v-align` 与 `justify-content` 两行扩写生效面；「四条规则」→「六条规则」（新增 `对齐` / `分布`）；「各容器的落点」整表重写 + 新增 **`### 不适用清单（M29·G1b）`** 三行；「常见问题」两条改写；「实现位置」列出唯一出口函数族 + 薄转发 + 已接入清单 + 金标测试名 |
+| `ReadMe.md §4.2/§7.7` 与 `ReadMe-en.md §4.2/§7.6`（同日两份总表同口径） | 规则表四行 → 六行、各容器落点表逐行补「两轴消费面」与不适用注记、口诀补**多子隐式竖排的例外**（`gravity` / `justify-content` 写宿主节点即生效）、不适用三处单独成段并回链 `container.md`；顺带修掉通用属性表里一条**从未存在过的**描述 —— `h-align`/`v-align` 那行写着「layouts: `start/center/end/stretch`」，而实测全仓 `.rs` 里 `"stretch"` **零消费点**、`h-align`/`v-align` 只有 left/center/right 与 top/center/bottom 六个取值（`start` 只是 `justify-content` 的缺省档名），改写为核实过的口径并补上 `gravity`/`align` 与 `justify-content` 两行 |
+
+### 验收
+
+1. **金标 11 条**（常驻无头）：
+   - 交叉轴「容器 `gravity` 生效」九类各一条 —— `list.rs` / `tree.rs` / `table.rs` 的
+     `row_gravity_shorthand_shifts_child_cross_axis`、`tab.rs::page_template_gravity_shifts_child_cross_axis`、
+     `scrollview.rs::content_template_gravity_shifts_child_cross_axis`、
+     `dialog.rs` 与 `float_layout.rs` 的 `host_and_container_gravity_shift_content_children`（各含
+     「宿主声明」与「单子容器自身声明」两条路径）、`drawer.rs::host_gravity_shifts_implicit_flow_children`、
+     `splitter.rs::panel_host_gravity_shifts_implicit_flow_children`；
+   - 主轴分布两条（覆盖两种接入形态）—— `list.rs::row_justify_content_distributes_main_axis_slack`
+     （400px 行 + 三枚 100px 子件 ⇒ 余量 100：`center` ⇒ `50/150/250`、`space-between` ⇒ `0/150/300`、
+     有 `weight` 子件 ⇒ `0/100/200` 一件不位移、未声明 ⇒ 同 `0/100/200`，**与主引擎 G1 金标同一道算题**）、
+     `drawer.rs::host_justify_content_distributes_implicit_flow_slack`（内容框 300×300 + 两枚 20px +
+     隐式缺省 `space: 8` ⇒ 余量 252：`center` ⇒ `y 170/198`、`space-between` ⇒ `44/324`（末件下缘贴内容框底）、
+     有 `weight` ⇒ 整体退化 start）；
+   - 每条金标都含「两处都不声明 ⇒ 逐像素等于改造前」这一档 ⇒ 零回归不是口头承诺。
+2. **门禁与存量**：`cargo test -p huiyu-gui-core --lib` **674 passed / 0 failed / 3 ignored**
+   （本轮起点 663，+9 交叉轴 +2 主轴）；`catalog::` **20 passed**（含门禁③⑭ 与两条核销/反向追踪）；
+   全 workspace `cargo test --workspace` 全绿（`ui` 106 / `designer` 109 / `example` 55 / 三渲染后端
+   46·19·62 / `common` 2 / `build` 21+1），`cargo test --workspace --no-run` 除一条第三方
+   `mozjpeg_sys` 链接器的 macOS 版本告警外**零源码告警**。
+3. **覆盖面不回退的实证**：判据 1 的 parity 页只在 `HLayout` 上写了两处 `v-align`（`layout_parity.ui:52`/`:78`），
+   四个宿主（Tab / Splitter / Drawer / Dialog）**没有一处声明交叉轴或分布** ⇒ 本轮改动不触碰它的一个像素；
+   全仓 `.ui` 里 `gravity` 只出现在 `launcher.ui`（文案与注释）与 G1c 演示页，`justify-content` 同理
+   ⇒ 既有页面不存在「原先静默、现在生效」的隐式变化面。
+
+### 本批未覆盖面（回登记为未完成项，勿当作已交付）
+
+| 档 | 缺口与实测依据 |
+|----|----------------|
+| 三处**不适用**（已进文档清单，非待办） | `Table` 的**列单元格模板**（`cell_child_positions` → `render_cell_template` 只渲染 `Label|Text|Button|Image`，`_ => {}`，套 `HLayout` 不生效；垂直恒居中 `cy = y + (行高−子件高)/2`、水平排完即满 ⇒ 无余量可给对齐）；`Splitter` **面板自身**的 ratio/min-px 分配（主轴已被 ratio 吃满、交叉轴恒满幅）；`ScrollView` 的 `GridLayout` / `PathLayout` 两档（前者等分单元、后者沿路径参数化，均无交叉轴语义） |
+| **五处同步的 ⑤ 演示页** | G1b 属泛化消费 ⇒ ④ 文档已同步，**⑤ 实机演示页本轮未做**：自绘容器的落位由宿主组件自己的绘制循环产出，`locate` 拿不到 ⇒ G1c 那套「把页面 DSL 喂给 `locate`」的页测形态在本档不成立，须改为构造组件后断言 widget 位置；已登记回 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中) |
+| **判据 1 实机重跑** | `scripts/verify_layout_parity.ps1` 是 Windows 侧脚本（`EnumWindows` + `BitBlt`/LockBits 截屏普查），本轮工作环境为 macOS 且本机无 `pwsh` ⇒ **未重跑**。无头侧已由「四宿主无相关声明」+ 674 测绿覆盖；实机数字须在下一次 GUI 会话补取 |
+

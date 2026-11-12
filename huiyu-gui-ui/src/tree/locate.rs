@@ -94,7 +94,10 @@ pub fn is_hidden_component(component: &Component) -> bool {
 /// 放开裸写是 M29·G7；在此之前该约束由 `composite_gravity_value_requires_quotes` 常驻钉住。
 ///
 /// 返回值：`(水平, 垂直)`，元素为 `None` 表示该轴未被简写声明（或词不可识别）。
-fn gravity_pair(component: &Component) -> (Option<String>, Option<String>) {
+///
+/// **随 [`effective_h_align`] / [`effective_v_align`] 一同公开**（M29·G1b）：本函数是方位
+/// 词表的唯一入口，core 侧自绘容器只调那两级出口，不得再解析一遍 `gravity`/`align` 字符串。
+pub fn gravity_pair(component: &Component) -> (Option<String>, Option<String>) {
     let raw = match get_attr_as_string(component, "gravity")
         .or_else(|| get_attr_as_string(component, "align"))
     {
@@ -132,7 +135,7 @@ fn gravity_pair(component: &Component) -> (Option<String>, Option<String>) {
 /// 同一函数承担容器与子件两级：容器侧传 `"left"`（历史默认，逐位不变以保证零回归）得到容器
 /// 默认值；子件侧再把该容器默认值当作 `fallback` 传入，即自然形成
 /// 「子件显式 > 子件简写 > 容器显式 > 容器简写 > left」的完整链条。
-fn effective_h_align(component: &Component, fallback: &str) -> String {
+pub fn effective_h_align(component: &Component, fallback: &str) -> String {
     let (h, _) = gravity_pair(component);
     get_attr_as_string(component, "h-align")
         .or(h)
@@ -140,11 +143,524 @@ fn effective_h_align(component: &Component, fallback: &str) -> String {
 }
 
 /// 垂直轴对齐的有效值，三级回落同 [`effective_h_align`]，缺省为 `"top"`。
-fn effective_v_align(component: &Component, fallback: &str) -> String {
+///
+/// 与 [`effective_h_align`] 一同作为自绘容器（M29·G1b）的**唯一取值出口**对外暴露，
+/// core 侧不得再各自读 `attributes.get("v-align")`。
+pub fn effective_v_align(component: &Component, fallback: &str) -> String {
     let (_, v) = gravity_pair(component);
     get_attr_as_string(component, "v-align")
         .or(v)
         .unwrap_or_else(|| fallback.to_string())
+}
+
+/// 完整**五级回落**的水平轴有效值：子件显式 `h-align` > 子件 `gravity`/`align` 简写 >
+/// 容器显式 `h-align` > 容器简写 > `fallback`。
+///
+/// 存在的原因：core 侧自绘容器（M29·G1b 的 List/Tree/Tab/Table/ScrollView/Dialog/…）拿不到
+/// 主引擎那种「先算容器默认、再传给孩子」的中间量，若各自串两级就会串错顺序或漏掉简写那一环
+/// （正是 G0 要堵的「各写一份回落」）。串接顺序在此定死，两侧共用同一出口。
+pub fn child_h_align(child: &Component, container: &Component, fallback: &str) -> String {
+    effective_h_align(child, &effective_h_align(container, fallback))
+}
+
+/// 完整五级回落的垂直轴有效值，回落链同 [`child_h_align`]，缺省为 `"top"`。
+pub fn child_v_align(child: &Component, container: &Component, fallback: &str) -> String {
+    effective_v_align(child, &effective_v_align(container, fallback))
+}
+
+/// 水平对齐取值 → **交叉轴位移**（`center` 取半个余量、`right` 取满余量、`left`/未识别为 0）。
+///
+/// 交叉轴落位的**唯一算式**：主引擎 [`calculate_children_layout`]、`GridLayout` 的单元格内
+/// 对齐（M29·G3）与 core 侧自绘容器（M29·G1b）都经此出口，不再各留一份
+/// `"center" => slack / 2.0` 的副本。`slack` 内部钳 0 ⇒ 内容溢出时绝不把子件往回推。
+///
+/// **已知的第二处形态（有意不合并）**：`calculate_box_layout` 的叠放定位把 margin 算进了
+/// 起点、且**不钳**负余量（子件比容器宽时 `right` 会把件往左拉）。那是改造前的既有行为，
+/// 折进本函数等于同时改这两条 ⇒ 保留原位，只共用 [`effective_h_align`] 这套词汇。
+pub fn h_align_shift(align: &str, slack: f32) -> f32 {
+    let slack = slack.max(0.0);
+    match align.to_lowercase().as_str() {
+        "center" => slack / 2.0,
+        "right" => slack,
+        _ => 0.0,
+    }
+}
+
+/// 垂直对齐取值 → 交叉轴位移，算式同 [`h_align_shift`]，末侧关键字为 `bottom`。
+pub fn v_align_shift(align: &str, slack: f32) -> f32 {
+    let slack = slack.max(0.0);
+    match align.to_lowercase().as_str() {
+        "center" => slack / 2.0,
+        "bottom" => slack,
+        _ => 0.0,
+    }
+}
+
+/// 读取容器归一化后的 `justify-content` 取值（去空格、转小写；未声明出空串）。
+pub fn justify_mode(container: &Component) -> String {
+    get_attr_as_string(container, "justify-content")
+        .map(|s| s.trim().to_lowercase())
+        .unwrap_or_default()
+}
+
+/// 主轴剩余空间分布算式：返回 `(首件前置余量 lead, 相邻两件之间追加的余量 gap)`，
+/// 第 k 个流式件的位移即 `lead + gap × k`。
+///
+/// 与 [`h_align_shift`] 同理，是 M29·G1 定下的**唯一一份**六档算式；主引擎在 locate 内
+/// 平移整棵子树，core 侧自绘容器（M29·G1b）在累加循环里直接消费这两个量，两者数值必须同源。
+/// `start`／未声明／不可识别取值 ⇒ `(0, 0)`（= 改造前行为，默认零回归）；`flow_count == 0`
+/// 与 `slack <= 0` 同样出 `(0, 0)`，故调用方**无需**再设前置门（但主轴方向存在 `weight`
+/// 子件时仍须由调用方跳过——余量已被权重吃满，再分布就是双重分配）。
+pub fn justify_lead_gap(mode: &str, slack: f32, flow_count: usize) -> (f32, f32) {
+    let slack = slack.max(0.0);
+    if slack <= 0.0 || flow_count == 0 {
+        return (0.0, 0.0);
+    }
+    match mode {
+        "end" | "flex-end" => (slack, 0.0),
+        "center" => (slack / 2.0, 0.0),
+        // 两端贴边，只匀中间 n−1 个缝
+        "space-between" => (0.0, if flow_count > 1 { slack / (flow_count - 1) as f32 } else { 0.0 }),
+        // 每件左右各半个缝 → 缝宽 slack/n，首件前留 gap/2（末件后同样剩 gap/2）
+        "space-around" => {
+            let gap = slack / flow_count as f32;
+            (gap / 2.0, gap)
+        }
+        // 含两端在内 n+1 个缝等宽
+        "space-evenly" => {
+            let gap = slack / (flow_count + 1) as f32;
+            (gap, gap)
+        }
+        // `start` / `flex-start` / 空串 / 不可识别取值一律按 `start`，不猜分布方式。
+        _ => (0.0, 0.0),
+    }
+}
+
+// ========== 换行（M29·G2） ==========
+
+/// 换行判定的浮点容差：子件主轴尺寸多为 `100/3` 这类除不尽的值，不留容差会把「刚好排满」的
+/// 一行莫名拆成两行。取 1e-3 logical px —— 远小于任何一次真实布局差，又大于单件累加尾数。
+const FLOW_WRAP_EPS: f32 = 1e-3;
+
+/// 容器是否声明 `flex-wrap: true`（未写 ⇒ false ⇒ 单行累加，与改造前逐位一致）。
+pub fn flex_wrap_enabled(container: &Component) -> bool {
+    get_bool_attr(container, "flex-wrap").unwrap_or(false)
+}
+
+/// 行（纵向流则为列）间距 `line-spacing`：未声明回落容器 `space`/`gap`，两者都没写 ⇒ 0。
+/// 刻意不另立魔法缺省 —— `flex-wrap` 是新属性，缺省沿用既有 `space` 口径最不反直觉。
+pub fn line_spacing(container: &Component) -> f32 {
+    let declared = get_attr_as_float(container, "line-spacing", 0.0)
+        .max(get_attr_as_float(container, "line_spacing", 0.0));
+    if declared > 0.0 {
+        declared
+    } else {
+        get_attr_as_float(container, "space", 0.0).max(get_attr_as_float(container, "gap", 0.0))
+    }
+}
+
+/// 换行的**互斥判据**（M29·G2 定案）：任一子件在**任一轴**上把尺寸交给了权重或 `match_parent`
+/// （含 `width: 0px` + `weight: N`、以及只写 `width: 0px` 这类「把尺寸让给权重」的隐式权重写法），
+/// 整个容器的 `flex-wrap` **不生效**、退回单行。
+///
+/// 为什么判互斥而不是「只让那几个子件不拆行」：权重与 `match_parent` 的余量池是**按容器整体**
+/// 算的（`weight_available_*`），分行后每行的余量各不相同 ⇒ 要么二次求解每行的权重池、要么给出
+/// 一个含糊的「按单行算完再拆」。真实摆放侧与 `wrap_content` 尺寸估算侧必须判同一件事，否则
+/// 盒子算小、内容溢出压兄弟件 —— 那正是本条立项时点名的历史事故现场。故 v1 一律判互斥，
+/// 已写进 `documents/container.md` 的排查清单。
+fn flow_wrap_conflicts(children: &[&Component]) -> bool {
+    children.iter().any(|c| {
+        let sized_to_pool = |key: &str| match c.attributes.get(key) {
+            Some(AttrValue::Weight(_)) | Some(AttrValue::MatchParent) => true,
+            Some(AttrValue::Number(v, _)) => *v == 0.0,
+            _ => false,
+        };
+        c.attributes.contains_key("weight")
+            || sized_to_pool("width")
+            || sized_to_pool("height")
+    })
+}
+
+/// 排线计划中单个流式子件的落位依据（全部为**容器内容区局部坐标**，调用方再叠加容器起点）。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FlowPlanItem {
+    /// 所在行（纵向流为列）序号，0 起。
+    pub line: usize,
+    /// 在该行主轴上的起点。
+    pub main_start: f32,
+    /// 本行交叉轴尺寸 = 行内子件交叉轴尺寸（含自身交叉轴 margin）的最大值。
+    pub line_cross: f32,
+    /// 本行在容器交叉轴上的起点（行间已计入 [`line_spacing`]）。
+    pub line_cross_start: f32,
+}
+
+/// **唯一一份**换行算式：输入按声明序的流式子件 `(主轴尺寸含主轴 margin, 交叉轴尺寸含交叉轴 margin, 该件之后要追加的 space)`，
+/// 输出逐件的 [`FlowPlanItem`]。真实摆放（`calculate_children_layout`）与 `wrap_content` 尺寸估算
+/// （`calculate_content_size_with_context`）**必须共用本函数** —— 否则两边分行结果不一致，
+/// 表现为「盒高按 2 行算、内容按 3 行排」这类静默溢出。
+///
+/// 断行规则（定案）：
+/// - **单项超宽不强行拆**：一行只有这件时无论如何都留下（CSS `min-content` 口径），
+///   否则一个比容器还宽的子件会被切成 1px 高的碎片；
+/// - 换行只发生在「本行已有件且这件放不下」，行首不留前置 `space`、行末不计尾部 `space`
+///   （`trailing` 由调用方按既有「相邻可见子件之间才插 `space`」的口径折进来）；
+/// - `main_available <= 0` ⇒ 全部单行（无从判定放不放得下）。
+pub fn flow_wrap_plan(items: &[(f32, f32, f32)], main_available: f32, line_spacing: f32) -> Vec<FlowPlanItem> {
+    let mut out = vec![FlowPlanItem::default(); items.len()];
+    if items.is_empty() {
+        return out;
+    }
+    // 1) 分行：记下每件的 (下标, 行内主轴起点)。
+    let mut groups: Vec<Vec<(usize, f32)>> = Vec::new();
+    let mut current: Vec<(usize, f32)> = Vec::new();
+    let mut used = 0.0f32;
+    let bounded = main_available > 0.0;
+    for (i, &(main, _cross, trailing)) in items.iter().enumerate() {
+        if bounded && !current.is_empty() && used + main > main_available + FLOW_WRAP_EPS {
+            used = 0.0;
+            groups.push(std::mem::take(&mut current));
+        }
+        current.push((i, used));
+        used += main + trailing;
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    // 2) 逐行交叉轴尺寸与累计起点：行间留 `line-spacing`，首行之前与末行之后都不留。
+    let mut cross_cursor = 0.0f32;
+    for (l, group) in groups.iter().enumerate() {
+        if l > 0 {
+            cross_cursor += line_spacing.max(0.0);
+        }
+        let line_cross = group.iter().map(|&(i, _)| items[i].1).fold(0.0f32, f32::max);
+        for &(i, main_start) in group {
+            out[i] = FlowPlanItem { line: l, main_start, line_cross, line_cross_start: cross_cursor };
+        }
+        cross_cursor += line_cross;
+    }
+    out
+}
+
+/// 顺序流容器中**占流位**的子件序列：`(在 parent.children 中的下标, 子件)`。
+///
+/// 过滤条件与 `calculate_children_layout` 摆放循环里「计入流位」的谓词逐字一致（浮层委托自管
+/// 定位、`TabPage`/`TabItem` 由 TabControl 内部排布、`hidden` 不占位）。尺寸估算侧也必须经本
+/// 函数取数：两边的第 k 件若不是同一件，分行结果必然分叉。
+fn flow_children(parent: &Component) -> Vec<(usize, &Component)> {
+    parent
+        .children
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            !is_floating_component(&c.tag) && c.tag != "TabPage" && c.tag != "TabItem" && !is_hidden_component(c)
+        })
+        .collect()
+}
+
+/// 该子件之后是否还要追加一条 `space` —— 逐字复刻摆放循环里的 `has_next_non_floating` 谓词。
+///
+/// 它与 [`flow_children`] **刻意不是同一个过滤条件**：这里只排除浮层与 `hidden`，`TabPage`
+/// 仍算「后面还有件」。那是改造前就存在的口径，`main_used`、`actual_height`、justify 余量
+/// 全建立在它之上，故换行档照抄 —— 顺手「修正」等于改动所有既有页面的间距累加。
+fn flow_has_next(parent: &Component, index: usize) -> bool {
+    parent.children[(index + 1)..]
+        .iter()
+        .any(|c| !is_floating_component(&c.tag) && !is_hidden_component(c))
+}
+
+/// 把逐件 `(宽, 高)` 组装成 [`flow_wrap_plan`] 的输入序列 `(主轴占用, 交叉轴占用, 行内后继间距)`。
+///
+/// 两轴都**含自身 margin**：主轴含是既有累加口径（`offset_x += child_width + margins`），
+/// 交叉轴含是为了让行高撑得下 —— 行高漏掉 margin 时 `wrap_content` 盒子会矮于真实占位，
+/// 正是本条立项点名要堵的溢出形态。`is_vertical == true` 时主轴为 Y、交叉轴为 X
+/// （纵向流的「一行」在视觉上是「一列」）。
+fn flow_plan_items(
+    parent: &Component,
+    flow: &[(usize, &Component)],
+    sizes: &[(f32, f32)],
+    is_vertical: bool,
+    space: f32,
+) -> Vec<(f32, f32, f32)> {
+    flow.iter()
+        .zip(sizes)
+        .map(|((index, child), (width, height))| {
+            let margins = get_margins(child);
+            let main = if is_vertical { *height + margins.1 + margins.3 } else { *width + margins.0 + margins.2 };
+            let cross = if is_vertical { *width + margins.0 + margins.2 } else { *height + margins.1 + margins.3 };
+            let trailing = if flow_has_next(parent, *index) { space } else { 0.0 };
+            (main, cross, trailing)
+        })
+        .collect()
+}
+
+/// 容器主轴是否**有界**：只有显式像素/百分比数字或 `match_parent` 才算。
+///
+/// `wrap_content` 与「没写该属性」都算无界：容器自己的主轴尺寸由内容决定时，「放到哪儿算放不下」
+/// 根本没有参照系，只能保持单行。这条判据只读属性、不读上下文，故摆放侧与估算侧必得同一结论。
+fn main_axis_bounded(parent: &Component, main_key: &str) -> bool {
+    match parent.attributes.get(main_key) {
+        Some(AttrValue::MatchParent) => true,
+        Some(AttrValue::Number(value, _)) => *value > 0.0,
+        _ => false,
+    }
+}
+
+/// 换行**是否真正生效**的完整判据 —— 摆放侧与 `wrap_content` 估算侧必须调用同一个函数，
+/// 否则会出现「盒高按 2 行算、内容按 3 行排」这类静默溢出。
+///
+/// 四条不生效的情形都**静默退回单行**（已写进 `documents/container.md` 的不适用清单）：
+/// 1. 没写 `flex-wrap: true`（缺省，行为与改造前逐位一致）；
+/// 2. 占流位的子件不足 2 件；
+/// 3. 容器主轴无界（见 [`main_axis_bounded`]）；
+/// 4. 任一子件在任一轴把尺寸交给了权重或 `match_parent`（见 [`flow_wrap_conflicts`]）。
+fn flow_wrap_active(parent: &Component, is_vertical: bool, flow: &[(usize, &Component)], main_available: f32) -> bool {
+    if !flex_wrap_enabled(parent) || flow.len() < 2 || main_available <= 0.0 {
+        return false;
+    }
+    let main_key = if is_vertical { "height" } else { "width" };
+    let children: Vec<&Component> = flow.iter().map(|(_, c)| *c).collect();
+    main_axis_bounded(parent, main_key) && !flow_wrap_conflicts(&children)
+}
+
+/// 逐行主轴已用长度（下标 = 行号）：`main_start + 主轴占用 (+ 行内后继间距)`。
+///
+/// 行末那件的后继间距**不计** —— 那条 `space` 属于跨行方向，占的不是本行的量；算进去会让
+/// `justify-content` 的余量凭空少一条缝，末件贴不上行尾。
+fn flow_line_uses(plan: &[FlowPlanItem], items: &[(f32, f32, f32)]) -> Vec<f32> {
+    let lines = plan.iter().map(|p| p.line + 1).max().unwrap_or(0);
+    let mut uses = vec![0.0f32; lines];
+    for (i, p) in plan.iter().enumerate() {
+        let same_line_next = plan.get(i + 1).map_or(false, |n| n.line == p.line);
+        let end = p.main_start + items[i].0 + if same_line_next { items[i].2 } else { 0.0 };
+        uses[p.line] = uses[p.line].max(end);
+    }
+    uses
+}
+
+/// 顺序流容器求解「单个子件尺寸」所需的一次统计结果（M29·G2 从摆放循环里机械抽出的载体，
+/// 字段与 `calculate_children_layout` 统计 pass 的产出逐一对应，**数值口径未作任何调整**）。
+#[derive(Debug, Clone, Copy)]
+struct FlowSizes {
+    is_vertical: bool,
+    /// 仅用于既有 `debug!` 的层级前缀，保持日志与抽取前同形。
+    depth: usize,
+    /// `parent.children.len()`：既有「主轴无权重时把剩余量均分给**全部**子件」的除数（含浮层/hidden）。
+    child_count: usize,
+    available_width: f32,
+    available_height: f32,
+    weight_available_width: f32,
+    weight_available_height: f32,
+    total_weight_x: i32,
+    total_weight_y: i32,
+    match_parent_unit_width: f32,
+    match_parent_unit_height: f32,
+}
+
+/// 求解单个流式子件在容器内容区里的 `(宽, 高)`。
+///
+/// 抽取动机：换行必须**先知道所有子件的尺寸**才能定行，而摆放循环是一边量一边放。抽出后
+/// 摆放循环照旧逐件调用本函数（调用次数、顺序、数值与抽取前完全一致），换行档在循环前多量
+/// 一轮；`wrap_content` 估算侧（[`wrapped_content_size`]）同样调本函数 ⇒ 「盒子按几行算」与
+/// 「内容排成几行」用的是同一份算式，这就是判据 3 要的「尺寸估算同步」。
+fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
+    let FlowSizes {
+        is_vertical,
+        depth,
+        child_count,
+        available_width,
+        available_height,
+        weight_available_width,
+        weight_available_height,
+        total_weight_x,
+        total_weight_y,
+        match_parent_unit_width,
+        match_parent_unit_height,
+    } = *s;
+    // `available_*_without_border` 在改造前与 `available_*` 同值（边框已在上游扣掉），
+    // 保留原名以免两条 `match_parent` 分支的算式与抽取前出现可读的差异。
+    let available_width_without_border = available_width;
+    let available_height_without_border = available_height;
+
+    let child_width = match child.attributes.get("width") {
+        Some(AttrValue::Weight(w)) => {
+            if total_weight_x > 0 {
+                weight_available_width * (*w as f32) / (total_weight_x as f32)
+            } else {
+                calculate_content_size(child, "width")
+            }
+        }
+        Some(AttrValue::Number(v, unit)) => {
+            let px_value = resolve_number_px(*v, unit.as_deref(), available_width);
+            if px_value.abs() > 0.0001 {
+                px_value
+            } else if total_weight_x > 0 {
+                weight_available_width / (total_weight_x as f32)
+            } else {
+                calculate_content_size(child, "width")
+            }
+        }
+        Some(AttrValue::MatchParent) => {
+            let w = if is_vertical {
+                available_width_without_border.max(0.0)
+            } else {
+                match_parent_unit_width.max(0.0)
+            };
+            debug!("DEBUG [{}] Child {}: width=MatchParent, is_vertical={}, result={}",
+                     depth, child.tag, is_vertical, w);
+            w
+        }
+        Some(AttrValue::WrapContent) => {
+            let w = calculate_content_size(child, "width");
+            debug!("DEBUG [{}] Child {}: width=WrapContent, result={}", depth, child.tag, w);
+            w
+        }
+        _ => calculate_content_size(child, "width"),
+    };
+
+    let child_height = match child.attributes.get("height") {
+        Some(AttrValue::Weight(w)) => {
+            let h = if total_weight_y > 0 {
+                weight_available_height * (*w as f32) / (total_weight_y as f32)
+            } else {
+                weight_available_height / (child_count as f32)
+            };
+            debug!("DEBUG [{}] Child {}: height=Weight({}), total_weight_y={}, weight_available_height={}, result={}", depth, child.tag, w, total_weight_y, weight_available_height, h);
+            h
+        }
+        Some(AttrValue::Number(v, unit)) => {
+            let px_value = resolve_number_px(*v, unit.as_deref(), available_height);
+            let h = if px_value.abs() > 0.0001 {
+                px_value
+            } else if total_weight_y > 0 {
+                if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
+                    weight_available_height * (*w as f32) / (total_weight_y as f32)
+                } else {
+                    weight_available_height / (total_weight_y as f32)
+                }
+            } else {
+                weight_available_height / (child_count as f32)
+            };
+            debug!("DEBUG [{}] Child {}: height=Number({}), total_weight_y={}, weight_available_height={}, result={}", depth, child.tag, v, total_weight_y, weight_available_height, h);
+            h
+        }
+        Some(AttrValue::MatchParent) => {
+            let h = if is_vertical {
+                match_parent_unit_height.max(0.0)
+            } else {
+                available_height_without_border.max(0.0)
+            };
+            debug!("DEBUG [{}] Child {}: height=MatchParent, is_vertical={}, result={}",
+                     depth, child.tag, is_vertical, h);
+            h
+        }
+        Some(AttrValue::WrapContent) => {
+            // 带上高度上下文（M29·G2）：子件本身是 `flex-wrap` 的 VLayout 时，展开列数需要它自己的
+            // 可用高度。多行 Label 等既有分支只看 available_width ⇒ 传入第三、四参不改变旧数值。
+            calculate_content_size_with_context(child, "height", available_width, available_height)
+        }
+        _ => {
+            let h = if child.tag == "Collapse" {
+                // Collapse 自带内容布局（面板头 + 展开内容），高度由自身内容决定，
+                // 不能走「剩余空间均分」：均分给出与内容无关的高度，外边框会横切
+                // 最后一个面板头、末条分割线落到框外（视觉上「最后一格间距变窄」）。
+                calculate_content_size_with_context(child, "height", available_width, available_height)
+            } else if total_weight_y > 0 {
+                if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
+                    weight_available_height * (*w as f32) / (total_weight_y as f32)
+                } else {
+                    weight_available_height / (total_weight_y as f32)
+                }
+            } else {
+                weight_available_height / (child_count as f32)
+            };
+            debug!("DEBUG [{}] Child {}: no height attr, total_weight_y={}, weight_available_height={}, result={}", depth, child.tag, total_weight_y, weight_available_height, h);
+            h
+        }
+    };
+
+    (child_width, child_height)
+}
+
+/// 换行容器的 `wrap_content` 尺寸（M29·G2 **估算侧**）。
+///
+/// 立项原话是「真实成本不在排布循环，而在容器 `wrap_content` 尺寸估算须按行数扩展」：只改
+/// 摆放侧的话盒子仍停在单行高度，多出来的行会溢出背景、压住下一个兄弟件。本函数与摆放侧共用
+/// [`flow_wrap_plan`]，因此行数、行高、行间距在两处必然一致。
+///
+/// 返回 `None` ⇒ 换行不生效（含四条互斥情形），调用方沿用既有单行累加口径，逐位不变。
+fn wrapped_content_size(component: &Component, dimension: &str, available_width: f32, available_height: f32) -> Option<f32> {
+    // 只有顺序流容器有「换行」语义：BoxLayout/FrameLayout 是叠放、GridLayout 自有 rows/cols，
+    // 均在 `documents/container.md` 的不适用清单里登记，此处一律 None 不参与。
+    if !matches!(component.tag.as_str(), "HLayout" | "VLayout") {
+        return None;
+    }
+    let is_vertical = component.tag == "VLayout";
+    let paddings = get_padding(component);
+    let borders = get_borders(component);
+    let extra_w = paddings.0 + paddings.2 + borders.0 + borders.2;
+    let extra_h = paddings.1 + paddings.3 + borders.1 + borders.3;
+    let main_key = if is_vertical { "height" } else { "width" };
+    let parent_main = if is_vertical { available_height } else { available_width };
+
+    // 主轴可用长度：自身显式数字/`match_parent` 都以上下文可用值为基准解析（与
+    // `calculate_position_and_size` 同序），`wrap_content`/未写 ⇒ 无参照系 ⇒ 不换行。
+    let main_available = flow_content_extent(component, main_key, parent_main, if is_vertical { extra_h } else { extra_w });
+    let flow = flow_children(component);
+    if !flow_wrap_active(component, is_vertical, &flow, main_available) {
+        return None;
+    }
+
+    let content_width = flow_content_extent(component, "width", available_width, extra_w);
+    let content_height = flow_content_extent(component, "height", available_height, extra_h);
+    let space = get_attr_as_float(component, "space", 0.0).max(get_attr_as_float(component, "gap", 0.0));
+    let sizes: Vec<(f32, f32)> = flow
+        .iter()
+        .map(|(_, child)| {
+            // 权重池/`match_parent` 均分在换行档不可达（[`flow_wrap_conflicts`] 已把这类容器
+            // 整体判为不换行），故这些字段填 0 也不会影响数值，仅为满足签名。
+            flow_child_size(
+                child,
+                &FlowSizes {
+                    is_vertical,
+                    depth: 0,
+                    child_count: component.children.len(),
+                    available_width: content_width,
+                    available_height: content_height,
+                    weight_available_width: 0.0,
+                    weight_available_height: 0.0,
+                    total_weight_x: 0,
+                    total_weight_y: 0,
+                    match_parent_unit_width: 0.0,
+                    match_parent_unit_height: 0.0,
+                },
+            )
+        })
+        .collect();
+    let items = flow_plan_items(component, &flow, &sizes, is_vertical, space);
+    let plan = flow_wrap_plan(&items, main_available, line_spacing(component));
+    // 交叉轴总占位 = 末行的起点 + 末行的交叉尺寸（行间 `line-spacing` 已在计划里累计）。
+    let cross_total = plan.last().map(|p| p.line_cross_start + p.line_cross).unwrap_or(0.0);
+    let main_total = flow_line_uses(&plan, &items).into_iter().fold(0.0f32, f32::max);
+
+    let size = if is_vertical {
+        if dimension == "width" { cross_total + extra_w } else { main_total + extra_h }
+    } else {
+        if dimension == "width" { main_total + extra_w } else { cross_total + extra_h }
+    };
+    // 高度保留既有分支的 50 兜底（盒高为 0 时背景/边框不可省，是历史页面的既成依赖），
+    // 换行档不新立下界。
+    Some(if dimension == "width" { size.max(0.0) } else { size.max(50.0) })
+}
+
+/// 容器某一轴的内容区可用长度：自身显式数字/`match_parent` 以上下文可用值为基准解析，
+/// `wrap_content`/未写则原样透传上下文，最后扣掉该轴的 `padding + border`。
+fn flow_content_extent(component: &Component, key: &str, context_available: f32, extra: f32) -> f32 {
+    let own = match component.attributes.get(key) {
+        Some(AttrValue::Number(value, unit)) => resolve_number_px(*value, unit.as_deref(), context_available),
+        Some(AttrValue::MatchParent) => context_available,
+        _ => context_available,
+    };
+    (own - extra).max(0.0)
 }
 
 /// 沿给定方向**递归**平移整棵布局子树。
@@ -840,7 +1356,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                 debug!("DEBUG [{}] Child {}: height=MatchParent, match_parent_count_y={}", depth, child.tag, match_parent_count_y);
             }
             Some(AttrValue::WrapContent) => {
-                let content_size = calculate_content_size_with_width(child, "height", available_width);
+                let content_size = calculate_content_size_with_context(child, "height", available_width, available_height);
                 fixed_height += content_size;
                 debug!("DEBUG [{}] Child {}: height=WrapContent, content_size={}, added to fixed_height", depth, child.tag, content_size);
             }
@@ -849,7 +1365,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
                     total_weight_y += w;
                     debug!("[{}] Child {}: no height, weight={}, added to total_weight_y", depth, child.tag, w);
                 } else {
-                    let content_size = calculate_content_size_with_width(child, "height", available_width);
+                    let content_size = calculate_content_size_with_context(child, "height", available_width, available_height);
                     fixed_height += content_size;
                     debug!("[{}] Child {}: no height, no weight, content_size={}", depth, child.tag, content_size);
                 }
@@ -893,38 +1409,43 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let space = get_attr_as_float(parent, "space", 0.0)
         .max(get_attr_as_float(parent, "gap", 0.0));
     
-    for child in &parent.children {
-        if !is_vertical {
-            let _width_contribution = match child.attributes.get("width") {
-                Some(AttrValue::Number(v, unit)) if v.abs() > 0.0001 => {
-                    let px_value = convert_to_px(*v, unit.as_deref());
-                    px_value
-                }
-                Some(AttrValue::MatchParent) => 0.0,
-                Some(AttrValue::Weight(_)) => 0.0,
-                _ => {
-                    calculate_content_size(child, "width")
-                }
-            };
-        }
-        
-        if is_vertical {
-            let _height_contribution = match child.attributes.get("height") {
-                Some(AttrValue::Number(v, unit)) if v.abs() > 0.0001 => {
-                    let px_value = convert_to_px(*v, unit.as_deref());
-                    px_value
-                }
-                Some(AttrValue::MatchParent) => 0.0,
-                Some(AttrValue::Weight(_)) => 0.0,
-                _ => {
-                    calculate_content_size_with_width(child, "height", available_width)
-                }
-            };
-        }
-    }
-    
-    let available_width_without_border = available_width;
-    let available_height_without_border = available_height;
+    // M29·G2：把「量一个子件占多大」抽成 [`flow_child_size`]，摆放循环逐件调用它 —— 抽取是纯机械的，
+    // 分支顺序、`debug!` 文案、除数（`parent.children.len()`）都不变，故非换行档逐位等价。
+    let flow_sizes = FlowSizes {
+        is_vertical,
+        depth,
+        child_count: parent.children.len(),
+        available_width,
+        available_height,
+        weight_available_width,
+        weight_available_height,
+        total_weight_x,
+        total_weight_y,
+        match_parent_unit_width,
+        match_parent_unit_height,
+    };
+
+    // 换行档必须先知道所有子件的尺寸才能定行（摆放循环是一边量一边放），所以在循环前整体多量
+    // 一轮，交给唯一一份 [`flow_wrap_plan`] 分行；非换行档 `wrap_plan` 为空，循环走改造前的游标分支。
+    //
+    // 顺带处置：此处原有两段 `for child in &parent.children` 的「贡献量」循环，把结果赋给
+    // `_width_contribution` / `_height_contribution` 后即刻丢弃 —— 纯死代码，却让每个子件都多跑一次
+    // `calculate_content_size`（含多行 Label 的逐字折行模拟）。删除它只减少一次无用的重复测量，
+    // 不影响任何几何量（同一文件内的实测金标数在删除前后一致）。
+    let flow = flow_children(parent);
+    let main_available = if is_vertical { available_height } else { available_width };
+    let wrap_active = flow_wrap_active(parent, is_vertical, &flow, main_available);
+    let (wrap_plan, wrap_items) = if wrap_active {
+        let sizes: Vec<(f32, f32)> = flow.iter().map(|(_, child)| flow_child_size(child, &flow_sizes)).collect();
+        let items = flow_plan_items(parent, &flow, &sizes, is_vertical, space);
+        let plan = flow_wrap_plan(&items, main_available, line_spacing(parent));
+        (plan, items)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    // 逐行主轴已用长度：换行档的 `justify-content` 余量与 `actual_height` 都取它，非换行档仍取游标。
+    let line_uses = flow_line_uses(&wrap_plan, &wrap_items);
+    let mut flow_index = 0usize;
     
     for (i, child) in parent.children.iter().enumerate() {
         // 娴姩缁勪欢锛氫娇鐢ㄨ嚜韬?x/y 灞炴€т綔涓虹粷瀵瑰潗鏍囷紝涓嶅弬涓庡竷灞€鍋忕Щ
@@ -948,121 +1469,48 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         }
 
         let child_borders = get_borders(child);
-        let child_width = match child.attributes.get("width") {
-            Some(AttrValue::Weight(w)) => {
-                if total_weight_x > 0 {
-                    weight_available_width * (*w as f32) / (total_weight_x as f32)
+        let (child_width, child_height) = flow_child_size(child, &flow_sizes);
+
+        // 主轴落位基准：非换行档取既有游标 `offset_x`/`offset_y`（逐位不变）；换行档取排线计划里
+        // 本件的**行内**主轴起点（行首归零，故第二行不是第一行的延续）。
+        let plan_item = wrap_plan.get(flow_index).copied();
+        let (flow_offset_x, flow_offset_y) = match plan_item {
+            Some(p) => {
+                if is_vertical {
+                    (0.0, p.main_start)
                 } else {
-                    calculate_content_size(child, "width")
+                    (p.main_start, 0.0)
                 }
             }
-            Some(AttrValue::Number(v, unit)) => {
-                let px_value = resolve_number_px(*v, unit.as_deref(), available_width);
-                if px_value.abs() > 0.0001 {
-                    px_value
-                } else if total_weight_x > 0 {
-                    weight_available_width / (total_weight_x as f32)
-                } else {
-                    calculate_content_size(child, "width")
-                }
-            }
-            Some(AttrValue::MatchParent) => {
-                let w = if is_vertical {
-                    available_width_without_border.max(0.0)
-                } else {
-                    match_parent_unit_width.max(0.0)
-                };
-                debug!("DEBUG [{}] Child {}: width=MatchParent, is_vertical={}, result={}",
-                         depth, child.tag, is_vertical, w);
-                w
-            }
-            Some(AttrValue::WrapContent) => {
-                let w = calculate_content_size(child, "width");
-                debug!("DEBUG [{}] Child {}: width=WrapContent, result={}", depth, child.tag, w);
-                w
-            }
-            _ => calculate_content_size(child, "width"),
+            None => (offset_x, offset_y),
         };
-        
-        let child_height = match child.attributes.get("height") {
-            Some(AttrValue::Weight(w)) => {
-                let h = if total_weight_y > 0 {
-                    weight_available_height * (*w as f32) / (total_weight_y as f32)
-                } else {
-                    weight_available_height / (parent.children.len() as f32)
-                };
-                debug!("DEBUG [{}] Child {}: height=Weight({}), total_weight_y={}, weight_available_height={}, result={}", depth, child.tag, w, total_weight_y, weight_available_height, h);
-                h
-            }
-            Some(AttrValue::Number(v, unit)) => {
-                let px_value = resolve_number_px(*v, unit.as_deref(), available_height);
-                let h = if px_value.abs() > 0.0001 {
-                    px_value
-                } else if total_weight_y > 0 {
-                    if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
-                        weight_available_height * (*w as f32) / (total_weight_y as f32)
-                    } else {
-                        weight_available_height / (total_weight_y as f32)
-                    }
-                } else {
-                    weight_available_height / (parent.children.len() as f32)
-                };
-                debug!("DEBUG [{}] Child {}: height=Number({}), total_weight_y={}, weight_available_height={}, result={}", depth, child.tag, v, total_weight_y, weight_available_height, h);
-                h
-            }
-            Some(AttrValue::MatchParent) => {
-                let h = if is_vertical {
-                    match_parent_unit_height.max(0.0)
-                } else {
-                    available_height_without_border.max(0.0)
-                };
-                debug!("DEBUG [{}] Child {}: height=MatchParent, is_vertical={}, result={}", depth, child.tag, is_vertical, h);
-                h
-            }
-            Some(AttrValue::WrapContent) => {
-                let h = calculate_content_size_with_width(child, "height", available_width);
-                debug!("DEBUG [{}] Child {}: height=WrapContent, result={}", depth, child.tag, h);
-                h
-            }
-            _ => {
-                let h = if child.tag == "Collapse" {
-                    // Collapse 自带内容布局（面板头 + 展开内容），高度由自身内容决定，
-                    // 不能走「剩余空间均分」：均分给出与内容无关的高度，外边框会横切
-                    // 最后一个面板头、末条分割线落到框外（视觉上「最后一格间距变窄」）。
-                    calculate_content_size_with_width(child, "height", available_width)
-                } else if total_weight_y > 0 {
-                    if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
-                        weight_available_height * (*w as f32) / (total_weight_y as f32)
-                    } else {
-                        weight_available_height / (total_weight_y as f32)
-                    }
-                } else {
-                    weight_available_height / (parent.children.len() as f32)
-                };
-                debug!("DEBUG [{}] Child {}: no height attr, total_weight_y={}, weight_available_height={}, result={}", depth, child.tag, total_weight_y, weight_available_height, h);
-                h
-            }
-        };
-        
+
         // 交叉轴对齐偏移：HLayout 按 v-align 在垂直方向定位（相对 available_height），
         // VLayout 按 h-align 在水平方向定位（相对 available_width）。子件覆盖容器默认，
         // `gravity`/`align` 复合简写居中于两者之间（见 [`effective_h_align`] 的三级回落）。
+        //
+        // 换行档把余量从「整条可用宽度/高度」换成**本行**的交叉尺寸（行高＝该行最高的一件，见
+        // [`flow_wrap_plan`]），交叉轴起点再加上该行起点与本件自己的前置 margin；单行档保持改造前
+        // 口径（行起点恒 0、交叉轴 margin 不参与落位）—— 那已是既有页面的既成事实，
+        // 顺手统一等于改动所有页面。
+        let (cross_slack, cross_base) = match plan_item {
+            Some(p) => {
+                let margins = get_margins(child);
+                if is_vertical {
+                    (p.line_cross - (child_width + margins.0 + margins.2), p.line_cross_start + margins.0)
+                } else {
+                    (p.line_cross - (child_height + margins.1 + margins.3), p.line_cross_start + margins.1)
+                }
+            }
+            None if is_vertical => (available_width - child_width, 0.0),
+            None => (available_height - child_height, 0.0),
+        };
         let cross_offset = if is_vertical {
             let h_align = effective_h_align(child, &container_h_align);
-            let slack = (available_width - child_width).max(0.0);
-            match h_align.to_lowercase().as_str() {
-                "center" => slack / 2.0,
-                "right" => slack,
-                _ => 0.0,
-            }
+            h_align_shift(&h_align, cross_slack) + cross_base
         } else {
             let v_align = effective_v_align(child, &container_v_align);
-            let slack = (available_height - child_height).max(0.0);
-            match v_align.to_lowercase().as_str() {
-                "center" => slack / 2.0,
-                "bottom" => slack,
-                _ => 0.0,
-            }
+            v_align_shift(&v_align, cross_slack) + cross_base
         };
 
         // 注意：parent_x 已叠加"父容器 padding + border"，parent_width(=child_width) 亦已按父可用宽算好，
@@ -1072,8 +1520,8 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         // 并向右偏移一个 padding，内容外溢越过容器边框（如卡片右边框被内部 Tree/Input 盖住）。
         // 子件自身 padding 的正确作用点在下一层：locate_component 内为"子件的子树"构造的 child_context。
         let child_context = LayoutContext {
-            parent_x: context.parent_x + context.parent_padding.0 + parent_borders.0 + offset_x + if is_vertical { cross_offset } else { 0.0 },
-            parent_y: context.parent_y + context.parent_padding.1 + parent_borders.1 + offset_y + if is_vertical { 0.0 } else { cross_offset },
+            parent_x: context.parent_x + context.parent_padding.0 + parent_borders.0 + flow_offset_x + if is_vertical { cross_offset } else { 0.0 },
+            parent_y: context.parent_y + context.parent_padding.1 + parent_borders.1 + flow_offset_y + if is_vertical { 0.0 } else { cross_offset },
             parent_width: child_width,
             parent_height: child_height,
             parent_padding: (0.0, 0.0, 0.0, 0.0),
@@ -1082,6 +1530,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         let child_result = locate_component(child, &child_context, i, depth);
         results.push(child_result);
         flow_positions.push(results.len() - 1);
+        flow_index += 1;
         
         let child_margins = get_margins(child);
         if is_vertical {
@@ -1115,41 +1564,39 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     // - 主轴方向存在 `weight` 时整段跳过——余量已被权重吃掉，再分布就是双重分配（互斥规则自然成立）；
     // - `slack` 为负（内容溢出容器）时钳 0，绝不把内容往回推成重叠；
     // - `wrap_content` 容器里可用≈已用 → `slack≈0` → 各模式自动退化为 `start`，无需特判。
-    let justify = get_attr_as_string(parent, "justify-content")
-        .map(|s| s.trim().to_lowercase())
-        .unwrap_or_default();
-    let main_used = if is_vertical { offset_y } else { offset_x };
-    let main_available = if is_vertical { available_height } else { available_width };
+    let justify = justify_mode(parent);
     let main_weight = if is_vertical { total_weight_y } else { total_weight_x };
-    let flow_count = flow_positions.len();
-    let slack = (main_available - main_used).max(0.0);
+    // 分组（M29·G2）：换行档**逐行**分布 —— CSS 语义下每行只用自己的余量、件序从该行 0 起算；
+    // 非换行档恒为一组（全部流式件 + 循环累加出来的游标），数字与改造前逐位一致。
+    let groups: Vec<(Vec<usize>, f32)> = if wrap_active {
+        (0..line_uses.len())
+            .map(|l| {
+                let positions = wrap_plan
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.line == l)
+                    .map(|(k, _)| flow_positions[k])
+                    .collect();
+                (positions, line_uses[l])
+            })
+            .collect()
+    } else {
+        vec![(flow_positions.clone(), if is_vertical { offset_y } else { offset_x })]
+    };
     // `start`/未声明 = 当前行为，直接不进入分布逻辑（默认零回归）。
-    if !matches!(justify.as_str(), "" | "start" | "flex-start")
-        && flow_count > 0
-        && main_weight == 0
-        && slack > 0.0
-    {
-        // (首件前置余量, 相邻两件之间再追加的余量)：第 k 个流式件平移 lead + gap×k。
-        let (lead, gap) = match justify.as_str() {
-            "end" | "flex-end" => (slack, 0.0),
-            "center" => (slack / 2.0, 0.0),
-            // 两端贴边，只匀中间 n−1 个缝
-            "space-between" => (0.0, if flow_count > 1 { slack / (flow_count - 1) as f32 } else { 0.0 }),
-            // 每件左右各半个缝 → 缝宽 slack/n，首件前留 gap/2（末件后同样剩 gap/2）
-            "space-around" => {
-                let gap = slack / flow_count as f32;
-                (gap / 2.0, gap)
+    if !matches!(justify.as_str(), "" | "start" | "flex-start") && main_weight == 0 {
+        for (positions, main_used) in &groups {
+            if positions.is_empty() {
+                continue;
             }
-            // 含两端在内 n+1 个缝等宽
-            "space-evenly" => {
-                let gap = slack / (flow_count + 1) as f32;
-                (gap, gap)
+            let slack = (main_available - *main_used).max(0.0);
+            // (首件前置余量, 相邻两件之间再追加的余量)：该行第 k 个流式件平移 lead + gap×k。
+            // 六档算式取自 [`justify_lead_gap`]——core 侧自绘容器（M29·G1b）消费同一个函数。
+            let (lead, gap) = justify_lead_gap(&justify, slack, positions.len());
+            if lead == 0.0 && gap == 0.0 {
+                continue;
             }
-            // 不可识别的取值按 `start` 处理，不猜分布方式。
-            _ => (0.0, 0.0),
-        };
-        if lead != 0.0 || gap != 0.0 {
-            for (k, &result_index) in flow_positions.iter().enumerate() {
+            for (k, &result_index) in positions.iter().enumerate() {
                 let delta = lead + gap * k as f32;
                 if delta != 0.0 {
                     if is_vertical {
@@ -1162,7 +1609,17 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
         }
     }
 
-    let actual_height = if is_vertical { offset_y } else { available_height };
+    // VLayout 换行后主轴（Y）用掉的量是**最高的一列**，不是游标终值（游标只走到最后一列）；
+    // 这个回收量仅在「子件带 weight 且高度为 0」时被父级取用，故非换行档仍取游标，逐位不变。
+    let actual_height = if is_vertical {
+        if wrap_active {
+            line_uses.iter().copied().fold(0.0f32, f32::max)
+        } else {
+            offset_y
+        }
+    } else {
+        available_height
+    };
     (results, actual_height)
 }
 
@@ -1621,16 +2078,8 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
         let margins = get_margins(child);
         let free_w = (((box_w - pad.0 - pad.2) - margins.0 - margins.2) - child_result.width).max(0.0);
         let free_h = (((box_h - pad.1 - pad.3) - margins.1 - margins.3) - child_result.height).max(0.0);
-        let dx = match effective_h_align(child, &container_h_align).to_lowercase().as_str() {
-            "center" => free_w / 2.0,
-            "right" => free_w,
-            _ => 0.0,
-        };
-        let dy = match effective_v_align(child, &container_v_align).to_lowercase().as_str() {
-            "center" => free_h / 2.0,
-            "bottom" => free_h,
-            _ => 0.0,
-        };
+        let dx = h_align_shift(&effective_h_align(child, &container_h_align), free_w);
+        let dy = v_align_shift(&effective_v_align(child, &container_v_align), free_h);
         if dx != 0.0 || dy != 0.0 {
             translate_result(&mut child_result, dx, dy);
         }
@@ -1815,12 +2264,14 @@ fn get_dimension(component: &Component, attr_name: &str, available_width: f32, a
             }
         }
         Some(AttrValue::WrapContent) => {
-            // 计算高度时传递 available_width，用于多行 Label 行数估算
-            calculate_content_size_with_width(component, attr_name, available_width)
+            // 计算高度时传递 available_width（多行 Label 行数估算）；available_height 供
+            // 纵向流子件的 `flex-wrap` 列数展开（M29·G2）。
+            calculate_content_size_with_context(component, attr_name, available_width, available_height)
         }
         _ => {
-            // 计算高度时传递 available_width，用于多行 Label 行数估算
-            calculate_content_size_with_width(component, attr_name, available_width)
+            // 计算高度时传递 available_width（多行 Label 行数估算）；available_height 供
+            // 纵向流子件的 `flex-wrap` 列数展开（M29·G2）。
+            calculate_content_size_with_context(component, attr_name, available_width, available_height)
         }
     }
 }
@@ -2065,12 +2516,27 @@ pub fn content_size(component: &Component, dimension: &str) -> f32 {
 /// 在 `compute_natural_height` 里本就把子件宽度逐级透传下来，改经本出口即可与主布局
 /// `get_dimension`（内部同样传 available_width）同源，避免「顶层正常、滚动容器内被压扁」。
 pub fn content_size_with_width(component: &Component, dimension: &str, available_width: f32) -> f32 {
-    calculate_content_size_with_width(component, dimension, available_width)
+    calculate_content_size_with_context(component, dimension, available_width, 0.0)
 }
 
-/// 带可用宽度上下文的内容尺寸测量。
-/// `available_width` 用于多行 Label 高度估算（当 dimension == "height" 且 multiline: true 时）。
-fn calculate_content_size_with_width(component: &Component, dimension: &str, available_width: f32) -> f32 {
+/// 带完整宽高上下文的 `wrap_content` 内容尺寸（M29·G2 新增出口）。
+///
+/// 与 [`content_size_with_width`] 的差别只在多传一个 `available_height`：**纵向流容器**声明
+/// `flex-wrap` 时，盒子宽度取决于内容被拆成几列，而拆列的参照系是高度 —— 没有这个上下文就只能
+/// 按单列估，盒子会窄于内容（横向流的行高不受影响，它的参照系就是宽度，故三参出口已够）。
+/// 自绘容器侧目前只在 `width` 上下文上取数，暂未接入纵向流换行，因此本出口先只给主布局引擎用；
+/// 将来容器要实现同样的换行语义时必须改调这里，不得再抄一份排线算式。
+pub fn content_size_with_context(component: &Component, dimension: &str, available_width: f32, available_height: f32) -> f32 {
+    calculate_content_size_with_context(component, dimension, available_width, available_height)
+}
+
+/// 带可用宽**和**高上下文的内容尺寸测量（M29·G2）。
+///
+/// 两个上下文各自服务于一条需要「参照系」的估算：`available_width` 管多行 Label 的行数
+/// （`dimension == "height"` 且 `multiline: true`），`available_height` 管纵向流容器换行后的
+/// 列数展开（`dimension == "width"` 且 `flex-wrap: true`）。此前本实现只有宽度上下文 ——
+/// 纵向流的列展开无从判定放得下放不下，只能按单列估 ⇒ 盒子窄于内容。
+fn calculate_content_size_with_context(component: &Component, dimension: &str, available_width: f32, available_height: f32) -> f32 {
     let tag = component.tag.as_str();
     
     // DSL 使用连字符 font-size，代码侧可能存为 font_size 或 font-size，两者都尝试。
@@ -2177,6 +2643,13 @@ fn calculate_content_size_with_width(component: &Component, dimension: &str, ava
             let total_space = if children.len() > 1 { space * (children.len() - 1) as f32 } else { 0.0 };
             let extra_w = paddings.0 + paddings.2 + _borders.0 + _borders.2;
             let extra_h = paddings.1 + paddings.3 + _borders.1 + _borders.3;
+
+            // M29·G2：换行容器的盒尺寸必须按**行数**展开。摆放侧与这里共用唯一一份
+            // [`flow_wrap_plan`]，否则「盒高按 2 行算、内容按 3 行排」—— 只改排布循环正是
+            // 本条立项点名的历史事故形态。返回 `None` ⇒ 换行不生效，继续走下面既有口径。
+            if let Some(size) = wrapped_content_size(component, dimension, available_width, available_height) {
+                return size;
+            }
 
             if dimension == "width" {
                 if tag == "HLayout" {
@@ -2385,9 +2858,13 @@ fn calculate_content_size_with_width(component: &Component, dimension: &str, ava
         }
     }
 }
-/// 无可用宽度上下文的内容尺寸测量（向后兼容包装器）。
+
+/// 无宽高上下文的内容尺寸测量（向后兼容包装器）。
+///
+/// 两个上下文都传 0 ⇒ 换行档一律判为「无参照系、不换行」，退回单行累加口径（保守但绝不
+/// 把盒子算小得离谱）。需要换行展开的调用方必须改走 [`content_size_with_context`]。
 fn calculate_content_size(component: &Component, dimension: &str) -> f32 {
-    calculate_content_size_with_width(component, dimension, 0.0)
+    calculate_content_size_with_context(component, dimension, 0.0, 0.0)
 }
 
 fn count_tree_nodes(component: &Component) -> usize {
@@ -2981,6 +3458,173 @@ Window { width: 200 height: 600 VLayout { width: 200 height: 400 justify-content
         assert!(approx_eq(outer.y, 150.0), "容器应被整体下移 150, got {}", outer.y);
         let inner = &outer.children[0];
         assert!(approx_eq(inner.y, outer.y), "子件必须随子树一起平移: inner={} outer={}", inner.y, outer.y);
+    }
+
+    // ---------- M29·G2 `flex-wrap` 换行 ----------
+
+    /// **判据 3 的联合断言**（一条测试同时钉住行数、每行 y、`wrap_content` 容器高）：
+    /// 400 宽容器 + 5 枚 100×40 固定子件 + `space: 10` ⇒ 第 1 行放得下 3 枚（0/110/220）、
+    /// 第 2 行 2 枚，行高 40、行间用 `space` 缺省 ⇒ 第二行 y = 50，容器 `wrap_content` 高 = 90。
+    ///
+    /// 为什么必须三者一起断言：只测排布等于没测 —— 本条立项的根因就是「排布循环拆了行、
+    /// 而容器尺寸估算仍按单行」，盒子矮于内容，多出来的行溢出背景压住下一个兄弟件。
+    /// 末行底边 `y + height` 恰等于容器高，就是两侧同用一份 [`flow_wrap_plan`] 的证据。
+    #[test]
+    fn flex_wrap_rows_line_offsets_and_wrap_content_height_agree() {
+        let dsl = "Window { width: 400 height: 600 HLayout { width: 400 height: wrap_content \
+            flex-wrap: true space: 10 \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } } }";
+        let rows = &locate(&parse_layout(dsl))[0].children[0];
+        let cells = &rows.children;
+        assert_eq!(cells.len(), 5, "五枚子件都应落位");
+
+        // ① 行数 = 2： distinct 的 y 只有两档。
+        let mut distinct_y: Vec<f32> = cells.iter().map(|c| c.y).fold(Vec::new(), |mut acc, y| {
+            if !acc.iter().any(|&a| approx_eq(a, y)) { acc.push(y); }
+            acc
+        });
+        distinct_y.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(distinct_y.len(), 2, "应拆成 2 行, 实得 y={:?}", distinct_y);
+        assert!(approx_eq(distinct_y[0], 0.0) && approx_eq(distinct_y[1], 50.0),
+            "第二行 y 应为「行高 40 + 行间 space 10」= 50, 实得 {:?}", distinct_y);
+
+        // ② 每行的主轴起点：行首归零，第二行不是第一行的延续。
+        let want = [(0.0, 0.0), (110.0, 0.0), (220.0, 0.0), (0.0, 50.0), (110.0, 50.0)];
+        for (i, (wx, wy)) in want.iter().enumerate() {
+            assert!(approx_eq(cells[i].x, *wx) && approx_eq(cells[i].y, *wy),
+                "第 {i} 件落位漂移: got=({},{}) want=({},{})", cells[i].x, cells[i].y, wx, wy);
+        }
+
+        // ③ 容器 `wrap_content` 高必须按行数展开（单行口径只会给 50 的兜底）。
+        assert!(approx_eq(rows.height, 90.0),
+            "盒高应为两行合计 40+10+40=90, 实得 {}", rows.height);
+        let last_row_bottom = cells[4].y + cells[4].height;
+        assert!(approx_eq(last_row_bottom, rows.height),
+            "末行底边必须等于容器高（估算与摆放同源的直接证据）: 底边={} 盒高={}", last_row_bottom, rows.height);
+    }
+
+    /// 换行的三条互斥面（定案）都**静默退回单行**，且退化结果与改造前逐位一致：
+    /// ① 子件把尺寸交给权重；② 子件写 `match_parent`；③ 容器主轴本身 `wrap_content`（无参照系）。
+    /// 另加第四档：没写 `flex-wrap` ⇒ 同一份声明必须与既有的单行累加完全相同。
+    #[test]
+    fn flex_wrap_degrades_to_single_row_on_every_conflict() {
+        // 公共夹具：400 宽容器 + 4 枚子件，末尾那枚的尺寸写法由 `tail` 决定。
+        fn layout(tail: &str, wrap: &str, container_width: &str) -> (Vec<(f32, f32)>, f32) {
+            let dsl = format!(
+                "Window {{ width: 400 height: 600 HLayout {{ width: {container_width} height: wrap_content \
+                 {wrap} space: 10 \
+                 Label {{ width: 100 height: 40 }} \
+                 Label {{ width: 100 height: 40 }} \
+                 Label {{ width: 100 height: 40 }} \
+                 Label {{ width: 100 height: 40 }} \
+                 {tail} }} }}"
+            );
+            let rows = &locate(&parse_layout(&dsl))[0].children[0];
+            (
+                rows.children.iter().map(|c| (c.x, c.y)).collect(),
+                rows.height,
+            )
+        }
+        let plain = layout("Label { width: 100 height: 40 }", "", "400");
+        // 4 枚 100 + 3 条缝 10 = 430 > 400，但没声明 flex-wrap ⇒ 照旧溢出单行（改造前行为）。
+        assert!(plain.0.iter().all(|&(_, y)| approx_eq(y, 0.0)),
+            "未声明 flex-wrap 必须逐位保持单行累加: {:?}", plain.0);
+        assert!(approx_eq(plain.0[3].0, 330.0), "第四件应仍接在游标上: {:?}", plain.0);
+
+        // ① 末件带权重 ⇒ 整个容器不换行（v1 不做每行二次权重池）。
+        let weighted = layout("Label { width: 0 height: 40 weight: 1 }", "flex-wrap: true", "400");
+        assert!(weighted.0.iter().all(|&(_, y)| approx_eq(y, 0.0)),
+            "子件用 weight 时 flex-wrap 应整体不生效: {:?}", weighted.0);
+
+        // ② 末件 `match_parent` ⇒ 同样互斥。
+        let stretched = layout("Label { width: match_parent height: 40 }", "flex-wrap: true", "400");
+        assert!(stretched.0.iter().all(|&(_, y)| approx_eq(y, 0.0)),
+            "子件用 match_parent 时 flex-wrap 应整体不生效: {:?}", stretched.0);
+
+        // ③ 容器主轴 `wrap_content` ⇒ 主轴无界，无从判定「放不下」。
+        //    注：`width: wrap_content` 会让盒宽按单行累加（430），故这里只断言行数未展开。
+        let unbounded = layout("Label { width: 100 height: 40 }", "flex-wrap: true", "wrap_content");
+        assert!(unbounded.0.iter().all(|&(_, y)| approx_eq(y, 0.0)),
+            "容器主轴 wrap_content 时不得换行: {:?}", unbounded.0);
+        assert!(approx_eq(unbounded.1, plain.1),
+            "不换行时盒高必须与改造前的单行口径同值: wrap={:?} plain={:?}", unbounded.1, plain.1);
+    }
+
+    /// `line-spacing` 与 `space` 各管一件事：`space` 是行内相邻两件的缝，`line-spacing` 是行间缝；
+    /// 未写 `line-spacing` 才回落 `space`（见 [`line_spacing`]）。同时钉住**逐行** `justify-content`
+    /// （CSS 语义：每行用自己的余量、件序从该行 0 起算）。
+    #[test]
+    fn flex_wrap_line_spacing_is_independent_and_justify_is_per_line() {
+        let dsl = "Window { width: 400 height: 600 HLayout { width: 400 height: wrap_content \
+            flex-wrap: true space: 10 line-spacing: 20 justify-content: \"space-between\" \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } } }";
+        let rows = &locate(&parse_layout(dsl))[0].children[0];
+        let cells = &rows.children;
+
+        // 行间距 20 覆盖 `space` 10 ⇒ 第二行 y = 40 + 20 = 60；盒高 = 40 + 20 + 40 = 100。
+        assert!(approx_eq(cells[3].y, 60.0), "行间应用 line-spacing: got {}", cells[3].y);
+        assert!(approx_eq(rows.height, 100.0), "盒高应按 line-spacing 展开: got {}", rows.height);
+
+        // 第 1 行 3 件：已用 320、余量 80、2 缝 ⇒ x = 0 / 150 / 300。
+        assert!(approx_eq(cells[0].x, 0.0) && approx_eq(cells[1].x, 150.0) && approx_eq(cells[2].x, 300.0),
+            "第 1 行应按自身余量 space-between: got={:?}", cells.iter().take(3).map(|c| c.x).collect::<Vec<_>>());
+        // 第 2 行 2 件：已用 210、余量 190、1 缝 ⇒ x = 0 / 300（两行末件右缘对齐）。
+        assert!(approx_eq(cells[3].x, 0.0) && approx_eq(cells[4].x, 300.0),
+            "第 2 行必须独立分布（不是接着第 1 行的件序）: got={:?}", cells.iter().skip(3).map(|c| c.x).collect::<Vec<_>>());
+    }
+
+    /// 纵向流的换行在视觉上是**分列**：主轴 Y 有界 ⇒ 拆列，交叉轴 X 累加；
+    /// 容器 `wrap_content` 宽同样按列数展开（估算侧走 [`calculate_content_size_with_context`]
+    /// 新透传的 `available_height`，缺了它就只能按单列估）。
+    #[test]
+    fn flex_wrap_in_vlayout_flows_into_columns() {
+        let dsl = "Window { width: 400 height: 600 VLayout { width: wrap_content height: 200 \
+            flex-wrap: true space: 10 \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } \
+            Label { width: 100 height: 40 } } }";
+        let cols = &locate(&parse_layout(dsl))[0].children[0];
+        let cells = &cols.children;
+
+        // 200 高放 4 列量：4×40 + 3×10 = 190 ≤ 200，第 5 件（200+40）放不下 ⇒ 另起一列。
+        let want = [(0.0, 0.0), (0.0, 50.0), (0.0, 100.0), (0.0, 150.0), (110.0, 0.0)];
+        for (i, (wx, wy)) in want.iter().enumerate() {
+            assert!(approx_eq(cells[i].x, *wx) && approx_eq(cells[i].y, *wy),
+                "第 {i} 件落位漂移: got=({},{}) want=({},{})", cells[i].x, cells[i].y, wx, wy);
+        }
+        // 列展开后盒宽 = 100 + 10 + 100 = 210（单列口径只会有 100）。
+        assert!(approx_eq(cols.width, 210.0),
+            "wrap_content 宽应随列数展开: got {}", cols.width);
+        let last_col_right = cells[4].x + cells[4].width;
+        assert!(approx_eq(last_col_right, cols.width),
+            "末列右缘必须等于容器宽（估算与摆放同源）: 右缘={} 盒宽={}", last_col_right, cols.width);
+    }
+
+    /// 纯算式侧的断行规则（定案）：**单项超宽不强行拆** —— 一行只有这件时无论如何都留下
+    /// （CSS `min-content` 口径），否则一个比容器还宽的子件会被切成碎片。
+    #[test]
+    fn flow_wrap_plan_keeps_oversized_item_on_its_own_line() {
+        let items = [(120.0, 40.0, 0.0), (500.0, 40.0, 0.0), (100.0, 40.0, 0.0)];
+        let plan = flow_wrap_plan(&items, 400.0, 10.0);
+        assert_eq!(plan[0].line, 0, "第 1 件正常入第 1 行");
+        assert_eq!(plan[1].line, 1, "超宽件另起一行（不拆）");
+        assert!(approx_eq(plan[1].main_start, 0.0), "行首主轴起点必须归零: got {}", plan[1].main_start);
+        assert_eq!(plan[2].line, 2, "超宽件后面的件另起第三行，不与它同行");
+        assert!(approx_eq(plan[2].line_cross_start, 100.0),
+            "行起点 = 前两行行高 40+40 + 一条行间距 10: got {}", plan[2].line_cross_start);
+        // `main_available <= 0` ⇒ 无从判定，全部单行（估算侧无参照系时的退化档）。
+        let flat = flow_wrap_plan(&items, 0.0, 10.0);
+        assert!(flat.iter().all(|p| p.line == 0), "无界 ⇒ 恒单行: {:?}", flat.iter().map(|p| p.line).collect::<Vec<_>>());
     }
 
     // ---------- M29·G3 `GridLayout` 四项增强 ----------

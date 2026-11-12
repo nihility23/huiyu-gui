@@ -259,7 +259,9 @@ the **window** and they support `position` nine-slice placement (`center`, `top-
 | `color` | foreground / text colour |
 | `font-size`, `font-family`, `font-weight`, `line-height` | text styling |
 | `border` | shorthand `"1px solid #888888"`; also `border-width` / `border-color` / `border-radius` |
-| `h-align` / `v-align` | Label: `left/center/right`, `top/center/bottom`; layouts: `start/center/end/stretch` |
+| `h-align` / `v-align` | **cross-axis** placement and content alignment: `left/center/right` horizontally, `top/center/bottom` vertically — there is **no** `start` / `end` / `stretch` ladder, unrecognised words fall back as "axis not declared"; `gravity` / `align` is the two-axis shorthand for these. Scope and non-applicable list: [§7.6](#76-unified-layout-semantics-for-self-drawn-containers) |
+| `gravity` / `align` | **two-axis shorthand** for `h-align` + `v-align`: `center` pins both axes, `left` / `right` only the horizontal one, `top` / `bottom` only the vertical one, and composite values `"left\|bottom"` must be **quoted**. Per-axis fallback "explicit child > child shorthand > container declaration > container shorthand > left/top"; the main engine and the nine self-drawn containers share the same exit (M29·G1b) |
+| `justify-content` | **main-axis** distribution of the leftover space: `start` (default) / `end` / `center` / `"space-between"` / `"space-around"` / `"space-evenly"`. Consumed by `HLayout` / `VLayout` and by the flowing content of self-drawn containers; mutually exclusive with `weight`, and degenerates when the container is `wrap_content` or a child is `match_parent` |
 | `visible` / `hidden` | `visible: false` keeps the instance and only switches drawing; `hidden: true` is short-circuited once, centrally, in `create_widget` — the node is not built at all, takes no room and cascades down the subtree (see [§7.6](#76-unified-layout-semantics-for-self-drawn-containers)) |
 | `draggable` / `drop-target` / `layer-dock` / `layer-strip` | registry-level capability bits, consumed by the widget registry (never forwarded to the component) |
 
@@ -603,8 +605,9 @@ Nine containers — `Table`, `ScrollView`, `List`, `Tree`, `Tab`, `Dialog`, `Dra
 and `Splitter` — build and position their own children (they bypass the main layout engine), yet
 they read the **same `.ui` declaration**, so they have to produce the same geometry as a top-level
 layout container. All nine therefore share one implementation,
-`huiyu-gui-core/src/component/widget/layout_util.rs`, whose rules are sourced from the main engine
-(`huiyu-gui-ui/src/tree/locate.rs`):
+`huiyu-gui-core/src/component/widget/layout_util.rs`, whose **six rules** are sourced from the main
+engine (`huiyu-gui-ui/src/tree/locate.rs`) — the last two (alignment, distribution) were wired in by
+M29·G1b:
 
 | Rule | Behaviour |
 |------|-----------|
@@ -612,6 +615,8 @@ layout container. All nine therefore share one implementation,
 | Spacing | `space` is inserted **between adjacent visible children** only: total gap = `space × (visible children − 1)`, nothing before the first or after the last child |
 | Hidden | a `hidden: true` child is **not built, takes no room and no gap**, and the flag cascades — hiding a container skips its whole subtree (`Badge` is exempt and keeps its own semantics) |
 | Weight | `weight: N` divides what remains after "available size − sum of fixed sizes − total gap", in proportion to `N / ΣN` |
+| Alignment | the **cross axis** places each child through the five-level fallback: explicit child `h-align`/`v-align` > child `gravity` > container `h-align`/`v-align` > container `gravity` > left/top. A vertical flow steers the horizontal landing point, a horizontal flow the vertical one; a child that is not narrower (shorter) than the available size never moves |
+| Distribution | the **main axis** consumes the six `justify-content` values and is mutually exclusive with `weight`; when a child is `match_parent` the leftover is already spent there, so nothing is distributed twice. Undeclared or `start` ⇒ `(0, 0)` and every existing position stays bit-identical |
 
 Allocation is identical on both axes:
 
@@ -649,18 +654,28 @@ The nine differ only in **which node the attributes are read from**:
 
 | Container | Read at | Notes |
 |-----------|---------|-------|
-| `Table` | row template `HLayout` | rows flow **horizontally** only, `padding-top/bottom` is ignored; row height comes from `row-height`, overridden by a template `height` |
-| `Table` (column template) | inside the cell | fixed 8 px left/right cell padding; the child gap is taken from the **first visible child's** `space` (default 6 px) |
-| `ScrollView` | content template `VLayout` / `Form` | all four `padding-*`; content width = container width − 10 px scrollbar column |
-| `ScrollView` | content template `HLayout` / `BoxLayout` | only `padding-left/right`; the height comes from the child itself or its natural height |
-| `List` / `Tree` | row template `HLayout` | only `padding-left/right`; `Tree` additionally reserves `indent-width × depth` for the indent column |
-| `Tab` | page template `VLayout` / `HLayout` | a child without an explicit height **fills** the page content area |
-| `Dialog` / `Drawer` / `FloatLayout` | content area | the content area itself carries **no** padding: a single child container expands as-is (its own `space` / `padding-*` apply), several children fall back to an implicit vertical stack (`space` fixed at 8 px, undeclared height floored at 32 px) |
-| `Splitter` | panel content | as above, but the implicit stack uses `space: 0`; panel size is additionally bounded by `min-width` / `min-height` |
+| `Table` | row template `HLayout` | rows flow **horizontally** only, `padding-top/bottom` is ignored; row height comes from `row-height`, overridden by a template `height`; cells shorter than the row are placed on the cross axis with **drawing and hit-testing sharing one formula** |
+| `Table` (column template) | inside the cell | fixed 8 px left/right cell padding; the child gap is taken from the **first visible child's** `space` (default 6 px). The column template has **no container node** ⇒ alignment and distribution are **not applicable** here (see the list below) |
+| `ScrollView` | content template `VLayout` / `Form` | all four `padding-*`; content width = container width − 10 px scrollbar column; the `VLayout` flavour additionally consumes `gravity` / `h-align` and `justify-content` (`Form` flows only vertically — no cross axis) |
+| `ScrollView` | content template `HLayout` / `BoxLayout` | only `padding-left/right`; the height comes from the child itself or its natural height; the `HLayout` flavour consumes `gravity` / `v-align` and `justify-content` (`BoxLayout` stacks — no main axis) |
+| `List` / `Tree` | row template `HLayout` | only `padding-left/right`; `Tree` additionally reserves `indent-width × depth` for the indent column; both consume `gravity` / `v-align` and `justify-content`, where the `gravity` shorthand and a per-axis `v-align` are equivalent |
+| `Tab` | page template `VLayout` / `HLayout` | a child without an explicit height **fills** the page content area (so there is no cross-axis slack and `gravity` has nothing to move) |
+| `Dialog` / `Drawer` / `FloatLayout` | content area | the content area itself carries **no** padding: a single child container expands as-is (its own `space` / `padding-*` / both axes apply), several children fall back to an implicit vertical stack (`space` fixed at 8 px, undeclared height floored at 32 px) whose container-level declarations are read from the **host node** |
+| `Splitter` | panel content | as above, but the implicit stack uses `space: 0` and reads its container-level declarations from `SplitterPanel`; panel size is additionally bounded by `min-width` / `min-height` — that allocation itself is **not** placeable |
 
 > Rule of thumb: the attribute takes effect only where it is written on a **container node** —
-> `padding-*` / `space` belong on `VLayout`, `HLayout`, `BoxLayout` or `Form`, never on
+> `padding-*` / `space` belong on `VLayout`, `HLayout`, `BoxLayout` or `Form`, not on
 > `Dialog` / `Splitter` / `Tab` itself.
+> The one exception is the **implicit vertical stack** of `Dialog` / `Drawer` / `FloatLayout` /
+> `Splitter`: that flow *is* a container, so `gravity` / `justify-content` written on the host node
+> (`Dialog { … }`, `SplitterPanel { … }`) take effect immediately — `padding-*` / `space` still need
+> an explicit wrapping `VLayout`.
+
+Three spots have **no** cross-axis slack or main axis to distribute, where `gravity` / `h-align` /
+`v-align` / `justify-content` are deliberately **not applicable** rather than silently inert:
+the `Table` **column** cell template, the `Splitter` **panel allocation itself** (`panel_rect`), and
+`GridLayout` / `PathLayout` inside a `ScrollView` content template. `container.md` lists each with
+its reason and the equivalent way to express the intent.
 
 Four pitfalls worth knowing up front:
 
@@ -674,8 +689,9 @@ Four pitfalls worth knowing up front:
 - **`hidden` children cannot be addressed by id**: hidden subtrees are never built, so
   `find_widget_by_id` cannot reach them; use `visible` when the instance must survive.
 
-> Full cross-reference (four-side fallback precedence, per-container breakdown, where `weight`
-> headroom comes from inside a `ScrollView`) lives in
+> Full cross-reference (four-side fallback precedence, per-container breakdown, the non-applicable
+> list above with its reasons, where `weight` headroom comes from inside a `ScrollView`, and the
+> headless gold tests pinning each container) lives in
 > [container.md · Unified layout semantics](huiyu-gui/documents/container.md#自绘容器的统一布局口径).
 
 ### 7.7 Animation driving model

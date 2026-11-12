@@ -1274,8 +1274,8 @@ impl ScrollView {
                 }
             }
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
-            for (child_x, child_w, child_h, child) in child_positions {
-                widgets.extend(self.collect_all_widgets(child, child_x, y, child_w, child_h));
+            for (child_x, child_y, child_w, child_h, child) in child_positions {
+                widgets.extend(self.collect_all_widgets(child, child_x, child_y, child_w, child_h));
             }
         } else if template.tag == "VLayout" {
             // 带背景/边框的容器：先创建自身 widget（绘制底色/边框，落在子组件之下），再递归子组件。
@@ -1473,12 +1473,14 @@ impl ScrollView {
             }
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
             let mut max_bottom = y;
-            for (child_x, child_w, child_h, child) in &child_positions {
-                let cb = y + *child_h;
+            for (child_x, child_y, child_w, child_h, child) in &child_positions {
+                // extent 口径必须跟随子件**实际落位** y：交叉轴对齐生效后若仍按行顶 `y` 算
+                // 下边界，滚动范围会比绘制短一截（`bottom` 对齐的子件被切掉且拖不到）。
+                let cb = child_y + *child_h;
                 if cb > max_bottom {
                     max_bottom = cb;
                 }
-                self.collect_layout_positions(child, *child_x, y, *child_w, *child_h, positions);
+                self.collect_layout_positions(child, *child_x, *child_y, *child_w, *child_h, positions);
             }
             // 透明容器尾随 padding-bottom 无人承载：补零高度标记计入 extent（详见 VLayout 分支注释）。
             if !self.container_has_visual(template) {
@@ -5963,15 +5965,22 @@ impl ScrollView {
         }).collect()
     }
 
-    /// 计算 HLayout 中每个子组件的水平位置和宽度
+    /// 计算 HLayout 中每个子组件的落位，返回 `(x, y, width, height, component)`。
+    ///
+    /// 主轴（水平）除 `space` 外还消费 `justify-content`，交叉轴（垂直）消费 `gravity`/
+    /// `h-align`/`v-align`（M29·G1b）——此前横向流只做 padding/space/weight，子件恒贴行顶，
+    /// 在 ScrollView 内容模板里写 `gravity: center` 属「写了不响」；而同一份声明放在顶层
+    /// HLayout 由主引擎 `locate.rs` 却会生效。取值与算式一律走主引擎同一出口
+    /// （[`layout_util::v_shift`] / [`layout_util::justify`]），本容器不再自建词表。
+    /// 两处的缺省档（`"top"` 与未声明时的 `(0, 0)`）逐字等于改造前行为。
     fn calc_hlayout_child_positions<'a>(
         &self,
         layout: &'a Component,
         item_x: f32,
-        _item_y: f32,
+        item_y: f32,
         item_w: f32,
         item_h: f32,
-    ) -> Vec<(f32, f32, f32, &'a Component)> {
+    ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
         let mut positions = Vec::new();
         let mut x_offset = 0.0f32;
         let mut match_parent_count = 0usize;
@@ -6014,7 +6023,13 @@ impl ScrollView {
             0.0
         };
 
-        let mut x_offset = 0.0f32;
+        // 主轴余量只在「剩余宽度没人分」时才算：有 match_parent 子件时它已被上面平分，
+        // 有 weight 子件时由 `justify` 的互斥开关挡下——同一段空间算两次就是双重分配。
+        let main_slack = if match_parent_count > 0 { 0.0 } else { remaining_width };
+        let (lead, extra_gap) =
+            layout_util::justify(layout, main_slack, children.len(), total_weight > 0.0);
+
+        let mut x_offset = lead;
         for (i, child) in children.iter().enumerate() {
             let w = if self.is_match_parent(child, "width") {
                 match_parent_width
@@ -6028,10 +6043,13 @@ impl ScrollView {
             } else {
                 layout_util::size_or(child, "height", item_h)
             };
+            // 交叉轴（垂直）对齐：子件声明优先、容器声明兜底、都没写贴行顶。
+            let y = item_y + layout_util::v_shift(child, layout, "top", item_h, h);
 
-            positions.push((item_x + x_offset, w, h, *child));
-            // 下一项需多前进一步 space（最后一项不需要）
-            x_offset += w + if i + 1 < n { space } else { 0.0 };
+            positions.push((item_x + x_offset, y, w, h, *child));
+            // 下一项需多前进一步 space（最后一项不需要）；`justify-content` 追加的
+            // 那段余量与 space 同处累加，第 k 件即 lead + (space + gap)×k。
+            x_offset += w + if i + 1 < n { space + extra_gap } else { 0.0 };
         }
         positions
     }
@@ -6085,8 +6103,15 @@ impl ScrollView {
         let weight_available =
             (content_h - fixed_height - layout_util::gap_total(space, children.len())).max(0.0);
 
+        // M29·G1b 主轴（垂直）分布：余量口径与 HLayout 同理——有 `match_parent` 高度子件时
+        // 剩余已被它吃掉、有 `weight` 子件时由 `justify` 的互斥开关挡下，都不再二次分布。
+        let has_weight = total_weight > 0.0;
+        let mp_height_present = children.iter().any(|c| layout_util::is_match_parent(c, "height"));
+        let main_slack = if mp_height_present { 0.0 } else { weight_available };
+        let (lead, extra_gap) = layout_util::justify(layout, main_slack, children.len(), has_weight);
+
         let mut positions = Vec::with_capacity(children.len());
-        let mut y_offset = pt;
+        let mut y_offset = pt + lead;
         let mut placed = 0usize;
         for child in children {
             let child_w = if layout_util::is_match_parent(child, "width") {
@@ -6101,11 +6126,16 @@ impl ScrollView {
             } else {
                 self.compute_natural_height(child, child_w)
             };
-            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
+            // `justify-content` 追加的余量与 space 同处累加。
             if placed > 0 {
-                y_offset += space;
+                y_offset += space + extra_gap;
             }
-            positions.push((x + pl, y + y_offset, child_w, child_h, child));
+            // 交叉轴（水平）对齐：此前子件恒贴内容框左缘，容器/子件写 `gravity: center`
+            // 或 `h-align: right` 都不响——而同样声明交给主引擎 `locate.rs` 是生效的。
+            // 缺省 `"left"` ⇒ 未声明时逐像素不变。
+            let x_shift = layout_util::h_shift(child, layout, "left", content_w, child_w);
+            positions.push((x + pl + x_shift, y + y_offset, child_w, child_h, child));
             y_offset += child_h;
             placed += 1;
         }
@@ -7168,6 +7198,34 @@ mod vlayout_layout_tests {
         let (_, ty) = third.lock().unwrap().get_position();
         assert_eq!(ty, 62.0, "12 + 40 + space(10)：hidden 兄弟既不占位也不占 gap");
         assert!(sv.find_widget_by_id(8102).is_none(), "hidden 子件不应建件");
+    }
+
+    /// M29·G1b 金标·ScrollView：内容模板里的容器级 `gravity` 简写必须生效——竖排里窄子件
+    /// 按水平居中落位、横排里矮子件按垂直居中落位。同一份声明写在顶层 VLayout 上由主引擎
+    /// `locate.rs` 一直生效，写进滚动容器内却静默无效（子件恒贴内容框左上角）。
+    /// 末条为零回归断言：两处都不声明 ⇒ 贴左/贴顶，逐像素等于改造前。
+    #[test]
+    fn content_template_gravity_shifts_child_cross_axis() {
+        let sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        let mut narrow = Component::new("Label".to_string());
+        narrow.attributes.insert("width".to_string(), px(100.0));
+        narrow.attributes.insert("height".to_string(), px(30.0));
+
+        let mut column = Component::new("VLayout".to_string());
+        column.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        column.children.push(narrow.clone());
+        let pos = sv.calc_vlayout_child_positions(&column, 0.0, 0.0, 300.0, 200.0);
+        assert_eq!(pos[0].0, 100.0, "VLayout gravity: center ⇒ x = (300-100)/2");
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        row.children.push(narrow.clone());
+        let pos = sv.calc_hlayout_child_positions(&row, 0.0, 0.0, 300.0, 40.0);
+        assert_eq!(pos[0].1, 5.0, "HLayout gravity: center ⇒ y = (40-30)/2");
+
+        let mut bare = Component::new("VLayout".to_string());
+        bare.children.push(narrow);
+        assert_eq!(sv.calc_vlayout_child_positions(&bare, 0.0, 0.0, 300.0, 200.0)[0].0, 0.0);
     }
 }
 

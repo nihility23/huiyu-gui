@@ -108,9 +108,11 @@ VLayout {
 >   两者是同一块空间的两种用法，不要混写。
 > - **容器必须是定尺的**：`wrap_content` 容器里可用≈已用、余量为 0，任何取值都退化回 `start`。
 >   内容溢出容器（余量为负）时钳 0，不会把子件往回推成重叠。
-> - **只在主布局引擎里生效**：`Tab` 页模板、`Dialog` / `Drawer` / `Splitter` 内容区、
->   `List` / `Tree` / `Table` 行模板这 9 类自绘容器（见下文「自绘容器的统一布局口径」）目前
->   **不消费** `justify-content`；写在那里不会报错，也完全不生效。
+> - **自绘容器同样消费**（M29·G1b）：`Tab` 页模板、`Dialog` / `Drawer` / `FloatLayout` 内容区、
+>   `Splitter` 面板内容、`List` / `Tree` / `Table` 行模板、`ScrollView` 内容模板都已接到
+>   `locate.rs` 的同一出口上，算式与顶层容器逐位一致。仍**不消费**的只有三处，全部列在下文
+>   「不适用清单」里：`Table` 的列单元格模板、`ScrollView` 内的 `GridLayout` / `PathLayout` 档、
+>   `Splitter` **面板自身**的比例分配。
 
 ### gravity / align（双轴对齐简写）
 
@@ -126,6 +128,10 @@ VLayout {
 回落优先级（逐轴独立判定）：**子件显式 `h-align`/`v-align` > 子件 `gravity` > 容器显式 `h-align`/`v-align` > 容器 `gravity` > `left` / `top`**。
 词汇表为 `left` / `right` / `top` / `bottom` / `center` / `center_horizontal` / `center_vertical`，
 不可识别的词按「该轴未声明」逐级回落，不猜方位。
+
+同一套回落链与词表对**自绘容器**同样成立（M29·G1b）：`List` / `Tree` / `Table` 的行模板、`Tab` 页模板、
+`Dialog` / `Drawer` / `FloatLayout` 内容区、`Splitter` 面板内容、`ScrollView` 内容模板都调 `locate.rs`
+的同一个取值口与算式，容器侧不保留第二份方位词表。只有交叉轴语义本就不存在的三处例外，见下文「不适用清单」。
 
 > 🧪 **现场验证**：示例中心 → 「分布与对齐简写」卡片（或品牌栏「分布与对齐 →」按钮）对应
 > `huiyu-gui-example/assets/ui/ac/layout_justify.ui`。上半区把 `justify-content` 六档排在**同一把尺子**上
@@ -244,15 +250,15 @@ GridLayout {
 | border | 边框 | string | `"1px solid #888888"` | — |
 | border-radius | 圆角半径 | number (px) | — | — |
 | box-shadow | 阴影（多层圆角矩形叠加的软阴影，绘于背景之下，只余外偏移/模糊晕环可见） | string | `"偏移X 偏移Y [模糊] [扩散] [颜色]"`，数值可省 `px` 后缀，颜色支持 `#rrggbb` / `rgba(...)` 等；缺省半透黑 | —（无阴影） |
-| h-align / v-align | 子组件对齐：`BoxLayout` / `FrameLayout` 为叠放定位，`HLayout` / `VLayout` 为交叉轴对齐，`GridLayout` 为**单元格内**对齐（容器声明作整格缺省、子件覆盖） | string | h：left / center / right；v：top / center / bottom | h: left，v: top |
+| h-align / v-align | 子组件对齐：`BoxLayout` / `FrameLayout` 为叠放定位，`HLayout` / `VLayout` 为交叉轴对齐，`GridLayout` 为**单元格内**对齐（容器声明作整格缺省、子件覆盖）；9 类自绘容器的模板与内容区同样按交叉轴消费（M29·G1b，不适用面见下文清单） | string | h：left / center / right；v：top / center / bottom | h: left，v: top |
 | gravity / align | `h-align` + `v-align` 的双轴复合简写（二者同义），逐轴独立回落，详见上文「gravity / align」 | string | left / right / top / bottom / center / center_horizontal / center_vertical，组合值用 `"a\|b"` | 不声明（等价于逐轴回落） |
-| justify-content | **主轴**剩余空间分配，仅 `HLayout` / `VLayout` 生效；与 `weight` 互斥，`wrap_content` 容器下自动退化 | string | start / end / center / space-between / space-around / space-evenly | start |
+| justify-content | **主轴**剩余空间分配，`HLayout` / `VLayout` 与自绘容器的流式内容都消费（M29·G1b）；与 `weight` 互斥，容器 `wrap_content` 或存在 `match_parent` 子件时自动退化 | string | start / end / center / space-between / space-around / space-evenly | start |
 
 ## 自绘容器的统一布局口径
 
-`Table` / `ScrollView` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 这 9 个容器的子件由**容器自己**建件与落位（不经过主布局引擎），但它们读的是同一份 `.ui` 声明，必须与顶层容器给出同样的几何。为此它们共用一套实现（`huiyu-gui-core/src/component/widget/layout_util.rs`），四条规则与主布局引擎（`huiyu-gui-ui/src/tree/locate.rs`）同源。
+`Table` / `ScrollView` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 这 9 个容器的子件由**容器自己**建件与落位（不经过主布局引擎），但它们读的是同一份 `.ui` 声明，必须与顶层容器给出同样的几何。为此它们共用一套实现（`huiyu-gui-core/src/component/widget/layout_util.rs`），六条规则与主布局引擎（`huiyu-gui-ui/src/tree/locate.rs`）同源；后两条（对齐、分布）由 M29·G1b 接入。
 
-### 四条规则
+### 六条规则
 
 | 规则 | 说明 |
 |------|------|
@@ -260,6 +266,8 @@ GridLayout {
 | 间距 | `space` 只插在**相邻可见**子件之间：gap 总数 = `space × (可见子件数 − 1)`，首个之前、末个之后都不留 |
 | 隐藏 | `hidden: true` 的子件**不建件、不占位、不占 gap**，且级联——隐藏一个容器即整棵子树跳过 |
 | 权重 | `weight: N` 吃「可用尺寸 − 固定尺寸合计 − gap 总数」后的余量，按 `N / ΣN` 分配 |
+| 对齐 | **交叉轴**按五级回落摆子件：子件显式 `h-align`/`v-align` > 子件 `gravity` > 容器显式 > 容器 `gravity` > 贴左/贴顶。竖排流管水平落点、横排流管垂直落点；子件不比可用尺寸窄（高）时恒不移 |
+| 分布 | **主轴**消费 `justify-content` 六档，与 `weight` 互斥；容器侧有 `match_parent` 子件时余量已被它吃掉，同样不再二次分布。未声明 / `start` ⇒ `(0, 0)`，落位逐位不变 |
 
 两条分配公式（竖向 / 横向同构）：
 
@@ -301,18 +309,31 @@ VLayout {
 
 | 容器 | 属性读在哪一层 | 生效的属性 | 说明 |
 |------|----------------|-----------|------|
-| `Table` | 行模板 `HLayout` | `space`、`padding-left/right`、`weight`、`hidden` | 行内只做**水平**排布，`padding-top/bottom` 不参与（行高由 `row-height` 决定，行模板声明 `height` 时以模板为准） |
-| `Table`（列模板） | 单元格内 | `hidden`、子件 `width` / `weight` | 单元格左右内边距固定 8px；子件间距取**首个可见子件**的 `space`（缺省 6px），列模板本身没有容器节点可读 `space` |
-| `ScrollView` | 内容模板的 `VLayout` / `Form` | `space`、`padding-*`（四边）、`weight`、`hidden` | 内容宽 = 容器宽 − 10px 滚动条独占列；未声明高的子件按内容自然高度落位 |
-| `ScrollView` | 内容模板的 `HLayout` / `BoxLayout` | `space`、`padding-left/right`、`weight`、`hidden` | 同上，高度方向由子件自身或自然高度决定 |
-| `List` | 行模板 `HLayout`（可嵌套 `HLayout` / `VLayout` / `BoxLayout`） | `space`、`padding-left/right`、`weight`、`hidden` | 未声明宽的子件按文本/子件估算；行内交叉轴对齐走 `v-align` |
-| `Tree` | 行模板 `HLayout` | `space`、`padding-left/right`、`weight`、`hidden` | 缩进列按 `indent-width × depth` 另计，其余同 `List` |
-| `Tab` | 页模板 `VLayout` | `space`、`padding-*`（四边）、`weight`、`hidden` | 未声明高的子件**填满**页内容区 |
-| `Tab` | 页模板 `HLayout` | `space`、`padding-left/right`、`weight`、`hidden` | 未声明高的子件填满页内容区 |
-| `Dialog` / `Drawer` / `FloatLayout` | 内容区 | 单子容器 → 容器自身 `space` / `padding-*`；多子 → 隐式竖排 | 内容区本身**不带**内边距；隐式竖排 `space` 固定 8px，未声明高按 32px 兜底 |
-| `Splitter` | 面板内容 | 单子容器 → 容器自身 `space` / `padding-*`；多子 → 隐式竖排 | 隐式竖排 `space` 固定 0；`hidden` 的容器/子件不建件；面板尺寸由分隔条比例与 `min-width` / `min-height` 决定 |
+| `Table` | 行模板 `HLayout` | `space`、`padding-left/right`、`weight`、`hidden`、`justify-content`、`gravity` / `v-align` | 行内只做**水平**排布，`padding-top/bottom` 不参与（行高由 `row-height` 决定，行模板声明 `height` 时以模板为准）；比行高矮的单元格按交叉轴回落摆位，**绘制与命中同口径** |
+| `Table`（列模板） | 单元格内 | `hidden`、子件 `width` / `weight` | 单元格左右内边距固定 8px；子件间距取**首个可见子件**的 `space`（缺省 6px），列模板本身没有容器节点可读 `space` ⇒ 交叉轴/主轴都**不适用**（见下清单） |
+| `ScrollView` | 内容模板的 `VLayout` / `Form` | `space`、`padding-*`（四边）、`weight`、`hidden`；`VLayout` 档另加 `justify-content`、`gravity` / `h-align` | 内容宽 = 容器宽 − 10px 滚动条独占列；未声明高的子件按内容自然高度落位。`Form` 只有垂直流、字段横向位置由 `label-width` 定，无交叉轴语义 |
+| `ScrollView` | 内容模板的 `HLayout` / `BoxLayout` | `space`、`padding-left/right`、`weight`、`hidden`；`HLayout` 档另加 `justify-content`、`gravity` / `v-align` | 同上，高度方向由子件自身或自然高度决定；`BoxLayout` 是叠放容器、无主轴，不消费 `space` / `justify-content` |
+| `List` | 行模板 `HLayout`（可嵌套 `HLayout` / `VLayout` / `BoxLayout`） | `space`、`padding-left/right`、`weight`、`hidden`、`justify-content`、`gravity` / `v-align` | 未声明宽的子件按文本/子件估算；行内交叉轴对齐五级回落，简写 `gravity` 与逐轴 `v-align` 等价 |
+| `Tree` | 行模板 `HLayout` | `space`、`padding-left/right`、`weight`、`hidden`、`justify-content`、`gravity` / `v-align` | 缩进列按 `indent-width × depth` 另计，其余同 `List` |
+| `Tab` | 页模板 `VLayout` | `space`、`padding-*`（四边）、`weight`、`hidden`、`justify-content`、`gravity` / `h-align` | 未声明高的子件**填满**页内容区（此时交叉轴无余量可移，写 `gravity` 也不动） |
+| `Tab` | 页模板 `HLayout` | `space`、`padding-left/right`、`weight`、`hidden`、`justify-content`、`gravity` / `v-align` | 未声明高的子件填满页内容区 |
+| `Dialog` / `Drawer` / `FloatLayout` | 内容区 | 单子容器 → 容器自身 `space` / `padding-*` / 两轴对齐分布；多子 → 隐式竖排，容器级声明取**宿主节点** | 内容区本身**不带**内边距；隐式竖排 `space` 固定 8px，未声明高按 32px 兜底 |
+| `Splitter` | 面板内容 | 单子容器 → 容器自身 `space` / `padding-*` / 两轴对齐分布；多子 → 隐式竖排，容器级声明取 `SplitterPanel`（隐式面板取该子件自身） | 隐式竖排 `space` 固定 0；`hidden` 的容器/子件不建件。**面板自身**尺寸由分隔条比例与 `min-width` / `min-height` 决定，那一段**不适用**对齐/分布 |
 
 > 💡 判断「该写在哪」的口诀：属性写在**容器节点**上才生效。`padding-*` / `space` 写在 `VLayout`、`HLayout`、`BoxLayout`、`Form` 这类节点上，不是写在 `Dialog` / `Splitter` / `Tab` 自身。
+> 例外是 `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 的**多子隐式竖排**：那条流本身就是个容器，`gravity` / `justify-content`
+> 写在宿主节点（`Dialog { … }` / `SplitterPanel { … }`）上即生效，`padding-*` / `space` 仍请外包一层 `VLayout`。
+
+### 不适用清单（M29·G1b）
+
+以下三处**没有**交叉轴余量或主轴可分布，写 `gravity` / `h-align` / `v-align` / `justify-content` 不生效。
+这是刻意登记的**不适用**，不是待修缺陷——列在这里而不是让它静默躺着。
+
+| 位置 | 为什么不适用 | 想要同样效果请这么写 |
+|------|--------------|----------------------|
+| `Table` 的**列单元格模板**（给某列配的自定义模板） | 该路径按列宽逐格横向排布，宿主只交出子件切片、没有承载容器级声明的节点；垂直方向恒居中（`cy = y + (行高 − 子件高)/2`），水平方向排完即满、无余量可分布 | 要整行对齐请改走行模板 `TableRowLayout`（那条流有交叉轴语义）；列单元格模板只渲染 `Label` / `Text` / `Button` / `Image` 四类直接子件，套 `HLayout` 不会生效 |
+| `Splitter` 的**面板自身**分配（`panel_rect`） | 主轴按 `ratio` 与 `min-width`/`min-height` 下限切分、切完即满，交叉轴恒为满幅——两处都没有余量可分布 | 面板比例走分隔条与 `ratio`；要对齐请放到面板**内容**上 |
+| `ScrollView` 内容模板里的 `GridLayout` / `PathLayout` 档 | `GridLayout` 把子件拉伸铺满单元格（等分结果无余量），与主引擎 `GridLayout` 的**单元格内**对齐（M29·G3）本就不是同一档能力；`PathLayout` 的子件沿路径绝对落位，没有交叉轴概念 | 网格内对齐目前只在顶层 `GridLayout` 生效；需要自由摆位用 `x` / `y` 或 `BoxLayout` |
 
 ### 常见问题
 
@@ -330,16 +351,18 @@ VLayout {
 - **`hidden` 之后仍能按 id 命中**：不会。隐藏子树不建件，`find_widget_by_id` / DSL `id:` 命中都拿不到它；需要「保留实例只改可见性」请用 `visible` 绑定，`hidden` 面向的是「这一块这次不要」。
 - **`ScrollView` 内容宽度比容器窄**：内容宽 = 容器宽 − 10px 滚动条独占列，`width: match_parent` 的子件贴到的是内容区右缘而非滚动条上。
 - **`weight` 在滚动容器里的余量从哪来**：`ScrollView` 内容的**根容器**按视口高度参与分配，根上的 `weight` 子件能撑满可视区；再往里的嵌套容器拿到的是按内容算出的自然高度，其 `weight` 只能在自然高度内分余量（结果通常接近不生效）。想做「页脚贴底」这类布局，把 `weight` 写在根容器层。
-- **`justify-content` 写了没反应**：按顺序排查四种情形 —— ① 写在了 `Tab` / `Dialog` / `Drawer` / `Splitter` / `List` / `Tree` / `Table` 的模板里（自绘容器暂不消费它）；② 写在了 `BoxLayout` / `GridLayout` 上（无主轴）；③ 容器是 `wrap_content`（余量本就是 0）；④ 主轴方向还有 `weight` 子件（互斥）。
+- **`justify-content` 写了没反应**：按顺序排查四种情形 —— ① 写在了「不适用清单」那三处（`Table` 列单元格模板、`Splitter` 面板自身分配、`ScrollView` 内的 `GridLayout` / `PathLayout`）；② 写在了 `BoxLayout` / `GridLayout` 上（无主轴）；③ 容器是 `wrap_content`（余量本就是 0）；④ 主轴方向还有 `weight` 子件、或有 `match_parent` 子件（两者都算「余量已有人分」，互斥）。自绘容器的模板与内容区自 M29·G1b 起**已消费**该属性，不再属于排查项。
+- **`gravity` 写在自绘容器上仍不动**：先确认交叉轴**真有余量**。`Tab` 页模板 `VLayout`、`Dialog` / `Splitter` 隐式竖排里**未写 `width`** 的子件默认铺满内容框，`(可用宽 − 子件宽) = 0` ⇒ 任何取值都恒返位移 0。想要摆位就给子件写上一个比内容框窄的 `width`。
 - **`gravity: left|bottom` 写了不响**：`|` 不在词法器的标识符字符集内，裸写组合值走的是「未识别字符」分支。该分支自 M25·A5 起**不再 panic**（旧行为会在 GUI 里打死 UI 线程），改为跳过该片段 + 去重告警 ⇒ `left` 与 `bottom` 退化成多值，落到 `gravity` 的取值口即「该轴未声明」逐级回落 —— **静默失效，比报错更难查**。组合值必须整体加引号 —— `gravity: "left|bottom"`。单个方位词、以及 `center_horizontal` 这类连字符写法都可裸写。放开裸写是 M29·G7，未放开前此约束由常驻测试 `composite_gravity_value_requires_quotes` 钉住。演示页 `huiyu-gui-example/assets/ui/ac/layout_justify.ui` 刻意**不写**裸版本（那会是个误导示范）。
 - **`col-span` / `auto-fit` / `flow` 写了没反应**：这三组（M29·G3）只由 `GridLayout` 的布局分支消费，按顺序排查 —— ① 父容器不是 `GridLayout`（写在 `HLayout` / `VLayout` / `BoxLayout` 上完全不识别，不报错）；② `auto-fit: true` 但没写 `min-cell-width`（或写成 `0px`）⇒ 整个 `auto-fit` 视同未声明，列数仍取 `columns`；③ 容器宽未定（`wrap_content` 或未写）⇒ 反推退化成单列，看起来像「`auto-fit` 没生效」；④ 显式写了 `rows` ⇒ 它仍是硬规定，`col-span` 装不下时照旧往下溢出（与旧行为一致，不是缺陷）。另：跨格件的尺寸是「格数 × 单元格 + (格数−1) × `space`」，若 `column-width` / `row-height` 给了固定值，跨距按固定值累加而非等分结果。
 
 ### 实现位置
 
-- 公共口径：`huiyu-gui-core/src/component/widget/layout_util.rs`（`attr_px` / `attr_weight` / `is_match_parent` / `is_hidden` / `padding` / `visible_children` / `visible_slice` / `gap_total`）
+- 公共口径：`huiyu-gui-core/src/component/widget/layout_util.rs`（`attr_px` / `attr_weight` / `is_match_parent` / `is_hidden` / `padding` / `visible_children` / `visible_slice` / `gap_total` / `size_or`）
 - 主引擎同源：`huiyu-gui-ui/src/tree/locate.rs`（`get_padding` / `is_hidden_component`）
-- 对齐与分布：`huiyu-gui-ui/src/tree/locate.rs`（`gravity_pair` / `effective_h_align` / `effective_v_align` / `translate_result`），词汇表源为 `huiyu-gui-ui/src/style/gravity.rs` 的 `Gravity` 枚举
-- 自绘容器**尚未**接入 `justify-content` 与 `gravity`：`Table` / `List` / `Tree` / `Tab` 这类有交叉轴语义的容器目前只认逐轴 `h-align` / `v-align`（各自读取、回落层级与本表略有差异）；`FloatLayout` / `Dialog` / `Drawer` 走绝对定位，**本就没有**交叉轴对齐语义，写 `gravity` 不生效属**不适用**而非缺陷。接入时须与上面这组函数同一口径，不得另造词表
+- 对齐与分布的**唯一出口**：`huiyu-gui-ui/src/tree/locate.rs`（`gravity_pair` / `effective_h_align` / `effective_v_align` / `child_h_align` / `child_v_align` / `h_align_shift` / `v_align_shift` / `justify_mode` / `justify_lead_gap` / `translate_result`），词汇表源为 `huiyu-gui-ui/src/style/gravity.rs` 的 `Gravity` 枚举
+- 自绘容器侧的调用面：`layout_util.rs` 的 `h_shift` / `v_shift` / `self_h_align` / `justify` —— 四者只是**参数形态适配的薄转发**，不解析属性值。新增容器要对齐或分布请调这里，**不要**再写一份 `attributes.get("h-align")`
+- 已接入（M29·G1b）：`List` / `Tree` / `Table` 行模板、`Tab` 页模板、`ScrollView` 的 `HLayout` / `VLayout` 内容模板、`Dialog` / `Drawer` / `FloatLayout` 内容区（含隐式竖排的宿主节点）、`Splitter` 面板内容流。每类各有一条「容器 `gravity` 生效」金标钉住（`row_gravity_shorthand_shifts_child_cross_axis`、`page_template_gravity_shifts_child_cross_axis`、`host_gravity_shifts_implicit_flow_children`、`host_and_container_gravity_shift_content_children`、`content_template_gravity_shifts_child_cross_axis` 等）；主轴分布另以两条金标钉住「与主引擎同一道算题」与「与 `weight` 互斥」两条边界（`List` 行模板 `row_justify_content_distributes_main_axis_slack`、`Drawer` 隐式竖排 `host_justify_content_distributes_implicit_flow_slack`）。不适用清单的覆盖面由 `catalog.rs` 的门禁⑭ `every_universal_attr_has_a_consumption_point` 反向追踪
 
 ## 相关组件
 

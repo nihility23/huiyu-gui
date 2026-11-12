@@ -3,7 +3,8 @@
 > 本文件为路线图总索引；**当前进行中：M25**（2026-11-10 依「对照 QML 能力盘点」的用户选型结论立项，
 > 见下文 [M25 · 表达式绑定与字段级最小回灌](#m25--表达式绑定与字段级最小回灌p1进行中)）与
 > **M29 · 布局能力补齐**（2026-11-10 同日按「收益最大化」点名开工，**G0 + G1 已交付归档**，
-> 见下文 [M29 · 布局能力补齐](#m29--布局能力补齐p1进行中)）。
+> 2026-11-11 续交 **G1c / G3 / G1b**（G1b 亦已归档），余项 G2 / G4 / G5 / G6 / G7 见下文
+> [M29 · 布局能力补齐](#m29--布局能力补齐p1进行中)）。
 > 2026-11-10 同日追加：P0–P3 全档 + 布局能力已按用户指示整批登记为
 > **[对照 QML 盘点立项批次（M26–M37）](#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)**——
 > 判据已定、**开工顺序待点名**（M29 已被点名并部分交付），其中 M28 / M30 / M37 含**未拍板不得开工**的前置项（见该批次开头）。
@@ -736,8 +737,9 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **触发来源**：QML Layouts 对照 + 用户 2026-11-10「布局新增项」选型（＝盘点里的 L1 + L2 档）；
 > 同日用户「按收益最大化，先开始一部分」点名开工 ⇒ **G0 + G1 已交付**，依维护规则第 4 条归档于
 > **[RoadmapFinished · M29](RoadmapFinished.md#m29--布局能力补齐p1已交付部分g0--g12026-11-10)**；
-> 本段只留未完成项（G1b / G2 / G4 / G5 / G6 / G7）；**G1c 演示页 2026-11-11 补齐**、**G3 网格四项增强
-> 2026-11-11 交付**（均见下）。
+> 本段只留未完成项（G2 / G4 / G5 / G6 / G7）；**G1c 演示页 2026-11-11 补齐**、**G3 网格四项增强
+> 2026-11-11 交付**、**G1b 自绘容器接入 2026-11-11 交付**（余下 ⑤ 演示页与判据 1 实机重跑两项待验，
+> 见下）。
 > **一句话目标**：补齐**主轴分布 / 换行 / 网格跨格 / 懒切页容器**，**不新增第二套布局引擎**。
 > **优先级依据**：P1 —— 不解锁新范式但天天用到；且完全不动 locate 主结构，风险面最小。
 >
@@ -748,6 +750,10 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 >   （`AttrValue::Weight`，`:704` / `:720` / `:739`）；**交叉轴**有 `h-align`/`v-align`
 >   （容器默认 + 子件覆盖，取值**仅** left/center/right、top/center/bottom，`:953`–`:970`）；
 >   **主轴剩余空间分配**原完全空缺 ⇒ **已由 G1 补上**（仅 `HLayout`/`VLayout`；其余容器无主轴语义）。
+>   **2026-11-11 追加**：「其余容器无主轴语义」这句在自绘容器上不成立 —— `Table`/`List`/`Tree`/`Tab`/
+>   `Dialog`/`Drawer`/`Splitter`/`ScrollView`/`FloatLayout` 的模板与内容流各有自己的主轴（横排或竖排），
+>   故 **G1b 已把九类全部接入**同一出口；真正的无主轴面是叠放（`BoxLayout`/`FrameLayout`）与等分单元
+>   （`GridLayout`）、沿路径（`PathLayout`），已按**不适用**登记在 `documents/container.md`。
 >   行号截至 G0/G1 改造前，改造后 `locate.rs` 已增长，定位以函数名为准。
 > - `GridLayout` **已有** `columns|cols` / `rows` / `space|gap|spacing` / `column-width|col-width` /
 >   `row-height`（`:1276`–`:1310`），等分单元 row-major；**没有**跨格、列优先、自适应列数、单元格内对齐
@@ -768,17 +774,23 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   **递归平移**整棵子树（`LayoutResult` 存绝对坐标）；**与 `weight` 互斥**、负 slack 钳 0、
   `wrap_content` 自动退化三条边界各入金标测试；`BoxLayout`/`FrameLayout`（叠放）与 `GridLayout`
   （等分单元）**无主轴** ⇒ 不消费该属性，此口径已写进 `documents/container.md`。
-- [ ] **G1b 自绘容器接入（G0/G1 的覆盖面余项，本批未做）**：走 `layout_util.rs` 自建件与落位的自绘容器
-  （`Table` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `Splitter` / `ScrollView` / `FloatLayout`）
-  目前**尚未**消费 `gravity` / `justify-content`。实测形态：它们只在需要时**自己读逐轴** `h-align`/`v-align`
-  且各写各的回落（`tab.rs:4077`/`:4138` 直接 `attributes.get("h-align")`、`list.rs:413`、`tree.rs:1827`、
-  `widget_trait.rs:12491`），而 `layout_util.rs` 内 `gravity` **零命中** ⇒ 在这些容器上写简写依然不生效
-  （正是 G0 要堵的「登记了但没人读」形态）。**硬约束**：接入只能调用 `locate.rs` 的 `gravity_pair` /
-  `effective_h_align` / `effective_v_align` 同一出口，**不得**在 `layout_util` 或各容器里再写一份词汇表；
-  本身**无交叉轴语义**的容器（`FloatLayout` / `Dialog` / `Drawer` 这类走绝对定位者）必须在文档里
-  **明确列为不适用**，而不是留成静默无效。
-  判据：有交叉轴语义的容器各一条「容器 `gravity` 生效」金标 + 不适用清单进 `documents/container.md`
-  + 门禁⑭ 覆盖面不回退。
+- [x] **G1b 自绘容器接入（G0/G1 的覆盖面余项，2026-11-11 交付）**：9 类走 `layout_util.rs` 自建件与
+  落位的自绘容器（`Table` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `Splitter` / `ScrollView` /
+  `FloatLayout`）现已全部消费 `gravity` / `align` 与 `justify-content`。**硬约束按原文落实**：取值、
+  五级回落链与算式**全部留在 `locate.rs`**（`gravity_pair` / `effective_h_align` / `effective_v_align` /
+  `child_h_align` / `child_v_align` / `h_align_shift` / `v_align_shift` / `justify_mode` /
+  `justify_lead_gap` 九个出口），`layout_util.rs` 只做**四个参数形态适配的薄转发**
+  （`h_shift` / `v_shift` / `self_h_align` / `justify`），其中 `justify(…, has_weight)` 把「与 `weight`
+  互斥」收进签名 ⇒ **漏判即编译不过**；改完容器实现里 `get("h-align")`/`get("v-align")`/`get("gravity")`
+  **活读零命中**。两处结构性障碍如实登记：`Dialog`/`Drawer`/`FloatLayout` 的**隐式竖排**原先只收
+  `&[Component]` 切片、容器级声明无处可取 ⇒ `build_content_children` 改收**宿主 `&Component`**；
+  `Splitter` 面板内容流在 `relayout` 才知道布局 ⇒ 新增 `panel_hosts`（属性影子节点，不深拷子树）。
+  **无交叉轴语义的三处已进 `documents/container.md` 的「不适用清单」**（`Table` 列单元格模板 /
+  `Splitter` 面板自身 ratio 分配 / `ScrollView` 的 `GridLayout`·`PathLayout` 两档），不是留成静默无效。
+  判据落实：交叉轴金标 9 条（每类一条）+ 主轴分布金标 2 条（`List` 行模板 / `Drawer` 隐式竖排，
+  数字与主引擎 G1 金标**同一道算题**）+ 门禁⑭ 覆盖面不回退（`catalog::` 20 测全绿，另新增
+  `LAYOUT_ENGINE_CONSUMED` 核销表与其反向追踪门禁）。完整记录 →
+  [RoadmapFinished · M29 G1b](RoadmapFinished.md#m29--布局能力补齐p1已交付部分g1b-自绘容器接入2026-11-11)。
 - [x] **G1c 演示页（五处同步的 ⑤，2026-11-11 交付）**：补上 G0/G1 此前**只存在于无头金标**的实机面。
   页面 `huiyu-gui-example/assets/ui/ac/layout_justify.ui` + 视图 `src/view/layout_justify.rs`
   （根为 `VLayout`、原地导航，与 `layout_parity` 同一口径），入口两处：launcher **品牌栏固定按钮**
@@ -877,7 +889,13 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   ⇒ 只进 `UNIVERSAL_ATTRS` + ④⑤，**不进 `ATTRS` 字母序、不建工厂臂、不改组件结构体**（这正是 G0 里
   `align`/`gravity` 被误登记的成因）。**G0/G1 实际落地为**：③ `UNIVERSAL_ATTRS`（加 `justify-content`、
   摘 `border-style`）+ ④ `documents/container.md` + **门禁⑭**（泛化消费属性新增的长期守卫）；
-  ⑤ 演示页**已于 2026-11-11 由 G1c 补齐** ⇒ G0/G1 的同步口径就此闭环。G1b/G6/G7 同为泛化消费，改 `locate` / 词法器即可，不动五处中的 ①②③；
+  ⑤ 演示页**已于 2026-11-11 由 G1c 补齐** ⇒ G0/G1 的同步口径就此闭环。**G1b 实际落地为 ④**（同日，
+  `documents/container.md` 的适用面 + 不适用清单 + 实现位置三面已改写；两份总表 `ReadMe.md §4.2/§7.7`
+  与 `ReadMe-en.md §4.2/§7.6` 同口径同步，并修掉其中一条**从未存在过的**描述 —— 通用属性表把
+  `h-align`/`v-align` 写成「layouts: `start/center/end/stretch`」，而实测全仓 `"stretch"` 零消费点）；其 **⑤ 未做**且不能照 G1c 的
+  办法做 —— 自绘容器的落位由宿主组件自己的绘制循环产出、`locate` 拿不到，页面测须改成「构造组件后
+  断言 widget 位置」那一形态，故登记为该档余项（见下「待实机确认」）。G6/G7 同为泛化消费，
+  改 `locate` / 词法器即可，不动五处中的 ①②③；
   G4 新增 tag ⇒ ①②③④⑤ 全适用；G5 在定档后重估。
 - [x] **五处同步 · G3 实际落地（2026-11-11）**：**只做了 ④⑤**，③ 两张表**一项都没进** ⇒ 与上句「G0/G1/G2/G3
   的属性 ⇒ 只进 `UNIVERSAL_ATTRS`」的原口径**偏离**，就地留因（三条均为源码级事实，非手感）：
@@ -992,8 +1010,25 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   三行全部等值：Tab `40..519.5 y198..221.5` / `y234..257.5` / `40,270 480x418`；Splitter `564..757.5 y156..179.5` /
   `w199 y192..215.5` / `564,228 194x468`；Drawer `696,48/84/120 360x24/24/572`；Dialog `346,228/264/300 400x24/24/182`）
   ⇒ G3 对 `calculate_grid_layout` 的改造没有触动四宿主 `ParityPane` 的一个像素；表格一字未改，**没有重抄数字**。
-- [~] **G1b 覆盖面**：9 类走 `layout_util.rs` 的自绘容器上写 `gravity` / `justify-content` **仍不生效**
-  ⇒ G1b 之前，`documents/container.md` 已按实际作用面如实标注「自绘容器暂不消费」，不写成全容器通用。
+- [x] **G1b 覆盖面（2026-11-11 销项）**：9 类走 `layout_util.rs` 的自绘容器现已全部消费 `gravity` /
+  `justify-content`（不适用三处进文档清单）⇒ 本条原描述的「仍不生效」状态解除；该档交付记录见上，
+  归档详录见 [RoadmapFinished · M29 G1b](RoadmapFinished.md#m29--布局能力补齐p1已交付部分g1b-自绘容器接入2026-11-11)。
+  **覆盖面已核过、不需要重抄数字的两点**：① 判据 1 的 `layout_parity.ui` 只在两处 `HLayout` 上写
+  `v-align`（`:52`/`:78`），四个宿主本身**没有任何交叉轴/分布声明** ⇒ G1b 不触碰上表读数；
+  ② 全仓 `.ui` 里 `gravity` 仅 24 处命中且全在 `launcher.ui`（文案与注释）+ G1c 演示页，
+  `justify-content` 仅 12 处且同样集中在演示页 ⇒ 不存在「原先静默、现在生效」的存量页面。
+- [~] **G1b 余项 · ⑤ 演示页**：G1c 那套「把页面 DSL 喂给 `locate`」的页测形态对本档不成立
+  （自绘容器落位出自宿主组件绘制循环，`locate` 拿不到）⇒ 需新增「构造组件 → 断言 widget 位置」的
+  页面侧金标与一张可视页；本轮只交付了无头 11 条金标 + ④ 文档。
+- [~] **G1b 余项 · 判据 1 实机重跑**：`scripts/verify_layout_parity.ps1` 依赖 Windows GUI 会话
+  （`EnumWindows` + `BitBlt`/LockBits），本轮工作环境为 macOS 且本机无 `pwsh` ⇒ **未重跑**，
+  实机读数仍停留在 G3 之后那次（上方 `[x]` 条）。无头侧由 ①② 两点覆盖。
+  **另登记一条取证链断链（本轮读到才发现，与 G1b 无关）**：本文件多处引用的
+  `scripts/m29_parity_census.ps1` / `m29_parity_log.ps1` / `m29_g1c_log.ps1` / `m29_g1c_census.ps1` /
+  `m29_oracle_probe.ps1` / `m29_launcher_probe.ps1` / `m29_g1c_cards.ps1`（以及 M25 的
+  `scripts/m25_*.ps1` 一族）**在仓库里并不存在**——`git ls-files scripts` 只有
+  `verify_layout_parity.ps1` 一个文件，且 `.gitignore` 没有屏蔽 `scripts` ⇒ 这些脚本从未入库，
+  只活在当时的取证机上。下一轮要复核数字须先补提交脚本，否则这些「实测读数」不可重放。
 
 **边界与不做**：不做 CSS 完整 flex（`order` / `flex-basis` / `align-self` 全家桶）；不做约束求解
 （归 M30）；`PathLayout` 不在本条范围；`Splitter` 的**分隔面板布局本身**不在本条范围（只在 G1b 里
@@ -1344,9 +1379,11 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 1. **M25（进行中）收尾** → 表达式出口与脏集索引是 M26 / M27 / M31 的公共前置。
 2. **M29 布局补齐** + **M35 文本**：都不动主结构、直接改善日常开发体验；M29 的 G0（`align`/`gravity`
-   空头登记 + 防复发门禁）**已于 2026-11-10 插队交付**（连同 G1 主轴分布）⇒ 该档剩余顺序为
-   **G1b（自绘容器覆盖面）> G1c（演示页，⑤ 未闭环）> G2 换行 > G3 网格 > G4 切页**；
-   G5 别名在定档前不入队（见该条）。
+   空头登记 + 防复发门禁）**已于 2026-11-10 插队交付**（连同 G1 主轴分布），G1c / G3 / **G1b**
+   **已于 2026-11-11 交付** ⇒ 该档剩余顺序为
+   **G2 换行 > G4 切页 > G6 `opacity` 接线 > G7 词法器放开 `|`**；
+   **G1b 余项（⑤ 演示页 + 判据 1 实机重跑）建议与 G2 同批做**（两者都要一次 GUI 会话取证，
+   且 G2 的换行金标本就要求同时钉住尺寸估算与实机读数）；G5 别名在定档前不入队（见该条）。
 3. **M31 虚拟化基座**：与 M25·B4 强耦合（脏集 × 可视区间交集），越晚做两边接口改动越大。
 4. **M26 states / M27 Loader**：依赖 M25 求值器；M27 的卸载路径依赖 M25·B1 三张表的成对失效点。
 5. **M32 手势 + M33 键盘/无障碍**：同一族「输入」，建议连续做；M33 判据 5 需 M37·W4 门面 ⇒

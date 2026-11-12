@@ -2222,8 +2222,14 @@ impl Table {
             0.0
         };
 
+        // M29·G1b `justify-content`：与 List/Tree 行模板同口径——剩余宽度没人分时才算余量，
+        // 有 match_parent 子件时它已被上面平分掉；`start`／未声明 ⇒ `(0, 0)` 逐位不变。
+        let main_slack = if match_parent_count > 0 { 0.0 } else { remaining_width };
+        let (lead, extra_gap) =
+            layout_util::justify(layout, main_slack, children.len(), total_weight > 0.0);
+
         let mut positions = Vec::with_capacity(children.len());
-        let mut x_offset = padding_left;
+        let mut x_offset = padding_left + lead;
         let mut placed = 0usize;
         for child in children {
             let w = if layout_util::is_match_parent(child, "width") {
@@ -2233,17 +2239,24 @@ impl Table {
             } else {
                 layout_util::size_or(child, "width", 80.0)
             };
-            let _h = if layout_util::is_match_parent(child, "height") {
+            // 子件占位高必须与两处消费方（`render_row_template` 绘制、`get_clicked_child` 命中）
+            // 的口径**逐字一致**，否则「画在下面、点在上面」。此处刻意沿用 `attr_px` 而非
+            // `size_or`：后者会接管 `wrap_content`，那属于另一档改造，不在 G1b 面内。
+            let h = if layout_util::is_match_parent(child, "height") {
                 item_h
             } else {
-                layout_util::size_or(child, "height", item_h)
+                layout_util::attr_px(child, "height").unwrap_or(item_h)
             };
+            // M29·G1b 交叉轴（垂直）落位：子件比行高矮时按五级回落摆位，缺省 `"top"`
+            // ⇒ 未声明任何对齐属性时恒等于 `item_y`，绘制与命中都逐位不变。
+            let child_y = item_y + layout_util::v_shift(child, layout, "top", item_h, h);
 
-            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
+            // `justify-content` 追加的那段余量与 space 同处累加，第 k 件即 lead + gap×k。
             if placed > 0 {
-                x_offset += space;
+                x_offset += space + extra_gap;
             }
-            positions.push((item_x + x_offset, item_y, w, child));
+            positions.push((item_x + x_offset, child_y, w, child));
             x_offset += w;
             placed += 1;
         }
@@ -2286,17 +2299,16 @@ impl Table {
             .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
             .unwrap_or(theme.list_item_text_color);
 
-        let h_align = component.attributes.get("h-align")
-            .and_then(|v| match v {
-                AttrValue::String(s) => Some(s.clone()),
-                _ => None,
-            });
+        // 文字对齐走主引擎同一出口（[`layout_util::self_h_align`]，M29·G1b）：此前裸读
+        // `h-align` 字面量，单元格模板里写 `gravity` 简写属「写了不响」。缺省 `"left"`
+        // 与下面 `_ =>` 档等值 ⇒ 未声明时逐像素不变。
+        let h_align = layout_util::self_h_align(component, "left");
 
         // 以真实测量宽度定位（旧实现按 len()*字号*0.6 估算，CJK 失真致居中/右对齐错位）
         let text_width = self.measure_width(&*render, &text, font_size);
-        let text_x = match h_align.as_deref() {
-            Some("center") => x + (width - text_width) / 2.0,
-            Some("right") => x + width - text_width - 8.0,
+        let text_x = match h_align.to_lowercase().as_str() {
+            "center" => x + (width - text_width) / 2.0,
+            "right" => x + width - text_width - 8.0,
             _ => x + 8.0,
         };
 
@@ -3329,14 +3341,16 @@ impl Table {
             // 行高决定行内子件占位，行的落位步进是 pitch（含行间距）。
             let item_y = self.y + self.header_height - self.scroll_offset_y + row as f32 * self.row_pitch();
             let child_positions = self.calc_hlayout_child_positions(template, self.x - self.scroll_offset_x, item_y, self.width, item_height);
-            for (child_x, _child_y, child_width, child) in child_positions {
+            for (child_x, child_y, child_width, child) in child_positions {
                 let child_height = if self.is_match_parent(child, "height") {
                     item_height
                 } else {
                     self.get_attr_px(child, "height").unwrap_or(item_height)
                 };
+                // 命中区与绘制同口径（`calc_hlayout_child_positions` 已按交叉轴算好 y），
+                // 否则子件按 `gravity` 下移后半截点不动。未声明时 child_y == item_y，逐位不变。
                 if mx >= child_x && mx <= child_x + child_width
-                    && my >= item_y && my <= item_y + child_height
+                    && my >= child_y && my <= child_y + child_height
                 {
                     if let Some(AttrValue::String(handler)) = child.attributes.get("@click") {
                         return Some(handler.clone());
@@ -4373,7 +4387,7 @@ impl Table {
         }
 
         let child_positions = self.calc_hlayout_child_positions(layout, item_x, item_y, item_w, item_h);
-        for (child_x, _child_y, child_width, child) in child_positions {
+        for (child_x, child_y, child_width, child) in child_positions {
             let child_height = if self.is_match_parent(child, "height") {
                 item_h
             } else {
@@ -4383,10 +4397,10 @@ impl Table {
             let tag = child.tag.as_str();
             match tag {
                 "Label" | "Text" => {
-                    self.render_label_at(render, child, child_x, item_y, child_width, child_height, index, key, display_value, row_data);
+                    self.render_label_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, row_data);
                 }
                 "Button" => {
-                    self.render_button_at(render, child, child_x, item_y, child_width, child_height, index, key, display_value, is_hovered, row_data);
+                    self.render_button_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, is_hovered, row_data);
                 }
                 _ => {}
             }
@@ -4927,6 +4941,34 @@ mod tests {
         assert_eq!((pos[1].0, pos[1].2), (54.0, 274.0), "weight 格吃扣完固定宽与间距后的余宽");
         assert_eq!((pos[2].0, pos[2].2), (336.0, 60.0));
         assert_eq!(pos[2].0 + pos[2].2, 396.0, "末格右端 = 400 - padding-right");
+    }
+
+    /// M29·G1b 金标·Table：行模板（`TableRowLayout`）写双轴简写 `gravity: center` 必须与
+    /// 逐轴 `v-align: center` 等价——40px 行内的 28px 按钮落点 y = 6，且绘制与命中同口径。
+    /// 此前单元格只裸读子件自身的 `v-align`，把对齐写在行模板上属「写了不响」；简写只有
+    /// 主引擎 `locate.rs::gravity_pair` 一处词表，容器侧再写一份迟早分叉。
+    #[test]
+    fn row_gravity_shorthand_shifts_child_cross_axis() {
+        let mut button = cell("Button", 60.0);
+        button.attributes.insert("height".to_string(), px(28.0));
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        row.children.push(cell("Label", 40.0));
+        row.children.push(button);
+
+        let t = Table::new(0.0, 0.0, 400.0, 300.0);
+        let pos = t.calc_hlayout_child_positions(&row, 0.0, 0.0, 400.0, 40.0);
+        // 未声明 height 的单元格占位高 = 行高 ⇒ 无余量可移，恒贴行顶。
+        assert_eq!(pos[0].1, 0.0, "占满行高的单元格没有交叉轴余量");
+        assert_eq!(pos[1].1, 6.0, "行模板 gravity: center 应把 28px 单元格在 40px 行内居中");
+
+        // 两处都不声明 ⇒ 逐位等于改造前。
+        let mut bare = Component::new("HLayout".to_string());
+        let mut bare_button = cell("Button", 60.0);
+        bare_button.attributes.insert("height".to_string(), px(28.0));
+        bare.children.push(bare_button);
+        assert_eq!(t.calc_hlayout_child_positions(&bare, 0.0, 0.0, 400.0, 40.0)[0].1, 0.0);
     }
 
     #[test]

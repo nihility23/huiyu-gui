@@ -1034,7 +1034,9 @@ Dialog {
 | `border` | 边框简写：`"1px solid #888888"`（宽度 + 样式 + 颜色） |
 | `border-width` / `border-color` | 分别设置边框宽度 / 颜色 |
 | `border-radius` | 圆角半径（像素） |
-| `h-align` / `v-align` | 内容对齐（Label 支持 `left/center/right`、`top/center/bottom`；布局支持 `start/center/end/stretch`） |
+| `h-align` / `v-align` | 交叉轴落位与内容对齐：水平 `left/center/right`、垂直 `top/center/bottom`（**没有** `start` / `end` / `stretch` 这几档，写了按「未声明」逐级回落）；`gravity` / `align` 是这两轴的双轴复合简写。消费面与不适用清单见 [§7.7](#77-自绘容器的统一布局口径) |
+| `gravity` / `align` | `h-align` + `v-align` 的**双轴复合简写**：`center` 定两轴，`left` / `right` 只定水平，`top` / `bottom` 只定垂直，组合值 `"left\|bottom"` 需**加引号**；逐轴回落链「子件显式 > 子件简写 > 容器显式 > 容器简写 > left/top」，主引擎与 9 类自绘容器同一出口（M29·G1b） |
+| `justify-content` | **主轴**剩余空间分配：`start`（缺省）/ `end` / `center` / `"space-between"` / `"space-around"` / `"space-evenly"`；`HLayout` / `VLayout` 与自绘容器的流式内容都消费，与 `weight` 互斥，容器 `wrap_content` 或有 `match_parent` 子件时自动退化 |
 | `hidden` | 通用显隐位：不渲染、不占布局空间、不建控件、不参与交互，且**级联**整棵子树（与 `visible` 的区别见 [§7.7](#77-自绘容器的统一布局口径)） |
 | `visible` | 是否可见：`true` / `false`（保留实例，仅切换显示） |
 
@@ -2342,7 +2344,7 @@ Tab {
 
 ### 7.7 自绘容器的统一布局口径
 
-`Table` / `ScrollView` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 这 9 个容器的子件由**容器自己**建件与落位（不经过主布局引擎），但它们与顶层布局容器读的是**同一份 `.ui` 声明**，必须给出同样的几何。为此九者共用一套实现（`huiyu-gui-core/src/component/widget/layout_util.rs`），口径与主引擎（`huiyu-gui-ui/src/tree/locate.rs`）同源：
+`Table` / `ScrollView` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 这 9 个容器的子件由**容器自己**建件与落位（不经过主布局引擎），但它们与顶层布局容器读的是**同一份 `.ui` 声明**，必须给出同样的几何。为此九者共用一套实现（`huiyu-gui-core/src/component/widget/layout_util.rs`），**六条规则**与主引擎（`huiyu-gui-ui/src/tree/locate.rs`）同源，后两条（对齐、分布）由 M29·G1b 接入：
 
 | 规则 | 结论 |
 |------|------|
@@ -2350,6 +2352,8 @@ Tab {
 | 间距 | `space` 只插在**相邻可见**子件之间：gap 总数 = `space × (可见子件数 − 1)`，首个之前、末个之后都不留 |
 | 隐藏 | `hidden: true` 的子件**不建件、不占位、不占 gap**，且级联——隐藏一个容器即整棵子树跳过（`Badge` 例外，保留其自有语义） |
 | 权重 | `weight: N` 吃「可用尺寸 − 固定尺寸合计 − gap 总数」后的余量，按 `N / ΣN` 分配 |
+| 对齐 | **交叉轴**按五级回落摆子件：子件显式 `h-align`/`v-align` > 子件 `gravity` > 容器显式 > 容器 `gravity` > 贴左/贴顶。竖排流管水平落点、横排流管垂直落点；子件不比可用尺寸窄（高）时恒不移 |
+| 分布 | **主轴**消费 `justify-content` 六档，与 `weight` 互斥；容器侧有 `match_parent` 子件时余量已被它吃掉，同样不再二次分布。未声明 / `start` ⇒ `(0, 0)`，落位逐位不变 |
 
 分配公式（竖向 / 横向同构）：
 
@@ -2386,16 +2390,19 @@ VLayout {
 
 | 容器 | 读在哪 | 说明 |
 |------|--------|------|
-| `Table` | 行模板 `HLayout` | 行内只做**水平**流，`padding-top/bottom` 不参与；行高由 `row-height` 决定，行模板声明 `height` 时以模板为准 |
-| `Table`（列模板） | 单元格内 | 左右内边距固定 8px；子件间距取**首个可见子件**的 `space`（缺省 6px） |
-| `ScrollView` | 内容模板的 `VLayout` / `Form` | 四边 `padding-*`；内容宽 = 容器宽 − 10px 滚动条独占列 |
-| `ScrollView` | 内容模板的 `HLayout` / `BoxLayout` | 只认 `padding-left/right`，高度方向由子件自身或自然高度决定 |
-| `List` / `Tree` | 行模板 `HLayout` | 只认 `padding-left/right`；`Tree` 另按 `indent-width × depth` 留出缩进列 |
-| `Tab` | 页模板 `VLayout` / `HLayout` | 未声明高的子件**填满**页内容区 |
-| `Dialog` / `Drawer` / `FloatLayout` | 内容区 | 内容区本身**不带**内边距：单子容器直接展开（读容器自身的 `space` / `padding-*`），多子走隐式竖排（`space` 固定 8px、未声明高按 32px 兜底） |
-| `Splitter` | 面板内容 | 同上，但隐式竖排 `space` 固定 0；面板尺寸另受 `min-width` / `min-height` 约束 |
+| `Table` | 行模板 `HLayout` | 行内只做**水平**流，`padding-top/bottom` 不参与；行高由 `row-height` 决定，行模板声明 `height` 时以模板为准；比行高矮的单元格按交叉轴回落摆位，**绘制与命中同口径** |
+| `Table`（列模板） | 单元格内 | 左右内边距固定 8px；子件间距取**首个可见子件**的 `space`（缺省 6px）；该路径没有承载容器级声明的节点 ⇒ 对齐/分布**不适用** |
+| `ScrollView` | 内容模板的 `VLayout` / `Form` | 四边 `padding-*`；内容宽 = 容器宽 − 10px 滚动条独占列；`VLayout` 档另消费 `gravity` / `h-align` 与 `justify-content`（`Form` 只有垂直流，无交叉轴） |
+| `ScrollView` | 内容模板的 `HLayout` / `BoxLayout` | 只认 `padding-left/right`，高度方向由子件自身或自然高度决定；`HLayout` 档另消费 `gravity` / `v-align` 与 `justify-content`（`BoxLayout` 是叠放容器、无主轴） |
+| `List` / `Tree` | 行模板 `HLayout` | 只认 `padding-left/right`；`Tree` 另按 `indent-width × depth` 留出缩进列；两者都消费 `gravity` / `v-align` 与 `justify-content`，简写 `gravity` 与逐轴 `v-align` 等价 |
+| `Tab` | 页模板 `VLayout` / `HLayout` | 未声明高的子件**填满**页内容区（此时交叉轴无余量可移，写 `gravity` 也不动） |
+| `Dialog` / `Drawer` / `FloatLayout` | 内容区 | 内容区本身**不带**内边距：单子容器直接展开（自身的 `space` / `padding-*` / 两轴对齐分布都生效），多子走隐式竖排（`space` 固定 8px、未声明高按 32px 兜底），容器级声明取**宿主节点** |
+| `Splitter` | 面板内容 | 同上，但隐式竖排 `space` 固定 0、容器级声明取 `SplitterPanel`；面板尺寸另受 `min-width` / `min-height` 约束，那一段分配本身**不适用**对齐/分布 |
 
 > **口诀**：属性写在**容器节点**上才生效。`padding-*` / `space` 写在 `VLayout`、`HLayout`、`BoxLayout`、`Form` 上，不是写在 `Dialog` / `Splitter` / `Tab` 自身。
+> 例外是 `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 的**多子隐式竖排**：那条流本身就是个容器，`gravity` / `justify-content` 写在宿主节点（`Dialog { … }` / `SplitterPanel { … }`）上即生效，`padding-*` / `space` 仍请外包一层 `VLayout`。
+
+三处**没有**交叉轴余量或主轴可分布，`gravity` / `h-align` / `v-align` / `justify-content` 在那里刻意**不适用**（不是静默躺着）：`Table` 的**列单元格模板**、`Splitter` 的**面板自身分配**（`panel_rect`）、`ScrollView` 内容模板里的 `GridLayout` / `PathLayout` 档。逐处的原因与等价写法见 [container.md · 不适用清单](huiyu-gui/documents/container.md#不适用清单m29g1b)。
 
 四条容易踩的坑：
 
@@ -3884,8 +3891,17 @@ M25 · 表达式绑定与字段级最小回灌**（A/B/C 三组与判据 1–8 �
   归档见 [RoadmapFinished · M29](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分g0--g12026-11-10)。
   **G1c 演示页已于 2026-11-11 交付**（`ac/layout_justify`：六档分布 + 六例简写 + 5 条常驻无头测试 +
   两只实机读数脚本 `m29_g1c_log.ps1` / `m29_g1c_census.ps1`，读数与金标逐位相等）⇒ 五处同步的 ⑤ 就此闭环。
-  待开工：G1b 自绘 9 类容器覆盖面、G2 换行（含容器 `wrap_content`
-  尺寸估算同批改）、G3 `GridLayout` 跨格 / `flow: column` / `auto-fit` / 单元格内对齐、G4 懒切页
+  **G3 `GridLayout` 四项增强已于 2026-11-11 交付**（`col-span`/`row-span`、`flow: column`、
+  `auto-fit` + `min-cell-width`、单元格内 `h-align`/`v-align`/`gravity`；五条常驻金标 + 基线先跑后改）。
+  **G1b 自绘容器接入已于 2026-11-11 交付**（`Table`/`List`/`Tree`/`Tab`/`Dialog`/`Drawer`/`Splitter`/
+  `ScrollView`/`FloatLayout` 九类的模板与内容区现在都消费 `gravity` / `align` 与 `justify-content`，
+  词表与算式仍只有 `locate.rs` 一处出口、容器侧只做薄转发；无交叉轴语义的三处
+  —— `Table` 列单元格模板 / `Splitter` 面板自身 ratio 分配 / `ScrollView` 内 `GridLayout`·`PathLayout`
+  —— 已在 `documents/container.md` 的「不适用清单」明确登记。归档见
+  [RoadmapFinished · M29 G1b](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分g1b-自绘容器接入2026-11-11)；
+  该档余项为 ⑤ 演示页与判据 1 实机重跑，均留在 Roadmap）。
+  待开工：G2 换行（含容器 `wrap_content`
+  尺寸估算同批改）、G4 懒切页
   `StackLayout`、G5 `Row`/`Column` 别名（**立项口径经核实为假，定档前不得开工**）、G6 `opacity` 接线、
   G7 词法器放开 `|`（组合值裸写自 M25·A5 起**不再 panic**，而是**静默不生效**，故仍必须加引号）。
   见 [Roadmap.md · M29](huiyu-gui/roadmap/Roadmap.md#m29--布局能力补齐p1进行中)
