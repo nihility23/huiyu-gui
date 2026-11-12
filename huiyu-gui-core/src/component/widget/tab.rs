@@ -2733,8 +2733,8 @@ impl TabControl {
 
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
-            for (child_x, child_w, child_h, child) in child_positions {
-                if let Some(w) = self.create_single_widget(child, child_x, y, child_w, child_h) {
+            for (child_x, child_y, child_w, child_h, child) in child_positions {
+                if let Some(w) = self.create_single_widget(child, child_x, child_y, child_w, child_h) {
                     widgets.push((w, child.id, crate::component::widget::widget_trait::component_dsl_id(child).unwrap_or_default()));
                 }
             }
@@ -2799,8 +2799,8 @@ impl TabControl {
 
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
-            for (child_x, child_w, child_h, child) in child_positions {
-                widgets.extend(self.collect_all_widgets(child, child_x, y, child_w, child_h));
+            for (child_x, child_y, child_w, child_h, child) in child_positions {
+                widgets.extend(self.collect_all_widgets(child, child_x, child_y, child_w, child_h));
             }
         } else if template.tag == "VLayout" {
             for (child_x, child_y, child_w, child_h, child) in
@@ -3686,16 +3686,21 @@ impl TabControl {
         layout_util::attr_weight(component, key)
     }
 
-    /// 计算 HLayout 中每个子组件的水平位置和宽度
+    /// 计算 HLayout 中每个子组件的位置与尺寸，返回 `(x, y, width, height, component)`。
+    ///
+    /// 主轴（水平）：`padding-*` 收缩可用宽，`space` 只插在相邻可见子件之间，
+    /// `justify-content` 分布在没人分的余量上；交叉轴（垂直）：子件比栏位矮时按
+    /// `v-align`/`gravity` 五级回落落位（[`layout_util::v_shift`]，M29·G1b），
+    /// 缺省档 `"top"` ⇒ 未声明时 `y` 恒等于传入的 `item_y`，与改造前逐位一致。
     fn calc_hlayout_child_positions<'a>(
         &self,
         layout: &'a Component,
         item_x: f32,
-        _item_y: f32,
+        item_y: f32,
         item_w: f32,
         item_h: f32,
-    ) -> Vec<(f32, f32, f32, &'a Component)> {
-        // (x, width, height, component)
+    ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
+        // (x, y, width, height, component)
         let mut positions = Vec::new();
         // 与 List/Tree 行模板同口径：`padding-*` 收缩可用宽，`space` 只插在相邻可见子件之间。
         let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
@@ -3727,7 +3732,12 @@ impl TabControl {
             0.0
         };
 
-        let mut x_offset = padding_left;
+        // M29·G1b `justify-content`：与 List/Tree/Table 同口径——剩余宽度没人分时才算余量。
+        let main_slack = if match_parent_count > 0 { 0.0 } else { remaining_width };
+        let (lead, extra_gap) =
+            layout_util::justify(layout, main_slack, children.len(), total_weight > 0.0);
+
+        let mut x_offset = padding_left + lead;
         let mut placed = 0usize;
         for child in &children {
             let w = if self.is_match_parent(child, "width") {
@@ -3743,11 +3753,13 @@ impl TabControl {
                 layout_util::size_or(child, "height", item_h)
             };
 
-            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
+            // `justify-content` 追加的那段余量与 space 同处累加，第 k 件即 lead + gap×k。
             if placed > 0 {
-                x_offset += space;
+                x_offset += space + extra_gap;
             }
-            positions.push((item_x + x_offset, w, h, *child));
+            let y = item_y + layout_util::v_shift(child, layout, "top", item_h, h);
+            positions.push((item_x + x_offset, y, w, h, *child));
             x_offset += w;
             placed += 1;
         }
@@ -3790,8 +3802,16 @@ impl TabControl {
         let gap_total = layout_util::gap_total(space, children.len());
         let weight_available = (inner_h - fixed_height - gap_total).max(0.0);
 
+        // M29·G1b 主轴（垂直）分布：`justify-content` 只在余量没人分时才生效——有 `weight`
+        // 子件时 `weight_available` 已被它们吃满（`justify` 内部的互斥开关兜住），有
+        // `match_parent` 高度子件时它按既有行为独占整框，再分布等于双重分配。
+        let has_weight = total_weight > 0.0;
+        let mp_height_present = children.iter().any(|c| self.is_match_parent(c, "height"));
+        let main_slack = if mp_height_present { 0.0 } else { weight_available };
+        let (lead, extra_gap) = layout_util::justify(layout, main_slack, children.len(), has_weight);
+
         let mut positions = Vec::new();
-        let mut y_offset = padding_top;
+        let mut y_offset = padding_top + lead;
         let mut placed = 0usize;
         for child in &children {
             let h = if self.is_match_parent(child, "height") {
@@ -3807,11 +3827,15 @@ impl TabControl {
                 layout_util::size_or(child, "width", inner_w)
             };
 
-            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
+            // `justify-content` 追加的那段余量与 space 同处累加，第 k 件即 lead + gap×k。
             if placed > 0 {
-                y_offset += space;
+                y_offset += space + extra_gap;
             }
-            positions.push((item_x + padding_left, item_y + y_offset, w, h, *child));
+            // 交叉轴（水平）落位：子件窄于内容框时按五级回落摆位，缺省档 `"left"` ⇒
+            // 未声明时恒等于 `item_x + padding_left`（改造前所有子件都贴左），逐位不变。
+            let x = item_x + padding_left + layout_util::h_shift(child, layout, "left", inner_w, w);
+            positions.push((x, item_y + y_offset, w, h, *child));
             y_offset += h;
             placed += 1;
         }
@@ -3966,8 +3990,8 @@ impl TabControl {
         }
         if template.tag == "HLayout" || template.tag == "BoxLayout" {
             let child_positions = self.calc_hlayout_child_positions(template, x, y, width, height);
-            for (child_x, child_w, child_h, child) in child_positions {
-                self.collect_layout_positions(child, child_x, y, child_w, child_h, positions);
+            for (child_x, child_y, child_w, child_h, child) in child_positions {
+                self.collect_layout_positions(child, child_x, child_y, child_w, child_h, positions);
             }
         } else if template.tag == "VLayout" {
             for (child_x, child_y, child_w, child_h, child) in
@@ -4074,14 +4098,13 @@ impl TabControl {
             .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
             .unwrap_or(theme.list_item_text_color);
 
-        let h_align = component.attributes.get("h-align")
-            .and_then(|v| match v {
-                AttrValue::String(s) => Some(s.clone()),
-                _ => None,
-            });
+        // 文字对齐取自主引擎同一出口（[`layout_util::self_h_align`]，M29·G1b）：此前裸读
+        // `h-align` 字面量，页模板里写 `gravity` 简写属「写了不响」；缺省 `"left"` 与
+        // `row_label_text_x` 未声明档等值 ⇒ 既有页面零变化。
+        let h_align = layout_util::self_h_align(component, "left");
 
         let text_width = row_text_width(render, &raw_text, font_size);
-        let text_x = row_label_text_x(text_width, x, width, h_align.as_deref());
+        let text_x = row_label_text_x(text_width, x, width, Some(h_align.as_str()));
 
         let text_y = y + (height - font_size) / 2.0;
 
@@ -4134,14 +4157,11 @@ impl TabControl {
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
-        // 按钮文本：默认水平居中；`h-align: left/right` 贴内缘（此前该属性被完全忽略）
-        let h_align = component.attributes.get("h-align")
-            .and_then(|v| match v {
-                AttrValue::String(s) => Some(s.clone()),
-                _ => None,
-            });
+        // 按钮文本：默认水平居中；`h-align: left/right`（或 `gravity` 简写）贴内缘。
+        // 缺省传 `"center"` 与旧「未声明即居中」档等值。
+        let h_align = layout_util::self_h_align(component, "center");
         let text_width = row_text_width(render, &raw_text, font_size);
-        let text_x = row_button_text_x(text_width, x, width, h_align.as_deref());
+        let text_x = row_button_text_x(text_width, x, width, Some(h_align.as_str()));
         let text_y = y + (height - font_size) / 2.0;
         let text_obj = Text::new(text_x as i32, text_y as i32, raw_text)
             .with_font(Font::new(theme.font_family.clone(), font_size));
@@ -6060,11 +6080,13 @@ mod template_layout_tests {
 
         let pos = tab.calc_hlayout_child_positions(&row, 100.0, 0.0, 400.0, 36.0);
         assert_eq!(pos.len(), 4, "hidden 子件不应列入布局位置");
-        assert_eq!((pos[0].0, pos[0].1), (106.0, 42.0), "首个子件从 padding-left 起（100+6）");
-        assert_eq!((pos[1].0, pos[1].1), (156.0, 184.0), "权重子件宽 = 400-10(padding)-182(固定)-24(三个 gap)");
-        assert_eq!((pos[2].0, pos[2].1), (348.0, 80.0));
-        assert_eq!((pos[3].0, pos[3].1), (436.0, 60.0));
-        assert_eq!(pos[3].0 + pos[3].1, 496.0, "行末子件右端应停在 padding-right 内侧");
+        // 元组是 (x, y, w, h, child)：交叉轴 y 未声明时恒等于传入的 item_y(0)。
+        assert_eq!((pos[0].0, pos[0].2), (106.0, 42.0), "首个子件从 padding-left 起（100+6）");
+        assert_eq!((pos[1].0, pos[1].2), (156.0, 184.0), "权重子件宽 = 400-10(padding)-182(固定)-24(三个 gap)");
+        assert_eq!((pos[2].0, pos[2].2), (348.0, 80.0));
+        assert_eq!((pos[3].0, pos[3].2), (436.0, 60.0));
+        assert_eq!(pos[3].0 + pos[3].2, 496.0, "行末子件右端应停在 padding-right 内侧");
+        assert_eq!((pos[0].1, pos[3].1), (0.0, 0.0), "未写对齐属性时子件仍贴行顶（零回归）");
     }
 
     /// VLayout 同口径：`padding-*` 收缩内容框、`space` 只在可见子件之间插入，
@@ -6119,5 +6141,41 @@ mod template_layout_tests {
         solo.children.push(leaf);
         let pos = tab.calc_vlayout_child_positions(&solo, 0.0, 0.0, 400.0, 300.0);
         assert_eq!((pos[0].1, pos[0].3), (4.0, 290.0), "默认高度应扣掉上下 padding");
+    }
+
+    /// M29·G1b 金标·Tab：页模板的容器级 `gravity` 简写必须与逐轴 `v-align`/`h-align` 等价
+    /// ——横排栏位里 28px 按钮在 36px 行内落到 y=4，竖排内容框里 100px 子件落到 x=150。
+    /// 此前页模板只裸读子件自己的 `v-align`/`h-align`，把对齐写在容器上属「写了不响」；
+    /// 简写只有主引擎 `locate.rs::gravity_pair` 一处词表，容器侧再写一份迟早分叉。
+    #[test]
+    fn page_template_gravity_shifts_child_cross_axis() {
+        let tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        let px = |v: f32| AttrValue::Number(v, Some("px".to_string()));
+
+        let mut button = Component::new("Button".to_string());
+        button.attributes.insert("width".to_string(), px(60.0));
+        button.attributes.insert("height".to_string(), px(28.0));
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        row.children.push(button);
+        let pos = tab.calc_hlayout_child_positions(&row, 0.0, 0.0, 400.0, 36.0);
+        assert_eq!(pos[0].1, 4.0, "页模板 gravity: center 应把 28px 按钮在 36px 栏位内居中");
+
+        let mut leaf = Component::new("Label".to_string());
+        leaf.attributes.insert("width".to_string(), px(100.0));
+        leaf.attributes.insert("height".to_string(), px(30.0));
+        let mut column = Component::new("VLayout".to_string());
+        column.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        column.children.push(leaf);
+        let pos = tab.calc_vlayout_child_positions(&column, 0.0, 0.0, 400.0, 300.0);
+        assert_eq!(pos[0].0, 150.0, "400px 内容框内的 100px 子件居中 ⇒ x = (400-100)/2");
+
+        // 两处都不声明 ⇒ 贴左/贴顶，逐位等于改造前。
+        let mut bare_button = Component::new("Button".to_string());
+        bare_button.attributes.insert("width".to_string(), px(60.0));
+        bare_button.attributes.insert("height".to_string(), px(28.0));
+        let mut bare = Component::new("HLayout".to_string());
+        bare.children.push(bare_button);
+        assert_eq!(tab.calc_hlayout_child_positions(&bare, 0.0, 0.0, 400.0, 36.0)[0].1, 0.0);
     }
 }

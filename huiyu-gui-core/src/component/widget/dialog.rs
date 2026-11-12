@@ -578,7 +578,13 @@ impl Dialog {
     /// - 单子为容器（VLayout/HLayout/Box）→ 直接作为内容模板铺满内容区；
     /// - 多子 → 隐式竖排（VLayout）。逐层递归算坐标，调 `create_widget` 生成子件实例，
     ///   记录相对对话框原点的 `base_x/base_y` + `@click` 处理器名 + tag。构建后立即定位。
-    pub fn build_content_children(&mut self, children: &[Component], cx: f32, cy: f32, cw: f32, ch: f32) {
+    ///
+    /// 参数由「子件切片」改为**宿主节点**：隐式竖排本身就是一个流式容器，它的
+    /// `gravity`/`justify-content` 声明只写在宿主身上（M29·G1b）。若只传切片，
+    /// 「`Dialog { Label; Label; gravity: center }`」这类声明会再次沦为静默无效——
+    /// 正是 G1b 要消灭的缺陷类。单子容器那条路径不受影响，容器级声明仍取容器自己。
+    pub fn build_content_children(&mut self, host: &Component, cx: f32, cy: f32, cw: f32, ch: f32) {
+        let children = &host.children;
         self.content_rect = (cx, cy, cw, ch);
         self.content_children.clear();
         if children.is_empty() {
@@ -588,8 +594,8 @@ impl Dialog {
         if children.len() == 1 && Self::is_layout_container(&children[0].tag) {
             self.emit_subtree(&children[0], cx, cy, cw, ch, &mut Vec::new());
         } else {
-            // 隐式竖排：space 默认 8，逐个子件按 VLayout 布局
-            self.emit_vertical(children, cx, cy, cw, ch, 8.0, &mut Vec::new());
+            // 隐式竖排：space 默认 8，逐个子件按 VLayout 布局，容器级声明取宿主节点
+            self.emit_vertical(host, children, cx, cy, cw, ch, 8.0, &mut Vec::new());
         }
         self.position_children();
     }
@@ -607,11 +613,11 @@ impl Dialog {
             // 四边内边距与主布局引擎同源（此前只认 `padding` 简写，页面上写的
             // `padding-left/top/right/bottom` 在对话框内容里静默失效）。
             let (pl, pt, pr, pb) = layout_util::padding(c);
-            self.emit_vertical(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
+            self.emit_vertical(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else if tag == "HLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
             let (pl, pt, pr, pb) = layout_util::padding(c);
-            self.emit_horizontal(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
+            self.emit_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else {
             // 叶子：尺寸已由父级（emit_vertical / emit_horizontal）按
             // `width`/`height` → `match_parent` → `weight` 的顺序解析完毕，这里直接沿用。
@@ -622,7 +628,13 @@ impl Dialog {
     }
 
     /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
-    fn emit_vertical(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
+    ///
+    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`（M29·G1b），
+    /// 取值与算式走主引擎同一出口（[`layout_util::justify`] / [`layout_util::h_shift`]）——
+    /// 此前这里只做 space/weight/padding，子件恒贴内容框左上角，同一份声明写在顶层 VLayout
+    /// 上却由 `locate.rs` 生效。缺省档（未声明时的 `(0, 0)` 与 `"left"`）逐字等于改造前行为：
+    /// 未写宽度的子件本就撑满内容框，`h_shift` 无余量可移，恒返 0。
+    fn emit_vertical(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
         // hidden 子件不占位、也不占 gap：先过滤再统计，否则 gap 总数会偏大。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -638,7 +650,12 @@ impl Dialog {
             }
         }
         let weight_available = (h - fixed_height - layout_util::gap_total(space, n)).max(0.0);
-        let mut child_y = y;
+        // 主轴余量口径：有 match_parent 高度子件时剩余已被它吃掉、有 weight 子件时由
+        // `justify` 的互斥开关挡下，都不再二次分布（同主引擎 G1 那条边界）。
+        let mp_height_present = visible.iter().any(|k| Self::is_match_parent(k, "height"));
+        let main_slack = if mp_height_present { 0.0 } else { weight_available };
+        let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
+        let mut child_y = y + lead;
         let mut placed = 0usize;
         for kid in &visible {
             let child_h = if Self::is_match_parent(kid, "height") {
@@ -649,11 +666,13 @@ impl Dialog {
                 layout_util::size_or(kid, "height", if n == 1 { h } else { 32.0 })
             };
             let child_w = if Self::is_match_parent(kid, "width") { w } else { layout_util::size_or(kid, "width", w) };
-            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
+            // `justify-content` 追加的余量与 space 同处累加，第 k 件即 lead + gap×k。
             if placed > 0 {
-                child_y += space;
+                child_y += space + extra_gap;
             }
-            self.emit_subtree(kid, x, child_y, child_w, child_h, chain);
+            let child_x = x + layout_util::h_shift(kid, container, "left", w, child_w);
+            self.emit_subtree(kid, child_x, child_y, child_w, child_h, chain);
             child_y += child_h;
             placed += 1;
         }
@@ -664,7 +683,10 @@ impl Dialog {
     /// 子件尺寸一律经 `layout_util::size_or`：显式像素 > `wrap_content` 内容测量（与主布局
     /// 引擎同源）> 兜底值。把 `wrap_content` 当成「没写宽度」落到 80/40，会让文字类子件
     /// （如内联文字 Switch）在对话框里被截断并与兄弟重叠。
-    fn emit_horizontal(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
+    ///
+    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`（M29·G1b），
+    /// 口径与 [`Self::emit_vertical`] 对称；未声明时 `(0, 0)` + 贴行顶，逐像素不变。
+    fn emit_horizontal(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
         // hidden 子件不占位、也不占 gap。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -681,7 +703,10 @@ impl Dialog {
             }
         }
         let remaining = (w - fixed_width - layout_util::gap_total(space, n)).max(0.0);
-        let mut child_x = x;
+        let mp_width_present = visible.iter().any(|k| Self::is_match_parent(k, "width"));
+        let main_slack = if mp_width_present { 0.0 } else { remaining };
+        let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
+        let mut child_x = x + lead;
         let mut placed = 0usize;
         for kid in &visible {
             let child_w = if Self::is_match_parent(kid, "width") {
@@ -694,9 +719,10 @@ impl Dialog {
             let child_h = if Self::is_match_parent(kid, "height") { h } else { layout_util::size_or(kid, "height", h) };
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
             if placed > 0 {
-                child_x += space;
+                child_x += space + extra_gap;
             }
-            self.emit_subtree(kid, child_x, y, child_w, child_h, chain);
+            let child_y = y + layout_util::v_shift(kid, container, "top", h, child_h);
+            self.emit_subtree(kid, child_x, child_y, child_w, child_h, chain);
             child_x += child_w;
             placed += 1;
         }
@@ -1205,7 +1231,9 @@ mod tests {
 
         // 内容区 (20,46,360,200)：单子容器按自身 space/padding 铺进内容区
         let mut d = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
-        d.build_content_children(&[v], 20.0, 46.0, 360.0, 200.0);
+        let mut host = Component::new("Dialog".to_string());
+        host.children.push(v);
+        d.build_content_children(&host, 20.0, 46.0, 360.0, 200.0);
 
         let rect = |id: u64| {
             let w = d.find_widget_by_id(id).expect("内容子件应已建件");
@@ -1248,7 +1276,9 @@ mod tests {
         v.children.push(grown);
 
         let mut d = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
-        d.build_content_children(&[v], 20.0, 46.0, 360.0, 200.0);
+        let mut host = Component::new("Dialog".to_string());
+        host.children.push(v);
+        d.build_content_children(&host, 20.0, 46.0, 360.0, 200.0);
 
         let w = d.find_widget_by_id(612).expect("weight 子件应已建件");
         let w = w.lock().unwrap();
@@ -1256,5 +1286,54 @@ mod tests {
         let (sw, sh) = w.get_size();
         // 内容框 186 高：186 − 固定 20 − gap 12 = 154 全给 weight 子件
         assert_eq!((x, y, sw, sh), (30.0, 84.0, 346.0, 154.0), "weight 子件应吃满余高");
+    }
+
+    /// M29·G1b 金标·Dialog：多子**隐式竖排**时容器级 `gravity` 只能写在宿主节点上——
+    /// `build_content_children` 曾只收子件切片，`Dialog { Label; Label; gravity: center }`
+    /// 这类声明无处可取，正是本项要消灭的「在顶层生效、在容器里静默无效」缺陷类。
+    /// 单子容器那条路径一并验（对齐取容器自身声明），并各配零回归断言。
+    #[test]
+    fn host_and_container_gravity_shift_content_children() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        fn narrow(id: u64) -> Component {
+            let mut c = Component::new("Label".to_string());
+            c.id = id;
+            c.attributes.insert("width".to_string(), px(100.0));
+            c.attributes.insert("height".to_string(), px(20.0));
+            c
+        }
+
+        // 隐式竖排：宿主声明 gravity: center ⇒ x = 20 + (360-100)/2 = 150
+        let mut host = Component::new("Dialog".to_string());
+        host.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        host.children.push(narrow(701));
+        let mut d = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d.build_content_children(&host, 20.0, 46.0, 360.0, 200.0);
+        let w = d.find_widget_by_id(701).expect("隐式竖排子件应已建件");
+        assert_eq!(w.lock().unwrap().get_position().0, 150.0, "宿主 gravity: center 应把 100px 子件水平居中");
+
+        // 单子容器：容器级声明取 VLayout 自身 ⇒ 20 + padding-left 10 + (346-100)/2 = 153
+        let mut v = Component::new("VLayout".to_string());
+        v.id = 902;
+        v.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        v.attributes.insert("padding-left".to_string(), px(10.0));
+        v.attributes.insert("padding-right".to_string(), px(4.0));
+        v.children.push(narrow(703));
+        let mut container_host = Component::new("Dialog".to_string());
+        container_host.children.push(v);
+        let mut d2 = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d2.build_content_children(&container_host, 20.0, 46.0, 360.0, 200.0);
+        let w = d2.find_widget_by_id(703).expect("容器内子件应已建件");
+        assert_eq!(w.lock().unwrap().get_position().0, 153.0, "对齐声明取容器自身，padding 先收缩内容框");
+
+        // 零回归：宿主与子件都不声明 ⇒ 贴内容框左缘，逐像素等于改造前。
+        let mut bare = Component::new("Dialog".to_string());
+        bare.children.push(narrow(702));
+        let mut d3 = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d3.build_content_children(&bare, 20.0, 46.0, 360.0, 200.0);
+        let w = d3.find_widget_by_id(702).expect("未声明对齐的子件应已建件");
+        assert_eq!(w.lock().unwrap().get_position().0, 20.0);
     }
 }

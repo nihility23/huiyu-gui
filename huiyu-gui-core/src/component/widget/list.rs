@@ -388,17 +388,12 @@ impl List {
         layout_util::attr_weight(component, key)
     }
 
-    /// 读取字符串属性（如 `v-align`），仅匹配 `AttrValue::String`。
-    fn get_attr_string(&self, component: &Component, key: &str) -> Option<String> {
-        component.attributes.get(key).and_then(|v| match v {
-            AttrValue::String(s) => Some(s.clone()),
-            _ => None,
-        })
-    }
-
-    /// 行内交叉轴（垂直）定位：优先级为子件自身 `v-align` → 行模板 `v-align` → `default_align`。
+    /// 行内交叉轴（垂直）定位：五级回落「子件 `v-align` > 子件 `gravity`/`align` 简写 >
+    /// 行模板 `v-align` > 行模板简写 > `default_align`」，取值与算式走主引擎同一出口
+    /// （[`layout_util::v_shift`]，M29·G1b）——此前只读逐轴 `v-align`，行模板上写
+    /// `gravity: center` 属「写了不响」。
     /// 绘制与命中（`get_clicked_child`）必须共用本方法，否则小高度子件（如 28px 按钮落在
-    /// 40px 行内）会「画在中间、点在上边」。无任何 v-align 声明时保持旧行为：
+    /// 40px 行内）会「画在中间、点在上边」。无任何声明时保持旧行为：
     /// 叶子组件贴顶、嵌套布局行内居中。
     fn child_y_in_row(
         &self,
@@ -409,16 +404,7 @@ impl List {
         child_height: f32,
         default_align: &str,
     ) -> f32 {
-        let align = self
-            .get_attr_string(child, "v-align")
-            .or_else(|| self.get_attr_string(layout, "v-align"))
-            .unwrap_or_else(|| default_align.to_string());
-        let slack = (area_height - child_height).max(0.0);
-        match align.to_ascii_lowercase().as_str() {
-            "center" => top + slack / 2.0,
-            "bottom" => top + slack,
-            _ => top,
-        }
+        top + layout_util::v_shift(child, layout, default_align, area_height, child_height)
     }
 
     pub fn set_item_layout_template(&mut self, template: Component) {
@@ -656,8 +642,15 @@ impl List {
             0.0
         };
 
+        // M29·G1b `justify-content`：只有「剩余宽度没人分」时才算主轴余量——有 match_parent
+        // 子件时它已被上面平分掉，再当余量分布等于把同一段空间算两次（主引擎那边对应
+        // 「与 weight 互斥」的同一条边界）。`start`／未声明 ⇒ (0, 0)，既有行模板逐位不变。
+        let main_slack = if match_parent_count > 0 { 0.0 } else { remaining_width };
+        let (lead, extra_gap) =
+            layout_util::justify(layout, main_slack, children.len(), total_weight > 0.0);
+
         // 第二遍：计算每个子组件的位置
-        let mut x_offset = inner_start;
+        let mut x_offset = inner_start + lead;
         let mut placed = 0usize;
         for child in &children {
             let w = if self.is_match_parent(child, "width") {
@@ -668,9 +661,10 @@ impl List {
                 self.estimate_child_width(child, index)
             };
 
-            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
+            // `justify-content` 追加的那段余量与 space 同处累加，第 k 件即 lead + gap×k。
             if placed > 0 {
-                x_offset += space;
+                x_offset += space + extra_gap;
             }
             positions.push((self.x + x_offset, w, *child));
             x_offset += w;
@@ -755,9 +749,25 @@ impl List {
         // 子件水平排列
         let space = layout_util::attr_px(layout, "space").unwrap_or(0.0);
         let (padding_left, _pt, padding_right, _pb) = layout_util::padding(layout);
-        let mut cx = x + padding_left;
         // hidden 子件不参与水平流（不占位、不占 gap）。
         let children = layout_util::visible_children(layout);
+        // 嵌套盒的主轴同样是水平方向 ⇒ `justify-content` 在此也要生效（M29·G1b）。
+        // 余量口径与外层 `calc_hlayout_child_positions` 一致：有吃掉剩余宽的弹性子件
+        // （`match_parent`/`weight`，即下面 `cw` 走「剩余全给它」那一档）时不再分布。
+        let flex_present = children
+            .iter()
+            .any(|ch| self.is_match_parent(ch, "width") || self.get_attr_weight(ch, "weight").is_some());
+        let nested_fixed: f32 = children
+            .iter()
+            .filter(|ch| !self.is_match_parent(ch, "width") && self.get_attr_weight(ch, "weight").is_none())
+            .map(|ch| self.estimate_child_width(ch, index))
+            .sum();
+        let nested_slack = ((width - padding_left - padding_right)
+            - layout_util::gap_total(space, children.len())
+            - nested_fixed)
+            .max(0.0);
+        let (lead, extra_gap) = layout_util::justify(layout, nested_slack, children.len(), flex_present);
+        let mut cx = x + padding_left + lead;
         let mut placed = 0usize;
         for child in &children {
             let cw = if self.is_match_parent(child, "width") || self.get_attr_weight(child, "weight").is_some() {
@@ -785,7 +795,7 @@ impl List {
                 _ => {}
             }
             if placed > 0 {
-                cx += space;
+                cx += space + extra_gap;
             }
             cx += cw;
             placed += 1;
@@ -867,14 +877,13 @@ impl List {
             .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
             .unwrap_or(theme.list_item_text_color);
 
-        let h_align = component.attributes.get("h-align")
-            .and_then(|v| match v {
-                AttrValue::String(s) => Some(s.clone()),
-                _ => None,
-            });
+        // 文字对齐取自主引擎同一出口（[`layout_util::self_h_align`]，M29·G1b）：此前裸读
+        // `h-align` 字面量，行模板里写 `gravity` 简写属「写了不响」。缺省传 `"left"`，
+        // 与 `row_label_text_x` 未声明档的左内缩逐像素等值 ⇒ 既有页面零变化。
+        let h_align = layout_util::self_h_align(component, "left");
 
         let text_width = row_text_width(render, &text, font_size);
-        let text_x = row_label_text_x(text_width, x, width, h_align.as_deref());
+        let text_x = row_label_text_x(text_width, x, width, Some(h_align.as_str()));
 
         let text_y = y + (height - font_size) / 2.0;
 
@@ -943,10 +952,11 @@ impl List {
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
-        // 按钮文本：默认水平居中；`h-align: left/right` 贴内缘（此前该属性被完全忽略）
-        let h_align = self.get_attr_string(component, "h-align");
+        // 按钮文本：默认水平居中；`h-align: left/right`（或 `gravity` 简写）贴内缘。
+        // 取值同样走 [`layout_util::self_h_align`]，缺省传 `"center"` 与旧「未声明即居中」档等值。
+        let h_align = layout_util::self_h_align(component, "center");
         let text_width = row_text_width(render, &text, font_size);
-        let text_x = row_button_text_x(text_width, x, width, h_align.as_deref());
+        let text_x = row_button_text_x(text_width, x, width, Some(h_align.as_str()));
         let text_y = y + (height - font_size) / 2.0;
         let text_obj = Text::new(text_x as i32, text_y as i32, text)
             .with_font(Font::new(theme.font_family.clone(), font_size));
@@ -1782,6 +1792,77 @@ mod tests {
         // 等高子件无论对齐都不会产生偏移
         let row = row_template(Some("center"), None);
         assert_eq!(list.child_y_in_row(&row, &row.children[0], 100.0, 40.0, 40.0, "top"), 100.0);
+    }
+
+    /// M29·G1b 金标·List：行模板写双轴简写 `gravity: center` 必须与逐轴 `v-align: center`
+    /// 等价。简写只有主引擎 `locate.rs::gravity_pair` 一处词表，容器侧再写一份迟早分叉——
+    /// 「同一份声明在顶层生效、在行模板里静默无效」正是本项要消灭的缺陷类。
+    #[test]
+    fn row_gravity_shorthand_shifts_child_cross_axis() {
+        let list = List::new(0.0, 0.0, 300.0, 200.0);
+
+        // 行模板 gravity: center ⇒ 28px 子件在 40px 行内偏 6px
+        let mut row = row_template(None, None);
+        row.attributes.insert("gravity".to_string(), text("center"));
+        assert_eq!(
+            list.child_y_in_row(&row, &row.children[0], 100.0, 40.0, 28.0, "top"),
+            106.0,
+            "行模板 gravity: center 应把 28px 子件垂直居中"
+        );
+
+        // 子件自己的简写优先于行模板声明
+        let mut kid = row.children[0].clone();
+        kid.attributes.insert("gravity".to_string(), text("bottom"));
+        assert_eq!(list.child_y_in_row(&row, &kid, 100.0, 40.0, 28.0, "top"), 112.0);
+
+        // 两处都没声明 ⇒ 贴行顶，逐像素不变（零回归基线）
+        let bare = row_template(None, None);
+        assert_eq!(list.child_y_in_row(&bare, &bare.children[0], 100.0, 40.0, 28.0, "top"), 100.0);
+    }
+
+    /// M29·G1b 金标·List（主轴档）：行模板的 `justify-content` 与主引擎 G1 是**同一道算题**——
+    /// 400px 行 + 三枚 100px 子件 + 无 `space` ⇒ 余量恒 100px，落位数字可与 `locate.rs` 的
+    /// `justify_content_distributes_main_axis_free_space` 逐位对照，容器侧不另立算式。
+    /// 另钉「互斥」这条边界在容器里同样成立：有 `weight` 子件时余量已被它吃满，
+    /// 再分布等于把同一段空间算两次。
+    #[test]
+    fn row_justify_content_distributes_main_axis_slack() {
+        fn row_justifying(justify: &str, weighted: bool) -> Component {
+            let mut row = Component::new("HLayout".to_string());
+            row.attributes.insert("width".to_string(), AttrValue::MatchParent);
+            row.attributes.insert("height".to_string(), px(40.0));
+            row.attributes.insert("space".to_string(), px(0.0));
+            row.attributes.insert("justify-content".to_string(), text(justify));
+            for i in 0..3 {
+                let mut kid = Component::new("Label".to_string());
+                if weighted && i == 2 {
+                    kid.attributes.insert("width".to_string(), px(0.0));
+                    kid.attributes.insert("weight".to_string(), AttrValue::Weight(1));
+                } else {
+                    kid.attributes.insert("width".to_string(), px(100.0));
+                }
+                row.children.push(kid);
+            }
+            row
+        }
+
+        let list = List::new(0.0, 0.0, 400.0, 200.0);
+        let xs = |row: &Component| {
+            list.calc_hlayout_child_positions(row, 0.0, 40.0, 0)
+                .into_iter()
+                .map(|(x, _, _)| x)
+                .collect::<Vec<f32>>()
+        };
+
+        // center ⇒ 前置 50、间距维持顺序流的 100；space-between ⇒ 前置 0、每缝追加 50
+        assert_eq!(xs(&row_justifying("center", false)), [50.0, 150.0, 250.0]);
+        assert_eq!(xs(&row_justifying("space-between", false)), [0.0, 150.0, 300.0]);
+        // 互斥：末位换成 weight 子件 ⇒ 200px 余量归它，三件一律不位移
+        assert_eq!(xs(&row_justifying("center", true)), [0.0, 100.0, 200.0]);
+        // 未声明 ⇒ (0, 0)，行模板逐像素等于改造前
+        let mut bare = row_justifying("center", false);
+        bare.attributes.remove("justify-content");
+        assert_eq!(xs(&bare), [0.0, 100.0, 200.0]);
     }
 
     /// 命中区与绘制同口径：按钮本体落在行内 6..34，行顶 0..6 与底部留白不再可点，

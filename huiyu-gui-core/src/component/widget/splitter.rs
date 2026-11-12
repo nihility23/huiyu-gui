@@ -106,6 +106,13 @@ pub struct Splitter {
     /// Path A：逐面板 DSL 根树（供 relayout 递归流式计算几何）
     #[bind(skip)]
     pub panel_roots: Vec<Vec<Component>>,
+    /// Path A·G1b：逐面板**宿主声明**（只含属性表的影子节点）。
+    /// 隐式竖排（面板内多子、或单子非布局容器）没有独立容器 DSL 节点可取，
+    /// 容器级 `gravity`/`justify-content` 就落在宿主上：有 `SplitterPanel` 时是它自己，
+    /// 隐式面板时是那个直接子件自身。缺失时为「无任何声明」的空节点 ⇒ 分布/对齐
+    /// 回落到子件声明与缺省档，行为与接入前逐位一致。
+    #[bind(skip)]
+    pub panel_hosts: Vec<Component>,
     /// Path A：布局容器（只画背景、不参与命中）
     #[bind(skip)]
     pub containers: Vec<ContainerWidget>,
@@ -174,6 +181,7 @@ impl Splitter {
             bar_color: None,
             children: Vec::new(),
             panel_roots: Vec::new(),
+            panel_hosts: Vec::new(),
             containers: Vec::new(),
             focused_child: None,
             pending_events: Vec::new(),
@@ -520,26 +528,28 @@ impl Splitter {
         self.children.clear();
         self.containers.clear();
         self.panel_roots.clear();
-        // (面板索引, 该面板承载子件, 双方向 px 下限 `(min-width, min-height)`)
-        let mut plan: Vec<(usize, Vec<Component>, (f32, f32))> = Vec::new();
+        self.panel_hosts.clear();
+        // (面板索引, 该面板承载子件, 双方向 px 下限 `(min-width, min-height)`, 宿主声明影子节点)
+        let mut plan: Vec<(usize, Vec<Component>, (f32, f32), Component)> = Vec::new();
         let has_panel = kids.iter().any(|k| k.tag == "SplitterPanel");
         if has_panel {
             let mut pi = 0usize;
             for k in kids.iter() {
                 if k.tag == "SplitterPanel" {
-                    plan.push((pi, k.children.clone(), Self::read_panel_min_both(k)));
+                    plan.push((pi, k.children.clone(), Self::read_panel_min_both(k), Self::host_decl(k)));
                     pi += 1;
                 }
             }
         } else {
             for (i, k) in kids.iter().enumerate() {
                 // Path A：保留完整子树结构（不再展平 layout container）
-                plan.push((i, vec![k.clone()], Self::read_panel_min_both(k)));
+                // 隐式面板的宿主就是该子件自己（它同时是面板与内容根）
+                plan.push((i, vec![k.clone()], Self::read_panel_min_both(k), Self::host_decl(k)));
             }
         }
         self.panel_count = plan.len().max(2);
         self.panel_min_decl = vec![(0.0, 0.0); self.panel_count];
-        for &(pi, _, mp) in plan.iter() {
+        for &(pi, _, mp, _) in plan.iter() {
             if pi < self.panel_count {
                 self.panel_min_decl[pi] = mp;
             }
@@ -548,15 +558,25 @@ impl Splitter {
         self.refresh_panel_min();
         // 存储每面板 DSL 根树，供 relayout 递归流式计算
         self.panel_roots = vec![Vec::new(); self.panel_count];
-        for (panel, hosted, _) in plan {
+        self.panel_hosts = vec![Component::new(String::new()); self.panel_count];
+        for (panel, hosted, _, host) in plan {
             if panel < self.panel_count {
                 self.panel_roots[panel] = hosted.clone();
+                self.panel_hosts[panel] = host;
             }
             for c in hosted.iter() {
                 self.create_flow(c, panel);
             }
         }
         self.relayout();
+    }
+
+    /// 取**容器级声明**做成宿主影子节点：分布/对齐只看属性表、不看子树，
+    /// 故只克隆属性，避免把整棵面板子树复制一遍（`panel_roots` 已各存一份）。
+    fn host_decl(node: &Component) -> Component {
+        let mut c = Component::new(node.tag.clone());
+        c.attributes.clone_from(&node.attributes);
+        c
     }
 
     /// 依据面板数（重）初始化分隔条边界：长度不符则按均分重置；一致则保留现值
@@ -733,12 +753,14 @@ impl Splitter {
                 Some(r) if !r.is_empty() => r.clone(),
                 _ => continue,
             };
-            // 单子容器：直接以容器自身语义布局其子（space/padding）
-            // 多子或混合：视为隐式竖排（space=0，铺满面板）
+            // 单子容器：直接以容器自身语义布局其子（space/padding/对齐/分布）
+            // 多子或混合：视为隐式竖排（space=0，铺满面板），容器级声明取宿主影子节点
+            let host = self.panel_hosts.get(panel).cloned()
+                .unwrap_or_else(|| Component::new(String::new()));
             if roots.len() == 1 && Self::is_layout_container(&roots[0].tag) {
                 self.flow_subtree(&roots[0], px, py, pw, ph);
             } else {
-                self.flow_vertical(&roots, px, py, pw, ph, 0.0);
+                self.flow_vertical(&host, &roots, px, py, pw, ph, 0.0);
             }
         }
     }
@@ -752,12 +774,12 @@ impl Splitter {
             let (pl, pt, pr, pb) = layout_util::padding(c);
             // 容器本身铺满当前区域
             self.apply_container_rect(c.id, x, y, w, h);
-            self.flow_vertical(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space);
+            self.flow_vertical(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space);
         } else if tag == "HLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.apply_container_rect(c.id, x, y, w, h);
-            self.flow_horizontal(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space);
+            self.flow_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space);
         } else {
             // 叶子：应用矩形
             self.apply_leaf_rect(c.id, x, y, w, h);
@@ -765,7 +787,13 @@ impl Splitter {
     }
 
     /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
-    fn flow_vertical(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
+    ///
+    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`（M29·G1b），
+    /// 口径与 Dialog/Drawer/FloatLayout 的 `emit_vertical` 完全一致：走主引擎同一出口，
+    /// 缺省档（未声明 ⇒ `(0, 0)`、贴左）逐位等于改造前——未写宽度的子件本就撑满面板。
+    /// 注意**面板本身**的分配（`panel_rect` 按 ratio/px 下限切主轴、交叉轴恒满幅）不在此面内，
+    /// 那一段没有余量可分布，属交叉轴/主轴语义的**不适用**项。
+    fn flow_vertical(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
         // hidden 子件不占位、也不占 gap（此前既跳过判断也没有，hidden 兄弟会留空洞）。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -781,7 +809,12 @@ impl Splitter {
             }
         }
         let weight_available = (h - fixed_height - layout_util::gap_total(space, n)).max(0.0);
-        let mut child_y = y;
+        // 主轴余量口径：有 match_parent 高度子件时剩余已被它吃掉、有 weight 子件时由
+        // `justify` 的互斥开关挡下，都不再二次分布（同主引擎 G1 那条边界）。
+        let mp_height_present = visible.iter().any(|k| Self::is_match_parent(k, "height"));
+        let main_slack = if mp_height_present { 0.0 } else { weight_available };
+        let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
+        let mut child_y = y + lead;
         let mut placed = 0usize;
         for kid in &visible {
             let child_h = if Self::is_match_parent(kid, "height") {
@@ -792,18 +825,23 @@ impl Splitter {
                 layout_util::size_or(kid, "height", if n == 1 { h } else { 32.0 })
             };
             let child_w = if Self::is_match_parent(kid, "width") { w } else { layout_util::size_or(kid, "width", w) };
-            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
+            // `justify-content` 追加的余量与 space 同处累加，第 k 件即 lead + gap×k。
             if placed > 0 {
-                child_y += space;
+                child_y += space + extra_gap;
             }
-            self.flow_subtree(kid, x, child_y, child_w, child_h);
+            let child_x = x + layout_util::h_shift(kid, container, "left", w, child_w);
+            self.flow_subtree(kid, child_x, child_y, child_w, child_h);
             child_y += child_h;
             placed += 1;
         }
     }
 
     /// 横排布局（HLayout 语义）：space + fixed width / weight / match_parent
-    fn flow_horizontal(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
+    ///
+    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`（M29·G1b），
+    /// 与 [`Self::flow_vertical`] 对称；未声明时 `(0, 0)` + 贴顶，逐位不变。
+    fn flow_horizontal(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
         // hidden 子件不占位、也不占 gap。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -820,7 +858,10 @@ impl Splitter {
             }
         }
         let remaining = (w - fixed_width - layout_util::gap_total(space, n)).max(0.0);
-        let mut child_x = x;
+        let mp_width_present = visible.iter().any(|k| Self::is_match_parent(k, "width"));
+        let main_slack = if mp_width_present { 0.0 } else { remaining };
+        let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
+        let mut child_x = x + lead;
         let mut placed = 0usize;
         for kid in &visible {
             let child_w = if Self::is_match_parent(kid, "width") {
@@ -833,9 +874,10 @@ impl Splitter {
             let child_h = if Self::is_match_parent(kid, "height") { h } else { layout_util::size_or(kid, "height", h) };
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
             if placed > 0 {
-                child_x += space;
+                child_x += space + extra_gap;
             }
-            self.flow_subtree(kid, child_x, y, child_w, child_h);
+            let child_y = y + layout_util::v_shift(kid, container, "top", h, child_h);
+            self.flow_subtree(kid, child_x, child_y, child_w, child_h);
             child_x += child_w;
             placed += 1;
         }
@@ -2539,6 +2581,43 @@ mod tests {
         assert_eq!(rect(501), (10.0, 6.0, 284.0, 20.0), "起点 = padding-left/top，宽扣 padding-right");
         assert_eq!(rect(503).1, 38.0, "6 + 20 + space(12)：hidden 兄弟不占位也不占 gap");
         assert!(s.find_widget_by_id(502).is_none(), "hidden 子件不应建件");
+    }
+
+    /// M29·G1b 金标·Splitter：面板内容流（Path A）的容器级 `gravity` 必须生效。
+    /// 隐式面板（面板内多子）没有独立 DSL 节点可取，故声明落在 `panel_hosts` 里那份
+    /// 宿主属性影子节点上——只拷属性、不拷子树，缺省即「无声明」空节点，等价于回落链末档。
+    /// **不适用**项同样在这里钉住：面板自身的分配（`panel_rect` 按 ratio/min-px 切主轴、
+    /// 交叉轴恒满幅）没有余量可分布，不属交叉轴语义面，见 `documents/container.md`。
+    #[test]
+    fn panel_host_gravity_shifts_implicit_flow_children() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        fn narrow(id: u64) -> Component {
+            let mut c = comp("Label", id);
+            c.attributes.insert("width".to_string(), px(100.0));
+            c.attributes.insert("height".to_string(), px(20.0));
+            c
+        }
+
+        // 600x400 横分、条厚 4、ratio 0.5 → 左面板宽 298
+        let mut p0 = comp("SplitterPanel", 910);
+        p0.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        p0.children.push(narrow(801));
+        p0.children.push(narrow(802));
+        let mut p1 = comp("SplitterPanel", 911);
+        p1.children.push(narrow(803));
+        p1.children.push(narrow(804));
+
+        let mut s = new_splitter();
+        s.build_children(&[p0, p1]);
+        let w = s.find_widget_by_id(801).expect("面板子件应已建件");
+        assert_eq!(w.lock().unwrap().get_position().0, 99.0, "宿主 gravity: center ⇒ x = (298-100)/2");
+
+        // 未声明的右面板仍贴面板左缘（零回归，也证明宿主声明不会跨面板串味）。
+        let (rx, _ry, _rw, _rh) = s.panel_rect(1);
+        let w = s.find_widget_by_id(803).expect("右面板子件应已建件");
+        assert_eq!(w.lock().unwrap().get_position().0, rx, "未声明对齐时贴面板左缘");
     }
 
     /// M15·C0：面板子件按 component id 可被拖拽总线寻址（不在主注册表顶层 map），

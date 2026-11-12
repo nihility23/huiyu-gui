@@ -591,7 +591,11 @@ impl FloatLayout {
     /// 由 DSL 子节点构建内容子组件（镜像 [`super::dialog::Dialog::build_content_children`]）。
     /// FloatLayout 是浮层组件，其子节点不参与主布局引擎，故内容布局在此手动完成：
     /// 单子为容器（VLayout/HLayout/Box）→ 直接铺满内容区；多子 → 隐式竖排。
-    pub fn build_content_children(&mut self, children: &[Component], cx: f32, cy: f32, cw: f32, ch: f32) {
+    ///
+    /// 参数同样改为**宿主节点**：隐式竖排的容器级 `gravity`/`justify-content` 只写在宿主身上
+    /// （M29·G1b）。
+    pub fn build_content_children(&mut self, host: &Component, cx: f32, cy: f32, cw: f32, ch: f32) {
+        let children = &host.children;
         self.content_rect = (cx, cy, cw, ch);
         self.children.clear();
         if children.is_empty() {
@@ -600,7 +604,8 @@ impl FloatLayout {
         if children.len() == 1 && Self::is_layout_container(&children[0].tag) {
             self.emit_subtree(&children[0], cx, cy, cw, ch, &mut Vec::new());
         } else {
-            self.emit_vertical(children, cx, cy, cw, ch, 8.0, &mut Vec::new());
+            // 隐式竖排：space 默认 8，容器级声明取宿主节点
+            self.emit_vertical(host, children, cx, cy, cw, ch, 8.0, &mut Vec::new());
         }
         self.position_children();
     }
@@ -617,11 +622,11 @@ impl FloatLayout {
             // 四边内边距与主布局引擎同源（此前只认 `padding` 简写，页面上写的
             // `padding-left/top/right/bottom` 在浮动面板内容里静默失效）。
             let (pl, pt, pr, pb) = layout_util::padding(c);
-            self.emit_vertical(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
+            self.emit_vertical(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else if tag == "HLayout" {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
             let (pl, pt, pr, pb) = layout_util::padding(c);
-            self.emit_horizontal(&c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
+            self.emit_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else {
             let leaf_w = if Self::is_match_parent(c, "width") { w } else { layout_util::size_or(c, "width", w) };
             let leaf_h = if Self::is_match_parent(c, "height") { h } else { layout_util::size_or(c, "height", h) };
@@ -629,7 +634,11 @@ impl FloatLayout {
         }
     }
 
-    fn emit_vertical(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
+    /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
+    ///
+    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`（M29·G1b），
+    /// 取值与算式走主引擎同一出口，缺省档（未声明 ⇒ `(0, 0)`、贴左）逐字等于改造前行为。
+    fn emit_vertical(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
         // hidden 子件不占位、也不占 gap：先过滤再统计，否则 gap 总数会偏大。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -644,7 +653,12 @@ impl FloatLayout {
             }
         }
         let weight_available = (h - fixed_height - layout_util::gap_total(space, n)).max(0.0);
-        let mut child_y = y;
+        // 主轴余量口径：有 match_parent 高度子件时剩余已被它吃掉、有 weight 子件时由
+        // `justify` 的互斥开关挡下，都不再二次分布（同主引擎 G1 那条边界）。
+        let mp_height_present = visible.iter().any(|k| Self::is_match_parent(k, "height"));
+        let main_slack = if mp_height_present { 0.0 } else { weight_available };
+        let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
+        let mut child_y = y + lead;
         let mut placed = 0usize;
         for kid in &visible {
             let child_h = if Self::is_match_parent(kid, "height") {
@@ -655,17 +669,23 @@ impl FloatLayout {
                 layout_util::size_or(kid, "height", if n == 1 { h } else { 32.0 })
             };
             let child_w = if Self::is_match_parent(kid, "width") { w } else { layout_util::size_or(kid, "width", w) };
-            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
+            // `justify-content` 追加的余量与 space 同处累加，第 k 件即 lead + gap×k。
             if placed > 0 {
-                child_y += space;
+                child_y += space + extra_gap;
             }
-            self.emit_subtree(kid, x, child_y, child_w, child_h, chain);
+            let child_x = x + layout_util::h_shift(kid, container, "left", w, child_w);
+            self.emit_subtree(kid, child_x, child_y, child_w, child_h, chain);
             child_y += child_h;
             placed += 1;
         }
     }
 
-    fn emit_horizontal(&mut self, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
+    /// 横排布局（HLayout 语义）：space + weight / match_parent 分宽
+    ///
+    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`（M29·G1b），
+    /// 口径与 [`Self::emit_vertical`] 对称；未声明时 `(0, 0)` + 贴行顶，逐像素不变。
+    fn emit_horizontal(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
         // hidden 子件不占位、也不占 gap。
         let visible = layout_util::visible_slice(kids);
         let n = visible.len();
@@ -682,7 +702,10 @@ impl FloatLayout {
             }
         }
         let remaining = (w - fixed_width - layout_util::gap_total(space, n)).max(0.0);
-        let mut child_x = x;
+        let mp_width_present = visible.iter().any(|k| Self::is_match_parent(k, "width"));
+        let main_slack = if mp_width_present { 0.0 } else { remaining };
+        let (lead, extra_gap) = layout_util::justify(container, main_slack, n, total_weight > 0.0);
+        let mut child_x = x + lead;
         let mut placed = 0usize;
         for kid in &visible {
             let child_w = if Self::is_match_parent(kid, "width") {
@@ -695,9 +718,10 @@ impl FloatLayout {
             let child_h = if Self::is_match_parent(kid, "height") { h } else { layout_util::size_or(kid, "height", h) };
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
             if placed > 0 {
-                child_x += space;
+                child_x += space + extra_gap;
             }
-            self.emit_subtree(kid, child_x, y, child_w, child_h, chain);
+            let child_y = y + layout_util::v_shift(kid, container, "top", h, child_h);
+            self.emit_subtree(kid, child_x, child_y, child_w, child_h, chain);
             child_x += child_w;
             placed += 1;
         }
@@ -1201,7 +1225,9 @@ mod tests {
         v.children.push(label(623, 30.0));
 
         let mut f = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
-        f.build_content_children(&[v], 0.0, 0.0, 320.0, 220.0);
+        let mut host = Component::new("FloatLayout".to_string());
+        host.children.push(v);
+        f.build_content_children(&host, 0.0, 0.0, 320.0, 220.0);
 
         let rect = |id: u64| {
             let w = f.find_widget_by_id(id).expect("内容子件应已建件");
@@ -1224,12 +1250,66 @@ mod tests {
         grow.children.push(weight_label);
 
         let mut f2 = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
-        f2.build_content_children(&[grow], 0.0, 0.0, 320.0, 220.0);
+        let mut host2 = Component::new("FloatLayout".to_string());
+        host2.children.push(grow);
+        f2.build_content_children(&host2, 0.0, 0.0, 320.0, 220.0);
         let g = f2.find_widget_by_id(632).expect("权重子件应已建件");
         let g = g.lock().unwrap();
         let (gx, gy) = g.get_position();
         let (_, gh) = g.get_size();
         assert_eq!((gx, gy), (0.0, 20.0));
         assert!((gh - 200.0).abs() < 0.01, "weight:1 应吃掉剩余高 220 - 20，实际 {gh}");
+    }
+
+    /// M29·G1b 金标·FloatLayout：容器级 `gravity` 两条路径都要生效——多子隐式竖排取**宿主节点**
+    /// 的声明（`build_content_children` 曾只收子件切片，这类声明无处可取），单子容器取容器自身。
+    /// 简写词表只在主引擎 `locate.rs::gravity_pair` 一处，本容器不得再解析一次属性值。
+    #[test]
+    fn host_and_container_gravity_shift_content_children() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        fn narrow(id: u64) -> Component {
+            let mut c = Component::new("Label".to_string());
+            c.id = id;
+            c.attributes.insert("width".to_string(), px(100.0));
+            c.attributes.insert("height".to_string(), px(20.0));
+            c
+        }
+
+        // 隐式竖排（交叉轴 = 水平）：宿主 gravity: center ⇒ x = (320-100)/2 = 110
+        let mut host = Component::new("FloatLayout".to_string());
+        host.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        host.children.push(narrow(731));
+        host.children.push(narrow(732));
+        let mut f = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
+        f.build_content_children(&host, 0.0, 0.0, 320.0, 220.0);
+        let w = f.find_widget_by_id(731).expect("隐式竖排子件应已建件");
+        assert_eq!(w.lock().unwrap().get_position().0, 110.0, "宿主 gravity: center ⇒ x = (320-100)/2");
+
+        // 单子 HLayout（交叉轴 = 垂直）：容器 gravity: center ⇒ y = (220-20)/2 = 100
+        let mut short = Component::new("Label".to_string());
+        short.id = 733;
+        short.attributes.insert("width".to_string(), px(60.0));
+        short.attributes.insert("height".to_string(), px(20.0));
+        let mut row = Component::new("HLayout".to_string());
+        row.id = 940;
+        row.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        row.children.push(short);
+        let mut row_host = Component::new("FloatLayout".to_string());
+        row_host.children.push(row);
+        let mut f2 = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
+        f2.build_content_children(&row_host, 0.0, 0.0, 320.0, 220.0);
+        let w = f2.find_widget_by_id(733).expect("横排容器内子件应已建件");
+        assert_eq!(w.lock().unwrap().get_position().1, 100.0, "HLayout gravity: center 应把矮子件垂直居中");
+
+        // 零回归：不声明 ⇒ 贴内容框左上角，逐像素等于改造前。
+        let mut bare = Component::new("FloatLayout".to_string());
+        bare.children.push(narrow(734));
+        bare.children.push(narrow(735));
+        let mut f3 = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
+        f3.build_content_children(&bare, 0.0, 0.0, 320.0, 220.0);
+        let w = f3.find_widget_by_id(734).expect("未声明对齐的子件应已建件");
+        assert_eq!(w.lock().unwrap().get_position(), (0.0, 0.0));
     }
 }

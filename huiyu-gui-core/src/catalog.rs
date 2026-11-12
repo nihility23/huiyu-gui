@@ -1081,19 +1081,61 @@ mod tests {
         assert!(ghost.is_empty(), "catalog 登记了工厂不认识的 tag: {:?}", ghost);
     }
 
+    /// 逐轴对齐属性的字面量消费点自 M29·G1b 起**只在主引擎出现**（见下面
+    /// [`LAYOUT_ENGINE_CONSUMED`]）：属性名 → 该项在 `LOCATE_SRC` 里必须存在的字面量。
+    const LAYOUT_ENGINE_CONSUMED: &[(&str, &str)] = &[("h-align", "h-align"), ("v-align", "v-align")];
+
     /// 门禁③：catalog 每个属性名确为工厂实际消费（源码含 `"attr"` 字面量）。
+    ///
+    /// 唯一例外是 [`LAYOUT_ENGINE_CONSUMED`] 那两条逐轴对齐：M29 把 `gravity`/`align` 定为
+    /// `h-align`+`v-align` 的简写后，工厂臂改调 `locate::effective_h_align`/`effective_v_align`
+    /// 这一**同一出口**（禁的是「各处再写一份词表」），字面量因此从 `widget_trait.rs` 挪进了
+    /// 布局引擎。本门禁口径是「工厂源码里找字面量」，不认这条通路就会把「换了读法、语义未变」
+    /// 误判成幽灵登记。核销时**必须回 `LOCATE_SRC` 的非测试段实查该字面量确实存在**——
+    /// 只列名放行等于把门禁③ 的洞换个方向再挖一次。
     #[test]
     fn every_catalog_attr_is_consumed() {
         let mut bad = Vec::new();
+        let locate_non_test = strip_test_modules(LOCATE_SRC);
         for (tag, attrs) in ATTRS {
             for a in *attrs {
                 let needle = format!("\"{}\"", a);
-                if !FACTORY_SRC.contains(&needle) {
-                    bad.push(format!("{}.{}", tag, a));
+                if FACTORY_SRC.contains(&needle) {
+                    continue;
+                }
+                match LAYOUT_ENGINE_CONSUMED.iter().find(|(name, _)| name == a) {
+                    // 核销项：字面量必须真的落在布局引擎非测试段，否则仍是无人消费。
+                    Some((_, expect)) => {
+                        assert!(
+                            locate_non_test.contains(&format!("\"{}\"", expect)),
+                            "{} 登记为「由主引擎出口消费」，但 locate.rs 非测试段找不到 \"{}\" 字面量",
+                            a,
+                            expect
+                        );
+                    }
+                    None => bad.push(format!("{}.{}", tag, a)),
                 }
             }
         }
         assert!(bad.is_empty(), "catalog 含工厂未消费的属性名: {:?}", bad);
+    }
+
+    /// 门禁③ 核销表的反向追踪：核销项如今若在工厂源码里又出现了字面量（把读法改回去、
+    /// 或有人图省事在工厂臂再解析一遍属性），就该摘掉条目——留着会让两条通路同时成立、
+    /// 「单一出口」重新变成两份词表。
+    #[test]
+    fn layout_engine_consumed_exceptions_are_still_needed() {
+        let factory_non_test = strip_test_modules(FACTORY_SRC);
+        let stale: Vec<&str> = LAYOUT_ENGINE_CONSUMED
+            .iter()
+            .filter(|(a, _)| factory_non_test.contains(&format!("\"{}\"", a)))
+            .map(|(a, _)| *a)
+            .collect();
+        assert!(
+            stale.is_empty(),
+            "LAYOUT_ENGINE_CONSUMED 以下条目在工厂源码里又有字面量消费点、应摘除: {:?}",
+            stale
+        );
     }
 
     /// 门禁④：catalog 每个事件名都是 EventType::from_str 有效 DSL 名。

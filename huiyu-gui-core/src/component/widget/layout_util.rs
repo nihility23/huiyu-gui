@@ -10,9 +10,14 @@
 //! - 间距：只在**相邻可见**子件之间插入，共 `n - 1` 个 gap；
 //! - hidden 子件：不占位、不占 gap（级联）；
 //! - 尺寸：显式像素 > `wrap_content` 内容测量（[`size_or`]，与主引擎 `get_dimension` 同源）
-//!   > 宿主兜底，三者不可混为一谈。
+//!   > 宿主兜底，三者不可混为一谈；
+//! - 对齐：交叉轴 `h-align`/`v-align`/`gravity` 与主轴 `justify-content` **转调主引擎同一出口**
+//!   （[`h_shift`] / [`v_shift`] / [`justify`]，M29·G1b）——本模块不建第二份方位词表。
 
-use huiyu_gui_ui::tree::locate::{content_size_with_width, get_padding, is_hidden_component};
+use huiyu_gui_ui::tree::locate::{
+    child_h_align, child_v_align, content_size_with_width, effective_h_align, get_padding,
+    h_align_shift, is_hidden_component, justify_lead_gap, justify_mode, v_align_shift,
+};
 use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
 
 /// 读取像素属性：`px` / `dp` / `pt` / `hx` 换算与各容器原 `get_attr_px` 一致。
@@ -102,6 +107,50 @@ pub(crate) fn gap_total(space: f32, visible_count: usize) -> f32 {
     } else {
         0.0
     }
+}
+
+// ========== 交叉轴对齐与主轴分布（M29·G1b） ==========
+//
+// 这一族的**词表、回落链与算式全在 `huiyu-gui-ui` 的 `locate.rs`**（`gravity_pair` /
+// `effective_h_align` / `effective_v_align` / `h_align_shift` / `v_align_shift` /
+// `justify_lead_gap`）。本模块只做**参数形态适配**的薄转发：自绘容器历史上各写一份
+// `attributes.get("h-align")`，正是 M29·G0 立门禁要堵的「登记了但没人读 / 各读各的」形态。
+// 新增容器需要对齐时调这里，**不要**再解析一次属性值。
+
+/// 子件在**容器交叉轴（水平）**上的有效落点位移：`(可用宽, 子件宽)` 折成偏移量。
+///
+/// 回落链「子件显式 `h-align` > 子件 `gravity`/`align` 简写 > 容器显式 > 容器简写 >
+/// `fallback`」由 [`child_h_align`] 定死；`fallback` 传 `"left"` 即与主引擎缺省一致。
+/// 子件不比可用宽窄时恒返 `0.0` ⇒ 未写对齐属性的既有页面逐位不变。
+pub(crate) fn h_shift(child: &Component, container: &Component, fallback: &str, area_width: f32, child_width: f32) -> f32 {
+    h_align_shift(&child_h_align(child, container, fallback), area_width - child_width)
+}
+
+/// [`h_shift`] 的垂直轴版本（末侧关键字 `bottom`，`fallback` 通常传 `"top"`）。
+pub(crate) fn v_shift(child: &Component, container: &Component, fallback: &str, area_height: f32, child_height: f32) -> f32 {
+    v_align_shift(&child_v_align(child, container, fallback), area_height - child_height)
+}
+
+/// 叶子件**自身**声明的水平文本对齐取值（子件显式 `h-align` > 子件简写 > `fallback`）。
+///
+/// 与 [`h_shift`] 的差别是**刻意**的：容器的对齐决定「件落在盒子的哪一侧」，不该顺带决定
+/// 「件内的字怎么排」——`Label` / `Button` 一类叶子的文字对齐只看自己的声明，缺省 `left`
+/// （与 `create_widget` 里 Label 工厂臂的既有口径一致）。
+pub(crate) fn self_h_align(component: &Component, fallback: &str) -> String {
+    effective_h_align(component, fallback)
+}
+
+/// 主轴剩余空间分布：返回 `(首件前置余量, 相邻件之间追加的余量)`，第 k 件位移 = `lead + gap×k`。
+///
+/// `has_weight` 是**互斥开关**：主引擎 G1 定下「主轴方向存在 `weight` 子件时不再分布」（余量
+/// 已被权重吃满，再分布等于双重分配）。把这条判据收进参数而不是让八个容器各自记得，
+/// 是为了让「漏了互斥」变成编译不过，而不是又一场静默错乱。
+/// `justify-content` 未声明或为 `start` ⇒ `(0, 0)` ⇒ 既有落位逐位不变。
+pub(crate) fn justify(container: &Component, slack: f32, flow_count: usize, has_weight: bool) -> (f32, f32) {
+    if has_weight {
+        return (0.0, 0.0);
+    }
+    justify_lead_gap(&justify_mode(container), slack, flow_count)
 }
 
 #[cfg(test)]

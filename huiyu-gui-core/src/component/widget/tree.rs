@@ -1811,27 +1811,14 @@ impl Tree {
         layout_util::attr_weight(component, key)
     }
 
-    /// 读取字符串属性（如 `v-align`），仅匹配 `AttrValue::String`。
-    fn get_attr_string(&self, component: &Component, key: &str) -> Option<String> {
-        component.attributes.get(key).and_then(|v| match v {
-            AttrValue::String(s) => Some(s.clone()),
-            _ => None,
-        })
-    }
-
-    /// 行内交叉轴（垂直）定位：优先级为子件自身 `v-align` → 行模板 `v-align` → 贴顶。
+    /// 行内交叉轴（垂直）定位：五级回落「子件 `v-align` > 子件 `gravity`/`align` 简写 >
+    /// 行模板 `v-align` > 行模板简写 > 贴顶」，取值与算式走主引擎同一出口
+    /// （[`layout_util::v_shift`]，M29·G1b）——此前只做两级 `v-align` 裸读，行模板上写
+    /// `gravity: center` 属「写了不响」。缺省档传 `"top"` ⇒ 未声明时逐像素不变。
     /// 绘制与命中（`get_clicked_child`）必须共用本方法，否则小高度子件（如 28px 按钮落在
     /// 40px 行内）会「画在中间、点在上边」。
     fn child_y_in_row(&self, layout: &Component, child: &Component, top: f32, area_height: f32, child_height: f32) -> f32 {
-        let align = self
-            .get_attr_string(child, "v-align")
-            .or_else(|| self.get_attr_string(layout, "v-align"));
-        let slack = (area_height - child_height).max(0.0);
-        match align.as_deref().map(|s| s.to_ascii_lowercase()).as_deref() {
-            Some("center") => top + slack / 2.0,
-            Some("bottom") => top + slack,
-            _ => top,
-        }
+        top + layout_util::v_shift(child, layout, "top", area_height, child_height)
     }
 
     /// 解析模板文本中的变量插值：
@@ -1921,7 +1908,13 @@ impl Tree {
             0.0
         };
 
-        let mut x_offset = padding_left;
+        // M29·G1b `justify-content`：与 List 同口径——只有「剩余宽度没人分」时才算主轴余量
+        // （有 match_parent 子件时它已被上面平分掉），`start`／未声明 ⇒ `(0, 0)` 逐位不变。
+        let main_slack = if match_parent_count > 0 { 0.0 } else { remaining_width };
+        let (lead, extra_gap) =
+            layout_util::justify(layout, main_slack, children.len(), total_weight > 0.0);
+
+        let mut x_offset = padding_left + lead;
         let mut placed = 0usize;
         for child in &children {
             let w = if self.is_match_parent(child, "width") {
@@ -1932,9 +1925,10 @@ impl Tree {
                 layout_util::size_or(child, "width", 80.0)
             };
 
-            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
+            // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
+            // `justify-content` 追加的那段余量与 space 同处累加，第 k 件即 lead + gap×k。
             if placed > 0 {
-                x_offset += space;
+                x_offset += space + extra_gap;
             }
             positions.push((item_x + x_offset, item_y, w, *child));
             x_offset += w;
@@ -2213,14 +2207,12 @@ impl Tree {
             .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
             .unwrap_or(theme.list_item_text_color);
 
-        let h_align = component.attributes.get("h-align")
-            .and_then(|v| match v {
-                AttrValue::String(s) => Some(s.clone()),
-                _ => None,
-            });
+        // 文字对齐取自主引擎同一出口（[`layout_util::self_h_align`]，M29·G1b）：缺省 `"left"`
+        // 与 `row_label_text_x` 未声明档等值 ⇒ 既有页面零变化。
+        let h_align = layout_util::self_h_align(component, "left");
 
         let text_width = row_text_width(render, &text, font_size);
-        let text_x = row_label_text_x(text_width, x, width, h_align.as_deref());
+        let text_x = row_label_text_x(text_width, x, width, Some(h_align.as_str()));
 
         let text_y = y + (height - font_size) / 2.0;
 
@@ -2302,10 +2294,11 @@ impl Tree {
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
 
-        // 按钮文本：默认水平居中；`h-align: left/right` 贴内缘（此前该属性被完全忽略）
-        let h_align = self.get_attr_string(component, "h-align");
+        // 按钮文本：默认水平居中；`h-align: left/right`（或 `gravity` 简写）贴内缘。
+        // 缺省传 `"center"` 与旧「未声明即居中」档等值。
+        let h_align = layout_util::self_h_align(component, "center");
         let text_width = row_text_width(render, &text, font_size);
-        let text_x = row_button_text_x(text_width, x, width, h_align.as_deref());
+        let text_x = row_button_text_x(text_width, x, width, Some(h_align.as_str()));
         let text_y = y + (height - font_size) / 2.0;
         let text_obj = Text::new(text_x as i32, text_y as i32, text)
             .with_font(Font::new(theme.font_family.clone(), font_size));
@@ -3495,6 +3488,30 @@ mod tests {
         assert_eq!(tree.get_clicked_child(30.0, 2.0, 0), None, "按钮上方的行顶留白不应命中");
         assert_eq!(tree.get_clicked_child(30.0, 36.0, 0), None, "按钮下方留白不应命中");
         assert_eq!(tree.get_clicked_child(30.0, 60.0, 1).as_deref(), Some("click_node"), "第二行按钮中部（40+20）应命中");
+    }
+
+    /// M29·G1b 金标·Tree：行模板写双轴简写 `gravity: center` 必须与逐轴 `v-align: center`
+    /// 等价。简写只有主引擎 `locate.rs::gravity_pair` 一处词表，容器侧再写一份迟早分叉——
+    /// 「同一份声明在顶层生效、在行模板里静默无效」正是本项要消灭的缺陷类。
+    #[test]
+    fn row_gravity_shorthand_shifts_child_cross_axis() {
+        let tree = Tree::new(0.0, 0.0, 200.0, 300.0);
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("height".to_string(), AttrValue::Number(40.0, Some("px".to_string())));
+        row.attributes.insert("gravity".to_string(), AttrValue::String("center".to_string()));
+        let button = Component::new("Button".to_string());
+        assert_eq!(tree.child_y_in_row(&row, &button, 0.0, 40.0, 28.0), 6.0,
+            "行模板 gravity: center 应把 28px 子件在 40px 行内居中");
+
+        // `gravity: bottom` 只定垂直轴（水平轴按「未声明」回落），故只下移不右移。
+        let mut bottom_row = Component::new("HLayout".to_string());
+        bottom_row.attributes.insert("gravity".to_string(), AttrValue::String("bottom".to_string()));
+        assert_eq!(tree.child_y_in_row(&bottom_row, &button, 0.0, 40.0, 28.0), 12.0);
+
+        // 两处都不声明 ⇒ 贴行顶，逐像素等于改造前。
+        let bare = Component::new("HLayout".to_string());
+        assert_eq!(tree.child_y_in_row(&bare, &button, 0.0, 40.0, 28.0), 0.0);
     }
 
     /// Tree 行模板同样遵守 `space` / `padding-left`（旧实现两者都被忽略）：

@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
-use huiyu_gui_ui::tree::locate::LayoutResult;
+use huiyu_gui_ui::tree::locate::{effective_h_align, effective_v_align, LayoutResult};
 use crate::event::{EventType, Event};
 use crate::component::widget::common::MessageType;
 
@@ -12497,22 +12497,21 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 label.set_background_style(bg_color);
             }
             
-            if let Some(h_align_str) = get_attr_string(component, "h-align") {
-                tracing::debug!("Label h-align: {}", h_align_str);
-                match h_align_str.to_lowercase().as_str() {
-                    "center" => label.set_h_align(crate::component::widget::label::HAlign::Center),
-                    "right" => label.set_h_align(crate::component::widget::label::HAlign::Right),
-                    _ => label.set_h_align(crate::component::widget::label::HAlign::Left),
-                }
+            // 文字对齐取自主引擎**同一出口**（[`effective_h_align`] / [`effective_v_align`]，
+            // 词表唯一来源 `locate.rs::gravity_pair`）：M29·G0 定案 `gravity`/`align` 是
+            // `h-align`+`v-align` 的双轴简写，此前这里只认逐轴声明，写 `gravity: center` 的
+            // Label 文字仍贴左上——简写与逐轴不等价，正是「登记了但没人消费」的形态。
+            // 缺省传**本控件自有默认**（水平 left、垂直 center，见 `label::Label::new`），
+            // 而不是布局轴的 top：未写任何对齐属性的既有页面逐位不变。
+            match effective_h_align(component, "left").to_lowercase().as_str() {
+                "center" => label.set_h_align(crate::component::widget::label::HAlign::Center),
+                "right" => label.set_h_align(crate::component::widget::label::HAlign::Right),
+                _ => label.set_h_align(crate::component::widget::label::HAlign::Left),
             }
-            
-            if let Some(v_align_str) = get_attr_string(component, "v-align") {
-                tracing::debug!("Label v-align: {}", v_align_str);
-                match v_align_str.to_lowercase().as_str() {
-                    "center" => label.set_v_align(crate::component::widget::label::VAlign::Center),
-                    "bottom" => label.set_v_align(crate::component::widget::label::VAlign::Bottom),
-                    _ => label.set_v_align(crate::component::widget::label::VAlign::Top),
-                }
+            match effective_v_align(component, "center").to_lowercase().as_str() {
+                "center" => label.set_v_align(crate::component::widget::label::VAlign::Center),
+                "bottom" => label.set_v_align(crate::component::widget::label::VAlign::Bottom),
+                _ => label.set_v_align(crate::component::widget::label::VAlign::Top),
             }
             
             if !component.hover_attributes.is_empty() {
@@ -15097,7 +15096,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 let reserved_bottom = if dialog.show_buttons { dialog.button_area_height } else { PAD };
                 let ch = (layout.height - dialog.title_bar_height - reserved_bottom).max(0.0);
                 if !component.children.is_empty() {
-                    dialog.build_content_children(&component.children, cx, cy, cw, ch);
+                    dialog.build_content_children(component, cx, cy, cw, ch);
                 }
             }
 
@@ -15153,7 +15152,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 let cw = (layout.width - 2.0 * PAD).max(0.0);
                 let ch = (layout.height - 2.0 * PAD).max(0.0);
                 if !component.children.is_empty() {
-                    fl.build_content_children(&component.children, cx, cy, cw, ch);
+                    fl.build_content_children(component, cx, cy, cw, ch);
                 }
             }
 
@@ -15220,7 +15219,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 let cw = (layout.width - 2.0 * PAD).max(0.0);
                 let ch = (layout.height - drawer.title_bar_height - PAD).max(0.0);
                 if !component.children.is_empty() {
-                    drawer.build_content_children(&component.children, cx, cy, cw, ch);
+                    drawer.build_content_children(component, cx, cy, cw, ch);
                 }
             }
 
@@ -17214,9 +17213,15 @@ mod with_widget_by_id_tests {
             c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
             c
         };
+        // 内容构建取**宿主节点**（隐式竖排的容器级声明只写在宿主上，M29·G1b）
+        let mk_host = |kids: Vec<Component>| {
+            let mut c = Component::new("Dialog".to_string());
+            c.children = kids;
+            c
+        };
 
         let mut dlg = Dialog::new(0.0, 0.0, 400.0, 300.0, "提示");
-        dlg.build_content_children(&[mk_label(5160, "dlg_a", "第一次")], 0.0, 0.0, 400.0, 300.0);
+        dlg.build_content_children(&mk_host(vec![mk_label(5160, "dlg_a", "第一次")]), 0.0, 0.0, 400.0, 300.0);
         let mut reg = WidgetRegistry::new();
         reg.insert(5, Arc::new(Mutex::new(Box::new(dlg) as Box<dyn Widget>)));
 
@@ -17229,7 +17234,7 @@ mod with_widget_by_id_tests {
         if let Some(ptr) = reg.widgets.get(&5).cloned() {
             if let Ok(mut w) = ptr.lock() {
                 if let Some(d) = w.as_any_mut().downcast_mut::<Dialog>() {
-                    d.build_content_children(&[mk_label(5161, "dlg_b", "第二次")], 0.0, 0.0, 400.0, 300.0);
+                    d.build_content_children(&mk_host(vec![mk_label(5161, "dlg_b", "第二次")]), 0.0, 0.0, 400.0, 300.0);
                 }
             }
         }
