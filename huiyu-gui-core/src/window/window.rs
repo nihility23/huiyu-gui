@@ -626,7 +626,8 @@ impl Window {
             }
             WidgetFactory::render_tree_for_view_sync(self.render.as_mut(), view_id);
             // 内容层之后叠加常驻层（Rail）：其布局已在与内容不相交的左侧条带，天然互不覆盖。
-            WidgetFactory::render_persistent_tree_sync(self.render.as_mut());
+            // 门控：按内容 view_id 解析 ui_name 查保留策略，不保留界面直接跳过叠加。
+            WidgetFactory::render_persistent_tree_sync(self.render.as_mut(), view_id);
         }
         let t2 = perf_on.then(Instant::now);
         // Overlay 合成（与 render_dirty_window 全量分支对齐）：SpeedDial 等常驻浮层的

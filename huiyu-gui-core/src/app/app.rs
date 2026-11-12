@@ -446,7 +446,8 @@ impl Application {
                         render.clear();
                         WidgetFactory::render_tree_for_view_sync(render, view_id);
                         // 内容层之后叠加常驻层（布局已在左侧条带，天然互不覆盖）。
-                        WidgetFactory::render_persistent_tree_sync(render);
+                        // 门控：按内容 view_id 解析 ui_name 查保留策略，不保留界面直接跳过叠加。
+                        WidgetFactory::render_persistent_tree_sync(render, view_id);
                         // Overlay 合成（与 render_dirty_window 全量分支对齐）：SpeedDial 等常驻浮层的
                         // Widget::render 为空实现，本帧不合成 overlay 就会抹掉浮层且不重画，
                         // 与相邻带 overlay 的脏渲染帧交替即表现为「悬浮按钮鼠标滑动一闪一闪」。
@@ -835,7 +836,8 @@ impl Application {
                                         WidgetFactory::update_view_window_size(new_view_id, win_w, win_h, win_dpi)
                                     {
                                         // 有常驻层则内容按合成可用区（多带叠加）定位再平移让位，两层矩形不相交。
-                                        let anchors = WidgetFactory::persistent_anchors();
+                                        // 门控版锚：导航后的新界面不保留常驻层时为空 → 内容铺满整窗、不让位。
+                                        let anchors = WidgetFactory::persistent_anchors_for(new_view_id);
                                         let new_layouts = if anchors.is_empty() {
                                             huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
                                         } else {
@@ -867,7 +869,7 @@ impl Application {
                                         win.render.clear_saved_background();
                                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), new_view_id);
                                         // 内容层之后叠加常驻层（携带刚同步的 active 高亮）。
-                                        WidgetFactory::render_persistent_tree_sync(win.render.as_mut());
+                                        WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), new_view_id);
                                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(new_view_id) {
                                             let registry = widget_registry.lock().unwrap();
                                             if registry.has_overlay() {
@@ -1133,7 +1135,9 @@ impl Application {
                     // rail 脏时走全量叠加（render_persistent_tree_sync 重绘整棵 rail 树，落在与内容不相交的条带），
                     // 渲染后清 rail 自身脏位，避免门控永久 dirty 造成每帧空转重绘。
                     // M18·D1 多例：逐条探测全部已构建常驻层，任一脏即纳入门控（渲染时统一叠加全部）。
-                    let rail_dirty = crate::ui::persistent_layer::persistent_view_ids()
+                    // 保留门控：内容界面不保留常驻层时 rail 根本不叠加绘制，无需其脏态强推全量帧。
+                    let rail_dirty = WidgetFactory::is_persistent_retained_for_view(view_id)
+                        && crate::ui::persistent_layer::persistent_view_ids()
                         .iter()
                         .any(|rail_id| {
                             WidgetFactory::get_widget_registry_sync(*rail_id)
@@ -1170,7 +1174,7 @@ impl Application {
                         }
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                         // 全量帧在内容之后叠加常驻层（rail 落在不相交条带，天然不覆盖内容）。
-                        WidgetFactory::render_persistent_tree_sync(win.render.as_mut());
+                        WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         let t1 = crate::common::time_compat::Instant::now();
                         if has_overlay {
                             let registry = widget_registry.lock().unwrap();
@@ -1233,7 +1237,7 @@ impl Application {
                             }
                             if rail_dirty {
                                 drop(registry);
-                                WidgetFactory::render_persistent_tree_sync(win.render.as_mut());
+                                WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                             }
                             win.present();
                         } else {
@@ -1249,7 +1253,7 @@ impl Application {
                                 let registry = widget_registry.lock().unwrap();
                                 registry.render_notifications(win.render.as_mut());
                             }
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut());
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                             win.present();
                         }
                     } else if overlay_just_changed && has_overlay {
@@ -1274,7 +1278,7 @@ impl Application {
                         }
                         if rail_dirty {
                             drop(registry);
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut());
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         }
                         win.present();
                     } else if has_overlay && overlay_dirty {
@@ -1289,7 +1293,7 @@ impl Application {
                         }
                         if rail_dirty {
                             drop(registry);
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut());
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         }
                         win.present();
                     } else if has_overlay {
@@ -1307,7 +1311,7 @@ impl Application {
                         }
                         if rail_dirty {
                             drop(registry);
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut());
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         }
                         win.present();
                     } else {
@@ -1329,7 +1333,7 @@ impl Application {
                         // 增量帧：若常驻层有脏位（rail 的 active/hover 变更），在其不相交条带上重绘整棵 rail 树。
                         if rail_dirty {
                             drop(registry);
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut());
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         }
                         win.present();
                         let t3 = crate::common::time_compat::Instant::now();
@@ -1858,7 +1862,8 @@ impl Application {
             WidgetFactory::ensure_persistent_layer(new_width, new_height).await;
             // 有常驻层：内容按合成可用区（多边/角落叠加）定位再平移让位，两层矩形不相交。
             // M18·E1：改用 LayerAnchor 集合，四边条带（Edge）与占用型角落（Corner）统一内缩。
-            let anchors = WidgetFactory::persistent_anchors();
+            // 门控版锚：resize 后的内容界面不保留常驻层时为空 → 内容铺满整窗、不让位。
+            let anchors = WidgetFactory::persistent_anchors_for(view_id);
             let new_layouts = if anchors.is_empty() {
                 huiyu_gui_ui::tree::locate::locate_with_size(
                     &components, logical_width as u32, logical_height as u32
@@ -2044,7 +2049,12 @@ impl Application {
                         // M18·D1 多例：逐条向全部收件常驻层派发，事件按来源 rail_id 收集。
                         // M18·F2/F3：收件集合剔除装饰穿透型覆盖层（不吃鼠标，见 [`event_recipient_ids`]）。
                         if mouse != Mouse::Right {
-                            for rail_id in crate::ui::persistent_layer::event_recipient_ids() {
+                            // 门控版收件集：按内容界面保留策略剔除 rail；view_id 为 None（无内容视图）
+                            // 时回退非门控全集，与引入门控前逐字节一致（零回归）。
+                            let rail_recipients = view_id
+                                .map(WidgetFactory::event_recipient_ids_for)
+                                .unwrap_or_else(crate::ui::persistent_layer::event_recipient_ids);
+                            for rail_id in rail_recipients {
                                 if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                     let mut win = window.lock().unwrap();
                                     let mut registry = rail_registry.lock().unwrap();
@@ -2220,7 +2230,7 @@ impl Application {
                         let mut rail_reorders: Vec<(ViewId, u64, usize, usize)> = Vec::new();
                         // M15·C3 常驻层把手：抬起时排出的「改停靠位 / 改条带厚度」请求（同样先收集后落地）。
                         let mut rail_layer_requests: Vec<crate::ui::persistent_layer::LayerDragRequest> = Vec::new();
-                        for rail_id in crate::ui::persistent_layer::event_recipient_ids() {
+                        for rail_id in WidgetFactory::event_recipient_ids_for(view_id) {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut win = window.lock().unwrap();
                                 let mut registry = rail_registry.lock().unwrap();
@@ -2362,7 +2372,7 @@ impl Application {
                         // 的话 rail 里的把手（改停靠位/改厚度）永远越不过起拖阈值，抬起时也排不出请求。
                         // 锁序同按下/抬起：window → widget_registry；拖拽进行中不再刷 hover（与内容层一致）。
                         let mut rail_dragging_now = false;
-                        for rail_id in crate::ui::persistent_layer::event_recipient_ids() {
+                        for rail_id in WidgetFactory::event_recipient_ids_for(view_id) {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut win = window.lock().unwrap();
                                 let mut registry = rail_registry.lock().unwrap();

@@ -764,6 +764,80 @@ pub fn clear_rail_active_keys() {
     RAIL_ACTIVE_KEYS.write().unwrap().clear();
 }
 
+// ===================== 按内容界面门控常驻层保留（retain / exclude） =====================
+
+/// 常驻层**保留策略**：按「内容界面 ui_name」决定 rail 在某界面是否显示。
+///
+/// 存在理由：rail 跨导航常驻、不销毁，但某些界面（如登录页、全屏向导）不希望出现常驻条带，
+/// 且内容也不该为它让位。本策略即「哪些界面保留常驻层、哪些不保留」的可编程开关：
+/// - [`RetentionPolicy::All`]：全部界面都显示（**默认**，与引入本特性前逐字节一致，零回归）；
+/// - [`RetentionPolicy::Only`]：白名单——**只**在列出的内容界面显示；
+/// - [`RetentionPolicy::Except`]：黑名单——除列出的内容界面外**都**显示。
+///
+/// `Only` 与 `Except` 互斥：后登记的覆盖先登记的（见 [`set_retain_only`]/[`set_retain_except`]）。
+pub enum RetentionPolicy {
+    /// 全部界面都保留常驻层（默认）。
+    All,
+    /// 白名单：仅列出的内容界面 ui_name 保留常驻层。
+    Only(Vec<String>),
+    /// 黑名单：除列出的内容界面 ui_name 外均保留常驻层。
+    Except(Vec<String>),
+}
+
+impl RetentionPolicy {
+    /// 判定某内容界面 `content_ui_name` 是否保留常驻层。
+    ///
+    /// 纯函数、不触全局状态——供单测并行安全验证门控语义，亦为 [`is_retained_for`] 的唯一判准。
+    /// `Only(空)`＝全部隐藏、`Except(空)`＝全部显示（与集合语义自洽）。
+    pub fn retains(&self, content_ui_name: &str) -> bool {
+        match self {
+            RetentionPolicy::All => true,
+            RetentionPolicy::Only(list) => list.iter().any(|n| n == content_ui_name),
+            RetentionPolicy::Except(list) => !list.iter().any(|n| n == content_ui_name),
+        }
+    }
+}
+
+impl Clone for RetentionPolicy {
+    fn clone(&self) -> Self {
+        match self {
+            RetentionPolicy::All => RetentionPolicy::All,
+            RetentionPolicy::Only(v) => RetentionPolicy::Only(v.clone()),
+            RetentionPolicy::Except(v) => RetentionPolicy::Except(v.clone()),
+        }
+    }
+}
+
+/// 进程级常驻层保留策略（默认 [`RetentionPolicy::All`]）：由应用装配期经
+/// `global_api::{retain_persistent_on, exclude_persistent_on}` 设定，框架在渲染叠加 / 内容内缩 /
+/// 事件收件三链路按内容界面 ui_name 查 [`is_retained_for`] 门控。
+static RETENTION: Lazy<RwLock<RetentionPolicy>> = Lazy::new(|| RwLock::new(RetentionPolicy::All));
+
+/// 内容界面 `content_ui_name` 是否应显示常驻层（读 [`RETENTION`] 转 [`RetentionPolicy::retains`]）。
+pub fn is_retained_for(content_ui_name: &str) -> bool {
+    RETENTION.read().unwrap().retains(content_ui_name)
+}
+
+/// 设定**白名单**保留策略：rail 只在 `ui_names` 列出的内容界面显示（覆盖既有策略，含 [`set_retain_except`]）。
+pub fn set_retain_only(ui_names: &[&str]) {
+    *RETENTION.write().unwrap() = RetentionPolicy::Only(ui_names.iter().map(|s| s.to_string()).collect());
+}
+
+/// 设定**黑名单**保留策略：除 `ui_names` 列出的内容界面外均显示 rail（覆盖既有策略，含 [`set_retain_only`]）。
+pub fn set_retain_except(ui_names: &[&str]) {
+    *RETENTION.write().unwrap() = RetentionPolicy::Except(ui_names.iter().map(|s| s.to_string()).collect());
+}
+
+/// 清除保留策略，回到「全部界面都显示」（[`RetentionPolicy::All`]）。
+pub fn clear_retention() {
+    *RETENTION.write().unwrap() = RetentionPolicy::All;
+}
+
+/// 读取当前保留策略快照（测试/诊断用）。
+pub fn retention_snapshot() -> RetentionPolicy {
+    RETENTION.read().unwrap().clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1065,6 +1139,56 @@ mod tests {
         assert!(ids.contains(&edge_id), "贴边锚被误剔除");
         assert!(ids.contains(&block_id), "拦截覆盖层被误剔除");
         assert!(!ids.contains(&pass_id), "穿透装饰层不应接收事件");
+    }
+
+    // ===== 常驻层按内容界面门控保留（retain / exclude） =====
+
+    #[test]
+    fn retention_policy_retains_pure() {
+        // 纯函数判定，不触全局状态——并行安全。
+        let all = RetentionPolicy::All;
+        assert!(all.retains("ui/any"));
+        assert!(all.retains(""));
+
+        let only = RetentionPolicy::Only(vec!["ui/home".to_string(), "ui/settings".to_string()]);
+        assert!(only.retains("ui/home"));
+        assert!(only.retains("ui/settings"));
+        assert!(!only.retains("ui/other"));
+        // 空白名单 = 全部隐藏。
+        assert!(!RetentionPolicy::Only(vec![]).retains("ui/home"));
+
+        let except = RetentionPolicy::Except(vec!["ui/login".to_string()]);
+        assert!(!except.retains("ui/login"));
+        assert!(except.retains("ui/home"));
+        // 空黑名单 = 全部显示。
+        assert!(RetentionPolicy::Except(vec![]).retains("ui/home"));
+    }
+
+    #[test]
+    fn retention_global_setters_roundtrip() {
+        // 进程级全局：串行在本单测内顺序验证 Only→Except→clear，收尾恢复 All 避免污染其它测试。
+        set_retain_only(&["ui/x"]);
+        assert!(is_retained_for("ui/x"));
+        assert!(!is_retained_for("ui/y"));
+
+        set_retain_except(&["ui/x"]); // 覆盖前一条 Only（互斥、后设覆盖先设）
+        assert!(!is_retained_for("ui/x"));
+        assert!(is_retained_for("ui/y"));
+
+        clear_retention();
+        assert!(is_retained_for("ui/x"));
+        assert!(is_retained_for("任意界面"));
+        // 兜底再清一次，确保离开时为 All。
+        clear_retention();
+    }
+
+    #[test]
+    fn retained_view_gate_defaults_true_for_unregistered_view() {
+        // 零回归护栏：视图未注册（解析不到 ui_name）时门控恒为「保留」，与引入本特性前一致。
+        // 本断言不依赖 RETENTION 取值（未注册即 unwrap_or(true)），与并行改全局的用例互不干扰。
+        use crate::ui::widget_factory::WidgetFactory;
+        let unregistered = u64::MAX;
+        assert!(WidgetFactory::is_persistent_retained_for_view(unregistered));
     }
 }
 

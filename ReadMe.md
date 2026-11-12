@@ -912,9 +912,37 @@ fn configure(_app: &mut Application) {
 | `global_api::set_persistent_layer_anchor(ui_name, anchor)` | 同上 | 登记任意停靠锚（四边 `Edge` / 角落 `Corner` / 覆盖 `Overlay`）的常驻层规格（M18·E1/F1） |
 | `global_api::set_persistent_layer_overlay(ui_name, x, y, w, h, pass)` | 同上 | 登记覆盖式常驻层（M18·F1/F3）：`w/h` 传 `f32::INFINITY` = 沿该轴拉伸到窗口边 |
 | `global_api::register_rail_active_key(ui_name, key)` | 同上 | 登记「内容视图 → rail 高亮项」映射（应用业务约定，框架不内置具体视图名；同名去重） |
+| `global_api::retain_persistent_on(&[ui_name])` | 同上 | **白名单**门控：rail 只显示在列出的内容界面，其余界面不显示（不叠加 / 不内缩 / 不收事件） |
+| `global_api::exclude_persistent_on(&[ui_name])` | 同上 | **黑名单**门控：除列出的内容界面外都显示 rail（与 `retain_persistent_on` 互斥、后设覆盖先设） |
+| `global_api::clear_persistent_retention()` | 同上 | 清除保留策略、恢复「全部界面显示」（默认态，零回归） |
 | `global_api::Dock::Left(w)`（`pub use persistent_layer::Dock`） | 同上 | 四边停靠方位与条带厚度 |
 | `global_api::LayerAnchor` / `Corner` / `LayerPass`（`pub use`） | 同上 | 停靠锚（`Edge`/`Corner`/`Overlay`）、角落方位与覆盖层命中粒度枚举 |
 | `WidgetFactory::ensure_persistent_layer / sync_persistent_active / render_persistent_tree_sync / is_persistent / clear_persistent_layers` | `ui/widget_factory.rs` | 框架内部各站点调用（应用侧一般无需直接调） |
+
+#### 按界面门控保留（retain / exclude）
+
+rail 跨导航常驻、不销毁，但某些界面（登录页、全屏向导等）不希望出现常驻条带，且内容也不该为它让位。
+框架提供**按内容界面 ui_name** 门控常驻层显隐的开关，两条互斥 API + 一个复位入口（存于进程级 `RETENTION`）：
+
+| API | 语义 |
+|-----|------|
+| `retain_persistent_on(&[ui_name])` | **白名单**：只显示在列出的界面 |
+| `exclude_persistent_on(&[ui_name])` | **黑名单**：除列出的界面外都显示 |
+| `clear_persistent_retention()` | 恢复**全部界面显示**（未登记任何 retain/exclude 时即此默认态，零回归） |
+
+- **默认全部显示**：不登记任何策略时，行为与引入本特性前逐字节一致。
+- **二者互斥、后设覆盖先设**：`retain` 与 `exclude` 是两份对立清单，调用后者覆盖前者；`clear_retention` 回到全部显示。
+- **登记时机**：`configure` / 装配期，与 `set_persistent_layer` / `register_rail_active_key` 同口径；运行期改动在**下一次导航 / resize / 整树重排**生效。
+
+门控同时作用于**三条链路**：①渲染叠加（不画 rail）；②内容内缩让位**取消**（内容铺满整窗、不留白条）；③鼠标事件不再发给 rail。三处必须协同门控——若只停渲染而漏掉内容内缩，增量重绘时内容会盖住原 rail 区留出白条，故框架把全部「按整窗重排整树」的内缩站点都接入门控版锚 `persistent_anchors_for`（事件走 `event_recipient_ids_for`）。门控粒度＝**按内容界面统一作用于全部已登记 rail**（不区分单条 rail）。
+
+```rust,ignore
+fn configure(_app: &mut Application) {
+    global_api::set_persistent_layer("ui/rail", Dock::Left(48.0));
+    // 登录页不显示常驻条、内容铺满整窗；其余界面照旧显示 rail。
+    global_api::exclude_persistent_on(&["ui/login"]);
+}
+```
 
 #### 现状与边界
 

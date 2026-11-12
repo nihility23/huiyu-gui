@@ -153,6 +153,37 @@ pub fn register_rail_active_key(ui_name: &str, key: &'static str) {
     crate::ui::persistent_layer::register_rail_active_key(ui_name, key)
 }
 
+/// 登记常驻层**白名单**保留策略：rail 只显示在 `ui_names` 列出的内容界面，其余界面不显示。
+///
+/// 「不显示」同时作用于三链路：①不渲染叠加；②内容内缩让位**取消**（内容铺满整窗、不留白条）；
+/// ③鼠标事件不再发给 rail。与 [`exclude_persistent_on`] **互斥**、后设覆盖先设；未登记任何
+/// retain/exclude 时默认**全部界面显示**（零回归）。定位为 `configure`/装配期登记，运行期改动
+/// 在下一次导航 / resize / 整树重排生效。示例：
+/// ```ignore
+/// global_api::set_persistent_layer("ui/rail", Dock::Left(48.0));
+/// global_api::retain_persistent_on(&["ui/home", "ui/settings"]); // 仅这两个界面显示 rail
+/// ```
+pub fn retain_persistent_on(ui_names: &[&str]) {
+    WidgetFactory::retain_persistent_on(ui_names)
+}
+
+/// 登记常驻层**黑名单**保留策略：除 `ui_names` 列出的内容界面外，其余界面都显示 rail。
+///
+/// 语义与 [`retain_persistent_on`] 对称（不显示界面同样取消叠加 / 内缩 / 事件三链路）；与后者
+/// **互斥**、后设覆盖先设。示例：登录页不显示常驻条、内容铺满整窗：
+/// ```ignore
+/// global_api::set_persistent_layer("ui/rail", Dock::Left(48.0));
+/// global_api::exclude_persistent_on(&["ui/login"]); // 除登录页外都显示 rail
+/// ```
+pub fn exclude_persistent_on(ui_names: &[&str]) {
+    WidgetFactory::exclude_persistent_on(ui_names)
+}
+
+/// 清除常驻层保留策略、恢复到**全部界面显示**（回到 [`retain_persistent_on`]/[`exclude_persistent_on`] 均未登记时的默认态）。
+pub fn clear_persistent_retention() {
+    WidgetFactory::clear_persistent_retention()
+}
+
 
 // ==================== 视图注册表查询 ====================
 

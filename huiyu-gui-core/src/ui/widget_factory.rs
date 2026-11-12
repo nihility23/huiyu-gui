@@ -3401,6 +3401,54 @@ impl WidgetFactory {
         crate::ui::persistent_layer::specs().into_iter().map(|(_, a)| a).collect()
     }
 
+    /// 取某视图的 ui_name（供常驻层按内容界面门控；视图未注册返回 `None`）。
+    pub fn view_ui_name(view_id: crate::ui::widget_factory::ViewId) -> Option<String> {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        registry.get(view_id).map(|v| v.get_ui_name().to_string())
+    }
+
+    /// 某内容视图是否应显示常驻层（按内容 ui_name 查 [`RetentionPolicy`](crate::ui::persistent_layer::RetentionPolicy)）。
+    ///
+    /// 视图未注册（如初次建窗早期、headless 无 `ViewInfo`）时默认 `true`——保零回归，与引入本特性前一致。
+    pub fn is_persistent_retained_for_view(content_view_id: crate::ui::widget_factory::ViewId) -> bool {
+        Self::view_ui_name(content_view_id)
+            .map(|n| crate::ui::persistent_layer::is_retained_for(&n))
+            .unwrap_or(true)
+    }
+
+    /// **门控版**停靠锚：内容界面不保留常驻层时返回空 Vec（→ 内容按整窗定位、不让位、铺满窗口），
+    /// 否则等价 [`Self::persistent_anchors`]。供全部内容内缩重排站点使用，漏接一处即被增量重绘暴露白条。
+    pub fn persistent_anchors_for(content_view_id: crate::ui::widget_factory::ViewId) -> Vec<crate::ui::persistent_layer::LayerAnchor> {
+        if !Self::is_persistent_retained_for_view(content_view_id) {
+            return Vec::new();
+        }
+        Self::persistent_anchors()
+    }
+
+    /// **门控版**事件收件集：内容界面不保留常驻层时返回空（rail 不吃鼠标，与本界面不显示 rail 自洽），
+    /// 否则转 [`crate::ui::persistent_layer::event_recipient_ids`]（剔除装饰穿透层）。
+    pub fn event_recipient_ids_for(content_view_id: crate::ui::widget_factory::ViewId) -> Vec<crate::ui::widget_factory::ViewId> {
+        if !Self::is_persistent_retained_for_view(content_view_id) {
+            return Vec::new();
+        }
+        crate::ui::persistent_layer::event_recipient_ids()
+    }
+
+    /// 登记常驻层**白名单**保留策略（转 [`crate::ui::persistent_layer::set_retain_only`]，装配期调用）。
+    pub fn retain_persistent_on(ui_names: &[&str]) {
+        crate::ui::persistent_layer::set_retain_only(ui_names);
+    }
+
+    /// 登记常驻层**黑名单**保留策略（转 [`crate::ui::persistent_layer::set_retain_except`]，装配期调用）。
+    pub fn exclude_persistent_on(ui_names: &[&str]) {
+        crate::ui::persistent_layer::set_retain_except(ui_names);
+    }
+
+    /// 清除常驻层保留策略、恢复全部界面显示（转 [`crate::ui::persistent_layer::clear_retention`]）。
+    pub fn clear_persistent_retention() {
+        crate::ui::persistent_layer::clear_retention();
+    }
+
     /// 首次有真实窗口尺寸时构建 RailView；已建则幂等早退。
     ///
     /// 由 app.rs 的导航/渲染/resize 公共入口按当前窗口尺寸惰性触发。常驻层按其条带矩形
@@ -3469,7 +3517,8 @@ impl WidgetFactory {
         let Some(components) = Self::get_view_components(view_id) else {
             return;
         };
-        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        // 门控版锚：该界面不保留常驻层时为空 → 内容铺满整窗、不让位（零回归时为空同普通 locate）。
+        let anchors = Self::persistent_anchors_for(view_id);
         let layouts = if anchors.is_empty() {
             huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
         } else {
@@ -3545,7 +3594,15 @@ impl WidgetFactory {
     /// 在内容层之后叠加渲染常驻层（若存在）。常驻层布局已在条带、天然落在内容一侧、互不覆盖。
     /// 供 app.rs 各全量渲染站点在 `render_tree_for_view_sync(render, content_id)` 之后调用。
     /// M18·D1 多例：按构建顺序逐条叠加全部常驻层。
-    pub fn render_persistent_tree_sync(render: &mut dyn Render) {
+    ///
+    /// `content_view_id` = 当前内容视图 id，用于**按内容界面门控保留**：该界面不保留常驻层
+    /// （见 [`crate::ui::persistent_layer::RetentionPolicy`]）时整棵 rail 树直接跳过——与内容内缩取消、
+    /// 事件剔除同口径，三链路必须同步门控，否则不保留界面会残留 rail 像素或空白条带。
+    pub fn render_persistent_tree_sync(render: &mut dyn Render, content_view_id: crate::ui::widget_factory::ViewId) {
+        // 按内容界面门控：不保留则不叠加任何常驻层（内容已铺满整窗，无让位条带）。
+        if !Self::is_persistent_retained_for_view(content_view_id) {
+            return;
+        }
         for rail_id in crate::ui::persistent_layer::persistent_view_ids() {
             Self::render_tree_for_view_sync(render, rail_id);
         }
@@ -4133,7 +4190,7 @@ impl WidgetFactory {
         // 会把内容铺回 x=0 盖住停靠侧常驻导航条。无常驻锚点时退化为普通整窗定位（零回归）。
         let mut substituted = components;
         Self::substitute_layout_attrs(&mut substituted, &resolved);
-        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        let anchors = Self::persistent_anchors_for(view_id);
         let new_layouts = if anchors.is_empty() {
             huiyu_gui_ui::tree::locate::locate_with_size(&substituted, win_w, win_h)
         } else {
@@ -4176,7 +4233,7 @@ impl WidgetFactory {
         }
         // 与 resize/布局绑定同口径：有常驻锚点时按合成可用区内缩再平移，避免重排后内容被
         // 拽回 x=0 盖住停靠侧的常驻导航条。
-        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        let anchors = Self::persistent_anchors_for(view_id);
         let new_layouts = if anchors.is_empty() {
             huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
         } else {
@@ -4246,7 +4303,7 @@ impl WidgetFactory {
             return;
         }
 
-        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        let anchors = Self::persistent_anchors_for(view_id);
         let new_layouts = if anchors.is_empty() {
             huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
         } else {
@@ -4755,7 +4812,12 @@ impl WidgetFactory {
                         let registry = VIEW_REGISTRY.read().unwrap();
                         registry.get(current_view_id).map(|v| (v.window_width, v.window_height)).unwrap_or((800, 600))
                     };
-                    let anchors = Self::persistent_anchors();
+                    // 目标新视图尚未注册，按其 ui_name 直接门控：不保留则空锚→内容铺满整窗不让位。
+                    let anchors = if crate::ui::persistent_layer::is_retained_for(ui_name) {
+                        Self::persistent_anchors()
+                    } else {
+                        Vec::new()
+                    };
                     if anchors.is_empty() {
                         huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
                     } else {
@@ -4932,7 +4994,13 @@ impl WidgetFactory {
         //    须与 navigate/resize/初次建窗同口径应用常驻层内缩：win_w/win_h 为整窗尺寸，
         //    若直接按整窗定位插槽，重建后的内容（如设计器预览白布 preview_slot）会忽略常驻条
         //    让位、按 x=0 铺满，从而覆盖停靠侧常驻层。无常驻锚点时退化为普通整窗定位。
-        let anchors = crate::ui::persistent_layer::persistent_anchors();
+        //    ⚠ 本函数持 VIEW_REGISTRY 写锁直到末尾 `drop(view_registry)`，故不能走读 VIEW_REGISTRY 的
+        //    `persistent_anchors_for`（会自死锁）——直接用已在手的 `view_info.get_ui_name()` 门控。
+        let anchors = if crate::ui::persistent_layer::is_retained_for(view_info.get_ui_name()) {
+            crate::ui::persistent_layer::persistent_anchors()
+        } else {
+            Vec::new()
+        };
         let new_layouts = if anchors.is_empty() {
             huiyu_gui_ui::tree::locate::locate_with_size(&view_info.components, win_w, win_h)
         } else {
