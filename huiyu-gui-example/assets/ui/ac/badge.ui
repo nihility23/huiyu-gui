@@ -40,11 +40,11 @@ VLayout {
         Badge { width: 72px height: 36px value: "18" font-size: 18px color: #7c3aed Label { text: "大字号" width: match_parent height: match_parent h-align: center v-align: center } }
     }
 
-    Label { text: "【隐藏与零值】hidden 隐藏标记但内容照常显示；show-zero: false 时计数为 0 不显示标记" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
+    Label { text: "【隐藏与零值】hidden 隐藏标记但内容照常显示；show-zero: true 时计数为 0 隐藏标记（默认 false 则显示 0）" font-size: 15px font-weight: bold color: #303133 width: match_parent height: 24px }
     HLayout { width: match_parent height: 44px space: 32px v-align: center
         Badge { width: 72px height: 32px value: "99" hidden: true Label { text: "已隐藏" width: match_parent height: match_parent h-align: center v-align: center } }
-        Badge { width: 72px height: 32px value: "0" show-zero: false Label { text: "零不显" width: match_parent height: match_parent h-align: center v-align: center } }
-        Badge { width: 72px height: 32px value: "0" show-zero: true type: success Label { text: "显示 0" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 72px height: 32px value: "0" show-zero: false type: success Label { text: "显示 0" width: match_parent height: match_parent h-align: center v-align: center } }
+        Badge { width: 72px height: 32px value: "0" show-zero: true Label { text: "零不显" width: match_parent height: match_parent h-align: center v-align: center } }
         Badge { width: 72px height: 32px is-dot: true hidden: true Label { text: "隐藏圆点" width: match_parent height: match_parent h-align: center v-align: center } }
     }
 

@@ -698,6 +698,17 @@ pub struct WindowConfig {
     pub visible: bool,
     pub fullscreen: bool,
     pub focused: bool,
+    /// 窗口层级（对齐 winit `WindowLevel`，建窗期生效）。归一化取值：
+    /// `normal`（默认）/ `always-on-top` / `always-on-bottom`。
+    /// 为 `normal`（或未写）时由旧 `always_on_top` bool 回落，保证既有 `.ui` 逐位不变（零回归）。
+    /// 注：winit 0.30.13 的 `WindowLevel` 仅此三档，无 Floating / 自定义数值层级。
+    pub window_level: String,
+    /// 打开显示形式（建窗期生效）。归一化取值：
+    /// `normal`（默认）/ `centered` / `maximized` / `fullscreen` / `minimized`。
+    /// 为 `normal`（或未写）时由旧 `maximized`/`fullscreen` bool 回落（零回归）；
+    /// `centered` 因 winit 0.30.13 无建窗居中枚举与运行期 `set_position`，故按主显示器尺寸
+    /// 在建窗前算出物理偏移施加；`minimized` 由建窗后补一次 `set_minimized(true)` 实现。
+    pub display_mode: String,
     /// 窗口图标资源路径（标题栏 / 任务栏图标）。空表示使用系统默认图标。
     pub icon: String,
     /// 渲染分辨率缩放比（相对 OS 物理像素），DSL 属性 `render-scale`。默认 `1.0` =
@@ -730,6 +741,8 @@ impl WindowConfig {
             visible: true,
             fullscreen: false,
             focused: true,
+            window_level: "normal".to_string(),
+            display_mode: "normal".to_string(),
             icon: String::new(),
             // 注：`derive(Default)` 得到的是 0.0，core `resize_surface` 把 `rs<=0` 与 1.0
             // 同样按恒等处理，故两种构造途径的桌面数值表现一致（零回归）。
@@ -810,6 +823,38 @@ impl WindowConfig {
         }
         if let Some(v) = get_bool_attr(component, "focused") {
             config.focused = v;
+        }
+        // 窗口层级 `window-level`：归一化为小写 kebab，仅接受 winit 0.30.13 支持的三档，
+        // 未支持/非法值告警并回退 `normal`（此时建窗层由旧 always-on-top bool 兜底，零回归）。
+        if let Some(AttrValue::String(s)) = component
+            .attributes
+            .get("window-level")
+            .or_else(|| component.attributes.get("window_level"))
+        {
+            let norm = s.trim().to_lowercase().replace('_', "-");
+            match norm.as_str() {
+                "normal" | "always-on-top" | "always-on-bottom" => config.window_level = norm,
+                other => warn!(
+                    "窗口 window-level 取值 `{other}` 在当前 winit 不支持或非法，回退 `normal`（可用：normal / always-on-top / always-on-bottom）"
+                ),
+            }
+        }
+        // 打开显示形式 `display-mode`：归一化后仅接受 normal/centered/maximized/fullscreen/minimized，
+        // 非法值告警回退 `normal`（回退后 maximized/fullscreen 仍由旧 bool 兜底，零回归）。
+        if let Some(AttrValue::String(s)) = component
+            .attributes
+            .get("display-mode")
+            .or_else(|| component.attributes.get("display_mode"))
+        {
+            let norm = s.trim().to_lowercase().replace('_', "-");
+            match norm.as_str() {
+                "normal" | "centered" | "maximized" | "fullscreen" | "minimized" => {
+                    config.display_mode = norm
+                }
+                other => warn!(
+                    "窗口 display-mode 取值 `{other}` 非法，回退 `normal`（可用：normal / centered / maximized / fullscreen / minimized）"
+                ),
+            }
         }
         // 窗口图标资源路径（标题栏/任务栏图标）；空则用系统默认。
         if let Some(AttrValue::String(p)) = component.attributes.get("icon") {
@@ -2965,6 +3010,49 @@ Window {
         assert!(approx_eq(bottom.height, 240.0), "expected 240 got {}", bottom.height);
         assert!(approx_eq(bottom.x, 0.0), "expected x 0 got {}", bottom.x);
         assert!(approx_eq(bottom.y, 360.0), "expected y 360 got {}", bottom.y);
+    }
+
+    /// 窗口层级/显示形式解析：默认 `normal`；合法枚举归一化（大小写 + 下划线 → 小写 kebab）；
+    /// winit 0.30.13 未支持的层级值（如 floating）与非法显示形式均告警回退 `normal`。
+    #[test]
+    fn window_level_and_display_mode_parsing_and_fallback() {
+        let cfg = |dsl: &str| WindowConfig::from_component(&parse_layout(dsl)[0]);
+
+        // 未写 → 默认 normal（这是平台层回落旧 bool 的前提）。
+        let d = cfg("Window { width: 800 height: 600 }");
+        assert_eq!(d.window_level, "normal");
+        assert_eq!(d.display_mode, "normal");
+
+        // window-level 三档合法值原样归一。
+        assert_eq!(cfg("Window { window-level: always-on-top }").window_level, "always-on-top");
+        assert_eq!(cfg("Window { window-level: always-on-bottom }").window_level, "always-on-bottom");
+        assert_eq!(cfg("Window { window-level: normal }").window_level, "normal");
+        // 大小写 + 下划线归一化。
+        assert_eq!(cfg("Window { window-level: Always_On-Top }").window_level, "always-on-top");
+        // 未支持值（当前 winit 无 Floating 档）→ 告警并回退 normal。
+        assert_eq!(cfg("Window { window-level: floating }").window_level, "normal");
+
+        // display-mode 五档合法值。
+        for m in ["normal", "centered", "maximized", "fullscreen", "minimized"] {
+            assert_eq!(cfg(&format!("Window {{ display-mode: {m} }}")).display_mode, m);
+        }
+        // 非法值 → 告警并回退 normal。
+        assert_eq!(cfg("Window { display-mode: nonsense }").display_mode, "normal");
+    }
+
+    /// 旧 bool 与 display-mode 并存：未写枚举（保持 normal）时，`maximized/fullscreen/always-on-top`
+    /// 三个旧 bool 仍照常写入 config，交由平台层回落——这是零回归的关键不变式。
+    #[test]
+    fn window_legacy_bools_still_populate_config() {
+        let c = WindowConfig::from_component(
+            &parse_layout("Window { maximized: true fullscreen: true always-on-top: true }")[0],
+        );
+        assert!(c.maximized, "旧 maximized bool 应写入");
+        assert!(c.fullscreen, "旧 fullscreen bool 应写入");
+        assert!(c.always_on_top, "旧 always-on-top bool 应写入");
+        // 未写新枚举 → 均保持 normal，平台层据此回落旧 bool。
+        assert_eq!(c.display_mode, "normal");
+        assert_eq!(c.window_level, "normal");
     }
 
     /// 多行 Label（`multiline: true` + `width: match_parent` + `height: wrap_content`）的高度

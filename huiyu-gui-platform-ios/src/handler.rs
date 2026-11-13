@@ -199,7 +199,22 @@ impl ApplicationHandler<UserEvent> for IosApp {
                 window_attrs = window_attrs.with_title(&window_def.config.title);
             }
             
-            if window_def.config.x >= 0 && window_def.config.y >= 0 {
+            // 位置：display-mode=centered 时按主显示器尺寸算出居中物理偏移（winit 0.30.13 无建窗
+            // 居中枚举、也无运行期 set_position，故只能建窗前据 primary_monitor 推算）；否则沿用
+            // 既有 x/y 偏移（未写 centered 时逐位不变，零回归）。iOS primary_monitor 即全屏，
+            // 居中偏移≈0，无副作用。
+            if window_def.config.display_mode == "centered" {
+                if let Some(monitor) = event_loop.primary_monitor() {
+                    let ms = monitor.size();
+                    let mp = monitor.position();
+                    let scale = monitor.scale_factor();
+                    let pw = (logical_width * scale) as i32;
+                    let ph = (logical_height * scale) as i32;
+                    let cx = mp.x + ((ms.width as i32 - pw) / 2).max(0);
+                    let cy = mp.y + ((ms.height as i32 - ph) / 2).max(0);
+                    window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(cx, cy));
+                }
+            } else if window_def.config.x >= 0 && window_def.config.y >= 0 {
                 window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(
                     window_def.config.x,
                     window_def.config.y
@@ -240,15 +255,20 @@ impl ApplicationHandler<UserEvent> for IosApp {
                 window_attrs = window_attrs.with_transparent(true);
             }
             
-            if window_def.config.always_on_top {
-                window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+            // 窗口层级：新 window-level 枚举优先；normal/未识别时回落旧 always-on-top bool（零回归）。
+            match window_def.config.window_level.as_str() {
+                "always-on-top" => window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop),
+                "always-on-bottom" => window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnBottom),
+                _ => if window_def.config.always_on_top {
+                    window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+                }
             }
             
-            if window_def.config.maximized {
+            if window_def.config.maximized || window_def.config.display_mode == "maximized" {
                 window_attrs = window_attrs.with_maximized(true);
             }
             
-            if window_def.config.fullscreen {
+            if window_def.config.fullscreen || window_def.config.display_mode == "fullscreen" {
                 if let Some(monitor) = event_loop.primary_monitor() {
                     window_attrs = window_attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor))));
                 }
@@ -320,6 +340,12 @@ impl ApplicationHandler<UserEvent> for IosApp {
                     win_guard.needs_full_redraw = true;
                 }
                 arc_win.request_redraw();
+            }
+            
+            // 启动即最小化：winit 无建窗 minimized 属性，建窗+首帧后补一次运行期 set_minimized
+            // （iOS 上 winit 不支持，set_minimized 为空操作，无害）。
+            if window_def.config.display_mode == "minimized" {
+                arc_win.set_minimized(true);
             }
             
             if let Some(sender) = &app.ui_sender {
@@ -824,6 +850,21 @@ impl ApplicationHandler<UserEvent> for IosApp {
                         .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height))
                         .with_visible(false);
                     
+                    // display-mode=centered：动态建窗同样按主显示器尺寸推算居中物理偏移施加
+                    // （未写 centered 时不改动，维持动态窗此前的系统默认落位，零回归）。
+                    if window_config.display_mode == "centered" {
+                        if let Some(monitor) = event_loop.primary_monitor() {
+                            let ms = monitor.size();
+                            let mp = monitor.position();
+                            let scale = monitor.scale_factor();
+                            let pw = (logical_width * scale) as i32;
+                            let ph = (logical_height * scale) as i32;
+                            let cx = mp.x + ((ms.width as i32 - pw) / 2).max(0);
+                            let cy = mp.y + ((ms.height as i32 - ph) / 2).max(0);
+                            window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(cx, cy));
+                        }
+                    }
+                    
                     let mut buttons = WindowButtons::empty();
                     if window_config.minimizable {
                         buttons |= WindowButtons::MINIMIZE;
@@ -844,15 +885,20 @@ impl ApplicationHandler<UserEvent> for IosApp {
                         window_attrs = window_attrs.with_transparent(true);
                     }
                     
-                    if window_config.always_on_top {
-                        window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+                    // 窗口层级：新 window-level 枚举优先；normal/未识别时回落旧 always-on-top bool（零回归）。
+                    match window_config.window_level.as_str() {
+                        "always-on-top" => window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop),
+                        "always-on-bottom" => window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnBottom),
+                        _ => if window_config.always_on_top {
+                            window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+                        }
                     }
                     
-                    if window_config.maximized {
+                    if window_config.maximized || window_config.display_mode == "maximized" {
                         window_attrs = window_attrs.with_maximized(true);
                     }
                     
-                    if window_config.fullscreen {
+                    if window_config.fullscreen || window_config.display_mode == "fullscreen" {
                         if let Some(monitor) = event_loop.primary_monitor() {
                             window_attrs = window_attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor))));
                         }
@@ -921,6 +967,11 @@ impl ApplicationHandler<UserEvent> for IosApp {
                     // 首次渲染完成，如果配置要求可见则将窗口设为可见，避免初始渲染前的尺寸闪烁
                     if window_config.visible {
                         arc_win.set_visible(true);
+                    }
+                    
+                    // 启动即最小化（动态建窗）：可见性之后补一次运行期 set_minimized（iOS 上为空操作，无害）。
+                    if window_config.display_mode == "minimized" {
+                        arc_win.set_minimized(true);
                     }
                     
                     if let Some(sender) = &app.ui_sender {

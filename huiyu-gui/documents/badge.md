@@ -108,7 +108,7 @@ Badge {
 
 ### 隐藏标记与零值
 
-`hidden: true` 只隐藏标记、包裹的内容照常显示；`show-zero: false` 时 `value` 为 `0` 不显示标记（默认 `true`，即显示 `0`）。
+`hidden: true` 只隐藏标记、包裹的内容照常显示；`show-zero: true` 时 `value` 为 `0` 隐藏标记（默认 `false`，即 `value` 为 `0` 仍显示 `0`），无论哪种取值子组件都照常显示。
 
 ```qml
 # 内容照常显示，不画标记
@@ -121,7 +121,7 @@ Badge {
 # 计数为 0 时不显示标记
 Badge {
     value: "0"
-    show-zero: false
+    show-zero: true
     Label { text: "Comments" }
 }
 ```
@@ -204,7 +204,7 @@ async fn on_badge_click(&mut self) {
 | is-dot | 是否以小圆点显示 | boolean | true / false | false |
 | hidden | 是否隐藏标记（内容仍显示） | boolean | true / false | false |
 | type | 主题类型 | string | primary / success / warning / error / info | error |
-| show-zero | `value` 为数字 0 时是否显示 | boolean | true / false | true |
+| show-zero | 设为 true 时 `value` 为数字 0 隐藏标记（子组件仍显示） | boolean | true / false | false |
 | color | 自定义徽标背景色（覆盖 `type`） | string | 颜色值 | — |
 | prefix | 标记内容前缀文本（拼在 `value` 前） | string | — | `""` |
 | suffix | 标记内容后缀文本（拼在 `value` 后） | string | — | `""` |
@@ -224,7 +224,7 @@ async fn on_badge_click(&mut self) {
 Badge 本身不响应点击、不派发事件。交互事件由被包裹的子组件（如 `Button`）通过 Badge 转发，以**子组件自身 id** 派发（如子 `Button` 的 `@click`）。
 
 ::: warning 注意
-- 标记是否显示遵循：`hidden` 为真 → 不显示；`is-dot` 为真 → 显示圆点；`value` 与 `prefix`、`suffix` 全为空 → 不显示；`show-zero` 为假且 `value` 是数字 0 → 不显示。
+- 标记是否显示遵循：`hidden` 为真 → 不显示；`is-dot` 为真 → 显示圆点；`value` 与 `prefix`、`suffix` 全为空 → 不显示；`show-zero` 为真且 `value` 是数字 0 → 不显示标记（默认 `show-zero` 为假时 value=0 仍显示）。
 - `max` 为可选，未设置时不对数字做截断（原样显示）；设置后溢出仅对**可解析为整数**的 `value` 生效，非数字 `value`（如 `"New"`）原样显示，且 `prefix`/`suffix` 仍会拼在其两侧。
 - `corner` 默认 `top-right`（相对内容右上溢出），选择其它角时标记改锚定对应角；`offset-x`/`offset-y` 在锚点上叠加偏移。
 - 运行时可经 `{{}}` 绑定动态更新的属性为：`value`、`max`、`is-dot`、`hidden`、`show-zero`、`type`、`color`、`prefix`、`suffix`、`corner`、`offset-x`、`offset-y`、`text-color`、`border-color`、`border-width`、`font-size`。

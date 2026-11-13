@@ -302,7 +302,21 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 window_attrs = window_attrs.with_title(&window_def.config.title);
             }
             
-            if window_def.config.x >= 0 && window_def.config.y >= 0 {
+            // 位置：display-mode=centered 时按主显示器尺寸算出居中物理偏移（winit 0.30.13 无建窗
+            // 居中枚举、也无运行期 set_position，故只能建窗前据 primary_monitor 推算）；否则沿用
+            // 既有 x/y 偏移（未写 centered 时逐位不变，零回归）。
+            if window_def.config.display_mode == "centered" {
+                if let Some(monitor) = event_loop.primary_monitor() {
+                    let ms = monitor.size();
+                    let mp = monitor.position();
+                    let scale = monitor.scale_factor();
+                    let pw = (logical_width * scale) as i32;
+                    let ph = (logical_height * scale) as i32;
+                    let cx = mp.x + ((ms.width as i32 - pw) / 2).max(0);
+                    let cy = mp.y + ((ms.height as i32 - ph) / 2).max(0);
+                    window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(cx, cy));
+                }
+            } else if window_def.config.x >= 0 && window_def.config.y >= 0 {
                 window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(
                     window_def.config.x,
                     window_def.config.y
@@ -343,15 +357,20 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 window_attrs = window_attrs.with_transparent(true);
             }
             
-            if window_def.config.always_on_top {
-                window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+            // 窗口层级：新 window-level 枚举优先；normal/未识别时回落旧 always-on-top bool（零回归）。
+            match window_def.config.window_level.as_str() {
+                "always-on-top" => window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop),
+                "always-on-bottom" => window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnBottom),
+                _ => if window_def.config.always_on_top {
+                    window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+                }
             }
             
-            if window_def.config.maximized {
+            if window_def.config.maximized || window_def.config.display_mode == "maximized" {
                 window_attrs = window_attrs.with_maximized(true);
             }
             
-            if window_def.config.fullscreen {
+            if window_def.config.fullscreen || window_def.config.display_mode == "fullscreen" {
                 if let Some(monitor) = event_loop.primary_monitor() {
                     window_attrs = window_attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor))));
                 }
@@ -465,6 +484,12 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 // winit 不会把 App 带到前台，导致窗口「画好了却不浮出桌面」。此处补显式前台激活，
                 // 抢回焦点把已可见的窗口 surface 到桌面上来。非 mac 目标为空操作。
                 activate_app_front();
+            }
+            
+            // 启动即最小化：winit 无建窗 minimized 属性，故建窗+首帧渲染后补一次运行期 set_minimized。
+            // 置于可见性/前台激活之后，确保窗口最终停在最小化态（否则随后的 activate_app_front 会把它拉回）。
+            if window_def.config.display_mode == "minimized" {
+                arc_win.set_minimized(true);
             }
             
             if let Some(sender) = &app.ui_sender {
@@ -1247,6 +1272,21 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height))
                         .with_visible(false);
                     
+                    // display-mode=centered：动态建窗同样按主显示器尺寸推算居中物理偏移施加
+                    // （未写 centered 时不改动，维持动态窗此前的系统默认落位，零回归）。
+                    if window_config.display_mode == "centered" {
+                        if let Some(monitor) = event_loop.primary_monitor() {
+                            let ms = monitor.size();
+                            let mp = monitor.position();
+                            let scale = monitor.scale_factor();
+                            let pw = (logical_width * scale) as i32;
+                            let ph = (logical_height * scale) as i32;
+                            let cx = mp.x + ((ms.width as i32 - pw) / 2).max(0);
+                            let cy = mp.y + ((ms.height as i32 - ph) / 2).max(0);
+                            window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(cx, cy));
+                        }
+                    }
+                    
                     let mut buttons = WindowButtons::empty();
                     if window_config.minimizable {
                         buttons |= WindowButtons::MINIMIZE;
@@ -1267,15 +1307,20 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         window_attrs = window_attrs.with_transparent(true);
                     }
                     
-                    if window_config.always_on_top {
-                        window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+                    // 窗口层级：新 window-level 枚举优先；normal/未识别时回落旧 always-on-top bool（零回归）。
+                    match window_config.window_level.as_str() {
+                        "always-on-top" => window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop),
+                        "always-on-bottom" => window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnBottom),
+                        _ => if window_config.always_on_top {
+                            window_attrs = window_attrs.with_window_level(WindowLevel::AlwaysOnTop);
+                        }
                     }
                     
-                    if window_config.maximized {
+                    if window_config.maximized || window_config.display_mode == "maximized" {
                         window_attrs = window_attrs.with_maximized(true);
                     }
                     
-                    if window_config.fullscreen {
+                    if window_config.fullscreen || window_config.display_mode == "fullscreen" {
                         if let Some(monitor) = event_loop.primary_monitor() {
                             window_attrs = window_attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(Some(monitor))));
                         }
@@ -1391,6 +1436,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         // N5 修复：运行期新开窗（导航）同样需显式前台激活，否则从终端启动的进程
                         // 后续 navigate 出的窗口也会「画好但不浮到桌面」。user_event 跑在主线程，mtm 可得。
                         activate_app_front();
+                    }
+                    
+                    // 启动即最小化（动态建窗）：置于可见性/前台激活之后，补一次运行期 set_minimized 使其最终停在最小化态。
+                    if window_config.display_mode == "minimized" {
+                        arc_win.set_minimized(true);
                     }
                     
                     if let Some(sender) = &app.ui_sender {

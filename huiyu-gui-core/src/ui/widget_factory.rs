@@ -8487,6 +8487,84 @@ mod conditional_branch_tests {
             );
         }
     }
+
+    /// 真机端到端复现（补齐上方「仅验分流」回归测试的盲区）：ScrollView 内层条件链折叠出的
+    /// `hidden` 表达式，必须真正走通运行期 `apply_layout_bindings` 的
+    /// 「解析 → `substitute_layout_attrs` 按 id 写回具体值 → 真实 `is_hidden_component` 截断」整条链路。
+    /// 早期回归测试只断言 `hidden` 进了 `layout_bindings`、且用**本地 helper** 就地重算表达式，
+    /// 既没调用真实的 `substitute_layout_attrs`，也没用真实的 `is_hidden_component`（`attr_bool`
+    /// 判定 `String("true"/"false")`），正好漏掉了「五分区互斥分支全显」这一真机缺陷的下游环节。
+    /// 本用例走与生产**同一条求值出口**（`interp::render_template`）把 hidden 解析成具体文本，
+    /// 再经真实写回与真实截断，mode=0 时必须「A 可见、B(else) 隐藏」。
+    #[test]
+    fn scrollview_inner_conditional_hidden_substitutes_and_truncates() {
+        // ScrollView(id=1){ VLayout(id=2){ A(id=3, if:{{mode==0}}), B(id=4, else) } }
+        let mut branch_a = cond_label(3, "if", AttrValue::Expression("mode == 0".into()));
+        branch_a.attributes.insert("text".to_string(), AttrValue::String("A".into()));
+        let mut branch_b = cond_label(4, "else", AttrValue::Bool(true));
+        branch_b.attributes.insert("text".to_string(), AttrValue::String("B".into()));
+
+        let mut inner = Component::new("VLayout".to_string());
+        inner.id = 2;
+        inner.children.push(branch_a);
+        inner.children.push(branch_b);
+
+        let mut sv = Component::new("ScrollView".to_string());
+        sv.id = 1;
+        sv.children.push(inner);
+
+        // 建窗注册先折叠（与 register_view_with_box 同序）。
+        let mut comps = vec![sv];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+
+        // 真实登记：走 build_widgets_recursive 的 ScrollView 分支，拿到 layout_bindings。
+        let sv_layout = LayoutResult { id: 1, name: "ScrollView".to_string(), x: 0.0, y: 0.0, width: 400.0, height: 300.0, children: Vec::new() };
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        WidgetFactory::build_widgets_recursive(
+            &comps, &vec![sv_layout], &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(), None,
+        );
+
+        // 模拟 apply_layout_bindings 的「解析」步（mode=0）：对每条 hidden 走**同一出口**
+        // `interp::render_template` 求成具体文本，组装 `resolved`（id → [(attr,val)]）。
+        let fields = fmap(&[("mode", "0")]);
+        let get = |n: &str| -> Option<String> { fields.get(n).cloned() };
+        let mut resolved: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        for (id, attrs) in &layout_bindings {
+            for (attr_name, expr) in attrs {
+                if attr_name != "hidden" {
+                    continue;
+                }
+                let (out, diag) = interp::render_template(expr, &get);
+                if diag.is_none() {
+                    resolved.entry(*id).or_default().push((attr_name.clone(), out));
+                }
+            }
+        }
+        // 两支的 hidden 都应被解析成具体值（否则下游根本不会写回）。
+        assert!(resolved.contains_key(&3) && resolved.contains_key(&4),
+            "两支 hidden 都应解析出具体值，实际 resolved: {resolved:?}");
+
+        // 真实写回 + 真实截断（生产同款函数，非本地 helper）。
+        WidgetFactory::substitute_layout_attrs(&mut comps, &resolved);
+        let a = &comps[0].children[0].children[0]; // 分支 A id=3
+        let b = &comps[0].children[0].children[1]; // 分支 B(else) id=4
+        assert!(
+            !huiyu_gui_ui::tree::locate::is_hidden_component(a),
+            "mode=0 时命中支 A 应可见"
+        );
+        assert!(
+            huiyu_gui_ui::tree::locate::is_hidden_component(b),
+            "mode=0 时 else 支 B 应隐藏——若此断言变红，即复现『互斥分支全显』真机缺陷（写回后 attr_bool 判不出 String）"
+        );
+    }
 }
 
 

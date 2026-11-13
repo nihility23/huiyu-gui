@@ -46,7 +46,8 @@ pub struct Badge {
     /// 主题类型：primary / success / warning / error(danger) / info（默认 error 红色）
     #[bind("type")]
     pub badge_type: String,
-    /// value 为 "0" 时是否显示徽标（Element 默认 true）
+    /// value 为数字 0 时的标记策略：true → 隐藏徽标标记（子组件照常显示）；
+    /// false（默认）→ 即使 value 为 0 仍显示标记。
     pub show_zero: bool,
     /// 自定义徽标背景色（覆盖 type 主题色）
     pub color: Option<Color>,
@@ -96,7 +97,7 @@ impl Badge {
             is_dot: false,
             hidden: false,
             badge_type: String::new(),
-            show_zero: true,
+            show_zero: false,
             color: None,
             font_size: 12.0,
             prefix: String::new(),
@@ -187,8 +188,8 @@ impl Badge {
         if self.value.trim().is_empty() && self.prefix.is_empty() && self.suffix.is_empty() {
             return false;
         }
-        // show-zero 为 false 且 value 是数字 0 时隐藏
-        if !self.show_zero {
+        // show-zero 为 true 且 value 是数字 0 时隐藏标记（子组件仍照常渲染）
+        if self.show_zero {
             if let Ok(v) = self.value.trim().parse::<f64>() {
                 if v == 0.0 {
                     return false;
@@ -539,6 +540,46 @@ mod tests {
         let mut dot = badge();
         dot.is_dot = true;
         assert!(dot.is_mark_visible(), "圆点恒显示（未隐藏时）");
+    }
+
+    /// show-zero 语义：默认 false → value 为 0 仍显示标记；
+    /// show-zero=true → value 为 0 时隐藏标记（非数字 0 / 前缀文本不受影响）。
+    #[test]
+    fn show_zero_hides_mark_when_true_and_value_is_zero() {
+        // 默认 false：value=0 依然显示标记
+        let mut b = badge();
+        assert!(!b.show_zero, "默认 show_zero=false");
+        b.value = "0".to_string();
+        assert!(b.is_mark_visible(), "默认下 value=0 仍显示");
+
+        // 置 true：value=0 隐藏标记
+        b.show_zero = true;
+        assert!(!b.is_mark_visible(), "show-zero=true 且 value=0 时隐藏标记");
+
+        // value 非 0 时不受 show-zero 影响
+        b.value = "5".to_string();
+        assert!(b.is_mark_visible(), "show-zero=true 但 value≠0 仍显示");
+
+        // "0.0" 等数字 0 也按隐藏处理
+        b.value = "0.0".to_string();
+        assert!(!b.is_mark_visible(), "value=0.0 亦视为零值隐藏");
+
+        // 子组件渲染与标记显隐无关：标记隐藏时内容子件仍照常绘制（子件被调用），
+        // 而标记本身零笔（render_mark 因 is_mark_visible=false 直接返回）。
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let probe: WidgetPtr = std::sync::Arc::new(std::sync::Mutex::new(Box::new(PosProbe {
+            x: 10.0,
+            y: 20.0,
+            log: log.clone(),
+        }) as Box<dyn Widget>));
+        let mut b = badge();
+        b.value = "0".to_string();
+        b.show_zero = true;
+        b.set_children(vec![(1, probe)]);
+        let mut counter = DrawCounter::new();
+        b.render(&mut counter);
+        assert!(!log.lock().unwrap().is_empty(), "标记隐藏时子组件仍应被绘制");
+        assert_eq!(counter.count(), 0, "标记隐藏时 render_mark 不应绘制任何笔");
     }
 
     /// type 支持 error 主名与 danger 旧别名，且大小写/空白归一；默认（空）为红。

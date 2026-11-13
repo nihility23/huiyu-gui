@@ -386,6 +386,12 @@ pub struct WindowAttr{
     pub fullscreen: bool,
     /// 是否拥有焦点
     pub focused: bool,
+    /// 窗口层级（对齐 winit `WindowLevel`）：`normal`（默认）/ `always-on-top` / `always-on-bottom`。
+    /// `normal` 时由旧 `always_on_top` bool 兜底，零回归。winit 0.30.13 无 Floating / 自定义层级档。
+    pub window_level: String,
+    /// 打开显示形式：`normal`（默认）/ `centered` / `maximized` / `fullscreen` / `minimized`。
+    /// `normal` 时由旧 `maximized`/`fullscreen` bool 兜底，零回归。
+    pub display_mode: String,
     /// 窗口图标资源路径（标题栏 / 任务栏图标）。空表示使用系统默认图标。
     pub icon: String,
 }
@@ -414,6 +420,8 @@ impl WindowAttr{
             visible: true,
             fullscreen: false,
             focused: true,
+            window_level: "normal".to_string(),
+            display_mode: "normal".to_string(),
             icon: String::new(),
         }
     }
@@ -444,6 +452,8 @@ impl WindowAttr{
             visible: config.visible,
             fullscreen: config.fullscreen,
             focused: config.focused,
+            window_level: config.window_level.clone(),
+            display_mode: config.display_mode.clone(),
             icon: config.icon.clone(),
         }
     }

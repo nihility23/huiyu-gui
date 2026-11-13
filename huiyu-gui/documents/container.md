@@ -73,6 +73,35 @@ Window {
 
 > ⚠ 无边框属系统窗口装饰，**仅建窗时生效**：须经 `navigate_to_view` 以 Window 根视图另开新窗；原地导航（`navigate_to_view_in_place`）复用旧窗口，边框配置不会应用。可运行演示见示例应用 `ac/borderless_window`（启动中心「无边框窗口」卡片）。**Android 单窗口**：`Window` 根导航也走原地替换（不建新窗），且 Android 本身无系统窗口装饰概念，`borderless` 不适用（界面恒为全屏 Activity）。
 
+#### 窗口层级与显示形式（`window-level` / `display-mode`）
+
+两个属性都描述**建窗期**的窗口形态（与 `borderless` 一样只在窗口创建那一刻应用；原地导航复用旧窗口不生效）。取值大小写、下划线/连字符均可（内部归一为小写 kebab），非法值仅告警并回退 `normal`，不会中断建窗。
+
+```qml
+Window {
+    title: "置顶居中小窗"
+    width: 480px
+    height: 320px
+    window-level: always-on-top    # 层级：normal / always-on-top / always-on-bottom
+    display-mode: centered         # 显示形式：normal / centered / maximized / fullscreen / minimized
+}
+```
+
+| 属性 | 取值 | 说明 |
+|------|------|------|
+| `window-level` | `normal`（默认） | 普通层级，随焦点正常压抬。 |
+| | `always-on-top` | 始终置顶（等价旧布尔 `always-on-top: true`）。 |
+| | `always-on-bottom` | 始终置底。 |
+| `display-mode` | `normal`（默认） | 常规窗口，位置由 `x`/`y` 决定（未写则系统默认摆放）。 |
+| | `centered` | 按主显示器可用区尺寸把窗口**居中**摆放（建窗前算好物理偏移施加，winit 0.30.13 无运行期 `set_position`）。 |
+| | `maximized` | 建窗即最大化（等价旧布尔 `maximized: true`）。 |
+| | `fullscreen` | 建窗即全屏（等价旧布尔 `fullscreen: true`，走 Borderless 独占显示模式）。 |
+| | `minimized` | 建窗后立即最小化（可见后再补一次 `set_minimized`）。 |
+
+> 零回归：两属性均为**新增**，缺省 `normal` 时不改变既有行为。旧的独立布尔 `always-on-top` / `maximized` / `fullscreen` 仍照常生效——`window-level: normal` 时层级由 `always-on-top` 布尔兜底，`display-mode: normal` 时 `maximized`/`fullscreen` 走布尔 OR，两者不冲突。
+>
+> 平台边界：`window-level` / `display-mode` 依赖 winit 的多窗口与层级能力。**桌面 / iOS** 完整支持；**Android** 为单窗口 Activity，`window-level` 与 `centered`/`minimized` 无系统语义、静默降级（`fullscreen` 仍可映射全屏 Activity）；**Web** 由浏览器控制窗口，全部为 no-op（不报错）。当前 winit 0.30.13 的 `WindowLevel` 仅 `AlwaysOnBottom / Normal / AlwaysOnTop` 三档，**无 `floating` 及自定义数值档**，写 `floating` 等未支持值会告警回退 `normal`。
+
 ### HLayout / VLayout（线性布局）
 
 ```qml
