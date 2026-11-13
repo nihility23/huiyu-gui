@@ -11,6 +11,7 @@
 pub mod view;
 
 use huiyu_gui::core::app::app::Application;
+use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::theme::{light_theme, register_theme, set_theme_by_type, Color, ThemeType};
 
 /// 配置浅色主题、注册示例 "rose" 主题（三端共用；启动页已上提为 `app_main!` 参数）。
@@ -37,6 +38,15 @@ fn configure(_app: &mut Application) {
     rose.label_text_color = Color::rgb(60, 20, 35);
     rose.border_color = Color::rgb(240, 180, 200);
     register_theme("rose", rose);
+
+    // M38·R1 实机对照：登记一条常驻导航层 rail（48px 左侧条带，框架独占、跨导航不销毁），
+    // 但用 retain_persistent_on 把它**门控**到 rail+overlay 演示页——只有进入 `ui/ac/rail_overlay_demo`
+    // 时才叠加/内缩/收事件，其余所有示例页一律排除 ⇒ 那些页面逐帧外观与无 rail 时完全一致（零回归）。
+    // register_rail_active_key 建立「内容 ui_name → rail 高亮项」映射（业务约定，框架不内置）：进入演示页
+    // 时 sync_persistent_active 点亮 rail 的「演」钮（active-value: "demo"，见 assets/ui/rail.ui）。
+    global_api::set_persistent_layer("ui/rail", global_api::Dock::Left(48.0));
+    global_api::register_rail_active_key("ui/ac/rail_overlay_demo", "demo");
+    global_api::retain_persistent_on(&["ui/ac/rail_overlay_demo"]);
 }
 
 /// 桌面日志初始化（仅桌面；宏参数 `desktop_setup` 引用，项目约定诊断需 DEBUG 级别）。

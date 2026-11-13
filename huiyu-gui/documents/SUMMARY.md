@@ -9,6 +9,7 @@
 
 - [组件工厂 widget_factory](widget_factory.md)
 - [表达式绑定 bindingExpression](binding_expression.md)
+- [条件分支指令 conditionalBranch](conditional_branch.md)
 - [运行期权限 permissions](permissions.md)
 - [拖拽与放置 dragDrop](drag_drop.md)
 - [include 引入](include.md)

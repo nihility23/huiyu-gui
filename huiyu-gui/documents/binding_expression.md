@@ -116,6 +116,10 @@ VLayout { hidden: {{count == 0}} }             # 比较驱动显隐
 > `visible` **不在**该表内，运行期只有 `FloatLayout` / `SpeedDial` / `Scene3D` 三类宿主消费它
 > ⇒ 普通 `Label` / `Button` 上写 `visible: {{count > 0}}` 不会有可见变化（历史遗留，M26 才统一）。
 
+> 💡 **兄弟互斥显隐另有 `if` / `else-if` / `else` 语法糖**：它把一条条件链折叠成各分支的
+> `hidden: {{表达式}}`、复用上面这条布局通道，命中语义完全同源（不新写第二个求值器）。
+> 见 [条件分支指令 conditionalBranch](conditional_branch.md)。
+
 ## 6. 作用域：`{{}}` 与 `$field` 互不污染（一期写死）
 
 | 语法 | 作用域 | 用在哪 |
@@ -206,20 +210,29 @@ VLayout { hidden: {{count == 0}} }             # 比较驱动显隐
 赋值型双向绑定语法、嵌入 JS / Rhai 等脚本引擎、响应式属性系统与 property change 通知、
 `$field` 与 `{{}}` 作用域的统一、设计器侧表达式高亮 / 补全 / 类型检查。
 
+> **本清单两项已被条件分支指令部分覆盖**（见 [conditional_branch.md](conditional_branch.md)）：
+> ① 「`$field` 与 `{{}}` 作用域统一」——**Repeater 行模板**里的 `if` / `else-if` / `else` 现可按**当前行字段**
+> 求值显隐（Phase 1），但 List / Tree / Table 的**虚拟化行**行作用域仍归 Phase 2、未打通；
+> ② 「`if` / `for` 语句块」——兄弟互斥的 `if` / `else-if` / `else` **显隐语法糖**已交付（折叠到 `hidden`），
+> 但**运行期块级装载 / 卸载**（QML `Loader` 语义）仍是 M27、未做。
+
 > 表达式保持「单向、纯函数、只看视图字段」这三条，后续能力（M26 的 `when:`、M27 的 `Loader`
 > 条件装载、M31 的虚拟化条件）**必须复用同一个求值出口**，不得另写第二个求值器。
+> 条件分支指令正是这条铁律的落地样本：它复用 `eval_binding_expr` → `interp::eval`，不新增求值器。
 
 ## 12. 设计器侧
 
 - 无损 CST 把 `{{...}}` 按 `TokKind::Interp` **整段原文**捕获（内部不再拆 token），故
   `parse → serialize` 对含运算符 / 引号 / 逗号 / `%` 的表达式同样逐字节还原。
-  门禁 `d3_full_flow_roundtrip_is_lossless` 的取样清单已含 `binding_expression.ui`。
+  门禁 `d3_full_flow_roundtrip_is_lossless` 的取样清单已含 `binding_expression.ui` 与
+  `conditional_branch.ui`（后者的 `if:` / `else-if:` / `else:` 属性键与 `min-width` 同类被逐字节还原）。
 - 属性面板对表达式按 `AttrKind::Interp` 渲普通文本框即可，无需新增控件形态。
 
 ---
 
 ## 相关
 
+- [条件分支指令 conditionalBranch](conditional_branch.md)（`if` / `else-if` / `else` 折叠到 `hidden` 的兄弟互斥显隐）
 - [组件工厂 widget_factory](widget_factory.md)（绑定同步门面与收尾分档表）
 - [容器 container](container.md)（`hidden` 的布局消费口径）
 - 根 `ReadMe.md`：§5.2 表达式绑定、§6.12.4 渲染让路与补投

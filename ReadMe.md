@@ -139,6 +139,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 运行期权限 | [permissions.md](huiyu-gui/documents/permissions.md) | `global_api::permission_*` 门面（仅 Android：查询 / 发起授权框；清单声明由打包参数 `--permissions` 决定）；示例页 `ac/permissions` |
 | 视图 / 命令门面 | [widget_factory.md](huiyu-gui/documents/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
 | 表达式绑定 | [binding_expression.md](huiyu-gui/documents/binding_expression.md) | `{{表达式}}` 语法域、函数白名单、类型收敛、`$field` 作用域边界、诊断口径 |
+| 条件分支指令 | [conditional_branch.md](huiyu-gui/documents/conditional_branch.md) | `if` / `else-if` / `else` 连续兄弟互斥显隐的语法糖（折叠到 `hidden`、复用运行期求值出口；含 Repeater 行作用域） |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
 
@@ -1260,6 +1261,36 @@ Label { text: {{min(panel, 320)}} / {{clamp(panel, 200, 400)}} / {{upper(keyword
 
 **一期不做**：`a.b` 嵌套路径、`arr[0]` 索引、方法调用、`parent.*` / 按 id 引用、`if` / `for` 语句块、
 赋值型双向绑定、嵌入 JS / Rhai 脚本引擎、响应式属性系统。
+
+### 5.2.1 条件分支指令 `if` / `else-if` / `else`
+
+给**连续兄弟组件**标注 `if` / `else-if` / `else` 即可写出**互斥条件分支**——求值为真的**第一个**分支
+照常构建，其余分支整棵子树**不建件、不占位、不渲染、不响应事件**：
+
+```qml
+HLayout {
+    Label { if: {{mode == 0}}      text: "模式 A" }
+    Label { else-if: {{mode == 1}} text: "模式 B" }
+    Label { else: true             text: "其它模式" }   # else 的值仅占位、被忽略
+}
+```
+
+它是「给兄弟分支各算一个 `hidden` 标志」的**语法糖**，不是第二套显隐机制：建窗注册时
+`WidgetFactory::transform_conditional_branches` 把一条条件链**折叠**成各分支的 `hidden: {{表达式}}`
+（分支 k 的 `hidden = (C0)||…||(C_{k-1})||!(Ck)`，`else` 的 `hidden = (C0)||…`），命中语义交给运行期
+既有 `hidden` 布局通道（布局绑定 → `eval_binding_expr` → 重排 → `is_hidden_component` 级联截断）。
+**不新写第二个求值器**，locate / build / render / 事件 / 交互零改动。完整口径（分组规则、失败容错、
+作用域模型、Badge 限制）见 [conditional_branch.md](huiyu-gui/documents/conditional_branch.md)，可运行演示见
+示例应用 `ac/conditional_branch`。
+
+- **分组**：连续的指令兄弟构成一条链，中间插入无指令兄弟即断链；链首必须 `if`，`else` 后至多一条且
+  居链尾，命中即锁定其后分支。孤立 `else-if`/`else`（无 `if` 前导）⇒ 告警并当普通件正常渲染（不静默隐藏）。
+- **反应式**：折叠出的 `hidden` 表达式随其引用的**视图字段**变化经 `apply_layout_bindings` 重解析、整树重建。
+- **作用域**：一期支持视图字段 + **Repeater 行模板**（按当前行字段/`index` 逐行求值显隐）；
+  List / Tree / Table 的**虚拟化行**行作用域归 Phase 2。
+- **失败口径**：条件求值失败（语法错/未知字段/除零）⇒ 去重诊断 + 该分支视为不命中，绝不 panic、绝不整页消失。
+- **边界**：`Badge` 根上的 v-if 不生效（`hidden` 对 Badge 有自有语义）；`if`/`else-if`/`else` 三键进
+  `UNIVERSAL_ATTRS`、由条件 pass 泛化消费（满足 catalog 门禁⑭），设计器无损 CST 逐字节还原（`d3_full_flow_roundtrip_is_lossless` 已取样 `conditional_branch.ui`）。
 
 ### 5.3 列表 / 模板变量 `$field` / `$index`
 
@@ -3771,7 +3802,8 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 
 完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（**当前进行中：
 M25 · 表达式绑定与字段级最小回灌**（A/B/C 三组与判据 1–8 已于 2026-11-11 交付并进常驻无头门禁，
-余 V1–V3 实机取证）与 **M29 · 布局能力补齐**（G0 + G1 已于 2026-11-10 交付归档）；
+余 V1–V3 实机取证）、**M29 · 布局能力补齐**（G0 + G1 已于 2026-11-10 交付归档）与 **M39 · 条件分支指令
+if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）；
 2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力
 整批登记为 **M26–M37**，判据已定、开工顺序待点名（M29 已被点名并部分交付），其中 M28 / M30 / M37 含未拍板不得开工的前置项；
 2026-11-09 曾按用户指示将当时全部里程碑关闭）；已完成基线、各里程碑全记录与余项销项明细
@@ -3964,13 +3996,25 @@ M25 · 表达式绑定与字段级最小回灌**（A/B/C 三组与判据 1–8 �
   与 wasm 体积约束）、上传下载增强（进度/取消/断点续传）、组件库版本化与命名空间（**须重开 M22 边界**）、
   `test_driver` UI 自动化门面（是 M33 判据 5 与 M29 判据 1 的执行手段，若那两条先开工则本项提前半档）。
   见 [Roadmap.md · M37](huiyu-gui/roadmap/Roadmap.md#m37--网络与生态p3待拍板部分)
-- **M38 · 渲染合成收尾（P2，R1 已交付·待实机 / R2 核实不做）**：常驻层按界面门控保留（2026-11-13）交付时
-  暴露的两处渲染合成缺口。**R1（rail 与 overlay 覆盖顺序）已定案「overlay 压 rail」并交付**：把 `render_dirty_window`
-  三个 overlay 增量分支（overlay_just_changed / has_overlay·overlay_dirty / has_overlay）的 rail 叠加统一到
-  `save_background`/`render_overlays` 之前（与全量/draw/RenderRequest/导航四路一致，背景快照恒含 rail、顺带修掉
-  overlay 关闭 `restore_background` 抹 rail 条带的潜在残影），门控隐藏 rail 时逐帧零回归；待实机对照截图。
+- **M38 · 渲染合成收尾（P2，已关闭）**：常驻层按界面门控保留（2026-11-13）交付时暴露的两处渲染合成缺口。
+  **R1（rail 与 overlay 覆盖顺序）已定案「overlay 压 rail」并交付**：把 `render_dirty_window` 三个 overlay 增量分支
+  （overlay_just_changed / has_overlay·overlay_dirty / has_overlay）的 rail 叠加统一到 `save_background`/`render_overlays`
+  之前（与全量/draw/RenderRequest/导航四路一致，背景快照恒含 rail、顺带修掉 overlay 关闭 `restore_background` 抹 rail
+  条带的潜在残影），门控隐藏 rail 时逐帧零回归；**实机对照截图已验**（example 门控演示页 `ui/ac/rail_overlay_demo` +
+  `scripts/verify_rail_overlay.ps1`，rail 采样点在全量 / overlay_just_changed / overlay_dirty 三帧路径恒在 overlay 之下 → `[PASS]`）。
   **R2（子件 `overflow_rect()` 裁剪钩子）经源码核实**：全仓仅 ScrollView 按脏子件矩形裁剪且已处理，
-  Box/VLayout/HLayout/Tab 不裁子件、无被裁 bug ⇒ 登记不做。见 [Roadmap.md · M38](huiyu-gui/roadmap/Roadmap.md#m38--渲染合成收尾p2已交付待实机)
+  Box/VLayout/HLayout/Tab 不裁子件、无被裁 bug ⇒ 登记不做。整章归档见
+  [RoadmapFinished · M38](huiyu-gui/roadmap/RoadmapFinished.md#m38--渲染合成收尾p2已关闭2026-11-13)（Roadmap.md 仅留标题 + 指针）。
+- **M39 · 条件分支指令 if / else-if / else（P1，进行中·真机待验）**：给连续兄弟组件标注
+  `if` / `else-if` / `else` 即可写出**互斥条件分支**——建窗注册时 `transform_conditional_branches` 把一条
+  条件链**折叠**成各分支的 `hidden: {{表达式}}`、复用运行期既有 `hidden` 布局通道（命中语义交给
+  `eval_binding_expr` → `is_hidden_component` 级联截断，**不新写第二个求值器**）。一期覆盖视图字段 +
+  **Repeater 行作用域**（List/Tree/Table 虚拟化行归 Phase 2）；边界：`Badge` 根上不生效。与 **M27 Loader 正交**
+  （M39 兄弟互斥、M27 子树运行期装卸，二者复用同一求值出口）。判据：transform 分组/短路/容错/`else` 链单测 +
+  repeater 行作用域测 + catalog 门禁⑭ + 设计器无损往返（取样 `conditional_branch.ui`）+ 反应式 parity 不破坏 +
+  演示页注册测；**实机演示页走查待验，未验不归档、不 commit**。见
+  [Roadmap.md · M39](huiyu-gui/roadmap/Roadmap.md#m39--条件分支指令if--else-if--elsep1进行中)
+  与 [conditional_branch.md](huiyu-gui/documents/conditional_branch.md)
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

@@ -304,7 +304,17 @@ impl Badge {
             }
         }
 
-        // 3. 在内容之上绘制徽标标记
+        // 3. 在内容之上绘制徽标标记（抽出为 render_mark，供整页末尾统一合成复用）。
+        self.render_mark(render);
+    }
+
+    /// 仅绘制徽标标记（数字胶囊 / 小圆点 + 文字），不含背景铺底与包裹内容。
+    ///
+    /// 从 [`Badge::render`] 的步骤3 抽出：通用渲染在整页基础层末尾（常驻层 rail 叠加之后、
+    /// flush/save_background/render_overlays 之前）对**主树**徽标补调本方法，让溢出到 rail
+    /// 条带的标记重新压在内容与 rail 之上（原型 Element Badge 的 z-order：标记恒在最上）。
+    /// [`Badge::render`] 内仍内联调用它，故各渲染路径的首次绘制行为逐字节不变。
+    pub fn render_mark(&self, render: &mut dyn Render) {
         if !self.is_mark_visible() {
             return;
         }
@@ -690,6 +700,123 @@ mod tests {
         b.set_position(10.0, -4.0); // 上滚 24px
         b.render(&mut render);
         assert_eq!(log.lock().unwrap().last().copied(), Some((16.0, 2.0)));
+    }
+
+    // ===== 整页末尾统一合成徽标标记（render_mark / WidgetRegistry::render_badge_marks）=====
+
+    /// 记录 draw_shape 调用次数的空渲染器：只关心「画了几笔」，不校验像素。
+    /// 计数用 `AtomicUsize`——[`Render`] 要求 `Send + Sync`，`Cell` 不满足。
+    struct DrawCounter {
+        draws: std::sync::atomic::AtomicUsize,
+    }
+    impl DrawCounter {
+        fn new() -> Self {
+            Self { draws: std::sync::atomic::AtomicUsize::new(0) }
+        }
+        fn count(&self) -> usize {
+            self.draws.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+    impl Render for DrawCounter {
+        fn draw_shape(&mut self, _shape: Shape) {
+            self.draws.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    fn ptr(b: Badge) -> WidgetPtr {
+        std::sync::Arc::new(std::sync::Mutex::new(Box::new(b) as Box<dyn Widget>))
+    }
+
+    /// render_mark 只画标记：可见徽标（数字）应画出标记底 + 文字两笔；隐藏徽标零笔。
+    #[test]
+    fn render_mark_draws_only_the_mark() {
+        let mut visible = badge(); // x=10 y=20 w=100 h=50
+        visible.value = "5".to_string();
+        let mut counter = DrawCounter::new();
+        visible.render_mark(&mut counter);
+        assert_eq!(counter.count(), 2, "数字标记 = 胶囊底 + 文字两笔");
+
+        let mut dot = badge();
+        dot.is_dot = true;
+        let mut counter = DrawCounter::new();
+        dot.render_mark(&mut counter);
+        assert_eq!(counter.count(), 1, "圆点标记 = 仅一笔，无文字");
+
+        let mut hidden = badge();
+        hidden.value = "5".to_string();
+        hidden.hidden = true;
+        let mut counter = DrawCounter::new();
+        hidden.render_mark(&mut counter);
+        assert_eq!(counter.count(), 0, "hidden 标记不绘制");
+    }
+
+    /// render_badge_marks 仅重放收集表内主树徽标的标记；未登记/已销毁/隐藏均不绘制。
+    /// 这印证「排除滚动裁剪子树」的机制：ScrollView 等自渲染子树内的徽标根本不会被登记进表。
+    #[test]
+    fn render_badge_marks_replays_collected_main_tree_badges() {
+        use crate::component::widget::widget_trait::WidgetRegistry;
+        let mut reg = WidgetRegistry::new();
+
+        let mut main_badge = badge(); // 主树可见徽标
+        main_badge.value = "3".to_string();
+        reg.insert(1, ptr(main_badge));
+
+        let mut hidden_badge = badge(); // 主树但隐藏标记
+        hidden_badge.value = "9".to_string();
+        hidden_badge.hidden = true;
+        reg.insert(2, ptr(hidden_badge));
+
+        // 整树渲染入口先复位，再登记主树徽标（模拟 render_widgets_recursive 的收集）。
+        reg.reset_badge_marks();
+        reg.push_badge_mark(1);
+        reg.push_badge_mark(2);
+        // id=99 不在主树（未渲染/已销毁）——不应 panic，也不绘制。
+        reg.push_badge_mark(99);
+
+        let mut counter = DrawCounter::new();
+        reg.render_badge_marks(&mut counter);
+        assert_eq!(counter.count(), 2, "仅 id=1 可见徽标画 2 笔；隐藏与不存在者零笔");
+
+        // 复位后收集表清空，重放零笔。
+        reg.reset_badge_marks();
+        let mut counter = DrawCounter::new();
+        reg.render_badge_marks(&mut counter);
+        assert_eq!(counter.count(), 0, "reset 后无徽标被重放");
+    }
+
+    /// drop_widgets 剪掉被销毁徽标 id，避免局部重建后残留旧标记被末尾统一合成重放。
+    #[test]
+    fn render_badge_marks_drops_destroyed_ids() {
+        use crate::component::widget::widget_trait::WidgetRegistry;
+        let mut reg = WidgetRegistry::new();
+        let mut b = badge();
+        b.value = "7".to_string();
+        reg.insert(1, ptr(b));
+        reg.push_badge_mark(1);
+
+        reg.drop_widgets(&[1]);
+        let mut counter = DrawCounter::new();
+        reg.render_badge_marks(&mut counter);
+        assert_eq!(counter.count(), 0, "销毁后收集表内 id=1 被剪除，不再重放");
     }
 }
 

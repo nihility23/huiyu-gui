@@ -349,6 +349,7 @@ VLayout {
 - **`padding` 与 `padding-left` 混用不叠加**：只要写了任一边 `padding-*`，`padding` 简写整体被忽略（不是逐边合并）。需要四边同值时只写 `padding`，需要单边差异时四个边都写全。
 - **行模板里的 `padding-top/bottom` 不生效**：`Table` / `List` / `Tree` 的行内只做水平流，垂直方向靠行高与子件自身的 `height` / `v-align`。
 - **`hidden` 之后仍能按 id 命中**：不会。隐藏子树不建件，`find_widget_by_id` / DSL `id:` 命中都拿不到它；需要「保留实例只改可见性」请用 `visible` 绑定，`hidden` 面向的是「这一块这次不要」。
+- **想按条件让一组兄弟互斥显示**：不用逐个手写 `hidden: {{...}}`——给连续兄弟标注 `if` / `else-if` / `else`，框架建窗时把它折叠成各分支的 `hidden` 表达式、复用上面这条隐藏子树口径（级联整棵子树不建件、不占位）。详见 [条件分支指令 conditionalBranch](conditional_branch.md)。注意 `Badge` 根上的 v-if 不生效（`hidden` 对 Badge 有自有语义）。
 - **`ScrollView` 内容宽度比容器窄**：内容宽 = 容器宽 − 10px 滚动条独占列，`width: match_parent` 的子件贴到的是内容区右缘而非滚动条上。
 - **`weight` 在滚动容器里的余量从哪来**：`ScrollView` 内容的**根容器**按视口高度参与分配，根上的 `weight` 子件能撑满可视区；再往里的嵌套容器拿到的是按内容算出的自然高度，其 `weight` 只能在自然高度内分余量（结果通常接近不生效）。想做「页脚贴底」这类布局，把 `weight` 写在根容器层。
 - **`justify-content` 写了没反应**：按顺序排查四种情形 —— ① 写在了「不适用清单」那三处（`Table` 列单元格模板、`Splitter` 面板自身分配、`ScrollView` 内的 `GridLayout` / `PathLayout`）；② 写在了 `BoxLayout` / `GridLayout` 上（无主轴）；③ 容器是 `wrap_content`（余量本就是 0）；④ 主轴方向还有 `weight` 子件、或有 `match_parent` 子件（两者都算「余量已有人分」，互斥）。自绘容器的模板与内容区自 M29·G1b 起**已消费**该属性，不再属于排查项。
@@ -377,3 +378,4 @@ VLayout {
 - [Splitter 分隔器](splitter.md)
 - [PathLayout 路径布局](path_layout.md)
 - [Divider 分割线](divider.md)
+- [条件分支指令 conditionalBranch](conditional_branch.md)（`if` / `else-if` / `else` 折叠到 `hidden` 的兄弟互斥显隐）

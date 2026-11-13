@@ -1,0 +1,77 @@
+# rail + 弹层合成演示页（M38·R1「overlay 压 rail」实机对照载体）
+# 目的：在同一屏里同时呈现「常驻 rail 条带」与「覆盖整窗的内容 overlay（模态 Dialog 遮罩）」，
+#   用来现场核对合成层级恒为 content → rail → (背景快照) → overlay ——即 rail 永远在 overlay 之下。
+# 观察点：rail 条带底色 #6f9bd8；打开下面模态 Dialog 后，其半透明黑遮罩覆盖整窗（含 rail 条带），
+#   rail 应变暗；无论走「全量帧 / overlay_just_changed / overlay_dirty 增量帧」哪条路径，rail 都不该翻到遮罩之上。
+#   截图核对脚本见 scripts/verify_rail_overlay.ps1；层级不变量与定案见 roadmap M38·R1。
+# 根为 VLayout（非 Window），经 navigate_to_view_in_place 原地进入/返回；本页被 retain_persistent_on 门控保留 rail。
+# 顶部栏控件用固定宽，使「打开模态对话框」按钮横坐标与文案无关，脚本可按固定客户区坐标点击。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # —— 顶部栏：返回 / 标题 / 打开模态对话框 ——
+    # 内容区被 rail 内缩 48px（本页经门控保留 rail），故客户区 x 从 48 起算：
+    #   返回 72..168 · 标题 180..500 · 打开对话框按钮 512..692（中心约 602,28）。
+    HLayout {
+        width: match_parent
+        height: 56px
+        space: 12px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: 96px
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "rail + 弹层合成 · overlay 恒压 rail" font-size: 15px font-weight: bold color: #1f2329 width: 320px height: wrap_content }
+        Button { text: "打开模态对话框" width: 180px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "open_dialog" }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # —— 说明条 ——
+    HLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        padding: 24px
+        Label {
+            text: "左侧 48px 蓝条即常驻 rail（本页被 retain_persistent_on 门控保留，其余示例页一律排除）。\n\n点右上「打开模态对话框」后：Dialog 会画一张覆盖整窗（含 rail 条带）的半透明遮罩。\n\n正确合成（overlay 压 rail）：rail 蓝条被遮罩压暗。\n错误合成（旧增量帧 bug：rail 压 overlay）：rail 蓝条会翻到遮罩之上、依旧鲜亮，甚至 overlay 关闭时因背景快照不含 rail 而残留条带。\n\n截图脚本对同一 rail 采样点分别在全量帧 / 打开瞬间（overlay_just_changed）/ 遮罩上悬停（overlay_dirty）三帧路径取图，验证 rail 恒在 overlay 之下。"
+            font-size: 13px
+            color: #606266
+            width: match_parent
+            height: wrap_content
+            multiline: true
+        }
+    }
+
+    # ===== 浮层（shell 根，脱离布局流；由顶部按钮显示；模态遮罩覆盖整窗含 rail）=====
+    Dialog {
+        position: center
+        width: 480px
+        height: 300px
+        title: "模态遮罩压住左侧 rail"
+        modal: true
+        visible: false
+        show-buttons: true
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 10px
+            padding: 8px
+            Label { text: "本模态 Dialog 的半透明遮罩覆盖整窗（含左侧 rail 条带）。" font-size: 14px color: #1f2329 width: match_parent height: wrap_content multiline: true }
+            Label { text: "观察：rail 蓝条此刻应被遮罩压暗——即 rail 在 overlay 之下。关掉本框（× / 取消 / 点框外遮罩）后 rail 恢复鲜亮。" font-size: 13px color: #909399 width: match_parent height: wrap_content multiline: true }
+        }
+    }
+}

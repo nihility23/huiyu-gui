@@ -454,6 +454,9 @@ impl Application {
                         // 先 flush 再 save：避免快照到 clear 后纯色底引发整页黑屏。
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                             let registry = widget_registry.lock().unwrap();
+                            // 整页末尾统一合成徽标标记：rail 无裁剪整带重绘会盖掉溢出标记，
+                            // 在 flush/save/overlay 之前补画，令其压回内容与 rail 之上并入背景快照。
+                            registry.render_badge_marks(render);
                             if registry.has_overlay() {
                                 render.flush_shapes();
                                 render.save_background();
@@ -872,6 +875,9 @@ impl Application {
                                         WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), new_view_id);
                                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(new_view_id) {
                                             let registry = widget_registry.lock().unwrap();
+                                            // 整页末尾统一合成徽标标记：rail 无裁剪重绘会盖掉溢出标记，
+                                            // 在 flush/save/overlay 之前补画，令其压回内容与 rail 之上。
+                                            registry.render_badge_marks(win.render.as_mut());
                                             if registry.has_overlay() {
                                                 win.render.flush_shapes();
                                                 win.render.save_background();
@@ -1175,6 +1181,12 @@ impl Application {
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                         // 全量帧在内容之后叠加常驻层（rail 落在不相交条带，天然不覆盖内容）。
                         WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                        // 整页末尾统一合成徽标标记：rail 无裁剪整带重绘会盖掉溢出进条带的徽标标记，
+                        // 在 flush/save/overlay 之前按主树收集表补画一次标记，令其压回内容与 rail 之上。
+                        {
+                            let registry = widget_registry.lock().unwrap();
+                            registry.render_badge_marks(win.render.as_mut());
+                        }
                         let t1 = crate::common::time_compat::Instant::now();
                         if has_overlay {
                             let registry = widget_registry.lock().unwrap();
@@ -1230,14 +1242,20 @@ impl Application {
                             win.render.restore_background();
                             win.render.clear_saved_background();
                             // 渲染因 overlay 移除而变脏的组件（如 Select 收起后箭头变化）
-                            let registry = widget_registry.lock().unwrap();
-                            registry.render_dirty_widgets_only(win.render.as_mut());
-                            if has_notifications {
-                                registry.render_notifications(win.render.as_mut());
+                            {
+                                let registry = widget_registry.lock().unwrap();
+                                registry.render_dirty_widgets_only(win.render.as_mut());
+                                if has_notifications {
+                                    registry.render_notifications(win.render.as_mut());
+                                }
                             }
                             if rail_dirty {
-                                drop(registry);
                                 WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                            }
+                            // 整页末尾统一合成徽标标记：rail 本帧若重绘会盖掉溢出进条带的标记，present 前补画压回。
+                            {
+                                let registry = widget_registry.lock().unwrap();
+                                registry.render_badge_marks(win.render.as_mut());
                             }
                             win.present();
                         } else {
@@ -1254,6 +1272,11 @@ impl Application {
                                 registry.render_notifications(win.render.as_mut());
                             }
                             WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                            // 整页末尾统一合成徽标标记（rail 无裁剪重绘会盖掉溢出标记；present 前压回）。
+                            {
+                                let registry = widget_registry.lock().unwrap();
+                                registry.render_badge_marks(win.render.as_mut());
+                            }
                             win.present();
                         }
                     } else if overlay_just_changed && has_overlay {
@@ -1278,6 +1301,8 @@ impl Application {
                             WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         }
                         let registry = widget_registry.lock().unwrap();
+                        // 整页末尾统一合成徽标标记：须在 flush/save 之前，令背景快照含标记、且压在 rail 之上。
+                        registry.render_badge_marks(win.render.as_mut());
                         win.render.flush_shapes();
                         win.render.save_background();
                         registry.render_overlays(win.render.as_mut());
@@ -1296,6 +1321,8 @@ impl Application {
                             WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         }
                         let registry = widget_registry.lock().unwrap();
+                        // 整页末尾统一合成徽标标记：rail 本帧若重绘会盖掉溢出标记，overlay 之前先压回内容与 rail 之上。
+                        registry.render_badge_marks(win.render.as_mut());
                         registry.render_overlays(win.render.as_mut());
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
@@ -1315,6 +1342,8 @@ impl Application {
                             WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         }
                         let registry = widget_registry.lock().unwrap();
+                        // 整页末尾统一合成徽标标记：须在 flush/save 之前，令背景快照含标记、且压在 rail 之上。
+                        registry.render_badge_marks(win.render.as_mut());
                         win.render.flush_shapes();
                         win.render.save_background();
                         registry.render_overlays(win.render.as_mut());
@@ -1338,10 +1367,16 @@ impl Application {
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
                         }
+                        // 释放表锁：rail 叠加与末尾徽标标记都需重新获取该锁。
+                        drop(registry);
                         // 增量帧：若常驻层有脏位（rail 的 active/hover 变更），在其不相交条带上重绘整棵 rail 树。
                         if rail_dirty {
-                            drop(registry);
                             WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                        }
+                        // 整页末尾统一合成徽标标记：rail 本帧若重绘会盖掉溢出进条带的标记，present 前补画压回内容与 rail 之上。
+                        {
+                            let registry = widget_registry.lock().unwrap();
+                            registry.render_badge_marks(win.render.as_mut());
                         }
                         win.present();
                         let t3 = crate::common::time_compat::Instant::now();

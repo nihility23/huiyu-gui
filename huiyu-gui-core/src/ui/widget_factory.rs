@@ -2013,7 +2013,14 @@ impl WidgetFactory {
         Self::register_view_with_box("dynamic_view".to_string(), ui_name, view, components, layout_results).await
     }
 
-    pub async fn register_view_with_box(view_name: String, ui_name: String, view: Box<dyn View>, components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
+    pub async fn register_view_with_box(view_name: String, ui_name: String, view: Box<dyn View>, mut components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
+        // 条件分支指令 `if`/`else-if`/`else` 的构建期折叠（唯一接线点）：把连续条件兄弟折叠成
+        // 各分支的 `hidden: {{表达式}}`。此后 `components`（连同写入 `ViewInfo` 的那份）不再含指令
+        // 属性，`hidden` 走既有布局绑定反应式通道——故 locate/build/resize/`update_region` 各站点
+        // 无需重复跑本 pass（它们克隆的已是折叠后的树）。必须在 `build_widgets_recursive`（登记
+        // 绑定）与 `ViewInfo::new`（存源树）之前完成折叠。
+        Self::transform_conditional_branches(&mut components);
+
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
@@ -3650,6 +3657,9 @@ impl WidgetFactory {
             // 全帧渲染入口统一复位 Canvas 脏子矩形：调用方均已 clear 整帧，若遗留 damage_rects
             // 会让 Canvas 仅重画脏条带、其余像素空白（ECG 平行尺拖拽后偶发大面积白屏的根因）。
             widget_registry.reset_all_canvas_damage();
+            // 整树渲染入口清空主树徽标收集表，随后由主递归重新收集本视图的 Badge。
+            // 常驻层(rail)经本函数渲染时清的是 rail 自己的表，与内容表互不串扰。
+            widget_registry.reset_badge_marks();
             // 全树帧标记：present 据此区分「Scene3D 不在页面上（清视口缓存）」与
             // 「增量帧未重渲 Scene3D（沿用缓存合成）」，避免 hover 闪烁（见 mark 函数注释）。
             // 收集器已随 render3d 外迁 render-wgpu；非 3d 构建无消费者，标记跳过。
@@ -3675,6 +3685,8 @@ impl WidgetFactory {
             let widget_registry = view_info.widget_registry.lock().unwrap();
             #[cfg(feature = "3d")]
             crate::render3d::collector::mark_full_tree_render(render.window_id());
+            // 与 render_tree_for_view_sync 同口径：全量重绘入口先清主树徽标收集表再由递归重收集。
+            widget_registry.reset_badge_marks();
             Self::render_widgets_recursive(render, components, layout_results, &widget_registry);
         }
     }
@@ -4026,6 +4038,212 @@ impl WidgetFactory {
                 Self::substitute_layout_attrs(&mut c.children, resolved);
             }
         }
+    }
+
+    // ========== 条件分支指令 if / else-if / else（构建期折叠） ==========
+    //
+    // 指令种别以整数编码（避免在 impl 内定义 enum）：0=`if`、1=`else-if`、2=`else`。
+    const COND_IF: u8 = 0;
+    const COND_ELSE_IF: u8 = 1;
+    const COND_ELSE: u8 = 2;
+
+    /// 读取一个组件的条件指令：返回 `(种别, 条件表达式文本)`。`else` 无自身条件 ⇒ 文本为 `None`。
+    /// 优先级 `if` > `else-if` > `else`（同一件多写只认最高者）。非条件组件 ⇒ `None`。
+    fn conditional_of(component: &Component) -> Option<(u8, Option<String>)> {
+        if let Some(v) = component.attributes.get("if") {
+            return Some((Self::COND_IF, Self::condition_text(v)));
+        }
+        if let Some(v) = component.attributes.get("else-if") {
+            return Some((Self::COND_ELSE_IF, Self::condition_text(v)));
+        }
+        if component.attributes.contains_key("else") {
+            return Some((Self::COND_ELSE, None));
+        }
+        None
+    }
+
+    /// 把条件属性值归一成可嵌入 `hidden` 的**表达式原文**。
+    /// - 纯字段 `{{flag}}`（Interpolation）⇒ 字段名 `flag`；
+    /// - 表达式 `{{count>0}}`（Expression）⇒ 原文 `count>0`；
+    /// - 布尔字面 `true`/`false` 与数字字面 ⇒ 其文本（`"true"`/`"false"`/数值，均为合法表达式）；
+    /// - 其余不可识别形态 ⇒ `None`（合成侧按 `false` 兜底并告警）。
+    fn condition_text(v: &AttrValue) -> Option<String> {
+        match v {
+            AttrValue::Interpolation(name) => Some(name.clone()),
+            AttrValue::Expression(expr) => Some(expr.clone()),
+            AttrValue::Bool(b) => Some(b.to_string()),
+            AttrValue::Number(n, _) => Some(n.to_string()),
+            _ => None,
+        }
+    }
+
+    /// 某分支的 `hidden` 表达式 = 「前面任一已判定分支命中」或「本分支条件不成立」。
+    /// - `if`/`else-if`（带自身条件 `own`）⇒ `(C0) || … || !(own)`；
+    /// - `else`（无自身条件）⇒ `(C0) || …`（全不命中才显示）。
+    /// 全由运行期求值判定，本函数不预判真假——正因如此才无需在建窗时拿到模型初值。
+    fn build_conditional_hidden(preceding: &[String], own: Option<&str>) -> String {
+        let mut parts: Vec<String> = preceding.iter().map(|p| format!("({})", p)).collect();
+        if let Some(o) = own {
+            parts.push(format!("!({})", o));
+        }
+        if parts.is_empty() {
+            "false".to_string()
+        } else {
+            parts.join(" || ")
+        }
+    }
+
+    /// 把某分支折叠成 `hidden` 表达式：剥离指令属性、写入 `hidden`。
+    /// 与显式 `hidden` 并用 ⇒ 条件指令优先（覆盖）并告警一次；本 pass 每个视图仅在建窗时跑一遍，无刷屏。
+    fn apply_branch_hidden(component: &mut Component, hidden_src: String, kind_kw: &str, component_id: u64) {
+        component.attributes.remove("if");
+        component.attributes.remove("else-if");
+        component.attributes.remove("else");
+        if component.attributes.contains_key("hidden") {
+            tracing::warn!(
+                "条件分支 `{}`（组件 id={}）与显式 `hidden` 并用：条件优先，`hidden` 被覆盖，建议删除多余的一条",
+                kind_kw,
+                component_id
+            );
+        }
+        component.attributes.insert("hidden".to_string(), AttrValue::Expression(hidden_src));
+    }
+
+    /// 折叠一条**连续条件兄弟游程**（`run` 为 `components` 中连续下标）：把每个分支写成 `hidden` 表达式。
+    fn resolve_conditional_run(components: &mut [Component], run: &[usize]) {
+        let kind_kw = |k: u8| match k {
+            Self::COND_IF => "if",
+            Self::COND_ELSE_IF => "else-if",
+            _ => "else",
+        };
+        // 链首必须是 `if`：找到游程中第一个 `if`。
+        let head = run.iter().copied().find(|&idx| {
+            matches!(Self::conditional_of(&components[idx]), Some((Self::COND_IF, _)))
+        });
+        let head = match head {
+            Some(h) => h,
+            None => {
+                // 整段无 `if` 前导 ⇒ 孤立 else-if/else：告警 + 全部照常渲染（不折叠、不隐藏）。
+                for &idx in run {
+                    if let Some((k, _)) = Self::conditional_of(&components[idx]) {
+                        tracing::warn!(
+                            "条件分支 `{}` 缺少 `if` 前导（组件 id={}）：当普通组件照常渲染，请补上 `if` 或改用 `hidden`",
+                            kind_kw(k),
+                            components[idx].id
+                        );
+                    }
+                }
+                return;
+            }
+        };
+        // `if` 之前若混有 else-if/else（本应连续却排在链首之前）⇒ 同样孤立、告警、不折叠。
+        for &idx in run {
+            if idx < head {
+                if let Some((k, _)) = Self::conditional_of(&components[idx]) {
+                    tracing::warn!(
+                        "条件分支 `{}` 出现在 `if` 之前（组件 id={}）：当普通组件照常渲染",
+                        kind_kw(k),
+                        components[idx].id
+                    );
+                }
+            }
+        }
+        // 正式链：从 `head` 起逐支折叠。preceding 累积「已判定分支」的条件文本。
+        let mut preceding: Vec<String> = Vec::new();
+        let mut else_seen = false;
+        for &idx in run {
+            if idx < head {
+                continue;
+            }
+            let (kind, cond) = Self::conditional_of(&components[idx]).expect("游程内条件组件必有种别");
+            match kind {
+                Self::COND_IF | Self::COND_ELSE_IF => {
+                    let own = match cond {
+                        Some(c) => c,
+                        None => {
+                            tracing::warn!(
+                                "条件分支 `{}` 的取值无法识别为表达式（组件 id={}）：视为恒不成立",
+                                kind_kw(kind),
+                                components[idx].id
+                            );
+                            "false".to_string()
+                        }
+                    };
+                    if else_seen {
+                        // `else` 之后不应再有 if/else-if（非法）⇒ 强制永隐。
+                        let comp = &mut components[idx];
+                        comp.attributes.remove("if");
+                        comp.attributes.remove("else-if");
+                        comp.attributes.remove("else");
+                        comp.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+                        tracing::warn!(
+                            "条件分支 `{}` 位于 `else` 之后（组件 id={}）：永不显示，请检查分支顺序",
+                            kind_kw(kind),
+                            components[idx].id
+                        );
+                    } else {
+                        let hidden = Self::build_conditional_hidden(&preceding, Some(&own));
+                        let comp = &mut components[idx];
+                        let cid = comp.id;
+                        Self::apply_branch_hidden(comp, hidden, kind_kw(kind), cid);
+                        preceding.push(own);
+                    }
+                }
+                _ => {
+                    // `else`
+                    if else_seen {
+                        let comp = &mut components[idx];
+                        comp.attributes.remove("if");
+                        comp.attributes.remove("else-if");
+                        comp.attributes.remove("else");
+                        comp.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+                        tracing::warn!("条件分支出现重复 `else`（组件 id={}）：仅第一条 `else` 生效", components[idx].id);
+                    } else {
+                        else_seen = true;
+                        let hidden = Self::build_conditional_hidden(&preceding, None);
+                        let comp = &mut components[idx];
+                        let cid = comp.id;
+                        Self::apply_branch_hidden(comp, hidden, "else", cid);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 对一层 children 扫描**连续条件兄弟游程**并逐段折叠。
+    fn transform_conditional_siblings(components: &mut [Component]) {
+        let n = components.len();
+        let mut i = 0usize;
+        while i < n {
+            if Self::conditional_of(&components[i]).is_none() {
+                i += 1;
+                continue;
+            }
+            let mut run: Vec<usize> = Vec::new();
+            while i < n && Self::conditional_of(&components[i]).is_some() {
+                run.push(i);
+                i += 1;
+            }
+            Self::resolve_conditional_run(components, &run);
+        }
+    }
+
+    /// 条件分支指令 `if` / `else-if` / `else` 的**构建期折叠**（纯文本合成，无运行期求值、不新写求值器）。
+    ///
+    /// 递归遍历每个 children 列表（含 `Window` 根、各容器子、Repeater 注入子），把连续条件兄弟
+    /// 折叠成各分支的 `hidden: {{表达式}}`——命中语义交给运行期既有 `hidden` 通道（布局绑定 →
+    /// `eval_binding_expr` 解析 → 重排 → `is_hidden_component` 级联截断），因此不新增第二套显隐链路。
+    ///
+    /// 只在**建窗注册**时跑一遍：折叠后 `vi.components` 不再含 `if/else-if/else`，后续整树重建克隆
+    /// 已折叠的树，`hidden` 表达式随模型字段实时重解析。失败/非法形态一律「保守显示 + 告警」，
+    /// 绝不因语法问题整块消失。
+    pub fn transform_conditional_branches(components: &mut [Component]) {
+        for comp in components.iter_mut() {
+            if !comp.children.is_empty() {
+                Self::transform_conditional_branches(&mut comp.children);
+            }
+        }
+        Self::transform_conditional_siblings(components);
     }
 
     /// 把「实际数据行数」写回组件树中指定 Table 的 `item-count`，供布局引擎
@@ -5763,6 +5981,12 @@ impl WidgetFactory {
                         scroll.viewport_width = registry.window_width;
                     }
                     widget.render(render);
+                    // 主树徽标登记：供整页末尾统一合成重放标记（见 WidgetRegistry::render_badge_marks）。
+                    // 仅主递归命中的 Badge 入表；ScrollView/Splitter/Tab/Dialog 自渲染子树内的徽标
+                    // 不经此递归（其子件不进主注册表、由宿主内联渲染），天然排除，保留其视口裁剪内联标记。
+                    if widget.as_any().downcast_ref::<crate::component::widget::badge::Badge>().is_some() {
+                        registry.push_badge_mark(layout.id);
+                    }
                 }
             } else {
                 Self::render_layout_component(render, component, layout);
@@ -7915,4 +8139,262 @@ mod scene3d_detection_tests {
         assert!(!WidgetFactory::subtree_has_scene3d(&root));
     }
 }
+
+/// 条件分支指令 `if` / `else-if` / `else` 的构建期折叠（纯文本合成 hidden 表达式）。
+///
+/// 覆盖：三分支互斥表达式形态、运行期语义（恰一支可见）、连续游程断链、孤立/重复/后置 `else`
+/// 的容错、幂等、递归下探、失败保持可见。折叠只产 `hidden` 表达式、不预判真假，求值交既有出口。
+#[cfg(test)]
+mod conditional_branch_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::interp;
+
+    /// 造一个带条件指令属性的 Label 组件。
+    fn cond_label(id: u64, kw: &str, val: AttrValue) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.id = id;
+        c.attributes.insert(kw.to_string(), val);
+        c
+    }
+
+    /// 取某组件折叠后 `hidden` 的表达式原文（非表达式形态返回 `None`）。
+    fn hidden_expr(c: &Component) -> Option<String> {
+        match c.attributes.get("hidden") {
+            Some(AttrValue::Expression(e)) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
+    fn fmap(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    /// 按运行期口径判断组件最终是否隐藏：`Bool` 直接读；`Expression` 走同一个 `interp::eval`，
+    /// 求值失败 ⇒ 视为不隐藏（与 `apply_layout_bindings`「失败保持原值、原值是未解析表达式
+    /// ⇒ `is_hidden_component` 返 `false` ⇒ 可见」一致）。
+    fn is_hidden(c: &Component, fields: &HashMap<String, String>) -> bool {
+        match c.attributes.get("hidden") {
+            Some(AttrValue::Bool(b)) => *b,
+            Some(AttrValue::Expression(e)) => match interp::ast_of(e) {
+                Ok(ast) => {
+                    let get = |n: &str| -> Option<String> { fields.get(n).cloned() };
+                    match interp::eval(&ast, &get) {
+                        Ok(v) => v.to_string() == "true",
+                        Err(_) => false,
+                    }
+                }
+                Err(_) => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn visible_count(comps: &[Component], fields: &HashMap<String, String>) -> usize {
+        comps.iter().filter(|c| !is_hidden(c, fields)).count()
+    }
+
+    #[test]
+    fn three_branch_chain_folds_to_expected_hidden_expressions() {
+        let mut comps = vec![
+            cond_label(1, "if", AttrValue::Expression(r#"mode == "a""#.into())),
+            cond_label(2, "else-if", AttrValue::Expression(r#"mode == "b""#.into())),
+            cond_label(3, "else", AttrValue::Bool(true)),
+        ];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+
+        // 指令属性全部剥离。
+        for c in &comps {
+            assert!(c.attributes.get("if").is_none());
+            assert!(c.attributes.get("else-if").is_none());
+            assert!(c.attributes.get("else").is_none());
+            assert!(c.attributes.contains_key("hidden"), "每支都应有折叠出的 hidden");
+        }
+        // 折叠出的 hidden 表达式：分支 k = 「前面任一命中」或「本支不成立」；else = 「前面全命中」。
+        assert_eq!(hidden_expr(&comps[0]).as_deref(), Some(r#"!(mode == "a")"#));
+        assert_eq!(hidden_expr(&comps[1]).as_deref(), Some(r#"(mode == "a") || !(mode == "b")"#));
+        assert_eq!(hidden_expr(&comps[2]).as_deref(), Some(r#"(mode == "a") || (mode == "b")"#));
+    }
+
+    #[test]
+    fn fold_is_mutually_exclusive_at_eval_time() {
+        let mut comps = vec![
+            cond_label(1, "if", AttrValue::Expression(r#"mode == "a""#.into())),
+            cond_label(2, "else-if", AttrValue::Expression(r#"mode == "b""#.into())),
+            cond_label(3, "else", AttrValue::Bool(true)),
+        ];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+
+        // mode=a：仅第一支可见。
+        let a = fmap(&[("mode", "a")]);
+        assert_eq!(visible_count(&comps, &a), 1);
+        assert!(!is_hidden(&comps[0], &a));
+        assert!(is_hidden(&comps[1], &a));
+        assert!(is_hidden(&comps[2], &a));
+
+        // mode=b：仅第二支可见（首个 else-if 命中即锁定，其后 else 亦隐藏）。
+        let b = fmap(&[("mode", "b")]);
+        assert_eq!(visible_count(&comps, &b), 1);
+        assert!(is_hidden(&comps[0], &b));
+        assert!(!is_hidden(&comps[1], &b));
+        assert!(is_hidden(&comps[2], &b));
+
+        // mode=c：全不命中 ⇒ 仅 else 可见。
+        let c = fmap(&[("mode", "c")]);
+        assert_eq!(visible_count(&comps, &c), 1);
+        assert!(is_hidden(&comps[0], &c));
+        assert!(is_hidden(&comps[1], &c));
+        assert!(!is_hidden(&comps[2], &c));
+    }
+
+    #[test]
+    fn no_else_all_conditions_false_hides_everything_but_keeps_page_safe() {
+        // 无 else 的两支，条件互斥且都不成立 ⇒ 两支都隐藏（这是用户显式要「都不满足就不显示」的正常
+        // 语义，不是失败）；失败口径另见 eval_failure_keeps_branch_visible。
+        let mut comps = vec![
+            cond_label(1, "if", AttrValue::Expression(r#"mode == "a""#.into())),
+            cond_label(2, "else-if", AttrValue::Expression(r#"mode == "b""#.into())),
+        ];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        let c = fmap(&[("mode", "zzz")]);
+        assert_eq!(visible_count(&comps, &c), 0);
+    }
+
+    #[test]
+    fn plain_field_condition_uses_field_name() {
+        // 纯字段 `{{flag}}`（Interpolation）⇒ 折叠成字段名表达式 `!(flag)`，与表达式通道同源。
+        let mut comps = vec![
+            cond_label(1, "if", AttrValue::Interpolation("flag".into())),
+            cond_label(2, "else", AttrValue::Bool(true)),
+        ];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        assert_eq!(hidden_expr(&comps[0]).as_deref(), Some("!(flag)"));
+        assert_eq!(hidden_expr(&comps[1]).as_deref(), Some("(flag)"));
+        let t = fmap(&[("flag", "true")]);
+        assert!(!is_hidden(&comps[0], &t));
+        assert!(is_hidden(&comps[1], &t));
+    }
+
+    #[test]
+    fn non_conditional_sibling_breaks_chain() {
+        // `if` 与后续 `else-if` 被一个无指令兄弟隔断 ⇒ 两条独立链：第一支自成链被折叠，
+        // 孤立的 else-if（无 if 前导）不折叠、不隐藏、保留原属性。
+        let mut plain = Component::new("Label".to_string());
+        plain.id = 99;
+        plain.attributes.insert("text".to_string(), AttrValue::String("divider".into()));
+        let mut comps = vec![
+            cond_label(1, "if", AttrValue::Expression("a > 0".into())),
+            plain,
+            cond_label(3, "else-if", AttrValue::Expression("b > 0".into())),
+        ];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+
+        // 第一支自成一条链 ⇒ 折叠成 hidden 表达式。
+        assert_eq!(hidden_expr(&comps[0]).as_deref(), Some("!(a > 0)"));
+        // 中间普通件不受影响。
+        assert!(!comps[1].attributes.contains_key("hidden"));
+        // 孤立 else-if：无 if 前导 ⇒ 不折叠，保留 `else-if`、不写 hidden。
+        assert!(comps[2].attributes.contains_key("else-if"));
+        assert!(!comps[2].attributes.contains_key("hidden"));
+    }
+
+    #[test]
+    fn orphan_else_without_if_renders_normally() {
+        // 孤立 `else`（无 if 前导）⇒ 不隐藏、正常渲染，只出诊断，绝不静默让整块消失。
+        let mut comps = vec![cond_label(1, "else", AttrValue::Bool(true))];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        assert!(comps[0].attributes.contains_key("else"));
+        assert!(!comps[0].attributes.contains_key("hidden"));
+    }
+
+    #[test]
+    fn branch_after_else_is_force_hidden() {
+        // `else` 之后再出现 `if`/`else-if` ⇒ 非法，强制 `hidden: true`（永不显示）并剥离指令。
+        let mut comps = vec![
+            cond_label(1, "if", AttrValue::Expression("a > 0".into())),
+            cond_label(2, "else", AttrValue::Bool(true)),
+            cond_label(3, "else-if", AttrValue::Expression("b > 0".into())),
+        ];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        assert!(matches!(comps[2].attributes.get("hidden"), Some(AttrValue::Bool(true))));
+        assert!(!comps[2].attributes.contains_key("else-if"));
+    }
+
+    #[test]
+    fn duplicate_else_only_first_takes_effect() {
+        let mut comps = vec![
+            cond_label(1, "if", AttrValue::Expression("a > 0".into())),
+            cond_label(2, "else", AttrValue::Bool(true)),
+            cond_label(3, "else", AttrValue::Bool(true)),
+        ];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        // 第一条 else 正常折叠为表达式；第二条重复 else 强制永隐。
+        assert_eq!(hidden_expr(&comps[1]).as_deref(), Some("(a > 0)"));
+        assert!(matches!(comps[2].attributes.get("hidden"), Some(AttrValue::Bool(true))));
+    }
+
+    #[test]
+    fn fold_recurses_into_container_children() {
+        // 折叠须递归下探容器子树：嵌套层里的条件链同样折叠。
+        let mut inner = vec![
+            cond_label(11, "if", AttrValue::Expression("x".into())),
+            cond_label(12, "else", AttrValue::Bool(true)),
+        ];
+        let mut holder = Component::new("VLayout".to_string());
+        holder.id = 10;
+        holder.children.append(&mut inner);
+        let mut comps = vec![holder];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        let kids = &comps[0].children;
+        assert_eq!(hidden_expr(&kids[0]).as_deref(), Some("!(x)"));
+        assert_eq!(hidden_expr(&kids[1]).as_deref(), Some("(x)"));
+    }
+
+    #[test]
+    fn fold_is_idempotent() {
+        let mut comps = vec![
+            cond_label(1, "if", AttrValue::Expression(r#"mode == "a""#.into())),
+            cond_label(2, "else-if", AttrValue::Expression(r#"mode == "b""#.into())),
+            cond_label(3, "else", AttrValue::Bool(true)),
+        ];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        let first: Vec<Option<String>> = comps.iter().map(hidden_expr).collect();
+        // 再跑一遍：指令属性已被剥离 ⇒ conditional_of 全 None ⇒ 无游程 ⇒ 结果不变。
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        let second: Vec<Option<String>> = comps.iter().map(hidden_expr).collect();
+        assert_eq!(first, second, "同树跑两遍必须一致（幂等）");
+        assert_eq!(second.len(), 3);
+        assert!(second.iter().all(|e| e.is_some()));
+    }
+
+    #[test]
+    fn eval_failure_keeps_branch_visible() {
+        // 失败口径：条件引用未知字段 ⇒ 求值 Err ⇒ 运行期保持原值（未解析表达式）⇒ 可见，
+        // 绝不因写错字段而 panic 或把整页/整块内容隐藏掉。
+        let mut comps = vec![
+            cond_label(1, "if", AttrValue::Expression("no_such_field > 0".into())),
+            cond_label(2, "else", AttrValue::Bool(true)),
+        ];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        let empty = fmap(&[]); // 视图没有该字段 ⇒ 求值失败
+        // 两支都不隐藏（保持可见）：页面不整块消失。
+        assert!(!is_hidden(&comps[0], &empty));
+        assert!(!is_hidden(&comps[1], &empty));
+        assert!(visible_count(&comps, &empty) >= 1);
+    }
+
+    #[test]
+    fn short_circuit_does_not_divide_by_zero() {
+        // 短路：`bad && (1/0 > 0)` 中 `bad` 为假 ⇒ 右操作数不求值 ⇒ 不炸。折叠后作为 hidden 条件同样成立。
+        let mut comps = vec![
+            cond_label(1, "if", AttrValue::Expression("bad && (1 / 0 > 0)".into())),
+            cond_label(2, "else", AttrValue::Bool(true)),
+        ];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        let f = fmap(&[("bad", "false")]);
+        // `bad` 为假 ⇒ 条件为假 ⇒ if 支隐藏、else 支可见，且求值未因除零失败。
+        assert!(is_hidden(&comps[0], &f));
+        assert!(!is_hidden(&comps[1], &f));
+    }
+}
+
 

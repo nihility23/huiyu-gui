@@ -13,6 +13,7 @@
 //! - `ac/launcher` → 富文本编辑器 `ac/richtext`            （VLayout 根，RichEditor 示例）
 //! - `ac/launcher` → 自定义组件   `ac/custom_component`      （VLayout 根，M22 A/B 双通道同屏对比）
 //! - `ac/launcher` → 布局口径对比 `ac/layout_parity`         （VLayout 根，同一份 VLayout 落 Tab/Dialog/Drawer/Splitter 四处）
+//! - `ac/launcher` → rail+弹层合成 `ac/rail_overlay_demo`    （VLayout 根，retain_persistent_on 门控保留的 rail + 全窗遮罩模态 Dialog，M38·R1 实机对照）
 //! - `ac/launcher` → 麦克风采集   `ac/microphone`          （VLayout 根，Microphone + Progress 电平表 + WAV 录音）
 //! - `ac/launcher` → 网卡信息     `ac/network`             （VLayout 根，Network 接口枚举与地址/状态）
 //! - `ac/launcher` → USB 设备     `ac/usb`                 （VLayout 根，Usb 枚举/句柄/端点读写，v1 仅桌面）
@@ -21,6 +22,7 @@
 //! - `ac/launcher` → 回调压力夹具 `ac/callback_stress`      （VLayout 根，「回调不阻塞 UI 渲染」四端验收页）
 //! - `ac/launcher` → Repeater 重复器 `ac/repeater`          （VLayout 根，model 绑定 Vec · 委托逐项注入父布局）
 //! - `ac/launcher` → 表达式绑定   `ac/binding_expression`    （VLayout 根，`{{}}` 写算术/比较/三元/函数/模板混排，M25）
+//! - `ac/launcher` → 条件分支指令 `ac/conditional_branch`   （VLayout 根，`if / else-if / else` 兄弟互斥显隐，复用 hidden 通道）
 //!
 //! 导航约定：统一走 `navigate_to_view`，由**目标视图的根类型**决定导航方式：
 //! 目标是 `Window` 根 → 新开一个顶层窗口；目标是非 `Window` 根（如 `ac/all_components` 的 `VLayout`）
@@ -72,7 +74,11 @@ impl Launcher {
     #[callback] pub async fn goto_layout_bind(&mut self) { enter("ui/ac/layout_bind"); }
     /// 表达式绑定：`{{}}` 里写算术/比较/三元/函数与模板混排的独立演示页（M25·A 组，见 view/binding_expression.rs）
     #[callback] pub async fn goto_binding_expression(&mut self) { enter("ui/ac/binding_expression"); }
+    /// 条件分支指令：`if / else-if / else` 兄弟互斥显隐的独立演示页（见 view/conditional_branch.rs）
+    #[callback] pub async fn goto_conditional_branch(&mut self) { enter("ui/ac/conditional_branch"); }
     #[callback] pub async fn goto_layout_parity(&mut self) { enter("ui/ac/layout_parity"); }
+    /// rail+overlay 合成演示：进入被 retain_persistent_on 门控保留 rail 的演示页（M38·R1 实机对照载体，见 view/rail_overlay_demo.rs）
+    #[callback] pub async fn goto_rail_overlay(&mut self) { enter("ui/ac/rail_overlay_demo"); }
     /// 主轴分布与 gravity 简写：`justify-content` 六档 + `gravity` 逐轴回落链的独立演示页
     /// （M29·G1c，五处同步的 ⑤，见 view/layout_justify.rs）
     #[callback] pub async fn goto_layout_justify(&mut self) { enter("ui/ac/layout_justify"); }

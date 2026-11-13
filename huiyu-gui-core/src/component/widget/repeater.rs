@@ -157,7 +157,7 @@ fn gather_fields_node(node: &Component, out: &mut std::collections::BTreeSet<Str
         &node.pressed_attributes,
         &node.active_attributes,
     ] {
-        for (_k, v) in map {
+        for (k, v) in map {
             match v {
                 AttrValue::Interpolation(name) => {
                     let n = name.trim();
@@ -167,6 +167,18 @@ fn gather_fields_node(node: &Component, out: &mut std::collections::BTreeSet<Str
                 }
                 AttrValue::Template(t) | AttrValue::String(t) => {
                     gather_fields_text(t, out);
+                }
+                // 条件分支折叠出的 `hidden: {{表达式}}`：其引用的行字段（如 `done`）必须计入变更签名——
+                // 否则该行字段翻转时 `already_built` 快路径会跳过重烘、把显隐停在旧值。与 `bake_attr_value`
+                // 的烘值口径严格一致：仅认 `hidden` 键上的表达式（其余键的表达式既不烘、也就不必watch）。
+                AttrValue::Expression(e) if k == "hidden" => {
+                    if let Some(names) = huiyu_gui_ui::tree::interp::field_names(e) {
+                        for n in names {
+                            if n != "index" {
+                                out.insert(n);
+                            }
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -242,8 +254,8 @@ pub fn bake_component(node: &mut Component, item: &dyn ListItemData, index: usiz
         &mut node.active_attributes,
     ];
     for map in maps {
-        for (_k, v) in map.iter_mut() {
-            bake_attr_value(v, item, index);
+        for (k, v) in map.iter_mut() {
+            bake_attr_value(k, v, item, index);
         }
     }
     for child in &mut node.children {
@@ -263,12 +275,23 @@ fn resolve_token(token: &str, item: &dyn ListItemData, index: usize) -> Option<S
     item.get_value(key)
 }
 
-fn bake_attr_value(v: &mut AttrValue, item: &dyn ListItemData, index: usize) {
+fn bake_attr_value(key: &str, v: &mut AttrValue, item: &dyn ListItemData, index: usize) {
     match v {
         AttrValue::Interpolation(name) => {
             // 命中 index 或项字段则烘成字面串；未命中保留绑定形态交视图兜底。
             if let Some(val) = resolve_token(name, item, index) {
                 *v = AttrValue::String(val);
+            }
+        }
+        // 条件分支指令折叠出的 `hidden: {{表达式}}`（见 `WidgetFactory::transform_conditional_branches`）：
+        // 引用的字段全部能按当前行数据 / `index` 解出 ⇒ 就地按行求值烘成字面串（`"true"`/`"false"` 等），
+        // 此后不再是绑定，交 `is_hidden_component` 的 `attr_bool` 直接消费；有任一字段解不出（如条件绑
+        // 视图字段）⇒ 原样保留 `Expression`，交视图级布局绑定兜底（与 `Interpolation` 未命中同口径）。
+        // **仅作用于 `hidden`**：不改动其余属性上 `Expression` 的既有（视图绑定）行为，保持最小侵入。
+        AttrValue::Expression(e) if key == "hidden" => {
+            let baked = bake_hidden_expression(e.as_str(), item, index);
+            if let Some(s) = baked {
+                *v = AttrValue::String(s);
             }
         }
         AttrValue::Template(t) => {
@@ -288,6 +311,26 @@ fn bake_attr_value(v: &mut AttrValue, item: &dyn ListItemData, index: usize) {
         }
         _ => {}
     }
+}
+
+/// 尝试把一行作用域内的 `hidden` 复合表达式按当前项数据求值烘成字面文本。
+///
+/// 成功 ⇒ `Some(文本)`；表达式解析失败、或引用了本行数据解不出的字段 ⇒ `None`（调用侧保留
+/// `Expression` 交视图绑定兜底）。**必须整条可解才烘**：只解析出部分字段就烘，会把未命中的
+/// 视图字段当空值混进行作用域结果，产出一个错误的显隐值。求值口径与视图级完全同源（同一个
+/// `interp::eval`），此处只是把字段闭包换成「按行取值的 `resolve_token`」。
+fn bake_hidden_expression(expr: &str, item: &dyn ListItemData, index: usize) -> Option<String> {
+    let ast = huiyu_gui_ui::tree::interp::ast_of(expr).ok()?;
+    let mut fields = Vec::new();
+    huiyu_gui_ui::tree::interp::fields_of(&ast, &mut fields);
+    // 所有引用字段必须能在本行解出（`index` 或项字段），否则整体不烘。
+    if !fields.iter().all(|f| resolve_token(f, item, index).is_some()) {
+        return None;
+    }
+    let get = |name: &str| -> Option<String> { resolve_token(name, item, index) };
+    huiyu_gui_ui::tree::interp::eval(&ast, &get)
+        .ok()
+        .map(|val| val.to_string())
 }
 
 /// 文本内逐 `{{token}}` 替换：命中 index/项字段者内联，未命中者原样保留标记。
@@ -486,4 +529,116 @@ mod tests {
         assert!(fields.contains(&"rows".to_string()), "内层 model 字段应收集");
         assert!(!fields.contains(&"rowsname".to_string()), "内层委托字段不应计入外层");
     }
+
+    // ========== 条件分支折叠出的 `hidden: {{表达式}}` 按行烘值（Phase 1 行作用域） ==========
+
+    #[test]
+    fn bake_folds_row_scoped_hidden_expression_to_literal() {
+        // 折叠产物 `hidden: !(done)`：引用行字段 `done`，全部可解 ⇒ 按行求值烘成字面串。
+        let mut label = node("Label");
+        label
+            .attributes
+            .insert("hidden".into(), AttrValue::Expression("!(done)".into()));
+        let done_true = item(&[("done", "true")]);
+        bake_component(&mut label, &done_true, 0);
+        // done=true ⇒ !(true)=false ⇒ 可见（字面串 "false"）。
+        assert!(matches!(label.attributes.get("hidden"), Some(AttrValue::String(s)) if s == "false"));
+
+        let mut label2 = node("Label");
+        label2
+            .attributes
+            .insert("hidden".into(), AttrValue::Expression("!(done)".into()));
+        let done_false = item(&[("done", "false")]);
+        bake_component(&mut label2, &done_false, 0);
+        // done=false ⇒ !(false)=true ⇒ 隐藏（字面串 "true"）。
+        assert!(matches!(label2.attributes.get("hidden"), Some(AttrValue::String(s)) if s == "true"));
+    }
+
+    #[test]
+    fn bake_resolves_mutually_exclusive_branches_per_row() {
+        // 一条 if/else 链折叠后：if 支 hidden=`!(a == 1)`、else 支 hidden=`(a == 1)`。
+        // 同一行数据下两支必一真一假（互斥），逐行独立。
+        let mut if_branch = node("Label");
+        if_branch
+            .attributes
+            .insert("hidden".into(), AttrValue::Expression("!(a == 1)".into()));
+        let mut else_branch = node("Label");
+        else_branch
+            .attributes
+            .insert("hidden".into(), AttrValue::Expression("(a == 1)".into()));
+
+        let a1 = item(&[("a", "1")]);
+        bake_component(&mut if_branch, &a1, 0);
+        bake_component(&mut else_branch, &a1, 0);
+        // a==1 ⇒ if 可见(false)、else 隐藏(true)。
+        assert!(matches!(if_branch.attributes.get("hidden"), Some(AttrValue::String(s)) if s == "false"));
+        assert!(matches!(else_branch.attributes.get("hidden"), Some(AttrValue::String(s)) if s == "true"));
+    }
+
+    #[test]
+    fn bake_keeps_view_scoped_hidden_expression_as_binding() {
+        // 条件引用了行数据解不出的字段（视图字段）⇒ 不烘，保留 `Expression` 交视图级布局绑定兜底。
+        let mut label = node("Label");
+        label
+            .attributes
+            .insert("hidden".into(), AttrValue::Expression("!(show_all)".into()));
+        let it = item(&[("name", "张三")]);
+        bake_component(&mut label, &it, 0);
+        assert!(matches!(
+            label.attributes.get("hidden"),
+            Some(AttrValue::Expression(e)) if e == "!(show_all)"
+        ));
+    }
+
+    #[test]
+    fn bake_only_touches_hidden_key_expression() {
+        // 非 `hidden` 键上的表达式保持既有行为（不烘、留给视图绑定），确保最小侵入零回归。
+        let mut label = node("Label");
+        label
+            .attributes
+            .insert("text".into(), AttrValue::Expression("name + 1".into()));
+        let it = item(&[("name", "5")]);
+        bake_component(&mut label, &it, 0);
+        assert!(matches!(
+            label.attributes.get("text"),
+            Some(AttrValue::Expression(e)) if e == "name + 1"
+        ));
+    }
+
+    #[test]
+    fn bake_supports_index_in_hidden_expression() {
+        // `index` 在表达式里同样按行解出（首行隐藏、其余可见）。
+        let mut label = node("Label");
+        label
+            .attributes
+            .insert("hidden".into(), AttrValue::Expression("!(index == 0)".into()));
+        let it = item(&[("name", "x")]);
+        bake_component(&mut label, &it, 0);
+        assert!(matches!(label.attributes.get("hidden"), Some(AttrValue::String(s)) if s == "false"));
+
+        let mut label2 = node("Label");
+        label2
+            .attributes
+            .insert("hidden".into(), AttrValue::Expression("!(index == 0)".into()));
+        bake_component(&mut label2, &it, 3);
+        assert!(matches!(label2.attributes.get("hidden"), Some(AttrValue::String(s)) if s == "true"));
+    }
+
+    #[test]
+    fn collect_template_fields_counts_hidden_expression_row_fields() {
+        // 变更签名必须计入 `hidden` 表达式引用的行字段，否则该行字段翻转时快路径会跳过重烘。
+        let mut label = node("Label");
+        label
+            .attributes
+            .insert("hidden".into(), AttrValue::Expression("!(done) || (count > 0)".into()));
+        // 非 hidden 键上的表达式不计入（与烘值口径一致）。
+        label
+            .attributes
+            .insert("text".into(), AttrValue::Expression("notwatched + 1".into()));
+        let fields = collect_template_fields(&[label]);
+        assert!(fields.contains(&"done".to_string()), "hidden 表达式行字段应计入签名");
+        assert!(fields.contains(&"count".to_string()), "hidden 表达式行字段应计入签名");
+        assert!(!fields.contains(&"notwatched".to_string()), "非 hidden 表达式不应计入");
+    }
 }
+

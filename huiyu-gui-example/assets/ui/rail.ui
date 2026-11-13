@@ -1,0 +1,20 @@
+# 常驻导航层（Rail / Activity Bar）演示 —— 48px 左侧竖条带，见 global_api::set_persistent_layer。
+# 本条带经 `retain_persistent_on(&["ui/ac/rail_overlay_demo"])` 门控：仅在演示页保留（叠加/内缩/事件三链路），
+# 其余示例页一律排除 ⇒ 外观逐帧不变、零回归。
+# 高亮内建 :active：active-group: "nav" 互斥单选，active-value 对应内容视图；
+# 导航到演示页时框架 sync_persistent_active 依 register_rail_active_key("ui/ac/rail_overlay_demo" → "demo") 点亮「演」钮。
+# 配色用鲜明中蓝以便实机对照：rail 底 #6f9bd8（launcher 该处为浅色内容，故可当「rail 在场」页 oracle），
+# active 底 #409EFF（高亮），Dialog 半透明黑遮罩压上后 #6f9bd8 明显变暗（overlay 压 rail 的可采样判据）。
+# 条带下方留白（按钮约占顶部 200px，y>400 恒为纯底色）供截图脚本在 (24,480) 采样 rail 底色被遮罩压暗的程度。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 8px
+    padding-top: 12px
+    background-color: #6f9bd8
+    border-right: 1px solid #4a76b0
+
+    Button { text: "首" width: 40px height: 40px h-align: center font-size: 16px background-color: #e8eef8 color: #1f2329 border-width: 0 border-radius: 8px active-group: "nav" active-value: "home" :hover { background-color: #d3e0f2 } :active { background-color: #409EFF color: #ffffff } @click: "nav_home" }
+    Button { text: "演" width: 40px height: 40px h-align: center font-size: 16px background-color: #e8eef8 color: #1f2329 border-width: 0 border-radius: 8px active-group: "nav" active-value: "demo" :hover { background-color: #d3e0f2 } :active { background-color: #409EFF color: #ffffff } @click: "nav_demo" }
+    Button { text: "设" width: 40px height: 40px h-align: center font-size: 16px background-color: #e8eef8 color: #1f2329 border-width: 0 border-radius: 8px active-group: "nav" active-value: "settings" :hover { background-color: #d3e0f2 } :active { background-color: #409EFF color: #ffffff } @click: "nav_settings" }
+}

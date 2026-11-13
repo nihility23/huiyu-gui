@@ -8,10 +8,11 @@
 > 2026-11-10 同日追加：P0–P3 全档 + 布局能力已按用户指示整批登记为
 > **[对照 QML 盘点立项批次（M26–M37）](#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)**——
 > 判据已定、**开工顺序待点名**（M29 已被点名并部分交付），其中 M28 / M30 / M37 含**未拍板不得开工**的前置项（见该批次开头）。
-> 2026-11-13 追加 → 同日交付：**M38 · 渲染合成收尾**（常驻层 rail 与内容 overlay 的覆盖顺序 + 子件越界
+> 2026-11-13 追加 → 同日交付并关闭：**M38 · 渲染合成收尾**（常驻层 rail 与内容 overlay 的覆盖顺序 + 子件越界
 > 徽标的裁剪区扩展）——常驻层按界面门控保留交付时暴露的两处缺口。**R1（覆盖顺序）已定案并交付**（overlay 压
-> rail，对齐 `render_dirty_window` 三个 overlay 增量分支，待实机对照截图）；**R2（裁剪钩子）经源码核实无其它
-> 容器接入点、登记不做**（见下文 [M38](#m38--渲染合成收尾p2已交付待实机)）。
+> rail，对齐 `render_dirty_window` 三个 overlay 增量分支，实机对照截图已验）；**R2（裁剪钩子）经源码核实无其它
+> 容器接入点、登记不做**。整章已归档 → [RoadmapFinished · M38](RoadmapFinished.md#m38--渲染合成收尾p2已关闭2026-11-13)
+> （本文件仅留标题 + 指针，见下文 [M38](#m38--渲染合成收尾p2已关闭)）。
 > 2026-11-09 整理：按用户指示将当时全部里程碑关闭，
 > 各里程碑余项的最终处置（已交付 / 随关闭结清 / 登记不做 / 转常设入口 / 维持已定案）统一归档于
 > **[RoadmapFinished · 2026-11-09 全量关闭记录](RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)**。
@@ -1398,51 +1399,67 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M38 · 渲染合成收尾（P2）——已交付·待实机
+## M39 · 条件分支指令 if / else-if / else（P1）——进行中
 
-> **触发来源**：常驻持久层按界面门控保留（2026-11-13）交付时暴露的两处渲染合成缺口——当时为守
-> 「零回归 + 最小侵入」刻意未动，现按用户指示归入待完善框架项。
-> **一句话目标**：钉死 rail 与内容 overlay 的合成层级；并评估把子件越界徽标的裁剪区扩展从 ScrollView
-> 单一消费点上提为父容器通用钩子。
-
-### R1 · rail 与内容 overlay 覆盖顺序（2026-11-13 已交付，定案 = overlay 压 rail）
-
-> **定案**：rail 归入**基础层**、overlay 永远合成在 rail **之上**（与全量帧阵营一致）。
-> **交付前现状（源码核实）**：含 rail 的帧路径分两派打架——全量阵营（`window.rs::draw()`、
-> `RenderRequest`、导航、`render_dirty_window` 全量分支）为 `content → rail → flush → save_background →
-> overlay`（overlay 压 rail，且背景快照含 rail）；而 `render_dirty_window` 的三个 overlay 增量分支
-> （overlay_just_changed / has_overlay·overlay_dirty / has_overlay）却把 `render_persistent_tree_sync` 放在
-> overlay **之后**（rail 压 overlay，且快照不含 rail）。⇒ 同屏 rail+overlay 时切页帧与悬停帧层级相反，
-> 且 overlay 关闭 `restore_background` 会抹掉未入快照的 rail 条带（潜在残影）。
+> **触发来源**：用户 2026 需求「在 `.ui` 里为连续兄弟组件写类 Vue `v-if` 的互斥条件分支」。
+> **一句话目标**：给**连续兄弟组件**标注 `if` / `else-if` / `else`，求值为真的**第一个**分支照常构建、
+> 其余分支整棵子树不建件/不占位/不渲染/不响应事件——且**不新写第二个求值器**、不新增第二套显隐链路。
+> **优先级依据**：P1 —— 高频表达力，且实现是既有 `hidden` 通道的语法糖，风险面小（不动 locate/build/render 主结构）。
 >
-> **交付**：把上述三个 overlay 增量分支的 rail 叠加统一移到 `flush_shapes`/`save_background`/
-> `render_overlays` **之前**（overlay_dirty 分支因不重渲基础件，改置于 `restore_background` 之后、
-> `render_overlays` 之前），仍只在 `rail_dirty` 时补绘；全量阵营本就正确、未动。
-> **净效果**：全部含 rail 帧路径统一为 `content → rail → (flush/save 背景) → overlay → notifications`；
-> `save_background` 快照恒含 rail，`restore_background` 不再抹 rail 条带（顺带修掉潜在残影）。
-> rail 被门控隐藏时 `rail_dirty` 恒 false（其判定已并入 `is_persistent_retained_for_view`）⇒ 逐帧零回归。
+> **现状核实**：`hidden` 已是**唯一**的样件门（`is_hidden_component`，级联整棵子树）且属布局类属性
+> （`is_layout_attr`）⇒ 天然享受「布局绑定 → `eval_binding_expr` 重解析 → 整树重建」的反应式全链路；
+> M25 已收敛出**单一求值出口** `eval_binding_expr` → `interp::eval`。故本条只需在构建期把条件链
+> **折叠成 `hidden` 表达式**，下游零改动。
+>
+> **与 M27 `Loader` 的区别（并列登记、勿合并）**：M39 是**兄弟互斥分支折叠到 `hidden`**（构建期语法糖、
+> 复用运行期显隐通道、无生命周期）；M27 是**子树运行期装载 / 卸载**（净新增 parse/建件/反向销毁与泄漏判据）。
+> 二者复用同一求值出口 `eval_binding_expr` 但语义正交。
 
-- [x] **R1 覆盖顺序统一**（app.rs `render_dirty_window` 三个 overlay 增量分支对齐；build 通过、persistent 21 测全绿）。
+- [x] **B1 折叠 pass**（`widget_factory.rs`）：`transform_conditional_branches` 递归遍历每个 children 列表，
+  把**连续**指令兄弟游程切成一条链，逐支合成 `hidden: {{表达式}}`（分支 k = `(C0)||…||(C_{k-1})||!(Ck)`、
+  `else` = `(C0)||…`）；纯文本合成、**不预判真假**（故建窗时无需模型初值）。链首非 `if`、`else` 后再生分支、
+  重复 `else`、值不可识别 ⇒ 各出 `warn` 诊断并保守处理（当普通件渲染 / 强制永隐 / 视为恒不成立），绝不 panic。
+- [x] **B2 catalog 登记**：`UNIVERSAL_ATTRS` 追加 `"if"`/`"else-if"`/`"else"`（由条件 pass 泛化消费、
+  不建工厂臂、不下发给组件，与 `stop-propagation`/`layer-dock` 同族）；`guess_kind` 把 `if`/`else-if` 归 `AttrKind::Bool`。
+- [x] **B3 唯一接线点**：`register_view_with_box` 顶部（`build_widgets_recursive` 登记绑定与 `ViewInfo::new`
+  存源树**之前**）调用一次折叠 pass ⇒ 后续 locate/resize/`update_region` 克隆的已是折叠树，无需重复跑。
+- [x] **B4 Repeater 行作用域**（Phase 1）：`repeater.rs::bake_attr_value` 对 `key=="hidden"` 的 `Expression`
+  调 `bake_hidden_expression`（`ast_of`+`fields_of`+按行 `resolve_token`+`eval`，**整条字段可解才烘**成字面串、
+  否则保留 `Expression` 交视图兜底）；`gather_fields_node` 把 `hidden` 表达式引用的行字段计入变更签名，
+  防 `already_built` 快路径跳过重烘。
+- [x] **B5 演示页**（五处同步之 ⑤）：`huiyu-gui-example` 的 `ac/conditional_branch`（`.ui` + `.rs` +
+  `view/mod.rs` 注册 + `launcher.ui` 卡片入口），五分区覆盖三分支互斥 / 无 else 全隐 / Repeater 行作用域 /
+  容器内嵌套 if-else / `&&` 短路与除零失败容错。
+- [x] **B6 文档**（五处同步之 ④）：新建 `documents/conditional_branch.md`；`SUMMARY.md` 索引、
+  `binding_expression.md`（§5 hidden 注 + §11 两项覆盖标注 + §12 取样说明 + 相关）、`container.md`
+  （hidden FAQ 交叉引用）、根 `ReadMe.md`（§2.2 索引行 + §5.2.1 新小节 + §12 摘要）全部同步。
 
-### R2 · 子件越界徽标裁剪区扩展（2026-11-13 核实：无其它接入点，登记不做）
+**验收判据**
 
-> **核实**：`Badge::overflow_rect()`（`component/widget/badge.rs:258`）返回徽标越出自身矩形的绝对包围盒。
-> 全仓普查「按脏子件矩形 `push_clip` 做局部重绘」的容器**仅 ScrollView 一处**
-> （`component/widget/scrollview.rs:6872` 增量路径，且**已**内联并入 Badge `overflow_rect` + Slider
-> `show_value`）；顶层 `WidgetRegistry::render_dirty_widgets`（`widget_trait.rs:2731`）与 TabControl
-> `render_template_content`（`tab.rs:3963`）对脏子件都是**直接 `widget.render`、不按子件矩形裁剪**，
-> 徽标溢出天然不被裁。⇒ 「其它父容器越界徽标被裁」的前提在当前代码不成立，无可见 bug 可修。
-> **处置（用户指示 2026-11-13）**：不动代码，仅更正本台账；若将来新增按子件矩形裁剪的容器，再把
-> ScrollView 的裁剪扩展抽为共享钩子（届时坐标口径沿用 ScrollView 的内容空间→屏幕空间换算）。
+1. `transform_conditional_branches` 单测：三分支互斥（恰一支未强制 hidden）、断链（无指令兄弟分隔成两条独立链）、
+   孤立 `else-if`/`else` 无前导 `if` ⇒ 不隐藏出诊断、首个 `else-if` 命中 ⇒ 其后 `else` 也 hidden、
+   求值失败视为不命中、同树跑两遍**幂等**。
+2. Repeater 行作用域测：各行按自身行字段独立显隐；表达式含视图字段（整条不可解）⇒ 保留 `Expression` 兜底。
+3. **catalog 门禁⑭** `every_universal_attr_has_a_consumption_point`：`if`/`else-if`/`else` 均有消费点（pass 即消费者）绿。
+4. **设计器无损往返** `d3_full_flow_roundtrip_is_lossless`：取样清单已含 `conditional_branch.ui`，parse→serialize **diff-free**。
+5. **反应式 parity 不破坏**：折叠出的 `hidden` 走既有布局脏门；`HYGUI_REPLAY_STRICT` 与最小重放**终值一致**
+   （`strict_replay_stage_matches_min_replay_end_state` 仍绿）。
+6. 演示页注册测 `conditional_branch_view_is_registered_and_layout_root`：三指令关键字 / 表达式 / 9 回调齐备、根非 Window。
+- [~] 实机：`ac/conditional_branch` 演示页真机走查（五分区逐一验证显隐随字段翻转、Repeater 各行独立、失败容错不整页消失）。
 
-- [x] **R2 核实不做**（前提经源码核实为「仅 ScrollView 且已处理」，无其它容器接入点）。
+**边界与不做**：`Badge` 根上的 v-if 不生效（`is_hidden_component` 对 Badge `hidden` 有自有语义、恒返 false，
+一期登记为限制、不改 Badge 语义）；**List/Tree/Table 虚拟化行**行作用域 = **Phase 2**（在各行构建处逐行求值、
+改动面较大、独立分期）；不做 v-show（仅显不隐、`visible` 语义另议）、命名空间前缀、`if`/`for` 语句块
+（属 M27）、条件里赋值/副作用、依赖追踪/响应式属性系统（M25 边界不变）。
 
-**待实机确认**
-- [~] R1：rail + 内容 overlay 同屏出一页对照截图，验证同一界面在全量帧 / 增量帧 / overlay 帧三条路径下
-  层级一致（不再出现「切页正常、悬停后 rail 翻到 overlay 之上」的分帧差异）。
+---
 
-**边界与不做**：不改 overlay 命中/穿透语义（M18·F3 定案不动）；不做逐像素裁剪位图/镂空（另属 Mask 域）；
-不引入第二套合成栈；本轮不做 overflow 裁剪钩子的提前抽象（无消费方）。
+## M38 · 渲染合成收尾（P2）——已关闭
+
+> R1（rail 与内容 overlay 覆盖顺序，定案 = overlay 压 rail，对齐 `render_dirty_window` 三个 overlay 增量分支）
+> 代码交付 + 实机对照截图已验（example 门控演示页 `ui/ac/rail_overlay_demo` + `scripts/verify_rail_overlay.ps1` `[PASS]`）；
+> R2（子件越界徽标裁剪区扩展）经源码核实无其它容器接入点、登记不做。整章归档 →
+> [RoadmapFinished · M38](RoadmapFinished.md#m38--渲染合成收尾p2已关闭2026-11-13)；详见下方「已关闭里程碑（指针）」。
 
 ---
 
@@ -1451,6 +1468,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > 以下里程碑**已全部关闭**并交付完毕，完整记录归档于 [RoadmapFinished.md](RoadmapFinished.md)；
 > 各里程碑余项销项明细见 [2026-11-09 全量关闭记录](RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)。
 
+- **M38 · 渲染合成收尾（P2）** → [归档](RoadmapFinished.md#m38--渲染合成收尾p2已关闭2026-11-13)
 - **M18 · 常驻导航层扩展（多例 / 自由停靠 / 覆盖式）（P2）** → [归档](RoadmapFinished.md#m18--常驻导航层扩展p2已交付部分里程碑已关闭)
 - **M17 · 应用层能力下沉（P2）** → [归档](RoadmapFinished.md#m17--应用层能力下沉p2已关闭)
 - **M16 · Splitter 容器化与多面板分隔（P2）** → [归档](RoadmapFinished.md#m16--splitter-容器化与多面板分隔p2已关闭)

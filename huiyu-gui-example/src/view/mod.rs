@@ -19,6 +19,8 @@ pub mod richtext;
 pub mod layout_bind;
 // M25·A 组表达式绑定实机页（算术/比较/三元/函数/模板混排 + 布局通道与内嵌件登记点）
 pub mod binding_expression;
+// 条件分支指令 if/else-if/else 实机页（兄弟互斥显隐，折叠复用 hidden 通道；含 Repeater 行作用域）
+pub mod conditional_branch;
 pub mod layout_parity;
 // M29·G1c 主轴分布与 gravity 简写实机页（justify-content 六档 + gravity 逐轴回落链，五处同步的 ⑤）
 pub mod layout_justify;
@@ -27,6 +29,9 @@ pub mod custom_component;
 pub mod borderless_window;
 pub mod all_components;
 pub mod exam;
+// M38·R1 实机对照：常驻 rail（框架独占导航层）+ rail 门控保留演示页（含全窗遮罩模态 Dialog）
+pub mod rail;
+pub mod rail_overlay_demo;
 // 「回调不阻塞 UI 渲染」四端统一验收夹具（Phase 0 起建，逐阶段加读数）
 pub mod callback_stress;
 

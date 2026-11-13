@@ -149,6 +149,10 @@ pub const ATTRS: &[(&str, &[&str])] = &[
 pub const UNIVERSAL_ATTRS: &[&str] = &[
     "id", "name", "width", "height", "x", "y", "weight", "min-width", "min-height",
     "max-width", "max-height", "visible", "hidden", "enabled", "disabled", "opacity",
+    // 条件分支指令（if / else-if / else）：连续兄弟互斥显隐的语法糖。值仅由**构建期**
+    // `WidgetFactory::transform_conditional_branches` 折叠进各分支的 `hidden` 表达式消费，
+    // 不建工厂臂、不下发给组件（与 `stop-propagation`/`layer-dock` 同族，满足门禁⑭消费点）。
+    "if", "else-if", "else",
     "margin", "padding", "background", "background-color", "color", "font-size",
     "font-family", "font-weight", "line-height", "border", "border-width", "border-color",
     // M29·G0：`align` / `gravity` 是 `h-align` + `v-align` 的双轴复合简写，由 locate 消费。
@@ -305,7 +309,7 @@ pub fn guess_kind(name: &str) -> AttrKind {
         }
         return AttrKind::Length;
     }
-    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow") {
+    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "if" | "else-if" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow") {
         return AttrKind::Bool;
     }
     if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language"

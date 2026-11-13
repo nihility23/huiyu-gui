@@ -639,6 +639,9 @@ impl Window {
         // 否则快照到 clear 后纯色底，后续 restore 会导致整页黑屏。
         if let Some(registry) = &widget_registry {
             let registry = registry.lock().unwrap();
+            // 整页末尾统一合成徽标标记：rail 无裁剪整带重绘会盖掉溢出进条带的徽标标记，
+            // 在 flush/save/overlay 之前按主树收集表补画一次标记，令其压回内容与 rail 之上。
+            registry.render_badge_marks(self.render.as_mut());
             if registry.has_overlay() {
                 self.render.flush_shapes();
                 self.render.save_background();

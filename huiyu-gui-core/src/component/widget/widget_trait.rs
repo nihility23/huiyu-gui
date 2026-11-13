@@ -771,6 +771,14 @@ pub struct WidgetRegistry {
     /// DSL `stop-propagation`（E2）与 `global_api::set_widget_stop_propagation`（E3）是它的两个写入端，
     /// 读取端只有 [`WidgetRegistry::bubble_events`] 一处（保证「两套配置、一套阻断实现」不分叉）。
     stop_propagation_config: HashMap<u64, StopPropagation>,
+    /// 主树 Badge 组件 id 收集表（整页末尾统一合成徽标标记用，见 [`Self::render_badge_marks`]）。
+    /// 由 `WidgetFactory::render_widgets_recursive` 在主递归命中 Badge 时追加其 `layout.id`；
+    /// `render_tree_for_view_sync` 每次整树渲染入口先 [`Self::reset_badge_marks`] 再收集，
+    /// 故始终只反映本视图**主树**的徽标——ScrollView/Splitter/Tab/Dialog 自渲染子树内的
+    /// 徽标不经主递归、天然不入表，其标记仍由宿主按视口裁剪内联绘制，不受末尾统一合成影响。
+    /// 存 id（非指针）：已销毁的徽标经 [`Self::get`] 落空自动跳过，无悬垂引用；
+    /// 用 [`RefCell`] 内部可变（同 `mouse_ids` 范式），使 `render_widgets_recursive(&self)` 可登记。
+    badge_mark_widget_ids: RefCell<Vec<u64>>,
 }
 
 /// M24·E1 某组件的冒泡阻断范围（`stop_propagation_config` 的值域）。
@@ -847,6 +855,7 @@ impl WidgetRegistry {
             base_tooltip_hover: None,
             widget_parents: HashMap::new(),
             stop_propagation_config: HashMap::new(),
+            badge_mark_widget_ids: RefCell::new(Vec::new()),
         }
     }
 
@@ -877,6 +886,9 @@ impl WidgetRegistry {
         self.attr_value_memo.retain(|(wid, _), _| !ids.contains(wid));
         // id 索引同理：局部子树重建（update_region）会先 drop 旧件再建新件。
         self.dsl_index.retain(|_, wid| !ids.contains(wid));
+        // 主树徽标收集表：剪掉本次销毁的徽标 id，避免 update_region 局部重建后残留旧标记
+        // 被整页末尾统一合成重放（新徽标会在下一次整树渲染由 reset_badge_marks 重新收集）。
+        self.badge_mark_widget_ids.borrow_mut().retain(|wid| !ids.contains(wid));
         // 组件集合变化，鼠标处理缓存失效
         self.mouse_ids = std::cell::RefCell::new(None);
         // 悬停/拖拽目标若已被销毁，重置状态机，避免残留 id 引用已失效组件
@@ -1018,6 +1030,8 @@ impl WidgetRegistry {
         // 与 dsl_index/tickable_ids 同口径清空，避免残留 id 引用已销毁组件）。
         self.widget_parents.clear();
         self.stop_propagation_config.clear();
+        // 主树徽标收集表随整树清空复位：残留 id 指向旧实例（get 落空虽无害，但会无界增长）。
+        self.badge_mark_widget_ids.borrow_mut().clear();
     }
 
     /// 返回需要处理鼠标移动的 widget id 列表（懒计算并缓存）。
@@ -2743,6 +2757,39 @@ impl WidgetRegistry {
                         scroll.viewport_width = self.window_width;
                     }
                     widget.render(render);
+                }
+            }
+        }
+    }
+
+    // ===== 整页末尾统一合成主树徽标标记（框架根治徽标溢出被常驻层/rail 覆盖）=====
+
+    /// 清空主树徽标收集表：由 `WidgetFactory::render_tree_for_view_sync` 在每次整树渲染入口调用，
+    /// 随后主递归 [`push_badge_mark`](Self::push_badge_mark) 重新收集本视图主树的 Badge。
+    /// 常驻层(rail)经同一入口渲染，清的是 rail 自己的表，二者互不串扰。
+    pub fn reset_badge_marks(&self) {
+        self.badge_mark_widget_ids.borrow_mut().clear();
+    }
+
+    /// 登记一个主树徽标 id（主递归命中 Badge 时调用；整树渲染入口已先 [`reset_badge_marks`](Self::reset_badge_marks)）。
+    pub fn push_badge_mark(&self, id: u64) {
+        self.badge_mark_widget_ids.borrow_mut().push(id);
+    }
+
+    /// 整页末尾统一合成徽标标记：重放主树徽标的**标记**（数字/圆点），令其压在内容与常驻层(rail)之上。
+    ///
+    /// 只画标记（[`Badge::render_mark`](crate::component::widget::badge::Badge::render_mark)），
+    /// 不重画背景与包裹内容。调用点须落在**基础层末尾**——rail 无裁剪整带重绘之后、
+    /// flush_shapes/save_background/render_overlays 之前——这样被 rail 盖掉的徽标溢出会重新压回上层，
+    /// 且背景快照也含标记。收集表只含主树徽标，故 ScrollView/Splitter/Tab/Dialog 自渲染子树内的
+    /// 徽标不受影响（其标记仍按视口裁剪由各自宿主内联绘制）。已销毁徽标经 [`Self::get`] 落空自动跳过。
+    pub fn render_badge_marks(&self, render: &mut dyn Render) {
+        for id in self.badge_mark_widget_ids.borrow().iter() {
+            if let Some(widget_ptr) = self.widgets.get(id) {
+                if let Ok(w) = widget_ptr.lock() {
+                    if let Some(badge) = w.as_any().downcast_ref::<crate::component::widget::badge::Badge>() {
+                        badge.render_mark(render);
+                    }
                 }
             }
         }
