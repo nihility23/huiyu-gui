@@ -5618,7 +5618,7 @@ impl WidgetFactory {
             if component.tag == "ScrollView" {
                 // ScrollView 内部自行渲染子组件（content template），不走主递归，避免重复创建导致双重渲染
                 if !component.children.is_empty() {
-                    Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                    Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings);
                     // M15·C0：内层子件的 DnD 能力位同样要登记（主递归到不了它们）
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
@@ -5738,6 +5738,14 @@ impl WidgetFactory {
     /// 但它们的 data/options 等绑定仍需注册到 bindings/options_bindings，以便数据同步时能找到目标；
     /// @event 回调（如内部 Slider 的 @input/@change）同样需以 component.id 注册到
     /// callback_handlers，否则 ScrollView 冒泡的事件在 WidgetFactory::dispatch_event 中查不到 handler。
+    ///
+    /// **布局类属性走 `layout_bindings`（与主递归同口径）**：`width/height/padding/…/hidden` 的
+    /// `{{}}` 绑定若混进 `attr_bindings`，`set_widget_attr` 只改控件自身矩形、既不重排父/兄弟、
+    /// 也不会被 locate 消费（locate 读的是组件属性树）——尤其条件分支指令折叠出的 `hidden: {{表达式}}`
+    /// 落在 ScrollView 内时，若不入 layout_bindings，`apply_layout_bindings` 永不解析回填，组件树里
+    /// 的 `hidden` 恒为 `AttrValue::Expression`，`is_hidden_component` 判不出 ⇒ 互斥分支全显。
+    /// 故这里按 `is_layout_attr` 分流到 layout_bindings（该表不随重建清空，是布局绑定唯一真源，
+    /// 反应式跨重建保留）。示例中此前无「ScrollView 内动态布局属性」用例，此分流对存量页面零回归。
     fn register_scrollview_inner_bindings(
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
@@ -5745,6 +5753,7 @@ impl WidgetFactory {
         options_bindings: &mut Vec<(String, u64)>,
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
+        layout_bindings: &mut HashMap<u64, Vec<(String, String)>>,
     ) {
         for component in components {
             // 跳过不需要处理的标签
@@ -5771,6 +5780,13 @@ impl WidgetFactory {
                 if let AttrValue::Interpolation(field_name) = attr_value {
                     if attr_name == "options" || attr_name == "data" || attr_name == "model" {
                         options_bindings.push((field_name.clone(), component.id));
+                    } else if Self::is_layout_attr(attr_name) {
+                        // 布局类属性（含条件折叠出的 hidden）走 layout_bindings 通道，同主递归。
+                        let list = layout_bindings.entry(component.id).or_default();
+                        let pair = (attr_name.clone(), field_name.clone());
+                        if !list.contains(&pair) {
+                            list.push(pair);
+                        }
                     } else {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
@@ -5779,16 +5795,32 @@ impl WidgetFactory {
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
                     }
                 }
-                // M25·A3：表达式绑定（同主路径，不入 bindings/reverse_bindings）
+                // M25·A3：表达式绑定（同主路径，不入 bindings/reverse_bindings）；布局类分流到 layout_bindings。
                 if let AttrValue::Expression(expr) = attr_value {
                     if let Some(wrapped) = Self::wrap_expr_binding(attr_name, expr) {
-                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), wrapped));
+                        if Self::is_layout_attr(attr_name) {
+                            let list = layout_bindings.entry(component.id).or_default();
+                            let pair = (attr_name.clone(), wrapped);
+                            if !list.contains(&pair) {
+                                list.push(pair);
+                            }
+                        } else {
+                            attr_bindings.entry(component.id).or_default().push((attr_name.clone(), wrapped));
+                        }
                     }
                 }
-                // 反引号模板：内含 {{field}} 时登记单向绑定（同主路径）
+                // 反引号模板：内含 {{field}} 时登记单向绑定（同主路径）；布局类分流到 layout_bindings。
                 if let AttrValue::Template(tmpl) = attr_value {
                     if tmpl.contains("{{") && attr_name != "options" && attr_name != "data" && attr_name != "model" {
-                        attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
+                        if Self::is_layout_attr(attr_name) {
+                            let list = layout_bindings.entry(component.id).or_default();
+                            let pair = (attr_name.clone(), tmpl.clone());
+                            if !list.contains(&pair) {
+                                list.push(pair);
+                            }
+                        } else {
+                            attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
+                        }
                     }
                 }
             }
@@ -5802,7 +5834,7 @@ impl WidgetFactory {
             // 递归处理子组件（Repeater 的委托子节点是克隆母版，不建 widget、不登记其 {{字段}}，
             // 否则模板字段会被视图级绑定在烤入期消费成空；展开项作为兄弟节点在别处正常登记）。
             if component.tag != "Repeater" && !component.children.is_empty() {
-                Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings);
+                Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings);
             }
         }
     }
@@ -8395,6 +8427,67 @@ mod conditional_branch_tests {
         assert!(is_hidden(&comps[0], &f));
         assert!(!is_hidden(&comps[1], &f));
     }
+
+    /// 真机缺陷回归（演示页五分区互斥分支全显的根因）：条件链落在 **ScrollView 内层**时，折叠出的
+    /// `hidden: {{表达式}}` 必须按 `is_layout_attr` 分流进 `layout_bindings`，而非 `attr_bindings`。
+    /// 否则 `apply_layout_bindings` 永不解析回填、组件树里 `hidden` 恒为未解析 `Expression`，
+    /// `is_hidden_component`→`attr_bool` 对 Expression 返 `None` ⇒ 判不出隐藏 ⇒ 互斥分支全显。
+    /// 走真实 `build_widgets_recursive` 的 ScrollView 分支（`register_scrollview_inner_bindings`）：
+    /// 改造前该函数无 `layout_bindings` 通道、把 Expression 一律塞进 `attr_bindings` ⇒ 本断言必红。
+    #[test]
+    fn scrollview_inner_conditional_hidden_routes_to_layout_bindings() {
+        // ScrollView(id=1) { VLayout(id=2) { Label(id=3, if:{{mode==0}}), Label(id=4, else) } }
+        let mut branch_a = cond_label(3, "if", AttrValue::Expression("mode == 0".into()));
+        branch_a.attributes.insert("text".to_string(), AttrValue::String("A".into()));
+        let mut branch_b = cond_label(4, "else", AttrValue::Bool(true));
+        branch_b.attributes.insert("text".to_string(), AttrValue::String("B".into()));
+
+        let mut inner = Component::new("VLayout".to_string());
+        inner.id = 2;
+        inner.children.push(branch_a);
+        inner.children.push(branch_b);
+
+        let mut sv = Component::new("ScrollView".to_string());
+        sv.id = 1;
+        sv.children.push(inner);
+
+        // 建窗注册时先折叠条件链（与 register_view_with_box 同序）。
+        let mut comps = vec![sv];
+        WidgetFactory::transform_conditional_branches(&mut comps);
+        // 折叠后两支都应是未解析的 hidden 表达式（此时尚未回填具体值）。
+        assert!(hidden_expr(&comps[0].children[0].children[0]).is_some());
+        assert!(hidden_expr(&comps[0].children[0].children[1]).is_some());
+
+        let sv_layout = LayoutResult { id: 1, name: "ScrollView".to_string(), x: 0.0, y: 0.0, width: 400.0, height: 300.0, children: Vec::new() };
+
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+
+        WidgetFactory::build_widgets_recursive(
+            &comps, &vec![sv_layout], &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(), None,
+        );
+
+        // 折叠出的 hidden 必须进 layout_bindings（按内层 Label 的 component.id），且不得留在 attr_bindings。
+        for id in [3u64, 4] {
+            assert!(
+                layout_bindings.get(&id).map(|v| v.iter().any(|(k, _)| k == "hidden")).unwrap_or(false),
+                "id={id} 折叠出的 hidden 应分流进 layout_bindings，实际: {:?}",
+                layout_bindings.get(&id)
+            );
+            assert!(
+                !attr_bindings.get(&id).map(|v| v.iter().any(|(k, _)| k == "hidden")).unwrap_or(false),
+                "id={id} 的 hidden 不应留在 attr_bindings（那样 apply_layout_bindings 不解析、locate 读不到 ⇒ 全显）"
+            );
+        }
+    }
 }
+
 
 
