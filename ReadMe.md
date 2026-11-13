@@ -140,6 +140,9 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 视图 / 命令门面 | [widget_factory.md](huiyu-gui/documents/widget_factory.md) | `WidgetFactory::*`（视图注册、绑定同步、浮层显隐、Canvas/Surface/Tree/Video/RichEditor 命令式驱动） |
 | 表达式绑定 | [binding_expression.md](huiyu-gui/documents/binding_expression.md) | `{{表达式}}` 语法域、函数白名单、类型收敛、`$field` 作用域边界、诊断口径 |
 | 条件分支指令 | [conditional_branch.md](huiyu-gui/documents/conditional_branch.md) | `if` / `else-if` / `else` 连续兄弟互斥显隐的语法糖（折叠到 `hidden`、复用运行期求值出口；含 Repeater 行作用域） |
+| 国际化 i18n | [i18n.md](huiyu-gui/documents/i18n.md) | `tr` / `tr_fmt` 表达式函数 + `global_api::{tr, load_locale, set_locale}` 门面（Qt 风「源串即 key」+ 回退链；切换语言走全视图绑定重放、不重建；桌面读 `locales/*.toml`、Web/Android 需 baked catalog）；示例页 `ac/i18n` |
+| 设置持久化 Settings | [settings.md](huiyu-gui/documents/settings.md) | `global_api::settings_*` 门面（typed 键值 + 原子写 `.tmp`→`rename` + 节流；桌面落配置文件、Web/Android/iOS 内存降级不跨会话）；示例页 `ac/settings` |
+| 命令行与单实例 | [app-args.md](huiyu-gui/documents/app-args.md) | `argv::pre_parse`（`--hy-*` 框架保留 / `--` 之后透传）+ `global_api::app_args` + loopback TCP 单实例锁（次实例转发 argv 后退出、首实例尽力显窗）；桌面专属，Web/Android/iOS 不适用 |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
 
@@ -3995,9 +3998,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   `max-lines`（统一取代各件局部实现）、RTL/bidi 基础、对外 `measure_text` API（必须复用
   `content_size_with_context` 同一出口）。复杂脚本 shaping 需重依赖，另立条目。
   见 [Roadmap.md · M35](huiyu-gui/roadmap/Roadmap.md#m35--文本能力补齐p2待开工)
-- **M36 · 应用级能力补齐（P3，待开工）**：i18n（`tr`/`tr_fmt` 只扩 M25 函数白名单两项）、
-  `Settings` 声明式持久化（原子替换）、系统托盘与 OS 通知（四端「可用/降级/不适用」须各有取证）、
-  argv 与单实例（web/Android 语义不适用则文档写死）。见 [Roadmap.md · M36](huiyu-gui/roadmap/Roadmap.md#m36--应用级能力补齐p3待开工)
+- **M36 · 应用级能力补齐（P3，进行中）**：本轮交付 **N1 i18n**（`tr`/`tr_fmt` 扩 M25 函数白名单两项、Qt 风「源串即 key」+ 回退链、语言切换全视图绑定重放不重建）、**N2 `Settings` 声明式持久化**（typed 键值 + 原子替换写盘 + 节流；桌面落文件、Web/Android/iOS 内存降级）、**N4 argv 与单实例**（`--hy-*` 保留 / `--` 透传、loopback TCP 锁天然自愈、次实例转发 argv 后退出、web/Android/iOS 不适用文档写死）；**N3 系统托盘与 OS 通知本轮未做**——依赖平台原生 API 与「零 C-FFI」铁律正面冲突 + 本机仅 Windows 无法四端取证 ⇒ 登记阻塞并拆为 N3-a~e 子里程碑、保持 `[ ]`。见 [Roadmap.md · M36](huiyu-gui/roadmap/Roadmap.md#m36--应用级能力补齐p3进行中n1n2n4-已交付n3-阻塞待排期)
 - **M37 · 网络与生态（P3，部分待拍板）**：WebSocket（**先出四端实现方案对照表**再写码，受「零 C/FFI」
   与 wasm 体积约束）、上传下载增强（进度/取消/断点续传）、组件库版本化与命名空间（**须重开 M22 边界**）、
   `test_driver` UI 自动化门面（是 M33 判据 5 与 M29 判据 1 的执行手段，若那两条先开工则本项提前半档）。

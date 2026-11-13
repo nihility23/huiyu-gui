@@ -19,6 +19,10 @@ pub mod richtext;
 pub mod layout_bind;
 // M25·A 组表达式绑定实机页（算术/比较/三元/函数/模板混排 + 布局通道与内嵌件登记点）
 pub mod binding_expression;
+// M36·N1 国际化实机页（源串即 key + 中英切换全视图重放不重建 + tr / tr_fmt）
+pub mod i18n;
+// M36·N2 应用设置持久化实机页（计数 I64 + 文本 String 落盘、重启读回；桌面跨会话持久、其它端内存降级）
+pub mod settings;
 // 条件分支指令 if/else-if/else 实机页（兄弟互斥显隐，折叠复用 hidden 通道；含 Repeater 行作用域）
 pub mod conditional_branch;
 pub mod layout_parity;

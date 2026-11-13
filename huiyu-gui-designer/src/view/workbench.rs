@@ -755,6 +755,7 @@ fn all_commands() -> Vec<CommandItem> {
         CommandItem::new("run", "运行（Ctrl+R）· 安装→启动"),
         CommandItem::new("stop", "停止 · 取消运行中的流水线"),
         CommandItem::new("find", "查找 / 替换（Ctrl+F）"),
+        CommandItem::new("extract_i18n", "抽取待译串（i18n）· 扫描工程全部 .ui"),
     ]
     .into_iter()
     .collect()
@@ -3191,8 +3192,40 @@ impl WorkbenchView {
             "run" => self.on_run().await,
             "stop" => self.on_stop().await,
             "find" => self.set_find_visible(true),
+            "extract_i18n" => self.do_extract_i18n(),
             _ => self.status_label = format!("未知命令：{id}"),
         }
+    }
+
+    /// M36·N1：扫描当前工程根下全部 `.ui`，抽取**未包 `tr` 的静态待译字面量**，
+    /// 去重清单（含出现处）与 `locales/_source.toml` 恒等草稿一并写入「编译输出」页签。
+    ///
+    /// 工程根取 [`crate::project::get_current_project_root`]（未打开工程回退手填暂存）；
+    /// 不做磁盘写入（草稿只呈现、由开发者自行拷贝落盘）——避免设计器动作有意外副作用。
+    fn do_extract_i18n(&mut self) {
+        let root = crate::project::get_current_project_root()
+            .filter(|r| !r.trim().is_empty())
+            .unwrap_or_else(|| self.project_root_input.trim().to_string());
+        if root.trim().is_empty() {
+            self.status_label = "抽取待译串：未打开工程".to_string();
+            self.push_output("抽取待译串：未打开工程（请先「打开工程…」）");
+            return;
+        }
+        let list = crate::i18n_extract::extract_from_root(std::path::Path::new(&root));
+        self.set_out_tab(1);
+        if list.is_empty() {
+            self.push_output(&format!("抽取待译串：{root} 下未发现待译文本"));
+            self.status_label = "抽取待译串：未发现待译文本".to_string();
+            return;
+        }
+        self.push_output(&format!(
+            "== 抽取待译串：{} 条唯一源串（工程根 {root}）==",
+            list.len()
+        ));
+        self.append_output_block(&crate::i18n_extract::render_report(&list));
+        self.push_output("-- locales/_source.toml 恒等草稿（右值待替换为译文）--");
+        self.append_output_block(&crate::i18n_extract::render_source_draft(&list));
+        self.status_label = format!("抽取待译串：{} 条唯一源串", list.len());
     }
 }
 

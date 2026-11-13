@@ -798,7 +798,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M36 · 应用级能力补齐（P3）——待开工
+## M36 · 应用级能力补齐（P3）——进行中（N1/N2/N4 已交付，N3 阻塞待排期）
 
 > **触发来源**：Qt `Translations` / `Qt Settings` / `SystemTrayIcon` / 命令行与单实例（盘点 P3 档）。
 > **一句话目标**：i18n + 设置持久化 + 系统托盘与 OS 通知 + 命令行参数与单实例。
@@ -809,32 +809,44 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **注意** `documents/notification.md` 是**应用内**通知组件，与系统通知不是一回事；
 > `std::env::args` / 单实例锁零命中。**已有**文件对话框 / USB / 相机 / 麦克风 / 网络
 > （M17 / M13 / M6 / M14 交付）⇒ 本条不碰这些。
+>
+> **本轮范围（2026-11-13）**：交付 **N1（i18n）+ N2（Settings）+ N4（argv 与单实例）**；**N3 本轮不写代码**（见其阻塞登记）。
+> ⇒ M36 整体**未全闭**（N3 未完），继续留在本文件、不移归档。
 
-- [ ] **N1 i18n**：`tr("确定")` 视图方法 + `locales/{lang}.toml` 资源 + 语言回退链 +
-  DSL `{{tr("key")}}` / `{{tr_fmt("hi", [name])}}` ⇒ **只需扩 M25 函数白名单两项，不新造模板引擎**；
-  另需设计器「抽取待译串」列表能力。
-- [ ] **N2 Settings 持久化**：`Settings { name: "app" ... }` 声明式键值 → 平台配置目录
-  （路径口径与 designer `project.rs` 既有持久化一致）；写盘**节流 + 原子替换**（不留半截文件）。
-- [ ] **N3 系统托盘 + OS 级通知**：托盘仅桌面两端（菜单 / 气泡 / 最小化驻留）；OS 通知四端各走原生
-  （Win Toast / mac 现代通知 API / Android 通知渠道 / web 需用户授权）。
-  **Linux 桌面不在四端内 ⇒ 显式标注不适用**，不得留"应该支持"。
-- [ ] **N4 argv 与单实例**：`app_main!` 前置解析（`--` 透传 + 框架侧保留 `--hy-*` 前缀）+
-  单实例（已有窗口则激活并把 argv 转给首实例）；**web / Android 语义不适用 ⇒ 文档写死不适用**，不硬做。
-- [ ] **五处同步**：本条多数不改 DSL 属性面 ⇒ 主要是 core 门面 + 平台层 + ④⑤；
-  N1 的 `tr` 需动 M25 函数白名单表（③④适用）。
+- [x] **N1 i18n**（2026-11-13 交付）：Qt 风「源串即 key」。
+  - 数据层 `huiyu-gui-common/src/i18n.rs`：进程级 catalog 表 + 回退链（`CURRENT` 精确 → 去区域主语言 → `FALLBACK` → **源串本身**），纯 std、零依赖；
+  - 求值接线 `interp.rs`：函数白名单增 `tr`（arity 1）/`tr_fmt`（arity ≥ 2、可变长实参）两臂；
+  - 门面 `global_api`：`tr` / `tr_fmt` / `load_locale`（经 `asset::global_provider` 读 `assets/locales/{lang}.toml`、手写极简 flat-TOML 解析）/ `set_locale`（**全视图 `apply_attr_bindings` 重放、不重建**）/ `locale` / `available_locales`；
+  - 设计器 `huiyu-gui-designer/src/i18n_extract.rs`：抽 `.ui` 的 text/label/placeholder 字面量、去重清单；
+  - 演示页 `ac/i18n`（中英切换 + 静态/动态 `tr` + Rust 侧 `tr_fmt`）+ `locales/{zh,en}.toml` + `launcher.ui` 入口；文档 `documents/i18n.md`。
+- [x] **N2 Settings 持久化**（2026-11-13 交付）：
+  - 数据层 `huiyu-gui-common/src/settings.rs`：进程级 typed 键值表 + **原子写**（先 `<name>.toml.tmp` 再 `fs::rename`）+ **节流**（`set` 只标脏、`maybe_flush` 距上次 ≥ 800ms 才落、`flush` 强制）；配置目录口径 Win `%APPDATA%` / mac `~/Library/Application Support` / Linux `$XDG_CONFIG_HOME|~/.config`；
+  - 门面 `global_api::settings_*`（`init/get/set/remove/flush/persistent/keys`，**cfg 门控**：仅桌面落文件、Web/Android/iOS 内存降级）；
+  - 演示页 `ac/settings`（计数 `I64` + 文本 `String` 双向绑定、重启读回、持久性口径如实显示、并展示 `app_args()`）；文档 `documents/settings.md`。
+- [ ] **N3 系统托盘 + OS 级通知**：**本轮未做（阻塞登记 + 拆期，保持 `[ ]`）**。
+  - **依赖铁律冲突**：托盘与 OS 通知均须**平台原生 API**（Win `Shell_NotifyIcon`/Toast、mac `NSStatusItem`/`UNUserNotificationCenter`、Android `NotificationManager` via JNI、web `Notification` 需用户授权），与「**零 C/FFI**」铁律正面冲突，须单独拍板（同「完整 Unicode shaping」那类需引入原生桥的前置）；
+  - **环境阻塞**：本机仅 **Windows**，mac / Android / web 三端**无法取证** ⇒ 判据 3「四端各自可用/降级/不适用三态结论 + 各有取证」本轮**无法满足**，不得在未取证下谎称支持；
+  - **拆为独立子里程碑**（后续拍板 + 具备各端实机后逐子推进）：N3-a 桌面托盘（Win 先行取证）、N3-b Win Toast 通知、N3-c mac 托盘 + 通知、N3-d Android 通知渠道（含权限流程）、N3-e web 通知（用户授权）。
+- [x] **N4 argv 与单实例**（2026-11-13 交付）：
+  - argv `huiyu-gui-core/src/app/argv.rs`：`pre_parse` 把命令行归成框架保留位（`--hy-*`，一期仅识别不赋义）与应用可读表（`--` 之后原样透传、`argv[0]` 跳过）；门面 `app_args` / `framework_args`；
+  - 单实例 `app/single_instance.rs`：按 `app_id` FNV-1a 派生 loopback TCP 端口 `TcpListener::bind`（无锁文件、**天然自愈**）；首实例 accept 线程收次实例 argv（长度前缀分帧）→ 记观测位 `last_secondary_args` + 投 `UserEvent::SecondaryArgs`；次实例转发后 `process::exit(0)`；desktop handler 据事件**尽力显窗**（`set_minimized(false)`+`set_visible(true)`），系统级前台置前**降级不做**；
+  - 接线 `app_main!` 的 `desktop_main()`：`Application::new()` 前置 `pre_parse` + `acquire_or_forward`，`platform_desktop::run()` 内 `event_loop_proxy` 就绪后 `start_server`；`UserEvent::SecondaryArgs` 变体无条件定义、四端 handler 各接线（android/ios/web 兜底忽略）；
+  - 文档 `documents/app-args.md`；argv 展示挂 `ac/settings`。
+- [x] **五处同步**（2026-11-13）：①② 工厂臂/LayoutType ⇒ N1/N2/N4 **不新增可视化 DSL widget 或布局 tag** ⇒ 不涉及；③ catalog ⇒ `tr`/`tr_fmt` 是**表达式函数**（非属性）⇒ 不改 `ATTRS/UNIVERSAL_ATTRS`；④ 文档 ⇒ 新建 `i18n.md`/`settings.md`/`app-args.md`、`SUMMARY.md` 索引、`binding_expression.md` 白名单补两项、`application.md` 交叉引用；⑤ 演示页 ⇒ `ac/i18n`、`ac/settings`（含 `app_args()`）。**N3 的五处同步随 N3 本体一并推迟**（本轮不做）。
 
 **验收判据**
 
-1. i18n：切语言后已渲染文本**全部更新且不重建视图**；缺失 key 回退源串（不出现空文本）；
-   wasm 端资源内嵌的体积增量有数字。
-2. Settings：写入中途被 kill 后文件仍可解析（原子性判据）；键类型往返一致。
-3. 托盘 / 通知：**四端各自「可用 / 降级 / 不适用」三态结论写进文档并各有取证**，
-   不许出现未经核实的"支持"。
-4. 单实例：二次启动不新窗、argv 转给首实例；异常退出残留锁文件能**自愈**。
-- [~] 实机：mac / Win 双端托盘菜单与通知；Android 通知渠道权限流程。
+1. ✅ i18n（N1）：无头 `set_locale` 全视图重放测（注册含 `text:{{tr("确定")}}` 的视图，`register_catalog("en",…)` 后 `set_locale("en")` 断言属性变 "OK"、**不重建**）；缺失 key 回退源串测（绝不出空文本）；
+   wasm 体积：偏差登记 —— `.toml` 不入编译期内嵌表（`build.rs` `is_embeddable` 只内嵌字体/图片），故 Web/Android `load_locale` 返 `false`、须应用 baked catalog 回退，locale 文本增量按 KB 计。
+2. ✅ Settings（N2）：原子写 round-trip 测（先写 `.tmp` 再 `rename`、无残留）+ 「kill 中途仍可解析」判据 + typed get/set 归一四型 + 节流位 `maybe_flush` 门控测；键类型往返一致。
+3. ⬜ 托盘 / 通知（N3）：**本轮未做**——依赖铁律冲突（零 C-FFI）+ 环境阻塞（本机仅 Windows），四端「可用/降级/不适用」取证无法进行 ⇒ 保持 `[ ]`、拆期见 N3 条目。
+4. ✅ 单实例（N4）：`try_acquire` 空闲端口判 Primary、被占判 Secondary（并转发）测；`forward_argv`+`handle_conn` 长度前缀分帧无损 round-trip 测；drop 首实例后端口可再 `acquire`（**自愈**、无残留锁文件）测；argv `pre_parse` 归类（`--hy-*`/`--` 透传/其余入 `app_args`）测。
+- [~] 实机：托盘菜单与 OS 通知（N3）——**本轮未做**（N3 阻塞未开工）；N1/N2/N4 的桌面实机走查待一次 GUI 会话补（无头门禁已覆盖核心行为）。
+
+**偏差登记（相对原文，写入对应文档、不谎报为遵循原文）**：① `tr_fmt` 采可变长实参（表达式子文法无数组字面量 `[...]`）；② i18n/Settings `.toml` 手写极简 flat 子集、不引 `toml`/`serde`；③ Settings 仅桌面落盘、Web/Android/iOS 内存降级不跨会话持久；④ 单实例用 loopback TCP 锁、「激活已有窗口」系统级前台置前降级不做、argv/单实例 Web/Android/iOS 不适用；⑤ 语言切换只更新经 `{{tr(...)}}` 绑定文本、静态字面量不自动翻译。
 
 **边界与不做**：不做数据库 / SQL 接入（用户未选，且属独立能力域）；不做插件热加载；
-不做多窗口工作区持久化。
+不做多窗口工作区持久化；N3 的系统级前台焦点 API 与托盘/通知原生桥在拍板前不做（零 C-FFI）。
 
 ---
 

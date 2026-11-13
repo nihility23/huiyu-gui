@@ -72,6 +72,10 @@ pub enum Function {
     Lower,
     Trim,
     Fmt,
+    /// M36·N1：按当前语言翻译源串（`tr("确定")`，源串即 key）
+    Tr,
+    /// M36·N1：翻译 + `{0}`/`{1}`… 占位符替换（`tr_fmt("你好 {0}", name)`）
+    TrFmt,
 }
 
 impl Function {
@@ -90,6 +94,8 @@ impl Function {
         Function::Lower,
         Function::Trim,
         Function::Fmt,
+        Function::Tr,
+        Function::TrFmt,
     ];
 
     pub fn name(self) -> &'static str {
@@ -107,6 +113,8 @@ impl Function {
             Function::Lower => "lower",
             Function::Trim => "trim",
             Function::Fmt => "fmt",
+            Function::Tr => "tr",
+            Function::TrFmt => "tr_fmt",
         }
     }
 
@@ -120,13 +128,15 @@ impl Function {
             Function::Min | Function::Max => (1, usize::MAX),
             Function::Clamp => (3, 3),
             Function::Fmt => (2, 2),
+            // tr_fmt：首参为待译 key，其后为可变长实参（至少 2 个：key + 1 个占位实参）
+            Function::TrFmt => (2, usize::MAX),
             _ => (1, 1),
         }
     }
 
     /// 白名单文本（诊断用）
     pub fn whitelist_text() -> &'static str {
-        "min max abs clamp round floor ceil sgn len upper lower trim fmt"
+        "min max abs clamp round floor ceil sgn len upper lower trim fmt tr tr_fmt"
     }
 }
 
@@ -847,6 +857,17 @@ fn eval_call(f: Function, vals: &[Value]) -> Result<Value, Diag> {
             }
             Ok(Value::String(format!("{:.*}", d as usize, v)))
         }
+        // M36·N1：翻译。`tr` 直接查表（未命中回退源串，见 common::i18n）；
+        // `tr_fmt` 先译 key（译文中自带 `{0}`/`{1}`…），再把实参逐个填入占位符。
+        Function::Tr => Ok(Value::String(huiyu_gui_common::i18n::translate(&txt(0)))),
+        Function::TrFmt => {
+            let mut s = huiyu_gui_common::i18n::translate(&txt(0));
+            for i in 1..vals.len() {
+                let ph = format!("{{{}}}", i - 1);
+                s = s.replace(&ph, &text(&vals[i]));
+            }
+            Ok(Value::String(s))
+        }
     }
 }
 
@@ -1361,11 +1382,42 @@ mod tests {
 
     #[test]
     fn function_table_and_names() {
-        assert_eq!(Function::ALL.len(), 13);
+        assert_eq!(Function::ALL.len(), 15);
         assert!(Function::ALL.iter().all(|f| Function::from_name(f.name()) == Some(*f)));
         assert!(Function::from_name("print").is_none());
         assert_eq!(Function::Min.arity(), (1, usize::MAX));
         assert_eq!(Function::Clamp.arity(), (3, 3));
+        assert_eq!(Function::Tr.arity(), (1, 1));
+        assert_eq!(Function::TrFmt.arity(), (2, usize::MAX));
+    }
+
+    /// M36·N1：`tr` / `tr_fmt` 求值臂（命中译文 / 缺译回退源串 / `{0}` 占位替换）。
+    ///
+    /// 本例是 ui crate 内唯一改动 i18n 全局态的测试：其余用例不调 `translate`，
+    /// 故无跨线程串扰；起手 `clear_catalogs` + 置语言，保证自身断言确定性。
+    #[test]
+    fn tr_and_tr_fmt_eval_arms() {
+        use huiyu_gui_common::i18n;
+        let f = std_fields(); // name="abc"
+        i18n::clear_catalogs();
+        let mut m = HashMap::new();
+        m.insert("确定".to_string(), "OK".to_string());
+        m.insert("你好 {0}".to_string(), "Hello {0}".to_string());
+        i18n::register_catalog("en", m);
+        i18n::set_locale("en");
+        // tr 命中译文
+        assert_eq!(ev("tr('确定')", &f).unwrap(), "OK");
+        // tr 缺译回退源串（绝不为空）
+        assert_eq!(ev("tr('取消')", &f).unwrap(), "取消");
+        // tr 作用于字段文本（name="abc" 未登记 ⇒ 回退源串）
+        assert_eq!(ev("tr(name)", &f).unwrap(), "abc");
+        // tr_fmt：先译 key（"你好 {0}"→"Hello {0}"），再填 {0}←name
+        assert_eq!(ev("tr_fmt('你好 {0}', name)", &f).unwrap(), "Hello abc");
+        // tr_fmt 缺译时 key 原样作模板，仍完成占位替换
+        assert_eq!(ev("tr_fmt('再见 {0}', name)", &f).unwrap(), "再见 abc");
+        // 复位，避免万一的跨例污染
+        i18n::clear_catalogs();
+        i18n::set_locale("");
     }
 
     #[test]

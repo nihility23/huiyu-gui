@@ -549,9 +549,33 @@ Window {
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_selfdraw" }
                     }
 
-                    # 透明占位格：保持本行与上方各行一致的 5 列等宽
-                    VLayout { width: 0 height: match_parent weight: 1 }
-                    VLayout { width: 0 height: match_parent weight: 1 }
+                    # 卡片：国际化 i18n（M36·N1，源串即 key + 中英切换全视图重放不重建 + tr / tr_fmt）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #f0f9eb border-radius: 10px h-align: center v-align: center
+                                Label { text: "译" font-size: 14px font-weight: bold color: #529b2e width: wrap_content height: wrap_content } }
+                            Label { text: "国际化 i18n" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "源串即 key · 中英切换不重建 · tr / tr_fmt" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_i18n" }
+                    }
+
+                    # 卡片：设置持久化 Settings（M36·N2，计数/文本落盘、重启读回；桌面跨会话持久、其它端内存降级）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #e6f0ff border-radius: 10px h-align: center v-align: center
+                                Label { text: "存" font-size: 14px font-weight: bold color: #409EFF width: wrap_content height: wrap_content } }
+                            Label { text: "设置持久化 Settings" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "计数 I64 + 文本 String · 落盘 · 重启读回" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_settings" }
+                    }
                 }
             }
         }

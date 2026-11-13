@@ -240,6 +240,13 @@ impl Application {
         unsafe { APP.as_ref().and_then(|app| app.ui_sender.clone()) }
     }
 
+    /// 安全克隆 `event_loop_proxy`。应用尚未初始化（无头单测、尚未 `new()`）时返回 `None`，
+    /// 不在 [`get_instance`] 里 `unwrap` panic——供单实例 accept 等**后台线程**投递
+    /// [`UserEvent::SecondaryArgs`] 等事件时「无 UI 即静默不发」，不能把后台线程打死。
+    pub(crate) fn peek_event_loop_proxy() -> Option<Arc<EventLoopProxy<UserEvent>>> {
+        unsafe { APP.as_ref().and_then(|app| app.event_loop_proxy.as_ref().cloned()) }
+    }
+
     /// 读取软键盘类型信号（`ime_mode`），供 Android backend 跨线程零锁轮询。
     /// 应用未初始化时返回 0（无文本焦点）。
     pub fn get_ime_mode() -> u8 {
@@ -2772,6 +2779,11 @@ pub enum UserEvent {
     /// 事件唤醒主线程，主线程 `user_event` 中（无 UI 等锁阻塞下）取窗口锁走 `republish_existing()`
     /// 提交。仅 mac+Metal 触发；其它 backend 兜底忽略。变体无条件定义（跨 target 类型一致）。
     RepublishWindow(u64),
+    /// 单实例 argv 转发（M36·N4，**桌面专属**）：首实例的 accept 线程读到次实例命令行后，经
+    /// `event_loop_proxy` 投递本事件回主线程，desktop handler 据此**尽力显窗**（`set_minimized(false)`/`set_visible(true)`）。
+    /// argv 同时已记入进程级观测位 [`crate::app::single_instance::last_secondary_args`] 供应用轮询。
+    /// 变体无条件定义（跨 target 类型一致）；Web/Android/iOS 无单实例概念，收到时兜底忽略。
+    SecondaryArgs(Vec<String>),
 }
 
 /// Html 原生侧回投的 DSL 事件载荷（纯 owned、可跨线程经 `event_loop_proxy` 投递）。

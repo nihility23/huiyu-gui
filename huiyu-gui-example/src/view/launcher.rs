@@ -74,6 +74,10 @@ impl Launcher {
     #[callback] pub async fn goto_layout_bind(&mut self) { enter("ui/ac/layout_bind"); }
     /// 表达式绑定：`{{}}` 里写算术/比较/三元/函数与模板混排的独立演示页（M25·A 组，见 view/binding_expression.rs）
     #[callback] pub async fn goto_binding_expression(&mut self) { enter("ui/ac/binding_expression"); }
+    /// 国际化 i18n：源串即 key + 中英切换（全视图 `{{tr}}` 重放不重建）+ tr_fmt 的独立演示页（M36·N1，见 view/i18n.rs）
+    #[callback] pub async fn goto_i18n(&mut self) { enter("ui/ac/i18n"); }
+    /// 设置持久化 Settings：计数/文本落盘、重启读回（桌面跨会话持久、其它端内存降级）的独立演示页（M36·N2，见 view/settings.rs）
+    #[callback] pub async fn goto_settings(&mut self) { enter("ui/ac/settings"); }
     /// 条件分支指令：`if / else-if / else` 兄弟互斥显隐的独立演示页（见 view/conditional_branch.rs）
     #[callback] pub async fn goto_conditional_branch(&mut self) { enter("ui/ac/conditional_branch"); }
     #[callback] pub async fn goto_layout_parity(&mut self) { enter("ui/ac/layout_parity"); }

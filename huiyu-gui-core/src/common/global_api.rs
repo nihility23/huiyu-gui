@@ -792,6 +792,133 @@ pub fn set_window_render_scale(window_id: u64, scale: f32) {
     Application::get_instance().set_window_render_scale(window_id, scale)
 }
 
+// ==================== 国际化 i18n（M36·N1） ====================
+
+/// 按当前语言翻译源串（转发 [`huiyu_gui_common::i18n::translate`]，源串即 key）。
+///
+/// 视图 Rust 侧（`#[view]`/`#[callback]`）可直接调用；DSL 侧等价写法是 `{{tr("确定")}}`。
+/// 未命中任何 catalog 时**原样返回源串**（缺译不空）。
+pub fn tr(src: &str) -> String {
+    huiyu_gui_common::i18n::translate(src)
+}
+
+/// 翻译 + 占位符替换（对应 DSL `tr_fmt`）：先按当前语言译 `key`，再把译文里的
+/// `{0}`/`{1}`… 依次替换为 `args`。缺译时 `key` 原样作模板、仍完成替换。
+pub fn tr_fmt(key: &str, args: &[&str]) -> String {
+    let mut s = huiyu_gui_common::i18n::translate(key);
+    for (i, a) in args.iter().enumerate() {
+        s = s.replace(&format!("{{{}}}", i), a);
+    }
+    s
+}
+
+/// 当前语言标签（转发 [`huiyu_gui_common::i18n::locale`]）。
+pub fn locale() -> String {
+    huiyu_gui_common::i18n::locale()
+}
+
+/// 已登记 catalog 的语言标签清单（排序，供诊断 / 语言菜单）。
+pub fn available_locales() -> Vec<String> {
+    huiyu_gui_common::i18n::available_locales()
+}
+
+/// 从资源 `assets/locales/{lang}.toml` 载入并登记该语言的 catalog，成功返回 `true`。
+///
+/// 经 [`huiyu_gui_common::asset::global_provider`] 取字节：桌面读文件系统、Web/Android/iOS 读内嵌
+/// 资源表（四端同一入口）。路径沿用框架统一的 `assets/` 前缀约定（与图片/字体引用串同源，
+/// 桌面经 `crate_asset_roots` 回退命中 `<crate>/assets/locales/*.toml`）。文本按**极简 flat-TOML**
+/// （`"源串" = "译文"` + `#` 注释）解析，不引第三方 toml 库。
+/// 找不到文件、或解析不出任何条目都返回 `false`，调用方据此决定是否回退（如内嵌 catalog）。
+pub fn load_locale(lang: &str) -> bool {
+    let path = format!("assets/locales/{lang}.toml");
+    match huiyu_gui_common::asset::global_provider().load(&path) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
+            let map = huiyu_gui_common::i18n::parse_catalog(&text);
+            if map.is_empty() {
+                return false;
+            }
+            huiyu_gui_common::i18n::register_catalog(lang, map);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// 切换当前语言并把**全部已注册视图**的 `{{tr(...)}}` 绑定即时重放（不重建视图）。
+///
+/// 只做 [`huiyu_gui_common::i18n::set_locale`] 会改状态却不刷新已渲染文本；本函数随后遍历所有
+/// `view_id`，对每个视图跑**全量** [`WidgetFactory::apply_attr_bindings`]（无字段脏门，会以新
+/// locale 重算每条 `{{}}` 并下发）、标一次整帧重绘、再请求该窗口重绘。故语言切换后画面即时更新
+/// 且组件实例、布局、滚动位置全部保留（判据「不重建」）。
+///
+/// 静态字面量文本（如未经 `{{tr(...)}}` 包裹的 `text:"确定"`）**不受影响**——见 i18n 文档偏差登记。
+pub async fn set_locale(lang: &str) {
+    huiyu_gui_common::i18n::set_locale(lang);
+    for view_id in WidgetFactory::all_view_ids() {
+        WidgetFactory::apply_attr_bindings(view_id).await;
+        if let Some(reg) = get_widget_registry_sync(view_id) {
+            reg.lock().unwrap().request_full_render();
+        }
+        request_redraw_for_view(view_id);
+    }
+}
+
+// ==================== 应用设置持久化 Settings（M36·N2） ====================
+
+/// 初始化设置存储：按 `app_id` 定位平台配置目录（Win `%APPDATA%\<app>`、mac
+/// `~/Library/Application Support/<app>`、Linux `$XDG_CONFIG_HOME`|`~/.config/<app>`），并在
+/// **桌面**尝试读回既有文件（转发 [`huiyu_gui_common::settings::init`]）。非桌面仅登记
+/// 路径、不触碰文件系统（内存降级）。通常在 `configure` 阶段调一次。
+pub fn settings_init(app_id: &str) {
+    huiyu_gui_common::settings::init(app_id);
+}
+
+/// 读一个键（内存保真：返回当初 [`settings_set`] 进去的 `Value`）。转发 [`huiyu_gui_common::settings::get`]。
+pub fn settings_get(key: &str) -> Option<huiyu_gui_common::Value> {
+    huiyu_gui_common::settings::get(key)
+}
+
+/// 写一个键（仅标脏、不即时落盘；由 [`settings_flush`] 或 common 侧节流决定）。转发 [`huiyu_gui_common::settings::set`]。
+pub fn settings_set(key: &str, value: huiyu_gui_common::Value) {
+    huiyu_gui_common::settings::set(key, value);
+}
+
+/// 删除一个键，返回被删值（真删才标脏）。转发 [`huiyu_gui_common::settings::remove`]。
+pub fn settings_remove(key: &str) -> Option<huiyu_gui_common::Value> {
+    huiyu_gui_common::settings::remove(key)
+}
+
+/// 强制落盘（桌面写文件、其它端 no-op 返 `false`）。转发 [`huiyu_gui_common::settings::flush`]。
+pub fn settings_flush() -> bool {
+    huiyu_gui_common::settings::flush()
+}
+
+/// 当前平台是否真正跨会话持久（桌面文件后端 `true`、Web/Android/iOS 内存降级 `false`）。
+/// 演示 / 诊断据此如实显示「本端不跨会话持久」（偏差登记 3）。
+pub fn settings_persistent() -> bool {
+    huiyu_gui_common::settings::backend_is_file()
+}
+
+/// 全部键（排序，供诊断 / 演示遍历）。转发 [`huiyu_gui_common::settings::keys`]。
+pub fn settings_keys() -> Vec<String> {
+    huiyu_gui_common::settings::keys()
+}
+
+// ==================== 命令行参数 argv（M36·N4） ====================
+
+/// 应用可读命令行参数表（保序、不含程序名）。桌面在 `desktop_main` 中 `Application::new()`
+/// **之前**调 [`crate::app::argv::pre_parse`] 写入；**Web/Android/iOS 入口不调** ⇒ 恒为空表（不适用）。
+/// 转发 [`crate::app::argv::app_args`]。
+pub fn app_args() -> Vec<String> {
+    crate::app::argv::app_args()
+}
+
+/// 框架保留参数清单（`--hy-*` 起头）；一期仅识别不赋义。转发 [`crate::app::argv::framework_args`]。
+pub fn framework_args() -> Vec<String> {
+    crate::app::argv::framework_args()
+}
+
 // ==================== Camera 摄像头 ====================
 
 /// 打开摄像头并启动持续采集（转发 [`Camera::open`]）。
@@ -1293,4 +1420,133 @@ pub async fn open_native_multi(title: &str, filters: &[(&str, &[&str])], multipl
 /// 把字节写到 [`open_native`] 以 `Save` 模式拿到的目标路径。失败返回 `false`。
 pub async fn save_bytes(target: &str, bytes: Vec<u8>) -> bool {
     crate::component::widget::file_dialog::save_bytes(target, bytes).await
+}
+
+#[cfg(test)]
+mod i18n_facade_tests {
+    use super::{set_locale, tr, tr_fmt};
+    use crate::component::widget::label::Label;
+    use crate::event::callback::CallbackHandler;
+    use crate::ui::view::View;
+    use crate::ui::widget_factory::WidgetFactory;
+    use crate::ui::ViewId;
+    use async_trait::async_trait;
+    use huiyu_gui_common::i18n;
+    use std::collections::HashMap;
+
+    /// 本模块两用例都改**进程级全局 i18n 表**（`clear_catalogs`/`set_locale`/`register_catalog`），
+    /// lib 测试默认并行 ⇒ 一例清表会让另一例正在读的 catalog 落空 ⇒ 用静态锁串行化（`into_inner` 容忍 panic 毒化）。
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 探针视图：一个带 `id: "theLabel"` 的 Label，其 `text` 绑定 `{{tr("确定")}}`（无字段依赖）。
+    struct I18nProbeView {
+        ui_name: String,
+    }
+
+    #[async_trait]
+    impl CallbackHandler for I18nProbeView {}
+
+    #[async_trait]
+    impl View for I18nProbeView {
+        fn get_ui_content(&self) -> &str {
+            r#"Label { id: "theLabel" text: {{tr("确定")}} width: 100px height: 24px }"#
+        }
+        fn get_ui_name(&self) -> &str {
+            &self.ui_name
+        }
+    }
+
+    /// 读回当前 Label 控件的 `text`（按 DSL id 寻址，不重建、不重新取视图）。
+    fn label_text(view_id: ViewId) -> Option<String> {
+        let reg = WidgetFactory::get_widget_registry_sync(view_id)?;
+        let reg = reg.lock().unwrap();
+        let (_id, ptr) = reg.resolve_dsl_id("theLabel")?;
+        let w = ptr.lock().ok()?;
+        w.as_any().downcast_ref::<Label>().map(|l| l.text.clone())
+    }
+
+    #[test]
+    fn tr_and_tr_fmt_facades_hit_and_fall_back() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        i18n::clear_catalogs();
+        i18n::set_locale("en");
+        let mut m = HashMap::new();
+        m.insert("确定".to_string(), "OK".to_string());
+        m.insert("你好 {0}".to_string(), "Hello {0}".to_string());
+        i18n::register_catalog("en", m);
+        assert_eq!(tr("确定"), "OK");
+        assert_eq!(tr("取消"), "取消");
+        assert_eq!(tr_fmt("你好 {0}", &["Ann"]), "Hello Ann");
+        i18n::clear_catalogs();
+        i18n::set_locale("");
+    }
+
+    #[tokio::test]
+    async fn set_locale_replays_tr_bindings_across_views_without_rebuild() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        i18n::clear_catalogs();
+        i18n::set_locale("zh");
+        i18n::set_fallback("");
+        let mut m = HashMap::new();
+        m.insert("确定".to_string(), "OK".to_string());
+        i18n::register_catalog("en", m);
+
+        let view = Box::new(I18nProbeView { ui_name: "ui/__test_i18n_probe".to_string() });
+        let view_id = WidgetFactory::register_view_from_box(view).await;
+
+        // 初始 locale=zh（无 zh catalog）⇒ tr 回退源串
+        assert_eq!(label_text(view_id).as_deref(), Some("确定"), "切换前应显示源串");
+
+        // 切到 en ⇒ 全视图重放应即时把组件文本刷成 OK（不重建视图）
+        set_locale("en").await;
+        assert_eq!(
+            label_text(view_id).as_deref(),
+            Some("OK"),
+            "切语言后应即时刷新为译文（不重建视图）"
+        );
+
+        // 切回 zh ⇒ 回退源串
+        set_locale("zh").await;
+        assert_eq!(label_text(view_id).as_deref(), Some("确定"), "切回应回退源串");
+
+        WidgetFactory::unregister_view(view_id).await;
+        i18n::clear_catalogs();
+        i18n::set_locale("");
+    }
+}
+
+#[cfg(test)]
+mod settings_facade_tests {
+    use super::{settings_get, settings_keys, settings_persistent, settings_remove, settings_set};
+    use huiyu_gui_common::Value;
+
+    /// 门面纯转发契约：`set`/`get`/`remove`/`keys` 走 common 全局表、get 内存保真；持久性谓词与
+    /// common 同值。原子写 / 节流 / typed round-trip 已在 common `settings` 侧直测覆盖，此处不重复
+    /// （故意不调 `settings_flush`——未定路径时它会安全 no-op，但调了会依赖执行顺序，故略去）。
+    #[test]
+    fn settings_facade_forwards_to_common_store() {
+        // 起始复位：清掉可能残留的本用例 key，令断言与执行序无关。
+        for k in ["__facade_a", "__facade_b"] {
+            settings_remove(k);
+        }
+
+        settings_set("__facade_a", Value::I64(42));
+        settings_set("__facade_b", Value::String("你好".into()));
+
+        assert_eq!(settings_get("__facade_a"), Some(Value::I64(42)), "get 应内存保真转发");
+        assert_eq!(settings_get("__facade_b"), Some(Value::String("你好".into())));
+        assert_eq!(settings_get("__facade_absent"), None, "不存在的键返回 None");
+
+        let keys = settings_keys();
+        assert!(keys.contains(&"__facade_a".to_string()), "keys 应含已设键");
+        assert!(keys.contains(&"__facade_b".to_string()));
+
+        // 持久性谓词与 common 侧常量同值（桌面 true / Web·Android·iOS false）。
+        assert_eq!(settings_persistent(), huiyu_gui_common::settings::backend_is_file());
+
+        assert_eq!(settings_remove("__facade_a"), Some(Value::I64(42)), "remove 回被删值");
+        assert_eq!(settings_get("__facade_a"), None);
+        assert_eq!(settings_remove("__facade_a"), None, "重复删返回 None");
+        assert_eq!(settings_remove("__facade_b"), Some(Value::String("你好".into())));
+    }
 }

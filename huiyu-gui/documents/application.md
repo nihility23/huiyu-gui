@@ -147,6 +147,18 @@ global_api::notification_with_position(
 | `get_ui_sender` | `pub fn get_ui_sender() -> Option<UiSender>` | 获取 UI 消息发送端克隆（内部各方法据此投递 `UiMessage`）。 |
 | `send_user_event` | `pub fn send_user_event(&self, user_event: UserEvent)` | 向 winit 事件循环投递用户自定义事件。 |
 
+## 9. 命令行 argv 与单实例（`app_main!` 桌面入口）
+
+M36·N4：`app_main!` 生成的 `desktop_main()` 在 `Application::new()` **之前**依次做两件事（均仅桌面生效，
+Web/Android/iOS 入口不调 ⇒ 不适用）：
+
+1. **argv 预解析**：`argv::pre_parse(std::env::args())` 把命令行归成框架保留位（`--hy-*`）与应用可读表，
+   供 `global_api::app_args()` / `framework_args()` 读取；
+2. **单实例占用**：`single_instance::acquire_or_forward(app_id)` 抢不到锁则为次实例，已把自身 argv
+   转发给首实例后 `std::process::exit(0)`（不新开窗口）；抢到则待 `run()` 装配 `event_loop_proxy` 后起 accept 线程。
+
+> 完整口径（argv 分词规则、单实例机制、跨平台可用/降级/不适用、偏差登记）见 [命令行参数与单实例 app-args](app-args.md)。
+
 ---
 
 ## 相关组件
@@ -154,5 +166,8 @@ global_api::notification_with_position(
 - [Container 容器](container.md)
 - [WidgetFactory 公用方法](widget_factory.md)
 - [Notification 通知](notification.md)
+- [命令行参数与单实例 app-args](app-args.md)
+- [国际化 i18n](i18n.md)
+- [设置持久化 settings](settings.md)
 
 > 视图生命周期、事件分发流程图等框架级说明见仓库根 `ReadMe.md`（§3.7 / §6.6），该文件不在本站点章节内。

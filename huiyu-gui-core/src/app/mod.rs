@@ -17,3 +17,7 @@ pub(crate) mod callback_pump;
 /// 视图导航上下文（跨视图传值基座，M17 L8）：进程级 key→value 上下文袋，
 /// 供原地导航前写入、目标视图回读（消费式 `take` / 持久式 `get`）。
 pub mod nav_context;
+/// M36·N4 命令行 argv 预解析（`--hy-*` 框架预留 / `--` 透传 / 其余入应用可读表）+ 进程级应用参数。
+pub mod argv;
+/// M36·N4 单实例（桌面专属）：loopback TCP 锁、次实例 argv 转发、首实例 accept 线程投 [`UserEvent::SecondaryArgs`]。
+pub mod single_instance;

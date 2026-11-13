@@ -16,6 +16,7 @@ mod device;
 mod design;
 mod canvas;
 mod project;
+mod i18n_extract;
 mod runner;
 mod view;
 

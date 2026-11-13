@@ -416,6 +416,8 @@ impl ApplicationHandler<UserEvent> for IosApp {
             // mac Metal 主线程重提交唤醒为桌面专属路径；iOS 呈现面同步落屏，
             // requires_main_thread_present()==false 永不投递本事件，兜底忽略。
             UserEvent::RepublishWindow(_) => {}
+            // 单实例 argv 转发（M36·N4）为桌面专属：iOS 无单实例锁概念（`SUPPORTED=false`、永不投递），兜底忽略。
+            UserEvent::SecondaryArgs(_) => {}
             // 设置窗口图标是桌面概念（标题栏/任务栏）；iOS 无对应载体，兜底忽略（与 android 一致）。
             UserEvent::SetWindowIcon(_, _) => {}
             // Html 组件 webview 指令：本回调运行于主线程（UIKit 强制），可安全创建/操作 `!Send` 的 `wry::WebView`。

@@ -512,6 +512,8 @@ impl ApplicationHandler<UserEvent> for WebApp {
             // mac Metal 主线程重提交唤醒为桌面专属路径；Web 呈现面同步落屏，
             // requires_main_thread_present()==false 永不投递本事件，兜底忽略。
             UserEvent::RepublishWindow(_) => {}
+            // 单实例 argv 转发（M36·N4）为桌面专属：Web 无单实例锁概念（`SUPPORTED=false`、永不投递），兜底忽略。
+            UserEvent::SecondaryArgs(_) => {}
             // Web 的 Html 叠加由 `WebWebview` 直接操作 DOM（单线程），不经事件循环代理投递，
             // 故正常不会收到此事件；为跨 target 类型一致保留变体，兜底忽略。
             UserEvent::HtmlOp(_) => {}

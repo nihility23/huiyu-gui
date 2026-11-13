@@ -604,6 +604,20 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     }
                 }
             }
+            // 单实例 argv 转发（M36·N4，**桌面专属**）：次实例已把命令行交来、自身随即退出。首实例侧
+            // **尽力显窗**——遍历全部窗口 `set_minimized(false)` + `set_visible(true)`，把用户注意力带回既有窗口。
+            // argv 已由 accept 线程记入观测位 `single_instance::last_secondary_args`（本臂不代跑用户回调，
+            // 应用可自行轮询消费）。真正的 OS 级**前台置前**需平台焦点 API、与「零 C-FFI」铁律冲突
+            // ⇒ 登记为降级不做（见 app-args 文档 / 偏差 4）。
+            // 锁序同 DragWindow：先在表读锁下 clone 出各窗口句柄并立即释放读锁，再逐窗锁窗口取 winit 指针调用。
+            UserEvent::SecondaryArgs(_args) => {
+                let handles: Vec<_> = app.windows.blocking_read().values().cloned().collect();
+                for w in handles {
+                    let winit = { w.lock().unwrap().winit_window.clone() };
+                    winit.set_minimized(false);
+                    winit.set_visible(true);
+                }
+            }
             // Html 组件 webview 指令：本回调运行于主线程，直接对真实 `WebView` 增删改查。
             // WebView2 要求 controller 与父窗口同一 UI 线程创建，故 `build_as_child` 必须在此调用；
             // parent 用 winit `Window` 本体（其自身 impl `HasWindowHandle`），同线程同父合法。

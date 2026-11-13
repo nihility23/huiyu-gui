@@ -88,6 +88,9 @@ Alias normalisation is centralised in `catalog::ALIASES` (e.g. `Text` → `Label
 | USB devices | `global_api::usb_*` (desktop only, `nusb`: enumerate, handles, bulk/interrupt I/O, 2 s hot-plug poll) | [usb.md](huiyu-gui/documents/usb.md) |
 | Runtime permissions | `global_api::permission_*` (Android only; manifest declarations come from `--permissions`) | [permissions.md](huiyu-gui/documents/permissions.md) |
 | View / widget facade | `WidgetFactory::*` (view registration, binding sync, overlay show/hide, Canvas/Surface/Tree/Video/RichEditor commands) | [widget_factory.md](huiyu-gui/documents/widget_factory.md) |
+| Internationalisation (i18n) | `tr` / `tr_fmt` expression functions + `global_api::{tr, load_locale, set_locale}` facades (Qt-style "source string is the key" + fallback chain; language switch replays bindings across all views without rebuilding; desktop reads `locales/*.toml`, Web/Android need a baked catalog). Demo page `ac/i18n` | [i18n.md](huiyu-gui/documents/i18n.md) |
+| Settings persistence | `global_api::settings_*` facades (typed key/value store + atomic `.tmp`→`rename` write + throttling; desktop writes a config file, Web/Android/iOS degrade to non-persistent memory). Demo page `ac/settings` | [settings.md](huiyu-gui/documents/settings.md) |
+| CLI args & single instance | `argv::pre_parse` (`--hy-*` framework-reserved / everything after `--` passed through) + `global_api::app_args` + a loopback-TCP single-instance lock (secondary instance forwards its argv then exits; primary best-effort shows its window). Desktop-only, not applicable on Web/Android/iOS | [app-args.md](huiyu-gui/documents/app-args.md) |
 
 ### 2.3 Self-drawn components: repaint contract
 

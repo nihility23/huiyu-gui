@@ -1,0 +1,121 @@
+# M36·N2 应用设置持久化演示页：计数（I64）+ 文本（String，双向绑定输入）落盘、重启读回。
+# 三类持久位同屏可见：
+#   ① 计数 `I64` —— incr 累加并 flush 落盘，重启经 init 读回（桌面跨会话持久）；
+#   ② 文本 `String` —— Input 经 `text: {{note_input}}` 双向绑定回写字段，save_note 存盘、clear_note 删除；
+#   ③ 持久性诊断 —— settings_persistent 如实报「桌面跨会话持久 / 其它端内存降级」，非桌面不谎称持久。
+#   ④ argv 展示 —— 桌面入口 argv::pre_parse 后的应用可读参数 global_api::app_args()（非桌面恒空）。
+# 根为 VLayout（非 Window），与其他示例页一致：原地进入、「← 返回首页」原地返回。模型见 view/settings.rs。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏：标题 + 返回 =====
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "设置持久化 Settings · 写一次 · 重启读回" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 持久性诊断条（如实显示本端后端）=====
+    HLayout {
+        width: match_parent
+        height: 44px
+        space: 16px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #fffbe6
+        Label { text: {{persisted_text}} font-size: 13px font-weight: bold color: #b88230 width: wrap_content height: wrap_content }
+        Label { text: {{status_text}} font-size: 12px color: #909399 width: wrap_content height: wrap_content }
+    }
+
+    # ===== 演示区 =====
+    VLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 14px
+        padding: 24px
+        background-color: #f0f2f5
+
+        # —— ① 计数（I64）：累加落盘、重启读回 ——
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 12px
+            v-align: center
+            padding: 16px
+            background-color: #ffffff
+            border: 1px solid #dcdfe6
+            border-radius: 10px
+            Label { text: {{counter_text}} font-size: 15px font-weight: bold color: #409EFF width: wrap_content height: wrap_content }
+            Button { text: "计数 +1" width: 92px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "incr" }
+            Button { text: "重置计数" width: 92px height: 34px font-size: 14px color: #606266 background-color: #f4f4f5 border-width: 1px solid #dcdfe6 border-radius: 6px :hover { color: #409EFF } @click: "reset_count" }
+        }
+
+        # —— ② 文本（String）：双向绑定输入 + 保存/清除 ——
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 12px
+            padding: 16px
+            background-color: #ffffff
+            border: 1px solid #dcdfe6
+            border-radius: 10px
+            Label { text: "② 文本持久化（输入后保存，重启读回）：" font-size: 14px color: #1f2329 width: wrap_content height: wrap_content }
+            HLayout {
+                width: match_parent
+                height: wrap_content
+                space: 12px
+                v-align: center
+                Input {
+                    placeholder: "输入要持久化的文本"
+                    text: {{note_input}}
+                    width: 0
+                    weight: 1
+                    height: 34px
+                    font-size: 14px
+                }
+                Button { text: "保存文本" width: 92px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "save_note" }
+                Button { text: "清除" width: 72px height: 34px font-size: 14px color: #F56C6C background-color: #fef0f0 border-width: 1px solid #fbc4c4 border-radius: 6px :hover { background-color: #fde2e2 } @click: "clear_note" }
+            }
+            Label { text: {{note_display}} font-size: 13px color: #67C23A width: wrap_content height: wrap_content }
+        }
+
+        # —— ④ argv：桌面 argv::pre_parse 写入的应用可读参数（Web/Android/iOS 恒为空）——
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            v-align: center
+            padding: 16px
+            background-color: #ffffff
+            border: 1px solid #dcdfe6
+            border-radius: 10px
+            Label { text: "命令行参数 app_args：" font-size: 14px color: #1f2329 width: wrap_content height: wrap_content }
+            Label { text: {{argv_text}} font-size: 13px color: #909399 width: wrap_content height: wrap_content }
+        }
+
+        Label { text: "说明：每次改动直接 flush 强制落盘（演示口径）；高频写应改走 common 侧 maybe_flush 节流。桌面文件后端 = 先写 .tmp 再 rename 原子替换。" font-size: 12px color: #c0c4cc width: match_parent height: wrap_content multiline: true }
+    }
+}

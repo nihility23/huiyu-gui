@@ -468,7 +468,8 @@ impl IncludeGraph {
 }
 
 /// 递归收集 `dir` 下所有 `.ui` 文件绝对路径（复用 [`SKIP_DIRS`] 与深度/条目上限，避免巨型目录）。
-fn collect_ui_files(dir: &Path, depth: usize, out: &mut Vec<String>) {
+/// `pub(crate)`：M36·N1 待译串抽取（`i18n_extract`）复用同一份工程遍历口径，避免第二套扫描器漂移。
+pub(crate) fn collect_ui_files(dir: &Path, depth: usize, out: &mut Vec<String>) {
     if depth > MAX_DEPTH {
         return;
     }

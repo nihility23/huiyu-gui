@@ -613,6 +613,11 @@ impl ViewRegistry {
     pub fn is_empty(&self) -> bool {
         self.views.is_empty()
     }
+
+    /// 快照当前所有存活视图的 `view_id`（供 i18n `set_locale` 等**全视图**重放遍历）。
+    pub fn all_ids(&self) -> Vec<ViewId> {
+        self.views.keys().copied().collect()
+    }
 }
 
 static VIEW_REGISTRY: Lazy<Arc<RwLock<ViewRegistry>>> = Lazy::new(|| {
@@ -716,6 +721,13 @@ impl WidgetFactory {
         let mut names: Vec<String> = VIEW_FACTORY_REGISTRY.read().unwrap().keys().cloned().collect();
         names.sort();
         names
+    }
+
+    /// 快照当前所有**存活视图**的 `view_id`（区别于 [`Self::registered_view_names`] 的工厂名表）。
+    ///
+    /// 供 i18n 语言切换等「对已渲染的全部视图做一次绑定重放」的遍历入口（见 `global_api::set_locale`）。
+    pub(crate) fn all_view_ids() -> Vec<ViewId> {
+        VIEW_REGISTRY.read().unwrap().all_ids()
     }
 
     /// 已弃用：返回的是全局注册表的**整体深拷贝**（逐视图递归拷下整棵 DSL 组件树与全部绑定表）。

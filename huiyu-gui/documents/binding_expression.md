@@ -84,7 +84,7 @@ VLayout { hidden: {{count == 0}} }             # 比较驱动显隐
 
 ## 4. 函数白名单（定长表，未知名 ⇒ 诊断）
 
-`min max abs clamp round floor ceil sgn len upper lower trim fmt`
+`min max abs clamp round floor ceil sgn len upper lower trim fmt tr tr_fmt`
 
 | 函数 | 实参个数 | 语义 |
 |---|---|---|
@@ -95,9 +95,13 @@ VLayout { hidden: {{count == 0}} }             # 比较驱动显隐
 | `len` | 1 | **按字符计**（`chars().count()`，中文算 1）；`len("") = 0` |
 | `upper` / `lower` / `trim` | 1 | 文本大小写与去空白 |
 | `fmt` | 2 | `fmt(v, 小数位)` ⇒ 定小数位文本；位数需在 `0..=20` |
+| `tr` | 1 | `tr(源串)` ⇒ 按当前 locale 查译表；未命中**回退源串本身**（Qt 风「源串即 key」，详见 [i18n](i18n.md)） |
+| `tr_fmt` | ≥ 2（变长） | `tr_fmt(源串, a, b…)` ⇒ 先译 key，再把译文自带的 `{0}`/`{1}`… 占位符按实参依次填入 |
 
 - 实参个数不符、未知函数名都会出诊断（诊断文本里附上白名单全表）。
 - **不做动态注册**。`fmt` 一期不支持花括号占位模板形态（与「表达式内禁 `}`」是同一条约束的两面）。
+- ⚠ `tr_fmt` 的 `{0}`/`{1}` 占位符**写在语言包译文里**、不能出现在 `{{…}}` 表达式中（子词法器禁止标记内出现 `}`）：
+  DSL 侧只写 `{{tr_fmt("已选中 {0} 项", count)}}` 的 **key**，占位符属于 catalog（见 [i18n](i18n.md)）。
 
 ## 5. 两条下发通道：布局属性 vs 普通属性
 

@@ -1,0 +1,115 @@
+# M36·N1 i18n 演示页：中英切换 + `{{tr(...)}}` 静态/动态混排 + `tr_fmt`（Rust 门面侧）。
+# 三条消费路径同屏可见：
+#   ① 静态源串 `{{tr("确定")}}` —— 编译期即知 key，随语言切换即时重放（不重建视图）；
+#   ② 动态源串 `{{tr(current_key)}}` —— key 由视图字段提供，切换字段值即换译；
+#   ③ 可变长实参 `tr_fmt` —— `{0}` 占位无法进 DSL `{{}}`（外层词法器禁 `{{}}` 内含 `}`），
+#      故由 Rust 侧按钮经 `global_api::tr_fmt` 生成、落到普通字段绑定 `{{welcome}}` 显示。
+# 语言切换按钮调 `set_locale`：全视图 `{{tr}}` 绑定按新 locale 全量重放 + 整帧重绘，组件实例/布局/滚动全保留。
+# 根为 VLayout（非 Window），与其他示例页一致：原地进入、「← 返回首页」原地返回。模型见 view/i18n.rs。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏：标题 + 返回 =====
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "国际化 i18n · 源串即 key" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 控制条：语言切换 + 动态 key + tr_fmt =====
+    HLayout {
+        width: match_parent
+        height: 52px
+        space: 10px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "语言：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Button { text: "中文" width: 72px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "to_zh" }
+        Button { text: "English" width: 88px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "to_en" }
+        Button { text: "换动态 key" width: 108px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "change_key" }
+        Button { text: "生成欢迎语(tr_fmt)" width: 168px height: 34px font-size: 14px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8 } @click: "make_greeting" }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 演示区 =====
+    VLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 14px
+        padding: 24px
+        background-color: #f0f2f5
+
+        Label { text: {{locale_text}} font-size: 13px color: #909399 width: match_parent height: wrap_content }
+
+        # —— ① 静态源串：编译期已知 key，随语言即时重放 ——
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 12px
+            v-align: center
+            padding: 16px
+            background-color: #ffffff
+            border: 1px solid #dcdfe6
+            border-radius: 10px
+            Label { text: "① 静态 tr：" font-size: 14px color: #1f2329 width: wrap_content height: wrap_content }
+            Label { text: {{tr("确定")}} font-size: 15px font-weight: bold color: #409EFF width: wrap_content height: wrap_content }
+            Label { text: "/" font-size: 15px color: #c0c4cc width: wrap_content height: wrap_content }
+            Label { text: {{tr("取消")}} font-size: 15px font-weight: bold color: #F56C6C width: wrap_content height: wrap_content }
+        }
+
+        # —— ② 动态源串：key 由视图字段 current_key 提供 ——
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 12px
+            v-align: center
+            padding: 16px
+            background-color: #ffffff
+            border: 1px solid #dcdfe6
+            border-radius: 10px
+            Label { text: "② 动态 tr（key 来自字段）：" font-size: 14px color: #1f2329 width: wrap_content height: wrap_content }
+            Label { text: {{tr(current_key)}} font-size: 15px font-weight: bold color: #67C23A width: wrap_content height: wrap_content }
+            Label { text: `← 当前 key = {{current_key}}` font-size: 12px color: #909399 width: wrap_content height: wrap_content }
+        }
+
+        # —— ③ tr_fmt：可变长实参，仅 Rust 门面侧可含 {0} 占位 ——
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 12px
+            v-align: center
+            padding: 16px
+            background-color: #fdf6ec
+            border: 1px solid #f5dab1
+            border-radius: 10px
+            Label { text: "③ tr_fmt（Rust 侧生成）：" font-size: 14px color: #1f2329 width: wrap_content height: wrap_content }
+            Label { text: {{welcome}} font-size: 15px font-weight: bold color: #b88230 width: wrap_content height: wrap_content }
+        }
+
+        Label { text: "说明：语言切换走全视图绑定重放（不重建）；静态字面量文本（未包 tr）不受影响。" font-size: 12px color: #c0c4cc width: match_parent height: wrap_content multiline: true }
+    }
+}

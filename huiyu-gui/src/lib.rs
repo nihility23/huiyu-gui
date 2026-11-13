@@ -111,10 +111,20 @@ macro_rules! app_main {
         #[cfg(hygui_embedded_assets)]
         include!(concat!(env!("OUT_DIR"), "/hygui_assets.rs"));
 
-        /// 桌面入口装配（由 `app_main!` 生成）：日志前置 → 装配应用 → 启动页 → 阻塞事件循环。
+        /// 桌面入口装配（由 `app_main!` 生成）：argv 预解析 → 单实例占用 → 日志前置 → 装配应用 → 启动页 → 阻塞事件循环。
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         pub fn desktop_main() {
             $($desktop_setup();)?
+            // M36·N4 argv：装配应用前先把命令行归成框架保留位 / 应用可读表（Web/Android/iOS 入口不调 ⇒ 空表）。
+            // 必须在 `Application::new()` 之前，使后续 `global_api::app_args()` 与任何启动期回调都能读到。
+            $crate::core::app::argv::pre_parse(std::env::args());
+            // M36·N4 单实例：抢不到实例锁即为他实例 ⇒ 已把 argv 转发给首实例，直接退出（不新开窗口）；
+            // 抢到则 listener 存入进程守卫，待 `platform_desktop::run()` 装配 event_loop_proxy 后起 accept 线程。
+            if !$crate::core::app::single_instance::acquire_or_forward(
+                &$crate::core::app::single_instance::default_app_id(),
+            ) {
+                std::process::exit(0);
+            }
             let application = $crate::core::app::app::Application::new();
             $($configure(&mut *application);)?
             application.set_start_view($start_view);

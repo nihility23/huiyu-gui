@@ -63,6 +63,11 @@ pub fn run() {
     let app = huiyu_gui_core::common::global_api::get_instance();
     app.event_loop_proxy = Some(proxy.clone());
 
+    // M36·N4 单实例：`event_loop_proxy` 就绪后启动 accept 监听线程（仅当本进程为首实例、进程守卫
+    // 持有 listener 时才真正起线程；次实例早已在 `desktop_main` 转发并 exit，不会走到这里）。收到的
+    // 次实例 argv 经 proxy 投回主线程 `user_event` 做尽力显窗。非首实例守卫为空 ⇒ 本步 no-op。
+    huiyu_gui_core::app::single_instance::start_server();
+
     // 注入桌面 WebView 能力槽（feature sys-webview）：`DesktopWebview` 只持 proxy，把指令投递
     // 回主线程；真正的 `wry::WebView` 由主线程 `DesktopApp::webviews` 持有与操作（WebView2 硬性
     // 要求 controller 与父窗口同一 UI 线程创建）。core 便捷函据此走真实叠加。
