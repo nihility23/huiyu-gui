@@ -138,11 +138,24 @@ VLayout { hidden: {{count == 0}} }             # 比较驱动显隐
 
 1. `build_widgets_recursive`（主递归，绝大多数组件）；
 2. `register_scrollview_inner_bindings`（`ScrollView` 内容由其内部创建、不进主表）；
-3. `register_dialog_inner_bindings`（`Dialog` 内容区）；
+3. `register_dialog_inner_bindings`（`Dialog` / `Drawer` / `FloatLayout` / `Splitter` / `TabPage` 内容区）；
 4. `register_badge_inner_bindings`（`Badge` 内嵌件）。
 
-示例 `ac/binding_expression` 底部的 ScrollView 区即第 2 处的实机钉子（内层 `Label` 的 `text` 与
-`color` 都由表达式驱动）。
+示例 `ac/binding_expression` 对**三处内嵌件各钉一枚实机钉子**：底部 ScrollView 区（内层 `Label` 的
+`text` 与 `color` 都由表达式驱动）、顶部内嵌件通道条（`Badge` 内层 `Label` 的三元 `text` / `color`）、
+以及页尾 `Dialog` 里那句反引号模板（混三个表达式标记，经宿主 `set_inner_widget_attr` 穿透）。
+
+**内层三处的通道差异**（写页面时容易踩，故此处定死口径）：
+
+| 登记点 | 布局类属性（`width` / `hidden` / …）的 `{{}}` | 说明 |
+|---|---|---|
+| `register_scrollview_inner_bindings` | 分流进 `layout_bindings` | 与主递归同口径，条件分支折叠出的 `hidden` 落在 ScrollView 内也能被 locate 消费 |
+| `register_dialog_inner_bindings` | **不入表**（无该通道） | 宿主自己排版内容子件 ⇒ 内层写 `width: {{…}}` 不生效，要动态布局请放外层或改用 ScrollView |
+| `register_badge_inner_bindings` | 不做分流，按普通属性入 `attr_bindings` | Badge 的 `hidden` 另有自有语义（只隐藏徽标标记），本就没有布局绑定需求 |
+
+三处的登记结果由常驻无头门禁钉住：`badge_inner_expression_binding_is_collected`、
+`dialog_inner_expression_binding_is_collected`（`huiyu-gui-core` 的 `inner_container_binding_tests`），
+ScrollView 一处由 `tab_inner_binding_tests` 同范式的既有用例与演示页 `contains` 断言共同覆盖。
 
 ## 8. 数据源绑定不接受表达式
 
@@ -164,10 +177,16 @@ VLayout { hidden: {{count == 0}} }             # 比较驱动显隐
 | 未知字段 / 未知函数 / 实参个数不符 | 诊断 + 该属性**保持原值** |
 | 除零 / 取模零 / 结果非有限 | 诊断 + 保持原值，**绝不下传 NaN** |
 | `clamp` 下界 > 上界 | 诊断 + 保持原值 |
-| 模板里某个标记失败 | 该标记出**空串**，整句照常下发，其余标记不受影响；只回传**首条**诊断 |
+| 模板里某个标记失败 | **整句保持原值**（属性级冻结，见下），只回传**首条**诊断 |
 | 同一表达式同一偏移反复失败 | 进程级**去重**，`warn` 只打一条（绑定重放每轮回调都跑，不去重即刷屏） |
 
 模板的诊断偏移会**换算回整串坐标**，便于编辑器与日志定位；`offset` 是字节偏移。
+
+**降级粒度 = 属性级冻结**（一期定案）：解释器层的 `render_template` 只负责**合成**——失败的标记在
+返回串里出空串并回报诊断；**下发**侧（`WidgetFactory::eval_binding_expr`）只要拿到诊断就让整个属性
+保持原值，**绝不下发带空洞的半旧文本**。宁可整串旧，不给用户看半截，因为带洞文本会直接被读成错数据。
+安全性优先于「其余标记照常刷新」的观感。钉住这条粒度的常驻门禁是
+`template_eval_failure_freezes_the_whole_attribute`（判据 5 只比两条函数的**终值**、比不出粒度）。
 
 失败一律「保持原值」而不是写空串/0 进布局——这是本能力唯一的失败兜底原则，也是既有页面
 （写错字段名时属性不动）行为不变的原因。

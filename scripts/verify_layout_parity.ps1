@@ -172,14 +172,25 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $proc = Start-Process -FilePath $Exe -WorkingDirectory $repo -PassThru
 try {
-    # --- wait for the main window ---
-    for ($i = 0; $i -lt 80; $i++) {
+    # --- wait for the main window AND for it to have a non-zero client area ---
+    # On a high-DPI Windows session the framework first publishes a placeholder
+    # top-level window whose GetClientRect is still 0x0; the real, DPI-sized
+    # window (e.g. 2160x1440 at 200%) appears a few hundred ms later. Latching the
+    # handle the instant it is non-zero captures that 0x0 placeholder, so the
+    # BitBlt/CopyFromScreen path builds a Bitmap(0,0) and aborts. Keep polling
+    # until the main window also reports a non-zero client rect.
+    for ($i = 0; $i -lt 120; $i++) {
         Start-Sleep -Milliseconds 250
         $proc.Refresh()
         if ($proc.HasExited) { throw "app exited during startup (exit $($proc.ExitCode))" }
-        if ($proc.MainWindowHandle -ne [IntPtr]::Zero) { $script:hwnd = $proc.MainWindowHandle; break }
+        $cand = $proc.MainWindowHandle
+        if ($cand -ne [IntPtr]::Zero) {
+            $rc = New-Object HyNative+RECT
+            [void][HyNative]::GetClientRect($cand, [ref]$rc)
+            if (($rc.Right - $rc.Left) -gt 0 -and ($rc.Bottom - $rc.Top) -gt 0) { $script:hwnd = $cand; break }
+        }
     }
-    if ($script:hwnd -eq [IntPtr]::Zero) { throw 'main window not found after 20s' }
+    if ($script:hwnd -eq [IntPtr]::Zero) { throw 'main window with non-zero client not found after 30s' }
 
     # --- put the window above everything and at a known spot ---
     # TOPMOST must STAY on for the whole run: other background apps may own

@@ -66,14 +66,42 @@ Window {
             }
             # 验收页入口：品牌栏右侧固定位（不随卡片网格滚动），供截图脚本按固定逻辑坐标定点点击。
             #
-            # 下面三个按钮都必须声明在这个 weight:1 弹性体**之后**、且新按钮插在旧按钮**之前**：
+            # 下面这些按钮都必须声明在这个 weight:1 弹性体**之后**、且新按钮插在旧按钮**之前**：
             # 弹性体吸收全部剩余宽度，所以按钮整体靠右排，后声明的那个右缘恒贴 padding-right
             # ⇒ 「布局口径对比」永远占 872..1040（中心 956,44，verify_layout_parity.ps1）、
             #   「分布与对齐」永远占 690..858（中心 774,44，m29_g1c_log.ps1）——两者写死的入口坐标与
-            #   判页 oracle 不会因为再多一个按钮而漂移；本行新增的「rail+弹层」落在最左一格
-            #   （508..676，中心 592,44），供 scripts/verify_rail_overlay.ps1 定点点击（宽须同为 168）。
+            #   判页 oracle 不会因为再多一个按钮而漂移；「rail+弹层」固定落在 508..676（中心 592,44，
+            #   scripts/verify_rail_overlay.ps1）；本行新增的「表达式绑定」落在再往左一格
+            #   （326..494，中心 410,44），供 scripts/verify_binding_expression.ps1 定点点击；
+            #   本行新增的「回调夹具」落在再往左一格（144..312，中心 228,44），供
+            #   scripts/verify_callback_stress.ps1（M25·V2 两档形状对照）定点点击。
+            # ⚠ 前提：**每个按钮宽度都必须是 168**，否则右侧各槽位会整体漂移。
             # 卡片网格里同名卡片仍保留（人手导航用），但**不能**拿它当脚本入口：网格在 ScrollView 内，
-            #   第 4 行在默认视口外根本不渲染（实测品牌栏下方只出 3 行 × 5 列）。
+            #   卡片主体可见而「进入 →」按钮被视口下缘裁掉，点卡片文字区不会触发任何 @click。
+            Button {
+                text: "回调夹具 →"
+                width: 168px
+                height: 38px
+                font-size: 13px
+                color: #ffffff
+                background-color: #5b6bd8
+                border-width: 0
+                border-radius: 8px
+                :hover { background-color: #7785e3 }
+                @click: "goto_callback_stress"
+            }
+            Button {
+                text: "表达式绑定 →"
+                width: 168px
+                height: 38px
+                font-size: 13px
+                color: #ffffff
+                background-color: #4a90d9
+                border-width: 0
+                border-radius: 8px
+                :hover { background-color: #6ba5e6 }
+                @click: "goto_binding_expression"
+            }
             Button {
                 text: "rail+弹层 →"
                 width: 168px
@@ -148,7 +176,7 @@ Window {
                 # 行 1（每行 5 列）：组件示例库 / 奇偶填充蒙版 / 富文本编辑器 / 布局属性绑定 / 摄像头实时预览
                 HLayout {
                     width: match_parent
-                    height: 148px
+                    height: 120px
                     space: 12px
 
                     # 卡片：组件示例库（ac）
@@ -230,7 +258,7 @@ Window {
                 # 行 2（每行 5 列）：MouseArea / 健康体检系统 / Html 网页嵌入 / 无边框窗口 / 麦克风采集
                 HLayout {
                     width: match_parent
-                    height: 148px
+                    height: 120px
                     space: 12px
 
                     # 卡片：MouseArea 鼠标交互（拖拽 / 滚轮 / 悬停示例）
@@ -312,7 +340,7 @@ Window {
                 # 行 3（每行 5 列）：网卡与网络状态 / USB 设备 / 运行期权限 + 2 个占位格补齐 5 列等宽
                 HLayout {
                     width: match_parent
-                    height: 148px
+                    height: 120px
                     space: 12px
 
                     # 卡片：网卡与网络状态（Network 非 DSL 组件）
@@ -394,7 +422,7 @@ Window {
                 # 行 4（每行 5 列）：事件冒泡与阻断（M24 stopPropagation 实机手感页）+ 占位格补齐
                 HLayout {
                     width: match_parent
-                    height: 148px
+                    height: 120px
                     space: 12px
 
                     # 卡片：事件冒泡与阻断（外层卡片 @click + 内层按钮三通道阻断演示）
@@ -471,6 +499,59 @@ Window {
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_conditional_branch" }
                     }
+                }
+
+                # 行 5（M29·G2/G4/G7 布局能力补齐演示页入口；不足 5 列时用透明占位格补齐等宽）
+                HLayout {
+                    width: match_parent
+                    height: 120px
+                    space: 12px
+
+                    # 卡片：换行 flex-wrap（M29·G2，HLayout/VLayout 主轴折行 + line-spacing 逐行分布）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #e6fffb border-radius: 10px h-align: center v-align: center
+                                Label { text: "行" font-size: 14px font-weight: bold color: #13a8a8 width: wrap_content height: wrap_content } }
+                            Label { text: "换行 flex-wrap" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "HLayout/VLayout 折行 · line-spacing 逐行分布 · 四条退化" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_flex_wrap" }
+                    }
+
+                    # 卡片：叠放 StackLayout（M29·G4，current 只渲染当前页的懒渲染 + 绑定/静态两档）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #f0e6ff border-radius: 10px h-align: center v-align: center
+                                Label { text: "叠" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
+                            Label { text: "叠放 StackLayout" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "current 只渲染当前页 · 懒渲染 · 绑定/静态两档" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_stack_layout" }
+                    }
+
+                    # 卡片：自绘容器对齐（M29·G1b，gravity/justify-content 落进 List 行模板的宿主绘制循环）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #fff7e6 border-radius: 10px h-align: center v-align: center
+                                Label { text: "绘" font-size: 14px font-weight: bold color: #d46b08 width: wrap_content height: wrap_content } }
+                            Label { text: "自绘容器对齐" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "gravity / justify-content 落进 List 行模板（宿主绘制循环）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_selfdraw" }
+                    }
+
+                    # 透明占位格：保持本行与上方各行一致的 5 列等宽
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                    VLayout { width: 0 height: match_parent weight: 1 }
                 }
             }
         }

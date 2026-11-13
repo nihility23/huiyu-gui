@@ -2021,6 +2021,12 @@ impl WidgetFactory {
         // 绑定）与 `ViewInfo::new`（存源树）之前完成折叠。
         Self::transform_conditional_branches(&mut components);
 
+        // M29·G4 叠放容器折叠（同一唯一接线点、紧随条件分支之后）：把每个 `StackLayout` 的非当前页
+        // 折叠成 `hidden`。与条件分支同理，折叠只需在此跑一遍——此后 `components`（连同写入 `ViewInfo`
+        // 的那份）不再含 `current`，`hidden` 走既有布局绑定反应式通道，locate/build/resize 各站点
+        // 克隆的已是折叠树。顺序无关：条件分支折叠作用在同层兄弟、本折叠只下钻 StackLayout 子件。
+        Self::fold_stack_layouts(&mut components);
+
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
@@ -4246,6 +4252,71 @@ impl WidgetFactory {
         Self::transform_conditional_siblings(components);
     }
 
+    /// M29·G4 `StackLayout` 叠放容器的**构建期折叠**：把容器里「非当前页」的子件折叠成
+    /// `hidden`，使其既不进布局（`is_hidden_component` → 零尺寸空占位）、也不建控件 / 不进渲染
+    /// （`build_widgets_recursive` 直接 `continue`）——即「只布局并只渲染当前页」的懒渲染语义。
+    ///
+    /// 与 [`Self::transform_conditional_branches`] 同构：复用同一 [`Self::condition_text`] 归一 +
+    /// 同一 `hidden` 反应式通道，**不新写求值器、不新增第二套显隐链路**。落笔后 locate 侧只需把
+    /// `StackLayout` 路由到 `calculate_box_layout`（无 current 分支），叠放主体天然只放当前页：
+    /// - `current: {{i}}`（Interpolation/Expression）⇒ 各子件折叠为 `hidden: Expression((i) != {j})`，
+    ///   随既有 layout_bindings 登记，`i` 变化时 `apply_layout_bindings` 自动重解析 + 重排 + 重建；
+    /// - `current: 1`（Number）或缺省（0）⇒ 非当前页直接 `hidden: Bool(true)`，无绑定、首次构建即截断。
+    ///
+    /// 浮层子件（[`is_floating_component`] 词表，locate 侧唯一来源）跳过折叠：它们本就以 overlay
+    /// 呈现、不占叠放位，语义上不受 `current` 约束。折叠后从容器移除 `current` 属性（locate 不再需要，
+    /// 留着会被 catalog 门禁③判为「有属性无消费点」）。
+    ///
+    /// ⚠ 切走的页 widget **重建**（非存活）：与懒渲染一致，代价是 TextField 输入态等在切走时丢失，
+    /// 详见 `documents/container.md` 的 StackLayout 小节。子件原有 `hidden` 与折叠条件并存时按「原有条件 || 非当前页」合成。
+    pub fn fold_stack_layouts(components: &mut [Component]) {
+        for comp in components.iter_mut() {
+            // 先递归折叠后代容器（叠放可嵌套），再处理本层——与条件分支折叠同序。
+            if !comp.children.is_empty() {
+                Self::fold_stack_layouts(&mut comp.children);
+            }
+            if comp.tag != "StackLayout" {
+                continue;
+            }
+            // current 绑定基名：Interpolation=纯字段名、Expression=表达式原文；否则按静态取值。
+            let binding_base = match comp.attributes.get("current") {
+                Some(AttrValue::Interpolation(name)) => Some(name.clone()),
+                Some(AttrValue::Expression(expr)) => Some(expr.clone()),
+                _ => None,
+            };
+            let static_current = match comp.attributes.get("current") {
+                Some(AttrValue::Number(n, _)) => (*n).max(0.0).round() as usize,
+                _ => 0,
+            };
+            match binding_base {
+                Some(base) => {
+                    for (j, child) in comp.children.iter_mut().enumerate() {
+                        if huiyu_gui_ui::tree::locate::is_floating_component(&child.tag) {
+                            continue;
+                        }
+                        let cond = format!("({base}) != {j}");
+                        let hidden = match child.attributes.get("hidden").and_then(|o| Self::condition_text(o)) {
+                            Some(o) => format!("({o}) || {cond}"),
+                            None => cond,
+                        };
+                        child.attributes.insert("hidden".to_string(), AttrValue::Expression(hidden));
+                    }
+                }
+                None => {
+                    for (j, child) in comp.children.iter_mut().enumerate() {
+                        if huiyu_gui_ui::tree::locate::is_floating_component(&child.tag) {
+                            continue;
+                        }
+                        if j != static_current {
+                            child.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+                        }
+                    }
+                }
+            }
+            comp.attributes.remove("current");
+        }
+    }
+
     /// 把「实际数据行数」写回组件树中指定 Table 的 `item-count`，供布局引擎
     /// （`calculate_content_size` 的 `"Table"` 分支）测算 `height: wrap_content`。
     ///
@@ -4278,8 +4349,18 @@ impl WidgetFactory {
     /// 2. **`{{表达式}}`**：来自 [`AttrValue::Expression`]（入表时已包回花括号），交
     ///    [`huiyu_gui_ui::tree::interp`] 的 AST 求值；任何失败 ⇒ 去重诊断 + `None`，
     ///    **绝不下传** `NaN`/空串去覆盖已有值；
-    /// 3. **反引号模板**：内含若干 `{{...}}` 标记，逐标记走同一条子器，静态文本原样保留
-    ///    （缺字段仍出**空串**，保持历史口径）。
+    /// 3. **反引号模板**：内含若干 `{{...}}` 标记，逐标记走同一条子器，静态文本原样保留。
+    ///
+    /// ⚠ **降级粒度：属性级冻结（定案 A，2026-11-13 用户拍板）**——形态 2/3 里**任一**标记出错
+    /// ⇒ 本函数回 `None` ⇒ **整个属性保持原值**，不下发「其余标记已刷新、失败标记是空洞」的半旧文本。
+    /// 取舍理由：宁可整串旧，也不在用户看得见的文案/颜色/尺寸里留洞（静默错值比短暂陈旧更难查）；
+    /// 代价是失败时同串的其余标记也停在旧值，需等下一次成功求值才一起跟上。
+    /// [`huiyu_gui_ui::tree::interp::render_template`] 那层仍会合成出带空洞的串（它只管合成，
+    /// 冻结发生在这里）——这个分工正是本函数唯一保留的决策点，由常驻门禁
+    /// `template_eval_failure_freezes_the_whole_attribute` 钉住，勿改判为「标记级下发」而不动门禁。
+    ///
+    /// 与冻结**正交**的一条：纯字段缺值**不算失败**（`Ok("")` 且无诊断）⇒ 空串照常下发，
+    /// 既有页面写错字段名时行为逐字不变。
     ///
     /// 本函数取代了 `apply_attr_bindings` 的内联字节扫描与旧的 `eval_layout_expr`（已删）两份
     /// 重复实现——同一套语义此前要维护两处，是「改一处漏一处」的温床（M25·C2 的立项理由）。
@@ -4837,6 +4918,7 @@ impl WidgetFactory {
                 | "Drawer"
                 | "FloatLayout"
                 | "Stack"
+                | "StackLayout"
         )
     }
 
@@ -6500,6 +6582,132 @@ mod tab_inner_binding_tests {
     }
 }
 
+/// M25·V3 覆盖面补钉：**容器内嵌件的表达式登记**（四处登记点里的 Badge / Dialog 两处）。
+///
+/// 此前内嵌件的钉子只覆盖到 ScrollView 一处、且只喂过 `{{纯字段}}`：`Dialog` / `Badge` 两处的
+/// **表达式**（`AttrValue::Expression`）与**反引号模板**（`AttrValue::Template`）形态从来没有
+/// 可测对象（演示页用例数为 0）⇒ 判据只能证明「没测到」而不是「测不到」。本模子把两处
+/// **当前实机口径**钉成常驻门禁，防后续重构把内层表达式静默丢掉；演示页对应的两条用例见
+/// `huiyu-gui-example` 的 `assets/ui/ac/binding_expression.ui`（Badge 内嵌 Label / Dialog 内嵌 Label）。
+#[cfg(test)]
+mod inner_container_binding_tests {
+    use super::*;
+
+    /// 主递归跑完后的七张登记表（只取本模子要断言的四张）。
+    struct Tables {
+        attr: HashMap<u64, Vec<(String, String)>>,
+        layout: HashMap<u64, Vec<(String, String)>>,
+        fields: HashMap<String, u64>,
+        handlers: HashMap<(u64, EventType), String>,
+    }
+
+    fn lay(id: u64, name: &str) -> LayoutResult {
+        LayoutResult { id, name: name.to_string(), x: 0.0, y: 0.0, width: 400.0, height: 120.0, children: Vec::new() }
+    }
+
+    /// 只跑主递归、把登记表原样取出（与 `tab_inner_binding_tests` 同一范式：不建窗口、不跑事件循环）。
+    fn build(root: Component, root_layout: LayoutResult) -> Tables {
+        let mut registry = WidgetRegistry::new();
+        let mut handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut fields: HashMap<String, u64> = HashMap::new();
+        let mut reverse: HashMap<u64, String> = HashMap::new();
+        let mut options: Vec<(String, u64)> = Vec::new();
+        let mut attr: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+
+        WidgetFactory::build_widgets_recursive(
+            &vec![root], &vec![root_layout], &mut registry, &mut handlers, &mut fields,
+            &mut reverse, &mut options, &mut attr, &mut layout,
+            1.0, &HashMap::new(), None,
+        );
+        Tables { attr, layout, fields, handlers }
+    }
+
+    /// Badge 内层 Label 的 `text` / `color` 由表达式驱动 ⇒ 必须按**子件 component.id** 入
+    /// `attr_bindings`（内层件不进主注册表，没有第二条寻址路径）。
+    #[test]
+    fn badge_inner_expression_binding_is_collected() {
+        let mut inner = Component::new("Label".to_string());
+        inner.id = 12;
+        inner.attributes.insert("text".to_string(), AttrValue::Expression(r##"panel > 480 ? "宽面板" : "窄面板""##.to_string()));
+        inner.attributes.insert("color".to_string(), AttrValue::Expression(r##"ok ? "#1f2329" : "#F56C6C""##.to_string()));
+
+        let mut badge = Component::new("Badge".to_string());
+        badge.id = 11;
+        badge.attributes.insert("value".to_string(), AttrValue::Interpolation("count".to_string()));
+        badge.children.push(inner);
+
+        let t = build(badge, lay(11, "Badge"));
+
+        let attrs = t.attr.get(&12).expect("Badge 内层子件的绑定应按**子件 id** 入表，不得静默丢弃");
+        assert!(
+            attrs.contains(&("text".to_string(), r##"{{panel > 480 ? "宽面板" : "窄面板"}}"##.to_string())),
+            "表达式入表需补回 `{{}}`（`wrap_expr_binding` 的定案口径），实际 {attrs:?}"
+        );
+        assert!(attrs.iter().any(|(k, _)| k == "color"), "内层第二条表达式绑定也应入表，实际 {attrs:?}");
+        assert!(!t.layout.contains_key(&12), "非布局属性不得混进 layout_bindings（Badge 内层同样只走 attr 通道）");
+        assert!(
+            !t.fields.contains_key("panel"),
+            "表达式依赖的字段不能进「字段→控件」反查表：一条表达式可同时依赖多字段，塞进去会让任一字段变更都误命中该控件"
+        );
+        // 宿主自身的裸字段绑定仍按主递归口径登记（本测试同时钉住「表达式改造没把形态 1 带跑」）
+        assert_eq!(t.fields.get("count").copied(), Some(11), "Badge 自己的 `value: {{count}}` 应登记到宿主 id");
+    }
+
+    /// Dialog 内层走 `register_dialog_inner_bindings`：反引号模板须按孙件 id 入 `attr_bindings`；
+    /// 而**该内层通道没有 `layout_bindings` 分流**（宿主自己排版内容子件）⇒ 布局类属性的表达式
+    /// 按既有口径不入表。一并钉住这两条，避免后来者误以为内层 `width: {{…}}` 会生效。
+    #[test]
+    fn dialog_inner_expression_binding_is_collected() {
+        let mut label = Component::new("Label".to_string());
+        label.id = 22;
+        label.attributes.insert(
+            "text".to_string(),
+            AttrValue::Template(r##"弹窗内同源计算：{{round(panel / 2)}} · {{ok ? "状态正常" : "状态异常"}}"##.to_string()),
+        );
+        label.attributes.insert("width".to_string(), AttrValue::Expression("panel * 2".to_string()));
+
+        // 内容子件挂在 Dialog 里的 VLayout 下（真实页面的形状）⇒ 登记器必须下钻到孙件
+        let mut btn = Component::new("Button".to_string());
+        btn.id = 23;
+        btn.attributes.insert("@click".to_string(), AttrValue::String("confirm_dlg".to_string()));
+        btn.attributes.insert("@change".to_string(), AttrValue::String("on_dlg_change".to_string()));
+
+        let mut content = Component::new("VLayout".to_string());
+        content.id = 21;
+        content.children.push(label);
+        content.children.push(btn);
+
+        let mut dialog = Component::new("Dialog".to_string());
+        dialog.id = 20;
+        dialog.attributes.insert("visible".to_string(), AttrValue::Bool(false));
+        dialog.children.push(content);
+
+        let t = build(dialog, lay(20, "Dialog"));
+
+        let attrs = t.attr.get(&22).expect("Dialog 内层（嵌在 VLayout 里）的绑定应按孙件 id 入表");
+        assert!(
+            attrs.iter().any(|(k, v)| k == "text" && v.contains("{{round(panel / 2)}}")),
+            "模板需按**原文**入表（消费侧 `eval_binding_expr` 靠 `contains(\"{{\")` 判形态），实际 {attrs:?}"
+        );
+        assert!(
+            !attrs.iter().any(|(k, _)| k == "width"),
+            "内层通道不收布局属性：`width: {{…}}` 在此不入表（宿主自管内容排版，与 ScrollView 通道不同）"
+        );
+        assert!(!t.layout.contains_key(&22), "Dialog 内层没有 layout_bindings 通道（本测把它当差异钉住）");
+        // 回调侧的双口径：@click 不按 id 注册（事件 value 自带 handler 名，走兜底路由），其余事件按 id 直查
+        assert!(
+            !t.handlers.contains_key(&(23, EventType::Click)),
+            "Dialog 内层 @click 默认不按 id 注册（走 value 兜底），钉住现口径以免被误改成双触发"
+        );
+        assert_eq!(
+            t.handlers.get(&(23, EventType::Change)).map(String::as_str),
+            Some("on_dlg_change"),
+            "Dialog 内层非 click 回调应按子件 id 登记"
+        );
+    }
+}
+
 /// Table `height: wrap_content` 的行数回写：数据回填后由 [`WidgetFactory::set_table_row_count`]
 /// 把实际行数写进组件属性树（`item-count`），供 locate 测算内容高度。
 /// 只有声明了 `wrap_content` 的表参与；固定高度的表不受行数影响，也不应触发重排。
@@ -7753,6 +7961,84 @@ mod min_replay_tests {
         assert_ne!(text_of(&min_fx, 23), INIT, "模板绑定确实被推过（否则上面的相等断言全是空集自证）");
     }
 
+    /// **降级粒度定案 A（2026-11-13 用户拍板：属性级冻结）**：混排模板里**任一**标记求值失败
+    /// ⇒ **整个属性保持原值**，绝不下发「其余标记已刷新、失败标记是空洞」的半旧文本。
+    ///
+    /// 为何要单独立一条而不靠判据 5：判据 5 比的是「两条函数终值相等」，两侧同样冻结 ⇒ 它只能
+    /// 保证**不漂移**，保证不了**冻结粒度**。粒度是能被单方面改掉的语义（V3 实机正是发现三层
+    /// 口径不一致才拍板），故必须有一条直接拿「整串旧 vs 带洞下发」当断言对象的门禁。
+    ///
+    /// 三条绑定各自代一种形态，一次跑清三个判点：
+    /// - 31 混排模板（一好一坏）⇒ 整条不动（定案 A 的本体）；
+    /// - 32 整值表达式 ⇒ 整条不动（与 A5 既有口径同一条，不新增行为）；
+    /// - 33 模板但只有纯字段（其中一个缺值）⇒ **照常刷新**：缺值不算失败，不得被误扇进冻结。
+    #[tokio::test]
+    async fn template_eval_failure_freezes_the_whole_attribute() {
+        let fx = register(
+            &[31, 32, 33],
+            &[
+                (31, "text", "共 {{total}} 项 · 已用 {{round(used / total * 100)}}%"),
+                (32, "text", "{{used / total}}"),
+                (33, "text", "[{{total}}/{{no_such}}]"),
+            ],
+            &[],
+            &[("total", "20"), ("used", "6")],
+            None,
+        );
+
+        // 首轮全部可求值：三条都推一次。
+        let first = WidgetFactory::apply_attr_bindings_min(fx.view_id).await;
+        assert!(first.applied, "首轮必须真的执行");
+        assert_eq!(first.calls, 3, "首轮三条绑定都应下发，实际 {first:?}");
+        let ok_31 = text_of(&fx, 31);
+        assert_eq!(ok_31, "共 20 项 · 已用 30%", "先确认整句确实推上去过（否则下面的「不变」是空集自证）");
+        let ok_32 = text_of(&fx, 32);
+        assert_ne!(ok_32, INIT, "整值表达式首轮应正常下发");
+        assert_eq!(text_of(&fx, 33), "[20/]", "纯字段缺值出空串但不算失败 ⇒ 整句照常下发");
+
+        // total 置 0 ⇒ 31 的第二个标记除零、32 整值失败；33 只引用纯字段，仍应刷新。
+        fx.set("total", "0");
+        let second = WidgetFactory::apply_attr_bindings_min(fx.view_id).await;
+        assert!(second.applied);
+        assert_eq!(
+            second.calls, 1,
+            "定案 A：失败的两条不得产生任何 set_widget_attr（带洞文本不能下屏），实际 {second:?}"
+        );
+        assert_eq!(text_of(&fx, 31), ok_31, "定案 A：模板里任一标记失败 ⇒ 整属性保持原值，不下带洞文本");
+        assert_eq!(text_of(&fx, 32), ok_32, "整值表达式失败同样整条不动");
+        assert_eq!(text_of(&fx, 33), "[0/]", "未失败的模板不得被连带冻结（缺值 ≠ 失败）");
+
+        // 反向确认：冻结发生在**下发口**而不是解释器里——库层仍会合成出带空洞的串。
+        // 这条把「为何需要单独的粒度门禁」写在代码里：拿 render_template 的输出直接上屏就错。
+        const SRC: &str = "共 {{total}} 项 · {{used / total}}";
+        let (composed, had_diag) = {
+            // 字段表的守卫不能跨过下面的求值调用：MapView::get_field 锁的是同一张表，
+            // 持着它再叫 get_field 就是自锁。
+            let fields = fx.fields.lock().unwrap();
+            let get = |n: &str| -> Option<String> { fields.get(n).cloned() };
+            let (s, d) = huiyu_gui_ui::tree::interp::render_template(SRC, &get);
+            (s, d.is_some())
+        };
+        assert!(had_diag, "除零应回报诊断");
+        assert_eq!(composed, "共 0 项 · ", "库层只负责合成：失败标记在串里留空洞");
+        let view: Box<dyn View> = Box::new(MapView {
+            fields: fx.fields.clone(),
+            dirty: None,
+            cleared: Arc::new(Mutex::new(Vec::new())),
+        });
+        assert_eq!(
+            WidgetFactory::eval_binding_expr(&view, SRC),
+            None,
+            "下发口按定案 A 冻成整条不动（同一段原文：库层合成出带洞串，下发层回 None）"
+        );
+
+        // 恢复可用值后必须重新推得动（冻结不得把绑定烧死：快照记的是字段值，不是推送成败）。
+        fx.set("total", "8");
+        let third = WidgetFactory::apply_attr_bindings_min(fx.view_id).await;
+        assert_eq!(third.calls, 3, "恢复后三条都应重新下发（含未失败的 33），实际 {third:?}");
+        assert_eq!(text_of(&fx, 31), "共 8 项 · 已用 75%", "求值恢复后整句必须跟上，不得永久停在旧值");
+    }
+
     /// **判据 6（三档交叉）的执行侧读数**：`view_dirty_fields` 的三态必须严格区分
     /// 「未参与（未知）」与「参与且无脏字段」，且脏集只在**真的回灌过**之后才清。
     ///
@@ -8564,6 +8850,260 @@ mod conditional_branch_tests {
             huiyu_gui_ui::tree::locate::is_hidden_component(b),
             "mode=0 时 else 支 B 应隐藏——若此断言变红，即复现『互斥分支全显』真机缺陷（写回后 attr_bool 判不出 String）"
         );
+    }
+}
+
+/// M29·G4 `StackLayout` 构建期折叠（`fold_stack_layouts`）：非当前页折叠成 `hidden`。
+///
+/// 覆盖：绑定档逐页 `hidden: 表达式` 形态、静态档 `Bool(true)`、缺省页 0、浮层子件跳过、
+/// 与子件原有 `hidden` 并存、递归下探、幂等；以及**判据5 懒渲染端到端**（折叠 → 登记 layout_bindings
+/// → 解析当前页 → substitute → 真实 `is_hidden_component` 截断 → `build_widgets_recursive` 只建当前页）。
+#[cfg(test)]
+mod stack_layout_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::interp;
+    use huiyu_gui_ui::tree::locate::is_hidden_component;
+
+    fn fmap(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    fn page(id: u64, text: &str) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.id = id;
+        c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+        c
+    }
+
+    /// 造一个 `StackLayout`（id=1），`current` 取值由入参给（可为 `None` = 未写）。
+    fn stack(current: Option<AttrValue>, n: usize) -> Component {
+        let mut s = Component::new("StackLayout".to_string());
+        s.id = 1;
+        if let Some(v) = current {
+            s.attributes.insert("current".to_string(), v);
+        }
+        s.children = (0..n).map(|j| page(10 + j as u64, &format!("p{j}"))).collect();
+        s
+    }
+
+    fn hidden_expr(c: &Component) -> Option<String> {
+        match c.attributes.get("hidden") {
+            Some(AttrValue::Expression(e)) => Some(e.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn binding_current_folds_each_page_to_hidden_expression() {
+        // current: {{page}}（Interpolation）⇒ 每页折叠为 `hidden: (page) != 下标`、current 被移除。
+        let mut comps = vec![stack(Some(AttrValue::Interpolation("page".into())), 3)];
+        WidgetFactory::fold_stack_layouts(&mut comps);
+        let s = &comps[0];
+        assert!(s.attributes.get("current").is_none(), "折叠后须移除 current");
+        for j in 0..3usize {
+            assert_eq!(
+                hidden_expr(&s.children[j]).as_deref(),
+                Some(format!("(page) != {j}").as_str()),
+                "第 {j} 页 hidden 表达式应为 (page) != {j}"
+            );
+        }
+    }
+
+    #[test]
+    fn static_current_hides_others_without_binding() {
+        // current: 1（Number）⇒ 非第 1 页直接 hidden: Bool(true)，第 1 页不写 hidden、无绑定。
+        let mut comps = vec![stack(Some(AttrValue::Number(1.0, None)), 3)];
+        WidgetFactory::fold_stack_layouts(&mut comps);
+        let s = &comps[0];
+        assert!(s.attributes.get("current").is_none());
+        assert!(matches!(s.children[0].attributes.get("hidden"), Some(AttrValue::Bool(true))));
+        assert!(s.children[1].attributes.get("hidden").is_none(), "当前页不应被写 hidden");
+        assert!(matches!(s.children[2].attributes.get("hidden"), Some(AttrValue::Bool(true))));
+    }
+
+    #[test]
+    fn absent_current_defaults_to_first_page() {
+        // 未写 current ⇒ 静态缺省页 0：仅第 0 页可见。
+        let mut comps = vec![stack(None, 3)];
+        WidgetFactory::fold_stack_layouts(&mut comps);
+        let s = &comps[0];
+        assert!(s.children[0].attributes.get("hidden").is_none());
+        assert!(matches!(s.children[1].attributes.get("hidden"), Some(AttrValue::Bool(true))));
+        assert!(matches!(s.children[2].attributes.get("hidden"), Some(AttrValue::Bool(true))));
+    }
+
+    #[test]
+    fn floating_child_is_skipped_by_fold() {
+        // 浮层子件（Popup）不受 current 约束：折叠不得给它写 hidden。
+        let mut s = stack(Some(AttrValue::Number(0.0, None)), 2);
+        let mut pop = Component::new("Popup".to_string());
+        pop.id = 99;
+        s.children.push(pop);
+        let mut comps = vec![s];
+        WidgetFactory::fold_stack_layouts(&mut comps);
+        assert!(
+            comps[0].children[2].attributes.get("hidden").is_none(),
+            "浮层子件必须跳过折叠（保持 overlay 可见）"
+        );
+    }
+
+    #[test]
+    fn fold_preserves_existing_hidden_of_page() {
+        // 子件原有 `hidden: {{flag}}` 与折叠条件并存 ⇒ 合成 `(flag) || (page) != 下标`。
+        let mut s = stack(Some(AttrValue::Interpolation("page".into())), 2);
+        s.children[1]
+            .attributes
+            .insert("hidden".to_string(), AttrValue::Interpolation("flag".into()));
+        let mut comps = vec![s];
+        WidgetFactory::fold_stack_layouts(&mut comps);
+        assert_eq!(hidden_expr(&comps[0].children[1]).as_deref(), Some("(flag) || (page) != 1"));
+    }
+
+    #[test]
+    fn fold_recurses_into_nested_stack() {
+        // 嵌套：外层 StackLayout 的子件里又有一个 StackLayout，两层都须折叠。
+        let mut inner = stack(Some(AttrValue::Number(1.0, None)), 2);
+        inner.id = 5;
+        let mut outer = Component::new("StackLayout".to_string());
+        outer.id = 1;
+        outer.attributes.insert("current".to_string(), AttrValue::Number(0.0, None));
+        // 外层第 0 页 = 一个普通 Label，第 1 页 = 内层 StackLayout。
+        let mut head = page(7, "head");
+        head.id = 7;
+        outer.children.push(head);
+        outer.children.push(inner);
+        let mut comps = vec![outer];
+        WidgetFactory::fold_stack_layouts(&mut comps);
+        // 外层：静态页 0 ⇒ 第 1 页（内层 Stack）整体被写 Bool(true) hidden。
+        assert!(matches!(comps[0].children[1].attributes.get("hidden"), Some(AttrValue::Bool(true))));
+        // 内层：静态页 1 ⇒ 内层第 0 页 hidden、第 1 页不写；内层 current 已移除。
+        let nested = &comps[0].children[1];
+        assert!(nested.attributes.get("current").is_none(), "内层 current 也应被移除");
+        assert!(matches!(nested.children[0].attributes.get("hidden"), Some(AttrValue::Bool(true))));
+        assert!(nested.children[1].attributes.get("hidden").is_none());
+    }
+
+    #[test]
+    fn fold_binding_output_form_is_pinned() {
+        // 钉住绑定档折叠的确切输出形态（三页各自的 hidden 表达式）。生产里每个视图只在 register
+        // 时跑一遍 `fold_stack_layouts`，重建克隆的是已折叠树、不再跑本 pass，故不涉及幂等。
+        let comps = {
+            let mut c = vec![stack(Some(AttrValue::Interpolation("page".into())), 3)];
+            WidgetFactory::fold_stack_layouts(&mut c);
+            c
+        };
+        let exprs: Vec<Option<String>> = comps[0].children.iter().map(hidden_expr).collect();
+        assert_eq!(
+            exprs,
+            vec![
+                Some("(page) != 0".into()),
+                Some("(page) != 1".into()),
+                Some("(page) != 2".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn mutual_exclusivity_at_eval_time_only_current_page_visible() {
+        // 折叠出的是运行期 hidden 表达式 ⇒ 每个 page 取值下恰有一页可见。
+        let mut comps = vec![stack(Some(AttrValue::Interpolation("page".into())), 3)];
+        WidgetFactory::fold_stack_layouts(&mut comps);
+        let kids = &comps[0].children;
+        for current in 0..3usize {
+            let fields = fmap(&[("page", current.to_string().as_str())]);
+            let get = |n: &str| -> Option<String> { fields.get(n).cloned() };
+            let visible: Vec<usize> = (0..3)
+                .filter(|&j| {
+                    let e = hidden_expr(&kids[j]).unwrap();
+                    match interp::ast_of(&e) {
+                        Ok(ast) => match interp::eval(&ast, &get) {
+                            Ok(v) => v.to_string() != "true",
+                            Err(_) => true,
+                        },
+                        Err(_) => true,
+                    }
+                })
+                .collect();
+            assert_eq!(visible, vec![current], "page={current} 应仅第 {current} 页可见，实得 {visible:?}");
+        }
+    }
+
+    #[test]
+    fn judged_lazy_render_only_current_page_builds_widget() {
+        // 判据5 端到端（懒渲染计数 hook）：3 页 StackLayout current:{{page}}，走
+        // 折叠 → build_widgets_recursive 登记 layout_bindings → 解析 page=1 → substitute_layout_attrs
+        // → 真实 is_hidden_component 截断 → 再跑一次 build_widgets_recursive，注册表里
+        // **只有当前页建件**（非当前页不建控件），证明「不进渲染」。
+        let mut comps = vec![stack(Some(AttrValue::Interpolation("page".into())), 3)];
+        WidgetFactory::fold_stack_layouts(&mut comps);
+
+        let layout_of = |id: u64| LayoutResult { id, name: "Label".into(), x: 0.0, y: 0.0, width: 100.0, height: 50.0, children: vec![] };
+        let stack_layout = LayoutResult {
+            id: 1,
+            name: "StackLayout".into(),
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+            children: vec![layout_of(10), layout_of(11), layout_of(12)],
+        };
+
+        // 第一遍登记（折叠后 hidden 仍是未解析 Expression）：三页 hidden 都应进 layout_bindings。
+        let mut registry = WidgetRegistry::new();
+        let mut ch: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse: HashMap<u64, String> = HashMap::new();
+        let mut options: Vec<(String, u64)> = Vec::new();
+        let mut attr_b: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_b: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        WidgetFactory::build_widgets_recursive(
+            &comps, std::slice::from_ref(&stack_layout), &mut registry, &mut ch, &mut bindings,
+            &mut reverse, &mut options, &mut attr_b, &mut layout_b, 1.0, &HashMap::new(), None,
+        );
+        for j in [10u64, 11, 12] {
+            assert!(
+                layout_b.get(&j).map(|v| v.iter().any(|(k, _)| k == "hidden")).unwrap_or(false),
+                "第 {} 页 hidden 应分流进 layout_bindings", j - 10
+            );
+        }
+
+        // 解析 page=1 走与生产同一出口（render_template），组装 resolved 后 substitute 写回具体值。
+        let fields = fmap(&[("page", "1")]);
+        let get = |n: &str| -> Option<String> { fields.get(n).cloned() };
+        let mut resolved: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        for (id, attrs) in &layout_b {
+            for (name, expr) in attrs {
+                if name != "hidden" {
+                    continue;
+                }
+                let (out, diag) = interp::render_template(expr, &get);
+                if diag.is_none() {
+                    resolved.entry(*id).or_default().push((name.clone(), out));
+                }
+            }
+        }
+        WidgetFactory::substitute_layout_attrs(&mut comps, &resolved);
+
+        // 真实截断：page=1 时仅第 1 页未被隐藏。
+        assert!(is_hidden_component(&comps[0].children[0]), "page=1 时第 0 页应判为 hidden");
+        assert!(!is_hidden_component(&comps[0].children[1]), "page=1 时第 1 页应可见");
+        assert!(is_hidden_component(&comps[0].children[2]), "page=1 时第 2 页应判为 hidden");
+
+        // 重建计数 hook：对折叠+回填后的树再跑一次 build_widgets_recursive，非当前页不建件。
+        let mut reg2 = WidgetRegistry::new();
+        let mut ch2: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut b2 = HashMap::new();
+        let mut r2 = HashMap::new();
+        let mut o2 = Vec::new();
+        let mut ab2: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut lb2: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        WidgetFactory::build_widgets_recursive(
+            &comps, std::slice::from_ref(&stack_layout), &mut reg2, &mut ch2, &mut b2,
+            &mut r2, &mut o2, &mut ab2, &mut lb2, 1.0, &HashMap::new(), None,
+        );
+        assert!(reg2.get(11).is_some(), "当前页 id=11 必须建件");
+        assert!(reg2.get(10).is_none(), "非当前页 id=10 不得建件（懒渲染判据5）");
+        assert!(reg2.get(12).is_none(), "非当前页 id=12 不得建件（懒渲染判据5）");
     }
 }
 

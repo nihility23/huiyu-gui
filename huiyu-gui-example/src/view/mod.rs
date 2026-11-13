@@ -24,6 +24,12 @@ pub mod conditional_branch;
 pub mod layout_parity;
 // M29·G1c 主轴分布与 gravity 简写实机页（justify-content 六档 + gravity 逐轴回落链，五处同步的 ⑤）
 pub mod layout_justify;
+// M29·G2 换行 flex-wrap 实机页（HLayout/VLayout 折行 + line-spacing 逐行分布 + 四条退化，五处同步的 ⑤）
+pub mod flex_wrap;
+// M29·G4 叠放 StackLayout 实机页（current 只渲染当前页的懒渲染 + 绑定/静态两档，五处同步的 ⑤）
+pub mod stack_layout;
+// M29·G1b 自绘容器对齐实机页（gravity/justify-content 落进 List 行模板，页面侧金标读回宿主落位，五处同步的 ⑤）
+pub mod layout_selfdraw;
 pub mod repeater;
 pub mod custom_component;
 pub mod borderless_window;

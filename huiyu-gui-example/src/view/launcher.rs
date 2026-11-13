@@ -82,6 +82,15 @@ impl Launcher {
     /// 主轴分布与 gravity 简写：`justify-content` 六档 + `gravity` 逐轴回落链的独立演示页
     /// （M29·G1c，五处同步的 ⑤，见 view/layout_justify.rs）
     #[callback] pub async fn goto_layout_justify(&mut self) { enter("ui/ac/layout_justify"); }
+    /// 换行 flex-wrap：`HLayout`/`VLayout` 主轴折行 + `line-spacing` 逐行分布的独立演示页
+    /// （M29·G2，五处同步的 ⑤，见 view/flex_wrap.rs）
+    #[callback] pub async fn goto_flex_wrap(&mut self) { enter("ui/ac/flex_wrap"); }
+    /// 叠放 StackLayout：`current` 只渲染当前页的懒渲染演示页（绑定/静态两档）
+    /// （M29·G4，五处同步的 ⑤，见 view/stack_layout.rs）
+    #[callback] pub async fn goto_stack_layout(&mut self) { enter("ui/ac/stack_layout"); }
+    /// 自绘容器对齐：`gravity`/`justify-content` 落进 List 行模板（宿主绘制循环）的演示页
+    /// （M29·G1b，五处同步的 ⑤，见 view/layout_selfdraw.rs）
+    #[callback] pub async fn goto_layout_selfdraw(&mut self) { enter("ui/ac/layout_selfdraw"); }
     #[callback] pub async fn goto_custom_component(&mut self) { enter("ui/ac/custom_component"); }
     #[callback] pub async fn goto_microphone(&mut self) { enter("ui/ac/microphone"); }
     #[callback] pub async fn goto_network(&mut self) { enter("ui/ac/network"); }

@@ -1064,7 +1064,7 @@ Dialog {
 | `border-width` / `border-color` | 分别设置边框宽度 / 颜色 |
 | `border-radius` | 圆角半径（像素） |
 | `h-align` / `v-align` | 交叉轴落位与内容对齐：水平 `left/center/right`、垂直 `top/center/bottom`（**没有** `start` / `end` / `stretch` 这几档，写了按「未声明」逐级回落）；`gravity` / `align` 是这两轴的双轴复合简写。消费面与不适用清单见 [§7.7](#77-自绘容器的统一布局口径) |
-| `gravity` / `align` | `h-align` + `v-align` 的**双轴复合简写**：`center` 定两轴，`left` / `right` 只定水平，`top` / `bottom` 只定垂直，组合值 `"left\|bottom"` 需**加引号**；逐轴回落链「子件显式 > 子件简写 > 容器显式 > 容器简写 > left/top」，主引擎与 9 类自绘容器同一出口（M29·G1b） |
+| `gravity` / `align` | `h-align` + `v-align` 的**双轴复合简写**：`center` 定两轴，`left` / `right` 只定水平，`top` / `bottom` 只定垂直，组合值裸写 `left\|bottom` 与引号版 `"left\|bottom"` **等价生效**（M29·G7；裸写时 `\|` 两侧不得留空格，要带空格用引号版）；逐轴回落链「子件显式 > 子件简写 > 容器显式 > 容器简写 > left/top」，主引擎与 9 类自绘容器同一出口（M29·G1b） |
 | `justify-content` | **主轴**剩余空间分配：`start`（缺省）/ `end` / `center` / `"space-between"` / `"space-around"` / `"space-evenly"`；`HLayout` / `VLayout` 与自绘容器的流式内容都消费，与 `weight` 互斥，容器 `wrap_content` 或有 `match_parent` 子件时自动退化 |
 | `hidden` | 通用显隐位：不渲染、不占布局空间、不建控件、不参与交互，且**级联**整棵子树（与 `visible` 的区别见 [§7.7](#77-自绘容器的统一布局口径)） |
 | `visible` | 是否可见：`true` / `false`（保留实例，仅切换显示） |
@@ -1251,8 +1251,10 @@ Label { text: {{min(panel, 320)}} / {{clamp(panel, 200, 400)}} / {{upper(keyword
 
 **失败口径（绝不 panic）**：语法错 / 未知字段 / 未知函数 / 实参个数不符 / 除零 / `clamp` 越界 ⇒
 一条**进程级去重**的 `warn` + 该属性**保持原值**；除零**绝不下传 NaN**（NaN 进布局会污染整页）。
-模板混排里某个标记失败只让那一个标记出空串，整句照常下发、其余标记不受影响。纯字段名缺失仍出
-**空串**且不出诊断（与改造前逐字节一致 ⇒ 既有页面零行为变化）。
+**降级粒度是属性级冻结**：模板混排里**任一**标记失败 ⇒ **整句**保持原值（同串其余标记一起旧），
+绝不下发带空洞的半旧文本——宁可整串旧，不给用户看半截（解释器层仍只负责「合成 + 回报诊断」，
+冻结发生在下发出口 `eval_binding_expr`；常驻门禁 `template_eval_failure_freezes_the_whole_attribute`）。
+纯字段名缺失**不算失败** ⇒ 仍出**空串**且不出诊断（与改造前逐字节一致 ⇒ 既有页面零行为变化）。
 
 **值怎么上屏**：回调收尾是「三段 + 脏集」的最小回灌（① 标量绑定按字段快照只推变化过的字段
 ② 布局重排复用同一判据作前置门 ③ 行数据回灌按事件档位与脏集折 Skip / Only / Full），
@@ -3801,9 +3803,10 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 ## 12. Roadmap
 
 完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（**当前进行中：
-M25 · 表达式绑定与字段级最小回灌**（A/B/C 三组与判据 1–8 已于 2026-11-11 交付并进常驻无头门禁，
-余 V1–V3 实机取证）、**M29 · 布局能力补齐**（G0 + G1 已于 2026-11-10 交付归档）与 **M39 · 条件分支指令
+M29 · 布局能力补齐**（G0/G1/G1b/G1c/G3 已于 2026-11-11 交付归档，G2/G4/G7 已于 2026-11-13 交付、G1b 余项同批补齐，M29 仅剩 G5/G6）与 **M39 · 条件分支指令
 if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）；
+**M25 · 表达式绑定与字段级最小回灌**已于 2026-11-13 关闭，整章归档
+[RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)；
 2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力
 整批登记为 **M26–M37**，判据已定、开工顺序待点名（M29 已被点名并部分交付），其中 M28 / M30 / M37 含未拍板不得开工的前置项；
 2026-11-09 曾按用户指示将当时全部里程碑关闭）；已完成基线、各里程碑全记录与余项销项明细
@@ -3918,15 +3921,13 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   `Event::stop_propagation` + DSL `stop-propagation` 属性（catalog `UNIVERSAL_ATTRS`）+ `global_api`
   双通道门面（core 631 测全绿；example 演示页 `ac/bubble_stop`）；N1–N4 维持已定案
   （不做预设组件默认阻断，保持零行为变化），⑤ 实机手感随 2026-11-09 关闭结清
-- **M25 · 表达式绑定与字段级最小回灌（P1，进行中）**：2026-11-10 立项（触发来源：对照 QML 能力盘点的
+- **M25 · 表达式绑定与字段级最小回灌（P1，已关闭 2026-11-13）**：2026-11-10 立项（触发来源：对照 QML 能力盘点的
   选型结论）。目标两半同批——`{{}}` 支持表达式（四则/比较/逻辑/三元/白名单函数，独立子词法器绕开主
   skip 表吞 `,` 与未知字符 panic 两处硬约束）+ 回调收尾由「全量绑定重放 + 全量行数据回灌」降为
   **按字段最小回灌**（标量走值快照自动 diff，集合走 `mark_dirty` 显式脏集；高频档分案不动 M23 定案）。
-  **A0 为前置记账档**：先把 `perf|callback` 的 `bindings=` 拆成 `attr=`/`layout=`/`sync=` 三栏并按实测
-  占比决定 B 组深度。**交付状态（2026-11-11）**：A/B/C 三组全量交付、判据 1–8 全绿进常驻门禁；
-  但 A0 的三页 before 数字**未实机采集** ⇒「占比 < 20% 即收缩 B 组」阈值未经核算，B 组按原范围全量交付，
-  降幅判定改用结构性计数（`replay_calls` vs 全量 `calls`）——实机读数仍欠在 V1，不达标即回退 B2/B3。
-  范围与判据见 [Roadmap.md · M25](huiyu-gui/roadmap/Roadmap.md#m25--表达式绑定与字段级最小回灌p1进行中)
+  **A/B/C 三组全量交付**、判据 1–8 全绿（最新：core 711 passed、workspace 1180 passed）；
+  定案 A（属性级冻结）已落地；实机取证 V1/V2/V3 全部达标；Badge 穿透缺陷已修复并进常驻门禁。
+  整章归档见 [RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)
 - **M26–M37 · 对照 QML 盘点立项批次（2026-11-10 登记，M29 已部分开工）**：P0–P3 四档 + 布局 L1/L2/L3 整批立项，
   各条含「触发来源 / 现状核实（带行号）/ 条目 / 可执行判据 / 五处同步适用性 / 边界与不做」。
   批次通用口径（五处同步适用性判法、与 M25 的依赖、既有定案不复推清单）与建议开工顺序见
@@ -3959,11 +3960,16 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   —— `Table` 列单元格模板 / `Splitter` 面板自身 ratio 分配 / `ScrollView` 内 `GridLayout`·`PathLayout`
   —— 已在 `documents/container.md` 的「不适用清单」明确登记。归档见
   [RoadmapFinished · M29 G1b](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分g1b-自绘容器接入2026-11-11)；
-  该档余项为 ⑤ 演示页与判据 1 实机重跑，均留在 Roadmap）。
-  待开工：G2 换行（含容器 `wrap_content`
-  尺寸估算同批改）、G4 懒切页
-  `StackLayout`、G5 `Row`/`Column` 别名（**立项口径经核实为假，定档前不得开工**）、G6 `opacity` 接线、
-  G7 词法器放开 `|`（组合值裸写自 M25·A5 起**不再 panic**，而是**静默不生效**，故仍必须加引号）。
+  该档余项 ⑤ 演示页（`ac/layout_selfdraw`：用 `List` 行模板现场画 gravity/justify 两把尺子，页面侧金标经
+  `List::get_clicked_child` 读回子件落位、与 core 无头金标逐位相等）与判据 1 实机重跑（`verify_layout_parity.ps1`
+  修脚本抢早 0×0 句柄 bug 后于 Windows 本机跑通、四宿主等值图证）均已于 2026-11-13 补齐）。
+  **G2 换行 / G4 懒切页 `StackLayout` / G7 词法器放开 `|` 已于 2026-11-13 交付**——G2：`flex-wrap` + `line-spacing`
+  让 `HLayout`/`VLayout` 主轴折行（`VLayout` 为分列）、`wrap_content` 尺寸估算同批按行数扩展，四条退化静默退单行，
+  五条金标 + 演示页 `ac/flex_wrap`；G4：新增 `StackLayout` tag + `current`，构建期把非当前页折叠成 `hidden` ⇒
+  只布局并只渲染当前页（判据 5 端到端计数测 `judged_lazy_render_only_current_page_builds_widget`；定案「切走的页**重建**」
+  与原文「建议存活」相反、输入态切走即丢已写进文档）+ 演示页 `ac/stack_layout`；G7：`tokenizer.rs` 加 `PipeIdent`
+  让裸写 `left|bottom` 与引号版等价生效（金标 `composite_gravity_value_bare_form_takes_effect`，⚠ 裸写 `\|` 两侧不得留空格）。
+  待开工仅剩：**G5 `Row`/`Column` 别名**（**立项口径经核实为假，定档前不得开工**）、**G6 `opacity` 接线**。
   见 [Roadmap.md · M29](huiyu-gui/roadmap/Roadmap.md#m29--布局能力补齐p1进行中)
 - **M30 · 锚点布局体系（P2，待拍板）**：类 QML `anchors` 的关系定位（`anchor-*-to` / `anchor-margin-*` /
   `fill-to` / `center-in`），使窗口任意缩放不破版；需依赖图求解 + 环检测，落点在 `locate` 之前。

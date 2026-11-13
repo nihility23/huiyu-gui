@@ -1428,6 +1428,28 @@ impl WidgetRegistry {
                         return;
                     }
                 }
+                // Badge：M25·V3 实机补口——**直接放在页面上**（不在 ScrollView 内）的 Badge，其内容
+                // 子件同样由宿主内部创建并持有（`content_widgets`、不进主注册表），登记侧
+                // （`register_badge_inner_bindings`）一直按子件 id 收着 `{{}}`/表达式绑定，但此前本兜底
+                // 循环**没有 Badge 分支**：`Badge::set_child_attr` 全仓唯一调用点在
+                // `ScrollView::set_inner_widget_attr` 里（只覆盖「嵌在 ScrollView 内的 Badge」）。于是
+                // 顶层 Badge 的内层绑定「登记了却永不下发」，内层文本恒停在构建期初值（实机表现为
+                // 内层 Label 只画出空文本），且因不走主注册表而毫无 WARN 日志——静默缺口。
+                // Badge 本体在主注册表内、其 `render` 连内容子件一起画，故与 ScrollView 同侧：仅需把
+                // 宿主登记为脏，不必 Overlay 重注册。
+                if let Some(badge) = w.as_any_mut().downcast_mut::<crate::component::widget::badge::Badge>() {
+                    if badge.set_child_attr(id, attr_name, value) {
+                        if inner_changed {
+                            self.dirty_widgets.insert(*sid);
+                            // 内层文本变短时的残影防护：与上面顶层 Label 的 `text_changed → 全量帧`同一条
+                            // 铁律（子件底色多为继承而来、不自铺清除条带，增量重绘擦不掉旧字形尾部）。
+                            if attr_name == "text" {
+                                self.needs_full_render = true;
+                            }
+                        }
+                        return;
+                    }
+                }
             }
         }
     }
@@ -14268,6 +14290,35 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             tracing::debug!("Created FrameLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
             Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
         }
+        "StackLayout" => {
+            // M29·G4 叠放容器：与 BoxLayout/FrameLayout 同族，自身仅绘背景/边框/阴影；
+            // 子件由框架主递归按需创建（非当前页已在构建期 fold 成 hidden，不进入本递归）。
+            let mut layout = crate::component::widget::layout::Layout::new(
+                crate::component::widget::layout::LayoutType::StackLayout,
+                layout.x, layout.y, layout.width, layout.height
+            );
+            
+            if let Some(bg_color) = get_attr_color_style(component, "background") {
+                layout.set_background_style(bg_color);
+            } else if let Some(bg_color) = get_attr_color_style(component, "background-color") {
+                layout.set_background_style(bg_color);
+            }
+            
+            if let Some((width, color)) = get_attr_border(component) {
+                layout.set_border(width, color);
+            } else if let Some(bc) = get_attr_color_style(component, "border-color") {
+                let bw = get_attr_float(component, "border-width").unwrap_or(1.0);
+                layout.set_border_style(bw, bc);
+            }
+            
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                layout.set_border_radius(radius);
+            }
+            
+            layout.box_shadow = get_attr_box_shadow(component);
+            tracing::debug!("Created StackLayout at ({}, {}) size ({}, {})", layout.x, layout.y, layout.width, layout.height);
+            Some(Arc::new(Mutex::new(Box::new(layout) as Box<dyn Widget>)))
+        }
         "CheckBox" => {
             let text = get_attr_string(component, "text").unwrap_or_default();
             let checked = get_attr_bool(component, "checked").unwrap_or(false);
@@ -17132,6 +17183,41 @@ mod with_widget_by_id_tests {
         }
         assert!(reg.needs_full_render, "页内件改动应请求整帧重绘");
         assert!(reg.dirty_widgets.contains(&1), "宿主 Tab 应被标脏");
+    }
+
+    /// M25·V3 绑定重放穿透（顶层 Badge）：Badge 的内容子件不进主注册表，且**不在** ScrollView 内时
+    /// 历史上无任何穿透路径（`Badge::set_child_attr` 唯一旧调用点在 ScrollView 的二跳里），
+    /// 导致内层 `{{}}`/表达式绑定只登记不下发。本钉住「按子件 id 下发能真的落到内层 Label」。
+    #[test]
+    fn set_widget_attr_penetrates_top_level_badge_child() {
+        use crate::component::widget::badge::Badge;
+        use crate::component::widget::label::Label;
+
+        let inner: WidgetPtr = Arc::new(Mutex::new(Box::new(Label::new(16.0, 26.0, "窄面板")) as Box<dyn Widget>));
+        let mut badge = Badge::new(10.0, 20.0, 96.0, 34.0);
+        badge.value = "2".to_string();
+        badge.set_children(vec![(8181, inner.clone())]);
+        let mut reg = WidgetRegistry::new();
+        reg.insert(77, Arc::new(Mutex::new(Box::new(badge) as Box<dyn Widget>)));
+
+        reg.set_widget_attr(8181, "text", "宽面板");
+
+        {
+            let w = inner.lock().unwrap();
+            let l = w.as_any().downcast_ref::<Label>().expect("内层子件应为 Label");
+            assert_eq!(l.text, "宽面板", "穿透写入应落到顶层 Badge 的内层 Label");
+        }
+        assert!(reg.dirty_widgets.contains(&77), "宿主 Badge 应被标脏（其 render 连内容一起画）");
+        assert!(reg.needs_full_render, "内层文本变更应请求整帧重绘防残影");
+
+        // 零回归：未知 id 仍不得误命中（不得把宿主自身当内容子件改写）
+        reg.set_widget_attr(9999, "text", "x");
+        {
+            let host_ptr = reg.get(77).unwrap();
+            let host = host_ptr.lock().unwrap();
+            let b = host.as_any().downcast_ref::<Badge>().unwrap();
+            assert_eq!(b.content_count(), 1, "未命中不应改变内容子件数量");
+        }
     }
 
     /// M15·C2 命令寻址第三路径：主注册表与插槽 ScrollView 内部都未命中时，

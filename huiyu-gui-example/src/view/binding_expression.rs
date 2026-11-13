@@ -13,13 +13,19 @@
 //!    ——一句里多个标记，全部经同一条出口 `interp::render_template`（M25·C2 收口，此前有两份重复扫描）。
 //! 4. **函数白名单**：`min max abs clamp round floor ceil sgn len upper lower trim fmt`（定长表，
 //!    未知名 ⇒ 诊断）。本页用到 `round / min / clamp / len / upper / trim`。
+//! 5. **容器内嵌件**：`ScrollView` / `Badge` / `Dialog` 三处的内容子件由宿主内部创建、不进主
+//!    注册表，历史上内层 `{{}}` 静默不绑定 ⇒ 四处登记点里的另三处各钉一枚实机钉子（内层表达式
+//!    与页面顶层同源同一条下发通道，经宿主的 `set_inner_widget_attr` 穿透）。
 //!
 //! ## 失败口径（A5：绝不 panic、绝不下传 NaN）
 //!
-//! 「total = 0」按钮把 `total` 置零，让模板里的 `used / total` 触发**除零**：
-//! 该标记出**一条去重诊断**、整句保持上一次文本，其余标记照常渲染；表达式里出现的 `-` 现在按
+//! 「total = 0」按钮把 `total` 置零，让模板里的 `used / total` 触发**除零**：按**属性级冻结**
+//! （定案 A，2026-11-13 拍板），一句里**任一**标记失败 ⇒ **整句**保持上一次文本（三个标记一起旧），
+//! 绝不下发带空洞的半旧文本；恢复 `total`（重置）后整句一起跟上。表达式里出现的 `-` 现在按
 //! **减法**解释（改造前 `{{w-20}}` 被整体当字段名 ⇒ 静默空值）。语法错 / 未知字段同理：
-//! 属性**保持原值**，不会把空串或 NaN 写进布局。
+//! 属性**保持原值**，不会把空串或 NaN 写进布局。解释器层（`interp::render_template`）仍只负责
+//! 「纯合成 + 回报诊断」，冻结发生在下发侧 `WidgetFactory::eval_binding_expr`；钉它的常驻门禁是
+//! core 侧 `template_eval_failure_freezes_the_whole_attribute`。
 //!
 //! ## 与收尾三段的关系（M25·B 组）
 //!
@@ -126,13 +132,23 @@ impl BindingExpressionDemo {
         self.used = (self.used - 1).max(0);
     }
 
-    /// `total` 置 0：模板里 `used / total` 即除零 ⇒ 一条去重诊断 + 该标记保持原值，
-    /// 同一句的其它标记（`共 {{total}} 项` / `剩余 {{total - used}}`）不受影响照常刷新。
+    /// `total` 置 0：模板里 `used / total` 即除零 ⇒ 一条去重诊断 + **整句**保持原值（定案 A：
+    /// 属性级冻结，同串的 `共 {{total}} 项` / `剩余 …` 也一起旧，不会只有失败那个标记是空洞）。
     #[callback]
     async fn zero_total(&mut self) {
         self.total = 0;
         self.used = 0;
-        debug!("[BindingExpressionDemo] total = 0，用于触发除零诊断（属性应保持原值）");
+        debug!("[BindingExpressionDemo] total = 0，用于触发除零诊断（整句属性应保持原值）");
+    }
+
+    // ===== 内嵌件通道：Dialog =====
+
+    /// 弹开本页尾部的 `Dialog`：其内容子件由 Dialog 自身持有（不进主注册表），
+    /// 内层那一句反引号模板的表达式登记走 `register_dialog_inner_bindings`，
+    /// 与页面上方共用同一字段源 ⇒ 弹开前改字段，弹窗里那应与页面同值。
+    #[callback]
+    async fn open_dlg(&mut self) {
+        global_api::show_dialog_by_ui_name("ui/ac/binding_expression");
     }
 
     // ===== 三元与状态：ok / count =====
@@ -173,7 +189,12 @@ mod tests {
     use huiyu_gui::core::common::global_api;
 
     /// 门禁侧钉子：本页必须真的把「表达式」写进 `.ui`（而不是退化成纯字段绑定），
-    /// 且四条通道各有一处：布局算术 / 普通属性三元 / 模板多标记 / ScrollView 内嵌件。
+    /// 且四处通道各有一处：布局算术 / 普通属性三元 / 模板多标记 / 容器内嵌件（ScrollView + Badge + Dialog）。
+    ///
+    /// 内嵌件三处是 M25·V3 补的覆盖面：登记点本身无头可测（见 core 侧
+    /// `badge_inner_expression_binding_is_collected` / `dialog_inner_expression_binding_is_collected`），
+    /// 但「演示页到底有没有内嵌件表达式用例」只能在这里钉——此前判据只能证明 Dialog/Badge
+    /// 两处**没有可测对象**（用例数为 0），而不是「测不到」。
     #[test]
     fn binding_expression_view_is_registered_and_layout_root() {
         let v = global_api::create_view("ui/ac/binding_expression")
@@ -192,12 +213,23 @@ mod tests {
         );
         // ④ 模板多标记 + 函数白名单 + 除零源
         assert!(ui.contains("{{round(used / total * 100)}}"), "missing template function");
-        // ⑤ 容器内嵌件（四处登记点之一）
+        // ⑤ 容器内嵌件之一：ScrollView（四处登记点里唯一有 layout 分流的那处）
         assert!(ui.contains("{{round(panel / 2)}}"), "missing scrollview inner expression");
+        // ⑥ 容器内嵌件之二：Badge 内容子件（不进主注册表，由 `register_badge_inner_bindings` 按子件 id 收）
+        assert!(
+            ui.contains(r##"text: {{panel > 480 ? "宽面板" : "窄面板"}}"##),
+            "missing badge inner expression"
+        );
+        // ⑦ 容器内嵌件之三：Dialog 内容子件（反引号模板混三个表达式标记，经 set_inner_widget_attr 穿透）
+        assert!(
+            ui.contains(r##"{{ok ? "状态正常" : "状态异常"}} · {{count > 3 ? "积压偏多" : "尚可"}}"##),
+            "missing dialog inner template"
+        );
+        assert!(ui.contains("Dialog {"), "missing dialog overlay for inner binding case");
         // 控制回调齐备
         for h in [
             "less_panel", "more_panel", "less_ratio", "more_ratio", "more_used", "less_used",
-            "zero_total", "toggle_ok", "more_count", "clear_count", "reset_all",
+            "zero_total", "toggle_ok", "more_count", "clear_count", "reset_all", "open_dlg",
         ] {
             assert!(ui.contains(h), "missing callback {h}");
         }

@@ -184,6 +184,15 @@ enum RawToken {
     BacktickString,
     #[regex(r"[a-zA-Z_$@][a-zA-Z0-9_$@\-]*")]
     Ident,
+    // M29·G7：放开**裸写**的「`|` 组合值」（如 `gravity: left|bottom`）。`|` 不在标识符字符类内，
+    // 旧行为下裸组合值会被拆成两段 `AttrValue::Values`、落到取值口即「该轴未声明」静默不生效，
+    // 只能整体加引号。本规则让 logos 在同一位置对 `ident|ident[|...]` 取**最长匹配**、整体吞成
+    // 一个 Ident（与引号版产出同一 `AttrValue::String` ⇒ gravity / justify 消费口零改动即认）。
+    // 不误伤：① `{{...}}` 里的 `|`（逻辑或 / 按位或）由 InterpRaw 从 `{{` 起整体抢占、走不到这里；
+    // ② Unit 规则 `px|hx|dp|pt|xh` 是「五个单位串的或」而非含字面 `|`、不产 `|`；③ 属性名 / tag 恒无 `|`。
+    // 组合值裸写仍**不得在 `|` 两侧留空格**（空格属 skip、会打断整体匹配）；要带空格请用引号版。
+    #[regex(r"[a-zA-Z_$@][a-zA-Z0-9_$@\-]*(\|[a-zA-Z_$@][a-zA-Z0-9_$@\-]*)+")]
+    PipeIdent,
     #[token("%")]
     #[regex(r"px|hx|dp|pt|xh")]
     Unit,
@@ -246,6 +255,12 @@ fn convert_token(raw: RawToken, lex: &Lexer<RawToken>) -> Option<Token> {
             Some(Token::TemplateLit(content))
         }
         RawToken::Ident => {
+            let s = lex.slice().to_string();
+            Some(Token::Ident(s))
+        }
+        RawToken::PipeIdent => {
+            // M29·G7：裸写 `|` 组合值（如 `left|bottom`）整体吞成一个 Ident，
+            // 下游按单值解析为 `AttrValue::String("left|bottom")` ⇒ 与引号版同形态、消费口零改动。
             let s = lex.slice().to_string();
             Some(Token::Ident(s))
         }

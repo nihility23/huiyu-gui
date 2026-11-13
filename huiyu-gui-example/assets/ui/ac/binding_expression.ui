@@ -4,9 +4,14 @@
 #   ① 布局类表达式（width/height/hidden）→ layout_bindings → 解析为具体值后整树重排（apply_layout_bindings）；
 #   ② 普通属性表达式（background-color/color/text）→ attr_bindings → set_widget_attr；
 #   ③ 反引号模板里的多个标记 → 同一条求值出口（interp::render_template，C2 收口）；
-#   ④ 容器内嵌件（下方 ScrollView 内部）→ 四处登记点里的 register_scrollview_inner_bindings。
+#   ④ 容器内嵌件（下方 ScrollView / Badge / Dialog 三处）→ 四处登记点里的另三处：
+#      register_scrollview_inner_bindings / register_badge_inner_bindings / register_dialog_inner_bindings。
+#      内嵌件由宿主内部创建、不进主注册表，历史上内层 `{{}}` 静默不绑定 ⇒ 三处各钉一枚实机钉子。
 # 语法边界（一期定死）：表达式内不得出现 `}`；只看视图字段，行模板的 `$field` 不参与（C3）。
 # 失败不 panic、不下传 NaN：除零/未知字段/语法错 ⇒ 去重诊断 + 该属性保持原值。
+# ⚠ 降级粒度是**属性级冻结**（定案 A，2026-11-13 拍板）：模板里任一标记失败 ⇒ 整句保持原值，
+#    不会出现「其余标记已刷新、失败标记是空洞」的半旧文本（常驻门禁
+#    template_eval_failure_freezes_the_whole_attribute）；纯字段缺值不算失败 ⇒ 照常出空串。
 # 根为 VLayout（非 Window），与其他示例页一致：原地进入、「← 返回首页」原地返回。模型见 view/binding_expression.rs。
 VLayout {
     width: match_parent
@@ -70,9 +75,44 @@ VLayout {
         Button { text: "待办 +" width: 62px height: 34px font-size: 14px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8 } @click: "more_count" }
         Button { text: "清空待办" width: 78px height: 34px font-size: 14px color: #ffffff background-color: #9254de border-width: 0 border-radius: 6px :hover { background-color: #a86ee8 } @click: "clear_count" }
         Button { text: "切换 ok" width: 72px height: 34px font-size: 14px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "toggle_ok" }
-        # total 置 0 ⇒ 模板里的 `used / total` 除零：只让那一个标记出诊断并保留旧值，其余标记照常渲染
+        # total 置 0 ⇒ 模板里的 `used / total` 除零：按定案 A **整句保持原值**（三个标记一起旧），
+        # 宁可整串旧也不下发带空洞的文本；恢复 total（重置）后整句一起跟上
         Button { text: "total = 0" width: 82px height: 34px font-size: 14px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "zero_total" }
         Button { text: "重置" width: 64px height: 34px font-size: 14px color: #ffffff background-color: #606266 border-width: 0 border-radius: 6px :hover { background-color: #767a80 } @click: "reset_all" }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 内嵌件通道条（四处登记点里的 Badge 与 Dialog 两处）=====
+    # Badge 的内容子件由 Badge 内部持有（不进主注册表，保证徽标 z-order），
+    # 其内层 Label 的 `text` 与 `color` 都由**表达式**驱动 ⇒ 这一枚就是 register_badge_inner_bindings 的钉子。
+    # 右侧按钮弹开的 Dialog 同理（那一句表达式写在文件末尾的 Dialog 里）。
+    HLayout {
+        width: match_parent
+        height: 46px
+        space: 12px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "Badge 内嵌件：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Badge {
+            width: 96px
+            height: 34px
+            value: {{count}}
+            max: 99
+            type: warning
+            Label {
+                text: {{panel > 480 ? "宽面板" : "窄面板"}}
+                color: {{ok ? "#1f2329" : "#F56C6C"}}
+                font-size: 12px
+                width: match_parent
+                height: match_parent
+                h-align: center
+                v-align: center
+            }
+        }
+        Button { text: "打开 Dialog 内嵌件" width: 150px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "open_dlg" }
+        Label { text: "↑ 该框内层那一句也是表达式驱动（与本页同一字段源、同一条下发通道）" font-size: 12px color: #c0c4cc width: wrap_content height: wrap_content }
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
@@ -99,7 +139,7 @@ VLayout {
             border-radius: 10px
 
             Label { text: "布局类表达式" font-size: 15px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
-            # 模板混排：一句里三个标记，各自独立求值（其中某个失败不影响其余）
+            # 模板混排：一句里三个标记，全部经同一条出口求值（任一标记失败 ⇒ 整句保持原值，见文件头定案 A）
             Label { text: `panel {{panel}} × ratio {{round(ratio * 100) / 100}} = {{round(panel * ratio)}}` font-size: 13px color: #ffffff width: match_parent height: wrap_content }
             Label { text: `min(panel, 320) = {{min(panel, 320)}} · clamp(panel, 200, 400) = {{clamp(panel, 200, 400)}}` font-size: 13px color: #ecf5ff width: match_parent height: wrap_content }
         }
@@ -132,7 +172,8 @@ VLayout {
                 border-radius: 6px
             }
 
-            # 算术 + 函数 + 除零哨兵：total 为 0 时 `used / total` 出诊断并保留上一次百分比文本
+            # 算术 + 函数 + 除零哨兵：total 为 0 时 `used / total` 出诊断 ⇒ 按定案 A **整句**保持上一次
+            # 的文本（同串的 `共 {{total}} 项` 与 `剩余 …` 也一起旧），恢复后三句一起刷新
             Label { text: `共 {{total}} 项 · 剩余 {{total - used}} · 已用 {{round(used / total * 100)}}%` font-size: 13px color: #606266 width: match_parent height: wrap_content }
 
             # 字符串函数与 len（按字符计，中文算 1）
@@ -158,7 +199,7 @@ VLayout {
         }
     }
 
-    # ===== 底部：容器内嵌件的表达式绑定（四处登记点的第 ② 处） =====
+    # ===== 底部：容器内嵌件的表达式绑定（四处登记点里的 ScrollView 一处）=====
     # ScrollView 的子件由其内部创建、不进主注册表，历史上内层 `{{}}` 静默不绑定；
     # 这里让内层 Label 的文本与底色都由表达式驱动，作为该登记点的实机钉子。
     ScrollView {
@@ -180,6 +221,37 @@ VLayout {
                 width: match_parent
                 height: wrap_content
             }
+        }
+    }
+
+    # ===== 浮层：Dialog 内嵌件（四处登记点里的 Dialog 一处 register_dialog_inner_bindings）=====
+    # Dialog 的内容子件由宿主内部创建并持有（不进主 WidgetRegistry、不参与主布局），
+    # 它们的绑定只能按**子件 component.id** 登记、经宿主的 set_inner_widget_attr 穿透。
+    # ⚠ 该内层通道没有 layout_bindings 分支（宿主自己管内容排版，见函数注释）
+    #   ⇒ 本页只钉非布局属性 `text`（反引号模板混三个表达式标记）；要验证布局类表达式请去看 ScrollView。
+    # 浮层声明在根 VLayout 尾部（同 rail_overlay_demo 的成例），经 show_dialog_by_ui_name 打开。
+    Dialog {
+        position: center
+        width: 420px
+        height: 220px
+        title: "Dialog 内嵌件表达式"
+        modal: true
+        visible: false
+        show-buttons: true
+        VLayout {
+            width: match_parent
+            height: match_parent
+            space: 8px
+            padding: 8px
+            Label {
+                text: `弹窗内同源计算：{{round(panel / 2)}} · {{ok ? "状态正常" : "状态异常"}} · {{count > 3 ? "积压偏多" : "尚可"}}`
+                font-size: 14px
+                color: #1f2329
+                width: match_parent
+                height: wrap_content
+                multiline: true
+            }
+            Label { text: "先在页面上改 panel / 切换 ok / 增减待办，再重开本框——此句应与页面上方同值（表达式推进了 Dialog 内部持有的子件）" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
         }
     }
 }

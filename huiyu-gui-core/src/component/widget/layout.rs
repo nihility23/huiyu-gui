@@ -26,6 +26,10 @@ pub enum LayoutType {
     /// 叠放布局（帧布局）：所有子组件叠放于容器同一区域，按 .ui 声明顺序绘制（后声明者覆盖于上层）；
     /// 子组件可通过自身 h-align/v-align 在框内对齐，默认左上角
     FrameLayout,
+    /// 叠放容器（M29·G4 StackLayout）：与 BoxLayout/FrameLayout 同族叠放语义，但「只渲染当前页」——
+    /// 非当前页由构建期 `fold_stack_layouts` 折叠成 `hidden`，不建控件、不进渲染（懒渲染）。
+    /// 渲染口径与 BoxLayout 一致（仅背景/边框/阴影，子件独立成 widget），故本类型仅作语义标识、不参与渲染分支。
+    StackLayout,
 }
 
 /// 盒阴影（CSS `box-shadow` 近似）。软渲管线无模糊原语，渲染时按 `blur` 切成

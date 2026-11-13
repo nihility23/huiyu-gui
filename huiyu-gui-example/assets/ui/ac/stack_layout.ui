@@ -1,0 +1,127 @@
+# StackLayout 叠放（仅渲染当前页）演示页（M29·G4，五处同步的 ⑤）
+#
+# StackLayout 与 BoxLayout 同为叠放容器（子件共占同一区域、按 h-align/v-align 落位），
+# 但用 current 指定当前页下标，只布局并只渲染该页：非当前页不建控件、不占位、不进渲染（懒渲染）。
+# 实现复用 BoxLayout 主体：构建期 fold_stack_layouts 把非当前页折叠成 hidden，命中语义交给
+# 运行期既有 hidden 通道（布局绑定 → eval_binding_expr → 重排 → is_hidden_component 截断）。
+#
+# 两档 current 语义：
+#   · 绑定档 current: {{page}} —— 随 page 字段反应式切页（走与 hidden/if 同一通道）；
+#     切走的页控件销毁、切回才重建（懒渲染，代价：页内瞬时状态如输入态丢失，见文档 caveat）。
+#   · 静态档 current: 1 —— 固定显示第 1 页，非当前页首建即截断、无绑定开销。
+#
+# 浮层子件（Popup/Dialog 等）不受 current 约束：本就以 overlay 呈现、不占叠放位。
+# 根为 VLayout（非 Window），原地进入/返回。模型见 view/stack_layout.rs。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏：返回 + 标题 =====
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "叠放 StackLayout · current 只渲染当前页（懒渲染，复用 BoxLayout 主体）" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 控制条：① 绑定档切页 =====
+    HLayout {
+        width: match_parent
+        height: 52px
+        space: 10px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "① current = {{page}}" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Button { text: "◀ 上一页" width: 92px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "prev_page" }
+        Button { text: "下一页 ▶" width: 92px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "next_page" }
+        Label { text: "非当前页不建控件、不占位、不进渲染 ⇒ 切走的页瞬时状态（输入态等）丢失" font-size: 12px color: #909399 width: 0 height: wrap_content weight: 1 multiline: true }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 演示区 =====
+    ScrollView {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+        background-color: #f0f2f5
+
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 12px
+            padding: 24px
+
+            # —— ① 绑定档 current: {{page}} ——
+            VLayout {
+                width: match_parent height: wrap_content space: 6px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "① 绑定档 current: {{page}} —— 随 page 反应式切页，只渲染当前页" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                StackLayout {
+                    width: match_parent
+                    height: 120px
+                    current: {{page}}
+                    h-align: center
+                    v-align: center
+                    background-color: #f5f7fa border: 1px dashed #c0c4cc border-radius: 8px
+                    Label { text: "叠放页 0（page = 0 时唯一可见）" font-size: 15px font-weight: bold color: #ffffff background-color: #409EFF h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
+                    Label { text: "叠放页 1（page = 1 时唯一可见）" font-size: 15px font-weight: bold color: #ffffff background-color: #67C23A h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
+                    Label { text: "叠放页 2（page = 2 时唯一可见）" font-size: 15px font-weight: bold color: #ffffff background-color: #E6A23C h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
+                }
+            }
+
+            # —— ② 静态档 current: 1 ——
+            VLayout {
+                width: match_parent height: wrap_content space: 6px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "② 静态档 current: 1 —— 固定显示第 1 页，无绑定、首建即截断其余页" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                StackLayout {
+                    width: match_parent
+                    height: 120px
+                    current: 1
+                    h-align: center
+                    v-align: center
+                    background-color: #f5f7fa border: 1px dashed #c0c4cc border-radius: 8px
+                    Label { text: "静态页 0（被截断，永不渲染）" font-size: 15px color: #909399 h-align: center v-align: center width: 320px height: 56px }
+                    Label { text: "静态页 1（current: 1 命中，唯一可见）" font-size: 15px font-weight: bold color: #ffffff background-color: #7c4dff h-align: center v-align: center width: 320px height: 56px border-radius: 6px }
+                    Label { text: "静态页 2（被截断，永不渲染）" font-size: 15px color: #909399 h-align: center v-align: center width: 320px height: 56px }
+                }
+            }
+        }
+    }
+
+    # ===== 底部状态栏 =====
+    HLayout {
+        width: match_parent
+        height: 48px
+        space: 12px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        border-top: 1px solid #e4e7ed
+        Label { text: "状态：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Label { text: {{status}} font-size: 14px color: #409EFF width: 0 weight: 1 height: wrap_content }
+    }
+}

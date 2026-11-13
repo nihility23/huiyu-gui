@@ -22,11 +22,11 @@
 //! 入口在 launcher **品牌栏**（固定位，中心 logical 774,44），不是卡片网格里那张同名卡片：网格在
 //! ScrollView 内，第 4 行默认视口外根本不渲染，脚本点它会落到别的页面（实测踩过）。
 //!
-//! 下半区六个用例逐个对应文档表格的一行：组合值 `"a|b"`、单轴值只钉一轴、两轴都定的
-//! `center`、连字符写法 `center-horizontal`、容器简写作默认被子件简写覆盖、
-//! 子件显式 `h-align` 压过简写而另一轴仍走简写。裸写 `left|bottom` 的失效形态属 G7，
-//! 由常驻 `composite_gravity_value_requires_quotes` 钉住，故**不**在页面上写裸版本
-//! （那会变成「写了不响」的误导示范）。
+//! 下半区六个用例逐个对应文档表格的一行：组合值裸写 `left|bottom`（M29·G7 起生效）、单轴值
+//! 只钉一轴、两轴都定的 `center`、连字符写法 `center-horizontal`、容器简写作默认被子件简写覆盖、
+//! 子件显式 `h-align` 压过简写而另一轴仍走简写。`|` 组合值的**裸写与引号写等价**（两者都真把两轴钉到位、
+//! 逐位一致），由常驻 `composite_gravity_value_bare_form_takes_effect` 钉住；本页首个用例即用**裸写**
+//! 形态（G7 前那会是不生效的误导示范，现已放开）。
 //!
 //! [`container.md`]: ../../huiyu-gui/documents/container.md
 //! [`justify_content_distributes_main_axis_free_space`]: ../../huiyu-gui-ui/src/tree/locate.rs
@@ -89,7 +89,7 @@ mod tests {
 
     /// 五处同步 ⑤ 的**覆盖面**判据：六档分布 + 六例简写必须逐个真的出现在页面里，
     /// 少一档就是「演示页只演示了一半」。取值形态也钉住（`end`/`center` 裸写、
-    /// 连字符与含 `|` 的值加引号），因为语法形态正是这页要自证的东西。
+    /// 连字符裸写、`|` 组合值裸写与引号写各示范一处），因为语法形态正是这页要自证的东西。
     #[test]
     fn g1c_page_declares_every_delivered_semantics() {
         let v = global_api::create_view(PAGE).unwrap();
@@ -100,7 +100,7 @@ mod tests {
             "justify-content: \"space-between\"",
             "justify-content: \"space-around\"",
             "justify-content: \"space-evenly\"",
-            "gravity: \"right|bottom\"",
+            "gravity: right|bottom",
             "gravity: bottom",
             "gravity: center",
             "gravity: center-horizontal",

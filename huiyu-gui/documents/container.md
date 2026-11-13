@@ -2,7 +2,7 @@
 
 ## 概述
 
-布局容器用于组织页面上组件的排列方式。Huiyu GUI 提供 `Window`（根容器）、`HLayout` / `VLayout`（线性流式）、`BoxLayout` / `FrameLayout`（叠放）、`GridLayout`（网格）五类容器，配合 [ScrollView 滚动容器](scrollview.md) 构建完整页面。
+布局容器用于组织页面上组件的排列方式。Huiyu GUI 提供 `Window`（根容器）、`HLayout` / `VLayout`（线性流式）、`BoxLayout` / `FrameLayout`（叠放）、`StackLayout`（叠放、仅渲染当前页）、`GridLayout`（网格）六类容器，配合 [ScrollView 滚动容器](scrollview.md) 构建完整页面。
 
 ## 代码演示
 
@@ -125,7 +125,7 @@ HLayout {                 # 水平排列；VLayout 为垂直排列
 VLayout {
     width: 200px
     height: 400px
-    justify-content: "space-between"   # 连字符取值裸写亦可；只有含 `|` 的组合值必须加引号
+    justify-content: "space-between"   # 连字符取值裸写亦可；`|` 组合值（如 gravity）自 M29·G7 起裸写也生效
     Label { text: "置顶" width: 200px height: 100px }
     Label { text: "居中" width: 200px height: 100px }
     Label { text: "置底" width: 200px height: 100px }
@@ -143,6 +143,53 @@ VLayout {
 >   「不适用清单」里：`Table` 的列单元格模板、`ScrollView` 内的 `GridLayout` / `PathLayout` 档、
 >   `Splitter` **面板自身**的比例分配。
 
+#### 换行 flex-wrap（M29·G2）
+
+`HLayout` / `VLayout` 默认**单行**（横向一行、纵向一列），子件排不下也照旧溢出。写 `flex-wrap: true` 后，
+主轴放不下的子件**另起一行**（`VLayout` 里视觉上是「另起一列」）。行内相邻两件的缝仍由 `space` 管，
+行与行之间的缝由 `line-spacing` 管（未写则回落 `space`/`gap`，两者都没写即 0）。
+
+```qml
+HLayout {
+    width: 400px
+    height: wrap_content     # 交叉轴 wrap_content ⇒ 盒高按行数展开（见下）
+    flex-wrap: true
+    space: 10px              # 行内两件之间的缝
+    # line-spacing: 20px     # 行与行之间的缝；不写即沿用 space
+    Label { width: 100px height: 40px }   # 第 1 行 (0,0)
+    Label { width: 100px height: 40px }   #       (110,0)
+    Label { width: 100px height: 40px }   #       (220,0)
+    Label { width: 100px height: 40px }   # 第 2 行 (0,50)
+    Label { width: 100px height: 40px }   #       (110,50)
+}
+```
+
+400 宽放三枚 100 + 两条 10 缝 = 320，第四枚（330+100 > 400）放不下 ⇒ 折行；第二行 y = 行高 40 + 行间 `space` 10 = 50，
+容器 `wrap_content` 高 = 40 + 10 + 40 = **90**。这把尺子与 `locate.rs` 的金标
+`flex_wrap_rows_line_offsets_and_wrap_content_height_agree` 是**同一道算题**。
+
+- **换行与尺寸估算同源**（本条立项的根因）：`flex-wrap` 一旦生效，摆放循环与 `wrap_content` 尺寸估算
+  必须共用同一份分行算式（`flow_wrap_plan`），否则「盒高按 2 行算、内容按 3 行排」—— 盒子矮于内容、
+  多出的行溢出压住下一个兄弟件。故容器的**交叉轴** `wrap_content` 尺寸随行数（`VLayout` 随列数）自动展开。
+- **`justify-content` 逐行生效**（CSS 语义）：每行用**自己的**余量分布，件序从该行 0 起算，不是整容器统一。
+- **单项超宽不拆**：一行只有一件时无论多宽都整件留下（CSS `min-content` 口径），不会被切成碎片。
+
+四条情形下 `flex-wrap` **静默退回单行**（写了不报错、也不换行），必须留意：
+1. 没写 `flex-wrap: true`（缺省 ⇒ 与改造前逐位一致）；
+2. 占流位的可见子件不足 2 件；
+3. 容器**主轴**无界（横排的 `width` / 竖排的 `height` 写成 `wrap_content` 或未写 ⇒ 没有「放不下」的参照系）；
+4. 任一子件在任一轴把尺寸交给了 `weight` 或 `match_parent`（v1 不做「每行二次权重池」，整容器判互斥）。
+
+> 换行只由 `HLayout` / `VLayout` 的流式分支消费；写在 `BoxLayout`（叠放无主轴）/ `GridLayout`（等分单元）
+> 上不识别、不生效。`flex-wrap` / `line-spacing` 由 `locate.rs` 泛化消费，与 `justify-content` 同批**不进**
+> catalog `ATTRS` / `UNIVERSAL_ATTRS`（依 G3 先例：门禁③只扫工厂、门禁⑭白名单不含它也不红）。
+
+> 🧪 数字由 `locate.rs` 的五条常驻金标钉住：`flex_wrap_rows_line_offsets_and_wrap_content_height_agree`
+> （行数 + 每行 y + `wrap_content` 高联合断言）、`flex_wrap_degrades_to_single_row_on_every_conflict`
+> （四条退化各一档）、`flex_wrap_line_spacing_is_independent_and_justify_is_per_line`（`line-spacing` 独立、
+> 逐行分布）、`flex_wrap_in_vlayout_flows_into_columns`（纵向流分列、`wrap_content` 宽随列数展开）、
+> `flow_wrap_plan_keeps_oversized_item_on_its_own_line`（超宽件不拆）。
+
 ### gravity / align（双轴对齐简写）
 
 `gravity` 与 `align` 同义（推荐 `gravity`），一行同时定 `h-align` + `v-align`，不引入第三套对齐语义。
@@ -152,7 +199,7 @@ VLayout {
 | `gravity: center` | `h-align: center` + `v-align: center` | 双轴都定 |
 | `gravity: bottom` | 仅 `v-align: bottom` | **只定垂直轴**，水平轴继续回落容器默认（不会把另一轴拽回 left） |
 | `gravity: center_horizontal` | 仅 `h-align: center` | 连字符写法 `center-horizontal` 同等有效 |
-| `gravity: "left\|bottom"` | `h-align: left` + `v-align: bottom` | `\|` 不在词法器的标识符字符集内，**组合值必须加引号**——裸写不报错但**静默不生效**（见下文「常见问题」） |
+| `gravity: "left\|bottom"` 或裸写 `gravity: left\|bottom` | `h-align: left` + `v-align: bottom` | M29·G7 已放开裸写：`\|` 组合值**裸写与加引号都生效**（裸写由词法器 `PipeIdent` 整体识别，与引号版同形态）。裸写时 `\|` 两侧**不得留空格**，要带空格请用引号版（见下文「常见问题」） |
 
 回落优先级（逐轴独立判定）：**子件显式 `h-align`/`v-align` > 子件 `gravity` > 容器显式 `h-align`/`v-align` > 容器 `gravity` > `left` / `top`**。
 词汇表为 `left` / `right` / `top` / `bottom` / `center` / `center_horizontal` / `center_vertical`，
@@ -190,6 +237,34 @@ BoxLayout {
 ### FrameLayout（叠放，等价 BoxLayout）
 
 `FrameLayout` 与 `BoxLayout` 同义（源码中直接委托 box 布局）：子件全部叠放在容器内，按 `h-align` / `v-align` 对齐（默认左上角），后声明者在上层。保留该标签只为兼容旧 `.ui`，新页面建议直接用 `BoxLayout`。
+
+### StackLayout（叠放，仅渲染当前页 · M29·G4）
+
+`StackLayout` 与 `BoxLayout` 同为叠放容器（子件共占同一区域、按 `h-align` / `v-align` 落位），但用 `current` 指定**当前页下标**，**只布局并只渲染该页**：非当前页不建控件、不占布局空间、不进渲染（懒渲染）。这正是它与 `BoxLayout`（全部子件都参与布局与绘制）和 `Tab`（自带标签条装饰）的区别——需要「多页叠放、切换只显一页、无标签条、非当前页不耗渲染」时用 `StackLayout`。
+
+```qml
+StackLayout {
+    width: match_parent
+    height: 200px
+    current: {{page}}          # 绑定：只显示下标为 page 的那一页
+    h-align: center
+    v-align: center
+
+    Label { text: "第 0 页" }        # page=0 时唯一可见
+    Label { text: "第 1 页" }        # page=1 时唯一可见
+    Label { text: "第 2 页" }        # page=2 时唯一可见
+}
+```
+
+`current` 两档语义：
+- **绑定档** `current: {{page}}`（或 `{{...}}` 表达式）：`page` 字段变化时自动只切到目标页，走与 `hidden` / `if` 分支同一反应式通道（构建期把非当前页折叠成 `hidden: {{(page) != 下标}}`）。
+- **静态档** `current: 1`（数字字面量，或缺省 = 0）：固定显示该页，非当前页在首次建件时即截断、无绑定开销。
+
+浮层子件（`Popup` / `Dialog` / `Drawer` 等）不受 `current` 约束：它们本就以 overlay 呈现、不占叠放位，始终照常显示。
+
+> ⚠ **切走的页会重建**（与懒渲染语义一致）：非当前页不建控件，`current` 切过去时才创建、切走时销毁。因此页内 `TextField` 的输入态、`ScrollView` 滚动位置等**瞬时状态在切走时丢失**。需要保留这些状态，要么把状态托管到 View 模型字段（切回时由绑定重填），要么改用全量保留实例的方案（`BoxLayout` + `hidden` 自行控制、或 `Tab`）。
+>
+> 🧪 布局侧「折叠后非当前页不进布局」由 `locate.rs` 常驻金标 `stack_layout_routes_to_box_with_hidden_pages` 钉住（`StackLayout` 路由到 `calculate_box_layout`，`hidden` 页塌为零尺寸空占位）；折叠正确性与「非当前页不建控件」由 `widget_factory.rs` 的 `stack_layout_tests` 模块钉住——其中 `judged_lazy_render_only_current_page_builds_widget` 走 fold→登记→解析→substitute→`is_hidden_component`→重建 的端到端链路，断言重建后 registry 只含当前页控件（懒渲染判据5）。
 
 ### GridLayout（网格布局）
 
@@ -280,8 +355,11 @@ GridLayout {
 | border-radius | 圆角半径 | number (px) | — | — |
 | box-shadow | 阴影（多层圆角矩形叠加的软阴影，绘于背景之下，只余外偏移/模糊晕环可见） | string | `"偏移X 偏移Y [模糊] [扩散] [颜色]"`，数值可省 `px` 后缀，颜色支持 `#rrggbb` / `rgba(...)` 等；缺省半透黑 | —（无阴影） |
 | h-align / v-align | 子组件对齐：`BoxLayout` / `FrameLayout` 为叠放定位，`HLayout` / `VLayout` 为交叉轴对齐，`GridLayout` 为**单元格内**对齐（容器声明作整格缺省、子件覆盖）；9 类自绘容器的模板与内容区同样按交叉轴消费（M29·G1b，不适用面见下文清单） | string | h：left / center / right；v：top / center / bottom | h: left，v: top |
-| gravity / align | `h-align` + `v-align` 的双轴复合简写（二者同义），逐轴独立回落，详见上文「gravity / align」 | string | left / right / top / bottom / center / center_horizontal / center_vertical，组合值用 `"a\|b"` | 不声明（等价于逐轴回落） |
+| gravity / align | `h-align` + `v-align` 的双轴复合简写（二者同义），逐轴独立回落，详见上文「gravity / align」 | string | left / right / top / bottom / center / center_horizontal / center_vertical，组合值 `a\|b`（裸写或加引号均可，M29·G7） | 不声明（等价于逐轴回落） |
 | justify-content | **主轴**剩余空间分配，`HLayout` / `VLayout` 与自绘容器的流式内容都消费（M29·G1b）；与 `weight` 互斥，容器 `wrap_content` 或存在 `match_parent` 子件时自动退化 | string | start / end / center / space-between / space-around / space-evenly | start |
+| flex-wrap | `HLayout` / `VLayout` 主轴放不下时是否折行（M29·G2）；缺省单行，四条退化（未写 / 件数<2 / 主轴无界 / 子件含 weight 或 match_parent）静默退回单行 | bool | true / false | false |
+| line-spacing | 行（`VLayout` 为列）与行之间的间距；未写回落 `space` / `gap`，两者都无则 0（`space` 只管行内相邻件，二者各管一件事） | number (px) | — | 回落 space/gap |
+| current | `StackLayout` 当前页下标（M29·G4）：只布局并只渲染该页，非当前页不建控件、不占位、不进渲染。可绑 `{{field}}`（反应式切页）或写数字字面量（静态）；浮层子件不受其约束 | number / `{{...}}` | ≥ 0 整数 | 0 |
 
 ## 自绘容器的统一布局口径
 
@@ -383,7 +461,8 @@ VLayout {
 - **`weight` 在滚动容器里的余量从哪来**：`ScrollView` 内容的**根容器**按视口高度参与分配，根上的 `weight` 子件能撑满可视区；再往里的嵌套容器拿到的是按内容算出的自然高度，其 `weight` 只能在自然高度内分余量（结果通常接近不生效）。想做「页脚贴底」这类布局，把 `weight` 写在根容器层。
 - **`justify-content` 写了没反应**：按顺序排查四种情形 —— ① 写在了「不适用清单」那三处（`Table` 列单元格模板、`Splitter` 面板自身分配、`ScrollView` 内的 `GridLayout` / `PathLayout`）；② 写在了 `BoxLayout` / `GridLayout` 上（无主轴）；③ 容器是 `wrap_content`（余量本就是 0）；④ 主轴方向还有 `weight` 子件、或有 `match_parent` 子件（两者都算「余量已有人分」，互斥）。自绘容器的模板与内容区自 M29·G1b 起**已消费**该属性，不再属于排查项。
 - **`gravity` 写在自绘容器上仍不动**：先确认交叉轴**真有余量**。`Tab` 页模板 `VLayout`、`Dialog` / `Splitter` 隐式竖排里**未写 `width`** 的子件默认铺满内容框，`(可用宽 − 子件宽) = 0` ⇒ 任何取值都恒返位移 0。想要摆位就给子件写上一个比内容框窄的 `width`。
-- **`gravity: left|bottom` 写了不响**：`|` 不在词法器的标识符字符集内，裸写组合值走的是「未识别字符」分支。该分支自 M25·A5 起**不再 panic**（旧行为会在 GUI 里打死 UI 线程），改为跳过该片段 + 去重告警 ⇒ `left` 与 `bottom` 退化成多值，落到 `gravity` 的取值口即「该轴未声明」逐级回落 —— **静默失效，比报错更难查**。组合值必须整体加引号 —— `gravity: "left|bottom"`。单个方位词、以及 `center_horizontal` 这类连字符写法都可裸写。放开裸写是 M29·G7，未放开前此约束由常驻测试 `composite_gravity_value_requires_quotes` 钉住。演示页 `huiyu-gui-example/assets/ui/ac/layout_justify.ui` 刻意**不写**裸版本（那会是个误导示范）。
+- **`gravity: left|bottom` 写了不响**（已解，M29·G7）：词法器新增 `PipeIdent` 规则将裸写 `ident|ident` 整体取最长匹配、吞成一个 Ident ⇒ 与引号版产出同一 `AttrValue::String`、`gravity` / `justify` 消费口零改动即生效。**唯一仍会静默失效的形态**是 `|` 两侧留了空格（如 `left | bottom`）——空格属分隔符、会打断整体匹配，`left` 与 `bottom` 退化成不生效多值。要么裸写不留空格 `left|bottom`，要么用引号版 `gravity: "left | bottom"`（引号内可含空格，`gravity_pair` 同时按 `|` 与空格切）。该等价性由常驻测试 `composite_gravity_value_bare_form_takes_effect` 钉住。
+- **`flex-wrap` 写了没反应**：按顺序排查四种情形（都会静默退回单行、不报错）—— ① 没写 `flex-wrap: true`（缺省就是单行）；② 占流位的可见子件不足 2 件；③ 容器**主轴**方向无界（横排的 `width` / 竖排的 `height` 写成 `wrap_content` 或没写 ⇒ 没有「放不下」的参照系）；④ 任一子件在任一轴用了 `weight` 或 `match_parent`（v1 整容器判互斥，不做每行二次权重池）。另：`flex-wrap` 只对 `HLayout` / `VLayout` 生效，写在 `BoxLayout` / `GridLayout` 上完全不识别。
 - **`col-span` / `auto-fit` / `flow` 写了没反应**：这三组（M29·G3）只由 `GridLayout` 的布局分支消费，按顺序排查 —— ① 父容器不是 `GridLayout`（写在 `HLayout` / `VLayout` / `BoxLayout` 上完全不识别，不报错）；② `auto-fit: true` 但没写 `min-cell-width`（或写成 `0px`）⇒ 整个 `auto-fit` 视同未声明，列数仍取 `columns`；③ 容器宽未定（`wrap_content` 或未写）⇒ 反推退化成单列，看起来像「`auto-fit` 没生效」；④ 显式写了 `rows` ⇒ 它仍是硬规定，`col-span` 装不下时照旧往下溢出（与旧行为一致，不是缺陷）。另：跨格件的尺寸是「格数 × 单元格 + (格数−1) × `space`」，若 `column-width` / `row-height` 给了固定值，跨距按固定值累加而非等分结果。
 
 ### 实现位置
@@ -391,6 +470,7 @@ VLayout {
 - 公共口径：`huiyu-gui-core/src/component/widget/layout_util.rs`（`attr_px` / `attr_weight` / `is_match_parent` / `is_hidden` / `padding` / `visible_children` / `visible_slice` / `gap_total` / `size_or`）
 - 主引擎同源：`huiyu-gui-ui/src/tree/locate.rs`（`get_padding` / `is_hidden_component`）
 - 对齐与分布的**唯一出口**：`huiyu-gui-ui/src/tree/locate.rs`（`gravity_pair` / `effective_h_align` / `effective_v_align` / `child_h_align` / `child_v_align` / `h_align_shift` / `v_align_shift` / `justify_mode` / `justify_lead_gap` / `translate_result`），词汇表源为 `huiyu-gui-ui/src/style/gravity.rs` 的 `Gravity` 枚举
+- 换行（M29·G2）：`huiyu-gui-ui/src/tree/locate.rs`（`flex_wrap_enabled` / `line_spacing` / `flow_wrap_plan` / `flow_wrap_active` / `flow_children` / `flow_line_uses`）—— 摆放（`calculate_children_layout`）与 `wrap_content` 尺寸估算（`content_size_with_context`）**共用同一份 `flow_wrap_plan`**，两条路径分行必一致，否则盒高与内容分叉即溢出
 - 自绘容器侧的调用面：`layout_util.rs` 的 `h_shift` / `v_shift` / `self_h_align` / `justify` —— 四者只是**参数形态适配的薄转发**，不解析属性值。新增容器要对齐或分布请调这里，**不要**再写一份 `attributes.get("h-align")`
 - 已接入（M29·G1b）：`List` / `Tree` / `Table` 行模板、`Tab` 页模板、`ScrollView` 的 `HLayout` / `VLayout` 内容模板、`Dialog` / `Drawer` / `FloatLayout` 内容区（含隐式竖排的宿主节点）、`Splitter` 面板内容流。每类各有一条「容器 `gravity` 生效」金标钉住（`row_gravity_shorthand_shifts_child_cross_axis`、`page_template_gravity_shifts_child_cross_axis`、`host_gravity_shifts_implicit_flow_children`、`host_and_container_gravity_shift_content_children`、`content_template_gravity_shifts_child_cross_axis` 等）；主轴分布另以两条金标钉住「与主引擎同一道算题」与「与 `weight` 互斥」两条边界（`List` 行模板 `row_justify_content_distributes_main_axis_slack`、`Drawer` 隐式竖排 `host_justify_content_distributes_implicit_flow_slack`）。不适用清单的覆盖面由 `catalog.rs` 的门禁⑭ `every_universal_attr_has_a_consumption_point` 反向追踪
 

@@ -873,8 +873,14 @@ pub fn eval_marker(inner: &str, field: &dyn Fn(&str) -> Option<String>) -> Resul
 /// **模板渲染统一出口**（C2）：把混排文本里的每个 `{{...}}` 标记就地替换，静态文本原样保留。
 ///
 /// 取代此前 `apply_attr_bindings` 内联扫描与 `eval_layout_expr` 两份重复实现。
-/// 返回 `(结果, 首个诊断)`：诊断只回首条（避免刷屏），偏移已换算到整串坐标；
-/// 失败标记出**空串**但整串照常下发（与旧「缺字段出空」口径一致，不阻断其它标记）。
+/// 返回 `(结果, 首个诊断)`：诊断只回首条（避免刷屏），偏移已换算到整串坐标。
+///
+/// ⚠ **本函数只负责「合成」，不负责「下发」**：失败的标记在返回串里出**空串**（纯字段缺值不算
+/// 失败，同样出空串但**不带诊断**——历史口径），而拿到 `(out, diag)` 的调用侧自行决定粒度。
+/// 绑定下发侧（core 的 `WidgetFactory::eval_binding_expr`）采**属性级冻结**：只要 `diag` 非空，
+/// 整个属性保持原值，合成出的带洞文本绝不下屏（2026-11-13 用户拍板定案 A，安全性优先；
+/// 钉它的常驻门禁是 core 侧 `template_eval_failure_freezes_the_whole_attribute`）。
+/// 本层保持「纯合成 + 回报诊断」的分工，正是为了让调用侧能够单选粒度。
 pub fn render_template(src: &str, field: &dyn Fn(&str) -> Option<String>) -> (String, Option<Diag>) {
     let mut out = String::with_capacity(src.len());
     let b = src.as_bytes();
@@ -1285,7 +1291,10 @@ mod tests {
         assert_eq!(s, "[]");
         assert!(d.is_none());
 
-        // 表达式失败：该标记出空串 + 首条诊断，整串仍照常下发
+        // 表达式失败：该标记出空串 + 首条诊断。**这是「合成」层的读数，不代表下发**——
+        // 绑定下发侧按定案 A 做属性级冻结（带洞文本永不下屏），见 core 的
+        // `template_eval_failure_freezes_the_whole_attribute`。此处断言的是解释器契约本身：
+        // 单个标记失败不拖累其余标记的合成，且偏移已换算回整串坐标。
         let (s, d) = render_template("a{{w / zero}}b", &get);
         assert_eq!(s, "ab");
         let diag = d.expect("应有诊断");

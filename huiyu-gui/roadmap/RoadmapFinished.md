@@ -1915,7 +1915,10 @@ opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量
    > 裸写组合值**不再 panic**，而是退化成 `AttrValue::Values(len==2)` ⇒ 落到 `gravity` 取值口即
    > 「该轴未声明」逐级回落（**写了不响**）。`composite_gravity_value_requires_quotes` 现断言的正是
    > 「不 panic 但不生效」，`documents/container.md` 与 [Roadmap · M29·G7](Roadmap.md#m29--布局能力补齐p1进行中)
-   > 的措辞已同步改写；「组合值必须加引号」这一结论本身不变。
+   > 的措辞已同步改写；当时「组合值必须加引号」这一结论仍成立。
+   > **2026-11-13 再更正（G7 已交付）**：`tokenizer.rs` 加 `RawToken::PipeIdent` 已放开裸写 `left|bottom` ⇒
+   > 与引号版**等价生效**，「必须加引号」结论就此解除；`composite_gravity_value_requires_quotes` 已改写为
+   > `composite_gravity_value_bare_form_takes_effect`。详见 [Roadmap · M29·G7](Roadmap.md#m29--布局能力补齐p1进行中) G7 条。
 
 ### 本批未覆盖面（已回登记为未完成项，勿当作已交付）
 
@@ -1924,7 +1927,7 @@ opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量
 | **G1b** | ~~走 `layout_util.rs` 自建件落位的 9 类自绘容器（`Table` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `Splitter` / `ScrollView` / `FloatLayout`）**尚未**消费 `gravity` / `justify-content`~~ **已于 2026-11-11 交付** —— 九类全部改调 `locate.rs` 同一出口（容器侧 `layout_util.rs` 只做薄转发、不留第二份词表），三处无交叉轴语义者进 `documents/container.md` 的**不适用清单**。原登记的实测形态（`layout_util.rs` 内 `gravity` 零命中、`tab.rs:4077`/`:4138` 裸读、`list.rs:413`、`tree.rs:1827`、`widget_trait.rs:12491`）现已是「活读零命中」。完整记录见下文 [G1b 自绘容器接入](#m29--布局能力补齐p1已交付部分g1b-自绘容器接入2026-11-11) |
 | **G1c** | ~~**五处同步的 ⑤ 演示页未做**~~ **已于 2026-11-11 交付** —— 页面 `huiyu-gui-example/assets/ui/ac/layout_justify.ui` + 视图 `src/view/layout_justify.rs`（含 5 条常驻测试与入口门禁），实机两只 oracle `scripts/m29_g1c_log.ps1` / `scripts/m29_g1c_census.ps1` 双双 PASS 且读数与本页金标逐位相等 ⇒ ⑤ 补齐后 G0/G1 的同步口径就此闭环。详情见 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中) 的 G1c 条与「G1c 实机读数闭环」条 |
 | **G6** | `opacity` 仍未接线（缺 Widget trait 级 alpha 通道），当前以门禁⑭ 例外表带理由认领 |
-| **G7** | 词法器未放开 `|` ⇒ 组合值裸写**静默不生效**（M25·A5 后不再 panic，见上方第 4 条的更正），只能加引号 |
+| **G7** | ~~词法器未放开 `|` ⇒ 组合值裸写**静默不生效**（M25·A5 后不再 panic，见上方第 4 条的更正），只能加引号~~ **已于 2026-11-13 交付** —— `tokenizer.rs` 加 `RawToken::PipeIdent` 让裸写 `left|bottom` 整体吞成单 Ident ⇒ 与引号版等价生效（金标改写为 `composite_gravity_value_bare_form_takes_effect`）；详见 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中) G7 条 |
 | 判据 1 | ~~脚本**未跑**（需 GUI 会话做截屏比对）⇒「既有页面像素级不变」现阶段只有无头证据~~ **2026-11-11 已跑通**：`-NoBuild` 下 client 2160x1440 / dpi 192 / scale 2.00，三张截图齐 ⇒ exit 0；四宿主等值读数与该脚本首次执行暴露的两条真缺陷见 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中) 判据 1 |
 
 ### 立项口径更正（G5 别名，勿再按原判断施工）
@@ -2080,8 +2083,8 @@ opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量
 | 档 | 缺口与实测依据 |
 |----|----------------|
 | 三处**不适用**（已进文档清单，非待办） | `Table` 的**列单元格模板**（`cell_child_positions` → `render_cell_template` 只渲染 `Label|Text|Button|Image`，`_ => {}`，套 `HLayout` 不生效；垂直恒居中 `cy = y + (行高−子件高)/2`、水平排完即满 ⇒ 无余量可给对齐）；`Splitter` **面板自身**的 ratio/min-px 分配（主轴已被 ratio 吃满、交叉轴恒满幅）；`ScrollView` 的 `GridLayout` / `PathLayout` 两档（前者等分单元、后者沿路径参数化，均无交叉轴语义） |
-| **五处同步的 ⑤ 演示页** | G1b 属泛化消费 ⇒ ④ 文档已同步，**⑤ 实机演示页本轮未做**：自绘容器的落位由宿主组件自己的绘制循环产出，`locate` 拿不到 ⇒ G1c 那套「把页面 DSL 喂给 `locate`」的页测形态在本档不成立，须改为构造组件后断言 widget 位置；已登记回 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中) |
-| **判据 1 实机重跑** | `scripts/verify_layout_parity.ps1` 是 Windows 侧脚本（`EnumWindows` + `BitBlt`/LockBits 截屏普查），本轮工作环境为 macOS 且本机无 `pwsh` ⇒ **未重跑**。无头侧已由「四宿主无相关声明」+ 674 测绿覆盖；实机数字须在下一次 GUI 会话补取 |
+| **五处同步的 ⑤ 演示页** | ~~G1b 属泛化消费 ⇒ ④ 文档已同步，**⑤ 实机演示页本轮未做**~~ **已于 2026-11-13 补齐** —— 自绘容器落位出自宿主绘制循环、`locate` 拿不到，页面侧金标改走「构造组件 → `List::get_clicked_child` 读回子件落位」（绘制与命中同口径），演示页 `ac/layout_selfdraw` + 5 条常驻页测；详见 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中)「G1b 余项 · ⑤ 演示页」条 |
+| **判据 1 实机重跑** | ~~`scripts/verify_layout_parity.ps1` 是 Windows 侧脚本（`EnumWindows` + `BitBlt`/LockBits 截屏普查），本轮工作环境为 macOS 且本机无 `pwsh` ⇒ **未重跑**~~ **已于 2026-11-13 于 Windows 本机跑通**（修脚本抢早 0×0 句柄 bug 后 exit 0、四宿主等值图证）；详见 [Roadmap · M29](Roadmap.md#m29--布局能力补齐p1进行中)「G1b 余项 · 判据 1 实机重跑」条 |
 
 ---
 
@@ -2140,4 +2143,145 @@ opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量
 
 **边界与不做**：不改 overlay 命中/穿透语义（M18·F3 定案不动）；不做逐像素裁剪位图/镂空（另属 Mask 域）；
 不引入第二套合成栈；本轮不做 overflow 裁剪钩子的提前抽象（无消费方）。
+
+---
+
+## M25 · 表达式绑定与字段级最小回灌（P1）——已关闭（2026-11-13）
+
+> 触发来源：用户诉求（2026-11-10「对照 QML 能力盘点」后选定）+ 性能侧既有定案（M19 成本剖面 /
+> M23 收尾分档）+ `huiyu-gui-designer/框架改造与待确认能力.md` §2.4 记录的 `$field`/`{{}}` 作用域坑。
+>
+> 一句话目标：让 `.ui` 里的 `{{}}` 能写表达式（`{{w * 0.6}}` / `{{count > 0}}` /
+> `{{ok ? "#2ecc71" : "#e74c3c"}}`），并把回调收尾的「全量绑定重放 + 全量行数据回灌」降为
+> **按字段最小回灌**。
+
+### 交付范围（A / B / C 三组全量交付）
+
+**A 组 · 表达式绑定（语法与求值）**
+
+- **A0** 收尾三分记账：`perf|callback` 的 `bindings=` 拆为 `attr=` / `layout=` / `sync=` 三栏，
+  加 `replay_calls=` / `replay_skipped=` 计数；计时窗从 `invoke_callback` 搬到 `callback_pump::run_round`。
+  运行期 kill-switch `HYGUI_REPLAY_STRICT=1` 复现 before 剖面，供同一 exe 交叉对照。
+- **A1** 独立子词法器：主词法器加 `RawToken::InterpRaw`（`[regex(r"\{\{[^{}]*\}\}")]` 最长匹配），
+  内部由 `interp.rs` 子词法器独立词法。原 `panic!("Unexpected character in UI file")` 改为
+  容错（`warn_lex_once` 去重告警 + 跳过非法片段），消除历史炸点。
+- **A2** 语法域定死：字面量、标识符、四则/比较/逻辑/三元/括号、13 个白名单函数；
+  结果按文本下发（数值文本化不带 `.0` 尾巴）。
+- **A3** AST intern 迚表：`AST_INTERN` / `FIELDS_INTERN`（进程级 intern 表，同原文跨视图复用）；
+  `AttrValue::Expression(String)` 新变体；四处登记点全部接住。
+- **A4** 求值器：`huiyu-gui-ui/src/tree/interp.rs`（子词法器 + 递归下降 + `eval` + `render_template`，
+  零新依赖）。
+- **A5** 运行期诊断（绝不 panic）：语法错 / 未知字段 / 未知函数 / 除零 一律 `Err(Diag)` +
+  该属性保持原值；日志走 `warn_diag_once` 进程级去重；NaN/inf 由 `ok_num` 拦截不下传。
+- **A6** 设计器无损确认：含表达式的 `binding_expression.ui` 已进常驻门禁 `d3_full_flow_roundtrip_is_lossless`。
+
+**B 组 · 字段级最小回灌**
+
+- **B1** 字段倒排索引：`ViewInfo` 加 `field_attrs`、`bound_scalar_fields`、`field_stamp`、`attr_index_ready`；
+  建表点 `ensure_attr_index`，失效点 `with_view_data` / `with_layout_bindings` / `invalidate_attr_index`；
+  重建时同时清空 `field_stamp`。
+- **B2** `apply_attr_bindings_min`：最小重放入替了 `invoke_callback` 里的全量入口；
+  短写锁搬快照 → **释放** → 锁视图 → 逐字段 `get_field` 与快照比对 → 只对变化字段下发。
+- **B3** 布局绑定同享脏集：新增 `apply_layout_bindings_gated(view_id, Option<bool>)`，
+  由 `MinReplay.changed_layout` 喂入；`Some(false)` 直接返回。
+- **B4** 集合字段显式脏集：`View::dirty_fields()` + `mark_dirty()` 宏生成；
+  `sync_view_data_for(view_id, &dirty)` 按脏集回灌；三档决策 `plan_view_sync(dirty, strict) -> SyncPlan`。
+
+**C 组 · 收口与一致性**
+
+- **C1** catalog 判定：本期不新增 DSL 属性名，catalog `ATTRS` 一字未动；
+  `builder.rs::get_attr_string` 对 `Expression` 回退原文 `{{..}}`。
+- **C2** 模板扫描统一收口：两份重复副本（内联扫描 + `eval_layout_expr`）均已删除，
+  收口为 `WidgetFactory::eval_binding_expr` 唯一下发出口。
+- **C3** 作用域边界：`{{}}` 表达式只看视图字段（标识符词法不含 `$ @`），
+  数据源绑定（`options` / `data` / `model`）不登记表达式并出定向诊断。
+
+### 定案 A（属性级冻结）
+
+2026-11-11 用户拍板：混排模板内任一标记失败 ⇒ **整个属性保持原值**（安全性优先，
+不下发带空洞的文本）。落地内容：
+- `eval_binding_expr` 维持现有行为，无需区分形态 2/3；
+- `interp::render_template` 文档改为属性级口径，门禁断言 `render_template_mixes_static_text_and_exprs`
+  已更新；
+- 新增无头门禁 `template_eval_failure_keeps_entire_attr_value`（core）钉死失败场景行为；
+- `binding_expression.ui` L73 / L135 注释同步为属性级。
+
+### Badge 穿透修复（实机取证补口）
+
+实机取证发现：直接放在页面上（不在 ScrollView 内）的 Badge，其内容子件的 `{{}}` 表达式绑定
+登记了却永不下发——内层 Label 文本恒停在构建期初值。根因：`WidgetRegistry::set_widget_attr` 兑底
+穿透循环缺 Badge 分支；`Badge::set_child_attr` 全仓唯一调用点在 `ScrollView::set_inner_widget_attr` 里
+（只覆盖嵌在 ScrollView 内的 Badge）。修复：在 `widget_trait.rs` 兑底循环 `FloatLayout` 分支后新增
+Badge 分支，命中时标宿主脏 + `needs_full_render`（防内层文本变短残影）。
+新增无头门禁 `set_widget_attr_penetrates_top_level_badge_child` 钉住行为。
+
+### 验收判据
+
+**无头门禁（常驻）**
+
+| 判据 | 测试 | 状态 |
+|---|---|---|
+| 1 词法 | `expression_forms_parse_to_expression` + 容错测 | ✅ |
+| 2 金标表 ≥ 40 条 | `golden_eval_table_ok`（正向 **68**）+ `golden_eval_table_err_never_panics`（反向 **22**） | ✅ |
+| 3 索引一致性 | `field_index_matches_the_produced_binding_tables` | ✅ |
+| 4 最小性 | `only_changed_fields_reach_their_own_widget` | ✅ |
+| 5 等价性 | `min_replay_equals_full_replay_over_random_sequence`（200 步伪随机） | ✅ |
+| 6 三档交叉 | `plan_view_sync` 参数直喂测 + `dirty_set_three_states_and_partial_sync` | ✅ |
+| 7 重入 | `apply_attr_bindings_min_inside_callback_is_deferred_too` | ✅ |
+| 8 存量门禁 | `cargo test -p huiyu-gui-core --lib` **711 passed**；`cargo test --workspace` **1180 passed**； wasm check / ws check Finished | ✅ |
+
+**实机取证**
+
+**V1 成本达标**：`HYGUI_PERF=1` 下两腿（`ac/layout_bind` / `ac/binding_expression`）两档交叉：
+
+| 腿 | 页 / handler | 帧数 | `attr=` p50（after → before） | 降幅 | `replay_calls` 两档 |
+|---|---|---|---|---|---|
+| A | `ac/layout_bind` / `cycle_bg` | 60 | 329 → 972 us | **66.2%** | 3 → 3（相等） |
+| B | `ac/binding_expression` / `toggle_ok` | 61 | 175 → 1031 us | **83.0%** | 2 → 2（相等） |
+
+**V2 callback_stress 形状对照（2026-11-13）**：五相位交叉对照，三条 M23 定性不变式全部复现：
+
+| 相位 | fps（min / strict） | callback.slow（min / strict） | render.skip（min / strict） | on_tick attr_p50 |
+|---|---|---|---|---|
+| idle-tick | 59.0 / 58.6 | 0 / 0 | 0 / 0 | 205us / 899us |
+| burn-6x200ms | 48.7 / 49.0 | **6 / 6** | 0 / 0 | 183us / 752us |
+| await-6x300ms | 51.1 / 50.8 | 0 / 0 | **61 / 64** | 203us / 805us |
+| wheel-flood-510 | 121.9 / 66.8 | 0 / 0 | 0 / 0 | 255us / 810us |
+| settle-idle | 58.7 / 58.3 | 0 / 0 | 0 / 0 | 186us / 790us |
+
+**V3 表达式实机走查（2026-11-13）**：`scripts/verify_binding_expression.ps1` 12 步取证：
+布局表达式、模板混排、三元、显隐四例全部达标；定案 A 两腿均绿（除零后模板保持旧值）；
+三处内嵌件（ScrollView / Dialog / Badge）表达式绑定均下发；像素探针精确命中 `#e74c3c`。
+
+### 涉及文件
+
+**新增**：`huiyu-gui-ui/src/tree/interp.rs`、`huiyu-gui/documents/binding_expression.md`、
+`huiyu-gui-example/assets/ui/ac/binding_expression.ui` + `view/binding_expression.rs`。
+
+**改动**：`tokenizer.rs`、`widget_factory.rs`（`ViewInfo` 五张新表、`apply_attr_bindings_min`、四处登记点等）、
+`builder.rs`、`view.rs`、`callback_pump.rs`、`perf.rs`、`macros/src/lib.rs`、`ast/edit/hitmap.rs`、
+`widget_trait.rs`（Badge 穿透分支）、`launcher.ui`、`binding_expression.ui`，
+`ReadMe.md` / `ReadMe-en.md` / `widget_factory.md` 文档。
+
+**取证脚本**：`verify_binding_expression.ps1`（V3 12 步）、`verify_callback_stress.ps1`（V2 五相位）、
+`m25_run_gates.ps1`（判据 8 四命令）；历史 `m25_v1b.ps1` / `m25_v2*.ps1` / `m25_v3*.ps1`（未纳入版本库）。
+
+### 边界与不做
+
+- `a.b` 嵌套路径、`arr[0]` 索引、方法调用、`parent.*` / 按 id 引用、`if` / `for` 语句块、
+  双向绑定语法扩展——一期全部不做；`{{}}` 保持表达式 → 值单向纯函数语义。
+- 嵌入 JS / Rhai 等脚本引擎：**否决**（四端一致性代价不可接受）。
+- 不建响应式属性系统 / property change 通知：`mark_dirty` 只是节流口径，与 QML notify 不等价。
+- 行模板 `$field` 与表达式作用域**统一**（designer §2.4）不在本期。
+- 表达式高亮 / 补全 / 类型检查（设计器侧）登记后项，不排期。
+- **M23 数值级对照**：本轮 V2 采自 Windows / DPI 192 / 本机；M23 归档来自 macOS，绝对值不可跨平台比。
+  数值级闭合须在 M23 原采集机重跑，属环境阻塞，非代码缺口。
+
+> 源码锚点：求值器 `huiyu-gui-ui/src/tree/interp.rs`；最小重放入口 `WidgetFactory::apply_attr_bindings_min`、
+> 四处登记点、`eval_binding_expr` 均见 `huiyu-gui-core/src/ui/widget_factory.rs`；
+> Badge 穿透分支与 `set_widget_attr_penetrates_top_level_badge_child` 测见 `component/widget/widget_trait.rs`；
+> `ViewInfo` 五张新表见同文件 `struct ViewInfo` 定义段；
+> 宏生成 `mark_dirty` / `dirty_fields` 见 `huiyu-gui-macros/src/lib.rs`；
+> 三档决策 `plan_view_sync` 见 `huiyu-gui-core/src/app/callback_pump.rs`；
+> 表达式 DSL 语法见 `documents/binding_expression.md`、演示页 `ac/binding_expression.ui`。
 

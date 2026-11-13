@@ -260,7 +260,7 @@ the **window** and they support `position` nine-slice placement (`center`, `top-
 | `font-size`, `font-family`, `font-weight`, `line-height` | text styling |
 | `border` | shorthand `"1px solid #888888"`; also `border-width` / `border-color` / `border-radius` |
 | `h-align` / `v-align` | **cross-axis** placement and content alignment: `left/center/right` horizontally, `top/center/bottom` vertically — there is **no** `start` / `end` / `stretch` ladder, unrecognised words fall back as "axis not declared"; `gravity` / `align` is the two-axis shorthand for these. Scope and non-applicable list: [§7.6](#76-unified-layout-semantics-for-self-drawn-containers) |
-| `gravity` / `align` | **two-axis shorthand** for `h-align` + `v-align`: `center` pins both axes, `left` / `right` only the horizontal one, `top` / `bottom` only the vertical one, and composite values `"left\|bottom"` must be **quoted**. Per-axis fallback "explicit child > child shorthand > container declaration > container shorthand > left/top"; the main engine and the nine self-drawn containers share the same exit (M29·G1b) |
+| `gravity` / `align` | **two-axis shorthand** for `h-align` + `v-align`: `center` pins both axes, `left` / `right` only the horizontal one, `top` / `bottom` only the vertical one, and composite values are equivalent **bare or quoted** — `left\|bottom` and `"left\|bottom"` both take effect (M29·G7; when written bare there must be **no spaces around `\|`**, use the quoted form to include spaces). Per-axis fallback "explicit child > child shorthand > container declaration > container shorthand > left/top"; the main engine and the nine self-drawn containers share the same exit (M29·G1b) |
 | `justify-content` | **main-axis** distribution of the leftover space: `start` (default) / `end` / `center` / `"space-between"` / `"space-around"` / `"space-evenly"`. Consumed by `HLayout` / `VLayout` and by the flowing content of self-drawn containers; mutually exclusive with `weight`, and degenerates when the container is `wrap_content` or a child is `match_parent` |
 | `visible` / `hidden` | `visible: false` keeps the instance and only switches drawing; `hidden: true` is short-circuited once, centrally, in `create_widget` — the node is not built at all, takes no room and cascades down the subtree (see [§7.6](#76-unified-layout-semantics-for-self-drawn-containers)) |
 | `draggable` / `drop-target` / `layer-dock` / `layer-strip` | registry-level capability bits, consumed by the widget registry (never forwarded to the component) |
@@ -337,7 +337,10 @@ relayout instead; that channel is gated by the same "did any bound field change"
 (`{{w * 0.6}}`, `{{count > 0}}`, `{{ok ? "#2ecc71" : "#e74c3c"}}`, `{{clamp(n, 0, 100)}}`): arithmetic,
 comparison, short-circuiting logic, ternary and a fixed whitelist of 13 functions. Anything unsupported
 yields a one-shot diagnostic and leaves the attribute at its previous value — it never panics and never
-pushes `NaN`. Scope is view fields only (`$field` row-template variables do not cross into it).
+pushes `NaN`. Failure degrades at **attribute granularity**: when any token inside a back-tick template
+fails, the *whole* string keeps its previous value instead of shipping a sentence with a hole in it
+(a missing bare field is not a failure — it still renders as an empty string, exactly as before).
+Scope is view fields only (`$field` row-template variables do not cross into it).
 Full grammar, function table and diagnostics: [`documents/binding_expression.md`](huiyu-gui/documents/binding_expression.md)
 (Chinese).
 

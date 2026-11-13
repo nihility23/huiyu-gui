@@ -124,6 +124,9 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("SpeedDial", &["arrangement", "background-color", "direction", "disabled", "enabled", "icon", "icon-color", "id", "item-shape", "item-size", "item-width", "name", "panel-bg-color", "panel-radius", "show-panel-bg", "spacing", "visible"]),
     pair("Splitter", &["background-color", "bar-color", "bar-thickness", "collapsible", "direction", "max-ratio", "min-ratio", "ratio"]),
     pair("SpriteAnimation", &["auto-play", "background-color", "cols", "columns", "flip-horizontal", "flip-vertical", "fps", "frame-paths", "frames", "loop", "rows", "src", "total-frames"]),
+    // M29·G4 叠放容器：自身仅绘背景/边框/阴影；`current` 由构建期 `fold_stack_layouts` 消费
+    //（非当前页折叠成 `hidden`），工厂臂不读 `current`（其字面量消费点在 Steps 臂，满足门禁③）。
+    pair("StackLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow", "current"]),
     pair("Steps", &["current"]),
     pair("Surface", &["background-color", "border-color", "border-radius", "border-width", "id", "z-order-on-top"]),
     pair("SwipeLayout", &["action-width", "item-height", "text"]),
@@ -187,7 +190,7 @@ pub const ALIASES: &[(&str, &str)] = &[
 
 /// 容器/布局类（可容纳子组件）。
 pub const CONTAINERS: &[&str] = &[
-    "VLayout", "HLayout", "BoxLayout", "GridLayout", "FrameLayout", "FloatLayout",
+    "VLayout", "HLayout", "BoxLayout", "GridLayout", "FrameLayout", "StackLayout", "FloatLayout",
     "Splitter", "Tab", "ScrollView", "Collapse", "Canvas", "Mask", "Dialog", "Drawer",
     "Popup", "ContextMenu", "SpeedDial", "PathLayout", "Carousel", "MouseArea", "Surface",
     "Html", "Swipelayout",
@@ -256,7 +259,7 @@ pub fn is_reserved_tag(tag: &str) -> bool {
 /// 组件类别（启发式）。
 pub fn category(tag: &str) -> Category {
     match tag {
-        "VLayout" | "HLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" | "FloatLayout" | "Splitter" | "PathLayout" => Category::Layout,
+        "VLayout" | "HLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" | "StackLayout" | "FloatLayout" | "Splitter" | "PathLayout" => Category::Layout,
         "ScrollView" | "Collapse" | "Tab" | "Canvas" | "Mask" | "MouseArea" | "Surface" | "Carousel" | "Swipelayout" => Category::Container,
         "Label" | "Link" | "Divider" | "Image" | "Badge" | "QrCode" | "Barcode" | "Code" | "Tooltip" => Category::Basic,
         "Button" | "Input" | "TextArea" | "RichEditor" | "CheckBox" | "Switch" | "Radio" | "Slider" | "Select" | "ColorPicker" | "DatePicker" | "Cascader" | "TreeSelect" | "Upload" | "FormItem" => Category::Form,
@@ -450,6 +453,7 @@ pub const TOOLBOX: &[(&str, &str)] = &[
     ("GridLayout", "网格布局 GridLayout"),
     ("FloatLayout", "浮动布局 FloatLayout"),
     ("FrameLayout", "帧布局 FrameLayout"),
+    ("StackLayout", "叠放布局 StackLayout"),
     ("Splitter", "分隔面板 Splitter"),
     ("PathLayout", "路径布局 PathLayout"),
     // —— 容器 Container ——
@@ -616,6 +620,22 @@ pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
             children: &[
                 TemplateChild { tag: "Label", props: &[("text", "\"帧布局 · 叠放层\""), ("font-size", "15px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content"), ("h-align", "center"), ("v-align", "center")] },
                 TemplateChild { tag: "Label", props: &[("text", "\"与 BoxLayout 同义（后声明者覆盖在上层）\""), ("font-size", "11px"), ("color", "#8a8a95"), ("width", "wrap_content"), ("height", "wrap_content"), ("h-align", "center"), ("v-align", "bottom")] },
+            ],
+        },
+    ),
+    (
+        "StackLayout",
+        TemplateSpec {
+            // M29·G4 叠放容器：只渲染 `current` 当前页，非当前页不建控件、不进布局。
+            // 需定高（wrap_content 会塌成当前页高），各子件共占同一区域、按 h-align/v-align 落位。
+            props: &[
+                ("width", "match_parent"), ("height", "160px"), ("current", "0"),
+                ("h-align", "center"), ("v-align", "center"),
+                ("background-color", "#eef1f6"), ("border", "1px solid #b8c2d0"), ("border-radius", "8px"),
+            ],
+            children: &[
+                TemplateChild { tag: "Label", props: &[("text", "\"叠放页 0（当前可见）\""), ("font-size", "15px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
+                TemplateChild { tag: "Label", props: &[("text", "\"叠放页 1（current=1 才显示）\""), ("font-size", "15px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
             ],
         },
     ),

@@ -130,6 +130,18 @@ global_api::with_tree_by_id("ac_tree", |tree| tree.expand_all());
 | `apply_layout_bindings_gated` | `pub async fn apply_layout_bindings_gated(view_id: ViewId, bound_fields_dirty: Option<bool>)` | M25·B3 前置门包装：`Some(false)`（① 段确认无布局绑定字段变化）⇒ 直接返回，连 DSL 树克隆都省；`None`（未知）⇒ 照常执行，宁可多排不可漏排。 |
 | `request_data_sync` | `pub fn request_data_sync(view_id: ViewId)` | **非阻塞、线程安全**地请求「回推数据 + 重放绑定 + 重绘所在窗口」：只向 UI 消息循环投一条 `UiMessage::SyncViewData`，由循环取出时执行 `sync_view_data` + `apply_attr_bindings` + `apply_layout_bindings` + 脏区渲染（三步都是**全量**，与是否脏集无关）。回调内 / 异步任务 / 定时器 tick / 后台线程改完**行数据模型**（`data:`/options）后需要立刻上屏时用它，详见下条说明。 |
 
+### 求值与下发：只有一个出口，降级粒度为「属性级冻结」
+
+三形态绑定（裸字段名 / `{{表达式}}` / 反引号模板）的下发全部经私有
+`eval_binding_expr` → `huiyu_gui_ui::tree::interp::render_template`（M25·C2 收口，此前有两份重复扫描）。
+解释器层只负责「合成 + 回报诊断」，**粒度由下发侧定**：拿到任一诊断 ⇒ 整个属性保持原值，
+合成出的带空洞文本绝不下屏（宁可整串旧，不给用户看半截）。完整口径与理由见
+[binding_expression.md · §9](binding_expression.md)，钉住该粒度的常驻门禁是
+`template_eval_failure_freezes_the_whole_attribute`（它不能被判据 5 代替：那条只比两条函数的**终值**、比不出粒度）。
+
+求值**失败不烧死绑定**：`field_stamp` 在整轮绑定遍历末尾无条件写入，故失败那一轮只是没下发，
+字段恢复后同一句会照常被重推（不是永久静默）。
+
 ### 回调收尾的三段与分档
 
 | 段 | 入口 | 触发范围 | 最小化判据 |

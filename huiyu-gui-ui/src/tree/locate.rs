@@ -50,7 +50,11 @@ fn get_bool_attr(component: &Component, key: &str) -> Option<bool> {
 }
 
 /// 判断组件是否为浮动组件（不参与布局计算，只在 Overlay 层定位展示）
-fn is_floating_component(tag: &str) -> bool {
+///
+/// **已公开**（M29·G4）：core 侧 `StackLayout` 构建期折叠须按同一词表跳过浮层子件（浮层不受
+/// `current` 约束、始终作 overlay 呈现）。词表唯一来源仍在本函数，`fold_stack_layouts` 直接复用、
+/// 不得另立第二份——「两套浮层词表迟早分叉」正是 M29·G0 要堵的那类洞。
+pub fn is_floating_component(tag: &str) -> bool {
     matches!(tag, "Popup" | "ContextMenu" | "Dialog" | "Drawer" | "FloatLayout" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog" | "SpeedDial")
 }
 
@@ -81,17 +85,15 @@ pub fn is_hidden_component(component: &Component) -> bool {
 /// 值形态：
 /// - 单值 `gravity: center` → 两轴都定；`gravity: bottom` 只钉垂直轴，水平轴保持未声明，
 ///   由调用方继续回落容器默认（这样简写不会把另一轴强行拽回 left/top）。
-/// - 组合值 `gravity: "left|bottom"` → 逐轴各定其一。分隔符兼容 `|` 与空格。
+/// - 组合值 `gravity: "left|bottom"` 或裸写 `gravity: left|bottom` → 逐轴各定其一。分隔符兼容 `|` 与空格。
 /// - 连字符写法归一为下划线后再查表（`center-vertical` ≡ `center_vertical`）。
 /// - 大小写不敏感。
 ///
-/// 词法硬约束：`|` **不在**主词法器的标识符字符类内，裸写 `gravity: left|bottom` 会落到
-/// `tokenizer.rs` 的「未识别字符」分支。该分支自 M25·A5 起**不再 panic**（旧行为会打死 UI
-/// 线程），改为跳过该片段 + 去重告警，于是 `left` 与 `bottom` 退化成 `AttrValue::Values` 两段
-/// ——对本函数即「该轴未被 `get_attr_as_string` 取到」⇒ **静默失效**，与上文单值回落
-/// 的形态撞在一起，比报错更难查。故组合值**必须**用引号包裹；单个方位词可裸写（与
-/// `h-align: center` 同）。连字符不受此限（`center_horizontal` / `center-horizontal` 裸写均可）。
-/// 放开裸写是 M29·G7；在此之前该约束由 `composite_gravity_value_requires_quotes` 常驻钉住。
+/// 词法口径（M29·G7 已放开裸写）：组合值**裸写与加引号都生效**。裸写 `left|bottom` 由 `tokenizer.rs`
+/// 的 `PipeIdent` 规则整体取最长匹配、吞成一个 Ident ⇒ 与引号版产出同一 `AttrValue::String`；
+/// `|` 两侧**不得留空格**（空格属 skip、会打断整体匹配，退化成不生效多值），要带空格请用引号版。
+/// 单个方位词可裸写（与 `h-align: center` 同）；连字符不受此限（`center_horizontal` / `center-horizontal` 裸写均可）。
+/// 该等价性由 `composite_gravity_value_bare_form_takes_effect` 常驻钉住。
 ///
 /// 返回值：`(水平, 垂直)`，元素为 `None` 表示该轴未被简写声明（或词不可识别）。
 ///
@@ -1286,6 +1288,14 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     if parent.tag == "FrameLayout" {
         // FrameLayout 已并入 BoxLayout：二者同为堆叠/叠加布局，BoxLayout 现已支持
         // 子组件级 h-align/v-align 覆盖，功能完全覆盖原 FrameLayout，故统一走 box 布局。
+        return calculate_box_layout(parent, context, depth);
+    }
+
+    if parent.tag == "StackLayout" {
+        // M29·G4 叠放容器：只布局并只渲染「当前页」。此处**复用 BoxLayout 主体**（叠放语义一致——
+        // 子件同占容器区域、按各自 h-align/v-align 落位），current 过滤不在本层做：构建期已由
+        // `WidgetFactory::fold_stack_layouts` 把非当前页折叠成 `hidden`，走 `is_hidden_component`
+        // 的既有截断（非当前页 → 零尺寸空布局、不建控件、不进渲染），故 box 主体天然只放当前页。
         return calculate_box_layout(parent, context, depth);
     }
 
@@ -3165,6 +3175,43 @@ Window {
         assert!(approx_eq(gap, 110.0), "兄弟补位后间距应≈110，实得 {}", gap);
     }
 
+    /// M29·G4 叠放容器布局侧半程：`StackLayout` 路由到 box 主体（子件叠放同一区域、
+    /// 按 h-align/v-align 落位），而非当前页在构建期已由 core 侧 `fold_stack_layouts` 折叠成
+    /// `hidden`——本用例以「已折叠后的形态」（当前页无 hidden、其余页 `hidden: true`）直接验布局：
+    /// 当前页拿到真实矩形、非当前页零尺寸空占位（不进布局）。折叠本身的正确性另由 core 侧
+    /// `widget_factory.rs` 的 `stack_layout_*` 系列金标钉住。
+    #[test]
+    fn stack_layout_routes_to_box_with_hidden_pages() {
+        let dsl = r#"
+Window {
+    width: 200
+    height: 600
+    StackLayout {
+        width: 200
+        height: 400
+        Label { width: 100 height: 100 text: "page0" }
+        Label { width: 100 height: 100 hidden: true text: "page1" }
+        Label { width: 100 height: 100 hidden: true text: "page2" }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let stack = &layouts[0].children[0];
+        assert_eq!(stack.name, "StackLayout");
+        assert_eq!(stack.children.len(), 3, "三项 zip 对齐保留");
+        // 当前页（未 hidden）按 box 叠放拿到真实尺寸。
+        let cur = &stack.children[0];
+        assert!(approx_eq(cur.width, 100.0), "当前页应正常叠放，实得 {}", cur.width);
+        assert!(approx_eq(cur.height, 100.0), "当前页高 100，实得 {}", cur.height);
+        // 非当前页（已折叠为 hidden）零尺寸、无子布局——即「不进布局」。
+        for idx in [1usize, 2] {
+            let off = &stack.children[idx];
+            assert!(approx_eq(off.width, 0.0), "非当前页 width 应 0，实得 {}", off.width);
+            assert!(approx_eq(off.height, 0.0), "非当前页 height 应 0，实得 {}", off.height);
+            assert!(off.children.is_empty(), "非当前页不带子布局");
+        }
+    }
+
     /// Table 的 `height: wrap_content`：表高 = 表头高 + 行数 × 行高。
     /// 行数取 `item-count`（运行时由 `WidgetFactory::apply_table_content_height` 写回）；
     /// 数据不够一页时表高随之收缩，溢出没了就自然无纵向滚动条。
@@ -3334,35 +3381,52 @@ Window {
 
     // ---------- M29·G0 `gravity` / `align` 双轴复合快捷写法 ----------
 
-    /// 词法边界（实测钉死，非推断）：`|` **不在**主词法器的标识符字符类内。
-    /// M25·A1 之前，裸写 `gravity: left|bottom` 会走到 `tokenizer.rs` 的「未识别字符」分支
-    /// **直接 panic**（历史上这类 panic 曾在 GUI 里打死 UI 线程致整窗卡死）；A1/A5 把该分支改成
-    /// 「跳过一字符 + 去重告警」后，裸写组合值**不再 panic，但也仍然不生效**——`left` 与 `bottom`
-    /// 退化成 `AttrValue::Values` 两段，落到 `gravity` 的取值口即「该轴未声明」逐级回落。
-    /// 因此结论不变：组合值**必须**加引号；单个方位词裸写合法。
+    /// 词法边界（M29·G7 放开后）：`|` 现已进入主词法器——裸写 `gravity: left|bottom` 被
+    /// `PipeIdent` 规则整体取最长匹配、吞成一个 Ident，下游按单值解析为 `AttrValue::String("left|bottom")`，
+    /// **与引号版产出同一形态** ⇒ gravity / justify 消费口零改动即生效。
     ///
-    /// 让裸写组合值真正生效（词法器放开 `|`）是 M29·G7，届时本条与
-    /// `documents/container.md` 的「必须加引号」措辞需一并改写，别让两边各说各话。
+    /// 本条现钉的是「裸写 == 引号写」这一**等价性**（两档都真把两轴钉到左下、逐位一致），
+    /// 取代 G7 之前「裸写退化为不生效多值、必须加引号」的旧结论。
     #[test]
-    fn composite_gravity_value_requires_quotes() {
-        // 判据 1（M25·A1）：未识别字符不得再打死解析 ⇒ 这里**不加** catch_unwind，
-        // 若 panic 臂回归，本用例会直接变红。
+    fn composite_gravity_value_bare_form_takes_effect() {
+        // 判据 1（M25·A1）：未识别字符不得再打死解析 ⇒ 这里**不加** catch_unwind。
         let bare = parse_layout("Window { BoxLayout { Label { gravity: left|bottom } } }");
         let gravity = &bare[0].children[0].children[0].attributes["gravity"];
         assert!(
-            matches!(gravity, crate::tree::tokenizer::AttrValue::Values(v) if v.len() == 2),
-            "裸写组合值应退化为不生效的多值（不 panic），实际={gravity:?}"
+            matches!(gravity, crate::tree::tokenizer::AttrValue::String(s) if s == "left|bottom"),
+            "G7 后裸写组合值应整体识别为单值 String，实际={gravity:?}"
         );
 
-        let quoted = std::panic::catch_unwind(|| {
-            parse_layout("Window { BoxLayout { Label { gravity: \"left|bottom\" } } }")
-        });
-        assert!(quoted.is_ok(), "引号包裹的组合值必须可解析");
+        // 引号版仍是同一 String 形态（零回归）。
+        let quoted = parse_layout("Window { BoxLayout { Label { gravity: \"left|bottom\" } } }");
+        let qg = &quoted[0].children[0].children[0].attributes["gravity"];
+        assert!(
+            matches!(qg, crate::tree::tokenizer::AttrValue::String(s) if s == "left|bottom"),
+            "引号组合值仍须解析为单值 String，实际={qg:?}"
+        );
 
-        let single = std::panic::catch_unwind(|| {
-            parse_layout("Window { BoxLayout { Label { gravity: bottom } } }")
-        });
-        assert!(single.is_ok(), "单个方位词裸写必须可解析（与 h-align: center 同）");
+        // 裸写与引号写在**布局效果**上逐位一致（都落 left|bottom）：容器 gravity: center、子件把两轴改判到左下。
+        let base = r#"Window { width: 200 height: 200 BoxLayout { width: 200 height: 100 gravity: center"#;
+        let got_bare = first_child(&format!("{base} Label {{ width: 40 height: 20 gravity: left|bottom }} }} }}"));
+        let got_quoted = first_child(&format!("{base} Label {{ width: 40 height: 20 gravity: \"left|bottom\" }} }} }}"));
+        assert!(
+            approx_eq(got_bare.x, 0.0) && approx_eq(got_bare.y, 80.0),
+            "裸写 left|bottom 应把水平钉到 left、垂直钉到 bottom, got=({}, {})",
+            got_bare.x, got_bare.y
+        );
+        assert!(
+            approx_eq(got_bare.x, got_quoted.x) && approx_eq(got_bare.y, got_quoted.y),
+            "裸写与引号写效果必须逐位一致: bare=({}, {}) quoted=({}, {})",
+            got_bare.x, got_bare.y, got_quoted.x, got_quoted.y
+        );
+
+        // 单个方位词裸写仍合法（与 h-align: center 同），且 `|` 两侧带空格会打断整体匹配（需用引号版）。
+        let single = parse_layout("Window { BoxLayout { Label { gravity: bottom } } }");
+        assert!(
+            matches!(&single[0].children[0].children[0].attributes["gravity"],
+                crate::tree::tokenizer::AttrValue::String(s) if s == "bottom"),
+            "单个方位词裸写应解析为单值 String"
+        );
     }
 
     /// 取「Window → 第一个子容器 → 第一个子件」的布局结果（对齐类用例的公共入口）。

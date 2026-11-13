@@ -28,10 +28,10 @@
 #   （实测品牌栏下方只出 3 行 × 5 列），拿它当脚本入口会点到第 3 行的别的页面。
 #
 # 语法口径也在这页上自证：单个方位词裸写（`end`、`center`、`bottom`）与连字符写法
-# `center-horizontal` 裸写都走标识符分支；含 `|` 的组合值**必须整体加引号**——裸写时 `|` 不在
-# 标识符字符类内，M25·A5 之后不再 panic，而是退化成多值 ⇒ 落到 `gravity` 取值口即「该轴未声明」
-# 逐级回落（表现为「写了不响」）。由 `composite_gravity_value_requires_quotes` 常驻钉住，
-# 放开裸写属 M29·G7。
+# `center-horizontal` 裸写都走标识符分支；含 `|` 的组合值自 M29·G7 起**裸写与加引号都生效**
+# ——`PipeIdent` 规则把 `ident|ident` 整体取最长匹配吞成一个 Ident，与引号版产出同一 String。
+# 由 `composite_gravity_value_bare_form_takes_effect` 常驻钉住「裸写 == 引号写」这一等价性。
+# （注：`|` 两侧留空格仍会打断整体匹配 ⇒ 那种写法须用引号版。）
 #
 # 根为 VLayout（非 Window），原地进入/返回，与 layout_parity 页同一导航口径。
 
@@ -146,9 +146,10 @@ VLayout {
         # 只有对齐声明不同 ⇒ 落位差就是简写语义本身。
         HLayout {
             width: match_parent height: 40px space: 12px v-align: center
-            Label { text: 'gravity: "right|bottom"（组合值须加引号）' font-size: 11px color: #606266 width: 230px height: wrap_content }
+            Label { text: "gravity: right|bottom（组合值裸写 · G7 起生效）" font-size: 11px color: #606266 width: 230px height: wrap_content }
             BoxLayout { width: 200px height: 40px background-color: #f7f8fa
-                Label { text: "右下" font-size: 11px color: #1f2329 width: 60px height: 24px background-color: #cfe3ff gravity: "right|bottom" }
+                # M29·G7：`|` 组合值裸写即可（与引号版同效）——PipeIdent 整体识别为单值
+                Label { text: "右下" font-size: 11px color: #1f2329 width: 60px height: 24px background-color: #cfe3ff gravity: right|bottom }
             }
         }
         HLayout {
