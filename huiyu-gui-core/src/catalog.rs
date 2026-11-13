@@ -168,6 +168,15 @@ pub const UNIVERSAL_ATTRS: &[&str] = &[
     // M24·E2 冒泡阻断（值为 true/all 或事件名列表，由 build 阶段折叠进注册表 stop_propagation_config、
     // 不下发给组件；与 E3 global_api 共用同一配置，判据唯一）。
     "stop-propagation",
+    // M35·P2 通用文本溢出：`elide: start|middle|end`（省略号方向）+ `max-lines: n`（最大行数）。
+    // 六件（Label/Text/Button/Tab/Table/List）各自 render 消费；并受门禁⑭约束——消费点落在
+    // `locate.rs::calculate_content_size_with_context`（max-lines 截断估算行数→盒高；elide 非多行时
+    // wrap_content 宽钳到声明宽），既是真效果又过门禁，不入 UNIVERSAL_ATTR_EXCEPTIONS。
+    "elide", "max-lines",
+    // M33·K1 键盘焦点遍历：`focusable: false` 逐件退出 Tab 链、`tab-index` 覆盖树序（消费点
+    // `widget_trait::collect_focus_walk`）；M33·K4 无障碍数据面三属性（消费点 `widget_trait::build_a11y_nodes`）；
+    // M33·K3 声明式动作引用键 `action`（消费点 `widget_factory::apply_actions_rec`，值 = action id）。
+    "focusable", "tab-index", "accessible-name", "accessible-role", "accessible-hidden", "action",
 ];
 
 /// 别名 → 主 tag（工厂 match 臂 `| ` 分支）。仅登记主名进 ATTRS，别名供反查归一。
@@ -212,6 +221,7 @@ pub const DATA_BOUND: &[&str] = &["List", "Tree", "Table", "Select", "Cascader",
 /// - Tab：`TabPage`/`TabItem`/`TabTemplate`/`PageTemplate`/`TabContentTemplate`（widget_factory 模板池）
 /// - Select/数据行模板：`Option`/`ListItemLayout`/`TreeItemLayout`/`TableRowLayout`/`TableColumnLayout`/`Column`
 /// - 框架特殊节点：`Window`（根容器）、`Component`（A 通道定义块标签）
+/// - M33·K3 声明式动作：`Action`（widget_factory `collect_action_definitions` 构建期从树摘除、折叠进进程级注册表，非可创建件）
 pub const RESERVED_TAGS: &[&str] = &[
     "Menu", "MenuItem", "MenuSeparator",
     "ToolButton", "SpeedDialItem",
@@ -219,6 +229,9 @@ pub const RESERVED_TAGS: &[&str] = &[
     "TabPage", "TabItem", "TabTemplate", "PageTemplate", "TabContentTemplate",
     "Option", "ListItemLayout", "TreeItemLayout", "TableRowLayout", "TableColumnLayout", "Column",
     "Window", "Component",
+    // M33·K3 声明式动作结构标签：`Action` 构建期被 `collect_action_definitions` 从树中摘除、折叠进
+    // 进程级 action 注册表（Button/MenuItem/ToolButton 经 `action:` 引用），非可创建件、无工厂臂。
+    "Action",
 ];
 
 /// 按 tag 查属性登记项。
@@ -312,12 +325,13 @@ pub fn guess_kind(name: &str) -> AttrKind {
         }
         return AttrKind::Length;
     }
-    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "if" | "else-if" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow") {
+    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "if" | "else-if" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow" | "focusable" | "accessible-hidden") {
         return AttrKind::Bool;
     }
     if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language"
         // M29·G0/G1：三者的合法取值是封闭小词表（locate 侧按词查表，不识别即不生效）。
-        | "align" | "gravity" | "justify-content" | "h-align" | "v-align") {
+        // M35·P2：`elide` 合法取值 start|middle|end（text_overflow::Elide::from_str 解析，不识别即 none）。
+        | "align" | "gravity" | "justify-content" | "h-align" | "v-align" | "elide") {
         return AttrKind::Enum;
     }
     if matches!(name, "src" | "icon" | "href" | "url" | "html" | "frame-paths" | "path" | "path-preset" | "source" | "target" | "entity" | "separator" | "hosts" | "filters" | "accept" | "pattern" | "placeholder" | "prefix-icon" | "suffix-icon" | "active-icon" | "hover-icon" | "password-visible-icon" | "password-hidden-icon" | "show-password-icon") {
@@ -327,10 +341,10 @@ pub fn guess_kind(name: &str) -> AttrKind {
     if name == "layer-dock" || name == "layer-strip" {
         return AttrKind::Text;
     }
-    if matches!(name, "text" | "title" | "message" | "content" | "code" | "label" | "prop" | "name" | "id" | "property" | "series-name" | "series-name2" | "field" | "header" | "span-method" | "categories" | "categories-y" | "colors" | "points" | "matrix" | "values" | "values2" | "target-text") {
+    if matches!(name, "text" | "title" | "message" | "content" | "code" | "label" | "prop" | "name" | "id" | "property" | "series-name" | "series-name2" | "field" | "header" | "span-method" | "categories" | "categories-y" | "colors" | "points" | "matrix" | "values" | "values2" | "target-text" | "accessible-name" | "accessible-role" | "action") {
         return AttrKind::Text;
     }
-    if matches!(name, "value" | "volume" | "opacity" | "interval" | "duration" | "delay" | "fps" | "step" | "count" | "item-count" | "total-frames" | "frames" | "cols" | "rows" | "columns" | "current" | "selected-day" | "year" | "month" | "day" | "tab-size" | "scroll-speed" | "ratio" | "min-ratio" | "max-ratio" | "repeat" | "from" | "to" | "bubble-size" | "max-value" | "header-height" | "row-height" | "item-height" | "item-width" | "item-size" | "button-width" | "action-width" | "checkbox-width" | "indent-width" | "tab-height" | "bar-thickness" | "track-thickness" | "handle-width" | "handle-height" | "radio-size" | "max-files" | "event-throttle") {
+    if matches!(name, "value" | "volume" | "opacity" | "interval" | "duration" | "delay" | "fps" | "step" | "count" | "item-count" | "total-frames" | "frames" | "cols" | "rows" | "columns" | "current" | "selected-day" | "year" | "month" | "day" | "tab-size" | "scroll-speed" | "ratio" | "min-ratio" | "max-ratio" | "repeat" | "from" | "to" | "bubble-size" | "max-value" | "header-height" | "row-height" | "item-height" | "item-width" | "item-size" | "button-width" | "action-width" | "checkbox-width" | "indent-width" | "tab-height" | "bar-thickness" | "track-thickness" | "handle-width" | "handle-height" | "radio-size" | "max-files" | "event-throttle" | "tab-index") {
         return AttrKind::Number;
     }
     if name.ends_with("-length") || name.ends_with("length") || name.starts_with("min-") || name.starts_with("max-") {

@@ -81,6 +81,12 @@ pub struct Label {
     pub v_align: VAlign,
     /// 是否支持多行文本
     pub multiline: bool,
+    /// 省略号截断方向（M35·P2）：`none`（默认，不截断）/ `start` / `middle` / `end`。
+    /// DSL `elide: end` 或运行期绑定写入；渲染经 `text_overflow::wrap_and_elide` 消费。
+    pub elide: String,
+    /// 最大显示行数（M35·P2）：`0`（默认）= 不限；`n > 0` 时最多渲染 `n` 行，超出截断
+    /// （配合 `elide` 在末行加省略号）。**渲染侧与布局估算侧同源**（`locate` 按此钳制盒高）。
+    pub max_lines: usize,
     /// 多行行高（逻辑像素）。`0.0`（默认）= 自动，取 `font_size + 4.0`；
     /// DSL `line-height: 18px` 或运行期 `{{}}` 绑定可显式指定，用于长描述需要
     /// 更大/更紧行距时调整。**渲染侧与布局估算侧同源**（见 `effective_line_height`
@@ -137,6 +143,8 @@ impl Label {
             h_align: HAlign::Left,
             v_align: VAlign::Center,
             multiline: false,
+            elide: "none".to_string(),
+            max_lines: 0,
             line_height: 0.0,
             auto_size: true,
             visible: true,
@@ -163,6 +171,8 @@ impl Label {
             h_align: HAlign::Left,
             v_align: VAlign::Center,
             multiline: false,
+            elide: "none".to_string(),
+            max_lines: 0,
             line_height: 0.0,
             auto_size: false,
             visible: true,
@@ -459,9 +469,23 @@ impl Label {
 
     fn render_singleline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
         use huiyu_gui_ui::style::font::Font;
+        use crate::component::widget::text_overflow::{self, Elide};
         let theme = crate::theme::get_theme();
-        
-        let text_width = render.get_text_width(&self.text, self.font_size);
+
+        // M35·P2：仅当声明了 elide（非 none）或 max-lines>0 时才按控件宽度截断；否则保持既有
+        // 「整段单行、允许溢出」语义（含 \n 的原样交给渲染器），零回归。
+        let mode = Elide::from_str(&self.elide);
+        let constrained = mode.is_active() || self.max_lines > 0;
+        let shown = if constrained {
+            text_overflow::wrap_and_elide(render, &self.text, self.font_size, self.width.max(1.0), Some(1), mode)
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+        } else {
+            self.text.clone()
+        };
+
+        let text_width = render.get_text_width(&shown, self.font_size);
         let text_height = self.font_size;
         
         let text_x = match self.h_align {
@@ -483,13 +507,13 @@ impl Label {
                 color.blue / 2,
                 self.opacity / 2
             );
-            let text = Text::new((text_x + 1.0) as i32, (text_y + 1.0) as i32, self.text.clone())
+            let text = Text::new((text_x + 1.0) as i32, (text_y + 1.0) as i32, shown.clone())
                 .with_font(Font::new(theme.font_family.clone(), self.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shadow_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
 
-        let text = Text::new(text_x as i32, text_y as i32, self.text.clone())
+        let text = Text::new(text_x as i32, text_y as i32, shown)
             .with_font(Font::new(theme.font_family.clone(), self.font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
         render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
@@ -497,28 +521,14 @@ impl Label {
 
     fn render_multiline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
         use huiyu_gui_ui::style::font::Font;
+        use crate::component::widget::text_overflow::{self, Elide};
         let theme = crate::theme::get_theme();
 
-        // 先按显式换行符 \n 分段，再对每段按控件宽度做字符级软换行：
-        // 逐字符累加宽度，超过 self.width 即断行（CJK 逐字天然可断；拉丁单词一般不超宽，
-        // 极少出现单词中间断开）。仅 multiline=true 时生效，不影响默认单行 Label。
-        let max_w = self.width.max(1.0);
-        let mut lines: Vec<String> = Vec::new();
-        for seg in self.text.split('\n') {
-            let mut cur = String::new();
-            let mut cur_w = 0.0f32;
-            for ch in seg.chars() {
-                let mut buf = [0u8; 4];
-                let cw = render.get_text_width(ch.encode_utf8(&mut buf), self.font_size);
-                if !cur.is_empty() && cur_w + cw > max_w {
-                    lines.push(std::mem::take(&mut cur));
-                    cur_w = 0.0;
-                }
-                cur.push(ch);
-                cur_w += cw;
-            }
-            lines.push(cur); // 收尾当前行（空段也保留为空行，维持 \n 语义）
-        }
+        // 按显式换行符 \n 分段、再逐段按控件宽度做字符级软换行——算法与 `text_overflow::wrap_and_elide`
+        // 同源（已下沉为共享实现，六件一致）。M35·P2：在此叠加 `elide` 省略号与 `max-lines` 行数上限。
+        let mode = Elide::from_str(&self.elide);
+        let max_lines = if self.max_lines > 0 { Some(self.max_lines) } else { None };
+        let lines = text_overflow::wrap_and_elide(render, &self.text, self.font_size, self.width.max(1.0), max_lines, mode);
         let line_height = self.effective_line_height();
         let total_text_height = lines.len() as f32 * line_height;
 

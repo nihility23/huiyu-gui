@@ -257,6 +257,60 @@ pub fn view_window_size(view_id: ViewId) -> Option<(f32, f32)> {
     WidgetFactory::view_window_size(view_id)
 }
 
+// ==================== M33·K1 键盘焦点导航门面（调试 / 无头测试用） ====================
+
+/// 焦点沿 Tab 链**向前**移动一格（当前视图；环绕）。返回移动后的焦点 widget id（空链返 `None`）。
+///
+/// 说明：Tab 键的**生产路径**在 `WidgetRegistry::handle_key_event`（app.rs 派发、失焦件的
+/// `@blur/@change` 走完整业务链）；本门面为**调试/无头测试**提供直接移焦入口，会请求一次重绘
+/// 以刷新焦点环，但**不**派发失焦件的事件（无 app 事件循环）。需完整语义请用键盘 Tab。
+pub fn focus_next() -> Option<u64> {
+    let view_id = get_current_view_id()?;
+    let reg = get_widget_registry_sync(view_id)?;
+    let next = {
+        let mut r = reg.lock().ok()?;
+        r.focus_next();
+        r.focused_widget_id()
+    };
+    request_redraw_for_view(view_id);
+    next
+}
+
+/// 焦点沿 Tab 链**向后**移动一格（Shift-Tab 语义，当前视图；环绕）。见 [`focus_next`] 说明。
+pub fn focus_prev() -> Option<u64> {
+    let view_id = get_current_view_id()?;
+    let reg = get_widget_registry_sync(view_id)?;
+    let prev = {
+        let mut r = reg.lock().ok()?;
+        r.focus_prev();
+        r.focused_widget_id()
+    };
+    request_redraw_for_view(view_id);
+    prev
+}
+
+/// 读**当前视图**的中心焦点 widget id（`None`=无焦点）。见 [`focus_next`]。
+pub fn focused_widget_id() -> Option<u64> {
+    let view_id = get_current_view_id()?;
+    let reg = get_widget_registry_sync(view_id)?;
+    reg.lock().ok().and_then(|r| r.focused_widget_id())
+}
+
+// ==================== M33·K4 无障碍树查询门面（仅数据面）====================
+
+/// 查询指定视图的**无障碍树**（源组件树的结构投影，见 [`crate::component::widget::a11y::A11yNode`]）。
+///
+/// 遍历该视图折叠完毕的源树：命中 `accessible-hidden: true` 的节点连同子树**不进树**（判据 4）；
+/// `role` 取 `accessible-role` 否则按标签默认映射；`name` 取 `accessible-name` 否则回退
+/// `text`/`label`/`title`；禁用件带 `enabled: false` 状态位、仍进树。
+/// **仅数据面**——不驱动任何平台原生无障碍桥（UIA / AX / ATK 显式不做，属 roadmap 边界）。视图未注册时返回空 `Vec`。
+pub fn query_accessibility_tree(view_id: ViewId) -> Vec<crate::component::widget::a11y::A11yNode> {
+    let Some(reg) = get_widget_registry_sync(view_id) else {
+        return Vec::new();
+    };
+    reg.lock().map(|r| r.query_accessibility_tree()).unwrap_or_default()
+}
+
 // ==================== 浮层 / 弹窗按 ui_name 派发 ====================
 
 /// 通过 ui_name 显示 Popup（转发 [`WidgetFactory::show_popup_by_ui_name`]）。
@@ -1420,6 +1474,117 @@ pub async fn open_native_multi(title: &str, filters: &[(&str, &[&str])], multipl
 /// 把字节写到 [`open_native`] 以 `Save` 模式拿到的目标路径。失败返回 `false`。
 pub async fn save_bytes(target: &str, bytes: Vec<u8>) -> bool {
     crate::component::widget::file_dialog::save_bytes(target, bytes).await
+}
+
+// ==================== 文本测量 measure_text（M35·P4） ====================
+
+/// [`measure_text`] 的样式入参：描述一段文本在 **Label 排版口径**下的测量样式。
+///
+/// 字段对齐 Label 的 DSL 属性（`font-size` / `multiline` / `line-height` / `max-lines`），供
+/// [`measure_text`] 构造合成 Label、走布局侧 `content_size_with_context` 的**同一估算出口**。
+/// [`Default`] 给出一段常规单行 14px 文本（`multiline: false`、`line_height: 0.0` 表示沿用内置行高
+/// `font-size + 4`、`max_lines: 0` 表示不限行数）。
+#[derive(Debug, Clone, Copy)]
+pub struct MeasureStyle {
+    /// 字号（逻辑像素），对应 DSL `font-size`；`<= 0` 时回落 14。
+    pub font_size: f32,
+    /// 是否粗体。**布局侧估算不以字重换算宽度**（估算按 1em / 0.75em 系数，与字重无关），
+    /// 保留此字段仅为与渲染侧真实 shaping 的调用面对齐，不改变估算结果。
+    pub bold: bool,
+    /// 是否多行（对应 DSL `multiline`）：`true` 时高度按 `max_width` 逐字贪心折行估行数。
+    pub multiline: bool,
+    /// 行高（逻辑像素）：`> 0` 生效，否则沿用内置 `font-size + 4`（见 `Label::effective_line_height`）。
+    pub line_height: f32,
+    /// 最大行数（对应 DSL `max-lines`）：`> 0` 时折行行数钳到此值（与渲染侧 `wrap_and_elide` 的行数
+    /// 上限同源）；`0` 不限。仅在 `multiline: true` 时对高度估算起作用。
+    pub max_lines: usize,
+}
+
+impl Default for MeasureStyle {
+    fn default() -> Self {
+        Self { font_size: 14.0, bold: false, multiline: false, line_height: 0.0, max_lines: 0 }
+    }
+}
+
+/// 对外文本测量门面（M35·P4）：在 Label 排版口径下估算一段文本的 `(宽, 高)`（逻辑像素）。
+///
+/// **复用布局侧唯一出口** [`huiyu_gui_ui::tree::locate::content_size_with_context`]——即主布局引擎
+/// 为 Label `wrap_content` 取数所用的同一启发式（CJK/全角≈1em、其余≈0.75em、逐字贪心折行），本函数
+/// **不新写第二套估算**，故与真实布局对 `wrap_content` 的取值逐位一致。
+///
+/// - `w`：文本自然宽（单行即整段估算宽；无 padding/margin ⇒ 纯文本估算宽）。
+/// - `h`：`multiline: true` 时按 `max_width` 折行估行数（`max_lines > 0` 再截断）× 行高；
+///   否则单行高（约 `font-size`）。
+///
+/// **口径边界（务必诚实）**：这是**布局侧估算**、非渲染侧真实字形 shaping。cosmic-text 真机排版宽度
+/// 与 1em/0.75em 启发式存在差异，折行数可能相差 ±1 行，故本 API 面向「`wrap_content` 尺寸调试 /
+/// 自绘预排」，**不承诺与光栅像素逐位相等**。需要与渲染完全同源的度量请走渲染上下文
+/// （`Render::get_text_width`）。
+pub fn measure_text(text: &str, style: &MeasureStyle, max_width: f32) -> (f32, f32) {
+    use huiyu_gui_ui::tree::locate::content_size_with_context;
+    use huiyu_gui_ui::tree::tokenizer::AttrValue;
+
+    let mut c = Component::new("Label".to_string());
+    let fs = if style.font_size > 0.0 { style.font_size } else { 14.0 };
+    c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+    c.attributes.insert("font-size".to_string(), AttrValue::Number(fs, Some("px".to_string())));
+    c.attributes.insert("multiline".to_string(), AttrValue::Bool(style.multiline));
+    if style.line_height > 0.0 {
+        c.attributes
+            .insert("line-height".to_string(), AttrValue::Number(style.line_height, Some("px".to_string())));
+    }
+    if style.max_lines > 0 {
+        c.attributes.insert(
+            "max-lines".to_string(),
+            AttrValue::Number(style.max_lines as f32, Some("px".to_string())),
+        );
+    }
+    // `width` 作为「无 available_width 上下文」时的回退基准（clamp 语义：折行参照系取 max_width）。
+    if max_width > 0.0 {
+        c.attributes.insert("width".to_string(), AttrValue::Number(max_width, Some("px".to_string())));
+    }
+
+    let w = content_size_with_context(&c, "width", 0.0, 0.0);
+    let h = content_size_with_context(&c, "height", max_width, 0.0);
+    (w, h)
+}
+
+#[cfg(test)]
+mod measure_text_tests {
+    use super::{measure_text, MeasureStyle};
+
+    #[test]
+    fn single_line_measures_natural_width_and_one_line_height() {
+        let s = MeasureStyle { font_size: 16.0, ..Default::default() };
+        // "abcd"：4 ASCII × 0.75em × 16 = 48 宽；单行高 = font_size（无 padding）
+        let (w, h) = measure_text("abcd", &s, 0.0);
+        assert!((w - 48.0).abs() < 0.5, "ASCII 宽应≈4*0.75*16=48，实得 {w}");
+        assert!((h - 16.0).abs() < 0.5, "单行高应≈font_size=16，实得 {h}");
+    }
+
+    #[test]
+    fn cjk_fullwidth_counts_one_em() {
+        let s = MeasureStyle { font_size: 20.0, ..Default::default() };
+        // "中文测试"：4 CJK × 1em × 20 = 80
+        let (w, _h) = measure_text("中文测试", &s, 0.0);
+        assert!((w - 80.0).abs() < 0.5, "CJK 宽应≈4*20=80，实得 {w}");
+    }
+
+    #[test]
+    fn multiline_height_wraps_by_max_width() {
+        let s = MeasureStyle { font_size: 10.0, multiline: true, line_height: 12.0, ..Default::default() };
+        // 每 ASCII 字 0.75*10=7.5；12 字、max_width=48 → 每行 6 字 → 2 行 × 行高 12 = 24
+        let (_w, h) = measure_text("aaaaaaaaaaaa", &s, 48.0);
+        assert!((h - 24.0).abs() < 0.5, "2 行 × 行高 12 应=24，实得 {h}");
+    }
+
+    #[test]
+    fn max_lines_caps_height() {
+        let s = MeasureStyle { font_size: 10.0, multiline: true, line_height: 12.0, max_lines: 1, ..Default::default() };
+        // 同上会折成 2 行，但 max_lines=1 截断 → 1 行高 = 12
+        let (_w, h) = measure_text("aaaaaaaaaaaa", &s, 48.0);
+        assert!((h - 12.0).abs() < 0.5, "max_lines=1 应截到 1 行高=12，实得 {h}");
+    }
 }
 
 #[cfg(test)]

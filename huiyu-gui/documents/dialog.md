@@ -212,6 +212,12 @@ async fn on_dlg_inner_submit(&mut self) {
 （不要求子件覆写 `Widget::dsl_id`），嵌套容器逐层递归覆盖。内容不在脏区体系内，
 命中后走整帧重绘；`build_content_children` 重建内容后旧 `id` 立即失效。
 
+## 模态焦点域（M33·K2）
+
+Dialog 打开时，键盘焦点被**封闭**在其作用域内：`Tab`/`Shift-Tab` 只在弹窗内可聚焦件循环、出不去；
+关闭（含 `Esc`）后焦点**归还**给打开前的焦点件。嵌套弹窗由模态栈逐层各压各弹。内容子件（不在主注册表）
+的可聚焦 id 经 `Widget::focusable_inner_ids` 钩子纳入作用域。见 [键盘焦点导航 focus_navigation](focus_navigation.md)。
+
 ## 相关组件
 
 - [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)

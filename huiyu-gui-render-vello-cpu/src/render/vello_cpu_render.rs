@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, Weight};
-use huiyu_gui_common::util::font_util::load_msyh_font;
+use huiyu_gui_common::util::font_util::{family_chain, load_msyh_font};
 use huiyu_gui_graphics::attr::DrawAttr;
 use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::basic_shape::text::Text;
@@ -1321,16 +1321,21 @@ impl VelloCpuRender {
 
     /// 把请求的字体族解析为库中实际存在的族。
     ///
-    /// 请求族不在库里时（Android 没有 `Microsoft YaHei`、Web 只内嵌了 msyh），直接用
-    /// `Family::Name(请求名)` 会让 cosmic-text 走 fallback：按库内 face 顺序取第一个覆盖该
-    /// 脚本的字面——Android 的 NotoSansCJK 合集首个 face 是 JP，汉字会画成日文字形。
+    /// **逗号回退链（M35·P1）**：先经 [`family_chain`] 将 `"A, B, sans-serif"` 切成候选序列，沿链
+    /// 取第一个库里实际存在的族；请求族不在库里时（Android 没有 `Microsoft YaHei`、Web 只内嵌
+    /// 了 msyh）直接用 `Family::Name(请求名)` 会让 cosmic-text 走 fallback：按库内 face 顺序取第一个
+    /// 覆盖该脚本的字面——Android 的 NotoSansCJK 合集首个 face 是 JP，汉字会画成日文字形。
+    /// 缺失字形的逐 codepoint 回退（emoji / 图标字体按 run 切段）由 cosmic-text `FontFallbackIter`
+    /// 自动完成，本函数只产出首选族、不用 `Family::Owned`。
     fn family_for<'a>(&'a self, requested: &'a str) -> Family<'a> {
-        if self.known_families.contains(requested) {
-            return Family::Name(requested);
+        for fam in family_chain(requested) {
+            if self.known_families.contains(fam) || self.known_families.contains(&fam.to_ascii_lowercase()) {
+                return Family::Name(fam);
+            }
         }
         match self.family_fallback.as_deref() {
             Some(fallback) => Family::Name(fallback),
-            None => Family::Name(requested),
+            None => Family::Name(family_chain(requested).into_iter().next().unwrap_or(requested)),
         }
     }
 

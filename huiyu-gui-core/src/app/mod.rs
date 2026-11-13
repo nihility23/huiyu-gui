@@ -7,6 +7,10 @@
 //! 独立成员：`huiyu-gui-platform-desktop` / `huiyu-gui-platform-android` / `huiyu-gui-platform-web`。
 
 pub mod app;
+/// M33·K3 声明式 Action 注册表（进程级）：视图内 `Action` 结构标签构建期折叠进此表，
+/// 供 `Button`/`MenuItem`/`ToolButton` 以 `action:` 引用同一 id ⇒ 同一 handler + 同一快捷键。
+/// 边界（非可视件、随进程存续不随视图销毁反注册）见模块头。
+pub mod action;
 /// M23·G8-B 显式后台执行形态（`Task::of(..).done(..).start(闭包)` 两段式）：把同步烧 CPU 的
 /// 长活儿移出 UI 线程，结果经 `UiMessage::TaskDone` 投回 UI 泵、由 done 段（普通回调）写回模型。
 /// 边界铁律、平台差别与那处已知语义代价（done 不保证排在同视图后续点击之后）见模块头。

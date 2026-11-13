@@ -505,6 +505,8 @@ Table {
 | checkbox-width | 选择列宽度（`selectable` 为 true 时生效） | number (px) | — | 40 |
 | scroll-easing | 滚动渐进（缓动）曲线开关：滚轮/触屏逐格输入补间追及到位（纵、横双轴共用） | string | `on` / `off` | `on` |
 | scroll-inertia | 惯性（fling）开关：连续滚动松手后按末速度指数衰减滑行（纵、横双轴共用） | string | `on` / `off` | `on` |
+| elide | **单元格文本**超列宽时的省略号方向（单行，与 Label 同源；`start`/`middle` 走统一实现，`end`/未写保留既有逐字回退加 `…`） | string | start / middle / end / none | none |
+| max-lines | 单元格文本最多行数（`0`=不限；单元格单行，`>0` 时截断、按 elide 加 `…`） | number | ≥ 0 | 0 |
 
 ::: tip 边框与分隔线的一致性
 - 五族线（外框 / 表体行线 / 表体列线 / 表头行线 / 表头列线）**各自独立开关与配色**，但默认观感仍是旧口径：什么都没配就一条都不画，配了 `border-color` 就是「外框一圈 + 网格」，不会出现「有横线没外框」或「外框浅灰内线深灰」。
@@ -662,6 +664,13 @@ Table 同样声明自身为**同源默认落点**：只写一行 `draggable: tru
 `drag_col_source`（按下时刻命中的区域）分流，不会串态。表头带释放此前是「插到第 0 行」，
 现按分组语义优先：命中可滚列即分组/解除，未命中列（gutter 区）仍落回行重排。
 :::
+
+## 键盘 / 无障碍（M33）
+
+- **焦点**：`Table` 在可聚焦白名单内，`Tab`/`Shift-Tab` 可遍历到、由注册表画通用焦点环；逐件 `focusable: false` 可退出遍历。
+  单元格移动/编辑的方向键等仍由 Table 自身既有逻辑承担（本里程碑不接管）。
+- **无障碍**：默认 `role=table`；行/单元格级语义未展开（超出 M33 最小集）。可写 `accessible-name`/`accessible-role`/`accessible-hidden`。
+  见 [键盘焦点导航](focus_navigation.md)・[无障碍](accessibility.md)。
 
 ## 相关组件
 

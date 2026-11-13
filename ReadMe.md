@@ -143,6 +143,10 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 国际化 i18n | [i18n.md](huiyu-gui/documents/i18n.md) | `tr` / `tr_fmt` 表达式函数 + `global_api::{tr, load_locale, set_locale}` 门面（Qt 风「源串即 key」+ 回退链；切换语言走全视图绑定重放、不重建；桌面读 `locales/*.toml`、Web/Android 需 baked catalog）；示例页 `ac/i18n` |
 | 设置持久化 Settings | [settings.md](huiyu-gui/documents/settings.md) | `global_api::settings_*` 门面（typed 键值 + 原子写 `.tmp`→`rename` + 节流；桌面落配置文件、Web/Android/iOS 内存降级不跨会话）；示例页 `ac/settings` |
 | 命令行与单实例 | [app-args.md](huiyu-gui/documents/app-args.md) | `argv::pre_parse`（`--hy-*` 框架保留 / `--` 之后透传）+ `global_api::app_args` + loopback TCP 单实例锁（次实例转发 argv 后退出、首实例尽力显窗）；桌面专属，Web/Android/iOS 不适用 |
+| 文本测量 measure_text | [label.md](huiyu-gui/documents/label.md#文本测量measure_text命令式) | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle`（复用 `content_size_with_context` 同一布局侧估算出口、不写第二套；面向 `wrap_content` 调试与自绘预排，**非像素级真机度量**）；配合通用 `elide` / `max-lines`（M35·P2/P4）；示例页 `ac/text_overflow` |
+| 键盘导航 焦点链 | [focus_navigation.md](huiyu-gui/documents/focus_navigation.md) | 通用 `focusable` / `tab-index` + Tab/Shift-Tab 焦点遍历 + `global_api::focus_next()/focus_prev()/focused_widget_id()` 门面（可聚焦件白名单写死、文本编辑器放行 Tab 缩进、模态焦点域封闭与归还含嵌套、`focus_ring_color` 走主题色）；示例页 `ac/focus_accessibility`（M33·K1/K2） |
+| 声明式 Action | [action.md](huiyu-gui/documents/action.md) | 视图内保留标签 `Action { id / text / shortcut / on-trigger }` + 消费点 `action: "save"`（Button/MenuItem/ToolButton 三引用折叠进**同一 handler + 同一快捷键**，快捷键复用既有全局表）；`Action` 走 `RESERVED_TAGS` 非可视件通道；示例页 `ac/focus_accessibility`（M33·K3） |
+| 无障碍查询（仅数据面） | [accessibility.md](huiyu-gui/documents/accessibility.md) | 通用 `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` 门面（源树遍历投影、`accessible-hidden` 子树不进树；**不含 UIA/AX/ATK 平台原生桥**）；示例页 `ac/focus_accessibility`（M33·K4） |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
 
@@ -3807,7 +3811,7 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 
 完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（**当前进行中：
 M29 · 布局能力补齐**（G0/G1/G1b/G1c/G3 已于 2026-11-11 交付归档，G2/G4/G7 已于 2026-11-13 交付、G1b 余项同批补齐，M29 仅剩 G5/G6）与 **M39 · 条件分支指令
-if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）；
+if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）、**M33 · 键盘导航、声明式动作与无障碍最小集**（2026-11-14 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期）；
 **M25 · 表达式绑定与字段级最小回灌**已于 2026-11-13 关闭，整章归档
 [RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)；
 2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力
@@ -3986,18 +3990,12 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
 - **M32 · 通用手势识别层（P1，待开工）**：Tap/DoubleTap/LongPress/Pan/Swipe/Pinch/Rotate 识别器 +
   互斥仲裁表；新增 `EventType` 必须同步 `from_str` 与高频分档；既有私有实现（SwipeLayout/Slider/
   ScrollView）**不做**大爆炸替换。见 [Roadmap.md · M32](huiyu-gui/roadmap/Roadmap.md#m32--通用手势识别层p1待开工)
-- **M33 · 键盘导航、声明式动作与无障碍最小集（P1，待开工）**：焦点链与 `tab-index`、模态焦点封闭与归还、
-  `Action` + `shortcut` 一份定义多处引用、无障碍**只做数据面**（`accessible-*` + 可查询树，
-  不含 UIA/AX/ATK 平台桥接）。框架现状是「有聚焦态、无焦点链」。
-  见 [Roadmap.md · M33](huiyu-gui/roadmap/Roadmap.md#m33--键盘导航声明式动作与无障碍最小集p1待开工)
+- **M33 · 键盘导航、声明式动作与无障碍最小集（P1，进行中·2026-11-14 交付 K1-K4）**：本轮交付 **K1 焦点链**（`focusable` 白名单写死 + `tab-index` + Tab/Shift-Tab 源树前序遍历、`focus_ring_color` 走主题色、Code/TextArea 放行 Tab 缩进、Enter/Space 合成 Click、`focus_next/prev` 门面）、**K2 模态焦点域**（`modal_stack` 封闭 + 归还 opener_focus含嵌套、`focusable_inner_ids` 钩子）、**K3 声明式 Action**（`Action{id/text/shortcut/on-trigger}` 走 `RESERVED_TAGS` 非可视件、`Button`/`MenuItem`/`ToolButton` 三引用折叠**同一 handler + 同一快捷键**）、**K4 无障碍数据面**（`accessible-*` 三属性 + `query_accessibility_tree(view_id)->Vec<A11yNode>` 源树遍历、`accessible-hidden` 子树不进树、**不含 UIA/AX/ATK 平台桥**）。K1-K4 无头单测共 29 项全绿；**判据 5（键盘可达性回归）依赖 M37·W4 `test_driver` 门面未实现 ⇒ 保持 `[ ]`、拆期不谎称取证**；演示页 `ac/focus_accessibility`。见 [Roadmap.md · M33](huiyu-gui/roadmap/Roadmap.md#m33--键盘导航声明式动作与无障碍最小集p1进行中k1-k4-已交付判据-5-依赖-w4-拆期)
 - **M34 · 样式与视觉能力补齐（P2，待开工）**：`Style` 选择器块（tag/.class/#id/后代四类 + 层叠定案表）、
   跟随系统深浅色（core 出一个 `system_color_scheme()` 抽象，四端各实现）、效果层
   （`backdrop-blur` / glow / alpha-mask，**先过三后端成本闸门，无数字不实现**）、粒子（离屏 + 一次性纹理）。
   自定义 shader 登记不做。见 [Roadmap.md · M34](huiyu-gui/roadmap/Roadmap.md#m34--样式与视觉能力补齐p2待开工)
-- **M35 · 文本能力补齐（P2，待开工）**：字体回退链与 emoji/图标字体按 run 切段渲染、通用 `elide` +
-  `max-lines`（统一取代各件局部实现）、RTL/bidi 基础、对外 `measure_text` API（必须复用
-  `content_size_with_context` 同一出口）。复杂脚本 shaping 需重依赖，另立条目。
-  见 [Roadmap.md · M35](huiyu-gui/roadmap/Roadmap.md#m35--文本能力补齐p2待开工)
+- **M35 · 文本能力补齐（P2，进行中·P1/P2/P4 已交付）**：本轮交付 **P1 字体回退链**（`font-family: "A, B, sans-serif"` 逗号回退 + 系统字体枚举 + emoji/图标**按 run 切段**渲染，靠 cosmic-text 逐 codepoint 字体回退，**不捆绑字体二进制**）、**P2 通用 `elide` + `max-lines`**（`text_overflow::wrap_and_elide` 统一六件 Label / Text / Button / Tab 页签 / Table 单元格 / List 行、`render.get_text_width` 真实测量与渲染同源）、**P4 对外 `measure_text` API**（复用 `content_size_with_context` 同一出口，不写第二套估算，布局侧启发式、非像素级）；**P3 RTL/bidi 本轮不做**——零 C/FFI 冲突 + Windows-only 无法取证 RTL 四端 ⇒ 保持 `[ ]` 并拆期登记（`direction` 不进 `UNIVERSAL_ATTRS`）。演示页 `ac/text_overflow`。见 [Roadmap.md · M35](huiyu-gui/roadmap/Roadmap.md#m35--文本能力补齐p2进行中p1p2p4-已交付p3-rtl-拆期)
 - **M36 · 应用级能力补齐（P3，进行中）**：本轮交付 **N1 i18n**（`tr`/`tr_fmt` 扩 M25 函数白名单两项、Qt 风「源串即 key」+ 回退链、语言切换全视图绑定重放不重建）、**N2 `Settings` 声明式持久化**（typed 键值 + 原子替换写盘 + 节流；桌面落文件、Web/Android/iOS 内存降级）、**N4 argv 与单实例**（`--hy-*` 保留 / `--` 透传、loopback TCP 锁天然自愈、次实例转发 argv 后退出、web/Android/iOS 不适用文档写死）；**N3 系统托盘与 OS 通知本轮未做**——依赖平台原生 API 与「零 C-FFI」铁律正面冲突 + 本机仅 Windows 无法四端取证 ⇒ 登记阻塞并拆为 N3-a~e 子里程碑、保持 `[ ]`。见 [Roadmap.md · M36](huiyu-gui/roadmap/Roadmap.md#m36--应用级能力补齐p3进行中n1n2n4-已交付n3-阻塞待排期)
 - **M37 · 网络与生态（P3，部分待拍板）**：WebSocket（**先出四端实现方案对照表**再写码，受「零 C/FFI」
   与 wasm 体积约束）、上传下载增强（进度/取消/断点续传）、组件库版本化与命名空间（**须重开 M22 边界**）、

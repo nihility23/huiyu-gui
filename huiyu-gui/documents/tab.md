@@ -166,6 +166,8 @@ tab.set_pages_from_data(vec![
 | border-color | 边框颜色（可渐变，值需加引号） | string | 颜色值 | 无 |
 | border-radius | 内容区边框圆角（px） | number | — | 0 |
 | draggable | 开启标签头拖拽（条带内排序 + 内容区四缘分屏，框架自动接管） | bool | true / false | false |
+| elide | **页签标题**超宽时的省略号方向（单行，与 Label 同源） | string | start / middle / end / none | none |
+| max-lines | 页签标题最多行数（`0`=不限；标题单行，`>0` 时截断、末行按 elide 加 `…`） | number | ≥ 0 | 0 |
 
 ### TabPage Attributes
 
@@ -311,6 +313,13 @@ Tab 声明自身为**同源默认落点**，拖动期间总线将放置动作直
   旧页对象 drop，旧 id 不再命中（除非新数据恰好带同 id 的件）。
 - **换方位（`set_tab_position`）后失效**：清空页子件与明细缓存后按新方位重建，旧 id 在重建前不可命中。
 - **整树重建**：页内件按模板重新建件，id 仍可命中，但指向新实例（旧实例的运行时状态不保留）。
+
+## 键盘 / 无障碍（M33）
+
+- **焦点**：`Tab` 在可聚焦白名单内，`Tab`/`Shift-Tab` 可遍历到、由注册表画通用焦点环；逐件 `focusable: false` 可退出遍历。
+  页签切换的 `Enter`/方向键等富语义仍由 Tab 自身既有 `handle_key` 承担（本里程碑不接管，零回归）。
+- **无障碍**：可写 `accessible-name`/`accessible-role`/`accessible-hidden` 三属性（未入默认 role 表的 tag 默认 `generic`）。
+  见 [键盘焦点导航](focus_navigation.md)・[无障碍](accessibility.md)。
 
 ## 相关组件
 

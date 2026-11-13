@@ -372,6 +372,11 @@ pub struct Button {
     /// 内容垂直对齐：`"top"` / `"center"`（默认）/ `"bottom"`，控制「图标+文字」整体在按钮内的垂直摆放。
     /// 空串按 `center` 处理：图标/文字仍各自相对按钮高度垂直居中（与历史行为逐像素等价、零回归）。
     pub v_align: String,
+    /// 文本省略号方向（M35·P2）：`start`/`middle`/`end`；空串=不启用统一省略，宽度不足时沿用
+    /// 既有「尾部 `...` 安全截断」（零回归）。启用后走 `text_overflow::wrap_and_elide`（与 Label 同口径）。
+    pub elide: String,
+    /// 最大显示行数（M35·P2）：按钮为单行文本，此字段与其余文本件统一存在；`>0` 时按 `wrap_and_elide` 截断。
+    pub max_lines: usize,
     /// 内容左内边距（逻辑像素）：`h-align: "left"` 时作为图标起始 x 相对按钮左缘的留白；
     /// `center` 时作为左侧最小留白参与居中偏移（与 `padding-right` 一起决定可用宽度）。
     pub padding_left: f32,
@@ -438,6 +443,8 @@ impl Button {
             icon_height: 18.0,
             h_align: String::new(),
             v_align: String::new(),
+            elide: String::new(),
+            max_lines: 0,
             padding_left: 0.0,
             padding_right: 0.0,
             padding_top: 0.0,
@@ -703,7 +710,19 @@ impl Button {
         } else {
             let natural = render.get_text_width(&self.label, self.font_size);
             if natural > text_avail {
-                let truncated = truncate_text_to_width(render, &self.label, self.font_size, text_avail);
+                // M35·P2：声明了 elide（非 none）或 max-lines 时走与 Label 同源的统一省略；
+                // 否则保持既有「尾部 `...` 安全截断」（零回归，含 Switch 等共用该 helper 的件）。
+                let elide_mode = crate::component::widget::text_overflow::Elide::from_str(&self.elide);
+                let truncated = if elide_mode.is_active() || self.max_lines > 0 {
+                    crate::component::widget::text_overflow::wrap_and_elide(
+                        render, &self.label, self.font_size, text_avail, Some(1), elide_mode,
+                    )
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default()
+                } else {
+                    truncate_text_to_width(render, &self.label, self.font_size, text_avail)
+                };
                 let tw = render.get_text_width(&truncated, self.font_size);
                 (truncated, tw)
             } else {

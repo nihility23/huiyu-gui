@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock, Mutex};
 use cosmic_text::{FontSystem, SwashCache, Buffer, Metrics, Attrs, Shaping, Color as CosmicColor, Family, Weight, Style, CacheKey, CacheKeyFlags};
 use huiyu_gui_ui::style::font::{FontWeight, FontStyle};
-use huiyu_gui_common::util::font_util::load_msyh_font;
+use huiyu_gui_common::util::font_util::{family_chain, load_msyh_font};
 
 // wasm32 的 std 没有时钟实现——`Instant::now()` 在 Web 上直接 panic（`time not implemented
 // on this platform`）。而「Web + 软渲」是受支持的组合（`cargo build --features "web tiny-skia"`），
@@ -1618,18 +1618,27 @@ impl TinySkiaRender {
 
     /// 把请求的字体族解析为库中实际存在的族。
     ///
-    /// 请求的族名不在字体库里时（Android 没有 `Microsoft YaHei`、Web 只内嵌了 msyh），
-    /// 直接用 `Family::Name(请求名)` 会让 cosmic-text 走 fallback：按库内 face 顺序取第一个
-    /// 覆盖该脚本的字面——Android 的 NotoSansCJK 合集首个 face 是 JP，汉字会画成日文字形。
-    /// 故此处替换为装字体时探测到的简体优先替身族（见 [`TinySkiaRender::family_fallback`]）。
+    /// **逗号回退链（M35·P1）**：`font-family: "PingFang SC, Noto Sans CJK SC, sans-serif"` 这类
+    /// 声明先经 [`family_chain`] 切成候选序列，沿链取**第一个库里实际存在**的族（大小写不敏感，
+    /// `known_families` 已同时收录原名与小写）。请求的族名整体不在库中时（Android 没有
+    /// `Microsoft YaHei`、Web 只内嵌了 msyh），直接用 `Family::Name(请求名)` 会让 cosmic-text 走
+    /// fallback：按库内 face 顺序取第一个覆盖该脚本的字面——Android 的 NotoSansCJK 合集首个 face
+    /// 是 JP，汉字会画成日文字形。故全链未命中时改用装字体时探测到的简体优先替身族
+    /// （见 [`TinySkiaRender::family_fallback`]）。
+    ///
+    /// 缺失字形的逐 codepoint 回退（emoji / 图标字体按 run 切段）不在此处理：选中族后 cosmic-text
+    /// 的 `FontFallbackIter` 会自动为库内该族不含的字形跨 face 回退，本函数只产出**首选族**、
+    /// 绝不使用 `Family::Owned`，故不会破坏该回退链。
     fn family_for<'a>(&'a self, requested: &'a str) -> Family<'a> {
-        if self.known_families.contains(requested) {
-            return Family::Name(requested);
+        for fam in family_chain(requested) {
+            if self.known_families.contains(fam) || self.known_families.contains(&fam.to_ascii_lowercase()) {
+                return Family::Name(fam);
+            }
         }
         match self.family_fallback.as_deref() {
             Some(fallback) => Family::Name(fallback),
-            // 没有替身可用：保持原行为，交给 cosmic-text 自行 fallback。
-            None => Family::Name(requested),
+            // 没有替身可用：取链首原样交给 cosmic-text 自行 fallback（桌面通常无需替身）。
+            None => Family::Name(family_chain(requested).into_iter().next().unwrap_or(requested)),
         }
     }
 

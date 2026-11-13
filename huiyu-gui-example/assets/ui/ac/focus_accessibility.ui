@@ -1,0 +1,172 @@
+# 键盘导航 / 声明式动作 / 无障碍 演示页（M33 五处同步的 ⑤）
+# 权威文档见 documents/focus_navigation.md、documents/action.md、documents/accessibility.md；模型见 view/focus_accessibility.rs。
+# 四个分区：
+#   ① Tab / Shift-Tab 焦点遍历：8 件混合容器（含 tab-index 覆盖、focusable: false 退出、disabled 件不入链）。
+#   ② 模态焦点域：外层 Dialog 打开后 Tab 出不去（封闭），关闭后焦点归还；再嵌套内层 Dialog 验证栈式逐层归还。
+#   ③ 声明式 Action：一份 Action{id:"save"} 被 Button / MenuItem / ToolButton 三处 action:"save" 引用 ⇒ 同一 handler + 同一快捷键。
+#   ④ 无障碍树读数：「刷新无障碍树」调 global_api::query_accessibility_tree，格式化展示源树结构投影。
+# 诚实边界：判据 5（脚本化按键序列 + 无头断言）依赖 test_driver 门面（M37·W4 未实现）⇒ ①②为手动按键演示，
+#   无头测试只钉住页面装配正确、纯函数格式化单测，未做全示例页脚本回归、未做屏幕阅读器取证。
+# 根为 VLayout（非 Window），原地进入/返回；「← 返回首页」走 navigate_to_view_in_place 复用当前窗口。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏：返回 + 标题 =====
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "键盘导航 · 声明式动作 · 无障碍（M33）" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 演示区（四个分区） =====
+    ScrollView {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+        background-color: #f0f2f5
+
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 12px
+            padding: 24px
+
+            # —— ① Tab / Shift-Tab 焦点遍历 ——
+            VLayout {
+                width: match_parent height: wrap_content space: 8px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "① Tab / Shift-Tab 焦点遍历（点任一件聚焦后按 Tab 前进、Shift-Tab 后退走完整链；tab-index>0 者优先升序、focusable:false 退出、disabled 件不入链）" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+                HLayout {
+                    width: match_parent height: wrap_content space: 10px v-align: center
+                    Button { text: "tab-index 2" tab-index: 2 width: 120px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px @click: "on_save" }
+                    Button { text: "tab-index 1" tab-index: 1 width: 120px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px @click: "on_save" }
+                    Input { placeholder: "输入框" width: 140px height: 34px }
+                    Checkbox { text: "复选" width: wrap_content height: 30px }
+                }
+                HLayout {
+                    width: match_parent height: wrap_content space: 10px v-align: center
+                    Button { text: "退出链(focusable:false)" focusable: false width: 180px height: 34px font-size: 14px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px @click: "on_save" }
+                    Button { text: "禁用(disabled)" enabled: false width: 140px height: 34px font-size: 14px color: #ffffff background-color: #c0c4cc border-width: 0 border-radius: 6px }
+                    Link { text: "链接(可聚焦)" width: wrap_content height: 30px @click: "on_save" }
+                    Switch { width: 44px height: 24px }
+                }
+            }
+
+            # —— ② 模态焦点域（封闭 + 归还，含嵌套）——
+            VLayout {
+                width: match_parent height: wrap_content space: 8px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "② 模态焦点域：打开外层 Dialog 后按 Tab 出不去（焦点封闭在弹窗内），关闭后焦点归还给『打开外层』按钮；在外层里再开内层（栈式两层），关内层先归还外层。" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+                HLayout {
+                    width: match_parent height: wrap_content space: 10px v-align: center
+                    Button { text: "打开外层 Dialog" width: 140px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px @click: "open_outer" }
+                }
+            }
+
+            # —— ③ 声明式 Action（一份 Action 被三处引用）——
+            VLayout {
+                width: match_parent height: wrap_content space: 8px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "③ 声明式 Action：下面 Button / 菜单项 / 工具按钮三处均写 action:\"save\"，引用同一份 Action（on-trigger:on_save · 快捷键 Ctrl+S）⇒ 三处触发同一 handler、同一快捷键。按 Ctrl+S 或点任一按钮都会回显。" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+                # Action 声明（保留结构标签，构建期折叠进进程级注册表并从源树摘除、不建可视化件）
+                Action { id: "save" text: "保存" shortcut: "Ctrl+S" on-trigger: "on_save" }
+                HLayout {
+                    width: match_parent height: wrap_content space: 10px v-align: center
+                    Button { action: "save" width: 96px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px }
+                }
+                MenuBar { width: match_parent height: 30px
+                    Menu { label: "文件(F)"
+                        MenuItem { action: "save" }
+                    }
+                }
+                ToolBar { width: match_parent height: 40px
+                    ToolButton { action: "save" icon: "S" }
+                }
+            }
+
+            # —— ④ 无障碍树读数 ——
+            VLayout {
+                width: match_parent height: wrap_content space: 8px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "④ 无障碍树读数：点『刷新无障碍树』调 query_accessibility_tree，把源树投影（role/name/禁用与隐藏状态位、accessible-hidden 子树剔除）格式化展示。下面两件演示 accessible-* 三属性。" font-size: 13px color: #606266 width: match_parent height: wrap_content multiline: true }
+                HLayout {
+                    width: match_parent height: wrap_content space: 10px v-align: center
+                    Button { text: "刷新无障碍树" width: 130px height: 34px font-size: 14px color: #ffffff background-color: #7c4dff border-width: 0 border-radius: 6px @click: "refresh_a11y" }
+                    Button { text: "自定义角色/名称" accessible-role: "button" accessible-name: "提交按钮" width: 150px height: 34px font-size: 14px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px @click: "on_save" }
+                    Label { text: "对辅助技术隐藏（accessible-hidden: true，整棵子树不进无障碍树）" accessible-hidden: true font-size: 13px color: #909399 width: match_parent height: wrap_content multiline: true }
+                }
+                Label { text: {{a11y_dump}} font-size: 12px color: #303133 width: match_parent height: wrap_content multiline: true font-family: Consolas, monospace }
+            }
+        }
+    }
+
+    # ===== 底部状态栏 =====
+    HLayout {
+        width: match_parent
+        height: 48px
+        space: 12px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        border-top: 1px solid #e4e7ed
+        Label { text: "状态：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Label { text: {{status}} font-size: 14px color: #409EFF width: 0 weight: 1 height: wrap_content }
+    }
+
+    # ===== ② 模态焦点域：外层 / 内层 Dialog（shell 根，脱离布局流；由按钮按名显示）=====
+    Dialog {
+        name: "k2_outer"
+        position: center
+        width: 460px
+        height: 300px
+        title: "外层 Dialog（模态焦点域）"
+        modal: true
+        visible: false
+        show-buttons: true
+        VLayout {
+            width: match_parent height: match_parent space: 10px padding: 12px
+            Label { text: "此刻按 Tab，焦点只会在本弹窗内的可聚焦件间循环，出不去主页面。" font-size: 13px color: #1f2329 width: match_parent height: wrap_content multiline: true }
+            Input { placeholder: "外层内输入框" width: 240px height: 34px }
+            Button { text: "打开内层 Dialog" width: 150px height: 34px font-size: 14px color: #ffffff background-color: #13c2c2 border-width: 0 border-radius: 6px @click: "open_inner" }
+        }
+    }
+    Dialog {
+        name: "k2_inner"
+        position: center
+        width: 400px
+        height: 260px
+        title: "内层 Dialog（第二层模态栈帧）"
+        modal: true
+        visible: false
+        show-buttons: true
+        VLayout {
+            width: match_parent height: match_parent space: 10px padding: 12px
+            Label { text: "栈式嵌套：本层焦点封闭于此；关闭本层后焦点先归还外层，再关闭外层归还给『打开外层』按钮。" font-size: 13px color: #1f2329 width: match_parent height: wrap_content multiline: true }
+            Input { placeholder: "内层内输入框" width: 240px height: 34px }
+            Button { text: "确定" width: 90px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px @click: "on_save" }
+        }
+    }
+}

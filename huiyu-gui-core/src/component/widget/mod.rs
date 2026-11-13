@@ -8,6 +8,12 @@ pub mod link;
 pub mod form;
 pub mod canvas;
 pub mod mouse_area;
+// 通用文本溢出处理（M35·P2）：elide 省略号 + max-lines，供 Label/Button/Tab/Table/List 共用唯一实现。
+pub mod text_overflow;
+// M33·K1 键盘焦点遍历的公共口径：可聚焦标签白名单 + 通用焦点环判定（纯标签、无依赖）。
+pub mod focus_util;
+// M33·K4 无障碍数据面的节点结构（A11yNode，仅树查询、不做平台桥接；遍历消费点在 widget_trait）。
+pub mod a11y;
 pub mod surface;
 pub mod mask;
 pub mod chart;

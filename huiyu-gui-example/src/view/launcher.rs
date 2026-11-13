@@ -80,6 +80,9 @@ impl Launcher {
     #[callback] pub async fn goto_settings(&mut self) { enter("ui/ac/settings"); }
     /// 条件分支指令：`if / else-if / else` 兄弟互斥显隐的独立演示页（见 view/conditional_branch.rs）
     #[callback] pub async fn goto_conditional_branch(&mut self) { enter("ui/ac/conditional_branch"); }
+    /// 键盘导航 / 声明式动作 / 无障碍：Tab/Shift-Tab 焦点链 + 模态封闭归还 + Action 三消费 + 无障碍树读数的独立演示页
+    /// （M33，五处同步的 ⑤，见 view/focus_accessibility.rs）
+    #[callback] pub async fn goto_focus_accessibility(&mut self) { enter("ui/ac/focus_accessibility"); }
     #[callback] pub async fn goto_layout_parity(&mut self) { enter("ui/ac/layout_parity"); }
     /// rail+overlay 合成演示：进入被 retain_persistent_on 门控保留 rail 的演示页（M38·R1 实机对照载体，见 view/rail_overlay_demo.rs）
     #[callback] pub async fn goto_rail_overlay(&mut self) { enter("ui/ac/rail_overlay_demo"); }
@@ -95,6 +98,9 @@ impl Launcher {
     /// 自绘容器对齐：`gravity`/`justify-content` 落进 List 行模板（宿主绘制循环）的演示页
     /// （M29·G1b，五处同步的 ⑤，见 view/layout_selfdraw.rs）
     #[callback] pub async fn goto_layout_selfdraw(&mut self) { enter("ui/ac/layout_selfdraw"); }
+    /// 文本溢出与测量：`elide` 三档 × `max-lines`（六件通用）+ `measure_text` 读数的独立演示页
+    /// （M35·P2/P4，五处同步的 ⑤，见 view/text_overflow.rs）
+    #[callback] pub async fn goto_text_overflow(&mut self) { enter("ui/ac/text_overflow"); }
     #[callback] pub async fn goto_custom_component(&mut self) { enter("ui/ac/custom_component"); }
     #[callback] pub async fn goto_microphone(&mut self) { enter("ui/ac/microphone"); }
     #[callback] pub async fn goto_network(&mut self) { enter("ui/ac/network"); }

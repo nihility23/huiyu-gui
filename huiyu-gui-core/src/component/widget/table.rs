@@ -841,6 +841,13 @@ pub struct Table {
 
     /// 本轮渲染命中的悬浮提示（渲染行时写入，表体绘制完成后读取并自绘）。
     cell_tooltip: RefCell<Option<CellTooltip>>,
+
+    /// 单元格文本省略号方向（M35·P2）：`start`/`middle`/`end`；空串=沿用既有「尾部 … 逐字回退截断」
+    /// （零回归）；声明后走 `text_overflow::wrap_and_elide`（与 Label 同口径，start/middle 为新增能力）。
+    pub elide: String,
+    /// 单元格最大行数（M35·P2）：单元格为单行文本（行高固定），此项与其余文本件统一存在；
+    /// 单元格文本本就按列宽截断，`>0` 不改变单行截断行为（多行在固定行高中无法容纳）。
+    pub max_lines: usize,
 }
 
 impl Table {
@@ -930,6 +937,8 @@ impl Table {
             tree_depth: Vec::new(),
             tree_has_children: Vec::new(),
             cell_tooltip: RefCell::new(None),
+            elide: String::new(),
+            max_lines: 0,
         }
     }
 
@@ -3317,6 +3326,19 @@ impl Table {
         }
         if self.measure_width(render, text, font_size) <= avail_w {
             return text.to_string();
+        }
+        // M35·P2：声明了 `elide` 方向（start/middle）时走与 Label 同源的统一省略；
+        // `end`/未声明沿用既有「逐字回退 + …」（measure_width 同源，零回归）。
+        let mode = crate::component::widget::text_overflow::Elide::from_str(&self.elide);
+        if mode == crate::component::widget::text_overflow::Elide::Start
+            || mode == crate::component::widget::text_overflow::Elide::Middle
+        {
+            return crate::component::widget::text_overflow::wrap_and_elide(
+                render, text, font_size, avail_w, Some(1), mode,
+            )
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| text.to_string());
         }
         let mut chars: Vec<char> = text.chars().collect();
         loop {

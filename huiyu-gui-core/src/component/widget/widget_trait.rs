@@ -344,6 +344,15 @@ pub trait Widget: Send {
     /// 默认空表（非容器组件）。
     fn inner_dsl_entries(&self) -> Vec<(String, WidgetPtr)> { Vec::new() }
 
+    /// M33·K2 宿主自持的**可聚焦内部件 id** 列表：供模态焦点域（Dialog/Drawer/FloatLayout）构建 `scope_ids`。
+    ///
+    /// 这些内部件（对话框/抽屉内的 Input/Button/…）由宿主创建并持有、**不进主注册表**，故 K1 的
+    /// [`collect_focus_chain`] 按主表 `is_built` 过滤后收不到它们。宿主据自身内容子件的 tag 是否命中
+    /// [`focus_util::is_focusable_tag`] 交出这些 id（顺序即 Tab 遍历序）。默认空表（非浮层宿主、或浮层无聚焦子件）。
+    fn focusable_inner_ids(&self) -> Vec<u64> {
+        Vec::new()
+    }
+
     // ===== M15 A3 拖拽（DnD）行级能力协议（默认不参与，List/Tree/Table/Tab 覆写）=====
 
     /// 命中窗口坐标 `(x,y)` 处的**可拖拽行/项**：返回 `(行索引, 显示文本, 该行屏幕矩形)`。
@@ -779,6 +788,20 @@ pub struct WidgetRegistry {
     /// 存 id（非指针）：已销毁的徽标经 [`Self::get`] 落空自动跳过，无悬垂引用；
     /// 用 [`RefCell`] 内部可变（同 `mouse_ids` 范式），使 `render_widgets_recursive(&self)` 可登记。
     badge_mark_widget_ids: RefCell<Vec<u64>>,
+    /// M33·K1 焦点链的**源树快照**：由 `WidgetFactory` 在每次顶层建表后写入本视图折叠完毕的
+    /// `Vec<Component>`（[`Self::set_focus_source`]）。[`Self::current_focus_chain`] 据此前序遍历、
+    /// 结合主注册表实际建件情况现算焦点链，故 Tab 每次按键都拿到最新链（重建件后自动反映）。
+    /// 只作源树只读快照、不参与渲染/命中，不改既有 widget 生命周期。
+    focus_source: Vec<Component>,
+    /// M33·K1 **中心焦点指针**：当前拥有键盘焦点的 widget id（`None`=无）。
+    /// 与逐件 `is_focused` 取并集：文本件仍需自身 `is_focused` 才能编辑，本指针则统一驱动
+    /// Tab 遍历起点、通用焦点环绘制与浮层焦点归还。写入点：Tab 遍历、[`Self::clear_base_layer_focus_and_hover`]
+    /// 末尾归位、鼠标点击后经 [`Self::focus_id_hit_in_chain`] 按几何命中回填。
+    focused_id: Option<u64>,
+    /// M33·K2 模态焦点域栈：浮层（Dialog/Drawer/FloatLayout）打开时压入一帧，记录打开前焦点
+    /// 与该浮层的可聚焦件作用域；Tab 遍历在栈非空时**封闭**于栈顶作用域、关闭时**归还** opener 焦点。
+    /// 用栈天然支持嵌套（两层 Dialog 各压各弹）。
+    modal_stack: Vec<ModalFrame>,
 }
 
 /// M24·E1 某组件的冒泡阻断范围（`stop_propagation_config` 的值域）。
@@ -801,6 +824,513 @@ impl StopPropagation {
             StopPropagation::All => true,
             StopPropagation::Events(set) => set.contains(&event_type),
         }
+    }
+}
+
+/// M33·K2 模态焦点域栈帧：一个打开的浮层（Dialog/Drawer/FloatLayout）对应一帧。
+///
+/// - `source_id`：宿主浮层的 widget id（供关闭时反查归还）；
+/// - `opener_focus`：打开前的中心焦点 id（关闭后归还目标，判据 2 后半）；
+/// - `scope_ids`：该浮层聚焦域内的可聚焦件 id（主注册表件按 id、浮层内部件经
+///   `focusable_inner_ids` 钩子取），Tab 在栈非空时只在此子序列内循环（判据 1 前半：出不去）。
+pub struct ModalFrame {
+    pub source_id: u64,
+    pub opener_focus: Option<u64>,
+    pub scope_ids: Vec<u64>,
+}
+
+// ==================== M33·K1 焦点链（纯函数，供无头单测与运行期共用）====================
+
+/// 读组件布尔属性：`true`/`false`；缺省返回 `None` 表示「未声明」，由调用方决定默认。
+/// 兼容 `AttrValue::Bool` 与字符串 `"true"`/`"false"` 两种存法。
+fn focus_attr_bool(c: &Component, name: &str) -> Option<bool> {
+    match c.attributes.get(name) {
+        Some(AttrValue::Bool(b)) => Some(*b),
+        Some(AttrValue::String(s)) => match s.as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// 读组件数值属性（`tab-index` 用）。
+fn focus_attr_number(c: &Component, name: &str) -> Option<f32> {
+    match c.attributes.get(name) {
+        Some(AttrValue::Number(n, _)) => Some(*n),
+        _ => None,
+    }
+}
+
+/// M33·K1：从源组件树**前序遍历**收集可聚焦件的 widget id，产出 Tab 焦点链。纯函数、可单测。
+///
+/// 入链条件（全满足）：
+/// - `focus_util::is_focusable_tag(tag)` 命中白名单；
+/// - 未 `hidden`（复用 `locate::is_hidden_component` 级联口径，命中即整棵子树跳过）；
+/// - `visible != false`、`enabled != false`、`disabled != false`；
+/// - 未显式 `focusable: false`（逐件 opt-out）；
+/// - `is_built(id)` 为真（该 id 已在主注册表建件；宿主内部件不在主表 ⇒ 跳过，交 K2 作用域处理）。
+///
+/// 排序键：`tab-index>0` 者按升序优先；其余（`<=0`/缺省）按树序，稳定排在 `>0` 组之后。
+pub fn collect_focus_chain(components: &[Component], is_built: &dyn Fn(u64) -> bool) -> Vec<u64> {
+    let mut hits: Vec<(i64, u64, u64)> = Vec::new(); // (tab_index, 树序, id)
+    let mut seq: u64 = 0;
+    collect_focus_walk(components, is_built, &mut hits, &mut seq);
+    hits.sort_by(|a, b| {
+        let ga = if a.0 > 0 { 0 } else { 1 };
+        let gb = if b.0 > 0 { 0 } else { 1 };
+        ga.cmp(&gb)
+            .then_with(|| if a.0 > 0 && b.0 > 0 { a.0.cmp(&b.0) } else { a.1.cmp(&b.1) })
+    });
+    hits.into_iter().map(|(_, _, id)| id).collect()
+}
+
+/// [`collect_focus_chain`] 的前序递归体（独立成函数以便携带 `seq` 计数跨子树连续）。
+fn collect_focus_walk(
+    components: &[Component],
+    is_built: &dyn Fn(u64) -> bool,
+    hits: &mut Vec<(i64, u64, u64)>,
+    seq: &mut u64,
+) {
+    for c in components {
+        // hidden 级联截断（与建件/布局同口径）：命中即整棵子树不入链。
+        if huiyu_gui_ui::tree::locate::is_hidden_component(c) {
+            continue;
+        }
+        let visible_ok = focus_attr_bool(c, "visible").unwrap_or(true);
+        let enabled_ok =
+            focus_attr_bool(c, "enabled").unwrap_or(true) && !focus_attr_bool(c, "disabled").unwrap_or(false);
+        let focusable_opt_out = focus_attr_bool(c, "focusable") == Some(false);
+        if crate::component::widget::focus_util::is_focusable_tag(&c.tag)
+            && visible_ok
+            && enabled_ok
+            && !focusable_opt_out
+            && is_built(c.id)
+        {
+            *seq += 1;
+            let ti = focus_attr_number(c, "tab-index").unwrap_or(0.0) as i64;
+            hits.push((ti, *seq, c.id));
+        }
+        collect_focus_walk(&c.children, is_built, hits, seq);
+    }
+}
+
+/// 在源树快照里按 id 前序查 tag（供 Tab 放行判定、焦点环是否自绘判定、键盘激活判定共用）。
+fn find_tag_walk(components: &[Component], id: u64) -> Option<String> {
+    for c in components {
+        if c.id == id {
+            return Some(c.tag.clone());
+        }
+        if let Some(t) = find_tag_walk(&c.children, id) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+// ==================== M33·K4 无障碍树遍历（纯函数，供门面与无头单测共用）====================
+
+/// 读组件文本属性（`accessible-name`/`accessible-role` 及回退的 `text`/`label`/`title` 用）。
+/// 兼容以字符串形态存的字面量/插值/模板/表达式；其余类型视为未声明。
+fn a11y_attr_text(c: &Component, name: &str) -> Option<String> {
+    match c.attributes.get(name) {
+        Some(AttrValue::String(s))
+        | Some(AttrValue::Interpolation(s))
+        | Some(AttrValue::Template(s))
+        | Some(AttrValue::Expression(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// 标签 → 默认可访问性角色（未写 `accessible-role` 时的兜底映射；不在此表者出 `generic`）。
+/// 口径见 `documents/accessibility.md`，刻意与 K1 可聚焦白名单解耦（角色描述语义、非可聚焦性）。
+pub fn default_a11y_role(tag: &str) -> String {
+    let r = match tag {
+        "Button" => "button",
+        "Input" | "TextArea" => "textbox",
+        "Label" => "text",
+        "CheckBox" => "checkbox",
+        "List" => "list",
+        "Table" => "table",
+        "Tree" => "tree",
+        _ => "generic",
+    };
+    r.to_string()
+}
+
+/// 从源组件树**前序遍历**产出无障碍树节点集合（[`crate::component::widget::a11y::A11yNode`]）。纯函数、可单测。
+///
+/// 逐节点规则（见 `documents/accessibility.md`）：
+/// - `accessible-hidden: true` ⇒ **整节点连同子树不进树**（判据 4）；
+/// - `role` = `accessible-role`，否则 [`default_a11y_role`] 按 tag 映射；
+/// - `name` = `accessible-name`，否则回退 `text`/`label`/`title`；
+/// - `enabled` = `enabled`（缺省 `true`）且非 `disabled`（缺省 `false`）——禁用件仍进树、带状态位；
+/// - `visible` = 非 `is_hidden_component`（框架 `hidden`）且 `visible != false`；
+/// - `hidden_from_a11y` 恒 `false`（命中者已被首条剔除）。
+pub fn build_a11y_nodes(components: &[Component]) -> Vec<crate::component::widget::a11y::A11yNode> {
+    let mut out = Vec::new();
+    for c in components {
+        if focus_attr_bool(c, "accessible-hidden") == Some(true) {
+            continue;
+        }
+        let role = a11y_attr_text(c, "accessible-role").unwrap_or_else(|| default_a11y_role(&c.tag));
+        let name = a11y_attr_text(c, "accessible-name")
+            .or_else(|| a11y_attr_text(c, "text"))
+            .or_else(|| a11y_attr_text(c, "label"))
+            .or_else(|| a11y_attr_text(c, "title"));
+        let enabled =
+            focus_attr_bool(c, "enabled").unwrap_or(true) && !focus_attr_bool(c, "disabled").unwrap_or(false);
+        let visible = !huiyu_gui_ui::tree::locate::is_hidden_component(c)
+            && focus_attr_bool(c, "visible").unwrap_or(true);
+        let children = build_a11y_nodes(&c.children);
+        out.push(crate::component::widget::a11y::A11yNode {
+            role,
+            name,
+            enabled,
+            visible,
+            hidden_from_a11y: false,
+            children,
+        });
+    }
+    out
+}
+
+// ==================== M33·K1 焦点链（registry 级行为）====================
+impl WidgetRegistry {
+    /// 写入源树快照：`WidgetFactory` 每次顶层建表后调用，把本视图折叠完毕的 `Vec<Component>` 存入，
+    /// 供 [`current_focus_chain`] 现算焦点链。只作只读快照，不参与渲染/命中，不改 widget 生命周期。
+    pub fn set_focus_source(&mut self, components: &[Component]) {
+        self.focus_source = components.to_vec();
+    }
+
+    /// 现算当前 Tab 焦点链（每次按键都反映最新建件情况：重建件后自动纳入）。
+    pub fn current_focus_chain(&self) -> Vec<u64> {
+        collect_focus_chain(&self.focus_source, &|id| self.widgets.contains_key(&id))
+    }
+
+    /// 按 id 在源树快照里查 tag。
+    pub fn find_tag_in_focus_source(&self, id: u64) -> Option<String> {
+        find_tag_walk(&self.focus_source, id)
+    }
+
+    /// 当前焦点件是否为「合法吃 Tab 缩进」的文本编辑器（Code/TextArea/RichEditor）。
+    fn focused_is_text_editor(&self) -> bool {
+        match self.focused_id {
+            Some(id) => self
+                .find_tag_in_focus_source(id)
+                .map(|t| crate::component::widget::focus_util::eats_tab_for_indent_tag(&t))
+                .unwrap_or(false),
+            None => false,
+        }
+    }
+
+    /// 给定 id 的件是否可点击（合成键盘 `@click` 的前置判定；`as_clickable` 需可变借用）。
+    fn widget_is_clickable(&self, id: u64) -> bool {
+        let Some(wptr) = self.widgets.get(&id).cloned() else {
+            return false;
+        };
+        match wptr.lock() {
+            Ok(mut w) => w.as_clickable().is_some(),
+            Err(_) => false,
+        }
+    }
+
+    /// 设/清某件**自身**的焦点态（仅 Input/TextArea/RichEditor/Code 有 `set_focused`、Select 有 `is_focused`）。
+    /// 这些件靠自身焦点态绘制聚焦边界，故 Tab 落焦时需置起；其余可聚焦件无自带焦点态，交通用焦点环
+    /// （[`render_focus_ring`]）反映，无需在此置位。
+    fn set_widget_focused_state(&mut self, id: u64, focused: bool) {
+        use crate::component::widget::{
+            code::Code, input::Input, rich_text::RichEditor, select::Select, textarea::TextArea,
+        };
+        let Some(wptr) = self.widgets.get(&id).cloned() else {
+            return;
+        };
+        if let Ok(mut w) = wptr.lock() {
+            if let Some(input) = w.as_any_mut().downcast_mut::<Input>() {
+                input.set_focused(focused);
+            } else if let Some(ta) = w.as_any_mut().downcast_mut::<TextArea>() {
+                ta.set_focused(focused);
+            } else if let Some(re) = w.as_any_mut().downcast_mut::<RichEditor>() {
+                re.set_focused(focused);
+            } else if let Some(code) = w.as_any_mut().downcast_mut::<Code>() {
+                code.set_focused(focused);
+            } else if let Some(sel) = w.as_any_mut().downcast_mut::<Select>() {
+                sel.is_focused = focused;
+            } else {
+                return;
+            }
+            self.dirty_widgets.insert(id);
+        }
+    }
+
+    /// 有效焦点链：K2 模态栈非空时**封闭**于栈顶作用域（主链按 `scope_ids` 过滤）；否则取全链。
+    fn effective_focus_chain(&self) -> Vec<u64> {
+        match self.modal_stack.last() {
+            None => self.current_focus_chain(),
+            Some(frame) => {
+                let scoped: Vec<u64> = self
+                    .current_focus_chain()
+                    .into_iter()
+                    .filter(|id| frame.scope_ids.contains(id))
+                    .collect();
+                // 栈顶作用域件可能全为浮层内部件（不在主注册表 ⇒ 主链过滤后为空）⇒ 退化用 scope 原序，
+                // 保证 Tab 仍在域内循环（判据 1 前半：出不去）。
+                if scoped.is_empty() {
+                    frame.scope_ids.clone()
+                } else {
+                    scoped
+                }
+            }
+        }
+    }
+
+    /// 纯逻辑沿链前后移动（环绕）：给定链与当前 id、方向，返回新 id；空链返回 `None`。
+    /// 当前 id 不在链上（如件已销毁/被过滤）⇒ forward 取链首、backward 取链尾。
+    fn advance_focus(chain: &[u64], current: Option<u64>, forward: bool) -> Option<u64> {
+        if chain.is_empty() {
+            return None;
+        }
+        let len = chain.len();
+        match current.and_then(|c| chain.iter().position(|&x| x == c)) {
+            None => Some(if forward { chain[0] } else { chain[len - 1] }),
+            Some(i) => Some(if forward {
+                chain[(i + 1) % len]
+            } else {
+                chain[(i + len - 1) % len]
+            }),
+        }
+    }
+
+    /// Tab/Shift-Tab 遍历：清当前焦点（顺带提交文本编辑的 `@blur/@change`）→ 沿有效链推进 → 置新焦点。
+    /// 返回失焦件产生的事件（Tab 键本身被消费、不再派发业务）。
+    fn handle_tab_navigation(&mut self, forward: bool) -> Vec<Event> {
+        let mut events = Vec::new();
+        let prev = self.focused_id;
+        self.clear_base_layer_focus_and_hover(&mut events, None);
+        let chain = self.effective_focus_chain();
+        match Self::advance_focus(&chain, prev, forward) {
+            Some(nid) => {
+                self.focused_id = Some(nid);
+                self.set_widget_focused_state(nid, true);
+                self.dirty_widgets.insert(nid);
+                if let Some(p) = prev {
+                    self.dirty_widgets.insert(p);
+                }
+                // 焦点环绘于 overlay 末层，需整帧重绘以让旧环消失、新环浮现。
+                self.needs_full_render = true;
+            }
+            None => {
+                self.focused_id = None;
+            }
+        }
+        events
+    }
+
+    /// 面向门面的向前/向后移焦（`global_api::focus_next/focus_prev`；调试/测试用）。
+    pub fn focus_next(&mut self) -> Vec<Event> {
+        self.handle_tab_navigation(true)
+    }
+    pub fn focus_prev(&mut self) -> Vec<Event> {
+        self.handle_tab_navigation(false)
+    }
+
+    /// 中心焦点指针只读访问（`global_api::focused_widget_id`）。
+    pub fn focused_widget_id(&self) -> Option<u64> {
+        self.focused_id
+    }
+
+    /// 鼠标命中几何：在有效焦点链中取**面积最小**的、矩形包含 `(x,y)` 的件 id（最具体者优先）。
+    /// 供 `handle_mouse_click` 末尾把中心焦点指针跟随到被点件（使随后 Tab 从此件续遍历）。
+    fn focus_id_hit_in_chain(&self, x: f32, y: f32) -> Option<u64> {
+        let chain = self.current_focus_chain();
+        let mut best: Option<(f32, u64)> = None;
+        for id in chain {
+            if let Some(wptr) = self.widgets.get(&id) {
+                if let Ok(w) = wptr.lock() {
+                    let (wx, wy) = w.get_position();
+                    let (ww, wh) = w.get_size();
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        let area = ww * wh;
+                        if best.map(|(a, _)| area < a).unwrap_or(true) {
+                            best = Some((area, id));
+                        }
+                    }
+                }
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    /// 绘制通用焦点环：对 `focused_id` 件矩形画一圈 2px 圆角描边（走主题色 `focus_ring_color`，不硬编码）。
+    /// 仅对「无自带焦点态」的件（[`needs_generic_focus_ring`]）画；文本/下拉类件自绘聚焦边界，跳过避免双框。
+    /// 由 `render_overlays` 末尾调用，故恒压在最上层（含浮层内焦点件）。
+    pub fn render_focus_ring(&self, render: &mut dyn Render) {
+        let id = match self.focused_id {
+            Some(id) => id,
+            None => return,
+        };
+        let tag = match self.find_tag_in_focus_source(id) {
+            Some(t) => t,
+            None => return,
+        };
+        if !crate::component::widget::focus_util::needs_generic_focus_ring(&tag) {
+            return;
+        }
+        let wptr = match self.widgets.get(&id).cloned() {
+            Some(w) => w,
+            None => return,
+        };
+        let (x, y, w, h) = if let Ok(wg) = wptr.lock() {
+            let (px, py) = wg.get_position();
+            let (sw, sh) = wg.get_size();
+            (px, py, sw, sh)
+        } else {
+            return;
+        };
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        use huiyu_gui_graphics::attr::{DrawAttr, StrokeAttr};
+        use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
+        use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
+        use huiyu_gui_ui::style::color::Color;
+        use huiyu_gui_ui::style::color_style::ColorStyle;
+        use huiyu_gui_ui::style::radius::Radius;
+        use huiyu_gui_ui::style::unit::Unit;
+        let theme = crate::theme::get_theme();
+        let fr = &theme.focus_ring_color;
+        let ring = Color::rgb(fr.red, fr.green, fr.blue);
+        let pad = 2.0f32;
+        let rect = Rectangle::new_with_radius(
+            (x - pad) as i32,
+            (y - pad) as i32,
+            (w + pad * 2.0) as i32,
+            (h + pad * 2.0) as i32,
+            Radius::new_with_same(Unit::Px(3)),
+        );
+        let attr = DrawAttr::new().stroke_attr(StrokeAttr::new().line_width(2).color_style(ColorStyle::Color(ring)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
+    }
+
+    // ==================== M33·K2 模态焦点域（封闭 + 归还）====================
+
+    /// 压入一帧模态作用域：记录打开前的中心焦点 `opener_focus`，以及该浮层的可聚焦件 `scope_ids`。
+    /// 由 [`sync_modal_frames`](Self::sync_modal_frames) 在检测到浮层新置可见时调用；单测亦可直接驱动以验证嵌套 LIFO。
+    pub fn push_modal_frame_with_scope(&mut self, source_id: u64, scope_ids: Vec<u64>) {
+        self.modal_stack.push(ModalFrame {
+            source_id,
+            opener_focus: self.focused_id,
+            scope_ids,
+        });
+    }
+
+    /// 弹出栈顶模态帧并**归还**焦点：恢复 `focused_id` 为该帧记录的 `opener_focus`（若仍建件存活），
+    /// 对其置起焦点态、标脏。opener 已销毁/为空 ⇒ 焦点置 `None`。返回是否发生了弹出（供上层决定是否整帧重绘）。
+    pub fn pop_modal_and_restore(&mut self) -> bool {
+        let Some(frame) = self.modal_stack.pop() else {
+            return false;
+        };
+        match frame.opener_focus {
+            Some(id) if self.widgets.contains_key(&id) => {
+                self.focused_id = Some(id);
+                self.set_widget_focused_state(id, true);
+                self.dirty_widgets.insert(id);
+                true
+            }
+            _ => {
+                self.focused_id = None;
+                true
+            }
+        }
+    }
+
+    /// 收集某模态宿主（Dialog/Drawer/FloatLayout）当前可见时应纳入的聚焦作用域 id：
+    /// 经宿主 [`Widget::focusable_inner_ids`] 钩子取浮层内部件（不在主注册表）。
+    fn collect_modal_scope(&self, source_id: u64) -> Vec<u64> {
+        if let Some(wptr) = self.resolve_overlay_source(source_id) {
+            if let Ok(w) = wptr.lock() {
+                return w.focusable_inner_ids();
+            }
+        }
+        Vec::new()
+    }
+
+    /// 判定给定 widget id 是否为「当前可见的模态宿主」（Dialog/Drawer/FloatLayout 且 `is_visible`）。
+    fn modal_host_is_visible(&self, id: u64) -> bool {
+        let Some(wptr) = self.widgets.get(&id) else {
+            return false;
+        };
+        match wptr.lock() {
+            Ok(w) => {
+                use crate::component::widget::{dialog::Dialog, drawer::Drawer, float_layout::FloatLayout};
+                if let Some(d) = w.as_any().downcast_ref::<Dialog>() {
+                    return d.is_visible;
+                }
+                if let Some(d) = w.as_any().downcast_ref::<Drawer>() {
+                    return d.is_visible;
+                }
+                if let Some(f) = w.as_any().downcast_ref::<FloatLayout>() {
+                    return f.is_visible;
+                }
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// 依据各浮层宿主当前 `is_visible` 状态**协调**模态栈。
+    ///
+    /// 为什么不钩 `register_overlay`/`unregister_overlay`：`process_overlay_reregister` 对每个 pending
+    /// id 先注销再按 `is_visible` 重注册（对话框每打字一次都 churn），若挂在该链上会每次按键误弹误压。
+    /// 改以「可见性 reconcile」为唯一真相（对 churn 稳定）：
+    /// - 栈里已不可见（宿主隐藏/销毁）的帧 ⇒ 自顶向下逐出并归还（多个隐藏时归还最深关闭者的 opener）；
+    /// - 新置可见、尚未入栈的宿主 ⇒ 依 `overlay_entries` 叠放序（不足则按 id 升序兜底）压栈、捕获 opener + scope。
+    ///
+    /// 由 `handle_key_event`/`handle_mouse_click` 入口调用，使 Tab 遍历与焦点归还始终反映最新可见性。
+    pub fn sync_modal_frames(&mut self) {
+        // 1. 当前可见模态宿主（按 overlay_entries 叠放序去重）。
+        let mut visible: Vec<u64> = Vec::new();
+        for e in self.overlay_entries.iter() {
+            let sid = e.source_id;
+            if !visible.contains(&sid) && self.modal_host_is_visible(sid) {
+                visible.push(sid);
+            }
+        }
+        // 兜底：overlay_entries 可能因 churn 暂未含某可见宿主，直接扫主表按 id 升序补齐。
+        let mut ids: Vec<u64> = self.widgets.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            if !visible.contains(&id) && self.modal_host_is_visible(id) {
+                visible.push(id);
+            }
+        }
+        // 2. 逐出栈里已不可见的帧（自顶向下 pop，归还最深关闭者的 opener）。
+        let mut restored = false;
+        while let Some(top) = self.modal_stack.last() {
+            if visible.contains(&top.source_id) {
+                break;
+            }
+            restored |= self.pop_modal_and_restore();
+        }
+        // 处理中间帧关闭（外层比内层先关的罕见情形）：清掉不在 visible 的残留帧（不归还，焦点已在上面处理）。
+        self.modal_stack.retain(|f| visible.contains(&f.source_id));
+        // 3. 依叠放序压入新可见宿主（尚未入栈者）。
+        for id in visible {
+            if !self.modal_stack.iter().any(|f| f.source_id == id) {
+                let scope = self.collect_modal_scope(id);
+                self.push_modal_frame_with_scope(id, scope);
+            }
+        }
+        if restored {
+            self.needs_full_render = true;
+        }
+    }
+
+    /// M33·K4：从本视图源树快照 [`Self::focus_source`] 现算无障碍树（前序、纯结构投影）。
+    /// 由门面 [`crate::common::global_api::query_accessibility_tree`] 消费。只读、不驱动任何平台桥。
+    pub fn query_accessibility_tree(&self) -> Vec<crate::component::widget::a11y::A11yNode> {
+        build_a11y_nodes(&self.focus_source)
     }
 }
 
@@ -856,6 +1386,9 @@ impl WidgetRegistry {
             widget_parents: HashMap::new(),
             stop_propagation_config: HashMap::new(),
             badge_mark_widget_ids: RefCell::new(Vec::new()),
+            focus_source: Vec::new(),
+            focused_id: None,
+            modal_stack: Vec::new(),
         }
     }
 
@@ -2619,6 +3152,9 @@ impl WidgetRegistry {
                 ghost.render(render);
             }
         }
+        // M33·K1 通用焦点环：在所有普通组件与 Overlay 之后统一绘制，故恒压在最上层
+        //（含浮层内件），不被后续面板遮挡。
+        self.render_focus_ring(render);
     }
 
     /// 检测 Overlay 层是否被点击
@@ -3141,6 +3677,9 @@ impl WidgetRegistry {
                 }
             }
         }
+        // M33·K1 中心焦点指针归位：清焦点后，被排除件(exclude_id)若存在则仍持焦，否则无焦点。
+        // 与各件自身 is_focused 取并集，令 Tab 遍历起点/焦点环/浮层归还统一以此为准。
+        self.focused_id = exclude_id;
     }
 
     /// M18·F1 覆盖层拦截的失焦副作用：按下命中**拦截型常驻覆盖层**时内容层收不到按下
@@ -3200,6 +3739,10 @@ impl WidgetRegistry {
 
     pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
         let mut events = Vec::new();
+
+        // M33·K2 模态协调（入口、**先于**下方 `clear_base_layer_focus_and_hover` 清焦点）：
+        // 上一事件回调刚开的浮层此时已置可见，需先捕获 opener（= 开前焦点）再被清焦点覆盖。
+        self.sync_modal_frames();
 
         /// Overlay 操作（延迟执行，避免借用冲突）
         enum OverlayAction {
@@ -4948,6 +5491,14 @@ impl WidgetRegistry {
         // M15 A2 拖拽总线：命中可拖拽源（A3 声明 draggable 才会命中）→登记待拖候选。
         // 实际 DragStart 越过阈值后经 handle_mouse_drag 发出；无源时 hit_draggable 返回 None，零影响。
         self.drag_begin_at(x, y);
+
+        // M33·K1 鼠标命中可聚焦件 → 中心焦点指针跟随该件，使随后 Tab 从此件续遍历；
+        // 落在非可聚焦件/空白处 → 归 None（开头清焦点已置 None，此处按几何命中回填）。
+        self.focused_id = self.focus_id_hit_in_chain(x, y);
+
+        // M33·K2 模态协调（末尾）：本次点击若直接隐了浮层（mask/× 点击 → `dialog.hide()` 使 is_visible=false），
+        // 此处弹帧并归还 opener 焦点（覆盖上方几何回填）。
+        self.sync_modal_frames();
 
         events
 
@@ -7644,6 +8195,20 @@ impl WidgetRegistry {
     pub fn handle_char_input(&mut self, c: char) -> Vec<Event> {
         let mut events = Vec::new();
 
+        // ===== M33·K1 空格键盘激活：焦点件为 Button/Link/CheckBox/Switch/Radio 时合成一条 @click。
+        // 这些件非文本编辑件（不在 space_activates_tag 的文本件里），下方本无字符处理分支，故不抢占打字。=====
+        if c == ' ' {
+            if let Some(fid) = self.focused_id {
+                let activate = self
+                    .find_tag_in_focus_source(fid)
+                    .map(|t| crate::component::widget::focus_util::space_activates_tag(&t))
+                    .unwrap_or(false);
+                if activate && self.widget_is_clickable(fid) {
+                    return vec![Event::new(EventType::Click, fid)];
+                }
+            }
+        }
+
         // 优先检查展开的 filterable Select，截获键盘输入。
         // 必须连片段/ScrollView 内部件一起扫：它们的 id 不在 `widgets` 里，只在展开时经
         // `overlay_inner_sources` 登记一份指针；只扫顶层会漏掉「Select 写在片段里」这一最
@@ -7803,6 +8368,30 @@ impl WidgetRegistry {
         
         
         let mut events = Vec::new();
+
+        // ===== M33·K2 模态焦点域协调：按键入口先按各浮层当前 is_visible 对齐模态栈 =====
+        // （对 Overlay churn 稳定；使本次 Tab 遍历封闭于栈顶作用域、并捕捉上一事件造成的开/关以归还焦点）。
+        self.sync_modal_frames();
+
+        // ===== M33·K1 键盘焦点遍历拦截（Tab/Shift-Tab）+ 键盘激活（Enter）=====
+        if key == "Tab" {
+            // 放行合法吃 Tab 缩进的文本编辑器（Code/TextArea/RichEditor）→ 落到下方既有逐件 handle_key。
+            if !self.focused_is_text_editor() {
+                return self.handle_tab_navigation(!mods.shift);
+            }
+        } else if key == "Enter" {
+            // 焦点件为 Button/Link 时合成一条 @click（键盘激活）；Select/Table/Tab 等 Enter
+            // 语义由既有逐件/展开项处理负责，故不在 enter_activates_tag 内 → 零回归。
+            if let Some(fid) = self.focused_id {
+                let activate = self
+                    .find_tag_in_focus_source(fid)
+                    .map(|t| crate::component::widget::focus_util::enter_activates_tag(&t))
+                    .unwrap_or(false);
+                if activate && self.widget_is_clickable(fid) {
+                    return vec![Event::new(EventType::Click, fid)];
+                }
+            }
+        }
 
         // M15 A2 拖拽总线：Escape 取消进行中的内部 DnD（未在拖拽则返回空，零影响）。
         if key == "Escape" {
@@ -8098,6 +8687,9 @@ impl WidgetRegistry {
                 }
             }
         }
+        // ===== M33·K2 模态协调（事件末尾）：本次按键内若 Esc 关闭了对话框/抽屉（`dialog.hide()` 使 is_visible=false），
+        // 此处弹帧并归还 opener 焦点，与下一事件入口的顶部协调互为补充。 =====
+        self.sync_modal_frames();
         events
     }
 
@@ -14609,6 +15201,14 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 );
             }
 
+            // M35·P2：行标签省略号/最大行数（交 List::render_label_at 的 elide_row_text 消费）。
+            if let Some(v) = get_attr_string(component, "elide") {
+                list.elide = v;
+            }
+            if let Some(n) = get_attr_float(component, "max-lines") {
+                list.max_lines = n.max(0.0) as usize;
+            }
+
             if !component.hover_attributes.is_empty() {
                 let hover_attrs = &component.hover_attributes;
                 if let Some(AttrValue::String(color)) = hover_attrs.get("background-color") {
@@ -15002,6 +15602,14 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             // 单行自定义样式：`row-style: "注册名"` 对应 register_table_row_style 登记的回调
             if let Some(name) = get_attr_string(component, "row-style") {
                 table.set_row_style(Some(name));
+            }
+
+            // M35·P2：单元格省略号/最大行数（交 Table::fit_text 消费）。
+            if let Some(v) = get_attr_string(component, "elide") {
+                table.elide = v;
+            }
+            if let Some(n) = get_attr_float(component, "max-lines") {
+                table.max_lines = n.max(0.0) as usize;
             }
 
             // 列宽拖拽开关：`column-resizable: false` 关闭（默认开启）
@@ -18460,5 +19068,441 @@ mod switch_toggle_render_tests {
             "点击应切换 checked"
         );
         assert!(!reg.needs_full_render, "无标签开关走增量渲染，不应触发全量重绘");
+    }
+}
+
+/// M33·K1 焦点链收集与推进的**纯函数**单测（无头，覆盖判据「键盘可达性」的遍历骨架）。
+/// 链顺序、tab-index 覆盖、不可聚焦/各状态过滤、`is_built` 过滤、hidden 子树截断，
+/// 以及 `advance_focus` 前进/后退/环绕/脱链回退、文本件放行 Tab 的谓词。
+#[cfg(test)]
+mod focus_chain_tests {
+    use super::*;
+    use crate::component::widget::button::Button;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+    use std::collections::HashSet;
+
+    /// 建一个带固定 id 的组件（id 直接给定，绕开原子计数器，便于断言链顺序）。
+    fn comp(tag: &str, id: u64) -> Component {
+        let mut c = Component::new(tag.to_string());
+        c.id = id;
+        c
+    }
+
+    /// 给组件加布尔属性。
+    fn battr(c: &mut Component, k: &str, v: bool) {
+        c.attributes.insert(k.to_string(), AttrValue::Bool(v));
+    }
+
+    /// 给组件加 `tab-index`（数字属性）。
+    fn tabindex(c: &mut Component, n: f32) {
+        c.attributes.insert("tab-index".to_string(), AttrValue::Number(n, None));
+    }
+
+    /// 全部 id 都视为「已建件」。
+    fn all_built() -> impl Fn(u64) -> bool {
+        |_| true
+    }
+
+    #[test]
+    fn mixed_container_collects_focusable_in_tree_order() {
+        // 混合容器：4 可聚焦(Button/Input/CheckBox/Select) + 若干非白件(Label/Divider/Image/VLayout)，含嵌套。
+        let mut root = comp("VLayout", 1);
+        root.children.push(comp("Label", 2));
+        root.children.push(comp("Button", 3));
+        let mut grp = comp("VLayout", 4);
+        grp.children.push(comp("Input", 5));
+        grp.children.push(comp("Divider", 6));
+        grp.children.push(comp("CheckBox", 7));
+        root.children.push(grp);
+        root.children.push(comp("Image", 8));
+        root.children.push(comp("Select", 9));
+
+        let chain = collect_focus_chain(std::slice::from_ref(&root), &all_built());
+        // 前序遍历命中可聚焦件（root VLayout/Label/Divider/Image 均非白名单）：
+        // 3(Button) → 5(Input) → 7(CheckBox) → 9(Select)
+        assert_eq!(chain, vec![3, 5, 7, 9]);
+    }
+
+    #[test]
+    fn tab_index_positive_groups_sort_first_ascending() {
+        let a = comp("Button", 10);
+        let b = comp("Button", 11);
+        let mut c = comp("Button", 12);
+        tabindex(&mut c, 2.0);
+        let mut d = comp("Button", 13);
+        tabindex(&mut d, 1.0);
+        let comps = vec![a, b, c, d];
+        let chain = collect_focus_chain(&comps, &all_built());
+        // tab-index>0 组优先升序：13(1) → 12(2)；其余按树序：10 → 11
+        assert_eq!(chain, vec![13, 12, 10, 11]);
+    }
+
+    #[test]
+    fn non_whitelist_and_optout_and_states_are_excluded() {
+        let mut hidden = comp("Button", 20);
+        battr(&mut hidden, "hidden", true);
+        let mut notvis = comp("Button", 21);
+        battr(&mut notvis, "visible", false);
+        let mut disabled = comp("Button", 22);
+        battr(&mut disabled, "disabled", true);
+        let mut unenabled = comp("Button", 23);
+        battr(&mut unenabled, "enabled", false);
+        let mut optout = comp("Button", 24);
+        battr(&mut optout, "focusable", false);
+        let good = comp("Button", 25);
+        let label = comp("Label", 26); // 非白名单
+        let comps = vec![hidden, notvis, disabled, unenabled, optout, good, label];
+        let chain = collect_focus_chain(&comps, &all_built());
+        assert_eq!(chain, vec![25]);
+    }
+
+    #[test]
+    fn unbuilt_ids_are_skipped() {
+        let a = comp("Button", 30);
+        let b = comp("Button", 31);
+        let built: HashSet<u64> = [30].into_iter().collect();
+        let chain = collect_focus_chain(&[a, b], &|id| built.contains(&id));
+        assert_eq!(chain, vec![30]);
+    }
+
+    #[test]
+    fn hidden_prunes_whole_subtree() {
+        let mut parent = comp("Button", 40);
+        battr(&mut parent, "hidden", true);
+        // 子件即使可聚焦、未 hidden，也随父整棵子树被截断（hidden 命中即 continue，不再下钻）。
+        parent.children.push(comp("Input", 41));
+        let sibling = comp("Select", 42);
+        let comps = vec![parent, sibling];
+        let chain = collect_focus_chain(&comps, &all_built());
+        // 40 hidden → 连 41 一起不入链；42 正常
+        assert_eq!(chain, vec![42]);
+    }
+
+    #[test]
+    fn advance_focus_forward_backward_wrap_and_off_chain() {
+        let chain = [100u64, 200, 300];
+        // 前进
+        assert_eq!(WidgetRegistry::advance_focus(&chain, None, true), Some(100));
+        assert_eq!(WidgetRegistry::advance_focus(&chain, Some(100), true), Some(200));
+        assert_eq!(WidgetRegistry::advance_focus(&chain, Some(300), true), Some(100));
+        // 后退
+        assert_eq!(WidgetRegistry::advance_focus(&chain, None, false), Some(300));
+        assert_eq!(WidgetRegistry::advance_focus(&chain, Some(100), false), Some(300));
+        assert_eq!(WidgetRegistry::advance_focus(&chain, Some(300), false), Some(200));
+        // 当前 id 不在链上（已销毁/被过滤）⇒ forward 取链首、backward 取链尾
+        assert_eq!(WidgetRegistry::advance_focus(&chain, Some(999), true), Some(100));
+        assert_eq!(WidgetRegistry::advance_focus(&chain, Some(999), false), Some(300));
+        // 空链
+        assert_eq!(WidgetRegistry::advance_focus(&[], Some(1), true), None);
+    }
+
+    #[test]
+    fn text_editor_predicate_gates_tab_release() {
+        let mut reg = WidgetRegistry::new();
+        let comps = vec![comp("Code", 50), comp("Button", 51), comp("TextArea", 52), comp("Input", 53)];
+        reg.set_focus_source(&comps);
+
+        reg.focused_id = Some(50); // Code → 合法吃 Tab 缩进
+        assert!(reg.focused_is_text_editor(), "Code 聚焦应放行 Tab");
+        reg.focused_id = Some(52); // TextArea → 放行
+        assert!(reg.focused_is_text_editor(), "TextArea 聚焦应放行 Tab");
+        reg.focused_id = Some(53); // Input 单行→ 不缩进、不放行
+        assert!(!reg.focused_is_text_editor(), "Input 不应放行 Tab");
+        reg.focused_id = Some(51); // Button
+        assert!(!reg.focused_is_text_editor());
+        reg.focused_id = None;
+        assert!(!reg.focused_is_text_editor());
+    }
+
+    #[test]
+    fn tab_navigation_advances_and_wraps_over_built_widgets() {
+        let mut reg = WidgetRegistry::new();
+        // 两个 Button 实建件（is_built 才能通过），id 与 focus_source 对齐。
+        let b0 = Button::new(0.0, 0.0, 80.0, 30.0, "A");
+        let b1 = Button::new(0.0, 40.0, 80.0, 30.0, "B");
+        reg.insert(100, Arc::new(Mutex::new(Box::new(b0) as Box<dyn Widget>)));
+        reg.insert(101, Arc::new(Mutex::new(Box::new(b1) as Box<dyn Widget>)));
+        reg.set_focus_source(&[comp("Button", 100), comp("Button", 101)]);
+        let mods = crate::event::KeyMods::default();
+
+        // 首个 Tab：无焦点 → 取链首 100（Button 间移动无 blur/change）。
+        let evs = reg.handle_key_event("Tab", mods);
+        assert_eq!(reg.focused_widget_id(), Some(100), "首次 Tab 应聚焦链首");
+        assert!(evs.is_empty(), "Button 间移动不应产生 blur/change");
+
+        reg.handle_key_event("Tab", mods);
+        assert_eq!(reg.focused_widget_id(), Some(101));
+
+        // 环绕：101 → 100
+        reg.handle_key_event("Tab", mods);
+        assert_eq!(reg.focused_widget_id(), Some(100));
+
+        // Shift+Tab 反向：100 → 环绕到 101
+        let mut shift = crate::event::KeyMods::default();
+        shift.shift = true;
+        reg.handle_key_event("Tab", shift);
+        assert_eq!(reg.focused_widget_id(), Some(101), "Shift+Tab 应反向");
+    }
+}
+
+/// M33·K2 模态焦点域单测（无头）：`modal_stack` push/pop + opener 捕获/归还（含嵌套两层 LIFO）、
+/// `sync_modal_frames` 按可见性 reconcile、`effective_focus_chain` 封闭、`focusable_inner_ids` 钩子。
+#[cfg(test)]
+mod focus_modal_tests {
+    use super::*;
+    use crate::component::widget::button::Button;
+    use crate::component::widget::dialog::Dialog;
+    use huiyu_gui_ui::tree::tokenizer::Component;
+
+    /// 建一个带固定 id 的组件。
+    fn comp(tag: &str, id: u64) -> Component {
+        let mut c = Component::new(tag.to_string());
+        c.id = id;
+        c
+    }
+
+    /// 把一个 Button 作为实建件插入注册表（供 opener 归还时 `contains_key` 判定存活）。
+    fn add_button(reg: &mut WidgetRegistry, id: u64) {
+        let b = Button::new(0.0, 0.0, 80.0, 30.0, "B");
+        reg.insert(id, Arc::new(Mutex::new(Box::new(b) as Box<dyn Widget>)));
+    }
+
+    /// 把一个（可见）Dialog 作为模态宿主插入主注册表。
+    fn add_visible_dialog(reg: &mut WidgetRegistry, id: u64) {
+        let mut d = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d.show();
+        reg.insert(id, Arc::new(Mutex::new(Box::new(d) as Box<dyn Widget>)));
+    }
+
+    #[test]
+    fn push_captures_opener_and_pop_restores_it() {
+        let mut reg = WidgetRegistry::new();
+        add_button(&mut reg, 7); // opener 件
+        reg.focused_id = Some(7);
+
+        reg.push_modal_frame_with_scope(900, vec![700, 701]);
+        assert_eq!(reg.modal_stack.len(), 1);
+        assert_eq!(reg.modal_stack[0].opener_focus, Some(7), "push 应捕获打开前焦点");
+        assert_eq!(reg.modal_stack[0].scope_ids, vec![700, 701]);
+
+        // 模拟 Tab 到浮层内件后再归还。
+        reg.focused_id = Some(700);
+        assert!(reg.pop_modal_and_restore(), "pop 应报告发生了归还");
+        assert_eq!(reg.modal_stack.len(), 0);
+        assert_eq!(reg.focused_id, Some(7), "关闭应归还 opener");
+    }
+
+    #[test]
+    fn pop_without_alive_opener_clears_focus() {
+        let mut reg = WidgetRegistry::new();
+        reg.focused_id = Some(999); // 999 未建件
+        reg.push_modal_frame_with_scope(900, vec![700]);
+        assert_eq!(reg.modal_stack[0].opener_focus, Some(999));
+        assert!(reg.pop_modal_and_restore());
+        assert_eq!(reg.focused_id, None, "opener 件已销毁 ⇒ 焦点置 None");
+    }
+
+    #[test]
+    fn nested_two_level_lifo_restore_order() {
+        let mut reg = WidgetRegistry::new();
+        add_button(&mut reg, 7); // 最外层 opener
+        add_button(&mut reg, 700); // 外层内件（内层 opener）
+        reg.focused_id = Some(7);
+        reg.push_modal_frame_with_scope(900, vec![700, 701]); // 外层 Dialog
+        reg.focused_id = Some(700); // Tab 进外层内件
+        reg.push_modal_frame_with_scope(901, vec![800]); // 内层 Dialog，opener=700
+        assert_eq!(reg.modal_stack.len(), 2);
+        assert_eq!(reg.modal_stack[1].opener_focus, Some(700));
+
+        // 关内层 ⇒ 归还到外层内件 700；关外层 ⇒ 归还到 7。LIFO。
+        assert!(reg.pop_modal_and_restore());
+        assert_eq!(reg.focused_id, Some(700), "内层关闭应归还到外层内件");
+        assert!(reg.pop_modal_and_restore());
+        assert_eq!(reg.focused_id, Some(7), "外层关闭应归还到 opener");
+        assert!(reg.modal_stack.is_empty());
+    }
+
+    #[test]
+    fn sync_modal_frames_opens_and_closes_by_visibility() {
+        let mut reg = WidgetRegistry::new();
+        add_button(&mut reg, 7);
+        add_visible_dialog(&mut reg, 900);
+        reg.focused_id = Some(7);
+
+        // 首次协调：检测到可见 Dialog ⇒ 压帧、捕获 opener=7。
+        reg.sync_modal_frames();
+        assert_eq!(reg.modal_stack.len(), 1, "可见 Dialog 应压入一帧");
+        assert_eq!(reg.modal_stack[0].source_id, 900);
+        assert_eq!(reg.modal_stack[0].opener_focus, Some(7));
+
+        // 幂等：重复协调不重复压栈。
+        reg.sync_modal_frames();
+        assert_eq!(reg.modal_stack.len(), 1, "已入栈者不应重复压入");
+
+        // Dialog 隐藏 ⇒ 协调弹帧并归还 opener。
+        {
+            let w = reg.widgets.get(&900).cloned().unwrap();
+            let mut g = w.lock().unwrap();
+            if let Some(d) = g.as_any_mut().downcast_mut::<Dialog>() {
+                d.hide();
+            }
+        }
+        reg.focused_id = Some(123); // 模拟焦点已在浮层内件
+        reg.sync_modal_frames();
+        assert!(reg.modal_stack.is_empty(), "隐藏后协调应弹帧");
+        assert_eq!(reg.focused_id, Some(7), "关闭协调应归还 opener");
+    }
+
+    #[test]
+    fn effective_chain_closes_to_scope_and_falls_back_for_inner_only() {
+        let mut reg = WidgetRegistry::new();
+        add_button(&mut reg, 10);
+        add_button(&mut reg, 11);
+        reg.set_focus_source(&[comp("Button", 10), comp("Button", 11)]);
+
+        // 栈顶作用域含主链中的 11 ⇒ 封闭为主链 ∩ scope = [11]。
+        reg.push_modal_frame_with_scope(900, vec![11]);
+        assert_eq!(reg.effective_focus_chain(), vec![11]);
+
+        // 栈顶作用域全为浮层内部件（不在主注册表 ⇒ 主链过滤后为空）⇒ 退化用 scope 原序。
+        reg.pop_modal_and_restore();
+        reg.push_modal_frame_with_scope(901, vec![900, 901]);
+        assert_eq!(reg.effective_focus_chain(), vec![900, 901]);
+
+        // 空栈 ⇒ 取全链。
+        reg.pop_modal_and_restore();
+        assert_eq!(reg.effective_focus_chain(), vec![10, 11]);
+    }
+
+    #[test]
+    fn dialog_focusable_inner_ids_returns_whitelist_children() {
+        // Dialog 内容区 Input(501)+Label(502)+Button(503) ⇒ 钩子交出可聚焦件 [501,503]（Label 非白名单）。
+        let mut d = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        let mut host = Component::new("Dialog".to_string());
+        host.children.push(comp("Input", 501));
+        host.children.push(comp("Label", 502));
+        host.children.push(comp("Button", 503));
+        d.build_content_children(&host, 0.0, 0.0, 400.0, 300.0);
+
+        let boxed: Box<dyn Widget> = Box::new(d);
+        let ids = boxed.focusable_inner_ids();
+        assert_eq!(ids, vec![501, 503], "应只交出命中可聚焦白名单的内容子件");
+    }
+}
+
+/// M33·K4 无障碍树遍历单测（无头）：结构/默认 role 映射/role 覆盖/name 回退优先级/
+/// `accessible-hidden` 整节点连同子树剔除/disabled・hidden 仍进树仅带状态位。
+#[cfg(test)]
+mod a11y_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::Component;
+
+    fn comp(tag: &str, id: u64) -> Component {
+        let mut c = Component::new(tag.to_string());
+        c.id = id;
+        c
+    }
+    fn sattr(c: &mut Component, k: &str, v: &str) {
+        c.attributes.insert(k.to_string(), AttrValue::String(v.to_string()));
+    }
+    fn battr(c: &mut Component, k: &str, v: bool) {
+        c.attributes.insert(k.to_string(), AttrValue::Bool(v));
+    }
+
+    #[test]
+    fn default_roles_and_tree_structure() {
+        let mut root = comp("VLayout", 1);
+        let mut btn = comp("Button", 2);
+        sattr(&mut btn, "text", "保存");
+        let mut inner = comp("VLayout", 3);
+        inner.children.push(comp("Input", 4));
+        inner.children.push(comp("Label", 5));
+        root.children.push(btn);
+        root.children.push(inner);
+
+        let tree = build_a11y_nodes(&[root]);
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].role, "generic"); // VLayout
+        assert_eq!(tree[0].children.len(), 2);
+        let b = &tree[0].children[0];
+        assert_eq!(b.role, "button");
+        assert_eq!(b.name.as_deref(), Some("保存")); // 回退 text
+        let inner_node = &tree[0].children[1];
+        assert_eq!(inner_node.role, "generic");
+        assert_eq!(inner_node.children[0].role, "textbox"); // Input
+        assert_eq!(inner_node.children[1].role, "text"); // Label
+    }
+
+    #[test]
+    fn role_override_and_name_priority() {
+        let mut c = comp("VBox", 10);
+        sattr(&mut c, "accessible-role", "region");
+        sattr(&mut c, "accessible-name", "自定义名");
+        sattr(&mut c, "text", "应被忽略");
+        let tree = build_a11y_nodes(&[c]);
+        assert_eq!(tree[0].role, "region");
+        assert_eq!(tree[0].name.as_deref(), Some("自定义名"));
+    }
+
+    #[test]
+    fn name_fallback_order_label_then_title() {
+        // 无 text、有 label ⇒ label（label 优先于 title）。
+        let mut c = comp("Custom", 11);
+        sattr(&mut c, "label", "标签名");
+        sattr(&mut c, "title", "标题名");
+        let tree = build_a11y_nodes(&[c]);
+        assert_eq!(tree[0].name.as_deref(), Some("标签名"));
+        // 仅有 title ⇒ title。
+        let mut d = comp("Custom", 12);
+        sattr(&mut d, "title", "仅标题");
+        let t2 = build_a11y_nodes(&[d]);
+        assert_eq!(t2[0].name.as_deref(), Some("仅标题"));
+        // 都无 ⇒ None。
+        let e = comp("Custom", 13);
+        assert_eq!(build_a11y_nodes(&[e])[0].name, None);
+    }
+
+    #[test]
+    fn accessible_hidden_prunes_node_and_subtree() {
+        let mut hidden = comp("VLayout", 20);
+        battr(&mut hidden, "accessible-hidden", true);
+        hidden.children.push(comp("Button", 21));
+        let mut btnsib = comp("Button", 22);
+        battr(&mut btnsib, "accessible-hidden", false); // 显式 false ⇒ 保留
+        let tree = build_a11y_nodes(&[hidden, btnsib]);
+        // 20 连同子树 21 被剔除；22 保留。
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].role, "button");
+        assert!(!tree[0].hidden_from_a11y);
+    }
+
+    #[test]
+    fn disabled_and_hidden_keep_state_bits_but_stay_in_tree() {
+        let mut dis = comp("Button", 30);
+        battr(&mut dis, "disabled", true);
+        let mut hid = comp("Button", 31);
+        battr(&mut hid, "hidden", true);
+        let mut notvis = comp("Button", 32);
+        battr(&mut notvis, "visible", false);
+        let tree = build_a11y_nodes(&[dis, hid, notvis]);
+        assert_eq!(tree.len(), 3, "disabled/hidden 件仍进树（仅带状态位）");
+        assert!(!tree[0].enabled, "disabled ⇒ enabled=false");
+        assert!(tree[0].visible);
+        assert!(!tree[1].visible, "hidden ⇒ visible=false");
+        assert!(tree[1].enabled);
+        assert!(!tree[2].visible, "visible:false ⇒ visible=false");
+    }
+
+    #[test]
+    fn default_a11y_role_table() {
+        assert_eq!(default_a11y_role("Button"), "button");
+        assert_eq!(default_a11y_role("Input"), "textbox");
+        assert_eq!(default_a11y_role("TextArea"), "textbox");
+        assert_eq!(default_a11y_role("Label"), "text");
+        assert_eq!(default_a11y_role("CheckBox"), "checkbox");
+        assert_eq!(default_a11y_role("List"), "list");
+        assert_eq!(default_a11y_role("Table"), "table");
+        assert_eq!(default_a11y_role("Tree"), "tree");
+        assert_eq!(default_a11y_role("Divider"), "generic");
     }
 }

@@ -1058,6 +1058,22 @@ impl Widget for Dialog {
         }
         named
     }
+
+    /// M33·K2 交出内容区命中可聚焦白名单的子件 id（供模态焦点域 `scope_ids`）：按内容子件**树序**，
+    /// 命中 [`focus_util::is_focusable_tag`] 者入列；子件再套容器时下钻其 `focusable_inner_ids`——
+    /// 浮层内部件**不进主注册表**，K1 的 `collect_focus_chain` 收不到，只能经本钩子交出（判据 1 封闭作用域来源）。
+    fn focusable_inner_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = Vec::new();
+        for dc in self.content_children.iter() {
+            if crate::component::widget::focus_util::is_focusable_tag(&dc.tag) {
+                ids.push(dc.id);
+            }
+            if let Ok(cw) = dc.widget.lock() {
+                ids.extend(cw.focusable_inner_ids());
+            }
+        }
+        ids
+    }
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;

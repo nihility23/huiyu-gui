@@ -249,6 +249,12 @@ pub struct List {
     /// 用 `RefCell` 承载内部可变性：`Box<dyn Widget>` 仅需 `Send`（无需 `Sync`），
     /// 与 `Image` 组件自身的 `scaled_cache` 同理。
     icon_cache: RefCell<HashMap<String, Arc<crate::common::asset_image::DecodedRgba>>>,
+
+    /// 行标签文本省略号方向（M35·P2）：`start`/`middle`/`end`；空串=不截断（行标签按原宽绘制）。
+    /// 与 Label/Button/Tab/Table 同口径，统一走 `text_overflow::wrap_and_elide`。
+    pub elide: String,
+    /// 行标签最大行数（M35·P2）：行标签为单行文本，此项与其余文本件统一存在；`>0` 时按宽度截断。
+    pub max_lines: usize,
 }
 
 impl List {
@@ -285,6 +291,8 @@ impl List {
             row_line_width: None,
             row_line_color: None,
             icon_cache: RefCell::new(HashMap::new()),
+            elide: String::new(),
+            max_lines: 0,
         }
     }
 
@@ -856,6 +864,21 @@ impl List {
         render.draw_shape(Shape::Image(img));
     }
 
+    /// M35·P2：按声明的 `elide`/`max-lines` 折算行标签的显示文本。
+    /// 未声明（elide 为空且 max_lines==0）时原样返回（零回归）；否则以 `avail_w` 为可用宽度、
+    /// 行标签为单行、走 `text_overflow::wrap_and_elide`（与 Label 同口径）。
+    fn elide_row_text(&self, render: &dyn Render, text: &str, font_size: f32, avail_w: f32) -> String {
+        use crate::component::widget::text_overflow::{self, Elide};
+        let mode = Elide::from_str(&self.elide);
+        if !mode.is_active() && self.max_lines == 0 {
+            return text.to_string();
+        }
+        text_overflow::wrap_and_elide(render, text, font_size, avail_w.max(1.0), Some(1), mode)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| text.to_string())
+    }
+
     fn render_label_at(&self, render: &mut dyn Render, component: &Component, x: f32, y: f32, width: f32, height: f32, index: usize) {
         let theme = crate::theme::get_theme();
         let raw_text = component.attributes.get("text")
@@ -882,6 +905,8 @@ impl List {
         // 与 `row_label_text_x` 未声明档的左内缩逐像素等值 ⇒ 既有页面零变化。
         let h_align = layout_util::self_h_align(component, "left");
 
+        // M35·P2：声明了 elide/max-lines 时按行宽统一省略行标签（未声明原样，零回归）。
+        let text = self.elide_row_text(render, &text, font_size, width);
         let text_width = row_text_width(render, &text, font_size);
         let text_x = row_label_text_x(text_width, x, width, Some(h_align.as_str()));
 

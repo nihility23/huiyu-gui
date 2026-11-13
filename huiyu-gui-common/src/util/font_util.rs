@@ -57,6 +57,27 @@ pub const IOS_SYSTEM_FONT_PATHS: [&str; 4] = [
     "/System/Library/Fonts/Heiti.ttc",
 ];
 
+/// 解析 CSS 风格的 `font-family` **逗号回退链**（M35·P1）。
+///
+/// 把 `"PingFang SC, \"Noto Sans CJK SC\", sans-serif"` 这样的声明切成**保序**的候选族名序列：
+/// 按 `,` 切分 → 逐项 `trim` → 剥成对包裹的双/单引号 → 再去空白 → 丢弃空项。
+/// `sans-serif` / `serif` / `monospace` 这类 generic 关键字**原样透传**，交各渲染后端自行决定
+/// 如何映射到库里真实族名（本函数只做纯字符串切分、零依赖、可无头单测）。
+///
+/// 渲染后端（tiny-skia / vello-cpu）据此沿链取第一个「库里实际存在」的族；全链皆缺再落
+/// 系统替身族。缺失字形的逐 codepoint 回退（emoji / 图标字体按 run 切段）由 cosmic-text 的
+/// `FontFallbackIter` 自动完成——前提是选定族后**不**用 `Family::Owned` 覆盖整段，故本函数
+/// 只产出候选名、不产出 `Family`。
+pub fn family_chain(requested: &str) -> Vec<&str> {
+    requested
+        .split(',')
+        .map(|seg| seg.trim())
+        .map(|seg| seg.trim_matches(|c| c == '"' || c == '\''))
+        .map(|seg| seg.trim())
+        .filter(|seg| !seg.is_empty())
+        .collect()
+}
+
 /// 加载微软雅黑/黑体字体（自动搜索多个可能的路径）
 ///
 /// 按 [`FONT_CANDIDATE_PATHS`] 的优先级依次尝试，取第一个能成功加载的：
@@ -105,4 +126,39 @@ pub fn load_msyh_font() -> Result<Vec<u8>, String> {
         "Could not find font file; tried {:?}",
         FONT_CANDIDATE_PATHS
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::family_chain;
+
+    /// 单族：原样一个候选。
+    #[test]
+    fn family_chain_single() {
+        assert_eq!(family_chain("Microsoft YaHei"), vec!["Microsoft YaHei"]);
+    }
+
+    /// 多逗号回退链：保序、逐项 trim。
+    #[test]
+    fn family_chain_multiple_comma_preserves_order() {
+        assert_eq!(
+            family_chain("PingFang SC, Noto Sans CJK SC, sans-serif"),
+            vec!["PingFang SC", "Noto Sans CJK SC", "sans-serif"]
+        );
+    }
+
+    /// 含空白 / 尾随逗号 / 空段：去空、不 panic。
+    #[test]
+    fn family_chain_trims_and_drops_empty() {
+        assert_eq!(family_chain("  SimSun , , Heiti ,"), vec!["SimSun", "Heiti"]);
+        assert!(family_chain("").is_empty());
+        assert!(family_chain("   ").is_empty());
+    }
+
+    /// generic 关键字原样透传；成对包裹引号被剥离。
+    #[test]
+    fn family_chain_generic_and_quotes() {
+        assert_eq!(family_chain("\"Noto Sans\", monospace"), vec!["Noto Sans", "monospace"]);
+        assert_eq!(family_chain("'SimHei'"), vec!["SimHei"]);
+    }
 }

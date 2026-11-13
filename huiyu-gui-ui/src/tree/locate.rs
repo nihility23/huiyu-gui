@@ -2608,7 +2608,24 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
             if let Some(AttrValue::String(text)) = component.attributes.get("text") {
                 if dimension == "width" {
                     let text_width = estimate_text_width(text, font_size);
-                    text_width + paddings.0 + paddings.2 + margins.0 + margins.2
+                    let natural = text_width + paddings.0 + paddings.2 + margins.0 + margins.2;
+                    // M35·P2：设了 `elide`（非空/非 none）时，单行（非 multiline）wrap_content 宽
+                    // 不再无界撑到整段文本；若同时声明了 max-width，则钳到 max-width——文本在渲染侧
+                    // 按 elide 截断，而非把上游布局撑开。未声明 elide 时逐像素原样返回（零回归）。
+                    let elide_active = match component.attributes.get("elide") {
+                        Some(AttrValue::String(s)) => !matches!(
+                            s.trim().to_ascii_lowercase().as_str(),
+                            "" | "none"
+                        ),
+                        _ => false,
+                    };
+                    if elide_active && !get_bool_attr(component, "multiline").unwrap_or(false) {
+                        let mw = get_attr_as_float(component, "max-width", 0.0);
+                        if mw > 0.0 {
+                            return mw + paddings.0 + paddings.2 + margins.0 + margins.2;
+                        }
+                    }
+                    natural
                 } else {
                     // 检查 multiline 属性，计算多行高度
                     let is_multiline = get_bool_attr(component, "multiline").unwrap_or(false);
@@ -2651,6 +2668,14 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                             let lh_attr = get_attr_as_float(component, "line-height", 0.0)
                                 .max(get_attr_as_float(component, "line_height", 0.0));
                             let line_height = if lh_attr > 0.0 { lh_attr } else { font_size + 4.0 };
+                            // M35·P2：`max-lines` 截断估算行数→盒高（与渲染侧 wrap_and_elide 的行数
+                            // 上限同源）；>0 时行数不超 max-lines，未设（<=0）不限（零回归）。
+                            let max_lines = get_attr_as_float(component, "max-lines", 0.0).max(0.0) as usize;
+                            let line_count = if max_lines > 0 {
+                                line_count.min(max_lines as f32)
+                            } else {
+                                line_count
+                            };
                             line_count * line_height + paddings.1 + paddings.3 + margins.1 + margins.3
                         } else {
                             // 无法确定宽度，回退到单行高度

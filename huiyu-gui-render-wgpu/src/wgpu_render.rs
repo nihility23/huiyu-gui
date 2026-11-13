@@ -54,7 +54,7 @@ use cosmic_text::{
     Attrs, Buffer, CacheKey, CacheKeyFlags, Family, FontSystem, Metrics, Shaping, Style, SubpixelBin,
     SwashCache, SwashContent, Weight,
 };
-use huiyu_gui_common::util::font_util::load_msyh_font;
+use huiyu_gui_common::util::font_util::{family_chain, load_msyh_font};
 
 use crate::gpu_context::GpuContext;
 use crate::pipeline::{self, DrawUniform, TextVertex, TextureVertex, MAX_STOPS};
@@ -1346,7 +1346,10 @@ impl WgpuRender {
                 attrs = attrs.style(self.style_attrs(FontStyle::Italic).0);
             }
             if let Some(fam) = family {
-                attrs = attrs.family(Family::Name(fam));
+                // M35·P1：逗号回退链取首选族（wgpu 无 known_families 探测，取链首后靠 cosmic-text
+                // 逐字形 FontFallbackIter 回退缺字形，避免把整串 "A, B, sans-serif" 当一个族名）。
+                let primary = family_chain(fam).into_iter().next().unwrap_or(fam);
+                attrs = attrs.family(Family::Name(primary));
             }
             buffer.set_text(text, &attrs, Shaping::Advanced);
             buffer.shape_until_scroll(true);
@@ -1389,8 +1392,14 @@ impl WgpuRender {
             let max_width = text.max_width.map(|w| w as f32 * sf);
             buffer.set_size(max_width, None);
             let (style, flags) = self.style_attrs(text.font.style);
+            // M35·P1：`font-family` 声明为逗号回退链时取首选族（整串会被 cosmic-text 误当单一族名）；
+            // 缺失字形（emoji / 图标字体）的跨 face 回退仍由 cosmic-text `FontFallbackIter` 自动完成。
+            let primary_family = family_chain(&text.font.family)
+                .into_iter()
+                .next()
+                .unwrap_or(text.font.family.as_str());
             let attrs = Attrs::new()
-                .family(Family::Name(&text.font.family))
+                .family(Family::Name(primary_family))
                 .weight(map_weight(text.font.weight))
                 .style(style)
                 .cache_key_flags(flags);

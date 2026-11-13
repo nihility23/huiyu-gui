@@ -490,6 +490,12 @@ pub struct TabControl {
     /// 页内子件不进主注册表、其事件源 id 只有 Tab 侧知道（template_id / content_widget_ids），
     /// 故由 Tab 造事件并按同款链路上抛（与 ScrollView / Dialog 的 pending_events 一致）。
     pending_events: Vec<crate::event::event::Event>,
+
+    /// 页签标题省略号方向（M35·P2）：`start`/`middle`/`end`；空串=不截断（标题按原宽度绘制）。
+    /// 与 Label/Button/Table/List 同口径，统一走 `text_overflow::wrap_and_elide`。
+    pub elide: String,
+    /// 页签标题最大行数（M35·P2）：页签为单行文本，此项与其余文本件统一存在；`>0` 时按宽度截断。
+    pub max_lines: usize,
 }
 
 impl TabControl {
@@ -540,7 +546,24 @@ impl TabControl {
             is_data_driven: false,
             last_data_pages: Vec::new(),
             pending_events: Vec::new(),
+            elide: String::new(),
+            max_lines: 0,
         }
+    }
+
+    /// M35·P2：按声明的 `elide`/`max-lines` 折算页签标题的显示文本。
+    /// 未声明（elide 为空且 max_lines==0）时原样返回（零回归）；否则以 `avail_w` 为可用宽度、
+    /// TAB_FONT 为字号走 `wrap_and_elide`（页签单行，行数钳到 1）。
+    fn display_title(&self, render: &dyn Render, title: &str, avail_w: f32) -> String {
+        use crate::component::widget::text_overflow::{self, Elide};
+        let mode = Elide::from_str(&self.elide);
+        if !mode.is_active() && self.max_lines == 0 {
+            return title.to_string();
+        }
+        text_overflow::wrap_and_elide(render, title, TAB_FONT, avail_w.max(1.0), Some(1), mode)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| title.to_string())
     }
 
     /// 添加标签页
@@ -4236,10 +4259,11 @@ impl TabControl {
                 } else {
                     // 竖向：× 占交叉轴(x)末侧，标题在剩余宽度 [sx, 关闭区左缘] 内水平居中
                     let title_right = self.vertical_close_x().map(|(a, _)| a).unwrap_or(sx + sw);
-                    let tw = render.get_text_width(&page.title, TAB_FONT);
+                    let shown = self.display_title(&*render, &page.title, title_right - sx);
+                    let tw = render.get_text_width(&shown, TAB_FONT);
                     let tx = sx + (title_right - sx - tw) * 0.5;
                     let ty = main_pos + (main_extent - TAB_FONT) * 0.5;
-                    let text = Text::new(tx as i32, ty as i32, page.title.clone())
+                    let text = Text::new(tx as i32, ty as i32, shown)
                         .with_font(Font::new(theme.font_family.clone(), TAB_FONT));
                     render.draw_shape(Shape::Text(ShapeAttr(text,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
@@ -4276,10 +4300,11 @@ impl TabControl {
                 if let Some(it) = &self.item_template {
                     self.render_tab_item(render, it, main_pos, sy, main_extent, sh, &page.title, is_selected);
                 } else {
-                    let tw = render.get_text_width(&page.title, TAB_FONT);
+                    let shown = self.display_title(&*render, &page.title, main_extent);
+                    let tw = render.get_text_width(&shown, TAB_FONT);
                     let tx = main_pos + (main_extent - tw) * 0.5;
                     let text_y = sy + (sh - TAB_FONT) / 2.0;
-                    let text = Text::new(tx as i32, text_y as i32, page.title.clone())
+                    let text = Text::new(tx as i32, text_y as i32, shown)
                         .with_font(Font::new(theme.font_family.clone(), TAB_FONT));
                     render.draw_shape(Shape::Text(ShapeAttr(text,
                         DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
@@ -5073,8 +5098,9 @@ impl Widget for TabControl {
                 if let Some(it) = &self.item_template {
                     self.render_tab_item(render, it, ta_x, ta_y, ta_w, ta_h, &page.title, is_selected);
                 } else {
+                let shown = self.display_title(&*render, &page.title, ta_w);
                 let text_y = ta_y + (ta_h - TAB_FONT) / 2.0;
-                let tw = render.get_text_width(&page.title, TAB_FONT);
+                let tw = render.get_text_width(&shown, TAB_FONT);
                 let tx = ta_x + (ta_w - tw) * 0.5;
                 let text_color = if is_selected {
                     theme.primary_color
@@ -5085,7 +5111,7 @@ impl Widget for TabControl {
                 } else {
                     Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 200)
                 };
-                let text = Text::new(tx as i32, text_y as i32, page.title.clone())
+                let text = Text::new(tx as i32, text_y as i32, shown)
                     .with_font(Font::new(theme.font_family.clone(), TAB_FONT));
                 render.draw_shape(Shape::Text(ShapeAttr(text,
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
@@ -5240,6 +5266,15 @@ impl Widget for TabControl {
                 if let Ok(h) = value.parse::<f32>() {
                     let (w, _) = self.get_size();
                     self.set_size(w, h);
+                }
+            }
+            // M35·P2：页签标题省略号/行数（Tab 未用 BindableWidget 派生，手动补消费臂）。
+            "elide" => {
+                self.elide = value.to_string();
+            }
+            "max-lines" | "maxLines" => {
+                if let Ok(n) = value.trim().parse::<usize>() {
+                    self.max_lines = n;
                 }
             }
             _ => { let _ = value; }

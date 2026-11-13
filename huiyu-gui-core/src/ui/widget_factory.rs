@@ -684,6 +684,19 @@ impl View for ContentView {
 /// `parse_cache`（与截屏唯一命名同理）。
 static CONTENT_VIEWS: Lazy<RwLock<HashMap<String, String>>> = Lazy::new(|| RwLock::new(HashMap::new()));
 
+/// M33·K3：把 Action 定义 / 引用属性折成文本字符串——兼容引号串（`String`）与裸标识符
+/// （`Interpolation`）、反引号模板（`Template`）、表达式（`Expression`）四种形态；数字/布尔等
+/// 非文本形态返回 `None`（Action 的 `id`/`text`/`shortcut`/`on-trigger` 恒为文本）。
+fn attr_text(map: &HashMap<String, AttrValue>, key: &str) -> Option<String> {
+    match map.get(key) {
+        Some(AttrValue::String(s))
+        | Some(AttrValue::Interpolation(s))
+        | Some(AttrValue::Template(s))
+        | Some(AttrValue::Expression(s)) => Some(s.clone()),
+        _ => None,
+    }
+}
+
 pub struct WidgetFactory;
 
 impl WidgetFactory {
@@ -2039,6 +2052,27 @@ impl WidgetFactory {
         // 克隆的已是折叠树。顺序无关：条件分支折叠作用在同层兄弟、本折叠只下钻 StackLayout 子件。
         Self::fold_stack_layouts(&mut components);
 
+        // M33·K3 声明式 Action：① 从树中**摘除** `Action` 结构节点、② 逐个登记进进程级 action 注册表
+        // 并对带快捷键者复用既有 `register_global_shortcut` 装配 combo→handler、③ 把 `action:` 引用
+        // 就地折叠成 Button/MenuItem/ToolButton 的 @click/text/shortcut。必须在建件（`build_widgets_recursive`）
+        // 与写焦点源快照（`set_focus_source`）之前，使 Action 节点不建件、不进焦点链 / 无障碍树，且折叠后
+        // 的属性被宿主 create_widget 正常消费。重复 id 由注册表 `warn` + 保留先者（不 panic）。
+        {
+            let defs = Self::collect_action_definitions(&mut components, &ui_name);
+            for def in defs {
+                let registered = crate::app::action::register_action(def.clone());
+                if registered {
+                    if let Some(sc) = &def.shortcut {
+                        let combo = crate::app::action::normalize_shortcut(sc);
+                        if !combo.is_empty() && !def.handler.is_empty() {
+                            Self::register_global_shortcut(&combo, &def.handler);
+                        }
+                    }
+                }
+            }
+            Self::apply_action_bindings(&mut components);
+        }
+
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
@@ -2053,6 +2087,8 @@ impl WidgetFactory {
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
             Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
             reg.set_reverse_bindings(reverse_bindings);
+            // M33·K1：写入焦点链源树快照（折叠后的 `components`），供 registry 现算 Tab 焦点链。
+            reg.set_focus_source(&components);
         }
         
         let view_ref = Arc::new(AsyncMutex::new(view));
@@ -2598,6 +2634,8 @@ impl WidgetFactory {
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
             Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
             reg.set_reverse_bindings(reverse_bindings);
+            // M33·K1：写入焦点链源树快照，供 registry 现算 Tab 焦点链。
+            reg.set_focus_source(&components);
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
@@ -2983,6 +3021,8 @@ impl WidgetFactory {
             crate::component::widget::widget_trait::compute_inherited_bg_map(components, None, &mut bg_map);
             Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, &mut view_info.layout_bindings, dpi, &bg_map, None);
             widget_registry.set_reverse_bindings(reverse_bindings);
+            // M33·K1：整树重建（resize/热重载）后刷新焦点链源树快照（结构同折叠树，保证链与活体建件一致）。
+            widget_registry.set_focus_source(components);
 
             // 回注编程式全局快捷键的回调路由：clear() 抹掉了 callback_handlers 里的
             // 合成 id -> 处理函数名，而 WidgetRegistry::global_shortcuts(组合 -> 合成 id)
@@ -4329,6 +4369,112 @@ impl WidgetFactory {
         }
     }
 
+    /// M33·K3 声明式 Action 的**构建期折叠**（与 [`Self::transform_conditional_branches`] /
+    /// [`Self::fold_stack_layouts`] 同一唯一接线点、紧随其后）：**递归摘除**树中 `tag == "Action"`
+    /// 节点、解析成 [`ActionDef`](crate::app::action::ActionDef) 列表返回。摘除后这些结构节点不再
+    /// 被当作组件建件、不进焦点链 / 无障碍树（Action 非可视件）。`owner` 用视图 `ui_name`，供
+    /// 显式反注册 / 测试清理归属。
+    ///
+    /// ⚠ 纯结构 pass，不触碰进程级 `ACTION_REGISTRY`——登记与快捷键装配由调用方
+    /// （`register_view_with_box`）据返回值完成，使本函数可直接在无头单测中验证解析 / 摘除 / 去重。
+    pub fn collect_action_definitions(
+        components: &mut Vec<Component>,
+        owner: &str,
+    ) -> Vec<crate::app::action::ActionDef> {
+        let mut out = Vec::new();
+        Self::collect_actions_rec(components, owner, &mut out);
+        out
+    }
+
+    fn collect_actions_rec(
+        components: &mut Vec<Component>,
+        owner: &str,
+        out: &mut Vec<crate::app::action::ActionDef>,
+    ) {
+        let mut i = 0;
+        while i < components.len() {
+            if components[i].tag == "Action" {
+                // 摘除本节点（后续元素前移，故不前进 i）。
+                let node = components.remove(i);
+                out.push(Self::parse_action_def(&node, owner));
+            } else {
+                if !components[i].children.is_empty() {
+                    Self::collect_actions_rec(&mut components[i].children, owner, out);
+                }
+                i += 1;
+            }
+        }
+    }
+
+    /// 把一个 `Action` 节点解析成 [`ActionDef`](crate::app::action::ActionDef)：
+    /// `id`/`text`/`shortcut`/`on-trigger` 均为文本；`text` 缺省回退 `id`；`on-trigger`→handler。
+    fn parse_action_def(c: &Component, owner: &str) -> crate::app::action::ActionDef {
+        let id = attr_text(&c.attributes, "id").unwrap_or_default();
+        let text = attr_text(&c.attributes, "text").unwrap_or_else(|| id.clone());
+        let shortcut = attr_text(&c.attributes, "shortcut");
+        let handler = attr_text(&c.attributes, "on-trigger").unwrap_or_default();
+        crate::app::action::ActionDef { id, text, shortcut, handler, owner: owner.to_string() }
+    }
+
+    /// M33·K3 声明式 Action 的**三消费折叠**：把带 `action:` 引用的 Button/ToolButton/MenuItem/Menu
+    /// 就地改写成所引用 `ActionDef` 的 `@click` handler、文本缺省、菜单快捷键提示——令三处引用同一
+    /// id 触发**同一 handler + 同一快捷键**（roadmap 判据 3）。在 `register_view_with_box` 内、
+    /// [`Self::collect_action_definitions`] 登记之后、建件之前调用。
+    ///
+    /// 消费口径（读的是各宿主 `create_widget` 分支既有的属性键，零新增消费点）：
+    /// - `Button`：`@click`←handler；无 `text` 时 `text`←ActionDef.text。
+    /// - `ToolButton`：`@click`←handler；无 `label` 时 `label`←ActionDef.text。
+    /// - `MenuItem`/`Menu`：`@click`←handler；无 `label` 且无 `text` 时 `label`←ActionDef.text；
+    ///   无 `shortcut` 且 Action 有快捷键时 `shortcut`←其原文（行尾提示）。
+    ///
+    /// 引用了未登记的 id ⇒ 静默跳过（该 `action` 属性不消费、不改写），不 panic。
+    pub fn apply_action_bindings(components: &mut [Component]) {
+        Self::apply_actions_rec(components);
+    }
+
+    fn apply_actions_rec(components: &mut [Component]) {
+        for c in components.iter_mut() {
+            if let Some(aid) = attr_text(&c.attributes, "action") {
+                if let Some(def) = crate::app::action::get_action(&aid) {
+                    if !def.handler.is_empty() {
+                        c.attributes
+                            .insert("@click".to_string(), AttrValue::String(def.handler.clone()));
+                    }
+                    match c.tag.to_lowercase().as_str() {
+                        "button" => {
+                            if !c.attributes.contains_key("text") {
+                                c.attributes
+                                    .insert("text".to_string(), AttrValue::String(def.text.clone()));
+                            }
+                        }
+                        "toolbutton" => {
+                            if !c.attributes.contains_key("label") {
+                                c.attributes
+                                    .insert("label".to_string(), AttrValue::String(def.text.clone()));
+                            }
+                        }
+                        "menuitem" | "menu-item" | "menu" => {
+                            if !c.attributes.contains_key("label") && !c.attributes.contains_key("text") {
+                                c.attributes
+                                    .insert("label".to_string(), AttrValue::String(def.text.clone()));
+                            }
+                            if let Some(sc) = &def.shortcut {
+                                if !c.attributes.contains_key("shortcut") {
+                                    c.attributes
+                                        .insert("shortcut".to_string(), AttrValue::String(sc.clone()));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !c.children.is_empty() {
+                Self::apply_actions_rec(&mut c.children);
+            }
+        }
+    }
+
     /// 把「实际数据行数」写回组件树中指定 Table 的 `item-count`，供布局引擎
     /// （`calculate_content_size` 的 `"Table"` 分支）测算 `height: wrap_content`。
     ///
@@ -5156,6 +5302,8 @@ impl WidgetFactory {
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
             Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
                     reg.set_reverse_bindings(reverse_bindings);
+                    // M33·K1：新视图建表后写入焦点链源树快照。
+                    reg.set_focus_source(&components);
                 }
                 
                 let view_ref = Arc::new(AsyncMutex::new(view));
@@ -5383,6 +5531,8 @@ impl WidgetFactory {
             // 仅把插槽区域标脏：增量重绘会由该 widget 铺满自身矩形，覆盖旧内容。
             reg.mark_dirty(slot_id);
             overlays_after = Self::collect_overlay_handles(&reg);
+            // M33·K1：局部重建改变了插槽子树的组件集合 → 用权威 view_info.components 刷新焦点链快照。
+            reg.set_focus_source(&view_info.components);
         }
 
         tracing::debug!("update_region: view {} slot '{}' rebuilt ({} old ids removed)", view_id, slot, removed_ids.len());
@@ -8862,6 +9012,136 @@ mod conditional_branch_tests {
             huiyu_gui_ui::tree::locate::is_hidden_component(b),
             "mode=0 时 else 支 B 应隐藏——若此断言变红，即复现『互斥分支全显』真机缺陷（写回后 attr_bool 判不出 String）"
         );
+    }
+}
+
+/// M33·K3 声明式 Action 的构建期无头单测：`collect_action_definitions` 的解析/摘除/text 回退，
+/// `apply_action_bindings` 的三消费（Button/ToolButton/MenuItem）折叠到同一 handler + 同一快捷键，
+/// 未登记引用的静默跳过，以及 collect→register→apply 端到端。均用唯一 action id 规避进程级表并行串扰。
+#[cfg(test)]
+mod action_k3_tests {
+    use super::*;
+
+    fn str_attr(c: &mut Component, k: &str, v: &str) {
+        c.attributes.insert(k.to_string(), AttrValue::String(v.to_string()));
+    }
+
+    fn action_comp(id: &str, text: &str, shortcut: &str, handler: &str) -> Component {
+        let mut c = Component::new("Action".to_string());
+        str_attr(&mut c, "id", id);
+        str_attr(&mut c, "text", text);
+        str_attr(&mut c, "shortcut", shortcut);
+        str_attr(&mut c, "on-trigger", handler);
+        c
+    }
+
+    fn consumer(tag: &str, action_id: &str) -> Component {
+        let mut c = Component::new(tag.to_string());
+        str_attr(&mut c, "action", action_id);
+        c
+    }
+
+    fn s_get(c: &Component, k: &str) -> Option<String> {
+        match c.attributes.get(k) {
+            Some(AttrValue::String(s)) => Some(s.clone()),
+            _ => None,
+        }
+    }
+
+    fn tag_present(comps: &[Component], tag: &str) -> bool {
+        comps.iter().any(|c| c.tag == tag)
+    }
+
+    #[test]
+    fn collect_parses_and_strips_action_nodes() {
+        let aid = "__k3_wc1_save__";
+        let mut root = Component::new("VLayout".to_string());
+        root.children.push(action_comp(aid, "保存", "Ctrl+S", "on_save"));
+        root.children.push(consumer("Button", aid));
+        let mut comps = vec![root];
+        let defs = WidgetFactory::collect_action_definitions(&mut comps, "ui_collect");
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].id, aid);
+        assert_eq!(defs[0].text, "保存");
+        assert_eq!(defs[0].shortcut.as_deref(), Some("Ctrl+S"));
+        assert_eq!(defs[0].handler, "on_save");
+        assert_eq!(defs[0].owner, "ui_collect");
+        // Action 节点已从树中摘除，Button 保留（递归下探 children）。
+        assert!(!tag_present(&comps[0].children, "Action"));
+        assert!(tag_present(&comps[0].children, "Button"));
+    }
+
+    #[test]
+    fn collect_text_defaults_to_id_when_missing() {
+        let mut c = Component::new("Action".to_string());
+        str_attr(&mut c, "id", "__k3_wc2_only_id__");
+        str_attr(&mut c, "on-trigger", "on_x");
+        let mut comps = vec![c];
+        let defs = WidgetFactory::collect_action_definitions(&mut comps, "ui_collect2");
+        assert!(comps.is_empty(), "唯一节点是 Action ⇒ 摘除后树应空");
+        assert_eq!(defs[0].text, "__k3_wc2_only_id__", "text 缺省应回退 id");
+    }
+
+    #[test]
+    fn three_consumers_resolve_to_same_handler_and_shortcut() {
+        let aid = "__k3_wc3_shared__";
+        // 先登记（进程级表、用唯一 id 规避并行串扰）。
+        assert!(crate::app::action::register_action(crate::app::action::ActionDef {
+            id: aid.into(),
+            text: "保存".into(),
+            shortcut: Some("Ctrl+S".into()),
+            handler: "on_save".into(),
+            owner: "ui_wc3".into(),
+        }));
+        let mut comps = vec![
+            consumer("Button", aid),
+            consumer("ToolButton", aid),
+            consumer("MenuItem", aid),
+        ];
+        WidgetFactory::apply_action_bindings(&mut comps);
+        // 三处 @click 折叠到同一 handler。
+        assert_eq!(s_get(&comps[0], "@click").as_deref(), Some("on_save"));
+        assert_eq!(s_get(&comps[1], "@click").as_deref(), Some("on_save"));
+        assert_eq!(s_get(&comps[2], "@click").as_deref(), Some("on_save"));
+        // 文本缺省取 ActionDef.text（Button→text，ToolButton/MenuItem→label）。
+        assert_eq!(s_get(&comps[0], "text").as_deref(), Some("保存"));
+        assert_eq!(s_get(&comps[1], "label").as_deref(), Some("保存"));
+        assert_eq!(s_get(&comps[2], "label").as_deref(), Some("保存"));
+        // MenuItem 行尾快捷键提示取 ActionDef.shortcut；Button 不设 shortcut。
+        assert_eq!(s_get(&comps[2], "shortcut").as_deref(), Some("Ctrl+S"));
+        assert!(!comps[0].attributes.contains_key("shortcut"));
+    }
+
+    #[test]
+    fn unresolved_action_reference_is_silently_skipped() {
+        let mut comps = vec![consumer("Button", "__k3_wc4_unregistered__")];
+        WidgetFactory::apply_action_bindings(&mut comps);
+        assert!(!comps[0].attributes.contains_key("@click"));
+        assert!(!comps[0].attributes.contains_key("text"));
+    }
+
+    #[test]
+    fn collect_then_apply_end_to_end_same_handler() {
+        // 完整复现构建期两步：collect 摘除+返回 defs → 逐个 register_action → apply 折叠三消费。
+        let aid = "__k3_wc5_e2e__";
+        let mut root = Component::new("VLayout".to_string());
+        root.children.push(action_comp(aid, "提交", "Ctrl+Enter", "on_submit"));
+        root.children.push(consumer("Button", aid));
+        root.children.push(consumer("MenuItem", aid));
+        let mut comps = vec![root];
+        let defs = WidgetFactory::collect_action_definitions(&mut comps, "ui_wc5");
+        for d in &defs {
+            crate::app::action::register_action(d.clone());
+        }
+        WidgetFactory::apply_action_bindings(&mut comps);
+        assert!(!tag_present(&comps[0].children, "Action"));
+        // Button 与 MenuItem 折叠到同一 handler（判据 3）。
+        let kids = &comps[0].children;
+        let btn = kids.iter().find(|c| c.tag == "Button").unwrap();
+        let mi = kids.iter().find(|c| c.tag == "MenuItem").unwrap();
+        assert_eq!(s_get(btn, "@click").as_deref(), Some("on_submit"));
+        assert_eq!(s_get(mi, "@click").as_deref(), Some("on_submit"));
+        assert_eq!(s_get(mi, "shortcut").as_deref(), Some("Ctrl+Enter"));
     }
 }
 

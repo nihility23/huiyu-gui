@@ -268,6 +268,8 @@ Button {
 | icon-width | 图标绘制宽度 | number (px) | — | 18 |
 | icon-height | 图标绘制高度 | number (px) | — | 18 |
 | font-size | 文字字号 | number (px) | — | 14 |
+| elide | 文字超宽时的省略号方向（与 Label 同源，单行） | string | start / middle / end / none | none |
+| max-lines | 文字最多行数（`0`=不限；`>0` 时单行截断、末行按 elide 加 `…`） | number | ≥ 0 | 0 |
 | id | DSL 字符串标识，供 `global_api::with_widget_by_id::<Button, _>` 等门面命令式定位 | string | — | — |
 | width / height | 按钮尺寸 | number (px) | — | — |
 | background-color | 背景色，支持纯色或渐变（**渐变值须加引号**） | string | 颜色值 / `"linear-gradient(...)"` | 主题色 |
@@ -333,6 +335,13 @@ global_api::with_widget_by_id_in_view::<Button, _>(view_id, "btn_save", |b| {
 - `Button` 的 `id: String` 字段只是 `Widget::dsl_id()` 的自述与兼容路径依据：主表命中走构建期索引，宿主内部件（`ScrollView` 内容 / `Tab` 页 / `Splitter` 面板等）的命中改由宿主自持的模板 `id:` 明细承担（`Widget::inner_dsl_entries`），**不再依赖组件字段**——删掉该字段不影响任何位置的按 id 命中。
 - `id` 不是可绑定属性（`#[bind(skip)]`），不参与 `{{}}` 绑定重放，也不会被属性绑定改写。
 - 同名 `id` 以索引中**先登记者**为准，因此同一视图内的 `id` 应保持唯一。
+
+## 键盘 / 无障碍 / 动作（M33）
+
+- **焦点**：`Button` 在可聚焦白名单内，`Tab`/`Shift-Tab` 可遍历到、无自带焦点态故由注册表画通用焦点环；
+  聚焦时 `Enter` / `Space` 合成一条 `@click`（键盘激活）。逐件 `focusable: false` 可退出遍历，`tab-index` 可调遍历次序。
+- **动作**：写 `action: "<id>"` 引用一个 `Action`，文本缺省取 `ActionDef.text`、`@click` 走其 handler（与菜单/工具栏引用同 id ⇒ 同 handler + 同快捷键）。见 [声明式动作 action](action.md)。
+- **无障碍**：默认 `role=button`，`name` 回退 `text`；可用 `accessible-name`/`accessible-role` 覆盖、`accessible-hidden: true` 整节点退出无障碍树。见 [无障碍 accessibility](accessibility.md)。
 
 ## 相关组件
 

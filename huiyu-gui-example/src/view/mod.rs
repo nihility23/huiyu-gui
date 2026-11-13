@@ -25,6 +25,8 @@ pub mod i18n;
 pub mod settings;
 // 条件分支指令 if/else-if/else 实机页（兄弟互斥显隐，折叠复用 hidden 通道；含 Repeater 行作用域）
 pub mod conditional_branch;
+// M33 键盘导航 / 声明式动作 / 无障碍 实机页（焦点链 Tab/Shift-Tab + 模态封闭归还 + Action 三消费 + 无障碍树读数，五处同步的 ⑤）
+pub mod focus_accessibility;
 pub mod layout_parity;
 // M29·G1c 主轴分布与 gravity 简写实机页（justify-content 六档 + gravity 逐轴回落链，五处同步的 ⑤）
 pub mod layout_justify;
@@ -34,6 +36,8 @@ pub mod flex_wrap;
 pub mod stack_layout;
 // M29·G1b 自绘容器对齐实机页（gravity/justify-content 落进 List 行模板，页面侧金标读回宿主落位，五处同步的 ⑤）
 pub mod layout_selfdraw;
+// M35·P2/P4 文本溢出与测量实机页（elide 三档 × max-lines 六件通用 + measure_text 读数，五处同步的 ⑤）
+pub mod text_overflow;
 pub mod repeater;
 pub mod custom_component;
 pub mod borderless_window;

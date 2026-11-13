@@ -74,6 +74,8 @@ List {
 | scroll-inertia | 惯性（fling）开关：连续滚动松手后按末速度指数衰减滑行 | string | `on` / `off` | `on` |
 | :hover 块 | 条目悬停背景（background-color） | — | 颜色值 | 主题色 |
 | :clicked 块 | 条目选中（锁定）背景（background-color） | — | 颜色值 | — |
+| elide | **行内 Label 文本**超行宽时的省略号方向（单行，与 Label 同源） | string | start / middle / end / none | none |
+| max-lines | 行内 Label 文本最多行数（`0`=不限；行标签单行，`>0` 时截断、按 elide 加 `…`） | number | ≥ 0 | 0 |
 
 ## 行分隔线与边框
 
@@ -214,6 +216,13 @@ List 声明自己为**同源默认落点**，因此 DSL 只需一行 `draggable:
 :::
 
 跨组件拖放（把 List 行拖往别的 `drop-target` 组件）不会被自动接管，落点语义仍全权交应用侧 `@drop` 回调。
+
+## 键盘 / 无障碍（M33）
+
+- **焦点**：`List` 在可聚焦白名单内，`Tab`/`Shift-Tab` 可遍历到、由注册表画通用焦点环；逐件 `focusable: false` 可退出遍历。
+  行选择的方向键/回车等仍由 List 自身既有逻辑承担。
+- **无障碍**：默认 `role=list`；行项级语义未展开（超出 M33 最小集）。可写 `accessible-name`/`accessible-role`/`accessible-hidden`。
+  见 [键盘焦点导航](focus_navigation.md)・[无障碍](accessibility.md)。
 
 ## 相关组件
 

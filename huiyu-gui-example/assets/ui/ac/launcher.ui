@@ -577,6 +577,46 @@ Window {
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_settings" }
                     }
                 }
+
+                # 行 6（M35·P2/P4 文本能力补齐演示页入口；不足 5 列时用透明占位格补齐等宽）
+                HLayout {
+                    width: match_parent
+                    height: 120px
+                    space: 12px
+
+                    # 卡片：文本溢出与测量（M35·P2/P4，elide 三档 × max-lines 六件通用 + measure_text 读数）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #fff0f6 border-radius: 10px h-align: center v-align: center
+                                Label { text: "省" font-size: 14px font-weight: bold color: #eb2f96 width: wrap_content height: wrap_content } }
+                            Label { text: "文本溢出与测量" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "elide 三档 · max-lines 行数 · measure_text 读数（六件通用）" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_text_overflow" }
+                    }
+
+                    # 卡片：键盘导航 / 动作 / 无障碍（M33，Tab/Shift-Tab 焦点链 + 模态封闭归还 + Action 三消费 + 无障碍树读数）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #f0f9eb border-radius: 10px h-align: center v-align: center
+                                Label { text: "键" font-size: 14px font-weight: bold color: #13c2c2 width: wrap_content height: wrap_content } }
+                            Label { text: "键盘导航 · 动作 · 无障碍" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "Tab/Shift-Tab 焦点链 · 模态封闭归还 · Action 三消费 · 无障碍树" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_focus_accessibility" }
+                    }
+
+                    # 透明占位格（补齐 5 列等宽）
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                    VLayout { width: 0 height: match_parent weight: 1 }
+                }
             }
         }
     }

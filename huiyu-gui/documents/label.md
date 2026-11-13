@@ -52,6 +52,60 @@ Label {
 
 > `line-height` 参与渲染与高度估算两处且**同源**：改了行高，`wrap_content` 盒高会同步放大/收缩，容器一并让位。
 
+### 省略号与行数上限（elide / max-lines）
+
+文本超宽时默认**原样单行溢出**（或不设 `multiline` 时不换行）。声明 `elide` 后，文本会在控件宽度内
+**截断并补省略号 `…`**；`max-lines` 限制最多显示的行数，超出部分在末行补省略号。二者对
+Label / Button / Tab 页签 / Table 单元格 / List 行**通用**（同一套 `wrap_and_elide` 实现、口径一致）。
+
+- `elide`：`start`（`…头部`）/ `middle`（`头…尾`）/ `end`（`尾部…`，最常用）；不写或 `none` = 不省略。
+- `max-lines`：整数，`0`（缺省）= 不限行数；`> 0` = 最多显示这么多行，末行按 `elide` 加省略号。
+
+```qml
+# 单行末尾省略（配合固定宽，超宽即截断加 …）
+Label { text: "一段很长很长会被截断的标题文字" elide: end width: 160px }
+
+# 多段落最多两行，超出在第二行末尾加 …
+Label {
+    text: "这是一段较长的说明文字，超出两行会在末行按宽度补省略号而不再继续折行显示"
+    multiline: true
+    elide: end
+    max-lines: 2
+    width: match_parent
+    height: wrap_content
+}
+```
+
+::: tip 与布局估算同源
+`max-lines` 同时作用于**渲染**与 `wrap_content` 高度估算（`locate` 按同一上限截断行数），故盒高与实绘行数一致、不会溢出。单行 `elide` 且声明 `max-width` 时，`wrap_content` 宽会钳到 `max-width`（不再无界撑到整段文本宽），文本在渲染侧按省略号截断。
+:::
+
+### 字体回退链（font-family 逗号分隔）
+
+`font-family` 支持**逗号回退链**：按从左到右取**第一个在本机字体库命中的族**，全链未命中才落到系统替身族。
+可用于「优先用某图标/emoji 字体、缺则退回普通无衬线」的场景：
+
+```qml
+Label { text: "图标 {{icon}} 与中文混排" font-family: "Material Icons, Microsoft YaHei, sans-serif" }
+```
+
+emoji / 图标字形靠 cosmic-text 的**逐 codepoint 字体回退**跨 face 切段渲染——缺对应字体时不会 panic，有则正常渲染。框架**不捆绑** emoji/图标字体二进制，依赖各端系统自带字体是否在 `FontSystem` 内（对齐 Web 字体外置约定）。
+
+### 文本测量（measure_text，命令式）
+
+需在代码里预估一段文本在 Label 口径下的 `(宽, 高)` 时，调用门面 `global_api::measure_text`：
+
+```rust
+use huiyu_gui_core::common::global_api::{measure_text, MeasureStyle};
+
+let style = MeasureStyle { font_size: 14.0, multiline: true, line_height: 0.0, max_lines: 3, ..Default::default() };
+let (w, h) = measure_text("一段可能折行的说明文字", &style, 200.0);
+```
+
+它**复用布局侧 `content_size_with_context` 的同一估算出口**（与 `wrap_content` 取值逐位一致），
+不新写第二套估算。::: warning 口径边界 这是布局侧启发式估算（CJK≈1em、其余≈0.75em），非渲染侧
+真实字形 shaping，折行数可能与真机相差 ±1 行；面向 `wrap_content` 调试与自绘预排，不承诺与光栅像素逐位相等。 :::
+
 ### 带边框与背景的标签
 
 ```qml
@@ -84,6 +138,8 @@ Label { text: {{title}} }
 | font-size | 文字字号 | number (px) | — | 14 |
 | line-height | 多行行高（仅 `multiline` 生效） | number (px) | — | font-size + 4 |
 | multiline | 是否按控件宽度软换行 | bool | true / false | false |
+| elide | 超宽省略号方向（六件通用） | string | start / middle / end / none | none |
+| max-lines | 最多显示行数（`0`=不限；末行按 elide 加省略号） | number | ≥ 0 | 0 |
 | color | 文字颜色 | string | 颜色值 | 主题色 |
 | background-color | 背景色 | string | 颜色值 | — |
 | border-width | 边框宽度 | number (px) | — | — |
@@ -106,6 +162,12 @@ Label { text: {{title}} }
 | `set_font_size` / `set_color` / `set_background` | 直接持有 `Label` 时的命令式设值 |
 | `set_h_align` / `set_v_align` | 运行期改对齐（`HAlign`/`VAlign`） |
 | `set_widget_attr(id, "line-height", ..)` / `set_line_height` | 运行期改多行行高（`{{}}` 绑定同样支持 `line-height`/`line_height`） |
+
+## 键盘 / 无障碍（M33）
+
+- **无障碍**：`Label` 默认 `role=text`，`name` 回退 `text` 属性；可写 `accessible-name`/`accessible-role` 覆盖。
+  纯装饰的标签可写 `accessible-hidden: true` 使其整节点退出无障碍树。`Label` 无键盘语义、不在可聚焦白名单。
+  见 [无障碍 accessibility](accessibility.md)。
 
 ## 相关组件
 

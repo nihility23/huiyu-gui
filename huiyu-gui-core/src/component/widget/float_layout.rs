@@ -1059,6 +1059,21 @@ impl Widget for FloatLayout {
         named
     }
 
+    /// M33·K2 交出内容区命中可聚焦白名单的子件 id（供模态焦点域 `scope_ids`）：口径与 Dialog 一致，
+    /// 按内容子件树序、命中 [`focus_util::is_focusable_tag`] 者入列、子件套容器时下钻（内部件不进主注册表）。
+    fn focusable_inner_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = Vec::new();
+        for fc in self.children.iter() {
+            if crate::component::widget::focus_util::is_focusable_tag(&fc.tag) {
+                ids.push(fc.id);
+            }
+            if let Ok(cw) = fc.widget.lock() {
+                ids.extend(cw.focusable_inner_ids());
+            }
+        }
+        ids
+    }
+
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;

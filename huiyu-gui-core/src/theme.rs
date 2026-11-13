@@ -48,6 +48,9 @@ pub struct Theme {
     pub border_color: Color,
     /// 聚焦态边框颜色
     pub border_focused_color: Color,
+    /// M33·K1 通用焦点环颜色：注册表为「无自带焦点态」的可聚焦件（Button/CheckBox/Link…）
+    /// 代画的键盘焦点描边取此色。**默认取强调色**（与 `primary_color` 同值），杜绝硬编码。
+    pub focus_ring_color: Color,
 
     // ====== Button 按钮 ======
     /// 按钮正常状态背景色
@@ -200,6 +203,7 @@ pub fn light_theme() -> Theme {
         on_background_color: Color::rgb(33, 33, 33),
         border_color: Color::rgb(200, 200, 200),
         border_focused_color: Color::rgb(66, 133, 244),
+        focus_ring_color: Color::rgb(66, 133, 244),
 
         button_bg_normal: Color::rgb(240, 240, 240),
         button_bg_hover: Color::rgb(210, 220, 240),
@@ -280,6 +284,7 @@ pub fn gray_theme() -> Theme {
         on_background_color: Color::rgb(40, 40, 45),
         border_color: Color::rgb(160, 160, 170),
         border_focused_color: Color::rgb(80, 130, 220),
+        focus_ring_color: Color::rgb(80, 130, 220),
 
         button_bg_normal: Color::rgb(190, 190, 198),
         button_bg_hover: Color::rgb(160, 175, 205),
@@ -360,6 +365,7 @@ pub fn dark_gray_theme() -> Theme {
         on_background_color: Color::rgb(220, 220, 220),
         border_color: Color::rgb(80, 80, 90),
         border_focused_color: Color::rgb(100, 150, 250),
+        focus_ring_color: Color::rgb(100, 150, 250),
 
         button_bg_normal: Color::rgb(80, 80, 85),
         button_bg_hover: Color::rgb(100, 150, 250),
@@ -548,6 +554,7 @@ pub fn theme_from_component(
     set_color_fields!(
         primary_color, on_primary_color, surface_color, on_surface_color,
         background_color, on_background_color, border_color, border_focused_color,
+        focus_ring_color,
         button_bg_normal, button_bg_hover, button_bg_pressed, button_bg_disabled,
         button_border_normal, button_border_hover, button_border_pressed, button_border_disabled,
         button_text_color, label_text_color,

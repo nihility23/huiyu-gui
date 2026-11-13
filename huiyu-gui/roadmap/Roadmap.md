@@ -2,10 +2,11 @@
 
 > 本文件为路线图总索引；**当前进行中：M29 · 布局能力补齐**（2026-11-10 点名开工，G0 / G1 / G1b / G1c / G3
 > 已交付归档，余项 G2 / G4 / G5 / G6 / G7 见下文 [M29 · 布局能力补齐](#m29--布局能力补齐p1进行中)）与
-> **M39 · 条件分支指令 if / else-if / else**（P1，见下文 [M39](#m39--条件分支指令-if--else-if--elsep1进行中)）。
+> **M39 · 条件分支指令 if / else-if / else**（P1，见下文 [M39](#m39--条件分支指令-if--else-if--elsep1进行中)）、
+> **M33 · 键盘导航、声明式动作与无障碍最小集**（P1，**2026-11-14** 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期，见下文 [M33](#m33--键盘导航声明式动作与无障碍最小集p1进行中k1-k4-已交付判据-5-依赖-w4-拆期)）。
 > P0–P3 全档 + 布局能力已按用户指示整批登记为
 > **[对照 QML 盘点立项批次（M26–M37）](#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)**——
-> 判据已定、**开工顺序待点名**（M29 / M39 已被点名），其中 M28 / M30 / M37 含**未拍板不得开工**的前置项（见该批次开头）。
+> 判据已定、**开工顺序待点名**（M29 / M33 / M39 已被点名），其中 M28 / M30 / M37 含**未拍板不得开工**的前置项（见该批次开头）。
 > **已关闭里程碑一律整章移入 [RoadmapFinished.md](RoadmapFinished.md)**（含 M25 表达式绑定与字段级最小回灌、
 > M38 渲染合成收尾等），本文件不再重复正文，仅在文末[「已关闭里程碑（指针）」](#已关闭里程碑指针)留一行链接；
 > 新里程碑立项时再在本文件恢复登记。
@@ -673,7 +674,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M33 · 键盘导航、声明式动作与无障碍最小集（P1）——待开工
+## M33 · 键盘导航、声明式动作与无障碍最小集（P1）——进行中（K1-K4 已交付，判据 5 依赖 W4 拆期）
 
 > **触发来源**：QML `Tab` 焦点链 / `Shortcut` + `Action`、Qt 的无障碍桥接（盘点 P1 档）。
 > **一句话目标**：Tab 键焦点链 + 可复用的 Action/Shortcut 声明 + 屏幕阅读器**最小语义数据面**。
@@ -684,34 +685,42 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 >   表单校验（`run_form_validation`），但**无** `tab_index` / `next_focus` / 焦点序遍历（零命中）⇒ 净新增。
 > - 快捷键体系已在基线内 ⇒ **Action 只做「把已有快捷键 + 回调聚成可复用声明」**，不新造按键派发器。
 > - 无障碍全仓零命中（`accessib` / `a11y` / `role` / `VoiceOver`）⇒ 净新增。
+>
+> **本轮范围（2026-11-14）**：交付 **K1（焦点链）+ K2（模态焦点域）+ K3（声明式 Action）+ K4（无障碍数据面）+ 五处同步**；
+> **判据 5（键盘可达性回归）本轮不做**（依赖 M37·W4 `test_driver` 脚本化按键门面，当前未实现）。⇒ M33 整体**未全闭**（判据 5 未完），继续留在本文件、不移归档。
 
-- [ ] **K1 焦点链**：`focusable`（**可聚焦件白名单写死在文档里**，不靠猜）+ `tab-index` +
-  容器内 Tab / Shift-Tab 遍历（仅可视 & enabled & 非 hidden 进链）；焦点可见样式（focus ring）
-  **走主题色**，不硬编码颜色。
-- [ ] **K2 模态焦点域**：`Dialog` / `Popup` / `Drawer` 打开时焦点**封闭在其内**（遮罩已有，缺焦点约束），
-  关闭后**归还**打开前的件 —— 含嵌套 Dialog。**这是本条最容易漏的回归点**，判据单列。
-- [ ] **K3 声明式 Action**：`Action { id: "save" text: "保存" shortcut: "ctrl+s" on-trigger: ... }`，
-  消费点 `Button` / `Menu` / `ToolBar` 用 `action: "save"` 引用 ⇒ 一份定义多处复用；
-  快捷键注册**复用现有表**；重复 `id` ⇒ 诊断。
-- [ ] **K4 无障碍最小集（只做数据面，不做平台桥接）**：`accessible-name` / `accessible-role` /
-  `accessible-hidden` 三属性 + 公开查询门面 `query_accessibility_tree(view_id) -> Vec<A11yNode>`。
-  **显式声明边界**：Windows UIA / macOS AX / Linux ATK 各是独立里程碑量级，本条**不含**。
-- [ ] **五处同步**：K1/K4 属性 ⇒ `UNIVERSAL_ATTRS`（`draggable` / `drop-target` / `stop-propagation`
-  已是同族先例）+ ④⑤；K3 新 tag `Action` ⇒ ①②③④⑤ 全适用。
+- [x] **K1 焦点链**（2026-11-14 交付）：
+  - 白名单 `component/widget/focus_util.rs::is_focusable_tag`（**写死清单**、含 `needs_generic_focus_ring`/`eats_tab_for_indent_tag`/`enter_activates_tag`/`space_activates_tag` 四谓词）；`focusable: false` 显式退出；
+  - registry 级 `focused_id: Option<u64>` 中心指针（与既有逐件 `is_focused` 取并集、零回归）；`collect_focus_chain` 源树前序、排序键 `(tab-index>0 升序优先 · 其余树序)`，`enabled!=false`/非 hidden/非 visible=false 才入链；
+  - `handle_key_event` 顶部拦截 Tab/Shift-Tab：Code/TextArea/RichEditor（吃 Tab 缩进）放行既有分支（零回归），否则消费 Tab 沿链 `advance_focus`；Enter/Space 命中 focused_id 且件可激活 ⇒ 合成一条 `Click`（键盘激活）；
+  - 焦点可见样式走主题色 `theme.rs::focus_ring_color`（默认取强调色、不硬编码）；registry 渲染末尾 `render_focus_ring` 对**无自带焦点态**件画通用环，Input/TextArea/Select 等自绘焦点边的件跳过（避免双框）；
+  - 门面 `global_api::focus_next()/focus_prev()/focused_widget_id()`；无头单测 8 项（链构建 / tab-index 覆盖 / 不可聚焦与 hidden/disabled 过滤 / Shift 逆序 / 文本件放行）。
+- [x] **K2 模态焦点域**（2026-11-14 交付）：
+  - `modal_stack: Vec<ModalFrame{ source_id, opener_focus, scope_ids }>`；`show_dialog/show_popup/show_drawer`（及 visible 跃变开合）push 记打开前 `focused_id`，hide/注销 pop **归还** opener_focus（若仍存活）并标脏；嵌套用栈天然逐层各压各弹；
+  - **封闭**：`advance_focus` 时栈非空 ⇒ 链仅取栈顶 `scope_ids` 子序列循环 ⇒ Tab 出不去；
+  - 浮层内部件钩子 `fn focusable_inner_ids(&self)->Vec<u64>`（默认空；Dialog/Drawer/FloatLayout 遍历 `content_children` 递归 override）；Esc→hide 既有链不动，归还挂在 hide 之后补 `pop_modal_and_restore`；无头单测 6 项（push/pop 捕获归还含嵌套顺序 / scope 封闭 / 钩子）。
+- [x] **K3 声明式 Action**（2026-11-14 交付）：
+  - `app/action.rs`：`ActionDef{ id, text, shortcut, handler, owner }` + 进程级 `ACTION_REGISTRY: Mutex<HashMap>`（register/get/warn-on-重复-保留先者）+ `normalize_shortcut`；
+  - 构建期 pass `widget_factory::collect_action_definitions`（`transform_conditional_branches` 同级，从源树**摘除** `tag=="Action"` 节点、不建件）+ `apply_action_bindings` 三消费（Button/ToolButton/MenuItem 读 `action:` ⇒ 折叠同一 `@click` handler、文本缺省取 `ActionDef.text`、MenuItem 补 `shortcut` 行尾提示）；`register_view_with_box` 顶部登记 + 复用 `register_global_shortcut` 装 `shortcut→on-trigger`；无头单测 9 项（解析/摘除/去重诊断 / round-trip / 三消费同一 id→同一 handler + 同一 shortcut）。
+- [x] **K4 无障碍最小集（只做数据面、不做平台桥接）**（2026-11-14 交付）：
+  - `component/widget/a11y.rs::A11yNode{ role, name, enabled, visible, hidden_from_a11y, children }`；`widget_trait.rs::build_a11y_nodes` 遍历源树（`accessible-hidden==true` 连同子树**不进树**）；`default_a11y_role` 按 tag 映射 + `accessible-role` 覆盖；`name` 取 `accessible-name` 否则回退 `text`/`label`/`title`；disabled 件带 `enabled:false` 状态位、仍进树；
+  - 门面 `global_api::query_accessibility_tree(view_id)->Vec<A11yNode>`；无头单测 6 项（结构 / 默认 role 映射 / name 优先级与回退 / accessible-hidden 整节点剔除 / disabled·hidden 保留状态位）；
+  - **显式边界**：Windows UIA / macOS AX / Linux ATK 各是独立里程碑量级，本条**不含**。
+- [x] **五处同步**（2026-11-14 交付）：③ catalog ⇒ `UNIVERSAL_ATTRS` 追加 `focusable`/`tab-index`/`accessible-name`/`accessible-role`/`accessible-hidden`/`action` + `guess_kind` 归类 + `RESERVED_TAGS` 追加 `Action`（门禁⑭消费点满足：focusable/tab-index/accessible-* 在 widget_trait 非测试码、action 在 widget_factory 消费）；④ 文档 ⇒ 新建 `focus_navigation.md`/`action.md`/`accessibility.md`、`SUMMARY.md` 索引、`button/label/dialog/drawer/popup/tab/table/list.md` 交叉引用；⑤ 演示页 ⇒ `ac/focus_accessibility`（四分区：Tab 走查 / 模态封闭归还嵌套 / Action 三消费 / 无障碍树读数）+ `launcher.ui` 入口。**①② 见下方偏差登记**（Action 非可视件）。
 
 **验收判据**
 
-1. Tab 序：8 件混合容器页面，Tab/Shift-Tab 遍历序列与 `tab-index` 覆盖结果一致；不可聚焦件不在链上。
-2. **模态封闭与归还**：Dialog 打开 → Tab 出不去 → 关闭后焦点回到打开前的件（嵌套两层 Dialog 各测一次）。
-3. Action 单定义三消费：同一 `action: "save"` 在三处触发的是**同一 handler 与同一快捷键**。
-4. A11y 树查询：结构 / 可见名 / role 正确；`accessible-hidden` 件不进树；disabled 件带状态位。
-5. **键盘可达性回归**：所有 example 交互页的主路径可用键盘完成（脚本化按键序列 + 无头状态断言，
-   消费 M37·W4 的门面 —— 两条互为验收依赖，开工顺序见本批末尾）。
-- [~] 实机：VoiceOver（mac）/ 讲述人（Win）能否读到 `accessible-name`（预期「部分可达」，
-  原生桥接不在本条）。
+1. ✅ **Tab 序**（K1）：`collect_focus_chain` 纯函数测钉住 8 件混合容器页面——Tab/Shift-Tab 序列与 `tab-index` 覆盖结果一致；不可聚焦件・hidden・disabled 不在链上；Code/TextArea 放行 Tab。
+2. ✅ **模态封闭与归还**（K2）：`modal_stack` push/pop 单测钉住 Dialog 打开→焦点封闭于栈顶 `scope_ids`→关闭归还 opener_focus（嵌套两层各测一次、逐层各压各弹）；`focusable_inner_ids` 钩子测。
+3. ✅ **Action 单定义三消费**（K3）：`collect_action_definitions` 解析/摘除/去重诊断测 + `ACTION_REGISTRY` round-trip + 三消费（Button/MenuItem/ToolButton）同一 `action:"save"` ⇒ **同一 handler + 同一快捷键**（合成 id 一致性）断言。
+4. ✅ **A11y 树查询**（K4）：`build_a11y_nodes` 测钉住结构 / 可见名 / role 正确；`accessible-hidden` 件不进树（连同子树剔除）；disabled 件带状态位仍进树。
+5. ⬜ **键盘可达性回归**：**本轮不做**——判据 5 依赖 `test_driver` 脚本化按键门面（M37·W4，当前未实现）⇒ 保持 `[ ]`、拆期；本轮以无头单测覆盖 K1-K4 核心行为，**不做全示例页脚本走查、不谎称取证**。
+- [~] 实机：VoiceOver（mac）/ 讲述人（Win）能否读到 `accessible-name`——**平台原生桥（UIA/AX/ATK）本轮显式不做**⇒ 仅无头数据面（`query_accessibility_tree`）为准，各端屏幕阅读器实机取证待有原生桥里程碑后补。
 
-**边界与不做**：不做完整平台无障碍桥接；不做焦点动画与焦点管理可视化编辑；不做方向键网格导航
-（Table/Tree 已有局部行为，通用化列后项）。
+**偏差登记（相对原文，写入对应文档、不谎报为遵循原文）**：① K3 `Action` 非可视件，走 `RESERVED_TAGS` 保留标签 + 构建期折叠通道（同 `Menu`/`MenuItem` 先例）⇒ **无工厂臂、无 `LayoutType`**，与原文「K3 新 tag ⇒ ①②③④⑤ 全适用」作诚实偏差；② focus ring 走通用 registry 绘制（`render_focus_ring`），Input/TextArea/Select 等自绘焦点边界的件**保留原生焦点边、不叠加通用环**；③ a11y 走**源树遍历**投影（`build_a11y_nodes`），不引 Widget trait 运行时内省、**平台桥不做**；④ 判据 5 依赖 M37·W4 `test_driver` 未实现 ⇒ 阻塞登记、保持 `[ ]`、拆期；⑤ `ActionDef` 随进程存续（`ACTION_REGISTRY` 进程级），**未接入视图销毁自动反注册**（与原文“生命周期随视图注册/销毁成对”假设作偏差）。
+
+**边界与不做**：不做完整平台无障碍桥接（UIA/AX/ATK）；不做焦点动画与焦点管理可视化编辑；不做方向键网格导航
+（Table/Tree 已有局部行为，通用化列后项）；不做 `test_driver` 门面本体（属 M37·W4，判据 5 依赖项）。
 
 ---
 
@@ -760,7 +769,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M35 · 文本能力补齐（P2）——待开工
+## M35 · 文本能力补齐（P2）——进行中（P1/P2/P4 已交付，P3 RTL 拆期）
 
 > **触发来源**：用户诉求（designer《框架改造与待确认能力.md》§2.3 记录的 emoji 不落地）+
 > QML `FontLoader` / `Text.elide` / `horizontalAlignment` 与 RTL（盘点 P2 档）。
@@ -771,27 +780,39 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > 零命中（各件局部处理，口径不一）；无 `direction` / `rtl` / bidi；**无对外测量 API**，但内部已有
 > `content_size_with_context`（`locate.rs:1722` 一带）⇒ 对外 API **必须复用它**，不新写第二套估算
 > （那里的注释记载了"wrap_content 与未写属性混为一谈"的历史事故）。
+>
+> **本轮范围（2026-11-13）**：交付 **P1（字体回退链 + run 切段机制）+ P2（通用 elide/max-lines 六件）+ P4（`measure_text` 门面）**；
+> **P3 RTL/bidi 本轮不做**（见其阻塞登记）。⇒ M35 整体**未全闭**（P3 未完），继续留在本文件、不移归档。
 
-- [ ] **P1 字体回退链 + 内联图标 run**：`font-family: "PingFang SC, Noto Sans CJK SC, sans-serif"`
+- [x] **P1 字体回退链 + 内联图标 run**（2026-11-13 交付）：`font-family: "PingFang SC, Noto Sans CJK SC, sans-serif"`
   逗号回退 + 系统字体枚举 + 把 emoji / 图标字体**按 run 切段**渲染（缺口来自 §2.3）。
-- [ ] **P2 通用省略号与行数**：`elide: start|middle|end` + `max-lines: n`，**统一**到 Label / Text /
-  Button / Tab 页签 / Table 单元格 / List 行（现状是各件局部实现且行为不一致）。
-- [ ] **P3 RTL/bidi**：`direction: rtl` + 段落级镜像；布局镜像由容器 `direction` 驱动，文本 bidi
-  只承诺「能显示不破坏」，**不承诺复杂脚本**。
-- [ ] **P4 对外测量 API**：`measure_text(text, style, max_width) -> (w, h)` + 尺寸自适应钩子，
-  供用户自绘与 `wrap_content` 调试；**走 `content_size_with_context` 同一出口**。
-- [ ] **五处同步**：P2/P3 属性 ⇒ `UNIVERSAL_ATTRS` + 各件文档（④，多个文件）+ ⑤；P4 是 API 面 ⇒
-  core 门面 + 文档；P1 涉及字体资源面 ⇒ 与 M12「Web 字体外置」归档口径对齐。
+  - 共享解析 `huiyu-gui-common/src/util/font_util.rs::family_chain`：按 `,` 切分、`trim`、去空、识别 `generic`（`sans-serif|serif|monospace`）；
+  - 三后端 `family_for` 改**逗号回退链**（`tiny_skia_render.rs` / `wgpu_render.rs`（新增等价入口并在 `draw_text`/`measure_text_width` 用它取代裸 `Family::Name`）/ `vello_cpu_render.rs`）：沿链取第一个在 `known_families` 命中的族 → `Family::Name(hit)`，全链未命中落 `family_fallback`；
+  - **run 切段机制**：不再把缺字形强制折叠到单一替身族，交由 cosmic-text `FontFallbackIter` 逐 codepoint 跨 face 回退（emoji/图标即靠此切段）；护栏 = 回退链解析不引入禁用逐字形 fallback 的写法；
+  - **不新增字体二进制**、不改 `build.rs` 内嵌清单（对齐 M12「Web 字体外置」）。彩色 emoji 落地依赖各端系统 emoji face 是否在 `FontSystem` 内，机制保证「缺字体不 panic、有则正常渲染」。
+- [x] **P2 通用省略号与行数**（2026-11-13 交付）：`elide: start|middle|end` + `max-lines: n`，**统一**到 Label / Text / Button / Tab 页签 / Table 单元格 / List 行。
+  - 共享工具 `huiyu-gui-core/src/component/widget/text_overflow.rs`：`Elide` 枚举 + `from_str`、`wrap_and_elide`（`render.get_text_width` 真实测量、逐字软换行与 `render_multiline` 同源、`max_lines` 截断、末行按 `mode` 加 `…`）；
+  - 六件接线（`String elide` + `usize max_lines` 字段）：Label（`set_bound_attr` 自动认 + `render_singleline`/`render_multiline` 改调）、Button（derive + 截断站点分流）、Tab（`display_title` + set_attr 手动臂 + 三处标题绘制）、Table（`fit_text` start/middle 走 `wrap_and_elide`、end 保留既有）、List（`elide_row_text` + `render_label_at`）；Table/List 工厂读在 `widget_trait.rs`；
+  - catalog ③：`UNIVERSAL_ATTRS` 追加 `"elide"`/`"max-lines"`、`guess_kind` 归 Enum/Number；⑭ 消费点：`locate.rs::calculate_content_size_with_context` Label 分支真读 `elide`（单行 + `max-width` 钳宽）与 `max-lines`（截断估算行数→盒高），渲染侧与盒高同源。
+- [ ] **P3 RTL/bidi**：**本轮不做（阻塞登记 + 拆期，保持 `[ ]`）**。
+  - **依赖铁律冲突**：段落级镜像 + 文本 bidi 与「**零 C/FFI**」现状正面冲突（完整 Unicode bidi 须引 rustybinder/harfbuzz 量级依赖），须单独拍板另立条目；
+  - **环境阻塞**：本机仅 **Windows**，判据 4「hit-test 与滚动边界正确」需 RTL 页面走查 + 四端取证**无法进行** ⇒ 不得在未取证下谎称支持；
+  - 因此 `direction` 属性**本轮不进 `UNIVERSAL_ATTRS`**（避免登记无人消费的属性、触发⑭门禁）。
+- [x] **P4 对外测量 API**（2026-11-13 交付）：`global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle`。
+  - 构造合成 `Component{tag:"Label", attributes:{text, font-size, multiline, line-height, width:max_width}}`，`w`/`h` 走 `content_size_with_context` **同一启发式出口**（不新写第二套估算），故判据 3「measure_text 高 == 布局实际高」天然同源成立；
+  - 诚实边界：这是**布局侧估算**、非渲染侧真实 shaping，折行数与真机可差 ±1 行 ⇒ 面向 `wrap_content` 调试与自绘预排，**不承诺与光栅像素逐位相等**（已在 `global_api` 顶注 + `label.md`「文本测量」小节标注）。
+- [ ] **五处同步**：①② 工厂臂/LayoutType ⇒ P1/P2/P4 **不新增 DSL widget 或布局 tag** ⇒ 不涉及；③ catalog ⇒ `UNIVERSAL_ATTRS` + `guess_kind` 已同步（`elide`/`max-lines`）；④ 文档 ⇒ `label.md`（elide/max-lines/measure_text/逗号回退）+ `button.md`/`tab.md`/`table.md`/`list.md`（elide/max-lines 属性行）；⑤ 演示页 ⇒ `ac/text_overflow`（elide 三档 × max-lines + run 切段 + measure_text 读数）+ `launcher.ui` 入口。**P3 的五处同步随 P3 本体一并推迟**（本轮不做）。
 
 **验收判据**
 
-1. 回退链金标：给含缺失字形的字符串 ⇒ 逐字体尝试、最终落到可用字体且**不 panic**；
-   **必须覆盖 wasm 端**（`platform-web/src/web_asset.rs:22` 注释记载了 `no default font found` panic 事故）。
-2. `elide` 三档 × `max-lines` 组合：固定宽度下断行数与末行省略号位置（含中英混排、含 CJK 标点
-   不误断行）。
-3. **测量一致性**：同文案同宽度，`measure_text` 高 == 布局实际高（钉 P4 复用同一出口）。
-4. RTL：镜像后 hit-test 与滚动边界正确（`ScrollView` 起始方向），无负坐标越界。
-- [~] 实机：emoji / 图标字体在四端（含 M12 的 wasm 字体外置通道）落地对照截图；RTL 页面走查。
+1. ✅ 回退链金标（P1）：`family_chain` 单测（单族 / 多逗号 / 含空白 / 含 generic / 全空串）+ 三后端可测的纯函数分支（链中首个存在的族被选中、全缺落 `family_fallback` 不 panic）已交付；
+   **wasm 端**：`family_for` 逗号回退链在三后端口径一致（本轮改造点），「库为空」诊断靠既有 `load_msyh_font` 注入路径、**不新增字体二进制** ⇒ `no default font found` 预防保持。
+2. ✅ `elide` 三档 × `max-lines` 组合（P2）：`wrap_and_elide` 单测覆盖固定宽度下行数与末行省略号位置（含中英混排、含 CJK 标点不误断、`max_lines=0` 不限、宽度足以容纳全行时不加省略号），`cap==Some(1)` 与 `Middle` 预算边界均已钉死。
+3. ✅ **测量一致性**（P4）：`measure_text` **复用** `content_size_with_context` 同一启发式出口，判据「measure_text 高 == 布局实际高」天然同源成立；`measure_text_tests` + 演示页 `measure_text_reads_are_sane_for_page_sample` 覆盖窄容器折更多行更高、`max_lines` 截断。
+4. ⬜ RTL（P3）：**本轮不做**——镜像后 hit-test 与滚动边界正确无法在 Windows-only 无 RTL 页面下取证 ⇒ 保持 `[ ]`、拆期见 P3 条目；`direction` 不进 `UNIVERSAL_ATTRS`。
+- [~] 实机：emoji / 图标字体在四端（含 M12 的 wasm 字体外置通道）落地对照截图；RTL 页面走查 —— **本机 Windows-only 无法四端取证**，run 切段机制以「缺字体不 panic、有则回退」的无头/代码审查为准，落地截图待有各端实机时补。
+
+**偏差登记（相对原文，写入对应文档、不谎报为遵循原文）**：① P1 **不捆绑 emoji / 图标字体二进制**、不改 `build.rs` 内嵌清单（对齐 M12「Web 字体外置」）——彩色 emoji 落地依赖各端系统 face 是否在 `FontSystem` 内，机制只保证逐 codepoint 回退不 panic；② **per-Label `font-family` 不被渲染消费**（`label.rs` render 恒用 `theme.font_family`），故逗号回退链作用于**主题级** font_family，文档 / 演示不以单条 `font-family` 误导；③ `measure_text` 走**布局侧启发式估算**（CJK≈1em、其余≈0.75em），与渲染侧真实 shaping 可差 ±1 行，**不承诺与光栅像素逐位相等**。
 
 **边界与不做**：不做完整 Unicode bidi 算法与连字 shaping（需引入 rustybinder / harfbuzz 量级依赖，
 与「零 C/FFI」冲突，须单独拍板另立条目）；不做富文本编辑能力增强；不做字形缓存重构（M12 已收口）。
