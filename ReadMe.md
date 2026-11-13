@@ -3964,6 +3964,13 @@ M25 · 表达式绑定与字段级最小回灌**（A/B/C 三组与判据 1–8 �
   与 wasm 体积约束）、上传下载增强（进度/取消/断点续传）、组件库版本化与命名空间（**须重开 M22 边界**）、
   `test_driver` UI 自动化门面（是 M33 判据 5 与 M29 判据 1 的执行手段，若那两条先开工则本项提前半档）。
   见 [Roadmap.md · M37](huiyu-gui/roadmap/Roadmap.md#m37--网络与生态p3待拍板部分)
+- **M38 · 渲染合成收尾（P2，R1 已交付·待实机 / R2 核实不做）**：常驻层按界面门控保留（2026-11-13）交付时
+  暴露的两处渲染合成缺口。**R1（rail 与 overlay 覆盖顺序）已定案「overlay 压 rail」并交付**：把 `render_dirty_window`
+  三个 overlay 增量分支（overlay_just_changed / has_overlay·overlay_dirty / has_overlay）的 rail 叠加统一到
+  `save_background`/`render_overlays` 之前（与全量/draw/RenderRequest/导航四路一致，背景快照恒含 rail、顺带修掉
+  overlay 关闭 `restore_background` 抹 rail 条带的潜在残影），门控隐藏 rail 时逐帧零回归；待实机对照截图。
+  **R2（子件 `overflow_rect()` 裁剪钩子）经源码核实**：全仓仅 ScrollView 按脏子件矩形裁剪且已处理，
+  Box/VLayout/HLayout/Tab 不裁子件、无被裁 bug ⇒ 登记不做。见 [Roadmap.md · M38](huiyu-gui/roadmap/Roadmap.md#m38--渲染合成收尾p2已交付待实机)
 
 **文档站点（M5）**：基于 mdBook，配置 [`site/book.toml`](huiyu-gui/site/book.toml)，章节索引
 [`huiyu-gui/documents/SUMMARY.md`](huiyu-gui/documents/SUMMARY.md)（documents/ 仍是唯一事实源，站点仅渲染聚合）：

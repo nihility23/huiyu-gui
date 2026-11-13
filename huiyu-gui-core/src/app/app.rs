@@ -1270,15 +1270,19 @@ impl Application {
                         let registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
+                        // R1 定案「overlay 压 rail」：rail 归入基础层，必须在 flush/save_background 之前叠加，
+                        // 令背景快照含 rail、overlay 盖在 rail 之上（与全量/draw/RenderRequest/导航四路一致）。
+                        // 内容已内缩、脏内容件不会画进 rail 条带，故仅 rail_dirty 时补绘即保住条带像素。
+                        drop(registry);
+                        if rail_dirty {
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                        }
+                        let registry = widget_registry.lock().unwrap();
                         win.render.flush_shapes();
                         win.render.save_background();
                         registry.render_overlays(win.render.as_mut());
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
-                        }
-                        if rail_dirty {
-                            drop(registry);
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         }
                         win.present();
                     } else if has_overlay && overlay_dirty {
@@ -1286,14 +1290,15 @@ impl Application {
                         // 不渲染任何基础层组件，保证性能
                         let mut win = window.lock().unwrap();
                         win.render.restore_background();
+                        // R1 定案「overlay 压 rail」：restore 回的背景已含 rail（快照修复后）；若本帧 rail 有脏，
+                        // 须在 render_overlays 之前补绘，rail 才不会翻到 overlay 之上（与其余帧层级一致）。
+                        if rail_dirty {
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                        }
                         let registry = widget_registry.lock().unwrap();
                         registry.render_overlays(win.render.as_mut());
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
-                        }
-                        if rail_dirty {
-                            drop(registry);
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         }
                         win.present();
                     } else if has_overlay {
@@ -1303,15 +1308,18 @@ impl Application {
                         let registry = widget_registry.lock().unwrap();
                         registry.update_scroll_offsets(win.render.as_mut());
                         registry.render_dirty_widgets(win.render.as_mut());
+                        // R1 定案「overlay 压 rail」：rail 须在 flush/save_background 之前并入基础层，
+                        // 保证重新快照的背景含 rail、overlay 画在其上（与全量/draw/RenderRequest/导航一致）。
+                        drop(registry);
+                        if rail_dirty {
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                        }
+                        let registry = widget_registry.lock().unwrap();
                         win.render.flush_shapes();
                         win.render.save_background();
                         registry.render_overlays(win.render.as_mut());
                         if has_notifications {
                             registry.render_notifications(win.render.as_mut());
-                        }
-                        if rail_dirty {
-                            drop(registry);
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
                         }
                         win.present();
                     } else {
@@ -1895,6 +1903,15 @@ impl Application {
                     crate::ui::persistent_layer::place_rail_layouts_at(&mut rail_layouts, rx, ry);
                     WidgetFactory::build_widgets_for_view_sync(layer.view_id, &rail_components, &rail_layouts);
                 }
+            }
+
+            // 与导航路径（handle_inner_event::Navigate 分支的 sync_persistent_active）对齐：resize 的整树
+            // 重建会重置 rail 按钮的 active 高亮，而上面的 rail 重建循环只重排几何、不重落高亮。此处按
+            // 当前内容视图 ui_name 补同步一次，修复「停在保留界面 A 改变窗大小后 rail 空壳（高亮丢失）」。
+            // view_ui_name 仅瞬时取 VIEW_REGISTRY 读锁（此处无任何锁持有）；sync_persistent_active 对非
+            // 导航型 ui_name（rail_active_key 未命中）自动早退，零回归。
+            if let Some(ui_name) = WidgetFactory::view_ui_name(view_id) {
+                WidgetFactory::sync_persistent_active(&ui_name);
             }
         }
 

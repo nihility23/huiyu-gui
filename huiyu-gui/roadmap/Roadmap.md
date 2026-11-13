@@ -8,6 +8,10 @@
 > 2026-11-10 同日追加：P0–P3 全档 + 布局能力已按用户指示整批登记为
 > **[对照 QML 盘点立项批次（M26–M37）](#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)**——
 > 判据已定、**开工顺序待点名**（M29 已被点名并部分交付），其中 M28 / M30 / M37 含**未拍板不得开工**的前置项（见该批次开头）。
+> 2026-11-13 追加 → 同日交付：**M38 · 渲染合成收尾**（常驻层 rail 与内容 overlay 的覆盖顺序 + 子件越界
+> 徽标的裁剪区扩展）——常驻层按界面门控保留交付时暴露的两处缺口。**R1（覆盖顺序）已定案并交付**（overlay 压
+> rail，对齐 `render_dirty_window` 三个 overlay 增量分支，待实机对照截图）；**R2（裁剪钩子）经源码核实无其它
+> 容器接入点、登记不做**（见下文 [M38](#m38--渲染合成收尾p2已交付待实机)）。
 > 2026-11-09 整理：按用户指示将当时全部里程碑关闭，
 > 各里程碑余项的最终处置（已交付 / 随关闭结清 / 登记不做 / 转常设入口 / 维持已定案）统一归档于
 > **[RoadmapFinished · 2026-11-09 全量关闭记录](RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)**。
@@ -1391,6 +1395,54 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 6. **M34 样式与视觉**：T4 前先出成本闸门表（无数字不实现）。
 7. **M36 / M37（P3）**：发布期需求。
 8. **M30 anchors** 与 **M28 / M37·W3**：各自含**待拍板项**，在拍板前不进入开工队列。
+
+---
+
+## M38 · 渲染合成收尾（P2）——已交付·待实机
+
+> **触发来源**：常驻持久层按界面门控保留（2026-11-13）交付时暴露的两处渲染合成缺口——当时为守
+> 「零回归 + 最小侵入」刻意未动，现按用户指示归入待完善框架项。
+> **一句话目标**：钉死 rail 与内容 overlay 的合成层级；并评估把子件越界徽标的裁剪区扩展从 ScrollView
+> 单一消费点上提为父容器通用钩子。
+
+### R1 · rail 与内容 overlay 覆盖顺序（2026-11-13 已交付，定案 = overlay 压 rail）
+
+> **定案**：rail 归入**基础层**、overlay 永远合成在 rail **之上**（与全量帧阵营一致）。
+> **交付前现状（源码核实）**：含 rail 的帧路径分两派打架——全量阵营（`window.rs::draw()`、
+> `RenderRequest`、导航、`render_dirty_window` 全量分支）为 `content → rail → flush → save_background →
+> overlay`（overlay 压 rail，且背景快照含 rail）；而 `render_dirty_window` 的三个 overlay 增量分支
+> （overlay_just_changed / has_overlay·overlay_dirty / has_overlay）却把 `render_persistent_tree_sync` 放在
+> overlay **之后**（rail 压 overlay，且快照不含 rail）。⇒ 同屏 rail+overlay 时切页帧与悬停帧层级相反，
+> 且 overlay 关闭 `restore_background` 会抹掉未入快照的 rail 条带（潜在残影）。
+>
+> **交付**：把上述三个 overlay 增量分支的 rail 叠加统一移到 `flush_shapes`/`save_background`/
+> `render_overlays` **之前**（overlay_dirty 分支因不重渲基础件，改置于 `restore_background` 之后、
+> `render_overlays` 之前），仍只在 `rail_dirty` 时补绘；全量阵营本就正确、未动。
+> **净效果**：全部含 rail 帧路径统一为 `content → rail → (flush/save 背景) → overlay → notifications`；
+> `save_background` 快照恒含 rail，`restore_background` 不再抹 rail 条带（顺带修掉潜在残影）。
+> rail 被门控隐藏时 `rail_dirty` 恒 false（其判定已并入 `is_persistent_retained_for_view`）⇒ 逐帧零回归。
+
+- [x] **R1 覆盖顺序统一**（app.rs `render_dirty_window` 三个 overlay 增量分支对齐；build 通过、persistent 21 测全绿）。
+
+### R2 · 子件越界徽标裁剪区扩展（2026-11-13 核实：无其它接入点，登记不做）
+
+> **核实**：`Badge::overflow_rect()`（`component/widget/badge.rs:258`）返回徽标越出自身矩形的绝对包围盒。
+> 全仓普查「按脏子件矩形 `push_clip` 做局部重绘」的容器**仅 ScrollView 一处**
+> （`component/widget/scrollview.rs:6872` 增量路径，且**已**内联并入 Badge `overflow_rect` + Slider
+> `show_value`）；顶层 `WidgetRegistry::render_dirty_widgets`（`widget_trait.rs:2731`）与 TabControl
+> `render_template_content`（`tab.rs:3963`）对脏子件都是**直接 `widget.render`、不按子件矩形裁剪**，
+> 徽标溢出天然不被裁。⇒ 「其它父容器越界徽标被裁」的前提在当前代码不成立，无可见 bug 可修。
+> **处置（用户指示 2026-11-13）**：不动代码，仅更正本台账；若将来新增按子件矩形裁剪的容器，再把
+> ScrollView 的裁剪扩展抽为共享钩子（届时坐标口径沿用 ScrollView 的内容空间→屏幕空间换算）。
+
+- [x] **R2 核实不做**（前提经源码核实为「仅 ScrollView 且已处理」，无其它容器接入点）。
+
+**待实机确认**
+- [~] R1：rail + 内容 overlay 同屏出一页对照截图，验证同一界面在全量帧 / 增量帧 / overlay 帧三条路径下
+  层级一致（不再出现「切页正常、悬停后 rail 翻到 overlay 之上」的分帧差异）。
+
+**边界与不做**：不改 overlay 命中/穿透语义（M18·F3 定案不动）；不做逐像素裁剪位图/镂空（另属 Mask 域）；
+不引入第二套合成栈；本轮不做 overflow 裁剪钩子的提前抽象（无消费方）。
 
 ---
 
