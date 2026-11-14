@@ -1,0 +1,167 @@
+# 状态机与隐式动画 演示页（M26 五处同步的 ⑤）
+# 权威文档见 documents/visual_state.md；模型见 view/state_machine.rs。
+# 三个保留结构标签（VisualState / VisualStateTransition / ImplicitAnimation）走 catalog RESERVED_TAGS
+# 非可视件通道——构建期由 `WidgetFactory::collect_state_declarations` 从源树锁步摘除（同步删 components
+# 与 layouts 同下标，规避 build_widgets_recursive 位置配对错位），按宿主 widget id 归组写入 WidgetRegistry。
+# 运行期由 `reconcile_states`（跃变重评估）与 `set_widget_attr`（隐式动画拦截）驱动，`tick_loading_widgets`
+# 每帧按 `now_ms` 推进 active_tweens（状态过渡与隐式动画共用同一条时间轴）。
+#
+# 三个演示分区（对应计划 §5 V1-V5）：
+#   ① VisualState 折叠卡片：base = 折叠态（height 80px · #ffffff），`expanded` 命名态（height 200px · #ecf5ff）
+#     由 `when: {{expanded}}` 驱动。两条 VisualStateTransition 分别给 height 与 background-color 起 300ms
+#     ease-in-out 补间（V2 走补间路径、非立即赋值）。
+#   ② ImplicitAnimation 面板：宿主 background-color 绑 `{{panel_bg}}` 字段，一条 ImplicitAnimation 声明
+#     `property: "background-color"`。回调 flip `panel_bg` 字段 ⇒ apply_callback_replay 经 set_widget_attr 下发
+#     ⇒ V4 拦截点判定 (host, attr) 命中隐式动画 + 可补间 + 非高频 ⇒ 起 400ms ease-out 补间（不立即写），
+#     tick_loading_widgets 逐帧插值写回。
+#   ③ V5 绑定优先诊断：宿主 background-color 绑 `{{conflict_bg}}` 字段，同时挂 VisualState 覆盖同名属性。
+#     跃变到 warn 态时 `reconcile_states` 检测 (host, attr) 在 attr_bindings 里 ⇒ `warn_state_conflict_once`
+#     去重告警 + **跳过**（绑定赢，状态让位）；非绑定的覆盖属性（padding-left 数字）不受影响、走立即赋值。
+#
+# 已知边界（本轮 P0 决策）：
+#   - 状态覆盖仅作用宿主自身属性（不支持 target: 多目标叠加）；
+#   - 补间覆盖数值与颜色，文本内容一律立即赋值（字符串不可插值）；
+#   - Opacity 因全渲染链未接线，本轮不新拉通路；
+#   - 高频轮（Scroll / MouseMove 等）零补间：过渡与隐式动画一律落立即赋值，判据唯一复用
+#     `callback_pump::is_high_frequency`；
+#   - 折叠卡片 height 变化涉及父 VLayout 回流，观感以实机为准（无头判据钉的是 tween 端点/告警/门计数，
+#     不判视觉重排）。
+# 根为 VLayout（非 Window），原地进入/返回；「← 返回首页」走 navigate_to_view_in_place 复用当前窗口。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏：返回 + 标题 =====
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "状态机 · 声明式过渡 · 隐式动画（M26）" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 控制条 =====
+    HLayout {
+        width: match_parent
+        height: 52px
+        space: 10px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button { text: "① 切换 expanded" width: 128px height: 34px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "toggle_expanded" }
+        Button { text: "② 切换 panel_bg" width: 128px height: 34px font-size: 14px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "toggle_panel_bg" }
+        Button { text: "③ 触发 V5 冲突" width: 132px height: 34px font-size: 14px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "trigger_conflict" }
+        Button { text: "复位" width: 72px height: 34px font-size: 14px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px @click: "reset_states" }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 演示区（三个分区） =====
+    ScrollView {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+        background-color: #f0f2f5
+
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 12px
+            padding: 24px
+
+            # —— ① VisualState 折叠卡片（base = collapsed · 命名态 expanded） ——
+            # 卡片自身即宿主：其内直接子节点里的 VisualState/Transition 归属到本件 widget id。
+            # base 态：height=80px background-color=#ffffff（由 DSL 直接字面量烘进 host_base，回基态即复位至此）。
+            # 命名态 expanded：`when: {{expanded}}`；覆盖 height=200px + background-color=#ecf5ff（值即 override_literal 归一）。
+            # 跃变到 expanded 时，两条 VisualStateTransition 分别给 height 与 background-color 起 300ms ease-in-out 补间。
+            VLayout {
+                id: card_host
+                width: match_parent height: 80px
+                space: 6px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+
+                VisualState {
+                    name: "expanded"
+                    when: {{expanded}}
+                    height: 200px
+                    background-color: #ecf5ff
+                }
+                VisualStateTransition { property: "height" duration: 300 easing: "ease-in-out" }
+                VisualStateTransition { property: "background-color" duration: 300 easing: "ease-in-out" }
+
+                Label { text: "① VisualState 折叠卡片：base=collapsed（80px 白）↔ expanded（200px 淡蓝）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
+                Label { text: "两条 VisualStateTransition 分别给 height 与 background-color 起 300ms ease-in-out 补间（from=当前值 → to=覆盖值）。点上方「切换 expanded」观察颜色过渡；卡片背景色变即跃变生效——height 变化在父 VLayout 内的观感以实机为准。" font-size: 12px color: #606266 width: match_parent height: wrap_content multiline: true }
+            }
+
+            # —— ② ImplicitAnimation 面板（宿主属性写入自动过渡） ——
+            # 宿主 background-color 绑 {{panel_bg}} 字段；一条 ImplicitAnimation 声明拦截该属性写入。
+            # toggle_panel_bg 回调改字段 ⇒ apply_callback_replay → set_widget_attr → V4 拦截 ⇒ 起 400ms ease-out 补间。
+            VLayout {
+                id: panel_host
+                width: match_parent height: 90px
+                space: 6px padding: 12px
+                background-color: {{panel_bg}} border: 1px solid #dcdfe6 border-radius: 10px
+
+                ImplicitAnimation { property: "background-color" duration: 400 easing: "ease-out" }
+
+                Label { text: "② ImplicitAnimation：宿主 background-color 绑 `panel_bg`，一次声明 ⇒ 每次字段翻转自动起 400ms 补间" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
+                Label { text: `与 VisualStateTransition 的区别：本路不需要命名状态、不判跃变——凡经 set_widget_attr 写入且属性可补间即起补。等价于 App.js behavior 式声明。` font-size: 12px color: #303133 width: match_parent height: wrap_content multiline: true }
+            }
+
+            # —— ③ V5 绑定优先诊断（状态覆盖与 {{}} 绑定争同一属性） ——
+            # 宿主 background-color 绑 {{conflict_bg}}；VisualState 覆盖同名属性 + 一个非绑定属性（padding-left）。
+            # 跃变到 warn 态时：V5 判 (host, "background-color") 在 attr_bindings ⇒ warn_state_conflict_once + 跳过（绑定赢）；
+            # 同一次跃变里 padding-left 未被绑定 ⇒ 立即赋值（走 V3），可看到 padding 变化但颜色仍是绑定值。
+            VLayout {
+                id: conflict_host
+                width: match_parent height: 90px
+                space: 6px padding: 12px
+                background-color: {{conflict_bg}} border: 1px solid #dcdfe6 border-radius: 10px
+
+                VisualState {
+                    name: "warn"
+                    when: {{show_conflict}}
+                    background-color: #fef0f0
+                    padding-left: 32px
+                }
+                VisualStateTransition { from: "*" to: "warn" property: "padding-left" duration: 250 easing: "ease-out" }
+
+                Label { text: "③ V5 绑定优先诊断：VisualState 覆盖块同时声明 background-color（已绑定）与 padding-left（未绑定）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
+                Label { text: "点上方「触发 V5 冲突」：warn 态跃变时，被绑定的 background-color 会**跳过**并落一次 warn_diag（`M26·V5 宿主 ... 属性 background-color ... 绑定优先`）；padding-left 未被绑定 ⇒ 走 V3 立即赋值/命中过渡起补间。可看到内边距变化、颜色不变。" font-size: 12px color: #303133 width: match_parent height: wrap_content multiline: true }
+            }
+        }
+    }
+
+    # ===== 底部状态栏 =====
+    HLayout {
+        width: match_parent
+        height: 48px
+        space: 12px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        border-top: 1px solid #e4e7ed
+        Label { text: "状态：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Label { text: {{status}} font-size: 14px color: #409EFF width: 0 weight: 1 height: wrap_content }
+    }
+}

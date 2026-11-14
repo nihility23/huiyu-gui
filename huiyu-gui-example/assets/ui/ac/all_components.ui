@@ -200,6 +200,11 @@ VLayout {
 
             Label { text: "姓名：" width: match_parent height: 24px }
             Input { placeholder: "请输入姓名" text: {{drawer_name}} width: match_parent height: 34px }
+            # M34·H2 抽屉内容区支持**全部**组件：以下三件都是旧白名单之外的，
+            # Select 的下拉面板在抽屉里照常弹出 / 落值 / 注销。
+            Select { width: match_parent height: 34px placeholder: "请选择性别" options: {{gender_options}} }
+            DatePicker { width: match_parent height: 34px placeholder: "选择日期" }
+            Slider { width: match_parent height: 30px min: 0 max: 100 }
             CheckBox { text: "接收通知" checked: {{drawer_enabled}} width: match_parent height: 28px }
             Button { text: "面板内提交" width: 120px height: 34px background-color: #409eff color: #ffffff @click: "on_drawer_submit" }
         }

@@ -353,6 +353,40 @@ pub trait Widget: Send {
         Vec::new()
     }
 
+    // ===== M34·H1 浮层宿主「内容子件临时主表化」钩子（仅 Dialog / Drawer 覆写）=====
+    //
+    // 为什么需要这三个钩子：Dialog/Drawer 的内容子件由宿主创建并持有、**不进主注册表**，
+    // 于是 `handle_mouse_click` 等通用分发链（覆盖 35+ 组件的那一条）完全够不到它们，
+    // 宿主只能自己写一份 downcast 白名单（此前 Drawer 只认 7 类组件，其余静默失效，
+    // 且滚轮/拖拽/悬停/双击/嵌套浮层一律不进内容区）。
+    // 注册表改为：一次事件派发期间把本宿主的内容子件**临时换入** `widgets`（见
+    // [`WidgetRegistry::begin_host_scope`]），通用链零改动即可服务所有组件；派发结束换回。
+    // 三个钩子就是这条机制所需的全部宿主信息——**宿主自述、类型无关**，新增浮层宿主
+    // 只需覆写这三个方法，无需再写第四份分发代码。
+
+    /// 内容区的**全部**子件明细 `(widget id, 指针)`（顺序即命中优先级，越靠前越优先）。
+    ///
+    /// 前提：子件的 `get_position()` 已是**窗口绝对坐标**（宿主 `position_children` 已把
+    /// 面板原点叠加进 base_x/base_y），否则换进主表后通用链的矩形命中会整体偏移。
+    /// 默认空表（非浮层宿主、或浮层无内容子件）。
+    fn host_content_children(&self) -> Vec<(u64, WidgetPtr)> {
+        Vec::new()
+    }
+
+    /// 按下/双击命中判定：`(x,y)` 是否落在本**可见**宿主的某个内容子件矩形内。
+    /// 为真时注册表才进入子件作用域（面板留白 / 标题栏 / ✕ / 遮罩仍走宿主自身的 chrome 链）。
+    /// 默认 `false`。
+    fn host_content_hit(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    /// 几何包含判定：`(x,y)` 是否落在本**可见**宿主的面板矩形内（含标题栏与留白，不含遮罩）。
+    /// 供滚轮与悬停这类「没有具体子件目标、但只要光标在面板内就该派发给子件」的事件使用。
+    /// 默认 `false`。
+    fn host_panel_contains(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
     // ===== M15 A3 拖拽（DnD）行级能力协议（默认不参与，List/Tree/Table/Tab 覆写）=====
 
     /// 命中窗口坐标 `(x,y)` 处的**可拖拽行/项**：返回 `(行索引, 显示文本, 该行屏幕矩形)`。
@@ -802,6 +836,15 @@ pub struct WidgetRegistry {
     /// 与该浮层的可聚焦件作用域；Tab 遍历在栈非空时**封闭**于栈顶作用域、关闭时**归还** opener 焦点。
     /// 用栈天然支持嵌套（两层 Dialog 各压各弹）。
     modal_stack: Vec<ModalFrame>,
+    /// M34·H2 **当前**事件派发期间换入主表的浮层宿主内容子件作用域（`None` = 不在作用域内）。
+    /// 由 [`Self::begin_host_scope`] 在通用链入口置入、[`Self::end_host_scope`] 在派发末尾换回真实主表。
+    /// 作用域内被读的门：Overlay 命中/遮挡判定（宿主自身条目视为透明）、基座循环的宿主转发臂
+    /// （避免宿主把自己刚被子件消费过的点击再吞成「关闭/重注册」）。
+    host_scope: Option<HostScopeState>,
+    /// M34·H2 上一次**按下**命中的浮层宿主 id：抬起/拖拽必须回到同一宿主作用域，
+    /// 否则「在抽屉里按下 Slider、拖出面板再松手」会丢复位（按下与抬起分属两次派发，
+    /// 抬起点已不在子件矩形内 ⇒ 不能再靠坐标重新判定）。
+    last_press_host: Option<u64>,
     // ============================= M26 状态机与隐式动画 =============================
     //
     // 以下四个声明表由 `WidgetFactory::register_view_with_box` 经 `collect_state_declarations` 构建期
@@ -860,6 +903,20 @@ pub struct ModalFrame {
     pub source_id: u64,
     pub opener_focus: Option<u64>,
     pub scope_ids: Vec<u64>,
+}
+
+/// M34·H2 一次事件派发期间的「浮层宿主内容子件临时主表化」状态（见 [`Widget::host_content_children`]）。
+///
+/// 只做一件事：把宿主的 `Vec<(id, 子件)>` **换入** [`WidgetRegistry::widgets`]，让覆盖 35+ 组件的
+/// 通用分发链原样服务这些子件，派发结束再把换出前的真实主表放回。子件坐标即窗口绝对坐标，
+/// 故通用链的矩形命中、焦点链、Overlay 注册全部天然成立，无需宿主各写一份白名单分发。
+pub struct HostScopeState {
+    /// 换入作用域的宿主（Dialog / Drawer）widget id。
+    pub host_id: u64,
+    /// 换入的子件 id 集合：结束时据此识别「哪些条目是本轮临时件」，做 Overlay 源迁移与焦点回填。
+    pub child_ids: HashSet<u64>,
+    /// 被换出的真实主表，结束时原样放回（只换 `widgets` 一项，其余注册表状态全程不动）。
+    saved_widgets: HashMap<u64, WidgetPtr>,
 }
 
 /// M26：一条在途补间（状态过渡与隐式动画共用）。与 `PropertyAnimation` 同一 `EasingCurve`+时间轴口径，
@@ -1106,7 +1163,7 @@ impl WidgetRegistry {
 
     /// 给定 id 的件是否可点击（合成键盘 `@click` 的前置判定；`as_clickable` 需可变借用）。
     fn widget_is_clickable(&self, id: u64) -> bool {
-        let Some(wptr) = self.widgets.get(&id).cloned() else {
+        let Some(wptr) = self.resolve_widget_by_id(id) else {
             return false;
         };
         match wptr.lock() {
@@ -1122,7 +1179,7 @@ impl WidgetRegistry {
         use crate::component::widget::{
             code::Code, input::Input, rich_text::RichEditor, select::Select, textarea::TextArea,
         };
-        let Some(wptr) = self.widgets.get(&id).cloned() else {
+        let Some(wptr) = self.resolve_widget_by_id(id) else {
             return;
         };
         if let Ok(mut w) = wptr.lock() {
@@ -1256,7 +1313,7 @@ impl WidgetRegistry {
         if !crate::component::widget::focus_util::needs_generic_focus_ring(&tag) {
             return;
         }
-        let wptr = match self.widgets.get(&id).cloned() {
+        let wptr = match self.resolve_widget_by_id(id) {
             Some(w) => w,
             None => return,
         };
@@ -1468,6 +1525,8 @@ impl WidgetRegistry {
             focus_source: Vec::new(),
             focused_id: None,
             modal_stack: Vec::new(),
+            host_scope: None,
+            last_press_host: None,
             // M26 状态机与隐式动画：声明表按宿主 id 分组、不随 clear() 清；active_tweens 随重建清空。
             visual_states: HashMap::new(),
             state_transitions: HashMap::new(),
@@ -2581,13 +2640,305 @@ impl WidgetRegistry {
     fn has_blocking_overlay(&self) -> bool {
         self.overlay_entries
             .iter()
-            .any(|e| !self.is_tooltip_overlay(e.source_id) && !is_decorative_overlay_bounds(e.bounds))
+            .any(|e| !self.is_tooltip_overlay(e.source_id) && !is_decorative_overlay_bounds(e.bounds) && !self.is_scope_host(e.source_id))
     }
 
     /// 解析 Overlay 源组件指针：先查顶层 widgets，再查 ScrollView 内部 Select 映射。
     fn resolve_overlay_source(&self, source_id: u64) -> Option<WidgetPtr> {
         self.widgets.get(&source_id).cloned()
             .or_else(|| self.overlay_inner_sources.get(&source_id).cloned())
+    }
+
+    // ========== M34·H2 浮层宿主内容子件作用域（临时主表化）==========
+    //
+    // 一句话：一次事件派发期间，把 Dialog/Drawer 的内容子件**换进** `widgets`，跑完再换回。
+    // 子件坐标已是窗口绝对坐标，所以通用链（那条件了 35+ 组件的 downcast 大海）原样就能
+    // 点亮/滚动/拖拽/悬停/键盘地服务它们，也能让子件自己的下拉面板正常注册 Overlay。
+    // 不新增任何「第四份分发代码」，也不会踩到 ScrollView/Tab/Splitter 的既有链路。
+
+    /// 当前是否处于某个宿主的内容子件作用域内。
+    #[inline]
+    fn scope_active(&self) -> bool {
+        self.host_scope.is_some()
+    }
+
+    /// 给定 Overlay 源是否为「当前作用域正在主表化的宿主自身」。
+    ///
+    /// 作用域内宿主自身的 Overlay 条目必须对**命中判定与遮挡判定都透明**，否则：
+    /// - `overlay_hit_test` 恒返回宿主 id → 走 Overlay 分支 → 在 `return events` 处早退，子件通用链永远进不去；
+    /// - Drawer 的 bounds 恒为全窗 → `click_in_overlay_bounds` 必真 → 在硬门处无条件早退。
+    /// 宿主的 chrome（✕ / 遮罩关闭 / 标题栏拖拽）不受影响：那些点不落在子件矩形内，根本不会进入作用域。
+    #[inline]
+    fn is_scope_host(&self, source_id: u64) -> bool {
+        match &self.host_scope {
+            Some(s) => s.host_id == source_id,
+            None => false,
+        }
+    }
+
+    /// 内层 Overlay 源（容器缓存、不在主表的展开件）扫描出口。
+    ///
+    /// **作用域内恒空**：抽屉里按下另一个子件时，基础层 ScrollView 里展开着的下拉不该
+    /// 抢走这次点击（各 finder 命中即 `return`，会把子件事件整个吞掉）；而本作用域自己的
+    /// 子件此刻已在主表里，被 finder 的第一段扫到，无遗漏。
+    fn inner_overlay_sources(&self) -> Box<dyn Iterator<Item = (&u64, &WidgetPtr)> + '_> {
+        if self.scope_active() {
+            Box::new(std::iter::empty())
+        } else {
+            Box::new(self.overlay_inner_sources.iter())
+        }
+    }
+
+    /// 找出 `(x,y)` 处应进入作用域的浮层宿主：按 Overlay 叠放序**自顶向下**取第一个
+    /// 命中为真的宿主（后注册的浮层在更上层，优先于下层抽屉）。
+    /// `content = true` 按「子件矩形」判定（按下/双击），`false` 按「面板矩形」（滚轮/悬停）。
+    fn scope_host_at(&self, x: f32, y: f32, content: bool) -> Option<u64> {
+        for entry in self.overlay_entries.iter().rev() {
+            let sid = entry.source_id;
+            let Some(ptr) = self.resolve_overlay_source(sid) else {
+                continue;
+            };
+            let Ok(w) = ptr.lock() else {
+                continue;
+            };
+            // 非宿主（Select 下拉/Popup/Tooltip 等）交出空子件表，直接跳过
+            if w.host_content_children().is_empty() {
+                continue;
+            }
+            let hit = if content {
+                w.host_content_hit(x, y)
+            } else {
+                w.host_panel_contains(x, y)
+            };
+            if hit {
+                return Some(sid);
+            }
+        }
+        None
+    }
+
+    /// 键盘/IME 事件应进入哪个宿主的作用域：中心焦点指针指向某宿主的**内容子件**时返回该宿主 id。
+    ///
+    /// 兜底：`focused_id` 已被上一轮清成 `None`、但子件自身仍持文本焦点
+    /// （`ime_mode_of_widget != 0` 即「正在光标闪烁的可编辑件」）时同样入作用域，
+    /// 避免「点进抽屉输入框后打不出字」这种只能靠真机才能发现的问题。
+    /// 焦点在主表件或容器内部件（ScrollView/Tab 页内，自有下钻链）时返回 `None`。
+    fn focused_host_id(&self) -> Option<u64> {
+        let fid = self.focused_id;
+        if let Some(id) = fid {
+            if self.widgets.contains_key(&id) || self.overlay_inner_sources.contains_key(&id) {
+                return None;
+            }
+        }
+        for (id, wptr) in self.widgets.iter() {
+            if !self.modal_host_is_visible(*id) {
+                continue;
+            }
+            let Ok(w) = wptr.lock() else {
+                continue;
+            };
+            let children = w.host_content_children();
+            if children.is_empty() {
+                continue;
+            }
+            if let Some(target) = fid {
+                if children.iter().any(|(cid, _)| *cid == target) {
+                    return Some(*id);
+                }
+                continue;
+            }
+            for (_, cptr) in &children {
+                let focused = cptr
+                    .lock()
+                    .map(|cw| ime_mode_of_widget(&**cw) != 0)
+                    .unwrap_or(false);
+                if focused {
+                    return Some(*id);
+                }
+            }
+        }
+        None
+    }
+
+    /// 把宿主的内容子件**临时换入**主注册表。
+    /// 返回 `false` = 未进入（已在作用域内 / 宿主不在主表 / 无内容子件），调用方照常跑原始派发。
+    fn begin_host_scope(&mut self, host_id: u64) -> bool {
+        if self.host_scope.is_some() {
+            return false;
+        }
+        let Some(host_ptr) = self.widgets.get(&host_id).cloned() else {
+            return false;
+        };
+        let children: Vec<(u64, WidgetPtr)> = match host_ptr.lock() {
+            Ok(w) => w.host_content_children(),
+            Err(_) => return false,
+        };
+        if children.is_empty() {
+            return false;
+        }
+        let mut child_ids = HashSet::with_capacity(children.len());
+        let mut table: HashMap<u64, WidgetPtr> = HashMap::with_capacity(children.len() + 1);
+        // 宿主自身留在表内：Overlay 重注册、可见性 reconcile、模态栈同步都按主表查它
+        table.insert(host_id, host_ptr);
+        for (cid, ptr) in children {
+            child_ids.insert(cid);
+            table.insert(cid, ptr);
+        }
+        let saved = std::mem::replace(&mut self.widgets, table);
+        self.host_scope = Some(HostScopeState {
+            host_id,
+            child_ids,
+            saved_widgets: saved,
+        });
+        true
+    }
+
+    /// 结束作用域：换回真实主表，并把本轮临时件的状态变化折算为宿主 Overlay 重绘 + 浮层源迁移。
+    fn end_host_scope(&mut self) {
+        let Some(state) = self.host_scope.take() else {
+            return;
+        };
+        let HostScopeState { host_id, child_ids, saved_widgets } = state;
+        // 换回前摘出临时件指针（换回后主表里就查不到了）
+        let children: Vec<(u64, WidgetPtr)> = child_ids
+            .iter()
+            .filter_map(|id| self.widgets.get(id).map(|ptr| (*id, std::sync::Arc::clone(ptr))))
+            .collect();
+        let mut child_dirty = false;
+        for id in child_ids.iter() {
+            if self.dirty_widgets.remove(id) {
+                child_dirty = true;
+            }
+        }
+        self.widgets = saved_widgets;
+        if child_dirty {
+            // 子件像素只由宿主 Overlay 的 render_fn 现读现画：`dirty_widgets` 里的子件 id 在真实主表
+            // 查不到、根本画不出来（无害但无效），改为置 overlay_dirty 重绘那一层即可（不重注册，避免条目抖动）。
+            self.overlay_dirty = true;
+        }
+        let host_alive = self.modal_host_is_visible(host_id);
+        for (id, ptr) in &children {
+            let entry_present = self.overlay_entries.iter().any(|e| e.source_id == *id);
+            if entry_present && host_alive {
+                // 子件展开的下拉/日期面板：离开主表后仍需被 finder 解析 → 迁入内层源映射
+                self.overlay_inner_sources.insert(*id, std::sync::Arc::clone(ptr));
+            } else {
+                // 本轮收起（或宿主已关）：清掉内层源；收起路径里的 `unregister_overlay` 已由通用链做过
+                self.overlay_inner_sources.remove(id);
+                if entry_present {
+                    self.unregister_overlay(*id);
+                }
+            }
+            if !host_alive && self.focused_id == Some(*id) {
+                self.focused_id = None;
+            }
+        }
+        // 焦点指针回填：通用链可能只写了子件自身的 `is_focused`（如 Tab 遍历之外的鼠标聚焦），
+        // 而 `focused_id` 因换表回滚为空 → 后续打字/按键无从定位宿主。
+        if self.focused_id.is_none() {
+            for (id, ptr) in &children {
+                let focused = ptr
+                    .lock()
+                    .map(|cw| ime_mode_of_widget(&**cw) != 0)
+                    .unwrap_or(false);
+                if focused {
+                    self.focused_id = Some(*id);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// 按 id 解析组件指针：主表 → 内层 Overlay 源 → 浮层宿主内容子件（三层兵底）。
+    /// 供焦点态回填、焦点环绘制这类「拿着 id 就要到件」的旁路使用：子件作用域结束后
+    /// `focused_id` 仍可能指向抽屉里的 Input，而此刻它既不在主表也不在内层源表。
+    fn resolve_widget_by_id(&self, id: u64) -> Option<WidgetPtr> {
+        if let Some(ptr) = self.widgets.get(&id) {
+            return Some(std::sync::Arc::clone(ptr));
+        }
+        if let Some(ptr) = self.overlay_inner_sources.get(&id) {
+            return Some(std::sync::Arc::clone(ptr));
+        }
+        for wptr in self.widgets.values() {
+            let Ok(w) = wptr.lock() else {
+                continue;
+            };
+            for (cid, cptr) in w.host_content_children() {
+                if cid == id {
+                    return Some(cptr);
+                }
+            }
+        }
+        None
+    }
+
+    /// 注销某浮层宿主**内容子件**留下的全部浮层痕迹（展开的下拉面板 + 内层源映射 + 残留脏/焦点）。
+    fn purge_host_child_overlays(&mut self, host_id: u64) {
+        let Some(host) = self.resolve_overlay_source(host_id) else {
+            return;
+        };
+        let child_ids: Vec<u64> = match host.lock() {
+            Ok(w) => w.host_content_children().into_iter().map(|(id, _)| id).collect(),
+            Err(_) => return,
+        };
+        if child_ids.is_empty() {
+            return;
+        }
+        let mut removed = false;
+        for id in &child_ids {
+            if self.overlay_entries.iter().any(|e| e.source_id == *id) {
+                self.unregister_overlay(*id);
+                removed = true;
+            }
+            self.overlay_inner_sources.remove(id);
+            self.dirty_widgets.remove(id);
+            if self.focused_id == Some(*id) {
+                self.focused_id = None;
+            }
+        }
+        if removed {
+            self.needs_full_render = true;
+        }
+    }
+
+    /// M34·H3 孤儿浮层自愈：宿主已不可见时，其子件展开的下拉会永久留在 Overlay 层并吃掉点击。
+    ///
+    /// 为什么需要它：Dialog/Drawer 的 `visible: {{字段}}` 绑定走 `set_widget_attr` 的**兵底穿透**
+    /// （只拦 FloatLayout/SpeedDial），既不经 `show_drawer` 也不经 `hide_drawer`，于是「绑定直接置
+    /// is_visible=false」的关闭路径不会注销任何 Overlay——上一轮在抽屉里展开的下拉就成了孤儿。
+    /// 改为在每次按下入口清理一遍（宿主数量极少，成本可忽略），不依赖任何单一关闭入口。
+    fn gc_orphan_host_overlays(&mut self) {
+        let hosts: Vec<u64> = self
+            .widgets
+            .iter()
+            .filter_map(|(id, wptr)| {
+                let Ok(w) = wptr.lock() else {
+                    return None;
+                };
+                if w.host_content_children().is_empty() {
+                    None
+                } else {
+                    Some(*id)
+                }
+            })
+            .collect();
+        for hid in hosts {
+            if !self.modal_host_is_visible(hid) {
+                self.purge_host_child_overlays(hid);
+            }
+        }
+    }
+
+    /// 当前是否有**任何**展开的下拉/日期/颜色/级联/菜单面板（主表 + 内层源）。
+    /// Escape 键据此决定「先收面板」还是「关宿主」（面板开着时 Escape 不该穿透去关抽屉）。
+    fn any_expanded_popup_panel(&self) -> bool {
+        self.find_expanded_select().is_some()
+            || self.find_expanded_date_picker().is_some()
+            || self.find_expanded_pagination().is_some()
+            || self.find_open_color_picker().is_some()
+            || self.find_open_cascader().is_some()
+            || self.find_open_tree_select().is_some()
+            || self.find_expanded_menu_bar().is_some()
     }
 
     /// 查找当前展开的 Select（含顶层与 ScrollView 内部），返回其 id 与 widget 指针
@@ -2601,7 +2952,7 @@ impl WidgetRegistry {
                 }
             }
         }
-        for (id, widget) in self.overlay_inner_sources.iter() {
+        for (id, widget) in self.inner_overlay_sources() {
             if let Ok(w) = widget.lock() {
                 if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
                     if select.is_expanded {
@@ -2621,7 +2972,7 @@ impl WidgetRegistry {
     /// 下拉也不过滤。返回 (组件 id, 指针)，id 即事件源（内部件为模板 id）。
     fn expanded_filterable_selects(&self) -> Vec<(u64, WidgetPtr)> {
         let mut out: Vec<(u64, WidgetPtr)> = Vec::new();
-        for (id, ptr) in self.widgets.iter().chain(self.overlay_inner_sources.iter()) {
+        for (id, ptr) in self.widgets.iter().chain(self.inner_overlay_sources()) {
             let hit = if let Ok(w) = ptr.lock() {
                 w.as_any()
                     .downcast_ref::<crate::component::widget::select::Select>()
@@ -2675,7 +3026,7 @@ impl WidgetRegistry {
                 }
             }
         }
-        for (id, widget) in self.overlay_inner_sources.iter() {
+        for (id, widget) in self.inner_overlay_sources() {
             if let Ok(w) = widget.lock() {
                 if let Some(dp) = w.as_any().downcast_ref::<crate::component::widget::date_picker::DatePicker>() {
                     if dp.is_expanded {
@@ -2698,7 +3049,7 @@ impl WidgetRegistry {
                 }
             }
         }
-        for (id, widget) in self.overlay_inner_sources.iter() {
+        for (id, widget) in self.inner_overlay_sources() {
             if let Ok(w) = widget.lock() {
                 if let Some(pg) = w.as_any().downcast_ref::<crate::component::widget::pagination::Pagination>() {
                     if pg.is_size_expanded() {
@@ -2721,7 +3072,7 @@ impl WidgetRegistry {
                 }
             }
         }
-        for (id, widget) in self.overlay_inner_sources.iter() {
+        for (id, widget) in self.inner_overlay_sources() {
             if let Ok(w) = widget.lock() {
                 if let Some(cp) = w.as_any().downcast_ref::<crate::component::widget::color_picker::ColorPicker>() {
                     if cp.is_expanded {
@@ -2744,7 +3095,7 @@ impl WidgetRegistry {
                 }
             }
         }
-        for (id, widget) in self.overlay_inner_sources.iter() {
+        for (id, widget) in self.inner_overlay_sources() {
             if let Ok(w) = widget.lock() {
                 if let Some(ca) = w.as_any().downcast_ref::<crate::component::widget::cascader::Cascader>() {
                     if ca.is_expanded {
@@ -2767,7 +3118,7 @@ impl WidgetRegistry {
                 }
             }
         }
-        for (id, widget) in self.overlay_inner_sources.iter() {
+        for (id, widget) in self.inner_overlay_sources() {
             if let Ok(w) = widget.lock() {
                 if let Some(ts) = w.as_any().downcast_ref::<crate::component::widget::tree_select::TreeSelect>() {
                     if ts.is_expanded {
@@ -2790,7 +3141,7 @@ impl WidgetRegistry {
                 }
             }
         }
-        for (id, widget) in self.overlay_inner_sources.iter() {
+        for (id, widget) in self.inner_overlay_sources() {
             if let Ok(w) = widget.lock() {
                 if let Some(mb) = w.as_any().downcast_ref::<crate::component::widget::menu_bar::MenuBar>() {
                     if mb.is_open() {
@@ -2813,7 +3164,7 @@ impl WidgetRegistry {
                 }
             }
         }
-        for (id, widget) in self.overlay_inner_sources.iter() {
+        for (id, widget) in self.inner_overlay_sources() {
             if let Ok(w) = widget.lock() {
                 if let Some(sd) = w.as_any().downcast_ref::<crate::component::widget::speed_dial::SpeedDial>() {
                     if sd.is_open() {
@@ -4072,10 +4423,27 @@ impl WidgetRegistry {
     /// （value="x,y" 窗口坐标；`@contextmenu` handler 名经 EventType::from_str 通用注册）。
     /// 不进左键交互链：不清焦点/hover、不收起已展开面板，保持当前 UI 状态。
     /// 右键落在非 Tooltip Overlay（下拉/弹框面板）bounds 内时吞掉，不穿透到底层组件。
+    /// M34·H2 右键派发门面：命中浮层内容子件时改为在其作用域内跑通用链（单趟互斥）。
+    /// 抽屉里写 `@contextmenu` 的 Table/Tree/Label 由此获得与基础层完全同款的命中派发。
     pub fn handle_context_menu(&mut self, x: f32, y: f32) -> Vec<Event> {
+        if let Some(h) = self.scope_host_at(x, y, true) {
+            if self.begin_host_scope(h) {
+                let events = self.handle_context_menu_inner(x, y);
+                self.end_host_scope();
+                return events;
+            }
+        }
+        self.handle_context_menu_inner(x, y)
+    }
+
+    fn handle_context_menu_inner(&mut self, x: f32, y: f32) -> Vec<Event> {
         let in_overlay = self.overlay_entries.iter().any(|entry| {
             // Tooltip 气泡不拦截（与左键点击穿透语义一致）
             if self.is_tooltip_overlay(entry.source_id) {
+                return false;
+            }
+            // M34·H2 作用域内宿主自身条目透明（否则抽屉面板的全窗 bounds 会吞掉子件的右键）
+            if self.is_scope_host(entry.source_id) {
                 return false;
             }
             let (bx, by, bw, bh) = entry.bounds;
@@ -4113,7 +4481,35 @@ impl WidgetRegistry {
         events
     }
 
+    /// M34·H2 按下派发门面：命中浮层宿主的**内容子件**时，改为把该宿主的内容子件临时主表化，
+    /// 再跑那条件了 35+ 组件的通用链（单趟互斥——抽屉里的子件被点，就不该再让基础层抢这一下）。
+    ///
+    /// 不命中的情况（面板留白 / 标题栏 / ✕ / 遮罩）逐字沿用旧链：宿主自身的 chrome 关闭语义零回归。
+    /// 基础层的失焦副作用在本门面里、**换表前**清（与旧链入口处那次 `clear_base_layer_focus_and_hover`
+    /// 等价；一旦换表，该次清理只能够到子件、基础层就漏 @blur/@change 了）。
     pub fn handle_mouse_click(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
+        // M34·H3 孤儿浮层自愈：上一轮在抽屉/对话框里展开的下拉，若宿主已由 `visible: {{...}}` 绑定
+        // 直接置不可见（不经 show/hide 入口、也不注销 Overlay），此刻会永久挂在 Overlay 层吃掉点击。
+        self.gc_orphan_host_overlays();
+        let mut events = Vec::new();
+        let host = self.scope_host_at(x, y, true);
+        let scoped = match host {
+            Some(h) => {
+                self.clear_base_layer_focus_and_hover(&mut events, None);
+                self.begin_host_scope(h)
+            }
+            None => false,
+        };
+        // 登记本次按下的宿主：抬起/拖拽必须回到同一作用域（不能靠抬起坐标重新判定）
+        self.last_press_host = if scoped { host } else { None };
+        events.extend(self.handle_mouse_click_inner(x, y, render));
+        if scoped {
+            self.end_host_scope();
+        }
+        events
+    }
+
+    fn handle_mouse_click_inner(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
         let mut events = Vec::new();
 
         // M33·K2 模态协调（入口、**先于**下方 `clear_base_layer_focus_and_hover` 清焦点）：
@@ -4148,6 +4544,12 @@ impl WidgetRegistry {
 
         // 1. 优先检测 Overlay 层是否被点击（弹框/下拉等覆盖层优先接收事件）
         let overlay_hit = self.overlay_hit_test(x, y);
+        // M34·H2 作用域内：宿主自身的 Overlay 条目对命中判定透明，否则本处恒返回宿主 id →
+        // 走 Overlay 分支 → 在下方 `return events` 早退，子件的通用链永远进不去。
+        let overlay_hit = match overlay_hit {
+            Some(sid) if self.is_scope_host(sid) => None,
+            other => other,
+        };
 
         // 检查点击是否在 overlay bounds 内（即使 click_fn 未命中，也不应传播到基础层）
         let click_in_overlay_bounds = self.overlay_entries.iter().any(|entry| {
@@ -4159,6 +4561,11 @@ impl WidgetRegistry {
             // 装饰型 Overlay 同 Tooltip 一样对点击穿透（它没有可交互区域，见模块级
             // `is_decorative_overlay_bounds`；正常情况下其零面积 bounds 也命中不了本判定）
             if is_decorative_overlay_bounds(entry.bounds) {
+                return false;
+            }
+            // M34·H2 作用域内宿主自身条目对 bounds 拦截也透明：Drawer 的 bounds 恒为全窗，
+            // 不跳过则 `click_in_overlay_bounds` 必真 → 在下方硬门处无条件早退。
+            if self.is_scope_host(entry.source_id) {
                 return false;
             }
             let (bx, by, bw, bh) = entry.bounds;
@@ -4518,9 +4925,9 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Click, hit_source_id).with_value("close".to_string()));
                                 events.push(Event::new(EventType::Close, hit_source_id));
                             } else if drawer.is_visible {
-                                // 仍显示：内容子件视觉状态变化需全量重画面板 → 重注册 Overlay
-                                let overlay = drawer.create_overlay_entry(hit_source_id, self.window_width, self.window_height);
-                                overlay_action = Some(OverlayAction::Register(overlay));
+                                // M34·H2 仍显示：抽屉几何与标题永不变，子件像素由 render_fn 现读现画
+                                // → 只需重绘 Overlay 层，不重注册（旧实现每次 chrome 点击都换一份条目）。
+                                self.overlay_dirty = true;
                             }
                         }
                     }
@@ -4623,7 +5030,11 @@ impl WidgetRegistry {
             // 延迟执行 Overlay 操作
             match overlay_action {
                 Some(OverlayAction::Register(entry)) => self.register_overlay(entry),
-                Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
+                Some(OverlayAction::Unregister(id)) => {
+                    self.unregister_overlay(id);
+                    // M34·H2 宿主关闭即连带注销其子件展开的下拉（内层件已随面板失去意义）
+                    self.purge_host_child_overlays(id);
+                }
                 None => {}
             }
             return events;
@@ -5637,8 +6048,9 @@ impl WidgetRegistry {
                             }
                         }
                         // Dialog handling
+                        // M34·H2 作用域内跳过本臂：本臂只转 chrome，子件已被同一轮通用链直接消费。
                         if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
-                            if dialog.is_visible {
+                            if dialog.is_visible && self.host_scope.is_none() {
                                 let result = dialog.handle_mouse_click(x, y, render);
                                 // 内容子组件交互冒泡的语义事件（@click/@change/@input）取出派发
                                 events.extend(dialog.take_pending_events());
@@ -5666,8 +6078,10 @@ impl WidgetRegistry {
                             }
                         }
                         // Drawer handling
+                        // M34·H2 作用域内跳过本臂（同 Dialog）：不跳过的话 `handle_mouse_click` 里的
+                        // `hit_content_child` 会把刚被子件消费掉的点击再吞一次，遮罩点击还可能误关抽屉。
                         if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
-                            if drawer.is_visible {
+                            if drawer.is_visible && self.host_scope.is_none() {
                                 let result = drawer.handle_mouse_click(x, y, render);
                                 // 内容子组件交互冒泡的语义事件（@click/@change/@input）取出派发
                                 events.extend(drawer.take_pending_events());
@@ -5677,8 +6091,8 @@ impl WidgetRegistry {
                                     events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
                                     events.push(Event::new(EventType::Close, *id));
                                 } else if drawer.is_visible {
-                                    let overlay = drawer.create_overlay_entry(*id, self.window_width, self.window_height);
-                                    overlay_actions.push(OverlayAction::Register(overlay));
+                                    // M34·H2 同 Overlay 臂：只需重绘，不重注册条目
+                                    self.overlay_dirty = true;
                                 }
                             }
                         }
@@ -6677,7 +7091,22 @@ impl WidgetRegistry {
         self.drag_last_target
     }
 
-    pub fn handle_mouse_release(&mut self, x: f32, y: f32, _render: &mut dyn Render) -> Vec<Event> {
+    /// M34·H2 抬起派发门面：按**上一次按下**登记的宿主回到同一作用域。
+    /// 不能靠抬起坐标重新判定：在抽屉里按下 Slider 后拖出面板再松手，抬起点已不在子件矩形内。
+    pub fn handle_mouse_release(&mut self, x: f32, y: f32, render: &mut dyn Render) -> Vec<Event> {
+        let host = self.last_press_host.take();
+        let scoped = match host {
+            Some(h) => self.begin_host_scope(h),
+            None => false,
+        };
+        let events = self.handle_mouse_release_inner(x, y, render);
+        if scoped {
+            self.end_host_scope();
+        }
+        events
+    }
+
+    fn handle_mouse_release_inner(&mut self, x: f32, y: f32, _render: &mut dyn Render) -> Vec<Event> {
         let mut events = Vec::new();
         // M15 A2 拖拽总线：释放收尾——若内部 DnD 进行中产出 Drop（落点）+ DragEnd（源）。
         events.extend(self.drag_release_events(x, y));
@@ -6998,18 +7427,26 @@ impl WidgetRegistry {
             }
         }
         // ScrollView 内部 ColorPicker：不在顶层 widgets，经内部源映射单独结束拖拽
-        for (id, widget) in self.overlay_inner_sources.iter() {
-            if let Ok(mut w) = widget.lock() {
-                if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
-                    if cp.is_dragging() {
-                        if let Some(hex) = cp.end_drag() {
-                            events.push(Event::new(EventType::Change, *id).with_value(hex));
+        // M34·H2 内层源出口借用了 `&self`（作用域内恒空），故循环只收集变更、出循环再统一写回
+        let cp_drag_ends: Vec<(u64, Option<String>)> = {
+            let mut out = Vec::new();
+            for (id, widget) in self.inner_overlay_sources() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(cp) = w.as_any_mut().downcast_mut::<crate::component::widget::color_picker::ColorPicker>() {
+                        if cp.is_dragging() {
+                            out.push((*id, cp.end_drag()));
                         }
-                        self.dirty_widgets.insert(*id);
-                        self.overlay_dirty = true;
                     }
                 }
             }
+            out
+        };
+        for (id, hex) in cp_drag_ends {
+            if let Some(hex) = hex {
+                events.push(Event::new(EventType::Change, id).with_value(hex));
+            }
+            self.dirty_widgets.insert(id);
+            self.overlay_dirty = true;
         }
         // SpeedDial：循环收集的 Overlay 重注册，在借用释放后统一应用。
         for entry in sd_reregister {
@@ -7018,7 +7455,21 @@ impl WidgetRegistry {
         events
     }
 
+    /// M34·H2 拖拽派发门面：同抬起，沿用上一次按下登记的宿主作用域（不消费，拖拽会多次进入）。
+    /// 作用域内子件已在主表 ⇒ 通用拖拽快路径（按 `dragging_widget_id` 直达）天然能命中它们。
     pub fn handle_mouse_drag(&mut self, x: f32, y: f32, render: &mut dyn Render) -> (bool, Vec<Event>) {
+        let scoped = match self.last_press_host {
+            Some(h) => self.begin_host_scope(h),
+            None => false,
+        };
+        let result = self.handle_mouse_drag_inner(x, y, render);
+        if scoped {
+            self.end_host_scope();
+        }
+        result
+    }
+
+    fn handle_mouse_drag_inner(&mut self, x: f32, y: f32, render: &mut dyn Render) -> (bool, Vec<Event>) {
         // ColorPicker 拖拽续传：滑条按下后保持拖拽态，移动直接喂给组件
         //（内部 ColorPicker 不在顶层 widgets，快速/慢速路径均覆盖不到）
         if let Some((cp_id, widget)) = self.find_open_color_picker() {
@@ -7646,7 +8097,24 @@ impl WidgetRegistry {
         (any_dragging, events)
     }
 
+    /// M34·H2 悬停派发门面：**双趟**跑。
+    ///
+    /// 第一趟原样跑（不作用域）：它担着「有模态 Overlay 时清除基础层全部 hover」这段专用逻辑
+    /// （单趟换表就跑不到基础层，旧高亮会永久留在抽屉背面的内容上）。
+    /// 第二趟在作用域里跑：子件此刻才在主表，通用 hover 循环能点亮它们（含光标形状自述）。
+    /// 两趟不互相重复：第一趟里子件不在主表、通用循环够不到；第二趟里宿主自身条目透明。
     pub fn handle_mouse_move(&mut self, x: f32, y: f32) -> Vec<Event> {
+        let mut events = self.handle_mouse_move_inner(x, y);
+        if let Some(host) = self.scope_host_at(x, y, false) {
+            if self.begin_host_scope(host) {
+                events.extend(self.handle_mouse_move_inner(x, y));
+                self.end_host_scope();
+            }
+        }
+        events
+    }
+
+    fn handle_mouse_move_inner(&mut self, x: f32, y: f32) -> Vec<Event> {
         // M16：内容宿主（Tab/ScrollView/Splitter/Dialog）的子件在移动/拖拽中冒泡的语义事件
         //（@input/@change）经返回值上交，由 app.rs 与拖拽事件同路派发。
         let mut events: Vec<Event> = Vec::new();
@@ -7677,6 +8145,11 @@ impl WidgetRegistry {
         }
         // 如果有模态 overlay（如 Dialog），只处理 overlay 内的鼠标移动
         let has_modal_overlay = self.overlay_entries.iter().any(|entry| {
+            // M34·H2 双趟的第二趟（作用域内）：宿主自身条目不算模态遮挡，否则本分支会抢在
+            // 通用 hover 循环前 return，抽屉里的子件永远亮不起来。
+            if self.is_scope_host(entry.source_id) {
+                return false;
+            }
             // 模态 overlay 的 click_fn 对整个窗口返回 true
             (entry.click_fn)(0.0, 0.0) && (entry.click_fn)(f32::MAX, f32::MAX)
         });
@@ -7828,8 +8301,12 @@ impl WidgetRegistry {
         // 检查鼠标是否在 overlay 区域内，如果是则不传播到基础层
         let mouse_in_overlay = self.overlay_entries.iter().any(|entry| {
             // Tooltip 气泡对悬停穿透：不短路鼠标移动，基础层继续正常处理 hover
-            // （否则光标离开目标区后气泡永远无法注销）
+            //（否则光标离开目标区后气泡永远无法注销）
             if self.is_tooltip_overlay(entry.source_id) {
+                return false;
+            }
+            // M34·H2 作用域内宿主自身条目透明（Drawer bounds 全窗，不跳过则子件拿不到 hover）
+            if self.is_scope_host(entry.source_id) {
                 return false;
             }
             let (bx, by, bw, bh) = entry.bounds;
@@ -8568,7 +9045,19 @@ impl WidgetRegistry {
         Some(desired)
     }
 
+    /// M34·H2 字符输入门面：中点落在浮层内容子件上时在其作用域内跑。
     pub fn handle_char_input(&mut self, c: char) -> Vec<Event> {
+        if let Some(host) = self.focused_host_id() {
+            if self.begin_host_scope(host) {
+                let events = self.handle_char_input_inner(c);
+                self.end_host_scope();
+                return events;
+            }
+        }
+        self.handle_char_input_inner(c)
+    }
+
+    fn handle_char_input_inner(&mut self, c: char) -> Vec<Event> {
         let mut events = Vec::new();
 
         // ===== M33·K1 空格键盘激活：焦点件为 Button/Link/CheckBox/Switch/Radio 时合成一条 @click。
@@ -8704,22 +9193,8 @@ impl WidgetRegistry {
                         events.extend(splitter.take_pending_events());
                     }
                 }
-                // Dialog: 转发字符输入到聚焦的内容子组件（Input/TextArea），并刷新 Overlay 面板
-                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
-                    if dialog.is_visible && dialog.handle_char_input(c) {
-                        events.extend(dialog.take_pending_events());
-                        // 子件文本/光标变化 → 延迟重注册 Overlay（循环内持有 self.widgets 借用，不能即时注册）
-                        self.pending_overlay_reregister.insert(*id);
-                    }
-                }
-                // Drawer: 转发字符输入到聚焦的内容子组件（Input/TextArea），并刷新 Overlay 面板
-                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
-                    if drawer.is_visible && drawer.handle_char_input(c) {
-                        events.extend(drawer.take_pending_events());
-                        // 子件文本/光标变化 → 延迟重注册 Overlay（循环内持有 self.widgets 借用，不能即时注册）
-                        self.pending_overlay_reregister.insert(*id);
-                    }
-                }
+                // Dialog / Drawer: 内容子件的打字在 M34·H2 作用域内已走通用链（子件已临时主表化），
+                // 旧的「按类型 downcast 转发」臂因而作废——留着只会让同一次按键被派发两遍。
                 // FloatLayout: 转发字符输入到聚焦的内容子组件（Input/TextArea），并刷新 Overlay 面板
                 if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
                     if fl.is_visible && fl.handle_char_input(c) {
@@ -8740,7 +9215,20 @@ impl WidgetRegistry {
         events
     }
 
+    /// M34·H2 按键派发门面：焦点在浮层内容子件上时在其作用域内跑通用按键链
+    /// （Backspace/←→/Home/End/Ctrl+A・C・V・Z、下拉展开时的上下与输入过滤、Tab 遍历全部可用）。
     pub fn handle_key_event(&mut self, key: &str, mods: crate::event::KeyMods) -> Vec<Event> {
+        if let Some(host) = self.focused_host_id() {
+            if self.begin_host_scope(host) {
+                let events = self.handle_key_event_inner(key, mods);
+                self.end_host_scope();
+                return events;
+            }
+        }
+        self.handle_key_event_inner(key, mods)
+    }
+
+    fn handle_key_event_inner(&mut self, key: &str, mods: crate::event::KeyMods) -> Vec<Event> {
         
         
         let mut events = Vec::new();
@@ -8748,6 +9236,13 @@ impl WidgetRegistry {
         // ===== M33·K2 模态焦点域协调：按键入口先按各浮层当前 is_visible 对齐模态栈 =====
         // （对 Overlay churn 稳定；使本次 Tab 遍历封闭于栈顶作用域、并捕捉上一事件造成的开/关以归还焦点）。
         self.sync_modal_frames();
+
+        // M34·H2 一次性快照「当前是否有展开的下拉/日期/颜色/级联/菜单面板」：Escape 应先收面板、
+        // 而不是穿透去关宿主。必须在下方逐件循环**前**算好（循环内任何 `&self` 方法都会与
+        // `self.widgets` 的借期碰撞），也因面板会在本轮被收起而必须取收起前的状态。
+        let popup_panel_open = self.any_expanded_popup_panel();
+        // Escape 关闭宿主时需在其关闭入口后清理其子件残留的下拉浮层（下方循环内不能调 &mut self 方法）
+        let mut escape_close_host: Option<u64> = None;
 
         // ===== M33·K1 键盘焦点遍历拦截（Tab/Shift-Tab）+ 键盘激活（Enter）=====
         if key == "Tab" {
@@ -9010,35 +9505,27 @@ impl WidgetRegistry {
                         events.extend(splitter.take_pending_events());
                     }
                 }
-                // Dialog: 转发按键到聚焦的内容子组件；内容不消费 Escape 时关闭对话框
+                // Dialog: Escape 兜底关闭（内容子件的按键在作用域主表里已由通用链处理，此处不再逐类型转发）
                 if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
-                    if dialog.is_visible {
-                        if dialog.handle_key_event(key, mods) {
-                            events.extend(dialog.take_pending_events());
-                            self.pending_overlay_reregister.insert(*id);
-                        } else if key == "Escape" {
-                            dialog.result = crate::component::widget::dialog::DialogResult::Close;
-                            dialog.hide();
-                            events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
-                            events.push(Event::new(EventType::Close, *id));
-                            // hide 后 is_visible=false：重注册流程会注销 Overlay 且不再重建，等效关闭
-                            self.pending_overlay_reregister.insert(*id);
-                        }
+                    if dialog.is_visible && key == "Escape" && !popup_panel_open {
+                        dialog.result = crate::component::widget::dialog::DialogResult::Close;
+                        dialog.hide();
+                        events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
+                        events.push(Event::new(EventType::Close, *id));
+                        // hide 后 is_visible=false：重注册流程会注销 Overlay 且不再重建，等效关闭
+                        self.pending_overlay_reregister.insert(*id);
+                        escape_close_host = Some(*id);
                     }
                 }
-                // Drawer: 转发按键到聚焦的内容子组件；内容不消费 Escape 时关闭抽屉
+                // Drawer: Escape 兜底关闭抽屉（同上，内容子件按键已由通用链在服务）
                 if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
-                    if drawer.is_visible {
-                        if drawer.handle_key_event(key, mods) {
-                            events.extend(drawer.take_pending_events());
-                            self.pending_overlay_reregister.insert(*id);
-                        } else if key == "Escape" {
-                            drawer.hide();
-                            events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
-                            events.push(Event::new(EventType::Close, *id));
-                            // hide 后 is_visible=false：重注册流程会注销 Overlay 且不再重建，等效关闭
-                            self.pending_overlay_reregister.insert(*id);
-                        }
+                    if drawer.is_visible && key == "Escape" && !popup_panel_open {
+                        drawer.hide();
+                        events.push(Event::new(EventType::Click, *id).with_value("close".to_string()));
+                        events.push(Event::new(EventType::Close, *id));
+                        // hide 后 is_visible=false：重注册流程会注销 Overlay 且不再重建，等效关闭
+                        self.pending_overlay_reregister.insert(*id);
+                        escape_close_host = Some(*id);
                     }
                 }
                 // FloatLayout: 转发按键到聚焦的内容子组件（非模态：Escape 不关闭，显隐只由 API/绑定驱动）
@@ -9063,6 +9550,11 @@ impl WidgetRegistry {
                 }
             }
         }
+        // M34·H2 宿主因 Escape 关闭：其内容子件本轮展开的下拉/日期面板已随宿主隐去，
+        // 不兼并清理就会成为孤儿浮层挂在 Overlay 层（既盖住下一轮点击，也无人能收起它）。
+        if let Some(host) = escape_close_host {
+            self.purge_host_child_overlays(host);
+        }
         // ===== M33·K2 模态协调（事件末尾）：本次按键内若 Esc 关闭了对话框/抽屉（`dialog.hide()` 使 is_visible=false），
         // 此处弹帧并归还 opener 焦点，与下一事件入口的顶部协调互为补充。 =====
         self.sync_modal_frames();
@@ -9074,12 +9566,26 @@ impl WidgetRegistry {
     /// （实际编辑仍由 `handle_key_event`/`handle_char_input` 完成，二者相互独立，一次按键只派发一次）。
     /// ScrollView 内部聚焦子组件经其 `pending_events` 冒泡（携带内部 template id）。
     pub fn dispatch_key_down(&mut self, key: &str) -> Vec<Event> {
-        self.dispatch_key_event(EventType::KeyDown, key)
+        self.dispatch_key_scoped(EventType::KeyDown, key)
     }
 
     /// 向当前聚焦的文本输入组件派发 `@keyup`（松键），语义与 `dispatch_key_down` 对称。
     pub fn dispatch_key_up(&mut self, key: &str) -> Vec<Event> {
-        self.dispatch_key_event(EventType::KeyUp, key)
+        self.dispatch_key_scoped(EventType::KeyUp, key)
+    }
+
+    /// M34·H2 键盘事件门面：`@keydown/@keyup` 不经过 `handle_key_event`，因而不会自动进入宿主作用域。
+    /// 焦点在抽屉/对话框的内容子件上时（异步剪贴板、平台回调等也同此路）需同样子件临时主表化，
+    /// 否则抽屉里的输入框能打字却收不到 `@keydown` 回调。
+    fn dispatch_key_scoped(&mut self, ty: EventType, key: &str) -> Vec<Event> {
+        if let Some(host) = self.focused_host_id() {
+            if self.begin_host_scope(host) {
+                let events = self.dispatch_key_event(ty, key);
+                self.end_host_scope();
+                return events;
+            }
+        }
+        self.dispatch_key_event(ty, key)
     }
 
     /// 登记一个声明了 `@globalkeydown` 的组件 id（在 DSL 构建阶段调用）。
@@ -9194,7 +9700,20 @@ impl WidgetRegistry {
         }
     }
 
+    /// M34·H2 滚轮派发门面：光标落在某个浮层面板内时**只**往该面板的子件上派（单趟互斥）。
+    /// 旧行为里滚轮完全进不了抽屉，在抽屉里滚反而会把背面被遮住的 ScrollView/Table 滚走。
     pub fn handle_mouse_wheel(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) -> Vec<Event> {
+        if let Some(host) = self.scope_host_at(x, y, false) {
+            if self.begin_host_scope(host) {
+                let events = self.handle_mouse_wheel_inner(x, y, delta_x, delta_y);
+                self.end_host_scope();
+                return events;
+            }
+        }
+        self.handle_mouse_wheel_inner(x, y, delta_x, delta_y)
+    }
+
+    fn handle_mouse_wheel_inner(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) -> Vec<Event> {
         // delta_* 已由事件入口换算为「逻辑像素」，正值=向上滚；此处直接使用，不可再乘系数
         // （历史上此处又乘了一次 30，与 app 层的 ×30 叠加成每格 900px）。
         let mut events: Vec<Event> = Vec::new();
@@ -9440,7 +9959,19 @@ impl WidgetRegistry {
     }
 
     /// 处理鼠标双击事件（主要用于 Table 双击编辑），返回需派发的 @change 事件
+    /// M34·H2 双击派发门面：命中浮层内容子件时在其作用域内跑（抽屉里的 Table 双击编辑由此打通）。
     pub fn handle_mouse_dbclick(&mut self, x: f32, y: f32) -> Vec<Event> {
+        if let Some(host) = self.scope_host_at(x, y, true) {
+            if self.begin_host_scope(host) {
+                let events = self.handle_mouse_dbclick_inner(x, y);
+                self.end_host_scope();
+                return events;
+            }
+        }
+        self.handle_mouse_dbclick_inner(x, y)
+    }
+
+    fn handle_mouse_dbclick_inner(&mut self, x: f32, y: f32) -> Vec<Event> {
         let mut events = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
@@ -9500,7 +10031,19 @@ impl WidgetRegistry {
         events
     }
 
+    /// M34·H2 IME 预编辑门面：焦点在浮层内容子件上时在其作用域内跑。
     pub fn handle_ime_preedit(&mut self, text: Option<String>) {
+        if let Some(host) = self.focused_host_id() {
+            if self.begin_host_scope(host) {
+                self.handle_ime_preedit_inner(text);
+                self.end_host_scope();
+                return;
+            }
+        }
+        self.handle_ime_preedit_inner(text)
+    }
+
+    fn handle_ime_preedit_inner(&mut self, text: Option<String>) {
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -9545,22 +10088,8 @@ impl WidgetRegistry {
                         }
                     }
                 }
-                // Dialog: 转发 IME 预编辑到聚焦的内容子组件，刷新 Overlay 面板
-                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
-                    if let Some(ref t) = text {
-                        if dialog.is_visible && dialog.handle_ime_preedit(t) {
-                            self.pending_overlay_reregister.insert(*id);
-                        }
-                    }
-                }
-                // Drawer: 转发 IME 预编辑到聚焦的内容子组件，刷新 Overlay 面板
-                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
-                    if let Some(ref t) = text {
-                        if drawer.is_visible && drawer.handle_ime_preedit(t) {
-                            self.pending_overlay_reregister.insert(*id);
-                        }
-                    }
-                }
+                // Dialog / Drawer: IME 预编辑同字符输入——内容子件已在作用域主表里由上方通用链接手，
+                // 旧的转发臂会令同一段预编辑写两遍，此处作废。
                 // FloatLayout: 转发 IME 预编辑到聚焦的内容子组件，刷新 Overlay 面板
                 if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
                     if let Some(ref t) = text {
@@ -9573,7 +10102,19 @@ impl WidgetRegistry {
         }
     }
 
+    /// M34·H2 IME 提交门面：焦点在浮层内容子件上时在其作用域内跑。
     pub fn handle_ime_commit(&mut self, text: &str) -> Vec<Event> {
+        if let Some(host) = self.focused_host_id() {
+            if self.begin_host_scope(host) {
+                let events = self.handle_ime_commit_inner(text);
+                self.end_host_scope();
+                return events;
+            }
+        }
+        self.handle_ime_commit_inner(text)
+    }
+
+    fn handle_ime_commit_inner(&mut self, text: &str) -> Vec<Event> {
         let mut events = Vec::new();
 
         // 展开的可搜索 Select 优先截获 IME 提交：中文等合成字符不经 KeyPressEvent 的
@@ -9661,20 +10202,7 @@ impl WidgetRegistry {
                         events.extend(splitter.take_pending_events());
                     }
                 }
-                // Dialog: 转发 IME 提交到聚焦的内容子组件，刷新 Overlay 面板
-                if let Some(dialog) = w.as_any_mut().downcast_mut::<crate::component::widget::dialog::Dialog>() {
-                    if dialog.is_visible && dialog.handle_ime_commit(text) {
-                        events.extend(dialog.take_pending_events());
-                        self.pending_overlay_reregister.insert(*id);
-                    }
-                }
-                // Drawer: 转发 IME 提交到聚焦的内容子组件，刷新 Overlay 面板
-                if let Some(drawer) = w.as_any_mut().downcast_mut::<crate::component::widget::drawer::Drawer>() {
-                    if drawer.is_visible && drawer.handle_ime_commit(text) {
-                        events.extend(drawer.take_pending_events());
-                        self.pending_overlay_reregister.insert(*id);
-                    }
-                }
+                // Dialog / Drawer: IME 提交同字符输入——由 M34·H2 作用域内的通用链接手，转发臂作废。
                 // FloatLayout: 转发 IME 提交到聚焦的内容子组件，刷新 Overlay 面板
                 if let Some(fl) = w.as_any_mut().downcast_mut::<crate::component::widget::float_layout::FloatLayout>() {
                     if fl.is_visible && fl.handle_ime_commit(text) {
@@ -9699,7 +10227,20 @@ impl WidgetRegistry {
     /// 送达异步剪贴板读取结果（`UiMessage::PasteResult` 回投）：
     /// 遍历顶层组件，把文本交给处于 `paste_pending` 认领态的 TextArea；
     /// ScrollView/TabControl 转发到其内部组件。返回是否有组件认领成功（据此触发重绘）。
+    /// M34·H2 粘贴结果门面：异步剪贴板回投时已不在任何派发作用域内，不将子件临时主表化就会
+    /// 「抽屉里 Ctrl+V 有按下反应、结果回来却写不进框」。
     pub fn handle_paste_result(&mut self, text: Option<String>) -> bool {
+        if let Some(host) = self.focused_host_id() {
+            if self.begin_host_scope(host) {
+                let applied = self.handle_paste_result_inner(text);
+                self.end_host_scope();
+                return applied;
+            }
+        }
+        self.handle_paste_result_inner(text)
+    }
+
+    fn handle_paste_result_inner(&mut self, text: Option<String>) -> bool {
         let mut applied = false;
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
@@ -12565,6 +13106,9 @@ impl WidgetRegistry {
         }
         if should_unregister {
             self.unregister_overlay(id);
+            // M34·H2：内容子件在抽屉里展开的下拉/日期面板不属宿主自己，上面那次注销碰不到；
+            // 不兼并清理就会成为孤儿浮层挂在 Overlay 层并继续吃掉后续点击。
+            self.purge_host_child_overlays(id);
         }
     }
 
@@ -12613,6 +13157,8 @@ impl WidgetRegistry {
         }
         if should_unregister {
             self.unregister_overlay(id);
+            // M34·H2 同上：一并清掉抽屉内容子件留下的孤儿浮层与内层源映射
+            self.purge_host_child_overlays(id);
         }
     }
 
@@ -19886,5 +20432,329 @@ mod a11y_tests {
         assert_eq!(default_a11y_role("Table"), "table");
         assert_eq!(default_a11y_role("Tree"), "tree");
         assert_eq!(default_a11y_role("Divider"), "generic");
+    }
+}
+
+/// M34·H1–H5 浮层宿主内容子件作用域（HostScope）无头门禁。
+///
+/// 钉住的是「抽屉/对话框内容区支持所有组件」这一整组语义：子件在派发期间被临时主表化，
+/// 于是那条 35+ 组件的通用分发链原样就能服务它们——可点（Button）、可展开可落值（Select 的
+/// 下拉真的进 Overlay 层并能注销）、可滚（List，且不外泄到背后被遮住的基础层滚动件）、可打字
+/// （Input 经焦点指针定位宿主）；关闭宿主不留孤儿浮层；派发结束主表逐字复原。
+#[cfg(test)]
+mod host_scope_content_tests {
+    use super::*;
+    use crate::component::widget::button::Button;
+    use crate::component::widget::dialog::{Dialog, DialogChild};
+    use crate::component::widget::drawer::Drawer;
+    use crate::component::widget::input::Input;
+    use crate::component::widget::list::List;
+    use crate::component::widget::select::Select;
+    use crate::event::EventType;
+
+    const WIN_W: f32 = 800.0;
+    const WIN_H: f32 = 600.0;
+    const PANEL_W: f32 = 300.0;
+
+    /// 建指针（与工厂产物同型：`Arc<Mutex<Box<dyn Widget>>>`）
+    fn ptr<W: Widget + 'static>(w: W) -> WidgetPtr {
+        Arc::new(Mutex::new(Box::new(w) as Box<dyn Widget>))
+    }
+
+    /// 现读子件状态：子件指针与临时主表里是同一份 `Arc`，故作用域内的改动在这里可直接回读
+    fn read<T: 'static, R>(p: &WidgetPtr, f: impl FnOnce(&T) -> R) -> R {
+        let g = p.lock().unwrap();
+        f(g.as_any().downcast_ref::<T>().expect("内容子件类型不符"))
+    }
+
+    /// 手工挂一个 Drawer 内容子件（口径同 `create_and_push`：`base_*` 记相对面板原点的偏移，
+    /// 子件自身 x/y 由 `position_children` 还原成窗口绝对坐标——这正是 HostScope 的前提）
+    fn push_child(d: &mut Drawer, widget: WidgetPtr, id: u64, tag: &str, x: f32, y: f32, w: f32, h: f32) {
+        d.content_children.push(DialogChild {
+            widget,
+            id,
+            dsl_id: String::new(),
+            base_x: x - d.x,
+            base_y: y - d.y,
+            w,
+            h,
+            tag: tag.to_string(),
+            click_handler: None,
+        });
+    }
+
+    /// 同 `push_child`，Dialog 侧
+    fn push_dialog_child(d: &mut Dialog, widget: WidgetPtr, id: u64, tag: &str, x: f32, y: f32, w: f32, h: f32) {
+        d.content_children.push(DialogChild {
+            widget,
+            id,
+            dsl_id: String::new(),
+            base_x: x - d.x,
+            base_y: y - d.y,
+            w,
+            h,
+            tag: tag.to_string(),
+            click_handler: None,
+        });
+    }
+
+    /// 装配一个左贴边、全高的可见抽屉并按 registry 口径注册其 Overlay（bounds 取全窗 ⇒ 模态）
+    fn mount_drawer(reg: &mut WidgetRegistry, id: u64, d: Drawer) {
+        reg.window_width = WIN_W;
+        reg.window_height = WIN_H;
+        reg.insert(id, ptr(d));
+        reg.show_drawer(id);
+    }
+
+    /// 同 `mount_drawer`，Dialog 侧
+    fn mount_dialog(reg: &mut WidgetRegistry, id: u64, d: Dialog) {
+        reg.window_width = WIN_W;
+        reg.window_height = WIN_H;
+        reg.insert(id, ptr(d));
+        reg.show_dialog(id);
+    }
+
+    fn has_entry(reg: &WidgetRegistry, source_id: u64) -> bool {
+        reg.overlay_entries.iter().any(|e| e.source_id == source_id)
+    }
+
+    /// 可见但**未注册 Overlay** 的抽屉（模拟 `visible: {{字段}}` 绑定直接置可见的旁路）
+    fn visible_base_list(reg: &mut WidgetRegistry, id: u64) -> WidgetPtr {
+        let l = list_at(10.0, 280.0, 280.0, 140.0);
+        let p = ptr(l);
+        reg.insert(id, p.clone());
+        p
+    }
+
+    /// 可即时落位的 List：关掉渐进与惯性，本用例断言的是「谁被滚走」，不是动画曲线
+    fn list_at(x: f32, y: f32, w: f32, h: f32) -> List {
+        let mut l = List::new(x, y, w, h);
+        l.smooth_enabled = false;
+        l.inertia_enabled = false;
+        // item_height 默认 50 ⇒ 内容 1000px > 视口，可滚范围 900（足够吃掉一格 -30）
+        l.set_item_count(20);
+        l
+    }
+
+    fn input_at(x: f32, y: f32, w: f32, h: f32) -> Input {
+        let mut i = Input::new();
+        i.x = x;
+        i.y = y;
+        i.width = w;
+        i.height = h;
+        i
+    }
+
+    fn select_child() -> WidgetPtr {
+        let mut s = Select::new(20.0, 160.0, 200.0, 36.0);
+        s.add_option("苹果", "apple");
+        s.add_option("香蕉", "banana");
+        ptr(s)
+    }
+
+    /// 事件摘要（断言失败时给出可比对的清单，而不是整棵 Debug 树）
+    fn brief(events: &[Event]) -> Vec<(EventType, u64)> {
+        events.iter().map(|e| (e.event_type.clone(), e.widget_id)).collect()
+    }
+
+    /// H4 按下门面：抽屉里的 Button（旧白名单之外的组件同样受益）由通用链以**子件 id** 派发
+    /// `@click`，背后基础层件不被带动，且派发结束主表复原。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn drawer_child_button_click_goes_through_generic_chain() {
+        let mut reg = WidgetRegistry::new();
+        let base = ptr(Button::new(500.0, 100.0, 120.0, 40.0, "背后"));
+        reg.insert(10, base.clone());
+
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        let btn = ptr(Button::new(20.0, 120.0, 120.0, 40.0, "保存"));
+        push_child(&mut d, btn.clone(), 21, "Button", 20.0, 120.0, 120.0, 40.0);
+        mount_drawer(&mut reg, 20, d);
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let events = reg.handle_mouse_click(80.0, 140.0, &mut render);
+
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::Click && e.widget_id == 21),
+            "抽屉里的 Button 应由通用链以子件 id 派发 @click，实得: {:?}",
+            brief(&events)
+        );
+        assert!(read::<Button, _>(&btn, |b| b.is_pressed), "按下态须落到抽屉里的按钮");
+        assert!(!read::<Button, _>(&base, |b| b.is_pressed), "背后的基础层按钮不得被带动");
+        assert!(reg.host_scope.is_none(), "派发结束必须退出作用域");
+        assert_eq!(reg.widgets.len(), 2, "换表必须成对：主表回到抽屉与背后按钮这两件");
+        assert!(!reg.widgets.contains_key(&21), "子件不得残留在真实主表里");
+    }
+
+    /// H5 子件的下拉浮层：展开时经通用链注册进 Overlay 层，作用域结束后迁入内层源映射；
+    /// 点选项走 Overlay 命中链落值 + 收起 + 注销，并以子件 id 派发 `@change`。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn drawer_child_select_opens_panel_commits_and_releases() {
+        let mut reg = WidgetRegistry::new();
+        let sel = select_child();
+        let (sx, sy, sw, sh) = read::<Select, _>(&sel, |s| (s.x, s.y, s.width, s.height));
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        push_child(&mut d, sel.clone(), 22, "Select", sx, sy, sw, sh);
+        mount_drawer(&mut reg, 20, d);
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let events = reg.handle_mouse_click(sx + 40.0, sy + 12.0, &mut render);
+        assert!(read::<Select, _>(&sel, |s| s.is_expanded), "抽屉里的 Select 应能展开");
+        assert!(has_entry(&reg, 22), "展开的下拉应注册进 Overlay 层");
+        assert!(reg.overlay_inner_sources.contains_key(&22), "作用域结束后子件下拉须迁入内层源映射");
+        assert!(
+            !events.iter().any(|e| e.event_type == EventType::Close && e.widget_id == 20),
+            "点内容子件不得关闭抽屉，实得: {:?}",
+            brief(&events)
+        );
+
+        // 选项行在子件矩形之外 ⇒ 本轮不入作用域，由 Overlay 命中链接手（与 ScrollView 内部件同构）
+        let (list_y, item_h) = read::<Select, _>(&sel, |s| (s.y + s.wrap_content_height(), s.dropdown_item_height()));
+        let events = reg.handle_mouse_click(sx + 40.0, list_y + item_h + 2.0, &mut render);
+        assert_eq!(
+            read::<Select, _>(&sel, |s| s.get_selected_value().unwrap_or("").to_string()),
+            "banana",
+            "第二个选项应真的落值"
+        );
+        assert!(!read::<Select, _>(&sel, |s| s.is_expanded), "单选命中后下拉应收起");
+        assert!(!has_entry(&reg, 22), "收起后须注销下拉 Overlay");
+        assert!(!reg.overlay_inner_sources.contains_key(&22), "收起后须清掉内层源映射");
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::Change
+                && e.widget_id == 22
+                && e.text() == "banana"),
+            "@change 应以子件 id 携带新值，实得: {:?}",
+            brief(&events)
+        );
+        let drawer_ptr = reg.get(20).unwrap();
+        assert!(read::<Drawer, _>(&drawer_ptr, |dr| dr.is_visible), "选完一项不该顺手关掉抽屉");
+    }
+
+    /// H2 滚轮门面：光标落在抽屉面板内时只滚子件，绝不带走被遮在背后的基础层列表；
+    /// 子件的脏态折算成宿主 Overlay 重绘（子件 id 不在真实主表，脏集合里留着也画不出来）。
+    #[test]
+    fn wheel_inside_drawer_scrolls_only_child_list() {
+        let mut reg = WidgetRegistry::new();
+        let base_list = visible_base_list(&mut reg, 10);
+
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        let child_list = ptr(list_at(20.0, 300.0, 260.0, 100.0));
+        push_child(&mut d, child_list.clone(), 23, "List", 20.0, 300.0, 260.0, 100.0);
+        mount_drawer(&mut reg, 20, d);
+
+        // 同一个点同时落在基础层列表与抽屉内列表之上——旧行为是两者一起滚（等于抽屉背后被偷滚）
+        let _ = reg.handle_mouse_wheel(60.0, 340.0, 0.0, -30.0);
+
+        assert_eq!(read::<List, _>(&child_list, |l| l.scroll_offset), 30.0, "抽屉里的列表应被滚走");
+        assert_eq!(read::<List, _>(&base_list, |l| l.scroll_offset), 0.0, "被遮在背后的基础层列表不得被带动");
+        assert!(reg.overlay_dirty, "子件脏态须折算为宿主 Overlay 重绘");
+        assert!(!reg.dirty_widgets.contains(&23), "子件 id 不该残留在真实主表的脏集合里");
+    }
+
+    /// H4 打字门面：焦点指针回填到抽屉里的 Input 后，字符经 `focused_host_id` 进作用域，
+    /// 以子件 id 派发 `@input`，背后的输入框吃不到这次打字。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn typing_goes_into_drawer_child_input() {
+        let mut reg = WidgetRegistry::new();
+        let base_input = ptr(input_at(500.0, 100.0, 160.0, 32.0));
+        reg.insert(11, base_input.clone());
+
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        let input = ptr(input_at(20.0, 200.0, 160.0, 32.0));
+        push_child(&mut d, input.clone(), 24, "Input", 20.0, 200.0, 160.0, 32.0);
+        mount_drawer(&mut reg, 20, d);
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        reg.handle_mouse_click(80.0, 220.0, &mut render);
+        assert!(read::<Input, _>(&input, |i| i.is_focused), "点抽屉里的输入框应真的聚焦");
+        assert_eq!(reg.focused_id, Some(24), "作用域结束后焦点指针须回填到子件（否则后续打字无从定位宿主）");
+
+        let events = reg.handle_char_input('a');
+        assert_eq!(read::<Input, _>(&input, |i| i.text.clone()), "a", "字符应落进抽屉里的输入框");
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::Input
+                && e.widget_id == 24
+                && e.text() == "a"),
+            "应派发 @input（携实时文本），实得: {:?}",
+            brief(&events)
+        );
+        assert_eq!(read::<Input, _>(&base_input, |i| i.text.clone()), "", "背后输入框不得吃到这次打字");
+    }
+
+    /// H3 关闭入口清理：`hide_drawer` 注销宿主的同时必须收掉其子件留下的下拉与内层源映射。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn hide_drawer_purges_child_dropdown() {
+        let mut reg = WidgetRegistry::new();
+        let sel = select_child();
+        let (sx, sy, sw, sh) = read::<Select, _>(&sel, |s| (s.x, s.y, s.width, s.height));
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        push_child(&mut d, sel.clone(), 22, "Select", sx, sy, sw, sh);
+        mount_drawer(&mut reg, 20, d);
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        reg.handle_mouse_click(sx + 40.0, sy + 12.0, &mut render);
+        assert!(has_entry(&reg, 22), "前置装配：下拉应已展开");
+
+        reg.hide_drawer(20);
+        assert!(!has_entry(&reg, 20), "抽屉自身的 Overlay 应注销");
+        assert!(!has_entry(&reg, 22), "关闭抽屉须连带注销其子件留下的下拉");
+        assert!(!reg.overlay_inner_sources.contains_key(&22), "关闭抽屉须清掉内层源映射");
+    }
+
+    /// H3 孤儿浮层自愈：`visible: {{字段}}` 绑定直接置不可见时既不经 `show_drawer` 也不经
+    /// `hide_drawer`，上一次展开的子件下拉就成了孤儿（挂在 Overlay 层永久吃点击）。
+    /// 改在每次按下入口按可见性回收，不依赖任何单一关闭入口。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn binding_style_close_is_self_healed_on_next_press() {
+        let mut reg = WidgetRegistry::new();
+        let sel = select_child();
+        let (sx, sy, sw, sh) = read::<Select, _>(&sel, |s| (s.x, s.y, s.width, s.height));
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        push_child(&mut d, sel.clone(), 22, "Select", sx, sy, sw, sh);
+        mount_drawer(&mut reg, 20, d);
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        reg.handle_mouse_click(sx + 40.0, sy + 12.0, &mut render);
+        assert!(has_entry(&reg, 22), "前置装配：下拉应已展开");
+
+        // 绕过 show/hide 入口：等价于绑定重放把 `is_visible` 直接写 false
+        let host = reg.get(20).unwrap();
+        host.lock().unwrap().as_any_mut().downcast_mut::<Drawer>().unwrap().hide();
+
+        // 下一次按下（落在遮罩区）即回收孤儿浮层
+        reg.handle_mouse_click(600.0, 400.0, &mut render);
+        assert!(!has_entry(&reg, 22), "宿主已不可见时其子件的下拉须被自愈回收");
+        assert!(!reg.overlay_inner_sources.contains_key(&22), "回收须一并清掉内层源映射");
+    }
+
+    /// Dialog 与 Drawer 共用同一套钩子与分发链（本次一并升级），抽屉侧的能力在对话框侧同样成立。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn dialog_child_button_click_goes_through_generic_chain() {
+        let mut reg = WidgetRegistry::new();
+        let base = ptr(Button::new(60.0, 60.0, 120.0, 40.0, "背后"));
+        reg.insert(10, base.clone());
+
+        let mut dlg = Dialog::new(200.0, 150.0, 400.0, 300.0, "提示");
+        let btn = ptr(Button::new(240.0, 250.0, 120.0, 40.0, "确定"));
+        push_dialog_child(&mut dlg, btn.clone(), 31, "Button", 240.0, 250.0, 120.0, 40.0);
+        mount_dialog(&mut reg, 30, dlg);
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let events = reg.handle_mouse_click(300.0, 270.0, &mut render);
+
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::Click && e.widget_id == 31),
+            "对话框里的 Button 应由通用链以子件 id 派发 @click，实得: {:?}",
+            brief(&events)
+        );
+        assert!(read::<Button, _>(&btn, |b| b.is_pressed), "按下态须落到对话框里的按钮");
+        assert!(!read::<Button, _>(&base, |b| b.is_pressed), "背后的基础层按钮不得被带动");
+        assert!(reg.host_scope.is_none(), "派发结束必须退出作用域");
+        assert!(!reg.widgets.contains_key(&31), "子件不得残留在真实主表里");
     }
 }

@@ -147,7 +147,13 @@ Dialog {
 
 ## 自定义内容（对话框内放表单）
 
-除纯文本 `content` 外，`Dialog` 支持在 DSL 中声明**子组件**作为可交互内容区（如对话框内嵌表单）。子组件由 Dialog 内部布局并持有，在 Overlay 层内随面板渲染，点击 / 键盘 / 输入法事件从主注册表下钻转发进 Dialog 内容子件。
+除纯文本 `content` 外，`Dialog` 支持在 DSL 中声明**子组件**作为可交互内容区（如对话框内嵌表单）。子组件由 Dialog 内部布局并持有，在 Overlay 层内随面板渲染。
+
+事件派发不再走「按类型 downcast 转发」那套白名单：一次派发期间 Dialog 的内容子件会被**临时主表化**
+（浮层宿主内容子件作用域，代码里称 **HostScope**），随后跑的就是与顶层组件**完全相同**的那条分发链——
+点击 / 抬起 / 拖拽 / 移动 / 滚轮 / 按键 / 字符 / IME / 剪贴板粘贴全部覆盖，因此**所有内置组件**在对话框里
+都能真的被点亮（含自身要弹浮层面板的 `Select` / `DatePicker` 等，见下）。派发结束主表逐字复原，
+子件的脏态折算为面板 Overlay 重绘。
 
 ### 用法
 
@@ -170,6 +176,8 @@ Dialog {
         padding: 4px
         Label    { text: "姓名：" }
         Input    { placeholder: "请输入姓名" text: {{dlg_name}} }
+        Select   { placeholder: "角色" data: {{role_options}} value: {{dlg_role}} }
+        DatePicker { value: {{dlg_date}} }
         CheckBox { text: "启用" checked: {{dlg_enabled}} }
         Button   { text: "内部提交" @click: "on_dlg_inner_submit" }
     }
@@ -184,26 +192,42 @@ async fn on_dlg_inner_submit(&mut self) {
 }
 ```
 
-### 支持的内容子组件（v1）
+### 支持的内容子组件
 
-- 交互型：`Input`、`TextArea`、`Button`、`CheckBox`、`Switch`、`Radio`、`Slider`
-- 展示型：`Label`、`Image`
-- 容器型：`VLayout`、`HLayout`、`Box`（复用竖 / 横堆叠布局）
+**全部组件**——旧白名单（只认 `Input`/`TextArea`/`Button`/`CheckBox`/`Switch`/`Radio`/`Slider`）已作废：
+
+- 表单型：`Input`、`TextArea`、`Button`、`CheckBox`、`Switch`、`Radio`、`Slider`、`Select`、`DatePicker`、`ColorPicker`、`Cascader`、`TreeSelect`、`Upload`、`Link`、`FormItem`
+- 数据 / 导航型：`List`、`Table`、`Tree`、`Tab`、`Repeater`、`Pagination`、`Steps`、`Breadcrumb`、`MenuBar`、`ToolBar`、`Carousel`、`Collapse`、`Calendar`
+- 展示型：`Label`、`Image`、`Divider`、`Badge`、`QrCode`、`Barcode`、`Progress`、`Code`、`RichEditor`、`Canvas`、`Surface`、`Html`、`Video`、`Audio`
+- 容器型：`VLayout`、`HLayout`、`Box`（复用竖 / 横堆叠布局）；`ScrollView`、`Splitter`、`Mask`、`MouseArea` 等自持内容的容器按**叶子件**整体创建，其内部子件走该容器自己的既有链路（两层能力叠加，互不干扰）
 
 ### 事件与数据绑定
 
 | 内容子件 | 事件 | 派发方式 |
 |----------|------|----------|
-| Button | `@click` | 以 DSL 声明的 handler 名作为事件 `value` 冒泡，命中对应回调 |
-| CheckBox / Switch / Radio / Slider | `@change` | 按子件 `component.id` 注册回调 |
+| Button | `@click` | 与顶层按钮同语义：按下即以**子件 `component.id`** 派发 |
+| CheckBox / Switch / Radio / Slider / Select / DatePicker / … | `@change` | 按子件 `component.id` 注册回调（走通用链，不再是宿主冒泡） |
 | Input / TextArea | `@input` | 按子件 `component.id` 注册回调 |
 | `{{}}` 绑定 | text / checked 等 | 与主注册表内组件一致：模型→视图经 `set_widget_attr` 下钻写入；视图→模型经输入绑定回写 |
 
-::: warning v1 限制
-- Dialog 内**不支持**再嵌套自绘 Overlay 组件（`Select` / `DatePicker` / `ColorPicker` / `Cascader` / `TreeSelect` / `ContextMenu` 等），存在 overlay-on-overlay 的坐标 / 层级风险，后续版本再议。
-- 内容子件不进入主 `WidgetRegistry`，故依赖全局遍历的编排（如表单校验 `register_form_item`）对其静默不生效。
+子件自身要弹浮层面板的组件（`Select` 下拉、`DatePicker` 日历、`ColorPicker` 调色板、`Cascader` 级联、
+`TreeSelect` 树选择、`Pagination` 每页条数…）在面板里**照常弹出与收起**：展开时该面板自己是一层 Overlay，
+叠在对话框之上；下一次点击落在面板上时**不进**作用域（面板矩形在子件矩形之外），改由既有的
+「Overlay 命中 → 源组件处理」链路接手——与 `ScrollView` 内部件完全同构。关闭对话框（`hide_dialog`、
+✕、遮罩、`Esc`）或经 `visible: {{字段}}` 绑定直接置 `false`，都会连带回收其子件留下的浮层，不留孤儿。
+
+::: warning 已知限制
+- 内容子件的 `draggable` / `drop-target` 不生效：这两个集合是**建树期**按主注册表登记的（`set_draggable`），
+  子件不入主表 ⇒ 拖拽总线认不到它。局限只表现为「拖不起选区 / 不能拖进拖出」，其余交互不受影响。
+- 焦点不在对话框内子件时，`@keydown` / `@keyup` 仍归顶层件（作用域按焦点指针定位宿主）。
+- 内容子件不进入主 `WidgetRegistry`（临时换表只存活于单次派发期间），故依赖全局遍历的编排
+  （如表单校验 `register_form_item`）对其静默不生效；请按下一节用 `id:` 寻址。
 - 窗口 resize 触发整树重建后，内容子件的运行期交互态（焦点、临时输入等）会重置。
 :::
+
+门禁测试（`widget_trait::host_scope_content_tests`）：`dialog_child_button_click_goes_through_generic_chain`、
+`drawer_child_select_opens_panel_commits_and_releases`、`wheel_inside_drawer_scrolls_only_child_list`、
+`typing_goes_into_drawer_child_input`、`hide_drawer_purges_child_dropdown`、`binding_style_close_is_self_healed_on_next_press`。
 
 ## 内容子件按 id 寻址
 

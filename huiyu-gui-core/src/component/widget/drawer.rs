@@ -806,18 +806,35 @@ impl Drawer {
         false
     }
 
+    /// 当前持有文本焦点的内容子件（M34·H2）。
+    ///
+    /// 焦点态现在存于**子件自身**（registry 把子件临时主表化后走通用链置位），
+    /// 旧的 `focused_child` 只在「作用域未生效 → 回退逐类型 downcast 分发」时才写，故优先尊重它、
+    /// 否则按子件自述（[`ime_mode_of_widget`]）扫描。光标闪烁 / 软键盘类型 / IME 转发都以此为源。
+    fn focused_child_ptr(&self) -> Option<WidgetPtr> {
+        if let Some(wp) = self.focused_child.as_ref() {
+            let alive = wp
+                .lock()
+                .map(|w| crate::component::widget::widget_trait::ime_mode_of_widget(&**w) != 0)
+                .unwrap_or(false);
+            if alive {
+                return Some(wp.clone());
+            }
+        }
+        self.content_children
+            .iter()
+            .find(|dc| {
+                dc.widget
+                    .lock()
+                    .map(|w| crate::component::widget::widget_trait::ime_mode_of_widget(&**w) != 0)
+                    .unwrap_or(false)
+            })
+            .map(|dc| dc.widget.clone())
+    }
+
     /// 当前聚焦的内容子组件是否为文本输入（供 registry 判定是否有输入焦点）
     pub fn has_focused_input(&self) -> bool {
-        match self.focused_child.as_ref() {
-            Some(wp) => match wp.lock() {
-                Ok(w) => w.as_any().downcast_ref::<crate::component::widget::input::Input>()
-                    .map(|i| i.is_focused).unwrap_or(false)
-                    || w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>()
-                        .map(|t| t.is_focused).unwrap_or(false),
-                Err(_) => false,
-            },
-            None => false,
-        }
+        self.focused_child_ptr().is_some()
     }
 
     /// 聚焦内容子组件的软键盘类型（1=单行 2=多行 3=数字 4=密码，0=无），供 registry 写入 ime_mode
@@ -825,7 +842,7 @@ impl Drawer {
         if !self.is_visible {
             return 0;
         }
-        if let Some(wp) = self.focused_child.as_ref() {
+        if let Some(wp) = self.focused_child_ptr() {
             if let Ok(w) = wp.lock() {
                 return crate::component::widget::widget_trait::ime_mode_of_widget(&**w);
             }
@@ -835,7 +852,7 @@ impl Drawer {
 
     /// 光标闪烁帧驱动（转发给聚焦的文本输入），返回是否有可见性变化需重绘
     pub fn tick_cursor(&mut self) -> bool {
-        let wp = match self.focused_child.as_ref() {
+        let wp = match self.focused_child_ptr() {
             Some(w) => w.clone(),
             None => return false,
         };
@@ -914,6 +931,33 @@ impl Widget for Drawer {
         }
         ids
     }
+    /// M34·H2 交出内容子件（供 registry 在一次事件派发内将其**临时主表化**）：
+    /// 宿主不感知子件类型，registry 拿到子件后走那条已给 35+ 组件条了分支的通用链，
+    /// 因而抽屉里不再需要逐类型 downcast 转发（也自动能用上子件自己的下拉/日期浮层）。
+    fn host_content_children(&self) -> Vec<(u64, WidgetPtr)> {
+        self.content_children.iter().map(|dc| (dc.id, dc.widget.clone())).collect()
+    }
+
+    /// 命中口径与 [`Self::hit_content_child`] 逐字一致：子件坐标已是窗口绝对坐标
+    ///（= 面板原点 + `base_x/base_y`，见 [`Self::position_children`]），无需再加宿主偏移。
+    fn host_content_hit(&self, x: f32, y: f32) -> bool {
+        if !self.is_visible {
+            return false;
+        }
+        self.content_children.iter().any(|dc| {
+            let cx = self.x + dc.base_x;
+            let cy = self.y + dc.base_y;
+            x >= cx && x <= cx + dc.w && y >= cy && y <= cy + dc.h
+        })
+    }
+
+    /// 面板矩形（不含遮罩）：滚轮/悬停据此判定是否进入作用域——遮罩上的滚轮不该抢子件的滚动。
+    fn host_panel_contains(&self, x: f32, y: f32) -> bool {
+        self.is_visible
+            && x >= self.x && x <= self.x + self.width
+            && y >= self.y && y <= self.y + self.height
+    }
+
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;
