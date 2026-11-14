@@ -9,7 +9,6 @@ use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_graphics::basic_shape::circle::Circle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
@@ -203,25 +202,23 @@ impl Widget for RadioGroup {
             let cy = iy + ih / 2.0;
             let r = self.radio_size;
 
-            // 1. 绘制外圈背景填充
+            // 1. 绘制外圈背景填充——走主题 `radio_unselected_bg`（浅主题 = 白、深主题 = 深灰）。
+            //    悬停不再改变背景亮度（无专属主题字段），仅以边框颜色变化提供反馈，保持主题一致。
             let bg_circle = Circle::new(cx, cy, r);
-            let bg_color = if is_item_hovered {
-                Color::rgb(50, 50, 58)
-            } else {
-                Color::rgb(38, 38, 44)
-            };
-            let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(bg_color)));
+            let bg_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.radio_unselected_bg)));
             render.draw_shape(Shape::Circle(ShapeAttr(bg_circle, bg_draw_attr)));
 
-            // 2. 绘制外圈边框（1px 细线）
+            // 2. 绘制外圈边框（1px 细线）——优先级：`self.border_color`（DSL 显式声明）> 选中 > 悬停 > 常态；
+            //    后三档全部读主题（`radio_selected_dot` / `radio_border_focused` / `radio_border_normal`），
+            //    不再硬编 rgb()，保证浅底上能看见「白圈 + 深字」、深色下同样自适应。
             let border_color = if let Some(ref color) = self.border_color {
                 parse_color(color).unwrap_or(theme.radio_border_normal)
             } else if is_selected {
                 theme.radio_selected_dot
             } else if is_item_hovered {
-                Color::rgb(120, 120, 130)
+                theme.radio_border_focused
             } else {
-                Color::rgb(80, 80, 90)
+                theme.radio_border_normal
             };
             let ring_circle = Circle::new(cx, cy, r);
             let ring_draw_attr = DrawAttr::new()
@@ -237,20 +234,14 @@ impl Widget for RadioGroup {
                 render.draw_shape(Shape::Circle(ShapeAttr(dot_circle, dot_draw_attr)));
             }
 
-            // 4. 绘制文本（文本视觉中心与圆心对齐）
+            // 4. 绘制文本（文本视觉中心与圆心对齐）——走主题 `radio_text_color`（浅主题 = 深字、深主题 = 浅字），
+            //    选中/悬停不再以文本亮度变体（无专属主题字段），选中信号已由内点与边框承担。
             let text_x = cx + r + 4.0;
             // 与 Label 的 VAlign::Center 一致：text_y = center_y - font_size / 2
             let text_y = cy - self.font_size / 2.0;
-            let text_color = if is_selected {
-                Color::rgb(235, 235, 235)
-            } else if is_item_hovered {
-                Color::rgb(210, 210, 215)
-            } else {
-                Color::rgb(185, 185, 190)
-            };
             let text = Text::new(text_x as i32, text_y as i32, option.label.clone())
                 .with_font(Font::new(theme.font_family.clone(), self.font_size));
-            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            let text_draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.radio_text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, text_draw_attr)));
         }
     }

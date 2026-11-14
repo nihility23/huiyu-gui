@@ -148,8 +148,10 @@ pub struct Chart {
     pub categories: Vec<String>,
     /// 主数据系列（逗号分隔数值）
     pub values: Vec<f32>,
-    /// 第二数据系列（柱线叠加图的折线部分）
+    /// 第二数据系列（柱线叠加图的折线部分；折线图可与 values 同层叠加为多系列）
     pub values2: Vec<f32>,
+    /// 第三数据系列（折线图三线叠加、与 values/values2 同层；其它图类当前忽略）
+    pub values3: Vec<f32>,
     /// 散点数据 (x, y) 对；为空时散点图退化为 序号-数值 作点
     pub points: Vec<(f32, f32)>,
     /// 自定义系列色（colors 属性解析结果，空则用默认调色板）
@@ -162,6 +164,8 @@ pub struct Chart {
     pub series_name: Option<String>,
     /// 第二系列名称（柱线叠加折线部分图例）
     pub series_name2: Option<String>,
+    /// 第三系列名称（折线图三线叠加图例）
+    pub series_name3: Option<String>,
     /// 是否在数据点旁显示数值文本
     pub show_value: bool,
     /// 数值标签位置（柱体上面/条形右端=Outside，柱体内部/条形内部=Inside）
@@ -189,12 +193,14 @@ impl Chart {
             categories: Vec::new(),
             values: Vec::new(),
             values2: Vec::new(),
+            values3: Vec::new(),
             points: Vec::new(),
             colors: Vec::new(),
             background_color: Color::rgb(255, 255, 255),
             max_value: None,
             series_name: None,
             series_name2: None,
+            series_name3: None,
             show_value: true,
             value_position: ValuePosition::Outside,
             center_text: None,
@@ -216,7 +222,10 @@ impl Chart {
         }
     }
 
-    /// 数值轴上限：max-value 覆盖 > 数据最大值（含 values2），规整为"漂亮"数
+    /// 数值轴上限：max-value 覆盖 > 数据最大值（含 values/values2/values3），
+    /// 以约 5 段为目标 step-based 规整（[nice_axis_max]）。旧实现直接取 [nice_number] 会
+    /// 把 6552 拉到 10000（上半图留大片空白）、把 140 拉到 200；新算法保持“整 tick 刻度”前提下
+    /// 量级不变（6552 → 7000、140 → 140、37 → 40），实际数据贴顶。
     fn axis_max(&self, series: &[f32]) -> f32 {
         if let Some(m) = self.max_value {
             if m > 0.0 {
@@ -224,7 +233,25 @@ impl Chart {
             }
         }
         let raw = series.iter().cloned().fold(f32::MIN, f32::max);
-        nice_number(raw)
+        nice_axis_max(raw)
+    }
+
+    /// 折线图多系列采集器：按声明顺序返回非空系列（values/values2/values3），供
+    /// `render_line` 逐条绘制 + `draw_legend` 逐条命名。多于三项需额外扩展时只修改本处。
+    fn line_series(&self) -> Vec<&[f32]> {
+        [&self.values[..], &self.values2[..], &self.values3[..]]
+            .into_iter().filter(|s| !s.is_empty()).collect()
+    }
+
+    /// 折线图多系列命名器：与 [line_series] 同下标取 `series-name` / `series-name2` / `series-name3`，
+    /// 缺省回退 `"系列N"`。命名与数据下标一一对应，无数据的中间位不占用图例位。
+    fn line_series_names(&self) -> Vec<String> {
+        let names = [&self.series_name, &self.series_name2, &self.series_name3];
+        let datas = [&self.values, &self.values2, &self.values3];
+        datas.iter().enumerate()
+            .filter(|(_, d)| !d.is_empty())
+            .map(|(i, _)| names[i].clone().unwrap_or_else(|| format!("系列{}", i + 1)))
+            .collect()
     }
 
     /// 半透明色（雷达/折线区域填充用）
@@ -251,6 +278,33 @@ fn nice_number(x: f32) -> f32 {
         10.0
     };
     nf * base
+}
+
+/// 数值轴上限规整：以约 5 段为目标选 step（step 取 1/2/5×10^n）后向上取整到 step 的倍数。
+///
+/// 与 [nice_number] 区别：后者将「数据最大值」直接拉到 1/2/5×10^n（将 6552 → 10000 上半图
+/// 大片空白）；本函数仅约束「刻度间隔」而不强制上限为 nice 数、实际上限 = `⌈raw/step⌉·step`
+///（将 6552 → 7000、将 140 → 140、将 83 → 100、将 37 → 40），既保证标签为整又贴顶不留白。
+fn nice_axis_max(raw: f32) -> f32 {
+    if raw <= 0.0 {
+        return 1.0;
+    }
+    let target_ticks = 5.0f32;
+    let step_raw = raw / target_ticks;
+    let exp = step_raw.log10().floor();
+    let base = 10f32.powf(exp);
+    let f = step_raw / base;
+    let nf = if f < 1.5 {
+        1.0
+    } else if f < 3.0 {
+        2.0
+    } else if f < 7.0 {
+        5.0
+    } else {
+        10.0
+    };
+    let step = nf * base;
+    (raw / step).ceil() * step
 }
 
 /// 数值标签格式化：整数值不带小数点
@@ -550,32 +604,58 @@ impl Chart {
         }
     }
 
-    /// 折线统计图
+    /// 折线统计图（支持 N 系列叠加：values / values2 / values3 非空项依次取调色板颜色）
+    ///
+    /// 多系列共享同一类目轴与数值轴：x 位置按「非空系列中最长长度 n」均分，系列长度不足
+    /// 时末尾直接短截（常见场景为 3 系列与 categories 同长）。数值轴上限 = 三系列合并最大值，
+    /// 经 [nice_axis_max] 约 5 段 step 规整（避免 6552 拉到 10000）。图例仅在≥ 2 个非空
+    /// 系列 或 单系列带 series-name 时输出（与历史行为一致）。
     fn render_line(&self, render: &mut dyn Render) {
         let plot = self.plot_area(48.0, 26.0);
-        let n = self.values.len();
+        let series_refs = self.line_series();
+        if series_refs.is_empty() {
+            return;
+        }
+        let n = series_refs.iter().map(|s| s.len()).max().unwrap_or(0);
         if n == 0 {
             return;
         }
-        let axis_max = self.axis_max(&self.values);
+        // 合并三系列作为数值轴上限参系，避免单系列归一时另一系列贴顶超出
+        let merged: Vec<f32> = series_refs.iter().flat_map(|s| s.iter().cloned()).collect();
+        let axis_max = self.axis_max(&merged);
         draw_cartesian(render, &plot, axis_max);
 
+        // x 中心：长度 n 均匀铺满 plot 内宽度（单点居中）
         let centers: Vec<f32> = if n == 1 {
             vec![plot.left + plot.w() / 2.0]
         } else {
             (0..n).map(|i| plot.left + plot.w() * i as f32 / (n as f32 - 1.0)).collect()
         };
-        let ys: Vec<f32> = self.values.iter()
-            .map(|v| plot.bottom - v.max(0.0) / axis_max * plot.h())
-            .collect();
-        draw_polyline(render, &centers, &ys, self.palette(0));
-        // 数值标签：每个数据点上方（与柱状图一致复用位置语义，Inside 对折线无意义仍按外侧）
-        if self.show_value {
-            for (i, v) in self.values.iter().enumerate() {
-                draw_text_center(render, centers[i], ys[i] - 16.0, fmt_num(*v), 10.0, LABEL_COLOR);
+
+        // 逐系列绘制：同一坐标下 palette(i) 配色 + 可选数值标签
+        for (si, sref) in series_refs.iter().enumerate() {
+            let color = self.palette(si);
+            let ys: Vec<f32> = sref.iter()
+                .map(|v| plot.bottom - v.max(0.0) / axis_max * plot.h())
+                .collect();
+            let xs = &centers[..ys.len().min(centers.len())];
+            draw_polyline(render, xs, &ys, color);
+            if self.show_value {
+                for (i, v) in sref.iter().enumerate() {
+                    if i < centers.len() && i < ys.len() {
+                        draw_text_center(render, centers[i], ys[i] - 16.0, fmt_num(*v), 10.0, LABEL_COLOR);
+                    }
+                }
             }
         }
         draw_category_labels(render, &plot, &self.categories, &centers);
+
+        // 图例：多于 1 个系列时自动开启；单系列仅在用户声明 series-name 时才开（避免无意义图例）
+        let multi = series_refs.len() > 1;
+        let named = self.series_name.is_some() || self.series_name2.is_some() || self.series_name3.is_some();
+        if multi || named {
+            self.draw_legend(render, plot.right);
+        }
     }
 
     /// 雷达图
@@ -748,7 +828,7 @@ impl Chart {
         }
     }
 
-    /// 顶部右对齐图例（柱线叠加 / 带系列名的散点）
+    /// 顶部右对齐图例（柱线叠加 / 带系列名的散点 / 多系列折线）
     fn draw_legend(&self, render: &mut dyn Render, right: f32) {
         // (颜色, 文本, 是否折线样式标记)
         let items: Vec<(Color, String, bool)> = match self.chart_type {
@@ -756,6 +836,14 @@ impl Chart {
                 (self.palette(0), self.series_name.clone().unwrap_or_else(|| "柱状".to_string()), false),
                 (self.palette(1), self.series_name2.clone().unwrap_or_else(|| "折线".to_string()), true),
             ],
+            // 折线图多系列：非空 values/values2/values3 逐项入图例，命名取 `line_series_names`；
+            // 标记样式统一为 `true`（线段 + 中点小圆），与图例内内定义一致。
+            ChartType::Line => {
+                let names = self.line_series_names();
+                self.line_series().iter().enumerate()
+                    .map(|(i, _)| (self.palette(i), names.get(i).cloned().unwrap_or_default(), true))
+                    .collect()
+            }
             ChartType::Scatter | ChartType::Bubble => self.series_name.clone()
                 .map(|n| vec![(self.palette(0), n, false)])
                 .unwrap_or_default(),
@@ -1478,6 +1566,10 @@ impl Widget for Chart {
                 self.values2 = split_numbers(value);
                 return;
             }
+            "values3" => {
+                self.values3 = split_numbers(value);
+                return;
+            }
             "points" => {
                 self.points = split_points(value);
                 return;
@@ -1605,6 +1697,67 @@ mod tests {
         assert_eq!(nice_number(140.0), 200.0);
         assert_eq!(nice_number(4.6), 5.0);
         assert_eq!(nice_number(0.0), 1.0);
+    }
+
+    /// `nice_axis_max` 新轴上限：以约 5 段为目标选 step（1/2/5×10^n）后 ceil 到 step 的倍数。
+    /// 与 [nice_number] 旧行为对比：6552 旧 10000→新 7000，上半图不再大片空白；
+    /// 140 旧 200→新 140（step=20 直接贴顶），与 37 旧 50→新 40 同理；100、500 本身在 step 上保持不动。
+    #[test]
+    fn nice_axis_max_targets_5_ticks_and_ceil_to_step() {
+        assert_eq!(nice_axis_max(6552.0), 7000.0);
+        assert_eq!(nice_axis_max(140.0), 140.0);
+        assert_eq!(nice_axis_max(37.0), 40.0);
+        assert_eq!(nice_axis_max(83.0), 100.0);
+        assert_eq!(nice_axis_max(4.6), 5.0);
+        assert_eq!(nice_axis_max(100.0), 100.0);
+        assert_eq!(nice_axis_max(500.0), 500.0);
+        assert_eq!(nice_axis_max(0.0), 1.0);
+        assert_eq!(nice_axis_max(-1.0), 1.0);
+    }
+
+    /// `axis_max()` 方法接入新规整：无 max-value 覆盖时走 nice_axis_max；有 max-value 时直接返回。
+    #[test]
+    fn axis_max_uses_step_ceil_when_no_override() {
+        let mut chart = Chart::new(0.0, 0.0, 300.0, 200.0);
+        chart.values = vec![6000.0, 6552.0, 5200.0];
+        assert_eq!(chart.axis_max(&chart.values.clone()), 7000.0);
+        // max-value 显式覆盖时不受 nice_axis_max 影响
+        chart.max_value = Some(12345.0);
+        assert_eq!(chart.axis_max(&chart.values.clone()), 12345.0);
+    }
+
+    /// 折线图多系列采集器：values/values2/values3 非空项按声明顺序入选，空项跳过。
+    /// 中途缺位不影响后面系列进入（如 values + values3 而无 values2）。
+    #[test]
+    fn line_series_collects_non_empty_in_order() {
+        let mut chart = Chart::new(0.0, 0.0, 300.0, 200.0);
+        assert!(chart.line_series().is_empty());
+        chart.values = vec![1.0, 2.0];
+        assert_eq!(chart.line_series(), vec![[1.0, 2.0].as_slice()]);
+        chart.values2 = vec![3.0, 4.0];
+        chart.values3 = vec![5.0, 6.0];
+        assert_eq!(
+            chart.line_series(),
+            vec![[1.0, 2.0].as_slice(), [3.0, 4.0].as_slice(), [5.0, 6.0].as_slice()]
+        );
+        // 中途缺位（values2 空）仍可取到 values3
+        let mut c2 = Chart::new(0.0, 0.0, 300.0, 200.0);
+        c2.values = vec![1.0];
+        c2.values3 = vec![3.0];
+        assert_eq!(c2.line_series(), vec![[1.0].as_slice(), [3.0].as_slice()]);
+    }
+
+    /// 多系列命名器：与 [line_series] 同下标取 series-name / -2 / -3，缺省回退 `"系列N"`。
+    #[test]
+    fn line_series_names_defaults_when_unset() {
+        let mut chart = Chart::new(0.0, 0.0, 300.0, 200.0);
+        chart.values = vec![1.0];
+        chart.values2 = vec![2.0];
+        chart.values3 = vec![3.0];
+        assert_eq!(chart.line_series_names(), vec!["系列1", "系列2", "系列3"]);
+        chart.series_name = Some("12ECG".to_string());
+        chart.series_name3 = Some("15ECG".to_string());
+        assert_eq!(chart.line_series_names(), vec!["12ECG", "系列2", "15ECG"]);
     }
 
     #[test]

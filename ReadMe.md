@@ -146,6 +146,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 文本测量 measure_text | [label.md](huiyu-gui/documents/label.md#文本测量measure_text命令式) | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle`（复用 `content_size_with_context` 同一布局侧估算出口、不写第二套；面向 `wrap_content` 调试与自绘预排，**非像素级真机度量**）；配合通用 `elide` / `max-lines`（M35·P2/P4）；示例页 `ac/text_overflow` |
 | 键盘导航 焦点链 | [focus_navigation.md](huiyu-gui/documents/focus_navigation.md) | 通用 `focusable` / `tab-index` + Tab/Shift-Tab 焦点遍历 + `global_api::focus_next()/focus_prev()/focused_widget_id()` 门面（可聚焦件白名单写死、文本编辑器放行 Tab 缩进、模态焦点域封闭与归还含嵌套、`focus_ring_color` 走主题色）；示例页 `ac/focus_accessibility`（M33·K1/K2） |
 | 声明式 Action | [action.md](huiyu-gui/documents/action.md) | 视图内保留标签 `Action { id / text / shortcut / on-trigger }` + 消费点 `action: "save"`（Button/MenuItem/ToolButton 三引用折叠进**同一 handler + 同一快捷键**，快捷键复用既有全局表）；`Action` 走 `RESERVED_TAGS` 非可视件通道；示例页 `ac/focus_accessibility`（M33·K3） |
+| 状态机 / 声明式过渡 / 隐式动画 | [visual_state.md](huiyu-gui/documents/visual_state.md) | 视图内保留标签 `VisualState { name / when / <覆盖块> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }`（宿主按**命名状态自我切换**、跃变时对数值/颜色**声明式补间**、隐式动画让宿主属性写入**自动过渡**；`when` 复用 M25 唯一求值器、V5 绑定优先、高频轮零补间；三标签走 `RESERVED_TAGS` 非可视件通道、仅作用宿主自身）；示例页 `ac/state_machine`（M26·V1-V4） |
 | 无障碍查询（仅数据面） | [accessibility.md](huiyu-gui/documents/accessibility.md) | 通用 `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` 门面（源树遍历投影、`accessible-hidden` 子树不进树；**不含 UIA/AX/ATK 平台原生桥**）；示例页 `ac/focus_accessibility`（M33·K4） |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
@@ -3811,7 +3812,7 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 
 完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（**当前进行中：
 M29 · 布局能力补齐**（G0/G1/G1b/G1c/G3 已于 2026-11-11 交付归档，G2/G4/G7 已于 2026-11-13 交付、G1b 余项同批补齐，M29 仅剩 G5/G6）与 **M39 · 条件分支指令
-if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）、**M33 · 键盘导航、声明式动作与无障碍最小集**（2026-11-14 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期）；
+if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）、**M33 · 键盘导航、声明式动作与无障碍最小集**（2026-11-14 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期）、**M26 · 状态机与隐式动画**（2026-11-14 交付 V1-V6 + 五处同步，实机项 `[~]` 保留）；
 **M25 · 表达式绑定与字段级最小回灌**已于 2026-11-13 关闭，整章归档
 [RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)；
 2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力
@@ -3939,11 +3940,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   各条含「触发来源 / 现状核实（带行号）/ 条目 / 可执行判据 / 五处同步适用性 / 边界与不做」。
   批次通用口径（五处同步适用性判法、与 M25 的依赖、既有定案不复推清单）与建议开工顺序见
   [Roadmap.md · 对照 QML 盘点立项批次](huiyu-gui/roadmap/Roadmap.md#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)
-- **M26 · 状态机与隐式动画（P0，待开工）**：`VisualState` / `VisualStateTransition` / `ImplicitAnimation`
-  三新件；补间**复用既有 `PropertyAnimation` 执行器**，只新增「赋值拦截 + 按 (target, property) 查声明表」，
-  且高频写入路径（Scroll/Drag/Input）一律不补间。注意 DSL 不复用已被占用的 `#[state]` 宏语义，
-  并与语义正交的 `BehaviorAnimation`（源量联动映射）显式区分命名。
-  见 [Roadmap.md · M26](huiyu-gui/roadmap/Roadmap.md#m26--状态机与隐式动画p0待开工)
+- **M26 · 状态机与隐式动画（P0，已完成 V1-V6 交付 2026-11-14）**：本轮交付 **V1 声明与作用域**（`VisualState{name/when/覆盖块}` + `VisualStateTransition{from/to/property/duration/easing}` + `ImplicitAnimation{property/duration/easing}` 三保留标签，`when` 走 M25 `eval_binding_expr` 单一入口，`reconcile_states` 以 `&mut dyn FnMut` 闭包桥接不建第二求值器）、**V2/V3 跃变→属性下发**（复用 `set_widget_attr` + `attr_value_memo` 同值短路，命中过渡且可补间且非高频 ⇒ 起 `StateTween`；未命中 ⇒ 立即赋值）、**V4 隐式动画拦截**（`set_widget_attr` 写入处拦一刀，高频轮直接落终值，判据唯一复用 `callback_pump::is_high_frequency`）、**V5 绑定优先**（同属性两写入方并存 ⇒ `warn_state_conflict_once` 去重告警 + 跳过、绑定赢）、**V6 五处同步**（catalog `RESERVED_TAGS` + `documents/visual_state.md` + `SUMMARY.md` + 两处交叉引用 + ReadMe/ReadMe-en 门面表 + 演示页 `ac/state_machine` 三分区）。执行器**不新造**（`PropertyAnimation` 内新增 `TweenValue` Num/Rgba + `parse_tween_value`，与既有 `EasingCurve` 同一套时间轴）。偏差登记：颜色交叉淡入本轮纳入、文本内容立即、`Opacity` 本轮不接、`VisualState` 仅作用宿主自身（不支持命名后代 `target:` 叠加）；与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动/跨件映射/命名状态自我切换）。无头判据 1-5 全绿，实机项 `[~]` 保留。见 [Roadmap.md · M26](huiyu-gui/roadmap/Roadmap.md#m26--状态机与隐式动画p0已完成v1-v6-已交付-2026-11-14) 与 [visual_state.md](huiyu-gui/documents/visual_state.md)
 - **M27 · Loader 动态装载与按需实例化（P0，待开工）**：运行期按 `active: {{}}` 装载/卸载 `.ui` 子树，
   未激活不建 widget、不请求资源；装载必须复用 `build_widgets_recursive`（含四处绑定登记点），
   卸载必须与 `attr_bindings` / `field_attrs` 成对失效（泄漏判据：反复装卸 1000 次无单调增长）。

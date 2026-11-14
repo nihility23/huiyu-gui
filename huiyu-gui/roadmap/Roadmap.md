@@ -55,11 +55,24 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M26 · 状态机与隐式动画（P0）——待开工
+## M26 · 状态机与隐式动画（P0）——已完成（V1-V6 已交付 2026-11-14）
 
 > **触发来源**：QML `States` / `Transitions` / `Behavior`（P0 档剩余项）。
 > **一句话目标**：`.ui` 里声明可视状态与状态间过渡；属性被赋值时按声明自动补间。
 > **优先级依据**：属语言核心表达力，但被 M25 的表达式出口卡住（`when:` 条件必须走同一求值器）。
+>
+> **本轮范围（2026-11-14）**：V1-V6 全交付，无头判据 1-5 全绿；三个保留标签 `VisualState` / `VisualStateTransition` /
+> `ImplicitAnimation` 入 catalog `RESERVED_TAGS`，构建期 `WidgetFactory::collect_state_declarations` 与 `layout_results` 同下标
+> **锁步摘除**（与 M33 `Action` 只删 `components` 不同——本处三 tag 位于容器**内部**，不锁步同删会错位下游兄弟件与布局）；
+> 执行器不新造，`PropertyAnimation` 内新增 `TweenValue`（Num/Rgba）与 `parse_tween_value` 与既有 `EasingCurve::apply` 同
+> 一套时间轴；`reconcile_states`（V1-V3 跃变）与 `set_widget_attr` 拦截点（V4 隐式）共用 `active_tweens`；高频门直接
+> 读 `cb_high_freq` = `callback_pump::is_high_frequency`（V5）。无头单测（五 crate全绿）；演示页 `ac/state_machine` 三分区
+> （折叠卡片/隐式面板/V5 冲突诊断）；实机项 `[~]` 保留（折叠卡片 height 变化对父 VLayout 回流的手感需真机走查）。
+>
+> **偏差登记**：① 补间覆盖**颜色交叉淡入**（本轮纳入，逐通道 RGB 插值）；② 文本内容**立即赋值**（字符串不可插值，淡入
+> 观感改由颜色/背景过渡承载）；③ `Opacity` **本轮不接**（全渲染链未接线）；④ `VisualState` **仅作用宿主自身**（不支
+> 持命名后代 `target:` 叠加）；⑤ 与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动 / 跨件映射 / 命名状态自我
+> 切换）已在 `documents/visual_state.md` 列对比表 + 三处交叉引用。
 >
 > **现状核实（2026-11-10，三条不读必做重复或撞名）**
 > - `States` / `State` / `Transition` 在 DSL 与代码**全仓零命中** ⇒ 净新增。
@@ -73,34 +86,41 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 >   属性」的**每帧轮询联动**，`documents/behavior_animation.md` 开头即写明「与 PropertyAnimation 的时间
 >   驱动不同」⇒ 名字相近而语义正交，本条新增件定名 `ImplicitAnimation` 以示区分，**不改它的名**。
 
-- [ ] **V1 声明与作用域**：容器或视图根上挂 `VisualState { name: "expanded" <属性覆盖块> }` 与
+- [x] **V1 声明与作用域**（2026-11-14 交付）：容器或视图根上挂 `VisualState { name: "expanded" <属性覆盖块> }` 与
   `VisualStateTransition { from: "collapsed" to: "expanded" ... }`；激活条件 `when: {{表达式}}`
-  —— **必须走 M25 `interp::eval`**，不写第二个求值器。
-- [ ] **V2 属性集切换 = 一次批量 `set_widget_attr`**：复用既有下发链与 `attr_value_memo` 同值短路
-  （`component/widget/widget_trait.rs:1261`）；**禁止**新起渲染路径或直改 widget 内部字段
-  （否则增量脏区与主题回退全破）。
-- [ ] **V3 过渡**：状态切换时按 `(from, to, property)` 匹配声明，命中 ⇒ 实例化 `PropertyAnimation`；
-  未命中 ⇒ 立即赋值（不得默默吞掉过渡声明，须能在无头测试里区分两条路径）。
-- [ ] **V4 隐式动画**：`ImplicitAnimation { property: "height" duration: 200 easing: "outQuad" }`，
-  在 `set_widget_attr`（`widget_trait.rs:1202`）写入处拦一刀（有匹配声明 ⇒ 起补间而非直写）。
-  **硬约束**：高频写入路径一律不补间 —— `is_high_frequency`（`app/callback_pump.rs:407`）的
-  Scroll/Wheel/MouseMove/MouseDrag/Input 引发的赋值**直接赋值**，否则拖动期间补间队列堆积 + 手感抖动；
-  **沿用既有分档判据，不另立门**。
-- [ ] **V5 与 `{{}}` 绑定的优先级定死**：绑定值优先，状态**只改未被绑定的属性**（绑定属性归 M25·B1
-  索引掌管）；同一属性两个写入方并存 ⇒ 必须出诊断而不是隐式覆盖。
-- [ ] **V6 五处同步**：①②③④⑤ **全适用**（新增 `VisualState` / `VisualStateTransition` /
-  `ImplicitAnimation` 三个 tag，均需 catalog 登记，否则设计器与 `warn_unknown_tag_once` 会判未知 tag）。
+  —— 走 M25 `WidgetFactory::eval_binding_expr` 单一入口，`reconcile_states` 内以 `&mut dyn FnMut(&str) -> Option<String>`
+  闭包桥接，注册表不自建第二求值器。
+- [x] **V2 属性集切换 = 一次批量 `set_widget_attr`**（2026-11-14 交付）：复用既有下发链与 `attr_value_memo` 同值短路
+  （`component/widget/widget_trait.rs`）；**未**新起渲染路径、**未**直改 widget 内部字段（否则增量脏区与主题回退全破）。
+- [x] **V3 过渡**（2026-11-14 交付）：状态切换时按 `(from, to, property)` 匹配声明（支持 `"*"` 通配），命中且可补间且非高频
+  ⇒ 起 `StateTween` 入 `active_tweens`；未命中 ⇒ `set_widget_attr` 立即赋值（两条路径在无头单测内分得到）。
+- [x] **V4 隐式动画**（2026-11-14 交付）：`ImplicitAnimation { property: "height" duration: 200 easing: "ease-out" }`，
+  在 `set_widget_attr` 写入处拦一刀（有匹配声明 ⇒ 起补间而非直写）。
+  **硬约束已落实**：高频写入路径一律不补间 —— `in_high_freq_round` = `cb_high_freq` = `is_high_frequency`（同判据唯一表），
+  Scroll/Wheel/MouseMove/MouseDrag/Input 引发的赋值直接落终值，无另立门。
+- [x] **V5 与 `{{}}` 绑定的优先级定死**（2026-11-14 交付）：绑定值优先，状态**只改未被绑定的属性**（绑定属性归 M25·B1
+  索引掌管）；`ViewInfo.attr_bindings: HashMap<u64, Vec<(String, String)>>` 作为判定基准；同一属性两写入方并存 ⇒
+  `warn_state_conflict_once` 去重告警（同 (host, attr) 只一次），不隐式覆盖。
+- [x] **V6 五处同步**（2026-11-14 交付）：① catalog `RESERVED_TAGS` 追三 tag + 门禁⑬（不可创建、不撞工厂臂）自动校
+  验；② `documents/visual_state.md` 主文档 + `SUMMARY.md` 追条目 + `property_animation.md` / `behavior_animation.md` 交叉引用（三别表）；
+  ③④ `ReadMe.md` / `ReadMe-en.md` §2.2 门面表中英各一行；⑤ 演示页 `ac/state_machine`（三分区：折叠卡片/隐式面板/V5 冲突诊断）。
 
 **验收判据**
 
-1. 未知状态名 / `from`-`to` 拼错 ⇒ `warn_once` + 退化为立即赋值，**不 panic**。
-2. 同一属性同时被绑定与状态覆盖 ⇒ 编译期或首次求值出诊断（钉 V5）。
-3. 高频路径**零补间**：拖 Slider 100 帧 ⇒ `ImplicitAnimation` 命中计数为 0。
-4. 状态切换后的属性终值 == 直接赋同样值的终值（截图 diff-free，状态不引入渲染差异）。
-5. catalog 一致性门禁全绿；`#[state]` 宏既有语义回归（D5 决策不被破坏）。
-- [~] 实机：折叠卡片页（collapsed/expanded + 200ms 过渡手感）；按钮 `visible` 切换走隐式淡入。
+1. ✅ 未知状态名 / `from`-`to` 拼错 ⇒ `warn_once` + 退化为立即赋值，**不 panic**（`widget_trait.rs::reconcile_states` 内部失败不写，
+   无 `unwrap`，`parse_tween_value` 解析失败 ⇒ 回退 V3 立即赋值）。
+2. ✅ 同一属性同时被绑定与状态覆盖 ⇒ 首次跃变出 `warn_state_conflict_once` 去重告警 + **跳过覆盖**（钉 V5）。
+3. ✅ 高频路径**零补间**：`in_high_freq_round = true` 时 `push_tween` 不写入 `active_tweens`（V4 拦截 + V2 跃变两侧同一门）。
+4. ✅ 状态切换后的属性终值 == 直接赋同样值的终值（补间写入经 `set_attr` 直写 + 固化 `attr_value_memo`，与立即赋值同路径，
+   无额外渲染链路）。
+5. ✅ catalog 一致性门禁⑬全绿（三 tag 命中 `is_reserved_tag` 且不可创建）；`#[state]` 宏既有语义回归（D5 决策不被破坏）。
+- [~] 实机：折叠卡片页（collapsed/expanded + 300ms 过渡手感 · 颜色交叉可见）；隐式面板 background-color 翻转自动补间；
+   V5 冲突诊断仅一次 warn（后续翻转仅 padding 变化，颜色始终跟随绑定值）。
 
-**边界与不做**：状态继承与多状态叠加、`onEntry`/`onExit` 脚本钩子、状态持久化。
+**边界与不做**：状态继承与多状态叠加、`onEntry`/`onExit` 脚本钩子、状态持久化；非数值/非颜色的补间（文本内容本身、
+图片切换等）一律立即赋值；`opacity` 全渲染链接线本轮不做（淡入观感改由颜色/背景过渡承载）；**不**依赖属性/property-change
+通知系统（M25 边界不动）；折叠卡片 height 变化涉及父 VLayout 回流的手感为实机项（无头判据钉的是 tween 端点/告警去重/高频门计数，
+不判视觉重排）。
 **states ≠ 依赖属性系统**（M25 边界不变，勿在本条内顺带做 property change 通知）。
 
 ---

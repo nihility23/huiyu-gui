@@ -289,6 +289,7 @@ HLayout {
 
 ## 相关组件
 
+- [状态机与隐式动画 visualState](visual_state.md)（**三别**：BehaviorAnimation = 每帧轮询、**源件**采集量实时驱动**目标件**（跨件）；visual_state = 宿主按**命名状态跃变**切换自身属性 + 隐式动画自动过渡）
 - [PropertyAnimation 属性动画](property_animation.md)
 - [FrameAnimation 帧动画](frame_animation.md)
 - [ScrollView 滚动视图](scrollview.md)

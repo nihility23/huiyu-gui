@@ -21,6 +21,7 @@
 - [颜色表示 color](color.md)
 - [属性动画 propertyAnimation](property_animation.md)
 - [行为联动动画 behaviorAnimation](behavior_animation.md)
+- [状态机与隐式动画 visualState](visual_state.md)
 - [路径动画 pathAnimation](path_animation.md)
 - [键盘焦点导航 focusNavigation](focus_navigation.md)
 - [声明式动作 action](action.md)

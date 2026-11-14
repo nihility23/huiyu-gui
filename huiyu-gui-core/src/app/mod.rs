@@ -11,6 +11,10 @@ pub mod app;
 /// 供 `Button`/`MenuItem`/`ToolButton` 以 `action:` 引用同一 id ⇒ 同一 handler + 同一快捷键。
 /// 边界（非可视件、随进程存续不随视图销毁反注册）见模块头。
 pub mod action;
+/// M26 状态机与隐式动画：DSL 结构标签 `VisualState`/`VisualStateTransition`/`ImplicitAnimation`
+/// 的构建期数据模型（三定义结构 + 跃变/隐式匹配助手）。解析与摘除在 `widget_factory::collect_state_declarations`，
+/// 运行期驱动在 `widget_trait::WidgetRegistry`（`reconcile_states` / 隐式动画拦截）。边界见模块头。
+pub mod state;
 /// M23·G8-B 显式后台执行形态（`Task::of(..).done(..).start(闭包)` 两段式）：把同步烧 CPU 的
 /// 长活儿移出 UI 线程，结果经 `UiMessage::TaskDone` 投回 UI 泵、由 done 段（普通回调）写回模型。
 /// 边界铁律、平台差别与那处已知语义代价（done 不保证排在同视图后续点击之后）见模块头。

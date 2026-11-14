@@ -802,6 +802,29 @@ pub struct WidgetRegistry {
     /// 与该浮层的可聚焦件作用域；Tab 遍历在栈非空时**封闭**于栈顶作用域、关闭时**归还** opener 焦点。
     /// 用栈天然支持嵌套（两层 Dialog 各压各弹）。
     modal_stack: Vec<ModalFrame>,
+    // ============================= M26 状态机与隐式动画 =============================
+    //
+    // 以下四个声明表由 `WidgetFactory::register_view_with_box` 经 `collect_state_declarations` 构建期
+    // 摘除解析后写入（`set_state_declarations`），按**宿主 widget id** 分组。⚠ [`Self::clear`] 不清这四张表：
+    // resize/热重载走 `build_widgets_for_view_sync` 传入的 `view_info.components` 已不含结构标签、且复用同一
+    // registry Arc，若随 `clear()` 抹掉则重建后声明丢失、状态机永久失效。宿主 id = `Component.id`（跨重建稳定）。
+    /// 宿主 id → 命名视觉状态列表（声明顺序即优先级，`reconcile_states` 取首个 `when` 为真者）。
+    visual_states: HashMap<u64, Vec<crate::app::state::VisualStateDef>>,
+    /// 宿主 id → 状态跃变过渡列表（跃变时逐覆盖属性匹配 `from`/`to`/`property`）。
+    state_transitions: HashMap<u64, Vec<crate::app::state::StateTransitionDef>>,
+    /// 宿主 id → 隐式动画列表（`set_widget_attr` 写入时匹配 `property`）。
+    implicit_anims: HashMap<u64, Vec<crate::app::state::ImplicitAnimDef>>,
+    /// 宿主 id → `(属性名 → 基态字面量)`：补间 `from` 与状态回基态的回落来源（`attr_value_memo` 未命中时）。
+    state_base_values: HashMap<u64, HashMap<String, String>>,
+    /// 每宿主上一激活状态名（`None` = 基态）。`reconcile_states` 据此判跃变；同样不随 `clear()` 清，
+    /// 使 resize 后仍记得当前态、不重复下发。
+    active_state: HashMap<u64, Option<String>>,
+    /// 在途补间（状态过渡 + 隐式动画共用一条时间轴），由 `tick_loading_widgets` 每帧驱动。
+    /// 随 `clear()` 清空（整树重建 = 新实例，旧补间目标已失效）。
+    active_tweens: Vec<StateTween>,
+    /// 本轮是否处于高频回调派发中（= `callback_pump::is_high_frequency`）：为真时状态过渡与隐式
+    /// 动画一律落立即赋值、不起补间（V4「高频零补间」）。由 `invoke_callback` 前后置/清。
+    pub(crate) in_high_freq_round: bool,
 }
 
 /// M24·E1 某组件的冒泡阻断范围（`stop_propagation_config` 的值域）。
@@ -837,6 +860,62 @@ pub struct ModalFrame {
     pub source_id: u64,
     pub opener_focus: Option<u64>,
     pub scope_ids: Vec<u64>,
+}
+
+/// M26：一条在途补间（状态过渡与隐式动画共用）。与 `PropertyAnimation` 同一 `EasingCurve`+时间轴口径，
+/// 但轻量为「向宿主某属性写值」——不建可视件。由 `tick_loading_widgets` 每帧按 `now_ms` 推进：
+/// `progress = (now_ms - start_ms) / duration_ms`（钳到 1），经 `easing.apply` 得缓动进度，对 `from`/`to`
+/// 两个 [`TweenValue`] 逐帧插值写回目标件；`progress>=1` 即完成并从 `active_tweens` 移除、终值固化进 `attr_value_memo`。
+pub struct StateTween {
+    /// 目标宿主 widget id。
+    pub target: u64,
+    /// 目标属性名。
+    pub attr: String,
+    /// 起始值（已从字符串解析）。
+    pub from: crate::component::widget::property_animation::TweenValue,
+    /// 目标值（已解析）。
+    pub to: crate::component::widget::property_animation::TweenValue,
+    /// 补间时长（毫秒）。
+    pub duration_ms: u64,
+    /// 缓动曲线。
+    pub easing: crate::component::widget::property_animation::EasingCurve,
+    /// 起补时刻（`tick_loading_widgets` 首次见到的 `now_ms`；0 = 尚未锚定）。
+    pub start_ms: u64,
+}
+
+/// M26·V1：把 `when` 经唯一求值器得到的字符串折成布尔真值。口径对齐 `interp::truth`（求值失败由
+/// 调用侧的 `None` 分支处理 ⇒ 不激活）：空串 / `"false"`（不分大小写）为假；可转数者按 `!= 0`；
+/// 其余非空串（含比较/逻辑表达式求出的 `"true"`）为真。仅依赖视图字段真值，不引入第二求值器。
+fn when_truthy(val: &str) -> bool {
+    let t = val.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("false") {
+        return false;
+    }
+    if let Ok(n) = t.parse::<f64>() {
+        return n != 0.0;
+    }
+    true
+}
+
+/// M26·V5：「状态覆盖与 `{{}}` 绑定争同一属性」的去重告警表（同 `(host, attr)` 只 `warn` 一次，
+/// 口径对齐 [`warn_unknown_tag_once`]，避免每轮跃变刷屏）。
+static STATE_CONFLICT_WARNED: once_cell::sync::Lazy<std::sync::RwLock<HashSet<String>>> =
+    once_cell::sync::Lazy::new(|| std::sync::RwLock::new(HashSet::new()));
+
+/// 某宿主某属性同时被状态覆盖块与 `{{}}` 绑定声明时告警一次（绑定优先、状态让位）。
+fn warn_state_conflict_once(host: u64, attr: &str) {
+    let key = format!("{host}\u{1}{attr}");
+    let need_warn = {
+        let mut set = STATE_CONFLICT_WARNED.write().unwrap();
+        set.insert(key)
+    };
+    if need_warn {
+        tracing::warn!(
+            "M26·V5: 宿主 {} 的属性 `{}` 同时被 VisualState 覆盖块与模板绑定声明——绑定优先，状态覆盖已跳过（不生效）",
+            host,
+            attr
+        );
+    }
 }
 
 // ==================== M33·K1 焦点链（纯函数，供无头单测与运行期共用）====================
@@ -1389,7 +1468,238 @@ impl WidgetRegistry {
             focus_source: Vec::new(),
             focused_id: None,
             modal_stack: Vec::new(),
+            // M26 状态机与隐式动画：声明表按宿主 id 分组、不随 clear() 清；active_tweens 随重建清空。
+            visual_states: HashMap::new(),
+            state_transitions: HashMap::new(),
+            implicit_anims: HashMap::new(),
+            state_base_values: HashMap::new(),
+            active_state: HashMap::new(),
+            active_tweens: Vec::new(),
+            in_high_freq_round: false,
         }
+    }
+
+    /// M26：写入构建期摘除解析的状态机/隐式动画声明（`WidgetFactory::register_view_with_box` 调用）。
+    /// 整表覆盖（同一 registry 重建时声明不变，但热重载可能改了 .ui ⇒ 以最新解析为准）；
+    /// `active_state` 仅剔除已不再声明的宿主（保留仍存活宿主的上一态，避免 resize 后重复下发），
+    /// `active_tweens` 不在此动（由 `clear`/`drop_widgets` 管）。
+    pub fn set_state_declarations(&mut self, c: crate::app::state::CollectedStates) {
+        self.visual_states = c.visual_states;
+        self.state_transitions = c.transitions;
+        self.implicit_anims = c.implicit;
+        self.state_base_values = c.host_base;
+        // 剪掉不再声明状态的宿主之上一激活态（仍声明者保留）。
+        self.active_state.retain(|host, _| self.visual_states.contains_key(host));
+    }
+
+    // ============================= M26·运行期：状态重评估 + 补间承载 =============================
+
+    /// 取宿主某属性的「当前值字符串」：`attr_value_memo`（同值短路表、天然当前值）优先，
+    /// 未命中回落构建期捕获的基态字面量 `state_base_values[host][attr]`（`create_widget` 不走
+    /// `set_widget_attr`、故未下发过的属性 memo 为空，必须靠基态兜底）。
+    fn current_attr_str(&self, host: u64, attr: &str) -> Option<String> {
+        if let Some(v) = self.attr_value_memo.get(&(host, attr.to_string())) {
+            return Some(v.clone());
+        }
+        self.state_base_values
+            .get(&host)
+            .and_then(|m| m.get(attr))
+            .cloned()
+    }
+
+    /// 解析补间两端：仅当 `attr` 的 kind 为可补间（数值 / 颜色）且 `from`/`to` 均解析成功、且**同型**
+    /// （同为 `Num` 或同为 `Rgba`）时返回 `Some`；否则 `None` ⇒ 调用方落「立即赋值」不补间。
+    /// 数值端点已剥离单位后缀（见 [`parse_tween_value`]），故 `400px` ↔ `200px` 之类可正常插值。
+    fn tween_endpoints(&self, from_str: &str, to_str: &str, attr: &str) -> Option<(
+        crate::component::widget::property_animation::TweenValue,
+        crate::component::widget::property_animation::TweenValue,
+    )> {
+        use crate::component::widget::property_animation::{parse_tween_value, TweenValue};
+        let kind = crate::catalog::guess_kind(attr);
+        let from = parse_tween_value(kind, from_str)?;
+        let to = parse_tween_value(kind, to_str)?;
+        match (&from, &to) {
+            (TweenValue::Num(_), TweenValue::Num(_)) | (TweenValue::Rgba(_), TweenValue::Rgba(_)) => {
+                Some((from, to))
+            }
+            _ => None,
+        }
+    }
+
+    /// 起一条补间入 `active_tweens`（`start_ms = 0` 表尚未锚定，由 `tick_loading_widgets` 首帧置当前时刻）。
+    fn push_tween(
+        &mut self,
+        target: u64,
+        attr: &str,
+        from: crate::component::widget::property_animation::TweenValue,
+        to: crate::component::widget::property_animation::TweenValue,
+        duration_ms: u64,
+        easing: crate::component::widget::property_animation::EasingCurve,
+    ) {
+        self.active_tweens.push(StateTween {
+            target,
+            attr: attr.to_string(),
+            from,
+            to,
+            duration_ms,
+            easing,
+            start_ms: 0,
+        });
+    }
+
+    /// 为某次属性写入尝试起隐式补间（V4：`set_widget_attr` 命中 `implicit_anims` 时调用）。
+    /// 返回 `true` = 已起补间（调用方**不再立即写**）；`false` = 不该补间（高频轮 / 无隐式声明 /
+    /// 非可补间属性 / 值未变），调用方照常立即写。
+    /// 高频门（判据唯一、复用 M33 现成表）：`in_high_freq_round` 为真 ⇒ 一律落立即赋值。
+    pub(crate) fn maybe_start_implicit_tween(&mut self, host: u64, attr: &str, to_str: &str) -> bool {
+        if self.in_high_freq_round {
+            return false;
+        }
+        // 命中宿主在该属性上声明的隐式动画（`property` 空 = 匹配任意）。
+        let Some(def) = self
+            .implicit_anims
+            .get(&host)
+            .and_then(|list| list.iter().find(|d| d.matches(attr)).cloned())
+        else {
+            return false;
+        };
+        let Some(from_str) = self.current_attr_str(host, attr) else {
+            return false;
+        };
+        // 值未变 ⇒ 无补间必要（交调用方走 memo 同值短路）；逐字比较字符串，避免解析歧义。
+        if from_str == to_str {
+            return false;
+        }
+        match self.tween_endpoints(&from_str, to_str, attr) {
+            Some((from, to)) => {
+                self.push_tween(host, attr, from, to, def.duration_ms, def.easing);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// M26·V1/V2/V3：逐宿主重评估视觉状态、把跃变结果下发到宿主自身属性。
+    ///
+    /// - `eval`：**唯一求值器**桥接（其体即 `WidgetFactory::eval_binding_expr`），既求 `when` 条件、
+    ///   也解析动态覆盖值（`{{...}}`）；注册表不自建第二求值器。
+    /// - `is_bound`：判 `(host, attr)` 是否有 `{{}}` 绑定（V5 绑定优先），由调用侧从 `ViewInfo.attr_bindings` 快照提供。
+    ///
+    /// 流程：求首个 `when` 为真的状态（全假 ⇒ 基态 `None`）→ 与 `active_state[host]` 比对判跃变 →
+    /// 对「旧态覆盖 ∪ 新态覆盖」的每个属性：V5 绑定赢则跳过；命中 `state_transitions` 且可补间且非高频
+    /// ⇒ 起补间入 `active_tweens`（V2，不立即写）；否则经 `set_widget_attr` 立即赋值（V3，文本 / 未命中 / 高频）。
+    /// 有任一写入 / 起补 ⇒ 返回 `true`（触发脏）。首次见到的宿主仅登记基线、不重复下发。
+    pub fn reconcile_states(
+        &mut self,
+        eval: &mut dyn FnMut(&str) -> Option<String>,
+        is_bound: &dyn Fn(u64, &str) -> bool,
+    ) -> bool {
+        use crate::app::state::VisualStateDef;
+        let mut changed = false;
+        let hosts: Vec<u64> = self.visual_states.keys().copied().collect();
+        for host in hosts {
+            // 克隆本宿主状态定义，结束对 `self` 的不可变借用后再下发。
+            let states: Vec<VisualStateDef> =
+                self.visual_states.get(&host).cloned().unwrap_or_default();
+            // V1：求首个 `when` 为真的状态名；无 `when` / 全假 ⇒ 基态 `None`。
+            let mut new_state: Option<String> = None;
+            for sd in &states {
+                if let Some(cond) = &sd.when {
+                    if let Some(val) = eval(cond) {
+                        if when_truthy(&val) {
+                            new_state = Some(sd.name.clone());
+                            break;
+                        }
+                    }
+                }
+            }
+            let known = self.active_state.contains_key(&host);
+            let old_state = self.active_state.get(&host).cloned().flatten();
+            // 未跃变 ⇒ 跳过（稳态每轮回调不重复下发）。
+            if known && new_state == old_state {
+                continue;
+            }
+            // 首次登记基线：新态为基态 ⇒ 建件时 DSL 字面量已生效、无需下发。
+            if !known {
+                self.active_state.insert(host, new_state.clone());
+                if new_state.is_none() {
+                    continue;
+                }
+            }
+            let old_for_apply: Option<String> = if known { old_state } else { None };
+
+            // 下发属性集合 = 旧态覆盖 ∪ 新态覆盖（回基态时把旧态覆盖项复位到基态字面量）。
+            let overrides_of = |name: &Option<String>| -> Vec<(String, String)> {
+                match name {
+                    Some(n) => states
+                        .iter()
+                        .find(|s| &s.name == n)
+                        .map(|s| s.overrides.clone())
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                }
+            };
+            let new_over = overrides_of(&new_state);
+            let old_over = overrides_of(&old_for_apply);
+            let mut attrs: Vec<String> = Vec::new();
+            for (a, _) in &old_over {
+                if !attrs.contains(a) {
+                    attrs.push(a.clone());
+                }
+            }
+            for (a, _) in &new_over {
+                if !attrs.contains(a) {
+                    attrs.push(a.clone());
+                }
+            }
+            let transitions = self.state_transitions.get(&host).cloned().unwrap_or_default();
+
+            for attr in attrs {
+                // V5：绑定优先——该属性若有 `{{}}` 绑定 ⇒ 去重告警 + 跳过（绑定赢，状态让位）。
+                if is_bound(host, &attr) {
+                    warn_state_conflict_once(host, &attr);
+                    continue;
+                }
+                // 目标值：新态覆盖则用新值；否则复位到基态字面量（旧态曾覆盖、新态不含此属性）。
+                let target_str = match new_over.iter().find(|(a, _)| *a == attr) {
+                    Some((_, v)) => Some(v.clone()),
+                    None => self
+                        .state_base_values
+                        .get(&host)
+                        .and_then(|m| m.get(&attr))
+                        .cloned(),
+                };
+                let Some(target_str) = target_str else { continue };
+                // 动态覆盖值（含 `{{}}`）经唯一求值器解析为字面量；解析失败 ⇒ 跳过该属性。
+                let target_val = if target_str.contains("{{") {
+                    match eval(&target_str) {
+                        Some(s) => s,
+                        None => continue,
+                    }
+                } else {
+                    target_str
+                };
+                // from = 当前值（memo 优先，回落基态）。
+                let from_str = self.current_attr_str(host, &attr).unwrap_or_else(|| target_val.clone());
+                // V2：非高频 + 命中过渡 + 可补间 ⇒ 起补间（不立即写）。
+                if !self.in_high_freq_round {
+                    if let Some(t) =
+                        transitions.iter().find(|t| t.matches(old_for_apply.as_deref(), new_state.as_deref(), &attr))
+                    {
+                        if let Some((from, to)) = self.tween_endpoints(&from_str, &target_val, &attr) {
+                            self.push_tween(host, &attr, from, to, t.duration_ms, t.easing);
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+                // V3：立即赋值（未命中过渡 / 非可补间 / 高频 / 文本内容）。
+                self.set_widget_attr(host, &attr, &target_val);
+                changed = true;
+            }
+            self.active_state.insert(host, new_state);
+        }
+        changed
     }
 
     pub fn set_reverse_bindings(&mut self, bindings: HashMap<u64, String>) {
@@ -1565,6 +1875,11 @@ impl WidgetRegistry {
         self.stop_propagation_config.clear();
         // 主树徽标收集表随整树清空复位：残留 id 指向旧实例（get 落空虽无害，但会无界增长）。
         self.badge_mark_widget_ids.borrow_mut().clear();
+        // M26：在途补间随整树重建清空（旧补间目标已失效）；⚠ 状态声明表 visual_states/
+        // state_transitions/implicit_anims/state_base_values/active_state **故意不清**——resize/热重载传入
+        // 的 view_info.components 已不含结构标签、不会重跑 collect，若在此抹除则重建后声明永久丢失。
+        self.active_tweens.clear();
+        self.in_high_freq_round = false;
     }
 
     /// 返回需要处理鼠标移动的 widget id 列表（懒计算并缓存）。
@@ -1806,6 +2121,12 @@ impl WidgetRegistry {
                 return;
             }
             _ => {}
+        }
+        // M26·V4 隐式动画拦截：宿主自身经 `set_widget_attr` 写入「已声明 `ImplicitAnimation` 且可补间」
+        // 的属性、且非高频轮 ⇒ 起补间入 `active_tweens`、**不立即写**（值未变 / 非可补间 / 无声明
+        // ⇒ 返回 false、照常立即写）。仅对进主表的宿主生效（穿透内部件的兵底路径不参与隐式补间）。
+        if self.widgets.contains_key(&id) && self.maybe_start_implicit_tween(id, attr_name, value) {
+            return;
         }
         if let Some(widget_ptr) = self.widgets.get(&id) {
             let mut float_visible: Option<bool> = None;
@@ -2525,6 +2846,11 @@ impl WidgetRegistry {
         if !self.anim_widget_ids.is_empty() {
             return true;
         }
+        // M26：在途状态过渡 / 隐式动画补间需逐帧推进（否则 `tick_loading_widgets` 不会被调用、
+        // 补间卡在首帧）。无可视动画件但仍有 tween 在跑时，靠本门保持 `LoadingTick` 节拍。
+        if !self.active_tweens.is_empty() {
+            return true;
+        }
         // ScrollView 内部可能含有 Loading / 不确定态 Progress，这些子组件不在顶层
         // anim_widget_ids 中；若不检查，LoadingTick 会直接跳过、内部动画不会旋转。
         for widget in self.widgets.values() {
@@ -3110,6 +3436,56 @@ impl WidgetRegistry {
             if advanced {
                 has_anim = true;
                 self.dirty_widgets.insert(aid);
+            }
+        }
+
+        // M26：驱动在途状态过渡 / 隐式动画补间——按 `now_ms` 推进进度、缓动插值写回宿主属性。
+        // 与 `PropertyAnimation` 共用同一 `EasingCurve` + 时间轴口径，但目标是「宿主某属性写值」而非可视件。
+        // 首帧锚定 `start_ms`；`progress>=1` 即完成并从 `active_tweens` 移除。写回走 `set_attr` 直写 + 固化
+        // `attr_value_memo` + 标脏，**不走** `set_widget_attr`（避开隐式拦截二次起补）。目标件已消失 ⇒ 丢弃该补间。
+        if !self.active_tweens.is_empty() {
+            let mut idx = 0usize;
+            while idx < self.active_tweens.len() {
+                let pending_start = self.active_tweens[idx].start_ms;
+                let start = if pending_start == 0 {
+                    self.active_tweens[idx].start_ms = now_ms;
+                    now_ms
+                } else {
+                    pending_start
+                };
+                let dur = self.active_tweens[idx].duration_ms;
+                let easing = self.active_tweens[idx].easing;
+                let from = self.active_tweens[idx].from;
+                let to = self.active_tweens[idx].to;
+                let tid = self.active_tweens[idx].target;
+                let tattr = self.active_tweens[idx].attr.clone();
+                let raw = if dur == 0 {
+                    1.0
+                } else {
+                    (now_ms.saturating_sub(start) as f32) / (dur as f32)
+                };
+                let raw = raw.clamp(0.0, 1.0);
+                let cur = from.lerp(&to, easing.apply(raw));
+                let finished = raw >= 1.0;
+                let val_str = cur.to_attr_string();
+                if self.widgets.contains_key(&tid) {
+                    if let Some(wptr) = self.widgets.get(&tid) {
+                        if let Ok(mut w) = wptr.lock() {
+                            w.set_attr(&tattr, &val_str);
+                        }
+                        self.attr_value_memo.insert((tid, tattr), val_str);
+                        self.dirty_widgets.insert(tid);
+                        has_anim = true;
+                    }
+                    if finished {
+                        self.active_tweens.remove(idx);
+                    } else {
+                        idx += 1;
+                    }
+                } else {
+                    // 目标件已随子树重建消失：丢弃补间，不前进 idx（remove 后后继元素自然前移）。
+                    self.active_tweens.remove(idx);
+                }
             }
         }
 
@@ -16618,6 +16994,9 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(vals) = get_attr_string(component, "values2") {
                 chart.values2 = split_numbers(&vals);
             }
+            if let Some(vals) = get_attr_string(component, "values3") {
+                chart.values3 = split_numbers(&vals);
+            }
             if let Some(pts) = get_attr_string(component, "points") {
                 chart.points = split_points(&pts);
             }
@@ -16635,6 +17014,9 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(name) = get_attr_string(component, "series-name2") {
                 chart.series_name2 = Some(name);
+            }
+            if let Some(name) = get_attr_string(component, "series-name3") {
+                chart.series_name3 = Some(name);
             }
             if let Some(sv) = get_attr_bool(component, "show-value") {
                 chart.show_value = sv;

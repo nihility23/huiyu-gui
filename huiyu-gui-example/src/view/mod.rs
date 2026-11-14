@@ -27,6 +27,8 @@ pub mod settings;
 pub mod conditional_branch;
 // M33 键盘导航 / 声明式动作 / 无障碍 实机页（焦点链 Tab/Shift-Tab + 模态封闭归还 + Action 三消费 + 无障碍树读数，五处同步的 ⑤）
 pub mod focus_accessibility;
+// M26 状态机与隐式动画实机页（VisualState 折叠 + VisualStateTransition 数值/颜色补间 + ImplicitAnimation 拦截 set_widget_attr + V5 绑定优先去重告警，五处同步的 ⑤）
+pub mod state_machine;
 pub mod layout_parity;
 // M29·G1c 主轴分布与 gravity 简写实机页（justify-content 六档 + gravity 逐轴回落链，五处同步的 ⑤）
 pub mod layout_justify;

@@ -395,6 +395,85 @@ impl Widget for PropertyAnimation {
     }
 }
 
+// ============================= M26·通用补间值模型（仅供状态过渡 / 隐式动画复用）=============================
+//
+// 既有 DSL `PropertyAnimation { from/to/... }` 走的是 `f32` 几何/路径/3D 通路（逐字不变），
+// 本段新增一个**内部轻量**的值模型，让 M26 的状态过渡（`VisualStateTransition`）与隐式动画
+// （`ImplicitAnimation`）能对「任意数值属性」与「颜色属性」共用同一套 `EasingCurve` + 时间轴插值，
+// 而不新造可视件、不改公开动画组件语义。执行仍以注册表内的 `active_tweens` 承载（复用 tick 思路）。
+
+/// M26：补间可承载的值——纯数值 或 RGBA（逐通道，各分量归一 0.0~1.0）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TweenValue {
+    /// 数值属性（x/y/width/height 及任意可 `set_attr` 的数值）。
+    Num(f32),
+    /// 颜色属性（`*-color`/`background` 等），逐通道线性插值。
+    Rgba([f32; 4]),
+}
+
+impl TweenValue {
+    /// 在 `self`→`target` 间按缓动后进度 `e`（∈[0,1]）插值。
+    /// 双方类型不一致时保守返回 `target`（不 panic；类型由属性名判定，正常路径必同型）。
+    pub fn lerp(&self, target: &TweenValue, e: f32) -> TweenValue {
+        match (self, target) {
+            (TweenValue::Num(a), TweenValue::Num(b)) => TweenValue::Num(a + (b - a) * e),
+            (TweenValue::Rgba(a), TweenValue::Rgba(b)) => {
+                let mut out = [0.0f32; 4];
+                for i in 0..4 {
+                    out[i] = a[i] + (b[i] - a[i]) * e;
+                }
+                TweenValue::Rgba(out)
+            }
+            _ => *target,
+        }
+    }
+
+    /// 把插值结果格式化成 `set_attr` 可消费的字符串：数值走 `{}`，颜色走 `#rrggbb`（带透明度时 `#rrggbbaa`）。
+    pub fn to_attr_string(&self) -> String {
+        match self {
+            TweenValue::Num(v) => format!("{}", v),
+            TweenValue::Rgba(c) => {
+                let ch = |x: f32| (x * 255.0).round().clamp(0.0, 255.0) as u8;
+                let (r, g, b, a) = (ch(c[0]), ch(c[1]), ch(c[2]), ch(c[3]));
+                if a >= 255 {
+                    format!("#{:02x}{:02x}{:02x}", r, g, b)
+                } else {
+                    format!("#{:02x}{:02x}{:02x}{:02x}", r, g, b, a)
+                }
+            }
+        }
+    }
+}
+
+/// M26：把 `set_attr` 侧的字符串按属性值类型解析为 `TweenValue`。
+///
+/// - 颜色（[`AttrKind::Color`]）走框架唯一颜色口 [`crate::ui::builder::parse_color`]（含 `#rgb`/
+///   `#rrggbb`/`#rrggbbaa`/命名色），失败即返回 `None`（调用方落「立即赋值」，不补间）。
+/// - 其余尝试按数值解析：**剥离可选单位后缀**（`px`/`hx`/`dp`/`pt`/`%`）后取前导数字
+///   （覆盖 DSL 字面量 `400px`、基态回读值等带单位形态）；不可解析者（文本/枚举/布尔）
+///   返回 `None` ⇒ 交调用方立即赋值。
+pub fn parse_tween_value(attr_kind: crate::catalog::AttrKind, s: &str) -> Option<TweenValue> {
+    if matches!(attr_kind, crate::catalog::AttrKind::Color) {
+        let c = crate::ui::builder::parse_color(s)?;
+        return Some(TweenValue::Rgba([
+            c.red as f32 / 255.0,
+            c.green as f32 / 255.0,
+            c.blue as f32 / 255.0,
+            c.alpha as f32 / 255.0,
+        ]));
+    }
+    // 数值：取前导 `[+-]?数字/小数点` 片段，天然剥掉尾部单位字母/`%` 与前置空白。
+    let t = s.trim();
+    let end = t
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+'))
+        .unwrap_or(t.len());
+    let num = &t[..end];
+    if num.is_empty() {
+        return None;
+    }
+    num.parse::<f32>().ok().map(TweenValue::Num)
+}
+
 /// M8·E1：AnimatableProperty 新增 3D 变体的 from_str / is_entity3d 行为测试。
 #[cfg(test)]
 mod e1_tests {
@@ -452,5 +531,68 @@ mod e1_tests {
         assert!(AP::PositionZ.is_entity3d());
         assert!(AP::Scale.is_entity3d());
         assert!(AP::Rotate.is_entity3d());
+    }
+}
+
+/// M26：`TweenValue` 颜色逐通道插值端点/中值 + `parse_tween_value` 行为测试。
+#[cfg(test)]
+mod m26_tween_tests {
+    use super::*;
+    use crate::catalog::AttrKind;
+
+    #[test]
+    fn num_lerp_endpoints_and_mid() {
+        let a = TweenValue::Num(0.0);
+        let b = TweenValue::Num(100.0);
+        assert_eq!(a.lerp(&b, 0.0), TweenValue::Num(0.0));
+        assert_eq!(a.lerp(&b, 1.0), TweenValue::Num(100.0));
+        assert_eq!(a.lerp(&b, 0.5), TweenValue::Num(50.0));
+    }
+
+    #[test]
+    fn rgba_lerp_is_per_channel() {
+        // 黑 → 白，中值应逐通道 = 0.5。
+        let black = TweenValue::Rgba([0.0, 0.0, 0.0, 1.0]);
+        let white = TweenValue::Rgba([1.0, 1.0, 1.0, 1.0]);
+        let mid = black.lerp(&white, 0.5);
+        if let TweenValue::Rgba(c) = mid {
+            for i in 0..3 {
+                assert!((c[i] - 0.5).abs() < 1e-5, "通道 {} 中值应 0.5，实际 {}", i, c[i]);
+            }
+            assert!((c[3] - 1.0).abs() < 1e-5);
+        } else {
+            panic!("应为 Rgba");
+        }
+    }
+
+    #[test]
+    fn parse_color_and_roundtrip_format() {
+        let red = parse_tween_value(AttrKind::Color, "#ff0000").unwrap();
+        assert_eq!(red, TweenValue::Rgba([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(red.to_attr_string(), "#ff0000");
+        // 命名色也走同一口。
+        let blue = parse_tween_value(AttrKind::Color, "blue").unwrap();
+        assert_eq!(blue.to_attr_string(), "#0000ff");
+    }
+
+    #[test]
+    fn parse_number_and_reject_non_numeric() {
+        assert_eq!(parse_tween_value(AttrKind::Length, "120"), Some(TweenValue::Num(120.0)));
+        assert_eq!(parse_tween_value(AttrKind::Number, "0.5"), Some(TweenValue::Num(0.5)));
+        // 带单位后缀（DSL 字面量 / 基态回读常见）⇒ 剥离单位后取数值。
+        assert_eq!(parse_tween_value(AttrKind::Length, "400px"), Some(TweenValue::Num(400.0)));
+        assert_eq!(parse_tween_value(AttrKind::Percent, "50%"), Some(TweenValue::Num(50.0)));
+        // 文本/非数值 ⇒ None（交调用方立即赋值）。
+        assert_eq!(parse_tween_value(AttrKind::Text, "hello"), None);
+        // 非法颜色串 ⇒ None。
+        assert_eq!(parse_tween_value(AttrKind::Color, "not-a-color"), None);
+    }
+
+    #[test]
+    fn mismatched_kinds_fall_back_to_target() {
+        let a = TweenValue::Num(1.0);
+        let b = TweenValue::Rgba([0.0, 0.0, 0.0, 1.0]);
+        // 类型不一致（异常路径）⇒ 保守取 target、不 panic。
+        assert_eq!(a.lerp(&b, 0.3), b);
     }
 }

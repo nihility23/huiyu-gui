@@ -926,6 +926,42 @@ impl WidgetFactory {
         // 运行期回退路径）。门关时两档的计时都是 0，不多付一次时钟读。
         let (replay, attr_us, layout_us) =
             WidgetFactory::apply_callback_replay(view_id, crate::common::perf::replay_strict()).await;
+        // M26·V1-V5：回调可能改了模型字段 ⇒ 重评各宿主视觉状态、按跃变把覆盖块下发到宿主自身。
+        // 高频判据复用本轮已算的 `cb_high_freq`（唯一高频表）：高频轮内状态过渡与隐式动画
+        // 一律落立即赋值、零补间（此门由 `reconcile_states` 内部读 `in_high_freq_round` 执行）。
+        {
+            // 阶段1：短读 VIEW_REGISTRY 一次性快照（view_ref / widget_registry Arc / (widget,attr) 绑定集）后释放。
+            let (re_view_ref, re_widget_registry, bound_attrs) = {
+                let vreg = VIEW_REGISTRY.read().unwrap();
+                match vreg.get(view_id) {
+                    Some(vi) => {
+                        let bound: HashSet<(u64, String)> = vi
+                            .attr_bindings
+                            .iter()
+                            .flat_map(|(id, list)| list.iter().map(move |(a, _)| (*id, a.clone())))
+                            .collect();
+                        (vi.get_view_ref(), Some(vi.widget_registry.clone()), bound)
+                    }
+                    None => (None, None, HashSet::new()),
+                }
+            };
+            if let (Some(view_ref), Some(widget_registry)) = (re_view_ref, re_widget_registry) {
+                // 阶段2：让路版取视图锁（此刻回调体已结束、锁应空闲）——供 `when` 与动态覆盖值
+                // 均复用唯一求值器 `eval_binding_expr`，注册表不自建第二求值器。
+                if let Some(v) = Self::lock_for_render(view_id, &view_ref) {
+                    let mut eval = |expr: &str| -> Option<String> {
+                        WidgetFactory::eval_binding_expr(&v, expr)
+                    };
+                    let is_bound =
+                        |id: u64, attr: &str| bound_attrs.contains(&(id, attr.to_string()));
+                    if let Ok(mut reg) = widget_registry.lock() {
+                        reg.in_high_freq_round = cb_high_freq;
+                        let _ = reg.reconcile_states(&mut eval, &is_bound);
+                        reg.in_high_freq_round = false;
+                    }
+                }
+            }
+        }
         CallbackRound {
             cb_us: cb_wall_us,
             cb_cpu_extra,
@@ -2038,7 +2074,7 @@ impl WidgetFactory {
         Self::register_view_with_box("dynamic_view".to_string(), ui_name, view, components, layout_results).await
     }
 
-    pub async fn register_view_with_box(view_name: String, ui_name: String, view: Box<dyn View>, mut components: Vec<Component>, layout_results: Vec<LayoutResult>) -> ViewId {
+    pub async fn register_view_with_box(view_name: String, ui_name: String, view: Box<dyn View>, mut components: Vec<Component>, mut layout_results: Vec<LayoutResult>) -> ViewId {
         // 条件分支指令 `if`/`else-if`/`else` 的构建期折叠（唯一接线点）：把连续条件兄弟折叠成
         // 各分支的 `hidden: {{表达式}}`。此后 `components`（连同写入 `ViewInfo` 的那份）不再含指令
         // 属性，`hidden` 走既有布局绑定反应式通道——故 locate/build/resize/`update_region` 各站点
@@ -2073,6 +2109,14 @@ impl WidgetFactory {
             Self::apply_action_bindings(&mut components);
         }
 
+        // M26 状态机与隐式动画：从树中**与 layout_results 锁步同步摘除**三类结构标签
+        // （`VisualState`/`VisualStateTransition`/`ImplicitAnimation`），解析成按宿主 id 分组的声明。
+        // 必须在 `build_widgets_recursive` 之前——摘除后这些非可视节点不建件、不进焦点链/无障碍树，
+        // 且 components 与 layout_results 仍逐位对齐（见 [`Self::collect_state_declarations`] 头注）。
+        // 摘除后的 `components`（连同写入 `ViewInfo` 的那份）不再含结构标签，故 resize/热重载走
+        // `build_widgets_for_view_sync` 复用同 registry、`clear()` 保留声明字段时不会重复收集。
+        let collected_states = Self::collect_state_declarations(&mut components, &mut layout_results);
+
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
@@ -2089,6 +2133,9 @@ impl WidgetFactory {
             reg.set_reverse_bindings(reverse_bindings);
             // M33·K1：写入焦点链源树快照（折叠后的 `components`），供 registry 现算 Tab 焦点链。
             reg.set_focus_source(&components);
+            // M26：登记状态机/隐式动画声明（按宿主 widget id 分组）——这些字段不随 `clear()` 清空，
+            // 令 resize/热重载整树重建后声明仍在、运行期 `reconcile_states` / 隐式动画拦截照常命中。
+            reg.set_state_declarations(collected_states);
         }
         
         let view_ref = Arc::new(AsyncMutex::new(view));
@@ -4414,6 +4461,203 @@ impl WidgetFactory {
         let shortcut = attr_text(&c.attributes, "shortcut");
         let handler = attr_text(&c.attributes, "on-trigger").unwrap_or_default();
         crate::app::action::ActionDef { id, text, shortcut, handler, owner: owner.to_string() }
+    }
+
+    // ============================= M26 状态机与隐式动画：构建期摘除与解析 =============================
+    //
+    // 与 [`Self::collect_action_definitions`] 同族，但**必须与 `layout_results` 锁步同步摘除**：
+    // `build_widgets_recursive` 对 `components` 与 `layout_results` 做**位置配对** `iter().zip()`，
+    // 且 `layout.id == component.id` 恒成立。`locate` 对每个子节点（含这三个非可视结构 tag）都
+    // 产出一个 `LayoutResult`，故摘除某 component 时必须摘除同下标的 layout，否则后续兄弟全部
+    // 错位一格（把 A 件的布局套到 B 件上）。M33 的 Action 摘除只删 `components` 不删 layout，是因
+    // Action 恒为**最外层叶节点**、错位不显现——本处不可照搬，务必锁步移除二者。
+    //
+    // 宿主归属：状态 tag 的宿主 = **其直接父组件** `Component.id`（= 建件后的 widget id，跨 resize/
+    // 热重载整树重建保持稳定）。故 `CollectedStates` 直接以宿主 id 为键，无需再经名字反查。
+    pub fn collect_state_declarations(
+        components: &mut Vec<Component>,
+        layout_results: &mut Vec<LayoutResult>,
+    ) -> crate::app::state::CollectedStates {
+        let mut out = crate::app::state::CollectedStates::default();
+        // 顶层 siblings 无宿主（视图根 / Window 直属的结构 tag 无法归属到某个可创建件）⇒ 告警丢弃。
+        Self::collect_states_walk(components, layout_results, None, None, &mut out);
+        out
+    }
+
+    /// 逐层锁步摘除三 tag。`host_id`/`host_attrs` = 当前 siblings 列表所属的宿主组件（顶层为 `None`）。
+    /// 命中结构 tag ⇒ 从 `siblings` 与 `layouts` **同下标**移除并解析入 `out`；命中普通件 ⇒ 以其为新宿主
+    /// 递归其 children/子布局（克隆宿主属性表供基态字面量回读，规避同元素 `&mut children` 与 `&attributes` 冲突）。
+    fn collect_states_walk(
+        siblings: &mut Vec<Component>,
+        layouts: &mut Vec<LayoutResult>,
+        host_id: Option<u64>,
+        host_attrs: Option<&HashMap<String, AttrValue>>,
+        out: &mut crate::app::state::CollectedStates,
+    ) {
+        let mut i = 0;
+        while i < siblings.len() {
+            let tag = siblings[i].tag.as_str();
+            let is_structural = matches!(tag, "VisualState" | "VisualStateTransition" | "ImplicitAnimation");
+            if is_structural {
+                let tag_owned = tag.to_string();
+                let node = siblings.remove(i);
+                if i < layouts.len() {
+                    layouts.remove(i);
+                }
+                match host_id {
+                    Some(hid) => match tag_owned.as_str() {
+                        "VisualState" => {
+                            let def = Self::parse_visual_state(&node, host_attrs);
+                            // 顺带登记宿主对每个覆盖键的基态字面量（供回基态 / 补间 from 回落）。
+                            let base = out.host_base.entry(hid).or_default();
+                            for (k, _) in &def.overrides {
+                                if !base.contains_key(k) {
+                                    if let Some(v) =
+                                        host_attrs.and_then(|m| m.get(k)).and_then(Self::override_literal)
+                                    {
+                                        base.insert(k.clone(), v);
+                                    }
+                                }
+                            }
+                            out.visual_states.entry(hid).or_default().push(def);
+                        }
+                        "VisualStateTransition" => {
+                            out.transitions.entry(hid).or_default().push(Self::parse_state_transition(&node));
+                        }
+                        "ImplicitAnimation" => {
+                            out.implicit.entry(hid).or_default().push(Self::parse_implicit_anim(&node));
+                        }
+                        _ => {}
+                    },
+                    // 孤儿结构 tag（顶层 / Window 直属，无宿主可归属）：告警丢弃，不建件、不进注册表。
+                    None => tracing::warn!(
+                        "[M26] 结构标签 `{}` 必须声明在具体容器/视图根内（作为其直接子节点），已忽略孤儿节点",
+                        tag_owned
+                    ),
+                }
+                // 移除后后续元素前移，故不前进 i。
+                continue;
+            }
+            // 普通件：以自身为新宿主递归其子树（其子级若含结构 tag 即归属到本件 id）。
+            let child_host = siblings[i].id;
+            let has_children = !siblings[i].children.is_empty();
+            if has_children {
+                let child_attrs = siblings[i].attributes.clone();
+                let child_layouts = layouts.get_mut(i).map(|l| &mut l.children);
+                match child_layouts {
+                    Some(ly) => {
+                        Self::collect_states_walk(&mut siblings[i].children, ly, Some(child_host), Some(&child_attrs), out);
+                    }
+                    None => {
+                        // layout 与 component 不同构（异常/已被上层截断）：仅在 components 侧摘除，
+                        // 传空 layout 保证不因越界 panic（结构 tag 摘除后 zip 只会少配、不会错配到已存在件）。
+                        let mut empty_layouts: Vec<LayoutResult> = Vec::new();
+                        Self::collect_states_walk(&mut siblings[i].children, &mut empty_layouts, Some(child_host), Some(&child_attrs), out);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    /// 解析 `VisualState` 节点：`name` 取文本；`when` 取绑定原文（裸字段 / `{{expr}}` / 模板 / 布尔字面量）；
+    /// **其余属性** = 覆盖块 `(attr, 字面量)`（跳过 `name`/`when`/`@event`；值经 [`Self::override_literal`] 归一）。
+    fn parse_visual_state(
+        c: &Component,
+        _host_attrs: Option<&HashMap<String, AttrValue>>,
+    ) -> crate::app::state::VisualStateDef {
+        let name = attr_text(&c.attributes, "name").unwrap_or_default();
+        let when = c.attributes.get("when").and_then(Self::binding_raw);
+        let mut overrides = Vec::new();
+        for (k, v) in &c.attributes {
+            if k == "name" || k == "when" || k.starts_with('@') {
+                continue;
+            }
+            if let Some(text) = Self::override_literal(v) {
+                overrides.push((k.clone(), text));
+            }
+        }
+        // 稳定顺序：HashMap 迭代序不定，按属性名排序保证 overrides 下发顺序可预测（测试金标依赖）。
+        overrides.sort();
+        crate::app::state::VisualStateDef { name, when, overrides }
+    }
+
+    /// 解析 `VisualStateTransition` 节点：`from`/`to`（缺省 `"*"`）/`property`（缺省空 = 全部）/
+    /// `duration`（毫秒，缺省 300）/`easing`（缺省 EaseInOut，无法识别落 EaseInOut + 去重告警）。
+    fn parse_state_transition(c: &Component) -> crate::app::state::StateTransitionDef {
+        let from = attr_text(&c.attributes, "from").unwrap_or_else(|| "*".to_string());
+        let to = attr_text(&c.attributes, "to").unwrap_or_else(|| "*".to_string());
+        let property = attr_text(&c.attributes, "property").unwrap_or_default();
+        let duration_ms = Self::attr_duration_ms(c, 300);
+        let easing = Self::attr_easing(c);
+        crate::app::state::StateTransitionDef { from, to, property, duration_ms, easing }
+    }
+
+    /// 解析 `ImplicitAnimation` 节点：`property`（缺省空 = 任意可补间属性）/`duration`/`easing`。
+    fn parse_implicit_anim(c: &Component) -> crate::app::state::ImplicitAnimDef {
+        let property = attr_text(&c.attributes, "property").unwrap_or_default();
+        let duration_ms = Self::attr_duration_ms(c, 200);
+        let easing = Self::attr_easing(c);
+        crate::app::state::ImplicitAnimDef { property, duration_ms, easing }
+    }
+
+    /// 读 `duration`（毫秒）：兼容 `Number(v,_)` 与文本形态；缺失/不可解析 ⇒ 回 `default_ms`。
+    fn attr_duration_ms(c: &Component, default_ms: u64) -> u64 {
+        if let Some(AttrValue::Number(n, _)) = c.attributes.get("duration") {
+            if *n >= 0.0 {
+                return *n as u64;
+            }
+        }
+        if let Some(s) = attr_text(&c.attributes, "duration") {
+            if let Ok(v) = s.trim().parse::<u64>() {
+                return v;
+            }
+        }
+        default_ms
+    }
+
+    /// 读 `easing`：交 [`EasingCurve::from_str`]；缺失/不识别 ⇒ `EaseInOut`（不 panic，去重告警由调用侧从略）。
+    fn attr_easing(c: &Component) -> crate::component::widget::property_animation::EasingCurve {
+        use crate::component::widget::property_animation::EasingCurve;
+        if let Some(s) = attr_text(&c.attributes, "easing") {
+            if let Some(e) = EasingCurve::from_str(&s) {
+                return e;
+            }
+        }
+        EasingCurve::EaseInOut
+    }
+
+    /// 把绑定型属性值归一成「交 [`Self::eval_binding_expr`] 求值」的原文：裸字段（`Interpolation`）保持裸，
+    /// 表达式（`Expression`）包回 `{{}}`，模板/字符串/布尔原样。供 `when` 与动态覆盖值共用。
+    fn binding_raw(v: &AttrValue) -> Option<String> {
+        match v {
+            AttrValue::Interpolation(s) => Some(s.clone()),
+            AttrValue::Expression(s) => Some(format!("{{{{{}}}}}", s)),
+            AttrValue::Template(s) => Some(s.clone()),
+            AttrValue::String(s) => Some(s.clone()),
+            AttrValue::Bool(b) => Some(if *b { "true".to_string() } else { "false".to_string() }),
+            _ => None,
+        }
+    }
+
+    /// 把覆盖块 / 基态的属性值归一为字面量字符串（覆盖 [`AttrValue`] 各字面量形态）；
+    /// 动态绑定形态包回 `{{}}`（由 `reconcile_states` 经唯一求值器就地解析），无法归一者返回 `None` ⇒ 跳过该覆盖项。
+    fn override_literal(v: &AttrValue) -> Option<String> {
+        match v {
+            AttrValue::String(s) => Some(s.clone()),
+            AttrValue::Color(c) => Some(c.clone()),
+            AttrValue::Url(u) => Some(u.clone()),
+            AttrValue::Number(n, unit) => Some(format!("{}{}", n, unit.clone().unwrap_or_default())),
+            AttrValue::Bool(b) => Some(if *b { "true".to_string() } else { "false".to_string() }),
+            AttrValue::MatchParent => Some("match_parent".to_string()),
+            AttrValue::WrapContent => Some("wrap_content".to_string()),
+            AttrValue::Weight(w) => Some(format!("{}", w)),
+            AttrValue::Interpolation(s) => Some(format!("{{{{{}}}}}", s)),
+            AttrValue::Expression(s) => Some(format!("{{{{{}}}}}", s)),
+            AttrValue::Template(s) => Some(s.clone()),
+            // 复合/数组形态（border 简写、values 多值）非单一可补间量 ⇒ 不作为覆盖项。
+            AttrValue::Border(_, _, _) | AttrValue::Values(_) => None,
+        }
     }
 
     /// M33·K3 声明式 Action 的**三消费折叠**：把带 `action:` 引用的 Button/ToolButton/MenuItem/Menu

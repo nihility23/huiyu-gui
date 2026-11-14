@@ -23,6 +23,7 @@
 //! - `ac/launcher` → Repeater 重复器 `ac/repeater`          （VLayout 根，model 绑定 Vec · 委托逐项注入父布局）
 //! - `ac/launcher` → 表达式绑定   `ac/binding_expression`    （VLayout 根，`{{}}` 写算术/比较/三元/函数/模板混排，M25）
 //! - `ac/launcher` → 条件分支指令 `ac/conditional_branch`   （VLayout 根，`if / else-if / else` 兄弟互斥显隐，复用 hidden 通道）
+//! - `ac/launcher` → 状态机与隐式动画 `ac/state_machine`       （VLayout 根，M26·V1-V5：VisualState 折叠 + VisualStateTransition 数值/颜色补间 + ImplicitAnimation + V5 绑定优先）
 //!
 //! 导航约定：统一走 `navigate_to_view`，由**目标视图的根类型**决定导航方式：
 //! 目标是 `Window` 根 → 新开一个顶层窗口；目标是非 `Window` 根（如 `ac/all_components` 的 `VLayout`）
@@ -80,6 +81,8 @@ impl Launcher {
     #[callback] pub async fn goto_settings(&mut self) { enter("ui/ac/settings"); }
     /// 条件分支指令：`if / else-if / else` 兄弟互斥显隐的独立演示页（见 view/conditional_branch.rs）
     #[callback] pub async fn goto_conditional_branch(&mut self) { enter("ui/ac/conditional_branch"); }
+    /// 状态机与隐式动画：VisualState 折叠 + VisualStateTransition 数值/颜色补间 + ImplicitAnimation 拦截 set_widget_attr + V5 绑定优先去重告警的独立演示页（M26·V1-V5，五处同步的 ⑤，见 view/state_machine.rs）
+    #[callback] pub async fn goto_state_machine(&mut self) { enter("ui/ac/state_machine"); }
     /// 键盘导航 / 声明式动作 / 无障碍：Tab/Shift-Tab 焦点链 + 模态封闭归还 + Action 三消费 + 无障碍树读数的独立演示页
     /// （M33，五处同步的 ⑤，见 view/focus_accessibility.rs）
     #[callback] pub async fn goto_focus_accessibility(&mut self) { enter("ui/ac/focus_accessibility"); }

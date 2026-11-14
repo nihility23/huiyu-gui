@@ -76,7 +76,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Canvas", &["background-color", "border-color", "border-radius", "border-width", "id"]),
     pair("Carousel", &["autoplay", "interval"]),
     pair("Cascader", &["placeholder", "value"]),
-    pair("Chart", &["background-color", "bubble-size", "categories", "categories-y", "colors", "matrix", "max-value", "points", "series-name", "series-name2", "show-value", "title", "type", "value-position", "values", "values2"]),
+    pair("Chart", &["background-color", "bubble-size", "categories", "categories-y", "colors", "matrix", "max-value", "points", "series-name", "series-name2", "series-name3", "show-value", "title", "type", "value-position", "values", "values2", "values3"]),
     pair("CheckBox", &["border-color", "border-radius", "border-width", "checked", "color", "disabled", "font-family", "font-size", "font-weight", "size", "text"]),
     pair("Code", &["background-color", "code", "color", "comment-color", "font-family", "font-size", "func-color", "keyword-color", "lang", "language", "line-height", "number-color", "readonly", "read-only", "show-line-numbers", "string-color", "tab-size", "text", "type-color", "value"]),
     // Collapse 的目录项同时登记面板（Collapse）与子项（CollapseItem）可写属性：
@@ -222,6 +222,8 @@ pub const DATA_BOUND: &[&str] = &["List", "Tree", "Table", "Select", "Cascader",
 /// - Select/数据行模板：`Option`/`ListItemLayout`/`TreeItemLayout`/`TableRowLayout`/`TableColumnLayout`/`Column`
 /// - 框架特殊节点：`Window`（根容器）、`Component`（A 通道定义块标签）
 /// - M33·K3 声明式动作：`Action`（widget_factory `collect_action_definitions` 构建期从树摘除、折叠进进程级注册表，非可创建件）
+/// - M26 状态机与隐式动画：`VisualState`/`VisualStateTransition`/`ImplicitAnimation`（widget_factory
+///   `collect_state_declarations` 构建期从树摘除、登记进 `WidgetRegistry`，非可创建件、无工厂臂）
 pub const RESERVED_TAGS: &[&str] = &[
     "Menu", "MenuItem", "MenuSeparator",
     "ToolButton", "SpeedDialItem",
@@ -232,6 +234,10 @@ pub const RESERVED_TAGS: &[&str] = &[
     // M33·K3 声明式动作结构标签：`Action` 构建期被 `collect_action_definitions` 从树中摘除、折叠进
     // 进程级 action 注册表（Button/MenuItem/ToolButton 经 `action:` 引用），非可创建件、无工厂臂。
     "Action",
+    // M26 状态机与隐式动画结构标签：三者构建期被 `collect_state_declarations` 从树中锁步摘除
+    // （同步移除 components 与 layout_results），解析后按宿主绑定名登记进 `WidgetRegistry`，
+    // 运行期由 `reconcile_states` / 隐式动画拦截驱动。均非可创建件、无工厂臂。
+    "VisualState", "VisualStateTransition", "ImplicitAnimation",
 ];
 
 /// 按 tag 查属性登记项。
@@ -341,7 +347,7 @@ pub fn guess_kind(name: &str) -> AttrKind {
     if name == "layer-dock" || name == "layer-strip" {
         return AttrKind::Text;
     }
-    if matches!(name, "text" | "title" | "message" | "content" | "code" | "label" | "prop" | "name" | "id" | "property" | "series-name" | "series-name2" | "field" | "header" | "span-method" | "categories" | "categories-y" | "colors" | "points" | "matrix" | "values" | "values2" | "target-text" | "accessible-name" | "accessible-role" | "action") {
+    if matches!(name, "text" | "title" | "message" | "content" | "code" | "label" | "prop" | "name" | "id" | "property" | "series-name" | "series-name2" | "series-name3" | "field" | "header" | "span-method" | "categories" | "categories-y" | "colors" | "points" | "matrix" | "values" | "values2" | "values3" | "target-text" | "accessible-name" | "accessible-role" | "action") {
         return AttrKind::Text;
     }
     if matches!(name, "value" | "volume" | "opacity" | "interval" | "duration" | "delay" | "fps" | "step" | "count" | "item-count" | "total-frames" | "frames" | "cols" | "rows" | "columns" | "current" | "selected-day" | "year" | "month" | "day" | "tab-size" | "scroll-speed" | "ratio" | "min-ratio" | "max-ratio" | "repeat" | "from" | "to" | "bubble-size" | "max-value" | "header-height" | "row-height" | "item-height" | "item-width" | "item-size" | "button-width" | "action-width" | "checkbox-width" | "indent-width" | "tab-height" | "bar-thickness" | "track-thickness" | "handle-width" | "handle-height" | "radio-size" | "max-files" | "event-throttle" | "tab-index") {

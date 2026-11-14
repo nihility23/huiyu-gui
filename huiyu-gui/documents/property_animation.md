@@ -121,5 +121,6 @@ PropertyAnimation {
 
 ## 相关组件
 
+- [状态机与隐式动画 visualState](visual_state.md)（**三别**：PropertyAnimation = 时间驱动的一次性补间、按 `target` 指向它件；visual_state = 宿主按**命名状态自我切换 + 自我过渡**，无需独立驱动件）
 - [FrameAnimation 帧动画](frame_animation.md)
 - [SpriteAnimation 精灵动画](sprite_animation.md)
