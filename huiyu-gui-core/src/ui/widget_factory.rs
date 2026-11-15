@@ -5905,6 +5905,8 @@ impl WidgetFactory {
                 // Tab 的模板池），若漏入本跳过列表则主递归会对它调 create_widget 落未知分支、
                 // 并继续递归其内 Code 把模板件建进主注册表（覆盖标签条致其不可见）。
                 if (component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate") && !component.children.is_empty() {
+                    // Tab 页内容子件暂传 include_click=false（其不走 HostScope 主表化，旧 value 冒泡口径仍成立）；
+                    // 残留风险见 [`Self::register_dialog_inner_bindings`] 文档末段。
                     Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, false);
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
@@ -6120,8 +6122,13 @@ impl WidgetFactory {
                 // Dialog/Drawer/FloatLayout 是浮层组件：内容子组件由宿主内部创建并持有（不进主 registry、不走主递归），
                 // 但它们的 @change/@input 回调与 {{}} 数据绑定仍需按子组件 id 注册，
                 // 供事件下钻/绑定回推经宿主的 set_inner_widget_attr / find_widget_by_id 命中。
+                // M34·H2 follow-up：`@click` 也按子件 id 直查（include_click=true）。按下落在内容子件上时
+                // 已被 `handle_mouse_click` 门面换进 HostScope 走通用链，链内 Button 只发
+                // `Event::new(Click, 子件 id)`、**value 为空**；宿主 `hit_content_child` 的「value=handler 名」
+                // 冒泡现在只对未换表的面板 chrome/✕/遮罩成立。不登记 (子件 id, Click) ⇒ callback_route
+                // 两条路（id 直查 / value 兜底）都取不到 handler ⇒ 抽屉·对话框里的按钮 @click 静默失效。
                 if !component.children.is_empty() {
-                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, false);
+                    Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, true);
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if component.tag == "Splitter" {
@@ -6152,6 +6159,8 @@ impl WidgetFactory {
             if component.tag == "Tab" && !component.children.is_empty() {
                 for tab_page in &component.children {
                     if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem" || tab_page.tag == "TabTemplate") && !tab_page.children.is_empty() {
+                        // Tab 页内容子件暂传 include_click=false（其不走 HostScope 主表化，旧 value 冒泡口径仍成立）；
+                        // 残留风险见 [`Self::register_dialog_inner_bindings`] 文档末段。
                         Self::register_dialog_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, false);
                         // M15·C0：页面内容子件由 Tab 内部持有，能力位需按 id 另行登记
                         Self::register_dnd_caps_tree(&tab_page.children, registry);
@@ -6333,16 +6342,33 @@ impl WidgetFactory {
     /// `@change`/`@input`/`@select` 等回调按子组件 component.id 注册到 callback_handlers，
     /// `{{}}`/反引号数据绑定登记到 bindings/attr_bindings/options_bindings（以 component.id 为目标），
     /// 供事件下钻（Dialog.handle_* 冒泡的 pending_events）与绑定回推（经 set_widget_attr 兜底
-    /// 穿透到 Dialog.set_inner_widget_attr）命中。默认 `@click` 不在此注册——内部 Button 点击以
-    /// handler 名作为事件 value 冒泡，走 WidgetFactory::dispatch_event 的 value 兜底路由（同 ScrollView）。
+    /// 穿透到 Dialog.set_inner_widget_attr）命中。
     ///
-    /// `include_click=true` 时改为按子件 `component.id` 注册 `@click`：**Splitter 专用**。
-    /// Splitter 的面板子件点击事件以子件自身 cid 为 `event.widget_id` 冒泡（见 splitter.rs
+    /// `include_click=true` 时把 `@click` 也按子件 `component.id` 直查注册——现由
+    /// **Dialog/Drawer/FloatLayout** 与 **Splitter** 传 true（与 [`Self::register_scrollview_inner_bindings`]
+    /// 的内层口径一致，那边一直是连 `@click` 一起按 id 登记的）；仅 **Tab 页**仍传 false。
+    ///
+    /// **为何 M34·H2 之后 Dialog 类必须为 true**：按下落在宿主内容子件上时，
+    /// `WidgetRegistry::handle_mouse_click` 门面已把该宿主的内容子件临时主表化并走那条件了 35+ 组件的
+    /// 通用链，链内 Button 只发 `Event::new(Click, 子件 id)`、**value 为空**；而宿主 `hit_content_child`
+    /// 里「value=handler 名冒泡 → `dispatch_event` value 兜底」这条旧口径，如今只对**未换表**的
+    /// 面板 chrome / 标题栏 / ✕ / 遮罩点击才成立。故不登记 (子件 id, Click) 时
+    /// [`Self::callback_route`] 的 id 直查与 value 兜底两条路都取不到 handler ⇒ 子件 @click 静默失效。
+    ///
+    /// **不会双触发**：`callback_route` 先按 `(id, event_type)` 直查，命中即返回、**不再看** `event.value`；
+    /// 未换表的旧冒泡链里 value 携带的 handler 名与直查结果是同一字符串，两条路径只会执行一次。
+    ///
+    /// Splitter 侧另有一层理由：其面板子件点击以子件自身 cid 为 `event.widget_id` 冒泡（见 splitter.rs
     /// `hit_content_child`），且 Tree/Table/List 这类「行级 @click」回调的 `key: Value` 参数
     /// 由宏优先读 `event.value`——若走 value 兜底把 handler 名塞进 event.value，`key` 会被
     /// 误读成 handler 名而非行数据路径。故这类子件必须以 id 直查注册、事件 value 留空，
-    /// `key` 方能从 `item_data` 正确回落。Button 子件仍带 value=handler，直查命中同名 handler，
-    /// 不会双触发（trigger 内直查成功即跳过 value 兜底）。
+    /// `key` 方能从 `item_data` 正确回落。
+    ///
+    /// ⚠ **同类风险残留（Tab 页）**：TabPage/TabItem/TabTemplate 两处调用仍为 `include_click=false`。
+    /// 眼下不复现，是因为 Tab 页内容子件尚未接入 HostScope 主表化（其按下仍走 Tab 自管的
+    /// `hit_content_child` → value 冒泡）。一旦日后把浮层/内层派发口径统一到 HostScope
+    /// （Tab 页内容子件也临时主表化走通用链），这两处必须同步改为 true，否则 Tab 页内按钮
+    /// @click 会复现同一形式的静默失效。
     fn register_dialog_inner_bindings(
         components: &[Component],
         bindings: &mut HashMap<String, u64>,
@@ -6359,7 +6385,8 @@ impl WidgetFactory {
             }
 
             for (attr_name, attr_value) in &component.attributes {
-                // @event 回调（@click 默认除外：走 value 冒泡兜底路由；include_click 时按 id 直查注册）
+                // @event 回调（include_click=true 时含 @click，一律按子件 id 直查；false 时跳过 @click，
+                // 留给调用方自管的 value=handler 名冒泡路由——现仅剩 Tab 页，判据见本函数头注）
                 if let Some(event_name) = attr_name.strip_prefix('@') {
                     if include_click || event_name != "click" {
                         if let AttrValue::String(handler) = attr_value {
@@ -7101,10 +7128,12 @@ mod inner_container_binding_tests {
             "内层通道不收布局属性：`width: {{…}}` 在此不入表（宿主自管内容排版，与 ScrollView 通道不同）"
         );
         assert!(!t.layout.contains_key(&22), "Dialog 内层没有 layout_bindings 通道（本测把它当差异钉住）");
-        // 回调侧的双口径：@click 不按 id 注册（事件 value 自带 handler 名，走兜底路由），其余事件按 id 直查
-        assert!(
-            !t.handlers.contains_key(&(23, EventType::Click)),
-            "Dialog 内层 @click 默认不按 id 注册（走 value 兜底），钉住现口径以免被误改成双触发"
+        // 回调侧的双口径：M34·H2 之后 Dialog/Drawer/FloatLayout 内容子件的 @click **也按 id 直查**（include_click=true），
+        // 因为按下落在子件上时已走 HostScope 通用链，那条链里 Button 事件 value 为空、没有兜底可用。
+        assert_eq!(
+            t.handlers.get(&(23, EventType::Click)).map(String::as_str),
+            Some("confirm_dlg"),
+            "Dialog 内层 @click 必须按子件 id 直查登记：通用链的 Button Click 不带 value，不登记则 callback_route 两条路全空、回调静默失效"
         );
         assert_eq!(
             t.handlers.get(&(23, EventType::Change)).map(String::as_str),
