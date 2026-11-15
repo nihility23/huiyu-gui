@@ -15,7 +15,14 @@
 //!
 //! 停靠侧 `Left/Right/Top/Bottom` 均已接通「内容内缩 + 常驻层落位」布局；designer 当前仅用 `Left`
 //! （其余方位需配套朝向的 rail `.ui`：`Top/Bottom` 横条宜用 `HLayout` 且 `width: match_parent`）。
+//!
+//! 作域口径（两层）：保留门控按「**窗口** × **内容界面**」两维判定——进程级策略给出全局默认，
+//! 某窗口一旦做过窗口级登记（[`set_retained_for_window`] 等）则该窗整体改用其自身策略。
+//! 窗口维不仅是显示开关，同时是**多窗 resize 串扰的门**：rail 实例仍为进程单例（几何烘死一份），
+//! 故不显示 rail 的窗口必须早退于 rail 重排循环，否则拖动它会搬走别窗的条带（详见
+//! [`WINDOW_RETENTION`] 头注的口径边界）。
 
+use std::collections::HashMap;
 use std::sync::RwLock;
 
 use once_cell::sync::Lazy;
@@ -775,6 +782,11 @@ pub fn clear_rail_active_keys() {
 /// - [`RetentionPolicy::Except`]：黑名单——除列出的内容界面外**都**显示。
 ///
 /// `Only` 与 `Except` 互斥：后登记的覆盖先登记的（见 [`set_retain_only`]/[`set_retain_except`]）。
+///
+/// 同一形态既用于**进程级**默认策略（[`RETENTION`]），也用于**窗口级**覆盖策略
+/// （[`WINDOW_RETENTION`]，见 [`is_retained_for`]）；后者按窗给出「这个窗口里哪些页面显示 rail」，
+/// 未登记的窗口一律回落前者，故不加窗口登记时行为与改造前完全一致。
+#[derive(Debug, PartialEq, Eq)]
 pub enum RetentionPolicy {
     /// 全部界面都保留常驻层（默认）。
     All,
@@ -811,11 +823,46 @@ impl Clone for RetentionPolicy {
 /// 进程级常驻层保留策略（默认 [`RetentionPolicy::All`]）：由应用装配期经
 /// `global_api::{retain_persistent_on, exclude_persistent_on}` 设定，框架在渲染叠加 / 内容内缩 /
 /// 事件收件三链路按内容界面 ui_name 查 [`is_retained_for`] 门控。
+///
+/// 这里是「**未做窗口级覆盖时**」的兜底口径；某窗口一旦在 [`WINDOW_RETENTION`] 里有登记，
+/// 该窗即整体改用其自身策略、**不再看本表**（覆盖而非叠加，避免两窗策略求交后无人可读）。
 static RETENTION: Lazy<RwLock<RetentionPolicy>> = Lazy::new(|| RwLock::new(RetentionPolicy::All));
 
-/// 内容界面 `content_ui_name` 是否应显示常驻层（读 [`RETENTION`] 转 [`RetentionPolicy::retains`]）。
-pub fn is_retained_for(content_ui_name: &str) -> bool {
-    RETENTION.read().unwrap().retains(content_ui_name)
+/// **窗口级**保留策略覆盖表：`window_id`（winit 运行期窗口 id，见 `Window::id`）→ 该窗专属策略。
+///
+/// 为什么需要它（A 档 · 常驻层窗口级门控）：常驻层此前只有「按内容界面」一维，多窗并存时
+/// 所有窗口共用一套门控——主窗想要 rail、独立编辑窗/弹层窗不想要，无法区分。更实际的是
+/// 它同时是** resize 串扰**的门：rail 视图是进程单例、几何按「最后一次重排它的窗口尺寸」烘死，
+/// 任何窗口 resize 都无条件重排全部 rail（旧 `handle_window_resize` 遍历全局 `currents()`），
+/// 于是拖动无 rail 的窗口会把有 rail 窗口的条带搬位/压扁。有了「本窗是否显示 rail」这一判据，
+/// 那些路径就能在门控处早退。
+///
+/// 口径边界（如实登记）：本表只决定**显示与否**；rail 实例仍是进程单例（一个 `ui_name` 一份
+/// widget 树、一份几何），故「两个窗口都显示 rail 且尺寸不同」仍会共用一份几何、互相覆盖——
+/// 那属 B 档「每窗一条 rail」，需给 [`PersistentLayer`] 加窗口维并按窗复制视图，不在本次范围。
+///
+/// `window_id` 由 OS/winit 分配，关窗后**可能被复用**：窗口销毁须调 [`clear_retention_for_window`]
+/// 摘除条目（框架已在 `Application::destroy_window` 里代为调用），否则新窗口继承旧策略。
+static WINDOW_RETENTION: Lazy<RwLock<HashMap<u64, RetentionPolicy>>> = Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 内容界面 `content_ui_name` 是否应显示常驻层。
+///
+/// `window` 语义（三态，判据写死以免调用点靠猜）：
+/// - `Some(id)` 且该窗在 [`WINDOW_RETENTION`] 有登记 ⇒ 用**该窗**策略（完全覆盖全局）；
+/// - `Some(id)` 但未登记 ⇒ 回落进程级 [`RETENTION`]（＝改造前语义）；
+/// - `None` ⇒ 「不限定/未知窗口」，直接回落 [`RETENTION`]。
+///
+/// `None` 这一档是刻意保留的**降级出口**：`update_region`/Repeater 展开等站点手上只有 `view_id`、
+/// 且可能正持有 `VIEW_REGISTRY` 锁，反查窗口须碰窗口表；那些场合拿不到窗口（或非桌面单窗
+/// 应用）时传 `None` 即可，行为与引入本特性前逐字节一致。
+pub fn is_retained_for(window: Option<u64>, content_ui_name: &str) -> bool {
+    // 显式限定守卫作用域（同 [`anchor_of`] 的自死锁规避）：读锁在闭包末尾即释放，
+    // 之后才允许再取 RETENTION，否则两张表若被同线程嵌套加读锁属多余风险。
+    let scoped = window.and_then(|w| WINDOW_RETENTION.read().unwrap().get(&w).cloned());
+    match scoped {
+        Some(policy) => policy.retains(content_ui_name),
+        None => RETENTION.read().unwrap().retains(content_ui_name),
+    }
 }
 
 /// 设定**白名单**保留策略：rail 只在 `ui_names` 列出的内容界面显示（覆盖既有策略，含 [`set_retain_except`]）。
@@ -828,12 +875,58 @@ pub fn set_retain_except(ui_names: &[&str]) {
     *RETENTION.write().unwrap() = RetentionPolicy::Except(ui_names.iter().map(|s| s.to_string()).collect());
 }
 
-/// 清除保留策略，回到「全部界面都显示」（[`RetentionPolicy::All`]）。
+/// 清除**进程级**保留策略，回到「全部界面都显示」（[`RetentionPolicy::All`]）。
+///
+/// 注意：**不**动窗口级覆盖表——窗口级需逐个 [`clear_retention_for_window`] 或整表
+/// [`clear_all_window_retention`]，否则「应用侧改了全局策略、某窗却因陈旧覆盖纹丝不动」。
 pub fn clear_retention() {
     *RETENTION.write().unwrap() = RetentionPolicy::All;
 }
 
-/// 读取当前保留策略快照（测试/诊断用）。
+/// **窗口级**白名单：`window` 这个窗口里，rail 只在 `ui_names` 列出的内容界面显示。
+pub fn set_retain_only_for_window(window: u64, ui_names: &[&str]) {
+    WINDOW_RETENTION
+        .write()
+        .unwrap()
+        .insert(window, RetentionPolicy::Only(ui_names.iter().map(|s| s.to_string()).collect()));
+}
+
+/// **窗口级**黑名单：`window` 这个窗口里，除 `ui_names` 外的内容界面都显示 rail。
+pub fn set_retain_except_for_window(window: u64, ui_names: &[&str]) {
+    WINDOW_RETENTION
+        .write()
+        .unwrap()
+        .insert(window, RetentionPolicy::Except(ui_names.iter().map(|s| s.to_string()).collect()));
+}
+
+/// **窗口级**总开关：`retained=false` ⇒ 本窗任何页面都不显示 rail；`true` ⇒ 全部页面都显示。
+///
+/// 常用形态（弹层窗 / 独立预览窗不要 rail）。要「按页面细控」用 [`set_retain_only_for_window`]/
+/// [`set_retain_except_for_window`]。二者写同一张表，后设覆盖先设。
+///
+/// 实现即「空白名单」/ [`RetentionPolicy::All`]（空白名单＝全部隐藏，见 [`RetentionPolicy::retains`]），
+/// 故与其它窗口、与进程级策略互不影响。
+pub fn set_retained_for_window(window: u64, retained: bool) {
+    let policy = if retained { RetentionPolicy::All } else { RetentionPolicy::Only(Vec::new()) };
+    WINDOW_RETENTION.write().unwrap().insert(window, policy);
+}
+
+/// 摘除某窗的**窗口级**策略，使其回落到进程级 [`RETENTION`]（＝该窗行为回到改造前口径）。
+pub fn clear_retention_for_window(window: u64) {
+    WINDOW_RETENTION.write().unwrap().remove(&window);
+}
+
+/// 摘除**全部**窗口级策略（热重载/重装配前的重置，与 [`clear_specs`] 同域）。
+pub fn clear_all_window_retention() {
+    WINDOW_RETENTION.write().unwrap().clear();
+}
+
+/// 某窗当前生效的策略（`None` = 未做窗口级登记、走进程级）。供诊断与单测。
+pub fn window_retention(window: u64) -> Option<RetentionPolicy> {
+    WINDOW_RETENTION.read().unwrap().get(&window).cloned()
+}
+
+/// 读取当前**进程级**保留策略快照（测试/诊断用）。
 pub fn retention_snapshot() -> RetentionPolicy {
     RETENTION.read().unwrap().clone()
 }
@@ -1141,7 +1234,18 @@ mod tests {
         assert!(!ids.contains(&pass_id), "穿透装饰层不应接收事件");
     }
 
-    // ===== 常驻层按内容界面门控保留（retain / exclude） =====
+    // ===== 常驻层门控保留（进程级 + 窗口级） =====
+
+    /// 串行化**碰进程级 `RETENTION` 表**的单测：该表是全局静态，并行改/读会彼此串味。
+    /// 窗口级表按 `window_id` 分槽、用例各用独占 id，本身无需串行；但凡是「回落全局」的断言
+    /// 都必须持本锁并把全局表钉到已知值，否则同批并跑的 `retention_global_setters_roundtrip`
+    /// 把表临时改成 `Only(["ui/x"])` 时，那条断言会隔次失败（典型 flaky）。
+    static RETENTION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 取串行锁；中毒（他用例 panic 留污）也继续跑——全局表最坏是脏值，不靠锁保证正确性。
+    fn pin_global_retention() -> std::sync::MutexGuard<'static, ()> {
+        RETENTION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn retention_policy_retains_pure() {
@@ -1167,18 +1271,61 @@ mod tests {
     #[test]
     fn retention_global_setters_roundtrip() {
         // 进程级全局：串行在本单测内顺序验证 Only→Except→clear，收尾恢复 All 避免污染其它测试。
+        let _pin = pin_global_retention();
         set_retain_only(&["ui/x"]);
-        assert!(is_retained_for("ui/x"));
-        assert!(!is_retained_for("ui/y"));
+        assert!(is_retained_for(None, "ui/x"));
+        assert!(!is_retained_for(None, "ui/y"));
+        // 未做窗口级登记的窗口⇒ 与 `None` 同口径（改造前语义）。
+        assert!(is_retained_for(Some(9_199_001), "ui/x"), "未登记窗口应回落进程级策略");
+        assert!(!is_retained_for(Some(9_199_001), "ui/y"));
 
         set_retain_except(&["ui/x"]); // 覆盖前一条 Only（互斥、后设覆盖先设）
-        assert!(!is_retained_for("ui/x"));
-        assert!(is_retained_for("ui/y"));
+        assert!(!is_retained_for(None, "ui/x"));
+        assert!(is_retained_for(None, "ui/y"));
 
         clear_retention();
-        assert!(is_retained_for("ui/x"));
-        assert!(is_retained_for("任意界面"));
+        assert!(is_retained_for(None, "ui/x"));
+        assert!(is_retained_for(None, "任意界面"));
         // 兜底再清一次，确保离开时为 All。
+        clear_retention();
+    }
+
+    #[test]
+    fn window_retention_overrides_global_only_for_that_window() {
+        // 窗口级门控三件事：只影响登记过的那一窗、对全局是「覆盖」而非「求交」、摘除后回落。
+        let _pin = pin_global_retention();
+        clear_retention(); // 把进程级表钉为 All，下面的「回落」断言才有确定基准
+
+        // 三个 id 为本用例独占（窗口级表按 id 分槽 ⇒ 与并跑用例互不干扰）。
+        let (w_hidden, w_only, w_fresh) = (9_100_001u64, 9_100_002u64, 9_100_003u64);
+
+        // ① 整窗关掉：该窗任何页面都不显示 rail，与他窗、与全局 All 并存。
+        set_retained_for_window(w_hidden, false);
+        assert!(!is_retained_for(Some(w_hidden), "ui/any"), "整窗关闭应压过全局 All");
+        assert_eq!(window_retention(w_hidden), Some(RetentionPolicy::Only(vec![])));
+
+        // ② 按页细控：窗口级白名单。
+        set_retain_only_for_window(w_only, &["ui/home"]);
+        assert!(is_retained_for(Some(w_only), "ui/home"));
+        assert!(!is_retained_for(Some(w_only), "ui/other"));
+
+        // ③ 未登记窗口与 `None`：走全局（此刻已钉为 All）。
+        assert!(is_retained_for(Some(w_fresh), "ui/anything"));
+        assert!(is_retained_for(None, "ui/anything"));
+        assert_eq!(window_retention(w_fresh), None, "未登记窗口不应凭空产生策略");
+
+        // ④ 同一张表内后设覆盖先设（窗口级白 → 黑）。
+        set_retain_except_for_window(w_only, &["ui/home"]);
+        assert!(!is_retained_for(Some(w_only), "ui/home"), "后设的窗口级黑名单应覆盖前一条窗口级白名单");
+        assert!(is_retained_for(Some(w_only), "ui/other"));
+
+        // ⑤ 逐窗摘除 ⇒ 回落全局；整表清空 ⇒ 供热重载重置。
+        clear_retention_for_window(w_only);
+        assert!(is_retained_for(Some(w_only), "ui/home"), "摘除后应回落全局 All");
+        clear_all_window_retention();
+        assert!(is_retained_for(Some(w_hidden), "ui/home"), "clear_all_window_retention 应摘掉全部窗口级条目");
+
+        // 收尾恢复默认态，避免污染其它测试。
         clear_retention();
     }
 
@@ -1186,9 +1333,11 @@ mod tests {
     fn retained_view_gate_defaults_true_for_unregistered_view() {
         // 零回归护栏：视图未注册（解析不到 ui_name）时门控恒为「保留」，与引入本特性前一致。
         // 本断言不依赖 RETENTION 取值（未注册即 unwrap_or(true)），与并行改全局的用例互不干扰。
+        // 窗口反查对未注册 id 必然落空（全程 `try_*`、不阻塞）⇒ 降级走全局，同样不影响结论。
         use crate::ui::widget_factory::WidgetFactory;
         let unregistered = u64::MAX;
-        assert!(WidgetFactory::is_persistent_retained_for_view(unregistered));
+        assert!(WidgetFactory::is_persistent_retained_for_view(None, unregistered));
+        assert!(WidgetFactory::is_persistent_retained_for_view(Some(9_300_001), unregistered));
     }
 }
 

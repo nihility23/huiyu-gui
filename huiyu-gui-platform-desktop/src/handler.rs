@@ -448,6 +448,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             // 统一走 core 内缩构建入口（惰性构建常驻层 + 按合成可用区定位内容 + 平移让位）。
             tracing::debug!("Calculating layout for window '{}' ({}x{}) with persistent-layer inset", window_id, logical_width, logical_height);
             self.executor.block_on(WidgetFactory::build_view_content_with_persistent_inset(
+                Some(window_id),
                 view_id,
                 logical_width as u32,
                 logical_height as u32,
@@ -1422,6 +1423,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     // 此处不持任何窗口锁：内部 sync_html_for_view 需要回锁窗口才能解析 window_id。
                     tracing::debug!("Recalculating dynamic-window layout with logical size {}x{} + persistent-layer inset", logical_width as u32, logical_height as u32);
                     self.executor.block_on(WidgetFactory::build_view_content_with_persistent_inset(
+                        Some(window_id),
                         view_id,
                         logical_width as u32,
                         logical_height as u32,

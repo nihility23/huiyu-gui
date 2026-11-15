@@ -434,12 +434,16 @@ impl Application {
                 {
                     let windows_read = windows.read().await;
                     if let Some(window) = windows_read.get(&window_id) {
-                        let (w, h) = {
+                        let (w, h, view_id) = {
                             let win = window.lock().unwrap();
-                            win.get_size()
+                            let (w, h) = win.get_size();
+                            (w, h, win.view_id)
                         };
                         drop(windows_read);
-                        WidgetFactory::ensure_persistent_layer(w, h).await;
+                        // 带上 window/内容视图两维：本窗当前界面不显示常驻层时整函数早退——rail 是
+                        // 按 ui_name 全局去重的进程单例，让一个不显示它的窗口抢着构建，会用该窗尺寸
+                        // 烘死其几何（多窗串扰的一种）。`view_id` 为 `None`（尚未绑定视图）时不设门。
+                        WidgetFactory::ensure_persistent_layer(Some(window_id), view_id, w, h).await;
                     }
                 }
                 let windows_read = windows.read().await;
@@ -453,8 +457,9 @@ impl Application {
                         render.clear();
                         WidgetFactory::render_tree_for_view_sync(render, view_id);
                         // 内容层之后叠加常驻层（布局已在左侧条带，天然互不覆盖）。
-                        // 门控：按内容 view_id 解析 ui_name 查保留策略，不保留界面直接跳过叠加。
-                        WidgetFactory::render_persistent_tree_sync(render, view_id);
+                        // 门控：按「本窗 × 内容界面」查保留策略，不显示常驻层则直接跳过叠加。
+                        // 此处已持本窗口锁，故必须显式传 `Some(window_id)`（不能再反查窗口表）。
+                        WidgetFactory::render_persistent_tree_sync(render, Some(window_id), view_id);
                         // Overlay 合成（与 render_dirty_window 全量分支对齐）：SpeedDial 等常驻浮层的
                         // Widget::render 为空实现，本帧不合成 overlay 就会抹掉浮层且不重画，
                         // 与相邻带 overlay 的脏渲染帧交替即表现为「悬浮按钮鼠标滑动一闪一闪」。
@@ -840,14 +845,18 @@ impl Application {
                                     }
                                 };
                                 if win_w > 0 && win_h > 0 {
-                                    // 导航路径同样惰性确保常驻层已按真实窗口尺寸构建。
-                                    WidgetFactory::ensure_persistent_layer(win_w, win_h).await;
+                                    // 门控版锚：导航后的新界面在**本窗**不保留常驻层时为空 → 内容铺满整窗、
+                                    // 不让位。为空时同样**不**触发 rail 构建，避免一个不显示 rail 的窗口用
+                                    // 自己的尺寸烘焙那条进程单例几何（与 resize 串扰同一治理口径）。
+                                    let anchors = WidgetFactory::persistent_anchors_for(Some(actual_window_id), new_view_id);
+                                    if !anchors.is_empty() {
+                                        // 导航路径同样惰性确保常驻层已按真实窗口尺寸构建。
+                                        WidgetFactory::ensure_persistent_layer(Some(actual_window_id), Some(new_view_id), win_w, win_h).await;
+                                    }
                                     if let Some((_old_w, _old_h, components)) =
                                         WidgetFactory::update_view_window_size(new_view_id, win_w, win_h, win_dpi)
                                     {
                                         // 有常驻层则内容按合成可用区（多带叠加）定位再平移让位，两层矩形不相交。
-                                        // 门控版锚：导航后的新界面不保留常驻层时为空 → 内容铺满整窗、不让位。
-                                        let anchors = WidgetFactory::persistent_anchors_for(new_view_id);
                                         let new_layouts = if anchors.is_empty() {
                                             huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
                                         } else {
@@ -865,7 +874,9 @@ impl Application {
                                 }
 
                                 // 导航后同步常驻层高亮：把当前内容视图 ui_name 映射为 rail 上应 active 的按钮。
-                                WidgetFactory::sync_persistent_active(&ui_name);
+                                // 按窗门控：本窗不显示 rail 时不改写那条共享 rail 的高亮（否则弹层窗里的
+                                // 导航会把主窗侧边栏的当前项拽走）。
+                                WidgetFactory::sync_persistent_active_for(Some(actual_window_id), &ui_name);
 
                                 {
                                     let windows_write = windows.write().await;
@@ -879,7 +890,7 @@ impl Application {
                                         win.render.clear_saved_background();
                                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), new_view_id);
                                         // 内容层之后叠加常驻层（携带刚同步的 active 高亮）。
-                                        WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), new_view_id);
+                                        WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(actual_window_id), new_view_id);
                                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(new_view_id) {
                                             let registry = widget_registry.lock().unwrap();
                                             // 整页末尾统一合成徽标标记：rail 无裁剪重绘会盖掉溢出标记，
@@ -1086,6 +1097,10 @@ impl Application {
     /// Web(wasm) 的「主线程」与泵是同一条 JS 线程、且 tokio 锁的 `blocking_*` 在 wasm 不可调用，
     /// 故由 backend 自己在主线程用 `try_write` 非阻塞摘表（见 `platform-web` 的 `DestroyWindow` 臂）。
     async fn destroy_window(windows: &WindowMap, window_id: u64) {
+        // 常驻层的**窗口级**显示策略随窗回收：`window_id` 由 winit/OS 分配、关窗后可能被复用，
+        // 不摘除条目会让下一个拿到该 id 的新窗口凭空继承旧窗的「不显示 rail」。
+        // 必须在投递主线程销毁之前摘：本泵臂是该 id 生命周期上最后一个还会读该策略的站点。
+        crate::ui::persistent_layer::clear_retention_for_window(window_id);
         if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
             let _ = proxy.send_event(UserEvent::DestroyWindow(window_id));
             return;
@@ -1149,7 +1164,7 @@ impl Application {
                     // 渲染后清 rail 自身脏位，避免门控永久 dirty 造成每帧空转重绘。
                     // M18·D1 多例：逐条探测全部已构建常驻层，任一脏即纳入门控（渲染时统一叠加全部）。
                     // 保留门控：内容界面不保留常驻层时 rail 根本不叠加绘制，无需其脏态强推全量帧。
-                    let rail_dirty = WidgetFactory::is_persistent_retained_for_view(view_id)
+                    let rail_dirty = WidgetFactory::is_persistent_retained_for_view(Some(window_id), view_id)
                         && crate::ui::persistent_layer::persistent_view_ids()
                         .iter()
                         .any(|rail_id| {
@@ -1187,7 +1202,7 @@ impl Application {
                         }
                         WidgetFactory::render_tree_for_view_sync(win.render.as_mut(), view_id);
                         // 全量帧在内容之后叠加常驻层（rail 落在不相交条带，天然不覆盖内容）。
-                        WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                        WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(window_id), view_id);
                         // 整页末尾统一合成徽标标记：rail 无裁剪整带重绘会盖掉溢出进条带的徽标标记，
                         // 在 flush/save/overlay 之前按主树收集表补画一次标记，令其压回内容与 rail 之上。
                         {
@@ -1257,7 +1272,7 @@ impl Application {
                                 }
                             }
                             if rail_dirty {
-                                WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                                WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(window_id), view_id);
                             }
                             // 整页末尾统一合成徽标标记：rail 本帧若重绘会盖掉溢出进条带的标记，present 前补画压回。
                             {
@@ -1278,7 +1293,7 @@ impl Application {
                                 let registry = widget_registry.lock().unwrap();
                                 registry.render_notifications(win.render.as_mut());
                             }
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(window_id), view_id);
                             // 整页末尾统一合成徽标标记（rail 无裁剪重绘会盖掉溢出标记；present 前压回）。
                             {
                                 let registry = widget_registry.lock().unwrap();
@@ -1305,7 +1320,7 @@ impl Application {
                         // 内容已内缩、脏内容件不会画进 rail 条带，故仅 rail_dirty 时补绘即保住条带像素。
                         drop(registry);
                         if rail_dirty {
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(window_id), view_id);
                         }
                         let registry = widget_registry.lock().unwrap();
                         // 整页末尾统一合成徽标标记：须在 flush/save 之前，令背景快照含标记、且压在 rail 之上。
@@ -1325,7 +1340,7 @@ impl Application {
                         // R1 定案「overlay 压 rail」：restore 回的背景已含 rail（快照修复后）；若本帧 rail 有脏，
                         // 须在 render_overlays 之前补绘，rail 才不会翻到 overlay 之上（与其余帧层级一致）。
                         if rail_dirty {
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(window_id), view_id);
                         }
                         let registry = widget_registry.lock().unwrap();
                         // 整页末尾统一合成徽标标记：rail 本帧若重绘会盖掉溢出标记，overlay 之前先压回内容与 rail 之上。
@@ -1346,7 +1361,7 @@ impl Application {
                         // 保证重新快照的背景含 rail、overlay 画在其上（与全量/draw/RenderRequest/导航一致）。
                         drop(registry);
                         if rail_dirty {
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(window_id), view_id);
                         }
                         let registry = widget_registry.lock().unwrap();
                         // 整页末尾统一合成徽标标记：须在 flush/save 之前，令背景快照含标记、且压在 rail 之上。
@@ -1378,7 +1393,7 @@ impl Application {
                         drop(registry);
                         // 增量帧：若常驻层有脏位（rail 的 active/hover 变更），在其不相交条带上重绘整棵 rail 树。
                         if rail_dirty {
-                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), view_id);
+                            WidgetFactory::render_persistent_tree_sync(win.render.as_mut(), Some(window_id), view_id);
                         }
                         // 整页末尾统一合成徽标标记：rail 本帧若重绘会盖掉溢出进条带的标记，present 前补画压回内容与 rail 之上。
                         {
@@ -1794,6 +1809,42 @@ impl Application {
         None
     }
 
+    /// 零 panic 取得窗口表句柄：应用尚未初始化（headless 单测、无 UI 嵌入、`new()` 之前）时返 `None`。
+    ///
+    /// 存在理由：[`Self::get_instance`] 对 `APP` 直接 `unwrap`，而**探测型**调用（只想知道「现在有没有
+    /// 这么个窗口」）并不要求应用已启动，一旦落在单测进程里就会把 panic 打到调用栈上、把用例打死。
+    /// 探测类路径一律走本函数，拿到 `None` 就按「无从判定」降级，绝不 `unwrap`。
+    pub(crate) fn peek_windows() -> Option<WindowMap> {
+        unsafe { APP.as_ref().map(|app| app.windows.clone()) }
+    }
+
+    /// 根据视图 ID 查找对应的窗口 ID（**非阻塞**版，可在已持窗口锁/注册表锁的上下文里调用）
+    ///
+    /// 与 [`Application::get_window_id_by_view_id`] 的唯一差别在取窗口 Mutex 的方式：本函数用
+    /// `try_lock()`、取表用 `try_read()`，任一环拿不到就返 `None`，**绝不 park、绝不自等**。
+    ///
+    /// 为何需要它：常驻层的显示门控在若干站点（`update_region` 持 `VIEW_REGISTRY` 写锁、Repeater
+    /// 展开、部分渲染入口）只有 `view_id`，需反查所在窗口；而阻塞版在这些站点会同线程重入已持的
+    /// 窗口锁 ⇒ 自死锁（本文件 M19 铁律）。降级后果仅「当作未知窗口、回落进程级策略」——只会让
+    /// 门控变宽松，不会错乱画面。手上确有 `window_id` 的调用点请**显式传入**而非依赖本函数。
+    /// 应用未启动（[`Self::peek_windows`] 返 `None`：headless 单测、无 UI 嵌入）同样按此降级，绝不 panic。
+    pub(crate) fn try_window_id_of_view(view_id: ViewId) -> Option<u64> {
+        // 锁序同 `get_window_id_by_view_id`：持读锁仅摘出句柄、立即释放，再逐窗 `try_lock`。
+        let windows = Self::peek_windows()?;
+        let handles: Vec<(u64, Arc<std::sync::Mutex<Window>>)> = {
+            let windows = windows.try_read().ok()?;
+            windows.iter().map(|(id, w)| (*id, w.clone())).collect()
+        };
+        for (window_id, window) in handles {
+            if let Ok(win) = window.try_lock() {
+                if win.view_id == Some(view_id) {
+                    return Some(window_id);
+                }
+            }
+        }
+        None
+    }
+
     /// 根据窗口 ID 反查其绑定的视图 ID（`get_window_id_by_view_id` 的反向）。
     ///
     /// 锁序与前者同：持 `windows` 读锁仅克隆目标 `Arc<Mutex<Window>>` 后立即释放，再锁窗口读 `view_id`。
@@ -1907,13 +1958,15 @@ impl Application {
         let size_changed = (old_width as f32 - new_width as f32).abs() > 0.5
             || (old_height as f32 - new_height as f32).abs() > 0.5;
 
+        // 按窗门控（A 档核心）：先算出「本窗 × 本窗当前界面」的常驻层锚，空集即表示这个窗口
+        // 根本不显示 rail。旧实现在下面无条件遍历全局 `currents()` 重排**全部** rail，把本窗的
+        // logical_width/height 写进那条进程单例的几何里——于是「拖动 B 窗会把 A 窗的 rail 搬位/
+        // 压扁」。门控后：不显示 rail 的窗口既不参与构建也不参与重排，这条串扰通道被掐断。
+        let anchors = WidgetFactory::persistent_anchors_for(Some(window_id), view_id);
+
         if size_changed {
-            // 常驻层惰性构建 + 按新窗尺寸重排条带（rail 不内缩，按 rail_rect 定位并落位）。
-            WidgetFactory::ensure_persistent_layer(new_width, new_height).await;
             // 有常驻层：内容按合成可用区（多边/角落叠加）定位再平移让位，两层矩形不相交。
             // M18·E1：改用 LayerAnchor 集合，四边条带（Edge）与占用型角落（Corner）统一内缩。
-            // 门控版锚：resize 后的内容界面不保留常驻层时为空 → 内容铺满整窗、不让位。
-            let anchors = WidgetFactory::persistent_anchors_for(view_id);
             let new_layouts = if anchors.is_empty() {
                 huiyu_gui_ui::tree::locate::locate_with_size(
                     &components, logical_width as u32, logical_height as u32
@@ -1930,30 +1983,36 @@ impl Application {
 
             WidgetFactory::build_widgets_for_view_sync(view_id, &components, &new_layouts);
 
-            // 常驻层随新窗重排自身条带/角落布局（不内缩，按 resolved_rect 定位）。
-            // M18·D1 多例：逐条按各自 anchor 落位全部已构建常驻层。
-            // M18·D2/E1：落位矩形经 resolved_rect（水平带让出左右角落、角落块内移避让边带），
-            // 与 ensure 构建期一致，保证 resize 后各 rail 互不相交、且与内缩后的内容矩形也不相交。
-            let rail_anchors = crate::ui::persistent_layer::persistent_anchors();
-            for layer in crate::ui::persistent_layer::currents() {
-                if let Some(rail_components) = WidgetFactory::get_view_components(layer.view_id) {
-                    let (rx, ry, rw, rh) =
-                        crate::ui::persistent_layer::resolved_rect(&layer.anchor, &rail_anchors, logical_width, logical_height);
-                    let mut rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                        &rail_components, rw.max(1.0) as u32, rh.max(1.0) as u32
-                    );
-                    crate::ui::persistent_layer::place_rail_layouts_at(&mut rail_layouts, rx, ry);
-                    WidgetFactory::build_widgets_for_view_sync(layer.view_id, &rail_components, &rail_layouts);
+            // 以下整段只在「本窗确实显示 rail」时执行：空锚与「本窗无常驻层」同义，跳过即不会
+            // 拿本窗尺寸去重排一条与本窗无关的 rail（串扰修复的落点）。
+            if !anchors.is_empty() {
+                // 常驻层惰性构建：首次有真实窗口尺寸时按本窗大小建 RailView（已建则幂等早退）。
+                WidgetFactory::ensure_persistent_layer(Some(window_id), Some(view_id), new_width, new_height).await;
+                // 常驻层随新窗重排自身条带/角落布局（不内缩，按 resolved_rect 定位）。
+                // M18·D1 多例：逐条按各自 anchor 落位全部已构建常驻层。
+                // M18·D2/E1：落位矩形经 resolved_rect（水平带让出左右角落、角落块内移避让边带），
+                // 与 ensure 构建期一致，保证 resize 后各 rail 互不相交、且与内缩后的内容矩形也不相交。
+                let rail_anchors = crate::ui::persistent_layer::persistent_anchors();
+                for layer in crate::ui::persistent_layer::currents() {
+                    if let Some(rail_components) = WidgetFactory::get_view_components(layer.view_id) {
+                        let (rx, ry, rw, rh) =
+                            crate::ui::persistent_layer::resolved_rect(&layer.anchor, &rail_anchors, logical_width, logical_height);
+                        let mut rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                            &rail_components, rw.max(1.0) as u32, rh.max(1.0) as u32
+                        );
+                        crate::ui::persistent_layer::place_rail_layouts_at(&mut rail_layouts, rx, ry);
+                        WidgetFactory::build_widgets_for_view_sync(layer.view_id, &rail_components, &rail_layouts);
+                    }
                 }
-            }
 
-            // 与导航路径（handle_inner_event::Navigate 分支的 sync_persistent_active）对齐：resize 的整树
-            // 重建会重置 rail 按钮的 active 高亮，而上面的 rail 重建循环只重排几何、不重落高亮。此处按
-            // 当前内容视图 ui_name 补同步一次，修复「停在保留界面 A 改变窗大小后 rail 空壳（高亮丢失）」。
-            // view_ui_name 仅瞬时取 VIEW_REGISTRY 读锁（此处无任何锁持有）；sync_persistent_active 对非
-            // 导航型 ui_name（rail_active_key 未命中）自动早退，零回归。
-            if let Some(ui_name) = WidgetFactory::view_ui_name(view_id) {
-                WidgetFactory::sync_persistent_active(&ui_name);
+                // 与导航路径（handle_inner_event::Navigate 分支的 sync_persistent_active_for）对齐：resize 的整树
+                // 重建会重置 rail 按钮的 active 高亮，而上面的 rail 重建循环只重排几何、不重落高亮。此处按
+                // 当前内容视图 ui_name 补同步一次，修复「停在保留界面 A 改变窗大小后 rail 空壳（高亮丢失）」。
+                // view_ui_name 仅瞬时取 VIEW_REGISTRY 读锁（此处无任何锁持有）；同步同样按窗门控，对非
+                // 导航型 ui_name（rail_active_key 未命中）自动早退，零回归。
+                if let Some(ui_name) = WidgetFactory::view_ui_name(view_id) {
+                    WidgetFactory::sync_persistent_active_for(Some(window_id), &ui_name);
+                }
             }
         }
 
@@ -2040,9 +2099,9 @@ impl Application {
                         // M18·F2 双轨分派：拦截型覆盖层命中 → 只派发该层（F1 命中优先，其矩形可
                         // 与内容重叠，不能再走双发）；未命中 → 贴边/角落照旧「不相交双发」，
                         // 装饰穿透层剔除收件（F3）。
-                        let blocking_hit = view_id
-                            .and_then(WidgetFactory::view_window_size)
-                            .and_then(|(w, h)| crate::ui::persistent_layer::blocking_overlay_hit(pos.x, pos.y, w, h));
+                        // 命中查询同样走**按窗门控**入口：本窗不显示常驻层时恒返 `None`，否则那条
+                        // 进程单例 rail 会在「已关掉 rail 的窗口」里按绝对坐标吞掉落在其矩形内的按下。
+                        let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), view_id, pos.x, pos.y);
 
                         if let Some(overlay_id) = blocking_hit {
                             // F1：条带区点击只触发该覆盖层 rail，内容层与其它层收不到按下。
@@ -2108,10 +2167,10 @@ impl Application {
                         // M18·D1 多例：逐条向全部收件常驻层派发，事件按来源 rail_id 收集。
                         // M18·F2/F3：收件集合剔除装饰穿透型覆盖层（不吃鼠标，见 [`event_recipient_ids`]）。
                         if mouse != Mouse::Right {
-                            // 门控版收件集：按内容界面保留策略剔除 rail；view_id 为 None（无内容视图）
+                            // 门控版收件集：按「本窗 × 内容界面」保留策略剔除 rail；view_id 为 None（无内容视图）
                             // 时回退非门控全集，与引入门控前逐字节一致（零回归）。
                             let rail_recipients = view_id
-                                .map(WidgetFactory::event_recipient_ids_for)
+                                .map(|v| WidgetFactory::event_recipient_ids_for(Some(window_id), v))
                                 .unwrap_or_else(crate::ui::persistent_layer::event_recipient_ids);
                             for rail_id in rail_recipients {
                                 if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
@@ -2289,7 +2348,7 @@ impl Application {
                         let mut rail_reorders: Vec<(ViewId, u64, usize, usize)> = Vec::new();
                         // M15·C3 常驻层把手：抬起时排出的「改停靠位 / 改条带厚度」请求（同样先收集后落地）。
                         let mut rail_layer_requests: Vec<crate::ui::persistent_layer::LayerDragRequest> = Vec::new();
-                        for rail_id in WidgetFactory::event_recipient_ids_for(view_id) {
+                        for rail_id in WidgetFactory::event_recipient_ids_for(Some(window_id), view_id) {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut win = window.lock().unwrap();
                                 let mut registry = rail_registry.lock().unwrap();
@@ -2317,7 +2376,9 @@ impl Application {
                                     }
                                 }
                                 if dock_changed {
-                                    WidgetFactory::relayout_persistent_layers(view_id, win_w as u32, win_h as u32).await;
+                                    // 重排带上窗口 id：本窗不显示 rail 时只重排内容，不把把手拖出的几何
+                                    // 写进共享的单例 rail（与 resize 串扰同源）。
+                                    WidgetFactory::relayout_persistent_layers(Some(window_id), view_id, win_w as u32, win_h as u32).await;
                                 }
                             }
                         }
@@ -2367,9 +2428,7 @@ impl Application {
                     let blocking_hit = if drag_in_progress {
                         None
                     } else {
-                        view_id
-                            .and_then(WidgetFactory::view_window_size)
-                            .and_then(|(w, h)| crate::ui::persistent_layer::blocking_overlay_hit(pos.x, pos.y, w, h))
+                        WidgetFactory::blocking_overlay_hit_for(Some(window_id), view_id, pos.x, pos.y)
                     };
 
                     if let Some(overlay_id) = blocking_hit {
@@ -2431,7 +2490,7 @@ impl Application {
                         // 的话 rail 里的把手（改停靠位/改厚度）永远越不过起拖阈值，抬起时也排不出请求。
                         // 锁序同按下/抬起：window → widget_registry；拖拽进行中不再刷 hover（与内容层一致）。
                         let mut rail_dragging_now = false;
-                        for rail_id in WidgetFactory::event_recipient_ids_for(view_id) {
+                        for rail_id in WidgetFactory::event_recipient_ids_for(Some(window_id), view_id) {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
                                 let mut win = window.lock().unwrap();
                                 let mut registry = rail_registry.lock().unwrap();
@@ -2500,8 +2559,7 @@ impl Application {
                     if let Some(view_id) = view_id {
                         // M18·F3：拦截型覆盖层命中时文件落点归上层区域，不穿透派发给被覆盖
                         // 内容的 drop-target（与按下同口径）。
-                        let blocking_hit = WidgetFactory::view_window_size(view_id)
-                            .and_then(|(w, h)| crate::ui::persistent_layer::blocking_overlay_hit(pos.x, pos.y, w, h));
+                        let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), Some(view_id), pos.x, pos.y);
                         if blocking_hit.is_none() {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();
@@ -2662,8 +2720,7 @@ impl Application {
                     if let Some(view_id) = view_id {
                         // M18·F3：拦截型覆盖层命中时吞掉滚轮（被覆盖内容滚动区不吃穿透鼠标）；
                         // 穿透型/未命中照旧派发内容层（常驻层无滚轮链路，维持既有行为）。
-                        let blocking_hit = WidgetFactory::view_window_size(view_id)
-                            .and_then(|(w, h)| crate::ui::persistent_layer::blocking_overlay_hit(x, y, w, h));
+                        let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), Some(view_id), x, y);
                         if blocking_hit.is_none() {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();
@@ -2698,8 +2755,7 @@ impl Application {
                     let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
                         // M18·F3：拦截型覆盖层命中时双击同样被该层吞掉（不穿透误命内容）。
-                        let blocking_hit = WidgetFactory::view_window_size(view_id)
-                            .and_then(|(w, h)| crate::ui::persistent_layer::blocking_overlay_hit(pos.x, pos.y, w, h));
+                        let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), Some(view_id), pos.x, pos.y);
                         if blocking_hit.is_none() {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                                 let mut registry = widget_registry.lock().unwrap();

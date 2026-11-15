@@ -3519,19 +3519,33 @@ impl WidgetFactory {
         registry.get(view_id).map(|v| v.get_ui_name().to_string())
     }
 
-    /// 某内容视图是否应显示常驻层（按内容 ui_name 查 [`RetentionPolicy`](crate::ui::persistent_layer::RetentionPolicy)）。
+    /// 某内容视图是否应显示常驻层（按「**窗口** × 内容 ui_name」两维查
+    /// [`RetentionPolicy`](crate::ui::persistent_layer::RetentionPolicy)）。
+    ///
+    /// `window`：该视图所在的 winit 运行期窗口 id。传 `Some(id)` 是首选（渲染/resize/事件派发
+    /// 这些站点手上本就有）；传 `None` 时本函数做一次**非阻塞**反查当提示。
+    ///
+    /// 为何绝不在此调阻塞版 [`Application::get_window_id_by_view_id`](crate::app::app::Application::get_window_id_by_view_id)：
+    /// 本函数的调用点里有正持着某个窗口锁的（如 `RenderRequest` 与导航首帧叠加在
+    /// `window.lock()` 之内），阻塞版会反过来再锁同一窗口⇒ 同线程自死锁。故只用全程 `try_*`
+    /// 的 [`Application::try_window_id_of_view`](crate::app::app::Application::try_window_id_of_view)：
+    /// 拿不到锁就当作「未知窗口」⇒ 回落进程级策略（只可能让门控变宽松，不会错乱画面）。
     ///
     /// 视图未注册（如初次建窗早期、headless 无 `ViewInfo`）时默认 `true`——保零回归，与引入本特性前一致。
-    pub fn is_persistent_retained_for_view(content_view_id: crate::ui::widget_factory::ViewId) -> bool {
+    pub fn is_persistent_retained_for_view(window: Option<u64>, content_view_id: crate::ui::widget_factory::ViewId) -> bool {
+        let window = window.or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id));
         Self::view_ui_name(content_view_id)
-            .map(|n| crate::ui::persistent_layer::is_retained_for(&n))
+            .map(|n| crate::ui::persistent_layer::is_retained_for(window, &n))
             .unwrap_or(true)
     }
 
     /// **门控版**停靠锚：内容界面不保留常驻层时返回空 Vec（→ 内容按整窗定位、不让位、铺满窗口），
     /// 否则等价 [`Self::persistent_anchors`]。供全部内容内缩重排站点使用，漏接一处即被增量重绘暴露白条。
-    pub fn persistent_anchors_for(content_view_id: crate::ui::widget_factory::ViewId) -> Vec<crate::ui::persistent_layer::LayerAnchor> {
-        if !Self::is_persistent_retained_for_view(content_view_id) {
+    ///
+    /// `window` 口径见 [`Self::is_persistent_retained_for_view`]；本返回值为空与「无常驻层」同义，
+    /// 故调用方普遍拿它兼作「本窗该不该重排 rail」的判据（见 `handle_window_resize`）。
+    pub fn persistent_anchors_for(window: Option<u64>, content_view_id: crate::ui::widget_factory::ViewId) -> Vec<crate::ui::persistent_layer::LayerAnchor> {
+        if !Self::is_persistent_retained_for_view(window, content_view_id) {
             return Vec::new();
         }
         Self::persistent_anchors()
@@ -3539,26 +3553,71 @@ impl WidgetFactory {
 
     /// **门控版**事件收件集：内容界面不保留常驻层时返回空（rail 不吃鼠标，与本界面不显示 rail 自洽），
     /// 否则转 [`crate::ui::persistent_layer::event_recipient_ids`]（剔除装饰穿透层）。
-    pub fn event_recipient_ids_for(content_view_id: crate::ui::widget_factory::ViewId) -> Vec<crate::ui::widget_factory::ViewId> {
-        if !Self::is_persistent_retained_for_view(content_view_id) {
+    pub fn event_recipient_ids_for(window: Option<u64>, content_view_id: crate::ui::widget_factory::ViewId) -> Vec<crate::ui::widget_factory::ViewId> {
+        if !Self::is_persistent_retained_for_view(window, content_view_id) {
             return Vec::new();
         }
         crate::ui::persistent_layer::event_recipient_ids()
     }
 
+    /// **门控版**「拦截型覆盖层命中」查询：命中优先独占派发的入口，按「窗口 × 内容界面」先门控，
+    /// 本窗不显示常驻层时恒返 `None`。
+    ///
+    /// 存在理由：`blocking_overlay_hit` 只持全局 rail 列表、按绝对坐标算命中。多窗下弹层窗
+    /// （已关掉 rail）里落在那条 rail 矩形内的按下/悬停/滚轮/文件落点会被 rail 吞掉——表现为
+    /// 「这个窗口左下角一小块点不动」。走本入口一举两得：门控 + 取尺寸（原先五处站点各自手写
+    /// `view_window_size().and_then(blocking_overlay_hit)` 同构链）。
+    pub fn blocking_overlay_hit_for(window: Option<u64>, content_view_id: Option<ViewId>, x: f32, y: f32) -> Option<ViewId> {
+        let view_id = content_view_id?;
+        if !Self::is_persistent_retained_for_view(window, view_id) {
+            return None;
+        }
+        let (w, h) = Self::view_window_size(view_id)?;
+        crate::ui::persistent_layer::blocking_overlay_hit(x, y, w, h)
+    }
+
     /// 登记常驻层**白名单**保留策略（转 [`crate::ui::persistent_layer::set_retain_only`]，装配期调用）。
+    /// 进程级默认；要按窗口区分请用 [`Self::set_persistent_retained_for_window`]。
     pub fn retain_persistent_on(ui_names: &[&str]) {
-        crate::ui::persistent_layer::set_retain_only(ui_names);
+        crate::ui::persistent_layer::set_retain_only(ui_names)
     }
 
     /// 登记常驻层**黑名单**保留策略（转 [`crate::ui::persistent_layer::set_retain_except`]，装配期调用）。
     pub fn exclude_persistent_on(ui_names: &[&str]) {
-        crate::ui::persistent_layer::set_retain_except(ui_names);
+        crate::ui::persistent_layer::set_retain_except(ui_names)
     }
 
     /// 清除常驻层保留策略、恢复全部界面显示（转 [`crate::ui::persistent_layer::clear_retention`]）。
+    ///
+    /// 只动**进程级**默认策略，窗口级覆盖需逐个 [`Self::clear_persistent_retention_for_window`]。
     pub fn clear_persistent_retention() {
-        crate::ui::persistent_layer::clear_retention();
+        crate::ui::persistent_layer::clear_retention()
+    }
+
+    /// **窗口级**白名单：`window` 里 rail 只在 `ui_names` 列出的内容界面显示。
+    pub fn retain_persistent_on_window(window: u64, ui_names: &[&str]) {
+        crate::ui::persistent_layer::set_retain_only_for_window(window, ui_names)
+    }
+
+    /// **窗口级**黑名单：`window` 里除 `ui_names` 外的内容界面都显示 rail。
+    pub fn exclude_persistent_on_window(window: u64, ui_names: &[&str]) {
+        crate::ui::persistent_layer::set_retain_except_for_window(window, ui_names)
+    }
+
+    /// **窗口级**总开关：本窗任意页面是否显示 rail（弹层窗/独立预览窗传 `false`）。
+    pub fn set_persistent_retained_for_window(window: u64, retained: bool) {
+        crate::ui::persistent_layer::set_retained_for_window(window, retained)
+    }
+
+    /// 摘除某窗的**窗口级**策略，使其回落进程级默认策略。
+    pub fn clear_persistent_retention_for_window(window: u64) {
+        crate::ui::persistent_layer::clear_retention_for_window(window)
+    }
+
+    /// 清空**全部**窗口的窗口级策略（热重载/重装配重置，转
+    /// [`crate::ui::persistent_layer::clear_all_window_retention`]）。
+    pub fn clear_all_persistent_retention_for_windows() {
+        crate::ui::persistent_layer::clear_all_window_retention()
     }
 
     /// 首次有真实窗口尺寸时构建 RailView；已建则幂等早退。
@@ -3569,9 +3628,22 @@ impl WidgetFactory {
     /// M18·D1 多例化：遍历全部已登记规格，逐条构建「尚未构建」的常驻层（按 `ui_name` 判重），
     /// 单条旧用例仍只登记一条 → 行为与改造前完全一致（零回归）。
     /// M18·D2：rail 落位经 [`resolved_rail_rect`]（多带并存时水平带让出角落，各 rail 互不相交）。
-    pub async fn ensure_persistent_layer(win_w: u32, win_h: u32) {
+    ///
+    /// **窗口级门控（A 档）**：`window` + `content_view_id` 表明「本次是**哪个窗口的哪个界面**在触发
+    /// 构建」。该窗口不显示常驻层时**整函数早退**——rail 视图按 `ui_name` 全局去重、是进程单例，
+    /// 若让一个不带 rail 的窗口（弹层窗/独立编辑窗）先跑进来，它会用**自己的尺寸**把这条 rail 的
+    /// 几何烘死，带 rail 的窗口随后只能拿到这块错位尺寸。
+    ///
+    /// 两者取 `None`（无从判定所在窗口/内容界面）时不设门，行为与引入本门控前逐字节一致（零回归）。
+    pub async fn ensure_persistent_layer(window: Option<u64>, content_view_id: Option<ViewId>, win_w: u32, win_h: u32) {
         if win_w == 0 || win_h == 0 {
             return;
+        }
+        // 显示门控：本窗此刻显示的界面不保留常驻层 ⇒ 不参与 rail 构建/几何烘焙。
+        if let Some(view_id) = content_view_id {
+            if !Self::is_persistent_retained_for_view(window, view_id) {
+                return;
+            }
         }
         let specs = crate::ui::persistent_layer::specs();
         if specs.is_empty() {
@@ -3624,13 +3696,16 @@ impl WidgetFactory {
     /// 「List 覆盖常驻条」。且紧随其后的首个 `Resized` 事件逻辑尺寸与建窗时相同 → `size_changed` 为假 →
     /// resize 路径的内缩重建被跳过，偏差被永久固化。本函数先惰性构建常驻层、再按合成可用区定位内容并平移
     /// 让位，保证内容矩形与常驻条带严格不相交。无常驻层时退化为普通 `locate_with_size`（零回归）。
-    pub async fn build_view_content_with_persistent_inset(view_id: ViewId, win_w: u32, win_h: u32) {
-        Self::ensure_persistent_layer(win_w, win_h).await;
+    ///
+    /// `window` 为该内容视图所在窗口 id（口径见 [`Self::is_persistent_retained_for_view`]），
+    /// 它同时决定是否让位、以及是否允许顺带构建/烘焙 rail 几何。
+    pub async fn build_view_content_with_persistent_inset(window: Option<u64>, view_id: ViewId, win_w: u32, win_h: u32) {
+        Self::ensure_persistent_layer(window, Some(view_id), win_w, win_h).await;
         let Some(components) = Self::get_view_components(view_id) else {
             return;
         };
-        // 门控版锚：该界面不保留常驻层时为空 → 内容铺满整窗、不让位（零回归时为空同普通 locate）。
-        let anchors = Self::persistent_anchors_for(view_id);
+        // 门控版锚：该窗口 + 该界面不保留常驻层时为空 → 内容铺满整窗、不让位（零回归时为空同普通 locate）。
+        let anchors = Self::persistent_anchors_for(window, view_id);
         let layouts = if anchors.is_empty() {
             huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
         } else {
@@ -3652,28 +3727,40 @@ impl WidgetFactory {
     /// 故两层都要重新 locate + 整树重建（重建会按既有机制回注选中/滚动/数据等运行期态）。
     /// 末尾显式请求一次全量渲染：控件“搬家”后旧位置像素仍留在帧缓冲里，增量帧只重绘脏控件、
     /// 清不掉空壳，表现为“侧边栏拖个位置留个残影”。
-    pub async fn relayout_persistent_layers(view_id: ViewId, win_w: u32, win_h: u32) {
+    ///
+    /// `window`：发起重排的窗口。门控关掉时（本窗不显示 rail）只重排内容、**不进 rail 重排循环**——
+    /// 否则拖一个无 rail 的窗口会把手势拖到的那套几何写进共享的单例 rail（与 resize 串扰同源）。
+    pub async fn relayout_persistent_layers(window: Option<u64>, view_id: ViewId, win_w: u32, win_h: u32) {
         if win_w == 0 || win_h == 0 {
             return;
         }
         // 内容层：按新的合成内缩重算可用区并平移让位（无常驻层时退化为普通 locate）。
-        Self::build_view_content_with_persistent_inset(view_id, win_w, win_h).await;
+        Self::build_view_content_with_persistent_inset(window, view_id, win_w, win_h).await;
+        // 按窗门控：空锚与「本窗无常驻层 / 该界面不保留」同义，此时跳过整条 rail 重排循环。
+        let show_rail = !Self::persistent_anchors_for(window, view_id).is_empty();
         // 常驻层：逐条按 resolved_rect 落位（水平带让角、角落块内移，各 rail 与内容严格不相交）。
         let anchors = crate::ui::persistent_layer::persistent_anchors();
-        for layer in crate::ui::persistent_layer::currents() {
-            if let Some(rail_components) = Self::get_view_components(layer.view_id) {
-                let (rx, ry, rw, rh) =
-                    crate::ui::persistent_layer::resolved_rect(&layer.anchor, &anchors, win_w as f32, win_h as f32);
-                let mut rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
-                    &rail_components, rw.max(1.0) as u32, rh.max(1.0) as u32
-                );
-                crate::ui::persistent_layer::place_rail_layouts_at(&mut rail_layouts, rx, ry);
-                Self::build_widgets_for_view_sync(layer.view_id, &rail_components, &rail_layouts);
+        if show_rail {
+            for layer in crate::ui::persistent_layer::currents() {
+                if let Some(rail_components) = Self::get_view_components(layer.view_id) {
+                    let (rx, ry, rw, rh) =
+                        crate::ui::persistent_layer::resolved_rect(&layer.anchor, &anchors, win_w as f32, win_h as f32);
+                    let mut rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                        &rail_components, rw.max(1.0) as u32, rh.max(1.0) as u32
+                    );
+                    crate::ui::persistent_layer::place_rail_layouts_at(&mut rail_layouts, rx, ry);
+                    Self::build_widgets_for_view_sync(layer.view_id, &rail_components, &rail_layouts);
+                }
             }
         }
         // 与 resize 同源：先让视图按新尺寸重绘自渲染画布，再请全量帧（随后由调用方触发渲染）。
         Self::on_dirty_update(view_id).await;
-        for id in std::iter::once(view_id).chain(crate::ui::persistent_layer::persistent_view_ids()) {
+        let rail_ids = if show_rail {
+            crate::ui::persistent_layer::persistent_view_ids()
+        } else {
+            Vec::new()
+        };
+        for id in std::iter::once(view_id).chain(rail_ids) {
             if let Some(reg) = Self::get_widget_registry_sync(id) {
                 if let Ok(mut registry) = reg.lock() {
                     registry.request_full_render();
@@ -3703,16 +3790,28 @@ impl WidgetFactory {
         }
     }
 
+    /// **窗口级门控版**高亮同步：`window` 这个窗口不显示常驻层时直接早退。
+    ///
+    /// 存在理由：rail 是高亮态的进程单例，导航发生在哪个窗口都会改写它。多窗下若不门控，
+    /// 在不带 rail 的弹层窗里导航会把主窗 rail 的当前项换掉（用户观感：「主窗侧边栏自己跳了」）。
+    /// `window` 传 `None`（单窗应用/无从得知窗口）时与 [`Self::sync_persistent_active`] 等价。
+    pub fn sync_persistent_active_for(window: Option<u64>, ui_name: &str) {
+        if !crate::ui::persistent_layer::is_retained_for(window, ui_name) {
+            return;
+        }
+        Self::sync_persistent_active(ui_name);
+    }
+
     /// 在内容层之后叠加渲染常驻层（若存在）。常驻层布局已在条带、天然落在内容一侧、互不覆盖。
     /// 供 app.rs 各全量渲染站点在 `render_tree_for_view_sync(render, content_id)` 之后调用。
     /// M18·D1 多例：按构建顺序逐条叠加全部常驻层。
     ///
-    /// `content_view_id` = 当前内容视图 id，用于**按内容界面门控保留**：该界面不保留常驻层
-    /// （见 [`crate::ui::persistent_layer::RetentionPolicy`]）时整棵 rail 树直接跳过——与内容内缩取消、
-    /// 事件剔除同口径，三链路必须同步门控，否则不保留界面会残留 rail 像素或空白条带。
-    pub fn render_persistent_tree_sync(render: &mut dyn Render, content_view_id: crate::ui::widget_factory::ViewId) {
-        // 按内容界面门控：不保留则不叠加任何常驻层（内容已铺满整窗，无让位条带）。
-        if !Self::is_persistent_retained_for_view(content_view_id) {
+    /// `content_view_id` = 当前内容视图 id，用于按「**窗口 × 内容界面**」门控保留：不保留时整棵
+    /// rail 树直接跳过——与内容内缩取消、事件剔除同口径，三链路必须同步门控，否则不保留界面会
+    /// 残留 rail 像素或空白条带。`window` 口径见 [`Self::is_persistent_retained_for_view`]。
+    pub fn render_persistent_tree_sync(render: &mut dyn Render, window: Option<u64>, content_view_id: crate::ui::widget_factory::ViewId) {
+        // 按窗口 + 内容界面门控：不保留则不叠加任何常驻层（内容已铺满整窗，无让位条带）。
+        if !Self::is_persistent_retained_for_view(window, content_view_id) {
             return;
         }
         for rail_id in crate::ui::persistent_layer::persistent_view_ids() {
@@ -4891,7 +4990,8 @@ impl WidgetFactory {
         // 会把内容铺回 x=0 盖住停靠侧常驻导航条。无常驻锚点时退化为普通整窗定位（零回归）。
         let mut substituted = components;
         Self::substitute_layout_attrs(&mut substituted, &resolved);
-        let anchors = Self::persistent_anchors_for(view_id);
+        // 本链只有 view_id、不持窗口锁：传 `None` 由门控函数内部做一次非阻塞反查（拿不到即走全局策略）。
+        let anchors = Self::persistent_anchors_for(None, view_id);
         let new_layouts = if anchors.is_empty() {
             huiyu_gui_ui::tree::locate::locate_with_size(&substituted, win_w, win_h)
         } else {
@@ -4934,7 +5034,7 @@ impl WidgetFactory {
         }
         // 与 resize/布局绑定同口径：有常驻锚点时按合成可用区内缩再平移，避免重排后内容被
         // 拽回 x=0 盖住停靠侧的常驻导航条。
-        let anchors = Self::persistent_anchors_for(view_id);
+        let anchors = Self::persistent_anchors_for(None, view_id);
         let new_layouts = if anchors.is_empty() {
             huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
         } else {
@@ -5004,7 +5104,7 @@ impl WidgetFactory {
             return;
         }
 
-        let anchors = Self::persistent_anchors_for(view_id);
+        let anchors = Self::persistent_anchors_for(None, view_id);
         let new_layouts = if anchors.is_empty() {
             huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
         } else {
@@ -5515,7 +5615,10 @@ impl WidgetFactory {
                         registry.get(current_view_id).map(|v| (v.window_width, v.window_height)).unwrap_or((800, 600))
                     };
                     // 目标新视图尚未注册，按其 ui_name 直接门控：不保留则空锚→内容铺满整窗不让位。
-                    let anchors = if crate::ui::persistent_layer::is_retained_for(ui_name) {
+                    // 窗口身份用非阻塞反查（本函数无 window 入参，且不得在导航链上阻塞等窗口锁），
+                    // 反查不到则为 `None`⇒回落进程级策略（与改造前同口径）。
+                    let window = crate::app::app::Application::try_window_id_of_view(current_view_id);
+                    let anchors = if crate::ui::persistent_layer::is_retained_for(window, ui_name) {
                         Self::persistent_anchors()
                     } else {
                         Vec::new()
@@ -5700,7 +5803,10 @@ impl WidgetFactory {
         //    让位、按 x=0 铺满，从而覆盖停靠侧常驻层。无常驻锚点时退化为普通整窗定位。
         //    ⚠ 本函数持 VIEW_REGISTRY 写锁直到末尾 `drop(view_registry)`，故不能走读 VIEW_REGISTRY 的
         //    `persistent_anchors_for`（会自死锁）——直接用已在手的 `view_info.get_ui_name()` 门控。
-        let anchors = if crate::ui::persistent_layer::is_retained_for(view_info.get_ui_name()) {
+        //    窗口反查只用全程 `try_*` 的 [`Application::try_window_id_of_view`](crate::app::app::Application::try_window_id_of_view)：
+        //    它不碰 VIEW_REGISTRY、拿不到锁就当作未知窗口（降级走全局策略），不会因持写锁而自死锁。
+        let window = crate::app::app::Application::try_window_id_of_view(view_id);
+        let anchors = if crate::ui::persistent_layer::is_retained_for(window, view_info.get_ui_name()) {
             crate::ui::persistent_layer::persistent_anchors()
         } else {
             Vec::new()

@@ -180,8 +180,51 @@ pub fn exclude_persistent_on(ui_names: &[&str]) {
 }
 
 /// 清除常驻层保留策略、恢复到**全部界面显示**（回到 [`retain_persistent_on`]/[`exclude_persistent_on`] 均未登记时的默认态）。
+///
+/// 只动**进程级**默认策略；窗口级覆盖需逐个 [`clear_persistent_retention_for_window`]。
 pub fn clear_persistent_retention() {
     WidgetFactory::clear_persistent_retention()
+}
+
+// ---------- 常驻层的**窗口级**显示门控（多窗场景，仅 Rust API，DSL 不暴露） ----------
+//
+// 为何要按窗区分：`set_persistent_layer` 登记的 rail 是**进程单例**（一个 ui_name 一份 widget 树、
+// 一份几何），而一个应用可以同时开着主窗与弹层/独立预览窗。只有「窗口级显示门控 + 按窗过滤
+// rail 重排」两件都做齐，才能避免一个不显示 rail 的窗口拿自己的尺寸去重排那条共享 rail（旧版串扰根因）。
+//
+// `window` 取 **winit 运行期窗口 id**（`u64`）：可用 [`get_current_window_id`]（回调体内常取这个）、
+// [`get_focused_window_id`]、[`get_all_window_ids`] 或 [`get_window_id_by_view_id`] 拿到。窗口关闭时
+// 框架自动回收其条目（id 会被 OS 复用，不回收会让新窗继承旧策略）。
+
+/// **窗口级**总开关：`retained=false` ⇒ `window` 这个窗口任何页面都不显示常驻层（内容铺满整窗、
+/// 不给 rail 让位、rail 也不吃它的鼠标），`true` ⇒ 该窗全部页面都显示。典型用法：弹层窗/独立
+/// 预览窗不要侧边导航条。示例：
+/// ```ignore
+/// if let Some(w) = global_api::get_current_window_id() {
+///     global_api::set_persistent_retained_for_window(w, false);
+/// }
+/// ```
+/// 与进程级 [`retain_persistent_on`] 是**覆盖**而非求交：该窗一旦登记，其判定不再看全局策略。
+pub fn set_persistent_retained_for_window(window: u64, retained: bool) {
+    WidgetFactory::set_persistent_retained_for_window(window, retained)
+}
+
+/// **窗口级**白名单：`window` 里 rail 只在 `ui_names` 列出的内容界面显示（语义同
+/// [`retain_persistent_on`]，但只影响这一窗）。
+pub fn retain_persistent_on_window(window: u64, ui_names: &[&str]) {
+    WidgetFactory::retain_persistent_on_window(window, ui_names)
+}
+
+/// **窗口级**黑名单：`window` 里除 `ui_names` 外的内容界面都显示 rail（语义同
+/// [`exclude_persistent_on`]，但只影响这一窗）。
+pub fn exclude_persistent_on_window(window: u64, ui_names: &[&str]) {
+    WidgetFactory::exclude_persistent_on_window(window, ui_names)
+}
+
+/// 摘除某窗的**窗口级**策略，使其回落进程级默认策略（= 引入本特性前该窗的行为）。
+/// 窗口销毁时框架已自动调用，通常无需手动清理。
+pub fn clear_persistent_retention_for_window(window: u64) {
+    WidgetFactory::clear_persistent_retention_for_window(window)
 }
 
 
