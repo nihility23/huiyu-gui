@@ -3,7 +3,9 @@
 > 本文件为路线图总索引；**当前进行中：M29 · 布局能力补齐**（2026-11-10 点名开工，G0 / G1 / G1b / G1c / G3
 > 已交付归档，余项 G2 / G4 / G5 / G6 / G7 见下文 [M29 · 布局能力补齐](#m29--布局能力补齐p1进行中)）与
 > **M39 · 条件分支指令 if / else-if / else**（P1，见下文 [M39](#m39--条件分支指令-if--else-if--elsep1进行中)）、
-> **M33 · 键盘导航、声明式动作与无障碍最小集**（P1，**2026-11-14** 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期，见下文 [M33](#m33--键盘导航声明式动作与无障碍最小集p1进行中k1-k4-已交付判据-5-依赖-w4-拆期)）。
+> **M33 · 键盘导航、声明式动作与无障碍最小集**（P1，**2026-11-14** 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期，见下文 [M33](#m33--键盘导航声明式动作与无障碍最小集p1进行中k1-k4-已交付判据-5-依赖-w4-拆期)）、
+> **M41 · 运行期态自述钩子（整树重建不丢态）**（P1，**2026-11-15** 交付 R1（三钩子 + 一条通用递归 + 七件六容器），
+> 余 R2/R3 待迁评估，见下文 [M41](#m41--运行期态自述钩子整树重建不丢态p1已完成r1-已交付-2026-11-15余-r2r3-待迁评估)）。
 > P0–P3 全档 + 布局能力已按用户指示整批登记为
 > **[对照 QML 盘点立项批次（M26–M37）](#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)**——
 > 判据已定、**开工顺序待点名**（M29 / M33 / M39 已被点名），其中 M28 / M30 / M37 含**未拍板不得开工**的前置项（见该批次开头）。
@@ -1001,6 +1003,160 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 一期登记为限制、不改 Badge 语义）；**List/Tree/Table 虚拟化行**行作用域 = **Phase 2**（在各行构建处逐行求值、
 改动面较大、独立分期）；不做 v-show（仅显不隐、`visible` 语义另议）、命名空间前缀、`if`/`for` 语句块
 （属 M27）、条件里赋值/副作用、依赖追踪/响应式属性系统（M25 边界不变）。
+
+---
+
+## M40 · 常驻层按窗口实例化（rail per-window）（P2）——待拍板
+
+> **触发来源**：用户诉求（2026-11-15 把常驻层多窗缺陷分 A/B 两档推进；A 档「窗口级显示门控 + resize
+> 串扰修复」已交付，提交 `dbb13c6`，**B 档即本条**——A 档注释里登记的那笔欠账）。
+> **一句话目标**：把常驻 rail 从**进程单例**改为**每窗一份实例**，让「两个都显示 rail 的窗口各有各的
+> 几何与高亮」成立；A 档遗留的「后 resize 者改写共享 rail」随之消失。
+> **优先级依据**：定 **P2 而非 P1** —— A 档已掐断「不显示 rail 的窗污染别人」这条通道，剩余缺陷只在
+> 「多窗同时显示 rail 且尺寸不同」这一形态出现；designer / example 当前均为单主窗，无痛点上报。
+> 本条是**结构性改动**（实例表 + 生命周期），不是补门控，不得在其他里程碑里顺带做。
+>
+> **前置拍板（未确认不得开工）**：见 **W5** 三条语义 —— 尤其「多窗高亮各自独立」与「每窗一份 rail 视图
+> 实例」两条是**对外语义变更**，先定死再动手（两套语义互相覆盖会表现为静默错乱，比缺功能更糟）。
+>
+> **现状核实（2026-11-15，A 档交付后，四条不读必做重复或撞名）**
+> - 实例表**没有窗口维**：`PersistentLayer { view_id, ui_name, anchor }`（`persistent_layer.rs:237`）、
+>   `PERSISTENT: Lazy<RwLock<Vec<PersistentLayer>>>`（`:251`）；`ensure_persistent_layer` 的幂等判重集合
+>   取全局 `currents()` 的 `ui_name`（`widget_factory.rs:3655`）⇒ 同名 rail 全进程只建**一条**，
+>   这正是串扰的物理来源（一条 rail 只可能有一份几何）。
+> - **不需要新注册机制**：rail 视图本就每次经 `register_view_with_box("persistent_rail", ui_name, …)`
+>   （`:3674`）拿一个**新** `ViewId` ⇒ 按窗建多份只是「少去重一次」，`ViewInfo` / widget_registry 天然隔离。
+> - **几何层零改动**：`resolved_rect`（`persistent_layer.rs:497`）与 `content_area`（`:463`）都是吃
+>   `win_w/win_h` 的纯函数 ⇒ 只欠「按窗把各自的尺寸喂进去」，数学不必重写。
+> - **参数穿透 A 档已完成**：`window: Option<u64>` 已贯到全部六个入口 —— `ensure_persistent_layer`
+>   （`:3638`）/ `build_view_content_with_persistent_inset`（`:3702`）/ `relayout_persistent_layers`（`:3733`）/
+>   `render_persistent_tree_sync`（`:3812`）/ `event_recipient_ids_for`（`:3556`）/ `blocking_overlay_hit_for`
+>   （`:3570`）/ `sync_persistent_active_for`（`:3798`）⇒ **本条不再新增任何参数穿透**，只换「集合从哪来」。
+> - rail 自身 `ViewInfo` 的 `window_width/height` 存的是**条带矩形**尺寸（构建时用 `rw/rh` 去 locate，
+>   `:3672`），**不是整窗尺寸** ⇒ 想按窗重算几何必须在实例上另存整窗 w/h，不能反读 rail 的注册表项。
+> - **守卫与回收两处会破**：`is_persistent(view_id)`（`persistent_layer.rs:334`）被导航/注销两处守卫使用
+>   （`widget_factory.rs:5522`、`:5708`）；`destroy_window`（`app.rs:1099`）现在只清窗口级策略、**不销毁
+>   rail 视图**——单例时代这是正确的，按窗后就变成每开一窗泄漏一份 rail。
+
+- [ ] **W1 实例表加窗口维（字段化，不分表）**：`PersistentLayer` 增 `window: u64` + `win_w: f32` + `win_h: f32`；
+  `PERSISTENT` **保持 `Vec`**，读取统一走新增过滤入口 `built_for(window: Option<u64>) -> Vec<PersistentLayer>`
+  （`None` ⇒ 全部，供热重载 / 无头 / 诊断）。**明确不采** `HashMap<u64, Vec<PersistentLayer>>`：那样要为
+  `is_persistent(view_id)` 与「按 rail_id 反查所属窗」另养一张索引表，两处写入点迟早漂移（本项目最典型的
+  静默错乱形态就是「两张表只改了一张」，见 `re_anchor` / `set_strip` 必须同改两表的先例，`persistent_layer.rs:380`）。
+- [ ] **W2 构建判重按窗**：`ensure_persistent_layer` 的 `built` 集合改为 `built_for(window)` 的 `ui_name` ⇒
+  每窗各建一份 rail（独立 `ViewId` / 独立运行期态）；落位几何一律用**本窗** `win_w/win_h` 并写回实例。
+- [ ] **W3 五个读取入口换集合来源**：渲染叠加（`widget_factory.rs:3817`）、事件收件（`persistent_layer.rs:589`
+  `event_recipient_ids`）、拦截命中（`:573` `blocking_overlay_hit` 的 `win_w/win_h` 改取该窗实例存储值）、
+  高亮同步（`:3782`）、rail 重排循环（`widget_factory.rs:3744` 与 `app.rs:1996`）全部只遍历 `built_for(window)`。
+  **A 档的显示门控一律保留**：两者语义不同 —— 门控管「该不该显示」，本档管「显示的是哪一份」。去掉任一侧
+  都会把已修好的缺陷重新打开。
+- [ ] **W4 生命周期**：`destroy_window` 在**投递 `UserEvent::DestroyWindow` 之前**、且不持 windows 锁的上下文里
+  调 `teardown_persistent_layers_for_window(window_id)`：take 该窗条目 → 逐个 `unregister_view`。顺序必须是
+  「先摘表再注销」，与 `clear_persistent_layers`（`widget_factory.rs:3477`）同法——否则 `is_persistent` 守卫会把
+  销毁静默跳过（泄漏）。热重载路径的 `clear_persistent_layers` 保持清**全部**窗口。
+- [ ] **W5 语义定案（三条，未拍板不得开工）**：
+  ① 多窗 rail 的 `:active` 高亮**各自独立**（每窗 rail 只反映本窗内容页）。A 档 `sync_persistent_active_for`
+  已按发起窗走，B 档后天然成立；若产品要「全局同步高亮」须另加跨窗广播，**默认不做**。
+  ② 接受**每窗一份 rail View 实例**的状态复制：rail 页内 hover / 动画 / 字段态不再跨窗一致
+  （designer 的 `ui/rail` 与 example 的 rail 页均无运行期字段态 ⇒ 现网零观感差异）。
+  ③ DSL 仍**不暴露**窗口维（沿用 A 档 4 个 Rust 门面），不在本档开 `persistent-layer` 声明语法。
+- [ ] **W6 多窗验证载体（判据 4 的前置）**：`huiyu-gui-example` 增一条「第二窗也显示 rail」的路径（经
+  `navigate_to_view` 另开新窗 + `retain_persistent_on_window` 登记），并把 `scripts/verify_rail_overlay.ps1`
+  扩出多窗分支：拖 A 窗改尺寸 → 采 B 窗 rail 条带像素，断言**不变位**（这是本档唯一能被像素证实的判据）。
+
+**验收判据**
+
+1. 单测：同 `ui_name` 在两窗 ⇒ 两条不同 `view_id`、各自 `win_w/win_h`；对 A 窗做 `resolved_rect` 重排后
+   B 窗条目几何**逐字段不变**（串扰终判）。
+2. 单测：`teardown_persistent_layers_for_window(A)` ⇒ A 的条目从实例表消失、B 的保留且
+   `is_persistent(b_rail_id)` 仍为真（守卫不被误伤）。
+3. 单测：单窗（`window` 恒同一 id）时集合与 A 档逐条一致 ⇒ **零回归**；`built_for(None)` 返回全部 ⇒
+   热重载 / 无头路径不破（沿用 A 档 `RETENTION_TEST_LOCK` 那套串行 + 钉基准手法防并行 flaky）。
+4. `cargo test -p huiyu-gui-core --lib` 全绿 + `cargo build -p huiyu-gui-example -p huiyu-gui-designer`；
+   `scripts/verify_rail_overlay.ps1` **单窗分支仍 PASS**（不许为了多窗改动把 overlay 合成次序换掉）。
+- [~] 实机：两窗同时显示 rail、尺寸相异，各自 resize / 最大化 → 两侧条带几何与内容内缩各自正确、
+   高亮互不窜；关掉带 rail 的窗再开（id 复用）不残留旧实例。
+
+**边界与不做**：不做「每窗不同 rail 内容」（同 `ui_name` 同一份 DSL，只允许几何 / 高亮差异）；不做 rail
+跨窗共享状态与同步高亮；不把常驻层重构为 `AppShell` / 嵌入式容器（那是另一桩结构性立项，与本条并列、
+勿合并）；不动 M18 已归档的自由停靠 / 覆盖式语义；M15·C3 的拖把手改锚与厚度（`re_anchor`/`set_strip`）本档
+仍按**当前窗**作用，不做「一次拖改全部窗」的多窗版。
+
+**成本与风险**：改动集中在 `persistent_layer.rs`（结构 + 1 个过滤 API）与 `widget_factory.rs`（5 个入口的集合
+来源）+ `app.rs`（destroy 一处回收；resize / nav 两处 A 档已就位）。风险最大两点：**W4 的销毁时机**（持错锁
+⇒ ABBA，顺序反了 ⇒ rail 视图泄漏）与**实例数随窗口数线性增长**（`VIEW_REGISTRY` 条目、每窗首帧多一次整树
+构建）——后者须靠判据 4 的 `HYGUI_PERF` 帧时无长尾来兜。
+
+---
+
+## M41 · 运行期态自述钩子（整树重建不丢态）（P1）——已完成（R1 已交付 2026-11-15，余 R2/R3 待迁评估）
+
+> **触发来源**：用户报障（2026-11-14 designer 统计分析页 7 个子标签 `active-group: "stattab"`：点「危急值统计」后
+> 内容页切过去了、高亮仍停在「工作量统计」）。根因不止 active-group 一处，而是**整个缺陷族**的冰山一角。
+> **一句话目标**：把「整树重建不丢运行期态」从工厂里**逐组件手写快照对**改为**组件自述 + 一条通用递归**，
+> 使新增有状态组件 / 容器时工厂零改动、覆盖面不再漂移。
+> **优先级依据**：定 **P1** —— 这不是缺功能而是**静默缺陷族**：任何走到 `build_widgets_for_view_sync` 的属性变更
+> （点选回调里改一处 `hidden:` 即触发）都会把 Splitter 折叠 / Collapse 展开 / DatePicker 选值 / Table 排序勾选 /
+> Tab 选中页 / Input 光标 / Button `:clicked` 全部弹回初值，无告警、无 panic，只能靠肉眼走查发现。
+>
+> **现状核实（2026-11-14，六条不读必做重复或撞名）**
+> - 旧机制是工厂 `build_widgets_for_view_sync` 里**十几对** `get_all_*` + `restore_*`，每加一个有状态组件就要去
+>   工厂加一对，**漏加即丢态**——本次报的 active-group 就是这么漏的。
+> - **覆盖面漂移是结构性的**：每对手写对各自维护一份「下钻哪几种容器」的白名单。`get_all_stacked_selections`
+>   只扫顶层 `widgets` ⇒ 嵌在 Splitter 面板 / ScrollView 里的静态 DSL Tab 选中页**必丢**（本批已删除该对）。
+> - **认领判据只有一条**：`BindableWidget` 宏的类型白名单（`huiyu-gui-macros/src/lib.rs`，只认
+>   `f32/f64/bool/String/Color/ColorStyle/Option<这些>/各整数`，其余 `_ => continue`）⇒ `Vec` / `HashSet` / `Cell` /
+>   元组**压根没有绑定通道**，这些才是必须搬的「硬缺口」；已有通道的属性归模型所有，**搬了就是用重建前的旧值
+>   盖掉模型刚推下来的新值**（即本机制唯一能自己引入的回归）。
+> - `clear()` 不清 `focused_id` ⇒ Input 不搬焦点会出现「注册表认为有焦点、控件自报无焦点」的错位（光标看不见、
+>   按键无处可去）。
+> - widget id 跨重建稳定（`select_states` / `scroll_offsets` 一直按 id 回注即证）⇒ `bound_attrs` 用**重建前**那张
+>   `attr_bindings` 折出即可。
+> - **撞名核实**：`Video` 已有**同名不同签**的 inherent 方法 `snapshot_runtime_state` /
+>   `restore_runtime_state(&VideoRuntimeState)`（非 trait 方法，走 `get_all_video_states` / `restore_video_states` 专属
+>   通道，要重载引擎 + seek 续播）⇒ trait 钩子取名 `runtime_state_snapshot`（与 inherent 那位词序错开）；`Video`
+>   那对本批**不动**，收敛登记在 R3。
+
+- [x] **R1 三钩子 + 一条通用递归**（2026-11-15 交付）：`Widget::child_widget_entries` /
+  `runtime_state_snapshot(&[String]) -> Option<RuntimeState>` / `restore_runtime_state(RuntimeState)`（全有默认实现 ⇒
+  零回归）；`RuntimeState = Box<dyn Any + Send + Sync>` 绕开类型白名单；`WidgetRegistry::collect_runtime_states` 深度
+  优先抓取（按 id 下发各自 `bound_attrs`）、`apply_runtime_states` 回注（顶层未命中走**同一条**递归 `find_widget_deep`，
+  「抓得到却放不回去」在结构上不可能），回注后统一标脏。工厂只两处接线：重建前 `collect`、末尾 `apply`（时机：在
+  绑定重放 / 数据回填 / `restore_data_tab_pages` / Splitter 边界**之后**）。
+- [x] **R1a 七个组件接入**：`Splitter`（`collapsed` + `collapse_saved`）、`Collapse`（各项 `is_expanded`）、
+  `DatePicker`（选值 + 浏览年月 + `display_text`）、`Table`（排序 / 分组列 / 选中 / 勾选 / 折叠组 / 树展开，**按 key
+  寻址**、下标不入库）、`TabControl`（选中页 + 分屏 pane 选中页，**删除** `get_all_stacked_selections` 对）、`Input`
+  （光标 / 选区 / 横向偏移 / 焦点 / 获焦文本快照 / IME 预编辑 / 密文显隐）、`Button`（`is_clicked`）。
+- [x] **R1b 六个容器覆写 `child_widget_entries`**：`Splitter` / `TabControl` / `ScrollView` / `Dialog` / `Drawer` /
+  `FloatLayout`（均直接转发 `inner_widget_entries`）。
+- [x] **R1c 文档**：`ReadMe.md` §11.10「运行期态自述钩子」（三钩子签名 / 认领铁律 / 已接入清单 / 仍走手写对的例外
+  及理由 / 回注顺序约束 / 扩展四步）。
+- [ ] **R2 同类缺口待迁**：`TextArea`（`cursor` / `selection_start|end` / `cursor_visible`）、`Code`（`cursor_line` /
+  `cursor_col`）、`RichEditor`（同族）—— 现均未覆写钩子，改造前后都不搬。迁前须逐件核实**是否真有绑定通道**
+  （`usize` 在宏白名单内，`pub cursor: usize` 可能被生成了 `set_attr("cursor")` 臂 ⇒ 有通道者按铁律**不认领**）。
+- [ ] **R3 手写对收敛评估**：`active-group`（跨件组态，记 `(group, active-value)` 而非 widget id，逐件自述会在同组
+  成员间互相清零）与 Tab 数据驱动页（载荷是 `Vec<TabDynamicPage>` 且必须**先于**选中索引回注）**定案不迁**；
+  `Video` 的同名 inherent 对、Tree / Select / SpeedDial / 滚动偏移 / Splitter 比例五对是否迁，待有实际痛点再评估
+  （现都工作正常，为统一而统一只会新增回归面）。
+
+**验收判据**
+
+1. ✅ 注册表层三条契约单测（`widget_trait.rs` 的 `StateProbe` 探针，刻意不借真实容器）：子件**不进主注册表**也必须
+   被抓到且按各自 `bound_attrs` 下发 / 回注能沿递归放回并标脏 / 未知 id 与外来载荷静默忽略不 panic。
+2. ✅ 七件各有 roundtrip 单测，含负例：「绑定在场则不认领」（Table `sort-column`、Input `text`/`show-password`）、
+   「条数变少不越界」（Collapse truncate、Tab 页数缩减、Splitter 面板增删）、「同 key 塌到首行」（Table）、
+   「全初值不交载荷」（各件 `is_idle`）。
+3. ✅ `cargo test -p huiyu-gui-core --all-features --lib` 全绿（872 passed / 7 ignored）+ `cargo test -p huiyu-gui-example`
+   全绿（83）+ `cargo build -p huiyu-gui-example -p huiyu-gui-designer`。
+4. ✅ **无第二份口径**：抓取与回注共用同一条递归；`get_all_stacked_selections` 全仓只剩注释里的历史指称。
+- [~] 实机：`scripts/verify_rail_overlay.ps1` 基线像素 RGB(111,155,216) = `#6f9bd8`——`active-group` 高亮跨整树重建
+   存活是本族唯一能被像素证实的判据（其余六件的态无固定像素基线，靠单测钉）。
+
+**边界与不做**：不做「运行期态持久化到 settings」（跨会话是另一回事）；不认领指针瞬态（`is_pressed` / `is_hovered`）
+与 Overlay 派生态（DatePicker `is_expanded` 只把标志置上会画出「看得见但点不动」的面板）；不给 `expand-all` 下
+「折叠掉所有分支」这种边界加额外载荷位（会让**所有**树表都交载荷，代价不均衡，已作已知边界写进文档）；
+**不新增 DSL 属性 / 事件 / tag** ⇒ 五处同步只动 ④（`ReadMe.md` §11.10），无 catalog / 工厂臂 / 演示页改动；
+端到端不挂工厂级测（`build_widgets_for_view_sync` 需全局 view registry 夹具），由注册层契约测 + 实机闸门承担。
 
 ---
 

@@ -803,6 +803,20 @@ pub(crate) fn truncate_text_to_width(render: &dyn Render, text: &str, font_size:
     ELLIPSIS.to_string()
 }
 
+/// M41·R1：Button 的运行期态快照载荷。
+///
+/// 只装 `is_clicked`（点击锁定态 `:clicked`）：它由通用分发链在每次点击时
+/// `btn.toggle_clicked()` 翻转（见 `WidgetRegistry::handle_mouse_click`），而字段是
+/// `#[bind(skip)]` ⇒ **既无绑定通道也不存于 DSL**，不搬则点一下锁定高亮、随后任何属性
+/// 变更引发整树重建就弹回未锁定（工具栏成组开关类按钮必踩）。
+///
+/// 不认领另外两个伪态：`is_active` 属互斥选组（按 `(group, active-value)` 跨件回注，逐件搬会
+/// 让同组成员互相清零）；`is_pressed`/`is_hovered` 是指针瞬态，重建后下一次 Moved/Press 自然刷新。
+pub struct ButtonRuntimeState {
+    /// 点击锁定态
+    pub is_clicked: bool,
+}
+
 impl Widget for Button {
     fn render(&self, render: &mut dyn Render) {
         Button::render(self, render);
@@ -846,6 +860,25 @@ impl Widget for Button {
 
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
         Some(self)
+    }
+
+    /// M41·R1：`is_clicked` 无绑定通道（bind(skip) 且不在 `set_attr` 手工分支），故不看 `bound_attrs`。
+    fn runtime_state_snapshot(
+        &self,
+        _bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        if !self.is_clicked {
+            return None;
+        }
+        Some(Box::new(ButtonRuntimeState { is_clicked: true }))
+    }
+
+    fn restore_runtime_state(
+        &mut self,
+        state: crate::component::widget::widget_trait::RuntimeState,
+    ) {
+        let Ok(st) = state.downcast::<ButtonRuntimeState>() else { return };
+        self.is_clicked = st.is_clicked;
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -1348,5 +1381,112 @@ mod tests {
         b.set_attr("size", "small");
         assert_eq!(b.height, 32.0);
         assert_eq!(b.font_size, 12.0);
+    }
+
+    /// 整树重建（resize / 热重载 / 属性变更触发的 `build_widgets_for_view_sync`）后，
+    /// `active-group` 的选中项必须存活。
+    ///
+    /// 病例：统计分析页多个子标签（同挂 `active-group: "stattab"`）点第二项——内容切过去了、
+    /// 高亮仍停第一项。链路：@click 回调改模型字段 → 属性绑定同步 → `hidden:` 变更走整树重建
+    /// → 新实例的 `is_active` 重新由 DSL 静态 `active: true` 烘出。`is_active` 是 `#[bind(skip)]`
+    /// 字段、不吃绑定重放，只能靠重建前的快照回注。
+    #[test]
+    fn active_group_selection_survives_full_rebuild() {
+        use crate::component::widget::widget_trait::{create_widget, WidgetRegistry};
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        // 与 rail 按钮同构：第一项声明 `active: true` 初值，其余只带 group/value
+        let keys = ["workload", "critical", "income"];
+        let srcs: Vec<String> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| format!(
+                r#"Button {{ text: "标签{}" width: 80px height: 30px active-group: "stattab" active-value: "{}"{} }}"#,
+                i,
+                key,
+                if i == 0 { " active: true" } else { "" }
+            ))
+            .collect();
+
+        // 一次「重建」= clear() + 逐个 create_widget：新实例、id 沿用 component.id（与真实重建一致）
+        let rebuild = |ids: &[u64; 3]| -> WidgetRegistry {
+            let mut reg = WidgetRegistry::new();
+            for (slot, src) in srcs.iter().enumerate() {
+                let comps = parse_layout(src);
+                let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+                let ptr = create_widget(&comps[0], &layouts[0], 1.0).expect("Button 应创建成功");
+                reg.insert(ids[slot], ptr);
+            }
+            reg
+        };
+        let active = |reg: &WidgetRegistry, id: u64| -> bool {
+            let w = reg.get(id).expect("按钮应存在");
+            let g = w.lock().unwrap();
+            g.as_any().downcast_ref::<Button>().expect("应为 Button").is_active
+        };
+
+        let ids = [11u64, 12, 13];
+        let mut reg = rebuild(&ids);
+        assert!(active(&reg, 11) && !active(&reg, 12), "DSL 初值：仅第一项 active");
+
+        // 用户点第二项：单选落定（handle_mouse_click 命中带 active-group 的按钮后走的正是这个方法）
+        reg.apply_active_radio("stattab", 12);
+        assert!(active(&reg, 12) && !active(&reg, 11), "点击后高亮应落到第二项");
+
+        // 回调改模型 → hidden 变更 → 整树重建：先快照、再重建、后回注
+        let saved = reg.get_all_active_selections();
+        assert_eq!(
+            saved,
+            vec![("stattab".to_string(), "critical".to_string())],
+            "快照应记 (组名, active-value) 而非 widget id——重建后实例全新，只有值能跨过 id 找回"
+        );
+
+        let mut reg2 = rebuild(&ids);
+        assert!(active(&reg2, 11), "重建后、回注前应退回 DSL 初值（即原缺陷的表现）");
+        reg2.restore_active_selections(&saved);
+        assert!(active(&reg2, 12) && !active(&reg2, 11), "回注后高亮应回到重建前的第二项");
+        assert!(
+            reg2.get_dirty_widgets().contains(&12) && reg2.get_dirty_widgets().contains(&11),
+            "高亮变更的两个按钮都须标脏重绘"
+        );
+
+        // 守卫用例：热重载改了 active-value（新树查不到该 key）时不得把整组清零，须保留 DSL 初值。
+        // 裸调 set_active_by_key 正是会清零（它按「是否等于 key」整体设值）。
+        let stale = vec![("stattab".to_string(), "gone".to_string())];
+        let mut reg3 = rebuild(&ids);
+        reg3.restore_active_selections(&stale);
+        assert!(
+            active(&reg3, 11) && !active(&reg3, 12) && !active(&reg3, 13),
+            "新树不含该 key 时整组不得被动过"
+        );
+
+        // 未声明 active-value 的 active 项不入快照：没有可按值找回的 key，只能交给 DSL 初值
+        let comps = parse_layout(r#"Button { text: "无名" width: 80px height: 30px active: true }"#);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let mut reg4 = WidgetRegistry::new();
+        reg4.insert(21, create_widget(&comps[0], &layouts[0], 1.0).unwrap());
+        assert!(reg4.get_all_active_selections().is_empty(), "无 active-value 时应交回 DSL 初值");
+    }
+
+    /// M41·R1：`is_clicked`（点击锁定态）由通用点击分发链每次点击 `toggle_clicked()` 翻转，
+    /// 而字段是 `#[bind(skip)]`、也不在 `set_attr` 手工分支里 ⇒ 既无绑定通道也不存于 DSL。
+    /// 工具栏成组开关类按钮必踩：点一下锁定高亮，随后任何属性变更引发整树重建就弹回未锁定。
+    #[test]
+    fn clicked_flag_survives_snapshot_restore_roundtrip() {
+        let mut b = Button::new(0.0, 0.0, 80.0, 30.0, "开关");
+        assert!(b.runtime_state_snapshot(&[]).is_none(), "未锁定不交载荷");
+
+        b.toggle_clicked();
+        let st = b.runtime_state_snapshot(&[]).expect("锁定态应交出载荷");
+        assert!(st.downcast_ref::<ButtonRuntimeState>().unwrap().is_clicked);
+
+        let mut fresh = Button::new(0.0, 0.0, 80.0, 30.0, "开关");
+        fresh.restore_runtime_state(st);
+        assert!(fresh.is_clicked, "重建后锁定高亮应保持");
+
+        // 载荷类型不符（热重载换了 tag）静默忽略，绝不 panic
+        let mut other = Button::new(0.0, 0.0, 80.0, 30.0, "开关");
+        other.restore_runtime_state(Box::new(7usize));
+        assert!(!other.is_clicked);
     }
 }

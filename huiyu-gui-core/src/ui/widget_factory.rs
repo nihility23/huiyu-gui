@@ -3029,7 +3029,17 @@ impl WidgetFactory {
             // 滚动偏移与选中态同理需在重建前抓出来：clear() 后整树是新实例，
             // 偏移归零，表现为最大化/最小化还原后页面弹回顶部
             let scroll_offsets = widget_registry.get_all_scroll_offsets();
-            let stacked_selections = widget_registry.get_all_stacked_selections();
+            // M41·R1：运行期态改为**组件自述 + 一条通用递归**采集，取代旧的逐组件手写快照对
+            // （`get_all_stacked_selections` 等）。`bound_attrs` 取重建**前**那张 `attr_bindings`：
+            // widget id 跨重建稳定（`select_states`/`scroll_offsets` 等一直按 id 回注即证），故旧表
+            // 里的属性名对新实例同样有效；组件据此判断哪些态已归模型所有、不该再认领进快照
+            // （否则回注会用重建前的旧值盖掉模型刚推下来的新值）。
+            let bound_attrs: HashMap<u64, Vec<String>> = view_info
+                .attr_bindings
+                .iter()
+                .map(|(id, list)| (*id, list.iter().map(|(attr, _)| attr.clone()).collect()))
+                .collect();
+            let runtime_states = widget_registry.collect_runtime_states(&bound_attrs);
             // Tree 展开/选中态同样需在重建前抓出：clear() 后新 Tree 实例默认全折叠、无选中
             let tree_states = widget_registry.get_all_tree_states();
             // Cascader 级联数据与选中路径同样需在重建前抓出：重建后新实例无数据
@@ -3049,6 +3059,10 @@ impl WidgetFactory {
             // 数据驱动 Tab 的动态页（如编辑器标签条：命令式 set_pages_from_data 注入、DSL 里没有）
             // 须在重建前抓取、重建后回注——否则 clear() 后新 Tab 实例页为空，标签条整体消失。
             let data_tab_pages = widget_registry.get_all_data_tab_pages();
+            // 互斥选组（`active-group`）当前项同理需在重建前抓出：新实例的 `is_active` 由 DSL 静态
+            // `active: true` 烘出（且该字段 `#[bind(skip)]`、不吃绑定重放），不回注则点击选组项后
+            // 只要有任何属性变更引发整树重建，高亮就恒回第一项（内容已切、选中态未切）。
+            let active_selections = widget_registry.get_all_active_selections();
             overlays_before = Self::collect_overlay_handles(&widget_registry);
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
             
@@ -3241,7 +3255,12 @@ impl WidgetFactory {
             // 数据驱动 Tab 的动态页须在选中索引回注之前先回填，否则索引对空表 select_page 落空。
             widget_registry.restore_data_tab_pages(&data_tab_pages);
 
-            widget_registry.restore_stacked_selections(&stacked_selections);
+            // 互斥选组仍走独立手写对：它记的是 `(group, active-value)` 而非 widget id（跨件组态），
+            // 逐件自述会在同组成员间互相清零，故不适配 `runtime_state_snapshot`（详见该钩子注释）。
+            // 回注互斥选组高亮（按 `active-value` 找回新树里的同名项，与 widget id 无关）：必须在 build
+            // 之后——此时新实例已按 DSL 烘好初值，此处把它矫正到重建前的真实选中项。守卫与幂等性
+            // 均在 [`WidgetRegistry::restore_active_selections`] 内（新树不含该 key 时整体不动）。
+            widget_registry.restore_active_selections(&active_selections);
 
             widget_registry.restore_tree_states(&tree_states);
 
@@ -3257,6 +3276,13 @@ impl WidgetFactory {
                     tracing::debug!("Restored splitter widget {} boundaries to {:?}", widget_id, boundaries);
                 }
             }
+
+            // M41·R1：最后回注各件自述的运行期态（Tab 选中页 / Splitter 折叠 / Collapse 展开 /
+            // DatePicker 选值 / Table 排序勾选 / Input 光标 …）。
+            // 时机要求：① 在 `{{}}` 绑定重放与数据回填之后——钩子只认领「无绑定通道」的态，但
+            // 仍不该与绑定下发抢顺序；② 在 `restore_data_tab_pages` 之后——选中索引要钳到回填好的
+            // 页集；③ 在 Splitter 边界回注之后——折叠标志与折叠后的边界须同帧到位，否则箭头指反。
+            widget_registry.apply_runtime_states(runtime_states);
 
             // 回注 Video 运行期播放态：必须在整树重建（新实例已按 DSL 默认 src 建好）之后，
             // 据抓取的实际源重载真流 + seek 续播 + 恢复播放态，杜绝最大化后视频黑屏/音频中断。

@@ -4491,7 +4491,144 @@ impl Table {
 
 // ======================== 6. Widget trait 实现 ========================
 
+/// M41·R1：Table 的运行期态快照载荷。
+///
+/// 这些都是「点一下就变、DSL 与绑定模型里都没有」的态：排序列/方向、分组列、折叠组、
+/// 树展开集、勾选行、选中行。此前一个都没搬运 ⇒ 点表头排序后任何属性变更引发整树重建，
+/// 行序弹回模型序、高亮与勾选全部消失（与 `active-group` 同一成因）。
+///
+/// 下标不入库：`data` 的行序会随排序/分组/树展开而变，按下标搬运会与重建后的新序错位，
+/// 故勾选与选中都以 [`TableItemData::key`] 为凭据找回下标（与 `tree_expanded`/
+/// `collapsed_groups` 本来就按 key 存储同一口径）。
+pub struct TableRuntimeState {
+    /// 排序列下标 + 方向（重建后需重新施加，否则行序与其余按下标存的态对不上）
+    pub sort: Option<(usize, bool)>,
+    /// 分组列下标（拖行到表头产生，`None`=未分组）
+    pub group_column: Option<usize>,
+    /// 选中行的 key
+    pub selected_key: Option<String>,
+    /// 已勾选行的 key 集
+    pub checked_keys: Vec<String>,
+    /// 已折叠分组键
+    pub collapsed_groups: Vec<String>,
+    /// 已展开树节点键
+    pub tree_expanded: Vec<String>,
+}
+
+impl TableRuntimeState {
+    /// 全无态时不交载荷：绝大多数表一生不被排序/分组/勾选，没必要多一次回注与标脏。
+    fn is_idle(&self) -> bool {
+        self.sort.is_none()
+            && self.group_column.is_none()
+            && self.selected_key.is_none()
+            && self.checked_keys.is_empty()
+            && self.collapsed_groups.is_empty()
+            && self.tree_expanded.is_empty()
+    }
+}
+
 impl Widget for Table {
+    // ===== M41·R1 运行期态自述 =====
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // 「已有 `{{}}` 通道者不认领」：`sort-column`/`group-column`/`selected-row` 都是 `Option<usize>`
+        // 属绑定宏白名单，DSL 一旦声明绑定，重建时由绑定重放下发新值，快照再认领就会用重建前的
+        // 旧值盖掉它。勾选集/折叠组/展开节点是 `HashSet`——宏根本不认（`_ => continue`），无通道，恒认领。
+        let unbound = |name: &str| !bound_attrs.iter().any(|a| a == name);
+        let state = TableRuntimeState {
+            sort: self
+                .sort_column
+                .filter(|_| unbound("sort-column"))
+                .map(|c| (c, self.sort_ascending)),
+            group_column: self.group_column.filter(|_| unbound("group-column")),
+            selected_key: self
+                .selected_row
+                .filter(|_| unbound("selected-row"))
+                .and_then(|r| self.data.get(r).map(|item| item.key())),
+            checked_keys: {
+                // 排序 + 去重：`checked_rows` 是行下标集，两行同 key 时会交出重复项。
+                // 回注靠 `position` 按 key 找回下标，同 key 的多行本就不可区分（只会复位到首行），
+                // 归一化后载荷即「已勾选 key 的集合」，语义诚实、比对与日志也不再受迭代序影响。
+                // （与 `tree_expanded`/`collapsed_groups` 按 key 存储同口径：key 唯一是数据侧的前提。）
+                let mut keys: Vec<String> = self
+                    .checked_rows
+                    .iter()
+                    .filter_map(|&r| self.data.get(r).map(|item| item.key()))
+                    .collect();
+                keys.sort();
+                keys.dedup();
+                keys
+            },
+            collapsed_groups: {
+                let mut keys: Vec<String> = self.collapsed_groups.iter().cloned().collect();
+                keys.sort();
+                keys
+            },
+            tree_expanded: {
+                let mut keys: Vec<String> = self.tree_expanded.iter().cloned().collect();
+                keys.sort();
+                keys
+            },
+        };
+        if state.is_idle() {
+            return None;
+        }
+        Some(Box::new(state))
+    }
+
+    fn restore_runtime_state(
+        &mut self,
+        state: crate::component::widget::widget_trait::RuntimeState,
+    ) {
+        let Ok(st) = state.downcast::<TableRuntimeState>() else { return };
+        let st = *st;
+        // ① 排序先落地：后面按 key 找回下标要以「施加过排序的 data」为坐标系
+        if let Some((col, ascending)) = st.sort {
+            if col < self.columns.len() {
+                self.sort_column = Some(col);
+                self.sort_ascending = ascending;
+                self.apply_sort();
+            }
+        }
+        // ② 树展开：**整体替换**而非并入——快照就是该 widget id 的权威运行期态。
+        //    典型分歧场景是 DSL `expand-all: true` 下用户手动折叠：旧实例已把隐式全展开
+        //    物化成显式集合，回注时须同时关掉隐式标志，否则被折叠的节点会重新撑开。
+        //    已知边界：若旧实例把展开集彻底清空（expand-all 下折叠掉所有分支），空集与
+        //    「从未动过」不可区分（组件不记 DSL 原始标志），此时保持重建后的 DSL 初值。
+        if !st.tree_expanded.is_empty() {
+            self.tree_expanded = st.tree_expanded.into_iter().collect();
+            self.tree_default_expand_all = false;
+            if self.tree_enabled {
+                self.rebuild_tree_view();
+            }
+        }
+        // ③ 分组列与折叠组：`set_group_column` 内部会 `rebuild_row_slots`，故先设列再灌折叠集重排
+        //（折叠集与树展开同口径取「快照为准」整体替换，不与重建后的 DSL 初值并入）。
+        if let Some(col) = st.group_column {
+            self.set_group_column(Some(col));
+        }
+        if !st.collapsed_groups.is_empty() {
+            self.collapsed_groups = st.collapsed_groups.into_iter().collect();
+            self.rebuild_row_slots();
+        }
+        // ④ 勾选/选中按 key 找回新 data 里的下标（排序/分组/换绑都会推下标）
+        self.checked_rows = st
+            .checked_keys
+            .iter()
+            .filter_map(|key| self.data.iter().position(|item| &item.key() == key))
+            .collect();
+        self.selected_row = st
+            .selected_key
+            .as_ref()
+            .and_then(|key| self.data.iter().position(|item| &item.key() == key));
+        // 行集因排序/分组/展开而变，可滚范围跟着变：把已回注的偏移钳回新范围
+        //（本钩子跑在 `restore_scroll_offsets` 之后，不钳则可能滚到空白区）。
+        self.scroll_offset_y = self.scroll_offset_y.min(self.get_max_scroll_offset_y());
+    }
+
     // ===== DSL id 寻址：覆写后即可被 WidgetRegistry::with_widget_by_id 通配命中（命中自动标脏重绘）=====
     fn dsl_id(&self) -> &str {
         &self.id
@@ -5988,6 +6125,133 @@ mod tests {
         t.expand_all_tree_rows();
         assert_eq!(t.data.len(), 4, "展开后：技术中心/前端组/基础平台/市场中心");
         assert_eq!(t.tree_indent_of(2), 2, "孙行缩进两层");
+    }
+
+    // ===== M41·R1 运行期态自述：排序/勾选/选中/分组/树展开必须跨过整树重建存活 =====
+
+    /// 与 `group_fixture` 同构但 key 互不相同（按 key 寻址需 key 唯一）。
+    fn check_fixture() -> Table {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+        t
+    }
+
+    fn visible(t: &Table) -> Vec<String> {
+        t.data.iter().map(|d| d.display_value()).collect()
+    }
+
+    /// 排序后的行序与按 key 存活的勾选/选中：下标本身不入库，否则重建后与
+    /// 新行序错位（高亮跑到隔壁行上）。
+    #[test]
+    fn sort_checked_and_selected_survive_roundtrip() {
+        let mut t = check_fixture();
+        assert!(t.runtime_state_snapshot(&[]).is_none(), "无交互态时不交载荷");
+
+        t.sort_by_column(0); // 升序 → a/b/c
+        t.toggle_row_checked(0); // 排序后的行 0 = a
+        t.selected_row = Some(2); // c
+        let st = t.runtime_state_snapshot(&[]).expect("排序/勾选/选中任一存在即交载荷");
+        let p = st.downcast_ref::<TableRuntimeState>().unwrap();
+        assert_eq!(p.sort, Some((0, true)));
+        assert_eq!(p.checked_keys, vec!["a".to_string()]);
+        assert_eq!(p.selected_key.as_deref(), Some("c"));
+
+        let mut fresh = check_fixture();
+        assert_eq!(visible(&fresh), vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+        fresh.restore_runtime_state(st);
+        assert_eq!(visible(&fresh), vec!["a".to_string(), "b".to_string(), "c".to_string()], "排序应随重建落地");
+        assert_eq!(fresh.checked_row_indices(), vec![0], "勾选按 key 找回新下标");
+        assert_eq!(fresh.selected_row, Some(2), "选中同理，不会因行序变化错位");
+    }
+
+    /// 「已有 `{{}}` 通道者不认领」：`sort-column`/`selected-row` 属绑定宏白名单，
+    /// DSL 一旦绑上就由重建时的绑定重放下发模型新值，快照再认领会用重建前的
+    /// 旧值盖掉它。勾选集是 `HashSet`（宏 `_ => continue`），无通道，恒认领。
+    #[test]
+    fn bound_sort_and_selection_are_left_to_the_model() {
+        let mut t = check_fixture();
+        t.sort_by_column(0);
+        t.toggle_row_checked(0);
+        t.selected_row = Some(1);
+        let bound = vec!["sort-column".to_string(), "selected-row".to_string()];
+        let st = t.runtime_state_snapshot(&bound).unwrap();
+        let p = st.downcast_ref::<TableRuntimeState>().unwrap();
+        assert!(p.sort.is_none(), "已绑 `sort-column` → 不得认领");
+        assert!(p.selected_key.is_none(), "已绑 `selected-row` → 不得认领");
+        assert_eq!(p.checked_keys, vec!["a".to_string()], "勾选集无绑定通道，恒认领");
+    }
+
+    /// 分组列与折叠组一起搬：`set_group_column` 会重建槽位，故先落列再灌折叠集。
+    #[test]
+    fn group_column_and_collapsed_groups_survive_roundtrip() {
+        let mut t = group_fixture();
+        assert!(t.set_group_column(Some(0)));
+        t.toggle_group_collapsed(0); // 折叠组 a
+        let st = t.runtime_state_snapshot(&[]).unwrap();
+        {
+            let p = st.downcast_ref::<TableRuntimeState>().unwrap();
+            assert_eq!(p.group_column, Some(0));
+            assert_eq!(p.collapsed_groups, vec!["a".to_string()]);
+        }
+        let mut fresh = group_fixture();
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.group_column(), Some(0));
+        assert_eq!(fresh.row_slots.len(), 4, "折叠组 a 的成员不应重现");
+    }
+
+    /// 树展开集取「快照为准」整体替换：旧实例在 DSL `expand-all: true` 下手动折叠时
+    /// 已把隐式全展开物化成显式集合，回注须同时关掉隐式标志，否则被折叠的节点会重新撑开。
+    #[test]
+    fn tree_expanded_set_replaces_implicit_expand_all() {
+        let mut all = tree_fixture();
+        all.tree_default_expand_all = true;
+        all.expand_all_tree_rows();
+        assert_eq!(all.data.len(), 5);
+        assert!(all.toggle_tree_row(0), "折叠 A → 物化为显式集合");
+        assert_eq!(all.data.len(), 2);
+        let st = all.runtime_state_snapshot(&[]).unwrap();
+        assert_eq!(
+            st.downcast_ref::<TableRuntimeState>().unwrap().tree_expanded,
+            vec!["A1".to_string()],
+            "只剩未折叠的分支"
+        );
+
+        let mut fresh = tree_fixture();
+        fresh.tree_default_expand_all = true;
+        fresh.expand_all_tree_rows();
+        assert_eq!(fresh.data.len(), 5, "重建后的新实例仍是全展开");
+        fresh.restore_runtime_state(st);
+        assert_eq!(visible(&fresh), vec!["A".to_string(), "B".to_string()], "A 已折叠 → 其子行不再可见");
+        assert!(!fresh.tree_default_expand_all, "隐式全展开标志必须让位于显式集合");
+        assert!(!fresh.tree_row_expanded(0), "顶层首行 A 处于折叠态");
+        // 再展开 A：被记住的 A1 展开态一并回来（只交显式集不会丢中间层）
+        assert!(fresh.toggle_tree_row(0));
+        assert_eq!(
+            visible(&fresh),
+            vec!["A".to_string(), "A1".to_string(), "A1x".to_string(), "A2".to_string(), "B".to_string()],
+            "A1 的展开态也被记住"
+        );
+    }
+
+    /// 同 key 多行不可区分（按 key 寻址的既有口径，与 `tree_expanded`/`collapsed_groups`
+    /// 同一约束）：快照去重后只交一个 key，回注只复位到首个匹配行。
+    #[test]
+    fn duplicate_keys_collapse_to_first_match() {
+        let mut t = group_fixture(); // b / a / b
+        t.toggle_row_checked(0);
+        t.toggle_row_checked(2);
+        let st = t.runtime_state_snapshot(&[]).unwrap();
+        assert_eq!(
+            st.downcast_ref::<TableRuntimeState>().unwrap().checked_keys,
+            vec!["b".to_string()],
+            "同 key 去重后只交一项，不受 HashSet 迭代序影响"
+        );
+        let mut fresh = group_fixture();
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.checked_row_indices(), vec![0]);
     }
 }
 

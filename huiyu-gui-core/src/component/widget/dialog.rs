@@ -1057,6 +1057,11 @@ impl Dialog {
 }
 
 impl Widget for Dialog {
+    /// M41·R1：交出内容区全部子件，供运行期态快照/回注递归下钻。
+    /// 对话框内的 Input/Select/DatePicker 不属主表，整树重建时它们的运行期态只能经本钩子被看到。
+    fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
+        self.inner_widget_entries()
+    }
     fn render(&self, _render: &mut dyn Render) {
         // Dialog 主体不渲染，全部通过 Overlay 层渲染
     }

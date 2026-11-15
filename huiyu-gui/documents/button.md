@@ -279,8 +279,11 @@ Button {
 | border-color | 边框颜色，支持纯色或渐变（**渐变值须加引号**） | string | 颜色值 / `"linear-gradient(...)"` | — |
 | border-radius | 圆角半径 | number (px) | — | 0 |
 | visible | 是否可见 | boolean | true / false | true |
+| active | 首帧是否置选中态（**只决初值**，运行期由选组单选或框架高亮改写；`is_active` 为 `#[bind(skip)]`，不可 `{{}}` 绑定） | boolean | true / false | false |
+| active-group | 互斥选组名：同组内点击自动单选（组内其余清零、被点置一）。不限 rail，**内容页的子标签栏同样适用** | string | — | — |
+| active-value | 本按钮在组内的取值：单选落定与高亮 / 重建回注据此找回当前项（未写则该选中项不参与重建回注） | string | — | — |
 | :hover 块 | 悬停态样式块，支持 `background-color` / `border-color` / `color`；块内省略 `background-color` 时背景默认 `transparent`（不再回落主题 `button_bg_hover`） | — | 颜色值 / 渐变 | 底色 transparent，其余主题色 |
-| :active 块 | 当前项选中 / 激活态样式块（常驻导航层用），支持 `background-color` / `border-color` / `color` 及 `active-bar-color` / `active-bar-width`；省略 `background-color` 时背景默认 `transparent` | — | 颜色值 / 渐变 | 底色 transparent，其余主题色 |
+| :active 块 | 当前项选中 / 激活态样式块（常驻导航层与内容页选组标签栏用），支持 `background-color` / `border-color` / `color` 及 `active-bar-color` / `active-bar-width`；省略 `background-color` 时背景默认 `transparent` | — | 颜色值 / 渐变 | 底色 transparent，其余主题色 |
 | :clicked 块 | 点击后锁定的选中态样式块，支持同上三属性 | — | 颜色值 | 同常规态 |
 | :pressed 块 | 鼠标按住期间的即时态样式块，支持同上三属性（含渐变），松开即恢复 | — | 颜色值 / 渐变 | 主题按下色 |
 
@@ -335,6 +338,27 @@ global_api::with_widget_by_id_in_view::<Button, _>(view_id, "btn_save", |b| {
 - `Button` 的 `id: String` 字段只是 `Widget::dsl_id()` 的自述与兼容路径依据：主表命中走构建期索引，宿主内部件（`ScrollView` 内容 / `Tab` 页 / `Splitter` 面板等）的命中改由宿主自持的模板 `id:` 明细承担（`Widget::inner_dsl_entries`），**不再依赖组件字段**——删掉该字段不影响任何位置的按 id 命中。
 - `id` 不是可绑定属性（`#[bind(skip)]`），不参与 `{{}}` 绑定重放，也不会被属性绑定改写。
 - 同名 `id` 以索引中**先登记者**为准，因此同一视图内的 `id` 应保持唯一。
+
+## 互斥选组与选中态（active-group）
+
+同一 `active-group` 内的按钮点击即单选落定：组内其余 `is_active` 清零、被点者置一并标脏（`WidgetRegistry::apply_active_radio`）。该机制既用于常驻导航层 rail 的当前页高亮，也可直接用在**内容页的子标签栏**上（不必是 rail）。
+
+```ui
+HLayout {
+    width: match_parent height: 32px
+    Button { text: "工作量统计"   active: true active-group: "stattab" active-value: "workload" @click: "on_tab" }
+    Button { text: "危急值统计"   active-group: "stattab" active-value: "critical" @click: "on_tab" }
+    Button { text: "收入统计"     active-group: "stattab" active-value: "income"   @click: "on_tab" }
+}
+```
+
+行为与边界：
+
+- **选中态只活在 widget 实例里**：`is_active` 是 `#[bind(skip)]` 字段，不吃 `{{}}` 绑定，所以无法靠「把当前页写进模型再绑定」维持高亮；`active: true` 只给首帧初值。
+- **跨整树重建存活**：resize / 热重载，以及点选后回调改了走重建路径的属性（典型如内容切换用的 `hidden:`）都会触发 `build_widgets_for_view_sync`。重建前回注清单按 `(active-group, active-value)` 快照当前项、重建后据此回注（`get_all_active_selections` / `restore_active_selections`），与滚动偏移、Select 选中态同源。
+- **回注带成员资格守卫**：热重载若改了 `active-value` 文案，新树查不到该 key 则整组不动、保留 DSL 初值（裸调 `set_active_by_key` 会把整组清零，那比回退初值更糟）。
+- **高亮优先级**：渲染侧 **disabled > active > pressed > clicked > hover > normal**，active 压在 hover 之上，悬停不会揭掉当前项。
+- 只有 `Button` 消费 `:active {}` 与选组语义；`List` / `Tree` 的「选中行」走 `:clicked`，不是本机制。
 
 ## 键盘 / 无障碍 / 动作（M33）
 

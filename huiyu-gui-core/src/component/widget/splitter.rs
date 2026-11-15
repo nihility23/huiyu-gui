@@ -2287,7 +2287,57 @@ impl Splitter {
     }
 }
 
+/// M41·R1：Splitter 的运行期态快照载荷。
+///
+/// 只放折叠相关两个字段：`boundaries`（拖定比例）已有 `get_all_splitter_ratios` 在搬运，不重复认领；
+/// `collapsed` 是 `#[bind(skip)]`、且 `Splitter::set_attr` 只认 ratio/min-ratio/max-ratio（**无绑定通道**），
+/// 不搬则点折叠条后最大化/还原就弹回展开，且已回注的边界会与复位的折叠标志语义错位（箭头指反）。
+/// `collapse_saved` 一并搬运，否则重建后展开会回落到默认均分而非折叠前的比例。
+pub struct SplitterRuntimeState {
+    /// 逐条折叠侧（`None`=未折叠），长度 = 分隔条数
+    pub collapsed: Vec<Option<CollapseSide>>,
+    /// 折叠前该条的比例快照（长度同 `collapsed`）
+    pub collapse_saved: Vec<Option<f32>>,
+}
+
 impl Widget for Splitter {
+    /// M41·R1：交出各面板内全部子件，供运行期态快照/回注递归下钻（与 `inner_widget_entries` 同源）。
+    /// 折叠态 `collapsed` 需按本件 id 回注，而 Splitter 本身常嵌在 ScrollView/Tab 内，
+    /// 不覆写本钩子则嵌套件抓不到也放不回。
+    fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
+        self.inner_widget_entries()
+    }
+
+    fn runtime_state_snapshot(
+        &self,
+        _bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // 未折叠时不交载荷：绝大多数 Splitter 一生都不被折叠，没必要多一次回注与标脏。
+        if self.collapsed.iter().all(|c| c.is_none()) {
+            return None;
+        }
+        Some(Box::new(SplitterRuntimeState {
+            collapsed: self.collapsed.clone(),
+            collapse_saved: self.collapse_saved.clone(),
+        }))
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        let Ok(st) = state.downcast::<SplitterRuntimeState>() else { return };
+        let want = self.boundaries.len();
+        // 取交集长度：面板数变了（热重载增删面板）时只搬到哪里算哪里，不越界写。
+        self.collapsed.resize(want, None);
+        self.collapsed.truncate(want);
+        self.collapse_saved.resize(want, None);
+        self.collapse_saved.truncate(want);
+        for (i, slot) in self.collapsed.iter_mut().enumerate() {
+            *slot = st.collapsed.get(i).copied().flatten();
+        }
+        for (i, slot) in self.collapse_saved.iter_mut().enumerate() {
+            *slot = st.collapse_saved.get(i).copied().flatten();
+        }
+        self.relayout();
+    }
     fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
         // 始终完整重绘：面板背景覆盖整个组件矩形，天然清除分隔条旧位置。
@@ -2463,6 +2513,46 @@ mod tests {
 
     fn new_splitter() -> Splitter {
         Splitter::new(0.0, 0.0, 600.0, 400.0)
+    }
+
+    /// M41·R1：折叠态必须能经自述钩子搬到新实例。旧的 `get_all_splitter_ratios` 只搬
+    /// `boundaries`，于是重建后「几何是折叠的、标志是展开的」——箭头指反，再点一下先展开
+    /// 再折回（要两次点击才换态）。
+    #[test]
+    fn collapse_state_survives_snapshot_restore_roundtrip() {
+        let mut s = new_splitter();
+        assert!(s.runtime_state_snapshot(&[]).is_none(), "未折叠时不交载荷（避免逐帧白标脏）");
+
+        assert!(s.toggle_collapse(0, CollapseSide::Prev));
+        let st = s.runtime_state_snapshot(&[]).expect("折叠后应交出载荷");
+
+        let mut fresh = new_splitter();
+        assert_eq!(fresh.collapsed_side(0), None, "前置：新实例由 DSL 烘为未折叠");
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.collapsed_side(0), Some(CollapseSide::Prev), "折叠侧须搬到新实例");
+        assert!(
+            fresh.collapse_saved.first().copied().flatten().is_some(),
+            "折叠前比例快照需一起搬回，否则展开回落到均分而非原位置"
+        );
+    }
+
+    /// 面板数变化（热重载增删面板）时取交集不越界；子件递归下钻靠 `child_widget_entries`。
+    #[test]
+    fn restore_clamps_to_new_bar_count_and_exposes_panel_children() {
+        let mut s = new_splitter();
+        s.toggle_collapse(0, CollapseSide::Next);
+        let st = s.runtime_state_snapshot(&[]).unwrap();
+
+        // 单分隔条的新实例回注后仍可正常展开
+        let mut fresh = new_splitter();
+        fresh.restore_runtime_state(st);
+        assert!(fresh.toggle_collapse(0, CollapseSide::Next), "已折叠该侧→再点应展开");
+        assert_eq!(fresh.collapsed_side(0), None, "展开后标志需清除");
+
+        let mut built = new_splitter();
+        built.build_children(&[comp("Label", 601), comp("List", 602)]);
+        let ids: Vec<u64> = built.child_widget_entries().into_iter().map(|(id, _)| id).collect();
+        assert!(ids.contains(&601) && ids.contains(&602), "面板子件须交给通用递归，实得 {ids:?}");
     }
 
     #[test]

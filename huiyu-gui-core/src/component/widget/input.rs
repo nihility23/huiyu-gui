@@ -1509,6 +1509,50 @@ impl Input {
 
 }
 
+/// M41·R1：Input 的运行期态快照载荷。
+///
+/// 这些都是「光标/选区/输入法/明暗文切换」这类只活在当前实例里的态，且字段全为
+/// `#[bind(skip)]`（宏不认 ⇒ 无绑定通道）：重建后光标弹回开头、选区清空、密文态打回圆点，
+/// 而注册表的 `focused_id` **并不随 `clear()` 清除**（件 id 跨重建稳定），于是新实例上出现
+/// 「注册表认为有焦点、控件自报无焦点」的错位：看得见的光标消失、按键无处可去。
+///
+/// `text` 只在**未声明 `text`/`value` 绑定**时才认领：那两个属性名走的是 `set_attr` 手工分支
+/// （绑定重放会下发模型新值），快照再带一份就会用旧全文盖掉模型，同时把光标弹回旧位置。
+pub struct InputRuntimeState {
+    /// 全文（仅无绑定时 Some；有绑定时归模型所有）
+    pub text: Option<String>,
+    /// 光标字符索引（回注按新文本长度钳制）
+    pub cursor: usize,
+    /// 选区起/止（已钳制回注）
+    pub selection_start: Option<usize>,
+    pub selection_end: Option<usize>,
+    /// 文本水平滚动偏移
+    pub scroll_offset: f32,
+    /// 是否持有焦点（与注册表 `focused_id` 保持同口径）
+    pub is_focused: bool,
+    /// 获焦瞬间的文本快照（失焦时据此判断是否发 `@change`；焦点都搬了就不该丢它，
+    /// 否则重建后首次失焦会误判「内容未变」而漏发，或误判「已变」而多推一次）
+    pub text_on_focus: String,
+    /// 输入法组合中的文本
+    pub ime_preedit: Option<String>,
+    /// 密文是否已切为明文（仅无 `show-password` 绑定时 Some）
+    pub password_revealed: Option<bool>,
+}
+
+impl InputRuntimeState {
+    /// 无任何编辑痕迹时不交载荷：绝大多数 Input 在重建前后都是空光标无焦点。
+    fn is_idle(&self) -> bool {
+        !self.is_focused
+            && self.cursor == 0
+            && self.selection_start.is_none()
+            && self.selection_end.is_none()
+            && self.scroll_offset == 0.0
+            && self.text.is_none()
+            && self.ime_preedit.is_none()
+            && self.password_revealed != Some(true)
+    }
+}
+
 impl Widget for Input {
     // ===== M15·B4 残余：文字选区拖拽（TextArea/RichEditor 同法，单行版）=====
 
@@ -1652,6 +1696,61 @@ impl Widget for Input {
 
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
+    }
+
+    // ===== M41·R1 运行期态自述：光标/选区/焦点/密文切换态随整树重建一同存活 =====
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        let bound = |name: &str| bound_attrs.iter().any(|a| a == name);
+        let state = InputRuntimeState {
+            // `text` 与 `value` 是同一个手工分支的两个名字，任一被绑就不认领
+            text: (!bound("text") && !bound("value") && !self.text.is_empty())
+                .then(|| self.text.clone()),
+            cursor: self.cursor,
+            selection_start: self.selection_start,
+            selection_end: self.selection_end,
+            scroll_offset: self.scroll_offset,
+            is_focused: self.is_focused,
+            text_on_focus: self.text_on_focus.clone(),
+            ime_preedit: self.ime_preedit.clone(),
+            password_revealed: (!bound("show-password") && self.password_revealed)
+                .then_some(true),
+        };
+        if state.is_idle() {
+            return None;
+        }
+        Some(Box::new(state))
+    }
+
+    fn restore_runtime_state(
+        &mut self,
+        state: crate::component::widget::widget_trait::RuntimeState,
+    ) {
+        let Ok(st) = state.downcast::<InputRuntimeState>() else { return };
+        if let Some(text) = st.text {
+            self.text = text;
+        }
+        // 长度钳制（取交集口径）：文本可能来自绑定重放而变长变短，旧索引越界会直接
+        // 让后续 `&text[..cursor]` 类切片越界，故先钉回字符数以内。
+        let len = self.text.chars().count();
+        self.cursor = st.cursor.min(len);
+        self.selection_start = st.selection_start.map(|v| v.min(len));
+        self.selection_end = st.selection_end.map(|v| v.min(len));
+        self.scroll_offset = st.scroll_offset.max(0.0);
+        self.ime_preedit = st.ime_preedit;
+        if let Some(revealed) = st.password_revealed {
+            self.password_revealed = revealed;
+        }
+        if st.is_focused {
+            self.is_focused = true;
+            self.text_on_focus = st.text_on_focus;
+            // 与 `set_focused(true)` 同法重置闪烁相位，否则回注后光标可能长期停在「不可见」半周期
+            self.cursor_visible.set(true);
+            self.cursor_blink_counter.set(0);
+        }
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -1848,5 +1947,92 @@ mod tests {
 
         assert_eq!(pb.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().text, "XbcdY", "目标应收到副本");
         assert_eq!(pa.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().text, "abcde", "源不变（复制）");
+    }
+
+    /// M41·R1：光标/选区/焦点/IME/明暗文态全部 `#[bind(skip)]`（绑定宏不认 ⇒ 无通道），
+    /// 而注册表的 `focused_id` 不随 `clear()` 清除 ⇒ 不搬就会出现「注册表认为有焦点、
+    /// 控件自报无焦点」的错位：光标看不见、按键无处可去。
+    #[test]
+    fn caret_selection_and_focus_survive_roundtrip() {
+        let clean = line_input("", 0.0, 10.0);
+        assert!(clean.runtime_state_snapshot(&[]).is_none(), "空文本 + 光标在原点 + 无焦点 = 初值，不交载荷");
+
+        let mut inp = line_input("abcde", 0.0, 10.0);
+        inp.cursor = 3;
+        inp.selection_start = Some(1);
+        inp.selection_end = Some(4);
+        inp.scroll_offset = 12.0;
+        inp.set_focused(true);
+        inp.ime_preedit = Some("拼".to_string());
+        let st = inp.runtime_state_snapshot(&[]).expect("有编辑痕迹应交出载荷");
+        {
+            let p = st.downcast_ref::<InputRuntimeState>().unwrap();
+            assert_eq!(p.text.as_deref(), Some("abcde"), "无绑定时全文也归快照");
+            assert_eq!(p.cursor, 3);
+            assert!(p.is_focused);
+        }
+
+        let mut fresh = line_input("abcde", 0.0, 10.0);
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.cursor, 3);
+        assert_eq!((fresh.selection_start, fresh.selection_end), (Some(1), Some(4)));
+        assert_eq!(fresh.scroll_offset, 12.0);
+        assert!(fresh.is_focused, "焦点须跟注册表的 focused_id 同口径");
+        assert_eq!(fresh.text_on_focus, "abcde", "获焦快照不得丢，否则重建后首次失焦会误判 @change");
+        assert_eq!(fresh.ime_preedit.as_deref(), Some("拼"));
+        assert!(fresh.is_cursor_visible(), "回注焦点需重置闪烁相位，否则光标长期停在不可见半周期");
+    }
+
+    /// 两条钳制口径：① 无绑定时快照带全文，旧索引仍成立；② 已绑 `text`/`value` 时
+    /// 全文归模型（绑定重放下发的可能是更短的新值），旧索引越界会直接让后续
+    /// `&text[..cursor]` 类切片 panic，故按新文本字符数钉回。
+    #[test]
+    fn text_ownership_and_index_clamping() {
+        let mut inp = line_input("abcdefgh", 0.0, 10.0);
+        inp.cursor = 8;
+        inp.selection_start = Some(6);
+        inp.selection_end = Some(8);
+
+        let st = inp.runtime_state_snapshot(&[]).unwrap();
+        let mut fresh = line_input("ab", 0.0, 10.0);
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.text, "abcdefgh", "无绑定 → 旧全文由快照带走");
+        assert_eq!(fresh.cursor, 8);
+
+        let bound = vec!["value".to_string()];
+        let st2 = inp.runtime_state_snapshot(&bound).unwrap();
+        assert!(
+            st2.downcast_ref::<InputRuntimeState>().unwrap().text.is_none(),
+            "已绑 `value` → 全文归模型，不得认领"
+        );
+        let mut bound_fresh = line_input("ab", 0.0, 10.0);
+        bound_fresh.restore_runtime_state(st2);
+        assert_eq!(bound_fresh.text, "ab", "不得用旧全文盖掉绑定下发的模型新值");
+        assert_eq!(bound_fresh.cursor, 2, "旧光标越界 → 钳到新文本末尾");
+        assert_eq!(
+            (bound_fresh.selection_start, bound_fresh.selection_end),
+            (Some(2), Some(2)),
+            "选区两端同样钳制"
+        );
+    }
+
+    /// 明暗文切换态：`show-password` 是派生宏认识的 bool 字段 ⇒ 一旦绑上就不认领，
+    /// 否则回注会把模型下发的显隐意图顶掉。
+    #[test]
+    fn password_reveal_respects_binding_channel() {
+        let mut inp = line_input("secret", 0.0, 10.0);
+        inp.is_password = true;
+        inp.password_revealed = true;
+        let st = inp.runtime_state_snapshot(&[]).unwrap();
+        assert_eq!(st.downcast_ref::<InputRuntimeState>().unwrap().password_revealed, Some(true));
+
+        let mut fresh = line_input("secret", 0.0, 10.0);
+        fresh.is_password = true;
+        fresh.restore_runtime_state(st);
+        assert!(fresh.password_revealed, "明暗文切换态应随重建保留（不能打回圆点）");
+
+        let bound = vec!["show-password".to_string()];
+        let st2 = inp.runtime_state_snapshot(&bound).unwrap();
+        assert!(st2.downcast_ref::<InputRuntimeState>().unwrap().password_revealed.is_none());
     }
 }

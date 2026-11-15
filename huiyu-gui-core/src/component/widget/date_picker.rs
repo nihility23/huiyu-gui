@@ -894,7 +894,69 @@ impl Clickable for DatePicker {
     fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
 }
 
+/// M41·R1：DatePicker 的运行期态快照载荷。
+///
+/// 选中值是整族**最干净**的一个硬缺口：`year/month/selected_day/display_text` 全为
+/// `#[bind(skip)]`，`range_start/range_end` 是元组类型（绑定宏不认），而工厂只按字面读
+/// 静态 `year/month/day` ⇒ 选中值**连一个 `{{}}` 通道都不存在**，不搬则选完日期后任何
+/// 整树重建都会清空输入框并把浏览月弹回今天。
+pub struct DatePickerRuntimeState {
+    /// 选中的年月日（`selected_day` 为 `None` 表示未选）
+    pub year: i32,
+    pub month: u32,
+    pub selected_day: Option<u32>,
+    /// 单选/范围两端（范围模式的真源）
+    pub range_start: Option<(i32, u32, u32)>,
+    pub range_end: Option<(i32, u32, u32)>,
+    /// 面板浏览位置（左/单面板与右面板）
+    pub view_year: i32,
+    pub view_month: u32,
+    pub view2_year: i32,
+    pub view2_month: u32,
+    /// 输入框展示文本
+    pub display_text: String,
+}
+
 impl Widget for DatePicker {
+    fn runtime_state_snapshot(
+        &self,
+        _bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // 未选任何日期 = DSL 初值（今天），无需搬运。
+        if self.selected_day.is_none() && self.range_start.is_none() && self.range_end.is_none()
+            && self.display_text.is_empty()
+        {
+            return None;
+        }
+        Some(Box::new(DatePickerRuntimeState {
+            year: self.year,
+            month: self.month,
+            selected_day: self.selected_day,
+            range_start: self.range_start,
+            range_end: self.range_end,
+            view_year: self.view_year,
+            view_month: self.view_month,
+            view2_year: self.view2_year,
+            view2_month: self.view2_month,
+            display_text: self.display_text.clone(),
+        }))
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        let Ok(st) = state.downcast::<DatePickerRuntimeState>() else { return };
+        self.year = st.year;
+        self.month = st.month;
+        self.selected_day = st.selected_day;
+        self.range_start = st.range_start;
+        self.range_end = st.range_end;
+        self.view_year = st.view_year;
+        self.view_month = st.view_month;
+        self.view2_year = st.view2_year;
+        self.view2_month = st.view2_month;
+        self.display_text = st.display_text;
+        // `is_expanded` **故意不回注**：面板是 Overlay，旧面板矩形/单元格编码已随旧实例销毁，
+        // 只把展开标志置上会画出一个“看得见但点不动”的面板。重建后让用户重新点开。
+    }
     fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 
@@ -1111,5 +1173,56 @@ mod tests {
         assert!(guard.as_any().downcast_ref::<DatePicker>().unwrap().clearable, "set_attr 应能开启清除能力");
         guard.set_attr("clearable", "false");
         assert!(!guard.as_any().downcast_ref::<DatePicker>().unwrap().clearable);
+    }
+
+    /// M41·R1：选中值是整族最干净的硬缺口（`year`/`month`/`selected_day`/`display_text`
+    /// 全为 `#[bind(skip)]`，而工厂只按字面读静态 `year`/`month`/`day`）—— 选完日期后
+    /// 任何属性变更引发整树重建，输入框就会清空、浏览月弹回今天。
+    #[test]
+    fn selected_date_survives_snapshot_restore_roundtrip() {
+        let mut fresh = DatePicker::new(DP_X, DP_Y, DP_W, DP_H);
+        assert!(fresh.runtime_state_snapshot(&[]).is_none(), "未选值 = DSL 初值，不交载荷");
+
+        let dp = picker();
+        let st = dp.runtime_state_snapshot(&[]).expect("已选值应交出载荷");
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.selected_day, Some(29));
+        assert_eq!((fresh.year, fresh.month), (2026, 9));
+        assert_eq!((fresh.view_year, fresh.view_month), (2026, 9), "浏览月不得弹回今天");
+        assert_eq!(fresh.display_text, "2026-09-29");
+    }
+
+    /// 范围模式的起止与右面板浏览位一起搬：两处都是绑定宏不认的元组/独立字段，同样无通道。
+    #[test]
+    fn range_endpoints_and_second_panel_view_are_carried() {
+        let mut dp = picker();
+        dp.range = true;
+        dp.selected_day = None;
+        dp.range_start = Some((2026, 9, 1));
+        dp.range_end = Some((2026, 9, 9));
+        dp.view2_year = 2026;
+        dp.view2_month = 10;
+        dp.display_text = "2026-09-01 ~ 2026-09-09".to_string();
+        let st = dp.runtime_state_snapshot(&[]).expect("有起止值应交出载荷");
+
+        let mut fresh = DatePicker::new(DP_X, DP_Y, DP_W, DP_H);
+        fresh.range = true;
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.range_start, Some((2026, 9, 1)));
+        assert_eq!(fresh.range_end, Some((2026, 9, 9)));
+        assert_eq!((fresh.view2_year, fresh.view2_month), (2026, 10));
+    }
+
+    /// `is_expanded` 故意不回注：面板是 Overlay，旧面板矩形与单元格命中信息
+    /// 已随旧实例销毁，只把标志置上会画出一个「看得见但点不动」的面板。
+    #[test]
+    fn expanded_flag_is_deliberately_not_restored() {
+        let mut dp = picker();
+        dp.is_expanded = true;
+        let st = dp.runtime_state_snapshot(&[]).unwrap();
+        let mut fresh = DatePicker::new(DP_X, DP_Y, DP_W, DP_H);
+        fresh.restore_runtime_state(st);
+        assert!(!fresh.is_expanded, "重建后应回到收起态");
+        assert_eq!(fresh.display_text, "2026-09-29", "而选中值照常复位");
     }
 }

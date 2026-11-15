@@ -802,6 +802,7 @@ navigate_to_view(...)   // 内容视图正常 leave/destroy；unregister_view �
 - **Button**（`huiyu-gui-core/src/component/widget/button.rs`）：`is_active` + `active_bg_color / active_border_color / active_text_color` + `active_bar_color / active_bar_width`。渲染时背景 / 边框 / 文字三链的状态优先级为 **disabled > active > pressed > clicked > hover > normal**——**active 压在 hover 之上**，根治「悬停覆盖当前项高亮」。`active_bar_width > 0` 时在按钮矩形左内缘画一条竖条指示器（高＝按钮高）。
 - **接线**（`widget_trait.rs::create_widget_inner`）：读 `:active {}` 内 `background-color / border-color / color / active-bar-color / active-bar-width`；读顶层 `active`(bool) 设首帧初值、`active-group` / `active-value` 建选组索引。
 - **互斥单选**（`WidgetRegistry`）：`handle_mouse_click` 命中带 `active-group` 的按钮后调 `apply_active_radio(group, id)`（组内其余清零、被点置一、标脏）；`set_active_by_key(group, key)` 供编程式设置（`sync_persistent_active` 用）。
+- **选中态跨整树重建存活**：`is_active` 是 `#[bind(skip)]` 字段、不吃绑定重放，初值只由 DSL 静态 `active: true` 烘出；而 resize / 热重载 / 点选后回调改 `hidden:` 等属性都会走 `build_widgets_for_view_sync` 整树重建，故重建前回注清单按 **`(active-group, active-value)`**（而非 widget id）快照当前项、重建后经 `restore_active_selections` 回注（与滚动偏移 / Select 选中态同源）。回注带 `has_active_key` 成员守卫：热重载改了 `active-value` 文案时整组不动、保留 DSL 初值，不会把高亮整体清空。**未登记该态时内容页子标签栏会「内容切了、高亮恒回第一项」**（单 rail 导航不受影响，因 `sync_persistent_active` 会在导航后重新施加）。
 - **多例独立高亮**（M18·D3）：`set_active_by_key` 会把**整条 rail** 的同组按钮按「是否等于 key」整体设值——若不设限地施加到**不含该 key** 的另一条 rail，会清空它当前的高亮（「第二条 rail 被第一条的导航污染」）。故 `sync_persistent_active` 遍历全部 rail 时先经 `WidgetRegistry::has_active_key(group, key)`（只读成员探测）**守卫**，仅对真正拥有该 `active-value` 的 rail 施加。守卫后：导航型 rail 各自独立、装饰/工具型 rail 不受打扰；单 rail 时该守卫恒真 → 行为与改造前完全一致（零回归）。
 - **热重载一致**（`huiyu-gui-core/src/ui/parse_cache.rs`）：属性等价比对纳入 `active_attributes`，避免缓存 / 热重载漏比对该桶。
 - **消费范围（仅 `Button`）**：词法器对**任意**标签都会把 `:active {}` 解析进 `active_attributes`，但 `create_widget` 中**只有 `Button` 分支读取该桶并落到 `is_active` / `active_bar_*`**——给其它组件写 `:active` 会被解析却无消费、不产生视觉。若需要「选中行 / 选中项」语义，`List` / `Tree` 走的是 `:clicked`（`clicked_bg_color`），非 `:active`。另注意几处**同名不同义**的 `active` 与本状态无关：`Slider::set_active_icon`（选中图标切换）、`ScrollView` / `Table` / `TextArea` / `Tree` 内部 `is_active()`（滚动动画运行中）、DSL `Theme { active: true }`（注册后即应用为当前主题）。
@@ -3806,13 +3807,109 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 | 设计器消费面（工具箱读 `custom_entries()`、属性面板按形参表出条目） | 数据面已就绪；消费面转常设入口（随 2026-11-09 路线图关闭，不挂账） | Roadmap M22·C2 |
 | 跨文件的模板级联加载、组件库 crate 化与版本化、`signal`/方法级对外 API、属性继承与 `required property` 校验、命名空间前缀 | 本期不做（已登记） | Roadmap M22·边界 |
 
+### 11.10 运行期态自述钩子（整树重建不丢态）
+
+**要解决的问题**：`WidgetFactory::build_widgets_for_view_sync` 会 `widget_registry.clear()` 后按 DSL 重烘
+一整树**全新实例**，触发点比想象得多——resize / 最大化还原 / 热重载 / 导航内联换页，以及**任何走到整树
+重建的属性变更**（例如点选后回调里改了某处 `hidden:`）。于是「只活在当前实例里、既非模型字段也非 DSL
+静态初值」的运行期态必然归零，表现为一律**弹回初值**：Splitter 折叠弹回展开、Collapse 弹回全展开、
+DatePicker 清空选值、Table 行序/勾选/高亮全丢、Tab 弹回第一页、Input 光标弹回行首。
+
+此前这件事由工厂里**十几对手写** `get_all_*` + `restore_*` 完成，每加一个有状态组件就要去工厂加一对，
+漏加即丢态；更糟的是每对各自维护一份「下钻哪几种容器」的白名单，覆盖面极不一致（典型：
+`get_all_stacked_selections` 只扫顶层 ⇒ 嵌在 Splitter 面板里的静态 DSL Tab 选中页**必丢**）。
+**M41·R1** 改为**组件自述 + 一条通用递归**（该对已删除，`TabControl` 选中页改走钩子）：
+
+```rust
+// huiyu-gui-core/src/component/widget/widget_trait.rs —— Widget trait（三钩子全有默认实现）
+fn child_widget_entries(&self) -> Vec<(u64, WidgetPtr)> { Vec::new() }   // 容器：无条件交出全部内部子件
+fn runtime_state_snapshot(&self, _bound_attrs: &[String]) -> Option<RuntimeState> { None }
+fn restore_runtime_state(&mut self, _state: RuntimeState) {}            // 回注：自行 downcast
+```
+
+`RuntimeState = Box<dyn Any + Send + Sync>`（类型擦除，故载荷字段**不受「绑定宏类型白名单」限制**，
+`Vec` / `HashSet` / 元组 / `Option<元组>` 都能带）。递归只有一条口径：
+`WidgetRegistry::collect_runtime_states`（深度优先，容器经 `child_widget_entries` 下钻）抓取、
+`apply_runtime_states` 回注，回注时顶层未命中就走**同一条**递归 `find_widget_deep`——「抓得到却放不回去」
+在结构上不可能出现。工厂侧只在重建前抓一次、在末尾回注一次，**新增组件/容器时工厂零改动**。
+
+- **认领铁律：已有 `{{}}` 通道者绝不进快照**。快照入参 `bound_attrs` 是本件在 DSL 里声明了绑定的
+  **目标属性名**清单（工厂由重建前那张 `attr_bindings` 折出）。绑定重放发生在回注**之前**，凡归模型所有
+  的态（`Input.text`、`Pagination.current`、`Table.sort-column` …）若再塞进快照，回注就会拿重建前的旧值
+  **盖掉模型刚推下来的新值**——这是本机制唯一能自己引入的回归，判据必须按属性名逐条问 `bound_attrs`
+  （组件里普遍写成 `unbound("sort-column")` / `bound("text")` 闭包）。
+  反过来，`BindableWidget` 宏只认 `f32/f64/bool/String/Color/Option<这些>/各整数`，`Vec` / `HashSet` /
+  `Cell` / 元组**压根没有绑定通道**，这些才是必须靠钩子搬的「硬缺口」，实现里恒认领。
+- **无态则不交载荷**：各件的 `runtime_state_snapshot` 先过一道 `is_idle()`（未折叠 / 未选值 / 未排序 /
+  无编辑痕迹 ⇒ 返 `None`），避免为绝大多数「一生没被交互过」的实例多付一次回注与标脏。
+- **载荷类型不符静默忽略**：`restore_runtime_state` 一律 `let Ok(st) = state.downcast::<XxxRuntimeState>()
+  else { return }`。热重载可能把某处换成了别的 tag，旧载荷与新实例无关——panic 或强行套用都比「保持
+  DSL 初值」更糟。件在新树里彻底不存在（被删）同样静默丢弃。
+- **条数/尺寸变化取交集并钳制**：面板数变了按 `resize`+`truncate`（Splitter）、页变少了靠
+  `select_page` 的越界自保（Tab）、文本变短把 `cursor`/`selection` 钉回字符数以内（Input）、行集变了把
+  已回注的纵向偏移钳到新 `max_scroll_offset`（Table）。
+- **按 key 寻址、下标不入库**（Table）：`data` 的行序会随排序/分组/树展开而变，按下标搬运会与重建后的
+  新序错位，故勾选与选中都以 `TableItemData::key` 为凭据 `position` 找回下标（与 `tree_expanded` /
+  `collapsed_groups` 本就按 key 存储同口径）。**同 key 的多行本就不可区分**（只会复位到首行），故快照里
+  对 key 集 sort + dedup，载荷语义即「已勾选 key 的集合」，也不再受 `HashSet` 迭代序影响。
+- **集合类态以「快照权威」整体替换，不与 DSL 初值并入**（Table 的 `tree_expanded` / `collapsed_groups`）：
+  典型分歧是 DSL `expand-all: true` 下用户手动折叠——旧实例已把隐式全展开物化成显式集合，回注须同时关掉
+  隐式标志，否则被折叠的节点会重新撑开。**已知边界**：`expand-all` 下折叠掉**所有**分支会得到空集，与
+  「从未动过」不可区分（组件不记 DSL 原始标志），此时保持重建后的 DSL 初值。
+- **瞬态与跨件态刻意不认领**：`is_pressed` / `is_hovered` 是指针瞬态（重建后无意义）；`is_expanded`
+  （DatePicker 下拉面板）**故意不回注**——面板是 Overlay，旧面板矩形与单元格编码已随旧实例销毁，只把
+  展开标志置上会画出一个「看得见但点不动」的面板。
+
+**已接入清单**：
+
+| 组件 | 载荷 | 认领条件 |
+|------|------|----------|
+| `Button` | `is_clicked`（`:clicked` 态） | 恒认领；`is_active` 走 active-group 独立对（见下）、`is_pressed`/`is_hovered` 不搬 |
+| `Collapse` | 各 `CollapseItem` 的 `is_expanded`（`Vec<bool>`） | 恒认领（无绑定通道）；全展开 = 初值则不交 |
+| `DatePicker` | 选值（单选/范围两端）+ 面板浏览年月 + `display_text` | 恒认领——`year/month/selected_day` 是 `#[bind(skip)]`、`range_start/end` 是元组，**一个绑定通道都不存在** |
+| `Input` | 光标 / 选区 / 横向偏移 / 焦点 / 获焦时文本快照 / IME 预编辑 / 密文显隐 | 除 `password_revealed` 外均须**未绑 `text`/`value`**（`text` 还须非空才认领，未绑定时文本本身也得搬否则回退占位值） |
+| `Splitter` | 逐条折叠侧 + 折叠前比例快照 | 恒认领（`collapsed` 是 `#[bind(skip)]` 且 `set_attr` 不认）；`boundaries`（拖定比例）仍走 `get_all_splitter_ratios` |
+| `TabControl` | 选中页 + 分屏 pane 选中页 | 恒认领；数据驱动页仍走 `restore_data_tab_pages`，本钩子只管索引 |
+| `Table` | 排序列与方向 / 分组列 / 选中行 / 勾选集 / 折叠组 / 树展开集 | 前三者须**未绑** `sort-column`/`group-column`/`selected-row`；后三者是 `HashSet`，恒认领 |
+| 容器 `child_widget_entries` | —— | `Splitter` / `TabControl` / `ScrollView` / `Dialog` / `Drawer` / `FloatLayout` 已覆写 |
+
+**仍走独立手写对的例外**（各有硬性不适配理由，勿「顺手统一」）：
+
+| 态 | 为什么不走钩子 |
+|----|----------------|
+| `active-group` 选中项 | 记的是 **`(group, active-value)`** 而非 widget id（**跨件**组态）；逐件自述会在同组成员间互相清零 |
+| Tab 数据驱动页集 | 载荷是 `Vec<TabDynamicPage>` 且必须**先于**选中索引回注，与 `restore_data_tab_pages` 同一原子步骤 |
+| Tree 展开/选中、Select 选中与选项、SpeedDial 显隐、滚动偏移、Splitter 比例、Video 播放态 | 已有 `set_*`/`get_all_*` 门面且带副作用（Video 要重载引擎并 seek 续播，`restore_runtime_state` 签名里拿不到新实例的引擎句柄语义） |
+
+回注顺序是**约束**而非风格：`restore_data_tab_pages` → `restore_active_selections` → Tree → SpeedDial →
+滚动偏移 → Splitter 边界 → **`apply_runtime_states`** → Video。三条理由：① 选中索引要钳到已回填好的页集；
+② 折叠标志须与折叠后的边界同帧到位，否则箭头指反；③ 钩子跑在 `{{}}` 绑定重放与数据回填**之后**，
+不与绑定下发抢顺序。
+
+**扩展四步**：
+
+1. 新增**有状态组件**：定义 `pub struct XxxRuntimeState { … }` → 覆写 `runtime_state_snapshot`（先查
+   `bound_attrs`、再判 `is_idle`）与 `restore_runtime_state`（downcast 失败即 `return`）→ 补一条
+   「改态 → 快照 → 灌进全新实例 → 断言态存活」的 roundtrip 单测。**工厂与注册表都不用改**。
+2. 新增**容器**：覆写 `child_widget_entries` 无条件交出全部内部子件 `(id, ptr)`（含不可见的页/面板，
+   常与 `inner_widget_entries` 同源直接转发）。漏覆写的后果是该容器**内部**所有组件的态静默不搬。
+3. 别把已有绑定通道的属性加进快照；要搬的是「组件自己偷偷改、模型永远不知道」的那部分。
+4. 需要视觉变化时不必自己标脏——`apply_runtime_states` 回注后统一 `dirty_widgets.insert(id)`，
+   整树重建末尾另有 `request_full_render()` 兜底。
+
+**验证**：`widget_trait.rs` 的 `mod tests` 用 `StateProbe` 钉死三条递归契约（子件不进主注册表也必须被抓到
+且按各自 `bound_attrs` 下发 / 回注能沿递归放回并标脏 / 未知 id 与外来载荷静默忽略）；七个组件各有
+roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」「同 key 塌到首行」等负例）；端到端不挂工厂级测
+（`build_widgets_for_view_sync` 需全局 view registry 夹具），由 `scripts/verify_rail_overlay.ps1` 实机闸门承担
+（截图像素基线，见 §3.8 常驻导航层）。
+
 ---
 
 ## 12. Roadmap
 
 完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（**当前进行中：
 M29 · 布局能力补齐**（G0/G1/G1b/G1c/G3 已于 2026-11-11 交付归档，G2/G4/G7 已于 2026-11-13 交付、G1b 余项同批补齐，M29 仅剩 G5/G6）与 **M39 · 条件分支指令
-if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）、**M33 · 键盘导航、声明式动作与无障碍最小集**（2026-11-14 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期）、**M26 · 状态机与隐式动画**（2026-11-14 交付 V1-V6 + 五处同步，实机项 `[~]` 保留）；
+if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）、**M33 · 键盘导航、声明式动作与无障碍最小集**（2026-11-14 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期）、**M41 · 运行期态自述钩子**（2026-11-15 交付 R1，整树重建不丢态，见 §11.10，余 R2/R3 待迁评估）、**M26 · 状态机与隐式动画**（2026-11-14 交付 V1-V6 + 五处同步，实机项 `[~]` 保留）；
 **M25 · 表达式绑定与字段级最小回灌**已于 2026-11-13 关闭，整章归档
 [RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)；
 2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力

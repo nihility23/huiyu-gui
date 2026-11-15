@@ -6456,6 +6456,10 @@ impl ScrollView {
 // ======================== Widget trait 实现 ========================
 
 impl Widget for ScrollView {
+    /// M41·R1：交出内容区全部子件，供运行期态快照/回注递归下钻（与 `inner_widget_entries` 同源）。
+    fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
+        self.inner_widget_entries()
+    }
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
 

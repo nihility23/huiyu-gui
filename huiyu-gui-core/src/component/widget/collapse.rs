@@ -445,7 +445,47 @@ impl Collapse {
     }
 }
 
+/// M41·R1：Collapse 的运行期态快照载荷。
+///
+/// `items` 是 `Vec<CollapseItem>`，绑定宏的类型白名单不认（`Collapse` 连 `BindableWidget`
+/// 都没 derive）⇒ 展开态**没有任何 `{{}}` 通道**，不搬则点开展开后一次 resize 就全部收起。
+pub struct CollapseRuntimeState {
+    /// 逐项展开态（下标与 DSL 声明顺序对齐）
+    pub expanded: Vec<bool>,
+}
+
 impl Widget for Collapse {
+    fn runtime_state_snapshot(
+        &self,
+        _bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // 全收起 = DSL 初值本身，无需搬运。
+        if self.items.iter().all(|i| !i.is_expanded) {
+            return None;
+        }
+        Some(Box::new(CollapseRuntimeState {
+            expanded: self.items.iter().map(|i| i.is_expanded).collect(),
+        }))
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        let Ok(st) = state.downcast::<CollapseRuntimeState>() else { return };
+        // 取交集：面板数变了只搬到哪里算哪里。手风琴模式额外保证「最多一项展开」，
+        // 否则旧快照（旧模式为多开时留下的）会把整组同时拉开，与 `set_mode` 的收敛口径不一致。
+        for (i, item) in self.items.iter_mut().enumerate() {
+            item.is_expanded = st.expanded.get(i).copied().unwrap_or(false);
+        }
+        if self.mode == CollapseMode::Accordion {
+            let mut kept = false;
+            for item in &mut self.items {
+                if item.is_expanded && kept {
+                    item.is_expanded = false;
+                } else if item.is_expanded {
+                    kept = true;
+                }
+            }
+        }
+    }
     fn render(&self, render: &mut dyn Render) {
         Collapse::render(self, render);
     }
@@ -753,6 +793,49 @@ mod tests {
         assert_eq!(c.header_hover_text_color, Color::rgb(17, 34, 51));
         assert_eq!(c.header_disabled_bg_color, Color::rgb(0, 17, 34));
         assert_eq!(c.header_disabled_text_color, Color::rgb(51, 68, 85));
+    }
+
+    /// M41·R1：展开态没有任何 `{{}}` 通道（`items` 是 `Vec<CollapseItem>`，绑定宏的
+    /// 类型白名单不认），整树重建必须由运行期态钩子搬运，否则点开的面板会被
+    /// 任何一次属性变更（改标题、resize）全部收回。
+    #[test]
+    fn expanded_state_survives_snapshot_restore_roundtrip() {
+        let mut c = sample(CollapseMode::Multiple);
+        assert!(c.runtime_state_snapshot(&[]).is_none(), "全收起 = DSL 初值，不交载荷");
+        c.toggle(0);
+        c.toggle(2);
+        let st = c.runtime_state_snapshot(&[]).expect("有展开项应交出载荷");
+        let mut fresh = sample(CollapseMode::Multiple);
+        fresh.restore_runtime_state(st);
+        assert_eq!(expanded_count(&fresh), 2);
+        assert!(fresh.items[0].is_expanded && fresh.items[2].is_expanded);
+        assert!(!fresh.items[1].is_expanded, "未展开项不应被顺带拉开");
+    }
+
+    /// 面板数变化（热重载增删面板）时取交集钳制，多余项直接丢弃不越界。
+    #[test]
+    fn restore_truncates_to_new_panel_count() {
+        let mut c = sample(CollapseMode::Multiple);
+        c.expand_all();
+        let st = c.runtime_state_snapshot(&[]).unwrap();
+        let mut fresh = sample(CollapseMode::Multiple);
+        fresh.items.truncate(1);
+        fresh.restore_runtime_state(st);
+        assert_eq!(expanded_count(&fresh), 1, "只搬到新面板数为止");
+        assert!(fresh.items[0].is_expanded);
+    }
+
+    /// 旧快照取自多开模式、重建后 DSL 改成手风琴：回注须收敛为最多一项，
+    /// 否则整组面板会同时拉开，与 `set_mode` 的口径分叉。
+    #[test]
+    fn restore_converges_multi_payload_into_accordion() {
+        let mut c = sample(CollapseMode::Multiple);
+        c.expand_all();
+        let st = c.runtime_state_snapshot(&[]).unwrap();
+        let mut fresh = sample(CollapseMode::Accordion);
+        fresh.restore_runtime_state(st);
+        assert_eq!(expanded_count(&fresh), 1);
+        assert!(fresh.items[0].is_expanded, "保留声明顺序上的第一项");
     }
 }
 

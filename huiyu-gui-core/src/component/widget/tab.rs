@@ -4693,7 +4693,42 @@ impl TabControl {
     }
 }
 
+/// M41·R1：TabControl 的运行期态快照载荷。
+///
+/// 取代旧的 `get_all_stacked_selections`/`restore_stacked_selections` 手写对（那对只扫顶层
+/// `widgets`，嵌在 Splitter 面板 / ScrollView 里的静态 DSL Tab 抓不到 → 选中页必丢）。
+/// 数据驱动 Tab 的选中索引另由 `data_pages_snapshot` 一路搬运，两者同值幂等，不冲突。
+pub struct TabRuntimeState {
+    /// 主栏当前选中页下标
+    pub selected: usize,
+    /// 副栏（分屏）当前选中页下标
+    pub split_selected: usize,
+}
+
 impl Widget for TabControl {
+    /// M41·R1：交出各页内子件，供运行期态递归下钻。
+    fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
+        self.inner_widget_entries()
+    }
+
+    fn runtime_state_snapshot(
+        &self,
+        _bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        Some(Box::new(TabRuntimeState {
+            selected: self.selected_index,
+            split_selected: self.split_selected,
+        }))
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        let Ok(st) = state.downcast::<TabRuntimeState>() else { return };
+        // `select_page` 自带越界保护（页变少则整体不动），且不派发回调——与旧回注路径同口径。
+        self.select_page(st.selected);
+        if st.split_selected < self.split_pages.borrow().len() {
+            self.split_selected = st.split_selected;
+        }
+    }
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
 
@@ -6063,6 +6098,83 @@ mod split_tests {
         assert!(tab.drag_detach_intent(90.0, 200.0), "左越界");
         assert!(tab.drag_detach_intent(510.0, 200.0), "右越界");
         assert!(tab.drag_detach_intent(300.0, 360.0), "下越界");
+    }
+
+    /// M41·R1：静态 DSL Tab 的选中页改由运行期态钩子搬运（取代只扫顶层的
+    /// `get_all_stacked_selections`，那对嵌在 Splitter/ScrollView 里的 Tab 抓不到）。
+    #[test]
+    fn selected_page_survives_snapshot_restore_roundtrip() {
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 400.0);
+        tab.add_page("A");
+        tab.add_page("B");
+        tab.add_page("C");
+        tab.select_page(2);
+        let st = tab.runtime_state_snapshot(&[]).expect("选中页恒交载荷");
+
+        let mut fresh = TabControl::new(0.0, 0.0, 400.0, 400.0);
+        fresh.add_page("A");
+        fresh.add_page("B");
+        fresh.add_page("C");
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.selected_index, 2);
+        assert_eq!(fresh.get_selected_title(), Some("C".to_string()));
+    }
+
+    /// 重建后页变少（热重载删页）：选中下标越界就整体不动（`select_page` 自带越界保护），
+    /// 不能 panic、也不能跳到末页。
+    #[test]
+    fn restore_keeps_selection_when_pages_shrank() {
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 400.0);
+        tab.add_page("A");
+        tab.add_page("B");
+        tab.add_page("C");
+        tab.select_page(2);
+        let st = tab.runtime_state_snapshot(&[]).unwrap();
+
+        let mut fresh = TabControl::new(0.0, 0.0, 400.0, 400.0);
+        fresh.add_page("A");
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.selected_index, 0, "只剩一页时保持首页");
+    }
+
+    /// 副栏（分屏）选中页同样搬运，且只在副栏仍有该页时复位。
+    #[test]
+    fn split_pane_selection_is_restored_when_still_valid() {
+        let mut tab = TabControl::new(0.0, 0.0, 800.0, 600.0);
+        tab.add_page("A");
+        tab.add_page("B");
+        tab.add_page("C");
+        assert!(tab.move_tab_to_split(1, SplitZone::Left));
+        assert!(tab.move_tab_to_split(1, SplitZone::Left));
+        assert_eq!(tab.split_page_titles(), vec!["C".to_string(), "B".to_string()]);
+        tab.split_selected = 1;
+        let st = tab.runtime_state_snapshot(&[]).unwrap();
+
+        let mut fresh = TabControl::new(0.0, 0.0, 800.0, 600.0);
+        fresh.add_page("A");
+        fresh.add_page("B");
+        fresh.add_page("C");
+        assert!(fresh.move_tab_to_split(1, SplitZone::Left));
+        assert!(fresh.move_tab_to_split(1, SplitZone::Left));
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.split_selected, 1, "副栏选中页应复位");
+
+        // 副栏只剩一页 → 越界的副栏选中不动，而主栏选中仍照常回注
+        let mut single = TabControl::new(0.0, 0.0, 800.0, 600.0);
+        single.add_page("A");
+        single.add_page("B");
+        single.add_page("C");
+        assert!(single.move_tab_to_split(1, SplitZone::Left));
+        single.select_page(1);
+        let st2 = single.runtime_state_snapshot(&[]).unwrap();
+        let mut narrow = TabControl::new(0.0, 0.0, 800.0, 600.0);
+        narrow.add_page("A");
+        narrow.add_page("B");
+        narrow.add_page("C");
+        assert!(narrow.move_tab_to_split(1, SplitZone::Left));
+        narrow.restore_runtime_state(st2);
+        assert_eq!(narrow.split_selected, 0);
+        assert_eq!(narrow.selected_index, 1);
     }
 }
 

@@ -353,6 +353,51 @@ pub trait Widget: Send {
         Vec::new()
     }
 
+    // ===== M41·R1 运行期态自述（整树重建回注的唯一入口）=====
+    //
+    // 为什么要有这三个钩子：整树重建（resize / 最大化还原 / 热重载 / 任何走到
+    // `build_widgets_for_view_sync` 的属性变更）会 `clear()` 掉全部实例、按 DSL 重烘一件全新的，
+    // 于是「只活在当前实例里、既非模型字段也非 DSL 静态初值」的运行期态必须显式搬运。此前这件事
+    // 由工厂里十几对**手写**快照/回注完成（`get_all_*` + `restore_*`），每加一个有状态的组件就要
+    // 去工厂里加一对，漏加即「一点就弹回初值」（本次报的 `active-group` 高亮、以及 Splitter 折叠、
+    // Collapse 展开、DatePicker 选值、Table 排序/勾选都是同一成因）。并且各对快照各自维护一份
+    // 「下钻哪几种容器」的白名单，嵌套覆盖极不一致（`get_all_stacked_selections` 只扫顶层 ⇒
+    // 嵌在 Splitter 面板里的 Tab 选中页必丢）。
+    // 改为**组件自述 + 一条通用递归**：新增容器只需覆写 `child_widget_entries`，
+    // 新增有状态组件只需覆写一对 snapshot/restore，工厂侧零改动。
+
+    /// 宿主自持的**全部内部子件** `(widget id, 指针)`，供 [`WidgetRegistry::collect_runtime_states`]
+    /// 递归下钻。与 [`inner_dsl_entries`](Widget::inner_dsl_entries)（按 DSL 字符串 id 寻址）、
+    /// [`host_content_children`](Widget::host_content_children)（仅浮层事件派发用）是三套不同口径，
+    /// 本方法要求**无条件**交出宿主持有的全部子件（含不可见的页/面板）。
+    /// 默认空表（非容器组件）。
+    fn child_widget_entries(&self) -> Vec<(u64, WidgetPtr)> {
+        Vec::new()
+    }
+
+    /// 交出本件的**运行期态快照**，整树重建后原样送回同 id 的新实例。
+    ///
+    /// 返回 `None` = 本件无需要搬运的态（绝大多数组件、以及所有纯展示件），默认即此。
+    /// 载荷是组件自定义的小结构体（[`RuntimeState`] 做类型擦除），downcast 由
+    /// [`restore_runtime_state`](Widget::restore_runtime_state) 自己负责，故字段类型不受
+    /// 「绑定宏类型白名单」限制（`HashSet`/`Vec`/元组都能带）。
+    ///
+    /// `bound_attrs`：本件在 DSL 里声明了 `{{}}` 绑定的**目标属性名**清单。判据必须用它：
+    /// 绑定重放发生在回注**之前**，凡已有绑定通道的态（如 `Input.text`、`Pagination.current`）
+    /// 归模型所有，若再塞进快照，回注就会拿重建前的旧值盖掉模型刚推下来的新值（**新引入的回归**）。
+    /// 故实现只在「该属性名不在 `bound_attrs` 里」时才认领对应的态。
+    fn runtime_state_snapshot(&self, _bound_attrs: &[String]) -> Option<RuntimeState> {
+        None
+    }
+
+    /// 把 [`runtime_state_snapshot`](Widget::runtime_state_snapshot) 交出的载荷回注到本（全新）实例。
+    ///
+    /// 实现须自行 downcast，**类型不符时静默忽略**：热重载可能把某处换成了别的 tag，
+    /// 此时旧载荷与新实例无关，报 panic 或强行套用都比重置为 DSL 初值更糟。
+    /// 尺寸/条数变化按「取交集、越界钳制」处理（与 `Splitter::set_boundaries` 同口径）。
+    /// 默认 no-op（无态可搬的组件无需覆写）。
+    fn restore_runtime_state(&mut self, _state: RuntimeState) {}
+
     // ===== M34·H1 浮层宿主「内容子件临时主表化」钩子（仅 Dialog / Drawer 覆写）=====
     //
     // 为什么需要这三个钩子：Dialog/Drawer 的内容子件由宿主创建并持有、**不进主注册表**，
@@ -673,6 +718,14 @@ pub trait Clickable: Widget {
 }
 
 pub type WidgetPtr = Arc<Mutex<Box<dyn Widget>>>;
+
+/// 整树重建运行期态快照的**类型擦除载荷**（M41·R1）。
+///
+/// 约定：每个组件定义自己的小结构体（如 `SplitterRuntimeState` / `TableRuntimeState`），
+/// 只放「活在当前实例、无模型字段、无 `{{}}` 通道」的运行期态，必须 `Send + Sync`（
+/// 载荷要跨 `clear()` → 重烘 → 回注 这一段传递，且件本身是 `Send`）。不要求 `Clone`/`Debug`：
+/// 抓取即转移所有权，回注时由实现 downcast 取走。
+pub type RuntimeState = Box<dyn std::any::Any + Send + Sync>;
 
 pub struct WidgetRegistry {
     widgets: HashMap<u64, WidgetPtr>,
@@ -6359,6 +6412,52 @@ impl WidgetRegistry {
         })
     }
 
+    /// 快照各互斥选组（`active-group`）当前选中项，产出 `(group, active-value)` 列表，供整树重建前回注。
+    ///
+    /// 存在理由：`is_active` 既不在模型侧也不在绑定表里——它是 [`Button`](crate::component::widget::button::Button)
+    /// 的 `#[bind(skip)]` 字段（不参与数据绑定），初值只在工厂臂由 DSL 静态 `active: true` 烘出。而点击选组
+    /// 按钮 → 业务回调改模型字段 → 属性绑定同步 → `hidden:` 等变更走 [`build_widgets_for_view_sync`] 整树重建
+    /// ⇒ 新实例又按 DSL 初值把高亮打回第一项（表现为「内容切过去了、高亮没切」）。重建回注清单里的滚动偏移、
+    /// Select 选中项都是同一类「只活在 widget 实例里」的运行期态，选组高亮此前被漏掉。
+    ///
+    /// 口径与 [`Self::apply_active_radio`] 严格同源（同一 `self.widgets` 遍历、同一 `active_group`/`active_value`
+    /// 判据）：radio 写得着的项，快照必然抓得到。未声明 `active-value` 的 active 项不入快照——没有可按值找回的
+    /// key，只能交给 DSL 初值（此类项的重建复原本就依赖 DSL，不属本函数能力范围）。
+    pub fn get_all_active_selections(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for widget in self.widgets.values() {
+            if let Ok(w) = widget.lock() {
+                if let Some(btn) = w.as_any().downcast_ref::<crate::component::widget::button::Button>() {
+                    if btn.is_active {
+                        if let (Some(group), Some(value)) =
+                            (btn.active_group.as_deref(), btn.active_value.as_deref())
+                        {
+                            out.push((group.to_string(), value.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        // 排序只为让「DSL 给同组误写了多条 active」这种畸形输入有确定结果（重建回注时后者覆盖前者）。
+        // 正常单选态下同组至多一条，排序是空操作。
+        out.sort();
+        out
+    }
+
+    /// 重建后回注互斥选组高亮。
+    ///
+    /// **必须**带 [`Self::has_active_key`] 成员资格守卫，不能裸调 [`Self::set_active_by_key`]：后者按
+    /// 「`active_value` 是否等于 key」整体设值，key 在新树里不存在时它仍会把整组全部清零（尽管返回 false）。
+    /// 于是热重载一旦改了 `active-value` 文案，无守卫的回注会让高亮**整体消失**——比退回 DSL 初值更糟。
+    /// 有守卫则退化为「新树没这项就不动它」，与常驻层高亮同步（`sync_persistent_active`）同一口径。
+    pub fn restore_active_selections(&mut self, entries: &[(String, String)]) {
+        for (group, value) in entries {
+            if self.has_active_key(group, value) {
+                self.set_active_by_key(group, value);
+            }
+        }
+    }
+
     /// 复位所有 List（顶层独立 + ScrollView 内嵌套）的待提交点击。由 handle_mouse_click
     /// 在每次按下起始处调用，保证只有本轮按下的 List 会持有 pending。
     pub fn reset_all_list_pending(&mut self) {
@@ -11226,35 +11325,79 @@ impl WidgetRegistry {
         result
     }
 
-    /// 收集所有可滚动组件当前的滚动偏移（顶层与 ScrollView 内部子组件），供重建后恢复。
+    // ===== M41·R1 运行期态自述回注（取代逐组件手写快照对）=====
+
+    /// 采集**全部**组件自述的运行期态（整树重建前调用）。
     ///
-    /// 背景：窗口 resize/reload 会 `clear()` 整树重建，新实例的偏移归零，表现为最大化
-    /// 或最小化还原后内容跳回顶部。内部子组件不在顶层 widgets 中，必须经
-    /// `inner_widget_entries()` 递归收集（其内部还可能再嵌套 ScrollView）。
-    /// 收集所有顶层 TabControl 的当前选中页索引，供重建后恢复。
-    pub fn get_all_stacked_selections(&self) -> Vec<(u64, usize)> {
+    /// 与旧的 `get_all_select_states` / `get_all_splitter_ratios` 那类手写采集的区别：本函数沿
+    /// [`Widget::child_widget_entries`] 这一条通用递归下钻，**没有容器类型白名单**——新容器只覆写
+    /// 钩子就自动被覆盖，不会再出现「只扫顶层 ⇒ 嵌在 Splitter 面板里的 Tab 选中页必丢」这类
+    /// 覆盖面漂移。`bound_attrs` 按 widget id 交出该件声明了 `{{}}` 的属性名，供组件判断某态
+    /// 是否已归模型所有（详见 [`Widget::runtime_state_snapshot`]）。
+    pub fn collect_runtime_states(&self, bound_attrs: &HashMap<u64, Vec<String>>) -> Vec<(u64, RuntimeState)> {
         let mut result = Vec::new();
         for (id, widget_ptr) in &self.widgets {
             if let Ok(w) = widget_ptr.lock() {
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    result.push((*id, tab.selected_index));
-                }
+                Self::walk_runtime_states(&**w, *id, bound_attrs, &mut result);
             }
         }
         result
     }
 
-    /// 重建后恢复各 TabControl 的选中页索引。
-    pub fn restore_stacked_selections(&mut self, entries: &[(u64, usize)]) {
-        for (widget_id, index) in entries {
-            if let Some(widget_ptr) = self.widgets.get(widget_id) {
-                if let Ok(mut w) = widget_ptr.lock() {
-                    if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
-                        tab.select_page(*index);
-                    }
-                }
+    /// 单子件递归：先收本件自述态，再下钻其内部子件（深度优先，顺序无意义）。
+    fn walk_runtime_states(
+        widget: &dyn Widget,
+        id: u64,
+        bound_attrs: &HashMap<u64, Vec<String>>,
+        out: &mut Vec<(u64, RuntimeState)>,
+    ) {
+        let empty: Vec<String> = Vec::new();
+        if let Some(state) = widget.runtime_state_snapshot(bound_attrs.get(&id).unwrap_or(&empty)) {
+            out.push((id, state));
+        }
+        for (cid, cwp) in widget.child_widget_entries() {
+            if let Ok(cw) = cwp.lock() {
+                Self::walk_runtime_states(&**cw, cid, bound_attrs, out);
             }
         }
+    }
+
+    /// 整树重建后回注运行期态（须在数据重同步与 `{{}}` 绑定重放**之后**调用，否则会被
+    /// 后到的绑定盖掉）。按 id 定位：顶层命中即取，未命中沿与抓取时**同一条**递归
+    /// （[`find_widget_deep`](Self::find_widget_deep)）下钻，杜绝「抓得到、放不回去」。
+    /// 件在新树里不存在（该处被删 / 换成了别的 tag）则静默丢弃该载荷。
+    pub fn apply_runtime_states(&mut self, entries: Vec<(u64, RuntimeState)>) {
+        for (widget_id, state) in entries {
+            let ptr = match self.widgets.get(&widget_id) {
+                Some(p) => p.clone(),
+                None => match self.find_widget_deep(widget_id) {
+                    Some(p) => p,
+                    None => continue,
+                },
+            };
+            if let Ok(mut w) = ptr.lock() {
+                w.restore_runtime_state(state);
+                // 回注可能改变外观（折叠箭头 / 选中高亮 / 光标），标脏让增量路径也重绘。
+                self.dirty_widgets.insert(widget_id);
+            }
+        }
+    }
+
+    /// 按 id 沿 [`Widget::child_widget_entries`] 递归取内部子件（迭代 + 栈，避免深层嵌套递归过深）。
+    /// 与 [`collect_runtime_states`](Self::collect_runtime_states) 共用同一条递归口径是刻意为之：
+    /// 只要容器覆写了钩子，抓取与回注就必然同时覆盖到它的子件。
+    fn find_widget_deep(&self, widget_id: u64) -> Option<WidgetPtr> {
+        let mut stack: Vec<WidgetPtr> = self.widgets.values().cloned().collect();
+        while let Some(ptr) = stack.pop() {
+            let Ok(w) = ptr.lock() else { continue };
+            for (cid, cwp) in w.child_widget_entries() {
+                if cid == widget_id {
+                    return Some(cwp);
+                }
+                stack.push(cwp);
+            }
+        }
+        None
     }
 
     /// 收集各「数据驱动」TabControl 的动态页数据（仅经 `set_pages_from_data` 注入过的页），
@@ -11303,8 +11446,8 @@ impl WidgetRegistry {
         }
     }
 
-    /// 重建后回注各数据驱动 TabControl 的动态页并恢复选中索引。须在
-    /// [`restore_stacked_selections`] 之前调用，使选中索引在页回填完成后钳制到有效范围。
+    /// 重建后回注各数据驱动 TabControl 的动态页并恢复选中索引。须在数据回填完成后再走
+    /// 选中索引类回注（含 M41·R1 的运行期态递归），使索引钳制到有效页范围内。
     /// M21·E6：顶层未命中经 `find_nested_widget` 下钻 Splitter/ScrollView/Tab 面板子件回注。
     pub fn restore_data_tab_pages(&mut self, entries: &[(u64, Vec<crate::component::widget::tab::TabDynamicPage>, usize, crate::component::widget::tab::TabSplitState)]) {
         for (widget_id, pages, selected, split) in entries {
@@ -20756,5 +20899,135 @@ mod host_scope_content_tests {
         assert!(!read::<Button, _>(&base, |b| b.is_pressed), "背后的基础层按钮不得被带动");
         assert!(reg.host_scope.is_none(), "派发结束必须退出作用域");
         assert!(!reg.widgets.contains_key(&31), "子件不得残留在真实主表里");
+    }
+}
+
+/// M41·R1：运行期态自述钩子的**通用递归**（采集 / 深度回注 / bound_attrs 下发）回归。
+///
+/// 这里刻意不借任何真实容器，而是用一个自定义探针件：要守的恰恰是「新增容器只要覆写
+/// `child_widget_entries` 就自动被覆盖」这条契约——旧的手写快照对各自维护一份容器白名单，
+/// 换成真实容器来测等于把白名单又写了一遍，测不到契约本身。
+#[cfg(test)]
+mod runtime_state_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// 探针件：自报一个整数态，并留下采集时收到的 `bound_attrs` 条数（验证上下文真的传到件里）。
+    struct StateProbe {
+        value: usize,
+        seen_bound_count: AtomicUsize,
+        children: Vec<(u64, WidgetPtr)>,
+    }
+
+    impl StateProbe {
+        fn new(value: usize) -> Self {
+            Self { value, seen_bound_count: AtomicUsize::new(usize::MAX), children: Vec::new() }
+        }
+    }
+
+    impl Widget for StateProbe {
+        fn render(&self, _render: &mut dyn Render) {}
+        fn set_position(&mut self, _x: f32, _y: f32) {}
+        fn set_size(&mut self, _width: f32, _height: f32) {}
+        fn get_position(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+        fn get_size(&self) -> (f32, f32) {
+            (10.0, 10.0)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn child_widget_entries(&self) -> Vec<(u64, WidgetPtr)> {
+            self.children.clone()
+        }
+        fn runtime_state_snapshot(&self, bound_attrs: &[String]) -> Option<RuntimeState> {
+            self.seen_bound_count.store(bound_attrs.len(), Ordering::SeqCst);
+            Some(Box::new(self.value) as RuntimeState)
+        }
+        fn restore_runtime_state(&mut self, state: RuntimeState) {
+            if let Ok(v) = state.downcast::<usize>() {
+                self.value = *v;
+            }
+        }
+    }
+
+    fn probe(value: usize) -> WidgetPtr {
+        Arc::new(Mutex::new(Box::new(StateProbe::new(value)) as Box<dyn Widget>))
+    }
+
+    /// 子件**不进主注册表**（容器自持）时也必须被抓到、并且按各自的 `bound_attrs` 下发。
+    /// 这是旧 `get_all_stacked_selections` 的头号缺陷：它只扫顶层 `widgets`。
+    #[test]
+    fn collect_recurses_into_host_owned_children_and_passes_bound_attrs() {
+        let mut reg = WidgetRegistry::new();
+        let child = probe(7);
+        let mut parent = StateProbe::new(3);
+        parent.children.push((21, child.clone()));
+        reg.insert(20, Arc::new(Mutex::new(Box::new(parent) as Box<dyn Widget>)));
+
+        let mut bound: HashMap<u64, Vec<String>> = HashMap::new();
+        bound.insert(21, vec!["value".to_string()]);
+        let states = reg.collect_runtime_states(&bound);
+
+        assert_eq!(states.len(), 2, "容器自身与宿主自持子件都该被抓到（旧口径只余顶层一件）");
+        let ids: Vec<u64> = states.iter().map(|(id, _)| *id).collect();
+        assert!(ids.contains(&20) && ids.contains(&21), "应按 (id, 载荷) 交出，实得 {ids:?}");
+        // 上下文按 id 各取各的：顶层无声明=0 条，子件声明了 1 条
+        let seen_top = |id: u64| {
+            let w = reg.get(id).unwrap();
+            let g = w.lock().unwrap();
+            g.as_any().downcast_ref::<StateProbe>().unwrap().seen_bound_count.load(Ordering::SeqCst)
+        };
+        assert_eq!(seen_top(20), 0, "顶层件未声明绑定 ⇒ 收到空清单");
+        let seen_child = {
+            let cw = child.lock().unwrap();
+            cw.as_any().downcast_ref::<StateProbe>().unwrap().seen_bound_count.load(Ordering::SeqCst)
+        };
+        assert_eq!(seen_child, 1, "bound_attrs 须按子件 id 下发");
+    }
+
+    /// 回注必须能沿同一条递归放回宿主自持的子件，并标脏让增量路径也重绘。
+    #[test]
+    fn apply_reaches_nested_child_and_marks_dirty() {
+        let mut reg = WidgetRegistry::new();
+        let child = probe(7);
+        let mut parent = StateProbe::new(3);
+        parent.children.push((21, child.clone()));
+        reg.insert(20, Arc::new(Mutex::new(Box::new(parent) as Box<dyn Widget>)));
+
+        reg.apply_runtime_states(vec![(21, Box::new(99usize) as RuntimeState)]);
+
+        assert_eq!(
+            child.lock().unwrap().as_any().downcast_ref::<StateProbe>().unwrap().value,
+            99,
+            "嵌套件顶层 map 里没有，回注须沿 child_widget_entries 深度寻址"
+        );
+        assert!(reg.dirty_widgets.contains(&21), "回注后须标脏，否则增量渲染不重绘该件");
+    }
+
+    /// 两件容错：件在新树里不存在（被删/换 tag）与载荷类型不符都只能静默忽略，
+    /// 绝不 panic、也不得把新实例的态改成别的组件搬来的值。
+    #[test]
+    fn apply_ignores_unknown_id_and_foreign_payload() {
+        let mut reg = WidgetRegistry::new();
+        let child = probe(7);
+        let mut parent = StateProbe::new(3);
+        parent.children.push((21, child.clone()));
+        reg.insert(20, Arc::new(Mutex::new(Box::new(parent) as Box<dyn Widget>)));
+
+        reg.apply_runtime_states(vec![
+            (999, Box::new(1usize) as RuntimeState),
+            (20, Box::new(String::from("不属于本件")) as RuntimeState),
+        ]);
+
+        let top = reg.get(20).unwrap();
+        let g = top.lock().unwrap();
+        let p = g.as_any().downcast_ref::<StateProbe>().unwrap();
+        assert_eq!(p.value, 3, "载荷类型不符时不得改动本件");
+        assert_eq!(child.lock().unwrap().as_any().downcast_ref::<StateProbe>().unwrap().value, 7);
     }
 }
