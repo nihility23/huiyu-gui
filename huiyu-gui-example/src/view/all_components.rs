@@ -1729,6 +1729,17 @@ impl AllComponents {
             huiyu_gui::core::component::widget::common::MessageType::Info, 2000);
     }
 
+    /// 抽屉内容子件（Select / DatePicker / Slider）的 `@change`：这三件都在旧白名单之外，
+    /// 能进到这里就说明抽屉的内容子件走通了与顶层组件同一条通用分发链（含子件自身的浮层面板
+    /// 展开 / 选项命中 / 落值 / 注销）。事件携带语义 value，实机验收以本行为证据。
+    #[callback]
+    async fn on_drawer_field(&mut self, event: &Event) {
+        debug!(
+            "[AllComponents] Drawer 内容子件 @change -> id={} value={:?}",
+            event.widget_id, event.value
+        );
+    }
+
     // ===== 专用对话框（浮层声明在 shell 根部，点击任意处关闭） =====
     #[callback]
     async fn show_file_dlg(&mut self) {
