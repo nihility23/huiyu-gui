@@ -148,10 +148,14 @@ global_api::with_tree_by_id("ac_tree", |tree| tree.expand_all());
 |------|------|------|------|
 | ① 标量绑定重放 | `apply_attr_bindings_min` | **所有**事件（per-attr 短比较，成本与回灌不是一个量级） | 字段值快照：只推确实变过的字段 |
 | ② 布局重排 | `apply_layout_bindings_gated` → `apply_layout_bindings` | 同上 | 复用 ① 的 `changed_layout`；无变化即早退 |
-| ③ 行数据回灌 | `sync_view_data` / `sync_view_data_for` | **仅低频**事件 | 按视图脏集折 `Skip` / `Only(fields)` / `Full` 三档；**读不到脏集 ⇒ 未知，必须折成 `Full`** |
+| ③ 行数据回灌 | `sync_view_data` / `sync_view_data_for` | **仅低频**事件 | 按视图脏集折 `Skip` / `Only(fields)` / `Full` 三档；**读不到脏集 ⇒ 未知，必须折成 `Full`**（宏视图未显式标过脏即属此类，M42） |
 
 - ③ 的事件档位沿用既有定案：`Scroll` / `Wheel` / `MouseMove` / `MouseDrag` / `Input` 这类每帧都来的
-  高频事件不回灌。低频档内的三档由 `View::dirty_fields()`（`#[view]` 宏生成）驱动，
+  高频事件不回灌。低频档内的三档由 `View::dirty_fields()` 驱动，**M42 起为惰性 opt-in**：`#[view_impl]`
+  生成的实现带一位 `throttle_enabled`，从未 `mark_dirty` 过**集合类字段**（`Vec<T>` 绑定字段）就恒返回
+  `None`（= 不参与 ⇒ 全量），首次显式标脏才转入 `Some(..)`；`clear_dirty` 只清脏集、不回退该开关。
+  改造前宏视图无条件返回 `Some(&self.dirty_fields)`，而 `Some(&[])` = 整轮跳过，于是「忘登记脏字段」
+  的默认结局是静默陈旧（典型：换页码高亮会动、行数据不变）——现该代价改成「多回灌一次」。
   `HYGUI_SYNC_STRICT=1` 可把低频档一律退回全量（回归保险）。
 - ①② 同样有回归保险：`HYGUI_REPLAY_STRICT=1` 把字段级最小重放与布局前置门整体退回改造前的全量剖面，
   与 ③ 的 `HYGUI_SYNC_STRICT` 配对，供同一 exe 交叉跑两档取证。两档**终值恒等、只有成本不同**
@@ -176,9 +180,10 @@ List / Tree / Table / Cascader 的行 Vec）只在 `sync_view_data` / `sync_view
   表现为「模型已变、画面要等下一次点击才更新」——此时必须显式调一次 `request_data_sync`。
 - 只改 `{{}}` 属性绑定（text / value 等）**无需**调用，回调收尾会自动重放绑定（这一步对所有事件都执行，
   M25 后是按字段值快照的**最小**重放，未变字段整条跳过，终值与全量一致）。
-- ⚠ 改了**行数据**又走回调收尾时，M25·B4 后还要看脏集：视图参与脏集协议（`#[view]` 宏生成 `dirty_fields`）
-  而脏集为空 ⇒ 这一整轮回灌会被**跳过**。因此集合变更后请 `mark_dirty("字段名")`，或干脆显式
-  `request_data_sync(view_id)`（后者永远全量，不依赖脏集）。
+- ⚠ 改了**行数据**又走回调收尾时，M25·B4 后还要看脏集：视图**参与**脏集协议（M42 后＝曾显式
+  `mark_dirty("<集合字段>")` 过一次）而脏集为空 ⇒ 这一整轮回灌会被**跳过**。因此一旦决定参与节流，
+  每次集合变更都要 `mark_dirty("字段名")`；不参与（默认）则无需登记，框架每轮全量回灌。两档只是
+  成本取舍，都不会静默丢数据：拿不准就显式 `request_data_sync(view_id)`（后者永远全量，不依赖脏集）。
 - **为什么不直接 `sync_view_data(view_id).await`**：该方法要异步锁视图的 `view_ref`，而回调
   （`handle_callback`）执行期间正持着同一把锁，回调内直接 await 即自死锁（现已被降级为「转投消息、
   下帧生效」，但语义仍是「这帧不做」，故显式要求立刻上屏仍应写 `request_data_sync`）。`request_data_sync`

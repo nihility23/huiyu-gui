@@ -124,12 +124,17 @@ pub trait View: Send + CallbackHandler {
     /// - `Some(&[])` = 参与且无脏字段 ⇒ 跳过整轮；
     /// - `Some(fields)` = 只回灌 `fields`。
     ///
+    /// ⚠ M42 修订：`#[view_impl]` 宏**不再无条件**返回 `Some(&self.dirty_fields)`。那等于把上面
+    /// 那段自陈的「绝不能发生的静默回归」重新塞回每个宏视图的默认结局——本仓 9 个分页视图正是
+    /// 这么坏的（「换页码高亮会动、行数据不变」：高亮走标量快照自动重放、行集走脏集，而脏集从未
+    /// 被填过）。现改为**惰性 opt-in**：宏生成的实现带 `throttle_enabled` 位，从未 `mark_dirty`
+    /// 过**集合类字段**就返回 `None`（逐字等同 M25·B4 之前的全量），首次显式标脏才转入 `Some(..)`。
+    /// 于是「忘标」的代价从静默陈旧变成「多回灌一轮」——与本框架对「未知」的一贯态度同向。
+    ///
     /// ⚠ **定位必须写死**（Roadmap B4 的文档口径）：`mark_dirty` 是**回灌节流工具**，
     /// 不是响应式属性系统 —— 它不保证 property change 通知语义，忘标只是「这一轮不回灌」，
     /// 标多只是「多回灌几条」，两者都不构成任何一致性契约。等价于 QML 的 `notify` 属另一量级
     /// 改造（M25 边界条目已登记不做）。
-    ///
-    /// 由 `#[view_impl]` 宏生成为 `Some(&self.dirty_fields)`（隐藏字段随 `#[view]` 宏一起生成）。
     fn dirty_fields(&self) -> Option<&[String]> {
         None
     }
@@ -138,5 +143,7 @@ pub trait View: Send + CallbackHandler {
     ///
     /// 只在真正执行了回灌的路径上调用；因渲染让路而早退的那一轮**不得**清 —— 否则等于把
     /// 「没回灌」固化成「已回灌」，该字段的改动会永久丢失（与 M25·B2 快照的同一口径）。
+    ///
+    /// M42：宏生成的实现只清脏集、**不**回退 `throttle_enabled`（opt-in 一旦打开即粘住）。
     fn clear_dirty(&mut self) {}
 }

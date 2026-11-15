@@ -6,6 +6,8 @@
 > **M33 · 键盘导航、声明式动作与无障碍最小集**（P1，**2026-11-14** 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期，见下文 [M33](#m33--键盘导航声明式动作与无障碍最小集p1进行中k1-k4-已交付判据-5-依赖-w4-拆期)）、
 > **M41 · 运行期态自述钩子（整树重建不丢态）**（P1，**2026-11-15** 交付 R1（三钩子 + 一条通用递归 + 七件六容器），
 > 余 R2/R3 待迁评估，见下文 [M41](#m41--运行期态自述钩子整树重建不丢态p1已完成r1-已交付-2026-11-15余-r2r3-待迁评估)）。
+> **M42 · 集合回灌节流改惰性 opt-in**（P1，**2026-11-15** 交付 T1–T4：宏视图默认不再参与脏集节流，
+> 余实机走查，见下文 [M42](#m42--集合回灌节流改惰性-opt-inp1已完成2026-11-15-交付-t1t4余实机走查)）。
 > P0–P3 全档 + 布局能力已按用户指示整批登记为
 > **[对照 QML 盘点立项批次（M26–M37）](#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)**——
 > 判据已定、**开工顺序待点名**（M29 / M33 / M39 已被点名），其中 M28 / M30 / M37 含**未拍板不得开工**的前置项（见该批次开头）。
@@ -1157,6 +1159,71 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 「折叠掉所有分支」这种边界加额外载荷位（会让**所有**树表都交载荷，代价不均衡，已作已知边界写进文档）；
 **不新增 DSL 属性 / 事件 / tag** ⇒ 五处同步只动 ④（`ReadMe.md` §11.10），无 catalog / 工厂臂 / 演示页改动；
 端到端不挂工厂级测（`build_widgets_for_view_sync` 需全局 view registry 夹具），由注册层契约测 + 实机闸门承担。
+
+---
+
+## M42 · 集合回灌节流改「惰性 opt-in」（P1）——已完成（2026-11-15 交付 T1–T4，余实机走查）
+
+> **触发来源**：用户报障 + 定性结论（业务侧分页/统计类视图：回调里 `self.rows = 新切片` 改了模型，
+> 表格却永远停在视图注册那次全量同步灌入的内容——「换页码高亮会动、行数据不变」）。
+> **一句话目标**：把「忘登记脏字段 ⇒ 静默陈旧」从宏视图的**默认结局**里移除，同时不给未采用
+> 节流的视图增加任何每轮成本。
+> **优先级依据**：P1 静默缺陷族。响应式一致性本该由框架保证「模型改了就回灌」；让每个业务视图
+> 为一句话的切片手动登记脏字段既易漏（用户侧 9 个分页视图此前全漏）又反直觉。
+>
+> **现状核实（2026-11-15，四条决定方案形状）**
+> - 三态编码本就为「绝不静默丢数据」而设计：`View::dirty_fields()` 的 trait 文档自陈「若空切片即
+>   代表跳过整轮，等于让每一个既有页面在第一次点击后 List/Table 不再更新，那属静默回归」，默认
+>   实现因此返回 `None`；而 `#[view_impl]` 宏却无条件 `Some(&self.dirty_fields)`（原 `macros/lib.rs:1677`），
+>   把这条底线从默认结局又塞了回来（与 `view.rs` 作者自陈直接冲突）。
+> - `Some(&[])` = 参与且无脏字段 ⇒ `plan_view_sync` 折成 `Skip`（`callback_pump.rs:517`）；脏集只能靠
+>   `mark_dirty` 或 `set_field`（widget→model 回写）填充。
+> - **本仓零调用**：`self\.mark_dirty(` 在 example / designer 两个业务 crate 里 0 命中 ⇒ 每一个宏视图
+>   都正落在「恒 `Some(空)` ⇒ Skip」里。本仓的分页演示是靠 `on_paged_change` 里显式
+>   `global_api::request_data_sync(view_id)` 绕过去的，其注释还停在「点击收尾已有一次回灌」的旧口径。
+> - 标量属性不受影响：① 段 `apply_attr_bindings_min` 按字段值快照自动最小重放，无需业务登记
+>   ——这正是「高亮会动、行不变」只发生在集合类字段上的原因（也解释了为何本缺陷能长期隐身）。
+
+- [x] **T1 惰性 opt-in 开关**：`#[view]` 生成的结构体追加 `#[doc(hidden)] pub throttle_enabled: bool`
+  （`Default` 恒 `false`；与 `dirty_fields` 同列保留名，用户源码撞名给定向 `compile_error!`）；
+  `#[view_impl]` 生成的 `dirty_fields()` 改为开关为真才交出脏集，否则 `None`。开关一旦打开即**粘住**
+  （`clear_dirty` 不回退），避免视图自己声明的节流语义时灵时不灵。
+- [x] **T2 开关只由「标到集合类字段」打开**：宏按 `binding_fields` 里 `Vec<T>` 型字段折出集合名单并
+  生成 `__hyui_is_collection_field(name)`，`mark_dirty` 命中名单才置真。判据与下面各绑定臂用的同一句
+  `Vec` 识别完全一致，**不另建第二套**；标到名单外（打错字段名 / 纯标量）⇒ 不打开，失败面仍是
+  「多回灌」而不是「静默丢数据」（与框架对「未知」的一贯态度同向）。`set_field` 只登记字段名、
+  **不**打开开关——回写按定义只服务标量双向绑定（`Vec<T>` 字段的 set 臂是空块），否则用户敲一次
+  输入框就把整个从未登记过的视图拖进静默 Skip。
+- [x] **T3 文档四处同步**：`ui/view.rs` trait 文档（M42 修订段 + `clear_dirty` 粘住口径）；
+  `sync_view_data_for` / `view_dirty_fields` 工厂侧口径；`ReadMe.md` §5.2 / §6.7 表 / §6.12.4 三档表与其下
+  整段；`documents/widget_factory.md` §8 分档与「何时需要 `request_data_sync`」；
+  `documents/binding_expression.md` §10 要点。
+- [x] **T4 单测**（`huiyu-gui-example` · `all_components.rs`）：`collection_throttle_is_lazy_opt_in` 四段
+  （默认 `None` / 标量标脏与回写不打开 / 标 `paged_data` 后交出脏集 / 清脏后仍 `Some(空)`）+ 空集合
+  名单分支的 `view_without_vec_fields_never_opts_in`。判据只能钉在**宏生成物**上——core 侧单测只看
+  得到手写 `impl View` 替身，测不到真正的默认结局。
+
+**验收判据**
+
+1. ✅ 未 `mark_dirty` 过的宏视图 `dirty_fields() == None` ⇒ 走 `SyncPlan::Full`，逐字等同 M25·B4 之前；
+   「回调里改 `Vec<行>` 不登记」重新会自动上屏（本次报障的正面判据，`collection_throttle_is_lazy_opt_in` ①②）。
+2. ✅ 显式标过集合字段的视图行为不变：`Some(fields)` ⇒ `Only`，清脏后 `Some(&[])` ⇒ `Skip`（同测 ③④）——
+   已按节流口径写过代码的视图不被本次改动掀翻。
+3. ✅ 框架侧零改动、零新增成本：`plan_view_sync` 三档表与 `sync_view_data_inner` 过滤逻辑一字未动，
+   `dirty_fields()` 只多读一个 `bool`；`cargo test -p huiyu-gui-core --all-features --lib` 872 passed / 7 ignored、
+   `cargo test -p huiyu-gui-example --lib` 85 passed、`cargo build -p huiyu-gui-example -p huiyu-gui-designer` 全绿。
+4. ✅ 回归保险照旧可用：`HYGUI_SYNC_STRICT=1` 仍把低频档一律折成全量（对照面不变）。
+- [~] 实机：本仓无「视图调过 `mark_dirty` 后再改集合」的页面，节流态无像素级现场；惰性默认态由
+   分页演示页手测（翻页行数据须跟着换；该页现有 `request_data_sync` 已非必需，仅作保险）。
+
+**边界与不做**：
+- **不做集合自动 diff**（M25·B4 定案不动）：逐元素比较与被它替代的「整表 clone + 重建缓存」同量级，
+  属「为省成本引入更高成本」；真正的响应式属性系统 / property change 通知是另一量级改造（M25 边界）。
+  ⇒ 本里程碑只修「默认形态（①）」，不把「②自动 diff」混进来。
+- 不改三档语义、不改高频档表（`is_high_frequency` / `needs_data_sync` 一字未动）；不改
+  `HYGUI_SYNC_STRICT` 对照口径。
+- 不回收本仓分页演示里的 `request_data_sync`（它现在是冗余保险，删了会让该页失去唯一手动兜底，
+  且属示例侧而非框架侧）。
 
 ---
 

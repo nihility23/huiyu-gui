@@ -217,6 +217,9 @@ ScrollView 一处由 `tab_inner_binding_tests` 同范式的既有用例与演示
   外加整树重建内的内联逐条重放）。
 - `mark_dirty`（配合 ③）是**回灌节流工具，不是响应式属性系统**：漏标只是「这一轮不回灌」，
   多标只是「多回灌一条」，都不构成一致性契约，与 QML 的 property change 通知不等价。
+- ③ 的节流是**惰性 opt-in**（M42）：宏视图除非曾对**集合类字段**（`Vec<T>` 绑定字段）调过
+  `mark_dirty`，否则 `dirty_fields()` 恒为 `None` ⇒ 每轮全量回灌。即：只改 `self.rows = …` 而
+  不登记，画面**照旧会跟上**（早期版本在这里会静默停在旧行集）；登记过一次后该视图才转入按脏集回灌。
 - 高频事件（`Scroll` / `Wheel` / `MouseMove` / `MouseDrag` / `Input`）后**不做**行数据回灌
   （M23 定案，本期未动）；但 ①② 对所有事件一律执行。
 - 回调里 `await` 这些服务 = 转投消息、**下帧生效**，不会自锁（`apply_attr_bindings_min` 是第四个

@@ -2975,4 +2975,59 @@ mod tests {
             assert!(!v.get_ui_content().trim().is_empty(), "snippet '{}' empty content", name);
         }
     }
+
+    /// M42 回灌节流**惰性 opt-in** 的三态守护：宏视图默认必须交出 `None`（「未知」⇒ 框架全量），
+    /// 只有显式 `mark_dirty` 到**集合类绑定字段**（`Vec<T>`）才转入 `Some(..)`。
+    ///
+    /// 存在理由：M25·B4 的宏生成实现曾无条件返回 `Some(&self.dirty_fields)`，而 `Some(&[])` 的
+    /// 语义是「本轮无字段变 ⇒ 整轮回灌跳过」——于是每一个忘了登记脏字段的视图都稳定复现
+    /// 「换页码高亮会动、行数据不变」（高亮走标量快照自动重放、行集走脏集，而脏集从未被填过）。
+    /// 这条判据只能钉在**宏生成物**上：core 侧单测只看得到手写 `impl View` 替身，测不到真正的
+    /// 默认结局。故用本仓自带的最坏现场（分页演示：`paged_current` 标量 + `paged_data` 行集）做锚。
+    #[test]
+    fn collection_throttle_is_lazy_opt_in() {
+        use huiyu_gui::core::ui::view::View;
+
+        // ① 默认：从未标脏 ⇒ `None` ⇒ 框架走全量回灌（与 M25·B4 之前逐字一致）。
+        let mut v = super::AllComponents::new();
+        assert!(v.dirty_fields().is_none(), "宏视图默认不该参与节流");
+
+        // ② 标量字段的标脏与 widget→model 回写都**不**打开开关：这正是报障场景的两条入口
+        //    （Pagination 回写 `paged_current` 后，`paged_data` 的切片必须仍能被回灌）。
+        v.mark_dirty("paged_current");
+        v.set_field("paged_status", "共 30 条");
+        assert!(v.dirty_fields().is_none(), "标量属性不该把视图拖进节流");
+
+        // ③ 显式标到 `Vec<T>` 绑定字段 ⇒ 参与，脏集按登记顺序原样交出。
+        v.mark_dirty("paged_data");
+        let names: Vec<String> = v.dirty_fields().expect("标过集合字段后应参与节流").to_vec();
+        assert_eq!(
+            names, ["paged_current", "paged_status", "paged_data"],
+            "脏集应逐条保留此前登记的字段名（多标只是多回灌一条）"
+        );
+
+        // ④ opt-in 粘住：清脏后回到「参与且本轮无改动」（⇒ Skip），不再静默退回全量。
+        v.clear_dirty();
+        assert!(
+            v.dirty_fields().is_some_and(|d| d.is_empty()),
+            "清脏后应留在节流态，而非静默退回全量"
+        );
+    }
+
+    /// 无集合字段的视图（单元结构体 + 空 `impl`）：判定函数恒 `false`，标脏也不会误开节流。
+    ///
+    /// 存在理由：`collection_names` 为空时宏走的是另一条生成分支（`matches!` 不接受空模式列表），
+    /// 没件跑那条分支就等于让一个只在「零字段视图」上坏掉的错误长期隐身。
+    #[test]
+    fn view_without_vec_fields_never_opts_in() {
+        use huiyu_gui::core::ui::view::View;
+
+        let mut v = super::AcBehaviorAnimation::new();
+        assert!(
+            !super::AcBehaviorAnimation::__hyui_is_collection_field("anything"),
+            "无 `Vec<T>` 字段的视图其集合名单应为空"
+        );
+        v.mark_dirty("whatever");
+        assert!(v.dirty_fields().is_none(), "无集合字段的视图不该进入节流");
+    }
 }

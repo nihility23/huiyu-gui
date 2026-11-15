@@ -974,6 +974,10 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         let has_dirty_field = fields.iter().any(|field| {
             field.ident.as_ref().map(|ident| ident == "dirty_fields").unwrap_or(false)
         });
+        // M42：`throttle_enabled`（回灌节流的惰性 opt-in 开关）同上。
+        let has_throttle_field = fields.iter().any(|field| {
+            field.ident.as_ref().map(|ident| ident == "throttle_enabled").unwrap_or(false)
+        });
 
         if has_ui_name_field {
             let expanded = quote! {
@@ -990,6 +994,12 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         if has_dirty_field {
             let expanded = quote! {
                 compile_error!("Struct already has a 'dirty_fields' field, View macro will add this field automatically (M25·B4 reserved name)");
+            };
+            return expanded.into();
+        }
+        if has_throttle_field {
+            let expanded = quote! {
+                compile_error!("Struct already has a 'throttle_enabled' field, View macro will add this field automatically (M42 reserved name)");
             };
             return expanded.into();
         }
@@ -1134,6 +1144,10 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                 /// M25·B4 框架内部脏字段集（`mark_dirty` 写入、回调收尾消费），由宏自动生成。
                 #[doc(hidden)]
                 pub dirty_fields: ::std::vec::Vec<String>,
+                /// M42 回灌节流开关（**惰性 opt-in**，恒 `false` 起步）：`dirty_fields()` 只在它为
+                /// `true` 时才交出脏集，否则返回 `None`（= 未知 ⇒ 框架全量回灌）。由宏自动生成。
+                #[doc(hidden)]
+                pub throttle_enabled: bool,
             }
 
             impl Default for #struct_name {
@@ -1143,6 +1157,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                         ui_str: #ui_content.to_string(),
                         ui_path: #ui_path_lit.to_string(),
                         dirty_fields: ::std::vec::Vec::new(),
+                        throttle_enabled: false,
                     }
                 }
             }
@@ -1171,6 +1186,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                 /// 不参与任何 `{{}}` 绑定臂生成（`ui_*` 同理）——它由本宏追加，源码里不存在。
                 #[doc(hidden)]
                 pub dirty_fields: ::std::vec::Vec<String>,
+                /// M42 回灌节流开关（**惰性 opt-in**，恒 `false` 起步）：`dirty_fields()` 只在它为
+                /// `true` 时才交出脏集，否则返回 `None`（= 未知 ⇒ 框架全量回灌），业务从未标过脏的
+                /// 视图因此与 M25·B4 之前逐字一致。同由本宏追加，不参与任何绑定臂生成。
+                #[doc(hidden)]
+                pub throttle_enabled: bool,
             }
 
             impl Default for #struct_name {
@@ -1181,6 +1201,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                         ui_str: #ui_content.to_string(),
                         ui_path: #ui_path_lit.to_string(),
                         dirty_fields: ::std::vec::Vec::new(),
+                        throttle_enabled: false,
                     }
                 }
             }
@@ -1278,6 +1299,33 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         .filter(|(_, _, is_state)| !*is_state)
         .map(|(name, ty, _)| (name, ty))
         .collect();
+
+    // M42 · **回灌节流惰性 opt-in** 的判定材料：本视图的集合类绑定字段（`Vec<T>` 型）名单。
+    // `mark_dirty` 只有标到名单内的字段才打开节流；标到名单外（写错的字段名 / 纯标量属性）
+    // 一律维持「未知 ⇒ 全量」。判据与下面各绑定臂用的同一句 `Vec` 识别完全一致，不另建一套；
+    // `#[state]` 字段已被 `binding_fields` 排除（它们本就不进任何数据回灌通道）。
+    let collection_names: Vec<String> = binding_fields
+        .iter()
+        .filter(|(_, ty)| {
+            let ty_str = quote!(#ty).to_string();
+            ty_str.contains("Vec <") || ty_str.contains("Vec<")
+        })
+        .map(|(name, _)| name.to_string())
+        .collect();
+    // 无集合字段时直接恒 `false`（`matches!` 不接受空模式列表）：这类视图本就无集合可节流。
+    let is_collection_field_fn = if collection_names.is_empty() {
+        quote! {
+            #[doc(hidden)]
+            pub fn __hyui_is_collection_field(_name: &str) -> bool { false }
+        }
+    } else {
+        quote! {
+            #[doc(hidden)]
+            pub fn __hyui_is_collection_field(name: &str) -> bool {
+                matches!(name, #( #collection_names )|*)
+            }
+        }
+    };
 
     let get_select_options_arms: Vec<_> = binding_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
@@ -1666,18 +1714,34 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 // M25·B4：widget→model 的回写同样登记脏字段（「谁改了模型」不该只算用户代码，
                 // 输入框回写也是）。去重后再 push——本方法会在每轮回写被调用，不去重则脏集只增
                 // 不减，B4 的节流会退化成永远全量。
+                // M42：回写**不**打开节流开关——`set_field` 按定义只服务标量属性双向绑定
+                // （`Vec<T>` 字段的 set 臂是空块），把它当成「业务声明改了集合」会让一个从未调过
+                // `mark_dirty` 的视图仅因用户敲了一次输入框就转入静默 Skip，正是本项要消除的形态。
                 if !self.dirty_fields.iter().any(|f| f == name) {
                     self.dirty_fields.push(name.to_string());
                 }
             }
 
-            /// M25·B4：宏生成的结构体一律**参与**脏集协议（`dirty_fields` 字段由 `#[view]` 宏追加）。
-            /// 返回 `Some(..)` 而非空切片语义，是为了让手写 `impl View` 的类型（测试替身、
-            /// 设计器 `ContentView`）继续走全量回灌，判据见 trait 文档的三态说明。
+            /// M42：宏生成的视图**默认不参与**脏集节流——`throttle_enabled` 恒 `false` ⇒ 返回 `None`
+            /// （三态里的「未知」⇒ 框架走全量回灌，与 M25·B4 之前逐字一致）。只有业务显式
+            /// `mark_dirty("<集合类绑定字段>")` 之后才转入 `Some(&self.dirty_fields)`。
+            ///
+            /// 为什么必须由标脏动作打开、而不是像 M25·B4 那样无条件 `Some(..)`：`Some(&[])` 的语义
+            /// 是「本轮无字段变 ⇒ 整轮回灌跳过」，而绝大多数视图根本不调 `mark_dirty`（此前也没有
+            /// 这个 API），无条件 `Some(..)` 等于把「忘标」的默认结局定成静默陈旧——正是 trait 文档
+            /// 自陈「绝不能发生」的那条回归（本仓 9 个分页视图此前全中）。
+            ///
+            /// 手写 `impl View` 的类型（测试替身、设计器 `ContentView`）走 trait 默认实现 ⇒ 同样全量。
             fn dirty_fields(&self) -> Option<&[String]> {
-                Some(&self.dirty_fields)
+                if self.throttle_enabled {
+                    Some(&self.dirty_fields)
+                } else {
+                    None
+                }
             }
 
+            /// M42：只清脏集、**不**回退 `throttle_enabled`——opt-in 一旦打开就粘住：本视图已按
+            /// 「靠脏集说话」的口径写过代码，再自动退回全量会让它自己声明的节流语义时灵时不灵。
             fn clear_dirty(&mut self) {
                 self.dirty_fields.clear();
             }
@@ -1759,6 +1823,8 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         impl #struct_name {
             #(#handler_consts)*
 
+            #is_collection_field_fn
+
             /// M25·B4 **回灌节流**声明：改完集合类绑定字段（`data:` / `options` 的行 Vec）后调它，
             /// 告诉框架「这个字段变了」，下一轮低频回调收尾就只回灌这些字段。
             ///
@@ -1767,10 +1833,17 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             /// 由框架按字段快照自动判定（M25·B2），无需用户登记。反向也不成立：在这里多标
             /// 一个字段只会多回灌一条，不会算错值。
             ///
+            /// M42：本方法是节流唯一的**opt-in 入口**——标到集合类字段会把视图的 `throttle_enabled`
+            /// 置真（此后每轮都按脏集回灌）；标到名单外的字段名只进脏集、不打开开关，视图仍走全量。
+            /// 换言之「忘标」的代价从「静默陈旧」改成「多回灌一次」。
+            ///
             /// 用法：`self.items.push(x); self.mark_dirty("items");`
             pub fn mark_dirty(&mut self, field: &str) {
                 if !self.dirty_fields.iter().any(|f| f == field) {
                     self.dirty_fields.push(field.to_string());
+                }
+                if Self::__hyui_is_collection_field(field) {
+                    self.throttle_enabled = true;
                 }
             }
         }

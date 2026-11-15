@@ -1268,7 +1268,8 @@ Label { text: {{min(panel, 320)}} / {{clamp(panel, 200, 400)}} / {{upper(keyword
 **值怎么上屏**：回调收尾是「三段 + 脏集」的最小回灌（① 标量绑定按字段快照只推变化过的字段
 ② 布局重排复用同一判据作前置门 ③ 行数据回灌按事件档位与脏集折 Skip / Only / Full），
 详见 [§6.12.4](#6124-渲染让路与补投决策-d3) 与 [widget_factory.md · §8](huiyu-gui/documents/widget_factory.md)。
-`mark_dirty` 是**回灌节流工具，不是响应式属性系统**（与 QML 的 property change 通知不等价）。
+`mark_dirty` 是**回灌节流工具，不是响应式属性系统**（与 QML 的 property change 通知不等价）；
+且自 M42 起它是节流的**唯一 opt-in 入口**——视图不曾调用它，集合类字段就照走全量回灌（见 §6.12.4）。
 
 **一期不做**：`a.b` 嵌套路径、`arr[0]` 索引、方法调用、`parent.*` / 按 id 引用、`if` / `for` 语句块、
 赋值型双向绑定、嵌入 JS / Rhai 脚本引擎、响应式属性系统。
@@ -1500,7 +1501,7 @@ flowchart TD
 | 你在回调里做的事 | 谁负责渲染 | 要不要手动 `request_redraw()` |
 |------|------|------|
 | 改 `self.字段`（被 `{{字段}}` / `{{表达式}}` 绑定到 Label/Badge 等） | `apply_attr_bindings_min`→`set_widget_attr` 标脏；**文本变化时自动置 `needs_full_render`** | ❌ 不需要 |
-| 改 `Vec<行>`（`data:` / `options` 绑定的 List / Table / Tree / Select） | 低频事件收尾按**脏集**回灌（`sync_view_data` / `sync_view_data_for`）；布局类绑定命中时另走整树重排 | ❌ 不需要（但**高频事件后不回灌**，此时显式 `self.mark_dirty("字段")` 只影响低频档，或 `global_api::request_data_sync(view_id)`） |
+| 改 `Vec<行>`（`data:` / `options` 绑定的 List / Table / Tree / Select） | 低频事件收尾回灌（`sync_view_data` 全量 / `sync_view_data_for` 按脏集）；布局类绑定命中时另走整树重排 | ❌ 不需要（但**高频事件后不回灌**，此时显式 `global_api::request_data_sync(view_id)`）——`mark_dirty("字段")` **只在视图曾显式标过集合字段时才改变回灌范围**（M42 惰性 opt-in，见 §6.12.4） |
 | `reg.set_widget_attr(id, …)` 运行时改属性 | 该方法内部 `mark_dirty` | ❌ 不需要 |
 | 命令式重绘 Canvas / Surface：`WidgetFactory::update_all_canvases` / `update_all_surfaces` | API 内部标脏宿主组件/容器**并登记 `needs_full_render`**，回调后自动整帧干净重绘 | ❌ 不需要 |
 | 高频局部刷新：`WidgetFactory::update_all_canvases_incremental` + `set_damage_rect` | API 只标脏、**不**强制全量，回调后按脏区增量提交 | ❌ 不需要 |
@@ -2173,11 +2174,18 @@ UI 泵（单任务）  recv() → route_event() 同步判路由 → spawn_callba
 | 高频事件 | 不回灌 | 与改造前一致 |
 | 低频 + 视图参与脏集协议 + 脏集为空 | `Skip` | 整轮回灌跳过 |
 | 低频 + 脏集非空 | `Only(fields)` | 只回灌列出的字段 |
-| 低频 + 不参与协议 / 读不到脏集（未挂 `view_ref`、或锁被回调持着而让路） | `Full` | **全量**，与改造前逐字一致 |
+| 低频 + 不参与协议 / 读不到脏集（宏视图**从未显式标过脏**、未挂 `view_ref`、或锁被回调持着而让路） | `Full` | **全量**，与改造前逐字一致 |
 
-  「读不到脏集」必须折成 `Full` 而不是 `Skip`——把未知当成「没有脏字段」就是静默丢数据。
-  参与协议即 `#[view]` 宏生成的 `dirty_fields` / `mark_dirty`；**`mark_dirty` 是回灌节流工具，
-  不是响应式属性系统**（漏标只是这一轮不回灌、多标只是多回灌一条，不构成任何一致性契约）。
+  「读不到脏集」必须折成 `Full` 而不是 `Skip`——把未知当成「没有脏字段」就是静默丢数据。**M42** 据此
+  把宏视图改为**惰性 opt-in**：`#[view_impl]` 生成的 `dirty_fields()` 带一位 `throttle_enabled`，从未
+  `mark_dirty` 过**集合类字段**（`Vec<T>` 绑定字段）就恒返回 `None` ⇒ 走全量，逐字等同 M25·B4 之前；
+  首次显式标脏才转入 `Some(..)` 节流（此后粘住，`clear_dirty` 不回退开关）。
+  为什么必须改：宏生成实现原先**无条件**返回 `Some(&self.dirty_fields)`，而 `Some(&[])` 的语义是
+  「本轮无字段变 ⇒ 整轮跳过」——每一个忘登记脏字段的视图（全仓当时一个也没有调过 `mark_dirty`）
+  都因此稳定复现「换页码高亮会动、行数据不变」：高亮走 ① 的标量快照自动重放、行集走 ③ 的脏集。
+  `set_field`（widget→model 回写）只登记字段名、**不**打开该开关——回写按定义只服务标量双向绑定。
+  **`mark_dirty` 仍是回灌节流工具，不是响应式属性系统**（漏标只是这一轮不回灌、多标只是多回灌一条，
+  不构成任何一致性契约）。
   回归保险：`HYGUI_SYNC_STRICT=1` 把 ③ 的低频档一律退回全量；`HYGUI_REPLAY_STRICT=1` 把 ①② 两段
   一并退回改造前的全量剖面（① 走 `apply_attr_bindings`、② 的前置门恒开）——两个开关是为**同一个 exe
   交叉跑两档**取证而加的（V1 的 before 基线），常态一律不开；开启不改变任何绑定终值，只改成本
@@ -3909,7 +3917,7 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 
 完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（**当前进行中：
 M29 · 布局能力补齐**（G0/G1/G1b/G1c/G3 已于 2026-11-11 交付归档，G2/G4/G7 已于 2026-11-13 交付、G1b 余项同批补齐，M29 仅剩 G5/G6）与 **M39 · 条件分支指令
-if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）、**M33 · 键盘导航、声明式动作与无障碍最小集**（2026-11-14 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期）、**M41 · 运行期态自述钩子**（2026-11-15 交付 R1，整树重建不丢态，见 §11.10，余 R2/R3 待迁评估）、**M26 · 状态机与隐式动画**（2026-11-14 交付 V1-V6 + 五处同步，实机项 `[~]` 保留）；
+if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）、**M33 · 键盘导航、声明式动作与无障碍最小集**（2026-11-14 交付 K1-K4 + 五处同步，判据 5 依赖 M37·W4 `test_driver` 拆期）、**M41 · 运行期态自述钩子**（2026-11-15 交付 R1，整树重建不丢态，见 §11.10，余 R2/R3 待迁评估）、**M42 · 集合回灌节流改惰性 opt-in**（2026-11-15 交付 T1-T4，宏视图默认不再参与节流、「忘标 `mark_dirty` = 静默陈旧」从默认结局里移除，见 §6.12.4，余分页演示页实机走查）、**M26 · 状态机与隐式动画**（2026-11-14 交付 V1-V6 + 五处同步，实机项 `[~]` 保留）；
 **M25 · 表达式绑定与字段级最小回灌**已于 2026-11-13 关闭，整章归档
 [RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)；
 2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力

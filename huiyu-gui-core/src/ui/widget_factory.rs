@@ -2285,7 +2285,9 @@ impl WidgetFactory {
     /// 空 `dirty` ⇒ 整轮直接返回（三档里的「低频 + 空脏集」）。
     ///
     /// ⚠ 该入口只在视图**参与**脏集协议时被调用（判据见 [`View::dirty_fields`] 的三态说明）；
-    /// 不参与时框架一律走 [`Self::sync_view_data`] 全量，存量页面零行为变化。
+    /// 不参与时框架一律走 [`Self::sync_view_data`] 全量，存量页面零行为变化。M42 把宏视图改为
+    /// **惰性 opt-in**（从未 `mark_dirty` 过集合字段 ⇒ `None`）后，这条「零行为变化」才对全部
+    /// 宏视图重新成立——此前只要视图没手写脏字段登记，低频收尾就在本方法入口处整轮跳过。
     ///
     /// [`View::dirty_fields`]: crate::ui::view::View::dirty_fields
     pub async fn sync_view_data_for(view_id: ViewId, dirty: &[String]) {
@@ -2297,9 +2299,10 @@ impl WidgetFactory {
 
     /// 读取该视图当前的脏字段集（M25·B4 收尾分档的前置查询）。
     ///
-    /// 返回 `None` = **「未知」**：该视图未参与脏集协议（默认实现）/ 尚未挂 `view_ref` /
-    /// 视图锁被回调持有（让路）。三种情况调用方都必须退回**全量**回灌——把「读不到」当成
-    /// 「没有脏字段」就是静默丢数据。全程同步 `try_lock`，故可在 `run_round` 里安全调用。
+    /// 返回 `None` = **「未知」**：该视图未参与脏集协议（默认实现，**或宏视图尚未惰性 opt-in**，
+    /// 见 M42 与 [`View::dirty_fields`]）/ 尚未挂 `view_ref` / 视图锁被回调持有（让路）。
+    /// 三种情况调用方都必须退回**全量**回灌——把「读不到」当成「没有脏字段」就是静默丢数据。
+    /// 全程同步 `try_lock`，故可在 `run_round` 里安全调用。
     pub(crate) fn view_dirty_fields(view_id: ViewId) -> Option<Vec<String>> {
         let view_ref = {
             let registry = VIEW_REGISTRY.read().unwrap();
