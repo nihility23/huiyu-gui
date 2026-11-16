@@ -1634,6 +1634,8 @@ impl ScrollView {
             "Carousel" | "ScrollView" |
             // MenuBar：顶级菜单点击展开下拉（Overlay 冒泡）；ToolBar：按钮点击冒泡 @click
             "MenuBar" | "ToolBar" |
+            // Dropdown：触发按钮点击展开/收起菜单面板（Overlay 冒泡）
+            "Dropdown" |
             // Upload：点击整个上传区域调起原生图片选择器（组件自包含，无需 @click 回调）
             "Upload" |
             // Pagination：页数卡片/跳转子/每页条数 chips 点击冒泡 @change/@sizechange
@@ -3283,6 +3285,40 @@ impl ScrollView {
                         // 只画 Overlay、主体停在上一次的画面（展开后仍显示旧选中项/箭头朝下）。
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
+                    }
+                }
+                // 内部 Dropdown：点击触发器展开/收起菜单面板，Overlay 冒泡给 registry 处理。
+                if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                    use crate::operation::clickable::Clickable;
+                    dd.scroll_offset = self.scroll_offset;
+                    let was_expanded = dd.is_expanded;
+                    if dd.handle_mouse_click(mx, adjusted_y) {
+                        let tid = self.template_id_of(&widget_ptr);
+                        if dd.is_expanded {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(dd.create_overlay_entry(tid)));
+                        } else {
+                            self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
+                        }
+                        // 派发 @command
+                        if let Some(cmd) = dd.take_pending_command() {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::Command, tid)
+                                    .with_value(cmd),
+                            );
+                        }
+                        // 派发 @visible-change
+                        if let Some(vis) = dd.take_pending_visible_change() {
+                            self.pending_events.borrow_mut().push(
+                                crate::event::event::Event::new(crate::event::event::EventType::VisibleChange, tid)
+                                    .with_value(if vis { "true" } else { "false" }),
+                            );
+                        }
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
+                    }
+                    // split 模式主按钮点击：handle_mouse_click 返回 false，但需派发 @click
+                    if !dd.is_expanded && !was_expanded {
+                        // 主按钮点击已由 Dropdown 内部设置 is_pressed，此处不额外处理
                     }
                 }
                 // 内部 DatePicker：点击输入框弹出/收起日历面板，面板 Overlay 冒泡给 registry 处理。

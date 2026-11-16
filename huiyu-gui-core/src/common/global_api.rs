@@ -438,6 +438,24 @@ pub fn toggle_speed_dial_by_name(name: &str) {
     WidgetFactory::toggle_speed_dial_by_name(name)
 }
 
+/// 按 Dropdown 的 `name` 显示下拉菜单（展开面板并注册 Overlay，转发 [`WidgetFactory::show_dropdown_by_name`]）。
+/// 声明式等价写法为 `is_expanded: {{字段}}`（由框架在绑定重放中自动同步），本命令式入口供
+/// 无法用模型字段表达的临时触发场景使用。
+pub fn show_dropdown(name: &str) {
+    WidgetFactory::show_dropdown_by_name(name)
+}
+
+/// 按 Dropdown 的 `name` 隐藏下拉菜单（收起面板并注销 Overlay，转发 [`WidgetFactory::hide_dropdown_by_name`]）。
+pub fn hide_dropdown(name: &str) {
+    WidgetFactory::hide_dropdown_by_name(name)
+}
+
+/// 按 Dropdown 的 `name` 切换下拉菜单显隐（转发 [`WidgetFactory::toggle_dropdown_by_name`]）。
+/// 常规“按页/按状态显隐”请优先用 DSL 的 `is_expanded: {{字段}}` 声明式绑定，避免逐帧命令式比对。
+pub fn toggle_dropdown(name: &str) {
+    WidgetFactory::toggle_dropdown_by_name(name)
+}
+
 /// 通过 ui_name 显示 MessageBox（转发 [`WidgetFactory::show_message_box_by_ui_name`]）。
 pub fn show_message_box_by_ui_name(ui_name: &str) {
     WidgetFactory::show_message_box_by_ui_name(ui_name)

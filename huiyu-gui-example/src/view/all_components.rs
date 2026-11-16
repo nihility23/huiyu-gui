@@ -260,8 +260,8 @@ fn ac_row_style(args: &RowStyleArgs) -> Option<TableRowStyle> {
     }
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 51 页）
-const PAGES: [&str; 51] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 52 页）
+const PAGES: [&str; 52] = [
     "ui/ac/overview",
     "ui/ac/button",
     "ui/ac/label",
@@ -313,6 +313,7 @@ const PAGES: [&str; 51] = [
     "ui/ac/float_layout",
     "ui/ac/drawer",
     "ui/ac/code_editor",
+    "ui/ac/dropdown",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）。
@@ -433,6 +434,8 @@ pub struct AllComponents {
     pub menu_toolbar_status: String,
     /// SpeedDial 子项最近一次 @click 触发状态（`{{speed_dial_status}}` 绑定）
     pub speed_dial_status: String,
+    /// Dropdown 最近一次 @command 触发状态（`{{dropdown_status}}` 绑定）
+    pub dropdown_status: String,
     /// SpeedDial 三个 FAB 是否展示（`visible: {{speed_dial_shown}}` 声明式绑定）：
     /// 仅选中「悬浮按钮 SpeedDial」分类页时为 true。显隐由框架在绑定重放中自动同步，
     /// 无需在 on_update 里每帧比对、也无需按名命令式调用 show/hide。
@@ -537,6 +540,7 @@ impl AllComponents {
             ("assets/image/遮罩.png", "悬浮窗 FloatLayout"),
             ("assets/image/遮罩.png", "侧滑抽屉 Drawer"),
             ("assets/image/多行文本.png", "代码编辑器 Code"),
+            ("assets/image/下拉选择.png", "下拉菜单 Dropdown"),
         ] {
             self.categories.push(ComponentItem::new(icon, title));
         }
@@ -783,6 +787,7 @@ impl AllComponents {
         self.dnd_drop_status = "（把文件从资源管理器拖进本区域松手试试）".to_string();
         self.c2_open_status = "（把左侧树节点拖到右侧标签页试试：四缘=分屏打开）".to_string();
         self.speed_dial_status = "未触发".to_string();
+        self.dropdown_status = "未触发".to_string();
         self.speed_dial_shown = false;
         self.drawer_name = String::new();
         self.drawer_enabled = true;
@@ -1512,6 +1517,21 @@ impl AllComponents {
     // ===== SpeedDial 悬浮按钮子项 @click 回调（更新 speed_dial_status 状态标签） =====
     #[callback]
     async fn on_sd_fav(&mut self) { self.speed_dial_status = "收藏（on_sd_fav）".to_string(); }
+
+    // ===== M43·Dropdown 下拉菜单 @command 回调（更新 dropdown_status 状态标签） =====
+    /// Dropdown 菜单项被点击：@command 携带 value=该项 command 值
+    #[callback]
+    async fn on_dropdown_command(&mut self, event: &Event) {
+        let cmd = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        self.dropdown_status = format!("command={}", cmd);
+        debug!("[AllComponents] Dropdown @command -> {}", cmd);
+    }
+    /// 分割按钮模式主按钮区域 @click
+    #[callback]
+    async fn on_dropdown_split_main(&mut self) {
+        self.dropdown_status = "主按钮点击（split @click）".to_string();
+        debug!("[AllComponents] Dropdown split main @click");
+    }
     #[callback]
     async fn on_sd_edit(&mut self) { self.speed_dial_status = "编辑（on_sd_edit）".to_string(); }
     #[callback]
@@ -2028,7 +2048,13 @@ pub struct AcFloatLayout;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcFloatLayout {}
 
-/// 片段：侧滑抽屉 Drawer（抽屉本体声明在 shell 根部，片段只放说明与触发按钮）
+/// 片段：下拉菜单 Dropdown
+#[view("ui/ac/dropdown.ui")]
+pub struct AcDropdown;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcDropdown {}
+
+/// 片段：侧滑抽屉 Drawer（抽屉本体声明在 shell 根，片段只放说明与触发按钮）
 #[view("ui/ac/drawer.ui")]
 pub struct AcDrawer;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -2423,6 +2449,7 @@ mod tests {
             "ui/ac/float_layout",
             "ui/ac/drawer",
             "ui/ac/code_editor",
+            "ui/ac/dropdown",
             "ui/ac/table_page",
         ];
         for name in names {

@@ -95,7 +95,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Divider", &["color", "font-size", "margin", "orientation", "style", "text", "text-align", "text-color", "text-offset", "thickness"]),
     pair("Drawer", &["background-color", "border-color", "border-width", "closable", "close-on-click-modal", "content", "placement", "title", "visible"]),
     // M43·D1：Dropdown 下拉菜单——属性按字母序登记，与工厂臂字面量一一对应（门禁②③）。
-    pair("Dropdown", &["disabled", "hide-on-click", "icon", "label", "placement", "size", "split", "trigger"]),
+    pair("Dropdown", &["disabled", "hide-on-click", "icon", "label", "name", "placement", "size", "split", "trigger"]),
     pair("FileDialog", &["filters", "mode", "title"]),
     pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "id", "min-height", "min-width", "name", "visible"]),
     pair("FormItem", &["font-size", "hide-required-asterisk", "label", "label-position", "label-width", "max", "maxlength", "max-length", "message", "min", "minlength", "min-length", "pattern", "prop", "required", "show-message", "type"]),

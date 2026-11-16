@@ -1434,6 +1434,36 @@ impl WidgetFactory {
         }
     }
 
+    /// 按 Dropdown 的 `name` 显示下拉菜单（展开面板并注册 Overlay）。
+    pub(crate) fn show_dropdown_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_dropdown_by_name(name) {
+                reg.show_dropdown(id);
+            }
+        }
+    }
+
+    /// 按 Dropdown 的 `name` 隐藏下拉菜单（收起面板并注销 Overlay）。
+    pub(crate) fn hide_dropdown_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_dropdown_by_name(name) {
+                reg.hide_dropdown(id);
+            }
+        }
+    }
+
+    /// 按 Dropdown 的 `name` 切换下拉菜单显隐。
+    pub(crate) fn toggle_dropdown_by_name(name: &str) {
+        for widget_registry in Self::snapshot_widget_registries() {
+            let mut reg = widget_registry.lock().unwrap();
+            if let Some(id) = reg.find_dropdown_by_name(name) {
+                reg.toggle_dropdown(id);
+            }
+        }
+    }
+
     /// 通过 ui_name 显示 FileDialog（注册 Overlay 模态浮层）。
     pub(crate) fn show_file_dialog_by_ui_name(_ui_name: &str) {
         for widget_registry in Self::snapshot_widget_registries() {

@@ -4853,7 +4853,7 @@ impl WidgetRegistry {
                         }
                         // 派发 @command（菜单项命中时由 handle_mouse_click 写入 pending_command）
                         if let Some(cmd) = dd.take_pending_command() {
-                            events.push(Event::new(EventType::Click, hit_source_id).with_value(cmd));
+                            events.push(Event::new(EventType::Command, hit_source_id).with_value(cmd));
                         }
                         // 派发 @visible-change
                         if let Some(vis) = dd.take_pending_visible_change() {
@@ -5306,7 +5306,7 @@ impl WidgetRegistry {
                     }
                     // 派发 @command
                     if let Some(cmd) = dd.take_pending_command() {
-                        events.push(Event::new(EventType::Click, dd_id).with_value(cmd));
+                        events.push(Event::new(EventType::Command, dd_id).with_value(cmd));
                     }
                     // 派发 @visible-change
                     if let Some(vis) = dd.take_pending_visible_change() {
@@ -6106,7 +6106,7 @@ impl WidgetRegistry {
                             }
                             // 派发 @command
                             if let Some(cmd) = dd.take_pending_command() {
-                                events.push(Event::new(EventType::Click, *id).with_value(cmd));
+                                events.push(Event::new(EventType::Command, *id).with_value(cmd));
                             }
                             // 派发 @visible-change
                             if let Some(vis) = dd.take_pending_visible_change() {
@@ -13542,6 +13542,85 @@ impl WidgetRegistry {
                 // DSL 声明可见但运行期已被隐藏：注销 build 期注册的 Overlay
                 self.hide_speed_dial(id);
             }
+        }
+    }
+
+    // ==================== M43·Dropdown 命令式 API ====================
+
+    /// 按 name 查找 Dropdown 的 widget id（供按名 show/hide/toggle 门面使用）
+    pub fn find_dropdown_by_name(&self, name: &str) -> Option<u64> {
+        for (id, widget) in &self.widgets {
+            if let Ok(w) = widget.lock() {
+                if let Some(dd) = w.as_any().downcast_ref::<crate::component::widget::dropdown::Dropdown>() {
+                    if dd.name == name {
+                        return Some(*id);
+                    }
+                }
+            }
+        }
+        // 兜底：扫描 ScrollView 内部缓存
+        for (id, widget) in &self.overlay_inner_sources {
+            if let Ok(w) = widget.lock() {
+                if let Some(dd) = w.as_any().downcast_ref::<crate::component::widget::dropdown::Dropdown>() {
+                    if dd.name == name {
+                        return Some(*id);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 显示 Dropdown（展开面板并注册 Overlay）
+    pub fn show_dropdown(&mut self, id: u64) {
+        let mut overlay_entry = None;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                    dd.show();
+                    if dd.is_expanded {
+                        overlay_entry = Some(dd.create_overlay_entry(id));
+                    }
+                    self.dirty_widgets.insert(id);
+                }
+            }
+        }
+        if let Some(entry) = overlay_entry {
+            self.register_overlay(entry);
+        }
+    }
+
+    /// 隐藏 Dropdown（收起面板并注销 Overlay）
+    pub fn hide_dropdown(&mut self, id: u64) {
+        let mut should_unregister = false;
+        if let Some(widget) = self.widgets.get(&id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                    if dd.is_expanded {
+                        dd.hide();
+                        should_unregister = true;
+                        self.dirty_widgets.insert(id);
+                    }
+                }
+            }
+        }
+        if should_unregister {
+            self.unregister_overlay(id);
+            self.overlay_inner_sources.remove(&id);
+        }
+    }
+
+    /// 切换 Dropdown 显隐（当前展开则隐藏，反之显示）
+    pub fn toggle_dropdown(&mut self, id: u64) {
+        let is_expanded = self.widgets.get(&id).and_then(|widget| {
+            widget.lock().ok().and_then(|w| {
+                w.as_any().downcast_ref::<crate::component::widget::dropdown::Dropdown>().map(|dd| dd.is_expanded)
+            })
+        }).unwrap_or(false);
+        if is_expanded {
+            self.hide_dropdown(id);
+        } else {
+            self.show_dropdown(id);
         }
     }
 
