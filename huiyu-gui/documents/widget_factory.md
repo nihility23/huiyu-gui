@@ -30,8 +30,11 @@ Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热�
 
 | 方法 | 签名 | 说明 |
 |------|------|------|
-| `dispatch_event` | `pub async fn dispatch_event(view_id: ViewId, event: Event) -> bool` | **事件派发正门**：在短读锁内查全局注册表的回调路由（`(widget_id, event_type)`，`event.value` 兜底），锁住该视图模型执行 `handle_callback`，随后重放 `{{}}` 属性 / 布局绑定。返回是否真命中 handler（`false` = 未注册，调用方可继续冒泡）。全程**不克隆注册表**，每事件成本与全应用组件数无关。 |
+| `dispatch_event` | `pub async fn dispatch_event(view_id: ViewId, event: Event) -> bool` | **事件派发正门**：在短读锁内查全局注册表的回调路由（`(widget_id, event_type)`，`event.value` 兜底），再交给该视图回调 FIFO；执行时锁住视图模型跑 `handle_callback`，随后重放绑定与回灌。返回是否命中并受理（`false` = 未注册，调用方可继续冒泡），**不保证回调已执行完**。全程**不克隆注册表**，每事件成本与全应用组件数无关。 |
 | `trigger_event` | `pub async fn trigger_event(view_id: ViewId, widget_id: u64, event_type: EventType) -> bool` | `dispatch_event` 的按件构造形式（内部 `Event::new(event_type, widget_id)`）。 |
+| `widget_id_by_dsl_id`（公开门面） | `pub fn widget_id_by_dsl_id(view_id: ViewId, id: &str) -> Option<u64>` | 在指定视图内把 DSL 字符串 `id:` 换算成数值 widget id；主表件与宿主内部件采用同一寻址口径。 |
+| `trigger_widget_event`（公开门面） | `pub async fn trigger_widget_event(view_id: ViewId, widget_id: u64, event_type: EventType) -> bool` | 按数值 id 做进程内空载荷事件注入，不经系统输入队列；返回是否命中并受理。 |
+| `trigger_widget_event_by_id`（公开门面） | `pub async fn trigger_widget_event_by_id(view_id: ViewId, id: &str, event_type: EventType) -> bool` | 按 DSL id 注入 `@click` 等已接线事件，适合后台 / 无人值守回归；不模拟鼠标机械过程。 |
 | `get_view_registry` | `pub fn get_view_registry() -> Arc<AsyncMutex<ViewRegistry>>` | ⚠ **已弃用**：返回 `ViewRegistry` 的**整体深拷贝**包装（逐视图递归拷整棵 DSL 组件树与全部绑定表）。对其中 `window_width/height/dpi` 的写入会随克隆丢弃（写尺寸须走 `update_view_window_size`）；用作派发入口则是每个事件白拷一次全应用组件树，请改走 `dispatch_event` / `trigger_event`。 |
 | `get_view_ref` | `pub fn get_view_ref(view_id: ViewId) -> Option<ViewRef>` | 获取指定视图的运行时模型引用。 |
 | `get_widget_registry_sync` | `pub fn get_widget_registry_sync(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>>` | 同步获取某视图的组件注册表。 |
@@ -40,6 +43,9 @@ Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热�
 | `clear_registry_sync` | `pub fn clear_registry_sync()` | 清空全局视图注册表（同步）。 |
 | `clear_registry` | `pub async fn clear_registry()` | 清空全局视图注册表（异步）。 |
 | `set_first_render_done` | `pub fn set_first_render_done(view_id: ViewId)` | 标记视图首帧已完成。 |
+
+> 进程内注入的调用示例、DSL id 生命周期、空载荷与“已受理 ≠ 已完成”口径，以及
+> `PostMessageW` / `SendInput` 的实测边界，见 [界面自动化与进程内事件注入](ui_automation.md)。
 
 ## 3. 视图注册与注销（生命周期）
 

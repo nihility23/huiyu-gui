@@ -731,6 +731,9 @@ if let Some(c) = global_api::table_cell_rect("ac_table", 3, 2) {
 由渲染入口（整树重绘、增量脏件重绘、常驻层重绘）统一注入——多窗 / 多 view 同时存在时靠它分辨这一笔出自哪个视图，
 未接入渲染入口的独立绘制显示为 `view=- window=-`。日志级别为 `debug`，把 log filter 调到 `info` 即整体关闭。
 
+进程内 `@click` 注入与上述几何 / 渲染证据的组合用法，见
+[界面自动化与进程内事件注入](ui_automation.md)。
+
 ## 相关组件
 
 - [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)

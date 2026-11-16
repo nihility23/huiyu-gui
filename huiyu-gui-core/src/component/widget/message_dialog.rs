@@ -154,7 +154,7 @@ impl MessageBox {
         let title_draw_attr = DrawAttr {
             stroke_attr: None,
             fill_attr: Some(FillAttr {
-                color_style: ColorStyle::Color(Color::rgb(70, 70, 80)),
+                color_style: ColorStyle::Color(crate::theme::get_theme().dialog_title_bg_color),
             }),
             clip_mask: None,
             transform: None,

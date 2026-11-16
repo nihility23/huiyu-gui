@@ -12,7 +12,6 @@ use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::basic_shape::line::Line;
 use huiyu_gui_graphics::basic_shape::point::Point;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
-use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
 
@@ -483,7 +482,7 @@ impl Dialog {
 
             // 标题栏背景
             let title_rect = Rectangle::new(x as i32, y as i32, width as i32, title_bar_height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(60, 60, 68)))))));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.dialog_title_bg_color))))));
 
             // 标题文本
             let title_text = Text::new((x + 12.0) as i32, (y + (title_bar_height - 16.0) / 2.0) as i32, title.clone())

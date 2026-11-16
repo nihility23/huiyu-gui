@@ -193,7 +193,7 @@ impl FileDialog {
 
         let title_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, 30);
         let draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(70, 70, 80))));
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(crate::theme::get_theme().dialog_title_bg_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, draw_attr)));
 
         let title_text = Text::new((self.x + 10.0) as i32, (self.y + 22.0) as i32, self.title.clone())

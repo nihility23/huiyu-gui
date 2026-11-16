@@ -8,6 +8,7 @@
 # 总览与通用
 
 - [组件工厂 widget_factory](widget_factory.md)
+- [界面自动化与事件注入 ui_automation](ui_automation.md)
 - [表达式绑定 bindingExpression](binding_expression.md)
 - [国际化 i18n](i18n.md)
 - [设置持久化 settings](settings.md)

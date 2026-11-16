@@ -179,6 +179,8 @@ pub struct Theme {
     pub dialog_bg_color: Color,
     /// 模态遮罩（半透明蒙版）颜色
     pub dialog_mask_color: Color,
+    /// 标题栏背景色（Dialog / Drawer 顶部标题条的填充色）
+    pub dialog_title_bg_color: Color,
 }
 
 /// 默认主题实现，使用深灰色主题作为默认值
@@ -268,6 +270,7 @@ pub fn light_theme() -> Theme {
 
         dialog_bg_color: Color::rgb(245, 245, 245),
         dialog_mask_color: Color::rgba(128, 128, 128, 80),
+        dialog_title_bg_color: Color::rgb(228, 230, 238),
     }
 }
 
@@ -349,6 +352,7 @@ pub fn gray_theme() -> Theme {
 
         dialog_bg_color: Color::rgb(220, 220, 225),
         dialog_mask_color: Color::rgba(128, 128, 128, 80),
+        dialog_title_bg_color: Color::rgb(205, 207, 218),
     }
 }
 
@@ -430,6 +434,7 @@ pub fn dark_gray_theme() -> Theme {
 
         dialog_bg_color: Color::rgb(60, 60, 68),
         dialog_mask_color: Color::rgba(128, 128, 128, 80),
+        dialog_title_bg_color: Color::rgb(70, 70, 80),
     }
 }
 
@@ -572,7 +577,7 @@ pub fn theme_from_component(
         checkbox_bg_disabled, checkbox_border_disabled, checkbox_text_disabled,
         radio_selected_dot, radio_unselected_bg, radio_border_normal, radio_border_focused,
         radio_text_color,
-        dialog_bg_color, dialog_mask_color,
+        dialog_bg_color, dialog_mask_color, dialog_title_bg_color,
     );
 
     Some((name, theme, active))
