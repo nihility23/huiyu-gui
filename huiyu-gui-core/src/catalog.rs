@@ -94,6 +94,8 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Dialog", &["background-color", "border-color", "border-width", "closable", "content", "mask-closable", "modal", "show-buttons", "title", "visible"]),
     pair("Divider", &["color", "font-size", "margin", "orientation", "style", "text", "text-align", "text-color", "text-offset", "thickness"]),
     pair("Drawer", &["background-color", "border-color", "border-width", "closable", "close-on-click-modal", "content", "placement", "title", "visible"]),
+    // M43·D1：Dropdown 下拉菜单——属性按字母序登记，与工厂臂字面量一一对应（门禁②③）。
+    pair("Dropdown", &["disabled", "hide-on-click", "icon", "label", "placement", "size", "split", "trigger"]),
     pair("FileDialog", &["filters", "mode", "title"]),
     pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "id", "min-height", "min-width", "name", "visible"]),
     pair("FormItem", &["font-size", "hide-required-asterisk", "label", "label-position", "label-width", "max", "maxlength", "max-length", "message", "min", "minlength", "min-length", "pattern", "prop", "required", "show-message", "type"]),
@@ -207,7 +209,7 @@ pub const ALIASES: &[(&str, &str)] = &[
 pub const CONTAINERS: &[&str] = &[
     "VLayout", "HLayout", "BoxLayout", "GridLayout", "FrameLayout", "StackLayout", "FloatLayout",
     "Splitter", "Tab", "ScrollView", "Collapse", "Canvas", "Mask", "Dialog", "Drawer",
-    "Popup", "ContextMenu", "SpeedDial", "PathLayout", "Carousel", "MouseArea", "Surface",
+    "Popup", "ContextMenu", "SpeedDial", "Dropdown", "PathLayout", "Carousel", "MouseArea", "Surface",
     "Html", "Swipelayout",
 ];
 
@@ -232,7 +234,7 @@ pub const DATA_BOUND: &[&str] = &["List", "Tree", "Table", "Select", "Cascader",
 ///   `collect_state_declarations` 构建期从树摘除、登记进 `WidgetRegistry`，非可创建件、无工厂臂）
 pub const RESERVED_TAGS: &[&str] = &[
     "Menu", "MenuItem", "MenuSeparator",
-    "ToolButton", "SpeedDialItem",
+    "ToolButton", "SpeedDialItem", "DropdownItem",
     "SplitterPanel",
     "TabPage", "TabItem", "TabTemplate", "PageTemplate", "TabContentTemplate",
     "Option", "ListItemLayout", "TreeItemLayout", "TableRowLayout", "TableColumnLayout", "Column",
@@ -290,7 +292,7 @@ pub fn category(tag: &str) -> Category {
         "Button" | "Input" | "TextArea" | "RichEditor" | "CheckBox" | "Switch" | "Radio" | "Slider" | "Select" | "ColorPicker" | "DatePicker" | "Cascader" | "TreeSelect" | "Upload" | "FormItem" => Category::Form,
         "List" | "Tree" | "Table" | "Repeater" => Category::Data,
         "Loading" | "Progress" | "Notification" | "MessageBox" | "ProgressDialog" => Category::Feedback,
-        "Breadcrumb" | "Steps" | "Pagination" | "MenuBar" | "ToolBar" | "SpeedDial" => Category::Navigation,
+        "Breadcrumb" | "Steps" | "Pagination" | "MenuBar" | "ToolBar" | "SpeedDial" | "Dropdown" => Category::Navigation,
         "Video" | "Audio" | "SpriteAnimation" | "FrameAnimation" | "Scene3D" | "Html" => Category::Media,
         "PropertyAnimation" | "PathAnimation" | "BehaviorAnimation" | "Timer" => Category::Animation,
         "Dialog" | "Drawer" | "Popup" | "ContextMenu" | "AnimalDialog" | "FileDialog" => Category::Overlay,
@@ -304,6 +306,8 @@ pub fn events(tag: &str) -> &'static [&'static str] {
         "Input" | "TextArea" | "RichEditor" | "Code" => &["input", "change", "focus", "blur", "confirm", "clear", "keydown", "keyup"],
         "CheckBox" | "Switch" | "Radio" | "Slider" | "ColorPicker" | "Select" | "DatePicker" | "Cascader" | "TreeSelect" => &["change", "input", "focus", "blur"],
         "Button" | "Link" | "SpeedDial" | "ToolBar" => &["click", "doubleclick"],
+        // M43·D1：Dropdown 额外绑定 @command / @visible-change 事件。
+        "Dropdown" => &["click", "command", "visible-change"],
         "List" | "Tree" | "Table" | "Tab" | "Carousel" | "Collapse" | "MenuBar" | "Steps" | "Breadcrumb" | "Pagination" => &["click", "select", "change", "scroll", "drop"],
         "Dialog" | "Drawer" | "Popup" | "MessageBox" | "ProgressDialog" | "Notification" | "AnimalDialog" | "ContextMenu" | "FileDialog" => &["close", "confirm", "cancel", "triggered"],
         "Html" => &["load", "message", "navigate", "titlechange", "evalresult", "historystate"],
@@ -337,10 +341,10 @@ pub fn guess_kind(name: &str) -> AttrKind {
         }
         return AttrKind::Length;
     }
-    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "if" | "else-if" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow" | "focusable" | "accessible-hidden") {
+    if matches!(name, "checked" | "disabled" | "enabled" | "visible" | "hidden" | "if" | "else-if" | "readonly" | "read-only" | "autoplay" | "loop" | "running" | "expanded" | "required" | "modal" | "indeterminate" | "multiple" | "clearable" | "show-value" | "show-text" | "show-close" | "show-zero" | "show-panel-bg" | "show-alpha" | "show-percentage" | "show-buttons" | "show-password" | "show-line-numbers" | "searchable" | "filterable" | "selectable" | "editable" | "checkable" | "multiline" | "underline" | "close-on-click" | "close-on-click-modal" | "close-on-click-outside" | "hide-on-click" | "auto-play" | "auto-start" | "hover-enabled" | "z-order-on-top" | "fixed" | "draggable" | "drop-target" | "drop-into" | "reverse" | "collapsible" | "stripe" | "plain" | "round" | "circle" | "show-arrow" | "focusable" | "accessible-hidden" | "split") {
         return AttrKind::Bool;
     }
-    if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language"
+    if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language" | "trigger" | "size"
         // M29·G0/G1：三者的合法取值是封闭小词表（locate 侧按词查表，不识别即不生效）。
         // M35·P2：`elide` 合法取值 start|middle|end（text_overflow::Elide::from_str 解析，不识别即 none）。
         | "align" | "gravity" | "justify-content" | "h-align" | "v-align" | "elide") {
@@ -531,6 +535,7 @@ pub const TOOLBOX: &[(&str, &str)] = &[
     ("MenuBar", "菜单栏 MenuBar"),
     ("ToolBar", "工具栏 ToolBar"),
     ("SpeedDial", "悬浮按钮 SpeedDial"),
+    ("Dropdown", "下拉菜单 Dropdown"),
     // —— 媒体 Media ——
     ("Video", "视频 Video"),
     ("Audio", "音频 Audio"),
@@ -1011,6 +1016,13 @@ pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
         "SpeedDial",
         TemplateSpec {
             props: &[("icon", "\"assets/image/add-2.png\""), ("background-color", "#0a7fd4")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Dropdown",
+        TemplateSpec {
+            props: &[("label", "\"更多操作\""), ("trigger", "click"), ("placement", "bottom-start")],
             children: T_LEAF_EMPTY,
         },
     ),

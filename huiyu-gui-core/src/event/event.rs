@@ -198,6 +198,10 @@ pub enum EventType {
     HtmlEvalResult,
     /// Html 导航历史状态查询结果事件（`@historystate`，value/item_data = "can_back=true,can_forward=false"）。
     HtmlHistoryState,
+    /// M43·D1 Dropdown 菜单项命令事件（value = 被点击项的 command 字符串）。
+    Command,
+    /// M43·D1 Dropdown 面板显隐变化事件（value = "true"/"false"）。
+    VisibleChange,
     /// M23·G8-B 后台任务结果回投事件（**不注册 DSL 名**，见 [`EventType::from_str`] 的说明）。
     ///
     /// 由 `app::background_task` 在后台段算完后经 [`UiMessage::TaskDone`] 投回 UI 泵、再按 token
@@ -267,6 +271,9 @@ impl EventType {
             "titlechange" => Some(EventType::HtmlTitleChange),
             "evalresult" => Some(EventType::HtmlEvalResult),
             "historystate" => Some(EventType::HtmlHistoryState),
+            // M43·D1：Dropdown 组件事件。
+            "command" => Some(EventType::Command),
+            "visiblechange" | "visible-change" => Some(EventType::VisibleChange),
             _ => None,
         }
     }

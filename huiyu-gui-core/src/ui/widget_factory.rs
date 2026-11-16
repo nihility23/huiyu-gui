@@ -6211,7 +6211,7 @@ impl WidgetFactory {
                 continue;
             }
             
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" || component.tag == "DropdownItem" {
                 // TabPage/TabItem 的子组件绑定需要递归注册
                 // M15·C2：改用全表版收集（同 Dialog/Splitter）——页内件的 @event 回调与
                 // {{}} 属性绑定（attr_bindings）也须登记，否则绑定重放推不进页内 Code、
@@ -6460,12 +6460,11 @@ impl WidgetFactory {
                     Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, true);
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
-            } else if component.tag == "MenuBar" || component.tag == "ToolBar" || component.tag == "SpeedDial" {
-                // 头部/浮层自渲染容器：其子标签（Menu/MenuItem/MenuSeparator、ToolButton、SpeedDialItem）
-                // 是宿主 create_widget 阶段就地解析并内部消费的结构子件（含各自 @click handler 名，点击经
-                // 宿主 registry id + 事件 value 兜底路由派发），不建独立 widget、不进主 registry。主递归到此
-                // 必须止步——否则对这些结构子件调 create_widget 会落 M22 A6「未知标签」告警（render_widgets_recursive
-                // 侧早已跳过这三者，build 侧此前漏对，致启动即刷屏 Menu/MenuItem/MenuSeparator 三条 WARN）。
+            } else if component.tag == "MenuBar" || component.tag == "ToolBar" || component.tag == "SpeedDial" || component.tag == "Dropdown" {
+                // 头部/浮层自渲染容器：其子标签（Menu/MenuItem/MenuSeparator、ToolButton、SpeedDialItem、
+                // DropdownItem）是宿主 create_widget 阶段就地解析并内部消费的结构子件（含各自 @click handler
+                // 名，点击经宿主 registry id + 事件 value 兜底路由派发），不建独立 widget、不进主 registry。
+                // 主递归到此必须止步——否则对这些结构子件调 create_widget 会落 M22 A6「未知标签」告警。
                 // 宿主自身节点属性的 @event/绑定已在上面一轮循环按 layout.id 登记，无需在此下钻。
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map, Some(layout.id));
@@ -6571,7 +6570,7 @@ impl WidgetFactory {
     ) {
         for component in components {
             // 跳过不需要处理的标签
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "DropdownItem" {
                 continue;
             }
 
@@ -6892,9 +6891,9 @@ impl WidgetFactory {
                 // MenuBar/ToolBar 自渲染其菜单条与下拉 Overlay；其 Menu/MenuItem 子节点
                 // 不进主 registry。若在此递归主渲染，子节点会因 registry.get 落空而走
                 // render_default 被画成深灰占位块（含 "MenuItem" 标签名文字）覆盖在头部之上。
-            } else if component.tag == "SpeedDial" {
-                // SpeedDial 自渲染触发钮与子菜单 Overlay；其 SpeedDialItem 子节点为数据子项、
-                // 不进主 registry，递归主渲染会被画成深灰占位块。
+            } else if component.tag == "SpeedDial" || component.tag == "Dropdown" {
+                // SpeedDial / Dropdown 自渲染触发钮与子菜单 Overlay；其数据子项（SpeedDialItem /
+                // DropdownItem）不进主 registry，递归主渲染会被画成深灰占位块。
             } else if component.tag == "Splitter" {
                 // Splitter 自渲染其面板内容与分隔条；面板子件由 create_widget 内 build_children
                 // 创建并内部持有（同 Dialog/ScrollView，见 build_widgets_recursive 的 Splitter 分支），

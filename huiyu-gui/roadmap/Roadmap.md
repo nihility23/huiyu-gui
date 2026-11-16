@@ -8,6 +8,7 @@
 > 余 R2/R3 待迁评估，见下文 [M41](#m41--运行期态自述钩子整树重建不丢态p1已完成r1-已交付-2026-11-15余-r2r3-待迁评估)）。
 > **M42 · 集合回灌节流改惰性 opt-in**（P1，**2026-11-15** 交付 T1–T4：宏视图默认不再参与脏集节流，
 > 余实机走查，见下文 [M42](#m42--集合回灌节流改惰性-opt-inp1已完成2026-11-15-交付-t1t4余实机走查)）。
+> **M43 · Dropdown 下拉菜单**（P2，2026-11-16 登记，待开工，见下文 [M43](#m43--dropdown-下拉菜单p2待开工)）。
 > P0–P3 全档 + 布局能力已按用户指示整批登记为
 > **[对照 QML 盘点立项批次（M26–M37）](#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)**——
 > 判据已定、**开工顺序待点名**（M29 / M33 / M39 已被点名），其中 M28 / M30 / M37 含**未拍板不得开工**的前置项（见该批次开头）。
@@ -1224,6 +1225,128 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   `HYGUI_SYNC_STRICT` 对照口径。
 - 不回收本仓分页演示里的 `request_data_sync`（它现在是冗余保险，删了会让该页失去唯一手动兜底，
   且属示例侧而非框架侧）。
+
+---
+
+## M43 · Dropdown 下拉菜单（P2）——待开工
+
+> **触发来源**：用户诉求（2026-11-16「仿照 Element UI Dropdown 新增独立下拉菜单组件」）。
+> **一句话目标**：新增 `Dropdown` 组件——一个触发元素（按钮或任意子件）+ 一个浮层菜单面板，
+> 菜单项点击后派发 `@command` 事件并携带该项的 `command` 标识值，供业务侧按值分发动作。
+> **优先级依据**：定 **P2** —— 现有 `Select` / `ContextMenu` / `SpeedDial` 各自覆盖了「数据绑定选择」/
+> 「右键浮层菜单」/「FAB 快捷组」场景，但缺少一个**通用的「触发器 + 命令菜单」**组件：
+> 业务侧想让一个按钮点击后弹出「操作列表」并拿到被点击项的 command 值，目前只能借 ContextMenu
+> 绕路（需声明在 Window 根部 + 手动坐标传递），不如 Dropdown 直接内嵌来得自然。
+>
+> **与现有组件的边界（不读必做重复）**
+> - **vs Select**：Select 是「选中一项 → 回写值 → 主体显示选中项」，有 `options` 数据绑定与
+>   `@change` 值回灌；Dropdown 是「点一项 → 派发 command 标识」，**不回写任何值到主体**，
+>   主体永远是触发器本身的外观（按钮/文字/任意图标）。
+> - **vs ContextMenu**：ContextMenu 由 `@contextmenu` 右键事件触发、声明在 Window 根部、
+>   支持级联子菜单；Dropdown 由**左键 click / hover** 触发、**声明在触发器旁边**（就地 Overlay），
+>   不做级联（M43 一期）。
+> - **vs SpeedDial**：SpeedDial 是 FAB 常驻浮层 + 子项展开；Dropdown 是按需弹出、不常驻。
+> - **vs MenuBar**：MenuBar 是顶部水平菜单条；Dropdown 是单点触发。
+>
+> **现状核实（2026-11-16，五条不读必做重复或撞名）**
+> - 全仓无 `Dropdown` tag（零命中）⇒ 净新增。
+> - Overlay 注册/注销模式已有三处成熟实现：`Select::create_overlay_entry`、
+>   `ContextMenu`（常驻 Overlay）、`SpeedDial`（常驻 Overlay + 显隐跃变注册）。
+>   Dropdown 走 **Select 同款的按需注册路径**（展开时注册、收起时注销），不另起新通道。
+> - `ContextMenuItem` 数据结构（`label` / `icon` / `shortcut` / `enabled` / `submenu`）
+>   已被 ContextMenu 与 SpeedDial 复用；Dropdown 的菜单项**直接复用 `ContextMenuItem`**
+>   （与 SpeedDial 复用同一数据项模式一致），不新造 `DropdownItem`。
+> - `MenuItemType` 四变体（`Normal` / `Checkbox` / `Radio` / `Separator`）已具备；
+>   Dropdown 一期只消费 `Normal` + `Separator` + `disabled` 态，`Checkbox` / `Radio` 留待后续按需接入。
+> - 触发器外观：一期用**内建 Button 样式**（与 `Button` 组件同款主题色 + 箭头图标），
+>   不做「任意子件触发器」插槽（那是 M44+ 的事，需要 `default` slot 机制支撑）。
+
+- [ ] **D1 DSL 与 catalog 登记**：新 tag `Dropdown` + 子节点 `DropdownItem`（别名 `dropdown-item`）；
+  `Dropdown` 属性：`trigger`（触发方式 `click` / `hover`）、`placement`（弹出方位
+  `bottom` / `bottom-start` / `bottom-end` / `top` / `top-start` / `top-end`）、
+  `hide-on-click`（点击菜单项后是否自动收起，默认 `true`）、`split`（是否为分割按钮模式，
+  默认 `false`）、`disabled`（整体禁用）、`size`（`large` / `default` / `small`）、
+  `icon`（触发按钮图标字形）、`label`（触发按钮文本）、`@command`（菜单项点击回调，
+  `event.value` = 被点击项的 `command` 值）。
+  `DropdownItem` 属性：`label` / `command` / `icon` / `disabled` / `divided`（该项下方是否画分割线）。
+  catalog `pair("Dropdown", &[..])` 字母序登记 + `DropdownItem` 进 `RESERVED_TAGS` 子节点门禁。
+- [ ] **D2 组件结构体与工厂臂**：`component/widget/dropdown.rs` 新建；`#[derive(BindableWidget)]`
+  `pub struct Dropdown` 含 `trigger_mode` / `placement` / `hide_on_click` / `split` / `is_disabled` /
+  `size` / `icon` / `label` / `items: Vec<ContextMenuItem>` / `is_expanded` / `is_hovered` /
+  `scroll_offset`（ScrollView 内嵌时面板 y 折算，同 Select 模式）。
+  `widget_factory.rs` 新增 `"Dropdown"` 工厂臂 + `collect_dropdown_items` 递归摘子节点为
+  `ContextMenuItem` 数据项（仿 SpeedDial 的 `collect_speed_dial_items` 模式）。
+- [ ] **D3 主体渲染与触发交互**：
+  - **普通模式**：渲染一个按钮外观（背景色 + 文本 + 右侧下拉箭头 `▼`），hover 变色、pressed 下沉色，
+    与 `Button` 组件视觉一致（共享主题字段 `button_bg_normal` / `button_bg_hover` / `button_fg`）。
+  - **分割按钮模式（`split: true`）**：左侧为主按钮区域（点击触发 `@click`，不展开菜单）、
+    右侧为窄箭头区域（点击/悬停展开菜单），中间画一条竖线分隔。
+  - 触发逻辑：`trigger: "click"` ⇒ 点击主体切换 `is_expanded`；`trigger: "hover"` ⇒ 鼠标进入主体
+    展开、离开主体且离开面板区域时收起（防抖 150ms，与 ContextMenu 子面板展开防抖同参数）。
+- [ ] **D4 菜单面板 Overlay 渲染**：展开时调 `create_overlay_entry` 注册 Overlay（仿 Select 同款
+  按需注册/注销路径）：
+  - 面板定位：按 `placement` 计算锚点矩形（主体正下方 / 正上方，start/end 对齐主体左/右缘）；
+    贴屏边界翻转（超屏宽翻到对侧、超屏高夹取可视区，复用 ContextMenu 的 `clamp_to_viewport`
+    逻辑）。
+  - 面板外观：白底 + 圆角 + 阴影 + 1px 边框（与 Select 下拉面板视觉一致）；内部项按 `label`
+    渲染文本行，hover 高亮底，disabled 灰字，`divided` 项底画分割线。
+  - 面板限高：超过 `MAX_DROPDOWN_ROWS`（默认 8）项时内部滚动（同 Select 的
+    `dropdown_scroll_shared` AtomicU64 模式）。
+  - 点击面板项：取该项 `command` 值登记到 `pending_command`，`hide_on_click` 为真时同时收起面板；
+    收起后由 ScrollView / registry 派发 `@command` 事件（`event.value = command`）。
+- [ ] **D5 事件派发与 ScrollView 内嵌**：
+  - `@command`：点击菜单项时派发，`event.value` = 该项 `command` 字符串。
+  - `@visible-change`：面板展开/收起时派发，`event.value` = `"true"` / `"false"`。
+  - ScrollView 内嵌：在 `scrollview.rs` 的 `handle_content_click` / `handle_overlay_click` 分发链
+    中新增 Dropdown 分支（仿 Select 的 `downcast_mut::<Select>` 模式）：点击主体时展开 + 注册
+    Overlay + 标脏子件；点击面板项时取 command + 收起 + 注销 Overlay + 派发 `@command`。
+  - `is_interactive_tag` 白名单追加 `"Dropdown"`（使 ScrollView 内嵌时点击能命中）。
+- [ ] **D6 命令式 API**：经 `WidgetRegistry` 向下转型为 `Dropdown` 后可调用：
+  - `set_items(Vec<ContextMenuItem>)` 整体替换菜单项；
+  - `add_item(label, command)` / `add_separator()` 追加项；
+  - `show()` / `hide()` / `toggle()` 控制面板显隐；
+  - `is_expanded() -> bool` 查询当前展开态。
+  `global_api` 侧：`show_dropdown(name)` / `hide_dropdown(name)`（按名操作，仿 SpeedDial 模式）。
+- [ ] **D7 五处同步**：
+  ① `Dropdown` 结构体字段 + setter（D2）；
+  ② `widget_factory.rs` 工厂臂（D2）；
+  ③ catalog `pair("Dropdown", &[..])` 字母序 + `DropdownItem` 进 `RESERVED_TAGS`（D1）；
+  ④ `huiyu-gui/documents/dropdown.md` 主文档 + `SUMMARY.md` 在「按钮与选择」分组追一行 +
+    `select.md` / `context_menu.md` / `speed_dial.md` / `menu_bar.md` 相关组件交叉引用；
+  ⑤ `huiyu-gui-example` 演示页 `ac/dropdown`（三分区：普通按钮下拉 / 分割按钮 / hover 触发 + 禁用项），
+    `src/view/mod.rs` 注册 + `assets/ui/ac/launcher.ui` 入口。
+
+**验收判据**
+
+1. `Dropdown` 在 DSL 中声明 + `@command` 回调绑定 ⇒ 点击菜单项后回调被命中且 `event.value` == 该项 `command`
+   （普通模式 + 分割按钮模式各一条用例）。
+2. `trigger: "hover"` ⇒ 鼠标移入主体 150ms 后展开、移出主体且移出面板 150ms 后收起；展开中鼠标在面板内
+   移动不意外收起。
+3. `hide-on-click: true`（默认）⇒ 点击菜单项后面板立即收起；`hide-on-click: false` ⇒ 面板保持展开，
+   可连续点击多项。
+4. `disabled: true` ⇒ 点击/悬停均不展开、主体灰显；菜单项 `disabled: true` ⇒ 该项灰显、hover 不高亮、
+   点击不派发 `@command`。
+5. `split: true` ⇒ 主按钮区域点击派发 `@click`（不展开菜单）、箭头区域点击展开菜单。
+6. ScrollView 内嵌 Dropdown ⇒ 点击主体正常展开 Overlay 面板（面板不随内容滚动，以屏幕坐标渲染，
+   与 Select 内嵌行为一致）；滚动时面板跟随主体位置更新（`scroll_offset` 折算）。
+7. catalog 一致性门禁：`DropdownItem` 命中 `is_reserved_tag` 且不可独立创建；`Dropdown` 属性
+   字母序与 `pair` 登记一致。
+8. `cargo test -p huiyu-gui-core --all-features --lib` 全绿 + `cargo build -p huiyu-gui-example`；
+   演示页 `ac/dropdown` 三分区实机走查通过。
+- [~] 实机：分割按钮模式下主按钮与箭头区域的点击热区划分准确（竖线两侧不串击）；hover 触发在
+   快速划过相邻 Dropdown 时不误展开（防抖生效）。
+
+**边界与不做**：
+- **不做级联子菜单**（M43 一期）：`DropdownItem` 内嵌套 `DropdownItem` 子节点的级联展开
+  留给后续里程碑（ContextMenu 已有级联能力，但 Dropdown 的锚定方位与级联方向组合更复杂，
+  一期不背这个复杂度）。
+- **不做自定义触发器插槽**：触发器一期固定为 Button 外观（`label` + `icon`），不支持
+  「任意子件作为触发器」（需要 `default` slot 机制，属 M28 自定义组件契约范畴）。
+- **不做 Checkbox / Radio 菜单项**：`MenuItemType` 已有变体但 Dropdown 一期不消费，
+  待有实际业务场景再接入。
+- **不做动画过渡**：面板展开/收起为即时显隐，不接 M26 的 `VisualState` / `ImplicitAnimation`
+  （一期先保证功能正确，动画体验后续优化）。
+- 五处同步 ⑤ 演示页不挂截图基线（Dropdown 无固定像素锚点判据，靠功能走查）。
 
 ---
 

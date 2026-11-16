@@ -3068,6 +3068,7 @@ impl WidgetRegistry {
     /// Escape 键据此决定「先收面板」还是「关宿主」（面板开着时 Escape 不该穿透去关抽屉）。
     fn any_expanded_popup_panel(&self) -> bool {
         self.find_expanded_select().is_some()
+            || self.find_expanded_dropdown().is_some()
             || self.find_expanded_date_picker().is_some()
             || self.find_expanded_pagination().is_some()
             || self.find_open_color_picker().is_some()
@@ -3091,6 +3092,29 @@ impl WidgetRegistry {
             if let Ok(w) = widget.lock() {
                 if let Some(select) = w.as_any().downcast_ref::<crate::component::widget::select::Select>() {
                     if select.is_expanded {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// 查找当前展开的 Dropdown（含顶层与 ScrollView 内部），返回其 id 与 widget 指针
+    fn find_expanded_dropdown(&self) -> Option<(u64, WidgetPtr)> {
+        for (id, widget) in self.widgets.iter() {
+            if let Ok(w) = widget.lock() {
+                if let Some(dd) = w.as_any().downcast_ref::<crate::component::widget::dropdown::Dropdown>() {
+                    if dd.is_expanded {
+                        return Some((*id, std::sync::Arc::clone(widget)));
+                    }
+                }
+            }
+        }
+        for (id, widget) in self.inner_overlay_sources() {
+            if let Ok(w) = widget.lock() {
+                if let Some(dd) = w.as_any().downcast_ref::<crate::component::widget::dropdown::Dropdown>() {
+                    if dd.is_expanded {
                         return Some((*id, std::sync::Arc::clone(widget)));
                     }
                 }
@@ -4810,6 +4834,43 @@ impl WidgetRegistry {
                         // Select 仍在展开状态时无需重新注册 overlay
                         // hovered_index 通过 Arc<AtomicI32> 共享，渲染时动态读取
                     }
+                    // Dropdown：菜单面板展开时，面板/触发器上的点击都经 Overlay 命中回到这里。
+                    // 屏幕坐标换算为内容坐标（内部 Dropdown 需加回滚动偏移）
+                    if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                        let was_expanded = dd.is_expanded;
+                        let so = dd.scroll_offset;
+                        use crate::operation::clickable::Clickable;
+                        let consumed = dd.handle_mouse_click(x, y + so);
+                        self.dirty_widgets.insert(hit_source_id);
+
+                        if was_expanded && !dd.is_expanded {
+                            // Dropdown 收起，注销 Overlay
+                            overlay_action = Some(OverlayAction::Unregister(hit_source_id));
+                            if !self.widgets.contains_key(&hit_source_id) {
+                                self.overlay_inner_sources.remove(&hit_source_id);
+                            }
+                            self.needs_full_render = true;
+                        }
+                        // 派发 @command（菜单项命中时由 handle_mouse_click 写入 pending_command）
+                        if let Some(cmd) = dd.take_pending_command() {
+                            events.push(Event::new(EventType::Click, hit_source_id).with_value(cmd));
+                        }
+                        // 派发 @visible-change
+                        if let Some(vis) = dd.take_pending_visible_change() {
+                            events.push(Event::new(EventType::VisibleChange, hit_source_id)
+                                .with_value(if vis { "true" } else { "false" }));
+                        }
+                        // Dropdown 仍在展开状态：重注册 Overlay 刷新面板（hover 高亮等视觉态变化）
+                        if dd.is_expanded {
+                            let overlay = dd.create_overlay_entry(hit_source_id);
+                            overlay_action = Some(OverlayAction::Register(overlay));
+                        }
+                        // split 模式主按钮点击：handle_mouse_click 返回 false（不消费），
+                        // 此处补派 @click 事件（基础层 Clickable 路径不会到达，需 Overlay 层代发）
+                        if !consumed {
+                            events.push(Event::new(EventType::Click, hit_source_id));
+                        }
+                    }
                     // DatePicker：日历面板展开时，面板/输入框上的点击都经 Overlay 命中回到这里。
                     // 屏幕坐标换算为内容坐标（内部 DatePicker 需加回滚动偏移）
                     if let Some(datepicker) = w.as_any_mut().downcast_mut::<crate::component::widget::date_picker::DatePicker>() {
@@ -5220,7 +5281,45 @@ impl WidgetRegistry {
                 Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
                 None => {}
             }
-            // Select 的点击操作已处理完毕，直接返回，不再传播到其他组件
+            // Select 的点击操作已处理完毕
+            return events;
+        }
+
+        // 2.4 检查是否有展开的 Dropdown（含内部），点击非 Overlay 区域时收起菜单面板
+        let expanded_dd = self.find_expanded_dropdown();
+        if let Some((dd_id, widget)) = expanded_dd {
+            let mut overlay_action: Option<OverlayAction> = None;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                    let was_expanded = dd.is_expanded;
+                    let so = dd.scroll_offset;
+                    use crate::operation::clickable::Clickable;
+                    dd.handle_mouse_click(x, y + so);
+                    self.dirty_widgets.insert(dd_id);
+
+                    if was_expanded && !dd.is_expanded {
+                        overlay_action = Some(OverlayAction::Unregister(dd_id));
+                        if !self.widgets.contains_key(&dd_id) {
+                            self.overlay_inner_sources.remove(&dd_id);
+                        }
+                        self.needs_full_render = true;
+                    }
+                    // 派发 @command
+                    if let Some(cmd) = dd.take_pending_command() {
+                        events.push(Event::new(EventType::Click, dd_id).with_value(cmd));
+                    }
+                    // 派发 @visible-change
+                    if let Some(vis) = dd.take_pending_visible_change() {
+                        events.push(Event::new(EventType::VisibleChange, dd_id)
+                            .with_value(if vis { "true" } else { "false" }));
+                    }
+                }
+            }
+            match overlay_action {
+                Some(OverlayAction::Register(entry)) => self.register_overlay(entry),
+                Some(OverlayAction::Unregister(id)) => self.unregister_overlay(id),
+                None => {}
+            }
             return events;
         }
 
@@ -5988,6 +6087,31 @@ impl WidgetRegistry {
                                     let overlay = select.create_overlay_entry(*id);
                                     overlay_actions.push(OverlayAction::Register(overlay));
                                 }
+                            }
+                        }
+                        // Dropdown：点击触发器展开/收起菜单面板
+                        if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                            use crate::operation::clickable::Clickable;
+                            let was_expanded = dd.is_expanded;
+                            dd.handle_mouse_click(x, y);
+                            self.dirty_widgets.insert(*id);
+                            if was_expanded && !dd.is_expanded {
+                                // Dropdown 收起，注销 Overlay
+                                overlay_actions.push(OverlayAction::Unregister(*id));
+                                self.needs_full_render = true;
+                            } else if !was_expanded && dd.is_expanded {
+                                // Dropdown 展开，注册 Overlay
+                                let overlay = dd.create_overlay_entry(*id);
+                                overlay_actions.push(OverlayAction::Register(overlay));
+                            }
+                            // 派发 @command
+                            if let Some(cmd) = dd.take_pending_command() {
+                                events.push(Event::new(EventType::Click, *id).with_value(cmd));
+                            }
+                            // 派发 @visible-change
+                            if let Some(vis) = dd.take_pending_visible_change() {
+                                events.push(Event::new(EventType::VisibleChange, *id)
+                                    .with_value(if vis { "true" } else { "false" }));
                             }
                         }
                         if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
@@ -18085,6 +18209,35 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             Some(Arc::new(Mutex::new(Box::new(ad) as Box<dyn Widget>)))
         }
+        // M43·D2：Dropdown 下拉菜单——触发器按钮 + 按需 Overlay 菜单面板。
+        // 子节点 DropdownItem 就地解析为 ContextMenuItem 数据项（不进主 registry）。
+        "Dropdown" => {
+            use crate::component::widget::dropdown::Dropdown;
+            let h = if layout.height > 1.0 { layout.height } else {
+                // 按 size 预设高度
+                let sz = get_attr_string(component, "size").unwrap_or_else(|| "default".to_string());
+                match sz.as_str() {
+                    "large" => 40.0,
+                    "small" => 24.0,
+                    _ => 32.0,
+                }
+            };
+            let mut dd = Dropdown::new(layout.x, layout.y, layout.width, h);
+            // 顶层属性
+            if let Some(v) = get_attr_string(component, "trigger") { dd.trigger_mode = v; }
+            if let Some(v) = get_attr_string(component, "placement") { dd.placement = v; }
+            if let Some(v) = get_attr_bool(component, "hide-on-click") { dd.hide_on_click = v; }
+            if let Some(v) = get_attr_bool(component, "split") { dd.split = v; }
+            if let Some(v) = get_attr_string(component, "size") { dd.size = v; }
+            if let Some(v) = get_attr_string(component, "label") { dd.label = v; }
+            if let Some(v) = get_attr_url(component, "icon") { dd.icon = Some(v); }
+            if let Some(v) = get_attr_bool(component, "disabled") { dd.is_disabled = v; }
+            // 子节点解析：DropdownItem → ContextMenuItem 数据项
+            dd.set_items(collect_dropdown_items(&component.children));
+            tracing::debug!("Created Dropdown at ({},{}) size ({},{}) with {} items",
+                layout.x, layout.y, layout.width, h, dd.item_count());
+            Some(Arc::new(Mutex::new(Box::new(dd) as Box<dyn Widget>)))
+        }
         // Scene3D 仅在 3d feature 下存在：非 3d 构建不识别该标签，落入下方
         // `_` 分支按未知控件跳过（不创建组件，页面上无 Scene3D）。
         #[cfg(feature = "3d")]
@@ -18190,6 +18343,45 @@ fn collect_badge_children(component: &Component, layout: &LayoutResult, dpi: f32
     for (child_component, child_layout) in component.children.iter().zip(layout.children.iter()) {
         collect_badge_children(child_component, child_layout, dpi, out);
     }
+}
+
+/// M43·D2：递归解析 Dropdown 子节点 DropdownItem 为 ContextMenuItem 数据项。
+///
+/// 仿 SpeedDial 的 `collect_speed_dial_items` 模式：遍历 component.children，
+/// 匹配 tag 为 `DropdownItem` / `dropdown-item` 的子节点，提取 label / command / icon /
+/// disabled / divided 属性，构建 ContextMenuItem。`divided: true` 在该项之前插入分割线。
+/// 嵌套的 DropdownItem 子节点递归处理（一期不消费级联，但解析不报错）。
+fn collect_dropdown_items(children: &[Component]) -> Vec<crate::component::widget::context_menu::ContextMenuItem> {
+    use crate::component::widget::context_menu::ContextMenuItem;
+    let mut items = Vec::new();
+    for child in children {
+        let tagl = child.tag.to_lowercase();
+        if tagl != "dropdownitem" && tagl != "dropdown-item" {
+            continue;
+        }
+        let label = get_attr_string(child, "label")
+            .or_else(|| get_attr_string(child, "text"))
+            .unwrap_or_default();
+        let command = get_attr_string(child, "command")
+            .unwrap_or_else(|| label.clone());
+        let icon = get_attr_string(child, "icon");
+        let disabled = get_attr_bool(child, "disabled").unwrap_or(false);
+        let divided = get_attr_bool(child, "divided").unwrap_or(false);
+
+        // `divided: true` ⇒ 在该项之前插入一条分割线
+        if divided {
+            items.push(ContextMenuItem::separator());
+        }
+
+        let mut item = ContextMenuItem::leaf(&label);
+        item.shortcut = Some(command); // 一期：command 值暂存于 shortcut 字段，点击时取出派发
+        item.enabled = !disabled;
+        if let Some(ic) = icon {
+            item = item.with_icon(ic);
+        }
+        items.push(item);
+    }
+    items
 }
 
 fn get_attr_string(component: &Component, key: &str) -> Option<String> {

@@ -41,6 +41,8 @@ pub mod breadcrumb;
 pub mod carousel;
 pub mod menu_bar;
 pub mod speed_dial;
+// M43·D2：下拉菜单组件（触发器 + 命令面板），按需 Overlay 路径（同 Select 模式）。
+pub mod dropdown;
 pub mod message_dialog;
 pub mod popup;
 pub mod context_menu;

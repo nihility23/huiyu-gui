@@ -2950,6 +2950,25 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                 font_size + vertical_padding * 2.0 + margins.1 + margins.3
             }
         }
+        "Dropdown" => {
+            // M43·D2：Dropdown 触发器按钮 wrap_content——按 size 预设高度，宽度按标签文本估算。
+            let sz = get_attr_as_string(component, "size").unwrap_or_else(|| "default".to_string());
+            let h = match sz.as_str() {
+                "large" => 40.0,
+                "small" => 24.0,
+                _ => 32.0,
+            };
+            if dimension == "width" {
+                let label = get_attr_as_string(component, "label").unwrap_or_default();
+                let label_w = if label.is_empty() { 0.0 } else { estimate_text_width(&label, font_size) };
+                let icon_w = if component.attributes.contains_key("icon") { font_size + 4.0 } else { 0.0 };
+                let arrow_w = 22.0; // 右侧箭头区
+                let pad_x = 20.0; // 左右各 10px
+                (label_w + icon_w + arrow_w + pad_x).max(80.0) + margins.0 + margins.2
+            } else {
+                h + margins.1 + margins.3
+            }
+        }
         "Switch" => {
             // 内联文字模式（`inline-text` / `inline-prompt`）：胶囊即布局盒，尺寸必须容纳文字，
             // 否则文字会被误截断。口径与 `Switch::inline_capsule_height` /
