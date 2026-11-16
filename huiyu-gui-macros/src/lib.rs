@@ -16,7 +16,7 @@ use syn::{
     parse_macro_input, DeriveInput, Data, Fields, Ident, LitStr, Type, Pat,
 };
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use regex::Regex;
 
 /// 创建单个选择器选项的过程宏
@@ -651,9 +651,10 @@ fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Id
 /// 路径解析顺序：先 `<crate 父目录>/assets/<name>`（workspace 公共资源惯例），
 /// 命中不到再回退 `<crate 自身>/assets/<name>`（资源随 crate 归档，如 designer/example）。
 ///
-/// 返回 `(展开后内容, 命中的真实文件路径)`：真实路径烤入视图的 `ui_path` 字段，
-/// 使运行期热重载（文件监控 / `reload_ui` 读盘）不再依赖工作目录对相对串的猜测。
-fn read_ui_file(ui_file_name: &str) -> Result<(String, String), String> {
+/// 返回 `(展开后内容, 命中的真实文件路径, 被 `Include` 递归读进去的文件清单)`：真实路径烤入
+/// 视图的 `ui_path` 字段，使运行期热重载（文件监控 / `reload_ui` 读盘）不再依赖工作目录对
+/// 相对串的猜测；依赖清单供 [`ui_dep_anchor`] 生成 `include_bytes!` 锚点（advice §7）。
+fn read_ui_file(ui_file_name: &str) -> Result<(String, String, Vec<std::path::PathBuf>), String> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
         .map_err(|e| format!("Failed to get CARGO_MANIFEST_DIR: {}", e))?;
     let siblings = Path::new(&manifest_dir)
@@ -669,8 +670,46 @@ fn read_ui_file(ui_file_name: &str) -> Result<(String, String), String> {
     let content = fs::read_to_string(ui_path)
         .map_err(|e| format!("Failed to read UI file '{}': {}", ui_path.display(), e))?;
     let base_dir = ui_path.parent().unwrap_or(Path::new("."));
-    let expanded = huiyu_gui_ui::tree::include::expand_includes(&content, base_dir)?;
-    Ok((expanded, resolved))
+    let mut deps = Vec::new();
+    let expanded = huiyu_gui_ui::tree::include::expand_includes_with_deps(&content, base_dir, &mut deps)?;
+    Ok((expanded, resolved, deps))
+}
+
+/// 生成一条「`.ui` 依赖锚点」常量（advice §7 · 框架侧首选方案）。
+///
+/// **要解决的问题**：`#[view("ui/x.ui")]` 在**宏展开期**用 `std::fs::read_to_string` 读盘并把内容
+/// 内联进生成代码。proc-macro 发不出 `cargo:rerun-if-changed`，于是 `.ui` 与 crate 在 cargo 的
+/// 指纹体系里**没有任何依赖边**：只改 `.ui` 时 `cargo build` 直接 `Finished`、无警告、产物里仍是
+/// 旧布局——静默陈旧，极易被误判成渲染或事件派发问题。
+///
+/// **做法**：宏仍需在展开期读盘（要据此生成 handler 分发与 `{{}}` 绑定臂，纯 `include_str!` 延迟
+/// 解析做不到），但额外为**主文件与每一个被 `Include` 读进去的文件**生成一条 `include_bytes!`。
+/// `include_bytes!` 由 rustc 记入 `dep-info`，因此拿到「改 `.ui` 即重编」这条直觉，零额外机制。
+/// 锚点只被编译器用作依赖记录，不占运行期内存（`const` 未被引用即不物化）。
+///
+/// 命名按结构体区分（`__HYGUI_UI_DEPS_<视图名>`），同一模块内多个视图不会撞名。
+/// 只有 `#[view]` 发锚点：`#[view_impl]` 读的是同一个文件，不需也不应重复登记。
+fn ui_dep_anchor(const_name: &str, paths: &[PathBuf]) -> proc_macro2::TokenStream {
+    // `const_name` 由调用方用结构体名拼装，必然是合法标识符；为空（异常调用）时直接不发锚点，
+    // 免得 `Ident::new` 在 proc-macro 内部 panic（那种报错定位不到用户代码）。
+    if const_name.is_empty() {
+        return proc_macro2::TokenStream::new();
+    }
+    let name = syn::Ident::new(const_name, proc_macro2::Span::call_site());
+    let entries: Vec<proc_macro2::TokenStream> = paths
+        .iter()
+        .map(|p| {
+            let lit = proc_macro2::Literal::string(&p.to_string_lossy());
+            quote! { ::core::include_bytes!(#lit) as &[u8] }
+        })
+        .collect();
+    quote! {
+        /// 由 `huiyu-gui` 宏生成（advice §7）：把本视图实际读过的 `.ui` 文件登记进 rustc 的
+        /// `dep-info`，使「只改 `.ui`」也能触发重编译。请勿引用、请勿删除。
+        #[doc(hidden)]
+        #[allow(dead_code, unused, non_upper_case_globals)]
+        const #name: &[&[u8]] = &[ #(#entries),* ];
+    }
 }
 
 /// 回调方法的参数模式
@@ -914,7 +953,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         lit.value()
     };
 
-    let (ui_content, ui_resolved_path) = match read_ui_file(&ui_file_name) {
+    let (ui_content, ui_resolved_path, ui_dep_paths) = match read_ui_file(&ui_file_name) {
         Ok(res) => res,
         Err(e) => {
             let expanded = quote! {
@@ -938,6 +977,20 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let struct_name = &input.ident;
     let vis = &input.vis;
+
+    // advice §7：把主 .ui 与 Include 递归读进去的文件一起登记成 `include_bytes!` 锚点，
+    // 使「只改 .ui」也能被 rustc 的 dep-info 看见（宏展开期读盘本身发不出 rerun-if-changed）。
+    let mut dep_list: Vec<PathBuf> = Vec::new();
+    dep_list.push(PathBuf::from(&ui_resolved_path));
+    for p in &ui_dep_paths {
+        if !dep_list.iter().any(|q| q == p) {
+            dep_list.push(p.clone());
+        }
+    }
+    let ui_dep_anchor = ui_dep_anchor(
+        &format!("__HYGUI_UI_DEPS_{}", struct_name),
+        &dep_list,
+    );
 
     let (original_fields, is_unit_struct) = match &input.data {
         Data::Struct(data_struct) => {
@@ -1137,6 +1190,9 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let expanded = if is_unit_struct {
         quote! {
+            // advice §7：`.ui` 依赖锚点（`include_bytes!` ⇒ rustc dep-info），未引用不物化。
+            #ui_dep_anchor
+
             #vis struct #struct_name {
                 pub ui_name: String,
                 pub ui_str: String,
@@ -1177,6 +1233,9 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         // `#[state]` 只是给宏看的标记，重发定义时必须剥掉，否则 name resolution 认不下这个属性。
         let emitted_fields = strip_state_attrs(original_fields);
         quote! {
+            // advice §7：`.ui` 依赖锚点（主文件 + Include 递归文件），见 [`ui_dep_anchor`]。
+            #ui_dep_anchor
+
             #vis struct #struct_name {
                 #emitted_fields
                 pub ui_name: String,
@@ -1514,7 +1573,9 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // Read UI file to get handler names（仅保留读取以保持增量编译依赖追踪，分发不再据此过滤）
     let _ui_handlers = match ui_file_name {
         Some(ref ui_file) => match read_ui_file(ui_file) {
-            Ok((content, _)) => {
+            // 依赖追踪由 `#[view]` 在结构体一侧的 `include_bytes!` 锚点负责（advice §7）：
+            // 同一个 .ui 在同源文件内只登记一次，这里无需重复生成。
+            Ok((content, _, _)) => {
                 let handlers = parse_callback_handlers(&content);
                 handlers.into_iter().collect::<std::collections::HashSet<_>>()
             }

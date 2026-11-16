@@ -1623,6 +1623,9 @@ fn write_local_properties(android_dir: &Path) {
 ///
 /// crate 目录由 [`crate_dir`] 判定：workspace 成员在 `<根>/<crate>/`，**非 workspace 独立 crate**
 /// 就是项目根本身（清单直接在根上），两种布局的生成物均落在源码目录旁。
+///
+/// `app_main!` 的资源内嵌开关 `cfg(hygui_embedded_assets)` 由本函数写下的模板 build.rs 登记，
+/// 因此「模板新 crate」不会产生 `unexpected_cfgs` 噪声（见 [`missing_asset_cfg_hint`]）。
 fn ensure_compile_inputs(root: &Path, pkg: &str) -> Result<(), String> {
     let dir = crate_dir(root, pkg);
     if !dir.join("Cargo.toml").is_file() {
@@ -1633,7 +1636,8 @@ fn ensure_compile_inputs(root: &Path, pkg: &str) -> Result<(), String> {
     }
     let mut created: Vec<&str> = Vec::new();
     let bs = dir.join("build.rs");
-    if !bs.is_file() {
+    let bs_from_template = !bs.is_file();
+    if bs_from_template {
         fs::write(&bs, BUILD_RS).map_err(|e| format!("写入 build.rs 失败 {}: {e}", bs.display()))?;
         created.push("build.rs");
     }
@@ -1646,7 +1650,83 @@ fn ensure_compile_inputs(root: &Path, pkg: &str) -> Result<(), String> {
     if !created.is_empty() {
         println!("   已从内嵌模板生成编译期输入: {}（{}）", dir.display(), created.join(", "));
     }
+    // M47·H7（advice §11）：定制 build.rs（工具不覆盖）若没登记那个 cfg，应用 crate 每次构建
+    // 都要吃一条 `unexpected_cfgs` 警告 ⇒ 这里只做检测与指路，不替用户改源码。
+    if !bs_from_template {
+        if let Some(msg) = missing_asset_cfg_hint(&dir) {
+            for line in msg.lines() {
+                println!("   {line}");
+            }
+        }
+    }
     Ok(())
+}
+
+/// `app_main!` 里资源内嵌开关用到的自定义 cfg 名（与模板 build.rs、`huiyu-gui` 宏体保持一致）。
+const HYGUI_ASSET_CFG: &str = "hygui_embedded_assets";
+
+/// `build.rs` 是否已把 [`HYGUI_ASSET_CFG`] 登记进 check-cfg（见 [`missing_asset_cfg_hint`]）。
+///
+/// 逐行判定：同一行里既有 `rustc-check-cfg` 又有该 cfg 名才算登记，
+/// 避开「代码登记了别的 cfg + 注释里顺带提过这个名字」被误判成已登记。
+/// 同时兼容三种写法：`cargo:` 旧式单冒号、`cargo::` 新式，以及调用框架构建助手
+/// [`register_embedded_asset_cfg`](huiyu_gui_build::register_embedded_asset_cfg)（它内部就输出那一行）。
+fn asset_cfg_registered(build_rs_text: &str) -> bool {
+    build_rs_text.lines().any(|line| {
+        if line.contains("register_embedded_asset_cfg") {
+            return true;
+        }
+        let l = line.replace("cargo:rustc-check-cfg", "cargo::rustc-check-cfg");
+        l.contains("cargo::rustc-check-cfg") && l.contains(HYGUI_ASSET_CFG)
+    })
+}
+
+/// `Cargo.toml` 侧登记（`[lints.rust]` 的 `check-cfg` 数组）是否覆盖了 [`HYGUI_ASSET_CFG`]。
+///
+/// 只看单行：官方推荐的 `unexpected_cfgs = { … check-cfg = […] }` 就是一行写完；
+/// 把数组拆成多行的写法不在本检测承诺范围内（宁可多打一次提示，也不漏报）。
+fn asset_cfg_declared_in_manifest(cargo_toml_text: &str) -> bool {
+    let want = format!("cfg({HYGUI_ASSET_CFG})");
+    cargo_toml_text.lines().any(|line| {
+        let l = line.replace(' ', "");
+        l.contains("check-cfg=") && l.contains(&want)
+    })
+}
+
+/// 检查 crate 是否登记了 `app_main!` 用到的自定义 cfg，未登记则返回那段提示文案。
+///
+/// 背景：`app_main!` 是 `#[macro_export]` 宏，展开后的代码**属于应用 crate**，其中的
+/// `#[cfg(hygui_embedded_assets)]` 只能用应用 crate 自己登记的 cfg（`check-cfg` 不会跨 crate 继承，
+/// 框架 Cargo.toml 里写一万行也没用），否则每次 `cargo build` / IDE 构建都多一条警告，
+/// 使业务侧无法把 `#![deny(warnings)]` 当门禁（advice §11）。
+/// 改成 cargo feature 并不能消除警告（未声明的 `feature` **值**同样触发 `unexpected_cfgs`，已实测），
+/// 还会丢掉 build.rs 对「资源是否存在 / 是否 web-android 目标」的自动判定，故保留 cfg 机制 + 显式指路。
+///
+/// `dir` 为 crate 目录：`build.rs` 与 `Cargo.toml` 任一处登记即视为已处理，两处都缺才出提示。
+fn missing_asset_cfg_hint(dir: &Path) -> Option<String> {
+    if let Ok(text) = fs::read_to_string(dir.join("build.rs")) {
+        if asset_cfg_registered(&text) {
+            return None;
+        }
+    }
+    if let Ok(text) = fs::read_to_string(dir.join("Cargo.toml")) {
+        if asset_cfg_declared_in_manifest(&text) {
+            return None;
+        }
+    }
+    Some(
+        "提示: 现有 build.rs 未登记 `cfg(hygui_embedded_assets)`，而 `app_main!` 在应用 crate 里使用该 cfg，
+         每次构建都会多一条 `unexpected_cfgs` 警告。三选一（按定制 build.rs 的来源排序）：
+         1) build.rs 本来就调用了框架构建助手时，再添一行（仓内 crate 推荐，与 DPI 清单同源）：
+            huiyu_gui_build::register_embedded_asset_cfg();
+         2) 自包含 build.rs（不依赖本工具）则在 main() 里直接输出：
+            println!(\"cargo::rustc-check-cfg=cfg(hygui_embedded_assets)\");
+         3) 或在该 crate 的 Cargo.toml 里登记：
+            [lints.rust]
+            unexpected_cfgs = { level = \"warn\", check-cfg = ['cfg(hygui_embedded_assets)'] }
+         该 build.rs 并非必需定制时，删除后重跑 `cargo hygui init` 即由模板接管（模板已含登记）。"
+            .to_string(),
+    )
 }
 
 /// `cargo hygui init`：一次补齐工具托管的全部生成物（build.rs / app.manifest 已由主流程保证，
@@ -2629,6 +2709,89 @@ mod tests {
         assert_eq!(fs::read_to_string(&manifest).unwrap(), before);
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 写一个临时 crate 目录（按需落 build.rs / Cargo.toml），返回目录路径供断言后删除。
+    fn fixture_crate(tag: &str, build_rs: Option<&str>, cargo_toml: Option<&str>) -> PathBuf {
+        let dir = env::temp_dir().join(format!("hygui-cfg-{}-{}", tag, std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        if let Some(text) = build_rs {
+            fs::write(dir.join("build.rs"), text).unwrap();
+        }
+        if let Some(text) = cargo_toml {
+            fs::write(dir.join("Cargo.toml"), text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn asset_cfg_detection_recognizes_every_registration_form() {
+        // 模板本身必须已登记：新 crate 首次构建不该吃 `unexpected_cfgs` 警告（advice §11）。
+        assert!(asset_cfg_registered(BUILD_RS));
+        // 旧式单冒号 `cargo:` 写法同样认
+        assert!(asset_cfg_registered("fn main(){ println!(\"cargo:rustc-check-cfg=cfg(hygui_embedded_assets)\"); }"));
+        // 登记的是别的 cfg ⇒ 不算
+        assert!(!asset_cfg_registered("fn main(){ println!(\"cargo::rustc-check-cfg=cfg(other)\"); }"));
+        // 只在注释里出现 cfg 名 ⇒ 不算（否则一句说明就被当成已登记）
+        assert!(!asset_cfg_registered("// 可用 cfg(hygui_embedded_assets) 控制资源内嵌\nfn main(){}"));
+        // 「登记别的 cfg 的代码行」与「注释里提到该名字」分居两行也不误判
+        assert!(!asset_cfg_registered(
+            "// hygui_embedded_assets 由本脚本置位\nfn main(){ println!(\"cargo::rustc-check-cfg=cfg(other)\"); }"
+        ));
+        // 调了框架构建助手即算登记（助手内部就输出那一行）
+        assert!(asset_cfg_registered(
+            "fn main(){ huiyu_gui_build::embed_windows_dpi_manifest(); huiyu_gui_build::register_embedded_asset_cfg(); }"
+        ));
+
+        // Cargo.toml 侧登记（官方推荐的一行式）
+        assert!(asset_cfg_declared_in_manifest(
+            "[lints.rust]\nunexpected_cfgs = { level = \"warn\", check-cfg = ['cfg(hygui_embedded_assets)'] }\n"
+        ));
+        assert!(!asset_cfg_declared_in_manifest(
+            "[lints.rust]\nunexpected_cfgs = { level = \"warn\", check-cfg = ['cfg(other)'] }\n"
+        ));
+        // 没有 check-cfg 字段、只在依赖备注里提到 cfg(hygui_embedded_assets) 不算登记
+        assert!(!asset_cfg_declared_in_manifest("# cfg(hygui_embedded_assets)\n[package]\nname = \"a\"\n"));
+    }
+
+    #[test]
+    fn missing_asset_cfg_hint_only_fires_when_neither_place_declares_it() {
+        // 三处都缺 → 出提示，且文案里必须带上两种可执行修法
+        let bare = fixture_crate("bare", Some("fn main(){}"), Some("[package]\nname = \"a\"\n"));
+        let msg = missing_asset_cfg_hint(&bare).expect("未登记应给出提示");
+        assert!(msg.contains("cargo::rustc-check-cfg=cfg(hygui_embedded_assets)"));
+        assert!(msg.contains("register_embedded_asset_cfg"));
+        assert!(msg.contains("[lints.rust]"));
+        fs::remove_dir_all(&bare).ok();
+
+        // 定制 build.rs 只调助手（不手写那一行）→ 也算已登记
+        let via_helper = fixture_crate(
+            "helper",
+            Some("fn main(){ huiyu_gui_build::embed_windows_dpi_manifest(); huiyu_gui_build::register_embedded_asset_cfg(); }"),
+            Some("[package]\nname = \"a\"\n"),
+        );
+        assert!(missing_asset_cfg_hint(&via_helper).is_none());
+        fs::remove_dir_all(&via_helper).ok();
+
+        // build.rs 已登记 → 静默
+        let in_bs = fixture_crate("bs", Some(BUILD_RS), Some("[package]\nname = \"a\"\n"));
+        assert!(missing_asset_cfg_hint(&in_bs).is_none());
+        fs::remove_dir_all(&in_bs).ok();
+
+        // 只走 Cargo.toml 路线（用户不想动定制 build.rs）→ 也不得反复提示
+        let in_toml = fixture_crate(
+            "toml",
+            Some("fn main(){}"),
+            Some("[lints.rust]\nunexpected_cfgs = { level = \"warn\", check-cfg = ['cfg(hygui_embedded_assets)'] }\n"),
+        );
+        assert!(missing_asset_cfg_hint(&in_toml).is_none());
+        fs::remove_dir_all(&in_toml).ok();
+
+        // 目录不可读（无 build.rs 也无 Cargo.toml）：不因缺文件而 panic
+        let none = fixture_crate("none", None, None);
+        assert!(missing_asset_cfg_hint(&none).is_some());
+        assert!(missing_asset_cfg_hint(&none.join("nope")).is_some());
+        fs::remove_dir_all(&none).ok();
     }
 
     fn opts_with_pkg(pkg: &str) -> Opts {

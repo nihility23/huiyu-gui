@@ -254,6 +254,18 @@ fn paint_or(
     }
 }
 
+/// 本帧底色是否「一个像素都不写」：`ColorStyle::None`，或 alpha=0 的纯色（`transparent` 即此）。
+///
+/// 增量帧不替控件清底，「不画」就等于把上一帧的像素原样留在自己矩形里（advice §12）。
+/// 半透明底色（0 < alpha < 255）不算：它确实在参与合成，叠上继承底色会改变观感。
+fn paints_nothing(style: &ColorStyle) -> bool {
+    match style {
+        ColorStyle::None => true,
+        ColorStyle::Color(c) => c.alpha == 0,
+        ColorStyle::Gradient(_) => false,
+    }
+}
+
 /// 按钮控件结构体
 /// 一个可交互的按钮UI元素，支持点击事件处理和多种视觉状态
 #[derive(huiyu_gui_macros::BindableWidget)]
@@ -358,6 +370,12 @@ pub struct Button {
     /// 背景颜色（可选，纯色或 `linear-gradient(...)` 渐变字符串）
     #[bind("background-color")]
     pub bg_color: Option<String>,
+    /// 本件祖先链上的「可继承纯色底色」来源（构建期由 `apply_inherited_bg` 注入，见
+    /// [`crate::component::widget::label::BgSource`]）。仅在本帧状态底色解析为「不画」（
+    /// `transparent` / 未写）时用作清底色，擦掉上一帧选中底（M48·H8，advice §12）。
+    /// 与 [`CheckBox`](crate::component::widget::check_box::CheckBox) / [`Label`](crate::component::widget::label::Label) 同一口径。
+    #[bind(skip)]
+    pub inherited_bg: Option<crate::component::widget::label::BgSource>,
     /// 图标资源路径（可选，支持"仅有图标、无文本"的按钮）
     /// 走方法型 setter `set_icon`（需解码位图），不参与字段宏绑定。
     #[bind(skip)]
@@ -438,6 +456,7 @@ impl Button {
             active_value: None,
             text_color: None,
             bg_color: None,
+            inherited_bg: None,
             icon: None,
             icon_width: 18.0,
             icon_height: 18.0,
@@ -530,6 +549,31 @@ impl Button {
         self.is_disabled = !enabled;
     }
 
+    /// 设置构建期注入的继承底色来源（仅供工厂调用，见 [`apply_inherited_bg`](crate::component::widget::widget_trait::apply_inherited_bg)）。
+    pub fn set_inherited_bg(&mut self, src: Option<crate::component::widget::label::BgSource>) {
+        self.inherited_bg = src;
+    }
+
+    /// 增量重绘前的清底色：仅取「确信的祖先纯色」。
+    ///
+    /// 增量帧只重画脏件自身、不清底（`Render::save_background` 那套快照仅服务 Overlay），
+    /// 于是常态 `background-color: transparent` 的按钮取消选中后，上一帧的选中底色擦不掉——
+    /// 表现为「两个标签同时高亮」（状态对、像素陈旧）。与 [`Label`](crate::component::widget::label::Label)
+    /// / [`CheckBox`](crate::component::widget::check_box::CheckBox) 同样用构建期沿父链算出的继承底色同色擦除。
+    ///
+    /// `ThemeSurface` 是「祖先链被渐变/图片打断」的标记位（见 `node_solid_bg`）：此处铺纯色
+    /// 会在图片/渐变上挖一块实底，比残留更糟，故选择「不擦」（保持旧行为）。
+    fn erase_backdrop(&self) -> Option<Color> {
+        use crate::component::widget::label::BgSource;
+        match self.inherited_bg {
+            // 全透明祖先在本函数之外就该被当「无继承源」（`node_solid_bg` 对 alpha=0 返回 None），
+            // 此处再挡一道：即使被直接注入 rgba(0,0,0,0) 也不铺。
+            Some(BgSource::Explicit(c)) => (c.alpha > 0).then_some(c),
+            Some(BgSource::ThemeBackground) => Some(crate::theme::get_theme().background_color),
+            Some(BgSource::ThemeSurface) | None => None,
+        }
+    }
+
     pub fn is_enabled(&self) -> bool {
         !self.is_disabled
     }
@@ -552,7 +596,12 @@ impl Button {
         use huiyu_gui_ui::style::radius::Radius;
         use huiyu_gui_ui::style::unit::Unit;
 
-        tracing::debug!("Button::render called: x={}, y={}, w={}, h={}, label='{}', icon={:?}",
+        // M45·H5（advice §9-3）：行内带 view/window 归属。以前只有块头
+        // `Rendering tree for view N` 带 id，两个不同视图里坐标相同的按钮拼在一起
+        // 看就像「重叠」，对自动化点击是真实误点风险。`render_scope_tag()` 在宏实参位，
+        // 本 callsite 未启用时不求值、不分配。
+        tracing::debug!("Button::render called: {} x={}, y={}, w={}, h={}, label='{}', icon={:?}",
+                       crate::ui::widget_factory::render_scope_tag(),
                        self.x, self.y, self.width, self.height, self.label, self.icon);
 
         let theme = crate::theme::get_theme();
@@ -569,11 +618,18 @@ impl Button {
         // 背景 ColorStyle：按状态优先级选择「自定义字符串或主题兜底」，字符串可为纯色或渐变；
         // 统一经共享的 resolve_paint 解析，渐变由渲染后端按矩形包围盒原生绘制（无需位图）。
         // 优先级：伪类/显式色 > type 推导色 > 主题色。
+        //
+        // M49·H9（advice §15-1）：active 档的兜底底色由 `theme.button_bg_normal` 改为 `theme.primary_color`。
+        // 原先「只写 `active: true` / `active-group`、整条没写 `:active` 块」的按钮，选中时拿到的是
+        // **常态灰底**——与未选中项几乎同色（看不出哪个是当前项），再叠加常态字色就拼出
+        // 「浅灰底 + 白字」这种看不清的组合。改成 primary 后三档语义才自洽：
+        // `:active { background-color: X }` 画 X；`:active {}` 空块画 transparent（=露祖先底，见 §12）；
+        // 完全没有 `:active` 块则按主题强调色提示「这是当前项」（工厂同时给一条 warn!）。
         let bg_style: ColorStyle = if self.is_disabled {
             color_or(t_disabled, |c| c.bg, theme.button_bg_disabled)
         } else if self.is_active {
             // active 压在 pressed/hovered/normal 之上：悬停不覆盖当前项高亮。
-            paint_or(self.active_bg_color.as_ref(), t_active, |c| c.bg, theme.button_bg_normal)
+            paint_or(self.active_bg_color.as_ref(), t_active, |c| c.bg, theme.primary_color)
         } else if self.is_pressed {
             paint_or(self.pressed_bg_color.as_ref(), t_active, |c| c.bg, theme.button_bg_pressed)
         } else if self.is_clicked && self.clicked_bg_color.is_some() {
@@ -583,6 +639,23 @@ impl Button {
         } else {
             paint_or(self.bg_color.as_ref(), t_normal, |c| c.bg, theme.button_bg_normal)
         };
+
+        // M48·H8（advice §12）：底色解析成「不画」时，改用构建期注入的祖先纯色铺满自身矩形。
+        // 增量帧不替控件清底，「不画」会把上一帧像素（典型：刚取消的选中底色）原样留在画面；
+        // 而全量帧里这块矩形本就是祖先底色铺成——换成同色铺底逐像素不变，两种路径从此一致。
+        // 仅限 alpha=0 / None；渐变与半透底色保持原样（合成语义不能改）。
+        let bg_style = if paints_nothing(&bg_style) {
+            self.erase_backdrop().map(ColorStyle::Color).unwrap_or(bg_style)
+        } else {
+            bg_style
+        };
+
+        // M49·H9（advice §15-2）：选中底色**是否来自框架兜底**——文字色要据此联动，见下方 text_color。
+        // 判据取「DSL 没写 `:active { background-color }` 且没写 `type`」：这两种情形下 bg 才落到
+        // `theme.primary_color`（`paint_or` 的 fallback 支）。type 自带成套配色，不参与该联动。
+        let active_bg_is_fallback = self.is_active && !self.is_disabled
+            && self.active_bg_color.is_none()
+            && t_active.is_none();
 
         // type 按钮对齐 Element 的 1px 描边（历史按钮缺省 2px，未指定 type 时不变）。
         let actual_border_width = self.border_width.unwrap_or(if with_type { 1.0 } else { 2.0 });
@@ -594,7 +667,10 @@ impl Button {
         } else if self.is_disabled {
             color_or(t_disabled, |c| c.border, theme.button_border_disabled)
         } else if self.is_active {
-            paint_or(self.active_border_color.as_ref(), t_active, |c| c.border, theme.button_border_normal)
+            // 边框与底色同源兜底（M49·H9）：primary 底配灰边会在四角显出一圈「没上色」的灰框，
+            // 故未写 `:active { border-color }` 时同样落到 primary（`paint_or` 只在无显式色、无 type
+            // 时才用 fallback，与 `active_bg_is_fallback` 同判据）。
+            paint_or(self.active_border_color.as_ref(), t_active, |c| c.border, theme.primary_color)
         } else if self.is_pressed {
             paint_or(self.pressed_border_color.as_ref(), t_active, |c| c.border, theme.button_border_pressed)
         } else if self.is_clicked && self.clicked_border_color.is_some() {
@@ -663,10 +739,16 @@ impl Button {
         };
 
         // 文字颜色：状态优先级 active > pressed > clicked > hover > normal（禁用固定灰）。
+        //
+        // M49·H9（advice §15-2）：底色兜底与字色兜底**必须联动**。旧写法两档各自不知情：
+        // 选中底色吃主题兜底（灰）、字色却回落到常态 `color`（为蓝底写的白）⇒ 灰底白字。
+        // 现在只要底色来自兜底 primary，字色就取主题 on-primary；显式 `:active { color }` 仍优先，
+        // 而「底色为显式/type 推导」时不改字色链路（含 active+hover 仍沿用 `:hover` 字色，零回归）。
         let text_color = if self.is_disabled {
             type_text.unwrap_or(Color::rgb(120, 120, 130))
-        } else if self.is_active && self.active_text_color.is_some() {
+        } else if self.is_active && (self.active_text_color.is_some() || active_bg_is_fallback) {
             self.active_text_color.as_ref().and_then(|c| parse_color(c))
+                .or_else(|| if active_bg_is_fallback { Some(theme.on_primary_color) } else { None })
                 .or_else(|| self.text_color.as_ref().and_then(|c| parse_color(c)))
                 .or(type_text)
                 .unwrap_or(Color::rgb(255, 255, 255))
@@ -1047,10 +1129,14 @@ mod tests {
         fill: Option<ColorStyle>,
         stroke_width: Option<u32>,
         radius_px: Option<i32>,
+        /// 首个**文本**图元的填充色（M49·H9：选中态底色与字色必须联动，光看矩形分不出来）
+        text_fill: Option<ColorStyle>,
+        /// 首个矩形的描边色（仅圆角合并绘制路径下会拿到，M49·H9 验边框与底色同源）
+        stroke_color: Option<ColorStyle>,
     }
     impl RecordingRender {
         fn new() -> Self {
-            Self { fill: None, stroke_width: None, radius_px: None }
+            Self { fill: None, stroke_width: None, radius_px: None, text_fill: None, stroke_color: None }
         }
         fn fill_rgb(&self) -> (u8, u8, u8) {
             match self.fill.as_ref() {
@@ -1058,9 +1144,40 @@ mod tests {
                 _ => panic!("首个矩形应为纯色填充"),
             }
         }
+        /// 含 alpha 的取色：M48·H8 要断言「不画」（alpha=0）与「铺实底」（alpha=255）的差别，
+        /// 只看 rgb 分不出这两者（`transparent` 解析成 `rgba(0,0,0,0)`）。
+        fn fill_rgba(&self) -> (u8, u8, u8, u8) {
+            match self.fill.as_ref() {
+                Some(ColorStyle::Color(c)) => (c.red, c.green, c.blue, c.alpha),
+                _ => panic!("首个矩形应为纯色填充"),
+            }
+        }
+        /// 文字色（取首个文本图元）。
+        fn text_rgb(&self) -> (u8, u8, u8) {
+            match self.text_fill.as_ref() {
+                Some(ColorStyle::Color(c)) => (c.red, c.green, c.blue),
+                _ => panic!("应画过一个纯色填充的文本图元（text 为空时不会有）"),
+            }
+        }
+        /// 描边色（仅 `border_radius > 0` 的合并路径会记到）。
+        fn stroke_rgb(&self) -> (u8, u8, u8) {
+            match self.stroke_color.as_ref() {
+                Some(ColorStyle::Color(c)) => (c.red, c.green, c.blue),
+                _ => panic!("应记到纯色描边（圆角合并路径）"),
+            }
+        }
     }
     impl Render for RecordingRender {
         fn draw_shape(&mut self, shape: Shape) {
+            // 文本图元：只记首个（按钮只有一行文字），底色矩形另记，互不干扰。
+            if let Shape::Text(ShapeAttr(_, attr)) = shape {
+                if self.text_fill.is_none() {
+                    if let Some(f) = attr.fill_attr {
+                        self.text_fill = Some(f.color_style);
+                    }
+                }
+                return;
+            }
             // 按钮的背景恒为首个矩形，后续（左侧竖条/文字）无需记录。
             if self.fill.is_some() {
                 return;
@@ -1071,6 +1188,7 @@ mod tests {
                 }
                 if let Some(s) = attr.stroke_attr {
                     self.stroke_width = Some(s.line_width);
+                    self.stroke_color = Some(s.color_style);
                 }
                 self.radius_px = rect.radius.map(|r| match r.top_left {
                     huiyu_gui_ui::style::unit::Unit::Px(v) => v,
@@ -1226,6 +1344,183 @@ mod tests {
         // 完全没有 :hover 块 → 保持 None（沿用主题 hover 反馈，零回归）
         let none_block = build(r#"Button { text: "普通" }"#);
         assert_eq!(none_block, None, "无 :hover 块时不应注入透明（保留主题 hover 反馈）");
+    }
+
+    /// M48·H8（advice §12）门禁：**取消选中后必须擦掉上一帧的选中底色**。
+    ///
+    /// 病例（ecg-mis 统计分析页 `active-group` 标签条）：常态 `background-color: transparent`，
+    /// 增量帧只重画脏件、无人替它清底 ⇒ 切走的那个标签仍留着上一帧的高亮底，看上去「两个标签
+    /// 同时亮」。修复口径与 Label/CheckBox 一致：本帧底色解析成「不画」时，用构建期沿父链算出的
+    /// 继承纯色铺满自身矩形（全量帧下该矩形本就是祖先色铺成，逐像素不变）。
+    #[test]
+    fn transparent_bg_erases_previous_frame_with_inherited_backdrop() {
+        use crate::component::widget::label::BgSource;
+
+        let mut b = Button::new(0.0, 0.0, 80.0, 30.0, "标签");
+        b.bg_color = Some("transparent".to_string());
+        b.active_bg_color = Some("#409eff".to_string());
+        b.set_inherited_bg(Some(BgSource::Explicit(Color::rgb(255, 255, 255))));
+
+        // 选中帧：底色非「不画」，清底逻辑一律不介入
+        b.is_active = true;
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        assert_eq!(r.fill_rgba(), (64, 158, 255, 255), "选中态底色不得被继承底色覆盖");
+
+        // 取消选中帧（病例现场）：常态 transparent 现按祖先白底铺满，旧高亮被擦除
+        b.is_active = false;
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        assert_eq!(r.fill_rgba(), (255, 255, 255, 255), "取消选中后须以祖先纯色擦掉上一帧底色");
+    }
+
+    /// 零回归：没有可继承的祖先纯色（未走工厂构建路径、或祖先全透明）时保持「不画」，
+    /// 不得凭空把按钮铺成主题白底——那会在渐变/图片容器上挖出实块。
+    #[test]
+    fn transparent_bg_without_inherited_backdrop_stays_unpainted() {
+        let mut b = Button::new(0.0, 0.0, 80.0, 30.0, "标签");
+        b.bg_color = Some("transparent".to_string());
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        assert_eq!(r.fill_rgba().3, 0, "无继承底色时仍须「不画」");
+    }
+
+    /// 继承来源的两臂：`ThemeSurface` 是「祖先链被渐变/图片打断」的标记位，铺纯色比残留更糟 ⇒ 不擦；
+    /// `ThemeBackground` 是「无底 Window」的主题兜底播种，此处整页背景本就是该色 ⇒ 照擦。
+    #[test]
+    fn inherited_backdrop_arms_respect_gradient_and_theme() {
+        use crate::component::widget::label::BgSource;
+
+        let mut b = Button::new(0.0, 0.0, 80.0, 30.0, "标签");
+        b.bg_color = Some("transparent".to_string());
+        b.set_inherited_bg(Some(BgSource::ThemeSurface));
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        assert_eq!(r.fill_rgba().3, 0, "祖先为渐变/图片时不得铺实底");
+
+        let mut b = Button::new(0.0, 0.0, 80.0, 30.0, "标签");
+        b.bg_color = Some("transparent".to_string());
+        b.set_inherited_bg(Some(BgSource::ThemeBackground));
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        let theme = crate::theme::get_theme();
+        let c = theme.background_color;
+        assert_eq!(
+            r.fill_rgba(),
+            (c.red, c.green, c.blue, c.alpha),
+            "无底 Window 下的按钮应按主题背景色擦除"
+        );
+    }
+
+    /// 半透明底色（0 < alpha < 255）不参与改写：它确实在与下层合成，换成祖先纯色会把
+    /// 「半透明玻璃底」变成实底，属于观感回归。
+    #[test]
+    fn semi_transparent_bg_is_not_rewritten() {
+        use crate::component::widget::label::BgSource;
+
+        let mut b = Button::new(0.0, 0.0, 80.0, 30.0, "半透");
+        b.bg_color = Some("#80808080".to_string());
+        b.set_inherited_bg(Some(BgSource::Explicit(Color::rgb(255, 255, 255))));
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        assert_eq!(r.fill_rgba(), (0x80, 0x80, 0x80, 0x80), "半透明底色须原样保留");
+    }
+
+    /// M49·H9（advice §15-1/-2）门禁：只写 `active` / `active-group`、整条没写 `:active` 块时，
+    /// 选中态不得再兜底成「常态灰底 + 常态白字」（那就是报障截图里的「浅灰底白字、几乎看不清」），
+    /// 而应拿到一套自洽的强调色：**primary 底 + primary 边 + on-primary 字**（三者联动、不能各回各档）。
+    #[test]
+    fn active_without_active_block_falls_back_to_coherent_primary_pair() {
+        let theme = crate::theme::get_theme();
+
+        // 病例原样：常态「蓝底白字」的开关按钮，未写任何 `:active`
+        let mut b = Button::new(0.0, 0.0, 80.0, 30.0, "班次");
+        b.bg_color = Some("#409eff".to_string());
+        b.text_color = Some("#ffffff".to_string());
+        b.border_radius = 4.0;
+        b.is_active = true;
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+
+        let p = theme.primary_color;
+        let o = theme.on_primary_color;
+        assert_eq!(r.fill_rgb(), (p.red, p.green, p.blue), "缺 `:active` 块时选中底色应取主题 primary（而非灰）");
+        assert_eq!(r.stroke_rgb(), (p.red, p.green, p.blue), "边框与底色同源，否则蓝块外圈露一圈灰边");
+        assert_eq!(r.text_rgb(), (o.red, o.green, o.blue), "底色来自兜底 primary 时字色必须联动取 on-primary");
+    }
+
+    /// 零回归（advice §15-2 的反面）：底色**不是**兜底来的（DSL 显式写了 `:active { background-color }`）
+    /// 时不得动字色链路——仍沿用常态 `color`。否则就是擅自改掉作者写好的配色方案。
+    #[test]
+    fn explicit_active_bg_keeps_normal_text_color() {
+        let mut b = Button::new(0.0, 0.0, 80.0, 30.0, "标签");
+        b.text_color = Some("#303133".to_string());
+        b.active_bg_color = Some("#1b1e26".to_string());
+        b.is_active = true;
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        assert_eq!(r.fill_rgb(), (0x1b, 0x1e, 0x26), "显式 `:active` 底色优先于一切兜底");
+        assert_eq!(r.text_rgb(), (0x30, 0x31, 0x33), "底色为显式时不得劫走字色（沿用常态 color）");
+    }
+
+    /// 显式 `:active` 的三色均仍优先（改造后仅接管「一个都没写」那一档）。
+    #[test]
+    fn explicit_active_colors_still_win() {
+        let mut b = Button::new(0.0, 0.0, 80.0, 30.0, "标签");
+        b.bg_color = Some("#ffffff".to_string());
+        b.text_color = Some("#606266".to_string());
+        b.active_bg_color = Some("#123456".to_string());
+        b.active_border_color = Some("#abcdef".to_string());
+        b.active_text_color = Some("#f0f0f0".to_string());
+        b.border_radius = 4.0;
+        b.is_active = true;
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        assert_eq!(r.fill_rgb(), (0x12, 0x34, 0x56));
+        assert_eq!(r.stroke_rgb(), (0xab, 0xcd, 0xef));
+        assert_eq!(r.text_rgb(), (0xf0, 0xf0, 0xf0));
+    }
+
+    /// `type` 按钮自带成套配色，不参与本次兜底（零回归）。该用例同时钉住
+    /// `active_bg_is_fallback` 的判据含「无 type」——否则会把 on-primary 误压到 plain 按钮的浅底上。
+    #[test]
+    fn type_button_active_state_is_untouched_by_fallback() {
+        let mut b = Button::new(0.0, 0.0, 120.0, 40.0, "主要");
+        b.btn_type = "primary".to_string();
+        b.is_plain = true;
+        b.text_color = Some("#606266".to_string());
+        b.border_radius = 4.0;
+        b.is_active = true;
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        let t = ButtonType::Primary.colors(true, BtnTypeState::Active).unwrap();
+        assert_eq!(r.fill_rgb(), (t.bg.red, t.bg.green, t.bg.blue), "type 推导底色优先于兜底 primary");
+        // 常态 `color` 压在 type 推导字色之上是改造前就存在的链路（本次不得改动它）；
+        // 要钉的是「不会被 on-primary 劫走」。
+        assert_eq!(r.text_rgb(), (0x60, 0x62, 0x66), "兜底联动不得介入 type 档");
+
+        // 不写常态 `color` 时，type 推导字色照旧生效（同样不被兜底覆盖）。
+        let mut bare = Button::new(0.0, 0.0, 120.0, 40.0, "主要");
+        bare.btn_type = "primary".to_string();
+        bare.is_plain = true;
+        bare.border_radius = 4.0;
+        bare.is_active = true;
+        let mut r = RecordingRender::new();
+        bare.render(&mut r);
+        assert_eq!(r.text_rgb(), (t.text.red, t.text.green, t.text.blue), "无显式字色时 type 推导字色仍生效");
+    }
+
+    /// 未选中档逐像素不变（兜底只发生在 active 臂）。
+    #[test]
+    fn normal_state_rendering_is_unchanged() {
+        let mut b = Button::new(0.0, 0.0, 80.0, 30.0, "班次");
+        b.bg_color = Some("#409eff".to_string());
+        b.text_color = Some("#ffffff".to_string());
+        b.active_bg_color = Some("#123456".to_string());
+        let mut r = RecordingRender::new();
+        b.render(&mut r);
+        assert_eq!(r.fill_rgb(), (0x40, 0x9e, 0xff), "常态仍画 DSL 底色");
+        assert_eq!(r.text_rgb(), (0xff, 0xff, 0xff), "常态仍画 DSL 字色");
     }
 
     /// `:hover` 伪类块的底色/边框/文字此前只匹配 `AttrValue::String`，导致 hex 字面量（词法解析为

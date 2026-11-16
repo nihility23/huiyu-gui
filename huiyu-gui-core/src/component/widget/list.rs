@@ -132,6 +132,10 @@ where
     }
 }
 
+/// M53·H13：`demo-when-empty` 打开时兜底画出的演示行数（改造前这是**无条件**行为）。
+/// 只在这条显式开关下生效，见 [`List::demo_when_empty`]。
+const DEMO_EMPTY_ROWS: usize = 5;
+
 /// 选择模式枚举
 /// 定义列表的选择行为模式
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -255,6 +259,18 @@ pub struct List {
     pub elide: String,
     /// 行标签最大行数（M35·P2）：行标签为单行文本，此项与其余文本件统一存在；`>0` 时按宽度截断。
     pub max_lines: usize,
+    /// 空态提示文案（DSL `empty-text: "暂无数据"`）：默认空串 = 空数据时什么都不画。
+    ///
+    /// 只在**行数为 0** 时生效，画一行居中占位色文字（M53·H13，advice §19 建议 2）。
+    /// 有了它，业务不再需要往列表里灌一行假数据来顶空态。
+    pub empty_text: String,
+    /// 空数据时是否兜底画 [`DEMO_EMPTY_ROWS`] 行模板内容（DSL `demo-when-empty: true`）。
+    ///
+    /// 改造前这是无条件行为：无数据 + 有行模板 ⇒ 画 5 行，而 `resolve_template` 在
+    /// `data` 为空时整段跳过字段插值 ⇒ 屏幕上画的是模板字面量 `$info　$time` 本身
+    /// （advice §19）。文档示例里这种预览有用，真机数据驱动下等于把模板源码给用户看。
+    /// 现在默认关（空数据画 0 行，与 Table / Tree 的空态口径一致），需要预览才显式打开。
+    pub demo_when_empty: bool,
 }
 
 impl List {
@@ -293,6 +309,8 @@ impl List {
             icon_cache: RefCell::new(HashMap::new()),
             elide: String::new(),
             max_lines: 0,
+            empty_text: String::new(),
+            demo_when_empty: false,
         }
     }
 
@@ -1297,10 +1315,17 @@ impl List {
         }
     }
 
-    /// 行数口径：`render` 在「无数据但有行模板」时兜底画 5 行演示内容。命中/悬停必须与
-    /// 绘制同口径，否则会命中到不存在的行或漏掉可悬停行。
+    /// 行数口径（M53·H13）：空数据默认就是 **0 行**，与 Table / Tree 一致。
+    /// 只有显式写了 `demo-when-empty: true` 才兜底画 [`DEMO_EMPTY_ROWS`] 行模板预览。
+    ///
+    /// 命中/悬停/内容总高必须与本口径同源，否则会出现「点到不存在的行」或「可悬停行漏响应」；
+    /// 旧的无条件 5 行兜底还会让空列表响应点击（选中一行根本不存在的数据）。
     fn effective_row_count(&self) -> usize {
-        if self.item_count == 0 && self.item_layout_template.is_some() { 5 } else { self.item_count }
+        if self.item_count == 0 && self.demo_when_empty && self.item_layout_template.is_some() {
+            DEMO_EMPTY_ROWS
+        } else {
+            self.item_count
+        }
     }
 
     /// 行高口径：`render` 按行模板自身的 height 绘制，故命中/悬停/滚动范围也必须用同一值。
@@ -1473,6 +1498,26 @@ impl List {
             render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }
     }
+
+    /// 空态提示（M53·H13）：在内容区水平/垂直居中画一行 `empty_text`。
+    ///
+    /// 字号取 14（与无模板时的行文字同口径），颜色取 `input_placeholder_color`：
+    /// 提示不是数据，不该抢正文的视觉权重（与 Input 的 placeholder 同族语义）。
+    /// 居中按**真实字宽**反算（与 Table 的 `measure_width` 同一条测量出口），旧的
+    /// `字数 × 字号` 估算对 CJK 失真，会让提示看着偏右。
+    fn draw_empty_hint(&self, render: &mut dyn Render, text: &str) {
+        let theme = crate::theme::get_theme();
+        let font_size = 14.0;
+        let family = theme.font_family.clone();
+        let text_w = render.get_text_width_font(text, font_size, &family, false, false);
+        let x = self.x + ((self.width - text_w) / 2.0).max(0.0);
+        let y = self.y + ((self.height - font_size) / 2.0).max(0.0);
+        let text_obj = Text::new(x as i32, y as i32, text.to_string())
+            .with_font(Font::new(family, font_size));
+        let draw_attr = DrawAttr::new()
+            .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.input_placeholder_color)));
+        render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
+    }
 }
 
 impl Widget for List {
@@ -1550,10 +1595,17 @@ impl Widget for List {
     fn render(&self, render: &mut dyn Render) {
         let theme = crate::theme::get_theme();
 
-        // 兜底：如果item_count为0但有模板，使用测试数据渲染
+        // 行数口径与命中/悬停同源（M53·H13）：旧的「无数据但模板就兜底 5 行」已改为显式开关。
         let effective_count = self.effective_row_count();
+        // 空态提示只在真的没有行时参与；非空时写了 `empty-text` 也不该多画一笔。
+        let empty_hint: Option<&str> = if effective_count == 0 {
+            let hint = self.empty_text.trim();
+            (!hint.is_empty()).then_some(hint)
+        } else {
+            None
+        };
 
-        if effective_count == 0 && self.item_layout_template.is_none() {
+        if effective_count == 0 && self.item_layout_template.is_none() && empty_hint.is_none() {
             return;
         }
 
@@ -1573,6 +1625,16 @@ impl Widget for List {
             let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
             let bg_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(base_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_attr)));
+        }
+
+        // 零行：外框与底色照旧（界面不应因空数据掉框），只补一行居中提示就收尾。
+        // 不跑滚动条：`content_height()` 此时为 0，本来也不该出现滑块。
+        if effective_count == 0 {
+            if let Some(hint) = empty_hint {
+                self.draw_empty_hint(render, hint);
+            }
+            render.pop_clip();
+            return;
         }
 
         // 行分隔线：开关与画笔在行循环外解析一次，循环内逐行复用（见 row_line_paint）。
@@ -1978,14 +2040,27 @@ mod tests {
         assert!(!list.row_line_visible());
     }
 
-    /// 渲染探针：记录所有矩形 `(x, y, w, h)`，用于验证行线/外框真的落到绘制指令上。
+    /// 渲染探针：记录所有矩形 `(x, y, w, h)` 与文本 `(x, y, 内容)`，
+    /// 用于验证行线/外框/空态提示真的落到绘制指令上。
     struct RectProbe {
         rects: Vec<(i32, i32, i32, i32)>,
+        texts: Vec<(i32, i32, String)>,
     }
 
     impl RectProbe {
         fn new() -> Self {
-            Self { rects: Vec::new() }
+            Self { rects: Vec::new(), texts: Vec::new() }
+        }
+
+        /// 是否画过 `$字段` 形态的文字（模板源码泄漏到界面的判据，M53·H13）。
+        fn leaks_field_source(&self) -> bool {
+            self.texts.iter().any(|(_, _, t)| {
+                let bytes = t.as_bytes();
+                bytes
+                    .iter()
+                    .enumerate()
+                    .any(|(i, b)| *b == b'$' && matches!(bytes.get(i + 1), Some(c) if c.is_ascii_alphabetic()))
+            })
         }
 
         /// 是否存在一条「横向铺满 `x..x+w`、高 `h`、下缘落在 `bottom_y`」的横线。
@@ -2000,8 +2075,12 @@ mod tests {
 
     impl huiyu_gui_graphics::render::Render for RectProbe {
         fn draw_shape(&mut self, shape: Shape) {
-            if let Shape::Rectangle(ShapeAttr(rect, _)) = shape {
-                self.rects.push((rect.x, rect.y, rect.width, rect.height));
+            match shape {
+                Shape::Rectangle(ShapeAttr(rect, _)) => {
+                    self.rects.push((rect.x, rect.y, rect.width, rect.height));
+                }
+                Shape::Text(ShapeAttr(text, _)) => self.texts.push((text.x, text.y, text.content)),
+                _ => {}
             }
         }
         fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
@@ -2182,5 +2261,115 @@ mod tests {
 
         let list = list_from_dsl(r#"List { width: 300px height: 200px item-count: 3 row-gap: -8px }"#);
         assert_eq!(list.row_gap, 0.0, "负间距应被忽略");
+    }
+
+    /// M53·H13（advice §19）：空数据默认画 **0 行**，且绝不把行模板里的 `$字段` 原文画上屏。
+    ///
+    /// 改造前是**无条件**兜底 5 行：无数据 + 有行模板 ⇒ `resolve_template` 在 `data` 为空时
+    /// 整段跳过字段插值，屏上出现 5 行「`$info　$time`」，带行线与悬停高亮，
+    /// 看着像乱码、也像开发残留，用户会当成真消息。
+    #[test]
+    fn empty_data_draws_no_rows_and_never_leaks_template_source() {
+        let mut label = Component::new("Label".to_string());
+        label.attributes.insert("text".to_string(), text("$info $time"));
+        label.attributes.insert("width".to_string(), px(120.0));
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        row.attributes.insert("height".to_string(), px(40.0));
+        row.children.push(label);
+
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.set_item_layout_template(row);
+
+        assert_eq!(list.effective_row_count(), 0, "空数据默认 0 行（与 Table / Tree 同口径）");
+        assert_eq!(list.content_height(), 0.0, "无内容 ⇒ 不出现滑块");
+        assert_eq!(
+            list.get_clicked_item_index(10.0, 20.0),
+            None,
+            "空列表不得再命中一行根本不存在的数据"
+        );
+
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        assert!(probe.texts.is_empty(), "无数据 + 有行模板不应画任何模板文字");
+        assert!(!probe.leaks_field_source(), "模板源码 `$字段` 不得泄漏到界面");
+        assert!(!probe.has_rect(0, 0, 300, 40), "不应出现行背景");
+        assert!(probe.has_rect(0, 0, 300, 200), "空态仍铺底 + 保外框，界面不因空数据掉框");
+    }
+
+    /// `demo-when-empty: true` 是旧的 5 行预览唯一的保留通道（文档示例用），
+    /// 行高/命中/绘制的口径必须同步跟上，否则开关本身又是一个新 bug。
+    #[test]
+    fn demo_when_empty_restores_preview_rows_only_when_asked() {
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.set_item_layout_template(row_template(None, None));
+
+        assert_eq!(list.effective_row_count(), 0, "未开开关时保持新的 0 行口径");
+        list.demo_when_empty = true;
+        assert_eq!(list.effective_row_count(), DEMO_EMPTY_ROWS);
+        assert_eq!(list.content_height(), 40.0 * DEMO_EMPTY_ROWS as f32, "5 行 × 行高 40");
+        assert_eq!(list.get_clicked_item_index(10.0, 15.0), Some(0), "预览行可命中（与绘制同口径）");
+        assert_eq!(list.get_clicked_item_index(10.0, 199.0), Some(4), "第 5 行底缘仍在内容范围内");
+
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        assert!(probe.has_rect(0, 0, 300, 40), "开了开关才画预览行背景");
+        assert!(probe.has_rect(0, 160, 300, 40), "第 5 行从 160 起");
+    }
+
+    /// `empty-text`：空态画**一行居中**提示（水平按真实字宽、垂直按字号）；有数据时一笔不画。
+    ///
+    /// 探针的字宽口径是 `字符数 × 8` ⇒ 「暂无数据」= 32px，居中 x = (300-32)/2 = 134；
+    /// y = (200-14)/2 = 93。
+    #[test]
+    fn empty_text_draws_one_centered_hint_only_for_empty_data() {
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.empty_text = "暂无数据".to_string();
+
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        assert_eq!(
+            probe.texts,
+            vec![(134, 93, "暂无数据".to_string())],
+            "空态只画一行居中提示"
+        );
+        assert!(probe.has_rect(0, 0, 300, 200), "铺底照旧，提示叠在底色上");
+
+        // 有数据：提示退场，不影响行绘制
+        list.set_item_count(2);
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        assert!(
+            probe.texts.iter().all(|(_, _, t)| t != "暂无数据"),
+            "非空数据不得再画空态提示"
+        );
+
+        // 纯空白等同于未声明（不画框外的隐形文字）
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.empty_text = "   ".to_string();
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        assert!(probe.texts.is_empty(), "空白串不构成空态文案");
+        assert!(!probe.has_rect(0, 0, 300, 200), "既无行又无提示 ⇒ 回到旧的提前退场（不铺底不画框）");
+    }
+
+    /// DSL 端到端：`empty-text` / `demo-when-empty` 经工厂臂落到字段，且不写时保持新默认口径。
+    #[test]
+    fn dsl_empty_state_attrs_reach_fields() {
+        let list = list_from_dsl(
+            r#"List { width: 300px height: 200px empty-text: "暂无数据" demo-when-empty: true }"#,
+        );
+        assert_eq!(list.empty_text, "暂无数据");
+        assert!(list.demo_when_empty, "demo-when-empty: true 应开启预览行");
+
+        let list = list_from_dsl(r#"List { width: 300px height: 200px }"#);
+        assert!(list.empty_text.is_empty(), "未写 empty-text 时不画提示");
+        assert!(
+            !list.demo_when_empty,
+            "默认关：旧的无条件 5 行兜底正是模板源码泄漏的源头"
+        );
+
+        let list = list_from_dsl(r#"List { width: 300px height: 200px demo-when-empty: false }"#);
+        assert!(!list.demo_when_empty, "显式 false 优先");
     }
 }

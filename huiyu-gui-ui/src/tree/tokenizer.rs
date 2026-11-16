@@ -459,6 +459,39 @@ fn warn_parse_once(tok: Option<&Token>) {
     }
 }
 
+/// 双引号串内含 `{{…}}` 的**进程级去重告警**表（口径同 [`warn_lex_once`]，M58·H18，advice §24）。
+/// 键 = 「属性名 + 截断后的字面量内容」：属性名必须入键，否则不同属性上的同类误写会互相压制；
+/// 内容也入键，否则同一属性下的多处误写只报第一条。
+static QUOTE_INTERP_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// 双引号是**字面量**：里面的 `{{…}}` 既不成 [`AttrValue::Interpolation`]、也不成 [`AttrValue::Template`]
+/// ⇒ 绑定压根没登记、屏上原样画 `{{field}}`，而过去全程静默（M58·H18）。
+/// 本函数只告警、**不改语义**：把双引号一并接进插值分流会推翻既有页面的字面量口径，风险远大于收益。
+fn warn_quoted_interp(key: &str, value: &AttrValue) {
+    match value {
+        AttrValue::String(s) => {
+            if !s.contains("{{") {
+                return;
+            }
+            let sample: String = s.chars().take(48).collect();
+            let need_warn = QUOTE_INTERP_WARNED
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(format!("{key}={sample}"));
+            if need_warn {
+                tracing::warn!("M58·H18: 属性 {key} 的双引号串内含 {{…}} 占位符（{sample}）——\n                      \
+                    双引号是字面量，既不登记绑定也不做模板替换，屏上会原样显示这串文本；\n                      \
+                    需要反应式取值请改用反引号模板（`` `{{field}}` ``）或去掉引号裸写 `{{field}}`。\n                      \
+                    仅当该属性由组件自行解析占位符（Table/Repeater 的行模板）或本就是展示花括号的说明文字时，可忽略本告警");
+            }
+        }
+        // 复合值下钻：`Values` 来自多值简写，`Border` 来自 border 三段简写
+        AttrValue::Values(items) => items.iter().for_each(|v| warn_quoted_interp(key, v)),
+        AttrValue::Border(a, b, c) => [a, b, c].iter().for_each(|v| warn_quoted_interp(key, v)),
+        _ => {}
+    }
+}
+
 /// `{{...}}` 的分流（M25·A1/A3）：
 /// - 纯字段名 ⇒ [`AttrValue::Interpolation`]，语义与历史完全一致（⇒ 既有页面零行为变化）；
 /// - 含运算符/函数/三元 ⇒ [`AttrValue::Expression`]，存原文（不含花括号）。
@@ -640,6 +673,10 @@ impl Parser {
             self.parse_attr_values()
         };
         
+        // M58·H18：双引号内的 `{{}}` 是最难查的一类误写（不报错、不告警，直接把占位符画上屏）
+        // ⇒ 在此统一提示。伪类块（`:hover` 等）同样经本函数，一并覆盖；只告警，不改上面已算好的 value。
+        warn_quoted_interp(&key, &value);
+
         (key, value)
     }
 
@@ -1088,6 +1125,42 @@ mod tests {
         // 双引号：字面量，{{}} 不拆分为插值 token
         let a = attrs_of(r#"Label { text: "count: {{n}}" }"#);
         assert!(matches!(a.get("text"), Some(AttrValue::String(s)) if s == "count: {{n}}"));
+    }
+
+    /// M58·H18（advice §24）：双引号里的 `{{}}` 过去**全程静默**——既不成 `Interpolation` 也不成
+    /// `Template`，绑定压根没登记，占位符原样画上屏。现改为「语义不动 + 去重告警」。
+    #[test]
+    fn quoted_interpolation_keeps_literal_but_warns_once() {
+        // ① 字面量语义零回归：仍是 AttrValue::String，内容一字不改
+        let a = attrs_of(r#"Label { text: "{{m58_summary}}" }"#);
+        assert!(matches!(a.get("text"), Some(AttrValue::String(s)) if s == "{{m58_summary}}"));
+
+        // ② 告警已按「属性名 + 内容」入去重表
+        let key = "text={{m58_summary}}";
+        assert!(
+            QUOTE_INTERP_WARNED.read().unwrap().contains(key),
+            "双引号内含插值花括号应登记去重告警，实际表内 {} 条",
+            QUOTE_INTERP_WARNED.read().unwrap().len()
+        );
+        // ③ 去重：同写法再解一次不新增条目（`insert` 返回 false 即命中已有键，表不 mutate）
+        let _ = attrs_of(r#"Label { text: "{{m58_summary}}" }"#);
+        assert!(
+            !QUOTE_INTERP_WARNED.write().unwrap().insert(key.to_string()),
+            "同一写法必须落在同一条键上（否则重解一次 .ui 就刷屏一次）"
+        );
+    }
+
+    /// M58·H18：告警只钉「双引号」这一种误写，正确的两个通道（反引号模板 / 裸 `{{}}`）不得误报。
+    #[test]
+    fn proper_binding_forms_do_not_trigger_quoted_interp_warning() {
+        let _ = attrs_of(r#"Label { text: "纯静态文字" }"#);
+        let tpl = attrs_of(r#"Label { text: `共 {{m58_n}} 条` }"#);
+        let bare = attrs_of(r#"Label { text: {{m58_raw}} }"#);
+        assert!(matches!(tpl.get("text"), Some(AttrValue::Template(s)) if s == "共 {{m58_n}} 条"));
+        assert!(matches!(bare.get("text"), Some(AttrValue::Interpolation(f)) if f == "m58_raw"));
+        let set = QUOTE_INTERP_WARNED.read().unwrap();
+        assert!(!set.iter().any(|k| k.contains("m58_n")), "反引号模板是正确写法，不得告警");
+        assert!(!set.iter().any(|k| k.contains("m58_raw")), "裸 {{{{}}}} 是正确写法，不得告警");
     }
 
     #[test]

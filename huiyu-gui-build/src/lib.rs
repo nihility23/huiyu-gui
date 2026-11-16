@@ -81,6 +81,29 @@ pub fn embed_windows_dpi_manifest() {
     }
 }
 
+/// build.rs 助手：为**本 crate**登记 `app_main!` 用到的自定义 cfg `hygui_embedded_assets`。
+///
+/// 背景：`app_main!` 是 `#[macro_export]` 宏，宏体展开后的代码属于**应用 crate**，其中的
+/// `#[cfg(hygui_embedded_assets)]` 只能匹配应用 crate 自己登记的 cfg（`check-cfg` 不跨 crate 继承）。
+/// 未登记时每次构建都吃一条 `unexpected_cfgs` 警告，业务侧无法把 `#![deny(warnings)]` 当门禁。
+///
+/// 该登记只声明「这个 cfg 名字是预期的」，**不**置位 cfg；置位仍由资源扫描那步完成
+/// （见 `assets/rust-template/build.rs`）。因此桌面 crate 即使不做编译期内嵌，也可以无条件调用本函数消警。
+///
+/// 用法（消费方 `build.rs`，与 [`embed_windows_dpi_manifest`] 并列各调一次）：
+/// ```ignore
+/// fn main() {
+///     huiyu_gui_build::embed_windows_dpi_manifest();
+///     huiyu_gui_build::register_embedded_asset_cfg();
+/// }
+/// ```
+///
+/// 注：同 [`embed_windows_dpi_manifest`]，只对能声明 build-dependency 的仓内 crate 可用；
+/// 脚手架生成的独立 crate 走自包含模板，模板已内联同款 `cargo::rustc-check-cfg` 输出。
+pub fn register_embedded_asset_cfg() {
+    println!("cargo::rustc-check-cfg=cfg(hygui_embedded_assets)");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -39,14 +39,19 @@ fn content_hash(content: &str) -> u64 {
 pub fn parse_layout_cached(ui_name: &str, content: &str) -> (Vec<Component>, bool) {
     let hash = content_hash(content);
 
-    // 先尝试读缓存
-    {
+    // 先尝试读缓存（克隆在锁内完成，下面的回报不再持缓存锁）
+    let cached = {
         let cache = PARSE_CACHE.read().unwrap();
-        if let Some(entry) = cache.get(ui_name) {
-            if entry.content_hash == hash {
-                return (entry.components.clone(), true);
-            }
-        }
+        cache
+            .get(ui_name)
+            .filter(|entry| entry.content_hash == hash)
+            .map(|entry| entry.components.clone())
+    };
+    if let Some(components) = cached {
+        // 命中也要重新回报 DSL 声明（M59·H19）：同一 `.ui` 第二次装载（如 `navigate_to_view`
+        // 另开一对话框窗）可能只剩本分支跑到，不能只依赖首次解析的副作用。
+        crate::ui::persistent_layer::declare_dsl_retention(ui_name, &components);
+        return (components, true);
     }
 
     // 缓存未命中或内容已变化，执行解析
@@ -73,6 +78,11 @@ pub fn parse_layout_cached(ui_name: &str, content: &str) -> (Vec<Component>, boo
             components: components.clone(),
         });
     }
+
+    // M59·H19（advice §25）：`Window` 根上的常驻层开关（`persistent-layer: none` / `dialog: true`）
+    // 在**这里**入库——本函数是全仓唯一同时拿着「来源 `ui_name`」与「已解析 DSL 树」的口子（四端
+    // `load_ui` 与 `navigate_to_view` 都走它），故声明能按内容界面名生效、业务不必持有 window_id。
+    crate::ui::persistent_layer::declare_dsl_retention(ui_name, &components);
 
     (components, false)
 }

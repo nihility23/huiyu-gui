@@ -130,7 +130,9 @@ Drawer {
 ```
 
 ```rust
-// 内容子件的 {{}} 双向绑定会回写到模型；内部 Button 的 @click 走事件 value 冒泡命中本回调
+// 内容子件的 {{}} 双向绑定会回写到模型；内部 Button 的 @click 按**子件 id** 直查路由命中本回调
+//（M34·H2 之后按下落在内容子件上时事件 value 为空，旧的「value 冒泡」兜底只对
+//  ✕ / 遮罩 / 面板 chrome 这类未换表的点击成立）
 #[callback]
 async fn on_drawer_submit(&mut self) {
     debug!("提交 name={:?} enabled={}", self.drawer_name, self.drawer_enabled);
@@ -157,10 +159,67 @@ async fn on_drawer_submit(&mut self) {
 - 窗口 resize 触发整树重建后，内容子件的运行期交互态（焦点、临时输入等）会重置。
 :::
 
+::: tip 隐式容错：建树期绑定取到空串不报错
+内容子件的 `{{}}` 属性绑定在**建树期**若模型字段还是空串（典型为 `String::new()` 初值），框架会把空串
+原样下发给组件，不解析报错、不 panic：`total: {{msg_total}}` / `current: {{msg_page}}` 会被
+`Pagination` 静默按 0 条 / 1 页处理。这正是「先建浮层、后查接口灌数据」时序能跑起来的前提；
+若日后把空串收紧为解析报错，必须同时给业务留出显式初值口径（`documents/binding_expression.md`）。
+:::
+
 门禁测试（`widget_trait::host_scope_content_tests`、`drawer.rs`）：
 `drawer_child_button_click_goes_through_generic_chain`、`drawer_child_select_opens_panel_commits_and_releases`、
 `wheel_inside_drawer_scrolls_only_child_list`、`typing_goes_into_drawer_child_input`、
 `hide_drawer_purges_child_dropdown`、`binding_style_close_is_self_healed_on_next_press`。
+
+上述只断言「事件发出来了」；「有没有人接」由工厂级路由门禁
+`widget_factory::overlay_child_click_route_tests`（`drawer_child_click_is_routed` /
+`tab_page_child_click_is_routed` / `tab_template_child_click_is_routed`）钉住：建树登记完成后
+以**子件 id、value 留空**真派发一次，`DispatchOutcome::Miss` 即红。
+
+## 集合与选项绑定的穿透（M51·H11）
+
+抽屉里的子件写 `data: {{rows}}`、`options: {{opts}}`、`nodes: {{tree}}`、`model: {{items}}` 这类
+**集合 / 选项绑定**，与标量 `{{}}` 一样能实时回灌到子件上（advice §17 改造前不行，见下）。
+
+改造前的断点不在登记侧——`register_dialog_inner_bindings` 一直会把子件的 `data:` / `options:`
+收进绑定表——而在**回灌出口**：每个 setter 手写一份宿主 downcast 白名单，且清单互不一致。
+
+| 回灌口 | 改造前覆盖的宿主 | 漏掉的 |
+|--------|------------------|--------|
+| `set_list_data_any` / Tree / Table / Cascader / TreeSelect | Tab、ScrollView、Splitter | **Dialog / Drawer / FloatLayout** |
+| `set_select_options` | ScrollView、Dialog、Drawer、FloatLayout、Splitter | **Tab** |
+| `set_repeater_data` | 仅顶层主注册表 | 一切容器 |
+
+标量绑定走的是另一条出口（`set_widget_attr` → 宿主 `set_inner_widget_attr`，早已穿透），
+因此现象是「**同一个子件上 `text:` 生效、`data:` 静默失效**」，极易被误判成字段名写错。
+
+现在所有数据 / 选项 setter 统一收到一条**数值 component id 寻址**上：
+
+1. `Widget::inner_widget_by_numeric_id(id)`——宿主自述钩子，默认实现为「在 `child_widget_entries()`
+   里按 id 找」，故**任何容器只要覆写了 `child_widget_entries`，就自动被集合回灌覆盖**，无需再登记类型
+   （与 M41·R1 运行期态递归同一哲学）；
+2. `TabControl` 覆写该钩子为自身的 `find_widget_by_id`——因为它的 `child_widget_entries` 按**页序**交出，
+   同模板多页（`TabTemplate` + 动态页）各页子件**共享同一 component id**，线性查会命中页序首位的
+   **隐藏页**，可见页仍空白；
+3. 上两趟都没命中时，`WidgetRegistry::find_widget_deep` 沿 `child_widget_entries` 做迭代 DFS 兜底，
+   覆盖「宿主的宿主」（抽屉里套 `ScrollView` 再放 `List`）等任意深度嵌套。
+
+命中后一律置 `needs_full_render`：内部子件不在脏区体系内，只标脏区画不出来。
+**类型不符不算成功**——id 命中的是 `Label` 而回灌的是行数据时返回 `false`，
+让上层绑定统计如实反映「没推下去」，同时不顺手标脏（否则每帧退化成整屏重合成）。
+
+::: warning 口径订正
+advice §17 原文建议「改走 `inner_dsl_entries()`」。那是 **DSL 字符串 id** 的通道
+（`with_widget_by_id("abc")` 用，见下节）；`data:` / `options:` 绑定在运行期持有的是
+**数值 component id**，对应的下钻口是 `child_widget_entries()` 与上面的新钩子。两者不要混用。
+:::
+
+门禁测试（`widget_trait::inner_data_host_tests`）：
+`drawer_inner_list_receives_collection_data`（主缺口：抽屉内 `List` 收行数据）、
+`tab_page_select_receives_options`（互补缺口：页内 `Select` 收选项）、
+`tab_current_page_wins_for_shared_template_id`（同模板多页只灌可见页）、
+`nested_host_owned_child_receives_collection_data`（自定义容器仅覆写 `child_widget_entries` 即被覆盖）、
+`dialog_repeater_receives_data_and_type_mismatch_is_false`（`Repeater` 补漏 + 类型不符报 false 且不标脏）。
 
 ## 内容子件按 id 寻址
 

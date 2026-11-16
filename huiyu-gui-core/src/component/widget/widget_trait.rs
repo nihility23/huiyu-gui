@@ -375,6 +375,24 @@ pub trait Widget: Send {
         Vec::new()
     }
 
+    /// M51·H11（advice §17）按**数值 component id** 取宿主内部子件：数据/选项回灌的统一寻址口。
+    ///
+    /// 为什么不直接用 [`child_widget_entries`](Widget::child_widget_entries) 线性查：本方法允许宿主
+    /// 保留**自己的命中优先级**。TabControl 是唯一需要覆写的容器——它的
+    /// [`inner_widget_entries`](crate::component::widget::tab::TabControl::inner_widget_entries) 按
+    /// **页序**交出各页子件（第 0 页在前），而同模板多页实例化时不同页的子件共享同一 component id，
+    /// 线性查会命中**隐藏页**；只有 [`find_widget_by_id`](crate::component::widget::tab::TabControl::find_widget_by_id)
+    /// 才带「当前可见页优先 + 缓存未建先补建」语义（与 M15·C2 的 DSL id 通道同口径）。
+    /// 其余容器（ScrollView / Splitter / Dialog / Drawer / FloatLayout）的 `find_widget_by_id`
+    /// 与本默认实现等价，无需覆写；嵌套由 [`WidgetRegistry::locate_inner_widget`] 的全递归兜底。
+    /// 默认：在自述子件里取首个同 id 者（非容器返回 `None`）。
+    fn inner_widget_by_numeric_id(&self, widget_id: u64) -> Option<WidgetPtr> {
+        self.child_widget_entries()
+            .into_iter()
+            .find(|(cid, _)| *cid == widget_id)
+            .map(|(_, w)| w)
+    }
+
     /// 交出本件的**运行期态快照**，整树重建后原样送回同 id 的新实例。
     ///
     /// 返回 `None` = 本件无需要搬运的态（绝大多数组件、以及所有纯展示件），默认即此。
@@ -1905,6 +1923,70 @@ impl WidgetRegistry {
         }
         let widget_id = *self.dsl_index.get(dsl_id)?;
         self.widgets.get(&widget_id).map(|p| (widget_id, p.clone()))
+    }
+
+    /// M62·H22（advice §29-1）按 DSL 字符串 `id:` 解析**数值 widget id**（只做寻址，不取指针）。
+    ///
+    /// 为何要单开一条：回调路由表 `ViewInfo::callback_handlers` 的键是 `(数值 id, EventType)`，
+    /// 而 `.ui` 里能写下来的只有字符串 `id:`。合成鼠标消息既然进不了框架输入路径（口径见
+    /// `documents/ui_automation.md`），进程内注入就必须自己把这个串换成数值 id —— 以前这条
+    /// 换算只存在于 [`Self::with_widget_by_id`] 的**改控件**路径里，拿不到 id 本身。
+    ///
+    /// 三档口径与 [`Self::with_widget_by_id`] 的寻址逐字一致（同一套 id、同一套下钻）：
+    /// ① `dsl_index`（主表件，构建期按 `id:` 登记）→ ② 主表逐件比对 `Widget::dsl_id()`
+    ///（索引未命中时的旧形态）→ ③ 宿主内部件（ScrollView 内容 / Tab 页 / Splitter 面板 /
+    /// Dialog、Drawer、FloatLayout 内容区）。
+    ///
+    /// ③ 是本函数唯一的新逻辑：宿主交出的两份明细**形状不同** —— [`Widget::inner_dsl_entries`]
+    /// 给 `(DSL id, 指针)`、[`Widget::child_widget_entries`] 给 `(数值 id, 指针)`，两者源自同一批
+    /// 实例，故按**指针同一性**配对即得数值 id；本层配不上就逐子件递归（孙件的 id 由其直接宿主
+    /// 交出，与容器自己下钻 `inner_dsl_entries` 的递归深度对称）。
+    pub fn resolve_dsl_widget_id(&self, dsl_id: &str) -> Option<u64> {
+        if dsl_id.is_empty() {
+            return None;
+        }
+        if let Some((widget_id, _)) = self.resolve_dsl_id(dsl_id) {
+            return Some(widget_id);
+        }
+        for (widget_id, ptr) in self.widgets.iter() {
+            if let Ok(w) = ptr.lock() {
+                if w.dsl_id() == dsl_id {
+                    return Some(*widget_id);
+                }
+            }
+        }
+        for ptr in self.widgets.values() {
+            if let Some(widget_id) = Self::dsl_widget_id_in_host(ptr, dsl_id) {
+                return Some(widget_id);
+            }
+        }
+        None
+    }
+
+    /// [`Self::resolve_dsl_widget_id`] 的第 ③ 档：在某个宿主的内部件里按 DSL id 求数值 id。
+    ///
+    /// 先取完两份明细**再出宿主锁**才去比配对下钻 —— 锁序铁律：不同时持有多把 widget 锁
+    ///（与 [`Self::with_widget_by_id`] 的内部件分支同一写法）。指针比较本身不需要锁子件。
+    fn dsl_widget_id_in_host(host: &WidgetPtr, dsl_id: &str) -> Option<u64> {
+        let (named, owned) = match host.lock() {
+            Ok(w) => (w.inner_dsl_entries(), w.child_widget_entries()),
+            Err(_) => return None,
+        };
+        for (dsl, ptr) in &named {
+            if dsl != dsl_id {
+                continue;
+            }
+            // 同一实例才算配上：两份明细都是宿主自持的那批 Arc，不存在被克隆成第二份的情形。
+            if let Some((widget_id, _)) = owned.iter().find(|(_, other)| Arc::ptr_eq(other, ptr)) {
+                return Some(*widget_id);
+            }
+        }
+        for (_, child) in &owned {
+            if let Some(widget_id) = Self::dsl_widget_id_in_host(child, dsl_id) {
+                return Some(widget_id);
+            }
+        }
+        None
     }
 
     pub fn insert(&mut self, id: u64, widget: WidgetPtr) {
@@ -5702,7 +5784,8 @@ impl WidgetRegistry {
                                 self.needs_full_render = true;
                                 if pg.size_dropdown {
                                     if pg.size_expanded && !was_expanded {
-                                        overlay_actions.push(OverlayAction::Register(pg.create_overlay_entry(*id)));
+                                        // 以窗口尺寸为视口定锚：面板贴底时自动上翻，不再整块掉出客户区（M54·H14）
+                                        overlay_actions.push(OverlayAction::Register(pg.create_overlay_entry(*id, self.window_width, self.window_height)));
                                     } else if !pg.size_expanded && was_expanded {
                                         overlay_actions.push(OverlayAction::Unregister(*id));
                                     }
@@ -10570,78 +10653,31 @@ impl WidgetRegistry {
                 }
             }
         }
-        // 顶层 widgets 中找不到：尝试在 ScrollView 的缓存 widget 中查找
-        // （ScrollView 内部组件不注册到顶层 widgets，与 set_list_data_any 同模式）
-        self.set_select_options_in_scrollview(widget_id, options)
+        // 顶层 widgets 中找不到：尝试在容器内部缓存里查找
+        //（内部组件不注册到顶层 widgets，与 set_list_data_any 同模式）
+        self.set_select_options_inners(widget_id, options)
     }
-
-    /// 在 ScrollView 的缓存 widget 中查找并设置 Select/RadioGroup/List 的 options
-    fn set_select_options_in_scrollview(&mut self, widget_id: u64, options: Vec<crate::component::widget::select::SelectOption>) -> bool {
-        for (_, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            let mut matched = false;
-                            if let Some(select) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                                select.set_options(options.clone());
-                                matched = true;
-                            } else if let Some(radio) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
-                                radio.set_options(options.clone());
-                                matched = true;
-                            } else if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                                list.set_item_count(options.len());
-                                matched = true;
-                            }
-                            if matched {
-                                // 标记需要全量渲染以显示新数据（与 set_list_data_any 同模式）
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
-                // Dialog/Drawer：内容子组件（如 Radio 的 options 绑定）不进主注册表，下钻设置并重注册 Overlay
-                let inner_widget = {
-                    if let Some(dialog) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
-                        dialog.find_widget_by_id(widget_id)
-                    } else if let Some(drawer) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
-                        drawer.find_widget_by_id(widget_id)
-                    } else if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
-                        fl.find_widget_by_id(widget_id)
-                    } else if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
-                        // M16·S1：Splitter 面板子件（如 Select/Radio/List 的 options 绑定）不进主注册表，下钻设置
-                        splitter.find_widget_by_id(widget_id)
-                    } else {
-                        None
-                    }
-                };
-                if let Some(inner_widget) = inner_widget {
-                    drop(w);
-                    if let Ok(mut inner_w) = inner_widget.lock() {
-                        let mut matched = false;
-                        if let Some(radio) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
-                            radio.set_options(options.clone());
-                            matched = true;
-                        } else if let Some(select) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
-                            select.set_options(options.clone());
-                            matched = true;
-                        } else if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                            list.set_item_count(options.len());
-                            matched = true;
-                        }
-                        if matched {
-                            // 内容子组件与 Overlay 快照共享同一 Arc，全量重绘即刷新面板
-                            self.needs_full_render = true;
-                            return true;
-                        }
-                    }
-                }
+    
+    /// 在**任意容器**的内部子件里设 Select/RadioGroup/List 的 options（M51·H11 统一寻址）。
+    ///
+    /// 旧实现只认 ScrollView + Dialog/Drawer/FloatLayout/Splitter（**独缺 Tab**），与 List/Tree 那几支
+    /// 的容器白名单正好互补不一致 ⇒ 页内 Select 的 `options: {{…}}` 永远进不来。现改走
+    /// [`with_inner_widget_mut`](Self::with_inner_widget_mut)，本函数只剩类型筛选。
+    fn set_select_options_inners(&mut self, widget_id: u64, options: Vec<crate::component::widget::select::SelectOption>) -> bool {
+        self.with_inner_widget_mut(widget_id, |w| {
+            if let Some(select) = w.as_any_mut().downcast_mut::<crate::component::widget::select::Select>() {
+                select.set_options(options.clone());
+                true
+            } else if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
+                radio.set_options(options.clone());
+                true
+            } else if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                list.set_item_count(options.len());
+                true
+            } else {
+                false
             }
-        }
-        false
+        })
     }
 
     /// 为 List 组件设置数据，支持 Vec<基础类型/String/impl FieldGettable>
@@ -10669,8 +10705,16 @@ impl WidgetRegistry {
                 }
             }
         }
-        // 在 widgets 中找不到，尝试在 TabControl 的缓存 widget 中查找
-        self.set_list_data_in_tab_control(widget_id, items)
+        // 在 widgets 中找不到，下钻容器内部子件（M51·H11：不再只认 Tab/ScrollView/Splitter 三家，
+        // Dialog/Drawer/FloatLayout 与任意层嵌套均可达，advice §17「抽屉里的 List 拿不到行数据」即此缺口）
+        self.with_inner_widget_mut(widget_id, |w| {
+            if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                list.set_data_boxed(items);
+                true
+            } else {
+                false
+            }
+        })
     }
 
     /// 为 Repeater 组件设置数据（从 View 字段同步）。命中目标 widget 是 Repeater 才成功并返回 true。
@@ -10691,58 +10735,18 @@ impl WidgetRegistry {
                 }
             }
         }
-        false
-    }
-
-    /// 在 TabControl 的缓存 widget 中查找并设置 List 数据
-    fn set_list_data_in_tab_control(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::list::ListItemData>>) -> bool {
-        for (_, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                                list.set_data_boxed(items);
-                                // 标记 TabControl 为 dirty 以触发重绘
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
-                // 也在 ScrollView 的缓存 widget 中查找
-                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                                list.set_data_boxed(items);
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
-                // M16·S1：也在 Splitter 面板内部持有子件查找（List 可放入面板，data 绑定需下钻注入）
-                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
-                    if let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(list) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
-                                list.set_data_boxed(items);
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
+        // M51·H11：与 List/Tree/Table 同属 `data:` 族，容器内部（抽屉/对话框/Tab 页）同样可达
+        self.with_inner_widget_mut(widget_id, move |w| {
+            if let Some(repeater) = w
+                .as_any_mut()
+                .downcast_mut::<crate::component::widget::repeater::Repeater>()
+            {
+                repeater.set_items(items);
+                true
+            } else {
+                false
             }
-        }
-        false
+        })
     }
 
     /// 为 Tree 组件设置数据（从 View 字段同步，已包装为 TreeItemData）
@@ -10761,60 +10765,15 @@ impl WidgetRegistry {
                 }
             }
         }
-        // 在 widgets 中找不到，尝试在 TabControl 的缓存 widget 中查找
-        self.set_tree_data_in_tab_control(widget_id, items)
-    }
-
-    /// 在 TabControl 的缓存 widget 中查找并设置 Tree 数据
-    fn set_tree_data_in_tab_control(&mut self, widget_id: u64, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
-        for (_, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                                let was_empty = tree.root_count() == 0;
-                                tree.set_data_any(items);
-                                self.needs_full_render = true;
-                                let _ = was_empty;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
-                // 也在 ScrollView 的缓存 widget 中查找
-                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                                tree.set_data_any(items);
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
-                // M16·S1：也在 Splitter 面板内部持有子件查找（Tree 可放入面板）
-                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
-                    if let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                                tree.set_data_any(items);
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
+        // 在 widgets 中找不到，下钻容器内部子件（M51·H11，与 set_list_data_any 同一条出口）
+        self.with_inner_widget_mut(widget_id, |w| {
+            if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                tree.set_data_any(items);
+                true
+            } else {
+                false
             }
-        }
-        false
+        })
     }
 
     /// 从 Box<dyn TreeItemData> 列表设置 Tree 数据（推荐，能正确递归构建子树）
@@ -10834,61 +10793,18 @@ impl WidgetRegistry {
                 }
             }
         }
-        tracing::debug!("[TREE_DATA] Widget not found in top-level, searching TabControl caches...");
-        // 在 widgets 中找不到，尝试在 TabControl 的缓存 widget 中查找
-        for (_, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
-                        tracing::debug!("[TREE_DATA] Found widget_id={} in TabControl", widget_id);
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                                let _was_empty = tree.root_count() == 0;
-                                tree.set_data_from_items(items);
-                                self.needs_full_render = true;
-                                tracing::debug!("[TREE_DATA] Set on Tree in TabControl, root_count={}", tree.root_count());
-                                return true;
-                            } else {
-                                tracing::debug!("[TREE_DATA] Widget found but not a Tree!");
-                            }
-                        }
-                        return false;
-                    }
-                }
-                // 也在 ScrollView 的缓存 widget 中查找
-                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                                tree.set_data_from_items(items);
-                                self.needs_full_render = true;
-                                tracing::debug!("[TREE_DATA] Set on Tree in ScrollView, root_count={}", tree.root_count());
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
-                // M16·S1：也在 Splitter 面板内部持有子件查找（Tree 可放入面板）
-                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
-                    if let Some(inner_widget) = splitter.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(tree) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
-                                tree.set_data_from_items(items);
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
+        tracing::debug!("[TREE_DATA] Widget not found in top-level, searching container inner widgets...");
+        // 在 widgets 中找不到，下钻容器内部子件（M51·H11，与 set_list_data_any 同一条出口）
+        self.with_inner_widget_mut(widget_id, |w| {
+            if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                tree.set_data_from_items(items);
+                tracing::debug!("[TREE_DATA] Set on Tree inside container cache, root_count={}", tree.root_count());
+                true
+            } else {
+                tracing::debug!("[TREE_DATA] widget_id={widget_id} 命中了内部子件但不是 Tree");
+                false
             }
-        }
-        tracing::debug!("[TREE_DATA] Could not find widget_id={} in any TabControl", widget_id);
-        false
+        })
     }
 
     pub fn set_table_data_any(&mut self, id: u64, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
@@ -10910,53 +10826,15 @@ impl WidgetRegistry {
                 }
             }
         }
-        // 在 widgets 中找不到，尝试在 TabControl 的缓存 widget 中查找
-        for (_, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if let Some(inner_widget) = tab.find_widget_by_id(id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(table) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                                table.set_data_from_items(items);
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
-                // 也在 ScrollView 的缓存 widget 中查找
-                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                    if let Some(inner_widget) = scroll.find_widget_by_id(id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(table) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                                table.set_data_from_items(items);
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
-                // M16·S1：也在 Splitter 面板内部持有子件查找（Table 可放入面板）
-                if let Some(splitter) = w.as_any().downcast_ref::<crate::component::widget::splitter::Splitter>() {
-                    if let Some(inner_widget) = splitter.find_widget_by_id(id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(table) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                                table.set_data_from_items(items);
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
+        // 在 widgets 中找不到，下钻容器内部子件（M51·H11，与 set_list_data_any 同一条出口）
+        self.with_inner_widget_mut(id, move |w| {
+            if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
+                table.set_data_from_items(items);
+                true
+            } else {
+                false
             }
-        }
-        false
+        })
     }
 
     /// 把 TreeItemData 节点（含 children 递归）转换为 Cascader 级联节点
@@ -10969,7 +10847,7 @@ impl WidgetRegistry {
     }
 
     /// 向 Cascader 组件注入级联数据（数据绑定同步用，与 set_tree_data_any 同源）。
-    /// 仅当目标 widget 是 Cascader（顶层 / TabControl / ScrollView 内部）时成功。
+    /// 仅当目标 widget 是 Cascader（顶层或**任意容器**的内部子件）时成功。
     pub fn set_cascader_data(&mut self, widget_id: u64, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
         let nodes: Vec<crate::component::widget::cascader::CascaderNode> = items.into_iter()
             .map(|item| {
@@ -10994,44 +10872,18 @@ impl WidgetRegistry {
                 }
             }
         }
-        // 顶层 widgets 找不到：下钻 TabControl / ScrollView 内部缓存
-        for (_, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(ca) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
-                                ca.set_nodes(nodes);
-                                if !confirmed.is_empty() {
-                                    ca.set_confirmed(confirmed);
-                                }
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
+        // 顶层 widgets 找不到：下钻容器内部子件（M51·H11，与 set_list_data_any 同一条出口）
+        self.with_inner_widget_mut(widget_id, move |w| {
+            if let Some(ca) = w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
+                ca.set_nodes(nodes);
+                if !confirmed.is_empty() {
+                    ca.set_confirmed(confirmed);
                 }
-                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(ca) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::cascader::Cascader>() {
-                                ca.set_nodes(nodes);
-                                if !confirmed.is_empty() {
-                                    ca.set_confirmed(confirmed);
-                                }
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
+                true
+            } else {
+                false
             }
-        }
-        false
+        })
     }
 
     /// 收集所有 Cascader 的级联数据与确认选中路径（顶层与 ScrollView 内部），供 resize 重建后恢复
@@ -11070,7 +10922,7 @@ impl WidgetRegistry {
     }
 
     /// 向 TreeSelect 组件注入树数据（数据绑定同步用，与 set_cascader_data 同源）。
-    /// 仅当目标 widget 是 TreeSelect（顶层 / TabControl / ScrollView 内部）时成功。
+    /// 仅当目标 widget 是 TreeSelect（顶层或**任意容器**的内部子件）时成功。
     pub fn set_tree_select_data(&mut self, widget_id: u64, items: Vec<Box<dyn std::any::Any + Send + Sync>>) -> bool {
         let nodes: Vec<crate::component::widget::tree_select::TreeSelectNode> = items.into_iter()
             .map(|item| {
@@ -11102,38 +10954,18 @@ impl WidgetRegistry {
                 }
             }
         }
-        // 顶层 widgets 找不到：下钻 TabControl / ScrollView 内部缓存
-        for (_, widget_ptr) in self.widgets.iter() {
-            if let Ok(w) = widget_ptr.lock() {
-                if let Some(tab) = w.as_any().downcast_ref::<crate::component::widget::tab::TabControl>() {
-                    if let Some(inner_widget) = tab.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(ts) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
-                                apply(ts);
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
+        // 顶层 widgets 找不到：下钻容器内部子件（M51·H11，与 set_list_data_any 同一条出口）
+        self.with_inner_widget_mut(widget_id, move |w| {
+            if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                ts.set_nodes(nodes);
+                if !checked.is_empty() {
+                    ts.set_checked_values(checked);
                 }
-                if let Some(scroll) = w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>() {
-                    if let Some(inner_widget) = scroll.find_widget_by_id(widget_id) {
-                        drop(w);
-                        if let Ok(mut inner_w) = inner_widget.lock() {
-                            if let Some(ts) = inner_w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
-                                apply(ts);
-                                self.needs_full_render = true;
-                                return true;
-                            }
-                        }
-                        return false;
-                    }
-                }
+                true
+            } else {
+                false
             }
-        }
-        false
+        })
     }
 
     /// 收集所有 TreeSelect 的树数据与已勾选叶子集合（顶层与 ScrollView 内部），供 resize 重建后恢复
@@ -11398,6 +11230,55 @@ impl WidgetRegistry {
             }
         }
         None
+    }
+
+    /// M51·H11（advice §17）：**容器内部子件**按数值 id 定位的唯一入口（数据/选项回灌共用）。
+    ///
+    /// 两趟：
+    /// 1. 逐个顶层宿主问 [`Widget::inner_widget_by_numeric_id`]（保留各宿主自己的命中优先级，如 Tab
+    ///    的「当前可见页优先」）；
+    /// 2. 未命中再沿 [`Widget::child_widget_entries`] 全递归（[`find_widget_deep`](Self::find_widget_deep)）
+    ///    兜底，覆盖「Dialog 里再套 ScrollView/Splitter」这类宿主自持子件的宿主。
+    ///
+    /// 存在的理由：`data:` / `options:` / `model:` 的回灌此前在**每个** setter 里手写一份 downcast
+    /// 容器白名单，且各处清单不一致——List/Tree/Table/Cascader/TreeSelect 五支只认
+    /// Tab/ScrollView/Splitter（**穿不进 Dialog/Drawer/FloatLayout**），Select options 一支反而只认
+    /// 浮层（**穿不进 Tab**）。同一子件上「标量 `{{}}` 生效、集合绑定静默失效」即此成因（标量走
+    /// `set_widget_attr`，那条早已按宿主 `set_inner_widget_attr` 穿透）。改为一条通用寻址后，
+    /// **新增容器只要覆写 `child_widget_entries` 就自动被回灌覆盖**，与 M41·R1 运行期态递归同哲学。
+    fn locate_inner_widget(&self, widget_id: u64) -> Option<WidgetPtr> {
+        for widget_ptr in self.widgets.values() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(found) = w.inner_widget_by_numeric_id(widget_id) {
+                    return Some(found);
+                }
+            }
+        }
+        self.find_widget_deep(widget_id)
+    }
+
+    /// M51·H11：对「不进主注册表的容器内部子件」执行一次可变操作（数据/选项回灌共用出口）。
+    ///
+    /// 闭包返回 `true` = 已应用到目标件；命中即置 `needs_full_render`：内部子件不在脏区体系内，
+    /// 只标 `dirty_widgets` 增量路径画不出来（与被取代的各容器手写分支同口径）。
+    /// 顶层 `widgets` 的快路径仍由各调用方先走（那条走脏区，无需整帧重绘）。类型不符（同 id 但
+    /// 不是该组件）返回 `false`，与旧白名单分支一致。锁被占/件不存在同样返回 `false`。
+    fn with_inner_widget_mut(
+        &mut self,
+        widget_id: u64,
+        apply: impl FnOnce(&mut dyn Widget) -> bool,
+    ) -> bool {
+        let Some(ptr) = self.locate_inner_widget(widget_id) else {
+            return false;
+        };
+        let Ok(mut w) = ptr.lock() else { return false };
+        // 两层解引用：先卸 `MutexGuard`、再卸 `Box`（`&mut *w` 只会停在 `&mut Box<dyn Widget>`）
+        let inner: &mut dyn Widget = &mut **w;
+        if apply(inner) {
+            self.needs_full_render = true;
+            return true;
+        }
+        false
     }
 
     /// 收集各「数据驱动」TabControl 的动态页数据（仅经 `set_pages_from_data` 注入过的页），
@@ -12623,6 +12504,60 @@ impl WidgetRegistry {
             }
         }
         false
+    }
+
+    /// M45·H5（advice §9-1）**只读**版按 DSL id 取组件：不标脏、不改状态，回调收到 `&T`。
+    ///
+    /// 为何单开一条：[`with_widget_by_id`] 命中后一律 `mark_dirty`（它为「改控件」而设计），
+    /// 用它做几何/状态查询会凭空逼出一帧重绘，还要求调用方接受 `&mut`。查询必须无副作用。
+    ///
+    /// 覆盖档位与 [`with_widget_by_id`] 一致：`dsl_index` 索引 → 主表逐件 → 宿主内部件
+    ///（ScrollView 内容 / Tab 页 / Splitter 面板 / Dialog、Drawer、FloatLayout 内容区）。
+    pub fn peek_widget_by_id<T, R, F>(&self, id: &str, f: F) -> Option<R>
+    where
+        T: Widget + 'static,
+        F: Fn(&T) -> R,
+    {
+        if id.is_empty() {
+            return None;
+        }
+        // 1. id 索引路径：类型不符不短路，继续往下按主表/宿主逐级试。
+        if let Some((_wid, ptr)) = self.resolve_dsl_id(id) {
+            if let Ok(w) = ptr.lock() {
+                if let Some(t) = w.as_any().downcast_ref::<T>() {
+                    return Some(f(t));
+                }
+            }
+        }
+        // 2. 主注册表逐件（未走索引的旧形态：组件自带 `id` 字段且未登记进 `dsl_index`）。
+        for widget_ptr in self.widgets.values() {
+            if let Ok(w) = widget_ptr.lock() {
+                if let Some(t) = w.as_any().downcast_ref::<T>() {
+                    if t.dsl_id() == id {
+                        return Some(f(t));
+                    }
+                }
+            }
+        }
+        // 3. 宿主内部件路径：不进主表的子件由宿主自报「DSL id → 子件」明细（递归已含嵌套层）。
+        for widget_ptr in self.widgets.values() {
+            // 先取完明细并释放宿主锁，再逐个试锁内部件：不同时持多把 widget 锁。
+            let entries = match widget_ptr.lock() {
+                Ok(w) => w.inner_dsl_entries(),
+                Err(_) => continue,
+            };
+            for (dsl, ptr) in entries {
+                if dsl != id {
+                    continue;
+                }
+                if let Ok(w) = ptr.lock() {
+                    if let Some(t) = w.as_any().downcast_ref::<T>() {
+                        return Some(f(t));
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调，随后标脏宿主 widget 触发重绘。
@@ -14137,14 +14072,34 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
 
             // 初值与互斥选组：`active: true` 设首帧 active；`active-group`/`active-value` 供 registry 建索引。
-            if get_attr_bool(component, "active").unwrap_or(false) {
+            let declared_active = get_attr_bool(component, "active").unwrap_or(false);
+            if declared_active {
                 button.is_active = true;
             }
-            if let Some(g) = get_attr_string(component, "active-group") {
+            let declared_group = get_attr_string(component, "active-group");
+            if let Some(g) = declared_group.clone() {
                 button.active_group = Some(g);
             }
-            if let Some(v) = get_attr_string(component, "active-value") {
+            let declared_value = get_attr_string(component, "active-value");
+            if let Some(v) = declared_value.clone() {
                 button.active_value = Some(v);
+            }
+            // M49·H9（advice §15-3）：声明了选中语义却整条没写 `:active` 块 ⇒ 构建期告警一次。
+            // 这类按钮的选中态只能吃框架兜底（primary 底 + on-primary 字），与作者给常态配的样式
+            // 多半不是一回事；而改造前**没有任何提示**（advice §15 的病例「浅灰底 + 白字」全靠
+            // 肉眼看截图发现）。去重按 DSL 上稳定的 `text|group|value`：整树重建（resize / 热重载 /
+            // hidden 切换）会反复走同一分支，不去重会把日志刷满；id 会随重建翻新，故不用 id。
+            if lacks_active_block(component) {
+                let key = format!("{}|{}|{}", text, declared_group.as_deref().unwrap_or("-"), declared_value.as_deref().unwrap_or("-"));
+                if should_warn_missing_active(&key) {
+                    tracing::warn!(
+                        "Button(text='{}'{}) 声明了选中态却没写 `:active` 块 ⇒ 选中样式将吃主题兜底\
+                         （primary 底色 + on-primary 文字），与常态样式不一致；建议显式声明\
+                         `:active {{ background-color: …, color: … }}`",
+                        text,
+                        declared_group.as_deref().map(|g| format!(", active-group: '{}'", g)).unwrap_or_default()
+                    );
+                }
             }
             // 禁用态：工厂臂历史遗漏，而 Link/Input/CheckBox 均在此阶段读 `disabled`。
             // 补齐后 DSL `disabled: true` 才真正落到 `is_disabled`——type 的禁用配色
@@ -16248,6 +16203,24 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 if w > 0.0 {
                     list.row_line_width = Some(w);
                 }
+            }
+
+            // 空态（M53·H13，advice §19）：
+            // - `empty-text: "暂无数据"` 让空数据有一行居中提示，业务不必再灌一行假数据；
+            // - 旧的「无数据 + 有行模板 ⇒ 兜底画 5 行模板字面量」改为显式 `demo-when-empty: true`。
+            //   那 5 行不做字段插值（`resolve_template` 在 data 为空时整段跳过），等于把 `$info`
+            //   这类模板源码画给用户，故只作为文档预览开关保留，默认关。
+            if let Some(v) = get_attr_string(component, "empty-text") {
+                list.empty_text = v;
+            }
+            match component.attributes.get("demo-when-empty") {
+                Some(AttrValue::Bool(b)) => list.demo_when_empty = *b,
+                Some(AttrValue::String(s)) => {
+                    list.demo_when_empty =
+                        !matches!(s.trim().to_ascii_lowercase().as_str(), "" | "0" | "false" | "off" | "no" | "none")
+                }
+                Some(AttrValue::Number(n, _)) => list.demo_when_empty = *n != 0.0,
+                _ => {}
             }
 
             // 滚动渐进曲线 / 惯性开关（与 ScrollView 同一套语义，默认开）：
@@ -18358,6 +18331,11 @@ pub(crate) fn compute_inherited_bg_map(
 /// 特例 `CheckBox`：它同样只画小方框与文字、不自铺整块背景，而增量重绘不替控件清底，
 /// 故需要同一份继承底色来"同色擦除"上一帧字形（否则勾选/取消勾选后文字逐帧叠印变粗）。
 ///
+/// 特例 `Button`（M48·H8，advice §12）：它总是画一块自身矩形填充，但状态底色可以解析成
+/// 「不画」（`background-color: transparent`，或 `:active {}` 空块被工厂缺省注入 `transparent`），
+/// 于是增量帧里上一帧的选中底色擦不掉，表现为「两个标签同时高亮」。同样注入本份继承底色，
+/// 由 `Button::render` 仅在「本帧不画任何底色」时用它铺底（全量帧下该处本就是祖先色，逐像素不变）。
+///
 /// 特例 `Badge`：其内容子件（Label）由工厂内部创建、不进 registry，主树注入够不到，
 /// 故这里下转 Badge 并把 `bg_map` 转交 [`Badge::inject_inherited_bg`]，沿完整祖先链为其子 Label 播种继承色。
 pub(crate) fn apply_inherited_bg(
@@ -18378,6 +18356,16 @@ pub(crate) fn apply_inherited_bg(
             if let Ok(mut w) = widget.lock() {
                 if let Some(checkbox) = w.as_any_mut().downcast_mut::<crate::component::widget::check_box::CheckBox>() {
                     checkbox.set_inherited_bg(Some(bgs));
+                }
+            }
+        }
+        return;
+    }
+    if component.tag == "Button" {
+        if let Some(&bgs) = bg_map.get(&component.id) {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
+                    button.set_inherited_bg(Some(bgs));
                 }
             }
         }
@@ -18408,6 +18396,28 @@ fn pseudo_color(attrs: &HashMap<String, AttrValue>, key: &str) -> Option<String>
         Some(AttrValue::String(s)) => Some(s.clone()),
         _ => None,
     }
+}
+
+/// M49·H9（advice §15-3）：该 Button 是否「声明了选中语义却整条没写 `:active` 块」。
+///
+/// 选中语义 = `active: true` 或 `active-group`（两者任缺其一都不会出现选中态样式）；
+/// `:active` 块只要写了任何东西（哪怕只写 `color`）就不算缺。
+///
+/// 判据与告警输出**解耦成纯函数**：调用点是 `create_widget_inner`（每次整树重建都跑），
+/// 把日志捕获引进单测不划算，而这条判据本身（伪类块落在 `active_attributes`、不在 `attributes`）
+/// 正是历史上最容易看错的地方，必须可测。
+pub(crate) fn lacks_active_block(component: &Component) -> bool {
+    let has_active_semantics = get_attr_bool(component, "active").unwrap_or(false)
+        || get_attr_string(component, "active-group").is_some();
+    has_active_semantics && component.active_attributes.is_empty()
+}
+
+/// 「同一 DSL 位置只报一次」的去重登记（见 [`lacks_active_block`]）；`true` = 本位首次、应当输出。
+pub(crate) fn should_warn_missing_active(key: &str) -> bool {
+    static WARNED: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+    let set = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+    guard.insert(key.to_string())
 }
 
 fn get_attr_border(component: &Component) -> Option<(f32, huiyu_gui_ui::style::color::Color)> {
@@ -18933,6 +18943,59 @@ mod with_widget_by_id_tests {
         assert!(reg.with_widget_by_id::<Label, _>("lbl_title", |l| text = l.text.clone()));
         assert_eq!(text, "标题", "索引路径应把回调送到同一个 Label 实例");
         assert!(reg.dirty_widgets.contains(&41), "命中后应标脏该 widget");
+    }
+
+    /// M62·H22（advice §29-1）：`resolve_dsl_widget_id` 必须与 [`WidgetRegistry::with_widget_by_id`]
+    /// 共用同一套寻址口径——主表件与三类宿主内部件都要能拿到**事件派发用的数值 id**。
+    ///
+    /// 这条断言的意义不在「能不能找到」，而在**找到的那个数就是回调路由表里的键**：页内/内容区
+    /// 件的数值 id 由模板节点的 `Component::id` 决定（宿主据此登记 `DialogChild::id` /
+    /// `CachedWidget` 键），注入出口若换算错了一位，回调会静默不跑（路由查不到），比报错更难查。
+    #[test]
+    fn resolve_dsl_widget_id_covers_main_table_and_inner_hosts() {
+        use crate::component::widget::dialog::Dialog;
+        use crate::component::widget::label::Label;
+        use crate::component::widget::scrollview::ScrollView;
+        use crate::component::widget::tab::TabControl;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        let mk_label = |cid: u64, dsl: &str| {
+            let mut c = Component::new("Label".to_string());
+            c.id = cid;
+            c.attributes.insert("id".to_string(), AttrValue::String(dsl.to_string()));
+            c.attributes.insert("text".to_string(), AttrValue::String(format!("{dsl} 文本")));
+            c
+        };
+
+        let mut reg = WidgetRegistry::new();
+        // ① 主表件：Label 无 `id` 字段、也未覆写 `dsl_id`，只有构建期登记的索引能命中。
+        reg.insert(41, Arc::new(Mutex::new(Box::new(Label::new(0.0, 0.0, "标题")) as Box<dyn Widget>)));
+        reg.register_dsl_id("lbl_title", 41);
+        assert_eq!(reg.resolve_dsl_widget_id("lbl_title"), Some(41), "主表件应回索引里那份数值 id");
+
+        // ③ ScrollView 内容子件：数值 id = 模板节点的 component id（@click 路由登记的正是它）。
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(mk_label(5150, "slot_label")));
+        reg.insert(2, Arc::new(Mutex::new(Box::new(sv) as Box<dyn Widget>)));
+        assert_eq!(reg.resolve_dsl_widget_id("slot_label"), Some(5150), "插槽内容件应按下钻命中数值 id");
+
+        // ③ Tab 页内件。
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page_with_template("A", mk_label(5152, "page_label"));
+        reg.insert(4, Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)));
+        assert_eq!(reg.resolve_dsl_widget_id("page_label"), Some(5152), "页内件应能寻到数值 id");
+
+        // ③ Dialog 内容子件（容器级声明写在宿主节点上，同 M29·G1b 口径）。
+        let mut host = Component::new("Dialog".to_string());
+        host.children = vec![mk_label(5160, "dlg_ok")];
+        let mut dlg = Dialog::new(0.0, 0.0, 400.0, 300.0, "提示");
+        dlg.build_content_children(&host, 0.0, 0.0, 400.0, 300.0);
+        reg.insert(5, Arc::new(Mutex::new(Box::new(dlg) as Box<dyn Widget>)));
+        assert_eq!(reg.resolve_dsl_widget_id("dlg_ok"), Some(5160), "对话框内件应能寻到数值 id");
+
+        // 落空口径：空串与不存在的 id 都回 None（不得 panic、不得误命中未写 id 的件）。
+        assert_eq!(reg.resolve_dsl_widget_id(""), None, "空 id 不解析");
+        assert_eq!(reg.resolve_dsl_widget_id("absent_id"), None, "未登记的 id 应落空");
     }
 
     /// 方案 C 的索引生命周期：同名保留先登记者；组件销毁/整表清空时索引同步剔除，
@@ -21029,5 +21092,255 @@ mod runtime_state_tests {
         let p = g.as_any().downcast_ref::<StateProbe>().unwrap();
         assert_eq!(p.value, 3, "载荷类型不符时不得改动本件");
         assert_eq!(child.lock().unwrap().as_any().downcast_ref::<StateProbe>().unwrap().value, 7);
+    }
+}
+
+/// M49·H9（advice §15-3）门禁：「有选中语义却没写 `:active` 块」这条告警的**判据与去重**。
+///
+/// 不捕获日志（调用点在 `create_widget_inner`，每次整树重建都跑，为一条 warn! 引一套日志劫持不划算），
+/// 而是直接喂 DSL 建树后的 `Component`：本告警历史上最难核的正是「伪类块落在 `active_attributes`
+/// 而非 `attributes`」这条取值口，判据测住了，后面的 `tracing::warn!` 只是一行输出。
+#[cfg(test)]
+mod missing_active_block_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+    fn comp(src: &str) -> Component {
+        parse_layout(src).into_iter().next().expect("应解析出一个组件")
+    }
+
+    #[test]
+    fn lacks_active_block_matches_dsl_declaration() {
+        // 只写选中语义、整条没写 `:active` ⇒ 应当告警
+        assert!(lacks_active_block(&comp(r#"Button { active: true }"#)), "`active: true` 无 `:active` 块");
+        assert!(
+            lacks_active_block(&comp(r#"Button { active-group: "g" active-value: "v" }"#)),
+            "`active-group` 无 `:active` 块"
+        );
+        // 写了 `:active` 块就不再是「吃兜底」，哪怕只写了字色
+        assert!(
+            !lacks_active_block(&comp(r#"Button { active-group: "g" :active { background-color: #409eff } }"#)),
+            "显式 `:active` 底色 ⇒ 不报"
+        );
+        assert!(
+            !lacks_active_block(&comp(r#"Button { active-group: "g" :active { color: #ffffff } }"#)),
+            "`:active` 只写 color 也算声明过 ⇒ 不报"
+        );
+        // 无选中语义的普通按钮与本告警无关
+        assert!(!lacks_active_block(&comp(r#"Button { text: "普通" }"#)), "无选中语义 ⇒ 不报");
+        assert!(
+            !lacks_active_block(&comp(r#"Button { background-color: #409eff :hover { color: #ffffff } }"#)),
+            "只写 `:hover` 不算声明选中态 ⇒ 不报"
+        );
+    }
+
+    #[test]
+    fn warn_is_emitted_once_per_dsl_position() {
+        assert!(should_warn_missing_active("班次|nav|workload"), "首次应当输出");
+        assert!(!should_warn_missing_active("班次|nav|workload"), "同一位置重复建树不得刷屏");
+        assert!(should_warn_missing_active("班次|nav|critical"), "不同 active-value 视为不同位置");
+        assert!(should_warn_missing_active("类型|nav|workload"), "同组不同按钮视为不同位置");
+    }
+}
+
+/// M51·H11（advice §17）门禁：**集合/选项回灌必须穿透到浮层与页内的子件**。
+///
+/// 缺陷原貌：登记侧一直是全的（`register_dialog_inner_bindings` 会把子件的 `data:` / `options:`
+/// 落进 `options_bindings`），断点在**回灌出口只认主注册表 + 一份手写的容器白名单**，而各处清单
+/// 互不一致：List/Tree/Table/Cascader/TreeSelect 只认 Tab/ScrollView/Splitter（⇒ 抽屉里的 `List`
+/// 永远收不到行数据），Select options 一支反而只认浮层（⇒ Tab 页里的 `Select` 永远收不到选项）。
+/// 标量 `{{}}` 走的是另一条（`set_widget_attr` 早已按宿主 `set_inner_widget_attr` 穿透），故表现为
+/// 「同一子件上标量生效、集合静默失效」，看上去像 `data:` 写错了字段名。
+/// 现统一到 [`WidgetRegistry::locate_inner_widget`] 这一条数值 id 寻址，本模子逐条钉住历史缺口。
+///
+/// 刻意不经 DSL/工厂建树：要守的是**注册表的寻址口径**，手工挂子件（口径同
+/// `host_scope_content_tests`）比把布局引擎引进来更贴近被测点。
+#[cfg(test)]
+mod inner_data_host_tests {
+    use super::*;
+    use crate::component::widget::dialog::{Dialog, DialogChild};
+    use crate::component::widget::drawer::Drawer;
+    use crate::component::widget::label::Label;
+    use crate::component::widget::list::{ListItemData, List};
+    use crate::component::widget::repeater::Repeater;
+    use crate::component::widget::select::{Select, SelectOption};
+    use crate::component::widget::tab::TabControl;
+
+    fn ptr<W: Widget + 'static>(w: W) -> WidgetPtr {
+        Arc::new(Mutex::new(Box::new(w) as Box<dyn Widget>))
+    }
+
+    fn read<T: 'static, R>(p: &WidgetPtr, f: impl FnOnce(&T) -> R) -> R {
+        let g = p.lock().unwrap();
+        f(g.as_any().downcast_ref::<T>().expect("内部子件类型不符"))
+    }
+
+    /// 手工挂一个抽屉内容子件（口径同 `Drawer` 建件路径；本测试只关心 id 寻址，不关心几何）
+    fn push_drawer_child(d: &mut Drawer, widget: WidgetPtr, id: u64, tag: &str) {
+        d.content_children.push(DialogChild {
+            widget,
+            id,
+            dsl_id: String::new(),
+            base_x: 0.0,
+            base_y: 0.0,
+            w: 260.0,
+            h: 200.0,
+            tag: tag.to_string(),
+            click_handler: None,
+        });
+    }
+
+    /// 同 `push_drawer_child`，对话框侧
+    fn push_dialog_child(d: &mut Dialog, widget: WidgetPtr, id: u64, tag: &str) {
+        d.content_children.push(DialogChild {
+            widget,
+            id,
+            dsl_id: String::new(),
+            base_x: 0.0,
+            base_y: 0.0,
+            w: 320.0,
+            h: 160.0,
+            tag: tag.to_string(),
+            click_handler: None,
+        });
+    }
+
+    fn rows(n: usize) -> Vec<Box<dyn ListItemData>> {
+        (0..n).map(|i| Box::new(format!("第 {i} 行")) as Box<dyn ListItemData>).collect()
+    }
+
+    /// 主缺口：抽屉里的 `List` 必须能经 `set_list_data_any` 拿到行数据（改造前只有
+    /// Tab/ScrollView/Splitter 三种宿主能穿，浮层静默失效）。
+    #[test]
+    fn drawer_inner_list_receives_collection_data() {
+        let mut reg = WidgetRegistry::new();
+        let list = ptr(List::new(20.0, 120.0, 260.0, 200.0));
+        let mut d = Drawer::new(0.0, 0.0, 300.0, 600.0, "消息");
+        push_drawer_child(&mut d, list.clone(), 21, "List");
+        reg.insert(20, ptr(d));
+
+        assert!(
+            reg.set_list_data_any(21, rows(3)),
+            "抽屉里的 List 应收到行数据（改造前的白名单不认 Dialog/Drawer/FloatLayout）"
+        );
+        assert_eq!(read::<List, _>(&list, |l| l.item_count), 3, "行数据须真的落到那个 List 上");
+        assert!(reg.needs_full_render, "内部子件不在脏区体系内，命中后必须整帧重绘才画得出来");
+    }
+
+    /// 互补缺口：Tab 页里的 `Select` 必须能收到 options（`set_select_options` 那支白名单独缺 Tab）。
+    #[test]
+    fn tab_page_select_receives_options() {
+        let mut reg = WidgetRegistry::new();
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        let mut tmpl = Component::new("Select".to_string());
+        tmpl.id = 2;
+        tab.add_page_with_template("A", tmpl);
+        reg.insert(1, ptr(tab));
+
+        let options = vec![SelectOption::new("苹果", "apple"), SelectOption::new("香蕉", "banana")];
+        assert!(reg.set_select_options(2, options), "页内 Select 的 options 绑定应能回灌");
+
+        let host = reg.get(1).expect("Tab 宿主应在主注册表");
+        let guard = host.lock().unwrap();
+        let tabc = guard.as_any().downcast_ref::<TabControl>().expect("id=1 应为 TabControl");
+        let sel = tabc.find_widget_by_id(2).expect("页内件应按 component id 命中");
+        assert_eq!(read::<Select, _>(&sel, |s| s.options.len()), 2, "选项须落到页内那个 Select 上");
+    }
+
+    /// 同模板多页共享 component id 时，回灌必须命中**当前可见页**——这是 TabControl 覆写
+    /// [`Widget::inner_widget_by_numeric_id`] 的唯一理由（默认线性查会命中页序首位的隐藏页）。
+    #[test]
+    fn tab_current_page_wins_for_shared_template_id() {
+        let mut reg = WidgetRegistry::new();
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        let mut tmpl = Component::new("Select".to_string());
+        tmpl.id = 2;
+        tab.add_page_with_template("A", tmpl.clone());
+        tab.add_page_with_template("B", tmpl);
+        tab.select_page(1);
+        reg.insert(1, ptr(tab));
+
+        assert!(reg.set_select_options(2, vec![SelectOption::new("甲", "a")]), "可见页应先被命中");
+
+        let host = reg.get(1).unwrap();
+        let guard = host.lock().unwrap();
+        let tabc = guard.as_any().downcast_ref::<TabControl>().unwrap();
+        // `inner_widget_entries` 按页序交出 ⇒ 第 0 页（隐藏）在前、第 1 页（可见）在后
+        let counts: Vec<usize> = tabc
+            .inner_widget_entries()
+            .iter()
+            .filter(|(id, _)| *id == 2)
+            .map(|(_, w)| read::<Select, _>(w, |s| s.options.len()))
+            .collect();
+        assert_eq!(counts.len(), 2, "同模板两页应各有一份 id=2 的实例，实得 {counts:?}");
+        assert_eq!(counts, vec![0, 1], "新选项只应落到可见页那一份，隐藏页不得被顶包");
+    }
+
+    /// 契约：新增容器**只覆写 `child_widget_entries`** 就自动被回灌覆盖（无需再登记宿主类型）。
+    /// 探针件挂在抽屉里 ⇒ 宿主自述那一趟查不到（它只交直接子件），靠全递归兜底命中。
+    #[test]
+    fn nested_host_owned_child_receives_collection_data() {
+        let mut reg = WidgetRegistry::new();
+        let list = ptr(List::new(0.0, 0.0, 260.0, 200.0));
+        let mut wrapper = InnerProbe::new();
+        wrapper.children.push((21, list.clone()));
+        let mut d = Drawer::new(0.0, 0.0, 300.0, 600.0, "消息");
+        push_drawer_child(&mut d, ptr(wrapper), 22, "InnerProbe");
+        reg.insert(20, ptr(d));
+
+        assert!(reg.set_list_data_any(21, rows(2)), "嵌在「宿主的宿主」里的 List 同样要可达（靠 find_widget_deep 兜底）");
+        assert_eq!(read::<List, _>(&list, |l| l.item_count), 2, "行数据须落到探针件里的那个 List 上");
+    }
+
+    /// `Repeater` 与 List 同属 `data:` 族（旧实现只查顶层），且**类型不符不得当成成功**：
+    /// 同一 id 命中了别的组件时返回 false，让上层绑定统计如实反映「没推下去」。
+    #[test]
+    fn dialog_repeater_receives_data_and_type_mismatch_is_false() {
+        let mut reg = WidgetRegistry::new();
+        let repeater = ptr(Repeater::new(0.0, 0.0, 320.0, 160.0));
+        let label = ptr(Label::new(0.0, 0.0, "占位"));
+        let mut dlg = Dialog::new(200.0, 150.0, 400.0, 300.0, "提示");
+        push_dialog_child(&mut dlg, repeater.clone(), 31, "Repeater");
+        push_dialog_child(&mut dlg, label.clone(), 32, "Label");
+        reg.insert(30, ptr(dlg));
+
+        assert!(reg.set_repeater_data(31, rows(4)), "对话框里的 Repeater 也应收到条目");
+        assert_eq!(read::<Repeater, _>(&repeater, |r| r.items.len()), 4, "条目须落到那个 Repeater 上");
+
+        reg.needs_full_render = false;
+        assert!(!reg.set_list_data_any(32, rows(2)), "命中的是 Label 而非 List ⇒ 必须报未成功");
+        assert!(!reg.needs_full_render, "未命中时不得顺手标脏整帧重绘（会让每帧都退化成整屏重合成）");
+    }
+
+    /// 自定义容器替身：只覆写 `child_widget_entries`，不借任何真实容器，以免把宿主白名单重写一遍。
+    struct InnerProbe {
+        children: Vec<(u64, WidgetPtr)>,
+    }
+
+    impl InnerProbe {
+        fn new() -> Self {
+            Self { children: Vec::new() }
+        }
+    }
+
+    impl Widget for InnerProbe {
+        fn render(&self, _render: &mut dyn Render) {}
+        fn set_position(&mut self, _x: f32, _y: f32) {}
+        fn set_size(&mut self, _width: f32, _height: f32) {}
+        fn get_position(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+        fn get_size(&self) -> (f32, f32) {
+            (10.0, 10.0)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn child_widget_entries(&self) -> Vec<(u64, WidgetPtr)> {
+            self.children.clone()
+        }
     }
 }

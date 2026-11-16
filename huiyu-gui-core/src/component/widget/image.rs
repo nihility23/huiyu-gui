@@ -103,7 +103,8 @@ struct ScaledCache {
 /// 重新做一遍重采样（这是反复进出页面仍然卡顿的根源）。本缓存以
 /// `(源路径, 目标物理宽高)` 为键跨重建复用同一预乘位图，二次进入直接命中 →
 /// 近乎零开销。按像素总字节数预算做 FIFO 淘汰，避免长时间运行下无界增长。
-/// 与 DECODE_CACHE 同权衡：按源路径缓存，图片热替换不会自动失效。
+/// 与 DECODE_CACHE 同权衡：按源路径缓存，图片热替换不会自动失效 ⇒ 同名覆盖后
+/// 必须走 [`invalidate_scaled`]（对外的统一口径是 `asset_image::invalidate`，它连带清本表）。
 static SCALED_CACHE: Lazy<Mutex<ScaledCacheStore>> =
     Lazy::new(|| Mutex::new(ScaledCacheStore::default()));
 
@@ -146,6 +147,22 @@ impl ScaledCacheStore {
                 None => break,
             }
         }
+    }
+
+    /// 摘掉源路径满足 `matched` 的全部尺寸条目，返回摘掉的条数（同时回退字节计数与队列）。
+    fn drop_matching(&mut self, matched: impl Fn(&str) -> bool) -> usize {
+        let dead: Vec<(String, u32, u32)> = self.map.keys().filter(|(p, _, _)| matched(p)).cloned().collect();
+        let mut n = 0;
+        for k in &dead {
+            if let Some(v) = self.map.remove(k) {
+                self.total_bytes = self.total_bytes.saturating_sub(v.len());
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.order.retain(|(p, _, _)| !matched(p));
+        }
+        n
     }
 }
 
@@ -273,7 +290,18 @@ impl Image {
             return;
         }
         std::thread::spawn(move || {
-            crate::common::asset_image::load_rgba(&path);
+            // 最多两轮：首轮若恰在此刻有人失效了缓存（世代号变化），`load_rgba` 的结果只回给
+            // 调用方、不回写（见 asset_image::CACHE_EPOCH），此时 `ensure_decoded_loaded` 会永远
+            // 拾不到位图、界面停在 "Loading..." ⇒ 补一次。加载本身失败则不重试（去重告警已由
+            // asset_image::WARNED_PATHS 负责，重试也只是多读一次盘）。
+            for _ in 0..2 {
+                if crate::common::asset_image::load_rgba(&path).is_none() {
+                    break;
+                }
+                if crate::common::asset_image::peek_rgba(&path).is_some() {
+                    break;
+                }
+            }
             DECODE_INFLIGHT.lock().unwrap().remove(&path);
             // 唤醒 UI：投递一次重绘，令 Image::render 经 ensure_decoded_loaded 拾取解码结果。
             if let Some(sender) = crate::app::app::Application::get_ui_sender() {
@@ -668,9 +696,47 @@ impl Widget for Image {
     }
 }
 
+// ==================== 全局缩放缓存的失效出口（M60·H20，advice.md §27） ====================
+
+/// 失效某个**源路径**在全局缩放缓存里的全部尺寸条目，返回摘掉的条数。
+///
+/// 业务侧通常不必直接调本函数：`asset_image::invalidate`（门面
+/// `global_api::invalidate_image_cache`）会连带清本表。单独 open 出来是给
+/// 「只想强制重新重采样（显示尺寸集合变了）」的调用方与单测用。
+pub fn invalidate_scaled(path: &str) -> usize {
+    SCALED_CACHE.lock().unwrap().drop_matching(|k| k == path)
+}
+
+/// 失效某个目录下全部源路径的缩放位图缓存（`\` 与 `/` 归一后比前缀）。
+///
+/// 空前缀不做任何事并返回 0（要清全部请用 [`clear_scaled_cache`]）。
+pub fn invalidate_scaled_prefix(dir: &str) -> usize {
+    if dir.trim().is_empty() {
+        tracing::warn!("invalidate_scaled_prefix 收到空前缀，已忽略：要清全部请用 clear_scaled_cache");
+        return 0;
+    }
+    let prefix = crate::common::asset_image::normalize_seps(dir);
+    SCALED_CACHE.lock().unwrap().drop_matching(|k| crate::common::asset_image::normalize_seps(k).starts_with(&prefix))
+}
+
+/// 清空全部缩放位图缓存，返回摘掉的条数。
+pub fn clear_scaled_cache() -> usize {
+    SCALED_CACHE.lock().unwrap().drop_matching(|_| true)
+}
+
+/// 该路径此刻是否**正在**后台解码（[`Image::spawn_background_decode`] 的去重集合）。
+///
+/// 供 `asset_image::is_decoding` 转发：调用方失效缓存后若看到本值为 true，说明已有线程
+/// 在解（它结束前会因世代号变化自己补一次），无需再手动重触发加载。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn is_decoding_inflight(path: &str) -> bool {
+    DECODE_INFLIGHT.lock().map(|set| set.contains(path)).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Image;
+    use super::{Image, SCALED_CACHE, clear_scaled_cache, invalidate_scaled, invalidate_scaled_prefix};
+    use std::sync::Arc;
 
     /// 空串 src 按「未指定图片」处理：`src` 保持 None（不进渲染的 Loading... 分支）、
     /// 不起后台解码线程（不产生 `资源图片加载失败 ''` 告警）。
@@ -688,5 +754,24 @@ mod tests {
         let mut blank = Image::new(0.0, 0.0, 120.0, 80.0);
         blank.set_src("  ");
         assert_eq!(blank.src, None);
+    }
+
+    /// 缩放缓存的三个失效出口按路径/目录命中，不误伤别的条目；空前缀是安全空操作。
+    #[test]
+    fn scaled_cache_invalidation_targets_by_path() {
+        let put = |path: &str, w: u32, h: u32| {
+            SCALED_CACHE.lock().unwrap().insert((path.to_string(), w, h), Arc::new(vec![0u8; (w * h * 4) as usize]));
+        };
+        put("assets/test_scaled/a.png", 10, 10);
+        put("assets/test_scaled/a.png", 20, 20);
+        put("assets/test_scaled/b.png", 8, 8);
+        put("assets/test_other/c.png", 8, 8);
+
+        assert_eq!(invalidate_scaled("assets/test_scaled/missing.png"), 0, "未缓存过的路径应返回 0");
+        assert_eq!(invalidate_scaled("assets/test_scaled/a.png"), 2, "同一路径的两个尺寸应一并摘掉");
+        assert_eq!(invalidate_scaled_prefix("assets/test_scaled"), 1, "前缀失效只处理该目录");
+        assert_eq!(invalidate_scaled_prefix("  "), 0, "空白前缀应为安全空操作");
+        assert_eq!(clear_scaled_cache(), 1, "残留的 assets/test_other 由全清接手");
+        assert_eq!(clear_scaled_cache(), 0, "再清一次应为空");
     }
 }

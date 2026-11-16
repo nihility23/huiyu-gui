@@ -96,6 +96,12 @@ pub use android_activity;
 /// 3. `desktop_setup` 指向的函数由用户自行按 cfg 门控定义（如 `tracing_subscriber` 仅桌面存在）；
 /// 4. 资源内嵌依赖 crate 存在 `build.rs`（由 `cargo hygui` 打包或 `init` 托管生成）；缺失时
 ///    cfg 不置位，桌面照常运行、Web/Android 则不内嵌资源（运行期取不到字体/图片）；
+///    且**该 cfg 必须由应用 crate 自己登记**：本宏是 `#[macro_export]`，展开后的代码属应用 crate，
+///    而 `check-cfg` 不跨 crate 继承（框架侧登记无效）——未登记时每次构建多一条 `unexpected_cfgs` 警告。
+///    模板 build.rs 已无条件输出该行；自带定制 build.rs 的 crate 需补
+///    `println!("cargo::rustc-check-cfg=cfg(hygui_embedded_assets)");`（仓内 crate 可直接调
+///    `huiyu_gui_build::register_embedded_asset_cfg()`）或在 Cargo.toml 的 `[lints.rust]` 登记；
+///    换成 cargo feature 并不能避过（未声明的 feature **值**同样告警），`cargo hygui` 会检测并提示；
 /// 5. Web 部署必须把 `target/web/<crate>/assets/`（字体 + `hygui-assets.json` 清单）与 index.html
 ///    一同分发，且自写宿主页需在 `init()` 前完成预取并暴露 `window.hyguiGetAsset(path)`；
 ///    字体缺失下 wasm 会在文本 shaping 处 panic（宿主页模板已改为预取失败即硬报错、不启动）。

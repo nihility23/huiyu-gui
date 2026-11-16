@@ -273,24 +273,31 @@ impl FilePickerOps for WebPicker {
         })
     }
 
-    fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<bool> {
+    fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<Result<(), String>> {
         let target = target.to_string();
-        Box::pin(async move { do_write_file(target, bytes).await.is_some() })
+        Box::pin(async move {
+            // M44·H4（advice §8）：失败原因在 JS 侧（AbortError / NotReadableError / 无句柄）本来就各不相同，
+            // 逐条透出来比一个 `false` 有用——尤其「用户在系统框里取消了」与「写中途失败」是两回事。
+            do_write_file(target, bytes).await
+        })
     }
 }
 
-/// 向 `save://` 句柄回写字节（`createWritable → write → close`）；任一环节失败返回 `None`。
-/// 拆成独立 async fn 是为了能在其内部用 `?`（`write_file` 本体返回 `bool`，不能直接 `?`）。
-async fn do_write_file(target: String, bytes: Vec<u8>) -> Option<()> {
-    let handle = SAVE_HANDLES.with(|m| m.borrow().get(&target).cloned())?;
+/// 向 `save://` 句柄回写字节（`createWritable → write → close`）。
+/// 拆成独立 async fn 是为了能在其内部用 `?`（失败路径统一拼成一句可处置的中文）。
+async fn do_write_file(target: String, bytes: Vec<u8>) -> Result<(), String> {
+    let handle = SAVE_HANDLES
+        .with(|m| m.borrow().get(&target).cloned())
+        .ok_or_else(|| format!("保存目标句柄已失效（需重新选择保存位置）：{target}"))?;
+    let failed = |step: &str| format!("写入文件失败（{step} 阶段被浏览器拒绝，常见原因：用户取消、权限不足或磁盘不可写）：{target}");
     let parts = Array::new();
     parts.push(&Uint8Array::from(bytes.as_slice()));
     let opts = BlobPropertyBag::new();
-    let blob = Blob::new_with_buffer_source_sequence_and_options(&parts, &opts).ok()?;
-    let writable = js_call0(&handle, "createWritable").await.ok()?;
-    js_call1(&writable, "write", &blob).await.ok()?;
-    js_call0(&writable, "close").await.ok()?;
-    Some(())
+    let blob = Blob::new_with_buffer_source_sequence_and_options(&parts, &opts).map_err(|_| failed("构造 Blob"))?;
+    let writable = js_call0(&handle, "createWritable").await.map_err(|_| failed("createWritable"))?;
+    js_call1(&writable, "write", &blob).await.map_err(|_| failed("write"))?;
+    js_call0(&writable, "close").await.map_err(|_| failed("close"))?;
+    Ok(())
 }
 
 /// 是否支持指定 File System Access API（Chrome/Edge 支持；Firefox/Safari 回退 input）。

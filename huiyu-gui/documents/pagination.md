@@ -220,6 +220,75 @@ Pagination {
 | `"page-size-options"` | 逗号分隔的每页条数选项 |
 | `"show-total"` / `"show-first"` / `"show-last"` / `"show-prev"` / `"show-next"` / `"show-jumper"` / `"show-size-changer"` | 各功能块显隐（`true`/`false`/`1`/`0`） |
 
+## 空数据与越界页码（M52·H12）
+
+`total == 0`（筛选无结果、未读全部读完、后端返回空集）与 `page_size == 0` 同档兜底为 **1 页**，
+当前页永远夹在 `[1, 总页数]`：
+
+```qml
+Pagination {
+    total: {{rows_len}}      // 直接喂模型里的 `Vec::len()`，无需再为分页条单独设钳位字段
+    page-size: {{page_size}}
+    current: {{page}}
+    show-total: true          // 空结果时照实显示「共 0 条」，页数卡片为单页「1」
+}
+```
+
+::: warning 为什么这里不能 panic
+`total` / `page-size` / `current` 三支都走 `set_attr`，而那正是 `{{}}` 绑定回灌的入口 ⇒ 只要把 0
+写进 `total`，**不点不碰也会崩**。旧实现的 `page_count()` 只兜了 `page_size == 0` 一支，
+`total == 0` 时返回 0，于是 `clamp_current` 里的 `1.clamp(1, 0)` 因 `min > max` 当场 panic。
+后果不是崩屏而是**打死 UI 线程并把 `view_ref` 等锁污染成 `PoisonError`**：进程没退、窗口还能拖，
+但整屏不再重绘也不再响应任何点击——这种「不崩屏的冻结」比直接退出更难排查。
+现在 `page_count()` 与 `clamp_current()` 各有一道兜底（后者额外 `.max(1)`，护住未来新增的 total 语义）。
+:::
+
+业务侧口径：分页条的 `total` **只用来算页数**，真实条数由 `show-total` 文案呈现，因此空态下二者可以
+不一致（框架不会为了「像个单页」把条数钳成 1）。此前为了避免上述 panic 而在业务侧加的
+`*_count.max(1)` / 专用 `pager_total` 钳位字段均可退回真实值。
+
+门禁测试（`pagination::tests`）：`total_zero_via_binding_attr_does_not_panic`、
+`page_size_zero_also_yields_one_page`、`empty_total_lays_out_as_single_page_with_real_count`。
+
+泵侧的同类兜底（panic 不再静默冻结整屏）见 [Application 应用与窗口管理](application.md) 的「UI 消息泵的 panic 边界」。
+
+## 每页条数面板的视口自适应（M54·H14）
+
+`show-size-changer: true` 时，点「N条/页 ▾」弹出的选项面板是一个 **Overlay**（画在窗口层、不随内容滚动）。
+现在它会按视口自行选边：
+
+| 情形 | 面板落位 |
+|------|----------|
+| 按钮下方放得下 | 锚按钮下沿（与旧版一致） |
+| 下方不够而上方够 | **翻到按钮上沿之上**（间距与下挂同值，视觉对称） |
+| 上下都不够（窗口被压得很矮） | 贴视口下缘夹取，**宁可盖住按钮也要让选项可见可点** |
+| 靠右停靠导致横向越界 | 按视口右缘夹取，不裁掉选项文字 |
+
+面板高 = `选项数 × 28 + 8`（默认 4 项即 120px），宽 = `max(触发按钮宽, 96)`。
+
+::: warning 为什么旧版会「点开什么也没发生」
+旧实现恒把面板锚在触发按钮**下沿**，既不看窗口下缘也不看父容器。而「表格 + 分页条」的标配排版里
+分页条就贴在客户区底部 ⇒ 面板整块掉到屏外，用户只看见按钮变成上箭头，选项一条也看不见，
+等于这个入口是坏的（业务侧无可接受的绕过，只能关掉 `show-size-changer`）。
+
+翻转结果在**注册 Overlay 的那一刻**算定并钉住（`size_panel_placed`）：Overlay 的绘制与命中闭包捕获的是
+注册时的矩形，若事后按 `elements()` 现算，触发按钮的排版已随展开态变过，绘制与命中就会拿到两份矩形，
+表现为「看得见却点不中」。收起（再点按钮 / 选中一项 / 滚动 / 点外部）即弃掉定锚，下次展开重算。
+:::
+
+::: tip 视口从哪来
+顶层组件用窗口的逻辑尺寸（`window_width/height`），`ScrollView` 内部件用画布逻辑尺寸（Overlay 本就直接
+画在窗口层）。两者任一为 0（窗口尚未收到过 resize）时视为「尺寸未知」，退回旧口径而不做夹取，
+避免面板被「夹」到坐标原点盖住整条分页栏。
+
+更彻底的口径是面板几何统一由 Overlay 宿主提供（当前 Select / Cascader / DatePicker / ColorPicker /
+TreeSelect 同样只能自己算锚点，且都不做翻转），那是一项跨组件的重构，本轮只先修 Pagination。
+:::
+
+门禁测试（`pagination::tests`）：`size_panel_flips_above_trigger_when_no_room_below`、
+`size_panel_clamped_into_viewport_when_both_sides_tight`、`size_panel_clamps_x_into_viewport_right_edge`、
+`overlay_entry_pins_flipped_geometry_for_hit_testing`、`unknown_viewport_keeps_legacy_anchor`。
+
 ## 相关组件
 
 - [Table 表格](table.md)

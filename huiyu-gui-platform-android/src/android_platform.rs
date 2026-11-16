@@ -411,7 +411,7 @@ impl FilePickerOps for AndroidPicker {
         })
     }
 
-    fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<bool> {
+    fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<Result<(), String>> {
         let target = target.to_string();
         // 先取回 URI（锁当场释放），再在同步上下文做 JNI 写（不跨 await 持 JNI 引用）。
         let uri = match save_uris()
@@ -421,10 +421,24 @@ impl FilePickerOps for AndroidPicker {
             .cloned()
         {
             Some(u) => u,
-            None => return Box::pin(async move { false }),
+            // M44·H4（advice §8）：以往这里只回 `false`，调用方分不清「句柄过期」与「写失败」，
+            // 前者只能重选保存位置、重试一万次也没用，必须说开。
+            None => {
+                return Box::pin(async move {
+                    Err(format!("保存目标句柄已失效（需重新选择保存位置）：{target}"))
+                })
+            }
         };
         let ok = write_document_blocking(&uri, &bytes);
-        Box::pin(async move { ok })
+        Box::pin(async move {
+            if ok {
+                Ok(())
+            } else {
+                Err(format!(
+                    "写入文件失败（系统拒绝该保存请求：可能被取消、权限不足或目标不可写）：{target}"
+                ))
+            }
+        })
     }
 }
 

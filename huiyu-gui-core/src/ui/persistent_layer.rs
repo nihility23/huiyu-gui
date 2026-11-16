@@ -16,8 +16,10 @@
 //! 停靠侧 `Left/Right/Top/Bottom` 均已接通「内容内缩 + 常驻层落位」布局；designer 当前仅用 `Left`
 //! （其余方位需配套朝向的 rail `.ui`：`Top/Bottom` 横条宜用 `HLayout` 且 `width: match_parent`）。
 //!
-//! 作域口径（两层）：保留门控按「**窗口** × **内容界面**」两维判定——进程级策略给出全局默认，
-//! 某窗口一旦做过窗口级登记（[`set_retained_for_window`] 等）则该窗整体改用其自身策略。
+//! 作域口径（三层，`is_retained_for` 按序短路）：保留门控由**运行期**与**声明期**两类口径合成——
+//! 1. **窗口级** [`WINDOW_RETENTION`]（某窗做过窗口级登记则该窗整体改用其自身策略，[`set_retained_for_window`] 等）；
+//! 2. **界面级 DSL 声明** [`DSL_RETENTION`]（`.ui` 的 `Window` 根自写 `persistent-layer: none` / `dialog: true`，M59·H19）；
+//! 3. **进程级** [`RETENTION`]（应用装配期的名单，默认 `All` = 所有窗口、所有界面都叠）。
 //! 窗口维不仅是显示开关，同时是**多窗 resize 串扰的门**：rail 实例仍为进程单例（几何烘死一份），
 //! 故不显示 rail 的窗口必须早退于 rail 重排循环，否则拖动它会搬走别窗的条带（详见
 //! [`WINDOW_RETENTION`] 头注的口径边界）。
@@ -27,7 +29,8 @@ use std::sync::RwLock;
 
 use once_cell::sync::Lazy;
 
-use huiyu_gui_ui::tree::locate::LayoutResult;
+use huiyu_gui_ui::tree::locate::{LayoutResult, WindowConfig};
+use huiyu_gui_ui::tree::tokenizer::Component;
 
 use super::widget_factory::ViewId;
 
@@ -845,12 +848,65 @@ static RETENTION: Lazy<RwLock<RetentionPolicy>> = Lazy::new(|| RwLock::new(Reten
 /// 摘除条目（框架已在 `Application::destroy_window` 里代为调用），否则新窗口继承旧策略。
 static WINDOW_RETENTION: Lazy<RwLock<HashMap<u64, RetentionPolicy>>> = Lazy::new(|| RwLock::new(HashMap::new()));
 
+/// **界面级 DSL 声明**表：内容界面 `ui_name` → 本界面是否叠常驻层（M59·H19，advice §25）。
+///
+/// 与另两层的优先级（由 [`is_retained_for`] 按序短路）：窗口级 [`WINDOW_RETENTION`] ＞ **本表**
+/// ＞ 进程级 [`RETENTION`]。本表压过进程级名单是有意的：「本页面不要顶栏」是**页面**的自述，
+/// 比应用侧逐字维护一份黑名单更具体（正是本条要消灭的负担：漏一个名字＝多一个凭空长出顶栏、
+/// 内容整体下移一个条带高度的对话框，且全程无告警）。
+///
+/// 为何按 `ui_name` 而不是 `window_id`：DSL 声明属于**页面**而非某个运行期窗口；这样四端零平台
+/// 改动（建窗期不必持 window_id 回报），`navigate_to_view` 每次新建的对话框窗也自动生效。
+/// 声明由 DSL 解析路径自动回报（见 [`declare_dsl_retention`]），业务不需手写。
+static DSL_RETENTION: Lazy<RwLock<HashMap<String, bool>>> = Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 由 DSL 解析路径回报一次某界面的常驻层声明（`parse_cache::parse_layout_cached` 在**解析与命中**
+/// 两条分支都调；M59·H19）。
+///
+/// 只认**顶层 `Window` 根**上的声明；同一 `.ui` 里多个 `Window` 根时以**最后一条显式声明**为准
+///（未写开关的根不抹掉已写的）。一个显式声明也没有 ⇒ **摘除**旧条目，使「删掉 DSL 那一行 +
+/// 热重载」能回到默认回落链（否则声明只增不减，改了 .ui 也不生效）。
+pub fn declare_dsl_retention(content_ui_name: &str, components: &[Component]) {
+    if content_ui_name.is_empty() {
+        // 无界面名（手拼的裸 DSL、测试内解析）⇒ 没有可登记的键，什么都不做
+        return;
+    }
+    let declared = components
+        .iter()
+        .filter(|c| c.tag == "Window")
+        .filter_map(|c| WindowConfig::from_component(c).persistent_layer)
+        .next_back();
+    let mut table = DSL_RETENTION.write().unwrap_or_else(|p| p.into_inner());
+    match declared {
+        Some(retained) => {
+            table.insert(content_ui_name.to_string(), retained);
+        }
+        None => {
+            table.remove(content_ui_name);
+        }
+    }
+}
+
+/// 某界面当前的 DSL 声明（`None` = 未声明）。供诊断与单测。
+pub fn dsl_retention_of(content_ui_name: &str) -> Option<bool> {
+    DSL_RETENTION
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(content_ui_name)
+        .copied()
+}
+
+/// 清空**全部** DSL 声明（单测 / 全量重置用；下一次解析会重新回报）。
+pub fn clear_dsl_retention() {
+    DSL_RETENTION.write().unwrap_or_else(|p| p.into_inner()).clear();
+}
+
 /// 内容界面 `content_ui_name` 是否应显示常驻层。
 ///
 /// `window` 语义（三态，判据写死以免调用点靠猜）：
-/// - `Some(id)` 且该窗在 [`WINDOW_RETENTION`] 有登记 ⇒ 用**该窗**策略（完全覆盖全局）；
-/// - `Some(id)` 但未登记 ⇒ 回落进程级 [`RETENTION`]（＝改造前语义）；
-/// - `None` ⇒ 「不限定/未知窗口」，直接回落 [`RETENTION`]。
+/// - `Some(id)` 且该窗在 [`WINDOW_RETENTION`] 有登记 ⇒ 用**该窗**策略（完全覆盖下面两层）；
+/// - `Some(id)` 但未登记 ⇒ 往下走界面级 DSL 声明（M59·H19）；
+/// - `None` ⇒ 「不限定/未知窗口」，同样不看窗口级。
 ///
 /// `None` 这一档是刻意保留的**降级出口**：`update_region`/Repeater 展开等站点手上只有 `view_id`、
 /// 且可能正持有 `VIEW_REGISTRY` 锁，反查窗口须碰窗口表；那些场合拿不到窗口（或非桌面单窗
@@ -859,10 +915,15 @@ pub fn is_retained_for(window: Option<u64>, content_ui_name: &str) -> bool {
     // 显式限定守卫作用域（同 [`anchor_of`] 的自死锁规避）：读锁在闭包末尾即释放，
     // 之后才允许再取 RETENTION，否则两张表若被同线程嵌套加读锁属多余风险。
     let scoped = window.and_then(|w| WINDOW_RETENTION.read().unwrap().get(&w).cloned());
-    match scoped {
-        Some(policy) => policy.retains(content_ui_name),
-        None => RETENTION.read().unwrap().retains(content_ui_name),
+    if let Some(policy) = scoped {
+        return policy.retains(content_ui_name);
     }
+    // 界面级 DSL 声明（M59·H19）：`.ui` 自己说了要不要常驻层 ⇒ 压过进程级名单（口径见
+    // [`DSL_RETENTION`]）；未声明时仍走名单，既有页面逐位不变（零回归）。
+    if let Some(retained) = dsl_retention_of(content_ui_name) {
+        return retained;
+    }
+    RETENTION.read().unwrap().retains(content_ui_name)
 }
 
 /// 设定**白名单**保留策略：rail 只在 `ui_names` 列出的内容界面显示（覆盖既有策略，含 [`set_retain_except`]）。
@@ -917,6 +978,9 @@ pub fn clear_retention_for_window(window: u64) {
 }
 
 /// 摘除**全部**窗口级策略（热重载/重装配前的重置，与 [`clear_specs`] 同域）。
+///
+/// 同 [`clear_retention`]：只动运行期表，**不**动界面级 DSL 声明（[`clear_dsl_retention`]）——
+/// 后者来自 `.ui` 本身，重置它不会让对话框窗拿回顶栏，只会把判定交回解析期回报（幂等）。
 pub fn clear_all_window_retention() {
     WINDOW_RETENTION.write().unwrap().clear();
 }
@@ -1338,6 +1402,140 @@ mod tests {
         let unregistered = u64::MAX;
         assert!(WidgetFactory::is_persistent_retained_for_view(None, unregistered));
         assert!(WidgetFactory::is_persistent_retained_for_view(Some(9_300_001), unregistered));
+    }
+
+    /// M56·H16（advice §22）：**启动窗**的内容视图必须按**来源 `.ui` 路径**登记 `ui_name`。
+    ///
+    /// 本用例是消费端门禁：把各平台 `load_ui`（盖印来源名）+ `resumed`（分两轴登记）的口径在此复刻一遍，
+    /// 断言「名单里写 `.ui` 路径」与「启动页实际登记的键」落在同一根轴上——改造前登记的是**窗口标题**，
+    /// 于是业务写在名单里的 `"ui/login"` 永远命中不到启动页（只能别扭地把标题串也塞进名单）。
+    #[tokio::test]
+    async fn startup_view_gate_addresses_content_by_source_ui_name() {
+        use crate::ui::widget_factory::WidgetFactory;
+        use huiyu_gui_ui::tree::locate::locate_multi_window;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        // 名单是进程级全局表 ⇒ 持串行锁；窗口 id 另取本用例独占值。
+        let _pin = pin_global_retention();
+        clear_retention();
+        let window = 9_300_101u64;
+
+        // 启动视图：根为 `Window` 且**标题与 `.ui` 文件名完全不同**（正是踩坑的形态）。
+        let title = "心电信息管理系统";
+        let source = "ui/__test_m56_login";
+        let dsl = format!(
+            "Window {{ title: \"{title}\"; width: 1280; height: 800; VLayout {{ Label {{ text: \"登录\" }} }} }}"
+        );
+        let tree = parse_layout(&dsl);
+        let mut defs = locate_multi_window(&tree).windows;
+        assert_eq!(defs.len(), 1, "单 `Window` 根应产出一条窗口定义");
+
+        // ① 未盖印（拿不到来源名的调用点）⇒ 回落标题，与改造前逐字一致（零回归护栏）。
+        assert_eq!(defs[0].view_ui_name(), title);
+
+        // ② 盖印来源名 ⇒ 登记键改用 `.ui` 路径，标题只留在 `view_name`。
+        defs[0].ui_name = source.to_string();
+        assert_eq!(defs[0].view_ui_name(), source);
+
+        let def = &defs[0];
+        let view_id = WidgetFactory::register_view_with_components(
+            def.config.title.clone(),
+            def.view_ui_name().to_string(),
+            def.components.clone(),
+            def.layouts.clone(),
+        )
+        .await;
+        assert_eq!(WidgetFactory::view_ui_name(view_id).as_deref(), Some(source));
+
+        // ③ 黑名单写 `.ui` 路径 ⇒ 命中启动页（rail 不显示）。
+        WidgetFactory::exclude_persistent_on(&[source]);
+        assert!(
+            !WidgetFactory::is_persistent_retained_for_view(Some(window), view_id),
+            "按 `.ui` 路径排除应命中启动视图"
+        );
+        WidgetFactory::clear_persistent_retention();
+
+        // ④ 黑名单只写标题 ⇒ 不再命中（标题已不再是寻址键）。
+        WidgetFactory::exclude_persistent_on(&[title]);
+        assert!(
+            WidgetFactory::is_persistent_retained_for_view(Some(window), view_id),
+            "标题冒充 `ui_name` 的旧口径应已废止"
+        );
+
+        // 收尾：注销视图并复位策略，避免污染同批并跑的其它用例。
+        WidgetFactory::clear_persistent_retention();
+        WidgetFactory::unregister_view(view_id).await;
+        clear_retention();
+    }
+
+    /// M59·H19（advice §25）：`.ui` 里的 `persistent-layer` 声明插在进程级名单之前。
+    ///
+    /// 钉住五件事：
+    /// ① 页面自述 `none` 压过「名单里没它 ⇒ 该显示」的进程级策略（改造前只能靠
+    ///    `exclude_persistent_on` 逐字列名，漏一个就多一条凭空顶栏、内容整体下移一个条带）；
+    /// ② 页面自述 `all` 压过把它列进黑名单的进程级策略（页面说了算，是有意的优先级）；
+    /// ③ 窗口级显式登记仍压过 DSL（最具体的一层仍是运行期按窗覆盖）；
+    /// ④ 声明随解析回报，**删掉那一行**后下一次装载即摘除（否则「改了 .ui 也不生效」）；
+    /// ⑤ 缓存命中分支同样回报（同一 `.ui` 再开一个窗时可能只走那条路径）。
+    ///
+    /// 本用例只往 `DSL_RETENTION` 写 `ui/__test_m59_dialog` 这一个独占键，收尾整表清空：
+    /// 除本用例（经 `parse_layout_cached`）外没有谁会往该表写条目。
+    #[test]
+    fn dsl_persistent_layer_switch_beats_process_list() {
+        use crate::ui::parse_cache::parse_layout_cached;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        // DSL 表与进程级名单同域串行：任何“回落名单”的断言都需要名单被钉为已知值。
+        let _pin = pin_global_retention();
+        clear_retention();
+        clear_dsl_retention();
+
+        let name = "ui/__test_m59_dialog";
+        let window = 9_400_001u64;
+
+        // ① `none`：解析即回报 ⇒ 即使进程级白名单把它列为「要显示」，仍不叠。
+        parse_layout_cached(name, "Window { persistent-layer: none; width: 400; height: 300 }");
+        assert_eq!(dsl_retention_of(name), Some(false), "DSL 声明应由解析路径自动回报");
+        set_retain_only(&[name]);
+        assert!(!is_retained_for(None, name), "页面自述 none 应压过进程级白名单");
+        assert!(!is_retained_for(Some(window), name), "未做窗口级登记的窗同样听页面的");
+        clear_retention();
+        assert!(!is_retained_for(None, name), "进程级默认 All 也应被 none 压过");
+
+        // ② `all`：反向压过黑名单。
+        parse_layout_cached(name, "Window { persistent-layer: all; width: 400; height: 300 }");
+        assert_eq!(dsl_retention_of(name), Some(true));
+        set_retain_except(&[name]);
+        assert!(is_retained_for(None, name), "页面自述 all 应压过进程级黑名单");
+        clear_retention();
+
+        // ③ 窗口级仍是最具体的一层：整窗关掉 ⇒ DSL `all` 也让位；他窗不受影响。
+        set_retained_for_window(window, false);
+        assert!(!is_retained_for(Some(window), name), "窗口级登记应压过 DSL 声明");
+        assert!(is_retained_for(Some(window + 1), name), "未登记的窗不该被他窗策略拖走");
+        clear_all_window_retention();
+
+        // ④ 别名 `dialog: true` 等价 none；内容里没有声明时条目必须被摘除，回到运行期门控。
+        parse_layout_cached(name, "Window { dialog: true; width: 400; height: 300 }");
+        assert_eq!(dsl_retention_of(name), Some(false), "dialog: true 应是 persistent-layer: none 的别名");
+        parse_layout_cached(name, "Window { width: 400; height: 300 }");
+        assert_eq!(dsl_retention_of(name), None, "删掉 DSL 那一行后应回到运行期门控（零回归口径）");
+        assert!(is_retained_for(None, name));
+
+        // ⑤ 同一内容再装一次 ⇒ 只剩缓存命中分支，声明同样要在。
+        parse_layout_cached(name, "Window { persistent-layer: none; width: 400; height: 300 }");
+        let (_, was_cached) = parse_layout_cached(name, "Window { persistent-layer: none; width: 400; height: 300 }");
+        assert!(was_cached, "同内容二次解析应命中缓存");
+        assert_eq!(dsl_retention_of(name), Some(false), "命中分支同样要回报声明");
+
+        // 空界面名（手拼裸 DSL、测试内解析）不入库，避免凭空产生一个空键。
+        declare_dsl_retention("", &parse_layout("Window { persistent-layer: none }"));
+        assert_eq!(dsl_retention_of(""), None, "无界面名时不得写入声明表");
+
+        // 收尾：三张表都恢复默认，别污染同批并跑的其它用例。
+        clear_dsl_retention();
+        clear_all_window_retention();
+        clear_retention();
     }
 }
 

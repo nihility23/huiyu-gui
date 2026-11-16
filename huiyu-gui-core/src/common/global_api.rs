@@ -117,6 +117,15 @@ pub use crate::ui::persistent_layer::{Corner, LayerAnchor, LayerPass};
 /// 各自独立构建、跨导航均不销毁；同名 `ui_name` 去重（仅更新其停靠方位）。四边条带用本函数，
 /// **角落停靠**用 [`set_persistent_layer_anchor`]。真正的 RailView 实例在首次有真实窗口尺寸时由框架
 /// 惰性构建（见 [`WidgetFactory::ensure_persistent_layer`]）。
+///
+/// ⚠ **默认叠加面是「所有窗口 × 所有界面」**（M59·H19 把这条写死）：登记完成后，任何窗口的任何内容
+/// 界面都会叠上这条常驻层、内容沿停靠轴内缩。要关掉只有三条口（优先级由高到低）：
+/// - **页面自述（首选）**：该内容的 `.ui` 根写 `persistent-layer: none`（等价 `dialog: true`）——解析时
+///   自动回报，**无需持有 window_id**，`navigate_to_view` 每次新建的对话框窗自动生效；
+/// - **运行期整窗**：[`set_persistent_retained_for_window`]（弹层窗 / 独立预览窗传 `false`）；
+/// - **运行期名单**：[`retain_persistent_on`] / [`exclude_persistent_on`]（进程级、逐字匹配，见下）。
+///
+/// 完整口径与示例见 `documents/application.md` §2.2 与 `documents/container.md` 的 Window 常驻层开关小节。
 pub fn set_persistent_layer(ui_name: &str, dock: Dock) {
     WidgetFactory::set_persistent_layer_spec(ui_name, dock)
 }
@@ -154,6 +163,10 @@ pub fn register_rail_active_key(ui_name: &str, key: &'static str) {
 }
 
 /// 登记常驻层**白名单**保留策略：rail 只显示在 `ui_names` 列出的内容界面，其余界面不显示。
+///
+/// 名单口径（M59·H19 写死）：**进程级**（不区分窗口）、按内容界面的 `.ui` 名**逐字**匹配
+///（与 `#[view]` 里的资源路径同源、**不带 .ui 后缀**），多一个少一个都不报错；某界面若自己在
+/// DSL 里写了 `persistent-layer`，那份声明**压过**本名单 ⇒ 对话框页请优先用 DSL，不要再往这里追加名字。
 ///
 /// 「不显示」同时作用于三链路：①不渲染叠加；②内容内缩让位**取消**（内容铺满整窗、不留白条）；
 /// ③鼠标事件不再发给 rail。与 [`exclude_persistent_on`] **互斥**、后设覆盖先设；未登记任何
@@ -592,6 +605,87 @@ where
     F: FnMut(&mut T),
 {
     WidgetFactory::with_widget_by_id_in_view::<T, F>(view_id, id, f)
+}
+
+// ==================== 进程内事件注入（M62·H22，advice.md §29-1） ====================
+
+/// M62·H22（advice §29-1）：把 `.ui` 里写的字符串 `id:` 换成事件派发用的**数值 widget id**
+///（转发 [`WidgetFactory::dsl_widget_id`]）。主表件与宿主内部件（Dialog 内、Tab 页内、
+/// ScrollView 内、Splitter 面板内）同样可寻址，口径与 [`with_widget_by_id`] 的寻址一致。
+///
+/// 它是 [`trigger_widget_event`] 的前置入口：拿到一次数值 id 后可以反复用（同一视图未重建前
+/// 不变），比每条注入都重走一次下钻便宜。无人值守回归更直接的写法是直接用
+/// [`trigger_widget_event_by_id`]。
+pub fn widget_id_by_dsl_id(view_id: ViewId, id: &str) -> Option<u64> {
+    WidgetFactory::dsl_widget_id(view_id, id)
+}
+
+/// M62·H22（advice §29-1）：**进程内**派发一次已注册的事件回调，不经系统输入队列
+///（转发 [`WidgetFactory::trigger_event`]，与鼠标点击汇在同一个派发入口）。
+///
+/// 为何需要它：向窗口 `PostMessageW(WM_MOUSEMOVE / WM_LBUTTONDOWN / WM_LBUTTONUP)` **不会**
+/// 触发任何 `@click` 回调（框架只收平台送进来的真实输入），而 `SendInput` 那条路必须把窗口
+/// 置前、会真实移动用户的鼠标 ⇒ 后台 / 无头桌面的界面回归做不到。本接口把「已接线的回调」
+/// 直接递进回调体系，不依赖前台、不动鼠标。完整口径见 `documents/ui_automation.md`。
+///
+/// ⚠ **它只跑回调，不重做鼠标那一段机械过程**：不做坐标命中、不向上冒泡给祖先、不会先翻
+/// 组件自身交互态（故 `CheckBox` / `Switch` 的勾选态不会变、`Button` 不会经 pressed 态）、
+/// `event.value` / `item` / `item_index` 全为空（需要这些请自己造 `Event` 走
+/// [`WidgetFactory::dispatch_event`] 那条公开入口）。需要「点哪一格」的语义请把下标写进
+/// 业务自己的入参，或干脆按数值 id 逐项注入。
+///
+/// 返回 `false` = 视图不存在 / 该件未注册这一事件的回调（后者与真实鼠标同样不会跑回调）。
+pub async fn trigger_widget_event(view_id: ViewId, widget_id: u64, event_type: EventType) -> bool {
+    WidgetFactory::trigger_event(view_id, widget_id, event_type).await
+}
+
+/// M62·H22（advice §29-1）：[`trigger_widget_event`] 的 DSL id 版，按 `.ui` 里写的 `id:` +
+/// 事件类型直接注入一次回调（转发 [`WidgetFactory::trigger_event_by_dsl_id`]）。
+///
+/// 与 [`with_widget_by_id_in_view`] 同样只查**该视图**的注册表，避免多视图 Include 同一 `.ui`
+/// 时命中陈旧那份。语义边界与返回值口径同 [`trigger_widget_event`]。
+/// ```ignore
+/// // 登录后自动跑一次「查设备」：无需置前窗口、不碰用户鼠标
+/// global_api::trigger_widget_event_by_id(view_id, "query_btn", global_api::EventType::Click).await;
+/// ```
+pub async fn trigger_widget_event_by_id(view_id: ViewId, id: &str, event_type: EventType) -> bool {
+    WidgetFactory::trigger_event_by_dsl_id(view_id, id, event_type).await
+}
+
+// ==================== Table 几何查询（M45·H5，advice §9-1）====================
+
+/// M45·H5（advice §9-1）：按 DSL `id` **只读**查询表格单元格的屏幕矩形（转发
+/// [`WidgetFactory::table_cell_rect`]）。
+///
+/// 为什么需要它：DSL 里的 `Column width` 是**比例而非像素**（列总宽小于容器宽时被等比
+/// 撑满），按字面值算出的 x 根本点不中；以前既无文档也无入口可验证，只能靠截图反推。
+/// 本函数返回的是拉伸后的实际生效几何，与 `Table::render_cell_*` / `Label::render` 日志
+/// 以及鼠标点击坐标同一坐标系（逻辑像素）。
+///
+/// `None` = 未找到该 id 的 Table，或该格当前不可见（下标越界 / 属折叠组）。
+/// 只读、不标脏、不逼出重绘（区别于 [`with_widget_by_id`]）。
+/// ```ignore
+/// if let Some(r) = global_api::table_cell_rect("log_table", 3, 4) {
+///     tracing::debug!("操作列格: x={} y={} w={} h={}", r.x, r.y, r.width, r.height);
+/// }
+/// ```
+pub fn table_cell_rect(id: &str, row: usize, col: usize) -> Option<crate::component::widget::table::TableCellRect> {
+    WidgetFactory::table_cell_rect(id, row, col)
+}
+
+/// M45·H5（advice §9-1）：按 DSL `id` 取出表格**拉伸后实际生效**的各列宽（转发
+/// [`WidgetFactory::table_column_widths`]）。顺序与 DSL 声明一致（含锁定列）。
+/// `None` = 未命中该 id 的 Table（空表为 `Some(vec![])`）。行步进/行高直接读
+/// [`Table::row_pitch`](crate::component::widget::table::Table::row_pitch) 等同出口。
+pub fn table_column_widths(id: &str) -> Option<Vec<f32>> {
+    WidgetFactory::table_column_widths(id)
+}
+
+/// M45·H5（advice §9-1）：按 DSL `id` 只读查询某数据行的顶缘屏幕 y（含表头带高与纵向滚动偏移）。
+/// `None` = 未命中该 id 的 Table，或该行当前不在可见槽位（折叠组/越界）。
+pub fn table_row_y(id: &str, row: usize) -> Option<f32> {
+    WidgetFactory::peek_widget_by_id::<crate::component::widget::table::Table, _, _>(id, |t| t.row_y(row))
+        .flatten()
 }
 
 /// 按 DSL 字符串 `id` 命中一个 Tree 并执行回调（转发 [`WidgetFactory::with_tree_by_id`]）。
@@ -1489,9 +1583,34 @@ pub async fn pick_save_path(title: &str, default_name: &str, filters: &[(&str, &
     crate::platform::pick_save(title, default_name, filters).await
 }
 
-/// 把字节写到 [`pick_save_path`] 返回的目标。失败返回 `false`。
-pub async fn write_file(target: &str, bytes: &[u8]) -> bool {
+/// 把字节写到 [`pick_save_path`] 返回的目标。
+///
+/// **M44·H4（advice §8）**：`Result<(), String>` 而非 `bool` —— `Err` 串自带类别
+/// （权限 / 路径不存在 / 磁盘满 / 被占用）与 OS 原文，可直接上屏提示。
+pub async fn write_file(target: &str, bytes: &[u8]) -> Result<(), String> {
     crate::platform::write_file(target, bytes.to_vec()).await
+}
+
+/// 读取 `path` 的**字节**（与 [`write_file`] 对称，M44·H4/advice §8）。
+///
+/// `pick_file` 只能拿到路径、却没有对应的读入口，业务因此被迫自己 `std::fs` —— 而 `std::fs`
+/// 在 wasm 不存在，等于把业务代码钉死在桌面端。本接口把这一环收回框架侧，四端同一口径：
+///
+/// - **桌面**：读真实文件系统（`pick_file` 返回的绝对路径直接可用），读不到再回落动态资源表；
+/// - **Web / Android / iOS**：`pick_file` 返回的是字节已注册进动态资源表的 `picked://...`，
+///   本接口即从该表取回；传真实路径会得 `Err`（沙箱内根本读不到），文案会说明这一点。
+///
+/// 文本导入（CSV / JSON / 配置）请用 [`read_text`]，它带 UTF-8 解码失败的可处置提示。
+pub async fn read_file(path: &str) -> Result<Vec<u8>, String> {
+    crate::platform::read_file(path).await
+}
+
+/// 读取 `path` 并按 UTF-8 解码为文本（M44·H4/advice §8，[`read_file`] 的文本专用入口）。
+///
+/// 非 UTF-8 内容的错误串自带处置建议：Excel 在中文 Windows 上「另存为 CSV」默认存 GBK，
+/// 若不分开提示，用户只会看到一个没头没尾的「无效参数」。
+pub async fn read_text(path: &str) -> Result<String, String> {
+    crate::platform::read_text(path).await
 }
 
 /// 按 `mode`（[`FileDialogMode::Open`] / [`FileDialogMode::Directory`] / [`FileDialogMode::Save`]）
@@ -1514,9 +1633,73 @@ pub async fn open_native_multi(title: &str, filters: &[(&str, &[&str])], multipl
     crate::component::widget::file_dialog::open_native_multi(title, filters, multiple).await
 }
 
-/// 把字节写到 [`open_native`] 以 `Save` 模式拿到的目标路径。失败返回 `false`。
-pub async fn save_bytes(target: &str, bytes: Vec<u8>) -> bool {
+/// 把字节写到 [`open_native`] 以 `Save` 模式拿到的目标路径。
+///
+/// **M44·H4（advice §8）**：`Result<(), String>`，语义与 [`write_file`] 完全一致。
+pub async fn save_bytes(target: &str, bytes: Vec<u8>) -> Result<(), String> {
     crate::component::widget::file_dialog::save_bytes(target, bytes).await
+}
+
+// ==================== 图片缓存失效（M60·H20，advice.md §27） ====================
+
+/// 失效**某一张**图片的框架缓存，返回摘掉的条目数（0 表示该路径本来就没缓存过）。
+///
+/// 为什么需要它：`Image { src }` 的解码缓存与缩放缓存都**只认路径串**，不看 mtime /
+/// 字节数 ⇒ 「把 `avatar.png` 原地覆盖成另一张图」后界面**仍显示旧图**（advice.md §27）。
+/// 写完文件的业务侧必须紧跟着调一次本接口，否则要么换文件名（把旧图永久留在缓存里），
+/// 要么重启进程。
+///
+/// ```ignore
+/// global_api::save_bytes(&path, &png).await?;
+/// global_api::invalidate_image_cache(&path);       // 同名覆盖后必调
+/// // 屏上已有的 Image 控件还需重新回推一次 src 才会取新图（见下）
+/// ```
+///
+/// ⚠ 只清**全局两张表**，不动已在屏上的 `Image` 控件（它们的解码/缩放缓存是 per-widget 的）：
+/// 失效后要让界面真的变新，需再 `set_src` 一次或让 `src: "{{…}}"` 绑定回推一次。
+/// 若该路径此刻正在后台解码（见 [`image_is_decoding`]），无需重复触发——解码线程自己会补一次。
+pub fn invalidate_image_cache(path: &str) -> usize {
+    crate::common::asset_image::invalidate(path)
+}
+
+/// 失效**某个目录下**的全部图片缓存（`\` 与 `/` 等价，尾部分隔符可写可不写），返回条目数。
+///
+/// 适合「整批导出 / 批量替换资源」。前缀为空是**安全空操作**（返回 0 并 `warn`）——
+/// 要清全部请用 [`clear_image_cache`]。
+pub fn invalidate_image_cache_prefix(dir: &str) -> usize {
+    crate::common::asset_image::invalidate_prefix(dir)
+}
+
+/// 清空**全部**图片缓存（解码 + 缩放 + 失败告警去重登记），返回条目数。
+///
+/// 面向「换皮肤 / 切资源包」这类一次性动作；单张图请优先 [`invalidate_image_cache`]。
+pub fn clear_image_cache() -> usize {
+    crate::common::asset_image::clear_all()
+}
+
+/// 当前**已缓存**的图片路径清单（排序）：诊断用，用于确认「哪张图还留着旧解码结果」。
+pub fn image_cache_paths() -> Vec<String> {
+    crate::common::asset_image::cached_paths()
+}
+
+/// 解码缓存当前占用字节数：诊断用（预算 64 MB，超预算按 FIFO 淘汰，见 `asset_image`）。
+pub fn image_cache_bytes() -> usize {
+    crate::common::asset_image::cache_bytes()
+}
+
+/// 该路径此刻是否**正在**后台解码（非 Web 才有真实含义，Web 恒为同步解码 ⇒ `false`）。
+///
+/// 失效后若想立刻让屏上的图变新，先看这个：为 `true` 说明已有线程在解、它结束前会自己
+/// 补一次并唤醒重绘；为 `false` 才需要业务侧重新回推 `src`。
+#[cfg(not(target_arch = "wasm32"))]
+pub fn image_is_decoding(path: &str) -> bool {
+    crate::common::asset_image::is_decoding(path)
+}
+
+/// Web 侧无后台解码线程（[`image_is_decoding`] 的占位实现），恒 `false`。
+#[cfg(target_arch = "wasm32")]
+pub fn image_is_decoding(_path: &str) -> bool {
+    false
 }
 
 // ==================== 文本测量 measure_text（M35·P4） ====================

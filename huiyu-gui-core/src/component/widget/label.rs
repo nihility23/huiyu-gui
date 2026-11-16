@@ -279,7 +279,9 @@ impl Label {
             return;
         }
         
-        tracing::debug!("Label::render called: x={}, y={}, w={}, h={}, text='{}'", 
+        // M45·H5（advice §9-3）：与 `Button::render` 同口径带上 view/window 归属（详见其注释）。
+        tracing::debug!("Label::render called: {} x={}, y={}, w={}, h={}, text='{}'", 
+                       crate::ui::widget_factory::render_scope_tag(),
                        self.x, self.y, self.width, self.height, self.text);
 
         let _theme = crate::theme::get_theme();

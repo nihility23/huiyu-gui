@@ -292,6 +292,20 @@ Table {
 - 拖拽调宽只改组件内部的列宽状态（不回写 `data:` 行模型、不派发 `@drop`）；要持久化列宽请自行读 `get_columns()` 保存。
 - 表头带右缘热区优先于「列拖改序 / 行拖分组」：命中热区时不起拖列。
 
+#### `width` 是比例，不是最终像素（列宽自适应规则）
+
+解析完列后框架调一次 `balance_column_widths(表宽)`，规则如下：
+
+| 条件 | 行为 |
+|------|------|
+| 各列 `width` 之和 **< 可用宽** | 按比例 `scale = 可用宽 / 声明总宽` **等比放大每一列**，放大后逐列再钳进 `[min-width, max-width]` |
+| 各列 `width` 之和 **≥ 可用宽** | **完全不拉伸**，保持声明值，溢出部分转为横向滚动范围 |
+| 启用 `selectable` | 可用宽 = 表宽 - `checkbox-width`（选择列 gutter），且**首列起点右移一个 gutter** —— 算命中点时两处都要带上 |
+
+- 富余宽度是**均摊给所有列**的，**不是**补给最后一列；所以「最后一列自动撑满」这种预期在这里不成立。
+- 只有**一轮**分摊：某列被 `max-width` 夹住后，它吃不下的那段**不会**二次分给别的列，表右侧可能留有空白（当前口径）。
+- 结论：按 DSL 字面 `width` 累加出来的列起点与屏幕上的位置**通常不相等**。要拿真实几何请用下一节的只读查询入口，或在 TEXT 级日志里看 `Table[<id>] 列宽自适应:` 那一行（含 `scale` 与拉伸后的各列实际宽度）。
+
 ### 超长文本省略与悬浮显示全文
 
 默认列渲染（未使用 `TableRowLayout` 行模板）自动处理溢出：文本宽于 `列宽 - 左右内边距` 时截断并以 `…` 结尾，**鼠标悬停该格**时在表格内浮层显示全文（最长不超过表宽，放不下时翻到格子上下方并贴表格边缘钳制）。
@@ -671,6 +685,51 @@ Table 同样声明自身为**同源默认落点**：只写一行 `draggable: tru
   单元格移动/编辑的方向键等仍由 Table 自身既有逻辑承担（本里程碑不接管）。
 - **无障碍**：默认 `role=table`；行/单元格级语义未展开（超出 M33 最小集）。可写 `accessible-name`/`accessible-role`/`accessible-hidden`。
   见 [键盘焦点导航](focus_navigation.md)・[无障碍](accessibility.md)。
+
+## 单元格几何查询（外部定位 / 调试取证）
+
+Table 的单元格不是独立组件（默认列渲染直接画在表体上），所以**没有** `x`/`y`/`width` 这类可寻址属性。
+要按行列拿到屏幕矩形，用 `global_api` 的三个只读入口（需给 Table 写 DSL `id:`）：
+
+| 入口 | 返回 | 说明 |
+|------|------|------|
+| `table_cell_rect(id, row, col)` | `Option<TableCellRect>` | 某格的实际矩形；覆盖格回退到其锚点矩形 |
+| `table_column_widths(id)` | `Option<Vec<f32>>` | 拉伸后**实际生效**的各列宽（顺序同 DSL，含锁定列） |
+| `table_row_y(id, row)` | `Option<f32>` | 某数据行顶缘屏幕 y（含表头带高与纵向滚动偏移） |
+
+`TableCellRect` 字段：`x` / `y` / `width` / `height`、`column_width`（锚点列宽）、`row_pitch`（行步进 = 行高 + `row-gap`）、
+`anchor_row` / `anchor_col` / `row_span` / `col_span`（合并信息）、`covered`（本格是否被别的锚点覆盖）。
+
+```rust
+// 回调内：把一枚外部浮层对齐到第 3 行第 2 列
+if let Some(c) = global_api::table_cell_rect("ac_table", 3, 2) {
+    overlay.move_to(c.x, c.y + c.height);   // 挂在该格下方
+}
+```
+
+::: tip 口径
+- 这三个入口**只读**：不会把组件标脏、也不会逼出一帧重绘（区别于 `with_widget_by_id`，后者命中即标脏）。
+- 取值与渲染链**同一批出口**（x 走锁定带 + 横向滚动，y 走表头带 + 行步进 + 纵向滚动，合并区尺寸与合并格绘制同式），
+  所以查询结果就是画面上的位置；有专门的单测守着这条同源性。
+- 返回 `None` **不是错误**，而是「当前不可见」：行列下标越界，或分组态下该行属于已折叠的组。
+- 行下标是**数据行号**。分组态下数据行号 ≠ 视觉行序（组带行占独立槽位、组内按 key 重排），
+  几何已按槽位换算，无需应用侧感知分组。
+:::
+
+## 渲染日志与 view 归属
+
+排查「画面与数据不符」时，日志必须能回答「这一笔是谁、画在哪」。Table 侧的 TEXT 级日志：
+
+| 日志行 | 覆盖 |
+|--------|------|
+| `Table::render_cell_text called` | 默认列渲染的文本格（含截断后**实际绘制**的字符串与矩形） |
+| `Table::render_cell_child called` | `Column` 内自定义单元格子件（带 `child_id` 与模板原始文本） |
+| `Table::render_row_template called` | `TableRowLayout` 整行模板 |
+| `Table[<id>] 列宽自适应` | 拉伸后的实际列宽 / `scale` / 行高 / 行步进 / 表头高 |
+
+所有 `::render called` 系列日志（含 [Label](label.md)、[Button](button.md)）行首都带 `view=<id> window=<id>` 前缀，
+由渲染入口（整树重绘、增量脏件重绘、常驻层重绘）统一注入——多窗 / 多 view 同时存在时靠它分辨这一笔出自哪个视图，
+未接入渲染入口的独立绘制显示为 `view=- window=-`。日志级别为 `debug`，把 log filter 调到 `info` 即整体关闭。
 
 ## 相关组件
 

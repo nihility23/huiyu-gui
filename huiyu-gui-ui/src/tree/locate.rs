@@ -4,6 +4,8 @@
 /// 璁＄畻姣忎釜缁勪欢鐨勪綅缃拰灏哄銆傛敮鎸佸绉嶅竷灞€妯″紡鍜岀獥鍙ｉ厤缃€?
 
 use tracing::{debug, warn};
+use std::collections::HashSet;
+use std::sync::{LazyLock, RwLock};
 use crate::style::gravity::Gravity;
 use crate::tree::tokenizer::{AttrValue, Component};
 
@@ -718,6 +720,25 @@ pub struct WindowConfig {
     /// 由合成器拉伸回原尺寸（Retina 高分屏软路径的「性能档」，代价是文字略软）。
     /// 实际封顶由 core `Window::resize_surface` 应用。
     pub render_scale: f32,
+    /// 铺屏底色（DSL `background-color`）。空串 = 未声明 ⇒ 渲染器铺底回落主题 `background_color`。
+    ///
+    /// M55·H15（advice §21）：这条属性过去在解析期就被丢掉，写了既不生效也不告警（想做
+    /// 「整幅蓝底 + 居中白卡」的登录页只能把底色改写在包裹整页的容器上）。现在它进 `WindowConfig`，
+    /// 由 core `WindowAttr::from_window_config` 解析成 clear color，声明优先、主题兜底。
+    ///
+    /// 此处只原样存字符串、不在 ui 层校验色值：全仓颜色解析只有一处实现
+    /// （core `ui::builder::parse_color`），在这里重复一份关键字表必然漂移。
+    pub background_color: String,
+    /// 常驻层开关（DSL `persistent-layer: auto | none | all`，别名 `dialog: true` ⇒ `none`）。三态：
+    /// - `None`（未声明）⇒ 完全走运行期门控（进程级名单 / 窗口级 API），与改造前逐位一致（零回归）；
+    /// - `Some(false)` ⇒ 本 `.ui` 作为内容界面时**不叠任何常驻层**（对话框窗不凭空长出顶栏）；
+    /// - `Some(true)` ⇒ 强制叠加（压过应用侧黑名单）。
+    ///
+    /// 存在理由（M59·H19，advice §25）：常驻层默认「所有窗口、所有界面都叠」，而应用侧只能按
+    /// 内容界面 `.ui` 名列**进程级**黑名单（`exclude_persistent_on`）——漏一个名字就多一个凭空
+    /// 长出顶栏、内容整体下移一个条带高度的对话框。现在页面自己声明即可，业务无需持有 window_id；
+    /// 生效链口径见 core `ui::persistent_layer::declare_dsl_retention`（由 DSL 解析路径自动回报）。
+    pub persistent_layer: Option<bool>,
 }
 
 impl WindowConfig {
@@ -749,6 +770,8 @@ impl WindowConfig {
             // 注：`derive(Default)` 得到的是 0.0，core `resize_surface` 把 `rs<=0` 与 1.0
             // 同样按恒等处理，故两种构造途径的桌面数值表现一致（零回归）。
             render_scale: 1.0,
+            background_color: String::new(),
+            persistent_layer: None,
         }
     }
 
@@ -880,6 +903,56 @@ impl WindowConfig {
             }
         }
         
+        // 铺屏底色 `background-color`（M55·H15）：`#rrggbb` / `#rrggbbaa` 由词法给出 `Color`，
+        // 带引号或色名写法给出 `String`，两种都收；是否真能解成颜色由 core 那一份解析器定
+        //（解不成会去重告警并回落主题底色，不再静默失效）。
+        for key in ["background-color", "background_color"] {
+            if let Some(v) = component
+                .attributes
+                .get(key)
+                .and_then(|a| match a {
+                    AttrValue::Color(c) | AttrValue::String(c) => Some(c.trim().to_string()),
+                    _ => None,
+                })
+            {
+                if !v.is_empty() {
+                    config.background_color = v;
+                }
+            }
+        }
+
+        // 常驻层开关（M59·H19）：`persistent-layer: none|all|auto`（也接受布尔 `false|true`），
+        // 别名 `dialog: true` ⇒ `none`。两个都写了时以 `persistent-layer` 为准（更具体）。
+        // 非法取值告警后按「未声明」处理，与改造前行为一致（不猜用户想写什么）。
+        if let Some(v) = component
+            .attributes
+            .get("persistent-layer")
+            .or_else(|| component.attributes.get("persistent_layer"))
+        {
+            let parsed = match v {
+                AttrValue::Bool(b) => Some(*b),
+                AttrValue::String(s) => match s.trim().to_lowercase().replace('_', "-").as_str() {
+                    "none" | "off" | "false" => Some(false),
+                    "all" | "on" | "true" => Some(true),
+                    "auto" | "default" => None,
+                    other => {
+                        warn!(
+                            "窗口 persistent-layer 取值 `{other}` 非法，按未声明处理（可用：auto / none / all）"
+                        );
+                        None
+                    }
+                },
+                other => {
+                    warn!("窗口 persistent-layer 需写 `auto|none|all` 或 `true|false`，实际={other:?}，按未声明处理");
+                    None
+                }
+            };
+            config.persistent_layer = parsed;
+        } else if let Some(dialog) = get_bool_attr(component, "dialog") {
+            // `dialog: true` 只是「本窗不叠常驻层」的别名，**不**改系统边框/置底/模态行为。
+            config.persistent_layer = if dialog { Some(false) } else { None };
+        }
+
         config
     }
 
@@ -899,6 +972,24 @@ pub struct WindowDefinition {
     pub config: WindowConfig,
     pub components: Vec<Component>,
     pub layouts: Vec<LayoutResult>,
+    /// 来源 `.ui` 名（已去 `.ui` 后缀，如 `ui/login`）；空串 = 未知。
+    ///
+    /// 存在理由（M56·H16，advice §22）：本结构由 DSL 解析产出，而**哪个文件**产出的它不属于 DSL 内容，
+    /// 故只能由解析调用方（各平台 `load_ui`）盖印。各平台建窗时把它作为内容视图的 `ui_name` 登记，
+    /// 一切「按 ui_name 生效」的运行期接口（常驻层保留名单 `exclude_persistent_on`、`get_id_by_ui_name`、
+    /// 按名开浮层、`register_rail_active_key`）才能命中启动页；旧口径把**窗口标题**当 `ui_name` 登记，
+    /// 名单里的 `"ui/login"` 与视图登记的 `"心电管理系统"` 永远对不上 ⇒ 启动页上这些门控全部静默失效。
+    pub ui_name: String,
+}
+
+impl WindowDefinition {
+    /// 该窗内容视图应登记的 `ui_name`：优先来源 `.ui` 名，未盖印（空）才回落窗口标题。
+    ///
+    /// 回落分支只为「拿不到来源名」的旧调用点保留行为，不是默认路径：正常启动链路一定会带上 `.ui` 名。
+    /// 标题只应填 `view_name`（日志/调试用），不得冒充 `ui_name`。
+    pub fn view_ui_name(&self) -> &str {
+        if self.ui_name.is_empty() { &self.config.title } else { &self.ui_name }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1138,6 +1229,8 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
                 config,
                 components: component.children.clone(),
                 layouts,
+                // 来源 `.ui` 名不属 DSL 内容，由解析调用方（各平台 `load_ui`）事后盖印（M56·H16）。
+                ui_name: String::new(),
             });
         } else {
             let context = LayoutContext {
@@ -2731,18 +2824,21 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                 return size;
             }
 
+            // M57·H17（advice §23）：子件贡献一律经 [`wrap_child_extent`] 取数——过去这里把可用宽高
+            // 丢成写死的 800×600，于是子件的 `match_parent` 在测量期恒得 600（宽恒得 800），
+            // 一个满铺子件就能把 wrap_content 盒顶到 600 高、把同容器其余行推出窗外。
             if dimension == "width" {
                 if tag == "HLayout" {
                     let mut total_width = extra_w + total_space;
                     for child in &children {
-                        let child_width = get_dimension(child, "width", 800.0, 600.0);
+                        let child_width = wrap_child_extent(child, "width", available_width, available_height);
                         total_width += child_width;
                     }
                     total_width.max(0.0)
                 } else {
                     let mut max_width: f32 = 0.0;
                     for child in &children {
-                        let child_width = get_dimension(child, "width", 800.0, 600.0);
+                        let child_width = wrap_child_extent(child, "width", available_width, available_height);
                         max_width = max_width.max(child_width);
                     }
                     (max_width + extra_w).max(0.0)
@@ -2751,14 +2847,14 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                 if tag == "VLayout" {
                     let mut total_height = extra_h + total_space;
                     for child in &children {
-                        let child_height = get_dimension(child, "height", 800.0, 600.0);
+                        let child_height = wrap_child_extent(child, "height", available_width, available_height);
                         total_height += child_height;
                     }
                     total_height.max(50.0)
                 } else {
                     let mut max_height: f32 = 0.0;
                     for child in &children {
-                        let child_height = get_dimension(child, "height", 800.0, 600.0);
+                        let child_height = wrap_child_extent(child, "height", available_width, available_height);
                         max_height = max_height.max(child_height);
                     }
                     (max_height + extra_h).max(50.0)
@@ -2939,6 +3035,55 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
     }
 }
 
+/// `wrap_content` 容器内含「把尺寸交给父」的子件 ⇒ 去重告警表（M57·H17，advice §23）。
+///
+/// 键只取「标签名 + DSL 声明的 `id`/`name` + 轴」，**不含** `Component::id`（那来自解析期计数器，
+/// 同一份 `.ui` 重解一次就换一个 ⇒ 表会无界增长、告警也会刷屏）。口径同 `tokenizer::warn_lex_once`。
+static WRAP_POOL_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// 同一种「`wrap_content` 父 × 满铺/权重子」组合只告警一次；锁中毒源自他线程 panic，接管而非 `unwrap`。
+fn warn_wrap_pool_once(site: String) {
+    let need_warn = WRAP_POOL_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(site.clone());
+    if need_warn {
+        warn!(
+            "M57·H17: 容器声明 wrap_content、子件 {site} 却把该轴尺寸交给父（match_parent/weight）——\
+             这一轴已按子件**内容尺寸**参与测量（不会撑到父可用尺寸），建议子件改定长或容器改定长"
+        );
+    }
+}
+
+/// `wrap_content` 容器测量**单个子件**在该轴上的贡献（M57·H17，advice §23）。
+///
+/// 两条规则：
+/// 1. 子件在该轴写 `match_parent` / `weight` ⇒ **不**把父的可用尺寸当成自己的贡献。
+///    父靠子撑开、子又靠父满铺是循环定义，必须选一边：这里按**内在尺寸**口径退化为该子件
+///    自己的内容尺寸（与 CSS 固有宽度把百分比当 `auto` 同向）。改造前这里拿到的是随手写死的
+///    800×600，于是一个 `height: match_parent` 的 Label 就把 `wrap_content` 行盒顶到 600，
+///    同容器其余行全部被推到窗外（实测症状）。
+/// 2. 其余取值（定长 / 百分比 / 缺省）⇒ 用**真实**可用宽高上下文求解，`width: 50%` 终于按
+///    父实际可用宽折算而不是按 800 折。
+///
+/// 只量「子件给父盒贡献多少」；**落位**侧仍按父盒最终尺寸把 `match_parent` 子件铺满（父宽已
+/// 由内容定下），故不会出现「测量让位、落位又撑爆」的两套口径。
+fn wrap_child_extent(child: &Component, dimension: &str, available_width: f32, available_height: f32) -> f32 {
+    if matches!(child.attributes.get(dimension), Some(AttrValue::MatchParent) | Some(AttrValue::Weight(_))) {
+        let site = match child
+            .attributes
+            .get("id")
+            .or_else(|| child.attributes.get("name"))
+        {
+            Some(AttrValue::String(s)) if !s.is_empty() => format!("{}({s})", child.tag),
+            _ => child.tag.clone(),
+        };
+        warn_wrap_pool_once(format!("{site}:{dimension}"));
+        return calculate_content_size_with_context(child, dimension, available_width, available_height);
+    }
+    get_dimension(child, dimension, available_width, available_height)
+}
+
 /// 无宽高上下文的内容尺寸测量（向后兼容包装器）。
 ///
 /// 两个上下文都传 0 ⇒ 换行档一律判为「无参照系、不换行」，退回单行累加口径（保守但绝不
@@ -3088,6 +3233,47 @@ Window {
         // 未写新枚举 → 均保持 normal，平台层据此回落旧 bool。
         assert_eq!(c.display_mode, "normal");
         assert_eq!(c.window_level, "normal");
+    }
+
+    /// 常驻层开关（M59·H19）：`persistent-layer` 三态解析 + `dialog` 别名 + 非法值告警回落。
+    ///
+    /// 「未写 ⇒ `None`」是本条的**零回归护栏**：既有 `.ui` 一行不改，门控仍完全走运行期那两张表，
+    /// 判定结果与改造前逐位一致；只有显式写了开关的页面才会插到进程级名单之前。
+    #[test]
+    fn window_config_parses_persistent_layer_switch() {
+        let cfg = |dsl: &str| WindowConfig::from_component(&parse_layout(dsl)[0]);
+
+        // ① 未写 ⇒ None（`dialog: false` 也不该凭空产生声明）。
+        assert_eq!(cfg("Window { width: 800 height: 600 }").persistent_layer, None);
+        assert_eq!(cfg("Window { title: \"t\" dialog: false }").persistent_layer, None);
+
+        // ② 关键字三档：大小写 / 下划线别名 / 引号写法都归一（`off`/`false` 与 `none` 同义）。
+        assert_eq!(cfg("Window { persistent-layer: none }").persistent_layer, Some(false));
+        assert_eq!(cfg("Window { persistent-layer: \"NONE\" }").persistent_layer, Some(false));
+        assert_eq!(cfg("Window { persistent-layer: off }").persistent_layer, Some(false));
+        assert_eq!(cfg("Window { persistent_layer: all }").persistent_layer, Some(true));
+        assert_eq!(cfg("Window { persistent-layer: auto }").persistent_layer, None);
+        assert_eq!(cfg("Window { persistent-layer: default }").persistent_layer, None);
+        // 布尔写法直接透传（`false` 被词法给成 Bool，不走字符串分支）。
+        assert_eq!(cfg("Window { persistent-layer: false }").persistent_layer, Some(false));
+        assert_eq!(cfg("Window { persistent-layer: true }").persistent_layer, Some(true));
+
+        // ③ 非法取值 ⇒ 告警后按「未声明」处理（不猜用户想写什么，与改造前一致）。
+        assert_eq!(cfg("Window { persistent-layer: maybe }").persistent_layer, None);
+
+        // ④ 别名 `dialog: true` ⇒ none；二者都写了时 `persistent-layer` 赢（更具体）。
+        assert_eq!(cfg("Window { dialog: true }").persistent_layer, Some(false));
+        assert_eq!(
+            cfg("Window { dialog: true persistent-layer: all }").persistent_layer,
+            Some(true),
+            "persistent-layer 应压过 dialog 别名"
+        );
+
+        // ⑤ 新增字段不得扰动其它窗口属性解析（只多一段分派，不改既有路径）。
+        let mixed = cfg("Window { title: \"对话框\"; width: 640; height: 480; persistent-layer: none }");
+        assert_eq!(mixed.title, "对话框");
+        assert_eq!((mixed.width, mixed.height), (640, 480));
+        assert_eq!(mixed.persistent_layer, Some(false));
     }
 
     /// 多行 Label（`multiline: true` + `width: match_parent` + `height: wrap_content`）的高度
@@ -4040,5 +4226,101 @@ Window { width: 320 height: 220
             (c.x, c.y, c.width, c.height)
         };
         assert_eq!(stretched, (0.0, 0.0, 100.0, 200.0), "match_parent 无余量可分，必须逐位不变: {:?}", stretched);
+    }
+
+    /// M56·H16（advice §22）：启动窗内容视图登记的 `ui_name` 必须是来源 `.ui` 名，不是窗口标题。
+    /// [`WindowDefinition::view_ui_name`] 是各平台建窗时取这个名字的唯一出口，故在此钉住三条口径。
+    #[test]
+    fn window_definition_ui_name_prefers_source_over_title() {
+        // 一份 DSL 开两窗（多窗根）：两条定义都要能拿到同一个来源名。
+        let dsl = "Window { title: \"心电信息管理系统\" width: 400 height: 300 Label { text: \"a\" } } \
+                   Window { title: \"关于\" width: 200 height: 120 Label { text: \"b\" } }";
+        let mut defs = locate_multi_window(&parse_layout(dsl)).windows;
+        assert_eq!(defs.len(), 2, "两个 Window 根应解析出两条窗口定义");
+        // 解析侧无从知道「哪个文件」，故产出时恒为空；空时回落标题 = 旧口径，
+        // 让尚未被启动链路（各平台 `load_ui`）盖印的调用点行为不变（零回归护栏）。
+        assert!(defs[0].ui_name.is_empty(), "locate 侧不得凭空猜测来源名");
+        assert_eq!(defs[0].view_ui_name(), "心电信息管理系统");
+
+        for d in defs.iter_mut() {
+            d.ui_name = "ui/login".to_string();
+        }
+        // 盖印后：`.ui` 名压过标题（常驻层名单 / get_id_by_ui_name 等均按它比对），标题只留给 view_name。
+        assert_eq!(defs[0].view_ui_name(), "ui/login");
+        assert_eq!(defs[1].view_ui_name(), "ui/login", "同文件的第二扇窗也应拿到同一个来源名");
+        assert_eq!(defs[1].config.title, "关于", "盖印不得改写标题");
+    }
+
+    /// M57·H17（advice §23）：`wrap_content` 容器**不得**被子件的 `match_parent` 顶到「写死的可用尺寸」。
+    ///
+    /// 金标症状（申请单详情窗 520x430）：标题行 `HLayout{ height: wrap_content }` 内含
+    /// `Label{ height: match_parent }` ⇒ 测量期拿到随手写死的 800×600，行盒高算成 600、
+    /// Label 落位 `h=600`，同列后续数据行全部落到 y=676~837 ⇒ 窗外，窗内只看得见标题与关闭按钮。
+    #[test]
+    fn wrap_content_box_is_not_blown_up_by_match_parent_child() {
+        let dsl = r#"Window {
+            width: 520
+            height: 430
+            VLayout {
+                width: match_parent
+                height: match_parent
+                padding: 16
+                space: 8
+                HLayout {
+                    width: match_parent
+                    height: wrap_content
+                    Label { id: "m57title" text: "申请单" height: match_parent }
+                    Button { id: "m57close" text: "关闭" width: 64px height: 28px }
+                }
+                Label { id: "m57r1" text: "患者：张三" height: 20px }
+                Label { id: "m57r2" text: "住院号：0001" height: 20px }
+            }
+        }"#;
+        let tree = parse_layout(dsl);
+
+        // ① 测量侧：行盒高只能由内容定（此处 = 子件最大高 28 再贴既有 50 下限），绝不能是 600/430。
+        let row = &tree[0].children[0].children[0];
+        assert_eq!(row.tag, "HLayout");
+        let measured = calculate_content_size_with_context(row, "height", 520.0, 430.0);
+        assert!(
+            (50.0..100.0).contains(&measured),
+            "wrap_content 行盒高应贴内容（带 50 下限），实测 {measured}：{row:?}"
+        );
+        // 满铺子件不贡献可用尺寸 ⇒ 父盒测量结果与可用高大小无关（旧口径下这里会跟着变 600→900）。
+        assert_eq!(
+            measured,
+            calculate_content_size_with_context(row, "height", 1200.0, 900.0),
+            "「父靠子撑、子又靠父铺」必须选一边，不得随上下文漂移"
+        );
+
+        // ② 落位侧：整列必须落在 430 高窗内（旧口径下第一行数据就到 y=624）。
+        let win = &locate(&tree)[0];
+        let col = &win.children[0];
+        let (row_l, _r1, r2) = (&col.children[0], &col.children[1], &col.children[2]);
+        assert!(row_l.height < 100.0, "行盒落位高 {}", row_l.height);
+        assert!(r2.y + r2.height <= 430.0, "数据行出窗：r2 y={} h={}", r2.y, r2.height);
+        // 行内的 `match_parent` 子件仍按父盒（已由内容定下）铺满 ⇒ 落位语义零回归。
+        assert!(
+            (row_l.children[0].height - row_l.height).abs() < 0.5,
+            "标题 Label 应铺满行盒：盒高 {} 件高 {}",
+            row_l.height,
+            row_l.children[0].height
+        );
+    }
+
+    /// M57·H17 零回归护栏：定高容器内的 `match_parent` 子件照旧铺满；
+    /// 而百分比子件在 `wrap_content` 测量期要用**真实**可用宽折算，不再是写死的 800。
+    #[test]
+    fn wrap_content_measurement_uses_real_available_context() {
+        // 定高容器（HLayout 高 100）：子件 `height: match_parent` 仍得 100。
+        let fixed = r#"Window { width: 400 height: 300 HLayout { width: match_parent height: 100px Label { text: "x" height: match_parent } } }"#;
+        let box_layout = &locate(&parse_layout(fixed))[0].children[0];
+        assert!(approx_eq(box_layout.height, 100.0), "容器高应贴声明: {}", box_layout.height);
+        assert!(approx_eq(box_layout.children[0].height, 100.0), "定高容器内的满铺子件应铺满: {}", box_layout.children[0].height);
+
+        // 百分比：可用宽 520 ⇒ 50% = 260（旧口径按写死的 800 折成 400）。
+        let pct = parse_layout(r#"HLayout { width: wrap_content Label { text: "x" width: 50% } }"#);
+        let got = calculate_content_size_with_context(&pct[0], "width", 520.0, 430.0);
+        assert!(approx_eq(got, 260.0), "百分比子件应按真实可用宽折算: got {got}");
     }
 }

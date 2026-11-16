@@ -101,10 +101,60 @@ pub trait FilePickerOps: Send + Sync {
         Box::pin(async { None })
     }
 
-    /// 把字节写入 [`FilePickerOps::pick_save`] 返回的目标。不支持/失败返回 `false`。
-    fn write_file(&self, _target: &str, _bytes: Vec<u8>) -> BoxFuture<bool> {
-        Box::pin(async { false })
+    /// 把字节写入 [`FilePickerOps::pick_save`] 返回的目标。
+    ///
+    /// **M44·H4（advice §8）**：返回类型由 `bool` 改为 `Result<(), String>`。旧的 `bool` 把
+    /// `io::Error` 的原因整个丢掉，业务只能回一句「请确认目标位置可写」；而「无权限 / 路径不存在 /
+    /// 磁盘满 / 被其它程序占用」的处置完全不同。失败串由 [`describe_io_error`] 统一成型（含类别 +
+    /// 路径 + OS 原文），调用方可直接上屏。
+    fn write_file(&self, _target: &str, _bytes: Vec<u8>) -> BoxFuture<Result<(), String>> {
+        Box::pin(async { Err("当前平台不支持写入文件".to_string()) })
     }
+
+    /// 读取 `path` 指向文件的**字节**（与 [`write_file`] 对称，M44·H4/advice §8）。
+    ///
+    /// 动机：`pick_open` 只能拿到**路径**，读内容必须业务自己 `std::fs` —— 而 `std::fs` 在 wasm
+    /// 不存在，业务被迫自己 `#[cfg(target_arch = "wasm32")]` 分叉。有了本槽，读文件与写文件一样平台无关。
+    ///
+    /// 默认实现覆盖四端共有的「虚拟路径」形态：Web/Android/iOS 的 `pick_open` 会把选中文件的字节
+    /// 注册进动态资源表并返回 `picked://...`，故默认直接查该表；查不到即如实报错（绝不假装读空）。
+    /// 桌面覆写为「先读真实文件系统，失败再回落动态表」，因为桌面拿到的是真实绝对路径。
+    fn read_file(&self, path: &str) -> BoxFuture<Result<Vec<u8>, String>> {
+        let path = path.to_string();
+        Box::pin(async move { read_dynamic_asset(&path) })
+    }
+}
+
+/// 从动态资源表取字节（`pick_open` 在 Web/Android/iOS 回投的 `picked://...` 虚拟路径即存在这里）。
+///
+/// 表里没有即说明该路径不是虚拟键、或本平台根本没有可读的字节来源，返回带平台语义的错误串，
+/// 让调用方知道「不是文件为空」而是「读不了」。advice §8。
+pub(crate) fn read_dynamic_asset(path: &str) -> Result<Vec<u8>, String> {
+    huiyu_gui_common::asset::dynamic_asset(path)
+        .ok_or_else(|| format!("当前平台不支持读取该路径的本地文件，或其内容句柄已失效：{path}"))
+}
+
+/// 把 `io::Error` 翻成一句**用户可处置**的中文（M44·H4，advice §8）。
+///
+/// 按 [`std::io::ErrorKind`] 给类别、再附原始 `Error` 文本（Windows/macOS 会带上 OS 的错误描述）：
+/// 前者给人看、后者给排障看。未单列的 kind 走兜底分支，绝不塌成「失败了」三个字。
+///
+/// `allow(dead_code)`：唯一调用点在 `rfd_backend`（门控于 `sys-file-dialog`）内，关掉该特性时本函数
+/// 无人引用；但上面的 trait 文档链接要求它始终可见，故不能一并 `#[cfg]` 掉。
+#[allow(dead_code)]
+pub(crate) fn describe_io_error(action: &str, path: &str, e: &std::io::Error) -> String {
+    let category = match e.kind() {
+        std::io::ErrorKind::NotFound => "路径不存在（或已被移动/改名）",
+        std::io::ErrorKind::PermissionDenied => "权限不足（只读属性、被其它程序占用或被安全软件拦截）",
+        std::io::ErrorKind::StorageFull => "磁盘或存储配额已满",
+        std::io::ErrorKind::InvalidData => "内容不是合法的 UTF-8 文本（Excel 在中文 Windows 上「另存为 CSV」默认存 GBK）",
+        std::io::ErrorKind::AlreadyExists => "同名条目已存在",
+        std::io::ErrorKind::IsADirectory => "目标是目录而非文件",
+        std::io::ErrorKind::NotADirectory => "路径中间有一段不是目录",
+        std::io::ErrorKind::Interrupted => "操作被中断，请重试",
+        kind => return format!("{action}文件失败（{path}）：{kind:?}：{e}"),
+    };
+    format!("{action}文件失败：{category}（{path}）：{e}")
 }
 
 /// Html 组件要展示的内容：外链 URL 或内联 HTML 字符串。
@@ -1237,9 +1287,25 @@ mod rfd_backend {
             Box::pin(async move { d.save_file().await.map(|h| h.path().display().to_string()) })
         }
 
-        fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<bool> {
+        fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<Result<(), String>> {
             let target = target.to_string();
-            Box::pin(async move { std::fs::write(&target, &bytes).is_ok() })
+            Box::pin(async move {
+                std::fs::write(&target, &bytes).map_err(|e| super::describe_io_error("写入", &target, &e))
+            })
+        }
+
+        /// 桌面读真实文件系统；读不到再回落动态资源表（调用方也可能把别处拿到的 `picked://...` 递进来）。
+        fn read_file(&self, path: &str) -> BoxFuture<Result<Vec<u8>, String>> {
+            let path = path.to_string();
+            Box::pin(async move {
+                match std::fs::read(&path) {
+                    Ok(bytes) => Ok(bytes),
+                    Err(e) => match super::read_dynamic_asset(&path) {
+                        Ok(bytes) => Ok(bytes),
+                        Err(_) => Err(super::describe_io_error("读取", &path, &e)),
+                    },
+                }
+            })
         }
     }
 }
@@ -1360,10 +1426,41 @@ pub async fn pick_save(title: &str, default_name: &str, filters: &[(&str, &[&str
     ops.pick_save(title, default_name, filters).await
 }
 
-/// 把字节写到 [`pick_save`] 返回的目标。无后端/失败返回 `false`。
-pub async fn write_file(target: &str, bytes: Vec<u8>) -> bool {
-    let Some(ops) = picker_ops() else { return false };
+/// 把字节写到 [`pick_save`] 返回的目标。
+///
+/// **M44·H4（advice §8）**：`Result<(), String>` 而非 `bool` —— 失败串自带可处置的原因
+/// （权限 / 不存在 / 满盘 / 非 UTF-8），业务侧无需再自己拼一句通用文案。无后端时同样是 `Err`。
+pub async fn write_file(target: &str, bytes: Vec<u8>) -> Result<(), String> {
+    let Some(ops) = picker_ops() else {
+        return Err(format!("当前平台没有可用的文件写入后端：{target}"));
+    };
     ops.write_file(target, bytes).await
+}
+
+/// 读取 `path` 的字节（与 [`write_file`] 对称，M44·H4/advice §8）。
+///
+/// `path` 可以是 [`pick_open`] 回投的虚拟路径（`picked://...`，四端均可读），也可以是桌面
+/// 的真实绝对路径。Web/Android/iOS 上读任意真实路径**不可能**（浏览器沙箱），故返回 `Err`
+/// 并给出一句能说清「为什么不行」的文案 —— 业务据此提示，不必再按 `#[cfg]` 分叉。
+pub async fn read_file(path: &str) -> Result<Vec<u8>, String> {
+    if let Some(ops) = picker_ops() {
+        return ops.read_file(path).await;
+    }
+    // 未注入选择器后端的平台（如 iOS 未接、纯 headless 测试）仍能读动态表里的字节。
+    read_dynamic_asset(path)
+}
+
+/// 读取 `path` 并按 UTF-8 解码为文本（CSV / JSON 这类文本导入的常用入口，advice §8）。
+///
+/// 解码失败给的是**带处置建议**的错误串（见 [`describe_io_error`]），而不是 `InvalidData` 那种
+/// 没头没尾的「无效参数」：Excel 在中文 Windows 上「另存为 CSV」默认存 GBK，是本接口最高频的失败。
+pub async fn read_text(path: &str) -> Result<String, String> {
+    let bytes = read_file(path).await?;
+    String::from_utf8(bytes).map_err(|_| {
+        format!(
+            "读取文件失败：内容不是合法的 UTF-8 文本（{path}）：Excel 在中文 Windows 上「另存为 CSV」默认存 GBK，请在另存时选「CSV UTF-8」"
+        )
+    })
 }
 
 /// 发起异步文件选择：spawn picker future，结果经 [`UiMessage::FilePicked`]
@@ -1405,4 +1502,68 @@ pub fn request_file_pick(token: u64, title: &str, filters: &[(&str, &[&str])], m
         let _ = sender.send(UiMessage::FilePicked { token, paths });
     });
     true
+}
+
+/// M44·H4（advice §8）常驻门禁：文件读写的**错误串质量**。
+///
+/// 本条缺口的实质不是「能不能读写」，而是「失败时业务拿得到什么」——旧 `write_file -> bool` 把所有
+/// 原因塌成一个布尔值，门禁只能断言布尔。故下面三条断言都盯着**文案内容**（类别词必须出现），
+/// 一旦后续重构把 `describe_io_error` 改回 `is_ok()` 式丢弃原因，本模子立即报错。
+///
+/// 只在桌面（`sys-filedialog` 内建 rfd 后端）跑：Web/Android 上 `write_file` 需要真实浏览器/系统
+/// 会话，无法在无头单测里成立（那两端的读路径走 `read_dynamic_asset`，由 `pick_*` 真机取证覆盖）。
+#[cfg(all(test, feature = "sys-filedialog", not(target_arch = "wasm32")))]
+mod file_io_tests {
+    use super::{read_file, read_text, write_file};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// 进程内唯一临时路径（并行测试不互撞）。
+    fn temp_path(tag: &str) -> std::path::PathBuf {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut p = std::env::temp_dir();
+        p.push(format!("huiyu_gui_file_io_{}_{tag}_{n}.tmp", std::process::id()));
+        p
+    }
+
+    /// 写→读闭环：字节与文本两个入口都得原样取回。
+    #[tokio::test]
+    async fn write_then_read_roundtrip() {
+        let path = temp_path("roundtrip");
+        let text = "你好，huiyu-gui\r\nname,value\r\nacg,1\r\n";
+        write_file(path.to_str().unwrap(), text.as_bytes().to_vec())
+            .await
+            .expect("write_file 应成功；失败串必须带可处置的原因");
+
+        let bytes = read_file(path.to_str().unwrap()).await.expect("read_file 应读回刚写的字节");
+        assert_eq!(bytes, text.as_bytes());
+        assert_eq!(read_text(path.to_str().unwrap()).await.unwrap(), text);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 路径不存在时，错误串要说出**类别**（而不是一个布尔或一句「失败」）。
+    #[tokio::test]
+    async fn missing_file_error_names_the_category() {
+        let path = temp_path("missing");
+        let _ = std::fs::remove_file(&path);
+        let err = read_file(path.to_str().unwrap()).await.expect_err("不存在的路径必须 Err");
+        assert!(
+            err.contains("不存在") || err.contains("不支持"),
+            "错误串应给出可处置的类别（路径不存在 / 本平台读不了），实得：{err}"
+        );
+        assert!(err.contains(path.to_str().unwrap()), "错误串应带上出问题的路径，实得：{err}");
+    }
+
+    /// 非 UTF-8 内容（Excel 中文 Windows「另存为 CSV」默认 GBK）必须报出编码原因与处置建议。
+    #[tokio::test]
+    async fn read_text_explains_non_utf8() {
+        let path = temp_path("gbk");
+        // 「心电」的 GBK 编码：对 UTF-8 而言是非法序列
+        std::fs::write(&path, [0xD0, 0xC4, 0xB5, 0xE7]).expect("测试夹具写盘失败");
+        let err = read_text(path.to_str().unwrap()).await.expect_err("非 UTF-8 必须 Err");
+        assert!(err.contains("UTF-8"), "应点明编码问题，实得：{err}");
+        assert!(err.contains("GBK"), "应给出 GBK/另存为 CSV UTF-8 的处置建议，实得：{err}");
+        let _ = std::fs::remove_file(&path);
+    }
 }

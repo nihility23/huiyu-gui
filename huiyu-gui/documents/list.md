@@ -76,6 +76,8 @@ List {
 | :clicked 块 | 条目选中（锁定）背景（background-color） | — | 颜色值 | — |
 | elide | **行内 Label 文本**超行宽时的省略号方向（单行，与 Label 同源） | string | start / middle / end / none | none |
 | max-lines | 行内 Label 文本最多行数（`0`=不限；行标签单行，`>0` 时截断、按 elide 加 `…`） | number | ≥ 0 | 0 |
+| empty-text | 空数据时画在内容区中央的一行提示文案（纯空白视为未写） | string | — | 不写 = 不画 |
+| demo-when-empty | 空数据时是否兜底画 5 行行模板**预览**（仅供文档 / 设计期看排版，见下） | bool | `true` / `false` | `false` |
 
 ## 行分隔线与边框
 
@@ -121,6 +123,35 @@ List { item-height: 44px row-gap: 6px row-line: true row-line-color: #ebeef5 ...
 | 点击缝隙 | 算作上一行的延伸，不会点不动 |
 
 负值会被忽略（会让行互相压盖并破坏命中反算）。未写 `row-gap` 时行为与旧版完全一致。
+
+## 空数据（empty-text / demo-when-empty）
+
+M53·H13（advice §19）。**空数据默认画 0 行**，与 Table / Tree 的空态口径一致：
+
+```qml
+// 空结果显示一行居中提示（占位色，字号 14）
+List { data: {{rows}} empty-text: "暂无未读消息" item-height: 44px }
+```
+
+改造前的口径是「无数据 + 有行模板 ⇒ 无条件兜底画 5 行」，而行模板的字段插值在 `data` 为空时
+整段跳过 ⇒ 这 5 行画的是**模板字面量本身**，实测表现为列表里 5 行「`$info　$time`」，
+带行线与悬停高亮，看着像乱码、也像开发残留，用户会当成真消息。
+
+| 写法 | 空数据时的表现 |
+|------|----------------|
+| 什么都没写 | 0 行：铺底 + 外框照旧（界面不因空数据掉框），不画任何文字，不出现滑块 |
+| `empty-text: "…"` | 0 行 + 内容区正中一行提示；`empty-text` 只在行数为 0 时参与，有数据时一笔不画 |
+| `demo-when-empty: true` | 画 5 行行模板预览（文档示例 / 设计期看排版用），行高、命中、悬停与绘制同口径 |
+
+::: warning `demo-when-empty` 会把模板源码画上屏
+那 5 行没有数据可插值，屏上看到的就是 `$info` / `{{name}}` 这类标记原文。它是**显式**的开发预览
+开关，真机数据驱动的页面不要写；要给空数据留内容，请用 `empty-text`（或业务自己灌一行占位数据，
+但那样分页与选中都会把这行算作真实条目）。
+:::
+
+门禁测试（`list.rs`）：`empty_data_draws_no_rows_and_never_leaks_template_source`、
+`demo_when_empty_restores_preview_rows_only_when_asked`、
+`empty_text_draws_one_centered_hint_only_for_empty_data`、`dsl_empty_state_attrs_reach_fields`。
 
 ## ListItemLayout（子节点）
 

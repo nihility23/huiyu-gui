@@ -37,6 +37,81 @@ app.run();   // 阻塞直到所有窗口关闭
 | `set_theme` | `pub fn set_theme(&mut self, theme: Theme)` | 设置全局主题实例。 |
 | `set_theme_type` | `pub fn set_theme_type(&mut self, theme_type: ThemeType)` | 按预设类型设置主题。 |
 
+### 2.1 视图的两轴名字：`view_name` 与 `ui_name`（M56·H16）
+
+每个运行期视图（`ViewInfo`）同时挂两个名字，**只有一根轴能用来寻址**：
+
+| 轴 | 内容 | 用途 |
+|----|------|------|
+| `ui_name` | 来源 `.ui` 路径，**不含 `.ui` 后缀**（如 `ui/login`） | 唯一的寻址键：`navigate_to_view`、常驻层保留名单（`retain_persistent_on` / `exclude_persistent_on` 及其 `*_on_window` 变体）、按名开关的浮层与表单 API |
+| `view_name` | 展示名：`Window` 根取 `title`，非 `Window` 根取 `.ui` 名 | 日志 / 调试 / 标题类展示，**不参与**按名寻址 |
+
+启动窗的内容视图也必须按 `.ui` 路径登记 `ui_name`。此前各平台建窗时把**窗口标题**同时填进了两根轴，
+于是启动页成了唯一一处「名单写对了却不生效」的界面——业务只能把标题串也塞进名单来绕（例如
+`exclude_persistent_on(&["ui/login", "心电信息管理系统"])`）。现在 `WindowDefinition` 带上来源 `.ui` 名
+（由 `locate_multi_window` 产出后由各平台 `load_ui` 盖印，因为「来自哪个文件」不属于 DSL 内容），
+建窗时统一经 `WindowDefinition::view_ui_name()` 取用：
+
+```rust
+// 启动页 login.ui（根为 Window，title: "心电信息管理系统"）——现在只需写 `.ui` 名
+WidgetFactory::exclude_persistent_on(&["ui/login"]);
+```
+
+| 写法 | M56 之前 | M56 之后 |
+|------|----------|----------|
+| 名单写 `"ui/login"` | 启动页**不命中**（登记的是标题） | 命中 |
+| 名单写 `"心电信息管理系统"`（标题） | 命中 | **不命中**（标题不再是寻址键） |
+| 改 `.ui` 里的 `title` | 名单跟着一起失效 | 无影响 |
+| 拿不到来源 `.ui` 名的调用点 | —— | `view_ui_name()` 回落 `title`，行为与改造前一致（零回归） |
+
+边界提醒：
+
+- `.ui` 名以 `#[view("x.ui")]` 宏的注册名为准（宏内已 `strip_suffix(".ui")`），**框架不做后缀归一化**——名单里多写一个 `.ui` 就是不命中。
+- 多 `Window` 根的一个 `.ui`（一次产出多条窗口定义）里，每条定义都盖印同一个来源名 ⇒ 它们的启动视图共用该 `ui_name`；要区分请给各窗不同的 `.ui` 文件。
+- 原地导航（`navigate_to_view_in_place`）建出的视图本来就按 `.ui` 名登记，与本节口径一致；改造只补齐了启动路径这条偏差。
+
+> 常驻层（Rail）的门控语义见 [WidgetFactory 视图与组件工厂](widget_factory.md)；门控链为
+> `WidgetFactory::view_ui_name(view_id)` → `is_persistent_retained_for_view(window, view_id)`。
+> 回归用例：`huiyu-gui-ui` 的 `tree::locate::tests::window_definition_ui_name_prefers_source_over_title`（生产端：盖印/回落），
+> `huiyu-gui-core` 的 `ui::persistent_layer::tests::startup_view_gate_addresses_content_by_source_ui_name`（消费端：名单按 `.ui` 路径命中启动页）。
+
+### 2.2 页面自述常驻层开关：门控从两层扩为三层（M59·H19）
+
+§2.1 把「名单写什么才能命中」钉对了，但没回答「谁来写这份名单」。常驻层登记后**默认对所有窗口、
+所有界面叠加**，关掉它只有三条口，分别对应 `ui::persistent_layer::is_retained_for(window, content_ui_name)`
+里按序短路的三层（前一层命中即返回，不再往下）：
+
+| 层 | 入口 | 作用域 | 何时用 |
+|----|------|--------|--------|
+| ① 窗口级 | `WidgetFactory::set_persistent_retained_for_window(window, bool)`、`retain/exclude_persistent_on_window` | 单个运行期窗口 | 弹层窗 / 独立预览窗整窗不要 rail（需持有 window_id） |
+| ② 界面级 DSL | 内容 `.ui` 根写 `persistent-layer: none`（别名 `dialog: true`） | 该 `.ui` 作为内容界面的一切窗口 | **首选**：对话框页自述「不要顶栏」，业务不必持 window_id |
+| ③ 进程级名单 | `WidgetFactory::retain_persistent_on` / `exclude_persistent_on` | 全进程所有窗口 | 批量页面集中管控；**逐字匹配 `.ui` 名、不带后缀**，漏写不报错 |
+
+```rust
+// 改造前（只能进应用装配期的名单，漏一个页就默默多一条顶栏）
+WidgetFactory::exclude_persistent_on(&["ui/apply_case", "ui/history_case"]);
+// 现在：这两行可以删掉，改由 `ui/apply_case.ui` / `ui/history_case.ui` 自己在 `Window` 根写
+//     persistent-layer: none
+```
+
+实现偏差登记（与 advice §25 建议 1 的口径对照）：建议原本要求「框架在建窗时为该窗写 `WINDOW_RETENTION`」，
+但四端建窗入口共 7 处且均需 window_id（Web 甚至没有真实 window_id）。核实**所有门控站点都汇聚到
+`is_retained_for`** 后，改为新增一层「按内容 `.ui` 名」的 DSL 声明表 `DSL_RETENTION`：
+
+- 回报点只有一个 —— [`parse_cache::parse_layout_cached`](../../huiyu-gui-core/src/ui/parse_cache.rs)
+  是全仓唯一同时拿着「来源 `ui_name`」与「已解析 DSL 树」的口子（四端 `load_ui`、`navigate_to_view`、
+  热重载全走它），**解析与缓存命中两条分支都回报**；故四端零平台改动。
+- 语义差别：声明跟着**页面**而不是跟着**窗口**——同一个对话框 `.ui` 不论被 `navigate_to_view` 新开几次窗都一致生效。
+  要按窗细控仍走①（它压过 DSL）。
+- 建议 2（「新建顶层窗默认不叠」）：**未做**。那会把默认值从「全叠」翻成「全不叠」，挨个页面反过来声明，
+  存量工程与示例中心里的 rail 演示当场改观；本条只加一条更具体的关闭口，默认面逐位不变。
+- 解析三态（`WindowConfig::persistent_layer: Option<bool>`）：`None` = 未声明 ⇒ 与改造前完全一致，既有
+  `.ui` 不改一行也不会命中新层（零回归护栏）；非法取值去重 `warn` 后同样按未声明处理。
+
+> DSL 写法、取值词表与完整边界见 [Container · Window 常驻层开关](container.md)。
+> 回归用例：`huiyu-gui-ui` 的 `tree::locate::tests::window_config_parses_persistent_layer_switch`（解析侧），
+> `huiyu-gui-core` 的 `ui::persistent_layer::tests::dsl_persistent_layer_switch_beats_process_list`（优先级与回报链）。
+
 ## 3. 导航
 
 | 方法 | 签名 | 说明 |
@@ -159,7 +234,69 @@ Web/Android/iOS 入口不调 ⇒ 不适用）：
 
 > 完整口径（argv 分词规则、单实例机制、跨平台可用/降级/不适用、偏差登记）见 [命令行参数与单实例 app-args](app-args.md)。
 
+## 10. `app_main!` 的构建期约束：`cfg(hygui_embedded_assets)` 必须由应用 crate 登记
+
+M47·H7：宏体在 Web/Android/iOS 入口与 `include!` 处使用 `#[cfg(hygui_embedded_assets)]`（置位者为本 crate 的
+`build.rs`，它扫描 `assets/` 生成 `$OUT_DIR/hygui_assets.rs`）。`app_main!` 是 `#[macro_export]` 宏，**展开后的
+代码属于应用 crate**，而 rustc 的 `check-cfg` 登记不跨 crate 继承——在框架 Cargo.toml 里登记一万行也没用。
+应用 crate 未登记时，每次 `cargo build` / IDE 构建都多一条：
+
+```text
+warning: unexpected `cfg` condition name: `hygui_embedded_assets`
+```
+
+后果不只是一行噪声：业务侧无法把 `#![deny(warnings)]` 当 CI 门禁，只能整块 `allow(unexpected_cfgs)` 消音，
+而该 allow 会连带屏蔽将来真正写错的 cfg。
+
+三种合法修法（任选一即可，均以**应用 crate**为作用域）：
+
+| 场景 | 做法 |
+|------|------|
+| `cargo hygui` 脚手架 / `init` 生成的新 crate | 无需处理：模板 `build.rs` 的 `main()` 已**无条件**输出 `cargo::rustc-check-cfg=cfg(hygui_embedded_assets)`（登记与置位分离：没有资源时 cfg 不置位，但名字仍是预期的） |
+| 仓内 crate（可声明 build-dependency）且自带定制 `build.rs` | 在 `main()` 里加一行 `huiyu_gui_build::register_embedded_asset_cfg();`（与 `embed_windows_dpi_manifest()` 同源，设计器即此法） |
+| 不依赖本工具的独立定制 `build.rs` / 不想改脚本 | `build.rs` 里直接 `println!("cargo::rustc-check-cfg=cfg(hygui_embedded_assets)");`，或在该 crate `Cargo.toml` 加：`[lints.rust]` + `unexpected_cfgs = { level = "warn", check-cfg = ['cfg(hygui_embedded_assets)'] }` |
+
+工具侧行为：`cargo hygui <动作>` 每次都会补齐 `build.rs`/`app.manifest`，但**只补缺失、不覆盖已有**（定制脚本归用户）。
+因此当它检测到已存在的 `build.rs` 与 `Cargo.toml` 两处都没登记时，会打印上述三种修法的可执行指引；
+判定按行取「`rustc-check-cfg` 与该 cfg 名同行」或「调用了 `register_embedded_asset_cfg`」，仅在注释里提到名字不算。
+
+> **为什么不改用 cargo feature**：实测（本工具链 rustc 1.98）未声明的 `feature` **值**同样报 `unexpected_cfgs`，
+> 换机制并不消除警告；且 feature 需应用侧手写开关，会丢掉 `build.rs` 对「资源是否存在 / 是否内嵌目标」的自动判定。
+> 故保留 cfg 机制 + 登记约束。
+
+> **另一个常见后果：crate 根本没有 `build.rs`**。此时警告只在带该 lint 的构建里出现，而实质问题更大——
+> Web/Android 产物**不会内嵌任何资源**，运行期取不到图片/字体。补上模板 `build.rs`（跑一次 `cargo hygui init`）即可，
+> 桌面目标不受影响（仍走运行期 `FsAssetProvider`）。
+
 ---
+
+## 11. UI 消息泵的 panic 边界（M52·H12）
+
+四端（桌面 / Android / iOS / Web）的泵都是同一形状：`recv().await → Application::handle_ui_message(..).await`，
+跑在专用的 `huiyu-ui-loop` 线程上、由 `rt.block_on` 驱动。因此**任何**一处 panic 都会把 `block_on`
+连带打死：线程没了、**进程却不退** —— 窗口还在、标题栏还能拖、其他线程照旧跑，但整屏不再重绘
+也不再响应任何点击。更坏的是 panic 会把当时正持着的 `std::sync::Mutex`（widget registry / `Window`）
+污染成 poisoned，于是日志里只剩别处 `unwrap()` 的 `PoisonError` 噪声，真正的元凶被淹没。
+
+`handle_ui_message` 现在就是这条链上**唯一**的 panic 边界（内部实现逐条分发拆到
+`handle_ui_message_inner`，入口签名不变，backend 无需改动）：
+
+| 阶段 | 行为 |
+|------|------|
+|拦住 | `catch_unwind` 包住单次 poll（core 不引 `futures`，组合子就地实现）；panic 过的 future 当场丢弃、绝不重 poll |
+|打全栈 | 框架自装的 panic 钩子在**现场**抓 `Backtrace::force_capture()`（链式保留原钩子），等 unwind 到 catch 点再抓只能抓到「谁在兜底」；默认钩子只在 `RUST_BACKTRACE` 开时打栈，而报障的人往往没开 |
+|继续 | 一条 `tracing::error`（位置 + 载荷 + 栈），泵接着处理下一条消息 |
+|终态降级 | **连续** panic 达 5 次（`PUMP_PANIC_SHUTDOWN`）即视为锁已不可恢复，走 `UserEvent::DestroyWindow` 拆掉全部窗口退出（幂等、只生效一次），而不是留一个点不动的界面 |
+
+::: tip 为什么阈值之后选择关窗而不是继续跑
+单次 panic 被拦住后界面通常还是好的（那一条交互丢了）；而**连续** panic 几乎只有一种成因：
+数据锁已被污染、每条消息都在同一处再崩。此时继续跑只会刷屏，而「不崩屏的冻结」对使用者与
+排障都是最坏组合 —— 宁可退出让日志里那份完整栈去定位。
+:::
+
+业务侧口径：**不要把本边界当成「可以不修 panic」的理由**。降级只保证「现场可见 + 不会僵死」，
+不保证被拦住那一条交互的后续状态一致。组件内的空态 / 越界类 panic 必须在组件自己里兜住
+（例：[Pagination 空数据与越界页码](pagination.md#空数据与越界页码m52h12)）。
 
 ## 相关组件
 

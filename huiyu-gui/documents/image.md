@@ -62,6 +62,72 @@ Image { src: "assets/image/a.jpg" fit: none }   # 原尺寸居中，超出容器
 | scale-down | 在 contain 与原图尺寸之间取较小者 |
 | none | 原始尺寸显示，不缩放，居中；超出显示区域的部分裁剪掉 |
 
+## 图片缓存与热替换（M60·H20，advice §27）
+
+框架为 `src` 路径维护两张**进程级**缓存，都**只认路径串**，不看 mtime / 文件大小：
+
+| 缓存 | 键 | 预算 | 目的 |
+|------|----|------|------|
+| 解码缓存 | 源路径 | 64 MB（超预算按 FIFO 淘汰） | 同一张图被多个控件引用 / 整树重建时只真正解码一次 |
+| 缩放缓存 | (源路径, 目标物理宽高) | 48 MB（同上） | 跨整树重建复用「重采样 + 预乘」位图，二次进入页面近乎零开销 |
+
+于是有一条必然踩到的约束：**把文件原地覆盖成另一张图，界面仍显示旧图**。大图解码成 RGBA8
+可能比文件本身大几十倍（2346×1911 的 PNG：210 KB 文件 → 17.9 MB 位图），所以也别指望
+「每次换个临时文件名」绕过去 —— 那样只是把旧图按 RGBA 全额压在缓存里等 FIFO 回收，
+而且旧路径永远不可能再被命中。
+
+### 失效出口
+
+```rust
+// ① 单张：写完文件后立刻调，路径要和 `src` 里写的**完全同一串**
+let removed = global_api::invalidate_image_cache("assets/image/avatar.png");
+
+// ② 整目录：批量导出 / 换资源包（`\` 与 `/` 等价，尾部斜杠可写可不写）
+global_api::invalidate_image_cache_prefix("assets/image");
+
+// ③ 全部：一次性动作，皮肤整体切换
+global_api::clear_image_cache();
+```
+
+| 出口 | 返回 | 备注 |
+|------|------|------|
+| `invalidate_image_cache(path)` | 摘掉的条目数（解码 0/1 + 该路径各尺寸的缩放条数） | 0 属正常，表示该路径从未成功加载过 |
+| `invalidate_image_cache_prefix(dir)` | 同上 | **空前缀是安全空操作**（返回 0 并 `warn`），要清全部请用 ③ |
+| `clear_image_cache()` | 同上 | 连带清掉「加载失败只 `warn` 一次」的去重登记 |
+| `image_cache_paths()` / `image_cache_bytes()` | 已缓存路径清单 / 解码缓存占用字节 | 诊断用：确认哪张图还留着旧解码结果 |
+
+::: warning 失效只清全局表，不推翻已在屏上的控件
+`Image` 自己还有一份 per-widget 的解码/缩放缓存（`set_src` 换源时才清）。所以同名覆盖的完整
+姿势是「**先失效、再让 `src` 回推一次**」（重新 `set_src`，或把绑定字段赋一个新值触发下发）：
+
+```rust
+global_api::save_bytes(&path, &png).await?;
+global_api::invalidate_image_cache(&path);
+self.avatar_path = path.clone();          // 绑定回推 ⇒ 屏上真的换新图
+```
+
+若该路径此刻**正在后台解码**（`image_is_decoding(&path) == true`），不必再手动触发：解码线程
+发现结果被这次失效作废后会自己补一次并唤醒重绘。失效还带一个副作用 —— 世代号递增，任何
+「解码途中遭遇失效」的在途结果只回给调用方、不回写缓存，免得把覆盖**之前**读到的字节当成新图。
+:::
+
+### 不想被路径缓存管住：按字节喂图
+
+内容每次都不一样的图（二维码、验证码、实时抓帧）本来就不该走路径缓存，请直接喂字节：
+
+```rust
+// 命中后自动标脏宿主 widget，返回是否命中（无需再手动 update_region）
+global_api::with_widget_by_id::<Image, _>("qr", |img| img.load_from_bytes(png_bytes));
+```
+
+`load_from_bytes` 是**正式出口**（不是内部技巧）：它绕开两张全局表、只换本控件的像素，
+但在 UI 线程同步解码，故只适合小图；大图请先在自己的后台线程解好字节再下发，或落盘走
+`src` + 失效。
+
+门禁测试：`asset_image.rs` 的 `same_path_stays_stale_until_invalidate`、
+`invalidate_prefix_clears_only_that_directory`、`decode_cache_evicts_fifo_over_budget`、
+`invalidate_resets_failure_dedup`；`image.rs` 的 `scaled_cache_invalidation_targets_by_path`。
+
 ## 相关组件
 
 - [Label 文本标签](label.md)

@@ -70,6 +70,21 @@ const FONT: f32 = 12.0;
 /// 每页条数下拉浮层的行高与内边距（面板几何/渲染/命中三处共用）
 const SIZE_ITEM_H: f32 = 28.0;
 const SIZE_PAD: f32 = 4.0;
+/// 面板与触发按钮的间距：下挂与上翻取同一值，两个方向看起来是对称的（M54·H14）
+const SIZE_GAP: f32 = 2.0;
+
+/// 浮层视口可用性判定：`(右缘, 下缘)`；任一 ≤0 视为「宿主还没告诉我尺寸」
+///
+/// 窗口尚未收到过 resize 事件（`window_width/height` 还是 0）、或测试探针的 render 直接返回
+/// `(0, 0)` 时，都不能拿这个 0 去夹取面板 —— 否则面板会被「夹」到坐标原点盖住整条分页栏。
+/// 尺寸未知时退回旧口径（锚按钮下沿、不夹取），保证零回归。
+fn overlay_viewport(width: f32, height: f32) -> Option<(f32, f32)> {
+    if width > 0.0 && height > 0.0 {
+        Some((width, height))
+    } else {
+        None
+    }
+}
 
 /// 页码区槽位数（含首尾页与省略号占位）的生效区间
 /// 少于 5 时两个省略号无法对称铺开（1 … x … N 最少需要 5 个槽位）
@@ -206,6 +221,13 @@ pub struct Pagination {
     /// ScrollView 内部件时内容坐标→屏幕坐标的滚动偏移（顶层为 0），用于下拉浮层定锚
     #[bind(skip)]
     pub scroll_offset: f32,
+    /// 本次展开落定的面板矩形（**屏幕坐标** `x, y, w, h`），`None` = 未展开或尚未定锚
+    ///
+    /// Overlay 的绘制/命中闭包在**注册那一刻**捕获几何 ⇒ 上下翻转与夹取必须在那时算定并钉住：
+    /// 事后再按 `elements()` 现算，触发按钮的排版已随展开态变过（active 宽度/箭头字形），
+    /// 绘制与命中就会拿到两份矩形，表现为「看得见却点不中」。收起时清空。
+    #[bind(skip)]
+    size_panel_placed: Option<(f32, f32, f32, f32)>,
     /// 悬停命中的元素索引（handle_move 时刷新）
     #[bind(skip)]
     hover_idx: Option<usize>,
@@ -239,6 +261,7 @@ impl Pagination {
             size_dropdown: true,
             size_expanded: false,
             scroll_offset: 0.0,
+            size_panel_placed: None,
             hover_idx: None,
             jumper_focused: false,
             jumper_text: String::new(),
@@ -247,16 +270,29 @@ impl Pagination {
     }
 
     /// 总页数（至少 1 页）
+    ///
+    /// M52·H12（advice §18）：`total == 0` 与 `page_size == 0` 同档兜底为 1 页。旧实现只兜了后一支，
+    /// 空结果时 `(0 + ps - 1) / ps` 返回 0，与函数自己的文档承诺不符，且直接送 `clamp_current`
+    /// 进 `1.clamp(1, 0)` 即 panic（`min > max`）。
+    ///
+    /// 触发面不止于点击：`total` / `page-size` / `current` 三支 [`Widget::set_attr`] 都会调 `clamp_current`，
+    /// 而那正是 `{{}}` 绑定回灌的入口 ⇒ 「筛选无结果后把 `Vec::len()` 写进 `total`」这一最常见的空态
+    /// 会当场打死 UI 线程、并把 `view_ref` 等锁污染成 `PoisonError`：进程没退、窗口还能拖，但整屏不再重绘
+    /// 也不再响应任何点击（这种「不崩屏的冻结」比直接退出更难排查）。空态不配 panic，从这里兜住。
     pub fn page_count(&self) -> usize {
-        if self.page_size == 0 {
+        if self.page_size == 0 || self.total == 0 {
             return 1;
         }
         (self.total + self.page_size - 1) / self.page_size
     }
 
     /// 夹取当前页到 [1, page_count]
+    ///
+    /// `.max(1)` 是第二道防御：即使日后 `page_count()` 的语义再变（例如给空态开出「0 页」表达），
+    /// 这里也绝不会把 panic 递到 UI 线程上。
     fn clamp_current(&mut self) {
-        self.current = self.current.clamp(1, self.page_count());
+        let max = self.page_count().max(1);
+        self.current = self.current.clamp(1, max);
     }
 
     /// 生成分页元素序列（确定性纯估算布局，从左到右依次排列，垂直居中）
@@ -444,6 +480,10 @@ impl Pagination {
                     if self.size_dropdown {
                         // 下拉模式：点击触发按钮切换展开（调用方据 size_expanded 变化注册/注销 Overlay）
                         self.size_expanded = !self.size_expanded;
+                        if !self.size_expanded {
+                            // 收起即弃掉本次定锚，下次展开按当时的视口重算（M54·H14）
+                            self.size_panel_placed = None;
+                        }
                         return true;
                     } else if s != self.page_size && s > 0 {
                         self.page_size = s;
@@ -597,6 +637,8 @@ impl Pagination {
     pub fn collapse_size_dropdown(&mut self) -> bool {
         if self.size_expanded {
             self.size_expanded = false;
+            // 定锚与展开态同生命周期：不留旧矩形，否则下次展开会复用一份已过期的屏幕坐标
+            self.size_panel_placed = None;
             true
         } else {
             false
@@ -611,18 +653,51 @@ impl Pagination {
             .map(|e| (e.x, e.y, e.w, e.h))
     }
 
-    /// 下拉列表面板几何（**屏幕坐标**）：(x, y, w, h, item_h)
+    /// 按给定视口算定面板几何（**屏幕坐标**）：`(x, y, w, h, item_h)`
     ///
-    /// 面板定锚在触发按钮正下方；内部件按 scroll_offset 把 content 坐标折算成屏幕坐标，
-    /// 与 Select/DatePicker 的 Overlay 定锚口径一致（面板不随内容滚动）。
-    pub fn size_panel_geom(&self) -> (f32, f32, f32, f32, f32) {
+    /// M54·H14（advice §20）：旧实现恒把面板锚在触发按钮**下沿**，既不看窗口下缘也不看父容器。
+    /// 而「表格 + 分页条」的标配排版里分页条就贴在客户区底部 ⇒ 面板（4 项 ≈ 120px）整块掉到屏外，
+    /// 点开只见按钮变箭头、选项一条也看不见，等于这个入口是坏的。
+    ///
+    /// 现在：下方放不下而上方放得下 → 翻到按钮上沿之上；上下都不够（窗口被压得很矮）→
+    /// 夹取进视口（宁可盖住按钮也要让选项可见可点）；x 同理按视口右缘夹取，避免窄窗裁掉选项文字。
+    fn size_panel_rect_in(&self, viewport: Option<(f32, f32)>) -> (f32, f32, f32, f32, f32) {
         let (tx, ty, tw, th) = self.size_toggle_rect().unwrap_or((self.x, self.y, 96.0, CARD_H));
         let screen_ty = ty - self.scroll_offset;
         let n = self.page_size_options.len().max(1) as f32;
         let panel_w = tw.max(96.0);
         let panel_h = SIZE_PAD * 2.0 + n * SIZE_ITEM_H;
-        let panel_y = screen_ty + th + 2.0;
-        (tx, panel_y, panel_w, panel_h, SIZE_ITEM_H)
+        let mut panel_x = tx;
+        let mut panel_y = screen_ty + th + SIZE_GAP;
+
+        if let Some((vr, vb)) = viewport {
+            let above = screen_ty - SIZE_GAP - panel_h;
+            // 下方不足且上方更宽 → 上翻；上方也放不下时先留在下方，再由下面的夹取统一收边
+            if panel_y + panel_h > vb && above >= 0.0 {
+                panel_y = above;
+            }
+            if panel_y + panel_h > vb {
+                panel_y = (vb - panel_h).max(0.0);
+            }
+            if panel_x + panel_w > vr {
+                panel_x = (vr - panel_w).max(0.0);
+            }
+        }
+        (panel_x, panel_y, panel_w, panel_h, SIZE_ITEM_H)
+    }
+
+    /// 下拉列表面板几何（**屏幕坐标**）：(x, y, w, h, item_h)
+    ///
+    /// 面板定锚在触发按钮正下方；内部件按 scroll_offset 把 content 坐标折算成屏幕坐标，
+    /// 与 Select/DatePicker 的 Overlay 定锚口径一致（面板不随内容滚动）。
+    ///
+    /// 展开中（已定锚）直接返回注册时算好的那份：翻转只在注册那一刻算一次，之后
+    /// 绘制/命中/脏区三处复用同一矩形（见 [`Pagination::size_panel_placed`]）。
+    pub fn size_panel_geom(&self) -> (f32, f32, f32, f32, f32) {
+        if let Some((px, py, pw, ph)) = self.size_panel_placed {
+            return (px, py, pw, ph, SIZE_ITEM_H);
+        }
+        self.size_panel_rect_in(None)
     }
 
     /// 命中下拉面板中的某个条数值（屏幕坐标），越界或未落在面板返回 None
@@ -648,12 +723,17 @@ impl Pagination {
                 self.clamp_current();
             }
         }
-        self.size_expanded = false;
+        self.collapse_size_dropdown();
     }
 
     /// 创建每页条数下拉浮层的 Overlay 条目（展开时调用），source_id 为组件在 registry 中的 id
-    pub fn create_overlay_entry(&self, source_id: u64) -> OverlayEntry {
-        let (px, py, pw, ph, ih) = self.size_panel_geom();
+    ///
+    /// `win_w`/`win_h` 是浮层所在视口的逻辑宽高（传 0 = 未知），据此做上下翻转与右/下缘夹取，
+    /// 并把算定的矩形钉进 [`Pagination::size_panel_placed`]，使面板后续的绘制与命中沿用同一份
+    /// 几何（M54·H14）。
+    pub fn create_overlay_entry(&mut self, source_id: u64, win_w: f32, win_h: f32) -> OverlayEntry {
+        let (px, py, pw, ph, ih) = self.size_panel_rect_in(overlay_viewport(win_w, win_h));
+        self.size_panel_placed = Some((px, py, pw, ph));
         let pad = SIZE_PAD;
         // 渲染所需状态快照（面板内容确定，无动态 hover，避免重注册）
         let options = self.page_size_options.clone();
@@ -999,6 +1079,87 @@ mod tests {
         assert!(!pg.size_expanded);
     }
 
+    /// M54·H14（advice §20）：分页条贴在客户区底部时，面板不再整块向下掉出窗口 —— 翻到按钮上方
+    #[test]
+    fn size_panel_flips_above_trigger_when_no_room_below() {
+        let mut pg = Pagination::new(0.0, 560.0, 1400.0, 40.0);
+        pg.page_size_options = vec![10, 20, 50, 100];
+        pg.size_dropdown = true;
+        let (tx, ty, tw, th) = pg.size_toggle_rect().expect("dropdown mode should expose a size trigger");
+        let (px, py, pw, ph, _ih) = pg.size_panel_rect_in(Some((1400.0, 600.0)));
+
+        // 旧口径（永远下挂）在本场景里会把面板顶边推到 600 以下 ⇒ 整块在屏外
+        assert!(ty + th + SIZE_GAP + ph > 600.0, "该场景下方确实放不下（这才是翻转的前提）");
+        assert!(py + ph <= 600.0, "翻转后面板下缘不得越过视口下缘");
+        assert!(py + ph <= ty, "面板应整体落在按钮上沿之上");
+        assert_eq!((px, pw), (tx, tw.max(96.0)), "上翻只动 y，x 与面板宽度不变");
+    }
+
+    /// M54·H14：窗口被压得比面板还矮（上下都放不下）时，宁可盖住按钮也要把面板夹进视口
+    #[test]
+    fn size_panel_clamped_into_viewport_when_both_sides_tight() {
+        let mut pg = Pagination::new(0.0, 60.0, 1400.0, 40.0);
+        pg.page_size_options = vec![10, 20, 50];
+        let (_tx, ty, _tw, _th) = pg.size_toggle_rect().expect("dropdown mode should expose a size trigger");
+        let (_px, py, _pw, ph, _ih) = pg.size_panel_rect_in(Some((1400.0, 100.0)));
+
+        assert!(ty - SIZE_GAP - ph < 0.0, "上翻会顶出视口上缘，本场景上下都不够");
+        assert_eq!(py + ph, 100.0, "应贴视口下缘夹取，而不是留在按钮下方越界");
+        assert!(py >= 0.0, "夹取不得把面板顶边送到负坐标（面板比视口还高时贴顶）");
+    }
+
+    /// M54·H14：靠右停靠的分页条不再把选项文字裁到窗口外（x 按视口右缘夹取）
+    #[test]
+    fn size_panel_clamps_x_into_viewport_right_edge() {
+        let mut pg = Pagination::new(1200.0, 100.0, 300.0, 40.0);
+        pg.page_size_options = vec![10, 20];
+        let (px, _py, pw, _ph, _ih) = pg.size_panel_rect_in(Some((1300.0, 800.0)));
+        assert_eq!(px + pw, 1300.0, "面板右缘应贴齐视口右缘");
+        assert!(px >= 0.0);
+
+        // 同样场景下若没有视口（宽 0 = 未知），x 保持不夹取
+        let (raw_x, _, _, _, _) = pg.size_panel_rect_in(None);
+        assert!(raw_x > px, "未知视口时不得做夹取");
+    }
+
+    /// M54·H14：翻转结果在**注册那一刻**钉住 —— 面板的 bounds、绘制与命中必须共用同一份几何，
+    /// 否则「看得见却点不中」（Overlay 闭包捕获的是注册时的矩形）。
+    #[test]
+    fn overlay_entry_pins_flipped_geometry_for_hit_testing() {
+        let mut pg = Pagination::new(0.0, 560.0, 1400.0, 40.0);
+        pg.page_size_options = vec![10, 20, 50, 100];
+        pg.page_size = 10;
+        pg.size_dropdown = true;
+        pg.size_expanded = true;
+
+        let entry = pg.create_overlay_entry(7, 1400.0, 600.0);
+        let (px, py, pw, ph, ih) = pg.size_panel_geom();
+        assert_eq!(entry.bounds, (px, py, pw, ph), "Overlay bounds 应与钉住的面板矩形一致");
+        assert!(py + ph <= 600.0, "已翻转进视口");
+
+        // 点第二项（20 条/页）：用注册时的屏幕坐标，必须命中并生效
+        pg.handle_overlay_click(px + 4.0, py + SIZE_PAD + ih * 1.5);
+        assert_eq!(pg.page_size, 20, "翻转后面板内选项仍可命中（命中与绘制同源）");
+        assert!(pg.size_panel_placed.is_none(), "收起应清掉定锚，下次展开按当时视口重算");
+    }
+
+    /// M54·H14：尺寸未知（窗口尚未 resize、探针返回 `(0, 0)`）时退回旧口径，不得夹到原点盖住分页栏
+    #[test]
+    fn unknown_viewport_keeps_legacy_anchor() {
+        let mut pg = Pagination::new(0.0, 560.0, 1400.0, 40.0);
+        pg.page_size_options = vec![10, 20, 50, 100];
+        pg.size_dropdown = true;
+        let (gx, gy, gw, gh, _ih) = pg.size_panel_geom();
+
+        let entry = pg.create_overlay_entry(1, 0.0, 0.0);
+        assert_eq!(entry.bounds, (gx, gy, gw, gh), "视口未知时应保持「锚按钮下沿、不夹取」");
+        assert_eq!(pg.size_panel_placed, Some((gx, gy, gw, gh)));
+
+        // 只有已知尺寸才能触发翻转（与上方同一场景对比）
+        let flipped = pg.create_overlay_entry(1, 1400.0, 600.0);
+        assert!(flipped.bounds.1 < gy, "已知视口时应翻到按钮上方");
+    }
+
     /// chips 模式点击某个 chip 直接切换 page_size（不展开下拉）
     #[test]
     fn chips_click_switches_page_size_directly() {
@@ -1224,5 +1385,62 @@ mod tests {
         pg.current = 3;
         pg.pager_count = 9;
         assert_eq!(render(&pg), "1 2 3 4 5 6 7 8");
+    }
+
+    // ---- M52·H12（advice §18）：`total == 0` 不得 panic，空态必须落在「1 页」上 ----
+
+    /// `set_attr("total", "0")` 正是 `{{}}` 绑定回灌的入口：改造前这一步会走进
+    /// `1.clamp(1, 0)`（`min > max`）当场 panic，打死 UI 线程并把 `view_ref` 等锁污染成
+    /// `PoisonError`，表现为「进程还活着、窗口还能拖，但整屏冻结、点击全无」。
+    /// 而「筛选无结果 / 未读全部读完」是最常见的正常态，不是错误态。
+    #[test]
+    fn total_zero_via_binding_attr_does_not_panic() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.set_attr("total", "120");
+        pg.set_attr("current", "7");
+        assert_eq!(pg.page_count(), 12);
+
+        pg.set_attr("total", "0"); // ← 旧实现在这一行 panic
+        assert_eq!(pg.page_count(), 1, "文档承诺「至少 1 页」，空数据也得有一页");
+        assert_eq!(pg.current, 1, "越界的当前页须被夹回 1，而不是停在第 7 页");
+
+        // 另外两支同样走 clamp_current：`page-size` 的 0 非法被忽略，`current` 的 0 被夹回 1
+        pg.set_attr("page-size", "0");
+        assert_eq!(pg.page_size, 10, "page-size 0 非法，应保留原值（否则算页数等于除零）");
+        pg.set_attr("current", "0");
+        assert_eq!(pg.current, 1);
+    }
+
+    /// 第二道防御（`.max(1)`）：`page_size == 0` 这种「非绑定路径写进去的畸形态」
+    /// 也不得让 `clamp_current` 拿到 `max < min`。
+    #[test]
+    fn page_size_zero_also_yields_one_page() {
+        let mut pg = Pagination::new(0.0, 0.0, 400.0, 40.0);
+        pg.page_size = 0;
+        pg.total = 500;
+        assert_eq!(pg.page_count(), 1);
+        pg.current = 9;
+        pg.clamp_current();
+        assert_eq!(pg.current, 1, "拿不到有效页数时只能回退到唯一一页，不得 panic");
+    }
+
+    /// 空态的分页条要「像个单页」：有一张页码卡「1」，且总条数照实显示 0。
+    /// 框架在 `page_count()` 里兜住后，业务侧不必再把 `Vec::len()` 钳成 `max(1)`——
+    /// 钳位会让页面文案变成假数据「共 1 条」（advice §18 表格里那 9 处绕过的根因）。
+    #[test]
+    fn empty_total_lays_out_as_single_page_with_real_count() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.set_attr("total", "0");
+        let els = pg.elements();
+        assert!(
+            els.iter().any(|e| e.kind == PgCell::Page(1)),
+            "空数据也应画出一张第 1 页的页码卡，而不是空白一条"
+        );
+        assert!(
+            els.iter().any(|e| e.text == "共 0 条"),
+            "总条数须保持真实的 0，不得被钳成 1"
+        );
+        pg.set_attr("current", "99");
+        assert_eq!(pg.current, 1, "回灌来一个越界页码时夹回唯一一页");
     }
 }

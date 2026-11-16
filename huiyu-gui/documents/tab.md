@@ -299,6 +299,35 @@ Tab 声明自身为**同源默认落点**，拖动期间总线将放置动作直
 `Widget::inner_dsl_entries` 明细交出（不要求子件覆写 `Widget::dsl_id`），嵌套容器逐层递归覆盖。
 页内件不在脏区体系内，命中后走整帧重绘。
 
+## 页内子件与模型绑定（M50·H10）
+
+页内容不进主注册表，但**三档绑定都已接通**——旧文档只写「不进主注册表、可按 id 寻址」，容易被读成
+「只是寻址方式不同」，而真正要防的误读是「页内写了 `{{}}` 就会跟着模型动」。完整口径按属性类别分三路：
+
+| 写法 | 登记表 | 生效链路 |
+|---|---|---|
+| 非布局属性（`text` / `color` / `src` …）的 `{{字段}}`、`{{表达式}}`、`` `模板` `` | `attr_bindings` | 回灌出口 `WidgetRegistry::set_widget_attr` 主表 miss 后按宿主 `set_inner_widget_attr` 穿透 Tab；页内件不在脏区体系 ⇒ 命中后**整帧重绘** |
+| 集合数据源 `data:` / `options:` / `model:` | `options_bindings` | `set_list_data_any` → `set_list_data_in_tab_control` 下钻各页（Tab / ScrollView / Splitter 三口均已覆盖） |
+| 布局类属性：`width` `height` `x` `y` `weight` `min_*` `max_*` `padding*` `margin*` `space` `gap` **`hidden`**（含条件分支折叠出的 `hidden: 表达式`） | `layout_bindings` | 求值 → 烘回 DSL 组件树 → `locate` → **整树重建**（与主树件同一条路径，故页内件的尺寸/显隐改变会连带重排） |
+
+两条硬约束：
+
+1. **`TabPage` 自身的属性不吃模型绑定**：写在 `TabPage` 上的 `title` / `type` / `hidden` 只按字面量消费，
+   不会登记任何绑定表——该组件 id 没有承接它的 widget，登记只会造出永不命中的死项。要做「按模型显隐
+   整页」请走 `Tab` 宿主的命令式 API（`select_page` / `set_pages_from_data`），或把内容块放在页外用 `hidden` 控。
+2. **页内 `{{field}}` 与 `set_pages_from_data` 的 `vars` 实例化是两套语义**：后者在 `instantiate_template`
+   阶段就把 `{{…}}` 烘成字面值，那条路径上的模板不再参与模型回灌；同一份模板不要混写两种期望。
+
+另需注意：同一命名模板（`TabTemplate` + `type` 键）被多页复用时，各页实例**共享同一批 `id:`** ⇒
+绑定回灌会同时写到所有实例上。需要各页独立数据时用 `data` 驱动页，或给每页的子件写不同 `id:`。
+
+门禁（`widget_factory.rs` 的 `inner_layout_binding_tests`）：`tab_page_layout_attrs_go_to_layout_table`（布局表收、
+属性表不收、字段反查表不污染）、`tab_page_conditional_hidden_expression_is_collected`（条件分支的表达式 `hidden`）、
+`dialog_inner_layout_attrs_share_the_same_channel`（浮层与 Tab 页同一条通道，不再按宿主分叉）、
+`main_tree_layout_binding_is_unchanged`（主树零回归）、`tab_page_inner_widget_receives_scalar_binding`（E2E：绑定重放
+的值确实落到页内件上）、`tab_page_layout_binding_substitutes_into_dsl_tree`（E2E 下游：布局表经生产同款
+`eval_binding_expr` + `substitute_layout_attrs` 烘回组件树，`hidden` 被真实截断判据读出、尺寸烘成具体数值）。
+
 ## id 的生命周期与失效条件
 
 页内 id 遵循「**切页不销毁、移除/换数据才失效**」的口径（门禁

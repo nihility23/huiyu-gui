@@ -102,6 +102,94 @@ Window {
 >
 > 平台边界：`window-level` / `display-mode` 依赖 winit 的多窗口与层级能力。**桌面 / iOS** 完整支持；**Android** 为单窗口 Activity，`window-level` 与 `centered`/`minimized` 无系统语义、静默降级（`fullscreen` 仍可映射全屏 Activity）；**Web** 由浏览器控制窗口，全部为 no-op（不报错）。当前 winit 0.30.13 的 `WindowLevel` 仅 `AlwaysOnBottom / Normal / AlwaysOnTop` 三档，**无 `floating` 及自定义数值档**，写 `floating` 等未支持值会告警回退 `normal`。
 
+#### 铺屏底色（`background-color`，M55·H15）
+
+`Window` 的 `background-color` 决定**渲染器铺底色**（clear color），即「本帧没有被任何组件背景盖住的像素」填什么颜色：根容器 `match_parent` 但未画底的透明 padding 环、`wrap_content` 根未铺满窗口的剩余区、最大化/拖拽 resize 动画期新暴露的条带，都归它管。
+
+```qml
+Window {
+    title: "登录"
+    width: 400px
+    height: 300px
+    background-color: #1e5eb8     # 裸写或加引号均可；3 位缩写由词法展开（#1e5 → #11ee55）
+}
+```
+
+取值口径（与全仓唯一的色值实现 `ui::builder::parse_color` 一致）：
+
+| 写法 | 结果 |
+|------|------|
+| `#rrggbb` / `#rrggbbaa` | 按该色铺底 |
+| 内置英文色名（`red` / `blue` / `gray` / `transparent` …，大小写不敏感） | 按该色铺底 |
+| **未写** | 回落当前主题的 `background_color`（旧行为，逐位不变） |
+| 写错、或给了 `rgb(...)` / `linear-gradient(...)` | 去重 `warn` 一条 + 回落主题底色 |
+
+> ⚠ 三条边界，别按 CSS 直觉猜：
+> - **clear color 只能是纯色**：渐变在组件底色里可用，在这里不可 —— 铺底是一次数值填充，没有着色器路径。
+>   写了渐变不会崩，但会被告警并回落主题色（同一句只刷一条，与图片路径告警同口径）。
+> - **写在最外层容器上仍然优先**：本属性只是「没被盖住时的底」，若铺满整窗（`match_parent`）的最外层
+>   `BoxLayout` / `VLayout` 自己声明了 `background-color`，屏幕上看到的是容器色而不是这里。
+>   即既有事实「整幅底色也可以画在最外层容器上」继续成立，本属性只是补上「不铺满时不再露黑」的另一半。
+> - **alpha 只对 `transparent: true` 的窗有意义**：非透明窗由 OS 按不透明合成，`#1e5eb800` 与 `#1e5eb8` 视觉上等价。
+
+> 生命周期：这条属性在**建窗装配期**解析一次（`WindowAttr::from_window_config`），运行期每帧只做一次数值分支，
+> 不重复解析字符串。因此它和 `borderless` / `window-level` 一样属「建窗期生效」—— `navigate_to_view_in_place`
+> 复用旧窗换内容 ⇒ 底色不变；要换底色须以 `Window` 根视图另开新窗。
+> 与之相对，**没写**这条属性的窗口每次全量绘制都重取主题色，运行时切主题（light/dark/rose）照旧跟随；
+> 写了的窗口不跟随主题 —— 这正是「钉死整幅底色（登录页 / 引导页 / 全屏大图）」的本意。
+
+> 🧪 常驻门禁：`window::window::tests` 的 `dsl_window_background_color_reaches_clear_color`（两种引号形态 +
+> 下划线别名都流到 clear color）、`absent_background_color_keeps_theme_fallback`（未声明不得凭空产生底色）、
+> `clear_color_parsing_edges`（空串 / 色名 / 8 位十六进制 / 渐变 / 非法值，并校验告警去重集合只登记非法值）。
+
+#### 常驻层开关（`persistent-layer`，M59·H19）
+
+常驻导航层（Rail）一旦登记，**默认叠加面是「所有窗口 × 所有界面」**：本 `.ui` 只要作为内容界面装载，
+就会凭空长出那条顶栏、内容沿停靠轴整体内缩一个条带高度。对话框类页面不想要它，过去只能往应用侧的
+进程级黑名单逐字列名（漏一个名字没有任何告警）——本属性把这句话交回**页面自己说**。
+
+```qml
+Window {
+    title: "新建心电记录"
+    persistent-layer: none      # 本页作为内容界面时不叠任何常驻层（对话框窗不再长出顶栏）
+    width: 520px
+    height: 400px
+}
+```
+
+| 取值 | 含义 |
+|------|------|
+| `none`（同义：`off` / `false`） | 本界面**不叠**常驻层，内容按整窗定位、铺满、不让位 |
+| `all`（同义：`on` / `true`） | 本界面**强制叠加**，压过应用侧名单里对它的排除 |
+| `auto` / `default` / **未写** | 未声明 ⇒ 完全走运行期门控，行为与改造前逐位一致（零回归口径） |
+| `dialog: true` | `persistent-layer: none` 的**别名**；只表达「不叠常驻层」，**不**改系统边框 / 置底 / 模态行为 |
+
+优先级三层短路（由 `ui::persistent_layer::is_retained_for` 按序判定，前一层命中即返回）：
+
+1. **窗口级**（运行期按 window_id 显式登记，`set_persistent_retained_for_window` 等）——最具体，压过下面两层；
+2. **界面级 DSL 声明**（本节，`persistent-layer`）——压过进程级名单，是有意的：「本页面不要顶栏」是页面的自述，
+   比应用侧逐字维护一份黑名单更具体；
+3. **进程级名单**（`retain_persistent_on` / `exclude_persistent_on`，默认「全部叠加」）。
+
+> ⚠ 三条边界：
+> - **只在「本 `.ui` 作为内容界面」时参与判定**。写在 rail 自己的 `.ui`（如 `assets/ui/rail.ui`）里不会让
+>   rail 消失——那条 `.ui` 是常驻层本体，门控查的是内容界面的名字。
+> - **同一 `.ui` 多个 `Window` 根**时取**最后一条显式声明**；没写开关的根不会抹掉已写的声明。整份内容里一条
+>   显式声明都没有 ⇒ 摘除旧条目，于是「删掉 `persistent-layer` 那一行 + 热重载」能回到默认回落链。
+> - **声明随解析回报，不是随建窗回报**：登记点在 `ui::parse_cache::parse_layout_cached`（解析与缓存命中两条分支
+>   都回报），故四端零平台改动、`navigate_to_view` 每次新建的对话框窗自动生效；代价是键是内容 `.ui` 名，
+>   而不是 advice 原提议的 window_id（口径对照见
+>   [Application · 2.2 页面自述常驻层开关](application.md)）。
+
+> 业务侧迁移：`.ui` 里写了本行后，应用装配期的 `exclude_persistent_on(&["ui/apply_case", …])` 名单项即可删除
+> （名单仍在，只是不再是唯一出口）。名单本身仍是**进程级、按 `.ui` 名逐字匹配**（不带 `.ui` 后缀），
+> 多一个少一个都不报错。
+
+> 🧪 常驻门禁：`huiyu-gui-ui` 的 `tree::locate::tests::window_config_parses_persistent_layer_switch`
+> （三态 + 别名 + 非法值回落 + 不扰动其它窗口属性）；`huiyu-gui-core` 的
+> `ui::persistent_layer::tests::dsl_persistent_layer_switch_beats_process_list`
+> （DSL 压过进程级白/黑名单、窗口级仍压过 DSL、删掉那一行即摘除、缓存命中分支同样回报、空界面名不入库）。
+
 ### HLayout / VLayout（线性布局）
 
 ```qml
@@ -332,6 +420,30 @@ GridLayout {
 | `wrap_content` | 按内容自适应（布局容器常用） |
 | `0` + `weight` | 配合 `weight` 按比例分配剩余空间 |
 
+#### `wrap_content` 容器内含 `match_parent` / `weight` 子件（M57·H17）
+
+「父靠子撑开、子又靠父满铺」是循环定义，必须选一边。框架选的是**测量让位、落位照铺**：
+
+- **测量子件给父盒贡献多少**时，该轴上的 `match_parent` / `weight` 退化为子件**自己的内容尺寸**
+  （与 CSS 固有宽度把百分比当 `auto` 同向），父盒由内容定高/定宽；
+- **落位**时，`match_parent` 子件仍按父盒的最终尺寸铺满（父盒已由内容定下），语义不变；
+- 其余取值（定长 / 百分比 / 缺省）一律按**真实可用宽高**上下文求解——`width: 50%` 按父实际可用宽
+  折算，而不是按一个写死的基准折。
+
+| 写法 | 结果 |
+|------|------|
+| `HLayout{ height: wrap_content }` + `Label{ height: match_parent }` | 行盒高 = 行内子件的内容高（最大值，另贴 50px 下限）；Label 落位铺满该行盒。**不会**再把同列后续行顶出窗口 |
+| `HLayout{ height: 100px }` + `Label{ height: match_parent }` | 定高容器照旧铺满 ⇒ Label 高 100（零回归） |
+| `HLayout{ width: wrap_content }` + `Label{ width: 50% }` | 按父真实可用宽折；若同时写了 `flex-wrap: true`，整个换行档会被 `flow_wrap_conflicts` 判为互斥退回单行 |
+| 子件 `weight: N` 在 `wrap_content` 父里 | 该轴按内容尺寸参与测量（权重池需要一个有界父盒才成立），另打告警提示 |
+
+这种组合会打一条**进程级去重** `warn`（同一种「子件 + 轴」只报一次）：「这一轴已按子件内容尺寸
+参与测量」——不是错误，但通常意味着声明写拧了，建议子件改定长或容器改定长。
+
+> 🧪 金标：`huiyu-gui-ui/src/tree/locate.rs` 的 `wrap_content_box_is_not_blown_up_by_match_parent_child`
+> （金标症状 520x430 详情窗：测量值不随可用高漂移 + 落位后整列仍在窗内）与
+> `wrap_content_measurement_uses_real_available_context`（定高容器铺满不变 + 百分比按真实上下文折算）。
+
 ## Container Attributes（通用）
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -462,6 +574,7 @@ VLayout {
 - **`justify-content` 写了没反应**：按顺序排查四种情形 —— ① 写在了「不适用清单」那三处（`Table` 列单元格模板、`Splitter` 面板自身分配、`ScrollView` 内的 `GridLayout` / `PathLayout`）；② 写在了 `BoxLayout` / `GridLayout` 上（无主轴）；③ 容器是 `wrap_content`（余量本就是 0）；④ 主轴方向还有 `weight` 子件、或有 `match_parent` 子件（两者都算「余量已有人分」，互斥）。自绘容器的模板与内容区自 M29·G1b 起**已消费**该属性，不再属于排查项。
 - **`gravity` 写在自绘容器上仍不动**：先确认交叉轴**真有余量**。`Tab` 页模板 `VLayout`、`Dialog` / `Splitter` 隐式竖排里**未写 `width`** 的子件默认铺满内容框，`(可用宽 − 子件宽) = 0` ⇒ 任何取值都恒返位移 0。想要摆位就给子件写上一个比内容框窄的 `width`。
 - **`gravity: left|bottom` 写了不响**（已解，M29·G7）：词法器新增 `PipeIdent` 规则将裸写 `ident|ident` 整体取最长匹配、吞成一个 Ident ⇒ 与引号版产出同一 `AttrValue::String`、`gravity` / `justify` 消费口零改动即生效。**唯一仍会静默失效的形态**是 `|` 两侧留了空格（如 `left | bottom`）——空格属分隔符、会打断整体匹配，`left` 与 `bottom` 退化成不生效多值。要么裸写不留空格 `left|bottom`，要么用引号版 `gravity: "left | bottom"`（引号内可含空格，`gravity_pair` 同时按 `|` 与空格切）。该等价性由常驻测试 `composite_gravity_value_bare_form_takes_effect` 钉住。
+- **`wrap_content` 容器把后面的行顶出窗口**（已解，M57·H17）：过去父盒测量不拿真实可用宽高、而是随手写死 800×600，于是一个 `height: match_parent` 的子件就能把行盒顶到 600 高。现按上节「测量让位、落位照铺」处理并附去重告警；若你确实要「行高铺满窗」，把容器 `height` 写成定长或 `match_parent`。
 - **`flex-wrap` 写了没反应**：按顺序排查四种情形（都会静默退回单行、不报错）—— ① 没写 `flex-wrap: true`（缺省就是单行）；② 占流位的可见子件不足 2 件；③ 容器**主轴**方向无界（横排的 `width` / 竖排的 `height` 写成 `wrap_content` 或没写 ⇒ 没有「放不下」的参照系）；④ 任一子件在任一轴用了 `weight` 或 `match_parent`（v1 整容器判互斥，不做每行二次权重池）。另：`flex-wrap` 只对 `HLayout` / `VLayout` 生效，写在 `BoxLayout` / `GridLayout` 上完全不识别。
 - **`col-span` / `auto-fit` / `flow` 写了没反应**：这三组（M29·G3）只由 `GridLayout` 的布局分支消费，按顺序排查 —— ① 父容器不是 `GridLayout`（写在 `HLayout` / `VLayout` / `BoxLayout` 上完全不识别，不报错）；② `auto-fit: true` 但没写 `min-cell-width`（或写成 `0px`）⇒ 整个 `auto-fit` 视同未声明，列数仍取 `columns`；③ 容器宽未定（`wrap_content` 或未写）⇒ 反推退化成单列，看起来像「`auto-fit` 没生效」；④ 显式写了 `rows` ⇒ 它仍是硬规定，`col-span` 装不下时照旧往下溢出（与旧行为一致，不是缺陷）。另：跨格件的尺寸是「格数 × 单元格 + (格数−1) × `space`」，若 `column-width` / `row-height` 给了固定值，跨距按固定值累加而非等分结果。
 
@@ -471,6 +584,7 @@ VLayout {
 - 主引擎同源：`huiyu-gui-ui/src/tree/locate.rs`（`get_padding` / `is_hidden_component`）
 - 对齐与分布的**唯一出口**：`huiyu-gui-ui/src/tree/locate.rs`（`gravity_pair` / `effective_h_align` / `effective_v_align` / `child_h_align` / `child_v_align` / `h_align_shift` / `v_align_shift` / `justify_mode` / `justify_lead_gap` / `translate_result`），词汇表源为 `huiyu-gui-ui/src/style/gravity.rs` 的 `Gravity` 枚举
 - 换行（M29·G2）：`huiyu-gui-ui/src/tree/locate.rs`（`flex_wrap_enabled` / `line_spacing` / `flow_wrap_plan` / `flow_wrap_active` / `flow_children` / `flow_line_uses`）—— 摆放（`calculate_children_layout`）与 `wrap_content` 尺寸估算（`content_size_with_context`）**共用同一份 `flow_wrap_plan`**，两条路径分行必一致，否则盒高与内容分叉即溢出
+- `wrap_content` 子件贡献测量（M57·H17）：`huiyu-gui-ui/src/tree/locate.rs` 的 `wrap_child_extent`（唯一取数入口，内含 `warn_wrap_pool_once` 去重告警）——容器臂四处子件测量均走它，**不得**再往里面传写死的可用尺寸
 - 自绘容器侧的调用面：`layout_util.rs` 的 `h_shift` / `v_shift` / `self_h_align` / `justify` —— 四者只是**参数形态适配的薄转发**，不解析属性值。新增容器要对齐或分布请调这里，**不要**再写一份 `attributes.get("h-align")`
 - 已接入（M29·G1b）：`List` / `Tree` / `Table` 行模板、`Tab` 页模板、`ScrollView` 的 `HLayout` / `VLayout` 内容模板、`Dialog` / `Drawer` / `FloatLayout` 内容区（含隐式竖排的宿主节点）、`Splitter` 面板内容流。每类各有一条「容器 `gravity` 生效」金标钉住（`row_gravity_shorthand_shifts_child_cross_axis`、`page_template_gravity_shifts_child_cross_axis`、`host_gravity_shifts_implicit_flow_children`、`host_and_container_gravity_shift_content_children`、`content_template_gravity_shifts_child_cross_axis` 等）；主轴分布另以两条金标钉住「与主引擎同一道算题」与「与 `weight` 互斥」两条边界（`List` 行模板 `row_justify_content_distributes_main_axis_slack`、`Drawer` 隐式竖排 `host_justify_content_distributes_implicit_flow_slack`）。不适用清单的覆盖面由 `catalog.rs` 的门禁⑭ `every_universal_attr_has_a_consumption_point` 反向追踪
 

@@ -2989,7 +2989,10 @@ impl ScrollView {
                         // 每页条数下拉展开/收起冒泡 Overlay 给 registry（与内部 Select 同路径）
                         if pg.size_dropdown && tid != 0 {
                             if pg.size_expanded && !was_expanded {
-                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(pg.create_overlay_entry(tid)));
+                                // Overlay 画在窗口层，故视口取画布逻辑尺寸（= 窗口尺寸）而非本容器矩形：
+                                // 面板贴底时自动上翻，不再整块掉出客户区（M54·H14）
+                                let (vp_w, vp_h) = render.get_logical_size();
+                                self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(pg.create_overlay_entry(tid, vp_w, vp_h)));
                             } else if !pg.size_expanded && was_expanded {
                                 self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Unregister(tid));
                             }

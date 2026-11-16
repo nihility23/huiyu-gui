@@ -21,7 +21,7 @@ use crate::window::window::Window;
 use huiyu_gui_ui::tree::locate::WindowDefinition;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Once};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize};
 // Web(wasm32)：把本模块（mpsc 通道 / WindowMap RwLock）的 `tokio::` 路径
 // 重定向到 `tokio_with_wasm`，其 sync 原语在单线程 LocalSet 上工作。
 // 原生目标下该行不编译，`tokio::` 仍指向真实 tokio，桌面行为零变化。
@@ -91,6 +91,104 @@ fn function_key_number(key: &Key) -> Option<u8> {
         return Some(n);
     }
     None
+}
+
+/// 泵侧连续 panic 计数（任意一条消息正常处理完即清零）。
+static PUMP_PANIC_STREAK: AtomicUsize = AtomicUsize::new(0);
+/// 连续 panic 达到该阈值即认定界面不可恢复：panic 会把当时正持着的 `std::sync::Mutex`
+/// 污染成 poisoned，之后每条消息都会在同一处再崩 —— 继续跑只是刷屏，故走终态降级拆窗。
+const PUMP_PANIC_SHUTDOWN: usize = 5;
+/// 终态降级只生效一次的闸门（避免拆窗失败后每条消息再拆一遍）。
+static PUMP_SHUTDOWN_STARTED: AtomicBool = AtomicBool::new(false);
+
+// 本线程最近一次 panic 的现场：`(位置, 载荷, 栈)`。
+// 由 [`install_panic_scene_hook`] 在 panic 钩子里写入，由 [`Application::handle_ui_message`]
+// 的拦下分支读出并落成一条 tracing `error`（钩子里直接 `tracing` 不安全：panic 可能源自
+// 日志器自身，会二次 panic 而 abort）。
+// ⚠ 这里必须是普通注释：文档注释挂在 `thread_local!` 宏调用上不会生成任何文档（rustc 直接告警）。
+thread_local! {
+    static PANIC_SCENE: std::cell::RefCell<Option<(String, String, String)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// 安装「在 panic 现场抓栈」的钩子（幂等，且链式保留原有钩子，不抢应用侧的日志器）。
+///
+/// 为什么要在钩子里抓：`Backtrace::force_capture()` 只有站在 panic 发生的那一刻才看得到元凶帧；
+/// 等 unwind 到 `catch_unwind` 处，那段栈已经被拆掉，当时抓到的只是「谁在兜底」。
+/// 而默认钩子只在 `RUST_BACKTRACE` 开启时才打栈，绝大多数现场只有一行 `panicked at …`，
+/// 等于把定位成本丢给报障的人（advice §18 建议 4 要的「至少打全栈」就是这个）。
+fn install_panic_scene_hook() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "<未知位置>".to_string());
+            let message = panic_payload_text(info.payload());
+            // ⚠ 钩子内不得再 panic（二次 panic 直接 abort）；`force_capture` 是 std 自带的
+            // 不 panic 路径（拿不到栈时返回占位文本），故可安全调用。
+            let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+            PANIC_SCENE.with(|slot| *slot.borrow_mut() = Some((location, message, backtrace)));
+            // 链回原钩子：默认钩子的 `panicked at …` 仍照常输出（进 stderr），应用自装的钩子也不被吞。
+            previous(info);
+        }));
+    });
+}
+
+/// panic 载荷 → 可读文本（`&str` / `String` 之外的载荷只报类型标识，不假装能打印出来）。
+fn panic_payload_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        format!("<非字符串 panic 载荷，type_id={:?}>", payload.type_id())
+    }
+}
+
+/// 在 **poll 边界**上拦住 panic 的 future 组合子（语义等同 `futures::FutureExt::catch_unwind`；
+/// core 不引 `futures` 依赖，故就地留这一份最小实现）。
+///
+/// 只能在 poll 上拦：`async fn` 的 panic 发生在被 poll 的期间，而 `catch_unwind` 是同步边界，
+/// 直接 `catch_unwind(|| fut.await)` 写不出（闭包里不能 await）。
+struct CatchPanic<F: std::future::Future> {
+    inner: std::pin::Pin<Box<F>>,
+}
+
+impl<F: std::future::Future> std::future::Future for CatchPanic<F> {
+    /// `Some(输出)` = 正常跑完；`None` = 本次 poll 里 panic 已被拦下（内部 future 随之丢弃，不再 poll）。
+    type Output = Option<F::Output>;
+
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Self::Output> {
+        // `Pin<Box<F>>` 自身 `Unpin`，故 `get_mut()` 无需 unsafe 投影；`F` 也不要求 `Unpin`。
+        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.get_mut().inner.as_mut().poll(cx)));
+        match polled {
+            Ok(std::task::Poll::Ready(value)) => std::task::Poll::Ready(Some(value)),
+            Ok(std::task::Poll::Pending) => std::task::Poll::Pending,
+            Err(payload) => {
+                // panic 过的 future 处于未定义状态（可能已 drop 借用值），故当场报 `Ready(None)`
+                // 把它随组合子一起丢弃，绝不重 poll。
+                log_pump_panic(&payload);
+                std::task::Poll::Ready(None)
+            }
+        }
+    }
+}
+
+/// 把 panic 现场写成一条 `error`（在 catch 点调用，现场来自 [`install_panic_scene_hook`] 的钩子）。
+fn log_pump_panic(payload: &Box<dyn std::any::Any + Send>) {
+    // 钩子未生效（例如 panic 来自其他线程）时退化到当场从载荷取文案，栈位空。
+    let (location, message, backtrace) = PANIC_SCENE
+        .with(|slot| slot.borrow_mut().take())
+        .unwrap_or_else(|| ("<本线程无 panic 现场>".to_string(), panic_payload_text(payload), String::new()));
+    tracing::error!(
+        "UI 消息泵 panic【{}】: {}\n已就地拦下，泵继续处理后续消息。panic 现场栈:\n{}",
+        location,
+        message,
+        backtrace
+    );
 }
 
 /// 应用程序核心结构体（单例模式）
@@ -412,7 +510,52 @@ impl Application {
     /// 异步处理 UI 消息，分发到对应的处理逻辑。
     ///
     /// 供平台 backend 使用（backend 的 UI 消息循环任务调用）。
+    ///
+    /// M52·H12（advice §18 建议 4）：本函数是四端消息泵唯一的 panic 边界。
+    /// 泵跑在 `huiyu-ui-loop` 线程上、由 `rt.block_on` 驱动，**任何**一处 panic 都会
+    /// 把 `block_on` 连带打死：线程没了、进程却不退——窗口还在、标题栏还能拖、其他线程照旧
+    /// 跑，但整屏不再重绘也不再响应点击（观感就是「卡住」，却没有任何崩屏提示）。更坏的是
+    /// panic 会把当时正持着的 `std::sync::Mutex`（registry / `Window`）污染成 `PoisonError`，
+    /// 于是现场里只剩别处 `unwrap()` 的噪声、真正的元凶被淹没。
+    /// 现改成：**拦住 → 打全栈（含 panic 现场的位置）→ 泵继续跑下一条消息**；
+    /// 连续 panic（阈值 [`PUMP_PANIC_SHUTDOWN`]）视为锁已不可恢复，走
+    /// [`shutdown_windows_after_panic`](Self::shutdown_windows_after_panic) 拆窗退出，
+    /// 而不是留一个点不动的界面给使用者（那种「不崩屏的冻结」对排障是最坏组合）。
     pub async fn handle_ui_message(windows: &WindowMap, msg: UiMessage) {
+        install_panic_scene_hook();
+        if (CatchPanic { inner: Box::pin(Self::handle_ui_message_inner(windows, msg)) }).await.is_some() {
+            PUMP_PANIC_STREAK.store(0, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        let streak = PUMP_PANIC_STREAK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if streak >= PUMP_PANIC_SHUTDOWN {
+            // 兜底路径自己再过一次隔离：拆窗途中若撞上被污染的锁再 panic，不能让这条降级把线程打死。
+            let _ = CatchPanic { inner: Box::pin(Self::shutdown_windows_after_panic(windows)) }.await;
+        }
+    }
+
+    /// 泵侧连续 panic 的**终态降级**：拆掉全部窗口。
+    ///
+    /// 走的是既有 OS 侧销毁链（`UserEvent::DestroyWindow` → 主线程 drop `winit::Window` →
+    /// 末窗 `event_loop.exit()`），故本函数自己**基本不碰锁**：只取一次 `try_read` 的窗口 id 快照
+    /// 再发事件，不会在「锁已被 panic 污染」的现场里二次 panic。幂等：只生效一次。
+    async fn shutdown_windows_after_panic(windows: &WindowMap) {
+        if PUMP_SHUTDOWN_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let ids = Self::get_all_window_ids();
+        tracing::error!(
+            "UI 消息泵连续 {PUMP_PANIC_SHUTDOWN} 次 panic，界面已不可恢复：关闭全部窗口（{} 个）退出。\n\
+             请按上面的现场栈修复框架/业务缺陷，不要当「闪退」重试。",
+            ids.len()
+        );
+        for window_id in ids {
+            Self::destroy_window(windows, window_id).await;
+        }
+    }
+
+    /// UI 消息的逐条分发主体（被 [`handle_ui_message`](Self::handle_ui_message) 的 panic 边界包住）。
+    async fn handle_ui_message_inner(windows: &WindowMap, msg: UiMessage) {
         // UI 泵单轮打点（`perf|pump.lag`；单轮超阈另有 warn 级 `perf|pump.stall`，默认可见）。
         // 句柄活到本函数末尾，故回调/渲染被 await 拖住的时长全部计入——「回调是否拖住了泵」
         // 这一问的直接读数。故意插在 `match msg` 之前：`kind_name` 需要 msg 尚未被 move。
@@ -527,7 +670,8 @@ impl Application {
                         }
                     }
                     // 复用全量重绘路径；async fn 自递归必须装箱（否则 future 尺寸无穷）。
-                    Box::pin(Self::handle_ui_message(windows, UiMessage::RenderRequest(target))).await;
+                    // 走 `_inner`：本就在 panic 边界内，绕外层再包一层只会把一次 panic 记成两次。
+                    Box::pin(Self::handle_ui_message_inner(windows, UiMessage::RenderRequest(target))).await;
                 }
             }
             UiMessage::NotificationTick => {
@@ -883,6 +1027,14 @@ impl Application {
                                     if let Some(window) = windows_write.get(&actual_window_id) {
                                         let mut win = window.lock().unwrap();
                                         win.view_id = Some(new_view_id);
+                                        // 原地导航复用同一个 OS 窗口 ⇒ 铺屏底色必须跟着新内容页的
+                                        // `Window { background-color }` 走（M55·H15 补口，advice §21）：
+                                        // clear_color 只在建窗时按**启动视图**烘焙一次，不跟随则登录页（蓝底）
+                                        // 原地切到主页后，根容器那块透明 padding 环仍铺登录蓝。
+                                        // 根非 `Window` 的普通内容页返回 None ⇒ 保持建窗时的取值，零回归。
+                                        if let Some(raw) = WidgetFactory::view_window_background_color(new_view_id) {
+                                            win.apply_window_background(&raw);
+                                        }
                                         win.resize_surface();
                                         // 导航后首帧同样需清除陈旧背景快照并合成 Overlay：
                                         // build 期已按 is_visible 重注册常驻浮层（如 SpeedDial），
@@ -1121,6 +1273,11 @@ impl Application {
             };
             
             if let Some(view_id) = view_id {
+                // M45·H5（advice §9-3）：增量脏件、overlay、通知三条路径都不经
+                // `render_tree_for_view_sync`，组件自己的 `::render` 日志因此取不到 view/window
+                // 归属。在本函数入口开一段渲染作用域，使单行日志自解释（嵌套的整树/常驻层
+                // 入口会自行改写并在退出时恢复到本层，不会被覆盖）。
+                let _render_scope = crate::ui::widget_factory::enter_render_scope(Some(view_id), Some(window_id));
                 if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
                     // 一次性读取所有渲染状态，避免多次加锁
                     let (no_dirty, no_overlay_dirty, no_overlay_change,

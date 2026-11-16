@@ -126,6 +126,30 @@ match dlg.result.take() {
 | `pick_folder(title)` | 选择目录（平台不支持或取消返回 `None`） | `Option<String>` |
 | `pick_save_path(title, default_name, filters)` | 选保存目标，返回的路径再交给 `write_file` 落字节 | `Option<String>` |
 | `open_native(mode, title, filters)` / `open_native_multi(title, filters, multiple)` | 按 `FileDialogMode::{Open, Directory, Save}` 调起对应原生面板；`save_bytes(target, bytes)` 写回保存目标 | `Option<String>` / `Vec<String>` |
+| `write_file(target, bytes)` | 把字节写到 `pick_save_path` / `open_native(Save)` 返回的目标。**失败返回带类别的原因串**（权限不足 / 路径不存在 / 磁盘满 / 被其它程序占用 / 句柄失效），而非一个 `bool` | `Result<(), String>` |
+| `read_file(path)` | 读取 `pick_file` 返回路径的**字节**（与 `write_file` 对称，M44·H4） | `Result<Vec<u8>, String>` |
+| `read_text(path)` | 同上并按 UTF-8 解码；非 UTF-8 的原因串自带处置建议（Excel 在中文 Windows 上「另存为 CSV」默认存 GBK） | `Result<String, String>` |
+
+### 各端的路径形状与可用范围（`pick_*` / `read_*` / `write_file`）
+
+| 平台 | `pick_file` 返回的路径 | 能否 `read_file` / `read_text` 该路径 | `write_file` 支持的目标 |
+|---|---|---|---|
+| 桌面（Win/mac/Linux） | 真实绝对路径 | 能（直读文件系统） | `pick_save_path` 返回的真实路径 |
+| Web | `picked://<文件名>`（字节已注册进动态资源表） | 能（从动态资源表取回） | 仅 `pick_save_path` 回投的 `save://<token>` 句柄；无 File System Access API 的浏览器（Firefox/Safari）`pick_save_path` 直接返回 `None` |
+| Android | `picked://<文件名>`（同上） | 能（SAF 已把字节读回并注册） | 仅 `save://<token>`（对应 SAF 的可写 URI） |
+| iOS | `picked://<文件名>` | 能 | **无保存面板**：`IosPicker` 只实现 `pick_open`/`pick_directory`，故 `pick_save_path` 返回 `None`、`write_file` 恒 `Err`（不是写失败，是根本没有可写目标） |
+
+::: warning 只能读「用户刚选过」的路径
+Web / Android / iOS 上 `read_file` **读不了任意真实路径**（浏览器与移动沙箱根本不允许枚举/打开磁盘），
+传入这类路径会得 `Err`，文案会如实说明「当前平台不支持」。要在这些端拿到字节，只能走 `pick_file`
+让用户选一次，再读它返回的 `picked://...`。桌面是唯一「路径即字节」的端。
+:::
+
+::: warning 保存句柄是一次性的
+`save://<token>`（Web 的 `FileSystemFileHandle`、Android 的 SAF URI）只在本次会话内有效：
+应用重启、或用户在系统面板里取消后，对它调 `write_file` 会得到「保存目标句柄已失效」——
+此时唯一处置是**重新调 `pick_save_path`**，重试写入没有意义。
+:::
 
 ```rust
 use huiyu_gui_core::common::global_api;
@@ -133,6 +157,18 @@ use huiyu_gui_core::common::global_api;
 if global_api::pick_supported() {
     if let Some(path) = global_api::pick_file("选择图片", &[("图片", &["png", "jpg"])]).await {
         // 桌面为真实绝对路径；Web/Android/iOS 为 `picked://...` 虚拟路径，可直接交给 Image 的 src
+        // M44·H4：读内容也不必自己 std::fs（那在 wasm 根本不存在），四端同一入口
+        match global_api::read_file(&path).await {
+            Ok(bytes) => { /* … */ }
+            Err(e) => tracing::error!("读文件失败：{e}"),   // 失败串自带类别，可直接上屏
+        }
+    }
+}
+
+// 导出：先选目标、再落字节。写失败时 `Err` 能区分「磁盘满 / 无权限 / 被占用 / 句柄失效」
+if let Some(target) = global_api::pick_save_path("导出病例", "cases.csv", &[("CSV", &["csv"])]).await {
+    if let Err(e) = global_api::write_file(&target, csv.as_bytes()).await {
+        global_api::notification("导出失败", &e, MessageType::Error, 3000);
     }
 }
 ```

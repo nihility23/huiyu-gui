@@ -586,6 +586,39 @@ pub struct TableClickInfo {
     pub child_handler: Option<String>,
 }
 
+/// M45·H5（advice §9-1）单元格几何查询结果：全部为**屏幕逻辑像素**，与
+/// `Label::render` / `Button::render` 日志里的 x/y/w/h 同一坐标系，可直接互相对账
+/// （自动化点击与排障不再需要「按 DSL 字面列宽估算 + 试点」）。
+///
+/// 值由渲染链同一批出口算出（`col_x` / `slot_y` / `row_pitch`），因此**必然**与画面一致：
+/// DSL 里 `Column width` 只是比例，容器更宽时会被 `balance_column_widths` 等比拉伸，
+/// 本结构返回的是**拉伸后的实际生效值**。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableCellRect {
+    /// 单元格左缘屏幕 x（含横向滚动偏移与锁定列带定位）
+    pub x: f32,
+    /// 单元格顶缘屏幕 y（含表头带高与垂直滚动偏移）
+    pub y: f32,
+    /// 单元格实际生效宽度（合并区为整块宽）
+    pub width: f32,
+    /// 单元格高度（合并区为跨行总高）
+    pub height: f32,
+    /// 该列实际生效宽度（横向滚动后被裁时仍为本列全宽）
+    pub column_width: f32,
+    /// 行步进（`row-height` + `row-gap`）：相邻两行顶缘间距
+    pub row_pitch: f32,
+    /// 所属合并区锚点行（未合并时等于查询行）
+    pub anchor_row: usize,
+    /// 所属合并区锚点列（未合并时等于查询列）
+    pub anchor_col: usize,
+    /// 合并区纵向跨行数（未合并为 1）
+    pub row_span: usize,
+    /// 合并区横向跨列数（未合并为 1）
+    pub col_span: usize,
+    /// 本格是否被合并区覆盖：为真时它自己不被绘制，可见矩形即锚点格矩形
+    pub covered: bool,
+}
+
 // ======================== 5. Table 控件主体 ========================
 
 /// 复选框绘制状态（用于首列选择列的表头/行复选框）
@@ -1395,6 +1428,88 @@ impl Table {
         }
     }
 
+    /// M45·H5（advice §9-1）各列**实际生效宽度**（`balance_column_widths` 等比拉伸与
+    /// 各列 `min-width`/`max-width` clamp 之后的值，**不是** DSL 里的字面比例）。
+    /// 顺序与 DSL 声明顺序一致（含锁定列）。
+    pub fn column_widths(&self) -> Vec<f32> {
+        self.columns.iter().map(|c| c.width).collect()
+    }
+
+    /// M45·H5（advice §9-1）某数据行 × 某列的**单元格屏幕矩形**（逻辑像素）。
+    ///
+    /// 与渲染链同一批出口取值：x 走 [`col_x`](Self::col_x)（含锁定列带与横向滚动偏移），
+    /// y 走 [`slot_y`](Self::slot_y)（含表头带高与纵向滚动偏移），合并区尺寸与
+    /// [`render_merged_anchor`](Self::render_merged_anchor) 逐字一致。
+    ///
+    /// 返回 `None` 不是错误，而是「该格当前不可见」：
+    /// - 行/列下标越界；
+    /// - 分组态下该行属于折叠组（成员不入可见槽位表）。
+    pub fn cell_rect(&self, row: usize, col: usize) -> Option<TableCellRect> {
+        if row >= self.data.len() || col >= self.columns.len() {
+            return None;
+        }
+        // span-method 与分组/树形互斥（与渲染链同一门控），门控不过时网格为 None、不合并
+        let grid = self.span_fn_active().map(|f| self.build_span_grid(f));
+        let status = grid
+            .as_ref()
+            .and_then(|g| g.get(row))
+            .and_then(|r| r.get(col))
+            .copied();
+        let covered = matches!(status, Some(CellSpan::Covered { .. }));
+        let (ar, ac) = match status {
+            Some(CellSpan::Covered { owner }) => owner,
+            _ => (row, col),
+        };
+        if ar >= self.data.len() || ac >= self.columns.len() {
+            return None;
+        }
+        let (rs, cs) = match grid
+            .as_ref()
+            .and_then(|g| g.get(ar))
+            .and_then(|r| r.get(ac))
+        {
+            Some(CellSpan::Anchor { rs, cs }) => (*rs, *cs),
+            _ => (1, 1),
+        };
+        let y = self.data_to_slot(ar).map(|slot| self.slot_y(slot))?;
+        let x = self.col_x(ac);
+        let width = if cs > 1 {
+            (self.col_x(ac + cs) - x).max(0.0)
+        } else {
+            self.columns[ac].width
+        };
+        // 合并区高度 = 跨过行步进之和 - 末尾那段行间距（与 render_merged_anchor 同式）
+        let height = if rs > 1 {
+            (rs as f32 * self.row_pitch() - self.row_gap.max(0.0)).max(self.row_height)
+        } else {
+            self.row_height
+        };
+        Some(TableCellRect {
+            x,
+            y,
+            width,
+            height,
+            column_width: self.columns[ac].width,
+            row_pitch: self.row_pitch(),
+            anchor_row: ar,
+            anchor_col: ac,
+            row_span: rs,
+            col_span: cs,
+            covered,
+        })
+    }
+
+    /// M45·H5（advice §9-1）表体某数据行的顶缘屏幕 y（含纵向滚动偏移）。
+    /// 行属折叠组/越界时返回 `None`（同 [`cell_rect`](Self::cell_rect) 的不可见语义）。
+    pub fn row_y(&self, row: usize) -> Option<f32> {
+        self.data_to_slot(row).map(|slot| self.slot_y(slot))
+    }
+
+    /// M45·H5（advice §9-1）当前可见行数（分组态含分组带行）。
+    pub fn visible_row_count(&self) -> usize {
+        self.slot_count()
+    }
+
     // ========== 多级表头几何 ==========
 
     /// 表头层数（= 最长标题链长度；扁平表头为 1）。
@@ -1672,6 +1787,7 @@ impl Table {
     // ========== 可见行计算 ==========
 
     /// 获取可见行数（不含表头；M15·B3 后半分组时含分组带行）
+    /// ——对外口径见 [`visible_row_count`](Self::visible_row_count)。
     #[allow(dead_code)]
     fn visible_count(&self) -> usize {
         self.row_slots.len()
@@ -1695,13 +1811,22 @@ impl Table {
                 // 分摊后仍需满足各列 min/max 约束（否则 max-width 会被自适应拉伸突破）
                 col.width = col.clamp_width(col.width * scale);
             }
+            // M45·H5（advice §9-1）：把拉伸后的实际生效几何一次性打到 debug。
+            // DSL `Column width` 是比例而非像素，不留这条日志就只能靠截图反推列起点
+            // （本项目实测：按字面值得到 x=823 点不中，按比例位移后的 x=1235 才命中）。
+            tracing::debug!(
+                "Table[{}] 列宽自适应: {} table_width={:.1} avail={:.1} declared_total={:.1} scale={:.4} widths={:?} row_height={:.1} row_pitch={:.1} header_height={:.1}",
+                self.id, crate::ui::widget_factory::render_scope_tag(),
+                table_width, avail, total, scale, self.column_widths(),
+                self.row_height, self.row_pitch(), self.header_height
+            );
         }
     }
 
     /// 行步进（pitch）= 行高 + 行间距：相邻两槽位顶缘之间的距离。
     /// 行间距只落在这段缝隙里，行本身仍占 `row_height`；行槽位定位、命中反算、
     /// 合并区高度、拖拽插入线都必须用它，否则配了 `row-gap` 后会整体错行。
-    fn row_pitch(&self) -> f32 {
+    pub fn row_pitch(&self) -> f32 {
         self.row_height + self.row_gap.max(0.0)
     }
 
@@ -2534,6 +2659,7 @@ impl Table {
         width: f32,
         height: f32,
         index: usize,
+        col_index: usize,
         key: &str,
         display_value: &str,
         is_hovered: bool,
@@ -2547,6 +2673,19 @@ impl Table {
                 .unwrap_or((height - 12.0).max(16.0))
                 .min(height);
             let cy = y + (height - ch) / 2.0;
+            // M45·H5（advice §9-2）：单元格内的子件由表自绘，不经 `Label::render` /
+            // `Button::render`，故以前在渲染日志里 **0 命中**（连必然存在的「在线/离线/故障」
+            // 也搜不到），排障与自动化只能靠截图。补上同一格式的一行：坐标为屏幕逻辑像素，
+            // 与 [`cell_rect`](Self::cell_rect) / 命中测试同一坐标系，可直接拿去点。
+            // `text` 取模板里的**原始声明串**（含 `{{}}`/`$` 占位），解析后的值由行数据反推。
+            tracing::debug!(
+                "Table::render_cell_child called: {} id='{}' row={} col={} tag='{}' child_id='{}' x={:.1} y={:.1} w={:.1} h={:.1} text='{}'",
+                crate::ui::widget_factory::render_scope_tag(),
+                self.id, index, col_index, child.tag,
+                Self::template_child_id(child),
+                cx, cy, cw, ch,
+                Self::template_child_text(child)
+            );
             match child.tag.as_str() {
                 "Label" | "Text" => {
                     self.render_label_at(render, child, cx, cy, cw, ch, index, key, display_value, row_data);
@@ -2560,6 +2699,26 @@ impl Table {
                 _ => {}
             }
         }
+    }
+
+    /// 日志辅助：取模板子件的 DSL `id`（未写则空串）——自动化按 id 定位子件时用来对齐日志行。
+    fn template_child_id(component: &Component) -> &str {
+        match component.attributes.get("id") {
+            Some(AttrValue::String(s)) => s.as_str(),
+            _ => "",
+        }
+    }
+
+    /// 日志辅助：取模板子件的文本（`text`）或图源（`src`）原始声明串，未声明则空串。
+    fn template_child_text(component: &Component) -> String {
+        ["text", "label", "src"]
+            .iter()
+            .find_map(|k| match component.attributes.get(*k) {
+                Some(AttrValue::String(s)) => Some(s.clone()),
+                Some(AttrValue::Interpolation(s)) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     /// 渲染列模板内的 `Image` 子件（图标）。`src` 支持 `{{field}}` 插值；位图经 `icon_cache`
@@ -4259,6 +4418,7 @@ impl Table {
                 col.width,
                 self.row_height,
                 row_idx,
+                col_idx,
                 &key,
                 &display,
                 is_hovered,
@@ -4330,6 +4490,15 @@ impl Table {
                     .unwrap_or(theme.list_item_text_color)
             };
 
+            // M45·H5（advice §9-2）：纯文本单元格也补一行坐标日志（与 `Label::render` 同格式）。
+            // `text` 取**省略号截断后实际绘制的那一串**，与画面所见一致；本串随后被
+            // `Text::new` 消费，故日志必须在构造之前发。
+            tracing::debug!(
+                "Table::render_cell_text called: {} id='{}' row={} col={} x={:.1} y={:.1} w={:.1} h={:.1} text='{}'",
+                crate::ui::widget_factory::render_scope_tag(),
+                self.id, row_idx, col_idx, x_offset, y, col.width, self.row_height, display_text
+            );
+
             let text = Text::new(text_x as i32, text_y as i32, display_text)
                 .with_font(Font::new(theme.font_family.clone(), font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
@@ -4358,6 +4527,15 @@ impl Table {
         let row_data = &self.data[row_idx];
         let key = row_data.key();
         let display = row_data.display_value();
+
+        // M45·H5（advice §9-2）：行级模板（`TableRowLayout`）整行一个矩形，与列模板同病：
+        // 子件不经 `Label::render`/`Button::render`，日志里找不到坐标。这里按整行矩形报一行。
+        tracing::debug!(
+            "Table::render_row_template called: {} id='{}' row={} tag='{}' x={:.1} y={:.1} w={:.1} h={:.1}",
+            crate::ui::widget_factory::render_scope_tag(),
+            self.id, row_idx, template.tag,
+            self.x - self.scroll_offset_x, y, self.width, item_height
+        );
 
         let tag = template.tag.as_str();
         match tag {
@@ -6584,5 +6762,233 @@ mod line_family_tests {
         assert_eq!(color(&buf, 250, 99), MAGENTA, "第二行行线仍在行体底缘");
         assert_ne!(color(&buf, 250, 65), MAGENTA, "缝隙里不该有线");
         assert_ne!(color(&buf, 250, 85), MAGENTA, "第二行体内部不该有线");
+    }
+}
+
+// M45·H5（advice §9-1）单元格几何查询的回归。
+// 业务侧要能自己算出「第 row 行第 col 列画在哪」才能做悬浮定位、外部遮罩对齐、
+// 自动化点击取证——所以这里守的不是某个具体像素值，而是**查询值与渲染链逐位相等**：
+// x 必须出自 `col_x`（含锁定带与横向滚动）、y 必须出自 `slot_y`（含表头带、行间距、
+// 纵向滚动、分组槽位），合并区尺寸必须与 `render_merged_anchor` 同式。一旦有人另起炉灶
+// 再写一套算式，这几条断言会立刻分叉。
+#[cfg(test)]
+mod cell_geometry_tests {
+    use super::*;
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    /// 左锁 1 列 + 可滚 3 列（总宽 420 > 中部视口 360，必有横向溢出）+ 右锁 1 列，
+    /// 原点非零（10,20）、带 `row-gap`（24+6=30 步进）、4 行数据。
+    fn scrolled_fixture() -> Table {
+        let mut t = Table::new(10.0, 20.0, 500.0, 260.0);
+        t.header_height = 30.0;
+        t.row_height = 24.0;
+        t.row_gap = 6.0;
+        t.add_column_fixed("l0", "L", 80.0, false, FixedColumn::Left, vec![]);
+        t.add_column_fixed("s1", "A", 100.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("s2", "B", 120.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("s3", "C", 200.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("r4", "R", 60.0, false, FixedColumn::Right, vec![]);
+        t.set_data(vec![
+            "r0".to_string(),
+            "r1".to_string(),
+            "r2".to_string(),
+            "r3".to_string(),
+        ]);
+        t
+    }
+
+    /// 两列 × 三行（键 b/a/b）的分组用表：行高 25、表头 20、原点在 (0,0)。
+    fn group_table() -> Table {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.header_height = 20.0;
+        t.row_height = 25.0;
+        t.add_column_fixed("value", "V", 200.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("other", "O", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["b".to_string(), "a".to_string(), "b".to_string()]);
+        t
+    }
+
+    #[test]
+    fn cell_rect_reuses_the_render_chain_geometry() {
+        let t = scrolled_fixture();
+        // 逐格与渲染链出口比对：任何人换算法都会在这里分叉
+        for row in 0..4 {
+            for col in 0..5 {
+                let r = t.cell_rect(row, col).unwrap_or_else(|| panic!("({row},{col}) 应有矩形"));
+                assert!(close(r.x, t.col_x(col)), "({row},{col}) x 与 col_x 不一致");
+                assert!(close(r.y, t.slot_y(row)), "({row},{col}) y 与 slot_y 不一致");
+                assert!(close(r.height, t.row_height), "({row},{col}) 非合并格高应= 行高");
+                assert!(close(r.column_width, t.column_width(col).unwrap()));
+            }
+        }
+        // 手算落点：锁定带与可滚带各自的起点
+        let a = t.cell_rect(0, 0).unwrap();
+        assert!(close(a.x, 10.0) && close(a.y, 50.0) && close(a.width, 80.0), "左锁列起点");
+        let b = t.cell_rect(0, 1).unwrap();
+        assert!(close(b.x, 90.0), "可滚带首列 = x + 左锁总宽");
+        assert!(close(t.cell_rect(0, 2).unwrap().x, 190.0));
+        assert!(close(t.cell_rect(0, 3).unwrap().x, 310.0));
+        assert!(close(t.cell_rect(0, 4).unwrap().x, 450.0), "右锁列贴右缘");
+        // 行步进含 row_gap：第 3 行顶缘 = 表头下 50 + 3×(24+6)
+        assert!(close(t.cell_rect(3, 1).unwrap().y, 140.0), "row_gap 必须计入行步进");
+        assert!(close(t.row_pitch(), 30.0));
+    }
+
+    #[test]
+    fn cell_rect_follows_both_scroll_axes_and_keeps_locked_columns() {
+        let mut t = scrolled_fixture();
+        t.scroll_offset_x = 25.0;
+        t.scroll_offset_y = 45.0;
+        // 可滚带整体左移、表体整体上移
+        assert!(close(t.cell_rect(0, 1).unwrap().x, 65.0), "可滚列应随 scroll_offset_x 左移");
+        assert!(close(t.cell_rect(3, 2).unwrap().y, 95.0), "行应随 scroll_offset_y 上移");
+        // 锁定列不随横向滚动位移（这正是业务按字面列宽算 x 点不中的原因之一）
+        assert!(close(t.cell_rect(0, 0).unwrap().x, 10.0), "左锁列不随横滚位移");
+        assert!(close(t.cell_rect(0, 4).unwrap().x, 450.0), "右锁列不随横滚位移");
+    }
+
+    #[test]
+    fn cell_rect_none_means_not_visible() {
+        let t = scrolled_fixture();
+        assert!(t.cell_rect(4, 0).is_none(), "行越界");
+        assert!(t.cell_rect(0, 5).is_none(), "列越界");
+
+        let mut g = group_table();
+        assert!(g.set_group_column(Some(0)));
+        // 分组后「数据行号 ≠ 槽位号」：行 0 属组 b，被排到组 a 之后
+        // 槽位 = [带, 1, 带, 0, 2] ⇒ 行 0 的顶缘在槽 3
+        assert!(close(g.row_y(0).unwrap(), 20.0 + 3.0 * 25.0), "分组态 y 必须按槽位算");
+        assert!(close(g.cell_rect(0, 0).unwrap().y, 95.0));
+        assert_eq!(g.visible_row_count(), 5, "两条组带行也占槽位");
+        // 折叠组 a（下标 0）：成员不入槽 ⇒ 不可见，而不是「坐标为 0」
+        g.toggle_group_collapsed(0);
+        assert!(g.row_y(1).is_none(), "折叠组成员没有可见矩形");
+        assert!(g.cell_rect(1, 0).is_none(), "折叠组成员的 cell_rect 应返回 None");
+        assert_eq!(g.visible_row_count(), 4);
+        assert!(close(g.row_y(0).unwrap(), 70.0), "折叠后槽位前移，y 随之变化");
+    }
+
+    /// DSL `Column width` 是**比例**：列总宽 < 表宽时等比拉伸并逐列 clamp，
+    /// 富余不再二次分摊。业务照字面值算命中点必然偏，故把语义钉死在这里。
+    #[test]
+    fn balance_scales_declared_widths_and_cell_rect_reports_the_effective_ones() {
+        let mut t = Table::new(0.0, 0.0, 500.0, 300.0);
+        t.header_height = 30.0;
+        t.row_height = 20.0;
+        t.add_column_fixed("a", "A", 50.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 100.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("c", "C", 150.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["r0".to_string()]);
+        assert!(close(t.cell_rect(0, 0).unwrap().width, 50.0), "未拉伸前列宽照字面");
+
+        t.balance_column_widths(500.0);
+        let w = t.column_widths();
+        assert!(close(w[0], 50.0 * 5.0 / 3.0) && close(w[1], 100.0 * 5.0 / 3.0) && close(w[2], 250.0),
+            "按 avail/total 等比拉伸: {w:?}");
+        assert!(close(w.iter().sum::<f32>(), 500.0), "拉伸后恰好铺满表宽");
+        // 查询出口给的是拉伸后的实际宽度，累加即第 3 列起点
+        let c = t.cell_rect(0, 2).unwrap();
+        assert!(close(c.x, w[0] + w[1]) && close(c.width, w[2]), "cell_rect 应反映拉伸结果");
+    }
+
+    #[test]
+    fn balance_respects_max_width_without_second_pass() {
+        let mut t = Table::new(0.0, 0.0, 500.0, 300.0);
+        let mut c3 = TableColumn::new("c", "C", 150.0);
+        c3.max_width = Some(200.0);
+        t.add_column_fixed("a", "A", 50.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 100.0, false, FixedColumn::None, vec![]);
+        t.push_column(c3);
+        t.set_data(vec!["r0".to_string()]);
+
+        t.balance_column_widths(500.0);
+        let w = t.column_widths();
+        assert!(close(w[2], 200.0), "max-width 不得被自适应突破");
+        // 单轮分摊：被 clamp 掉的富余不回头补给别的列（当前口径，写进文档以免误解）
+        assert!(close(w[0], 50.0 * 5.0 / 3.0) && close(w[1], 100.0 * 5.0 / 3.0));
+        assert!(w.iter().sum::<f32>() < 500.0, "夹取后右侧仍留空白，属已知行为");
+    }
+
+    /// 选择列 gutter 从可用宽里扣除，且列起点整体右移——业务算命中点时两处都要带上。
+    #[test]
+    fn selectable_gutter_shrinks_avail_and_shifts_first_column() {
+        let mut t = Table::new(0.0, 0.0, 500.0, 300.0);
+        t.set_selectable(true);
+        t.add_column_fixed("a", "A", 100.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 100.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["r0".to_string()]);
+        t.balance_column_widths(500.0);
+
+        let scale = (500.0 - t.gutter()) / 200.0;
+        assert!(close(t.column_widths()[0], 100.0 * scale), "拉伸基数应扣掉选择列");
+        assert!(close(t.cell_rect(0, 0).unwrap().x, t.gutter()), "首列从 gutter 之后起");
+    }
+
+    /// 列总宽 ≥ 表宽时不拉伸，交由横向滚动（否则会把 min-width 挤没、字号挤压）。
+    #[test]
+    fn balance_leaves_overflowing_columns_to_horizontal_scroll() {
+        let mut t = Table::new(0.0, 0.0, 300.0, 300.0);
+        t.add_column_fixed("a", "A", 200.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["r0".to_string()]);
+        t.balance_column_widths(300.0);
+        assert_eq!(t.column_widths(), vec![200.0, 200.0], "溢出时保持声明值");
+        assert!(close(t.max_scroll_x(), 100.0), "溢出部分转为可滚范围");
+    }
+
+    /// 锚点 (0,0) 占 2×2；其余格 1×1。
+    fn merge_top_left(args: &SpanArgs) -> (usize, usize) {
+        if args.row_index == 0 && args.col_index == 0 {
+            (2, 2)
+        } else {
+            (1, 1)
+        }
+    }
+
+    /// 三列（100/120/140）× 三行、行高 20 + 行间距 5 的合并用表（已挂 span-method）。
+    fn span_table() -> Table {
+        register_table_span_method("cell-geom-merge-2x2", merge_top_left);
+        let mut t = Table::new(0.0, 0.0, 360.0, 300.0);
+        t.row_height = 20.0;
+        t.row_gap = 5.0;
+        t.add_column_fixed("a", "A", 100.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("b", "B", 120.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("c", "C", 140.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["r0".to_string(), "r1".to_string(), "r2".to_string()]);
+        t.set_span_method(Some("cell-geom-merge-2x2".to_string()));
+        t
+    }
+
+    /// 合并格的矩形必须等于 `render_merged_anchor` 的算式；被覆盖格回退到锚点矩形并标 `covered`。
+    #[test]
+    fn cell_rect_matches_merged_anchor_formula_for_spans() {
+        let t = span_table();
+
+        let m = t.cell_rect(0, 0).unwrap();
+        // 宽 = col_x(0+2) - col_x(0)；高 = rs×pitch - 末尾那段 gap
+        assert!(close(m.width, 220.0), "跨 2 列宽 = 前两列之和: {:.1}", m.width);
+        assert!(close(m.height, 2.0 * 25.0 - 5.0), "跨 2 行高 = 步进和减 gap");
+        assert_eq!((m.row_span, m.col_span, m.anchor_row, m.anchor_col), (2, 2, 0, 0));
+        assert!(!m.covered);
+
+        let cov = t.cell_rect(1, 1).unwrap();
+        assert!(cov.covered, "(1,1) 被锚点覆盖");
+        assert_eq!((cov.anchor_row, cov.anchor_col), (0, 0), "覆盖格回退到锚点坐标");
+        assert!(close(cov.x, m.x) && close(cov.y, m.y) && close(cov.width, m.width) && close(cov.height, m.height));
+
+        // 锚点区域之外的普通格保持 1×1
+        let plain = t.cell_rect(2, 2).unwrap();
+        assert_eq!((plain.row_span, plain.col_span), (1, 1));
+        assert!(close(plain.width, 140.0) && close(plain.height, 20.0));
+
+        // 与渲染链同一门控：分组（或树形）激活时不合并，几何退回逐格 1×1
+        let mut g = span_table();
+        g.set_group_column(Some(0));
+        let gated = g.cell_rect(0, 0).unwrap();
+        assert_eq!((gated.row_span, gated.col_span), (1, 1), "分组态 span 应失效");
+        assert!(close(gated.width, 100.0) && close(gated.height, 20.0));
     }
 }

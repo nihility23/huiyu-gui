@@ -18,10 +18,16 @@ use std::collections::HashSet;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttrKind {
     /// 文本（双/单引号字符串）
+    ///
+    /// ⚠ **引号即语义**（M58·H18）：本类属性（`text` / `title` / `placeholder` / `content` …）要随视图
+    /// 字段刷新时，DSL 侧必须写**反引号模板**（`` `共 {{n}} 条` ``）或**裸 `{{}}`**（`{{name}}`）才会
+    /// 登记绑定；写成双引号（`"{{name}}"`）是**字面量**，占位符会原样画上屏（解析期会给一条
+    /// 进程级去重 `warn`，口径见 `tokenizer::warn_quoted_interp` 与 `documents/binding_expression.md` §1.1）。
+    /// 例外：`Table` / `List` / `Tree` / `Repeater` 的**行模板**由组件自己按行数据展开 `{{}}`，那里双引号才是正确写法。
     Text,
-    /// 模板串（反引号，内含 {{}}）
+    /// 模板串（反引号，内含 {{}}）—— 随字段刷新（与 [`Self::Text`] 的唯一差别就是引号）
     Template,
-    /// 插值绑定 {{field}}
+    /// 插值绑定 {{field}}（整值即一个绑定，静态文本无法混排）—— 随字段刷新
     Interp,
     /// 颜色（#rgb/#rrggbb/#rrggbbaa）
     Color,
@@ -100,7 +106,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Input", &["background-color", "border-color", "border-radius", "border-width", "clearable", "color", "controls", "controls-position", "disabled", "font-size", "maxlength", "minlength", "password", "password-hidden-icon", "password-visible-icon", "placeholder", "placeholder-font-color", "placeholder-font-size", "prefix-icon", "prefix-icon-height", "prefix-icon-width", "readonly", "show-password", "show-password-icon", "suffix-icon", "suffix-icon-height", "suffix-icon-width", "value"]),
     pair("Label", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "h-align", "multiline", "text", "v-align"]),
     pair("Link", &["color", "disabled", "font-size", "href", "icon", "target", "text", "type", "underline"]),
-    pair("List", &["background-color", "border", "border-color", "border-radius", "border-width", "count", "id", "item-count", "item-height", "row-gap", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia"]),
+    pair("List", &["background-color", "border", "border-color", "border-radius", "border-width", "count", "demo-when-empty", "empty-text", "id", "item-count", "item-height", "row-gap", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia"]),
     pair("Loading", &["background-color", "color", "show-text", "size", "text"]),
     pair("Mask", &["background-color", "close-on-click", "color", "id", "radius", "visible"]),
     pair("MenuBar", &["checked", "disabled", "enabled", "font-size", "id", "item-padding", "theme"]),
@@ -348,6 +354,8 @@ pub fn guess_kind(name: &str) -> AttrKind {
         return AttrKind::Text;
     }
     if matches!(name, "text" | "title" | "message" | "content" | "code" | "label" | "prop" | "name" | "id" | "property" | "series-name" | "series-name2" | "series-name3" | "field" | "header" | "span-method" | "categories" | "categories-y" | "colors" | "points" | "matrix" | "values" | "values2" | "values3" | "target-text" | "accessible-name" | "accessible-role" | "action") {
+        // 本组是「最常需要随字段刷新」的一批属性 ⇒ 引号要求见 [`AttrKind::Text`] 的注释（M58·H18）：
+        // 动态文案请写反引号模板或裸 `{{}}`，双引号 = 静态字面量。
         return AttrKind::Text;
     }
     if matches!(name, "value" | "volume" | "opacity" | "interval" | "duration" | "delay" | "fps" | "step" | "count" | "item-count" | "total-frames" | "frames" | "cols" | "rows" | "columns" | "current" | "selected-day" | "year" | "month" | "day" | "tab-size" | "scroll-speed" | "ratio" | "min-ratio" | "max-ratio" | "repeat" | "from" | "to" | "bubble-size" | "max-value" | "header-height" | "row-height" | "item-height" | "item-width" | "item-size" | "button-width" | "action-width" | "checkbox-width" | "indent-width" | "tab-height" | "bar-thickness" | "track-thickness" | "handle-width" | "handle-height" | "radio-size" | "max-files" | "event-throttle" | "tab-index") {

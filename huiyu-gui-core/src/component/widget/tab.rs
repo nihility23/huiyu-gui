@@ -4711,6 +4711,13 @@ impl Widget for TabControl {
         self.inner_widget_entries()
     }
 
+    /// M51·H11（advice §17）：按数值 id 取页内子件必须走**当前可见页优先**的 `find_widget_by_id`。
+    /// 默认的 `child_widget_entries` 线性查按页序命中第 0 页，同模板多页（`TabTemplate` + 动态页）
+    /// 各页子件共享同一 component id ⇒ 抽屉/页签切走后数据仍被推进隐藏页，可见页空白。
+    fn inner_widget_by_numeric_id(&self, widget_id: u64) -> Option<WidgetPtr> {
+        self.find_widget_by_id(widget_id)
+    }
+
     fn runtime_state_snapshot(
         &self,
         _bound_attrs: &[String],

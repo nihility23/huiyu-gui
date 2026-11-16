@@ -53,6 +53,17 @@ Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热�
 | `unregister_view` | `pub async fn unregister_view(view_id: ViewId)` | 注销视图并触发其模型 `on_destroy`。 |
 | `remove_orphan_view` | `pub fn remove_orphan_view(view_id: ViewId)` | 仅从注册表移除某视图的组件树，**不触发 `on_destroy`**。专用于清理启动路径"孤儿视图"（与窗口视图共享同一模型 `Arc`，误触 `on_destroy` 会伤及存活模型）。 |
 
+> 名字两轴（M56·H16）：以上 `register_*` 入口的 `ui_name` 是**唯一寻址键**，必须传来源 `.ui` 路径
+> （不含 `.ui` 后缀）；`view_name` 只是展示名（`Window` 根传 `title`）。启动窗的内容视图同样按 `.ui`
+> 路径登记（来源名由 `WindowDefinition::view_ui_name()` 给出），曾经把标题当 `ui_name` 登记、导致
+> 常驻层名单对启动页失效的旧口径已废止——完整口径与对照表见
+> [Application · 2.1 视图的两轴名字](application.md)。
+>
+> 常驻层门控已扩为**三层**（窗口级 ＞ 界面级 DSL ＞ 进程级名单）：对话框类页面请改在 `.ui` 里自写
+> `persistent-layer: none`，不要再往 `exclude_persistent_on` 名单里追加名字（M59·H19，见
+> [Application · 2.2](application.md)）；只读门面 `WidgetFactory::dsl_persistent_retention(ui_name)` 回报某界面
+> 是否自己声明过（`None` = 未声明，走名单）。
+
 ## 4. 浮层显示 / 隐藏（按 ui_name 遍历命中）
 
 | 方法 | 签名 | 说明 |

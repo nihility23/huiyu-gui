@@ -39,6 +39,31 @@ VLayout { hidden: {{count == 0}} }             # 比较驱动显隐
 - 双引号 / 单引号**字符串字面量内部**的 `{{}}` 是普通文本，不会被识别为标记；不成对的 `{{` 原样
   输出一个 `{`，不越界。
 
+### 1.1 引号即语义：双引号 = 字面量（M58·H18）
+
+同一段 `{{field}}`，换个引号就换一条通道，**没有第三种**：
+
+| 写法 | 词法产物 | 结果 |
+|---|---|---|
+| `text: {{name}}` | `AttrValue::Interpolation` | 登记绑定，随字段刷新 |
+| `` text: `共 {{n}} 条` `` | `AttrValue::Template` | 登记模板，逐标记替换 |
+| `text: "{{name}}"` | `AttrValue::String` | **字面量**：不登记、不替换，原样画上屏 |
+
+硬约束（写页面必须守）：**会变文案的属性一律用反引号模板或裸 `{{}}`；双引号只用于真正的静态字面量。**
+
+改造前第三种是**全程静默**的——`warn_lex_once` 只管「无法识别的字符」，双引号里的 `{{` 是合法字符串内容，
+既不报错也不告警，只把 `{{summary}}` 画到界面上，极易被误判成「这个字段没绑上」。M58·H18 起，
+`tokenizer::warn_quoted_interp` 在解析属性时给一条**进程级去重** `warn`（`huiyu-gui-ui/src/tree/tokenizer.rs`）：
+
+- 只告警、**不改字面量语义**（把双引号一并接进插值分流会推翻既有页面的静态文本口径，风险远大于收益）；
+- 去重键 = 「属性名 + 截断后的内容」⇒ 不同属性、不同内容各自独立，同一写法只报一条；
+- **两类合法写法仍会命中本告警，可自行忽略**：① `Table` / `List` / `Tree` / `Repeater` 的**行模板**
+  （`{{icon}}`、「第 `{{index}}` 项」这类占位符由组件自己的 `resolve_template*` 按行数据展开，
+  见 [table](table.md)、[list](list.md)、[repeater](repeater.md)）；② 有意展示花括号的**说明文字**
+  （如演示页里那句 `options: {{cascade_data}}`）；
+- 钉住的门禁：`quoted_interpolation_keeps_literal_but_warns_once`（语义不动 + 去重）、
+  `proper_binding_forms_do_not_trigger_quoted_interp_warning`（两个正确通道不误报）。
+
 ## 2. 语法域（一期定死，不留开放清单）
 
 | 类别 | 支持 |

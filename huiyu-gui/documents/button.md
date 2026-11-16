@@ -103,7 +103,41 @@ Button {
 }
 ```
 
-> **伪类底色默认值**：`:hover` / `:active` 块内**省略 `background-color`** 时，背景默认 `transparent`（不再回落主题的 `button_bg_hover` / `button_bg_normal`），避免悬停 / 选中时把自定义底色盖成主题白底——无需再手写 `background-color: transparent`。显式声明的底色、以及完全没有该伪类块的情形均不受影响。
+> **伪类底色默认值**：`:hover` / `:active` 块内**省略 `background-color`** 时，背景默认 `transparent`（不再回落主题的 `button_bg_hover`），避免悬停 / 选中时把自定义底色盖成主题白底——无需再手写 `background-color: transparent`。显式声明的底色不受影响；而**完全没有 `:active` 块**时走的是另一档兜底，见下「选中态（:active 伪类）」。
+
+### 选中态（:active 伪类）
+
+与 `:hover` 对称的 `:active` 块声明【当前项选中】态样式（配合 `active: true` / `active-group` 使用，见下「互斥选组」）：
+
+```qml
+Button {
+    text: "月"
+    width: 60px height: 32px
+    background-color: #ffffff color: #606266 border-width: 1px border-color: #dcdfe6
+    :active { background-color: #409EFF; color: #ffffff; border-color: #409EFF; }
+    active-group: "dlperiod" active-value: "month"
+}
+```
+
+`:active` 块支持 `background-color` / `border-color` / `color`，以及选中指示竖条 `active-bar-color` / `active-bar-width`。
+**不支持 `border-width`**（边框粗细只有常态一个值，伪类块里写了会被忽略）。
+
+同一个「选中态」按 DSL 写法分三档取值，三档互斥、都能一眼分辨：
+
+| DSL 写法 | 选中时绘制的底色 | 选中时绘制的字色 |
+|------|------|------|
+| `:active { background-color: X }` | X（预期行为） | `:active` 里的 `color`，没写则用常态 `color` |
+| `:active { }` 空块，或块里只写了 `color` | `transparent` ⇒ **不画自身**，露出祖先底色（增量帧也不会残留，见下「`transparent` 底色与增量重绘」） | `:active` 里的 `color` |
+| 完全没有 `:active` 块 | **主题 `primary`**（强调色） | **主题 `on-primary`** |
+
+第三档的底色与字色是**联动**的：底色既然由框架兜底成 primary，字色就取 primary 上的对比色。
+改造前这两档各自兜底（底色取主题常态灰、字色沿用为蓝底写的白），拼出「浅灰底 + 白字」几乎看不清，
+且框框不会提任何问题。因此：
+
+- 只写 `active: true` / `active-group` 却整条没写 `:active` 块时，**构建期会出一条 `warn!`**
+  （同一按钮位置只报一次，整树重建不刷屏），提示选中态将吃主题兜底样式、建议显式声明；
+- 写了 `:active` 块（哪怕只写 `color`）就不报；`type` 按钮也不参与该兜底（自带成套配色）；
+- 选中边框色与底色同源兜底（primary），避免蓝块外圈露一圈灰边。
 
 ### 选中态（:clicked 伪类）
 
@@ -358,7 +392,40 @@ HLayout {
 - **跨整树重建存活**：resize / 热重载，以及点选后回调改了走重建路径的属性（典型如内容切换用的 `hidden:`）都会触发 `build_widgets_for_view_sync`。重建前回注清单按 `(active-group, active-value)` 快照当前项、重建后据此回注（`get_all_active_selections` / `restore_active_selections`），与滚动偏移、Select 选中态同源。
 - **回注带成员资格守卫**：热重载若改了 `active-value` 文案，新树查不到该 key 则整组不动、保留 DSL 初值（裸调 `set_active_by_key` 会把整组清零，那比回退初值更糟）。
 - **高亮优先级**：渲染侧 **disabled > active > pressed > clicked > hover > normal**，active 压在 hover 之上，悬停不会揭掉当前项。
+- **没写 `:active` 块时的兜底**：选中态取主题 `primary` 底 + `on-primary` 字（底与字联动），并在构建期报一条 `warn!` 建议显式声明，详见 [选中态（:active 伪类）](#选中态active-伪类)。
 - 只有 `Button` 消费 `:active {}` 与选组语义；`List` / `Tree` 的「选中行」走 `:clicked`，不是本机制。
+
+## `transparent` 底色与增量重绘
+
+增量帧（只有脏件被重画、上一帧像素原地沿用）**不替控件清底**。于是「本帧不往自己矩形上写任何像素」
+的按钮会把上一帧的底色留在原地——典型现场：`active-group` 标签条里点了第二项，第一项的**高亮底擦不掉**，
+看上去两个标签同时选中（状态是对的，像素是陈旧的）。
+
+底色解析成「不画」有两条来路，都算：
+
+```ui
+HLayout {
+    background-color: #ffffff height: 32px
+    // 来路一：常态显式写 transparent，选中态另有高亮底 → 取消选中后高亮底本该消失
+    Button { text: "工作量" background-color: transparent :active { background-color: #e8f1ff } active-group: "stattab" active-value: "workload" }
+    // 来路二：伪类块存在但没写背景 → 工厂缺省注入 transparent（见上「自定义配色」）
+    Button { text: "危急值" background-color: #409eff :active { color: #ffffff } active-group: "stattab" active-value: "critical" }
+}
+```
+
+现在这两种情况下，只要本帧底色解析成「不画」，渲染就会改用**构建期沿父链算出的继承底色**铺满自身矩形，
+把上一帧残留擦掉（来路一擦掉旧高亮、来路二擦掉旧常态色）：
+
+- 擦除色 = 最近的**不透明纯色**祖先（上例即 `#ffffff`；中间夹的透明容器会继续向上穿透）；
+  一层纯色祖先都没有时取主题背景色。**业务侧无需再把常态底色手写成一个父条同色**。
+- 全量帧（整屏重绘 / `clear` 后首帧）里这块矩形本就是祖先底色铺成，换成同色铺底**逐像素不变**，
+  两条渲染路径自此一致。
+- 两个刻意保留的例外：
+  - 祖先链被**渐变或图片**打断时不铺实底（宁可保持旧行为，也不要在图片/渐变上挖一块纯色方块）；
+  - **半透明**底色（`0 < alpha < 255`）不参与改写——它确实在与下层合成，改成纯色会把玻璃感变成实底。
+
+该继承底色由工厂在建树时注入（`inherited_bg` 字段，`#[bind(skip)]`、DSL 无入口），与
+[Label 文本底色](label.md)、[Checkbox 勾选擦除](checkbox.md) 同一套口径。
 
 ## 键盘 / 无障碍 / 动作（M33）
 

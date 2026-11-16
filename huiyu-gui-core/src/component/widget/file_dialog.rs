@@ -97,8 +97,10 @@ pub async fn open_native_multi(title: &str, filters: &[(&str, &[&str])], multipl
     crate::platform::pick_open_multi(title, filters, multiple).await
 }
 
-/// 把字节写到 [`open_native`] 以 `Save` 模式拿到的目标路径。失败返回 `false`。
-pub async fn save_bytes(target: &str, bytes: Vec<u8>) -> bool {
+/// 把字节写到 [`open_native`] 以 `Save` 模式拿到的目标路径。
+///
+/// **M44·H4（advice §8）**：返回 `Result<(), String>`，失败串自带可处置的原因（而非一个 `false`）。
+pub async fn save_bytes(target: &str, bytes: Vec<u8>) -> Result<(), String> {
     crate::platform::write_file(target, bytes).await
 }
 

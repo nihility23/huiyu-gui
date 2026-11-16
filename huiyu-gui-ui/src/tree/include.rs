@@ -95,7 +95,21 @@ pub fn expand_includes_from_file(main_path: &Path) -> Result<String, String> {
 pub fn expand_includes(content: &str, base_dir: &Path) -> Result<String, String> {
     let reader: fn(&Path) -> std::io::Result<String> = fs_reader;
     let normalizer: fn(&Path) -> String = normalize_key;
-    expand_impl(content, base_dir, &reader, &normalizer, &mut HashSet::new(), 0)
+    expand_impl(content, base_dir, &reader, &normalizer, &mut HashSet::new(), 0, &mut None)
+}
+
+/// [`expand_includes`] 的**依赖追踪**版本（advice §7）。
+///
+/// 除展开结果外，额外交出本次展开**实际读过的每一个 `.ui` 文件绝对路径**（含递归层，不含主文件
+/// 自身——调用方本就知道主文件路径）。存在理由：`#[view]` 宏在展开期读盘并内联 `.ui`，
+/// proc-macro 发不出 `cargo:rerun-if-changed`，于是「只改 `.ui`」对 cargo 增量完全不可见——
+/// 编译成功、无警告、运行的却是旧布局（静默陈旧）。宏侧拿到这份清单后为每个文件生成一条
+/// `include_bytes!` 引用，即可复用 rustc 的 `dep-info` 依赖追踪：改任一 `.ui`（包括被
+/// `Include` 引进去的那层）都会触发重编译。不这么做的话，只跟踪主文件仍会漏掉公共片段文件。
+pub fn expand_includes_with_deps(content: &str, base_dir: &Path, deps: &mut Vec<PathBuf>) -> Result<String, String> {
+    let reader: fn(&Path) -> std::io::Result<String> = fs_reader;
+    let normalizer: fn(&Path) -> String = normalize_key;
+    expand_impl(content, base_dir, &reader, &normalizer, &mut HashSet::new(), 0, &mut Some(deps))
 }
 
 /// [`expand_includes`] 的内存可注入版本，便于单元测试（无需真实磁盘）。
@@ -107,7 +121,7 @@ pub fn expand_includes_with(
     reader: impl Fn(&Path) -> std::io::Result<String>,
     normalizer: impl Fn(&Path) -> String,
 ) -> Result<String, String> {
-    expand_impl(content, base_dir, &reader, &normalizer, &mut HashSet::new(), 0)
+    expand_impl(content, base_dir, &reader, &normalizer, &mut HashSet::new(), 0, &mut None)
 }
 
 /// 文件读取器与路径规范化器的trait对象别名，避免递归时泛型类型爆炸。
@@ -121,6 +135,7 @@ fn expand_impl(
     normalizer: Normalizer,
     visited: &mut HashSet<String>,
     depth: u32,
+    deps: &mut Option<&mut Vec<PathBuf>>,
 ) -> Result<String, String> {
     if depth > MAX_INCLUDE_DEPTH {
         return Err(format!(
@@ -163,6 +178,13 @@ fn expand_impl(
 
         let included = reader(&path)
             .map_err(|e| format!("Failed to read included file '{}': {}", path.display(), e))?;
+        // 依赖清单：记下本次真的读了哪个文件（能规范化则规范化，与 reader 的循环检测口径一致）。
+        if let Some(deps) = deps.as_mut() {
+            let dep = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !deps.iter().any(|p| p == &dep) {
+                deps.push(dep);
+            }
+        }
         let included_expanded = expand_impl(
             &included,
             path.parent().unwrap_or(base_dir),
@@ -170,6 +192,7 @@ fn expand_impl(
             normalizer,
             visited,
             depth + 1,
+            deps,
         )?;
 
         visited.remove(&key);

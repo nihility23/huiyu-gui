@@ -7,10 +7,11 @@
 //! `.ui` 资源随本 crate 归档于 `assets/ui/`（`#[view]` 宏经 CARGO_MANIFEST_DIR 父目录未命中时
 //! 回退 crate 自身 `assets/` 解析），桌面走运行期文件系统资源，无需 build.rs 内嵌。
 
-// 消音两项必然误报：① `#[callback]` 方法由 DSL `@event` 字符串名经宏生成的分发表调用，
-// 编译器看不到直接引用，dead_code 全部误报（lib crate 的 example 靠 pub 豁免，bin 无此待遇）；
-// ② app_main! 展开体内的 `cfg(hygui_embedded_assets)` 由 build.rs 置位，本 crate 无 build.rs。
-#![allow(dead_code, unexpected_cfgs)]
+// `#[callback]` 方法由 DSL `@event` 字符串名经宏生成的分发表调用，编译器看不到直接引用，
+// dead_code 全部误报（lib crate 的 example 靠 pub 豁免，bin 无此待遇）。
+// 至于 app_main! 展开体内的 `cfg(hygui_embedded_assets)`：已由本 crate 的 build.rs 调
+// `huiyu_gui_build::register_embedded_asset_cfg()` 登记（advice §11），无需再 allow 该 lint。
+#![allow(dead_code)]
 
 mod device;
 mod design;

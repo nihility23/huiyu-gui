@@ -1,17 +1,66 @@
 //! 窗口实现模块
 //! 定义了窗口属性和窗口结构体，提供窗口的创建、渲染和交互功能
 
+use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, ThreadId};
+use once_cell::sync::Lazy;
 use crate::common::time_compat::Instant;
 use winit::window::Window as WinitWindow;
 use huiyu_gui_graphics::render::Render;
 use crate::ui::{WidgetFactory, ViewId};
 use huiyu_gui_ui::tree::locate::WindowConfig;
+use huiyu_gui_ui::tree::tokenizer::Component;
 
 /// 「render_scale 不被当前后端支持」的告警去重标记（多窗口共享，只需提示一次）。
 static RENDER_SCALE_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// 已告警过的非法铺屏底色声明（进程级去重，与 `common::asset_image::WARNED_PATHS` 同口径：
+/// 同一句写错的 DSL 只刷一条 warn，不因多窗口 / 多轮建窗反复刷屏）。
+static CLEAR_COLOR_WARNED: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+
+/// 把 `Window { background-color }` 的声明解析成渲染器铺底色（M55·H15）。
+///
+/// - 空串 = 未声明 → `None`（回落主题底色，旧行为逐位不变）；
+/// - 可识别的纯色（`#rrggbb` / `#rrggbbaa` / 色名，含 `transparent`）→ 按其 `(r, g, b, a)` 铺底；
+/// - 解不成（写错、或给了 `linear-gradient(...)`——clear color 只能是纯色）→ 去重告警后 `None`。
+///
+/// 色值解析复用全仓唯一的一份实现 [`crate::ui::builder::parse_color`]，不在本层另建关键字表。
+fn parse_window_clear_color(raw: &str) -> Option<(u8, u8, u8, u8)> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(c) = crate::ui::builder::parse_color(raw) {
+        return Some((c.red, c.green, c.blue, c.alpha));
+    }
+    if CLEAR_COLOR_WARNED.lock().map(|mut s| s.insert(raw.to_string())).unwrap_or(true) {
+        tracing::warn!(
+            "Window 的 background-color `{raw}` 不是可识别的纯色（支持 #rrggbb / #rrggbbaa / 色名，渐变不支持），回落主题底色"
+        );
+    }
+    None
+}
+
+/// 取某内容视图 DSL 的 `Window` 根所声明的铺屏底色**原文**（M55·H15 补口，advice §21）。
+///
+/// 存在理由：`clear_color` 过去只在建窗那一刻由**启动视图**的 `Window` 烘焙一次，而
+/// `navigate_to_view_in_place` 复用同一个 OS 窗口换内容页 ⇒ 登录页（蓝底）原地切到主页后，
+/// 未画控件的 padding 环仍按登录蓝铺底。本函数把「当前内容页自述的铺屏底色」读出来交给
+/// [`Window::apply_window_background`]，让铺屏底色跟着页面走。
+///
+/// 三态口径（与「没声明就别动」的零回归要求一一对应）：
+/// - `None` = 根不是 `Window`（普通内容页，如 `VLayout` 根）⇒ 没有铺屏底色可说，调用方保持窗口现值；
+/// - `Some(raw)` = 根是 `Window`，`raw` 为其 `background-color` 原文；**未写时为 `""`** ⇒ 回落主题。
+///
+/// 只看根节点（`components.first()`）而不搜任意一层的 `Window`：与 `locate_impl` 的建窗口径一致，
+/// 免得嵌套在内容里的 `Window` 片段被当成整窗底色。
+pub fn in_place_window_background(components: &[Component]) -> Option<String> {
+    let root = components.first().filter(|c| c.tag == "Window")?;
+    Some(WindowConfig::from_component(root).background_color)
+}
 
 /// winit 主线程 id（macOS 渲染线程死锁修复用，见 [`on_main_thread`]）。
 static MAIN_THREAD_ID: std::sync::OnceLock<ThreadId> = std::sync::OnceLock::new();
@@ -394,6 +443,15 @@ pub struct WindowAttr{
     pub display_mode: String,
     /// 窗口图标资源路径（标题栏 / 任务栏图标）。空表示使用系统默认图标。
     pub icon: String,
+    /// DSL `Window { background-color }` 解析出的**铺屏底色** `(r, g, b, a)`；`None` = 未声明或非法。
+    ///
+    /// M55·H15（advice §21）：渲染器的 clear color 过去恒取主题 `background_color`，DSL 写了这条
+    /// 属性既不被读取也不告警 ⇒ 想钉死整幅底色（登录页 / 引导页 / 全屏大图）没有原生表达。
+    /// 现在「声明优先、主题兜底」，跟主题的既有行为只在没写这条属性时保留。
+    ///
+    /// 在建窗属性装配期就解析（而不是每帧）：`Window::sync_theme_clear_color` 挂在 draw/resize
+    /// 热路径上，而颜色解析要跑字符串处理。alpha < 255 只在 `transparent: true` 的窗上才有意义。
+    pub clear_color: Option<(u8, u8, u8, u8)>,
 }
 
 impl WindowAttr{
@@ -423,6 +481,7 @@ impl WindowAttr{
             window_level: "normal".to_string(),
             display_mode: "normal".to_string(),
             icon: String::new(),
+            clear_color: None,
         }
     }
     
@@ -455,6 +514,7 @@ impl WindowAttr{
             window_level: config.window_level.clone(),
             display_mode: config.display_mode.clone(),
             icon: config.icon.clone(),
+            clear_color: parse_window_clear_color(&config.background_color),
         }
     }
 }
@@ -742,15 +802,44 @@ impl Window {
         tracing::debug!("present cost {:.3} us", end_time.as_micros() as f64);
     }
 
-    /// 把渲染器铺底底色同步为当前主题的窗口背景色（见 `Render::set_clear_color`）。
+    /// 把渲染器铺底底色同步为「DSL `Window { background-color }` → 主题窗口背景色」（见 `Render::set_clear_color`）。
     ///
     /// 未绘制像素（无背景容器（如根 VLayout）的透明 padding 环、wrap_content 根
     /// 未铺满窗口的剩余区）以此色填充：渲染器默认硬编码近黑深灰，与浅色主题设计
     /// 格格不入，最大化/新增区域暴露时表现为「间断黑色背景」。每次全量绘制/重建
     /// 表面前同步一次，运行时切换主题（rose/light/dark）也能随下一帧自动跟随。
+    ///
+    /// M55·H15（advice §21）：现在改为「DSL 显式声明优先，未声明/非法才回落主题」——
+    /// 否则多主题下业务想钉死整幅底色（登录页、引导页、全屏大图）就没有原生表达，
+    /// 只能把底色改写在包裹整页的容器上。解析已在 [`WindowAttr::from_window_config`] 完成，
+    /// 本函数每帧只做一次数值分支。
     pub fn sync_theme_clear_color(&mut self) {
-        let bg = crate::theme::get_theme().background_color;
-        self.render.set_clear_color(bg.red, bg.green, bg.blue, bg.alpha);
+        let (r, g, b, a) = match self.window_attr.clear_color {
+            Some(c) => c,
+            None => {
+                let bg = crate::theme::get_theme().background_color;
+                (bg.red, bg.green, bg.blue, bg.alpha)
+            }
+        };
+        self.render.set_clear_color(r, g, b, a);
+    }
+
+    /// 原地导航后把铺屏底色换成**新内容视图**声明的 `Window { background-color }`（M55·H15 补口）。
+    ///
+    /// 与 [`Window::sync_theme_clear_color`] 的分工：那个函数每帧按 [`WindowAttr::clear_color`] 铺底、
+    /// 不解析字符串；本函数只在建窗属性里改那一份解析结果（解析一次、热路径零成本），改完立刻铺一次，
+    /// 免得等到下一帧全量分支才跟随（导航帧本身就带 present，不必多推一次重绘）。
+    ///
+    /// `raw` 为空串 = 新页面没写这条属性 ⇒ 回到「主题兜底」（与从未声明过逐位一致）；非法色值
+    /// 由 [`parse_window_clear_color`] 去重告警后同样回落主题，不静默、也不 panic。
+    pub fn apply_window_background(&mut self, raw: &str) {
+        let parsed = parse_window_clear_color(raw);
+        if parsed == self.window_attr.clear_color {
+            // 底色没变（同页反复导航 / 两页写同一色）：不碰渲染器，零开销零回归。
+            return;
+        }
+        self.window_attr.clear_color = parsed;
+        self.sync_theme_clear_color();
     }
 
     /// 最大化/拖拽 resize 动画的「过渡帧跟尺」：把呈现表面与 pixmap 调到 OS 当前
@@ -899,5 +988,94 @@ impl Window {
     pub fn with_title(mut self, title: &str) -> Self{
         self.window_attr.title = title.to_string();
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::{parse_layout, AttrValue, Component};
+
+    /// 走真词法拿 `Window` 节点的配置（裸写 `#rrggbb` 由词法给出 `AttrValue::Color`、加引号给出
+    /// `AttrValue::String`）：只测其一会漏掉「读取口改了、词法形态没对上」这类假绿。
+    fn window_cfg(src: &str) -> WindowConfig {
+        let comps = parse_layout(src);
+        let win = comps.iter().find(|c| c.tag == "Window").expect("应有 Window 节点");
+        WindowConfig::from_component(win)
+    }
+
+    /// M55·H15 补口（advice §21）：原地导航要换的铺屏底色**只看根 `Window`**。
+    ///
+    /// 根非 `Window`（普通内容页）必须返 `None` 而不是 `Some("")` —— 后者会让一个本来没资格
+    /// 谈铺屏底色的页面把窗口底色抹回主题兜底，属对既有页面的静默回归。
+    #[test]
+    fn in_place_window_background_reads_only_root_window() {
+        let declared = parse_layout(r#"Window { title: "登录" background-color: #1e5eb8 }"#);
+        assert_eq!(in_place_window_background(&declared).as_deref(), Some("#1e5eb8"));
+
+        // 写了 Window 但没写底色 ⇒ 空串（而非 None）：调用方据此回落主题，与从未声明过逐位一致
+        let undeclared = parse_layout("Window { title: \"主页\" width: 800px height: 600px }");
+        assert_eq!(in_place_window_background(&undeclared).as_deref(), Some(""));
+
+        let page = parse_layout("VLayout { width: match_parent height: match_parent }");
+        assert_eq!(in_place_window_background(&page), None, "根非 Window ⇒ 无铺屏底色可说");
+
+        // 嵌套在内容里的 Window 片段不算整窗底色（与 locate_impl 的建窗口径一致）
+        let nested = parse_layout("VLayout { Window { background-color: #ff0000 } }");
+        assert_eq!(in_place_window_background(&nested), None);
+
+        assert_eq!(in_place_window_background(&[]), None, "空组件树不得 panic");
+    }
+
+    /// M55·H15（advice §21）：`Window { background-color }` 不再静默无效 —— 声明应流到 clear color。
+    #[test]
+    fn dsl_window_background_color_reaches_clear_color() {
+        for src in [
+            r#"Window { title: "登录" width: 400px height: 300px background-color: #1e5eb8 }"#,
+            r##"Window { title: "登录" width: 400px height: 300px background-color: "#1e5eb8" }"##,
+        ] {
+            let cfg = window_cfg(src);
+            assert_eq!(cfg.background_color, "#1e5eb8", "两种引号写法都应收下底色");
+            assert_eq!(
+                WindowAttr::from_window_config(&cfg).clear_color,
+                Some((30, 94, 184, 255)),
+                "声明的底色应解析成 clear color"
+            );
+        }
+        // 下划线写法同样可读（与 `min_width` / `window_level` 那几支同口径）。词法的 Ident 字符类
+        // 不含 `_`，故 `.ui` 文本里的 `background_color` 会被切成两段；这条路主要来自程序化构造的 Component。
+        let mut comp = Component::new("Window".to_string());
+        comp.attributes.insert("background_color".to_string(), AttrValue::String("red".to_string()));
+        let cfg = WindowConfig::from_component(&comp);
+        assert_eq!(WindowAttr::from_window_config(&cfg).clear_color, Some((255, 0, 0, 255)));
+    }
+
+    /// 没写这条属性时不得凭空产生底色（回落主题，旧行为逐位不变）。
+    #[test]
+    fn absent_background_color_keeps_theme_fallback() {
+        let cfg = window_cfg(r#"Window { title: "主窗" width: 400px height: 300px }"#);
+        assert!(cfg.background_color.is_empty(), "未声明时不应带底色");
+        assert_eq!(WindowAttr::from_window_config(&cfg).clear_color, None);
+        assert_eq!(WindowAttr::new().clear_color, None, "默认构造也不得带底色");
+    }
+
+    /// 解析器本体：空/非法/渐变都回落主题，色名与 8 位十六进制（带 alpha）照收。
+    #[test]
+    fn clear_color_parsing_edges() {
+        assert_eq!(parse_window_clear_color(""), None);
+        assert_eq!(parse_window_clear_color("   "), None);
+        assert_eq!(parse_window_clear_color("#1e5eb8"), Some((30, 94, 184, 255)));
+        assert_eq!(parse_window_clear_color("#1e5eb800"), Some((30, 94, 184, 0)));
+        assert_eq!(parse_window_clear_color("red"), Some((255, 0, 0, 255)));
+        assert_eq!(parse_window_clear_color("transparent"), Some((0, 0, 0, 0)));
+        // 渐变不是纯色：clear color 只能给单色 → 回落主题（而不是把整串当色名静默丢掉）
+        assert_eq!(parse_window_clear_color("linear-gradient(to right, #ffffff, #000000)"), None);
+        assert_eq!(parse_window_clear_color("#zxcvxz"), None);
+
+        // 去重集合只登记非法值：合法值与空串不得进入
+        let warned = CLEAR_COLOR_WARNED.lock().unwrap();
+        assert!(!warned.contains(""));
+        assert!(!warned.contains("#1e5eb8"));
+        assert!(warned.contains("#zxcvxz"), "非法声明应登记以便后续去重告警");
     }
 }
