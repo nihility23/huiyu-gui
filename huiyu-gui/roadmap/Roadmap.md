@@ -959,7 +959,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M71 · 回调停摆自检与在途兜底（P1）——进行中（代码 + 门禁 2026-11-17，余真机取证与业务侧回测）
+## M71 · 回调停摆自检与在途兜底（P1）——进行中（代码 + 门禁 + 桌面真机 2026-11-17，余业务侧 §34 现场复测与另三端）
 
 > **触发来源**：外部业务仓 `ecg-mis` 台账 **advice §34**（「运行期回调任务集体停摆：渲染/输入同步链照常，
 > 所有视图的异步回调全灭」）。编号续 advice 批次的 M/H 序列取 **M71·H31**（M70 已被表格划选占去）。
@@ -997,15 +997,30 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   同阶段不重置计时、走真实 `InflightGuard::drop` 的 panic 行为那颗），并给 `forget` 那颗补上「连探针一并回收」；
   回归 core **938 passed / 0 failed / 3 ignored**，`cargo check --workspace --all-targets` 与
   `--target wasm32-unknown-unknown` 均零告警（2026-11-17 本机无头读数）。
+- [x] **真机取证**（2026-11-17 Windows 桌面，新增常驻夹具 `scripts/verify_callback_stall.ps1`，
+  示例页 `ac/callback_stress`）：阈值降到 `HYGUI_PERF_STALL_CB=1` 后，点「① await 300ms」得
+  `perf|callback.stall|1000|view=3;phase=in-callback;held=16ms;handler=cb_await;queued=1;rounds=0`，
+  默认 3000ms 重跑五腿全静默（不误报）。`queued=1` 同帧证明 D4 排队在真运行制下可见。
+  点击坐标按 DSL 静态推算（顶栏 56 + Divider 1 + padding 20 + (40−34)/2 ⇒ 第一行中心 (94,97)），
+  已与程序自身的 `Button::render … x=572, y=80, w=256, h=34` 对账；M25 那套「解
+  `Label::render called` 几何日志」的标定法已失效（字段序改为 `called: view=… window=… x=`，
+  旧正则零命中），脚本改用「日志 `handler=` 反证点击确实落点」。
+  ⚠ **同时实测确认自检的固有盲区**：「② 忙等 200ms」两档阈值下都不产 `callback.stall`（忙等占死
+  UI 线程 ⇒ 期间没有任何提交可供寄生），该案由 `perf|callback.slow` 兜住，实测
+  `handler=cb_burn,yields=0,cpu=203125us,cpu%=102%` —— 「在等」与「在烧」各有各的护栏。
+- [x] **panic 补排水的真端行为**（同一脚本 leg D/E + 夹具新增按钮 ⑫ `cb_panic`：先让出 120ms
+  再 panic，保证炸时队列里已有心跳）：得 `ERROR callback_pump: view=3 的回调任务未排空即退出（panic），
+  在途标记已兜底回收：handler=cb_panic 停在 phase=in-callback（rounds=0），队列尚有 5 条待跑`，
+  并伴随一条 `callback.stall|…handler=cb_panic;queued=1…`；其后 `on_tick` 继续被 dispatch（排水任务真跑完
+  而不是只起了个头），再点 ① 仍能进 `cb_await`（视图没被打成「此后只入队」的僵尸），进程不退出
+  （tokio 逐任务隔离）。⇒ 无头门禁里「无 TaskOps 槽位 ⇒ 反认领」那半边之外的真端半边已在桌面补齐。
 
 **待实机确认**
 
-- [~] 真机取证：在业务页故意写一个永不返回的回调（`loop { pending().await }` / 持锁不释放），
-  看 `perf|callback.stall` 是否按预期报出 `phase=` 与 `handler=`（本轮只跑无头门禁，未开过窗口）。
 - [~] **§34 现场复测**：台账取证 6 已声明「现场 binary 为旧构建，复测须以重编后的框架为准」⇒
   需在 `ecg-mis` 重编后重跑一遍原场景，拿新日志重新分病（本轮只交付了「能分病」的器材）。
-- [~] panic 补排水的**真端**行为：无头门禁走的是「无 TaskOps 槽位 ⇒ 反认领」那条分支，
-  「真的起着一个排水任务并跑完」只能在四端实机验。
+- [~] **另三端**：以上真机读数只来自 Windows 桌面；Android / iOS / Web 未跑（夹具页四端共用，
+  驱动脚本只做了桌面一套；web 上自检仍按「一个浏览器事件 = 一条消息」的寄生路径跑）。
 
 **边界与不做**：
 - **不改 D4（每视图 FIFO + 单在途）**，也不做同视图交错并行 —— 那是上一轮已否的不可控回归。

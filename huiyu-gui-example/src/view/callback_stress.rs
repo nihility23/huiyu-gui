@@ -49,6 +49,13 @@
 //!   真把在途归属摘干净。只应看到两条 warn（注销清理 + 结果无人认领），
 //!   出现 `Unhandled callback` 或对已注销视图 dispatch 就是挂钩失效。
 //!
+//! M71·H31（advice §34）之后追加的按钮：
+//! - `cb_panic`（⑫）：回调体让出 120ms（让心跳排进本视图队列）后 **故意 panic**，验在途兜底
+//!   [`InflightGuard`](huiyu_gui::core::app::callback_pump) 在真端是否既收回 `inflight` 标记、
+//!   又补起一个排水任务把队列跑完（无头门禁只走到「无 TaskOps 槽位 ⇒ 反认领」那半边）。
+//!   期望：一条 `handler=cb_panic 停在 phase=in-callback` 的 error + 后续 `on_tick` 照常 +
+//!   本视图此后仍可点；进程不退出（tokio 逐任务隔离 panic）。取证腿见该脚本 leg D。
+//!
 //! ⚠ done 段（`cb_task_done` / `cb_task_flood_done`）**不在 DSL 里挂载**：回投按发起时记下的
 //! handler 名直接构造回调，不查事件路由表。M23·G8-C 交付了宏生成 handler 名编译期常量
 //! （`Self::HANDLER_CB_TASK_DONE` 等），Rust 侧 `Task::done()` 已改用常量（拼错即编译失败）。
@@ -95,6 +102,11 @@ const FLOOD_TICKS: usize = 480;
 /// `std::thread::sleep` 在 wasm32-unknown-unknown 上直接 panic。Web 侧的让出成本由 ⑥ 覆盖，
 /// 洪水这一档只在 native 三端测。
 const FLOOD_WORK_MS: u64 = 12;
+/// `cb_panic` 在炸之前先让出多久（ms）：**必须大于几帧**，否则本视图队列里还没有第二条回调，
+/// `finish_task_in` 返回 `pending=0`，那条「补起一个排水任务」的分支根本走不到（详见 [`cb_panic`]）。
+///
+/// [`cb_panic`]: CallbackStress::cb_panic
+const PANIC_AFTER_MS: u64 = 120;
 
 /// 回调压力夹具视图模型。
 ///
@@ -274,6 +286,29 @@ impl CallbackStress {
         self.result_text = Self::verdict("③ 回调内 await sync_view_data（重入）", t0, c0);
         self.status_label =
             "③ 已返回 = 重入已被降级（改造前此处永远回不来）".to_string();
+    }
+
+    /// ⑫ 回调体 panic：验 M71·H31 的**在途兜底**在真端成立。
+    ///
+    /// 先让出再炸是本按钮的全部技巧：[`PANIC_AFTER_MS`] 说明理由（否则「未排空即退出」那条
+    /// 分支根本不会被命中）。而 panic 本身经 `InflightGuard::drop` 回收在途标记，与「怎么死的」
+    /// 无关——本按钮就是那句话的真端验收：无头门禁里的同一颗测试只能验到「无 TaskOps 槽位 ⇒
+    /// 反认领」，验不到「真的起着一个排水任务并跑完」。
+    ///
+    /// 期望读数（`scripts/verify_callback_stall.ps1` 的 leg D 按这三条判）：
+    /// 一条 `error!`「回调任务未排空即退出（panic）… handler=cb_panic 停在 phase=in-callback」、
+    /// 其后 `on_tick` 继续被 dispatch（排水真跑完而不是只起了个头）、再点 ① 仍能进 `cb_await`
+    /// （视图没被打成 advice §34 那种「此后只入队」的僵尸），且进程不退出。
+    #[callback]
+    async fn cb_panic(&mut self) {
+        // 注意这一行写入**不会**当场生效：本轮在收尾（①②③ 三段）之前就被 panic 打断，
+        // 要等被补排水接走的那条心跳跑完才会回灌到状态条——那本身就是「排水真的跑到了」的像素证据。
+        self.status_label = format!(
+            "⑫ {}ms 后 panic；此后只应看到一条兜底 error，本视图仍可点",
+            PANIC_AFTER_MS
+        );
+        task::sleep_ms(PANIC_AFTER_MS).await;
+        panic!("M71·H31 夹具故意 panic：验 InflightGuard::drop 的真端兜底（正常收尾不会走到这里）");
     }
 
     /// ④ 顺序/不丢不重：读出序号 → 变长 await → 写回。

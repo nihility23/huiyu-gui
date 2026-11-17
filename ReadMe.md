@@ -2328,8 +2328,21 @@ pub struct MouseAreaDemo {
 排空 ⇒ 回收）、认领与反认领的原子对、同阶段不重置计时、泵尾让出判据只在真有积压时为真，以及走真实
 `InflightGuard::drop` 的行为那颗：**panic 后在途标记被清、条目留在队列、补排水起不来也反认领**。
 回归读数：`cargo test -p huiyu-gui-core --features tiny-skia` ⇒ `938 passed / 0 failed / 3 ignored`；
-`cargo check --workspace --all-targets` 与 `--target wasm32-unknown-unknown` 均零告警。真机「故意写一个永不返回的
-回调」验证停摆行输出尚未跑（`[~]`）。
+`cargo check --workspace --all-targets` 与 `--target wasm32-unknown-unknown` 均零告警。
+
+**真机读数**（2026-11-17 Windows 桌面，常驻夹具 `scripts/verify_callback_stall.ps1`，示例页
+`ac/callback_stress` 的 ①②⑫ 三颗按钮；点击坐标按 DSL 静态推算，再用日志里的 `handler=` 反证确实落点）：
+
+- 阈值降到 `HYGUI_PERF_STALL_CB=1` 后，「① await 300ms」与「⑫ 回调内 panic」各留下一行
+  `perf|callback.stall|1000|view=3;phase=in-callback;held=16ms;handler=cb_await;queued=1;rounds=0`
+  （panic 那颗为 `handler=cb_panic`）⇒「卡在 await」第一次被日志**指名道姓**，`queued=1` 同帧证明 D4 排队可见；
+  回到默认 3000ms 重跑五腿**全静默** ⇒ 合法慢回调不误报。
+- ⚠ **自检的固有盲区已被实测确认**：「② 忙等 200ms」在两档阈值下都不产 `callback.stall`
+  （忙等占死 UI 线程 ⇒ 期间根本没有提交可供寄生）。该案由 `perf|callback.slow` 兜住，实测
+  `handler=cb_burn,yields=0,cpu=203125us,cpu%=102%` —— 「在等」与「在烧」各有各的护栏，不是漏报。
+- panic 那颗顺带验到在途兜底的**真端**：`error!`「回调任务未排空即退出（panic）… `handler=cb_panic`
+  停在 phase=in-callback（rounds=0），队列尚有 5 条待跑」，其后 `on_tick` 继续被 dispatch、再点 ① 仍能进
+  `cb_await`（视图没被打成「此后只入队」的僵尸），进程不退出。Android / iOS / Web 三端未跑。
 
 ---
 

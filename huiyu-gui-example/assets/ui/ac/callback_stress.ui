@@ -32,6 +32,15 @@
 #                     只应看到「view=… 注销，清理 N 条」+「结果无人认领，已丢弃」两条 warn；
 #                     出现 Unhandled callback 或对已注销视图 dispatch = 挂钩失效，必须修。
 #
+# —— 以下为 M71·H31（advice §34）在途兜底的验收按钮 ——
+#   ⑫ cb_panic      —— 回调体先让出 120ms（让帧心跳排进本视图队列）再 panic：验
+#                     `InflightGuard::drop` 在**真端**是否既收回在途标记、又补起一个排水任务把
+#                     队列里的心跳跑完（无头门禁只能走到「无 TaskOps 槽位 ⇒ 反认领」那半边）。
+#                     期望：一条 `handler=cb_panic 停在 phase=in-callback` 的 error + 后续 on_tick
+#                     照常 + 本视图此后仍可点；进程不退出（tokio 逐任务隔离 panic）。
+#                     ⚠ 它挂在第一行末尾而不是新开一行：那一行是定高几何（56+1+20+(40-34)/2），
+#                     取证脚本按 DSL 静态算坐标点击，新增行会被上方 wrap_content 标签的高度带偏。
+#
 # ⚠ ⑦~⑪ 的 done 处理器（cb_task_done / cb_task_flood_done）**不在本 DSL 里挂载**：回投走
 #   `background_task::dispatch`，它按发起时记下的 handler 名直接构造回调，不查事件路由表。
 #   M23·G8-C 已交付宏生成 handler 名常量（`Self::HANDLER_CB_TASK_DONE` 等），
@@ -108,6 +117,8 @@ VLayout {
                 Button { text: "① await 300ms" width: 148px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "cb_await" }
                 Button { text: "② 忙等 200ms" width: 132px height: 34px font-size: 13px color: #ffffff background-color: #e6a23c border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "cb_burn" }
                 Button { text: "③ 回调内 await 同步（已降级）" width: 236px height: 34px font-size: 13px color: #ffffff background-color: #f56c6c border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "cb_reentrant" }
+                # ⑫ 见文件头说明：故意 panic，只在取证脚本驱动下点，人手别碰（会刷一条 error 日志）。
+                Button { text: "⑫ 回调内 panic（验在途兜底）" width: 256px height: 34px font-size: 13px color: #ffffff background-color: #8e1c22 border-width: 0 border-radius: 6px :hover { background-color: #ab2a31 } @click: "cb_panic" }
             }
 
             # —— 同步重活的两条出路（⑤ 挪线程 / ⑥ 切片让出），与 ② 对照着点才有意义 ——
