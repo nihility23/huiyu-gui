@@ -91,7 +91,11 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("ColorPicker", &["color", "format", "show-alpha", "value"]),
     pair("ContextMenu", &["close-on-click-outside", "name"]),
     pair("DatePicker", &["clearable", "day", "month", "placeholder", "range", "year"]),
-    pair("Dialog", &["background-color", "border-color", "border-width", "closable", "content", "mask-closable", "modal", "show-buttons", "title", "visible"]),
+    // M66·H26（advice §33）：浮层三件的 `position` / `offset-x` / `offset-y` 由**布局引擎**
+    // `locate.rs` 的浮层分支统一消费（`compute_floating_pos` + `floating_offset`），工厂臂不再
+    // 各写一份词表。门禁③ 的字面量消费点落在 widget_trait.rs 的 Notification（position）与
+    // Badge（offset-x/offset-y）臂——口径同 StackLayout.current（登记在此、读法在别处）。
+    pair("Dialog", &["background-color", "border-color", "border-width", "closable", "content", "mask-closable", "modal", "offset-x", "offset-y", "position", "show-buttons", "title", "visible"]),
     pair("Divider", &["color", "font-size", "margin", "orientation", "style", "text", "text-align", "text-color", "text-offset", "thickness"]),
     pair("Drawer", &["background-color", "border-color", "border-width", "closable", "close-on-click-modal", "content", "placement", "title", "visible"]),
     // M43·D1：Dropdown 下拉菜单——属性按字母序登记，与工厂臂字面量一一对应（门禁②③）。
@@ -117,7 +121,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Notification", &["duration", "message", "position", "show-close", "title", "type", "visible"]),
     pair("PathAnimation", &["auto-start", "duration", "easing", "path", "path-preset", "repeat", "rotate-along", "target"]),
     pair("PathLayout", &["distribute", "offset", "path", "path-preset", "rotate-along", "spacing"]),
-    pair("Popup", &["background-color", "border-color", "border-width", "close-on-click-outside", "content", "name", "padding", "shadow", "visible"]),
+    pair("Popup", &["background-color", "border-color", "border-width", "close-on-click-outside", "content", "name", "offset-x", "offset-y", "padding", "position", "shadow", "visible"]),
     pair("Progress", &["bar-thickness", "border-radius", "fill-color", "indeterminate", "max", "min", "orientation", "show-percentage", "status", "text-position", "track-color", "value"]),
     pair("ProgressDialog", &["max", "message", "min", "progress", "title"]),
     pair("PropertyAnimation", &["auto-start", "duration", "easing", "entity", "from", "loop", "property", "reverse", "target", "to"]),
@@ -129,7 +133,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("ScrollView", &["background-color", "border-color", "border-radius", "border-width", "grid-color", "grid-size", "scroll-easing", "scroll-inertia", "scroll-speed", "space"]),
     pair("Select", &["background-color", "border-color", "border-radius", "border-width", "chip-font-size", "clearable", "disabled", "filterable", "multiple", "searchable"]),
     pair("Slider", &["active-icon", "end-value", "fill-color", "handle-color", "handle-height", "handle-shape", "handle-width", "hover-icon", "icon", "max", "min", "orientation", "range", "range-color", "show-marks", "show-value", "step", "track-color", "track-thickness", "value"]),
-    pair("SpeedDial", &["arrangement", "background-color", "direction", "disabled", "enabled", "icon", "icon-color", "id", "item-shape", "item-size", "item-width", "name", "panel-bg-color", "panel-radius", "show-panel-bg", "spacing", "visible"]),
+    pair("SpeedDial", &["arrangement", "background-color", "direction", "disabled", "enabled", "icon", "icon-color", "id", "item-shape", "item-size", "item-width", "name", "offset-x", "offset-y", "panel-bg-color", "panel-radius", "position", "show-panel-bg", "spacing", "visible"]),
     pair("Splitter", &["background-color", "bar-color", "bar-thickness", "collapsible", "direction", "max-ratio", "min-ratio", "ratio"]),
     pair("SpriteAnimation", &["auto-play", "background-color", "cols", "columns", "flip-horizontal", "flip-vertical", "fps", "frame-paths", "frames", "loop", "rows", "src", "total-frames"]),
     // M29·G4 叠放容器：自身仅绘背景/边框/阴影；`current` 由构建期 `fold_stack_layouts` 消费

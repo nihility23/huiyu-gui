@@ -17829,11 +17829,14 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
 
             // 子组件由 Badge 内部创建并渲染（不进入 WidgetRegistry），
             // 保证"先画内容、后画徽标标记"的 z-order；子树整体递归收集
+            // `child_dsl_ids` 与 `children` 按索引对齐（M65·H25（advice §32））：内容子件不进主注册表，
+            // 「按 DSL id 取值」的通道只能靠宿主自述 ⇒ 建件时一并旁挂模板上声明的 `id:`。
             let mut children = Vec::new();
+            let mut child_dsl_ids = Vec::new();
             for (child_component, child_layout) in component.children.iter().zip(layout.children.iter()) {
-                collect_badge_children(child_component, child_layout, dpi, &mut children);
+                collect_badge_children(child_component, child_layout, dpi, &mut children, &mut child_dsl_ids);
             }
-            badge.set_children(children);
+            badge.set_children(children, child_dsl_ids);
 
             tracing::debug!("Created Badge at ({}, {}) size ({}, {}), value={:?}, is_dot={}, children={}",
                 layout.x, layout.y, layout.width, layout.height, badge.value, badge.is_dot,
@@ -18415,12 +18418,18 @@ fn warn_unknown_tag_once(tag: &str) {
 
 /// 递归收集 Badge 的子组件树（前序遍历），为每个子组件调用 create_widget
 /// 并以 (component.id, WidgetPtr) 形式缓存——Badge 渲染时按序绘制、事件转发时按 id 派发
-fn collect_badge_children(component: &Component, layout: &LayoutResult, dpi: f32, out: &mut Vec<(u64, WidgetPtr)>) {
+///
+/// `dsl_ids` 与 `out` **按索引对齐**，取子组件模板的 `id:` 属性（未声明的为空串），供 Badge
+/// 经 [`Widget::inner_dsl_entries`] 交出「DSL id → 子件」明细（M65·H25（advice §32））。
+/// 只在**真的建出件**时同步 push 两份（`hidden: true` 的节点 `create_widget` 返回 `None`），
+/// 否则索引错位 ⇒ 按 id 会拿到隔壁那个子件。
+fn collect_badge_children(component: &Component, layout: &LayoutResult, dpi: f32, out: &mut Vec<(u64, WidgetPtr)>, dsl_ids: &mut Vec<String>) {
     if let Some(widget) = create_widget(component, layout, dpi) {
         out.push((layout.id, widget));
+        dsl_ids.push(component_dsl_id(component).unwrap_or_default());
     }
     for (child_component, child_layout) in component.children.iter().zip(layout.children.iter()) {
-        collect_badge_children(child_component, child_layout, dpi, out);
+        collect_badge_children(child_component, child_layout, dpi, out, dsl_ids);
     }
 }
 
@@ -19156,7 +19165,7 @@ mod with_widget_by_id_tests {
         let inner: WidgetPtr = Arc::new(Mutex::new(Box::new(Label::new(16.0, 26.0, "窄面板")) as Box<dyn Widget>));
         let mut badge = Badge::new(10.0, 20.0, 96.0, 34.0);
         badge.value = "2".to_string();
-        badge.set_children(vec![(8181, inner.clone())]);
+        badge.set_children(vec![(8181, inner.clone())], vec![]);
         let mut reg = WidgetRegistry::new();
         reg.insert(77, Arc::new(Mutex::new(Box::new(badge) as Box<dyn Widget>)));
 
@@ -19382,6 +19391,63 @@ mod with_widget_by_id_tests {
         assert_eq!(text, "面板标题");
         assert!(reg.dirty_widgets.contains(&3), "命中后应标脏宿主 Splitter");
         assert!(reg.needs_full_render, "面板内件不在脏区体系，命中后应请求全量渲染");
+    }
+
+    /// M65·H25（advice §32）：Badge 的内容子件也要能按 DSL `id:` 寻址。
+    ///
+    /// 病例：常驻导航栏用 `Badge(user_badge)` 包 `Label(user_label)`，登录后想命令式把静态
+    /// 「用户名 ▾」换成真名，`with_widget_by_id::<Label>("user_label")` 恒回 `false` ⇒ 顶栏永远
+    /// 显示 `.ui` 里的占位文案。Badge 的子件由工厂在 `collect_badge_children` 里创建、**不进主
+    /// 注册表**，故与 ScrollView 内容 / Tab 页 / Splitter 面板同走「宿主自述明细」这条第三路径。
+    /// 本测从 DSL 文本一路走到 `create_widget`，同时钉住建件侧的 id 旁挂（不只是 setter 生效）。
+    #[test]
+    fn with_widget_by_id_hits_badge_content_child() {
+        use crate::component::widget::badge::Badge;
+        use crate::component::widget::label::Label;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(
+            r#"Badge { id: "user_badge" value: "3" width: 120px height: 34px
+                   Label { id: "user_label" text: "用户名" }
+               }"#,
+        );
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = create_widget(&comps[0], &layouts[0], 1.0).expect("应建出 Badge");
+        let mut reg = WidgetRegistry::new();
+        reg.insert(11, ptr);
+        // 镜像构建期 `build_widgets_recursive` 的登记（Badge 没有 `id: String` 字段、未覆写
+        // `dsl_id`，主表那两条旧路径本来就够不到它）。
+        reg.register_dsl_id("user_badge", 11);
+
+        // 宿主本身照旧可命中（旧口径不回归）
+        assert!(
+            reg.peek_widget_by_id::<Badge, _, _>("user_badge", |_| ()).is_some(),
+            "Badge 自身应按 id 命中"
+        );
+
+        let mut text = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("user_label", |l| text = l.text.clone()),
+            "Badge 内容子件应按 DSL id 命中（advice §32）"
+        );
+        assert_eq!(text, "用户名", "回调应送到内容里的同一个 Label 实例");
+        // 内容子件不在脏区体系内（Badge 自己画它）⇒ 须整帧重绘，且标脏的是宿主
+        assert!(reg.needs_full_render, "Badge 子件改动应请求整帧重绘");
+        assert!(reg.dirty_widgets.contains(&11), "命中后应标脏宿主 Badge");
+
+        // 生命周期：整树重建后未再声明的 id 必须失效（明细随宿主内容一起换新，不指向已丢弃的子件）
+        let comps2 = parse_layout(r#"Badge { value: "9" width: 120px height: 34px Label { text: "暂无" } }"#);
+        let layouts2 = huiyu_gui_ui::tree::locate::locate(&comps2);
+        let rebuilt = create_widget(&comps2[0], &layouts2[0], 1.0).expect("重建应建出 Badge");
+        reg.insert(11, rebuilt);
+        assert!(
+            !reg.with_widget_by_id::<Label, _>("user_label", |_| panic!("重建后旧 id 不应再命中")),
+            "宿主重建后旧 id 应失效"
+        );
+        assert!(
+            !reg.with_widget_by_id::<Label, _>("absent_label", |_| {}),
+            "未声明的 id 不得误命中内容子件"
+        );
     }
 
     /// 生命周期：宿主重建内容后旧 id 必须失效。Dialog 每次 `build_content_children` 都会

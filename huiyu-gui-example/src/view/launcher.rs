@@ -24,6 +24,8 @@
 //! - `ac/launcher` → 表达式绑定   `ac/binding_expression`    （VLayout 根，`{{}}` 写算术/比较/三元/函数/模板混排，M25）
 //! - `ac/launcher` → 条件分支指令 `ac/conditional_branch`   （VLayout 根，`if / else-if / else` 兄弟互斥显隐，复用 hidden 通道）
 //! - `ac/launcher` → 状态机与隐式动画 `ac/state_machine`       （VLayout 根，M26·V1-V5：VisualState 折叠 + VisualStateTransition 数值/颜色补间 + ImplicitAnimation + V5 绑定优先）
+//! - `ac/launcher` → 窗级模态     `ac/modal_window`        （VLayout 根，M67·H27：Window modal/owner + 只挡父窗 + on_modal_result 回抛）
+//! - `ac/launcher` → 浮层落位     `ac/floating_position`   （VLayout 根，M66·H26：单轴词 / custom / offset / 非法词告警）
 //!
 //! 导航约定：统一走 `navigate_to_view`，由**目标视图的根类型**决定导航方式：
 //! 目标是 `Window` 根 → 新开一个顶层窗口；目标是非 `Window` 根（如 `ac/all_components` 的 `VLayout`）
@@ -113,6 +115,14 @@ impl Launcher {
     #[callback] pub async fn goto_callback_stress(&mut self) { enter("ui/ac/callback_stress"); }
     /// Repeater 重复器：model 绑定视图 Vec 字段、委托逐项克隆注入父布局的独立示例页（见 view/repeater.rs）
     #[callback] pub async fn goto_repeater(&mut self) { enter("ui/ac/repeater"); }
+
+    /// 窗级模态（M67·H27，advice §31）：本页根为 VLayout ⇒ 原地进入，故**父窗就是启动中心这个窗**；
+    /// 页内五个入口分别开 DSL 声明 / API / owner 未命中 / 普通对照 / API 压 DSL 五种形态的子窗。
+    #[callback] pub async fn goto_modal_window(&mut self) { enter("ui/ac/modal_window"); }
+
+    /// 浮层落位（M66·H26，advice §33）：单轴词 / custom / offset / 非法词告警的实机走查页，
+    /// 读数直取控件自身 x/y/w/h（落位唯一权威仍是 ui 侧 locate.rs，页面不另算一份）。
+    #[callback] pub async fn goto_floating_position(&mut self) { enter("ui/ac/floating_position"); }
 
     /// 无边框窗口演示：`ac/borderless_window` 根为 Window → `navigate_to_view` 另开新窗——
     /// 系统边框仅建窗时生效，原地导航复用旧窗口时 borderless 属性不起作用。

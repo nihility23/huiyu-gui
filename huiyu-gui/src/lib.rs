@@ -96,12 +96,10 @@ pub use android_activity;
 /// 3. `desktop_setup` 指向的函数由用户自行按 cfg 门控定义（如 `tracing_subscriber` 仅桌面存在）；
 /// 4. 资源内嵌依赖 crate 存在 `build.rs`（由 `cargo hygui` 打包或 `init` 托管生成）；缺失时
 ///    cfg 不置位，桌面照常运行、Web/Android 则不内嵌资源（运行期取不到字体/图片）；
-///    且**该 cfg 必须由应用 crate 自己登记**：本宏是 `#[macro_export]`，展开后的代码属应用 crate，
-///    而 `check-cfg` 不跨 crate 继承（框架侧登记无效）——未登记时每次构建多一条 `unexpected_cfgs` 警告。
-///    模板 build.rs 已无条件输出该行；自带定制 build.rs 的 crate 需补
-///    `println!("cargo::rustc-check-cfg=cfg(hygui_embedded_assets)");`（仓内 crate 可直接调
-///    `huiyu_gui_build::register_embedded_asset_cfg()`）或在 Cargo.toml 的 `[lints.rust]` 登记；
-///    换成 cargo feature 并不能避过（未声明的 feature **值**同样告警），`cargo hygui` 会检测并提示；
+///    **业务 crate 无需为该 cfg 登记 `check-cfg`**：`app_main!` 用到的 `cfg(hygui_embedded_assets)`
+///    已全部收进生成物里的 `__huiyu_embedded_assets` 模块（自带 `#[allow(unexpected_cfgs)]`），
+///    不再把框架的 cfg 命名责任传给调用方（advice §11）；老项目里已登记的 check-cfg 与
+///    `huiyu_gui_build::register_embedded_asset_cfg()` 均属无害冗余；
 /// 5. Web 部署必须把 `target/web/<crate>/assets/`（字体 + `hygui-assets.json` 清单）与 index.html
 ///    一同分发，且自写宿主页需在 `init()` 前完成预取并暴露 `window.hyguiGetAsset(path)`；
 ///    字体缺失下 wasm 会在文本 shaping 处 panic（宿主页模板已改为预取失败即硬报错、不启动）。
@@ -112,10 +110,26 @@ macro_rules! app_main {
         $( configure = $configure:path, )?
         $( desktop_setup = $desktop_setup:path, )?
     ) => {
-        // 编译期内嵌资源安装函数：由 build.rs 在 Web/Android 目标生成并置 cfg；桌面 cfg 不命中，
-        // include! 被 cfg 剥离、env!("OUT_DIR") 不参与展开，故无 build.rs 也不报错。
-        #[cfg(hygui_embedded_assets)]
-        include!(concat!(env!("OUT_DIR"), "/hygui_assets.rs"));
+        // 编译期内嵌资源桥（advice §11）：本宏用到的 `cfg(hygui_embedded_assets)` 全部收在下面
+        // 两个自带 `#[allow(unexpected_cfgs)]` 的生成物里 ⇒ 宏展开代码虽属应用 crate，业务侧也
+        // 不必再为它登记 `check-cfg`（`check-cfg` 不跨 crate 继承，框架侧登记无效；换 feature 同样告警）。
+        #[allow(unexpected_cfgs)]
+        #[doc(hidden)]
+        pub mod __huiyu_embedded_assets {
+            // 安装函数由 build.rs 在 Web/Android/iOS 目标生成（桌面 cfg 不命中 ⇒ include! 被剥离、
+            // `env!("OUT_DIR")` 不参与展开，故无 build.rs 也不报错）。
+            #[cfg(hygui_embedded_assets)]
+            include!(concat!(env!("OUT_DIR"), "/hygui_assets.rs"));
+        }
+
+        /// 装配编译期内嵌资源表；未启用内嵌（build.rs 未产出资源表）时为空实现，
+        /// 因此三个入口的调用点自身不必再判 cfg。
+        #[doc(hidden)]
+        #[allow(unexpected_cfgs)]
+        pub fn __huiyu_install_embedded_assets_if_any() {
+            #[cfg(hygui_embedded_assets)]
+            __huiyu_embedded_assets::__hygui_install_embedded_assets();
+        }
 
         /// 桌面入口装配（由 `app_main!` 生成）：argv 预解析 → 单实例占用 → 日志前置 → 装配应用 → 启动页 → 阻塞事件循环。
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
@@ -149,8 +163,7 @@ macro_rules! app_main {
             #[wasm_bindgen::prelude::wasm_bindgen(start, wasm_bindgen = $crate::wasm_bindgen)]
             pub fn __huiyu_start() {
                 // 编译期内嵌资源注入（build.rs 生成表时才有；否则桌面式回退不生效）。
-                #[cfg(hygui_embedded_assets)]
-                crate::__hygui_install_embedded_assets();
+                crate::__huiyu_install_embedded_assets_if_any();
                 // 宿主页预取表包一层：Web 的字体不再内嵌（省掉 wasm 里约 19MB），
                 // 改由 index.html 在 init() 前 fetch；必须紧跟在内嵌表装配之后。
                 $crate::platform_web::install_prefetched_assets();
@@ -169,8 +182,7 @@ macro_rules! app_main {
             #[unsafe(no_mangle)]
             pub fn android_main(app: $crate::android_activity::AndroidApp) {
                 // 编译期内嵌资源注入（build.rs 生成表时才有）。
-                #[cfg(hygui_embedded_assets)]
-                crate::__hygui_install_embedded_assets();
+                crate::__huiyu_install_embedded_assets_if_any();
                 let application = $crate::core::app::app::Application::new();
                 $($configure(&mut *application);)?
                 application.set_start_view($start_view);
@@ -188,8 +200,7 @@ macro_rules! app_main {
             #[unsafe(no_mangle)]
             pub extern "C" fn huiyu_ios_main() {
                 // 编译期内嵌资源注入（build.rs 生成表时才有）。
-                #[cfg(hygui_embedded_assets)]
-                crate::__hygui_install_embedded_assets();
+                crate::__huiyu_install_embedded_assets_if_any();
                 let application = $crate::core::app::app::Application::new();
                 $($configure(&mut *application);)?
                 application.set_start_view($start_view);

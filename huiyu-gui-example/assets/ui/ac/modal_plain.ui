@@ -1,0 +1,44 @@
+# M67·H27（advice §31）窗级模态演示 —— **未声明模态**的普通独立窗（对照组）。
+# 根为 Window 但**不写** modal ⇒ 两条用途：
+#   ④ 由 navigate_to_view 普通打开：别的窗模态期间，本窗必须照常可交互
+#      （「只挡父窗」而非「应用级模态」的实机判据，业务里豁免的独立详情窗就是这一类）；
+#   ⑤ 由 open_modal_view 打开：DSL 没写 modal 也应建立归属（API 意图压过 DSL）。
+#
+# 「自报结果」按钮调 close_modal_view_with_result 并把**返回值**显示出来：
+#   ④ 情形下应返 false 且**不关窗**（不会误关普通窗口）；⑤ 情形下应返 true 并关窗回抛。
+# 模型见 view/modal_child.rs（ModalPlain）。
+Window {
+    title: "普通窗 · 对照（DSL 未声明模态）"
+    width: 440px
+    height: 300px
+    min-width: 360px
+    min-height: 260px
+    persistent-layer: none
+    background-color: #f5f7fa
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 12px
+        padding: 20px
+
+        Label { text: "我是普通独立窗（DSL 没写 modal）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+        Label { text: "别的窗模态期间我应当照常可点；若我是被 open_modal_view 打开的，则 API 意图压过 DSL、我成了模态子窗。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        Label { text: {{plain_clicks_text}} font-size: 14px font-weight: bold color: #67C23A width: match_parent height: wrap_content }
+        Label { text: {{fake_text}} font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+
+        VLayout { width: match_parent height: 0 weight: 1 }
+
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 10px
+            v-align: center
+            Button { id: mp_incr text: "对照计数 +1" width: 130px height: 36px font-size: 13px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "on_plain_incr" }
+            Button { id: mp_fake text: "自报结果 · 看返回值" width: 180px height: 36px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409EFF } @click: "on_fake_result" }
+        }
+    }
+
+    # 单次定时：建窗后自动 dump 一次按钮落位（只读几何 + 写日志），供外部脚本定点点击。
+    Timer { id: mp_dump interval: 900 repeat: false running: true @triggered: "on_rects" }
+}

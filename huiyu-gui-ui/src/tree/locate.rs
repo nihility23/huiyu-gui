@@ -1276,22 +1276,40 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
         let fw = get_floating_dimension(component, "width", 200.0, context.parent_width);
         let fh = get_floating_dimension(component, "height", 150.0, context.parent_height);
 
-        // position 九宫格定位：设定则自动计算 x/y（覆盖显式 x/y）；未设定走原有 x/y 属性
+        // position 九宫格定位：设定则自动计算 x/y（覆盖显式 x/y）；未设定走原有 x/y 属性。
+        // M66·H26（advice §33）：`custom` 是「我自己摆」的显式声明，必须走 x/y 而不是落进
+        // 九宫格兜底（旧实现把 custom 当未识别值 ⇒ 明明写了坐标却被居中）。
+        // `offset-x`/`offset-y` 在**任一**落位路径之后统一叠加（口径同 Badge 的 offset），
+        // 未声明 ⇒ 0 ⇒ 逐像素等于改造前。
+        let (ox, oy) = floating_offset(component);
+        let explicit_xy = || {
+            (
+                get_attr_as_float(component, "x", 0.0) + ox,
+                get_attr_as_float(component, "y", 0.0) + oy,
+            )
+        };
         let (fx, fy) = match get_position_str(component) {
-            Some(pos) => compute_floating_pos(&pos, fw, fh, context),
+            Some(pos) if is_custom_position(&pos) => explicit_xy(),
+            Some(pos) => {
+                let (x, y) = compute_floating_pos(&pos, fw, fh, context);
+                (x + ox, y + oy)
+            }
             None => {
                 // Dialog / Popup 未显式设 position 时默认居中弹出（除非显式给了 x/y 绝对坐标）；
                 // 其余浮层（如 ContextMenu 于光标处弹出）沿用 x/y 属性
                 let has_xy = component.attributes.contains_key("x") || component.attributes.contains_key("y");
                 if !has_xy && component.tag.as_str() == "SpeedDial" {
                     // SpeedDial 悬浮按钮：未声明 position/x/y 时默认贴窗口右下角（典型 FAB 锚定位）
-                    compute_floating_pos("bottom-right", fw, fh, context)
+                    let (x, y) = compute_floating_pos("bottom-right", fw, fh, context);
+                    (x + ox, y + oy)
                 } else if !has_xy && matches!(component.tag.as_str(), "Dialog" | "Popup") {
-                    compute_floating_pos("center", fw, fh, context)
+                    // 居中基准是**本视图内容区**（ctx.parent_*）：常驻层内缩已在
+                    // `build_view_content_with_persistent_inset` 里以 locate(aw,ah) + 整树平移
+                    // (dx,dy) 的形式承担，故「导航条让出的 50px」由框架算、业务不必手加。
+                    let (x, y) = compute_floating_pos("center", fw, fh, context);
+                    (x + ox, y + oy)
                 } else {
-                    let x = get_attr_as_float(component, "x", 0.0);
-                    let y = get_attr_as_float(component, "y", 0.0);
-                    (x, y)
+                    explicit_xy()
                 }
             }
         };
@@ -2541,25 +2559,71 @@ fn get_position_str(component: &Component) -> Option<String> {
     }
 }
 
+/// `position` 的「自定义坐标」哨兵取值（M66·H26，advice §33）。
+///
+/// 命中即**完全不走九宫格**，落位改读 DSL 的 `x/y`（未写则 0）——保留「精确摆放」能力。
+/// 与「未写 position 但写了 x/y」的隐式 custom 等价，只是把它显式化，便于业务把
+/// 「这个框我就是要摆在某处」写在纸面上（advice 建议 1 的 `custom` 档）。
+fn is_custom_position(pos: &str) -> bool {
+    matches!(pos, "custom" | "manual")
+}
+
+/// 浮层 `offset-x` / `offset-y` 微调（M66·H26，advice §33；口径同 Badge 的同名属性）。
+///
+/// 只平移原点、不改尺寸，在九宫格/默认居中算出坐标**之后**叠加。未声明 ⇒ `(0, 0)` ⇒
+/// 逐像素等于改造前（零回归护栏）。
+fn floating_offset(component: &Component) -> (f32, f32) {
+    (
+        get_attr_as_float(component, "offset-x", 0.0),
+        get_attr_as_float(component, "offset-y", 0.0),
+    )
+}
+
+/// 非法 `position` 取值的去重告警表（同一取值只报一次，避免每帧/每重建刷屏）。
+/// 键只取 DSL 字面量，不含 `Component::id`（解析期计数器每次重解都变 ⇒ 表会无界增长），
+/// 口径同 [`warn_wrap_pool_once`]。
+static FLOAT_POSITION_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// 未识别的浮层 `position` 取值告警一次并回落居中（回落行为与改造前逐字一致，只多一条诊断）。
+fn warn_floating_position_once(pos: &str) {
+    let need_warn = FLOAT_POSITION_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(pos.to_string());
+    if need_warn {
+        warn!(
+            "M66·H26: 浮层 position 取值 '{pos}' 无法识别，已按 center 回落。\
+             合法取值：center / top / bottom / left / right / custom，\
+             以及九宫格组合 top-left / top-center / top-right / center-left / center-right / \
+             bottom-left / bottom-center / bottom-right（大小写与下划线不敏感）"
+        );
+    }
+}
+
 /// 根据 position 九宫格关键词 + 组件尺寸 + 父（窗口）上下文，计算 x/y 坐标。
 /// 支持值：center / top-left / top-center / top-right / center-left / center-right
 ///         / bottom-left / bottom-center / bottom-right
-/// 未识别值退化为 center。
+/// M66·H26（advice §33）追加**单轴词** top / bottom / left / right：等价于「该轴贴边 +
+/// 另一轴居中」，与组合词共用同一份分数算式，不另立第二套定位实现。
+/// 未识别值告警一次后退化为 center。
 fn compute_floating_pos(pos: &str, w: f32, h: f32, ctx: &LayoutContext) -> (f32, f32) {
     let pw = ctx.parent_width;
     let ph = ctx.parent_height;
 
     let (x_frac, y_frac) = match pos {
         "center"        => (0.5, 0.5),
+        "top" | "top-center"    => (0.5, 0.0),
+        "bottom" | "bottom-center" => (0.5, 1.0),
+        "left" | "center-left"  => (0.0, 0.5),
+        "right" | "center-right" => (1.0, 0.5),
         "top-left"      => (0.0, 0.0),
-        "top-center"    => (0.5, 0.0),
         "top-right"     => (1.0, 0.0),
-        "center-left"   => (0.0, 0.5),
-        "center-right"  => (1.0, 0.5),
         "bottom-left"   => (0.0, 1.0),
-        "bottom-center" => (0.5, 1.0),
         "bottom-right"  => (1.0, 1.0),
-        _               => (0.5, 0.5), // 未识别默认居中
+        _               => {
+            warn_floating_position_once(pos);
+            (0.5, 0.5) // 未识别默认居中
+        }
     };
 
     let x = x_frac * (pw - w);
@@ -3174,6 +3238,70 @@ Window {
         // center: x = (800-400)*0.5 = 200, y = (600-180)*0.5 = 210
         assert!(approx_eq(popup.x, 200.0), "expected x 200 got {}", popup.x);
         assert!(approx_eq(popup.y, 210.0), "expected y 210 got {}", popup.y);
+    }
+
+    /// M66·H26（advice §33）浮层位置词表：单轴词 top/bottom/left/right 等价于「该轴贴边 +
+    /// 另一轴居中」；`custom` 必须吃显式 x/y（旧实现把它当未识别值 ⇒ 写了坐标却被居中）；
+    /// 未识别取值仍回落 center（零回归），只是多一条去重告警。
+    ///
+    /// 参照系：Window 800×600、Dialog 400×300 ⇒ 居中 (200,150)。
+    #[test]
+    fn floating_position_vocabulary_single_axis_and_custom() {
+        let dlg = |attrs: &str| {
+            let dsl = format!(
+                "Window {{ width: 800 height: 600 Dialog {{ width: 400 height: 300 {attrs} }} }}"
+            );
+            let layouts = locate(&parse_layout(&dsl));
+            let d = &layouts[0].children[0];
+            assert_eq!(d.name, "Dialog");
+            (d.x, d.y)
+        };
+
+        // 默认（既不写 position 也不写 x/y）= center：业务无需手算居中坐标。
+        assert_eq!(dlg(""), (200.0, 150.0), "Dialog 缺省应居中");
+        assert_eq!(dlg("position: center"), (200.0, 150.0));
+        // 单轴词：贴边轴取满余量、另一轴取半余量。
+        assert_eq!(dlg("position: top"), (200.0, 0.0));
+        assert_eq!(dlg("position: bottom"), (200.0, 300.0));
+        assert_eq!(dlg("position: left"), (0.0, 150.0));
+        assert_eq!(dlg("position: right"), (400.0, 150.0));
+        // 组合词与大小写/下划线归一（既有九宫格口径不得漂移）。
+        assert_eq!(dlg("position: top-center"), (200.0, 0.0));
+        assert_eq!(dlg("position: BOTTOM_RIGHT"), (400.0, 300.0));
+        assert_eq!(dlg("position: center_left"), (0.0, 150.0));
+        // custom：显式 x/y 原样生效（保留精确摆放能力）。
+        assert_eq!(dlg("position: custom x: 760 y: 400"), (760.0, 400.0));
+        assert_eq!(dlg("position: manual x: 12 y: 34"), (12.0, 34.0));
+        // 未写 position 但写了 x/y ⇒ 隐式 custom（改造前的既有行为，逐位不变）。
+        assert_eq!(dlg("x: 760 y: 400"), (760.0, 400.0));
+        // 写了 position 就压过 x/y（既有「设定则覆盖显式 x/y」口径）。
+        assert_eq!(dlg("position: center x: 760 y: 400"), (200.0, 150.0));
+        // 非法取值 ⇒ 告警一次 + 回落 center。
+        assert_eq!(dlg("position: cenetr"), (200.0, 150.0));
+    }
+
+    /// M66·H26（advice §33）`offset-x` / `offset-y`：在算出的落位**之后**平移原点，
+    /// 不改尺寸；对 center / 单轴词 / custom 三条路径一致生效。未声明 ⇒ 0（零回归）。
+    #[test]
+    fn floating_offset_shifts_origin_only() {
+        let dlg = |attrs: &str| {
+            let dsl = format!(
+                "Window {{ width: 800 height: 600 Dialog {{ width: 400 height: 300 {attrs} }} }}"
+            );
+            let layouts = locate(&parse_layout(&dsl));
+            let d = &layouts[0].children[0];
+            (d.x, d.y, d.width, d.height)
+        };
+        // center (200,150) + (10,-20) ⇒ (210,130)，尺寸不变。
+        assert_eq!(dlg("position: center offset-x: 10 offset-y: -20"), (210.0, 130.0, 400.0, 300.0));
+        // 缺省居中同样吃 offset（advice：center 基础上微调）。
+        assert_eq!(dlg("offset-y: 50"), (200.0, 200.0, 400.0, 300.0));
+        // 单轴词：贴边轴也被 offset 推离边缘（微调语义一致，不做二次钳制）。
+        assert_eq!(dlg("position: top offset-y: 8"), (200.0, 8.0, 400.0, 300.0));
+        // custom：手写坐标 + offset。
+        assert_eq!(dlg("position: custom x: 100 y: 200 offset-x: 5"), (105.0, 200.0, 400.0, 300.0));
+        // 未声明 offset ⇒ 与不带该属性时逐位相同。
+        assert_eq!(dlg("position: right"), dlg("position: right offset-x: 0 offset-y: 0"));
     }
 
     /// Drawer 贴边定位：右抽屉全高、宽按百分比；下抽屉全宽、高按百分比。

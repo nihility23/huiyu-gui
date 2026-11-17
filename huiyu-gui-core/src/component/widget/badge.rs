@@ -84,6 +84,13 @@ pub struct Badge {
     /// 其坐标持久保存在布局空间（与徽标 `base_x/base_y` 同源），渲染期平移后立即复位，
     /// 这样 ScrollView 以「内容坐标」（`鼠标 y + scroll_offset`）做的命中判定仍然成立。
     content_widgets: RefCell<Vec<(u64, WidgetPtr)>>,
+    /// 与 `content_widgets` **按索引对齐**的 DSL `id:` 明细（未写 `id:` 的位置为空串）。
+    ///
+    /// M65·H25（advice §32）：内容子件由工厂在 Badge 内部创建、**不进主注册表**，既写不进
+    /// 构建期的 `dsl_index`，也没有 [`Widget::dsl_id`] 可比对（Label 一类 tag 根本不覆写它）——
+    /// 于是「按 id 取值」的通道过去只能命中 Badge 本身、穿不进它的子件。改由本明细旁挂 id，
+    /// 经 [`Widget::inner_dsl_entries`] 交出，与 ScrollView 内容 / Tab 页 / Splitter 面板同一出口。
+    content_dsl_ids: RefCell<Vec<String>>,
     /// 点击回调（满足 Clickable trait 接口，徽标本身不直接响应点击）
     click_callback: Option<ClickCallback>,
 }
@@ -112,12 +119,18 @@ impl Badge {
             base_x: x,
             base_y: y,
             content_widgets: RefCell::new(Vec::new()),
+            content_dsl_ids: RefCell::new(Vec::new()),
             click_callback: None,
         }
     }
 
-    /// 设置包裹的子组件列表（由工厂在创建 Badge 时注入）
-    pub fn set_children(&mut self, children: Vec<(u64, WidgetPtr)>) {
+    /// 设置包裹的子组件列表（由工厂在创建 Badge 时注入）。
+    ///
+    /// `dsl_ids` 与 `children` **按索引对齐**，取自各子组件模板的 `id:` 属性（未声明的为空串），
+    /// 供 [`Widget::inner_dsl_entries`] 交出「DSL id → 子件」明细；长度不足一律按「该位置无 id」
+    /// 处理（不影响渲染与事件转发，只影响能否按 id 寻址）。
+    pub fn set_children(&mut self, children: Vec<(u64, WidgetPtr)>, dsl_ids: Vec<String>) {
+        *self.content_dsl_ids.borrow_mut() = dsl_ids;
         *self.content_widgets.borrow_mut() = children;
     }
 
@@ -428,6 +441,37 @@ impl Badge {
 }
 
 impl Widget for Badge {
+    /// M65·H25（advice §32）：交出内容子件的 DSL `id:` 明细并逐子件**继续下钻**，使
+    /// `with_widget_by_id::<Label>("user_label")` 能穿进 Badge 包住的具名子件（过去只有
+    /// Badge 本身可命中，常驻层里的用户名 Label 只能永远显示 `.ui` 静态文案）。
+    /// 子件重建（整树重建 / `hidden` 切换）时 `set_children` 整体替换两份明细 ⇒ 旧 id 自动失效。
+    fn inner_dsl_entries(&self) -> Vec<(String, WidgetPtr)> {
+        // 先取指针并释放 RefCell borrow，再逐个下钻（下钻可能重入其他容器的缓存）。
+        let (named, all): (Vec<(String, WidgetPtr)>, Vec<WidgetPtr>) = {
+            let children = self.content_widgets.borrow();
+            let dsl_ids = self.content_dsl_ids.borrow();
+            let named = children
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (_, w))| {
+                    dsl_ids
+                        .get(i)
+                        .filter(|d| !d.is_empty())
+                        .map(|d| (d.clone(), w.clone()))
+                })
+                .collect();
+            let all = children.iter().map(|(_, w)| w.clone()).collect();
+            (named, all)
+        };
+        let mut entries = named;
+        for w in all {
+            if let Ok(cw) = w.lock() {
+                entries.extend(cw.inner_dsl_entries());
+            }
+        }
+        entries
+    }
+
     /// M15·C0：按 id 取包裹子组件，供拖拽总线寻址 Badge 内容里声明了 `draggable`/`drop-target`
     /// 的组件（子件由工厂内部创建并注入、不进主注册表）。无滚动，折算量 `(0,0)`。
     fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
@@ -575,7 +619,7 @@ mod tests {
         let mut b = badge();
         b.value = "0".to_string();
         b.show_zero = true;
-        b.set_children(vec![(1, probe)]);
+        b.set_children(vec![(1, probe)], vec![]);
         let mut counter = DrawCounter::new();
         b.render(&mut counter);
         assert!(!log.lock().unwrap().is_empty(), "标记隐藏时子组件仍应被绘制");
@@ -701,7 +745,7 @@ mod tests {
             log: log.clone(),
         }) as Box<dyn Widget>));
         let mut b = Badge::new(10.0, 20.0, 80.0, 32.0);
-        b.set_children(vec![(1, probe.clone())]);
+        b.set_children(vec![(1, probe.clone())], vec![]);
         let mut render = NoopRender;
 
         // 未滚动：子件就画在布局坐标
@@ -735,7 +779,7 @@ mod tests {
             log: log.clone(),
         }) as Box<dyn Widget>));
         let mut b = Badge::new(10.0, 20.0, 80.0, 32.0);
-        b.set_children(vec![(1, probe)]);
+        b.set_children(vec![(1, probe)], vec![]);
         let mut render = NoopRender;
 
         b.set_position(10.0, -4.0); // 上滚 24px

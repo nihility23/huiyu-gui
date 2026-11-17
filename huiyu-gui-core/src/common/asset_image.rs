@@ -293,7 +293,16 @@ mod tests {
         out
     }
 
-    /// 本测试独占的临时文件（并行单测互不干扰：每个用例各用各的路径与世代）。
+    /// 本模块单测的**串行闸**（只锁测试，不动生产代码）。
+    ///
+    /// `invalidate*` / `clear_all` 会递增**进程级** `CACHE_EPOCH`，而 [`load_rgba`] 只回写
+    /// 「解码期间世代号没变」的结果。两条用例并行时，A 的失效会把 B 正在解码的那张图
+    /// 挡在缓存外，B 随后断言「缓存里应有它」就假失败（实测：全量跑时
+    /// `invalidate_prefix_clears_only_that_directory` 偶发报错、单跑即绿）。
+    /// **路径各自独占并不能隔离世代号**，故凡会 bump 世代的用例一律先取本闸。
+    static CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 本测试独占的临时文件（路径按时间戳唯一；世代号的并行干扰另由 [`CACHE_TEST_LOCK`] 隔离）。
     fn temp_png(tag: &str) -> std::path::PathBuf {
         let mut p = std::env::temp_dir();
         let stamp = std::time::SystemTime::now()
@@ -307,6 +316,7 @@ mod tests {
     /// 同名覆盖不失效则永远读到旧图；显式 `invalidate` 后才重读磁盘（advice.md §27 的验收）。
     #[test]
     fn same_path_stays_stale_until_invalidate() {
+        let _serial = CACHE_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let file = temp_png("stale");
         let key = file.to_string_lossy().replace('\\', "/");
         std::fs::write(&file, png_bytes([255, 0, 0, 255])).expect("写红图失败");
@@ -334,6 +344,7 @@ mod tests {
     /// 前缀失效按目录命中，且不误伤别的路径；空前缀是安全空操作。
     #[test]
     fn invalidate_prefix_clears_only_that_directory() {
+        let _serial = CACHE_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let dir = std::env::temp_dir().join(format!(
             "huiyu_asset_prefix_{}",
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
@@ -419,6 +430,7 @@ mod tests {
     /// 失效同时清掉失败告警登记：否则「先失败 → 补上坏文件 → 又写坏」这条路再出问题就再也刷不出 warn。
     #[test]
     fn invalidate_resets_failure_dedup() {
+        let _serial = CACHE_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let missing = "__huiyu_test_missing_warn_reset__.png";
         assert!(load_rgba(missing).is_none());
         assert!(WARNED_PATHS.lock().unwrap().contains(missing));

@@ -1,0 +1,116 @@
+# M67·H27（advice §31）窗级模态演示页 —— 父视图侧。
+# 根为 VLayout（非 Window）：从启动中心原地进入，故**父窗就是启动中心那个窗**，
+# 本页发起的模态子窗挡的正是它。模型见 view/modal_window.rs。
+#
+# 五个入口覆盖模态的全部声明形态（口径见 documents/application.md §3.1）：
+#   ① DSL 声明        —— 目标根写 modal: true，走普通 navigate_to_view；
+#   ② API 当前窗为父  —— open_modal_view，与 DSL 等价；
+#   ③ owner 写错      —— 目标根写 owner: "ui/ac/ghost_not_exist"，应告警一次并回落发起窗口；
+#   ④ 普通窗对照      —— 目标根**不写** modal，模态期间它必须照常可交互（只挡父窗，不是应用级模态）；
+#   ⑤ API 压过 DSL    —— 拿④那个没写 modal 的窗走 open_modal_view，应照样建立归属（API 优先）。
+#
+# 「父窗计数 +1」是拦截判据：模态期间点它应**计数不变且无回调日志**，关掉子窗后再点应恢复。
+# 「读按钮坐标」把本页各按钮的实际落位写进日志（前缀 [ModalWindow] rect），供外部自动化脚本
+# 换算屏幕坐标做真实点击 —— 拦截只能由真实输入验证，进程内注入绕过输入漏斗、验不了拦截。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏：标题 + 返回 =====
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            id: mw_home
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "窗级模态 Window modal · 只挡父窗 · 结果回抛" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 口径条（如实写清边界，免得看演示的人误以为是系统级模态）=====
+    HLayout {
+        width: match_parent
+        height: 44px
+        space: 16px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #fffbe6
+        Label { text: "拦截在框架输入链（鼠标/键盘/滚轮/拖拽/悬停/IME），父窗画面照旧渲染、不灰显；标题栏系统按钮不在拦截范围内。" font-size: 12px color: #b88230 width: match_parent height: wrap_content multiline: true }
+    }
+
+    # ===== 演示区 =====
+    VLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 12px
+        padding: 24px
+        background-color: #f0f2f5
+
+        # —— 五个开窗口入口 ——
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 10px
+            v-align: center
+            Button { id: mw_open_dsl text: "① DSL 模态" width: 150px height: 36px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "on_open_dsl" }
+            Button { id: mw_open_api text: "② API 模态" width: 150px height: 36px font-size: 13px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "on_open_api" }
+            Button { id: mw_open_ghost text: "③ owner 写错" width: 150px height: 36px font-size: 13px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "on_open_ghost" }
+            Button { id: mw_open_plain text: "④ 普通窗对照" width: 150px height: 36px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409EFF } @click: "on_open_plain" }
+            Button { id: mw_plain_modal text: "⑤ API 压 DSL" width: 150px height: 36px font-size: 13px color: #ffffff background-color: #7c4dff border-width: 0 border-radius: 6px :hover { background-color: #9575ff } @click: "on_plain_modal" }
+        }
+
+        # —— 父窗自身交互 + 读数 ——
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 10px
+            v-align: center
+            Button { id: mw_parent_incr text: "父窗计数 +1" width: 150px height: 36px font-size: 13px color: #ffffff background-color: #F56C6C border-width: 0 border-radius: 6px :hover { background-color: #f78989 } @click: "on_parent_incr" }
+            Button { id: mw_refresh text: "刷新读数" width: 120px height: 36px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409EFF } @click: "on_refresh" }
+            Button { id: mw_rects text: "读按钮坐标" width: 130px height: 36px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409EFF } @click: "on_rects" }
+            Button { id: mw_reset text: "清零结果" width: 120px height: 36px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409EFF } @click: "on_reset" }
+        }
+
+        # —— 读数卡 ——
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 8px
+            padding: 16px
+            background-color: #ffffff
+            border: 1px solid #dcdfe6
+            border-radius: 10px
+            Label { text: {{clicks_text}} font-size: 15px font-weight: bold color: #F56C6C width: match_parent height: wrap_content }
+            Label { text: {{result_text}} font-size: 14px color: #67C23A width: match_parent height: wrap_content }
+            Label { text: {{child_text}} font-size: 13px color: #409EFF width: match_parent height: wrap_content }
+            Label { text: {{state_text}} font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+            Label { text: {{rects_text}} font-size: 11px color: #c0c4cc width: match_parent height: wrap_content multiline: true }
+        }
+
+        Label { text: "走查顺序：① 开子窗 → 点「父窗计数 +1」（应无变化）→ 点④开的对照窗计数（应有变化）→ 子窗「确定」（父窗收到 saved:42）→ 再点父窗计数（应恢复）。③ 用于看 owner 未命中的告警与回落；⑤ 用于看 API 意图压过 DSL。模态期间拖动改变父窗尺寸后再关子窗，结果仍应送达（回抛按 handler 名直投，不吃视图重建）。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+    }
+
+    # 单次定时（repeat: false）：建页后自动 dump 一次按钮落位，供外部自动化脚本拿坐标。
+    # 它**只读几何 + 写日志**，不动鼠标、不改焦点、不驱动任何业务回调 ⇒ 不干扰 Win32 取证；
+    # 不用它自动点击是因为「拦截」必须由真实输入验证（进程内注入绕过输入漏斗）。
+    Timer { id: mw_dump interval: 900 repeat: false running: true @triggered: "on_rects" }
+}

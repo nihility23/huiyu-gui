@@ -1,0 +1,52 @@
+# M67·H27（advice §31）窗级模态演示 —— 模态子窗（DSL 声明形态）。
+# 根为 Window 且写 modal: true ⇒ 经 navigate_to_view 新开窗时建立模态归属，
+# 父窗取**发起导航那一刻**的活跃窗口（本页由 ac/modal_window 发起，故父窗＝启动中心窗）。
+# 不写 owner：走「发起窗口」回落支。persistent-layer: none 表示弹层窗不叠常驻导航条（与模态正交）。
+#
+# 两条回抛路径在此页都能走：
+#   「确定」→ close_modal_view_with_result("saved:42")：先定窗再写结果，父视图收到非空结果串；
+#   「取消」→ Application::close_current_window()：与点标题栏 ✕ 汇流于 CloseRequested，父视图收到空串。
+# 「子窗计数 +1」证明**子窗自己不被挡**（拦截只命中父窗）。模型见 view/modal_child.rs。
+Window {
+    title: "模态子窗 · DSL 声明"
+    width: 460px
+    height: 330px
+    min-width: 380px
+    min-height: 280px
+    modal: true
+    persistent-layer: none
+    background-color: #f5f7fa
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 12px
+        padding: 20px
+
+        Label { text: "我是模态子窗（DSL: modal: true）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+        Label { text: "此刻父窗的鼠标/键盘/滚轮/IME 应全被吞掉，但画面照旧渲染、不灰显；本窗与其它独立窗不受影响。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        Label { text: {{child_clicks_text}} font-size: 14px font-weight: bold color: #409EFF width: match_parent height: wrap_content }
+
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 10px
+            v-align: center
+            Button { id: mc_incr text: "子窗计数 +1" width: 130px height: 34px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "on_child_incr" }
+        }
+
+        VLayout { width: match_parent height: 0 weight: 1 }
+
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 10px
+            v-align: center
+            Button { id: mc_ok text: "确定 · 自报 saved:42" width: 200px height: 38px font-size: 13px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "on_ok" }
+            Button { id: mc_cancel text: "取消 · 只关窗" width: 150px height: 38px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #F56C6C } @click: "on_cancel" }
+        }
+    }
+
+    # 单次定时：建窗后自动 dump 一次按钮落位（只读几何 + 写日志，不动鼠标/焦点），供外部脚本定点点击。
+    Timer { id: mc_dump interval: 900 repeat: false running: true @triggered: "on_rects" }
+}

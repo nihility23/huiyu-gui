@@ -1,0 +1,191 @@
+# M66·H26（advice §33）浮层落位演示页：单轴词 / custom / offset / 非法词告警。
+# 落位的**唯一权威**是 huiyu-gui-ui/src/tree/locate.rs（compute_floating_pos / floating_offset /
+# is_custom_position / warn_floating_position_once）；本页只做「实机接线 + 把实际落位读出来」，
+# 不在页面侧另算一份坐标。模型见 view/floating_position.rs。
+#
+# 八个浮层各自的期望落位（W/H = 本视图内容区宽高，浮层宽 w 高 h）：
+#   fp_top        position: top                 → x=(W-240)/2, y=0            单轴词：该轴贴边 + 另一轴居中
+#   fp_left       position: left                → x=0,         y=(H-120)/2    单轴词
+#   fp_right_off  position: right + offset      → x=W-200-30,  y=(H-120)/2+40 offset 只移原点、不改尺寸
+#   fp_custom     position: custom + x/y        → x=60,        y=90           custom 完全不走九宫格
+#   fp_custom_off position: custom + x/y + off  → x=85,        y=75           custom 之上再叠 offset
+#   fp_bad        position: "middle-ish"        → 居中 + **一条去重告警**      非法词回落 center（行为与改造前一致）
+#   fp_fab        SpeedDial 未写 position/x/y   → 右下角（框架缺省）           缺省档不受本轮改动影响
+#   fp_fab_off    SpeedDial + offset            → 右下角再左上移 20/20         缺省档同样吃 offset
+#
+# 浮层默认隐藏，「显示全部浮层」逐个 show()，「读落位」把各件实际 x/y/w/h 写进日志
+#（前缀 [FloatingPosition] rect）并显示在页面上 —— 读数取自控件自身字段，不是页面侧手算。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏 =====
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            id: fp_home
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "浮层落位 · 单轴词 / custom / offset / 非法词" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 操作条 =====
+    HLayout {
+        width: match_parent
+        height: 56px
+        space: 10px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button { id: fp_show text: "显示全部浮层" width: 140px height: 36px font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "on_show_all" }
+        Button { id: fp_hide text: "隐藏全部浮层" width: 140px height: 36px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409EFF } @click: "on_hide_all" }
+        Button { id: fp_read text: "读落位" width: 110px height: 36px font-size: 13px color: #ffffff background-color: #67C23A border-width: 0 border-radius: 6px :hover { background-color: #85ce61 } @click: "on_read_rects" }
+        Label { text: {{hint_text}} font-size: 12px color: #909399 width: 0 height: wrap_content weight: 1 multiline: true }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 读数区 =====
+    VLayout {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 8px
+        padding: 24px
+        background-color: #f0f2f5
+        Label { text: {{rects_text}} font-size: 12px color: #1f2329 width: match_parent height: wrap_content multiline: true }
+        Label { text: "说明：Dialog / Popup 未写 position 时缺省居中、SpeedDial 缺省右下角，这两条是框架既有行为；常驻导航条让出的 50px 由 build_view_content_with_persistent_inset 统一内缩，DSL 里显式写的 x/y 是内缩前坐标。本页无 rail（未被 retain_persistent_on 门控），故内容区即整窗。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+    }
+
+    # ===== 浮层（Overlay 层：不占布局，声明在根部）=====
+    Popup {
+        id: fp_top
+        position: top
+        width: 240px
+        height: 100px
+        content: "position: top —— 上贴边、水平居中"
+        shadow: true
+        close-on-click-outside: false
+        visible: false
+    }
+    Popup {
+        id: fp_left
+        position: left
+        width: 200px
+        height: 120px
+        content: "position: left —— 左贴边、垂直居中"
+        shadow: true
+        close-on-click-outside: false
+        visible: false
+    }
+    Popup {
+        id: fp_right_off
+        position: right
+        offset-x: -30px
+        offset-y: 40px
+        width: 200px
+        height: 120px
+        content: "position: right + offset(-30, 40)"
+        shadow: true
+        close-on-click-outside: false
+        visible: false
+    }
+
+    Dialog {
+        id: fp_custom
+        position: custom
+        x: 60px
+        y: 90px
+        width: 260px
+        height: 160px
+        title: "custom + x/y"
+        content: ""
+        modal: false
+        show-buttons: false
+        visible: false
+        Label { text: "position: custom ⇒ 走 x/y(60,90)，不被居中" font-size: 12px color: #47505c width: match_parent height: wrap_content multiline: true }
+    }
+    Dialog {
+        id: fp_custom_off
+        position: custom
+        x: 60px
+        y: 90px
+        offset-x: 25px
+        offset-y: -15px
+        width: 260px
+        height: 160px
+        title: "custom + offset"
+        content: ""
+        modal: false
+        show-buttons: false
+        visible: false
+        Label { text: "custom(60,90) + offset(25,-15) ⇒ (85,75)" font-size: 12px color: #47505c width: match_parent height: wrap_content multiline: true }
+    }
+    Dialog {
+        id: fp_bad
+        position: "middle-ish"
+        width: 220px
+        height: 140px
+        title: "非法词回落"
+        content: ""
+        modal: false
+        show-buttons: false
+        visible: false
+        Label { text: "position: middle-ish 无法识别 ⇒ 告警一次 + 按 center 回落" font-size: 12px color: #b88230 width: match_parent height: wrap_content multiline: true }
+    }
+
+    SpeedDial {
+        id: fp_fab
+        width: 56px
+        height: 56px
+        icon: "+"
+        background-color: #2196F3
+        icon-color: #ffffff
+        direction: up
+        arrangement: linear
+        item-shape: circle
+        item-size: 44px
+        spacing: 12px
+        visible: false
+        SpeedDialItem { icon: "★" }
+    }
+    SpeedDial {
+        id: fp_fab_off
+        offset-x: -20px
+        offset-y: -20px
+        width: 56px
+        height: 56px
+        icon: "☰"
+        background-color: #E6A23C
+        icon-color: #ffffff
+        direction: up
+        arrangement: linear
+        item-shape: circle
+        item-size: 44px
+        spacing: 12px
+        visible: false
+        SpeedDialItem { icon: "✎" }
+    }
+
+    # 单次定时（repeat: false）：建页后自动 dump 一次「按钮落位 + 浮层落位」，供外部脚本拿坐标与读数。
+    # 只读几何 + 写日志，不动鼠标/焦点；浮层此时仍隐藏（隐藏不影响 locate 算出的 x/y）。
+    Timer { id: fp_dump interval: 900 repeat: false running: true @triggered: "on_dump" }
+}

@@ -840,6 +840,14 @@ impl Application {
                 if let Some(vid) = view_id {
                     WidgetFactory::on_view_leave(vid).await;
                 }
+                // M67·H27（advice §31 建议 3）：本窗若是某条模态归属的子窗，摘出归属并把结果
+                // 回抛父视图（`on_modal_result`）。摘出即失效 ⇒ 父窗输入随即恢复。OS ✕ 与
+                // `Application::close_window` / `close_modal_view_with_result` 三条关闭路径汇流于此，
+                // 故只需这一处钩子；用户直接 ✕（未自报结果）时 value 为空串。
+                let modal_link = crate::window::modal::take_by_window(view_id);
+                if let Some(link) = modal_link {
+                    crate::window::modal::deliver_result(&link).await;
+                }
                 // 「窗口真正销毁」必须回事件循环主线程：winit `Window` 的 drop（Windows
                 // DestroyWindow / UIKit 主线程约束）只能在创建线程执行，末窗 `event_loop.exit()`
                 // 还需 `ActiveEventLoop` 句柄——两者泵侧都拿不到。无代理（core 单测 / headless
@@ -939,6 +947,9 @@ impl Application {
                 // 不共享本页内存态）。桌面/Android/iOS 未注入该槽 → 恒 `false`，继续走下面原有的
                 // `CreateWindowForView` 建窗路径（行为与改造前完全一致）。
                 if new_window && crate::platform::open_view_window(&ui_name) {
+                    // M67·H27（advice §31）：Web 把新窗接管成**新浏览器标签页**，两页不共享内存
+                    // ⇒ 无父窗可拦截。消费掉模态意图并去重告警，不让 pending 残留到下一次导航。
+                    crate::window::modal::note_in_place_modal(&ui_name, None);
                     tracing::debug!("navigate_to_view: '{ui_name}' 已由平台窗口后端接管（不建系统窗口）");
                     return;
                 }
@@ -969,10 +980,23 @@ impl Application {
                     if let Some(current_view_id) = current_view_id {
                         if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name, new_window).await {
                             if is_new_window {
+                                // M67·H27（advice §31 建议 2）：新窗诞生即兑现模态意图——DSL
+                                // `Window { modal: true, owner: "ui/xxx" }` 或 `open_modal_view` 记下的 pending。
+                                // 父窗取**发起导航那一刻**的窗口（actual_window_id / current_view_id），
+                                // 而不是建窗完成后的焦点窗——后者此刻已是新窗自己。
+                                crate::window::modal::attach_if_modal(
+                                    new_view_id,
+                                    &ui_name,
+                                    actual_window_id,
+                                    current_view_id,
+                                );
                                 if let Some(sender) = Self::get_ui_sender() {
                                     let _ = sender.send(UiMessage::CreateWindowForView { view_id: new_view_id });
                                 }
                             } else {
+                                // 原地替换（Android 单窗口 / navigate_to_view_in_place）无「父窗」可挡：
+                                // 模态声明在此忽略并去重告警一次（要模态请用页内 Dialog）。
+                                crate::window::modal::note_in_place_modal(&ui_name, Some(new_view_id));
                                 // navigate_to_view 内部以固定 800x600 上下文布局非 Window 根视图（locate()）。
                                 // 若当前窗口已被最大化/放大，直接渲染会出现：右侧/底部未绘制黑区、
                                 // 滚动条“外挂”位置错位、以及 ScrollView 视口按 600 高裁剪导致内容空白。
@@ -1184,6 +1208,11 @@ impl Application {
     /// 锁序：windows(读瞬) → widget_registry → **释放后才 await**（`sync_bindings_to_view`
     /// 与 `dispatch_event` 都要跨 await，绝不能持表锁或 registry 锁进入）。
     async fn ime_event_to_window(windows: &WindowMap, window_id: u64, kind: i32, text: &str) {
+        // M67·H27（advice §31）：IME 是独立于 InnerEvent 的第二条输入入口，模态拦截必须同样盖住，
+        // 否则父窗被挡时软键盘/输入法仍能往其聚焦输入里灌字。
+        if crate::window::modal::is_input_blocked(window_id) {
+            return;
+        }
         let view_id = {
             let windows_read = windows.read().await;
             windows_read.get(&window_id).and_then(|w| w.lock().unwrap().view_id)
@@ -1771,6 +1800,77 @@ impl Application {
         self.navigate_to_view_in_place(ui_name);
     }
 
+    /// 以**当前活跃窗口为父窗**模态打开一个视图（M67·H27，advice §31 建议 2）。
+    ///
+    /// 与 [`Application::navigate_to_view`] 的差别只有一件事：新窗存活期间，**父窗的输入被拦截**
+    /// （鼠标/键盘/滚轮/IME 全部吞掉，画面照旧渲染），直到子窗关闭。其它独立顶层窗不受影响。
+    ///
+    /// 目标视图根必须是 `Window`（否则只能原地替换，无父窗可挡 ⇒ 去重告警并忽略模态）。
+    /// 等价于在目标 `.ui` 里写 `Window { modal: true }` 后走普通导航；两者同时存在时以本 API 为准。
+    ///
+    /// 结果回抛：子窗里调 [`Application::close_modal_view_with_result`]，或直接 ✕ 关窗，
+    /// 父视图的 `#[callback] async fn on_modal_result(&mut self, event: &Event)` 会被触发：
+    /// `event.text()` = 结果串（✕ 关窗时为 `""`）、`event.item_data` = 子视图 `ui_name`。
+    ///
+    /// 平台边界：Android 单窗口与 Web 新标签页无「父窗」可拦截，模态退化为普通导航并告警一次；
+    /// 这两个平台要「挡住底层操作」请用页内 `Dialog { modal: true }`。本能力是**框架输入链**层面的
+    /// 拦截，不做系统级 `EnableWindow(parent, FALSE)` / GTK modal hint（advice 建议 2 明确不要求）。
+    pub fn open_modal_view(&self, ui_name: &str) {
+        let owner_window = Self::get_current_window_id().unwrap_or(0);
+        let owner_view = Self::get_current_view_id().unwrap_or(0);
+        self.open_modal_view_from(ui_name, owner_window, owner_view);
+    }
+
+    /// [`Application::open_modal_view`] 的显式父窗版：自己给定父窗 id 与父视图 id。
+    ///
+    /// 用于「发起回调不在父窗上下文里」的场景（后台任务回投、全局快捷键、共享回调）。
+    /// `owner_window_id == 0` 时归属仍会建立但**不拦截任何窗**（宁可漏挡也不误挡），并告警一次。
+    pub fn open_modal_view_from(&self, ui_name: &str, owner_window_id: u64, owner_view_id: ViewId) {
+        if owner_window_id == 0 {
+            tracing::warn!(
+                "M67·H27: open_modal_view_from('{ui_name}') 未给定父窗 id，模态归属无从建立（输入不会被拦截）"
+            );
+        }
+        // 意图必须在**发起这一刻**定格：等新窗建好时焦点已落到新窗上，再取「当前活跃窗口」就取错了。
+        crate::window::modal::request_open(ui_name, owner_window_id, owner_view_id);
+        if let Some(sender) = Self::get_ui_sender() {
+            let new_window = WidgetFactory::check_ui_is_window_root(ui_name)
+                && crate::platform::supports_multi_window();
+            let _ = sender.send(UiMessage::NavigateToView {
+                window_id: 0,
+                ui_name: ui_name.to_string(),
+                new_window,
+            });
+        }
+    }
+
+    /// 模态子窗自报结果并关窗（advice §31 建议 3），父视图随即收到 `on_modal_result`。
+    ///
+    /// 在子窗的回调里调（如「确定」按钮）：调用方视图优先取**正在跑回调的那个视图**
+    /// （task-local，多窗并发时比「当前焦点窗」准），其次回退当前活跃窗口的视图。
+    /// 返回 `false` = 调用方不在模态子窗里（或子窗已不绑窗），**不会**误关普通窗口。
+    ///
+    /// 只想关窗不带结果请直接 [`Application::close_current_window`]：父视图同样会收到
+    /// `on_modal_result`，只是 `event.text()` 为空串。
+    pub fn close_modal_view_with_result(value: &str) -> bool {
+        let child = crate::app::callback_pump::current_callback_view()
+            .or_else(Self::get_current_view_id);
+        let Some(child) = child else {
+            return false;
+        };
+        // 先定窗再写结果：定不到窗时不留下「已写结果却永不关窗」的残局（那会把父窗永久挡死）。
+        let Some(window_id) = Self::try_window_id_of_view(child) else {
+            tracing::debug!("M67·H27: close_modal_view_with_result 未反查到视图 {child} 所在窗口，本次忽略");
+            return false;
+        };
+        if !crate::window::modal::set_result(child, value) {
+            tracing::debug!("M67·H27: 视图 {child} 不是模态子窗，close_modal_view_with_result 不关窗");
+            return false;
+        }
+        Self::close_window(window_id);
+        true
+    }
+
     /// 请求对当前（第一个）窗口执行一次**全量**重绘。
     ///
     /// 语义：投递 `RenderRequest`，渲染前 `render.clear()` 抹掉整帧像素，再 `render_tree` 递归
@@ -2236,6 +2336,13 @@ impl Application {
 
     /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
     async fn handle_inner_event(windows: &WindowMap, window_id: u64, event: InnerEvent) {
+        // M67·H27（advice §31 建议 2）：跨窗模态的**输入拦截唯一漏斗**。本窗正被某个模态子窗
+        // 挡住时，鼠标/键盘/滚轮/拖拽/悬停一律吞掉（画面照旧渲染，不灰显、不弹提示）。
+        // 放在 match 之前而不是逐臂加守卫：InnerEvent 有二十余个变体，逐臂漏一个就是一个洞。
+        // 判据含惰性清账（子视图已注销的归属就地摘除），故父窗不会被子窗的残骸永久挡死。
+        if crate::window::modal::is_input_blocked(window_id) {
+            return;
+        }
         match event {
             InnerEvent::MousePressedEvent(_, mouse, pos) => {
                 let mut widget_events: Vec<Event> = Vec::new();

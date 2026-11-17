@@ -62,6 +62,33 @@ pub fn in_place_window_background(components: &[Component]) -> Option<String> {
     Some(WindowConfig::from_component(root).background_color)
 }
 
+/// 取某视图 DSL 根 `Window` 声明的**跨窗模态**意图（M67·H27，advice §31）。
+///
+/// 返回 `(modal, owner)`：
+/// - `modal` = 是否写了 `modal: true`（只认 `AttrValue::Bool(true)`，与 Dialog 工厂臂同口径）；
+/// - `owner` = `owner: "ui/xxx"` 指名的父视图 `ui_name`，未写 / 空串 ⇒ `None`（归属回落发起窗口）。
+///
+/// 只看根节点，口径与 [`in_place_window_background`] 逐字一致：嵌套在内容里的 `Window` 片段
+/// 不算整窗声明。根非 `Window`（普通内容页）恒返 `(false, None)` —— 模态是**顶层窗**的属性，
+/// 页内要模态请用 `Dialog`。
+///
+/// 本函数是纯函数（不碰任何全局表），故可单测；状态与拦截在 [`crate::window::modal`]。
+pub fn window_modal_decl(components: &[Component]) -> (bool, Option<String>) {
+    use huiyu_gui_ui::tree::tokenizer::AttrValue;
+    let Some(root) = components.first().filter(|c| c.tag == "Window") else {
+        return (false, None);
+    };
+    let modal = matches!(root.attributes.get("modal"), Some(AttrValue::Bool(true)));
+    let owner = match root.attributes.get("owner") {
+        Some(AttrValue::String(s)) | Some(AttrValue::Interpolation(s)) => {
+            let t = s.trim();
+            if t.is_empty() { None } else { Some(t.to_string()) }
+        }
+        _ => None,
+    };
+    (modal, owner)
+}
+
 /// winit 主线程 id（macOS 渲染线程死锁修复用，见 [`on_main_thread`]）。
 static MAIN_THREAD_ID: std::sync::OnceLock<ThreadId> = std::sync::OnceLock::new();
 
@@ -1025,6 +1052,33 @@ mod tests {
         assert_eq!(in_place_window_background(&nested), None);
 
         assert_eq!(in_place_window_background(&[]), None, "空组件树不得 panic");
+    }
+
+    /// M67·H27（advice §31）：`Window { modal: true, owner: "ui/xxx" }` 不再静默无效。
+    ///
+    /// 钉住三件事：① 只认根 `Window`（嵌套片段 / 普通内容页不算）；② `modal` 只认布尔真
+    /// （写 `modal: false` 与没写逐位等价，零回归）；③ `owner` 空串归一为 `None`。
+    #[test]
+    fn window_modal_decl_reads_root_only() {
+        let both = parse_layout(r#"Window { title: "确认" modal: true owner: "ui/main" }"#);
+        assert_eq!(window_modal_decl(&both), (true, Some("ui/main".to_string())));
+
+        let only_modal = parse_layout("Window { modal: true }");
+        assert_eq!(window_modal_decl(&only_modal), (true, None));
+
+        // 没写 / 写 false / 写非布尔 ⇒ 一律非模态（既有顶层窗逐字不变）
+        assert_eq!(window_modal_decl(&parse_layout("Window { title: \"主窗\" }")), (false, None));
+        assert_eq!(window_modal_decl(&parse_layout("Window { modal: false }")), (false, None));
+        assert_eq!(window_modal_decl(&parse_layout(r#"Window { modal: "true" }"#)), (false, None));
+
+        // owner 空串 / 纯空白 ⇒ None（而不是 Some("") 去反查一个空名）
+        assert_eq!(window_modal_decl(&parse_layout(r#"Window { modal: true owner: "  " }"#)), (true, None));
+
+        // 根非 Window：页内要模态得用 Dialog，不得把内容页当成模态窗
+        assert_eq!(window_modal_decl(&parse_layout("VLayout { modal: true }")), (false, None));
+        // 嵌套在内容里的 Window 片段不算整窗声明
+        assert_eq!(window_modal_decl(&parse_layout("VLayout { Window { modal: true } }")), (false, None));
+        assert_eq!(window_modal_decl(&[]), (false, None), "空组件树不得 panic");
     }
 
     /// M55·H15（advice §21）：`Window { background-color }` 不再静默无效 —— 声明应流到 clear color。

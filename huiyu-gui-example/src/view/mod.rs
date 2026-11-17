@@ -50,4 +50,10 @@ pub mod rail;
 pub mod rail_overlay_demo;
 // 「回调不阻塞 UI 渲染」四端统一验收夹具（Phase 0 起建，逐阶段加读数）
 pub mod callback_stress;
+// M67·H27（advice §31）窗级模态实机页：父视图（五种声明形态 + 拦截判据 + 结果回抛读数）
+pub mod modal_window;
+// M67·H27（advice §31）窗级模态实机页：子窗三页（DSL 声明 / owner 未命中 / 未声明模态的对照窗）
+pub mod modal_child;
+// M66·H26（advice §33）浮层落位实机页：单轴词 / custom / offset / 非法词告警（读数直取控件落位）
+pub mod floating_position;
 

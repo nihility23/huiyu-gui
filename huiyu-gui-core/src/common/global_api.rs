@@ -89,6 +89,52 @@ pub fn register_global_shortcut(combo: &str, handler: &str) {
     WidgetFactory::register_global_shortcut(combo, handler)
 }
 
+/// 跨视图共享回调的实现体（导出 [`crate::event::callback::SharedCallback`]）。
+/// 命名与 [`register_global_shortcut`] 对齐：都是「装配期登记一次、运行期按名解析」。
+pub use crate::event::callback::SharedCallback;
+
+/// 登记一条**跨视图共享**的回调实现（M63·H23，advice §30）。
+///
+/// 存在的理由：`Include` 只做编译期文本内联，片段 `.ui` 里的 `@click: "mc_close"` 会把
+/// `mc_close` 登记进**宿主**视图的路由表，而末端只有「宿主宏生成的分派臂」一种可执行体 ⇒
+/// 每个宿主都得抄一份同名转发壳，否则事件发出来了没人接。登记本条后，宿主**不实现**该名字时
+/// 框架自动回落到共享实现（自己实现了则**宿主优先**）。完整口径见 `documents/include.md`。
+///
+/// 需要 `async` 逻辑（弹框、拉数据、发导航）时实现 [`SharedCallback`] 并走本入口；
+/// 只有一行的同步逻辑用 [`register_global_callback_fn`] 更短。示例：
+/// ```ignore
+/// struct McClose;
+/// #[async_trait]
+/// impl SharedCallback for McClose {
+///     async fn handle(&self, _view: &mut dyn View, _event: &Event) {
+///         message_center::close().await;
+///     }
+/// }
+/// global_api::register_global_callback("mc_close", std::sync::Arc::new(McClose));
+/// ```
+pub fn register_global_callback(name: &str, handler: Arc<dyn SharedCallback>) {
+    crate::event::callback::register_global_callback(name, handler)
+}
+
+/// [`register_global_callback`] 的**同步便捷形态**（无 await 需求的片段逻辑用它即可）：
+/// 登记一个当场把宿主模型改完就返回的闭包/函数。
+pub fn register_global_callback_fn<F>(name: &str, f: F)
+where
+    F: Fn(&mut dyn View, &crate::event::Event) + Send + Sync + 'static,
+{
+    crate::event::callback::register_global_callback_fn(name, f)
+}
+
+/// 撤销一条共享回调（热重载 / 单测拆除现场），返回是否确实移除了。
+pub fn unregister_global_callback(name: &str) -> bool {
+    crate::event::callback::unregister_global_callback(name)
+}
+
+/// 当前已登记的共享回调条数（诊断用）。
+pub fn global_callback_count() -> usize {
+    crate::event::callback::global_callback_count()
+}
+
 /// 注册一个视图工厂函数（转发 [`WidgetFactory::register_view_factory`]，`#[view]` 宏展开代码调用）。
 pub fn register_view_factory(ui_name: &str, factory: fn() -> Box<dyn View>) {
     WidgetFactory::register_view_factory(ui_name, factory)
@@ -999,6 +1045,43 @@ pub fn set_current_window_render_scale(scale: f32) {
 /// 运行期设置**指定窗口**的渲染分辨率缩放比（转发 [`Application::set_window_render_scale`]）。
 pub fn set_window_render_scale(window_id: u64, scale: f32) {
     Application::get_instance().set_window_render_scale(window_id, scale)
+}
+
+// ==================== 窗级模态（M67·H27，advice §31） ====================
+
+/// 以**当前活跃窗口为父窗**模态打开一个视图（转发 [`Application::open_modal_view`]）。
+///
+/// 与 [`Application::navigate_to_view`] 的唯一差别：新窗存活期间**父窗输入被拦截**
+/// （鼠标/键盘/滚轮/IME 全吞，画面照旧渲染），其它独立顶层窗不受影响。目标视图根须为 `Window`。
+/// 等价 DSL 写法是在目标 `.ui` 根写 `modal: true`（可选 `owner: "ui/xxx"` 指名父视图）。
+///
+/// 结果回抛：子窗关闭（自报结果或 ✕）时父视图收到 `on_modal_result`，`event.text()` 为结果串、
+/// `event.item_data` 为子视图 `ui_name`。Android 单窗口 / Web 新标签页无父窗可挡 ⇒ 退化为普通导航
+/// 并告警一次（那两个平台请用页内 `Dialog { modal: true }`）。完整口径见 `documents/application.md` §3.1。
+pub fn open_modal_view(ui_name: &str) {
+    Application::get_instance().open_modal_view(ui_name)
+}
+
+/// [`open_modal_view`] 的**显式父窗版**（转发 [`Application::open_modal_view_from`]）。
+///
+/// 供发起处不在父窗上下文的场景（后台任务回投、全局快捷键、共享回调）：自己给定父窗 id 与父视图 id。
+/// `owner_window_id == 0` 时归属仍建立但不拦截任何窗（宁可漏挡不误挡）并告警一次。
+pub fn open_modal_view_from(ui_name: &str, owner_window_id: u64, owner_view_id: ViewId) {
+    Application::get_instance().open_modal_view_from(ui_name, owner_window_id, owner_view_id)
+}
+
+/// 模态子窗**自报结果并关窗**（转发 [`Application::close_modal_view_with_result`]）。
+///
+/// 在子窗回调里调（如「确定」按钮）；调用方视图优先取正在跑回调的那个视图（task-local，
+/// 多窗并发时比「当前焦点窗」准）。返回 `false` = 调用方不在模态子窗里，**不会**误关普通窗口。
+/// 只想关窗不带结果用 [`Application::close_current_window`]，父视图同样收到 `on_modal_result`（结果串为空）。
+pub fn close_modal_view_with_result(value: &str) -> bool {
+    Application::close_modal_view_with_result(value)
+}
+
+/// 当前存活的模态归属条数（转发 [`crate::window::modal::active_count`]，诊断用）。
+pub fn modal_active_count() -> usize {
+    crate::window::modal::active_count()
 }
 
 // ==================== 国际化 i18n（M36·N1） ====================

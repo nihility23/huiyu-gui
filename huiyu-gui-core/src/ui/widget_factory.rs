@@ -36,6 +36,18 @@ pub type ViewId = u64;
 /// 视图引用类型（线程安全的异步互斥锁包装）
 pub type ViewRef = Arc<AsyncMutex<Box<dyn View>>>;
 
+/// 一次**回调本体**的可装箱 future 形态（M63·H23，advice §30）。
+///
+/// 为何需要单独一个别名：派发末端现在有三条分支（宿主成员方法 / 进程级共享实现 /
+/// 宏的 `_ =>` 兜底臂），三条分支返回的 future **具体类型不同**，必须先装成同一个
+/// `dyn Future` 才能写成一个 `let`。`Send` 维度随目标切换，与 [`crate::platform::BoxFuture`]
+/// 和 `async_trait` 的 cfg 口径逐字一致（wasm 的 `?Send` 回调可 await web-sys 的 !Send future）。
+#[cfg(not(target_arch = "wasm32"))]
+type CallbackBody<'a> =
+    std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
+#[cfg(target_arch = "wasm32")]
+type CallbackBody<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
+
 /// 常驻门禁测试**共用**的视图 id 分配器。
 ///
 /// 存在的理由（M50·H10 排查 `min_replay_equals_full_replay_over_random_sequence` 偶发红时定位）：
@@ -913,6 +925,33 @@ impl WidgetFactory {
         Self::dispatch_event(view_id, Event::new(event_type, widget_id)).await
     }
 
+    /// **按 handler 名直投**一次回调（M67·H27，advice §31 建议 3 的结果回抛通道）。
+    ///
+    /// 与 [`Self::dispatch_event`] 的唯一差别在**寻址**：后者查 `(widget_id, event_type)` 路由表，
+    /// 本方法直接给定名字。为什么需要它：路由表会在视图整体重建（resize / 热重载）时被
+    /// `callback_handlers.clear()` 抹掉（全局快捷键因此专门维了一张回注表）；模态期间父窗
+    /// 恰好 resize 一次就会把结果静默丢进 `Miss`。按名直投不依赖任何会被重建抹掉的状态。
+    ///
+    /// 执行段完全复用既有链路（[`Self::invoke_callback`] 的三级回落 / 限流 / 收尾回灌），
+    /// 故宿主成员方法与 `register_global_callback` 的共享实现两条接法都成立。
+    /// 返回 `false` 仅表示**视图不存在**（已销毁）；视图存在但未实现该名字仍返 `true`
+    /// （与 `dispatch_event` 的「已受理」语义同口径，末端由 `warn_unhandled_callback` 点名）。
+    pub(crate) async fn dispatch_named_callback(view_id: ViewId, handler_name: &str, event: Event) -> bool {
+        let Some(view_ref) = Self::get_view_ref(view_id) else {
+            return false;
+        };
+        let item = crate::app::callback_pump::PendingCallback {
+            handler: handler_name.to_string(),
+            view_ref,
+            event,
+            skip_data_sync: false,
+        };
+        if let Some(item) = crate::app::callback_pump::CallbackScheduler::submit(view_id, item) {
+            crate::app::callback_pump::CallbackScheduler::run_one(view_id, item).await;
+        }
+        true
+    }
+
     /// M62·H22（advice §29-1）进程内注入出口的**寻址**一半：把 `.ui` 里的字符串 `id:` 换成
     /// 派发所需的数值 widget id（转发 [`WidgetRegistry::resolve_dsl_widget_id`]）。
     ///
@@ -1002,12 +1041,35 @@ impl WidgetFactory {
             // 「持锁跨 await」正是 D3 要求渲染侧改 try_lock 的原因；同视图不重叠由 D4 的 FIFO 保证，
             // 故此处不会再与自己的视图并发。
             let mut view = view_ref.lock().await;
+            // M63·H23（advice §30）：**三级回落**定位「这个名字到底由谁实现」。
+            // 1. 宿主自己认领（`#[view_impl]` 宏据 `#[callback]` 方法名生成的 `matches!`）⇒ 走宿主成员方法；
+            // 2. 宿主没认领但进程级共享表里有同名实现 ⇒ 把宿主视图本身交给共享实现跑（`Include` 片段
+            //    因此能自带逻辑，宿主不必逐页抄转发壳）；advice 建议 4 的「宿主同名方法优先」由此保证；
+            // 3. 两者都没有 ⇒ 仍按原路进宏的 `_ =>` 兜底臂（**不改** M23·G8-A 的 perf 计数与 debug），
+            //    只额外补一次去重 `warn!`（建议 3 的派发侧对应项）。
+            //
+            // ⚠ 为何**不**在 [`DispatchOutcome::Miss`]（路由表里根本查不到这个 `(widget_id, event_type)`）
+            // 告警：`dispatch_event` 返回 `false` 的语义是「该件未注册此事件回调」，调用方据此
+            // **继续向上冒泡**（子件没绑 click 就交给父容器）——那是正常语义，在此 warn 会被
+            // hover / move 一类每帧都来的事件刷屏。本节告警只盖住真正的静默失效形态：
+            // **路由命中了名字、末端却没人实现**（正是 advice §30 描述的「按钮按下去毫无反应」）。
+            let body: CallbackBody<'_> = if view.handles_callback(handler_name) {
+                Box::pin(view.handle_callback(handler_name, event))
+            } else if let Some(shared) =
+                crate::event::callback::lookup_global_callback(handler_name)
+            {
+                // `async move` 把 `Arc` **移进** future：若写成 `shared.handle(..)` 直接分支，
+                // 返回的 future 会借用 `shared`，而 `shared` 的作用域随 `if let` 块结束——借不到命。
+                Box::pin(async move { shared.handle(&mut **view, event).await })
+            } else {
+                Self::warn_unhandled_callback(view_id, handler_name, event);
+                Box::pin(view.handle_callback(handler_name, event))
+            };
             // Phase 3（重入降级）：只把**回调本体**包进「本任务正在为 view_id 跑回调」的
             // task-local 作用域。下面的绑定重放与 `run_round` 的收尾三步必须留在作用域外——
             // 它们是框架自己的收尾，被误判为重入就会永远差一帧。
             // 第二个返回值 = 回调体让出过几次，是慢回调护栏「有没有占着线程」的判据来源。
-            let ((), yields) =
-                crate::app::callback_pump::scoped(view_id, view.handle_callback(handler_name, event)).await;
+            let ((), yields) = crate::app::callback_pump::scoped(view_id, body).await;
             yields
         };
         let t1 = crate::common::time_compat::Instant::now();
@@ -1765,6 +1827,9 @@ impl WidgetFactory {
                 return true;
             }
         }
+        // M65·H25（advice §32-2）：以前这里直接 `false` 返回、**完全静默**，业务只能自己猜
+        // 「是 id 写错了，还是那个件根本不在寻址通道里」。
+        Self::warn_id_miss::<T>("任一视图", id);
         false
     }
 
@@ -1781,6 +1846,7 @@ impl WidgetFactory {
                 return true;
             }
         }
+        Self::warn_id_miss::<T>(&format!("view {view_id}"), id);
         false
     }
 
@@ -1798,7 +1864,77 @@ impl WidgetFactory {
                 return Some(out);
             }
         }
+        Self::warn_id_miss::<T>("任一视图", id);
         None
+    }
+
+    /// M65·H25（advice §32-2）：按 DSL `id:` 寻址**全部视图都没命中**时的一次告警。
+    ///
+    /// 为何需要：`with_widget_by_id*` / `peek_widget_by_id` 返回的是 `bool`/`Option`，落空时
+    /// 过去不留下任何痕迹 ⇒ 表现为「测试全绿、真机上那个控件就是不刷新」（advice §32 的病例：
+    /// 常驻层里被 Badge 包住的 `Label(user_label)` 永远显示静态文案）。本告警把两种可修正的成因
+    /// 直接告知调用方：① `id:` 拼写不符；② 该件是宿主内部子件，而宿主未实现 `inner_dsl_entries`。
+    ///
+    /// 去重按 `(范围, 类型, id)`：命令式刷新常被重复调用（定时器 / 每帧 / 多个事件入口），
+    /// 不去重会把日志刷满。空 `id` 不报——那是「按 id 寻址」已文档化的合法 no-op 口径。
+    fn warn_id_miss<T: crate::component::widget::widget_trait::Widget + 'static>(scope: &str, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        static WARNED: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+        let full = std::any::type_name::<T>();
+        let short = full.rsplit("::").next().unwrap_or(full);
+        let key = format!("{scope}|{short}|{id}");
+        {
+            let mut guard = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.insert(key) {
+                return;
+            }
+        }
+        tracing::warn!(
+            "按 DSL id 寻址落空：{scope} 里找不到 id 为 '{id}' 的 {short} ⇒ 回调未执行。\
+             请核对 `id:` 拼写；若该件写在宿主内部（Badge / ScrollView / Tab / Splitter / Dialog /\
+             Drawer / FloatLayout），需宿主实现 `Widget::inner_dsl_entries` 才会进入这条寻址通道"
+        );
+    }
+
+    /// M63·H23（advice §30-3）：路由**已命中 handler 名**、但既没有宿主同名 `#[callback]` 方法
+    /// 也没有共享实现时的一次告警。
+    ///
+    /// 立项形态很典型：测试全绿、日志一片空白、真机上「按钮按下去毫无反应」。过去只有
+    /// `tracing::debug!` 一行（M23·G8-A 只补了门控计数，没改默认可见性），而 `Include` 片段
+    /// 内联后这个静默面会成倍放大（片段名进了宿主路由表、宿主却没抄那份转发壳）。
+    ///
+    /// 去重按 `(view_id, handler 名)`：一个没人实现的按钮可以被反复点，每次一条会刷屏。
+    /// 共享表条数走廉价途径直读（`global_callback_count`）；宿主路由条数必须碰
+    /// `VIEW_REGISTRY`，而本调用点**正持着该视图的异步锁**，故用 `try_read`——绝不在此
+    /// 阻塞（拿不到就打 `-`，缺信息比死锁可取）。锁与回调同一 UI 线程，无真并发写。
+    fn warn_unhandled_callback(view_id: ViewId, handler_name: &str, event: &Event) {
+        static WARNED: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+        let key = format!("{view_id}|{handler_name}");
+        {
+            let mut guard = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+            if !guard.insert(key) {
+                return;
+            }
+        }
+        // 只持**极短**读锁且 `try_read` 不阻塞；取完立即释放，不在锁内做格式化以外的任何事。
+        let route_len = VIEW_REGISTRY
+            .try_read()
+            .ok()
+            .and_then(|r| r.views.get(&view_id).map(|vi| vi.callback_handlers.len()))
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "-".to_string());
+        tracing::warn!(
+            "回调无人处理：view={view_id} widget={} event={:?} 的路由指向 handler `{handler_name}`，\
+             但该视图既没有同名 `#[callback]` 方法、共享回调表里也未登记它 ⇒ 本次交互不会做任何事。\
+             现场读数：该视图已登记路由 {route_len} 条、共享回调表 {} 条。二选一：给宿主补上同名\
+             `#[callback]` 方法，或登记一次共享实现（`global_api::register_global_callback_fn`，\
+             M63·H23／advice §30）。",
+            event.widget_id,
+            event.event_type,
+            crate::event::callback::global_callback_count()
+        );
     }
 
     /// M45·H5（advice §9-1）按 DSL id 只读查询表格某单元格的**屏幕矩形**。
@@ -3666,6 +3802,19 @@ impl WidgetFactory {
     pub fn view_window_background_color(view_id: ViewId) -> Option<String> {
         let components = VIEW_REGISTRY.read().unwrap().get(view_id).map(|v| v.components.clone())?;
         crate::window::window::in_place_window_background(&components)
+    }
+
+    /// 取某视图 DSL 根 `Window` 声明的跨窗模态意图 `(modal, owner)`（M67·H27，advice §31）。
+    ///
+    /// 与 [`Self::view_window_background_color`] 同族：本函数只负责「按 view_id 拿到那棵组件树」，
+    /// 判定口径全在纯函数 [`crate::window::window::window_modal_decl`] 里（故可单测）。
+    /// 读锁内就地算完、**不** clone 组件树；未登记的视图返 `(false, None)`。
+    pub fn view_window_modal_decl(view_id: ViewId) -> (bool, Option<String>) {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        match registry.get(view_id) {
+            Some(v) => crate::window::window::window_modal_decl(&v.components),
+            None => (false, None),
+        }
     }
 
     // ===================== 常驻导航层 PersistentLayer / Rail =====================
@@ -5816,6 +5965,19 @@ impl WidgetFactory {
         } else {
             false
         }
+    }
+
+    /// 按 `ui_name` 读 DSL 根 `Window` 的跨窗模态声明（M67·H27，advice §31）。
+    ///
+    /// 与 [`Self::view_window_modal_decl`] 的差别只在取树方式：本函数用于**视图尚未诞生**的
+    /// 站点（Web 把新窗接管成新标签页，新视图根本不在本进程注册），故走与
+    /// [`Self::check_ui_is_window_root`] 同一条「工厂建视图 + 缓存解析」路径。未注册的名字返 `(false, None)`。
+    pub(crate) fn ui_window_modal_decl(ui_name: &str) -> (bool, Option<String>) {
+        let Some(view) = Self::create_view(ui_name) else {
+            return (false, None);
+        };
+        let (components, _) = crate::ui::parse_cache::parse_layout_cached(ui_name, view.get_ui_content());
+        crate::window::window::window_modal_decl(&components)
     }
 
     /// 导航到指定视图（`new_window` 由调用方给出，与目标根类型取交集后定下路径）。
@@ -8053,15 +8215,23 @@ mod callback_dispatch_tests {
 
     /// 记录回调命中情况的假视图：`View` 仅强制 `get_ui_content`/`get_ui_name`，
     /// 其余（含 `handle_callback`）走 `CallbackHandler` 默认实现，这里覆写它。
+    ///
+    /// `claims` = 本视图**自己认领**的 handler 名（镜像 `#[view_impl]` 宏据 `#[callback]` 方法名
+    /// 生成的 `handles_callback`）；空 = 一个方法都没实现，即 M63·H23 里「该回落到共享表」的那类宿主。
     struct SpyView {
         ui_name: String,
         calls: Arc<Mutex<Vec<String>>>,
+        claims: Vec<String>,
     }
 
     #[async_trait]
     impl CallbackHandler for SpyView {
         async fn handle_callback(&mut self, handler_name: &str, _event: &Event) {
             self.calls.lock().unwrap().push(handler_name.to_string());
+        }
+
+        fn handles_callback(&self, handler_name: &str) -> bool {
+            self.claims.iter().any(|c| c == handler_name)
         }
     }
 
@@ -8076,10 +8246,20 @@ mod callback_dispatch_tests {
     /// 直接构造 `ViewInfo` 而非走 `register_view_from_box`：后者要解析 DSL 并建组件树，
     /// 会把本测试变成「解析器测试」；这里只关心派发如何查路由。
     fn register_spy(ui_name: &str, routes: &[(u64, EventType, &str)]) -> (ViewId, Arc<Mutex<Vec<String>>>) {
+        register_spy_claims(ui_name, routes, Vec::new())
+    }
+
+    /// [`register_spy`] 的「宿主认领了哪些名字」版（M63·H23 三级回落测试用）。
+    fn register_spy_claims(
+        ui_name: &str,
+        routes: &[(u64, EventType, &str)],
+        claims: Vec<String>,
+    ) -> (ViewId, Arc<Mutex<Vec<String>>>) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let view_ref: ViewRef = Arc::new(AsyncMutex::new(Box::new(SpyView {
             ui_name: ui_name.to_string(),
             calls: calls.clone(),
+            claims,
         }) as Box<dyn View>));
 
         let mut callback_handlers = HashMap::new();
@@ -8221,6 +8401,65 @@ mod callback_dispatch_tests {
         unregister(view_id);
     }
 
+    /// M63·H23（advice §30）三级回落的两条硬口径：
+    /// 1. 路由已命中 handler 名、宿主视图**自己没实现**它 ⇒ 回落到进程级共享实现（`Include`
+    ///    片段因此能自带逻辑，宿主不必逐页抄一份同名转发壳）——而且**不得**再进宿主兜底臂；
+    /// 2. 宿主自己实现了同名方法 ⇒ **宿主优先**，共享实现不得劫持（advice 建议 4）。
+    ///
+    /// 不验共享表本身的读写（那只是 `HashMap`），只验「谁被调用」这个派发结论。
+    #[tokio::test]
+    async fn unclaimed_handler_falls_back_to_shared_callback_while_host_keeps_priority() {
+        use crate::event::callback::{register_global_callback_fn, unregister_global_callback};
+
+        let hits: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        {
+            let hits = hits.clone();
+            register_global_callback_fn("mc_shared_close", move |view, event| {
+                // 入参给的就是宿主视图本身：共享实现应能读写它（这里只读名字，证明拿到了宿主）。
+                hits.lock()
+                    .unwrap()
+                    .push(format!("shared:{}@{}", event.widget_id, view.get_ui_name()));
+            });
+        }
+
+        // ① 宿主一个 `#[callback]` 都没实现（claims 为空）⇒ 应落到共享表。
+        let (view_id, calls) =
+            register_spy("ui/__test_shared_cb_fallback", &[(41, EventType::Click, "mc_shared_close")]);
+        assert!(
+            WidgetFactory::trigger_event(view_id, 41, EventType::Click).await,
+            "路由已命中名字，派发应报『已受理』（不能因宿主没实现就当未命中去冒泡）"
+        );
+        assert_eq!(
+            hits.lock().unwrap().as_slice(),
+            [format!("shared:41@{}", "ui/__test_shared_cb_fallback")],
+            "宿主未认领的名字应由共享实现接走"
+        );
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "共享实现已命中，不该再走宿主的 `handle_callback` 兜底臂"
+        );
+        unregister(view_id);
+
+        // ② 同一个名字，宿主自己认领了 ⇒ 宿主优先，共享表不得插手。
+        let (host_id, host_calls) = register_spy_claims(
+            "ui/__test_shared_cb_host_wins",
+            &[(42, EventType::Click, "mc_shared_close")],
+            vec!["mc_shared_close".to_string()],
+        );
+        assert!(WidgetFactory::trigger_event(host_id, 42, EventType::Click).await);
+        assert_eq!(
+            host_calls.lock().unwrap().as_slice(),
+            ["mc_shared_close".to_string()],
+            "宿主自己实现了同名 `#[callback]` 就必须走宿主"
+        );
+        assert_eq!(hits.lock().unwrap().len(), 1, "宿主优先时共享实现不得被重复调用");
+        unregister(host_id);
+
+        // 拆除现场：本表是进程级单例，残留会影响同进程其他测试与 `global_callback_count` 读数。
+        assert!(unregister_global_callback("mc_shared_close"));
+        assert!(!unregister_global_callback("mc_shared_close"), "重复撤销应报 false");
+    }
+
     /// E3 门面透传落地：`global_api::set_widget_stop_propagation` 应写进**该视图**注册表的阻断配置，
     /// `clear` 撤销——证明门面只做透传、与 DSL 折叠同一 `stop_propagation_config`（判据唯一）。
     #[test]
@@ -8294,6 +8533,7 @@ mod callback_dispatch_tests {
                 Some(Arc::new(AsyncMutex::new(Box::new(SpyView {
                     ui_name: format!("ui/__test_bench_view_{v}"),
                     calls: Arc::new(Mutex::new(Vec::new())),
+                    claims: Vec::new(),
                 }) as Box<dyn View>))),
                 HashMap::from([((0u64, EventType::Click), "bench_handler".to_string())]),
                 HashMap::new(),

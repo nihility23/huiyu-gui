@@ -1,0 +1,43 @@
+# M67·H27（advice §31）窗级模态演示 —— owner 指名**不存在**的视图（诊断支）。
+# 根写 modal: true + owner: "ui/ac/ghost_not_exist"：按 ui_name 反查必然落空，
+# 框架应「告警一次 + 回落发起窗口」，而**不是**静默不模态、也不是把来路不明的 id 当成挡所有窗。
+# 期望日志：M67·H27: Window 的 owner `ui/ac/ghost_not_exist` 未命中任何存活视图，模态归属回落发起窗口。
+#
+# 本页只放「确定」一个出口：✕ 关窗路径由外部脚本发 WM_CLOSE 走真系统关闭按钮验证；
+# 「模态期间 resize 父窗不丢结果」也用本页（开着的期间改父窗尺寸，再点确定）。
+# 模型见 view/modal_child.rs（ModalChildWait）。
+Window {
+    title: "模态子窗 · owner 未命中"
+    width: 460px
+    height: 300px
+    min-width: 380px
+    min-height: 260px
+    modal: true
+    owner: "ui/ac/ghost_not_exist"
+    persistent-layer: none
+    background-color: #fdf6ec
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 12px
+        padding: 20px
+
+        Label { text: "我的 owner 写了个不存在的视图" font-size: 16px font-weight: bold color: #b88230 width: match_parent height: wrap_content }
+        Label { text: "owner: \"ui/ac/ghost_not_exist\" 反查落空 ⇒ 应有一条告警，并把父窗回落到发起导航的那个窗（模态仍然成立）。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        Label { text: "取证用法：本窗开着时改变父窗尺寸（触发父视图整体重建），再点下方「确定」——结果仍应送达父视图。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+
+        VLayout { width: match_parent height: 0 weight: 1 }
+
+        HLayout {
+            width: match_parent
+            height: wrap_content
+            space: 10px
+            v-align: center
+            Button { id: mw_wait_ok text: "确定 · 自报 wait:7" width: 200px height: 38px font-size: 13px color: #ffffff background-color: #E6A23C border-width: 0 border-radius: 6px :hover { background-color: #ebb563 } @click: "on_ok" }
+        }
+    }
+
+    # 单次定时：建窗后自动 dump 一次按钮落位（只读几何 + 写日志），供外部脚本定点点击。
+    Timer { id: mw_wait_dump interval: 900 repeat: false running: true @triggered: "on_rects" }
+}

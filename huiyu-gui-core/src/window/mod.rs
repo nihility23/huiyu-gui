@@ -3,6 +3,10 @@
 
 pub mod window;
 
+// M67·H27（advice §31）：跨窗模态最小组合——归属（子视图 ↔ 父窗）+ 输入拦截 + 结果回抛。
+// 不做系统级 EnableWindow/modal hint，判据与边界写在该模块头。
+pub mod modal;
+
 // macOS Metal 呈现后端（N3）：保留 tiny-skia CPU 光栅、只换上屏提交，绕开 softbuffer CG
 // 后端每帧整幅 CGImage 重建 + WindowServer 整层重解码的 submit 地板。见 create_present_surface
 // 的 mac 分支装配；非 mac 目标不编译本模块。

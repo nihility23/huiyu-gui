@@ -1689,6 +1689,11 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             impl ::huiyu_gui::core::event::callback::CallbackHandler for #struct_name {}
         }
     } else {
+        // M63·H23（advice §30 建议 4）：「本视图自己实现了哪些 handler 名」必须能被问出来，
+        // 否则派发侧无法区分「命中宏里的分派臂」与「走到 `_ =>` 兜底臂」，共享回调也就无从让位
+        // 给宿主同名方法。名字表与上面的 `match_arms` 同源（同一批 `#[callback]` 方法），不会漂移。
+        let handled_names: Vec<String> =
+            callback_methods.iter().map(|(m, _)| m.to_string()).collect();
         let fallback = quote! {
             _ => {
                 // M23·G8-A：走到这里说明路由表里有这个 handler 名、视图侧却没有对应方法
@@ -1709,6 +1714,10 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                         #(#match_arms)*
                         #fallback
                     }
+                }
+
+                fn handles_callback(&self, handler_name: &str) -> bool {
+                    matches!(handler_name, #(#handled_names)|*)
                 }
             }
         }
