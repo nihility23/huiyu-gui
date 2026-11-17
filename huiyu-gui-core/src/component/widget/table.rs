@@ -551,6 +551,26 @@ struct CellTooltip {
     h: f32,
 }
 
+/// M70·H30（用户需求「表格文本要能鼠标划选并复制」）单元格纯文本的绘制几何。
+///
+/// 由 [`cell_text_geometry_of`](Table::cell_text_geometry_of) 一处算出，**渲染分支与划选命中共用**：
+/// 省略号截断、对齐落位、树形缩进任一口径改动都会同时作用于画面与选区，不存在第二套估算。
+#[derive(Clone, Debug)]
+struct CellTextGeo {
+    /// 全文（未截断，来自 [`cell_text`](Table::cell_text)）
+    cell_text: String,
+    /// 实际绘制的那一串（可能被省略号截断）——选区下标以此计，高亮才与画面逐像素对齐
+    display: String,
+    /// 文本左缘屏幕（或内容）x
+    x: f32,
+    /// 文本顶缘 y
+    y: f32,
+    /// 字号（单元格固定 13）
+    font_size: f32,
+    /// 绘制串实测宽度
+    w: f32,
+}
+
 /// 单元格合并状态（渲染 / 命中测试内部使用）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CellSpan {
@@ -814,6 +834,16 @@ pub struct Table {
     /// 立即显示新值。重新设置数据（set_data* / clear_data）时清空。
     edit_overrides: HashMap<(usize, String), String>,
 
+    /// M70·H30（用户需求「表格文本要能鼠标划选并复制」）单元格文本选区：
+    /// `(行, 列, 起字符边界, 止字符边界, 已解析的选中文本)`。
+    /// 边界下标按**实际绘制串**（可能被省略号截断）计数，高亮因此与画面逐像素对齐；
+    /// 文本则映射回全文取出（见 [`text_for_span`](Table::text_for_span)）。
+    text_selection: Option<(usize, usize, usize, usize, String)>,
+    /// M70·H30 划选按下锚点：`(行, 列, 按下 x)`。
+    /// 按下链路上没有 `&dyn Render`，字符边界留到首次拖拽用同源测量解析；抬起即清
+    /// （`handle_mouse_drag` 每次鼠标移动都会被调用，残留锚点会让松手后的悬停继续改选区）。
+    text_press: Option<(usize, usize, f32)>,
+
     /// 是否启用首列复选框（选择列）：为 true 时在表格最左侧固定绘制一列复选框，
     /// 表头复选框可一键全选 / 取消全选，行复选框切换该行勾选状态。
     pub selectable: bool,
@@ -945,6 +975,8 @@ impl Table {
             editing_text: String::new(),
             last_committed: None,
             edit_overrides: HashMap::new(),
+            text_selection: None,
+            text_press: None,
             selectable: false,
             checkbox_width: 40.0,
             checked_rows: HashSet::new(),
@@ -987,6 +1019,9 @@ impl Table {
         *self.row_style_cache.borrow_mut() = None;
         // 勾选态按行下标存储，数据重新绑定后下标语义改变，需清空
         self.checked_rows.clear();
+        // M70·H30：选区同样按 (行, 列) 记忆，换绑后行号指向另一条数据，必须一并作废
+        self.text_selection = None;
+        self.text_press = None;
         // M15·B3 后半：数据整体换绑后重建可见行槽位（未分组=恒等重建，分组=按新数据重新分桶）
         self.rebuild_row_slots();
         // 换绑后行数/总高可能变小（典型如翻页翻到不足一屏的末页）：残留的 scroll_offset_y 若
@@ -2159,6 +2194,10 @@ impl Table {
     fn rebuild_row_slots(&mut self) {
         self.groups.clear();
         self.row_slots.clear();
+        // M70·H30：槽位表重建 = 行集/行序变了（排序、分组、折叠、换序、树展开），
+        // 选区里的行号已不对应当前画面，高亮必须跟着作废（拖拽中的锚点同理）。
+        self.text_selection = None;
+        self.text_press = None;
         // 行序/行集变了（排序、分组、拖拽换序、树展开）：按行下标记忆的样式缓存当场作废，
         // 否则排序后首个绘制行可能复用上一帧「同下标不同数据」的旧背景色（改了数据不改背景）。
         *self.row_style_cache.borrow_mut() = None;
@@ -2794,6 +2833,11 @@ impl Table {
         {
             self.commit_edit();
         }
+
+        // M70·H30（用户需求「表格文本要能鼠标划选并复制」）：按下先按纯几何重算划选锚点——
+        // 命中文本格则起锚，落在其它区域（表头/滚动条/gutter/分组带/模板格/界外）则顺带清旧选区。
+        // 放在所有早退分支之前，使后续各 return 路径都不需重复处理选区。
+        self.begin_text_press(mx, my);
 
         // 检查是否点击了垂直滚动条（命中带为整条轨道，见 is_point_on_scrollbar_y）
         if self.is_point_on_scrollbar_y(mx, my) {
@@ -3513,6 +3557,266 @@ impl Table {
         }
     }
 
+    // ========== M70·H30 单元格文本划选与复制 ==========
+
+    /// 单元格文本的左缩进（树形首列按层级缩进并为折叠箭头留位）：渲染与划选几何共用。
+    fn tree_indent_for_cell(&self, row_idx: usize, col_idx: usize) -> f32 {
+        if self.tree_enabled && col_idx == 0 {
+            self.tree_indent_of(row_idx) as f32 * 14.0 + 14.0
+        } else {
+            0.0
+        }
+    }
+
+    /// 计算单元格纯文本的绘制几何（字号 / 内边距 / 省略号截断 / 对齐落位 / 垂直居中）。
+    ///
+    /// 本函数是 `render_row_cell` 文本分支的**唯一实现**：划选要复算同一串像素，若另写一份
+    /// 迟早与画面分叉（旧实现的对齐就因估算宽度而错位）。
+    fn cell_text_geometry_of(
+        &self,
+        render: &dyn Render,
+        cell_text: &str,
+        col: &TableColumn,
+        tree_indent: f32,
+        x_offset: f32,
+        y: f32,
+    ) -> CellTextGeo {
+        let font_size = 13.0;
+        let left_pad = 10.0 + tree_indent;
+        let right_pad = 10.0;
+        // 可用宽度 = 列宽 - 左右内边距；超出则截断加省略号，保证文本不越过本列分隔线。
+        let avail_w = (col.width - left_pad - right_pad).max(0.0);
+        let display = self.fit_text(render, cell_text, font_size, avail_w);
+        let text_w = self.measure_width(render, &display, font_size);
+        // 文本对齐：以实测宽度定位（旧实现用 len()*字号*0.6 估算，CJK 按字节失真致居中/右对齐错位）。
+        let x = match col.align {
+            Alignment::Start => x_offset + left_pad,
+            Alignment::Center => x_offset + (col.width - text_w) / 2.0,
+            Alignment::End => x_offset + col.width - right_pad - text_w,
+            Alignment::Stretch => x_offset + left_pad,
+        };
+        // 文本垂直居中
+        let y = y + (self.row_height - font_size) / 2.0;
+        CellTextGeo { cell_text: cell_text.to_string(), display, x, y, font_size, w: text_w }
+    }
+
+    /// 划选/复制侧的几何入口：由 (行, 列) 反查屏幕落位。
+    /// x 走 [`col_x`](Table::col_x)、y 走 [`slot_y`](Table::slot_y)——与渲染链同一真源，无需任何缓存。
+    fn cell_text_geometry(&self, render: &dyn Render, row_idx: usize, col_idx: usize) -> Option<CellTextGeo> {
+        let col = self.columns.get(col_idx)?;
+        if row_idx >= self.data.len() {
+            return None;
+        }
+        let slot = self
+            .row_slots
+            .iter()
+            .position(|s| matches!(s, RowSlot::Data(d) if *d == row_idx))?;
+        let row_data = &self.data[row_idx];
+        let cell_text = self.cell_text(row_idx, &col.field, &**row_data);
+        let tree_indent = self.tree_indent_for_cell(row_idx, col_idx);
+        Some(self.cell_text_geometry_of(
+            render,
+            &cell_text,
+            col,
+            tree_indent,
+            self.col_x(col_idx),
+            self.slot_y(slot),
+        ))
+    }
+
+    /// 绘制串各字符边界的相对像素位置（长度 = 字符数 + 1，首元 0.0）。
+    /// 逐字实测后按整串实测宽 `geo.w` 等比校正：既兼顾字距/连字，又保证末边界恰为文本右缘。
+    fn display_bounds(&self, render: &dyn Render, geo: &CellTextGeo) -> Vec<f32> {
+        let chars: Vec<char> = geo.display.chars().collect();
+        if chars.is_empty() {
+            return vec![0.0];
+        }
+        let mut widths: Vec<f32> = chars
+            .iter()
+            .map(|c| self.measure_width(render, &c.to_string(), geo.font_size))
+            .collect();
+        let sum: f32 = widths.iter().sum();
+        if sum > 0.0 {
+            let k = geo.w / sum;
+            for w in widths.iter_mut() {
+                *w *= k;
+            }
+        }
+        let mut bounds = Vec::with_capacity(chars.len() + 1);
+        bounds.push(0.0);
+        let mut acc = 0.0f32;
+        for w in widths {
+            acc += w;
+            bounds.push(acc);
+        }
+        bounds
+    }
+
+    /// 按下/拖拽的 x → 绘制串上最近的字符边界（0..=字符数）。
+    /// 与 Input/TextArea 的「遍历边界取最近」同法：点在一半也算选中该字的一侧，
+    /// 且两个锚点用同一张边界表，选区不会因左右拖拽顺序不同而抖动。
+    fn display_index_at(&self, render: &dyn Render, geo: &CellTextGeo, mx: f32) -> usize {
+        let bounds = self.display_bounds(render, geo);
+        let mut best = f32::INFINITY;
+        let mut idx = 0usize;
+        for (i, rel) in bounds.iter().enumerate() {
+            let d = (mx - (geo.x + rel)).abs();
+            if d < best {
+                best = d;
+                idx = i;
+            }
+        }
+        idx
+    }
+
+    /// 选区边界 → 待复制的文本。
+    ///
+    /// 下标空间是**绘制串**（高亮才能与画面逐像素对齐），取出时映射回全文：
+    /// 默认/`end` 省略的绘制串 = 全文前缀 + `…`，故拖过省略号可把被它盖住的真实尾串一并取回；
+    /// 声明 `elide: start|middle` 时绘制串并非全文前缀（中间也插了省略号），只能如实取可见片段。
+    fn text_for_span(geo: &CellTextGeo, a: usize, b: usize) -> String {
+        let full: Vec<char> = geo.cell_text.chars().collect();
+        let disp: Vec<char> = geo.display.chars().collect();
+        let (dlen, flen) = (disp.len(), full.len());
+        if a >= b || dlen == 0 {
+            return String::new();
+        }
+        let visible_prefix = geo.cell_text.starts_with(&geo.display)
+            || (geo.display.ends_with('…')
+                && geo.cell_text.starts_with(geo.display.trim_end_matches('…')));
+        let (a, b) = (a.min(dlen), b.min(dlen));
+        if !visible_prefix {
+            return disp[a..b].iter().collect();
+        }
+        // 越过省略号右缘 → 视为吃到全文末尾（被省略号盖住的尾串一并复制）
+        let map = |i: usize| -> usize { if i >= dlen { flen } else { i.min(flen) } };
+        let (fa, fb) = (map(a), map(b));
+        if fa >= fb {
+            String::new()
+        } else {
+            full[fa..fb].iter().collect()
+        }
+    }
+
+    /// 按下点命中的「可划选纯文本格」`(数据行, 列)`。
+    ///
+    /// 门控全部复用既有几何真源，与命中/绘制一致：表头带、选择列 gutter、滚动条命中带、
+    /// 分组带行、模板格、合并格（span-method）一律不起锚——它们各有自己的拖拽语义。
+    fn text_cell_at(&self, mx: f32, my: f32) -> Option<(usize, usize)> {
+        if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
+            return None;
+        }
+        if my <= self.y + self.header_height {
+            return None;
+        }
+        if self.gutter_hit(mx) || self.is_point_on_scrollbar_y(mx, my) || self.is_point_on_scrollbar_x(mx, my) {
+            return None;
+        }
+        // 合并格的文本归锚点格，按本列几何划选必然错位 → 合并表整体不参与划选
+        if self.span_fn_active().is_some() {
+            return None;
+        }
+        let slot = self.y_to_slot(my)?;
+        let row = match self.row_slots.get(slot)? {
+            RowSlot::Data(di) => *di,
+            RowSlot::Group(_) => return None,
+        };
+        let col = self.hit_col(mx)?;
+        if row >= self.data.len() || col >= self.columns.len() || !self.columns[col].cell_template.is_empty() {
+            return None;
+        }
+        Some((row, col))
+    }
+
+    /// 按下起锚：落在可划选文本格则记锚点，否则清掉旧选区（与「点别处取消选区」同义）。
+    ///
+    /// 由 [`handle_mouse_pressed`](Table::handle_mouse_pressed) 开头统一调用：一次判定覆盖
+    /// 表头/滚动条/gutter/分组带/模板格/界外各早退分支，也让「点了别的表/别的控件」
+    /// 自然清掉本表残留高亮，宿主无需额外接线。
+    pub fn begin_text_press(&mut self, mx: f32, my: f32) {
+        self.text_selection = None;
+        self.text_press = self.text_cell_at(mx, my).map(|(r, c)| (r, c, mx));
+    }
+
+    /// 拖拽扩展选区：`mx` 与按下同一坐标基准（顶层=屏幕 x，ScrollView 内=内容 x）。
+    /// 返回视觉是否变化（调用方据此标脏重绘）。
+    ///
+    /// 本次范围为「单格内划选」：行列始终取锚点、x 钳制到该格文本边界表的两端，
+    /// 故跨行/跨格拖动都被夹在起始格内，不影响既有行选中、列宽拖拽与双击编辑语义。
+    pub fn handle_text_drag(&mut self, mx: f32, render: &dyn Render) -> bool {
+        let Some((row, col, anchor_x)) = self.text_press else {
+            return false;
+        };
+        let Some(geo) = self.cell_text_geometry(render, row, col) else {
+            return false;
+        };
+        let start = self.display_index_at(render, &geo, anchor_x);
+        let end = self.display_index_at(render, &geo, mx);
+        let (a, b) = if start <= end { (start, end) } else { (end, start) };
+        let changed = match &self.text_selection {
+            Some((r, c, s, e, _)) => *r != row || *c != col || *s != a || *e != b,
+            None => true,
+        };
+        if changed {
+            let text = Self::text_for_span(&geo, a, b);
+            self.text_selection = Some((row, col, a, b, text));
+        }
+        changed
+    }
+
+    /// 画出选区高亮带：边界表与命中用同一张（[`display_bounds`](Table::display_bounds)），
+    /// 故高亮左右缘与光标落位逐像素一致；纵向取文本行高上下各扩少许，观感与 Input 选区对齐。
+    fn draw_text_selection(&self, render: &mut dyn Render, geo: &CellTextGeo, a: usize, b: usize) {
+        let bounds = self.display_bounds(&*render, geo);
+        let last = bounds.len() - 1;
+        let x0 = geo.x + bounds[a.min(last)];
+        let x1 = geo.x + bounds[b.min(last)];
+        if (x1 - x0) < 0.5 {
+            return;
+        }
+        let sel_color = crate::theme::get_theme().input_selection_color;
+        let rect = Rectangle::new(x0 as i32, (geo.y - 2.0) as i32, (x1 - x0).ceil() as i32, (geo.font_size + 5.0) as i32);
+        let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(sel_color)));
+        render.draw_shape(Shape::Rectangle(ShapeAttr(rect, attr)));
+    }
+
+    /// 是否正处于划选拖拽中（按下已在某文本格起锚）。
+    ///
+    /// 宿主（顶层 registry / 外层 ScrollView）据此在按下时登记拖拽目标、抬起时复位：
+    /// 表格不公开内部字段，宿主需要一个只读判定来保持拖拽目标（与滚动条拖拽同一惯例）。
+    pub fn is_text_pressing(&self) -> bool {
+        self.text_press.is_some()
+    }
+
+    /// 当前选中的单元格文本（无选区或选区为空时 `None`）。
+    pub fn get_selected_text(&self) -> Option<String> {
+        self.text_selection
+            .as_ref()
+            .map(|s| s.4.clone())
+            .filter(|t| !t.is_empty())
+    }
+
+    /// 是否已有可复制的选区（供 Ctrl+C 门控与门禁断言）。
+    pub fn has_text_selection(&self) -> bool {
+        self.get_selected_text().is_some()
+    }
+
+    /// 只清选区、保留按下锚点：换绑数据、排序、行序重算后调用，避免残留旧行号的高亮。
+    pub fn clear_text_selection(&mut self) {
+        self.text_selection = None;
+    }
+
+    /// Ctrl+C：把选中文本写入系统剪贴板。返回是否消费本次按键（有非空选区才算消费）。
+    pub fn copy_selected_text(&self) -> bool {
+        match self.get_selected_text() {
+            Some(text) => {
+                crate::platform::clipboard_put(&text);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// 检测是否点击了模板中的子组件（如带 @click 的 Button）。
     /// 优先行级模板（TableRowLayout）；无行模板时按被点击列的单元格自定义模板做命中测试。
     pub fn get_clicked_child(&self, mx: f32, my: f32, row: usize, col: usize) -> Option<String> {
@@ -3569,6 +3873,9 @@ impl Table {
     pub fn handle_mouse_released(&mut self) {
         self.is_dragging_scrollbar_y = false;
         self.is_dragging_scrollbar_x = false;
+        // M70·H30：划选锚点抬起即清（选区本身保留，供 Ctrl+C）。
+        // 拖拽派发不分按键状态都会进 `handle_mouse_drag`，残留锚点会让松手后的悬停移动继续改选区。
+        self.text_press = None;
         // 列宽拖拽收尾：列宽变后横向可滚范围可能变小，残留偏移钳回
         if self.resize_col.take().is_some() {
             let max = self.max_scroll_x();
@@ -4428,8 +4735,10 @@ impl Table {
             // 获取单元格值：优先编辑覆盖缓存，其次 get_value(field)，回退到 display_value
             let cell_text = self.cell_text(row_idx, &col.field, &**row_data);
 
-            // 树形表格：首列额外绘制展开/折叠箭头与层级缩进（叶子行只缩进占位、上下对齐）
-            let tree_indent = if self.tree_enabled && col_idx == 0 {
+            // 树形表格：首列额外绘制展开/折叠箭头（叶子行只缩进占位、上下对齐）；
+            // 层级缩进量取自 `tree_indent_for_cell`，与划选几何同源。
+            let tree_indent = self.tree_indent_for_cell(row_idx, col_idx);
+            if self.tree_enabled && col_idx == 0 {
                 let depth = self.tree_indent_of(row_idx);
                 let has_kids = self.tree_has_children.get(row_idx).copied().unwrap_or(false);
                 if has_kids {
@@ -4442,23 +4751,15 @@ impl Table {
                         .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_surface_color)));
                     render.draw_shape(Shape::Text(ShapeAttr(obj, attr)));
                 }
-                depth as f32 * 14.0 + 14.0
-            } else {
-                0.0
-            };
+            }
 
-            let font_size = 13.0;
-            let left_pad = 10.0 + tree_indent;
-            let right_pad = 10.0;
-            // 可用宽度 = 列宽 - 左右内边距；超出则截断加省略号，保证文本不越过本列分隔线。
-            let avail_w = (col.width - left_pad - right_pad).max(0.0);
-            let display_text = self.fit_text(&*render, &cell_text, font_size, avail_w);
-            let text_w = self.measure_width(&*render, &display_text, font_size);
+            // 绘制几何（内边距 / 省略号截断 / 对齐落位 / 垂直居中）与划选命中同源，见 `cell_text_geometry_of`。
+            let geo = self.cell_text_geometry_of(&*render, &cell_text, col, tree_indent, x_offset, y);
 
             // 悬浮显示全内容：本格被悬停且文本被截断时记下全文与格位，表体画完后自绘浮层
             if self.hovered_row == Some(row_idx)
                 && self.hovered_col == Some(col_idx)
-                && display_text != cell_text
+                && geo.display != cell_text
             {
                 *self.cell_tooltip.borrow_mut() = Some(CellTooltip {
                     text: cell_text.clone(),
@@ -4468,17 +4769,6 @@ impl Table {
                     h: self.row_height,
                 });
             }
-
-            // 文本对齐：以实测宽度定位（旧实现用 len()*字号*0.6 估算，CJK 按字节失真致居中/右对齐错位）。
-            let text_x = match col.align {
-                Alignment::Start => x_offset + left_pad,
-                Alignment::Center => x_offset + (col.width - text_w) / 2.0,
-                Alignment::End => x_offset + col.width - right_pad - text_w,
-                Alignment::Stretch => x_offset + left_pad,
-            };
-
-            // 文本垂直居中
-            let text_y = y + (self.row_height - font_size) / 2.0;
 
             // 文字色：选中态用主题 on_surface，否则允许 row-style 回调覆盖
             let text_color = if is_selected {
@@ -4496,11 +4786,19 @@ impl Table {
             tracing::debug!(
                 "Table::render_cell_text called: {} id='{}' row={} col={} x={:.1} y={:.1} w={:.1} h={:.1} text='{}'",
                 crate::ui::widget_factory::render_scope_tag(),
-                self.id, row_idx, col_idx, x_offset, y, col.width, self.row_height, display_text
+                self.id, row_idx, col_idx, x_offset, y, col.width, self.row_height, geo.display
             );
 
-            let text = Text::new(text_x as i32, text_y as i32, display_text)
-                .with_font(Font::new(theme.font_family.clone(), font_size));
+            // M70·H30（用户需求「表格文本要能鼠标划选并复制」）：选区高亮带画在文字之前，
+            // 底色不盖字；边界下标直接取按下/拖拽解析出的那一张，故高亮与光标落位逐像素对齐。
+            if let Some(sel) = self.text_selection.as_ref() {
+                if sel.0 == row_idx && sel.1 == col_idx {
+                    self.draw_text_selection(render, &geo, sel.2, sel.3);
+                }
+            }
+
+            let text = Text::new(geo.x as i32, geo.y as i32, geo.display.clone())
+                .with_font(Font::new(theme.font_family.clone(), geo.font_size));
             let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
         }
@@ -5180,6 +5478,11 @@ impl Widget for Table {
         let (mx, my) = self.mouse_pos.get();
         if self.hit_resize_border(mx, my).is_some() {
             return Some(crate::operation::cursor::CursorShape::ColResize);
+        }
+        // M70·H30（用户需求「表格文本要能鼠标划选并复制」）：悬在可划选的纯文本格上
+        // 给 I-beam，提示「这里能选字」；表头/滚动条带/模板格/分组带均不命中（与起锚同门控）。
+        if self.text_cell_at(mx, my).is_some() {
+            return Some(crate::operation::cursor::CursorShape::Text);
         }
         None
     }
@@ -7111,5 +7414,216 @@ mod cell_geometry_tests {
         let gated = g.cell_rect(0, 0).unwrap();
         assert_eq!((gated.row_span, gated.col_span), (1, 1), "分组态 span 应失效");
         assert!(close(gated.width, 100.0) && close(gated.height, 20.0));
+    }
+}
+
+// M70·H30（用户需求「table 里面的文本数据要能鼠标涂上并复制内容」）：
+// 单元格文本划选与 Ctrl+C 复制的常驻门禁。
+//
+// 文本类断言只依赖「文本左缘 = 第 0 个边界、拖过右缘 = 全选」这类与具体字体度量无关的事实，
+// 换字体不会虚报；高亮则走 tiny-skia 离屏缓冲做像素对账（无选区帧 vs 有选区帧）。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod text_select_tests {
+    use super::*;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+
+    const PW: usize = 400;
+    const PH: usize = 200;
+
+    fn new_render() -> TinySkiaRender {
+        let mut render = TinySkiaRender::new(PW as u32, PH as u32);
+        render.set_scale_factor(1.0);
+        render
+    }
+
+    /// 单列 × N 行：表头 30、行高 30 ⇒ 行 0 文本带 y∈[36,54)，行 1中y=75。
+    fn fixture(rows: Vec<&str>, col_w: f32) -> Table {
+        let mut t = Table::new(0.0, 0.0, PW as f32, PH as f32);
+        t.header_height = 30.0;
+        t.row_height = 30.0;
+        t.add_column_fixed("value", "文本", col_w, false, FixedColumn::None, vec![]);
+        t.set_data(rows.into_iter().map(|s| s.to_string()).collect());
+        t
+    }
+
+    /// 按下 + 拖到某 x 的完整划选动作（与 registry 转发序一致：按下起锚、移动扩展选区）。
+    fn select(t: &mut Table, press_x: f32, press_y: f32, drag_x: f32) {
+        let render = new_render();
+        t.handle_mouse_pressed(press_x, press_y);
+        t.handle_text_drag(drag_x, &render);
+    }
+
+    /// 渲染后取缓冲（0x00RRGGBB）。
+    fn pixels(t: &Table) -> Vec<u32> {
+        let mut render = new_render();
+        Widget::render(t, &mut render);
+        let mut buf = vec![0u32; PW * PH];
+        render.render_to_buffer(&mut buf);
+        buf
+    }
+
+    #[test]
+    fn drag_across_the_whole_cell_selects_full_text() {
+        let mut t = fixture(vec!["ABCDEFGH", "second", "third"], 300.0);
+        assert!(!t.is_text_pressing(), "未按下不该有锚点");
+        // 首列文本左缘 = 内边距 10；行 0 中心 y = 30 + 15
+        select(&mut t, 11.0, 45.0, 299.0);
+        assert_eq!(t.get_selected_text().as_deref(), Some("ABCDEFGH"), "整格划选应拿到全文");
+        assert!(t.has_text_selection());
+        let s = t.text_selection.as_ref().unwrap();
+        assert_eq!((s.0, s.1), (0, 0), "选区应记在命中的 (行, 列) 上");
+    }
+
+    /// 只拖过半格 → 选中文本应是全文前缀，且随拖拽 x 单调增长：证明逐字命中真的按像素走。
+    #[test]
+    fn partial_drag_selects_a_prefix_growing_with_x() {
+        let mut t = fixture(vec!["ABCDEFGH"], 300.0);
+        let render = new_render();
+        t.handle_mouse_pressed(11.0, 45.0);
+        let short = {
+            t.handle_text_drag(18.0, &render);
+            t.get_selected_text().unwrap_or_default()
+        };
+        let long = {
+            t.handle_text_drag(280.0, &render);
+            t.get_selected_text().unwrap_or_default()
+        };
+        assert!(!short.is_empty() && short.len() < long.len(), "拖得越远选区应越长: {short} / {long}");
+        assert_eq!(long, "ABCDEFGH");
+        assert!("ABCDEFGH".starts_with(&short), "半格拖拽应取到全文前缀: {short}");
+    }
+
+    /// 省略号截断的格：拖过省略号右缘应把被它盖住的真实尾串一并取回（而不是只拿到 "ABCD…"）。
+    #[test]
+    fn truncated_cell_still_copies_the_hidden_tail() {
+        let long = "ABCDEFGHIJKLMNOP";
+        let mut t = fixture(vec![long], 60.0);
+        let render = new_render();
+        // 前提：本格确实被截断（绘制串 ≠ 全文）
+        let avail = (t.columns[0].width - 20.0).max(0.0);
+        let display = t.fit_text(&render, long, 13.0, avail);
+        assert!(display.ends_with('…') && display != long, "该列应已截断: {display}");
+
+        select(&mut t, 11.0, 45.0, 59.0);
+        assert_eq!(t.get_selected_text().as_deref(), Some(long), "省略号格也应能复制全文");
+    }
+
+    /// 跳行拖动仍钳制在起始格内（本次范围＝单格划选，不引入矩形选区）。
+    #[test]
+    fn drag_out_of_the_row_stays_clamped_in_the_anchor_cell() {
+        let mut t = fixture(vec!["FIRST_ROW", "SECOND_ROW"], 300.0);
+        let render = new_render();
+        t.handle_mouse_pressed(11.0, 45.0);
+        // 横向拖过整格（拖拽只取 x，纵向移出本行不影响锚点）
+        t.handle_text_drag(299.0, &render);
+        let s = t.text_selection.as_ref().unwrap();
+        assert_eq!((s.0, s.1), (0, 0), "跳行拖动不得移出起始格");
+        assert_eq!(s.4, "FIRST_ROW");
+    }
+
+    /// 表头、选择列 gutter、模板格、分组带行都不起锚：它们各有自己的拖拽语义，
+    /// 划选不得抢走（表头排序、复选框勾选、列宽拖拽、组带折叠）。
+    #[test]
+    fn header_gutter_template_and_group_band_never_anchor() {
+        let mut t = fixture(vec!["ABCDEFGH"], 300.0);
+        t.handle_mouse_pressed(50.0, 15.0);
+        assert!(!t.is_text_pressing(), "表头按下不起锚");
+
+        let mut t2 = fixture(vec!["ABCDEFGH"], 300.0);
+        t2.set_selectable(true);
+        t2.handle_mouse_pressed(10.0, 45.0);
+        assert!(!t2.is_text_pressing(), "gutter 复选框按下不起锚");
+
+        // 模板格（单元格画的是子件，没有可选文本）
+        let mut t3 = Table::new(0.0, 0.0, PW as f32, PH as f32);
+        t3.header_height = 30.0;
+        t3.row_height = 30.0;
+        let col = TableColumn::new("value", "操作", 300.0).with_template(vec![Component::new("Button".to_string())]);
+        t3.push_column(col);
+        t3.set_data(vec!["r0".to_string()]);
+        t3.handle_mouse_pressed(50.0, 45.0);
+        assert!(!t3.is_text_pressing(), "模板格不起锚");
+
+        // 分组带行（槽 0 = 组 a 的带行，y 30~60）
+        let mut t4 = fixture(vec!["b", "a", "b"], 300.0);
+        assert!(t4.set_group_column(Some(0)));
+        t4.handle_mouse_pressed(50.0, 35.0);
+        assert!(!t4.is_text_pressing(), "分组带行不起锚");
+
+        // 分组态下的数据行（槽 1 = 「a」, y 60~90）照旧可划选
+        let mut t5 = fixture(vec!["b", "a", "b"], 300.0);
+        assert!(t5.set_group_column(Some(0)));
+        t5.handle_mouse_pressed(50.0, 70.0);
+        assert!(t5.is_text_pressing(), "分组态数据行应能起锚");
+    }
+
+    /// 数据重绑 / 排序 / 分组重建都会作废选区（行号语义已变，残留高亮会指错行）。
+    #[test]
+    fn rebind_and_sort_and_regroup_invalidate_the_selection() {
+        let mut t = fixture(vec!["ABCDEFGH", "zzz"], 300.0);
+        select(&mut t, 11.0, 45.0, 299.0);
+        assert!(t.has_text_selection());
+        t.set_data(vec!["other".to_string(), "second".to_string()]);
+        assert!(!t.has_text_selection(), "重新绑定数据后选区应作废");
+
+        let mut t2 = fixture(vec!["ABCDEFGH", "zzz"], 300.0);
+        select(&mut t2, 11.0, 45.0, 299.0);
+        t2.sort_by_column(0);
+        assert!(!t2.has_text_selection(), "排序后选区应作废");
+
+        let mut t3 = fixture(vec!["ABCDEFGH", "zzz"], 300.0);
+        select(&mut t3, 11.0, 45.0, 299.0);
+        assert!(t3.set_group_column(Some(0)), "应发生分组");
+        assert!(!t3.has_text_selection(), "分组后选区应作废");
+    }
+
+    /// 抬起：锚点清除、选区保留（松手后还能 Ctrl+C）；再按下别处则选区作废。
+    #[test]
+    fn release_keeps_selection_but_drops_the_press_anchor() {
+        let mut t = fixture(vec!["ABCDEFGH", "zzz"], 300.0);
+        select(&mut t, 11.0, 45.0, 299.0);
+        t.handle_mouse_released();
+        assert!(!t.is_text_pressing(), "抬起必须清锚点（否则松手后悬停移动会继续改选区）");
+        assert_eq!(t.get_selected_text().as_deref(), Some("ABCDEFGH"), "抬起后选区仍在");
+
+        t.handle_mouse_pressed(11.0, 75.0);
+        assert!(!t.has_text_selection(), "下一次按下应清掉旧选区");
+    }
+
+    /// `Ctrl+C` 的门控：无选区时不得消费本次按键（否则表格会拦下其它组件的复制）。
+    /// 有选区时走真实剪贴板写入，不在单测里劫持用户剪贴板，故只断言反面。
+    #[test]
+    fn copy_consumes_the_key_only_when_a_selection_exists() {
+        let t = fixture(vec!["ABCDEFGH"], 300.0);
+        assert!(!t.copy_selected_text(), "无选区时不应消费 Ctrl+C");
+    }
+
+    /// 像素门禁：选区高亮确实画出来了，且不漏出文本行带、不越出本列。
+    #[test]
+    fn selection_highlight_is_painted_inside_the_text_band() {
+        let mut t = fixture(vec!["ABCDEFGH"], 300.0);
+        // 基线：先按下（行选中态与第二帧一致），但尚未拖出选区
+        t.handle_mouse_pressed(11.0, 45.0);
+        let buf0 = pixels(&t);
+        let render = new_render();
+        t.handle_text_drag(60.0, &render);
+        assert!(t.has_text_selection());
+        let buf1 = pixels(&t);
+
+        let mut inside = 0usize;
+        let mut outside = 0usize;
+        for y in 0..PH {
+            for x in 0..PW {
+                if buf0[y * PW + x] != buf1[y * PW + x] {
+                    if (36..54).contains(&y) && x < 300 {
+                        inside += 1;
+                    } else {
+                        outside += 1;
+                    }
+                }
+            }
+        }
+        assert!(inside > 20, "文本带内应出现高亮像素，实际 {inside}");
+        assert_eq!(outside, 0, "高亮不得漏出文本行带 / 本列");
     }
 }

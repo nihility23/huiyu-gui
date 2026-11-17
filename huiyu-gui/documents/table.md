@@ -766,6 +766,63 @@ M41·R1 原本只搬「点一下就变」的交互态（排序 / 分组 / 折叠
 分页条的同类补齐见 [Pagination 命令式分页态](pagination.md#命令式分页态跨整树重建存活m69h29)，
 列表见 [List 命令式行集](list.md#命令式行集跨整树重建存活m69h29)。
 
+## 文本划选与复制（M70·H30）
+
+> **触发来源**：用户诉求（2026-11-17「table 里面的文本数据要能鼠标涂上并复制内容」）。
+> **拍板口径**：选区范围 =**单格内划选**（不做跨格矩形选区、不做双击选整格）；复制触发 =**仅 `Ctrl+C`**
+> （不做「选中即自动复制」、不做右键菜单）。
+
+在单元格文本上按住左键横向拖动即出高亮选区，`Ctrl+C` 写入系统剪贴板。**无需 DSL 开关、无需先获得焦点**
+（`Ctrl+c` 走按键分发遍历全部表格，只在编辑态让路）；悬在可划选的文本格上是 I-beam 光标。
+
+| 项 | 口径 |
+|----|------|
+| 起锚 | `handle_mouse_pressed` 开头统一调 `begin_text_press(mx, my)`：命中文本格则起锚，落在别处**顺带清掉旧选区**（点别的表 / 别的控件同义于「取消选区」） |
+| 选区 | 只记 `(行, 列, 起边界, 止边界, 文本)`；行列恒取锚点 ⇒ 跨行 / 跨格拖动**钳制在起始格内** |
+| 高亮 | 底色 `theme.input_selection_color`（与 [Input](input.md) 选区同色），画在文字**之前**，纵向取文本行高上下各扩 2 / 3 px |
+| 复制 | `Ctrl+c → copy_selected_text() → platform::clipboard_put`，与 Input / TextArea / Code 同范式；**无选区时不消费本次按键**（表格不拦别的组件的复制） |
+| 抬起 | 锚点即清、**选区保留**（松手后仍可 `Ctrl+C`）；再按别处才作废 |
+| 作废 | 数据重绑 / 排序 / 分组 / 折叠 / 换序 / 树展开（统一挂在 `rebuild_row_slots` 与换绑复位）——行号语义已变，残留高亮会指错行 |
+| 光标 | `CursorShape::Text`（I-beam），判定与起锚同一门控 |
+
+**不起锚的区域**（各有自己的拖拽语义，划选不得抢走）：表头带（排序、列宽拖拽热区）、选择列 gutter（复选框 / 组折叠）、
+横竖滚动条命中带、分组带行（折叠）、带 `cell-template` 的模板格（子件 `@click`）、表格界外。
+**合并格（`span-method`）激活时整表不参与划选**——文本归锚点格绘制，按本列几何划选必然错位。
+
+::: tip 截断格：拖过省略号能拿到被盖住的尾串
+选区边界按**绘制串**（实际画出来的那串，含 `…`）计数，高亮才能与画面逐像素对齐；取出时映射回全文：
+默认与 `elide: end` 的绘制串是「全文前缀 + `…`」，故末边界越过省略号即视为吃到全文末尾，
+复制回来的是**真实尾串**而不是 `ABCD…`。声明 `elide: start | middle` 时绘制串并非全文前缀（中间也插了省略号），
+只能如实取可见片段。字符边界表由逐字实测后按整串实测宽等比校正，**命中与高亮共用同一张表**，
+左右拖拽顺序不同不会抖动。
+:::
+
+**几何单一真源**：单元格文本的字号 / 内边距 / 省略号截断 / 对齐落位 / 垂直居中原本散在渲染分支里，
+现收敛为 `cell_text_geometry_of` 一处，渲染与划选同时调用它（旧实现对齐用 `len()×字号×0.6` 估算，CJK 必错位）。
+划选侧的落位 x 走锁定带 + 横向滚动、y 走槽位 + 纵向滚动，与 [`cell_rect`](#单元格几何查询外部定位--调试取证)
+同一批出口 ⇒ **滚动后、分组后、折叠后划选依旧贴字**，不需要任何位置缓存。
+
+**宿主接线**（两条路径，行为一致）：顶层 registry 的按下 / 拖拽快路径 / 拖拽慢路径 / 抬起 / 按键五臂，
+以及外层 [ScrollView](scrollview.md) 的内层表格转发（`is_inner_scrollbar_dragging` / `handle_content_drag` /
+`handle_mouse_release` / `handle_key_event`，拖拽取**内容空间** x）。表格不公开内部字段，
+宿主靠只读的 `is_text_pressing()` 保持拖拽目标——与滚动条拖拽同一惯例。
+
+::: warning Tab 页内的表格暂不支持
+`TabControl` 的内容点击只转发了 List / Tree，**没有 Table 的按下臂** ⇒ 直接挂在 Tab 页里的 Table 起不了锚
+（放进 Tab 页内 ScrollView 里的则可以）。补齐要动 Tab 的嵌套派发面，本轮按拍板范围不扩。
+:::
+
+只读 API：`get_selected_text()`、`has_text_selection()`、`clear_text_selection()`、`copy_selected_text()`。
+
+门禁测试（`table::text_select_tests`，9 颗）：`drag_across_the_whole_cell_selects_full_text`、
+`partial_drag_selects_a_prefix_growing_with_x`、`truncated_cell_still_copies_the_hidden_tail`、
+`drag_out_of_the_row_stays_clamped_in_the_anchor_cell`、`header_gutter_template_and_group_band_never_anchor`、
+`rebind_and_sort_and_regroup_invalidate_the_selection`、`release_keeps_selection_but_drops_the_press_anchor`、
+`copy_consumes_the_key_only_when_a_selection_exists`（**不劫持用户剪贴板**，只断言反面）、
+`selection_highlight_is_painted_inside_the_text_band`（像素 diff：高亮落在文本行带内、带外零变化）。
+回归 core **930 passed / 0 failed / 3 ignored**（2026-11-17 本机无头读数）。
+`[~]` 真机手验（高 DPI 下贴字精度、触屏拖动起锚）本轮未跑。
+
 ## 相关组件
 
 - [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)

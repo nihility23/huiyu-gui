@@ -2398,6 +2398,9 @@ impl ScrollView {
 
     /// 内部 Table/TextArea/RichEditor 是否正在拖拽其自带滚动条或 resize 手柄：供 registry 在按下后将本 ScrollView
     /// 登记为拖拽目标，使后续移动走快速路径（而非每帧遍历全体组件的慢速路径）。
+    ///
+    /// M70·H30：内部 Table 的「单元格文本划选按下」同走这条登记通道（同样需要拖拽目标保持），
+    /// 故并列进本判定；宿主只需一个「本轮是否该把移动喂给表格」的是非题。
     pub fn is_inner_scrollbar_dragging(&self) -> bool {
         let candidates: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
@@ -2407,7 +2410,7 @@ impl ScrollView {
         candidates.iter().any(|wp| {
             wp.lock().map(|w| {
                 if let Some(t) = w.as_any().downcast_ref::<crate::component::widget::table::Table>() {
-                    return t.is_scrollbar_dragging();
+                    return t.is_scrollbar_dragging() || t.is_text_pressing();
                 }
                 if let Some(ta) = w.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                     return ta.is_scrollbar_dragging || ta.is_resizing;
@@ -4186,13 +4189,18 @@ impl ScrollView {
                     }
                     continue;
                 }
-                // Table：自身横/纵向滚动条滑块拖拽。
+                // Table：自身横/纵向滚动条滑块拖拽，或单元格文本划选跟手（M70·H30）。
                 // 坐标必须沿用按下同一惯例（内容空间：mx/adjusted_y 均已加回外层偏移），
                 // 否则 scrollbar_drag_start_* 与移动量不在同一基准上，拖拽会跳变。
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_scrollbar_dragging() {
                         any_dragging = true;
                         if table.handle_mouse_drag(mx, adjusted_y) {
+                            self.mark_child_dirty(widget_ptr);
+                        }
+                    } else if table.is_text_pressing() {
+                        any_dragging = true;
+                        if table.handle_text_drag(mx, render) {
                             self.mark_child_dirty(widget_ptr);
                         }
                     }
@@ -4441,8 +4449,9 @@ impl ScrollView {
                     }
                 } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     // 内部 Table 拖完滚动条后若不复位，拖拽态会永久残留（后续点击被当成拖拽）；
-                    // 只有真正在拖时才标脏，避免每次抬起都无谓重绘整张表格
-                    if table.is_scrollbar_dragging() {
+                    // 只有真正在拖时才标脏，避免每次抬起都无谓重绘整张表格。
+                    // M70·H30：划选锚点同样抬起即清（选区保留供 Ctrl+C），否则松手后的悬停移动会继续改选区。
+                    if table.is_scrollbar_dragging() || table.is_text_pressing() {
                         table.handle_mouse_released();
                         any_released = true;
                         self.mark_child_dirty(&wp);
@@ -4816,6 +4825,12 @@ impl ScrollView {
                     if table.is_editing() && table.handle_edit_key(key) {
                         self.mark_child_dirty(&wp);
                         self.needs_full_redraw.set(true);
+                        return true;
+                    }
+                    // M70·H30（用户需求「table 文本要能鼠标划选并复制」）：内层表格划选后的
+                    // Ctrl+C——嵌套表不在顶层 widgets，只能经本转发命中（与编辑态键转发同位）。
+                    if !table.is_editing() && key == "Ctrl+c" && table.copy_selected_text() {
+                        self.mark_child_dirty(&wp);
                         return true;
                     }
                 }

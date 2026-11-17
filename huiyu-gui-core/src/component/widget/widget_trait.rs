@@ -6189,9 +6189,10 @@ impl WidgetRegistry {
                                     .with_value(value));
                             }
                             self.dirty_widgets.insert(*id);
-                            // 按在自身滚动条上：登记拖拽目标，后续移动走快速路径喂给 handle_mouse_drag
+                            // 按在自身滚动条上 / 按在可划选的纯文本格上（M70·H30）：登记拖拽目标，
+                            // 后续移动走快速路径喂给 handle_mouse_drag / handle_text_drag
                             // （不登记则每帧走慢速路径、且拖拽态无人保持）
-                            if table.is_scrollbar_dragging() {
+                            if table.is_scrollbar_dragging() || table.is_text_pressing() {
                                 self.dragging_widget_id = Some(*id);
                             }
                         }
@@ -7625,9 +7626,9 @@ impl WidgetRegistry {
                     }
                 }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
-                    // 仅在真在拖拽时复位并标脏；同时清除拖拽目标，否则残留目标会阻挡
+                    // 仅在真在拖拽/划选时复位并标脏；同时清除拖拽目标，否则残留目标会阻挡
                     // Canvas/MouseArea 的按下判定（它们只在 dragging_widget_id 为空时才抢按下）
-                    if table.is_scrollbar_dragging() {
+                    if table.is_scrollbar_dragging() || table.is_text_pressing() {
                         table.handle_mouse_released();
                         self.dirty_widgets.insert(*id);
                         if self.dragging_widget_id == Some(*id) {
@@ -7925,11 +7926,17 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(drag_id);
                         }
                     }
-                    // Table：自身滚动条拖拽（按下时已登记 dragging_widget_id）
+                    // Table：自身滚动条拖拽 / 单元格文本划选（按下时均已登记 dragging_widget_id）
                     if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                         if table.is_scrollbar_dragging() {
                             any_dragging = true;
                             if table.handle_mouse_drag(x, y) {
+                                self.dirty_widgets.insert(drag_id);
+                            }
+                        } else if table.is_text_pressing() {
+                            // M70·H30（用户需求「表格文本要能鼠标划选并复制」）：选区跟手扩展
+                            any_dragging = true;
+                            if table.handle_text_drag(x, render) {
                                 self.dirty_widgets.insert(drag_id);
                             }
                         }
@@ -8203,6 +8210,13 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*id);
                         }
                         // 首次移动若未在按下时登记目标（如按下后窗口重建），补登记以保持拖拽连贯
+                        self.dragging_widget_id = Some(*id);
+                    } else if table.is_text_pressing() {
+                        // M70·H30：单元格文本划选跟手（慢速路径同款，并补登记拖拽目标）
+                        any_dragging = true;
+                        if table.handle_text_drag(x, render) {
+                            self.dirty_widgets.insert(*id);
+                        }
                         self.dragging_widget_id = Some(*id);
                     }
                 }
@@ -9841,7 +9855,7 @@ impl WidgetRegistry {
                         self.pending_overlay_reregister.insert(*id);
                     }
                 }
-                // Table: 编辑模式下的键盘处理
+                // Table: 编辑模式下的键盘处理；非编辑态下 Ctrl+C 复制划选中的单元格文本
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     if table.is_editing() {
                         if table.handle_edit_key(key) {
@@ -9852,6 +9866,10 @@ impl WidgetRegistry {
                                     .with_value(value));
                             }
                         }
+                    } else if key == "Ctrl+c" && table.copy_selected_text() {
+                        // M70·H30（用户需求「table 文本要能鼠标划选并复制」）：沿用 Input/TextArea/Code
+                        // 既有范式 `Ctrl+c → platform::clipboard_put`，仅在确有选区时消费本次按键。
+                        self.dirty_widgets.insert(*id);
                     }
                 }
             }

@@ -914,6 +914,51 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
+## M70 · Table 单元格文本划选与复制（P2）——已完成（代码 + 门禁 2026-11-17，余实机走查）
+
+> **触发来源**：用户诉求（2026-11-17「table 里面的文本数据要能鼠标涂上并复制内容」），**非 advice 台账**；
+> 编号续 advice 批次的 M/H 序列取 **M70·H30**，避免与 M44–M69 断号。
+> **一句话目标**：表格纯文本单元格可用鼠标**单格内划选** + `Ctrl+C` 复制，不动既有行选中 / 列宽拖拽 /
+> 双击编辑 / 滚动条拖拽语义。
+> **优先级依据**：P2 —— 不解锁新能力面，但属「看得到却复制不了」的高频痛点。
+>
+> **两项拍板（开工前 AskUserQuestion 已定）**：选区范围 =单格内划选（不做跨格矩形、不做双击选整格）；
+> 复制触发 =仅 `Ctrl+C`（不做选中即自动复制、不做右键菜单）。
+
+**已交付**（实现细节回写 `documents/table.md§文本划选与复制（M70·H30）`）
+
+- [x] **几何单一真源**：单元格文本的字号 / 内边距 / 省略号截断 / 对齐落位 / 垂直居中从渲染分支收敛为
+  `cell_text_geometry_of`，渲染与划选同调用（旧对齐用 `len()×字号×0.6` 估算，CJK 必错位）；
+  落位 x 走 `col_x`、y 走 `slot_y` ⇒ 滚动 / 分组 / 折叠后划选依旧贴字，**零位置缓存**。
+- [x] **单格内划选**：`begin_text_press` 在 `handle_mouse_pressed` 开头一次判定（覆盖全部早退分支，
+  点别处自然清选区）；选区边界按**绘制串**计数、高亮与命中共用同一张逐字边界表；跨行/跨格拖动钳制在锚点格。
+  表头 / gutter / 滚动条带 / 分组带 / 模板格 / 合并表不起锚。
+- [x] **省略号口径**：默认与 `elide: end` 的绘制串是全文前缀 + `…` ⇒ 拖过省略号右缘可复制被盖住的**真实尾串**；
+  `elide: start | middle` 非前缀，只取可见片段。
+- [x] **仅 `Ctrl+C`**：沿用 Input/TextArea/Code 既有范式 `Ctrl+c → platform::clipboard_put`；
+  **无选区不消费本次按键**（不拦其它组件的复制）；抬起清锚点、保留选区；数据重绑 / 排序 / 分组 / 换序作废。
+- [x] **宿主接线 15 处**：table.rs 6 处 + `widget_trait.rs`（顶层 registry 按下 / 拖拽快路径 / 拖拽慢路径 /
+  抬起 / 按键）5 处 + `scrollview.rs`（`is_inner_scrollbar_dragging` / `handle_content_drag` /
+  `handle_mouse_release` / `handle_key_event`）4 处；悬停 I-beam 光标。
+- [x] **门禁**：`table::text_select_tests` 新增 9 颗（含 1 颗选区高亮的像素 diff、1 颗不劫持用户剪贴板的反向断言）；
+  回归 core **930 passed / 0 failed / 3 ignored**、`cargo check --workspace` 无 error 无 warning
+  （2026-11-17 本机无头读数）。
+
+**待实机确认**
+
+- [~] 真机手验：高 DPI（200%）缩放下的贴字精度、拖过列右缘与横向滚动条带的观感、
+  触屏长按拖动能否起锚（本轮只跑无头渲染链）。
+- [~] 嵌套在 `Dropdown` / 自定义宿主内的表格：只验了顶层 registry 与 ScrollView 两条路径。
+
+**边界与不做**：
+- **Tab 页内直挂的 Table 不参与划选**：`TabControl::handle_content_click` 只转发 List / Tree，
+  无 Table 按下臂 ⇒ 补齐需动 Tab 嵌套派发面，本轮不扩范围（放 Tab 页内的 ScrollView 里则可以）。
+- **不做跨格矩形选区 / 双击选整格 / 选中即自动复制 / 右键菜单复制**（同上拍板）。
+- **ScrollView 内表格「点别处不消选区」**：与既有 `selected_row` 行为一致，没有新增侵入（顶层表已清）。
+- **不改 Table 的键盘导航与编辑链**（M33 口径逐字不变）。
+
+---
+
 ## 已关闭里程碑（指针）
 
 > 以下里程碑**已全部关闭**并交付完毕，完整记录归档于 [RoadmapFinished.md](RoadmapFinished.md)；
