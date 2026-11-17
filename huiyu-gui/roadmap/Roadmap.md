@@ -914,7 +914,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M70 · Table 单元格文本划选与复制（P2）——已完成（代码 + 门禁 2026-11-17，余实机走查）
+## M70 · Table 单元格文本划选与复制（P2）——已完成（代码 + 门禁 + 高 DPI / 嵌套宿主销项 2026-11-17，余观感与触屏）
 
 > **触发来源**：用户诉求（2026-11-17「table 里面的文本数据要能鼠标涂上并复制内容」），**非 advice 台账**；
 > 编号续 advice 批次的 M/H 序列取 **M70·H30**，避免与 M44–M69 断号。
@@ -942,13 +942,30 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   `handle_mouse_release` / `handle_key_event`）4 处；悬停 I-beam 光标。
 - [x] **门禁**：`table::text_select_tests` 新增 9 颗（含 1 颗选区高亮的像素 diff、1 颗不劫持用户剪贴板的反向断言）；
   回归 core **930 passed / 0 failed / 3 ignored**、`cargo check --workspace` 无 error 无 warning
-  （2026-11-17 本机无头读数）。
+  （2026-11-17 本机无头读数）。余项又并两颗（200% 贴字对账 + A 通道模板内嵌表），现共 11 颗，
+  回归 core **940 passed / 0 failed / 3 ignored**（同一日读数）。
 
 **待实机确认**
 
-- [~] 真机手验：高 DPI（200%）缩放下的贴字精度、拖过列右缘与横向滚动条带的观感、
-  触屏长按拖动能否起锚（本轮只跑无头渲染链）。
-- [~] 嵌套在 `Dropdown` / 自定义宿主内的表格：只验了顶层 registry 与 ScrollView 两条路径。
+- [x] **高 DPI（200%）缩放下的贴字精度**（2026-11-17，本机正处 200% / dpi 192）：改把同一件事钉成
+  无头像素对账 `selection_stays_on_the_glyphs_at_200_percent_scale`——离屏缓冲按物理尺寸建、
+  `set_scale_factor(2.0)`，只按下帧与拖出选区帧逐像素比：差异像素**全部**落在物理行带 [72,108)
+  与本列 x<600 内（带外零变化），且 200% 下整格划选仍取到全文 ⇒ 命中吃逻辑坐标、度量吃物理像素
+  两边口径对得上。观感类判定（拖过列右缘、横向滚动条带的手感）与触屏仍留在下面。
+- [x] **嵌套宿主内的表格**（三条事实各自落定，口径已回写 `documents/table.md`）：
+  ① **A 通道 DSL 模板**（`Component { name: "X"; Table { … } }`）——新门禁
+  `template_nested_table_is_selectable_through_the_host` 走真实 `locate` + `create_widget` +
+  `ScrollView::handle_content_click` / `handle_content_drag`，可划选（M22 的展开在 `locate()` 之前，
+  宿主拿到的 tag 就是 `Table`、命中的还是既有 Table 臂）；
+  ② **`Dropdown` 根本没有内容插槽**（一期只有触发器 + `ContextMenuItem`，工厂只收菜单项子标签）
+  ⇒ 台账里「Dropdown 内嵌表格」这个构造在本框架**不成立**，该表述按代码改正（要弹层里的表格
+  请用 `Dialog` / `Popup` + ScrollView 承载）；
+  ③ **B 通道源码自定义组件**内嵌表格：框架只有 `on_mouse_press` / `on_mouse_release` / `on_mouse_hover`
+  三个通用钩子，拖拽链全按内置具体类型 downcast、且按下兜底臂不登记 `dragging_widget_id`（
+  `widget_trait.rs` 三处 `is_interactive()` 消费点在 6401 / 7467 / 9271，均在按下 / 抬起 / 移动）
+  ⇒ 现状起得了锚、跟不了手。属 `Widget` trait 面缺口（新增通用拖拽钩子），**另立专项**、不记在划选本轮。
+- [~] 真机观感与触屏：拖过列右缘与横向滚动条带的观感、触屏长按拖动能否起锚
+  （本机无触屏，无头与桌面鼠标都替代不了这一项）。
 
 **边界与不做**：
 - **Tab 页内直挂的 Table 不参与划选**：`TabControl::handle_content_click` 只转发 List / Tree，
@@ -1017,8 +1034,17 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 **待实机确认**
 
-- [~] **§34 现场复测**：台账取证 6 已声明「现场 binary 为旧构建，复测须以重编后的框架为准」⇒
-  需在 `ecg-mis` 重编后重跑一遍原场景，拿新日志重新分病（本轮只交付了「能分病」的器材）。
+- [~] **§34 现场复测**：器材已进**现场 release 包**——2026-11-17 18:46 在业务仓重编
+  `cargo build --release -p ecg-mis-front`（4m08s，重编了 `huiyu-gui-core`），产物核验
+  `callback.stall` / `HYGUI_PERF_STALL_CB` / `also-stuck` / `in-callback` / `draining` / `callback.lockwait`
+  六串**全部在位**。
+  ⚠ **修正本轮早前一处误判**：先前只核了 **debug** 包（`target\debug`，18:26）就写下「现场 binary 不再旧」；
+  而现场实际跑的一直是 **release** 包，当时那份（15:54 构建）六串**一个都没有** ⇒ 器材当时并不在现场包里，
+  那条结论按此改正。
+  另扫业务仓 `target/release_front*.log` 共 8 份：`callback.stall` 全 0；唯一进过 `case_collect` 的会话
+  （11:14–11:30，旧构建）10 条业务回调（`View created` / `add folder` / `row move` / `move rows`）全部跑通、
+  无进程级全灭 ⇒ 判「未复发」；但那次 binary 不含器材，**不构成复测**。剩下的只能等复发：拿新日志按
+  `phase=` 分病（停摆偶发、无法按需触发，本轮只能交付「能分病」的器材）。
 - [~] **另三端**：以上真机读数只来自 Windows 桌面；Android / iOS / Web 未跑（夹具页四端共用，
   驱动脚本只做了桌面一套；web 上自检仍按「一个浏览器事件 = 一条消息」的寄生路径跑）。
 

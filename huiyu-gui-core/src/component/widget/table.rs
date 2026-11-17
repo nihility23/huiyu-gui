@@ -7462,6 +7462,25 @@ mod text_select_tests {
         buf
     }
 
+    /// 按指定缩放比建离屏缓冲（与 `child_coat_tests::page_buf` 同一把高 DPI 口径：
+    /// 物理尺寸 = 逻辑尺寸 × scale，绘制吃缩放、命中与选区始终吃逻辑坐标）。
+    fn render_at(scale: f32) -> TinySkiaRender {
+        let mut render = TinySkiaRender::new((PW as f32 * scale) as u32, (PH as f32 * scale) as u32);
+        render.set_scale_factor(scale);
+        render
+    }
+
+    /// 以 `scale` 渲染后取物理缓冲与其宽高。
+    fn pixels_at(t: &Table, scale: f32) -> (Vec<u32>, usize, usize) {
+        let mut render = render_at(scale);
+        Widget::render(t, &mut render);
+        let w = (PW as f32 * scale) as usize;
+        let h = (PH as f32 * scale) as usize;
+        let mut buf = vec![0u32; w * h];
+        render.render_to_buffer(&mut buf);
+        (buf, w, h)
+    }
+
     #[test]
     fn drag_across_the_whole_cell_selects_full_text() {
         let mut t = fixture(vec!["ABCDEFGH", "second", "third"], 300.0);
@@ -7625,5 +7644,132 @@ mod text_select_tests {
         }
         assert!(inside > 20, "文本带内应出现高亮像素，实际 {inside}");
         assert_eq!(outside, 0, "高亮不得漏出文本行带 / 本列");
+    }
+
+    /// M70·H30 余项（台账 `[~]`：「真机手验高 DPI（200%）缩放下的贴字精度」）的无头替身：
+    /// 本机正好 200%，但观感判定不可复现，改把同一件事钉成像素对账。
+    ///
+    /// 要量的是两笔：① 逐字边界表在缩放过后的度量下仍能拖到全文（命中吃逻辑坐标、
+    /// 度量吃物理像素，一旦两边不同口径，这里先取不到全文）；② 高亮差异像素必须落在
+    /// **物理坐标**下的行 0 文本带 [72,108) 与本列 x<600 里 —— 漏出即「高亮不贴字」。
+    #[test]
+    fn selection_stays_on_the_glyphs_at_200_percent_scale() {
+        const S: f32 = 2.0;
+        let mut t = fixture(vec!["ABCDEFGH", "second", "third"], 300.0);
+        let render = render_at(S);
+        // 基线：只按下、未拖出选区（行选中态与第二帧一致）
+        t.handle_mouse_pressed(11.0, 45.0);
+        let (base, bw, bh) = pixels_at(&t, S);
+        t.handle_text_drag(299.0, &render);
+        assert_eq!(t.get_selected_text().as_deref(), Some("ABCDEFGH"), "200% 下整格划选仍应取到全文");
+        let (now, nw, nh) = pixels_at(&t, S);
+        assert_eq!((nw, nh), (bw, bh), "两帧缓冲尺寸应一致");
+
+        let band = (36.0 * S) as usize..(54.0 * S) as usize;
+        let col_right = (300.0 * S) as usize;
+        let mut inside = 0usize;
+        let mut outside = 0usize;
+        for y in 0..nh {
+            for x in 0..nw {
+                if base[y * nw + x] != now[y * nw + x] {
+                    if band.contains(&y) && x < col_right {
+                        inside += 1;
+                    } else {
+                        outside += 1;
+                    }
+                }
+            }
+        }
+        assert!(inside > 40, "200% 下文本带内应出现高亮像素，实际 {inside}");
+        assert_eq!(outside, 0, "200% 下高亮不得漏出文本行带 / 本列（这就是「贴字精度」）");
+    }
+
+    /// M70·H30 余项（台账 `[~]`：「嵌套宿主内的表格只验了顶层 registry 与 ScrollView 两条路径」）：
+    /// A 通道（DSL `Component {}` 模板）体内挂 Table，由外层 ScrollView 代转按下与拖拽，划选应照旧可用。
+    ///
+    /// 之所以「预期可用」而不是「等着看」：M22 的展开发生在 `locate()` **之前**，展开产物就是普通
+    /// 内置子树（那是当年「布局/事件/绑定/增量渲染全套机制零改动即识别自定义组件」的设计支点），
+    /// 于是宿主拿到的 tag 就是 `Table`、命中走的还是既有 Table 臂。本颗把这个预期钉成常驻门禁 ——
+    /// 哪天展开链改为保留自定义 tag、或宿主 Table 臂被绕过，先红在这里，而不是等真机发现。
+    #[test]
+    fn template_nested_table_is_selectable_through_the_host() {
+        use crate::component::widget::scrollview::ScrollView;
+        use crate::component::widget::widget_trait::create_widget;
+        use crate::ui::component_registry::{
+            expand_custom_components, extract_dsl_component_defs, lookup_component_def,
+        };
+        use huiyu_gui_ui::tree::locate::locate;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        // 1) 注册模板：定义体就是一张表
+        let mut defs = parse_layout(
+            r#"Component { name: "M70NestTbl"; Table { width: 300px; height: 150px } }"#,
+        );
+        extract_dsl_component_defs(&mut defs);
+        assert!(lookup_component_def("M70NestTbl").is_some(), "模板应已注册进 A 通道注册表");
+
+        // 2) 使用处嵌在 ScrollView 内容里 → 命中与派发都由该容器代转
+        let mut page = parse_layout(r#"ScrollView { width: 340px; height: 300px; M70NestTbl {} }"#);
+        expand_custom_components(&mut page);
+        assert_eq!(page[0].children[0].tag, "Table", "A 通道模板应展开为内置 Table 子树");
+        let tbl_id = page[0].children[0].id;
+
+        // 3) 与主链路同口径地布局 + 建件
+        let layouts = locate(&page);
+        let sv_ptr = create_widget(&page[0], &layouts[0], 1.0).expect("顶层 ScrollView 应创建成功");
+        let tbl_ptr = {
+            let mut g = sv_ptr.lock().unwrap();
+            let sv = g
+                .as_any_mut()
+                .downcast_mut::<ScrollView>()
+                .expect("顶层节点应为 ScrollView");
+            sv.ensure_content_widgets();
+            sv.find_widget_by_id(tbl_id).expect("内容区应为模板里的 Table 建件")
+        };
+
+        // 4) 给展开出来的表配数据（与 fixture 同一把几何：表头 30 / 行高 30 ⇒ 行 0 文本带 y∈[36,54)）
+        {
+            let mut tg = tbl_ptr.lock().unwrap();
+            let t = tg
+                .as_any_mut()
+                .downcast_mut::<Table>()
+                .expect("内容子件应可 downcast 回 Table");
+            t.header_height = 30.0;
+            t.row_height = 30.0;
+            t.add_column_fixed("value", "文本", 300.0, false, FixedColumn::None, vec![]);
+            t.set_data(vec!["ABCDEFGH".to_string()]);
+        }
+        let (tx, ty) = {
+            let w = tbl_ptr.lock().unwrap();
+            let (x, y) = w.get_position();
+            let (ww, hh) = w.get_size();
+            assert!(ww > 0.0 && hh > 0.0, "展开出来的表应拿到非零几何，实得 {ww}x{hh}");
+            (x, y)
+        };
+
+        // 5) 按下起锚 + 拖拽扩展，全部经由宿主代转（不直接敲 Table 的方法）
+        let mut render = new_render();
+        let dnd = std::collections::HashSet::new();
+        {
+            let mut g = sv_ptr.lock().unwrap();
+            let sv = g.as_any_mut().downcast_mut::<ScrollView>().unwrap();
+            let hit = sv.handle_content_click(tx + 11.0, ty + 45.0, &dnd, &mut render);
+            assert!(hit.is_some(), "宿主应把按下转发给模板内的 Table");
+            let (dragging, _evs) = sv.handle_content_drag(tx + 299.0, ty + 45.0, &render);
+            assert!(dragging, "拖拽应由宿主代转并上报仍在拖");
+        }
+
+        let selected = {
+            let w = tbl_ptr.lock().unwrap();
+            w.as_any()
+                .downcast_ref::<Table>()
+                .unwrap()
+                .get_selected_text()
+        };
+        assert_eq!(
+            selected.as_deref(),
+            Some("ABCDEFGH"),
+            "A 通道模板里的表格文本应能被宿主代转划选出来"
+        );
     }
 }

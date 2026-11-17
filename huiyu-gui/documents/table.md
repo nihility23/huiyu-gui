@@ -802,10 +802,22 @@ M41·R1 原本只搬「点一下就变」的交互态（排序 / 分组 / 折叠
 划选侧的落位 x 走锁定带 + 横向滚动、y 走槽位 + 纵向滚动，与 [`cell_rect`](#单元格几何查询外部定位--调试取证)
 同一批出口 ⇒ **滚动后、分组后、折叠后划选依旧贴字**，不需要任何位置缓存。
 
-**宿主接线**（两条路径，行为一致）：顶层 registry 的按下 / 拖拽快路径 / 拖拽慢路径 / 抬起 / 按键五臂，
+**宿主接线**（三条路径，行为一致）：顶层 registry 的按下 / 拖拽快路径 / 拖拽慢路径 / 抬起 / 按键五臂，
 以及外层 [ScrollView](scrollview.md) 的内层表格转发（`is_inner_scrollbar_dragging` / `handle_content_drag` /
-`handle_mouse_release` / `handle_key_event`，拖拽取**内容空间** x）。表格不公开内部字段，
-宿主靠只读的 `is_text_pressing()` 保持拖拽目标——与滚动条拖拽同一惯例。
+`handle_mouse_release` / `handle_key_event`，拖拽取**内容空间** x）；**A 通道 DSL 自定义组件模板**
+（`Component { name: "X"; Table { ... } }`）也落在这两条上——M22 的展开发生在 `locate()` **之前**，
+展开产物就是普通内置子树，故宿主拿到的 tag 仍是 `Table`、命中仍走既有 Table 臂，
+模板内的表格天然可划选（常驻门禁 `template_nested_table_is_selectable_through_the_host` 钉住）。
+表格不公开内部字段，宿主靠只读的 `is_text_pressing()` 保持拖拽目标——与滚动条拖拽同一惯例。
+
+::: warning 两类宿主目前不支持，且原因各不相同
+- **Dropdown**：一期只有「触发器 + `ContextMenuItem` 列表」，**没有内容插槽**（工厂只收菜单项子标签）
+  ⇒ 「Dropdown 内嵌表格」在本框架不成立；需要弹层里的表格请用 `Dialog` / `Popup` + ScrollView 承载。
+- **B 通道源码自定义组件**（`impl CustomWidget`）内嵌表格：框架只有 `on_mouse_press` / `on_mouse_release` /
+  `on_mouse_hover` 三个通用钩子，**拖拽链全是按内置具体类型 downcast**、也没有通用拖拽臂，按下兜底臂
+  更不登记 `dragging_widget_id` ⇒ 实现者能在按下时自转 `handle_mouse_pressed` 起锚，但选区无法跟手扩展。
+  补齐要动 `Widget` trait 面（新增通用拖拽钩子），超出划选本轮拍板范围。
+:::
 
 ::: warning Tab 页内的表格暂不支持
 `TabControl` 的内容点击只转发了 List / Tree，**没有 Table 的按下臂** ⇒ 直接挂在 Tab 页里的 Table 起不了锚
@@ -814,14 +826,17 @@ M41·R1 原本只搬「点一下就变」的交互态（排序 / 分组 / 折叠
 
 只读 API：`get_selected_text()`、`has_text_selection()`、`clear_text_selection()`、`copy_selected_text()`。
 
-门禁测试（`table::text_select_tests`，9 颗）：`drag_across_the_whole_cell_selects_full_text`、
+门禁测试（`table::text_select_tests`，11 颗）：`drag_across_the_whole_cell_selects_full_text`、
 `partial_drag_selects_a_prefix_growing_with_x`、`truncated_cell_still_copies_the_hidden_tail`、
 `drag_out_of_the_row_stays_clamped_in_the_anchor_cell`、`header_gutter_template_and_group_band_never_anchor`、
 `rebind_and_sort_and_regroup_invalidate_the_selection`、`release_keeps_selection_but_drops_the_press_anchor`、
 `copy_consumes_the_key_only_when_a_selection_exists`（**不劫持用户剪贴板**，只断言反面）、
-`selection_highlight_is_painted_inside_the_text_band`（像素 diff：高亮落在文本行带内、带外零变化）。
-回归 core **930 passed / 0 failed / 3 ignored**（2026-11-17 本机无头读数）。
-`[~]` 真机手验（高 DPI 下贴字精度、触屏拖动起锚）本轮未跑。
+`selection_highlight_is_painted_inside_the_text_band`（像素 diff：高亮落在文本行带内、带外零变化）、
+`selection_stays_on_the_glyphs_at_200_percent_scale`（**高 DPI 替身**：同一把对账在 `set_scale_factor(2.0)`
+下重跑——物理行带 [72,108) 与本列 x<600 外零变化，且 200% 下整格划选仍取到全文）、
+`template_nested_table_is_selectable_through_the_host`（A 通道模板内的表经 ScrollView 宿主代转可划选）。
+回归 core **940 passed / 0 failed / 3 ignored**（2026-11-17 本机无头读数，M70 余项两颗并入后）。
+真机仍未验：拖过列右缘与横向滚动条带的**观感**、触屏长按拖动能否起锚（本机无触屏）。
 
 ## 相关组件
 
