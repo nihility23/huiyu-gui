@@ -17,6 +17,9 @@
 //! `callback.slow`（慢回调护栏，
 //! `warn` 级、不受本门控，判据见 [`callback_slow`]）、`pump.lag`（UI 泵单轮：本轮处理耗时 + 上一轮
 //! 结束后的空等时长，见 [`pump_round`]）、`pump.stall`（单轮处理耗时超阈，即泵被拖住的那一轮）、
+//! `callback.stall`（某视图的回调任务停在同一个阶段超阈 ⇒ **回调停摆自检**，快照带
+//! `phase=/held=/queued=/rounds=` 四维，见 [`crate::app::callback_pump`]）、
+//! `callback.lockwait`（拿 `view_ref` 锁实际等了超阈那么久，事后可见的「在等」读数）、
 //! `callback.reentrant`（回调里 await 了框架自己的服务，已降级为转投消息）、
 //! `task.chunk.slow`（`task::chunked` 的单片太粗，让出间隔已吃掉一帧）、
 //! `callback.blocking`（同一 handler 在违规窗口内**反复**阻塞渲染，分级见 [`callback_slow`]）、
@@ -129,6 +132,40 @@ pub fn slow_callback_us() -> u128 {
         let parsed: Option<u128> = None;
         parsed.filter(|v| *v > 0).unwrap_or(SLOW_CALLBACK_US)
     })
+}
+
+// ==================== 回调停摆阈值（M71·H31） ====================
+
+/// 回调停摆阈值的默认值（毫秒）：某视图的回调任务在**同一个阶段**停留超过它，且期间还在
+/// 往队列里提交事件，就是「点了没反应」那种死法（advice §34 现场）。
+///
+/// 为什么不取 1s：合法回调确实可以跑得久（首次拉大表、等一个后台任务），但那些在
+/// `callback.slow` / `task.*` 里已有各自读数；本阈值只负责「**完全不动**」这一族，
+/// 3s 足够区分「慢」与「停」，又不至于把一次正常的重查询报成停摆。
+pub const STALL_CALLBACK_MS: u128 = 3_000;
+
+/// 回调停摆阈值（ms），可用 `HYGUI_PERF_STALL_CB` 覆盖（默认 [`STALL_CALLBACK_MS`]）。
+///
+/// 与 [`enabled`] 无关（护栏默认可见，与 [`slow_callback_us`] 同一类）；
+/// 它同时是 [`crate::app::callback_pump`] 的停摆自检判据与等锁耗时告警的门槛，
+/// 两个读数用同一个旋钮才能对得上账（否则「锁等了 2s」与「停摆 3s」会互相矛盾）。
+/// wasm 无 env 能力：恒返回默认值。
+pub fn stall_callback_ms() -> u128 {
+    static MS: OnceLock<u128> = OnceLock::new();
+    *MS.get_or_init(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let parsed = std::env::var("HYGUI_PERF_STALL_CB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u128>().ok());
+        #[cfg(target_arch = "wasm32")]
+        let parsed: Option<u128> = None;
+        parsed.filter(|v| *v > 0).unwrap_or(STALL_CALLBACK_MS)
+    })
+}
+
+/// [`stall_callback_ms`] 的微秒形式（喂 [`warn_mark`] 的耗时栏，保持全文件 `us` 口径）。
+pub fn stall_callback_us() -> u128 {
+    stall_callback_ms().saturating_mul(1_000)
 }
 
 // ==================== 回灌节流回退开关（M25·B4） ====================

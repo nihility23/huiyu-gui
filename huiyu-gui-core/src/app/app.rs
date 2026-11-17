@@ -525,12 +525,31 @@ impl Application {
         install_panic_scene_hook();
         if (CatchPanic { inner: Box::pin(Self::handle_ui_message_inner(windows, msg)) }).await.is_some() {
             PUMP_PANIC_STREAK.store(0, std::sync::atomic::Ordering::Relaxed);
-            return;
+        } else {
+            let streak = PUMP_PANIC_STREAK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if streak >= PUMP_PANIC_SHUTDOWN {
+                // 兜底路径自己再过一次隔离：拆窗途中若撞上被污染的锁再 panic，不能让这条降级把线程打死。
+                let _ = CatchPanic { inner: Box::pin(Self::shutdown_windows_after_panic(windows)) }.await;
+            }
         }
-        let streak = PUMP_PANIC_STREAK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        if streak >= PUMP_PANIC_SHUTDOWN {
-            // 兜底路径自己再过一次隔离：拆窗途中若撞上被污染的锁再 panic，不能让这条降级把线程打死。
-            let _ = CatchPanic { inner: Box::pin(Self::shutdown_windows_after_panic(windows)) }.await;
+        // M71·H31（advice §34 建议 2）：本轮收尾主动给回调任务一次 poll 窗口。
+        Self::yield_to_callback_tasks().await;
+    }
+
+    /// 泵尾让出：只在**确有回调积压**时把自己排到队尾，给 `spawn_ui` 出去的回调任务一个推进机会。
+    ///
+    /// 为什么要显式让出而不是继续相信「任务由泵的 await 点轮询」：Phase 2 的交替前提其实是
+    /// 「泵恰好 park 在 `recv()`」。事件密集时泵几乎不 park（处理完一条立刻拿到下一条），回调
+    /// 任务就得等泵自己让出——而 §34 那个现场恰好无法排除这一维（台账取证 5 自陈的疑点）。
+    /// 加上本行后，「已入队却不被跑」不再需要靠推理排除。
+    ///
+    /// 成本：无积压时只多一次取锁 + 几个 `is_empty`（常量级）；有积压时让出**不会睡**，Runtime
+    /// 手上没有别的可跑就立刻回来，故不会给帧节拍加延迟。
+    /// wasm 侧泵与回调本就在同一条宏任务队列上、无此问题，故不接线（`#[cfg]` 直接剔除）。
+    async fn yield_to_callback_tasks() {
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::app::callback_pump::has_backlog() {
+            tokio::task::yield_now().await;
         }
     }
 

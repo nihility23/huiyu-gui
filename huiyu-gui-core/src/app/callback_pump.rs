@@ -61,6 +61,26 @@
 //! `apply_layout_bindings` / `apply_attr_bindings_min`（M25·B2 新增的字段级最小重放，
 //! 回调收尾的实际入口；全量入口仍留在表里供 `UpdateRegion` / `SyncViewData` 使用）。
 //!
+//! ## M71·H31（advice §34）· 停摆自检与在途兜底
+//!
+//! 现场形态是「渲染与输入同步链照常，所有视图的异步回调全灭」，而当时**没有任何一行日志能
+//! 回答最基本的一问**：任务没被轮询，还是 parked 在某个 await。本模块因此做了三件事——
+//! 1. **阶段探针**（[`Probe`] / [`note_phase`]）：每个让出点前标一次阶段，停摆时把
+//!    「视图 × 阶段 × 停留时长 × 队列深度 × 已完成轮次」一次打出。日志契约（`phase=` 取值）：
+//!    `spawned` / `wait-view-lock` / `in-callback` / `in-replay` / `in-data-sync` / `in-redraw`
+//!    / `draining`。完全没有 `perf|callback.stall` 行 = 没被轮询；有 = 读 `phase=` 即知卡在
+//!    哪个 await；多个视图卡在同一种 `phase` 则指向锁环而不是单点卡死。
+//! 2. **在途兜底**（[`InflightGuard`]）：`inflight` 漏清就是「该视图此后只入队」那个永久死法，
+//!    故把回收挂在 `Drop` 上（panic / 取消 / 正常跑完三种死法都经过它），并在「队列非空却退出」
+//!    时补一个排水任务；`spawn_ui` 失败也一律反认领，条目留在队列里不丢。
+//! 3. **泵尾让出**（[`has_backlog`]，调用点在 `app::Application::handle_ui_message`）：不再把
+//!    「回调被轮询」寄托在「泵恰好 park 在 `recv()`」上。
+//!
+//! ⚠ 自检寄生在**提交路径**上而非常设定器：本模块不做 `tokio_with_wasm as tokio` 重定向
+//! （模块头 task_local 那段说明），起不了定时器；而「点什么都没反应」必然伴随用户继续点击，
+//! 于是每次提交顺手看一次时间戳就够了（`probes` 为空时只多一次 `is_empty`）。告警冷却见
+//! [`STALL_REARM_MS`]，阈值旋钮是 [`perf::stall_callback_ms`](crate::common::perf::stall_callback_ms)。
+//!
 //! ## Phase 3 · 慢回调护栏的让出计数（附带的第二件事）
 //!
 //! 同一处 `scoped` 包裹顺带统计回调体的 **`Poll::Pending` 次数**（判据见 [`scoped`] 文档），供
@@ -213,6 +233,9 @@ struct State {
     queues: HashMap<ViewId, VecDeque<PendingCallback>>,
     /// 该视图是否已有在途任务——**单在途**（D4）的全部实现。
     inflight: HashSet<ViewId>,
+    /// 每视图回调任务的**阶段探针**（M71·H31，advice §34 建议 1）。只在有在途任务期间存在，
+    /// 任务正常排空即移除（见 [`finish_task_in`]），不随导航次数增长。
+    probes: HashMap<ViewId, Probe>,
 }
 
 static STATE: Lazy<Mutex<State>> = Lazy::new(|| Mutex::new(State::default()));
@@ -230,6 +253,309 @@ fn state() -> MutexGuard<'static, State> {
 /// 回调并发调度器（无实例：状态进程级，与 `VIEW_REGISTRY` 同款生命周期）。
 pub(crate) struct CallbackScheduler;
 
+// ========== M71·H31（advice §34）阶段探针与停摆自检 ==========
+//
+// 现场形态：「渲染与输入同步链照常，所有视图的异步回调全灭」，而当时**没有任何一行日志能
+// 回答最基本的一问**：任务没被轮询，还是 parked 在某个 await。台账自己在取证第 5 条也承认
+// 「纯饿死模型存在自洽性疑点」（LoadingTick 本身就是同一条 Runtime 上的 spawn 任务，它照旧
+// 33ms 一跳 ⇒ 任务确实被轮询，饿死说不圆）。
+//
+// 本轮不复现就不猜根因，改成把**可诊断性**做进去：每一处让出点前标一次阶段、记下进入时刻，
+// 停摆时直接把「视图 × 阶段 × 停留时长 × 队列深度 × 已完成轮次」打出来。上面那两种病因自此
+// 一行可分：完全没有 `callback.stall` 行 = 没被轮询；有 = 读 `phase=` 即知卡在哪个 await，
+// 多个视图卡在同一种 phase 则指向锁环而不是单点卡死。
+
+/// 回调任务当前停在哪个阶段（[`Probe`] 的一维）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Phase {
+    /// 任务已 spawn，尚未进入第一轮。
+    Spawned,
+    /// 正等 `view_ref` 异步锁（回调体要 `&mut Box<dyn View>`，只能来自它的 guard）。
+    WaitViewLock,
+    /// 回调体执行中（用户代码里的 await 全算在这一档）。
+    InCallback,
+    /// 收尾 ①②：`{{}}` 属性 / 布局绑定重放。
+    InReplay,
+    /// 收尾 ③：模型行数据同步（`sync_view_data`，整表 clone + 重建缓存）。
+    InDataSync,
+    /// 收尾补投脏渲染（`request_redraw_dirty_for_view`）。
+    InRedraw,
+    /// 本轮结束，正在取下一条。
+    Draining,
+}
+
+impl Phase {
+    /// 阶段名，写进停摆快照供 grep。**改字符串等于改日志契约**，须同步文档与取证脚本。
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Phase::Spawned => "spawned",
+            Phase::WaitViewLock => "wait-view-lock",
+            Phase::InCallback => "in-callback",
+            Phase::InReplay => "in-replay",
+            Phase::InDataSync => "in-data-sync",
+            Phase::InRedraw => "in-redraw",
+            Phase::Draining => "draining",
+        }
+    }
+}
+
+/// 一个视图的回调任务探针。
+struct Probe {
+    phase: Phase,
+    /// 进入当前阶段的时刻。同阶段重复标注**不**重置它，否则「停留多久」永远读不出来
+    /// （收尾补投这类一帧内被标好几次的位置尤其如此）。
+    since: crate::common::time_compat::Instant,
+    /// 当前这一轮的 handler 名（停摆快照里唯一能指名道姓的东西）。
+    handler: String,
+    /// 已完成的回调轮数。`rounds=0` 且已停留超阈 = 「起任务后首轮就没走完」，
+    /// 与「跑了很久之后卡住」是两类病，必须在日志里分开。
+    rounds: u64,
+    /// 上次停摆告警时刻（冷却，见 [`is_stalled`]）。
+    warned: Option<crate::common::time_compat::Instant>,
+}
+
+/// 同一视图两次停摆告警的最小间隔（ms）。
+///
+/// 停摆是持续状态而非瞬时事件：用户还会继续点，每一次提交都会重新命中判据，不设冷却
+/// 就是每点一次刷一行同质告警。取 10s 与 [`crate::common::perf::CB_WINDOW_US`] 同量级
+/// ——够短能在现场等到下一次，够长不至于盖掉别的日志。
+const STALL_REARM_MS: u128 = 10_000;
+
+/// 停摆判据（纯函数，门禁直喂参数）：在任务于当前阶段停留 `held_ms`，且距上次告警
+/// 不少于 [`STALL_REARM_MS`]（无历史告警视为可告）。
+///
+/// 阈值取 [`crate::common::perf::stall_callback_ms`] 而不是入参：它是进程级旋钮（env 一次
+/// 读定），把它当参数传只会让单测「测的是自己喂的那个数」而不是线上真用的那个。
+pub(crate) fn is_stalled(held_ms: u128, since_last_warn_ms: Option<u128>) -> bool {
+    held_ms >= crate::common::perf::stall_callback_ms()
+        && since_last_warn_ms.map_or(true, |gap| gap >= STALL_REARM_MS)
+}
+
+/// 一条停摆读数（[`stalled_rows_in`] 的产出，字段全展开便于断言）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct StallRow {
+    pub(crate) view_id: ViewId,
+    /// [`Phase::as_str`] 的取值（存字串而非枚举：快照是日志正文的一部分，可直接比对）。
+    pub(crate) phase: &'static str,
+    pub(crate) held_ms: u128,
+    pub(crate) handler: String,
+    /// 该视图队列里还有多少条没跑（不含正在跑的这一条）。
+    pub(crate) queued: usize,
+    pub(crate) rounds: u64,
+}
+
+/// 扫出「有在途任务且已在同一阶段停过阈值」的**全部**视图，并顺手记本次告警时刻。
+///
+/// 为何不只报本次提交的那个视图：现场是**跨视图同灭**，只报一个看不出「几个视图卡在同一个
+/// phase」——那正是区分「单视图自锁」与「全局卡死」的唯一线索，而这条线索在事后无法重建。
+fn stalled_rows_in(st: &mut State, now: crate::common::time_compat::Instant) -> Vec<StallRow> {
+    let mut rows = Vec::new();
+    for (view_id, probe) in st.probes.iter_mut() {
+        // 探针只在有在途任务期间存在；再确认一次 `inflight`，避免「刚排空但探针待回收」的窗口误报。
+        if !st.inflight.contains(view_id) {
+            continue;
+        }
+        let held_ms = now.saturating_duration_since(probe.since).as_millis();
+        if !is_stalled(held_ms, probe.warned.map(|w| now.saturating_duration_since(w).as_millis())) {
+            continue;
+        }
+        probe.warned = Some(now);
+        rows.push(StallRow {
+            view_id: *view_id,
+            phase: probe.phase.as_str(),
+            held_ms,
+            handler: probe.handler.clone(),
+            queued: st.queues.get(view_id).map(|q| q.len()).unwrap_or(0),
+            rounds: probe.rounds,
+        });
+    }
+    //  HashMap 遍历序不定，而日志要能逐行对比 ⇒ 按停留时长降序（最久的在前，即「首个卡住的」）。
+    rows.sort_by_key(|r| std::cmp::Reverse(r.held_ms));
+    rows
+}
+
+/// 停摆快照的日志正文（纯函数）：焦点视图在前，其余卡住的视图并列在后。
+///
+/// `focus` 是本次提交命中的视图（用户刚点的那个）；把它排第一位是为了在日志里一眼看到
+/// 「我点了哪里、它卡在哪」，而不必先解析数组。
+pub(crate) fn stall_line(rows: &[StallRow], focus: ViewId) -> String {
+    let one = |r: &StallRow| {
+        format!(
+            "view={};phase={};held={}ms;handler={};queued={};rounds={}",
+            r.view_id, r.phase, r.held_ms, r.handler, r.queued, r.rounds
+        )
+    };
+    let mut out = rows
+        .iter()
+        .find(|r| r.view_id == focus)
+        .map(one)
+        .unwrap_or_else(|| format!("view={focus};phase=unknown;held=0ms;handler=;queued=0;rounds=0"));
+    let others: Vec<String> = rows.iter().filter(|r| r.view_id != focus).map(one).collect();
+    if !others.is_empty() {
+        out.push_str(&format!(";also-stuck=[{}]", others.join(" | ")));
+    }
+    out
+}
+
+/// 标注本视图回调任务的当前阶段（阶段不变则不重置停留时长）。
+pub(crate) fn note_phase(view_id: ViewId, phase: Phase) {
+    let mut st = state();
+    note_phase_in(&mut st, view_id, phase, None);
+}
+
+/// [`note_phase`] 的纯逻辑内核：`handler` 给出时一并刷新（只在一轮开始时给）。
+fn note_phase_in(
+    st: &mut State,
+    view_id: ViewId,
+    phase: Phase,
+    handler: Option<&str>,
+) {
+    // 探针必须**跟着在途任务走**：`invoke_callback` 也会被无平台槽位的串行兜底路径
+    // （[`CallbackScheduler::run_one`]）调用，那条路上没有 [`InflightGuard`] 负责回收，
+    // 在此建探针就是随导航次数无界增长的泄漏。
+    if !st.inflight.contains(&view_id) {
+        return;
+    }
+    let now = crate::common::time_compat::Instant::now();
+    match st.probes.get_mut(&view_id) {
+        Some(probe) => {
+            if probe.phase != phase {
+                probe.phase = phase;
+                probe.since = now;
+            }
+            if let Some(name) = handler {
+                probe.handler = name.to_string();
+            }
+        }
+        None => {
+            st.probes.insert(
+                view_id,
+                Probe {
+                    phase,
+                    since: now,
+                    handler: handler.unwrap_or_default().to_string(),
+                    rounds: 0,
+                    warned: None,
+                },
+            );
+        }
+    }
+}
+
+/// 一轮回调开始：写下 handler 并把阶段置回 [`Phase::WaitViewLock`]。
+///
+/// 由 [`run_round`] 调用（而不是 `invoke_callback` 内部）：排队项在那里才被解开，
+/// handler 名只有那里拿得到，而「等锁」本身就是从这一轮开始算的。
+pub(crate) fn note_round_begin(view_id: ViewId, handler: &str) {
+    let mut st = state();
+    note_phase_in(&mut st, view_id, Phase::WaitViewLock, Some(handler));
+}
+
+/// 一轮回调结束（回调体 + 收尾三段全部跑完）。
+fn note_round_end(view_id: ViewId) {
+    let mut st = state();
+    note_phase_in(&mut st, view_id, Phase::Draining, None);
+    if let Some(probe) = st.probes.get_mut(&view_id) {
+        probe.rounds += 1;
+    }
+}
+
+/// [`InflightGuard`] 的决策内核（不碰全局，便给单测直喂本地 `State`）：
+/// 清掉在途标记，并回报「队列里还剩多少条没跑」（0 = 任务确实排空了）。
+///
+/// 正常收尾路径里 [`take_next`] 已在同一把锁内清好了标记并移除了空队列，本函数只是
+/// 幂等再过一道；真正服务的是**非正常退出**（panic / 被取消）——那里 `take_next` 根本没能执行。
+fn finish_task_in(st: &mut State, view_id: ViewId) -> usize {
+    st.inflight.remove(&view_id);
+    let queued = st.queues.get(&view_id).map(|q| q.len()).unwrap_or(0);
+    if queued == 0 {
+        // 任务真正结束 ⇒ 探针一并回收，否则 `probes` 会随视图数量单调增长（它只在有在途任务时有意义）。
+        st.probes.remove(&view_id);
+    }
+    queued
+}
+
+/// 原子地**重新认领**某视图的队列：该视图当前无在途任务**且**队列非空 ⇒ 置在途标记并返回
+/// `true`（调用方随后必须起一个 [`run_view_queue`] 任务）；否则原样返回 `false`、什么都不动。
+///
+/// 与 [`CallbackScheduler::submit`] 里「置 inflight」那一步同构（两边的条目都由
+/// [`run_view_queue`] 自己从队列取），区别是本函数不入队新条目：
+/// 兜底排水与 spawn 失败回滚都需要「先确认自己接管了，再起任务」，否则可能起出**两个**任务
+/// 跑同一个视图——D4 的同视图全序当场破防，两次回调会交错改同一份模型字段。
+fn claim_backlog(st: &mut State, view_id: ViewId) -> bool {
+    if st.inflight.contains(&view_id) {
+        return false;
+    }
+    let has_work = st.queues.get(&view_id).map(|q| !q.is_empty()).unwrap_or(false);
+    if !has_work {
+        return false;
+    }
+    st.inflight.insert(view_id);
+    true
+}
+
+/// [`CallbackScheduler::submit`] 的 spawn 失败回滚内核：清掉在途标记与探针，并回报队列里还剩
+/// 多少条待跑（条目本身始终留在队列里，故不会丢事件）。
+///
+/// 不回滚的后果与 §34 现场是同一种死法：`inflight` 悬着 ⇒ 该视图此后只入队、永不起任务。
+/// 本函数是 [`claim_backlog`] 的反操作，两条「认领了却起不来」的路（提交与兜底排水）共用。
+fn undo_claim_in(st: &mut State, view_id: ViewId) -> usize {
+    st.inflight.remove(&view_id);
+    st.probes.remove(&view_id);
+    st.queues.get(&view_id).map(|q| q.len()).unwrap_or(0)
+}
+
+/// 在途标记的**兜底回收**（advice §34 建议 3）。
+///
+/// 不兜底的后果是永久性的：`inflight` 漏清 ⇒ 该视图此后所有事件只入队、再不起任务，
+/// 就是现场「点什么都没反应、重启就好」的那个形态。回调任务有三种死法，前两种都不经过
+/// [`take_next`]：用户 handler 里 panic、future 被取消、正常跑完。故把回收挂在 `Drop` 上，
+/// 与「怎么死的」无关；还能区分出「没排空就退出」（队列仍非空）并补一个排水任务。
+///
+/// ⚠ 本兜底成立的前提是既有**单线程契约**（决策 D2：泵与全部回调任务同在 `huiyu-ui-loop`
+/// 一条线程，且 `take_next` 到本 guard drop 之间没有 await 点）⇒ 「此刻清掉的标记一定属于我」。
+/// 若将来回调跨线程，得把 `inflight` 换成带代际的表，否则可能拆掉另一个任务的在途标记。
+struct InflightGuard {
+    view_id: ViewId,
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        let (pending, snapshot) = {
+            let mut st = state();
+            // 快照必须在 `finish_task_in` 之前取：后者会在排空时把探针一起移除。
+            let snapshot = st
+                .probes
+                .get(&self.view_id)
+                .map(|p| (p.handler.clone(), p.phase.as_str(), p.rounds));
+            (finish_task_in(&mut st, self.view_id), snapshot)
+        };
+        if pending == 0 {
+            return;
+        }
+        // 队列非空却走到了这里 ⇒ 任务没排空就退出了（正常路径下 `take_next` 会把队列清完）。
+        let (handler, phase, rounds) = snapshot.unwrap_or_else(|| (String::new(), "unknown", 0));
+        let via = if std::thread::panicking() { "panic" } else { "cancelled-or-early-exit" };
+        tracing::error!(
+            "callback_pump: view={:?} 的回调任务未排空即退出（{via}），在途标记已兜底回收：\
+             handler={handler} 停在 phase={phase}（rounds={rounds}），队列尚有 {pending} 条待跑",
+            self.view_id
+        );
+        // 补排水：必须**先原子认领**再起任务（理由见 [`claim_backlog`]），否则本路径与同一时刻
+        // 的 `submit` 会各起一个任务跑同一视图。
+        let claimed = claim_backlog(&mut state(), self.view_id);
+        if claimed && !crate::platform::spawn_ui(Box::pin(run_view_queue(self.view_id))) {
+            // 认领了却起不来 ⇒ 必须反认领，否则又留下一个 `inflight` 僵尸（正是本护栏要治的病）。
+            let pending = undo_claim_in(&mut state(), self.view_id);
+            tracing::error!(
+                "callback_pump: view={:?} 补排水任务起不来（TaskOps 槽位消失），已反认领在途标记，\
+                 队列里剩余 {pending} 条将由该视图下一次事件提交重新起任务",
+                self.view_id
+            );
+        }
+    }
+}
+
 impl CallbackScheduler {
     /// 提交一次回调派发：**入队**，并在该视图空闲时起一个 UI 线程任务把它跑完。
     ///
@@ -242,7 +568,10 @@ impl CallbackScheduler {
             return Some(item);
         }
         // 锁内只做「入队 + 判定是否由本次提交开启任务」，出锁后才构造并投递 future。
-        let started = {
+        // 本函数**不再**把首条从队列里取出来交给任务：`spawn_ui` 按值拿 future，一旦投递失败
+        // 就再也摸不到那条条目（M71·H31 起初正是这么写的，代价是「回滚只能看着事件丢」）。
+        // 现在条目一律留在队列里，由 [`run_view_queue`] 自己按序取 —— 起不来就原样滞留，不丢。
+        let (started, stalled) = {
             let mut st = state();
             let dropped = push(&mut st, view_id, item);
             if dropped > 0 {
@@ -250,24 +579,44 @@ impl CallbackScheduler {
                     "callback_pump: view={view_id:?} 回调队列溢出，丢弃最旧 {dropped} 条（回调慢于事件产生速率）"
                 );
             }
+            // M71·H31 建议 4：停摆自检**寄生在提交路径**上而不是常驻定时器 —— 现场那种
+            // 「点什么都没反应」必然伴随用户继续点击，于是每次提交顺手看一眼时间戳就能把
+            // 静默死亡变成一条带 `phase=` 的告警（本模块也起不了 tokio 定时器，理由见模块头
+            // 关于 task_local 的那段：此处不做 `tokio_with_wasm as tokio` 重定向）。
+            // 常态成本：`probes` 为空（即没有任何在途回调）时只多一次 `is_empty`。
+            let stalled = if st.probes.is_empty() {
+                Vec::new()
+            } else {
+                stalled_rows_in(&mut st, crate::common::time_compat::Instant::now())
+            };
             if st.inflight.contains(&view_id) {
                 // 该视图已有任务在跑，本条排入 FIFO 即完成（全序由任务收尾时的 take_next 保证）。
-                None
+                (false, stalled)
             } else {
                 st.inflight.insert(view_id);
-                let first = st
-                    .queues
-                    .get_mut(&view_id)
-                    .and_then(|q| q.pop_front())
-                    .expect("callback_pump: push 后队列不应为空（内部不变量被破坏）");
-                Some(first)
+                (true, stalled)
             }
         };
-        if let Some(first) = started {
+        if !stalled.is_empty() {
+            // 出锁之后才打日志：`warn_mark` 会进 tracing，持着调度器锁格式化等于把停摆告警
+            // 变成又一次能卡住提交的动作。
+            crate::common::perf::warn_mark(
+                "callback.stall",
+                crate::common::perf::stall_callback_us(),
+                &stall_line(&stalled, view_id),
+            );
+        }
+        if started {
             // 槽位已在上面探明（`has_task_ops`），此处只可能为 true；false 意味着启动后被反注入，
-            // 框架无此路径，故用断言把假设钉住，release 下退化为 warn 而非静默丢任务。
-            if !crate::platform::spawn_ui(Box::pin(run_view_queue(view_id, Some(first)))) {
-                tracing::error!("callback_pump: spawn_ui 投递失败（TaskOps 槽位在运行期消失），回调任务被丢弃");
+            // 框架无此路径，故只把假设写进注释，失败路径则老实回滚而不静默吞掉。
+            if !crate::platform::spawn_ui(Box::pin(run_view_queue(view_id))) {
+                tracing::error!("callback_pump: spawn_ui 投递失败（TaskOps 槽位在运行期消失），回调任务未起");
+                // M71·H31 建议 3：清掉在途标记，该视图下一次提交仍能正常起任务
+                // （不回滚就是 §34 那个「此后只入队」的永久死法）。
+                let pending = undo_claim_in(&mut state(), view_id);
+                tracing::error!(
+                    "callback_pump: view={view_id:?} 已回滚，队列保留 {pending} 条待下次提交重新起任务"
+                );
             }
         }
         None
@@ -285,11 +634,15 @@ impl CallbackScheduler {
     /// 视图销毁 / 反注册时清空其队列与在途标记（否则排队事件会在任务里继续跑一个已死视图）。
     ///
     /// 在途任务无需打断：它已经取走了自己的 `view_ref`（Arc 保活），跑完发现队列为空即退出。
+    ///
+    /// 探针（M71·H31）一并清掉：它跟的是「在途任务」而不是视图本身，视图都没了留着就是一个
+    /// 指不到任何任务的 `phase`，会把后来的停摆快照污染成假线索。
     pub(crate) fn forget(view_id: ViewId) {
         {
             let mut st = state();
             st.queues.remove(&view_id);
             st.inflight.remove(&view_id);
+            st.probes.remove(&view_id);
         }
         // M23·G8-B：一并清掉该视图的在途后台任务归属与待取结果。不挂钩的后果是「导航走以后
         // 后台任务算完照样把 done 投给一个已注销的视图」，且侧表随导航次数无界增长
@@ -331,6 +684,31 @@ fn push(st: &mut State, view_id: ViewId, item: PendingCallback) -> usize {
     dropped
 }
 
+/// 是否存在「已入队但尚未跑完」的积压（M71·H31 建议 2 的**泵尾让出**判据）。
+///
+/// 泵在每轮末尾据此决定是否主动 `yield_now`：常态（无积压）只多一次取锁 + 几个 `is_empty`；
+/// 有积压时则不等「泵恰好 park 在 `recv()`」这个现场并不总成立的隐含前提，直接给回调任务
+/// 一个 poll 窗口（advice §34 取证 5 的疑点由此不再需要靠推理兜）。
+///
+/// ⚠ **仅 native**：web 侧泵是「一个浏览器事件 = 一条消息」，处理完必然 park 在 `recv()`，
+/// 那个前提在浏览器上天然成立；而 `tokio_with_wasm` 的 `yield_now` 走 `setTimeout(0)`（钳位说明见
+/// `common::task::yield_to_loop` 的文档），每条消息多跳一个宏任务会把浏览器
+/// 定时器钳位（≥ 1ms）请进泵循环。故本判据在 wasm 上无调用点，靠 `#[cfg]` 如实剔除而不是
+/// 强行接线把未知代价带上线。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_backlog() -> bool {
+    has_backlog_in(&state())
+}
+
+/// [`has_backlog`] 的纯逻辑内核（门禁直喂本地 `State`，与 [`take_next_in`] 同款取舍）。
+///
+/// 判据是「队列里是否还躺着东西」而不是「是否有在途任务」：后者恒为真时会每轮都让出，
+/// 前者在「正在跑、队列已空」这种常态下不让出，正是「常态零成本」的那一半。
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn has_backlog_in(st: &State) -> bool {
+    st.queues.values().any(|q| !q.is_empty())
+}
+
 /// 取该视图的下一条待执行回调；队列空则**在同一把锁内**清掉在途标记。
 ///
 /// 「pop 与清标记原子」是 D4 的关键：若分两步，`submit` 可能在两步之间看到 `inflight` 仍为真
@@ -356,8 +734,15 @@ fn take_next_in(st: &mut State, view_id: ViewId) -> Option<PendingCallback> {
 ///
 /// 本 future 由 [`crate::platform::spawn_ui`] 交到 **UI 线程所属 Runtime**，与消息泵交替被
 /// 轮询；同视图内是 `while` 串行（全序），跨视图之间互不阻塞（并行）。
-async fn run_view_queue(view_id: ViewId, first: Option<PendingCallback>) {
-    let mut current = first;
+///
+/// 条目全部从队列自取（不包「构造时递一条」的入口）：调用方只负责「已置好 `inflight`」，
+/// 于是投递失败也不会丢任何条目（见 [`CallbackScheduler::submit`] 里同段注释）。
+async fn run_view_queue(view_id: ViewId) {
+    // M71·H31 建议 3：兜底 guard **先于任何 await 点**建立 —— 回调体 panic / 任务被取消
+    // 都不经过 `take_next`，没有 guard 就是在途标记的永久泄漏（该视图此后只入队）。
+    let _guard = InflightGuard { view_id };
+    note_phase(view_id, Phase::Spawned);
+    let mut current = take_next(view_id);
     while let Some(item) = current {
         run_round(view_id, item).await;
         current = take_next(view_id);
@@ -378,6 +763,9 @@ async fn run_round(view_id: ViewId, item: PendingCallback) {
     let PendingCallback { handler, view_ref, event, skip_data_sync } = item;
     // 事件类型要在回调体被 move 之前取：下面的收尾分档判据用它。
     let event_type = event.event_type;
+    // M71·H31 建议 1：本轮开始即写下 handler 并把阶段置回「等视图锁」——停摆快照里能
+    // 指名道姓的只有 handler，而排队项到**这里**才被解开，别处拿不到这个名字。
+    note_round_begin(view_id, &handler);
     // 回调体 + `{{}}` 属性/布局绑定重放（持 view_ref 锁的区间即「渲染让路」的区间）。
     // 绑定重放对所有事件一律执行——它是 per-attr 的短比较，成本与数据回灌不是一个量级。
     let round = WidgetFactory::invoke_callback(view_id, view_ref, &handler, &event).await;
@@ -389,6 +777,7 @@ async fn run_round(view_id: ViewId, item: PendingCallback) {
     let synced = should_sync_view(skip_data_sync, event_type);
     let sync_start = crate::common::perf::now_opt();
     if synced {
+        note_phase(view_id, Phase::InDataSync);
         // M25·B4 收尾三档（前两档沿用 M23·G8 的定案，只在低频档内再细分）：
         // - 高频 ⇒ 不回灌：由 [`should_sync_view`] 决定，本次改动**不动**那张分档表；
         // - 低频 + 视图参与脏集协议 ⇒ 脏集为空即跳过整轮，非空则只回灌脏字段；
@@ -433,7 +822,12 @@ async fn run_round(view_id: ViewId, item: PendingCallback) {
     // 已逐次输出，这里再打一条会污染按节点名 grep 的聚合结果。
     // `render_dirty_window` 内部按脏标记短路，无变化时近零成本；本消息在
     // `coalesce_mouse_events` 里参与折叠，不会截断高频事件的合并段。
+    note_phase(view_id, Phase::InRedraw);
     Application::request_redraw_dirty_for_view(view_id);
+    // M71·H31：本轮走完（阶段置 Draining + `rounds += 1`）。下一条若继续入同一个任务的 while
+    // 循环，`note_round_begin` 会把阶段重新置回等锁；`rounds` 则是区分「起任务后首轮就没走完」
+    // 与「跑了很久之后才卡住」的那一维。
+    note_round_end(view_id);
 }
 
 /// 本次事件是否属**高频档**（每帧都可能来一条：滚动 / 指针采样 / 逐字符或逐采样点输入）。
@@ -705,7 +1099,8 @@ mod tests {
         assert!(!st.queues.contains_key(&vid) && !st.inflight.contains(&vid));
     }
 
-    /// `forget`（视图注销）必须同时清掉队列与在途标记，否则排队事件会跑一个已死视图。
+    /// `forget`（视图注销）必须同时清掉队列、在途标记与探针，否则排队事件会跑一个已死视图，
+    /// 而留下的探针会成一个指不到任何任务的 `phase` —— 把后来的停摆快照污染成假线索。
     #[test]
     fn forget_drops_both_queue_and_inflight() {
         let vid = 6;
@@ -713,11 +1108,13 @@ mod tests {
             let mut st = state();
             push(&mut st, vid, item("a", EventType::Click, 7, 0));
             st.inflight.insert(vid);
+            st.probes.insert(vid, probe_at(Instant::now(), Phase::InCallback, 0, "a", 0, None));
         }
         CallbackScheduler::forget(vid);
         let st = state();
         assert!(!st.queues.contains_key(&vid));
         assert!(!st.inflight.contains(&vid));
+        assert!(!st.probes.contains_key(&vid), "M71·H31：视图注销要连探针一并回收");
     }
 
     /// 高频档表与回灌表**必须是同一张表**——两者现在共用一处 `matches!`，漂移在类型上不可能，
@@ -814,5 +1211,265 @@ mod tests {
         assert_eq!(plan_view_sync(None, true), SyncPlan::Full);
         assert_eq!(plan_view_sync(Some(vec![]), true), SyncPlan::Full, "strict 连「跳过整轮」也不允许");
         assert_eq!(plan_view_sync(Some(fields(&["rows"])), true), SyncPlan::Full);
+    }
+
+    // ==================== M71·H31（advice §34）停摆自检与在途兜底 ====================
+
+    use crate::common::time_compat::Instant;
+
+    /// 造一个「已进入 `phase` 达 `held_ms`」的探针（`warned_ago_ms` = 上次告警距今多少毫秒）。
+    ///
+    /// 全部时刻都以**传入的 `now`** 为基准反推：`Instant` 只能减不能加，而 [`stalled_rows_in`]
+    /// 判的就是「相对那个 `now`」的停留与冷却。若探针自己取一次 `Instant::now()`、扫描时再取
+    /// 一次，两次采样之差会掺进 `held_ms`，冷却那几条断言就会在机器抖动时偶发翻转。
+    fn probe_at(
+        now: Instant,
+        phase: Phase,
+        held_ms: u128,
+        handler: &str,
+        rounds: u64,
+        warned_ago_ms: Option<u128>,
+    ) -> Probe {
+        let back = |ms: u128| {
+            now.checked_sub(std::time::Duration::from_millis(ms as u64))
+                .unwrap_or_else(Instant::now)
+        };
+        Probe {
+            phase,
+            since: back(held_ms),
+            handler: handler.to_string(),
+            rounds,
+            warned: warned_ago_ms.map(back),
+        }
+    }
+
+    /// 停摆 = 「停留超阈」**与**「不在告警冷却里」，两个条件缺一不可。
+    ///
+    /// 阈值不当参数传而是取线上旋钮：否则门禁测的是「自己喂的那个数」，env 一改就测不到真值。
+    #[test]
+    fn stall_requires_both_threshold_and_cooling_expiry() {
+        let th = crate::common::perf::stall_callback_ms();
+        assert!(!is_stalled(0, None), "刚进入阶段不算停摆");
+        assert!(!is_stalled(th - 1, None), "未达阈值不算停摆");
+        assert!(is_stalled(th, None), "达阈值且无历史告警 ⇒ 可告");
+        assert!(!is_stalled(th * 4, Some(STALL_REARM_MS - 1)), "冷却期内不得重复刷屏");
+        assert!(is_stalled(th * 4, Some(STALL_REARM_MS)), "冷却到期后可再报一次");
+    }
+
+    /// 快照只报**真有在途任务**的视图，并按停留时长降序；顺带把「命中即记冷却」钉住。
+    #[test]
+    fn stalled_rows_report_only_inflight_views_and_carry_the_phase_snapshot() {
+        let mut st = State::default();
+        let th = crate::common::perf::stall_callback_ms();
+        let now = Instant::now();
+
+        // 视图 30：卡在 in-callback 刚达阈值 ⇒ 应上报（带 handler / 积压 / 轮次）。
+        st.inflight.insert(30);
+        push(&mut st, 30, item("a", EventType::Click, 7, 0));
+        push(&mut st, 30, item("b", EventType::Click, 7, 1));
+        st.probes.insert(30, probe_at(now, Phase::InCallback, th, "load_rows", 4, None));
+        // 视图 31：有探针却**无在途任务**（刚排空、待回收的窗口）⇒ 不得上报。
+        st.probes.insert(31, probe_at(now, Phase::InDataSync, th * 2, "heavy", 0, None));
+        // 视图 32：在途但只停了一瞬 ⇒ 不上报。
+        st.inflight.insert(32);
+        st.probes.insert(32, probe_at(now, Phase::WaitViewLock, 0, "on_click", 0, None));
+        // 视图 33：在途 + 超阈，但上次告警还在冷却里 ⇒ 不上报（否则每点一次刷一行同质告警）。
+        st.inflight.insert(33);
+        st.probes.insert(33, probe_at(now, Phase::InCallback, th, "dup", 9, Some(1)));
+        // 视图 34：在途 + 停留最久 ⇒ 必须排在第一位（「首个卡住的」就是嫌疑人）。
+        st.inflight.insert(34);
+        st.probes.insert(34, probe_at(now, Phase::Spawned, th + 500, "never_ran", 0, None));
+
+        let rows = stalled_rows_in(&mut st, now);
+        assert_eq!(
+            rows.iter().map(|r| r.view_id).collect::<Vec<_>>(),
+            vec![34, 30],
+            "只报在途且超阈的视图，且停留最久在前"
+        );
+        let focus = rows.iter().find(|r| r.view_id == 30).unwrap();
+        assert_eq!(focus.phase, "in-callback", "phase 串是日志契约，改名等于改契约");
+        assert_eq!(focus.handler, "load_rows");
+        assert_eq!(focus.queued, 2, "快照要带上「还有多少条没跑」，这才是积压的直接证据");
+        assert_eq!(focus.rounds, 4, "轮次用来区分「首轮就没走完」与「跑了很久之后卡住」");
+
+        // 命中即记告警时刻 ⇒ 紧接着再扫一次必须被冷却全部挡掉（不重复刷屏）。
+        let again = stalled_rows_in(&mut st, now);
+        assert!(
+            again.is_empty(),
+            "同一次扫描后立刻再扫必须被冷却挡掉，实际仍报：{again:?}"
+        );
+    }
+
+    /// 日志正文：焦点视图排第一，其余卡住的并列在 `also-stuck`，只有自己不追加该段。
+    #[test]
+    fn stall_line_puts_the_focus_view_first_and_appends_the_others() {
+        let rows = vec![
+            StallRow {
+                view_id: 40,
+                phase: "spawned",
+                held_ms: 9_000,
+                handler: "never_ran".to_string(),
+                queued: 0,
+                rounds: 0,
+            },
+            StallRow {
+                view_id: 41,
+                phase: "in-callback",
+                held_ms: 5_000,
+                handler: "load_rows".to_string(),
+                queued: 2,
+                rounds: 3,
+            },
+        ];
+        let line = stall_line(&rows, 41);
+        assert!(
+            line.starts_with("view=41;phase=in-callback;held=5000ms;handler=load_rows;queued=2;rounds=3"),
+            "用户刚点的那个视图必须排在最前，实际：{line}"
+        );
+        assert!(
+            line.contains(";also-stuck=[view=40;phase=spawned"),
+            "其余卡住的视图要并列在后面——这是「跨视图同灭」的唯一线索，事后无法重建，实际：{line}"
+        );
+
+        // 焦点视图不在表里（它自己是本次新起任务的视图）⇒ 仍要给一行可 grep 的输出。
+        let solo = stall_line(&rows[..1], 99);
+        assert!(solo.starts_with("view=99;phase=unknown"), "焦点无探针时降级成占位段，实际：{solo}");
+        assert!(solo.contains("also-stuck=[view=40"), "焦点之外仍卡着的必须报出来，实际：{solo}");
+
+        // 只有焦点视图自己 ⇒ 不追加空段（免得日志里出现 `also-stuck=[]` 这种噪声）。
+        assert!(!stall_line(&rows[..1], 40).contains("also-stuck"), "单视图停摆不该带 also-stuck");
+    }
+
+    /// 任务收尾：在途标记无条件清，探针只在**确实排空**时回收（否则 `probes` 会泄漏）。
+    #[test]
+    fn finish_task_in_clears_the_mark_and_reclaims_the_probe_only_when_drained() {
+        let mut st = State::default();
+        let now = Instant::now();
+        st.inflight.insert(50);
+        st.probes.insert(50, probe_at(now, Phase::InCallback, 0, "a", 1, None));
+        push(&mut st, 50, item("a", EventType::Click, 7, 0));
+
+        assert_eq!(finish_task_in(&mut st, 50), 1, "回报的是「还剩多少条没跑」");
+        assert!(!st.inflight.contains(&50), "在途标记必须无条件清掉");
+        assert!(st.probes.contains_key(&50), "还有积压 ⇒ 探针要留给下一轮");
+
+        take_next_in(&mut st, 50).unwrap();
+        assert_eq!(finish_task_in(&mut st, 50), 0);
+        assert!(
+            !st.probes.contains_key(&50),
+            "任务真正结束必须回收探针，这是 `probes` 不随视图数单调增长的唯一保证"
+        );
+    }
+
+    /// 「认领 → 起任务」必须原子：否则兜底排水会与同一时刻的提交各起一个任务跑同一视图。
+    #[test]
+    fn claim_backlog_never_hands_the_same_view_to_two_tasks() {
+        let mut st = State::default();
+        let vid = 60;
+        assert!(!claim_backlog(&mut st, vid), "空队列 ⇒ 不认领（否则会起一个空任务把标记悬着）");
+        assert!(!st.inflight.contains(&vid));
+
+        push(&mut st, vid, item("a", EventType::Click, 7, 0));
+        assert!(claim_backlog(&mut st, vid), "有积压且无在途 ⇒ 认领成功");
+        assert!(!claim_backlog(&mut st, vid), "已有在途 ⇒ 第二次认领必须失败（D4 单在途）");
+
+        assert_eq!(undo_claim_in(&mut st, vid), 1, "反认领回报队列剩余条数");
+        assert!(!st.inflight.contains(&vid) && !st.probes.contains_key(&vid));
+        assert_eq!(
+            st.queues.get(&vid).map(|q| q.len()),
+            Some(1),
+            "条目必须完好留在队列里 ⇒ 丢任务只能发生在「起不来」那一瞬，不能丢事件"
+        );
+    }
+
+    /// 探针必须跟着在途任务走，且同阶段重复标注不重置停留起点。
+    #[test]
+    fn probes_follow_the_inflight_task_and_same_phase_does_not_reset_the_clock() {
+        let mut st = State::default();
+        // 无在途任务 ⇒ 一个字都不写：`invoke_callback` 也会经由串行兜底路径（`run_one`）被调用，
+        // 那条路上没人在事后回收，建了探针就是随导航次数无界增长的泄漏。
+        note_phase_in(&mut st, 70, Phase::InCallback, Some("orphan"));
+        assert!(st.probes.is_empty(), "无在途任务却建探针 = 泄漏");
+
+        st.inflight.insert(70);
+        note_phase_in(&mut st, 70, Phase::WaitViewLock, Some("load_rows"));
+        let since = st.probes.get(&70).unwrap().since;
+        note_phase_in(&mut st, 70, Phase::WaitViewLock, None);
+        let p = st.probes.get(&70).unwrap();
+        assert_eq!(p.since, since, "同阶段不得重置停留起点，否则「停留多久」永远读不出来");
+        assert_eq!(p.handler, "load_rows", "不给 handler 就保留原值");
+
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        note_phase_in(&mut st, 70, Phase::InCallback, None);
+        let p = st.probes.get(&70).unwrap();
+        assert_ne!(p.since, since, "换阶段必须重开计时");
+        assert_eq!(p.phase, Phase::InCallback);
+        assert_eq!(p.rounds, 0, "轮次只在一轮结束时自增，与阶段标注无关");
+    }
+
+    /// 泵尾让出的判据：只看「队列里是否还躺着东西」，常态（无积压）一律不让出。
+    #[test]
+    fn pump_yield_happens_only_while_a_queue_actually_holds_items() {
+        let mut st = State::default();
+        let vid = 90;
+        assert!(!has_backlog_in(&st), "空表 ⇒ 不让出（这是「常态零成本」的那一半）");
+
+        push(&mut st, vid, item("a", EventType::Click, 7, 0));
+        assert!(has_backlog_in(&st), "有积压 ⇒ 泵尾必须给回调任务一个 poll 窗口");
+
+        st.inflight.insert(vid);
+        take_next_in(&mut st, vid).unwrap();
+        assert!(!has_backlog_in(&st), "正在跑但队列已空 ⇒ 不必让出");
+
+        push(&mut st, vid, item("b", EventType::Click, 7, 1));
+        assert!(has_backlog_in(&st), "在途期间新入队的条目同样算积压（那正是 §34 的形态）");
+    }
+
+    /// §34 建议 3 的**行为**门禁：回调任务中途 panic 也必须把在途标记收掉，且不得丢队列条目。
+    ///
+    /// 走的是真实 [`InflightGuard::drop`]（不是它的纯内核），因此这一条能同时钉住三件事：
+    /// 标记被清、条目原样留在队列、以及 core 单测环境（无 TaskOps 槽位）下「补排水起不来」时
+    /// 必须**反认领**，而不是留一个 `inflight` 僵尸 —— 那正是现场「此后点什么都没反应」的形态。
+    #[test]
+    fn inflight_guard_reclaims_the_mark_even_when_the_task_panics_midway() {
+        let vid = 95;
+        {
+            let mut st = state();
+            st.inflight.insert(vid);
+            push(&mut st, vid, item("boom", EventType::Click, 7, 0));
+            st.probes.insert(vid, probe_at(Instant::now(), Phase::InCallback, 0, "boom", 2, None));
+        }
+        // 只拦住抛出来的值，不动全局 panic hook（那会与并行跑的其他测试相互干扰）。
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = InflightGuard { view_id: vid };
+            panic!("回调体模拟炸锅");
+        }));
+        assert!(r.is_err());
+        {
+            let st = state();
+            assert!(!st.inflight.contains(&vid), "panic 后在途标记必须被兜底清掉，否则该视图永久只入队");
+            assert_eq!(
+                st.queues.get(&vid).map(|q| q.len()),
+                Some(1),
+                "条目必须留在队列里等下一次起任务（兜底只回收标记，不得顺带丢事件）"
+            );
+            assert!(
+                !st.probes.contains_key(&vid),
+                "补排水起不来 ⇒ 探针随反认领一并回收，不能留个指不到任务的 phase"
+            );
+        }
+        // 回收后该视图必须能重新被受理：本环境无槽位 ⇒ 走串行兜底，且完全不记账。
+        assert!(
+            CallbackScheduler::submit(vid, item("next", EventType::Click, 7, 1)).is_some(),
+            "标记被兜底回收后，下一次提交必须回到「可起任务」的常态"
+        );
+        assert_eq!(
+            state().queues.get(&vid).map(|q| q.len()),
+            Some(1),
+            "串行兜底不该往队列里再加东西（剩下的只有 panic 前那一条）"
+        );
+        // 收尾自清：别把全局 STATE 里的残留留给其他测试。
+        CallbackScheduler::forget(vid);
+        assert!(!state().queues.contains_key(&vid));
     }
 }

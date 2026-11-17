@@ -2276,9 +2276,13 @@ pub struct MouseAreaDemo {
 | `perf|callback` | 回调墙钟 + `handler=<名>,cb=<us>,attr=<us>,layout=<us>,sync=<us>,replay_calls=<实际下发条数>,replay_skipped=<短路条数>,yields=<让出次数>` 与 `cpu=<us>,cpu%=<占比>,scope=<thread\|proc\|none>`（Apple 系只有进程级近似；wasm 拿不到 CPU，`scope=none` 并只按墙钟判断）。`attr/layout/sync` 三栏严格对应收尾 ①②③ 三段、可相加；**门关时这些栏恒 0，一行都不多付** |
 | `perf|callback.slow` | 慢回调护栏（**不受门控**）：墙钟超阈 **且** 回调体一次都没让出（让出次数由任务体外的 `CountYields` 适配器统计）——即「在烧」 |
 | `perf|callback.reentrant` | 回调内 `await` 框架自身服务，已降级为转投消息 |
+| `perf|callback.stall` | 某视图的回调任务**在同一个阶段停住**超阈（默认可见）：快照带 `phase=` / `held=` / `handler=` / `queued=` / `rounds=`，跨视图同时卡住时追加 `;also-stuck=[…]`（M71·H31，见 §6.12.10） |
+| `perf|callback.lockwait` | 拿 `view_ref` 锁实际等了超阈那么久（默认可见），即「在等」而不是「在烧」的直接读数 |
 | `perf|task.chunk.slow` | `task::chunked` 单片太粗，让出间隔已吃掉一帧 |
 
 旋钮：`HYGUI_PERF=1` 开流水账（wasm 无 env 能力，恒关闭）；`HYGUI_PERF_SLOW_CB=<us>` 改慢回调阈值（默认 16000）；
+`HYGUI_PERF_STALL_CB=<ms>` 改回调**停摆**阈值（默认 3000，同时是 `callback.stall` 与 `callback.lockwait` 的门槛，
+两个读数共用一个旋钮才对得上账）；
 `HYGUI_REPLAY_STRICT=1` / `HYGUI_SYNC_STRICT=1` 把收尾 ①② / ③ 退回改造前全量（**只用于对照取证**，见 §6.12.4）；
 `HYGUI_CALLBACK_GATE` 控 L3 限流档（debug 默认 `Throttle`、release 默认 `Warn`）。
 
@@ -2290,6 +2294,42 @@ pub struct MouseAreaDemo {
 （`WidgetRegistry::tick_loading_widgets`），既不取视图模型、也不排回调队列，**它转 = 帧还在提交**。
 页内那组「帧 #N / 帧间隔」读数**不是**冻结证据：帧心跳 `on_tick` 本身也是本视图的回调，
 按 §6.12.3 必须排队，故 `worst_gap_ms` 现在量的是「本视图回调链的排队延迟」。
+
+#### 6.12.10 停摆自检与在途兜底（M71·H31）
+
+治理的故障形态是「**画面照常见效、所有视图的异步回调集体不动**」（业务台账 advice §34）。
+改造前这一形态**没有任何一行日志能回答最基本的一问**：任务没被轮询，还是 parked 在某个 `await`。
+本轮先把静默死亡做成可诊断，同时修掉两条确凿缺陷：
+
+| 机制 | 位置 | 作用 |
+|---|---|---|
+| 阶段探针 | `callback_pump::note_phase` / `Probe` | 每个让出点前标一次阶段并记进入时刻，同阶段重复标注**不**重置计时 |
+| 停摆自检 | `CallbackScheduler::submit` → `perf|callback.stall` | 提交事件时顺手扫一遍探针：停留超阈即在**默认日志**打出快照（10s 冷却，不刷屏） |
+| 等锁读数 | `WidgetFactory::invoke_callback` → `perf|callback.lockwait` | 把「等 `view_ref` 锁」与「跑回调体」拆成两个读数，「在等 vs 在烧」第一次可直接区分 |
+| 在途兜底 | `callback_pump::InflightGuard` | `inflight` 标记挂在 `Drop` 上：panic / 任务被取消 / 正常跑完三种死法都经过它；队列非空却退出 ⇒ 记 `error!` 并补一个排水任务 |
+| spawn 失败回滚 | `CallbackScheduler::submit` + `claim_backlog` / `undo_claim_in` | 起不来就反认领，条目**留在队列**（不丢事件），该视图下一次提交仍能重新起任务 |
+| 泵尾让出 | `Application::yield_to_callback_tasks`（**仅 native**） | 有积压时泵每轮末尾显式 `yield_now`，不再把「回调被轮询」寄托在「泵恰好 park 在 `recv()`」上 |
+
+**日志契约**（改字符串等于改契约）：`phase=` 取值 `spawned` / `wait-view-lock` / `in-callback` /
+`in-replay` / `in-data-sync` / `in-redraw` / `draining`。读法三条：
+
+- **完全没有** `perf|callback.stall` 行，而画面还在动 ⇒ 任务根本没被轮询（查 Runtime / 泵侧）；
+- 有 `callback.stall` ⇒ 读 `phase=` 即知卡在哪个 `await`；`phase=in-callback` 卡点在用户回调体里，
+  其余各档都属框架侧收尾；`rounds=0` 是「起任务后首轮就没走完」，与「跑了很久才卡住」两类分开；
+- 多个视图卡在同一种 `phase` ⇒ 指向**锁环**（跨视图 ABBA）而不是单点卡死，此时 `also-stuck=[…]` 是唯一线索。
+
+> 自检寄生在**提交路径**上而非常设定器：`callback_pump` 因 `task_local!` 不做 `tokio_with_wasm` 重定向，
+> 起不了定时器；而「点什么都没反应」必然伴随用户继续点击，每次提交顺手看一眼时间戳即可（探针表为空时
+> 只多一次 `is_empty`）。web 侧不接泵尾让出：那边「一个浏览器事件 = 一条消息」，泵处理完必然 park，
+> 而 `yield_now` 会走 `setTimeout(0)` 把定时器钳位请进泵循环。
+
+常驻门禁（`callback_pump::tests`，8 颗）：阈值与冷却矩阵、快照只报在途视图并带 `phase/handler/queued/rounds`
+与降序、冷却内不重复刷屏、`stall_line` 焦点视图优先与 `also-stuck` 段、探针随在途任务生灭（无在途 ⇒ 不建，
+排空 ⇒ 回收）、认领与反认领的原子对、同阶段不重置计时、泵尾让出判据只在真有积压时为真，以及走真实
+`InflightGuard::drop` 的行为那颗：**panic 后在途标记被清、条目留在队列、补排水起不来也反认领**。
+回归读数：`cargo test -p huiyu-gui-core --features tiny-skia` ⇒ `938 passed / 0 failed / 3 ignored`；
+`cargo check --workspace --all-targets` 与 `--target wasm32-unknown-unknown` 均零告警。真机「故意写一个永不返回的
+回调」验证停摆行输出尚未跑（`[~]`）。
 
 ---
 

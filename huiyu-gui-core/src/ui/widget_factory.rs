@@ -1040,7 +1040,25 @@ impl WidgetFactory {
             // 归类：回调本体 → 必须 `lock().await`（借用检查：`&mut Box<dyn View>` 只能来自 guard）。
             // 「持锁跨 await」正是 D3 要求渲染侧改 try_lock 的原因；同视图不重叠由 D4 的 FIFO 保证，
             // 故此处不会再与自己的视图并发。
+            // M71·H31 建议 1：把「等这把锁」与「跑回调体」拆成两个读数——这是本框架里唯一
+            // 能区分两者的位置。「回调卡死而画面照常」的第一候选病因就是这把 `view_ref` 锁
+            // （上一轮忘了释放 / 跨视图锁环），而只量「回调总长」根分不清「在等」还是「在烧」。
+            // 阈值与 [`crate::app::callback_pump`] 的停摆自检共用
+            // [`crate::common::perf::stall_callback_ms`]，两个读数才能对上账（否则「锁等了 2s」
+            // 与「停摆 3s」会互相矛盾）。
+            let lock_wait = crate::common::time_compat::Instant::now();
             let mut view = view_ref.lock().await;
+            let lock_wait_us = lock_wait.elapsed().as_micros();
+            // 拿到锁即转入「用户代码执行中」：回调体里所有的 await（fetch、sleep、别人的 future）
+            // 全部算在这一档，停摆快照里看到 `phase=in-callback` 就表示卡点在用户侧而不是框架侧。
+            crate::app::callback_pump::note_phase(view_id, crate::app::callback_pump::Phase::InCallback);
+            if lock_wait_us >= crate::common::perf::stall_callback_us() {
+                crate::common::perf::warn_mark(
+                    "callback.lockwait",
+                    lock_wait_us,
+                    &format!("view={view_id};handler={handler_name}"),
+                );
+            }
             // M63·H23（advice §30）：**三级回落**定位「这个名字到底由谁实现」。
             // 1. 宿主自己认领（`#[view_impl]` 宏据 `#[callback]` 方法名生成的 `matches!`）⇒ 走宿主成员方法；
             // 2. 宿主没认领但进程级共享表里有同名实现 ⇒ 把宿主视图本身交给共享实现跑（`Include` 片段
@@ -1098,8 +1116,12 @@ impl WidgetFactory {
         // M25·V1：两档的分派收在 `apply_callback_replay` 里，`strict` 由 `HYGUI_REPLAY_STRICT`
         // 决定（同一个 exe 里交叉跑 before/after，消除跨进程与机器热度差异；也是 B2/B3 的
         // 运行期回退路径）。门关时两档的计时都是 0，不多付一次时钟读。
-        let (replay, attr_us, layout_us) =
-            WidgetFactory::apply_callback_replay(view_id, crate::common::perf::replay_strict()).await;
+        let (replay, attr_us, layout_us) = {
+            // M71·H31：收尾 ①② 单独一个阶段——它不取 `view_ref` 锁（走 `lock_for_render` 让路版），
+            // 因此卡在 `in-replay` 与卡在 `in-callback` 是两个完全不同的嫌疑人。
+            crate::app::callback_pump::note_phase(view_id, crate::app::callback_pump::Phase::InReplay);
+            WidgetFactory::apply_callback_replay(view_id, crate::common::perf::replay_strict()).await
+        };
         // M26·V1-V5：回调可能改了模型字段 ⇒ 重评各宿主视觉状态、按跃变把覆盖块下发到宿主自身。
         // 高频判据复用本轮已算的 `cb_high_freq`（唯一高频表）：高频轮内状态过渡与隐式动画
         // 一律落立即赋值、零补间（此门由 `reconcile_states` 内部读 `in_high_freq_round` 执行）。
