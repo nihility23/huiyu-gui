@@ -162,7 +162,7 @@ Window {
 | `none`（同义：`off` / `false`） | 本界面**不叠**常驻层，内容按整窗定位、铺满、不让位 |
 | `all`（同义：`on` / `true`） | 本界面**强制叠加**，压过应用侧名单里对它的排除 |
 | `auto` / `default` / **未写** | 未声明 ⇒ 完全走运行期门控，行为与改造前逐位一致（零回归口径） |
-| `dialog: true` | `persistent-layer: none` 的**别名**；只表达「不叠常驻层」，**不**改系统边框 / 置底 / 模态行为 |
+| `dialog: true` | `persistent-layer: none` 的**别名**；只表达「不叠常驻层」，**不**改系统边框 / 置底 / 模态行为（要窗级模态请写 `modal: true`，见下节） |
 
 优先级三层短路（由 `ui::persistent_layer::is_retained_for` 按序判定，前一层命中即返回）：
 
@@ -189,6 +189,37 @@ Window {
 > （三态 + 别名 + 非法值回落 + 不扰动其它窗口属性）；`huiyu-gui-core` 的
 > `ui::persistent_layer::tests::dsl_persistent_layer_switch_beats_process_list`
 > （DSL 压过进程级白/黑名单、窗口级仍压过 DSL、删掉那一行即摘除、缓存命中分支同样回报、空界面名不入库）。
+
+#### 窗级模态（`modal` / `owner`，M67·H27）
+
+`Window` 根现在支持**窗级模态**：本视图被新开成一个顶层窗口时，**发起窗口（父窗）的输入被拦截**
+（鼠标 / 键盘 / 滚轮 / IME 全吞，画面照旧渲染、不灰显），直到本窗关闭；其它独立顶层窗不受影响。
+
+```qml
+Window {
+    title: "新建心电记录"
+    width: 520px
+    height: 400px
+    modal: true                 # 本窗存活期间挡住父窗输入
+    # owner: "ui/ecg_list"      # 可选：指名父视图（按 ui_name 反查它当前所在的窗）
+    persistent-layer: none      # 弹层窗不叠常驻导航条（与模态正交，两件事各写各的）
+}
+```
+
+| 属性 | 类型 | 默认 | 说明 |
+|------|------|------|------|
+| `modal` | boolean | `false` | 只读**根** `Window` 上的声明（嵌套片段里的 `Window` 不算）；写 `modal: "true"` 字符串不生效 |
+| `owner` | string | 未写 | 父视图 `ui_name`；未写 / 纯空白 / 反查不到 ⇒ 回落**发起导航那一刻**的活跃窗口（反查不到会告警） |
+
+等价的命令式入口是 `global_api::open_modal_view(ui_name)`（两者共存时 **API 优先**）；子窗用
+`global_api::close_modal_view_with_result(value)` 自报结果并关窗，父视图的 `on_modal_result` 收到
+`event.text()` = 结果串、`event.item_data` = 子视图 `ui_name`。直接 ✕ 关窗同样回抛（结果串为空）。
+
+> ⚠ **只在真新开窗口时成立**：原地导航（`navigate_to_view_in_place`）、Android 单窗口、Web 新标签页
+> 都没有父窗可挡 ⇒ 声明被忽略并按 `ui_name` 去重告警一次。这些场景请用页内
+> [`Dialog { modal: true }`](dialog.md)（两者的选型对照见该文档「模态的两个层级」）。
+> 拦截在**框架输入链**层面，不做系统级 `EnableWindow` / GTK modal hint，父窗标题栏的系统按钮不受限。
+> 完整口径、载荷表与门禁测试名见 [Application §3.1 窗级模态](application.md)。
 
 ### HLayout / VLayout（线性布局）
 

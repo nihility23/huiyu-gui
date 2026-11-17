@@ -118,6 +118,7 @@ WidgetFactory::exclude_persistent_on(&["ui/apply_case", "ui/history_case"]);
 |------|------|------|
 | `navigate_to_view` | `pub fn navigate_to_view(&self, ui_name: &str)` | **常规导航入口**：按**目标视图的根标签**自动分派——根为 `Window` → **新建一个顶层窗口**承载；根为非 `Window`（如 `VLayout`）→ 在当前（焦点）窗口内原地替换内容。**Android 例外**：单窗口平台，一律原地替换（见下方平台差异）。 |
 | `navigate_to_view_in_place` | `pub fn navigate_to_view_in_place(&self, ui_name: &str)` | 对上述规则的**显式豁免**：**始终在当前窗口内原地替换**，即使目标是 `Window` 根视图也不新建窗口（`Window` 作透明容器）。仅在确需复用同一窗口时使用。 |
+| `open_modal_view` | `pub fn open_modal_view(ui_name: &str)`（`global_api`） | **模态**新开窗口：新窗存活期间父窗输入被拦截，关闭时向父视图回抛 `on_modal_result`。详见下方 §3.1。 |
 
 > 平台差异：「新建一个顶层窗口」由各平台自己解释。桌面/iOS 是真实系统窗口；
 > **Web 是一个新的浏览器标签页**（一个标签页即一个顶层窗口）：core 先问 [`WindowOps`](../../huiyu-gui-core/src/platform.rs) 能力槽能否接管，
@@ -144,6 +145,102 @@ global_api::get_instance().navigate_to_view("ac/camera");            // Window �
 global_api::get_instance().navigate_to_view("ac/all_components");     // VLayout 根 → 当前窗口替换
 global_api::get_instance().navigate_to_view_in_place("ac/launcher"); // 强制复用当前窗口
 ```
+
+### 3.1 窗级模态（`modal` / `owner` / `on_modal_result`，M67·H27）
+
+过去「模态」只属于**页内浮层对话框**（`Dialog` / `MessageBox` / `ProgressDialog`）：`Window` 根上写
+`modal: true` 等于没写，开新窗的入口也没有 owner / 父窗入参，于是「新开一个窗口挡住发起窗口」只能靠
+业务把每个框逐页内联成页内 `Dialog`。现在顶层窗口有了**窗级模态**。
+
+| 入口 | 形态 | 说明 |
+|------|------|------|
+| DSL 声明 | 目标 `.ui` 根 `Window { modal: true }` | 走普通 `navigate_to_view` 即生效；父窗取**发起导航那一刻**的活跃窗口 |
+| DSL 指名父视图 | `Window { modal: true, owner: "ui/xxx" }` | 按 `ui_name` 反查该视图当前所在的窗作为父窗；未命中任何存活视图 ⇒ 告警并回落发起窗口 |
+| API（当前窗为父） | `global_api::open_modal_view(ui_name)` | 与 DSL 声明等价；两者同时存在时**以 API 为准** |
+| API（显式父窗） | `global_api::open_modal_view_from(ui_name, owner_window_id, owner_view_id)` | 发起处不在父窗上下文时用（后台任务回投 / 全局快捷键 / 共享回调） |
+| 子窗自报结果并关窗 | `global_api::close_modal_view_with_result(value) -> bool` | 在子窗回调里调；返回 `false` = 调用方不是模态子窗，**不会**误关普通窗口 |
+| 只关窗不带结果 | `Application::close_current_window()` 或点标题栏 ✕ | 父视图同样收到结果回调，只是结果串为空 |
+| 诊断 | `global_api::modal_active_count()` | 当前存活的模态归属条数 |
+
+```qml
+# ui/user_editor.ui —— 目标视图根必须是 Window
+Window {
+    width: 520
+    height: 360
+    title: "新增用户"
+    modal: true
+    # owner: "ui/user_list"   # 可选：指名父视图，不写则取发起导航的窗口
+    persistent-layer: none    # 弹层窗通常不叠常驻导航条（见 §2.2）
+    # ... 表单 + 确定/取消按钮
+}
+```
+
+```rust
+// 父视图：打开
+#[callback]
+async fn on_add_user(&mut self) {
+    huiyu_gui_core::common::global_api::open_modal_view("ui/user_editor");
+}
+
+// 父视图：接结果（handler 名固定为 on_modal_result）
+#[callback]
+async fn on_modal_result(&mut self, event: &huiyu_gui_core::event::Event) {
+    let child = event.item_data.clone().unwrap_or_default(); // 子视图 ui_name，如 "ui/user_editor"
+    let value = event.text();                                // 结果串；✕ 关窗时为 ""
+    if !value.is_empty() {
+        // 按 value 刷新列表 / 落库…
+    }
+    let _ = (child, value);
+}
+
+// 子视图：「确定」按钮
+#[callback]
+async fn on_ok(&mut self) {
+    huiyu_gui_core::common::global_api::close_modal_view_with_result("saved:42");
+}
+```
+
+结果事件的载荷口径（固定，业务不需要按 widget id 寻址）：
+
+| 字段 | 值 |
+|------|-----|
+| `event_type` | `Close` |
+| `event.text()` / `event.value` | 子窗自报的结果串；直接 ✕ 关窗时为 `""` |
+| `event.item_data` | 子视图 `ui_name`（多个框共用一个父视图时据此辨认「是哪个框回来了」） |
+| `event.widget_id` | 合成 id `0x0000_F000_0000_0001`（与真实组件 id、全局快捷键合成 id 两个区间都不重叠） |
+
+契约与边界（写死，免得每个业务项目各自试一遍）：
+
+- **只挡父窗**。其它独立顶层窗不受影响 —— 这是「窗级模态」而非「应用级模态」。父窗画面照旧渲染、
+  **不灰显**；被吞掉的是鼠标 / 键盘 / 滚轮 / 拖拽 / 悬停 / IME。
+- **拦截发生在框架输入链**（`handle_inner_event` 与 IME 入口两个漏斗），不做系统级
+  `EnableWindow(parent, FALSE)` / GTK modal hint。因此 OS 仍会把焦点派给父窗、父窗标题栏的
+  最小化 / 关闭按钮**不在**拦截范围内。
+- **只在真新开窗口时成立**。目标根不是 `Window`、`navigate_to_view_in_place`、Android 单窗口
+  （`platform::supports_multi_window()` 为假）、Web 被平台接管成新浏览器标签页（两页不共享内存）
+  这几种情形都**没有父窗可挡** ⇒ 模态声明被忽略并**按 `ui_name` 去重告警一次**，其余行为逐字不变。
+  这些场景要「挡住底层操作」请用页内 [`Dialog { modal: true }`](dialog.md)。
+- **不会把父窗永久挡死**：子视图一旦从注册表消失（关窗 / 导航注销），归属在下一次输入判定时惰性摘除；
+  `close_modal_view_with_result` 也是**先定窗再写结果**，定不到窗就整个放弃，不留「已写结果却永不关窗」的残局。
+- 结果回抛走**按 handler 名直投**，不依赖 `(widget_id, event_type)` 路由表 —— 后者会在视图整体重建
+  （resize / 热重载）时被清空，父窗在模态期间恰好 resize 一次就会静默丢结果。执行段仍是与真实点击
+  同一条回调链，故 `#[callback]` 成员方法与 [`register_global_callback`](include.md) 的共享实现两种接法都成立；
+  父视图没实现该名字时只记一条 debug，不报错。
+- **归属建立晚于开窗调用返回**（2026-11-17 实机实测）：`navigate_to_view` / `open_modal_view` 返回时
+  新窗尚未走完视图注册，归属是在那之后几毫秒才登记的 ⇒ **在开窗回调里立即读
+  `modal_active_count()` 会得到 `0`**，这不是「模态没生效」。要拿真值请延后一拍读
+  （演示页 `ac/modal_window` 的做法：开窗后重新武装本页的单次 `Timer`，到点再刷读数），
+  或直接以「父窗点击无响应」为行为判据。
+
+> 门禁测试（`huiyu-gui-core`）：`window::modal::tests::input_block_hits_owner_window_only`、
+> `modal_decl_and_api_intent_both_link`、`result_payload_carries_value_and_child_name`、
+> `synthetic_id_avoids_shortcut_band`、`link_lifecycle_set_result_then_take`、
+> `window::window::tests::window_modal_decl_reads_root_only`。
+>
+> 真机端到端走查（Windows 桌面 · 200% DPI）：`scripts/verify_window_modal.ps1` + 演示页
+> `ac/modal_window`（父）/ `ac/modal_child`、`ac/modal_child_wait`、`ac/modal_plain`（子），
+> **31 项全绿**；读数与未覆盖面见
+> [RoadmapFinished · advice 批次真机走查读数](../roadmap/RoadmapFinished.md)。
 
 ## 4. 重绘
 
@@ -236,7 +333,7 @@ Web/Android/iOS 入口不调 ⇒ 不适用）：
 
 ## 10. `app_main!` 的构建期约束：`cfg(hygui_embedded_assets)` 必须由应用 crate 登记
 
-M47·H7：宏体在 Web/Android/iOS 入口与 `include!` 处使用 `#[cfg(hygui_embedded_assets)]`（置位者为本 crate 的
+M47·H7（advice §11）：宏体在 Web/Android/iOS 入口与 `include!` 处使用 `#[cfg(hygui_embedded_assets)]`（置位者为本 crate 的
 `build.rs`，它扫描 `assets/` 生成 `$OUT_DIR/hygui_assets.rs`）。`app_main!` 是 `#[macro_export]` 宏，**展开后的
 代码属于应用 crate**，而 rustc 的 `check-cfg` 登记不跨 crate 继承——在框架 Cargo.toml 里登记一万行也没用。
 应用 crate 未登记时，每次 `cargo build` / IDE 构建都多一条：

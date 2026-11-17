@@ -66,16 +66,139 @@ huiyu_gui_core::common::global_api::toggle_dialog_by_name("user_editor");
 
 底层链路：`WidgetRegistry::find_dialog_id_by_name(name)` 逐个比对 `Dialog.name` 命中 widget id，再转 `show_dialog` / `hide_dialog` / `toggle_dialog`（后者读 `is_visible` 决定方向）。门禁测试：`create_widget_reads_dialog_name`、`find_dialog_by_name_show_hide_toggle`（widget_trait.rs）。
 
+## 弹出位置（position / offset-x / offset-y）
+
+浮层的落位由**布局引擎单一权威** `huiyu-gui-ui/src/tree/locate.rs` 的浮层分支计算（`compute_floating_pos`），
+`Dialog` / `Popup` / `SpeedDial` / `ContextMenu` / `FloatLayout` 等共用同一份词表与同一套算式，组件侧不再各写一份。
+
+### 默认值：不写 x/y 就是居中
+
+`Dialog` 与 `Popup` **未声明 `position` 且未声明 `x`/`y`** 时，默认按 `center` 在**本视图内容区**居中弹出。
+业务不必再手算 `x: (窗宽 - 弹窗宽) / 2`：
+
+```qml
+Dialog {
+    width: 40%
+    height: 46%
+    title: "新增用户"
+    # 不写 x/y、不写 position ⇒ 自动居中
+}
+```
+
+`SpeedDial` 的缺省档是 `bottom-right`（典型 FAB 锚定位）；`Drawer` 是特例，按 `placement`
+（left / right / top / bottom，缺省 right）贴边并占满该轴，**不读** `position` / `x` / `y`。
+其余浮层（如 `ContextMenu` 要在光标处弹出）缺省沿用 `x`/`y`。
+
+### 常驻导航条让出的空间由框架承担
+
+视图带常驻层（`layer-dock` / `layer-strip`，例如顶部 50px 导航条）时，内容区已被内缩：
+`WidgetFactory::build_view_content_with_persistent_inset` 先按内缩后的可用区 `(aw, ah)` 跑布局，
+再对整棵布局树做一次纯平移 `(dx, dy)`。因此：
+
+- **居中基准是内缩后的内容区**，弹窗天然避开导航条，`+50` 这类补偿**不需要业务手写**；
+- 反过来，DSL 里显式写的 `x`/`y` 是**内缩前**的坐标，框架仍会再叠加 `(dx, dy)`。
+  手写 `y: 423.5 - height / 2` 这种「按整窗算的居中」在带常驻层的视图里会整体偏下 50px ——
+  这正是应该改用 `position: center`（或干脆不写坐标）的原因。
+
+### position 词表
+
+大小写与下划线不敏感（`BOTTOM_RIGHT`、`center_left` 均可），裸标识符与引号写法等价。
+
+| 取值 | 含义 | 算式（pw/ph = 内容区宽高，w/h = 浮层宽高） |
+|------|------|------|
+| `center` | 双轴居中（Dialog / Popup 缺省） | x = 0.5·(pw−w)，y = 0.5·(ph−h) |
+| `top` / `top-center` | 贴顶 + 水平居中 | x = 0.5·(pw−w)，y = 0 |
+| `bottom` / `bottom-center` | 贴底 + 水平居中 | x = 0.5·(pw−w)，y = ph−h |
+| `left` / `center-left` | 贴左 + 垂直居中 | x = 0，y = 0.5·(ph−h) |
+| `right` / `center-right` | 贴右 + 垂直居中 | x = pw−w，y = 0.5·(ph−h) |
+| `top-left` / `top-right` | 贴顶 + 贴左 / 贴右 | 对应分数 0 / 1 |
+| `bottom-left` / `bottom-right` | 贴底 + 贴左 / 贴右（SpeedDial 缺省） | 对应分数 0 / 1 |
+| `custom`（别名 `manual`） | **我自己摆**：完全不走九宫格，改读 `x`/`y`（未写则 0） | x = DSL x，y = DSL y |
+
+结果统一 `.max(0.0)` 钳到非负（浮层比内容区还大时贴左上，不出现负坐标）。
+
+::: warning 优先级
+**写了 `position`（非 custom）就覆盖显式 `x`/`y`**。想精确摆放请用 `position: custom` + `x`/`y`，
+或者干脆不写 `position` 只写 `x`/`y`（隐式 custom，二者等价）。
+旧版本把 `custom` 当未识别值处理，会出现「明明写了坐标却被居中」，现已修正。
+:::
+
+非法取值（如拼错成 `cenetr`）会**告警一次**并按 `center` 回落 —— 回落行为与旧版逐字一致，
+只是多了一条诊断，日志里能直接看到合法词表。**去重键是 `position` 的 DSL 字面量**（不含组件 id / 视图名）：
+同一个非法词**全进程只报一次**，跨视图、跨整树重建、跨窗口 resize 都不再刷屏；
+换一个不同的非法词则会再报一条。（注：窗级模态的「无法开窗」告警是另一张表，按 `ui_name` 去重，见 [Application §3.1](application.md)。）
+
+### offset-x / offset-y：落位后的微调
+
+两个偏移在**任一**落位路径（九宫格 / 缺省居中 / custom）算出坐标**之后**统一叠加，
+只平移原点、不改尺寸；未声明 ⇒ 0 ⇒ 逐像素等于不写。口径与 [Badge](badge.md) 的同名属性一致。
+
+```qml
+Dialog {
+    width: 420
+    height: 300
+    position: center
+    offset-y: -20      # 居中基础上再上提 20px（视觉重心偏上）
+}
+
+Dialog {
+    position: top
+    offset-y: 8        # 贴顶再留 8px 呼吸位
+}
+
+Dialog {
+    position: custom
+    x: 100
+    y: 200
+    offset-x: 5        # ⇒ 实际 (105, 200)
+}
+```
+
+### 尺寸与百分比
+
+`width` / `height` 支持百分比（`width: 40%` 按内容区宽换算）与 px/dp/pt；
+**未声明时缺省 200×150**，所以「只写 position 不写尺寸」的弹窗会是个小框，请一并声明尺寸。
+
+门禁测试（`huiyu-gui-ui` · `tree::locate`）：`floating_percent_size_and_center_position`、
+`floating_position_vocabulary_single_axis_and_custom`、`floating_offset_shifts_origin_only`。
+
+> 真机走查（Windows 桌面 · 200% DPI）：`scripts/verify_floating_position.ps1` + 演示页 `ac/floating_position`，
+> **28 项全绿**：八个浮层（单轴词 / custom / offset / 非法词 / SpeedDial 缺省）在 1080×720 与 967×604
+> 两档内容区下逐像素符合上表算式（位置容差 1.5px / 尺寸 0.5px）；custom 两档坐标不动、offset 只移原点、
+> 非法词告警全程 1 条、`hide()` 后落位保持。**尚未实测**：常驻导航层 +50 内缩与 DSL 显式坐标的叠合观感
+> （演示页未挂 rail）。读数见 [RoadmapFinished · 真机端到端走查读数](../roadmap/RoadmapFinished.md)。
+
+## 模态的两个层级：页内 Dialog vs 顶层窗
+
+`Dialog { modal: true }` 拦的是**本视图内**的底层交互（遮罩 + 命中拦截）；M67·H27 起另有一层
+**窗级模态**：新开一个 `Window` 根视图并拦住**发起窗口**的输入。两者不互相替代，按「框要不要独立成窗」选：
+
+| 维度 | 页内 `Dialog { modal: true }` | 顶层窗 `Window { modal: true }` / `open_modal_view` |
+|------|------|------|
+| 载体 | 当前视图的 Overlay 浮层，不新建窗 | 独立顶层窗口（桌面/iOS 真窗，Web 新标签页） |
+| 拦截范围 | 本视图底层组件（遮罩区） | **父窗整窗**的鼠标/键盘/滚轮/IME；其它独立窗不受影响 |
+| 平台可用性 | 四端一致（Android / Web 同样成立） | 仅多窗口平台；Android 单窗口 / Web 新标签页 / 原地导航 ⇒ 告警一次并忽略 |
+| 尺寸与坐标 | 自己声明 `width`/`height`/`position`，受内容区与常驻层内缩影响 | 就是一个窗，尺寸由 `Window` 的 `width`/`height` 定，**无需手算居中坐标** |
+| 结果回传 | `@confirm` / `@cancel` / `@close` + `@click`（`event.value` = 动作名） | 父视图 `on_modal_result`：`event.text()` = 结果串、`event.item_data` = 子视图 `ui_name` |
+| 多页复用 | 每个宿主页都得内联一份（或 `Include` 片段 + 共享回调） | 一份 `.ui` 全局复用，哪个页发起就挡哪个页 |
+
+选型建议：**确认/提示/短表单用页内 `Dialog`**（四端一致、无平台退化）；
+**多页共用的复杂编辑器、需要独立窗口尺寸/任务栏图标的框用窗级模态**。
+窗级模态的完整口径（`owner` 指名父视图、`open_modal_view_from`、`close_modal_view_with_result`、
+拦截边界与告警）见 [Application §3.1 窗级模态](application.md)。
+
 ## Dialog Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
-| x / y | 弹窗位置（相对窗口） | number (px) | — | — |
-| width / height | 弹窗尺寸 | number (px) | — | — |
+| x / y | 弹窗绝对坐标（**内缩前**坐标，见「弹出位置」）；写了即视为 custom，除非同时写了非 custom 的 `position` | number (px) | — | 不写则按 `position` 落位 |
+| width / height | 弹窗尺寸，支持百分比 | number (px / %) | — | 200 / 150 |
+| position | 落位档位（见「弹出位置」词表） | string | center / top / bottom / left / right / custom / 九宫格组合词 | Dialog 缺省 center（未写 x/y 时） |
+| offset-x / offset-y | 落位后的原点微调，只平移不改尺寸 | number (px) | — | 0 |
 | name | 组件名称标识（供按名显隐，见下文「按名称打开 / 关闭」） | string | — | "" |
 | title | 标题栏文字 | string | — | — |
 | content | 内容文本 | string | — | — |
-| modal | 是否模态（阻塞底层交互） | boolean | true / false | true |
+| modal | 是否模态（阻塞**本视图**底层交互；要拦住整个父窗请用窗级模态，见上文） | boolean | true / false | true |
 | visible | 是否可见 | boolean | true / false | false |
 | show-buttons | 是否显示内置「确定/取消」按钮；`false` 时内容区铺满（做成全自定义） | boolean | true / false | true |
 | closable | 是否显示并启用右上角 × 关闭按钮；`false` 时隐藏（遮罩 / 内置按钮关闭不受影响） | boolean | true / false | true |

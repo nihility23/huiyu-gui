@@ -232,6 +232,38 @@ Badge 本身不响应点击、不派发事件。交互事件由被包裹的子�
 - 放进 ScrollView 等滚动内容里时，包裹的内容与标记**一起**随内容滚动：容器每帧只平移 Badge 本身，内部内容子件由 Badge 在渲染时按同一位移跟随，滚动后文字不会钉在原位置。
 :::
 
+## 内容子件按 id 寻址
+
+Badge 的内容子件由工厂在 Badge 内部建出、**不进主注册表**，但**只要写了 `id:`，就能被**
+`global_api::with_widget_by_id` / `with_widget_by_id_in_view` / `peek_widget_by_id` 命中
+（M65·H25，advice §32）—— Badge 在构建时把模板的 `id:` 记进 `Widget::inner_dsl_entries` 明细交出
+（不要求子件覆写 `Widget::dsl_id`，`Label` / `Image` 这类 tag 同样适用），内容里再嵌
+Tab 页 / ScrollView / Splitter 等容器时逐层递归覆盖。内容子件不在脏区体系内（由 Badge
+连着内容一起画），命中后走整帧重绘。
+
+```qml
+Badge {
+    id: user_badge
+    value: {{unread_count}}
+    Label { id: user_label text: "用户名 ▾" }   // 具名子件可被命令式刷新
+}
+```
+
+```rust
+// 登录后把占位文案换成当前登录人（M65·H25 之前这条恒不命中，顶栏只能显示静态文案）
+global_api::with_widget_by_id::<Label, _>("user_label", |l| l.set_text("系统管理员 ▾"));
+```
+
+## id 的生命周期与失效口径
+
+- **改 `value` / 标记样式不失效**：这些只动 Badge 自身字段，不重建内容子件。
+- **重建子件（`set_children`）后失效**：整树重建（视图导航、resize、`hidden` 切换）会按 DSL 重新
+  收集内容子件并整体替换 id 明细 ⇒ 旧 id 立即失效，不会指向已丢弃的子件（门禁
+  `with_widget_by_id_hits_badge_content_child`）。
+- **落空会告警一次**：按 id 寻址在所有视图都没命中时打一条 `warn!`（同一 `(范围, 类型, id)` 只报
+  一次），提示两种可修正成因：`id:` 拼写不符；或该件的宿主未实现 `inner_dsl_entries`。改造前这里
+  完全静默，业务只能拿返回的 `false` 自己猜。
+
 ## 相关组件
 
 - [Label 文本标签](label.md)
