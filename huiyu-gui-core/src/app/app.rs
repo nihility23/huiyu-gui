@@ -1185,6 +1185,15 @@ impl Application {
                 let pending = Self::get_instance().pending_create_windows.clone();
                 let mut pending_guard = pending.lock().unwrap();
                 pending_guard.push(view_id);
+                drop(pending_guard);
+                // M68·H28（advice §31 真机走查发现）：队列的排空点在 backend 的
+                // `about_to_wait`，而 `ControlFlow::Wait` 下事件循环处理完本轮事件即休眠。
+                // 泵线程入队后若不主动唤醒，新窗要等到**下一次无关 OS 事件**才出现
+                // （实测：模态子窗滞留 28.8s，直到一次无关点击才建窗）。投一枚空操作唤醒事件，
+                // 让 about_to_wait 立即排空；无 proxy（无头单测）时静默跳过。
+                if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
+                    let _ = proxy.send_event(UserEvent::PendingCreateWindows);
+                }
             }
         }
     }
@@ -3092,6 +3101,13 @@ pub enum UserEvent {
     /// core 写信号发现变化时投递本事件唤醒事件循环，随即走 `about_to_wait` 检测跃迁弹/收键盘。
     /// 变体无条件定义（跨 target 类型一致）；无 IME 轮询的 backend 兜底忽略。
     ImePoll,
+    /// 动态建窗队列的**空操作唤醒事件**（M68·H28，advice §31 真机走查发现）：
+    /// `UiMessage::CreateWindowForView` 在泵线程把 view_id 推进 `pending_create_windows`，
+    /// 而排空点在 backend 的 `about_to_wait`；`ControlFlow::Wait` 下事件循环处理完本轮即休眠，
+    /// 不主动唤醒则新窗滞留到下一次无关 OS 事件（实测模态子窗 28.8s 后才出现）。
+    /// 各 backend 本臂均为 no-op——唤醒本身就是目的，排空仍由 `about_to_wait` 统一负责。
+    /// 变体无条件定义（跨 target 类型一致）。
+    PendingCreateWindows,
     /// mac Metal 事件路径的「主线程重提交」唤醒：UI 线程持窗口锁绘好 pixmap 并置
     /// `needs_full_present` 后，**绝不能在持锁态同步调用 `winit_window.request_redraw()`**——
     /// macOS 上 winit 会 `dispatch_sync` 回主线程，而主线程正欲取同一把窗口锁 → ABBA 死锁

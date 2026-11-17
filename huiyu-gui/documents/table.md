@@ -734,6 +734,38 @@ if let Some(c) = global_api::table_cell_rect("ac_table", 3, 2) {
 进程内 `@click` 注入与上述几何 / 渲染证据的组合用法，见
 [界面自动化与进程内事件注入](ui_automation.md)。
 
+## 命令式行集跨整树重建存活（M69·H29）
+
+经 `global_api::with_widget_by_id::<Table, _>(id, |t| t.set_data(rows))` 灌入的行**只活在组件实例里**：
+DSL 没写 `data:`、模型里也没这份集合。而整树重建（resize / DPI 变化 / 热重载，以及**动态建窗与原地导航
+在 `on_create` 之后的二次构建**）会 `clear()` 后按 DSL 重建 ⇒ 新实例 `data` 为空，**表体全白**。
+
+M41·R1 原本只搬「点一下就变」的交互态（排序 / 分组 / 折叠组 / 树展开 / 勾选 / 选中），
+恰恰漏了这份最显眼的数据。现在 `TableRuntimeState` 多一项 `rows`：
+
+| 项 | 口径 |
+|----|------|
+| 认领判据 | `data` **无 `{{}}` 绑定**且当前非空。绑定表的数据归模型所有，重建路径的 RE-SYNC 会从 `view_ref` 重读推下来 |
+| 搬什么 | 普通表搬可见行 `data`；**树形表搬顶层节点 `source_data`**（展开态由 `tree_expanded` 另行搬运、回注后重新扁平化；搬扁平可见行会把子行重复计入顶层） |
+| 回注时机 | 在数据 RE-SYNC 与 `{{}}` 绑定重放**之后**，且**仅当新实例仍无行**时才回灌（第二道守卫：模型刚推下的新行优先） |
+| 回注顺序 | 行集先落地（⓪），再施加排序（①）/ 树展开（②）/ 分组（③），最后按 key 找回勾选与选中下标（④）——空表回注等于全部落空 |
+
+::: warning 集合绑定登记在另一张表里
+`data:` / `options:` / `model:` 的 `{{}}` 绑定登记在 `options_bindings` 而**不是** `attr_bindings`，
+而快照的 `bound_attrs` 判据表原本只从后者构建 ⇒ 绑定表会被误判为「无绑定」而认领旧行，
+回注时盖掉 RE-SYNC 刚重读的新数据。重建入口已把这三个属性名补进对应 widget 的清单（各组件只认自己关心的名字）。
+:::
+
+空表不搬（`rows: None`）：既省一次回注与标脏，也让「业务把行删空」与「从未灌过」同归 DSL 初值。
+
+门禁测试（`table::tests`）：`imperative_rows_survive_rebuild`、
+`rows_and_sort_restore_together_into_empty_instance`、`bound_rows_are_left_to_the_model`、
+`tree_rows_carry_top_level_nodes_not_flattened`；既有 `sort_checked_and_selected_survive_roundtrip`
+的「无交互态不交载荷」断言已按新契约改为「有行即交载荷、空表才不交」。
+
+分页条的同类补齐见 [Pagination 命令式分页态](pagination.md#命令式分页态跨整树重建存活m69h29)，
+列表见 [List 命令式行集](list.md#命令式行集跨整树重建存活m69h29)。
+
 ## 相关组件
 
 - [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)

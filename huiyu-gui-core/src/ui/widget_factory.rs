@@ -3346,11 +3346,25 @@ impl WidgetFactory {
             // widget id 跨重建稳定（`select_states`/`scroll_offsets` 等一直按 id 回注即证），故旧表
             // 里的属性名对新实例同样有效；组件据此判断哪些态已归模型所有、不该再认领进快照
             // （否则回注会用重建前的旧值盖掉模型刚推下来的新值）。
-            let bound_attrs: HashMap<u64, Vec<String>> = view_info
+            let mut bound_attrs: HashMap<u64, Vec<String>> = view_info
                 .attr_bindings
                 .iter()
                 .map(|(id, list)| (*id, list.iter().map(|(attr, _)| attr.clone()).collect()))
                 .collect();
+            // M69·H29（advice §31 真机走查发现）：集合绑定（`data:` / `options:` / `model:`）登记在
+            // **options_bindings** 而非 attr_bindings（见下方建件处的三分支），故上面那张表天然缺这三个
+            // 属性名 ⇒ Table/List 会把「已归模型所有」的行集误认领进快照，回注时用重建前的旧行盖掉
+            // RE-SYNC 刚从 view_ref 重读的新行。options_bindings 只留字段名不留属性名，这里把三个可能
+            // 的属性名一并补进该件清单：各组件只认领自己关心的名字（Table/List 看 `data`），
+            // 多补的名字对它无意义、并集不会误判。此刻 options_bindings 尚未被 clear（在下方），可用。
+            for (_, widget_id) in &view_info.options_bindings {
+                let list = bound_attrs.entry(*widget_id).or_default();
+                for name in ["data", "options", "model"] {
+                    if !list.iter().any(|a| a == name) {
+                        list.push(name.to_string());
+                    }
+                }
+            }
             let runtime_states = widget_registry.collect_runtime_states(&bound_attrs);
             // Tree 展开/选中态同样需在重建前抓出：clear() 后新 Tree 实例默认全折叠、无选中
             let tree_states = widget_registry.get_all_tree_states();

@@ -242,6 +242,34 @@ async fn on_ok(&mut self) {
 > **31 项全绿**；读数与未覆盖面见
 > [RoadmapFinished · advice 批次真机走查读数](../roadmap/RoadmapFinished.md)。
 
+### 3.2 动态建窗的即时唤醒（M68·H28）
+
+`navigate_to_view` 新开窗口 / `open_modal_view` 走的是**队列 + 主线程排空**两步：UI 泵收到
+`UiMessage::CreateWindowForView` 后只把 `view_id` 推进 `pending_create_windows`，真正建窗在 backend 的
+`about_to_wait` 里排空（`winit::window::Window` 必须在创建线程建）。
+
+::: warning 旧行为：子窗滞留到下一次无关 OS 事件
+`ControlFlow::Wait` 下事件循环处理完本轮事件即休眠。泵线程入队后若不主动唤醒，`about_to_wait`
+根本不会被调到 ⇒ 新窗要等到**下一次无关的鼠标/键盘/定时器事件**才出现。
+2026-11-17 真机实测：模态子窗滞留 **28.8s**，直到一次无关点击才建窗——表现为「点了消息按钮没反应，
+过很久突然弹出来」，而且很难归因到建窗路径。
+:::
+
+现在入队后立即经 `event_loop_proxy` 投一枚 **`UserEvent::PendingCreateWindows`**（空操作唤醒变体）：
+
+| 项 | 口径 |
+|----|------|
+| 唤醒本身 | 唯一目的就是把事件循环从 `Wait` 的休眠里叫醒，随即走 `about_to_wait` 排空 |
+| 四端臂 | 桌面 / Android / iOS / Web 均为 **no-op**（排空仍由 `about_to_wait` 统一负责，不在臂里建窗） |
+| 无 proxy 时 | 静默跳过（无头单测 / 尚未装配 `event_loop_proxy` 的启动阶段） |
+| 变体定义 | 无条件定义（跨 target 类型一致），与 `ImePoll` / `RepublishWindow` 同一套口径 |
+
+修后同日同机实测：**零额外输入**轮询下子窗 **12ms** 自现（探针只等窗、不发任何点击/按键）。
+本项无法用无头单测覆盖（需真事件循环的休眠/唤醒语义），门禁为真机零输入轮询读数。
+
+同类唤醒先例：Android 软键盘的 `UserEvent::ImePoll`（不唤醒则「点输入框第一次没键盘」）、
+mac Metal 的 `UserEvent::RepublishWindow`（持锁态不能同步 `request_redraw`，否则 ABBA 死锁）。
+
 ## 4. 重绘
 
 | 方法 | 签名 | 说明 |

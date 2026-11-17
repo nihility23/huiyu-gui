@@ -289,6 +289,37 @@ TreeSelect 同样只能自己算锚点，且都不做翻转），那是一项跨
 `size_panel_clamped_into_viewport_when_both_sides_tight`、`size_panel_clamps_x_into_viewport_right_edge`、
 `overlay_entry_pins_flipped_geometry_for_hit_testing`、`unknown_viewport_keeps_legacy_anchor`。
 
+## 命令式分页态跨整树重建存活（M69·H29）
+
+`total` / `page-size` / `current` 三项都是 `#[bind(skip)]`：既不吃 `{{}}` 绑定宏的自动通道，也不在 DSL 之外
+留下任何模型副本。业务用命令式通道写进去的值（后端 `total_size`、自己的页码状态）**只活在组件实例里**，
+而整树重建会 `widget_registry.clear()` 后按 DSL 重新建件 ⇒ 新实例回到 DSL 初值。
+
+触发重建的不止 resize：**动态建窗**（`navigate_to_view` 新开窗口 / `open_modal_view`）与原地导航都会在
+视图注册、`on_create` 跑完之后再走一次 `build_widgets_for_view_sync`。故典型故障是
+「`on_create` 里灌好的分页态，窗一显示就没了」：表格有行、分页条却只剩第 1 页、总条数也不对。
+
+现在 Pagination 经 M41·R1 的**运行期态自述**钩子把这三项搬过重建：
+
+| 阶段 | 行为 |
+|------|------|
+| 采集（`clear()` 之前） | `runtime_state_snapshot(bound_attrs)` 逐项认领：该项**无 `{{}}` 绑定**才进载荷 |
+| 回注（数据 RE-SYNC 与绑定重放**之后**） | 按 `total → page-size → current` 顺序写入，再 `clamp_current()` |
+| 事件基准 | 回注末尾 `commit_snapshot()`：重建不是用户交互，**不得**让重建后的第一次点击拿 DSL 初值当「变更前」而多派一次 `@change` / `@sizechange` |
+
+::: tip 为什么必须逐项判、而不是整件放弃
+三项可以只绑一部分（如 `total: {{rows_len}}` 而页码由业务自己管）。已绑定那一项归模型所有，
+快照再认领就会用重建前的旧值盖掉绑定重放刚推下来的新值；未绑定的那几项仍须照搬。
+:::
+
+页码按**搬来的总数**夹取，`total == 0` 的空态同样兜到 1 页（与上一节 M52·H12 同口径，不 panic）。
+
+门禁测试（`pagination::tests`）：`imperative_paging_state_survives_rebuild`、
+`bound_paging_attrs_are_left_to_the_model`、`restored_current_is_clamped_to_restored_total`。
+
+同一批补齐的还有 [Table 行集](table.md#命令式行集跨整树重建存活m69h29) 与
+[List 行集](list.md#命令式行集跨整树重建存活m69h29)。
+
 ## 相关组件
 
 - [Table 表格](table.md)

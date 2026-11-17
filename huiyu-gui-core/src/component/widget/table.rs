@@ -4678,7 +4678,18 @@ impl Table {
 /// 下标不入库：`data` 的行序会随排序/分组/树展开而变，按下标搬运会与重建后的新序错位，
 /// 故勾选与选中都以 [`TableItemData::key`] 为凭据找回下标（与 `tree_expanded`/
 /// `collapsed_groups` 本来就按 key 存储同一口径）。
+///
+/// M69·H29（advice §31 真机走查发现）另搬**行集本身**：业务经
+/// `global_api::with_widget_by_id::<Table, _>(id, |t| t.set_data(rows))` 命令式灌入的行只活在
+/// 组件实例里，DSL 与模型都没有 ⇒ 整树重建（resize / 动态建窗的二次构建）后新实例 `data` 为空，
+/// 表体全白。此前只搬「点一下就变」的交互态，恰恰漏了这份最显眼的数据。
 pub struct TableRuntimeState {
+    /// 命令式灌入的行集（`data` 无 `{{}}` 绑定时才认领，见 [`Table::runtime_state_snapshot`]）。
+    ///
+    /// 树形表搬**顶层节点** `source_data`（展开态由 `tree_expanded` 另行搬运，回注后按同一展开集
+    /// 重新扁平化，故搬扁平可见行会把子行重复计入顶层）；普通表搬可见行 `data`。
+    /// `None` = 行集归模型所有（重建路径已从 view_ref 重读推下）或本就为空，不搬。
+    pub rows: Option<Vec<Box<dyn TableItemData>>>,
     /// 排序列下标 + 方向（重建后需重新施加，否则行序与其余按下标存的态对不上）
     pub sort: Option<(usize, bool)>,
     /// 分组列下标（拖行到表头产生，`None`=未分组）
@@ -4696,7 +4707,8 @@ pub struct TableRuntimeState {
 impl TableRuntimeState {
     /// 全无态时不交载荷：绝大多数表一生不被排序/分组/勾选，没必要多一次回注与标脏。
     fn is_idle(&self) -> bool {
-        self.sort.is_none()
+        self.rows.is_none()
+            && self.sort.is_none()
             && self.group_column.is_none()
             && self.selected_key.is_none()
             && self.checked_keys.is_empty()
@@ -4717,6 +4729,19 @@ impl Widget for Table {
         // 旧值盖掉它。勾选集/折叠组/展开节点是 `HashSet`——宏根本不认（`_ => continue`），无通道，恒认领。
         let unbound = |name: &str| !bound_attrs.iter().any(|a| a == name);
         let state = TableRuntimeState {
+            // M69·H29：行集只在「无 `data:` 绑定」时认领——绑定表的数据归模型所有，重建路径的
+            // RE-SYNC 会从 view_ref 重读推下来，快照再搬一份旧行就可能盖掉模型刚推的新数据。
+            // 空表不搬（`None`）：既省一次回注，也让「业务把行删空」与「从未灌过」同归 DSL 初值。
+            rows: if unbound("data") && !self.data.is_empty() {
+                let src: &[Box<dyn TableItemData>] = if self.tree_enabled && !self.source_data.is_empty() {
+                    &self.source_data
+                } else {
+                    &self.data
+                };
+                Some(src.iter().map(|item| item.clone_box()).collect())
+            } else {
+                None
+            },
             sort: self
                 .sort_column
                 .filter(|_| unbound("sort-column"))
@@ -4763,6 +4788,14 @@ impl Widget for Table {
     ) {
         let Ok(st) = state.downcast::<TableRuntimeState>() else { return };
         let st = *st;
+        // ⓪ M69·H29 行集先落地：后面每一步（排序 / 按 key 找回勾选与选中）都要以「有行的 data」
+        //    为坐标系，空表回注等于全部落空。仅在新实例**仍无行**时回灌：本钩子跑在数据 RE-SYNC
+        //    与 `{{}}` 绑定重放**之后**，绑定表此刻已由模型推下新行，不得用重建前的旧行盖掉。
+        if let Some(rows) = st.rows {
+            if self.data.is_empty() && !rows.is_empty() {
+                self.set_data_from_items(rows);
+            }
+        }
         // ① 排序先落地：后面按 key 找回下标要以「施加过排序的 data」为坐标系
         if let Some((col, ascending)) = st.sort {
             if col < self.columns.len() {
@@ -6326,7 +6359,16 @@ mod tests {
     #[test]
     fn sort_checked_and_selected_survive_roundtrip() {
         let mut t = check_fixture();
-        assert!(t.runtime_state_snapshot(&[]).is_none(), "无交互态时不交载荷");
+        // M69·H29：命令式灌入的行集本身就是需要搬的态 ⇒ 有行即交载荷（旧口径「无交互态不交」已作废）。
+        let st0 = t.runtime_state_snapshot(&[]).expect("命令式行集在 ⇒ 交载荷");
+        assert_eq!(
+            st0.downcast_ref::<TableRuntimeState>().unwrap().rows.as_ref().map(|r| r.len()),
+            Some(3),
+            "无交互态也要把三行搬过去"
+        );
+        let mut idle = check_fixture();
+        idle.clear_data();
+        assert!(idle.runtime_state_snapshot(&[]).is_none(), "空表且无交互态时不交载荷");
 
         t.sort_by_column(0); // 升序 → a/b/c
         t.toggle_row_checked(0); // 排序后的行 0 = a
@@ -6430,6 +6472,85 @@ mod tests {
         let mut fresh = group_fixture();
         fresh.restore_runtime_state(st);
         assert_eq!(fresh.checked_row_indices(), vec![0]);
+    }
+
+    // ===== M69·H29（advice §31 真机走查发现）：命令式灌入的行集必须跨过整树重建存活 =====
+    //
+    // 缺陷原貌：业务在 `on_create` 里经 `with_widget_by_id::<Table, _>` 灌行（DSL 无 `data:` 绑定，
+    // 模型里也没这份集合），而动态建窗路径会再走一次整树重建 ⇒ 新实例 `data` 为空、表体全白
+    //（真机取证：日志 `feed rows=15 total=20 table=true` 与截图空表同时成立）。
+
+    /// 空表夹具：列结构与 [`check_fixture`] 逐字相同、只是没灌行——模拟整树重建后的新实例。
+    fn empty_like_check_fixture() -> Table {
+        let mut t = check_fixture();
+        t.clear_data();
+        t
+    }
+
+    /// 行集本身跨重建存活（无任何交互态的普通命令式表，即消息中心那一档）。
+    #[test]
+    fn imperative_rows_survive_rebuild() {
+        let t = check_fixture();
+        let st = t.runtime_state_snapshot(&[]).expect("命令式行集在 ⇒ 交载荷");
+        let mut fresh = empty_like_check_fixture();
+        assert!(fresh.data.is_empty(), "重建后的新实例无行");
+        fresh.restore_runtime_state(st);
+        assert_eq!(
+            visible(&fresh),
+            vec!["b".to_string(), "a".to_string(), "c".to_string()],
+            "行集按原序回来，不得停在空表"
+        );
+    }
+
+    /// 行集与排序/勾选一起回注：行先落地，按 key 找回下标才有坐标系（空表上回注等于全部落空）。
+    #[test]
+    fn rows_and_sort_restore_together_into_empty_instance() {
+        let mut t = check_fixture();
+        t.sort_by_column(0);
+        t.toggle_row_checked(0); // 排序后的行 0 = a
+        let st = t.runtime_state_snapshot(&[]).unwrap();
+        let mut fresh = empty_like_check_fixture();
+        fresh.restore_runtime_state(st);
+        assert_eq!(visible(&fresh), vec!["a".to_string(), "b".to_string(), "c".to_string()]);
+        assert_eq!(fresh.checked_row_indices(), vec![0], "勾选按 key 找回新下标");
+    }
+
+    /// 「已有 `{{}}` 通道者不认领」同样适用于行集；另钉住回注侧的第二道守卫：
+    /// 新实例已有模型刚推下的行时，旧行不得盖掉它（本钩子跑在 RE-SYNC 与绑定重放之后）。
+    #[test]
+    fn bound_rows_are_left_to_the_model() {
+        let t = check_fixture();
+        assert!(
+            t.runtime_state_snapshot(&["data".to_string()]).is_none(),
+            "已绑 `data:` ⇒ 行集归模型，不认领"
+        );
+        let st = t.runtime_state_snapshot(&[]).unwrap();
+        let mut fresh = check_fixture();
+        fresh.set_data(vec!["新".to_string()]);
+        fresh.restore_runtime_state(st);
+        assert_eq!(visible(&fresh), vec!["新".to_string()], "模型行优先，重建前的旧行不得覆盖");
+    }
+
+    /// 树形表搬**顶层节点**而非扁平可见行：搬后者会把子行重复计入顶层，回注后行数翻倍。
+    #[test]
+    fn tree_rows_carry_top_level_nodes_not_flattened() {
+        let mut all = tree_fixture();
+        all.expand_all_tree_rows();
+        assert_eq!(all.data.len(), 5);
+        let st = all.runtime_state_snapshot(&[]).unwrap();
+        assert_eq!(
+            st.downcast_ref::<TableRuntimeState>().unwrap().rows.as_ref().map(|r| r.len()),
+            Some(2),
+            "只搬 A / B 两个顶层节点，不是 5 行扁平可见行"
+        );
+        let mut fresh = tree_fixture();
+        fresh.clear_data();
+        fresh.restore_runtime_state(st);
+        assert_eq!(
+            visible(&fresh),
+            vec!["A".to_string(), "A1".to_string(), "A1x".to_string(), "A2".to_string(), "B".to_string()],
+            "行集与展开集一起回来，层级不重不丢"
+        );
     }
 }
 

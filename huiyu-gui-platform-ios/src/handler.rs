@@ -422,6 +422,9 @@ impl ApplicationHandler<UserEvent> for IosApp {
             UserEvent::StartupWindowsReady => {}
             // Android 软键盘唤醒专用空操作；iOS 键盘由 firstResponder 体系自管无此轮询，兜底忽略。
             UserEvent::ImePoll => {}
+            // 动态建窗队列的空操作唤醒（M68·H28）：只为叫醒事件循环，排空仍在
+            // about_to_wait；iOS 单窗口下模态退化为普通导航，本唤醒同样适用。
+            UserEvent::PendingCreateWindows => {}
             // mac Metal 主线程重提交唤醒为桌面专属路径；iOS 呈现面同步落屏，
             // requires_main_thread_present()==false 永不投递本事件，兜底忽略。
             UserEvent::RepublishWindow(_) => {}

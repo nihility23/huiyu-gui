@@ -821,7 +821,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## advice 驱动批次（外部 ecg-mis 台账 · M44–M67）——进行中（第二批已交付 + 真机走查已取证，余编号补齐与业务侧回退）
+## advice 驱动批次（外部 ecg-mis 台账 · M44–M69）——进行中（第二批已交付 + 真机走查已取证 + §31 衍生两缺口已修，余编号补齐与业务侧回退收尾）
 
 **触发来源**：外部业务仓 `ecg-mis` 还原原型时登记的框架缺口台账 `advice.md`（维护规则第 2 条的「用户诉求」），
 **非本仓自发立项**。源码注释里的 `Mxx·Hx（advice §N）` 即该批次编号，**与本文件自有编号至少在 M34 与 M43 两处重号**
@@ -856,6 +856,25 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   `offset` 只移原点不改尺寸、非法词回落 center 且**告警全程恰好 1 条**、隐藏后落位保持。
   ❗ 去重口径纠误：告警按 **position DSL 字面量**去重（`FLOAT_POSITION_WARNED` 的键不含 ui_name/id，
   跨视图共享），**不是按 ui_name**；按 ui_name 去重的是 M67 的 `modal.rs::IN_PLACE_WARNED`。
+- [x] **§31 业务真机四档复证 + 消息中心功能档**（2026-11-17，Windows 桌面 · 200% DPI，ecg-mis 改名副本 `ecg-mis-s31.exe`，
+  PostMessage + PrintWindow 合成输入、不抢焦点）：G0 零额外输入子窗自现（open modal → 子窗首帧 ≈125ms、waitwin 首 poll 10ms / 二次 8ms，旧版滞留 28.8s）；
+  G1 模态期间父窗「刷新」点击被吞（mark 后仅重绘、无 `filter: refresh`）；G3 真 `WM_CLOSE` 关子窗 ⇒ 子窗销毁 + 父窗存活且恢复响应（导航/查询照常）；
+  G2 模态期间独立「申请单」窗点击照常派发（`[ApplyCase] close clicked`）⇒ 模态只挡父窗。功能档：页卡 2 翻页 `feed rows=5 total=20 page=2`、
+  「全部已读」重拉 + 跨视图 `refresh_unread` 回灌无自锁（pump.stall 为既有 perf 噪声，旧备份同量级）。**M69 行集/分页跨整树重建存活**：子窗首灌 15 行 + 页卡 1/2 重建后仍在。
+  ⚠ 探针局限（非模态缺陷）：合成 PostMessage 不转移 OS 焦点，独立窗内 `close_current_window()` 按焦点窗解析落到父窗 ⇒ 父被误关；
+  真实点击会先激活独立窗故路由正确。空串/「确定」回抛沿用 M67 门禁（业务消息中心无确定按钮、无显式回抛日志）。
+
+**本轮新发现并修复（§31 真机走查衍生 · 已交付 + 门禁 + 真机读数）**
+
+- [x] **M68·H28（advice §31 衍生①）动态建窗入队未唤醒**：`UiMessage::CreateWindowForView` 只 push `pending_create_windows`，
+  排空点在 backend `about_to_wait`；`ControlFlow::Wait` 下泵线程入队不唤醒 ⇒ 子窗滞留 28.8s 直到下一次任意输入。
+  修法：新增 `UserEvent::PendingCreateWindows` 空操作唤醒 + 入队后 `proxy.send_event` + 四端 handler no-op 臂。
+  门禁：真机零输入轮询读数（见上 G0）；唤醒时序无法无头单测覆盖（边界声明见 application.md §3.2）。
+- [x] **M69·H29（advice §31 衍生②）整树重建冲掉命令式灌数**：动态建窗 / 原地导航二次 `build_widgets_for_view_sync`（clear+重建）
+  冲掉 Table 行集与 List/Pagination 命令式态。修法：M41·R1 运行期态钩子搬 Table `source_data` 行集 + List 行集 + Pagination 三值（裸 usize），
+  双守卫（快照侧无绑定且非空才认领 / 回注侧新实例已有行不覆盖）；`widget_factory` 判据表补 `data/options/model`（集合绑定登记在 options_bindings）。
+  门禁：core 新增 10 颗（Table 4 + List 3 + Pagination 3），回归 core **963 passed / 0 failed / 7 ignored**、ui 123 / 0、example 91 / 0（workspace 全量）。
+  真机：子窗 15 行 + 页卡 1/2 跨重建存活、翻页 page=2 生效（见上）。文档：table / list / pagination / application 四份新章。
 
 **待实机确认（本轮走查未覆盖的通道，别当作已验）**
 
@@ -877,8 +896,9 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   ⇒ 保持待补，**不臆造映射、也不补齐成看起来连续**（需台账历史版本或当时会话记录）。
   ❗ 另发现重号面比原记的大（M34 也重号、H 号自身重号、本 Roadmap 里程碑内部子项是第三套 H）
   ⇒ 对账时字面搜 `H6` 会命中 M32 手势层子项，**不可误认**；详见归档「编号对账」一节。
-- [ ] **业务侧绕过回退**（外部仓，需用户拍板）：本批只改框架仓，`ecg-mis` 业务仓零改动；
-  各条可回退项与回退动作写在 `ecg-mis/advice-finished.md` 对应节顶部的 ✅ 复核块，台账见该仓 `roadmap.md` §12。
+- [~] **业务侧绕过回退**（外部仓，用户已拍板「全量按台账口径 / 只改不 commit」）：§21/§22/§25 核实早已回退、§33 26 处 Dialog 改 center、
+  §30 删 81 颗转发壳、§31 两片段收敛模态窗 + 删旧片段（真机四档已复证）；§17 判不可回退、§24 判无需回退。余：业务仓 cargo check + 台账回写（不 commit）。
+  各条回退动作写在 `ecg-mis/advice-finished.md` 对应节顶部的 ✅ 复核块，台账见该仓 `roadmap.md` §12。
 - [ ] **advice 批次与本 Roadmap 的编号体系统一**：两套 M 号重号易误读，是否把 advice 批次改挂独立前缀
   （如 `A-Mxx`）或并入本 Roadmap 连续编号，待拍板；改动须同步全仓源码注释里的溯源标记。
 

@@ -599,6 +599,9 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             UserEvent::StartupWindowsReady => {}
             // Android 软键盘唤醒专用空操作；桌面有物理键盘无 IME 轮询，兜底忽略。
             UserEvent::ImePoll => {}
+            // 动态建窗队列的空操作唤醒（M68·H28）：泵线程入队后投来，只为把事件循环
+            // 从 ControlFlow::Wait 的休眠里叫醒；排空仍在 about_to_wait，本臂不做任何事。
+            UserEvent::PendingCreateWindows => {}
             // mac Metal 事件路径重提交唤醒：UI 线程已持锁绘好 pixmap 并置 needs_full_present，
             // 经此非阻塞事件回投主线程。本回调运行于主线程，此刻无 UI 线程等锁阻塞，可安全取窗口锁
             // 走 republish_existing()（内部 force_full_damage + present，on_main_thread()==true 即时上屏）。

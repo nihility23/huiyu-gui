@@ -900,6 +900,22 @@ impl Pagination {
     }
 }
 
+/// M69·H29（advice §31 真机走查发现）：Pagination 的运行期态快照载荷。
+///
+/// 三个值都是「业务命令式写进去、DSL 与模型里都没有」的态：总条数取后端 `total_size`、
+/// 页码与每页条数取业务自己的分页状态。不搬则整树重建（resize / 动态建窗的二次构建）后
+/// 新实例回到 DSL 初值，表现为「表格有行但分页条只剩第 1 页 / 总条数不对」。
+///
+/// 逐项 `Option`：已写 `{{}}` 绑定的那一项归模型所有，不认领（否则回注会用旧值盖掉绑定重放的新值）。
+pub struct PaginationRuntimeState {
+    /// 总条数（DSL `total`）
+    pub total: Option<usize>,
+    /// 每页条数（DSL `page-size`）
+    pub page_size: Option<usize>,
+    /// 当前页码（DSL `current`）
+    pub current: Option<usize>,
+}
+
 impl Widget for Pagination {
     fn render(&self, render: &mut dyn Render) {
         Pagination::render(self, render);
@@ -933,6 +949,51 @@ impl Widget for Pagination {
 
     fn as_clickable(&mut self) -> Option<&mut dyn crate::component::widget::widget_trait::Clickable> {
         Some(self)
+    }
+
+    // ===== M69·H29 运行期态自述：命令式分页态跨整树重建存活 =====
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        let unbound = |name: &str| !bound_attrs.iter().any(|a| a == name);
+        // 三项都是裸 `usize`（`#[bind(skip)]`，DSL 初值也烘在里面），不像 Table 的 `sort_column`
+        // 那样自带 `Option` 可 `.filter`：未绑定即认领当前值。回注到同一份 DSL 的新实例时，
+        // 「从未被命令式写过」的件搬的就是它自己的初值，幂等无害。
+        let state = PaginationRuntimeState {
+            total: unbound("total").then_some(self.total),
+            page_size: unbound("page-size").then_some(self.page_size),
+            current: unbound("current").then_some(self.current),
+        };
+        if state.total.is_none() && state.page_size.is_none() && state.current.is_none() {
+            return None;
+        }
+        Some(Box::new(state))
+    }
+
+    fn restore_runtime_state(
+        &mut self,
+        state: crate::component::widget::widget_trait::RuntimeState,
+    ) {
+        let Ok(st) = state.downcast::<PaginationRuntimeState>() else { return };
+        // 先总数与每页条数、再页码：`clamp_current` 要拿得到最终页数才能把越界页码夹对
+        //（只搬页码不搬总数时，第 2 页会被 DSL 初值算出的页数夹回第 1 页）。
+        if let Some(v) = st.total {
+            self.total = v;
+        }
+        if let Some(v) = st.page_size {
+            if v > 0 {
+                self.page_size = v;
+            }
+        }
+        if let Some(v) = st.current {
+            self.current = v;
+        }
+        self.clamp_current();
+        // 回注不是用户交互：同步事件 diff 基准，不让重建后的第一次点击拿 DSL 初值当「变更前」
+        // 而多派一次 @change/@sizechange（与 [`Pagination::commit_snapshot`] 的语义一致）。
+        self.commit_snapshot();
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -1442,5 +1503,80 @@ mod tests {
         );
         pg.set_attr("current", "99");
         assert_eq!(pg.current, 1, "回灌来一个越界页码时夹回唯一一页");
+    }
+
+    /// M69·H29（advice §31 真机走查发现）：业务命令式写的分页三值必须跨整树重建存活。
+    ///
+    /// 真机现场：消息中心窗 `on_create` 灌了 total=20 / page-size=15 / current=1，随后动态建窗
+    /// 又跑一次 `build_widgets_for_view_sync`（二次整树重建）⇒ 新实例回到 DSL 初值，
+    /// 表现为「表格有行、分页条却只剩第 1 页 / 总条数不对」。本门禁钉住快照→回注全链。
+    #[test]
+    fn imperative_paging_state_survives_rebuild() {
+        let mut old = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        old.total = 20;
+        old.page_size = 15;
+        old.current = 2;
+        old.commit_snapshot(); // 业务写完、宿主已按旧值派发过一轮
+
+        let st = old.runtime_state_snapshot(&[]).expect("三项均无绑定，应全数认领");
+        let mut fresh = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        assert_eq!((fresh.total, fresh.page_size, fresh.current), (100, 10, 1), "新实例确实是 DSL 初值");
+        assert_eq!(fresh.page_count(), 10);
+
+        fresh.restore_runtime_state(st);
+        assert_eq!((fresh.total, fresh.page_size, fresh.current), (20, 15, 2));
+        assert_eq!(fresh.page_count(), 2, "总数与每页条数一起搬，页数才算得对");
+        assert!(
+            fresh.snapshot_diff().is_none(),
+            "回注不是用户交互，不得留下待派发的 diff（否则重建后首次点击会多派一次 @change）"
+        );
+    }
+
+    /// M69·H29：已写 `{{}}` 绑定的那一项归模型所有，不得认领进快照 —— 否则回注会用
+    /// 重建前的旧值盖掉绑定重放刚推下来的新值。逐项判据，不是「有一项绑定就整件放弃」。
+    #[test]
+    fn bound_paging_attrs_are_left_to_the_model() {
+        let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        pg.total = 20;
+        pg.page_size = 15;
+        pg.current = 2;
+
+        let all_bound = vec!["total".to_string(), "page-size".to_string(), "current".to_string()];
+        assert!(pg.runtime_state_snapshot(&all_bound).is_none(), "三项全绑定 ⇒ 整件无运行期态可搬");
+
+        // 只绑 total：另两项仍是命令式态，必须照搬
+        let st = pg
+            .runtime_state_snapshot(&["total".to_string()])
+            .expect("仍有未绑定项，应交载荷")
+            .downcast::<PaginationRuntimeState>()
+            .expect("载荷类型应为 PaginationRuntimeState");
+        assert!(st.total.is_none(), "total 已绑定，不认领");
+        assert_eq!(st.page_size, Some(15));
+        assert_eq!(st.current, Some(2));
+
+        // 回注到一件 total 已由绑定重放写成 999 的新实例：total 不被旧值覆盖
+        let mut fresh = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        fresh.total = 999;
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.total, 999, "模型刚推下来的值优先");
+        assert_eq!((fresh.page_size, fresh.current), (15, 2));
+    }
+
+    /// M69·H29：搬来的页码必须按**搬来的总数**夹取，且 total=0 的空态不得 panic
+    ///（与 M52·H12 的 `page_count()` 兜底同口径：至少 1 页）。
+    #[test]
+    fn restored_current_is_clamped_to_restored_total() {
+        let mut old = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        // 畸形态：末页被删空后业务留下越界页码（直写字段、未经 set_attr 夹取）
+        old.total = 0;
+        old.current = 7;
+        let st = old.runtime_state_snapshot(&[]).expect("无绑定，应交载荷");
+
+        let mut fresh = Pagination::new(0.0, 0.0, 1400.0, 40.0);
+        fresh.restore_runtime_state(st);
+        assert_eq!(fresh.total, 0);
+        assert_eq!(fresh.page_count(), 1, "空数据也得有一页");
+        assert_eq!(fresh.current, 1, "越界页码按搬来的总数夹回 1，而不是停在第 7 页");
+        assert!(fresh.snapshot_diff().is_none());
     }
 }

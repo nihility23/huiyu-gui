@@ -255,6 +255,22 @@ List 声明自己为**同源默认落点**，因此 DSL 只需一行 `draggable:
 - **无障碍**：默认 `role=list`；行项级语义未展开（超出 M33 最小集）。可写 `accessible-name`/`accessible-role`/`accessible-hidden`。
   见 [键盘焦点导航](focus_navigation.md)・[无障碍](accessibility.md)。
 
+## 命令式行集跨整树重建存活（M69·H29）
+
+经 `with_widget_by_id::<List, _>(id, |l| l.set_data(rows))`（或 `set_data_boxed`）灌入的行只活在组件实例里：
+DSL 没写 `data:` 绑定、模型里也没这份集合。整树重建（resize / DPI / 热重载，以及**动态建窗与原地导航
+在 `on_create` 之后的二次构建**）后新实例 `data` 为空 ⇒ **列表整块空白**（只剩 `empty-text` 提示）。
+
+现在 List 经 M41·R1 的运行期态自述钩子搬这份行集，口径与 [Table](table.md#命令式行集跨整树重建存活m69h29) 一致：
+
+- **只搬行集，不搬选中 / 悬停 / 待提交点击**：它们按行下标存，而上一节「行数变化即作废」是既有口径，
+  搬过去反而会把高亮串到别的行（回注走 `set_data_boxed`，行数变化时自然清掉这些态）。
+- **认领判据**：`data` 无 `{{}}` 绑定且非空；绑定列表归模型所有，重建路径会从 `view_ref` 重读推下来。
+- **回注守卫**：仅当新实例仍无行时才回灌（本钩子跑在数据 RE-SYNC 与绑定重放之后，模型新行优先）。
+
+门禁测试（`list::tests`）：`imperative_rows_survive_rebuild`、`bound_rows_are_left_to_the_model`、
+`empty_list_hands_over_nothing`。
+
 ## 相关组件
 
 - [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)

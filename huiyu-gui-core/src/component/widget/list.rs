@@ -1520,9 +1520,48 @@ impl List {
     }
 }
 
+/// M69·H29（advice §31 真机走查发现）：List 的运行期态快照载荷。
+///
+/// 只搬**命令式灌入的行集**：业务经 `with_widget_by_id::<List, _>(id, |l| l.set_data(rows))`
+/// 灌的行只活在组件实例里（DSL 无 `data:` 绑定、模型里也没这份集合），整树重建后新实例
+/// `data` 为空 ⇒ 列表整块空白（消息抽屉那一档）。选中/悬停不搬：它们按行下标存，而
+/// [`List::sync_row_state_after_reload`] 对「行数变化」的既有口径就是作废，搬过去反而会把高亮串到别的行。
+pub struct ListRuntimeState {
+    /// 命令式灌入的行集（`data` 无 `{{}}` 绑定且非空时才认领）。
+    pub rows: Vec<Box<dyn ListItemData>>,
+}
+
 impl Widget for List {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
+
+    // ===== M69·H29 运行期态自述：命令式行集跨整树重建存活 =====
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // 「已有 `{{}}` 通道者不认领」：绑定了 `data:` 的列表归模型所有，重建路径会从 view_ref
+        // 重读推下来，快照再搬一份旧行就可能盖掉模型刚推的新数据。空列表也不搬。
+        if bound_attrs.iter().any(|a| a == "data") || self.data.is_empty() {
+            return None;
+        }
+        Some(Box::new(ListRuntimeState {
+            rows: self.data.iter().map(|item| item.clone_box()).collect(),
+        }))
+    }
+
+    fn restore_runtime_state(
+        &mut self,
+        state: crate::component::widget::widget_trait::RuntimeState,
+    ) {
+        let Ok(st) = state.downcast::<ListRuntimeState>() else { return };
+        // 仅在新实例**仍无行**时回灌：本钩子跑在数据 RE-SYNC 与 `{{}}` 绑定重放**之后**，
+        // 绑定列表此刻已由模型推下新行，不得用重建前的旧行盖掉（与 Table 同口径）。
+        if self.data.is_empty() && !st.rows.is_empty() {
+            self.set_data_boxed(st.rows);
+        }
+    }
 
     // ===== M15 A3 拖拽行级能力：List 是行级拖拽源 + 行级落点 =====
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
@@ -2371,5 +2410,49 @@ mod tests {
 
         let list = list_from_dsl(r#"List { width: 300px height: 200px demo-when-empty: false }"#);
         assert!(!list.demo_when_empty, "显式 false 优先");
+    }
+
+    // ---- M69·H29（advice §31 真机走查发现）：命令式灌入的行集必须跨过整树重建存活 ----
+    //
+    // 缺陷原貌：消息抽屉的行经 `with_widget_by_id_in_view::<List, _>` 命令式灌入（DSL 无 `data:`
+    // 绑定、模型里也没这份集合），而 resize / 动态建窗都会再走一次整树重建 ⇒ 新实例零行、抽屉整块空白。
+
+    fn row_texts(list: &List) -> Vec<String> {
+        list.data.iter().map(|d| d.display_value()).collect()
+    }
+
+    #[test]
+    fn imperative_rows_survive_rebuild() {
+        let mut old = List::new(0.0, 0.0, 300.0, 200.0);
+        old.set_data(vec!["甲".to_string(), "乙".to_string()]);
+        let st = old.runtime_state_snapshot(&[]).expect("命令式行集在 ⇒ 交载荷");
+
+        let mut fresh = List::new(0.0, 0.0, 300.0, 200.0);
+        assert_eq!(fresh.item_count, 0, "重建后的新实例无行");
+        fresh.restore_runtime_state(st);
+        assert_eq!(row_texts(&fresh), vec!["甲".to_string(), "乙".to_string()], "行集按原序回来");
+        assert_eq!(fresh.item_count, 2, "行数口径与行集同源，命中/滚动条才不会错位");
+    }
+
+    #[test]
+    fn bound_rows_are_left_to_the_model() {
+        let mut old = List::new(0.0, 0.0, 300.0, 200.0);
+        old.set_data(vec!["旧".to_string()]);
+        assert!(
+            old.runtime_state_snapshot(&["data".to_string()]).is_none(),
+            "已绑 `data:` ⇒ 行集归模型，不认领"
+        );
+        // 回注侧的第二道守卫：新实例已有模型刚推下的行时，旧行不得盖掉它。
+        let st = old.runtime_state_snapshot(&[]).unwrap();
+        let mut fresh = List::new(0.0, 0.0, 300.0, 200.0);
+        fresh.set_data(vec!["新".to_string()]);
+        fresh.restore_runtime_state(st);
+        assert_eq!(row_texts(&fresh), vec!["新".to_string()], "模型行优先");
+    }
+
+    #[test]
+    fn empty_list_hands_over_nothing() {
+        let list = List::new(0.0, 0.0, 300.0, 200.0);
+        assert!(list.runtime_state_snapshot(&[]).is_none(), "空列表无态可搬，不多一次回注与标脏");
     }
 }
