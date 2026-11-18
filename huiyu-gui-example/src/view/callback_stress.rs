@@ -76,6 +76,12 @@ use huiyu_gui::huiyu_gui_macros::view;
 const AWAIT_MS: u64 = 300;
 /// `cb_burn` 的忙等时长（ms）：与「等」那侧同量级，两条读数才可直接对比。
 const BURN_MS: u64 = 200;
+/// `cb_burn` 实际忙等时长：`cb-hang` 验证 feature 下拉长到 3s，让三端都能稳定跨过
+/// 看门狗判死阈值（默认 18s 对移动端不现实，故同时压低阈值）。发布产物恒为 `BURN_MS`。
+#[cfg(feature = "cb-hang")]
+const BURN_ACTIVE_MS: u64 = 3_000;
+#[cfg(not(feature = "cb-hang"))]
+const BURN_ACTIVE_MS: u64 = BURN_MS;
 /// `order_text` 最多列出的序号个数（再多会撑爆一屏，且判读只需要前几十个）。
 const ORDER_MAX: usize = 40;
 /// `cb_chunked` 的总件数：**1 件 = 1ms 忙等**，故活儿总量与 ②⑤ 同为 200ms，三者可直接对比。
@@ -262,11 +268,11 @@ impl CallbackStress {
     async fn cb_burn(&mut self) {
         let t0 = Instant::now();
         let c0 = perf::cpu_us();
-        let stop = Duration::from_millis(BURN_MS);
+        let stop = Duration::from_millis(BURN_ACTIVE_MS);
         while t0.elapsed() < stop {
             std::hint::spin_loop();
         }
-        self.result_text = Self::verdict(&format!("② 忙等 {BURN_MS}ms（在烧）"), t0, c0);
+        self.result_text = Self::verdict(&format!("② 忙等 {BURN_ACTIVE_MS}ms（在烧）"), t0, c0);
         self.status_label = "② 忙等无法中途让出：四端都掉帧，出路只有 ⑤ 挪线程 / ⑥ 切片让出"
             .to_string();
     }

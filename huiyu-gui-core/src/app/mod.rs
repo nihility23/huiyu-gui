@@ -22,6 +22,9 @@ pub mod background_task;
 /// 回调并发调度器（Phase 2 · D1/D3/D4）：每视图一条 FIFO + 单在途任务，
 /// 把回调从「泵的 inline await」改成「UI 线程上的并发任务」，渲染因此不再等回调。
 pub(crate) mod callback_pump;
+/// 回调泵停摆看门狗（advice §37）：独立 OS 线程观察泵心跳，泵/UI 线程整体死时告警。
+/// 与 `callback_pump` 的泵内探针重查（不依赖 submit）合起来关掉「静默停摆」两格盲区。
+pub(crate) mod watchdog;
 /// 视图导航上下文（跨视图传值基座，M17 L8）：进程级 key→value 上下文袋，
 /// 供原地导航前写入、目标视图回读（消费式 `take` / 持久式 `get`）。
 pub mod nav_context;

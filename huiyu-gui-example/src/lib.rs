@@ -20,6 +20,17 @@ use huiyu_gui::core::theme::{light_theme, register_theme, set_theme_by_type, Col
 /// 而呈现近黑。"rose" 演示【Rust 侧扩展自定义主题】：以浅色为基准改几处关键色后按名注册，
 /// 运行时可用 `set_theme_by_name("rose")` 切换（见 launcher 视图的主题按钮）。
 fn configure(_app: &mut Application) {
+    // `cb-hang` 验证 feature：把看门狗判死阈值压到 1500ms，使 `cb_burn` 的 3s 忙等能被真实检出。
+    // 必须早于泵线程首轮（看门狗首次读阈值 Lazy），configure 正是这个时机。
+    #[cfg(all(feature = "cb-hang", not(target_arch = "wasm32")))]
+    {
+        // SAFETY: 启动装配期、事件循环尚未起，无并发读写 env。
+        unsafe { std::env::set_var("HYGUI_CB_DEADLOCK_MS", "1500") };
+        tracing::info!(
+            "cb-hang: HYGUI_CB_DEADLOCK_MS={:?}",
+            std::env::var("HYGUI_CB_DEADLOCK_MS")
+        );
+    }
     // 全局默认窗口图标（标题栏 / 任务栏）：此后凡 DSL 未声明 icon 的窗口都沿用此图标。
     Application::set_default_window_icon("assets/image/huiyu图标_深空蓝_透明底.png");
 

@@ -84,6 +84,21 @@ mod run_pub {
         // `tracing` 诊断输出被丢弃，真机卡顿/渲染耗时无从定位。
         super::logging::init();
 
+        // 临时目录归位：Android 上 `std::env::temp_dir()` 缺省指向 `/data/local/tmp` 之类的
+        // 应用无权写入的路径，任何「落盘旁路」（如看门狗 `huiyu-cb-deadlock-<pid>.txt`）都会
+        // 静默写失败（日志只剩 `<落盘失败>`）。这里把 `TMPDIR` 指到应用私有可写目录，
+        // 令 `temp_dir()` 在有 JNI 上下文之前就可用；必须早于事件循环构建。
+        if let Some(dir) = app.internal_data_path() {
+            let dir = dir.join("tmp");
+            if std::fs::create_dir_all(&dir).is_ok() {
+                // SAFETY: 启动装配期，事件循环与 UI 线程尚未起，无并发读写 env。
+                unsafe { std::env::set_var("TMPDIR", &dir) };
+                tracing::info!("android tmpdir -> {}", dir.display());
+            } else {
+                tracing::warn!("android tmpdir unavailable: {}", dir.display());
+            }
+        }
+
         // DPI 声明：Android 由系统上报真实 scale_factor，此调用为 no-op（保持与
         // 桌面成员调用点逐行同构）。
         super::dpi_awareness::set_process_dpi_aware();

@@ -168,6 +168,28 @@ pub fn stall_callback_us() -> u128 {
     stall_callback_ms().saturating_mul(1_000)
 }
 
+// ==================== 回调入口抓栈开关（advice §37 P1） ====================
+
+/// `HYGUI_CB_TRACE=1`：回调任务**每轮进入**时抓一次 `Backtrace`，停摆 dump 里附上
+/// 「卡住那一轮的入口栈」。
+///
+/// 为什么需要：P0 的探针只能指名 `handler`，用户 `while` 死循环卡在哪条调用链上仍看不出。
+/// 为什么**不是**「卡住时的当前栈」：外部线程抓一个静止线程的栈要平台 API（挂起/遍历），
+/// 跨平台且危险；入口栈是「本线程在进入这一轮时自抓」，代价可控。故它定位到
+/// `handler → invoke_callback → …` 这一层，而非卡住的最内帧。
+/// 成本：每轮一次 `force_capture`（毫秒级），故默认关闭、仅取证期打开。
+/// 与 [`enabled`] 无关（这是取证开关，不是 `HYGUI_PERF` 流水账门）；wasm 无 env 能力 ⇒ 恒 false。
+pub fn cb_trace() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let raw = std::env::var("HYGUI_CB_TRACE").ok();
+        #[cfg(target_arch = "wasm32")]
+        let raw: Option<String> = None;
+        matches!(raw.as_deref().map(str::trim), Some(v) if !v.is_empty() && v != "0")
+    })
+}
+
 // ==================== 回灌节流回退开关（M25·B4） ====================
 
 /// `HYGUI_SYNC_STRICT=1`：低频事件的收尾**一律全量回灌**，忽略视图侧脏字段集。

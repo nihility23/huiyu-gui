@@ -534,6 +534,8 @@ impl Application {
         }
         // M71·H31（advice §34 建议 2）：本轮收尾主动给回调任务一次 poll 窗口。
         Self::yield_to_callback_tasks().await;
+        // advice §37：刷泵心跳 + 节流做一次不依赖 submit 的停摆重查 + 惰性拉起外部看门狗。
+        crate::app::callback_pump::on_pump_round();
     }
 
     /// 泵尾让出：只在**确有回调积压**时把自己排到队尾，给 `spawn_ui` 出去的回调任务一个推进机会。

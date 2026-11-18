@@ -98,7 +98,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use once_cell::sync::Lazy;
@@ -236,9 +236,38 @@ struct State {
     /// 每视图回调任务的**阶段探针**（M71·H31，advice §34 建议 1）。只在有在途任务期间存在，
     /// 任务正常排空即移除（见 [`finish_task_in`]），不随导航次数增长。
     probes: HashMap<ViewId, Probe>,
+    /// 每视图的**合作式取消令牌**（advice §37 P2）。首次提交时建（false），取消时置 true。
+    /// 只在任务回到 [`take_next_in`] 检查点时才被读取——**不能中断正在同步执行的回调**，
+    /// 只止损【当前一轮跑完后】剩余的积压。排空/取消/注销时一并移除，不随导航增长。
+    cancels: HashMap<ViewId, Arc<AtomicBool>>,
 }
 
 static STATE: Lazy<Mutex<State>> = Lazy::new(|| Mutex::new(State::default()));
+
+// ========== advice §37 · 泵心跳与停摆看门狗 ==========
+//
+// §34 的自检寄生在 `submit`（有人点击才扫一眼探针），留下两格盲区：用户「点什么都没反应后
+// 停止点击」时无 submit ⇒ 免检；泵/UI 线程整体死（同步死循环 / `block_on` 被打死）⇒ submit
+// 根本不跑 ⇒ 全免检。这里补两格：
+// - 泵内探针重查（[`probe_stall_tick`]）：每轮泵消息节流扫一次，**不依赖 submit**（关缺口 1a）；
+// - 外部看门狗（[`crate::app::watchdog`]）：观察 [`HEARTBEAT`]，泵真死时告警（关缺口 1b）。
+// native 恒有 33ms `LoadingTick` 驱动泵 ⇒ 心跳只在泵真死时停摆，是可靠存活信号；
+// web 单线程下同步死循环连浏览器一起冻，结构性不可检（见 watchdog 模块头，不假装兜住）。
+
+/// 泵消息计数：每轮 `Application::handle_ui_message` 尾（经 [`on_pump_round`]）自增。
+static HEARTBEAT: AtomicU64 = AtomicU64::new(0);
+
+/// 上次泵内探针重查的时刻（ms since [`PROBE_START`]），节流用。
+#[cfg(not(target_arch = "wasm32"))]
+static LAST_PROBE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// 泵内探针重查的时间基准。
+#[cfg(not(target_arch = "wasm32"))]
+static PROBE_START: Lazy<std::time::Instant> = Lazy::new(std::time::Instant::now);
+
+/// 泵内探针重查的最小间隔（ms），~2 次/秒。
+#[cfg(not(target_arch = "wasm32"))]
+const PROBE_TICK_MS: u64 = 500;
 
 /// 取调度器状态锁。
 ///
@@ -248,6 +277,15 @@ fn state() -> MutexGuard<'static, State> {
     STATE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// [`state`] 的非阻塞版本（advice §37 P1a）：拿不到锁返回 `None` 而**不阻塞调用者**。
+///
+/// 唯一调用方是看门狗：泵若死在「持着 `STATE` 锁的同步循环」里，阻塞式 `state()` 会把看门狗
+/// 一起拖死（连告警都发不出）。这里失败即降级，绝不让观察者成为第二个受害者。
+#[cfg(not(target_arch = "wasm32"))]
+fn try_state() -> Option<MutexGuard<'static, State>> {
+    STATE.try_lock().ok()
 }
 
 /// 回调并发调度器（无实例：状态进程级，与 `VIEW_REGISTRY` 同款生命周期）。
@@ -310,6 +348,10 @@ struct Probe {
     /// 已完成的回调轮数。`rounds=0` 且已停留超阈 = 「起任务后首轮就没走完」，
     /// 与「跑了很久之后卡住」是两类病，必须在日志里分开。
     rounds: u64,
+    /// [`crate::common::perf::cb_trace`] 开启时，本轮回调**进入那一刻**抓的栈（P1b）。
+    /// 用于停摆 dump 里定位「卡住的这条调用链」，默认关闭故恒 None。
+    #[cfg(not(target_arch = "wasm32"))]
+    entry_bt: Option<String>,
     /// 上次停摆告警时刻（冷却，见 [`is_stalled`]）。
     warned: Option<crate::common::time_compat::Instant>,
 }
@@ -397,6 +439,134 @@ pub(crate) fn stall_line(rows: &[StallRow], focus: ViewId) -> String {
     out
 }
 
+/// 泵每轮收尾的唯一钩子（`Application::handle_ui_message` 尾调用）：刷心跳、按需做一次
+/// **不依赖 submit** 的停摆重查，并惰性拉起外部看门狗线程。
+///
+/// 常态成本：一次原子自增 + 一次毫秒差值比较；探针扫描被 [`PROBE_TICK_MS`] 节流到 ~2 次/秒。
+pub(crate) fn on_pump_round() {
+    HEARTBEAT.fetch_add(1, Ordering::Relaxed);
+    // 看门狗线程只在**泵已存活**（首个泵轮）之后起，它观察的是后续心跳。
+    crate::app::watchdog::ensure_started();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let now_ms = PROBE_START.elapsed().as_millis() as u64;
+        let last = LAST_PROBE_MS.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(last) >= PROBE_TICK_MS
+            && LAST_PROBE_MS
+                .compare_exchange(last, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            probe_stall_tick();
+        }
+    }
+}
+
+/// 泵内探针重查（关 advice §37 缺口 1a）：**不看是否有新 submit**，直接扫当前在途探针，
+/// 停留超阈即打一条 `callback.stall`。用户「停点后再无提交」时原自检完全免检，本函数补上。
+///
+/// 无用户焦点视图时，焦点取持有最久的那个（[`stalled_rows_in`] 已按 held 降序）。
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_stall_tick() {
+    let now = crate::common::time_compat::Instant::now();
+    let rows = {
+        let mut st = state();
+        if st.probes.is_empty() {
+            return;
+        }
+        stalled_rows_in(&mut st, now)
+    };
+    if rows.is_empty() {
+        return;
+    }
+    // 出锁后再打日志（与 submit 同约定：持锁格式化等于给停摆再加一个可能卡住的点）。
+    crate::common::perf::warn_mark(
+        "callback.stall",
+        crate::common::perf::stall_callback_us(),
+        &stall_line(&rows, rows[0].view_id),
+    );
+}
+
+/// 当前泵消息计数（供 [`crate::app::watchdog`] 采样）。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn heartbeat() -> u64 {
+    HEARTBEAT.load(Ordering::Relaxed)
+}
+
+/// 泵整体死时由看门狗拿去 dump 的现场快照：把当前 `probes / 队列深度` 拼成一行可 grep 正文。
+///
+/// P1a：改用 [`try_state`]——泵若死在持 `STATE` 锁的循环里，阻塞取锁会把看门狗也拖死。
+/// 拿不到锁就输出占位文本（本身即一条有价值的线索：泵可能正死在调度器锁上）。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn stalled_dump() -> String {
+    let st = match try_state() {
+        Some(st) => st,
+        None => return "state-locked(possible-owner-deadloop)".to_string(),
+    };
+    let now = crate::common::time_compat::Instant::now();
+    let rows: Vec<(ViewId, &'static str, u128, String, usize, u64, Option<String>)> = st
+        .probes
+        .iter()
+        .map(|(v, p)| {
+            (
+                *v,
+                p.phase.as_str(),
+                now.saturating_duration_since(p.since).as_millis(),
+                p.handler.clone(),
+                st.queues.get(v).map(|q| q.len()).unwrap_or(0),
+                p.rounds,
+                p.entry_bt.clone(),
+            )
+        })
+        .collect();
+    let queued_views = st.queues.len();
+    // 先把锁放下再拼字符串：entry_bt 可能很长，持锁格式化没必要地扩大锁窗口。
+    drop(st);
+    if rows.is_empty() {
+        return if queued_views == 0 {
+            "no-inflight-callbacks".to_string()
+        } else {
+            format!("queued-views={queued_views};no-probes")
+        };
+    }
+    let mut out = rows
+        .iter()
+        .map(|(v, ph, held, h, q, r, _)| {
+            format!("view={v};phase={ph};held={held}ms;handler={h};queued={q};rounds={r}")
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    // P1b：有入口栈的视图单独成段，把「卡住那一轮是从哪条调用链进来的」一并落盘。
+    for (v, _, _, h, _, _, bt) in rows.iter() {
+        if let Some(bt) = bt {
+            out.push_str(&format!("\n[entry-stack] view={v};handler={h}{}", truncate_bt(bt)));
+        }
+    }
+    out
+}
+
+/// 入口栈截断：落盘/进日志都要防一条几百行的栈把文件撑爆（保留前 48 行足够定位）。
+#[cfg(not(target_arch = "wasm32"))]
+fn truncate_bt(bt: &str) -> String {
+    const MAX_LINES: usize = 48;
+    let mut out = String::new();
+    for (i, line) in bt.lines().enumerate() {
+        if i >= MAX_LINES {
+            out.push_str("\n  ...（其余帧已省略）");
+            break;
+        }
+        out.push_str("\n  ");
+        out.push_str(line);
+    }
+    out
+}
+
+/// 看门狗判定「泵整体死」的纯函数内核（门禁直喂）：心跳计数自上次观察**未推进**且已静止
+/// `idle_ms` 达阈值 ⇒ 判死。心跳推进（哪怕很慢）恒为存活，绝不误报。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn beat_is_stale(prev_beat: u64, now_beat: u64, idle_ms: u128, threshold_ms: u128) -> bool {
+    prev_beat == now_beat && idle_ms >= threshold_ms
+}
+
 /// 标注本视图回调任务的当前阶段（阶段不变则不重置停留时长）。
 pub(crate) fn note_phase(view_id: ViewId, phase: Phase) {
     let mut st = state();
@@ -435,6 +605,8 @@ fn note_phase_in(
                     since: now,
                     handler: handler.unwrap_or_default().to_string(),
                     rounds: 0,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    entry_bt: None,
                     warned: None,
                 },
             );
@@ -449,6 +621,14 @@ fn note_phase_in(
 pub(crate) fn note_round_begin(view_id: ViewId, handler: &str) {
     let mut st = state();
     note_phase_in(&mut st, view_id, Phase::WaitViewLock, Some(handler));
+    // P1b：取证开关打开时刷新「本轮入口栈」——停摆时能把它连同 phase/handler 一起 dump。
+    // 默认关闭（`cb_trace()` 读 env 一次），故常态零成本。
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::common::perf::cb_trace() {
+        if let Some(probe) = st.probes.get_mut(&view_id) {
+            probe.entry_bt = Some(std::backtrace::Backtrace::force_capture().to_string());
+        }
+    }
 }
 
 /// 一轮回调结束（回调体 + 收尾三段全部跑完）。
@@ -574,6 +754,9 @@ impl CallbackScheduler {
         let (started, stalled) = {
             let mut st = state();
             let dropped = push(&mut st, view_id, item);
+            // P2：保证该视图有取消令牌（false）。令牌在排空/取消时移除，故新提交拿到的是新令牌；
+            // 已置位（看门狗刚取消）则保留 true，让「止损」先于本次新积压生效。
+            cancel_token_in(&mut st, view_id);
             if dropped > 0 {
                 tracing::warn!(
                     "callback_pump: view={view_id:?} 回调队列溢出，丢弃最旧 {dropped} 条（回调慢于事件产生速率）"
@@ -643,6 +826,7 @@ impl CallbackScheduler {
             st.queues.remove(&view_id);
             st.inflight.remove(&view_id);
             st.probes.remove(&view_id);
+            st.cancels.remove(&view_id);
         }
         // M23·G8-B：一并清掉该视图的在途后台任务归属与待取结果。不挂钩的后果是「导航走以后
         // 后台任务算完照样把 done 投给一个已注销的视图」，且侧表随导航次数无界增长
@@ -721,13 +905,52 @@ fn take_next(view_id: ViewId) -> Option<PendingCallback> {
 /// [`take_next`] 的纯逻辑内核：状态由调用方给出，便于单测直接喂一个本地 `State`
 /// （全局 `STATE` 只有在平台注入 TaskOps 槽后才会被写入，core 单测无从构造）。
 fn take_next_in(st: &mut State, view_id: ViewId) -> Option<PendingCallback> {
+    // P2·合作式取消：已取消 ⇒ 丢弃该视图剩余积压并回收全部记账，任务自然结束。
+    // ⚠ 只能止损【当前轮跑完后】的积压；若回调本身是同步死循环，本检查点根本到不了。
+    if st
+        .cancels
+        .get(&view_id)
+        .map(|t| t.load(Ordering::Relaxed))
+        .unwrap_or(false)
+    {
+        st.queues.remove(&view_id);
+        st.inflight.remove(&view_id);
+        st.probes.remove(&view_id);
+        st.cancels.remove(&view_id);
+        return None;
+    }
     let queue = st.queues.get_mut(&view_id)?;
     if let Some(item) = queue.pop_front() {
         return Some(item);
     }
     st.queues.remove(&view_id);
     st.inflight.remove(&view_id);
+    st.cancels.remove(&view_id);
     None
+}
+
+/// 取（必要时建）某视图的取消令牌；未取消时恒为 `false`。提交路径用它保证「每个在途视图都有
+/// 一块可被置位的令牌」；处理时自动移除，因此下一次提交拿到的是新鲜令牌。
+fn cancel_token_in(st: &mut State, view_id: ViewId) -> Arc<AtomicBool> {
+    st.cancels
+        .entry(view_id)
+        .or_insert_with(|| Arc::new(AtomicBool::new(false)))
+        .clone()
+}
+
+/// 看门狗专用：尽力取消全部在途视图的后续积压（advice §37 P2）。拿不到 `STATE` 锁就
+/// 放弃——泵可能正死在持锁循环里，阻塞会连看门狗一起拖死（与 [`try_state`] 同一条铁律）。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cancel_all_best_effort() -> usize {
+    match try_state() {
+        Some(st) => {
+            for token in st.cancels.values() {
+                token.store(true, Ordering::Relaxed);
+            }
+            st.cancels.len()
+        }
+        None => 0,
+    }
 }
 
 /// 视图级任务主体：串起「该视图从入队到清空」的全部回调轮次。
@@ -1239,6 +1462,8 @@ mod tests {
             since: back(held_ms),
             handler: handler.to_string(),
             rounds,
+            #[cfg(not(target_arch = "wasm32"))]
+            entry_bt: None,
             warned: warned_ago_ms.map(back),
         }
     }
@@ -1405,6 +1630,119 @@ mod tests {
         assert_ne!(p.since, since, "换阶段必须重开计时");
         assert_eq!(p.phase, Phase::InCallback);
         assert_eq!(p.rounds, 0, "轮次只在一轮结束时自增，与阶段标注无关");
+    }
+
+    /// advice §37 缺口 1b：看门狗「泵整体死」判据——心跳不推进且静止达阈值才判死；推进即存活。
+    #[test]
+    fn beat_is_stale_only_when_frozen_past_threshold() {
+        assert!(beat_is_stale(10, 10, 3_000, 2_500), "心跳静止超阈应判死");
+        assert!(!beat_is_stale(10, 10, 1_000, 2_500), "未到阈值不得误报");
+        assert!(!beat_is_stale(10, 11, 9_999, 2_500), "心跳推进恒为存活，不误报");
+    }
+
+    /// advice §37 缺口 1a：泵内探针重查**不依赖 submit**——无任何入队/提交，仅一条在途探针
+    /// 停留超阈，也应被重查出来（「用户停点后自检免检」那一格的逻辑内核）。
+    #[test]
+    fn probe_rescan_reports_held_without_any_submit() {
+        let mut st = State::default();
+        let th = crate::common::perf::stall_callback_ms();
+        let now = Instant::now();
+        // 只有一条在途探针，**不** push 任何队列项：模拟「用户已停止点击」。
+        st.inflight.insert(80);
+        st.probes.insert(80, probe_at(now, Phase::InCallback, th + 1_000, "on_click", 0, None));
+        let rows = stalled_rows_in(&mut st, now);
+        assert_eq!(rows.len(), 1, "无 submit 也应重查出停摆（缺口 1a 的核心）");
+        assert_eq!(rows[0].view_id, 80);
+        assert_eq!(rows[0].phase, "in-callback");
+        assert!(stalled_rows_in(&mut st, now).is_empty(), "命中即记冷却，重查不得重复刷屏");
+    }
+
+    /// advice §37 P2：合作式取消在「下一条」检查点生效——丢弃剩余积压、回收全部记账，
+    /// 下一次提交自会重建令牌（因此不会把“取消”永久留在视图上）。
+    #[test]
+    fn cancel_drops_backlog_and_clears_all_bookkeeping() {
+        let mut st = State::default();
+        let vid = 81;
+        st.inflight.insert(vid);
+        push(&mut st, vid, item("a", EventType::Click, 7, 0));
+        push(&mut st, vid, item("b", EventType::Click, 7, 1));
+        st.probes.insert(vid, probe_at(Instant::now(), Phase::InCallback, 0, "a", 0, None));
+        // 建令牌并置取消（等价于看门狗 cancel_all 的逐视图效果）。
+        cancel_token_in(&mut st, vid).store(true, Ordering::Relaxed);
+
+        assert!(take_next_in(&mut st, vid).is_none(), "取消后不得再取下一条");
+        assert!(!st.inflight.contains(&vid), "取消须清在途标记");
+        assert!(!st.probes.contains_key(&vid), "取消须回收探针");
+        assert!(!st.queues.contains_key(&vid), "取消须丢弃剩余积压");
+        assert!(!st.cancels.contains_key(&vid), "取消令牌一并回收");
+    }
+
+    /// 端到端（仅手动）：看门狗能检出「泵心跳静止」并落盘带探针的工件（P0 检测 + P1c）。
+    ///
+    /// 与单测的区别：这里**真起** `huiyu-cb-watchdog` 线程、真读 env、真写 `%TEMP%` 文件，
+    /// 验证的是「停摆发生时机制真的在工作」而不是「纯函数判对了」。
+    /// 运行：
+    ///   cargo test -p huiyu-gui-core --lib -- --ignored --nocapture watchdog_e2e_writes_artifact
+    ///
+    /// 不测 abort（会杀整个测试进程）与 probe_stall_tick（需真实泵，逻辑已由
+    /// `probe_rescan_reports_held_without_any_submit` 覆盖）。
+    #[test]
+    #[ignore = "起常驻看门狗线程 + sleep，仅手动端到端验证"]
+    fn watchdog_e2e_writes_artifact() {
+        // 阈值调小到 400ms；必须在看门狗线程首次读 DEADLOCK_MS 之前设。
+        // SAFETY: 本测试为 `#[ignore]` 手动单跑（过滤器只命中它），进程内无其它测试并发读写该 env。
+        unsafe { std::env::set_var("HYGUI_CB_DEADLOCK_MS", "400") };
+
+        // 模拟「泵卡在回调里」：塞一条在途探针，之后**不再**推进心跳（不调 on_pump_round）。
+        {
+            let mut st = state();
+            st.inflight.insert(9001);
+            st.probes.insert(
+                9001,
+                Probe {
+                    phase: Phase::InCallback,
+                    since: crate::common::time_compat::Instant::now(),
+                    handler: "e2e_deadloop".to_string(),
+                    rounds: 0,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    entry_bt: None,
+                    warned: None,
+                },
+            );
+        }
+
+        crate::app::watchdog::ensure_started();
+        // 采样 500ms + 阈值 400ms ⇒ 1.5s 内必触发一次。
+        std::thread::sleep(std::time::Duration::from_millis(1_500));
+
+        let path = std::env::temp_dir().join(format!("huiyu-cb-deadlock-{}.txt", std::process::id()));
+        let body = std::fs::read_to_string(&path).expect("看门狗应已落盘工件");
+        assert!(body.contains("huiyu-gui callback deadlock dump"), "工件正文头缺失:\n{body}");
+        assert!(body.contains("view=9001"), "工件应含卡住的视图探针:\n{body}");
+        assert!(body.contains("handler=e2e_deadloop"), "工件应含 handler 名:\n{body}");
+        assert!(body.contains("phase=in-callback"), "工件应含阶段:\n{body}");
+
+        // 清理：移除测试探针并删工件，不污染同进程后续。
+        {
+            let mut st = state();
+            st.inflight.remove(&9001);
+            st.probes.remove(&9001);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// P1a：泵若死在「持着调度器锁」的循环里，看门狗 dump 不得阻塞，而是降级成占位文本。
+    #[test]
+    fn stalled_dump_degrades_when_state_lock_is_held() {
+        let guard = state(); // 本线程持锁，模拟「泵死在持锁循环」
+        // std::sync::Mutex 的 try_lock 对「已被任何线程（含自己）持着」都返回 Err，
+        // 故这里一定走降级分支，而不会阻塞。
+        assert_eq!(
+            stalled_dump(),
+            "state-locked(possible-owner-deadloop)",
+            "拿不到 STATE 锁时必须降级，绝不能让看门狗跟着卡死"
+        );
+        drop(guard);
     }
 
     /// 泵尾让出的判据：只看「队列里是否还躺着东西」，常态（无积压）一律不让出。

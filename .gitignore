@@ -6,3 +6,4 @@ target
 /.trae/documents/input-property-enhancement.md
 /.trae/documents/select-filterable.md
 *.ps1
+*.py
