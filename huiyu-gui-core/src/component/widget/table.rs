@@ -120,6 +120,25 @@ fn try_get_field_from_any(any: &dyn std::any::Any, field_name: &str) -> Option<S
     }
 }
 
+/// advice §40：判断整串是否恰为**一个裸 `$字段` token**（形如 `^\$[A-Za-z_][A-Za-z0-9_]*$`）。
+///
+/// 只有这种「整串就是一个取值占位符」的写法才当作疑似写错的绑定来告警；散文里的
+/// `$100`、`降价 $5` 这类混合文本不匹配，避免误报。
+fn is_bare_dollar_token(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some('$') => {}
+        _ => return false,
+    }
+    match chars.next() {
+        // 首字符须字母或下划线（排除 `$100`）
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    // 其余字符须全部为标识符字符，且不得有空白/标点等
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// 从 &dyn Any 克隆为 Box<dyn Any>（保留实际类型，用于 AnyTableItemData::clone_any）
 fn try_clone_from_any(any: &dyn std::any::Any) -> Option<Box<dyn std::any::Any + Send + Sync>> {
     let type_id = any.type_id();
@@ -2351,8 +2370,61 @@ impl Table {
             }
         }
 
+        // advice §40 建议 1：单元格也支持 `$field` 取值（与 List/Tree 的 resolve_dollar_fields 同一语法），
+        // 消除「按组件类型猜语法」的坑。内置 `$index/$key/$name` 已在上面整体替换，此处只处理剩余 `$ident`。
+        result = self.resolve_dollar_fields(&result, index, row_data);
+
+        // advice §40 建议 2：能被用户读出来的字符串一定是错的。若整串恰为裸 `$字段` 且仍未能解析
+        // （即该 `$字段` 不是本行的真实字段），说明写错了取值语法/字段名——以前静默原样画上屏。
+        // 本求值每帧都跑，故仅在 **debug 构建**里 warn! 并渲染成 `[bad: $字段]`（开发期肉眼可见、
+        // 可被自动化断言）；release 只保留建议 1 的 `$field` 正常解析，不逐帧刷日志、不改可见结果。
+        #[cfg(debug_assertions)]
+        if is_bare_dollar_token(&result) {
+            tracing::warn!(
+                "advice §40: Table 单元格 `$` 取值未解析（字段不存在或非取值语法），原样上屏: raw={:?} -> {:?}",
+                text, result
+            );
+            result = format!("[bad: {}]", result);
+        }
+
         result
     }
+
+    /// 把 `字段`-token（`$ident`）逐字节扫描替换为行数据字段值；非字段字面文本（如 `$100`、
+    /// 未命中的 `$price`）原样保留，逻辑与 List/Tree 的 `resolve_dollar_fields` 一致。
+    fn resolve_dollar_fields(&self, text: &str, index: usize, row_data: &dyn TableItemData) -> String {
+        let bytes = text.as_bytes();
+        let mut result = String::with_capacity(text.len());
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'$' {
+                // 标识符首字符须为字母/下划线（排除 `$100` 这类字面数字），后续字母/数字/下划线均可。
+                let mut j = i + 1;
+                if j < bytes.len() && (bytes[j].is_ascii_alphabetic() || bytes[j] == b'_') {
+                    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                        j += 1;
+                    }
+                    let name = &text[i + 1..j];
+                    if let Some(value) = self
+                        .edit_overrides
+                        .get(&(index, name.to_string()))
+                        .cloned()
+                        .or_else(|| row_data.get_value(name))
+                    {
+                        result.push_str(&value);
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+            // 按字符推进，避免多字节 UTF-8 切分 panic
+            let ch = text[i..].chars().next().unwrap();
+            result.push(ch);
+            i += ch.len_utf8();
+        }
+        result
+    }
+
 
     /// 计算 HLayout 行模板（`TableRowLayout`）中每个子组件的水平位置和宽度。
     ///
@@ -2717,13 +2789,27 @@ impl Table {
             // 也搜不到），排障与自动化只能靠截图。补上同一格式的一行：坐标为屏幕逻辑像素，
             // 与 [`cell_rect`](Self::cell_rect) / 命中测试同一坐标系，可直接拿去点。
             // `text` 取模板里的**原始声明串**（含 `{{}}`/`$` 占位），解析后的值由行数据反推。
+            // advice §40 建议 3：同时输出求值后的文本（仅在与原文不同时附上），使日志可用于判断
+            // 绑定是否真的生效——此前只打模板原文，既不能证明解析成功也不能证明失败。
+            let raw_decl = Self::template_child_text(child);
+            let resolved_decl = match child.tag.as_str() {
+                "Label" | "Text" | "Button" =>
+                    self.resolve_template_with_data(&raw_decl, index, key, display_value, row_data),
+                _ => raw_decl.clone(),
+            };
+            let resolved_suffix = if raw_decl != resolved_decl {
+                format!(" resolved='{}'", resolved_decl)
+            } else {
+                String::new()
+            };
             tracing::debug!(
-                "Table::render_cell_child called: {} id='{}' row={} col={} tag='{}' child_id='{}' x={:.1} y={:.1} w={:.1} h={:.1} text='{}'",
+                "Table::render_cell_child called: {} id='{}' row={} col={} tag='{}' child_id='{}' x={:.1} y={:.1} w={:.1} h={:.1} text='{}'{}",
                 crate::ui::widget_factory::render_scope_tag(),
                 self.id, index, col_index, child.tag,
                 Self::template_child_id(child),
                 cx, cy, cw, ch,
-                Self::template_child_text(child)
+                raw_decl,
+                resolved_suffix
             );
             match child.tag.as_str() {
                 "Label" | "Text" => {
@@ -7771,5 +7857,50 @@ mod text_select_tests {
             Some("ABCDEFGH"),
             "A 通道模板里的表格文本应能被宿主代转划选出来"
         );
+    }
+
+    /// advice §40：一个带具名字段的行数据，用来验证 `$field` / `{{field}}` 两种语法在表单元格都可用。
+    #[derive(Clone)]
+    struct DollarRow;
+    impl TableItemData for DollarRow {
+        fn key(&self) -> String { "k".to_string() }
+        fn get_value(&self, f: &str) -> Option<String> {
+            match f {
+                "op1" => Some("判诊".to_string()),
+                "count" => Some("3".to_string()),
+                _ => None,
+            }
+        }
+        fn display_value(&self) -> String { "D".to_string() }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> { Box::new(DollarRow) }
+        fn clone_box(&self) -> Box<dyn TableItemData> { Box::new(DollarRow) }
+    }
+
+    /// advice §40 建议 1：Table 单元格现在同时认 `$field`（与 List/Tree 同语法）与 `{{field}}`；
+    /// 建议 2 判据：散文里的 `$100`、非字段字面文本不得被误当占位符解析。
+    #[test]
+    fn cell_template_supports_dollar_field_and_braces() {
+        let t = Table::new(0.0, 0.0, 400.0, 300.0);
+        let row = DollarRow;
+        // $field 与 {{field}} 均解析到行数据字段值
+        assert_eq!(t.resolve_template_with_data("$op1", 0, "k", "D", &row), "判诊");
+        assert_eq!(t.resolve_template_with_data("{{op1}}", 0, "k", "D", &row), "判诊");
+        // 内置变量仍走原路径
+        assert_eq!(t.resolve_template_with_data("$index", 7, "k", "D", &row), "7");
+        // 混合文本中的 `$count` 也被替换
+        assert_eq!(t.resolve_template_with_data("共 $count 条", 0, "k", "D", &row), "共 3 条");
+        // `$100`（数字开头）不是字段，原样保留（不误报、不误替换）
+        assert_eq!(t.resolve_template_with_data("价格 $100", 0, "k", "D", &row), "价格 $100");
+    }
+
+    /// advice §40 判据：`is_bare_dollar_token` 只对「整串恰为一个 `$ident`」为真，混合文本/数字开头为假。
+    #[test]
+    fn bare_dollar_token_predicate() {
+        assert!(is_bare_dollar_token("$op1"));
+        assert!(is_bare_dollar_token("$a_b2"));
+        assert!(!is_bare_dollar_token("$100"), "数字开头不是合法标识符");
+        assert!(!is_bare_dollar_token("共 $count 条"), "含前后文本不算裸 token");
+        assert!(!is_bare_dollar_token(""), "空串");
+        assert!(!is_bare_dollar_token("$"), "只有 $ 无字段名");
     }
 }

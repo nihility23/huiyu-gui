@@ -2238,12 +2238,11 @@ impl Application {
 
         let new_width = logical_width as u32;
         let new_height = logical_height as u32;
-
         // 尺寸/DPI 必须写入全局 VIEW_REGISTRY（见 update_view_window_size 注释）：
         // 原先经 get_view_registry() 拿到的一次性克隆里赋值，build_widgets_for_view_sync
         // 随后仍会从全局读到旧宽度并把 widget_registry.window_width 覆盖回旧值，
         // 导致最大化后滚动条“外挂”位置停在旧窗口右边缘（视觉上落在中间区域）。
-        let Some((old_width, old_height, components)) =
+        let Some((old_width, old_height, mut components)) =
             WidgetFactory::update_view_window_size(view_id, new_width, new_height, scale_factor) else { return };
 
         // 窗口大小未实际变化时，跳过昂贵的整树重建，避免 TabControl 等内部状态丢失导致布局抖动。
@@ -2267,6 +2266,15 @@ impl Application {
         let anchors = WidgetFactory::persistent_anchors_for(Some(window_id), view_id);
 
         if size_changed {
+            // advice §41（框架侧建议 2）：resize 的整树重建从不走 `apply_layout_bindings` 那条
+            // 「解析布局绑定 → 写回具体值 → 重排」的反应式通道，直接拿 `view_info.components` 重建。
+            // 若上一次该通道从未跑过（或模型在两次事件之间才变），`hidden: {{表达式}}` 仍是未解析
+            // `Expression`，`is_hidden_component` 判不出隐藏 ⇒ 互斥分支（四张 `hidden: {{appt_tab != N}}`
+            // 的表）在最小化→还原后整屏同显。这里在 locate **之前**复用与 NavigateToView 同一套
+            // RE-SYNC 清单（同 `layout_bindings` / `eval_binding_expr` / `substitute_layout_attrs`），
+            // 把布局绑定按当前模型解析回具体值，隐藏件即在几何阶段被截断为零尺寸。
+            WidgetFactory::resolve_layout_bindings_for_rebuild(view_id, &mut components);
+
             // 有常驻层：内容按合成可用区（多边/角落叠加）定位再平移让位，两层矩形不相交。
             // M18·E1：改用 LayerAnchor 集合，四边条带（Edge）与占用型角落（Corner）统一内缩。
             let new_layouts = if anchors.is_empty() {

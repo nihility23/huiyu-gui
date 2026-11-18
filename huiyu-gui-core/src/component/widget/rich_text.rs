@@ -1508,6 +1508,8 @@ impl RichEditor {
             self.cursor_visible.set(true);
             self.cursor_blink_counter.set(0);
         } else {
+            // advice §39：失焦先上屏 IME 合成串，避免「灰字幽灵 + 模型为空」（与 Input 同口径）。
+            self.finalize_ime_preedit(true);
             self.cursor_visible.set(false);
         }
     }
@@ -2449,6 +2451,22 @@ impl RichEditor {
             else { self.insert_char(c); }
         }
         self.ime_preedit = None;
+    }
+
+    /// advice §39：失焦 / 回调派发前对 IME 合成串做收尾（语义与 [`Input::finalize_ime_preedit`] 一致）。
+    /// 幂等：`take()` 令重复调用第二次即空转。返回是否曾有非空合成串（据此标脏 / 重绘）。
+    pub fn finalize_ime_preedit(&mut self, commit: bool) -> bool {
+        let preedit = match self.ime_preedit.take() {
+            Some(p) if !p.is_empty() => p,
+            _ => return false,
+        };
+        if commit && !self.is_readonly {
+            for c in preedit.chars() {
+                if c == '\n' || c == '\r' { self.insert_newline(); }
+                else { self.insert_char(c); }
+            }
+        }
+        true
     }
 
     pub fn handle_key(&mut self, key: &str, mods: KeyMods) -> bool {
