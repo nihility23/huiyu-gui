@@ -50,6 +50,9 @@ pub mod rail;
 pub mod rail_overlay_demo;
 // 「回调不阻塞 UI 渲染」四端统一验收夹具（Phase 0 起建，逐阶段加读数）
 pub mod callback_stress;
+// M72·G5：`HYGUI_CALLBACK_GATE=fail` 的无人值守回放页（Window 根，拿 --hy-start-view 直落；
+// 抽干后自行 exit，供 scripts/verify_cb_gate.ps1 连跑）
+pub mod cb_gate_replay;
 // M67·H27（advice §31）窗级模态实机页：父视图（五种声明形态 + 拦截判据 + 结果回抛读数）
 pub mod modal_window;
 // M67·H27（advice §31）窗级模态实机页：子窗三页（DSL 声明 / owner 未命中 / 未声明模态的对照窗）

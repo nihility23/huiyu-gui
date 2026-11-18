@@ -1485,6 +1485,31 @@ impl WidgetRegistry {
             Err(_) => false,
         }
     }
+    /// 宿主存活判定（M78·H39，供 `end_host_scope` 决定子件已展开面板的去留）：
+    /// 模态宿主（Dialog/Drawer/FloatLayout）按 `is_visible`；其余宿主（TabControl 等
+    /// 常驻容器）仍在主表即视为存活——页内 Select/DatePicker 展开的面板不能因宿主
+    /// 非模态而被误注销。
+    fn host_alive_for_children(&self, id: u64) -> bool {
+        let Some(wptr) = self.widgets.get(&id) else {
+            return false;
+        };
+        match wptr.lock() {
+            Ok(w) => {
+                use crate::component::widget::{dialog::Dialog, drawer::Drawer, float_layout::FloatLayout};
+                if let Some(d) = w.as_any().downcast_ref::<Dialog>() {
+                    return d.is_visible;
+                }
+                if let Some(d) = w.as_any().downcast_ref::<Drawer>() {
+                    return d.is_visible;
+                }
+                if let Some(f) = w.as_any().downcast_ref::<FloatLayout>() {
+                    return f.is_visible;
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
 
     /// 依据各浮层宿主当前 `is_visible` 状态**协调**模态栈。
     ///
@@ -2849,6 +2874,32 @@ impl WidgetRegistry {
                 return Some(sid);
             }
         }
+                // M78·H39：常驻容器宿主（TabControl 等主表件，不在 Overlay 层注册）兜底。
+        // 页内子件命中时同样进入宿主作用域，让通用链（弹层臂 / active-group 单选）
+        // 服务页内子件。Overlay 宿主与不可见模态宿主跳过，避免双路径与误命中。
+        for (hid, wptr) in self.widgets.iter() {
+            if self.overlay_entries.iter().any(|e| e.source_id == *hid) {
+                continue;
+            }
+            if !self.host_alive_for_children(*hid) {
+                continue;
+            }
+            let Ok(w) = wptr.lock() else {
+                continue;
+            };
+            if w.host_content_children().is_empty() {
+                continue;
+            }
+            let hit = if content {
+                w.host_content_hit(x, y)
+            } else {
+                w.host_panel_contains(x, y)
+            };
+            if hit {
+                tracing::debug!("M78·H39 resident host scope fallback hit id={}", hid);
+                return Some(*hid);
+            }
+        }
         None
     }
 
@@ -2951,7 +3002,7 @@ impl WidgetRegistry {
             // 查不到、根本画不出来（无害但无效），改为置 overlay_dirty 重绘那一层即可（不重注册，避免条目抖动）。
             self.overlay_dirty = true;
         }
-        let host_alive = self.modal_host_is_visible(host_id);
+        let host_alive = self.host_alive_for_children(host_id);
         for (id, ptr) in &children {
             let entry_present = self.overlay_entries.iter().any(|e| e.source_id == *id);
             if entry_present && host_alive {
@@ -3058,7 +3109,7 @@ impl WidgetRegistry {
             })
             .collect();
         for hid in hosts {
-            if !self.modal_host_is_visible(hid) {
+            if !self.host_alive_for_children(hid) {
                 self.purge_host_child_overlays(hid);
             }
         }
@@ -6249,6 +6300,10 @@ impl WidgetRegistry {
                                     }
                                 }
                                 TabStripAction::Ignored => {
+                                    // M78·H39：本 Tab 已进入宿主作用域时，页内子件已由通用链（含 Select/DatePicker 臂与
+                                    // active-group 单选）处理完毕；再走 handle_content_click 会把同一次点击双发（@click 两次、
+                                    // 弹层臂重复注册）。此处直接跳过内容转发，标签条命中不受影响（strip 点击不进入作用域）。
+                                    if !self.is_scope_host(*id) {
                                     // 点击内容区：先试本 Tab 的分栏路由（主/副栏各自命中与滚动折算），
                                     // 未命中处理器则仍把点击交内容组件自理（与历史行为一致）
                                     if let Some(handler_name) = tab.handle_content_click(x, y) {
@@ -6259,6 +6314,7 @@ impl WidgetRegistry {
                                                 .with_value(handler_name);
                                             events.push(event);
                                         }
+                                    }
                                     }
                                     // M15·C2：页内 Code 按下起拖选——登记本 Tab 为拖拽目标，
                                     // 后续移动经快速路径转发页内拖选（与 Table 内滚条拖拽同法）。

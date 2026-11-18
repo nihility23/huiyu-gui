@@ -19,7 +19,10 @@
 > 见下文 [M42](#m42--集合回灌节流改惰性-opt-inp1已完成2026-11-15-交付-t1t4余实机走查)）、
 > **M43 · Dropdown 下拉菜单**（P2，**2026-11-16** 交付 D1-D7 一期并归档主体，D4 两处半成品与 7 条偏差
 > 留在本文件，见下文 [M43](#m43--dropdown-下拉菜单p2进行中)）。
-> **依维护规则第 4 条：已完成正文一律移入归档、`[~]` 真机待验项一律留在本文件** ⇒ 上述九条均已把
+> **M71 / M72 · 回调停摆与回调阻塞**（P1，**2026-11-18** 全平台复测全过后**已关闭并整章归档**：
+> 自检与在途兜底见 [M71 归档](RoadmapFinished.md#m71--回调停摆自检与在途兜底p1已关闭2026-11-18-全平台复测全过)，
+> 根治层见 [M72 归档](RoadmapFinished.md#m72--回调阻塞根治p1已关闭2026-11-18-三端复测全过)）。
+> **依维护规则第 4 条：已完成正文一律移入归档、`[~]` 真机待验项一律留在本文件** ⇒ 上述各条均已把
 > 「交付明细 / 判据实测 / 偏差登记」搬入 [RoadmapFinished.md](RoadmapFinished.md)，本文件各章只留
 > 触发来源、未完成 `[ ]` 项、`[~]` 实机项与「边界与不做」，并在章内「交付记录归档」指针处给出对应归档章。
 > P0–P3 全档 + 布局能力已按用户指示整批登记为
@@ -976,85 +979,20 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M71 · 回调停摆自检与在途兜底（P1）——进行中（代码 + 门禁 + 桌面真机 2026-11-17，余业务侧 §34 现场复测与另三端）
+## M71 · 回调停摆自检与在途兜底（P1）——已关闭（2026-11-18 全平台复测全过）
 
-> **触发来源**：外部业务仓 `ecg-mis` 台账 **advice §34**（「运行期回调任务集体停摆：渲染/输入同步链照常，
-> 所有视图的异步回调全灭」）。编号续 advice 批次的 M/H 序列取 **M71·H31**（M70 已被表格划选占去）。
-> 业务台账该节已随本轮整节迁至 `advice-finished.md` §34，节顶 ✅ 块含四条建议的逐条对账与日志三条读法。
-> **一句话目标**：把「静默死亡」做成**可诊断**，同时修掉两条**确凿缺陷**（`inflight` 漏清、`spawn` 失败丢任务）。
-> **优先级依据**：P1 —— 不是新能力面，而是「重启才好」的不响应类事故，且原有日志无法定位。
->
-> **定案口径（不复现就不猜根因）**：台账取证 5 自陈「纯饿死模型有自洽性疑点」——已核
-> `LoadingTick`（33ms）与回调任务同在 `huiyu-ui-loop` 那条 `new_current_thread` Runtime 上（
-> `platform-desktop/src/lib.rs` 的 `executor.spawn`），现场日志里定时器照跳 ⇒ **「spawn 任务整体不被轮询」
-> 被推翻**，真因收敛到「卡在某个 await」或「`inflight` 漏清后该视图只入队」两类。本轮因此**只交付
-> 可观测性 + 两条兜底修复**，不谎称已定案根因。
+> **整章已归档** → **[RoadmapFinished · M71](RoadmapFinished.md#m71--回调停摆自检与在途兜底p1已关闭2026-11-18-全平台复测全过)**。
+> 一句话：阶段探针 / 停摆自检 / 在途兜底 / 泵尾让出四件交付；2026-11-18 桌面 + Android + Web 复测均无停摆，
+> iOS 仅打包未运行（边界，见归档「边界与不做」）。
 
-**已交付**（实现细节回写 `ReadMe.md §6.12.10 停摆自检与在途兜底（M71·H31）`）
+---
 
-- [x] **建议 1·阶段探针**（`callback_pump::Phase` / `Probe` / `note_phase`）：`spawned` → `wait-view-lock`
-  → `in-callback`（用户代码）→ `in-replay` / `in-data-sync` / `in-redraw`（框架收尾三段）→ `draining`；
-  同阶段重复标注**不**重置停留起点，探针只在有在途任务期间存在（排空 / `forget` 即回收，不随导航增长）。
-- [x] **建议 4·停摆自检**（`CallbackScheduler::submit`）：提交事件时扫一遍探针，停留超
-  `HYGUI_PERF_STALL_CB`（默认 3000ms）即打 `perf|callback.stall`（**warn 级、不受门控**），快照带
-  `phase=/held=/handler=/queued=/rounds=`，跨视图同卡追加 `;also-stuck=[…]`；`STALL_REARM_MS` 10s 冷却不刷屏。
-  刻意寄生在**提交路径**而非常设定器：本模块因 `task_local!` 不做 `tokio_with_wasm` 重定向而起不了定时器。
-- [x] **建议 3·在途兜底**（`InflightGuard` 挂 `Drop`）：panic / 取消 / 正常跑完三种死法都经过它；
-  队列非空却退出 ⇒ `error!` 点名 handler 与 phase，并**先原子认领**（`claim_backlog`）再补一个排水任务。
-- [x] **兜底第二颗：`spawn_ui` 失败不再丢任务**：条目一律留在队列里由 `run_view_queue` 自取（原写法
-  把首条 move 进 future，一旦投递失败就再也摸不到），失败即 `undo_claim_in` 反认领 ⇒ 下次提交能重新起任务。
-- [x] **建议 2·轮询时机验证 + 泵尾让出**（`Application::yield_to_callback_tasks`）：有积压时泵每轮末尾
-  显式 `yield_now`（`has_backlog` 为假时零成本），不再把「回调被轮询」寄托在「泵恰好 park 在 `recv()`」。
-  **仅 native**：web 侧一条消息就是一个浏览器事件、处理完必然 park，而 `yield_now` 走 `setTimeout(0)`
-  会把定时器钳位请进泵循环 ⇒ 不强行接线把未知代价带上线。
-- [x] **等锁读数**（`perf|callback.lockwait`）：`invoke_callback` 量「等 `view_ref` 锁」与「跑回调体」两笔分开，
-  「在等 vs 在烧」第一次可直接区分（与停摆自检共用一个阈值旋钮才对得上账）。
-- [x] **门禁**：`callback_pump::tests` 新增 8 颗（阈值×冷却矩阵、快照只报在途视图并带四维与降序、
-  冷却内不重复刷屏、`stall_line` 焦点优先与 `also-stuck`、探针随在途任务生灭、认领/反认领原子对、
-  同阶段不重置计时、走真实 `InflightGuard::drop` 的 panic 行为那颗），并给 `forget` 那颗补上「连探针一并回收」；
-  回归 core **938 passed / 0 failed / 3 ignored**，`cargo check --workspace --all-targets` 与
-  `--target wasm32-unknown-unknown` 均零告警（2026-11-17 本机无头读数）。
-- [x] **真机取证**（2026-11-17 Windows 桌面，新增常驻夹具 `scripts/verify_callback_stall.ps1`，
-  示例页 `ac/callback_stress`）：阈值降到 `HYGUI_PERF_STALL_CB=1` 后，点「① await 300ms」得
-  `perf|callback.stall|1000|view=3;phase=in-callback;held=16ms;handler=cb_await;queued=1;rounds=0`，
-  默认 3000ms 重跑五腿全静默（不误报）。`queued=1` 同帧证明 D4 排队在真运行制下可见。
-  点击坐标按 DSL 静态推算（顶栏 56 + Divider 1 + padding 20 + (40−34)/2 ⇒ 第一行中心 (94,97)），
-  已与程序自身的 `Button::render … x=572, y=80, w=256, h=34` 对账；M25 那套「解
-  `Label::render called` 几何日志」的标定法已失效（字段序改为 `called: view=… window=… x=`，
-  旧正则零命中），脚本改用「日志 `handler=` 反证点击确实落点」。
-  ⚠ **同时实测确认自检的固有盲区**：「② 忙等 200ms」两档阈值下都不产 `callback.stall`（忙等占死
-  UI 线程 ⇒ 期间没有任何提交可供寄生），该案由 `perf|callback.slow` 兜住，实测
-  `handler=cb_burn,yields=0,cpu=203125us,cpu%=102%` —— 「在等」与「在烧」各有各的护栏。
-- [x] **panic 补排水的真端行为**（同一脚本 leg D/E + 夹具新增按钮 ⑫ `cb_panic`：先让出 120ms
-  再 panic，保证炸时队列里已有心跳）：得 `ERROR callback_pump: view=3 的回调任务未排空即退出（panic），
-  在途标记已兜底回收：handler=cb_panic 停在 phase=in-callback（rounds=0），队列尚有 5 条待跑`，
-  并伴随一条 `callback.stall|…handler=cb_panic;queued=1…`；其后 `on_tick` 继续被 dispatch（排水任务真跑完
-  而不是只起了个头），再点 ① 仍能进 `cb_await`（视图没被打成「此后只入队」的僵尸），进程不退出
-  （tokio 逐任务隔离）。⇒ 无头门禁里「无 TaskOps 槽位 ⇒ 反认领」那半边之外的真端半边已在桌面补齐。
+## M72 · 回调阻塞根治（P1）——已关闭（2026-11-18 三端复测全过）
 
-**待实机确认**
-
-- [~] **§34 现场复测**：器材已进**现场 release 包**——2026-11-17 18:46 在业务仓重编
-  `cargo build --release -p ecg-mis-front`（4m08s，重编了 `huiyu-gui-core`），产物核验
-  `callback.stall` / `HYGUI_PERF_STALL_CB` / `also-stuck` / `in-callback` / `draining` / `callback.lockwait`
-  六串**全部在位**。
-  ⚠ **修正本轮早前一处误判**：先前只核了 **debug** 包（`target\debug`，18:26）就写下「现场 binary 不再旧」；
-  而现场实际跑的一直是 **release** 包，当时那份（15:54 构建）六串**一个都没有** ⇒ 器材当时并不在现场包里，
-  那条结论按此改正。
-  另扫业务仓 `target/release_front*.log` 共 8 份：`callback.stall` 全 0；唯一进过 `case_collect` 的会话
-  （11:14–11:30，旧构建）10 条业务回调（`View created` / `add folder` / `row move` / `move rows`）全部跑通、
-  无进程级全灭 ⇒ 判「未复发」；但那次 binary 不含器材，**不构成复测**。剩下的只能等复发：拿新日志按
-  `phase=` 分病（停摆偶发、无法按需触发，本轮只能交付「能分病」的器材）。
-- [~] **另三端**：以上真机读数只来自 Windows 桌面；Android / iOS / Web 未跑（夹具页四端共用，
-  驱动脚本只做了桌面一套；web 上自检仍按「一个浏览器事件 = 一条消息」的寄生路径跑）。
-
-**边界与不做**：
-- **不改 D4（每视图 FIFO + 单在途）**，也不做同视图交错并行 —— 那是上一轮已否的不可控回归。
-- **不自愈**：停摆只告警不重启任务（重启会丢用户状态）；锁环的**静态成因审计**（全仓 `lock().await`
-  取锁序）另需专项，不在本轮。
-- **不新增常驻定时器**（除已有的 `LoadingTick`）：既避开 `callback_pump` 的 tokio 别名限制，
-  也不给空闲进程加节拍。
-- 停摆阈值与告警冷却都不接运行期开关（OnceLock 一次读定），与 `slow_callback_us` / `sync_strict` 同类。
+> **整章已归档** → **[RoadmapFinished · M72](RoadmapFinished.md#m72--回调阻塞根治p1已关闭2026-11-18-三端复测全过)**。
+> 一句话：G1–G6 全部交付（含 G5 `HYGUI_CALLBACK_GATE=fail` 硬门槛），验收判据 1–5 全过，三端复测无停摆。
+> 常驻门禁三件：`scripts/verify_callback_stall.ps1`（停摆五腿）/ `scripts/verify_cb_gate.ps1`（fail 档六腿）/
+> `scripts/verify_web_cb_hang.mjs`（Web A–E 腿）。
 
 ---
 
@@ -1063,6 +1001,8 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > 以下里程碑**已全部关闭**并交付完毕，完整记录归档于 [RoadmapFinished.md](RoadmapFinished.md)；
 > 各里程碑余项销项明细见 [2026-11-09 全量关闭记录](RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)。
 
+- **M72 · 回调阻塞根治（P1）** → [归档](RoadmapFinished.md#m72--回调阻塞根治p1已关闭2026-11-18-三端复测全过)
+- **M71 · 回调停摆自检与在途兜底（P1）** → [归档](RoadmapFinished.md#m71--回调停摆自检与在途兜底p1已关闭2026-11-18-全平台复测全过)
 - **M38 · 渲染合成收尾（P2）** → [归档](RoadmapFinished.md#m38--渲染合成收尾p2已关闭2026-11-13)
 - **M25 · 表达式绑定与字段级最小回灌（P1）** → [归档](RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)
 - **M24 · 事件冒泡阻断能力（stopPropagation）（P2）** → [归档](RoadmapFinished.md#m24--事件冒泡阻断核心通道option-c已交付部分)

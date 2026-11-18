@@ -3439,3 +3439,359 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
   故演示页统一自 dump `id=` 键与纯 ASCII 诊断行，脚本靠这些键认领控件。
 - **浮层会盖住操作按钮**：`fp_custom_off (85,75,260,160)` 把 `fp_hide` 压到只剩 ~4px 可点带，
   自由点搜索必须用 **9×9 细网格**（粗 5×5 网格找不到落点）。
+
+---
+
+## M71 · 回调停摆治理：四端实测与全面解决方案（2026-11-18）
+
+> 归档自 Roadmap.md M71 的「四端实测」段与 M72 的方案正文（维护规则第 4 条）；
+> 未完成项与 `[~]` 仍留在 Roadmap.md。
+
+### 一、四端实测读数（同一夹具页 `ac/callback_stress`，`cb-hang` feature 把忙等拉到 3000ms、阈值压到 1500ms）
+
+| 平台 | 异步 `await` 300ms | 同步忙等 3000ms | 框架能否检出 | 工件 |
+|---|---|---|---|---|
+| 桌面 Windows | 无异常 | `callback.deadlock` ×2（1500ms） | 能（独立 OS 线程） | `%TEMP%\huiyu-cb-deadlock-19528.txt` |
+| Android 模拟器（x86_64，density 420） | 无异常 | `callback.deadlock`（~2s 触发） | 能 | `<internal>/files/tmp/huiyu-cb-deadlock-5758.txt`（修复后） |
+| Web（wasm，无头 Edge + CDP） | 事件循环间隙 `[]`（页面完全不冻） | 单次间隙 **3031ms**，整页冻结 | **不能**（无第二线程，看门狗 wasm 下空实现） | 无 |
+| iOS | — | — | 同 native 逻辑，未运行（Windows 只能打包） | — |
+
+关键证据：
+
+- 桌面：脚本五腿（A/B/C/D/E）通过、无假阳性；工件内容
+  `heartbeat=992 idle_ms=1500 threshold_ms=1500 cancelled_views=0` +
+  `view=3;phase=in-callback;held=1677ms;handler=cb_burn;queued=0;rounds=0`。
+- Android：`cb-watchdog started: deadlock_ms=1500 abort_ms=0 cancel_on_stall=false`；探针 `held=1717ms / 1774ms`；
+  另用 `LoadingTick` 时间戳（02:19:15.280 → 02:19:18.390）量出 **3,110ms** 空档，交叉证明「泵确实被这一段占死」。
+  ❗ 首次实测**工件写失败**（`<落盘失败>`）：Android 上 `std::env::temp_dir()` 指向应用无权写入的
+  `/data/local/tmp`；`run-as` 因 release 不可调试被拒 ⇒ 已修（见三·1）。
+- Web：页面内注入 50ms 心跳采样并记录 >150ms 的事件循环间隙；腿 A `gaps=[]`、腿 B `gaps=[3031]`，
+  控制台 `deadlock|watchdog` 匹配 **0 条**。结论固定为「异步不冻页 / 同步整页冻 / 无检测手段」。
+
+### 二、全面解决方案（分层，按「根治 → 检出 → 止损 → Web 专项 → 门禁」）
+
+1. **根治（阻断停摆发生）**：回调内的同步重活一律不允许。能挪线程就挪
+   （`task::run_blocking` / `background_task::Task`），挪不动就分片（`task::chunked` / `chunked_adaptive`），
+   两样都不行说明算法要拆。判定门槛三层递进：`callback.slow`（16ms 档，warn）→
+   `callback.stall_scale`（停摆档，error，单次即报）→ 看门狗 `callback.deadlock`（原生整体停摆）。
+2. **检出与留证（native）**：看门狗独立 OS 线程 + 泵心跳 + 探针（`view/phase/held/handler/queued/rounds`）
+   + `cb_trace` 入口栈 + 落盘工件；阈值统一 `HYGUI_PERF_STALL_CB`（看门狗缺省 ×6 = 18s，可 `HYGUI_CB_DEADLOCK_MS` 覆盖）。
+3. **止损/自愈（native opt-in）**：`HYGUI_CB_WATCHDOG_ABORT`（判死后自杀交外部守护重启）、
+   `HYGUI_CB_CANCEL_ON_STALL`（合作式取消积压，对同步死循环无效）。生产建议：开发机只看日志，
+   桌面 abort 取阈值×3，Android 走系统重启。
+4. **Web 专项**：分片 / Worker 把长任务抬出主线程（首选）；Worker 心跳 + `navigator.sendBeacon`
+   上报只能**诊断**、不能中断主线程；Service Worker 记录 "running" 标记可在下次加载提示「上次疑似卡死」。
+   ⚠ 上表「框架能否检出 = 不能」只适用于 M71 时点（无 subscriber ⇒ 告警无出口）。M72·G6 已补齐：
+   platform-web 装 tracing→console 桥后，Web 同样能收到 `callback.stall_scale`（实测 1 条），但仍无看门狗。
+5. **门禁**：桌面 `scripts/verify_callback_stall.ps1`；Web `scripts/verify_web_cb_hang.mjs`（M72·G4，
+   本次新增，四条判据：await 零间隙 / burn ≥2500ms / 无 deadlock 输出 / stall_scale 只出现于 burn）；
+   Android 用 adb tap + logcat 断言 `callback.deadlock` 与工件路径非 `<落盘失败>`。
+6. **平台边界**：Web 的同步死循环物理上不可中断（JS 单线程）；iOS 虽同 native 逻辑，本轮未在真机跑。
+
+### 三、2026-11-18 已交付（代码 + 测试）
+
+1. **Android 工件落盘**（`huiyu-gui-platform-android/src/lib.rs` `run()`）：`logging::init()` 后把
+   `TMPDIR` 指到 `app.internal_data_path()/tmp`（`create_dir_all` 后 `set_var`，带 SAFETY 注释），
+   实测 logcat 输出 `android tmpdir -> /data/user/0/com.huiyu.gui.example/files/tmp`，工件路径不再 `<落盘失败>`。
+2. **`callback.stall_scale`**（`common/perf.rs`）：新增 `is_stall_scale()`；`callback_slow` 在墙钟 ≥ `stall_callback_us()`
+   时补一条 **error 级固定前缀**告警（wall/threshold/advice + 出路），单次即报、不等 L2/L3 计数、
+   不依赖看门狗开关与 `HYGUI_PERF`。门禁 `stall_scale_is_single_shot_and_reuses_the_stall_knob`。
+3. **`task::chunked_adaptive`**（`common/task.rs`）：从 `per_chunk = 1` 起步、按实测单片墙钟翻倍/减半，
+   调用方只给时间预算；单片到 1 件仍超预算时按 `task.chunk.slow ... single_item=1` 点名（真问题是单件成本，
+   应改 `run_blocking` 或拆算法）。门禁 `chunked_adaptive_covers_yields_and_grows_grain`、
+   `chunked_adaptive_keeps_single_item_when_over_budget`。
+4. **`scripts/verify_web_cb_hang.mjs`**：CDP 直连无头浏览器（坐标点击 canvas + 页内心跳采样），
+   四条判据均带退出码，可进 CI。
+5. **文档**：`huiyu-gui/documents/background_task.md` 新增「回调阻塞的四端事实与禁止清单（2026-11-18 实测）」
+   与 `chunked_adaptive` 行；`task.chunk.slow` / `callback.stall_scale` 节点表同步。
+6. **Web console 桥**（`huiyu-gui-platform-web/src/web_log.rs`，M72·G6）：最小 `tracing::Subscriber`，
+   把每条 event 按级别转进 `console.error_1`/`warn_1`/`log_1`/`debug_1`（`message` + 其余字段拼成一行
+   可 grep 文本）；`start()` 第一行安装，默认 WARN，`?hygui-log=debug|info|warn|error|off` 可改；
+   宿主已装 subscriber 时让位。实测：修前腿 D `count=0`，修后连跑两次均 `count=1`、await 侧恒 0。
+
+### G5 · `callback.slow` 变成 CI 硬门槛（2026-11-18 收官）
+
+> 归档自 Roadmap.md M72·G5 的交付正文与实测读数（维护规则第 4 条）。
+
+**拍板三事**（用户 2026-11-18 确认）：失败口径 = **任意 `callback.slow` 即失败**；豁免 = **预热窗 + 名单 +
+一次性**；形态 = **框架 `Fail` 档 + 无人值守回放夹具 + 门禁脚本**（Web 侧只做断言标记）。
+
+**落地**
+
+1. `common/perf.rs`：`CallbackGate` 增 `Fail`（`HYGUI_CALLBACK_GATE=fail`），第一条越线回调
+   `std::process::exit(2)`。**为什么不能靠 panic**：回调体 `panic!` 被 `InflightGuard::drop` 接住并转成
+   tokio `JoinError`，进程还活着、门禁等于白写。wasm 分支返回 `None`（无进程可退，web 维持「点名」）。
+2. 三道豁免顺序固定（预热窗 → 名单 → 一次性），各自留痕 `callback.slow.exempt` / `callback.gate.exempt` /
+   判死 `callback.gate.violation`；一次性豁免不在前两道被白吃。
+3. `app/argv.rs` 新增 `--hy-start-view=<ui>`（只认 `=` 形态）+ `huiyu-gui/src/lib.rs` 的 `desktop_main`
+   用它覆盖 `start_view`：桌面 `load_ui` 硬断言 start_view 根是 `Window`，而人工验收页 `ac/callback_stress`
+   根是 `VLayout`（所以没去改那张人工验收页，另建专用回放页）。
+4. 新增夹具 `assets/ui/ac/cb_gate_replay.ui` + `src/view/cb_gate_replay.rs`：帧心跳驱动、**首个心跳**起计时、
+   1500ms 自发一次真实回调、600ms 宽限后 exit；注入腿自查是否真越过阈值（没越过就报「读数无效」，
+   而不是安静地「跑完了没违规」）。
+5. `scripts/verify_cb_gate.ps1`（ASCII-only，6 腿 × `-Rounds N`，退出码 + 日志双判据 + `armed` 收据
+   防单实例转发假通过）。
+6. `scripts/verify_web_cb_hang.mjs` 腿 E：burn 必须留 `callback.slow`、await 不得留、无 `callback.gate.violation`。
+
+**施工中发现的两个真 bug**
+
+- **预热窗原点惰性初始化**：`gate_elapsed_ms()` 首次调用才建 `EPOCH` ⇒ 原点漂到「第一条慢回调」，
+  预热窗从「启动宽限」变成「跟随第一次违规」，等于失效。改为 `pump_round` 里显式 `gate_epoch()` 预置。
+- **门禁脚本取不到退出码**：`Start-Process -PassThru -RedirectStandardOutput` 返回对象的 `ExitCode`
+  在 PowerShell 5.1 上**恒为空串** ⇒ 第一轮 12 腿全报 `exit= expected N`（语义其实全对）。
+  改直接驱动 `System.Diagnostics.Process`（异步读两条流 + `WaitForExit()` 后才取码），判据才成立。
+
+**读数**：`-Rounds 2` 共 12 腿全 PASS —— A `0 条 callback.slow` / B `exit=2` + `wall=121ms` /
+C `reason=list` / D `reason=warmup` / E `reason=once:cb-gate-replay` / F 普通 `callback.slow`；
+两轮逐字一致，无 flaky。
+
+## M71 · 回调停摆自检与在途兜底（P1）——已关闭（2026-11-18 全平台复测全过）
+
+> **触发来源**：外部业务仓 `ecg-mis` 台账 **advice §34**（「运行期回调任务集体停摆：渲染/输入同步链照常，
+> 所有视图的异步回调全灭」）。编号续 advice 批次的 M/H 序列取 **M71·H31**（M70 已被表格划选占去）。
+> 业务台账该节已随本轮整节迁至 `advice-finished.md` §34，节顶 ✅ 块含四条建议的逐条对账与日志三条读法。
+> **一句话目标**：把「静默死亡」做成**可诊断**，同时修掉两条**确凿缺陷**（`inflight` 漏清、`spawn` 失败丢任务）。
+> **优先级依据**：P1 —— 不是新能力面，而是「重启才好」的不响应类事故，且原有日志无法定位。
+>
+> **定案口径（不复现就不猜根因）**：台账取证 5 自陈「纯饿死模型有自洽性疑点」——已核
+> `LoadingTick`（33ms）与回调任务同在 `huiyu-ui-loop` 那条 `new_current_thread` Runtime 上（
+> `platform-desktop/src/lib.rs` 的 `executor.spawn`），现场日志里定时器照跳 ⇒ **「spawn 任务整体不被轮询」
+> 被推翻**，真因收敛到「卡在某个 await」或「`inflight` 漏清后该视图只入队」两类。本轮因此**只交付
+> 可观测性 + 两条兜底修复**，不谎称已定案根因。
+
+**已交付**（实现细节回写 `ReadMe.md §6.12.10 停摆自检与在途兜底（M71·H31）`）
+
+- [x] **建议 1·阶段探针**（`callback_pump::Phase` / `Probe` / `note_phase`）：`spawned` → `wait-view-lock`
+  → `in-callback`（用户代码）→ `in-replay` / `in-data-sync` / `in-redraw`（框架收尾三段）→ `draining`；
+  同阶段重复标注**不**重置停留起点，探针只在有在途任务期间存在（排空 / `forget` 即回收，不随导航增长）。
+- [x] **建议 4·停摆自检**（`CallbackScheduler::submit`）：提交事件时扫一遍探针，停留超
+  `HYGUI_PERF_STALL_CB`（默认 3000ms）即打 `perf|callback.stall`（**warn 级、不受门控**），快照带
+  `phase=/held=/handler=/queued=/rounds=`，跨视图同卡追加 `;also-stuck=[…]`；`STALL_REARM_MS` 10s 冷却不刷屏。
+  刻意寄生在**提交路径**而非常设定器：本模块因 `task_local!` 不做 `tokio_with_wasm` 重定向而起不了定时器。
+- [x] **建议 3·在途兜底**（`InflightGuard` 挂 `Drop`）：panic / 取消 / 正常跑完三种死法都经过它；
+  队列非空却退出 ⇒ `error!` 点名 handler 与 phase，并**先原子认领**（`claim_backlog`）再补一个排水任务。
+- [x] **兜底第二颗：`spawn_ui` 失败不再丢任务**：条目一律留在队列里由 `run_view_queue` 自取（原写法
+  把首条 move 进 future，一旦投递失败就再也摸不到），失败即 `undo_claim_in` 反认领 ⇒ 下次提交能重新起任务。
+- [x] **建议 2·轮询时机验证 + 泵尾让出**（`Application::yield_to_callback_tasks`）：有积压时泵每轮末尾
+  显式 `yield_now`（`has_backlog` 为假时零成本），不再把「回调被轮询」寄托在「泵恰好 park 在 `recv()`」。
+  **仅 native**：web 侧一条消息就是一个浏览器事件、处理完必然 park，而 `yield_now` 走 `setTimeout(0)`
+  会把定时器钳位请进泵循环 ⇒ 不强行接线把未知代价带上线。
+- [x] **等锁读数**（`perf|callback.lockwait`）：`invoke_callback` 量「等 `view_ref` 锁」与「跑回调体」两笔分开，
+  「在等 vs 在烧」第一次可直接区分（与停摆自检共用一个阈值旋钮才对得上账）。
+- [x] **门禁**：`callback_pump::tests` 新增 8 颗（阈值×冷却矩阵、快照只报在途视图并带四维与降序、
+  冷却内不重复刷屏、`stall_line` 焦点优先与 `also-stuck`、探针随在途任务生灭、认领/反认领原子对、
+  同阶段不重置计时、走真实 `InflightGuard::drop` 的 panic 行为那颗），并给 `forget` 那颗补上「连探针一并回收」；
+  回归 core **938 passed / 0 failed / 3 ignored**，`cargo check --workspace --all-targets` 与
+  `--target wasm32-unknown-unknown` 均零告警（2026-11-17 本机无头读数）。
+- [x] **真机取证**（2026-11-17 Windows 桌面，新增常驻夹具 `scripts/verify_callback_stall.ps1`，
+  示例页 `ac/callback_stress`）：阈值降到 `HYGUI_PERF_STALL_CB=1` 后，点「① await 300ms」得
+  `perf|callback.stall|1000|view=3;phase=in-callback;held=16ms;handler=cb_await;queued=1;rounds=0`，
+  默认 3000ms 重跑五腿全静默（不误报）。`queued=1` 同帧证明 D4 排队在真运行制下可见。
+  点击坐标按 DSL 静态推算（顶栏 56 + Divider 1 + padding 20 + (40−34)/2 ⇒ 第一行中心 (94,97)），
+  已与程序自身的 `Button::render … x=572, y=80, w=256, h=34` 对账；M25 那套「解
+  `Label::render called` 几何日志」的标定法已失效（字段序改为 `called: view=… window=… x=`，
+  旧正则零命中），脚本改用「日志 `handler=` 反证点击确实落点」。
+  ⚠ **同时实测确认自检的固有盲区**：「② 忙等 200ms」两档阈值下都不产 `callback.stall`（忙等占死
+  UI 线程 ⇒ 期间没有任何提交可供寄生），该案由 `perf|callback.slow` 兜住，实测
+  `handler=cb_burn,yields=0,cpu=203125us,cpu%=102%` —— 「在等」与「在烧」各有各的护栏。
+- [x] **panic 补排水的真端行为**（同一脚本 leg D/E + 夹具新增按钮 ⑫ `cb_panic`：先让出 120ms
+  再 panic，保证炸时队列里已有心跳）：得 `ERROR callback_pump: view=3 的回调任务未排空即退出（panic），
+  在途标记已兜底回收：handler=cb_panic 停在 phase=in-callback（rounds=0），队列尚有 5 条待跑`，
+  并伴随一条 `callback.stall|…handler=cb_panic;queued=1…`；其后 `on_tick` 继续被 dispatch（排水任务真跑完
+  而不是只起了个头），再点 ① 仍能进 `cb_await`（视图没被打成「此后只入队」的僵尸），进程不退出
+  （tokio 逐任务隔离）。⇒ 无头门禁里「无 TaskOps 槽位 ⇒ 反认领」那半边之外的真端半边已在桌面补齐。
+
+**待实机确认**
+
+- [x] **§34 现场复测（2026-11-18 结清）**：器材已进**现场 release 包**——2026-11-17 18:46 在业务仓重编
+  `cargo build --release -p ecg-mis-front`（4m08s，重编了 `huiyu-gui-core`），产物核验
+  `callback.stall` / `HYGUI_PERF_STALL_CB` / `also-stuck` / `in-callback` / `draining` / `callback.lockwait`
+  六串**全部在位**。
+  ⚠ **修正本轮早前一处误判**：先前只核了 **debug** 包（`target\debug`，18:26）就写下「现场 binary 不再旧」；
+  而现场实际跑的一直是 **release** 包，当时那份（15:54 构建）六串**一个都没有** ⇒ 器材当时并不在现场包里，
+  那条结论按此改正。
+  另扫业务仓 `target/release_front*.log` 共 8 份：`callback.stall` 全 0；唯一进过 `case_collect` 的会话
+  （11:14–11:30，旧构建）10 条业务回调（`View created` / `add folder` / `row move` / `move rows`）全部跑通、
+  无进程级全灭 ⇒ 判「未复发」；但那次 binary 不含器材，**不构成复测**。剩下的只能等复发：拿新日志按
+  `phase=` 分病（停摆偶发、无法按需触发，本轮只能交付「能分病」的器材）。
+- [x] **另三端（2026-11-18 结清）**：以上早期读数只来自 Windows 桌面；**2026-11-18 已补齐 Android 与 Web**（见下条），
+  只剩 iOS（Windows 只能打包不能运行）。
+- [x] **四端实测（2026-11-18）**：同一夹具页（`cb-hang` feature：忙等拉到 3000ms、阈值压到 1500ms）。
+  桌面：`callback.deadlock` ×2 + 工件 `%TEMP%\huiyu-cb-deadlock-19528.txt`（`view=3;handler=cb_burn;held=1677ms`）；
+  Android：`callback.deadlock` 在 ~2s 触发、探针 `held=1717/1774ms`，并用 `LoadingTick` 时间戳量出 **3,110ms** 空档交叉证明；
+  Web（无头 Edge + CDP 坐标点击）：await 3005ms ⇒ 事件循环间隙 `[]`，burn 3000ms ⇒ 间隙 **3031ms**，
+  控制台 `deadlock|watchdog` **0 条** ⇒ 「异步不冻页 / 同步整页冻 / 结构上无检测手段」已由实测钉死。
+  Android 侧实测暴露并修掉**工件落盘失败**（`temp_dir()` 不可写 ⇒ `TMPDIR` 归位到 `internal_data_path()/tmp`）。
+  完整读数与全面解决方案（根治/检出/止损/Web 专项/门禁五层）已归档 →
+  **[RoadmapFinished · M71 四端实测与全面解决方案](RoadmapFinished.md#m71--回调停摆治理四端实测与全面解决方案2026-11-18)**；
+  根治层的开工项见下文 **M72**。
+- [~] **Web 侧仍无看门狗**（结构性，永久边界，不阻塞关账）：JS 单线程、无第二观察者，看门狗 wasm 下空实现；
+  只能**预防**（分片 / Worker），见 M72 与 `documents/background_task.md` 的禁止清单。
+  ⚠ **2026-11-18 进展**：Web 的告警不再静默——M72·G6 在 platform-web 装上 tracing→console 桥，
+  同一段 3s 忙等在浏览器控制台里同样落一条 `callback.stall_scale`（实测 1 条）。变的只是「事后能看见」，
+  「过程中的强制中断」在 Web 上仍然不存在。
+
+**边界与不做**：
+- **不改 D4（每视图 FIFO + 单在途）**，也不做同视图交错并行 —— 那是上一轮已否的不可控回归。
+- **不自愈**：停摆只告警不重启任务（重启会丢用户状态）；锁环的**静态成因审计**（全仓 `lock().await`
+  取锁序）另需专项，不在本轮。
+- **不新增常驻定时器**（除已有的 `LoadingTick`）：既避开 `callback_pump` 的 tokio 别名限制，
+  也不给空闲进程加节拍。
+- 停摆阈值与告警冷却都不接运行期开关（OnceLock 一次读定），与 `slow_callback_us` / `sync_strict` 同类。
+
+---
+
+## M72 · 回调阻塞根治（P1）——已关闭（2026-11-18 三端复测全过）
+
+> **触发来源**：M71 四端实测（2026-11-18）——「能查出来」已成立，但「不发生」完全靠应用自觉：
+> 桌面/Android 的 3s 忙等只留一条 `callback.slow`（与 20ms 重算在日志里同形、靠人眼分辨），
+> Web 直接整页冻结 3031ms 且一条告警也没有。
+> **一句话目标**：把「回调里不得同步阻塞」从文档口号变成**可执行门槛 + 不用猜参数的现成工具**。
+> **优先级依据**：P1 —— 唯一能降低停摆**发生率**的一层，不依赖任何 opt-in 开关、也不依赖平台额外能力。
+> **与 M71 的关系**：M71 是「事后查出」，M72 是「事前不让它发生」；M71 不变停摆，M72 只改应用写法与告警档位。
+
+**已交付**（方案全文与四端读数已归档 →
+[RoadmapFinished · M71 四端实测与全面解决方案](RoadmapFinished.md#m71--回调停摆治理四端实测与全面解决方案2026-11-18)）
+
+- [x] **G1 单次停摆量级升级为 error 收据**（`common/perf.rs`）：新增 `is_stall_scale(wall_us)`，判据复用
+  停摆旋钮 [`stall_callback_ms`]（默认 3000ms，`HYGUI_PERF_STALL_CB`）；`callback_slow` 越线时额外落一条
+  **error 级固定前缀 `callback.stall_scale`**（wall/threshold/advice + 出路三句），**单次即报**、不等 L2/L3 计数、
+  也不要求 `HYGUI_PERF` 或看门狗开关。门禁：`stall_scale_is_single_shot_and_reuses_the_stall_knob`。
+  存在理由就是实测形状：3s 忙等与 20ms 重算在 `callback.slow` 里长得一模一样，现网没人会逐条比墙钟。
+- [x] **G2 `task::chunked_adaptive`**（`common/task.rs`）：调用方只给**时间预算**，每片装几件由实测单片墙钟反推
+  （初始 1 件 ⇒ 富余翻倍 / 超预算减半）。单片到 1 件仍超预算时不再自欺，按
+  `task.chunk.slow ... single_item=1` 点名「问题不在粒度，改 `run_blocking` 或拆算法」。
+  门禁：`chunked_adaptive_covers_yields_and_grows_grain`、`chunked_adaptive_keeps_single_item_when_over_budget`。
+  配套夹具：`ac/callback_stress` 新增第 13 个按钮 **⑬ 忙等改自适应分片**（`cb_burn_adaptive`，与 ② 同一份
+  `BURN_ACTIVE_MS` 件 × 1ms 忙等，只换写法），并在回调收尾打一行 ASCII 取证
+  `cb-burn-adaptive: wall=…ms chunks=… total=… budget_us=…`（不经 `HYGUI_PERF` 门控）——否则「没有
+  `stall_scale`」可能只是根本没点到。真机门禁：`scripts/verify_cb_stall_scale.ps1`（两条腿 + 看门狗沉默，
+  任一不过即非 0 退出）。
+- [x] **G3 禁止清单入文档**（`documents/background_task.md` 新章「回调阻塞的四端事实与禁止清单（2026-11-18 实测）」）：
+  四端事实表 + 四条禁止（忙等 / 整段重算 / 逐件循环超一帧 / 指望 web 被别的线程打断）+ 取舍速记
+  「能挪线程就挪，挪不动就分片，都不行就是算法要拆」；同步补 `chunked_adaptive` 行与两个 perf 节点。
+- [x] **G4 Web 回归门禁**（`scripts/verify_web_cb_hang.mjs`）：CDP 直连无头浏览器（canvas 坐标点击 + 页内 50ms
+  心跳采样），四条判据各自带退出码：await 零间隙 / burn ≥2500ms / 无 `deadlock|watchdog` 输出 /
+  burn 必须留 `callback.stall_scale` 而 await 不得留（腿 D，G6 落地后才可能转 PASS）。
+  默认坐标按本机 1280×860 口面（入口 390,45；await 94,97；burn 246,97），可用环境变量覆盖。
+- [x] **G6 Web 端 error 收据落地（tracing → console 桥）**（`huiyu-gui-platform-web/src/web_log.rs`，新增）：
+  G4 门禁加「腿 D」后实测暴露——同一次 3s 忙等，桌面/Android 都有 `callback.stall_scale`，
+  Web 却 **count=0**。根因不在 core：core 按设计零 `web_sys`（`core/src/platform.rs` 的能力槽里
+  也没有日志槽），而 wasm 入口只装了 `console_error_panic_hook`、**没有 tracing subscriber**
+  （旧注释就写着「tracing 在 Web 上是空操作」）⇒ 所有 `error!`/`warn!` 在 Web 上静默。
+  处置：平台侧装一个最小 subscriber，把每条 event 按级别转进 `console.error_1`/`warn_1`/`log_1`/
+  `debug_1`，`message` 与其余字段拼成一行可 grep 文本；默认 WARN，`?hygui-log=debug|info|warn|error|off`
+  可临时放开；`set_global_default` 失败（宿主自装）则静默让位并留一条 warn。
+  状态：已在带桥的 wasm 上连跑两次腿 D 全 PASS（读数见下表），Web 从此与桌面同级可见告警。
+  注意这改变了一个既有事实：Web 从「一条告警都没有」变成「与桌面同级可见」，故默认档位只放 WARN，
+  避免把 `info` 一级的常规诊断灌进控制台。修改时连带更新了两处过时注释：`platform-web/Cargo.toml`
+  的 `console` feature 说明与 `web_asset.rs` 模块头（它仍走直写，因为预检早于 `start()`）。
+- [x] **G5 把「必须改造」变成 CI 硬门槛**（2026-11-18 收官）。**拍板三事**：失败口径 = **任意 `callback.slow`
+  即失败**（不等 L2 计数、也不只看 `stall_scale`）；豁免 = **预热窗 + 名单 + 一次性**；形态 = **框架 `Fail` 档 +
+  无人值守回放夹具 + 门禁脚本**（Web 侧只做断言标记）。
+  ① **框架档**：`CallbackGate` 增 `Fail`，`HYGUI_CALLBACK_GATE=fail` 下第一条 `callback.slow` 直接
+  `std::process::exit(2)`。为什么必须显式退：回调体里 `panic!` 杀不了进程——`InflightGuard` 的 `Drop` 会把
+  它转成 tokio 的 `JoinError`，于是「判死」变成一条日志；wasm 分支返回 `None`（无进程可退，web 维持「点名」）。
+  ② **三道豁免、顺序固定**（预热窗 → 名单 → 一次性），且各自留痕：`HYGUI_CB_GATE_WARMUP_MS`（默认 3000，
+  原点取**泵起点**——原先的惰性初始化会让预热窗随第一条慢回调漂移，是个真 bug，已改为 `pump_round` 里显式建时点）、
+  `HYGUI_CB_GATE_EXEMPT`（handler 名 / `view:N`）、`perf::exempt_once(reason)`。留痕行：
+  `callback.slow.exempt … reason=warmup|list|once`、`callback.gate.exempt`、判死行 `callback.gate.violation`。
+  一次性豁免**不消耗**于前两道（先按未武装判定，真要判死前才取）。
+  ③ **可达性**：桌面 `load_ui` 要求 start_view 根必须是 `Window`，而人工验收页 `ac/callback_stress` 根是
+  `VLayout` ⇒ 新增框架参数 `--hy-start-view=<ui>`（`argv::start_view_override()`，只认 `=` 形态）+
+  专用回放页 `assets/ui/ac/cb_gate_replay.ui` / `src/view/cb_gate_replay.rs`：`on_create` 装计划、
+  **首个帧心跳**起计时（`on_create` 早于泵起点，从这里算才不会把建页开销误算成「已等过」）、
+  `ARM_MS=1500` 自发一次**真实回调**、`SETTLE_MS=600` 后 `exit`。注入腿自带自查：忙等没越过阈值时
+  当场报「读数无效」（阈值被人调大时门禁会静默变 PASS，那是门禁最坏的失效形态）。
+  退出码：`0` 干净 / `2` 被门禁判死 / `5` 回放自身超时（与「门禁失效」分开报）。
+  ④ **门禁脚本** `scripts/verify_cb_gate.ps1`（ASCII-only，6 腿 × `-Rounds N`）：A await 控制组（必须 0 条
+  `callback.slow`）/ B burn 判死（退出码 2 + violation）/ C 名单 / D 预热窗 / E 一次性 / F `warn` 档未变；
+  每腿都要求 `cb-gate-replay: armed` 收据——单实例转发会退 0 而不跑夹具，静默通过会让整道门失去意义。
+  ⑤ **Web 侧只加断言**：`verify_web_cb_hang.mjs` 腿 E —— burn 必须留 `callback.slow`、await 不得留、
+  且不得出现 `callback.gate.violation`（wasm 不下发 fail 档）。
+
+**实测读数（2026-11-18 · 桌面 release · `--features cb-hang` · 未设 `HYGUI_PERF` ·
+`HYGUI_CB_DEADLOCK_MS=600000` 让看门狗整轮沉默）**：门禁脚本 `scripts/verify_cb_stall_scale.ps1`
+（`-NoBuild` 可直接复跑）。
+
+| 腿 | 点位 | 实测读数 |
+|---|---|---|
+| A 同步忙等 | ② `cb_burn` | `ERROR … callback.stall_scale: handler=cb_burn view=3 wall=3000ms（≥停摆阈值 3000ms）… yielded==0` —— 单次即报 |
+| B 自适应分片 | ⑬ `cb_burn_adaptive` | `cb-burn-adaptive: wall=3826ms chunks=443 total=3000 budget_us=8000`；**0 条** `callback.stall_scale`、**0 条** `callback.slow` |
+| 看门狗 | — | 全程 **0 条** `callback.deadlock` ⇒ 首行是 perf 自己报的，不是看门狗兜的 |
+
+读法：同一份 3s 活儿，② 的墙钟正好 3000ms（一段占死、零让出）；⑬ 的墙钟 3826ms
+（多出的 826ms 就是 443 次让出的成本），片长均值 6.8ms 贴近 8ms 预算 ⇒「只给预算、粒度由实测反推」
+在真端成立。这也是「不卡」与「更快」不可兼得的直接读数：根治层买的是**可响应**，不是**更快**。
+
+**实测读数（2026-11-18 · Web release wasm · `--features cb-hang` · `http://127.0.0.1:8081/` ·
+Edge headless + CDP · `scripts/verify_web_cb_hang.mjs` 同版连跑两次）**：
+
+| 判断 | 第一次 | 第二次 |
+|---|---|---|
+| ① await 300ms 事件循环间隙 | `gaps=[]` | `gaps=[]` |
+| ② 忙等 3000ms 最大间隙 | `3057ms` | `3056ms` |
+| 看门狗/`deadlock` 输出 | 0 条（结构性无看门狗） | 0 条 |
+| 腿 D：② 的 `callback.stall_scale` | **1 条**（`handler=cb_burn view=3 wall=3000ms … yielded==0`） | **1 条** |
+| 腿 D：① 的 `callback.stall_scale` | 0 条 | 0 条 |
+
+读法：G6 之前这行腿 D 是 `count=0`（Web 无 subscriber ⇒ error 不可见）；装上 console 桥后
+同一个 3s 忙等在浏览器控制台里终于有了一条可 grep 的 error，且 await 那条仍然沉默 ⇒ 「有人替你把 3s 一段占死点名」在四端成立。
+
+**验收判据**（1–5 全部已过）
+
+1. [x] 一个 3s 同步忙等在 **release + 未开 HYGUI_PERF + 未开看门狗** 的构建里，日志必须出现一条
+   `callback.stall_scale`（error）；同一个回调改成 `chunked_adaptive` 后必须**不再出现**（且画面间隙 ≤ 预算量级）。
+   —— 已由实测表两条腿直接钉住（② 3000ms / ⑬ 443 片 6.8ms 均值，`stall_scale` 0 条）。
+2. [x] `chunked_adaptive` 在单件成本未知的循环里，片数应显著少于「一片一件」（预算宽裕时 < 32 片 / 256 件）。
+   —— 单测 `chunked_adaptive_covers_yields_and_grows_grain` 已钉；真端 3000 件切 443 片（一件一片会是 3000 片）。
+3. [x] 单件自身超预算时必须给出 `single_item=1` 而不是默默切成一片一件。
+   —— 单测 `chunked_adaptive_keeps_single_item_when_over_budget`。
+4. [x] Web 四条判据（await 零间隙 / burn ≥2500ms / 无 deadlock / stall_scale 只出现于 burn）
+   在同一版 wasm 上连跑两次不得 flaky。
+   —— 两次均全 PASS：`gaps=[]` / `3057ms`·`3056ms` / 0 条 / burn 1 条·await 0 条（G6 落地前该项为 FAIL）。
+5. [x] `HYGUI_CALLBACK_GATE=fail` 下，同步忙等必须让**进程退 2**，而让出型回调必须退 0 且 0 条告警；
+   三道豁免各自留痕且不判死；`warn` 档行为不变 —— 同一版二进制连跑两轮不得 flaky。
+   —— `scripts/verify_cb_gate.ps1 -Rounds 2`：12/12 腿 PASS（读数见下表 G5 实测）。
+
+**G5 实测读数（2026-11-18 · 桌面 debug · `scripts/verify_cb_gate.ps1 -Rounds 2` 连跑两轮）**：
+
+| 腿 | 配置 | 实测读数 |
+|---|---|---|
+| A await + fail | warmup 1200 | `exit=0`；`fire inject_burn=false` 收据在，**0 条** `callback.slow` |
+| B burn + fail | warmup 1200 | **`exit=2`**；`callback.gate.violation: handler=on_tick view=2 wall=121ms gate=fail` |
+| C burn + fail + 名单 | `HYGUI_CB_GATE_EXEMPT=on_tick` | `exit=0`；`callback.slow.exempt … reason=list` |
+| D burn + fail + 预热窗 | warmup 4000 | `exit=0`；`callback.slow.exempt … reason=warmup` |
+| E burn + fail + 一次性 | `--cb-gate-once-exempt` | `exit=0`；`callback.gate.exempt … reason=once:cb-gate-replay` |
+| F burn + warn | `HYGUI_CALLBACK_GATE=warn` | `exit=0`；一条普通 `callback.slow`（旧行为未变） |
+
+读法：注入的忙等只有 120ms（≫ 16ms 慢回调阈值、≪ 3000ms 停摆阈值），B 腿的 `wall=121ms` 证明判死的正是这一段；
+A 与 B 是**同一页面、同一段时序**，唯一差别是回调里让不让出 ⇒ 假阳性控制与真拦截互为对照。两轮 12 腿读数逐字一致，无 flaky。
+
+**踩到的一个坑（脚本侧，勿重犯）**：`Start-Process -PassThru … -RedirectStandardOutput` 返回对象的 `ExitCode`
+在 PowerShell 5.1 上**恒为空串**（本轮实测确认）⇒ 所有腿会报 `exit= expected N` 而看不出真假（第一轮 12 腿就
+全部这么挂的，而语义其实全对）。脚本改为直接驱动 `System.Diagnostics.Process`（异步读两条流、`WaitForExit()`
+后才取 `ExitCode`），判据才成立。
+
+**边界与不做**：
+- **不做抢占式中断**：框架无法停下一个正在跑的同步函数（native 靠线程、web 靠 JS 引擎），
+  故 G1 只是「让越线不可能被漏读」，不是「自动打断」。
+- **不在框架回调入口自动转 async**：把用户同步闭包包成任务等于隐式改线程/改语义（同视图 FIFO 如何算、
+  thread_local 状态如何算都没定义），且属 M71 已否的 D4 改动面。
+- **不做 web Worker 强制化**：现有 `spawn` 系在 wasm 下就没线程，是否上 Worker 由应用按任务形态决定
+  （G5 已交付，Worker 强制化仍未立项）。
+- 阈值与冷却仍为 OnceLock 一次读定（与 `slow_callback_us` / `sync_strict` 同类），不接运行期热改。
+### 2026-11-18 全平台复测（iOS 除外）——关账依据
+
+> 用户指令：「最后全平台测试一下，ios除外，看看是否还有回调空摆问题，如果没有将 advice 和 roadmap 都关了」。
+> 本轮**不改框架代码**，只复跑三端门禁并留读数（`cb-hang` feature 把忙等拉到 3000ms、看门狗阈值压到 1500ms）。
+
+| 端 | 手法 | 读数 | 判 |
+|---|---|---|---|
+| 桌面 Windows | `scripts/verify_callback_stall.ps1 -StallMs 1`（阈值 1ms）+ 整份日志相邻时间戳扫描 | 五腿全过（A/C/E 均 `phase=in-callback held=15~17ms handler=cb_await queued=1`）；`callback.deadlock` **0 条**；`callback.stall_scale` 1 条（就是注入的 200ms 烧）；95619 行日志**相邻时间戳最大间隙 200ms** ⇒ 进程从未静默卡住；panic 腿后排空 436 轮、leg E 视图仍活 | 无停摆 |
+| Web（release wasm） | `--features cb-hang` + `http://127.0.0.1:8081/` + Edge headless CDP，`scripts/verify_web_cb_hang.mjs` | 8 项判据全 PASS：await `gaps=[]`；burn `max_gap=3072ms`（该冻的冻、随后自动恢复）；`callback.stall_scale` burn 1 / await 0；`callback.slow` burn 1 / await 0；`callback.gate.violation` 0；`deadlock\|watchdog` 0（结构性无看门狗） | 无（唯一的「冻」是刻意注入的同步忙等，属已登记物理边界） |
+| Android（emulator-5554，arm64 经翻译） | `cargo hygui android --cargo "--features cb-hang"` 现编包 → `adb install -r` → 夹具页点 ② 忙等 3000ms | `callback.deadlock: 泵 UI 线程心跳已静止 1500ms（≥阈值 1500ms）` + 工件 `/data/user/0/com.huiyu.gui.example/files/tmp/huiyu-cb-deadlock-10980.txt`（不再 `<落盘失败>`）+ `callback.slow\|3000491` + `callback.stall_scale wall=3000ms` + 「已尽力取消 0 个视图的后续积压（对同步死循环无效）」；恢复佐证：心跳计数 #80 → #566 → #755，烧完再点 ① 正常；`pump.stall` 最大 85728µs=86ms、logcat 最大间隙 737ms | 无停摆 |
+
+⚠ **本轮修正一处此前的误读**：桌面日志里 `perf\|pump.stall\|100957` 曾被当成「单轮泵卡了 101 秒」，
+实际该字段是**微秒**（`PumpRound::drop` 里 `start.elapsed().as_micros()`，`cpu=31250us` 同理），
+101ms 是 debug 版 2160×1440@2x 软件光栅的正常帧成本。教训：判读 perf 读数先确认单位，再下「停摆」结论。

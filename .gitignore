@@ -7,3 +7,4 @@ target
 /.trae/documents/select-filterable.md
 *.ps1
 *.py
+*.mjs

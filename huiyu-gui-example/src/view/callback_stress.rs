@@ -34,6 +34,10 @@
 //!   总时长不降反升（web 上让出被浏览器钳到 ≥4ms/片），但每一片之间画面都能插进来 ——
 //!   这是 Web 侧对付「在烧」的唯一手段。单片若粗到吃掉一帧，会自己报
 //!   `perf|task.chunk.slow`，照它调小每片件数即可。
+//! - `cb_burn_adaptive`（⑬，M72·G2）：与 ② **同一份活儿**，但改 [`task::chunked_adaptive`]——
+//!   调用方只给「单片该多久」（[`ADAPTIVE_BUDGET_US`]），一片装几件由实测单片墙钟反推。
+//!   与 ② 成对点：② 必留一条 `callback.stall_scale`（error，单次即报、不等累计、不靠看门狗），
+//!   ⑬ 同一份活儿**不应再出现**（每片都让出过）。
 //!
 //! M23·G8-B 之后追加的五个按钮（**两段式：把长回调移出 UI 线程的框架通道**）：
 //! - `cb_task`（⑦ Auto）/ `cb_task_never`（⑧ Never）：同样 200ms 的忙等改走
@@ -89,6 +93,10 @@ const CHUNK_TOTAL: usize = 200;
 /// `cb_chunked` 每片件数：4 件 ≈ 4ms 一片，明显小于一帧（33ms）——这样「片间让出」才有意义
 /// （片本身粗过一帧时，让出点之间已经卡完一帧，读数会退化成 ②）。
 const CHUNK_PER: usize = 4;
+/// `cb_burn_adaptive` 的时间预算（us）：**只给单片该多久**，一片装几件由实测反推
+/// （[`task::chunked_adaptive`]）。8ms ≈ 半帧：既留够让出点，又不至于让让出本身把总时长
+/// 拖长一个量级（web 上每次让出被钳到 ≥4ms）。
+const ADAPTIVE_BUDGET_US: u128 = 8_000;
 /// 洪水持续帧数：**480 帧**，与 G8-A 之前的参照读数（479 次泵轮次）同一量级，
 /// 两者才可直接对比（补测项 ③）。
 ///
@@ -431,6 +439,53 @@ impl CallbackStress {
             "⑥ 已返回：总时长可比 ② 更长，但每次让出都给了画面一线机会".to_string();
     }
 
+    /// ⑬ 出路 B′（M72·G2）：与 ② **完全同一份活儿**（`BURN_ACTIVE_MS` 件 × 1ms 忙等），
+    /// 但改用 [`task::chunked_adaptive`] 按**时间预算**切片——调用方不再猜「每片几件」。
+    ///
+    /// 判读：与 ② 成对点。② 应留一条 `callback.stall_scale`（error，单次即报）；
+    /// ⑬ 同一份活儿**不应再出现**该行（每片都让出过 ⇒ `yields > 0`）。代价是总墙钟变长
+    /// （每次让出都是成本），这正是「不卡」与「更快」不可兼得的直接读数。
+    #[callback]
+    async fn cb_burn_adaptive(&mut self) {
+        let total = BURN_ACTIVE_MS as usize;
+        self.status_label = format!(
+            "⑬ 已发起：{total} 件 × 1ms 忙等，按 {ADAPTIVE_BUDGET_US}us/片自适应分片"
+        );
+        let t0 = Instant::now();
+        let c0 = perf::cpu_us();
+        // 片数自己数：`chunked_adaptive` 不返回统计，而「到底切了几片」正是本条要看的读数。
+        // 用原子而不是 `Cell`：闭包会跨 await 被任务 future 持着，`&Cell` 不是 `Sync` ⇒ future 不 `Send`。
+        let chunks = std::sync::atomic::AtomicUsize::new(0);
+        task::chunked_adaptive(total, ADAPTIVE_BUDGET_US, |range| {
+            chunks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            for _ in range {
+                let start = Instant::now();
+                let stop = Duration::from_millis(1);
+                while start.elapsed() < stop {
+                    std::hint::spin_loop();
+                }
+            }
+        })
+        .await;
+        // 取证行（M72 验收用，ASCII、无 HYGUI_PERF 门控）：脚本靠它证明
+        // 「⑬ 真的跑完了同一份活儿」——否则「没出现 stall_scale」可能只是根本没点到。
+        tracing::info!(
+            "cb-burn-adaptive: wall={}ms chunks={} total={} budget_us={}",
+            t0.elapsed().as_millis(),
+            chunks.load(std::sync::atomic::Ordering::Relaxed),
+            total,
+            ADAPTIVE_BUDGET_US
+        );
+        self.result_text = Self::verdict(
+            &format!("⑬ chunked_adaptive：{total} 件忙等（预算 {ADAPTIVE_BUDGET_US}us/片）"),
+            t0,
+            c0,
+        );
+        self.status_label =
+            "⑬ 已返回：与 ② 同一份活儿，但片间都让出过 ⇒ 不应再有 callback.stall_scale"
+                .to_string();
+    }
+
     /// 清零：回调链读数与顺序断言区清干净，`ticks` 继续累计（它是本轮会话的总心跳数）。
     ///
     /// 洪水计数一并清零，且**先把 `flood_left` 归 0**：洪水一旦装载就会自己跑满 480 帧，
@@ -697,6 +752,7 @@ mod tests {
             "cb_counter",
             "cb_blocking",
             "cb_chunked",
+            "cb_burn_adaptive",
             "cb_reset",
             "cb_task",
             "cb_task_never",

@@ -61,6 +61,22 @@
 //!   （`HYGUI_CALLBACK_GATE`）执行处置。丢弃动作落在回调**入口**的 [`check_admission`]——
 //!   跑完再判断，成本已经付掉了。
 //!
+//! ## 把 L1 变成 CI 硬门槛（M72·G5）
+//!
+//! `HYGUI_CALLBACK_GATE=fail` 是**第一个单次即判死**的档：任意一条 [`callback_slow`]
+//! 命中（含豁免以外的全部路径）即落 `callback.gate.violation` 并以 [`GATE_FAIL_EXIT_CODE`]
+//! 退出进程，使 CI「日志里少看一眼」不再可能漏过。它必须用 `std::process::exit` 而不是
+//! `panic!`：回调体的 panic 会被 `InflightGuard::drop` 兜底回收、task 也只会变成
+//! `JoinError`，泵照常继续跑——panic 在真端**杀不了进程**。
+//!
+//! 三道豁免（都必留痕，禁止静音）：
+//! 1. 启动预热窗 `HYGUI_CB_GATE_WARMUP_MS`（默认 [`GATE_WARMUP_MS`]，`0` = 关闭）；
+//! 2. 名单 `HYGUI_CB_GATE_EXEMPT="cb_first_frame,view:3"`（大小写不敏感，支持 `view:N`）；
+//! 3. 一次性 [`exempt_once`]（只跳过一次，用于「运行期才知道的那一次」）。
+//! 命中豁免时落 `perf|callback.slow.exempt`，CI 汇总能数出「豁免了几条、谁」。
+//!
+//! 本档只用于验证设施（与 `cb-hang` feature 同类），**绝不得进发布产物**。
+//!
 //! 一条不可协商的边界：**低频离散事件（点击/确认/改动/关闭）永不进 L3**。用户点一下就该有
 //! 反馈，丢弃它属于「静默丢交互」，比卡一下更糟；限流只针对每帧都来一条的高频事件。
 
@@ -516,6 +532,15 @@ pub fn callback_slow(handler: &str, view_id: u64, wall_us: u128, yields: usize, 
             handler, view_id, cpu_extra, advice, count, window_us
         ),
     );
+    // M72·G5：CI 硬门槛。排在 warn 之后，使「被点名的回调」与「门禁判死」两行同源可见；
+    // 豁免时也必须留一行，否则「门禁开着」与「门禁被静音」在日志里长得完全一样。
+    if let Some(reason) = enforce_fail_gate(handler, view_id, wall_us) {
+        warn_mark(
+            "callback.slow.exempt",
+            wall_us,
+            &format!("handler={handler},view={view_id},reason={reason}"),
+        );
+    }
     // L2 / L3 升级：只在**跨过阈值那一次**打，避免每条超阈回调都补一行同质记录污染聚合。
     if is_escalation(count) {
         callback_blocking(handler, view_id, count, window_us, advice);
@@ -523,11 +548,205 @@ pub fn callback_slow(handler: &str, view_id: u64, wall_us: u128, yields: usize, 
     if should_throttle(count, high_freq) {
         enforce_gate(handler, view_id, count);
     }
+    // 单次就到停摆量级：不再等累计计数，也不依赖看门狗是否开启（见函数注释）。
+    if is_stall_scale(wall_us) {
+        tracing::error!(
+            "callback.stall_scale: handler={handler} view={view_id} wall={}ms（≥停摆阈值 {}ms），\
+             期间 yielded==0 ⇒ 整条 UI 线程被这一段占死：native 上表现为该视图让路 + 后续积压，\
+             Web 上等于整页冻结且无看门狗可兜。出路：长循环改 task::chunked_adaptive 分片，\
+             整段同步重活改 run_blocking / 两段式后台（advice={advice}）",
+            wall_us / 1_000,
+            stall_callback_ms()
+        );
+    }
 }
 
 /// [`callback_slow`] 的判据部分（纯函数，便于单测：不碰全局、不格式化）。
 pub fn is_blocking_slow(wall_us: u128, yields: usize) -> bool {
     wall_us >= slow_callback_us() && yields == 0
+}
+
+/// 单次回调是否已达「停摆量级」（纯函数，便于单测）。
+///
+/// 为什么在 `callback.slow` 之外单独一档：`callback.slow` 是对一帧（16ms）的护栏，一个
+/// 3s 同步忙等与一次 20ms 重算在日志里长得一模一样（都 `warn`、都 `count=1`），而前者已足以
+/// 让用户认定「程序死了」。2026-11-18 四端实测正是这个形状：桌面/Android 只能靠外部看门狗
+/// 补一条 `callback.deadlock`，Web 端直接整页冻结 3031ms 且**没有任何**告警。
+/// 阈值复用停摆旋钮 [`stall_callback_ms`]（`HYGUI_PERF_STALL_CB`），与看门狗、等锁告警同源。
+pub fn is_stall_scale(wall_us: u128) -> bool {
+    wall_us >= stall_callback_us()
+}
+
+// ==================== CI 硬门槛（M72·G5） ====================
+
+/// `fail` 档命中时的进程退出码。
+///
+/// 单独一个值而不复用 `1`：CI 要能区分「门禁抓到回调用错了」（2）、
+/// 「构建/启动失败」（非 0 其它）与「测试脚本自己抄错了」。
+pub const GATE_FAIL_EXIT_CODE: i32 = 2;
+
+/// 预热窗默认值（ms）：进程起点后的这段时间内命中只留痕、不判死。
+///
+/// 3s 是为了盖住首帧字体 shaping、首个大表整段构建这类**一次性**重活；
+/// 回放门禁会显式设 `HYGUI_CB_GATE_WARMUP_MS=0`，让读数不被预热窗吃掉。
+pub const GATE_WARMUP_MS: u128 = 3_000;
+
+/// 门禁预热窗（ms），`HYGUI_CB_GATE_WARMUP_MS` 覆盖；`0` = 关闭预热。
+pub fn gate_warmup_ms() -> u128 {
+    static MS: OnceLock<u128> = OnceLock::new();
+    *MS.get_or_init(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let parsed = std::env::var("HYGUI_CB_GATE_WARMUP_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u128>().ok());
+        #[cfg(target_arch = "wasm32")]
+        let parsed: Option<u128> = None;
+        parsed.unwrap_or(GATE_WARMUP_MS)
+    })
+}
+
+/// 门禁时钟的起点：**首个 UI 泵轮次**（见 [`pump_round`]），不是「首次出现慢回调」。
+///
+/// 两者差别是实打实的 bug 级：惰性到第一条慢回调才建原点，等于把预热窗搬到任意晚到的
+/// 那一刻重新开窗——真正该判死的那一条反而被当成「预热」放过去了。
+fn gate_epoch() -> &'static crate::common::time_compat::Instant {
+    static EPOCH: OnceLock<crate::common::time_compat::Instant> = OnceLock::new();
+    EPOCH.get_or_init(crate::common::time_compat::Instant::now)
+}
+
+/// 距泵起点的毫秒数（预热窗判据）。
+fn gate_elapsed_ms() -> u128 {
+    gate_epoch().elapsed().as_millis()
+}
+
+/// 一次性豁免开关（见 [`exempt_once`]）。
+static EXEMPT_ONCE: AtomicBool = AtomicBool::new(false);
+/// 最近一次 [`exempt_once`] 的理由（仅为把原因带进豁免日志）。
+static EXEMPT_ONCE_REASON: OnceLock<std::sync::Mutex<String>> = OnceLock::new();
+
+/// 申请**一次**豁免：下一次阻塞型慢回调不触发 `fail` 档，并在日志里带上 `reason`。
+///
+/// 给「运行期才知道的那一次」用（例如从磁盘首次载入大工程）。只能跳过一次；
+/// 用过即失效，不存在“长开关”形态——那等于把门禁关掉了。
+pub fn exempt_once(reason: &str) {
+    let slot = EXEMPT_ONCE_REASON.get_or_init(|| std::sync::Mutex::new(String::new()));
+    if let Ok(mut g) = slot.lock() {
+        g.clear();
+        g.push_str(reason);
+    }
+    EXEMPT_ONCE.store(true, Ordering::Relaxed);
+    // 提前留痕：能看到“曾经拉起过一次性豁免”，避免它变成看不见的后门。
+    tracing::warn!("callback.gate.exempt_armed: reason={reason}（下一次阻塞型慢回调将被豁免一次）");
+}
+
+fn take_exempt_reason() -> String {
+    let reason = EXEMPT_ONCE_REASON
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    if reason.is_empty() {
+        "once".to_string()
+    } else {
+        format!("once:{reason}")
+    }
+}
+
+/// 解析名单豁免：`HYGUI_CB_GATE_EXEMPT="cb_first_frame, view:3"`。
+///
+/// 纯函数（便于单测）：逗号分隔、去空白、转小写；空项与 `none` 剔除
+/// （`none` 是为了让 CI 配置能写成“显式无豁免”而不留空串陷阱）。
+fn parse_exempt_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty() && s != "none")
+        .collect()
+}
+
+fn gate_exempt_entries() -> &'static [String] {
+    static LIST: OnceLock<Vec<String>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        #[cfg(not(target_arch = "wasm32"))]
+        let raw = std::env::var("HYGUI_CB_GATE_EXEMPT").unwrap_or_default();
+        #[cfg(target_arch = "wasm32")]
+        let raw = String::new();
+        parse_exempt_list(&raw)
+    })
+}
+
+/// 名单命中：按 handler 名（大小写不敏感）或 `view:<id>` 匹配。
+fn exempt_matches(entries: &[String], handler: &str, view_id: u64) -> bool {
+    let handler = handler.to_ascii_lowercase();
+    let view = format!("view:{view_id}");
+    entries.iter().any(|e| *e == handler || *e == view)
+}
+
+/// 本次命中该被豁免吗（纯函数：时间窗 → 名单 → 一次性，顺序固定）。
+///
+/// 顺序有语义：预热窗最便宜且不依赖配置；名单是显式白名单；一次性是最后的安全阀。
+/// 返回 `None` 即「无人豁免」——`fail` 档据此判死。
+fn decide_exemption(
+    elapsed_ms: u128,
+    warmup_ms: u128,
+    listed: bool,
+    once_armed: bool,
+) -> Option<&'static str> {
+    if warmup_ms > 0 && elapsed_ms < warmup_ms {
+        return Some("warmup");
+    }
+    if listed {
+        return Some("list");
+    }
+    if once_armed {
+        return Some("once");
+    }
+    None
+}
+
+/// `fail` 档的执行点：非该档直接返回 `None`（零行为、零日志）。
+///
+/// 返回 `Some(reason)` = 被豁免（调用方只管留痕），`None` = 不适用或已判死退出。
+fn enforce_fail_gate(handler: &str, view_id: u64, wall_us: u128) -> Option<&'static str> {
+    if callback_gate() != CallbackGate::Fail {
+        return None;
+    }
+    let listed = exempt_matches(gate_exempt_entries(), handler, view_id);
+    let elapsed = gate_elapsed_ms();
+    let warmup = gate_warmup_ms();
+    // 先按 `once_armed = false` 判一遍：预热窗与名单都**不消耗**一次性豁免。
+    // 否则一次首帧预热命中就会把「留给某个运行期时刻」的唯一豁免白白吃掉——
+    // 那是一次性豁免最容易退化成无声后门的地方。
+    if let Some(reason) = decide_exemption(elapsed, warmup, listed, false) {
+        return Some(reason);
+    }
+    if EXEMPT_ONCE.swap(false, Ordering::Relaxed) {
+        // 一次性豁免的理由是动态串，单独补一行把它带出来。
+        tracing::warn!(
+            "callback.gate.exempt: handler={handler} view={view_id} wall={}ms reason={}",
+            wall_us / 1_000,
+            take_exempt_reason()
+        );
+        return Some("once");
+    }
+    tracing::error!(
+        "callback.gate.violation: handler={handler} view={view_id} wall={}ms gate=fail \
+         （CI 硬门槛：任意 callback.slow 即失败；豁免见 HYGUI_CB_GATE_WARMUP_MS / \
+         HYGUI_CB_GATE_EXEMPT / perf::exempt_once）",
+        wall_us / 1_000
+    );
+    fail_gate_exit()
+}
+
+/// `fail` 档判死：native 直接落退出码（回调体 `panic!` 杀不了进程，见模块头）。
+#[cfg(not(target_arch = "wasm32"))]
+fn fail_gate_exit() -> Option<&'static str> {
+    std::process::exit(GATE_FAIL_EXIT_CODE)
+}
+
+/// wasm 无进程可杀：只留 `callback.gate.violation` 一条 error 收据，
+/// 判死交给浏览器侧门禁（CDP 断言），绝不伪装成「通过」。
+#[cfg(target_arch = "wasm32")]
+fn fail_gate_exit() -> Option<&'static str> {
+    None
 }
 
 // ==================== 慢回调处置分级（M23·G8-A）====================
@@ -563,6 +782,9 @@ pub enum CallbackGate {
     Throttle,
     /// `debug_assert!` 形态直接指名道姓，仅 dev 构建手工开启；release 下等价于 [`Self::Warn`]。
     Panic,
+    /// **CI 硬门槛**：单次阻塞型慢回调即落 `callback.gate.violation` 并退出进程
+    /// （[`GATE_FAIL_EXIT_CODE`]），不等 L2/L3 计数。只在 CI env 下开，绝不入发布产物。
+    Fail,
 }
 
 /// 解析 `HYGUI_CALLBACK_GATE` 的取值（纯函数，便于单测；非法值按「未设置」处理）。
@@ -576,6 +798,7 @@ fn parse_gate(value: &str) -> Option<CallbackGate> {
         "warn" => Some(CallbackGate::Warn),
         "throttle" => Some(CallbackGate::Throttle),
         "panic" => Some(CallbackGate::Panic),
+        "fail" => Some(CallbackGate::Fail),
         _ => None,
     }
 }
@@ -587,6 +810,7 @@ impl CallbackGate {
             CallbackGate::Warn => "warn",
             CallbackGate::Throttle => "throttle",
             CallbackGate::Panic => "panic",
+            CallbackGate::Fail => "fail",
         }
     }
 }
@@ -768,6 +992,9 @@ fn enforce_gate(handler: &str, view_id: u64, count: u32) {
             false,
             "M23·G8 门禁（HYGUI_CALLBACK_GATE=panic）：handler={handler} view={view_id:?} 在 5s 窗口内阻塞型慢回调 {count} 次；高频事件在 UI 线程整段执行会逐帧吃掉节拍，改用两段式后台形态（见 perf::callback_slow 的 advice）"
         ),
+        // fail 档：不等累计计数，首条 callback.slow 就已在 [`enforce_fail_gate`] 里退出进程；
+        // 能走到这里只可能是 wasm（无进程可杀），此时错误收据已由 L1/L2/L3 各自出过。
+        CallbackGate::Fail => {}
     }
 }
 
@@ -870,6 +1097,9 @@ pub fn render_skip(reason: &str, view_id: u64) {
 /// 插在这一处即等价于「泵首帧登记」，无需再改四个 backend 各自的 `loop`。
 pub fn pump_round(msg: &'static str) -> PumpRound {
     register_ui_thread();
+    // M72·G5：预热窗的原点钉在**泵起点**（见 [`gate_epoch`]）；否则第一条慢回调出现得
+    // 越晚，预热窗就开得越晚。
+    let _ = gate_epoch();
     // wasm 上 `enabled()` 恒假、且时间源要跨 JS 边界：整体不取样，Drop 首行即返回。
     #[cfg(target_arch = "wasm32")]
     let start = None;
@@ -996,6 +1226,25 @@ mod tests {
         }
     }
 
+    /// 「单次就卡死」那一档的判据：跨过停摆阈值才算，且阈值与看门狗/等锁告警同源。
+    ///
+    /// 2026-11-18 四端实测的形状：一个 3s 同步忙等最终只留一条 `callback.slow`（warn、
+    /// `count=1`），与「一次 20ms 重算」在日志里无法区分；Web 上更是整页冻结 3031ms 而无任何
+    /// 告警。本档存在的意义就是让「单次即停摆」不必依赖累计次数、也不必依赖看门狗开关。
+    #[test]
+    fn stall_scale_is_single_shot_and_reuses_the_stall_knob() {
+        let threshold = stall_callback_us();
+        assert_eq!(
+            threshold,
+            stall_callback_ms() * 1_000,
+            "该档必须与看门狗、等锁告警同源，否则「锁等了 2s」与「停摆 3s」会互相矛盾"
+        );
+        assert!(!is_stall_scale(threshold - 1), "阈值以下只是慢回调，不得冒充停摆");
+        assert!(is_stall_scale(threshold), "达到阈值即必须升到 error 级固定收据");
+        // 与累计计数无关：第一次就得报（不像 L2/L3 要等 3/10 次）。
+        assert!(is_stall_scale(threshold * 2), "越得越多越必须报");
+    }
+
     /// 慢回调阈值可被 `HYGUI_PERF_SLOW_CB` 覆盖；非法值（0/非数字）回落默认，不至于关闭护栏。
     #[test]
     fn slow_callback_threshold_default_when_unset() {
@@ -1043,19 +1292,51 @@ mod tests {
         assert!(!thread_matches(Some(me), other), "换了线程就是违规，必须能被断言抓住");
     }
 
-    /// 处置档只能取那三个值（大小写/空格不敏感），非法值一律按「未设置」回落默认档。
+    /// 处置档只能取那四个值（大小写/空格不敏感），非法值一律按「未设置」回落默认档。
     ///
     /// 测**纯函数** `parse_gate` 而不是 `callback_gate()`：后者写进程级 `OnceLock`，
     /// 一旦某个测试设了 env，同一二进制里其它测试（以及下面依赖默认档的限流测试）就全乱套。
     #[test]
-    fn gate_parses_only_the_three_dispositions() {
+    fn gate_parses_only_the_four_dispositions() {
         assert_eq!(parse_gate("warn"), Some(CallbackGate::Warn));
         assert_eq!(parse_gate(" Throttle "), Some(CallbackGate::Throttle));
         assert_eq!(parse_gate("PANIC"), Some(CallbackGate::Panic));
+        assert_eq!(parse_gate(" Fail "), Some(CallbackGate::Fail));
+        assert_eq!(CallbackGate::Fail.name(), "fail");
+        assert_ne!(GATE_FAIL_EXIT_CODE, 0, "判死退出码必须是失败码，否则 CI 看不见它");
         // 打错、空串、其它任意值：按未设置处理，绝不能悄悄当成某个档。
         assert_eq!(parse_gate("throtle"), None);
         assert_eq!(parse_gate(""), None);
         assert_eq!(parse_gate("off"), None);
+    }
+
+    /// 豁免顺序固定为「预热窗 → 名单 → 一次性」，且预热窗关闭（0）时不得把 0ms 当预热。
+    ///
+    /// 顺序本身是语义的一部分：预热窗最便宜也不看配置；名单是显式白名单；一次性是最后的安全阀。
+    /// 若把一次性提到前面，任何一次预热期命中都会悄悄吃掉那唯一一次豁免。
+    #[test]
+    fn exemption_order_is_warmup_then_list_then_once() {
+        assert_eq!(decide_exemption(10, GATE_WARMUP_MS, true, true), Some("warmup"));
+        assert_eq!(decide_exemption(GATE_WARMUP_MS, GATE_WARMUP_MS, true, true), Some("list"));
+        assert_eq!(decide_exemption(GATE_WARMUP_MS, 0, true, true), Some("list"));
+        assert_eq!(decide_exemption(GATE_WARMUP_MS, 0, false, true), Some("once"));
+        assert_eq!(decide_exemption(GATE_WARMUP_MS, 0, false, false), None);
+        assert_eq!(decide_exemption(0, 0, false, false), None, "预热窗为 0 时 0ms 也不是预热");
+    }
+
+    /// 名单解析与命中：逗号分隔、去空白、大小写不敏感；`none`/空项剔除；支持 `view:<id>`。
+    #[test]
+    fn exempt_list_trims_drops_none_and_matches_view_ids() {
+        assert!(parse_exempt_list("").is_empty());
+        assert!(parse_exempt_list(" none ,, ").is_empty(), "none 的存在意义就是让 CI 能显式写「无豁免」");
+        assert_eq!(
+            parse_exempt_list(" Cb_First_Frame , view:3 "),
+            vec!["cb_first_frame".to_string(), "view:3".to_string()]
+        );
+        let entries = parse_exempt_list("cb_a,view:7");
+        assert!(exempt_matches(&entries, "CB_A", 9), "handler 名匹配须大小写不敏感");
+        assert!(exempt_matches(&entries, "cb_b", 7), "view:<id> 也必须能命中");
+        assert!(!exempt_matches(&entries, "cb_b", 8), "未名单化的回调不得被顺带豁免");
     }
 
     /// 出路建议必须按高频/低频分档——两档治法相反，给错建议比不给更坏。

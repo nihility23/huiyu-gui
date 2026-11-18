@@ -19,8 +19,8 @@
 //!
 //! **字体缺失预检（M12·W3）**：宿主页清单为空或候选字体全 miss 时，本层在装配后立即向
 //! 浏览器 console 打出含清单内容与候选路径的诊断，先于 cosmic-text 的
-//! `no default font found` panic。wasm 入口未装 tracing subscriber，故这里直接用
-//! `web_sys::console`（tracing 在 Web 上是空操作）。
+//! `no default font found` panic。预检发生在 `start()` 之前，那时 console 桥可能还没装上，
+//! 故这里不走 tracing，直接写 `web_sys::console`；桥装好之后的 tracing 输出见 `web_log.rs`。
 //!
 //! 装配顺序（`app_main!` 的 wasm 入口）：先 `__hygui_install_embedded_assets()` 装入
 //! 内嵌表（图片等小资源），再 [`install_prefetched_assets`] 把它包一层——查找顺序变为

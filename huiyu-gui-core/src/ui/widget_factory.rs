@@ -3467,6 +3467,17 @@ impl WidgetFactory {
             if let Some(ref vr) = view_info.view_ref {
                 if let Ok(v) = vr.try_lock() {
                     for (field_name, widget_id) in &view_info.options_bindings {
+                        // M78·H40：`options:` 绑定的目标可能是 Select/RadioGroup（走 set_select_options，
+                        // 不进 get_field_as_any_vec 链）。重建后新件 options 为空，且按 id 抓的旧快照
+                        // （get_all_select_options 只扫顶层 widgets）扫不到 Tab 页内缓存件 ⇒ 若此处不回读
+                        // view_ref，resize/热重载后下拉恒 0 选项、面板弹出为空。与 sync_view_data_inner 同口径先行。
+                        if let Some(options) = v.get_select_options(field_name) {
+                            let count = options.len();
+                            if widget_registry.set_select_options(*widget_id, options) {
+                                tracing::debug!("RE-SYNC: field='{}' got {} Select options for widget={}", field_name, count, widget_id);
+                                continue;
+                            }
+                        }
                         if let Some(items) = v.get_field_as_any_vec(field_name) {
                             let count = items.len();
                             // 先尝试 List

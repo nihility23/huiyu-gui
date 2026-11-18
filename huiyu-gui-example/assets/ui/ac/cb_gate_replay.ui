@@ -1,0 +1,38 @@
+# CI 硬门槛回放页（M72·G5）——`HYGUI_CALLBACK_GATE=fail` 的无人值守夹具。
+#
+# 为什么单独一页：桌面的 start_view 根**必须是 Window**（platform-desktop 的 load_ui 会
+# 硬断言），而 callback_stress 的根是 VLayout（它按「原地导航」设计）。所以门禁回放拿
+# `--hy-start-view=ui/ac/cb_gate_replay` 直接落这一页，而不是去动那张人工验收页的结构。
+#
+# 这一页没有任何按钮：计划由 argv（`--cb-gate-replay=<await|burn>`）装配，心跳到点自发
+# 发起一次真实回调，几帧后自己 exit。退出码是唯一对外判据（0 干净 / 2 被门禁判死 /
+# 5 回放自身超时），详见 src/view/cb_gate_replay.rs 的模块头。
+Window {
+    title: "cb gate replay"
+    width: 720px
+    height: 420px
+    display-mode: centered
+    background-color: #ffffff
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        padding: 20px
+        space: 10px
+
+        Label {
+            text: "{{status}}"
+            font-size: 14px
+            color: #303133
+            width: match_parent
+            height: wrap_content
+            multiline: true
+        }
+
+        # 帧心跳：回放的唯一驱动器（与 callback_stress 同一形态）。
+        FrameAnimation {
+            running: true
+            @triggered: "on_tick"
+        }
+    }
+}

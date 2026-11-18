@@ -4726,6 +4726,34 @@ impl Widget for TabControl {
         self.inner_widget_entries()
     }
 
+    // ===== M78·H39：页内子件临时主表化（接入 M34·H2 宿主作用域，第三个宿主）=====
+    // 旧链路 handle_content_click 的 downcast 白名单没有 Select/DatePicker 等弹层组件
+    // （点击直接穿透），Button 也不走 apply_active_radio（active 高亮不切）。覆写三个
+    // 钩子后，注册表在事件派发期把当前页子件换入主表，通用链（含全部弹层臂与
+    // active-group 单选）零分叉地服务页内子件——与 Dialog/Drawer 内容区同一机制。
+    // 前提与限制：子件坐标是内容空间（窗口绝对 − 纵向滚动），作用域换入后通用链
+    // 直接以窗口坐标做矩形命中。故页处于滚动态（pane_scroll != 0）时交空表退回
+    // 旧链路（行为与改动前完全一致）；分屏副栏同样暂不入作用域。
+    fn host_content_children(&self) -> Vec<(u64, WidgetPtr)> {
+        if self.pane_scroll(TabPane::Main) != 0.0 {
+            return Vec::new();
+        }
+        self.ensure_pane_widgets(TabPane::Main);
+        self.pane_page_entries(TabPane::Main)
+    }
+    fn host_content_hit(&self, x: f32, y: f32) -> bool {
+        if self.pane_scroll(TabPane::Main) != 0.0 {
+            return false;
+        }
+        self.pane_page_entries(TabPane::Main).iter().any(|(_, w)| {
+            w.lock().map(|c| {
+                let (wx, wy) = c.get_position();
+                let (ww, wh) = c.get_size();
+                ww > 0.0 && wh > 0.0 && x >= wx && x <= wx + ww && y >= wy && y <= wy + wh
+            }).unwrap_or(false)
+        })
+    }
+
     /// M51·H11（advice §17）：按数值 id 取页内子件必须走**当前可见页优先**的 `find_widget_by_id`。
     /// 默认的 `child_widget_entries` 线性查按页序命中第 0 页，同模板多页（`TabTemplate` + 动态页）
     /// 各页子件共享同一 component id ⇒ 抽屉/页签切走后数据仍被推进隐藏页，可见页空白。

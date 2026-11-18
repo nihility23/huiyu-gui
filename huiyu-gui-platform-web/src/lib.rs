@@ -31,6 +31,10 @@ mod handler;
 mod web_asset;
 #[cfg(target_arch = "wasm32")]
 mod web_camera;
+// tracing -> 浏览器 console 的桥（M72·G6）：core 的 callback.slow / callback.stall_scale 走
+// tracing，而 wasm 入口原本没有 subscriber，那些 error! 在 Web 上是空操作。
+#[cfg(target_arch = "wasm32")]
+mod web_log;
 #[cfg(target_arch = "wasm32")]
 mod web_microphone;
 #[cfg(target_arch = "wasm32")]
@@ -73,7 +77,10 @@ mod run_pub {
     /// 自带 JS 事件循环适配（无自有 Runtime/LocalSet）：`spawn` 出的任务经
     /// `wasm_bindgen_futures::spawn_local` 在微任务队列上永久存活，定时器由 JS 唤醒。
     pub fn start() {
-        // panic 原文输出到浏览器 console（自 example web.rs 入口移入此处统一装配）。
+        // 最先装两件事，二者都必须早于泵/回调产生任何事件：
+        //   1) tracing 全局 subscriber（否则 callback.stall_scale 等 error 在 Web 上静默）；
+        //   2) panic 原文输出到浏览器 console（自 example web.rs 入口移入此处统一装配）。
+        super::web_log::install();
         console_error_panic_hook::set_once();
 
         let event_loop = EventLoop::<UserEvent>::with_user_event()

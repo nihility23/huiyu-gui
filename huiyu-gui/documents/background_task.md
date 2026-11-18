@@ -160,7 +160,51 @@ impl MyView {
 |------|---------|
 | `task.inflight` | 每次 `start` 记账一条（可统计峰值与总量） |
 | `task.stale` | `TaskPolicy::Latest` 挤占时打一条（warn 级，不受门控） |
-| `task.chunk.slow` | `chunked` 分片单片耗时超一帧（warn 级） |
+| `task.chunk.slow` | `chunked` / `chunked_adaptive` 单片耗时超一帧（warn 级）。`chunked_adaptive` 在「单件本身就超预算」时额外带 `single_item=1`：此时问题不在粒度，须改 `run_blocking` 或拆算法 |
+| `callback.stall_scale` | 单次回调墙钟 ≥ 停摆阈值（`HYGUI_PERF_STALL_CB`，默认 3000ms）且 `yielded==0`：**error 级、固定前缀、单次即报**，不等累计次数也不依赖看门狗开关 |
+
+## 回调阻塞的四端事实与禁止清单（2026-11-18 实测）
+
+四端用同一夹具页（`ac/callback_stress`）跑「同步忙等 3000ms」得到的结论：
+
+| 平台 | 异步 `await` 300ms | 同步忙等 3000ms | 框架能做什么 |
+|------|------------------|----------------|--------------|
+| 桌面 Windows | 零事件循环间隙，画面照常 | 泵心跳停 1500ms 即被看门狗点名，探针给出 `view/handler/held`，工件落 `%TEMP%` | 探针 + 工件 + opt-in abort |
+| Android | 同上 | 同上（工件落 `internal_data_path()/tmp`），另见 `perf\|callback.slow` | 同上 |
+| Web (wasm) | 实测事件循环间隙为空（3005ms 回调不冻页） | **主线程被占 3031ms，整页冻结**；无第二线程 ⇒ 看门狗空实现 | **只能预防**：分片或 Worker；告警经 console 桥可见（M72·G6） |
+
+由此定下的禁止清单（回调体内一律不做）：
+
+1. 同步忙等 / `std::thread::sleep` / `while` 轮询任何「等别人」的条件（Web 上等于整页冻结，native 上等于掉帧到看门狗报警）；
+2. 整段解析大文件 / 全量重算（改 `run_blocking` 或 `background_task::Task`，native 真挪线程，web 就地执行并 warn）；
+3. 逐件循环超过一帧（改 `chunked` 或 [`chunked_adaptive`](#与-run_blocking--chunked-的关系)）；
+4. 在 web 回调里期待「另一个线程来打断我」——单线程物理上不存在打断者。
+
+取舍速记：**能挪线程就挪（`run_blocking` / `Task`），挪不动就分片（`chunked_adaptive`），两样都不行就是算法要拆**。告警链上 `callback.slow`（16ms 档）→ `callback.stall_scale`（停摆档，error）→ 看门狗 `callback.deadlock`（原生整体停摆）三层按粒度递进，读数不会只有一套口径。
+
+### 同一份 3s 活儿的两种写法（M72 真机读数）
+
+桌面 release、未设 `HYGUI_PERF`、`HYGUI_CB_DEADLOCK_MS=600000`（看门狗整轮沉默），夹具页同一份
+3000 件 × 1ms 忙等只换写法（门禁：`scripts/verify_cb_stall_scale.ps1`）：
+
+| 写法 | 读数 |
+|---|---|
+| ② 同步忙等 | `callback.stall_scale: handler=cb_burn view=3 wall=3000ms … yielded==0`（error，单次即报） |
+| ⑬ `task::chunked_adaptive`（预算 8ms/片） | 墙钟 3826ms / 443 片 / 片均 6.8ms；**无** `stall_scale`、**无** `callback.slow` |
+
+两列差 826ms，就是 443 次让出的成本。所以分片买的是**可响应**，不是更快；它也不是「换个 API 就不卡」，
+而是「主动把一段占死拆成几十上百次可插入的片段」。
+
+### Web 侧告警可见性（M72·G6，2026-11-18）
+
+`callback.slow` / `callback.stall_scale` 都走 `tracing`。wasm 入口原本没有 subscriber（只装了
+`console_error_panic_hook`），所以旧注解里的「tracing 在 Web 上是空操作」是真事：3s 忙等在浏览器
+控制台里**一条都没有**。平台层现在在 `start()` 第一行装了 tracing→console 桥，默认只放 `WARN` 及以上，
+调试时用 `?hygui-log=info`（或 `debug` / `trace` / `off`）改档。
+
+实测（无头 Edge + CDP，夹具页同一份 3000 件 × 1ms 忙等）：桥装之前腿 D 读数 `count=0`；
+装上之后连跑两次都是 `count=1`（`callback.stall_scale: handler=cb_burn view=3 wall=3000ms`），
+而 await 那条回调恒为 0 条。变的只是「事后能看见」，Web 上仍然没有看门狗、也仍然不能中断。
 
 ## 平台差别
 
@@ -192,6 +236,7 @@ impl MyView {
 |------|------------|------|------|
 | `task::run_blocking` | 回调体 `await` 整段（占住同视图 FIFO） | Loading 不顿（UI 线程空闲） | 单次、不需要立即返回回调栈 |
 | `task::chunked` | 回调体分片让出（同视图 FIFO 仍被占住） | 每片间画面可插入 | Web 侧、或单件极快的循环 |
+| `task::chunked_adaptive` | 同上 | 同上，且片大小自动逼近时间预算 | 单件成本未知（首次解析 / 字体重排 / 解码）时首选；不必猜 `per_chunk` |
 | `background_task::Task` | **UI 段立即返回**（同视图 FIFO 释放） | 心跳/其它点击照常 | 需要回调栈立即返回，结果异步写回 |
 
 三者可混合使用：比如 `Task` 的后台段闭包内部可以用 `chunked` 分片（Web 退化路径时有效）。

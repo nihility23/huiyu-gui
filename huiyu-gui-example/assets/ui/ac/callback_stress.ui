@@ -129,6 +129,8 @@ VLayout {
                 v-align: center
                 Button { text: "⑤ 忙等改后台 run_blocking" width: 236px height: 34px font-size: 13px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "cb_blocking" }
                 Button { text: "⑥ 分片 chunked 200 件" width: 216px height: 34px font-size: 13px color: #ffffff background-color: #626a70 border-width: 0 border-radius: 6px :hover { background-color: #73767a } @click: "cb_chunked" }
+                # ⑬ M72·G2：与 ② 同一份活儿，但只给时间预算、片长由实测反推（cb-hang 下同为 3s）
+                Button { text: "⑬ 忙等改自适应分片" width: 208px height: 34px font-size: 13px color: #ffffff background-color: #1f9d8b border-width: 0 border-radius: 6px :hover { background-color: #35b8a4 } @click: "cb_burn_adaptive" }
             }
 
             # —— 顺序/不丢不重断言区：连点 ④，期望 order_text 为 1,2,3,… 无重复无缺号 ——

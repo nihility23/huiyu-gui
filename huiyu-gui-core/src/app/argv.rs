@@ -3,8 +3,9 @@
 //! 桌面入口（`app_main!` 展开的 `desktop_main`）在 `Application::new()` **之前**调用
 //! [`pre_parse`]，把 `std::env::args()` 归成两张进程级表，供应用与框架各自读取：
 //!
-//! - **框架保留位** [`framework_args`]：以 [`FRAMEWORK_PREFIX`]（`--hy-`）起头的实参。一期**仅识别、预留**、
-//!   不赋予具体语义（为后续 `--hy-theme` / `--hy-locale` 等留出命名空间，避免与应用参数撞名）；
+//! - **框架保留位** [`framework_args`]：以 [`FRAMEWORK_PREFIX`]（`--hy-`）起头的实参。目前只有
+//!   [`FRAMEWORK_START_VIEW`]（`--hy-start-view=<ui_name>`，M72·G5）被赋予语义，其余一期仅识别、
+//!   预留（为后续 `--hy-theme` / `--hy-locale` 等留出命名空间，避免与应用参数撞名）；
 //! - **应用可读表** [`app_args`]：其余实参（不含 `argv[0]` 程序名），**保序**呈现给应用自解析。
 //!
 //! ## `--` 分隔（POSIX 约定）
@@ -20,6 +21,14 @@ use std::sync::{OnceLock, RwLock};
 
 /// 框架侧保留参数前缀（含 `-` 与尾随 `-`）：`--hy-theme` 等归框架预留位。
 pub const FRAMEWORK_PREFIX: &str = "--hy-";
+
+/// 启动视图覆盖参数名（M72·G5）：`--hy-start-view=<ui_name>`。
+///
+/// 存在的理由：无人值守回放 / CI 门禁需要「首帧就落某个夹具页」，而编译期 `start_view`
+/// 是应用写死的。靠人手点击导航在 CI 里不可复现，靠应用自己改 start_view 又会污染发布产物。
+/// 因此把它收进框架预留位：应用不改一行即可被外部指定起点（Web 侧早就有的 `?view=` 同一语义，
+/// 此处是桌面侧的对称能力）。
+pub const FRAMEWORK_START_VIEW: &str = "--hy-start-view";
 
 /// 进程级 argv 归置结果。
 #[derive(Default)]
@@ -87,6 +96,21 @@ pub fn is_framework_shape(arg: &str) -> bool {
     arg.starts_with(FRAMEWORK_PREFIX)
 }
 
+/// 启动视图覆盖（[`FRAMEWORK_START_VIEW`]）：解析 `--hy-start-view=<ui_name>`，未给或少给
+/// 返回 `None`（调用方回落到编译期声明的 `start_view`）。
+///
+/// 只认 `=` 形态：`argv` 是按**单项**分类的，若允许 `--hy-start-view ui/x` 两段式，
+/// 视图名就会落进应用可读表而参数本身落进框架表，同一个意图被拆成两半——那种歧义
+/// 最终一定会在某个宿主里踩到。
+pub fn start_view_override() -> Option<String> {
+    framework_args().into_iter().find_map(|arg| {
+        arg.strip_prefix(FRAMEWORK_START_VIEW)
+            .and_then(|rest| rest.strip_prefix('='))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +166,25 @@ mod tests {
         assert!(is_framework_shape("--hy-theme"));
         assert!(!is_framework_shape("--theme"));
         assert!(!is_framework_shape("-hy-x"));
+    }
+
+    /// 启动视图覆盖：只认 `=` 形态；空值/只有参数名/写在 `--` 之后都不生效。
+    #[test]
+    fn start_view_override_takes_the_equals_form_only() {
+        let set = |args: &[&str]| {
+            pre_parse(args.iter().map(|s| s.to_string()));
+            start_view_override()
+        };
+        assert_eq!(set(&["prog", "--hy-start-view=ui/ac/callback_stress"]).as_deref(), Some("ui/ac/callback_stress"));
+        assert_eq!(set(&["prog", "--hy-start-view=  ui/x  "]).as_deref(), Some("ui/x"));
+        assert_eq!(set(&["prog", "--hy-start-view"]), None, "缺值不得被当成空视图名");
+        assert_eq!(set(&["prog", "--hy-start-view="]), None);
+        assert_eq!(set(&["prog", "--hy-start-view", "ui/x"]), None, "两段式会把意图拆进两张表，不采纳");
+        assert_eq!(
+            set(&["prog", "--", "--hy-start-view=ui/x"]),
+            None,
+            "`--` 之后一律按字面归应用，框架不得再解释"
+        );
+        pre_parse(Vec::<String>::new());
     }
 }

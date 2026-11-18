@@ -22,10 +22,15 @@ use huiyu_gui::core::theme::{light_theme, register_theme, set_theme_by_type, Col
 fn configure(_app: &mut Application) {
     // `cb-hang` 验证 feature：把看门狗判死阈值压到 1500ms，使 `cb_burn` 的 3s 忙等能被真实检出。
     // 必须早于泵线程首轮（看门狗首次读阈值 Lazy），configure 正是这个时机。
+    //
+    // ⚠ 已显式给出 `HYGUI_CB_DEADLOCK_MS` 时**不覆盖**：M72 的验收要证明「不开看门狗也会有
+    // `callback.stall_scale`」，那条腿必须能把阈值调大（如 600000）让看门狗整轮沉默。
     #[cfg(all(feature = "cb-hang", not(target_arch = "wasm32")))]
     {
         // SAFETY: 启动装配期、事件循环尚未起，无并发读写 env。
-        unsafe { std::env::set_var("HYGUI_CB_DEADLOCK_MS", "1500") };
+        if std::env::var_os("HYGUI_CB_DEADLOCK_MS").is_none() {
+            unsafe { std::env::set_var("HYGUI_CB_DEADLOCK_MS", "1500") };
+        }
         tracing::info!(
             "cb-hang: HYGUI_CB_DEADLOCK_MS={:?}",
             std::env::var("HYGUI_CB_DEADLOCK_MS")

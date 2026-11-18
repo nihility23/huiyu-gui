@@ -147,7 +147,12 @@ macro_rules! app_main {
             }
             let application = $crate::core::app::app::Application::new();
             $($configure(&mut *application);)?
-            application.set_start_view($start_view);
+            // 启动视图：`--hy-start-view=<ui_name>`（框架保留位，M72·G5）可覆盖编译期声明，
+            // 供无人值守回放 / CI 门禁首帧即落夹具页；未给则逐字用 `start_view`（既有行为）。
+            match $crate::core::app::argv::start_view_override() {
+                Some(ui_name) => application.set_start_view(&ui_name),
+                None => application.set_start_view($start_view),
+            }
             // 事件循环接缝在平台 backend 成员（原 core Application::run）。
             $crate::platform_desktop::run();
         }

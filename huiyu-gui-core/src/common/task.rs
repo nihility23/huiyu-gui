@@ -15,8 +15,10 @@
 //!   图片、设备清单、字节流等**非文本**结果，免掉「先序列化成字符串再在 UI 侧反解」的绕路。
 //!   两条 API 各用**独立队列**，混用不会因 downcast 失配而丢结果（见下）。
 //! - [`run_blocking`] 回调内「算完再回来」形态的同步重活出路：native 挪去阻塞线程池，
-//!   web 原地跑并告警；[`chunked`] 把长循环切成片、片间让出。二者构成「回调不能阻塞渲染」
-//!   这条契约里**唯一剩下的**「在烧 CPU」那半类的解法（详见下方「同步重活的出路」一节）。
+//!   web 原地跑并告警；[`chunked`] 把长循环切成片、片间让出，[`chunked_adaptive`] 更进一步
+//!   ——调用方只给时间预算，每片装几件由实测单片墙钟反推，不必猜「一件活儿多贵」。
+//!   三者构成「回调不能阻塞渲染」这条契约里**唯一剩下的**「在烧 CPU」那半类的解法
+//!   （详见下方「同步重活的出路」一节）。
 //!
 //! 队列是**进程级**的：同一可执行体内所有 [`spawn`] 共享一条队列（designer 与 example 分属
 //! 不同 bin，互不干扰）。适用于「一次性操作结果回投」；高频持续流（如 logcat、设备轮询、
@@ -376,6 +378,56 @@ where
     }
 }
 
+/// 自适应分片：每片**装多少件由上一片活了多少时间**反推，调用方只给时间预算。
+///
+/// 存在理由：[`chunked`] 的 `per_chunk` 要调用方自己猜——而「一件活儿多贵」往往正是调用方
+/// 事先不知道的东西（首次解析大表、字体重排、图片解码，价差可达百倍）。猜大的后果是片本身
+/// 就吃掉一帧（`task.chunk.slow` 报不完，画面已在卡）；猜小的后果是让出点密到开销反噬。
+/// 本函数从 `per_chunk = 1` 起步（最少风险），按实测单片墙钟调整：
+///
+/// - 单片 ≤ 预算的一半 ⇒ 件数翻倍（尽快逼近预算，避免一片一件跑上万次）；
+/// - 单片 > 预算 ⇒ 件数减半，已到 1 件时不再切——此时问题不在分片粒度，而在「单件本身就
+///   超过预算」，只能改 [`run_blocking`] 或拆算法，故按 `task.chunk.slow` 带
+///   `single_item=1` 如实点名。
+///
+/// 让出语义与 [`chunked`] 逐字相同（片间 `yield_to_loop`，首片不先让），故它**不是**
+/// 「更快的 chunked」，而是「不必猜粒度的 chunked」。
+pub async fn chunked_adaptive<F>(total: usize, budget_us: u128, mut work: F)
+where
+    F: FnMut(std::ops::Range<usize>),
+{
+    let budget = budget_us.max(1);
+    // 初始粒度 1：宁可多让几次，也不先赌一个可能吃掉整帧的片。
+    let mut per = 1usize;
+    let mut start = 0usize;
+    while start < total {
+        let end = (start + per).min(total);
+        if start > 0 {
+            yield_to_loop().await;
+        }
+        let chunk_start = crate::common::time_compat::Instant::now();
+        work(start..end);
+        let chunk_us = chunk_start.elapsed().as_micros();
+        if chunk_us > budget {
+            if per == 1 {
+                crate::common::perf::warn_mark(
+                    "task.chunk.slow",
+                    chunk_us,
+                    &format!(
+                        "range={start}..{end},total={total},per_chunk=1,budget={budget}us,single_item=1"
+                    ),
+                );
+            } else {
+                per = (per / 2).max(1);
+            }
+        } else if chunk_us.saturating_mul(2) <= budget {
+            // 额度还富余：翻倍探底（上限 total，免得空转）。
+            per = per.saturating_mul(2).min(total.max(1));
+        }
+        start = end;
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
@@ -528,5 +580,69 @@ mod tests {
         })
         .await;
         assert_eq!(calls.load(Ordering::Relaxed), 3, "per_chunk=0 应退化为每片一件");
+    }
+
+    /// 自适应分片的三条硬性质：区间不重不漏、片间确实让出、件数会随实测耗时长上去。
+    ///
+    /// 第三条是本函数相对 [`chunked`] 的全部价值：预算宽裕时必须把 `per` 涨起来，否则
+    /// 「一片一件」也能自称分片，实际上让出点密到开销反噬（且大循环要跑上万轮）。
+    #[tokio::test]
+    async fn chunked_adaptive_covers_yields_and_grows_grain() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let other_turns = Arc::new(AtomicUsize::new(0));
+        let turns = other_turns.clone();
+        tokio::spawn(async move {
+            for _ in 0..64 {
+                yield_to_loop().await;
+                turns.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+
+        let slices = Arc::new(AtomicUsize::new(0));
+        let done = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let (s, d) = (slices.clone(), done.clone());
+        // 预算给得极宽（10ms）而活儿近乎零成本 ⇒ 粒度必须一路翻倍，片数远小于件数。
+        chunked_adaptive(256, 10_000, move |range| {
+            s.fetch_add(1, Ordering::Relaxed);
+            d.lock().unwrap().extend(range);
+        })
+        .await;
+
+        assert_eq!(*done.lock().unwrap(), (0..256).collect::<Vec<_>>(), "分片必须不重不漏");
+        assert!(other_turns.load(Ordering::Relaxed) > 0, "片间必须让出执行权");
+        assert!(
+            slices.load(Ordering::Relaxed) < 32,
+            "预算宽裕时必须攒片（实际片数 {}），否则分片只剩让出开销",
+            slices.load(Ordering::Relaxed)
+        );
+    }
+
+    /// 单片就超预算时**不得**再切细：粒度停在 1，且不丢掉任何一件（真问题在单件成本，
+    /// 不在分片粒度，只能改 run_blocking / 拆算法——日志已按 single_item=1 点名）。
+    #[tokio::test]
+    async fn chunked_adaptive_keeps_single_item_when_over_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        // 每件都烧 1ms，预算只有 1us ⇒ 片不可能再细，只能一片一件跑完。
+        chunked_adaptive(4, 1, move |range| {
+            c.fetch_add(range.len(), Ordering::Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        })
+        .await;
+        assert_eq!(calls.load(Ordering::Relaxed), 4, "超预算不得吞件、也不得死循环");
+
+        // 边界：total = 0 一片都不跑。
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        chunked_adaptive(0, 1_000, move |_| {
+            c.fetch_add(1, Ordering::Relaxed);
+        })
+        .await;
+        assert_eq!(calls.load(Ordering::Relaxed), 0, "total=0 时不应执行任何一片");
     }
 }
