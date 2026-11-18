@@ -1301,6 +1301,18 @@ impl WidgetFactory {
         }
     }
 
+    /// 整树重建「回注」阶段的视图锁尝试（M80·H1）：拿不到就返回 `None`，由调用方**登记延后**。
+    ///
+    /// 与 [`Self::lock_for_render`] 的区别在语义而不是实现：渲染跳一帧可以由「下一帧」补回来，
+    /// 回注**没有下一帧**——回调任务在整轮内跨 await 持着 `view_ref`，resize / 热重载撞上它就会
+    /// 「新树 options 恒 0、`{{}}` 属性停回初值」，且此后没有任何路径再同步一次（advice §38 第 4 项）。
+    ///
+    /// 为什么不复用 `lock_for_render`：那里的 `render_skip` 计数口径是「跳了一帧」，把回注失败
+    /// 混进去会让 V1/V2 的跳帧读数失真（同一个视图会被记成既跳帧又丢注）。
+    fn lock_for_resync<'a>(view_ref: &'a ViewRef) -> Option<AsyncMutexGuard<'a, Box<dyn View>>> {
+        view_ref.try_lock().ok()
+    }
+
     /// 通过 ui_name 显示 Popup
     /// 遍历所有 view 查找包含 Popup 的 widget_registry 并显示
     pub(crate) fn show_popup_by_ui_name(_ui_name: &str) {
@@ -3340,6 +3352,8 @@ impl WidgetFactory {
             .map(|(id, _, h)| (*id, h.clone()))
             .collect();
 
+        // M80·H1：本次重建中是否有「回注被视图锁挡掉」的段落。任一为真 ⇒ 出 VIEW 写锁后补做一轮。
+        let mut resync_deferred = false;
         let mut view_registry = VIEW_REGISTRY.write().unwrap();
         // 整树重建前/后的叠加层句柄快照（供末尾求差关闭）。热重载（reload_view）会重解析 .ui，
         // 被删掉的 Html/Video 句柄不在新树里，其 iframe/`<video>` 必须显式 close；resize 重建
@@ -3465,7 +3479,7 @@ impl WidgetFactory {
             // 重建后恢复数据
             // 1. 从 view_ref 直接重新读取数据（最可靠，不依赖缓存）
             if let Some(ref vr) = view_info.view_ref {
-                if let Ok(v) = vr.try_lock() {
+                if let Some(v) = Self::lock_for_resync(vr) {
                     for (field_name, widget_id) in &view_info.options_bindings {
                         // M78·H40：`options:` 绑定的目标可能是 Select/RadioGroup（走 set_select_options，
                         // 不进 get_field_as_any_vec 链）。重建后新件 options 为空，且按 id 抓的旧快照
@@ -3536,6 +3550,9 @@ impl WidgetFactory {
                             }
                         }
                     }
+                } else {
+                    // M80·H1：视图锁被在途回调持着 ⇒ 本段整轮被跳过，绝不能静默（出写锁后补做）。
+                    resync_deferred = true;
                 }
             }
 
@@ -3546,7 +3563,7 @@ impl WidgetFactory {
             // request_full_render 兜底，但清表可让增量/全量两条渲染路径语义都保持一致）。
             widget_registry.clear_binding_memo();
             if let Some(ref vr) = view_info.view_ref {
-                if let Ok(v) = vr.try_lock() {
+                if let Some(v) = Self::lock_for_resync(vr) {
                     for (widget_id, attr_list) in &view_info.attr_bindings {
                         for (attr_name, expr) in attr_list {
                             // M25·A3：重建重放必须与 `apply_attr_bindings` 走**同一条**求值出口。
@@ -3558,6 +3575,9 @@ impl WidgetFactory {
                             }
                         }
                     }
+                } else {
+                    // M80·H1：`{{}}` 属性重放同样被锁挡掉 ⇒ 属性会停在 DSL 初值，必须补做。
+                    resync_deferred = true;
                 }
             }
 
@@ -3659,6 +3679,22 @@ impl WidgetFactory {
         // 释放 VIEW_REGISTRY 写锁后再同步 Html 叠加层：sync 内部会重新取读锁，若仍持写锁则自死锁。
         // 建树与 resize（handle_window_resize 内部调本函数）两条路径都经此处，故统一挂钩；幂等。
         drop(view_registry);
+        // M80·H1/H2：回注被视图锁挡掉时，登记一轮补做——投 `UiMessage::SyncViewData`（「数据回灌 +
+        // 属性绑定 + 布局绑定」三步一体），由泵下一轮把新树重新灌满。这就是把「静默丢态」
+        // 换成「延后一轮」的那一笔；幂等性由该处理臂自己的 memo 去重保证。
+        // 为何必须放在 `drop(view_registry)` 之后：`request_data_sync` 只投消息，但补做路径会再取
+        // VIEW 读锁，持着写锁调用等于为将来的自死锁留口子（与下面 `sync_html_for_view` 同理）。
+        if resync_deferred {
+            crate::common::perf::mark(
+                "rebuild.deferred",
+                0,
+                &format!("view={view_id};cause=view-ref-busy"),
+            );
+            tracing::debug!(
+                "rebuild.resync_deferred: view={view_id} 的视图锁被在途回调持有，数据/属性回注延后一轮补做"
+            );
+            Self::request_data_sync(view_id);
+        }
         Self::sync_html_for_view(view_id);
         Self::sync_video_for_view(view_id);
         Self::close_stale_overlays(
@@ -7879,6 +7915,52 @@ mod overlay_child_click_route_tests {
             "TabTemplate 内 Button 的 @click 也必须按子件 id 直查，实得: {outcome:?}"
         );
         assert_eq!(calls, vec!["on_inner".to_string()]);
+    }
+}
+
+/// M80·H1 的判定内核：重建「回注」用的视图锁尝试必须**非阻塞**，且锁在途时明确回报「拿不到」
+/// （调用方据此登记延后）。advice §38 第 4 项的病根就在这一步——旧代码拿不到就直接跳过，
+/// 此后没有任何路径再把 options / `{{}}` 属性灌回新树。
+#[cfg(test)]
+mod rebuild_resync_tests {
+    use super::*;
+
+    /// `View` 只强制两个方法，其余走默认实现（与 `SpyView` 同款最小假视图）。
+    struct BlankView;
+
+    impl CallbackHandler for BlankView {}
+
+    #[async_trait]
+    impl View for BlankView {
+        fn get_ui_content(&self) -> &str {
+            ""
+        }
+        fn get_ui_name(&self) -> &str {
+            "ui/__test_rebuild_resync"
+        }
+    }
+
+    #[tokio::test]
+    async fn resync_lock_try_never_awaits_and_reports_busy() {
+        let view_ref: ViewRef = Arc::new(AsyncMutex::new(Box::new(BlankView) as Box<dyn View>));
+
+        // 常态：无人持锁 ⇒ 拿到，回注照常做。
+        assert!(
+            WidgetFactory::lock_for_resync(&view_ref).is_some(),
+            "无竞争时必须拿到锁（常态零额外开销）"
+        );
+
+        // 模拟「回调任务正跨 await 持有 view_ref」：同一把锁已被持着再试一次。
+        let held = view_ref.clone().lock_owned().await;
+        assert!(
+            WidgetFactory::lock_for_resync(&view_ref).is_none(),
+            "锁在途 ⇒ 必须回报 None 交调用方登记延后，而不是排队等锁把 resize 变成第二个停摆源"
+        );
+        drop(held);
+        assert!(
+            WidgetFactory::lock_for_resync(&view_ref).is_some(),
+            "锁释放后应立刻可读（延后的一轮就能把回注补做完）"
+        );
     }
 }
 

@@ -215,6 +215,15 @@ pub enum EventType {
     /// 档位（来源是滚动/指针这类每帧事件时不回灌）。判据与代价见
     /// [`crate::app::background_task::SyncMode`]。
     TaskDone,
+    /// M85·N1 后台任务取消回投事件（**不注册 DSL 名**，同 [`EventType::TaskDone`]）。
+    ///
+    /// `Task::cancel(token)` 受理后置位取消，并立刻回投本事件（而不是等后台段跑完）：
+    /// done handler 仍然被调一次，但 `Task::take` 只返回 [`TaskOutcome::Cancelled`]，
+    /// 没有任何载荷——结果已在取消时被丢弃。这样「取消」也有一条确定的回调时机，
+    /// 业务可在同一处统一切回载入态，不必靠猜。
+    ///
+    /// `value = Some(U64(token))`；`skip_data_sync` 沿用发起时的口径（不另造一套）。
+    TaskCancelled,
 }
 
 impl EventType {
@@ -664,6 +673,18 @@ pub enum UiMessage {
         token: u64,
         skip_data_sync: bool,
     },
+    /// M85·N1 后台任务被显式取消的回投（与 [`UiMessage::TaskDone`] 同一伞下，只差事件类型）。
+    ///
+    /// 为什么不在取消时直接丢消息了事：done handler 是业务唯一知道「这条活儿结束了」的地方。
+    /// 不回投，业务就只能等超时或自己记；回投一条 `TaskCancelled`，业务用同一个 handler、
+    /// 同一张 match 表就能把载入态收干净，且框架不需要新造第二套回调槽位。
+    TaskCancelled {
+        view_id: u64,
+        widget_id: u64,
+        handler: String,
+        token: u64,
+        skip_data_sync: bool,
+    },
 }
 
 impl UiMessage {
@@ -694,6 +715,7 @@ impl UiMessage {
             UiMessage::SetRenderScale(..) => "SetRenderScale",
             UiMessage::SyncViewData { .. } => "SyncViewData",
             UiMessage::TaskDone { .. } => "TaskDone",
+            UiMessage::TaskCancelled { .. } => "TaskCancelled",
         }
     }
 }

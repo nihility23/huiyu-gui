@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
+use huiyu_gui_graphics::basic_shape::image_data::ImageData;
 use huiyu_gui_graphics::basic_shape::rectangle::Rectangle;
 use huiyu_gui_graphics::basic_shape::text::Text;
 use huiyu_gui_graphics::render::Render;
@@ -107,6 +108,11 @@ pub struct DatePicker {
     hover_next_shared: Arc<AtomicI32>,
     /// 边框圆角
     pub border_radius: f32,
+    /// 右侧图标图片路径（DSL `icon: "assets/image/date.png"`）：非空即用图片替换内置 emoji 日历图标。
+    /// 与清理按钮（×）共用右侧同一个槽位，× 出现时仍以 × 优先（与 emoji 时代口径一致）。
+    pub icon: String,
+    /// 右侧图标边长（DSL `icon-size: 14px`，默认 14）：贴着输入框右缘内缩 24px 起画、垂直居中。
+    pub icon_size: f32,
 }
 
 impl DatePicker {
@@ -154,6 +160,8 @@ impl DatePicker {
             hover_prev_shared: Arc::new(AtomicI32::new(0)),
             hover_next_shared: Arc::new(AtomicI32::new(0)),
             border_radius: 4.0,
+            icon: String::new(),
+            icon_size: 14.0,
         }
     }
 
@@ -1012,7 +1020,21 @@ impl Widget for DatePicker {
             return;
         }
 
-        // 日历图标
+        // 日历图标：`icon` 给了图片路径就画图片（与 List 行图标同一条「非预乘 + 后端缩放」
+        // 路径），未给则退回下面的 emoji 字体图标——零配置场景外观不变。
+        if !self.icon.is_empty() {
+            let size = self.icon_size.max(1.0);
+            let ix = self.x + self.width - 24.0;
+            let iy = self.y + (self.height - size) / 2.0;
+            let decoded = crate::common::asset_image::peek_rgba(&self.icon)
+                .or_else(|| crate::common::asset_image::load_rgba(&self.icon));
+            if let Some(d) = decoded {
+                let img = ImageData::new(Arc::clone(&d.data), d.width, d.height, ix, iy, size, size);
+                render.draw_shape(Shape::Image(img));
+                return;
+            }
+        }
+
         let icon_text = "📅";
         let icon_x = self.x + self.width - 24.0;
         let icon_y = self.y + (self.height - 12.0) / 2.0;

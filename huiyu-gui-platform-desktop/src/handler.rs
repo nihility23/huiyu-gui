@@ -11,6 +11,8 @@
 use crate::executor::Executor;
 use huiyu_gui_common::util::time_util;
 use huiyu_gui_core::app::app::{Application, UserEvent};
+// M84·L1：主线程阶段归因。pure 原子打标，看门狗据此区分「回调停摆」与「渲染停摆」。
+use huiyu_gui_core::app::main_phase::{self, StallPhase};
 use huiyu_gui_core::common::global::Mouse;
 use huiyu_gui_core::event::{InnerEvent, Pos, UiMessage};
 use huiyu_gui_core::ui::ViewId;
@@ -657,6 +659,9 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
     /// `_event_loop` 加下划线：Phase 1 起本回调**不再**直接 `event_loop.exit()`——末窗退出
     /// 改由 `UserEvent::DestroyWindow`（泵跑完用户回调后回投）执行，主线程这里只投递消息。
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+        // M84·L1：整个分支链都算「事件分发」；具体分支里再用嵌套 guard 细化为
+        // resize-rebuild / full-draw / incremental-render / present（guard 在 drop 时恢复上一档）。
+        let _phase = main_phase::enter(StallPhase::EventDispatch);
         let app = huiyu_gui_core::common::global_api::get_instance();
         // M15·B3 OS 文件拖放合并派发：缓冲非空且本次不是 DroppedFile（新路径仍在到达途中）时，
         // 把已累积文件作为一个落点事件下发并清空缓冲。
@@ -692,6 +697,9 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             WindowEvent::RedrawRequested => {
                 let window_id: u64 = window_id.into();
                 self.executor.block_on(async {
+                    // M84·L1：整条重绘分支先归到「整树重建」——下面两个出口（draw / 增量）
+                    // 各自嵌套打标，所以它只在「连 pending_resize 都取不出来」这种真卡死里留存。
+                    let _rb = main_phase::enter(StallPhase::ResizeRebuild);
                     // resize 去抖消费点（配合 Resized 注释）：取出挂起的最新尺寸并释放读锁，
                     // 再做一次整树重建。handle_window_resize 内部含 draw()；若它因 view 缺失等
                     // 早退未绘制，则 Resized 置位的 needs_full_redraw 仍为真，继续向下走常规分支
@@ -741,6 +749,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             if let Some(window) = windows.get(&window_id) {
                                 let mut win = window.lock().unwrap();
                                 if win.needs_full_redraw {
+                                    let _d = main_phase::enter(StallPhase::FullDraw);
                                     win.draw();
                                 }
                             }
@@ -755,12 +764,15 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         // 拖动移动（尺寸未变）只需把已渲染画面整幅重新上传（轻量 present），
                         // 其余 OS 自发重绘请求走增量脏渲染，无变化时直接返回，避免每帧全量重建导致卡顿
                         if win.needs_full_redraw {
+                            let _d = main_phase::enter(StallPhase::FullDraw);
                             win.draw();
                         } else if win.needs_full_present {
+                            let _s = main_phase::enter(StallPhase::Present);
                             win.republish_existing();
                         } else {
                             drop(win);
                             drop(windows);
+                            let _r = main_phase::enter(StallPhase::IncrementalRender);
                             let _ = Application::render_dirty_window(&app.windows, window_id).await;
                         }
                     }

@@ -60,6 +60,23 @@
 //!   期望：一条 `handler=cb_panic 停在 phase=in-callback` 的 error + 后续 `on_tick` 照常 +
 //!   本视图此后仍可点；进程不退出（tokio 逐任务隔离 panic）。取证腿见该脚本 leg D。
 //!
+//! M79（在途 await 的抢占式取消）追加的按钮：
+//! - `cb_never`（⑭）：先同步忙等（`cb-hang` 档 3s）把 UI 线程按住、逼看门狗判死，
+//!   随后 park。判读：`callback.deadlock` →
+//!   `perf|callback.cancel|…;handler=cb_never;phase=cancelled;was=in-callback` → 再点 ① 1s 内返回。
+//!   反向对照：`HYGUI_CB_CANCEL_ON_STALL=0` 时只有 deadlock、没有 cancel，本视图此后再不响应
+//!   回调（正是 M79 之前「只能报警、只能重启」的现场）。取证腿见 `scripts/verify_cb_cancel.ps1`。
+//!   **默认档（未开 `cb-hang`）不制造死现场**：默认判死阈值 18s 在这档永远到不了，
+//!   故 park 改成 20s 有界占用（[`NEVER_PARK_MS`]），到点自行返回——否则人手误点一下就把本页弄死。
+//!
+//! M84（主线程阶段归因）追加的按钮：
+//! - `cb_render_hang`（⑮）：**回调全程不干活**，只请求「下一次主线程增量渲染先同步忙等」
+//!   [`RENDER_HANG_MS`]。这是本页唯一一条能制造 D2「渲染卡死」现场的路径：回调侧再慢也只是
+//!   「泵/回调停摆」，而这条会让泵心跳照常推进、主线程却停在 `incremental-render`。
+//!   判读：`callback.deadlock` 行的 `main=incremental-render;main_held=…` + 措辞为「渲染停摆」，
+//!   且工件/dump 头部同一行读数。`HYGUI_CB_SAMPLE_MS=100` 时检测延迟相应下降。
+//!   ⚠ 仅 debug 构建有动作（release 编译为空），且一次性的——不会污染后续帧。
+//!
 //! ⚠ done 段（`cb_task_done` / `cb_task_flood_done`）**不在 DSL 里挂载**：回投按发起时记下的
 //! handler 名直接构造回调，不查事件路由表。M23·G8-C 交付了宏生成 handler 名编译期常量
 //! （`Self::HANDLER_CB_TASK_DONE` 等），Rust 侧 `Task::done()` 已改用常量（拼错即编译失败）。
@@ -121,6 +138,49 @@ const FLOOD_WORK_MS: u64 = 12;
 ///
 /// [`cb_panic`]: CallbackStress::cb_panic
 const PANIC_AFTER_MS: u64 = 120;
+/// `cb_never` 在 park 之前先把 UI 线程按住多久（ms）。
+///
+/// 这个值必须**≥ 看门狗判死阈值**，否则取消根本不会发生：看门狗看的是**泵心跳是否静止**，
+/// 而本页的 `on_tick` 每帧都会产生泵轮次——不论回调怎么 await，只要线程还能让出，
+/// 心跳就在推进。只有真把线程按住，静止计时才会走到阈值。
+///
+/// `cb-hang` 取证档取 3000ms > 阈值 1500ms（同 [`BURN_ACTIVE_MS`] 的取法）；
+/// 默认档留 1200ms：默认判死阈值是 `stall_callback_ms() × 6` = 18s，这点忙等本来就不会触发取消，
+/// 它的作用只是让人手点下去时看得出「UI 真被按住了一秒多」。
+#[cfg(feature = "cb-hang")]
+const NEVER_BLOCK_MS: u64 = 3_000;
+#[cfg(not(feature = "cb-hang"))]
+const NEVER_BLOCK_MS: u64 = 1_200;
+
+/// `cb_never` park 的时长上限（ms）：**0 = 真·永不返回**，只能靠取消叫醒。
+///
+/// 只有 `cb-hang` 取证档可以给 0（它的忙等已把心跳按住，看门狗必然判死并取消）。
+/// 默认档若也给 0，就是「人手误点一下 ⇒ 该视图永久卡死、只能重启」：判死阈值 18s 在这档
+/// 根本到不了，取消永远不会发生。故默认档改为 20s 有界占用——过了就自行返回，视图自己恢复。
+#[cfg(feature = "cb-hang")]
+const NEVER_PARK_MS: u64 = 0;
+#[cfg(not(feature = "cb-hang"))]
+const NEVER_PARK_MS: u64 = 20_000;
+
+/// ⑮ 渲染取证：请求下一次**主线程增量渲染**先同步忙等多久（ms）。
+///
+/// 取值的理由与 [`NEVER_BLOCK_MS`] 同构——必须够到渲染档的判死阈值才有读数：
+/// - `cb-hang` 档把 `HYGUI_CB_DEADLOCK_MS` 压到 1500ms，而渲染档阈值
+///   `HYGUI_RENDER_DEADLOCK_MS` 缺省沿用同一值 ⇒ 取 3000ms（稳定超阈）；
+/// - 默认档阈值 18s，取 600ms：**不判死**（不制造死现场），只让人手点下去时看得出
+///   「主线程真的被按在渲染上」；想看告警再自行给 `HYGUI_RENDER_DEADLOCK_MS`。
+#[cfg(feature = "cb-hang")]
+const RENDER_HANG_MS: u64 = 3_000;
+#[cfg(not(feature = "cb-hang"))]
+const RENDER_HANG_MS: u64 = 600;
+
+/// ⑯ 取消演示：后台段干活时长（ms）与取消时点（ms）。
+///
+/// 两者差值要够大（3s vs 300ms），否则后台段早已跑完，“取消”只会拿到 `false`（幂等，
+/// 但看不到 `TaskCancelled` 回投）——那反而是“已完成的取消不产生副作用”的正面读数，
+/// 两个结果都在协议内，读数差别见 `cb_task_cancel` 的状态条。
+const CANCEL_WORK_MS: u64 = 3_000;
+const CANCEL_AFTER_MS: u64 = 300;
 
 /// 回调压力夹具视图模型。
 ///
@@ -323,6 +383,92 @@ impl CallbackStress {
         );
         task::sleep_ms(PANIC_AFTER_MS).await;
         panic!("M71·H31 夹具故意 panic：验 InflightGuard::drop 的真端兜底（正常收尾不会走到这里）");
+    }
+
+    /// ⑭ 永不返回的 await（M79·G6）：验「在途 await 能不能被抢占式取消」。
+    ///
+    /// 形态分两段，顺序不可颠倒：
+    /// 1. **先同步忙等** [`NEVER_BLOCK_MS`]：看门狗判的是**泵心跳静止**，而本页的 `on_tick` 每帧
+    ///    都在产生泵轮次——只有真把 UI 线程按住，心跳才会静止到阈值（`cb-hang` 下 1500ms）。
+    ///    判死即 `cancel_all_best_effort()` 置位并 `notify_one()` 本视图的取消令牌。
+    /// 2. **再 park 住**：`cb-hang` 取证档是真·永不返回的 `pending()`，本轮回落到
+    ///    `run_view_queue` 的 `select!`，取消分支胜出（`CancelToken` 的 permit 语义保证
+    ///    「置位早于注册等待」也不丢唤醒）⇒ 丢弃本轮 future、清队列与在途标记，并留一条
+    ///    `perf|callback.cancel|…;handler=cb_never;phase=cancelled;was=in-callback`。
+    ///    默认档（判死阈值 18s，等不到取消）改为 [`NEVER_PARK_MS`] 有界占用，到点自行返回。
+    ///
+    /// 与 ⑫ 的对照：⑫ 验的是「任务怎么死的都能回收」，本按钮验的是「**活着 park 住的那一轮**
+    /// 能被叫醒并丢弃」。缺了 Notify，任务就永远停在 `pending()`，本轮与后续队列一起死——
+    /// 这正是 M79 之前的现场（令牌只能置位，没人叫醒它）。
+    ///
+    /// ⚠ `HYGUI_CB_CANCEL_ON_STALL=0` 的反向对照：只有 `callback.deadlock`、没有
+    /// `callback.cancel`，本视图此后再不响应回调（需重启进程）。
+    ///
+    /// 取证腿见 `scripts/verify_cb_cancel.ps1`。
+    #[callback]
+    async fn cb_never(&mut self) {
+        self.status_label = if NEVER_PARK_MS == 0 {
+            format!("⑭ 先同步忙等 {NEVER_BLOCK_MS}ms（逼看门狗判死），随后永久 park 在一个 await 上")
+        } else {
+            format!(
+                "⑭ 先同步忙等 {NEVER_BLOCK_MS}ms，随后占用 {NEVER_PARK_MS}ms（本档不触发取消，到点自恢复）"
+            )
+        };
+        let t0 = Instant::now();
+        let stop = Duration::from_millis(NEVER_BLOCK_MS);
+        while t0.elapsed() < stop {
+            std::hint::spin_loop();
+        }
+        // 取证行（ASCII、无 HYGUI_PERF 门控）：忙等结束 = 看门狗早已（或不会）置位取消。
+        // 脚本靠它区分「没点到」与「点了但取消没生效」。
+        tracing::info!(
+            "cb-never: spin_done={}ms, park_ms={} (0 = forever)",
+            t0.elapsed().as_millis(),
+            NEVER_PARK_MS
+        );
+        // `cb-hang` 取证档：真·永不返回，只有取消令牌能叫醒它（`select!` 取消分支胜出后本轮被 drop）。
+        #[cfg(feature = "cb-hang")]
+        std::future::pending::<()>().await;
+        // 默认档：有界占用，到点自己回来——这档判死阈值 18s，本来就不会有取消，不能把视图弄死。
+        #[cfg(not(feature = "cb-hang"))]
+        task::sleep_ms(NEVER_PARK_MS).await;
+        // 真走到这里说明本轮「跑完了」：cb-hang 档意味着取消链路失效；默认档属正常收尾。
+        self.status_label = if NEVER_PARK_MS == 0 {
+            "⑭ 不可能到这：本轮本应已被取消（取消链路失效）".to_string()
+        } else {
+            format!("⑭ 默认档 {NEVER_PARK_MS}ms 占用已结束并自行返回（本档不触发取消，属正常）")
+        };
+    }
+
+    /// ⑮ 渲染停摆取证（M84·L5）：**回调体不干活**，只请求「下一次主线程增量渲染先忙等」。
+    ///
+    /// 为什么要这条：本页其余按钮制造的都是回调/泵停摆——主线程卡在渲染（`draw()` / 增量脏件
+    /// / present）时，泵心跳照常推进，仅看心跳的看门狗完全盲。本按钮把忙等放在**主线程渲染**
+    /// 里（通过 `global_api::request_render_hang` → `render_dirty_window` 入口），于是：
+    /// - 泵心跳仍推进（`on_tick` 照跑）⇒ 不会走到「心跳静止」那一臂；
+    /// - 主线程停在 `incremental-render` 档，`main_held` 持续上涨 ⇒ 渲染档判死臂命中。
+    ///
+    /// 期望读数：一条 `callback.deadlock`，`main=incremental-render;main_held=…≥阈值`，
+    /// 措辞为「渲染停摆」；随后本页照常可点（忙等是一次性的）。
+    ///
+    /// ⚠ 只在 debug 构建有动作：release 里 `take_render_hang_ms()` 编译出常量 0，
+    /// 点下去只会看到状态条变化、没有告警（这是取证器材，不是生产开关）。
+    #[callback]
+    async fn cb_render_hang(&mut self) {
+        global_api::request_render_hang(RENDER_HANG_MS);
+        // 写绑定字段 ⇒ 本帧确有脏件要走增量渲染，忙等才会落在真活儿上（而非空的早退）。
+        self.result_text = format!(
+            "⑮ 已请求：下一次主线程增量渲染先忙等 {RENDER_HANG_MS}ms（仅 debug 构建生效）"
+        );
+        self.status_label = format!(
+            "⑮ 回调侧完全不干活；主线程将停在 incremental-render 上 {RENDER_HANG_MS}ms"
+        );
+        // 取证行（ASCII、无 HYGUI_PERF 门控）：区分「没点到」与「点了但钩子没生效」。
+        tracing::info!(
+            "cb-render-hang: requested={}ms (debug_assertions={})",
+            RENDER_HANG_MS,
+            cfg!(debug_assertions)
+        );
     }
 
     /// ④ 顺序/不丢不重：读出序号 → 变长 await → 写回。
@@ -614,6 +760,14 @@ impl CallbackStress {
                 self.result_text = format!("{origin}：done 端取的类型与发起端不符（框架内部错误）");
                 self.status_label = "⑦⑧ TypeMismatch：结果已放回表里，用对类型仍可再取".to_string();
             }
+            TaskOutcome::Cancelled => {
+                // M85：取消也是走同一个 done handler，只是没有载荷。分开写而不是塌进 Stale：
+                // 「我自己叫停的」与「结果不见了」对使用者的含义正相反。
+                self.result_text = format!("{origin}：本轮已被取消（无载荷），TaskDone 不该再来");
+                self.status_label =
+                    "⑯ 取消已生效：本视图照常可点，后台线程跑完也只能丢结果（thread_leaked=1）"
+                        .to_string();
+            }
         }
     }
 
@@ -636,6 +790,51 @@ impl CallbackStress {
                 );
             }
         }
+    }
+
+    /// ⑯ 取消在途后台任务（M85·N1）：起一条 [`CANCEL_WORK_MS`] 的后台活儿，
+    /// [`CANCEL_AFTER_MS`] 后取消它。
+    ///
+    /// 期望读数：
+    /// - `Task::cancel` 返回 `true`（→ 状态条），日志里一条 `perf|task.cancel` 与一条带
+    ///   `thread_leaked=1` 的 warn；
+    /// - done 段（`cb_task_done`）被调**一次**且拿到 `TaskOutcome::Cancelled`，此后**不会**
+    ///   再来一条正常 `TaskDone`——这正是「取消后 `TaskDone` 不再派发」的现场证据；
+    /// - 后台段跑完时再一条 warn「已被取消，结果丢弃」。
+    ///
+    /// 对照 ⑦：⑦ 是正常交付（`Done`），本条是同一个 done handler 的取消分支。
+    ///
+    /// ⚠ 后台段用自旋而不是 `sleep`：wasm 上 `std::thread::sleep` 直接 panic，而自旋在
+    /// 退化路径（web 就地执行）上只是把 JS 线程按住 3s（与 ② 同形，无崩溃）。
+    #[callback]
+    async fn cb_task_cancel(&mut self, event: &Event) {
+        let t0 = Instant::now();
+        self.task_start = Some(t0);
+        self.task_origin = "⑯ 取消两段式".to_string();
+        let token = Task::of(event)
+            .done(Self::HANDLER_CB_TASK_DONE)
+            .policy(TaskPolicy::Latest)
+            .sync(SyncMode::Never)
+            .start(|| {
+                let start = Instant::now();
+                let stop = Duration::from_millis(CANCEL_WORK_MS);
+                while start.elapsed() < stop {
+                    std::hint::spin_loop();
+                }
+                CANCEL_WORK_MS as usize
+            });
+        self.status_label = format!(
+            "⑯ 已发起 token={token}，{CANCEL_AFTER_MS}ms 后调用 Task::cancel（后台段仍在跑）"
+        );
+        task::sleep_ms(CANCEL_AFTER_MS).await;
+        let cancelled = Task::cancel(token);
+        self.result_text = if cancelled {
+            format!("⑯ Task::cancel(token={token}) → true；等 Cancelled 回投（不该有 Done）")
+        } else {
+            format!(
+                "⑯ Task::cancel(token={token}) → false（已跑完/已被取代）：幂等，无副作用，等 Done 写回"
+            )
+        };
     }
 
     /// 两段式 UI 段的公共实现：**不 await**，返回即已交给后台线程。
@@ -753,12 +952,15 @@ mod tests {
             "cb_blocking",
             "cb_chunked",
             "cb_burn_adaptive",
+            "cb_never",
             "cb_reset",
             "cb_task",
             "cb_task_never",
             "cb_task_flood",
             "cb_task_flood_auto",
             "cb_task_stale",
+            "cb_render_hang",
+            "cb_task_cancel",
             "on_tick",
         ] {
             assert!(

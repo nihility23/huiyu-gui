@@ -2114,6 +2114,104 @@ Drop 目标；把内容拖出到 OS 不做。
 本节是「回调不阻塞 UI 渲染」改造（Phase 0–4）落地后的**唯一权威口径**。改回调链路、写耗时回调、
 或排查「画面卡住」之前先读完这里。
 
+**线程全景图：回调与 UI 线程是什么关系**
+
+一句话：**`#[callback]` 不在 OS 主线程上跑；它和 UI 泵同在一条名为 `huiyu-ui-loop` 的线程里，但它是泵之外的一个独立任务。** 下图是 native 三端（桌面 / Android / iOS）的完整分工 ——
+
+```mermaid
+flowchart TB
+    subgraph MAIN["OS 主线程（winit 事件循环 / Android 主线程 / iOS 主线程）"]
+        OS["系统输入：鼠标 / 键盘 / 触摸 / IME / 窗口消息"]
+        EV["window_event()、平台 handler"]
+        MBR["RedrawRequested / Resized（各端路径略有差异）：executor.block_on 内做 resize 去抖整树重建 + 全量 draw() 或增量 render_dirty_window，并在本线程 present"]
+    end
+
+    subgraph UILOOP["huiyu-ui-loop 线程（唯一 UI 上下文：tokio current_thread + block_on 永不停歇）"]
+        PUMP["UI 泵：recv() → 合并高频事件 → route_event() 同步判路由"]
+        REG["WidgetRegistry：命中测试 + 改组件内部态 + 标脏"]
+        FIFO["每视图一条 FIFO：同视图串行，跨视图并发"]
+        CB["回调任务：View::handle_callback() → 用户 async fn"]
+        TAIL["收尾三段：标量绑定重放 → 布局重排 → 行数据回灌，再补投一次重绘"]
+        RASTER["render_dirty_window()：布局 + tiny-skia 光栅（view_ref 用 try_lock，拿不到就沿用上帧）"]
+    end
+
+    subgraph BG["后台线程（仅 native）"]
+        POOL["blocking 线程池：task::run_blocking"]
+        BGT["自起线程：background_task::Task 的后台段"]
+        BRIDGE["bridge Runtime（多线程）：只承接主线程 handler 里的 block_on"]
+    end
+
+    subgraph WD["看门狗线程（仅 native，非 wasm）"]
+        WDT["每 500ms 采一次泵心跳：静止达阈值 → 取消在途回调 + 落盘现场工件"]
+    end
+
+    SCR["屏幕：present 在哪个线程渲染就在哪个线程提交（softbuffer / 默认 Metal）"]
+
+    OS --> EV
+    EV -->|"输入类事件 → UiMessage（mpsc）"| PUMP
+    EV -->|"RedrawRequested / Resized"| MBR
+    PUMP --> REG
+    REG -->|"产出语义 Event"| FIFO
+    FIFO --> CB
+    CB -->|"await 重活"| POOL
+    POOL -.->|"结果回投"| PUMP
+    CB --> BGT
+    CB --> TAIL
+    TAIL --> RASTER
+    PUMP -->|"RenderDirtyRequest"| RASTER
+    RASTER -->|"本线程当场 present"| SCR
+    MBR -->|"本线程当场 present"| SCR
+    MBR --> BRIDGE
+    WDT -.->|"cancel 令牌：丢弃在途 future（只在 await 点生效）"| CB
+```
+
+读图五条（这是理解后面所有小节的前提）：
+
+- **OS 主线程不只投消息**：输入类事件翻成 `UiMessage` 投给泵；但 `RedrawRequested` / `Resized` 仍在本线程 `executor.block_on` 里跑（resize 去抖整树重建、全量 `draw()` / 增量 `render_dirty_window` + present）。Phase 1 之后它**不再** `block_on` 跑任何**用户回调**，但框架自己的渲染与重建仍在这里。
+- **`huiyu-ui-loop` 是唯一的 UI 上下文**：泵、全部回调任务、定时器循环都在这条线程的 `current_thread` Runtime 上，`spawn_ui` 出去的任务**不会迁移线程**——所以视图交互态可以放心放 `thread_local` / `#[state]`，`debug_assert!(on_ui_thread())` 由运行时保证。
+- **渲染有两个入口**：泵收到 `RenderDirtyRequest` 时在 ui-loop 渲染；OS 自发重绘走主线程的 `RedrawRequested` 分支。两处都会光栅，靠窗口 `Mutex` + 视图 `try_lock` 互斥；**`present` 是谁渲染谁提交**（softbuffer 与默认 Metal 都是 `requires_main_thread_present()==false`），只有 mac Metal 在 `HYGUI_METAL_XACT=1` 回退档才置 `needs_full_present` 回投主线程补一次 `republish_existing()`。
+- **回调与泵「同线程、不同任务」**：泵 `recv()` 到事件后只做「判路由 + 入队」就立刻回 `recv()`，**不 await 回调本身**。因此回调 `await` IO / 锁期间，渲染、其它视图、其它窗口全部照常推进；同一视图的后续回调才排队（决策 D4）。
+- **重活必须离开 `huiyu-ui-loop`**：纯计算走 `task::run_blocking`（blocking 池）或自己起线程（`background_task::Task`）；Web 两条都不通，只有 `task::chunked` 分片让出（§6.12.6）。
+
+**Web（wasm）没有第二条线程**
+
+浏览器只有一个 JS 主线程，上图里「主线程投消息 → 泵 → 回调 → 光栅 → 上屏」全部压在同一条线程上，`spawn_ui` 落到 `spawn_local` 的微任务：
+
+```mermaid
+flowchart TD
+    subgraph JS["浏览器 JS 主线程（唯一线程）"]
+        DOM["DOM 事件：click / key / resize / rAF / Promise 回调"] --> MSG["转 UiMessage"]
+        MSG --> WEBPUMP["UI 泵：同样 recv() → route_event() → 入队"]
+        WEBPUMP --> WEBCB["回调任务（spawn_local 微任务，与泵交替执行）"]
+        WEBCB --> WEBTAIL["收尾 + render_dirty_window 光栅"]
+        WEBPUMP --> WEBTAIL
+        WEBTAIL --> SHOW["canvas / WebGL 上屏"]
+    end
+    WEBCB -.->|"等待 Promise / 定时器：让出控制权，帧继续"| DOM
+    WEBCB ==>|"同步忙等：整页一起冻结"| NIL["无看门狗线程可观测，也没有取消：只能靠 task::chunked 预防"]
+```
+
+- Web 侧没有泵尾让出（`yield_now` 在浏览器会走 `setTimeout(0)`，把定时器钳位请进泵循环），也不需要——那边「一个浏览器事件 = 一条消息」，泵处理完必然让出。
+- 因此 Web 上「回调卡住」的护栏只有 `perf|callback.slow`（判据是 `yields=0` 且墙钟超阈），它是**事后读数**，不是中断手段。
+- Web 的 `RedrawRequested` 同样走 `executor.spawn` 起一条渲染任务（`block_on` 在 wasm 上直接 panic，见 `platform-web/src/executor.rs`），但仍在同一条线程，故上图不再单列；它比原生少的是「另一个线程能看见你卡住」。
+
+**四端差异速查**
+
+| 维度 | 桌面（Windows / Linux / macOS） | Web（wasm） | Android | iOS |
+|---|---|---|---|---|
+| 线程构成 | OS 主线程 + `huiyu-ui-loop` + 后台池 + 看门狗 | **仅 1 条**（JS 主线程） | 同桌面 | 同桌面 |
+| 事件入口 | winit `window_event()` → `UiMessage` | 浏览器事件 → `UiMessage` | `android-activity` 主线程 → `UiMessage` | UIKit / CADisplayLink → `UiMessage` |
+| 泵的驱动 | `huiyu-ui-loop` 上 `rt.block_on` 永不返回 | `spawn_local` 的 future 由 JS 微任务驱动 | 同桌面 | 同桌面 |
+| 回调执行线程 | `huiyu-ui-loop`（与泵同线程，不迁移） | JS 主线程 | `huiyu-ui-loop` | `huiyu-ui-loop` |
+| 回调 `await` 期间渲染 | 照常 | 照常 | 照常 | 照常 |
+| 全量 / 增量渲染与上屏 | **两个入口**：ui-loop（泵与收尾补投）、OS 主线程（`RedrawRequested` 分支）；谁渲染谁 present | 同一条线程（`RedrawRequested` 走 `spawn`） | 同桌面 | 同桌面（`HYGUI_METAL_XACT=1` 时 present 回投主线程） |
+| 同步忙等（零 `await`） | 冻住 UI 与泵，可由看门狗取消 / `run_blocking` 挪走 | **冻住整个标签页**，不可中断 | 同桌面 | 同桌面 |
+| 停摆自检 + 判死取消 | ✅ 有 | ❌ 无（无第二条线程可观测） | ✅ 有（本轮未真机复测） | ✅ 有（本轮未真机复测） |
+| 泵尾让出 `yield_to_callback_tasks` | ✅ | ❌（会引入定时器钳位） | ✅ | ✅ |
+| 后台并行的唯一手段 | `run_blocking` / 自起线程 | `task::chunked` | `run_blocking` / 自起线程 | `run_blocking` / 自起线程 |
+
+> 这张图与 §6.12.2 的「在等 / 在烧」判据、§6.12.7 的执行上下文契约是同一件事的三种表述：图看线程归属，表看故障分型，契约看谁能断言。
+
 #### 6.12.1 一句话模型
 
 回调**仍在 UI 线程上执行**，但从「泵 inline `await` 它」改成了「**同线程的并发任务**」：
@@ -2136,6 +2234,7 @@ UI 泵（单任务）  recv() → route_event() 同步判路由 → spawn_callba
 |---|---|---|---|---|---|
 | **在等**（IO、锁、帧、Promise） | 墙钟高、`cpu%` 低 | ✅ 已不阻塞渲染 | ✅ 已不阻塞渲染 | ✅ | ✅ |
 | **在烧**（纯计算、零 `await` 点） | 墙钟高、`cpu%` ≈ 100% | ✅ 可挪 `task::run_blocking` | ⚠️ **JS 单线程不可达**，只能 `task::chunked` 分片让出 | ✅ 同桌面 | ✅ 同桌面 |
+| **不可让出**（同步死循环，全程零 `await`） | 无读数（线程被占死，连日志器都没机会跑） | ❌ 取消无效；唯一出路是 `HYGUI_CB_WATCHDOG_ABORT` 或外部重启（§6.12.11③） | ❌ 整页冻结且**结构性无检测**（§6.12.11④） | 同桌面 | 同桌面 |
 
 > Web 侧「同步忙等冻结标签页」是语言契约，不是实现缺陷。任何声称能让 Web 也不阻塞同步回调的方案都不可信；
 > 框架在这里能做到的是把「静默卡死」变成「一条 `warn` + 可测的让出点」。
@@ -2234,9 +2333,11 @@ Web Worker 真并行**不在本期**（需 COOP/COEP + atomics/bulk-memory，收
   `bridge` 为多线程 runtime，仅供主线程 handler 的 `block_on` 桥接。`current_thread` 下 `rt.spawn` 的任务
   **保证在驱动线程执行**，`thread_local` 契约从「注释里的约定」升级为运行时保证，并由 `Send` 在编译期把关。
 - `platform::spawn_ui(fut) -> bool` 是这层的统一入口（wasm 落到 `spawn_local`）；返回 `false` 表示当前无 UI runtime 可驱动。
-- 主线程 handler（winit / Android / iOS）**只投消息、不跑 UI 逻辑**：IME Commit、`Preedit`、
-  `Html` 事件、`CloseRequested` 全部改经 `ui_sender` 投 `UiMessage`。仍留在主线程的只有
-  `RedrawRequested` 的 `draw()` / `republish_existing()`（winit/macOS 契约）与 `ScaleFactorChanged` 的纯尺寸记账。
+- 主线程 handler（winit / Android / iOS）**不跑用户回调**：IME Commit、`Preedit`、
+  `Html` 事件、`CloseRequested` 全部改经 `ui_sender` 投 `UiMessage`。仍留在主线程的是
+  `RedrawRequested` 的**整条重绘分支**（`handle_window_resize` 去抖重建、去抖后的 `draw()`、
+  `republish_existing()`，以及无脏标志时走的增量 `render_dirty_window`，均在 `executor.block_on` 内）
+  与 `ScaleFactorChanged` 的纯尺寸记账。
 - `invoke_callback` 内有 `debug_assert!(on_ui_thread())`（UI 线程 id 由泵首帧登记），把契约变成可执行断言。
 - `task::spawn` 在 wasm 不再静默丢弃任务体（debug 构建 `panic!`、release 记 `error!`）；
   载荷已扩到 `Box<dyn Any + Send>`（`spawn_any` / `take_result_any`），旧 `String` API 原样保留。
@@ -2278,17 +2379,25 @@ pub struct MouseAreaDemo {
 | `perf|callback.reentrant` | 回调内 `await` 框架自身服务，已降级为转投消息 |
 | `perf|callback.stall` | 某视图的回调任务**在同一个阶段停住**超阈（默认可见）：快照带 `phase=` / `held=` / `handler=` / `queued=` / `rounds=`，跨视图同时卡住时追加 `;also-stuck=[…]`（M71·H31，见 §6.12.10） |
 | `perf|callback.lockwait` | 拿 `view_ref` 锁实际等了超阈那么久（默认可见），即「在等」而不是「在烧」的直接读数 |
+| `perf|callback.cancel` | 定点取消真的摘掉某视图的在途回调（warn 级、不受门控）：`view=…;handler=…;phase=cancelled;was=…;rounds=…;queued=…`；积压条数同时进 `CancelReport`（M83，见 §6.12.11②） |
+| `perf|task.cancel` | `Task::cancel` 真的取消了一条在途后台任务（warn 级），同条 warn 带 `thread_leaked=1`（M85，见 §6.12.11②） |
+| `main=<阶段>;main_held=<ms>ms` | 判死行 / `%TEMP%` 工件 / `StallEvent` 三处共用的主线程归因读数；`<阶段>` 取值是契约（M84，见 §6.12.11①） |
 | `perf|task.chunk.slow` | `task::chunked` 单片太粗，让出间隔已吃掉一帧 |
 
 旋钮：`HYGUI_PERF=1` 开流水账（wasm 无 env 能力，恒关闭）；`HYGUI_PERF_SLOW_CB=<us>` 改慢回调阈值（默认 16000）；
 `HYGUI_PERF_STALL_CB=<ms>` 改回调**停摆**阈值（默认 3000，同时是 `callback.stall` 与 `callback.lockwait` 的门槛，
 两个读数共用一个旋钮才对得上账）；
 `HYGUI_REPLAY_STRICT=1` / `HYGUI_SYNC_STRICT=1` 把收尾 ①② / ③ 退回改造前全量（**只用于对照取证**，见 §6.12.4）；
-`HYGUI_CALLBACK_GATE` 控 L3 限流档（debug 默认 `Throttle`、release 默认 `Warn`）。
+`HYGUI_CALLBACK_GATE` 控 L3 限流档（debug 默认 `Throttle`、release 默认 `Warn`）；
+`HYGUI_CB_SAMPLE_MS=<ms>` 改看门狗采样间隔（默认 500，下限 50；M84·L3）；
+`HYGUI_RENDER_DEADLOCK_MS=<ms>` 是**渲染档专用**判死阈值，缺省沿用 `HYGUI_CB_DEADLOCK_MS`（M84·L4）；
+`HYGUI_CB_CANCEL_ON_STALL=0` 关掉判死取消（只报警、要重启），反向对照门禁用它。
 
 **验收夹具**：`huiyu-gui-example` 的 `ac/callback_stress` 页，六个按钮分别覆盖
 ① 等 300ms、② 忙等 200ms、③ 回调内 `await sync_view_data`、④ 计数 + 变长睡（全序断言）、
 ⑤ 忙等改 `run_blocking`、⑥ `chunked` 分片，并当场显示回调体自己的墙钟与 CPU 占比。
+⑦–⑯ 是停摆 / 取消链的取证位：⑭ `cb_never`（永不返回的 await，验在途取消）、⑮ `cb_render_hang`（让主线程增量渲染先忙等，验「渲染停摆」措辞）、
+⑯ `cb_task_cancel`（起 3s 后台活儿、300ms 后取消，验 `TaskCancelled` 回投），后两者见 §6.12.11。
 
 读「画面有没有被冻住」的**主证据是顶栏的 Loading 转环**——它由渲染管线逐帧自转
 （`WidgetRegistry::tick_loading_widgets`），既不取视图模型、也不排回调队列，**它转 = 帧还在提交**。
@@ -2343,6 +2452,80 @@ pub struct MouseAreaDemo {
 - panic 那颗顺带验到在途兜底的**真端**：`error!`「回调任务未排空即退出（panic）… `handler=cb_panic`
   停在 phase=in-callback（rounds=0），队列尚有 5 条待跑」，其后 `on_tick` 继续被 dispatch、再点 ① 仍能进
   `cb_await`（视图没被打成「此后只入队」的僵尸），进程不退出。Android / iOS / Web 三端未跑。
+
+#### 6.12.11 本批次的能力边界与主线程归因（M83–M86）
+
+本节把「新加的三类读数」与「框架做不到什么」钉在一起，避免把下面几条能力当万能。
+
+**① 主线程阶段归因（M84）**。看门狗每轮除心跳外再读两个原子：主线程当前阶段与在该阶段的停留时长
+（`StallPhase` = `idle` / `event-dispatch` / `resize-rebuild` / `full-draw` / `incremental-render` / `present`，
+零锁零分配）。判死时日志、`%TEMP%` 工件、`StallEvent` 三处带**同一行** `main=<阶段>;main_held=<ms>ms`，
+并按两条臂分别判定：
+
+- 心跳静止 ≥ `HYGUI_CB_DEADLOCK_MS`（缺省 1500ms）⇒ 泵/UI 线程整体死，`held` = 心跳静止时长；
+- 心跳仍推进、但主线程停在渲染档 ≥ `HYGUI_RENDER_DEADLOCK_MS`（缺省沿用上者）⇒ **渲染停摆**，
+  `held` = 主线程在该档的停留时长。这一格在 M84 之前完全盲：心跳活着就不告警，于是「画面不动、回调照跑」
+  没有任何一行日志可查（D2）。
+- 措辞按 `cancelled == 0 && main.is_render()` 分级：一个回调都没取消、主线程又在光栅 ⇒ 报「渲染停摆」，
+  否则报「回调/泵停摆」。方向弄反会把排查整体引到错误的一端。
+- 采样间隔 `HYGUI_CB_SAMPLE_MS`（缺省 500，下限 50）：再小只是让看门狗自己变成负载，默认值不动即为零回归。
+- 边界：只覆盖**打了标**的区间；handler 之外的同步长活儿（库里自己的忙等）显示 `idle`（按空闲处理，
+  它确实没停在我们知道的任何一段里）。阶段是进程级单槽（主线程只有一条）；Web 无看门狗 ⇒ 有数无人读。
+- 取证夹具：`ac/callback_stress` 的 ⑮ 按钮（`cb_render_hang`，仅 debug 构建生效）让**下一次主线程**增量渲染
+  先忙等。钩子只在「当前阶段 == `incremental-render`」时被消费，泵侧的同一函数调用不消费——否则忙等会落在
+  ui-loop 上，只验出「泵停摆」，验不到渲染那一臂。
+
+**② 取消的两种粒度（M83 + M85）**。
+
+- 回调轮次：`global_api::cancel_view_callbacks(view_id)` 只打一个视图（置位 + 唤醒），看门狗改为「先找真停摆者
+  （`phase=in-callback` 且 `held` 最长），命中只取消它，未命中才回退全量」。被丢掉的积压经
+  `global_api::take_cancel_reports()` 交回业务（`CancelReport` 含 `queued` 与 `handler`；队列上限 32/进程，
+  溢出只计数不堆积）。
+- 后台任务：`background_task::Task::cancel(token)`（等价 `global_api::cancel_task`）摘归属 + 作废结果 +
+  回投 `UiMessage::TaskCancelled`，done 段拿到 `TaskOutcome::Cancelled`；详见
+  [background_task.md](huiyu-gui/documents/background_task.md#取消m85)。
+
+**③ 做不到的：不可让出的同步死循环（A1）**。必须与第 ① 条同一段读，否则会误以为「判死即可救」：
+
+- 取消（`CancelHandle` / 定点取消 / `Task::cancel`）**只能在让出点生效**：`await` 点、分片边界、
+  闭包内部的显式检查。全程零 `await` 的同步死循环没有任何让出点，取消对它**不产生任何效果**；
+- 这类停摆的唯一出路是 `HYGUI_CB_WATCHDOG_ABORT=<ms>`——判死后先发 `StallEvent{kind=Aborted}`、跑 abort 前钩子
+  （硬预算，缺省 500ms），再 `std::process::abort()`，把「卡死」变成「崩溃」交给外部守护重启；或干脆由外部看守
+  直接重启进程。Web 上没有第二条线程，连判死都不存在，只剩刷新页面。
+
+**④ 做不到的：Web 结构性无检测（A4）**。wasm 只有一条 JS 主线程，看门狗、阶段归因、判死取消、`main=` 读数
+**全部在编译期就是空实现**（不是配置问题，改 env 也没用）。Web 能做的只有两件：把同步重活改成
+`task::chunked` / `chunked_adaptive` 分片（每片之间让出），以及事后经 console 桥看到 `callback.slow` /
+`callback.stall_scale`（`?hygui-log=info` 以上）。故 §6.12.2 表里 Web 那一列「不可中断」是语言契约。
+
+**⑤ 取消之后：不重试、不跨视图级联（C2）**。框架丢弃被取消的那一轮（回调 future 或后台结果）即结束，
+**不自动重放、不自动重试**，也不因为 A 视图被取消去动 B 视图。补偿点只有两个：回调侧 `CancelScope` 的清理闭包
+（M81·G3）、后台侧 done 段的 `Cancelled` 臂。业务若不在两处收尾，半成品写入就留在模型里——框架不持快照，
+无法回滚（C1 边界）。
+
+**⑥ 复测状态（M86·P3）**。2026-11-18 桌面腿（Windows 22H2，debug + `cb-hang`，watchdog
+`deadlock_ms=1500 / render_deadlock_ms=1500 / cancel_on_stall=true`）拿到两处结论：
+
+- **⑯ M85 已转正（真机全套命中）**：`Task::cancel(token=1) → true`；两条 warn（取消当刻 + 后台段跑完，
+  均带 `thread_leaked=1`）；`perf|task.cancel` 打点与 `pump.lag|msg=TaskCancelled` 回投；done 段收到
+  `Cancelled`（`cb=5us`，无 `TaskDone`）；视图此后照常可点。
+- **⑮ M84·L5 桌面走不到——结构缺口，已降 `[~]`**：钩子登记成功（`cb-render-hang: requested=3000ms
+  (debug_assertions=true)`，dispatch 也落到 `handler=cb_render_hang`），但**永不消费**：无
+  `callback.deadlock` 报警、无「渲染停摆」措辞、无新工件，dispatch 后日志连续无 3 秒空洞。根因：Windows
+  正常业务每帧增量渲染由**泵线程**处理 `RenderDirtyRequest` 消息驱动（`UserEvent` 无此变体、该渲染臂未打标），
+  主线程阶段恒不等于 `incremental-render` ⇒ 消费判据永不成立。本条 ① 中「泵侧同一函数调用不打标」的设计
+  在 Windows 上恰好覆盖了全部正常渲染路径；修复方向（未实施，详见 Roadmap M84 章「L5 真机缺口」）：泵线程
+  渲染消息处理点打标并放开消费，或按平台登记「Windows 渲染停摆表现为 stalled 臂 + `main=idle`」。
+- **Web 腿（2026-11-18 实测）**：CDP 驱动 Edge 进入夹具页成功，但 ⑭⑮⑯ 三颗按钮（含早于本批次的 ⑭）
+  在 Web 端不渲染（整行/行尾缺失；serve 产物 sha256 与磁盘一致、非旧构建；桌面同 DSL 正常）⇒ ⑮⑯
+  **无入口可点**，Web 侧读数仍空。且即使可见，按 ④ Web 结构性无检测、⑯ 只会走「就地执行」退化（
+  `cancel → false`、done 拿到 `Done`）。缺行原因未定位，登记为观察项。
+- 旧工件澄清：本轮脚本读取的 `huiyu-cb-deadlock-13360.txt`（`cb_never held=28146ms`，本地 15:13）是 M79
+  取证残留；本次运行（本地 16:45）未产生新工件，该读数**不采信**。
+- Android / iOS 「判死 → 取消 → 视图恢复」仍**环境阻塞未跑**，`perf|callback.cancel` 在这两端无实测读数；
+  M81–M83 的端到端结论仍只到「同源编译通过 + 时序两半由单测钉住」。
+
+Roadmap 里 M84·L5 以 `[~]`、M85·⑯ 以 `[x]` 登记，不接受任何「三端已验证」的说法。
 
 ---
 

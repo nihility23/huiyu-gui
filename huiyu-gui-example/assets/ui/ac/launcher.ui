@@ -173,9 +173,10 @@ Window {
                 space: 12px
                 padding: 20px
 
-                # 行 0（验收夹具入口，M66/M67）：刻意放在网格**首行**，无需滚动即可见 ⇒ 外部脚本可定点点击。
-                # 品牌栏右侧那排固定槽位按钮（脚本入口）宽度已占满，不再往那里加；本行两张卡片各 200px，
-                # 右侧弹性体吃掉剩余宽度。新增本行只把下方各卡片行整体下移，不影响品牌栏写死的入口坐标。
+                # 行 0（验收夹具入口，M66/M67）：刻意放在网格**首行**，无需滚动即可见。
+                # 品牌栏右侧那排固定槽位按钮（脚本入口）宽度已占满，不再往那里加。新增本行只把下方
+                # 各卡片行整体下移，不影响品牌栏写死的入口坐标。两张卡片与其余各行同构：weight 等分
+                # 整行（扁长形），不再用固定 200px 窄卡 + 行尾弹性占位。
                 HLayout {
                     width: match_parent
                     height: 120px
@@ -183,7 +184,7 @@ Window {
 
                     # 卡片：窗级模态（M67·H27，advice §31）
                     VLayout {
-                        width: 200px height: match_parent space: 4px
+                        width: 0 height: match_parent weight: 1 space: 4px
                         background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #f2ecff border-radius: 10px h-align: center v-align: center
@@ -197,7 +198,7 @@ Window {
 
                     # 卡片：浮层落位（M66·H26，advice §33）
                     VLayout {
-                        width: 200px height: match_parent space: 4px
+                        width: 0 height: match_parent weight: 1 space: 4px
                         background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
                         HLayout { width: match_parent height: wrap_content space: 8px v-align: top
                             BoxLayout { width: 32px height: 32px background-color: #e8f6ee border-radius: 10px h-align: center v-align: center
@@ -208,9 +209,6 @@ Window {
                         VLayout { width: match_parent height: 0 weight: 1 }
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #2f9e5f background-color: #e8f6ee border-width: 1px border-color: #cdeeda border-radius: 6px @click: "goto_floating_position" }
                     }
-
-                    # 弹性占位：吃掉本行剩余宽度，使两张卡片靠左、不被拉宽
-                    VLayout { width: 0 height: match_parent weight: 1 }
                 }
 
                 # 行 1（每行 5 列）：组件示例库 / 奇偶填充蒙版 / 富文本编辑器 / 布局属性绑定 / 摄像头实时预览

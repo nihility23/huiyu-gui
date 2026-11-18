@@ -1199,7 +1199,14 @@ impl Application {
                 // 在此重复就等于对同一视图做两遍全量回灌，正是 G1 之前滚动帧率砍半的形态。
                 // 为什么不在后台线程直接 await 视图锁：`View` 非 `Send`，`&mut Box<dyn View>`
                 // 只能来自 UI 线程的 guard。判据与代价见 `app::background_task` 模块头。
-                crate::app::background_task::dispatch(view_id, widget_id, handler, token, skip_data_sync).await;
+                crate::app::background_task::dispatch(view_id, widget_id, handler, token, skip_data_sync, false).await;
+            }
+            UiMessage::TaskCancelled { view_id, widget_id, handler, token, skip_data_sync } => {
+                // M85·N1 取消回投：与 TaskDone 同一条派发链，只把事件类型换成 TaskCancelled。
+                // 为什么还要派发（而不是取消时直接丢掉）：done handler 是业务唯一知道「这条活儿
+                // 结束了」的地方，不回投就只能等超时。载荷已在取消时丢弃，`Task::take` 返回
+                // `TaskOutcome::Cancelled`，不会去碰结果表。
+                crate::app::background_task::dispatch(view_id, widget_id, handler, token, skip_data_sync, true).await;
             }
             UiMessage::CreateWindowForView { view_id } => {
                 tracing::debug!("CreateWindowForView received for view_id={}", view_id);
@@ -1324,6 +1331,14 @@ impl Application {
     ///
     /// 供平台 backend 使用（渲染请求回调/事件处理路径调用）。
     pub async fn render_dirty_window(windows: &WindowMap, window_id: u64) {
+        // M84·L5 取证钩子：夹具页可要求「下一次主线程增量渲染先同步忙等」，用来制造
+        // D2「渲染卡死」的真实现场（心跳仍在推进、`main=incremental-render` 持续超阈）。
+        // 只在 debug 构建、且当前主线程阶段确为 `IncrementalRender` 时被消费；
+        // 缺省恒为 0，正常路径只多一次原子读。理由与边界见 `app::main_phase` 的钩子段。
+        let hang_ms = crate::app::main_phase::take_render_hang_ms();
+        if hang_ms > 0 {
+            crate::app::main_phase::spin_for_ms(hang_ms);
+        }
         let windows_read = windows.read().await;
         if let Some(window) = windows_read.get(&window_id) {
             let view_id = {

@@ -41,6 +41,31 @@
 #                     ⚠ 它挂在第一行末尾而不是新开一行：那一行是定高几何（56+1+20+(40-34)/2），
 #                     取证脚本按 DSL 静态算坐标点击，新增行会被上方 wrap_content 标签的高度带偏。
 #
+# —— 以下为 M79（在途 await 的抢占式取消）的验收按钮 ——
+#   ⑭ cb_never      —— 先同步忙等（`cb-hang` 档 3s）把 UI 线程/泵心跳一起按住，逼看门狗判死，
+#                     随后 park 住：验「取消令牌真能把一个 parked 在 await 里的在途回调唤醒并丢弃」。
+#                     期望：`callback.deadlock` →
+#                     `perf|callback.cancel|…;handler=cb_never;phase=cancelled;was=in-callback;queued=…`
+#                     → 再点 ① 1s 内返回（视图恢复可点，进程不重启）。
+#                     ⚠ 只在 `--features cb-hang` + `scripts/verify_cb_cancel.ps1` 下点：那一档 park 是
+#                     `future::pending()`，只能在取证链路里靠取消回收。
+#                     默认档（未开 cb-hang）安全：判死阈值 18s 到不了、不会有取消，所以 park 改成
+#                     **20s 有界占用**，到点自己返回，不再把人手误点变成「只能重启」的死现场。
+#
+# —— 以下为 M84（主线程阶段归因）的验收按钮 ——
+#   ⑮ cb_render_hang —— **回调体不干活**，只请求「下一次主线程增量渲染先同步忙等」
+#                     （debug 构建有效，一次性）。这是本页唯一能制造「心跳仍在推进、主线程却
+#                     卡在渲染」现场的路径：其余按钮全是回调/泵停摆。
+#                     期望：`callback.deadlock` 的 `main=incremental-render;main_held=…` 且措辞
+#                     为「渲染停摆」；工件/dump 头部同一行读数（与日志同源）。
+#
+# —— 以下为 M85（可取消的后台任务）的验收按钮 ——
+#   ⑯ cb_task_cancel —— 起一条 3s 后台活儿，300ms 后 `Task::cancel`：期望 done 段只被调一次
+#                     且拿到 `Cancelled`（**不该**再来一条 `TaskDone`）；日志里一条 `task.cancel`
+#                     + 一条 `thread_leaked=1`（native 阻塞线程不可中断，那段活儿仍会跑完）。
+#                     若后台段已提前跑完（如 web 就地执行），取消返回 false = 幂等无副作用，
+#                     此时读到的是正常 `Done`——两种结果都在协议内，看状态条写的哪种。
+#
 # ⚠ ⑦~⑪ 的 done 处理器（cb_task_done / cb_task_flood_done）**不在本 DSL 里挂载**：回投走
 #   `background_task::dispatch`，它按发起时记下的 handler 名直接构造回调，不查事件路由表。
 #   M23·G8-C 已交付宏生成 handler 名常量（`Self::HANDLER_CB_TASK_DONE` 等），
@@ -131,6 +156,21 @@ VLayout {
                 Button { text: "⑥ 分片 chunked 200 件" width: 216px height: 34px font-size: 13px color: #ffffff background-color: #626a70 border-width: 0 border-radius: 6px :hover { background-color: #73767a } @click: "cb_chunked" }
                 # ⑬ M72·G2：与 ② 同一份活儿，但只给时间预算、片长由实测反推（cb-hang 下同为 3s）
                 Button { text: "⑬ 忙等改自适应分片" width: 208px height: 34px font-size: 13px color: #ffffff background-color: #1f9d8b border-width: 0 border-radius: 6px :hover { background-color: #35b8a4 } @click: "cb_burn_adaptive" }
+                # ⑭ M79·G6：与 ⑬ 同行（同行不改行高 ⇒ 不打乱下方取证脚本的静态坐标）。
+                Button { text: "⑭ 永不返回的 await（验在途取消）" width: 240px height: 34px font-size: 13px color: #ffffff background-color: #4b2f8f border-width: 0 border-radius: 6px :hover { background-color: #63439f } @click: "cb_never" }
+            }
+
+            # —— ⑮ M84·L5：主线程渲染停摆取证（回调侧全程空闲；仅 debug 构建有动作）——
+            # ⚠ 它占的是**新增行**，本行以下各控件整体下移 54px：按 DSL 静态算坐标取证时需重算。
+            # （现有 `scripts/` 里没有按坐标点本页的腿；`cb-hang` 取证脚本是临时不入库的。）
+            HLayout {
+                width: match_parent
+                height: 40px
+                space: 12px
+                v-align: center
+                Button { text: "⑮ 主线程渲染忙等（验渲染停摆）" width: 268px height: 34px font-size: 13px color: #ffffff background-color: #0b6f8f border-width: 0 border-radius: 6px :hover { background-color: #1187ab } @click: "cb_render_hang" }
+                # ⑯ M85·N1：取消在途后台任务（done 段拿到 Cancelled，而不是 Done）
+                Button { text: "⑯ 取消在途后台任务" width: 200px height: 34px font-size: 13px color: #ffffff background-color: #6b4b1f border-width: 0 border-radius: 6px :hover { background-color: #8a6329 } @click: "cb_task_cancel" }
             }
 
             # —— 顺序/不丢不重断言区：连点 ④，期望 order_text 为 1,2,3,… 无重复无缺号 ——

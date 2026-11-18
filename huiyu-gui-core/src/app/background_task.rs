@@ -50,6 +50,18 @@
 //! - **无 TaskOps 槽位**（core 单测 / headless）：同样就地执行 + `warn`，绝不静默丢任务
 //!   （`common::task::spawn` 在 wasm 上踩过的坑不在这里重演）。
 //!
+//! ## 取消（M85）
+//!
+//! [`Task::cancel`] 是**协作式取消**：它在框架侧立刻完成三件事——从在途表摘除归属、丢弃可能
+//! 已算完的结果、回投一条 `UiMessage::TaskCancelled`（done 段照常被调一次，`Task::take` 返回
+//! [`TaskOutcome::Cancelled`]）。这样「取消」与「完成」共用同一种回调形态，业务不必为取消
+//! 单独排一条路。
+//!
+//! **它不能杀死后台段**（N2 的物理边界）：native 的 `spawn_blocking` 无法中断线程，取消只是
+//! 「不再要它的结果」——那段活儿会跑完、 CPU 照付，取消日志以 `thread_leaked=1` 记明。要真的
+//! 停下来，闭包必须自己看一个外部原子/令牌并在内部提前 `return`（协作退出）；框架不提供、
+//! 也不会提供 panic 式中断（N3：`abort` 任务会破坏阻塞池语义）。
+//!
 //! ## 典型写法
 //!
 //! ```ignore
@@ -110,6 +122,16 @@ const RESULT_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 /// 结果表条数上限（时间护栏之外的第二道闸，防「done 从不消费」在高频发起下堆积）。
 const RESULT_MAX: usize = 64;
 
+/// 「已取消」标记的最长驻留时间。
+///
+/// 比 [`RESULT_TTL`] 长得多：标记要活到**后台段真的跑完**为止，而一个被取消的重活完全可能
+/// 跑几分钟。超过本时长仍未回来（线程卡死），标记被剪掉——此后它回来只会落进「无人认领」
+/// 分支，依旧有日志，不会静默。
+const CANCEL_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// 「已取消」标记的条数上限（第三个护栏，防「取消了但线程永不返回」堆积）。
+const CANCEL_MAX: usize = 64;
+
 /// 在途数达上限时的处置策略。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskPolicy {
@@ -156,6 +178,11 @@ pub enum TaskOutcome<T> {
     /// 结果在表里，但装箱类型与 `T` 不符（发起端闭包返回类型与 done 端写的 `T` 不一致）。
     /// 结果已**放回**表中，用正确类型再取一次即可命中——写错类型不该丢数据。
     TypeMismatch,
+    /// 本任务已被 [`Task::cancel`] 取消（M85·N1）：done 段照常被调一次，但没有载荷。
+    ///
+    /// 单独给一个名字而不是塌进 [`Self::Stale`]：两者对业务的意义正相反——`Stale` 是「结果
+    /// 没了但活儿可能还在别人手里」，`Cancelled` 是「这条活儿是我自己叫停的」。
+    Cancelled,
 }
 
 /// 一个在途任务的「归属」：结果回来后该投给谁。
@@ -184,6 +211,9 @@ struct State {
     results: HashMap<u64, (time_compat::Instant, Finished)>,
     /// `(视图, handler)` → 该键下在途 token 的到达顺序队列（`Latest` 从这里摘最旧）。
     inflight: HashMap<Key, VecDeque<u64>>,
+    /// token → 取消时刻（M85）：已取消但后台段还没跑完的任务。`deliver` 靠它把
+    /// 「结果该丢」与「归属被摘的其它原因」区分开（两者日志口径不同）。
+    cancelled: HashMap<u64, time_compat::Instant>,
     /// 在途总数（与 `owners.len()` 同步维护，便于不变量交叉校验）。
     total: usize,
 }
@@ -251,8 +281,66 @@ impl Task {
     ///
     /// 消费式：取走即从侧表移除（从不消费的结果由 [`RESULT_TTL`] 兜底清理）。类型不符时结果
     /// **放回**表里并返回 [`TaskOutcome::TypeMismatch`]，不会因写错泛型参数而丢数据。
+    ///
+    /// 取消回投（M85·N1）先看事件类型：`TaskCancelled` 恒返回 [`TaskOutcome::Cancelled`]，
+    /// 不去碰结果表——被取消的结果在取消那一刻就已经丢了，表里本来就不应该有它。
     pub fn take<T: Send + 'static>(event: &Event) -> TaskOutcome<T> {
+        if event.event_type == EventType::TaskCancelled {
+            return TaskOutcome::Cancelled;
+        }
         take_result::<T>(&mut state(), event)
+    }
+
+    /// 取消一条在途任务（M85·N1）：返回 `true` = 真的取消了一条在途任务。
+    ///
+    /// 幂等：token 未发起 / 已完成 / 已被取代 / 已取消过，一律返回 `false` 且无副作用
+    /// （不重复回投、不重复打点）。
+    ///
+    /// 取消在框架侧做三件事，顺序有意义：
+    /// 1. **摘归属**（在途表 / 总数 / 结果表）：此后 `Latest` 的挤占与 `forget_view` 都不会
+    ///    再碰到它；
+    /// 2. **记标记**：留一个「已取消」痕迹，供后台段跑完后 `deliver` 认出「结果该丢」
+    ///    而不是误报「无人认领」；
+    /// 3. **立刻回投** `TaskCancelled`：done 段照常被调一次，`Task::take` 返回
+    ///    [`TaskOutcome::Cancelled`]，业务在同一处把载入态收干净。
+    ///
+    /// ⚠ 后台线程杀不掉（模块头「取消」）：本函数是「不再要这个结果」，不是「让它停下」。
+    /// 唯一能让它真的提前结束的办法是闭包自己检查外部标志（协作退出）。
+    pub fn cancel(token: u64) -> bool {
+        if token == 0 {
+            // 0 是「未发起」哨兵（见 [`TaskSpec::start`] 的返回值），从来没有对应任务。
+            return false;
+        }
+        let owner = {
+            let mut st = state();
+            let now = time_compat::Instant::now();
+            let Some(owner) = cancel_in(&mut st, token, now) else {
+                return false;
+            };
+            owner
+        };
+        perf::warn_mark(
+            "task.cancel",
+            0,
+            &format!("handler={},view={},token={token}", owner.handler, owner.view_id),
+        );
+        // `thread_leaked=1` 是 N2 要求的取证字段：取消只丢结果，不中断那段活儿。
+        tracing::warn!(
+            "background_task: handler={} view={:?} token={token} 已取消，回投改为 TaskCancelled；\
+             native 阻塞线程不可中断 ⇒ 后台段仍会跑完且 CPU 照付（thread_leaked=1）",
+            owner.handler, owner.view_id
+        );
+        post_to_pump(
+            UiMessage::TaskCancelled {
+                view_id: owner.view_id,
+                widget_id: owner.widget_id,
+                handler: owner.handler,
+                token,
+                skip_data_sync: owner.skip_data_sync,
+            },
+            token,
+        );
+        true
     }
 
     /// 视图注销时清理其全部在途任务与待取结果（由
@@ -455,16 +543,27 @@ fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
 fn deliver(token: u64, finished: Finished) {
     let (owner, latency_us) = {
         let mut st = state();
-        let Some(owner) = retire(&mut st, token) else {
-            // 归属已被摘除：视图注销，或该 token 已被 `Latest` 取代。两种都在**摘除时**留过痕，
-            // 这里再补一条 warn，确保「算完的活儿没人收」永远有据可查。
-            tracing::warn!("background_task: token={token} 的结果无人认领（视图已注销或已被取代），已丢弃");
-            return;
-        };
         let now = time_compat::Instant::now();
-        st.results.insert(token, (now, finished));
-        let latency = now.saturating_duration_since(owner.started).as_micros();
-        (owner, latency)
+        match finish_in(&mut st, token, finished, now) {
+            Finish::Delivered(owner) => {
+                let latency = now.saturating_duration_since(owner.started).as_micros();
+                (owner, latency)
+            }
+            Finish::Cancelled => {
+                // M85·N2：任务早已被取消，后台段却把活儿跑完了——这正是「线程杀不掉」的
+                // 现场。结果已随 `finished` 一起 drop，这里只留一条可检索的痕迹。
+                tracing::warn!(
+                    "background_task: token={token} 已被取消，后台线程跑完后结果丢弃（thread_leaked=1）"
+                );
+                return;
+            }
+            Finish::Orphan => {
+                // 归属已被摘除：视图注销，或该 token 已被 `Latest` 取代。两种都在**摘除时**
+                // 留过痕，这里再补一条 warn，确保「算完的活儿没人收」永远有据可查。
+                tracing::warn!("background_task: token={token} 的结果无人认领（视图已注销或已被取代），已丢弃");
+                return;
+            }
+        }
     };
     // 结果表护栏：超驻留时间 / 超条数的先剪（在锁内做，但保持临界区只有表操作）。
     prune_results(&mut state(), time_compat::Instant::now());
@@ -477,13 +576,22 @@ fn deliver(token: u64, finished: Finished) {
         &format!("handler={},view={},token={}", owner.handler, owner.view_id, token),
     );
 
-    let message = UiMessage::TaskDone {
-        view_id: owner.view_id,
-        widget_id: owner.widget_id,
-        handler: owner.handler,
+    post_to_pump(
+        UiMessage::TaskDone {
+            view_id: owner.view_id,
+            widget_id: owner.widget_id,
+            handler: owner.handler,
+            token,
+            skip_data_sync: owner.skip_data_sync,
+        },
         token,
-        skip_data_sync: owner.skip_data_sync,
-    };
+    );
+}
+
+/// 投一条后台任务消息回 UI 泵（TaskDone / TaskCancelled 共用的唯一出口）。
+///
+/// 可能在**任意线程**被调用：只碰 `UnboundedSender`，不取任何异步锁。
+fn post_to_pump(message: UiMessage, token: u64) {
     match Application::get_ui_sender() {
         Some(sender) => {
             if sender.send(message).is_err() {
@@ -499,13 +607,83 @@ fn deliver(token: u64, finished: Finished) {
     }
 }
 
-/// 泵侧收到 [`UiMessage::TaskDone`] 后的派发：构造 done 段回调并交回该视图的 FIFO。
+/// [`deliver`] 的内核（纯逻辑，可单测）：摘归属并决定结果去向。
+///
+/// 为什么要把「已取消」与「无人认领」分开：两者都是丢结果，但对使用者的含义不同——前者是
+/// 「你自己叫停的」（正常），后者是「归属丢了」（可疑，可能是注销竞争或策略问题）。混成一条
+/// 日志就会让真正的异常被正常的取消行为淹没。
+enum Finish {
+    /// 未被取消：结果已入表，等 done 段取。
+    Delivered(Owner),
+    /// 已被取消：结果丢弃（后台线程已跑完）。
+    Cancelled,
+    /// 归属早已不在（视图注销 / 被 `Latest` 取代）：结果丢弃。
+    Orphan,
+}
+
+fn finish_in(st: &mut State, token: u64, finished: Finished, now: time_compat::Instant) -> Finish {
+    match retire(st, token) {
+        Some(owner) => {
+            st.results.insert(token, (now, finished));
+            Finish::Delivered(owner)
+        }
+        None => {
+            if st.cancelled.remove(&token).is_some() {
+                Finish::Cancelled
+            } else {
+                Finish::Orphan
+            }
+        }
+    }
+}
+
+/// [`Task::cancel`] 的内核（纯逻辑，可单测）：摘归属 + 丢未取结果 + 记取消标记。
+///
+/// 返回 `None` = token 不在途（已完成 / 已被取代 / 已取消过）⇒ 调用方幂等返回 `false`。
+fn cancel_in(st: &mut State, token: u64, now: time_compat::Instant) -> Option<Owner> {
+    let owner = retire(st, token)?;
+    // 已经算完、正躺在结果表里等 done 段取：取消即作废，留着只会让下一次 `take` 拿到旧结果。
+    st.results.remove(&token);
+    // 先将旧标记理到「插完这一条恰好不超上限」：否则先插再理会把**刚插的**也当成可淘汰的，
+    // 于是取消标记的归属在存活时间上变成掷骰子（同一毫秒内多条时尤其明显）。
+    prune_cancelled(st, now, CANCEL_MAX.saturating_sub(1));
+    st.cancelled.insert(token, now);
+    Some(owner)
+}
+
+/// 「已取消」标记的护栏：超时或超过 `keep` 条的先剪（剪掉不影响正确性，只会让后续日志
+/// 落回 [`Finish::Orphan`]）。
+fn prune_cancelled(st: &mut State, now: time_compat::Instant, keep: usize) {
+    st.cancelled
+        .retain(|_, at| now.saturating_duration_since(*at) <= CANCEL_TTL);
+    if st.cancelled.len() > keep {
+        let mut order: Vec<(time_compat::Instant, u64)> =
+            st.cancelled.iter().map(|(t, at)| (*at, *t)).collect();
+        order.sort_by_key(|(at, _)| *at);
+        let cut = order.len() - keep;
+        for (_, token) in order.into_iter().take(cut) {
+            st.cancelled.remove(&token);
+        }
+    }
+}
+
+/// 泵侧收到 `TaskDone` / `TaskCancelled`（M85）后的派发：构造 done 段回调并交回该视图的 FIFO。
 ///
 /// **不走** [`WidgetFactory::dispatch_event`]：路由表里不存在「某组件注册了 `@taskdone`」这条
 /// 记录（handler 名来自 `Task::done`，DSL 标注形态属 G8-C），查表必然 Miss。这里直接用归属里
 /// 带来的 handler 名构造 [`PendingCallback`]，其余执行链与一次普通回调逐字相同（持 `view_ref`
 /// 锁、跑 `handle_callback`、重放绑定、按需回灌、补投渲染）。
-pub(crate) async fn dispatch(view_id: ViewId, widget_id: u64, handler: String, token: u64, skip_data_sync: bool) {
+///
+/// `cancelled = true` 时事件类型换成 [`EventType::TaskCancelled`]：done 段照常进（业务在同一处
+/// 收尾），但 `Task::take` 恒返回 [`TaskOutcome::Cancelled`]、没有任何载荷。
+pub(crate) async fn dispatch(
+    view_id: ViewId,
+    widget_id: u64,
+    handler: String,
+    token: u64,
+    skip_data_sync: bool,
+    cancelled: bool,
+) {
     let Some(view_ref) = WidgetFactory::get_view_ref(view_id) else {
         tracing::warn!("background_task: view={view_id:?} 已不在注册表，token={token} 的 done 回调取消");
         return;
@@ -513,7 +691,8 @@ pub(crate) async fn dispatch(view_id: ViewId, widget_id: u64, handler: String, t
     // 补测项 ② 的正面读数：**结果入表 → 泵取出并派发**。这段只可能由「blocking 完成事件的
     // waker 没能及时叫醒 current_thread Runtime」拖长，与后台工作量无关，故判据是「≤ 1 帧」。
     // 查不到结果 = 已被 `Task::take` 之前的别的路径清掉（TTL/取代），不补 0 假装量到了。
-    if perf::enabled() {
+    // 取消回投（M85）没有结果入表这一步，量不到也不该量——硬量会把取消误报成「派发很慢」。
+    if !cancelled && perf::enabled() {
         let wake_us = state()
             .results
             .get(&token)
@@ -526,7 +705,12 @@ pub(crate) async fn dispatch(view_id: ViewId, widget_id: u64, handler: String, t
             );
         }
     }
-    let event = Event::new(EventType::TaskDone, widget_id).with_value(token);
+    let event_type = if cancelled {
+        EventType::TaskCancelled
+    } else {
+        EventType::TaskDone
+    };
+    let event = Event::new(event_type, widget_id).with_value(token);
     let item = PendingCallback {
         handler,
         view_ref,
@@ -964,5 +1148,86 @@ mod tests {
         assert!(fold(SyncMode::Auto, true), "高频来源 ⇒ 默认不回灌（滚动帧率护栏）");
         assert!(!fold(SyncMode::Always, true), "显式 Always 压过来源档");
         assert!(fold(SyncMode::Never, false), "显式 Never 也压过来源档");
+    }
+
+    /// M85·N1：取消一次摘干净（归属 / 队列 / 总数），并连带丢掉已算完但未取的结果。
+    #[test]
+    fn cancel_clears_owner_queue_and_pending_result() {
+        let mut st = State::default();
+        let now = time_compat::Instant::now();
+        register(&mut st, 1, owner(1, "a", 0), TaskPolicy::Latest, 2);
+        // 后台段已算完、结果正躺在表里等 done 段：取消必须连带作废它。
+        st.results.insert(1, (now, ok32(9)));
+        assert_eq!(st.total, 1);
+
+        let owner = cancel_in(&mut st, 1, now).expect("在途任务应被取消");
+        assert_eq!(owner.handler, "a");
+        assert!(st.owners.is_empty(), "归属必须摘干净，否则 forget_view 仍会碰到它");
+        assert!(st.results.is_empty(), "已算完但未取的结果必须随取消作废");
+        assert_eq!(st.total, 0);
+        assert_eq!(inflight_len(&st, 1, "a"), 0, "在途队列也要同步摘掉");
+        assert!(st.cancelled.contains_key(&1), "要留下「已取消」痕迹供 deliver 判定");
+    }
+
+    /// M85 判据 ②③：取消幂等、无副作用；连取消 N 次不泄漏槽位（总数 / 队列 / 标记表都有界）。
+    #[test]
+    fn cancel_is_idempotent_and_leaks_no_slot() {
+        let mut st = State::default();
+        let now = time_compat::Instant::now();
+        assert!(cancel_in(&mut st, 42, now).is_none(), "不存在的 token 不得被当作取消成功");
+
+        for token in 1..=(CANCEL_MAX as u64 + 8) {
+            // 一条一条地起、一条一条地取消：全局硬上限（[`MAX_TOTAL_IN_FLIGHT`]）只允许
+            // 同时在途十几条，先全起再全取消会被 `Latest` 挤掉一大半（那样命中不了「首次取消」）。
+            register(&mut st, token, owner(1, "a", 0), TaskPolicy::Latest, 2);
+            cancel_in(&mut st, token, now).expect("首次取消必须命中");
+            assert!(
+                cancel_in(&mut st, token, now).is_none(),
+                "重复取消必须幂等返回 None（否则会重复回投）"
+            );
+        }
+        assert!(st.owners.is_empty());
+        assert!(st.inflight.is_empty());
+        assert_eq!(st.total, 0, "取消必须把在途总数归零，不能留下幽灵占位");
+        assert!(
+            st.cancelled.len() <= CANCEL_MAX,
+            "取消标记也要有界（防「取消了但线程永不返回」堆积），实得 {}",
+            st.cancelled.len()
+        );
+    }
+
+    /// M85 判据 ①：已取消的任务跑完后结果被丢弃（不进结果表），而不是变成一次 `TaskDone`。
+    #[test]
+    fn deliver_drops_the_result_of_a_cancelled_task() {
+        let mut st = State::default();
+        let now = time_compat::Instant::now();
+        register(&mut st, 7, owner(1, "a", 0), TaskPolicy::Latest, 2);
+        cancel_in(&mut st, 7, now);
+
+        match finish_in(&mut st, 7, ok32(123), now) {
+            Finish::Cancelled => {}
+            _ => panic!("已取消的任务跑完后必须落 Cancelled（结果丢弃），而不是 Delivered/Orphan"),
+        }
+        assert!(st.results.is_empty(), "被取消的结果不得进表");
+        assert!(!st.cancelled.contains_key(&7), "标记被消费后要摘除，否则表无界");
+    }
+
+    /// 正常收尾仍走原路：未取消 ⇒ 结果入表（回归护栏，别把取消分支接反了）。
+    #[test]
+    fn deliver_keeps_the_result_of_a_live_task() {
+        let mut st = State::default();
+        let now = time_compat::Instant::now();
+        register(&mut st, 8, owner(1, "a", 0), TaskPolicy::Latest, 2);
+        assert!(matches!(finish_in(&mut st, 8, ok32(5), now), Finish::Delivered(_)));
+        assert!(st.results.contains_key(&8));
+        // 归属不在、也没取消痕迹 ⇒ Orphan（视图注销 / 被取代）。
+        assert!(matches!(finish_in(&mut st, 99, ok32(1), now), Finish::Orphan));
+    }
+
+    /// M85：取消回投的事件类型能让 `take` 直接给出 `Cancelled`，且**不碰**进程级结果表。
+    #[test]
+    fn take_reports_cancelled_for_the_cancel_event() {
+        let event = Event::new(EventType::TaskCancelled, 7).with_value(31u64);
+        assert!(matches!(Task::take::<u32>(&event), TaskOutcome::Cancelled));
     }
 }

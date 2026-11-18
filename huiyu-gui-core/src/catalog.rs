@@ -90,7 +90,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Collapse", &["arrow-color", "background-color", "border-color", "content", "content-color", "content-line-height", "content-padding", "disabled", "expanded", "header-color", "header-disabled-color", "header-disabled-text-color", "header-height", "header-hover-color", "header-hover-text-color", "header-text-color", "mode", "text", "text-color", "title"]),
     pair("ColorPicker", &["color", "format", "show-alpha", "value"]),
     pair("ContextMenu", &["close-on-click-outside", "name"]),
-    pair("DatePicker", &["clearable", "day", "month", "placeholder", "range", "year"]),
+    pair("DatePicker", &["clearable", "day", "icon", "icon-size", "month", "placeholder", "range", "year"]),
     // M66·H26（advice §33）：浮层三件的 `position` / `offset-x` / `offset-y` 由**布局引擎**
     // `locate.rs` 的浮层分支统一消费（`compute_floating_pos` + `floating_offset`），工厂臂不再
     // 各写一份词表。门禁③ 的字面量消费点落在 widget_trait.rs 的 Notification（position）与

@@ -1876,6 +1876,74 @@ pub fn measure_text(text: &str, style: &MeasureStyle, max_width: f32) -> (f32, f
     (w, h)
 }
 
+// ==================== 回调取消（M81 句柄 / M83 定点取消与回执） ====================
+
+/// 回调取消的三件套随门面导出（M81）：句柄、取句柄的唯一入口、登记式清理。
+/// 背景与边界见 [`crate::app::cancellation`] 模块头；这里只是把常用入口收到一处。
+pub use crate::app::cancellation::{current_cancel_handle, CancelHandle, CancelScope};
+/// 丢弃回执类型（M83·K2），随门面导出以便业务侧直接匹配。
+pub use crate::app::cancellation::CancelReport;
+
+/// 定向取消某视图的在途回调与全部积压（M83·K1），返回被置位的令牌个数（0 = 该视图无在途任务）。
+///
+/// 只动**这一个**视图：其它视图的积压一条不动（与看门狗旧的全量广播正相反，钝刀效应见
+/// Roadmap M83·B1）。典型用法是「这一步已作废，把排队的后续点击丢掉」：
+/// ```ignore
+/// if view_id == mine { global_api::cancel_view_callbacks(view_id); }
+/// ```
+/// 语义与看门狗判死时的取消**完全一致**（置位 + 唤醒，任务在下一个让出点退出、本轮 future
+/// 被 drop）。它**打不断同步死循环**——那条路上 `select!` 的取消分支压根没机会被 poll。
+pub fn cancel_view_callbacks(view_id: ViewId) -> usize {
+    crate::app::callback_pump::cancel_view_callbacks(view_id)
+}
+
+/// 取走累计的丢弃回执（M83·K2），最旧在前；空 = 期间没有取消发生。
+///
+/// 每次取消丢弃多少积压、当时停在哪个阶段、跑了几轮，都在 [`CancelReport`] 里；字段与
+/// `perf|callback.cancel` 那一行**同源**，可与日志逐字对照。回执队列有上限
+/// （32 条/进程，见 `callback_pump::CANCEL_REPORT_CAP`），溢出条数看
+/// [`cancel_reports_dropped`]。可在回调体内调用。
+pub fn take_cancel_reports() -> Vec<CancelReport> {
+    crate::app::callback_pump::take_cancel_reports()
+}
+
+/// 溢出丢弃的回执条数（M83·K3）：进程级累计，[`take_cancel_reports`] 不清零。
+/// 非零 = 「取消比业务消费得快」，该提高补偿频率，或只关心最近一条。
+pub fn cancel_reports_dropped() -> u64 {
+    crate::app::callback_pump::cancel_reports_dropped()
+}
+
+// ==================== 渲染停摆取证（M84·L5，仅调试构建） ====================
+
+/// 请求「下一次**主线程**增量渲染先同步忙等 `ms` 毫秒」（0 = 撤销）。
+///
+/// 只给夹具页的取证按钮用：这是制造 D2「渲染卡死」现场的唯一手段——回调侧再慢也是
+/// 泵/回调停摆，验不到「心跳仍在推进但主线程卡在渲染」那一臂。
+///
+/// 边界：
+/// - **release 无效**（编译出常量 0），它不是生产开关；
+/// - 一次性的，且仅当主线程已进入 `incremental-render` 档时才被消费（泵侧的同一渲染
+///   调用不消费），否则忙等会落在 ui-loop 上、只验出「泵停摆」；
+/// - 忙等会真的把主线程按住，`HYGUI_RENDER_DEADLOCK_MS` 超阈后看门狗会 dump 并（若开启）
+///   取消回调——这正是要读的读数。
+pub fn request_render_hang(ms: u64) {
+    crate::app::main_phase::request_render_hang(ms)
+}
+
+// ==================== 后台任务取消（M85·N1） ====================
+
+/// 取消一条在途后台任务（[`Task`](crate::app::background_task::Task) 返回的 token）。
+///
+/// 返回 `true` = 确实取消了一条在途任务；`false` = 该 token 不在途（未发起 / 已完成 /
+/// 已被取代 / 已取消过），幂等无副作用。
+///
+/// 取消后：done handler 仍会被调一次，但事件类型是 `TaskCancelled`（`Task::take` 返回
+/// `TaskOutcome::Cancelled`），结果已丢弃。⚠ native 的阻塞线程不可中断，那段活儿会跑完——
+/// 取消是「不再要这个结果」，不是「让它停下」（见 `app::background_task` 模块头）。
+pub fn cancel_task(token: u64) -> bool {
+    crate::app::background_task::Task::cancel(token)
+}
+
 #[cfg(test)]
 mod measure_text_tests {
     use super::{measure_text, MeasureStyle};

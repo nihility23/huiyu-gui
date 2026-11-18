@@ -116,7 +116,7 @@ mod tests {
             .find(|l| row_template(l).map_or(false, |t| t.attributes.contains_key("gravity")))
             .expect("页面应有一个行模板写 gravity 的 List");
 
-        let mut holder = vec![gravity.clone()];
+        let holder = vec![gravity.clone()];
         let layouts = locate(&holder);
         let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&holder[0], &layouts[0], 1.0)
             .expect("List 应被工厂创建");
@@ -162,7 +162,7 @@ mod tests {
             .find(|l| row_template(l).map_or(false, |t| t.attributes.contains_key("justify-content")))
             .expect("页面应有一个行模板写 justify-content 的 List");
 
-        let mut holder = vec![justified.clone()];
+        let holder = vec![justified.clone()];
         let layouts = locate(&holder);
         let ptr = huiyu_gui::core::component::widget::widget_trait::create_widget(&holder[0], &layouts[0], 1.0)
             .expect("List 应被工厂创建");

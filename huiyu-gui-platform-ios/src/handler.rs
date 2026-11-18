@@ -16,6 +16,8 @@ use crate::executor::Executor;
 use crate::metal_surface::MetalSurface;
 use huiyu_gui_common::util::time_util;
 use huiyu_gui_core::app::app::{Application, UserEvent};
+// M84·L1：主线程阶段归因。pure 原子打标，看门狗据此区分「回调停摆」与「渲染停摆」。
+use huiyu_gui_core::app::main_phase::{self, StallPhase};
 use huiyu_gui_core::common::global::Mouse;
 use huiyu_gui_core::event::{InnerEvent, Pos, UiMessage};
 use huiyu_gui_core::ui::ViewId;
@@ -454,6 +456,8 @@ impl ApplicationHandler<UserEvent> for IosApp {
 
     /// 窗口事件回调：处理窗口关闭、重绘、缩放、触摸、键盘、输入法等事件
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
+        // M84·L1：整个分支链算「事件分发」，具体分支里再用嵌套 guard 细化。
+        let _phase = main_phase::enter(StallPhase::EventDispatch);
         let app = huiyu_gui_core::common::global_api::get_instance();
         match event {
             WindowEvent::CloseRequested => {
@@ -479,12 +483,15 @@ impl ApplicationHandler<UserEvent> for IosApp {
                         // 尺寸未变的自发重绘只需把已渲染画面整幅重新上传（轻量 present），
                         // 其余增量脏渲染，无变化时直接返回，避免每帧全量重建导致卡顿
                         if win.needs_full_redraw {
+                            let _d = main_phase::enter(StallPhase::FullDraw);
                             win.draw();
                         } else if win.needs_full_present {
+                            let _s = main_phase::enter(StallPhase::Present);
                             win.republish_existing();
                         } else {
                             drop(win);
                             drop(windows);
+                            let _r = main_phase::enter(StallPhase::IncrementalRender);
                             let _ = Application::render_dirty_window(&app.windows, window_id).await;
                         }
                     }
@@ -548,6 +555,8 @@ impl ApplicationHandler<UserEvent> for IosApp {
                 tracing::debug!("Physical size: {}x{}, Logical size: {}x{}, Scale factor: {}", 
                     physical_size.width, physical_size.height, logical_width, logical_height, scale_factor);
                 
+                // iOS 的 resize 不走去抖：当场重建（故这里直接标到 resize-rebuild）。
+                let _rb = main_phase::enter(StallPhase::ResizeRebuild);
                 self.executor.block_on(Application::handle_window_resize(&app.windows, wid, logical_width, logical_height, scale_factor));
             }
             WindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer: _ } => {
