@@ -17482,6 +17482,20 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     _ => crate::component::widget::tab::TabPosition::Top,
                 };
             }
+            // §36：标签条主轴长度 `tab-width`（与 `tab-height` 交叉轴厚度对称）。
+            // 须排在 tab_position 之后——% 按 Tab 自身**主轴**尺寸换算（横向=layout.width、
+            // 竖向=layout.height），标签条是 Tab 内部布局参数，不取父容器可用区。
+            // 未声明时 tab_width 保持 None ⇒ strip_main_extent 回退组件主轴尺寸（零回归）。
+            if let Some(av) = component.attributes.get("tab-width") {
+                let main_axis = match tab.tab_position {
+                    crate::component::widget::tab::TabPosition::Left | crate::component::widget::tab::TabPosition::Right => layout.height,
+                    _ => layout.width,
+                };
+                // px/%/dp/pt 与串式写法的折算统一走 AttrValue::resolve_length_px（纯函数、可脱离工厂单测）。
+                if let Some(px) = av.resolve_length_px(main_axis) {
+                    tab.tab_width = Some(px.max(0.0));
+                }
+            }
             // 字符串 id：供 WidgetFactory::with_tab_by_id 命令式按 id 定位（如运行时切换 tab_position）
             if let Some(id) = get_attr_string(component, "id") {
                 tab.id = id;

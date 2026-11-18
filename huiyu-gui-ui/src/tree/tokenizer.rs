@@ -93,6 +93,32 @@ pub enum AttrValue {
     Values(Vec<AttrValue>),        // 一个属性的多个值（CSS 简写风格，如 margin: 10px 20px）
 }
 
+impl AttrValue {
+    /// 把「长度型」属性值折算为像素（§36 tab-width 解析链路抽出的纯函数，脱离工厂即可单测）。
+    /// - `%`：以 `percent_base` 为参照轴换算（如标签条主轴长度按组件自身尺寸换算）；
+    /// - `dp`/`pt`：按框架既有 DPI 口径换算（96/160、96/72）；
+    /// - 裸数与 `px`：原样取值，`percent_base` 不参与；
+    /// - 串式：`"70%"` 走百分比、`"280px"`/`"280"` 走数值；
+    /// - 其余（颜色 / `match_parent` / 表达式 / `wrap_content` 等非长度值）返回 `None`，交由调用方回退默认。
+    pub fn resolve_length_px(&self, percent_base: f32) -> Option<f32> {
+        match self {
+            AttrValue::Number(v, Some(u)) if u == "%" => Some(*v / 100.0 * percent_base),
+            AttrValue::Number(v, Some(u)) if u == "dp" => Some(*v * 96.0 / 160.0),
+            AttrValue::Number(v, Some(u)) if u == "pt" => Some(*v * 96.0 / 72.0),
+            AttrValue::Number(v, _) => Some(*v),
+            AttrValue::String(s) => {
+                let s = s.trim();
+                if let Some(pct) = s.strip_suffix('%') {
+                    pct.trim().parse::<f32>().ok().map(|p| p / 100.0 * percent_base)
+                } else {
+                    s.trim_end_matches("px").trim().parse::<f32>().ok()
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 // ======================== 2. 词法分析 (Logos Lexer) ========================
 
 #[derive(Debug, PartialEq, Clone)]
@@ -1043,6 +1069,50 @@ mod tests {
         let a = attrs_of("Button {\n  width: 100px;\n  height: 40px\n  enabled: true;\n}");
         assert!(matches!(a.get("height"), Some(AttrValue::Number(40.0, _))));
         assert!(matches!(a.get("enabled"), Some(AttrValue::Bool(true))));
+    }
+
+    /// §36 词法钉子：`tab-width: 70%` 里的 `%` 必须作为 Unit token 附着到数字，
+    /// 产出 `AttrValue::Number(70.0, Some("%"))`——这是消费口 `resolve_length_px` 命中 `%` 分支的前提。
+    /// 若 `%` 被当非法字符丢弃，会退化成 `Number(70.0, None)`（⇒ 被误读成 70px），本条钉死这一回归。
+    #[test]
+    fn percent_unit_attaches_to_number_for_tab_width() {
+        let a = attrs_of(r#"Tab { tab-width: 70% }"#);
+        assert!(
+            matches!(a.get("tab-width"), Some(AttrValue::Number(v, Some(u)))
+                if (*v - 70.0).abs() < 1e-3 && u == "%"),
+            "`70%` 应产出 Number(70, Some(\"%\"))，实际={:?}",
+            a.get("tab-width")
+        );
+        // 串式写法（带引号）落到 String，交给 resolve_length_px 的字符串分支
+        let a = attrs_of(r#"Tab { tab-width: "70%" }"#);
+        assert!(matches!(a.get("tab-width"), Some(AttrValue::String(s)) if s == "70%"));
+    }
+
+    /// §36 解析逻辑钉子：`resolve_length_px` 对六种长度写法的折算——`%` 按 percent_base、
+    /// 裸数/px 原样、dp/pt 按 DPI、串式 `%`/`px`，非长度值返回 None（不得被误当 0）。
+    #[test]
+    fn resolve_length_px_covers_all_unit_forms() {
+        let pct = |v: f32| AttrValue::Number(v, Some("%".to_string()));
+        let px = |v: f32| AttrValue::Number(v, Some("px".to_string()));
+        let dp = |v: f32| AttrValue::Number(v, Some("dp".to_string()));
+        let pt = |v: f32| AttrValue::Number(v, Some("pt".to_string()));
+        let bare = |v: f32| AttrValue::Number(v, None);
+
+        // % 按参照轴换算：400 的 70% = 280
+        assert!((pct(70.0).resolve_length_px(400.0).unwrap() - 280.0).abs() < 1e-3);
+        // 裸数 / px：原样取，percent_base 不参与
+        assert_eq!(bare(280.0).resolve_length_px(400.0), Some(280.0));
+        assert_eq!(px(280.0).resolve_length_px(400.0), Some(280.0));
+        // dp/pt：按框架 DPI 口径（96/160、96/72）
+        assert!((dp(160.0).resolve_length_px(0.0).unwrap() - 96.0).abs() < 1e-3);
+        assert!((pt(72.0).resolve_length_px(0.0).unwrap() - 96.0).abs() < 1e-3);
+        // 串式："70%" 走百分比、"280px"/"280" 走数值
+        assert!((AttrValue::String("70%".to_string()).resolve_length_px(400.0).unwrap() - 280.0).abs() < 1e-3);
+        assert_eq!(AttrValue::String("280px".to_string()).resolve_length_px(400.0), Some(280.0));
+        assert_eq!(AttrValue::String("280".to_string()).resolve_length_px(400.0), Some(280.0));
+        // 非长度值 ⇒ None
+        assert_eq!(AttrValue::MatchParent.resolve_length_px(400.0), None);
+        assert_eq!(AttrValue::String("wrap_content".to_string()).resolve_length_px(400.0), None);
     }
 
     #[test]

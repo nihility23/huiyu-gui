@@ -388,6 +388,12 @@ pub struct TabControl {
     pub selected_index: usize,
     /// 标签栏高度
     pub tab_height: f32,
+    /// §36：标签条**主轴长度**（横向=Top/Bottom 沿 x 的长、竖向=Left/Right 沿 y 的长）。
+    /// 与 [`tab_height`](Self::tab_height)（交叉轴厚度）对称：后者管条带多厚，前者管条带多长。
+    /// `None`（缺省）= 取 Tab 组件自身主轴尺寸（`width`/`height`），全量存量 UI 零回归；
+    /// `Some(px)` 时标签条收窄/缩短到该长度，内容区（[`content_rect`](Self::content_rect)）不受影响、仍占全宽。
+    /// px 与 % 均可（% 在构建期按 Tab 自身主轴尺寸换算），见 `create_widget` 的 `tab-width` 消费臂。
+    pub tab_width: Option<f32>,
     /// 标签页内边距
     pub tab_padding: f32,
     /// 是否获得焦点
@@ -506,6 +512,7 @@ impl TabControl {
             pages: RefCell::new(Vec::new()),
             selected_index: 0,
             tab_height: 36.0,
+            tab_width: None,
             tab_padding: 16.0,
             is_focused: false,
             hovered_tab: None,
@@ -1473,14 +1480,18 @@ impl TabControl {
     }
     
 
-    /// T2/T3：标签条矩形 (x, y, w, h)。
+    /// T2/T3：标签条矩形 (x, y, w, h)。交叉轴厚度取 `tab_height`，主轴长度取
+    /// [`strip_main_extent`](Self::strip_main_extent)（即 `tab_width` 生效处）——声明 `tab-width` 后
+    /// 条带沿主轴收窄/缩短，起点恒贴组件起始缘（Top/Left 贴左上、Bottom/Right 贴对侧），
+    /// 内容区矩形不受影响。未声明时 `strip_main_extent` 回退组件主轴尺寸，与历史逐字等价（零回归）。
     pub fn strip_rect(&self) -> (f32, f32, f32, f32) {
         let t = self.tab_height;
+        let m = self.strip_main_extent();
         match self.tab_position {
-            TabPosition::Top => (self.x, self.y, self.width, t),
-            TabPosition::Bottom => (self.x, self.y + self.height - t, self.width, t),
-            TabPosition::Left => (self.x, self.y, t, self.height),
-            TabPosition::Right => (self.x + self.width - t, self.y, t, self.height),
+            TabPosition::Top => (self.x, self.y, m, t),
+            TabPosition::Bottom => (self.x, self.y + self.height - t, m, t),
+            TabPosition::Left => (self.x, self.y, t, m),
+            TabPosition::Right => (self.x + self.width - t, self.y, t, m),
         }
     }
 
@@ -1538,9 +1549,13 @@ impl TabControl {
         (self.strip_viewport_main_raw() - self.strip_arrows_reserved_main()).max(0.0)
     }
 
-    /// 标签条主轴总 extent（按方位取 Tab 的宽或高）。
+    /// 标签条主轴总 extent：`tab_width` 声明时取其值（§36，已按 Tab 自身主轴尺寸折算为 px），
+    /// 否则按方位回退 Tab 的宽（横向）/高（竖向）——即改造前行为，全量存量 UI 零回归。
     #[inline]
     fn strip_main_extent(&self) -> f32 {
+        if let Some(w) = self.tab_width {
+            return w;
+        }
         if self.is_vertical() {
             self.height
         } else {
@@ -6182,6 +6197,34 @@ mod split_tests {
         narrow.restore_runtime_state(st2);
         assert_eq!(narrow.split_selected, 0);
         assert_eq!(narrow.selected_index, 1);
+    }
+
+    /// §36：`tab-width` 只收窄标签条主轴长度，内容区保持全宽；未声明时逐字回退组件尺寸（零回归）。
+    #[test]
+    fn tab_width_limits_strip_main_axis_only() {
+        use crate::component::widget::tab::TabPosition;
+
+        // 横向 Top：缺省 strip_rect 主轴宽 = 组件宽；声明后 = tab_width，且内容区仍占全宽。
+        let mut tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        tab.tab_height = 36.0;
+        tab.tab_position = TabPosition::Top;
+        assert_eq!(tab.tab_width, None, "新建缺省应为 None");
+        let (sx, _sy, sw, sh) = tab.strip_rect();
+        assert_eq!((sx, sw, sh), (0.0, 400.0, 36.0), "缺省时标签条横跨组件全宽");
+
+        tab.tab_width = Some(280.0);
+        let (_sx, _sy, sw, _sh) = tab.strip_rect();
+        assert_eq!(sw, 280.0, "tab-width 生效：标签条主轴收窄为 280");
+        let (cx, _cy, cw, _ch) = tab.content_rect();
+        assert_eq!((cx, cw), (0.0, 400.0), "内容区不受 tab-width 影响，仍占全宽");
+
+        // 竖向 Left：主轴是高度，tab-width 缩短条带纵向长度，交叉轴厚度仍是 tab_height（宽）。
+        let mut vtab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        vtab.tab_height = 110.0;
+        vtab.tab_position = TabPosition::Left;
+        vtab.tab_width = Some(150.0);
+        let (vx, vy, vw, vh) = vtab.strip_rect();
+        assert_eq!((vx, vy, vw, vh), (0.0, 0.0, 110.0, 150.0), "竖向：交叉轴宽=tab_height、主轴长=tab-width");
     }
 }
 
