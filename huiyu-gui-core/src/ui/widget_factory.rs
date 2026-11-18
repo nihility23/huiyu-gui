@@ -6031,6 +6031,10 @@ impl WidgetFactory {
         if new_window && is_window_root {
             if let Some(view) = Self::create_view(ui_name) {
                 let new_view_id = Self::register_view_from_box(view).await;
+                // §35：为新窗口视图注册热重载监控。改造前只有启动页首个窗口视图被 watch，
+                // `navigate_to_view` 新建的视图（含对话框窗）全程不入监控表 ⇒ 改这些页的 .ui 不重建。
+                // 该 view_id 即 about_to_wait 动态建窗实际绑定并渲染的那个（CreateWindowForView 原样透传）。
+                crate::ui::hot_reload::register_view_for_hot_reload(new_view_id).await;
                 return Some((new_view_id, true));
             }
         } else {
@@ -6146,7 +6150,12 @@ impl WidgetFactory {
                 if !crate::ui::persistent_layer::is_persistent(current_view_id) {
                     Self::unregister_view(current_view_id).await;
                 }
-                
+
+                // §35：为原地导航后的新视图注册热重载（覆盖 Android 单窗 / navigate_to_view_in_place /
+                // 桌面原地切页）。旧视图已注销，同 ui_name 再进来会以新 view_id 覆盖监控表条目，
+                // reload 始终重建当前实际存活的那棵组件树。
+                crate::ui::hot_reload::register_view_for_hot_reload(new_view_id).await;
+
                 return Some((new_view_id, false));
             }
         }

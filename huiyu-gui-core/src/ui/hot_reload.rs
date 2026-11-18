@@ -19,7 +19,7 @@ use once_cell::sync::Lazy;
 #[cfg(feature = "hot-reload")]
 use tokio::sync::mpsc;
 #[cfg(feature = "hot-reload")]
-use tracing::{error, debug};
+use tracing::{error, warn, debug};
 
 use crate::ui::widget_factory::{ViewId, WidgetFactory};
 
@@ -70,9 +70,17 @@ impl UiFileWatcher {
                             
                             if let Some(view_id) = view_id {
                                 debug!("UI file changed: {:?}, reloading view {}", path, view_id);
+                                // §35：成功/失败各落一条日志——改造前失败完全静默，改完 .ui 无反应
+                                // 时无法区分「没被 watch」「视图已注销」「reload_ui 读盘失败」三种成因。
                                 if WidgetFactory::reload_view(view_id).await {
                                     debug!("View {} reloaded successfully", view_id);
+                                } else {
+                                    warn!("View {} 热重载未生效（视图已注销或 reload_ui 读盘失败）: {:?}", view_id, path);
                                 }
+                            } else {
+                                // §35：改动落在**未被任何已注册视图引用的文件**上（如尚未导航到的页面）
+                                // 时，旧实现静默丢弃、日志无从判断「是否 watch 上了」，故补一条 debug。
+                                debug!("UI file changed but no live view watches it: {:?}", path);
                             }
                         }
                     }
@@ -185,7 +193,10 @@ pub async fn register_view_for_hot_reload(view_id: ViewId) {
     };
 
     if let Some(ui_path) = ui_path {
-        // 解析为磁盘真实路径后再注册监控，避免 notify 报「既非文件也非目录」
+        // 解析为磁盘真实路径后再注册监控，避免 notify 报「既非文件也非目录」。
+        // 注：本函数跨平台恒编译（非 hot-reload 配置下 `watch_ui_file` 为空调、`debug!` 亦未导入），
+        // 故此处**不可**为「无 ui_path」分支补 else 日志——那会在 desktop backend
+        // （以 `default-features = false` 引入 core）下报 `cannot find macro debug`。
         let path = resolve_ui_path(&ui_path);
         watch_ui_file(path, view_id);
     }
