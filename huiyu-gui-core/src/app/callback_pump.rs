@@ -100,11 +100,11 @@
 //! 取消会丢弃正在写的半成品状态，业务需自行幂等；触发面只有看门狗判死
 //! （见 [`crate::app::watchdog`]），正常慢回调零影响。
 //!
-//! ## M81 · 把取消交给业务（对外三个门面）
+//! ## M81 · 把取消交给业务（对外门面）
 //!
 //! M79 的取消链此前**只对内**：令牌与「当前在跑哪个视图」全是 `pub(crate)`，业务回调既问不到
-//! 「我是不是要被打断了」，也没法在被打断时把半成品收拾干净。M81 只补这三件事，**不改取消
-//! 机制本身**：
+//! 「我是不是要被打断了」，也没法在被打断时把半成品收拾干净。M81 逐项补的都是这条链的**出口**，
+//! **不改取消机制本身**：
 //! 1. [`CancelHandle`]：回调体里取到的句柄，`is_cancelled()` / `cancelled().await` / `view_id()`，
 //!    与 M79 的令牌是**同一个 `Arc`**（不新建第二条取消链）。
 //! 2. [`current_cancel_handle`]：唯一取法。载体是只包住 `invoke_callback` 那一下的 task_local，
@@ -112,10 +112,21 @@
 //!    上下文里跑。
 //! 3. [`CancelScope`]：登记式清理。被 drop 时若令牌已置位就执行闭包，正常返回则静默；
 //!    `disarm()` 显式放弃。
+//! 4. [`CancelScope::deadline`] / [`CancelScope::arm_deadline`]（**G4 · 按回调的超时预算**，A5）：
+//!    业务自己声明「这一步最多值多少毫秒」，到点由 [`CancelToken::wait_cancelled`] 折算成一次
+//!    **真实取消**（置位 + 唤醒），于是本轮在下一个让出点被 drop —— 不必等看门狗的全局阈值
+//!    （`HYGUI_CB_DEADLOCK_MS` 是进程一个值，答不出「这个导入只许花 2 秒」）。
+//! 5. [`CancelHandle::last_cancel`] / [`CancelHandle::last_phase`] / [`CancelHandle::rounds`]
+//!    （**G5 · 取消现场回传**，C3）：数据源就是 M83 那条 [`CancelReport`] 队列（**不另建一份存储**），
+//!    句柄按 `view_id` **peek** 本视图最近一条 ⇒ 业务在下一轮回调里能问出「上一轮我是断在哪一步、
+//!    跑了几轮、丢了几条积压」。
 //!
 //! ⚠ 边界（如实声明）：取消仍是**协作式**的——句柄只能让业务自己「在让出点提前收摊」，不能让
 //! 同步死循环停下；`CancelScope` 依赖 `select!` 真的 drop 掉本轮 future（M79·G2 已保证），
 //! 若业务把 future `mem::forget` 掉或转投到别的任务上跑，清理不会触发。
+//! 超时预算同样**只在让出点生效**（它与取消共用同一条竞速分支，没有第二种抢占手段），
+//! 且 G5 读的是那条**共享**回执队列：业务若已用 [`take_cancel_reports`] 取走补偿线索，
+//! 同一现场不会留在句柄里（两个消费口、一份数据，不重复存）。
 //!
 //! ## M83 · 定点取消与丢弃回执
 //!
@@ -1148,6 +1159,17 @@ fn record_cancel_in(st: &mut State, view_id: ViewId, info: &PurgeInfo) {
     st.reports.push_back(CancelReport::from_purge(view_id, info));
 }
 
+/// 取某视图**最近一条**取消现场（M81·G5 的读取侧，`CancelHandle::last_cancel` 的实现）。
+///
+/// 从尾往前找：队列是追加式的，同视图多次取消时最后那条才是「刚刚发生了什么」。
+/// **不取走**（与 [`take_cancel_reports`] 的 drain 式互补，两者读同一份数据）。
+///
+/// 抽成收 `&State` 的纯函数与 [`record_cancel_in`] / [`take_tick_in`] 同款理由：全局 `STATE`
+/// 在单测里是跨用例共享的（别的用例会 drain 它），把决策本身拿出来才能钉准。
+fn latest_report_in(st: &State, view_id: ViewId) -> Option<CancelReport> {
+    st.reports.iter().rev().find(|report| report.view_id == view_id).cloned()
+}
+
 /// 取走累计的丢弃回执（M83·K2），最旧在前；空 = 没有取消发生。
 ///
 /// 只在同步栈上短暂取锁（与取件点同一条约定：不跨 `.await` 持锁），不触碰队列与探针，
@@ -1199,10 +1221,30 @@ fn report_cancel(view_id: ViewId, info: &PurgeInfo) {
 pub(crate) struct CancelToken {
     cancelled: AtomicBool,
     notify: tokio::sync::Notify,
+    /// 本轮的**超时预算**到点时刻（ms since [`BUDGET_START`]，`0` = 未挂预算，M81·G4）。
+    ///
+    /// 为什么是一个原子整数而不是 `Option<Instant>` 塞进 `Mutex`：它要在看门狗之外被**业务线程
+    /// 自己**读写（`CancelScope` 的登记与 Drop），而等待侧每一轮 poll 都要读它一次 —— 与探针重查
+    /// 那颗 `LAST_PROBE_MS`（native-only）同形的一颗原子，比在取消链上挂一把锁更划算。
+    /// 用「绝对时刻」而不是「剩余毫秒」：后者需要有人持续递减，而这里只有等待侧的 poll 时机。
+    deadline_ms: AtomicU64,
+}
+
+/// 超时预算的时间基准（M81·G4）。
+///
+/// 与探针重查用的 `PROBE_START` 分开是**必须**的：那颗是 `std::time::Instant`，只在 native 的
+/// 探针重查里用（wasm 上一调用即 panic），而预算的 await 四端都要能跑，故这里用
+/// `common::time_compat::Instant`（wasm 侧是 `web_time`）。
+static BUDGET_START: Lazy<crate::common::time_compat::Instant> =
+    Lazy::new(crate::common::time_compat::Instant::now);
+
+/// 预算时钟：进程启动至今的毫秒数（单调、四端可用）。
+fn budget_now_ms() -> u64 {
+    BUDGET_START.elapsed().as_millis() as u64
 }
 
 impl CancelToken {
-    /// 新建未取消的令牌。
+    /// 新建未取消、未挂预算的令牌。
     fn new() -> Self {
         Self::default()
     }
@@ -1214,6 +1256,9 @@ impl CancelToken {
     /// 两侧锁序不构成环。
     pub(crate) fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
+        // 预算随取消一并作废：真取消已经发生，留着那条到点时刻只会让 [`Self::wait_cancelled`]
+        // 在下一轮里再折算一次「取消」，多此一举（且会让 Drop 侧的 CAS 撤预算失手）。
+        self.deadline_ms.store(0, Ordering::Relaxed);
         self.notify.notify_one();
     }
 
@@ -1222,13 +1267,58 @@ impl CancelToken {
         self.cancelled.load(Ordering::Relaxed)
     }
 
-    /// 取消通知：已取消则立即返回，否则挂起到 [`cancel`](Self::cancel) 被调用。
+    /// 挂一次超时预算（M81·G4）：返回写入的**绝对到点时刻**，供 [`CancelScope`] 在 Drop 时
+    /// 按值 CAS 撤回（见 [`Self::disarm_deadline`] 为什么必须按值）。
+    ///
+    /// `ms = 0` 表示「本轮立刻作废」，故到点时刻用 `.max(1)` 抬离 `0` —— `0` 是「未挂」的编码，
+    /// 不能同时表示「现在就到期」。
+    ///
+    /// 为什么挂上后还要 `notify_one()`：等待侧可能**已经 park 在纯 `notified()` 上**（它开始等时
+    /// 预算还没挂）。不叫醒它，这条预算就只能等回调体自己下一次让出时才被看到 —— 而「在让出点
+    /// 之前不动、让出后立刻收摊」正是靠这次唤醒才成立的。
+    pub(crate) fn arm_deadline(&self, ms: u64) -> u64 {
+        let armed = budget_now_ms().saturating_add(ms).max(1);
+        self.deadline_ms.store(armed, Ordering::Relaxed);
+        self.notify.notify_one();
+        armed
+    }
+
+    /// 撤回超时预算（**按值** CAS）：只有仍挂着「自己挂上去的那条」时才摘掉。
+    ///
+    /// 为什么不能无条件置 `0`：令牌按视图**复用**（同一视图的下一轮拿到的可能是同一个 `Arc`，
+    /// 嵌套的两个 `CancelScope` 也共享它），旧 scope 的 Drop 若直接清零，就会把内层/下一轮刚挂的
+    /// 预算顺手抹掉 —— 那就是「预算悄悄失效」这种最难查的静默缺陷。值不匹配即说明有人接了手，
+    /// 让它去。
+    pub(crate) fn disarm_deadline(&self, armed: u64) {
+        let _ = self.deadline_ms.compare_exchange(armed, 0, Ordering::Relaxed, Ordering::Relaxed);
+    }
+
+    /// 取消通知：已取消则立即返回，否则挂起到 [`cancel`](Self::cancel) 被调用**或预算到点**。
     ///
     /// 循环包 `notified()` 是为了「唤醒即复查」：`notify_one` 允许被其它等待者消费、也可能与
     /// `select!` 里被丢弃的 future 交错，只有标志位是权威。常态下最多两轮。
+    ///
+    /// 挂上预算的那几轮额外与一次 `task::sleep_ms` 竞速（M81·G4）：到点即**折算成一次真实取消**
+    /// （置位 + 唤醒）后返回，于是「本轮作废」在 [`CancelScope`] 的 Drop、`is_cancelled()` 与
+    /// [`run_view_queue`] 的竞速分支三侧看到的是同一个事实，而不是两套并行的到期判据。
+    /// 用 `common::task::sleep_ms` 而不是 `tokio::time::sleep`：本模块刻意不做
+    /// `tokio_with_wasm as tokio` 重定向（见文件末注），而 wasm 的定时器只在前者那条路上。
     async fn wait_cancelled(&self) {
         while !self.is_cancelled() {
-            self.notify.notified().await;
+            let deadline = self.deadline_ms.load(Ordering::Relaxed);
+            if deadline == 0 {
+                self.notify.notified().await;
+                continue;
+            }
+            let remaining = deadline.saturating_sub(budget_now_ms());
+            if remaining == 0 {
+                self.cancel();
+                return;
+            }
+            tokio::select! {
+                _ = self.notify.notified() => {}
+                _ = crate::common::task::sleep_ms(remaining) => {}
+            }
         }
     }
 }
@@ -1272,8 +1362,35 @@ impl CancelHandle {
     ///
     /// 用法是丢进 `tokio::select!` 与自己的业务 await 竞速，从而在**让出点**提前收摊
     /// （这正是旧 `AtomicBool` 做不到的那一半，见 [`CancelToken`] 文档）。
+    /// 本轮挂过超时预算时，到点也走这条分支（预算被折算成一次取消，见
+    /// [`CancelToken::wait_cancelled`]）。
     pub async fn cancelled(&self) {
         self.token.wait_cancelled().await
+    }
+
+    /// 本轮**上一次被取消的现场**（M81·G5，C3）：本视图最近一条 [`CancelReport`]，无则 `None`。
+    ///
+    /// 典型用法不是「正在被取消的这一轮」（那一刻 future 马上就要被 drop，问了也没时间处理），
+    /// 而是**下一轮**开头：「上一轮我是断在 `in-callback` 还是 `in-data-sync`？丢了几条积压？」
+    /// 数据源是 M83 那条进程级回执队列（**合并实现，不另建一份存储**），按 `view_id` 过滤后
+    /// 取最近一条，**只 peek 不取走**。
+    ///
+    /// ⚠ 与 [`take_cancel_reports`] 是同一条队列的两个消费口：业务若已把补偿线索 drain 走，
+    /// 这里就读不到那条现场了（框架不为了句柄再存一份重复数据）。
+    pub fn last_cancel(&self) -> Option<CancelReport> {
+        latest_report_in(&state(), self.view_id)
+    }
+
+    /// 上一次取消发生时停在**哪一档**（[`CancelReport::phase`]）；没有现场时 `None`。
+    pub fn last_phase(&self) -> Option<&'static str> {
+        self.last_cancel().map(|report| report.phase)
+    }
+
+    /// 上一次取消时该视图**已完成的轮数**（[`CancelReport::rounds`]）；没有现场时 `None`。
+    ///
+    /// 这一维用来区分「第一轮就被打断」与「跑了很多轮之后才被掐掉」——补偿时两者的代价完全不同。
+    pub fn rounds(&self) -> Option<u64> {
+        self.last_cancel().map(|report| report.rounds)
     }
 }
 
@@ -1305,6 +1422,11 @@ pub struct CancelScope {
     token: Arc<CancelToken>,
     /// 待执行的清理；`None` = 已执行或已放弃，保证至多一次。
     cleanup: Option<Box<dyn FnOnce() + Send + 'static>>,
+    /// 本 scope 挂上的超时预算到点时刻（`0` = 没挂过，M81·G4）。
+    ///
+    /// 存**值**而不是存布尔：Drop 时按值 CAS 才能只摘自己那一条（见
+    /// [`CancelToken::disarm_deadline`]）。
+    armed: u64,
 }
 
 impl CancelScope {
@@ -1317,7 +1439,43 @@ impl CancelScope {
         F: FnOnce() + Send + 'static,
     {
         let token = CALLBACK_CANCEL.try_with(|(_, token)| token.clone()).ok()?;
-        Some(Self { token, cleanup: Some(Box::new(cleanup)) })
+        Some(Self { token, cleanup: Some(Box::new(cleanup)), armed: 0 })
+    }
+
+    /// 只挂**超时预算**、不登记清理（M81·G4，A5）：`ms` 毫秒后本轮作废。
+    ///
+    /// 与 [`new`](Self::new) 的区别只在于「本轮被取消时有没有要做的事」——两者共享同一个
+    /// `Drop` 语义：**正常走完就自动撤预算**，因此不必手动 `disarm()`，也不会把预算漏给
+    /// 同一视图的下一轮（令牌是按视图复用的，这一点是硬要求）。
+    ///
+    /// ```ignore
+    /// // 「这次导入最多值 2 秒」：超了就作废，不等到看门狗的全局阈值
+    /// let _budget = CancelScope::deadline(2_000);
+    /// ```
+    ///
+    /// 边界（不夸大）：到点后仍需一个**让出点**才能真的丢弃本轮——全程不 await 的同步死循环
+    /// 谁都抢占不了（那条路只有看门狗的 `HYGUI_CB_WATCHDOG_ABORT`）。
+    pub fn deadline(ms: u64) -> Option<Self> {
+        let mut scope = Self::new(|| {})?;
+        scope.cleanup = None;
+        scope.arm_deadline(ms);
+        Some(scope)
+    }
+
+    /// 给已登记的 scope 追加/替换超时预算（M81·G4）。返回是否挂上（令牌已置位时挂不上，
+    /// 因为本轮已经作废，再挂一条只会白占一次唤醒）。
+    ///
+    /// 替换语义：已有预算时**先按值撤回旧的**再挂新的，于是「同一条 scope 上多次调用」等于
+    /// 续期；而另一条 scope（或下一轮）挂的预算不会被误伤。
+    pub fn arm_deadline(&mut self, ms: u64) -> bool {
+        if self.token.is_cancelled() {
+            return false;
+        }
+        if self.armed != 0 {
+            self.token.disarm_deadline(self.armed);
+        }
+        self.armed = self.token.arm_deadline(ms);
+        true
     }
 
     /// 本轮是否已被取消（供业务在收尾前自查，避免多做一次无用的回滚判断）。
@@ -1325,7 +1483,10 @@ impl CancelScope {
         self.token.is_cancelled()
     }
 
-    /// 放弃本次清理（正常走完、结果已提交时调用）。
+    /// 放弃本次清理与预算（正常走完、结果已提交时调用）。
+    ///
+    /// 不显式调用也会在 `Drop` 里做同样的收尾——`disarm()` 的存在是为了让「我已经安顿好了」
+    /// 这件事写在代码里，而不是依赖读者知道 Drop 的行为。
     pub fn disarm(mut self) {
         self.cleanup = None;
     }
@@ -1337,6 +1498,11 @@ impl Drop for CancelScope {
             if let Some(cleanup) = self.cleanup.take() {
                 cleanup();
             }
+        }
+        // M81·G4：预算随 scope 一起收摊。顺序上放在清理**之后**，因为真取消发生时
+        // `cancel()` 早已把到点时刻清零，这里的 CAS 自然失手，什么都不会多做。
+        if self.armed != 0 {
+            self.token.disarm_deadline(self.armed);
         }
     }
 }
@@ -2315,6 +2481,8 @@ mod tests {
     /// M83·K2：回执队列是**取走式**（drain），读一次即清；重复读只能看到新产生的。
     #[test]
     fn take_cancel_reports_drains_the_queue() {
+        // 与 M81·G5 那条共享全局队列的用例互斥（见 [`REPORT_QUEUE_TEST_LOCK`]）。
+        let _serial = REPORT_QUEUE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let vid = 9_201;
         { let _ = take_cancel_reports(); }
         {
@@ -2464,6 +2632,171 @@ mod tests {
 
         // ④ 作用域外：无从感知取消 ⇒ 返回 None，业务照原路执行。
         assert!(CancelScope::new(|| {}).is_none(), "回调体外只能返回 None");
+    }
+
+    /// M81·G4：超时预算到点 ⇒ 折算成**一次真实取消**，本轮在让出点被丢弃、`CancelScope` 清理执行。
+    ///
+    /// 用例刻意复刻 [`run_view_queue`] 的竞速形状：`wait_cancelled()` future 在**挂预算之前**就建好
+    /// （它当时只会 park 在 `notified()` 上），预算由回调体自己挂。这正是「运行期才决定这一步值
+    /// 多少毫秒」的真实形态 —— 如果 `arm_deadline` 不唤醒等待侧，这条用例就会跑满 2s 而不是一路
+    /// 到点，判据即失效。
+    #[test]
+    fn cancel_scope_deadline_voids_the_round_at_the_next_yield_point() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current_thread runtime");
+        let token = Arc::new(CancelToken::new());
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let completed = Arc::new(AtomicBool::new(false));
+        let (t, c, d) = (token.clone(), cleaned.clone(), completed.clone());
+
+        let start = crate::common::time_compat::Instant::now();
+        let cancelled_branch_won = rt.block_on(async move {
+            let wait = t.wait_cancelled();
+            tokio::select! {
+                biased;
+                _ = wait => true,
+                _ = CALLBACK_CANCEL.scope((7, t.clone()), async move {
+                    let mut scope = CancelScope::new(move || {
+                        c.store(true, Ordering::SeqCst);
+                    })
+                    .expect("回调体内应登记得到 scope");
+                    assert!(scope.arm_deadline(30), "未取消时预算应挂得上");
+                    // 远长于预算：本轮正常跑不完，被预算在让出点掐掉
+                    crate::common::task::sleep_ms(2_000).await;
+                    d.store(true, Ordering::SeqCst);
+                }) => false,
+            }
+        });
+        let held = start.elapsed().as_millis();
+
+        assert!(cancelled_branch_won, "预算到点必须折算成一次取消（与看门狗走同一条竞速分支）");
+        assert!(!completed.load(Ordering::SeqCst), "本轮 future 应被丢弃，不得跑到末尾");
+        assert!(cleaned.load(Ordering::SeqCst), "预算作废即「本轮被取消」⇒ CancelScope 清理必须执行");
+        assert!(token.is_cancelled(), "标志位是唯一权威：业务自查 `is_cancelled()` 也要看得到");
+        assert_eq!(token.deadline_ms.load(Ordering::Relaxed), 0, "到点后预算须作废，不留残值");
+        assert!(held < 1_500, "应在预算 30ms 附近收摊，实得 {held}ms（跑满 2s = 预算根本没生效）");
+    }
+
+    /// M81·G4 的反面与护栏：**没到点就不许咬人**，走完必须撤预算（令牌按视图复用），
+    /// 且撤回是**按值** CAS —— 别人（下一轮 / 另一条 scope）挂的那条不许被我摘掉。
+    #[test]
+    fn cancel_scope_deadline_is_withdrawn_on_normal_completion_and_only_by_value() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current_thread runtime");
+        let token = Arc::new(CancelToken::new());
+
+        // ① 挂 5s 预算、只让出 1ms ⇒ 正常走完：不取消、且预算被 Drop 撤干净。
+        let for_scope = token.clone();
+        rt.block_on(CALLBACK_CANCEL.scope((7, for_scope), async {
+            let _budget = CancelScope::deadline(5_000).expect("回调体内应挂得上预算");
+            crate::common::task::sleep_ms(1).await;
+        }));
+        assert!(!token.is_cancelled(), "预算没到点就不得取消本轮");
+        assert_eq!(token.deadline_ms.load(Ordering::Relaxed), 0, "漏撤会让同一视图的下一轮被误伤");
+
+        // ② 按值 CAS：值不匹配即说明有人接了手，只能让它去。
+        let armed = token.arm_deadline(9_000);
+        assert_ne!(armed, 0, "`0` 是「未挂」的编码，挂上后不得仍读作未挂");
+        token.disarm_deadline(armed + 1);
+        assert_eq!(token.deadline_ms.load(Ordering::Relaxed), armed, "不得摘掉别人挂的预算");
+        token.disarm_deadline(armed);
+        assert_eq!(token.deadline_ms.load(Ordering::Relaxed), 0, "按自己的值撤才生效");
+
+        // ③ 本轮已作废（令牌已置位）⇒ 再挂预算没有意义，须如实返回 false，不静默接受。
+        token.cancel();
+        let for_scope = token.clone();
+        let armed_after_cancel = rt.block_on(CALLBACK_CANCEL.scope((7, for_scope), async {
+            CancelScope::new(|| {}).map(|mut scope| scope.arm_deadline(10))
+        }));
+        assert_eq!(armed_after_cancel, Some(false), "已取消的轮次不得再接预算");
+        assert_eq!(token.deadline_ms.load(Ordering::Relaxed), 0, "接不上就不该留值");
+    }
+
+    /// M81·G5：句柄读回的取消现场按 `view_id` 过滤、同视图取**最近**一条。
+    ///
+    /// 走纯函数 `latest_report_in`（收 `&State`）而不是全局 `STATE`：后者是全进程共享的，
+    /// 并行用例的 `take_cancel_reports` 会把这条现场 drain 走 ⇒ 判据会变成偶发红。
+    #[test]
+    fn latest_cancel_scene_is_per_view_and_newest_wins() {
+        let mut st = State::default();
+        assert!(latest_report_in(&st, 5).is_none(), "没取消过就没有现场，不得编一个 `unknown` 出来");
+
+        let scene = |phase: &'static str, handler: &str, rounds: u64, queued: usize| PurgeInfo {
+            phase,
+            handler: handler.to_string(),
+            rounds,
+            held_ms: 100,
+            queued,
+        };
+        record_cancel_in(&mut st, 5, &scene("in-callback", "a", 1, 1));
+        record_cancel_in(&mut st, 6, &scene("in-data-sync", "b", 7, 2));
+        record_cancel_in(&mut st, 5, &scene("in-replay", "c", 4, 9));
+
+        let mine = latest_report_in(&st, 5).expect("本视图应有现场");
+        assert_eq!(mine.phase, "in-replay", "同视图多次取消 ⇒ 取最近那条");
+        assert_eq!(mine.rounds, 4);
+        assert_eq!(mine.queued, 9);
+        assert_eq!(
+            latest_report_in(&st, 6).map(|report| report.handler),
+            Some("b".to_string()),
+            "别的视图的现场不得串台（句柄是按 view_id 过滤的）"
+        );
+        assert!(latest_report_in(&st, 7).is_none(), "没在场的视图仍是 None");
+    }
+
+    /// 全局回执队列的**测试串行闸**（只锁测试，不动生产代码）：`STATE` 是进程级的，
+    /// `take_cancel_reports` 会 drain 它 ⇒ 与同模块别的用例并发时互相偷数据
+    /// （口径同 `common::asset_image` 的 `CACHE_TEST_LOCK`）。
+    static REPORT_QUEUE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// M81·G5 的接线侧：句柄读的确实**是** M83 那条共享队列（合并实现，不另建存储），
+    /// 且 peek 不取走、`take_cancel_reports` 取走后句柄侧同步看不到。
+    #[test]
+    fn cancel_handle_reads_the_scene_back_from_the_shared_report_queue() {
+        let _serial = REPORT_QUEUE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let vid: ViewId = 9_307;
+        let _ = take_cancel_reports();
+        {
+            let mut st = state();
+            record_cancel_in(
+                &mut st,
+                vid,
+                &PurgeInfo {
+                    phase: "in-callback",
+                    handler: "slow".to_string(),
+                    rounds: 4,
+                    held_ms: 7_000,
+                    queued: 10,
+                },
+            );
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current_thread runtime");
+        let peek = |rt: &tokio::runtime::Runtime| {
+            rt.block_on(CALLBACK_CANCEL.scope((vid, Arc::new(CancelToken::new())), async {
+                let handle = current_cancel_handle().expect("回调体内应有句柄");
+                (handle.last_phase(), handle.rounds(), handle.last_cancel().map(|r| r.queued))
+            }))
+        };
+
+        let (phase, rounds, queued) = peek(&rt);
+        assert_eq!(phase, Some("in-callback"), "C3 要答的就是「被打断在哪一步」");
+        assert_eq!(rounds, Some(4));
+        assert_eq!(queued, Some(10));
+        assert!(peek(&rt).0.is_some(), "peek **不取走**：同一现场第二次仍读得到");
+
+        let drained = take_cancel_reports();
+        assert!(drained.iter().any(|report| report.view_id == vid), "补偿侧仍按 M83 口径取走");
+        assert!(peek(&rt).0.is_none(), "两个消费口共用一份数据：被 drain 走就不该再留一份影子");
+
+        let _ = take_cancel_reports();
     }
 
     /// 端到端（仅手动）：看门狗能检出「泵心跳静止」并落盘带探针的工件（P0 检测 + P1c）。

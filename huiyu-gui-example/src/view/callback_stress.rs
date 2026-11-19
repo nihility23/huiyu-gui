@@ -77,14 +77,24 @@
 //!   且工件/dump 头部同一行读数。`HYGUI_CB_SAMPLE_MS=100` 时检测延迟相应下降。
 //!   ⚠ 仅 debug 构建有动作（release 编译为空），且一次性的——不会污染后续帧。
 //!
+//! M81（回调内的协作式取消）追加的按钮：
+//! - `cb_cancel_scope`（⑰）：回调体里给自己挂一条**超时预算**（[`SCOPE_BUDGET_MS`]），却去 await
+//!   一段明显更长的活儿（[`SCOPE_WORK_MS`]）。到点 ⇒ 令牌置位 ⇒ `run_view_queue` 的 `select!`
+//!   取消分支胜出 ⇒ **丢弃本轮 future**：`CancelScope` 的闭包因此被执行（写一条审计进
+//!   [`CallbackStress::audit`]），而 park 之后的状态条/结论区写入永远不会发生。再点一次则从
+//!   `handle.last_phase()` / `rounds()` 回读到上一轮的现场（G5）。
+//!   与 ⑭ 的分工是刻意的：⑭ 靠**看门狗判死**（默认档 18s 阈值够不到，要 `cb-hang`），
+//!   本按钮靠**业务预算**，默认档就能点、四端（含 Web）走同一条等待侧代码。
+//!
 //! ⚠ done 段（`cb_task_done` / `cb_task_flood_done`）**不在 DSL 里挂载**：回投按发起时记下的
 //! handler 名直接构造回调，不查事件路由表。M23·G8-C 交付了宏生成 handler 名编译期常量
 //! （`Self::HANDLER_CB_TASK_DONE` 等），Rust 侧 `Task::done()` 已改用常量（拼错即编译失败）。
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use huiyu_gui::core::app::background_task::{SyncMode, Task, TaskOutcome, TaskPolicy};
+use huiyu_gui::core::app::cancellation::{current_cancel_handle, CancelScope};
 use huiyu_gui::core::common::global_api;
 use huiyu_gui::core::common::perf;
 use huiyu_gui::core::common::task;
@@ -182,6 +192,19 @@ const RENDER_HANG_MS: u64 = 600;
 const CANCEL_WORK_MS: u64 = 3_000;
 const CANCEL_AFTER_MS: u64 = 300;
 
+/// ⑰ 取消预算演示（M81·G4/G6）：本轮的**超时预算**与一段故意超出它的活儿（ms）。
+///
+/// 两者的差值就是这条演示本身：预算先到点 ⇒ 令牌置位 ⇒ 本轮在 park 处被丢弃。
+/// 取「预算 300ms / 活儿 2s」而不是反过来，是为了让人手点下去就能看见 G4 的全部三个后果
+/// （闭包执行、park 之后的写入不发生、下一轮回读到现场）；若预算长于活儿，本轮正常跑完并
+/// **自动撤预算**，那条路径只能靠常驻门禁
+/// `cancel_scope_deadline_is_withdrawn_on_normal_completion_and_only_by_value` 看。
+///
+/// 300ms 这个量级也是刻意的：它与 ① 的 [`AWAIT_MS`] 同档，人手能在状态条上看出「停在上一句」，
+/// 又远短于任何一档看门狗阈值 ⇒ 读数里出现的取消**只可能**来自本按钮挂的预算，不掺别的原因。
+const SCOPE_BUDGET_MS: u64 = 300;
+const SCOPE_WORK_MS: u64 = 2_000;
+
 /// 回调压力夹具视图模型。
 ///
 /// 绑定字段全是 `String`/`usize`：既要能被 DSL `{{}}` 绑定，又要满足 `#[view]` 宏为每个
@@ -251,6 +274,14 @@ pub struct CallbackStress {
     /// 用布尔而非直接存枚举，是为了让这个 `#[state]` 字段有 `Default`。
     #[state]
     pub flood_sync_auto: bool,
+    /// ⑰ 的审计行：由 `CancelScope` 的清理闭包写入（M81·G4/G6）。
+    ///
+    /// 为什么必须是进程侧的 `Arc<Mutex<…>>` 而不是 `self` 上的一个 `String` 字段：清理闭包跑在
+    /// **本轮 future 被 drop 的那一刻**，那里拿不到 `&mut self`（视图锁的正主还在手上，硬拿就是
+    /// advice §34 那一类自锁）。`#[state]` 让宏跳过全部绑定臂（`Vec<String>` 既无 `FromStr`
+    /// 也无 `Display`），读数则由 ⑰ 自己折进 `result_text` 呈现。
+    #[state]
+    pub audit: Arc<Mutex<Vec<String>>>,
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -837,6 +868,67 @@ impl CallbackStress {
         };
     }
 
+    /// ⑰ 回调内的协作式取消（M81·G6）：给自己挂一条**超时预算**，到点被丢弃，并留下取消现场。
+    ///
+    /// 三个读数按点击顺序看（第一次点拿到 ①②，第二次起额外拿到 ③）：
+    /// 1. **park 之前**写好的 `result_text`：上一轮的取消现场（`last_phase()` / `rounds()`，G5）
+    ///    与累计审计条数；
+    /// 2. 预算到点 ⇒ 本轮 future 被 drop ⇒ 清理闭包往 [`Self::audit`] 推一条审计，而 park
+    ///    **之后**的那行 `result_text` 改写永远不会发生 ⇒ 状态条一直停在「预算已挂」那句上。
+    ///    这就是「半成品写入被丢弃」的现场形态：框架不回滚，回滚是 `CancelScope` 的职责；
+    /// 3. 再点一次：审计条数 +1、现场读到 `phase=in-callback`（断在回调体里）——
+    ///    两者都只有 G4/G5 真在起作用才可能看到。
+    ///
+    /// ⚠ 与 ⑭ 的分工见模块头：这条**不依赖看门狗**，默认档就能点，四端（含 Web）走同一条
+    /// 等待侧代码。且它必须有一个 await 让出点——把 `task::sleep_ms` 换成同步忙等就再也掐不断。
+    #[callback]
+    async fn cb_cancel_scope(&mut self) {
+        // ① 上一轮现场（G5）：**只 peek 不取走**，因此与业务侧 `take_cancel_reports` 各读各的。
+        let scene = current_cancel_handle().and_then(|handle| handle.last_cancel());
+        let (audit_lines, audit_last) = {
+            let audit = self.audit.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            (audit.len(), audit.last().cloned())
+        };
+        let scene_text = match &scene {
+            Some(report) => format!(
+                "上一轮现场：phase={} rounds={} held={}ms queued={} handler={}",
+                report.phase, report.rounds, report.held_ms, report.queued, report.handler
+            ),
+            None => "无上一轮取消现场（本视图还没被作废过，或线索已被 take_cancel_reports 取走）"
+                .to_string(),
+        };
+        let audit_text = match &audit_last {
+            Some(line) => format!("审计 {audit_lines} 条（末条：{line}）"),
+            None => "审计 0 条".to_string(),
+        };
+        self.result_text = format!("⑰ {scene_text} · {audit_text} · 本轮预算 {SCOPE_BUDGET_MS}ms");
+        self.status_label =
+            "⑰ 预算已挂，正 await；这句之后不该再被改写（改写了=预算没到点）".to_string();
+        // ② 登记清理 + 挂预算。闭包拿不到 `&mut self`（它跑在本轮 future 被 drop 的那一刻），
+        //    所以审计走进程侧 `Arc`；要求 `Send + 'static` 也是同一原因（见 `CancelScope::new`）。
+        let audit = self.audit.clone();
+        let Some(mut scope) = CancelScope::new(move || {
+            audit
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(format!("预算 {SCOPE_BUDGET_MS}ms 到点，本轮作废（活儿 {SCOPE_WORK_MS}ms）"));
+        }) else {
+            self.status_label =
+                "⑰ 取不到取消句柄（不在回调体内，夹具不该出现这种形态）".to_string();
+            return;
+        };
+        scope.arm_deadline(SCOPE_BUDGET_MS);
+        // ③ 活儿明显长于预算 ⇒ 本轮预期在这个让出点上被丢弃。
+        task::sleep_ms(SCOPE_WORK_MS).await;
+        // ↓↓↓ 预算到点时以下**执行不到**（future 已被 drop，`scope` 随之 drop 并跑清理）。
+        //     只有把预算调到 [`SCOPE_WORK_MS`] 以上才会走到这里，那是「正常走完自动撤预算」的形态。
+        scope.disarm();
+        self.result_text = format!(
+            "⑰ 本轮正常跑完（预算 {SCOPE_BUDGET_MS}ms 没到点就干完了 {SCOPE_WORK_MS}ms 的活儿？）：\
+             清理未执行、预算已自动撤回、审计条数不变"
+        );
+    }
+
     /// 两段式 UI 段的公共实现：**不 await**，返回即已交给后台线程。
     ///
     /// 本函数自己的墙钟 `ui_us` 就是「发起有多轻」的直接读数——期望 µs 量级；若它接近
@@ -961,6 +1053,7 @@ mod tests {
             "cb_task_stale",
             "cb_render_hang",
             "cb_task_cancel",
+            "cb_cancel_scope",
             "on_tick",
         ] {
             assert!(

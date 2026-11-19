@@ -943,6 +943,10 @@ pub struct WidgetRegistry {
     /// 本轮是否处于高频回调派发中（= `callback_pump::is_high_frequency`）：为真时状态过渡与隐式
     /// 动画一律落立即赋值、不起补间（V4「高频零补间」）。由 `invoke_callback` 前后置/清。
     pub(crate) in_high_freq_round: bool,
+    /// advice §39 建议 5：上一次已下发给 OS 输入法候选窗的**物理像素**光标矩形 `(x, y, w, h)`。
+    /// 仅用于去重——同值不重复调 winit `set_ime_cursor_area`（IME / 点击链每次都可能触发上报）。
+    /// 随 `clear()` 无需清（重建后首个焦点件矩形大概率变化，自然重报；即便同值也只是省一次 no-op 下发）。
+    last_ime_cursor_rect: Option<(i32, i32, u32, u32)>,
 }
 
 /// M24·E1 某组件的冒泡阻断范围（`stop_propagation_config` 的值域）。
@@ -1650,6 +1654,7 @@ impl WidgetRegistry {
             active_state: HashMap::new(),
             active_tweens: Vec::new(),
             in_high_freq_round: false,
+            last_ime_cursor_rect: None,
         }
     }
 
@@ -3193,6 +3198,16 @@ impl WidgetRegistry {
         None
     }
 
+    /// M43·X1/X2：把当前窗口逻辑尺寸注入 Dropdown（供 `panel_rect()` 做贴屏翻转与夹取），
+    /// 并把可能已越界的面板滚动偏移夹回 `[0, max]` 后同步给共享原子。
+    ///
+    /// 凡是要读/写 Dropdown 面板几何的入口（点击、鼠标移动、滚轮、命令式 show/toggle）都必须
+    /// 先过这一步：漏注入 ⇒ 该帧面板退回旧几何（不翻不夹），绘制矩形与命中矩形就会分叉。
+    fn sync_dropdown_viewport(&self, dd: &mut crate::component::widget::dropdown::Dropdown) {
+        dd.viewport = (self.window_width, self.window_height);
+        dd.clamp_panel_scroll();
+    }
+
     /// 收集所有处于展开态的可搜索 Select：顶层注册表 + 容器内部。
     ///
     /// ScrollView 等容器缓存的 Select **不在** `widgets` 中，只在展开时经
@@ -4255,6 +4270,7 @@ impl WidgetRegistry {
                     // 滚动条"外挂"窗口最右边缘：渲染前把视口宽度告知 ScrollView
                     if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                         scroll.viewport_width = self.window_width;
+                        scroll.viewport_height = self.window_height;
                     }
                     widget.render(render);
                 }
@@ -4269,6 +4285,7 @@ impl WidgetRegistry {
                 if let Ok(mut widget) = widget_ptr.lock() {
                     if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                         scroll.viewport_width = self.window_width;
+                        scroll.viewport_height = self.window_height;
                     }
                     widget.render(render);
                 }
@@ -4922,6 +4939,7 @@ impl WidgetRegistry {
                     if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
                         let was_expanded = dd.is_expanded;
                         let so = dd.scroll_offset;
+                        self.sync_dropdown_viewport(dd);
                         use crate::operation::clickable::Clickable;
                         let consumed = dd.handle_mouse_click(x, y + so);
                         self.dirty_widgets.insert(hit_source_id);
@@ -5376,6 +5394,7 @@ impl WidgetRegistry {
                 if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
                     let was_expanded = dd.is_expanded;
                     let so = dd.scroll_offset;
+                    self.sync_dropdown_viewport(dd);
                     use crate::operation::clickable::Clickable;
                     dd.handle_mouse_click(x, y + so);
                     self.dirty_widgets.insert(dd_id);
@@ -6176,6 +6195,7 @@ impl WidgetRegistry {
                         if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
                             use crate::operation::clickable::Clickable;
                             let was_expanded = dd.is_expanded;
+                            self.sync_dropdown_viewport(dd);
                             dd.handle_mouse_click(x, y);
                             self.dirty_widgets.insert(*id);
                             if was_expanded && !dd.is_expanded {
@@ -6362,6 +6382,7 @@ impl WidgetRegistry {
                         // 滚动条"外挂"窗口最右边缘，命中范围扩展到滚动条带
                         if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                             scroll.viewport_width = self.window_width;
+                            scroll.viewport_height = self.window_height;
                             if scroll.is_inside(x, y) || scroll.is_in_scrollbar_zone(x, y) {
                                 if let Some(handler_name) = scroll.handle_content_click(x, y, &self.draggable_ids, render) {
                                     self.dirty_widgets.insert(*id);
@@ -7811,6 +7832,7 @@ impl WidgetRegistry {
                 // ScrollView: 结束滑块拖拽 + 转发 release 到内容组件
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     scroll.viewport_width = self.window_width;
+                    scroll.viewport_height = self.window_height;
                     if scroll.handle_mouse_release(x, y) {
                         self.dirty_widgets.insert(*id);
                         // 内部组件（Table 等）或自身滑块刚结束拖拽：同样的拖拽目标必须清除
@@ -8658,6 +8680,18 @@ impl WidgetRegistry {
                             need_dirty = true;
                         }
                     }
+                    // M43·X9：Dropdown 悬停复位。旧臂只在「未展开」时清 `is_hovered`，而本分支
+                    // 早于基础层 `return`，展开中移出面板的 dropdown 永远收不到「已离开」⇒
+                    // 高亮行黏在最后一项上。改由其自身复位（只动视觉态，不驱动 hover 防抖）。
+                    if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                        let (base_changed, panel_changed) = dd.sync_hover_outside_panel(x, y);
+                        if base_changed {
+                            need_dirty = true;
+                        }
+                        if panel_changed {
+                            self.overlay_dirty = true;
+                        }
+                    }
                     if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
                         use crate::operation::hoverable::Hoverable;
                         if tab.is_hovered() {
@@ -8746,6 +8780,49 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(select_id);
                         }
                         if was_hovered_index != is_hovered_index {
+                            self.overlay_dirty = true;
+                        }
+                    }
+                }
+            }
+
+            // M43·X9：展开的 Dropdown 面板 hover。旧实现在**所有**鼠标移动路径上都没有 Dropdown 臂
+            // ⇒ 面板项恒不高亮、`trigger: "hover"` 的 150ms 防抖永远走不到（面板永不展开）、
+            // `is_hovered` 恒 false。此处经 Overlay 早退分支接入，并注入视口供贴屏翻转（X1）。
+            if let Some((dd_id, widget)) = self.find_expanded_dropdown() {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                        use crate::operation::hoverable::Hoverable;
+                        self.sync_dropdown_viewport(dd);
+                        let rect_before = dd.panel_rect();
+                        let was_hovered = dd.is_hovered;
+                        let was_index = dd.hovered_index_snapshot();
+                        let was_expanded = dd.is_expanded;
+                        // 屏幕坐标 -> 内容坐标（内嵌 ScrollView 的 Dropdown 需加回滚动偏移，与点击路径同口径）
+                        let so = dd.scroll_offset;
+                        dd.handle_mouse_move(x, y + so);
+                        let rect_changed = rect_before != dd.panel_rect();
+                        let collapse = was_expanded && !dd.is_expanded;
+                        if was_hovered != dd.is_hovered {
+                            self.dirty_widgets.insert(dd_id);
+                        }
+                        if was_index != dd.hovered_index_snapshot() {
+                            self.overlay_dirty = true;
+                        }
+                        if let Some(vis) = dd.take_pending_visible_change() {
+                            events.push(Event::new(EventType::VisibleChange, dd_id)
+                                .with_value(if vis { "true" } else { "false" }));
+                        }
+                        if collapse {
+                            // hover 触发模式下移出触发器与面板 150ms 后收起：注销 Overlay 并整屏重绘擦除面板
+                            self.unregister_overlay(dd_id);
+                            if !self.widgets.contains_key(&dd_id) {
+                                self.overlay_inner_sources.remove(&dd_id);
+                            }
+                            self.needs_full_render = true;
+                        } else if rect_changed {
+                            // 视口首次生效导致翻转/夹取：按新 bounds 重注册，否则面板会露在旧拦截区之外
+                            self.register_overlay(dd.create_overlay_entry(dd_id));
                             self.overlay_dirty = true;
                         }
                     }
@@ -8932,6 +9009,15 @@ impl WidgetRegistry {
                             need_dirty = true;
                         }
                     }
+                    // M43·X9：本分支的鼠标**在浮层 bounds 内**，展开面板的高亮行已由上方
+                    // `find_expanded_dropdown` 臂按面板矩形算好，这里只补触发器悬停态复位
+                    // （未展开时才动，否则会把刚算出的高亮行擦掉）。
+                    if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                        if dd.is_hovered && !dd.is_expanded {
+                            dd.is_hovered = false;
+                            need_dirty = true;
+                        }
+                    }
                     if let Some(button) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                         if button.is_hovered {
                             button.is_hovered = false;
@@ -9020,6 +9106,18 @@ impl WidgetRegistry {
                         if ts.is_hovered && !ts.is_expanded {
                             ts.is_hovered = false;
                             need_dirty = true;
+                        }
+                    }
+                    // M43·X9：Dropdown 悬停复位。旧臂只在「未展开」时清 `is_hovered`，而本分支
+                    // 早于基础层 `return`，展开中移出面板的 dropdown 永远收不到「已离开」⇒
+                    // 高亮行黏在最后一项上。改由其自身复位（只动视觉态，不驱动 hover 防抖）。
+                    if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                        let (base_changed, panel_changed) = dd.sync_hover_outside_panel(x, y);
+                        if base_changed {
+                            need_dirty = true;
+                        }
+                        if panel_changed {
+                            self.overlay_dirty = true;
                         }
                     }
                     if let Some(tab) = w.as_any_mut().downcast_mut::<crate::component::widget::tab::TabControl>() {
@@ -9178,6 +9276,37 @@ impl WidgetRegistry {
                     }
                 }
 
+                // M43·X9：Dropdown 触发器 hover + `trigger: "hover"` 防抖展开 + 面板内 hover 索引。
+                // 旧实现在鼠标移动的两条路径上都没有 Dropdown 臂 ⇒ 悬停既不展开也不高亮，
+                // 文档承诺的 hover 触发一直是空承诺。展开/收起的 Overlay 增删与 Tooltip 同构：
+                // 循环持有 `self.widgets` 借用，只能收集后延迟到循环外应用。
+                if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                    use crate::operation::hoverable::Hoverable;
+                    self.sync_dropdown_viewport(dd);
+                    let was_hovered = dd.is_hovered;
+                    let was_index = dd.hovered_index_snapshot();
+                    let was_expanded = dd.is_expanded;
+                    dd.handle_mouse_move(x, y + dd.scroll_offset);
+                    if was_hovered != dd.is_hovered {
+                        self.dirty_widgets.insert(*id);
+                    }
+                    if was_index != dd.hovered_index_snapshot() {
+                        self.overlay_dirty = true;
+                    }
+                    if !was_expanded && dd.is_expanded {
+                        let entry = dd.create_overlay_entry(*id);
+                        scroll_inner_regs.push((*id, None, entry));
+                    } else if was_expanded && !dd.is_expanded {
+                        scroll_inner_unregs.push(*id);
+                        // 收起需全量重绘以擦除残留面板（与点击收起路径一致）
+                        self.needs_full_render = true;
+                    }
+                    if let Some(vis) = dd.take_pending_visible_change() {
+                        events.push(Event::new(EventType::VisibleChange, *id)
+                            .with_value(if vis { "true" } else { "false" }));
+                    }
+                }
+
                 if let Some(collapse) = w.as_any_mut().downcast_mut::<crate::component::widget::collapse::Collapse>() {
                     let old_hovered = collapse.hovered_header;
                     collapse.handle_mouse_move(x, y);
@@ -9318,6 +9447,7 @@ impl WidgetRegistry {
                 // ScrollView: 转发鼠标移动到内容组件（hover + 拖拽中的 Splitter/Slider）
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     scroll.viewport_width = self.window_width;
+                    scroll.viewport_height = self.window_height;
                     if scroll.handle_content_mouse_move(x, y) {
                         self.dirty_widgets.insert(*id);
                     }
@@ -10178,6 +10308,30 @@ impl WidgetRegistry {
             }
         }
 
+        // M43·X2：展开的 Dropdown 同理——光标落在菜单面板上时滚轮只滚面板（项数超过
+        // `MAX_DROPDOWN_ROWS` 才有内容可滚），不外泄给被遮在背后的 ScrollView/List。
+        // `panel_rect()` 已是屏幕坐标，故此处直接用 x/y，不再折算 scroll_offset。
+        if let Some((dd_id, widget)) = self.find_expanded_dropdown() {
+            let consumed = {
+                if let Ok(mut w) = widget.lock() {
+                    if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                        let (px, py, pw, ph) = dd.panel_rect();
+                        let in_panel = x >= px && x <= px + pw && y >= py && y <= py + ph;
+                        in_panel && dd.scroll_panel_by(-delta_y)
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if consumed {
+                self.mark_overlay_dirty();
+                self.dirty_widgets.insert(dd_id);
+                return events;
+            }
+        }
+
         // 次高优先级：若存在展开的 TreeSelect 且光标落在其下拉树面板上，滚轮只滚动面板自身，
         // 绝不穿透到父级 ScrollView（否则面板屏幕快照与宿主随父滚动错位）。面板经共享原子
         // 读取偏移，重绘走 overlay-dirty 路径（与 Select 一致）。
@@ -10308,6 +10462,7 @@ impl WidgetRegistry {
                 }
                 if let Some(scroll) = w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     scroll.viewport_width = self.window_width;
+                    scroll.viewport_height = self.window_height;
                     if strip_consumed_wheel {
                         // 已被标签条消费，外层不滚动（也不进滚动条热区判定）
                     } else if scroll.is_inside(x, y) || scroll.is_in_scrollbar_zone(x, y) {
@@ -10526,6 +10681,68 @@ impl WidgetRegistry {
                 }
             }
         }
+    }
+
+    /// advice §39 建议 5：把当前聚焦单行 `Input` 的光标矩形按 DPI 换算成物理像素后上报 OS
+    /// 输入法候选窗（winit `set_ime_cursor_area`），修「中文组字时候选框不随光标走」。
+    ///
+    /// - **去重**：与 [`WidgetRegistry::last_ime_cursor_rect`] 同值则不下发（IME / 点击链每次都上报无意义）；
+    /// - 焦点在浮层宿主（Dialog/Drawer/FloatLayout）子件上时，经 `begin_host_scope` 临时主表化后查找；
+    /// - **仅单行 `Input`** 有精确光标几何可用，其余件 / 无焦点 ⇒ `focused_input_caret_rect` 返 `None`，
+    ///   本函数直接返回、不动候选窗（无回归）。边界如实登记：TextArea/RichEditor 多行光标定位、
+    ///   以及 Tab/ScrollView 深层内嵌 Input 暂未覆盖（advice 的复现场景是登录页顶层单行 Input）。
+    ///
+    /// 线程口径：内部经 [`Window::set_ime_cursor_area_physical`] 调 winit，后者走 `maybe_queue_on_main`
+    /// 非阻塞投递，与 [`Window::set_cursor_shape`] 同安全性，故调用方持窗口锁 + registry 锁时可安全调用。
+    pub fn refresh_ime_cursor_area(
+        &mut self,
+        render: &dyn huiyu_gui_graphics::render::Render,
+        win: &crate::window::window::Window,
+    ) {
+        let rect = if let Some(host) = self.focused_host_id() {
+            if self.begin_host_scope(host) {
+                let r = self.focused_input_caret_rect(render);
+                self.end_host_scope();
+                r
+            } else {
+                self.focused_input_caret_rect(render)
+            }
+        } else {
+            self.focused_input_caret_rect(render)
+        };
+        let Some((x, y, w, h)) = rect else { return };
+        let sf = win.get_scale_factor().max(0.01);
+        let phys = (
+            (x * sf).round() as i32,
+            (y * sf).round() as i32,
+            ((w * sf).round() as u32).max(1),
+            ((h * sf).round() as u32).max(1),
+        );
+        if self.last_ime_cursor_rect == Some(phys) {
+            return;
+        }
+        self.last_ime_cursor_rect = Some(phys);
+        win.set_ime_cursor_area_physical(phys.0, phys.1, phys.2, phys.3);
+    }
+
+    /// 在主表（可能含 `begin_host_scope` 换入的浮层子件）里查找处于聚焦态的单行 `Input`，
+    /// 返回其逻辑坐标光标矩形。找不到（无焦点 / 焦点在其它件）返回 `None`。
+    fn focused_input_caret_rect(
+        &self,
+        render: &dyn huiyu_gui_graphics::render::Render,
+    ) -> Option<(f32, f32, f32, f32)> {
+        for widget in self.widgets.values() {
+            if let Ok(mut w) = widget.lock() {
+                if let Some(input) =
+                    w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>()
+                {
+                    if input.is_focused && !input.is_disabled {
+                        return Some(input.ime_cursor_area(render));
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// M34·H2 IME 提交门面：焦点在浮层内容子件上时在其作用域内跑。
@@ -13697,6 +13914,8 @@ impl WidgetRegistry {
         if let Some(widget) = self.widgets.get(&id) {
             if let Ok(mut w) = widget.lock() {
                 if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                    // 命令式展开同样要先把视口喂给 panel_rect，否则按名弹出的面板不参与贴屏翻转
+                    self.sync_dropdown_viewport(dd);
                     dd.show();
                     if dd.is_expanded {
                         overlay_entry = Some(dd.create_overlay_entry(id));
@@ -15927,6 +16146,15 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 datepicker.clearable = c == "true" || c == "1";
             } else if matches!(component.attributes.get("clearable"), Some(AttrValue::Bool(true))) {
                 datepicker.clearable = true;
+            }
+            // 右侧图标槽（M43 顺手核销）：`icon`（图片路径）与 `icon-size`（边长）早有字段、
+            // 渲染与 catalog 登记，工厂臂却没读 ⇒ `.ui` 里写死静态值一律不生效（运行期通道经
+            // 绑定宏是通的，缺的正是静态写法这条路，门禁③ 也据此把 `DatePicker.icon-size` 判红）。
+            if let Some(v) = get_attr_url(component, "icon") {
+                datepicker.icon = v;
+            }
+            if let Some(v) = get_attr_float(component, "icon-size") {
+                datepicker.icon_size = v;
             }
 
             tracing::debug!("Created DatePicker at ({}, {})", layout.x, layout.y);
@@ -18446,7 +18674,9 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(v) = get_attr_bool(component, "split") { dd.split = v; }
             if let Some(v) = get_attr_string(component, "size") { dd.size = v; }
             if let Some(v) = get_attr_string(component, "label") { dd.label = v; }
-            if let Some(v) = get_attr_url(component, "icon") { dd.icon = Some(v); }
+            // M43·X4：触发器图标与 DropdownItem 的 icon 同口径走 `get_attr_string`
+            // （`icon: "★"` 这类带引号字面量是 AttrValue::String，原 `get_attr_url` 只是碰巧也收 String）
+            if let Some(v) = get_attr_string(component, "icon") { dd.icon = Some(v); }
             if let Some(v) = get_attr_bool(component, "disabled") { dd.is_disabled = v; }
             // 子节点解析：DropdownItem → ContextMenuItem 数据项
             dd.set_items(collect_dropdown_items(&component.children));
@@ -18571,14 +18801,25 @@ fn collect_badge_children(component: &Component, layout: &LayoutResult, dpi: f32
 ///
 /// 仿 SpeedDial 的 `collect_speed_dial_items` 模式：遍历 component.children，
 /// 匹配 tag 为 `DropdownItem` / `dropdown-item` 的子节点，提取 label / command / icon /
-/// disabled / divided 属性，构建 ContextMenuItem。`divided: true` 在该项之前插入分割线。
+/// disabled / separator 属性，构建 ContextMenuItem。
 /// 嵌套的 DropdownItem 子节点递归处理（一期不消费级联，但解析不报错）。
+///
+/// 分割线有两种写法（M43·X3 定名）：
+/// - `separator: true`（文档与演示页口径）：**纯分割线节点**，本节点不再产出菜单项，
+///   即使误写了 label 也不落成「空 label 可点的空白行」（旧实现读的是 `divided`，
+///   于是 `separator: true` 全部落成空 label 项，点击还会以空 command 派发 `@command`）；
+/// - `divided: true`（Element-Plus 兼容写法）：在**该项之前**插一条分割线，菜单项照常产出。
 fn collect_dropdown_items(children: &[Component]) -> Vec<crate::component::widget::context_menu::ContextMenuItem> {
     use crate::component::widget::context_menu::ContextMenuItem;
     let mut items = Vec::new();
     for child in children {
         let tagl = child.tag.to_lowercase();
         if tagl != "dropdownitem" && tagl != "dropdown-item" {
+            continue;
+        }
+        // 纯分割线节点：只画横线、不可点、不派发
+        if get_attr_bool(child, "separator").unwrap_or(false) {
+            items.push(ContextMenuItem::separator());
             continue;
         }
         let label = get_attr_string(child, "label")
@@ -21813,5 +22054,488 @@ mod inner_data_host_tests {
         fn child_widget_entries(&self) -> Vec<(u64, WidgetPtr)> {
             self.children.clone()
         }
+    }
+}
+
+/// M43 Dropdown 余项回归（X2 面板滚动 / X3 分割线定名 / X4 触发器图标 / X9 鼠标移动接线）。
+///
+/// 与 `dropdown.rs` 里的几何/绘制单测分工：本模块只钉**注册表接线**——工厂解析、
+/// 鼠标移动/滚轮在真实派发链上的效果（组件自己单测够不到 `WidgetRegistry`）。
+#[cfg(test)]
+mod dropdown_m43_tests {
+    use super::*;
+    use crate::component::widget::context_menu::ContextMenuItem;
+    use crate::component::widget::dropdown::Dropdown;
+    use crate::component::widget::list::List;
+    use crate::event::EventType;
+    use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+    fn ptr<W: Widget + 'static>(w: W) -> WidgetPtr {
+        Arc::new(Mutex::new(Box::new(w) as Box<dyn Widget>))
+    }
+
+    fn read<T: 'static, R>(p: &WidgetPtr, f: impl FnOnce(&T) -> R) -> R {
+        let g = p.lock().unwrap();
+        f(g.as_any().downcast_ref::<T>().expect("组件类型不符"))
+    }
+
+    /// 建一个 `n` 项的 Dropdown（`command` 按工厂口径暂存在 `shortcut`）
+    fn dropdown_at(x: f32, y: f32, n: usize) -> Dropdown {
+        let mut dd = Dropdown::new(x, y, 120.0, 32.0);
+        dd.set_items((0..n).map(|i| ContextMenuItem::leaf(&format!("item{}", i))).collect());
+        dd
+    }
+
+    /// X3 + X4：从 `.ui` 文本一路走到工厂臂。
+    ///
+    /// 病例：文档与演示页一律写 `DropdownItem { separator: true }`，工厂却只读 `divided`
+    /// ⇒ 分割线节点落成**空 label 的可点菜单项**，点它还会以空 command 派发 `@command`。
+    #[test]
+    fn factory_treats_separator_as_pure_divider() {
+        let comps = parse_layout(
+            r#"Dropdown { label: "更多" icon: "★" width: 120px height: 36px
+                  DropdownItem { label: "编辑"; command: "edit" }
+                  DropdownItem { separator: true }
+                  DropdownItem { label: "删除"; command: "del"; disabled: true }
+              }"#,
+        );
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let p = create_widget(&comps[0], &layouts[0], 1.0).expect("应建出 Dropdown");
+        let dd_ref = p.lock().unwrap();
+        let dd = dd_ref.as_any().downcast_ref::<Dropdown>().unwrap();
+
+        // X4：触发器 icon 与 DropdownItem 的 icon 同口径（都是字符串字面量）
+        assert_eq!(dd.icon.as_deref(), Some("★"), "icon: \"★\" 应落到触发器图标");
+        // X3：2 个菜单项 + 1 条分割线，且分割线节点不得再产出可点项
+        assert_eq!(dd.items.len(), 3, "应为「编辑 / 分割线 / 删除」三项");
+        assert!(dd.items[1].separator, "中间项须是分割线");
+        assert_eq!(
+            dd.items.iter().filter(|i| !i.separator && i.label.is_empty()).count(),
+            0,
+            "不得出现空 label 的可点项（旧实现以空 command 派发 @command）"
+        );
+        assert!(!dd.items[2].enabled, "disabled: true 须落到菜单项");
+    }
+
+    /// X3 兼容口径：Element-Plus 式 `divided: true` 仍在**该项之前**插分割线、菜单项照常产出。
+    #[test]
+    fn factory_keeps_divided_as_divider_before_item() {
+        let comps = parse_layout(
+            r#"Dropdown { label: "更多" width: 120px height: 36px
+                  DropdownItem { label: "甲"; command: "a" }
+                  DropdownItem { label: "乙"; command: "b"; divided: true }
+              }"#,
+        );
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let p = create_widget(&comps[0], &layouts[0], 1.0).expect("应建出 Dropdown");
+        let dd_ref = p.lock().unwrap();
+        let dd = dd_ref.as_any().downcast_ref::<Dropdown>().unwrap();
+        assert_eq!(dd.items.len(), 3, "divided 的项前该多出一条分割线");
+        assert_eq!(dd.items[0].label, "甲");
+        assert!(dd.items[1].separator);
+        assert_eq!(dd.items[2].label, "乙");
+    }
+
+    /// X9：展开后鼠标在面板里移动须刷新高亮行并标脏 Overlay 层。
+    ///
+    /// 病例：`grep "dropdown::Dropdown"` 在鼠标移动的两条路径（Overlay 早退分支与基础层通用
+    /// 循环）上都找不到臂 ⇒ 面板项恒不高亮、`is_hovered` 恒 false、`trigger: "hover"` 永不展开。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn mouse_move_highlights_panel_row() {
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        let dd = ptr(dropdown_at(100.0, 100.0, 4));
+        reg.insert(1, dd.clone());
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        reg.handle_mouse_click(160.0, 116.0, &mut render);
+        assert!(read::<Dropdown, _>(&dd, |d| d.is_expanded), "点触发器应展开");
+        assert!(reg.overlay_entries.iter().any(|e| e.source_id == 1), "展开须注册 Overlay");
+
+        let (px, py, _pw, _ph) = read::<Dropdown, _>(&dd, |d| d.panel_rect());
+        reg.overlay_dirty = false;
+        let _ = reg.handle_mouse_move(px + 10.0, py + Dropdown::PANEL_PAD_Y + Dropdown::ITEM_H + 2.0);
+        assert_eq!(read::<Dropdown, _>(&dd, |d| d.hovered_index_snapshot()), 1, "第 2 行该被悬停高亮");
+        assert!(reg.overlay_dirty, "悬停行变化须标脏 Overlay 层重绘");
+
+        // 移出面板：高亮行归零（面板保持展开，收起由点击/防抖负责）
+        let _ = reg.handle_mouse_move(700.0, 560.0);
+        assert_eq!(read::<Dropdown, _>(&dd, |d| d.hovered_index_snapshot()), -1, "移出面板须取消高亮");
+    }
+
+    /// X9：`trigger: "hover"` 的 150ms 防抖现在真的会被驱动（移动路径接入后才能到期展开）。
+    #[test]
+    fn hover_trigger_expands_after_debounce() {
+        use std::time::Duration;
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        let mut dd = dropdown_at(100.0, 100.0, 3);
+        dd.trigger_mode = "hover".to_string();
+        let dd = ptr(dd);
+        reg.insert(1, dd.clone());
+
+        // 第一次进入触发器：只起防抖，不立刻展开
+        let _ = reg.handle_mouse_move(160.0, 116.0);
+        assert!(!read::<Dropdown, _>(&dd, |d| d.is_expanded), "防抖期内不该展开");
+        assert!(read::<Dropdown, _>(&dd, |d| d.is_hovered), "触发器 hover 态须被接线");
+
+        std::thread::sleep(Duration::from_millis(170));
+        let events = reg.handle_mouse_move(160.0, 116.0);
+        assert!(read::<Dropdown, _>(&dd, |d| d.is_expanded), "超过 150ms 后须展开");
+        assert!(reg.overlay_entries.iter().any(|e| e.source_id == 1), "hover 展开也须注册 Overlay");
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::VisibleChange && e.widget_id == 1),
+            "展开须派发 @visible-change"
+        );
+    }
+
+    /// X2：光标落在展开的面板上时滚轮只滚面板，不外泄给背后的列表。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn wheel_over_panel_scrolls_dropdown_only() {
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        let bg = ptr(List::new(60.0, 120.0, 300.0, 200.0));
+        reg.insert(9, bg.clone());
+        let dd = ptr(dropdown_at(100.0, 60.0, 12));
+        reg.insert(1, dd.clone());
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        reg.handle_mouse_click(160.0, 76.0, &mut render);
+        assert!(read::<Dropdown, _>(&dd, |d| d.is_expanded), "前置装配：面板应已展开");
+
+        let (px, py, _pw, ph) = read::<Dropdown, _>(&dd, |d| d.panel_rect());
+        assert!((ph - d_visible(&dd)).abs() < 0.01, "面板高须是钳制后的可见高");
+        reg.overlay_dirty = false;
+        let _ = reg.handle_mouse_wheel(px + 10.0, py + ph - 10.0, 0.0, -30.0);
+
+        assert!(read::<Dropdown, _>(&dd, |d| d.panel_scroll_value()) > 0.0, "面板应被滚走");
+        assert!(reg.overlay_dirty, "面板滚动须折算为 Overlay 重绘");
+        assert_eq!(read::<List, _>(&bg, |l| l.scroll_offset), 0.0, "被遮在背后的列表不得被带动");
+
+        // 面板滚到底后越过上限；光标移出面板后滚轮交还给背后列表
+        let _ = reg.handle_mouse_wheel(px + 10.0, py + ph - 10.0, 0.0, -9999.0);
+        let max = read::<Dropdown, _>(&dd, |d| d.panel_scroll_max());
+        assert!((read::<Dropdown, _>(&dd, |d| d.panel_scroll_value()) - max).abs() < 0.01, "偏移须夹在上限");
+    }
+
+    /// 演示页与工厂同口径（五处同步的第五处）：`huiyu-gui-example/assets/ui/ac/dropdown.ui`
+    /// 里「12 项长列表」须真落成 12 项并进入限高滚动，整页不得有 `separator: true` 造出的
+    /// 空 label 可点项。文档、演示页、工厂三者只要有一处漂移，这条就会红。
+    #[test]
+    fn example_dropdown_page_matches_factory_semantics() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../huiyu-gui-example/assets/ui/ac/dropdown.ui"
+        );
+        // 只构建 core 时示例目录可以缺席（裁剪打包场景），不必因此红。
+        let Ok(src) = std::fs::read_to_string(path) else { return };
+        let comps = parse_layout(&src);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+
+        // Dropdown 全嵌在 HLayout 里 ⇒ 必须递归配对 (组件, 布局)，只扫顶层会一件都漏掉
+        fn walk(
+            comps: &[huiyu_gui_ui::tree::tokenizer::Component],
+            lays: &[huiyu_gui_ui::tree::locate::LayoutResult],
+            out: &mut Vec<(huiyu_gui_ui::tree::tokenizer::Component, huiyu_gui_ui::tree::locate::LayoutResult)>,
+        ) {
+            for (c, l) in comps.iter().zip(lays.iter()) {
+                out.push((c.clone(), l.clone()));
+                walk(&c.children, &l.children, out);
+            }
+        }
+        let mut nodes = Vec::new();
+        walk(&comps, &layouts, &mut nodes);
+
+        let mut panels = 0usize;
+        let mut empty_label_items = 0usize;
+        let mut long_count = 0usize;
+        let mut long_visible_rows = 0usize;
+        for (c, l) in &nodes {
+            if !c.tag.eq_ignore_ascii_case("Dropdown") {
+                continue;
+            }
+            let ptr = create_widget(c, l, 1.0).expect("演示页 Dropdown 应能建出来");
+            let guard = ptr.lock().unwrap();
+            let dd = guard.as_any().downcast_ref::<Dropdown>().unwrap();
+            panels += 1;
+            // X3：分割线节点不得落成可点的空 label 项
+            empty_label_items += dd
+                .items
+                .iter()
+                .filter(|i| !i.separator && i.label.trim().is_empty())
+                .count();
+            if dd.item_count() > Dropdown::MAX_DROPDOWN_ROWS {
+                long_count = dd.item_count();
+                assert!(dd.panel_needs_scroll(), "长列表面板应进入可滚动状态");
+                // 可见行高 = 前 8 行 + 上下内边距（绘制与命中同口径的那条基线）
+                long_visible_rows =
+                    ((dd.panel_visible_height() - Dropdown::PANEL_PAD_Y * 2.0)
+                        / Dropdown::ITEM_H) as usize;
+            }
+        }
+
+        assert!(panels >= 8, "演示页应有 ≥8 个 Dropdown，实得 {panels}（DSL 写坏就会漏件）");
+        assert_eq!(empty_label_items, 0, "不得出现空 label 的可点项（旧实装的分割线病例）");
+        assert_eq!(long_count, 12, "长列表例应有 12 项");
+        assert_eq!(long_visible_rows, Dropdown::MAX_DROPDOWN_ROWS, "12 项的面板应只占 8 行高");
+    }
+
+    /// X6 · 主路径（Overlay 命中臂）：面板行点击必须以**本件 id** 派发 `@command`，
+    /// 携工厂映射后的 command 值（不是 label），并顺带收起面板、注销 Overlay、派发
+    /// `@visible-change=false`。
+    ///
+    /// 立项以来这条链只有实现、没有任何注册层断言（组件侧单测钉到 `pending_command`
+    /// **写入**侧为止），故本用例把「DSL 写 `command:` → 工厂 → 注册表派发 → 事件」整段钉住，
+    /// 中间任何一环改名或漏接 `take_pending_command()` 都会红。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn command_events_travel_the_overlay_chain_with_the_factory_mapped_value() {
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        let dd = dropdown_from_dsl();
+        reg.insert(31, dd.clone());
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        // 第一击：触发器中心 ⇒ 展开并注册 Overlay，此轮**不得**伪造 @command
+        let events = reg.handle_mouse_click(160.0, 116.0, &mut render);
+        assert!(read::<Dropdown, _>(&dd, |d| d.is_expanded), "点触发器应展开");
+        assert!(has_overlay(&reg, 31), "展开须注册 Overlay");
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::VisibleChange
+                && e.widget_id == 31
+                && e.text() == "true"),
+            "展开须派发 @visible-change=true，实得: {:?}",
+            brief(&events)
+        );
+        assert!(
+            !events.iter().any(|e| e.event_type == EventType::Command),
+            "点触发器不产出菜单项 command，实得: {:?}",
+            brief(&events)
+        );
+
+        // 第二击：面板第 2 行（`copy`）⇒ 由 Overlay 命中臂接手
+        let (px, py, _pw, _ph) = read::<Dropdown, _>(&dd, |d| d.panel_rect());
+        let row_y = py + Dropdown::PANEL_PAD_Y + Dropdown::ITEM_H * 1.5;
+        let events = reg.handle_mouse_click(px + 10.0, row_y, &mut render);
+        let command = events
+            .iter()
+            .find(|e| e.event_type == EventType::Command)
+            .unwrap_or_else(|| panic!("面板行点击必须派发 @command，实得: {:?}", brief(&events)));
+        assert_eq!(command.widget_id, 31, "@command 须以 Dropdown 自身 id 派发");
+        assert_eq!(command.text(), "copy", "携的是 command 标识值，不是 label「复制」");
+        assert!(!read::<Dropdown, _>(&dd, |d| d.is_expanded), "hide_on_click 默认档：选完即收起");
+        assert!(!has_overlay(&reg, 31), "收起须注销 Overlay");
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::VisibleChange && e.text() == "false"),
+            "收起须派发 @visible-change=false，实得: {:?}",
+            brief(&events)
+        );
+    }
+
+    /// X6 · 兜底臂：面板已展开但 Overlay 条目没认领这个点（resize / 重建后 bounds 落后一帧、
+    /// 孤儿浮层自愈前等场景，真机上正是「点得中画面却收不到事件」的那一档）⇒
+    /// 「有展开的 Dropdown」这条早退分支仍须派发 `@command`，不许静默吞掉。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn command_still_dispatches_when_the_overlay_entry_does_not_claim_the_point() {
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        let dd = dropdown_from_dsl();
+        reg.insert(32, dd.clone());
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let _ = reg.handle_mouse_click(160.0, 116.0, &mut render);
+        assert!(read::<Dropdown, _>(&dd, |d| d.is_expanded), "前置装配：面板应已展开");
+        // 模拟条目落后：Overlay 已不在，但 Dropdown 仍处于展开态
+        reg.unregister_overlay(32);
+        assert!(!has_overlay(&reg, 32), "前置装配：Overlay 须已摘掉");
+
+        let (px, py, _pw, _ph) = read::<Dropdown, _>(&dd, |d| d.panel_rect());
+        let events = reg.handle_mouse_click(px + 10.0, py + Dropdown::PANEL_PAD_Y + Dropdown::ITEM_H * 0.5, &mut render);
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::Command
+                && e.widget_id == 32
+                && e.text() == "edit"),
+            "Overlay 未认领时兜底臂须照常派发 @command，实得: {:?}",
+            brief(&events)
+        );
+        assert!(!read::<Dropdown, _>(&dd, |d| d.is_expanded), "兜底臂同样要收起面板（不能只发事件）");
+    }
+
+    /// X6 · 面板路径的反向判据：分割线与禁用项**不得**产出 `@command`（一期口径由
+    /// `Dropdown::handle_mouse_click` 定为「消费点击但不派发、面板保持展开」）。
+    /// 注册层之所以要再钉一遍：派发点在注册表里取的是 `take_pending_command()`，
+    /// 组件侧改成「先清空再返回」之类的写法时，只有这一层能发现事件丢了或多出来。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn separator_and_disabled_rows_never_produce_a_command() {
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        let dd = dropdown_ptr_from_dsl(
+            r#"Dropdown { label: "更多" width: 120px height: 32px
+                  DropdownItem { label: "编辑"; command: "edit" }
+                  DropdownItem { separator: true }
+                  DropdownItem { label: "删除"; command: "del"; disabled: true }
+              }"#,
+        );
+        reg.insert(33, dd.clone());
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let _ = reg.handle_mouse_click(160.0, 116.0, &mut render);
+        let (px, py, _pw, _ph) = read::<Dropdown, _>(&dd, |d| d.panel_rect());
+
+        // 第二行是分割线（高 SEP_H）、第三行是禁用项
+        let sep_y = py + Dropdown::PANEL_PAD_Y + Dropdown::ITEM_H + Dropdown::SEP_H * 0.5;
+        let events = reg.handle_mouse_click(px + 10.0, sep_y, &mut render);
+        assert!(
+            !events.iter().any(|e| e.event_type == EventType::Command),
+            "点分割线不得派发 @command，实得: {:?}",
+            brief(&events)
+        );
+        assert!(read::<Dropdown, _>(&dd, |d| d.is_expanded), "分割线只消费点击，不收起面板");
+
+        let disabled_y = sep_y + Dropdown::SEP_H * 0.5 + Dropdown::ITEM_H * 0.5;
+        let events = reg.handle_mouse_click(px + 10.0, disabled_y, &mut render);
+        assert!(
+            !events.iter().any(|e| e.event_type == EventType::Command),
+            "点禁用项不得派发 @command（旧值也不许残留到下一轮），实得: {:?}",
+            brief(&events)
+        );
+    }
+
+    /// X6 · 内嵌件腿（业务页最常见形态：整页内容都装在 ScrollView 里）：内嵌 Dropdown 的面板行
+    /// 点击须以**模板 id** 派发 `@command`，且只派**一次**。
+    ///
+    /// 为什么必须在注册表这一层测：内嵌件不在顶层 `widgets`，注册表只能经 Overlay 命中臂用
+    /// `overlay_inner_sources` 反查到它；而容器自身的 `handle_content_click` 命中门是
+    /// **子件矩形**（= 触发器），面板行落在其外 ⇒ 只有这条真端到端能同时证明「不漏发」与
+    /// 「不双发」（组件侧单测与 `scrollview.rs` 的内嵌件用例都钉不到这一整段）。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn inner_dropdown_in_scrollview_dispatches_command_with_the_template_id() {
+        use crate::component::widget::scrollview::ScrollView;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        const SV_ID: u64 = 34;
+        const DD_TID: u64 = 7734;
+
+        let mut dd = Component::new("Dropdown".to_string());
+        dd.id = DD_TID;
+        dd.attributes.insert("label".to_string(), AttrValue::String("更多".to_string()));
+        dd.attributes.insert("width".to_string(), AttrValue::Number(120.0, Some("px".to_string())));
+        dd.attributes.insert("height".to_string(), AttrValue::Number(32.0, Some("px".to_string())));
+        for (label, cmd) in [("编辑", "edit"), ("复制", "copy")] {
+            let mut item = Component::new("DropdownItem".to_string());
+            item.attributes.insert("label".to_string(), AttrValue::String(label.to_string()));
+            item.attributes.insert("command".to_string(), AttrValue::String(cmd.to_string()));
+            dd.children.push(item);
+        }
+        let mut col = Component::new("VLayout".to_string());
+        col.id = DD_TID + 1;
+        col.children.push(dd);
+
+        // 容器原点取 (0,0)：与 `scrollview.rs` 的内嵌件夹具同口径，使「顶层矩形门」与
+        // 「内层布局落位」在此重合——本用例钉的是路由，不是容器的落位算法。
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(col));
+        let sv = ptr(sv);
+
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        reg.insert(SV_ID, sv.clone());
+
+        // 内嵌件由宿主惰性建件 ⇒ 只能按模板 id 反查指针（真实业务侧也是这条反查路）
+        let inner = {
+            let w = sv.lock().unwrap();
+            let scroll = w.as_any().downcast_ref::<ScrollView>().expect("顶层件应是 ScrollView");
+            scroll.find_widget_by_id(DD_TID).expect("内容模板里的 Dropdown 应已建件")
+        };
+        let (ix, iy) = read::<Dropdown, _>(&inner, |d| (d.x, d.y));
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let events = reg.handle_mouse_click(ix + 8.0, iy + 8.0, &mut render);
+        assert!(read::<Dropdown, _>(&inner, |d| d.is_expanded), "点内嵌件的触发器应展开");
+        assert!(has_overlay(&reg, DD_TID), "内嵌件展开须以模板 id 注册 Overlay");
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::VisibleChange
+                && e.widget_id == DD_TID
+                && e.text() == "true"),
+            "@visible-change 须以模板 id 冒泡（宿主不认组件实例 id），实得: {:?}",
+            brief(&events)
+        );
+
+        let (px, py, _pw, _ph) = read::<Dropdown, _>(&inner, |d| d.panel_rect());
+        let row_y = py + Dropdown::PANEL_PAD_Y + Dropdown::ITEM_H * 1.5;
+        let events = reg.handle_mouse_click(px + 10.0, row_y, &mut render);
+        let command = events
+            .iter()
+            .find(|e| e.event_type == EventType::Command)
+            .unwrap_or_else(|| panic!("内嵌件面板行必须经 Overlay 命中臂派发 @command，实得: {:?}", brief(&events)));
+        assert_eq!(command.widget_id, DD_TID, "@command 须以模板 id 派发");
+        assert_eq!(command.text(), "copy", "携工厂映射后的 command 值，不是 label「复制」");
+        assert_eq!(
+            events.iter().filter(|e| e.event_type == EventType::Command).count(),
+            1,
+            "容器臂与 Overlay 命中臂不得各发一次（一次点击跑两遍业务），实得: {:?}",
+            brief(&events)
+        );
+        assert!(!read::<Dropdown, _>(&inner, |d| d.is_expanded), "hide_on_click 默认档：选完即收起");
+        assert!(!has_overlay(&reg, DD_TID), "收起须注销 Overlay");
+        assert!(!reg.overlay_inner_sources.contains_key(&DD_TID), "收起须清掉内层源映射");
+    }
+
+    /// 工厂口径的指针版：DSL 文本 → `create_widget`（与 `factory_treats_separator_as_pure_divider`
+    /// 同一条路），返回的 `WidgetPtr` 直接进注册表。
+    ///
+    /// 落位单独摆一次：本文件的用例按静态坐标点算点击位置，不依赖 `locate()` 给独立件的默认原点。
+    fn dropdown_ptr_from_dsl(dsl: &str) -> WidgetPtr {
+        let comps = parse_layout(dsl);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = create_widget(&comps[0], &layouts[0], 1.0).expect("应建出 Dropdown");
+        {
+            let mut guard = ptr.lock().unwrap();
+            assert!(
+                guard.as_any().downcast_ref::<Dropdown>().is_some(),
+                "工厂应产出 Dropdown"
+            );
+            guard.set_position(100.0, 100.0);
+        }
+        ptr
+    }
+
+    /// 两条主用例共用的两件（`edit` / `copy`）：command 走工厂臂暂存，因此这三条测钉的正是
+    /// 「工厂 → 注册表」这一段，而不是手工构造的 `shortcut` 字段。
+    fn dropdown_from_dsl() -> WidgetPtr {
+        dropdown_ptr_from_dsl(
+            r#"Dropdown { label: "更多" width: 120px height: 32px
+                  DropdownItem { label: "编辑"; command: "edit" }
+                  DropdownItem { label: "复制"; command: "copy" }
+              }"#,
+        )
+    }
+
+    fn has_overlay(reg: &WidgetRegistry, source_id: u64) -> bool {
+        reg.overlay_entries.iter().any(|e| e.source_id == source_id)
+    }
+
+    /// 事件摘要（与 `host_scope_content_tests` 同口径：失败时给可比对清单而非整棵 Debug 树）
+    fn brief(events: &[Event]) -> Vec<(String, u64, String)> {
+        events
+            .iter()
+            .map(|e| (format!("{:?}", e.event_type), e.widget_id, e.text().to_string()))
+            .collect()
+    }
+
+    fn d_visible(dd: &WidgetPtr) -> f32 {
+        read::<Dropdown, _>(dd, |d| d.panel_visible_height())
     }
 }

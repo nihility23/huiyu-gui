@@ -691,6 +691,20 @@ impl Window {
         self.winit_window.set_cursor(winit::window::Cursor::from(shape.to_winit_icon()));
     }
 
+    /// advice §39 建议 5：把**物理像素**光标矩形下发给 winit，设定 OS 输入法候选窗位置
+    /// （修「组字时候选框不随光标走」）。
+    ///
+    /// 线程口径与 [`Window::set_cursor_shape`] 完全一致：winit 的 `set_ime_cursor_area` 走
+    /// `maybe_queue_on_main`（**非阻塞投递**，不像 `inner_size`/`scale_factor`/`id` 那样
+    /// `dispatch_sync` 回主线程），故在 UI 循环线程持窗口 Mutex 时调用同样安全，不构成 ABBA 死锁。
+    /// 坐标换算：逻辑像素 × `scale_factor` → 物理像素（与全仓输入坐标同一 DPI 口径）。
+    pub fn set_ime_cursor_area_physical(&self, x: i32, y: i32, w: u32, h: u32) {
+        self.winit_window.set_ime_cursor_area(
+            winit::dpi::PhysicalPosition::new(x, y),
+            winit::dpi::PhysicalSize::new(w.max(1), h.max(1)),
+        );
+    }
+
     pub fn draw(&mut self){
         // 窗口最小化 / 不可见时，OS 客户区尺寸为 0x0：此时 resize_surface 的
         // `NonZeroU32::new(width).unwrap()` 与 present 的 `buffer_mut().unwrap()` 都会 panic

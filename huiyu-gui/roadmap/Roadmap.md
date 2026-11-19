@@ -35,6 +35,10 @@
 > **2026-11-18 收盘**：M81–M85 代码全部交付（`cargo test -p huiyu-gui-core --lib` ⇒ 971 passed / 0 failed / 4 ignored，
 > `cargo check --workspace --all-targets` 零 error 零 warning），M86 的 P1/P2 文档已登记进 ReadMe §6.12.11 与
 > `background_task.md`；唯 P3 三端复测**环境阻塞**，以 `[~]` 留在 M86 章。
+> **同日 M81 余项收尾（照登上面那句的不准确处）**：该「M81–M85 代码全部交付」当时对 M81 只覆盖到 **G1–G3**
+> （G4 超时预算 / G5 现场回传 / G6 文档与演示当时仍是 `[ ]`）。现已补齐，M81 章标题改为「G1–G6 已交付」，
+> 读数更新为 `cargo test -p huiyu-gui-core --lib -- --test-threads=1` ⇒ **994 passed / 0 failed / 4 ignored**
+> （默认并行档另有 1 条**与 M81 无关**的环境敏感红，已按三条证据登记在 M81 章）。
 > **2026-11-18 晚间复测**：桌面腿跑出两处结论——⑯ M85 真机**全套转正**（`cancel → true` / `TaskCancelled`
 > 回投 / `thread_leaked=1` / done 段拿到 `Cancelled` 全命中）；⑮ M84·L5 发现**结构缺口**（钩子登记成功但
 > 永不消费：Windows 正常渲染走泵线程 `RenderDirtyRequest` 路径未打标，消费判据结构性不成立，L5 降 `[~]`）。
@@ -790,43 +794,76 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > **D1-D7 交付实况表**（逐项给源码锚点）、**判据 1-8 实测状态**、**偏差登记七条**、源码锚点段已全部移入 →
 > **[RoadmapFinished · M43 已交付部分](RoadmapFinished.md#m43--dropdown-下拉菜单p2已交付部分d1-d7-一期2026-11-16)**。
 > 当轮取证：`cargo test -p huiyu-gui-core --lib` **903 passed / 0 failed / 3 ignored**（dropdown 相关 17 测：`dropdown.rs` 16 条 + `widget_trait.rs::hide_drawer_purges_child_dropdown`）。
+>
+> **余项批次已核销（2026-11-18）**：**X1 贴屏翻转/夹取、X2 面板限高与滚动（绘制高==命中高）、X3 `separator` 定名、
+> X4 触发器 `icon` 口径（⚠ 病历前提证伪，只做了口径统一）、X5 文档按实签改写**，外加本轮**新发现的 X9**
+> （鼠标移动路径上**完全没有** Dropdown 臂 ⇒ 面板项恒不高亮、`trigger: "hover"` 永不展开）全部闭环，并顺手核销一处
+> master 既有门禁红（`DatePicker.icon` / `icon-size` 工厂未读）。逐条源码锚点、门禁名、**返工记录**与
+> 「X4 病历为何不成立」的取证 →
+> **[RoadmapFinished · M43「余项核销（2026-11-18）」章](RoadmapFinished.md#余项核销2026-11-18)**。
+> 该批次取证：`cargo test -p huiyu-gui-core --lib` **990 passed / 0 failed / 4 ignored**（`--lib dropdown` 名单 32 测全绿）。
+>
 > **本段只留半成品与偏差余项**——下列每条在归档章都有对应的源码级依据，不得当作「已按立项交付」。
 
-- [ ] **X1 贴屏翻转未做（D4 半成品）**：`panel_rect()` 注释自陈「一期只做主体正下方/正上方对齐，
-  不做贴屏翻转」，全文件零 `clamp` 调用 ⇒ 贴近视口右缘 / 下缘的 Dropdown 面板会出屏。
-  原立项要求「超屏宽翻到对侧、超屏高夹取可视区，复用 ContextMenu 的 `clamp_to_viewport`」未落实。
-- [ ] **X2 面板限高只做一半（D4 半成品，真缺陷）**：`panel_visible_height()` 按前 `MAX_DROPDOWN_ROWS`（8）
-  **项**钳高并用于**命中矩形与 Overlay bounds**，而 Overlay `render_fn` 另用 `items` **全量**求 `vis_h` 绘制
-  ⇒ 项数 > 8 时**绘制高度大于命中矩形**，第 8 项之后的行画得出来、点不进去；`panel_needs_scroll()`
-  **无任何消费者**，也没有滚轮路径（对照 `Select::scroll_dropdown_by` 在 `widget_trait.rs:10041` 有真实调用点）。
-  须同批改：绘制侧改用钳制高 + 共享滚动偏移（镜像 `dropdown_scroll_shared` 的 `AtomicU64`/`AtomicI32` 模式）
-  + 滚轮接线 + **一条常驻测**钉「绘制高度 == 命中高度」。
-- [ ] **X3 `divided` ↔ `separator` 定名（工厂与文档、演示页三方不一致）**：工厂 `collect_dropdown_items`
-  只读 `divided`（`widget_trait.rs:18448`），而 `documents/dropdown.md:57`/`:108` 与演示页
-  `assets/ui/ac/dropdown.ui:36`/`:67`/`:123` 全写 `separator: true` ⇒ **按文档写出来的分割线不会成为分割线**，
-  而是落成一个 `label` 为空的**可点空白行**（点击以空 `command` 派发 `@command`）。
-  定死一名（建议工厂兼容读 `separator`，文档与演示页随之）并补一条常驻测。
-- [ ] **X4 触发器 `icon` 变体口径不一致**：工厂用 `get_attr_url(component, "icon")`（只认 `AttrValue::Url`），
-  而组件侧 `render_trigger` 把 `icon` 当**字形文本**绘制 ⇒ DSL 写 `icon: "★"` 取不到值、写图片路径反而能画成
-  文字。应改 `get_attr_string` 并与 `DropdownItem` 的 `icon`（现用 `get_attr_string`）同口径。
-- [ ] **X5 文档命令式 API 签名与实签不符**：`dropdown.md:131` 写 `add_item(label, command)`，
-  实为 `add_item(item: ContextMenuItem)`（`dropdown.rs:265`）⇒ 按文档改写。
-- [ ] **X6 判据 1 / 2 / 6 的运行时面无常驻单测**：`@command` 三处派发站点（`widget_trait.rs:4855` / `:5308` /
-  `:6108`）、hover 150ms 防抖、ScrollView 内嵌展开与滚动跟随**均只有实现、没有断言**
-  （`dropdown.rs` 16 测覆盖到 `pending_command` 的**写入**侧为止）。判据 2 依赖鼠标移动事件流、无头不可推时钟
-  ⇒ 补测须在 `test_driver`（M37·W4）到位后做，或先补「直接调派发入口 + 读回事件」的注册层测。
+- [x] **X6（已交付 2026-11-18，本轮按原文后半句落地）`@command` 派发链与 ScrollView 内嵌的常驻断言**：
+  原文设想「等 `test_driver`（M37·W4）」，本轮改走**「直接调派发入口 + 读回事件」的注册层测**那条替代方案，
+  四条派发腿各补门禁（全部常驻 `#[cfg(feature = "tiny-skia")]`）：
+  ① 主路径 Overlay 命中臂 → `dropdown_m43_tests::command_events_travel_the_overlay_chain_with_the_factory_mapped_value`
+  （展开 + 注册 Overlay + `@visible-change=true` 且**无** Command；点第 2 行 ⇒ `Command{id:31,"copy"}` + 收起 + 注销 +
+  `@visible-change=false`）；
+  ② 兜底臂 → `command_still_dispatches_when_the_overlay_entry_does_not_claim_the_point`（摘掉条目后点面板行仍须派发并收起，
+  不许静默吞掉）；
+  ③ 反向判据 → `separator_and_disabled_rows_never_produce_a_command`（分割线/禁用项不派发且面板保持展开）；
+  ④ 内嵌件真端到端 → `inner_dropdown_in_scrollview_dispatches_command_with_the_template_id`（顶层 ScrollView 内容模板里的
+  Dropdown，以**模板 id** 注册 Overlay、以模板 id 派发 `@command="copy"`，并钉住**只派一次**）。
+  ⚠ **与原文设想的差别（照登）**：原记「三处派发站点」实为**四处**（第四处 `scrollview.rs:3316` 是内嵌件冒泡臂）；
+  而这条第四腿**实测不可达**——`handle_content_click` 的内层命中门是**子件自身矩形**（= 触发器），面板矩形落在其外，
+  面板行永远由注册表 Overlay 命中臂接手 ⇒ 该臂的 `take_pending_command()` 定性为**防代码漂移的防御臂**，
+  并以 `inner_dropdown_tests::panel_row_is_not_claimed_by_the_container` 钉住「容器不接手 ⇒ 不双发」。
+  同批 ①②③ 一次通过（`--lib dropdown_m43` **9 passed / 0 failed**），④ 与 X11 的两条同批绿。
 - [ ] **X7 演示页形态待定**：立项要求独立演示页 `ac/dropdown` + `launcher.ui` 入口，实交付为
   `all_components` 页的**分区 fragment**（`assets/ui/ac/dropdown.ui` + `src/view/all_components.rs`）。
-  是否升格为独立 view **由用户定**；现有分区已可手测。
+  是否升格为独立 view **由用户定**；现有分区已可手测，且已有常驻门禁
+  `example_dropdown_page_matches_factory_semantics` 钉住它与工厂口径一致。
 - [ ] **X8 `command` 借用 `ContextMenuItem.shortcut` 字段（技术债）**：`item.shortcut = Some(command)`
   （`widget_trait.rs:18456`）点击时再取回。一期可用，但与 ContextMenu 的「行尾快捷键提示」共字段
   ⇒ 若日后 Dropdown 要显示 shortcut、或 ContextMenu 要按 command 派发，两处互相覆盖。
   独立数据字段（`ContextMenuItem::command` 或 Dropdown 自有项类型）为正解，待排期。
+- [ ] **X10 catalog 两处按名判定的盲区（余项批次取证时发现，未动）**：
+  ① 门禁 `every_catalog_attr_is_consumed` 是对工厂源码的**纯文本搜索** `FACTORY_SRC.contains("\"attr\"")`
+  （`catalog.rs:1165-1189`）⇒ `icon` 这类通用属性名只要在**任何**工厂臂出现过就算「已消费」，
+  真正没读的 `DatePicker.icon` 抓不到（本轮是靠专有名 `icon-size` 才暴露）。
+  ② `guess_kind` 按属性名全局判类，`separator` 被归为 `AttrKind::Url`（沿 Breadcrumb 的用法），
+  而 `DropdownItem` / `MenuItem` 的 `separator` 是 **bool** ⇒ 设计器侧属性分类会给出错的编辑器。
+  正解是「按 `(tag, attr)` 二元组判定 + 逐 tag 的 kind 表」，改动面波及设计器，待排期。
+- [x] **X11（本轮 X6 取证时新发现，已修 + 门禁）ScrollView 滚动不收起内嵌 `Dropdown` 面板**：
+  病例 —— `scrollview.rs::collapse_inner_expanded_selects` 的 tag 白名单里有 Select / DatePicker / ColorPicker /
+  Cascader / TreeSelect / Tooltip / Pagination，**独独漏了 `Dropdown`**（一行 `|| c.tag == "Dropdown"`）。
+  后果：浮层以屏幕坐标定锚、不随内容滚动，故内容一滚走菜单面板就**悬在屏幕原处**，且点早已滚出视口的行仍照常
+  派发 `@command`（用户点到的是空白背景上的残留画面）。修法与 Select 同口径：滚动即 `hide()` + 冒泡
+  `InnerSelectOverlayReq::Unregister(模板 id)` + 标脏子件，并**显式取走** `hide()` 置的 `pending_visible_change`
+  （宿主侧收起不是用户主动折叠，不该冒成一条迟到的 `@visible-change`）。
+  门禁：`scrollview.rs::inner_dropdown_tests::scrolling_collapses_the_inner_dropdown_and_bubbles_unregister`
+  （收起 + 注销 + **无** `@visible-change` + 内嵌件标脏）。
+  文档纠误：`documents/dropdown.md`「ScrollView 内嵌」一节原写「滚动时面板**跟随触发按钮位置更新**」——与实现和物理
+  事实都不符，已整段改写；`documents/scrollview.md` 注意事项补上「滚动即收起」的完整组件清单与本条病例。
+- [ ] **X12（观察项，本轮只登记、未修未实测）Tab 页没有浮层冒泡通道**：`grep` 取证 ——
+  `take_pending_overlay()` 的 7 个调用站点**全部**是 ScrollView；`tab.rs` 里 `dropdown::Dropdown` 零命中、
+  `InnerSelectOverlayReq` 零命中，页内件的 Select 臂只做失焦/悬停清理。⇒ 把 `Dropdown`（以及 Select / DatePicker
+  等浮层类件）**直接写在 `TabPage` 里**（不套 ScrollView）时，容器侧无 Overlay 注册/注销通道可走。
+  现有示例与业务页一律 `TabPage { ScrollView { … } }`，故该形态是否真的不可用**未实测**（需一条端到端用例定生死：
+  是直接不可点、还是被注册表 `find_expanded_dropdown` 兜底臂接住）。修法与 ScrollView 同构（`pending_overlay` +
+  宿主代标脏 + 滚动/切页收起），改动面在 Tab 的事件转发链，待排期。
 
 **验收判据**（判据 1-8 的逐条实测状态已归档，见上指针）
 
 - [~] 实机：分割按钮模式下主按钮与箭头区域的点击热区划分准确（竖线两侧不串击）；hover 触发在
    快速划过相邻 Dropdown 时不误展开（防抖生效）。
+   ⚠ hover 一档此前**根本无法实机验证**——移动路径没接线（X9），面板永不展开；本轮接线后是**首次**可走查。
+- [~] 实机（余项批次新增，无头单测只能钉几何数值、钉不了观感）：贴近视口右缘 / 下缘的 Dropdown 面板
+   翻转与夹取不出屏（演示页 `ac/dropdown` 末节「靠右缘弹出」）；12 项长列表面板限高 8 行 + 滚轮滚动时
+   高亮行与点击行**跟着滚动偏移走**、且背后内容不被带动（演示页「长列表限高滚动」节）；
+   滚动条绘制位置与鼠标命中区一致；窗口 resize 后面板 bounds 不残留旧位置。
 
 **边界与不做**：
 - **不做级联子菜单**（M43 一期）：`DropdownItem` 内嵌套 `DropdownItem` 子节点的级联展开
@@ -1148,7 +1185,7 @@ Web 无 OS 线程看门狗 ⇒ 本项**结构性不可用**（如实登记，未
 
 ---
 
-## 回调可中断性批次（M81–M86）—— 2026-11-18 登记，M81 已开工
+## 回调可中断性批次（M81–M86）—— 2026-11-18 登记，M81–M85 已交付（M81 余项 G4–G6 同日收尾），M86 待复测
 
 > **触发来源**：用户 2026-11-18「不考虑脚本的问题，只说框架能力的问题，停摆问题的遗留项目」盘点
 > ⇒ 同日「ABCD 都加入 roadmap 并开始」。四组按主题归并成 6 个里程碑，字母编号保留在各条正文里便于对账：
@@ -1181,7 +1218,7 @@ Web 无 OS 线程看门狗 ⇒ 本项**结构性不可用**（如实登记，未
 
 ---
 
-## M81 · 回调取消的对外暴露（A3 + A5 + C1 + C3）（P1）—— 进行中
+## M81 · 回调取消的对外暴露（A3 + A5 + C1 + C3）（P1）—— G1–G6 已交付（2026-11-18，端到端复测归 M86·P3）
 
 > **触发来源**：本批次 A3/C1/C3/A5（用户点名 2026-11-18）。
 > **一句话目标**：把「视图的取消令牌」从框架私有变成**回调体能拿到、能等、能挂清理回调**的公开句柄，
@@ -1197,23 +1234,51 @@ Web 无 OS 线程看门狗 ⇒ 本项**结构性不可用**（如实登记，未
   当成「业务在协作」）。不在回调内（泵侧 / 后台线程 / 单测）返回 `None`，不 panic。
 - [x] **G3 取消时清理钩子**：`CancelScope::new(f)` —— 被 drop 时若令牌已置位就执行 `f`，正常返回则静默；
   `disarm()` 可显式放弃。这是 C1「无回滚」在框架侧能给的最小答案：**回滚点交给业务，框架只负责确保它被调到**。
-- [ ] **G4 超时预算（A5）**：`CancelScope::deadline(ms)` —— 到点置位令牌，本轮在下一个让出点被丢弃；
+- [x] **G4 超时预算（A5）**：`CancelScope::deadline(ms)` —— 到点置位令牌，本轮在下一个让出点被丢弃；
   正常结束时 disarm，避免误伤下一轮（令牌按视图复用，必须用共享 disarm 标志）。
-- [ ] **G5 取消现场回传（C3）**：句柄上暴露 `last_phase()` / `rounds()`，数据源是 `PurgeInfo`；
-  需要先把它从「只写日志」改成「同时写一份到视图槽」，与 M83 的回执队列合并实现。
-- [ ] **G6 文档与演示**：`background_task.md` 增「回调内的协作式取消」小节；示例页新增一个按钮演示
-  「取消时写审计 / 释放句柄」。
+  **与原文的三处落法差别（已定，不是偏差扩大）**：① 预算用**一颗 `AtomicU64` 绝对到点时刻**（`0` = 未挂），
+  撤预算走**按值 CAS**而非布尔标志位——标志位表达不了「这条是谁挂的」，嵌套 scope 与下一轮会互相误摘；
+  ② 到点**不新建第二条抢占链**，而是折算成一次真实 `cancel()`，于是 `Drop` / `is_cancelled()` / 泵的
+  `select!` 三侧读到同一个事实；③ `arm_deadline` 必须 `notify_one()`——等待侧可能已经 park 在纯
+  `notified()` 上（它开始等时预算还没挂），不叫醒就只能等回调体自己下一次让出。
+- [x] **G5 取消现场回传（C3）**：句柄上暴露 `last_cancel()` / `last_phase()` / `rounds()`。原文的
+  「先把它从只写日志改成同时写一份到视图槽，与 M83 的回执队列合并实现」按**后半句**落地：
+  **不另建 per-view 存储**（那要多一套 cap 与淘汰策略），句柄按 `view_id` **peek** M83 那条
+  `CancelReport` 队列的最近一条。代价如实登记：与 `take_cancel_reports` 是同一份数据的两个消费口，
+  业务把线索 drain 走之后句柄侧就读不到那条现场（框架不为此留影子副本，见 G5 两条门禁）。
+- [x] **G6 文档与演示**：`background_task.md` 增「回调内的协作式取消（M81）」章（四件套 + 与看门狗档的分工 +
+  边界 + 门禁/取证口径表）；示例页新增按钮 ⑰ `cb_cancel_scope`（挂 300ms 预算去 await 2s ⇒ 本轮被丢弃、
+  `CancelScope` 写审计行、下一轮用 `last_phase()/rounds()` 回读现场）。
+  **与原文的措辞差别**：原文写「取消时写审计 / 释放句柄」，「释放句柄」这个动作在实现里不存在
+  （`CancelHandle` 是每次 `current_cancel_handle()` 现取的视图，没有可释放的东西）；能释放的是**清理与预算**，
+  故演示按 `CancelScope::disarm()` / Drop 撤预算那条真实语义落地。
 
-**当前落点（2026-11-18 G1–G3 已交付）**
+**当前落点（2026-11-18 G1–G6 已交付）**
 
 | 项 | 落点 | 门禁 |
 | --- | --- | --- |
 | G1 句柄 | `app/callback_pump.rs` 的 `CancelHandle`，经 `app/cancellation.rs` re-export 到 `pub` | `cancel_handle_exists_only_inside_the_callback_scope_and_shares_the_token`（含 `Arc::ptr_eq` 与置位后 `cancelled()` 立即就绪） |
 | G2 作用域 | `CALLBACK_CANCEL` task_local 只包 `invoke_callback`；串行兜底 `run_one` 显式传 `None`（那条路没人能取消它，给假句柄就是误导） | 同上 + 泵侧与后台线程两个入口均断言 `None` |
 | G3 清理 | `CancelScope`（`Drop` 中判令牌 + `disarm()` 取走闭包） | `cancel_scope_fires_cleanup_only_when_cancelled_and_disarm_opts_out`（正常返回 / 已取消 / disarm / 作用域外四态） |
+| G4 预算载体 | `CancelToken.deadline_ms: AtomicU64`（**绝对** ms since `BUDGET_START`，`0` = 未挂）+ `wait_cancelled` 的定时分支（未挂走纯 `notified()`，已挂走 `select!{notified, sleep_ms(剩余)}`，到点折算成 `cancel()`） | `cancel_scope_deadline_voids_the_round_at_the_next_yield_point`（复刻 `run_view_queue` 的竞速形状：取消分支胜出 / 未跑到末尾 / 清理执行 / 标志位置位 / 预算归零 / `held < 1500ms`） |
+| G4 登记与收摊 | `CancelScope::deadline(ms)`（只挂预算）/ `arm_deadline(ms)`（替换=先按值撤旧再挂新；已置位返回 `false` 不静默接受）；`Drop` 末尾按值 CAS 撤预算 | `cancel_scope_deadline_is_withdrawn_on_normal_completion_and_only_by_value`（正常走完撤干净 / 值不匹配不误摘别人的 / 已取消接不上且不留值） |
+| G5 现场回传 | `CancelHandle::last_cancel()` / `last_phase()` / `rounds()` ← 纯函数 `latest_report_in(&State, view_id)`（从队尾往前找本视图最近一条，**peek 不取走**） | `latest_cancel_scene_is_per_view_and_newest_wins`（纯函数侧：per-view 过滤、最近一条、不串台）+ `cancel_handle_reads_the_scene_back_from_the_shared_report_queue`（接线侧：peek 命中 → 再 peek 仍在 → 被 `take_cancel_reports` drain 后读不到；与既有 drain 测共用 `REPORT_QUEUE_TEST_LOCK` 串行闸） |
+| G6 | 文档 `documents/background_task.md`「回调内的协作式取消（M81）」章 + 门面 `app/cancellation.rs` 模块头清单与示例同步 + **对外口径 `ReadMe.md` §6.12.11② 补「业务自挂预算 + peek 现场」一条、⑥ 补 ⑰ 未上 Web 复点** + 夹具页按钮 ⑰ `cb_cancel_scope`（`#[state] audit: Arc<Mutex<Vec<String>>>` 承载审计行，因为清理闭包拿不到 `&mut self`） | `fixture_binds_all_callbacks_and_frame_tick`（挂载清单含 `cb_cancel_scope`）、`every_dsl_binding_names_a_real_field`、`state_field_is_invisible_to_binding_arms` |
 
 - 判据 4 读数：`cargo test -p huiyu-gui-core --lib` → **955 passed / 0 failed / 4 ignored**；
   `cargo check --workspace --all-targets` → 无 error 无 warning。
+- **判据 4 读数（G4–G6 收尾，2026-11-18）**：`cargo test -p huiyu-gui-core --lib -- --test-threads=1` ⇒
+  **994 passed / 0 failed / 4 ignored**（990 + 本批 4 颗）；`cargo check --workspace --all-targets` ⇒ 无 error
+  无 warning（只有第三方 `block v0.1.6` 的 future-incompat 提示）；`cargo test -p huiyu-gui-example --lib callback_stress`
+  ⇒ 4 passed（夹具挂载清单已含 ⑰）。
+- **默认并行档的一条红（照登，且已证明与 M81 无关）**：`cargo test -p huiyu-gui-core --lib`（libtest 默认并行）
+  本机连续 4 次都是同一条红 —— `common::perf::tests::cpu_probe_distinguishes_wait_from_burn`
+  （`busy_cpu≈147–152ms`、`wait_cpu=161–347ms`、`scope=proc`）。它的判据前提是「等待窗口里没有别的线程在烧 CPU」，
+  而 macOS 的 CPU 口径是**进程级**，同批并行的其它测试线程会混进那 150ms。三条证据：① 该测单跑 3/3 绿；
+  ② `--test-threads=1` 下 994 全绿；③ 把本里程碑 4 条新用例 `--skip` 掉**照样红**。
+  故本批不动它的判据（改判据属另一件事），登记为**环境相关波动项**：要稳定读数请按串行口径跑。
+- 仍归 M86·P3 的端到端腿：预算到点在**真泵 + 真视图**上的时序（单测只复刻竞速形状，不持真实 `view_ref`）、
+  以及 ⑰ 在 Web/Android/iOS 上的可点性（Web 端夹具页 ⑭⑮⑯ 本就不渲染，⑰ 同形，无入口可点）。
 - 判据 1 的「看门狗判死 → 句柄感知与清理都在本轮 future 被 drop 之前完成」属端到端时序，单测只钉住
   它的两半（置位即 `cancelled()` 就绪、取消时 `Drop` 触发且至多一次），真实泵上的先后留 M86·P3 复测取证。
 - 判据 3（Web）目前只到同源编译（`platform-web` 在 workspace check 内通过），浏览器实测同样并入 M86·P3。

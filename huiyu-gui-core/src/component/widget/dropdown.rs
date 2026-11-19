@@ -183,11 +183,24 @@ pub struct Dropdown {
     /// 顶层 Dropdown 该值为 0。
     #[bind(skip)]
     pub scroll_offset: f32,
+    /// 面板内部滚动偏移（项数超过 [`Dropdown::MAX_DROPDOWN_ROWS`] 时才有意义）。
+    /// 绘制与命中**共用**本值（M43·X2：旧实现绘制侧用全量内容高、命中侧用钳制高，
+    /// 第 9 项起「画得出来点不进去」）。
+    #[bind(skip)]
+    pub panel_scroll: f32,
+    /// 视口逻辑尺寸 `(宽, 高)`，由注册表在鼠标链上注入（口径同 `ScrollView::viewport_width`）。
+    /// `(0, 0)` = 未注入 ⇒ 面板几何退回一期行为（不翻转、不夹取），既有单测逐字不变。
+    #[bind(skip)]
+    pub viewport: (f32, f32),
     /// 是否处于 pressed 态（点击后锁定）
     #[bind(skip)]
     is_pressed: bool,
     /// 与 overlay render_fn 共享的 hovered_index（-1 表示 None）
     hovered_index_shared: Arc<AtomicI32>,
+    /// 与 overlay render_fn 共享的面板滚动偏移（存 `panel_scroll × 100`，与 Select 同编码）。
+    /// 用原子而非重注册：滚一轮不必把 Overlay 条目推倒重建。
+    #[bind(skip)]
+    panel_scroll_shared: Arc<AtomicI32>,
     /// 待派发的 `@command` 值（点击菜单项后登记，由事件派发层取出）
     #[bind(skip)]
     pub pending_command: Option<String>,
@@ -215,6 +228,8 @@ impl Dropdown {
     pub const PANEL_RADIUS: f32 = 4.0;
     /// 箭头字符
     pub const ARROW_CHAR: &'static str = "▼";
+    /// 贴屏夹取时面板与视口边缘保留的边距（逻辑像素，与 `ContextMenu::show_menu_at` 同口径）
+    pub const VIEWPORT_MARGIN: f32 = 4.0;
 
     /// 创建一个新的下拉菜单组件
     pub fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
@@ -233,8 +248,11 @@ impl Dropdown {
             is_expanded: false,
             is_hovered: false,
             scroll_offset: 0.0,
+            panel_scroll: 0.0,
+            viewport: (0.0, 0.0),
             is_pressed: false,
             hovered_index_shared: Arc::new(AtomicI32::new(-1)),
+            panel_scroll_shared: Arc::new(AtomicI32::new(0)),
             pending_command: None,
             pending_visible_change: None,
             hover_debounce_start: None,
@@ -289,6 +307,10 @@ impl Dropdown {
             return;
         }
         if !self.is_expanded {
+            // 每次展开回到顶部（与 Select 展开时清滚动同口径）：上次的滚动位置不该跨次沿用，
+            // 否则首帧绘制与命中都带旧偏移，用户看到的是「凭空中段列表」。
+            self.panel_scroll = 0.0;
+            self.panel_scroll_shared.store(0, Ordering::Relaxed);
             self.is_expanded = true;
             self.pending_visible_change = Some(true);
         }
@@ -352,14 +374,86 @@ impl Dropdown {
         h + Self::PANEL_PAD_Y * 2.0
     }
 
-    /// 面板是否需要滚动（项数超过 MAX_DROPDOWN_ROWS）
+    /// 面板是否需要滚动（内容高度超过钳制后的可见高度）。
+    ///
+    /// 判据按**高度**而非项数（M43·X2）：分割线只占 [`Dropdown::SEP_H`]，8 项 + 若干分割线
+    /// 的内容仍可能不超一行；按项数判会画出永远滚不动的滚动条。
     pub fn panel_needs_scroll(&self) -> bool {
-        self.items.len() > Self::MAX_DROPDOWN_ROWS
+        self.panel_scroll_max() > 0.0
+    }
+
+    /// 面板完整内容高（含上下内边距，未钳制）。
+    pub fn panel_full_height(&self) -> f32 {
+        self.panel_content_height() + Self::PANEL_PAD_Y * 2.0
+    }
+
+    /// 面板最大可滚动偏移 = 完整内容高 − 钳制后可见高（不为负）。
+    pub fn panel_scroll_max(&self) -> f32 {
+        (self.panel_full_height() - self.panel_visible_height()).max(0.0)
+    }
+
+    /// 把 `panel_scroll` 夹回 `[0, max]` 并同步到共享原子（供 overlay render_fn 读取）。
+    ///
+    /// 必须在**每次**绘制/命中前调用：项数变化（命令式 `set_items`）或窗口尺寸变化都会让
+    /// 旧偏移越界，越界偏移会让面板顶部画空、命中落进不存在的行。
+    pub fn clamp_panel_scroll(&mut self) {
+        let max = self.panel_scroll_max();
+        let clamped = self.panel_scroll.clamp(0.0, max.max(0.0));
+        if clamped != self.panel_scroll {
+            self.panel_scroll = clamped;
+        }
+        self.panel_scroll_shared.store((self.panel_scroll * 100.0) as i32, Ordering::Relaxed);
+    }
+
+    /// 读取当前面板滚动偏移（已夹取）。
+    pub fn panel_scroll_value(&self) -> f32 {
+        let max = self.panel_scroll_max();
+        self.panel_scroll.clamp(0.0, max.max(0.0))
+    }
+
+    /// 滚动面板：`delta > 0` 向下（查看更靠后的项）。返回是否发生位移（供调用方标脏重绘）。
+    pub fn scroll_panel_by(&mut self, delta: f32) -> bool {
+        let max = self.panel_scroll_max();
+        if max <= 0.0 {
+            if self.panel_scroll != 0.0 {
+                self.panel_scroll = 0.0;
+                self.panel_scroll_shared.store(0, Ordering::Relaxed);
+            }
+            return false;
+        }
+        let before = self.panel_scroll;
+        self.panel_scroll = (self.panel_scroll + delta).clamp(0.0, max);
+        self.panel_scroll_shared.store((self.panel_scroll * 100.0) as i32, Ordering::Relaxed);
+        (self.panel_scroll - before).abs() > 0.01
     }
 
     /// 共享的 hovered_index Arc（供 Overlay render_fn 读取）
     pub fn hovered_index_shared(&self) -> &Arc<AtomicI32> {
         &self.hovered_index_shared
+    }
+
+    /// 当前面板内高亮项索引快照（-1 = 无）。供注册表判断「本轮移动是否需要重绘 Overlay 层」。
+    pub fn hovered_index_snapshot(&self) -> i32 {
+        self.hovered_index_shared.load(Ordering::Relaxed)
+    }
+
+    /// 光标落在**别的浮层遮挡区之外**（注册表 `has_blocking_overlay` 早退分支）时的悬停复位。
+    ///
+    /// 那条分支为清基础层 hover 直接 `return`，永远不会走到本组件的 `handle_mouse_move`
+    /// ⇒ 移出面板后高亮行会一直黏在最后一项上（M43·X9）。此处只做**视觉态**复位：
+    /// 面板高亮行归零、触发器 hover 按是否仍在其矩形内重算；**不**驱动 `trigger: "hover"`
+    /// 的 150ms 防抖（展开/收起只归正常移动路径）。
+    /// 返回 `(基座需重绘, Overlay 需重绘)`。
+    pub fn sync_hover_outside_panel(&mut self, mx: f32, my: f32) -> (bool, bool) {
+        let in_trigger = !self.is_disabled
+            && mx >= self.x
+            && mx <= self.x + self.width
+            && my >= self.y
+            && my <= self.y + self.height;
+        let base_changed = self.is_hovered != in_trigger;
+        self.is_hovered = in_trigger;
+        let panel_changed = self.hovered_index_shared.swap(-1, Ordering::Relaxed) != -1;
+        (base_changed, panel_changed)
     }
 
     /// 触发器按钮区域（主体矩形）
@@ -381,28 +475,71 @@ impl Dropdown {
 
     /// 面板定位矩形 (x, y, w, h)——按 placement 计算，屏幕坐标（减去 scroll_offset）。
     ///
-    /// 一期只做主体正下方/正上方对齐，不做贴屏翻转（D4 补充）。
+    /// `viewport` 已注入（宽高均 > 0）时做**贴屏处理**（M43·X1，口径同 `ContextMenu::show_menu_at`
+    /// 的 best-effort 翻转夹取）：
+    /// - 纵向：`bottom` 系放不下了翻到触发器上方，`top` 系反之；两侧都放不下就夹进可视区；
+    /// - 横向：右缘越界则左移，左缘越界则右移，留出 [`Dropdown::VIEWPORT_MARGIN`] 边距。
+    ///
+    /// 未注入（`(0, 0)`）时逐字退回一期行为（只按 placement 正下/正上对齐，不翻不夹），
+    /// 既有单测与「注册表未及注入」的早期帧都不受影响。
     pub fn panel_rect(&self) -> (f32, f32, f32, f32) {
         let pw = self.width;
         let ph = self.panel_visible_height();
         let screen_y = self.y - self.scroll_offset;
+        let want_bottom = matches!(
+            self.placement_enum(),
+            DropdownPlacement::Bottom | DropdownPlacement::BottomStart | DropdownPlacement::BottomEnd
+        );
 
-        let panel_y = match self.placement_enum() {
-            DropdownPlacement::Bottom | DropdownPlacement::BottomStart | DropdownPlacement::BottomEnd => {
-                screen_y + self.height + 2.0
-            }
-            DropdownPlacement::Top | DropdownPlacement::TopStart | DropdownPlacement::TopEnd => {
-                screen_y - ph - 2.0
-            }
+        let mut panel_y = if want_bottom {
+            screen_y + self.height + 2.0
+        } else {
+            screen_y - ph - 2.0
         };
 
-        let panel_x = match self.placement_enum() {
-            DropdownPlacement::BottomStart | DropdownPlacement::TopStart => self.x,
+        let (vw, vh) = self.viewport;
+        if vh > 0.0 {
+            // 首选方位越界 ⇒ 试翻转；翻转后仍越界 ⇒ 夹到可视区内（上下各留边距）
+            let flipped = if want_bottom {
+                screen_y - ph - 2.0
+            } else {
+                screen_y + self.height + 2.0
+            };
+            let overflow = if want_bottom { panel_y + ph > vh } else { panel_y < Self::VIEWPORT_MARGIN };
+            if overflow && flipped >= Self::VIEWPORT_MARGIN && flipped + ph <= vh - Self::VIEWPORT_MARGIN {
+                panel_y = flipped;
+            }
+            let y_max = (vh - ph - Self::VIEWPORT_MARGIN).max(Self::VIEWPORT_MARGIN);
+            panel_y = panel_y.clamp(Self::VIEWPORT_MARGIN, y_max);
+        }
+
+        let mut panel_x = match self.placement_enum() {
+            // 面板宽恒等于触发器宽（pw = width），故 end 系只是把右缘对到触发器右缘
             DropdownPlacement::BottomEnd | DropdownPlacement::TopEnd => self.x + self.width - pw,
             _ => self.x,
         };
+        if vw > 0.0 {
+            if panel_x + pw > vw - Self::VIEWPORT_MARGIN {
+                panel_x = (vw - pw - Self::VIEWPORT_MARGIN).max(Self::VIEWPORT_MARGIN);
+            }
+            if panel_x < Self::VIEWPORT_MARGIN {
+                panel_x = Self::VIEWPORT_MARGIN;
+            }
+        }
 
         (panel_x, panel_y, pw, ph)
+    }
+
+    /// 面板在**内容坐标系**下的矩形（命中/hover 用）。
+    ///
+    /// [`Dropdown::panel_rect`] 返回的是屏幕坐标（减去 `scroll_offset`，供 Overlay 绘制），
+    /// 而注册表与 ScrollView 转发进 `handle_mouse_click/move` 的鼠标 y 已加回 `scroll_offset`
+    /// （内容坐标）。两个坐标系必须换算一致，否则 ScrollView 内嵌时面板命中整体偏移
+    /// `2 × scroll_offset`（M43·X2 附带修正：旧实现拿屏幕矩形直接做命中）。
+    /// 顶层未滚动时 `scroll_offset = 0`，两矩形逐字相同。
+    pub fn panel_hit_rect(&self) -> (f32, f32, f32, f32) {
+        let (px, py, pw, ph) = self.panel_rect();
+        (px, py + self.scroll_offset, pw, ph)
     }
 
     // ===== Overlay =====
@@ -423,6 +560,11 @@ impl Dropdown {
         let item_h = Self::ITEM_H;
         let sep_h = Self::SEP_H;
         let pad_y = Self::PANEL_PAD_Y;
+        // 面板滚动偏移经共享原子传给 render_fn（M43·X2）：绘制与命中读同一个值，
+        // 滚一轮不必把 Overlay 条目推倒重建（口径同 Select 的 dropdown_scroll_shared）。
+        let panel_scroll_shared = Arc::clone(&self.panel_scroll_shared);
+        // 命中侧用的就是钳制后可见高（ph 来自 panel_rect）；绘制侧必须用同一个 ph。
+        let hit_h = ph;
 
         // bounds 覆盖触发器 + 面板的联合矩形（确保触发器点击也被 Overlay 拦截）
         let (tx, ty, tw, th) = self.trigger_rect();
@@ -437,10 +579,16 @@ impl Dropdown {
                 if !is_expanded { return; }
 
                 let theme = crate::theme::get_theme();
-                let content_h: f32 = items.iter().map(|it| {
+                // 完整内容高只用来算滚动条比例；面板**绘制高必须等于命中矩形高**（M43·X2 根因：
+                // 旧实现这里另用 items 全量算 vis_h，命中侧却用钳制高，第 9 项起画得出来点不进去）。
+                let full_h: f32 = items.iter().map(|it| {
                     if it.separator { sep_h } else { item_h }
-                }).sum();
-                let vis_h = content_h + pad_y * 2.0;
+                }).sum::<f32>() + pad_y * 2.0;
+                let vis_h = hit_h;
+                let scroll_max = (full_h - vis_h).max(0.0);
+                // 滚动偏移与命中侧同源（同一个共享原子，`× 100` 编码，口径同 Select）
+                let scroll = (panel_scroll_shared.load(Ordering::Relaxed) as f32 / 100.0)
+                    .clamp(0.0, scroll_max);
                 let radius = Radius::new_with_same(Unit::Px(panel_radius as i32));
 
                 // 面板边框（外层）
@@ -477,8 +625,8 @@ impl Dropdown {
                 // 裁剪到面板可见区域
                 render.push_clip(px as i32, py as i32, pw as u32, vis_h as u32);
 
-                // 逐项渲染菜单项
-                let mut item_y = py + pad_y;
+                // 逐项渲染菜单项（首项顶部减去滚动偏移，超出裁剪窗口的行被 push_clip 裁掉）
+                let mut item_y = py + pad_y - scroll;
                 for (i, item) in items.iter().enumerate() {
                     let h = if item.separator { sep_h } else { item_h };
 
@@ -530,6 +678,18 @@ impl Dropdown {
                 }
 
                 render.pop_clip();
+
+                // 滚动条：仅当内容超过可见高度时绘制（口径同 Select 下拉，提示还有未显示的菜单项）
+                if scroll_max > 0.0 {
+                    let sb_w = 6.0;
+                    let sb_x = px + pw - sb_w - 2.0;
+                    let thumb_h = (vis_h * (vis_h / full_h)).max(16.0);
+                    let thumb_y = py + (scroll / scroll_max) * (vis_h - thumb_h);
+                    let thumb = Rectangle::new(sb_x as i32, thumb_y as i32, sb_w as i32, thumb_h as i32);
+                    let thumb_attr = DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.list_scrollbar_color)));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(thumb, thumb_attr)));
+                }
             });
 
         // 点击检测回调：检测触发器区域和面板区域
@@ -697,10 +857,10 @@ impl Clickable for Dropdown {
 
         // 点击面板区域：命中菜单项
         if self.is_expanded {
-            let (px, py, pw, _ph) = self.panel_rect();
+            let (px, py, pw, _ph) = self.panel_hit_rect();
             if mx >= px && mx <= px + pw && my >= py && my <= py + _ph {
-                // 计算命中的菜单项索引
-                let rel_y = my - py - Self::PANEL_PAD_Y;
+                // 计算命中的菜单项索引（相对内容坐标系：面板顶部 + 内边距 − 滚动偏移，M43·X2）
+                let rel_y = my - py - Self::PANEL_PAD_Y + self.panel_scroll_value();
                 let mut top = 0.0f32;
                 for (_i, item) in self.items.iter().enumerate() {
                     let h = if item.separator { Self::SEP_H } else { Self::ITEM_H };
@@ -761,7 +921,7 @@ impl Hoverable for Dropdown {
             && my >= self.y && my <= self.y + self.height;
 
         let in_panel = if self.is_expanded {
-            let (px, py, pw, ph) = self.panel_rect();
+            let (px, py, pw, ph) = self.panel_hit_rect();
             mx >= px && mx <= px + pw && my >= py && my <= py + ph
         } else {
             false
@@ -780,8 +940,9 @@ impl Hoverable for Dropdown {
 
         // 更新面板内 hover 索引（共享给 Overlay render_fn）
         if self.is_expanded && in_panel {
-            let (_px, py, _pw, _ph) = self.panel_rect();
-            let rel_y = my - py - Self::PANEL_PAD_Y;
+            let (_px, py, _pw, _ph) = self.panel_hit_rect();
+            // 与点击命中同口径：换算回内容坐标系（含滚动偏移）
+            let rel_y = my - py - Self::PANEL_PAD_Y + self.panel_scroll_value();
             let mut top = 0.0f32;
             let mut found = -1i32;
             for (i, item) in self.items.iter().enumerate() {
@@ -1129,5 +1290,192 @@ mod tests {
         // 通过 set_bound_attr 设置 name（BindableWidget 派生宏自动生成）
         assert!(d.set_bound_attr("name", "my_dropdown"));
         assert_eq!(d.name, "my_dropdown");
+    }
+
+    // ===== M43 余项（X1 贴屏 / X2 面板滚动）=====
+
+    /// `n` 项菜单（`command` 暂存于 `shortcut` 字段，与工厂臂 `collect_dropdown_items` 同口径，见 X8）
+    fn dropdown_with_items(n: usize) -> Dropdown {
+        let mut d = Dropdown::new(20.0, 40.0, 120.0, 32.0);
+        d.set_items((0..n).map(|i| {
+            let mut it = ContextMenuItem::leaf(&format!("item{}", i));
+            it.shortcut = Some(format!("cmd{}", i));
+            it
+        }).collect());
+        d
+    }
+
+    /// 只记录「裁剪窗口 + 文本条数」的探针渲染器：钉住 Overlay 的绘制口径，不需要真像素。
+    #[derive(Default)]
+    struct DrawProbe {
+        clips: Vec<(i32, i32, u32, u32)>,
+        texts: usize,
+        shapes: usize,
+    }
+
+    impl Render for DrawProbe {
+        fn draw_shape(&mut self, shape: Shape) {
+            self.shapes += 1;
+            if let Shape::Text(_) = shape {
+                self.texts += 1;
+            }
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, x: i32, y: i32, width: u32, height: u32) {
+            self.clips.push((x, y, width, height));
+        }
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// M43·X2 回归钉子：面板**绘制高必须等于命中矩形高**。
+    ///
+    /// 旧实现在 render_fn 里另按 `items` 全量算高（12 项 = 392px），命中侧用的却是 8 项钳制高
+    /// （264px），第 9 项起「画得出来点不进去」；且没有任何滚动偏移参与绘制。
+    #[test]
+    fn dropdown_panel_draw_height_equals_hit_height() {
+        let mut d = dropdown_with_items(12);
+        d.viewport = (800.0, 600.0);
+        d.show();
+        let entry = d.create_overlay_entry(7);
+        let (px, py, pw, ph) = d.panel_rect();
+
+        let mut probe = DrawProbe::default();
+        (entry.render_fn)(&mut probe);
+
+        assert_eq!(probe.clips.len(), 1, "面板内容应恰好套一层裁剪窗口");
+        let (cx, cy, cw, ch) = probe.clips[0];
+        assert_eq!((cx, cy), (px as i32, py as i32), "裁剪窗口左上角即面板矩形");
+        assert_eq!(cw as f32, pw);
+        assert_eq!(ch as f32, ph, "绘制裁剪高 == 命中矩形高（绘制/命中同源）");
+        assert_eq!(ph, d.panel_visible_height(), "面板高须是钳制后的可见高");
+        // 可见 8 行 + 第 9 行露出的 4px 余量（与 Select 同口径的边界宽容，超出部分被裁剪窗口切掉）；
+        // 关键是**不再按 12 行全量绘制**——旧实现在这里画 12 行、命中矩形只有 8 行。
+        assert!(
+            probe.texts <= Dropdown::MAX_DROPDOWN_ROWS + 1 && probe.texts < 12,
+            "只该画可见窗口内的行，实得 {} 行",
+            probe.texts
+        );
+        assert!(d.panel_needs_scroll(), "12 项内容超出 8 行 ⇒ 该可滚动");
+    }
+
+    /// 收起态快照（Overlay 条目尚未注销时）不得画任何东西。
+    #[test]
+    fn dropdown_collapsed_overlay_draws_nothing() {
+        let d = dropdown_with_items(3);
+        let entry = d.create_overlay_entry(7);
+        let mut probe = DrawProbe::default();
+        (entry.render_fn)(&mut probe);
+        assert_eq!(probe.shapes, 0, "未展开的条目不该绘制任何图形");
+    }
+
+    /// M43·X2：滚动后绘制与命中同步位移 —— 滚两行后首行指向第 3 项，滚到底后末行指向第 12 项。
+    /// 旧实现里第 9–12 项无论怎么滚都点不进去。
+    #[test]
+    fn dropdown_scrolled_click_maps_to_visible_row() {
+        let mut d = dropdown_with_items(12);
+        d.viewport = (800.0, 600.0);
+        d.show();
+        let (px, py, _pw, ph) = d.panel_rect();
+
+        // 未滚动：面板首行 = items[0]（hide_on_click 默认 true ⇒ 这次点击顺带收起）
+        assert!(d.handle_mouse_click(px + 5.0, py + Dropdown::PANEL_PAD_Y + 1.0));
+        assert_eq!(d.take_pending_command(), Some("cmd0".to_string()));
+        assert!(!d.is_expanded);
+
+        // 重新展开须回到顶部，再滚两行 ⇒ 面板首行该指向 items[2]
+        d.show();
+        assert_eq!(d.panel_scroll_value(), 0.0, "展开须回到顶部");
+        assert!(d.scroll_panel_by(2.0 * Dropdown::ITEM_H));
+        assert!(d.handle_mouse_click(px + 5.0, py + Dropdown::PANEL_PAD_Y + 1.0));
+        assert_eq!(d.take_pending_command(), Some("cmd2".to_string()), "滚两行后首行 = 第 3 项");
+
+        // 滚到底：钳制高内的末行该命中最后一项（旧实现里这一行根本不存在于命中矩形）
+        d.show();
+        assert!(d.scroll_panel_by(d.panel_scroll_max()));
+        assert!(d.handle_mouse_click(px + 5.0, py + ph - Dropdown::PANEL_PAD_Y - 1.0));
+        assert_eq!(d.take_pending_command(), Some("cmd11".to_string()), "滚到底后末行 = 第 12 项");
+    }
+
+    /// M43·X1：视口注入后的贴屏行为（纵向翻转、纵向夹取、横向左右移），以及 `(0,0)` 退回一期几何。
+    #[test]
+    fn dropdown_panel_rect_adheres_to_viewport() {
+        let mut d = dropdown_with_items(8);
+        let ph = d.panel_visible_height();
+        assert_eq!(ph, 8.0 * Dropdown::ITEM_H + 2.0 * Dropdown::PANEL_PAD_Y);
+        d.y = 540.0;
+
+        // 未注入视口 ⇒ 逐字退回一期行为（正下方，越界不管），既有单测与早期帧不受影响
+        d.viewport = (0.0, 0.0);
+        assert_eq!(d.panel_rect().1, 540.0 + 32.0 + 2.0);
+
+        // 注入 800×600 ⇒ 下方放不下（574 + 264 > 600）⇒ 翻到触发器上方
+        d.viewport = (800.0, 600.0);
+        assert_eq!(d.panel_rect().1, 540.0 - ph - 2.0);
+
+        // 上下都放不下（窗口只有 100 高）⇒ 夹进可视区（退化到边距值，绝不越界为负）
+        d.viewport = (800.0, 100.0);
+        let clamped_y = d.panel_rect().1;
+        assert!((clamped_y - Dropdown::VIEWPORT_MARGIN).abs() < 0.01, "夹取后 y = {clamped_y}");
+
+        // 横向：右缘越界 ⇒ 左移留边距；左缘越界 ⇒ 右移留边距
+        d.viewport = (800.0, 600.0);
+        d.x = 760.0;
+        assert_eq!(d.panel_rect().0, 800.0 - 120.0 - Dropdown::VIEWPORT_MARGIN);
+        d.x = -30.0;
+        assert_eq!(d.panel_rect().0, Dropdown::VIEWPORT_MARGIN);
+    }
+
+    /// 滚动判据按**高度**而非项数（分割线只占 `SEP_H`），且越界偏移会被夹回并同步共享原子。
+    #[test]
+    fn dropdown_scroll_need_is_height_based() {
+        let mut d = dropdown_with_items(8);
+        assert!(!d.panel_needs_scroll(), "刚好 8 行不必滚动");
+        assert_eq!(d.panel_scroll_max(), 0.0);
+        assert!(!d.scroll_panel_by(30.0), "无可滚内容时不该位移");
+
+        let mut d = dropdown_with_items(12);
+        assert!(d.panel_needs_scroll());
+        assert!(d.panel_scroll_max() > 0.0);
+        // 运行期 `set_items` 缩小内容后旧偏移会越界 ⇒ 夹回上限并写回共享原子
+        d.panel_scroll = 999.0;
+        d.clamp_panel_scroll();
+        assert_eq!(d.panel_scroll, d.panel_scroll_max());
+        assert_eq!((d.panel_scroll * 100.0) as i32, d.panel_scroll_shared.load(Ordering::Relaxed));
+    }
+
+    /// `panel_hit_rect` 是内容坐标系（注册表/ScrollView 转发进来的鼠标 y 已加回 `scroll_offset`），
+    /// `panel_rect` 是屏幕坐标系（Overlay 绘制）。顶层未滚动时两者相同。
+    #[test]
+    fn dropdown_hit_rect_offsets_by_scroll() {
+        let mut d = dropdown_with_items(4);
+        d.viewport = (800.0, 600.0);
+        assert_eq!(d.panel_hit_rect(), d.panel_rect(), "scroll_offset=0 时两矩形逐字相同");
+        d.scroll_offset = 60.0;
+        let (px, py, pw, ph) = d.panel_rect();
+        assert_eq!(d.panel_hit_rect(), (px, py + 60.0, pw, ph), "命中矩形须折算回内容坐标");
     }
 }

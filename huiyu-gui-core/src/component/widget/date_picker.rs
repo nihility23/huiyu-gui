@@ -1197,6 +1197,35 @@ mod tests {
         assert!(!guard.as_any().downcast_ref::<DatePicker>().unwrap().clearable);
     }
 
+    /// M43 顺手核销：右侧图标两属性此前只有字段与渲染、工厂臂没读 ⇒ `.ui` 里的静态写法全不生效。
+    /// 静态（工厂）与运行期（绑定宏 `set_attr`）两条通道都要能把值送到字段上。
+    #[test]
+    fn dsl_icon_and_icon_size_reach_field_via_factory() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(
+            r#"DatePicker { icon: "assets/image/date.png" icon-size: 20px width: 200px height: 36px }"#,
+        );
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0)
+            .expect("DatePicker 应创建成功");
+        let guard = ptr.lock().unwrap();
+        let dp = guard.as_any().downcast_ref::<DatePicker>().unwrap();
+        assert_eq!(dp.icon, "assets/image/date.png", "`icon: \"…\"` 应经工厂臂落字段");
+        assert_eq!(dp.icon_size, 20.0, "`icon-size: 20px` 应经工厂臂落字段（单位折算后）");
+        drop(guard);
+
+        // 未写图标时保持内置 emoji 与默认边长（老项目零行为变化）
+        let plain = parse_layout(r#"DatePicker { width: 200px height: 36px }"#);
+        let plain_layouts = huiyu_gui_ui::tree::locate::locate(&plain);
+        let pptr = crate::component::widget::widget_trait::create_widget(&plain[0], &plain_layouts[0], 1.0)
+            .expect("DatePicker 应创建成功");
+        let pguard = pptr.lock().unwrap();
+        let pdf = pguard.as_any().downcast_ref::<DatePicker>().unwrap();
+        assert!(pdf.icon.is_empty(), "未写 icon 应为空串（画内置 📅）");
+        assert_eq!(pdf.icon_size, 14.0, "未写 icon-size 应仍用默认 14");
+    }
+
     /// M41·R1：选中值是整族最干净的硬缺口（`year`/`month`/`selected_day`/`display_text`
     /// 全为 `#[bind(skip)]`，而工厂只按字面读静态 `year`/`month`/`day`）—— 选完日期后
     /// 任何属性变更引发整树重建，输入框就会清空、浏览月弹回今天。

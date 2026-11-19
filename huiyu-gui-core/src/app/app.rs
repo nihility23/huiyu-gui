@@ -1286,6 +1286,20 @@ impl Application {
             }
             Self::render_dirty_window(windows, window_id).await;
         }
+
+        // advice §39 建议 5：组字 / 提交后把聚焦单行 Input 的光标矩形上报 OS 输入法候选窗，
+        // 使中文候选框跟随光标（此前全仓从未调 `set_ime_cursor_area`，候选窗恒乱飘）。
+        // 锁序 window → widget_registry 与本文件其余站点一致；winit 调用为非阻塞投递，安全。
+        {
+            let windows_read = windows.read().await;
+            let window = windows_read.get(&window_id).cloned();
+            drop(windows_read);
+            if let Some(window) = window {
+                let win = window.lock().unwrap();
+                let mut registry = widget_registry.lock().unwrap();
+                registry.refresh_ime_cursor_area(win.render.as_ref(), &win);
+            }
+        }
     }
 
     /// 处理 Android 软键盘文本回投（`UiMessage::ImeText`）：kind 语义见 event.rs 变体注释。
@@ -2476,6 +2490,9 @@ impl Application {
                                 // 点击可能改变聚焦输入（Input/TextArea/RichEditor），重扫写入
                                 // ime_mode 信号供 Android backend 弹/收软键盘（非 android 零开销）。
                                 registry.update_ime_mode();
+                                // advice §39 建议 5：点击重定位光标后同步上报 OS 输入法候选窗
+                                // （此处 window 与 registry 均已持锁，锁序 window→registry 天然满足）。
+                                registry.refresh_ime_cursor_area(win.render.as_ref(), &win);
                             }
                         }
 

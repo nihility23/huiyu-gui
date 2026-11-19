@@ -224,6 +224,9 @@ impl MyView {
 `perf|callback.cancel` → 再点 ① 仍正常返回；加 `-Reverse` 跑反向对照）。该类取证脚本**不入版本库、验完即删**，
 本文只保留命令形状与读数。
 
+上面这条链的触发者始终是**看门狗**。业务侧想主动感知、主动止损（句柄自查 / 取消时清理 / 自己的超时预算 /
+上一轮现场回传）见下文「回调内的协作式取消（M81）」。
+
 ### 同一份 3s 活儿的两种写法（M72 真机读数）
 
 桌面 release、未设 `HYGUI_PERF`、`HYGUI_CB_DEADLOCK_MS=600000`（看门狗整轮沉默），夹具页同一份
@@ -247,6 +250,101 @@ impl MyView {
 实测（无头 Edge + CDP，夹具页同一份 3000 件 × 1ms 忙等）：桥装之前腿 D 读数 `count=0`；
 装上之后连跑两次都是 `count=1`（`callback.stall_scale: handler=cb_burn view=3 wall=3000ms`），
 而 await 那条回调恒为 0 条。变的只是「事后能看见」，Web 上仍然没有看门狗、也仍然不能中断。
+
+## 回调内的协作式取消（M81）
+
+上一节讲的是**框架侧**的止损：看门狗判死 → 置位令牌 → 丢弃本轮。M81 补的是**业务侧**的那半边：
+让回调体自己能问「我还要不要继续跑」、能在被取消时把现场收拾干净，并且**不必等那个全局阈值**。
+
+入口只有一个模块：`huiyu_gui::core::app::cancellation`（`global_api` 里也有同名转发）。它不是第二套
+取消机制——背后是 M79 那同一个 `Arc<CancelToken>`，看门狗怎么置位，业务就怎么被通知；G4 的预算到点
+也只是把同一块令牌置位一次，于是 `Drop`、`is_cancelled()`、泵的 `select!` 三侧读到同一个事实。
+
+### 四件套
+
+| 能力 | API | 语义 | 触发者 |
+|------|-----|------|--------|
+| 自查 / 等待 | `current_cancel_handle()` → `CancelHandle`（读取项见下文「CancelHandle 的读取项」） | 回调体内取句柄；`None` = 没人打算打断我 | 看门狗判死、`cancel_view_callbacks`、预算到点 |
+| 取消时清理 | `CancelScope::new(closure)` | 本轮**被取消**才执行闭包（正常返回不执行）；`disarm()` 显式放弃 | M79·G2「取消即 drop 本轮 future」 |
+| 超时预算（G4） | `CancelScope::deadline(ms)` / `scope.arm_deadline(ms)` | 本轮活到 `ms` 毫秒就作废；正常走完自动撤预算 | 业务自己（不依赖看门狗阈值） |
+| 现场回传（G5） | `handle.last_cancel()` / `last_phase()` / `rounds()` | **下一轮**开头读「上一轮我断在哪、丢了几条积压、跑了几轮」 | 只读 M83 那条回执队列，peek 不取走 |
+
+### 典型写法
+
+```rust
+use huiyu_gui::core::app::cancellation::{current_cancel_handle, CancelScope};
+
+#[callback]
+async fn on_import(&mut self) {
+    // ① 下一轮开头先回读上一轮的现场，再决定怎么补（G5）
+    if let Some(handle) = current_cancel_handle() {
+        match (handle.last_phase(), handle.rounds()) {
+            (Some("in-callback"), Some(0)) => self.status = "上次第一步就断了，重来".into(),
+            (Some(_), Some(rounds)) => self.status = format!("上次跑了 {rounds} 轮后被打断"),
+            _ => {}
+        }
+    }
+    // ② 登记回滚 + 挂预算：这两件事在正常返回时都静默（结果已生效，回滚反而是破坏）
+    let audit = self.audit.clone();
+    let mut scope = CancelScope::new(move || audit.lock().unwrap().push("导入已回滚".to_string()))
+        .expect("在回调体内一定拿得到");
+    scope.arm_deadline(2_000); // 「这次导入最多值 2 秒」，不用等 18s 的全局判死阈值
+    // ③ 长活儿里在每个让出点自查，尽早收摊而不是干完再被丢弃
+    for chunk in chunks {
+        if current_cancel_handle().is_some_and(|h| h.is_cancelled()) { return; }
+        process(chunk).await;
+    }
+}
+```
+
+`arm_deadline` 是**替换**语义：同一条 scope 上多次调用等于续期，而另一条 scope（或下一轮）挂的预算
+不会被误伤。预算随 `CancelScope` 一起收摊（Drop 里按值 CAS 撤回）——令牌是**按视图复用**的，
+若摘不干净就会把预算漏给同一视图的下一轮，那正是「上一轮的超时误杀这一轮」的事故形态。
+
+### CancelHandle 的读取项
+
+| 读取项 | 类型 | 说明 |
+|--------|------|------|
+| `view_id()` | `ViewId` | 被打断的是哪个视图 |
+| `is_cancelled()` | `bool` | 同步读标志位，不 park（让出点自查用） |
+| `cancelled().await` | `()` | 等到取消发生；丢进 `tokio::select!` 与业务 await 竞速，在**让出点**提前收摊。挂过预算时到点也走这条分支 |
+| `last_cancel()` | `Option<CancelReport>` | 本视图最近一条取消现场（`view_id/handler/phase/rounds/held_ms/queued`） |
+| `last_phase()` / `rounds()` | `Option<&'static str>` / `Option<u64>` | 上面那条的两个常用维度：断在哪一档、当时已跑几轮 |
+
+::: warning 现场回传与 `take_cancel_reports` 是同一条队列
+G5 按 Roadmap 原定的**合并实现**走：不另建一份 per-view 存储（那就得多一套 cap 与淘汰策略），
+句柄直接 peek M83 那条进程级回执队列（cap 32，溢出条数由 `cancel_reports_dropped()` 单独交代）。
+代价是显式的：业务若已经把补偿线索 `take_cancel_reports()` drain 走，`last_cancel()` 就读不到那条现场了。
+:::
+
+### 边界（与看门狗那一节的分工，不夸大）
+
+- **预算到点仍需一个让出点**才真的丢弃本轮：全程不 await 的同步死循环谁都抢占不了（那条路只有
+  `HYGUI_CB_WATCHDOG_ABORT`）。所以预算管的是「await 链太长 / 外部 IO 迟迟不回来」，不是 ② 那种忙等。
+- 本轮被丢弃 ⇒ park **之后**的写入不会发生（park 之前写进视图模型的已经生效）。框架不回滚半成品，
+  回滚是 `CancelScope` 的职责；也因此闭包必须自己保证**幂等且快**——它跑在回调任务的最后一个 poll 上，
+  卡住它就是又一次停摆。
+- `current_cancel_handle()` 只覆盖**回调体**。框架收尾三段（属性/布局重放、数据回灌、补投渲染）在作用域外，
+  那里返回 `None` 是有意设计：它们不是业务代码，不该读到「已取消」。
+- **Web 上预算与自查照样可用**（这是 M81 与 M79 最大的差别）：取消链的等待侧不需要第二条线程，
+  wasm 侧的时间源走 `common::time_compat` + `task::sleep_ms`。Web 缺的是**检测**（看门狗空实现），
+  不是**打断**——业务自己知道「这步值 2 秒」时，那里也照样能止损。
+- `ms = 0` 表示「本轮尽快作废」：内部抬到最小 1ms（`0` 是「未挂预算」的编码，不能同时表示「现在到期」）。
+
+### 常驻门禁与实机取证
+
+| 判据 | 落点 |
+|------|------|
+| 预算到点在**下一个让出点**丢弃本轮（含 cleanup 执行、标志位与预算归零） | `cancel_scope_deadline_voids_the_round_at_the_next_yield_point` |
+| 正常走完自动撤预算 + **按值** CAS 不误摘他人 + 已置位时挂不上 | `cancel_scope_deadline_is_withdrawn_on_normal_completion_and_only_by_value` |
+| 现场回传：按视图过滤、同视图取最近一条、不串台 | `latest_cancel_scene_is_per_view_and_newest_wins` |
+| 句柄 peek 与 `take_cancel_reports` 共用一条队列（drain 之后读不到） | `cancel_handle_reads_the_scene_back_from_the_shared_report_queue` |
+| 清理只在取消时执行、`disarm()` 可显式放弃（G3 原有门禁） | `cancel_scope_fires_cleanup_only_when_cancelled_and_disarm_opts_out` |
+
+实机取证是夹具页 `ac/callback_stress` 的按钮 ⑰ `cb_cancel_scope`：挂 300ms 预算去 await 2s，
+期望本轮在预算到点时被丢弃、审计行由 `CancelScope` 写下（而 park 之后的状态条写入**不会**出现），
+再点一次 ⑰ 则从 `last_phase()/rounds()` 回读到上一条现场。与 ⑭ 的区别是刻意的：⑭ 走的是
+**看门狗判死**那条（需要 `cb-hang` 压低阈值），⑰ 走的是**业务预算**那条（默认档就能点）。
 
 ## 平台差别
 

@@ -87,6 +87,8 @@ async fn on_date_change(&mut self, ev: &Event) {
 | range | 是否为开始/结束范围选择模式 | boolean | true / false | false |
 | clearable | 是否允许清除已选日期（悬停时 📅 变 `×`） | boolean | true / false | false |
 | placeholder | 未选择时输入框的占位文本 | string | — | 「请选择日期」/「选择日期范围」 |
+| icon | 右侧图标的图片路径（如 `assets/image/date.png`）：非空即用图片替换内置 `📅`；与清除按钮 `×` 共用同一槽位，`×` 出现时仍以 `×` 优先 | string | — | 无（内置 `📅`） |
+| icon-size | 上述图片图标的边长（贴着输入框右缘内缩 24px 起画、垂直居中） | length | — | 14px |
 
 ## DatePicker API
 
