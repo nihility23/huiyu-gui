@@ -4511,6 +4511,11 @@ impl WidgetRegistry {
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused {
                         // InputNumber：失焦先把输入解析/钳制/按精度归一化，再据规范化后的文本判断是否变化
+                        // advice §39：归一化前先上屏 IME 合成串，令 changed/cur 与 set_focused 内部收尾同口径，
+                        // 保证随失焦派发的 @change value 含合成串（而非上屏前的空串）。
+                        if input.finalize_ime_preedit(true) {
+                            self.needs_full_render = true;
+                        }
                         if input.is_number {
                             input.normalize_number();
                         }
@@ -4533,6 +4538,10 @@ impl WidgetRegistry {
                 if let Some(textarea) = w.as_any_mut().downcast_mut::<crate::component::widget::textarea::TextArea>() {
                     if textarea.is_focused {
                         // 失焦提交：内容相对聚焦时发生变化则额外派发 @change（Element 语义）
+                        // advice §39：先上屏合成串，令 cur 反映上屏后的全文。
+                        if textarea.finalize_ime_preedit(true) {
+                            self.needs_full_render = true;
+                        }
                         let changed = textarea.text != textarea.text_on_focus;
                         let cur = textarea.text.clone();
                         textarea.set_focused(false);
@@ -4549,6 +4558,10 @@ impl WidgetRegistry {
                 }
                 if let Some(rich) = w.as_any_mut().downcast_mut::<crate::component::widget::rich_text::RichEditor>() {
                     if rich.is_focused {
+                        // advice §39：先上屏合成串，令 cur 反映上屏后的全文。
+                        if rich.finalize_ime_preedit(true) {
+                            self.needs_full_render = true;
+                        }
                         let changed = rich.text != rich.text_on_focus;
                         let cur = rich.plain_text();
                         rich.close_menu();
@@ -9809,6 +9822,12 @@ impl WidgetRegistry {
                         // 回车提交：派发 @confirm（event.value=当前文本）。
                         // 单行输入框不插入换行、文本未改变，故不标脏也不冒泡 @input。
                         if key == "Enter" {
+                            // advice §39：@confirm 派发前先上屏合成串，令 value == 屏幕所见
+                            // （组字态下 Enter 一般被输入法消费、不会走到这里，此为边缘路径兜底）。
+                            if input.finalize_ime_preedit(true) {
+                                self.dirty_widgets.insert(*id);
+                                self.needs_full_render = true;
+                            }
                             events.push(Event::new(EventType::Confirm, *id).with_value(input.text.clone()));
                             continue;
                         }
@@ -10754,7 +10773,7 @@ impl WidgetRegistry {
             if let Ok(w) = widget.lock() {
                 if let Some(input) = w.as_any().downcast_ref::<crate::component::widget::input::Input>() {
                     if let Some(field_name) = self.reverse_bindings.get(id) {
-                        result.push((field_name.clone(), input.text.clone()));
+                        result.push((field_name.clone(), input.model_value_with_preedit()));
                     }
                 } else if let Some(textarea) = w
                     .as_any()
@@ -10781,7 +10800,7 @@ impl WidgetRegistry {
                         };
                         if let Ok(c) = cw.lock() {
                             if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                                result.push((field_name, input.text.clone()));
+                                result.push((field_name, input.model_value_with_preedit()));
                             } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                                 result.push((field_name, ta.text.clone()));
                             } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
@@ -10801,7 +10820,7 @@ impl WidgetRegistry {
                         };
                         if let Ok(c) = cw.lock() {
                             if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                                result.push((field_name, input.text.clone()));
+                                result.push((field_name, input.model_value_with_preedit()));
                             } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                                 result.push((field_name, ta.text.clone()));
                             } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
@@ -10821,7 +10840,7 @@ impl WidgetRegistry {
                         };
                         if let Ok(c) = cw.lock() {
                             if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                                result.push((field_name, input.text.clone()));
+                                result.push((field_name, input.model_value_with_preedit()));
                             } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                                 result.push((field_name, ta.text.clone()));
                             } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {
@@ -10841,7 +10860,7 @@ impl WidgetRegistry {
                         };
                         if let Ok(c) = cw.lock() {
                             if let Some(input) = c.as_any().downcast_ref::<crate::component::widget::input::Input>() {
-                                result.push((field_name, input.text.clone()));
+                                result.push((field_name, input.model_value_with_preedit()));
                             } else if let Some(ta) = c.as_any().downcast_ref::<crate::component::widget::textarea::TextArea>() {
                                 result.push((field_name, ta.text.clone()));
                             } else if let Some(cb) = c.as_any().downcast_ref::<crate::component::widget::check_box::CheckBox>() {

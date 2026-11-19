@@ -593,11 +593,48 @@ impl Input {
         self.ime_preedit = preedit;
     }
 
+    /// advice §39 回写兜底：widget→model 读取时，若仍有未上屏的合成串，返回
+    /// `text` 在光标处插入 `ime_preedit` 后的值；无合成串时返回 `text` 本身。
+    ///
+    /// 失焦上屏（[`Input::finalize_ime_preedit`]）是主修法；本方法覆盖「未走失焦即回写」的
+    /// 遗漏路径，保证回调读到的模型至少不丢正在组字的字符（屏幕上看到的 == 回调拿到的）。
+    pub fn model_value_with_preedit(&self) -> String {
+        match self.ime_preedit.as_deref() {
+            Some(p) if !p.is_empty() => {
+                let byte_idx = self.char_index_to_byte(self.cursor.min(self.text.chars().count()));
+                let mut s = self.text.clone();
+                s.insert_str(byte_idx, p);
+                s
+            }
+            _ => self.text.clone(),
+        }
+    }
+
     pub fn commit_ime_text(&mut self, text: &str) {
         for c in text.chars() {
             self.insert_char(c);
         }
         self.ime_preedit = None;
+    }
+
+    /// advice §39：失焦 / 回调派发前对 IME 合成串（preedit）做收尾。
+    ///
+    /// `commit == true` 时把合成串按光标位置落进 `text`（走 [`Input::insert_char`]，天然受
+    /// readonly / maxlength / 数字模式约束），再置空 preedit；`commit == false` 只丢弃合成串。
+    /// 无论哪种，只要此前存在非空合成串就返回 `true`（调用方据此标脏 / 重绘）。
+    ///
+    /// 幂等：`take()` 使重复调用第二次即空转，故 [`Input::set_focused`] 与各失焦站点可安全叠加。
+    pub fn finalize_ime_preedit(&mut self, commit: bool) -> bool {
+        let preedit = match self.ime_preedit.take() {
+            Some(p) if !p.is_empty() => p,
+            _ => return false,
+        };
+        if commit {
+            for c in preedit.chars() {
+                self.insert_char(c);
+            }
+        }
+        true
     }
 
     pub fn set_cursor_from_click(&mut self, click_x: f32, render: &dyn huiyu_gui_graphics::render::Render) {
@@ -1189,7 +1226,11 @@ impl Input {
             render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(sel_rect, sel_draw_attr)));
         }
 
-        if self.text.is_empty() && self.ime_preedit.is_none() {
+        // advice §39：合成串只在「有焦点」时才算可见（失焦已在 set_focused 里上屏/清空，
+        // 此处再以 is_focused 兜底，杜绝「无焦点 + 有 preedit」的灰字幽灵）。
+        let visible_preedit = self.is_focused
+            && self.ime_preedit.as_deref().map_or(false, |p| !p.is_empty());
+        if self.text.is_empty() && !visible_preedit {
             let placeholder_y = self.y + (self.height - self.placeholder_font_size) / 2.0;
             let font = Font::new(self.placeholder_font_family.clone(), self.placeholder_font_size);
             let mut text = Text::new(text_x as i32, placeholder_y as i32, self.placeholder.clone());
@@ -1216,16 +1257,20 @@ impl Input {
                 .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fg_color)))
                 .clip_mask(clip_rect.clone());
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-            
-            if let Some(ref preedit) = self.ime_preedit {
-                let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
-                let cursor_text_x = text_x + render.get_text_width(&text_before_cursor, self.font_size);
-                let mut preedit_text = Text::new(cursor_text_x as i32, text_y as i32, preedit.clone());
-                preedit_text.font = font;
-                let preedit_draw_attr = DrawAttr::new()
-                    .fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(200, 200, 200))))
-                    .clip_mask(clip_rect);
-                render.draw_shape(Shape::Text(ShapeAttr(preedit_text, preedit_draw_attr)));
+
+            if visible_preedit {
+                if let Some(ref preedit) = self.ime_preedit {
+                    let text_before_cursor: String = self.text.chars().take(self.cursor).collect();
+                    let cursor_text_x = text_x + render.get_text_width(&text_before_cursor, self.font_size);
+                    let mut preedit_text = Text::new(cursor_text_x as i32, text_y as i32, preedit.clone());
+                    preedit_text.font = font;
+                    // advice §39：合成串不再复用 placeholder 灰（旧值 #C8C8C8 与占位符同色系，
+                    // 会被误读成「没输入」），改用正文色绘制，语义上与已上屏文本一致。
+                    let preedit_draw_attr = DrawAttr::new()
+                        .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fg_color)))
+                        .clip_mask(clip_rect);
+                    render.draw_shape(Shape::Text(ShapeAttr(preedit_text, preedit_draw_attr)));
+                }
             }
         }
 
@@ -1502,6 +1547,9 @@ impl Input {
             self.cursor_visible.set(true);
             self.cursor_blink_counter.set(0);
         } else {
+            // advice §39：失焦先上屏——把残留的 IME 合成串落进 text，避免「灰字幽灵 + 模型为空」。
+            // 各失焦站点（registry / 容器 clear_input_focus）均经本函数收口，故在此统一处理即可全覆盖。
+            self.finalize_ime_preedit(true);
             // 失焦时隐藏光标
             self.cursor_visible.set(false);
         }
@@ -2034,5 +2082,52 @@ mod tests {
         let bound = vec!["show-password".to_string()];
         let st2 = inp.runtime_state_snapshot(&bound).unwrap();
         assert!(st2.downcast_ref::<InputRuntimeState>().unwrap().password_revealed.is_none());
+    }
+
+    /// advice §39：失焦必须把 IME 合成串上屏并清空 `ime_preedit`，且 `text` 含该串
+    /// （判住「灰字残留 + 模型为空」这一必现缺陷）。
+    #[test]
+    fn blur_commits_ime_preedit_into_text() {
+        let mut inp = line_input("", 0.0, 10.0);
+        inp.set_focused(true);
+        inp.ime_preedit = Some("拼".to_string());
+        // 组字态：模型口径（回写兜底）已含合成串
+        assert_eq!(inp.model_value_with_preedit(), "拼");
+        // 失焦：合成串落进 text 且置空
+        inp.set_focused(false);
+        assert!(inp.ime_preedit.is_none(), "失焦后 ime_preedit 必须已上屏且为 None");
+        assert_eq!(inp.text, "拼", "失焦后 text 必须含该合成串");
+        // 无合成串时幂等：再次收尾不改文本、返回 false
+        assert!(!inp.finalize_ime_preedit(true));
+        assert_eq!(inp.text, "拼");
+    }
+
+    /// advice §39：`finalize_ime_preedit(commit=false)` 只丢弃合成串、不上屏；`commit=true` 追加到光标处。
+    #[test]
+    fn finalize_ime_preedit_commit_and_discard() {
+        let mut a = line_input("ab", 0.0, 10.0);
+        a.cursor = 1;
+        a.ime_preedit = Some("X".to_string());
+        assert!(a.finalize_ime_preedit(false), "曾有非空合成串应返回 true");
+        assert_eq!(a.text, "ab", "commit=false 不上屏");
+        assert!(a.ime_preedit.is_none());
+
+        let mut b = line_input("ab", 0.0, 10.0);
+        b.cursor = 1;
+        b.ime_preedit = Some("X".to_string());
+        assert!(b.finalize_ime_preedit(true));
+        assert_eq!(b.text, "aXb", "commit=true 应按光标位置落进 text");
+        assert!(b.ime_preedit.is_none());
+    }
+
+    /// advice §39：`model_value_with_preedit` 在光标处拼入合成串，无合成串时等价 `text`。
+    #[test]
+    fn model_value_with_preedit_inserts_at_caret() {
+        let mut inp = line_input("hello", 0.0, 10.0);
+        inp.cursor = 2;
+        inp.ime_preedit = Some("世界".to_string());
+        assert_eq!(inp.model_value_with_preedit(), "he世界llo");
+        inp.ime_preedit = None;
+        assert_eq!(inp.model_value_with_preedit(), "hello");
     }
 }

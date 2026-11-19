@@ -3675,6 +3675,25 @@ impl WidgetFactory {
 
             overlays_after = Self::collect_overlay_handles(&widget_registry);
             tracing::debug!("Widget registry size: {}", widget_registry.len());
+
+            // advice §41（框架侧建议 1）：诊断埋点。整树重建（resize/热重载/导航）若把带
+            // `hidden: {{表达式}}` 等布局绑定的组件树以**未解析表达式**形态原样重建，
+            // `is_hidden_component` 判不出隐藏 ⇒ 互斥分支同显。此处统计「登记进 layout_bindings
+            // 的布局绑定数」与「重建输入树里仍为未解析表达式的条数」，不等即 `warn!`，
+            // 直接暴露被漏掉的属性类别与漏重放的重建路径。release 构建编译期裁剪、零开销。
+            #[cfg(debug_assertions)]
+            {
+                let (registered, unresolved) =
+                    Self::tally_unresolved_layout_bindings(components, &view_info.layout_bindings);
+                if unresolved > 0 {
+                    tracing::warn!(
+                        "advice §41: view={} 整树重建后仍有 {}/{} 条布局绑定未解析回具体值\
+                         （组件树里仍为表达式）：若含 hidden，互斥分支可能在此轮重建后同显，\
+                         说明该重建路径未复用 apply_layout_bindings 的 RE-SYNC 清单（resize 应在 locate 前调 resolve_layout_bindings_for_rebuild）",
+                        view_id, unresolved, registered
+                    );
+                }
+            }
         }
         // 释放 VIEW_REGISTRY 写锁后再同步 Html 叠加层：sync 内部会重新取读锁，若仍持写锁则自死锁。
         // 建树与 resize（handle_window_resize 内部调本函数）两条路径都经此处，故统一挂钩；幂等。
@@ -4714,6 +4733,97 @@ impl WidgetFactory {
                 Self::substitute_layout_attrs(&mut c.children, resolved);
             }
         }
+    }
+
+    /// advice §41（框架侧建议 1 + 2）：为「直接走 [`Self::build_widgets_for_view_sync`]、
+    /// 不经过 [`Self::apply_layout_bindings`]」的整树重建路径（典型即窗口最小化→还原的 resize）
+    /// 就地补齐布局绑定。
+    ///
+    /// 根因：`hidden: {{表达式}}` 折叠/登记后，在 `view_info.components` 里仍是**未解析的
+    /// `Expression`**；只有 [`Self::apply_layout_bindings`] 会把它「解析 → [`Self::substitute_layout_attrs`]
+    /// 写回具体值」再重排。而 [`super::super::app::app::Application::handle_window_resize`] 出于常驻层
+    /// 按窗门控（不同锚定口径）的考虑，自己 `locate_with_size` + `build_widgets_for_view_sync`，
+    /// **从不重放这条布局通道**——于是 resize 后 `is_hidden_component` 对未解析 `Expression` 返
+    /// `false`，互斥分支（如四张 `hidden: {{appt_tab != N}}` 的表）整屏同显。
+    ///
+    /// 本函数严格复用与 `apply_layout_bindings` 阶段 2/3 **同一张 `layout_bindings`、同一个求值出口
+    /// [`Self::eval_binding_expr`]、同一个 [`Self::substitute_layout_attrs`]**（即建议 2「两处共用一套
+    /// RE-SYNC 清单」），把传入的 `components` 就地烘成具体布局值。调用点务必在 `locate_with_size`
+    /// **之前**：隐藏件在几何计算阶段即被截断为零尺寸，无需二次整树重建。
+    ///
+    /// 视图锁被在途回调持着时返回 `false`（本轮维持传入原样）——与 [`Self::lock_for_resync`] 同口径的
+    /// 非阻塞 `try_lock`，绝不在 resize 热路径 park。无布局绑定的视图直接返回 `true`（无需解析）。
+    pub fn resolve_layout_bindings_for_rebuild(view_id: ViewId, components: &mut Vec<Component>) -> bool {
+        let (view_ref, layout_bindings) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            match registry.get(view_id) {
+                Some(vi) => (vi.view_ref.clone(), vi.layout_bindings.clone()),
+                None => return true,
+            }
+        };
+        if layout_bindings.is_empty() {
+            return true;
+        }
+        let Some(view_ref) = view_ref else { return true };
+        let Some(v) = Self::lock_for_resync(&view_ref) else {
+            // 建议 1（诊断埋点）：登记了 hidden 却因视图锁占用而本轮无法重放 → debug 构建下告警，
+            // 把「重建跳过了布局绑定重放」这一缺口直接暴露出来（release 零开销）。
+            #[cfg(debug_assertions)]
+            if layout_bindings.values().any(|attrs| attrs.iter().any(|(k, _)| k == "hidden")) {
+                tracing::warn!(
+                    "advice §41: view={} resize 重建前解析布局绑定失败（视图锁被在途回调占用）：\
+                     已登记 hidden 布局绑定但本轮未能重放，互斥分支可能在还原后同显，将由下一轮回调收尾补重放",
+                    view_id
+                );
+            }
+            return false;
+        };
+        let mut resolved: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        for (id, attrs) in &layout_bindings {
+            for (attr_name, expr) in attrs {
+                if let Some(val) = Self::eval_binding_expr(&v, expr) {
+                    resolved.entry(*id).or_default().push((attr_name.clone(), val));
+                }
+            }
+        }
+        drop(v);
+        Self::substitute_layout_attrs(components, &resolved);
+        true
+    }
+
+    /// advice §41（框架侧建议 1）：统计「重建输入组件树里登记进 `layout_bindings` 的布局绑定数」
+    /// 与「其中仍为未解析表达式（`Expression`/`Interpolation`）的那些」，返回 `(登记数, 未解析数)`。
+    /// 二者不等即说明本轮整树重建没有把这些布局绑定解析回具体值（漏掉属性类别的直接信号），
+    /// 由调用方据此发 `warn!`。`find` 按 id 深度优先命中首个含该属性名的组件，O(树)，仅 debug 构建使用。
+    fn tally_unresolved_layout_bindings(
+        components: &[Component],
+        layout_bindings: &HashMap<u64, Vec<(String, String)>>,
+    ) -> (usize, usize) {
+        fn find_attr<'a>(comps: &'a [Component], id: u64, name: &str) -> Option<&'a AttrValue> {
+            for c in comps {
+                if c.id == id {
+                    if let Some(v) = c.attributes.get(name) {
+                        return Some(v);
+                    }
+                }
+                if let Some(v) = find_attr(&c.children, id, name) {
+                    return Some(v);
+                }
+            }
+            None
+        }
+        let mut registered = 0usize;
+        let mut unresolved = 0usize;
+        for (id, attrs) in layout_bindings {
+            for (name, _) in attrs {
+                registered += 1;
+                match find_attr(components, *id, name) {
+                    Some(AttrValue::Expression(_)) | Some(AttrValue::Interpolation(_)) => unresolved += 1,
+                    _ => {}
+                }
+            }
+        }
+        (registered, unresolved)
     }
 
     // ========== 条件分支指令 if / else-if / else（构建期折叠） ==========
@@ -7962,7 +8072,122 @@ mod rebuild_resync_tests {
             "锁释放后应立刻可读（延后的一轮就能把回注补做完）"
         );
     }
+
+    /// advice §41（框架侧建议 3）：最小化→还原（resize）稳定复现 + 修复断言。
+    ///
+    /// 场景（预约登记页四张互斥表）：`VLayout` 下 4 张 `Table`，各挂
+    /// `hidden: {{appt_tab != N}}`（`AttrValue::Expression`）。真实 `build_widgets_recursive`
+    /// 会把这些 hidden 分流登记进 `layout_bindings`（组件树里仍是未解析 `Expression`）。
+    ///
+    /// - **复现（改造前的 resize 行为）**：直接把仍为表达式的组件树交 locate/重建而不解析
+    ///   布局绑定 ⇒ `is_hidden_component` 对 `Expression` 一律判「不隐藏」⇒ 4 张表同显（本用例断言）。
+    /// - **修复（改造后 `resolve_layout_bindings_for_rebuild` 的实质）**：在 locate 前按当前模型
+    ///   走与 `apply_layout_bindings` 同一出口解析、`substitute_layout_attrs` 写回具体值 ⇒
+    ///   `appt_tab=2` 时只有第 3 张（`!=2` 为假）可见，其余 3 张隐藏。
+    #[test]
+    fn resize_rebuild_must_resolve_exclusive_hidden_or_all_four_show() {
+        use huiyu_gui_ui::tree::locate::is_hidden_component;
+
+        // 4 张互斥表：hidden = "appt_tab != N"（表达式原文）。
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 1;
+        for n in 0..4u64 {
+            let mut t = Component::new("Table".to_string());
+            t.id = 10 + n;
+            t.attributes.insert(
+                "hidden".to_string(),
+                AttrValue::Expression(format!("appt_tab != {}", n)),
+            );
+            root.children.push(t);
+        }
+        let comps = vec![root];
+
+        // 真实登记：走 build_widgets_recursive，捕获 layout_bindings。布局树须与组件树同形
+        // （root 携带 4 张子表布局），否则主递归按 `layout.children` 下探时子表不入选、
+        // hidden 便不会进 layout_bindings。
+        let table_layouts: Vec<LayoutResult> = (10u64..14)
+            .map(|id| LayoutResult {
+                id,
+                name: "Table".to_string(),
+                x: 0.0,
+                y: 0.0,
+                width: 400.0,
+                height: 100.0,
+                children: Vec::new(),
+            })
+            .collect();
+        let layouts = vec![LayoutResult {
+            id: 1,
+            name: "VLayout".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 400.0,
+            children: table_layouts,
+        }];
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        WidgetFactory::build_widgets_recursive(
+            &comps, &layouts, &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(), None,
+        );
+
+        // 4 支的 hidden 都应进 layout_bindings（唯一真源），且不得留在 attr_bindings。
+        for n in 0..4u64 {
+            let id = 10 + n;
+            assert!(
+                layout_bindings.get(&id).map(|v| v.iter().any(|(k, _)| k == "hidden")).unwrap_or(false),
+                "id={id} 的 hidden 应分流进 layout_bindings"
+            );
+            assert!(
+                !attr_bindings.get(&id).map(|v| v.iter().any(|(k, _)| k == "hidden")).unwrap_or(false),
+                "id={id} 的 hidden 不应留在 attr_bindings"
+            );
+        }
+
+        // 复现改造前 resize：直接按未解析的原始树判定，四张表全可见。
+        let visible_without_resolve = comps[0].children.iter().filter(|t| !is_hidden_component(t)).count();
+        assert_eq!(
+            visible_without_resolve, 4,
+            "改造前 resize 跳过布局绑定重放 ⇒ is_hidden_component 对 Expression 判不出 ⇒ 4 表同显（缺陷复现）"
+        );
+
+        // 修复：按当前模型 appt_tab=2，用生产同一出口解析 layout_bindings 里的 hidden，再 substitute 写回。
+        let fields: HashMap<String, String> = [("appt_tab".to_string(), "2".to_string())].into_iter().collect();
+        let get = |n: &str| -> Option<String> { fields.get(n).cloned() };
+        let mut resolved: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        for (id, attrs) in &layout_bindings {
+            for (attr_name, expr) in attrs {
+                if attr_name != "hidden" {
+                    continue;
+                }
+                let (out, diag) = huiyu_gui_ui::tree::interp::render_template(expr, &get);
+                if diag.is_none() {
+                    resolved.entry(*id).or_default().push((attr_name.clone(), out));
+                }
+            }
+        }
+        let mut fixed = comps.clone();
+        WidgetFactory::substitute_layout_attrs(&mut fixed, &resolved);
+
+        let visible_after_resolve: Vec<u64> = fixed[0].children.iter()
+            .filter(|t| !is_hidden_component(t))
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(
+            visible_after_resolve,
+            vec![12u64],
+            "appt_tab=2 时仅 id=12（appt_tab != 2 为假）应可见，其余三张必须隐藏"
+        );
+    }
 }
+
 
 /// Table `height: wrap_content` 的行数回写：数据回填后由 [`WidgetFactory::set_table_row_count`]
 /// 把实际行数写进组件属性树（`item-count`），供 locate 测算内容高度。
