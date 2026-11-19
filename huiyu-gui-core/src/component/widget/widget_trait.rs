@@ -903,6 +903,10 @@ pub struct WidgetRegistry {
     /// Tab 遍历起点、通用焦点环绘制与浮层焦点归还。写入点：Tab 遍历、[`Self::clear_base_layer_focus_and_hover`]
     /// 末尾归位、鼠标点击后经 [`Self::focus_id_hit_in_chain`] 按几何命中回填。
     focused_id: Option<u64>,
+    /// **焦点来源旗标**（advice §42）：`true` = 最近一次聚焦来自键盘遍历（Tab/Shift-Tab），`false` =
+    /// 指针路径（鼠标命中回填、模态归还）或当前无焦点。通用焦点环只认键盘来源（`focus-visible` 语义）：
+    /// 鼠标点一下表行内链接就把整张表圈上 2px 蓝框，是业务侧反复反馈的「多余的蓝色方框」。
+    focus_from_keyboard: bool,
     /// M33·K2 模态焦点域栈：浮层（Dialog/Drawer/FloatLayout）打开时压入一帧，记录打开前焦点
     /// 与该浮层的可聚焦件作用域；Tab 遍历在栈非空时**封闭**于栈顶作用域、关闭时**归还** opener 焦点。
     /// 用栈天然支持嵌套（两层 Dialog 各压各弹）。
@@ -1319,6 +1323,8 @@ impl WidgetRegistry {
         match Self::advance_focus(&chain, prev, forward) {
             Some(nid) => {
                 self.focused_id = Some(nid);
+                // 键盘遍历：通用焦点环的来源判据（指针路径一律 false，见 advice §42）。
+                self.focus_from_keyboard = true;
                 self.set_widget_focused_state(nid, true);
                 self.dirty_widgets.insert(nid);
                 if let Some(p) = prev {
@@ -1329,6 +1335,7 @@ impl WidgetRegistry {
             }
             None => {
                 self.focused_id = None;
+                self.focus_from_keyboard = false;
             }
         }
         events
@@ -1371,8 +1378,17 @@ impl WidgetRegistry {
 
     /// 绘制通用焦点环：对 `focused_id` 件矩形画一圈 2px 圆角描边（走主题色 `focus_ring_color`，不硬编码）。
     /// 仅对「无自带焦点态」的件（[`needs_generic_focus_ring`]）画；文本/下拉类件自绘聚焦边界，跳过避免双框。
-    /// 由 `render_overlays` 末尾调用，故恒压在最上层（含浮层内焦点件）。
+    /// 由 `render_overlays` 末尾调用，故在无浮层时压在最上层；**有模态帧在场时只画栈顶聚焦域内的件**
+    /// （背景件已被遮罩压暗，再画环就是「遮罩压不暗环」的假象，advice §42）。
     pub fn render_focus_ring(&self, render: &mut dyn Render) {
+        let modal_scope = self.modal_stack.last().map(|f| f.scope_ids.as_slice());
+        if !crate::component::widget::focus_util::focus_ring_should_draw(
+            self.focus_from_keyboard,
+            self.focused_id,
+            modal_scope,
+        ) {
+            return;
+        }
         let id = match self.focused_id {
             Some(id) => id,
             None => return,
@@ -1438,6 +1454,8 @@ impl WidgetRegistry {
         let Some(frame) = self.modal_stack.pop() else {
             return false;
         };
+        // 归还的焦点不是键盘路径产生的 ⇒ 不画焦点环（与鼠标点击同口径，advice §42）。
+        self.focus_from_keyboard = false;
         match frame.opener_focus {
             Some(id) if self.widgets.contains_key(&id) => {
                 self.focused_id = Some(id);
@@ -1620,6 +1638,7 @@ impl WidgetRegistry {
             badge_mark_widget_ids: RefCell::new(Vec::new()),
             focus_source: Vec::new(),
             focused_id: None,
+            focus_from_keyboard: false,
             modal_stack: Vec::new(),
             host_scope: None,
             last_press_host: None,
@@ -6601,7 +6620,15 @@ impl WidgetRegistry {
 
         // M33·K1 鼠标命中可聚焦件 → 中心焦点指针跟随该件，使随后 Tab 从此件续遍历；
         // 落在非可聚焦件/空白处 → 归 None（开头清焦点已置 None，此处按几何命中回填）。
+        // 指针来源不画焦点环（`focus-visible`，advice §42）。此处 `focused_id` 已被本趟入口的
+        // `clear_base_layer_focus_and_hover` 置空，故「上一帧屏幕上可能有环」只能以旗标本身判定；
+        // 有则整帧重绘，否则那圈 2px 描边（画在件矩形之外）会滞留在帧缓冲里。
+        let ring_was_visible = self.focus_from_keyboard;
         self.focused_id = self.focus_id_hit_in_chain(x, y);
+        self.focus_from_keyboard = false;
+        if ring_was_visible {
+            self.needs_full_render = true;
+        }
 
         // M33·K2 模态协调（末尾）：本次点击若直接隐了浮层（mask/× 点击 → `dialog.hide()` 使 is_visible=false），
         // 此处弹帧并归还 opener 焦点（覆盖上方几何回填）。

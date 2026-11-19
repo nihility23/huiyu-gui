@@ -50,6 +50,33 @@ pub fn needs_generic_focus_ring(tag: &str) -> bool {
     !matches!(tag, "Input" | "TextArea" | "RichEditor" | "Code" | "Select")
 }
 
+/// 通用焦点环是否应绘制（advice §42 框架侧修复）：两道与门。
+///
+/// - **来源必须是键盘**（即 `focus-visible` 语义）：鼠标按下会把中心焦点指针跟随到被点件
+///   （`focus_id_hit_in_chain`），若照旧画环，「点一下表行」就会把整张 `Table` 圈上 2px 蓝框——
+///   设计稿没有这种外框，业务侧反复反馈为「多余的蓝色方框」；
+/// - **模态在场时只允许栈顶聚焦域内的件**：`Dialog`/`Drawer`/`FloatLayout` 打开后背景件已被遮罩
+///   压暗，而焦点环绘于 overlay 末层、遮罩压不暗它，屏幕上就多出一个与设计无关的蓝矩形。
+///
+/// `modal_scope`：`None` = 当前无模态帧；`Some(ids)` = 栈顶帧的可聚焦件 id 集合（可为空，
+/// 空即「模态期间一律不画」）。纯函数，运行期与单测共用同一口径。
+pub fn focus_ring_should_draw(
+    focus_from_keyboard: bool,
+    focused: Option<u64>,
+    modal_scope: Option<&[u64]>,
+) -> bool {
+    if !focus_from_keyboard {
+        return false;
+    }
+    let Some(id) = focused else {
+        return false;
+    };
+    match modal_scope {
+        None => true,
+        Some(scope) => scope.contains(&id),
+    }
+}
+
 /// 「放行 Tab 做缩进」的文本编辑件：聚焦于这些件时，Tab 键应交回组件本身（插缩进/制表符），
 /// 而非触发焦点遍历。单行 `Input` 不在此列（其 Tab 语义为「移到下一焦点件」）。
 pub fn eats_tab_for_indent_tag(tag: &str) -> bool {
@@ -102,6 +129,26 @@ mod tests {
         }
         // 非可聚焦件：不画环。
         assert!(!needs_generic_focus_ring("Label"));
+    }
+
+    #[test]
+    fn focus_ring_needs_keyboard_origin() {
+        // 鼠标来源（含「点表行把焦点丢给整表」）：不画环。
+        assert!(!focus_ring_should_draw(false, Some(7), None));
+        // 键盘来源、无模态：画。
+        assert!(focus_ring_should_draw(true, Some(7), None));
+        // 无焦点：不画。
+        assert!(!focus_ring_should_draw(true, None, None));
+    }
+
+    #[test]
+    fn focus_ring_is_trapped_by_modal_scope() {
+        let scope = [7u64, 9];
+        // 模态在场：栈顶作用域内的件照画，背景件不画（遮罩压不暗环 = 屏幕上多出蓝矩形）。
+        assert!(focus_ring_should_draw(true, Some(7), Some(&scope)));
+        assert!(!focus_ring_should_draw(true, Some(42), Some(&scope)));
+        // 作用域为空（宿主未登记可聚焦内部件）：模态期间一律不画。
+        assert!(!focus_ring_should_draw(true, Some(7), Some(&[])));
     }
 
     #[test]
