@@ -637,6 +637,27 @@ impl Input {
         true
     }
 
+    /// advice §39 建议 5：返回当前光标（含 IME 合成串右缘）在**窗口逻辑坐标**下的矩形
+    /// `(x, y, w, h)`，供上报 OS 输入法候选窗定位（`set_ime_cursor_area`）。
+    ///
+    /// 几何口径与 [`Input::render_cursor`] 逐字一致——同一处光标的绘制位即候选窗锚点：
+    /// 文本原点减去横向滚动，加上光标前缀宽，再叠上正在组字的 preedit 宽（候选窗应贴在合成串之后）。
+    pub fn ime_cursor_area(&self, render: &dyn huiyu_gui_graphics::render::Render) -> (f32, f32, f32, f32) {
+        let border_width = 1.0f32;
+        let text_x = self.x + self.padding_left + border_width - self.scroll_offset;
+        let mut cursor_x = if self.text.is_empty() {
+            text_x
+        } else {
+            text_x + render.get_text_width(&self.display_before_cursor(self.cursor), self.font_size)
+        };
+        if let Some(ref preedit) = self.ime_preedit {
+            cursor_x += render.get_text_width(preedit, self.font_size);
+        }
+        let y = self.y + self.padding_top;
+        let h = (self.height - self.padding_top - self.padding_bottom).max(1.0);
+        (cursor_x, y, 2.0, h)
+    }
+
     pub fn set_cursor_from_click(&mut self, click_x: f32, render: &dyn huiyu_gui_graphics::render::Render) {
         let border_width = 1.0f32;
         let text_start_x = self.x + self.padding_left + border_width;

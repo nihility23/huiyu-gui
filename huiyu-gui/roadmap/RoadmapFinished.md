@@ -3124,7 +3124,7 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 | **D1** DSL 与 catalog 登记 | ✅ 已交付 | `catalog.rs:98` `pair("Dropdown", &["disabled","hide-on-click","icon","label","name","placement","size","split","trigger"])`（字母序）；`:237` `RESERVED_TAGS` 含 `"DropdownItem"`；`:212` Overlay 类表；`:295` `Category::Navigation`；`:309-310` `EVENTS` `"Dropdown" => &["click","command","visible-change"]`；`:538` 中文名「下拉菜单 Dropdown」 |
 | **D2** 结构体与工厂臂 | ✅ 已交付 | `component/widget/dropdown.rs`（1134 行，`#[derive(BindableWidget)]` + `set_bound_attr` + `widget_common_attr` 兜底）；工厂臂 `widget_trait.rs:18293` `"Dropdown" =>`（`size` 预设高度 40/32/24）+ `:18433` `collect_dropdown_items`（仿 `collect_speed_dial_items`）；结构性子件白名单 `widget_factory.rs:6244` / `:6603`，渲染与递归旁路 `:6493` / `:6924` |
 | **D3** 主体渲染与触发交互 | ✅ 已交付 | `render_trigger`（主题四态底色 + 1px 边 + `split` 竖线 + icon + label + `▼`）；`impl Clickable::handle_mouse_click`（禁用返 false、`split` 主区返 false 让 `@click` 冒泡、箭头区 toggle、命中项派发、点外收起）；`impl Hoverable` + `update_hover_debounce`（150ms 双向防抖，与 ContextMenu 子面板同参数） |
-| **D4** 菜单面板 Overlay | ⚠ **半成品** | `create_overlay_entry`（展开注册 / 收起注销，Select 同款按需路径；命中与收起派发 `widget_trait.rs:4837` / `:5288` / `:6092`）已交付；**贴屏翻转未做**、**限高只做一半** ⇒ 见下偏差 ①② |
+| **D4** 菜单面板 Overlay | ✅ **余项已核销**（2026-11-18） | `create_overlay_entry`（展开注册 / 收起注销，Select 同款按需路径；命中与收起派发 `widget_trait.rs:4837` / `:5288` / `:6092`）已交付；**贴屏翻转未做**、**限高只做一半** ⇒ 见下偏差 ①②（两条均已在「余项核销」章关闭） |
 | **D5** 事件派发与 ScrollView 内嵌 | ✅ 已交付 | `event/event.rs:201-204` 新增 `Command` / `VisibleChange` 变体 + `:275-276` `from_str` 登记 `"command"` / `"visiblechange"|"visible-change"`；`scrollview.rs:1637` `"Dropdown" |` 交互白名单 + `:3290-3321` 内嵌点击与 `@command` / `@visible-change` 派发；`locate.rs:2953` Dropdown `wrap_content` 分支 |
 | **D6** 命令式 API | ✅ 已交付 | 组件侧 `set_items` / `add_item(item)` / `add_separator` / `item_count` / `show` / `hide` / `toggle` / `is_expanded`；registry 侧 `widget_trait.rs:13548-13623`（`find_dropdown_by_name` / `show_dropdown` / `hide_dropdown` / `toggle_dropdown`）→ `widget_factory.rs:1437-1462` `*_by_name` → `global_api.rs:441-456` 门面 |
 | **D7④** 文档 | ✅ 已交付 | `documents/dropdown.md`（159 行）+ `SUMMARY.md` 条目 + `select.md` / `context_menu.md` / `speed_dial.md` / `menu_bar.md` 四处交叉引用（属性名与签名两处与源码不一致 ⇒ 见偏差 ③⑥） |
@@ -3135,7 +3135,7 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 | 判据 | 状态 | 依据 |
 |---|---|---|
 | 1 `@command` 携带 command 值 | ⚠ 实现已交付、**无常驻单测** | 三处派发站点 `widget_trait.rs:4855` / `:5308` / `:6108` 取 `take_pending_command()` 折成事件；`dropdown.rs` 16 测钉到 `pending_command` **写入**侧，派发链本身靠实机走查 |
-| 2 `trigger: "hover"` 150ms 防抖 | ⚠ 实现已交付、**无常驻单测** | `update_hover_debounce` 四分支（进入起抖 / 到期展开 / 离开起收起抖 / 返回取消）；防抖依赖**鼠标移动事件流**，无头不可推时钟 ⇒ 待实机 |
+| 2 `trigger: "hover"` 150ms 防抖 | ✅ **已有常驻测**（2026-11-18） | 当初写成「无单测」是**接线缺失**的表象：`handle_mouse_move_inner` 全路径无 Dropdown 臂 ⇒ 防抖永不被驱动（见 X9）。接线后由 `widget_trait.rs::dropdown_m43_tests::hover_trigger_expands_after_debounce` 钉住「防抖期内不展开 → 超时展开 + 注册 Overlay + 派发 `@visible-change`」；实机快速划过相邻 Dropdown 不误展开仍待走查 |
 | 3 `hide-on-click` 两态 | ✅ 逻辑侧已钉 | `handle_mouse_click` 命中项后按 `hide_on_click` 决定是否 `hide()`；`dropdown_show_hide_toggle` / `dropdown_click_trigger_toggles_expanded` 覆盖显隐原语 |
 | 4 `disabled`（控件级 + 项级） | ✅ 已钉 | `dropdown_disabled_cannot_show` / `dropdown_click_disabled_returns_false`；项级 `!item.enabled` 与 `separator` 在点击与 hover 两处均早退 |
 | 5 `split` 主区 `@click` / 箭头区展开 | ✅ 已钉 | `dropdown_split_mode_main_click_does_not_expand` / `dropdown_split_mode_arrow_click_expands`（主区返 `false` 让事件冒泡、箭头区返 `true` 并 toggle） |
@@ -3144,6 +3144,11 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 | 8 `cargo test` + 演示页三分区 | ✅ 测试侧 / `[~]` 实机侧 | `cargo test -p huiyu-gui-core --lib` **903 passed / 0 failed / 3 ignored**；演示页三分区实机走查未做（且演示页形态偏离，见偏差 ⑦） |
 
 ### 偏差登记与半成品（相对立项原文，不谎报为遵循原文）
+
+> **2026-11-18 更新**：下列第 **1 / 2 / 3 / 5 / 6** 条已随「M43 余项批次」核销 ⇒ 见紧接其后的
+> [《余项核销（2026-11-18）》](#余项核销2026-11-18)；正文按快照口径**不删改**，
+> 其中的行号是 2026-11-16 取证时的位置。第 **4** 条（`command` 借 `shortcut`，技术债）与第 **7** 条
+> （演示页形态，由用户定）仍开放，留在 `Roadmap.md` 的 `[ ]` 项。
 
 1. **不做贴屏翻转**（D4 原写「超屏宽翻到对侧、超屏高夹取可视区，复用 ContextMenu 的 `clamp_to_viewport`」）：
    `panel_rect()` 注释自陈「一期只做主体正下方/正上方对齐，**不做贴屏翻转**」，全文件零 `clamp` 调用
@@ -3170,6 +3175,117 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 7. **演示页形态偏离原文**：立项写「独立演示页 `ac/dropdown` + `src/view/mod.rs` 注册 + `launcher.ui` 入口」，
    实交付为 `all_components` 页的**分区 fragment**。是否升格为独立 view 留 `[ ]` 由用户定（现有分区页已可手测）。
 
+### 余项核销（2026-11-18）
+
+覆盖 X1 / X2 / X3 / X4 / X5 与新发现的 X9，另含顺手核销的 DatePicker 门禁红。
+
+> 取证（本轮 commit 前复跑）：`cargo test -p huiyu-gui-core --lib` **990 passed / 0 failed / 4 ignored**；
+> 其中 `cargo test -p huiyu-gui-core --lib dropdown` 名单命中 **32 测全绿**（`dropdown.rs` 22 条 +
+> `widget_trait.rs::dropdown_m43_tests` 6 条 + `host_scope_content_tests::hide_drawer_purges_child_dropdown` 1 条
+> + `pagination::tests` 里 3 条同名单的历史测）。
+> 行数变化：`dropdown.rs` 1134 → **1481**，`widget_trait.rs` → **22264**。
+
+#### X1 贴屏翻转 / 夹取（偏差 ① 核销）
+
+- `panel_rect()`（`dropdown.rs:485`）现做两件事：**纵向**按 `placement`（bottom/top）先取首选侧，越界且对侧
+  放得下才翻转，两侧都放不下则 `clamp(VIEWPORT_MARGIN, vh - ph - VIEWPORT_MARGIN)`；**横向**右缘越界左移、
+  左缘越界右移。四边留 `Dropdown::VIEWPORT_MARGIN = 4.0`（`:232`）。
+- 视口来源：`Dropdown::viewport: (f32, f32)` 字段由注册表 `sync_dropdown_viewport(dd)`
+  （`widget_trait.rs:3187`）在**每个读写面板几何的入口**前注入（点击、鼠标移动两路、滚轮、命令式 show/toggle）。
+  **`viewport == (0,0)` 时逐字退回一期几何**（不翻转不夹取）⇒ 既有的 `dropdown_panel_geometry` 等单测口径不变，
+  组件脱离注册表单测也不炸。
+- ⚠ **偏差照登**：立项原文写「复用 ContextMenu 的 `clamp_to_viewport`」，实作为 `dropdown.rs` 内自建
+  （ContextMenu 那份的入参与锚定语义按它的面板结构写，直接借会把 Dropdown 的 `placement` 三档抹平）。
+- 门禁：`dropdown_panel_rect_adheres_to_viewport`（`:1425`，翻到上方 / 右缘夹取 / 左缘夹取三档）。
+
+#### X2 面板限高 + 滚动（偏差 ② 核销，「绘制高 > 命中高」真缺陷）
+
+- **单一真源**：Overlay `render_fn` 改用 `panel_visible_height()`（按前 `MAX_DROPDOWN_ROWS`=8 **项**钳高，
+  `SEP_H`/`ITEM_H` 混算 + `PANEL_PAD_Y*2`）并整体减去 `panel_scroll_value()` 绘制 ⇒ 绘制高恒等于
+  `panel_rect()` 的命中高，第 8 项之后的行不再「画得出来点不进去」。
+- **滚动 API 一整套**：`panel_full_height` / `panel_scroll_max` / `clamp_panel_scroll` / `panel_scroll_value` /
+  `scroll_panel_by(delta) -> bool`（`:386-428`）；滚动偏移经 `panel_scroll_shared: Arc<AtomicI32>` 传进
+  `render_fn`，存 `panel_scroll × 100` 整数（**与 Select 同编码**；立项原写「镜像 `AtomicU64`/`AtomicI32`」，
+  实际只需单颗 `AtomicI32`）。`show()` 展开时归零。
+- **命中侧同口径**：`panel_hit_rect()`（`:540`）是 `panel_rect()` 的内容坐标版；`handle_mouse_click` /
+  `handle_mouse_move` 的 `rel_y` 一律 `- panel_scroll_value()` ⇒ 滚过之后点击/高亮落在**可见行**上。
+  `panel_needs_scroll()` 从「零消费者」变为长列表判据（并被演示页门禁读取）。
+- **滚轮接线**：`widget_trait.rs:10287-10293` —— 光标在展开面板内时 `dd.scroll_panel_by(-delta_y)` 且**吞掉事件**，
+  不外泄给背后的 List/ScrollView；移出面板交还。
+- 门禁：`dropdown_panel_draw_height_equals_hit_height`（`:1359`，12 项时绘制矩形 == 命中矩形，旧实现此处为 392px vs 268px）、
+  `dropdown_scrolled_click_maps_to_visible_row`（`:1398`）、`dropdown_hit_rect_offsets_by_scroll`（`:1473`）、
+  `dropdown_scroll_need_is_height_based`（`:1454`）、`dropdown_collapsed_overlay_draws_nothing`（`:1387`，反向钉住收起不画）、
+  `wheel_over_panel_scrolls_dropdown_only`（`widget_trait.rs:22171`，注册表级，含「背后 List 偏移恒 0」的反向断言）。
+
+#### X3 `separator` 定名（偏差 ③ 核销）
+
+- 定名 **`separator`**（跟随文档与演示页既有写法，改工厂而不是改 26 处 DSL）：`collect_dropdown_items`
+  现读 `get_attr_bool(child, "separator")`（`widget_trait.rs:18794`）⇒ 纯分割线节点**不再产出可点的空 label 项**
+  （旧病例：点击它以空 `command` 派发 `@command`）。
+- **兼容 `divided`**（Element-Plus 式）：仍按「在**该项之前**插一条线」展开，菜单项照常产出，老写法语义不变。
+- 门禁：`factory_treats_separator_as_pure_divider`、`factory_keeps_divided_as_divider_before_item`（均从 `.ui`
+  文本一路走到工厂臂）、`example_dropdown_page_matches_factory_semantics`（演示页级：整页空 label 可点项须为 0）。
+
+#### X4 触发器 `icon` 口径 —— **病历前提证伪，只统一口径**
+
+- 原登记称「工厂用 `get_attr_url`（只认 `AttrValue::Url`）⇒ DSL 写 `icon: "★"` 取不到值」。**取证不成立**：
+  `get_attr_url` 同样接受 `AttrValue::String`，且 tokenizer 对双引号字面量产出的正是 String ⇒ `icon: "★"`
+  **在旧实现里已能取到值**，不存在「写字形取不到、写图片路径反而画成文字」的取不到面。
+- 成立的部分只有**口径不一致**：`DropdownItem` 的 `icon` 用 `get_attr_string`。故本轮把触发器侧改为
+  `get_attr_string(component, "icon")`（`widget_trait.rs:18652`）——**行为等价的重构**，不是修 bug；
+  门禁 `factory_treats_separator_as_pure_divider` 内一条断言钉住 `icon: "★"` → `dd.icon == Some("★")`。
+- 教训归档：**「只认某个 `AttrValue` 变体」这类病历必须实测到底再登记**，只看 `get_attr_url` 的函数名不足以推定它拒绝 String。
+
+#### X5 文档按实签改写（偏差 ⑥ 核销）
+
+- `documents/dropdown.md`（159 → **188** 行）：运行时方法表按实签改 `add_item(item: ContextMenuItem)`，补
+  `item_count` / `scroll_panel_by` / `panel_scroll_max`；新增「长列表限高与滚动」章；「弹出方位」把
+  「一期不做自动翻转」改写为纵向翻转 + 横向夹取 + 四边 4px + 尺寸由注册表注入的实际契约；悬停触发补
+  「移出面板高亮归零」；`DropdownItem` 属性表把 `separator`（纯线节点）与 `divided`（该项前插线）分列，
+  `command` 默认值改「空（回退为 label）」；warning 块补 2 条。
+
+#### X9（本轮**新发现**，立项与偏差登记都没有）：鼠标移动路径上完全没有 Dropdown 臂
+
+- 病例：`grep "dropdown::Dropdown"` 在 `handle_mouse_move_inner` 的**所有**路径上零命中 ⇒ 面板项恒不高亮、
+  `is_hovered` 恒 false、`trigger: "hover"` 的 150ms 防抖永远走不到（**hover 模式实际永不展开**）。
+  这是比原登记 X6「判据 2 无常驻单测」更重的一档：不是没测，是根本没接线。
+- 接入四处：① Overlay 早退分支（`widget_trait.rs:8765`，`find_expanded_dropdown` 专用臂，含视口注入、
+  `rect_changed` 按新 bounds 重注册、collapse 时注销 Overlay + 整屏重绘擦残影）；② 基础层通用循环
+  （`:9244` 区，`sync_dropdown_viewport` → `handle_mouse_move(x, y + dd.scroll_offset)` → 索引变化标脏 Overlay →
+  展开/收起跃变收集进 `scroll_inner_regs/unregs` 延迟应用 → `take_pending_visible_change()` 派发 `@visible-change`）；
+  ③④ 另两条早退分支的悬停复位（见下）。
+- **返工记录（值得留档）**：第一轮把三处早退分支的臂统一改成新法 `sync_hover_outside_panel`（复位 `is_hovered`
+  + `hovered_index_shared.swap(-1)`），结果 `mouse_move_highlights_panel_row` 的第一条断言反而转红——
+  `mouse_in_overlay` 分支内，上方专用臂刚算好高亮行，**同一分支下方**那个「清基础层 hover」的循环（遍历全部
+  widgets）又把它无条件擦成 -1，属**分支内自我擦除**。最终只回退该处为保守写法
+  `if dd.is_hovered && !dd.is_expanded { … }`（`:8986`，注释写明原因），另两处保留新法。
+  根因形态归档：`handle_mouse_move_inner` 有**三条**早退分支，其中「有阻塞浮层但鼠标在浮层外」那条会 `return`，
+  **永远到不了基础层通用循环的臂** ⇒ 复位逻辑必须在早退分支各自补齐，不能只挂在通用循环上。
+- 门禁：`mouse_move_highlights_panel_row`（`:22118`，进面板高亮第 2 行 + 标脏 Overlay + 移出归零）、
+  `hover_trigger_expands_after_debounce`（`:22143`，防抖期内不展开 → 170ms 后展开 + 注册 Overlay + 派发 `@visible-change`）。
+
+#### 演示页（五处同步第⑤处）
+
+- `assets/ui/ac/dropdown.ui`（129 → **170** 行）新增两节：**12 项「省份」限高滚动**例、**贴屏右缘**例
+  （`HLayout { width: match_parent; justify-content: end }` 内靠右缘弹出；⚠ 词表是 `end`，**没有 `flex-end`**，
+  本轮先写错后按 `layout_justify.ui` 纠正）。
+- 门禁 `example_dropdown_page_matches_factory_semantics`（`:22203`）：运行时读演示页 `.ui`
+  （`concat!(env!("CARGO_MANIFEST_DIR"), "/../huiyu-gui-example/…")`，读不到就 return，兼容只构建 core 的裁剪场景）、
+  递归 walk `(Component, LayoutResult)` 配对（Dropdown 全嵌在 HLayout 里，只扫顶层会一件不漏地漏掉）、
+  断言 `panels >= 8` / 空 label 可点项 == 0 / 长列表 12 项 / 可见行数 == `MAX_DROPDOWN_ROWS`。
+  文档、演示页、工厂三者任一漂移即红。
+
+#### 顺手核销：一处 master 既有门禁红（与本里程碑无关）
+
+- `catalog::tests::every_catalog_attr_is_consumed` 报 `DatePicker.icon-size` 未消费。经 `git show HEAD:…` 证实
+  **master 上就红**（HEAD 的工厂源码零 `"icon-size"` 字样），非本轮引入。
+  修法：DatePicker 工厂臂补 `get_attr_url(component, "icon")` + `get_attr_float(component, "icon-size")`
+  （两字段本就有渲染 `date_picker.rs:1023-1026`、catalog 已登记，只缺 DSL 静态写法这一路；运行期经绑定宏是通的）；
+  常驻测 `dsl_icon_and_icon_size_reach_field_via_factory`；`documents/date_picker.md` 属性表补两行。
+- ❗ 同时暴露**门禁③ 的盲区**：它是对工厂源码的**纯文本搜索** `FACTORY_SRC.contains("\"attr\"")`
+  （`catalog.rs:1165-1189`）⇒ `"icon"` 这类通用名会在别处出现而被误判「已消费」，**真正没读的 DatePicker.icon
+  抓不到**，本轮是靠 `icon-size` 这种专有名才被抓出来。登记为余项（未动）。
+
 ### 源码锚点
 
 组件本体 `huiyu-gui-core/src/component/widget/dropdown.rs`（触发器绘制 / `panel_rect` /
@@ -3180,6 +3296,12 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 布局 `huiyu-gui-ui/src/tree/locate.rs`（`wrap_content`）；登记面 `huiyu-gui-core/src/catalog.rs`；
 文档 `huiyu-gui/documents/dropdown.md`；演示分区 `huiyu-gui-example/assets/ui/ac/dropdown.ui` +
 `src/view/all_components.rs`。
+
+余项批次（2026-11-18）新增的锚点：几何与滚动面 `dropdown.rs`（`panel_visible_height` / `panel_full_height` /
+`panel_scroll_max` / `clamp_panel_scroll` / `panel_scroll_value` / `scroll_panel_by` / `panel_hit_rect` /
+`sync_hover_outside_panel` / `viewport` / `VIEWPORT_MARGIN` / `panel_scroll_shared`）；注册表接线面
+`widget_trait.rs`（`sync_dropdown_viewport` / 滚轮臂 / 鼠标移动四处臂 / `collect_dropdown_items` 的 `separator` /
+`dropdown_m43_tests` 6 条）。
 
 ---
 

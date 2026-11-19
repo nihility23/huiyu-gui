@@ -557,6 +557,11 @@ pub struct ScrollView {
     /// 组件自身右边缘（兼容嵌套/非最外层场景）。
     pub viewport_width: f32,
 
+    /// 宿主视口（窗口）逻辑高度，与 [`ScrollView::viewport_width`] 同源由 WidgetRegistry 注入。
+    /// 目前只服务于内部 Dropdown 的面板贴屏翻转/夹取（M43·X1：Dropdown 的 `panel_rect` 需要窗口
+    /// 尺寸，而滚动容器内的 Dropdown 不在顶层 `widgets` 里，注册表摸不到，只能随点击转发一并告知）。
+    pub viewport_height: f32,
+
     /// 本 ScrollView 在 WidgetRegistry 中的组件 id（build 时由 widget_factory 写入）。
     /// set_scroll_offset 据此在偏移变化时向 pending_events 冒泡 @scroll 事件，
     /// 使回调能按 ScrollView 自身的 id 命中。未注册（如纯内部模板件）时为 0，不派发。
@@ -757,6 +762,7 @@ impl ScrollView {
             border_radius: 0.0,
             is_focused: false,
             viewport_width: 0.0,
+            viewport_height: 0.0,
             self_id: 0,
             id: String::new(),
             drag_candidates: RefCell::new(None),
@@ -1850,7 +1856,8 @@ impl ScrollView {
         }
     }
 
-    /// 收起内部所有处于展开状态的 Select / DatePicker / ColorPicker / Cascader，并注销内部 Tooltip 气泡 Overlay，
+    /// 收起内部所有处于展开状态的浮层类组件（Select / DatePicker / ColorPicker / Cascader /
+    /// TreeSelect / Pagination 的每页条数下拉 / **Dropdown**），并注销内部 Tooltip 气泡 Overlay，
     /// 冒泡 Unregister Overlay 请求给 registry。
     /// 由 set_scroll_offset 在偏移实际变化时调用；pending_overlay 由上层点击/滚轮/拖拽
     /// 派发结束后 `take_pending_overlay` 消费。
@@ -1859,7 +1866,7 @@ impl ScrollView {
         let select_ptrs: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter()
-                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "ColorPicker" || c.tag == "Cascader" || c.tag == "TreeSelect" || c.tag == "Tooltip" || c.tag == "Pagination")
+                .filter(|c| c.tag == "Select" || c.tag == "DatePicker" || c.tag == "ColorPicker" || c.tag == "Cascader" || c.tag == "TreeSelect" || c.tag == "Tooltip" || c.tag == "Pagination" || c.tag == "Dropdown")
                 .map(|c| c.widget.clone())
                 .collect()
         };
@@ -1907,6 +1914,20 @@ impl ScrollView {
                 if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
                     if ts.is_expanded {
                         ts.close_expanded();
+                        should_unregister = true;
+                        visual_changed = true;
+                    }
+                }
+                // 内部 Dropdown：滚动时收起菜单面板（M43·X11——Overlay 定锚屏幕坐标、
+                // 不随内容滚动，此前这条臂缺失，表现为滚走之后面板仍悬在原处、与触发器脱节，
+                // 且点击已滚出的行仍会派发 @command）。
+                // `hide()` 顺带清 hover 索引；它置的 `pending_visible_change` 在这里**取走丢弃**：
+                // 宿主因滚动收起不是用户主动折叠（口径同 Select/DatePicker 的静默收起），
+                // 留着则会在下一次点击时冒成一条迟到的 @visible-change。
+                if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                    if dd.is_expanded {
+                        dd.hide();
+                        dd.take_pending_visible_change();
                         should_unregister = true;
                         visual_changed = true;
                     }
@@ -3294,6 +3315,10 @@ impl ScrollView {
                 if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
                     use crate::operation::clickable::Clickable;
                     dd.scroll_offset = self.scroll_offset;
+                    // M43·X1：内嵌 Dropdown 不在顶层 widgets 里，注册表摸不到，视口只能随本转发注入
+                    // （否则面板不参与贴屏翻转/夹取，展开后再没有移动事件把它掰回来）。
+                    dd.viewport = (self.viewport_width, self.viewport_height);
+                    dd.clamp_panel_scroll();
                     let was_expanded = dd.is_expanded;
                     if dd.handle_mouse_click(mx, adjusted_y) {
                         let tid = self.template_id_of(&widget_ptr);
@@ -3742,6 +3767,13 @@ impl ScrollView {
                             changed = true;
                             self.mark_child_dirty(old);
                         }
+                    } else if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                        // 移出 Dropdown：清除触发器悬停态（展开中的面板由其自身移出逻辑收起，不在此抢）
+                        if dd.is_hovered && !dd.is_expanded {
+                            dd.is_hovered = false;
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
                     } else if let Some(tool_bar) = w.as_any_mut().downcast_mut::<crate::component::widget::tool_bar::ToolBar>() {
                         // 移出 ToolBar：清除按钮悬停态
                         if tool_bar.buttons.iter().any(|b| b.is_hovered) {
@@ -3884,6 +3916,31 @@ impl ScrollView {
                     if base_changed {
                         changed = true;
                         self.mark_child_dirty(m);
+                    }
+                } else if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
+                    // M43·X9：内部 Dropdown 触发器 hover（`trigger: "hover"` 的 150ms 防抖展开也在此驱动，
+                    // 展开请求经 pending_overlay 冒泡给 registry 注册）。面板展开后的行 hover 不经此处：
+                    // 鼠标落在 Overlay bounds 内时注册表走早退分支，由 widget_trait 里的 Dropdown 臂接手。
+                    use crate::operation::hoverable::Hoverable;
+                    dd.scroll_offset = self.scroll_offset;
+                    dd.viewport = (self.viewport_width, self.viewport_height);
+                    dd.clamp_panel_scroll();
+                    let tid = self.template_id_of(m);
+                    let was_hovered = dd.is_hovered;
+                    let was_expanded = dd.is_expanded;
+                    dd.handle_mouse_move(mx, adjusted_y);
+                    if was_hovered != dd.is_hovered {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                    if !was_expanded && dd.is_expanded {
+                        self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(dd.create_overlay_entry(tid)));
+                    }
+                    if let Some(vis) = dd.take_pending_visible_change() {
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::VisibleChange, tid)
+                                .with_value(if vis { "true" } else { "false" }),
+                        );
                     }
                 } else if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     // 悬停 Input：置 is_hovered，使可清除输入框的 × 按钮显示（否则清除按钮永不出现）
@@ -7468,6 +7525,160 @@ mod inner_calendar_change_tests {
                 .unwrap().get_selected_date().is_none(),
             "清除后应不再处于选中态"
         );
+    }
+}
+
+/// **ScrollView 内嵌 Dropdown**：面板行点击的 `@command` 冒泡（M43·X6 的第四条派发腿），
+/// 以及滚动时面板必须跟着收起（M43·X11，本轮新发现）。
+///
+/// X11 的病例：`collapse_inner_expanded_selects` 的 tag 白名单里有 Select / DatePicker /
+/// ColorPicker / Cascader / TreeSelect / Tooltip / Pagination，**独独没有 Dropdown** ⇒
+/// 滚动容器里的菜单面板在内容滚走后仍悬在屏幕原处（Overlay 锚的是屏幕坐标），且点已滚出的
+/// 行照样派发 `@command`。其余六件的注释都写着「Overlay 定锚屏幕坐标，不随内容滚动」，
+/// Dropdown 是同一条物理事实，不该漏。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod inner_dropdown_tests {
+    use super::*;
+    use crate::component::widget::dropdown::Dropdown;
+    use crate::event::event::EventType;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    const DD_ID: u64 = 7601;
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    /// 内容 = 两项 Dropdown（`edit` / `copy`）+ 一根 600px 的空白件（把内容撑出可视区，
+    /// 这样「滚动」这一步才有得滚）。
+    fn sv_with_dropdown() -> ScrollView {
+        let mut dd = Component::new("Dropdown".to_string());
+        dd.id = DD_ID;
+        dd.attributes.insert("label".to_string(), AttrValue::String("更多".to_string()));
+        dd.attributes.insert("width".to_string(), px(120.0));
+        dd.attributes.insert("height".to_string(), px(32.0));
+        for (label, cmd) in [("编辑", "edit"), ("复制", "copy")] {
+            let mut item = Component::new("DropdownItem".to_string());
+            item.attributes.insert("label".to_string(), AttrValue::String(label.to_string()));
+            item.attributes.insert("command".to_string(), AttrValue::String(cmd.to_string()));
+            dd.children.push(item);
+        }
+        let mut spacer = Component::new("Label".to_string());
+        spacer.id = DD_ID + 1;
+        spacer.attributes.insert("text".to_string(), AttrValue::String(String::new()));
+        spacer.attributes.insert("width".to_string(), px(200.0));
+        spacer.attributes.insert("height".to_string(), px(600.0));
+
+        let mut col = Component::new("VLayout".to_string());
+        col.id = DD_ID + 2;
+        col.children.push(dd);
+        col.children.push(spacer);
+
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        sv.set_content_template(Some(col));
+        sv
+    }
+
+    /// 展开内嵌 Dropdown 并吃掉本轮的冒泡产物（注册请求 + 展开那次的 `@visible-change`），
+    /// 返回面板矩形。
+    ///
+    /// **必须把事件也取走**：本轮的 `@visible-change=true` 若留在 `pending_events` 里，
+    /// 下一步的「没有迟到事件」断言就会假红（本轮取证时正是这样红过一次）。
+    fn expand(sv: &mut ScrollView, inner: &WidgetPtr, render: &mut dyn Render) -> (f32, f32, f32, f32) {
+        let (cx, cy) = inner.lock().unwrap().get_position();
+        let dnd = std::collections::HashSet::new();
+        assert!(
+            sv.handle_content_click(cx + 8.0, cy + 8.0, &dnd, render).is_some(),
+            "命中内部 Dropdown 应被容器接管"
+        );
+        assert!(dd_expanded(inner), "点触发器应展开面板");
+        assert!(
+            matches!(sv.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Register(_)]),
+            "展开须冒泡注册面板 Overlay"
+        );
+        let events = sv.take_pending_events();
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::VisibleChange
+                && e.widget_id == DD_ID
+                && e.text() == "true"),
+            "展开须以模板 id 冒泡 @visible-change=true，实得: {:?}",
+            names(&events)
+        );
+        assert!(
+            !events.iter().any(|e| e.event_type == EventType::Command),
+            "点触发器不产出 command，实得: {:?}",
+            names(&events)
+        );
+        let guard = inner.lock().unwrap();
+        guard.as_any().downcast_ref::<Dropdown>().unwrap().panel_rect()
+    }
+
+    /// 现读内嵌 Dropdown 的展开态（断言不留锁，避免与后续 `handle_content_click` 抢锁）
+    fn dd_expanded(p: &WidgetPtr) -> bool {
+        let g = p.lock().unwrap();
+        g.as_any().downcast_ref::<Dropdown>().expect("内容件应是 Dropdown").is_expanded
+    }
+
+    /// X6（路由定性）：内嵌件的**面板行**不由容器接手。`handle_content_click` 的内层命中门是
+    /// **子件自身矩形**（= 触发器），面板矩形落在其外 ⇒ 转发臂里那段 `take_pending_command()`
+    /// 实测不可达，只是防代码漂移的防御臂；面板行的真正通道是注册表 Overlay 命中臂
+    /// （`resolve_overlay_source(模板 id)`），端到端判据见
+    /// `widget_trait.rs::dropdown_m43_tests::inner_dropdown_in_scrollview_dispatches_command_with_the_template_id`。
+    ///
+    /// 本用例钉住的是「**不双发**」：容器若也把面板行认下来，同一次选择会既经 Overlay 臂又经
+    /// 本臂各派一条 `@command`（业务侧一次点击跑两遍），还会把面板多点收起一次。
+    #[test]
+    fn panel_row_is_not_claimed_by_the_container() {
+        let mut sv = sv_with_dropdown();
+        let inner = sv.find_widget_by_id(DD_ID).expect("内容模板里的 Dropdown 应已建件");
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(300, 200);
+        let (_px, py, _pw, _ph) = expand(&mut sv, &inner, &mut render);
+
+        // 第二行（`copy`）：面板原点 + 上内边距 + 1.5 倍行高
+        let (cx, _cy) = inner.lock().unwrap().get_position();
+        let row_y = py + Dropdown::PANEL_PAD_Y + Dropdown::ITEM_H * 1.5;
+        let dnd = std::collections::HashSet::new();
+        assert!(
+            sv.handle_content_click(cx + 20.0, row_y, &dnd, &mut render).is_none(),
+            "面板行在子件矩形之外，容器不得接手（否则与 Overlay 命中臂双发 @command）"
+        );
+        assert!(
+            !sv.take_pending_events().iter().any(|e| e.event_type == EventType::Command),
+            "容器不接手 ⇒ 也不该从本臂冒出 @command"
+        );
+        assert!(dd_expanded(&inner), "面板行须留给 Overlay 命中臂，容器侧不该把它点收");
+    }
+
+    /// X11：滚动即收起内嵌面板，并冒泡注销 Overlay；收起**不得**冒成一条迟到的
+    /// `@visible-change`（宿主侧收起不是用户主动折叠，口径同 Select / DatePicker）。
+    #[test]
+    fn scrolling_collapses_the_inner_dropdown_and_bubbles_unregister() {
+        let mut sv = sv_with_dropdown();
+        let inner = sv.find_widget_by_id(DD_ID).expect("内容模板里的 Dropdown 应已建件");
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(300, 200);
+        let _ = expand(&mut sv, &inner, &mut render);
+
+        sv.set_scroll_offset(120.0);
+
+        assert!(!dd_expanded(&inner), "内容滚走后面板必须收起（Overlay 锚屏幕坐标，留着就脱节）");
+        assert!(
+            matches!(sv.take_pending_overlay().as_slice(), [InnerSelectOverlayReq::Unregister(id)] if *id == DD_ID),
+            "滚动收起须冒泡注销 Overlay"
+        );
+        let events = sv.take_pending_events();
+        assert!(
+            !events.iter().any(|e| e.event_type == EventType::VisibleChange),
+            "滚动收起不得冒成迟到的 @visible-change，实得: {:?}",
+            names(&events)
+        );
+        assert!(
+            sv.dirty_children.borrow().iter().any(|c| std::sync::Arc::ptr_eq(c, &inner)),
+            "收起改变触发器外观（箭头朝向），须把内嵌件标脏"
+        );
+    }
+
+    fn names(events: &[crate::event::event::Event]) -> Vec<(String, u64)> {
+        events.iter().map(|e| (format!("{:?}", e.event_type), e.widget_id)).collect()
     }
 }
 

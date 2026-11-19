@@ -2,6 +2,8 @@
 # 触发按钮在布局内正常排列，点击/悬停后菜单面板以按需 Overlay 浮层弹出；
 # 点击菜单项派发 @command（event.value = 该项 command 值），面板自动收起（hide-on-click 默认 true）。
 # 分割按钮模式（split: true）左侧主按钮派发 @click、右侧箭头展开菜单。
+# 菜单项多于 8 行时面板自动限高 + 出滚动条（光标在面板上时滚轮只滚面板）；
+# 面板越过窗口右缘/下缘时自动夹取或翻到触发器另一侧（贴屏检测，窗口尺寸由框架注入）。
 VLayout {
     width: match_parent
     height: wrap_content
@@ -122,6 +124,46 @@ VLayout {
             DropdownItem { label: "导出图片"; command: "export_img" }
             DropdownItem { separator: true }
             DropdownItem { label: "分享链接"; command: "share" }
+            @command: "on_dropdown_command"
+        }
+    }
+
+    Label { text: "长列表限高滚动（超过 8 行自动出滚动条）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "面板最多显示 8 行，其余项靠滚轮查看；光标落在面板上时滚轮只滚面板，不会带动背后的整页滚动。" font-size: 13px color: #909399 width: match_parent height: 20px }
+    Dropdown {
+        label: "省份（12 项）"
+        name: "dd_long"
+        width: 140px
+        height: 36px
+        DropdownItem { label: "北京"; command: "beijing" }
+        DropdownItem { label: "上海"; command: "shanghai" }
+        DropdownItem { label: "天津"; command: "tianjin" }
+        DropdownItem { label: "重庆"; command: "chongqing" }
+        DropdownItem { label: "广东"; command: "guangdong" }
+        DropdownItem { label: "江苏"; command: "jiangsu" }
+        DropdownItem { label: "浙江"; command: "zhejiang" }
+        DropdownItem { label: "山东"; command: "shandong" }
+        DropdownItem { label: "河南"; command: "henan" }
+        DropdownItem { label: "四川"; command: "sichuan" }
+        DropdownItem { label: "湖北"; command: "hubei" }
+        DropdownItem { label: "湖南"; command: "hunan" }
+        @command: "on_dropdown_command"
+    }
+
+    Label { text: "贴屏检测（越过窗口边界时自动翻转 / 夹取）" font-size: 16px font-weight: bold color: #303133 width: match_parent height: 28px }
+    Label { text: "右缘：面板贴着窗口右缘时自动左移夹回可视区；下缘：下方放不下整块面板时自动翻到触发器上方。" font-size: 13px color: #909399 width: match_parent height: 20px }
+    HLayout {
+        width: match_parent
+        height: wrap_content
+        space: 12px
+        justify-content: end
+        Dropdown {
+            label: "靠右缘弹出"
+            name: "dd_edge_right"
+            width: 130px
+            height: 36px
+            DropdownItem { label: "靠左显示"; command: "align_left" }
+            DropdownItem { label: "靠左显示二"; command: "align_left2" }
             @command: "on_dropdown_command"
         }
     }
