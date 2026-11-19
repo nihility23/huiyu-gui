@@ -171,6 +171,9 @@ VLayout {
                 Button { text: "⑮ 主线程渲染忙等（验渲染停摆）" width: 268px height: 34px font-size: 13px color: #ffffff background-color: #0b6f8f border-width: 0 border-radius: 6px :hover { background-color: #1187ab } @click: "cb_render_hang" }
                 # ⑯ M85·N1：取消在途后台任务（done 段拿到 Cancelled，而不是 Done）
                 Button { text: "⑯ 取消在途后台任务" width: 200px height: 34px font-size: 13px color: #ffffff background-color: #6b4b1f border-width: 0 border-radius: 6px :hover { background-color: #8a6329 } @click: "cb_task_cancel" }
+                # ⑰ M81·G6：回调内挂**自己的**超时预算（不必等看门狗阈值），到点丢弃本轮并写审计行。
+                # 与 ⑮⑯ 同行而不新增行 ⇒ 下方控件坐标不变（本文件的取证口径按静态坐标算）。
+                Button { text: "⑰ 取消预算 + 审计回滚" width: 216px height: 34px font-size: 13px color: #ffffff background-color: #4b5f2f border-width: 0 border-radius: 6px :hover { background-color: #5f7840 } @click: "cb_cancel_scope" }
             }
 
             # —— 顺序/不丢不重断言区：连点 ④，期望 order_text 为 1,2,3,… 无重复无缺号 ——

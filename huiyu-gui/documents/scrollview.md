@@ -145,7 +145,11 @@ ScrollView {
 
 ::: warning 注意
 - 滚动默认走「清空内容区 + 视口裁剪内整页重绘」，不复用上一帧像素；早期为移动端性能启用的「条带 blit 复用」（只平移旧像素、仅补绘新露出窄条）会残留未被补绘条带覆盖的旧帧像素，叠加后形成竖直拖影（Android 触屏拖动最明显），已在所有平台默认关闭；仅保留 `HYGUI_SCROLL_BLIT=1` 环境变量供性能对比时临时开启。
-- ScrollView 内部的 Select / RadioGroup 等组件的状态（选中项）在视图重建后会保留，其浮层（下拉面板）以 Overlay 渲染，不随内容滚动。
+- ScrollView 内部的 Select / RadioGroup 等组件的状态（选中项）在视图重建后会保留，其浮层（下拉面板）以 Overlay 渲染，**不随内容滚动**。
+- 正因浮层锚在屏幕坐标上，**内容一滚动（偏移变化 ≥1px）就会收起已展开的浮层**并注销其 Overlay：`Select` / `DatePicker` /
+  `ColorPicker` / `Cascader` / `TreeSelect` / `Pagination` 的每页条数下拉 / `Dropdown` 一律如此。这类宿主侧收起**不派发**
+  `@change` / `@visible-change`（不是用户主动选择，业务不该收到事件）。早期这份清单漏了 `Dropdown`，菜单面板会悬在原处不动、
+  点早已滚出视口的行照常派发 `@command`（M43·X11，已修）。
 :::
 
 ::: tip 内部文本控件的文字选区拖拽（M15·B4）

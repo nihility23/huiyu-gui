@@ -2481,6 +2481,11 @@ pub struct MouseAreaDemo {
   （`phase=in-callback` 且 `held` 最长），命中只取消它，未命中才回退全量」。被丢掉的积压经
   `global_api::take_cancel_reports()` 交回业务（`CancelReport` 含 `queued` 与 `handler`；队列上限 32/进程，
   溢出只计数不堆积）。
+- 触发者除上面两个，业务还能在回调体内**给自己挂超时预算**（`CancelScope::deadline(ms)` /
+  `arm_deadline(ms)`，M81·G4）：不必等看门狗阈值，到点折算成同一次取消、本轮在下一个让出点被丢弃。
+  取消现场（断在哪一段、跑了几轮）可由 `current_cancel_handle()` 的 `last_phase()` / `rounds()` /
+  `last_cancel()` **peek**（不取走，M81·G5）——与 `take_cancel_reports()` 是同一条队列的两个消费口。
+  四件套用法与边界详见 [background_task.md](huiyu-gui/documents/background_task.md)。
 - 后台任务：`background_task::Task::cancel(token)`（等价 `global_api::cancel_task`）摘归属 + 作废结果 +
   回投 `UiMessage::TaskCancelled`，done 段拿到 `TaskOutcome::Cancelled`；详见
   [background_task.md](huiyu-gui/documents/background_task.md#取消m85)。
@@ -2520,6 +2525,8 @@ pub struct MouseAreaDemo {
   在 Web 端不渲染（整行/行尾缺失；serve 产物 sha256 与磁盘一致、非旧构建；桌面同 DSL 正常）⇒ ⑮⑯
   **无入口可点**，Web 侧读数仍空。且即使可见，按 ④ Web 结构性无检测、⑯ 只会走「就地执行」退化（
   `cancel → false`、done 拿到 `Done`）。缺行原因未定位，登记为观察项。
+  同批 M81·G6 新增的 ⑰（回调内自挂预算）与 ⑮⑯ 排在同一行，**本次复测之后才加入、未上 Web 复点** ⇒
+  按同一观察项对待（它的预算走等待侧同源代码，缺的是入口不是机制，但未经实测不得写成「Web 可用」）。
 - 旧工件澄清：本轮脚本读取的 `huiyu-cb-deadlock-13360.txt`（`cb_never held=28146ms`，本地 15:13）是 M79
   取证残留；本次运行（本地 16:45）未产生新工件，该读数**不采信**。
 - Android / iOS 「判死 → 取消 → 视图恢复」仍**环境阻塞未跑**，`perf|callback.cancel` 在这两端无实测读数；
