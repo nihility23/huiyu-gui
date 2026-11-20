@@ -777,6 +777,32 @@ impl View for ContentView {
 /// `parse_cache`（与截屏唯一命名同理）。
 static CONTENT_VIEWS: Lazy<RwLock<HashMap<String, String>>> = Lazy::new(|| RwLock::new(HashMap::new()));
 
+/// 「导航目标在两张登记表里都查无此名」的去重告警表（M91·H50，advice §50 建议 1）。
+///
+/// 键只取 `ui_name`：同一名字反复导航只报一次。口径同 `locate::warn_floating_position_once`
+/// ——绝不把 `Component::id` 之类会翻新的量放进表，否则进程跑久了表无界增长、日志也会刷屏。
+static UNREGISTERED_VIEW_WARNED: Lazy<RwLock<HashSet<String>>> = Lazy::new(|| RwLock::new(HashSet::new()));
+
+/// 未登记视图名的点名告警（同一名字只报一次）。
+///
+/// 立项原话：「只写 `#[view]` 不写 `#[view_impl]` ⇒ 工厂表里没有这条 `ui_name` ⇒
+/// `create_view` 恒 `None` ⇒ `navigate_to_view` 两条分支各自静默落到函数尾 `None`，
+/// 全链路一行日志都没有」。本条只把**静默**改成**点名**，不改任何返回值与控制流。
+fn warn_unregistered_view_once(ui_name: &str) {
+    let need_warn = UNREGISTERED_VIEW_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(ui_name.to_string());
+    if need_warn {
+        tracing::warn!(
+            "M91·H50: 导航目标「{ui_name}」既不在编译期视图工厂表、也不在运行期内容视图登记表里，\
+             navigate_to_view 按「什么都不做」返回 None（界面不会有任何变化）。\
+             最常见成因是该视图结构体只写了 `#[view]` 而漏写 `#[view_impl]` —— \
+             `ui_name → 工厂` 的登记项由 `#[view_impl]` 生成；其次才是名字拼写与 `#[view(ui)]` 文件名不符。"
+        );
+    }
+}
+
 /// M33·K3：把 Action 定义 / 引用属性折成文本字符串——兼容引号串（`String`）与裸标识符
 /// （`Interpolation`）、反引号模板（`Template`）、表达式（`Expression`）四种形态；数字/布尔等
 /// 非文本形态返回 `None`（Action 的 `id`/`text`/`shortcut`/`on-trigger` 恒为文本）。
@@ -816,6 +842,18 @@ impl WidgetFactory {
             .get(ui_name)
             .cloned()
             .map(|c| Box::new(ContentView::new(ui_name, c)) as Box<dyn View>)
+    }
+
+    /// 该 `ui_name` 能否建出视图（编译期工厂表 ∪ 运行期内容视图表）。
+    ///
+    /// 与 [`Self::create_view`] 的区别只在**不构造**对象：给导航链路一个可点名的前置判定
+    /// （M91·H50，advice §50 建议 1）。判定顺序必须与 `create_view` 逐字一致，否则「查得到却建不出」
+    /// 会让告警把合法导航也判成漏登记。
+    pub(crate) fn is_view_registered(ui_name: &str) -> bool {
+        if VIEW_FACTORY_REGISTRY.read().unwrap().contains_key(ui_name) {
+            return true;
+        }
+        CONTENT_VIEWS.read().unwrap().contains_key(ui_name)
     }
 
     /// 快照当前**编译期已注册**的全部视图 `ui_name`（`#[view]` 宏经 ctor 登记的工厂表）。
@@ -6514,6 +6552,20 @@ impl WidgetFactory {
     ///   `Window` 节点在 `locate*`/`build_widgets_recursive`/`render_widgets_recursive` 中本就被当作
     ///   透明容器（跳过自身、仅递归其子节点），因此原地替换 `Window` 根视图也能正确按其内部主体布局渲染。
     pub async fn navigate_to_view(current_view_id: ViewId, ui_name: &str, new_window: bool) -> Option<(ViewId, bool)> {
+        // 目标名在两张登记表里都查不到 ⇒ 点名后再早退（advice §50 建议 1）。
+        //
+        // 改造前下面两条分支各自 `if let Some(view) = Self::create_view(ui_name)`，都不中便一路走到
+        // 函数尾的 `None`：调用方（`app.rs` 的 NavigateToView）拿到 `None` 也只是静默返回，于是
+        // 「视图漏登记 `#[view_impl]`」与「用户根本没点」在现象与日志上完全无法区分——点下拉菜单里
+        // 的「退出」不弹确认窗、不报错、不留一行日志，就是这么一个哑点击。
+        //
+        // 这里只做**前置判定 + 去重告警**：`create_view` 为 `None` 时原本同样返回 `None`，
+        // 返回值与控制流一处未改（零行为变化），差别仅在把静默换成点名。
+        if !Self::is_view_registered(ui_name) {
+            warn_unregistered_view_once(ui_name);
+            return None;
+        }
+
         let is_window_root = Self::check_ui_is_window_root(ui_name);
         
         if new_window && is_window_root {
@@ -7917,6 +7969,49 @@ mod content_view_tests {
     #[test]
     fn unregistered_content_view_returns_none() {
         assert!(WidgetFactory::create_view("ui/__test_content_view_absent").is_none());
+    }
+}
+
+/// M91·H50（advice §50 建议 1）：导航目标名在两张登记表里都查不到时**必须点名**，
+/// 而不是让「漏登记」与「用户根本没点」在现象与日志上完全同形（业务侧那个哑点击）。
+///
+/// 本批只加前置判定 + 去重告警、未改任何返回值与控制流，故下面断言的是「行为不变」。
+#[cfg(test)]
+mod unregistered_view_nav_tests {
+    use super::*;
+
+    /// 不存在的视图 id（同 `update_region_parse_guard_tests`，真实分配值自增且远小于此）。
+    const NO_VIEW: ViewId = u64::MAX;
+
+    /// 判定顺序与 [`WidgetFactory::create_view`] 逐字一致：工厂表 ∪ 运行期内容视图表。
+    /// 「查得到却建不出」的错口会让告警把合法导航也判成漏登记，故两条结论必须同起同落。
+    #[test]
+    fn is_view_registered_agrees_with_create_view() {
+        let name = "ui/__test_unregistered_view_probe";
+        assert!(!WidgetFactory::is_view_registered(name), "未登记的视图名应判假");
+        assert!(WidgetFactory::create_view(name).is_none(), "判假与建不出必须同结论");
+
+        WidgetFactory::register_content_view(name, "VLayout {\n    Label { text: \"x\" }\n}\n");
+        assert!(WidgetFactory::is_view_registered(name), "运行期内容视图登记后应判真");
+        assert!(WidgetFactory::create_view(name).is_some(), "判真与建得出必须同结论");
+
+        // 空串同样是查无此名（历史哑点击里有一类是 `ui_name` 传成空串）
+        assert!(!WidgetFactory::is_view_registered(""));
+    }
+
+    /// 未登记名导航返回 `None`（与改造前逐位一致），且不会走到建件 / 注册 / 注销旧视图任何一步。
+    #[tokio::test]
+    async fn navigate_to_unregistered_view_returns_none() {
+        assert_eq!(
+            WidgetFactory::navigate_to_view(NO_VIEW, "ui/__test_never_registered", false).await,
+            None,
+            "原地导航分支：未登记目标应按「什么都不做」返回 None"
+        );
+        assert_eq!(
+            WidgetFactory::navigate_to_view(NO_VIEW, "ui/__test_never_registered", true).await,
+            None,
+            "新窗分支：同样在前置判定处早退"
+        );
     }
 }
 

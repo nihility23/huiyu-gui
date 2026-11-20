@@ -2598,6 +2598,9 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
   仍未覆盖的部分（如实留因）：本条证的是**四宿主 ParityPane 等值**与「新属性未启用时页面不变」，
   不是全示例页的像素差分基线 —— 后者归 **M37·W4**（本批末尾判据 3 已把「用 `test_driver` 门面重写 M29 判据 1」
   列为该条的自证消费项）。
+  **〔2026-11-20 追注，不改写原文〕**：上述接收方 **M37·W4 已随 M37 整体明确不做**（见
+  [M37 明确不做](#m37--网络与生态p3明确不做2026-11-20-拍板)）⇒ 「全示例页像素差分基线」这一覆盖面
+  **不再有待接收方**，现状仍以 `scripts/verify_layout_parity.ps1` + 四宿主等值图证为准，缺口如实留档、不谎称已补。
 - [x] **G1c 实机读数闭环（判据 2 的实机镜像，2026-11-11）**：`scripts/m29_g1c_log.ps1`（日志 oracle）
   与 `scripts/m29_g1c_census.ps1`（像素普查）在同一次采集（client 2160x1440 / dpi 192 / scale 2.00）上
   双双 PASS·exit 0，读数与无头金标**逐位相等**：六档前置余量 `0 / 100 / 50 / 0 / 16.667 / 25`、相邻间距
@@ -2670,8 +2673,10 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
 
 > **归档依据**：**K1 焦点链 / K2 模态焦点域 / K3 声明式 Action / K4 无障碍数据面** 与五处同步（③④⑤）
 > 于 2026-11-14 交付、判据 1-4 达成 ⇒ 依维护规则第 4 条移入本文件。
-> [Roadmap · M33](Roadmap.md#m33--键盘导航声明式动作与无障碍最小集p1进行中k1-k4-已交付判据-5-依赖-w4-拆期)
-> 只留判据 5（依赖 M37·W4 `test_driver`，保持 `[ ]`）与 `[~]` 真机待验项。
+> [Roadmap · M33](Roadmap.md#m33--键盘导航声明式动作与无障碍最小集p1进行中k1-k4-已交付判据-5-登记不做)
+> 只留判据 5 与 `[~]` 真机待验项。**判据 5 的口径已于 2026-11-20 变更**：其执行手段 M37·W4 `test_driver`
+> 随 M37 整体明确不做而永不实现 ⇒ 判据 5 由「拆期待补」改结清为「登记不做」（见
+> [M37 明确不做](#m37--网络与生态p3明确不做2026-11-20-拍板)）。
 
 > **现状核实（2026-11-10）**
 > - **有聚焦态、无焦点链**：`app/app.rs:2002`–`:2004` 有 `blur_focus_for_overlay_press` 与按 blur 触发的
@@ -2718,6 +2723,13 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
 （未实现）⇒ 拆期、不做全示例页脚本走查、不谎称取证；`[~]` 各端屏幕阅读器（VoiceOver / 讲述人）能否读到
 `accessible-name` —— 平台原生桥（UIA / AX / ATK）本条**显式不做**，只以无头 `query_accessibility_tree` 为准；
 `ACTION_REGISTRY` 进程级存续、未接视图销毁反注册（偏差 ⑤，待有实际痛点再收）。
+
+> **2026-11-20 追加（不改写上面原文，原文当时的判断是「拆期待补」）**：M37 已由用户拍板**整体明确不做**，
+> 故本节第一句的「依赖 M37·W4 ⇒ 拆期」失去执行手段 ⇒ 判据 5 **结清为登记不做**（Roadmap 的 M33 章标题与
+> 判据 5 条目已同步改口径，偏差登记 ④ 亦按此结清）。键盘行为并非无证据：K1-K4 的 29 项无头单测 +
+> M90 桌面腿 `scripts/hy_gui_probe.ps1` 的 `key` / `pkey` 真按键走查读数仍然有效；**未做**的始终是
+> 「全示例页脚本化按键序列 + 无头断言基线」这一完整形态。详见
+> [M37 · 网络与生态（P3）——明确不做](#m37--网络与生态p3明确不做2026-11-20-拍板)。
 
 ---
 
@@ -3872,6 +3884,216 @@ C `reason=list` / D `reason=warmup` / E `reason=once:cb-gate-replay` / F 普通 
 **边界与不做**（原文保留，与本次决策一致）：**不做 `ConstraintLayout`**（anchors 已覆盖其需求，而约束求解的
 不可解/冗余诊断成本对本框架不成比例）；不做 `when` 条件锚点（动态切换由 A1 属性组 + M25 绑定表达）。
 **本次追加**：**anchors 本体一并不做**（含 A0/A0b 两个前置拍板项 —— 二者随本体作废，已从 Roadmap 删除）。
+
+---
+
+## M37 · 网络与生态（P3）——明确不做（2026-11-20 拍板）
+
+> **回指**：[Roadmap.md · 已关闭里程碑（指针）](Roadmap.md#已关闭里程碑指针)（本里程碑是「明确不做」，
+> 不适用「已交付」口径，故此处只留作废存档与决策依据）。
+
+> **结论**：用户 2026-11-20 明确拍板 **M37 不做**（won't do）。四档 W1 WebSocket / W2 上传下载增强 /
+> W3 组件库版本化与命名空间 / W4 `test_driver` UI 自动化基座 **整体作废**，原章从 Roadmap 移出。
+> 本文件保留原文仅作**作废存档**，任何后续会话**不得据此开工**，也**不得再把它当「待拍板 / 待排期」**推荐。
+>
+> **W4 是本决策里唯一有下游的一笔，处置如下（不是顺手做掉，而是把依赖它的判据结清）**
+> - **M33 判据 5「键盘可达性回归」**：原文写「依赖 `test_driver`（M37·W4）⇒ 保持 `[ ]`、拆期待补」，
+>   现依赖项永不实现 ⇒ **判据 5 结清为「登记不做」**，不再挂拆期。代偿面（已有事实，不是新承诺）：
+>   K1-K4 的 29 项无头单测（焦点链 / 模态域 / Action / a11y 数据面）+ M90 桌面腿第七批用
+>   `scripts/hy_gui_probe.ps1` 的 `pkey`/`key` 真按键通道取到的 Enter→合成 Click、Tab 焦点、
+>   模态期间键盘被挡等读数 ⇒ 「键盘走得通」有实证，「全示例页脚本化回归」这一形式明确不补。
+> - **M29 判据 1「布局等价性」**：本就已在 2026-11-13 以 `verify_layout_parity.ps1` + 四宿主等值图证
+>   交付（G1b 余项），不依赖 W4 ⇒ 本决策对其**无影响**，原「用 test_driver 重写判据 1」的设想随之作废。
+> - **命名空间前缀**：M28 边界原写「不做命名空间前缀（归 M37）」⇒ 改为「M37 已明确不做 ⇒ 全仓不做」，
+>   与 M22 已登记的「命名空间不做」定案重新一致（不再需要「重开 M22 边界」）。
+>
+> **删除动作与影响面（逐处核过的引用点，全部同步）**
+> 1. `Roadmap.md` 原 M37 整章（W1-W4 + 判据 1-3 + 边界）已移出，文末「已关闭里程碑（指针）」加一行；
+> 2. 批次开头「两条待拍板」→ **一条**（只剩 M28），因为 M37·W3 那条待拍板随本体作废；
+> 3. 批次「已结清」段追加 M37，条目数由 12 → 11（M30）→ **10**；
+> 4. 顶部摘要 M33 那行「判据 5 依赖 M37·W4 拆期」→ 改「结清为不做 + 代偿读数」；
+> 5. 开工顺序第 5 条删「W4 提前半档」，第 7 条「M36 / M37（P3）」→ 只留 M36，第 8 条 → 只留 M28；
+> 6. M90「跨端与硬件腿」原第 4 条「Android 后台/网络切换下 WS 长连行为」（出处 M37 判据 3）⇒ 删除
+>    （WS 永不实现，取证对象不存在），该节计数 7 → 6，登记在原处留一行销项说明；
+> 7. `documents/focus_navigation.md` §8「已知边界与不做」原「依赖 `test_driver`（M37·W4，当前未实现）」
+>    → 改为「该门面已明确不做 ⇒ 判据 5 登记不做」并补代偿读数；
+> 8. `ReadMe.md` 两处：里程碑概览的 M37 条目改为「明确不做」+ 作废存档链接；M33 条目里
+>    「判据 5 依赖 M37·W4 ⇒ 保持 `[ ]`、拆期」同步改为「结清为不做」。
+>
+> **替代面（不做之后业务侧怎么用）**：WebSocket —— 无框架级 ws，需要长连的业务自行走应用层
+> （现有 `network.rs` 只给连通性探测、`hls_http.rs` 只给 HLS 取分片，均不扩）；上传/下载进度与取消 ——
+> 走已交付的 `Upload` 组件 + `background_task::Task`（M23·G8 / M85 可取消后台任务）自行组织进度；
+> 组件库版本化 —— 走 crate 版本与 git 依赖，不在 DSL 里做 `import "ui/lib/@1.2"`；
+> UI 自动化 —— 走 `scripts/hy_gui_probe.ps1` 这套「真实光标 + 真实按键 + 日志读数」取证配方
+> （M90 桌面腿七批即用它），不公开 `test_driver` 门面。
+>
+> **维持不变的原边界**：不做 HTTP/2、gRPC、MQTT（各为独立协议栈量级）；不做 OS 拖出（M15 维持不做）。
+>
+> 以下为**原文逐字保留**（2026-11-10 立项原文，作废存档）：
+
+> **触发来源**：Qt `WebSocket` / QtQuick Controls 版本化 / `TestCase` 类 UI 测试（盘点 P3 档）。
+> **一句话目标**：WebSocket 与传输增强 + 组件库版本化与命名空间 + **UI 自动化测试基座**。
+> **优先级依据**：P3；但 **W4 例外**——它是 M33 判据 5 与 M29 判据 1 的执行手段，
+> 若那两条要先开工，W4 须**提前半档**。
+>
+> **现状核实（2026-11-10）**：`component/widget/network.rs:642` 只有 `TcpStream::connect_timeout`
+> 做连通性探测；`hls_http.rs` 是自己写的 `std::net::TcpStream` 极简 HTTP（HLS 取分片专用）⇒
+> **无 WebSocket、无上传/下载进度流、无断点续传**；`documents/network.md` 亦无 ws。
+> 组件库：M22 双通道已交付，但**命名空间前缀在 M22 登记不做** ⇒ 本条 W3 **需重开该边界**（同 M28）。
+> UI 自动化：designer 98 测 / core 631 测都是**单元**级，且 `invoke_callback` 是 `pub(crate)` ⇒
+> **core 侧无公开的事件注入门面**（designer 进程内可用，外部不可）⇒ W4 是净新增。
+
+- ~~**W1 WebSocket**：连接 / 发送 / 心跳 / 自动重连（退避参数化）。
+  **开工前置**：先出「四端实现方案对照表」再写代码 —— 桌面（纯 Rust 帧实现 vs 引库）、
+  web（**必须** `web_sys` 原生 WS）、Android（JNI vs 纯 Rust）、iOS，受「零 C/FFI」与 wasm 体积约束。
+  **方案未定不写实现**。~~
+- ~~**W2 传输增强**：上传（进度 / 取消 / 多文件，复用 `documents/upload.md` 组件底层）+
+  下载（进度 / 断点续传 / 落盘目录选择）。~~
+- ~~**W3 组件库版本化与命名空间**：`manifest` 侧 `version` + 使用侧 `import "ui/lib/@1.2"` 式前缀。
+  **前置：显式重开 M22 的「命名空间不做」边界**（未重开不得开工）。~~
+- ~~**W4 UI 自动化测试基座**：公开 `test_driver` 门面 —— 按 binding id 定位 widget → 注入事件 →
+  读回属性 / 截图哈希对拍。目标**不是**做测试框架，而是让「键盘可达性」（M33 判据 5）与
+  「布局等价性」（M29 判据 1）这类判据**可脚本化**；两条互为验收依赖。~~
+- ~~**五处同步**：W1/W2 新 tag/属性 ⇒ ①②③④⑤ 全适用；W3 动 catalog 与 include 解析面；
+  W4 纯门面 + 文档。~~
+
+**验收判据**（全部随决策作废，不适用）
+
+1. ~~W1：与本地 echo 服务端往返 10 000 帧无丢包无乱序；断线自动重连且**不双发**；wasm 端经 `web_sys` 通过。~~
+2. ~~W2：进度单调不回退；取消后**无残留半文件**（或半文件可续传，二选一定死并写进文档）。~~
+3. ~~W4：**用它把 M33 判据 5 与 M29 判据 1 写成脚本**（自证消费 —— 不做无人使用的门面）。~~
+
+**边界与不做**（原文保留）：不做 HTTP/2、gRPC、MQTT（各为独立协议栈量级，用户未点名）；不做 OS 拖出（M15 维持不做）。
+**本次追加**：W1-W4 本体一并不做；`test_driver` 门面不做 ⇒ 依赖它的 M33 判据 5 同步结清为不做（见上）。
+
+---
+
+## advice 驱动批次 M91（2026-11-20 交付）——已交付部分
+
+> **回指**：[Roadmap.md 顶部索引的 M91 段](Roadmap.md)（本批触发来源与读数摘要登记在该处）。
+> **来源台账**：外部业务仓 `E:\code\rust_workspace\ecg-mis\advice.md` §45 / §47 / §50。
+
+### 编号口径与补录缘由
+
+M87 / M88 / M89 是「一条建议 = 一个里程碑」的形态；本批一次吃掉三节的五条建议，若拆成三个里程碑
+会把 §45 的三条同源布局改动切成三章，故合为 **M91**，子项按 advice 节序连续编号 **H46–H50**。
+源码注释形态统一为 `M91·H4x（advice §N）`；检索时**唯一可靠键是 `advice §N`**
+（M 号与框架自有序列、H 号与 ecg-mis 侧 H 号都会重号）。
+
+### 编号映射表
+
+| 子项 | advice 出处 | 一句话 | 主落点 |
+|------|-------------|--------|--------|
+| **H46** | §45 建议 1 | 流式容器**主轴宽**的 `width: 0 + weight: N` 改按 `N / ΣN` 比例，与纵轴同式 | `locate.rs` `flow_child_size` |
+| **H47** | §45 建议 2 | 百分比子件**只求解一次**（父级槽位下发，不再二次折百分） | `locate.rs` `LayoutContext::slot_resolved` / `is_percent_declared` / `calculate_position_and_size` |
+| **H48** | §45 建议 3（短期档） | 「绑定文本 × `wrap_content`」的常量兜底补**进程级去重点名告警** | `locate.rs` `is_bound_text_declared` / `warn_bound_wrap_once` / `BOUND_WRAP_WARNED` |
+| **H49** | §47 建议 1 | 位图已就绪且未声明 `background-color` 时**不再铺框架内置深灰** | `image.rs` `Widget::render` |
+| **H50** | §50 建议 1 | 导航到**未登记工厂**的 `ui_name` 时不再静默返 `None`，补点名 `warn` | `widget_factory.rs` `is_view_registered` / `warn_unregistered_view_once` / `navigate_to_view` |
+
+### 本轮新实现（逐条落地明细）
+
+**H46 · 主轴 weight 比例化**
+`flow_child_size` 的 `width` → `Some(AttrValue::Number)` 分支里，`px_value` 为 0 且 `total_weight_x > 0` 时
+新增「读子件自身 `weight` 属性」的判定：有则 `weight_available_width * w / total_weight_x`，无则保留
+`weight_available_width / total_weight_x` 的旧算式（逐字未改）。改造前横轴恒为「除以 ΣN」，
+纵轴（`height` 同名分支）早就带 `w` 乘数 ⇒ 同一份 DSL 在两轴语义分叉。业务侧
+`weight: 25 / 50 / 25` 三栏在 800 宽行里各领 1% 即源于此。
+
+**H47 · 百分比单次求解**
+`LayoutContext` 新增 `slot_resolved: bool`；**只有两处**置真 —— 流式摆放循环（子件尺寸已由
+`flow_child_size` 解出）与 `calculate_box_layout`。其余构造点（root / `Window` / `Form` / `GridLayout` /
+`PathLayout` / `List` 行模板等）一律 `false` ⇒ 走原算式、逐位不变。消费点 `calculate_position_and_size`
+加 `is_percent_declared` 前置：真且百分比 ⇒ 直接取 `context.parent_width/height`；否则照旧 `get_dimension`。
+`is_percent_declared` 只认 `AttrValue::Number(_, Some("%"))`，像素 / weight / match_parent / wrap_content /
+绑定形态一律 `false`。
+
+**H48 · 绑定文本兜底告警**
+`warn_bound_wrap_once` 在 `calculate_content_size_with_context` 的两处 width 兜底出口（多行文本估算与
+单行兜底）被调用；判据 `is_bound_text_declared` 只认 `Interpolation` / `Template` / `Expression` 三种
+绑定形态 ⇒ 字面量文本（本来就能真实测宽）与 `Bool`/`Number` 型 `text` 一律不点名。去重表
+`BOUND_WRAP_WARNED` 的键为「标签名 + DSL 的 `id`/`name` + 轴」，**不含** `Component::id`
+（解析期计数器，重解即换值 ⇒ 含它则表无界增长、告警刷屏），口径同既有 `warn_wrap_pool_once`。
+兜底数值（Label 100 / Button 80）**一字未动**，本条只把静默失效变成可读信号。
+
+**H49 · Image 条件铺底**
+背景矩形的绘制条件由「恒画」改为 `self.background_color.is_some() || decoded_ref.is_none()`。
+三态：位图就绪 + 未声明 ⇒ 不铺；位图就绪 + 显式声明 ⇒ 照画（`contain` / `none` 的留白仍显该色）；
+未就绪 / 加载失败 ⇒ 铺缺省占位底并叠 `Loading...` / `Load failed`。位图就绪性由 `ensure_decoded_loaded`
+的 `decoded` 是否有值判定（后台解码在途 ⇒ 仍算未就绪，故首帧不闪父容器背景）。
+`get_scaled_premultiplied` 在 `src=None` 时不触碰全局 `SCALED_CACHE` ⇒ 单测可直接注入 `DecodedImage`。
+
+**H50 · 未登记视图点名**
+`is_view_registered(ui_name)` 的判定顺序与 `create_view` **逐字一致**（`VIEW_FACTORY_REGISTRY` 的
+`#[view_impl]` 注册 ∪ `CONTENT_VIEWS` 的 `register_content_view`；空串判假），`navigate_to_view`
+在原有前置判定处（早退前）调用 `warn_unregistered_view_once`，告警键含 `ui_name` ⇒ 同一名字只报一次。
+告警文案点出「检查是否漏写 `#[view_impl]`」，正是业务侧「哑点击」唯一能自查的抓手。
+
+### 回归读数表（2026-11-20 四道门禁）
+
+| 门禁 | 命令 | 读数 |
+|------|------|------|
+| ① core 单测 | `cargo test -p huiyu-gui-core --lib` | **1031 passed / 0 failed / 4 ignored** |
+| ② workspace 单测 | `cargo test --workspace` | core **1073 / 0 / 8**、ui **131 / 0**、其余 113 / 95 / 62 / 35 / 22 / 19 / 5 / 1 全部 **0 failed**；exit 0 |
+| ③ wasm 编译 | `cargo check -p huiyu-gui-example --target wasm32-unknown-unknown` | exit 0 |
+| ④ workspace 编译 | `cargo check --workspace` | exit 0 |
+
+本批新增的常驻判据：
+
+| 子项 | 测试 | crate |
+|------|------|-------|
+| H46 | `flow_main_axis_weight_is_proportional`、`flow_weight_without_weight_attr_keeps_legacy_division` | ui |
+| H47 | `percent_slot_is_resolved_once`（流式 + 叠放两档） | ui |
+| H48 | `bound_text_wrap_content_falls_back_and_is_recognized` | ui |
+| H49 | `decoded_image_does_not_paint_default_backdrop`（五档 `Shape` 计数） | core |
+| H50 | `is_view_registered_agrees_with_create_view`、`navigate_to_unregistered_view_returns_none` | core |
+
+### 顺带修掉的一处与本批无关的既有单测竞态
+
+门禁②首轮 **1072 passed / 1 failed**，红项 `scrollview::child_coat_tests::different_bg_never_skips`
+（断言「`skipped` **精确等于** 0」，实得 2）。五步取证：单跑绿 → 整组绿 → `-p core --lib` 全量绿（1035 条）
+→ `--workspace` 下 core 二进制涨到 **1081 条**（feature 统一激活 46 条 `#[cfg(feature = ...)]` 测试模块）
+→ `--workspace -- --test-threads=1` **1073 全绿**。根因是**记账与计数不同域**：铺底记账 `CHILD_COAT`
+是 `thread_local!`，测试读数 `CHILD_COAT_STATS` 却是**进程级** `AtomicU64` ⇒ 并行时别的线程渲染 ScrollView
+的笔数会掺进本用例的读数窗口；模块内 `LOCK` 只串行化本模块，拦不住跨模块同型用例。
+处置：`CHILD_COAT_STATS` 改为 `thread_local! { Cell<u64> }`（与 `CHILD_COAT` 同域），累加点
+`c.set(c.get() + if skip { 1 } else { 1 << 32 })`、读数点 `c.replace(0)`；用例的渲染与读数同线程同步完成 ⇒
+口径不变，只是不再收别人的一笔。**生产逻辑零改动**，`child_coat_take_stats` 仅本模块两处调用已核。
+
+### 边界与不做（本批未覆盖面，如实登记）
+
+- **H46 的完整收敛未做**：`width: 0` 而**不写** `weight` 属性的子件仍走旧均分算式（结果通常接近 0 宽），
+  因为 `locate_component` 的加权回收条件是 `has_weight && is_width_zero`，没有 `weight` 就根本不接手。
+  改它会动到既有页面的零回归护栏，故只把「写了 `weight` 却没生效」这一档对齐，另一档在
+  `documents/container.md` 常见问题里点名让用户补 `weight`。
+- **H48 只是短期档**：按真实字符串量宽需要「绑定值下发到布局期」的架构通道（`locate` 现为只读 DSL 树的
+  纯函数），本批不建该通道。§45 建议 4（「轴语义不对称 ⇒ 编译期告警」）的前件已随 H46 落地而消失，
+  不再单独实现。
+- **H49 不动 per-widget 解码缓存与两张全局缓存的口径**（M60·H20 原样），也不给 `Image` 增加
+  「就绪后再铺底」的过渡动画；未就绪期铺占位底的行为保持改造前一致。
+- **H50 不改变返回值语义**：未登记视图仍返回 `None`（改成 panic 或自动建占位页都会掩盖问题），
+  只补告警。§50 建议 2（`navigate_to_view` 失败的可查询回执）与建议 3（设计器侧静态校验 `ui:` 引用）
+  **未做**。
+- **未开工的 advice 节**：§46（Table 选中行回灌与视觉态）、§48（Tree 四条约束）、§49
+  （`ScrollView` 的 `padding` 多值简写在自绘容器侧的消费差异）、§50 建议 2/3。
+- **既有缺陷登记但未动**：`BoxLayout` 子件的 `margin` 与容器 `padding` 在交叉轴上有一处双计，
+  与本批三条建议无因果，未顺手改（改它会需要重取 M29·G1c 的四宿主等值图证）。
+- **真机走查未做**：本批五条全部只有无头判据。H46 / H47 是纯几何改动，建议随 M90 桌面腿下一批
+  用 `scripts/verify_layout_parity.ps1` 与 ecg-mis 的 T2 三栏页复测；H49 需要像素走查确认
+  「图标切图周围灰底消失、大图切换不闪底」；H50 需要一次真实点击日志读数。
+
+### 业务侧回退指引（ecg-mis）
+
+- T2 三栏可把绕过用的「两侧定宽 px + 中间唯一一栏 `width: 0 + weight: 1`」恢复成原型语义的
+  `weight: 25 / 50 / 25`（或百分比），并删掉文件头那条口径注释。
+- 图标 / 切图 `Image` 上为压灰底而补的 `background-color: transparent` 可以删除。
+- 卡头 `Label` 的定宽 + `min-width` 在 H48 下**仍需保留**（本批只补告警，没有实现真实量宽）。
+
+### 文档同步清单
+
+| 文件 | 改动 |
+|------|------|
+| `documents/container.md` | `weight` 说明扩为横竖同式；尺寸单位表 `0`+`weight` 行；新增「百分比只求解一次」「`wrap_content` 遇到绑定文本」两小节；六条规则「权重」行；常见问题新增 3 条；实现位置新增 3 行 |
+| `documents/image.md` | 代码演示注释、`background-color` 属性表行；新增「背景铺底的时机」小节（三态表 + 门禁测试名） |
 
 ---
 

@@ -288,7 +288,12 @@ HLayout {                 # 水平排列；VLayout 为垂直排列
 
 - `HLayout`：子组件从左到右排列；`VLayout`：从上到下排列。
 - `space`：子组件之间的间距（参与布局偏移计算）。
-- `weight`：在兄弟组件中按比例分配剩余空间。
+- `weight`：在兄弟组件中按比例分配剩余空间（`N / ΣN`，横竖两轴同口径）。横排的惯用写法是
+  `width: 0` + `weight: N`，该组合自 M91·H46 起与纵轴的 `height: 0` + `weight: N` **逐位同式**：
+  三栏写 `weight: 25 / 50 / 25` 即领到行宽的 25% / 50% / 25%。改造前横轴算式不乘子件自身的
+  `weight`（只除以 `ΣN`），于是同样一份声明每栏只得行宽的 1%，既不等宽也不成比例。
+  **未写** `weight` 属性的 `width: 0` 子件照旧走改造前的均分算式（零回归护栏），但那等价于
+  「声明了一个 0 宽」，要么补 `weight`、要么给一个真实宽度。
 - `justify-content`：**主轴**剩余空间的分配方式（`space` 只管相邻间距，不管两端留白）。取值
   `start` / `end` / `center` / `space-between` / `space-around` / `space-evenly`（缺省 `start`
   = 历史行为）。横向时按左→右、纵向时按上→下平移整棵子树。
@@ -502,7 +507,42 @@ GridLayout {
 | `100px` / `100` | 固定像素（单位 `px` 可省略） |
 | `match_parent` | 填满父容器（横向或纵向） |
 | `wrap_content` | 按内容自适应（布局容器常用） |
-| `0` + `weight` | 配合 `weight` 按比例分配剩余空间 |
+| `0` + `weight` | 配合 `weight` 按比例分配剩余空间（横竖两轴同一套 `N / ΣN`，M91·H46） |
+
+#### 百分比只求解一次（M91·H47，advice §45 建议 2）
+
+`width: 50%` 这类百分比声明在**流式 / 叠放容器**（`HLayout` / `VLayout` / `BoxLayout`）里过去会被乘两遍：
+父级摆放循环先按父可用宽把 `50%` 解成槽位像素（800 ⇒ 400），子件自绘阶段又拿这块槽位当基准再解一次
+`50%`（400 ⇒ 200）—— 父给的是半栏的位置，控件只画四分之一栏宽，右半边凭空留白。
+
+现在父级摆放时经 `LayoutContext::slot_resolved` 告知「下发的 `parent_width/height` 就是本件应占的尺寸」，
+百分比档直接取槽位，与像素声明一样是**单次求解**：
+
+| 声明（父宽 800 / 行高 200） | 改造前 | 现在 |
+|------|--------|------|
+| `HLayout{ width: match_parent }` + `Label{ width: 50% height: 25% }` | 200 × 12.5 | **400 × 50** |
+| `BoxLayout{ width: match_parent }` + `Label{ width: 25% }` | 100 | **200** |
+| 定长 / `wrap_content` / `match_parent` / `weight` 声明 | 原口径 | **逐位不变** |
+
+只有摆放循环与 `calculate_box_layout` 两处会置真该标志，其余入口（root / `Window` / `Form` /
+`GridLayout` / `PathLayout` / `List` 行模板等）保持旧路径，不受本条影响。
+
+> 🧪 金标：`locate.rs` 的 `percent_slot_is_resolved_once`（流式 + 叠放两档），与既有的
+> `percent_dimension_resolves_against_parent`（顶层百分比按父内容区折算）合起来钉住「只解一次、但基准仍是父」。
+
+#### `wrap_content` 遇到绑定文本（M91·H48，advice §45 建议 3 短期档）
+
+`Label { text: {{name}} width: wrap_content }` 这类写法**量不出真实文本宽度**：布局层是只读 DSL 树的
+纯函数，拿不到运行期模型里的字符串，于是该轴只能落**常量兜底** —— Label 宽 100、Button 宽 80，
+与文本实际长短无关。改造前后几何都相同，差别是现在会打一条**进程级去重** `warn`（键为
+「标签名 + DSL 声明的 `id`/`name` + 轴」），把静默失效变成点名提示。
+
+想拿到确定宽度，请三选一：给该控件写死 `width` / `max-width`；由父容器用 `weight` 或百分比分配；
+把文本长度信息也放进绑定并由业务侧换算。**完整解未做**（如实登记）：那需要一条「绑定值下发到布局期」
+的架构通道，不在本批范围。
+
+> 🧪 金标：`locate.rs` 的 `bound_text_wrap_content_falls_back_and_is_recognized`（兜底数值不变 +
+> 绑定形态可被 `is_bound_text_declared` 认出、字面量与无 `text` 不点名）。
 
 #### `wrap_content` 容器内含 `match_parent` / `weight` 子件（M57·H17）
 
@@ -568,7 +608,7 @@ GridLayout {
 | 内边距 | `padding-left/top/right/bottom` 优先；**四边都为 0 时**才回落 `padding` 简写（1~4 值，如 `padding: 10px 20px`）。只要写了任一边，简写整体不再参与 |
 | 间距 | `space` 只插在**相邻可见**子件之间：gap 总数 = `space × (可见子件数 − 1)`，首个之前、末个之后都不留 |
 | 隐藏 | `hidden: true` 的子件**不建件、不占位、不占 gap**，且级联——隐藏一个容器即整棵子树跳过 |
-| 权重 | `weight: N` 吃「可用尺寸 − 固定尺寸合计 − gap 总数」后的余量，按 `N / ΣN` 分配 |
+| 权重 | `weight: N` 吃「可用尺寸 − 固定尺寸合计 − gap 总数」后的余量，按 `N / ΣN` 分配（主引擎 `HLayout` 主轴的 `width: 0 + weight: N` 自 M91·H46 起同此口径，两轴不再分叉） |
 | 对齐 | **交叉轴**按五级回落摆子件：子件显式 `h-align`/`v-align` > 子件 `gravity` > 容器显式 > 容器 `gravity` > 贴左/贴顶。竖排流管水平落点、横排流管垂直落点；子件不比可用尺寸窄（高）时恒不移 |
 | 分布 | **主轴**消费 `justify-content` 六档，与 `weight` 互斥；容器侧有 `match_parent` 子件时余量已被它吃掉，同样不再二次分布。未声明 / `start` ⇒ `(0, 0)`，落位逐位不变 |
 
@@ -659,6 +699,19 @@ VLayout {
 - **`gravity` 写在自绘容器上仍不动**：先确认交叉轴**真有余量**。`Tab` 页模板 `VLayout`、`Dialog` / `Splitter` 隐式竖排里**未写 `width`** 的子件默认铺满内容框，`(可用宽 − 子件宽) = 0` ⇒ 任何取值都恒返位移 0。想要摆位就给子件写上一个比内容框窄的 `width`。
 - **`gravity: left|bottom` 写了不响**（已解，M29·G7）：词法器新增 `PipeIdent` 规则将裸写 `ident|ident` 整体取最长匹配、吞成一个 Ident ⇒ 与引号版产出同一 `AttrValue::String`、`gravity` / `justify` 消费口零改动即生效。**唯一仍会静默失效的形态**是 `|` 两侧留了空格（如 `left | bottom`）——空格属分隔符、会打断整体匹配，`left` 与 `bottom` 退化成不生效多值。要么裸写不留空格 `left|bottom`，要么用引号版 `gravity: "left | bottom"`（引号内可含空格，`gravity_pair` 同时按 `|` 与空格切）。该等价性由常驻测试 `composite_gravity_value_bare_form_takes_effect` 钉住。
 - **`wrap_content` 容器把后面的行顶出窗口**（已解，M57·H17）：过去父盒测量不拿真实可用宽高、而是随手写死 800×600，于是一个 `height: match_parent` 的子件就能把行盒顶到 600 高。现按上节「测量让位、落位照铺」处理并附去重告警；若你确实要「行高铺满窗」，把容器 `height` 写成定长或 `match_parent`。
+- **横排三栏写了 `weight: 25 / 50 / 25` 却排出来不等宽、也不成比例**（已解，M91·H46）：`HLayout` 里
+  `width: 0` + `weight: N` 这条主轴占位在改造前用的是「余量 ÷ ΣN」而非「余量 × N ÷ ΣN」（纵轴早就带乘数），
+  两轴语义分叉 ⇒ 三栏各领行宽 1%。现两轴同式，`25/50/25` 得 `200/400/200`（父宽 800）。金标
+  `flow_main_axis_weight_is_proportional`。**仍留一档未改**：只写 `width: 0` 而**不写** `weight` 属性的
+  子件照旧按均分算式走（`locate_component` 的加权回收条件是 `has_weight && is_width_zero`，没有 `weight`
+  就不接手），结果通常接近 0 宽 —— 这是刻意保留的零回归护栏，写法本身请补上 `weight`。
+- **`width: 50%` 的子件右边空出半栏**（已解，M91·H47）：百分比在流式 / 叠放容器的子件身上被求解了两遍
+  （父先把 `50%` 折成槽位、子件自绘又拿槽位当基准折一次），控件只画四分之一栏宽却占半栏位。现经
+  `LayoutContext::slot_resolved` 单次求解，与像素声明同构。金标 `percent_slot_is_resolved_once`。
+- **绑定文本的 `Label` / `Button` 写 `width: wrap_content`，宽度不随文本变**（短期档，M91·H48）：布局层拿不到
+  运行期模型值，该轴恒按常量兜底（Label 100 / Button 80），改造前后几何一致。现在会补一条进程级去重的
+  点名 `warn`（`M91·H48:` 前缀，键为「标签名 + `id`/`name` + 轴」）。要确定宽度请给子件写死 `width`/`max-width`，
+  或由父容器按 `weight` / 百分比分配；**完整解未做**（需要「绑定值下发到布局期」的架构通道）。
 - **`flex-wrap` 写了没反应**：按顺序排查四种情形（都会静默退回单行、不报错）—— ① 没写 `flex-wrap: true`（缺省就是单行）；② 占流位的可见子件不足 2 件；③ 容器**主轴**方向无界（横排的 `width` / 竖排的 `height` 写成 `wrap_content` 或没写 ⇒ 没有「放不下」的参照系）；④ 任一子件在任一轴用了 `weight` 或 `match_parent`（v1 整容器判互斥，不做每行二次权重池）。另：`flex-wrap` 只对 `HLayout` / `VLayout` 生效，写在 `BoxLayout` / `GridLayout` 上完全不识别。
 - **`col-span` / `auto-fit` / `flow` 写了没反应**：这三组（M29·G3）只由 `GridLayout` 的布局分支消费，按顺序排查 —— ① 父容器不是 `GridLayout`（写在 `HLayout` / `VLayout` / `BoxLayout` 上完全不识别，不报错）；② `auto-fit: true` 但没写 `min-cell-width`（或写成 `0px`）⇒ 整个 `auto-fit` 视同未声明，列数仍取 `columns`；③ 容器宽未定（`wrap_content` 或未写）⇒ 反推退化成单列，看起来像「`auto-fit` 没生效」；④ 显式写了 `rows` ⇒ 它仍是硬规定，`col-span` 装不下时照旧往下溢出（与旧行为一致，不是缺陷）。另：跨格件的尺寸是「格数 × 单元格 + (格数−1) × `space`」，若 `column-width` / `row-height` 给了固定值，跨距按固定值累加而非等分结果。
 
@@ -669,6 +722,9 @@ VLayout {
 - 对齐与分布的**唯一出口**：`huiyu-gui-ui/src/tree/locate.rs`（`gravity_pair` / `effective_h_align` / `effective_v_align` / `child_h_align` / `child_v_align` / `h_align_shift` / `v_align_shift` / `justify_mode` / `justify_lead_gap` / `translate_result`），词汇表源为 `huiyu-gui-ui/src/style/gravity.rs` 的 `Gravity` 枚举
 - 换行（M29·G2）：`huiyu-gui-ui/src/tree/locate.rs`（`flex_wrap_enabled` / `line_spacing` / `flow_wrap_plan` / `flow_wrap_active` / `flow_children` / `flow_line_uses`）—— 摆放（`calculate_children_layout`）与 `wrap_content` 尺寸估算（`content_size_with_context`）**共用同一份 `flow_wrap_plan`**，两条路径分行必一致，否则盒高与内容分叉即溢出
 - `wrap_content` 子件贡献测量（M57·H17）：`huiyu-gui-ui/src/tree/locate.rs` 的 `wrap_child_extent`（唯一取数入口，内含 `warn_wrap_pool_once` 去重告警）——容器臂四处子件测量均走它，**不得**再往里面传写死的可用尺寸
+- 百分比单次求解（M91·H47）：`LayoutContext::slot_resolved`（只在流式摆放循环与 `calculate_box_layout` 置真）+ `is_percent_declared` + `calculate_position_and_size` 的槽位分支；其余入口一律 `false` ⇒ 逐位不变
+- 主轴 `weight` 比例化（M91·H46）：`flow_child_size` 的 `width` → `Some(AttrValue::Number)` 零值分支（读 `child.attributes.get("weight")` 决定是否乘 `w / ΣN`），与纵轴 `height` 同名分支同式
+- 绑定文本兜底告警（M91·H48，短期档）：`is_bound_text_declared` + `warn_bound_wrap_once` + `BOUND_WRAP_WARNED`（去重键同 `warn_wrap_pool_once`，不含解析期计数器 `Component::id`）
 - 自绘容器侧的调用面：`layout_util.rs` 的 `h_shift` / `v_shift` / `self_h_align` / `justify` —— 四者只是**参数形态适配的薄转发**，不解析属性值。新增容器要对齐或分布请调这里，**不要**再写一份 `attributes.get("h-align")`
 - 已接入（M29·G1b）：`List` / `Tree` / `Table` 行模板、`Tab` 页模板、`ScrollView` 的 `HLayout` / `VLayout` 内容模板、`Dialog` / `Drawer` / `FloatLayout` 内容区（含隐式竖排的宿主节点）、`Splitter` 面板内容流。每类各有一条「容器 `gravity` 生效」金标钉住（`row_gravity_shorthand_shifts_child_cross_axis`、`page_template_gravity_shifts_child_cross_axis`、`host_gravity_shifts_implicit_flow_children`、`host_and_container_gravity_shift_content_children`、`content_template_gravity_shifts_child_cross_axis` 等）；主轴分布另以两条金标钉住「与主引擎同一道算题」与「与 `weight` 互斥」两条边界（`List` 行模板 `row_justify_content_distributes_main_axis_slack`、`Drawer` 隐式竖排 `host_justify_content_distributes_implicit_flow_slack`）。不适用清单的覆盖面由 `catalog.rs` 的门禁⑭ `every_universal_attr_has_a_consumption_point` 反向追踪
 

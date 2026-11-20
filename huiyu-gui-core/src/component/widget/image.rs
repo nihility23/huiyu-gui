@@ -545,16 +545,29 @@ impl Image {
 
 impl Widget for Image {
     fn render(&self, render: &mut dyn Render) {
-        // 绘制背景（纯色或渐变；渐变端点由后端按包围盒计算）
-        let bg_style = self.background_color.clone().unwrap_or(ColorStyle::Color(Color::rgb(45, 45, 50)));
-        let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-        let bg_draw_attr = DrawAttr::new()
-            .fill_attr(FillAttr::new().color_style(bg_style));
-        render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
-
         // 渲染前尝试从全局解码缓存非阻塞拾取后台线程解码好的位图（异步解码路径）。
+        //
+        // 这一步在 M91·H49（advice §47）后**上移到背景之前**：要不要铺「缺省占位底色」取决于位图是否已就绪，
+        // 旧顺序先画背景再看位图，缺省底色便无从判断该不该画。
         self.ensure_decoded_loaded();
         let decoded_ref = self.decoded.borrow();
+
+        // 绘制背景（纯色或渐变；渐变端点由后端按包围盒计算）
+        //
+        // 未声明 `background-color` 时旧实现无条件在位图之下铺一层 `rgb(45,45,50)` 深灰，
+        // 而位图一旦就绪就只覆盖中心矩形：圆角切图的四个直角、PNG 的透明像素都会把这层灰底
+        // 渗出来（表现为「圆角图标变方角」「透明图带灰块」），业务不写背景色时又关不掉。
+        //
+        // 现在缺省底色只在**位图尚未就绪**时才画——加载中 / 加载失败仍是原占位语义（逐位不变）；
+        // 显式声明的 `background-color` 与位图是否就绪无关，一律照画。
+        if self.background_color.is_some() || decoded_ref.is_none() {
+            let bg_style = self.background_color.clone().unwrap_or(ColorStyle::Color(Color::rgb(45, 45, 50)));
+            let bg_rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
+            let bg_draw_attr = DrawAttr::new()
+                .fill_attr(FillAttr::new().color_style(bg_style));
+            render.draw_shape(Shape::Rectangle(ShapeAttr(bg_rect, bg_draw_attr)));
+        }
+
         if let Some(decoded) = decoded_ref.as_ref() {
             // fit: none 特殊路径——原尺寸居中、超出裁剪。若把整张原图（可能数兆像素）
             // 交给渲染后端，draw_image_shape 每帧都会 `pixels.to_vec()` 整块拷贝并重建
@@ -773,5 +786,114 @@ mod tests {
         assert_eq!(invalidate_scaled_prefix("  "), 0, "空白前缀应为安全空操作");
         assert_eq!(clear_scaled_cache(), 1, "残留的 assets/test_other 由全清接手");
         assert_eq!(clear_scaled_cache(), 0, "再清一次应为空");
+    }
+
+    // ==================== M91·H49（advice §47）：缺省占位底色只在位图未就绪时铺 ====================
+
+    use super::{Color, ColorStyle, DecodedImage, Render, Shape};
+
+    /// 形状分类计数的空渲染器：本组测试只关心「画了几笔什么形状」，不校验像素。
+    /// 计数用 `AtomicUsize`——[`Render`] 要求 `Send + Sync`，`Cell` 不满足。
+    struct ShapeTally {
+        rects: std::sync::atomic::AtomicUsize,
+        images: std::sync::atomic::AtomicUsize,
+        texts: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ShapeTally {
+        fn new() -> Self {
+            use std::sync::atomic::AtomicUsize;
+            Self { rects: AtomicUsize::new(0), images: AtomicUsize::new(0), texts: AtomicUsize::new(0) }
+        }
+
+        /// `(矩形笔数, 位图笔数, 文本笔数)`
+        fn tally(&self) -> (usize, usize, usize) {
+            use std::sync::atomic::Ordering::Relaxed;
+            (self.rects.load(Relaxed), self.images.load(Relaxed), self.texts.load(Relaxed))
+        }
+    }
+
+    impl Render for ShapeTally {
+        fn draw_shape(&mut self, shape: Shape) {
+            use std::sync::atomic::Ordering::Relaxed;
+            match shape {
+                Shape::Rectangle(_) => { self.rects.fetch_add(1, Relaxed); }
+                Shape::Image(_) => { self.images.fetch_add(1, Relaxed); }
+                Shape::Text(_) => { self.texts.fetch_add(1, Relaxed); }
+                _ => {}
+            }
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    /// 直接写入 4x4 已解码位图：`src` 保持 None，既不起后台解码线程，也不碰全局缩放缓存。
+    /// `ensure_decoded_loaded` 见到 `decoded` 已有值即早退，不会把这行注入覆盖掉。
+    fn with_decoded(img: &mut Image) {
+        *img.decoded.borrow_mut() = Some(DecodedImage {
+            data: Arc::new(vec![255u8; 4 * 4 * 4]),
+            width: 4,
+            height: 4,
+        });
+    }
+
+    /// M91·H49（advice §47）回归：位图就绪且未声明 `background-color` 时不得再铺那层 `rgb(45,45,50)` 深灰，
+    /// 否则圆角切图的直角与 PNG 透明像素都会把灰底渗出来；显式声明的背景与占位底语义各自不变。
+    #[test]
+    fn decoded_image_does_not_paint_default_backdrop() {
+        use crate::component::widget::widget_trait::Widget;
+
+        // 1) 位图就绪 + 未声明背景 ⇒ 零矩形，只有一笔位图（改造前此处必有一笔灰底矩形）
+        let mut ready = Image::new(0.0, 0.0, 120.0, 80.0);
+        with_decoded(&mut ready);
+        let mut tally = ShapeTally::new();
+        ready.render(&mut tally);
+        assert_eq!(tally.tally(), (0, 1, 0), "位图已就绪且未声明背景时不应铺任何底色矩形");
+
+        // 2) 位图就绪 + 显式声明背景 ⇒ 背景照画，与位图是否就绪无关（业务显式意图优先）
+        let mut declared = Image::new(0.0, 0.0, 120.0, 80.0);
+        with_decoded(&mut declared);
+        declared.background_color = Some(ColorStyle::Color(Color::rgb(255, 0, 0)));
+        let mut tally = ShapeTally::new();
+        declared.render(&mut tally);
+        assert_eq!(tally.tally(), (1, 1, 0), "显式 background-color 必须照画");
+
+        // 3) 无源 ⇒ 占位底仍画一笔，占位语义逐位不变
+        let blank = Image::new(0.0, 0.0, 120.0, 80.0);
+        let mut tally = ShapeTally::new();
+        blank.render(&mut tally);
+        assert_eq!(tally.tally(), (1, 0, 0), "无 src 时仍应铺占位底");
+
+        // 4) 有源但尚未解码（缓存未命中）⇒ 占位底 + `Loading...` 文本都保留
+        let mut pending = Image::new(0.0, 0.0, 120.0, 80.0);
+        pending.src = Some("assets/image/__never_cached__.png".to_string());
+        let mut tally = ShapeTally::new();
+        pending.render(&mut tally);
+        assert_eq!(tally.tally(), (1, 0, 1), "位图未就绪时占位底与 Loading 文本都应保留");
+
+        // 5) 加载失败 ⇒ 占位底 + `Load failed` 文本
+        let mut failed = Image::new(0.0, 0.0, 120.0, 80.0);
+        failed.src = Some("assets/image/__missing__.png".to_string());
+        failed.load_error = true;
+        let mut tally = ShapeTally::new();
+        failed.render(&mut tally);
+        assert_eq!(tally.tally(), (1, 0, 1), "加载失败仍应铺占位底并提示错误");
     }
 }

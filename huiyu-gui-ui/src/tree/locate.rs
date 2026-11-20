@@ -498,7 +498,20 @@ fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
             if px_value.abs() > 0.0001 {
                 px_value
             } else if total_weight_x > 0 {
-                weight_available_width / (total_weight_x as f32)
+                // 「主轴宽」加权占位必须与纵轴同一套比例语义（M91·H46，advice §45 建议 1）。
+                //
+                // 改造前这里是 `weight_available_width / total_weight_x`——**不乘子件自己的 weight**，
+                // 于是 `width: 0 weight: 25` 与 `width: 0 weight: 50` 领到同样宽的栏；而纵轴
+                // （下面 `height` 的同名分支）早就按 `w / total` 比例分配。业务把三栏写成
+                // `25/50/25` 时，横轴只得到「三等分里每栏各 1%」（统计 pass 把 25/50/25 累加成
+                // total=100），三栏既不等宽也不按比例 ⇒ 整条 `weight` 语义在主轴方向是静默失效的。
+                //
+                // 未写 `weight` 属性时走 else 分支，算式与改造前逐字相同（零回归护栏）。
+                if let Some(AttrValue::Weight(w)) = child.attributes.get("weight") {
+                    weight_available_width * (*w as f32) / (total_weight_x as f32)
+                } else {
+                    weight_available_width / (total_weight_x as f32)
+                }
             } else {
                 calculate_content_size(child, "width")
             }
@@ -1050,6 +1063,13 @@ struct LayoutContext {
     parent_width: f32,
     parent_height: f32,
     parent_padding: (f32, f32, f32, f32), // left, top, right, bottom
+    /// 父级是否已按本件 DSL 声明求出「该件应占的槽位」（advice §45 建议 2）。
+    ///
+    /// 为 `true` 时，`parent_width/parent_height` 即父级摆放循环算好的槽位像素，
+    /// 子件的 `%` 尺寸只应取槽位、不得再乘一次；为 `false` 时保持旧语义
+    /// （`parent_*` 是父容器可用尺寸，`%` 按父尺寸换算）。
+    /// 仅顺序流摆放与 Box/Frame/Stack 主体置真，其余入口逐位不变。
+    slot_resolved: bool,
 }
 
 pub fn locate(tree: &Vec<Component>) -> Vec<LayoutResult> {
@@ -1073,6 +1093,7 @@ fn locate_impl(tree: &Vec<Component>) -> Vec<LayoutResult> {
                     parent_width: config.width as f32,
                     parent_height: config.height as f32,
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
+                    slot_resolved: false,
                 };
                 let result = locate_component(child, &context, child_idx, 0);
                 children_layouts.push(result);
@@ -1094,6 +1115,7 @@ fn locate_impl(tree: &Vec<Component>) -> Vec<LayoutResult> {
                 parent_width: 800.0,
                 parent_height: 600.0,
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
+                slot_resolved: false,
             };
             let result = locate_component(component, &context, i, 0);
             results.push(result);
@@ -1137,6 +1159,7 @@ pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, hei
                     parent_width: final_width as f32,
                     parent_height: final_height as f32,
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
+                    slot_resolved: false,
                 };
                 let result = locate_component(child, &context, child_idx, 0);
                 tracing::debug!("Layout {}: x={}, y={}, width={}, height={}", child.id, result.x, result.y, result.width, result.height);
@@ -1160,6 +1183,7 @@ pub fn locate_with_window_config_and_size(tree: &Vec<Component>, width: u32, hei
                 parent_width: if width > 0 { width as f32 } else { 800.0 },
                 parent_height: if height > 0 { height as f32 } else { 600.0 },
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
+                slot_resolved: false,
             };
             let result = locate_component(component, &context, i, 0);
             tracing::debug!("Layout {}: x={}, y={}, width={}, height={}", component.id, result.x, result.y, result.width, result.height);
@@ -1200,6 +1224,7 @@ fn locate_with_size_impl(components: &[Component], width: u32, height: u32) -> V
                     parent_width: final_width as f32,
                     parent_height: final_height as f32,
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
+                    slot_resolved: false,
                 };
                 let result = locate_component(child, &context, child_idx, 0);
                 children_layouts.push(result);
@@ -1222,6 +1247,7 @@ fn locate_with_size_impl(components: &[Component], width: u32, height: u32) -> V
                 parent_width: width as f32,
                 parent_height: height as f32,
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
+                slot_resolved: false,
             };
             let result = locate_component(component, &context, i, 0);
             results.push(result);
@@ -1255,6 +1281,7 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
                     parent_width: config.width as f32,
                     parent_height: config.height as f32,
                     parent_padding: (0.0, 0.0, 0.0, 0.0),
+                    slot_resolved: false,
                 };
                 let result = locate_component(child, &context, child_idx, 0);
                 layouts.push(result);
@@ -1274,6 +1301,7 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
                 parent_width: 800.0,
                 parent_height: 600.0,
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
+                slot_resolved: false,
             };
             let result = locate_component(component, &context, non_window_layouts.len(), 0);
             non_window_layouts.push(result);
@@ -1393,6 +1421,7 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
         parent_width: effective_width,
         parent_height: effective_height,
         parent_padding: get_padding(component),
+        slot_resolved: false,
     };
     
     let (children_results, actual_height) = calculate_children_layout(component, &child_context, depth + 1);
@@ -1726,6 +1755,9 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             parent_width: child_width,
             parent_height: child_height,
             parent_padding: (0.0, 0.0, 0.0, 0.0),
+            // 槽位已由上面的 `flow_child_size` 按本件 DSL 声明（含 `%` 与 `weight`）求解完毕，
+            // 故子件自绘阶段不得再换算一次（advice §45 建议 2）。
+            slot_resolved: true,
         };
         
         let child_result = locate_component(child, &child_context, i, depth);
@@ -1903,6 +1935,7 @@ fn calculate_form_layout(parent: &Component, context: &LayoutContext, depth: usi
                 parent_width: available_width,
                 parent_height: 0.0,
                 parent_padding: (0.0, 0.0, 0.0, 0.0),
+                slot_resolved: false,
             };
             let r = locate_component(child, &ctx, results.len(), depth);
             let (rw, rh) = (r.width, r.height);
@@ -1948,6 +1981,7 @@ fn calculate_form_layout(parent: &Component, context: &LayoutContext, depth: usi
                 parent_width: fw,
                 parent_height: fh,
                 parent_padding: get_padding(f),
+                slot_resolved: false,
             };
             child_results.push(locate_component(f, &fctx, 0, depth));
         }
@@ -2063,6 +2097,10 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
             parent_width: child_width,
             parent_height: child_height,
             parent_padding: get_padding(child),
+            // 叠放主体的槽位同样已在上面 `child_sizes` 里按本件声明解过一次
+            // （GridLayout 的 `box_w` / Form 的字段区 / PathLayout 的步长都不是「本件声明的解」，
+            // 故它们保持 false）——见 advice §45 建议 2。
+            slot_resolved: true,
         };
         
         let child_result = locate_component(child, &child_context, i, depth);
@@ -2265,6 +2303,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
             parent_width: box_w,
             parent_height: box_h,
             parent_padding: get_padding(child),
+            slot_resolved: false,
         };
 
         let mut child_result = locate_component(child, &child_context, grid_index, depth);
@@ -2420,11 +2459,23 @@ fn calculate_path_layout(parent: &Component, context: &LayoutContext, depth: usi
             parent_width: child_w,
             parent_height: child_h,
             parent_padding: (0.0, 0.0, 0.0, 0.0),
+            slot_resolved: false,
         };
         let r = locate_component(child, &child_ctx, results.len(), depth);
         results.push(r);
     }
     (results, avail_h)
+}
+
+/// 该尺寸属性是否以**百分比**声明（`width: 50%` ⇒ `AttrValue::Number(50.0, Some("%"))`）。
+///
+/// 只用于 [`calculate_position_and_size`] 判断「父级下发的槽位是否已含本件的 `%` 换算」，
+/// 其它形态（像素、weight、match_parent、wrap_content、绑定）一律返回 `false` ⇒ 走旧算式。
+fn is_percent_declared(component: &Component, attr_name: &str) -> bool {
+    matches!(
+        component.attributes.get(attr_name),
+        Some(AttrValue::Number(_, unit)) if unit.as_deref() == Some("%")
+    )
 }
 
 fn calculate_position_and_size(component: &Component, context: &LayoutContext) -> (f32, f32, f32, f32) {
@@ -2437,8 +2488,27 @@ fn calculate_position_and_size(component: &Component, context: &LayoutContext) -
     let x = context.parent_x + padding.0 + margins.0;
     let y = context.parent_y + padding.1 + margins.1;
     
-    let width = get_dimension(component, "width", available_width - margins.0 - margins.2, available_height);
-    let height = get_dimension(component, "height", available_width, available_height - margins.1 - margins.3);
+    // 百分比只求解一次（M91·H47，advice §45 建议 2）。
+    //
+    // 父级摆放循环已经按本件的 DSL 声明把 `%` 换成槽位像素，并经由
+    // `LayoutContext::slot_resolved = true` 告知「`parent_*` 就是本件应占的尺寸」。此时若再走
+    // `get_dimension` → `resolve_number_px(v, "%", 槽位)`，就是把同一个百分数乘第二遍：
+    // 父宽 800 里的 `width: 50%` 先解成槽位 400，再解成 400×50% = 200 —— 控件按 1/4 父宽自绘，
+    // 而父级给它的排布位是 1/2 父宽，右侧凭空空出半栏（业务侧只能改写死像素绕过）。
+    //
+    // 直接取槽位即可与**像素声明**同构：`px` 走 `get_dimension` 时也是「取声明字面值、不看
+    // available」，槽位与最终尺寸天然相等。故本分支只让 `%` 追上 `px` 的单次换算语义。
+    // 未被置真的入口（root/Window/Form/Grid/Path/List 等）保持逐位不变。
+    let width = if context.slot_resolved && is_percent_declared(component, "width") {
+        context.parent_width
+    } else {
+        get_dimension(component, "width", available_width - margins.0 - margins.2, available_height)
+    };
+    let height = if context.slot_resolved && is_percent_declared(component, "height") {
+        context.parent_height
+    } else {
+        get_dimension(component, "height", available_width, available_height - margins.1 - margins.3)
+    };
     
     (x, y, width, height)
 }
@@ -2879,6 +2949,11 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                     }
                 }
             } else {
+                // 文本非字面量（`{{field}}` / 表达式 / 模板）⇒ 上面那条真实测量整条走不到，
+                // 宽度恒落 100px 兜底（advice §45 建议 3 短期档：先让静默失效可见）。
+                if dimension == "width" && is_bound_text_declared(component) {
+                    warn_bound_wrap_once(component, "width");
+                }
                 if dimension == "width" { 100.0 } else { font_size + paddings.1 + paddings.3 + margins.1 + margins.3 }
             }
         }
@@ -2898,6 +2973,10 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                     font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0
                 }
             } else {
+                // 同 Label：绑定形态的按钮文本拿不到真实宽度，恒按 80px 兜底（advice §45 建议 3）。
+                if dimension == "width" && is_bound_text_declared(component) {
+                    warn_bound_wrap_once(component, "width");
+                }
                 if dimension == "width" { 80.0 + margins.0 + margins.2 } else { font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0 }
             }
         }
@@ -3173,6 +3252,50 @@ fn warn_wrap_pool_once(site: String) {
     }
 }
 
+/// `wrap_content` 测量遇到**绑定文本**时的去重告警表（M91·H48，advice §45 建议 3 短期档）。
+///
+/// 键的口径同 [`warn_wrap_pool_once`]：只取「标签名 + DSL 声明的 `id`/`name` + 轴」，**不含**
+/// `Component::id`（解析期计数器，重解一次就换值 ⇒ 表会无界增长、告警也会刷屏）。
+static BOUND_WRAP_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// 该控件的 `text` 是否是**绑定形态**（`{{field}}` / `{{expr}}` / 反引号模板）。
+///
+/// 只认这三种：`AttrValue::String` 是字面量（走的是能真实测宽的那条臂），其余形态与文本无关
+/// （如 `Bool`/`Number` 型 text）⇒ 一律不报，避免把正常页面刷成一屏警告。
+fn is_bound_text_declared(component: &Component) -> bool {
+    matches!(
+        component.attributes.get("text"),
+        Some(AttrValue::Interpolation(_) | AttrValue::Template(_) | AttrValue::Expression(_))
+    )
+}
+
+/// 绑定文本 × `wrap_content` ⇒ 该轴只能落常量兜底，同一站点只告警一次。
+///
+/// **完整解未做**（如实登记）：要按真实字符串量宽，布局层必须能看到运行期模型值，而
+/// `locate` 是只读 DSL 树的纯函数 —— 那是一条「绑定值下发到布局期」的架构通道，不在本批范围。
+/// 本条先把「写了绑定文本却得到 100px/80px 定宽」的静默失效变成点名告警。
+fn warn_bound_wrap_once(component: &Component, dimension: &str) {
+    let site = match component
+        .attributes
+        .get("id")
+        .or_else(|| component.attributes.get("name"))
+    {
+        Some(AttrValue::String(s)) if !s.is_empty() => format!("{}({s}):{}", component.tag, dimension),
+        _ => format!("{}:{}", component.tag, dimension),
+    };
+    let need_warn = BOUND_WRAP_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(site.clone());
+    if need_warn {
+        warn!(
+            "M91·H48: 控件 {site} 的文本是绑定值、该轴却声明 wrap_content——布局层拿不到运行期字符串，\
+             只能按常量兜底测宽（Label 100 / Button 80），文本实际长度与之无关；\
+             请给该控件显式 width/max-width，或由父容器按 weight/百分比分配尺寸"
+        );
+    }
+}
+
 /// `wrap_content` 容器测量**单个子件**在该轴上的贡献（M57·H17，advice §23）。
 ///
 /// 两条规则：
@@ -3247,6 +3370,151 @@ Window {
         let box_layout = &window.children[0];
         assert!(approx_eq(box_layout.width, 400.0), "expected 400 got {}", box_layout.width);
         assert!(approx_eq(box_layout.height, 150.0), "expected 150 got {}", box_layout.height);
+    }
+
+    /// 顺序流子件的百分比**只求解一次**（M91·H47，advice §45 建议 2）。
+    ///
+    /// 父级摆放循环已按 DSL 声明把 `width: 50%` 换成槽位像素，子件自绘阶段必须直接用槽位。
+    /// 改造前这里会把同一个百分数乘第二遍（槽位 400 → 又解 50% ⇒ 200）：父给的是半栏的位置，
+    /// 控件却只画四分之一栏宽，右半边凭空留白，业务只能改写死像素绕过。
+    /// 叠放主体（BoxLayout）同病同修。
+    #[test]
+    fn percent_slot_is_resolved_once() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    HLayout {
+        width: match_parent
+        height: 200
+        Label {
+            width: 50%
+            height: 25%
+        }
+    }
+    BoxLayout {
+        width: match_parent
+        height: 300
+        Label {
+            width: 25%
+        }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let window = &layouts[0];
+
+        let row = &window.children[0];
+        assert_eq!(row.name, "HLayout");
+        let flow_label = &row.children[0];
+        // 槽位 = 800×50% = 400、200×25% = 50（改造前分别被二次乘算成 200 / 12.5）
+        assert!(approx_eq(flow_label.width, 400.0), "expected slot 400 got {}", flow_label.width);
+        assert!(approx_eq(flow_label.height, 50.0), "expected slot 50 got {}", flow_label.height);
+
+        let box_node = &window.children[1];
+        assert_eq!(box_node.name, "BoxLayout");
+        let box_label = &box_node.children[0];
+        assert!(approx_eq(box_label.width, 200.0), "expected slot 200 got {}", box_label.width);
+    }
+
+    /// 顺序流**主轴宽**的加权占位必须与纵轴同一套比例语义（M91·H46，advice §45 建议 1）。
+    ///
+    /// 三栏 `width: 0` + `weight: 25/50/25`：改造前横轴算式是 `weight_available_width / total_weight_x`
+    /// （**不乘子件自己的 weight**，且统计 pass 把 25/50/25 累加成 total=100），每栏只拿到行宽 1%，
+    /// 既不等宽也不成比例；纵轴同名分支早就按 `w / total` 分配。本条把横轴对齐过去 ⇒ 25%/50%/25%。
+    #[test]
+    fn flow_main_axis_weight_is_proportional() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    HLayout {
+        width: match_parent
+        height: 100
+        Label { width: 0 height: 40 weight: 25 }
+        Label { width: 0 height: 40 weight: 50 }
+        Label { width: 0 height: 40 weight: 25 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let row = &layouts[0].children[0];
+        let widths: Vec<f32> = row.children.iter().map(|c| c.width).collect();
+        assert_eq!(widths.len(), 3, "三栏都应建出布局");
+        assert!(approx_eq(widths[0], 200.0), "25 权重应领 800 的 25%，got {}", widths[0]);
+        assert!(approx_eq(widths[1], 400.0), "50 权重应领 800 的 50%，got {}", widths[1]);
+        assert!(approx_eq(widths[2], 200.0), "25 权重应领 800 的 25%，got {}", widths[2]);
+
+        // 落位跟随比例：第二栏起点 = 第一栏末点，三栏恰好铺满 800 无留白。
+        assert!(approx_eq(row.children[1].x, 200.0), "第二栏应接在第一栏之后，got {}", row.children[1].x);
+        assert!(approx_eq(row.children[2].x, 600.0), "第三栏应接在第二栏之后，got {}", row.children[2].x);
+    }
+
+    /// 未写 `weight` 属性时横轴加权分支的**槽位算式**必须逐位等于改造前（零回归护栏）。
+    ///
+    /// `total_weight_x` 里「无 `weight` 属性」按 1 计入，故这类件仍分得 `weight_available / total`。
+    /// 但它自己的最终宽度仍是 `0` —— `locate_component` 的加权回收只认「带 `weight` 属性且宽为 0」
+    /// 那档（改造前既有行为，本批一字未动），所以这里看的是**流位**（后继件的 `x`）而不是它的宽。
+    /// 换句话说：这类写法会占住一份加权槽位却画不出内容，属既有的「轴语义混乱」形态之一，
+    /// advice §45 建议 1 的完整收敛要让 `width: 0` 无 `weight` 也落到比例语义，本批保守未做。
+    #[test]
+    fn flow_weight_without_weight_attr_keeps_legacy_division() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    HLayout {
+        width: match_parent
+        height: 100
+        Label { width: 0 height: 40 }
+        Label { width: 0 height: 40 weight: 2 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let row = &layouts[0].children[0];
+        // total_weight_x = 1(无 weight 属性按 1 计) + 2 = 3 ⇒ 无属性件占 800/3 的流位
+        assert!(approx_eq(row.children[0].width, 0.0), "无 weight 属性 + width: 0 仍为 0 宽（本批未动），got {}", row.children[0].width);
+        assert!(approx_eq(row.children[1].x, 800.0 / 3.0), "无 weight 件的槽位仍应 800/3，got {}", row.children[1].x);
+        // 带 `weight: 2` 的那件按 `w / total` 领两份 ⇒ 800×2/3
+        assert!(approx_eq(row.children[1].width, 1600.0 / 3.0), "got {}", row.children[1].width);
+    }
+
+    /// 绑定文本 + `wrap_content`（M91·H48，advice §45 建议 3 短期档）。
+    ///
+    /// 数值**仍是**常量兜底 —— 完整解要让布局层看到运行期模型值，那是一条架构通道，本轮未做
+    /// （已在台账与函数头注如实登记）。本条钉住两件事：① 兜底数字不因本批改动漂移；
+    /// ② 绑定形态必须能被 `is_bound_text_declared` 认出（告警口只按它点名），
+    /// 而字面量必须判 `false` —— 否则每个正常页面都会被告警刷屏。
+    #[test]
+    fn bound_text_wrap_content_falls_back_and_is_recognized() {
+        let dsl = r#"
+Window {
+    width: 800
+    height: 600
+    HLayout {
+        width: match_parent
+        height: 100
+        Label { text: {{name}} width: wrap_content height: 20 }
+        Button { text: {{name}} width: wrap_content height: 20 }
+    }
+}
+"#;
+        let layouts = locate(&parse_layout(dsl));
+        let row = &layouts[0].children[0];
+        assert!(approx_eq(row.children[0].width, 100.0), "Label 兜底宽应不变，got {}", row.children[0].width);
+        assert!(approx_eq(row.children[1].width, 80.0), "Button 兜底宽应不变，got {}", row.children[1].width);
+
+        let bound = &parse_layout(dsl)[0].children[0].children[0];
+        assert!(is_bound_text_declared(bound), "`text: {{name}}` 应判为绑定形态");
+
+        let literal = &parse_layout("Window { Label { text: \"张三\" } }")[0].children[0];
+        assert_eq!(literal.tag, "Label");
+        assert!(!is_bound_text_declared(literal), "字面量文本不该被告警点名");
+
+        let no_text = &parse_layout("Window { Label { width: wrap_content } }")[0].children[0];
+        assert_eq!(no_text.tag, "Label");
+        assert!(!is_bound_text_declared(no_text), "没写 text 更不该被告警点名");
     }
 
     /// 浮层组件：百分比尺寸 + position 九宫格居中，坐标按 (父尺寸 - 子尺寸) / 2 计算。

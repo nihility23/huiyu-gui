@@ -451,7 +451,7 @@ pub(crate) fn child_coat_may_skip(rect: (f32, f32, f32, f32), color: huiyu_gui_u
             let skip = coat.color == color
                 && !coat.painted.iter().any(|p| rects_overlap(&p, &rect));
             #[cfg(test)]
-            CHILD_COAT_STATS.fetch_add(if skip { 1 } else { 1 << 32 }, std::sync::atomic::Ordering::Relaxed);
+            CHILD_COAT_STATS.with(|c| c.set(c.get() + if skip { 1 } else { 1 << 32 }));
             coat.painted.push(rect);
             skip
         }
@@ -480,13 +480,21 @@ static CHILD_COAT_TEST_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic
 /// 单测计数：低 32 位 = 省掉铺底的次数，高 32 位 = 照常铺底的次数。
 ///
 /// 用于证明等价性用例不是「两条都没铺底所以当然相等」的空转断言。
+///
+/// ⚠ **必须与 [`CHILD_COAT`] 一样是线程局部**：本计数原先是进程级 `AtomicU64`，而 libtest
+/// 默认并行跑用例 ⇒ 另一个线程上渲染的 ScrollView 会把计数掺进 `child_coat_tests` 正在读的
+/// 那一段。`different_bg_never_skips` 断的是「`skipped` **精确等于** 0」，被这么一掺就红
+/// （`cargo test --workspace` 并行档稳定假失败、`--test-threads=1` 即绿）。用例的渲染与读数
+/// 都在同一线程内同步完成，改线程局部后读数口径不变，只是不再收别人的一笔。
 #[cfg(test)]
-static CHILD_COAT_STATS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+thread_local! {
+    static CHILD_COAT_STATS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
 
 /// 单测：读取并清零 [`CHILD_COAT_STATS`]，返回（省掉铺底次数, 照常铺底次数）。
 #[cfg(test)]
 pub(crate) fn child_coat_take_stats() -> (u64, u64) {
-    let v = CHILD_COAT_STATS.swap(0, std::sync::atomic::Ordering::Relaxed);
+    let v = CHILD_COAT_STATS.with(|c| c.replace(0));
     (v & 0xFFFF_FFFF, v >> 32)
 }
 

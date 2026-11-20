@@ -27,7 +27,7 @@ Image {
     fit: cover
     border-radius: 8px
     border-color: #888888
-    background-color: #2a2a30    # 图片未铺满时的底色
+    background-color: #2a2a30    # 留白区域的底色；不声明时位图就绪后不铺任何底
 }
 ```
 
@@ -48,7 +48,7 @@ Image { src: "assets/image/a.jpg" fit: none }   # 原尺寸居中，超出容器
 | fit | 缩放填充模式 | string | 见下表 | fill |
 | border-radius | 圆角半径 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
-| background-color | 背景色（留白区域） | string | 颜色值 | — |
+| background-color | 背景色（留白区域）；**位图已就绪时，未声明即不铺**，见下文「背景铺底的时机」 | string | 颜色值 | — |
 
 ### fit 可选值
 
@@ -61,6 +61,25 @@ Image { src: "assets/image/a.jpg" fit: none }   # 原尺寸居中，超出容器
 | fit-height | 按高度适配 |
 | scale-down | 在 contain 与原图尺寸之间取较小者 |
 | none | 原始尺寸显示，不缩放，居中；超出显示区域的部分裁剪掉 |
+
+## 背景铺底的时机（M91·H49，advice §47）
+
+`Image` 只在**必要**时画背景矩形，三态如下：
+
+| 位图状态 | `background-color` | 实际绘制 |
+|----------|--------------------|----------|
+| 已就绪 | 未声明 | **不铺任何底色**，只画位图（留白处露出父容器背景） |
+| 已就绪 | 显式声明 | 先画声明的底色，再画位图（`contain`/`none` 的留白可见该色） |
+| 未就绪 / 加载失败 | 任意 | 铺一次**缺省占位底**（深灰），并叠 `Loading...` / `Load failed` 文案 |
+
+改造前是无条件铺一层框架内置深灰：图标类切图（PNG 透明区、切图边缘 1px 透明带）会因此
+在容器上显示出一圈灰底，业务侧只能逐个补 `background-color: transparent` 压掉。现在
+「未声明」和「声明为透明」在位图就绪后等价，都不再铺底；而**首帧解码未完成前仍然铺占位底**，
+所以大图切换时不会闪出父容器背景。
+
+若确实要让底色一直存在（例如相框式描边容器），显式写 `background-color` 即可，不受本改动影响。
+
+门禁测试：`image.rs` 的 `decoded_image_does_not_paint_default_backdrop`（五档形状计数）。
 
 ## 图片缓存与热替换（M60·H20，advice §27）
 
