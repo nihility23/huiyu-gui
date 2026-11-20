@@ -3124,7 +3124,7 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 | **D1** DSL 与 catalog 登记 | ✅ 已交付 | `catalog.rs:98` `pair("Dropdown", &["disabled","hide-on-click","icon","label","name","placement","size","split","trigger"])`（字母序）；`:237` `RESERVED_TAGS` 含 `"DropdownItem"`；`:212` Overlay 类表；`:295` `Category::Navigation`；`:309-310` `EVENTS` `"Dropdown" => &["click","command","visible-change"]`；`:538` 中文名「下拉菜单 Dropdown」 |
 | **D2** 结构体与工厂臂 | ✅ 已交付 | `component/widget/dropdown.rs`（1134 行，`#[derive(BindableWidget)]` + `set_bound_attr` + `widget_common_attr` 兜底）；工厂臂 `widget_trait.rs:18293` `"Dropdown" =>`（`size` 预设高度 40/32/24）+ `:18433` `collect_dropdown_items`（仿 `collect_speed_dial_items`）；结构性子件白名单 `widget_factory.rs:6244` / `:6603`，渲染与递归旁路 `:6493` / `:6924` |
 | **D3** 主体渲染与触发交互 | ✅ 已交付 | `render_trigger`（主题四态底色 + 1px 边 + `split` 竖线 + icon + label + `▼`）；`impl Clickable::handle_mouse_click`（禁用返 false、`split` 主区返 false 让 `@click` 冒泡、箭头区 toggle、命中项派发、点外收起）；`impl Hoverable` + `update_hover_debounce`（150ms 双向防抖，与 ContextMenu 子面板同参数） |
-| **D4** 菜单面板 Overlay | ✅ **余项已核销**（2026-11-18） | `create_overlay_entry`（展开注册 / 收起注销，Select 同款按需路径；命中与收起派发 `widget_trait.rs:4837` / `:5288` / `:6092`）已交付；**贴屏翻转未做**、**限高只做一半** ⇒ 见下偏差 ①②（两条均已在「余项核销」章关闭） |
+| **D4** 菜单面板 Overlay | ⚠ **半成品** | `create_overlay_entry`（展开注册 / 收起注销，Select 同款按需路径；命中与收起派发 `widget_trait.rs:4837` / `:5288` / `:6092`）已交付；**贴屏翻转未做**、**限高只做一半** ⇒ 见下偏差 ①② |
 | **D5** 事件派发与 ScrollView 内嵌 | ✅ 已交付 | `event/event.rs:201-204` 新增 `Command` / `VisibleChange` 变体 + `:275-276` `from_str` 登记 `"command"` / `"visiblechange"|"visible-change"`；`scrollview.rs:1637` `"Dropdown" |` 交互白名单 + `:3290-3321` 内嵌点击与 `@command` / `@visible-change` 派发；`locate.rs:2953` Dropdown `wrap_content` 分支 |
 | **D6** 命令式 API | ✅ 已交付 | 组件侧 `set_items` / `add_item(item)` / `add_separator` / `item_count` / `show` / `hide` / `toggle` / `is_expanded`；registry 侧 `widget_trait.rs:13548-13623`（`find_dropdown_by_name` / `show_dropdown` / `hide_dropdown` / `toggle_dropdown`）→ `widget_factory.rs:1437-1462` `*_by_name` → `global_api.rs:441-456` 门面 |
 | **D7④** 文档 | ✅ 已交付 | `documents/dropdown.md`（159 行）+ `SUMMARY.md` 条目 + `select.md` / `context_menu.md` / `speed_dial.md` / `menu_bar.md` 四处交叉引用（属性名与签名两处与源码不一致 ⇒ 见偏差 ③⑥） |
@@ -3135,7 +3135,7 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 | 判据 | 状态 | 依据 |
 |---|---|---|
 | 1 `@command` 携带 command 值 | ⚠ 实现已交付、**无常驻单测** | 三处派发站点 `widget_trait.rs:4855` / `:5308` / `:6108` 取 `take_pending_command()` 折成事件；`dropdown.rs` 16 测钉到 `pending_command` **写入**侧，派发链本身靠实机走查 |
-| 2 `trigger: "hover"` 150ms 防抖 | ✅ **已有常驻测**（2026-11-18） | 当初写成「无单测」是**接线缺失**的表象：`handle_mouse_move_inner` 全路径无 Dropdown 臂 ⇒ 防抖永不被驱动（见 X9）。接线后由 `widget_trait.rs::dropdown_m43_tests::hover_trigger_expands_after_debounce` 钉住「防抖期内不展开 → 超时展开 + 注册 Overlay + 派发 `@visible-change`」；实机快速划过相邻 Dropdown 不误展开仍待走查 |
+| 2 `trigger: "hover"` 150ms 防抖 | ⚠ 实现已交付、**无常驻单测** | `update_hover_debounce` 四分支（进入起抖 / 到期展开 / 离开起收起抖 / 返回取消）；防抖依赖**鼠标移动事件流**，无头不可推时钟 ⇒ 待实机 |
 | 3 `hide-on-click` 两态 | ✅ 逻辑侧已钉 | `handle_mouse_click` 命中项后按 `hide_on_click` 决定是否 `hide()`；`dropdown_show_hide_toggle` / `dropdown_click_trigger_toggles_expanded` 覆盖显隐原语 |
 | 4 `disabled`（控件级 + 项级） | ✅ 已钉 | `dropdown_disabled_cannot_show` / `dropdown_click_disabled_returns_false`；项级 `!item.enabled` 与 `separator` 在点击与 hover 两处均早退 |
 | 5 `split` 主区 `@click` / 箭头区展开 | ✅ 已钉 | `dropdown_split_mode_main_click_does_not_expand` / `dropdown_split_mode_arrow_click_expands`（主区返 `false` 让事件冒泡、箭头区返 `true` 并 toggle） |
@@ -3144,11 +3144,6 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 | 8 `cargo test` + 演示页三分区 | ✅ 测试侧 / `[~]` 实机侧 | `cargo test -p huiyu-gui-core --lib` **903 passed / 0 failed / 3 ignored**；演示页三分区实机走查未做（且演示页形态偏离，见偏差 ⑦） |
 
 ### 偏差登记与半成品（相对立项原文，不谎报为遵循原文）
-
-> **2026-11-18 更新**：下列第 **1 / 2 / 3 / 5 / 6** 条已随「M43 余项批次」核销 ⇒ 见紧接其后的
-> [《余项核销（2026-11-18）》](#余项核销2026-11-18)；正文按快照口径**不删改**，
-> 其中的行号是 2026-11-16 取证时的位置。第 **4** 条（`command` 借 `shortcut`，技术债）与第 **7** 条
-> （演示页形态，由用户定）仍开放，留在 `Roadmap.md` 的 `[ ]` 项。
 
 1. **不做贴屏翻转**（D4 原写「超屏宽翻到对侧、超屏高夹取可视区，复用 ContextMenu 的 `clamp_to_viewport`」）：
    `panel_rect()` 注释自陈「一期只做主体正下方/正上方对齐，**不做贴屏翻转**」，全文件零 `clamp` 调用
@@ -3175,117 +3170,6 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 7. **演示页形态偏离原文**：立项写「独立演示页 `ac/dropdown` + `src/view/mod.rs` 注册 + `launcher.ui` 入口」，
    实交付为 `all_components` 页的**分区 fragment**。是否升格为独立 view 留 `[ ]` 由用户定（现有分区页已可手测）。
 
-### 余项核销（2026-11-18）
-
-覆盖 X1 / X2 / X3 / X4 / X5 与新发现的 X9，另含顺手核销的 DatePicker 门禁红。
-
-> 取证（本轮 commit 前复跑）：`cargo test -p huiyu-gui-core --lib` **990 passed / 0 failed / 4 ignored**；
-> 其中 `cargo test -p huiyu-gui-core --lib dropdown` 名单命中 **32 测全绿**（`dropdown.rs` 22 条 +
-> `widget_trait.rs::dropdown_m43_tests` 6 条 + `host_scope_content_tests::hide_drawer_purges_child_dropdown` 1 条
-> + `pagination::tests` 里 3 条同名单的历史测）。
-> 行数变化：`dropdown.rs` 1134 → **1481**，`widget_trait.rs` → **22264**。
-
-#### X1 贴屏翻转 / 夹取（偏差 ① 核销）
-
-- `panel_rect()`（`dropdown.rs:485`）现做两件事：**纵向**按 `placement`（bottom/top）先取首选侧，越界且对侧
-  放得下才翻转，两侧都放不下则 `clamp(VIEWPORT_MARGIN, vh - ph - VIEWPORT_MARGIN)`；**横向**右缘越界左移、
-  左缘越界右移。四边留 `Dropdown::VIEWPORT_MARGIN = 4.0`（`:232`）。
-- 视口来源：`Dropdown::viewport: (f32, f32)` 字段由注册表 `sync_dropdown_viewport(dd)`
-  （`widget_trait.rs:3187`）在**每个读写面板几何的入口**前注入（点击、鼠标移动两路、滚轮、命令式 show/toggle）。
-  **`viewport == (0,0)` 时逐字退回一期几何**（不翻转不夹取）⇒ 既有的 `dropdown_panel_geometry` 等单测口径不变，
-  组件脱离注册表单测也不炸。
-- ⚠ **偏差照登**：立项原文写「复用 ContextMenu 的 `clamp_to_viewport`」，实作为 `dropdown.rs` 内自建
-  （ContextMenu 那份的入参与锚定语义按它的面板结构写，直接借会把 Dropdown 的 `placement` 三档抹平）。
-- 门禁：`dropdown_panel_rect_adheres_to_viewport`（`:1425`，翻到上方 / 右缘夹取 / 左缘夹取三档）。
-
-#### X2 面板限高 + 滚动（偏差 ② 核销，「绘制高 > 命中高」真缺陷）
-
-- **单一真源**：Overlay `render_fn` 改用 `panel_visible_height()`（按前 `MAX_DROPDOWN_ROWS`=8 **项**钳高，
-  `SEP_H`/`ITEM_H` 混算 + `PANEL_PAD_Y*2`）并整体减去 `panel_scroll_value()` 绘制 ⇒ 绘制高恒等于
-  `panel_rect()` 的命中高，第 8 项之后的行不再「画得出来点不进去」。
-- **滚动 API 一整套**：`panel_full_height` / `panel_scroll_max` / `clamp_panel_scroll` / `panel_scroll_value` /
-  `scroll_panel_by(delta) -> bool`（`:386-428`）；滚动偏移经 `panel_scroll_shared: Arc<AtomicI32>` 传进
-  `render_fn`，存 `panel_scroll × 100` 整数（**与 Select 同编码**；立项原写「镜像 `AtomicU64`/`AtomicI32`」，
-  实际只需单颗 `AtomicI32`）。`show()` 展开时归零。
-- **命中侧同口径**：`panel_hit_rect()`（`:540`）是 `panel_rect()` 的内容坐标版；`handle_mouse_click` /
-  `handle_mouse_move` 的 `rel_y` 一律 `- panel_scroll_value()` ⇒ 滚过之后点击/高亮落在**可见行**上。
-  `panel_needs_scroll()` 从「零消费者」变为长列表判据（并被演示页门禁读取）。
-- **滚轮接线**：`widget_trait.rs:10287-10293` —— 光标在展开面板内时 `dd.scroll_panel_by(-delta_y)` 且**吞掉事件**，
-  不外泄给背后的 List/ScrollView；移出面板交还。
-- 门禁：`dropdown_panel_draw_height_equals_hit_height`（`:1359`，12 项时绘制矩形 == 命中矩形，旧实现此处为 392px vs 268px）、
-  `dropdown_scrolled_click_maps_to_visible_row`（`:1398`）、`dropdown_hit_rect_offsets_by_scroll`（`:1473`）、
-  `dropdown_scroll_need_is_height_based`（`:1454`）、`dropdown_collapsed_overlay_draws_nothing`（`:1387`，反向钉住收起不画）、
-  `wheel_over_panel_scrolls_dropdown_only`（`widget_trait.rs:22171`，注册表级，含「背后 List 偏移恒 0」的反向断言）。
-
-#### X3 `separator` 定名（偏差 ③ 核销）
-
-- 定名 **`separator`**（跟随文档与演示页既有写法，改工厂而不是改 26 处 DSL）：`collect_dropdown_items`
-  现读 `get_attr_bool(child, "separator")`（`widget_trait.rs:18794`）⇒ 纯分割线节点**不再产出可点的空 label 项**
-  （旧病例：点击它以空 `command` 派发 `@command`）。
-- **兼容 `divided`**（Element-Plus 式）：仍按「在**该项之前**插一条线」展开，菜单项照常产出，老写法语义不变。
-- 门禁：`factory_treats_separator_as_pure_divider`、`factory_keeps_divided_as_divider_before_item`（均从 `.ui`
-  文本一路走到工厂臂）、`example_dropdown_page_matches_factory_semantics`（演示页级：整页空 label 可点项须为 0）。
-
-#### X4 触发器 `icon` 口径 —— **病历前提证伪，只统一口径**
-
-- 原登记称「工厂用 `get_attr_url`（只认 `AttrValue::Url`）⇒ DSL 写 `icon: "★"` 取不到值」。**取证不成立**：
-  `get_attr_url` 同样接受 `AttrValue::String`，且 tokenizer 对双引号字面量产出的正是 String ⇒ `icon: "★"`
-  **在旧实现里已能取到值**，不存在「写字形取不到、写图片路径反而画成文字」的取不到面。
-- 成立的部分只有**口径不一致**：`DropdownItem` 的 `icon` 用 `get_attr_string`。故本轮把触发器侧改为
-  `get_attr_string(component, "icon")`（`widget_trait.rs:18652`）——**行为等价的重构**，不是修 bug；
-  门禁 `factory_treats_separator_as_pure_divider` 内一条断言钉住 `icon: "★"` → `dd.icon == Some("★")`。
-- 教训归档：**「只认某个 `AttrValue` 变体」这类病历必须实测到底再登记**，只看 `get_attr_url` 的函数名不足以推定它拒绝 String。
-
-#### X5 文档按实签改写（偏差 ⑥ 核销）
-
-- `documents/dropdown.md`（159 → **188** 行）：运行时方法表按实签改 `add_item(item: ContextMenuItem)`，补
-  `item_count` / `scroll_panel_by` / `panel_scroll_max`；新增「长列表限高与滚动」章；「弹出方位」把
-  「一期不做自动翻转」改写为纵向翻转 + 横向夹取 + 四边 4px + 尺寸由注册表注入的实际契约；悬停触发补
-  「移出面板高亮归零」；`DropdownItem` 属性表把 `separator`（纯线节点）与 `divided`（该项前插线）分列，
-  `command` 默认值改「空（回退为 label）」；warning 块补 2 条。
-
-#### X9（本轮**新发现**，立项与偏差登记都没有）：鼠标移动路径上完全没有 Dropdown 臂
-
-- 病例：`grep "dropdown::Dropdown"` 在 `handle_mouse_move_inner` 的**所有**路径上零命中 ⇒ 面板项恒不高亮、
-  `is_hovered` 恒 false、`trigger: "hover"` 的 150ms 防抖永远走不到（**hover 模式实际永不展开**）。
-  这是比原登记 X6「判据 2 无常驻单测」更重的一档：不是没测，是根本没接线。
-- 接入四处：① Overlay 早退分支（`widget_trait.rs:8765`，`find_expanded_dropdown` 专用臂，含视口注入、
-  `rect_changed` 按新 bounds 重注册、collapse 时注销 Overlay + 整屏重绘擦残影）；② 基础层通用循环
-  （`:9244` 区，`sync_dropdown_viewport` → `handle_mouse_move(x, y + dd.scroll_offset)` → 索引变化标脏 Overlay →
-  展开/收起跃变收集进 `scroll_inner_regs/unregs` 延迟应用 → `take_pending_visible_change()` 派发 `@visible-change`）；
-  ③④ 另两条早退分支的悬停复位（见下）。
-- **返工记录（值得留档）**：第一轮把三处早退分支的臂统一改成新法 `sync_hover_outside_panel`（复位 `is_hovered`
-  + `hovered_index_shared.swap(-1)`），结果 `mouse_move_highlights_panel_row` 的第一条断言反而转红——
-  `mouse_in_overlay` 分支内，上方专用臂刚算好高亮行，**同一分支下方**那个「清基础层 hover」的循环（遍历全部
-  widgets）又把它无条件擦成 -1，属**分支内自我擦除**。最终只回退该处为保守写法
-  `if dd.is_hovered && !dd.is_expanded { … }`（`:8986`，注释写明原因），另两处保留新法。
-  根因形态归档：`handle_mouse_move_inner` 有**三条**早退分支，其中「有阻塞浮层但鼠标在浮层外」那条会 `return`，
-  **永远到不了基础层通用循环的臂** ⇒ 复位逻辑必须在早退分支各自补齐，不能只挂在通用循环上。
-- 门禁：`mouse_move_highlights_panel_row`（`:22118`，进面板高亮第 2 行 + 标脏 Overlay + 移出归零）、
-  `hover_trigger_expands_after_debounce`（`:22143`，防抖期内不展开 → 170ms 后展开 + 注册 Overlay + 派发 `@visible-change`）。
-
-#### 演示页（五处同步第⑤处）
-
-- `assets/ui/ac/dropdown.ui`（129 → **170** 行）新增两节：**12 项「省份」限高滚动**例、**贴屏右缘**例
-  （`HLayout { width: match_parent; justify-content: end }` 内靠右缘弹出；⚠ 词表是 `end`，**没有 `flex-end`**，
-  本轮先写错后按 `layout_justify.ui` 纠正）。
-- 门禁 `example_dropdown_page_matches_factory_semantics`（`:22203`）：运行时读演示页 `.ui`
-  （`concat!(env!("CARGO_MANIFEST_DIR"), "/../huiyu-gui-example/…")`，读不到就 return，兼容只构建 core 的裁剪场景）、
-  递归 walk `(Component, LayoutResult)` 配对（Dropdown 全嵌在 HLayout 里，只扫顶层会一件不漏地漏掉）、
-  断言 `panels >= 8` / 空 label 可点项 == 0 / 长列表 12 项 / 可见行数 == `MAX_DROPDOWN_ROWS`。
-  文档、演示页、工厂三者任一漂移即红。
-
-#### 顺手核销：一处 master 既有门禁红（与本里程碑无关）
-
-- `catalog::tests::every_catalog_attr_is_consumed` 报 `DatePicker.icon-size` 未消费。经 `git show HEAD:…` 证实
-  **master 上就红**（HEAD 的工厂源码零 `"icon-size"` 字样），非本轮引入。
-  修法：DatePicker 工厂臂补 `get_attr_url(component, "icon")` + `get_attr_float(component, "icon-size")`
-  （两字段本就有渲染 `date_picker.rs:1023-1026`、catalog 已登记，只缺 DSL 静态写法这一路；运行期经绑定宏是通的）；
-  常驻测 `dsl_icon_and_icon_size_reach_field_via_factory`；`documents/date_picker.md` 属性表补两行。
-- ❗ 同时暴露**门禁③ 的盲区**：它是对工厂源码的**纯文本搜索** `FACTORY_SRC.contains("\"attr\"")`
-  （`catalog.rs:1165-1189`）⇒ `"icon"` 这类通用名会在别处出现而被误判「已消费」，**真正没读的 DatePicker.icon
-  抓不到**，本轮是靠 `icon-size` 这种专有名才被抓出来。登记为余项（未动）。
-
 ### 源码锚点
 
 组件本体 `huiyu-gui-core/src/component/widget/dropdown.rs`（触发器绘制 / `panel_rect` /
@@ -3296,12 +3180,6 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 布局 `huiyu-gui-ui/src/tree/locate.rs`（`wrap_content`）；登记面 `huiyu-gui-core/src/catalog.rs`；
 文档 `huiyu-gui/documents/dropdown.md`；演示分区 `huiyu-gui-example/assets/ui/ac/dropdown.ui` +
 `src/view/all_components.rs`。
-
-余项批次（2026-11-18）新增的锚点：几何与滚动面 `dropdown.rs`（`panel_visible_height` / `panel_full_height` /
-`panel_scroll_max` / `clamp_panel_scroll` / `panel_scroll_value` / `scroll_panel_by` / `panel_hit_rect` /
-`sync_hover_outside_panel` / `viewport` / `VIEWPORT_MARGIN` / `panel_scroll_shared`）；注册表接线面
-`widget_trait.rs`（`sync_dropdown_viewport` / 滚轮臂 / 鼠标移动四处臂 / `collect_dropdown_items` 的 `separator` /
-`dropdown_m43_tests` 6 条）。
 
 ---
 
@@ -3667,622 +3545,357 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 C `reason=list` / D `reason=warmup` / E `reason=once:cb-gate-replay` / F 普通 `callback.slow`；
 两轮逐字一致，无 flaky。
 
-## M71 · 回调停摆自检与在途兜底（P1）——已关闭（2026-11-18 全平台复测全过）
+## M90 · 真机测评——桌面腿第五批销项（缺口 A/B/C/D 修后复测：M26 复跑 · M29·G4 复跑 · Form 下沉，2026-11-20）
 
-> **触发来源**：外部业务仓 `ecg-mis` 台账 **advice §34**（「运行期回调任务集体停摆：渲染/输入同步链照常，
-> 所有视图的异步回调全灭」）。编号续 advice 批次的 M/H 序列取 **M71·H31**（M70 已被表格划选占去）。
-> 业务台账该节已随本轮整节迁至 `advice-finished.md` §34，节顶 ✅ 块含四条建议的逐条对账与日志三条读法。
-> **一句话目标**：把「静默死亡」做成**可诊断**，同时修掉两条**确凿缺陷**（`inflight` 漏清、`spawn` 失败丢任务）。
-> **优先级依据**：P1 —— 不是新能力面，而是「重启才好」的不响应类事故，且原有日志无法定位。
->
-> **定案口径（不复现就不猜根因）**：台账取证 5 自陈「纯饿死模型有自洽性疑点」——已核
-> `LoadingTick`（33ms）与回调任务同在 `huiyu-ui-loop` 那条 `new_current_thread` Runtime 上（
-> `platform-desktop/src/lib.rs` 的 `executor.spawn`），现场日志里定时器照跳 ⇒ **「spawn 任务整体不被轮询」
-> 被推翻**，真因收敛到「卡在某个 await」或「`inflight` 漏清后该视图只入队」两类。本轮因此**只交付
-> 可观测性 + 两条兜底修复**，不谎称已定案根因。
+> **归档依据（维护规则第 1/4/5 条 · 2026-11-20 桌面腿第五轮取证）**：本轮是**四条缺口全修后的首次复测**
+> （缺口 A `set_inner_attr_penetrating` + tick 穿透推进 + 主表 miss 侧 V4 门 · 缺口 B `Layout::set_attr`
+> 五类分支 · 缺口 C `propagate_form_attrs` 前移进 `parse_layout_cached` · 缺口 D 叠放族建件臂），
+> 目的是把第三批「V2/V3/V4 渲染落地不通过」与第四批「G4 一页都不渲染」两条**不通过面**回头核一遍。
+> **结论：两条全部转通过**；`height` 类属性「只做半」的口径由本轮读数反向确认（件自身长高成立、兄弟件不被顶开）。
+> 反向指针 → [Roadmap.md · M90 真机测评](Roadmap.md#m90--真机测评桌面--跨端取证归集p1-2026-11-20-立项桌面腿首轮已销项)。
 
-**已交付**（实现细节回写 `ReadMe.md §6.12.10 停摆自检与在途兜底（M71·H31）`）
+**取证对象与环境**
 
-- [x] **建议 1·阶段探针**（`callback_pump::Phase` / `Probe` / `note_phase`）：`spawned` → `wait-view-lock`
-  → `in-callback`（用户代码）→ `in-replay` / `in-data-sync` / `in-redraw`（框架收尾三段）→ `draining`；
-  同阶段重复标注**不**重置停留起点，探针只在有在途任务期间存在（排空 / `forget` 即回收，不随导航增长）。
-- [x] **建议 4·停摆自检**（`CallbackScheduler::submit`）：提交事件时扫一遍探针，停留超
-  `HYGUI_PERF_STALL_CB`（默认 3000ms）即打 `perf|callback.stall`（**warn 级、不受门控**），快照带
-  `phase=/held=/handler=/queued=/rounds=`，跨视图同卡追加 `;also-stuck=[…]`；`STALL_REARM_MS` 10s 冷却不刷屏。
-  刻意寄生在**提交路径**而非常设定器：本模块因 `task_local!` 不做 `tokio_with_wasm` 重定向而起不了定时器。
-- [x] **建议 3·在途兜底**（`InflightGuard` 挂 `Drop`）：panic / 取消 / 正常跑完三种死法都经过它；
-  队列非空却退出 ⇒ `error!` 点名 handler 与 phase，并**先原子认领**（`claim_backlog`）再补一个排水任务。
-- [x] **兜底第二颗：`spawn_ui` 失败不再丢任务**：条目一律留在队列里由 `run_view_queue` 自取（原写法
-  把首条 move 进 future，一旦投递失败就再也摸不到），失败即 `undo_claim_in` 反认领 ⇒ 下次提交能重新起任务。
-- [x] **建议 2·轮询时机验证 + 泵尾让出**（`Application::yield_to_callback_tasks`）：有积压时泵每轮末尾
-  显式 `yield_now`（`has_backlog` 为假时零成本），不再把「回调被轮询」寄托在「泵恰好 park 在 `recv()`」。
-  **仅 native**：web 侧一条消息就是一个浏览器事件、处理完必然 park，而 `yield_now` 走 `setTimeout(0)`
-  会把定时器钳位请进泵循环 ⇒ 不强行接线把未知代价带上线。
-- [x] **等锁读数**（`perf|callback.lockwait`）：`invoke_callback` 量「等 `view_ref` 锁」与「跑回调体」两笔分开，
-  「在等 vs 在烧」第一次可直接区分（与停摆自检共用一个阈值旋钮才对得上账）。
-- [x] **门禁**：`callback_pump::tests` 新增 8 颗（阈值×冷却矩阵、快照只报在途视图并带四维与降序、
-  冷却内不重复刷屏、`stall_line` 焦点优先与 `also-stuck`、探针随在途任务生灭、认领/反认领原子对、
-  同阶段不重置计时、走真实 `InflightGuard::drop` 的 panic 行为那颗），并给 `forget` 那颗补上「连探针一并回收」；
-  回归 core **938 passed / 0 failed / 3 ignored**，`cargo check --workspace --all-targets` 与
-  `--target wasm32-unknown-unknown` 均零告警（2026-11-17 本机无头读数）。
-- [x] **真机取证**（2026-11-17 Windows 桌面，新增常驻夹具 `scripts/verify_callback_stall.ps1`，
-  示例页 `ac/callback_stress`）：阈值降到 `HYGUI_PERF_STALL_CB=1` 后，点「① await 300ms」得
-  `perf|callback.stall|1000|view=3;phase=in-callback;held=16ms;handler=cb_await;queued=1;rounds=0`，
-  默认 3000ms 重跑五腿全静默（不误报）。`queued=1` 同帧证明 D4 排队在真运行制下可见。
-  点击坐标按 DSL 静态推算（顶栏 56 + Divider 1 + padding 20 + (40−34)/2 ⇒ 第一行中心 (94,97)），
-  已与程序自身的 `Button::render … x=572, y=80, w=256, h=34` 对账；M25 那套「解
-  `Label::render called` 几何日志」的标定法已失效（字段序改为 `called: view=… window=… x=`，
-  旧正则零命中），脚本改用「日志 `handler=` 反证点击确实落点」。
-  ⚠ **同时实测确认自检的固有盲区**：「② 忙等 200ms」两档阈值下都不产 `callback.stall`（忙等占死
-  UI 线程 ⇒ 期间没有任何提交可供寄生），该案由 `perf|callback.slow` 兜住，实测
-  `handler=cb_burn,yields=0,cpu=203125us,cpu%=102%` —— 「在等」与「在烧」各有各的护栏。
-- [x] **panic 补排水的真端行为**（同一脚本 leg D/E + 夹具新增按钮 ⑫ `cb_panic`：先让出 120ms
-  再 panic，保证炸时队列里已有心跳）：得 `ERROR callback_pump: view=3 的回调任务未排空即退出（panic），
-  在途标记已兜底回收：handler=cb_panic 停在 phase=in-callback（rounds=0），队列尚有 5 条待跑`，
-  并伴随一条 `callback.stall|…handler=cb_panic;queued=1…`；其后 `on_tick` 继续被 dispatch（排水任务真跑完
-  而不是只起了个头），再点 ① 仍能进 `cb_await`（视图没被打成「此后只入队」的僵尸），进程不退出
-  （tokio 逐任务隔离）。⇒ 无头门禁里「无 TaskOps 槽位 ⇒ 反认领」那半边之外的真端半边已在桌面补齐。
+- 构建：`cargo build -p huiyu-gui-example`（2026-11-20 18:12 产物，含四条缺口修复）→
+  `scripts/hy_gui_probe.ps1 -Action launch`，`RUST_LOG=info` 取 `target/cb-verify/app.log`；
+- Windows 22H2 · `dpi 192`（scale 2.00）· 示例中心 client 2160×1440 ⇒ logical **1080×720**；
+  读数一律取 `probe`（5×5 平均 RGB，逻辑坐标）与 `Button::render` / `Label::render` 的**逻辑几何行**；
+- 演示页：`ac/state_machine.ui`（M26，view=5）· `ac/form.ui`（缺口 C，经全组件页 `content_slot`）·
+  `ac/stack_layout.ui`（M29·G4，view=3）。
 
-**待实机确认**
+**通过面读数 · M26 V2/V3/V4 渲染落地（第三批判「不通过」的三条）**
 
-- [x] **§34 现场复测（2026-11-18 结清）**：器材已进**现场 release 包**——2026-11-17 18:46 在业务仓重编
-  `cargo build --release -p ecg-mis-front`（4m08s，重编了 `huiyu-gui-core`），产物核验
-  `callback.stall` / `HYGUI_PERF_STALL_CB` / `also-stuck` / `in-callback` / `draining` / `callback.lockwait`
-  六串**全部在位**。
-  ⚠ **修正本轮早前一处误判**：先前只核了 **debug** 包（`target\debug`，18:26）就写下「现场 binary 不再旧」；
-  而现场实际跑的一直是 **release** 包，当时那份（15:54 构建）六串**一个都没有** ⇒ 器材当时并不在现场包里，
-  那条结论按此改正。
-  另扫业务仓 `target/release_front*.log` 共 8 份：`callback.stall` 全 0；唯一进过 `case_collect` 的会话
-  （11:14–11:30，旧构建）10 条业务回调（`View created` / `add folder` / `row move` / `move rows`）全部跑通、
-  无进程级全灭 ⇒ 判「未复发」；但那次 binary 不含器材，**不构成复测**。剩下的只能等复发：拿新日志按
-  `phase=` 分病（停摆偶发、无法按需触发，本轮只能交付「能分病」的器材）。
-- [x] **另三端（2026-11-18 结清）**：以上早期读数只来自 Windows 桌面；**2026-11-18 已补齐 Android 与 Web**（见下条），
-  只剩 iOS（Windows 只能打包不能运行）。
-- [x] **四端实测（2026-11-18）**：同一夹具页（`cb-hang` feature：忙等拉到 3000ms、阈值压到 1500ms）。
-  桌面：`callback.deadlock` ×2 + 工件 `%TEMP%\huiyu-cb-deadlock-19528.txt`（`view=3;handler=cb_burn;held=1677ms`）；
-  Android：`callback.deadlock` 在 ~2s 触发、探针 `held=1717/1774ms`，并用 `LoadingTick` 时间戳量出 **3,110ms** 空档交叉证明；
-  Web（无头 Edge + CDP 坐标点击）：await 3005ms ⇒ 事件循环间隙 `[]`，burn 3000ms ⇒ 间隙 **3031ms**，
-  控制台 `deadlock|watchdog` **0 条** ⇒ 「异步不冻页 / 同步整页冻 / 结构上无检测手段」已由实测钉死。
-  Android 侧实测暴露并修掉**工件落盘失败**（`temp_dir()` 不可写 ⇒ `TMPDIR` 归位到 `internal_data_path()/tmp`）。
-  完整读数与全面解决方案（根治/检出/止损/Web 专项/门禁五层）已归档 →
-  **[RoadmapFinished · M71 四端实测与全面解决方案](RoadmapFinished.md#m71--回调停摆治理四端实测与全面解决方案2026-11-18)**；
-  根治层的开工项见下文 **M72**。
-- [~] **Web 侧仍无看门狗**（结构性，永久边界，不阻塞关账）：JS 单线程、无第二观察者，看门狗 wasm 下空实现；
-  只能**预防**（分片 / Worker），见 M72 与 `documents/background_task.md` 的禁止清单。
-  ⚠ **2026-11-18 进展**：Web 的告警不再静默——M72·G6 在 platform-web 装上 tracing→console 桥，
-  同一段 3s 忙等在浏览器控制台里同样落一条 `callback.stall_scale`（实测 1 条）。变的只是「事后能看见」，
-  「过程中的强制中断」在 Web 上仍然不存在。
+① `card_host`（VLayout，位于 ScrollView 内 ⇒ 缺口 A 的直接对象）：
 
-**边界与不做**：
-- **不改 D4（每视图 FIFO + 单在途）**，也不做同视图交错并行 —— 那是上一轮已否的不可控回归。
-- **不自愈**：停摆只告警不重启任务（重启会丢用户状态）；锁环的**静态成因审计**（全仓 `lock().await`
-  取锁序）另需专项，不在本轮。
-- **不新增常驻定时器**（除已有的 `LoadingTick`）：既避开 `callback_pump` 的 tokio 别名限制，
-  也不给空闲进程加节拍。
-- 停摆阈值与告警冷却都不接运行期开关（OnceLock 一次读定），与 `slow_callback_us` / `sync_strict` 同类。
-
----
-
-## M72 · 回调阻塞根治（P1）——已关闭（2026-11-18 三端复测全过）
-
-> **触发来源**：M71 四端实测（2026-11-18）——「能查出来」已成立，但「不发生」完全靠应用自觉：
-> 桌面/Android 的 3s 忙等只留一条 `callback.slow`（与 20ms 重算在日志里同形、靠人眼分辨），
-> Web 直接整页冻结 3031ms 且一条告警也没有。
-> **一句话目标**：把「回调里不得同步阻塞」从文档口号变成**可执行门槛 + 不用猜参数的现成工具**。
-> **优先级依据**：P1 —— 唯一能降低停摆**发生率**的一层，不依赖任何 opt-in 开关、也不依赖平台额外能力。
-> **与 M71 的关系**：M71 是「事后查出」，M72 是「事前不让它发生」；M71 不变停摆，M72 只改应用写法与告警档位。
-
-**已交付**（方案全文与四端读数已归档 →
-[RoadmapFinished · M71 四端实测与全面解决方案](RoadmapFinished.md#m71--回调停摆治理四端实测与全面解决方案2026-11-18)）
-
-- [x] **G1 单次停摆量级升级为 error 收据**（`common/perf.rs`）：新增 `is_stall_scale(wall_us)`，判据复用
-  停摆旋钮 [`stall_callback_ms`]（默认 3000ms，`HYGUI_PERF_STALL_CB`）；`callback_slow` 越线时额外落一条
-  **error 级固定前缀 `callback.stall_scale`**（wall/threshold/advice + 出路三句），**单次即报**、不等 L2/L3 计数、
-  也不要求 `HYGUI_PERF` 或看门狗开关。门禁：`stall_scale_is_single_shot_and_reuses_the_stall_knob`。
-  存在理由就是实测形状：3s 忙等与 20ms 重算在 `callback.slow` 里长得一模一样，现网没人会逐条比墙钟。
-- [x] **G2 `task::chunked_adaptive`**（`common/task.rs`）：调用方只给**时间预算**，每片装几件由实测单片墙钟反推
-  （初始 1 件 ⇒ 富余翻倍 / 超预算减半）。单片到 1 件仍超预算时不再自欺，按
-  `task.chunk.slow ... single_item=1` 点名「问题不在粒度，改 `run_blocking` 或拆算法」。
-  门禁：`chunked_adaptive_covers_yields_and_grows_grain`、`chunked_adaptive_keeps_single_item_when_over_budget`。
-  配套夹具：`ac/callback_stress` 新增第 13 个按钮 **⑬ 忙等改自适应分片**（`cb_burn_adaptive`，与 ② 同一份
-  `BURN_ACTIVE_MS` 件 × 1ms 忙等，只换写法），并在回调收尾打一行 ASCII 取证
-  `cb-burn-adaptive: wall=…ms chunks=… total=… budget_us=…`（不经 `HYGUI_PERF` 门控）——否则「没有
-  `stall_scale`」可能只是根本没点到。真机门禁：`scripts/verify_cb_stall_scale.ps1`（两条腿 + 看门狗沉默，
-  任一不过即非 0 退出）。
-- [x] **G3 禁止清单入文档**（`documents/background_task.md` 新章「回调阻塞的四端事实与禁止清单（2026-11-18 实测）」）：
-  四端事实表 + 四条禁止（忙等 / 整段重算 / 逐件循环超一帧 / 指望 web 被别的线程打断）+ 取舍速记
-  「能挪线程就挪，挪不动就分片，都不行就是算法要拆」；同步补 `chunked_adaptive` 行与两个 perf 节点。
-- [x] **G4 Web 回归门禁**（`scripts/verify_web_cb_hang.mjs`）：CDP 直连无头浏览器（canvas 坐标点击 + 页内 50ms
-  心跳采样），四条判据各自带退出码：await 零间隙 / burn ≥2500ms / 无 `deadlock|watchdog` 输出 /
-  burn 必须留 `callback.stall_scale` 而 await 不得留（腿 D，G6 落地后才可能转 PASS）。
-  默认坐标按本机 1280×860 口面（入口 390,45；await 94,97；burn 246,97），可用环境变量覆盖。
-- [x] **G6 Web 端 error 收据落地（tracing → console 桥）**（`huiyu-gui-platform-web/src/web_log.rs`，新增）：
-  G4 门禁加「腿 D」后实测暴露——同一次 3s 忙等，桌面/Android 都有 `callback.stall_scale`，
-  Web 却 **count=0**。根因不在 core：core 按设计零 `web_sys`（`core/src/platform.rs` 的能力槽里
-  也没有日志槽），而 wasm 入口只装了 `console_error_panic_hook`、**没有 tracing subscriber**
-  （旧注释就写着「tracing 在 Web 上是空操作」）⇒ 所有 `error!`/`warn!` 在 Web 上静默。
-  处置：平台侧装一个最小 subscriber，把每条 event 按级别转进 `console.error_1`/`warn_1`/`log_1`/
-  `debug_1`，`message` 与其余字段拼成一行可 grep 文本；默认 WARN，`?hygui-log=debug|info|warn|error|off`
-  可临时放开；`set_global_default` 失败（宿主自装）则静默让位并留一条 warn。
-  状态：已在带桥的 wasm 上连跑两次腿 D 全 PASS（读数见下表），Web 从此与桌面同级可见告警。
-  注意这改变了一个既有事实：Web 从「一条告警都没有」变成「与桌面同级可见」，故默认档位只放 WARN，
-  避免把 `info` 一级的常规诊断灌进控制台。修改时连带更新了两处过时注释：`platform-web/Cargo.toml`
-  的 `console` feature 说明与 `web_asset.rs` 模块头（它仍走直写，因为预检早于 `start()`）。
-- [x] **G5 把「必须改造」变成 CI 硬门槛**（2026-11-18 收官）。**拍板三事**：失败口径 = **任意 `callback.slow`
-  即失败**（不等 L2 计数、也不只看 `stall_scale`）；豁免 = **预热窗 + 名单 + 一次性**；形态 = **框架 `Fail` 档 +
-  无人值守回放夹具 + 门禁脚本**（Web 侧只做断言标记）。
-  ① **框架档**：`CallbackGate` 增 `Fail`，`HYGUI_CALLBACK_GATE=fail` 下第一条 `callback.slow` 直接
-  `std::process::exit(2)`。为什么必须显式退：回调体里 `panic!` 杀不了进程——`InflightGuard` 的 `Drop` 会把
-  它转成 tokio 的 `JoinError`，于是「判死」变成一条日志；wasm 分支返回 `None`（无进程可退，web 维持「点名」）。
-  ② **三道豁免、顺序固定**（预热窗 → 名单 → 一次性），且各自留痕：`HYGUI_CB_GATE_WARMUP_MS`（默认 3000，
-  原点取**泵起点**——原先的惰性初始化会让预热窗随第一条慢回调漂移，是个真 bug，已改为 `pump_round` 里显式建时点）、
-  `HYGUI_CB_GATE_EXEMPT`（handler 名 / `view:N`）、`perf::exempt_once(reason)`。留痕行：
-  `callback.slow.exempt … reason=warmup|list|once`、`callback.gate.exempt`、判死行 `callback.gate.violation`。
-  一次性豁免**不消耗**于前两道（先按未武装判定，真要判死前才取）。
-  ③ **可达性**：桌面 `load_ui` 要求 start_view 根必须是 `Window`，而人工验收页 `ac/callback_stress` 根是
-  `VLayout` ⇒ 新增框架参数 `--hy-start-view=<ui>`（`argv::start_view_override()`，只认 `=` 形态）+
-  专用回放页 `assets/ui/ac/cb_gate_replay.ui` / `src/view/cb_gate_replay.rs`：`on_create` 装计划、
-  **首个帧心跳**起计时（`on_create` 早于泵起点，从这里算才不会把建页开销误算成「已等过」）、
-  `ARM_MS=1500` 自发一次**真实回调**、`SETTLE_MS=600` 后 `exit`。注入腿自带自查：忙等没越过阈值时
-  当场报「读数无效」（阈值被人调大时门禁会静默变 PASS，那是门禁最坏的失效形态）。
-  退出码：`0` 干净 / `2` 被门禁判死 / `5` 回放自身超时（与「门禁失效」分开报）。
-  ④ **门禁脚本** `scripts/verify_cb_gate.ps1`（ASCII-only，6 腿 × `-Rounds N`）：A await 控制组（必须 0 条
-  `callback.slow`）/ B burn 判死（退出码 2 + violation）/ C 名单 / D 预热窗 / E 一次性 / F `warn` 档未变；
-  每腿都要求 `cb-gate-replay: armed` 收据——单实例转发会退 0 而不跑夹具，静默通过会让整道门失去意义。
-  ⑤ **Web 侧只加断言**：`verify_web_cb_hang.mjs` 腿 E —— burn 必须留 `callback.slow`、await 不得留、
-  且不得出现 `callback.gate.violation`（wasm 不下发 fail 档）。
-
-**实测读数（2026-11-18 · 桌面 release · `--features cb-hang` · 未设 `HYGUI_PERF` ·
-`HYGUI_CB_DEADLOCK_MS=600000` 让看门狗整轮沉默）**：门禁脚本 `scripts/verify_cb_stall_scale.ps1`
-（`-NoBuild` 可直接复跑）。
-
-| 腿 | 点位 | 实测读数 |
-|---|---|---|
-| A 同步忙等 | ② `cb_burn` | `ERROR … callback.stall_scale: handler=cb_burn view=3 wall=3000ms（≥停摆阈值 3000ms）… yielded==0` —— 单次即报 |
-| B 自适应分片 | ⑬ `cb_burn_adaptive` | `cb-burn-adaptive: wall=3826ms chunks=443 total=3000 budget_us=8000`；**0 条** `callback.stall_scale`、**0 条** `callback.slow` |
-| 看门狗 | — | 全程 **0 条** `callback.deadlock` ⇒ 首行是 perf 自己报的，不是看门狗兜的 |
-
-读法：同一份 3s 活儿，② 的墙钟正好 3000ms（一段占死、零让出）；⑬ 的墙钟 3826ms
-（多出的 826ms 就是 443 次让出的成本），片长均值 6.8ms 贴近 8ms 预算 ⇒「只给预算、粒度由实测反推」
-在真端成立。这也是「不卡」与「更快」不可兼得的直接读数：根治层买的是**可响应**，不是**更快**。
-
-**实测读数（2026-11-18 · Web release wasm · `--features cb-hang` · `http://127.0.0.1:8081/` ·
-Edge headless + CDP · `scripts/verify_web_cb_hang.mjs` 同版连跑两次）**：
-
-| 判断 | 第一次 | 第二次 |
-|---|---|---|
-| ① await 300ms 事件循环间隙 | `gaps=[]` | `gaps=[]` |
-| ② 忙等 3000ms 最大间隙 | `3057ms` | `3056ms` |
-| 看门狗/`deadlock` 输出 | 0 条（结构性无看门狗） | 0 条 |
-| 腿 D：② 的 `callback.stall_scale` | **1 条**（`handler=cb_burn view=3 wall=3000ms … yielded==0`） | **1 条** |
-| 腿 D：① 的 `callback.stall_scale` | 0 条 | 0 条 |
-
-读法：G6 之前这行腿 D 是 `count=0`（Web 无 subscriber ⇒ error 不可见）；装上 console 桥后
-同一个 3s 忙等在浏览器控制台里终于有了一条可 grep 的 error，且 await 那条仍然沉默 ⇒ 「有人替你把 3s 一段占死点名」在四端成立。
-
-**验收判据**（1–5 全部已过）
-
-1. [x] 一个 3s 同步忙等在 **release + 未开 HYGUI_PERF + 未开看门狗** 的构建里，日志必须出现一条
-   `callback.stall_scale`（error）；同一个回调改成 `chunked_adaptive` 后必须**不再出现**（且画面间隙 ≤ 预算量级）。
-   —— 已由实测表两条腿直接钉住（② 3000ms / ⑬ 443 片 6.8ms 均值，`stall_scale` 0 条）。
-2. [x] `chunked_adaptive` 在单件成本未知的循环里，片数应显著少于「一片一件」（预算宽裕时 < 32 片 / 256 件）。
-   —— 单测 `chunked_adaptive_covers_yields_and_grows_grain` 已钉；真端 3000 件切 443 片（一件一片会是 3000 片）。
-3. [x] 单件自身超预算时必须给出 `single_item=1` 而不是默默切成一片一件。
-   —— 单测 `chunked_adaptive_keeps_single_item_when_over_budget`。
-4. [x] Web 四条判据（await 零间隙 / burn ≥2500ms / 无 deadlock / stall_scale 只出现于 burn）
-   在同一版 wasm 上连跑两次不得 flaky。
-   —— 两次均全 PASS：`gaps=[]` / `3057ms`·`3056ms` / 0 条 / burn 1 条·await 0 条（G6 落地前该项为 FAIL）。
-5. [x] `HYGUI_CALLBACK_GATE=fail` 下，同步忙等必须让**进程退 2**，而让出型回调必须退 0 且 0 条告警；
-   三道豁免各自留痕且不判死；`warn` 档行为不变 —— 同一版二进制连跑两轮不得 flaky。
-   —— `scripts/verify_cb_gate.ps1 -Rounds 2`：12/12 腿 PASS（读数见下表 G5 实测）。
-
-**G5 实测读数（2026-11-18 · 桌面 debug · `scripts/verify_cb_gate.ps1 -Rounds 2` 连跑两轮）**：
-
-| 腿 | 配置 | 实测读数 |
-|---|---|---|
-| A await + fail | warmup 1200 | `exit=0`；`fire inject_burn=false` 收据在，**0 条** `callback.slow` |
-| B burn + fail | warmup 1200 | **`exit=2`**；`callback.gate.violation: handler=on_tick view=2 wall=121ms gate=fail` |
-| C burn + fail + 名单 | `HYGUI_CB_GATE_EXEMPT=on_tick` | `exit=0`；`callback.slow.exempt … reason=list` |
-| D burn + fail + 预热窗 | warmup 4000 | `exit=0`；`callback.slow.exempt … reason=warmup` |
-| E burn + fail + 一次性 | `--cb-gate-once-exempt` | `exit=0`；`callback.gate.exempt … reason=once:cb-gate-replay` |
-| F burn + warn | `HYGUI_CALLBACK_GATE=warn` | `exit=0`；一条普通 `callback.slow`（旧行为未变） |
-
-读法：注入的忙等只有 120ms（≫ 16ms 慢回调阈值、≪ 3000ms 停摆阈值），B 腿的 `wall=121ms` 证明判死的正是这一段；
-A 与 B 是**同一页面、同一段时序**，唯一差别是回调里让不让出 ⇒ 假阳性控制与真拦截互为对照。两轮 12 腿读数逐字一致，无 flaky。
-
-**踩到的一个坑（脚本侧，勿重犯）**：`Start-Process -PassThru … -RedirectStandardOutput` 返回对象的 `ExitCode`
-在 PowerShell 5.1 上**恒为空串**（本轮实测确认）⇒ 所有腿会报 `exit= expected N` 而看不出真假（第一轮 12 腿就
-全部这么挂的，而语义其实全对）。脚本改为直接驱动 `System.Diagnostics.Process`（异步读两条流、`WaitForExit()`
-后才取 `ExitCode`），判据才成立。
-
-**边界与不做**：
-- **不做抢占式中断**：框架无法停下一个正在跑的同步函数（native 靠线程、web 靠 JS 引擎），
-  故 G1 只是「让越线不可能被漏读」，不是「自动打断」。
-- **不在框架回调入口自动转 async**：把用户同步闭包包成任务等于隐式改线程/改语义（同视图 FIFO 如何算、
-  thread_local 状态如何算都没定义），且属 M71 已否的 D4 改动面。
-- **不做 web Worker 强制化**：现有 `spawn` 系在 wasm 下就没线程，是否上 Worker 由应用按任务形态决定
-  （G5 已交付，Worker 强制化仍未立项）。
-- 阈值与冷却仍为 OnceLock 一次读定（与 `slow_callback_us` / `sync_strict` 同类），不接运行期热改。
-### 2026-11-18 全平台复测（iOS 除外）——关账依据
-
-> 用户指令：「最后全平台测试一下，ios除外，看看是否还有回调空摆问题，如果没有将 advice 和 roadmap 都关了」。
-> 本轮**不改框架代码**，只复跑三端门禁并留读数（`cb-hang` feature 把忙等拉到 3000ms、看门狗阈值压到 1500ms）。
-
-| 端 | 手法 | 读数 | 判 |
+| 时点 | probe (900,200) | probe (900,300) | 判读 |
 |---|---|---|---|
-| 桌面 Windows | `scripts/verify_callback_stall.ps1 -StallMs 1`（阈值 1ms）+ 整份日志相邻时间戳扫描 | 五腿全过（A/C/E 均 `phase=in-callback held=15~17ms handler=cb_await queued=1`）；`callback.deadlock` **0 条**；`callback.stall_scale` 1 条（就是注入的 200ms 烧）；95619 行日志**相邻时间戳最大间隙 200ms** ⇒ 进程从未静默卡住；panic 腿后排空 436 轮、leg E 视图仍活 | 无停摆 |
-| Web（release wasm） | `--features cb-hang` + `http://127.0.0.1:8081/` + Edge headless CDP，`scripts/verify_web_cb_hang.mjs` | 8 项判据全 PASS：await `gaps=[]`；burn `max_gap=3072ms`（该冻的冻、随后自动恢复）；`callback.stall_scale` burn 1 / await 0；`callback.slow` burn 1 / await 0；`callback.gate.violation` 0；`deadlock\|watchdog` 0（结构性无看门狗） | 无（唯一的「冻」是刻意注入的同步忙等，属已登记物理边界） |
-| Android（emulator-5554，arm64 经翻译） | `cargo hygui android --cargo "--features cb-hang"` 现编包 → `adb install -r` → 夹具页点 ② 忙等 3000ms | `callback.deadlock: 泵 UI 线程心跳已静止 1500ms（≥阈值 1500ms）` + 工件 `/data/user/0/com.huiyu.gui.example/files/tmp/huiyu-cb-deadlock-10980.txt`（不再 `<落盘失败>`）+ `callback.slow\|3000491` + `callback.stall_scale wall=3000ms` + 「已尽力取消 0 个视图的后续积压（对同步死循环无效）」；恢复佐证：心跳计数 #80 → #566 → #755，烧完再点 ① 正常；`pump.stall` 最大 85728µs=86ms、logcat 最大间隙 737ms | 无停摆 |
+| 基线（collapsed） | `RGB(255,255,255)` | —（该点属 ② 卡片间隙） | = base `#ffffff` |
+| 点「① 切换 expanded」+120ms | `RGB(237,246,255)` | — | 已在途中，非白 |
+| 同上 +700ms | **`RGB(236,245,255)`** | **`RGB(236,245,255)`** | 终值 = `#ecf5ff` **精确命中** |
+| 点「复位」+900ms | `RGB(255,255,255)` | `RGB(240,247,255)`（回到 ② 卡片） | 反向过渡同样落地 |
 
-⚠ **本轮修正一处此前的误读**：桌面日志里 `perf\|pump.stall\|100957` 曾被当成「单轮泵卡了 101 秒」，
-实际该字段是**微秒**（`PumpRound::drop` 里 `start.elapsed().as_micros()`，`cpu=31250us` 同理），
-101ms 是 debug 版 2160×1440@2x 软件光栅的正常帧成本。教训：判读 perf 读数先确认单位，再下「停摆」结论。
+- 第三批的失败读数正是「卡片探针恒 `(255,255,255)`、不长高不变蓝」⇒ 本轮两处都动了：底色落到
+  `#ecf5ff`、**件自身矩形撑到覆盖 (900,300)**（base 80px 时该点不属于 ① 卡片）。
+- **`height` 确实只做半**：同一时刻 ② 卡片**没有被下推**（复位后 (900,300) 立刻回到 ② 的
+  `(240,247,255)`）⇒ 与缺口 A 登记的口径一致：内部件 `set_attr` 只改自身矩形、不回流父级重排。
+
+② `panel_host` 隐式补间（`ImplicitAnimation` 声明在宿主上，宿主同样在 ScrollView 内）：
+
+- 日志（一字不改）：
+  `Applied attr binding (min): widget=478 attr=text field=status value=② panel_bg = #fef3c7 → ImplicitAnimation 拦截 set_widget_attr 起 400ms ease-out 补间`
+  ⇒ V4 门在**主表 miss 侧**也认了；
+- 逐帧读数（同一点 (900,310)）：`RGB(229,237,238)` → `RGB(234,238,231)` → 终值
+  **`RGB(254,243,199)` = `#fef3c7` 精确命中**；中间两帧 R 单调上升、B 单调下降且都不等于两端值
+  ⇒ 是 400ms 插值，不是瞬时跳变；
+  ⚠ 两个中间值在 R/G 上比两端都略暗（229/237 vs 240/247）——只登记读数、**不据此断言中间帧观感**。
+
+③ V5 绑定优先（第三批已通过，本轮复跑确认无回归）：
+
+- 日志**恰一条** `WARN … M26·V5: 宿主 471 的属性 background-color 同时被 VisualState 覆盖块与模板绑定声明——绑定优先，状态覆盖已跳过（不生效）`；
+- ③ 卡片自身底色 (900,405) 翻转**前 = 翻转后 = `RGB(219,234,254)`** ⇒ 绑定属性不翻面（未被 warn 覆盖块刷成粉）；
+- `padding-left` 未被绑定 ⇒ 立即赋值生效：卡内文本右移后被右缘裁切（截图 `target/cb-verify/sm_v5.png`）。
+
+**通过面读数 · M29·G4 切页可见性（第四批判「一页都不渲染」）**
+
+- 首帧（`page = 0`，view=3，client 2168×1440 ⇒ logical 1084×720）：
+  `Label::render x=377,y=202,w=320,h=56 text='叠放页 0（page = 0 时唯一可见）'` +
+  `x=377,y=378,w=320,h=56 text='静态页 1（current: 1 命中，唯一可见）'`；
+  而 `叠放页 1` / `叠放页 2` **只有建件行、无 render 行** ⇒ 「只渲染当前页」成立（第四批是**三页全 0 条**）；
+- 点「下一页 ▶」(377,87) 后：**同一矩形** (377,202,320,56) 渲染 `叠放页 1（page = 1 时唯一可见）`，
+  `叠放页 0` 不再出现；静态档 `静态页 1` 位置读数不变 ⇒ 切页 = 换件、不动布局；
+  截图 `target/cb-verify/stack2.png`；
+- 未覆盖面（沿用缺口 D 登记）：本轮只覆盖 **ScrollView 站点**；List/Tree/Table 行模板内直写 `StackLayout`
+  仍不展开子件，本条不据此宣称全覆盖。
+
+**通过面读数 · 缺口 C `label-width` 下沉（update_region 站点）**
+
+- 进入路径：示例中心 → 组件示例库 → 左侧「表单 Form」分类 ⇒ `[AllComponents] select category 26 -> ui/ac/form`，
+  `content_slot` 经 `update_region_from_view` 注入 `ui/ac/form.ui`（**第三个取树站点**）；
+- 几何读数：`Form` 起于 x=248（= 左列 232 + padding 16）、宽 480；
+  `Created FormItem: label=姓名 … label_width=80`（该行打印的是 FormItem **自身**未声明的默认值）而
+  `Creating widget: Input with layout x=358, w=370` ⇒ 字段偏移 **358 − 248 = 110** = `Form.label-width`、
+  字段宽 **370 = 480 − 110** ⇒ 下沉在建件前已生效。修复前同站点读 80 / 390；
+- 另两站点（建窗 / 原地导航）不再逐个走查：修复点已前移到 `parse_layout_cached`（全仓唯一取树口），
+  且单测 `parse_cache::tests` 两例分别覆盖**缓存 miss 与命中**两条分支 ⇒ 站点差异在结构上已消除。
+
+**本轮踩到的取证脚本坑（登记以免下次重犯）**
+
+- `hy_gui_probe.ps1` 的打印行 `clicked logical (X,Y) -> screen (x,y)` 中小写 `$x` 与大写 `$X` 被 PowerShell
+  **大小写不敏感**的变量名合并 ⇒ 打印的「logical」其实是**屏幕**坐标、两者恒等。**实际点击位置是对的**
+  （screen = origin + logical×2），只是读数行不可用来反推；坐标一律以 `Button::render` / `Label::render` 几何为准；
+- 示例中心卡片区的 `进入 →` 按钮**只在 hover 后才响应滚轮**：进程刚起时先 `click` 一处空白再 `wheel`，
+  否则整页不滚；
+- 误点「健康体检系统」会**新开一个最大化窗**（client 2560×1600），此后 `probe` 抓的是新窗 ⇒ 取证跑偏；
+  正确处置是 kill + `launch` 重来。
+
+**结论**
+
+1. M26 V2/V3/V4 三条**全部转通过**（底色 `#ecf5ff` 精确落、隐式补间逐帧推进到 `#fef3c7`、V5 告警一条且绑定属性不翻面），
+   M26 章「验收判据」的 `[~]` 桌面项**销项**；
+2. M29·G4 由「一页都不渲染」转**通过**（当前页 2 条 render 行、非当前页 0 条、切页换件不动布局），
+   M29 章同一条 `[~]` **销项**；
+3. 缺口 C 的**第三个取树站点**实机读数补齐（110 / 370），与单测的 160/40 两例互为印证；
+4. 四条缺口的修复在本轮**同一次构建**里全部被真实点击驱动过，无一条只靠单测。
+
+## M90 · 真机测评——桌面腿第六批销项（缺口 E/F 修复 + M43 Dropdown 余项，2026-11-20）
+
+> **归档依据（维护规则第 1/4/5 条 · 2026-11-20 桌面腿第六轮取证）**：本轮两件事——
+> ① 桌面腿取证时新爆的**两条框架缺口**（E：split 主按钮不派发 `@click`；F：平滑滚动下内嵌 Dropdown 的
+> Overlay 滞留）全部修完并在真机复验；② M43 章的 `[~]` 真机项（分割热区 / hover 防抖 / 长列表限高滚动 /
+> 贴边翻转 / resize 不残留）首次走查。**结论：缺口 E/F 闭环；M43 三项主体销项，余两条细项未逐条取证（见文末）。**
+> 反向指针 → [Roadmap.md · M90 真机测评](Roadmap.md#m90--真机测评桌面--跨端取证归集p1-2026-11-20-立项桌面腿首轮已销项)。
+
+**取证对象与环境**
+
+- 构建：`cargo build -p huiyu-gui-example`（2026-11-20，含缺口 E/F 修复，`Finished dev in 1m 02s`）→
+  `scripts/hy_gui_probe.ps1 -Action launch`，`RUST_LOG=info` 取 `target/cb-verify/app.log`；
+- Windows 22H2 · `dpi 192`（scale 2.00）· 示例中心 client 2160×1440 ⇒ logical **1080×720**；
+  中途以 `-Action front -W/-H` 缩放到 client 1274×1029（logical 637×514）与 2134×1369（logical 1067×684）做 resize 档；
+- 演示页：示例中心「组件示例库 → 左侧下拉菜单 Dropdown」（view=3，`[AllComponents] select category 51 -> ui/ac/dropdown`），
+  ScrollView 视口 `(220,57,860,663)`、内容总高 **898**；
+- 门禁读数：`cargo test -p huiyu-gui-core --lib dropdown` **39 passed**；全量 `cargo test -p huiyu-gui-core --lib`
+  **1028 passed / 0 failed / 4 ignored**（第五批基线 1027 ⇒ +1 为缺口 F 新单测，零回归）；`cargo check -p huiyu-gui-core` 通过。
+
+**缺口 E · 分割按钮主区不派发 `@click`（实机取证 → 修复 → 复验）**
+
+- 现象：`Dropdown` split 模式的**主按钮区**在 `handle_mouse_click` 里刻意 `return false`（本意靠冒泡派发 `@click`），
+  但三条转发腿（注册表主表臂 / ScrollView 内部件臂 / `find_expanded_dropdown` 早退腿）都只按「返回值决定是否吞掉」实现
+  ⇒ 主按钮点击**静默无回调**。
+- 修法：新增**同源判据** `Dropdown::split_main_hit(mx,my)`（`trigger_rect` 交集 + `split_main_rect` + `!split || is_disabled` 早退），
+  两条腿按判据补派 `EventType::Click`；第三处腿**判定不改**（只在展开态进入，主按钮点击已被 Overlay 臂接管、几何上也不会走到）。
+  单测 `dropdown_split_main_hit_matches_click_branch` 覆盖主区/箭头区/器外与非 split、并与 `handle_mouse_click` 返回值交叉校验。
+- 真机复验（收起态，scroll=0、total=898）：
+
+| 动作 | 日志读数 | 判读 |
+|---|---|---|
+| 点 split 主区 (300,413) | `[SV_CLICK_ENTER] mx=300.0 my=413.0 … scroll=0.0 total=898.0 inside=true` + `[AllComponents] Dropdown split main @click` | 修复前**无**后一条 |
+| 点箭头区 (372,413) | 无 split `@click`，面板展开 | 两区**互斥**，不串击 |
+| 展开态再点主区 (300,413) | 有 `@click`、**无** `SV_CLICK_ENTER` | 由 Overlay 臂代发，未双发 |
+| 展开态点箭头 (372,413) | 面板收起 | toggle 正确 |
+| 点「操作菜单」(300,309) → 面板首行 (300,335) | `Dropdown @command -> new` | 普通档派发链无回归 |
+
+**缺口 F · 平滑滚动后内嵌 Dropdown 的 Overlay 滞留（实机取证 → 修复 → 复验）**
+
+- 现象（修复前）：展开「操作菜单」后滚一格，日志 `[SV_SCROLL] … scroll=235`，截图里「新建/打开/保存」面板**仍悬在
+  滚动前的屏幕位置**、与触发器脱节；点面板区 (300,360) 既无 `@command` 也**无** `SV_CLICK_ENTER`（被 Overlay 吞掉）；
+  点外部空白后消失。
+- 根因：`collapse_inner_expanded_selects()`（由 `set_scroll_offset` / `set_scroll_offset_x` 在偏移变化 ≥1 时调用）
+  把 `InnerSelectOverlayReq::Unregister` 推进 `pending_overlay`；消费点有 click / move / wheel / scrollbar 四条转发腿，
+  而**平滑滚动的位移只在 tick 帧推进**（`advance_scroll_anim`）⇒ 该帧**从不 take**，注销请求滞留到下一次鼠标事件。
+- 修法：`WidgetRegistry::tick_loading_widgets` 的 `scroll_entries` 循环改为同时取 `take_pending_overlay()`，
+  循环内收集 `tick_inner_regs` / `tick_inner_unregs`，函数末尾（`(has_anim, events)` 生成前）统一
+  `register_overlay` / `unregister_overlay` 并同步清 `overlay_inner_sources`。
+- 单测：`smooth_scroll_frame_applies_the_collapsed_inner_overlay_unregister`（`smooth_enabled = true` + ScrollView 内 Dropdown，
+  滚轮喂入后跑 40 帧 tick，断言：Dropdown 收起、Overlay 已注销、`overlay_inner_sources` 无残留键）。
+- 真机复验：展开 dd_basic → `wheel -X 700 -Y 400 -Notch 1` → **150ms（动画中）与 1200ms（稳定后）两帧截图均无面板**；
+  日志滚动帧序列 `scroll = 9 → 54 → 70 → 79 → 84 → 87 → 88 → 89 → 90`（多帧追及，确为平滑档而非一次性跳变）。
+
+**M43 余项读数（长列表限高 / 贴边翻转 / 方位词 / resize / hover 防抖）**
+
+① `dd_long`（「省份（12 项）」，触发器 y=655..692 已贴视口下缘）：
+
+- 展开后面板**上翻**到触发器上方、面板高 **71** ≈ 8×32 + 2×4 内边距 = **可见 8 行**（北京…山东），右侧出细滚动条；
+- 光标在面板内 `wheel -Notch 3`：行集从 `北京…山东` 变为 `广东…湖南`（位移 4 行）、**面板保持展开**、
+  页面 `[SV_SCROLL]` **零新增**（scroll 恒 90）⇒ 滚轮只滚面板、不带动背后整页；
+- 点「四川」→ `[AllComponents] Dropdown @command -> sichuan`，随后 `overlay_just_removed=true / has_overlay=false`
+  ⇒ 点击行跟着滚动偏移走（不是被滚走前的旧行号）且派发后自动收起。
+
+② `dd_edge_right`（「靠右缘弹出」，`justify-content: end`）：像素扫描（2160×1440 原图按 ×0.5 折算逻辑坐标）
+
+- 面板外框行 y=1165/1306 → 面板逻辑 y **582..653**；触发器行 y=1311..1384 → **655..692**
+  ⇒ **下缘放不下整块面板 ⇒ 自动翻到触发器上方**（真实生效）；
+- 横向：面板 x **913.5..1040**、触发器 x **911.5..1042** ⇒ 面板与触发器右缘对齐、距窗口右缘 1080−1040 = **40**
+  ⇒ **未触到 `vw − 4` 夹取门槛**。
+  ⚠ 该演示用例的横向夹取**结构性不可达**：触发器由 `justify-content: end` + 容器 38px 内边距钉在 `vw−38`，
+  而面板宽恒等于触发器宽 ⇒ 右缘恒为 `vw−38 < vw−4`。横向夹取仍由无头单测
+  `dropdown_panel_rect_adheres_to_viewport`（`x = 800−120−4`）兜底；演示页那句「面板贴着窗口右缘时自动左移夹回」
+  **名不副实**（登记为演示用例缺口，非框架缺陷）。
+- `dd_top`（`placement: "top"`）：面板逻辑 y **263..340**、触发器 337..372 ⇒ 方位词生效；
+- `dd_bottom_end`（`placement: "bottom-end"`）：面板右缘与触发器右缘**逐像素对齐**（原图列 952 ⇒ 逻辑 476）。
+
+③ resize 档：面板展开态下**缩窗**（2160×1440 → 1274×1029）与**放窗**（→ 2134×1369）各一次，
+两次截图**均无孤儿浮层**，日志 `overlay_just_removed=true` / `has_overlay=false` ⇒ 重排即收起弹出层，bounds 不残留旧位置。
+
+④ hover 触发（X9 接线后的**首次**可走查）：
+
+- 光标移入「悬停展开」后**静置 600ms 不展开**（防抖到期判定需后续鼠标移动 / 帧 tick 驱动）；
+- 紧随**一次同点移动** ⇒ 立刻展开：面板「选项一 / 选项二 / 选项三」，触发器呈 hover 高亮；
+- 快速划过「悬停展开 → 禁用态」（各停 60ms）后移出，700ms 后**零面板展开** ⇒ 防抖确实根除误展开。
+
+**本轮新增的取证脚本坑（登记以免下次重犯）**
+
+- `-Action front -W/-H` 缩 / 放窗之后，**第一次鼠标点击会被窗口激活吞掉**（只亮聚焦环、不进 `SV_CLICK_ENTER`）；
+  处置：先 `front` 再 `click`，或对同一目标点两次。这一坑在第五批被误读成「Dropdown 点了没反应」。
+- `[SV_CLICK_MISS]` 里的 `adj_y` 实测口径是 **`my + scroll`**（scroll = 0 / 90 / 441 三点标定），
+  `interactive_n` 的 y 区间与 `adj_y` **同坐标系** ⇒ 要定位内部件应按 `my = 目标 adj − scroll` 反推，
+  不能拿 `my − sv.y + scroll` 算（本轮首次按后者推算，点到了两个 Dropdown 之间的空隙）。
+
+**结论**
+
+1. **缺口 E / F 闭环**：判据 + 两处转发腿 + tick 帧消费，各自带一条常驻单测，且真机读数覆盖「修复前无 / 修复后有」的对照；
+2. **M43 三项主体销项**：分割按钮热区互斥、hover 防抖不误展开、长列表限高 8 行 + 面板内滚轮不外泄 + 点击行随偏移，
+   外加 placement 两词与 resize 不残留；
+3. **未覆盖面（显式登记，不得默认通过）**：① 面板**高亮行**在滚动中是否跟随（本轮只验了点击行）；
+   ② 面板滚动条**绘制位置与命中区逐像素一致**（只目视到滚动条存在）；③ 演示页横向夹取场景不可达（见上 ⚠）；
+4. 第六批与第五批是**同一条桌面腿**的连续两轮，M90 章对应 `[~]` 的正文按批归档，Roadmap 只留未覆盖面。
+
+## M90 · 真机测评——桌面腿第七批销项（M67·H27 非鼠标输入通道：键盘 / 悬停取双向读数，2026-11-20）
+
+> **归档依据（维护规则第 1/4/5 条 · 2026-11-20 桌面腿第七轮取证）**：M67·H27 的「输入拦截」此前只验了
+> **鼠标左键点击**一条，键盘 / 滚轮 / 拖拽 / 悬停 / IME 五条一直挂账。本轮把**键盘**与**悬停**两条补成
+> 「有 vs 无」的正反两向读数；滚轮 / 拖拽 / IME 三条**明确登记为不可测**（无正差观测量），不冒充通过。
+
+### 现场与方法
+
+- 页面：`huiyu-gui-example/assets/ui/ac/modal_window.ui`（启动中心「窗级模态」卡片 → 进入）。该页自带
+  `Timer mw_dump`（单次、只读几何）把各按钮落位打进日志（前缀 `[ModalWindow] rect`），坐标即命中坐标系，
+  实测 `mw_open_dsl=(24,136,150,36)`、`mw_parent_incr=(24,198,150,36)`、`mw_refresh=(184,198,120,36)`。
+- 开窗：点 ① DSL 模态（逻辑 (99,154)）⇒ `[ModalWindow] open by DSL decl: ui/ac/modal_child`
+  + `M67·H27: 模态归属建立 child=4(ui/ac/modal_child) owner_window=2163964 owner_view=3`。
+- 探针：`scripts/hy_gui_probe.ps1` 的 `pclick`（PostMessage 到父窗 hwnd，不受前后台影响）、
+  `pkey`（同上，走 winit 键路径）、`wheel -Notch 0`（只移光标 → 产生真实 move）、`probe`（5×5 平均 RGB）。
+- 拦截点（代码锚点）：`huiyu-gui-core/src/app/app.rs` 的 `handle_inner_event` 在 `match event` **之前**
+  统一 `if crate::window::modal::is_input_blocked(window_id) { return; }`（L2426-2433）：鼠标 / 键盘 / 滚轮 /
+  拖拽 / 悬停全部 `InnerEvent` 同此一口；IME 是**第二条漏斗** `ime_event_to_window`（L1265-1270）同判据。
+  判据 `window::modal::is_input_blocked` 只比父窗 id（L196-200），并惰性摘除已死子视图的归属。
+
+### 读数
+
+| 通道 | 对照组（模态未开） | 模态期间（父窗被挡） | 结论 |
+| --- | --- | --- | --- |
+| 鼠标左键 | `pclick` (99,216) ⇒ `[ModalWindow] parent incr -> 3` | 零 `parent incr` 日志、计数恒 2 | 拦截 |
+| 键盘 Enter | 先点按钮（计数 1）再 `pkey enter` ⇒ `parent incr -> 2`（M33·K1 对 focused Button 合成 `@click`） | `pkey enter` 零日志、计数仍 4 | 拦截 |
+| 悬停 | (195,143) 读 `RGB(133,206,97)` = `#85ce61`（② 按钮 hover 背景） | 同点读 `RGB(103,194,58)` = `#67C23A`（基色） | 拦截 |
+| 导航按钮 | — | 模态期间 `pclick`「← 返回首页」不导航（view 仍 3） | 拦截 |
+| 子窗自身 | — | 真实光标点子窗「取消 · 只关窗」⇒ 正常关窗，父窗 readout 回 `模态归属条数 = 0` | 放行（只挡父窗） |
+| 恢复 | — | 子窗关掉后 `pclick` ⇒ `parent incr -> 3`、再 Enter ⇒ `-> 4` | 非永久闩锁 |
+
+- 边界读数：模态期间父窗**画面照旧渲染、不灰显**（`target/cb-verify/m67_modal_open.png`），与
+  `window/modal.rs` 模块头「不要求系统级 EnableWindow / modal hint」的口径一致。
+- 子窗关闭后父窗 readout 回 `模态归属条数 = 0 · 窗口 = []`，证明 `take_by_window` 的摘除钩子生效、
+  归属不会残留在静态表里把父窗永久挡死。
+
+### 未取证面（显式登记，不得默认通过）
+
+1. **滚轮**：本演示页父窗无任何滚动量（根 `VLayout` 非 ScrollView），拿不到「滚了几行 vs 滚不动」的正差读数。
+   与已验证的 Moved/Click 同属 `InnerEvent`、拦截点在 match 之前，故只算代码级推理。
+2. **拖拽**：同上，父窗无拖拽目标（无 Slider / 分割条）；`Drag` 也是 `InnerEvent` 变体。
+3. **IME**：桌面无输入法现场（winit 的 `Ime::Commit/Preedit` 需真实输入法会话），第二漏斗的 early-return
+   只做了逐行读，未实测。
+4. **父窗标题栏系统按钮**（最小化 / 关闭）：`window/modal.rs` 明写「不在拦截范围」，属边界声明，未实测。
+
+⇒ 本条在 `Roadmap.md` 仍保持 `[~]`（按余面收窄，不销项）。
+
+### 本轮新踩的脚本坑（下次取证直接省一轮）
+
+1. **`probe` / `shot` 不设前台**：它们只 `Resolve-Window` + `CopyFromScreen`，**不会**把 app 拉到前台。
+   一旦别的窗口盖住 app（本轮被 IDE 盖住），读到的是**别人的像素**（先是纯白 `RGB(255,255,255)`，
+   还有一次读成了桌面背景 `RGB(244,247,249)`），会被误判成「hover 不生效」。⇒ 每次 `probe` 前必须先 `front`。
+2. **`front` 会移动窗口**：`front` 的 `SetWindowPos` 只加 `SWP_NOSIZE`（未加 `NOMOVE`）⇒ 窗口被移动到 (0,0)，
+   客户端原点从 `(62,107)` 变成 `(13,58)`。坐标都是客户端逻辑坐标故不影响点击，但**图像扫描/像素脚本**
+   若缓存了屏幕原点会整体偏移。
+3. **`Resolve-Window` 恒取最大客户区**：模态子窗（本轮 client 920×660 物理）永远小于父窗（2160×1440），
+   故 `click/pkey/pwheel` 恒打在**父窗**——这正好是拦截测试需要的方向，但也意味着**无法用它驱动子窗**。
+4. **PostMessage 打子窗不生效**：向子窗 hwnd 依次 `WM_MOUSEMOVE/WM_LBUTTONDOWN/WM_LBUTTONUP`
+   （lParam = 物理客户区 (610,570) = 逻辑 (305,285)，正是 `mc_cancel` 中心）**无任何反应**，原因未钉死；
+   最终用「`SetForegroundWindow(child)` + `SetCursorPos(clientOrigin + 逻辑×2)` + `mouse_event`」真实点击成功。
+5. **截图坐标系与框架逻辑坐标可能不一致**：同一按钮在截图上量得的 y 与 `[ModalWindow] rect` 打印值差
+   ~31 逻辑像素（启动中心页差得更多），先用框架 rect 定位、再用像素扫描复核，不要反过来。
 
 ---
-## M79 · 在途 await 的抢占式取消（P1）——已关闭（2026-11-18 门禁全过）
 
-> **归档依据（维护规则第 4 条 · 2026-11-20 归档巡检）**：整章交付完毕，本章无 `[ ]` / `[~]` 余项（Web 结构性不可用为已登记的边界，非未做项）。
-> 指针登记于 Roadmap 文末[「已关闭里程碑（指针）」](Roadmap.md#已关闭里程碑指针) 清单（原 M79 指针段已按 2026-11-20 口径移除）。
+## M30 · 锚点布局体系（P2）——明确不做（2026-11-20 拍板）
 
+> **回指**：[Roadmap.md · 已关闭里程碑（指针）](Roadmap.md#已关闭里程碑指针)（本里程碑是「明确不做」，
+> 不适用「已交付」口径，故只在此处保留作废存档与决策依据）。
 
-> **触发来源**：advice §37 建议 3（2026-11-18 关账时按「不自愈边界」登记的那一条）；
-> 用户 2026-11-18「两个遗留都解决」⇒ 正式立项。
-> **一句话目标**：把「看门狗只能报警、卡死的回调只能等重启」补成「判死即可打断在途 await，
-> 任务在下一个让出点返回、在途标记回收、视图恢复可点」。
-> **优先级依据**：P1 —— 不新增能力面，但把 M71/M72 已建的诊断链补上最后一环（诊断 → 止损）；
-> 改动集中在 `callback_pump` 一处，不动泵与派发主结构。
+> **结论**：用户 2026-11-20 明确拍板 **M30 不做**（won't do）。原章的**两条前置拍板项**（A0 优先级覆盖规则 /
+> A0b 作用域）随之**作废并删除** —— 不再讨论、不再留「待拍板」位，也不再进入任何开工队列。
+> 本文件保留原章正文仅作**作废存档**，任何后续会话**不得据此开工**。
 >
-> **现状核实（2026-11-18，源码为准）**
-> - **已有**（M72·P2）：`State.cancels: HashMap<ViewId, Arc<AtomicBool>>`、`cancel_token_in`（提交时建令牌）、
->   `cancel_all_best_effort`（看门狗置位）、`take_next_in` 的取消分支（清队列 + 在途 + 探针 + 令牌）。
-> - **缺口**：取消检查只在「一轮跑完后」的 `take_next_in` 处 ⇒ 任务 parked 在**不再被 poll 的 await** 里
->   时永远回不到那个检查点（正是 §37 缺口 3 的死法）；且 `AtomicBool` 置位**没有任何唤醒**——
->   任务不会被调度回来，令牌形同虚设。`run_view_queue`（`callback_pump.rs:963`）是裸
->   `while { run_round().await }`，无 `select!`。
-> - 取消动作**默认关**（`HYGUI_CB_CANCEL_ON_STALL` 缺省 false），因为缺唤醒时它本来就没用。
-
-**交付项**
-
-- [x] **G1 可唤醒的取消令牌**：`CancelToken { flag: AtomicBool, notify: tokio::sync::Notify }`；
-  `cancel()` = 置位 + `notify_one()`（permit 语义：置位发生在 `notified()` 注册之前也不丢唤醒）。
-  替换现有 `Arc<AtomicBool>`，`cancel_token_in` 签名随动。
-- [x] **G2 每轮 select!**：`run_view_queue` 把 `run_round(...)` 与 `token.cancelled()` 做 `tokio::select!`；
-  取消胜出 ⇒ 丢弃该轮 future（回调体在 await 点被 drop），走取消收尾。
-- [x] **G3 取消收尾**：抽出 `purge_cancelled_in(st, view_id)`（清 queues / inflight / probes / cancels，
-  幂等）；取消后**不**补排水（队列已清），并打一条
-  `perf|callback.cancel|<held_us>|view=…;handler=…;phase=cancelled;was=…;rounds=…;queued=…;held=…ms`
-  （warn，`was=` 记停在哪一段、`held=` 记这轮已跑多久、`queued=` 记被丢弃的积压条数）。
-- [x] **G4 `Phase::Cancelled`**（日志契约 `phase=cancelled`），同步 `documents/background_task.md`
-  与 `scripts/verify_callback_stall.ps1` 的快照 grep 口径。
-- [x] **G5 看门狗策略**：判死（心跳静止 ≥ `HYGUI_CB_DEADLOCK_MS`）**即**取消，不再要求 opt-in；
-  `HYGUI_CB_CANCEL_ON_STALL=0` 可关（保留旧的「只报警」行为）。未判死时绝不取消 ⇒ 正常慢回调零影响。
-- [x] **G6 夹具与门禁**：`callback_stress` 新增 `⑭ 永不返回的 await`（handler `cb_never`）；
-  新增临时取证脚本 `scripts/verify_cb_cancel.ps1`（**不入版本库**，验完即删）——`cb-hang` + `HYGUI_CB_DEADLOCK_MS=1500` 起 example → 点 ⑭ →
-  断言出现 `callback.deadlock` → `callback.cancel` → 再点 ① 出结果；`-Reverse` 腿
-  （`HYGUI_CB_CANCEL_ON_STALL=0`）是反向对照。
-  **落地时的口径修正（重要）**：夹具**不能只** `future::pending()` —— 看门狗判死看的是 `HEARTBEAT` 静止，
-  而本页 `FrameAnimation` 每帧产生泵轮次，单纯 park 在 await 上心跳照跳、**永不判死**。故 `cb_never` 先
-  同步忙等 `NEVER_BLOCK_MS`（`cb-hang` 档 3000ms > 阈值 1500ms）把泵心跳按住、再 park —— 这恰好也是
-  「置位早于注册等待」这个 Notify permit 分支的真实触发形态。
-  **另一处修正（夹具安全性）**：`pending()` 只在 `cb-hang` 档用。默认档的判死阈值是
-  `stall_callback_ms() × 6` = 18s，1200ms 忙等永远等不到取消 ⇒ 若默认档仍 `pending()`，人手误点一下
-  就把整页永久弄死。故拆出 `NEVER_PARK_MS`：`cb-hang` 档为 0（真·永不返回），默认档 20s 有界占用、
-  到点自行返回。
-
-**验收判据**
-
-1. 点 ⑭ 后：`callback.deadlock`（看门狗）→ 紧随 `callback.cancel`（带 handler/phase/rounds/queued）→
-   该视图 `inflight` 被回收，再点 ① await 正常返回（不重启进程）。
-2. `HYGUI_CB_CANCEL_ON_STALL=0` ⇒ 行为与现状逐字一致（只告警、需重启），作为反向对照。
-3. 正常慢回调（① await 300ms / ② 忙等）**不被取消**：取消只在心跳静止 ≥ 阈值时触发。
-4. 取消后该视图队列归零，不出现 `InflightGuard` 的「未排空即退出」error 刷屏。
-5. `cargo test -p huiyu-gui-core --lib` 全绿（新增 `purge_cancelled_in` / 令牌置位-唤醒的纯函数单测）。
-6. 桌面复现通过；Web 无 OS 线程看门狗 ⇒ **结构性不可用**（如实登记，不接线）。
-
-**实测读数（2026-11-18，桌面 Windows / client 2160x1440 @dpi192 scale 2.00）**
-
-- 判据 1（forward，`scripts/verify_cb_cancel.ps1`）：`leg A cancel : view=3 handler=cb_never
-  phase=cancelled was=in-callback rounds=0 queued=0 held=3001ms`（上一轮同形读数为 `held=3005ms`）；日志原文
-  `perf|callback.cancel|~3000000|view=3;handler=cb_never;phase=cancelled;was=in-callback;rounds=0;queued=0;held=3000ms`，
-  前一行看门狗 `callback.deadlock: … 已取消 1 个视图的在途回调`。
-- 判据 1（恢复）：`leg B click : cb_await ran after the cancel` ⇒ `leg B recovered: yes`（不重启进程）。
-- 判据 1（第二条 oracle）：`leg B on_tick : 43 round(s) in 1.2s`（同一视图 FIFO 仍在跑）；反向腿同口径为
-  `0 round(s)`——两档有区分度，这一条现在能真正区分「活」与「僵死」。
-- **取证口径修正（重要）**：`leg B` 原本在裸 `sleep` 后直接取 `Take-Since`，而该函数只读**已拉进池子**的行
-  ⇒ 计数恒为 0（首轮因此误报 `NO - view stayed wedged`）。补一行 `Collect-New` 后为 43。同一个坑在 M80 的
-  leg B 更危险（控制腿恒 0 = 永远不会失败的假绿），已一并修。
-- 判据 4：`leg A leak : 0 guard error line(s) mentioning cb_never`（purge 后无 `InflightGuard` 误报）。
-- 判据 2（`-Reverse`）：`deadlock present` / `no perf|callback.cancel line` / `cb_await` 四次点击全未出现 ⇒
-  `RESULT: PASS - report-only path reproduced`（即 M72 前的「只报警、要重启」形态）。
-- 判据 3：标定期内反复点 ① 的 `cb_await`（阈值同为 1500ms）**从未**被取消 —— 取消只在心跳静止时触发。
-- 判据 5：`cargo test -p huiyu-gui-core --lib` ⇒ `953 passed; 0 failed; 4 ignored`；
-  `cargo check --workspace --all-targets` ⇒ 完成，无 error、无 warning。
-- 报告落盘：`target/m79/cancel_forward_report.txt` / `target/m79/cancel_reverse_report.txt`；
-  原始日志 `target/m79/cancel_{forward,reverse}.log`。
-- **两只脚本是临时取证产物**（用户 2026-11-18 定调）：`verify_cb_cancel.ps1` / `verify_rebuild_resync.ps1`
-  一律**不入版本库、验完即清理**，`.gitignore` 的 `*.ps1` 因此保持不动；本文只保留命令形状与读数，
-  不把脚本当常驻门禁引用。
-
-**边界与不做**：同步死循环仍取消不了（只能 `HYGUI_CB_WATCHDOG_ABORT` 或外部重启）；
-取消会丢弃正在写的半成品状态，业务需自行幂等；不做「取消后自动重试」；不做跨视图级联取消；
-不做「取消即回滚模型」（没有事务语义）。
-Web 无 OS 线程看门狗 ⇒ 本项**结构性不可用**（如实登记，未接线）。
-
----
-
-
----
-## M80 · 整树重建回注的锁竞争兜底（P1）——已关闭（2026-11-18 门禁全过）
-
-> **归档依据（维护规则第 4 条 · 2026-11-20 归档巡检）**：整章交付完毕，本章无 `[ ]` / `[~]` 余项（判据 3 未单独取数一节已在章内如实登记，属已定案口径）。
-> 指针登记于 Roadmap 文末[「已关闭里程碑（指针）」](Roadmap.md#已关闭里程碑指针) 清单（原 M80 指针段已按 2026-11-20 口径移除）。
-
-
-> **触发来源**：advice §38 第 4 项（2026-11-18 遗留：Select 展开 `options_count=0`，面板空）；
-> 用户 2026-11-18「两个遗留都解决」⇒ 正式立项。
-> **一句话目标**：整树重建（resize / 热重载 / 最大化）时若视图锁正好被在途回调持着，
-> 「回注被静默跳过」这条静默丢态路径要变成「登记延后 + 泵下一轮补做」。
-> **优先级依据**：P1 —— 属静默丢数据（下拉空面板、`{{}}` 属性回退初值），且修复面只有一处判定。
+> **删除动作与影响面（逐处核过的引用点，全部同步）**
+> 1. `Roadmap.md` 原 M30 整章（含「前置拍板 A0/A0b」十条 `[ ]` 与五条验收判据）已移出，本文件文末清单登记一行指针；
+> 2. 批次开头「三条待拍板」→ **两条**（M28 / M37·W3），M30 条目删除并注明「2026-11-20 明确不做」；
+> 3. 批次总述原写「M28 / M30 / M37 含未拍板不得开工的前置项」→ 只留 M28 / M37；
+> 4. M29「边界与不做」原写「不做约束求解（归 M30）」→ 改为「原拟归 M30，M30 已明确不做 ⇒ 约束求解全仓不做」；
+> 5. 开工顺序第 8 条原把 M30 与 M28 / M37·W3 并列待拍板 → 只留 M28 / M37·W3；
+> 6. M90「依赖未开工里程碑」原含 M30 判据 5 的实机项（复杂页任意缩放回归样板）⇒ 该条随决策删除
+>    （取证对象永不实现，留着只会是空挂 `[~]`）；本节前言「两条」→「一条」；
+> 7. `ReadMe.md` 能力清单原把 M30 记作「P2 待拍板」→ 改为「明确不做」并保留指向本节的归档链接。
 >
-> **现状核实（2026-11-18，源码为准）**
-> - **已闭环的一半**：`set_select_options` 早已改走 `with_inner_widget_mut` 全递归寻址（M51·H11），
->   Tab 页内 Select 有单测 `tab_page_select_receives_options` 覆盖；重建后另有 M78·H40 的
->   「从 `view_ref` 回读 options」一条。⇒「options 送不进嵌套件」不复存在。
-> - **真缺口**：`build_widgets_for_view_sync`（`widget_factory.rs`）的回注段两处
->   `view_ref.try_lock()`（数据/options 回读 ≈L3467、`{{}}` 属性绑定重放 ≈L3548）**失败即整段静默跳过**——
->   无日志、无补做。而回调任务在**整轮内跨 await** 持着 `view_ref` ⇒ resize / 热重载撞上在途慢回调，
->   就是「新树 options 恒 0、属性停回初值」，且此后没有任何路径再同步一次。
->   这正是 advice §38 记的「重建后 sync 不再重跑」。
-> - 旁证：`Saving 0 select options before rebuild` 只说明「快照扫不到」，真正丢数据的是回读段被跳过。
+> **替代面（不做 anchors 之后，业务侧靠什么撑）**：`weight` 弹性分配（M29·G1）、`justify-content` /
+> `align-items` / `h-align` / `v-align`、`FloatLayout` 的绝对坐标 + 百分比宽高（`resolve_number_px`）、
+> 以及 resize 时 `handle_window_resize` 的整树重建 + 演示页手工按窗重排。真正缺的只有「兄弟件相对定位
+> + 环检测 + 求解图」这一块；用包装容器 + 百分比即可绕开，代价是复杂页需按窗手写。
+>
+> 以下为**原文逐字保留**（2026-11-10 立项原文，作废存档）：
 
-**交付项**
+> **触发来源**：QML `anchors`（盘点里的 L3 档）。
+> **一句话目标**：给 `.ui` 一套类 anchors 的关系定位，使**窗口任意缩放不破版**（现有 `FloatLayout`
+> 只有绝对坐标 + 百分比，缩放即散版）。
+> **优先级依据**：定 **P2 而非 P1** —— 能力价值高，但改造面横跨布局 / 命中测试 / 增量脏矩形 /
+> 内嵌件容器（Splitter·Tab·ScrollView 的子件坐标系），属「另一量级」，不宜与 M29 混做。
+>
+> **前置拍板（不确认不得开工）**
+> - **A0 优先级覆盖规则**：anchors 与 `weight`、与 `h-align`/`v-align`、与 M29·G1 分布**同时作用于同一
+>   子件**时谁赢 —— 必须先出一张定案表。不定就实现 ⇒ 两套布局语义互相覆盖，表现为静默错乱。
+> - **A0b 作用域**：anchors **只作用于 `FloatLayout` 内**（成本可控、语义清晰、能力面缩水）vs
+>   全容器通用（需改主遍历结构）。**建议先做前者**，通用化列为该条的后续档。
+>
+> **现状核实（2026-11-10）**：无 `anchor*` 属性 —— 注意 `widget_factory.rs` 里命中的 `anchors`
+> 全是**常驻层 `persistent_anchors`**（同名不同义，勿据此误判已有）；布局管线 `locate_component` 是
+> **自顶向下单次遍历**，而 anchors 需要**依赖图求解** ⇒ 位置上必须在 `locate` 之前，结构上是新增阶段。
 
-- [x] **H1 失败即登记延后**：两处 `try_lock` 失败 ⇒ `deferred = true`；出 `VIEW_REGISTRY` 写锁后调
-  `Self::request_data_sync(view_id)`（投 `UiMessage::SyncViewData`，泵下一轮补做，幂等）。
-- [x] **H2 可观测**：`tracing::debug!("rebuild.resync_deferred: view=… 的视图锁被在途回调持有，数据/属性回注延后一轮补做")`，
-  并在 `HYGUI_PERF=1` 下打一条 `perf|rebuild.deferred|0|view=…;cause=view-ref-busy`
-  （第 2 段固定 `0`＝本次未花在等锁上的时间，绝不能阻塞去等锁；原因收在末尾 `cause=` 里，便于以后加第二类原因）。
-- [x] **H3 幂等性核对**：`SyncViewData` 处理臂本就是「数据回灌 + 属性绑定 + 布局绑定」三步，
-  重复执行有 memo 去重 ⇒ 不变更语义、不重复标脏。
-- [x] **H4 门禁**：单测 `rebuild_resync_tests::resync_lock_try_never_awaits_and_reports_busy` 钉判定内核
-  （锁被持有 ⇒ `try_lock` 立刻返回 busy 且**绝不 await**）；端到端用临时脚本 `scripts/verify_rebuild_resync.ps1`
-  （**不入库**，验完即删；点 ① await 的同时脚本驱动 resize，最多 6 轮、奇偶交替两种交错），断言
-  `perf|rebuild.deferred|…;cause=view-ref-busy` 与 `rebuild.resync_deferred` 成对出现，且空闲 resize 恒静默。
-  **边界（如实登记）**：本页无 `options:` 绑定 ⇒ 脚本不断言下游 `Synced options for field=…`。
-  M80 的新可观测面就是「登记延后 + 重新请求」这一对；真正的回灌走既有 `sync_view_data_inner`（无新路径），
-  Select 具体结果由框架单测与 roadmap 里那次 `ac/select` 人工走查覆盖。
+- ~~**A1 属性组**：`anchor-left` / `-right` / `-top` / `-bottom`（取值 `parent` 或兄弟 `id`）+
+  `anchor-margin-*` + `fill-to` + `center-in` + `anchor-h-spacing` / `v-spacing`。~~
+- ~~**A2 依赖图构建 + 环检测**：不可解（环 / 自相矛盾）⇒ **编译期诊断** + 该子件退化为绝对定位，
+  不死循环、不 panic。~~
+- ~~**A3 求解落点**：新模块 `huiyu-gui-ui/src/layout/anchor.rs`，在 `locate_component` 之前对目标容器
+  子集求解，产出 x/y/w/h 交回主流程（**不改主遍历结构**，降低回归面）。~~
+- ~~**A4 命中测试一致性**：anchors 结果必须进同一套矩形（`huiyu-gui-ui/src/tree/hitmap.rs`），
+  否则点击区与绘制区错位。~~
+- ~~**A5 增量与 resize**：anchors 随窗口尺寸变化 ⇒ 命中 `apply_layout_bindings` 的整树重排分支
+  （M25·B3 的前置门要认它）；resize 帧成本须实测（与 M19 高分屏成本剖面同一口径）。~~
+- ~~**五处同步**：属性组由 anchor 求解器泛化消费 ⇒ `UNIVERSAL_ATTRS` + ④⑤；若改做独立
+  `AnchorLayout` tag ⇒ ①②③④⑤ 全适用。~~
 
-**验收判据**
+**验收判据**（全部随决策作废，不适用）
 
-1. 慢回调在途时 resize：日志出现 `rebuild.resync_deferred`，随后出现该字段的 RE-SYNC 成功行；
-   点开下拉 `options_count > 0`（面板不再空）。
-2. 无锁竞争（常态）时零额外开销：`deferred` 恒 false，`UiMessage::SyncViewData` 计数不变。
-3. 连点 ④ + 反复 resize 20 次：`order_text` 仍为 1,2,3,…（不引入重复回灌导致的乱序/重入）。
-4. `cargo test -p huiyu-gui-core --lib` 全绿；`cargo check --workspace` 无 error 无 warning。
-5. advice §38 第 4 项可转 `[x]`（取证读数回写台账）。
+1. ~~环检测：`a→b→a` 出诊断且页面其余正常渲染，**不死循环**（带超时看门狗的测试）。~~
+2. ~~任意缩放不破版：窗口从 min 到 200% 连续 50 档 resize，关键锚点件四边距离误差 ≤ 1px
+   （求解结果可无头断言，不必截图）。~~
+3. ~~**与 A0 定案表 100% 覆盖**：`weight`+anchors、`justify-content`+anchors、`h-align`+anchors 三种混用
+   结果与文档表格逐条一致（本条是该风险的唯一防线）。~~
+4. ~~热区正确：anchors 定位件的点击/拖拽与绘制位置一致（复用 M15 拖拽测试夹具）。~~
+5. ~~resize 帧成本：200 个锚点件容器连续 resize 的单帧布局耗时**不劣于**同规模 `VLayout`。~~
 
-**实测读数（2026-11-18，同 M79 环境）**
-
-- 判据 1：leg A 第 3 次尝试命中（前两次 resize 与 300ms 回调没重叠上，`deferred=no` 属正常空振；脚本
-  最多 6 轮且两种交错都覆盖）——
-  `perf|rebuild.deferred|0|view=3;cause=view-ref-busy`，紧随
-  `DEBUG huiyu_gui_core::ui::widget_factory: rebuild.resync_deferred: view=3 的视图锁被在途回调持有，数据/属性回注延后一轮补做`。
-- 判据 2：`leg B idle resizes: 0 deferred line(s)`。这条现在是**真判据**：同一窗口内日志确有 6 次
-  `Saving 0 select states … before ...`（即 6 次重建真发生了），丢开「重建没跑」这个可能。
-  首版脚本在这里也漏了 `Collect-New`，计数据恒 0 ⇒ 控制腿永远不会失败（假绿）；已修并重跑。
-- 判据 4：单测通过；套件 `953 passed; 0 failed; 4 ignored`；`cargo check --workspace --all-targets` 无 error 无 warning。
-- 判据 3：本轮**未单独取数**（连点 ④ + 20 次 resize 的 `order_text` 顺序）—— `SyncViewData` 处理臂本就
-  幂等（M42 口径未动），门禁的 6 轮反复回注已覆盖「反复补做不重复标脏」的路径；要硬门槛时再补一条脚本腿。
-- 报告落盘：`target/m80/resync_report.txt`；原始日志 `target/m80/resync.log`。
-
-**边界与不做**：不做「阻塞等锁」（会把 resize 变成第二个停摆源）；不做跨视图批量补做
-（每视图各自 `request_data_sync`）；不在本项内改 options 的回灌时机/节流策略（M42 口径不动）。
+**边界与不做**（原文保留，与本次决策一致）：**不做 `ConstraintLayout`**（anchors 已覆盖其需求，而约束求解的
+不可解/冗余诊断成本对本框架不成比例）；不做 `when` 条件锚点（动态切换由 A1 属性组 + M25 绑定表达）。
+**本次追加**：**anchors 本体一并不做**（含 A0/A0b 两个前置拍板项 —— 二者随本体作废，已从 Roadmap 删除）。
 
 ---
 
+## ⚠ 本文件的完整性事故与待补区间（2026-11-20 18:19 登记，未消化前不得当作完整归档）
 
----
-## M81 · 回调取消的对外暴露（A3+A5+C1+C3）（P1）——已关闭（2026-11-18 交付）
-
-> **归档依据（维护规则第 4 条 · 2026-11-20 归档巡检）**：整章交付完毕，G1–G6 全部交付，本章无余项；端到端复测腿统一归 M86·P3（指针见 Roadmap「回调可中断性批次」章）。
-> 指针登记于 Roadmap 文末[「已关闭里程碑（指针）」](Roadmap.md#已关闭里程碑指针) 清单（原 M81 指针段已按 2026-11-20 口径移除）。
-
-
-> **触发来源**：本批次 A3/C1/C3/A5（用户点名 2026-11-18）。
-> **一句话目标**：把「视图的取消令牌」从框架私有变成**回调体能拿到、能等、能挂清理回调**的公开句柄，
-> 使业务从「事后被告知要幂等」变成「当场就能收尾」。
-> **优先级依据**：P1 —— 其余五条（M82 钩子、M83 回执、M84 归因）都要靠这个句柄才拿得到上下文。
-
-**交付项**
-
-- [x] **G1 公开句柄**：`CancelHandle`（`view_id()` / `is_cancelled()` / `cancelled().await`）公开到
-  `huiyu_gui_core::app::cancellation`。内部复用 M79 的 `CancelToken`（同一个 `Arc`），不新建第二条取消链。
-- [x] **G2 回调体内可取**：`current_cancel_handle() -> Option<CancelHandle>`；落点是用 `task_local!` 的
-  `CALLBACK_CANCEL` 只包住 `WidgetFactory::invoke_callback` 那一下，**不覆盖收尾三段**（否则框架收尾也会被
-  当成「业务在协作」）。不在回调内（泵侧 / 后台线程 / 单测）返回 `None`，不 panic。
-- [x] **G3 取消时清理钩子**：`CancelScope::new(f)` —— 被 drop 时若令牌已置位就执行 `f`，正常返回则静默；
-  `disarm()` 可显式放弃。这是 C1「无回滚」在框架侧能给的最小答案：**回滚点交给业务，框架只负责确保它被调到**。
-- [x] **G4 超时预算（A5）**：`CancelScope::deadline(ms)` —— 到点置位令牌，本轮在下一个让出点被丢弃；
-  正常结束时 disarm，避免误伤下一轮（令牌按视图复用，必须用共享 disarm 标志）。
-  **与原文的三处落法差别（已定，不是偏差扩大）**：① 预算用**一颗 `AtomicU64` 绝对到点时刻**（`0` = 未挂），
-  撤预算走**按值 CAS**而非布尔标志位——标志位表达不了「这条是谁挂的」，嵌套 scope 与下一轮会互相误摘；
-  ② 到点**不新建第二条抢占链**，而是折算成一次真实 `cancel()`，于是 `Drop` / `is_cancelled()` / 泵的
-  `select!` 三侧读到同一个事实；③ `arm_deadline` 必须 `notify_one()`——等待侧可能已经 park 在纯
-  `notified()` 上（它开始等时预算还没挂），不叫醒就只能等回调体自己下一次让出。
-- [x] **G5 取消现场回传（C3）**：句柄上暴露 `last_cancel()` / `last_phase()` / `rounds()`。原文的
-  「先把它从只写日志改成同时写一份到视图槽，与 M83 的回执队列合并实现」按**后半句**落地：
-  **不另建 per-view 存储**（那要多一套 cap 与淘汰策略），句柄按 `view_id` **peek** M83 那条
-  `CancelReport` 队列的最近一条。代价如实登记：与 `take_cancel_reports` 是同一份数据的两个消费口，
-  业务把线索 drain 走之后句柄侧就读不到那条现场（框架不为此留影子副本，见 G5 两条门禁）。
-- [x] **G6 文档与演示**：`background_task.md` 增「回调内的协作式取消（M81）」章（四件套 + 与看门狗档的分工 +
-  边界 + 门禁/取证口径表）；示例页新增按钮 ⑰ `cb_cancel_scope`（挂 300ms 预算去 await 2s ⇒ 本轮被丢弃、
-  `CancelScope` 写审计行、下一轮用 `last_phase()/rounds()` 回读现场）。
-  **与原文的措辞差别**：原文写「取消时写审计 / 释放句柄」，「释放句柄」这个动作在实现里不存在
-  （`CancelHandle` 是每次 `current_cancel_handle()` 现取的视图，没有可释放的东西）；能释放的是**清理与预算**，
-  故演示按 `CancelScope::disarm()` / Drop 撤预算那条真实语义落地。
-
-**当前落点（2026-11-18 G1–G6 已交付）**
-
-| 项 | 落点 | 门禁 |
-| --- | --- | --- |
-| G1 句柄 | `app/callback_pump.rs` 的 `CancelHandle`，经 `app/cancellation.rs` re-export 到 `pub` | `cancel_handle_exists_only_inside_the_callback_scope_and_shares_the_token`（含 `Arc::ptr_eq` 与置位后 `cancelled()` 立即就绪） |
-| G2 作用域 | `CALLBACK_CANCEL` task_local 只包 `invoke_callback`；串行兜底 `run_one` 显式传 `None`（那条路没人能取消它，给假句柄就是误导） | 同上 + 泵侧与后台线程两个入口均断言 `None` |
-| G3 清理 | `CancelScope`（`Drop` 中判令牌 + `disarm()` 取走闭包） | `cancel_scope_fires_cleanup_only_when_cancelled_and_disarm_opts_out`（正常返回 / 已取消 / disarm / 作用域外四态） |
-| G4 预算载体 | `CancelToken.deadline_ms: AtomicU64`（**绝对** ms since `BUDGET_START`，`0` = 未挂）+ `wait_cancelled` 的定时分支（未挂走纯 `notified()`，已挂走 `select!{notified, sleep_ms(剩余)}`，到点折算成 `cancel()`） | `cancel_scope_deadline_voids_the_round_at_the_next_yield_point`（复刻 `run_view_queue` 的竞速形状：取消分支胜出 / 未跑到末尾 / 清理执行 / 标志位置位 / 预算归零 / `held < 1500ms`） |
-| G4 登记与收摊 | `CancelScope::deadline(ms)`（只挂预算）/ `arm_deadline(ms)`（替换=先按值撤旧再挂新；已置位返回 `false` 不静默接受）；`Drop` 末尾按值 CAS 撤预算 | `cancel_scope_deadline_is_withdrawn_on_normal_completion_and_only_by_value`（正常走完撤干净 / 值不匹配不误摘别人的 / 已取消接不上且不留值） |
-| G5 现场回传 | `CancelHandle::last_cancel()` / `last_phase()` / `rounds()` ← 纯函数 `latest_report_in(&State, view_id)`（从队尾往前找本视图最近一条，**peek 不取走**） | `latest_cancel_scene_is_per_view_and_newest_wins`（纯函数侧：per-view 过滤、最近一条、不串台）+ `cancel_handle_reads_the_scene_back_from_the_shared_report_queue`（接线侧：peek 命中 → 再 peek 仍在 → 被 `take_cancel_reports` drain 后读不到；与既有 drain 测共用 `REPORT_QUEUE_TEST_LOCK` 串行闸） |
-| G6 | 文档 `documents/background_task.md`「回调内的协作式取消（M81）」章 + 门面 `app/cancellation.rs` 模块头清单与示例同步 + **对外口径 `ReadMe.md` §6.12.11② 补「业务自挂预算 + peek 现场」一条、⑥ 补 ⑰ 未上 Web 复点** + 夹具页按钮 ⑰ `cb_cancel_scope`（`#[state] audit: Arc<Mutex<Vec<String>>>` 承载审计行，因为清理闭包拿不到 `&mut self`） | `fixture_binds_all_callbacks_and_frame_tick`（挂载清单含 `cb_cancel_scope`）、`every_dsl_binding_names_a_real_field`、`state_field_is_invisible_to_binding_arms` |
-
-- 判据 4 读数：`cargo test -p huiyu-gui-core --lib` → **955 passed / 0 failed / 4 ignored**；
-  `cargo check --workspace --all-targets` → 无 error 无 warning。
-- **判据 4 读数（G4–G6 收尾，2026-11-18）**：`cargo test -p huiyu-gui-core --lib -- --test-threads=1` ⇒
-  **994 passed / 0 failed / 4 ignored**（990 + 本批 4 颗）；`cargo check --workspace --all-targets` ⇒ 无 error
-  无 warning（只有第三方 `block v0.1.6` 的 future-incompat 提示）；`cargo test -p huiyu-gui-example --lib callback_stress`
-  ⇒ 4 passed（夹具挂载清单已含 ⑰）。
-- **默认并行档的一条红（照登，且已证明与 M81 无关）**：`cargo test -p huiyu-gui-core --lib`（libtest 默认并行）
-  本机连续 4 次都是同一条红 —— `common::perf::tests::cpu_probe_distinguishes_wait_from_burn`
-  （`busy_cpu≈147–152ms`、`wait_cpu=161–347ms`、`scope=proc`）。它的判据前提是「等待窗口里没有别的线程在烧 CPU」，
-  而 macOS 的 CPU 口径是**进程级**，同批并行的其它测试线程会混进那 150ms。三条证据：① 该测单跑 3/3 绿；
-  ② `--test-threads=1` 下 994 全绿；③ 把本里程碑 4 条新用例 `--skip` 掉**照样红**。
-  故本批不动它的判据（改判据属另一件事），登记为**环境相关波动项**：要稳定读数请按串行口径跑。
-- 仍归 M86·P3 的端到端腿：预算到点在**真泵 + 真视图**上的时序（单测只复刻竞速形状，不持真实 `view_ref`）、
-  以及 ⑰ 在 Web/Android/iOS 上的可点性（Web 端夹具页 ⑭⑮⑯ 本就不渲染，⑰ 同形，无入口可点）。
-- 判据 1 的「看门狗判死 → 句柄感知与清理都在本轮 future 被 drop 之前完成」属端到端时序，单测只钉住
-  它的两半（置位即 `cancelled()` 就绪、取消时 `Drop` 触发且至多一次），真实泵上的先后留 M86·P3 复测取证。
-- 判据 3（Web）目前只到同源编译（`platform-web` 在 workspace check 内通过），浏览器实测同样并入 M86·P3。
-
-**验收判据**
-
-1. 看门狗判死 → 回调体内 `handle.cancelled().await` 与 `CancelScope` 清理**都**在任务被 drop 之前完成
-   （日志先后可验）；反向对照（不取消）时 `CancelScope` 不得执行。
-2. 不在回调内调 `current_cancel_handle()` ⇒ `None`（泵侧、后台线程两个入口各一条单测）。
-3. Web 端同源可用（`task_local!` 在 wasm 走 `thread_local` 实现，§6.12 已核）；无取消来源时句柄恒 `false`。
-4. `cargo test -p huiyu-gui-core --lib` 全绿；`cargo check --workspace --all-targets` 无 error 无 warning。
-
-**边界与不做**：不做框架级模型快照回滚（C1 只提供「清理点」）；不做自动重试/重放（C2 登记不做，
-取消后的补偿由业务在 G3 的闭包里做）；不新增事件类型（回执走 M83 的队列，不走 `@xxx` 回调）。
-
----
-
-
----
-## M82 · 停摆的应用层钩子与 abort 前钩子（A6+A7）（P1）——已关闭（2026-11-18 交付）
-
-> **归档依据（维护规则第 4 条 · 2026-11-20 归档巡检）**：整章交付完毕，H1–H3 全部交付，本章无余项；端到端复测腿统一归 M86·P3。
-> 指针登记于 Roadmap 文末[「已关闭里程碑（指针）」](Roadmap.md#已关闭里程碑指针) 清单（原 M82 指针段已按 2026-11-20 口径移除）。
-
-
-> **一句话目标**：判死 / 取消 / abort 三档都能回调到应用层（带快照），使应用能弹「操作超时」、上报监控、
-> 或在 abort 前把现场落盘上传。
-> **优先级依据**：P1 —— 框架侧已有 `StallSnapshot` 数据（`PurgeInfo` + dump），只缺一个出口；
-> 且 abort 前钩子做不到时，`HYGUI_CB_WATCHDOG_ABORT` 永远只能当「外部守护收尸」用。
-
-- [x] **H1 `set_stall_hook`**（native）：`fn(&StallEvent)`。钩子在**看门狗线程**上调用，模块头写明「不得取 `STATE` / 窗口锁 / 不得 await」。
-- [x] **H2 abort 前钩子**：`set_pre_abort_hook(f)`，在 `std::process::abort()` 前同步执行，带**硬预算**
-  （缺省 500ms，`HYGUI_CB_PRE_ABORT_MS` 可调，超时仍然 abort），避免钩子把「快速失败」变成「永久卡住」。
-- [x] **H3 默认零成本**：未注册钩子时不额外分配、不改变现有日志与工件。
-
-**当前落点（2026-11-18 H1–H3 已交付）**
-
-| 项 | 落点 | 门禁 |
-| --- | --- | --- |
-| H1 事件 | `app/stall_hook.rs`：`StallKind` / `StallView` / `StallEvent` + `set_stall_hook` / `clear_stall_hook` | `stall_hook_receives_the_exact_snapshot_once_per_event` |
-| H1 数据源 | `callback_pump::stalled_heads()`（复用 `try_state`，不写 `warned`，不卡阈值） | `stalled_heads_mirror_probes_without_touching_the_warn_cooldown` |
-| H1 接线 | `watchdog`：取消 → 快照 + dump + 工件 → `emit(deadlock)` → （若 abort）`emit(aborted)` → `run_pre_abort()` → `abort()` | —（只读接线，端到端归 M86·P3） |
-| H2 | `run_pre_abort_budgeted`：钩子跑在 `huiyu-pre-abort` 临时线程，`recv_timeout(预算)`；起不来线程时退化为同步执行，不静默跳过 | `pre_abort_hook_runs_at_most_once_within_budget` |
-| 容错 | `emit` 里的 panic 被 `catch_unwind` 拦下（判据 ②） | `stall_hook_panic_never_escapes_emit` |
-
-- **与原文的一处偏差（已定）**：`StallEvent` 用 `views: Vec<StallView>` + `primary()` 而非单套扁平字段。
-  理由：现场就是「跨视图同灭」，只给一个视图会把「几个视图卡在同一 phase」这条事后无法重建的线索丢掉；
-  `primary()` 仍提供「停留最久的那条」这个单视图入口，字段名与日志逐字对应。
-- `StallKind::Cancelled` 已定义但**当前无产生者**（定点取消的回执在 M83）。
-- 判据 ④ 读数：`cargo test -p huiyu-gui-core --lib` → **959 passed / 0 failed / 4 ignored**（M81 的 955 + 4 条新钩子用例）；
-  `cargo check --workspace --all-targets` → 无 error 无 warning。
-- 未覆盖（如实登记）：真实判死/abort 的端到端时序（钩子确实在看门狗线程上、abort 前返回）需 `HYGUI_CB_WATCHDOG_ABORT`
-  实跑一次，归 M86·P3；wasm 侧无看门狗、也就无事件产生（`emit`/`run_pre_abort` 仅 native 编译）。
-
----
-
-
----
-## M83 · 定点取消与丢弃回执（B1+B2）（P2）——已关闭（2026-11-18 交付）
-
-> **归档依据（维护规则第 4 条 · 2026-11-20 归档巡检）**：整章交付完毕，K1–K3 全部交付，本章无余项；端到端复测腿统一归 M86·P3。
-> 指针登记于 Roadmap 文末[「已关闭里程碑（指针）」](Roadmap.md#已关闭里程碑指针) 清单（原 M83 指针段已按 2026-11-20 口径移除）。
-
-
-> **一句话目标**：取消能只打一个视图（而不是全量广播），且「被丢掉的 N 次点击」有一条可读的回执。
-> **优先级依据**：P2 —— 影响面取决于应用是否多视图并发，但 B2 是**静默丢数据**，必须在真业务接入前补上。
-
-- [x] **K1 定点取消**：`global_api::cancel_view_callbacks(view_id) -> usize`（置位 + `notify_one`），
-  看门狗改调「先找真停摆者（`phase=in-callback` 且 `held` 最长），命中则只取消它，未命中才回退全量」。
-- [x] **K2 丢弃回执**：`purge_cancelled_in` 把 `PurgeInfo` 同时写入视图级回执队列；
-  `global_api::take_cancel_reports() -> Vec<CancelReport>` 供业务补偿（含 `queued` 条数与 `handler`）。
-- [x] **K3 队列上限不变**：回执队列同样有上限（缺省 32/进程），溢出只计数不堆积。
-
-**当前落点（2026-11-18 K1–K3 已交付）**
-
-| 项 | 落点 | 门禁 |
-| --- | --- | --- |
-| K1 定点取消 | `callback_pump::cancel_view_callbacks(view_id)`（置位 + `notify_one`，只动该视图）+ `global_api` 门面 | `targeted_cancel_only_hits_the_in_callback_view_and_falls_back_to_all` |
-| K1 看门狗接线 | `cancel_stalled_best_effort(&heads)`：**先取快照再判谁真停摆**（置位后探针会被回收，顺序反了就再也分不出停在哪）；未命中回退全量；`HYGUI_CB_CANCEL_ON_STALL=0` 退回只报警 | 同上（含回退腿） |
-| K2 回执 | `purge_cancelled_in` → `report_cancel` / `record_cancel_in` 写进进程级回执队列；`take_cancel_reports()` 取走，`cancel_reports_dropped()` 读溢出 | `cancel_reports_stop_at_the_cap_and_count_the_overflow`、`take_cancel_reports_drains_the_queue` |
-| K3 上限 | `CANCEL_REPORT_CAP = 32`：溢出丢最旧、只累计计数（不堆积） | 同上 |
-
-- 判据读数：`cargo test -p huiyu-gui-core --lib` ⇒ **963 passed / 0 failed / 4 ignored**（M82 的 959 + K1/K2/K3 四颗）；
-  `cargo check --workspace --all-targets` 无 error 无 warning。
-- 回执字段与 `perf|callback.cancel` 那一行**同源**（`queued` 可与日志逐字对照）⇒ 判据 ② 由单测钉住。
-- 未覆盖（如实登记）：判据 ①「两个视图各有在途、只卡住一个 ⇒ 另一个不被取消」与判据 ③「连点 10 次再取消」的**真机点击时序**
-  未跑（无头环境），单测只钉住「判据函数挑谁 + 回执内容与上限」两半；端到端归 M86·P3。
-
-**验收判据**：① 两个视图各有在途回调、只卡住一个 ⇒ 另一个不被取消（与 M79 全量行为对照）；② 取消后
-`take_cancel_reports()` 至少一条且 `queued` 与日志一致；③ 连点 10 次再取消 ⇒ 回执 `queued=10`、下一次点击照常执行。
-
----
-
-
----
-## M85 · 可取消的后台任务（A2）（P3）——已关闭（2026-11-18 交付）
-
-> **归档依据（维护规则第 4 条 · 2026-11-20 归档巡检）**：整章交付完毕，N1–N3 全部交付且 ⑯ 桌面真机转正；Web 无入口一节的复测归 M86·P3。
-> 指针登记于 Roadmap 文末[「已关闭里程碑（指针）」](Roadmap.md#已关闭里程碑指针) 清单（原 M85 指针段已按 2026-11-20 口径移除）。
-
-
-> **一句话目标**：`background_task::Task` 能被显式取消（置位 + 结果丢弃 + 回投一条 `Cancelled`），
-> 并如实登记「`spawn_blocking` 里的线程杀不掉」这条物理边界。
-> **优先级依据**：P3 —— 成本最高（要改任务状态机与回投语义），且业务目前可用「丢弃结果」绕过。
-
-- [x] **N1 `Task::cancel()`**：置位取消标志；任务体若支持协作则自行退出，否则跑完后结果被丢弃；
-  回投不再走 `TaskDone` 而是 `TaskCancelled`（复用同一 `skip_data_sync` 口径）。
-- [x] **N2 线程边界文档**：`run_blocking` 取消后阻塞线程仍会跑完（`spawn_blocking` 不可中断），
-  已写进 `background_task.md`，并在取消日志里注明 `thread_leaked=1`。
-- [x] **N3 不引入 panic 式中断**（`abort` 任务会破坏 `spawn_blocking` 池语义）。
-
-**当前落点（2026-11-18 N1–N3 已交付）**
-
-| 项 | 落点 | 门禁 |
-| --- | --- | --- |
-| N1 状态机 | `background_task`：`TaskOutcome::Cancelled`；`State.cancelled`（`CANCEL_TTL=600s` / `CANCEL_MAX=64`）；`Task::cancel` 做三件事——摘归属（含已算完未取的结果）、记标记、立刻回投 | `cancel_clears_owner_queue_and_pending_result`、`cancel_is_idempotent_and_leaks_no_slot` |
-| N1 回投 | `event.rs` 新增 `EventType::TaskCancelled` + `UiMessage::TaskCancelled`（**不入 `from_str`**，业务不写 `@task-cancelled`）；`dispatch(..., cancelled)` 选事件类型并跳过 `task.done_latency` | `take_reports_cancelled_for_the_cancel_event` |
-| N1 收尾 | `deliver` 用 `finish_in` 三分支（`Delivered` / `Cancelled` / `Orphan`）：取消与「无人认领」日志口径分开，避免正常取消淹没真异常 | `deliver_drops_the_result_of_a_cancelled_task`、`deliver_keeps_the_result_of_a_live_task` |
-| N1 门面 | `global_api::cancel_task(token) -> bool` | — |
-| N2 取证 | `task.cancel` 打点 + 两条 warn 均带 `thread_leaked=1`；`background_task.md` 新增「取消（M85）」整章（含物理边界与日志表） | — |
-| N3 | **未引入**任何 `abort` / panic 式中断；模块头点名理由 | — |
-| 夹具 | ⑯ `cb_task_cancel`：起 3s 自旋任务 → 300ms 后 `Task::cancel` → 断言 done 段只拿到 `Cancelled` | 真机读数见下（2026-11-18） |
-
-- 判据读数：`cargo test -p huiyu-gui-core --lib` ⇒ **971 passed / 0 failed / 4 ignored**（M84 的 966 + N1 五颗）；
-  `cargo check --workspace --all-targets` 零 error 零 warning。
-- 一处已修的自查缺陷：`prune_cancelled` 原先「先插标记再按 `CANCEL_MAX` 裁剪」⇒ 插完恰好越界一条。改为先理到
-  `CANCEL_MAX - 1` 再插；否则「已取消」标记的存活长度取决于插的时机，判据 ③ 会偶发失败。
-- **⑯ 桌面真机已取证（2026-11-18，debug + `cb-hang`，`scripts/` 外临时脚本按静态坐标点击、日志
-  `handler=` 反证落点）**：`Task::cancel(token=1) → true`；取消当时一条 warn（含 `thread_leaked=1`），
-  后台段跑完再一条 warn（结果丢弃）；`perf|task.cancel` 打点、`pump.lag|msg=TaskCancelled` 回投、done 段
-  收到 `TaskOutcome::Cancelled`（`cb=5us`，无 `TaskDone`），视图此后照常可点；⑯ 不压住下方控件、
-  静态坐标点击有效。**N1–N3 端到端转正**。
-- 剩余未覆盖（如实登记）：Web / 无 TaskOps 的「取消恒 `false` + done 拿到 `Done`」仍只有单测与同源编译——
-  Web 端夹具页 ⑭⑮⑯ 三颗按钮实测**不渲染**（见 M86·P3 与 ReadMe §6.12.11⑥），无入口可点。
-
-**验收判据**：① 取消后 `TaskDone` 不再派发；② 取消一个已完成的 Task ⇒ 幂等无副作用；③ 取消 N 次无槽位泄漏。
-
----
-
+- **事故**：本文件在 2026-11-20 18:19 被一次误写覆盖（4841 行 → 96 行）。已用
+  `target/m71/RoadmapFinished.md.bak`（**2026-11-18 13:34**，3546 行）整份复原，本文件现为
+  「11-18 13:34 的全量 + 上面新写的 M90 第五批销项」。
+- **缺失区间**：11-18 13:34 → 11-20 之间新增的 **1295 行**（原 3547–4841 行）尚未逐字恢复。
+  已确认存在过、现缺正文的章节标题（仅标题可考，正文丢失）：
+  1. `## M72 · 回调阻塞根治（G1/G2/G3/G4/G6 已交付 + 真机验收 1–4 全过）`（11-18 夜）
+  2. `## M79 …` / `## M80 …` / `## M81 …` / `## M82 …` / `## M83 …` / `## M85 …` 六章整章归档段
+     （2026-11-20「归档巡检」搬入，Roadmap.md L977–1052 有对应指针与归属台账）
+  3. `## 回调可中断性批次（M81–M86）——已交付部分（立项现状核实 A1–D2，2026-11-18 源码取证）`
+  4. `## M84 · 主线程阶段归因与阈值分级（B3、B4 与 B5）（P2）——已交付部分（L1–L4 与当前落点，2026-11-18 交付）`
+  5. `## M86 · 物理边界登记与跨端复测（A1、A4、C2、D1 与 D2）（P3）——已交付部分（P1、P2 与当前落点，2026-11-18 交付）`
+  6. `## M90 · 真机测评——桌面腿第一批销项（2026-11-20）`
+  7. `## M90 · 真机测评——桌面腿第二批销项（M39 条件分支，2026-11-20）` + 其下 `### ⑤ 口径拍板收口（2026-11-20 第四轮 · 用户拍板「改文档口径」）`
+  8. `## M90 · 真机测评——桌面腿第三批销项（M26 视觉状态机，2026-11-20）`
+  9. `## M90 · 真机测评——桌面腿第四批销项（M29 flex-wrap / StackLayout，2026-11-20）`
+- **回灌口径**：Roadmap.md 里这九段的**反向指针与部分读数仍在**（`M90` 章的「已销项」块、各章
+  「交付记录归档」指针、`M29`/`M26` 章验收判据里的读数段），可据此重建摘要，但**不得冒充逐字原文**。
+  逐字恢复的唯一途径是 RustRover Local History（`changes.storageData` 在 18:10 记过一次
+  `Before update`，内容为压缩存储，本仓内无第二份明文副本；`target/RoadmapFinished.md.bak`
+  为 11-13 版本，更旧）。
+- **不受影响**：`Roadmap.md`、源码、单测、`target/m71/*.bak` 与第一至第四批取证的**原始工件**
+  （`target/cb-verify/*.png`、`app.log`）均完好；缺的只是这九段归档**说明文字**。

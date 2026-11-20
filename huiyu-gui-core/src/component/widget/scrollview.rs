@@ -1321,6 +1321,27 @@ impl ScrollView {
             for (cx, cy, cw, ch, child) in child_positions {
                 widgets.extend(self.collect_all_widgets(child, cx, cy, cw, ch));
             }
+        } else if layout_util::is_stack_family(&template.tag) {
+            // M90 缺口 D：叠放族（FrameLayout 全叠 · StackLayout 只叠当前页）此前在本白名单里**没有分支**
+            // ⇒ 一路掉到下面的叶子分支：只建容器自身 widget（背景/虚线边框照画），其页子件**一个都不建**
+            // （M29·G4 桌面腿实测「StackLayout 一页都不渲染」的根因；`current` 的折叠语义本身没问题）。
+            // 落位口径与主引擎 `locate::calculate_box_layout` 同源，见 [`layout_util::stack_child_positions`]。
+            if self.container_has_visual(template) {
+                if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+                    widgets.push(CachedWidget {
+                        template_id: template.id,
+                        tag: template.tag.clone(),
+                        widget: w,
+                        click_handler: None,
+                        binding_name: crate::component::widget::widget_trait::component_dsl_id(template),
+                        x, y, width, height,
+                    });
+                }
+            }
+            let child_positions = self.calc_stack_child_positions(template, x, y, width, height);
+            for (cx, cy, cw, ch, child) in child_positions {
+                widgets.extend(self.collect_all_widgets(child, cx, cy, cw, ch));
+            }
         } else if template.tag == "Badge" {
             // Badge 包裹子组件（内容 + 右上角标记）：叶子分支的空 children 布局会导致
             // Badge 工厂拿不到子布局、内容不渲染，故此处为其递归构造子布局树再创建
@@ -1523,6 +1544,22 @@ impl ScrollView {
             let child_positions = self.calc_grid_child_positions(template, x, y, width, height);
             for (cx, cy, cw, ch, child) in child_positions {
                 self.collect_layout_positions(child, cx, cy, cw, ch, positions);
+            }
+        } else if layout_util::is_stack_family(&template.tag) {
+            // 与 collect_all_widgets 同源（缺口 D 修复的命中/extent 半边）：叠放族自身矩形先入列作底，
+            // 再按同一套叠放几何递归子件 ⇒ 绘制矩形与命中矩形才不会错格。透明叠放容器（无背景/边框）
+            // 不建自身矩形，补零高度标记承载尾随 padding-bottom（同 VLayout 分支的说明）。
+            if self.container_has_visual(template) {
+                positions.push((x, y, width, height, template.id));
+            }
+            let mut max_bottom = y;
+            for (cx, cy, cw, ch, child) in self.calc_stack_child_positions(template, x, y, width, height) {
+                max_bottom = max_bottom.max(cy + ch);
+                self.collect_layout_positions(child, cx, cy, cw, ch, positions);
+            }
+            if !self.container_has_visual(template) {
+                let pb = layout_util::padding(template).3;
+                positions.push((x, max_bottom + pb, width, 0.0, template.id));
             }
         } else if template.tag == "Form" {
             // 与 collect_all_widgets 同源：Form 透明（本身无 widget），逐 FormItem 行落位，字段子控件排入内容区。
@@ -3319,7 +3356,6 @@ impl ScrollView {
                     // （否则面板不参与贴屏翻转/夹取，展开后再没有移动事件把它掰回来）。
                     dd.viewport = (self.viewport_width, self.viewport_height);
                     dd.clamp_panel_scroll();
-                    let was_expanded = dd.is_expanded;
                     if dd.handle_mouse_click(mx, adjusted_y) {
                         let tid = self.template_id_of(&widget_ptr);
                         if dd.is_expanded {
@@ -3344,9 +3380,17 @@ impl ScrollView {
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
-                    // split 模式主按钮点击：handle_mouse_click 返回 false，但需派发 @click
-                    if !dd.is_expanded && !was_expanded {
-                        // 主按钮点击已由 Dropdown 内部设置 is_pressed，此处不额外处理
+                    // 缺口 E：split 模式主按钮点击需补派 @click。
+                    // `handle_mouse_click` 在主按钮区刻意返回 false（不消费、本意靠冒泡派发），
+                    // 但本转发腿只把返回值当「是否吞掉」用 ⇒ 不在此补派就静默无回调。
+                    // 判据与 `handle_mouse_click` 内的分支同源（`split_main_hit`）。
+                    if dd.split_main_hit(mx, adjusted_y) {
+                        let tid = self.template_id_of(&widget_ptr);
+                        self.pending_events.borrow_mut().push(
+                            crate::event::event::Event::new(crate::event::event::EventType::Click, tid),
+                        );
+                        self.mark_child_dirty(&widget_ptr);
+                        return Some(String::new());
                     }
                 }
                 // 内部 DatePicker：点击输入框弹出/收起日历面板，面板 Overlay 冒泡给 registry 处理。
@@ -5898,6 +5942,21 @@ impl ScrollView {
                     .fold(0.0f32, f32::max);
                 body + pt + pb
             }
+            // 叠放族：子件共占同一区域 ⇒ 自然高度 = 可见子件自然高度的最大值 + 上下 padding，
+            // 与主引擎 `locate::calculate_box_layout` 返回的 `max_child_height` 同口径。
+            // hidden 子件（StackLayout 的非当前页）不入列 ⇒ 未渲染的页不撑高滚动区。
+            "FrameLayout" | "StackLayout" => {
+                let (pl, pt, pr, pb) = layout_util::padding(c);
+                let inner_w = (width - pl - pr).max(0.0);
+                let body = layout_util::visible_children(c).iter()
+                    .map(|ch| {
+                        let cw = if layout_util::is_match_parent(ch, "width") { inner_w }
+                            else { layout_util::size_or(ch, "width", inner_w) };
+                        self.compute_natural_height(ch, cw)
+                    })
+                    .fold(0.0f32, f32::max);
+                body + pt + pb
+            }
             "Collapse" => {
                 // 必须与 Collapse 组件自身的绘制几何同源：面板头固定 `header-height`（默认 40），
                 // 展开内容 = 内容行数 × `content-line-height`（默认 22）+ 上下 `content-padding`（默认 16）。
@@ -6024,6 +6083,25 @@ impl ScrollView {
             out.push((cx, cy, cell_w, cell_h, *child));
         }
         out
+    }
+
+    /// 计算叠放族（FrameLayout / StackLayout）中每个子件的落位，返回 `(x, y, width, height, component)`。
+    ///
+    /// M90 缺口 D：本容器历史上没有这一支——`collect_all_widgets` / `collect_layout_positions`
+    /// 的容器白名单只认 V/H/Box/Grid/Badge/Form/PathLayout，叠放族一路掉进叶子分支，于是
+    /// 「容器背景照画、页子件一个都不建」。算式全部转调 [`layout_util::stack_child_positions`]
+    /// （与主引擎 `locate::calculate_box_layout` 同源），本处只提供宿主特有的**未写高度**兜底：
+    /// 交给 `compute_natural_height`，与 VLayout/HLayout 分支对子件高度的处理保持同一口径。
+    fn calc_stack_child_positions<'a>(
+        &self,
+        layout: &'a Component,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
+        layout_util::stack_child_positions(layout, x, y, width, height,
+            |child, cw| self.compute_natural_height(child, cw))
     }
 
     /// 计算 PathLayout 中每个子件沿路径的落位。
@@ -7392,6 +7470,138 @@ mod wrap_content_layout_tests {
         let label = sv.find_widget_by_id(8302).expect("兄弟 Label 应已建件");
         let (lx, _ly) = label.lock().unwrap().get_position();
         assert!(lx >= sx + sw_w - 0.5, "兄弟件必须排在胶囊右缘之后，否则两个胶囊叠在一起: lx={lx} right={}", sx + sw_w);
+    }
+}
+
+/// **叠放族（FrameLayout / StackLayout）在滚动容器内必须展开子件**（M90 缺口 D）。
+///
+/// 回归点（M29·G4 桌面腿实测）：本容器的 `collect_all_widgets` 与 `collect_layout_positions`
+/// 各持一份容器 tag 白名单，只认 V/H/Box/Grid/Badge/Form/PathLayout——叠放族一路掉到末尾的叶子
+/// 分支，于是**只建容器自身**（背景/虚线边框照画）、页子件一个都不建，`stack_layout` 页表现为
+/// 「两个空框、里面全黑」。主注册表路径（`widget_factory::build_widgets_recursive`）有泛型递归臂、
+/// 一直是对的，所以无头单测全绿而真机整页不渲染：缺陷只在自绘宿主里复现。
+/// 折叠语义（`fold_stack_layouts` 把 `current` 折成非当前页 `hidden`）本身没问题，本用例直接
+/// 以折叠后的声明树取证。
+#[cfg(test)]
+mod stack_layout_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    /// 一页：200×56，可按 `hidden` 标记为「非当前页」（等价于构建期 fold 的产物）。
+    fn page(id: u64, hidden: bool) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.id = id;
+        c.attributes.insert("width".to_string(), px(200.0));
+        c.attributes.insert("height".to_string(), px(56.0));
+        if hidden {
+            c.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+        }
+        c
+    }
+
+    /// 容器 320×120 内的当前页按自身 `h-align/v-align` 居中落位、非当前页不建件、容器自身照建。
+    ///
+    /// 对齐刻意写在**页**上而不是容器上：容器自身的 `h-align` 会同时参与父层交叉轴回落
+    /// （子件显式 > 容器显式 > 缺省），让容器在自己父级 VLayout 里也居中，绝对坐标要再叠一层
+    /// 位移——容器级声明的落位由 `layout_util::tests::stack_child_positions_…` 单独面测。
+    #[test]
+    fn stack_layout_builds_only_visible_page_centered_in_content_box() {
+        let mut stack = Component::new("StackLayout".to_string());
+        stack.id = 8500;
+        stack.attributes.insert("width".to_string(), px(320.0));
+        stack.attributes.insert("height".to_string(), px(120.0));
+        // 叠放容器须有可见外观才会建 widget：与 V/H 容器同一 `container_has_visual` 闸口。
+        // 无背景无边框时不建件也不丢像素（改造前建出的那个空 Layout 本就什么都不画）。
+        stack.attributes.insert("background-color".to_string(), AttrValue::String("#EEEEEE".to_string()));
+        stack.children.push(page(8501, true));
+        let mut current = page(8502, false);
+        current.attributes.insert("h-align".to_string(), AttrValue::String("center".to_string()));
+        current.attributes.insert("v-align".to_string(), AttrValue::String("center".to_string()));
+        stack.children.push(current);
+        stack.children.push(page(8503, true));
+
+        let mut column = Component::new("VLayout".to_string());
+        column.id = 8510;
+        column.children.push(stack);
+
+        let mut sv = ScrollView::new(0.0, 0.0, 400.0, 300.0);
+        sv.set_content_template(Some(column));
+
+        assert!(sv.find_widget_by_id(8500).is_some(), "有外观的叠放容器自身应建件（背景/边框不倒退）");
+        let current = sv.find_widget_by_id(8502).expect("当前页必须建件（缺口 D 的修复点）");
+        let (cx, cy) = current.lock().unwrap().get_position();
+        let (cw, ch) = current.lock().unwrap().get_size();
+        assert_eq!((cw, ch), (200.0, 56.0), "页尺寸取自身声明值");
+        assert_eq!((cx, cy), (60.0, 32.0), "200×56 置于 320×120 内容盒居中 ⇒ x=(320-200)/2, y=(120-56)/2");
+        assert!(sv.find_widget_by_id(8501).is_none(), "非当前页不得建件（懒渲染）");
+        assert!(sv.find_widget_by_id(8503).is_none(), "非当前页不得建件（懒渲染）");
+    }
+
+    /// 绘制与命中必须同源：`collect_layout_positions` 采集到的页矩形要与实际建出的 widget 逐位一致。
+    /// 改造前这里只有容器那一条 ⇒ 页既看不见也点不动（叠放页里按钮「消失且无热区」）。
+    /// 同时钉住缺省档零回归：容器与页都不写 `v-align` ⇒ 页贴内容盒顶。
+    #[test]
+    fn stack_page_hit_rect_matches_painted_widget_rect() {
+        let mut stack = Component::new("StackLayout".to_string());
+        stack.id = 8520;
+        stack.attributes.insert("width".to_string(), px(320.0));
+        stack.attributes.insert("height".to_string(), px(120.0));
+        let mut current = page(8521, false);
+        current.attributes.insert("h-align".to_string(), AttrValue::String("center".to_string()));
+        stack.children.push(current);
+
+        // 叠放容器刻意不放在根模板位：ScrollView 把根模板按内容区宽度落位、不看自身声明宽，
+        // 直接拿容器当模板会让断言量到 390 而非声明的 320（那是与本缺陷无关的既有口径）。
+        let mut column = Component::new("VLayout".to_string());
+        column.id = 8529;
+        column.children.push(stack);
+
+        let mut sv = ScrollView::new(0.0, 0.0, 400.0, 300.0);
+        let root = column.clone();
+        sv.set_content_template(Some(column));
+
+        let painted = sv
+            .calc_layout_positions(&root)
+            .into_iter()
+            .find(|(_, _, _, _, id)| *id == 8521)
+            .expect("当前页必须进入绘制/命中采集");
+        let widget = sv.find_widget_by_id(8521).expect("当前页应已建件");
+        let (wx, wy) = widget.lock().unwrap().get_position();
+        let (ww, wh) = widget.lock().unwrap().get_size();
+        assert_eq!((painted.0, painted.1, painted.2, painted.3), (wx, wy, ww, wh), "绘制矩形与命中矩形必须同源");
+        // 未写 v-align ⇒ 贴内容盒顶（缺省档零回归）；水平按页自身 center 居中。
+        assert_eq!((wx, wy), (60.0, 0.0), "只声明 h-align 时垂直仍贴顶");
+    }
+
+    /// `match_parent` 的页必须铺满内容盒（而非落到某个魔法缺省），子件自身 `padding` 要收缩内容盒。
+    #[test]
+    fn stack_child_match_parent_fills_padded_content_box() {
+        let mut stack = Component::new("StackLayout".to_string());
+        stack.id = 8530;
+        stack.attributes.insert("width".to_string(), px(320.0));
+        stack.attributes.insert("height".to_string(), px(120.0));
+        stack.attributes.insert("padding".to_string(), px(10.0));
+        let mut fill = Component::new("Label".to_string());
+        fill.id = 8531;
+        fill.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        fill.attributes.insert("height".to_string(), AttrValue::MatchParent);
+        stack.children.push(fill);
+
+        let mut column = Component::new("VLayout".to_string());
+        column.id = 8539;
+        column.children.push(stack);
+
+        let mut sv = ScrollView::new(0.0, 0.0, 400.0, 300.0);
+        sv.set_content_template(Some(column));
+        let w = sv.find_widget_by_id(8531).expect("match_parent 页应已建件");
+        let (x, y) = w.lock().unwrap().get_position();
+        let (cw, ch) = w.lock().unwrap().get_size();
+        assert_eq!((x, y), (10.0, 10.0), "起点由 padding 收缩");
+        assert_eq!((cw, ch), (300.0, 100.0), "match_parent 铺满 padding 后的内容盒");
     }
 }
 

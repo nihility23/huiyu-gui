@@ -2784,6 +2784,21 @@ impl TabControl {
                     widgets.push((w, child.id, crate::component::widget::widget_trait::component_dsl_id(child).unwrap_or_default()));
                 }
             }
+        } else if layout_util::is_stack_family(&template.tag) {
+            // M90 缺口 D（同族扩散面）：叠放族（FrameLayout/StackLayout）此前不在本页模板白名单里
+            // ⇒ 掉进下面的叶子分支，只建容器自身（背景照画）、页子件一个都不建。
+            // 容器自身继续建出（改造前它就在），再按主引擎 `locate::calculate_box_layout`
+            // 的同一套叠放几何递归子件；未写高度的子件铺满内容盒。
+            let mut out = Vec::new();
+            if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+                out.push((w, template.id, crate::component::widget::widget_trait::component_dsl_id(template).unwrap_or_default()));
+            }
+            let kids = layout_util::stack_child_positions(template, x, y, width, height,
+                |kid, _cw| layout_util::size_or(kid, "height", height));
+            for (child_x, child_y, child_w, child_h, child) in kids {
+                out.extend(self.create_widgets_from_template(child, child_x, child_y, child_w, child_h));
+            }
+            return out;
         } else {
             if let Some(w) = self.create_single_widget(template, x, y, width, height) {
                 widgets.push((w, template.id, crate::component::widget::widget_trait::component_dsl_id(template).unwrap_or_default()));
@@ -2844,6 +2859,25 @@ impl TabControl {
             for (child_x, child_y, child_w, child_h, child) in
                 self.calc_vlayout_child_positions(template, x, y, width, height)
             {
+                widgets.extend(self.collect_all_widgets(child, child_x, child_y, child_w, child_h));
+            }
+        } else if layout_util::is_stack_family(&template.tag) {
+            // M90 缺口 D（同族扩散面）：与 create_widgets_from_template 的叠放臂同源——
+            // 容器自身建出（背景/边框），子件按 `locate::calculate_box_layout` 的叠放几何递归收集，
+            // hidden 的非当前页由 `stack_child_positions` 就地过滤（不建件、不进命中）。
+            if let Some(w) = self.create_single_widget(template, x, y, width, height) {
+                widgets.push(CachedWidget {
+                    template_id: template.id,
+                    tag: template.tag.clone(),
+                    widget: w,
+                    click_handler: None,
+                    dsl_id: crate::component::widget::widget_trait::component_dsl_id(template).unwrap_or_default(),
+                    x, y, width, height,
+                });
+            }
+            let kids = layout_util::stack_child_positions(template, x, y, width, height,
+                |kid, _cw| layout_util::size_or(kid, "height", height));
+            for (child_x, child_y, child_w, child_h, child) in kids {
                 widgets.extend(self.collect_all_widgets(child, child_x, child_y, child_w, child_h));
             }
         } else {

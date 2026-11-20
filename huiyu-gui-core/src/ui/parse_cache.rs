@@ -70,6 +70,16 @@ pub fn parse_layout_cached(ui_name: &str, content: &str) -> (Vec<Component>, boo
     // 展开后缓存的是“已展开”的树，命中时直接拿到实例子树（自定义 tag 已不存在）。
     crate::ui::component_registry::expand_custom_components(&mut components);
 
+    // Form 级配置（`label-width`/`label-position`/`inline`/`show-message`/
+    // `hide-required-asterisk`）下沉到直接子 `FormItem`（缺口 C 的修法落点）：本 pass 必须
+    // **在 locate 之前**生效才会改变布局，而 `locate` 由各家调用点各自发起——平台建窗
+    // （`locate_multi_window`）、原地导航 / 热重载 / 常驻层都从这里拿树后自己定位，
+    // 逐个入口补调用正是历史上漏 sites 的根因（M39 主根因同型）。本函数是全仓唯一同时握着
+    // 「来源 `ui_name`」与「已解析 DSL 树」的口子 ⇒ 把下沉放在这里、缓存**已下沉**的树，
+    // 任何重新取树的站点都天然带着它、且严格早于任何 locate。
+    // pass 自身用 `entry(...).or_insert` 只补空位 ⇒ 幂等，重复装载不会叠加污染。
+    huiyu_gui_ui::tree::locate::propagate_form_attrs(&mut components);
+
     // 更新缓存
     {
         let mut cache = PARSE_CACHE.write().unwrap();
@@ -459,5 +469,86 @@ mod tests {
         let update = compute_incremental_update(&old, &new, &diff);
         assert!(!update.full_rebuild);
         assert!(!update.rebuild_ids.is_empty());
+    }
+
+    /// 深度优先找第一个指定 tag 的节点（`Window` 根会把业务容器压在下层）。
+    fn find_tag<'a>(nodes: &'a [Component], tag: &str) -> Option<&'a Component> {
+        nodes.iter().find(|n| n.tag == tag).or_else(|| {
+            nodes.iter().find_map(|n| find_tag(&n.children, tag))
+        })
+    }
+
+    /// 深度优先收集所有指定 tag 的节点。
+    fn collect_tag<'a>(nodes: &'a [Component], tag: &str, out: &mut Vec<&'a Component>) {
+        for n in nodes {
+            if n.tag == tag {
+                out.push(n);
+            }
+            collect_tag(&n.children, tag, out);
+        }
+    }
+
+    /// 缺口 C 回归：Form 级 `label-width` 必须在**解析缓存这一层**就下沉到 `FormItem`，
+    /// 因为平台建窗 / 原地导航 / 热重载 / 常驻层都是「从这里拿树、各自 locate」——
+    /// 只在 `register_view` 两个入口补 pass 会让真正存活的那份视图拿到未下沉的树，
+    /// 表现为 Form 子项标签宽度悄悄回落 locate 的默认 80（现场：桌面腿 M26 第三轮）。
+    #[test]
+    fn form_label_width_propagates_before_any_locate() {
+        let content = r#"Window { width: 800px; height: 600px;
+            Form { label-width: 160px; label-position: right;
+                FormItem { label: "名称" Input { name: "a" } }
+                FormItem { label: "备注" label-width: 40px Input { name: "b" } }
+            }
+        }"#;
+        let (components, _) = parse_layout_cached("ui/__test_form_propagate", content);
+
+        // ① 树上的下沉：无显式声明的子项继承 Form 值；已显式声明的不得被覆盖
+        let form = find_tag(&components, "Form").expect("Window 内的 Form 应存在");
+        let mut items: Vec<&Component> = Vec::new();
+        collect_tag(&form.children, "FormItem", &mut items);
+        assert_eq!(items.len(), 2, "两个 FormItem 都应保留");
+        let lw = |c: &Component| c.attributes.get("label-width").cloned();
+        assert!(lw(items[0]).is_some(), "Form 级 label-width 应下沉到未声明的子项");
+        assert!(matches!(lw(items[1]), Some(AttrValue::Number(v, _)) if (v - 40.0).abs() < 1e-6),
+            "子项显式声明的 label-width 必须优先（or_insert 不得改写既有值）");
+        // `label-position` 同样下沉
+        assert!(items[0].attributes.contains_key("label-position"));
+
+        // ② locate 的几何真的读到下沉值（这一步证明 pass 早于 locate 才有意义）
+        let results = huiyu_gui_ui::tree::locate::locate(&components);
+        let mut flat: Vec<&huiyu_gui_ui::tree::locate::LayoutResult> = Vec::new();
+        fn flatten<'a>(
+            rs: &'a [huiyu_gui_ui::tree::locate::LayoutResult],
+            out: &mut Vec<&'a huiyu_gui_ui::tree::locate::LayoutResult>,
+        ) {
+            for r in rs {
+                out.push(r);
+                flatten(&r.children, out);
+            }
+        }
+        flatten(&results, &mut flat);
+        let items: Vec<&huiyu_gui_ui::tree::locate::LayoutResult> =
+            flat.iter().copied().filter(|r| r.name == "FormItem").collect();
+        assert_eq!(items.len(), 2, "两个 FormItem 都应被定位");
+        let offset = |it: &huiyu_gui_ui::tree::locate::LayoutResult| {
+            it.children.first().expect("FormItem 内应定位出字段组件").x - it.x
+        };
+        assert_eq!(offset(items[0]), 160.0,
+            "继承 Form 的字段应右移下沉的 160px（改造前此处读到默认 80）");
+        assert_eq!(offset(items[1]), 40.0,
+            "子项显式 label-width 应优先于 Form 下沉值");
+    }
+
+    /// 同一 `.ui` 第二次装载（缓存命中分支）也必须带着下沉结果——原地导航/热重载走的正是命中路径。
+    #[test]
+    fn form_label_width_propagation_survives_cache_hit() {
+        let content = r#"Window { Form { label-width: 120px; FormItem { label: "A" Input {} } } }"#;
+        let (_, miss) = parse_layout_cached("ui/__test_form_propagate_hit", content);
+        assert!(!miss, "首次装载应为未命中");
+        let (components, hit) = parse_layout_cached("ui/__test_form_propagate_hit", content);
+        assert!(hit, "第二次装载应命中缓存");
+        let form = find_tag(&components, "Form").expect("Form 应存在");
+        assert!(form.children.iter().any(|i| i.tag == "FormItem" && i.attributes.contains_key("label-width")),
+            "缓存命中的树同样应已下沉（命中分支拿到的是已下沉的缓存树）");
     }
 }

@@ -246,4 +246,130 @@ impl Widget for Layout {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
+
+    /// 运行期属性写入（`{{}}` 绑定重放 / VisualState 覆盖 / 隐式动画终值）。
+    ///
+    /// 改造前本类型**不覆写** `set_attr`，落到 trait 默认实现——默认只认 `width`/`height`，
+    /// 于是容器外观类属性的运行期写入被静默丢弃：绑定切 `background-color` 不变色、
+    /// VisualState 的 hover/active 边框不生效、隐式动画跑到终值仍是初值（桌面腿复测登记为缺口 B）。
+    /// 本覆写补齐「背景 / 边框 / 圆角 / 盒阴影」，解析口径与构建期工厂
+    /// （`widget_trait::create_widget` 的各布局臂）逐条对齐。
+    ///
+    /// ⚠ `opacity` **刻意不实现**：`Widget` trait 尚无 alpha 通道
+    /// （`catalog.rs` 已登记 `TODO: Widget trait 暂不支持 opacity`，排期见 M29·G0 后续档）。
+    /// 单给容器补淡入只会造出「容器能隐、子件不隐」的半截语义，故整体按未接线登记。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "background" | "background-color" => {
+                if let Some(style) = crate::ui::gradient_util::parse_color_style(value) {
+                    self.set_background_style(style);
+                }
+                return;
+            }
+            "border-color" => {
+                if let Some(style) = crate::ui::gradient_util::parse_color_style(value) {
+                    // `render` 要求宽与色同时 `Some` 才画边框：宽度缺省 1px（同工厂臂口径）。
+                    self.set_border_style(self.border_width.unwrap_or(1.0), style);
+                }
+                return;
+            }
+            "border-width" => {
+                if let Some(w) = crate::ui::attr_parse::parse_f32(value) {
+                    // 只改宽度、颜色沿用既有；无色时边框本就不绘，待 `border-color` 到达再补齐。
+                    self.border_width = Some(w);
+                }
+                return;
+            }
+            "border-radius" => {
+                if let Some(r) = crate::ui::attr_parse::parse_f32(value) {
+                    self.set_border_radius(r);
+                }
+                return;
+            }
+            "box-shadow" => {
+                // `"none"` / 空串 → `None`（撤掉阴影），与构建期同一解析内核。
+                self.box_shadow =
+                    crate::component::widget::widget_trait::parse_box_shadow_str(value);
+                return;
+            }
+            _ => {}
+        }
+        crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+#[cfg(test)]
+mod layout_set_attr_tests {
+    use super::*;
+    use crate::component::widget::layout::LayoutType::VLayout;
+
+    /// 缺口 B 回归：容器 `background-color` 的运行期写入必须落到字段（改造前被默认实现吞掉）。
+    #[test]
+    fn background_color_binding_lands_on_field() {
+        let mut l = Layout::new(VLayout, 0.0, 0.0, 100.0, 40.0);
+        assert!(l.background.is_none());
+        l.set_attr("background-color", "#fef3c7");
+        match l.background.clone().expect("运行期写入背景应落到字段") {
+            ColorStyle::Color(c) => assert_eq!(c, Color::rgb(0xfe, 0xf3, 0xc7)),
+            other => panic!("预期纯色, 实得 {:?}", other),
+        }
+        // 同属性换值：绑定重放的第二次写入应覆盖前值（面板轮转取色的取证读数）
+        l.set_attr("background-color", "#dbeafe");
+        match l.background.clone().unwrap() {
+            ColorStyle::Color(c) => assert_eq!(c, Color::rgb(0xdb, 0xea, 0xfe)),
+            other => panic!("预期纯色, 实得 {:?}", other),
+        }
+        // 渐变串与 `background` 别名同样可用
+        l.set_attr("background", "linear-gradient(to right, #ff0000, #0000ff)");
+        assert!(matches!(l.background, Some(ColorStyle::Gradient(_))));
+        // 非法值不得把已有外观擦成「未设置」
+        l.set_attr("background-color", "not-a-color");
+        assert!(matches!(l.background, Some(ColorStyle::Gradient(_))));
+    }
+
+    /// 边框需宽、色齐备才绘：`border-color` 缺省补 1px，`border-width` 只改宽度不动色。
+    #[test]
+    fn border_width_and_color_combine_runtimely() {
+        let mut l = Layout::new(VLayout, 0.0, 0.0, 100.0, 40.0);
+        l.set_attr("border-width", "3px");
+        assert_eq!(l.border_width, Some(3.0));
+        assert!(l.border_color.is_none(), "只给宽度时不该凭空造出边框颜色");
+
+        l.set_attr("border-color", "#ff0000");
+        assert_eq!(l.border_width, Some(3.0), "补色不应把已声明的宽度重置为缺省");
+        match l.border_color.clone().unwrap() {
+            ColorStyle::Color(c) => assert_eq!(c, Color::rgb(255, 0, 0)),
+            other => panic!("预期纯色, 实得 {:?}", other),
+        }
+
+        // 全新容器只写色 → 宽度缺省 1px（与构建期工厂一致）
+        let mut fresh = Layout::new(VLayout, 0.0, 0.0, 100.0, 40.0);
+        fresh.set_attr("border-color", "#00ff00");
+        assert_eq!(fresh.border_width, Some(1.0));
+
+        fresh.set_attr("border-radius", "8");
+        assert_eq!(fresh.border_radius, Some(8.0));
+    }
+
+    /// 盒阴影走同一解析内核；`"none"` 视为撤销。
+    #[test]
+    fn box_shadow_parses_and_none_clears() {
+        let mut l = Layout::new(VLayout, 0.0, 0.0, 100.0, 40.0);
+        l.set_attr("box-shadow", "2px 4px 6px 0px #00000040");
+        let sh = l.box_shadow.expect("合法阴影串应解析出值");
+        assert_eq!((sh.offset_x, sh.offset_y, sh.blur, sh.spread), (2.0, 4.0, 6.0, 0.0));
+        l.set_attr("box-shadow", "none");
+        assert!(l.box_shadow.is_none());
+    }
+
+    /// 未识别属性回落公共兜底：`width`/`height` 仍然生效（override 不得丢 trait 默认行为）。
+    #[test]
+    fn unknown_attr_falls_back_to_common_geometry_handling() {
+        let mut l = Layout::new(VLayout, 0.0, 0.0, 100.0, 40.0);
+        l.set_attr("width", "180px");
+        l.set_attr("height", "64");
+        assert_eq!(l.get_size(), (180.0, 64.0));
+        l.set_attr("opacity", "128");
+        assert_eq!(l.get_size(), (180.0, 64.0), "未接线的 opacity 只允许被忽略, 不得牵连其他属性");
+    }
 }

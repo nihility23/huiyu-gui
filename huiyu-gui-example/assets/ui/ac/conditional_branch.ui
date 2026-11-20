@@ -142,10 +142,10 @@ VLayout {
             VLayout {
                 width: match_parent height: wrap_content space: 6px padding: 12px
                 background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
-                Label { text: "⑤ 短路 & 失败容错（show=false 短路不炸；denom=0 时除法失败⇒视为不命中，页面不消失）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                Label { text: "⑤ 短路 & 失败容错（show=false 短路不炸；denom=0 时除法失败⇒该件 hidden 保持原值不翻面，页面不消失）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
                 Label { text: `当前 show = {{show}} · denom = {{denom}}` font-size: 13px color: #606266 width: match_parent height: wrap_content }
                 Label { if: {{show && (100 / denom >= 0)}} text: "命中（show=true 且除法有效）" font-size: 15px font-weight: bold color: #ffffff background-color: #67C23A h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
-                Label { else: true text: "未命中（短路为假，或除法失败被当作不命中）" font-size: 15px font-weight: bold color: #ffffff background-color: #909399 h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
+                Label { else: true text: "未命中（短路为假；除法失败时两支都停在上一次的显隐值）" font-size: 15px font-weight: bold color: #ffffff background-color: #909399 h-align: center v-align: center width: match_parent height: 36px border-radius: 6px }
             }
         }
     }

@@ -467,6 +467,16 @@ impl Drawer {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.emit_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
+        } else if layout_util::is_stack_family(tag) {
+            // M90 缺口 D（同族扩散面）：叠放族此前在本白名单里没有分支 ⇒ 掉到叶子分支，
+            // 只建出容器自身（背景/边框照画）、页子件一个都不建。容器自身必须继续建出来（否则倒退），
+            // 再按主引擎 `locate::calculate_box_layout` 的同一套叠放几何递归子件；未写高度的子件铺满内容盒。
+            self.create_and_push(c, x, y, w, h);
+            let kids = layout_util::stack_child_positions(c, x, y, w, h,
+                |kid, _cw| layout_util::size_or(kid, "height", h));
+            for (cx, cy, cw, ch, kid) in kids {
+                self.emit_subtree(kid, cx, cy, cw, ch, _chain);
+            }
         } else {
             // 叶子：尺寸已由父级（emit_vertical / emit_horizontal）按
             // `width`/`height` → `match_parent` → `weight` 的顺序解析完毕，这里直接沿用。

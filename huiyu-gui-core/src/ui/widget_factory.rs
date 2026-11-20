@@ -2397,6 +2397,9 @@ impl WidgetFactory {
         if was_cached {
             tracing::debug!("register_view: cache hit for '{}'", ui_name);
         }
+        // Form 级配置下沉。**唯一有效执行点已上移到 `parse_cache::parse_layout_cached`**
+        // （见其注释）：此处调用对缓存命中的树是幂等 no-op，保留只为覆盖「绕过解析缓存直接
+        // 传入原始树」的调用方（如手搓 `Component` 的测试/内联装载）。
         huiyu_gui_ui::tree::locate::propagate_form_attrs(&mut components);
         let layout_results = huiyu_gui_ui::tree::locate::locate(&components);
         
@@ -2417,27 +2420,50 @@ impl WidgetFactory {
         Self::register_view_with_box("dynamic_view".to_string(), ui_name, view, components, layout_results).await
     }
 
-    pub async fn register_view_with_box(view_name: String, ui_name: String, view: Box<dyn View>, mut components: Vec<Component>, mut layout_results: Vec<LayoutResult>) -> ViewId {
-        // 条件分支指令 `if`/`else-if`/`else` 的构建期折叠（唯一接线点）：把连续条件兄弟折叠成
-        // 各分支的 `hidden: {{表达式}}`。此后 `components`（连同写入 `ViewInfo` 的那份）不再含指令
-        // 属性，`hidden` 走既有布局绑定反应式通道——故 locate/build/resize/`update_region` 各站点
-        // 无需重复跑本 pass（它们克隆的已是折叠后的树）。必须在 `build_widgets_recursive`（登记
-        // 绑定）与 `ViewInfo::new`（存源树）之前完成折叠。
-        Self::transform_conditional_branches(&mut components);
+    /// 注册入口共用的**构建期结构性 pass 唯一序列**：条件分支折叠 → 叠放折叠 → Action 摘除/装配 →
+    /// 状态机三 tag 锁步摘除。返回摘除出的 [`CollectedStates`](crate::app::state::CollectedStates)，
+    /// 由调用方在建件后交给自己的 `WidgetRegistry`。
+    ///
+    /// ⚠ **两个注册入口都必须跑这一套**（历史上只有 `register_view_with_box` 跑，是真机缺陷根因）：
+    /// `load_ui` 的首轮注册只产出一棵「孤儿视图」（建窗后被 `remove_orphan_view` 丢弃），
+    /// 真正存活、被各平台窗口绑定的那份 `ViewInfo` 来自
+    /// [`Self::register_view_with_components_and_view_ref`]——桌面/Android/iOS/Web 四端的
+    /// `resumed`/建窗回调全部走后者。首轮折叠的那棵树随孤儿视图一起被扔掉，次轮不做折叠 ⇒
+    /// DSL 里的 `if/else-if/else`、`StackLayout current`、`Action`、`VisualState` 原样残留：
+    /// 条件链不折叠成 `hidden` ⇒ 不入 `layout_bindings` ⇒ `apply_layout_bindings` 早退 ⇒
+    /// `is_hidden_component` 判不出 ⇒ **互斥分支全显**（M39 演示页五分区真机首轮的读数即此）。
+    /// 单测侧各自显式调用这些 pass，所以「源码里有修复、测试全绿、真机仍复现」能长期共存。
+    ///
+    /// 重复注册同一棵已折叠过的树是安全的：各 pass 只认指令属性 / 结构 tag 本身，折叠后它们已被
+    /// 摘除，再跑一遍是 no-op（故常驻层等以存活 `ViewInfo.components` 为入参的调用点零回归）。
+    ///
+    /// 顺序契约（勿改）：四步都在 `build_widgets_recursive` 与 `ViewInfo::new`/`set_focus_source` 之前——
+    /// 折叠只改属性不改结构，唯有 `collect_state_declarations` 会**同步摘除** `layout_results` 同下标项
+    /// （`build_widgets_recursive` 按位置配对二者，见其头注）；`collect_action_definitions` 摘 `Action`
+    /// 节点不摘 layout，因 `Action` 恒为最外层叶节点，错位不显现。
+    fn run_build_time_passes(
+        ui_name: &str,
+        components: &mut Vec<Component>,
+        layout_results: &mut Vec<LayoutResult>,
+    ) -> crate::app::state::CollectedStates {
+        // 条件分支指令 `if`/`else-if`/`else` 的构建期折叠：把连续条件兄弟折叠成各分支的
+        // `hidden: {{表达式}}`。此后 `components`（连同写入 `ViewInfo` 的那份）不再含指令属性，
+        // `hidden` 走既有布局绑定反应式通道——故 locate/build/resize/`update_region` 各站点
+        // 无需重复跑本 pass（它们克隆的已是折叠后的树）。
+        Self::transform_conditional_branches(components);
 
-        // M29·G4 叠放容器折叠（同一唯一接线点、紧随条件分支之后）：把每个 `StackLayout` 的非当前页
-        // 折叠成 `hidden`。与条件分支同理，折叠只需在此跑一遍——此后 `components`（连同写入 `ViewInfo`
-        // 的那份）不再含 `current`，`hidden` 走既有布局绑定反应式通道，locate/build/resize 各站点
-        // 克隆的已是折叠树。顺序无关：条件分支折叠作用在同层兄弟、本折叠只下钻 StackLayout 子件。
-        Self::fold_stack_layouts(&mut components);
+        // M29·G4 叠放容器折叠（紧随条件分支之后）：把每个 `StackLayout` 的非当前页折叠成 `hidden`。
+        // 与条件分支同理，折叠只需在此跑一遍——此后不再含 `current`，`hidden` 走同一反应式通道。
+        // 顺序无关：条件分支折叠作用在同层兄弟、本折叠只下钻 StackLayout 子件。
+        Self::fold_stack_layouts(components);
 
         // M33·K3 声明式 Action：① 从树中**摘除** `Action` 结构节点、② 逐个登记进进程级 action 注册表
         // 并对带快捷键者复用既有 `register_global_shortcut` 装配 combo→handler、③ 把 `action:` 引用
-        // 就地折叠成 Button/MenuItem/ToolButton 的 @click/text/shortcut。必须在建件（`build_widgets_recursive`）
-        // 与写焦点源快照（`set_focus_source`）之前，使 Action 节点不建件、不进焦点链 / 无障碍树，且折叠后
-        // 的属性被宿主 create_widget 正常消费。重复 id 由注册表 `warn` + 保留先者（不 panic）。
+        // 就地折叠成 Button/MenuItem/ToolButton 的 @click/text/shortcut。使 Action 节点不建件、
+        // 不进焦点链 / 无障碍树，且折叠后的属性被宿主 create_widget 正常消费。
+        // 重复 id 由注册表 `warn` + 保留先者（不 panic）。
         {
-            let defs = Self::collect_action_definitions(&mut components, &ui_name);
+            let defs = Self::collect_action_definitions(components, ui_name);
             for def in defs {
                 let registered = crate::app::action::register_action(def.clone());
                 if registered {
@@ -2449,16 +2475,21 @@ impl WidgetFactory {
                     }
                 }
             }
-            Self::apply_action_bindings(&mut components);
+            Self::apply_action_bindings(components);
         }
 
         // M26 状态机与隐式动画：从树中**与 layout_results 锁步同步摘除**三类结构标签
         // （`VisualState`/`VisualStateTransition`/`ImplicitAnimation`），解析成按宿主 id 分组的声明。
-        // 必须在 `build_widgets_recursive` 之前——摘除后这些非可视节点不建件、不进焦点链/无障碍树，
-        // 且 components 与 layout_results 仍逐位对齐（见 [`Self::collect_state_declarations`] 头注）。
-        // 摘除后的 `components`（连同写入 `ViewInfo` 的那份）不再含结构标签，故 resize/热重载走
-        // `build_widgets_for_view_sync` 复用同 registry、`clear()` 保留声明字段时不会重复收集。
-        let collected_states = Self::collect_state_declarations(&mut components, &mut layout_results);
+        // 摘除后这些非可视节点不建件、不进焦点链/无障碍树，且 components 与 layout_results 仍逐位对齐
+        // （见 [`Self::collect_state_declarations`] 头注）。摘除后的树不再含结构标签，故 resize/热重载
+        // 走 `build_widgets_for_view_sync` 复用同 registry、`clear()` 保留声明字段时不会重复收集。
+        Self::collect_state_declarations(components, layout_results)
+    }
+
+    pub async fn register_view_with_box(view_name: String, ui_name: String, view: Box<dyn View>, mut components: Vec<Component>, mut layout_results: Vec<LayoutResult>) -> ViewId {
+        // 构建期结构性 pass 的唯一序列（条件分支 / 叠放 / Action / 状态机），见
+        // [`Self::run_build_time_passes`]。必须在 `build_widgets_recursive` 与 `ViewInfo::new` 之前。
+        let collected_states = Self::run_build_time_passes(&ui_name, &mut components, &mut layout_results);
 
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
@@ -3044,7 +3075,13 @@ impl WidgetFactory {
         Self::register_view_with_components_and_view_ref(view_name, ui_name, components, layout_results, None).await
     }
 
-    pub async fn register_view_with_components_and_view_ref(view_name: String, ui_name: String, components: Vec<Component>, layout_results: Vec<LayoutResult>, view_ref: Option<ViewRef>) -> ViewId {
+    pub async fn register_view_with_components_and_view_ref(view_name: String, ui_name: String, mut components: Vec<Component>, mut layout_results: Vec<LayoutResult>, view_ref: Option<ViewRef>) -> ViewId {
+        // 与 `register_view_with_box` 共用同一套构建期结构性 pass（真机缺陷回归：本函数是**四端建窗
+        // 真正存活的那份 ViewInfo** 的来源，此前不跑折叠 ⇒ DSL 的 `if/else-if/else`、`StackLayout current`、
+        // `Action`、`VisualState` 原样残留 ⇒ 互斥分支全显、叠放全显、状态机/声明式 Action 不生效。
+        // 详见 [`Self::run_build_time_passes`] 头注）。对已折叠过的入参树是 no-op，常驻层调用点零回归。
+        let collected_states = Self::run_build_time_passes(&ui_name, &mut components, &mut layout_results);
+
         let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
         let mut callback_handlers = HashMap::new();
         let mut bindings = HashMap::new();
@@ -3059,8 +3096,11 @@ impl WidgetFactory {
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
             Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
             reg.set_reverse_bindings(reverse_bindings);
-            // M33·K1：写入焦点链源树快照，供 registry 现算 Tab 焦点链。
+            // M33·K1：写入焦点链源树快照（折叠后的 `components`），供 registry 现算 Tab 焦点链。
             reg.set_focus_source(&components);
+            // M26：登记状态机/隐式动画声明（同 register_view_with_box）——不随 `clear()` 清空，
+            // 令 resize/热重载整树重建后声明仍在、运行期 `reconcile_states` / 隐式动画拦截照常命中。
+            reg.set_state_declarations(collected_states);
         }
         
         let view_id = VIEW_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
@@ -3772,7 +3812,7 @@ impl WidgetFactory {
                 let ui_name = v.get_ui_name().to_string();
                 drop(v);
                 
-                let (new_components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, &ui_content);
+                let (mut new_components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, &ui_content);
                 
                 let (width, height, dpi) = {
                     let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -3784,7 +3824,13 @@ impl WidgetFactory {
                 };
                 
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&new_components, width, height, dpi);
-                let layout_results = locate_result.layouts;
+                let mut layout_results = locate_result.layouts;
+                // 热重载重新解析出的是**折叠前**的原始树（缓存里存的也是），必须重跑构建期 pass 再重建：
+                // 紧随的 `build_widgets_for_view_sync` 会把这份树整页写进 `view_info.components` 并按它
+                // 重建 `attr_bindings`/`layout_bindings` ⇒ 漏这一段就等于「改一次 .ui 就把条件分支/叠放/
+                // Action/VisualState 全部打回未折叠」，此前存活视图的折叠成果被未折叠树覆盖。
+                // 摘除出的状态声明在重建完成后回灌 registry（`clear()` 不清该字段，但本次 .ui 可能已改）。
+                let collected_states = Self::run_build_time_passes(&ui_name, &mut new_components, &mut layout_results);
                 
                 // 尝试增量更新
                 let old_components = {
@@ -3805,6 +3851,16 @@ impl WidgetFactory {
                 }
                 
                 Self::build_widgets_for_view_sync(view_id, &new_components, &layout_results);
+                // 回灌本次 .ui 摘出的状态机/隐式动画声明（与两个注册入口的 `set_state_declarations` 同责）：
+                // 重建复用同一 registry 实例、`clear()` 又刻意保留该字段，故不在此覆盖就会继续跑改前的旧声明。
+                {
+                    let registry = VIEW_REGISTRY.read().unwrap();
+                    if let Some(vi) = registry.get(view_id) {
+                        if let Ok(mut reg) = vi.widget_registry.lock() {
+                            reg.set_state_declarations(collected_states);
+                        }
+                    }
+                }
                 
                 tracing::debug!("View {} reloaded successfully with size {}x{} dpi {} (cached: {})", view_id, width, height, dpi, was_cached);
                 return true;
@@ -3827,7 +3883,7 @@ impl WidgetFactory {
                 let ui_name = v.get_ui_name().to_string();
                 drop(v);
                 
-                let (new_components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, &ui_content);
+                let (mut new_components, was_cached) = crate::ui::parse_cache::parse_layout_cached(&ui_name, &ui_content);
                 
                 let (width, height, dpi) = {
                     let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -3839,7 +3895,13 @@ impl WidgetFactory {
                 };
                 
                 let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&new_components, width, height, dpi);
-                let layout_results = locate_result.layouts;
+                let mut layout_results = locate_result.layouts;
+                // 热重载重新解析出的是**折叠前**的原始树（缓存里存的也是），必须重跑构建期 pass 再重建：
+                // 紧随的 `build_widgets_for_view_sync` 会把这份树整页写进 `view_info.components` 并按它
+                // 重建 `attr_bindings`/`layout_bindings` ⇒ 漏这一段就等于「改一次 .ui 就把条件分支/叠放/
+                // Action/VisualState 全部打回未折叠」，此前存活视图的折叠成果被未折叠树覆盖。
+                // 摘除出的状态声明在重建完成后回灌 registry（`clear()` 不清该字段，但本次 .ui 可能已改）。
+                let collected_states = Self::run_build_time_passes(&ui_name, &mut new_components, &mut layout_results);
                 
                 // 尝试增量更新
                 let old_components = {
@@ -3860,6 +3922,16 @@ impl WidgetFactory {
                 }
                 
                 Self::build_widgets_for_view_sync(view_id, &new_components, &layout_results);
+                // 回灌本次 .ui 摘出的状态机/隐式动画声明（与两个注册入口的 `set_state_declarations` 同责）：
+                // 重建复用同一 registry 实例、`clear()` 又刻意保留该字段，故不在此覆盖就会继续跑改前的旧声明。
+                {
+                    let registry = VIEW_REGISTRY.read().unwrap();
+                    if let Some(vi) = registry.get(view_id) {
+                        if let Ok(mut reg) = vi.widget_registry.lock() {
+                            reg.set_state_declarations(collected_states);
+                        }
+                    }
+                }
                 
                 tracing::debug!("View {} reloaded successfully with size {}x{} dpi {} (cached: {})", view_id, width, height, dpi, was_cached);
                 return true;
@@ -5799,6 +5871,13 @@ impl WidgetFactory {
             out
         };
         if resolved.is_empty() {
+            // 异常态埋点：登记过布局绑定却一条都解析不出值（表达式全失败 / 表里的 id 与
+            // 组件树脱钩），本函数会静默跳过重排——真机上正是「互斥分支全显」的一种可能路径，
+            // 无此日志时与「无变化所以跳过」不可区分。稳态零开销（只有真异常才打）。
+            tracing::debug!(
+                "apply_layout_bindings: view={view_id} 登记 {} 条布局绑定但解析出 0 条值，本轮跳过重排",
+                layout_bindings.len()
+            );
             return;
         }
 
@@ -6456,11 +6535,11 @@ impl WidgetFactory {
             
             if let Some(view) = Self::create_view(ui_name) {
                 let ui_content = view.get_ui_content();
-                let (components, _) = crate::ui::parse_cache::parse_layout_cached(ui_name, ui_content);
+                let (mut components, _) = crate::ui::parse_cache::parse_layout_cached(ui_name, ui_content);
                 // 有常驻层则内容按合成可用区（多带叠加）定位再平移让位；否则按全窗尺寸定位。
                 // 尺寸取当前视图 ViewInfo（读不到退回 800×600，与现状一致），真实尺寸随后由
                 // app.rs NavigateToView 的 locate_with_size 以窗口实际大小校正。
-                let layout_results = {
+                let mut layout_results = {
                     let (win_w, win_h) = {
                         let registry = VIEW_REGISTRY.read().unwrap();
                         registry.get(current_view_id).map(|v| (v.window_width, v.window_height)).unwrap_or((800, 600))
@@ -6485,7 +6564,14 @@ impl WidgetFactory {
                         lay
                     }
                 };
-                
+                // 构建期结构性 pass 的唯一序列（条件分支 / 叠放 / Action / 状态机）——本站点是
+                // **原地导航**（点卡片切页、Android 单窗换页）自建 `ViewInfo` 的路径，与前两个注册
+                // 入口同源同责：它不经过 `register_view_with_box`，而是自己 parse + locate + 建件，
+                // 此前独漏这一段 ⇒ 原地导航进来的页面拿到的是**未折叠**的缓存树（`parse_layout_cached`
+                // 缓存的始终是折叠前的原始解析结果），`if/else-if/else` 不折叠成 `hidden` ⇒ 不入
+                // `layout_bindings` ⇒ 互斥分支全显。M39 桌面腿首两轮读数（五分区全显、埋点一次未打）
+                // 正是此路径，详见 [`Self::run_build_time_passes`] 头注。
+                let collected_states = Self::run_build_time_passes(ui_name, &mut components, &mut layout_results);
                 let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
                 let mut callback_handlers = HashMap::new();
                 let mut bindings = HashMap::new();
@@ -6502,6 +6588,9 @@ impl WidgetFactory {
                     reg.set_reverse_bindings(reverse_bindings);
                     // M33·K1：新视图建表后写入焦点链源树快照。
                     reg.set_focus_source(&components);
+                    // M26：登记状态机/隐式动画声明（同两个注册入口）——原地导航建的这份 ViewInfo
+                    // 同样要持有，否则切页后的页面里 VisualState/ImplicitAnimation 全不生效。
+                    reg.set_state_declarations(collected_states);
                 }
                 
                 let view_ref = Arc::new(AsyncMutex::new(view));
@@ -7255,6 +7344,12 @@ impl WidgetFactory {
                     if let Some(wrapped) = Self::wrap_expr_binding(attr_name, expr) {
                         if Self::is_layout_attr(attr_name) {
                             Self::push_layout_binding(layout_bindings, component.id, attr_name, &wrapped);
+                            // 与主递归同口径的登记埋点：内层分流此前无任何日志，真机一旦出现
+                            // 「互斥分支全显」，无法区分「折叠/分流没跑到」与「跑到了但运行期未重放」。
+                            tracing::debug!(
+                                "Registered layout expression binding (inner): {expr} -> widget id={} (attr={})",
+                                component.id, attr_name
+                            );
                         } else {
                             attr_bindings.entry(component.id).or_default().push((attr_name.clone(), wrapped));
                         }

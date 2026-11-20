@@ -1300,7 +1300,8 @@ HLayout {
 - **反应式**：折叠出的 `hidden` 表达式随其引用的**视图字段**变化经 `apply_layout_bindings` 重解析、整树重建。
 - **作用域**：一期支持视图字段 + **Repeater 行模板**（按当前行字段/`index` 逐行求值显隐）；
   List / Tree / Table 的**虚拟化行**行作用域归 Phase 2。
-- **失败口径**：条件求值失败（语法错/未知字段/除零）⇒ 去重诊断 + 该分支视为不命中，绝不 panic、绝不整页消失。
+- **失败口径**：条件求值失败（语法错/未知字段/除零）⇒ 去重诊断 + 该件的 `hidden` **保持原值不翻面**
+  （与 §5.2 定案 A「失败保持原值」同源，不强制把该支当作假），绝不 panic、绝不整页消失。
 - **边界**：`Badge` 根上的 v-if 不生效（`hidden` 对 Badge 有自有语义）；`if`/`else-if`/`else` 三键进
   `UNIVERSAL_ATTRS`、由条件 pass 泛化消费（满足 catalog 门禁⑭），设计器无损 CST 逐字节还原（`d3_full_flow_roundtrip_is_lossless` 已取样 `conditional_branch.ui`）。
 
@@ -4165,7 +4166,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
 **M25 · 表达式绑定与字段级最小回灌**已于 2026-11-13 关闭，整章归档
 [RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)；
 2026-11-10 同日按用户指示将「对照 QML 盘点」的 P0–P3 全档与布局能力
-整批登记为 **M26–M37**，判据已定、开工顺序待点名（M29 已被点名并部分交付），其中 M28 / M30 / M37 含未拍板不得开工的前置项；
+整批登记为 **M26–M37**，判据已定、开工顺序待点名（M29 已被点名并部分交付），其中 M28 / M37 含未拍板不得开工的前置项（**M30 已于 2026-11-20 明确不做**）；
 2026-11-09 曾按用户指示将当时全部里程碑关闭）；已完成基线、各里程碑全记录与余项销项明细
 （[2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）
 归档于 **[RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**；里程碑概览：
@@ -4326,11 +4327,13 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   G1c / G2 / G3 / G4 / G7 与 G1b 余项的交付正文（含判据 1-5 实测读数）已于本轮归档 ⇒ Roadmap.md 只留 G5/G6、
   五处同步口径项与 `[~]` 实机项。见 [Roadmap.md · M29](huiyu-gui/roadmap/Roadmap.md#m29--布局能力补齐p1进行中)
   与 [RoadmapFinished · M29 第二批](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分第二批2026-11-11-至-2026-11-13)
-- **M30 · 锚点布局体系（P2，待拍板）**：类 QML `anchors` 的关系定位（`anchor-*-to` / `anchor-margin-*` /
-  `fill-to` / `center-in`），使窗口任意缩放不破版；需依赖图求解 + 环检测，落点在 `locate` 之前。
-  **两条未拍板不得开工**：① anchors 与 `weight` / 交叉轴对齐 / M29 分布同时作用的优先级覆盖表；
-  ② 作用域只做 `FloatLayout` 内（建议先做）vs 全容器通用。不做 `ConstraintLayout`。
-  见 [Roadmap.md · M30](huiyu-gui/roadmap/Roadmap.md#m30--锚点布局体系p2待拍板)
+- **M30 · 锚点布局体系（P2，2026-11-20 明确不做）**：~~类 QML `anchors` 的关系定位（`anchor-*-to` /
+  `anchor-margin-*` / `fill-to` / `center-in`），使窗口任意缩放不破版~~ ⇒ **用户 2026-11-20 拍板「明确不做」**，
+  连同两条前置拍板项（① anchors 与 `weight` / 交叉轴对齐 / M29 分布的优先级覆盖表；② 作用域只做
+  `FloatLayout` 内 vs 全容器通用）一并作废，不再讨论、不再进开工队列。替代面：`weight` 弹性分配 +
+  `justify-content` / `align-items` / `h-align` / `v-align` + `FloatLayout` 绝对坐标与百分比宽高 +
+  resize 时整树重建；复杂页按窗手排。`ConstraintLayout` 同属不做。
+  作废存档见 [RoadmapFinished · M30 明确不做](huiyu-gui/roadmap/RoadmapFinished.md#m30--锚点布局体系p2明确不做2026-11-20-拍板)
 - **M31 · 数据密集视图基座（P1，待开工）**：List/Tree 补上 Table 已有的视口裁剪，抽公共
   「可视区间 + 委托回收」基座供 List/Tree/`GridView` 三家共用，另加排序过滤代理（数据侧 `index→source`
   映射，不重排数据）。现状依据：Table 已按 `start_row..visible_rows` 裁剪，List/Tree 仍全量遍历。

@@ -12,7 +12,10 @@
 //! - 尺寸：显式像素 > `wrap_content` 内容测量（[`size_or`]，与主引擎 `get_dimension` 同源）
 //!   > 宿主兜底，三者不可混为一谈；
 //! - 对齐：交叉轴 `h-align`/`v-align`/`gravity` 与主轴 `justify-content` **转调主引擎同一出口**
-//!   （[`h_shift`] / [`v_shift`] / [`justify`]，M29·G1b）——本模块不建第二份方位词表。
+//!   （[`h_shift`] / [`v_shift`] / [`justify`]，M29·G1b）——本模块不建第二份方位词表；
+//! - 叠放族（`FrameLayout` / `StackLayout`）：子件共占内容盒的落位由 [`stack_child_positions`]
+//!   单点实现（M90 缺口 D）——历史上各宿主的容器白名单只认 V/H/Box/Grid，叠放族退化成叶子件，
+//!   容器背景照画、子件一个都不建。
 
 use huiyu_gui_ui::tree::locate::{
     child_h_align, child_v_align, content_size_with_width, effective_h_align, get_padding,
@@ -153,6 +156,69 @@ pub(crate) fn justify(container: &Component, slack: f32, flow_count: usize, has_
     justify_lead_gap(&justify_mode(container), slack, flow_count)
 }
 
+// ========== 叠放族（FrameLayout / StackLayout，M90 缺口 D） ==========
+
+/// 是否为「子件共占同一区域」的叠放族容器。
+///
+/// 与主引擎的口径一一对应：`locate.rs` 把 `FrameLayout` 与 `StackLayout` 都路由到
+/// `calculate_box_layout`（后者额外的 `current` 属性在构建期已由
+/// `WidgetFactory::fold_stack_layouts` 折成子件 `hidden` 并摘除）。宿主的容器白名单
+/// **必须**用本判定，不要再各写一份 `tag == "VLayout" || …` 的字面量串——漏了叠放族的
+/// 表现是「容器背景照画、里面一个子件都不建」，静默到截图才能发现（M29·G4 桌面腿实测）。
+pub(crate) fn is_stack_family(tag: &str) -> bool {
+    matches!(tag, "FrameLayout" | "StackLayout")
+}
+
+/// 叠放族子件落位：返回 `(x, y, width, height, child)`，与主引擎
+/// `locate::calculate_box_layout` 同源。
+///
+/// - 内容盒 = 容器框按 [`padding`] 四边收缩后的矩形（主引擎另扣边框宽度，本处与各宿主
+///   既有口径一致，只看 padding——滚动容器/对话框的内层布局历来不计边框）；
+/// - 子件尺寸：`match_parent` ⇒ 内容盒；否则 `width` 走 [`size_or`]，`height` 交给宿主的
+///   `natural_height` 闭包（ScrollView 传它自己的 `compute_natural_height`，Dialog 传
+///   `size_or(kid,"height", 盒高)`）——只有把「未写高度」的兜底留给宿主，才不改各容器存量几何；
+/// - 落点：交叉轴经 [`h_shift`] / [`v_shift`] 走主引擎的三级回落词表（子件显式 > 子件简写 >
+///   容器声明 > 左/上），未声明时恒返 0 ⇒ 存量页面逐位不变；
+/// - hidden 子件不入列（[`visible_children`] 已级联过滤）——StackLayout 的「非当前页」正是
+///   靠这条实现懒渲染：不建件、不占位、不进命中；
+/// - 浮层子件（Popup/Dialog 等）不做特殊处理：它们在主引擎里走自身九宫格定位，在本处只按
+///   叠放位落矩形并照常建件，与改造前「退化到叶子分支时也被建出来」的行为不倒退。
+pub(crate) fn stack_child_positions<'a, F>(
+    container: &'a Component,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    natural_height: F,
+) -> Vec<(f32, f32, f32, f32, &'a Component)>
+where
+    F: Fn(&'a Component, f32) -> f32,
+{
+    let (pl, pt, pr, pb) = padding(container);
+    let content_w = (w - pl - pr).max(0.0);
+    let content_h = (h - pt - pb).max(0.0);
+    let start_x = x + pl;
+    let start_y = y + pt;
+    let children = visible_children(container);
+    let mut out = Vec::with_capacity(children.len());
+    for child in children {
+        let cw = if is_match_parent(child, "width") {
+            content_w
+        } else {
+            size_or(child, "width", content_w)
+        };
+        let ch = if is_match_parent(child, "height") {
+            content_h
+        } else {
+            natural_height(child, cw).max(0.0)
+        };
+        let cx = start_x + h_shift(child, container, "left", content_w, cw);
+        let cy = start_y + v_shift(child, container, "top", content_h, ch);
+        out.push((cx, cy, cw, ch, child));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,5 +292,69 @@ mod tests {
         assert_eq!(gap_total(10.0, visible_children(&c).len()), 10.0, "两个可见子件 = 1 个 gap");
         assert_eq!(gap_total(10.0, 0), 0.0);
         assert_eq!(gap_total(10.0, 1), 0.0);
+    }
+
+    /// 叠放族落位（M90 缺口 D 的单一实现）：
+    /// ① hidden 页不入列（StackLayout 的懒渲染靠这条，不建件也不进命中）；
+    /// ② 容器级 `h-align`/`v-align` 决定落点、子件自身声明覆盖容器、都没写时贴内容盒左上角
+    ///    （缺省档逐位等于改造前）；
+    /// ③ `match_parent` 铺满 padding 收缩后的内容盒，显式像素优先于 `natural_height` 兜底。
+    #[test]
+    fn stack_child_positions_skip_hidden_and_honor_align_and_match_parent() {
+        // 未写高度交给宿主闭包：这里按声明的 height 取值，缺省 40。
+        let natural = |kid: &Component, _cw: f32| attr_px(kid, "height").unwrap_or(40.0);
+
+        let mut stack = comp("StackLayout");
+        num(&mut stack, "padding", 10.0);
+        stack.attributes.insert("h-align".to_string(), AttrValue::String("center".to_string()));
+        stack.attributes.insert("v-align".to_string(), AttrValue::String("center".to_string()));
+
+        let mut off = comp("Label");
+        off.attributes.insert("hidden".to_string(), AttrValue::Bool(true));
+        stack.children.push(off);
+
+        let mut page = comp("Label");
+        num(&mut page, "width", 200.0);
+        num(&mut page, "height", 56.0);
+        stack.children.push(page.clone());
+
+        // 内容盒 = (10,10) 起、300×100（320×120 减四边 padding 10）。
+        let placed = stack_child_positions(&stack, 0.0, 0.0, 320.0, 120.0, natural);
+        assert_eq!(placed.len(), 1, "hidden 页不得进入叠放落位");
+        assert_eq!(
+            (placed[0].0, placed[0].1, placed[0].2, placed[0].3),
+            (60.0, 32.0, 200.0, 56.0),
+            "容器 center ⇒ x = 10 + (300-200)/2, y = 10 + (100-56)/2"
+        );
+
+        // 子件自身声明覆盖容器声明：贴右下。
+        let mut pinned = comp("Label");
+        num(&mut pinned, "width", 200.0);
+        num(&mut pinned, "height", 56.0);
+        pinned.attributes.insert("h-align".to_string(), AttrValue::String("right".to_string()));
+        pinned.attributes.insert("v-align".to_string(), AttrValue::String("bottom".to_string()));
+        stack.children[1] = pinned.clone();
+        let placed = stack_child_positions(&stack, 0.0, 0.0, 320.0, 120.0, natural);
+        assert_eq!((placed[0].0, placed[0].1), (110.0, 54.0), "子件 h-align/v-align 覆盖容器：right/bottom 贴内容盒右下");
+
+        // match_parent 铺满内容盒，且不受宿主闭包影响。
+        let mut fill = comp("Label");
+        fill.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        fill.attributes.insert("height".to_string(), AttrValue::MatchParent);
+        stack.children[1] = fill;
+        let placed = stack_child_positions(&stack, 0.0, 0.0, 320.0, 120.0, natural);
+        assert_eq!((placed[0].0, placed[0].1, placed[0].2, placed[0].3), (10.0, 10.0, 300.0, 100.0));
+
+        // 零回归：容器与子件都不写对齐 ⇒ 贴内容盒左上角。
+        let mut bare = comp("FrameLayout");
+        bare.children.push(pinned);
+        let bare = {
+            let mut b = bare;
+            b.children[0].attributes.remove("h-align");
+            b.children[0].attributes.remove("v-align");
+            b
+        };
+        let placed = stack_child_positions(&bare, 8.0, 8.0, 320.0, 120.0, natural);
+        assert_eq!((placed[0].0, placed[0].1), (8.0, 8.0), "未声明对齐时贴左上（逐位等于改造前的落点）");
     }
 }

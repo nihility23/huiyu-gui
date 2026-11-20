@@ -1042,9 +1042,17 @@ impl Application {
                                         // 导航路径同样惰性确保常驻层已按真实窗口尺寸构建。
                                         WidgetFactory::ensure_persistent_layer(Some(actual_window_id), Some(new_view_id), win_w, win_h).await;
                                     }
-                                    if let Some((_old_w, _old_h, components)) =
+                                    if let Some((_old_w, _old_h, mut components)) =
                                         WidgetFactory::update_view_window_size(new_view_id, win_w, win_h, win_dpi)
                                     {
+                                        // advice §41 同源修复（M39 桌面腿实测）：本路径与 resize 一样直接拿
+                                        // `view_info.components` 重建，而导航而来的那份树里 `hidden: {{表达式}}`
+                                        // 尚未解析回具体值 ⇒ `is_hidden_component` 判不出 ⇒ 首帧按「全可见」
+                                        // 建件（现场读数：导航后立即出现 `advice §41: view=N 整树重建后仍有
+                                        // 9/9 条布局绑定未解析` 告警，且 ScrollView 内 Repeater 行整块不建，
+                                        // 要等紧随的 `apply_layout_bindings` 二次重建才纠正）。resize 早已在
+                                        // locate 前调本函数（见 handle_inner_event 同侧注释），导航补齐同一出口。
+                                        WidgetFactory::resolve_layout_bindings_for_rebuild(new_view_id, &mut components);
                                         // 有常驻层则内容按合成可用区（多带叠加）定位再平移让位，两层矩形不相交。
                                         let new_layouts = if anchors.is_empty() {
                                             huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
@@ -1056,6 +1064,16 @@ impl Application {
                                             l
                                         };
                                         WidgetFactory::build_widgets_for_view_sync(new_view_id, &components, &new_layouts);
+                                        // M39 桌面腿实测（原地导航首帧 Repeater 无行）：本分支自建一套
+                                        // 全新组件后只跑 `apply_layout_bindings`，缺 `sync_view_data` 这一环
+                                        // ⇒ 行数据（Select options / List / Tree / Table / **Repeater**）不回灌。
+                                        // Repeater 的行不是组件自绘，而是 `expand_repeater_content` 把委托
+                                        // 模板按项克隆**注入父布局 children** 后重排重建，故只有走这里的
+                                        // 权威出口才会出现行；实测证据：导航后 `Creating widget: Repeater`
+                                        // 恒为「1 delegate nodes」的空锚，点任意按钮（回调收尾补做三步）后
+                                        // 三行才出现。必须排在上面的重建之后——本函数此刻不持任何窗口锁，
+                                        // 且 `expand_repeater_content` 内部要取 VIEW_REGISTRY 读锁。
+                                        WidgetFactory::sync_view_data(new_view_id).await;
                                         // 导航而来的是全新一套组件（布局属性仍为 {{}} Interpolation），
                                         // 需据模型初值写回并再重排，否则 width:{{w}} 等按默认尺寸落位。
                                         WidgetFactory::apply_layout_bindings(new_view_id).await;

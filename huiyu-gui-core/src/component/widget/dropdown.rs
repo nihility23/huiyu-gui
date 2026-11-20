@@ -473,6 +473,24 @@ impl Dropdown {
         (self.x + self.width - arrow_w, self.y, arrow_w, self.height)
     }
 
+    /// 命中判定：该点是否落在**分割按钮的主按钮区**（收起态派发 `@click` 的唯一判据）。
+    ///
+    /// 为何要单开一条：`handle_mouse_click` 在主按钮区刻意返回 `false`（不消费、让事件冒泡派发
+    /// `@click`），但两条基础层转发腿（注册表主表臂、`ScrollView` 内部件臂）都按「返回值只决定
+    /// 是否吞掉」实现，**没有一条真的补派 Click** ⇒ 主按钮点击静默无回调。判据必须与
+    /// `handle_mouse_click` 内的分支**同源**（同一对矩形、同一条 `split` 开关），否则两处口径漂移。
+    pub fn split_main_hit(&self, mx: f32, my: f32) -> bool {
+        if !self.split || self.is_disabled {
+            return false;
+        }
+        let (tx, ty, tw, th) = self.trigger_rect();
+        if mx < tx || mx > tx + tw || my < ty || my > ty + th {
+            return false;
+        }
+        let (mx0, my0, mw, mh) = self.split_main_rect();
+        mx >= mx0 && mx <= mx0 + mw && my >= my0 && my <= my0 + mh
+    }
+
     /// 面板定位矩形 (x, y, w, h)——按 placement 计算，屏幕坐标（减去 scroll_offset）。
     ///
     /// `viewport` 已注入（宽高均 > 0）时做**贴屏处理**（M43·X1，口径同 `ContextMenu::show_menu_at`
@@ -1233,6 +1251,44 @@ mod tests {
         let result = d.handle_mouse_click(90.0, 16.0);
         assert!(result);
         assert!(d.is_expanded());
+    }
+
+    /// 缺口 E 回归钉子：`split_main_hit` 必须与 `handle_mouse_click` 的主/箭头分支**同源**。
+    ///
+    /// 转发腿（注册表主表臂、ScrollView 内部件臂）都只看 `handle_mouse_click` 的返回值，
+    /// 而主按钮区是刻意返回 `false` 的 ⇒ 靠这条判据补派 `@click`。两处口径一旦漂移，
+    /// 症状就是「按钮点得亮（is_pressed）但 @click 静默不回调」。
+    #[test]
+    fn dropdown_split_main_hit_matches_click_branch() {
+        let mut d = Dropdown::new(0.0, 0.0, 100.0, 32.0);
+        d.add_item(ContextMenuItem::leaf("Item"));
+
+        // 非 split：整条触发器都是「展开区」，一律不算主按钮命中
+        assert!(!d.split_main_hit(10.0, 16.0));
+
+        d.split = true;
+        // 主区（宽 = 100 − 32×0.4 = 87.2）
+        assert!(d.split_main_hit(10.0, 16.0));
+        assert!(d.split_main_hit(86.0, 16.0));
+        // 箭头区（右侧 12.8）
+        assert!(!d.split_main_hit(90.0, 16.0));
+        // 触发器外（下方 / 右侧）
+        assert!(!d.split_main_hit(10.0, 40.0));
+        assert!(!d.split_main_hit(140.0, 16.0));
+
+        // 同源校验：主区这点上 handle_mouse_click 返回 false、不展开，判据须同步为 true
+        assert!(!d.handle_mouse_click(86.0, 16.0));
+        assert!(!d.is_expanded());
+        assert!(d.split_main_hit(86.0, 16.0));
+        // 反过来：箭头区这点上 handle_mouse_click 展开并返回 true，判据须为 false（不补派 @click）
+        assert!(d.handle_mouse_click(90.0, 16.0));
+        assert!(d.is_expanded());
+        assert!(!d.split_main_hit(90.0, 16.0));
+
+        // 禁用：不展开也不回调，两条路径一起收紧
+        d.is_disabled = true;
+        assert!(!d.split_main_hit(10.0, 16.0));
+        assert!(!d.handle_mouse_click(10.0, 16.0));
     }
 
     #[test]

@@ -780,6 +780,17 @@ impl Splitter {
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.apply_container_rect(c.id, x, y, w, h);
             self.flow_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space);
+        } else if layout_util::is_stack_family(tag) {
+            // M90 缺口 D（同族扩散面）：叠放族此前不在本白名单 ⇒ `create_flow` 把它当叶子建进
+            // self.children、`flow_subtree` 也只给它一个矩形，页子件**从没被创建**。
+            // 容器矩形照旧下发（背景由 containers 一侧绘制），子件按主引擎
+            // `locate::calculate_box_layout` 的同一套叠放几何逐个落位；未写高度铺满内容盒。
+            self.apply_container_rect(c.id, x, y, w, h);
+            let kids = layout_util::stack_child_positions(c, x, y, w, h,
+                |kid, _cw| layout_util::size_or(kid, "height", h));
+            for (cx, cy, cw, ch, kid) in kids {
+                self.flow_subtree(kid, cx, cy, cw, ch);
+            }
         } else {
             // 叶子：应用矩形
             self.apply_leaf_rect(c.id, x, y, w, h);
@@ -1259,8 +1270,13 @@ impl Splitter {
 
     // ---- 属性读取辅助（镜像 dialog.rs）----
 
+    /// 容器判定：决定 `create_flow` 走「建容器 + 递归子件」还是「建叶子」。
+    ///
+    /// M90 缺口 D：叠放族（FrameLayout/StackLayout）必须在列——漏掉时它被当叶子建进
+    /// `self.children`，其页子件**从不进入展平**（表现为面板里只有容器底色、内容全空）。
+    /// 几何分发在 [`Self::flow_subtree`] 的对应臂，本判定只负责「要不要递归进去」。
     fn is_layout_container(tag: &str) -> bool {
-        matches!(tag, "VLayout" | "HLayout" | "Box" | "BoxLayout")
+        matches!(tag, "VLayout" | "HLayout" | "Box" | "BoxLayout") || layout_util::is_stack_family(tag)
     }
 
     fn attr_px(c: &Component, key: &str) -> Option<f32> {

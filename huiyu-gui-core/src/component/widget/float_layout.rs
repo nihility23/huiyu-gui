@@ -627,6 +627,19 @@ impl FloatLayout {
             let space = Self::attr_px(c, "space").unwrap_or(0.0);
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.emit_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
+        } else if layout_util::is_stack_family(tag) {
+            // M90 缺口 D（同族扩散面）：叠放族此前在本白名单里没有分支 ⇒ 掉到叶子分支，
+            // 只 `create_and_push` 出容器自身（背景/边框照画）、页子件一个都不建。
+            // 容器自身的尺寸解析必须沿用下面叶子那套（改造前就走叶子），否则会丢掉声明宽高；
+            // 子件再按主引擎 `locate::calculate_box_layout` 的同一套叠放几何递归落位。
+            let box_w = if Self::is_match_parent(c, "width") { w } else { layout_util::size_or(c, "width", w) };
+            let box_h = if Self::is_match_parent(c, "height") { h } else { layout_util::size_or(c, "height", h) };
+            self.create_and_push(c, x, y, box_w, box_h);
+            let kids = layout_util::stack_child_positions(c, x, y, box_w, box_h,
+                |kid, _cw| layout_util::size_or(kid, "height", box_h));
+            for (cx, cy, cw, ch, kid) in kids {
+                self.emit_subtree(kid, cx, cy, cw, ch, _chain);
+            }
         } else {
             let leaf_w = if Self::is_match_parent(c, "width") { w } else { layout_util::size_or(c, "width", w) };
             let leaf_h = if Self::is_match_parent(c, "height") { h } else { layout_util::size_or(c, "height", h) };

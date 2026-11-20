@@ -14,8 +14,9 @@
 //!    （行字段能整条解出 ⇒ 按行烘成字面，见 `repeater::bake_hidden_expression`）。
 //! 4. **嵌套容器内 if/else**：分支落在一个 `VLayout`（含子树）与一个 `Label` 之间，验证级联整棵子树。
 //! 5. **短路与失败容错**：条件 `show && (100 / denom >= 0)` —— `show=false` 时 `&&` **短路**、
-//!    除法式子根本不参与（不炸）；`show=true, denom=0` 时除法**失败** ⇒ 去重诊断 + 该分支视为不命中
-//!    （保持上一次显隐），**绝不整块消失**。
+//!    除法式子根本不参与（不炸）；`show=true, denom=0` 时除法**失败** ⇒ 去重诊断 + 该件的
+//!    `hidden` **保持原值不翻面**（M25·C2 定案 A 的属性级冻结，故可能出现「命中支仍可见」），
+//!    **绝不整块消失、绝不 panic**。
 //!
 //! 已知边界：`if` 加在 `Badge` 根上不生效（`is_hidden_component` 对 Badge 的 `hidden` 有自有语义）；
 //! List/Tree/Table 的**虚拟化行**行作用域条件属 Phase 2，本页只覆盖 Repeater（Phase 1）。
@@ -151,11 +152,11 @@ impl ConditionalBranchDemo {
         self.status = format!("⑤ show = {} · denom = {}", self.show, self.denom);
     }
 
-    /// denom 置 0：show=true 时命中支的 `100 / denom` 除零失败 ⇒ 视为不命中（页面不消失）
+    /// denom 置 0：show=true 时命中支的 `100 / denom` 除零失败 ⇒ 该件 `hidden` 保持原值不翻面（页面不消失）
     #[callback]
     async fn zero_denom(&mut self) {
         self.denom = 0;
-        self.status = format!("⑤ denom = 0（show={} 时该支条件求值失败 ⇒ 视为不命中）", self.show);
+        self.status = format!("⑤ denom = 0（show={} 时该支条件求值失败 ⇒ 两支 hidden 各保持原值）", self.show);
     }
 
     /// denom 置 2：恢复有效除法

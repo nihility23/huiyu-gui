@@ -2367,7 +2367,8 @@ impl WidgetRegistry {
         }
         // M26·V4 隐式动画拦截：宿主自身经 `set_widget_attr` 写入「已声明 `ImplicitAnimation` 且可补间」
         // 的属性、且非高频轮 ⇒ 起补间入 `active_tweens`、**不立即写**（值未变 / 非可补间 / 无声明
-        // ⇒ 返回 false、照常立即写）。仅对进主表的宿主生效（穿透内部件的兵底路径不参与隐式补间）。
+        // ⇒ 返回 false、照常立即写）。主表命中走本门；主表 miss 的内部件宿主另有一道同型门
+        // （见下方「缺口 A 补口」），两道门共用 `maybe_start_implicit_tween` 这唯一判据、不分叉。
         if self.widgets.contains_key(&id) && self.maybe_start_implicit_tween(id, attr_name, value) {
             return;
         }
@@ -2443,8 +2444,37 @@ impl WidgetRegistry {
             }
             return;
         }
-        // 兜底：id 可能是 ScrollView 内部缓存组件（或其 Badge 子组件），
-        // 这些组件不在顶层 widgets 中，经 ScrollView 穿透设置并登记局部重绘
+        // M26·V4 隐式动画拦截（缺口 A 补口 · 主表 miss 侧）：目标若是「不进主表但确实存在」的宿主
+        // 内部件、且它声明了 `ImplicitAnimation` ⇒ 同样起补间、不立即写。两道门共用
+        // `maybe_start_implicit_tween` 这**唯一判据**，只是命中路径不同。
+        // `implicit_anims.contains_key` 作**前置门**：绝大多数穿透下发并不声明隐式动画 ⇒ 一次
+        // HashMap 查询即短路返回，不给绑定重放热路径叠加 `locate_inner_widget` 的全递归成本。
+        // `.is_some()` 那趟寻址保证只给「真实存在的件」起补 —— 件已随子树重建消失时不留悬空补间。
+        if self.implicit_anims.contains_key(&id)
+            && self.locate_inner_widget(id).is_some()
+            && self.maybe_start_implicit_tween(id, attr_name, value)
+        {
+            return;
+        }
+        // 兜底：id 可能是宿主（ScrollView/Tab/Splitter/Dialog/Drawer/FloatLayout/Badge）的内部件
+        // （不进主注册表）⇒ 穿透下发并按宿主类型选正确的刷新方式。缺口 A 把它抽成独立出口，
+        // 供 M26·V2 补间 tick 复用（见 [`Self::set_inner_attr_penetrating`]）。
+        self.set_inner_attr_penetrating(id, attr_name, value);
+    }
+
+    /// [`set_widget_attr`] 兜底穿透臂的独立出口：把 `(id, attr, value)` 下发给**不进主注册表**的
+    /// 宿主内部件，命中返回 `true`、未命中返回 `false`。
+    ///
+    /// 抽出的唯一理由是 **M26·V2/V4（缺口 A）**：补间目标可以是宿主内部件（构建期
+    /// `collect_states_walk` 是全树递归，内部件早已进 `visual_states` / `implicit_anims` /
+    /// `state_base_values`），但 tick 此前只查主表 ⇒ 一发现 miss 就把**在途补间整条丢弃**，
+    /// 于是内部件的 V2 状态过渡与 V4 隐式动画全都静默无效果。
+    ///
+    /// ⚠ 补间 tick 必须调**本函数**、不能调 `set_widget_attr`：后者开头有 V4 隐式动画拦截，
+    /// 会让「补间写回」再起一条补间 ⇒ 补间自增殖。
+    /// ⚠ 各宿主的刷新方式刻意不统一（Overlay 重注册 / 整帧重绘 / 仅标脏），逐字沿用下方既有
+    /// 每臂口径，不另造第三套脏约定。
+    fn set_inner_attr_penetrating(&mut self, id: u64, attr_name: &str, value: &str) -> bool {
         //
         // 内部件穿透的「值不变只下发不标脏」去重（详见 attr_value_memo 字段注释）：
         // 绑定重放每帧都会把页内件的 {{}} 属性整体重推一遍。此处**照常下发最新值**（不提前
@@ -2471,7 +2501,7 @@ impl WidgetRegistry {
                         if inner_changed {
                             self.dirty_widgets.insert(*sid);
                         }
-                        return;
+                        return true;
                     }
                 }
                 // Splitter：S1 兜底——id 可能是其面板内部子件（不进主注册表），穿透设置并标脏容器
@@ -2483,7 +2513,7 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*sid);
                             self.needs_full_render = true;
                         }
-                        return;
+                        return true;
                     }
                 }
                 // Tab：M15·C2 兜底——id 可能是其页内容子件（编辑区容器化后的页内 Code 等，
@@ -2495,7 +2525,7 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(*sid);
                             self.needs_full_render = true;
                         }
-                        return;
+                        return true;
                     }
                 }
                 // Dialog：id 可能是其内容子组件（不进主注册表），穿透设置并重注册 Overlay 刷新面板
@@ -2504,7 +2534,7 @@ impl WidgetRegistry {
                         if inner_changed {
                             self.pending_overlay_reregister.insert(*sid);
                         }
-                        return;
+                        return true;
                     }
                 }
                 // Drawer：同 Dialog，id 可能是其内容子组件，穿透设置并重注册 Overlay 刷新面板
@@ -2513,7 +2543,7 @@ impl WidgetRegistry {
                         if inner_changed {
                             self.pending_overlay_reregister.insert(*sid);
                         }
-                        return;
+                        return true;
                     }
                 }
                 // FloatLayout：同 Dialog，id 可能是其内容子组件，穿透设置并重注册 Overlay 刷新面板
@@ -2522,7 +2552,7 @@ impl WidgetRegistry {
                         if inner_changed {
                             self.pending_overlay_reregister.insert(*sid);
                         }
-                        return;
+                        return true;
                     }
                 }
                 // Badge：M25·V3 实机补口——**直接放在页面上**（不在 ScrollView 内）的 Badge，其内容
@@ -2544,11 +2574,13 @@ impl WidgetRegistry {
                                 self.needs_full_render = true;
                             }
                         }
-                        return;
+                        return true;
                     }
                 }
             }
         }
+        // 既不在主表、也不是任何宿主持有的内部件（件已随子树重建消失）⇒ 报未命中。
+        false
     }
 
     /// 标记脏 widget 并设置需要全量渲染
@@ -3893,6 +3925,10 @@ impl WidgetRegistry {
         // M21·E6：顶层 Splitter 面板子件（Path A 展平、不进主注册表）的动画需宿主下钻驱动，
         // 与 ScrollView 内部动画同一惯例（设计器编辑区 FrameAnimation 即挂在此处）。
         let mut splitter_entries: Vec<(u64, WidgetPtr)> = Vec::new();
+        // 缺口 F：滚动帧里冒泡的 Overlay 注册/注销请求。循环内持有各 SV 的锁，
+        // 注册还要反查宿主内部件指针，故先收集、循环后统一应用（与鼠标移动路径同构）。
+        let mut tick_inner_regs = Vec::new();
+        let mut tick_inner_unregs: Vec<u64> = Vec::new();
         for (id, w) in self.widgets.iter() {
             if let Ok(gw) = w.lock() {
                 if gw
@@ -3935,7 +3971,7 @@ impl WidgetRegistry {
             }
         }
         for (sid, sptr) in scroll_entries {
-            let (advanced, inner_events) = if let Ok(mut w) = sptr.lock() {
+            let (advanced, inner_events, inner_overlays) = if let Ok(mut w) = sptr.lock() {
                 match w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
                     Some(scroll) => {
                         // 先推进自身滚动渐进/惯性动画（改 scroll_offset），再驱动内部动画子组件。
@@ -3943,14 +3979,39 @@ impl WidgetRegistry {
                         if scroll.tick_animations() {
                             adv = true;
                         }
+                        // 缺口 F：渐进/惯性帧推进 `scroll_offset` 时，`set_scroll_offset` 会收起
+                        // 内部浮层（Select/Dropdown/Pagination…）并冒泡 Unregister 请求；本 tick
+                        // 路径此前**不消费**该请求 ⇒ 滚轮已滚、面板逻辑上也已收起，Overlay 条目
+                        // 却仍留在注册表里继续绘制（实测：平滑滚动后 Dropdown 面板悬在旧屏幕位置、
+                        // 与触发器脱节，且点击被它吃掉）。与点击/移动/滚轮三条转发腿同构：此处一并
+                        // 取走，循环后统一应用。
+                        let reqs = if adv { scroll.take_pending_overlay() } else { Vec::new() };
                         // 冒泡内部 FrameAnimation 的 @triggered 事件与滚动动画冒泡的 @scroll
-                        (adv, scroll.take_pending_events())
+                        (adv, scroll.take_pending_events(), reqs)
                     }
-                    None => (false, Vec::new()),
+                    None => (false, Vec::new(), Vec::new()),
                 }
             } else {
-                (false, Vec::new())
+                (false, Vec::new(), Vec::new())
             };
+            // 滚动帧里冒泡的 Overlay 请求：Register 需要先反查宿主内部件指针（供后续
+            // Overlay 内点击折算），故在锁内取好后延到循环外应用。
+            for req in inner_overlays {
+                match req {
+                    crate::component::widget::scrollview::InnerSelectOverlayReq::Register(entry) => {
+                        let target = entry.source_id;
+                        let inner = sptr
+                            .lock()
+                            .ok()
+                            .and_then(|w| w.as_any().downcast_ref::<crate::component::widget::scrollview::ScrollView>()
+                                .and_then(|s| s.find_widget_by_id(target)));
+                        tick_inner_regs.push((target, inner, entry));
+                    }
+                    crate::component::widget::scrollview::InnerSelectOverlayReq::Unregister(target) => {
+                        tick_inner_unregs.push(target);
+                    }
+                }
+            }
             if !inner_events.is_empty() {
                 events.extend(inner_events);
             }
@@ -4077,11 +4138,43 @@ impl WidgetRegistry {
                     } else {
                         idx += 1;
                     }
+                } else if self.set_inner_attr_penetrating(tid, &tattr, &val_str) {
+                    // 缺口 A：主表 miss **不等于**目标件消失——它很可能是宿主内部件（ScrollView 内容 /
+                    // Tab 页 / Splitter 面板 / Dialog·Drawer·FloatLayout 内容 / Badge 子件）。构建期
+                    // `collect_states_walk` 是全树递归，这些内部件早已拿到 `visual_states` /
+                    // `state_transitions` / `implicit_anims` 声明，补间也确实被起了；但本处旧实现只查
+                    // 主表，一发现 miss 就整条丢弃 ⇒ 内部件的 V2 过渡 / V4 隐式动画静默无效果
+                    // （桌面腿实测：`active_tweens` 在第一帧 tick 后即空、件上像素停在起值）。
+                    // 现改为走穿透出口继续推进：命中即固化 memo + 保住补间，由穿透臂内部按宿主类型
+                    // 选正确刷新方式（Overlay 重注册 / 整帧 / 标脏）。
+                    // ⚠ 刻意不走 `set_widget_attr`：它开头的 V4 隐式拦截会让「补间写回」再起一条补间
+                    // ⇒ 补间自增殖（每帧新增一条）。
+                    self.attr_value_memo.insert((tid, tattr), val_str);
+                    has_anim = true;
+                    if finished {
+                        self.active_tweens.remove(idx);
+                    } else {
+                        idx += 1;
+                    }
                 } else {
-                    // 目标件已随子树重建消失：丢弃补间，不前进 idx（remove 后后继元素自然前移）。
+                    // 穿透也未命中：目标件确已随子树重建消失 ⇒ 丢弃补间，不前进 idx
+                    // （remove 后后继元素自然前移）。
                     self.active_tweens.remove(idx);
                 }
             }
+        }
+
+        // 应用本帧滚动冒泡的 Overlay 请求（缺口 F）：注销会让 overlay_removed 置位，
+        // 上层据此整帧重绘，把留在屏幕上的旧面板像素一并擦掉。
+        for (reg_id, inner, entry) in tick_inner_regs {
+            if let Some(inner) = inner {
+                self.overlay_inner_sources.insert(reg_id, inner);
+            }
+            self.register_overlay(entry);
+        }
+        for unreg_id in tick_inner_unregs {
+            self.overlay_inner_sources.remove(&unreg_id);
+            self.unregister_overlay(unreg_id);
         }
 
         (has_anim, events)
@@ -6196,7 +6289,12 @@ impl WidgetRegistry {
                             use crate::operation::clickable::Clickable;
                             let was_expanded = dd.is_expanded;
                             self.sync_dropdown_viewport(dd);
-                            dd.handle_mouse_click(x, y);
+                            let consumed = dd.handle_mouse_click(x, y);
+                            // 缺口 E：split 主按钮（收起态）点击需补派 @click。`handle_mouse_click`
+                            // 在主按钮区刻意返回 false（不消费、本意靠冒泡派发），但本臂只看返回值
+                            // 决定展开/收起与冒泡事件 ⇒ 不补派即静默无回调（口径同 Overlay 展开态臂
+                            // 的 `if !consumed { push(Click) }`；展开态已由 Overlay 臂代发，故限收起态）。
+                            let split_main_clicked = !consumed && !was_expanded && dd.split_main_hit(x, y);
                             self.dirty_widgets.insert(*id);
                             if was_expanded && !dd.is_expanded {
                                 // Dropdown 收起，注销 Overlay
@@ -6215,6 +6313,11 @@ impl WidgetRegistry {
                             if let Some(vis) = dd.take_pending_visible_change() {
                                 events.push(Event::new(EventType::VisibleChange, *id)
                                     .with_value(if vis { "true" } else { "false" }));
+                            }
+                            // 缺口 E：补派 split 主按钮的 @click（判据已在上面算好，与 Dropdown 内部
+                            // 分支同源；无 value，与 Overlay 臂代发的 Click 形状一致）
+                            if split_main_clicked {
+                                events.push(Event::new(EventType::Click, *id));
                             }
                         }
                         if let Some(radio) = w.as_any_mut().downcast_mut::<crate::component::widget::radio::RadioGroup>() {
@@ -19103,6 +19206,14 @@ fn get_attr_box_shadow(
     component: &Component,
 ) -> Option<crate::component::widget::layout::BoxShadow> {
     let raw = get_attr_string(component, "box-shadow")?;
+    parse_box_shadow_str(&raw)
+}
+
+/// [`get_attr_box_shadow`] 的**纯字符串**内核：构建期工厂与运行期 `set_attr`
+/// （`{{}}` 绑定 / VisualState 覆盖 / 隐式动画）共用同一份解析口径，避免两条路径观感不一致。
+pub(crate) fn parse_box_shadow_str(
+    raw: &str,
+) -> Option<crate::component::widget::layout::BoxShadow> {
     let raw = raw.trim();
     if raw.is_empty() || raw.eq_ignore_ascii_case("none") {
         return None;
@@ -22057,6 +22168,189 @@ mod inner_data_host_tests {
     }
 }
 
+/// 缺口 A 回归：**宿主内部件**（不进主注册表）上的 M26·V2 补间与 V4 隐式动画。
+///
+/// 桌面腿实测暴露的失效链是「主表 miss ⇒ tick 丢弃在途补间」+「隐式动画门只认主表」，
+/// 与宿主类型无关；各宿主的穿透臂已由 M51·H11 / V3 既有单测覆盖，故本模块只借 `Drawer`
+/// 一个宿主挂内部件，专钉**补间链**。
+#[cfg(test)]
+mod inner_tween_gap_a_tests {
+    use super::*;
+    use crate::app::state::ImplicitAnimDef;
+    use crate::component::widget::dialog::DialogChild;
+    use crate::component::widget::drawer::Drawer;
+    use crate::component::widget::label::Label;
+    use crate::component::widget::property_animation::EasingCurve;
+
+    fn ptr<W: Widget + 'static>(w: W) -> WidgetPtr {
+        Arc::new(Mutex::new(Box::new(w) as Box<dyn Widget>))
+    }
+
+    /// 挂一个抽屉内容子件（口径同 `Drawer` 建件路径；本模块只关心 id 寻址，不关心几何）。
+    fn push_child(d: &mut Drawer, widget: WidgetPtr, id: u64) {
+        d.content_children.push(DialogChild {
+            widget,
+            id,
+            dsl_id: String::new(),
+            base_x: 0.0,
+            base_y: 0.0,
+            w: 260.0,
+            h: 100.0,
+            tag: "Label".to_string(),
+            click_handler: None,
+        });
+    }
+
+    /// 造一个「抽屉宿主 20 进主表 + 内容 Label 21 只由抽屉持有」的注册表。
+    fn host_with_inner() -> (WidgetRegistry, WidgetPtr) {
+        let mut reg = WidgetRegistry::new();
+        let label = ptr(Label::new(0.0, 0.0, "内部件"));
+        label.lock().unwrap().set_size(260.0, 100.0);
+        let mut d = Drawer::new(0.0, 0.0, 300.0, 600.0, "消息");
+        push_child(&mut d, label.clone(), 21);
+        reg.insert(20, ptr(d));
+        assert!(
+            !reg.widgets.contains_key(&21),
+            "前提：id=21 必须是「不进主注册表」的内部件，否则本组用例测不到缺口"
+        );
+        (reg, label)
+    }
+
+    fn height_of(p: &WidgetPtr) -> f32 {
+        let g = p.lock().unwrap();
+        g.as_any()
+            .downcast_ref::<Label>()
+            .expect("内部件应为 Label")
+            .get_size()
+            .1
+    }
+
+    /// V2 主缺口：目标件不在主表时，在途补间必须**活过 tick** 并把终值写进那个内部件。
+    /// 修复前本处只查主表 ⇒ 第一帧 tick 就把补间整条 `remove` 丢弃，件上尺寸恒停在起值。
+    /// 取 `duration = 0` 让首帧直接完成，读数与真实时钟解耦。
+    #[test]
+    fn inner_widget_tween_survives_tick_and_lands_final_value() {
+        let (mut reg, label) = host_with_inner();
+        let (from, to) = reg
+            .tween_endpoints("100px", "200px", "height")
+            .expect("height 两端点应可插值");
+        reg.push_tween(21, "height", from, to, 0, EasingCurve::Linear);
+        assert_eq!(reg.active_tweens.len(), 1);
+
+        let (has_anim, _) = reg.tick_loading_widgets();
+
+        assert_eq!(height_of(&label), 200.0, "补间终值须经穿透出口落到内部件上");
+        assert!(has_anim, "推进过补间就要回报 has_anim，否则保活节拍会提前停");
+        assert!(reg.active_tweens.is_empty(), "duration=0 ⇒ 首帧即完成并移除");
+        assert_eq!(
+            reg.attr_value_memo
+                .get(&(21, "height".to_string()))
+                .map(|s| s.as_str()),
+            Some("200"),
+            "终值必须固化进 memo：否则下一轮绑定重放会把像素打回旧值"
+        );
+    }
+
+    /// V4 主缺口：`collect_states_walk` 是全树递归 ⇒ 内部件同样会登记 `ImplicitAnimation`
+    /// 与基态字面量，但隐式动画门此前只认主表 ⇒ 声明「登记了却永不起补」，值被立即写走。
+    #[test]
+    fn implicit_animation_gate_accepts_inner_widget() {
+        let (mut reg, label) = host_with_inner();
+        reg.implicit_anims.insert(
+            21,
+            vec![ImplicitAnimDef {
+                property: String::new(),
+                duration_ms: 400,
+                easing: EasingCurve::Linear,
+            }],
+        );
+        reg.state_base_values.insert(
+            21,
+            HashMap::from([("height".to_string(), "100px".to_string())]),
+        );
+
+        reg.set_widget_attr(21, "height", "200px");
+
+        assert_eq!(reg.active_tweens.len(), 1, "内部件宿主上的隐式动画应起一条补间");
+        assert_eq!(reg.active_tweens[0].target, 21);
+        assert_eq!(reg.active_tweens[0].attr, "height");
+        assert_eq!(height_of(&label), 100.0, "起补即**不立即写**，逐帧由 tick 推进");
+    }
+
+    /// 反向门：id 既不在主表、也不是任何宿主持有的内部件（件已随子树重建消失）⇒ 不得留下
+    /// 悬空补间、也不得 panic。这条同时钉住「寻址门」的存在 —— 少它就得为每次穿透 miss
+    /// 付一趟全递归。
+    #[test]
+    fn implicit_animation_ignores_vanished_target() {
+        let (mut reg, _label) = host_with_inner();
+        reg.implicit_anims.insert(
+            999,
+            vec![ImplicitAnimDef {
+                property: String::new(),
+                duration_ms: 400,
+                easing: EasingCurve::Linear,
+            }],
+        );
+        reg.state_base_values.insert(
+            999,
+            HashMap::from([("height".to_string(), "100px".to_string())]),
+        );
+
+        reg.set_widget_attr(999, "height", "200px");
+
+        assert!(
+            reg.active_tweens.is_empty(),
+            "既不存在也非内部件的 id 不得起补（否则补间会永远挂在表里空转节拍）"
+        );
+    }
+
+    /// 未声明隐式动画时，立即赋值仍要照旧经穿透落到内部件上：新增的门只接管「有声明」的那批，
+    /// 不得把 V3 既有语义吞掉。
+    #[test]
+    fn inner_widget_immediate_write_still_lands() {
+        let (mut reg, label) = host_with_inner();
+        reg.set_widget_attr(21, "height", "150px");
+        assert!(reg.active_tweens.is_empty(), "无隐式声明 ⇒ 不起补");
+        assert_eq!(
+            height_of(&label),
+            150.0,
+            "V3 立即赋值链不得被新增的隐式门截断"
+        );
+    }
+
+    /// 补间自增殖回归：tick 若误走 `set_widget_attr`，其开头的 V4 门会在「补间写回」上再起
+    /// 一条补间 ⇒ 每帧新增一条。本例给同一个件同时挂着隐式声明，跑两帧，表里必须恒为 1 条。
+    #[test]
+    fn inner_tween_does_not_self_replicate_across_frames() {
+        let (mut reg, label) = host_with_inner();
+        reg.implicit_anims.insert(
+            21,
+            vec![ImplicitAnimDef {
+                property: String::new(),
+                duration_ms: 400,
+                easing: EasingCurve::Linear,
+            }],
+        );
+        let (from, to) = reg
+            .tween_endpoints("100px", "200px", "height")
+            .expect("height 两端点应可插值");
+        reg.push_tween(21, "height", from, to, 100_000, EasingCurve::Linear);
+
+        reg.tick_loading_widgets();
+        assert_eq!(reg.active_tweens.len(), 1, "第 1 帧后仍应只有一条在途补间");
+        reg.tick_loading_widgets();
+        assert_eq!(
+            reg.active_tweens.len(),
+            1,
+            "第 2 帧后仍须是 1 条（若 tick 走 set_widget_attr，这里会涨成 2、3、…）"
+        );
+        assert!(
+            (height_of(&label) - 100.0).abs() < 1.0,
+            "duration 极大 ⇒ 两帧后仍应在起值附近，不得被跳到终值"
+        );
+    }
+}
+
 /// M43 Dropdown 余项回归（X2 面板滚动 / X3 分割线定名 / X4 触发器图标 / X9 鼠标移动接线）。
 ///
 /// 与 `dropdown.rs` 里的几何/绘制单测分工：本模块只钉**注册表接线**——工厂解析、
@@ -22491,6 +22785,85 @@ mod dropdown_m43_tests {
         assert!(!read::<Dropdown, _>(&inner, |d| d.is_expanded), "hide_on_click 默认档：选完即收起");
         assert!(!has_overlay(&reg, DD_TID), "收起须注销 Overlay");
         assert!(!reg.overlay_inner_sources.contains_key(&DD_TID), "收起须清掉内层源映射");
+    }
+
+    /// 缺口 F：**平滑滚动**（渐进/惯性）帧里收起的内部浮层，其 Unregister 必须在 tick 里被消费。
+    ///
+    /// 病例：滚轮「即时落位」那条腿（`handle_mouse_wheel_inner`）会当场 take 并注销 Overlay；
+    /// 但 smooth 档下滚轮只喂动画目标，offset 到后续 tick 才推进——`set_scroll_offset` 因滚动
+    /// 收起内部 Dropdown 时把 Unregister 推进 pending，而 tick 路径**不取** ⇒ 面板逻辑上已收起、
+    /// Overlay 却仍留在注册表里继续绘制（真机表现：滚走后面板悬在旧屏幕位置、与触发器脱节，
+    /// 且点击被它吃掉，直到下一次点击/移动才顺带清掉）。
+    #[cfg(feature = "tiny-skia")]
+    #[test]
+    fn smooth_scroll_frame_applies_the_collapsed_inner_overlay_unregister() {
+        use crate::component::widget::scrollview::ScrollView;
+        use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+        const SV_ID: u64 = 35;
+        const DD_TID: u64 = 7735;
+
+        // 内容：Dropdown 在顶部，其后一段 400px 高件把内容总高撑过视口（否则滚不动）
+        let mut dd = Component::new("Dropdown".to_string());
+        dd.id = DD_TID;
+        dd.attributes.insert("label".to_string(), AttrValue::String("更多".to_string()));
+        dd.attributes.insert("width".to_string(), AttrValue::Number(120.0, Some("px".to_string())));
+        dd.attributes.insert("height".to_string(), AttrValue::Number(32.0, Some("px".to_string())));
+        for (label, cmd) in [("编辑", "edit"), ("复制", "copy")] {
+            let mut item = Component::new("DropdownItem".to_string());
+            item.attributes.insert("label".to_string(), AttrValue::String(label.to_string()));
+            item.attributes.insert("command".to_string(), AttrValue::String(cmd.to_string()));
+            dd.children.push(item);
+        }
+        let mut spacer = Component::new("Label".to_string());
+        spacer.attributes.insert("text".to_string(), AttrValue::String("spacer".to_string()));
+        spacer.attributes.insert("width".to_string(), AttrValue::Number(200.0, Some("px".to_string())));
+        spacer.attributes.insert("height".to_string(), AttrValue::Number(400.0, Some("px".to_string())));
+
+        let mut col = Component::new("VLayout".to_string());
+        col.id = DD_TID + 1;
+        col.children.push(dd);
+        col.children.push(spacer);
+
+        let mut sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        // 前置装配：走渐进档（滚轮只喂目标，offset 由 tick 追及）——这正是缺口 F 的那条腿
+        sv.smooth_enabled = true;
+        sv.set_content_template(Some(col));
+        let sv = ptr(sv);
+
+        let mut reg = WidgetRegistry::new();
+        reg.window_width = 800.0;
+        reg.window_height = 600.0;
+        reg.insert(SV_ID, sv.clone());
+
+        let inner = {
+            let w = sv.lock().unwrap();
+            let scroll = w.as_any().downcast_ref::<ScrollView>().expect("顶层件应是 ScrollView");
+            scroll.find_widget_by_id(DD_TID).expect("内容模板里的 Dropdown 应已建件")
+        };
+        let (ix, iy) = read::<Dropdown, _>(&inner, |d| (d.x, d.y));
+
+        let mut render = huiyu_gui_render_tiny_skia::TinySkiaRender::new(800, 600);
+        let _ = reg.handle_mouse_click(ix + 8.0, iy + 8.0, &mut render);
+        assert!(read::<Dropdown, _>(&inner, |d| d.is_expanded), "前置装配：面板应已展开");
+        assert!(has_overlay(&reg, DD_TID), "前置装配：展开须注册 Overlay");
+
+        // 在触发器上滚一格：smooth 档下本帧 offset 不变 ⇒ 此刻 pending 里什么都没有，
+        // 滚轮腿的 take 拿不到东西；真实的收起发生在随后的 tick 追及帧里。
+        let _ = reg.handle_mouse_wheel(ix + 8.0, iy + 8.0, 0.0, -40.0);
+
+        // 推进若干帧（ease-out 追及），让 set_scroll_offset 真的落位并触发收起
+        for _ in 0..40 {
+            let _ = reg.tick_loading_widgets();
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+
+        assert!(!read::<Dropdown, _>(&inner, |d| d.is_expanded), "滚动后内部 Dropdown 须已收起");
+        assert!(
+            !has_overlay(&reg, DD_TID),
+            "tick 帧里冒泡的 Unregister 必须被消费（否则旧面板悬在屏幕上继续吃点击）"
+        );
+        assert!(!reg.overlay_inner_sources.contains_key(&DD_TID), "注销须一并清掉内层源映射");
     }
 
     /// 工厂口径的指针版：DSL 文本 → `create_widget`（与 `factory_treats_separator_as_pure_divider`
