@@ -25,9 +25,49 @@
 > **M79 / M80 · 在途取消与重建回注兜底**（P1，**2026-11-18** 立项并**同日交付**，闭环 advice §37 建议 3 与 §38 第 4 项）：
 > M79 把看门狗的「只报警」补成「判死即打断在途 await」（可唤醒取消令牌 + 每轮 `select!`）；
 > M80 把「整树重建时视图锁在途 ⇒ 回注被静默跳过」补成「登记延后 + 下一轮补做」。
-> 两章正文见下文 [M79](#m79--在途-await-的抢占式取消p1已交付2026-11-18-门禁全过) /
-> [M80](#m80--整树重建回注的锁竞争兜底p1已交付2026-11-18-门禁全过)；`[x]` 项与判据读数已在章内就地回写
-> （两章**尚未整章归档**，留读数便于溯源；下次归档巡检时按维护规则第 4 条连正文一起移入 RoadmapFinished）。
+> 两章已于 **2026-11-20 归档巡检查关并整章归档**（维护规则第 4 条，正文移入 [RoadmapFinished.md](RoadmapFinished.md)），
+> 正文区不留指针段，一行链接见文末[「已关闭里程碑（指针）」](#已关闭里程碑指针)。
+> **M87 · rail 常驻层运行期按页显隐**（P2，**2026-11-20** 立项并**同日交付**，闭环 advice §43 建议 1）：
+> 门控从三层扩为四层（运行期显隐 ＞ 窗口级 ＞ DSL ＞ 进程级名单），新增即时显隐 API
+> `global_api::set_persistent_visible(window, view_id, visible).await`——登记覆盖后当场复用
+> `relayout_persistent_layers` 完成内容内缩重排 + rail 落位，末尾按 M15·C3 口径请求全量渲染清残影；
+> 覆盖随窗持久、`destroy_window` 自动回收。门禁：`cargo test -p huiyu-gui-core --lib` 全绿
+> （新增 `runtime_visible_override_beats_all_policy_layers` / `set_persistent_visible_api_flips_gate_per_window_view`）；
+> 文档见 `documents/application.md` §2.2；建议 2（rail `.ui` 的 `visible` 绑定驱动）已由 **M89·H45** 交付，见下一条。
+> **M88 · 集合绑定赋值即自动标脏（廉价指纹 diff）**（P2，**2026-11-20** 立项并**同日交付**，闭环 advice §44 建议 1）：
+> `#[view_impl]` 宏为每个 `Vec<T>` 绑定字段生成 `(len, 首行键)` 廉价指纹（不 clone 整表；Select 类取
+> `label\u{1f}value`、其余取 `TableItemData::key(首行)`，键通道与回灌通道同源），回调收尾在
+> `view_dirty_fields` 读数入口把指纹 diff **并档**进脏集——手动脏恒取并集、自动 diff **永不**产生整轮跳过、
+> 存在指纹判不了的名单外绑定字段时退回全量（正确性优先）；快照提交与 `clear_dirty` 同落点（回灌确实做完
+> 才推进，早退轮不固化）。门禁：`cargo test -p huiyu-gui-core --lib` ⇒ 1006 passed / 0 failed
+> （新增 `collection_diff_merge_never_introduces_silence` / `auto_dirty_fingerprint_promotes_and_commits_at_the_right_spots`）；
+> 文档口径已订正（`binding_expression.md` §10 / `view.rs` / 宏 `mark_dirty` doc：`mark_dirty` 退化为可选的
+> 强制节流 / 补漏手段）；建议 2（更细粒度 diff）与建议 3（响应式 setter）**未做**（§44 定案不做），
+> 业务侧 35 处手打 `mark_dirty` 的回退属 ecg-mis 侧动作，维持 advice §44 开放。
+> **M89 · rail 常驻层显隐的数据驱动绑定（`rail-visible`）**（P2，**2026-11-20** 立项并**同日交付**，闭环 advice §43 建议 2）：
+> `Window` 根新增 DSL 绑定属性 `rail-visible: {{表达式}}`（别名 `rail_visible` / `persistent-layer-visible` /
+> `persistent_layer_visible`；**只接受绑定形态**，布尔字面量与双引号串按未声明处理，免得形态写错被当成恒真/恒假
+> 悄悄改掉显隐默认），入 `WindowConfig.rail_visible` 时统一归一为带 `{{}}` 的原文。绑定**不是第五层门控**，而是
+> ⓪ 层 `RUNTIME_VISIBILITY` 的**第二个写入者**（与 M87·H43 的即时 API 同层同表）：值翻转才写表并复用
+> 「`relayout_persistent_layers` 重排 + 全量重绘」，同值一次不动（边沿触发）。取值走 `View::get_field` 与新增
+> `View::collection_row_count` 双通道——派生宏对 `Vec<T>` 的 `get_field` 恒为 `None`，故 `{{table_items}}` 由宏生成的
+> `__hyui_collection_len` 回报行数；真值判据 `interp::truth_of_text` 与表达式内同档（`"0"` 假、`"0px"` 真）。
+> 两处接线：`build_view_content_with_persistent_inset` 头部**只登记门控、不重排**（防递归重建），
+> `callback_pump::run_round` 收尾 `sync_rail_visible_binding`（翻转即重排）；未用到该特性时靠 `HAS_RAIL_BINDING`
+> 原子护栏零成本早退。求值口径比绑定重放**严一档**：引用到既不可读为标量、也不在集合名单的字段 ⇒ 判为失败并
+> **冻结门控**（去重 warn），避免拼错字段名让 rail 凭空收起。删掉 DSL 那一行 ⇒ 条目摘除**并跨窗回收**该页的运行期
+> 覆盖，判定交还三层策略（否则「改了 .ui 也不生效」换个形态复发）。门禁：`cargo test -p huiyu-gui-core --lib` ⇒
+> **1011 passed / 0 failed / 4 ignored**（新增 `rail_visible_binding_flips_only_on_value_change` /
+> `rail_visible_row_count_and_comparison_forms_agree` / `rail_visible_eval_failure_freezes_the_gate` /
+> `rail_visible_wiring_is_inert_without_declaration` / `rail_visible_binding_declaration_roundtrip_reclaims_runtime_override`）；
+> `cargo test -p huiyu-gui-ui --lib` ⇒ 127 passed（新增 `truth_of_text_shares_the_expression_gradation`）；
+> `cargo check --workspace --all-targets` 零 error 零 warning。文档见 `documents/container.md`（新增
+> 「常驻层显隐绑定（rail-visible）」小节）、`application.md` §2.2（⓪ 层两个写入者）、`binding_expression.md` §3·§9；
+> `rail-visible` 由 locate / `WindowConfig` 泛化消费，依 flex-wrap 先例**不进** catalog `ATTRS` / `UNIVERSAL_ATTRS`。
+> 无头判据钉的是「门控翻转 + 重排被发起」；真机手感已于 **2026-11-20 走查通过**（ecg-mis `case_manage.ui` 声明
+> `rail-visible: {{case_rows}}`，像素三态读数：显示态 band 0.86 / 末条蓝行 48 / 内容首行 y=50，收起态 band 0.00 /
+> 内容首行 y=0，12 次翻转零漂移、同帧双判据 8/8 无撕裂帧、rail 带下方死带 0px、单帧成本 18ms 与 30-50ms），
+> 读数与结论见 `advice-finished.md` §43 修复进展第 8 项，工装为 `scripts/verify_rail_visible.ps1`。
 > **回调可中断性批次（M81–M86）**（P1–P3，**2026-11-18** 按用户「ABCD 都加入 roadmap 并开始」立项并当日起工 M81）：
 > M71/M72/M79 解决的是「停摆能不能被看见 / 能不能被打断」，本批次补的是**打断之后业务侧的协作面**：
 > A3 取消令牌对外 + A6/A7 停摆与 abort 钩子 + B1/B2 定点取消与丢弃回执 + B3–B5 主线程归因与阈值分级 +
@@ -1034,158 +1074,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
-## M79 · 在途 await 的抢占式取消（P1）——已交付（2026-11-18 门禁全过）
-
-> **触发来源**：advice §37 建议 3（2026-11-18 关账时按「不自愈边界」登记的那一条）；
-> 用户 2026-11-18「两个遗留都解决」⇒ 正式立项。
-> **一句话目标**：把「看门狗只能报警、卡死的回调只能等重启」补成「判死即可打断在途 await，
-> 任务在下一个让出点返回、在途标记回收、视图恢复可点」。
-> **优先级依据**：P1 —— 不新增能力面，但把 M71/M72 已建的诊断链补上最后一环（诊断 → 止损）；
-> 改动集中在 `callback_pump` 一处，不动泵与派发主结构。
->
-> **现状核实（2026-11-18，源码为准）**
-> - **已有**（M72·P2）：`State.cancels: HashMap<ViewId, Arc<AtomicBool>>`、`cancel_token_in`（提交时建令牌）、
->   `cancel_all_best_effort`（看门狗置位）、`take_next_in` 的取消分支（清队列 + 在途 + 探针 + 令牌）。
-> - **缺口**：取消检查只在「一轮跑完后」的 `take_next_in` 处 ⇒ 任务 parked 在**不再被 poll 的 await** 里
->   时永远回不到那个检查点（正是 §37 缺口 3 的死法）；且 `AtomicBool` 置位**没有任何唤醒**——
->   任务不会被调度回来，令牌形同虚设。`run_view_queue`（`callback_pump.rs:963`）是裸
->   `while { run_round().await }`，无 `select!`。
-> - 取消动作**默认关**（`HYGUI_CB_CANCEL_ON_STALL` 缺省 false），因为缺唤醒时它本来就没用。
-
-**交付项**
-
-- [x] **G1 可唤醒的取消令牌**：`CancelToken { flag: AtomicBool, notify: tokio::sync::Notify }`；
-  `cancel()` = 置位 + `notify_one()`（permit 语义：置位发生在 `notified()` 注册之前也不丢唤醒）。
-  替换现有 `Arc<AtomicBool>`，`cancel_token_in` 签名随动。
-- [x] **G2 每轮 select!**：`run_view_queue` 把 `run_round(...)` 与 `token.cancelled()` 做 `tokio::select!`；
-  取消胜出 ⇒ 丢弃该轮 future（回调体在 await 点被 drop），走取消收尾。
-- [x] **G3 取消收尾**：抽出 `purge_cancelled_in(st, view_id)`（清 queues / inflight / probes / cancels，
-  幂等）；取消后**不**补排水（队列已清），并打一条
-  `perf|callback.cancel|<held_us>|view=…;handler=…;phase=cancelled;was=…;rounds=…;queued=…;held=…ms`
-  （warn，`was=` 记停在哪一段、`held=` 记这轮已跑多久、`queued=` 记被丢弃的积压条数）。
-- [x] **G4 `Phase::Cancelled`**（日志契约 `phase=cancelled`），同步 `documents/background_task.md`
-  与 `scripts/verify_callback_stall.ps1` 的快照 grep 口径。
-- [x] **G5 看门狗策略**：判死（心跳静止 ≥ `HYGUI_CB_DEADLOCK_MS`）**即**取消，不再要求 opt-in；
-  `HYGUI_CB_CANCEL_ON_STALL=0` 可关（保留旧的「只报警」行为）。未判死时绝不取消 ⇒ 正常慢回调零影响。
-- [x] **G6 夹具与门禁**：`callback_stress` 新增 `⑭ 永不返回的 await`（handler `cb_never`）；
-  新增临时取证脚本 `scripts/verify_cb_cancel.ps1`（**不入版本库**，验完即删）——`cb-hang` + `HYGUI_CB_DEADLOCK_MS=1500` 起 example → 点 ⑭ →
-  断言出现 `callback.deadlock` → `callback.cancel` → 再点 ① 出结果；`-Reverse` 腿
-  （`HYGUI_CB_CANCEL_ON_STALL=0`）是反向对照。
-  **落地时的口径修正（重要）**：夹具**不能只** `future::pending()` —— 看门狗判死看的是 `HEARTBEAT` 静止，
-  而本页 `FrameAnimation` 每帧产生泵轮次，单纯 park 在 await 上心跳照跳、**永不判死**。故 `cb_never` 先
-  同步忙等 `NEVER_BLOCK_MS`（`cb-hang` 档 3000ms > 阈值 1500ms）把泵心跳按住、再 park —— 这恰好也是
-  「置位早于注册等待」这个 Notify permit 分支的真实触发形态。
-  **另一处修正（夹具安全性）**：`pending()` 只在 `cb-hang` 档用。默认档的判死阈值是
-  `stall_callback_ms() × 6` = 18s，1200ms 忙等永远等不到取消 ⇒ 若默认档仍 `pending()`，人手误点一下
-  就把整页永久弄死。故拆出 `NEVER_PARK_MS`：`cb-hang` 档为 0（真·永不返回），默认档 20s 有界占用、
-  到点自行返回。
-
-**验收判据**
-
-1. 点 ⑭ 后：`callback.deadlock`（看门狗）→ 紧随 `callback.cancel`（带 handler/phase/rounds/queued）→
-   该视图 `inflight` 被回收，再点 ① await 正常返回（不重启进程）。
-2. `HYGUI_CB_CANCEL_ON_STALL=0` ⇒ 行为与现状逐字一致（只告警、需重启），作为反向对照。
-3. 正常慢回调（① await 300ms / ② 忙等）**不被取消**：取消只在心跳静止 ≥ 阈值时触发。
-4. 取消后该视图队列归零，不出现 `InflightGuard` 的「未排空即退出」error 刷屏。
-5. `cargo test -p huiyu-gui-core --lib` 全绿（新增 `purge_cancelled_in` / 令牌置位-唤醒的纯函数单测）。
-6. 桌面复现通过；Web 无 OS 线程看门狗 ⇒ **结构性不可用**（如实登记，不接线）。
-
-**实测读数（2026-11-18，桌面 Windows / client 2160x1440 @dpi192 scale 2.00）**
-
-- 判据 1（forward，`scripts/verify_cb_cancel.ps1`）：`leg A cancel : view=3 handler=cb_never
-  phase=cancelled was=in-callback rounds=0 queued=0 held=3001ms`（上一轮同形读数为 `held=3005ms`）；日志原文
-  `perf|callback.cancel|~3000000|view=3;handler=cb_never;phase=cancelled;was=in-callback;rounds=0;queued=0;held=3000ms`，
-  前一行看门狗 `callback.deadlock: … 已取消 1 个视图的在途回调`。
-- 判据 1（恢复）：`leg B click : cb_await ran after the cancel` ⇒ `leg B recovered: yes`（不重启进程）。
-- 判据 1（第二条 oracle）：`leg B on_tick : 43 round(s) in 1.2s`（同一视图 FIFO 仍在跑）；反向腿同口径为
-  `0 round(s)`——两档有区分度，这一条现在能真正区分「活」与「僵死」。
-- **取证口径修正（重要）**：`leg B` 原本在裸 `sleep` 后直接取 `Take-Since`，而该函数只读**已拉进池子**的行
-  ⇒ 计数恒为 0（首轮因此误报 `NO - view stayed wedged`）。补一行 `Collect-New` 后为 43。同一个坑在 M80 的
-  leg B 更危险（控制腿恒 0 = 永远不会失败的假绿），已一并修。
-- 判据 4：`leg A leak : 0 guard error line(s) mentioning cb_never`（purge 后无 `InflightGuard` 误报）。
-- 判据 2（`-Reverse`）：`deadlock present` / `no perf|callback.cancel line` / `cb_await` 四次点击全未出现 ⇒
-  `RESULT: PASS - report-only path reproduced`（即 M72 前的「只报警、要重启」形态）。
-- 判据 3：标定期内反复点 ① 的 `cb_await`（阈值同为 1500ms）**从未**被取消 —— 取消只在心跳静止时触发。
-- 判据 5：`cargo test -p huiyu-gui-core --lib` ⇒ `953 passed; 0 failed; 4 ignored`；
-  `cargo check --workspace --all-targets` ⇒ 完成，无 error、无 warning。
-- 报告落盘：`target/m79/cancel_forward_report.txt` / `target/m79/cancel_reverse_report.txt`；
-  原始日志 `target/m79/cancel_{forward,reverse}.log`。
-- **两只脚本是临时取证产物**（用户 2026-11-18 定调）：`verify_cb_cancel.ps1` / `verify_rebuild_resync.ps1`
-  一律**不入版本库、验完即清理**，`.gitignore` 的 `*.ps1` 因此保持不动；本文只保留命令形状与读数，
-  不把脚本当常驻门禁引用。
-
-**边界与不做**：同步死循环仍取消不了（只能 `HYGUI_CB_WATCHDOG_ABORT` 或外部重启）；
-取消会丢弃正在写的半成品状态，业务需自行幂等；不做「取消后自动重试」；不做跨视图级联取消；
-不做「取消即回滚模型」（没有事务语义）。
-Web 无 OS 线程看门狗 ⇒ 本项**结构性不可用**（如实登记，未接线）。
-
----
-
-## M80 · 整树重建回注的锁竞争兜底（P1）——已交付（2026-11-18 门禁全过）
-
-> **触发来源**：advice §38 第 4 项（2026-11-18 遗留：Select 展开 `options_count=0`，面板空）；
-> 用户 2026-11-18「两个遗留都解决」⇒ 正式立项。
-> **一句话目标**：整树重建（resize / 热重载 / 最大化）时若视图锁正好被在途回调持着，
-> 「回注被静默跳过」这条静默丢态路径要变成「登记延后 + 泵下一轮补做」。
-> **优先级依据**：P1 —— 属静默丢数据（下拉空面板、`{{}}` 属性回退初值），且修复面只有一处判定。
->
-> **现状核实（2026-11-18，源码为准）**
-> - **已闭环的一半**：`set_select_options` 早已改走 `with_inner_widget_mut` 全递归寻址（M51·H11），
->   Tab 页内 Select 有单测 `tab_page_select_receives_options` 覆盖；重建后另有 M78·H40 的
->   「从 `view_ref` 回读 options」一条。⇒「options 送不进嵌套件」不复存在。
-> - **真缺口**：`build_widgets_for_view_sync`（`widget_factory.rs`）的回注段两处
->   `view_ref.try_lock()`（数据/options 回读 ≈L3467、`{{}}` 属性绑定重放 ≈L3548）**失败即整段静默跳过**——
->   无日志、无补做。而回调任务在**整轮内跨 await** 持着 `view_ref` ⇒ resize / 热重载撞上在途慢回调，
->   就是「新树 options 恒 0、属性停回初值」，且此后没有任何路径再同步一次。
->   这正是 advice §38 记的「重建后 sync 不再重跑」。
-> - 旁证：`Saving 0 select options before rebuild` 只说明「快照扫不到」，真正丢数据的是回读段被跳过。
-
-**交付项**
-
-- [x] **H1 失败即登记延后**：两处 `try_lock` 失败 ⇒ `deferred = true`；出 `VIEW_REGISTRY` 写锁后调
-  `Self::request_data_sync(view_id)`（投 `UiMessage::SyncViewData`，泵下一轮补做，幂等）。
-- [x] **H2 可观测**：`tracing::debug!("rebuild.resync_deferred: view=… 的视图锁被在途回调持有，数据/属性回注延后一轮补做")`，
-  并在 `HYGUI_PERF=1` 下打一条 `perf|rebuild.deferred|0|view=…;cause=view-ref-busy`
-  （第 2 段固定 `0`＝本次未花在等锁上的时间，绝不能阻塞去等锁；原因收在末尾 `cause=` 里，便于以后加第二类原因）。
-- [x] **H3 幂等性核对**：`SyncViewData` 处理臂本就是「数据回灌 + 属性绑定 + 布局绑定」三步，
-  重复执行有 memo 去重 ⇒ 不变更语义、不重复标脏。
-- [x] **H4 门禁**：单测 `rebuild_resync_tests::resync_lock_try_never_awaits_and_reports_busy` 钉判定内核
-  （锁被持有 ⇒ `try_lock` 立刻返回 busy 且**绝不 await**）；端到端用临时脚本 `scripts/verify_rebuild_resync.ps1`
-  （**不入库**，验完即删；点 ① await 的同时脚本驱动 resize，最多 6 轮、奇偶交替两种交错），断言
-  `perf|rebuild.deferred|…;cause=view-ref-busy` 与 `rebuild.resync_deferred` 成对出现，且空闲 resize 恒静默。
-  **边界（如实登记）**：本页无 `options:` 绑定 ⇒ 脚本不断言下游 `Synced options for field=…`。
-  M80 的新可观测面就是「登记延后 + 重新请求」这一对；真正的回灌走既有 `sync_view_data_inner`（无新路径），
-  Select 具体结果由框架单测与 roadmap 里那次 `ac/select` 人工走查覆盖。
-
-**验收判据**
-
-1. 慢回调在途时 resize：日志出现 `rebuild.resync_deferred`，随后出现该字段的 RE-SYNC 成功行；
-   点开下拉 `options_count > 0`（面板不再空）。
-2. 无锁竞争（常态）时零额外开销：`deferred` 恒 false，`UiMessage::SyncViewData` 计数不变。
-3. 连点 ④ + 反复 resize 20 次：`order_text` 仍为 1,2,3,…（不引入重复回灌导致的乱序/重入）。
-4. `cargo test -p huiyu-gui-core --lib` 全绿；`cargo check --workspace` 无 error 无 warning。
-5. advice §38 第 4 项可转 `[x]`（取证读数回写台账）。
-
-**实测读数（2026-11-18，同 M79 环境）**
-
-- 判据 1：leg A 第 3 次尝试命中（前两次 resize 与 300ms 回调没重叠上，`deferred=no` 属正常空振；脚本
-  最多 6 轮且两种交错都覆盖）——
-  `perf|rebuild.deferred|0|view=3;cause=view-ref-busy`，紧随
-  `DEBUG huiyu_gui_core::ui::widget_factory: rebuild.resync_deferred: view=3 的视图锁被在途回调持有，数据/属性回注延后一轮补做`。
-- 判据 2：`leg B idle resizes: 0 deferred line(s)`。这条现在是**真判据**：同一窗口内日志确有 6 次
-  `Saving 0 select states … before ...`（即 6 次重建真发生了），丢开「重建没跑」这个可能。
-  首版脚本在这里也漏了 `Collect-New`，计数据恒 0 ⇒ 控制腿永远不会失败（假绿）；已修并重跑。
-- 判据 4：单测通过；套件 `953 passed; 0 failed; 4 ignored`；`cargo check --workspace --all-targets` 无 error 无 warning。
-- 判据 3：本轮**未单独取数**（连点 ④ + 20 次 resize 的 `order_text` 顺序）—— `SyncViewData` 处理臂本就
-  幂等（M42 口径未动），门禁的 6 轮反复回注已覆盖「反复补做不重复标脏」的路径；要硬门槛时再补一条脚本腿。
-- 报告落盘：`target/m80/resync_report.txt`；原始日志 `target/m80/resync.log`。
-
-**边界与不做**：不做「阻塞等锁」（会把 resize 变成第二个停摆源）；不做跨视图批量补做
-（每视图各自 `request_data_sync`）；不在本项内改 options 的回灌时机/节流策略（M42 口径不动）。
-
----
-
-## 回调可中断性批次（M81–M86）—— 2026-11-18 登记，M81–M85 已交付（M81 余项 G4–G6 同日收尾），M86 待复测
+## 回调可中断性批次（M81–M86）—— 2026-11-18 登记；M81/M82/M83/M85 已关闭并整章归档（2026-11-20 归档巡检），M84 `[~]` 余项与 M86 复测留在本文件
 
 > **触发来源**：用户 2026-11-18「不考虑脚本的问题，只说框架能力的问题，停摆问题的遗留项目」盘点
 > ⇒ 同日「ABCD 都加入 roadmap 并开始」。四组按主题归并成 6 个里程碑，字母编号保留在各条正文里便于对账：
@@ -1215,148 +1104,6 @@ Web 无 OS 线程看门狗 ⇒ 本项**结构性不可用**（如实登记，未
 | C3 | 业务不知道被打断在哪一步 | `PurgeInfo` 只进日志 |
 | D1 | Android / iOS 未复测取消 | M79 章「实测读数」 |
 | D2 | 渲染卡死未实测 | 现有夹具全是回调卡死 |
-
----
-
-## M81 · 回调取消的对外暴露（A3 + A5 + C1 + C3）（P1）—— G1–G6 已交付（2026-11-18，端到端复测归 M86·P3）
-
-> **触发来源**：本批次 A3/C1/C3/A5（用户点名 2026-11-18）。
-> **一句话目标**：把「视图的取消令牌」从框架私有变成**回调体能拿到、能等、能挂清理回调**的公开句柄，
-> 使业务从「事后被告知要幂等」变成「当场就能收尾」。
-> **优先级依据**：P1 —— 其余五条（M82 钩子、M83 回执、M84 归因）都要靠这个句柄才拿得到上下文。
-
-**交付项**
-
-- [x] **G1 公开句柄**：`CancelHandle`（`view_id()` / `is_cancelled()` / `cancelled().await`）公开到
-  `huiyu_gui_core::app::cancellation`。内部复用 M79 的 `CancelToken`（同一个 `Arc`），不新建第二条取消链。
-- [x] **G2 回调体内可取**：`current_cancel_handle() -> Option<CancelHandle>`；落点是用 `task_local!` 的
-  `CALLBACK_CANCEL` 只包住 `WidgetFactory::invoke_callback` 那一下，**不覆盖收尾三段**（否则框架收尾也会被
-  当成「业务在协作」）。不在回调内（泵侧 / 后台线程 / 单测）返回 `None`，不 panic。
-- [x] **G3 取消时清理钩子**：`CancelScope::new(f)` —— 被 drop 时若令牌已置位就执行 `f`，正常返回则静默；
-  `disarm()` 可显式放弃。这是 C1「无回滚」在框架侧能给的最小答案：**回滚点交给业务，框架只负责确保它被调到**。
-- [x] **G4 超时预算（A5）**：`CancelScope::deadline(ms)` —— 到点置位令牌，本轮在下一个让出点被丢弃；
-  正常结束时 disarm，避免误伤下一轮（令牌按视图复用，必须用共享 disarm 标志）。
-  **与原文的三处落法差别（已定，不是偏差扩大）**：① 预算用**一颗 `AtomicU64` 绝对到点时刻**（`0` = 未挂），
-  撤预算走**按值 CAS**而非布尔标志位——标志位表达不了「这条是谁挂的」，嵌套 scope 与下一轮会互相误摘；
-  ② 到点**不新建第二条抢占链**，而是折算成一次真实 `cancel()`，于是 `Drop` / `is_cancelled()` / 泵的
-  `select!` 三侧读到同一个事实；③ `arm_deadline` 必须 `notify_one()`——等待侧可能已经 park 在纯
-  `notified()` 上（它开始等时预算还没挂），不叫醒就只能等回调体自己下一次让出。
-- [x] **G5 取消现场回传（C3）**：句柄上暴露 `last_cancel()` / `last_phase()` / `rounds()`。原文的
-  「先把它从只写日志改成同时写一份到视图槽，与 M83 的回执队列合并实现」按**后半句**落地：
-  **不另建 per-view 存储**（那要多一套 cap 与淘汰策略），句柄按 `view_id` **peek** M83 那条
-  `CancelReport` 队列的最近一条。代价如实登记：与 `take_cancel_reports` 是同一份数据的两个消费口，
-  业务把线索 drain 走之后句柄侧就读不到那条现场（框架不为此留影子副本，见 G5 两条门禁）。
-- [x] **G6 文档与演示**：`background_task.md` 增「回调内的协作式取消（M81）」章（四件套 + 与看门狗档的分工 +
-  边界 + 门禁/取证口径表）；示例页新增按钮 ⑰ `cb_cancel_scope`（挂 300ms 预算去 await 2s ⇒ 本轮被丢弃、
-  `CancelScope` 写审计行、下一轮用 `last_phase()/rounds()` 回读现场）。
-  **与原文的措辞差别**：原文写「取消时写审计 / 释放句柄」，「释放句柄」这个动作在实现里不存在
-  （`CancelHandle` 是每次 `current_cancel_handle()` 现取的视图，没有可释放的东西）；能释放的是**清理与预算**，
-  故演示按 `CancelScope::disarm()` / Drop 撤预算那条真实语义落地。
-
-**当前落点（2026-11-18 G1–G6 已交付）**
-
-| 项 | 落点 | 门禁 |
-| --- | --- | --- |
-| G1 句柄 | `app/callback_pump.rs` 的 `CancelHandle`，经 `app/cancellation.rs` re-export 到 `pub` | `cancel_handle_exists_only_inside_the_callback_scope_and_shares_the_token`（含 `Arc::ptr_eq` 与置位后 `cancelled()` 立即就绪） |
-| G2 作用域 | `CALLBACK_CANCEL` task_local 只包 `invoke_callback`；串行兜底 `run_one` 显式传 `None`（那条路没人能取消它，给假句柄就是误导） | 同上 + 泵侧与后台线程两个入口均断言 `None` |
-| G3 清理 | `CancelScope`（`Drop` 中判令牌 + `disarm()` 取走闭包） | `cancel_scope_fires_cleanup_only_when_cancelled_and_disarm_opts_out`（正常返回 / 已取消 / disarm / 作用域外四态） |
-| G4 预算载体 | `CancelToken.deadline_ms: AtomicU64`（**绝对** ms since `BUDGET_START`，`0` = 未挂）+ `wait_cancelled` 的定时分支（未挂走纯 `notified()`，已挂走 `select!{notified, sleep_ms(剩余)}`，到点折算成 `cancel()`） | `cancel_scope_deadline_voids_the_round_at_the_next_yield_point`（复刻 `run_view_queue` 的竞速形状：取消分支胜出 / 未跑到末尾 / 清理执行 / 标志位置位 / 预算归零 / `held < 1500ms`） |
-| G4 登记与收摊 | `CancelScope::deadline(ms)`（只挂预算）/ `arm_deadline(ms)`（替换=先按值撤旧再挂新；已置位返回 `false` 不静默接受）；`Drop` 末尾按值 CAS 撤预算 | `cancel_scope_deadline_is_withdrawn_on_normal_completion_and_only_by_value`（正常走完撤干净 / 值不匹配不误摘别人的 / 已取消接不上且不留值） |
-| G5 现场回传 | `CancelHandle::last_cancel()` / `last_phase()` / `rounds()` ← 纯函数 `latest_report_in(&State, view_id)`（从队尾往前找本视图最近一条，**peek 不取走**） | `latest_cancel_scene_is_per_view_and_newest_wins`（纯函数侧：per-view 过滤、最近一条、不串台）+ `cancel_handle_reads_the_scene_back_from_the_shared_report_queue`（接线侧：peek 命中 → 再 peek 仍在 → 被 `take_cancel_reports` drain 后读不到；与既有 drain 测共用 `REPORT_QUEUE_TEST_LOCK` 串行闸） |
-| G6 | 文档 `documents/background_task.md`「回调内的协作式取消（M81）」章 + 门面 `app/cancellation.rs` 模块头清单与示例同步 + **对外口径 `ReadMe.md` §6.12.11② 补「业务自挂预算 + peek 现场」一条、⑥ 补 ⑰ 未上 Web 复点** + 夹具页按钮 ⑰ `cb_cancel_scope`（`#[state] audit: Arc<Mutex<Vec<String>>>` 承载审计行，因为清理闭包拿不到 `&mut self`） | `fixture_binds_all_callbacks_and_frame_tick`（挂载清单含 `cb_cancel_scope`）、`every_dsl_binding_names_a_real_field`、`state_field_is_invisible_to_binding_arms` |
-
-- 判据 4 读数：`cargo test -p huiyu-gui-core --lib` → **955 passed / 0 failed / 4 ignored**；
-  `cargo check --workspace --all-targets` → 无 error 无 warning。
-- **判据 4 读数（G4–G6 收尾，2026-11-18）**：`cargo test -p huiyu-gui-core --lib -- --test-threads=1` ⇒
-  **994 passed / 0 failed / 4 ignored**（990 + 本批 4 颗）；`cargo check --workspace --all-targets` ⇒ 无 error
-  无 warning（只有第三方 `block v0.1.6` 的 future-incompat 提示）；`cargo test -p huiyu-gui-example --lib callback_stress`
-  ⇒ 4 passed（夹具挂载清单已含 ⑰）。
-- **默认并行档的一条红（照登，且已证明与 M81 无关）**：`cargo test -p huiyu-gui-core --lib`（libtest 默认并行）
-  本机连续 4 次都是同一条红 —— `common::perf::tests::cpu_probe_distinguishes_wait_from_burn`
-  （`busy_cpu≈147–152ms`、`wait_cpu=161–347ms`、`scope=proc`）。它的判据前提是「等待窗口里没有别的线程在烧 CPU」，
-  而 macOS 的 CPU 口径是**进程级**，同批并行的其它测试线程会混进那 150ms。三条证据：① 该测单跑 3/3 绿；
-  ② `--test-threads=1` 下 994 全绿；③ 把本里程碑 4 条新用例 `--skip` 掉**照样红**。
-  故本批不动它的判据（改判据属另一件事），登记为**环境相关波动项**：要稳定读数请按串行口径跑。
-- 仍归 M86·P3 的端到端腿：预算到点在**真泵 + 真视图**上的时序（单测只复刻竞速形状，不持真实 `view_ref`）、
-  以及 ⑰ 在 Web/Android/iOS 上的可点性（Web 端夹具页 ⑭⑮⑯ 本就不渲染，⑰ 同形，无入口可点）。
-- 判据 1 的「看门狗判死 → 句柄感知与清理都在本轮 future 被 drop 之前完成」属端到端时序，单测只钉住
-  它的两半（置位即 `cancelled()` 就绪、取消时 `Drop` 触发且至多一次），真实泵上的先后留 M86·P3 复测取证。
-- 判据 3（Web）目前只到同源编译（`platform-web` 在 workspace check 内通过），浏览器实测同样并入 M86·P3。
-
-**验收判据**
-
-1. 看门狗判死 → 回调体内 `handle.cancelled().await` 与 `CancelScope` 清理**都**在任务被 drop 之前完成
-   （日志先后可验）；反向对照（不取消）时 `CancelScope` 不得执行。
-2. 不在回调内调 `current_cancel_handle()` ⇒ `None`（泵侧、后台线程两个入口各一条单测）。
-3. Web 端同源可用（`task_local!` 在 wasm 走 `thread_local` 实现，§6.12 已核）；无取消来源时句柄恒 `false`。
-4. `cargo test -p huiyu-gui-core --lib` 全绿；`cargo check --workspace --all-targets` 无 error 无 warning。
-
-**边界与不做**：不做框架级模型快照回滚（C1 只提供「清理点」）；不做自动重试/重放（C2 登记不做，
-取消后的补偿由业务在 G3 的闭包里做）；不新增事件类型（回执走 M83 的队列，不走 `@xxx` 回调）。
-
----
-
-## M82 · 停摆的应用层钩子与 abort 前钩子（A6 + A7）（P1）—— 接口已交付（端到端复测并入 M86·P3）
-
-> **一句话目标**：判死 / 取消 / abort 三档都能回调到应用层（带快照），使应用能弹「操作超时」、上报监控、
-> 或在 abort 前把现场落盘上传。
-> **优先级依据**：P1 —— 框架侧已有 `StallSnapshot` 数据（`PurgeInfo` + dump），只缺一个出口；
-> 且 abort 前钩子做不到时，`HYGUI_CB_WATCHDOG_ABORT` 永远只能当「外部守护收尸」用。
-
-- [x] **H1 `set_stall_hook`**（native）：`fn(&StallEvent)`。钩子在**看门狗线程**上调用，模块头写明「不得取 `STATE` / 窗口锁 / 不得 await」。
-- [x] **H2 abort 前钩子**：`set_pre_abort_hook(f)`，在 `std::process::abort()` 前同步执行，带**硬预算**
-  （缺省 500ms，`HYGUI_CB_PRE_ABORT_MS` 可调，超时仍然 abort），避免钩子把「快速失败」变成「永久卡住」。
-- [x] **H3 默认零成本**：未注册钩子时不额外分配、不改变现有日志与工件。
-
-**当前落点（2026-11-18 H1–H3 已交付）**
-
-| 项 | 落点 | 门禁 |
-| --- | --- | --- |
-| H1 事件 | `app/stall_hook.rs`：`StallKind` / `StallView` / `StallEvent` + `set_stall_hook` / `clear_stall_hook` | `stall_hook_receives_the_exact_snapshot_once_per_event` |
-| H1 数据源 | `callback_pump::stalled_heads()`（复用 `try_state`，不写 `warned`，不卡阈值） | `stalled_heads_mirror_probes_without_touching_the_warn_cooldown` |
-| H1 接线 | `watchdog`：取消 → 快照 + dump + 工件 → `emit(deadlock)` → （若 abort）`emit(aborted)` → `run_pre_abort()` → `abort()` | —（只读接线，端到端归 M86·P3） |
-| H2 | `run_pre_abort_budgeted`：钩子跑在 `huiyu-pre-abort` 临时线程，`recv_timeout(预算)`；起不来线程时退化为同步执行，不静默跳过 | `pre_abort_hook_runs_at_most_once_within_budget` |
-| 容错 | `emit` 里的 panic 被 `catch_unwind` 拦下（判据 ②） | `stall_hook_panic_never_escapes_emit` |
-
-- **与原文的一处偏差（已定）**：`StallEvent` 用 `views: Vec<StallView>` + `primary()` 而非单套扁平字段。
-  理由：现场就是「跨视图同灭」，只给一个视图会把「几个视图卡在同一 phase」这条事后无法重建的线索丢掉；
-  `primary()` 仍提供「停留最久的那条」这个单视图入口，字段名与日志逐字对应。
-- `StallKind::Cancelled` 已定义但**当前无产生者**（定点取消的回执在 M83）。
-- 判据 ④ 读数：`cargo test -p huiyu-gui-core --lib` → **959 passed / 0 failed / 4 ignored**（M81 的 955 + 4 条新钩子用例）；
-  `cargo check --workspace --all-targets` → 无 error 无 warning。
-- 未覆盖（如实登记）：真实判死/abort 的端到端时序（钩子确实在看门狗线程上、abort 前返回）需 `HYGUI_CB_WATCHDOG_ABORT`
-  实跑一次，归 M86·P3；wasm 侧无看门狗、也就无事件产生（`emit`/`run_pre_abort` 仅 native 编译）。
-
----
-
-## M83 · 定点取消与丢弃回执（B1 + B2）（P2）—— 已交付（2026-11-18，端到端归 M86·P3）
-
-> **一句话目标**：取消能只打一个视图（而不是全量广播），且「被丢掉的 N 次点击」有一条可读的回执。
-> **优先级依据**：P2 —— 影响面取决于应用是否多视图并发，但 B2 是**静默丢数据**，必须在真业务接入前补上。
-
-- [x] **K1 定点取消**：`global_api::cancel_view_callbacks(view_id) -> usize`（置位 + `notify_one`），
-  看门狗改调「先找真停摆者（`phase=in-callback` 且 `held` 最长），命中则只取消它，未命中才回退全量」。
-- [x] **K2 丢弃回执**：`purge_cancelled_in` 把 `PurgeInfo` 同时写入视图级回执队列；
-  `global_api::take_cancel_reports() -> Vec<CancelReport>` 供业务补偿（含 `queued` 条数与 `handler`）。
-- [x] **K3 队列上限不变**：回执队列同样有上限（缺省 32/进程），溢出只计数不堆积。
-
-**当前落点（2026-11-18 K1–K3 已交付）**
-
-| 项 | 落点 | 门禁 |
-| --- | --- | --- |
-| K1 定点取消 | `callback_pump::cancel_view_callbacks(view_id)`（置位 + `notify_one`，只动该视图）+ `global_api` 门面 | `targeted_cancel_only_hits_the_in_callback_view_and_falls_back_to_all` |
-| K1 看门狗接线 | `cancel_stalled_best_effort(&heads)`：**先取快照再判谁真停摆**（置位后探针会被回收，顺序反了就再也分不出停在哪）；未命中回退全量；`HYGUI_CB_CANCEL_ON_STALL=0` 退回只报警 | 同上（含回退腿） |
-| K2 回执 | `purge_cancelled_in` → `report_cancel` / `record_cancel_in` 写进进程级回执队列；`take_cancel_reports()` 取走，`cancel_reports_dropped()` 读溢出 | `cancel_reports_stop_at_the_cap_and_count_the_overflow`、`take_cancel_reports_drains_the_queue` |
-| K3 上限 | `CANCEL_REPORT_CAP = 32`：溢出丢最旧、只累计计数（不堆积） | 同上 |
-
-- 判据读数：`cargo test -p huiyu-gui-core --lib` ⇒ **963 passed / 0 failed / 4 ignored**（M82 的 959 + K1/K2/K3 四颗）；
-  `cargo check --workspace --all-targets` 无 error 无 warning。
-- 回执字段与 `perf|callback.cancel` 那一行**同源**（`queued` 可与日志逐字对照）⇒ 判据 ② 由单测钉住。
-- 未覆盖（如实登记）：判据 ①「两个视图各有在途、只卡住一个 ⇒ 另一个不被取消」与判据 ③「连点 10 次再取消」的**真机点击时序**
-  未跑（无头环境），单测只钉住「判据函数挑谁 + 回执内容与上限」两半；端到端归 M86·P3。
-
-**验收判据**：① 两个视图各有在途回调、只卡住一个 ⇒ 另一个不被取消（与 M79 全量行为对照）；② 取消后
-`take_cancel_reports()` 至少一条且 `queued` 与日志一致；③ 连点 10 次再取消 ⇒ 回执 `queued=10`、下一次点击照常执行。
 
 ---
 
@@ -1414,46 +1161,6 @@ Web 无 OS 线程看门狗 ⇒ 本项**结构性不可用**（如实登记，未
 
 ---
 
-## M85 · 可取消的后台任务（A2）（P3）—— 已交付；⑯ 真机全套转正（2026-11-18）
-
-> **一句话目标**：`background_task::Task` 能被显式取消（置位 + 结果丢弃 + 回投一条 `Cancelled`），
-> 并如实登记「`spawn_blocking` 里的线程杀不掉」这条物理边界。
-> **优先级依据**：P3 —— 成本最高（要改任务状态机与回投语义），且业务目前可用「丢弃结果」绕过。
-
-- [x] **N1 `Task::cancel()`**：置位取消标志；任务体若支持协作则自行退出，否则跑完后结果被丢弃；
-  回投不再走 `TaskDone` 而是 `TaskCancelled`（复用同一 `skip_data_sync` 口径）。
-- [x] **N2 线程边界文档**：`run_blocking` 取消后阻塞线程仍会跑完（`spawn_blocking` 不可中断），
-  已写进 `background_task.md`，并在取消日志里注明 `thread_leaked=1`。
-- [x] **N3 不引入 panic 式中断**（`abort` 任务会破坏 `spawn_blocking` 池语义）。
-
-**当前落点（2026-11-18 N1–N3 已交付）**
-
-| 项 | 落点 | 门禁 |
-| --- | --- | --- |
-| N1 状态机 | `background_task`：`TaskOutcome::Cancelled`；`State.cancelled`（`CANCEL_TTL=600s` / `CANCEL_MAX=64`）；`Task::cancel` 做三件事——摘归属（含已算完未取的结果）、记标记、立刻回投 | `cancel_clears_owner_queue_and_pending_result`、`cancel_is_idempotent_and_leaks_no_slot` |
-| N1 回投 | `event.rs` 新增 `EventType::TaskCancelled` + `UiMessage::TaskCancelled`（**不入 `from_str`**，业务不写 `@task-cancelled`）；`dispatch(..., cancelled)` 选事件类型并跳过 `task.done_latency` | `take_reports_cancelled_for_the_cancel_event` |
-| N1 收尾 | `deliver` 用 `finish_in` 三分支（`Delivered` / `Cancelled` / `Orphan`）：取消与「无人认领」日志口径分开，避免正常取消淹没真异常 | `deliver_drops_the_result_of_a_cancelled_task`、`deliver_keeps_the_result_of_a_live_task` |
-| N1 门面 | `global_api::cancel_task(token) -> bool` | — |
-| N2 取证 | `task.cancel` 打点 + 两条 warn 均带 `thread_leaked=1`；`background_task.md` 新增「取消（M85）」整章（含物理边界与日志表） | — |
-| N3 | **未引入**任何 `abort` / panic 式中断；模块头点名理由 | — |
-| 夹具 | ⑯ `cb_task_cancel`：起 3s 自旋任务 → 300ms 后 `Task::cancel` → 断言 done 段只拿到 `Cancelled` | 真机读数见下（2026-11-18） |
-
-- 判据读数：`cargo test -p huiyu-gui-core --lib` ⇒ **971 passed / 0 failed / 4 ignored**（M84 的 966 + N1 五颗）；
-  `cargo check --workspace --all-targets` 零 error 零 warning。
-- 一处已修的自查缺陷：`prune_cancelled` 原先「先插标记再按 `CANCEL_MAX` 裁剪」⇒ 插完恰好越界一条。改为先理到
-  `CANCEL_MAX - 1` 再插；否则「已取消」标记的存活长度取决于插的时机，判据 ③ 会偶发失败。
-- **⑯ 桌面真机已取证（2026-11-18，debug + `cb-hang`，`scripts/` 外临时脚本按静态坐标点击、日志
-  `handler=` 反证落点）**：`Task::cancel(token=1) → true`；取消当时一条 warn（含 `thread_leaked=1`），
-  后台段跑完再一条 warn（结果丢弃）；`perf|task.cancel` 打点、`pump.lag|msg=TaskCancelled` 回投、done 段
-  收到 `TaskOutcome::Cancelled`（`cb=5us`，无 `TaskDone`），视图此后照常可点；⑯ 不压住下方控件、
-  静态坐标点击有效。**N1–N3 端到端转正**。
-- 剩余未覆盖（如实登记）：Web / 无 TaskOps 的「取消恒 `false` + done 拿到 `Done`」仍只有单测与同源编译——
-  Web 端夹具页 ⑭⑮⑯ 三颗按钮实测**不渲染**（见 M86·P3 与 ReadMe §6.12.11⑥），无入口可点。
-
-**验收判据**：① 取消后 `TaskDone` 不再派发；② 取消一个已完成的 Task ⇒ 幂等无副作用；③ 取消 N 次无槽位泄漏。
-
----
-
 ## M86 · 物理边界登记与跨端复测（A1 + A4 + C2 + D1 + D2）（P3）—— P1/P2 已交付，P3 待复测（2026-11-18）
 
 > **一句话目标**：把「做不到的」写清楚、把「没验的」验掉，避免后续再当缺口反复盘点。
@@ -1486,28 +1193,18 @@ Web 无 OS 线程看门狗 ⇒ 本项**结构性不可用**（如实登记，未
 
 ---
 
-## M71 · 回调停摆自检与在途兜底（P1）——已关闭（2026-11-18 全平台复测全过）
-
-> **整章已归档** → **[RoadmapFinished · M71](RoadmapFinished.md#m71--回调停摆自检与在途兜底p1已关闭2026-11-18-全平台复测全过)**。
-> 一句话：阶段探针 / 停摆自检 / 在途兜底 / 泵尾让出四件交付；2026-11-18 桌面 + Android + Web 复测均无停摆，
-> iOS 仅打包未运行（边界，见归档「边界与不做」）。
-
----
-
-## M72 · 回调阻塞根治（P1）——已关闭（2026-11-18 三端复测全过）
-
-> **整章已归档** → **[RoadmapFinished · M72](RoadmapFinished.md#m72--回调阻塞根治p1已关闭2026-11-18-三端复测全过)**。
-> 一句话：G1–G6 全部交付（含 G5 `HYGUI_CALLBACK_GATE=fail` 硬门槛），验收判据 1–5 全过，三端复测无停摆。
-> 常驻门禁三件：`scripts/verify_callback_stall.ps1`（停摆五腿）/ `scripts/verify_cb_gate.ps1`（fail 档六腿）/
-> `scripts/verify_web_cb_hang.mjs`（Web A–E 腿）。
-
----
-
 ## 已关闭里程碑（指针）
 
 > 以下里程碑**已全部关闭**并交付完毕，完整记录归档于 [RoadmapFinished.md](RoadmapFinished.md)；
 > 各里程碑余项销项明细见 [2026-11-09 全量关闭记录](RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)。
+> M79–M85 六章为 **2026-11-20 归档巡检**移入（批内 M84 的 `[~]` 真机余项与 M86 复测仍留在本文件，见各章）。
 
+- **M85 · 可取消的后台任务（A2）（P3）** → [归档](RoadmapFinished.md#m85--可取消的后台任务a2p3-已关闭2026-11-18-交付)
+- **M83 · 定点取消与丢弃回执（B1+B2）（P2）** → [归档](RoadmapFinished.md#m83--定点取消与丢弃回执b1b2p2-已关闭2026-11-18-交付)
+- **M82 · 停摆的应用层钩子与 abort 前钩子（A6+A7）（P1）** → [归档](RoadmapFinished.md#m82--停摆的应用层钩子与-abort-前钩子a6a7p1-已关闭2026-11-18-交付)
+- **M81 · 回调取消的对外暴露（A3+A5+C1+C3）（P1）** → [归档](RoadmapFinished.md#m81--回调取消的对外暴露a3a5c1c3p1-已关闭2026-11-18-交付)
+- **M80 · 整树重建回注的锁竞争兜底（P1）** → [归档](RoadmapFinished.md#m80--整树重建回注的锁竞争兜底p1-已关闭2026-11-18-门禁全过)
+- **M79 · 在途 await 的抢占式取消（P1）** → [归档](RoadmapFinished.md#m79--在途-await-的抢占式取消p1-已关闭2026-11-18-门禁全过)
 - **M72 · 回调阻塞根治（P1）** → [归档](RoadmapFinished.md#m72--回调阻塞根治p1已关闭2026-11-18-三端复测全过)
 - **M71 · 回调停摆自检与在途兜底（P1）** → [归档](RoadmapFinished.md#m71--回调停摆自检与在途兜底p1已关闭2026-11-18-全平台复测全过)
 - **M38 · 渲染合成收尾（P2）** → [归档](RoadmapFinished.md#m38--渲染合成收尾p2已关闭2026-11-13)
@@ -1537,8 +1234,9 @@ Web 无 OS 线程看门狗 ⇒ 本项**结构性不可用**（如实登记，未
    只留指针；实现细节回写各组件文档（`huiyu-gui/documents/`）；
 2. 新增条目须注明触发来源（用户诉求/性能数据/平台政策）；
 3. 优先级可因需求调整，但调整时在本文件留一行原因；
-4. 里程碑整体关闭时**整章移入归档**（本文件留标题 + 指针一段，如 M5/M7/M10/M11/M12/M13/M14/M17/M18），
-   便于溯源不断链；进行中里程碑的已完成部分同样归档，本文件只留未完成项
+4. 里程碑整体关闭时**整章移入归档**（正文区不留指针段，一律只在文末「已关闭里程碑（指针）」
+   清单登记一行链接，如 M5/M7/M10/M11/M12/M13/M14/M17/M18/M71/M72/M79/M80/M81/M82/M83/M85，
+   归档章首保留回指该清单的反向链接，溯源不断链）；进行中里程碑的已完成部分同样归档，本文件只留未完成项
    （**真机待验项一律留在本文件**，用「待实机确认」小节或 `[~]` 标注）；
 5. **状态标记口径**：`[ ]` 未做 · `[x]` 已交付（应尽快归档）· `[~]` 部分交付 / 环境阻塞 / 降级不做；
 6. 本文件与 RoadmapFinished 之间的双向指针使用标题锚点（`文件#小节锚点`），改名标题时须同步修正反向链接。

@@ -165,8 +165,10 @@ pub use crate::ui::persistent_layer::{Corner, LayerAnchor, LayerPass};
 /// 惰性构建（见 [`WidgetFactory::ensure_persistent_layer`]）。
 ///
 /// ⚠ **默认叠加面是「所有窗口 × 所有界面」**（M59·H19 把这条写死）：登记完成后，任何窗口的任何内容
-/// 界面都会叠上这条常驻层、内容沿停靠轴内缩。要关掉只有三条口（优先级由高到低）：
-/// - **页面自述（首选）**：该内容的 `.ui` 根写 `persistent-layer: none`（等价 `dialog: true`）——解析时
+/// 界面都会叠上这条常驻层、内容沿停靠轴内缩。要关掉只有四道口（优先级由高到低）：
+/// - **运行期按页即时显隐**：[`set_persistent_visible`]（M87·H43，advice §43）——唯一「调用即见效」
+///   的口，压过下面三层，按「窗 × 页」持久登记；
+/// - **页面自述（静态首选）**：该内容的 `.ui` 根写 `persistent-layer: none`（等价 `dialog: true`）——解析时
 ///   自动回报，**无需持有 window_id**，`navigate_to_view` 每次新建的对话框窗自动生效；
 /// - **运行期整窗**：[`set_persistent_retained_for_window`]（弹层窗 / 独立预览窗传 `false`）；
 /// - **运行期名单**：[`retain_persistent_on`] / [`exclude_persistent_on`]（进程级、逐字匹配，见下）。
@@ -266,6 +268,30 @@ pub fn clear_persistent_retention() {
 /// 与进程级 [`retain_persistent_on`] 是**覆盖**而非求交：该窗一旦登记，其判定不再看全局策略。
 pub fn set_persistent_retained_for_window(window: u64, retained: bool) {
     WidgetFactory::set_persistent_retained_for_window(window, retained)
+}
+
+/// **运行期按页即时显隐**常驻层（M87·H43，advice §43 建议 1）：在「`window` 窗 × 当前内容界面
+/// `view_id`」维度命令式收起（`false`）/ 展开（`true`）rail，**调用即见效**——内部登记运行期覆盖
+/// 后当场完成内容内缩重排（收起：回收铺满；展开：让位内缩）与全量渲染请求（清残影），
+/// 无需业务再触发导航 / resize。覆盖压过窗口级 / DSL / 进程级三层，按页持久（重新导航回该页
+/// 保持该态）；`window` 传 `None` 自动反查所在窗。转发
+/// [`WidgetFactory::set_persistent_visible`]，签名与回调示例见那里。示例：
+/// ```ignore
+/// #[callback]
+/// async fn nav_toggle_rail(&mut self, _event: &Event) {
+///     let w = global_api::get_current_window_id();
+///     let shown = global_api::is_persistent_retained_for_view(w, self.view_id);
+///     global_api::set_persistent_visible(w, self.view_id, !shown).await;
+/// }
+/// ```
+pub async fn set_persistent_visible(window: Option<u64>, view_id: ViewId, visible: bool) -> bool {
+    WidgetFactory::set_persistent_visible(window, view_id, visible).await
+}
+
+/// 查询「`window` 窗 × 内容视图 `view_id`」此刻**生效**的常驻层显隐判定（四层短路后的结果，
+/// 与渲染叠加 / 内容内缩 / 事件收件三链路同一口径）。做「收起/展开」切换按钮的现值读取用。
+pub fn is_persistent_retained_for_view(window: Option<u64>, view_id: ViewId) -> bool {
+    WidgetFactory::is_persistent_retained_for_view(window, view_id)
 }
 
 /// **窗口级**白名单：`window` 里 rail 只在 `ui_names` 列出的内容界面显示（语义同

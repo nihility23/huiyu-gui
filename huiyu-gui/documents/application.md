@@ -75,17 +75,47 @@ WidgetFactory::exclude_persistent_on(&["ui/login"]);
 > 回归用例：`huiyu-gui-ui` 的 `tree::locate::tests::window_definition_ui_name_prefers_source_over_title`（生产端：盖印/回落），
 > `huiyu-gui-core` 的 `ui::persistent_layer::tests::startup_view_gate_addresses_content_by_source_ui_name`（消费端：名单按 `.ui` 路径命中启动页）。
 
-### 2.2 页面自述常驻层开关：门控从两层扩为三层（M59·H19）
+### 2.2 页面自述常驻层开关：门控两层 → 三层（M59·H19）→ 四层（M87·H43）→ 数据驱动（M89·H45）
 
 §2.1 把「名单写什么才能命中」钉对了，但没回答「谁来写这份名单」。常驻层登记后**默认对所有窗口、
-所有界面叠加**，关掉它只有三条口，分别对应 `ui::persistent_layer::is_retained_for(window, content_ui_name)`
-里按序短路的三层（前一层命中即返回，不再往下）：
+所有界面叠加**，关掉它只有四道口，分别对应 `ui::persistent_layer::is_retained_for(window, content_ui_name)`
+里按序短路的四层（前一层命中即返回，不再往下）：
 
 | 层 | 入口 | 作用域 | 何时用 |
 |----|------|--------|--------|
-| ① 窗口级 | `WidgetFactory::set_persistent_retained_for_window(window, bool)`、`retain/exclude_persistent_on_window` | 单个运行期窗口 | 弹层窗 / 独立预览窗整窗不要 rail（需持有 window_id） |
-| ② 界面级 DSL | 内容 `.ui` 根写 `persistent-layer: none`（别名 `dialog: true`） | 该 `.ui` 作为内容界面的一切窗口 | **首选**：对话框页自述「不要顶栏」，业务不必持 window_id |
+| ⓪ 运行期按页显隐 | `global_api::set_persistent_visible(window, view_id, visible).await`（M87·H43，advice §43）；同一层另有一个写入者 = DSL 绑定 `rail-visible: {{表达式}}`（M89·H45，见下文） | 单个运行期窗口 × 单个内容界面 | **唯一「调用即见效」的口**：回调里命令式收起 / 展开 rail，当场完成内容内缩重排 + 全量重绘（清残影）；现值读取 `global_api::is_persistent_retained_for_view` |
+| ① 窗口级 | `WidgetFactory::set_persistent_retained_for_window(window, bool)`、`retain/exclude_persistent_on_window` | 单个运行期窗口 | 弹层窗 / 独立预览窗整窗不要 rail（需持有 window_id）；**登记制**，下一次导航 / resize 生效 |
+| ② 界面级 DSL | 内容 `.ui` 根写 `persistent-layer: none`（别名 `dialog: true`） | 该 `.ui` 作为内容界面的一切窗口 | **静态首选**：对话框页自述「不要顶栏」，业务不必持 window_id |
 | ③ 进程级名单 | `WidgetFactory::retain_persistent_on` / `exclude_persistent_on` | 全进程所有窗口 | 批量页面集中管控；**逐字匹配 `.ui` 名、不带后缀**，漏写不报错 |
+
+```rust
+// 「收起 / 展开侧边导航」按钮（M87·H43）：回调里即时见效，无需再触发导航或 resize。
+#[callback]
+async fn nav_toggle_rail(&mut self, _event: &Event) {
+    let w = huiyu_gui_core::common::global_api::get_current_window_id();
+    let shown = huiyu_gui_core::common::global_api::is_persistent_retained_for_view(w, self.view_id);
+    huiyu_gui_core::common::global_api::set_persistent_visible(w, self.view_id, !shown).await;
+}
+```
+
+⓪ 层的覆盖按**内容界面 `ui_name`** 登记、随窗持久：重新导航回该页保持收起态；要交还①②③三层
+策略走 `persistent_layer::clear_runtime_visible` 摘除。窗口销毁时框架随窗自动回收（`destroy_window`）。
+隐藏态语义与「本窗不显示 rail」完全同口径：锚集为空 ⇒ 内容回收铺满整窗、rail 不吃鼠标、拦截型
+命中不吞点击，三个门控入口一并短路。
+
+⓪ 层有**两个写入者**，共用同一条「重排 + 全量重绘」落地通路，区别只在值从哪来：
+
+| 写入者 | 值从哪来 | 何时用 |
+|---|---|---|
+| `set_persistent_visible`（M87·H43，advice §43 建议 1） | 业务传参 | 收起/展开按钮这类**命令式**意图 |
+| DSL 绑定 `rail-visible: {{表达式}}`（M89·H45，建议 2） | 模型字段当前值 | 「有数据才显示常驻层」这类**数据驱动**判据 |
+
+绑定侧不需要业务写任何代码：每次导航 / resize 的内缩重排、以及每轮回调收尾各重求值一次，
+**值翻转**才登记覆盖并落地；同值幂等、绝不重复整树重建。写法、`Vec` 行数旁路、真值分级与
+「求值失败冻结门控」的边界见
+[Container · 常驻层显隐绑定](container.md)（门禁：`ui::widget_factory::rail_visible_tests`、
+`ui::persistent_layer::tests::rail_visible_binding_declaration_roundtrip_reclaims_runtime_override`）。
+两者并存时**最后写者胜**；绑定值没翻时不抢控制权（不会把手动收起的状态顶回去）。
 
 ```rust
 // 改造前（只能进应用装配期的名单，漏一个页就默默多一条顶栏）

@@ -16,7 +16,9 @@
 //! 停靠侧 `Left/Right/Top/Bottom` 均已接通「内容内缩 + 常驻层落位」布局；designer 当前仅用 `Left`
 //! （其余方位需配套朝向的 rail `.ui`：`Top/Bottom` 横条宜用 `HLayout` 且 `width: match_parent`）。
 //!
-//! 作域口径（三层，`is_retained_for` 按序短路）：保留门控由**运行期**与**声明期**两类口径合成——
+//! 作域口径（四层，`is_retained_for` 按序短路）：保留门控由**运行期**与**声明期**两类口径合成——
+//! 0. **运行期按页显隐** [`RUNTIME_VISIBILITY`]（命令式覆盖，[`set_runtime_visible`]，M87·H43；
+//!    由 `WidgetFactory::set_persistent_visible` 或 `rail-visible: {{表达式}}` 的绑定驱动写入，M89·H45）；
 //! 1. **窗口级** [`WINDOW_RETENTION`]（某窗做过窗口级登记则该窗整体改用其自身策略，[`set_retained_for_window`] 等）；
 //! 2. **界面级 DSL 声明** [`DSL_RETENTION`]（`.ui` 的 `Window` 根自写 `persistent-layer: none` / `dialog: true`，M59·H19）；
 //! 3. **进程级** [`RETENTION`]（应用装配期的名单，默认 `All` = 所有窗口、所有界面都叠）。
@@ -25,6 +27,7 @@
 //! [`WINDOW_RETENTION`] 头注的口径边界）。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 
 use once_cell::sync::Lazy;
@@ -860,22 +863,53 @@ static WINDOW_RETENTION: Lazy<RwLock<HashMap<u64, RetentionPolicy>>> = Lazy::new
 /// 声明由 DSL 解析路径自动回报（见 [`declare_dsl_retention`]），业务不需手写。
 static DSL_RETENTION: Lazy<RwLock<HashMap<String, bool>>> = Lazy::new(|| RwLock::new(HashMap::new()));
 
+/// **界面级显隐绑定声明**：内容 `ui_name` → `rail-visible` 的表达式原文（带 `{{}}`）。
+/// M89·H45（advice §43 建议 2）。
+///
+/// 与 [`DSL_RETENTION`] 同一回报点（[`declare_dsl_retention`]）、同一键口径（内容界面 `.ui` 名），
+/// 差别在**生效时机**：静态开关在建窗期一次定死，本表里的表达式要随模型反复重求值——「有没有
+/// 数据才显示常驻层」这类判据只能来自运行期。
+///
+/// ⚠ 本表**不参与** [`is_retained_for`] 的判定序。绑定不是第五层门控，而是**驱动**最上层
+/// [`RUNTIME_VISIBILITY`] 的一个写入者（由 core `WidgetFactory::apply_rail_visible_expr` 求值后
+/// 落值）。这样做的理由：① 判定序多一层 ⇒ 渲染/事件/内缩三处消费口每帧多一次表达式求值与克隆；
+/// ② 「值翻转才重排」的边沿语义必须落在一个有当前值的表上，否则无从比较；③ 建议 1 那条
+/// 「重排 + 全量重绘」的落地通路可以原样复用，不必再开第二条。
+static DSL_RAIL_BINDING: Lazy<RwLock<HashMap<String, String>>> = Lazy::new(|| RwLock::new(HashMap::new()));
+
+/// 本进程是否**出现过**任一 `rail-visible` 声明（M89·H45 的零成本护栏）。
+///
+/// 存在理由：求值链的两个接线点（内容内缩重排、回调收尾）每一轮都会跑到，而全仓绝大多数应用
+/// 一行 `rail-visible` 都没写——不该为此付「取 VIEW_REGISTRY 读锁 + 克隆 ui_name + 查表求值」的
+/// 代价。接线点先用本原子位短路，未用本特性时逐字回到改造前成本剖面。
+/// 只增不减是有意取舍：表被清空后多走一次查表不改变任何判定结果，而做成引用计数会引入
+/// 「最后一个持有者释放」的顺序问题，收益为零。
+static HAS_RAIL_BINDING: AtomicBool = AtomicBool::new(false);
+
 /// 由 DSL 解析路径回报一次某界面的常驻层声明（`parse_cache::parse_layout_cached` 在**解析与命中**
 /// 两条分支都调；M59·H19）。
 ///
 /// 只认**顶层 `Window` 根**上的声明；同一 `.ui` 里多个 `Window` 根时以**最后一条显式声明**为准
 ///（未写开关的根不抹掉已写的）。一个显式声明也没有 ⇒ **摘除**旧条目，使「删掉 DSL 那一行 +
 /// 热重载」能回到默认回落链（否则声明只增不减，改了 .ui 也不生效）。
+///
+/// M89·H45（advice §43 建议 2）：本函数**同时**回报 `rail-visible: {{表达式}}` 那张表
+/// （[`DSL_RAIL_BINDING`]）——两类声明同认「顶层 Window 根 + 最后一条显式」的口径，且解析路径
+/// 只有这一条，分两处回报必然漏一支。绑定条目被摘除时顺带回收该页各窗的运行期覆盖，
+/// 理由见函数体内注释。
 pub fn declare_dsl_retention(content_ui_name: &str, components: &[Component]) {
     if content_ui_name.is_empty() {
         // 无界面名（手拼的裸 DSL、测试内解析）⇒ 没有可登记的键，什么都不做
         return;
     }
-    let declared = components
+    // 一趟遍历同时取两类声明：分开扫等于把 DSL 树白走两遍，还要各调一次 `from_component`。
+    let configs: Vec<WindowConfig> = components
         .iter()
         .filter(|c| c.tag == "Window")
-        .filter_map(|c| WindowConfig::from_component(c).persistent_layer)
-        .next_back();
+        .map(WindowConfig::from_component)
+        .collect();
+    let declared = configs.iter().filter_map(|c| c.persistent_layer).next_back();
+    let bound = configs.iter().filter_map(|c| c.rail_visible.clone()).next_back();
     let mut table = DSL_RETENTION.write().unwrap_or_else(|p| p.into_inner());
     match declared {
         Some(retained) => {
@@ -883,6 +917,30 @@ pub fn declare_dsl_retention(content_ui_name: &str, components: &[Component]) {
         }
         None => {
             table.remove(content_ui_name);
+        }
+    }
+    drop(table);
+
+    // 显隐绑定声明（M89·H45）：入表即置起 [`HAS_RAIL_BINDING`]，摘除时把该页在各窗的运行期覆盖
+    // 一并收回。后一步是必需的——绑定曾写下的「收起」落在 [`RUNTIME_VISIBILITY`] 里，而静态声明
+    // 从不写那张表，所以「删掉一行 + 热重载回到默认」这条既有口径只有在这里才成立；
+    // 不做则删掉 `rail-visible` 后 rail 会永久停在最后一次求出的显隐态，交还不了三层策略。
+    // 先释放 DSL_RAIL_BINDING 再取 RUNTIME_VISIBILITY：本模块内所有路径都按这个顺序加锁。
+    let removed = {
+        let mut table = DSL_RAIL_BINDING.write().unwrap_or_else(|p| p.into_inner());
+        match bound {
+            Some(expr) => {
+                table.insert(content_ui_name.to_string(), expr);
+                HAS_RAIL_BINDING.store(true, Ordering::Relaxed);
+                false
+            }
+            None => table.remove(content_ui_name).is_some(),
+        }
+    };
+    if removed {
+        let mut visible = RUNTIME_VISIBILITY.write().unwrap_or_else(|p| p.into_inner());
+        for per_view in visible.values_mut() {
+            per_view.remove(content_ui_name);
         }
     }
 }
@@ -896,22 +954,79 @@ pub fn dsl_retention_of(content_ui_name: &str) -> Option<bool> {
         .copied()
 }
 
+/// 某界面声明的**常驻层显隐表达式**（`None` = 未声明）。M89·H45（advice §43 建议 2）。
+///
+/// 返回带 `{{}}` 的原文，交 core 唯一的绑定求值出口
+/// （[`WidgetFactory::apply_rail_visible_expr`](super::widget_factory::WidgetFactory::apply_rail_visible_expr)），
+/// 本模块**不求值**、也不该求值：求值要持视图锁，而这里是渲染/重排每轮都会路过的门控读侧。
+pub fn rail_visible_expr_of(content_ui_name: &str) -> Option<String> {
+    DSL_RAIL_BINDING
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(content_ui_name)
+        .cloned()
+}
+
+/// 本进程是否出现过任一 `rail-visible` 声明（接线点的**零成本短路**判据，口径见 [`HAS_RAIL_BINDING`]）。
+pub fn has_rail_binding() -> bool {
+    HAS_RAIL_BINDING.load(Ordering::Relaxed)
+}
+
+/// **运行期按页显隐覆盖表**：`window_id` →（内容 `ui_name` → 显/隐）。M87·H43（advice §43 建议 1）。
+///
+/// 存在理由：下面三层（[`WINDOW_RETENTION`] / [`DSL_RETENTION`] / [`RETENTION`]）全是**登记制**的
+/// 静态维度——改策略要等下一次导航 / resize / 整树重排才见效，且做不到「在当前页回调里
+/// 命令式地收起 / 展开常驻层」。本表由 [`WidgetFactory::set_persistent_visible`](super::widget_factory::WidgetFactory::set_persistent_visible)
+/// 写入并**当场**驱动「内缩重排 + 全量重绘」，在 [`is_retained_for`] 的短路序里排**最高优先**：
+/// 运行期显式意图 ＞ 窗口级策略 ＞ 界面级 DSL 声明 ＞ 进程级名单。
+///
+/// 键仍是内容界面的 `ui_name` 而非视图实例 id：重新导航回同一页**保持收起态**（随窗、按页持久，
+/// 符合「收起侧边导航」语义）。要交还三层策略请调 [`clear_runtime_visible`] 摘除条目。
+///
+/// 窗口 id 会被 OS 复用（同 [`WINDOW_RETENTION`] 的口径）：窗口销毁须 [`clear_runtime_visibility_for_window`]
+/// 整窗回收，框架已在 `Application::destroy_window` 里代为调用。
+/// 嵌套表（窗 → 页）保证渲染/事件每帧的该门控查询在**未命中覆盖时零 String 分配**（按 `&str` 查内层）。
+static RUNTIME_VISIBILITY: Lazy<RwLock<HashMap<u64, HashMap<String, bool>>>> = Lazy::new(|| RwLock::new(HashMap::new()));
+
 /// 清空**全部** DSL 声明（单测 / 全量重置用；下一次解析会重新回报）。
+///
+/// M89·H45：连带清空显隐绑定表 [`DSL_RAIL_BINDING`]——两张表同由 [`declare_dsl_retention`] 回报，
+/// 重置只清其一会让下一次解析「以为条目还在」而漏掉摘除分支（运行期覆盖的回收判据就是那次摘除）。
 pub fn clear_dsl_retention() {
     DSL_RETENTION.write().unwrap_or_else(|p| p.into_inner()).clear();
+    DSL_RAIL_BINDING.write().unwrap_or_else(|p| p.into_inner()).clear();
 }
 
 /// 内容界面 `content_ui_name` 是否应显示常驻层。
 ///
+/// 四层按序短路（M87·H43 起，前一层命中即返回，不再往下）：
+/// **运行期按页显隐 [`RUNTIME_VISIBILITY`] ＞ 窗口级 [`WINDOW_RETENTION`] ＞ 界面级 DSL 声明
+/// [`DSL_RETENTION`] ＞ 进程级名单 [`RETENTION`]**。
+///
 /// `window` 语义（三态，判据写死以免调用点靠猜）：
+/// - `Some(id)` 且该窗×该页在 [`RUNTIME_VISIBILITY`] 有登记 ⇒ 直接用该**显/隐**值（运行期命令式
+///   意图最高优先，压过下面三层；见 [`set_runtime_visible`]）；
 /// - `Some(id)` 且该窗在 [`WINDOW_RETENTION`] 有登记 ⇒ 用**该窗**策略（完全覆盖下面两层）；
 /// - `Some(id)` 但未登记 ⇒ 往下走界面级 DSL 声明（M59·H19）；
-/// - `None` ⇒ 「不限定/未知窗口」，同样不看窗口级。
+/// - `None` ⇒ 「不限定/未知窗口」，运行期覆盖与窗口级同样不看。
 ///
 /// `None` 这一档是刻意保留的**降级出口**：`update_region`/Repeater 展开等站点手上只有 `view_id`、
 /// 且可能正持有 `VIEW_REGISTRY` 锁，反查窗口须碰窗口表；那些场合拿不到窗口（或非桌面单窗
 /// 应用）时传 `None` 即可，行为与引入本特性前逐字节一致。
 pub fn is_retained_for(window: Option<u64>, content_ui_name: &str) -> bool {
+    // 运行期按页显隐覆盖（M87·H43，advice §43 建议 1）：「现在就收起 / 现在就展开」的
+    // 命令式意图压过全部登记制策略；读锁在 if-let 语句尾即释放，不与下面的取锁嵌套。
+    if let Some(w) = window {
+        if let Some(visible) = RUNTIME_VISIBILITY
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&w)
+            .and_then(|m| m.get(content_ui_name))
+            .copied()
+        {
+            return visible;
+        }
+    }
     // 显式限定守卫作用域（同 [`anchor_of`] 的自死锁规避）：读锁在闭包末尾即释放，
     // 之后才允许再取 RETENTION，否则两张表若被同线程嵌套加读锁属多余风险。
     let scoped = window.and_then(|w| WINDOW_RETENTION.read().unwrap().get(&w).cloned());
@@ -975,6 +1090,50 @@ pub fn set_retained_for_window(window: u64, retained: bool) {
 /// 摘除某窗的**窗口级**策略，使其回落到进程级 [`RETENTION`]（＝该窗行为回到改造前口径）。
 pub fn clear_retention_for_window(window: u64) {
     WINDOW_RETENTION.write().unwrap().remove(&window);
+}
+
+/// 登记**运行期按页显隐**覆盖（M87·H43，advice §43 建议 1）：`window` 窗里内容界面
+/// `content_ui_name` 强制显示（`true`）/ 隐藏（`false`）常驻层，压过窗口级/DSL/进程级三层。
+///
+/// 本函数**只写表**、不重排不重绘——业务侧请一律走带动效闭环的
+/// [`WidgetFactory::set_persistent_visible`](super::widget_factory::WidgetFactory::set_persistent_visible)。
+pub fn set_runtime_visible(window: u64, content_ui_name: &str, visible: bool) {
+    RUNTIME_VISIBILITY
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(window)
+        .or_default()
+        .insert(content_ui_name.to_string(), visible);
+}
+
+/// 摘除某窗某页的一条运行期显隐覆盖，使该组合回落三层登记制策略（同样只动表，调用方须自行触发重排）。
+pub fn clear_runtime_visible(window: u64, content_ui_name: &str) {
+    let mut table = RUNTIME_VISIBILITY.write().unwrap_or_else(|p| p.into_inner());
+    if let Some(per_view) = table.get_mut(&window) {
+        per_view.remove(content_ui_name);
+        if per_view.is_empty() {
+            table.remove(&window);
+        }
+    }
+}
+
+/// 某窗某页当前登记的运行期显隐覆盖（`None` = 未覆盖，走三层策略）。供诊断与单测。
+pub fn runtime_visible_of(window: u64, content_ui_name: &str) -> Option<bool> {
+    RUNTIME_VISIBILITY
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&window)
+        .and_then(|m| m.get(content_ui_name))
+        .copied()
+}
+
+/// 整窗回收该窗**全部**运行期显隐覆盖（`Application::destroy_window` 随窗调用；
+/// 窗口 id 会被 OS 复用，不回收则新窗凭空继承旧窗的收起态——同 [`clear_retention_for_window`] 的理由）。
+pub fn clear_runtime_visibility_for_window(window: u64) {
+    RUNTIME_VISIBILITY
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .remove(&window);
 }
 
 /// 摘除**全部**窗口级策略（热重载/重装配前的重置，与 [`clear_specs`] 同域）。
@@ -1535,6 +1694,202 @@ mod tests {
         // 收尾：三张表都恢复默认，别污染同批并跑的其它用例。
         clear_dsl_retention();
         clear_all_window_retention();
+        clear_retention();
+    }
+
+    /// M89·H45（advice §43 建议 2）：`rail-visible` 声明的**回报 / 摘除 / 回收**三段口径。
+    ///
+    /// 钉住四件事：
+    /// ① 只有**绑定形态**入表（`{{…}}`、两个别名、反引号模板），字面量按未声明处理——
+    ///    「形态写错」必须显式失效，而不是被当成恒真/恒假悄悄改变显隐默认；
+    /// ② 入表即置起 [`HAS_RAIL_BINDING`]（接线点靠它做零成本短路），且与静态开关
+    ///    `persistent-layer` 各写各的表、互不遮蔽（正交共存）；
+    /// ③ 删掉那一行 ⇒ 条目摘除，**并且**该页在各窗的运行期覆盖一并回收——绑定是
+    ///    [`RUNTIME_VISIBILITY`] 的写入者而静态声明从不写它，不做这步就交还不了三层策略：
+    ///    rail 会永久停在绑定最后一次求出的显隐态（「改了 .ui 也不生效」的老坑换个形态复发）；
+    /// ④ 空界面名不入库（同静态声明口径）。
+    #[test]
+    fn rail_visible_binding_declaration_roundtrip_reclaims_runtime_override() {
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        // 与 DSL 表 / 进程级名单同域 ⇒ 串行 + 起手整表清空（本用例只往独占键 ui/__test_m89_* 写）。
+        let _pin = pin_global_retention();
+        clear_retention();
+        clear_dsl_retention();
+
+        let name = "ui/__test_m89_bind";
+        let window = 9_600_001u64;
+        let declare = |dsl: &str| declare_dsl_retention(name, &parse_layout(dsl));
+
+        // ① 非绑定形态：字面量 / 双引号静态串 ⇒ 不入表
+        declare("Window { rail-visible: true }");
+        assert_eq!(rail_visible_expr_of(name), None, "布尔字面量不是绑定，不得进声明表");
+        declare("Window { rail-visible: \"rows\" }");
+        assert_eq!(rail_visible_expr_of(name), None, "双引号串是静态文本、不是绑定");
+
+        // ①' 绑定形态归一为带 `{{}}` 的原文（纯字段 / 比较式 / 两个别名 / 反引号模板）
+        declare("Window { rail-visible: {{rows}} }");
+        assert_eq!(rail_visible_expr_of(name).as_deref(), Some("{{rows}}"));
+        declare("Window { rail-visible: {{ rows > 0 }} }");
+        assert_eq!(rail_visible_expr_of(name).as_deref(), Some("{{rows > 0}}"), "表达式原文不得被预求值或改写");
+        declare("Window { rail_visible: {{has_data}} }");
+        assert_eq!(rail_visible_expr_of(name).as_deref(), Some("{{has_data}}"), "下划线别名应等价");
+        declare("Window { persistent-layer-visible: {{rows}} }");
+        assert_eq!(rail_visible_expr_of(name).as_deref(), Some("{{rows}}"), "全称别名应等价");
+        declare("Window { rail-visible: `{{flag}}` }");
+        assert_eq!(rail_visible_expr_of(name).as_deref(), Some("{{flag}}"), "反引号模板原样入表");
+        assert!(has_rail_binding(), "声明入表即应置起接线点的零成本护栏");
+
+        // ② 与静态开关正交：两类声明同一次回报里各写各的表，谁也不盖谁
+        declare("Window { persistent-layer: none; rail-visible: {{rows}} }");
+        assert_eq!(dsl_retention_of(name), Some(false));
+        assert_eq!(rail_visible_expr_of(name).as_deref(), Some("{{rows}}"));
+
+        // ③ 绑定摘除 ⇒ 该页在**各窗**的运行期覆盖同时回收，判定回落登记制策略
+        set_runtime_visible(window, name, false);
+        set_runtime_visible(window + 1, name, false);
+        assert_eq!(runtime_visible_of(window, name), Some(false));
+        declare("Window { persistent-layer: none; }");
+        assert_eq!(rail_visible_expr_of(name), None, "删掉绑定那一行后条目应摘除");
+        assert_eq!(dsl_retention_of(name), Some(false), "同一次回报里静态声明仍应照常写入");
+        assert_eq!(runtime_visible_of(window, name), None, "绑定摘除应回收该页在各窗的运行期覆盖");
+        assert_eq!(runtime_visible_of(window + 1, name), None, "回收不得只盯着发起登记的那一窗");
+        assert!(!is_retained_for(Some(window), name), "回收后回落 DSL none，而不是停在被回收的覆盖值");
+
+        // ④ 无界面名（手拼裸 DSL、测试内解析）不入库，避免凭空产生一个空键
+        declare_dsl_retention("", &parse_layout("Window { rail-visible: {{rows}} }"));
+        assert_eq!(rail_visible_expr_of(""), None);
+
+        // 收尾：本用例动过的表全部恢复默认，别污染同批并跑的其它用例。
+        // （HAS_RAIL_BINDING 只增不减是有意口径，见静态定义处注释，故不在此复位。）
+        clear_dsl_retention();
+        clear_runtime_visibility_for_window(window);
+        clear_runtime_visibility_for_window(window + 1);
+        clear_retention();
+    }
+
+    /// M87·H43（advice §43 建议 1）：**运行期按页显隐**覆盖排在四层短路的**最高优先**，
+    /// 且可逐条摘除 / 整窗回收回落登记制策略。
+    ///
+    /// 钉住五件事：
+    /// ① 覆盖 `false` 压过窗口级「整窗都显示」（`set_retained_for_window(w, true)`）；
+    /// ② 覆盖 `true` 压过界面级 DSL `persistent-layer: none`；
+    /// ③ [`clear_runtime_visible`] 摘单条 ⇒ 判定交还给下一层（此处 DSL none 重新生效）；
+    /// ④ 覆盖只钉「该窗 × 该页」：他窗、它页一律不受打扰；
+    /// ⑤ [`clear_runtime_visibility_for_window`] 整窗回收（destroy_window 同款）⇒ 该窗回落窗口级策略。
+    #[test]
+    fn runtime_visible_override_beats_all_policy_layers() {
+        // 触到进程级名单、窗口级表与 DSL 表 ⇒ 与其余改全局（含 dsl_…_beats_process_list 的
+        // 整表清空）的用例串行；pin 必须**第一句**取，否则并发清表会击穿本用例的 DSL 条目。
+        let _pin = pin_global_retention();
+        clear_retention();
+
+        let window = 9_500_001u64;
+        let name = "ui/__test_m87_home";
+
+        // 基线：三层均未登记 ⇒ 默认全显。
+        assert!(is_retained_for(Some(window), name));
+
+        // ① 运行期收起：压过窗口级「整窗都显示」。
+        set_retained_for_window(window, true);
+        set_runtime_visible(window, name, false);
+        assert!(!is_retained_for(Some(window), name), "运行期 false 应压过窗口级策略");
+
+        // ② 运行期展开：压过界面级 DSL `none`。
+        DSL_RETENTION
+            .write()
+            .unwrap()
+            .insert(name.to_string(), false);
+        set_runtime_visible(window, name, true);
+        assert!(is_retained_for(Some(window), name), "运行期 true 应压过 DSL 声明");
+        assert_eq!(runtime_visible_of(window, name), Some(true));
+
+        // ③ 摘除单条 ⇒ 交还下一层。先摘掉 ① 登记的窗口级 All（它本就一直压着 DSL，短路序
+        // 窗口级 ＞ DSL），此时页面自述 DSL `none` 才轮到生效。
+        clear_retention_for_window(window);
+        clear_runtime_visible(window, name);
+        assert_eq!(runtime_visible_of(window, name), None);
+        assert!(!is_retained_for(Some(window), name), "摘除后应回落 DSL 声明");
+        // DSL 条目使命完成，先摘掉——下面 ④⑤ 的「回落显示」断言不该被页面自述 none 干扰。
+        DSL_RETENTION.write().unwrap().remove(name);
+
+        // ④ 只钉「该窗 × 该页」：他窗 / 它页不受打扰。
+        set_runtime_visible(window, name, false);
+        assert!(is_retained_for(Some(window + 1), name), "他窗不受本窗覆盖牵连");
+        assert!(
+            is_retained_for(Some(window), "ui/__test_m87_other"),
+            "同窗它页不受本页覆盖牵连"
+        );
+
+        // ⑤ 整窗回收 ⇒ 回落下一层登记制策略：重登窗口级 All 后回收运行期覆盖，判定应翻回显示。
+        set_retained_for_window(window, true);
+        clear_runtime_visibility_for_window(window);
+        assert!(
+            is_retained_for(Some(window), name),
+            "整窗回收后应回落窗口级 All（运行期覆盖不留残条）"
+        );
+
+        // 收尾：本用例动过的表全部恢复，别污染同批并跑的其它用例。
+        DSL_RETENTION.write().unwrap().remove(name);
+        clear_retention_for_window(window);
+        clear_retention();
+    }
+
+    /// M87·H43（advice §43 建议 1）：`WidgetFactory::set_persistent_visible` 端到端——
+    /// 按「窗 × 内容视图」登记覆盖、判定即时翻转、重复同值幂等、摘除后回落默认策略。
+    ///
+    /// 无头单测里视图拿不到真实窗口尺寸（`relayout_persistent_layers` 会在 0 尺寸处早退），
+    /// 故本用例钉的是**门控登记与判定链**；重排 + 全量渲染的落地链与 M15·C3 把手拖拽
+    /// 共用同一条 `relayout_persistent_layers` 通路（那边已有真机走查记录）。
+    #[tokio::test]
+    async fn set_persistent_visible_api_flips_gate_per_window_view() {
+        use crate::ui::widget_factory::WidgetFactory;
+        use huiyu_gui_ui::tree::locate::locate_multi_window;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let _pin = pin_global_retention();
+        clear_retention();
+        let window = 9_500_101u64;
+        let name = "ui/__test_m87_content";
+
+        let dsl = "Window { width: 800; height: 600; VLayout { Label { text: \"内容\" } } }";
+        let tree = parse_layout(dsl);
+        let defs = locate_multi_window(&tree).windows;
+        assert_eq!(defs.len(), 1);
+        let view_id = WidgetFactory::register_view_with_components(
+            "m87".to_string(),
+            name.to_string(),
+            defs[0].components.clone(),
+            defs[0].layouts.clone(),
+        )
+        .await;
+
+        // 基线：未覆盖 ⇒ 显示。
+        assert!(WidgetFactory::is_persistent_retained_for_view(Some(window), view_id));
+
+        // 收起：调用成功且判定**即时**翻转（同帧可见，不等下一次导航/resize）。
+        assert!(WidgetFactory::set_persistent_visible(Some(window), view_id, false).await);
+        assert!(!WidgetFactory::is_persistent_retained_for_view(Some(window), view_id));
+        assert_eq!(runtime_visible_of(window, name), Some(false));
+
+        // 重复同值：幂等成功，不报错也不残留额外状态。
+        assert!(WidgetFactory::set_persistent_visible(Some(window), view_id, false).await);
+        assert_eq!(runtime_visible_of(window, name), Some(false));
+
+        // 展开：判定翻回 true。
+        assert!(WidgetFactory::set_persistent_visible(Some(window), view_id, true).await);
+        assert!(WidgetFactory::is_persistent_retained_for_view(Some(window), view_id));
+
+        // 摘除覆盖 ⇒ 交还三层策略（此刻进程级为默认 All ⇒ 显示）。
+        clear_runtime_visible(window, name);
+        assert!(WidgetFactory::is_persistent_retained_for_view(Some(window), view_id));
+
+        // 未注册视图：解析不到 ui_name ⇒ 如实返回 false、不写入任何覆盖。
+        assert!(!WidgetFactory::set_persistent_visible(Some(window + 1), u64::MAX, false).await);
+
+        // 收尾。
+        WidgetFactory::unregister_view(view_id).await;
+        clear_runtime_visibility_for_window(window);
         clear_retention();
     }
 }

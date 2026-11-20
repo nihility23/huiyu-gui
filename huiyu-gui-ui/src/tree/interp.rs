@@ -645,6 +645,17 @@ fn truth(v: &Value) -> bool {
     }
 }
 
+/// 把「已求值的属性文本」按表达式的真值口径折成布尔（M89·H45，advice §43 建议 2）。
+///
+/// 存在理由：`rail-visible: {{…}}` 这类**以布尔语义消费绑定结果**的场合需要一个与 [`truth`]
+/// 同源的判据。自行再写一份 `matches!(s, "true" | "1" | "yes")` 会立刻漂移——尤其漏掉
+/// 「数值 0 为假」这条：`rail-visible: {{rows}}` 取到的是行数文本，`"0"` 非空、按纯文本判真
+/// 就成了「表空着也显示常驻层」。故本函数按 [`Value::String`] 走同一个 [`truth`] 实现，
+/// 自动获得「可转数 ⇒ 按数值、`"true"`/`"false"` ⇒ 按字面、其余非空 ⇒ 真」的既有分级。
+pub fn truth_of_text(value: &str) -> bool {
+    truth(&Value::String(value.to_string()))
+}
+
 /// 两个操作数都必须是数值（关系/乘除模一元用），否则诊断
 fn both_num(op: BinOp, a: &Value, b: &Value) -> Result<(f64, f64), Diag> {
     match (to_num(a), to_num(b)) {
@@ -1437,5 +1448,26 @@ mod tests {
         assert!(ev("w + 20", &f).unwrap().parse::<f32>().is_ok());
         // 带单位的字段值不得被当作数值
         assert!(ev("unit + 1", &f).unwrap() == "120px1");
+    }
+
+    /// M89·H45（advice §43 建议 2）：`truth_of_text` 必须与表达式内的 `truth` **同源**。
+    ///
+    /// 钉住分级里最容易漏的那一档：`rail-visible: {{rows}}` 取到的是**行数文本**，
+    /// `"0"` 非空 ⇒ 若按「非空文本为真」判，空表也会显示一条常驻层（正好是该建议要消除的反面）。
+    /// 走同一个 `truth` 实现即自动获得「可转数 ⇒ 按数值、`true`/`false` ⇒ 按字面、其余非空 ⇒ 真」。
+    #[test]
+    fn truth_of_text_shares_the_expression_gradation() {
+        // 真：布尔字面、非零数值、任意非空文本（`0px` 不是合法数 ⇒ 落「非空文本」档，与表达式内同判）
+        for truthy in ["true", "TRUE", "  yes  ", "1", "3", "0.5", "-5", "abc", "0px"] {
+            assert!(truth_of_text(truthy), "`{truthy}` 应判真");
+        }
+        // 假：空/全空白、`false` 字面、数值 0（含 `"0.0"`、`"-0"`）
+        for falsy in ["", "   ", "false", "FALSE", "0", "0.0", "-0"] {
+            assert!(!truth_of_text(falsy), "`{falsy}` 应判假");
+        }
+        // 与 `truth` 对同一文本的判定逐字一致（本函数只是 `Value::String` 包装，不得另立判据）
+        for s in ["true", "false", "0", "3", "", "abc", "120px"] {
+            assert_eq!(truth_of_text(s), truth(&Value::String(s.to_string())), "`{s}`");
+        }
     }
 }

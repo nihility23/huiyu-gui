@@ -1715,6 +1715,13 @@ async fn run_round(view_id: ViewId, item: PendingCallback, token: Option<Arc<Can
     // 已逐次输出，这里再打一条会污染按节点名 grep 的聚合结果。
     // `render_dirty_window` 内部按脏标记短路，无变化时近零成本；本消息在
     // `coalesce_mouse_events` 里参与折叠，不会截断高频事件的合并段。
+    //
+    // M89·H45（advice §43 建议 2）：数据驱动的常驻层显隐。本轮回调可能换了行集（`rows.clear()` /
+    // 翻页赋值），而这条路径上没有任何导航或 resize 会再触发重排，故在补投渲染**之前**按当前模型
+    // 重求值一次 `rail-visible: {{表达式}}`；值翻转即走一次「重排 + 全量重绘」，与手动 API 共用
+    // 同一条落地通路。放在 ③ 之后是为了读到最后一次回灌的行数据，放在 `InRedraw` 之前是为了让
+    // 翻转请求的全量帧由同一次的补投消费掉（不多排一帧）。未声明该属性的应用在此一次原子读即早退。
+    WidgetFactory::sync_rail_visible_binding(None, view_id).await;
     note_phase(view_id, Phase::InRedraw);
     Application::request_redraw_dirty_for_view(view_id);
     // M71·H31：本轮走完（阶段置 Draining + `rounds += 1`）。下一条若继续入同一个任务的 while
@@ -1807,6 +1814,40 @@ pub(crate) fn plan_view_sync(dirty: Option<Vec<String>>, strict: bool) -> SyncPl
         (true, _) | (false, None) => SyncPlan::Full,
         (false, Some(fields)) if fields.is_empty() => SyncPlan::Skip,
         (false, Some(fields)) => SyncPlan::Only(fields),
+    }
+}
+
+/// M88·H44（advice §44）**集合自动标脏**的并档规则：把手动脏集、指纹 diff 结果、
+/// 「名单外绑定字段存在位」三路信息折成 [`plan_view_sync`] 消费的最终脏集读数。
+///
+/// 三条规则各自的「为什么」：
+/// 1. **手动参与者（`Some(m)`）⇒ `m ∪ auto`**：视图既然已靠 `mark_dirty` 进入节流档，
+///    auto 只补它漏标的集合字段（多回灌方向），不会关掉它显式声明的节流；与 M42
+///    「失败面恒为多执行」同向。
+/// 2. **未参与（`None`）且 auto 为空 ⇒ `None`**：维持「未知 ⇒ 全量」原样。指纹没有变过
+///    ≠ 没有变（等长换首行以外的改动看不住），把它折成 `Some(空)` 就是静默 Skip，
+///    正是 M42 花一整章拆掉的形态——所以自动标脏**永远不产生跳过**。
+/// 3. **未参与且 auto 非空 ⇒ `Some(auto)`，但当存在指纹判不了的绑定字段
+///    （`unknown_bound`，如非 `Vec<T>` 的 `tree_data` 绑定）时退回 `None`**：`Only(auto)`
+///    会连带跳过这些名单外字段的回灌，而它们的改动指纹根本看不到——那是真实的静默丢数据面，
+///    不能为了节流把它引进来。名单外 ⇒ 保持全量（现状），收益让位给正确性。
+pub(crate) fn merge_collection_diff(
+    manual: Option<Vec<String>>,
+    auto: Vec<String>,
+    unknown_bound: bool,
+) -> Option<Vec<String>> {
+    match manual {
+        Some(mut m) => {
+            for f in auto {
+                if !m.contains(&f) {
+                    m.push(f);
+                }
+            }
+            Some(m)
+        }
+        None if auto.is_empty() => None,
+        None if unknown_bound => None,
+        None => Some(auto),
     }
 }
 
@@ -2104,6 +2145,51 @@ mod tests {
         assert_eq!(plan_view_sync(None, true), SyncPlan::Full);
         assert_eq!(plan_view_sync(Some(vec![]), true), SyncPlan::Full, "strict 连「跳过整轮」也不允许");
         assert_eq!(plan_view_sync(Some(fields(&["rows"])), true), SyncPlan::Full);
+    }
+
+    /// M88·H44（advice §44）**集合自动标脏并档**：指纹 diff 只能**加脏**，永远不能把
+    /// 「未参与协议」的视图折成跳过或名单过滤——那是 M42 拆掉的静默陈旧形态。
+    #[test]
+    fn collection_diff_merge_never_introduces_silence() {
+        let f = |names: &[&str]| -> Vec<String> { names.iter().map(|s| s.to_string()).collect() };
+
+        // 规则 1：手动参与者 ⇒ 并集（auto 只补漏标，方向恒为多回灌；manual 顺序原样，auto 追加去重）。
+        assert_eq!(
+            merge_collection_diff(Some(f(&["rows"])), f(&["rows", "dept_options"]), false),
+            Some(f(&["rows", "dept_options"])),
+            "手动脏集必须原样在前，diff 增量在后且去重"
+        );
+        assert_eq!(
+            merge_collection_diff(Some(f(&["rows"])), Vec::new(), false),
+            Some(f(&["rows"])),
+            "指纹无变时手动语义逐字不变"
+        );
+
+        // 规则 2：未参与 + 指纹无变 ⇒ 维持「未知」（全量）。**绝不能**折成 Some(空)=Skip。
+        assert_eq!(
+            merge_collection_diff(None, Vec::new(), false),
+            None,
+            "指纹没变 ≠ 没有变，未参与视图的默认结局必须还是全量"
+        );
+
+        // 规则 3：未参与 + 指纹有变 ⇒ 只在该视图没有任何指纹判不了的绑定字段时才升为 Only(auto)。
+        assert_eq!(
+            merge_collection_diff(None, f(&["ftp_rows"]), false),
+            Some(f(&["ftp_rows"])),
+            "全绑定字段可判 ⇒ 自动标脏享受节流（这正是 §44 要删掉的手动负担）"
+        );
+        assert_eq!(
+            merge_collection_diff(None, f(&["ftp_rows"]), true),
+            None,
+            "存在名单外绑定字段（如非 Vec 的 tree_data）⇒ 升档会静默吞掉它，必须退回全量"
+        );
+
+        // 与档位决策的贯通：升档读数经 plan_view_sync 落在 Only，而不是 Skip/Full。
+        assert_eq!(
+            plan_view_sync(merge_collection_diff(None, f(&["rows"]), false), false),
+            SyncPlan::Only(f(&["rows"])),
+            "自动标脏的收益必须体现为只回灌变化字段"
+        );
     }
 
     // ==================== M71·H31（advice §34）停摆自检与在途兜底 ====================

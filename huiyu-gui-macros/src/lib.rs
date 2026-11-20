@@ -1031,6 +1031,10 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         let has_throttle_field = fields.iter().any(|field| {
             field.ident.as_ref().map(|ident| ident == "throttle_enabled").unwrap_or(false)
         });
+        // M88·H44（advice §44）：`__hyui_fp_cache`（集合指纹快照缓存，自动标脏 diff 用）同上。
+        let has_fp_cache_field = fields.iter().any(|field| {
+            field.ident.as_ref().map(|ident| ident == "__hyui_fp_cache").unwrap_or(false)
+        });
 
         if has_ui_name_field {
             let expanded = quote! {
@@ -1053,6 +1057,12 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         if has_throttle_field {
             let expanded = quote! {
                 compile_error!("Struct already has a 'throttle_enabled' field, View macro will add this field automatically (M42 reserved name)");
+            };
+            return expanded.into();
+        }
+        if has_fp_cache_field {
+            let expanded = quote! {
+                compile_error!("Struct already has a '__hyui_fp_cache' field, View macro will add this field automatically (M88 reserved name)");
             };
             return expanded.into();
         }
@@ -1204,6 +1214,10 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                 /// `true` 时才交出脏集，否则返回 `None`（= 未知 ⇒ 框架全量回灌）。由宏自动生成。
                 #[doc(hidden)]
                 pub throttle_enabled: bool,
+                /// M88·H44（advice §44）集合绑定字段的**指纹快照缓存**：`__hyui_collection_diff`
+                /// 比对、`__hyui_commit_fp_snapshot` 在回灌做完后推进。由宏自动生成。
+                #[doc(hidden)]
+                pub __hyui_fp_cache: ::std::collections::HashMap<&'static str, (usize, ::std::string::String)>,
             }
 
             impl Default for #struct_name {
@@ -1214,6 +1228,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                         ui_path: #ui_path_lit.to_string(),
                         dirty_fields: ::std::vec::Vec::new(),
                         throttle_enabled: false,
+                        __hyui_fp_cache: ::std::collections::HashMap::new(),
                     }
                 }
             }
@@ -1250,6 +1265,10 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                 /// 视图因此与 M25·B4 之前逐字一致。同由本宏追加，不参与任何绑定臂生成。
                 #[doc(hidden)]
                 pub throttle_enabled: bool,
+                /// M88·H44（advice §44）集合绑定字段的**指纹快照缓存**：`__hyui_collection_diff`
+                /// 比对、`__hyui_commit_fp_snapshot` 在回灌做完后推进。同由本宏追加，不参与绑定臂生成。
+                #[doc(hidden)]
+                pub __hyui_fp_cache: ::std::collections::HashMap<&'static str, (usize, ::std::string::String)>,
             }
 
             impl Default for #struct_name {
@@ -1261,6 +1280,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                         ui_path: #ui_path_lit.to_string(),
                         dirty_fields: ::std::vec::Vec::new(),
                         throttle_enabled: false,
+                        __hyui_fp_cache: ::std::collections::HashMap::new(),
                     }
                 }
             }
@@ -1382,6 +1402,139 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             #[doc(hidden)]
             pub fn __hyui_is_collection_field(name: &str) -> bool {
                 matches!(name, #( #collection_names )|*)
+            }
+        }
+    };
+
+    // M88·H44（advice §44）**集合自动标脏**的指纹臂：对每个 `Vec<T>` 绑定字段生成
+    // `(len, 首行键)` 指纹，**绝不 clone 整表**（成本远小于 M25·B4 砍掉的整表回灌）。
+    // 首行键提取与数据回灌通道严格同源，不另立判据：
+    // - Select 选项类字段（识别口径同 `get_select_options` 臂）⇒ `to_select_option()` 的
+    //   `label|value`（unit 分隔符防拼接撞指纹）；
+    // - 其余 `Vec<T>` ⇒ `TableItemData::key(首行)`——该 bound 今天已被
+    //   `get_field_as_table_items` 臂对同批字段强制要求，指纹臂零新增约束。
+    // 空表指纹 = `(0, "")`：0→N 的填充必然被 len 抓到。
+    let fingerprint_arms: Vec<proc_macro2::TokenStream> = binding_fields
+        .iter()
+        .filter_map(|(field_name, field_type)| {
+            let field_name_str = field_name.to_string();
+            let ty_str = quote!(#field_type).to_string();
+            if !(ty_str.contains("Vec <") || ty_str.contains("Vec<")) {
+                return None;
+            }
+            let inner_ty = ty_str
+                .strip_prefix("Vec <").or_else(|| ty_str.strip_prefix("Vec<"))
+                .and_then(|s| s.strip_suffix('>').or_else(|| s.strip_suffix(" >")))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let is_select_option_type = !inner_ty.is_empty()
+                && (inner_ty.contains("Option") || inner_ty.contains("Sel") || inner_ty.contains("Select"));
+            Some(if is_select_option_type {
+                quote! {
+                    #field_name_str => (
+                        self.#field_name.len(),
+                        self.#field_name.first().map(|item| {
+                            let opt = item.to_select_option();
+                            ::std::format!("{}\u{1f}{}", opt.label, opt.value)
+                        }).unwrap_or_default(),
+                    ),
+                }
+            } else {
+                quote! {
+                    #field_name_str => (
+                        self.#field_name.len(),
+                        self.#field_name.first().map(|item|
+                            ::huiyu_gui::core::component::widget::table::TableItemData::key(item)
+                        ).unwrap_or_default(),
+                    ),
+                }
+            })
+        })
+        .collect();
+    let collection_names_str: Vec<String> = collection_names.clone();
+    let collection_diff_fn = if collection_names_str.is_empty() {
+        quote! {
+            #[doc(hidden)]
+            pub fn __hyui_collection_names() -> &'static [&'static str] { &[] }
+
+            #[doc(hidden)]
+            pub fn __hyui_collection_diff(&self) -> ::std::vec::Vec<String> {
+                ::std::vec::Vec::new()
+            }
+
+            #[doc(hidden)]
+            pub fn __hyui_commit_fp_snapshot(&mut self) {}
+        }
+    } else {
+        quote! {
+            #[doc(hidden)]
+            pub fn __hyui_collection_names() -> &'static [&'static str] {
+                &[ #(#collection_names_str),* ]
+            }
+
+            /// M88·H44：按**上次提交的快照**比对新指纹，返回被替换过的集合字段名；
+            /// 只比较、不消费快照（回灌没做成 ⇒ 差异必须保留到下一轮，与 `clear_dirty` 同口径）。
+            #[doc(hidden)]
+            pub fn __hyui_collection_diff(&self) -> ::std::vec::Vec<String> {
+                let mut changed = ::std::vec::Vec::new();
+                for name in Self::__hyui_collection_names() {
+                    let cur = self.__hyui_collection_fingerprint(name);
+                    if self.__hyui_fp_cache.get(name) != Some(&cur) {
+                        changed.push((*name).to_string());
+                    }
+                }
+                changed
+            }
+
+            /// M88·H44：回灌**确实做完**后把当前指纹提交为新快照（调用点与 `clear_dirty` 同一处，
+            /// 见 `WidgetFactory::sync_view_data_inner`）。首轮快照为空 ⇒ 全部字段入 diff ⇒
+            /// 与旧的「注册即全量」行为等价，不会丢任何东西。
+            #[doc(hidden)]
+            pub fn __hyui_commit_fp_snapshot(&mut self) {
+                for name in Self::__hyui_collection_names() {
+                    let cur = self.__hyui_collection_fingerprint(name);
+                    self.__hyui_fp_cache.insert(*name, cur);
+                }
+            }
+        }
+    };
+    let fingerprint_fn = quote! {
+        /// M88·H44：单个集合绑定字段的 `(len, 首行键)` 廉价指纹（名单外返回空指纹）。
+        #[doc(hidden)]
+        pub fn __hyui_collection_fingerprint(&self, name: &str) -> (usize, ::std::string::String) {
+            match name {
+                #(#fingerprint_arms)*
+                _ => (0, ::std::string::String::new()),
+            }
+        }
+    };
+
+    // M89·H45（advice §43 建议 2）`rail-visible: {{rows}}` 的取值通道：宏的 `get_field` 臂对
+    // `Vec<T>` 恒回 `None`（行数据不是文本），故数据驱动的显隐表达式需要一条只读**长度**的旁路。
+    // 判据与上面各臂同一句 `Vec` 识别、名单与 `collection_names`/指纹臂严格同源——三处若各长一套
+    // 判据，必然出现「指纹认得的字段行数查不到」这类只在运行期暴露的裂缝。
+    // 只 `.len()`：不 clone、不取首行键，成本恒定。
+    let collection_len_arms: Vec<proc_macro2::TokenStream> = binding_fields
+        .iter()
+        .filter_map(|(field_name, field_type)| {
+            let field_name_str = field_name.to_string();
+            let ty_str = quote!(#field_type).to_string();
+            if !(ty_str.contains("Vec <") || ty_str.contains("Vec<")) {
+                return None;
+            }
+            Some(quote! {
+                #field_name_str => Some(self.#field_name.len()),
+            })
+        })
+        .collect();
+    let collection_len_fn = quote! {
+        /// M89·H45：单个集合绑定字段的**行数**（名单外返回 `None`）。仅供常驻层显隐绑定回退取值。
+        #[doc(hidden)]
+        pub fn __hyui_collection_len(&self, name: &str) -> ::std::option::Option<usize> {
+            match name {
+                #(#collection_len_arms)*
+                _ => ::std::option::Option::None,
             }
         }
     };
@@ -1815,6 +1968,31 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             fn clear_dirty(&mut self) {
                 self.dirty_fields.clear();
             }
+
+            /// M88·H44（advice §44）：指纹名单 = 本视图全部 `Vec<T>` 绑定字段（与 `mark_dirty`
+            /// 的集合名单同源），供框架裁决「是否存在指纹判不了的绑定字段」。
+            fn collection_field_names(&self) -> &'static [&'static str] {
+                Self::__hyui_collection_names()
+            }
+
+            /// M88·H44：赋值即自动标脏的比较半边——`(len, 首行键)` 指纹与上次提交快照的差集。
+            /// 业务改完 `self.xxx_rows = 新切片` 后无需再手打 `mark_dirty`；框架收尾把本结果
+            /// 并进脏集（并档规则见 `callback_pump::merge_collection_diff`，只增不减、永不产生跳过）。
+            fn collection_diff(&self) -> Vec<String> {
+                self.__hyui_collection_diff()
+            }
+
+            /// M88·H44：回灌确实做完后提交指纹快照（与 `clear_dirty` 同一调用点、同一口径）。
+            fn commit_collection_snapshot(&mut self) {
+                self.__hyui_commit_fp_snapshot();
+            }
+
+            /// M89·H45（advice §43 建议 2）：`Vec<T>` 绑定字段的行数旁路——供
+            /// `rail-visible: {{rows}}` 这类数据驱动的显隐表达式回退取值。
+            /// 属性/布局绑定通道不走这里（`get_field` 对 `Vec<T>` 仍恒 `None`）。
+            fn collection_row_count(&self, name: &str) -> ::std::option::Option<usize> {
+                self.__hyui_collection_len(name)
+            }
             
             fn get_field(&self, name: &str) -> Option<String> {
                 self.get_field_inner(name)
@@ -1895,6 +2073,12 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
             #is_collection_field_fn
 
+            #fingerprint_fn
+
+            #collection_len_fn
+
+            #collection_diff_fn
+
             /// M25·B4 **回灌节流**声明：改完集合类绑定字段（`data:` / `options` 的行 Vec）后调它，
             /// 告诉框架「这个字段变了」，下一轮低频回调收尾就只回灌这些字段。
             ///
@@ -1903,9 +2087,14 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             /// 由框架按字段快照自动判定（M25·B2），无需用户登记。反向也不成立：在这里多标
             /// 一个字段只会多回灌一条，不会算错值。
             ///
-            /// M42：本方法是节流唯一的**opt-in 入口**——标到集合类字段会把视图的 `throttle_enabled`
-            /// 置真（此后每轮都按脏集回灌）；标到名单外的字段名只进脏集、不打开开关，视图仍走全量。
+            /// M42：标到集合类字段会把视图的 `throttle_enabled` 置真（此后每轮都按脏集回灌，
+            /// 含空脏集 ⇒ 整轮跳过）；标到名单外的字段名只进脏集、不打开开关。
             /// 换言之「忘标」的代价从「静默陈旧」改成「多回灌一次」。
+            ///
+            /// M88·H44 订正：本方法**不再是节流的唯一入口**——集合类绑定字段的改动会被框架按
+            /// `(len, 首行键)` 指纹自动并入脏集（`__hyui_collection_diff`），赋值即自动标脏；
+            /// 本方法因此退化为**可选**的强制节流 / 补漏手段（显式标脏恒取并集，且能打开
+            /// `throttle_enabled` 使「无脏字段 ⇒ 整轮跳过」这一档成为可能）。
             ///
             /// 用法：`self.items.push(x); self.mark_dirty("items");`
             pub fn mark_dirty(&mut self, field: &str) {

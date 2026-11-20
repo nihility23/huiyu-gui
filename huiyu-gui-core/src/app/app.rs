@@ -1333,6 +1333,9 @@ impl Application {
         // 不摘除条目会让下一个拿到该 id 的新窗口凭空继承旧窗的「不显示 rail」。
         // 必须在投递主线程销毁之前摘：本泵臂是该 id 生命周期上最后一个还会读该策略的站点。
         crate::ui::persistent_layer::clear_retention_for_window(window_id);
+        // M87·H43（advice §43）：运行期按页显隐覆盖同随窗回收——窗口级策略与它共用「id 会被 OS
+        // 复用」这条理由；不摘则下一个拿到该 id 的新窗会凭空继承旧窗某页的「收起 rail」态。
+        crate::ui::persistent_layer::clear_runtime_visibility_for_window(window_id);
         if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
             let _ = proxy.send_event(UserEvent::DestroyWindow(window_id));
             return;

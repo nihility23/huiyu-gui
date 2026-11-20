@@ -739,6 +739,17 @@ pub struct WindowConfig {
     /// 长出顶栏、内容整体下移一个条带高度的对话框。现在页面自己声明即可，业务无需持有 window_id；
     /// 生效链口径见 core `ui::persistent_layer::declare_dsl_retention`（由 DSL 解析路径自动回报）。
     pub persistent_layer: Option<bool>,
+    /// 常驻层显隐的**数据驱动绑定**（DSL `rail-visible: {{表达式}}`，M89·H45，advice §43 建议 2）。
+    ///
+    /// 与 [`Self::persistent_layer`] 的分工：后者是**静态**三态声明（建窗期一次定死），本字段是
+    /// 交给运行期按当前模型反复求值的表达式（「有数据才显示常驻层」这类判据只能来自模型）。
+    /// 存的是**带 `{{}}` 的表达式原文**（词法的 `Interpolation`/`Expression` 两态在入表时统一
+    /// 包回花括号，反引号 `Template` 原样保留），求值出口只有 core
+    /// `ui::widget_factory::WidgetFactory::apply_rail_visible_expr` 一处；生效链口径见 core
+    /// `ui::persistent_layer::declare_dsl_retention`（由 DSL 解析路径自动回报）。
+    ///
+    /// `None`（未声明）⇒ 本能力零参与，判定退回「运行期显隐 ＞ 窗口级 ＞ DSL 声明 ＞ 进程级」四层。
+    pub rail_visible: Option<String>,
 }
 
 impl WindowConfig {
@@ -772,6 +783,7 @@ impl WindowConfig {
             render_scale: 1.0,
             background_color: String::new(),
             persistent_layer: None,
+            rail_visible: None,
         }
     }
 
@@ -951,6 +963,29 @@ impl WindowConfig {
         } else if let Some(dialog) = get_bool_attr(component, "dialog") {
             // `dialog: true` 只是「本窗不叠常驻层」的别名，**不**改系统边框/置底/模态行为。
             config.persistent_layer = if dialog { Some(false) } else { None };
+        }
+
+        // 常驻层显隐绑定（M89·H45，advice §43 建议 2）：`rail-visible: {{表达式}}`
+        // （别名 `persistent-layer-visible`）。只接受**绑定形态**——字面量 `true|false` 的静态取舍
+        // 属上面 `persistent-layer` 的口径，写在这里会在运行期反复求同一个常量、语义为空，
+        // 故非法取值告警后按未声明处理（不猜用户想写什么，同 `window-level` 的处置）。
+        // 入表统一包回 `{{}}`：core 侧只有「模板求值」这一个出口，不必为裸字段名再开第二条判据。
+        for key in ["rail-visible", "rail_visible", "persistent-layer-visible", "persistent_layer_visible"] {
+            let Some(v) = component.attributes.get(key) else { continue };
+            config.rail_visible = match v {
+                AttrValue::Interpolation(s) | AttrValue::Expression(s) => {
+                    let inner = s.trim();
+                    (!inner.is_empty()).then(|| format!("{{{{{inner}}}}}"))
+                }
+                AttrValue::Template(s) => Some(s.clone()),
+                other => {
+                    warn!(
+                        "窗口 rail-visible 需写成绑定（如 `rail-visible: {{has_data}}`），实际={other:?}，按未声明处理"
+                    );
+                    None
+                }
+            };
+            break;
         }
 
         config
@@ -3421,6 +3456,41 @@ Window {
         assert_eq!(mixed.title, "对话框");
         assert_eq!((mixed.width, mixed.height), (640, 480));
         assert_eq!(mixed.persistent_layer, Some(false));
+    }
+
+    /// 常驻层显隐的**数据驱动绑定**（M89·H45，advice §43 建议 2）：`rail-visible: {{表达式}}` 的解析口径。
+    ///
+    /// 「未写 ⇒ `None`」是本条的零回归护栏：既有 `.ui` 一行不改 ⇒ core 侧那条求值链根本不被触发。
+    /// 入表文本一律带 `{{}}`——core 只保留「模板求值」这一个绑定出口（M25·C2），不在这里另开
+    /// 第二条「裸字段名」判据，否则两处语义会随表达式能力演进而漂移。
+    #[test]
+    fn window_config_parses_rail_visible_binding() {
+        let cfg = |dsl: &str| WindowConfig::from_component(&parse_layout(dsl)[0]);
+
+        // ① 未写 ⇒ None（含只写了静态开关的页面）。
+        assert_eq!(cfg("Window { width: 800 height: 600 }").rail_visible, None);
+        assert_eq!(cfg("Window { persistent-layer: none }").rail_visible, None);
+
+        // ② 纯字段与运算符表达式都归一成 `{{…}}`（词法两态 `Interpolation`/`Expression` 同路）。
+        assert_eq!(cfg("Window { rail-visible: {{rows}} }").rail_visible.as_deref(), Some("{{rows}}"));
+        assert_eq!(cfg("Window { rail-visible: {{ rows > 0 }} }").rail_visible.as_deref(), Some("{{rows > 0}}"));
+        // 别名：下划线写法与全称写法同义。
+        assert_eq!(cfg("Window { rail_visible: {{has_data}} }").rail_visible.as_deref(), Some("{{has_data}}"));
+        assert_eq!(
+            cfg("Window { persistent-layer-visible: {{rows}} }").rail_visible.as_deref(),
+            Some("{{rows}}")
+        );
+        // 反引号模板：内含 `{{}}` 标记，交同一个子器处理，原样入表。
+        assert_eq!(cfg("Window { rail-visible: `{{flag}}` }").rail_visible.as_deref(), Some("{{flag}}"));
+
+        // ③ 字面量非法 ⇒ 告警后按未声明（静态取舍属上面的 `persistent-layer`，这里写了语义为空）。
+        assert_eq!(cfg("Window { rail-visible: false }").rail_visible, None);
+        assert_eq!(cfg("Window { rail-visible: \"rows\" }").rail_visible, None);
+
+        // ④ 与静态开关正交：两者可同时声明（静态定基线、绑定驱动翻转），互不覆盖。
+        let mixed = cfg("Window { persistent-layer: none rail-visible: {{rows}} }");
+        assert_eq!(mixed.persistent_layer, Some(false));
+        assert_eq!(mixed.rail_visible.as_deref(), Some("{{rows}}"));
     }
 
     /// 多行 Label（`multiline: true` + `width: match_parent` + `height: wrap_content`）的高度

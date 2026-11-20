@@ -2646,13 +2646,40 @@ impl WidgetFactory {
     /// 见 M42 与 [`View::dirty_fields`]）/ 尚未挂 `view_ref` / 视图锁被回调持有（让路）。
     /// 三种情况调用方都必须退回**全量**回灌——把「读不到」当成「没有脏字段」就是静默丢数据。
     /// 全程同步 `try_lock`，故可在 `run_round` 里安全调用。
+    ///
+    /// M88·H44（advice §44）：读数并入**集合指纹 diff**（`View::collection_diff`）——业务改完
+    /// `Vec` 绑定字段不再必须手打 `mark_dirty`，框架按 `(len, 首行键)` 指纹自动补脏。并档规则
+    /// 收在 [`callback_pump::merge_collection_diff`]（可单测的纯函数）：手动参与 ⇒ 并集；
+    /// 未参与且指纹无变 ⇒ 维持「未知 ⇒ 全量」；未参与但有变 ⇒ 只信 `Some(auto)` 当且仅当
+    /// 该视图没有任何指纹判不了的名单外绑定字段（`tree_data` 这类非 `Vec` 绑定）。
     pub(crate) fn view_dirty_fields(view_id: ViewId) -> Option<Vec<String>> {
         let view_ref = {
             let registry = VIEW_REGISTRY.read().unwrap();
             registry.get(view_id).and_then(|vi| vi.view_ref.clone())
         }?;
         let v = Self::lock_for_render(view_id, &view_ref)?;
-        v.dirty_fields().map(|d| d.to_vec())
+        let manual = v.dirty_fields().map(|d| d.to_vec());
+        let auto = v.collection_diff();
+        if manual.is_some() || auto.is_empty() {
+            // 手动参与者做并集（auto 恒在名单内，unknown 不参与裁决）；指纹无变时维持
+            // 原三态——**自动标脏永远不产生「跳过整轮」**，未参与视图依旧「未知 ⇒ 全量」。
+            return crate::app::callback_pump::merge_collection_diff(manual, auto, false);
+        }
+        // manual == None 且 auto 非空：只有「所有数据绑定字段都能被指纹覆盖」时才允许转入
+        // Only(auto)；存在名单外绑定字段（非 Vec 的 tree_data 等）⇒ 退回 None 全量，正确性优先。
+        let unknown_bound = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let names = v.collection_field_names();
+            registry
+                .get(view_id)
+                .map(|vi| {
+                    vi.options_bindings
+                        .iter()
+                        .any(|(f, _)| !names.contains(&f.as_str()))
+                })
+                .unwrap_or(true)
+        };
+        crate::app::callback_pump::merge_collection_diff(manual, auto, unknown_bound)
     }
 
     /// 回灌内核。`only = Some(fields)` ⇒ 只处理名单内的绑定字段（M25·B4）；`None` ⇒ 全量。
@@ -2887,6 +2914,11 @@ impl WidgetFactory {
             // 之前：那些后续动作消费的是本次读到的数据，与脏集无涉；而下一轮回调收尾必须从
             // 「空脏集」重新累积，否则脏集只增不减，B4 的节流会退化成永远全量。
             v.clear_dirty();
+            // M88·H44（advice §44）：与清脏集同一口径**提交指纹快照**——本轮模型→组件确实
+            // 对齐过，下一轮 diff 才能只报新改动。早退路径（重入转投 / 让路 return）到不了
+            // 这一行，快照不前移 ⇒ 该笔改动下一轮必然重新入脏集，与 clear_dirty 的「不固化」
+            // 护栏逐字同构。全量档同样提交：回灌做完即对齐，档位之间不该留快照差。
+            v.commit_collection_snapshot();
         }
 
         // 数据回填完毕、视图锁已释放：把真实行数写给声明了 `height: wrap_content` 的 Table 并
@@ -3924,8 +3956,10 @@ impl WidgetFactory {
     /// 登记常驻层规格（configure 阶段调用，仅记录 ui_name + dock，不构建）。
     ///
     /// ⚠ **默认叠加面是「所有窗口 × 所有界面」**（M59·H19 把这条写死在文档里，别再靠猜）：本登记
-    /// 一旦完成，任何窗口的任何内容界面都会叠上这条常驻层、内容沿停靠轴内缩。要关掉只有三条口：
-    /// - **页面自述**（首选）：该内容的 `.ui` 根写 `persistent-layer: none`（等价 `dialog: true`），
+    /// 一旦完成，任何窗口的任何内容界面都会叠上这条常驻层、内容沿停靠轴内缩。要关掉只有四道口：
+    /// - **运行期按页即时显隐**（唯一「调用即见效」的口）：[`Self::set_persistent_visible`]
+    ///   （M87·H43，advice §43；压过下面三层，按「窗 × 页」持久登记）；
+    /// - **页面自述**（静态首选）：该内容的 `.ui` 根写 `persistent-layer: none`（等价 `dialog: true`），
     ///   解析时自动回报（[`crate::ui::parse_cache::parse_layout_cached`] ⇒
     ///   [`declare_dsl_retention`](crate::ui::persistent_layer::declare_dsl_retention)），无需持有 window_id；
     /// - **运行期整窗**：[`Self::set_persistent_retained_for_window`]（弹层窗 / 独立预览窗传 `false`）；
@@ -3941,7 +3975,7 @@ impl WidgetFactory {
     /// 多例：可多次调用登记多条常驻层，同名 `ui_name` 去重（仅更新其锚）。四边条带亦可经
     /// [`Self::set_persistent_layer_spec`]（内部包成 `LayerAnchor::Edge`）登记。
     ///
-    /// 叠加默认面与三条关闭口同 [`Self::set_persistent_layer_spec`]（二者只差在锚的形态）。
+    /// 叠加默认面与四条关闭口同 [`Self::set_persistent_layer_spec`]（二者只差在锚的形态）。
     pub fn set_persistent_layer_anchor(ui_name: &str, anchor: crate::ui::persistent_layer::LayerAnchor) {
         crate::ui::persistent_layer::set_anchor(ui_name, anchor);
     }
@@ -3995,8 +4029,9 @@ impl WidgetFactory {
         registry.get(view_id).map(|v| v.get_ui_name().to_string())
     }
 
-    /// 某内容视图是否应显示常驻层（按「**窗口级策略** ＞ **界面级 DSL 声明** ＞ **进程级名单**」
-    /// 三层短路，前两层见 [`is_retained_for`](crate::ui::persistent_layer::is_retained_for)）。
+    /// 某内容视图是否应显示常驻层（按「**运行期按页显隐** ＞ **窗口级策略** ＞ **界面级 DSL 声明** ＞
+    /// **进程级名单**」四层短路，见 [`is_retained_for`](crate::ui::persistent_layer::is_retained_for)；
+    /// 最上层的运行期显隐由 [`Self::set_persistent_visible`] 写入，M87·H43）。
     ///
     /// `window`：该视图所在的 winit 运行期窗口 id。传 `Some(id)` 是首选（渲染/resize/事件派发
     /// 这些站点手上本就有）；传 `None` 时本函数做一次**非阻塞**反查当提示。
@@ -4096,6 +4131,185 @@ impl WidgetFactory {
         crate::ui::persistent_layer::set_retained_for_window(window, retained)
     }
 
+    /// **运行期按页即时显隐**常驻层（M87·H43，advice §43 建议 1）：在「`window` 窗 × 当前内容界面
+    /// `content_view_id`」维度命令式地隐藏（`false`）/ 显示（`true`)常驻层，且**调用即见效**——
+    /// 与登记制三门口的本质差别在于本函数改完门控后当场走一遍
+    /// [`Self::relayout_persistent_layers`]（隐藏：内容内缩回收铺满整窗、跳过 rail 重排；
+    /// 显示：内容内缩让位、rail 按条带落位），末尾照 M15·C3 口径对内容与 rail 各请求一次
+    /// **全量渲染**清掉 rail「消失/搬家」后留在帧缓冲里的旧像素残影。
+    ///
+    /// 在 `#[callback]` 回调里 `await` 即可，回调收尾后框架自动的 `render_dirty_window` 会消费
+    /// 该全量请求，**无需**业务再触发导航或 resize。典型「收起/展开侧边导航」按钮：
+    /// ```ignore
+    /// #[callback]
+    /// async fn nav_toggle_rail(&mut self, _event: &Event) {
+    ///     let w = huiyu_gui_core::common::global_api::get_current_window_id();
+    ///     let shown = huiyu_gui_core::common::global_api::is_persistent_retained_for_view(w, self.view_id);
+    ///     huiyu_gui_core::common::global_api::set_persistent_visible(w, self.view_id, !shown).await;
+    /// }
+    /// ```
+    ///
+    /// 覆盖按**内容界面 `ui_name`** 登记（随窗、按页持久）：重新导航回该页保持收起态；四层短路序
+    /// 「运行期显隐 ＞ 窗口级 ＞ DSL 声明 ＞ 进程级名单」见
+    /// [`is_retained_for`](crate::ui::persistent_layer::is_retained_for)，摘除覆盖交还三层策略走
+    /// [`clear_runtime_visible`](crate::ui::persistent_layer::clear_runtime_visible)（下一次重排生效）。
+    ///
+    /// `window` 传 `None` 时做一次**非阻塞**反查（口径同 [`Self::is_persistent_retained_for_view`]，
+    /// 绝不取窗口锁）。返回值 = 门控覆盖是否已登记生效；实际生效的判定与目标值一致时**不**重复
+    /// 整树重排（与「绑定重放值不变不标脏」同口径）。
+    pub async fn set_persistent_visible(window: Option<u64>, content_view_id: ViewId, visible: bool) -> bool {
+        let Some(ui_name) = Self::view_ui_name(content_view_id) else {
+            tracing::warn!("set_persistent_visible: 视图 {} 未注册（解析不到 ui_name），显隐不生效", content_view_id);
+            return false;
+        };
+        let Some(window) = window.or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id)) else {
+            tracing::warn!("set_persistent_visible: 反查不到内容视图 {} 所在窗口，运行期显隐按窗登记，不生效", content_view_id);
+            return false;
+        };
+        // 先比对当前生效判定再登记：值没翻就不做整树重排（幂等、零无谓重绘）。
+        let changed = crate::ui::persistent_layer::is_retained_for(Some(window), &ui_name) != visible;
+        crate::ui::persistent_layer::set_runtime_visible(window, &ui_name, visible);
+        if !changed {
+            return true;
+        }
+        let Some((win_w, win_h)) = Self::view_window_size(content_view_id) else {
+            // 拿不到窗口尺寸（建窗早期/无头）：门控已就位，退化为登记制口径——下一次导航/resize 生效。
+            tracing::warn!("set_persistent_visible: 窗口尺寸不可得，显隐将随下一次导航/resize 生效");
+            return true;
+        };
+        // 即时闭环：内容内缩重排（回收/让位）+ rail 落位 + 全量渲染请求清残影，与把手拖拽落地同一条通路。
+        Self::relayout_persistent_layers(Some(window), content_view_id, win_w as u32, win_h as u32).await;
+        true
+    }
+
+    /// **数据驱动的常驻层显隐**（M89·H45，advice §43 建议 2）：把内容 `.ui` 根声明的
+    /// `rail-visible: {{表达式}}` 按**当前模型**求值一次；值翻转则落成运行期显隐覆盖
+    /// （写 [`set_runtime_visible`](crate::ui::persistent_layer::set_runtime_visible)）并回报 `true`。
+    ///
+    /// 与 [`Self::set_persistent_visible`]（建议 1，命令式）的关系：两者写**同一张表**、共用同一套
+    /// 「重排 + 全量重绘」落地通路，区别只在值从哪来——那里来自业务传参，这里来自 DSL 声明 +
+    /// 模型当前值。因此「绑定驱动」与「回调里手动收起」可以并存（最后写者胜；绑定值没翻时不抢控制权）。
+    ///
+    /// ⚠ 本函数**只登记门控、不重排不重绘**，这是必需的分工而不是偷懒：它的主接线点在
+    /// [`Self::build_view_content_with_persistent_inset`] 内部，那里紧接着就用门控后的锚做
+    /// 「内缩 + 重建」；若此处自己再走一遍建议 1 的重排，一次导航会被放大成两遍整树重建，
+    /// 且两条通路互相递归。要「求值 + 落地」一步到位请用 [`Self::sync_rail_visible_binding`]。
+    ///
+    /// 早退面（未用本特性时逐字回到改造前的成本剖面）：进程内没声明过任何 `rail-visible`
+    /// ⇒ 一次原子读即返回；该页没写 / 视图未注册 / 反查不到窗口 / 视图锁被回调持着 ⇒ 同样不动门控。
+    /// 求值失败（表达式语法错、字段既非标量也不在集合名单）⇒ **不动门控**，沿用
+    /// M25·C2 的属性级冻结口径，绝不下发半旧值把 rail 无故收掉或凭空放出。
+    pub(crate) async fn apply_rail_visible_expr(window: Option<u64>, content_view_id: ViewId) -> bool {
+        if !crate::ui::persistent_layer::has_rail_binding() {
+            return false;
+        }
+        // 一次短读锁同时取「查声明用的 ui_name」与「求值用的 view_ref」，锁内不做求值。
+        let (ui_name, view_ref) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            match registry.get(content_view_id) {
+                Some(vi) => (vi.get_ui_name().to_string(), vi.view_ref.clone()),
+                None => return false,
+            }
+        };
+        let Some(expr) = crate::ui::persistent_layer::rail_visible_expr_of(&ui_name) else {
+            return false;
+        };
+        // 覆盖按「窗 × 页」登记，拿不到窗口就无从登记（非阻塞反查，口径同 [`Self::set_persistent_visible`]）。
+        let Some(window) = window.or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id)) else {
+            return false;
+        };
+        let Some(view_ref) = view_ref else { return false };
+        // 视图锁只包住求值：随后的重排链路会 `try_lock` 同一 view_ref，我方同时持有会让它的
+        // 回注阶段被跳过（M80·H1 同一条口径）。拿不到锁 ⇒ 本轮让路，由下一次重排/回调收尾补回。
+        let Some(view) = Self::lock_for_resync(&view_ref) else {
+            return false;
+        };
+        let resolved = Self::eval_rail_visible_expr(&view, &expr);
+        drop(view);
+        let Some(text) = resolved else { return false };
+        let want = huiyu_gui_ui::tree::interp::truth_of_text(&text);
+        // 边沿检测放在写表之前（判据与 [`Self::set_persistent_visible`] 一致）：值没翻就不让
+        // 调用方去做整树重排——接线点每轮回调都会跑，否则等于给每次点击加一次全量重建。
+        if crate::ui::persistent_layer::is_retained_for(Some(window), &ui_name) == want {
+            return false;
+        }
+        crate::ui::persistent_layer::set_runtime_visible(window, &ui_name, want);
+        true
+    }
+
+    /// `rail-visible` 表达式的求值口：求值子器与 [`Self::eval_binding_expr`] 同源（`interp::render_template`），
+    /// 但**故意比它严一档**（见下面两处 ⚠），因为这个出口的文本不是拿去显示、而是拿去折成布尔：
+    /// 空串 ⇒ 「假」⇒ 常驻层凭空收起，静默错值从"显示不出"升级成"界面自己少了一条导航"。
+    ///
+    /// ① **集合字段回退**：先按标量取值，取不到再按行数取（见 [`View::collection_row_count`]）。
+    ///    于是 `{{has_data}}`（bool 字段）、`{{rows}}`（行 Vec 有无）、`{{rows > 0}}`（显式比较）
+    ///    三种写法共用同一个出口——`get_field` 对 `Vec<T>` 恒回 `None`，没有这条回退，
+    ///    advice §43 建议 2 点名的「table_items 驱动 visible」就根本取不到值。
+    /// ② **字段可达性前置校验**：绑定重放沿用历史口径「纯字段缺值**不算失败**（`Ok("")` 且无诊断）」
+    ///    ⇒ 属性级下发时空串只是显示为空。本出口把这一档判为**失败**（`None` ⇒ 冻结门控）：
+    ///    字段名写错时宁可停在上一轮的显隐态，也不要按空串把 rail 收掉。诊断按 M25·A5 进程级去重。
+    ///
+    /// 真值判据取自 `interp::truth_of_text`（与表达式内 `truth` 同源），其中「可转数 ⇒ 按数值」
+    /// 这一档正是让行数 `"0"` 判假的依据；若漏掉它，空表会因「非空文本 ⇒ 真」而凭空显示一条常驻层。
+    fn eval_rail_visible_expr(view: &Box<dyn View>, expr: &str) -> Option<String> {
+        let get = |name: &str| -> Option<String> {
+            view.get_field(name).or_else(|| view.collection_row_count(name).map(|n| n.to_string()))
+        };
+        // 入表原文一律带 `{{}}`（见 `WindowConfig::rail_visible`）；这条裸字段名分支只为让本函数
+        // 与 `eval_binding_expr` 形态同构、并便于单测/诊断直接喂表达式文本。缺字段同样落 `None`
+        // （`get` 直接回 `None`），与下面的可达性校验口径一致。
+        if !expr.contains("{{") {
+            return get(expr);
+        }
+        let mut names: Vec<String> = Vec::new();
+        huiyu_gui_ui::tree::interp::fields_of_binding(expr, &mut names);
+        if let Some(missing) = names.iter().find(|n| get(n.as_str()).is_none()) {
+            let diag = huiyu_gui_ui::tree::interp::Diag {
+                message: format!(
+                    "字段 `{missing}` 既不可读为标量字段、也不在集合字段名单内，rail-visible 保持上一轮显隐态"
+                ),
+                offset: 0,
+            };
+            huiyu_gui_ui::tree::interp::warn_diag_once(expr, &diag);
+            return None;
+        }
+        let (out, diag) = huiyu_gui_ui::tree::interp::render_template(expr, &get);
+        if let Some(d) = diag {
+            huiyu_gui_ui::tree::interp::warn_diag_once(expr, &d);
+            return None;
+        }
+        Some(out)
+    }
+
+    /// 求值 + **当场落地**（M89·H45）：值翻转即走建议 1 的「重排 + 全量重绘」。
+    ///
+    /// 供**本身不经过重排**的接线点调用（回调收尾：模型行数据在本轮被改过，而没人会再触发导航）。
+    /// [`Self::build_view_content_with_persistent_inset`] 里**不**用本函数——那条路径自己就在重排，
+    /// 再套一层会把一次导航放大成两遍整树重建（那里改用只登记门控的 [`Self::apply_rail_visible_expr`]）。
+    pub(crate) async fn sync_rail_visible_binding(window: Option<u64>, content_view_id: ViewId) {
+        if !Self::apply_rail_visible_expr(window, content_view_id).await {
+            return;
+        }
+        let Some((win_w, win_h)) = Self::view_window_size(content_view_id) else {
+            // 尺寸不可得（建窗早期/无头）：门控已就位，随下一次导航/resize 生效（同 M87 口径）。
+            return;
+        };
+        let window = window.or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id));
+        Self::relayout_persistent_layers(window, content_view_id, win_w as u32, win_h as u32).await;
+    }
+
+    /// 让全部常驻层视图各请求一次**全量渲染**（口径同 [`Self::relayout_persistent_layers`] 末尾：
+    /// rail「消失/搬家」后旧像素仍留在帧缓冲里，增量帧只重绘脏控件、清不掉空壳）。M89·H45。
+    fn request_persistent_full_render() {
+        for id in crate::ui::persistent_layer::persistent_view_ids() {
+            if let Some(reg) = Self::get_widget_registry_sync(id) {
+                if let Ok(mut registry) = reg.lock() {
+                    registry.request_full_render();
+                }
+            }
+        }
+    }
+
     /// 摘除某窗的**窗口级**策略，使其回落进程级默认策略。
     pub fn clear_persistent_retention_for_window(window: u64) {
         crate::ui::persistent_layer::clear_retention_for_window(window)
@@ -4171,6 +4385,19 @@ impl WidgetFactory {
                 ui_name,
                 anchor,
             });
+            // on_create 已在 register_view_with_box 内运行并按登录身份写好 Rail 的显隐字段；上面那次
+            // locate_with_size 用的是解析前的组件树（全显），且 apply_layout_bindings 对 Rail 早退。故此处
+            // 补一次“按模型解析布局绑定 → 依条带矩形重排 → 重建”，让隐藏项在建件后即回流让位（无绑定立即
+            // 返回、不产生额外重排，零回归）。
+            if let Some(mut rail_components) = Self::get_view_components(rail_id) {
+                if Self::resolve_layout_bindings_for_rebuild(rail_id, &mut rail_components) {
+                    let mut rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
+                        &rail_components, rw.max(1.0) as u32, rh.max(1.0) as u32
+                    );
+                    crate::ui::persistent_layer::place_rail_layouts_at(&mut rail_layouts, rx, ry);
+                    Self::build_widgets_for_view_sync(rail_id, &rail_components, &rail_layouts);
+                }
+            }
             tracing::debug!("ensure_persistent_layer: 已构建常驻层 (id={}, anchor={:?})", rail_id, anchor);
         }
     }
@@ -4187,6 +4414,12 @@ impl WidgetFactory {
     /// `window` 为该内容视图所在窗口 id（口径见 [`Self::is_persistent_retained_for_view`]），
     /// 它同时决定是否让位、以及是否允许顺带构建/烘焙 rail 几何。
     pub async fn build_view_content_with_persistent_inset(window: Option<u64>, view_id: ViewId, win_w: u32, win_h: u32) {
+        // M89·H45（advice §43 建议 2）：数据驱动的常驻层显隐——本函数是「建窗 / 导航 / resize」三条
+        // 入口的公共收口，故首次观测与「.ui 改了声明」后的重挂都挂在这里（另一条接线点是回调收尾，
+        // 见 `callback_pump::run_round`；那里改用一步到位的 `sync_rail_visible_binding`）。
+        // 只登记门控、不在此重排：下面的 `ensure_persistent_layer` 与 `persistent_anchors_for`
+        // 读到的已是新值，翻转后的这一次内缩/让位本身就是建议 1 的落地通路。
+        let rail_flipped = Self::apply_rail_visible_expr(window, view_id).await;
         Self::ensure_persistent_layer(window, Some(view_id), win_w, win_h).await;
         let Some(components) = Self::get_view_components(view_id) else {
             return;
@@ -4204,6 +4437,13 @@ impl WidgetFactory {
             l
         };
         Self::build_widgets_for_view_sync(view_id, &components, &layouts);
+        // 显隐刚翻转、且此刻 rail 应显示：rail 视图自身也要各请一次全量渲染，清掉内容搬家后
+        // 留在帧缓冲里的旧像素（口径同 [`Self::relayout_persistent_layers`] 末尾）。判 `!anchors.is_empty()`
+        // 而非 `rail_flipped` 单条件：翻转为「隐藏」时 rail 已不参与叠绘，内容的全量帧会盖住那条带，
+        // 此时去动 rail 注册表只会凭空多一帧。
+        if rail_flipped && !anchors.is_empty() {
+            Self::request_persistent_full_render();
+        }
     }
 
     /// M15·C3 停靠变更后按当前窗口尺寸重排「内容 + 全部常驻层」（把手改锚/改厚度后的落地入口）。
@@ -4229,7 +4469,11 @@ impl WidgetFactory {
         let anchors = crate::ui::persistent_layer::persistent_anchors();
         if show_rail {
             for layer in crate::ui::persistent_layer::currents() {
-                if let Some(rail_components) = Self::get_view_components(layer.view_id) {
+                if let Some(mut rail_components) = Self::get_view_components(layer.view_id) {
+                    // 与 ensure 建件后补重排同一出口：先按模型当前字段解析 Rail 的 hidden 等布局绑定，令
+                    // 隐藏件在 locate 阶段即被截断为零尺寸、随条带回流（resize 不解析会把未解析表达式判成
+                    // “不隐藏”，角色不该出现的菜单又被摆回）。
+                    Self::resolve_layout_bindings_for_rebuild(layer.view_id, &mut rail_components);
                     let (rx, ry, rw, rh) =
                         crate::ui::persistent_layer::resolved_rect(&layer.anchor, &anchors, win_w as f32, win_h as f32);
                     let mut rail_layouts = huiyu_gui_ui::tree::locate::locate_with_size(
@@ -5494,6 +5738,14 @@ impl WidgetFactory {
     /// 异步锁 view_ref 解析取值后释放，最后才调 build_widgets_for_view_sync（其内部自取
     /// VIEW 写锁 + widget 锁 + 对同一 view_ref 的 try_lock）。我方不并发持有任一把，无死锁。
     pub async fn apply_layout_bindings(view_id: ViewId) {
+        // 常驻层(Rail)的几何由 persistent_layer 按 resolved_rect（条带矩形）单独决定，而非整窗尺寸。
+        // 本函数按 vi.window_width/height 重排——Rail 的 ViewInfo 里那是建件前的默认/整窗值，会把 50px
+        // 顶栏条带拽成整窗、破坏停靠与事件双发的“矩形不相交”不变式。故 Rail 视图整体早退，其 hidden/布局
+        // 绑定重排统一交给 ensure_persistent_layer 建件后与 relayout_persistent_layers 的条带矩形通道
+        // （两处都走 resolve_layout_bindings_for_rebuild 同一出口）。内容视图不受影响（零回归）。
+        if crate::ui::persistent_layer::persistent_view_ids().contains(&view_id) {
+            return;
+        }
         // Phase 3（重入降级）：回调内 `await` 本方法即等自己持有的那把 `view_ref` 锁 → 转投消息、
         // 立即返回（判据与理由见 `app::callback_pump::defer_if_reentrant`）。放在函数最前，
         // 让重入路径连「快照绑定表」这笔开销也省掉。
@@ -9172,6 +9424,15 @@ mod min_replay_tests {
         dirty: Option<Vec<String>>,
         /// `clear_dirty` 的调用留痕（每次记下被清掉时的脏集长度）⇒ 「该清 / 不该清」可断言。
         cleared: Arc<Mutex<Vec<usize>>>,
+        /// M88·H44 指纹 diff 的注入表：`collection_diff` 原样交出、`commit_collection_snapshot`
+        /// 清空并计数 ⇒ 「自动标脏并档 / 提交落点」可断言（宏视图里这两者由 `(len, 首行键)`
+        /// 指纹与快照缓存决定，测试替身直接喂结果，语义等价）。
+        auto: Arc<Mutex<Vec<String>>>,
+        /// `commit_collection_snapshot` 的调用留痕。
+        committed: Arc<Mutex<usize>>,
+        /// M88·H44 指纹名单（`collection_field_names` 读数）：框架用它裁决「是否存在名单外
+        /// 绑定字段」，必须可与 `options_bindings` 独立设置。
+        fp_names: &'static [&'static str],
     }
 
     #[async_trait]
@@ -9196,6 +9457,16 @@ mod min_replay_tests {
                 self.cleared.lock().unwrap().push(d.len());
                 d.clear();
             }
+        }
+        fn collection_field_names(&self) -> &'static [&'static str] {
+            self.fp_names
+        }
+        fn collection_diff(&self) -> Vec<String> {
+            self.auto.lock().unwrap().clone()
+        }
+        fn commit_collection_snapshot(&mut self) {
+            *self.committed.lock().unwrap() += 1;
+            self.auto.lock().unwrap().clear();
         }
     }
 
@@ -9263,6 +9534,9 @@ mod min_replay_tests {
                 fields: field_map.clone(),
                 dirty,
                 cleared: cleared.clone(),
+                auto: Arc::new(Mutex::new(Vec::new())),
+                committed: Arc::new(Mutex::new(0)),
+                fp_names: &[],
             }) as Box<dyn View>,
         ));
         let info = ViewInfo::new(
@@ -9618,6 +9892,9 @@ mod min_replay_tests {
             fields: fx.fields.clone(),
             dirty: None,
             cleared: Arc::new(Mutex::new(Vec::new())),
+            auto: Arc::new(Mutex::new(Vec::new())),
+            committed: Arc::new(Mutex::new(0)),
+            fp_names: &[],
         });
         assert_eq!(
             WidgetFactory::eval_binding_expr(&view, SRC),
@@ -9678,6 +9955,114 @@ mod min_replay_tests {
         // 全量入口同样要清（`HYGUI_SYNC_STRICT=1` 走的就是这条路，两档不能留下不同的脏集状态）。
         WidgetFactory::sync_view_data(idle.view_id).await;
         assert_eq!(idle.cleared().as_slice(), &[0usize], "全量回灌也应清一次脏集（本次长度为 0）");
+    }
+
+    /// M88·H44 专用：带**自动标脏注入面**的视图（指纹 diff 结果 / 名单 / 提交留痕），自动反注册。
+    struct DiffFixture {
+        view_id: ViewId,
+        committed: Arc<Mutex<usize>>,
+    }
+
+    impl DiffFixture {
+        fn committed(&self) -> usize {
+            *self.committed.lock().unwrap()
+        }
+    }
+
+    impl Drop for DiffFixture {
+        fn drop(&mut self) {
+            VIEW_REGISTRY.write().unwrap().unregister(self.view_id);
+        }
+    }
+
+    /// 注册一个 M88 自动标脏视图：`dirty` = 手动脏集三态（与 [`register`] 同形）；`auto` =
+    /// 指纹 diff 报出的变化字段；`fp_names` = 指纹名单（`collection_field_names` 读数）；
+    /// `bound` = 该视图的数据绑定字段名单。名单外的 `bound` 字段模拟 `tree_data` 这类
+    /// 非 `Vec` 绑定——指纹看不见它们，是升档裁决里唯一能把 `Some(auto)` 按回 `None` 的因素。
+    /// `widget_registry` 留空：sync 里各 `set_*_data` 都不命中，debug 日志后正常收尾，
+    /// 恰好还能验证「commit 落在回灌完成点」不依赖组件存在。
+    fn register_diff(
+        dirty: Option<&[&str]>,
+        auto: &[&str],
+        fp_names: &'static [&'static str],
+        bound: &[&str],
+    ) -> DiffFixture {
+        let auto_state: Arc<Mutex<Vec<String>>> =
+            Arc::new(Mutex::new(auto.iter().map(|s| s.to_string()).collect()));
+        let committed = Arc::new(Mutex::new(0usize));
+        let options_bindings: Vec<(String, u64)> =
+            bound.iter().map(|f| (f.to_string(), 1u64)).collect();
+
+        let view_id = next_test_view_id();
+        let view_ref: ViewRef = Arc::new(AsyncMutex::new(
+            Box::new(MapView {
+                fields: Arc::new(Mutex::new(HashMap::new())),
+                dirty: dirty.map(|d| d.iter().map(|s| s.to_string()).collect()),
+                cleared: Arc::new(Mutex::new(Vec::new())),
+                auto: auto_state,
+                committed: committed.clone(),
+                fp_names,
+            }) as Box<dyn View>,
+        ));
+        let info = ViewInfo::new(
+            view_id,
+            "MapView".to_string(),
+            format!("ui/__test_auto_dirty_{view_id}"),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(Mutex::new(WidgetRegistry::new())),
+        )
+        .with_view_data(Some(view_ref), HashMap::new(), HashMap::new(), options_bindings, HashMap::new());
+        VIEW_REGISTRY.write().unwrap().register(info);
+
+        DiffFixture { view_id, committed }
+    }
+
+    /// **M88·H44（advice §44）集合自动标脏的执行侧读数**：`view_dirty_fields` 的并档升降，
+    /// 以及 `commit_collection_snapshot` 的落点（只有真的回灌做完才推进快照）。
+    /// 并档规则本身由 `callback_pump::collection_diff_merge_never_introduces_silence` 直喂
+    /// 参数覆盖；本条钉的是接线：三态读数从注册表走出来、commit 挂在 `clear_dirty` 同一位置。
+    #[tokio::test]
+    async fn auto_dirty_fingerprint_promotes_and_commits_at_the_right_spots() {
+        // 升档：未参与协议 + 指纹报了变化 + 全部绑定字段可被指纹判 ⇒ Only(auto)。
+        // 这正是 §44 要的形态：业务改完 `self.rows = 新切片` 一个字都不用标，节流收益照样保住。
+        let a = register_diff(None, &["rows"], &["rows"], &["rows"]);
+        assert_eq!(
+            WidgetFactory::view_dirty_fields(a.view_id),
+            Some(vec!["rows".to_string()]),
+            "未手打 mark_dirty 的集合替换必须由框架自动入脏集"
+        );
+
+        // 升档永不产生 Skip：回灌做完 + 快照提交后 diff 变空 ⇒ 读数回到 `None`（全量），
+        // 而不是 `Some(空)`（跳过整轮）——静默陈旧的入口被 M42 焊死，M88 不得重新打开。
+        WidgetFactory::sync_view_data(a.view_id).await;
+        assert_eq!(a.committed(), 1, "回灌确实做完 ⇒ 提交一次指纹快照");
+        assert_eq!(
+            WidgetFactory::view_dirty_fields(a.view_id),
+            None,
+            "快照提交后 diff 为空 ⇒ 回到「未知 ⇒ 全量」，任何情况都不该 Skip"
+        );
+
+        // 名单外绑定字段（非 Vec 的 `tree_data`）⇒ 升档成 Only(rows) 会吞掉它的回灌 ⇒ 不升，维持全量。
+        let b = register_diff(None, &["rows"], &["rows"], &["rows", "tree_data"]);
+        assert_eq!(
+            WidgetFactory::view_dirty_fields(b.view_id),
+            None,
+            "存在指纹看不穿的绑定字段时，自动标脏不得收窄回灌范围"
+        );
+
+        // 手动参与者：auto 作并集补漏，手动名单在前（并档规则 1 的接线面）。
+        let c = register_diff(Some(&["rows"]), &["dept_options"], &["rows", "dept_options"], &["rows", "dept_options"]);
+        assert_eq!(
+            WidgetFactory::view_dirty_fields(c.view_id),
+            Some(vec!["rows".to_string(), "dept_options".to_string()]),
+            "手动脏集与自动标脏并集构成本轮回灌名单"
+        );
+
+        // 空名单入口（Skip 档）不得 commit：快照推进只认可真的做过回灌，diff 差异必须留给下一轮。
+        let d = register_diff(None, &["rows"], &["rows"], &["rows"]);
+        WidgetFactory::sync_view_data_for(d.view_id, &[]).await;
+        assert_eq!(d.committed(), 0, "整轮跳过回灌 ⇒ 不推进快照，指纹差异不得被无声消耗");
     }
 
     /// **判据 7（重入）的硬断言**：回调内 `await apply_attr_bindings_min(自己)` 必须转投消息并
@@ -11198,6 +11583,243 @@ mod inner_layout_binding_tests {
             "height 应被烘成可被 locate 消费的具体数值，实得 {:?}",
             label.attributes.get("height")
         );
+    }
+}
+
+/// M89·H45（advice §43 建议 2）**数据驱动的常驻层显隐**：执行侧无头门禁测试。
+///
+/// 与相邻测试的分工（避免同一条判据钉四处）：`locate.rs` 的 `window_config_parses_rail_visible_binding`
+/// 钉解析口径，`persistent_layer::tests` 钉声明表的回报/摘除/回收，`interp::tests` 钉真值分级；
+/// 本模块只钉**唯一求值出口** [`WidgetFactory::apply_rail_visible_expr`] 的五档读数——
+/// 按模型值翻转、集合行数取值、同值幂等、求值失败冻结、未声明零参与。
+///
+/// 基线一律靠 DSL 静态声明 `persistent-layer: all` 钉死，而不是依赖进程级名单：名单是全局表、
+/// 并跑用例会临时改它，异步用例又不能在 `.await` 之间持 `Std Mutex` 守卫（future 不 `Send`）。
+/// 静态声明写在运行期覆盖**之下**一层 ⇒ 「没有覆盖」时判定恒为 true，读数确定。
+#[cfg(test)]
+mod rail_visible_tests {
+    use super::*;
+    use crate::ui::persistent_layer;
+    use huiyu_gui_ui::tree::locate::locate_multi_window;
+    use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+    /// 标量字段表与集合行数表都可寻址的视图替身。
+    ///
+    /// 为何不复用 `min_replay_tests::MapView`：那张替身没有 `collection_row_count` 覆写，而
+    /// 「行 Vec 取不到值」正是本建议要解决的第一现场（派生宏的 `get_field` 对 `Vec<T>` 恒回
+    /// `None`）。宏视图里这条由生成的 `__hyui_collection_len` 承担，替身手工实现同一条口径。
+    struct RailProbeView {
+        fields: Arc<Mutex<HashMap<String, String>>>,
+        rows: Arc<Mutex<HashMap<String, usize>>>,
+    }
+
+    #[async_trait]
+    impl CallbackHandler for RailProbeView {}
+
+    #[async_trait]
+    impl View for RailProbeView {
+        fn get_ui_content(&self) -> &str {
+            ""
+        }
+        fn get_ui_name(&self) -> &str {
+            "RailProbeView"
+        }
+        fn get_field(&self, name: &str) -> Option<String> {
+            self.fields.lock().unwrap().get(name).cloned()
+        }
+        fn collection_row_count(&self, name: &str) -> Option<usize> {
+            self.rows.lock().unwrap().get(name).copied()
+        }
+    }
+
+    /// 一个已注册内容视图 + 已回报的 `rail-visible` 声明；`Drop` 里反注册并回收两张全局表。
+    struct Fixture {
+        view_id: ViewId,
+        ui_name: String,
+        window: u64,
+        fields: Arc<Mutex<HashMap<String, String>>>,
+        rows: Arc<Mutex<HashMap<String, usize>>>,
+    }
+
+    impl Fixture {
+        /// 改标量字段（下一次求值看到新值）。
+        fn set(&self, name: &str, value: &str) {
+            self.fields.lock().unwrap().insert(name.to_string(), value.to_string());
+        }
+        /// 改集合行数（模拟业务在回调里换掉 `table_items`）。
+        fn set_rows(&self, name: &str, rows: usize) {
+            self.rows.lock().unwrap().insert(name.to_string(), rows);
+        }
+        /// 当前生效的门控判定（走生产同一入口）。
+        fn retained(&self) -> bool {
+            WidgetFactory::is_persistent_retained_for_view(Some(self.window), self.view_id)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // 视图与声明都要收：DSL_RAIL_BINDING 条目残留会让后续用例多走一次查表（无害），
+            // 但运行期覆盖残留会把本用例的翻转态带进别人的断言里 ⇒ 必须一并回收。
+            VIEW_REGISTRY.write().unwrap().unregister(self.view_id);
+            persistent_layer::declare_dsl_retention(&self.ui_name, &[]);
+            persistent_layer::clear_runtime_visibility_for_window(self.window);
+        }
+    }
+
+    /// 起一个场景：注册内容视图，并按 `binding`（`rail-visible` 声明原文，`None` = 不声明）回报一次。
+    ///
+    /// 声明里刻意同时写 `persistent-layer: all`：它把「无运行期覆盖时的基线」钉成 true（见模块头），
+    /// 顺带验证两类声明在同一次回报里正交共存。
+    async fn scene(binding: Option<&str>) -> Fixture {
+        // 界面名与窗口 id 都取进程内独占值：DSL 表按 ui_name 索引、覆盖表按 (window, ui_name) 索引。
+        let seq = next_test_view_id();
+        let ui_name = format!("ui/__test_m89_content_{seq}");
+        let window = 9_700_000 + seq;
+
+        let dsl = "Window { width: 800; height: 600; VLayout { Label { text: \"内容\" } } }";
+        let defs = locate_multi_window(&parse_layout(dsl)).windows;
+        assert_eq!(defs.len(), 1, "单 `Window` 根应产出一条窗口定义");
+
+        let fields: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+        let rows: Arc<Mutex<HashMap<String, usize>>> = Arc::new(Mutex::new(HashMap::new()));
+        let view_ref: ViewRef = Arc::new(AsyncMutex::new(
+            Box::new(RailProbeView { fields: fields.clone(), rows: rows.clone() }) as Box<dyn View>,
+        ));
+        let view_id = WidgetFactory::register_view_with_components_and_view_ref(
+            "m89".to_string(),
+            ui_name.clone(),
+            defs[0].components.clone(),
+            defs[0].layouts.clone(),
+            Some(view_ref),
+        )
+        .await;
+
+        let declare = match binding {
+            Some(expr) => format!("Window {{ persistent-layer: all; rail-visible: {expr} }}"),
+            None => "Window { persistent-layer: all }".to_string(),
+        };
+        persistent_layer::declare_dsl_retention(&ui_name, &parse_layout(&declare));
+
+        Fixture { view_id, ui_name, window, fields, rows }
+    }
+
+    /// 判据 A：绑定值**翻转**才回报 `true` 并落成运行期覆盖；同值重复求值必须幂等。
+    ///
+    /// 这是「接线点每轮回调都要跑」的成本与安全底线：若同值也算翻转，则每次点击都会换回
+    /// 一遍整树重排 + 全量重绘（M88·H44 刚消灭的那类无谓重建，本建议不能把它请回来）。
+    #[tokio::test]
+    async fn rail_visible_binding_flips_only_on_value_change() {
+        let fx = scene(Some("{{rows}}")).await;
+        fx.set_rows("rows", 3);
+
+        // 基线：DSL `all` ⇒ 显示；值也是真 ⇒ 没有翻转 ⇒ 不登记覆盖、不回报。
+        assert!(fx.retained());
+        assert!(!WidgetFactory::apply_rail_visible_expr(Some(fx.window), fx.view_id).await);
+        assert_eq!(persistent_layer::runtime_visible_of(fx.window, &fx.ui_name), None);
+
+        // 表清空 ⇒ 值翻成假 ⇒ 登记「收起」覆盖，判定即时翻转。
+        fx.set_rows("rows", 0);
+        assert!(WidgetFactory::apply_rail_visible_expr(Some(fx.window), fx.view_id).await);
+        assert!(!fx.retained(), "空表应把常驻层收起（`{{rows}}` 取到 \"0\" 必须判假）");
+        assert_eq!(persistent_layer::runtime_visible_of(fx.window, &fx.ui_name), Some(false));
+
+        // 重复同值：幂等 false（不再让调用方重排第二次）。
+        assert!(!WidgetFactory::apply_rail_visible_expr(Some(fx.window), fx.view_id).await);
+
+        // 重新有数据 ⇒ 翻回显示。
+        fx.set_rows("rows", 5);
+        assert!(WidgetFactory::apply_rail_visible_expr(Some(fx.window), fx.view_id).await);
+        assert!(fx.retained());
+        assert_eq!(persistent_layer::runtime_visible_of(fx.window, &fx.ui_name), Some(true));
+
+        // `sync_rail_visible_binding`（回调收尾那条接线点）：同值时整条链路零动作、不得 panic；
+        // 无头环境里 `view_window_size` 拿不到真实尺寸，翻转也只登记门控（与 M87 同口径）。
+        WidgetFactory::sync_rail_visible_binding(Some(fx.window), fx.view_id).await;
+        assert!(fx.retained());
+        fx.set_rows("rows", 0);
+        WidgetFactory::sync_rail_visible_binding(Some(fx.window), fx.view_id).await;
+        assert!(!fx.retained());
+    }
+
+    /// 判据 B：`{{rows}}`（集合字段名直取）与 `{{rows > 0}}`（显式比较）**必须同判**。
+    ///
+    /// 两条写法分别对应 advice §43 建议 2 的两种自然写法；漏掉集合回退则两种都取不到值，
+    /// 漏掉「数值 0 判假」则第一种在空表时判真（凭空显示一条常驻层）。
+    #[tokio::test]
+    async fn rail_visible_row_count_and_comparison_forms_agree() {
+        let by_count = scene(Some("{{rows}}")).await;
+        let by_cmp = scene(Some("{{rows > 0}}")).await;
+
+        for (rows, want_retained) in [(0usize, false), (1, true), (12, true), (0, false)] {
+            by_count.set_rows("rows", rows);
+            by_cmp.set_rows("rows", rows);
+            let a = WidgetFactory::apply_rail_visible_expr(Some(by_count.window), by_count.view_id).await;
+            let b = WidgetFactory::apply_rail_visible_expr(Some(by_cmp.window), by_cmp.view_id).await;
+            assert_eq!(
+                by_count.retained(),
+                want_retained,
+                "`{{rows}}` 在 {rows} 行时判定不符（翻转回报 {a}）"
+            );
+            assert_eq!(
+                by_cmp.retained(),
+                want_retained,
+                "`{{rows > 0}}` 在 {rows} 行时判定不符（翻转回报 {b}）"
+            );
+            assert_eq!(a, b, "两种写法在同一次行数变化上翻转次数必须一致");
+        }
+
+        // 标量 bool 字段同样走这一个出口（建议 2 的第三种常见写法）。
+        let fx = scene(Some("{{has_data}}")).await;
+        fx.set("has_data", "true");
+        assert!(!WidgetFactory::apply_rail_visible_expr(Some(fx.window), fx.view_id).await, "基线本为真 ⇒ 不该算翻转");
+        fx.set("has_data", "false");
+        assert!(WidgetFactory::apply_rail_visible_expr(Some(fx.window), fx.view_id).await);
+        assert!(!fx.retained());
+    }
+
+    /// 判据 C：求值失败 ⇒ **冻结门控**（宁可停在上一轮显隐态，也不按空串把 rail 收掉）。
+    ///
+    /// 钉两条失败形态：① 引用了既非标量也不在集合名单里的字段（字段名写错）；② 表达式语法错。
+    /// 这条判据与属性级冻结（M25·C2）**不同档**：那边空串只是显示为空，这里空串等于「界面少了一条
+    /// 导航」，故本出口对「纯字段缺值」也判失败（口径见 [`WidgetFactory::eval_rail_visible_expr`]）。
+    #[tokio::test]
+    async fn rail_visible_eval_failure_freezes_the_gate() {
+        let fx = scene(Some("{{missing > 0}}")).await;
+
+        assert!(!WidgetFactory::apply_rail_visible_expr(Some(fx.window), fx.view_id).await);
+        assert!(fx.retained(), "求值失败不得改动门控");
+        assert_eq!(persistent_layer::runtime_visible_of(fx.window, &fx.ui_name), None, "失败不得登记覆盖条目");
+
+        // 换成可求值的声明 ⇒ 同一场景立刻恢复驱动能力（失败不是「本页永久禁用」）。
+        persistent_layer::declare_dsl_retention(
+            &fx.ui_name,
+            &parse_layout("Window { persistent-layer: all; rail-visible: {{rows}} }"),
+        );
+        fx.set_rows("rows", 0);
+        assert!(WidgetFactory::apply_rail_visible_expr(Some(fx.window), fx.view_id).await);
+        assert!(!fx.retained());
+    }
+
+    /// 判据 D：**未声明** `rail-visible` 的页面完全不受影响（零回归护栏）。
+    ///
+    /// 本进程里别处声明过绑定 ⇒ [`persistent_layer::has_rail_binding`] 恒真、短路护栏帮不上忙，
+    /// 于是这一档必须靠「查不到本页表达式 ⇒ 不动表、不回报」来钉：绝大多数应用一行都没写，
+    /// 接线点每轮都要跑，绝不能因此给它们凭空登记一条显隐覆盖。
+    #[tokio::test]
+    async fn rail_visible_wiring_is_inert_without_declaration() {
+        let fx = scene(None).await;
+        assert_eq!(persistent_layer::rail_visible_expr_of(&fx.ui_name), None);
+
+        fx.set_rows("rows", 0);
+        fx.set("has_data", "false");
+        assert!(!WidgetFactory::apply_rail_visible_expr(Some(fx.window), fx.view_id).await);
+        // 回调收尾那条接线点同样必须完全空转（它的返回是 `()`：无事可做时连重排都不发起）。
+        WidgetFactory::sync_rail_visible_binding(Some(fx.window), fx.view_id).await;
+        assert!(fx.retained(), "未声明的页面判定必须逐字停在改造前的回落链");
+        assert_eq!(persistent_layer::runtime_visible_of(fx.window, &fx.ui_name), None);
+
+        // 未注册视图：解析不到 ui_name ⇒ 如实不生效、不 panic。
+        assert!(!WidgetFactory::apply_rail_visible_expr(Some(fx.window), u64::MAX).await);
     }
 }
 

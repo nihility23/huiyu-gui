@@ -164,12 +164,14 @@ Window {
 | `auto` / `default` / **未写** | 未声明 ⇒ 完全走运行期门控，行为与改造前逐位一致（零回归口径） |
 | `dialog: true` | `persistent-layer: none` 的**别名**；只表达「不叠常驻层」，**不**改系统边框 / 置底 / 模态行为（要窗级模态请写 `modal: true`，见下节） |
 
-优先级三层短路（由 `ui::persistent_layer::is_retained_for` 按序判定，前一层命中即返回）：
+优先级四层短路（由 `ui::persistent_layer::is_retained_for` 按序判定，前一层命中即返回；M87·H43 起为四层）：
 
-1. **窗口级**（运行期按 window_id 显式登记，`set_persistent_retained_for_window` 等）——最具体，压过下面两层；
-2. **界面级 DSL 声明**（本节，`persistent-layer`）——压过进程级名单，是有意的：「本页面不要顶栏」是页面的自述，
+1. **运行期按页显隐**（`global_api::set_persistent_visible(window, view_id, visible).await`，M87·H43；
+   以及下一节的 DSL 绑定 `rail-visible`，M89·H45）——唯一「即时见效」的一层，压过下面三层；
+2. **窗口级**（运行期按 window_id 显式登记，`set_persistent_retained_for_window` 等）——最具体，压过下面两层；
+3. **界面级 DSL 声明**（本节，`persistent-layer`）——压过进程级名单，是有意的：「本页面不要顶栏」是页面的自述，
    比应用侧逐字维护一份黑名单更具体；
-3. **进程级名单**（`retain_persistent_on` / `exclude_persistent_on`，默认「全部叠加」）。
+4. **进程级名单**（`retain_persistent_on` / `exclude_persistent_on`，默认「全部叠加」）。
 
 > ⚠ 三条边界：
 > - **只在「本 `.ui` 作为内容界面」时参与判定**。写在 rail 自己的 `.ui`（如 `assets/ui/rail.ui`）里不会让
@@ -189,6 +191,57 @@ Window {
 > （三态 + 别名 + 非法值回落 + 不扰动其它窗口属性）；`huiyu-gui-core` 的
 > `ui::persistent_layer::tests::dsl_persistent_layer_switch_beats_process_list`
 > （DSL 压过进程级白/黑名单、窗口级仍压过 DSL、删掉那一行即摘除、缓存命中分支同样回报、空界面名不入库）。
+
+#### 常驻层显隐绑定（`rail-visible`，M89·H45）
+
+上一节那个开关是**静态**的：一次声明、建窗期定死。可「有没有数据才显示那条导航 / 表格有行才让出顶栏」
+这类判据只在**运行期**才知道——过去只能在回调里手写
+[`set_persistent_visible`](application.md)（M87·H43，advice §43 建议 1），每个页面各写一遍取反逻辑，
+且判据散落在 Rust 侧。本属性把同一个显隐口交给 `.ui` 用**绑定**表达，值来自模型：
+
+```qml
+Window {
+    title: "心电列表"
+    width: 1280
+    height: 800
+    rail-visible: {{table_items}}        # 有行才叠常驻层（行 Vec 按「行数有无」取）
+    # 等价写法：rail-visible: {{table_items > 0}}
+    # 也可以绑一个标量字段：rail-visible: {{has_data}}
+}
+```
+
+| 属性名 | 类型 | 说明 |
+|--------|------|------|
+| `rail-visible` | **绑定** | 只接受 `{{表达式}}` / 反引号模板；写布尔字面量或双引号串 ⇒ 去重 `warn` 后按**未声明**处理 |
+| `rail_visible` / `persistent-layer-visible` / `persistent_layer_visible` | 同上 | 三个别名，与框架既有的「连字符/下划线双写」口径一致 |
+
+生效链（与建议 1 **共用同一条落地通路**，不是第五层门控）：
+
+1. 声明随解析回报进 `DSL_RAIL_BINDING`（与 `persistent-layer` 同一次回报、同一批边界）；
+2. **每次导航 / resize 的内缩重排**与**每轮回调收尾**各重求值一次；
+3. 只有**值翻转**才落成运行期显隐覆盖并走「内缩重排 + 全量重绘」；同值一律幂等返回，不做重复重建；
+4. 判定读的是上面四层短路的**第 1 层**（`RUNTIME_VISIBILITY`），因此手动收起与绑定驱动可以并存（最后写者胜）。
+
+真值判据与表达式内 `truth` 同源（布尔原值 ⇒ 数值 `!= 0` ⇒ 文本 `true`/`false` ⇒ 其余非空为真），
+其中「可转数 ⇒ 按数值」这一档正是让 `{{rows}}` 在**空表**时判假的依据 —— 少了它，行数 `"0"` 会因
+「非空文本为真」而凭空显示一条常驻层。
+
+> ⚠ 四条边界，勿凭手感猜：
+> - **`Vec` 字段在这里能用，别处仍不能**。派生宏的 `get_field` 对 `Vec<T>` 恒回 `None`（表达式只产
+>   标量文本，见 [绑定表达式 §8](binding_expression.md)）；本属性额外走一条 `View::collection_row_count`
+>   旁路（宏生成的 `__hyui_collection_len`）按**行数**取值。**这条旁路目前只服务于常驻层显隐**，
+>   `text: {{rows}}` 这类普通属性绑定仍按「`Vec` 不可绑」处理，不要外推。
+> - **求值失败 ⇒ 冻结门控**（比绑定重放严一档）：语法错、或引用了既不可读为标量、也不在集合名单里
+>   的字段名 ⇒ 保持上一轮显隐态并去重告警，**绝不**按空串把 rail 收掉。字段名写错的代价不该是
+>   「界面莫名其妙少了一条导航」。
+> - **删掉那一行 + 热重载能交还三层策略**：绑定条目摘除时，该页在各窗的运行期覆盖一并回收
+>   （静态声明从不写那张表，不做这步 rail 会永久停在最后一次求出的显隐态）。
+> - 只在「本 `.ui` 作为内容界面」时参与判定；同 `.ui` 多个 `Window` 根取**最后一条显式声明**（与开关同口径）。
+
+> 🧪 常驻门禁：`huiyu-gui-ui` 的 `tree::locate::tests::window_config_parses_rail_visible_binding`
+> （归一形态 + 别名 + 非法值 + 与开关正交）、`tree::interp::tests::truth_of_text_shares_the_expression_gradation`
+> （真值分级）；`huiyu-gui-core` 的 `ui::persistent_layer::tests::rail_visible_binding_declaration_roundtrip_reclaims_runtime_override`
+> （回报 / 摘除 / 回收）、`ui::widget_factory::rail_visible_tests`（翻转驱动、两种写法同判、失败冻结、未声明零参与）。
 
 #### 窗级模态（`modal` / `owner`，M67·H27）
 
