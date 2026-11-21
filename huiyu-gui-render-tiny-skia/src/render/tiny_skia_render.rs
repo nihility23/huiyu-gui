@@ -70,6 +70,10 @@ pub struct TinySkiaRender {
     /// 用浮点而非整数：滚动条带需要「物理像素对齐」的裁剪边界（由物理整像素反除回
     /// 逻辑浮点），整数截断会让边界落在像素中间、与旧像素混合成接缝条纹。
     clip_stack: RwLock<Vec<(f32, f32, f32, f32)>>,
+    /// M29·G6（`opacity`）：透明度栈。与 [`clip_stack`](Self::clip_stack) 同因——本后端是缓冲式
+    /// （先收集 Shape、flush 时才成图），故 alpha 必须在 `draw_shape` 时就烘焙进图元，
+    /// 不能在 paint 构造时读栈（届时栈已 pop 回）。只需 `&mut self` 压弹，无需 `RwLock`。
+    alpha_stack: huiyu_gui_graphics::render::AlphaStack,
     /// 保存的背景像素缓冲区（用于 Overlay 渲染优化）
     saved_background: RwLock<Option<Pixmap>>,
     /// 裁剪 Mask 缓存（多槽 LRU）：每槽 = 遮罩本体 + clip 矩形签名 + 被写脏的区域。
@@ -1160,6 +1164,7 @@ impl TinySkiaRender {
             swash_cache: Arc::clone(&self.swash_cache),
             layers: RwLock::new(Vec::new()),
             clip_stack: RwLock::new(Vec::new()),
+            alpha_stack: huiyu_gui_graphics::render::AlphaStack::default(),
             saved_background: RwLock::new(None),
             clip_mask: Mutex::new(Vec::new()),
             clip_mask_hits: AtomicUsize::new(0),
@@ -1520,6 +1525,7 @@ impl TinySkiaRender {
             swash_cache: Arc::new(Mutex::new(swash_cache)),
             layers: RwLock::new(vec![Layer::new(width, height, vec![])]),
             clip_stack: RwLock::new(vec![]),
+            alpha_stack: huiyu_gui_graphics::render::AlphaStack::default(),
             saved_background: RwLock::new(None),
             clip_mask: Mutex::new(Vec::new()),
             clip_mask_hits: AtomicUsize::new(0),
@@ -2359,7 +2365,9 @@ impl TinySkiaRender {
                     src_ref,
                     tiny_skia::SpreadMode::Pad,
                     quality,
-                    1.0,
+                    // M29·G6（`opacity`）：整幅图像系数由 `Shape::with_alpha` 折算进
+                    // `img_data.alpha`（默认 255 ⇒ 与此前逐位一致的 1.0），与像素自身 alpha 相乘。
+                    img_data.alpha as f32 / 255.0,
                     pattern_transform,
                 );
 
@@ -3505,6 +3513,12 @@ impl Render for TinySkiaRender {
             let clip = Rect::new(cx, cy, cw, ch);
             shape = shape.with_clip(clip);
         }
+        // M29·G6（`opacity`）：与 clip 同一处、同一形态烘焙——本后端是缓冲式，flush 时
+        // alpha 栈已 pop 回父级，只在此处折算才正确。255 时 `with_alpha` 原样返回，零开销。
+        let alpha = self.alpha_stack.top();
+        if alpha != 255 {
+            shape = shape.with_alpha(alpha);
+        }
 
         if let Ok(mut layers) = self.layers.write() {
             if !layers.is_empty() {
@@ -4158,6 +4172,19 @@ impl Render for TinySkiaRender {
     /// 折算为屏幕实际可见部分（F1 视口裁剪）。
     fn current_clip(&self) -> Option<(f32, f32, f32, f32)> {
         self.clip_intersection()
+    }
+
+    // ===== M29·G6（`opacity`）：透明度栈转发（栈本体实现见 `AlphaStack`，三家共用）=====
+    fn push_alpha(&mut self, alpha: u8) {
+        self.alpha_stack.push(alpha);
+    }
+
+    fn pop_alpha(&mut self) {
+        self.alpha_stack.pop();
+    }
+
+    fn current_alpha(&self) -> u8 {
+        self.alpha_stack.top()
     }
 
     /// 返回 Any trait 引用（用于向下转型）

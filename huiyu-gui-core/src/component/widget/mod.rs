@@ -31,8 +31,13 @@ pub mod float_layout;
 // 供 List/Tree/Table/Tab/ScrollView/Dialog/Drawer/FloatLayout/Splitter 复用。
 pub(crate) mod layout_util;
 pub mod list;
+// 网格视图（M31·D4）：模型驱动的二维单元流，与 List 共用数据 trait 与虚拟化基座
+// （`visible_cell_range`）——一万张卡片只遍历屏幕上那两三行。
+pub mod grid_view;
 // 重复器（类 QML Repeater）：绑定视图 Vec 字段，把委托模板克隆注入父布局容器展开。
 pub mod repeater;
+// 动态装载器（M27）：按 active/source 在运行期装载/卸载一段 `.ui` 片段，子树挂进自身 children。
+pub mod loader;
 pub mod tab;
 pub mod scrollview;
 pub mod select;

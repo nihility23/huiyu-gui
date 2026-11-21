@@ -69,7 +69,7 @@ Two kinds of components:
 | Basic | `Button`, `Link`, `Label`, `Image`, `Divider`, `Tooltip`, `Badge`, `MenuBar`, `ToolBar` | `Badge` wraps a content child; `MenuBar` takes `Menu`/`MenuItem`, `ToolBar` takes `ToolButton` | [button](huiyu-gui/documents/button.md), [label](huiyu-gui/documents/label.md), [badge](huiyu-gui/documents/badge.md), [menu_bar](huiyu-gui/documents/menu_bar.md) |
 | Layout | `Window` (root), `HLayout`, `VLayout`, `BoxLayout`, `GridLayout`, `ScrollView`, `PathLayout`, `SwipeLayout`, `Splitter`, `Tab`, `Form` | `Splitter` + `SplitterPanel` (N panels / N−1 bars), `Tab` + `TabPage`, `Form` + `FormItem` | [container](huiyu-gui/documents/container.md), [scrollview](huiyu-gui/documents/scrollview.md), [splitter](huiyu-gui/documents/splitter.md), [tab](huiyu-gui/documents/tab.md) |
 | Form | `Input`, `InputNumber`, `TextArea`, `RichEditor`, `Code`, `CheckBox`, `Radio`/`RadioGroup`, `Select`, `ColorPicker`, `Cascader`, `TreeSelect`, `Switch`, `Slider`, `Upload` | `InputNumber` is an alias of `Input`; `RichText` is an alias of `RichEditor`; `Code` is read-only by default | [input](huiyu-gui/documents/input.md), [select](huiyu-gui/documents/select.md), [upload](huiyu-gui/documents/upload.md) |
-| Data | `List`, `Table`, `Pagination`, `Tree`, `Collapse`, `Progress`, `Loading`, `Calendar`, `DatePicker`, `Carousel`, `Chart`, `Canvas`, `Video`, `Audio`, `Html`, `MouseArea`, `QrCode`, `Barcode`, `Breadcrumb`, `Steps` | `Chart` supports 19 chart types; `Canvas` is free-form drawing; `Html` needs the `sys-webview` feature | [table](huiyu-gui/documents/table.md), [chart](huiyu-gui/documents/chart.md), [canvas](huiyu-gui/documents/canvas.md) |
+| Data | `List`, `GridView`, `Table`, `Pagination`, `Tree`, `Collapse`, `Progress`, `Loading`, `Calendar`, `DatePicker`, `Carousel`, `Chart`, `Canvas`, `Video`, `Audio`, `Html`, `MouseArea`, `QrCode`, `Barcode`, `Breadcrumb`, `Steps` | `GridView` is the model-driven virtual grid (`columns` / `min-cell-width` + a `GridItemLayout` delegate, M31·D4) — not the static `GridLayout` container; `Chart` supports 19 chart types; `Canvas` is free-form drawing; `Html` needs the `sys-webview` feature | [table](huiyu-gui/documents/table.md), [grid_view](huiyu-gui/documents/grid_view.md), [chart](huiyu-gui/documents/chart.md), [canvas](huiyu-gui/documents/canvas.md) |
 | Overlay | `Mask`, `Dialog`, `Drawer`, `Popup`, `FloatLayout`, `SpeedDial`, `ContextMenu`, `Notification`, `FileDialog`, `MessageBox`, `ProgressDialog`, `AnimalDialog` | 10 of them are true floating components (excluded from parent layout); declare them at `Window` root so name-based APIs can hit them | [dialog](huiyu-gui/documents/dialog.md), [float_layout](huiyu-gui/documents/float_layout.md), [context_menu](huiyu-gui/documents/context_menu.md) |
 | Animation | `SpriteAnimation`, `FrameAnimation`, `PropertyAnimation`, `PathAnimation`, `BehaviorAnimation` | Driven by a 33 ms tick inside the tokio UI loop, not by the window thread | [property_animation](huiyu-gui/documents/property_animation.md) |
 
@@ -356,8 +356,8 @@ Debug with tracing: `Registered binding` / `Applied attr binding` debug lines.
 
 ### 5.2 List template variables: `$field` / `$index`
 
-Inside `ListItemLayout` / `TableColumnLayout` / `TreeItemLayout` templates, `$field` reads the
-current row's field and `$index` is the row number:
+Inside `ListItemLayout` / `GridItemLayout` / `TableColumnLayout` / `TreeItemLayout` templates,
+`$field` reads the current row's field and `$index` is the row number:
 
 ```qml
 List {
@@ -373,6 +373,11 @@ List {
     }
 }
 ```
+
+> **Sorted / filtered lists (M31·D5)**: `sort-by` / `filter-by` reorder only the *view*, never the
+> underlying model. `$index` is therefore the **view row number**, while `@click` (and
+> `selected_index`) report the **source index** — use the callback's index to address `data`, not
+> `$index`.
 
 ### 5.3 Data model macros
 
@@ -604,11 +609,12 @@ by nesting Splitters. Cursor shapes (`col-resize`/`row-resize`/`pointer`) are se
 
 ### 7.5 Components with built-in scrollbars
 
-`ScrollView`, `List`, `Tree`, `Table` (vertical + horizontal, with `fixed: "left"/"right"` columns),
-`TextArea`, `RichEditor`, `Tab` (content area + tab strip), `Select`, `TreeSelect` handle overflow
-themselves — do not wrap them in a `ScrollView`. Scroll offsets, tree expansion state and splitter
-ratios are captured and re-injected across full-tree rebuilds (resize / reload / hot reload),
-recursively descending into container internals.
+`ScrollView`, `List`, `GridView`, `Tree`, `Table` (vertical + horizontal, with `fixed: "left"/"right"`
+columns), `TextArea`, `RichEditor`, `Tab` (content area + tab strip), `Select`, `TreeSelect` handle
+overflow themselves — do not wrap them in a `ScrollView`. Scroll offsets, tree expansion state and
+splitter ratios are captured and re-injected across full-tree rebuilds (resize / reload / hot reload),
+recursively descending into container internals. `GridView` scrolls vertically only and needs an
+explicit `height` (there is no `wrap_content` content estimate for it).
 
 ### 7.6 Unified layout semantics for self-drawn containers
 
@@ -723,7 +729,7 @@ Custom component support ships as **two channels** (roadmap M22): an application
 |---------|-----|------------|---------------|
 | **A · DSL template** | write `Component { name: "ScoreCard" … }` at the top level of a `.ui`, then use `ScoreCard { … }` like any tag | **composition** of built-in components with parameters and defaults | no |
 | **B · Rust source** | `impl Widget` + the marker trait `impl CustomWidget`, registered at assembly time with `register_custom_widget("Gauge", factory)` | **self-drawn** components, or component-specific state/interaction logic | no |
-| **C · Built-in** | add a `match tag` arm in `create_widget_inner` + register in `catalog` | extending the framework's own component set (71 tags today) | yes |
+| **C · Built-in** | add a `match tag` arm in `create_widget_inner` + register in `catalog` | extending the framework's own component set (77 tags today) | yes |
 
 Authoritative sources: `huiyu-gui-core/src/ui/component_registry.rs` (A),
 `huiyu-gui-core/src/ui/custom_widget.rs` (B), and the shared funnel

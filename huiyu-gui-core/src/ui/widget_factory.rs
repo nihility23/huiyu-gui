@@ -176,6 +176,40 @@ enum ItemSource<'a> {
     Outer(&'a std::sync::Arc<dyn crate::component::widget::list::ListItemData>),
 }
 
+/// M27 一轮装载决策的产物：要把哪个 `Loader` 改成什么装载态。
+///
+/// 为什么折成结构体而不是让 [`WidgetFactory::sync_loaders`] 直接改树：求值必须持视图锁、
+/// 改树必须持注册表锁，两者**不能叠**（`build_widgets_for_view_sync` 内部会 `try_lock`
+/// 同一个 `view_ref`，叠着持就把它自己的回注阶段跳掉了）。于是中间必须有一份可搬出锁外的
+/// 决定记录 —— 这与 Repeater 的 `updates` 入参是同一个结构性理由。
+struct LoaderChange {
+    id: u64,
+    /// 目标装载态（同时决定 `loader_settled` 怎么写）。
+    outcome: LoaderOutcome,
+    /// 待挂片段（仅 [`LoaderOutcome::Mount`] 用，其余恒空）。
+    nodes: Vec<Component>,
+    /// 本轮**边沿**要派发的回调名（`on-loaded` / `on-unloaded`）。
+    ///
+    /// 换源只派 `on_loaded`：这两个回调描述的是「这块界面出现/消失了」，不是「挂的是哪一份」；
+    /// 换源期间界面一直都在，硬派一次 unloaded→loaded 反而让业务以为整块被撤过。
+    /// 判据与口径写进 `documents/loader.md`。
+    on_loaded: Option<String>,
+    on_unloaded: Option<String>,
+}
+
+/// `LoaderChange` 的目标装载态。三态而不是「挂/不挂」两态，是为了让**失败**留下明确的账：
+/// 记成 `Failed(source)` 之后同一个坏源不会再重试读盘（判据 5），换源才会再试。
+enum LoaderOutcome {
+    /// 挂上 `source` 这一份（含换源：旧内容由 `nodes` 整体顶掉）。
+    Mount { source: String },
+    /// `active` 翻假 ⇒ 清空子树并摘除装载结论。
+    Unmount,
+    /// 装载失败 ⇒ 清空子树并记失败。撤下旧内容是**故意**的：留着就是「屏幕显示上一份、
+    /// 账上写这一份」的半旧态（口径同 [`WidgetFactory::apply_rail_visible_expr`] 的「求值失败
+    /// 绝不下发半旧值」），而 Loader 自身仍按声明尺寸占位，视觉上是「等它加载」而非「凭空少一块」。
+    Failed { source: String },
+}
+
 /// 一轮**属性绑定重放**的记账结果（M25·A0 落地，M25·B2 复用同一形状）。
 ///
 /// 存在的理由：A0 要先量出「全量重放里有多少是白付的」，才能决定 B 组（字段级最小回灌）值不
@@ -351,6 +385,23 @@ pub struct ViewInfo {
     /// 与 `repeater_item_index`/`repeater_enclosing` 同步重建（不跨轮累加、无泄漏）；
     /// 供 `repeater_item_field` 按就近 rid 反查内层项字段（顶层另有 `repeater_state.items` 可回退）。
     pub repeater_items: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
+    /// M27·L1/L2 每个 Loader 的装载结论：`loader 组件 id → 已挂载/已失败的来源`。
+    ///
+    /// 记在视图上而不是记在 `Loader` 控件里，是因为控件实例会被每一次整树重建丢弃重造；
+    /// 换源、幂等、失败不重复读盘三条判据都只比这一个来源串（见 `loader::LoaderSettled`）。
+    /// 卸载即整条摘除 ⇒ 表大小恒等于「当前活跃 Loader 数」，不随装卸次数增长（判据 2）。
+    pub loader_settled: HashMap<u64, crate::component::widget::loader::LoaderSettled>,
+    /// M27·L3 已投递读取、正在等 [`LoaderLoaded`](crate::event::event::UiMessage::LoaderLoaded)
+    /// 回投的 Loader：`loader 组件 id → 当次发起装载的来源串`。
+    ///
+    /// 它是「仍在期待」的**唯一权威位**：回投到达时只比这一条（`id` 在不在、来源串对不对），
+    /// **不**去拿视图锁复核模型——UI 泵上 await 视图锁正是停摆的形态。
+    /// 值里为什么要带来源串而不只是一个 id 集合：`source` 是绑定时，一轮在途还没落地、
+    /// 下一轮已经换成另一个源。只记 id 的话，旧源的结果会被当成「正期待的那个」照挂，
+    /// 而新源的请求又被 id 挡住不再发起 ⇒ 停在错的那一份上。按源比对待：不匹配即整包丢弃、
+    /// 且**保留**在途登记（新源仍在等），两条请求各自收敛，不会互相顶掉。
+    /// `sync_loaders` 见到 `active` 翻假会摘除本条 ⇒ 迟到的结果自然作废。
+    pub loader_pending: HashMap<u64, String>,
     /// 是否已完成首次渲染
     pub first_render_done: bool,
     /// 窗口宽度
@@ -389,6 +440,8 @@ impl ViewInfo {
             repeater_item_index: HashMap::new(),
             repeater_enclosing: HashMap::new(),
             repeater_items: HashMap::new(),
+            loader_settled: HashMap::new(),
+            loader_pending: HashMap::new(),
             first_render_done: false,
             window_width: 800,
             window_height: 600,
@@ -571,6 +624,8 @@ impl Clone for ViewInfo {
             repeater_item_index: self.repeater_item_index.clone(),
             repeater_enclosing: self.repeater_enclosing.clone(),
             repeater_items: self.repeater_items.clone(),
+            loader_settled: self.loader_settled.clone(),
+            loader_pending: self.loader_pending.clone(),
             first_render_done: self.first_render_done,
             window_width: self.window_width,
             window_height: self.window_height,
@@ -4531,6 +4586,12 @@ impl WidgetFactory {
         // 读到的已是新值，翻转后的这一次内缩/让位本身就是建议 1 的落地通路。
         let rail_flipped = Self::apply_rail_visible_expr(window, view_id).await;
         Self::ensure_persistent_layer(window, Some(view_id), win_w, win_h).await;
+        // M27·L1/L3：Loader 装载判定必须在**取树之前**跑完——同步回落那一条会就地改组件树
+        // （把片段挂进 Loader 的 children），晚一步取到的就是没挂的树，这块界面要空一帧。
+        // `rebuild: false`：下面紧接着就按 anchors 内缩 locate + 重建，那已经是建议 1 的落地通路；
+        // 这里若自己再重建一遍，一次导航会被放大成两遍整树重建（口径同上面 `apply_rail_visible_expr`
+        // 「只登记门控、不重排」）。异步那条路只登记在途，等 `UiMessage::LoaderLoaded` 回投。
+        Self::sync_loaders(view_id, false).await;
         let Some(components) = Self::get_view_components(view_id) else {
             return;
         };
@@ -5002,6 +5063,13 @@ impl WidgetFactory {
     /// （决定组件在父容器中的位置/尺寸/间距），须走独立的 layout_bindings 通道而非
     /// 普通 widget 字段绑定（后者经 set_widget_attr 只改控件自身矩形、不重排父/兄弟）。
     /// 名称做 kebab→snake、小写归一后匹配，兼容 `padding-left`/`padding_left` 两种写法。
+    ///
+    /// **`opacity` 为何也在本表（M29·G6）**：它**不是**几何属性、locate 并不消费它，但它是
+    /// 「由 **组件属性树** 在渲染期读取」的属性（唯一取值出口 `locate::component_alpha`），而
+    /// **能把绑定解析值烘回组件树的只有这条通道**（`substitute_layout_attrs`）——走 attr 通道
+    /// 只会 `set_widget_attr` 到控件字段上，控件与组件树都拿不到新值 ⇒ `opacity: {{v}}` 静默失效。
+    /// 代价是「只有透明度变化」时也会随本通道整树重排一次，与 `hidden` 同规格（既有门控
+    /// `applied_layout` 值比较已挡住「值没变不重建」，稳态零额外开销）。
     fn is_layout_attr(name: &str) -> bool {
         let n = name.to_lowercase().replace('-', "_");
         matches!(
@@ -5012,6 +5080,7 @@ impl WidgetFactory {
                 | "margin" | "margin_left" | "margin_right" | "margin_top" | "margin_bottom"
                 | "space" | "gap"
                 | "hidden"
+                | "opacity"
         )
     }
 
@@ -6077,6 +6146,551 @@ impl WidgetFactory {
         }
     }
 
+    // ==================== M27：Loader 动态装载与按需实例化 ====================
+    //
+    // 分工（与 Repeater 的 `expand_repeater_content` 同构，一段决定拆成四步，每步只碰一把锁）：
+    //   sync_loaders        评出期望态 → 决定「挂哪份 / 撤掉 / 还在途」
+    //   spawn_loader_load   有调度平台时把读片段挪到后台段，结果经 UiMessage 回投
+    //   apply_loader_changes把决定写进 DSL 树 → 重排重建 → 写装载账
+    //   apply_loader_loaded 回投落地（UI 泵臂调用），复用同一条改树通路
+    // 之所以必须拆：`build_widgets_for_view_sync` 会 `try_lock` 视图自身的 `view_ref` 做运行期
+    // 回注，持着同一把锁进来就会让它的回注阶段被静默跳过（M80·H1 那条口径）。
+
+    /// **装载/卸载一轮**（M27·L1-L5）：按当前模型评出每个 `Loader` 的期望态，把差异落成改树。
+    ///
+    /// `rebuild` 开关只为消掉「导航被重做两遍」：
+    /// - `true`（回调收尾那条路）：本函数自己 `locate` + [`Self::build_widgets_for_view_sync`]；
+    /// - `false`（[`Self::build_view_content_with_persistent_inset`] 那条路）：那里紧接着就用改好的
+    ///   树做「内缩 + 重建」，此处只把树写回去——同一份活干两遍既是白付，又会把一次导航放大成
+    ///   两次整树重建（口径与 [`Self::apply_rail_visible_expr`]「只登记门控、不重排」完全同源）。
+    ///
+    /// 锁序全程为 `VIEW_REGISTRY(短读) → view_ref(求值, 放开) → 后台读片段 → VIEW_REGISTRY(短写)`，
+    /// **装载期间不持** VIEW_REGISTRY 读锁（判据 L3）。
+    ///
+    /// 无 [`TaskOps`](crate::platform::TaskOps) 槽位的端（Web 单线程、core 无头测试）按
+    /// [`crate::app::background_task`] 的既有口径**就地同步**装载并留一条 warn，行为等价、
+    /// 不分两套语义——这条回落分支也正是无头判据 1-5 的执行通路。
+    pub(crate) async fn sync_loaders(view_id: ViewId, rebuild: bool) {
+        use crate::component::widget::loader::{
+            self, ActiveDecl, LoaderSettled, SourceDecl, MAX_LOADER_DEPTH,
+        };
+
+        // 1) 短读锁取快照。绝大多数页面没有 Loader ⇒ 借用式早退，**不克隆**整棵 DSL 树
+        //    （本函数每轮回调收尾都会跑，克隆一份页面树当值与改造前的「派发前整表克隆」同罪）。
+        let (view_ref, components, settled, pending) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let Some(vi) = registry.get(view_id) else { return };
+            if !loader::tree_contains_loader(&vi.components) {
+                if vi.loader_settled.is_empty() && vi.loader_pending.is_empty() {
+                    return;
+                }
+                // 热重载把最后一个 Loader 整条删掉了 ⇒ 残账必须跟着清，否则表大小不再
+                // 等于「活跃 Loader 数」（判据 2 的反向销毁正是查这个）。
+                drop(registry);
+                let mut registry = VIEW_REGISTRY.write().unwrap();
+                if let Some(vi) = registry.get_mut(view_id) {
+                    vi.loader_settled.clear();
+                    vi.loader_pending.clear();
+                }
+                return;
+            }
+            (
+                vi.view_ref.clone(),
+                vi.components.clone(),
+                vi.loader_settled.clone(),
+                vi.loader_pending.clone(),
+            )
+        };
+
+        let mut nodes = Vec::new();
+        loader::collect_loader_nodes(&components, &mut nodes);
+        let background = crate::platform::has_task_ops() && crate::common::task::supports_background_thread();
+
+        // 2) 求值段：视图锁**只包住求值**，出了这个块就放开。全是字面量声明时连锁都不碰
+        //    ——静态写法的 Loader 不产生任何视图锁流量。
+        let (changes, spawn, failed) = {
+            let need_view = nodes.iter().any(|n| {
+                matches!(n.decl.active, ActiveDecl::Binding(_))
+                    || matches!(n.decl.source, Some(SourceDecl::Binding(_)))
+            });
+            let view_guard = if need_view {
+                view_ref.as_ref().and_then(|r| Self::lock_for_resync(r))
+            } else {
+                None
+            };
+            let eval = |expr: &str| -> Option<String> {
+                match &view_guard {
+                    Some(view) => Self::eval_binding_expr(view, expr),
+                    // 视图句柄不可得（未注册/被回调持着）⇒ 按「求值失败」走冻结档，绝不猜。
+                    None => None,
+                }
+            };
+            let mut changes: Vec<LoaderChange> = Vec::new();
+            let mut spawn: Vec<(u64, String)> = Vec::new();
+            let mut failed: Vec<(u64, String)> = Vec::new();
+
+            for node in &nodes {
+                let was_mounted: Option<String> = match settled.get(&node.id) {
+                    Some(LoaderSettled::Mounted(src)) => Some(src.clone()),
+                    _ => None,
+                };
+                // `active`：没写 = 装载；求值失败 ⇒ **冻结**在上一轮的结论（宁可不作为，
+                // 也不要因为一次表达式报错就把已挂的界面收掉）。
+                let active = match &node.decl.active {
+                    ActiveDecl::Default => true,
+                    ActiveDecl::Literal(enabled) => *enabled,
+                    ActiveDecl::Binding(expr) => match eval(expr) {
+                        Some(text) => huiyu_gui_ui::tree::interp::truth_of_text(&text),
+                        None => was_mounted.is_some(),
+                    },
+                };
+                if !active {
+                    if was_mounted.is_some() {
+                        changes.push(LoaderChange {
+                            id: node.id,
+                            outcome: LoaderOutcome::Unmount,
+                            nodes: Vec::new(),
+                            on_loaded: None,
+                            on_unloaded: node.decl.on_unloaded.clone(),
+                        });
+                    }
+                    continue;
+                }
+                let Some(decl_source) = node.decl.source.as_ref() else {
+                    // 没写 source：工厂臂已按「缺 source」去重告警过一次，这里只保持占位、不重复刷屏。
+                    continue;
+                };
+                let source = match decl_source {
+                    SourceDecl::Literal(path) => path.trim().to_string(),
+                    SourceDecl::Binding(expr) => match eval(expr) {
+                        Some(value) => value.trim().to_string(),
+                        None => {
+                            loader::warn_loader_once(
+                                &format!("source-unresolved:{expr}"),
+                                &format!(
+                                    "Loader(id={}) 的 `source` 绑定 `{expr}` 求值失败，本轮保持上一轮装载态（不猜路径）",
+                                    node.id
+                                ),
+                            );
+                            continue;
+                        }
+                    },
+                };
+                if source.is_empty() {
+                    loader::warn_loader_once(
+                        &format!("source-empty:{}", node.id),
+                        &format!("Loader(id={}) 的 source 求值为空串，这块保留占位尺寸、不装载", node.id),
+                    );
+                    continue;
+                }
+                // 循环防护：本条 Loader 的祖先装载链里已经出现过这一份 ⇒ 片段互相指回，拒挂。
+                // （A→B→A 会在第三轮被同一条规则抓住：链里已经攒下了 A。）
+                if node.ancestors.iter().any(|anc| anc == &source) {
+                    loader::warn_loader_once(
+                        &format!("self-reference:{source}"),
+                        &format!(
+                            "Loader(id={}) 的 source `{source}` 已在祖先装载链里（片段互相指回），本轮拒绝挂载",
+                            node.id
+                        ),
+                    );
+                    continue;
+                }
+                if node.depth >= MAX_LOADER_DEPTH {
+                    loader::warn_loader_once(
+                        &format!("too-deep:{MAX_LOADER_DEPTH}"),
+                        &format!(
+                            "Loader 嵌套装载深度已达上限 {MAX_LOADER_DEPTH}（id={} source=`{source}`），停止挂载；请检查片段是否层层互引",
+                            node.id
+                        ),
+                    );
+                    continue;
+                }
+                match settled.get(&node.id) {
+                    // 同源已挂 ⇒ 幂等零动作（跨整树重建存活的就是这条判据）。
+                    Some(LoaderSettled::Mounted(done)) if *done == source => continue,
+                    // 同一个坏源 ⇒ 不再重复读盘、不再刷日志（判据 5）。换源才会再试。
+                    Some(LoaderSettled::Failed(done)) if *done == source => continue,
+                    _ => {}
+                }
+                if pending.get(&node.id).map(String::as_str) == Some(source.as_str()) {
+                    // 这一份已在途：等回投，不重复发起（否则一次回调点出 N 份后台读盘）。
+                    continue;
+                }
+                if background {
+                    spawn.push((node.id, source));
+                } else {
+                    match loader::load_fragment(&source) {
+                        Ok(frag) => changes.push(LoaderChange {
+                            id: node.id,
+                            outcome: LoaderOutcome::Mount { source },
+                            nodes: frag,
+                            on_loaded: node.decl.on_loaded.clone(),
+                            on_unloaded: None,
+                        }),
+                        Err(err) => {
+                            loader::warn_loader_once(
+                                &format!("load-failed:{source}"),
+                                &format!(
+                                    "Loader(id={}) 装载 `{source}` 失败：{err}；这块保留占位尺寸，同一个坏源不会再重试",
+                                    node.id
+                                ),
+                            );
+                            if was_mounted.is_some() {
+                                // 旧内容必须撤（见 `LoaderOutcome::Failed` 的半旧值口径）；
+                                // 没挂过时不产生决定，只由下面的 `failed` 落一条账。
+                                changes.push(LoaderChange {
+                                    id: node.id,
+                                    outcome: LoaderOutcome::Failed { source: source.clone() },
+                                    nodes: Vec::new(),
+                                    on_loaded: None,
+                                    on_unloaded: node.decl.on_unloaded.clone(),
+                                });
+                            }
+                            failed.push((node.id, source));
+                        }
+                    }
+                }
+            }
+            // 求值段到此为止：显式放开视图锁，出了这个块就不再接触模型（改树只走注册表锁）。
+            drop(view_guard);
+            (changes, spawn, failed)
+        };
+
+        // 3) 在途登记与失败落账（短写锁，锁内**不**投递、**不**改树）。
+        if !spawn.is_empty() || !failed.is_empty() {
+            let mut registry = VIEW_REGISTRY.write().unwrap();
+            if let Some(vi) = registry.get_mut(view_id) {
+                for (id, source) in &spawn {
+                    vi.loader_pending.insert(*id, source.clone());
+                }
+                for (id, source) in &failed {
+                    vi.loader_pending.remove(id);
+                    vi.loader_settled.insert(*id, LoaderSettled::Failed(source.clone()));
+                }
+            }
+        }
+        // **先登记再投递**：反过来会出现「结果先到、登记后写」⇒ 回投被当成不期待而整包丢弃。
+        // 后台段读到的字节最终只经 [`Self::apply_loader_loaded`] 落地，挂载一律回到主线程（L3）。
+        if background {
+            for (id, source) in spawn {
+                Self::spawn_loader_load(view_id, id, source);
+            }
+        }
+
+        // 4) 落地 + 回调 + 剪枝。
+        let applied = Self::apply_loader_changes(view_id, changes, rebuild);
+        // **异步递归的打断点**（E0733）：`dispatch_named_callback → CallbackScheduler::run_one →
+        // callback_pump::run_round → sync_loaders → fire_loader_callbacks → dispatch_named_callback`
+        // 构成一条异步调用环，编译器无法定出 future 尺寸 ⇒ 必须在环上某处 `Box::pin`。
+        // 选这里而不是选 `dispatch_named_callback`：那一处是全仓回调派发的共用入口，
+        // 为一条新组件改它会把盒装成本摊到所有回调上；此处只在「本轮真的落地了装载决定」时才付费。
+        Box::pin(Self::fire_loader_callbacks(view_id, &applied)).await;
+        // 账目只按**当前树里还活着的 Loader id** 保留：热重载删掉整条 Loader 之后不留残账，
+        // `loader_settled`/`loader_pending` 的大小因此恒等于活跃 Loader 数（判据 2、5）。
+        let alive: HashSet<u64> = nodes.iter().map(|n| n.id).collect();
+        let mut registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(vi) = registry.get_mut(view_id) {
+            vi.loader_settled.retain(|id, _| alive.contains(id));
+            vi.loader_pending.retain(|id, _| alive.contains(id));
+        }
+    }
+
+    /// 把一轮装载决定写进 DSL 树，并按 `rebuild` 决定是否立刻重排重建。
+    ///
+    /// 返回**真正落地**的那些决定（树里已找不到对应 Loader 节点的会被丢弃），调用方据此派回调。
+    ///
+    /// 三处细节都是判据级：
+    /// 1. **id 换发只在撞号时**：同一份片段被两个 Loader 各挂一次时，第二次拿到的是解析缓存里
+    ///    **同一批 id** ⇒ 必撞 ⇒ 换发；反之卸载再挂回同一份则**保留原 id**，
+    ///    于是按 id 登记的事件回调、聚焦、增量脏件不至于整批错位（判据 3「ids 复用」）。
+    ///    换发之前先把**本条 Loader 自己的旧内容** id 从宿主集合里摘掉，否则这条复用永远不成立。
+    /// 2. **死 id 摘除**：卸载/换源/失败被打死的子树 id 要从 `layout_bindings` 里 `retain` 掉并
+    ///    让派生索引作废——[`Self::build_widgets_for_view_sync`] 会重建 `attr_bindings` /
+    ///    `widget_registry` / `callback_handlers`，却**不清** `layout_bindings`（它跨重建保留）。
+    ///    不摘就是「1000 次装卸后这张表只增不减」，M25·B1 的三表同步摘除正是要防这个（判据 2）。
+    ///    先例见 `UpdateRegion` 泵臂里的同名 `retain`。
+    /// 3. `rebuild = false` 只回写 `vi.components`，把重排留给调用方（见 [`Self::sync_loaders`] 文档）。
+    fn apply_loader_changes(view_id: ViewId, changes: Vec<LoaderChange>, rebuild: bool) -> Vec<LoaderChange> {
+        use crate::component::widget::loader::{self, LoaderSettled};
+
+        if changes.is_empty() {
+            return changes;
+        }
+        let (mut components, win_w, win_h) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            match registry.get(view_id) {
+                Some(vi) => (vi.components.clone(), vi.window_width, vi.window_height),
+                None => return Vec::new(),
+            }
+        };
+        // 宿主现有全部组件 id（含已挂片段）：片段撞号时据此换发。
+        let mut host_ids: HashSet<u64> = HashSet::new();
+        loader::collect_subtree_ids(&components, &mut host_ids);
+        // 本轮被打死的旧子树 id（卸载 / 换源 / 失败三条路径都会）。
+        let mut dead_ids: HashSet<u64> = HashSet::new();
+        let mut applied: Vec<LoaderChange> = Vec::new();
+
+        for mut change in changes {
+            let Some(slot) = Self::find_loader_slot(&mut components, change.id) else {
+                // 树里已经没有这个 Loader（热重载删了它）⇒ 本轮不动；尾部的剪枝会把账摘掉。
+                continue;
+            };
+            let mut old_ids: HashSet<u64> = HashSet::new();
+            loader::collect_subtree_ids(&slot.children, &mut old_ids);
+            dead_ids.extend(old_ids.iter().copied());
+            host_ids.retain(|id| !old_ids.contains(id));
+
+            match &change.outcome {
+                LoaderOutcome::Mount { .. } => {
+                    let mut frag = std::mem::take(&mut change.nodes);
+                    let mut frag_ids: HashSet<u64> = HashSet::new();
+                    loader::collect_subtree_ids(&frag, &mut frag_ids);
+                    if frag_ids.iter().any(|id| host_ids.contains(id)) {
+                        for node in &mut frag {
+                            node.assign_new_ids();
+                        }
+                        frag_ids.clear();
+                        loader::collect_subtree_ids(&frag, &mut frag_ids);
+                    }
+                    host_ids.extend(frag_ids.iter().copied());
+                    slot.children = frag;
+                }
+                LoaderOutcome::Unmount | LoaderOutcome::Failed { .. } => {
+                    slot.children.clear();
+                }
+            }
+            applied.push(change);
+        }
+
+        if applied.is_empty() {
+            return applied;
+        }
+
+        if rebuild {
+            // 与 resize / Repeater / Table 同口径：有常驻锚点时按合成可用区内缩再平移，
+            // 否则装载一次就把内容拽回 x=0 盖住停靠侧的 rail。
+            let anchors = Self::persistent_anchors_for(None, view_id);
+            let new_layouts = if anchors.is_empty() {
+                huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
+            } else {
+                let (dx, dy, aw, ah) =
+                    crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
+                let mut l = huiyu_gui_ui::tree::locate::locate_with_size(&components, aw.max(1.0) as u32, ah.max(1.0) as u32);
+                crate::ui::persistent_layer::inset_layouts_multi(&mut l, (dx, dy));
+                l
+            };
+            Self::build_widgets_for_view_sync(view_id, &components, &new_layouts);
+        } else {
+            let mut registry = VIEW_REGISTRY.write().unwrap();
+            if let Some(vi) = registry.get_mut(view_id) {
+                vi.components = components;
+            }
+        }
+
+        let mut registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(vi) = registry.get_mut(view_id) {
+            for change in &applied {
+                vi.loader_pending.remove(&change.id);
+                match &change.outcome {
+                    LoaderOutcome::Mount { source } => {
+                        vi.loader_settled.insert(change.id, LoaderSettled::Mounted(source.clone()));
+                    }
+                    LoaderOutcome::Unmount => {
+                        vi.loader_settled.remove(&change.id);
+                    }
+                    LoaderOutcome::Failed { source } => {
+                        vi.loader_settled.insert(change.id, LoaderSettled::Failed(source.clone()));
+                    }
+                }
+            }
+            if !dead_ids.is_empty() {
+                vi.layout_bindings.retain(|wid, _| !dead_ids.contains(wid));
+                vi.invalidate_attr_index();
+            }
+        }
+        applied
+    }
+
+    /// 在 `nodes` 这一层递归找到 id 匹配的那个 Loader 节点并返回其可变引用。
+    fn find_loader_slot<'a>(nodes: &'a mut Vec<Component>, id: u64) -> Option<&'a mut Component> {
+        use crate::component::widget::loader;
+        for node in nodes.iter_mut() {
+            if node.id == id && loader::is_loader(node) {
+                return Some(node);
+            }
+            if let Some(found) = Self::find_loader_slot(&mut node.children, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// 派发本轮落地的装载/卸载回调（M27·L5）。
+    ///
+    /// **不新造事件类型**：`on-loaded` / `on-unloaded` 沿用既有 `#[callback]` 名字派发，事件类型取
+    /// [`EventType::VisibleChange`]（「这块界面出现了/消失了」正是它本义），`widget_id` 传 Loader
+    /// 自身 id ⇒ 回调里按 id 反查是哪一块。
+    ///
+    /// 从回调收尾（`callback_pump::run_round`）里调用是安全的：[`Self::dispatch_named_callback`]
+    /// 有 TaskOps 时只把这一笔排进该视图的 FIFO、不递归执行。
+    async fn fire_loader_callbacks(view_id: ViewId, applied: &[LoaderChange]) {
+        for change in applied {
+            for handler in [change.on_loaded.as_deref(), change.on_unloaded.as_deref()] {
+                let Some(handler) = handler else { continue };
+                Self::dispatch_named_callback(
+                    view_id,
+                    handler,
+                    Event::new(EventType::VisibleChange, change.id),
+                )
+                .await;
+            }
+        }
+    }
+
+    /// 后台段读片段，结果经 [`Self::post_loader_loaded`] 回投 UI 泵。
+    ///
+    /// 投递失败（TaskOps 槽位运行期消失）时**摘回在途登记**：不摘则该 id 永远停在「仍在期待」上，
+    /// 之后同一个 source 再也不会重试——形态与 [`crate::app::background_task`] 里
+    /// `spawn_ui` 失败分支的 `retire` 完全一致（那边不摘就会永远等不到 done）。
+    ///
+    /// 后台段只跑 [`loader::load_fragment`]（读字节 + 解析 DSL，纯 CPU/IO、无平台句柄），
+    /// panic 由 [`crate::common::task::run_blocking`] 折成 `Err` 带出，UI 线程不受影响。
+    fn spawn_loader_load(view_id: ViewId, loader_id: u64, source: String) {
+        use crate::component::widget::loader;
+        let read_source = source.clone();
+        let future = async move {
+            let outcome = crate::common::task::run_blocking(move || loader::load_fragment(&read_source)).await;
+            let (nodes, error) = match outcome {
+                Ok(Ok(nodes)) => (Some(nodes), None),
+                Ok(Err(err)) => (None, Some(err)),
+                Err(panic) => (None, Some(panic.message)),
+            };
+            Self::post_loader_loaded(view_id, loader_id, source, nodes, error);
+        };
+        if crate::platform::spawn_ui(std::boxed::Box::pin(future)) {
+            return;
+        }
+        tracing::error!("Loader: spawn_ui 投递失败（TaskOps 槽位在运行期消失），loader={loader_id} 的装载请求被丢弃");
+        let mut registry = VIEW_REGISTRY.write().unwrap();
+        if let Some(vi) = registry.get_mut(view_id) {
+            vi.loader_pending.remove(&loader_id);
+        }
+    }
+
+    /// 回投入口：把装载结果投进 UI 泵（本函数可能在**任意线程**被调用，只碰 `UnboundedSender`，
+    /// 不取任何视图锁——那才是跨线程死锁的真正来源，口径同 `background_task::post_to_pump`）。
+    fn post_loader_loaded(
+        view_id: ViewId,
+        loader_id: u64,
+        source: String,
+        nodes: Option<Vec<Component>>,
+        error: Option<String>,
+    ) {
+        match crate::app::app::Application::get_ui_sender() {
+            Some(sender) => {
+                if sender
+                    .send(crate::event::UiMessage::LoaderLoaded { view_id, loader_id, source, nodes, error })
+                    .is_err()
+                {
+                    tracing::error!("Loader: UI 消息通道已关闭，loader={loader_id} 的装载结果不会落地");
+                }
+            }
+            None => {
+                tracing::error!("Loader: 无 UI 消息泵（Application 未运行），loader={loader_id} 的装载结果无法回投");
+            }
+        }
+    }
+
+    /// 回投落地（UI 泵臂调用，M27·L3 的后半程）：认领在途登记 → 改树重建 → 派 `on-loaded`。
+    ///
+    /// **不复核模型**是刻意的：判据只有两条——「还在不在期待」（`loader_pending` 里这条 id 的
+    /// 来源串是否就是本次回投那一份）与「同源是否已经挂上」。回调期间模型又变了几轮都不要紧：
+    /// 结果照挂，随后 `sync_loaders` 会按最新模型把它换成该挂的那一份（不 ping-pong，因为
+    /// 每一步都由 pending 表单向认领，不存在两条在途互相顶掉）。
+    /// 反过来，若在这里 await 视图锁去读模型，UI 泵就正面撞上了回调持锁——那正是停摆的形态。
+    ///
+    /// 返回 `true` = 本轮真的挂上了内容（泵臂据此请求一次脏区渲染）。
+    pub(crate) async fn apply_loader_loaded(
+        view_id: ViewId,
+        loader_id: u64,
+        source: String,
+        nodes: Option<Vec<Component>>,
+        error: Option<String>,
+    ) -> bool {
+        use crate::component::widget::loader;
+
+        let change = {
+            let mut registry = VIEW_REGISTRY.write().unwrap();
+            let Some(vi) = registry.get_mut(view_id) else { return false };
+            // ① 还在不在期待：id 不在、或来源串不是当次发起那一份 ⇒ 整包丢弃（已被卸载/被换源取代）。
+            if vi.loader_pending.get(&loader_id).map(String::as_str) != Some(source.as_str()) {
+                return false;
+            }
+            let settled = vi.loader_settled.get(&loader_id).cloned();
+            vi.loader_pending.remove(&loader_id);
+            let was_mounted = matches!(settled, Some(loader::LoaderSettled::Mounted(_)));
+            match nodes {
+                None => {
+                    let err = error.unwrap_or_else(|| "未知错误".to_string());
+                    loader::warn_loader_once(
+                        &format!("load-failed:{source}"),
+                        &format!(
+                            "Loader(id={loader_id}) 装载 `{source}` 失败：{err}；这块保留占位尺寸，同一个坏源不会再重试"
+                        ),
+                    );
+                    // 失败也要落账（下面 `Failed` 分支会写），并把上一轮还挂着的内容撤掉：
+                    // 留着就是「屏幕显示上一份、账上写这一份」的半旧态。
+                    let on_unloaded = if was_mounted {
+                        let mut found = None;
+                        let mut all = Vec::new();
+                        loader::collect_loader_nodes(&vi.components, &mut all);
+                        if let Some(n) = all.into_iter().find(|n| n.id == loader_id) {
+                            found = n.decl.on_unloaded;
+                        }
+                        found
+                    } else {
+                        None
+                    };
+                    Some(LoaderChange {
+                        id: loader_id,
+                        outcome: LoaderOutcome::Failed { source },
+                        nodes: Vec::new(),
+                        on_loaded: None,
+                        on_unloaded,
+                    })
+                }
+                Some(frag) => {
+                    // ② 同源重复回投 ⇒ 丢弃（换源期间旧结果照挂，由下一轮 sync_loaders 收敛）。
+                    if matches!(&settled, Some(loader::LoaderSettled::Mounted(done)) if *done == source) {
+                        return false;
+                    }
+                    let mut on_loaded = None;
+                    let mut all = Vec::new();
+                    loader::collect_loader_nodes(&vi.components, &mut all);
+                    if let Some(n) = all.into_iter().find(|n| n.id == loader_id) {
+                        on_loaded = n.decl.on_loaded;
+                    }
+                    Some(LoaderChange {
+                        id: loader_id,
+                        outcome: LoaderOutcome::Mount { source },
+                        nodes: frag,
+                        on_loaded,
+                        on_unloaded: None,
+                    })
+                }
+            }
+        };
+        let Some(change) = change else { return false };
+        // 回投落地一律重建（本函数就是「装载完成」这件事的唯一现场，没有人会紧接着再重排一次）。
+        let applied = Self::apply_loader_changes(view_id, vec![change], true);
+        let mounted = matches!(
+            applied.first().map(|c| &c.outcome),
+            Some(LoaderOutcome::Mount { .. })
+        );
+        Self::fire_loader_callbacks(view_id, &applied).await;
+        mounted
+    }
+
     /// 解析一个 Repeater 节点本轮的数据项（顶层/内层双轨）。
     ///
     /// - 顶层（[`ItemSource::View`]）：按源组件 id 从 `update_map` 取预取的视图 `Vec` 数据。
@@ -6998,7 +7612,12 @@ impl WidgetFactory {
                 continue;
             }
             
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" || component.tag == "DropdownItem" {
+            // M31·D4：`GridItemLayout` 是 GridView 的单元委托模板（与 `ListItemLayout` 同规矩）——
+            // 它在 `create_widget("GridView")` 里被取走当模板反复实例化，自身不是 widget。
+            // 漏入本跳过列表的后果与下面 TabTemplate 那次真机修复完全一样：主递归会对它调
+            // create_widget 落未知分支，并继续递归把模板里的 Label/Image 当真实件建进主注册表
+            // （拿不到数据上下文，只会画出 `$name` 字面量），渲染侧再落 registry.get 空 → 幽灵块。
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" || component.tag == "DropdownItem" {
                 // TabPage/TabItem 的子组件绑定需要递归注册
                 // M15·C2：改用全表版收集（同 Dialog/Splitter）——页内件的 @event 回调与
                 // {{}} 属性绑定（attr_bindings）也须登记，否则绑定重放推不进页内 Code、
@@ -7357,7 +7976,8 @@ impl WidgetFactory {
     ) {
         for component in components {
             // 跳过不需要处理的标签
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "DropdownItem" {
+            // M31·D4：`GridItemLayout` 与 `ListItemLayout` 同族模板标签，判据见主递归处的说明。
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "DropdownItem" {
                 continue;
             }
 
@@ -7503,7 +8123,10 @@ impl WidgetFactory {
     ) {
         for component in components {
             // 跳过纯数据模板标签（其本身不是可交互/可绑定控件）
-            if component.tag == "Option" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
+            // M31·D4：补 `GridItemLayout`（与 ListItemLayout 同族，判据见主递归处的说明）——
+            // 浮层里写网格时，模板内的 `$字段` 若被当真实绑定登记，会在烤入期被视图级绑定
+            // 消费成空（同 Repeater 委托母版那次踩坑）。
+            if component.tag == "Option" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
                 continue;
             }
 
@@ -7578,7 +8201,8 @@ impl WidgetFactory {
     ) {
         for component in components {
             // 跳过不需要处理的标签
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
+            // M31·D4：`GridItemLayout`（同族模板标签，判据见主递归处的说明）。
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
                 continue;
             }
 
@@ -7633,13 +8257,16 @@ impl WidgetFactory {
         // 渲染所有普通组件（Select 不再需要特殊处理，下拉内容由 Overlay 层渲染）
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
+                // M29·G6：整窗透明度同样走 `opacity` 作用域（窗口自绘在子递归内，故只需包住递归）
+                render.push_alpha(huiyu_gui_ui::tree::locate::component_alpha(component));
                 if !component.children.is_empty() && !layout.children.is_empty() {
                     Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
                 }
+                render.pop_alpha();
                 continue;
             }
 
-            if component.tag == "Option" || component.tag == "Radio" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" {
+            if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" {
                 // TabPage/TabItem 由宿主 Tab 自渲染，不进主渲染递归。
                 // M15·C2（真机修复）：命名内容模板池节点 TabTemplate/PageTemplate/TabContentTemplate 同列——
                 // 它们无主注册表 widget（内容经 register_template 收进 Tab 模板池），若漏入本跳过列表，
@@ -7654,7 +8281,27 @@ impl WidgetFactory {
                 continue;
             }
 
-            if let Some(widget_ptr) = registry.get(layout.id) {
+            // M29·G6（`opacity` 级联）：本件声明值压栈后，其**自绘 + 整棵子树**都落在该作用域内
+            // （宿主类组件的内层子件在 `widget.render` 里自行绘制，同样命中）。压入的是自身声明值，
+            // 与父链生效值的相乘在 `AlphaStack::push` 内完成 ⇒ 此处无需判等、无需回读栈顶；
+            // 未声明时值为 255 = 恒等 ⇒ 存量页面逐位照旧（零语义变化）。
+            // 取值一律走全局唯一真源 `widget_alpha_own`（键 = `Component.id` = `LayoutResult.id`）。
+            // **这里绝不可再按 `component_alpha(component)` 每帧重灌**：那会把动画 / VisualState
+            // / 绑定在运行期写入的生效值抹回 DSL 声明值，表现为「加了 transition 反而不生效、
+            // 掉帧后透明度回跳」。seed 的唯一落点在 `create_widget`（所有件的唯一创建口，含宿主内层件）。
+            // 唯一例外是 `registry.get` 落空的兜底节点（模板池 / 未建控件的容器）——它们没有 widget
+            // 可写、也就没经过 create_widget seed ⇒ 就地按声明值补灌，保证仍能隐。
+            // 配对位置：本迭代体内已无 `continue`/`return`，末尾统一 pop（见下方 `render.pop_alpha()`）。
+            let widget_ptr = registry.get(layout.id);
+            if widget_ptr.is_none() {
+                crate::component::widget::widget_trait::set_widget_alpha_own(
+                    layout.id,
+                    huiyu_gui_ui::tree::locate::component_alpha(component),
+                );
+            }
+            render.push_alpha(crate::component::widget::widget_trait::widget_alpha_own(layout.id));
+
+            if let Some(widget_ptr) = widget_ptr {
                 if let Ok(mut widget) = widget_ptr.lock() {
                     // 滚动条"外挂"窗口最右边缘：主渲染循环渲染前把视口宽度告知 ScrollView
                     if let Some(scroll) = widget.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>() {
@@ -7695,6 +8342,9 @@ impl WidgetFactory {
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }
+
+            // 与上面 `push_alpha` 配对（M29·G6）
+            render.pop_alpha();
         }
         // Overlay 层由 render_dirty_window 负责渲染，不在这里渲染
     }
@@ -12012,6 +12662,639 @@ mod rail_visible_tests {
         assert!(!WidgetFactory::apply_rail_visible_expr(Some(fx.window), u64::MAX).await);
     }
 }
+
+// ==================== M27 Loader 动态装载 · 判据 1-5 无头断言 ====================
+
+/// 走的是生产同一入口（`register_view_with_components_and_view_ref` 建视图 +
+/// `sync_loaders(rebuild: true)` 落地），不是「手搓一棵树自己验自己」。
+///
+/// 为什么这里必然走**同步回落**：core 单测无人注入 `TaskOps` 槽 ⇒
+/// `has_task_ops()` 恒 false ⇒ `sync_loaders` 走就地装载分支。这既是无头判据能跑的原因，
+/// 也正是 L3 那条「拿不到后台段也必须能装载」的执行通路（后台两段式 + 回投那半程由
+/// `loader.rs` 的纯逻辑单测与真机演示页共同覆盖）。
+#[cfg(test)]
+mod loader_criteria_tests {
+    use super::*;
+    use crate::component::widget::loader;
+    use crate::component::widget::label::Label;
+    use huiyu_gui_common::asset::register_dynamic_asset;
+    use huiyu_gui_ui::tree::locate::locate_multi_window;
+    use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+    /// 标量字段替身视图：`get_field` 既供 `active`/`source` 求值，也供片段内 `{{title}}` 回灌；
+    /// `handle_callback` 记录每一次按名派发（L5 边沿判据的唯一观测面）。
+    struct LoaderProbeView {
+        fields: Arc<Mutex<HashMap<String, String>>>,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl CallbackHandler for LoaderProbeView {
+        async fn handle_callback(&mut self, handler_name: &str, _event: &Event) {
+            self.calls.lock().unwrap().push(handler_name.to_string());
+        }
+        // 全部认领：本模子只关心「派发了哪几个名字、各几次」，不走共享表回落那一档。
+        fn handles_callback(&self, _handler_name: &str) -> bool {
+            true
+        }
+    }
+
+    #[async_trait]
+    impl View for LoaderProbeView {
+        fn get_ui_content(&self) -> &str {
+            ""
+        }
+        fn get_ui_name(&self) -> &str {
+            "LoaderProbeView"
+        }
+        fn get_field(&self, name: &str) -> Option<String> {
+            self.fields.lock().unwrap().get(name).cloned()
+        }
+    }
+
+    /// 装载账目的全部可观测面：判据 2「反复装卸不增长」就是逐字段比这张表。
+    #[derive(Debug, PartialEq, Eq)]
+    struct Ledger {
+        /// 组件注册表件数（片段件数最直接的外显）。
+        widgets: usize,
+        /// `{{}}` 属性绑定条数（M25·B1 三表之一）。
+        attr: usize,
+        /// 布局类绑定条数：`build_widgets_for_view_sync` **不清**这张表，
+        /// 卸载时必须显式摘死 id ⇒ 本字段就是那条 retain 的观测面。
+        layout: usize,
+        settled: usize,
+        pending: usize,
+        /// 树里 Loader 节点总数（含片段内嵌的）⇒ 循环/深度防护的观测面。
+        loaders: usize,
+        /// 已挂上内容的 Loader 数。
+        mounted: usize,
+    }
+
+    impl Ledger {
+        /// 内容侧投影（去掉 `settled` 这一条**结论**账）。
+        ///
+        /// 判据 5 要求失败必须留下一条 `Failed` 结论，所以「失败不留账」只能拿内容侧比——
+        /// 整表比会把设计要的那条失败账当成回归。
+        fn content(&self) -> (usize, usize, usize, usize, usize) {
+            (self.widgets, self.attr, self.layout, self.mounted, self.pending)
+        }
+    }
+
+    /// 独占场景号：片段资源路径与视图 ui_name 都带它 ⇒ 逐用例互不撞解析缓存。
+    struct Stage {
+        seq: ViewId,
+    }
+
+    impl Stage {
+        fn path(&self, tag: &str) -> String {
+            format!("ui/__test_m27_{}_{}.ui", self.seq, tag)
+        }
+
+        /// 登记一份片段资源并回其路径。
+        fn put(&self, tag: &str, dsl: &str) -> String {
+            let path = self.path(tag);
+            register_dynamic_asset(&path, dsl.as_bytes().to_vec());
+            path
+        }
+
+        /// [`Self::put`] 的「路径先定、内容后填」版：自引用片段要用它把自身路径写进自己体内。
+        fn put_at(&self, path: &str, dsl: &str) -> String {
+            register_dynamic_asset(path, dsl.as_bytes().to_vec());
+            path.to_string()
+        }
+
+        /// 按 DSL 建一个已注册、已建件、已回灌绑定的真实视图（四端建窗的同一入口）。
+        async fn page(&self, dsl: &str) -> Fixture {
+            let ui_name = format!("ui/__test_m27_page_{}.ui", self.seq);
+            let defs = locate_multi_window(&parse_layout(dsl)).windows;
+            assert_eq!(defs.len(), 1, "单 `Window` 根应产出一条窗口定义");
+            let fields: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+            let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let view_ref: ViewRef = Arc::new(AsyncMutex::new(
+                Box::new(LoaderProbeView { fields: fields.clone(), calls: calls.clone() }) as Box<dyn View>,
+            ));
+            let view_id = WidgetFactory::register_view_with_components_and_view_ref(
+                "m27_loader_probe".to_string(),
+                ui_name,
+                defs[0].components.clone(),
+                defs[0].layouts.clone(),
+                Some(view_ref),
+            )
+            .await;
+            Fixture { view_id, fields, calls }
+        }
+    }
+
+    fn stage() -> Stage {
+        Stage { seq: next_test_view_id() }
+    }
+
+    /// 把片段路径填进 DSL 模板的 `@@` 占位（避开 `format!` 里 `{` 要成对写的可读性灾难）。
+    fn fill(dsl: &str, path: &str) -> String {
+        dsl.replace("@@", path)
+    }
+
+    struct Fixture {
+        view_id: ViewId,
+        fields: Arc<Mutex<HashMap<String, String>>>,
+        calls: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            VIEW_REGISTRY.write().unwrap().unregister(self.view_id);
+        }
+    }
+
+    impl Fixture {
+        fn set(&self, name: &str, value: &str) {
+            self.fields.lock().unwrap().insert(name.to_string(), value.to_string());
+        }
+
+        /// 走生产接线点（回调收尾那一条）。
+        async fn sync(&self) {
+            WidgetFactory::sync_loaders(self.view_id, true).await;
+        }
+
+        fn ledger(&self) -> Ledger {
+            let widgets = WidgetFactory::get_widget_registry_sync(self.view_id)
+                .map(|r| r.lock().unwrap().len())
+                .unwrap_or(usize::MAX);
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let vi = registry.get(self.view_id).expect("测试视图必须仍在注册表里");
+            let (loaders, mounted) = loader_stats(&vi.components);
+            Ledger {
+                widgets,
+                attr: vi.attr_bindings.values().map(|v| v.len()).sum(),
+                layout: vi.layout_bindings.values().map(|v| v.len()).sum(),
+                settled: vi.loader_settled.len(),
+                pending: vi.loader_pending.len(),
+                loaders,
+                mounted,
+            }
+        }
+
+        /// 树里全部 Loader 节点的组件 id（按出现顺序）。
+        fn loader_ids(&self) -> Vec<u64> {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let vi = registry.get(self.view_id).expect("测试视图必须仍在注册表里");
+            let mut out = Vec::new();
+            collect_loader_ids(&vi.components, &mut out);
+            out
+        }
+
+        /// 已挂内容（各 Loader children 子树）里指定 tag 的组件 id。
+        fn mounted_ids(&self, tag: &str) -> Vec<u64> {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let vi = registry.get(self.view_id).expect("测试视图必须仍在注册表里");
+            let mut out = Vec::new();
+            collect_mounted(&vi.components, tag, &mut out);
+            out
+        }
+
+        fn has_widget(&self, id: u64) -> bool {
+            WidgetFactory::get_widget_registry_sync(self.view_id)
+                .map(|r| r.lock().unwrap().contains(id))
+                .unwrap_or(false)
+        }
+
+        fn settled_of(&self, id: u64) -> Option<loader::LoaderSettled> {
+            VIEW_REGISTRY
+                .read()
+                .unwrap()
+                .get(self.view_id)
+                .and_then(|vi| vi.loader_settled.get(&id).cloned())
+        }
+
+        /// 某件的布局盒（宽, 高），未装载时的占位判据就比这一条。
+        fn box_of(&self, id: u64) -> Option<(f32, f32)> {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let vi = registry.get(self.view_id)?;
+            find_layout(&vi.layout_results, id).map(|l| (l.width, l.height))
+        }
+
+        /// 某件在当前**控件实例**上的 Label 文本（读件而不读 DSL 树，才叫真回灌）。
+        fn label_text(&self, id: u64) -> Option<String> {
+            let reg = WidgetFactory::get_widget_registry_sync(self.view_id)?;
+            let ptr = reg.lock().unwrap().get(id)?;
+            let w = ptr.lock().unwrap();
+            w.as_any().downcast_ref::<Label>().map(|l| l.text.clone())
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    /// `(树里 Loader 总数, 已挂内容的 Loader 数)`。
+    fn loader_stats(nodes: &[Component]) -> (usize, usize) {
+        let mut total = 0usize;
+        let mut mounted = 0usize;
+        for n in nodes {
+            if loader::is_loader(n) {
+                total += 1;
+                if !n.children.is_empty() {
+                    mounted += 1;
+                }
+            }
+            let (t, m) = loader_stats(&n.children);
+            total += t;
+            mounted += m;
+        }
+        (total, mounted)
+    }
+
+    fn collect_loader_ids(nodes: &[Component], out: &mut Vec<u64>) {
+        for n in nodes {
+            if loader::is_loader(n) {
+                out.push(n.id);
+            }
+            collect_loader_ids(&n.children, out);
+        }
+    }
+
+    /// 只下钻各 Loader 的**已挂内容**（不含宿主自身的节点），按 tag 取 id。
+    fn collect_mounted(nodes: &[Component], tag: &str, out: &mut Vec<u64>) {
+        for n in nodes {
+            if loader::is_loader(n) {
+                collect_tagged(&n.children, tag, out);
+            }
+            collect_mounted(&n.children, tag, out);
+        }
+    }
+
+    fn collect_tagged(nodes: &[Component], tag: &str, out: &mut Vec<u64>) {
+        for n in nodes {
+            if n.tag == tag {
+                out.push(n.id);
+            }
+            collect_tagged(&n.children, tag, out);
+        }
+    }
+
+    fn find_layout<'a>(results: &'a [LayoutResult], id: u64) -> Option<&'a LayoutResult> {
+        for l in results {
+            if l.id == id {
+                return Some(l);
+            }
+            if let Some(found) = find_layout(&l.children, id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// 判据 1 + L4：`active` 为假 ⇒ 片段一件不建、一条账不留，而 Loader 自身仍按**声明尺寸**占位。
+    ///
+    /// 占位这一条必须钉在盒子上而不是日志上：装载前那块是「等它加载」的空位，不是「凭空少一块」，
+    /// 口径同 `locate::calculate_content_size_with_context` 里给 `Loader` 认账的那一支
+    /// （未装载 children 为空 ⇒ 内容尺寸兜底 50，但**声明宽高优先**）。
+    #[tokio::test]
+    async fn criterion1_inactive_loader_builds_nothing_but_keeps_its_box() {
+        let st = stage();
+        let header = st.put("header", r#"VLayout { Label { text: "片段标题" } }"#);
+        let dsl = fill(
+            "Window { width: 400; height: 300; VLayout { Loader { source: \"@@\"; active: false; width: 200px; height: 90px } Label { text: \"宿主\" } } }",
+            &header,
+        );
+        let fx = st.page(&dsl).await;
+        let base = fx.ledger();
+        assert_eq!(base.loaders, 1, "DSL 里应恰好一条 Loader");
+        assert_eq!(base.mounted, 0, "接线点没跑之前不该有内容");
+
+        fx.sync().await;
+        let after = fx.ledger();
+        assert_eq!(after.mounted, 0, "active: false ⇒ 一条内容都不该挂上");
+        assert_eq!(after.widgets, base.widgets, "未装载不得给片段建件");
+        assert_eq!(after.attr, base.attr, "未装载不该多出一条属性绑定");
+        assert_eq!(after.settled, 0, "没挂过就不该留装载结论");
+        assert_eq!(after.pending, 0, "同步回落路径不该留在途账");
+        assert!(fx.mounted_ids("Label").is_empty(), "片段 Label 不该进树");
+
+        let loader_id = fx.loader_ids()[0];
+        assert!(fx.has_widget(loader_id), "Loader 自身必须建件（它是占位盒）");
+        let (w, h) = fx.box_of(loader_id).expect("Loader 应有布局盒");
+        assert!(h > 80.0, "未装载必须按声明 90px 占位，不得塌成内容兜底高（实测 {w}x{h}）");
+    }
+
+    /// 判据 3（+ L1、L3 回落）：`active` 翻真 ⇒ 片段建件、片段内的 `{{}}` 绑定照常生效。
+    ///
+    /// 「装载进去的东西必须是活界面」是 Loader 与 `Include` 的分界线所在：片段走同一条
+    /// `parse_layout_cached`，故 themes / 自定义组件 / 属性绑定登记全部同源，装载后的件与
+    /// 手写在宿主里的件毫无二致。这一条就是那条「毫无二致」的断言。
+    #[tokio::test]
+    async fn criterion3_activation_mounts_fragment_and_its_bindings_take_effect() {
+        let st = stage();
+        let header = st.put("header", r#"VLayout { Label { text: {{title}} } }"#);
+        let dsl = fill(
+            "Window { width: 400; height: 300; VLayout { Loader { source: \"@@\"; active: {{show}} } Label { text: \"宿主\" } } }",
+            &header,
+        );
+        let fx = st.page(&dsl).await;
+        fx.set("show", "false");
+        fx.sync().await;
+        assert_eq!(fx.ledger().mounted, 0, "模型说假 ⇒ 不该挂");
+
+        fx.set("show", "true");
+        fx.set("title", "装载了");
+        fx.sync().await;
+        let labels = fx.mounted_ids("Label");
+        assert_eq!(labels.len(), 1, "片段里的 Label 应已挂进 Loader 子树");
+        let label_id = labels[0];
+        assert!(fx.has_widget(label_id), "片段 Label 必须真的建件");
+        // 绑定登记表里必须有它：`build_widgets_for_view_sync` 会清表重建，故装载即入表。
+        let bound = VIEW_REGISTRY
+            .read()
+            .unwrap()
+            .get(fx.view_id)
+            .map(|vi| vi.attr_bindings.contains_key(&label_id))
+            .unwrap_or(false);
+        assert!(bound, "片段 Label 的 `text: {{title}}` 应登记为属性绑定");
+
+        // 走生产回灌出口把模型值下发到件上，再读**实例**（读 DSL 树等于什么都没验）。
+        WidgetFactory::apply_attr_bindings(fx.view_id).await;
+        assert_eq!(fx.label_text(label_id).as_deref(), Some("装载了"), "装载后绑定必须生效");
+
+        // 换模型值 ⇒ 已挂件跟着变（证明它是活件，不是一次性快照）。
+        fx.set("title", "第二版");
+        WidgetFactory::apply_attr_bindings(fx.view_id).await;
+        assert_eq!(fx.label_text(label_id).as_deref(), Some("第二版"));
+    }
+
+    /// 判据 2 + 判据 3（id 复用）：激活/停用各 1000 轮，账目逐字段回到基线，且反复挂回保留原 id。
+    ///
+    /// 比 `Ledger` 的每一个字段而不是只比件数：`layout_bindings` 是
+    /// [`Self::build_widgets_for_view_sync`] **不清**的那张表 ⇒ 只有卸载侧显式 `retain` 死 id
+    /// 才不会增长（M25·B1 三表同步摘除的落点就在 [`WidgetFactory::apply_loader_changes`] 尾部）。
+    /// id 复用则反过来钉「不该换发」：卸载后宿主里已无这批 id，再挂同一份片段应拿回**同一批**，
+    /// 否则按 id 登记的事件回调、聚焦、增量脏件会整批错位。
+    #[tokio::test]
+    async fn criterion2_a_thousand_toggle_cycles_leave_no_residue() {
+        let st = stage();
+        let header = st.put("header", r#"VLayout { Label { text: {{title}} } Button { text: "按" } }"#);
+        let dsl = fill(
+            "Window { width: 400; height: 300; VLayout { Loader { source: \"@@\"; active: {{show}} } Label { text: \"宿主\" } } }",
+            &header,
+        );
+        let fx = st.page(&dsl).await;
+        fx.set("title", "初值");
+        let base = fx.ledger();
+        assert_eq!(base.loaders, 1);
+
+        let mut first_ids: Option<Vec<u64>> = None;
+        for round in 0..1000u32 {
+            fx.set("show", "true");
+            fx.sync().await;
+            let on = fx.ledger();
+            assert_eq!(on.mounted, 1, "第 {round} 轮应挂上内容");
+            assert_eq!(on.settled, 1, "挂上了就该有一条装载结论");
+            assert_eq!(on.pending, 0, "同步回落路径不留中间态");
+            let ids = fx.mounted_ids("Label");
+            match &first_ids {
+                None => first_ids = Some(ids.clone()),
+                Some(want) => assert_eq!(&ids, want, "第 {round} 轮重挂未复用同一批 id（换发条件写错）"),
+            }
+
+            fx.set("show", "false");
+            fx.sync().await;
+            let off = fx.ledger();
+            assert_eq!(off, base, "第 {round} 轮卸载后账目没回到基线 ⇒ 反向销毁留了残账");
+            assert!(fx.mounted_ids("Label").is_empty(), "卸载后子树必须清空");
+        }
+    }
+
+    /// 判据 2（**登记点覆盖面**）：Loader 嵌在「子件由宿主内部持有」的宿主里时，
+    /// 装载、绑定登记与卸载摘账必须与顶层宿主完全同源。
+    ///
+    /// 为什么要单独钉：`build_widgets_recursive` 对 ScrollView / Dialog·Drawer·FloatLayout /
+    /// Badge 这几类宿主**不走主递归**（内层子件不进主注册表，只经 `register_*_inner_bindings`
+    /// 登记绑定与回调）。而 Loader 的两侧都与宿主无关——树遍历是 `walk_loaders` 无条件下探，
+    /// 摘账是 `collect_subtree_ids` 整子树收集。哪天再给宿主加一条「不下探」的新分岔，
+    /// Loader 就会在宿主里静默变成「装不上也卸不掉」的死区域，而顶层那几条判据照样全绿。
+    /// 示例页的演示内容整块塞在 ScrollView 里，真机最常见的 Loader 位置恰恰就是内嵌宿主。
+    ///
+    /// 断言面刻意只用 `mounted` + `attr_bindings`：这三种宿主的内层子件**不在主注册表里**
+    /// （件由宿主内部自持，写侧要经 `set_inner_attr_penetrating` 穿透、读侧没有穿透出口），
+    /// 在这里用 `has_widget` / `label_text` 取不到东西，等于什么都没验。
+    #[tokio::test]
+    async fn criterion2_loader_inside_embedded_hosts_mounts_and_unmounts_cleanly() {
+        let st = stage();
+        let frag = st.put("inner", r#"VLayout { Label { text: {{title}} } }"#);
+        // (宿主名, 宿主写法)：三种宿主各建一页，Loader 放进宿主内容里、active 绑 {{show}}
+        let hosts: [(&str, &str); 3] = [
+            ("ScrollView", "ScrollView { Loader { source: \"@@\"; active: {{show}} } }"),
+            ("Dialog", "Dialog { title: \"内嵌\"; Loader { source: \"@@\"; active: {{show}} } }"),
+            ("Badge", "Badge { text: \"9\"; Loader { source: \"@@\"; active: {{show}} } }"),
+        ];
+
+        for (tag, inner) in hosts {
+            let dsl = fill(
+                &format!("Window {{ width: 400; height: 300; {inner} Label {{ text: \"宿主\" }} }}"),
+                &frag,
+            );
+            let fx = st.page(&dsl).await;
+            fx.set("title", "内嵌装载");
+            let base = fx.ledger();
+            assert_eq!(base.loaders, 1, "{tag} 内部那条 Loader 应已被树遍历计入（宿主无关）");
+
+            fx.set("show", "false");
+            fx.sync().await;
+            assert_eq!(fx.ledger().mounted, 0, "{tag} 内未激活不该挂内容");
+
+            fx.set("show", "true");
+            fx.sync().await;
+            let on = fx.ledger();
+            assert_eq!(on.mounted, 1, "{tag} 内的 Loader 必须能挂上（改树写回了宿主子件）");
+            let labels = fx.mounted_ids("Label");
+            assert_eq!(labels.len(), 1, "{tag} 内片段应挂出一份 Label");
+            let label_id = labels[0];
+            let bound = VIEW_REGISTRY
+                .read()
+                .unwrap()
+                .get(fx.view_id)
+                .map(|vi| vi.attr_bindings.contains_key(&label_id))
+                .unwrap_or(false);
+            assert!(bound, "{tag} 内片段 Label 的 `text: {{title}}` 必须登记为属性绑定 ⇒ 宿主内层的绑定登记器要下探到 Loader 子树");
+
+            fx.set("show", "false");
+            fx.sync().await;
+            let off = fx.ledger();
+            assert_eq!(off, base, "{tag} 内卸载后账目没回到基线 ⇒ 宿主内层的反向销毁留了残账");
+            assert!(fx.mounted_ids("Label").is_empty(), "{tag} 内卸载后子树必须清空");
+        }
+    }
+
+    /// 判据 5：缺文件只落一条失败账、不 panic、不重复读盘；换源才会再试。
+    ///
+    /// 「同一个坏源不再重试」必须靠**反证**才验得出：失败之后把那份资源补上，若此时仍不挂，
+    /// 说明账上真的记住了 `Failed(source)`（而不是每轮回调都在读盘）。随后换一个新源 ⇒ 立刻挂上。
+    #[tokio::test]
+    async fn criterion5_missing_fragment_fails_once_and_recovers_on_source_change() {
+        let st = stage();
+        let missing = st.path("missing");
+        assert!(!std::path::Path::new(&missing).exists(), "本用例的前提就是这份片段起初不存在");
+        let dsl = "Window { width: 400; height: 300; VLayout { Loader { source: {{path}}; active: true } } }";
+        let fx = st.page(&dsl).await;
+        let loader_id = fx.loader_ids()[0];
+        let base = fx.ledger();
+
+        fx.set("path", &missing);
+        fx.sync().await;
+        let failed = fx.ledger();
+        assert_eq!(failed.content(), base.content(), "装载失败不该留下任何内容侧的账");
+        assert_eq!(failed.settled, 1, "失败要落账 ⇒ 结论侧应当多出一条");
+        assert_eq!(
+            fx.settled_of(loader_id),
+            Some(loader::LoaderSettled::Failed(missing.clone())),
+            "失败必须落一条明确的失败账"
+        );
+
+        // 补上资源、再跑一轮：同源已被记住 ⇒ 仍然不挂（判据「不重复读盘」）。
+        // 这一条只有反证才验得出来：若失败只当「本轮没结果」而不落账，这里就会静默挂上。
+        st.put_at(&missing, r#"VLayout { Label { text: "补上的" } }"#);
+        fx.sync().await;
+        assert_eq!(fx.ledger().content(), base.content(), "同一个坏源不该在下一轮被重新装载");
+        assert_eq!(
+            fx.settled_of(loader_id),
+            Some(loader::LoaderSettled::Failed(missing.clone())),
+            "补上资源后仍停在失败结论 ⇒ 才说明真没重读盘"
+        );
+
+        // 换一个**新**源 ⇒ 立刻挂上（失败不是「本页永久禁用」）。
+        let good = st.put("good", r#"VLayout { Label { text: "换源后" } }"#);
+        fx.set("path", &good);
+        fx.sync().await;
+        let mounted = fx.ledger();
+        assert_eq!(mounted.mounted, 1, "换源后必须重新尝试装载");
+        assert_eq!(mounted.widgets, base.widgets + 2, "片段根 VLayout + Label 都应建件");
+        assert_eq!(fx.settled_of(loader_id), Some(loader::LoaderSettled::Mounted(good)));
+
+        // `source` 求值为空串 ⇒ 保持现状、不 panic、不撤已挂内容（空串是「没配置」，不是「装载失败」）。
+        fx.set("path", "");
+        fx.sync().await;
+        assert_eq!(fx.ledger(), mounted, "空 source 只该跳过，已挂内容不受影响");
+    }
+
+    /// L5：`on-loaded` / `on-unloaded` 只在**边沿**派发，且不新造事件类型。
+    ///
+    /// 钉四条：① 未激活不派；② 挂上派 `on-loaded` 一次；③ 同值幂等重跑不重派；
+    /// ④ **换源只派 `on-loaded`、不派 `on-unloaded`** —— 这两个回调描述的是「这块界面
+    /// 出现/消失了」，换源期间界面一直都在，硬派一对会让业务误以为整块被撤过（口径写进文档）。
+    #[tokio::test]
+    async fn criterion_l5_callbacks_fire_on_edges_only() {
+        let st = stage();
+        let a = st.put("a", r#"VLayout { Label { text: "A" } }"#);
+        let b = st.put("b", r#"VLayout { Label { text: "B" } }"#);
+        let dsl = "Window { width: 400; height: 300; VLayout { Loader { source: {{path}}; active: {{show}}; on-loaded: \"on_hdr_in\"; on-unloaded: \"on_hdr_out\" } } }";
+        let fx = st.page(&dsl).await;
+
+        fx.set("show", "false");
+        fx.set("path", &a);
+        fx.sync().await;
+        assert!(fx.calls().is_empty(), "未激活不该派任何回调");
+
+        fx.set("show", "true");
+        fx.sync().await;
+        assert_eq!(fx.calls(), vec!["on_hdr_in".to_string()], "挂上应派一次 on-loaded");
+
+        // 幂等重跑：同一份已挂 ⇒ 零边沿 ⇒ 零派发（接线点每轮回调都跑，这里重派就是刷屏）。
+        fx.sync().await;
+        fx.sync().await;
+        assert_eq!(fx.calls(), vec!["on_hdr_in".to_string()], "同值重跑不得重复派发");
+
+        // 卸载 ⇒ 只派 on-unloaded。
+        fx.set("show", "false");
+        fx.sync().await;
+        assert_eq!(
+            fx.calls(),
+            vec!["on_hdr_in".to_string(), "on_hdr_out".to_string()],
+            "卸载应派一次 on-unloaded"
+        );
+
+        // 换源（保持激活，只把 path 从 A 换成 B）⇒ 只派 on-loaded。
+        fx.set("show", "true");
+        fx.set("path", &a);
+        fx.sync().await;
+        fx.set("path", &b);
+        fx.sync().await;
+        assert_eq!(
+            fx.calls(),
+            vec![
+                "on_hdr_in".to_string(),
+                "on_hdr_out".to_string(),
+                "on_hdr_in".to_string(),
+                "on_hdr_in".to_string()
+            ],
+            "换源应只派 on-loaded，不得虚构一次卸载边沿"
+        );
+    }
+
+    /// 判据 3（撞号换发）：同一片段挂两处 ⇒ 两处都建件且 id 互不重叠。
+    ///
+    /// `parse_layout_cached` 对同一份片段回**同一批 id**（这是上面「重挂保号」的依据），
+    /// 于是两处同时挂就必然撞号。撞号必须换发，否则两份内容会共用同一批 id：
+    /// 事件回调只会打到其中一份，另一份按下去毫无反应。
+    #[tokio::test]
+    async fn criterion3_same_fragment_in_two_loaders_gets_disjoint_ids() {
+        let st = stage();
+        let shared = st.put("shared", r#"VLayout { Label { text: {{title}} } }"#);
+        let dsl = format!(
+            "Window {{ width: 400; height: 300; VLayout {{ Loader {{ source: \"{}\" }} Loader {{ source: \"{}\" }} }} }}",
+            shared, shared
+        );
+        let fx = st.page(&dsl).await;
+        fx.set("title", "两份");
+        fx.sync().await;
+
+        let mut ids = fx.mounted_ids("Label");
+        assert_eq!(ids.len(), 2, "两条 Loader 各应挂出一份 Label");
+        for id in &ids {
+            assert!(fx.has_widget(*id), "两份内容都必须建件");
+        }
+        let before = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), before, "两份内容共用了同一批 id ⇒ 撞号换发没生效");
+
+        // 两份都是活件：回灌后文本都要等于模型值。
+        WidgetFactory::apply_attr_bindings(fx.view_id).await;
+        for id in &ids {
+            assert_eq!(fx.label_text(*id).as_deref(), Some("两份"), "id={id} 那份没收到绑定回灌");
+        }
+    }
+
+    /// 边界护栏：片段里的 Loader 指回自己那份 ⇒ 判为自引用、拒挂，反复重跑也不增长。
+    ///
+    /// 这条不验就会变成整进程无日志死循环（读一段自己嵌套自己的 DSL），所以必须有一条
+    /// 无头断言钉住「祖先装载链命中即拒挂」而不是只靠 `MAX_LOADER_DEPTH` 兜底。
+    #[tokio::test]
+    async fn self_referencing_fragment_chain_is_stopped() {
+        let st = stage();
+        let self_path = st.path("selfref");
+        let inner = fill(r#"VLayout { Label { text: "自引用" } Loader { source: "@@" } }"#, &self_path);
+        st.put_at(&self_path, &inner);
+        let dsl = fill(
+            "Window { width: 400; height: 300; VLayout { Loader { source: \"@@\" } } }",
+            &self_path,
+        );
+        let fx = st.page(&dsl).await;
+        let outer = fx.loader_ids()[0];
+
+        fx.sync().await;
+        let first = fx.ledger();
+        assert_eq!(first.mounted, 1, "外层 Loader 应挂上片段");
+        assert_eq!(first.loaders, 2, "片段里那条 Loader 应已进树");
+
+        for round in 0..5u32 {
+            fx.sync().await;
+            assert_eq!(fx.ledger(), first, "第 {round} 轮重跑改变了账目 ⇒ 循环防护失效");
+        }
+        // 内层那条永远不该有装载结论（祖先链里已经有这一份了）。
+        let inner_id = *fx.loader_ids().iter().find(|id| **id != outer).expect("片段里应有一条内层 Loader");
+        assert_eq!(fx.settled_of(inner_id), None, "自引用的内层 Loader 不得被挂载");
+    }
+}
+
 
 
 

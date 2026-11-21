@@ -8,6 +8,13 @@ HLayout {
     space: 8px
     padding-left: 6px
     v-align: center
+    // 行模板内的 `Image`（M92·H52，advice §48 建议 1）：此前 Tree 的行模板只认 Label / Button，
+    // `Image` 落到分派表之外**静默不画**，业务只能把「类型 / 状态」这类列退化成文字。
+    // 现在 src 支持 `{{badge}}` 逐行插值（每个节点可以是不同切图），按 Contain 等比缩放后在
+    // 56×20 的槽内居中；该字段为空的行一笔不画（不留占位矩形）。
+    // 注意图源用 `badge` 而非 `icon`：`icon` 走的是框架自带的「自动节点图标」通道（会把整条模板右移），
+    // 两者取同一个字段会画出两枚相同的图。
+    Image { src: "{{badge}}" width: 56px height: 20px v-align: center }
     // 序号徽标（自定义底色圆角标签风格）
     Label { text: "#$index" width: 42px height: match_parent v-align: center h-align: center font-size: 12px color: #ffffff background-color: #409eff }
     // 节点名称：加粗、占据剩余宽度

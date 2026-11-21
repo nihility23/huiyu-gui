@@ -1,0 +1,23 @@
+# Loader 片段②：换源档 A（M27·L1 的 `source: {{}}` 演示，与 loader_b 成对）
+#
+# 宿主写的是 `source: {{badSource ? "…absent…" : (tab == 0 ? "…loader_a.ui" : "…loader_b.ui")}}`：
+# 路径由表达式求出来 ⇒ 换源与静态声明走同一条解析+挂载通路，片段本身无需知道自己是被谁挂的。
+HLayout {
+    width: match_parent
+    height: 56px
+    space: 10px
+    padding-left: 12px
+    padding-right: 12px
+    v-align: center
+    background-color: #ecf5ff
+    border: 1px solid #b3d8ff
+    border-radius: 8px
+
+    BoxLayout {
+        width: 32px height: 32px
+        background-color: #409EFF border-radius: 8px
+        h-align: center v-align: center
+        Label { text: "A" font-size: 16px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+    }
+    Label { text: "片段 A（loader_a.ui）—— 换源后挂上来的第一份" font-size: 13px color: #1f2329 width: 0 height: wrap_content weight: 1 multiline: true }
+}

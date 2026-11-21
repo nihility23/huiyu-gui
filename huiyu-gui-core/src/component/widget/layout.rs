@@ -255,9 +255,10 @@ impl Widget for Layout {
     /// 本覆写补齐「背景 / 边框 / 圆角 / 盒阴影」，解析口径与构建期工厂
     /// （`widget_trait::create_widget` 的各布局臂）逐条对齐。
     ///
-    /// ⚠ `opacity` **刻意不实现**：`Widget` trait 尚无 alpha 通道
-    /// （`catalog.rs` 已登记 `TODO: Widget trait 暂不支持 opacity`，排期见 M29·G0 后续档）。
-    /// 单给容器补淡入只会造出「容器能隐、子件不隐」的半截语义，故整体按未接线登记。
+    /// ⚠ `opacity` **刻意不实现**（M29·G6 改口）：透明度不是控件字段，而是**渲染层作用域**——
+    /// 由 `widget_trait.rs` 的写入拦截腿落进全局唯一真源 `ALPHA_OWN`，主递归 / 脏路径 / Overlay
+    /// 三条腿读取同一个系数。控件侧若再接一遍（本类型曾按「父链乘算」自存一份），就会与渲染层
+    /// 的 `push_alpha` 相乘 ⇒ **双暗**。故这里保持不识别，`set_attr("opacity")` 必须是 no-op。
     fn set_attr(&mut self, attr_name: &str, value: &str) {
         match attr_name {
             "background" | "background-color" => {
@@ -370,6 +371,10 @@ mod layout_set_attr_tests {
         l.set_attr("height", "64");
         assert_eq!(l.get_size(), (180.0, 64.0));
         l.set_attr("opacity", "128");
-        assert_eq!(l.get_size(), (180.0, 64.0), "未接线的 opacity 只允许被忽略, 不得牵连其他属性");
+        assert_eq!(
+            l.get_size(),
+            (180.0, 64.0),
+            "M29·G6：opacity 由 registry 拦截腿落全局唯一真源，控件侧必须是 no-op（接了就会与渲染层相乘双暗）"
+        );
     }
 }

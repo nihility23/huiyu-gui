@@ -1722,6 +1722,13 @@ async fn run_round(view_id: ViewId, item: PendingCallback, token: Option<Arc<Can
     // 同一条落地通路。放在 ③ 之后是为了读到最后一次回灌的行数据，放在 `InRedraw` 之前是为了让
     // 翻转请求的全量帧由同一次的补投消费掉（不多排一帧）。未声明该属性的应用在此一次原子读即早退。
     WidgetFactory::sync_rail_visible_binding(None, view_id).await;
+    // M27·L1/L2/L5：Loader 的动态装载同样要「按当前模型重评一次」。本轮回调可能翻了 `active`
+    // 或换了 `source` 的绑定值，而这条路径上没有任何导航/resize 会再改组件树。
+    // 放在 ③ 之后是为了读到本轮最后一次回灌的字段值；放在 `InRedraw` 之前是为了让装载逼出的
+    // 那一帧由同一次的补投消费掉（不多排一帧）。`rebuild: true`：这里就是唯一的落地现场。
+    // 成本剖面与 `sync_rail_visible_binding` 同一档：页面没有 Loader 时，一次 VIEW_REGISTRY
+    // 短读锁 + 一次借用式树遍历即返回，不克隆树（判据见 `WidgetFactory::sync_loaders`）。
+    WidgetFactory::sync_loaders(view_id, true).await;
     note_phase(view_id, Phase::InRedraw);
     Application::request_redraw_dirty_for_view(view_id);
     // M71·H31：本轮走完（阶段置 Draining + `rounds += 1`）。下一条若继续入同一个任务的 while

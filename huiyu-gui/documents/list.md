@@ -78,6 +78,10 @@ List {
 | max-lines | 行内 Label 文本最多行数（`0`=不限；行标签单行，`>0` 时截断、按 elide 加 `…`） | number | ≥ 0 | 0 |
 | empty-text | 空数据时画在内容区中央的一行提示文案（纯空白视为未写） | string | — | 不写 = 不画 |
 | demo-when-empty | 空数据时是否兜底画 5 行行模板**预览**（仅供文档 / 设计期看排版，见下） | bool | `true` / `false` | `false` |
+| sort-by | 排序字段名（取该项的 `$字段` 值比较；未写或取不到时回落到 `display_value()`）。空 = 不排序 | string | 字段名 | 不写 |
+| sort-order | 排序方向，仅在写了 `sort-by` 时生效 | string | `asc` / `desc` | `asc` |
+| filter-by | 过滤匹配的字段名。空 = 拿 `display_value()` 比 | string | 字段名 | 不写 |
+| filter-text | 过滤关键词（大小写不敏感的「包含」）。空 = 不过滤（回到全量，不是白屏） | string | — | 不写 |
 
 ## 行分隔线与边框
 
@@ -225,6 +229,128 @@ List 自带的纵向滚动（鼠标滚轮 / Android 触屏拖动合成的滚轮�
 
 `scroll-easing: "off"` 与 `scroll-inertia: "off"` 同时关闭时回到旧的「即时落位」行为（每格一步到位，无任何补间）。
 嵌套在 ScrollView 内的 List 共用宿主 `scroll-speed` 倍率，由宿主逐帧驱动其滚动动画。
+
+## 虚拟可视区间（M31·D2）
+
+List 每帧只遍历**该画的那几行**：行循环的上界取自全仓唯一的虚拟化算式
+（`huiyu-gui-core/src/component/virtual_view.rs` 的 `visible_range`），不是数据条目数。改造前是
+`for i in 0..count` 全量遍历 + 行内 `continue` 跳过绘制 ⇒ 一万行仍要跑一万次循环；现在区间外的行
+**一次都不访问**，省的是遍历本身（含逐行文本测量与行模板算位）。
+
+| 输入 | List 侧取值 | 备注 |
+|------|-------------|------|
+| 行总数 | `effective_row_count()` | 含 [demo-when-empty](#空数据empty-text--demo-when-empty) 的兜底预览行，与绘制/命中同口径 |
+| 行步进 | `item-height`（或行模板 `height`）+ `row-gap` | **不是行高**——只传行高会让配了 `row-gap` 的列表在末行了望处缺一行，见 [行间距](#行间距row-gap) |
+| 视口高 | 组件 `height` | 滚动条滑块长度与可滚上限走同一条 `content_extent()`，三者不会分叉 |
+| 滚动偏移 | `scroll_offset` | [渐进 / 惯性](#滚动渐进与惯性)动画每帧推进的就是它，区间跟着平移 |
+| 缓冲 | 上下各 1 行 | 兜住视口顶那半行与惯性过冲；多出的行落在裁剪区之外，逐像素不可见 |
+
+::: warning 不要再写第二套裁剪
+应用侧（或后续新组件里）**禁止**再写 `if y < top || y > bottom { continue; }` 这类私有视口判据——
+「滚动条动了、行内容不动」「点这行亮的是上一行」这类错位全都源于绘制与命中各算各的。需要区间时
+用同一个出口（行区间 / 行顶 y / 命中行号三者互逆，已由金标钉住）。
+:::
+
+其它行为差异（如实登记）：
+
+- `item-height: 0`（或非法值）⇒ 区间为空、**一行都不画**，而不是把所有行叠画在同一位置；
+- 区间可能比旧判据**多包含**裁剪区外的一两行（缓冲行），观感不变；
+- 一万行 / 视口 400 / 行步进 50 时每帧只走约 10 行（常驻金标
+  `ten_thousand_rows_only_walk_the_visible_range` 同时钉住「区间行数」与「真正落到绘制指令的行数」）；
+- 零回归由 `visible_range_covers_every_row_the_old_clip_drew` 扫参钉住：旧判据会画的行，新区间必含。
+
+### 结构读数出口 `virtual_stats()`（M93·H54）
+
+上表那张「本帧到底走几行」在**组件外部**同样需要被读到（性能对照页、遥测、业务侧的
+「共 N 条 · 本帧渲染 M 行」回显）。但按 `height / item-height` 自估等于抄第二份算式 —— 它不跟
+`row-gap`、上下缓冲、[D5 代理档](#排序与过滤代理m31d5)同步，早晚会与绘制分叉。因此三家
+（`List` / [Tree](tree.md) / [GridView](grid_view.md)）共用**同一个只读回显口**：
+
+```rust
+let s = global_api::with_widget_by_id::<List, _>("ac_list", |l| l.virtual_stats());
+```
+
+返回 `virtual_view::VirtualStats`（六字段，全部**组装**自上面那张表的既有出口，零新算式）：
+
+| 字段 | 含义 | 口径来源 |
+|------|------|----------|
+| `total` | 视图行数（代理生效后 ≤ 源条数，**不是**数据条数） | `effective_row_count()` |
+| `walked` | 本帧真正遍历的行数 | `visible_row_range().len()` |
+| `first` | 区间首行下标 | `visible_row_range().start` |
+| `offset` / `max_offset` | 当前 / 可滚上限偏移 | `scroll_offset` / `get_max_scroll_offset()` |
+| `extent` | 内容总高 | `content_height()` |
+
+另有 `walk_ratio()`（= `walked / total`，`total == 0` 返 `0.0` 而非 NaN）。**只读、不改任何状态**；
+`pub` 于 `List` 而非 `pub(crate)`，因为它的存在理由就是把区间交给外部核对。
+
+金标 `virtual_stats_mirror_the_single_visible_range_formula`：断的是**同源性**（读数与
+`visible_row_range()` 逐字段相等）而非具体数值 —— 数值会随缓冲档调整而合法地变，同源不能变。
+消费侧现场见示例应用 `huiyu-gui-example` 的 `ui/ac/m93_perf_probe`（100 行与 10000 行同页对照）。
+
+## 排序与过滤代理（M31·D5）
+
+列表要「按名称排序 / 搜一下」，最常见的写法是在回调里把 `Vec` 排一遍再推回模型。这条路有两个代价：
+一是**动了业务数据本身的序**（别的界面拿到的就是被排过的表），二是每次排序 clone 整表。List 改为
+在**组件内部建一张 `view → source` 映射表**，数据一行都不搬：
+
+```qml
+List {
+    data: {{rows}} item-height: 40px
+    sort-by: "name" sort-order: "desc"      // 按 name 字段降序显示
+    filter-by: "name" filter-text: {{keyword}}   // 关键词来自搜索框，可绑定
+    ListItemLayout { Label { text: $name } }
+}
+```
+
+| 口径 | 说明 |
+|------|------|
+| 数据本身 | **永不重排**。`rows` 在模型里保持原序，代理只是一张下标表（`RowProxy`） |
+| 生效次序 | **先排序、后过滤**——过滤是「从排好的视图里挑要看的」，反过来会得到「搜一下顺序又乱了」 |
+| 比较档 | 字段值能整体解析为数字的按数值比，否则按文本比；**数值档恒排在文本档之前**（混合列不会互相穿插） |
+| 关掉的写法 | `sort-by` 留空 = 取消排序，`filter-text` 留空 = 取消过滤，两者都回到全量原序（不是空列表） |
+| 未写任何一项 | 映射表落在 `identity` 档且**不分配** `Vec` ⇒ 既有列表一行额外代码都不多跑 |
+| 与虚拟化的关系 | 过滤后的行数、内容总高、可滚上限全部按**视图行数**算，走 [D2 的同一个出口](#虚拟可视区间m31d2) ⇒ 不会出现「筛剩 3 行却还能拖出一屏空白」 |
+
+### 索引口径（重要）
+
+代理生效后，「第几行」和「第几条数据」不再相等，四个出口各有明确归属：
+
+| 出口 | 报的是 | 理由 |
+|------|--------|------|
+| `event.item_index`（@click） | **源数据下标** | 回调要拿去索引模型里的 `Vec`，报行号会在换序后指错条目 |
+| `event.item_data` / `item_data_any` | 该行对应的**那条数据** | 与上者同源 |
+| `selected_index`（含 `set_selected_index`） | **源数据下标** | 选中跟着数据走：排完序高亮仍在同一条上，而不是跳到别的行 |
+| 行模板里的 `$index` | **视图行号** | 它说的是「屏幕第几行」，报源下标会画出 1、3、7 这种跳号 |
+| 悬停高亮 | 视图行号，且**换序 / 过滤后立即作废** | 悬停是鼠标位置的投影；不清就会看到「排序后原来那行还留着 hover 色」 |
+
+命令式通道同样可用（`field` 传字段名，空串取消）：
+
+```rust
+global_api::with_list_by_id("ac_list", |l| l.set_sort("name", "desc"));
+global_api::with_list_by_id("ac_list", |l| l.set_filter("name", "ali"));
+```
+
+「视图还剩几行」的权威读口是 `List::effective_row_count()`（未过滤时等于 `item_count`，恒等档零额外开销）：
+业务侧用它做「共 N 条 / 命中 M 条」的回显即可，**不要**再自己写一遍包含匹配——两份判据迟早分叉。
+
+现场示范见示例应用「列表与树」分类页（`huiyu-gui-example/assets/ui/ac/list_tree.ui` 末尾那段）：
+`sort-by` / `sort-order` / `filter-by` 写在 DSL 上，搜索框 `@input` 经 `set_filter` 下发关键词，
+两枚按钮切 `sort-order`，状态行按「源条数不变 · 视图 N 行 · 首行是谁」回显——排序与过滤全程
+不碰绑定的 `Vec`。
+
+::: warning 三项已知取舍（不是缺陷，是口径）
+- **代理生效时行拖拽重排不生效**：`draggable` 的换序回写要的是「视图位 == 源位」的一一对应，
+  而代理存在的意义正是否掉这个对应。此时 `reorder_row` 直接早退（数据与映射表都不动），
+  要拖拽请先清掉 `sort-by` / `filter-text`。
+- **`Tree` 不接本代理**：树的行序是「展开状态的前序遍历」，与排序/过滤序叠加后无法定义稳定的父子关系
+  （父节点被过滤掉时子节点该挂哪）。Tree 的搜索用的是自身既有的过滤路径，见 [Tree](tree.md)。
+- 过滤是**包含匹配**（大小写不敏感），不做分词、不做正则；需要更复杂的判据请在业务侧先筛好再灌 `data`。
+:::
+
+门禁测试（`list::tests`）：`proxy_stays_identity_until_asked_and_releases_the_table`、
+`sort_by_maps_view_rows_without_touching_the_data`、`filter_narrows_rows_and_scroll_geometry_together`、
+`sort_then_filter_keeps_sorted_order_inside_the_filtered_set`、
+`click_reports_source_index_and_selection_follows_the_data_not_the_row`、`render_paints_rows_in_the_proxied_order`。
 
 ## 行拖拽重排（框架自动接管）
 

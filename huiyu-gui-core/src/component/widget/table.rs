@@ -2568,13 +2568,13 @@ impl Table {
             })
             .and_then(|c| crate::component::widget::widget_trait::parse_color(&c));
         if let Some(bg_color) = bg {
-            let hpad = self.get_attr_px(component, "padding").unwrap_or(10.0);
+            let (pad_l, pad_r) = Self::cell_tag_hpad(component);
             let radius = self.get_attr_px(component, "border-radius")
                 .or_else(|| self.get_attr_px(component, "radius"))
                 .unwrap_or(4.0);
-            let tag_w = text_width + hpad * 2.0;
+            let tag_w = text_width + pad_l + pad_r;
             let tag_h = (font_size + 12.0).min(height);
-            let tag_x = text_x - hpad;
+            let tag_x = text_x - pad_l;
             let tag_y = y + (height - tag_h) / 2.0;
             let tag_rect = Rectangle::new_with_radius(
                 tag_x as i32,
@@ -2591,6 +2591,32 @@ impl Table {
             .with_font(Font::new(theme.font_family.clone(), font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
+    }
+
+    /// 单元格 Tag 胶囊的左右内边距 `(left, right)`（M92·H51，advice §49 同类收口）。
+    ///
+    /// 旧实现读 `get_attr_px(component, "padding")`：`padding` 只认**单个** `AttrValue::Number`，
+    /// tokenizer 把 `padding: 4px 10px` 折成 `AttrValue::Values` 后这条读法直接返回 `None`，
+    /// 于是简写与 `padding-*` 单边声明全部静默落回缺省 10。现改读统一出口
+    /// [`layout_util::padding`]（→ `locate::get_padding`）的四值，与顶层容器同一口径。
+    ///
+    /// 两档护栏：
+    /// - **完全未声明** ⇒ 仍取历史缺省 `(10, 10)`，既有页面逐像素不变（零回归）；
+    /// - **显式声明（含 `padding: 0px`）** ⇒ 按声明值走。后者若按「四值全 0」判定会被误判成
+    ///   未声明，让胶囊凭空加宽 20px，故这里以「属性键是否存在」而非「值是否为 0」分档。
+    fn cell_tag_hpad(component: &Component) -> (f32, f32) {
+        let declared = [
+            "padding", "padding-left", "padding-right", "padding-top", "padding-bottom",
+            "padding_left", "padding_right", "padding_top", "padding_bottom",
+        ]
+        .iter()
+        .any(|k| component.attributes.contains_key(*k));
+        let (pl, _pt, pr, _pb) = layout_util::padding(component);
+        if declared {
+            (pl.max(0.0), pr.max(0.0))
+        } else {
+            (10.0, 10.0)
+        }
     }
 
     /// 渲染 Button 组件
@@ -3536,6 +3562,62 @@ impl Table {
     /// 设置是否启用选择列。
     pub fn set_selectable(&mut self, selectable: bool) {
         self.selectable = selectable;
+    }
+
+    // ========== M92·H53（advice §46 建议 1+3）当前行的对外入口 ==========
+
+    /// 命令式设定当前选中行，命名与语义对齐
+    /// [`List::set_selected_index`](crate::component::widget::list::List::set_selected_index)：
+    /// 越界忽略（不夹取、不清空既有选中）、不自动滚动。
+    ///
+    /// 走的就是点击那条渲染分支（`selected_row == Some(row_idx)`），故首屏程序化选中的行
+    /// 天然带选中底色，业务无需另铺一张图。
+    pub fn set_selected_row(&mut self, index: usize) {
+        if index < self.data.len() {
+            self.selected_row = Some(index);
+        }
+    }
+
+    /// 清除当前选中行（DSL `selected-row: none` 与 [`set_selected_row`](Table::set_selected_row) 的反操作）。
+    pub fn clear_selected_row(&mut self) {
+        self.selected_row = None;
+    }
+
+    /// 解析 `selected-row` 的字面量。三档返回，务必区分「没写」与「写了但表示无选中」：
+    /// * `None` —— 认不出（空串以外的乱码、负数、纯文本），调用方保持原状；
+    /// * `Some(None)` —— 显式清空（`none` / `off` / `false` / `no` / `clear`，以及绑定解析出的空串）；
+    /// * `Some(Some(n))` —— 选中第 `n` 行；带单位（`2px`）取前导数字，与 `row-bg-color` 选择子同宽容度。
+    pub fn parse_selected_row(raw: &str) -> Option<Option<usize>> {
+        let v = raw.trim();
+        if v.is_empty() {
+            // 绑定表达式算出空串＝模型此刻没有当前行，语义上是「不选中」而不是「别动」。
+            return Some(None);
+        }
+        if matches!(
+            v.to_ascii_lowercase().as_str(),
+            "none" | "off" | "false" | "no" | "clear"
+        ) {
+            return Some(None);
+        }
+        let head: String = v.chars().take_while(|c| c.is_ascii_digit()).collect();
+        head.parse::<usize>().ok().map(Some)
+    }
+
+    /// `selected-row` 的统一写入口（DSL 初值与 `{{expr}}` 绑定重放共用）。返回是否发生变化，
+    /// 供调用方决定要不要标脏重绘。
+    ///
+    /// 与 [`set_selected_row`](Table::set_selected_row) 的差别只在越界：本入口**照写下标**而不丢弃，
+    /// 因为绑定常抢在数据推下之前到达（`set_data_from_items` 不清 `selected_row`），
+    /// 此刻的越界只是「尚未命中」，等行集到位即自动亮起；夹取或忽略都会把这个意图弄丢。
+    pub fn apply_selected_row(&mut self, raw: &str) -> bool {
+        match Self::parse_selected_row(raw) {
+            Some(next) => {
+                let changed = self.selected_row != next;
+                self.selected_row = next;
+                changed
+            }
+            None => false,
+        }
     }
 
     /// 绘制单个复选框方块（供表头与行复用）。
@@ -5573,6 +5655,25 @@ impl Widget for Table {
         None
     }
 
+    /// 运行时属性回填（DSL `{{}}` 绑定 / `set_widget_attr` / 设计器实时编辑）。
+    ///
+    /// 此前 Table **完全没覆写本钩子**：`selected-row: {{rel_child_index}}` 会落到
+    /// [`Widget::set_attr`] 的默认实现（只认 `width`/`height`）被静默吞掉，而
+    /// [`TableRuntimeState`] 早在 M41·R1 就把 `selected-row` 记作「有绑定通道者不认领」——
+    /// 那条通道其实并不存在，绑定表重建时既没人下发、也没人认领，选中行直接丢。
+    /// 现在补上这一格，`selected-row` 才真的成为有通道者。未识别项一律交公共几何兜底。
+    ///
+    /// 本钩子必须**幂等无副作用**：`apply_attr_bindings` 每帧整体重放全部绑定，
+    /// 标脏由注册表按「值与上次是否不同」统一判定，组件侧不得自行请求重绘。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "selected-row" => {
+                self.apply_selected_row(value);
+            }
+            _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
+    }
+
     fn set_position(&mut self, x: f32, y: f32) {
         self.x = x;
         self.y = y;
@@ -7272,6 +7373,264 @@ mod line_family_tests {
         assert_eq!(color(&buf, 250, 99), MAGENTA, "第二行行线仍在行体底缘");
         assert_ne!(color(&buf, 250, 65), MAGENTA, "缝隙里不该有线");
         assert_ne!(color(&buf, 250, 85), MAGENTA, "第二行体内部不该有线");
+    }
+}
+
+/// **单元格 Tag 胶囊的 `padding` 写法必须与主引擎同一口径**（M92·H51，advice §49 同类收口）。
+///
+/// 回归点：旧实现只认单个数字 `padding`，二值/四值简写与 `padding-*` 单边全部静默落回缺省 10。
+/// 末三条同时钉住零回归护栏（未声明 / 单值档逐位等于改造前）与「显式 0 不等于未声明」这条分档。
+#[cfg(test)]
+mod cell_tag_padding_tests {
+    use super::*;
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    fn label(attrs: &[(&str, AttrValue)]) -> Component {
+        let mut c = Component::new("Label".to_string());
+        for (k, v) in attrs {
+            c.attributes.insert(k.to_string(), v.clone());
+        }
+        c
+    }
+
+    #[test]
+    fn tag_hpad_reads_every_padding_spelling_like_the_main_engine() {
+        // 未声明 ⇒ 历史缺省（既有页面逐像素不变）
+        assert_eq!(Table::cell_tag_hpad(&label(&[])), (10.0, 10.0));
+        // 单值数字：改造前后同解
+        assert_eq!(Table::cell_tag_hpad(&label(&[("padding", px(4.0))])), (4.0, 4.0));
+        // 显式 0 是「声明了 0」，不是「没声明」——否则胶囊会凭空加宽 20px
+        assert_eq!(Table::cell_tag_hpad(&label(&[("padding", px(0.0))])), (0.0, 0.0));
+        // 二值简写 [垂直, 水平] ⇒ 取水平档（旧实现读不到，退成 10/10）
+        assert_eq!(
+            Table::cell_tag_hpad(&label(&[("padding", AttrValue::Values(vec![px(8.0), px(16.0)]))])),
+            (16.0, 16.0)
+        );
+        // 四值简写 [上, 右, 下, 左] ⇒ 左右可非对称（旧实现只会两侧等宽）
+        assert_eq!(
+            Table::cell_tag_hpad(&label(&[("padding", AttrValue::Values(vec![px(8.0), px(20.0), px(8.0), px(30.0)]))])),
+            (30.0, 20.0)
+        );
+        // 单边声明只推左
+        assert_eq!(Table::cell_tag_hpad(&label(&[("padding-left", px(6.0))])), (6.0, 0.0));
+    }
+}
+
+// **当前行的对外入口**（M92·H53，advice §46 建议 1）：命名/越界/清空/绑定四档语义。
+// 这里守的是「写法语义」，像素级的「程序化选中 == 点击选中」见 [`selected_row_pixels_tests`]。
+#[cfg(test)]
+mod selected_row_tests {
+    use super::*;
+
+    fn table_with(rows: usize) -> Table {
+        let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
+        t.add_column_fixed("value", "A", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data((0..rows).map(|i| format!("u{i}")).collect::<Vec<String>>());
+        t
+    }
+
+    /// 三档返回值必须能分辨「没写/乱码」与「写了但表示无选中」——把空串并进 `None`
+    /// 会让 `selected-row: {{x}}` 在 x 暂时无值时静默保住上一轮的选中行。
+    #[test]
+    fn parse_separates_unknown_from_an_explicit_clear() {
+        assert_eq!(Table::parse_selected_row(""), Some(None));
+        assert_eq!(Table::parse_selected_row("  "), Some(None));
+        assert_eq!(Table::parse_selected_row("none"), Some(None));
+        assert_eq!(Table::parse_selected_row("OFF"), Some(None));
+        assert_eq!(Table::parse_selected_row("false"), Some(None));
+        assert_eq!(Table::parse_selected_row("2"), Some(Some(2)));
+        assert_eq!(Table::parse_selected_row(" 7 "), Some(Some(7)));
+        // 带单位取前导数字（与 `row-bg-color` 选择子同宽容度）
+        assert_eq!(Table::parse_selected_row("2px"), Some(Some(2)));
+        // 0 是合法行号，不得与「关闭」混为一谈
+        assert_eq!(Table::parse_selected_row("0"), Some(Some(0)));
+        // 认不出：负数、纯文本、以非数字开头
+        assert_eq!(Table::parse_selected_row("-1"), None);
+        assert_eq!(Table::parse_selected_row("abc"), None);
+        assert_eq!(Table::parse_selected_row("px2"), None);
+    }
+
+    /// 绑定/DSL 入口越界**照写**（意图留给后到的行集），命令式入口越界忽略（与
+    /// [`List::set_selected_index`](crate::component::widget::list::List::set_selected_index) 对齐）。
+    /// 两条时序各有各的理由，这里把差异钉死，避免有人「顺手统一」成夹取或清空。
+    #[test]
+    fn imperative_bounds_like_list_while_the_dsl_channel_keeps_the_intent() {
+        let mut t = table_with(3);
+        t.set_selected_row(2);
+        assert_eq!(t.selected_row, Some(2), "末行下标 = len-1 应命中");
+        // 越界：不夹取、也不清空既有选中
+        t.set_selected_row(9);
+        assert_eq!(t.selected_row, Some(2), "命令式越界应整条忽略");
+        t.clear_selected_row();
+        assert_eq!(t.selected_row, None);
+
+        let mut d = Table::new(0.0, 0.0, 400.0, 200.0);
+        assert!(d.apply_selected_row("2"), "空表上写 2 仍是状态变化");
+        assert_eq!(d.selected_row, Some(2), "构建期数据未到，越界也必须留住意图");
+        // 重复下发同值不再报变化（调用方据此决定标脏）
+        assert!(!d.apply_selected_row("2"));
+        // 认不出 ⇒ 原状
+        assert!(!d.apply_selected_row("abc"));
+        assert_eq!(d.selected_row, Some(2));
+        // 显式清空
+        assert!(d.apply_selected_row("none"));
+        assert_eq!(d.selected_row, None);
+    }
+
+    /// DSL 初值能活过数据下发：`set_data_from_items` 只复位编辑/勾选/划选态，不碰选中行。
+    /// 这条时序是「首屏默认选中行天然有底色」成立的前提（建议 3 的另一半）。
+    #[test]
+    fn dsl_initial_selection_survives_a_late_data_push() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
+        t.add_column_fixed("value", "A", 200.0, false, FixedColumn::None, vec![]);
+        t.apply_selected_row("1");
+        t.set_data(vec!["u0".to_string(), "u1".to_string(), "u2".to_string()]);
+        assert_eq!(t.selected_row, Some(1), "数据推下后 DSL 初值不该被抹掉");
+
+        // 而 `clear_data` 是「整表作废」语义，选中行一并清掉
+        t.clear_data();
+        assert_eq!(t.selected_row, None, "clear_data 应连带清选中");
+    }
+
+    /// `set_attr` 通道真的接上了（此前 Table 完全没覆写该钩子，`{{}}` 绑定被静默吞掉），
+    /// 且未识别属性仍走公共几何兜底——覆写不得把 `width`/`height` 弄丢。
+    #[test]
+    fn set_attr_routes_selected_row_without_shadowing_the_common_fallback() {
+        let mut t = table_with(3);
+        Widget::set_attr(&mut t, "selected-row", "2");
+        assert_eq!(t.selected_row, Some(2));
+        Widget::set_attr(&mut t, "selected-row", "none");
+        assert_eq!(t.selected_row, None);
+        Widget::set_attr(&mut t, "width", "320");
+        assert_eq!(Widget::get_size(&t).0, 320.0, "未识别项应继续交 widget_common_attr");
+    }
+
+    /// M41·R1 那条「`selected-row` 有绑定通道者不认领」的注释从此才成立：
+    /// 绑过 `{{}}` 时快照必须撒手（由绑定重放下发），没绑时才按 key 认领带走。
+    #[test]
+    fn runtime_state_claims_the_selection_only_when_unbound() {
+        let mut t = table_with(3);
+        t.selected_row = Some(1);
+        let taken = Widget::runtime_state_snapshot(&t, &[])
+            .and_then(|s| s.downcast::<TableRuntimeState>().ok())
+            .expect("有选中行就该交载荷");
+        assert_eq!(taken.selected_key.as_deref(), Some("u1"));
+
+        let ignored = Widget::runtime_state_snapshot(&t, &["selected-row".to_string()])
+            .and_then(|s| s.downcast::<TableRuntimeState>().ok())
+            .expect("行集仍归命令式持有，快照照样要搬");
+        assert_eq!(ignored.selected_key, None, "已绑 selected-row 时不得用旧值盖掉绑定下发");
+    }
+}
+
+// **程序化选中必须与点击选中逐像素相同**（M92·H53，advice §46 建议 3）。
+// 业务此前只能自己在行上铺一张 `sel_bar` 图来伪造首屏选中；本模块钉住「同一个渲染分支」，
+// 让 `selected-row` / `set_selected_row` 写进去的行天然带选中底色。
+#[cfg(all(test, feature = "tiny-skia"))]
+mod selected_row_pixels_tests {
+    use super::*;
+    use huiyu_gui_render_tiny_skia::TinySkiaRender;
+
+    const PW: usize = 600;
+    const PH: usize = 150;
+    /// 选中底色（`:clicked { background-color }` 解析后的值）
+    const PICKED: (u8, u8, u8) = (255, 0, 255);
+
+    fn fixture(rows: usize) -> Table {
+        let mut t = Table::new(0.0, 0.0, PW as f32, PH as f32);
+        t.header_height = 30.0;
+        t.row_height = 30.0;
+        t.clicked_bg_color = Some("#ff00ff".to_string());
+        t.add_column_fixed("value", "A", 200.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("other", "B", 200.0, false, FixedColumn::None, vec![]);
+        t.add_column_fixed("more", "C", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data((0..rows).map(|i| format!("u{i}")).collect::<Vec<String>>());
+        t
+    }
+
+    fn pixels(t: &Table) -> Vec<u32> {
+        let mut render = TinySkiaRender::new(PW as u32, PH as u32);
+        render.set_scale_factor(1.0);
+        Widget::render(t, &mut render);
+        let mut buf = vec![0u32; PW * PH];
+        render.render_to_buffer(&mut buf);
+        buf
+    }
+
+    fn color(buf: &[u32], x: usize, y: usize) -> (u8, u8, u8) {
+        let v = buf[y * PW + x];
+        (
+            ((v >> 16) & 0xff) as u8,
+            ((v >> 8) & 0xff) as u8,
+            (v & 0xff) as u8,
+        )
+    }
+
+    /// 第 i 行的取样位（避开各列左侧的文字，贴列右缘）。
+    fn row_y(i: usize) -> usize {
+        30 + i * 30 + 15
+    }
+
+    #[test]
+    fn programmatic_selection_is_pixel_identical_to_a_click() {
+        let mut clicked = fixture(4);
+        // 走真实点击链：落到第 2 行第 3 列（x 避开列边界与文字）
+        let info = clicked
+            .handle_mouse_pressed(500.0, row_y(2) as f32)
+            .expect("行体内应命中");
+        assert_eq!(info.row_index, 2);
+        let a = pixels(&clicked);
+
+        let mut picked = fixture(4);
+        picked.set_selected_row(2);
+        let b = pixels(&picked);
+
+        // 防空断言：选中行确实与邻行不同色（否则「逐位相等」是恒真式）
+        assert_eq!(color(&a, 560, row_y(2)), PICKED, "点击选中行应有底色");
+        assert_ne!(color(&a, 560, row_y(1)), PICKED, "未选中行不该被染色");
+        // 逐像素相等：`selected_col` 只写不读，不影响画面
+        assert_eq!(a, b, "程序化选中与点击选中的渲染必须逐位相同");
+        assert_eq!(picked.selected_col, None, "程序化入口不碰列（点击链才会记列）");
+    }
+
+    /// 建议 3 的业务落点：DSL 首屏选中（数据后到）天然有底色，无需业务补图。
+    #[test]
+    fn initial_selection_lights_up_the_row_without_any_click() {
+        let mut t = fixture(0);
+        // 模拟工厂臂的时序：先读 `selected-row`，行集稍后才推下来
+        t.apply_selected_row("1");
+        let empty = pixels(&t);
+        assert_ne!(color(&empty, 560, row_y(1)), PICKED, "没有行时一笔选中底色都不该画");
+
+        t.set_data(vec!["u0".to_string(), "u1".to_string(), "u2".to_string()]);
+        let buf = pixels(&t);
+        assert_eq!(color(&buf, 560, row_y(1)), PICKED, "行集到位后首屏选中行应自动亮起");
+        assert_eq!(color(&buf, 560, row_y(0)), color(&buf, 560, row_y(2)), "只染那一行");
+    }
+
+    /// 越界下标：不画任何底色，也不丢意图（行集长出来后自动命中）。
+    #[test]
+    fn out_of_range_index_paints_nothing_yet_keeps_working() {
+        let mut t = fixture(3);
+        t.apply_selected_row("9");
+        assert_eq!(t.selected_row, Some(9));
+        let buf = pixels(&t);
+        let baseline = pixels(&fixture(3));
+        assert_eq!(buf, baseline, "越界选中不得影响画面");
+
+        // 行集长过下标后，同一条选中意图立刻生效——这正是绑定抢跑于数据所需的行为
+        t.set_data(vec![
+            "u0".to_string(),
+            "u1".to_string(),
+            "u2".to_string(),
+            "u3".to_string(),
+        ]);
+        assert_eq!(t.selected_row, Some(9), "换绑不该顺手清掉选中意图");
+        t.selected_row = Some(2);
+        assert_eq!(color(&pixels(&t), 560, row_y(2)), PICKED);
     }
 }
 

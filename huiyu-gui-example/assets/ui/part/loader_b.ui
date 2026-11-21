@@ -1,0 +1,23 @@
+# Loader 片段③：换源档 B（与 loader_a.ui 成对，验「换源只派 on-loaded、不派 on-unloaded」）
+#
+# 换源期间这块界面一直都在，只是挂的内容换了另一份 —— 硬派一对 unloaded→loaded 会让业务
+# 误以为整块被撤过（口径见 documents/loader.md「边沿回调」一节）。
+HLayout {
+    width: match_parent
+    height: 56px
+    space: 10px
+    padding-left: 12px
+    padding-right: 12px
+    v-align: center
+    background-color: #fdf6ec
+    border: 1px solid #f5dab1
+    border-radius: 8px
+
+    BoxLayout {
+        width: 32px height: 32px
+        background-color: #E6A23C border-radius: 8px
+        h-align: center v-align: center
+        Label { text: "B" font-size: 16px font-weight: bold color: #ffffff width: wrap_content height: wrap_content }
+    }
+    Label { text: "片段 B（loader_b.ui）—— 同一块位置换挂的第二份，未激活时它不会被读盘" font-size: 13px color: #1f2329 width: 0 height: wrap_content weight: 1 multiline: true }
+}

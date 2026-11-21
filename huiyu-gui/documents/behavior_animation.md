@@ -281,7 +281,9 @@ HLayout {
   解析失败（如写成 `"abc"`）会保留默认区间 `0..1`。
 - `target-property` 为 `height`/`width` 时在 ScrollView 内部会触发**兄弟重排补位**；`x`/`y`/`opacity`
   只改目标自身矩形、不重排。
-- `opacity` 目前 `Widget` trait 未实装，作为目标属性无实际视觉效果（预留）。
+- `opacity` 作为目标属性**已实装**（M29·G6）：区间映射出的值写进渲染层的透明度作用域（`ALPHA_OWN`
+  唯一真源），目标件连同其子树一同变淡；换算尺与 DSL 静态声明、PropertyAnimation 完全一致。
+  详见 [Container 通用属性 opacity](container.md)。
 - 每帧轮询、仅变化才重绘：源值不变时不会产生额外重绘开销。
 - 非可视组件，放在布局中的哪个位置都不影响外观，但**影响它所在的作用域**（顶层 / 哪个 ScrollView），
   进而决定可驱动的控件集合。

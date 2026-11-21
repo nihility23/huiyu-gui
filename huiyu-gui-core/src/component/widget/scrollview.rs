@@ -16,7 +16,7 @@ use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
 use crate::component::widget::layout_util;
 
-use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, OverlayEntry};
+use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, OverlayEntry, render_child_in_alpha};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -477,15 +477,16 @@ fn rects_overlap(a: &(f32, f32, f32, f32), b: &(f32, f32, f32, f32)) -> bool {
 #[cfg(test)]
 static CHILD_COAT_TEST_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// 单测计数：低 32 位 = 省掉铺底的次数，高 32 位 = 照常铺底的次数。
-///
-/// 用于证明等价性用例不是「两条都没铺底所以当然相等」的空转断言。
-///
-/// ⚠ **必须与 [`CHILD_COAT`] 一样是线程局部**：本计数原先是进程级 `AtomicU64`，而 libtest
-/// 默认并行跑用例 ⇒ 另一个线程上渲染的 ScrollView 会把计数掺进 `child_coat_tests` 正在读的
-/// 那一段。`different_bg_never_skips` 断的是「`skipped` **精确等于** 0」，被这么一掺就红
-/// （`cargo test --workspace` 并行档稳定假失败、`--test-threads=1` 即绿）。用例的渲染与读数
-/// 都在同一线程内同步完成，改线程局部后读数口径不变，只是不再收别人的一笔。
+// 单测计数：低 32 位 = 省掉铺底的次数，高 32 位 = 照常铺底的次数。
+//
+// 用于证明等价性用例不是「两条都没铺底所以当然相等」的空转断言。
+//
+// ⚠ **必须与 CHILD_COAT 一样是线程局部**：本计数原先是进程级 `AtomicU64`，而 libtest
+// 默认并行跑用例 ⇒ 另一个线程上渲染的 ScrollView 会把计数掺进 `child_coat_tests` 正在读的
+// 那一段。`different_bg_never_skips` 断的是「`skipped` **精确等于** 0」，被这么一掺就红
+// （`cargo test --workspace` 并行档稳定假失败、`--test-threads=1` 即绿）。用例的渲染与读数
+// 都在同一线程内同步完成，改线程局部后读数口径不变，只是不再收别人的一笔。
+// （此处刻意用普通注释而非 `///`：doc 注释挂到 `thread_local!` 宏调用上是无效属性，会出 unused 警告。）
 #[cfg(test)]
 thread_local! {
     static CHILD_COAT_STATS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -1680,6 +1681,8 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
+            // GridView（M31·D4）：与 List 同族的数据组件，需进内层交互集合才收得到按下/悬停/滚轮转发
+            "GridView" |
             "RadioGroup" | "Input" | "InputNumber" | "TextArea" | "RichEditor" | "Select" | "Button" | "Badge" | "DatePicker" | "ColorPicker" | "Cascader" | "TreeSelect" | "Tab" | "Tooltip" |
             // Carousel：箭头/指示点点击切换；ScrollView：嵌套滚动容器点击/滚轮转发
             "Carousel" | "ScrollView" |
@@ -2296,6 +2299,13 @@ impl ScrollView {
                         list.scroll_by(up_delta * speed);
                     }
                     inner_scrolled = true;
+                } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    // 内层 GridView（M31·D4）：门控与内层 List 同构——滑块拖拽期吞弃合成滚轮增量
+                    // 但仍独占本次滚轮，否则触屏在滑块上滑会 1:1 落位与增量叠加成 2 倍速。
+                    if !grid.is_scrolling() {
+                        grid.scroll_by(up_delta * speed);
+                    }
+                    inner_scrolled = true;
                 } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     // 滑块正被拖拽时吞增量但仍独占本次滚轮（门控与内层 List 同构）
                     if !tree.is_scrolling() {
@@ -2355,24 +2365,32 @@ impl ScrollView {
     fn refresh_inner_row_hover(&mut self, mx: f32, my: f32) {
         let adjusted_y = my + self.scroll_offset;
         let mx = mx + self.scroll_offset_x;
-        let target: Option<(WidgetPtr, bool)> = {
+        let target: Option<(WidgetPtr, String)> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter()
                 .find(|c| {
-                    (c.tag == "List" || c.tag == "Tree")
+                    (c.tag == "List" || c.tag == "GridView" || c.tag == "Tree")
                         && mx >= c.x && mx <= c.x + c.width
                         && adjusted_y >= c.y && adjusted_y <= c.y + c.height
                 })
-                .map(|c| (c.widget.clone(), c.tag == "List"))
+                .map(|c| (c.widget.clone(), c.tag.clone()))
         };
-        let (widget_ptr, is_list) = match target {
+        let (widget_ptr, tag) = match target {
             Some(t) => t,
             None => return,
         };
         let mut changed = false;
         if let Ok(mut w) = widget_ptr.lock() {
             use crate::operation::hoverable::Hoverable;
-            if is_list {
+            // GridView（M31·D4）：与 List 同一判据（比单元号而非布尔），漏掉它表现为
+            // 「滚完网格后亮着滚动前那一格」。
+            if tag == "GridView" {
+                if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    let before = grid.get_hovered_index();
+                    grid.handle_mouse_move(mx, adjusted_y);
+                    changed = before != grid.get_hovered_index();
+                }
+            } else if tag == "List" {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     let before = list.get_hovered_index();
                     list.handle_mouse_move(mx, adjusted_y);
@@ -3102,6 +3120,12 @@ impl ScrollView {
                     list.handle_mouse_pressed(mx, adjusted_y);
                     return Some(String::new());
                 }
+                if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    // GridView（M31·D4）：按下只登记待提交，选中 + @click 延到抬起后的
+                    // MouseClickEvent 经本容器 commit_pending_list_clicks 提交（与内层 List 同口径）。
+                    grid.handle_mouse_pressed(mx, adjusted_y);
+                    return Some(String::new());
+                }
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     let info = tree.handle_mouse_pressed(mx, adjusted_y);
                     tracing::debug!("[SV_CLICK_TREE] hit at ({:.1},{:.1}) adj_y={:.1} tree.y={:.1} tree.h={:.1} roots={} clicked={:?}",
@@ -3765,6 +3789,14 @@ impl ScrollView {
                             changed = true;
                             self.mark_child_dirty(old);
                         }
+                    } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                        // 移出 GridView（M31·D4）：不清就会把离开前那一格一直画成悬停色
+                        // （`is_hovered` / `clear_hover` 都是本件自带方法，无需 Hoverable 导入）
+                        if grid.is_hovered() {
+                            grid.clear_hover();
+                            changed = true;
+                            self.mark_child_dirty(old);
+                        }
                     } else if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                         use crate::operation::hoverable::Hoverable;
                         if tree.is_hovered() {
@@ -3913,6 +3945,17 @@ impl ScrollView {
                     let was_index = list.get_hovered_index();
                     list.handle_mouse_move(mx, adjusted_y);
                     if was_index != list.get_hovered_index() {
+                        changed = true;
+                        self.mark_child_dirty(m);
+                    }
+                } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    // 内层 GridView（M31·D4）：与上面 List 臂同一教训——比单元号而非布尔
+                    // （格 A→B 时「是否有悬停」不变），且必须登记脏子件，否则本容器渲染会
+                    // 命中「无脏子组件早退」，高亮永远停在旧格。
+                    use crate::operation::hoverable::Hoverable;
+                    let was_cell = grid.get_hovered_index();
+                    grid.handle_mouse_move(mx, adjusted_y);
+                    if was_cell != grid.get_hovered_index() {
                         changed = true;
                         self.mark_child_dirty(m);
                     }
@@ -4335,29 +4378,37 @@ impl ScrollView {
         std::mem::take(&mut *self.pending_events.borrow_mut())
     }
 
-    /// 复位本 ScrollView 内所有嵌套 List 的待提交点击（顶层 registry 每次按下前统一调用）。
+    /// 复位本 ScrollView 内所有嵌套 List / GridView 的待提交点击（顶层 registry 每次按下前统一调用）。
     pub fn cancel_pending_list_presses(&mut self) {
         let lists: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
-            cw.iter().filter(|c| c.tag == "List").map(|c| c.widget.clone()).collect()
+            cw.iter()
+                .filter(|c| c.tag == "List" || c.tag == "GridView")
+                .map(|c| c.widget.clone())
+                .collect()
         };
         for wp in lists {
             if let Ok(mut w) = wp.lock() {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     list.cancel_pending_press();
+                } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    grid.cancel_pending_press();
                 }
             }
         }
     }
 
-    /// 抬起提交：对本 ScrollView 内仍持有 pending 的 List 落定选中并生成 @click（含行模板
+    /// 抬起提交：对本 ScrollView 内仍持有 pending 的 List / GridView 落定选中并生成 @click（含行模板
     /// 子件 @click），返回收集到的事件；命中的子件登记为脏子组件以便增量重绘。由顶层
     /// registry 处理 MouseClickEvent 时委托调用。
     pub fn commit_pending_list_clicks(&mut self) -> Vec<crate::event::event::Event> {
         let mut events = Vec::new();
         let lists: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
-            cw.iter().filter(|c| c.tag == "List").map(|c| c.widget.clone()).collect()
+            cw.iter()
+                .filter(|c| c.tag == "List" || c.tag == "GridView")
+                .map(|c| c.widget.clone())
+                .collect()
         };
         for wp in lists {
             if let Ok(mut w) = wp.lock() {
@@ -4365,6 +4416,13 @@ impl ScrollView {
                     if list.has_pending_press() {
                         let tid = self.template_id_of(&wp);
                         events.extend(list.build_pending_click_events(tid));
+                        self.mark_child_dirty(&wp);
+                    }
+                } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    // GridView（M31·D4）：与内层 List 同一提交泵，事件源 id 取该格的模板 id
+                    if grid.has_pending_press() {
+                        let tid = self.template_id_of(&wp);
+                        events.extend(grid.build_pending_click_events(tid));
                         self.mark_child_dirty(&wp);
                     }
                 }
@@ -4532,13 +4590,13 @@ impl ScrollView {
             }
         }
 
-        // 内部滚动组件（Tree/List/Table）自带小滚动条，其按下会置 is_dragging_scrollbar；
+        // 内部滚动组件（Tree/List/GridView/Table）自带小滚动条，其按下会置 is_dragging_scrollbar；
         // 这些组件不在 registry 顶层 widgets 中，顶层 handle_mouse_release 遍历不到，
         // 必须由 ScrollView 转发释放——否则拖拽状态永久残留，影响后续点击/滚动视觉反馈。
         let inner_scrollers: Vec<WidgetPtr> = {
             let cw = self.interactive_widgets.borrow();
             cw.iter()
-                .filter(|c| c.tag == "Tree" || c.tag == "List" || c.tag == "Table")
+                .filter(|c| c.tag == "Tree" || c.tag == "List" || c.tag == "GridView" || c.tag == "Table")
                 .map(|c| c.widget.clone())
                 .collect()
         };
@@ -4553,6 +4611,14 @@ impl ScrollView {
                 } else if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     if list.is_scrolling() {
                         list.handle_mouse_released();
+                        any_released = true;
+                        self.mark_child_dirty(&wp);
+                    }
+                } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    // GridView（M31·D4）：不复位就会永久停在「正在拖自身滑块」，此后滚轮增量
+                    // 全被上面 wheel 臂的 is_scrolling 门控吞掉，表现为网格再也滚不动。
+                    if grid.is_scrolling() {
+                        grid.handle_mouse_released();
                         any_released = true;
                         self.mark_child_dirty(&wp);
                     }
@@ -5876,20 +5942,22 @@ impl ScrollView {
         (row_h, rect)
     }
 
-    /// 读取容器自身的内边距 (left, top, right, bottom)：支持 `padding-xxx` 单边
-    /// 与 `padding` 简写。与主布局引擎 locate.rs::get_padding 语义保持一致，
-    /// 使 ScrollView 内部子树与主注册表对同一份 .ui 声明出同样的效果
-    /// （此前内部布局完全不读 padding，页面声明的 padding 在滚动容器内失效）。
+    /// 读取容器自身的内边距 (left, top, right, bottom)：**整帧转调统一出口**
+    /// [`layout_util::padding`]（→ `huiyu_gui_ui::tree::locate::get_padding`）。
+    ///
+    /// M92·H51（advice §49）：此处曾保留第二份私有实现——四边只认连字符写法
+    /// （`padding_left` 等下划线变体读不到，而 `widget_factory` 的属性传播名单里明确有它们），
+    /// 简写只认**单个** `AttrValue::Number`（`get_attr_px` 遇 `AttrValue::Values` 直接返回 `None`）。
+    /// 于是同一份 .ui 里 `padding: 12px` 在滚动容器内生效，换成 `padding: 24px 12px 12px 12px`
+    /// 四值简写或 `padding-*` 四边声明就被静默丢成 0（界面不报错、日志不告警），
+    /// 而顶层容器交给 `locate::get_padding` 时这些写法一律生效——「同一属性两套答案」。
+    /// 现在两套答案合一：单值数字档逐位等于改造前（`get_attr_px` 与本出口的
+    /// `get_attr_as_float` 对 `Number` 的单位换算式逐字相同：hx 原值 / dp×96/160 / pt×96/72 /
+    /// 其余原值），新增生效的只有此前恒 0 的那几档（多值简写、下划线变体）。
+    /// 唯一的行为差异是负数简写：旧私有实现会把 `padding: -4px` 折成四边 -4，
+    /// 统一出口则按 `padding > 0.0` 判定、落回四边 0——与顶层容器同口径，非新增分叉。
     fn get_container_padding(&self, c: &Component) -> (f32, f32, f32, f32) {
-        let l = self.get_attr_px(c, "padding-left").unwrap_or(0.0);
-        let t = self.get_attr_px(c, "padding-top").unwrap_or(0.0);
-        let r = self.get_attr_px(c, "padding-right").unwrap_or(0.0);
-        let b = self.get_attr_px(c, "padding-bottom").unwrap_or(0.0);
-        if l == 0.0 && t == 0.0 && r == 0.0 && b == 0.0 {
-            let p = self.get_attr_px(c, "padding").unwrap_or(0.0);
-            return (p, p, p, p);
-        }
-        (l, t, r, b)
+        layout_util::padding(c)
     }
 
     /// 判断容器（VLayout/HLayout/BoxLayout）自身是否具有需要绘制的视觉装饰：背景色或边框。
@@ -6057,7 +6125,7 @@ impl ScrollView {
     }
 
     /// 计算 GridLayout 中每个子组件的网格位置（行优先，按 columns 换行）
-    /// cell 尺寸：(容器宽高 - 2*padding - (列/行数-1)*space) / (列/行数)
+    /// cell 尺寸：(容器宽 - pl - pr - (列数-1)*space) / 列数，(容器高 - pt - pb - (行数-1)*space) / 行数
     fn calc_grid_child_positions<'a>(
         &self,
         layout: &'a Component,
@@ -6068,7 +6136,11 @@ impl ScrollView {
     ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
         let columns = self.get_attr_px(layout, "columns").unwrap_or(1.0).max(1.0) as usize;
         let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
-        let padding = self.get_attr_px(layout, "padding").unwrap_or(0.0);
+        // M92·H51（advice §49）：这里曾读单值 `get_attr_px(layout, "padding")` 并两侧对称使用
+        // （`width - padding*2`），既拿不到 `padding-*` 单边、也拿不到 1~4 值简写，
+        // 且非对称声明会被强行拉成左右等宽。改读统一出口的四值后即与主布局同源。
+        // 单值数字档四值相等 ⇒ 逐位等于改造前（零回归）。
+        let (pl, pt, pr, pb) = layout_util::padding(layout);
         // hidden 子项不参与网格流（不占位），与主布局 calculate_grid_layout 口径一致。
         let children: Vec<&'a Component> = layout.children.iter()
             .filter(|c| !huiyu_gui_ui::tree::locate::is_hidden_component(c))
@@ -6078,16 +6150,16 @@ impl ScrollView {
             return Vec::new();
         }
         let rows = (n + columns - 1) / columns;
-        let avail_w = (width - padding * 2.0).max(0.0);
-        let avail_h = (height - padding * 2.0).max(0.0);
+        let avail_w = (width - pl - pr).max(0.0);
+        let avail_h = (height - pt - pb).max(0.0);
         let cell_w = ((avail_w - space * (columns - 1) as f32) / columns as f32).max(0.0);
         let cell_h = ((avail_h - space * (rows.saturating_sub(1)) as f32) / rows as f32).max(0.0);
         let mut out = Vec::with_capacity(n);
         for (i, child) in children.iter().enumerate() {
             let r = i / columns;
             let c = i % columns;
-            let cx = x + padding + (c as f32) * (cell_w + space);
-            let cy = y + padding + (r as f32) * (cell_h + space);
+            let cx = x + pl + (c as f32) * (cell_w + space);
+            let cy = y + pt + (r as f32) * (cell_h + space);
             out.push((cx, cy, cell_w, cell_h, *child));
         }
         out
@@ -6504,7 +6576,7 @@ impl ScrollView {
                         render.pop_clip();
                         render.push_clip_f32(self.x, self.y, inner_w, self.height);
                         widget.set_position(sx, y - self.scroll_offset);
-                        widget.render(render);
+                        render_child_in_alpha(&**widget, render, comp_id);
                         widget.set_position(x, y);
                         render.pop_clip();
                         // 恢复父条带裁剪，供后续同级子组件继续条带重绘。必须沿用浮点边界：
@@ -6526,7 +6598,7 @@ impl ScrollView {
                         render.pop_clip();
                         render.push_clip_f32(self.x, self.y, inner_w, self.height);
                         widget.set_position(sx, y - self.scroll_offset);
-                        widget.render(render);
+                        render_child_in_alpha(&**widget, render, comp_id);
                         widget.set_position(x, y);
                         render.pop_clip();
                         render.push_clip_f32(self.x, d_top, inner_w, d_bottom - d_top);
@@ -6534,7 +6606,7 @@ impl ScrollView {
                     }
                     // 应用滚动偏移渲染到 (x - scroll_offset_x, y - scroll_offset)，渲染完成后恢复到布局位置
                     widget.set_position(sx, y - self.scroll_offset);
-                    widget.render(render);
+                    render_child_in_alpha(&**widget, render, comp_id);
                     widget.set_position(x, y);
                 }
             }
@@ -6979,7 +7051,16 @@ impl Widget for ScrollView {
                 child_coat_invalidate();
                 let _bg = self.background_color.as_ref().map(|cs| cs.unwrap_or_color(theme.surface_color)).unwrap_or(theme.surface_color);
                 let mut touches_decoration = false;
+                // M29·G6：脏子件同样是宿主内层件，各自的 `opacity` 必须与整树帧同值，否则
+                // 「整树帧半透明、增量帧不透明」的漂移会在点击/聚焦后被肉眼看见。`dirty_children`
+                // 只存指针 ⇒ 在**未持任何件锁**时按 `cached_widget_map` 反查 component.id。
+                let inner_entries = self.inner_widget_entries();
                 for child in dirty_children.iter() {
+                    let cid = inner_entries
+                        .iter()
+                        .find(|(_, w)| Arc::ptr_eq(w, child))
+                        .map(|(id, _)| *id)
+                        .unwrap_or(0);
                     if let Ok(mut w) = child.lock() {
                         let (cx, cy) = w.get_position();
                         let (cw, ch) = w.get_size();
@@ -7071,7 +7152,7 @@ impl Widget for ScrollView {
                         // 会画在内容空间坐标上（不随滚动移动）。
                         w.set_position(cx, vy);
                         render.push_clip(clip_left as i32, clip_top as i32, clip_w as u32, clip_h as u32);
-                        w.render(render);
+                        render_child_in_alpha(&**w, render, cid);
                         render.pop_clip();
                         w.set_position(cx, cy);
                     }
@@ -7427,6 +7508,152 @@ mod vlayout_layout_tests {
         let mut bare = Component::new("VLayout".to_string());
         bare.children.push(narrow);
         assert_eq!(sv.calc_vlayout_child_positions(&bare, 0.0, 0.0, 300.0, 200.0)[0].0, 0.0);
+    }
+}
+
+/// **`padding` 的写法在滚动容器内必须与顶层容器得出同一份 `(l,t,r,b)`**（M92·H51，advice §49）。
+///
+/// 回归点（业务侧实机取证，`settings.ui` 连改三版零变化）：本容器曾保留第二份私有 padding 读法，
+/// 只认单个数字 ⇒ `padding: 24px 12px 12px 12px`（四值简写）与四边 `padding-*` 声明在 ScrollView 内
+/// 被**静默丢成 0**（无报错、无告警），而同样的声明放在顶层容器由 `locate::get_padding` 解析却生效。
+/// 同一属性两套答案，是本页最难查的一类问题：改数值看不出任何差别。
+///
+/// 本组用例把「两套答案合一」钉死在两个层面：① 读值层面（九种写法逐档对拍主引擎出口）；
+/// ② 落位层面（HLayout / GridLayout 真的按四值内缩）。其中「未声明 ⇒ 恒 (0,0,0,0)」与
+/// 「单值数字档 ⇒ 四边等值」两档是**改造前就正确**的部分，保留断言即零回归护栏。
+#[cfg(test)]
+mod container_padding_parity_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::locate::get_padding;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    fn px(v: f32) -> AttrValue {
+        AttrValue::Number(v, Some("px".to_string()))
+    }
+
+    /// 多值简写（tokenizer 把连续值折成 `AttrValue::Values`，见 `tokenizer::multi_value_two_terms`）。
+    fn vs(vals: &[f32]) -> AttrValue {
+        AttrValue::Values(vals.iter().copied().map(px).collect())
+    }
+
+    fn box_with(tag: &str, attrs: &[(&str, AttrValue)]) -> Component {
+        let mut c = Component::new(tag.to_string());
+        for (k, v) in attrs {
+            c.attributes.insert(k.to_string(), v.clone());
+        }
+        c
+    }
+
+    /// ① 读值对拍：九种写法下，容器私有出口与主引擎 `locate::get_padding` 必须逐档相等。
+    #[test]
+    fn every_padding_spelling_resolves_identically_to_main_engine() {
+        let sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        let cases: Vec<(&str, Component, (f32, f32, f32, f32))> = vec![
+            // 未声明：恒零（改造前后一致，零回归锚点）
+            ("bare", box_with("HLayout", &[]), (0.0, 0.0, 0.0, 0.0)),
+            // 单值数字：四边等值（改造前后唯一读得通的写法）
+            ("single", box_with("HLayout", &[("padding", px(12.0))]), (12.0, 12.0, 12.0, 12.0)),
+            // 二值：[垂直, 水平]
+            ("two", box_with("HLayout", &[("padding", vs(&[10.0, 20.0]))]), (20.0, 10.0, 20.0, 10.0)),
+            // 三值：[上, 左右, 下]
+            ("three", box_with("HLayout", &[("padding", vs(&[10.0, 20.0, 30.0]))]), (20.0, 10.0, 20.0, 30.0)),
+            // 四值：[上, 右, 下, 左]——业务原话里「静默失效」的那一档
+            ("four", box_with("HLayout", &[("padding", vs(&[24.0, 12.0, 12.0, 12.0]))]), (12.0, 24.0, 12.0, 12.0)),
+            // 单边：只有左
+            ("side-left", box_with("HLayout", &[("padding-left", px(30.0))]), (30.0, 0.0, 0.0, 0.0)),
+            // 四边各写一遍——业务原话里同样「静默失效」的第二档
+            (
+                "sides",
+                box_with("HLayout", &[
+                    ("padding-left", px(8.0)), ("padding-top", px(12.0)),
+                    ("padding-right", px(4.0)), ("padding-bottom", px(6.0)),
+                ]),
+                (8.0, 12.0, 4.0, 6.0),
+            ),
+            // 下划线变体：`widget_factory` 的属性传播名单明确带着它们
+            ("underscore", box_with("HLayout", &[("padding_left", px(9.0))]), (9.0, 0.0, 0.0, 0.0)),
+            // 双边同写 ⇒ 单边优先于简写（主引擎既有口径）
+            (
+                "sides-beat-shorthand",
+                box_with("HLayout", &[("padding", vs(&[40.0, 5.0])), ("padding-left", px(1.0))]),
+                (1.0, 0.0, 0.0, 0.0),
+            ),
+        ];
+        for (name, c, want) in cases {
+            let got = sv.get_container_padding(&c);
+            assert_eq!(got, want, "写法「{name}」容器读值应为 {want:?}，实得 {got:?}");
+            assert_eq!(
+                got,
+                get_padding(&c),
+                "写法「{name}」在滚动容器内与顶层主引擎必须得出同一份四值（顶层={:?}）",
+                get_padding(&c)
+            );
+        }
+    }
+
+    /// ② HLayout 落位：四值简写的左右档真的把子件推进内容盒，上下档按设计不参与横排落位
+    /// （横向流只消费 `padding-left/right`，纵向留白由交叉轴对齐/容器高度决定——
+    /// advice §49 现象 3 的「上下 padding 不生效」属此**既有设计语义**，不是本批修的缺陷）。
+    #[test]
+    fn hlayout_in_scrollview_consumes_multi_value_padding() {
+        let sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
+        let child = box_with("Label", &[("width", px(60.0)), ("height", px(20.0))]);
+
+        // padding: 40px 10px 20px 30px ⇒ top 40 / right 10 / bottom 20 / left 30
+        let row = box_with("HLayout", &[("padding", vs(&[40.0, 10.0, 20.0, 30.0]))]);
+        let mut with_pad = row.clone();
+        with_pad.children.push(child.clone());
+        let pos = sv.calc_hlayout_child_positions(&with_pad, 0.0, 0.0, 300.0, 120.0);
+        assert_eq!(pos[0].0, 30.0, "子件 x = 容器 x + padding 的左档");
+        assert_eq!(pos[0].1, 0.0, "横向流按设计不吃上下档 ⇒ y 仍贴行顶");
+
+        // 非对称声明不得再被拉成左右等宽：可用宽 = 300 - 30 - 10 = 260
+        let mut mp = row.clone();
+        let mut fill = box_with("Label", &[("width", AttrValue::MatchParent), ("height", px(20.0))]);
+        fill.id = 1;
+        mp.children.push(fill);
+        let pos = sv.calc_hlayout_child_positions(&mp, 0.0, 0.0, 300.0, 120.0);
+        assert_eq!(pos[0].0, 30.0);
+        assert_eq!(pos[0].2, 260.0, "match_parent 子件宽 = 内容盒宽（已扣非对称左右内边距）");
+
+        // 零回归锚点：单值 12 与四边等值声明同解
+        let single = box_with("HLayout", &[("padding", px(12.0))]);
+        let mut one = single.clone();
+        one.children.push(child);
+        assert_eq!(sv.calc_hlayout_child_positions(&one, 0.0, 0.0, 300.0, 120.0)[0].0, 12.0);
+    }
+
+    /// ③ GridLayout 落位：单值时代「两侧对称 + 上下同值」的硬假设一并取消，
+    /// 二值简写即可分别控制横向与纵向留白。
+    #[test]
+    fn grid_in_scrollview_consumes_multi_value_padding() {
+        let sv = ScrollView::new(0.0, 0.0, 240.0, 100.0);
+        let cell = || box_with("Label", &[("width", px(40.0)), ("height", px(20.0))]);
+
+        // padding: 10px 20px ⇒ 上下 10 / 左右 20；两格同处首行（columns=2 ⇒ rows=1）
+        // 可用宽 = 240-40=200 ⇒ 单元宽 100；可用高 = 100-20=80 ⇒ 单元高 80（上下档都参与）
+        let mut grid = box_with("GridLayout", &[("columns", px(2.0)), ("padding", vs(&[10.0, 20.0]))]);
+        grid.children.push(cell());
+        grid.children.push(cell());
+        let pos = sv.calc_grid_child_positions(&grid, 0.0, 0.0, 240.0, 100.0);
+        assert_eq!((pos[0].0, pos[0].1, pos[0].2, pos[0].3), (20.0, 10.0, 100.0, 80.0));
+        assert_eq!((pos[1].0, pos[1].1), (120.0, 10.0), "第二格横向顺延一格，纵向仍压在首行");
+
+        // 四值非对称：[上 24, 右 12, 下 12, 左 30] ⇒ 起点 (30, 24)，可用宽 240-42=198
+        let mut asym = box_with("GridLayout", &[
+            ("columns", px(2.0)),
+            ("padding", vs(&[24.0, 12.0, 12.0, 30.0])),
+        ]);
+        asym.children.push(cell());
+        let pos = sv.calc_grid_child_positions(&asym, 0.0, 0.0, 240.0, 100.0);
+        assert_eq!((pos[0].0, pos[0].1), (30.0, 24.0));
+        assert_eq!(pos[0].2, (240.0 - 30.0 - 12.0) / 2.0);
+
+        // 零回归锚点：单值 10 与改造前 (width-2*10, height-2*10) 逐位同解
+        let mut single = box_with("GridLayout", &[("columns", px(2.0)), ("padding", px(10.0))]);
+        single.children.push(cell());
+        let pos = sv.calc_grid_child_positions(&single, 0.0, 0.0, 240.0, 100.0);
+        assert_eq!((pos[0].0, pos[0].1, pos[0].2, pos[0].3), (10.0, 10.0, 110.0, 80.0));
     }
 }
 

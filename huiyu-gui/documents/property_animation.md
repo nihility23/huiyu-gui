@@ -111,7 +111,9 @@ PropertyAnimation {
 | `is_running()` / `is_finished()` | 播放中 / 已完成 | `bool` |
 
 ::: warning 注意
-- `property` 的 `opacity`（`alpha`）当前仅预留，`Widget` trait 暂未支持透明度，应用时无实际效果。
+- `property` 的 `opacity`（`alpha`）**已实装**（M29·G6）：插值结果写进渲染层的透明度作用域（`ALPHA_OWN`
+  唯一真源），**不是**控件字段 ⇒ 目标件与它的整棵子树一同变淡。取值支持 `0..1` 分数、`0..255` 字节
+  与 `%` 三种形态，换算尺与 DSL 静态声明完全相同。详见 [Container 通用属性 opacity](container.md)。
 - `duration` 为 0 时立即到达结束值。
 - `reverse` 为真时以 `to → from` 方向插值。
 - 缓动值别名：`width`/`w`、`height`/`h`、`opacity`/`alpha`；`ease-in-out`/`easeinout` 等两种写法均可。

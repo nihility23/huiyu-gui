@@ -354,7 +354,10 @@ impl PropertyAnimation {
                 widget.set_size(w, self.current_value);
             }
             AnimatableProperty::Opacity => {
-                // TODO: Widget trait 暂不支持 opacity，预留
+                // M29·G6 改口：透明度**不在这里**落。它不是控件字段，而是渲染层作用域 ⇒
+                // 由注册表的 `prop_changes` 消费腿（widget_trait.rs 的 `AnimatableProperty::Opacity`
+                // 臂）换算后写全局唯一真源 `set_widget_alpha_own`。本方法只承担几何/路径类目标，
+                // 若在此再写一遍会与渲染层 `push_alpha` 相乘 ⇒ 双暗。
             }
             // M8·E1：Scene3D 实体变换由路由侧（widget_trait.rs / scrollview.rs）
             // 直接写实体字段，不经过本方法（目标不是 Box<dyn Widget> 的几何 API）。

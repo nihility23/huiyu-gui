@@ -6,7 +6,7 @@
 //! 无标题栏拖动，关闭途径 = ✕ / 点遮罩（可关）/ Esc，统一派发 @close。
 
 use crate::component::widget::layout_util;
-use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr};
+use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr, render_child_in_alpha};
 // 内容子组件条目结构字段无 Dialog 专有语义（widget/id/基准坐标/尺寸/tag/@click handler），直接复用
 use crate::component::widget::dialog::DialogChild;
 use crate::event::event::{Event, EventType};
@@ -316,8 +316,10 @@ impl Drawer {
         // 是否绘制右上角 ✕ 关闭按钮
         let closable = self.closable;
         // 自定义内容子组件：克隆其 WidgetPtr（Arc 廉价克隆），在 Overlay 内按绝对坐标自绘。
-        let children: Vec<WidgetPtr> = self.content_children.iter()
-            .map(|dc| dc.widget.clone())
+        // M29·G6：连 id 一起捕获——内层子件各自的 `opacity` 要独立生效，而 Overlay 渲染闭包
+        // 拿不到主注册表，只能靠全局唯一真源按 id 取值（见 `render_child_in_alpha`）。
+        let children: Vec<(u64, WidgetPtr)> = self.content_children.iter()
+            .map(|dc| (dc.id, dc.widget.clone()))
             .collect();
 
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
@@ -403,9 +405,9 @@ impl Drawer {
 
             // 自定义内容子组件：按绝对坐标在 Overlay 内自绘（子件已含自身 x/y，无需再偏移）。
             // 在遮罩/面板/标题栏之后绘制，确保内容显示在半透明遮罩之上。
-            for child in &children {
+            for (cid, child) in &children {
                 if let Ok(w) = child.lock() {
-                    w.render(render);
+                    render_child_in_alpha(&**w, render, *cid);
                 }
             }
         });

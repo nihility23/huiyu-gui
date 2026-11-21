@@ -410,6 +410,37 @@ Table {
 - 读取勾选结果用运行时方法 `get_checked_keys()`（返回 `Vec<String>`，元素为被勾选行的 `#[key]`）或 `checked_row_indices()`（返回行下标）。
 - 与 `span-method`、`editable` 可共存：选择列 gutter 会一并计入列宽自适应与横向滚动范围。
 
+### 当前行（selected-row）
+
+「当前行」（高亮行）与上一节的「勾选」是两套独立状态。写 `selected-row: 1` 让表一出现就把第 2 行当当前行，
+选中底色取自 `:clicked { background-color }`（不写则回退主题 `list_item_bg_selected`）：
+
+```qml
+Table {
+    data: {{table_data}}
+    selected-row: 1                       # 亦可写 selected-row: {{current_row}} 让当前行跟随模型
+    :clicked { background-color: #ecf5ff; }
+    Column { field: "name" title: "姓名" width: 150 }
+    Column { field: "age"  title: "年龄" width: 90 }
+}
+```
+
+命令式改选与鼠标点击是**同一条渲染分支**，所以程序化选中的行天然有底色，业务不必再自己在行上铺一张选中条：
+
+```rust
+global_api::with_widget_by_id::<Table, _>("ac_table", |t| {
+    t.set_selected_row(2);      // 越界下标忽略（与 List::set_selected_index 同语义）
+    t.clear_selected_row();     // 取消当前行
+});
+```
+
+- `selected-row: none`（以及空串）表示「无当前行」，与「不写」等价，但可用于**覆盖**绑定重放出来的旧值。
+- **越界下标不画任何底色、也不丢意图**：绑定常抢在数据到达之前下发（构建期 `data` 还是空的），
+  此时夹取或清空都会丢掉真实意图；行集到位后该下标自动命中。命令式入口因调用方已知行数，反之按越界忽略处理。
+- 选中态在整树重建（resize / DPI 变化 / 热重载）后按行 `#[key]` 找回，见
+  [命令式行集跨整树重建存活](#命令式行集跨整树重建存活m69h29)；`selected-row` 有 `{{}}` 绑定时归模型所有、不参与找回。
+- 只想让当前行**滚动**进视口，另调 `scroll_row_into_view(row)`；`set_selected_row` 不改滚动位置。
+
 ### 横向滚动与锁定列
 
 列宽合计超出 `Table` 自身宽度时，条带底缘**自动叠加**一条横向滚动条（不占用额外行高），表头随单元格同步平移；行高不足以容纳全部数据行时，右缘同样叠加纵向滚动条。
@@ -506,6 +537,7 @@ Table {
 | header-column-line-width | 表头列线宽度；不写则继承 `column-line-width` → 1 | number (px) | — | 继承表体列线 |
 | hover-bg-color | 行悬停背景色 | string | 颜色值 | 主题色 |
 | :clicked 块 | 选中（锁定）行背景（`background-color`） | — | 颜色值 | 主题色 |
+| selected-row | 当前（高亮）行下标；`none` / 空串显式清空。支持 `{{expr}}` 绑定（运行期经 `Widget::set_attr` 回填）；越界值一笔不画也不丢意图，行集到位后自动命中（见「当前行」） | number / string | ≥ 0 的整数 / `none` | — |
 | stripe | 斑马纹（隔行底纹）开关：`true` 时 0-based 奇数下标行（视觉第 2/4/… 行）铺条纹底色；优先级低于悬停/选中、高于 `background-color` | boolean | true / false | false |
 | stripe-bg-color | 斑马纹行背景色（支持 `linear-gradient(...)`）；未设置时按主题表面色自动取一暗/一亮档，保证浅/深色主题下都可见 | string | 颜色值 | 主题自适应 |
 | row-style | 单行自定义样式回调的注册名（见「单行自定义样式」），每行返回背景/文字色或 `None` | string | 已注册名字 | — |
@@ -586,6 +618,7 @@ Table { row-height: 34px row-gap: 8px row-line: true ... }
 | `set_row_height` / `set_header_height` | 调行高 / 表头高 |
 | `get_row_count()` / `get_col_count()` / `get_columns()` | 读取行列信息 |
 | `get_selected_key()` / `get_selected_display_value()` | 读取当前选中行 |
+| `set_selected_row(usize)` / `clear_selected_row()` | 设置 / 取消当前（高亮）行：越界下标忽略、不自动滚动、不派发 `@click`；与鼠标点击走**同一条渲染分支**（详见「当前行」） |
 | `get_checked_keys()` / `checked_row_indices()` | 读取已勾选行的 `#[key]` 列表 / 行下标列表（需 `selectable`） |
 | `set_row_style(Some(name)/None)` / `set_columns_resizable(bool)` | 运行期切换行样式回调 / 列拖拽调宽总开关 |
 | `set_row_bg_color(sel, Some(color)/None)` / `set_row_text_color(..)` / `clear_row_colors()` | 运行期直写单行背景/文字色（`sel` 为行下标或 `key()`）、清空全部单行覆盖 |

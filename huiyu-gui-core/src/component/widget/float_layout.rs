@@ -10,7 +10,7 @@
 
 use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::{
-    Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr,
+    Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr, render_child_in_alpha,
 };
 use crate::event::event::{Event, EventType};
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr};
@@ -482,7 +482,8 @@ impl FloatLayout {
         let bw_opt = self.border_width;
         let radius = self.border_radius;
         // 内容子组件：克隆其 WidgetPtr（Arc 廉价克隆），在 Overlay 内按绝对坐标自绘。
-        let children: Vec<WidgetPtr> = self.children.iter().map(|fc| fc.widget.clone()).collect();
+        // M29·G6：连 id 一起捕获——内层子件各自的 `opacity` 要独立生效（见 `render_child_in_alpha`）。
+        let children: Vec<(u64, WidgetPtr)> = self.children.iter().map(|fc| (fc.id, fc.widget.clone())).collect();
 
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
             let theme = crate::theme::get_theme();
@@ -535,9 +536,9 @@ impl FloatLayout {
             }
 
             // 内容子组件：按绝对坐标在 Overlay 内自绘（子件已含自身 x/y，无需再偏移）。
-            for child in &children {
+            for (cid, child) in &children {
                 if let Ok(w) = child.lock() {
-                    w.render(render);
+                    render_child_in_alpha(&**w, render, *cid);
                 }
             }
 

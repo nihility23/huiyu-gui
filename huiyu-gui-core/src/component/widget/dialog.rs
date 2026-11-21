@@ -2,7 +2,7 @@
 //! 支持模态/非模态对话框，通过 Overlay 层渲染，可覆盖兄弟组件
 
 use crate::component::widget::layout_util;
-use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr};
+use crate::component::widget::widget_trait::{Widget, Clickable, OverlayEntry, OverlayRenderFn, OverlayClickFn, WidgetPtr, render_child_in_alpha};
 use crate::event::event::{Event, EventType};
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 use huiyu_gui_graphics::render::Render;
@@ -434,8 +434,10 @@ impl Dialog {
         let closable = self.closable;
         // 自定义内容子组件：克隆其 WidgetPtr（Arc 廉价克隆），在 Overlay 内按绝对坐标自绘。
         // Widget: Send 且 WidgetPtr = Arc<Mutex<Box<dyn Widget>>> 可 Send → 允许捕获进闭包。
-        let children: Vec<WidgetPtr> = self.content_children.iter()
-            .map(|dc| dc.widget.clone())
+        // M29·G6：连 id 一起捕获——内层子件各自的 `opacity` 要独立生效，而 Overlay 渲染闭包
+        // 拿不到主注册表，只能靠全局唯一真源按 id 取值（见 `render_child_in_alpha`）。
+        let children: Vec<(u64, WidgetPtr)> = self.content_children.iter()
+            .map(|dc| (dc.id, dc.widget.clone()))
             .collect();
 
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
@@ -541,9 +543,9 @@ impl Dialog {
 
             // 自定义内容子组件：按绝对坐标在 Overlay 内自绘（子件已含自身 x/y，无需再偏移）。
             // 在遮罩/面板/按钮之后绘制，确保内容显示在半透明遮罩之上。
-            for child in &children {
+            for (cid, child) in &children {
                 if let Ok(w) = child.lock() {
-                    w.render(render);
+                    render_child_in_alpha(&**w, render, *cid);
                 }
             }
         });

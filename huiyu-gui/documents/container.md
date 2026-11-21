@@ -568,6 +568,124 @@ GridLayout {
 > （金标症状 520x430 详情窗：测量值不随可用高漂移 + 落位后整列仍在窗内）与
 > `wrap_content_measurement_uses_real_available_context`（定高容器铺满不变 + 百分比按真实上下文折算）。
 
+### opacity（通用透明度 · M29·G6）
+
+`opacity` **不是任何控件的字段**，而是**渲染层的作用域**：声明值被折算成一个 0..255 的系数，
+写进进程级唯一真源（`widget_trait.rs` 的 `ALPHA_OWN` 表，键 = DSL 节点 id），后端在 `draw_shape`
+里把它**烘焙进图元色标**。控件对象上不存在 `alpha` 字段，`set_attr("opacity", …)` 对任何组件都是
+空操作 —— 这是刻意的设计：若控件侧再接一遍，就会与渲染层的系数**相乘两次**（双暗）。
+
+```qml
+VLayout {
+    width: 320px height: 200px background: #2b2b30
+
+    Label { text: "父级半透 ⇒ 整棵子树一同变淡" opacity: 0.5 }
+    Dialog {
+        opacity: 30%                     # 浮层整体淡，其内容区与 Overlay 同系数
+        Button { text: "我还可以更淡" opacity: 0.4 }   # 内层件独立生效，与宿主相乘
+    }
+}
+```
+
+#### 取值形态（换算尺唯一出口 `locate::normalize_alpha`）
+
+| 写法 | 系数 | 说明 |
+|------|------|------|
+| `opacity: 0.5` | 128 | `≤ 1` 按分数理解（CSS 口径） |
+| `opacity: 1` / 不写 | 255 | 不透明 = 默认态，**不登记进表**（表长只与「真正透明的件数」同阶） |
+| `opacity: 0` | 0 | 完全透明：**仍占布局、仍可交互**（与 `hidden` 的根本区别，类比 CSS `opacity:0` 而非 `display:none`） |
+| `opacity: 128` | 128 | `> 1` 按 `0..255` 字节写法 |
+| `opacity: 50%` / `opacity: "50%"` | 128 | 裸写由词法收成带 `%` 单位的数值、引号形态落字符串，两条路径同尺 |
+| `opacity: "0.35"` | 89 | 字符串分数同样认（四舍五入） |
+| `opacity: 300` | 255 | 越界钳位到不透明，不循环取模 |
+| `opacity: -1` | 0 | 负数钳到全透明 |
+| `opacity: {{app.dim}}` / 反引号模板 / 表达式 | 见下 | 绑定终值经 `substitute_layout_attrs` 烘回组件树后再折算 |
+| `opacity: "abc"`（静态声明） | 255 | **不可解析 = 等价于没写**，与缺失同值 |
+
+静态声明与运行期写入对「不可解析」的处理**刻意不同**：前者折成 255（写错了就当没写，与缺失同值），
+后者（`{{}}` 绑定重放 / 内层穿透写入 / 补间帧）**保持现值不变** —— 表达式的瞬时坏值不该把已经生效的透明度抹掉。
+
+#### 级联与覆盖面（全量）
+
+- **级联**：父链逐级相乘（`blend_alpha`，`255` 双向恒等短路），与 CSS `opacity` 同口径。父 `0.8` × 子 `0.5` ⇒ 子生效系数 `0.4`。
+- **顶层件**：主渲染递归按树压弹，本件的声明值压栈后，它的自绘与整棵子树都落在该作用域内。
+- **宿主内层件独立生效**：`ScrollView` 内容 / `Tab` 页 / `Splitter` 面板 / `Dialog` / `Drawer` /
+  `FloatLayout` 内容区 / `Badge` 包裹件这些**不进主注册表**的子件，由宿主经统一入口
+  `render_child_in_alpha(child, render, child_id)` 逐件压弹 —— 每个内层件吃**自己的**声明值，
+  再与宿主已压入的系数相乘。因此「宿主淡 + 页内某件单独更淡」同时成立，不存在「只有顶层能隐」的半截语义。
+- **Overlay**（弹框 / 抽屉 / 下拉 / 菜单）在整树递归之外单独成帧，故按 `source_id` 现算生效值补上作用域，
+  保证「宿主淡 ⇒ 浮层整块一起淡」，且与主帧不漂移。
+- **增量帧与整帧同值**：脏渲染路径拿不到渲染栈，改为按父链现算（`widget_alpha_effective`），
+  读数与整树渲染逐位相等 —— 否则鼠标划过之后透明度会跳变。
+
+#### 运行期怎么驱动
+
+四条腿写的都是同一张表，因此效果完全同口径，不存在第二套换算：
+
+| 途径 | DSL 写法 | 落点 |
+|------|----------|------|
+| 静态声明 | `opacity: 0.5` | 建件点 `create_widget` seed（所有件的唯一创建口，含宿主内层件） |
+| `{{}}` 绑定 | `opacity: {{app.dim}}` | `set_widget_attr` / 穿透口的 `opacity` 拦截臂；`opacity` 已在 `is_layout_attr` 表内，终值会烘回组件树 |
+| VisualState 覆盖 / 过渡 / 隐式动画 | `VisualState { name: "dim" opacity: 0.3 }` + `VisualStateTransition` | V2 过渡走补间、V3 立即赋值、V4 隐式动画，三条都已接（`reconcile_states` → 上面那两个写入口） |
+| 动画件 | `PropertyAnimation { property: "opacity" }`、`BehaviorAnimation { target-property: "opacity" }` | `prop_changes` 的 `AnimatableProperty::Opacity` 臂（两条动画腿在此归一） |
+
+> 📌 上表的标签一律**按主名逐字写**（PascalCase）。框架**没有** camelCase / kebab 的标签别名归一
+> （`visualState`、`propertyAnimation` 之类不识别，M29·G5 已定档「不做」），只有
+> [`catalog::ALIASES`] 里那十几条组件主名的显式别名。属性名才是做大小写与 kebab/snake 归一的（`opacity` 原样即可）。
+
+> ⚠ 透明度变化一律触发**整帧重绘**（`needs_full_render`），而不是只标脏。原因：增量帧只重画该件、
+> 既不 `clear` 也不重画父背景，淡出时上一帧的不透明像素会留在屏幕上与新的半透明叠加 —— 实测表现
+> 是「淡不下去」。同值重放（绑定每轮回调都重推一遍）仍按 `attr_value_memo` 去重，不会逐帧全屏重合成。
+
+> 🧪 金标（三批，常驻）：
+> - 换算尺 —— `huiyu-gui-ui/src/tree/locate.rs` 的 `opacity_value_forms_share_one_ruler`、
+>   `unparsable_opacity_degrades_to_opaque_not_transparent`、
+>   `bound_opacity_defers_until_substituted_into_the_tree`；
+> - 渲染层作用域 —— `huiyu-gui-graphics/src/render.rs` 的 `nested_push_multiplies_against_the_parent_chain`、
+>   `zero_sticks_down_the_chain_and_reset_bounds_the_scope`；
+> - 运行期四条腿 —— `huiyu-gui-core/src/component/widget/widget_trait.rs` 的
+>   `static_write_lands_on_global_table_and_forces_full_frame`、
+>   `inner_widget_opacity_penetrates_without_touching_the_host`、
+>   `tween_leg_writes_alpha_on_both_main_and_inner_targets`、
+>   `dirty_path_and_render_stack_agree_on_the_coefficient`。
+
+> 🧪 **现场验证**：示例中心 → 「通用透明度 opacity →」（`huiyu-gui-example/assets/ui/ac/opacity.ui`
+> + `huiyu-gui-example/src/view/opacity.rs`）六个分区把上面每张表都摆在同一页上：① 一把换算尺的八种
+> 写法同底色排开（深浅按系数排列即尺正确）；② 父 `0.8` × 子 `0.5` 与「父不写 × 子 `0.5`」并排；
+> ③ `opacity: {{dim}}` 由 Slider 驱动、目标落在 ScrollView 内容子树里（⇒ 走穿透口，宿主不动）；
+> ④ `VisualState` 覆盖 + `VisualStateTransition` 400ms 补间（宿主刻意放在 ScrollView **之外**，
+> 与 ③ 互为「顶层件 vs 内层件」的肉眼对照）；⑤ `Tab` 页 / `Badge` 包裹件 / `Splitter` 面板三处内层件；
+> ⑥ `opacity: 0` 的按钮连点计数 vs `hidden: true` 的不占位。页测 `g_page_actually_parses_with_every_opacity_attr`
+> 不是查字符串，而是把整页喂给框架自己的 `parse_layout`，钉住「18 处真实生效的声明」与三种值形态
+> （带 `%` 单位的 Number / Interpolation / String）各就各位。
+
+#### 已知边界（如实登记）
+
+- **伪类块里的 `opacity` 不生效**：`:hover` / `:pressed` / `:active` 没有通用的运行期下发口 ——
+  那三张表是各控件在自绘时**按自己认识的字段**直接读模板（`pseudo_color` 一类，主要是颜色），
+  不认识 `opacity`。要「悬停淡出」请改走 `VisualState` 的覆盖块（有通用下发链），或在
+  `@mouseenter` / `@mouseleave` 回调里写一个模型字段、配合 `opacity: {{app.hover_dim}}` 绑定。
+- **宿主自持的动画件那条腿未接**：写在 `ScrollView` 内容子树**里面**的 `PropertyAnimation` /
+  `BehaviorAnimation`，其 tick 由宿主自己的 `tick_animations` 承担（`scrollview.rs` 的
+  `AP::Opacity` / `TP::Opacity` 分支只维护覆盖矩形），本批没有把值写进全局表。顶层（注册表驱动）
+  的 PropertyAnimation / BehaviorAnimation 已经生效。
+- **不做**：`opacity` 不参与命中测试与焦点判定（透明件仍可点、可聚焦，与 `hidden` 不同）；
+  也没有「按不透明度决定是否绘制」的优化短路。
+- **未做属性系统联动**：`opacity` 不进组件字段，故 `get_attr("opacity")` 一类的读取口拿不到值；
+  要读生效系数请调 `widget_alpha_own(id)` / `WidgetRegistry::widget_alpha_effective(id)`。
+
+#### 实现位置
+
+- 唯一真源与四条腿：`huiyu-gui-core/src/component/widget/widget_trait.rs`
+  （`ALPHA_OWN` / `set_widget_alpha_own` / `widget_alpha_own` / `render_child_in_alpha` /
+  `widget_alpha_effective`，以及 `create_widget` 的 seed 点与三处 `opacity` 拦截臂）
+- 渲染层：`huiyu-gui-graphics/src/render.rs`（`Render::push_alpha` / `pop_alpha` / `current_alpha`、
+  `AlphaStack`、`blend_alpha`、`with_alpha`、`Shape::with_alpha`、`ImageData::with_alpha`）
+- 后端烘焙：`huiyu-gui-render-tiny-skia` / `huiyu-gui-render-vello-cpu` / `huiyu-gui-render-wgpu`
+  的 `draw_shape` 与图像绘制入口
+- 解析与换算：`huiyu-gui-ui/src/tree/locate.rs`（`component_alpha` / `alpha_from_text` / `normalize_alpha`）
+- 主递归压弹：`huiyu-gui-core/src/ui/widget_factory.rs`（`render_widgets_recursive`）
+
 ## Container Attributes（通用）
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -583,9 +701,10 @@ GridLayout {
 | min-cell-width | 配合 `auto-fit` 的每格最小宽度（参与列数公式的分母） | number (px) | — | 0 |
 | col-span / row-span | **子件**在 `GridLayout` 中横向 / 纵向合并的格数，跨距含其间的 `space`（M29·G3） | number | ≥ 1 | 1 |
 | margin | 外边距 | number (px) | — | 0 |
-| padding | 内边距（1~4 值简写；写了任一边 `padding-*` 则整体不生效） | number (px) | 1 / 2 / 3 / 4 个值 | 0 |
+| padding | 内边距（1~4 值简写；写了任一边 `padding-*` 则整体不生效）。数字档的 1~4 值在**自绘容器内**同样生效（M92·H51 起与顶层容器共用一个出口，见下节） | number (px) | 1 / 2 / 3 / 4 个值 | 0 |
 | padding-left / padding-top / padding-right / padding-bottom | 单边内边距（优先于 `padding` 简写） | number (px) | — | 0 |
 | hidden | 通用显隐位：不渲染、不占布局空间、不建控件、不参与交互，**级联**整棵子树 | bool | true / false | false |
+| opacity | 通用透明度（M29·G6，详见上文「opacity」）：渲染层系数，**级联**整棵子树，宿主内层件各自独立生效；与 `hidden` 不同，`0` 仍占布局、仍可交互 | number / string | `0..1` 分数 / `0..255` / `"50%"` / `{{...}}` | 1（不透明） |
 | background / background-color | 背景色 | string | 颜色值 | — |
 | border | 边框 | string | `"1px solid #888888"` | — |
 | border-radius | 圆角半径 | number (px) | — | — |
@@ -605,7 +724,7 @@ GridLayout {
 
 | 规则 | 说明 |
 |------|------|
-| 内边距 | `padding-left/top/right/bottom` 优先；**四边都为 0 时**才回落 `padding` 简写（1~4 值，如 `padding: 10px 20px`）。只要写了任一边，简写整体不再参与 |
+| 内边距 | `padding-left/top/right/bottom` 优先；**四边都为 0 时**才回落 `padding` 简写（1~4 值，如 `padding: 10px 20px`）。只要写了任一边，简写整体不再参与。该读法**只有一个出口**（`layout_util::padding` → `locate::get_padding`），容器侧不得再写第二份 —— 自绘容器内曾各留一套、导致同一份声明两套答案，见 M92·H51 |
 | 间距 | `space` 只插在**相邻可见**子件之间：gap 总数 = `space × (可见子件数 − 1)`，首个之前、末个之后都不留 |
 | 隐藏 | `hidden: true` 的子件**不建件、不占位、不占 gap**，且级联——隐藏一个容器即整棵子树跳过 |
 | 权重 | `weight: N` 吃「可用尺寸 − 固定尺寸合计 − gap 总数」后的余量，按 `N / ΣN` 分配（主引擎 `HLayout` 主轴的 `width: 0 + weight: N` 自 M91·H46 起同此口径，两轴不再分叉） |
@@ -666,6 +785,8 @@ VLayout {
 > 💡 判断「该写在哪」的口诀：属性写在**容器节点**上才生效。`padding-*` / `space` 写在 `VLayout`、`HLayout`、`BoxLayout`、`Form` 这类节点上，不是写在 `Dialog` / `Splitter` / `Tab` 自身。
 > 例外是 `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 的**多子隐式竖排**：那条流本身就是个容器，`gravity` / `justify-content`
 > 写在宿主节点（`Dialog { … }` / `SplitterPanel { … }`）上即生效，`padding-*` / `space` 仍请外包一层 `VLayout`。
+> `ScrollView` 更严格——`padding` 写在**标签本身**连回落都没有（组件无该属性、子件被包的合成 `VLayout` 也不继承），
+> 必须写进里面那层容器子件，详见「常见问题」。
 
 ### 不适用清单（M29·G1b）
 
@@ -691,6 +812,8 @@ VLayout {
 - **子件在对话框/面板里挤成 32px**：隐式竖排里未声明 `height` 的子件按 32px 兜底（只有单个子件时铺满）。显式写 `height` 或用 `weight: 1`。
 - **`padding` 与 `padding-left` 混用不叠加**：只要写了任一边 `padding-*`，`padding` 简写整体被忽略（不是逐边合并）。需要四边同值时只写 `padding`，需要单边差异时四个边都写全。
 - **行模板里的 `padding-top/bottom` 不生效**：`Table` / `List` / `Tree` 的行内只做水平流，垂直方向靠行高与子件自身的 `height` / `v-align`。
+- **`ScrollView` 里写 `padding: 24px 12px 12px 12px` 或四边 `padding-*`，整块纹丝不动**（已解，M92·H51）：同一条声明在顶层容器生效、搬进滚动容器就被静默丢成 0，不报错也不告警。病例是 `ScrollView::get_container_padding` 里那第二份私有读法——四边只认连字符写法、简写只认单个数字，而 tokenizer 把 `padding: 8px 12px` 存成 `AttrValue::Values`，`get_attr_px` 见到它就返回 `None`。同类分叉另有两处：`Table` 单元格标签的左右内边距（旧实现只认单个数字，其余一律落回缺省 10）、`Popup` 工厂臂（旧只匹配 `AttrValue::String`，于是 catalog 明确登记了的 `padding` 怎么写都不响）。现三处一律转调统一出口 `layout_util::padding`（→ `locate::get_padding`）。金标 `every_padding_spelling_resolves_identically_to_main_engine`（九种写法逐个与主引擎对拍）、`hlayout_in_scrollview_consumes_multi_value_padding`、`grid_in_scrollview_consumes_multi_value_padding`、`tag_hpad_reads_every_padding_spelling_like_the_main_engine`、`popup_padding_accepts_number_and_shorthand`。**三条边界**：① 横向流（`Table` / `List` / `Tree` 行模板、`ScrollView` 的 `HLayout` 档）只吃左右、不吃上下，是既有设计语义而非本次缺陷（见上一条）；② `padding: -4px` 这类负数简写统一出口按 `> 0` 采信 ⇒ 落回 0（旧私有读法会折成四边负值），这是本批**唯一**的行为差异，需收缩请用 `margin`；③ `Popup` 只有一枚 `f32`（内容左上角偏移、横竖共用），故只取横向档 ⇒ 非对称声明的纵向差异受字段形状限制仍未生效，已登记为余项。
+- **`ScrollView` 标签自己身上的 `padding` 完全不生效（含单值）——未解，已登记余项**：上面那条讲的是**滚动容器内的模板容器**，与本条是两件事。`ScrollView` 组件没有 padding 字段、`catalog` 的 `ScrollView` 行也**未登记** `padding`（只有 `background-color` / `border-*` / `grid-*` / `scroll-*` / `space`），工厂臂一个字都不读；而且它的直接子件会被自动包成一枚合成 `VLayout`，那一层只带 `space`、**不继承 `padding`** ⇒ 写在 `ScrollView { … }` 上的内边距没有任何落点，写单值也一样。要留白请把 `padding` 写在 ScrollView **里面那层容器子件**上（见上条与「该写在哪」口诀）。补齐它需要先定字段形状（内容盒内缩 vs 仅首层模板内缩）并让合成模板继承，本批未做。
 - **`hidden` 之后仍能按 id 命中**：不会。隐藏子树不建件，`find_widget_by_id` / DSL `id:` 命中都拿不到它；需要「保留实例只改可见性」请用 `visible` 绑定，`hidden` 面向的是「这一块这次不要」。
 - **想按条件让一组兄弟互斥显示**：不用逐个手写 `hidden: {{...}}`——给连续兄弟标注 `if` / `else-if` / `else`，框架建窗时把它折叠成各分支的 `hidden` 表达式、复用上面这条隐藏子树口径（级联整棵子树不建件、不占位）。详见 [条件分支指令 conditionalBranch](conditional_branch.md)。注意 `Badge` 根上的 v-if 不生效（`hidden` 对 Badge 有自有语义）。
 - **`ScrollView` 内容宽度比容器窄**：内容宽 = 容器宽 − 10px 滚动条独占列，`width: match_parent` 的子件贴到的是内容区右缘而非滚动条上。
@@ -725,6 +848,7 @@ VLayout {
 - 百分比单次求解（M91·H47）：`LayoutContext::slot_resolved`（只在流式摆放循环与 `calculate_box_layout` 置真）+ `is_percent_declared` + `calculate_position_and_size` 的槽位分支；其余入口一律 `false` ⇒ 逐位不变
 - 主轴 `weight` 比例化（M91·H46）：`flow_child_size` 的 `width` → `Some(AttrValue::Number)` 零值分支（读 `child.attributes.get("weight")` 决定是否乘 `w / ΣN`），与纵轴 `height` 同名分支同式
 - 绑定文本兜底告警（M91·H48，短期档）：`is_bound_text_declared` + `warn_bound_wrap_once` + `BOUND_WRAP_WARNED`（去重键同 `warn_wrap_pool_once`，不含解析期计数器 `Component::id`）
+- padding 读点收口（M92·H51）：`scrollview.rs` 的 `get_container_padding`（:5960）与 `calc_grid_child_positions`（:6143）、`table.rs` 的 `cell_tag_hpad`（:2614）、`widget_trait.rs` 的 `Popup` 工厂臂（:18211）—— 四处一律转调 `layout_util::padding`，**不得再写第二份** `attributes.get("padding")`。新增自绘容器要读内边距请调同一个出口，纵向差异需要多值字段时（如 `Popup.padding`）先扩字段再吃四值
 - 自绘容器侧的调用面：`layout_util.rs` 的 `h_shift` / `v_shift` / `self_h_align` / `justify` —— 四者只是**参数形态适配的薄转发**，不解析属性值。新增容器要对齐或分布请调这里，**不要**再写一份 `attributes.get("h-align")`
 - 已接入（M29·G1b）：`List` / `Tree` / `Table` 行模板、`Tab` 页模板、`ScrollView` 的 `HLayout` / `VLayout` 内容模板、`Dialog` / `Drawer` / `FloatLayout` 内容区（含隐式竖排的宿主节点）、`Splitter` 面板内容流。每类各有一条「容器 `gravity` 生效」金标钉住（`row_gravity_shorthand_shifts_child_cross_axis`、`page_template_gravity_shifts_child_cross_axis`、`host_gravity_shifts_implicit_flow_children`、`host_and_container_gravity_shift_content_children`、`content_template_gravity_shifts_child_cross_axis` 等）；主轴分布另以两条金标钉住「与主引擎同一道算题」与「与 `weight` 互斥」两条边界（`List` 行模板 `row_justify_content_distributes_main_axis_slack`、`Drawer` 隐式竖排 `host_justify_content_distributes_implicit_flow_slack`）。不适用清单的覆盖面由 `catalog.rs` 的门禁⑭ `every_universal_attr_has_a_consumption_point` 反向追踪
 

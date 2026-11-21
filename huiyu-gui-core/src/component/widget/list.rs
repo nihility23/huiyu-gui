@@ -14,6 +14,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::component::widget::layout_util;
+use crate::component::virtual_view::{
+    compose_orders, content_extent, filter_order_by_predicate, sort_order_by_key,
+    text_contains_ignore_case, visible_range, RowProxy, RowWindow, SortOrder, VirtualStats, VisibleRange,
+};
 use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index,
     row_text_width, row_label_text_x, row_button_text_x};
 use crate::component::widget::scrollview::{
@@ -181,14 +185,24 @@ pub struct List {
 
     /// 选择模式
     pub selection_mode: SelectionMode,
-    /// 当前选中项的索引（可选）
+    /// 当前选中项的索引（可选）。
+    ///
+    /// **口径（M31·D5 写死，Roadmap 判据 3 的前半）**：这里存的是**源数据下标**，不是屏幕行号。
+    /// 排序 / 过滤代理生效时，同一条数据的视图行号会变，而选中必须跟着数据走 —— 若按视图行号存，
+    /// 点一下列头重排就会让高亮跳到「原来那个位置上的另一条数据」上。渲染侧比较时经
+    /// [`RowProxy::view_to_source`] 折算（见 `render` 内的 `is_selected`），对外 API
+    /// [`List::get_selected_index`] / [`List::set_selected_index`] 与 @click 回调也一律报源下标。
+    ///
+    /// 与之相对，[`List::hovered_index`] 按**视图行号**存：它是鼠标位置的投影而非数据身份，
+    /// 代理参数一变就作废（见 [`List::on_proxy_params_changed`]）。
     selected_index: Option<usize>,
 
     /// 垂直滚动偏移量
     pub scroll_offset: f32,
     /// 列表是否获得焦点
     pub is_focused: bool,
-    /// 当前悬停的项索引（可选）
+    /// 当前悬停的项索引（可选）。按**视图行号**编址（鼠标位置的投影），与按源下标编址的
+    /// [`List::selected_index`] 刻意不同，理由见该字段的口径注释。
     hovered_index: Option<usize>,
     /// 是否处于按下状态
     #[allow(dead_code)]
@@ -271,6 +285,21 @@ pub struct List {
     /// （advice §19）。文档示例里这种预览有用，真机数据驱动下等于把模板源码给用户看。
     /// 现在默认关（空数据画 0 行，与 Table / Tree 的空态口径一致），需要预览才显式打开。
     pub demo_when_empty: bool,
+
+    // ========== M31·D5 排序 / 过滤代理 ==========
+
+    /// 排序键字段名（DSL `sort-by: "name"`）：空串 = 不排序。取不到该字段时回落 `display_value()`
+    /// （与模板 `$field` 插值同一条查找口径，避免「过滤能匹配上、排序却不生效」的分裂体验）。
+    pub sort_by: String,
+    /// 排序方向（DSL `sort-order: "desc"`）：词表走基座 [`SortOrder::from_text`]，不可识别回落升序。
+    pub sort_order: SortOrder,
+    /// 过滤目标字段名（DSL `filter-by: "info"`）：空串 = 按 `display_value()` 匹配。
+    pub filter_by: String,
+    /// 过滤关键词（DSL `filter-text: {{kw}}`，通常绑定）：空串 = **不过滤**（清空搜索框不能白屏）。
+    pub filter_text: String,
+    /// 视图行号 → 源数据下标的映射表（[`RowProxy`]）。未写上述任一属性时即 `identity`
+    /// ⇒ [`List::effective_row_count`] 与全部取值口原样透传，一行额外代码都不多跑（零回归的前提）。
+    proxy: RowProxy,
 }
 
 impl List {
@@ -311,6 +340,11 @@ impl List {
             max_lines: 0,
             empty_text: String::new(),
             demo_when_empty: false,
+            sort_by: String::new(),
+            sort_order: SortOrder::Ascending,
+            filter_by: String::new(),
+            filter_text: String::new(),
+            proxy: RowProxy::identity(0),
         }
     }
 
@@ -345,6 +379,9 @@ impl List {
     /// 旧实现原样保留 `selected_index`，表现为「切数据/切分类后高亮串到别的行」。
     /// 故行数变化时选中与悬停一并作废；行数不变视为原地刷新，保留高亮但防越界。
     fn sync_row_state_after_reload(&mut self, old_len: usize) {
+        // 数据换源后旧映射表已按上一个数据集编址（排序键与过滤判据都取自 data），必须重建。
+        // 这里只重建表、不额外清选中：`selected_index` 按源下标存，行数变化时下面的分支照常作废它。
+        self.rebuild_proxy();
         let new_len = self.item_count;
         if new_len != old_len {
             self.selected_index = None;
@@ -374,6 +411,13 @@ impl List {
     /// 抬起待提交的 `pending_press` 记录的是按下时的行索引，换序后即失效，直接清空以免拖拽后误提交旧行的 @click。
     /// 越界或位置未变（含拖回原位）返回 `None`，数据不动。
     pub fn reorder_row(&mut self, from: usize, insert: usize) -> Option<usize> {
+        // 代理生效时**不接管换序**（与 Tree 的 `dnd_auto_drop` 在过滤态直接 Ignored 同口径）：
+        // 入参是视图行号，而下面 remove/insert 动的是 data 的源下标，两者已不同源；
+        // 且排序开启时行序本就由 `sort-by` 决定，拖出来的次序下一帧就被排序覆盖——
+        // 与其返回一个必然被冲掉的结果，不如明确不响应（交回应用侧 @drop 自行处理）。
+        if !self.proxy.is_identity() {
+            return None;
+        }
         if from >= self.data.len() {
             return None;
         }
@@ -389,10 +433,10 @@ impl List {
         Some(to)
     }
 
-    /// 获取指定索引的数据项的指定字段值
+    /// 获取指定索引的数据项的指定字段值（`index` 同其余取值口，收**视图行号**）
     #[allow(dead_code)]
     fn get_item_value(&self, index: usize, field_name: &str) -> Option<String> {
-        self.data.get(index).and_then(|item| item.get_value(field_name))
+        self.data.get(self.source_index(index)?).and_then(|item| item.get_value(field_name))
     }
 
     // 三个属性读取器统一委托 layout_util：单位换算/权重/填充口径与其它自绘容器
@@ -454,6 +498,9 @@ impl List {
             return;
         }
         self.item_count = count;
+        // 行数变了要按新长度重编映射表（旧表可能留着越界源下标），但不走 on_proxy_params_changed：
+        // 那是「用户改了排序/过滤参数」的善后，会清悬停与待提交，而换行数下面已各自处理。
+        self.rebuild_proxy();
         // 行数收缩后旧索引已越界：立即作废，否则行数再次增长时旧高亮会「复活」到新数据的同号行；
         // 行数变化同样令按下时记录的行索引不可信。
         if self.selected_index.map_or(false, |i| i >= count) {
@@ -469,8 +516,129 @@ impl List {
         self.selected_index
     }
 
-    /// 命令式设置当前选中项索引（供 `with_list_by_id` 通道调用，如总览页跳转后同步高亮左侧菜单）。
-    /// 索引越界时忽略，避免渲染/命中错位。
+    // ========== M31·D5 排序 / 过滤代理的接线 ==========
+
+    /// 视图行号 → 源数据下标（**全部取值口的唯一折算点**）。恒等档即「行号 == 下标」，
+    /// 由 [`RowProxy::view_to_source`] 一并判掉，此处不必特判。
+    ///
+    /// 返 `None` = 「这一行在视图里不存在」（被过滤掉的源行没有视图行号，越界的旧行号同理）。
+    /// 这里**禁止**写成 `unwrap_or(view)` 透传：那会让「筛剩 3 行」的列表照样答得出第 4 行的
+    /// 数据（源表同号那行漏进视图），表现为幽灵行——点得着、@click 也发，但屏幕上没有它。
+    #[inline]
+    fn source_index(&self, view: usize) -> Option<usize> {
+        self.proxy.view_to_source(view)
+    }
+
+    /// 源数据下标 → 视图行号（被滤掉的行返 `None`）。供命令式定位与金标对账使用。
+    #[inline]
+    pub fn view_index_of(&self, source: usize) -> Option<usize> {
+        self.proxy.source_to_view(source)
+    }
+
+    /// 排序键：`sort-by` 指定的字段值；取不到该字段（非 `FieldGettable` 数据、字段名写错）
+    /// 回落 `display_value()` —— 与模板 `$field` / `{{field}}` 插值同一条查找口径，
+    /// 避免出现「过滤能匹配上、排序却整列不动」的分裂体验。
+    fn sort_key(&self, source: usize) -> String {
+        let Some(item) = self.data.get(source) else { return String::new() };
+        let field = self.sort_by.trim();
+        if field.is_empty() {
+            return item.display_value();
+        }
+        item.get_value(field).unwrap_or_else(|| item.display_value())
+    }
+
+    /// 过滤判据：大小写不敏感的「包含」，词法走基座 [`text_contains_ignore_case`] 唯一出口
+    /// （空关键词恒真 ⇒ 调用方须先用 `filtering` 判过，这里不重复该语义）。
+    fn matches_filter(&self, source: usize) -> bool {
+        let Some(item) = self.data.get(source) else { return false };
+        let field = self.filter_by.trim();
+        let hay = if field.is_empty() {
+            item.display_value()
+        } else {
+            item.get_value(field).unwrap_or_else(|| item.display_value())
+        };
+        text_contains_ignore_case(&hay, self.filter_text.trim())
+    }
+
+    /// 重建映射表（M31·D5）。次序**定死为先排序、后过滤**：过滤的语义是「从排好的视图里挑出
+    /// 要看的」，反过来会让命中项在结果里重新乱序，用户看到的就是「搜一下顺序又变了」。
+    ///
+    /// 三项参数都不写 ⇒ 传空表给 [`RowProxy::from_order`]，它回落 `identity` 档且**不分配**
+    /// `Vec<usize>` ⇒ 既有列表（未用本特性）一行额外代码都不多跑，这是零回归的前提。
+    fn rebuild_proxy(&mut self) {
+        let count = self.item_count;
+        let sorting = !self.sort_by.trim().is_empty();
+        let filtering = !self.filter_text.trim().is_empty();
+        let order = if !sorting && !filtering {
+            Vec::new()
+        } else {
+            let sorted = if sorting {
+                sort_order_by_key(count, self.sort_order == SortOrder::Descending, |i| self.sort_key(i))
+            } else {
+                Vec::new()
+            };
+            if filtering {
+                if sorting {
+                    // keep 收集的是**排序后视图位**（不是源下标），交给 compose_orders 组合成视图→源表。
+                    let keep: Vec<usize> = sorted
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, source)| self.matches_filter(**source))
+                        .map(|(pos, _)| pos)
+                        .collect();
+                    compose_orders(&sorted, &keep)
+                } else {
+                    // 只过滤不排序：过滤腿本身就是「源下标的递增子序列」，不必再绕恒等排列。
+                    filter_order_by_predicate(count, |i| self.matches_filter(i))
+                }
+            } else {
+                sorted
+            }
+        };
+        self.proxy = RowProxy::from_order(order, count);
+    }
+
+    /// 代理参数变化后的统一善后：重建表 → 清掉按**视图行号**编址的瞬时态 → 按新内容高钳制滚动。
+    ///
+    /// `selected_index` **不在清理之列**：判据 3 的口径在本批写死为「选中按源数据下标存」
+    /// （见 [`List::selected_index`]），换序 / 过滤后它仍指向同一条数据；而 `hovered_index`
+    /// 与 `pending_press` 是鼠标位置的投影，行号一变就指向另一条数据，必须作废，
+    /// 否则表现为「排序后原位置那行还留着悬停色」。
+    fn on_proxy_params_changed(&mut self) {
+        self.rebuild_proxy();
+        self.hovered_index = None;
+        self.pending_press = None;
+        let max = self.get_max_scroll_offset();
+        if self.scroll_offset > max {
+            self.restore_scroll_offset(max);
+        }
+    }
+
+    /// 设置排序（DSL `sort-by` / `sort-order`）。空 `field` = 取消排序。
+    /// 同值重放直接早退：绑定每帧都会重新下发，无条件重建会把悬停态与滚动位置一并清掉。
+    pub fn set_sort(&mut self, field: &str, order: &str) {
+        let parsed = SortOrder::from_text(order);
+        if self.sort_by == field && self.sort_order == parsed {
+            return;
+        }
+        self.sort_by = field.to_string();
+        self.sort_order = parsed;
+        self.on_proxy_params_changed();
+    }
+
+    /// 设置过滤（DSL `filter-by` / `filter-text`）。空 `text` = 取消过滤（回到全量，不是白屏）。
+    pub fn set_filter(&mut self, field: &str, text: &str) {
+        if self.filter_by == field && self.filter_text == text {
+            return;
+        }
+        self.filter_by = field.to_string();
+        self.filter_text = text.to_string();
+        self.on_proxy_params_changed();
+    }
+
+    /// 命令式设置当前选中项（供 `with_list_by_id` 通道调用，如总览页跳转后同步高亮左侧菜单）。
+    /// `index` 是**源数据下标**（与 [`List::get_selected_index`] 对称，M31·D5 口径）：代理生效时
+    /// 它会自动落到该项当前所在的那一行上。越界时忽略，避免渲染/命中错位。
     pub fn set_selected_index(&mut self, index: usize) {
         if index < self.item_count {
             self.selected_index = Some(index);
@@ -484,30 +652,36 @@ impl List {
     /// - $field_name → 数据项任意字段值（见 [`resolve_dollar_fields`]）
     fn resolve_template(&self, text: &str, index: usize) -> String {
         let mut result = text.to_string();
-        // 替换索引变量
+        // 替换索引变量。口径（M31·D5 写死）：`$index` 说的是「屏幕第几行」⇒ 保留**视图行号**，
+        // 过滤后序号仍从 1 连排；报源下标会画出 1、3、7 这种跳号，正是表格类界面最容易被
+        // 当成 bug 的观感。而 @click 回调与 `selected_index` 报的是**源下标**（见字段注释）。
         result = result.replace("$index", &index.to_string());
         result = result.replace("{{index}}", &index.to_string());
+        // 取数据前先折成源下标（恒等档由映射表一并判越界，逐位等价）。折不出 ⇒ 这一行在视图里
+        // 没有对应数据（空数据的 demo 预览行、被过滤掉的旧行号）⇒ 只留 `$index`，字段插值整段跳过。
+        let Some(source) = self.source_index(index) else { return result };
         // 替换显示值变量
-        if !self.data.is_empty() && index < self.data.len() {
-            let display = self.data[index].display_value();
+        if !self.data.is_empty() && source < self.data.len() {
+            let display = self.data[source].display_value();
             result = result.replace("$name", &display);
             result = result.replace("{{name}}", &display);
         }
         // 替换数据字段 {{field_name}} 与 $field_name
         if !self.data.is_empty() {
-            result = Self::resolve_field_vars(&result, index, &self.data);
-            result = Self::resolve_dollar_fields(&result, index, &self.data);
+            result = Self::resolve_field_vars(&result, source, &self.data);
+            result = Self::resolve_dollar_fields(&result, source, &self.data);
         }
         result
     }
 
     /// 把模板中的 `$字段名` 标记替换为数据项对应字段值（仅当字段存在时）。
     ///
+    /// `pub(crate)`：GridView（M31·D4）的单元委托走同一套插值，两份 `$字段` 解析迟早分叉。
     /// 背景：`{{field}}` 双花括号在烤入期会被视图级属性绑定消费（模板内字段名往往
     /// 不是视图模型字段，会被替换成空），行模板只剩 `$name`/`$index` 可用。本方法补齐
     /// `$field` 形态的逐字段插值；字段查找失败（get_value 返 None）时保留原文，
     /// 不影响 `$100`、`$price` 等非字段字面文本。
-    fn resolve_dollar_fields(text: &str, index: usize, data: &[Box<dyn ListItemData>]) -> String {
+    pub(crate) fn resolve_dollar_fields(text: &str, index: usize, data: &[Box<dyn ListItemData>]) -> String {
         let item = match data.get(index) {
             Some(item) => item,
             None => return text.to_string(),
@@ -540,7 +714,8 @@ impl List {
     }
 
     /// 手动解析 {{field_name}} 模式并替换为数据值
-    fn resolve_field_vars(text: &str, index: usize, data: &[Box<dyn ListItemData>]) -> String {
+    /// （`pub(crate)` 的理由同 [`List::resolve_dollar_fields`]）。
+    pub(crate) fn resolve_field_vars(text: &str, index: usize, data: &[Box<dyn ListItemData>]) -> String {
         let mut result = String::with_capacity(text.len());
         let mut chars = text.chars().peekable();
 
@@ -1320,9 +1495,17 @@ impl List {
     ///
     /// 命中/悬停/内容总高必须与本口径同源，否则会出现「点到不存在的行」或「可悬停行漏响应」；
     /// 旧的无条件 5 行兜底还会让空列表响应点击（选中一行根本不存在的数据）。
-    fn effective_row_count(&self) -> usize {
+    ///
+    /// `pub`（M31·D5）：代理生效时它返回的是**视图行数**（≤ 源条数），是「过滤后还剩几行」的
+    /// 唯一权威读口——业务侧用它做「共 N 条 / 命中 M 条」的回显，不必自己重算一遍匹配逻辑
+    /// （两份判据迟早分叉）。恒等档下它就等于 `item_count`。
+    pub fn effective_row_count(&self) -> usize {
         if self.item_count == 0 && self.demo_when_empty && self.item_layout_template.is_some() {
             DEMO_EMPTY_ROWS
+        } else if !self.proxy.is_identity() {
+            // M31·D5：代理生效时「有多少行可画 / 可命中 / 可滚」一律以**视图行数**为准——
+            // 被过滤掉的源行没有视图行号，不该再占一段滚动空间（否则搜完还剩一段空白拖得动）。
+            self.proxy.view_count()
         } else {
             self.item_count
         }
@@ -1347,12 +1530,40 @@ impl List {
     /// 内容总高 = 行数 × 行步进 - 行间距（末行之后不留 gap），与 `render` 同一口径。
     /// 滚动范围、滚动条滑块长度/落位、拖滑块换算全部以它为准：只要这里和绘制口径分叉，
     /// 滑块比例与内容就会错峰，拖拽落位也会整体偏移（命中到相邻行）。
+    ///
+    /// 算式一律走基座 [`content_extent`](crate::component::virtual_view::content_extent)（M31·D2）：
+    /// 本函数原先自己写 `count × pitch - gap`，与基座那份迟早分叉（基座多一道「不为负」的钳制，
+    /// 且与 `visible_range` 共用同一对 `count`/`pitch` 输入 ⇒ 滚动条、可滚上限、绘制区间恒自洽）。
     fn content_height(&self) -> f32 {
-        let count = self.effective_row_count();
-        if count == 0 {
-            return 0.0;
-        }
-        count as f32 * self.row_pitch() - self.row_gap.max(0.0)
+        content_extent(self.effective_row_count(), self.row_pitch(), self.row_gap)
+    }
+
+    /// 本帧**真正要遍历的行下标区间**（M31·D2）：一律向 [`virtual_view`](crate::component::virtual_view)
+    /// 基座要，不再自写 `if item_y + h < top || item_y > bottom { continue; }` 式裁剪。
+    ///
+    /// 两者不是一回事：`continue` 只省下**绘制**，一万行照样跑一万次循环（逐行算位、逐行取模板
+    /// 文本、逐行比对悬停/选中）；区间裁剪把循环上界本身收窄到「可视行数 + 缓冲」，这才是判据 1
+    /// 在本仓的可测形态（见 `virtual_view` 模块头「行委托回收在本仓的实际形态」）。
+    ///
+    /// 口径：
+    /// - `count` 走 [`List::effective_row_count`]（含 `demo-when-empty` 兜底行），与命中/悬停/滚动同源；
+    /// - `extent` 取组件自身高度：List 没有表头带，视口 = 自身矩形（Table 传的是扣头后的可用高）；
+    /// - 缓冲 1 行：兜住 `row-gap = 0` 时「上一行底缘恰好压在视口顶」的那条行线（旧裁剪会画它），
+    ///   以及惯性滚动的过冲；多出来的行落在 `push_clip` 之外，不产生任何可见像素 ⇒ 观感逐位不变。
+    pub(crate) fn visible_row_range(&self) -> VisibleRange {
+        visible_range(&RowWindow::new(self.effective_row_count(), self.row_pitch(), self.height, self.scroll_offset).with_overscan(1))
+    }
+
+    /// 虚拟化**结构读数**（M93·H54）：把上面那条唯一算式的结果对外回显一份
+    /// （「一万行本帧只走几行」= [`VirtualStats::walked`]，见 [`VirtualStats`] 的存在理由）。
+    ///
+    /// 刻意**只组装、不算**：四个入参全部取自本组件既有私有出口（行数 / 区间 / 偏移 / 总高），
+    /// 与 `render` 逐字同源 ⇒ 读数与画面不会分叉。业务侧要看这个数字请调本函数，
+    /// **不要**按 `height / item-height` 自估：那份估算不跟 `row-gap`、缓冲、代理档收窄同步。
+    /// 只读，不改任何状态。
+    pub fn virtual_stats(&self) -> VirtualStats {
+        let range = self.visible_row_range();
+        VirtualStats::new(self.effective_row_count(), &range, self.scroll_offset, self.get_max_scroll_offset(), self.content_height())
     }
 
     /// 根据鼠标坐标计算点击了哪个列表项（返回项索引）
@@ -1371,14 +1582,15 @@ impl List {
         if index < count { Some(index) } else { None }
     }
 
-    /// 获取指定索引数据项的 display_value
+    /// 获取指定索引数据项的 display_value。
+    /// `index` 是**视图行号**（命中/绘制那套行号），内部折成源下标再取数据（M31·D5）。
     pub fn get_item_display_value(&self, index: usize) -> Option<String> {
-        self.data.get(index).map(|item| item.display_value())
+        self.data.get(self.source_index(index)?).map(|item| item.display_value())
     }
 
     /// 获取指定索引数据项的 clone（作为 Box<dyn Any>），用于回调传参
     pub fn get_item_cloned_any(&self, index: usize) -> Option<Box<dyn std::any::Any + Send + Sync>> {
-        self.data.get(index).map(|item| item.clone_any())
+        self.data.get(self.source_index(index)?).map(|item| item.clone_any())
     }
 
     /// 检测点击了指定 item 内的哪个子组件，返回 (@click handler name, child_x, child_y, child_w, child_h)
@@ -1431,20 +1643,27 @@ impl List {
             Some(p) => p,
             None => return Vec::new(),
         };
-        self.selected_index = Some(index);
+        // `pending_press` 存的是命中算出的**视图行号**；选中按**源数据下标**落定，
+        // @click 回调的 index 同步报源下标 ⇒ 业务侧拿到的 index 恒等于数据表里的位置
+        // （M31·D5，Roadmap 判据 5 的「点击过滤集第 3 行取到的确为源第 N 项」即断这条）。
+        // 折不出源下标 ⇒ 这一行没有数据可提交：只可能是 `demo-when-empty` 的预览行（空数据）
+        // 或参数已变的中途行号，此时不派发 @click、也不把选中钉到一条不存在的数据上
+        // （与 M53·H13「空列表不该响应选中」同口径，属如实登记的行为收敛而非回归）。
+        let Some(source) = self.source_index(index) else { return Vec::new() };
+        self.selected_index = Some(source);
         // 选中与悬停归一：按下之后可能又发生滚动/移动，提交时再钉一次，保证重绘只有
-        // 一行高亮（陈旧 hovered_index 会额外点亮一行）。
+        // 一行高亮（陈旧 hovered_index 会额外点亮一行）。悬停按视图行号——鼠标就在那一行上。
         self.hovered_index = Some(index);
         let data_str = self.get_item_display_value(index).unwrap_or_default();
         let mut events = Vec::new();
-        let mut event = Event::new(EventType::Click, id).with_item(index, data_str.clone());
+        let mut event = Event::new(EventType::Click, id).with_item(source, data_str.clone());
         if let Some(any) = self.get_item_cloned_any(index) {
             event = event.with_item_any(any);
         }
         events.push(event);
         if let Some((handler_name, _, _, _, _)) = self.get_clicked_child(cx, cy, index) {
             let mut child_event = Event::new(EventType::Click, id)
-                .with_item(index, data_str)
+                .with_item(source, data_str)
                 .with_value(handler_name);
             if let Some(any) = self.get_item_cloned_any(index) {
                 child_event = child_event.with_item_any(any);
@@ -1682,19 +1901,20 @@ impl Widget for List {
         let row_line = self.row_line_paint();
         // 行步进（行高 + 行间距）在循环外算一次：行依旧占满行高，缝隙露出 List 底色。
         let row_pitch = self.row_pitch();
+        // M31·D2：行循环的上界来自虚拟化基座，区间外的行**一次都不遍历**（旧写法遍历全部行、
+        // 只在循环体里 `continue`，一万行仍付一万次算位）。区间已含 1 行缓冲，故不必再逐行判可见。
+        let rows = self.visible_row_range();
 
         if let Some(ref template) = self.item_layout_template {
             let template_height = self.row_height();
 
-            for i in 0..effective_count {
+            for i in rows.iter() {
                 let item_y = self.y + (i as f32) * row_pitch - self.scroll_offset;
 
-                if item_y + template_height < self.y || item_y > self.y + self.height {
-                    continue;
-                }
-
                 let is_hovered = self.hovered_index == Some(i);
-                let is_selected = self.selected_index == Some(i);
+                // 选中按**源下标**存（M31·D5）⇒ 比较前把当前视图行号折一次；恒等档即 `Some(i)`，
+                // 与改前逐位相同。被过滤掉的行拿不到视图行号，自然也不会误高亮。
+                let is_selected = self.selected_index == self.proxy.view_to_source(i);
                 self.draw_item_background(render, item_y, template_height, is_hovered, is_selected);
 
                 let tag = template.tag.as_str();
@@ -1747,16 +1967,14 @@ impl Widget for List {
                 }
             }
         } else {
-            // 无模板时的默认渲染
-            for i in 0..effective_count {
+            // 无模板时的默认渲染（同样只遍历基座算出的区间）
+            for i in rows.iter() {
                 let item_y = self.y + (i as f32) * row_pitch - self.scroll_offset;
 
-                if item_y + self.item_height < self.y || item_y > self.y + self.height {
-                    continue;
-                }
-
                 let is_hovered = self.hovered_index == Some(i);
-                let is_selected = self.selected_index == Some(i);
+                // 选中按**源下标**存（M31·D5）⇒ 比较前把当前视图行号折一次；恒等档即 `Some(i)`，
+                // 与改前逐位相同。被过滤掉的行拿不到视图行号，自然也不会误高亮。
+                let is_selected = self.selected_index == self.proxy.view_to_source(i);
                 self.draw_item_background(render, item_y, self.item_height, is_hovered, is_selected);
 
                 let text_obj = Text::new(
@@ -2454,5 +2672,276 @@ mod tests {
     fn empty_list_hands_over_nothing() {
         let list = List::new(0.0, 0.0, 300.0, 200.0);
         assert!(list.runtime_state_snapshot(&[]).is_none(), "空列表无态可搬，不多一次回注与标脏");
+    }
+
+    // ===== M31·D2：行循环上界改由 `virtual_view` 基座给出（判据 1 / 判据 2 的组件侧读数）=====
+
+    /// 判据 1（本仓形态）：一万行、视口 400、行步进 50 ⇒ 真正遍历并落进绘制指令的行数只有
+    /// 「可视行数 + 缓冲」，不是 10000。旧的 `for i in 0..count { if 越界 { continue } }` 只省绘制、
+    /// 不省循环，本例同时钉住「区间」与「绘制行数 == 区间行数」两层（后者才证明上界真的收窄了）。
+    #[test]
+    fn ten_thousand_rows_only_walk_the_visible_range() {
+        let mut list = List::new(0.0, 0.0, 300.0, 400.0);
+        list.item_height = 50.0;
+        list.set_item_count(10_000);
+
+        // 顶部：露 8 行 + 末行露头 1 行；上缓冲 1 行在第一行处被 count 钳掉 ⇒ 9 行。
+        let top = list.visible_row_range();
+        assert_eq!((top.start, top.end), (0, 9), "offset=0 时首行之上没有可缓冲的行");
+
+        // 深滚到中段：区间随 offset 平移，行数仍是「可视 + 缓冲」量级。
+        list.scroll_offset = 5_000.0;
+        let mid = list.visible_row_range();
+        assert_eq!((mid.start, mid.end), (99, 109), "第 100 行顶到视口上缘：上缓冲 1 行、下露头 1 行");
+        assert!(mid.len() <= (400.0 / 50.0) as usize + 3, "区间行数失控：{}", mid.len());
+
+        // 落到绘制指令上的行数 == 区间行数（行背景矩形是唯一 `w=300 && h=50` 的一族）。
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        let painted = probe.rects.iter().filter(|&&(_, _, w, h)| w == 300 && h == 50).count();
+        assert_eq!(painted, mid.len(), "绘制行数应逐行等于基座区间行数");
+        assert!(painted < 20, "全量遍历没被消掉：{painted} 行");
+    }
+
+    /// 零回归金标：基座区间必须**覆盖**旧 `continue` 判据会画的所有行——少一行就表现为滚动时
+    /// 丢一条行线/丢一格行背景（`gap = 0` 时上一行的底缘线恰好压在视口顶，正是最容易漏的形状）。
+    /// 扫一片几何组合（行高 / 行间距 / 视口 / 滚动偏移），只要求「旧画 ⇒ 新在」，不要求等价：
+    /// 区间允许多出裁剪区外的行（它们被 `push_clip` 吃掉，逐像素不可见），换取不需要逐行判可见。
+    #[test]
+    fn visible_range_covers_every_row_the_old_clip_drew() {
+        for &gap in &[0.0f32, 10.0] {
+            for &h in &[24.0f32, 40.0, 50.0] {
+                for &extent in &[100.0f32, 200.0, 400.0] {
+                    for &offset in &[0.0f32, 1.0, 7.5, 137.0, 1_000.0] {
+                        let mut list = List::new(0.0, 0.0, 300.0, extent);
+                        list.item_height = h;
+                        list.row_gap = gap;
+                        list.set_item_count(60);
+                        list.scroll_offset = offset;
+                        let pitch = list.row_pitch();
+                        let range = list.visible_row_range();
+                        assert!(range.end <= 60 && range.start <= range.end, "区间越出数据边界：{range:?}");
+                        for i in 0..60usize {
+                            let item_y = list.y + i as f32 * pitch - offset;
+                            let old_drew = !(item_y + h < list.y || item_y > list.y + extent);
+                            assert!(
+                                !old_drew || range.contains(i),
+                                "gap={gap} h={h} extent={extent} offset={offset}：旧判据会画第 {i} 行（y={item_y}），新区间漏了"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 内容总高与基座同源：滚动条滑块长度、可滚上限、绘制区间共用一条算式，
+    /// 分叉的代价是「快滑时整体错峰（命中到相邻行）」。
+    #[test]
+    fn content_height_matches_the_base_content_extent() {
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.item_height = 40.0;
+        list.row_gap = 8.0;
+        list.set_item_count(7);
+        assert_eq!(list.content_height(), crate::component::virtual_view::content_extent(7, list.row_pitch(), list.row_gap));
+        list.set_item_count(0);
+        assert_eq!(list.content_height(), crate::component::virtual_view::content_extent(0, list.row_pitch(), list.row_gap));
+    }
+
+    /// M93·H54 的**对外读数口**：`virtual_stats()` 必须与上面那条唯一算式逐字段相等。
+    /// 断的不是「值等于几」而是「是否同源」——演示页 / 业务侧拿它写「万行本帧只走 N 行」，
+    /// 只要它与 `render` 分叉，就等于把裁剪算式抄了第二份（M31 硬约束在消费侧的那一半）。
+    #[test]
+    fn virtual_stats_mirror_the_single_visible_range_formula() {
+        let mut list = List::new(0.0, 0.0, 300.0, 400.0);
+        list.item_height = 50.0;
+        list.row_gap = 4.0;
+        list.set_item_count(10_000);
+
+        let top = list.virtual_stats();
+        let range = list.visible_row_range();
+        assert_eq!((top.total, top.walked, top.first), (10_000, range.len(), range.start), "读数应与基座区间逐字段同源");
+        assert_eq!(top.extent, list.content_height());
+        assert_eq!(top.max_offset, list.get_max_scroll_offset());
+        assert_eq!(top.offset, 0.0);
+        assert!(top.walk_ratio() < 0.001, "万行只走九行 ⇒ 比值应在 1e-3 量级，实得 {}", top.walk_ratio());
+
+        // 深滚：区间起点随 offset 平移、行数仍是常数级（判据 1 的「常数」那一半就在这两条上）。
+        list.restore_scroll_offset(5_000.0);
+        let deep = list.virtual_stats();
+        let deep_range = list.visible_row_range();
+        assert_eq!((deep.first, deep.walked), (deep_range.start, deep_range.len()));
+        assert!(deep.first > top.first, "深滚后区间起点应平移");
+        assert!(deep.walked <= 12, "深滚后行数失控：{}", deep.walked);
+        assert_eq!(deep.offset, list.scroll_offset);
+        assert!(deep.first + deep.walked <= deep.total, "区间不得越出视图行数");
+
+        // 空表：比值是 0 而不是 NaN（`total == 0` 是「该走 0 行」，不是「比值无定义」）。
+        let mut empty = List::new(0.0, 0.0, 300.0, 400.0);
+        empty.item_height = 40.0;
+        assert_eq!((empty.virtual_stats().total, empty.virtual_stats().walked), (0, 0));
+        assert_eq!(empty.virtual_stats().walk_ratio(), 0.0);
+    }
+
+    // ===== M31·D5：排序 / 过滤代理接线（判据 3 的状态口径 + 判据 5 的映射折算）=====
+
+    /// 乱序样本，同时踩到基座 [`SortKey`] 的两档：`"9"` / `"10"` 走数值档（按文本比会反），
+    /// `"Bob"` / `"alice"` 走文本档（`String::cmp` 大小写敏感，`B` 段排在 `a` 前）。
+    fn proxy_list() -> List {
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.item_height = 40.0;
+        list.set_data(vec![
+            "charlie".to_string(),
+            "alice".to_string(),
+            "Bob".to_string(),
+            "9".to_string(),
+            "10".to_string(),
+            "dave".to_string(),
+        ]);
+        list
+    }
+
+    /// 视图序（第 0..n 行分别显示哪条数据）。
+    fn view_order(list: &List) -> Vec<String> {
+        (0..list.effective_row_count())
+            .map(|i| list.get_item_display_value(i).unwrap_or_default())
+            .collect()
+    }
+
+    /// `Vec<String>` 侧的字面量帮手（`row_texts` 返回的是 owned 串）。
+    fn strs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 零回归前提：不写 `sort-by` / `filter-text` ⇒ 代理恒等、**不分配映射表**、行数与取值逐位不变；
+    /// 且清空参数必须退回恒等档（而不是留一张已过期的表继续生效）。
+    #[test]
+    fn proxy_stays_identity_until_asked_and_releases_the_table() {
+        let list = proxy_list();
+        assert!(list.proxy.is_identity(), "未写排序/过滤属性时不得建表");
+        assert!(list.proxy.order().is_empty(), "恒等档不应分配 Vec<usize>");
+        assert_eq!(list.effective_row_count(), 6);
+        assert_eq!(list.get_item_display_value(2).as_deref(), Some("Bob"));
+
+        let mut list = proxy_list();
+        list.set_sort("value", "asc");
+        assert!(!list.proxy.is_identity(), "写了 sort-by 就该建表");
+        list.set_sort("", "");
+        assert!(list.proxy.is_identity(), "清空 sort-by 须退回恒等，否则旧表继续改写行序");
+        assert_eq!(view_order(&list), vec!["charlie", "alice", "Bob", "9", "10", "dave"]);
+    }
+
+    /// 排序腿：映射表要真的作用到「第 N 行取的是哪条数据」，且**数据本身一行都不动**
+    /// （Roadmap 的分工线：重排数据会与 M25·B4 的整表 clone 叠加，这里只付一张 `Vec<usize>`）。
+    #[test]
+    fn sort_by_maps_view_rows_without_touching_the_data() {
+        let mut list = proxy_list();
+        list.set_sort("value", "asc");
+        assert_eq!(
+            view_order(&list),
+            vec!["9", "10", "Bob", "alice", "charlie", "dave"],
+            "数值档整体排在文本档前，文本档按 String::cmp"
+        );
+        assert_eq!(list.proxy.order(), &[3usize, 4, 2, 1, 0, 5][..], "视图位 → 源下标");
+        assert_eq!(
+            row_texts(&list),
+            strs(&["charlie", "alice", "Bob", "9", "10", "dave"]),
+            "数据本身不得被重排（只改映射表）"
+        );
+
+        list.set_sort("value", "desc");
+        assert_eq!(
+            view_order(&list),
+            vec!["dave", "charlie", "alice", "Bob", "10", "9"],
+            "升降档是整体翻转，等键行仍保持原序"
+        );
+        assert_eq!(row_texts(&list), strs(&["charlie", "alice", "Bob", "9", "10", "dave"]));
+    }
+
+    /// 过滤腿：视图行数收窄后，内容总高与可滚上限必须同步（否则搜完还剩一段拖得动的空白），
+    /// 且被滤掉的源行**没有视图行号**（判据 5 的单射侧）；清空关键词回到全量而不是白屏。
+    #[test]
+    fn filter_narrows_rows_and_scroll_geometry_together() {
+        let mut list = proxy_list();
+        list.set_filter("value", "a");
+        assert_eq!(list.effective_row_count(), 3, "含 a 的只有 charlie / alice / dave");
+        assert_eq!(view_order(&list), vec!["charlie", "alice", "dave"]);
+        assert_eq!(list.get_item_display_value(3), None, "视图里已没有第四行");
+        assert_eq!(list.view_index_of(4), None, "源第 5 项(\"10\")被滤掉 ⇒ 无视图行号");
+        assert_eq!(list.content_height(), 120.0, "总高按视图行数算，不按源行数");
+        assert_eq!(list.get_max_scroll_offset(), 0.0, "三行不足一屏 ⇒ 不该还能滚");
+        assert!(list.visible_row_range().end <= 3, "绘制区间不得越出视图行数");
+
+        list.set_filter("value", "");
+        assert_eq!(list.effective_row_count(), 6, "清空关键词 = 回到全量");
+        assert!(list.proxy.is_identity(), "空关键词不该留一张恒等表");
+    }
+
+    /// 组合次序（`rebuild_proxy` 里定死的「先排序、后过滤」）：过滤是在排好的序列上挑人要看的行，
+    /// 所以结果内部仍保持排序序，而不是回落到数据原序。
+    #[test]
+    fn sort_then_filter_keeps_sorted_order_inside_the_filtered_set() {
+        let mut list = proxy_list();
+        list.set_sort("value", "asc");
+        list.set_filter("value", "a");
+        assert_eq!(view_order(&list), vec!["alice", "charlie", "dave"], "排序序应在过滤结果里保留");
+        assert_eq!(list.proxy.order(), &[1usize, 0, 5][..], "compose_orders 出来的那张表");
+        // 双射/单射性质由基座金标钉住，这里只断接线后仍成立（映射没在传递中被写坏）。
+        for view in 0..list.effective_row_count() {
+            let src = list.source_index(view).expect("视图行必须能折回源下标");
+            assert_eq!(list.view_index_of(src), Some(view), "视图 {view} → 源 {src} 应可原路折回");
+        }
+    }
+
+    /// 判据 5 的组件侧读数 + 判据 3 的状态口径：点击过滤集里的某一行，@click 报的 index 与数据
+    /// 必须是**源表**里的那一项；`selected_index` 同按源下标落定 ⇒ 之后换排序，高亮跟着数据走，
+    /// 而按视图行号编址的悬停则作废（两个口径的分工在此钉死）。
+    #[test]
+    fn click_reports_source_index_and_selection_follows_the_data_not_the_row() {
+        let mut list = proxy_list();
+        list.set_filter("value", "a"); // 视图：charlie(源0) alice(源1) dave(源5)
+        let view_row = list.get_clicked_item_index(10.0, 60.0).expect("y=60 应命中第二行");
+        assert_eq!(view_row, 1, "命中的是视图行号");
+        list.pending_press = Some((view_row, 10.0, 60.0));
+
+        let events = list.build_pending_click_events(0);
+        let ev = events.first().expect("应派发一条 @click");
+        assert_eq!(ev.item_index, Some(1), "回调报源下标 1（alice），不是屏幕行号");
+        assert_eq!(ev.item_data.as_deref(), Some("alice"));
+        assert_eq!(list.get_selected_index(), Some(1));
+
+        // 换排序：选中跟着「alice」这条数据走，而不是留在第 2 个屏幕位置上。
+        list.set_sort("value", "desc");
+        assert_eq!(list.get_selected_index(), Some(1), "选中仍是同一条数据");
+        assert_eq!(list.view_index_of(1), Some(2), "alice 在 desc 序的过滤集里落到第 3 行");
+        assert_eq!(
+            list.hovered_index, None,
+            "悬停是鼠标位置的投影，按视图行号编址 ⇒ 参数一变必须作废，否则原位置那行白亮着"
+        );
+    }
+
+    /// 端到端：代理必须真的改到**绘制**上（此前各条断的是取值口）。用 `$name` 行模板看落屏文本序。
+    #[test]
+    fn render_paints_rows_in_the_proxied_order() {
+        let mut label = Component::new("Label".to_string());
+        label.attributes.insert("text".to_string(), text("$name"));
+        label.attributes.insert("width".to_string(), px(120.0));
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        row.attributes.insert("height".to_string(), px(40.0));
+        row.children.push(label);
+
+        let mut list = proxy_list();
+        list.set_item_layout_template(row);
+        list.set_sort("value", "asc");
+
+        let mut probe = RectProbe::new();
+        list.render(&mut probe);
+        let painted: Vec<String> = probe.texts.drain(..).map(|(_, _, t)| t).collect();
+        assert_eq!(
+            painted,
+            vec!["9", "10", "Bob", "alice", "charlie", "dave"],
+            "落屏的行序应与映射表一致（代理没生效就还是数据原序）"
+        );
     }
 }

@@ -77,6 +77,93 @@ pub fn is_hidden_component(component: &Component) -> bool {
     get_bool_attr(component, "hidden").unwrap_or(false)
 }
 
+/// 解析通用属性 `opacity`，归一为**渲染层透明度系数** 0-255（255 = 不透明，即未声明时的缺省）。
+///
+/// 本函数是 `opacity` 的**唯一取值出口**（M29·G6）：主递归、脏渲染路径、9 类宿主内层子件都调它，
+/// 不得再各自 `attributes.get("opacity")` 读一遍——「两套解析口径迟早分叉」正是 M29·G0 要堵的那类洞。
+///
+/// 值形态（三种写法都接受，与 CSS 分数写法和位图 0-255 写法同时兼容，因为二者取值域不重叠）：
+/// - `opacity: 0.5` / `opacity: 1` → 值 ≤ 1.0 时按**分数**换算（`v × 255`）；
+/// - `opacity: 128` → 值 > 1.0 时按**字节**解释（钳到 0..255）；
+/// - `opacity: 50%` → 带 `%` 单位时按百分数换算（`v / 100 × 255`）。
+///
+/// 字符串形态（`opacity: "0.5"`、模板/绑定回写后的文本值）按同一口径解析。
+///
+/// **不猜测、不报错**：属性缺失、值不可解析、`NaN`/无穷 ⇒ 一律返回 255（不透明），
+/// 即「写了但不认识」退化为「没写」，绝不因解析失败把组件整体抹掉（对齐 [`is_hidden_component`]
+/// 的保守取向）。越界值按 CSS 口径**钳位**而非判非法（`opacity: -1` ≡ `0`、`opacity: 300` ≡ `255`）。
+/// `0` = 完全透明，但**仍占布局、仍可交互**——与 `hidden` 的区别只在是否落笔
+/// （类比 CSS `opacity:0` 而非 `display:none`）。
+///
+/// 父链级联**不在这里**处理：本函数只返回**自身声明值**，与父链生效值的相乘折算由渲染层
+/// `huiyu_gui_graphics::render::AlphaStack::push` 自动完成（调用点只负责配对压栈/弹出）。
+pub fn component_alpha(component: &Component) -> u8 {
+    let raw = match component.attributes.get("opacity") {
+        Some(AttrValue::Number(v, unit)) => {
+            return normalize_alpha(*v, unit.as_deref());
+        }
+        // 百分号**裸写**由词法收成 `Number(v, Some("%"))`（tokenizer 的 Unit 规则含 `%`），走上面那条臂；
+        // 引号形态 `"35%"` 才落 String ⇒ 两条路径都必须折成同一个系数（金标逐档钉住）。
+        Some(AttrValue::String(s)) => s.clone(),
+        Some(AttrValue::Interpolation(s)) | Some(AttrValue::Expression(s)) | Some(AttrValue::Template(s)) => {
+            // 绑定/模板尚未重放到数值形态时（如未挂载数据）⇒ 按「未声明」处理，绝不返回半路值。
+            s.clone()
+        }
+        _ => return 255,
+    };
+    // 文本形态（String / 尚未重放成数值的绑定）统一走 [`alpha_from_text`]，与运行期写入口
+    // （core 侧 `widget_trait::opacity_alpha_from_str`）共用同一把尺，绝不出现两套解析。
+    alpha_from_text(&raw).unwrap_or(255)
+}
+
+/// 把 `opacity` 的**文本形态**折成 alpha：`"0.35"` / `"35%"` / `"128"` 三档都认。
+///
+/// 返回 `None` = 不可解析。调用方各自决定兜底语义，这是**刻意**不合并成一处的部分：
+/// - [`component_alpha`]（读组件树静态声明）把 `None` 折成 **255**——「写了个看不懂的 opacity」
+///   等价于「没写」，与属性缺失同值；
+/// - 运行期写入（`{{}}` 绑定重放 / 内层件穿透 / 动画补间帧）把 `None` 当作**保持现值不变**——
+///   表达式的瞬时坏值不该把已经生效的透明度抹成不透明。
+pub fn alpha_from_text(text: &str) -> Option<u8> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    // 文本形态只可能来自**引号**里的值（`"35%"` / `"0.35"` / `"128"`）与尚未重放成数值的绑定；
+    // 裸写 `35%` 在词法层就是 Number、走不到这里。三档换算仍与数值口共用 normalize_alpha。
+    if let Some(pct) = text.strip_suffix('%') {
+        return pct
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .map(|v| normalize_alpha(v, Some("%")));
+    }
+    text.parse::<f32>().ok().map(|v| normalize_alpha(v, None))
+}
+
+/// [`component_alpha`] 的取值换算内核（无副作用，便于单测直查三种值形态）。
+///
+/// **已公开**（M29·G6）：动画侧（`PropertyAnimation` 的 `opacity` 目标）与运行期写入口
+/// （`widget_trait.rs` 的自由函数 `set_widget_alpha_own` 之前的 `alpha_from_text` 文本换算）必须吃
+/// **同一把换算尺**，否则「DSL 写 0.5」和
+/// 「动画补间到 0.5」会折算成两个不同的系数——同类漂移正是 M29·G0 立门禁⑭ 要堵的形状。
+pub fn normalize_alpha(value: f32, unit: Option<&str>) -> u8 {
+    if !value.is_finite() {
+        return 255;
+    }
+    let fraction = if unit == Some("%") {
+        value / 100.0
+    } else if value <= 1.0 {
+        value
+    } else {
+        // > 1.0 视为 0..255 字节写法
+        (value / 255.0).min(1.0)
+    };
+    if fraction < 0.0 {
+        return 0;
+    }
+    ((fraction.clamp(0.0, 1.0) * 255.0).round() as i32).clamp(0, 255) as u8
+}
+
 /// 解析 `gravity` / `align` 这对**双轴复合快捷写法**，拆成水平/垂直两个轴的取值。
 ///
 /// 定位：`h-align`/`v-align` 是逐轴的定形写法，`gravity`/`align` 只是它们的一行式简写
@@ -2980,7 +3067,13 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                 if dimension == "width" { 80.0 + margins.0 + margins.2 } else { font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0 }
             }
         }
-        "HLayout" | "VLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" => {
+        // M27·L4：`Loader` 按**容器**测宽——装载后它的 children 就是那段片段，不认账的话
+        // `height: wrap_content` 的 Loader 永远量不到内容（未装载时 children 为空，走下面
+        // 既有的 `.max(50.0)` 兜底，与「按声明尺寸占位」的口径正好吻合：占位靠的是声明宽高，
+        // 不是这里的估算）。归入 else（取子件最大值）分支与摆放侧一致：
+        // `calculate_children_layout` 的泛化流式主体对非 VLayout 父件走**水平流**，
+        // Loader 与之同源 ⇒ 盒尺寸按「最宽/最高子件」估，不会算出比内容更小的盒。
+        "HLayout" | "VLayout" | "BoxLayout" | "GridLayout" | "FrameLayout" | "Loader" => {
             // 内容尺寸必须与真实定位路径(calculate_children_layout)一致：
             // 子组件是从 padding+border 内侧开始排布的，且沿主轴累加时会加入 space/gap。
             // 若此处只累加子组件尺寸而漏掉容器自身 padding/border 与子间距，
@@ -4807,5 +4900,100 @@ Window { width: 320 height: 220
         let pct = parse_layout(r#"HLayout { width: wrap_content Label { text: "x" width: 50% } }"#);
         let got = calculate_content_size_with_context(&pct[0], "width", 520.0, 430.0);
         assert!(approx_eq(got, 260.0), "百分比子件应按真实可用宽折算: got {got}");
+    }
+}
+
+/// M29·G6：`opacity` 解析口径的常驻金标。
+///
+/// 立这三条的理由与 G0 门禁⑭ 同族：**一把换算尺只能有一处读数**。core 侧运行期写入
+/// （`set_widget_attr` / 穿透口 / 补间 tick）与动画侧（`PropertyAnimation`）都转发到这里，
+/// 一旦本函数的取数被改动，三处会同时漂移；而「DSL 写 `0.5`」与「动画补间到 `0.5`」必须
+/// 折成同一个系数，否则用户在属性面板拖一下滑块，画面就会跳回另一个亮度。
+#[cfg(test)]
+mod alpha_value_tests {
+    use super::*;
+    use crate::tree::tokenizer::parse_layout;
+
+    /// 按 DSL 取第一个子件（`Window { Label { … } }` 形态）。
+    fn first_child(dsl: &str) -> Component {
+        parse_layout(dsl).remove(0).children.remove(0)
+    }
+
+    /// 三种值形态 + 边界必须折成同一把尺上的同一个数。
+    #[test]
+    fn opacity_value_forms_share_one_ruler() {
+        // 分数档（≤ 1.0 视为 0..1 比例）
+        assert_eq!(component_alpha(&first_child(r#"Window { Label { opacity: 0.5 } }"#)), 128);
+        assert_eq!(component_alpha(&first_child(r#"Window { Label { opacity: 0 } }"#)), 0);
+        assert_eq!(component_alpha(&first_child(r#"Window { Label { opacity: 1 } }"#)), 255);
+        // 字节档（> 1.0 视为 0..255）
+        assert_eq!(component_alpha(&first_child(r#"Window { Label { opacity: 128 } }"#)), 128);
+        assert_eq!(component_alpha(&first_child(r#"Window { Label { opacity: 255 } }"#)), 255);
+        // 百分号档：裸写由词法收成 `Number(50, Some("%"))`（`tokenizer.rs` 的 Unit 规则含 `%`），
+        // 引号形态落 `String` ⇒ 两条路径必须折成同一个系数。此处把**值形态**也钉住：
+        // 词法一旦改道，本断言先响，免得文档取值表与 `component_alpha` 的分支悄悄分叉。
+        let bare = first_child(r#"Window { Label { opacity: 50% } }"#);
+        assert!(
+            matches!(bare.attributes.get("opacity"),
+                Some(AttrValue::Number(v, Some(u))) if (*v - 50.0).abs() < 1e-6 && u == "%"),
+            "裸写 `50%` 的词法形态已变 ⇒ 须同步 component_alpha 的分支与本节金标、文档取值表"
+        );
+        assert_eq!(component_alpha(&bare), 128);
+        assert_eq!(component_alpha(&first_child(r#"Window { Label { opacity: "35%" } }"#)), 89);
+        // 引号里的分数与不带引号同值（字符串形态与数值形态不得分叉）
+        assert_eq!(component_alpha(&first_child(r#"Window { Label { opacity: "0.5" } }"#)), 128);
+
+        // 越界钳位、负数归零、非有限值保守取不透明
+        assert_eq!(component_alpha(&first_child(r#"Window { Label { opacity: 300 } }"#)), 255);
+        assert_eq!(component_alpha(&first_child(r#"Window { Label { opacity: -1 } }"#)), 0);
+        assert_eq!(normalize_alpha(f32::NAN, None), 255);
+        assert_eq!(normalize_alpha(f32::INFINITY, None), 255);
+
+        // 同一把尺的两个出口：文本形态与数值形态必须逐个对上
+        assert_eq!(alpha_from_text("0.5"), Some(128));
+        assert_eq!(alpha_from_text("128"), Some(128));
+        assert_eq!(alpha_from_text(" 50% "), Some(128));
+        assert_eq!(alpha_from_text("0"), Some(0));
+    }
+
+    /// **不猜测、不报错**：未写、不可解析 ⇒ 255（等价于「没写」）；而空文本在运行期口是 `None`
+    /// （= 保持现值）。两种兜底语义的分工必须钉住，别让「静态声明」套用运行期口径。
+    #[test]
+    fn unparsable_opacity_degrades_to_opaque_not_transparent() {
+        assert_eq!(component_alpha(&first_child("Window { Label { text: \"x\" } }")), 255);
+        assert_eq!(component_alpha(&first_child(r#"Window { Label { opacity: "abc" } }"#)), 255);
+        assert_eq!(component_alpha(&first_child("Window { Label { opacity: \"\" } }")), 255);
+        // 静态声明折成 255，文本口则报「不可解析」——运行期写入据此保持现值
+        assert_eq!(alpha_from_text("abc"), None);
+        assert_eq!(alpha_from_text(""), None);
+    }
+
+    /// 绑定 / 表达式 / 模板在未烘回组件树之前按「未声明」处理；烘回后立刻可解析。
+    /// 这条钉住 `is_layout_attr(opacity)` 的必要性：只有布局通道会把终值写回组件树。
+    #[test]
+    fn bound_opacity_defers_until_substituted_into_the_tree() {
+        let bound = first_child("Window { Label { opacity: {{v}} } }");
+        assert!(matches!(bound.attributes.get("opacity"), Some(AttrValue::Interpolation(_))));
+        assert_eq!(component_alpha(&bound), 255, "未重放的绑定必须落「未声明」，绝不能用花括号原文猜值");
+
+        // 布局通道重放后的形态（`substitute_layout_attrs` 产出 Number / String）
+        let mut done = bound;
+        done.attributes.insert("opacity".to_string(), AttrValue::Number(0.25, None));
+        assert_eq!(component_alpha(&done), 64);
+    }
+
+    /// 本函数只返回**自身声明值**，父链级联归渲染栈（`AlphaStack::push`）。
+    /// 若这里改成读父，宿主内层件与嵌套容器就会被乘算两遍。
+    #[test]
+    fn component_alpha_is_own_value_only_cascading_belongs_to_render_stack() {
+        let tree = parse_layout("Window { VLayout { opacity: 0.5 Label { opacity: 0.5 } } }");
+        let host = &tree[0].children[0];
+        let inner = &host.children[0];
+        assert_eq!(component_alpha(host), 128);
+        assert_eq!(component_alpha(inner), 128, "子件自身声明与父无关");
+
+        // 父淡、子未声明 ⇒ 子件自身仍是恒等系数（父的 128 由渲染栈在绘制时乘上去）
+        let plain = parse_layout("Window { VLayout { opacity: 0.5 Label { text: \"x\" } } }");
+        assert_eq!(component_alpha(&plain[0].children[0].children[0]), 255);
     }
 }

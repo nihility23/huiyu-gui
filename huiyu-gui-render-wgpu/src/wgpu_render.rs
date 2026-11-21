@@ -100,8 +100,11 @@ struct ImageEntry {
 }
 
 /// 纹理缓存键：源像素 `Arc` 指针 + 尺寸 + 是否已预乘（静态/缓存位图按此跨帧复用）。
+///
+/// 末位是 M29·G6 的 opacity 系数：上传时它已折算进预乘像素，同一张图在不同透明度下
+/// 是两张不同的纹理，不入键会互相污染（255 时与改造前同一路径）。
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct ImageKey(usize, u32, u32, bool);
+struct ImageKey(usize, u32, u32, bool, u8);
 
 /// 字形在 atlas 中的落位 + 渲染期定位所需的元数据。
 /// `x/y/w/h` 为 atlas 内的像素矩形；`left/top` 为 swash 的 side-bearing 偏移（相对 pen，
@@ -392,6 +395,9 @@ pub struct WgpuRender {
 
     // —— 裁剪栈（累积的逻辑求交结果，整幅时为 None）——
     clip_stack: Vec<(f32, f32, f32, f32)>,
+    /// M29·G6（`opacity`）：透明度栈（实现见 `AlphaStack`，三家共用）。与 [`clip_stack`](Self::clip_stack)
+    /// 一样在 `draw_shape` 入口读取并烘焙进图元，故不受「即时分派 / 延迟提交」差异影响。
+    alpha_stack: huiyu_gui_graphics::render::AlphaStack,
 }
 
 // wasm32 下 wgpu 走 WebGPU backend，其 `Device/Buffer/Texture` 内含 `Rc<..>` → 原生 `!Send + !Sync`，
@@ -572,6 +578,7 @@ impl WgpuRender {
             full_damage: true,
             damage: Vec::new(),
             clip_stack: Vec::new(),
+            alpha_stack: huiyu_gui_graphics::render::AlphaStack::default(),
         };
         me.recreate_targets();
         me
@@ -959,13 +966,13 @@ impl WgpuRender {
     /// M4：上传（或复用缓存）一张图像纹理，返回其绑定项 [`ImageEntry`]。
     /// `key` 为 `Some` 时跨帧复用缓存（静态/缓存位图按 Arc 指针命中）；`None` 时建瞬态
     /// 项（`draw_image(&[u8])` 的动态内容：同缓冲区内容会变、不能按指针缓存，逐帧上传、flush 后释放）。
-    fn image_entry(&mut self, key: Option<ImageKey>, data: &[u8], width: u32, height: u32, premul: bool) -> Arc<ImageEntry> {
+    fn image_entry(&mut self, key: Option<ImageKey>, data: &[u8], width: u32, height: u32, premul: bool, alpha: u8) -> Arc<ImageEntry> {
         if let Some(k) = key {
             if let Some(e) = self.image_cache.get(&k) {
                 return e.clone();
             }
         }
-        let entry = Arc::new(self.upload_texture(data, width, height, premul));
+        let entry = Arc::new(self.upload_texture(data, width, height, premul, alpha));
         match key {
             Some(k) => self.image_cache.insert(k, entry.clone()),
             None => {
@@ -977,15 +984,29 @@ impl WgpuRender {
     }
 
     /// 建 RGBA8 纹理并上传（行按 256 对齐）；非预乘像素走与 tiny-skia 一致的 CPU 预乘后再传。
-    fn upload_texture(&self, data: &[u8], width: u32, height: u32, premul: bool) -> ImageEntry {
+    ///
+    /// `alpha`（M29·G6，0-255）在**预乘之后**整体乘到四个通道上——预乘像素乘 k 恰等于对该图
+    /// 施加不透明度 k，与 tiny-skia 的 `Pattern` opacity、vello-cpu 的像素折算同一数学口径。
+    /// 255 时逐位与改造前一致（不进入乘法分支）。
+    fn upload_texture(&self, data: &[u8], width: u32, height: u32, premul: bool, alpha: u8) -> ImageEntry {
         let bpr = (width * 4).next_multiple_of(256);
         let src_bpr = (width * 4) as usize;
         let mut buf = vec![0u8; (bpr as usize) * height as usize];
+        let k = alpha as u32;
         for y in 0..height as usize {
             let srow = &data[y * src_bpr..][..src_bpr];
             let drow = &mut buf[y * bpr as usize..][..src_bpr];
             if premul {
-                drow.copy_from_slice(srow);
+                if alpha == 255 {
+                    drow.copy_from_slice(srow);
+                } else {
+                    for x in 0..width as usize {
+                        let c = &srow[x * 4..][..4];
+                        for ch in 0..4 {
+                            drow[x * 4 + ch] = ((c[ch] as u32 * k + 127) / 255) as u8;
+                        }
+                    }
+                }
             } else {
                 for x in 0..width as usize {
                     let c = &srow[x * 4..][..4];
@@ -993,7 +1014,13 @@ impl WgpuRender {
                     drow[x * 4] = ((c[0] as u32 * a + 127) / 255) as u8;
                     drow[x * 4 + 1] = ((c[1] as u32 * a + 127) / 255) as u8;
                     drow[x * 4 + 2] = ((c[2] as u32 * a + 127) / 255) as u8;
-                    drow[x * 4 + 3] = c[3];
+                    drow[x * 4 + 3] = if alpha == 255 { c[3] } else { ((a * k + 127) / 255) as u8 };
+                    if alpha != 255 {
+                        // RGB 已是预乘值，再乘一次 k（与 premul 分支同一口径）。
+                        for ch in 0..3 {
+                            drow[x * 4 + ch] = ((drow[x * 4 + ch] as u32 * k + 127) / 255) as u8;
+                        }
+                    }
                 }
             }
         }
@@ -1043,7 +1070,7 @@ impl WgpuRender {
     /// M4 图像入流：把源纹理按 dst 逻辑矩形贴到帧上，构建 uv 四边形（pos 预换算 NDC），
     /// 记录一条 [`StreamCmd::Image`]。`clip` 为裁剪交集（逻辑）。
     #[allow(clippy::too_many_arguments)]
-    fn queue_image(&mut self, key: Option<ImageKey>, data: &[u8], iw: u32, ih: u32, dst: (f32, f32, f32, f32), premul: bool, clip: (f32, f32, f32, f32)) {
+    fn queue_image(&mut self, key: Option<ImageKey>, data: &[u8], iw: u32, ih: u32, dst: (f32, f32, f32, f32), premul: bool, clip: (f32, f32, f32, f32), alpha: u8) {
         if iw == 0 || ih == 0 || dst.2 <= 0.0 || dst.3 <= 0.0 {
             return;
         }
@@ -1055,7 +1082,7 @@ impl WgpuRender {
             Some(s) => s,
             None => return,
         };
-        let entry = self.image_entry(key, data, iw, ih, premul);
+        let entry = self.image_entry(key, data, iw, ih, premul, alpha);
         let sf = self.scale_factor.max(f32::MIN_POSITIVE);
         let (rw, rh) = (self.width as f32, self.height as f32);
         let (x0, y0) = (dst.0 * sf, dst.1 * sf);
@@ -1600,6 +1627,11 @@ enum PaintKind<'a> {
 
 impl Render for WgpuRender {
     fn draw_shape(&mut self, shape: Shape) {
+        // M29·G6（`opacity`）：本后端是即时分派（不缓冲图元），但仍在入口处把 alpha 烘焙进
+        // 图元——与 clip 的 `clip_for(&attr)` 同一处口径，且 `Shape::with_alpha` 只改色标，
+        // 下面的 `paint_kind` / 文本取色 / 图像上传三条分支都无需感知 opacity。255 时零开销。
+        let alpha = self.alpha_stack.top();
+        let shape = if alpha != 255 { shape.with_alpha(alpha) } else { shape };
         match shape {
             Shape::Rectangle(a) => self.draw_rectangle(&a.0, &a.1),
             Shape::Circle(a) => {
@@ -1718,6 +1750,7 @@ impl Render for WgpuRender {
                     img.width,
                     img.height,
                     img.premultiplied,
+                    img.alpha,
                 );
                 self.queue_image(
                     Some(key),
@@ -1727,6 +1760,7 @@ impl Render for WgpuRender {
                     (img.dst_x, img.dst_y, img.dst_w, img.dst_h),
                     img.premultiplied,
                     clip,
+                    img.alpha,
                 );
             }
         }
@@ -1745,7 +1779,10 @@ impl Render for WgpuRender {
         // M4：动态内容（摄像头帧/回读位图等）逐帧上传、不缓存（key=None），避免同指针内容变化时的陈旧命中。
         // z-order：与相邻 `draw_shape` 同一延迟流、按调用顺序混排（对齐 tiny-skia：直写会被后续 flush 覆盖）。
         let clip = self.cur_clip_logical();
-        self.queue_image(None, data, img_width, img_height, (dst_x, dst_y, dst_w, dst_h), false, clip);
+        // M29·G6：动态位图不建缓存，故直接读当前 alpha 栈（`Shape::Image` 那条路径由
+        // `with_alpha` 把系数烘进 `img.alpha`，这里没有 ImageData 可用）。
+        let alpha = self.alpha_stack.top();
+        self.queue_image(None, data, img_width, img_height, (dst_x, dst_y, dst_w, dst_h), false, clip, alpha);
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -2099,6 +2136,19 @@ impl Render for WgpuRender {
 
     fn current_clip(&self) -> Option<(f32, f32, f32, f32)> {
         self.clip_stack.last().copied()
+    }
+
+    // ===== M29·G6（`opacity`）：透明度栈转发（栈本体实现见 `AlphaStack`，三家共用）=====
+    fn push_alpha(&mut self, alpha: u8) {
+        self.alpha_stack.push(alpha);
+    }
+
+    fn pop_alpha(&mut self) {
+        self.alpha_stack.pop();
+    }
+
+    fn current_alpha(&self) -> u8 {
+        self.alpha_stack.top()
     }
 
     fn as_any(&self) -> &dyn Any {

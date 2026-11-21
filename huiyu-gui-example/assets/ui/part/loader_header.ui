@@ -1,0 +1,33 @@
+# Loader 片段①：静态装载档（M27·L1/L2，五处同步的 ⑤ 配套片段）
+#
+# 这份文件**不是视图**：它不写在任何宿主 DSL 里，也不经 `#[view]` 宏烤成注册项，
+# 而是由宿主页的 `Loader { source: "assets/ui/part/loader_header.ui" }` 在运行期读出来、
+# 解析后挂进 Loader 自己的 children。装载前它在控件树里根本不存在。
+#
+# 走的是与宿主完全相同的解析链（themes / 自定义组件展开 / Include 内联 / 属性绑定登记），
+# 所以片段里的 `{{frag_title}}` 取的是**宿主视图模型**的字段，`@click` 登记的也是宿主的回调
+# ——Loader 不引入作用域隔离（口径见 documents/loader.md）。
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 8px
+    padding: 12px
+    background-color: #f0f9eb
+    border: 1px solid #b3e19d
+    border-radius: 8px
+
+    Label { text: {{frag_title}} font-size: 16px font-weight: bold color: #529b2e width: match_parent height: wrap_content }
+    Label { text: "这块界面在 Loader 装载前根本不存在：不建控件、不进布局内容、不请求片段资源。装载后它与手写在宿主里的件毫无二致——绑定是活的、回调打得通。" font-size: 12px color: #606266 width: match_parent height: wrap_content multiline: true }
+    Button {
+        text: "点我（片段里的回调登记在宿主视图）"
+        width: wrap_content
+        height: 32px
+        font-size: 13px
+        color: #ffffff
+        background-color: #67C23A
+        border-width: 0
+        border-radius: 6px
+        :hover { background-color: #85ce61 }
+        @click: "on_fragment_clicked"
+    }
+}

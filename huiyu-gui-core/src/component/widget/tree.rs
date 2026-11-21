@@ -9,6 +9,8 @@
 //! - 悬停高亮、选中状态、滚动条
 //! - 可搜索过滤（`searchable` + `set_search_keyword`）：按关键词隐藏不匹配的分支，
 //!   匹配节点及其祖先链保留可见、含匹配的祖先自动展开
+//! - 虚拟可视区间（M31·D3）：绘制只遍历 [`virtual_view`](crate::component::virtual_view) 基座给出的
+//!   行区间，区间**之上**的整棵子树一次跳过、**之下**的立即收尾（折叠与过滤掉的节点不进区间）
 
 use huiyu_gui_graphics::render::Render;
 use huiyu_gui_graphics::shape::{Shape, ShapeAttr};
@@ -23,6 +25,7 @@ use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
+use crate::component::virtual_view::{content_extent, visible_range, RowWindow, VirtualStats, VisibleRange};
 use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::{Widget, Clickable, DndAuto, dnd_mapped_index,
     row_text_width, row_label_text_x, row_button_text_x};
@@ -1742,9 +1745,80 @@ impl Tree {
         }
     }
 
+    /// 以 `node` 为根的子树占用的**可见行数**（含自身）：折叠的子树不计，过滤隐藏的后代不计。
+    ///
+    /// 口径必须与渲染递归、[`Tree::visible_count`] 严格一致——它是「整棵子树一次跳过」的步长，
+    /// 数错一行就会表现为跳过头之后行背景与命中错位（比少画一行更难复现）。
+    /// 非过滤态直接用节点自带的递归计数（该档 `is_effectively_expanded` 退化为 `node.expanded`）；
+    /// 过滤态复用 [`Tree::count_visible_in`]，它自己在进入的每个节点上 push/pop 子索引，
+    /// 故这里可以直接借用调用方的 `path_acc`（此刻它就是 `node` 的真实路径）而不另建副本。
+    fn subtree_visible_count(&self, node: &InternalTreeNode, path_acc: &mut Vec<usize>) -> usize {
+        if !self.filter_active() {
+            return node.visible_count();
+        }
+        if !self.is_path_visible(path_acc) {
+            return 0;
+        }
+        let mut count = 1usize;
+        if self.is_effectively_expanded(node, path_acc) {
+            self.count_visible_in(&node.children, path_acc, &mut count);
+        }
+        count
+    }
+
+    /// 本帧**真正要下钻的行下标区间**（M31·D3）：向 [`virtual_view`](crate::component::virtual_view)
+    /// 基座要，与 List 的 `visible_row_range`（M31·D2）同一个出口，不再自写视口浮点判据。
+    ///
+    /// 树不需要「第二套按深度裁剪」的算式：可见行本来就是**深度优先展平后的一维序列**
+    /// （折叠节点与其子树、过滤隐藏节点都不进序列，故 `count` 取 [`Tree::visible_count`]），
+    /// 剩下的「滚动偏移 → 该渲染哪几行」与一维列表完全同形 ⇒ 复用基座即为 Roadmap M31
+    /// 的硬约束（禁止三家各写一份裁剪循环）。
+    ///
+    /// `pitch` 由调用方传入而不读 `self.row_height`：模板行的步进取自模板 `height`
+    /// （[`Tree::set_item_layout_template`] 已把它同步进 `row_height`，正常路径二者相等），
+    /// 传**实际推进 `y_offset` 的那个值**才能保证区间与行位置同源。
+    ///
+    /// 缓冲 1 行：兜住视口顶那半行的箭头/复选框，以及惯性滚动过冲；多出的行落在
+    /// `push_clip` 之外，逐像素不可见 ⇒ 观感不变，省掉的是深滚时逐行下钻计数的线性代价。
+    fn visible_row_range(&self, count: usize, pitch: f32) -> VisibleRange {
+        visible_range(&RowWindow::new(count, pitch, self.height, self.scroll_offset).with_overscan(1))
+    }
+
+    /// 虚拟化**结构读数**（M93·H54）：「五千叶全展开、本帧只下钻几行」= [`VirtualStats::walked`]。
+    /// 存在理由与口径约束见 [`VirtualStats`]（M31 硬约束在消费侧同样生效：外部不得自估可视行数）。
+    ///
+    /// `count` 走 [`Tree::visible_count`]（折叠的子树与过滤隐藏的节点都不进序列，与绘制同源），
+    /// 每帧数一次是线性代价 ⇒ 本函数属于**探针口**（滚动/渲染热路径请沿用渲染自己算好的那份），
+    /// 不要把它的返回值存成每帧都刷的状态。`pitch` 取 [`Tree::row_height`]：DSL 写了行模板高度时，
+    /// [`Tree::set_item_layout_template`] 已把它同步进该字段（正常路径二者相等），故与模板渲染臂
+    /// 同源；模板高度被运行期改写的极端情形下，读数会偏保守（多算/少算 1 行），不影响绘制。
+    /// 只读，不改任何状态。
+    pub fn virtual_stats(&self) -> VirtualStats {
+        let count = self.visible_count();
+        let range = self.visible_row_range(count, self.row_height);
+        VirtualStats::new(count, &range, self.scroll_offset, self.get_max_scroll_offset(), self.content_height_of(count))
+    }
+
+    /// 内容总高（按**已知行数**算）：唯一算式走基座 [`content_extent`](crate::component::virtual_view::content_extent)。
+    ///
+    /// `gap` 恒传 `0.0` —— Tree 没有行间距，行步进就是 `row_height`，故本函数与四处旧内联
+    /// `行数 × row_height` **逐位相等**（M31·D3 收口，纯去重、不改数值），换来的是与 List 共用
+    /// 同一份基座算式：基座那道「不为负」的钳制与非有限几何的兜底一并生效。
+    ///
+    /// 单独收 `count` 参数而不直接读 [`Tree::visible_count`]：[`Tree::draw_scrollbar`] 拿的是
+    /// 本帧渲染已算好的行数（D3 的「每帧只数一次」），在这里再递归数一遍会白付一次线性代价。
+    fn content_height_of(&self, count: usize) -> f32 {
+        content_extent(count, self.row_height, 0.0)
+    }
+
+    /// 内容总高（自行数版，滚动/命中路径用；渲染路径优先用 [`Tree::content_height_of`]）。
+    fn content_height(&self) -> f32 {
+        self.content_height_of(self.visible_count())
+    }
+
     /// 最大滚动偏移量
     fn get_max_scroll_offset(&self) -> f32 {
-        let total_height = self.visible_count() as f32 * self.row_height;
+        let total_height = self.content_height();
         if total_height > self.height {
             total_height - self.height
         } else {
@@ -1982,6 +2056,23 @@ impl Tree {
             .filter(|s| !s.is_empty())
     }
 
+    /// 该路径的节点在内容起始处占掉多少「自动节点图标」宽度：判据与
+    /// [`Tree::render_item_with_template`] 调用 [`Tree::draw_node_icon`] 的那一段逐条一致
+    /// （`icon` 非空 + 位图取得到 + 原图非 0×0 ⇒ 占 `16 + 6` px，否则占 0）。
+    ///
+    /// 命中侧（`get_clicked_child`）必须与绘制侧同口径，否则带 `icon` 的行里模板子件的
+    /// `@click` 热区会比画面左移一整个图标位。位图经 `icon_cache` 取（含失败负缓存），
+    /// 故这里多问一次不会重复解码、也不会多读一次磁盘。
+    fn node_icon_room(&self, path: &[usize]) -> f32 {
+        // 16.0 = 渲染侧传给 draw_node_icon 的 box_size，6.0 = 其返回的右间距（两者改动需同步）。
+        const ICON_ROOM: f32 = 16.0_f32 + 6.0_f32;
+        self.find_node_by_path(path)
+            .and_then(|n| Tree::node_icon_path(&*n.data))
+            .and_then(|p| self.get_or_load_icon(&p))
+            .map(|(_, iw, ih)| if iw == 0 || ih == 0 { 0.0 } else { ICON_ROOM })
+            .unwrap_or(0.0)
+    }
+
 
     // ========== 模板渲染方法 ==========
 
@@ -2099,6 +2190,11 @@ impl Tree {
                     "Button" => {
                         self.render_button_at(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, is_hovered, node_data);
                     }
+                    // M92·H52（advice §48 建议 1）：`Image` 此前在这张分派表里根本没有一档，
+                    // 落到 `_ => {}` 静默不画 ⇒ 树内无法逐行放彩色胶囊/图标，类型列只能退化成文字。
+                    "Image" => {
+                        self.render_image_at(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, node_data);
+                    }
                     _ => {}
                 }
             }
@@ -2152,9 +2248,68 @@ impl Tree {
                 "Button" => {
                     self.render_button_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, is_hovered, node_data);
                 }
+                // M92·H52（advice §48 建议 1）：行模板内嵌的 `Image` 同样落位（与单件模板同一分支）
+                "Image" => {
+                    self.render_image_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, node_data);
+                }
                 _ => {}
             }
         }
+    }
+
+    /// 渲染行模板内的 `Image` 子件（M92·H52，advice §48 建议 1）。
+    ///
+    /// 语义与 `Table` 的同名方法逐条对齐，避免「同一种模板在表里画得出、在树里画不出」：
+    /// `src` 支持 `{{field}}` 插值（每行可取不同图）；位图经本组件的 [`Tree::icon_cache`]
+    /// 缓存（含**失败负缓存**，路径写错时不会每帧重试磁盘）；按 Contain 等比缩放并在槽内居中。
+    ///
+    /// 尺寸档取模板子件自身声明的 `width`/`height`（由 `calc_hlayout_child_positions` 给出），
+    /// 未声明时沿用行内既有缺省；本分支只新增绘制，不参与滚动缓存的改动。
+    fn render_image_at(
+        &self,
+        render: &mut dyn Render,
+        component: &Component,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        index: usize,
+        key: &str,
+        display_value: &str,
+        node_data: &dyn TreeItemData,
+    ) {
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let raw_src = component
+            .attributes
+            .get("src")
+            .and_then(|v| match v {
+                AttrValue::String(s) => Some(s.clone()),
+                AttrValue::Interpolation(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        if raw_src.is_empty() {
+            return;
+        }
+        let path = self.resolve_template_with_data(&raw_src, index, key, display_value, node_data);
+        if path.is_empty() {
+            return;
+        }
+        let (data, iw, ih) = match self.get_or_load_icon(&path) {
+            Some(v) => v,
+            None => return,
+        };
+        if iw == 0 || ih == 0 {
+            return;
+        }
+        let scale = (width / iw as f32).min(height / ih as f32);
+        let dw = iw as f32 * scale;
+        let dh = ih as f32 * scale;
+        let dx = x + (width - dw) / 2.0;
+        let dy = y + (height - dh) / 2.0;
+        render.draw_shape(Shape::Image(ImageData::new(data, iw, ih, dx, dy, dw, dh)));
     }
 
     fn render_label_at(
@@ -2506,7 +2661,12 @@ impl Tree {
         // 此前用 path.len() 会把行内容（如 @click 按钮）命中区整体右移一个 indent_width。
         let depth = path.len().saturating_sub(1);
         let checkbox_offset = if self.checkable { 20.0 } else { 0.0 };
-        let content_start_x = self.x + (depth as f32) * self.indent_width + 20.0 + checkbox_offset;
+        let mut content_start_x = self.x + (depth as f32) * self.indent_width + 20.0 + checkbox_offset;
+        // M92·H52 余项：渲染侧在内容起始处还会自动画一枚 16px 节点图标（数据带非空 `icon` 且位图能解码时，
+        // 见 `render_item_with_template` 的 `icon_offset`）并把模板整体右移 `16 + 6`。命中侧此前漏了这一段
+        // ⇒ 带 icon 的节点行里，模板子件的 `@click` 热区比画面上的按钮**左移 22px**（点按钮右侧没反应、
+        // 点按钮左侧的空白反倒触发）。此处按与绘制完全相同的判据补回，无 icon 的行逐位不变。
+        content_start_x += self.node_icon_room(&path);
         let content_w = self.width - (content_start_x - self.x);
 
         if content_w <= 0.0 {
@@ -2550,7 +2710,7 @@ impl Tree {
         if self.is_dragging_scrollbar {
             // 拖拽期间持续取消动画（幂等）：防 Android 触屏在滑块上合成的滚轮重新激活追及
             self.cancel_scroll_anim();
-            let total_height = self.visible_count() as f32 * self.row_height;
+            let total_height = self.content_height();
             if total_height > self.height && total_height > 0.0 {
                 let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
                 let scrollable_range = self.height - scrollbar_height;
@@ -2573,7 +2733,9 @@ impl Tree {
     }
 
     fn scrollbar_rect(&self) -> Option<(f32, f32, f32)> {
-        let total_height = self.visible_count() as f32 * self.row_height;
+        // 命中用的总高与绘制（draw_scrollbar）、可滚上限（get_max_scroll_offset）同源，
+        // 都出自基座 content_extent ⇒ 不会出现「滑块画在这、点上去算的是另一段」。
+        let total_height = self.content_height();
         if total_height > self.height && total_height > 0.0 {
             let max_scroll = total_height - self.height;
             let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
@@ -2782,10 +2944,12 @@ impl Tree {
         render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
     }
 
-    /// 绘制滚动条
-    fn draw_scrollbar(&self, render: &mut dyn Render) {
+    /// 绘制滚动条。`count` = 本次重绘已算好的可见行总数（与 [`Tree::visible_row_range`] 同源），
+    /// 不再在这里自己递归一次——内容总高、可滚上限、绘制区间必须共用同一个行数，
+    /// 分叉的代价是快滑时滑块与内容错峰（命中到相邻行）。
+    fn draw_scrollbar(&self, render: &mut dyn Render, count: usize) {
         let theme = crate::theme::get_theme();
-        let total_height = self.visible_count() as f32 * self.row_height;
+        let total_height = self.content_height_of(count);
         if total_height > self.height && total_height > 0.0 {
             let max_scroll = total_height - self.height;
             let scrollbar_height = (self.height * (self.height / total_height)).max(10.0);
@@ -2977,11 +3141,15 @@ impl Widget for Tree {
             render.push_clip(self.x as i32, self.y as i32, clip_w, clip_h);
         }
 
+        // 可见行总数只数一次（M31·D3）：它既是行区间的上界，又是滚动条的内容总高。
+        // 旧写法在 `draw_scrollbar` 里又递归数了一遍 ⇒ 每次重绘白付一次全树遍历（深滚时线性）。
+        let row_count = if has_data { self.visible_count() } else { 0 };
+
         if has_data {
             if has_template {
-                self.render_with_template(render);
+                self.render_with_template(render, row_count);
             } else {
-                self.render_default(render);
+                self.render_default(render, row_count);
             }
         }
 
@@ -2991,7 +3159,7 @@ impl Widget for Tree {
             self.draw_drop_into_band(render, row);
         }
 
-        self.draw_scrollbar(render);
+        self.draw_scrollbar(render, row_count);
 
         // 恢复裁剪区域
         if clip_w > 0 && clip_h > 0 {
@@ -3053,14 +3221,15 @@ impl Widget for Tree {
 
 // Tree 内部渲染方法
 impl Tree {
-    /// 使用模板递归渲染所有树节点
-    fn render_with_template(&self, render: &mut dyn Render) {
+    /// 使用模板递归渲染所有树节点。`count` = 可见行总数（由 `render` 算好一次，滚动条共用）。
+    fn render_with_template(&self, render: &mut dyn Render, count: usize) {
         let template = self.item_layout_template.as_ref().unwrap();
         let item_height = self.get_attr_px(template, "height").unwrap_or(self.row_height);
+        let range = self.visible_row_range(count, item_height);
         let mut y_offset = self.y - self.scroll_offset;
         let mut row_counter = 0usize;
         let mut path: Vec<usize> = Vec::new();
-        self.render_nodes_with_template(render, &self.roots, 0, &mut y_offset, &mut row_counter, item_height, &mut path);
+        self.render_nodes_with_template(render, &self.roots, 0, &mut y_offset, &mut row_counter, item_height, &mut path, &range);
     }
 
     fn render_nodes_with_template(
@@ -3072,6 +3241,7 @@ impl Tree {
         row_counter: &mut usize,
         item_height: f32,
         path_acc: &mut Vec<usize>,
+        range: &VisibleRange,
     ) {
         let template = self.item_layout_template.as_ref().unwrap();
 
@@ -3083,17 +3253,34 @@ impl Tree {
                 continue;
             }
             let expanded = self.is_effectively_expanded(node, path_acc);
-            // 视口裁剪跳过
-            if *y_offset + item_height < self.y {
-                *y_offset += item_height;
-                if expanded {
-                    self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height, path_acc);
+            // 视口裁剪（M31·D3）：上界/下界都改问基座区间，不再拿 y 与视口边做浮点比较。
+            if *row_counter < range.start {
+                // 整棵子树都在区间之上 ⇒ 一次跳过它占用的行数。旧的逐行判据在这里仍要
+                // 一行一行地加 y_offset 并递归下钻计数，深滚时代价线性增长——这正是 Tree
+                // 接入区间后真正省下来的那部分（不是省绘制，省的是遍历）。
+                let rows = self.subtree_visible_count(node, path_acc);
+                if *row_counter + rows <= range.start {
+                    // 一次乘到位：与命中侧的 `self.y + row × pitch − offset` 同形。
+                    // 旧的逐行 `+= pitch` 在深滚处会因浮点累加漂移而与命中行错开半像素。
+                    *y_offset += rows as f32 * item_height;
+                    *row_counter += rows;
+                    path_acc.pop();
+                    continue;
                 }
+                // 子树横跨区间上缘：本行仍不画，但要**先占位再下钻**——顺序必须与绘制分支
+                // （`y_offset += ; row_counter += 1; 下钻`）逐字一致。旧写法把 `row_counter += 1`
+                // 放在下钻之后，于是每个「行在视口之上而子孙仍在视口内」的祖先都少计一次，
+                // 深滚进子树时行号整体滞后一个「祖先数」，表现为区间末尾多画几行、悬停行号错位。
+                *y_offset += item_height;
                 *row_counter += 1;
+                if expanded {
+                    self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height, path_acc, range);
+                }
                 path_acc.pop();
                 continue;
             }
-            if *y_offset > self.y + self.height {
+            if *row_counter >= range.end {
+                // 行号随深度优先单调递增 ⇒ 本行之后（含所有兄弟与祖先的兄弟）都在视口之下，整层收尾。
                 path_acc.pop();
                 return;
             }
@@ -3121,18 +3308,19 @@ impl Tree {
             *row_counter += 1;
 
             if expanded {
-                self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height, path_acc);
+                self.render_nodes_with_template(render, &node.children, depth + 1, y_offset, row_counter, item_height, path_acc, range);
             }
             path_acc.pop();
         }
     }
 
-    /// 默认无模板渲染
-    fn render_default(&self, render: &mut dyn Render) {
+    /// 默认无模板渲染。`count` = 可见行总数（由 `render` 算好一次，滚动条共用）。
+    fn render_default(&self, render: &mut dyn Render, count: usize) {
+        let range = self.visible_row_range(count, self.row_height);
         let mut y_offset = self.y - self.scroll_offset;
         let mut row_counter = 0usize;
         let mut path: Vec<usize> = Vec::new();
-        self.render_nodes_default(render, &self.roots, 0, &mut y_offset, &mut row_counter, &mut path);
+        self.render_nodes_default(render, &self.roots, 0, &mut y_offset, &mut row_counter, &mut path, &range);
     }
 
     fn render_nodes_default(
@@ -3143,6 +3331,7 @@ impl Tree {
         y_offset: &mut f32,
         row_counter: &mut usize,
         path_acc: &mut Vec<usize>,
+        range: &VisibleRange,
     ) {
         for (i, node) in nodes.iter().enumerate() {
             path_acc.push(i);
@@ -3152,16 +3341,26 @@ impl Tree {
                 continue;
             }
             let expanded = self.is_effectively_expanded(node, path_acc);
-            if *y_offset + self.row_height < self.y {
-                *y_offset += self.row_height;
-                if expanded {
-                    self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter, path_acc);
+            // 视口裁剪（M31·D3）：与模板路径同一份区间判据，两套递归不得各写一份口径。
+            if *row_counter < range.start {
+                let rows = self.subtree_visible_count(node, path_acc);
+                if *row_counter + rows <= range.start {
+                    // 一次乘到位：与命中侧的 `self.y + row × pitch − offset` 同形
+                    // （逐行 `+= pitch` 在深滚处会因浮点累加漂移而与命中行错开半像素）。
+                    *y_offset += rows as f32 * self.row_height;
+                    *row_counter += rows;
+                    path_acc.pop();
+                    continue;
                 }
-                *row_counter += 1;
+                *y_offset += self.row_height;
+                *row_counter += 1; // 先占位再下钻：与绘制分支同序（理由见模板路径的注释）
+                if expanded {
+                    self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter, path_acc, range);
+                }
                 path_acc.pop();
                 continue;
             }
-            if *y_offset > self.y + self.height {
+            if *row_counter >= range.end {
                 path_acc.pop();
                 return;
             }
@@ -3182,7 +3381,7 @@ impl Tree {
             *row_counter += 1;
 
             if expanded {
-                self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter, path_acc);
+                self.render_nodes_default(render, &node.children, depth + 1, y_offset, row_counter, path_acc, range);
             }
             path_acc.pop();
         }
@@ -3566,6 +3765,263 @@ mod tests {
         assert_eq!(tree.get_clicked_child(330.0, 10.0, 0), None, "按钮左侧的 id 标签无 @click，不应返回处理器");
     }
 
+    // ==================== M92·H52（advice §48 建议 1）：行模板支持 `Image` ====================
+
+    /// 只数「画了几笔位图/矩形/文本」的空渲染器：本组用例钉的是**分派是否到账**，不校验像素。
+    /// 计数用普通字段即可——本用例直接持有渲染器，不跨线程（`Render: Send + Sync` 仍满足）。
+    struct TreeShapeTally {
+        images: usize,
+        rects: usize,
+        texts: usize,
+    }
+
+    impl TreeShapeTally {
+        fn new() -> Self {
+            Self { images: 0, rects: 0, texts: 0 }
+        }
+    }
+
+    impl Render for TreeShapeTally {
+        fn draw_shape(&mut self, shape: Shape) {
+            match shape {
+                Shape::Rectangle(_) => self.rects += 1,
+                Shape::Image(_) => self.images += 1,
+                Shape::Text(_) => self.texts += 1,
+                _ => {}
+            }
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    const PILL: &str = "assets/test/m92_pill.png";
+
+    /// 预置一枚 8×4 的位图进 `icon_cache`：单测据此绕开磁盘与 AssetProvider
+    /// （注入手法同 `image.rs` 的 `with_decoded`——直接写字段，不走真实加载）。
+    fn seed_pill(tree: &Tree) {
+        tree.icon_cache
+            .borrow_mut()
+            .insert(PILL.to_string(), Some((Arc::new(vec![7u8; 8 * 4 * 4]), 8, 4)));
+    }
+
+    fn image_child(src: &str, w: f32, h: f32) -> Component {
+        let mut c = Component::new("Image".to_string());
+        c.attributes.insert("src".to_string(), AttrValue::String(src.to_string()));
+        c.attributes.insert("width".to_string(), AttrValue::Number(w, Some("px".to_string())));
+        c.attributes.insert("height".to_string(), AttrValue::Number(h, Some("px".to_string())));
+        c
+    }
+
+    fn label_child(text: &str, w: f32) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+        c.attributes.insert("width".to_string(), AttrValue::Number(w, Some("px".to_string())));
+        c
+    }
+
+    /// 病例（advice §48 现象 1）：`render_item_with_template` 的分派表里没有 `Image` 一档，
+    /// 于是行模板里的胶囊切图落到 `_ => {}` **静默不画**——业务只能把类型列退化成文字。
+    /// 本条钉「分派表里必须有这一档」：HLayout 行模板的 `Image` 子件要真落一笔位图。
+    #[test]
+    fn row_template_renders_image_child() {
+        let tree = Tree::new(0.0, 0.0, 400.0, 40.0);
+        seed_pill(&tree);
+
+        let mut row = Component::new("HLayout".to_string());
+        row.attributes.insert("height".to_string(), AttrValue::Number(36.0, Some("px".to_string())));
+        row.children.push(image_child(PILL, 56.0, 20.0));
+        row.children.push(label_child("$name", 80.0));
+
+        let node = TNode::leaf("A");
+        let mut tally = TreeShapeTally::new();
+        tree.render_item_with_template(
+            &mut tally, &row, 0.0, 0.0, 400.0, 36.0,
+            0, false, false, 0, "A", "A", false, false, false, false, &node,
+        );
+        assert_eq!(tally.images, 1, "HLayout 行模板里的 Image 子件必须落笔（旧实现整枝静默不画）");
+        assert!(tally.texts >= 1, "同一行里的 Label 仍照常绘制，新增分支不得吃掉兄弟件");
+    }
+
+    /// 单件模板（整行就是一枚 `Image`）同样生效；图源取不到时**静默不画**、不 panic、
+    /// 也不留空矩形占位（与 Table 单元格 `Image` 同一取舍）。
+    #[test]
+    fn single_image_template_and_missing_source() {
+        let tree = Tree::new(0.0, 0.0, 400.0, 40.0);
+        seed_pill(&tree);
+        let node = TNode::leaf("A");
+
+        let mut tally = TreeShapeTally::new();
+        tree.render_item_with_template(
+            &mut tally, &image_child(PILL, 56.0, 20.0), 0.0, 0.0, 400.0, 36.0,
+            0, false, false, 0, "A", "A", false, false, false, false, &node,
+        );
+        assert_eq!(tally.images, 1, "单件 Image 模板应落一笔位图");
+        let hit_rects = tally.rects;
+
+        let mut tally = TreeShapeTally::new();
+        tree.render_item_with_template(
+            &mut tally, &image_child("assets/test/__m92_absent__.png", 56.0, 20.0), 0.0, 0.0, 400.0, 36.0,
+            0, false, false, 0, "A", "A", false, false, false, false, &node,
+        );
+        assert_eq!(tally.images, 0, "位图取不到时一笔不画（负缓存已生效，不 panic）");
+        // `rects` 的基线是行背景那一笔：取不到图时既不该退化成占位矩形，也不该整个不画行。
+        assert_eq!(tally.rects, hit_rects, "缺图只影响位图那一笔，行背景应与命中时同口径");
+    }
+
+    /// 带字段取值的树节点：`TNode::get_value` 恒回 `None`，测不出「每行取不同图」，
+    /// 故另立一个能把 `bar` 字段吐回去的同形数据。
+    #[derive(Clone)]
+    struct PillNode {
+        label: &'static str,
+        bar: &'static str,
+    }
+
+    impl TreeItemData for PillNode {
+        fn key(&self) -> String {
+            self.label.to_string()
+        }
+        fn get_value(&self, field: &str) -> Option<String> {
+            // 只认 `bar`：`icon` 会被 `node_icon_path` 另走节点图标通道，混进来就对不上账。
+            (field == "bar").then(|| self.bar.to_string())
+        }
+        fn display_value(&self) -> String {
+            self.label.to_string()
+        }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+            Box::new(self.clone())
+        }
+        fn clone_box(&self) -> Box<dyn TreeItemData> {
+            Box::new(self.clone())
+        }
+        fn children(&self) -> Vec<Box<dyn TreeItemData>> {
+            Vec::new()
+        }
+    }
+
+    /// `src` 里的 `{{field}}` 按行数据解析：同一个模板，A 行画得出胶囊、B 行（该字段为空）
+    /// 一笔不画。业务原先被迫把整列退化成正则里挑色名的文字（advice §48 现象 1），
+    /// 本条钉的就是「切图路径能随行走」这条绕行之所以不再必要。
+    #[test]
+    fn image_src_resolves_per_row_field_interpolation() {
+        let tree = Tree::new(0.0, 0.0, 400.0, 40.0);
+        seed_pill(&tree);
+        let tpl = image_child("{{bar}}", 56.0, 20.0);
+
+        let mut hit = TreeShapeTally::new();
+        tree.render_item_with_template(
+            &mut hit, &tpl, 0.0, 0.0, 400.0, 36.0,
+            0, false, false, 0, "A", "A", false, false, false, false,
+            &PillNode { label: "A", bar: PILL },
+        );
+        assert_eq!(hit.images, 1, "`{{bar}}` 应被解析成该行自己的图源并落笔");
+
+        let mut miss = TreeShapeTally::new();
+        tree.render_item_with_template(
+            &mut miss, &tpl, 0.0, 0.0, 400.0, 36.0,
+            0, false, false, 1, "B", "B", false, false, false, false,
+            &PillNode { label: "B", bar: "" },
+        );
+        assert_eq!(miss.images, 0, "字段为空的行解析后是空路径 ⇒ 一笔不画（不得退化成上一行的图）");
+    }
+
+    /// 带 `icon` 字段的节点：该字段会被 `node_icon_path` 另走「自动节点图标」通道，
+    /// 渲染侧据此把整条模板右移一个图标位（`16 + 6`）。
+    #[derive(Clone)]
+    struct IconNode {
+        label: &'static str,
+        icon: &'static str,
+    }
+
+    impl TreeItemData for IconNode {
+        fn key(&self) -> String {
+            self.label.to_string()
+        }
+        fn get_value(&self, field: &str) -> Option<String> {
+            (field == "icon").then(|| self.icon.to_string())
+        }
+        fn display_value(&self) -> String {
+            self.label.to_string()
+        }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+            Box::new(self.clone())
+        }
+        fn clone_box(&self) -> Box<dyn TreeItemData> {
+            Box::new(self.clone())
+        }
+        fn children(&self) -> Vec<Box<dyn TreeItemData>> {
+            Vec::new()
+        }
+    }
+
+    /// M92·H52 余项：模板内容的 `@click` 热区必须跟着「自动节点图标」一起右移。
+    /// 旧写法只在渲染侧加了 `icon_offset`，命中侧漏了那一段 ⇒ 带 icon 的行里热区比画面
+    /// **左移 22px**：点按钮右缘没反应，点按钮左侧的图标反倒触发。
+    /// 同时钉住「`icon` 为空」这一档逐位等于改造前（零回归基线）。
+    #[test]
+    fn auto_node_icon_shifts_both_paint_and_hit_area() {
+        fn row_tpl() -> Component {
+            let mut button = Component::new("Button".to_string());
+            button.attributes.insert("width".to_string(), AttrValue::Number(60.0, Some("px".to_string())));
+            button.attributes.insert("height".to_string(), AttrValue::Number(36.0, Some("px".to_string())));
+            button.attributes.insert("@click".to_string(), AttrValue::String("click_node".to_string()));
+            let mut row = Component::new("HLayout".to_string());
+            row.attributes.insert("height".to_string(), AttrValue::Number(36.0, Some("px".to_string())));
+            row.children.push(button);
+            row
+        }
+
+        // 有 icon：内容起点 = 箭头列(20) + 图标位(22) ⇒ 按钮覆盖 42..102
+        let mut with_icon = Tree::new(0.0, 0.0, 400.0, 300.0);
+        seed_pill(&with_icon);
+        with_icon.set_data(vec![IconNode { label: "A", icon: PILL }]);
+        with_icon.set_item_layout_template(row_tpl());
+        assert_eq!(with_icon.get_clicked_child(60.0, 18.0, 0).as_deref(), Some("click_node"), "按钮画面中部应命中");
+        assert_eq!(with_icon.get_clicked_child(96.0, 18.0, 0).as_deref(), Some("click_node"), "按钮右缘内侧应命中");
+        assert_eq!(
+            with_icon.get_clicked_child(30.0, 18.0, 0),
+            None,
+            "落在图标位上的那点不该算按钮（旧实现恰恰只在这里有热区）"
+        );
+
+        // 无 icon（空白串同样视为无）：起点仍 20 ⇒ 热区逐位等于改造前
+        let mut bare = Tree::new(0.0, 0.0, 400.0, 300.0);
+        seed_pill(&bare);
+        bare.set_data(vec![IconNode { label: "A", icon: "   " }]);
+        bare.set_item_layout_template(row_tpl());
+        assert_eq!(bare.get_clicked_child(30.0, 18.0, 0).as_deref(), Some("click_node"), "无图标行的热区不得位移");
+        assert_eq!(bare.get_clicked_child(96.0, 18.0, 0), None);
+    }
+
+    /// 第五处同步（演示页）：`huiyu-gui-example` 的 Tree 行模板里必须真带一枚 `Image` 子件——
+    /// 「框架支持但示例页看不到」等于没交付（本仓口径：文档结论以能跑通的演示页为准）。
+    #[test]
+    fn example_row_template_showcases_the_image_child() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../huiyu-gui-example/assets/ui/ac/tree_item.ui");
+        let Ok(src) = std::fs::read_to_string(&path) else { return };
+        let body = src.replace(' ', "");
+        assert!(
+            body.contains("Image{src:\"{{badge}}\""),
+            "演示页行模板应带 `Image {{badge}}` 子件（M92·H52 第五处同步）"
+        );
+    }
+
     // ======================== 默认展开 / 默认选中 / 默认勾选 ========================
 
     /// 三层样本：A( A1( A1a ), A2 ), B —— 全展开时可见 5 行。
@@ -3697,5 +4153,302 @@ mod tests {
         // 未识别属性回落到公共几何兜底
         tree.set_attr("width", "260");
         assert_eq!(tree.width, 260.0);
+    }
+
+    // ===== M31·D3：Tree 的行区间取自 `virtual_view` 基座（判据 1 的组件侧读数 + 零回归）=====
+
+    /// 渲染探针（与 `list.rs` 的 `RectProbe` 同形）：记录所有矩形与文本，用来数
+    /// 「真正落到绘制指令上的行」。Tree 此前没有任何渲染金标 ⇒ 区间裁剪是否少画一行无从判定，
+    /// 本节的三条判据都挂在这个探针上。
+    struct RectProbe {
+        rects: Vec<(i32, i32, i32, i32)>,
+        texts: Vec<(i32, i32, String)>,
+    }
+
+    impl RectProbe {
+        fn new() -> Self {
+            Self { rects: Vec::new(), texts: Vec::new() }
+        }
+
+        /// 行背景那一族矩形的顶缘 `y`（每行一条）。
+        ///
+        /// `w × h` 足以唯一锁定行背景：整件底纹是 `width × height`（本组用例里 height ≠ row_height），
+        /// 滚动条宽 6，`draw_border` 未声明边框/焦点时直接早退不产生矩形。
+        fn row_bands(&self, w: i32, h: i32) -> Vec<i32> {
+            self.rects.iter()
+                .filter(|&&(_, _, rw, rh)| rw == w && rh == h)
+                .map(|&(_, y, _, _)| y)
+                .collect()
+        }
+
+        /// 绘制出来的行文本（默认渲染每行恰一行文本，按绘制序 = 展平行序）。
+        fn labels(&self) -> Vec<String> {
+            self.texts.iter().map(|(_, _, t)| t.clone()).collect()
+        }
+    }
+
+    impl Render for RectProbe {
+        fn draw_shape(&mut self, shape: Shape) {
+            match shape {
+                Shape::Rectangle(ShapeAttr(rect, _)) => {
+                    self.rects.push((rect.x, rect.y, rect.width, rect.height));
+                }
+                Shape::Text(ShapeAttr(text, _)) => self.texts.push((text.x, text.y, text.content)),
+                _ => {}
+            }
+        }
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    /// 大数据量样本节点：`TNode` 的 label 是 `&'static str`，装不下成千上万个动态项，
+    /// 而本节要按行号对账 ⇒ 另立一个持 `String` 的同形数据。
+    #[derive(Clone)]
+    struct BulkNode {
+        label: String,
+        kids: Vec<BulkNode>,
+    }
+
+    impl BulkNode {
+        fn leaf(label: impl Into<String>) -> Self {
+            Self { label: label.into(), kids: Vec::new() }
+        }
+    }
+
+    impl TreeItemData for BulkNode {
+        fn key(&self) -> String {
+            self.label.clone()
+        }
+        fn get_value(&self, _field: &str) -> Option<String> {
+            None
+        }
+        fn display_value(&self) -> String {
+            self.label.clone()
+        }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+            Box::new(self.clone())
+        }
+        fn clone_box(&self) -> Box<dyn TreeItemData> {
+            Box::new(self.clone())
+        }
+        fn children(&self) -> Vec<Box<dyn TreeItemData>> {
+            self.kids.iter().map(|k| Box::new(k.clone()) as Box<dyn TreeItemData>).collect()
+        }
+    }
+
+    /// 深度 `d` 的满二叉树，标签按**深度优先前序**编号（`n0 / n1 / …`）。
+    /// 于是「展平后的第 i 行」必然叫 `ni`——区间裁剪（含整棵子树跳过）只要数错一行就会露出来。
+    fn numbered_tree(d: usize, counter: &mut usize) -> BulkNode {
+        let label = format!("n{counter}");
+        *counter += 1;
+        let kids = if d == 0 {
+            Vec::new()
+        } else {
+            vec![numbered_tree(d - 1, counter), numbered_tree(d - 1, counter)]
+        };
+        BulkNode { label, kids }
+    }
+
+    /// 判据 1（本仓形态）：五千行、视口 100、行步进 30，深滚到第 1666 行附近 ⇒
+    /// 落到绘制指令上的行数 = 基座区间行数（6 行），不是 5000。
+    /// 文本侧一并断言：区间外的行**一次都不进**渲染递归的绘制体（旧写法虽不画却照样逐行计数下钻）。
+    #[test]
+    fn deep_scroll_walks_only_the_visible_rows() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 100.0);
+        tree.set_data((0..5_000usize).map(|i| BulkNode::leaf(format!("N{i}"))).collect());
+        assert_eq!(tree.visible_count(), 5_000);
+
+        tree.scroll_offset = 50_000.0;
+        let range = tree.visible_row_range(tree.visible_count(), tree.row_height);
+        // first = floor(50000/30) = 1666，rows = ceil(100/30)+1 = 5 ⇒ end = 1671；上缓冲 1 行 ⇒ start = 1665。
+        assert_eq!((range.start, range.end), (1665, 1671), "区间应随深滚平移而行数不失控");
+
+        let mut probe = RectProbe::new();
+        tree.render(&mut probe);
+        let bands = probe.row_bands(200, 30);
+        assert_eq!(bands.len(), range.len(), "绘制行数应逐行等于基座区间行数");
+        assert!(bands.len() <= 8, "深滚仍在全量下钻：{} 行", bands.len());
+        assert_eq!(
+            probe.labels(),
+            (1665..1671).map(|i| format!("N{i}")).collect::<Vec<String>>(),
+            "画出的应是区间内那几行，且按展平序"
+        );
+        // 行顶缘 = y + i × pitch - offset（与命中侧同一条算式，跳过子树后仍须对上）
+        assert_eq!(bands.first(), Some(&(1665 * 30 - 50_000)), "首行顶缘错位");
+    }
+
+    /// M93·H54 的**对外读数口**：`virtual_stats()` 必须与组件内部那条唯一算式逐字段同源
+    /// （`list.rs` 有一条同名金标守住同一件事；断「同源」而非断「值」，理由见 [`VirtualStats`]）。
+    #[test]
+    fn virtual_stats_mirror_the_single_visible_range_formula() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 100.0);
+        tree.set_data((0..5_000usize).map(|i| BulkNode::leaf(format!("N{i}"))).collect());
+
+        let top = tree.virtual_stats();
+        let count = tree.visible_count();
+        let range = tree.visible_row_range(count, tree.row_height);
+        assert_eq!((top.total, top.walked, top.first), (count, range.len(), range.start), "读数应与基座区间逐字段同源");
+        assert_eq!(count, 5_000);
+        assert_eq!(top.extent, tree.content_height());
+        assert_eq!(top.max_offset, tree.get_max_scroll_offset());
+        assert_eq!(top.offset, 0.0);
+        assert!(top.walk_ratio() < 0.002, "五千叶只该走几行，实得比值 {}", top.walk_ratio());
+
+        // 深滚：起点平移、行数仍常数级 —— 这正是 D3 相对旧「逐行下钻计数」省下的那部分。
+        tree.restore_scroll_offset(50_000.0);
+        let deep = tree.virtual_stats();
+        let deep_range = tree.visible_row_range(tree.visible_count(), tree.row_height);
+        assert_eq!((deep.first, deep.walked), (deep_range.start, deep_range.len()));
+        assert!(deep.first > top.first, "深滚后区间起点应随 offset 平移");
+        assert!(deep.walked <= 10, "深滚后行数应仍是常数级，实得 {}", deep.walked);
+        assert_eq!(deep.offset, tree.scroll_offset);
+        assert!(deep.first + deep.walked <= deep.total, "区间不得越出可见行数");
+    }
+
+    /// 零回归金标：区间裁剪后**不得少画**旧浮点判据会画的任何一行——少一行就表现为滚动时缺一格
+    /// 行背景/缺一截箭头。扫一片几何组合（行高 / 视口 / 滚动偏移），只要求「旧画 ⇒ 新在」：
+    /// 区间允许多出裁剪区外的行（落在 `push_clip` 之外，逐像素不可见），换取循环上界可静态确定。
+    #[test]
+    fn render_covers_every_row_the_old_clip_drew() {
+        for &pitch in &[16.0f32, 30.0, 45.0] {
+            for &extent in &[60.0f32, 100.0, 300.0] {
+                for &offset in &[0.0f32, 1.0, 17.5, 480.0, 10_000.0] {
+                    let mut tree = Tree::new(0.0, 0.0, 200.0, extent);
+                    tree.row_height = pitch;
+                    tree.set_data((0..400usize).map(|i| BulkNode::leaf(format!("N{i}"))).collect());
+                    tree.scroll_offset = offset;
+                    let count = tree.visible_count();
+
+                    let mut probe = RectProbe::new();
+                    tree.render(&mut probe);
+                    let drawn = probe.row_bands(200, pitch as i32);
+                    assert!(
+                        drawn.len() <= (extent / pitch).ceil() as usize + 3,
+                        "pitch={pitch} extent={extent} offset={offset}：绘制行数失控：{} 行",
+                        drawn.len()
+                    );
+
+                    for i in 0..count {
+                        let item_y = tree.y + i as f32 * pitch - offset;
+                        let old_drew = !(item_y + pitch < tree.y || item_y > tree.y + extent);
+                        assert!(
+                            !old_drew || drawn.contains(&(item_y as i32)),
+                            "pitch={pitch} extent={extent} offset={offset}：旧判据会画第 {i} 行（y={item_y}），区间裁剪后漏了"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// 整棵子树一次跳过之后，行号仍必须与「深度优先展平序列」逐行对齐：
+    /// `get_node_at_row_index` 是命中侧的展平口径，绘制侧跳错行数会立刻表现为文字错位。
+    #[test]
+    fn skipped_subtrees_keep_the_flattened_row_order() {
+        let mut counter = 0usize;
+        let root = numbered_tree(6, &mut counter); // 2^7-1 = 127 行
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 90.0);
+        tree.set_data(vec![root]);
+        tree.expand_all();
+        assert_eq!(tree.visible_count(), 127);
+
+        tree.scroll_offset = 1_500.0;
+        let range = tree.visible_row_range(tree.visible_count(), tree.row_height);
+        assert_eq!((range.start, range.end), (49, 54), "first=50、上缓冲 1 行、末行露头");
+
+        let expect: Vec<String> = range
+            .iter()
+            .map(|i| tree.get_node_at_row_index(i).expect("区间内的行必有对应节点").2)
+            .collect();
+        let mut probe = RectProbe::new();
+        tree.render(&mut probe);
+        assert_eq!(probe.labels(), expect, "跳过子树后绘制行序应与展平序一致");
+        assert_eq!(probe.row_bands(200, 30).len(), range.len());
+    }
+
+    /// 过滤态走同一区间：`subtree_visible_count` 在过滤档必须复现 `count_visible_in` 的行数口径，
+    /// 数错就表现为「搜出来 3 行、画出来 2 行」（或反过来画进被过滤掉的分支）。
+    #[test]
+    fn filtered_tree_paints_only_the_matching_flattened_rows() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 90.0);
+        tree.searchable = true;
+        tree.set_data(vec![
+            TNode::with("A", vec![TNode::leaf("A1"), TNode::leaf("A2")]),
+            TNode::with("B", vec![TNode::leaf("B1")]),
+            TNode::leaf("C"),
+        ]);
+        tree.set_search_keyword("a");
+        let count = tree.visible_count();
+        assert_eq!(count, 3, "过滤后只剩 A / A1 / A2（B / B1 / C 不进序列）");
+
+        let range = tree.visible_row_range(count, tree.row_height);
+        assert_eq!((range.start, range.end), (0, 3));
+
+        let mut probe = RectProbe::new();
+        tree.render(&mut probe);
+        assert_eq!(
+            probe.labels(),
+            vec!["A".to_string(), "A1".to_string(), "A2".to_string()],
+            "被过滤掉的分支一行都不该画"
+        );
+    }
+
+    /// M31·D3 的**收口金标**：内容总高改走基座 [`content_extent`](crate::component::virtual_view::content_extent)
+    /// 之后，必须与收口前那四处内联 `行数 × row_height`（`gap` 恒 0）**逐位相等**，且与绘制区间自洽——
+    /// 滚到底时末行既进区间、又被真画出来、滑块同时贴底。
+    ///
+    /// 这三件事此前各自写在 `get_max_scroll_offset` / `handle_mouse_drag` / `scrollbar_rect` /
+    /// `draw_scrollbar` 里，是四份可以独立漂移的算式（漂移的观感就是快滑时滑块与内容错峰）。
+    /// 本条断言不测「值等于多少」，测的是「四个出口是否同源」——只有收口才可能成立。
+    #[test]
+    fn content_height_agrees_with_range_scrollbar_and_hit_test() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 90.0);
+        tree.set_data((0..120usize).map(|i| BulkNode::leaf(format!("N{i}"))).collect());
+        let count = tree.visible_count();
+        assert_eq!(count, 120);
+        // 逐位等价（Tree 无行间距 ⇒ 基座那份与旧内联一样是 count × pitch）。
+        assert_eq!(tree.content_height(), count as f32 * tree.row_height);
+        assert_eq!(tree.get_max_scroll_offset(), count as f32 * tree.row_height - 90.0);
+
+        // 滚到底：末行进区间 → 被画出来 → 滑块贴视口下缘，三者必须同时成立。
+        let max = tree.get_max_scroll_offset();
+        tree.restore_scroll_offset(max);
+        let range = tree.visible_row_range(count, tree.row_height);
+        assert_eq!(range.end, count, "滚到底却画不到末行：总高与绘制区间已分叉");
+        let mut probe = RectProbe::new();
+        tree.render(&mut probe);
+        assert!(probe.labels().iter().any(|l| l == "N119"), "末行应落到绘制文本上：{:?}", probe.labels());
+        let (_sx, sy, sh) = tree.scrollbar_rect().expect("内容超出视口应存在滑块");
+        assert!(
+            (sy + sh - (tree.y + tree.height)).abs() <= 1.5,
+            "滚到底滑块应贴底，实得底缘 {sy}",
+        );
+
+        // 非法几何与 visible_range 同一条尺：行高 0 / 非有限一律「没有内容」⇒ 不出滑块、不可滚。
+        for &pitch in &[0.0f32, -20.0, f32::INFINITY] {
+            let mut bad = Tree::new(0.0, 0.0, 200.0, 90.0);
+            bad.row_height = pitch;
+            bad.set_data((0..120usize).map(|i| BulkNode::leaf(format!("N{i}"))).collect());
+            assert_eq!(bad.content_height(), 0.0, "pitch={pitch} 不应算出内容高度");
+            assert_eq!(bad.get_max_scroll_offset(), 0.0, "pitch={pitch} 竟可滚动");
+            assert!(bad.scrollbar_rect().is_none(), "pitch={pitch} 竟画出滑块");
+        }
     }
 }

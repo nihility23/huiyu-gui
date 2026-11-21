@@ -1,0 +1,246 @@
+# M93 · 性能对照夹具（Roadmap M31 的「性能对照演示页未建」+ M90 里 M92·H51 的 padding 现场）
+#
+# 一页同时结两件账（Roadmap.md M31 章 L353 与 M90 章 L1377 本就是同一件事的两半）：
+#   ① 判据 1 要的「**同页对照数字**」：100 行 List 作量级参照，与 10000 行 List / 5000 叶 Tree /
+#      2000 项 GridView 摆在同一窗内，各扫一遍取帧时与结构读数。
+#      ⚠ 改造前（D1 之前）的基线**从未采过**（RoadmapFinished 只登记了「对照页未建」）⇒ 本对照的
+#      可实现形态是「同页不同量级」+ 结构读数互证，不是「改造前 vs 改造后」。
+#   ② H51 的桌面观感：`ScrollView` 内的多值 `padding` 此前在示例内**零现场**（全量扫
+#      huiyu-gui-example/assets/ui 无一条多值 padding）⇒ 第 ⑤ 段按 `m91_flow_probe.ui` 的做法
+#      补三处夹具（HLayout 四值 / GridLayout 二值 / 单边压简写），期望值写死在下面注释里。
+#
+# 根必须是 `Window`（platform-desktop 的 load_ui 硬断言），且整窗定尺寸 ⇒ 取证脚本用
+# `--hy-start-view=ui/ac/m93_perf_probe`（框架保留位 M72·G5）首帧直落，不进启动中心、
+# 不动任何既有人工验收页的结构与写死坐标。
+#
+# 三条读数口径（页面侧只报实测，绝不另算一份期望值）：
+#   ① 结构读数一律取自 List/Tree/GridView 的 `virtual_stats()`（M93·H54 新出口）。
+#      M31 硬约束在消费侧同样生效：页面**不得**按 `height / item-height` 自估可视行数。
+#   ② 帧时读数由脚本在 `HYGUI_PERF=1` 下统计 `perf|render.incr` 的分位数；页侧帧计数由顶层
+#      `FrameAnimation` 驱动，其节拍是 LoadingTick（≈33ms）**而非 vsync** ⇒ 页侧帧数只用于
+#      「采样窗内实际滚了几帧」，不得引用为真实帧率。
+#   ③ 内存读数取自脚本 `Get-Process` 的 WorkingSet64，页面侧不碰任何系统调用。
+#
+# 三家都关渐进与惯性（`scroll-easing` 与 `scroll-inertia` 两档同时置 "off"）：同时关闭时 `scroll_by`
+# 回到**即时落位**语义（documents/list.md「平滑滚动」节）⇒ 每帧的 offset 由脚本完全决定，
+# 帧时读数不会被动画追及的余量糊掉。GridView 本身不接滚动动画泵（M31·D4 缺口 4），天然即时。
+# （下面三处声明各带一对开关，`verify_m93_perf` 的接线门禁按「恰好三条」计数，勿在此注释里重复字面量。）
+#
+# 取证脚本：`scripts/verify_m93_perf.ps1`（分段日志读数 + padding 像素探针 + 内存采样）。
+
+Window {
+    title: "M93 性能对照夹具"
+    width: 1400px
+    height: 980px
+    display-mode: centered
+    background-color: #ffffff
+
+    VLayout {
+        width: match_parent
+        height: match_parent
+        space: 8px
+        padding: 12px
+
+        # ===== 上半：左＝三家量级对照，右＝读数区 =====
+        HLayout {
+            width: match_parent
+            height: 0
+            weight: 1
+            space: 12px
+
+            VLayout {
+                width: 0
+                weight: 1
+                height: match_parent
+                space: 6px
+
+                # —— ① 100 行 List（量级参照）：与 ② 同宽同模板同行高，只有条数不同 ——
+                Label { text: "① List 100 行（量级参照）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+                List {
+                    id: pp_list_small
+                    width: match_parent
+                    height: 100px
+                    scroll-easing: "off"
+                    scroll-inertia: "off"
+                    row-line: true
+                    data: {{small_rows}}
+                    ListItemLayout {
+                        HLayout { height: 40px width: match_parent space: 8px padding-left: 8px v-align: center
+                            Label { text: $index width: 46px color: #909399 h-align: center v-align: center }
+                            Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 14px color: #303133 }
+                        }
+                    }
+                }
+
+                # —— ② 10000 行 List：判据 1 的本体，深滚段由脚本触发后从 virtual_stats() 取 walked ——
+                Label { text: "② List 10000 行（万行·同一模板）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+                List {
+                    id: pp_list_big
+                    width: match_parent
+                    height: 170px
+                    scroll-easing: "off"
+                    scroll-inertia: "off"
+                    row-line: true
+                    data: {{many_rows}}
+                    ListItemLayout {
+                        HLayout { height: 40px width: match_parent space: 8px padding-left: 8px v-align: center
+                            Label { text: $index width: 46px color: #909399 h-align: center v-align: center }
+                            Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 14px color: #303133 }
+                        }
+                    }
+                }
+
+                # —— ③ 5000 叶 Tree（50 根 × 100 叶，default-expand-all 全展开）——
+                # 无行模板 ⇒ 走 Tree 的缺省行渲染（`ac_tree_defaults` 同档），读数只关心「本帧下钻几行」。
+                Label { text: "③ Tree 5000 叶（50 根 × 100 叶，全展开）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+                Tree {
+                    id: pp_tree
+                    width: match_parent
+                    height: 180px
+                    row-height: 28px
+                    scroll-easing: "off"
+                    scroll-inertia: "off"
+                    default-expand-all: true
+                    data: {{tree_rows}}
+                }
+
+                # —— ④ 2000 项 GridView（定列 4，行步进取模板自报 height）——
+                Label { text: "④ GridView 2000 项（columns: 4）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+                GridView {
+                    id: pp_grid
+                    width: match_parent
+                    height: 0
+                    weight: 1
+                    columns: 4
+                    cell-gap: 8px
+                    cell-background-color: #f5f7fa
+                    border-radius: 6px
+                    data: {{grid_rows}}
+                    GridItemLayout {
+                        VLayout { height: 44px width: match_parent padding: 6px v-align: center
+                            Label { text: $name width: match_parent height: wrap_content font-size: 13px color: #303133 }
+                        }
+                    }
+                }
+            }
+
+            # ===== 读数区：截图即证据（模型见 src/view/m93_perf_probe.rs）=====
+            VLayout {
+                width: 460px
+                height: match_parent
+                space: 6px
+
+                Label { text: "结构 / 帧读数（virtual_stats + 采样窗）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+                Label { id: pp_out text: {{perf_text}} width: match_parent height: 0 weight: 1 font-size: 12px color: #1f2329 multiline: true background-color: #fafafa border-width: 1px border-color: #ebeef5 }
+            }
+        }
+
+        # ===== ⑤ H51 多值 padding 夹具（advice §49 / M92·H51 的桌面观感腿）=====
+        # 三条判据的期望值写死在这里，脚本按 pd_* 各件的实际落位对账（页面侧不自算偏移）：
+        #   ⑤a `pd_h_box` = ScrollView 内 HLayout 写四值 `padding: 24px 12px 12px 12px`
+        #       ⇒ 子件 x = 容器 x + **12**（左档）；纵向**实测**是「上下档进容器高、子件居中」：
+        #         真机读数 box h=62 (=26+24+12) 而 child dy=18 (=(62-26)/2) ⇒ 上档不推开子件
+        #         （横向流的纵向落位由居中/`v-align` 决定，不是 padding-top），别按 dy 读上档。
+        #       改造前：`AttrValue::Values` 让 `get_attr_px` 直接返回 None ⇒ 四边全落回 0，纹丝不动。
+        #   ⑤b `pd_g_box` = ScrollView 内 GridLayout 写二值 `padding: 10px 20px`
+        #       ⇒ 首格起点 (**+20, +10**)，格宽 = (容器宽 − 40) / 2（左右档分别生效，不再假设对称）。
+        #   ⑤c `pd_s_box` = 单边压简写：`padding: 40px 5px` + `padding-left: 1px`
+        #       ⇒ 子件 x = 容器 x + **1**，且**简写整体作废**（上/下/右一起归 0，不是逐边合并）。
+        # 页面侧只报实测：`padDelta <件>: dx=… dy=… ref=<pd_*_box>`（分母优先取夹具容器——布局容器
+        # 也是真 Widget；容器寻址失败才退回宿主 ScrollView 并由 `ref=` 如实标明）。三处宿主
+        # border-width 同为 1px，故脚本按**档间差值**对账（改造前三档全等 = 纹丝不动）。
+        Label { text: "⑤ H51 多值 padding 夹具（左：HLayout 四值 · 中：GridLayout 二值 · 右：单边压简写）" font-size: 13px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+        HLayout {
+            width: match_parent
+            height: 196px
+            space: 12px
+
+            ScrollView {
+                id: pd_sv_h
+                width: 0
+                weight: 1
+                height: match_parent
+                background-color: #ffffff
+                border-width: 1px
+                border-color: #dcdfe6
+
+                HLayout {
+                    id: pd_h_box
+                    width: match_parent
+                    height: wrap_content
+                    space: 8px
+                    padding: 24px 12px 12px 12px
+                    background-color: #f0f2f5
+
+                    Label { id: pd_h_a text: "a" width: 60px height: 26px font-size: 12px color: #ffffff background-color: #409eff h-align: center v-align: center }
+                    Label { id: pd_h_b text: "b" width: 60px height: 26px font-size: 12px color: #ffffff background-color: #67c23a h-align: center v-align: center }
+                }
+            }
+
+            ScrollView {
+                id: pd_sv_g
+                width: 0
+                weight: 1
+                height: match_parent
+                background-color: #ffffff
+                border-width: 1px
+                border-color: #dcdfe6
+
+                GridLayout {
+                    id: pd_g_box
+                    width: match_parent
+                    height: wrap_content
+                    columns: 2
+                    padding: 10px 20px
+                    background-color: #f0f2f5
+
+                    Label { id: pd_g_a text: "a" width: 40px height: 26px font-size: 12px color: #ffffff background-color: #409eff h-align: center v-align: center }
+                    Label { id: pd_g_b text: "b" width: 40px height: 26px font-size: 12px color: #ffffff background-color: #67c23a h-align: center v-align: center }
+                }
+            }
+
+            ScrollView {
+                id: pd_sv_s
+                width: 0
+                weight: 1
+                height: match_parent
+                background-color: #ffffff
+                border-width: 1px
+                border-color: #dcdfe6
+
+                HLayout {
+                    id: pd_s_box
+                    width: match_parent
+                    height: wrap_content
+                    space: 8px
+                    padding: 40px 5px
+                    padding-left: 1px
+                    background-color: #f0f2f5
+
+                    Label { id: pd_s_a text: "a" width: 60px height: 26px font-size: 12px color: #ffffff background-color: #e6a23c h-align: center v-align: center }
+                    Label { id: pd_s_b text: "b" width: 60px height: 26px font-size: 12px color: #ffffff background-color: #f56c6c h-align: center v-align: center }
+                }
+            }
+        }
+
+        # ===== 采样按钮（坐标由下面的单次 Timer dump 到日志，脚本据此点击）=====
+        HLayout {
+            width: match_parent
+            height: 40px
+            space: 12px
+            v-align: center
+
+            Button { id: pp_sweep text: "开始五段滚动采样" width: 190px height: 34px font-size: 13px color: #ffffff background-color: #409eff border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "start_sweep" }
+            Button { id: pp_reset text: "复位滚动位置" width: 150px height: 34px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409EFF } @click: "reset_offsets" }
+            Button { id: pp_read text: "复读结构读数" width: 150px height: 34px font-size: 13px color: #606266 background-color: #f4f4f5 border-width: 1px border-color: #dcdfe6 border-radius: 6px :hover { color: #409EFF } @click: "on_read" }
+        }
+
+        # 帧驱动：节拍 = LoadingTick（≈33ms，非 vsync）。建件时 running 为 false，
+        # 由「开始五段滚动采样」按钮经 with_widget_by_id 调 start() 置位——registry 的
+        # insert 登记 anim_widget_ids 时**刻意无视 running**（否则后置启动的驱动器永不 tick）。
+        FrameAnimation { id: pp_tick running: false @triggered: "on_tick" }
+
+        # 单次定时自动 dump：外部脚本拿按钮坐标与首帧结构读数的唯一入口（不得改成重复定时器刷日志）。
+        Timer { id: pp_dump interval: 900 repeat: false running: true @triggered: "on_dump" }
+    }
+}

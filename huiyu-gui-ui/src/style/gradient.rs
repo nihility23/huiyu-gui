@@ -74,6 +74,24 @@ pub struct Gradient{
 }
 
 impl Gradient {
+    /// M29·G6：逐色标折算 alpha（语义同 [`Color::mul_alpha`]），位置/方向/曲线保持不变。
+    /// `factor == 255` 时恒等。
+    pub fn mul_alpha(&self, factor: u8) -> Gradient {
+        if factor == 255 {
+            return self.clone();
+        }
+        Gradient {
+            x1: self.x1,
+            x2: self.x2,
+            y1: self.y1,
+            y2: self.y2,
+            dir: self.dir,
+            gradient_curve: self.gradient_curve,
+            colors: self.colors.iter().map(|c| c.mul_alpha(factor)).collect(),
+            rates: self.rates.clone(),
+        }
+    }
+
     /// 构造一个线性渐变：`dir` 为图像坐标方向向量，`stops` 为 `(颜色, 位置0..1)` 且需已按位置升序。
     /// 位置数组缺省或长度不符时由后端按均匀分布兜底。
     pub fn linear(dir: (f32, f32), stops: &[(Color, f32)]) -> Gradient {

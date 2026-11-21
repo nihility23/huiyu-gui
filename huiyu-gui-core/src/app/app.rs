@@ -1226,6 +1226,35 @@ impl Application {
                 // `TaskOutcome::Cancelled`，不会去碰结果表。
                 crate::app::background_task::dispatch(view_id, widget_id, handler, token, skip_data_sync, true).await;
             }
+            UiMessage::LoaderLoaded { view_id, loader_id, source, nodes, error } => {
+                // M27·L3 装载结果回投：**挂载一律在这里回到主线程**。后台段只读字节 + 解析 DSL，
+                // 改组件树 / 重排 / 建件必须由 UI 线程做（`build_widgets_for_view_sync` 会 try_lock
+                // 视图的 `view_ref` 做运行期回注，非 UI 线程既拿不到 guard、也不该碰）。
+                // 与 TaskDone 臂同一条铁律：本臂不做数据回灌与收尾三步——`apply_loader_loaded`
+                // 内部已走「重排 + 整树重建」，回调（若有）也由它直投，这里只补一次脏渲染请求。
+                // 返回值区分「真挂上了」与「不期待/同源/失败」：后者连一帧都不该多请。
+                let mounted = WidgetFactory::apply_loader_loaded(view_id, loader_id, source, nodes, error).await;
+                if !mounted {
+                    return;
+                }
+                // 反查窗口用 `windows.read().await` 而非 try_read 版（口径同 SyncViewData 臂：
+                // 后者碰上新建窗口/导航正持写锁会静默返回 None、把这次刷新整次丢弃）。锁序
+                // windows → window 与 UpdateRegion / SyncViewData 同源。
+                let window_id = {
+                    let mut found: Option<u64> = None;
+                    let windows_read = windows.read().await;
+                    for (id, win) in windows_read.iter() {
+                        if win.lock().unwrap().view_id == Some(view_id) {
+                            found = Some(*id);
+                            break;
+                        }
+                    }
+                    found
+                };
+                if let Some(window_id) = window_id {
+                    Self::render_dirty_window(windows, window_id).await;
+                }
+            }
             UiMessage::CreateWindowForView { view_id } => {
                 tracing::debug!("CreateWindowForView received for view_id={}", view_id);
                 let pending = Self::get_instance().pending_create_windows.clone();

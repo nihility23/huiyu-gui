@@ -20,7 +20,7 @@ use huiyu_gui_ui::style::font::Font;
 use huiyu_gui_ui::style::radius::Radius;
 use huiyu_gui_ui::style::unit::Unit;
 
-use crate::component::widget::widget_trait::{Clickable, ClickCallback, Widget, WidgetPtr};
+use crate::component::widget::widget_trait::{Clickable, ClickCallback, Widget, WidgetPtr, render_child_in_alpha};
 
 /// 徽标控件结构体
 /// 包裹内容并在角上显示标记，支持数字溢出（max+）、小圆点（is-dot）、
@@ -305,15 +305,16 @@ impl Badge {
         // 容器的事件命中仍以内容坐标（鼠标坐标 + scroll_offset）与子件布局坐标比对。
         let (dx, dy) = (self.x - self.base_x, self.y - self.base_y);
         let shifted = dx.abs() > f32::EPSILON || dy.abs() > f32::EPSILON;
-        for (_, widget) in self.content_widgets.borrow().iter() {
+        for (cid, widget) in self.content_widgets.borrow().iter() {
             if let Ok(mut w) = widget.lock() {
+                // M29·G6：内层子件各自的 `opacity` 独立生效（宿主 Badge 自身的声明由主渲染递归压栈）
                 if !shifted {
-                    w.render(render);
+                    render_child_in_alpha(&**w, render, *cid);
                     continue;
                 }
                 let (ox, oy) = w.get_position();
                 w.set_position(ox + dx, oy + dy);
-                w.render(render);
+                render_child_in_alpha(&**w, render, *cid);
                 w.set_position(ox, oy);
             }
         }

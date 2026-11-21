@@ -119,4 +119,85 @@ VLayout {
         drop-target: true
         @drop: "on_ac_file_drop"
     }
+
+    # ===== M31·D4 网格视图（GridView）=====
+    # 模型驱动的二维单元流：与上方 List 共用同一套数据接口（`data:` + 模板内 `$字段` 插值）
+    # 和**同一个虚拟化基座**（`virtual_view::visible_cell_range`，把单元折成逻辑行再裁区间）。
+    # 200 条 / 视口 220px / 行步进 76px ⇒ 每帧只走屏上那 3~4 行 × 4 列，滚到底也是常数级指令数。
+    Label { text: "GridView 网格视图（columns: 4 + GridItemLayout 委托模板；200 条只画屏上几格，逐格悬停高亮）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    GridView {
+        id: "ac_grid"
+        width: match_parent
+        height: 220px
+        columns: 4
+        cell-gap: 8px
+        cell-background-color: #f5f7fa
+        border-radius: 6px
+        data: {{grid_data}}
+        @click: "click_grid_item"
+        // 单元委托模板：工厂取其第一个子节点按数据逐格实例化；模板内 `$index` 是单元号、
+        // `$name` 是该项 display_value。模板自报 height（此处 76px）即为**行步进**，优先于 cell-height。
+        GridItemLayout {
+            VLayout {
+                height: 76px
+                width: match_parent
+                space: 4px
+                padding: 8px
+                Label { text: $index width: match_parent font-size: 12px color: #909399 }
+                Label { text: $name width: match_parent height: 0 weight: 1 font-size: 15px color: #303133 }
+            }
+        }
+    }
+
+    # 列数自适应档：不写 `columns`、改写 `min-cell-width` ⇒ 列数由宽度反推
+    # （`floor((可用宽 + gap) / (min-cell-width + gap))`），拖窗口 / 分屏都不需要应用侧参与。
+    # 这里模板直接就是一个 Label（`GridItemLayout { Label { … } }` 与套一层布局两种写法都成立）。
+    Label { text: "GridView 列数自适应（min-cell-width: 160px，不写 columns；拉宽窗口即增列）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    GridView {
+        id: "ac_grid_auto"
+        width: match_parent
+        height: 160px
+        min-cell-width: 160px
+        cell-height: 56px
+        cell-gap: 6px
+        border: false
+        data: {{grid_data}}
+        GridItemLayout {
+            Label { text: $name font-size: 14px color: #303133 }
+        }
+    }
+
+    # ===== M31·D5 排序 / 过滤代理（源数据一字不动，只加一层「视图行 → 源下标」映射）=====
+    # `sort-by` / `sort-order` / `filter-by` 声明在 DSL 上，关键词由搜索框经 `set_filter` 命令式下发。
+    # 三个口径写死在框架里，改这里就是改语义：
+    # - `$index` 画的是**视图行号**（筛完仍从 0 连排，不会画出 1、3、7 这种跳号）；
+    # - `@click` 回调的 index 与选中态存的是**源数据下标**（排序/过滤后仍指向同一条数据）；
+    # - 行拖拽重排在代理生效时明确不接管（见 `List::reorder_row`），避免拖完被排序覆盖。
+    Label { text: "List 排序 / 过滤代理（sort-by + filter-by：换的是视图映射，源 Vec 不重排）" font-size: 20px font-weight: bold color: #1f2329 width: match_parent height: 30px }
+    HLayout {
+        width: match_parent
+        height: 34px
+        space: 8px
+        Input { id: "ac_proxy_filter" placeholder: "输入关键词过滤（清空即回全量，不会白屏）" clearable: true width: 0 weight: 1 height: 34px font-size: 15px @input: "on_ac_list_filter" }
+        Button { text: "升序" width: 64px height: 34px @click: "on_ac_list_sort_asc" }
+        Button { text: "降序" width: 64px height: 34px @click: "on_ac_list_sort_desc" }
+    }
+    Label { text: {{proxy_status}} width: match_parent height: 22px font-size: 13px color: #909399 }
+    List {
+        id: "ac_proxy_list"
+        width: match_parent
+        height: 170px
+        row-line: true
+        data: {{proxy_data}}
+        sort-by: "value"
+        sort-order: "asc"
+        filter-by: "value"
+        @click: "click_proxy_item"
+        ListItemLayout {
+            HLayout { height: 34px width: match_parent space: 8px padding-left: 8px v-align: center
+                Label { text: $index width: 30px color: #909399 h-align: center v-align: center }
+                Label { text: $name width: 0 weight: 1 height: match_parent v-align: center font-size: 15px color: #303133 }
+            }
+        }
+    }
 }

@@ -52,6 +52,19 @@ impl Color {
         Color::rgba(r,g,b,a)
     }
 
+    /// M29·G6：按整体透明度系数折算 alpha（**相乘**，四舍五入），三通道原样保留。
+    /// `factor == 255` 时为恒等（返回自身拷贝），调用方可无条件调用而无需先判等。
+    ///
+    /// 用整数相乘而非浮点：`a*factor/255` 在 `a=factor=255` 时必须精确回到 255，
+    /// 加 127 再整除同时保证「0 保持 0、非 0 不因取整塌成 0」。
+    pub fn mul_alpha(&self, factor: u8) -> Color {
+        if factor == 255 {
+            return *self;
+        }
+        let a = ((self.alpha as u32 * factor as u32 + 127) / 255) as u8;
+        Color { red: self.red, green: self.green, blue: self.blue, alpha: a }
+    }
+
     pub fn is_color(str : &str)->bool {
         match Self::parse(str) {
             Ok(_)=> true,

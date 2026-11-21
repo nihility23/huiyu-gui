@@ -4,6 +4,8 @@
 use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::Widget;
 use crate::component::widget::widget_trait::WidgetPtr;
+// M29·G6：面板/容器子件各自的 `opacity` 独立生效（子件不进主注册表，只能按 id 取全局唯一真源）
+use crate::component::widget::widget_trait::render_child_in_alpha;
 use crate::event::event::{Event, EventType};
 use crate::operation::clickable::Clickable;
 use crate::operation::hoverable::Hoverable;
@@ -2153,7 +2155,7 @@ impl Splitter {
             render.push_clip_f32(px, py, pw, ph);
             for ct in &cts {
                 if let Ok(w) = ct.widget.lock() {
-                    w.render(render);
+                    render_child_in_alpha(&**w, render, ct.id);
                 }
             }
             render.pop_clip();
@@ -2182,7 +2184,7 @@ impl Splitter {
             render.push_clip_f32(px, py, pw, ph);
             for &i in &idxs {
                 if let Ok(w) = self.children[i].widget.lock() {
-                    w.render(render);
+                    render_child_in_alpha(&**w, render, self.children[i].id);
                 }
             }
             render.pop_clip();

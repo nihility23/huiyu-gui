@@ -86,11 +86,15 @@ pub struct AcTreeData {
     /// 节点图标图片路径（如 `assets/image/yingwu.png`）；空串表示该节点无图标。
     /// 由 Tree 默认/模板渲染读 `get_value("icon")` 取图并按行绘制，同一层各节点可用不同图。
     pub icon: String,
+    /// **行模板内** `Image` 子件的图源（M92·H52，advice §48 建议 1）：`{{badge}}` 逐行插值。
+    /// 故意与 `icon` 分成两个字段——`icon` 会另走框架的「自动节点图标」通道（把模板整体右移），
+    /// 模板里再取同一个字段就会出现两枚同图。空串那行一笔不画。
+    pub badge: String,
     pub children: Vec<AcTreeData>,
 }
 impl AcTreeData {
     pub fn new(id: u64, name: &str) -> AcTreeData {
-        AcTreeData { id, name: name.to_string(), icon: String::new(), children: Vec::new() }
+        AcTreeData { id, name: name.to_string(), icon: String::new(), badge: String::new(), children: Vec::new() }
     }
     pub fn with_children(mut self, children: Vec<AcTreeData>) -> AcTreeData {
         self.children = children;
@@ -99,6 +103,11 @@ impl AcTreeData {
     /// 链式设置节点图标（取 assets/image 下的图片路径）。
     pub fn with_icon(mut self, icon: &str) -> AcTreeData {
         self.icon = icon.to_string();
+        self
+    }
+    /// 链式设置行模板徽标图（tree_item.ui 里的 `Image { src: "{{badge}}" }`）。
+    pub fn with_badge(mut self, badge: &str) -> AcTreeData {
+        self.badge = badge.to_string();
         self
     }
 }
@@ -331,6 +340,10 @@ const TABLE_SCROLL_ID: &str = "ac_scroll_table";
 /// `with_widget_by_id::<Table>` 直改 `scroll_offset_y`，复现修复前的越界偏移症状。
 const PAGED_TABLE_ID: &str = "ac_paged_table";
 
+/// 「表格」页首屏选中演示表的 DSL `id`（见 table.ui）：演示 `selected-row` 属性与
+/// `set_selected_row` / `clear_selected_row` 命令式入口（M92·H53，advice §46 建议 1+3）。
+const TABLE_SELECT_ID: &str = "ac_selected_table";
+
 /// 全部组件示例视图模型
 #[view("ui/ac/all_components.ui")]
 pub struct AllComponents {
@@ -346,6 +359,12 @@ pub struct AllComponents {
     pub limited_options: Vec<AcOption>,
     /// List 演示数据
     pub list_data: Vec<AcListItem>,
+    /// M31·D4 GridView 演示数据（200 条：视口只放得下十几格，虚拟化效果肉眼可验）
+    pub grid_data: Vec<AcListItem>,
+    /// M31·D5 排序/过滤代理演示数据（**源序刻意打乱**，好看出改的是视图映射而非数据）
+    pub proxy_data: Vec<AcListItem>,
+    /// M31·D5 代理状态回显（`{{proxy_status}}` 绑定）：源条数 vs 视图行数 vs 首行是谁
+    pub proxy_status: String,
     /// Tree 演示数据
     pub tree_data: AcTreeData,
     /// Table 演示数据
@@ -372,6 +391,8 @@ pub struct AllComponents {
     pub tree_table_data: Vec<AcTableTreeNode>,
     /// Table 程序化滚动定位演示的回显（`{{table_scroll_status}}` 绑定）
     pub table_scroll_status: String,
+    /// Table 首屏/程序化选中演示的回显（`{{table_select_status}}` 绑定）
+    pub table_select_status: String,
     /// 分页演示页（table_page.ui）全量数据源（30 条常驻，翻页只做切片、不重建数据）
     pub paged_all_data: Vec<AcTableData>,
     /// 当前页切片（`data: {{paged_data}}` 绑定 Table）：翻页回调改写后经数据回推换绑，
@@ -572,6 +593,25 @@ impl AllComponents {
             self.list_data.push(AcListItem::new(n));
         }
 
+        // M31·D4 GridView 演示数据：200 条 ⇒ 屏上永远只有个位数格子被遍历
+        //（区间取自 `visible_cell_range`，滚到底也只是平移，不随条数线性变贵）。
+        for i in 0..200usize {
+            self.grid_data.push(AcListItem::new(&format!("单元 {}", i + 1)));
+        }
+
+        // M31·D5 排序 / 过滤代理演示数据：**源序刻意打乱**且不按拼音排列——按下「升序 / 降序」
+        // 或敲关键词时，动的只是那张 `视图行 → 源下标` 映射表，这个 Vec 全程一字不改；
+        // 于是 @click 报的 index 仍等于它在这里的位置（这正是 Roadmap 判据 5 要钉的口径）。
+        for n in [
+            "葡萄", "苹果", "樱桃", "香蕉", "枇杷", "橙子", "蓝莓", "芒果",
+            "杏子", "火龙果", "柚子", "杨梅", "山竹", "荔枝", "木瓜", "石榴",
+            "凤梨", "椰青", "提子", "李子", "桃子", "西瓜", "哈密瓜", "柿子",
+        ] {
+            self.proxy_data.push(AcListItem::new(n));
+        }
+        // 初始态由 DSL 的 `sort-by: "value"` / `sort-order: "asc"` 决定（未过滤 = 全量 24 行）。
+        self.proxy_status = "源 24 条 · 按 value 升序（写在 DSL 上）· 未过滤".to_string();
+
         // M15·B2 拖拽重排演示数据：行序可拖，拖完由框架回写模型（无需应用侧 `@drop` 手写）
         for n in ["拖我换位 · Row 1", "拖我换位 · Row 2", "拖我换位 · Row 3", "拖我换位 · Row 4"] {
             self.dnd_list_data.push(AcListItem::new(n));
@@ -605,11 +645,14 @@ impl AllComponents {
         ];
 
         // Tree 演示数据（节点图标：同一层各节点可用不同图片，均取自 assets/image 下的图）
+        // `badge` 是行模板内 `Image { src: "{{badge}}" }` 的图源（M92·H52）：逐行不同图、空串那行不画。
         self.tree_data = AcTreeData::new(1, "根节点")
             .with_icon("assets/image/yingwu.png")
+            .with_badge("assets/image/m91_pill.png")
             .with_children(vec![
                 AcTreeData::new(2, "子节点 A")
                     .with_icon("assets/image/a.jpg")
+                    .with_badge("assets/image/标签.png")
                     .with_children(vec![
                         AcTreeData::new(4, "叶子 A-1").with_icon("assets/image/b.png"),
                         AcTreeData::new(5, "叶子 A-2").with_icon("assets/image/yingwu.png"),
@@ -784,6 +827,7 @@ impl AllComponents {
         self.float_visible_status = "悬浮窗：隐藏".to_string();
         self.menu_toolbar_status = "未触发".to_string();
         self.table_scroll_status = "（点下方按钮试用程序化滚动定位 API）".to_string();
+        self.table_select_status = "（表已按 DSL `selected-row: 1` 选中第 2 行，点下方按钮改选）".to_string();
         self.dnd_drop_status = "（把文件从资源管理器拖进本区域松手试试）".to_string();
         self.c2_open_status = "（把左侧树节点拖到右侧标签页试试：四缘=分屏打开）".to_string();
         self.speed_dial_status = "未触发".to_string();
@@ -1312,6 +1356,75 @@ impl AllComponents {
         global_api::with_tree_by_id("ac_tree", move |tree| tree.set_search_keyword(&kw));
     }
 
+    // ===== M31·D4 网格视图（GridView）=====
+    /// GridView 单元 `@click`：`index` 报的是**源数据下标**（与 List 在 D5 里写死的口径一致，
+    /// 将来本件接上排序/过滤代理时这个语义不变），`item_value` 就是 `grid_data[index]`。
+    /// 按下只记账、抬起才提交（与 List 同一条泵），故在网格里拖动滚动不会误触某一格。
+    #[callback]
+    async fn click_grid_item(&mut self, index: usize, _item_value: value::ItemValue<AcListItem>) {
+        debug!("[AllComponents] GridView cell {} clicked", index);
+    }
+
+    // ===== M31·D5 排序 / 过滤代理（视图映射可变，源 Vec 不动）=====
+    /// 过滤框 `@input` → 命令式驱动 `id="ac_proxy_list"` 的 List 代理：只改 `filter_text`
+    /// 进而重建那张 `RowProxy`，绑定的 `proxy_data` 一字不动；关键词清空即回全量（不是白屏）。
+    /// 回显里的「视图 N 行」取自 `effective_row_count`——与绘制/命中/滚动同一把尺，
+    /// 业务侧不必也不该再自己重算一遍匹配逻辑（两份判据迟早分叉）。
+    #[callback]
+    async fn on_ac_list_filter(&mut self, event: &Event) {
+        let kw = event.value.as_ref().and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let mut rows = 0usize;
+        global_api::with_list_by_id("ac_proxy_list", |list| {
+            list.set_filter("value", &kw);
+            rows = list.effective_row_count();
+        });
+        let total = self.proxy_data.len();
+        self.proxy_status = if kw.trim().is_empty() {
+            format!("源 {total} 条不变 · 关键词已清空 → 回到全量 {rows} 行")
+        } else {
+            format!("源 {total} 条不变 · 关键词「{kw}」命中 {rows} 行（换的是视图映射，不是数据）")
+        };
+    }
+
+    /// 「升序」/「降序」按钮：切 `sort-order` 并回显「视图首行现在是谁」。
+    /// `set_sort` 同值早退（不重建表、不清悬停），故连点同一档不会把滚动位置抹掉。
+    #[callback]
+    async fn on_ac_list_sort_asc(&mut self) {
+        self.sort_proxy_list("asc");
+    }
+
+    #[callback]
+    async fn on_ac_list_sort_desc(&mut self) {
+        self.sort_proxy_list("desc");
+    }
+
+    /// 排序动作的公共尾巴：命中后框架已自动标脏宿主 List，这里只补一行回显。
+    /// 首行文本走 `get_item_display_value(0)`（入参是**视图行号**，内部折源下标），
+    /// 与屏幕上看到的第一行严格同源。
+    fn sort_proxy_list(&mut self, order: &str) {
+        let mut head = String::new();
+        let mut rows = 0usize;
+        global_api::with_list_by_id("ac_proxy_list", |list| {
+            list.set_sort("value", order);
+            rows = list.effective_row_count();
+            head = list.get_item_display_value(0).unwrap_or_default();
+        });
+        let total = self.proxy_data.len();
+        self.proxy_status = format!(
+            "源 {total} 条不变 · 按 value {}序 · 视图 {rows} 行，首行现在是「{head}」",
+            if order == "desc" { "降" } else { "升" }
+        );
+    }
+
+    /// 代理态下点击某行：回调拿到的 `index` 是**源数据下标**，把它回灌到 `proxy_data` 上
+    /// 取出的名字，就是「屏幕上第 k 行、报出来却是源第 N 项」这条口径的现场证据。
+    #[callback]
+    async fn click_proxy_item(&mut self, index: usize, _item_value: value::ItemValue<AcListItem>) {
+        let source = self.proxy_data.get(index).map(|d| d.value.clone()).unwrap_or_default();
+        self.proxy_status = format!("点了视图里某一行 → 源下标 {index}，该条数据是「{source}」");
+        debug!("[AllComponents] proxy list clicked source index={index}");
+    }
+
     // ===== Table 自定义列：操作列按钮 @click 回调 =====
     /// 「编辑」按钮：列单元格模板内 Button 的 `@click: "on_edit_row"`。框架命中该子件后经
     /// Click 事件 value 兜底路由到此回调，携带被点击行索引与该行数据（ItemValue<AcStyledData>）。
@@ -1395,6 +1508,49 @@ impl AllComponents {
     #[callback]
     async fn on_tbl_scroll_x_reset(&mut self) {
         self.scroll_table_demo("scroll_to_offset_x(0.0) 回首列", |t| t.scroll_to_offset_x(0.0));
+    }
+
+    // ===== Table 当前行（selected-row / set_selected_row，M92·H53，advice §46 建议 1+3）=====
+    /// 执行一个选中动作并回显。与点击选中共用同一条渲染分支，故首屏与程序化改选的观感完全一致。
+    /// （`with_widget_by_id` 要的是 `FnMut`，故这里收 `FnMut` 而非 `FnOnce`。）
+    fn select_table_demo(&mut self, desc: &str, mut action: impl FnMut(&mut Table) -> Option<usize>) {
+        let mut hit_row: Option<usize> = None;
+        let hit = global_api::with_widget_by_id::<Table, _>(TABLE_SELECT_ID, |t| {
+            hit_row = action(t);
+        });
+        self.table_select_status = if !hit {
+            format!("{} → 未命中 id={} 的 Table（请确认在「表格 Table」分类页）", desc, TABLE_SELECT_ID)
+        } else if let Some(r) = hit_row {
+            format!("{} → 当前行为第 {} 行（选中底色来自 :clicked，与点击选中同一条分支）", desc, r + 1)
+        } else {
+            format!("{} → 已无选中行（:clicked 底色随之消失）", desc)
+        };
+    }
+
+    /// 「选中第 3 行」：命令式入口，越界忽略（与 `List::set_selected_index` 同语义）。
+    #[callback]
+    async fn on_tbl_select_row3(&mut self) {
+        self.select_table_demo("set_selected_row(2)", |t| {
+            t.set_selected_row(2);
+            t.selected_row
+        });
+    }
+    /// 「选中末行」：行数为 0 时同样越界忽略，不会把已有选中清掉。
+    #[callback]
+    async fn on_tbl_select_last(&mut self) {
+        self.select_table_demo("set_selected_row(末行)", |t| {
+            let last = t.get_row_count().saturating_sub(1);
+            t.set_selected_row(last);
+            t.selected_row
+        });
+    }
+    /// 「清除选中」：`clear_selected_row`，等价于 DSL 写 `selected-row: none`。
+    #[callback]
+    async fn on_tbl_select_clear(&mut self) {
+        self.select_table_demo("clear_selected_row()", |t| {
+            t.clear_selected_row();
+            t.selected_row
+        });
     }
 
     // ===== 分页表格（Pagination 组件驱动翻页，table_page.ui） =====
@@ -2807,6 +2963,153 @@ mod tests {
         assert_eq!(cb.font_size, 18.0);
         assert_eq!(cb.font_weight, "bold");
         assert_eq!(cb.color.as_deref(), Some("#f56c6c"));
+    }
+
+    // ---------- M31·D4 / D5 演示页守护（五处同步的 ⑤） ----------
+    //
+    // 与 `g3_grid_page_*` 同族：演示页是这套语义的第一手示范，改版时声明会漏、数字会漂，
+    // 而「漏一档」（比如两段网格只写了一段、委托模板掉了）在肉眼截图里几乎看不出来。
+    // 这里既钉**覆盖面**（D4 两档列数语义 + D5 三个代理属性都真写在页面上），也钉**落位关系**
+    // （把页面 DSL 直接喂给 `locate` → `create_widget`，只比页内自洽的关系量，
+    // 不抄组件金标的绝对数字——抄来的数字会随改版失效）。
+
+    /// 取 `ui/ac/list_tree` 片段，包一层 Window 后走真实布局管线，返回 (DSL 节点, 布局结果) 双树。
+    fn list_tree_page() -> (Vec<Component>, Vec<huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult>) {
+        use huiyu_gui::huiyu_gui_ui::tree::locate::locate;
+        use huiyu_gui::huiyu_gui_ui::tree::tokenizer::parse_layout;
+        let view = global_api::create_view("ui/ac/list_tree").unwrap();
+        let ui = view.get_ui_content();
+        let dsl = format!("Window {{ width: 900 height: 700 {ui} }}");
+        let comps = parse_layout(&dsl);
+        (comps.clone(), locate(&comps))
+    }
+
+    /// 并行下钻收集指定 tag 的 (声明节点, 几何结果) 对（两者按子序 1:1 对齐）。
+    fn collect_nodes<'a>(
+        nodes: &'a [Component],
+        layouts: &'a [huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult],
+        tag: &str,
+        out: &mut Vec<(&'a Component, &'a huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult)>,
+    ) {
+        for (n, l) in nodes.iter().zip(layouts.iter()) {
+            if n.tag == tag {
+                out.push((n, l));
+            }
+            collect_nodes(&n.children, &l.children, tag, out);
+        }
+    }
+
+    /// 覆盖面 + 落位：两段 GridView 都得绑数据、带委托模板，且两档列数语义与「模板高度优先」
+    /// 在走完整链路（解析 → 布局 → 建控件）后仍然成立。
+    #[test]
+    fn d4_grid_demo_page_wires_delegate_and_columns() {
+        use huiyu_gui::core::component::widget::grid_view::GridView;
+        use huiyu_gui::core::component::widget::widget_trait::create_widget;
+        let (comps, layouts) = list_tree_page();
+        let mut grids = Vec::new();
+        collect_nodes(&comps, &layouts, "GridView", &mut grids);
+        assert_eq!(grids.len(), 2, "演示页应有「固定列数」与「列数自适应」两段 GridView");
+
+        for (node, _) in &grids {
+            assert!(
+                matches!(node.attributes.get("data"), Some(AttrValue::Interpolation(f)) if f == "grid_data"),
+                "GridView 未绑 data: {{{{grid_data}}}}（改用静态 count 会让演示脱离模型）"
+            );
+            assert!(
+                node.children.iter().any(|c| c.tag == "GridItemLayout"),
+                "GridView 缺 GridItemLayout 委托模板 ⇒ 页面上会是清一色空格"
+            );
+        }
+
+        // 建控件时按 DSL 声明灌 200 格（真机上这个数来自 `data:` 绑定回填，此处等价）。
+        let measure = |node: &Component, l: &huiyu_gui::huiyu_gui_ui::tree::locate::LayoutResult| -> (usize, f32, usize) {
+            let ptr = create_widget(node, l, 1.0).expect("GridView 应被工厂创建");
+            let mut w = ptr.lock().unwrap();
+            let g = w
+                .as_any_mut()
+                .downcast_mut::<GridView>()
+                .expect("应可 downcast 回 GridView");
+            g.set_item_count(200);
+            let vr = g.visible_cells();
+            (g.column_count(), g.row_pitch(), vr.end - vr.start)
+        };
+
+        // ① 显式档：写了 `columns` 就说了算，与宽度无关；行步进 = 模板自报高 76 + cell-gap 8。
+        let fixed = grids.iter().find(|(n, _)| n.attributes.contains_key("columns")).expect("固定列数那段");
+        let (cols, pitch, walked) = measure(fixed.0, fixed.1);
+        assert_eq!(cols, 4, "`columns: 4` 应压过宽度反推");
+        assert_eq!(pitch, 84.0, "行步进应取委托模板的 height 76 + gap 8（模板高优先于 cell-height）");
+        assert!(walked < 4 * 8, "视口 220px 只该走屏上几行，实测每帧遍历 {walked} 格");
+
+        // ② 自适应档：列数由宽度反推，且「再加一列就放不下」——用实测盒宽自检，与窗口尺寸无关。
+        let auto = grids.iter().find(|(n, _)| n.attributes.contains_key("min-cell-width")).expect("自适应那段");
+        assert!(!auto.0.attributes.contains_key("columns"), "自适应那段不该再写 columns");
+        let ptr = create_widget(auto.0, auto.1, 1.0).expect("GridView 应被工厂创建");
+        let mut w = ptr.lock().unwrap();
+        let g = w.as_any_mut().downcast_mut::<GridView>().unwrap();
+        let min_w = g.min_cell_width;
+        let gap = g.cell_gap;
+        let cols = g.column_count();
+        assert!(cols >= 2, "900px 宽的页面上自适应档至少该有两列，got {cols}");
+        assert!(
+            (cols as f32) * (min_w + gap) - gap <= g.width + 0.5
+                && (cols as f32 + 1.0) * (min_w + gap) - gap > g.width,
+            "自适应列数 {cols} 与宽度 {} 不自洽（min={min_w}, gap={gap}）",
+            g.width
+        );
+        // 模板是个没写 height 的 Label ⇒ 行步进回落到 cell-height 56 + gap 6
+        assert_eq!(g.row_pitch(), 62.0, "模板未自报高度时应回落 cell-height");
+    }
+
+    /// D5：演示列表必须把 `sort-by` / `sort-order` / `filter-by` 写在 DSL 上，
+    /// 而关键词走命令式 `set_filter`（不占模型字段）⇒ 页面上不该出现 `filter-text`。
+    /// 再验一遍「代理生效时源序不动」：按 value 降序建表后，源第 0 项仍在表里、
+    /// 但它的视图行号已不是 0——这正是业务侧 @click 拿到源下标的依据。
+    #[test]
+    fn d5_proxy_demo_page_declares_sort_and_filter() {
+        use huiyu_gui::core::component::widget::list::List;
+        use huiyu_gui::core::component::widget::widget_trait::create_widget;
+        let (comps, layouts) = list_tree_page();
+        let mut lists = Vec::new();
+        collect_nodes(&comps, &layouts, "List", &mut lists);
+        let proxy = lists
+            .iter()
+            .find(|(n, _)| matches!(n.attributes.get("id"), Some(AttrValue::String(s)) if s == "ac_proxy_list"))
+            .expect("演示页缺少 id=\"ac_proxy_list\" 的 D5 代理列表");
+        for key in ["sort-by", "sort-order", "filter-by", "data"] {
+            assert!(proxy.0.attributes.contains_key(key), "D5 演示列表缺属性 {key}");
+        }
+        assert!(
+            !proxy.0.attributes.contains_key("filter-text"),
+            "过滤关键词由搜索框经 set_filter 命令式下发，不该绑成模型字段"
+        );
+
+        let ptr = create_widget(proxy.0, proxy.1, 1.0).expect("List 应被工厂创建");
+        let mut w = ptr.lock().unwrap();
+        let list = w.as_any_mut().downcast_mut::<List>().expect("应可 downcast 回 List");
+        // 与 proxy_data 同源的一组乱序文本（首项「葡萄」在升序表里必不在第 0 行）
+        let items: Vec<String> = ["葡萄", "苹果", "樱桃", "香蕉", "枇杷", "橙子"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        list.set_data(items.clone());
+        list.set_sort("value", "asc");
+        let asc_head = list.get_item_display_value(0).unwrap_or_default();
+        let view_of_first_source = list.view_index_of(0);
+        assert_ne!(asc_head, items[0], "升序后视图首行不该还是源第 0 项");
+        assert_ne!(view_of_first_source, Some(0), "源第 0 项在升序视图里已不在第 0 行");
+        assert_eq!(list.effective_row_count(), items.len(), "未过滤 ⇒ 视图行数 = 源条数");
+
+        // 过滤：清关键词必须回到全量（不是白屏），这是 D5 判据里最容易写反的一条
+        list.set_filter("value", "子");
+        let hit = list.effective_row_count();
+        assert!(hit > 0 && hit < items.len(), "「子」应筛掉一部分而非全灭/全留，got {hit}");
+        list.set_filter("value", "");
+        assert_eq!(list.effective_row_count(), items.len(), "清空关键词后必须回到全量");
+        // 源始终没被改动：数据侧仍是灌进去的那个序
+        for (i, want) in items.iter().enumerate() {
+            assert_eq!(list.get_item_display_value(list.view_index_of(i).unwrap()), Some(want.clone()), "源第 {i} 项内容应保持不变");
+        }
     }
 
     // ---------- M29·G3 网格四项增强的演示页守护（五处同步的 ⑤） ----------

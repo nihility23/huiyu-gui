@@ -63,6 +63,35 @@ impl Shape {
         }
     }
 
+    /// M29·G6（`opacity` 接线）：把整体透明度（0-255）烘焙进图元，返回新的 Shape。
+    ///
+    /// **为什么必须在此烘焙**：形态与调用位都和 [`with_clip`](Self::with_clip) 一致——两个 CPU 后端
+    /// （tiny-skia / vello_cpu）都是「先收集 Shape、flush 时才成图」，届时渲染层的 alpha 栈早已
+    /// pop 回，只在 paint 构造时读栈会读到 255。wgpu 是即时分派，同一处烘焙同样成立。
+    ///
+    /// 实现是把 alpha **折算进色标本身**（填充/描边的 `ColorStyle`；`Image` 另有独立系数），
+    /// 故三家后端的取色路径无需感知 opacity 即自然生效，13 处测试 mock 亦无需改动。
+    /// `alpha == 255` 时直接原样返回（零克隆、零取色改动），故可无条件调用。
+    pub fn with_alpha(self, alpha: u8) -> Self {
+        if alpha == 255 {
+            return self;
+        }
+        match self {
+            Shape::Arc(mut attr) => { attr.1.mul_alpha(alpha); Shape::Arc(attr) }
+            Shape::Ellipse(mut attr) => { attr.1.mul_alpha(alpha); Shape::Ellipse(attr) }
+            Shape::EllipseA(mut attr) => { attr.1.mul_alpha(alpha); Shape::EllipseA(attr) }
+            Shape::Line(mut attr) => { attr.1.mul_alpha(alpha); Shape::Line(attr) }
+            Shape::Rectangle(mut attr) => { attr.1.mul_alpha(alpha); Shape::Rectangle(attr) }
+            Shape::Triangle(mut attr) => { attr.1.mul_alpha(alpha); Shape::Triangle(attr) }
+            Shape::Circle(mut attr) => { attr.1.mul_alpha(alpha); Shape::Circle(attr) }
+            Shape::Polygon(mut attr) => { attr.1.mul_alpha(alpha); Shape::Polygon(attr) }
+            Shape::Polyline(mut attr) => { attr.1.mul_alpha(alpha); Shape::Polyline(attr) }
+            Shape::Sector(mut attr) => { attr.1.mul_alpha(alpha); Shape::Sector(attr) }
+            Shape::Text(mut attr) => { attr.1.mul_alpha(alpha); Shape::Text(attr) }
+            Shape::Image(img) => Shape::Image(img.with_alpha(alpha)),
+        }
+    }
+
     /// 将形状几何沿 (dx, dy)（逻辑像素）平移，返回新的 Shape。
     /// 用于 Canvas 在 ScrollView 中滚动时，让已烘焙的绘制内容随画布整体位移，
     /// 避免其停留在绝对坐标而与背景/边框错位、溢出到相邻区域。

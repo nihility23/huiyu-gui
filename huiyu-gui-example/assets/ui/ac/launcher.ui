@@ -664,8 +664,35 @@ Window {
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_state_machine" }
                     }
 
-                    # 透明占位格（补齐 5 列等宽）
-                    VLayout { width: 0 height: match_parent weight: 1 }
+                    # 卡片：动态装载 Loader（M27·L1-L5，运行期按 active 装载/卸载一段 .ui 片段）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #e6fffb border-radius: 10px h-align: center v-align: center
+                                Label { text: "载" font-size: 14px font-weight: bold color: #13a8a8 width: wrap_content height: wrap_content } }
+                            Label { text: "动态装载 Loader" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "active 装载/卸载片段 · source 可换源 · 边沿回调 · 失败不 panic" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_loader" }
+                    }
+
+                    # 卡片：通用透明度 opacity（M29·G6，渲染层系数 · 级联整棵子树 · 宿主内层件独立生效）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #f4f0ff border-radius: 10px h-align: center v-align: center
+                                Label { text: "透" font-size: 14px font-weight: bold color: #7c4dff width: wrap_content height: wrap_content } }
+                            Label { text: "通用透明度 opacity" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "换算尺八档 · 父链相乘级联 · 绑定/状态机/内层穿透 · 0 仍可点" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_opacity" }
+                    }
+
+                    # 行尾补位格（该行只有 4 张卡，留一格保持 5 列等宽）
                     VLayout { width: 0 height: match_parent weight: 1 }
                 }
             }

@@ -23,6 +23,35 @@ VLayout {
         Column { field: "status" title: "状态" width: 120 }
     }
 
+    # ===== 首屏选中行 + 程序化选中（M92·H53，advice §46 建议 1+3）=====
+    # `selected-row: 1` 让表一出现就把第 2 行当当前行；选中底色取自 `:clicked { background-color }`
+    # （不写则回退主题 list_item_bg_selected）。命令式 `set_selected_row(i)` 与鼠标点击走的是
+    # **同一条渲染分支**，所以首屏选中的行天然有底色，业务不必再自己在行上铺一张选中条。
+    # 也可写 `selected-row: {{current_row}}` 让当前行跟随模型（运行期经 `Widget::set_attr` 回填）。
+    # 越界下标（如数据还没推下来的构建期）不画任何底色、也不丢意图：行集到位后自动亮起。
+    Label { text: "首屏选中行 + 程序化选中（selected-row / set_selected_row，与点击同一条渲染分支）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
+    Table {
+        id: "ac_selected_table"
+        width: match_parent
+        height: 200px
+        data: {{table_data}}
+        selected-row: 1
+        border-width: 1
+        border-color: #e4e7ed
+        column-line: true
+        :clicked { background-color: #ecf5ff; }
+        Column { field: "name" title: "姓名（首屏即选中第 2 行）" width: 150 }
+        Column { field: "age" title: "年龄" width: 90 }
+        Column { field: "city" title: "城市" width: 120 }
+        Column { field: "status" title: "状态" width: 120 }
+    }
+    HLayout { width: match_parent height: wrap_content space: 10px
+        Button { text: "选中第 3 行" width: 110px height: 34px font-size: 13px @click: "on_tbl_select_row3" }
+        Button { text: "选中末行" width: 100px height: 34px font-size: 13px @click: "on_tbl_select_last" }
+        Button { text: "清除选中" width: 100px height: 34px font-size: 13px @click: "on_tbl_select_clear" }
+    }
+    Label { text: {{table_select_status}} font-size: 14px color: #409eff width: match_parent height: 26px }
+
     Label { text: "分隔线样式（竖向列分隔线 + 自定义横线颜色）" font-size: 22px font-weight: bold color: #1f2329 width: match_parent height: 34px }
     // 默认仅有横向行分隔线（row-line 默认 true，column-line 默认 false）。
     // column-line: true 开启竖向列分隔线；两者的颜色与宽度均可各自配置（row-line-color / row-line-width / column-line-color / column-line-width）。

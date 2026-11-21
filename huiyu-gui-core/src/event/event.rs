@@ -685,6 +685,29 @@ pub enum UiMessage {
         token: u64,
         skip_data_sync: bool,
     },
+    /// M27·L3 动态片段装载结果的回投（`Loader` 专用，与 [`UiMessage::TaskDone`] 同一条铁律）。
+    ///
+    /// 为什么必须走 UiMessage 而不是在后台段直接改组件树：读片段字节跑在 `spawn_blocking`
+    /// 线程上，而「挂载」要动 `ViewInfo.components` + 整树重建 + 重排，其中
+    /// `WidgetFactory::build_widgets_for_view_sync` 会 `try_lock` 视图的 `view_ref` 回注
+    /// 运行期态——非 UI 线程既拿不到 guard、也不该去碰同步 `RwLock` 之外的一切视图状态。
+    /// `View` 非 `Send` 这条老约束同样适用。
+    ///
+    /// 载荷为什么只带 `Vec<Component>` 而不带任何视图句柄：DSL 树是全仓唯一
+    /// `Clone + Debug + Send` 的「界面片段」表示，装箱成 `Box<dyn Any>` 就会失去 Debug
+    /// （`perf|pump.lag` 的 `msg=` 维度要靠它）。
+    ///
+    /// - `view_id` / `loader_id`：回投目标（发起时的视图 + 那个 `Loader` 节点的组件 id）
+    /// - `source`：发起时已解析出的片段路径（到达时据此判「换源了没有、还在不在期待」）
+    /// - `nodes`：`Some` = 读取并解析成功、可直接挂载的子树；`None` = 失败，保留占位盒
+    /// - `error`：失败原因原文（仅 `None` 时有值，进一次去重告警）
+    LoaderLoaded {
+        view_id: u64,
+        loader_id: u64,
+        source: String,
+        nodes: Option<Vec<huiyu_gui_ui::tree::tokenizer::Component>>,
+        error: Option<String>,
+    },
 }
 
 impl UiMessage {
@@ -716,6 +739,7 @@ impl UiMessage {
             UiMessage::SyncViewData { .. } => "SyncViewData",
             UiMessage::TaskDone { .. } => "TaskDone",
             UiMessage::TaskCancelled { .. } => "TaskCancelled",
+            UiMessage::LoaderLoaded { .. } => "LoaderLoaded",
         }
     }
 }

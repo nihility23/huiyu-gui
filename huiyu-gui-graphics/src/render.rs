@@ -261,6 +261,35 @@ pub trait Render: Send + Sync {
         None
     }
 
+    // ===== M29·G6 组件级透明度（DSL 通用属性 `opacity`）=====
+    //
+    // 为什么挂在 Render 而不是 Widget：全仓 73 处 `impl Widget` + 356 处 `Self { }` 构造字面量，
+    // 「逐组件加 alpha 字段并覆写一对访问器」的成本与回归面高到不可行；更硬的一条是**脏渲染路径**
+    // （`render_dirty_widgets` / `render_dirty_widgets_only`）手里只有 widget id、拿不到 Component，
+    // 无论字段放在组件还是 LayoutResult 上都喂不进那条路径。
+    // 于是改为「调用方压栈 → 后端在 `draw_shape` 里把 alpha 烘焙进图元」——与 clip 完全同构
+    // （`push_clip` + `Shape::with_clip`），差别只在 alpha 折算进色标后连 paint 构造都不用改。
+    //
+    // **压入的是「自身声明值」，栈内存的是「与父链乘算后的生效值」**（见 [`AlphaStack::push`]）：
+    // 于是配对不需要判等、可以无条件下推底收（255 压进去出来的还是父级值），调用点写成
+    // `push_alpha(own)` … `pop_alpha()` 两句即可，既不必持有 render 借用，也不会因漏判把
+    // 父链系数意外重置。
+    //
+    // 默认实现全为 no-op / 255：15 处测试 mock 与暂不支持的后端保持既有行为（恒不透明）。
+    // 覆写者须用 [`AlphaStack`]，以免三份栈实现各自漂移。
+    /// 压入一层**自身声明**的透明度系数（0-255，255 = 不透明）。栈内自动与父链生效值相乘，
+    /// 故嵌套时读到的 [`current_alpha`](Self::current_alpha) 即「父 × 子」的累积值（CSS opacity 口径）。
+    /// 与 [`pop_alpha`](Self::pop_alpha) 严格配对；支持无条件配对调用（传 255 时等价于什么都没发生）。
+    fn push_alpha(&mut self, _alpha: u8) {}
+
+    /// 弹出一层透明度系数，恢复父级状态。
+    fn pop_alpha(&mut self) {}
+
+    /// 当前生效的透明度系数（= 父链 × 本层声明，空栈 255）。后端在 `draw_shape` 里读它并烘焙进图元。
+    fn current_alpha(&self) -> u8 {
+        255
+    }
+
     /// 返回自身引用的 Any 类型，用于向下转型
     fn as_any(&self) -> &dyn std::any::Any;
 
@@ -341,6 +370,72 @@ pub trait Render: Send + Sync {
     ) -> Option<StaticBitmap> {
         None
     }
+}
+
+/// M29·G6：渲染层透明度栈（三家后端共用的唯一实现）。
+///
+/// 与 clip 栈的差别：clip 需要几何求交、各后端持有形态各异；alpha 只做「压入/读栈顶/相乘」，
+/// 故统一收在这个小结构里——后端持有一个字段、三个方法各一行转发即可，避免三份实现各自漂移
+/// （历史上 clip 栈的两份实现就因边界处理不同产生过后端间呈现差异）。
+#[derive(Default)]
+pub struct AlphaStack {
+    stack: Vec<u8>,
+}
+
+impl AlphaStack {
+    /// 压入一层**自身声明**系数：栈内存的是与父链乘算后的**生效值**，故 [`top`](Self::top) 可直接
+    /// 被后端烘焙进图元，调用方无需自己乘。传 255 ⇒ 压入的值等于父级值（恒等，零行为变化）。
+    pub fn push(&mut self, alpha: u8) {
+        let effective = blend_alpha(self.top(), alpha);
+        self.stack.push(effective);
+    }
+
+    /// 弹出一层（空栈时静默，容忍上层偶发的不配对）。
+    pub fn pop(&mut self) {
+        self.stack.pop();
+    }
+
+    /// 栈顶生效系数；空栈为 255（不透明）。
+    pub fn top(&self) -> u8 {
+        *self.stack.last().unwrap_or(&255)
+    }
+
+    /// 帧首清空：防「渲染中途 panic / 提前 return」漏 pop 后把系数带进下一帧。
+    ///
+    /// ⚠ **当前三家后端都未接入本方法**（无调用点）：所有站点的 push/pop 严格配对——主递归把 push
+    /// 挪在全部 `continue` 之后、末尾统一 pop，宿主内层件走 [`render_child_in_alpha`]，闭包形态走
+    /// [`with_alpha`]，三处都不存在漏弹路径。故此处只留作 panic 兜底的接入点，后端若要在帧首
+    /// 收口（如 `clear` / `resize` 内）直接调用即可，无需另造第二份复位逻辑。
+    pub fn reset(&mut self) {
+        self.stack.clear();
+    }
+
+    /// 当前深度（供后端断言与调试）。
+    pub fn depth(&self) -> usize {
+        self.stack.len()
+    }
+}
+
+/// 两个系数的相乘折算（0-255 域，四舍五入）：任一方的 255 走恒等短路，避免每帧整数除法。
+pub fn blend_alpha(base: u8, own: u8) -> u8 {
+    if own == 255 {
+        return base;
+    }
+    if base == 255 {
+        return own;
+    }
+    ((base as u32 * own as u32 + 127) / 255) as u8
+}
+
+/// 以「组件自身声明的 `opacity`」为作用域执行 `draw`：内部完成乘算压栈与弹出，调用方**不必**
+/// 手写配对，也不存在「中途 return 漏 pop」这一类泄漏（pop 在闭包返回后无条件执行）。
+///
+/// 站点体量大、或体内有 `continue`/提前 return 而无法收进闭包时，改用配对的
+/// [`Render::push_alpha`] / [`Render::pop_alpha`] 两句 —— 语义完全相同，只是配对责任回到调用方。
+pub fn with_alpha(render: &mut dyn Render, own: u8, draw: impl FnOnce(&mut dyn Render)) {
+    render.push_alpha(own);
+    draw(render);
+    render.pop_alpha();
 }
 
 /// 呈现表面抽象：把「渲染帧 → 屏幕」的提交从具体后端实现中解耦。
@@ -624,5 +719,80 @@ mod page_adapt_tests {
         assert_eq!(band_plan(1, 1080), None);
         // 画布太矮同样切不出两条够高的带
         assert_eq!(band_plan(4, 120), None);
+    }
+}
+
+/// M29·G6：渲染层透明度栈的常驻金标。
+///
+/// 三条后端各持有一个 [`AlphaStack`] 字段并三行转发，**语义只在这里定义一次**。
+/// 这几条钉住的是最容易各自漂移的三点：嵌套乘算的基准、255 的恒等短路、以及
+/// 「无条件配对」是否真的安全（调用点大量写成 `push_alpha(own)` … `pop_alpha()`，
+/// 一旦 255 不再是恒等，漏判的地方就会把父链系数意外重置成不透明）。
+#[cfg(test)]
+mod alpha_stack_tests {
+    use super::*;
+
+    /// 栈内存「父链 × 自身」的生效值：嵌套时调用方不必、也不该自己再乘一遍。
+    #[test]
+    fn nested_push_multiplies_against_the_parent_chain() {
+        let mut s = AlphaStack::default();
+        assert_eq!(s.top(), 255, "空栈恒不透明");
+        s.push(204); // 0.8
+        assert_eq!(s.top(), 204);
+        s.push(128); // 0.5 × 0.8 ⇒ 0.4（102.9 → 102）
+        assert_eq!(s.top(), 102);
+        s.pop();
+        assert_eq!(s.top(), 204, "弹出后必须精确回到父级值");
+        s.pop();
+        assert_eq!(s.top(), 255);
+        assert_eq!(s.depth(), 0);
+    }
+
+    /// 255 是恒等元 ⇒ 未声明 `opacity` 的件也能无条件下推底收（配对无须判等）。
+    #[test]
+    fn identity_alpha_is_a_no_op_so_pairing_can_be_unconditional() {
+        let mut s = AlphaStack::default();
+        s.push(255);
+        assert_eq!(s.top(), 255);
+        s.pop();
+
+        s.push(128);
+        s.push(255);
+        assert_eq!(s.top(), 128, "恒等层不得改变父链生效值");
+        s.pop();
+        assert_eq!(s.top(), 128, "恒等层的弹出同样不该动父链");
+        s.pop();
+
+        // 多余的 pop 只容忍、不崩、不把已生效的父链系数抹掉
+        s.push(64);
+        s.pop();
+        s.pop();
+        assert_eq!(s.top(), 255);
+    }
+
+    /// 全透是一次性的：链上任何一层为 0 ⇒ 后代再怎么不透明也是 0；`reset` 挡住跨帧泄漏。
+    #[test]
+    fn zero_sticks_down_the_chain_and_reset_bounds_the_scope() {
+        let mut s = AlphaStack::default();
+        s.push(0);
+        s.push(255);
+        s.push(200);
+        assert_eq!(s.top(), 0, "父链已全透，子层不该把它「洗白」");
+        s.reset();
+        assert_eq!(s.top(), 255, "帧首 reset 后不得把上一帧系数带进本帧");
+        assert_eq!(s.depth(), 0);
+    }
+
+    /// [`blend_alpha`] 的取整与短路（后端与栈共用这唯一算式）。
+    #[test]
+    fn blend_alpha_rounds_half_up_and_short_circuits_identities() {
+        assert_eq!(blend_alpha(255, 128), 128);
+        assert_eq!(blend_alpha(128, 255), 128);
+        assert_eq!(blend_alpha(255, 255), 255);
+        assert_eq!(blend_alpha(0, 128), 0);
+        assert_eq!(blend_alpha(128, 128), 64); // (16384+127)/255 = 64.74
+        assert_eq!(blend_alpha(204, 128), 102); // 0.8×0.5
+        assert_eq!(blend_alpha(1, 1), 0, "极小值乘算塌到 0 是既定口径（如实钉住，非缺陷）");
+        assert_eq!(blend_alpha(255, 0), 0);
     }
 }

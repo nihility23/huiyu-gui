@@ -1,0 +1,225 @@
+# 通用透明度 opacity 演示页（M29·G6，五处同步的 ⑤）
+#
+# opacity **不是控件字段**，而是渲染层作用域：声明值折成一个 0..255 系数写进进程级唯一真源
+# （widget_trait::ALPHA_OWN，键 = DSL 节点 id），后端在 draw_shape 里烘焙进图元色标。
+# 控件对象上没有 alpha 字段，set_attr("opacity", …) 对任何组件都是空操作 —— 刻意如此：
+# 控件侧再接一遍就会与渲染层的系数相乘两次（双暗）。
+#
+# 六个分区对着口径逐条走：
+#   ① 取值形态 —— 同一把换算尺（分数 / 字节 / 百分号 / 字符串 / 越界钳位 / 不可解析折 255）。
+#   ② 级联     —— 父链逐级相乘（父 0.5 套子 0.5 ⇒ 更淡；父不写套子 0.5 ⇒ 与直接 0.5 同值）。
+#   ③ 绑定档   —— opacity: {{dim}} 由 Slider 驱动（is_layout_attr 已含 opacity ⇒ 终值烘回组件树）。
+#   ④ 状态机腿 —— VisualState 覆盖 opacity + VisualStateTransition 补间（顶层注册件）。
+#   ⑤ 宿主内层件独立生效 —— Tab 页 / Badge 包裹件 / Splitter 面板里的内层件各吃自己的系数。
+#   ⑥ 与 hidden 的根本区别 —— opacity: 0 仍占布局、仍可点；hidden 不建件、不占位。
+#
+# 「顶层 vs 内层」的肉眼对照：控制条（④ 那条状态宿主也一样）在 ScrollView **之外**，是顶层注册件；
+# 演示区整体嵌在 ScrollView 的内容子树里，那里的件都不进主注册表，靠宿主经统一入口
+# render_child_in_alpha 逐件压弹 —— 两处同一条声明必须淡得一样，才算「全量覆盖」。
+#
+# 系数作用域与四条写入腿的硬判据由三批金标常驻钉住（换算尺在 ui/locate、作用域在 graphics、
+# 四条腿在 core），见文档 container.md「opacity」节的 🧪 名单。本页只做**覆盖面**校验。
+# 根为 VLayout（非 Window），原地进入/返回。模型见 view/opacity.rs。
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    # ===== 顶部栏：返回 + 标题 =====
+    HLayout {
+        width: match_parent
+        height: 60px
+        space: 14px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: wrap_content
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "透明度 opacity · 渲染层系数（级联整棵子树 · 宿主内层件独立生效）" font-size: 17px font-weight: bold color: #1f2329 width: wrap_content height: wrap_content }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== 控制条：顶层件对照 + ③ 绑定档驱动 =====
+    # 这一行的件都在 ScrollView 之外 ⇒ 顶层注册件：左侧两枚同色块，一枚声明 opacity: 0.35、一枚不写，
+    # 与演示区 ① 里的内层件互为对照（同一个系数，两处观感必须一致）。
+    HLayout {
+        width: match_parent
+        height: 56px
+        space: 12px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Label { text: "顶层件 · 0.35" opacity: 0.35 font-size: 13px font-weight: bold color: #ffffff background-color: #303133 width: 112px height: 32px h-align: center v-align: center border-radius: 6px }
+        Label { text: "顶层件 · 未写" font-size: 13px font-weight: bold color: #ffffff background-color: #303133 width: 112px height: 32px h-align: center v-align: center border-radius: 6px }
+        Button { text: "④ 切换 dim 态" width: 108px height: 32px font-size: 14px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px :hover { background-color: #66b1ff } @click: "toggle_state" }
+        Label { text: "③ dim" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Slider { id: op_dim min: 0 max: 255 value: 128 step: 1 orientation: "horizontal" show-value: false width: 180px height: 32px @input: "on_dim_input" }
+        Label { text: `dim = {{dim}} · {{dim_hint}}` font-size: 12px color: #909399 width: 0 height: wrap_content weight: 1 multiline: true }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    # ===== ④ 状态机那条腿的宿主（顶层注册件，放在 ScrollView 之外）=====
+    # VisualState 覆盖块里的 opacity 经 reconcile_states → set_widget_attr 的 opacity 拦截臂落到同一张表；
+    # 同一条 VisualStateTransition 给 opacity 起 400ms 补间 ⇒ 淡出是连续的，不是瞬间跳档。
+    VLayout {
+        id: op_state_host
+        width: match_parent
+        height: 46px
+        space: 0
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ecf5ff
+        VisualState {
+            name: "dim"
+            when: {{dim_on}}
+            opacity: 0.25
+            background-color: #fef0f0
+        }
+        VisualStateTransition { property: "opacity" duration: 400 easing: "ease-in-out" }
+        Label { text: `④ VisualState 覆盖 opacity: 0.25 + Transition 400ms 补间（dim_on = {{dim_on}}）：整条连背景一起淡，回基态即复位` font-size: 12px color: #303133 width: match_parent height: wrap_content multiline: true }
+    }
+
+    # ===== 演示区：以下全部位于 ScrollView 的内容子树 ⇒ 都是「宿主内层件」=====
+    ScrollView {
+        width: match_parent
+        height: 0
+        weight: 1
+        space: 0
+        background-color: #f0f2f5
+
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 12px
+            padding: 24px
+
+            # —— ① 取值形态：一把换算尺 ——
+            VLayout {
+                width: match_parent height: wrap_content space: 8px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "① 取值形态（同一把尺：locate::normalize_alpha）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                Label { text: "色块底色逐字相同，只有 opacity 的写法不同 ⇒ 深浅按系数排开即是尺正确。注意 128 / 300 两块同淡（>1 走字节档、越界钳到不透明），abc 与未写同淡（静态不可解析折 255 = 等价没写）。" font-size: 12px color: #606266 width: match_parent height: wrap_content multiline: true }
+                HLayout { width: match_parent height: wrap_content space: 8px flex-wrap: true line-spacing: 8px
+                    Label { text: "未写" font-size: 12px color: #ffffff background-color: #303133 width: 104px height: 40px h-align: center v-align: center border-radius: 6px }
+                    Label { text: "0.5 ⇒ 128" opacity: 0.5 font-size: 12px color: #ffffff background-color: #303133 width: 104px height: 40px h-align: center v-align: center border-radius: 6px }
+                    Label { text: "50% ⇒ 128" opacity: 50% font-size: 12px color: #ffffff background-color: #303133 width: 104px height: 40px h-align: center v-align: center border-radius: 6px }
+                    Label { text: "「50%」⇒ 128" opacity: "50%" font-size: 12px color: #ffffff background-color: #303133 width: 104px height: 40px h-align: center v-align: center border-radius: 6px }
+                    Label { text: "「0.35」⇒ 89" opacity: "0.35" font-size: 12px color: #ffffff background-color: #303133 width: 104px height: 40px h-align: center v-align: center border-radius: 6px }
+                    Label { text: "128 ⇒ 128" opacity: 128 font-size: 12px color: #ffffff background-color: #303133 width: 104px height: 40px h-align: center v-align: center border-radius: 6px }
+                    Label { text: "300 ⇒ 255" opacity: 300 font-size: 12px color: #ffffff background-color: #303133 width: 104px height: 40px h-align: center v-align: center border-radius: 6px }
+                    Label { text: "-1 ⇒ 0" opacity: -1 font-size: 12px color: #ffffff background-color: #303133 width: 104px height: 40px h-align: center v-align: center border-radius: 6px }
+                    Label { text: "abc ⇒ 255" opacity: "abc" font-size: 12px color: #ffffff background-color: #303133 width: 104px height: 40px h-align: center v-align: center border-radius: 6px }
+                }
+            }
+
+            # —— ② 级联：父链逐级相乘 ——
+            VLayout {
+                width: match_parent height: wrap_content space: 8px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "② 级联（blend_alpha：255 双向恒等短路，其余逐级相乘）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                HLayout { width: match_parent height: wrap_content space: 12px v-align: top
+                    # 左块：父 0.8 套子 0.5 ⇒ 子生效 0.4（比右块的直接 0.4 更淡于父、与同系数子件同淡）
+                    VLayout { width: 220px height: wrap_content space: 6px padding: 10px opacity: 0.8 background-color: #409EFF border-radius: 8px
+                        Label { text: "父 0.8" font-size: 12px color: #ffffff width: match_parent height: wrap_content }
+                        Label { text: "子 0.5 ⇒ 生效 0.4" opacity: 0.5 font-size: 12px color: #ffffff background-color: #303133 width: match_parent height: 34px h-align: center v-align: center border-radius: 6px }
+                    }
+                    # 右块：父不写（255）套子 0.5 ⇒ 与「直接 0.5」逐位同值，255 层不产生任何额外乘法
+                    VLayout { width: 220px height: wrap_content space: 6px padding: 10px background-color: #409EFF border-radius: 8px
+                        Label { text: "父未写（255）" font-size: 12px color: #ffffff width: match_parent height: wrap_content }
+                        Label { text: "子 0.5 ⇒ 生效 0.5" opacity: 0.5 font-size: 12px color: #ffffff background-color: #303133 width: match_parent height: 34px h-align: center v-align: center border-radius: 6px }
+                    }
+                    Label { text: "对照：与 ① 里「0.5 ⇒ 128」那块同淡即正确 —— 255 的父级是恒等透传，不会额外抹一层。写在容器上的系数覆盖它**整棵子树**（含文本与背景）。" font-size: 12px color: #606266 width: 0 height: wrap_content weight: 1 multiline: true }
+                }
+            }
+
+            # —— ③ 绑定档：opacity 跟着字段走 ——
+            VLayout {
+                width: match_parent height: wrap_content space: 8px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "③ 绑定档 —— opacity 绑 dim 字段，上方 Slider 直接驱动（拖动即生效）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                Label { text: "opacity 已在 is_layout_attr 表内 ⇒ 绑定终值由 substitute_layout_attrs 烘回组件树，再经同一张表折算；拖动落在内层件上，走的是穿透口 set_inner_attr_penetrating（宿主自己的系数不受影响）。dim 拖到 1 以内按分数档理解 ⇒ 会跳回不透明，那是换算尺的既定分档，不是抖动。" font-size: 12px color: #606266 width: match_parent height: wrap_content multiline: true }
+                HLayout { width: match_parent height: wrap_content space: 12px v-align: center
+                    Label { text: "内层件 · 绑 dim" opacity: {{dim}} font-size: 13px font-weight: bold color: #ffffff background-color: #E6A23C width: 160px height: 44px h-align: center v-align: center border-radius: 6px }
+                    Label { text: "不绑定的对照块" font-size: 13px font-weight: bold color: #ffffff background-color: #E6A23C width: 160px height: 44px h-align: center v-align: center border-radius: 6px }
+                }
+            }
+
+            # —— ⑤ 宿主内层件独立生效（七类宿主里挑三类的现场）——
+            VLayout {
+                width: match_parent height: wrap_content space: 8px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "⑤ 宿主内层件各自独立生效（Tab 页 / Badge 包裹件 / Splitter 面板）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                Label { text: "这三处的子件都不进主注册表，淡只由宿主经统一入口 render_child_in_alpha 逐件压弹：每个内层件吃**自己的**声明值，再与宿主已压入的系数相乘 ⇒ 「宿主淡 + 页内某件单独更淡」同时成立，不存在「只有顶层能隐」的半截语义。" font-size: 12px color: #606266 width: match_parent height: wrap_content multiline: true }
+                Tab { width: match_parent height: 120px tab-height: 30
+                    TabPage { title: "页内件独立淡"
+                        HLayout { width: match_parent height: wrap_content space: 12px v-align: center padding: 10px
+                            Label { text: "本页 0.3" opacity: 0.3 font-size: 13px color: #ffffff background-color: #7c4dff width: 140px height: 40px h-align: center v-align: center border-radius: 6px }
+                            Label { text: "同页对照（未写）" font-size: 13px color: #ffffff background-color: #7c4dff width: 140px height: 40px h-align: center v-align: center border-radius: 6px }
+                        }
+                    }
+                    TabPage { title: "另一页" Label { text: "切页只换渲染，不改变任何系数" font-size: 13px color: #606266 width: wrap_content height: wrap_content padding: 10px } }
+                }
+                HLayout { width: match_parent height: wrap_content space: 28px v-align: center padding-top: 4px
+                    Badge { width: 96px height: 36px value: "5" type: primary
+                        Label { text: "包裹件内 0.35" opacity: 0.35 font-size: 12px color: #ffffff background-color: #303133 width: match_parent height: match_parent h-align: center v-align: center }
+                    }
+                    Badge { width: 96px height: 36px value: "5" type: success
+                        Label { text: "包裹件对照" font-size: 12px color: #ffffff background-color: #303133 width: match_parent height: match_parent h-align: center v-align: center }
+                    }
+                    Label { text: "Badge 的标记本体不受影响 —— 系数只落在被包裹的那件上。" font-size: 12px color: #909399 width: 0 height: wrap_content weight: 1 multiline: true }
+                }
+                Splitter { width: match_parent height: 104px direction: horizontal ratio: 0.5 min-ratio: 0.25 max-ratio: 0.75
+                    SplitterPanel {
+                        Label { text: "面板 A · 0.4" opacity: 0.4 font-size: 13px color: #ffffff background-color: #13a8a8 width: match_parent height: match_parent h-align: center v-align: center }
+                    }
+                    SplitterPanel {
+                        Label { text: "面板 B · 未写" font-size: 13px color: #ffffff background-color: #13a8a8 width: match_parent height: match_parent h-align: center v-align: center }
+                    }
+                }
+            }
+
+            # —— ⑥ opacity: 0 仍可点，hidden 才是「这次不要这块」——
+            VLayout {
+                width: match_parent height: wrap_content space: 8px padding: 12px
+                background-color: #ffffff border: 1px solid #dcdfe6 border-radius: 10px
+                Label { text: "⑥ 与 hidden 的根本区别：透明件仍占布局、仍可交互" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
+                HLayout { width: match_parent height: wrap_content space: 12px v-align: center
+                    Button { text: "看不见但我还在" opacity: 0 width: 140px height: 36px font-size: 14px color: #ffffff background-color: #f56c6c border-width: 0 border-radius: 6px @click: "click_zero" }
+                    Label { text: `↑ 那块位置上的按钮（opacity: 0，肉眼看不见）仍可点：命中测试与焦点判定都不看系数。已点 {{hit_count}} 次` font-size: 12px color: #606266 width: 0 height: wrap_content weight: 1 multiline: true }
+                }
+                HLayout { width: match_parent height: wrap_content space: 12px v-align: center
+                    Button { text: "我是 hidden（不占位）" hidden: true width: 140px height: 36px }
+                    Label { text: "同一行里那枚 hidden 按钮：不建件、不占位、不占 gap ⇒ 位置直接被兄弟补走。想要「这次不要这一块」用 hidden，想「留着位置、留着交互、只是淡掉」用 opacity。" font-size: 12px color: #606266 width: 0 height: wrap_content weight: 1 multiline: true }
+                }
+            }
+        }
+    }
+
+    # ===== 底部状态栏 =====
+    HLayout {
+        width: match_parent
+        height: 48px
+        space: 12px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        border-top: 1px solid #e4e7ed
+        Label { text: "状态：" font-size: 13px color: #606266 width: wrap_content height: wrap_content }
+        Label { text: {{status}} font-size: 14px color: #409EFF width: 0 weight: 1 height: wrap_content }
+    }
+}

@@ -42,6 +42,10 @@ fn configure(_app: &mut Application) {
     // M22·B 通道自定义组件注册（应用装配期、启动页解析前，一次注册全局可达）：
     // Gauge 工厂 + 属性元数据声明（后者供 catalog 第二来源/设计器目录），见 view/custom_component.rs。
     view::custom_component::register();
+    // M27·L1 演示片段登记：Loader 在**运行期**按 `source` 读 `.ui` 片段，而 `build.rs` 的内嵌
+    // 白名单有意排除 `.ui`（视图 DSL 由 `#[view]` 宏单独烤入）⇒ Web/Android 无运行期文件系统可读。
+    // 这里把示例的三份片段按 DSL 里逐字相同的路径键烘进动态资源表，四端取到同一份字节。
+    view::loader::register_fragments();
 
     set_theme_by_type(ThemeType::Light);
 

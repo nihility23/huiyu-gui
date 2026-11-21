@@ -108,7 +108,7 @@ const CJK_FAMILY_CANDIDATES: [&str; 12] = [
 ///
 /// 用 `Arc` 的地址做键是安全的：缓存值同时持有该 `Arc` 的强引用，源 `Vec` 在条目存活期间
 /// 不会被释放，因此地址不可能被别的图像复用。
-type ImageCacheKey = (usize, u32, u32, bool);
+type ImageCacheKey = (usize, u32, u32, bool, u8);
 
 /// 已排版文本缓存的键：`(内容, 字号 bits, 字重, 样式, 族名, 最大宽度)`。
 ///
@@ -275,6 +275,10 @@ pub struct VelloCpuRender {
     pending: Mutex<PendingScene>,
     /// 裁剪栈，存逻辑像素 `(x, y, w, h)`；生效裁剪是各层交集
     clip_stack: RwLock<Vec<(f32, f32, f32, f32)>>,
+    /// M29·G6（`opacity`）：透明度栈。与 [`clip_stack`](Self::clip_stack) 同因——图元一经
+    /// `draw_shape` 登记就要带上完整语义（提交期 `flush_scene` 才编码，届时栈已 pop 回），
+    /// 故 alpha 在此处烘焙进图元。只需 `&mut self` 压弹，无需 `RwLock`。
+    alpha_stack: huiyu_gui_graphics::render::AlphaStack,
     /// `save_background` 保存的像素快照（预乘 RGBA8）
     saved_background: Mutex<Option<Vec<u8>>>,
     /// 本帧登记的脏矩形（物理像素）
@@ -384,6 +388,7 @@ impl VelloCpuRender {
                 pixmap: Pixmap::new(sw, sh),
             }),
             clip_stack: RwLock::new(Vec::new()),
+            alpha_stack: huiyu_gui_graphics::render::AlphaStack::default(),
             pending: Mutex::new(PendingScene::new()),
             saved_background: Mutex::new(None),
             damage: Mutex::new(Vec::new()),
@@ -1189,6 +1194,9 @@ impl VelloCpuRender {
             img.width,
             img.height,
             img.premultiplied,
+            // M29·G6（`opacity`）：系数入键——同一张图在 opacity=128 与 opacity=255 下
+            // 是两张不同的预乘位图，共用缓存会互相污染（255 时恒为原图，与改造前同一路径）。
+            img.alpha,
         );
         if let Ok(cache) = self.image_cache.lock() {
             if let Some((_, pixmap)) = cache.get(&key) {
@@ -1204,7 +1212,18 @@ impl VelloCpuRender {
             },
             true,
         );
-        let pixmap = Arc::new(Pixmap::from_parts((*img.data).clone(), w, h, metadata));
+        let mut pixmap = Pixmap::from_parts((*img.data).clone(), w, h, metadata);
+        if img.alpha != 255 {
+            // `from_parts` 出的像素已是**预乘**格式 ⇒ 四通道整体乘 k 恰等于「对该图施加
+            // 不透明度 k」，与 tiny-skia 用 Pattern opacity 的结果同一数学口径。
+            let k = img.alpha as f32 / 255.0;
+            for px in pixmap.data_as_u8_slice_mut().chunks_exact_mut(4) {
+                for ch in px.iter_mut() {
+                    *ch = (*ch as f32 * k + 0.5) as u8;
+                }
+            }
+        }
+        let pixmap = Arc::new(pixmap);
         if let Ok(mut cache) = self.image_cache.lock() {
             if cache.len() >= IMAGE_CACHE_CAP {
                 cache.clear();
@@ -1796,6 +1815,12 @@ impl Render for VelloCpuRender {
             }
             shape = shape.with_clip(Rect::new(cx, cy, cw, ch));
         }
+        // M29·G6（`opacity`）：与 clip 同一处烘焙（提交期才编码，届时栈已 pop 回）。
+        // 折算只改色标 alpha，故 `paint_for` / 文本取色 / 图像缓存三处均自然生效。
+        let alpha = self.alpha_stack.top();
+        if alpha != 255 {
+            shape = shape.with_alpha(alpha);
+        }
         self.draw_one(shape);
     }
 
@@ -2244,6 +2269,19 @@ impl Render for VelloCpuRender {
 
     fn current_clip(&self) -> Option<(f32, f32, f32, f32)> {
         self.clip_intersection()
+    }
+
+    // ===== M29·G6（`opacity`）：透明度栈转发（栈本体实现见 `AlphaStack`，三家共用）=====
+    fn push_alpha(&mut self, alpha: u8) {
+        self.alpha_stack.push(alpha);
+    }
+
+    fn pop_alpha(&mut self) {
+        self.alpha_stack.pop();
+    }
+
+    fn current_alpha(&self) -> u8 {
+        self.alpha_stack.top()
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

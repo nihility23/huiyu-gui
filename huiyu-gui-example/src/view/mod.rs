@@ -36,6 +36,12 @@ pub mod layout_justify;
 pub mod flex_wrap;
 // M29·G4 叠放 StackLayout 实机页（current 只渲染当前页的懒渲染 + 绑定/静态两档，五处同步的 ⑤）
 pub mod stack_layout;
+// M29·G6 通用透明度实机页（换算尺八档 + 级联 + 绑定/状态机/动画三条写入腿 + 宿主内层件独立生效
+// + 与 hidden 的对照；顶层件与 ScrollView 内层件互为肉眼对照，五处同步的 ⑤）
+pub mod opacity;
+// M27 动态装载 Loader 实机页（运行期按 active 装载/卸载 .ui 片段：静态/绑定/换源/失败/占位/同源两处
+// 六档 + on-loaded/on-unloaded 边沿计数，五处同步的 ⑤；片段见 assets/ui/part/loader_*.ui）
+pub mod loader;
 // M29·G1b 自绘容器对齐实机页（gravity/justify-content 落进 List 行模板，页面侧金标读回宿主落位，五处同步的 ⑤）
 pub mod layout_selfdraw;
 // M35·P2/P4 文本溢出与测量实机页（elide 三档 × max-lines 六件通用 + measure_text 读数，五处同步的 ⑤）
@@ -59,4 +65,11 @@ pub mod modal_window;
 pub mod modal_child;
 // M66·H26（advice §33）浮层落位实机页：单轴词 / custom / offset / 非法词告警（读数直取控件落位）
 pub mod floating_position;
+// M91 真机腿（advice §45/§47/§50）：H46 主轴 weight 比例 / H47 百分比单次求解 / H48 绑定文本兜底
+// / H49 切图缺省铺底 / H50 未登记视图点名，五段判据一次凑齐（经 --hy-start-view 直落，不进启动中心）
+pub mod m91_flow_probe;
+// M93·H54（Roadmap M31 判据 1 + M90 的 M92·H51 现场）：性能对照夹具页——100/10000 行 List +
+// 5000 叶 Tree + 2000 项 GridView 同页分五段滚动采样（结构读数取 virtual_stats()），
+// 并补 ScrollView 内多值 padding 的三处桌面夹具（经 --hy-start-view 直落，不进启动中心）
+pub mod m93_perf_probe;
 

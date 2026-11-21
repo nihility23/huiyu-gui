@@ -947,6 +947,13 @@ pub struct WidgetRegistry {
     /// 仅用于去重——同值不重复调 winit `set_ime_cursor_area`（IME / 点击链每次都可能触发上报）。
     /// 随 `clear()` 无需清（重建后首个焦点件矩形大概率变化，自然重报；即便同值也只是省一次 no-op 下发）。
     last_ime_cursor_rect: Option<(i32, i32, u32, u32)>,
+    // ============================= M29·G6 组件级透明度（DSL 通用属性 `opacity`）=============================
+    //
+    // 本注册表**不持有**透明度数据：per-id 的自身 alpha 只存在于模块级唯一真源
+    // [`set_widget_alpha_own`] / [`widget_alpha_own`]（建件点 `create_widget` seed），
+    // 理由是宿主自绘的内层子件不进主注册表、却同样要能独立透明 ⇒ 宿主拿不到 registry。
+    // 下面的方法只是「注册表才有的信息」的封装：`widget_alpha_effective` 需要父链
+    // （`widget_parents` 在本表里），其余都是转发。
 }
 
 /// M24·E1 某组件的冒泡阻断范围（`stop_propagation_config` 的值域）。
@@ -2123,6 +2130,12 @@ impl WidgetRegistry {
         // 的 view_info.components 已不含结构标签、不会重跑 collect，若在此抹除则重建后声明永久丢失。
         self.active_tweens.clear();
         self.in_high_freq_round = false;
+        // M29·G6：透明度**故意不在此清**。per-id alpha 活在模块级全局表里（宿主内层件也要能
+        // 独立透明，而宿主拿不到 registry ⇒ 只能共享一张表），若在这里批量抹除，并存的多份
+        // registry（设计器画布 + 运行期预览、以及并行跑的单测）就会互相抹掉对方的数据。
+        // 不清也不会漂移：`create_widget` 每次建件都按 DSL 重灌同 id 的条目（含 255 撤销），
+        // 于是「整树重建 ⇒ 运行期写入回落 DSL」天然成立，与 X/Y 动画写控件字段同规格；
+        // 代价仅为已消失节点的残留条目（每个 id 只占一项、读不到即无害，不随帧数增长）。
     }
 
     /// 返回需要处理鼠标移动的 widget id 列表（懒计算并缓存）。
@@ -2158,6 +2171,10 @@ impl WidgetRegistry {
                     || any.downcast_ref::<crate::component::widget::select::Select>().is_some()
                     || any.downcast_ref::<crate::component::widget::radio::RadioGroup>().is_some()
                     || any.downcast_ref::<crate::component::widget::list::List>().is_some()
+                    // GridView（M31·D4）：本列表是 hover 路径的**唯一入口**（见 mouse_handled_ids
+                    // 的调用方 `handle_mouse_move`），漏登记等于单元悬停高亮整条臂成了死代码
+                    // ——组件既不进列表，`is_interactive()` 默认又是 false，兜底也接不住。
+                    || any.downcast_ref::<crate::component::widget::grid_view::GridView>().is_some()
                     || any.downcast_ref::<crate::component::widget::tree::Tree>().is_some()
                     || any.downcast_ref::<crate::component::widget::table::Table>().is_some()
                     || any.downcast_ref::<crate::component::widget::tab::TabControl>().is_some()
@@ -2220,6 +2237,37 @@ impl WidgetRegistry {
             .get(&(id, attr_name.to_string()))
             .map(|prev| prev == value)
             .unwrap_or(false)
+    }
+
+    // ===== M29·G6 组件级透明度（DSL 通用属性 `opacity`）的注册表侧出口 =====
+    //
+    // 「自身系数」的读写一律走模块级唯一真源 [`set_widget_alpha_own`] / [`widget_alpha_own`]
+    // （建件点 `create_widget` 灌入，动画 / 绑定 / VisualState 三条运行期腿同样写它），本注册表只提供
+    // 一件它才能做的事：**按父链累积**。
+
+    /// 某件的**累积生效**系数（父链逐级相乘，CSS opacity 级联口径；无父链即自身值）。
+    ///
+    /// 供**脏渲染路径**使用（[`Self::render_dirty_widgets`] /
+    /// [`Self::render_dirty_widgets_only`]）：那条路径不经过主递归，拿不到「父链已压到什么值」，
+    /// 只能按 [`Self::widget_parents`]（M24·E1 建期登记的父链、与冒泡同源）现算。
+    /// 乘法满足交换律，故自内向外边爬边折即可，无需先收集再反序。
+    ///
+    /// 为什么全量帧不需要它：主递归本身就是按树压弹的，父链已在渲染栈上，再乘一遍会双暗。
+    ///
+    /// 限深 256 纯属防御：`set_parent` 只在建期按真实树登记，正常不可能成环。
+    pub fn widget_alpha_effective(&self, id: u64) -> u8 {
+        let mut eff = widget_alpha_own(id);
+        let mut cur = id;
+        let mut depth = 0usize;
+        while let Some(&parent) = self.widget_parents.get(&cur) {
+            if parent == cur || depth >= 256 {
+                break;
+            }
+            eff = huiyu_gui_graphics::render::blend_alpha(eff, widget_alpha_own(parent));
+            cur = parent;
+            depth += 1;
+        }
+        eff
     }
 
     // ===== M24·E1（Option C 真父链冒泡 + stop-propagation 检测）=====
@@ -2373,6 +2421,29 @@ impl WidgetRegistry {
             return;
         }
         if let Some(widget_ptr) = self.widgets.get(&id) {
+            // M29·G6：`opacity` 不是任何控件的字段，它是**渲染层作用域**（见 ALPHA_OWN 唯一真源）
+            // ⇒ 在主表落笔口拦截：写全局表 + 标脏，控件自身一概不动。
+            // 位置刻意在 V4 隐式动画门**之后**：声明了 `transition` ⇒ 起补间、由 tick 拦截腿逐帧写值；
+            // 未声明 ⇒ 立即落值。若拦在门之前，「加了过渡反而不动」就是 M29·G6 要消灭的缺陷。
+            // 「值未变不标脏」沿用 attr_value_memo 同款去重：本函数会在每次事件回调后被整体重放，
+            // 不去重会让绑定重放逐帧触发 needs_full_render（编辑器视图实测卡死那类事故）。
+            if attr_name == "opacity" {
+                let memo_key = (id, attr_name.to_string());
+                let unchanged = self
+                    .attr_value_memo
+                    .get(&memo_key)
+                    .map(|prev| prev == value)
+                    .unwrap_or(false);
+                if !unchanged {
+                    self.attr_value_memo.insert(memo_key, value.to_string());
+                    if let Some(alpha) = huiyu_gui_ui::tree::locate::alpha_from_text(value) {
+                        set_widget_alpha_own(id, alpha);
+                        self.dirty_widgets.insert(id);
+                        self.needs_full_render = true;
+                    }
+                }
+                return;
+            }
             let mut float_visible: Option<bool> = None;
             let mut speed_dial_visible: Option<bool> = None;
             if let Ok(mut w) = widget_ptr.lock() {
@@ -2475,6 +2546,34 @@ impl WidgetRegistry {
     /// ⚠ 各宿主的刷新方式刻意不统一（Overlay 重注册 / 整帧重绘 / 仅标脏），逐字沿用下方既有
     /// 每臂口径，不另造第三套脏约定。
     fn set_inner_attr_penetrating(&mut self, id: u64, attr_name: &str, value: &str) -> bool {
+        //
+        // M29·G6：`opacity` 的**内层件**腿。下面每一臂都是 `host.set_inner_widget_attr(id, …)`
+        // → 宿主找到子件后调它的 `set_attr`，而 `opacity` 不是任何控件的字段（它是渲染层作用域，
+        // 唯一真源 = `ALPHA_OWN`）⇒ 那条路必然静默落空。故在这里先拦一手：按件 id 直接写全局表。
+        // 位置刻意在函数**最顶**、在 `inner_memo_key` 之前：未命中（件已随子树重建消失）时
+        // 绝不能先把 memo 污染成这个值，否则绑定重放下次来同值会被判「未变」而永不重发。
+        // 命中与否用 `locate_inner_widget` 判（与其它臂的宿主下钻同源）。
+        // 脏约定：alpha 变是让件自身像素与背景的混合比例变，增量帧只重画该件、擦不掉它上一帧
+        // 的不透明像素 ⇒ 必须整帧（见 app.rs `render_dirty_window` 增量分支不 clear）。
+        if attr_name == "opacity" {
+            if self.locate_inner_widget(id).is_none() {
+                return false;
+            }
+            let memo_key = (id, attr_name.to_string());
+            let changed = self
+                .attr_value_memo
+                .get(&memo_key)
+                .map(|prev| prev != value)
+                .unwrap_or(true);
+            self.attr_value_memo.insert(memo_key, value.to_string());
+            if let Some(alpha) = huiyu_gui_ui::tree::locate::alpha_from_text(value) {
+                set_widget_alpha_own(id, alpha);
+            }
+            if changed {
+                self.needs_full_render = true;
+            }
+            return true;
+        }
         //
         // 内部件穿透的「值不变只下发不标脏」去重（详见 attr_value_memo 字段注释）：
         // 绑定重放每帧都会把页内件的 {{}} 属性整体重推一遍。此处**照常下发最新值**（不提前
@@ -3822,6 +3921,11 @@ impl WidgetRegistry {
             // 非 3d 时不消费，以下 cfg 提醒编译器保持无告警。
             #[cfg(not(feature = "3d"))]
             let _ = entity_name;
+            // M29·G6（`opacity` 动画）：透明度目标不落控件字段，而是落模块级 per-id 表
+            // （[`set_widget_alpha_own`]，与 DSL 静态声明、伪类写入同一张表、同一个读取口）。
+            // 此处**先记下、出块再写**：写表要取全局锁，而下面那段代码正持有 `target_widget` 的
+            // Mutex guard——依「锁序铁律」绝不在持控件锁期间去够另一把锁（出块后 guard 已释放）。
+            let mut pending_alpha: Option<(u64, f32)> = None;
             if !just_finished {
                 // 查找目标控件并应用属性
                 if let Some(target_id) = self.get_widget_id_by_binding(target_name) {
@@ -3865,7 +3969,12 @@ impl WidgetRegistry {
                                         tw.set_size(w, *value);
                                     }
                                     crate::component::widget::property_animation::AnimatableProperty::Opacity => {
-                                        // TODO: Widget trait 暂不支持 opacity
+                                        // M29·G6 已接线（原 `TODO: Widget trait 暂不支持 opacity`）：
+                                        // 值域沿用 `from/to` 的 f32（≤1.0 分数、>1.0 按 0..255 字节），
+                                        // 换算与 DSL 静态属性同走 `locate::normalize_alpha` 一把尺。
+                                        // 几何四档（X/Y/W/H）改的是控件自身，透明度改的是**渲染层作用域**，
+                                        // 故不改控件、只记入待写表（出块后落全局 per-id 表）。
+                                        pending_alpha = Some((target_id, *value));
                                     }
                                     // M10：PathAnimation 位置/朝向应用
                                     crate::component::widget::property_animation::AnimatableProperty::PathPositionX => {
@@ -3887,6 +3996,19 @@ impl WidgetRegistry {
                         }
                     }
                 }
+            }
+            // M29·G6：透明度目标出块落表（此时 `target_widget` 的 Mutex guard 已释放）。
+            // 落表即生效于**下一帧渲染**：主递归与脏路径都读同一张全局表（上面已
+            // `dirty_widgets.insert` 标脏），故本帧就会被重绘。
+            if let Some((target_id, value)) = pending_alpha {
+                set_widget_alpha_own(
+                    target_id,
+                    huiyu_gui_ui::tree::locate::normalize_alpha(value, None),
+                );
+                // M29·G6：透明度必须整帧，不能只靠上面那句 `dirty_widgets.insert`——
+                // 增量帧只重画该件、不会先擦掉它上一帧的像素（`render_dirty_window` 的增量分支
+                // 不 clear），淡出时旧的不透明像素会与新的半透明叠加，实测表现为「淡不下去」。
+                self.needs_full_render = true;
             }
             // 触发 @finished 回调
             if let Some(_handler) = on_finished {
@@ -4125,6 +4247,25 @@ impl WidgetRegistry {
                 let finished = raw >= 1.0;
                 let val_str = cur.to_attr_string();
                 if self.widgets.contains_key(&tid) {
+                    // M29·G6：补间写回的 `opacity` 同样不是任何控件的字段 ⇒ 主表腿必须自己落全局表，
+                    // 否则 V2 状态过渡 / V4 隐式动画 / PropertyAnimation 里所有淡入淡出都只动了
+                    // 插值器、像素恒停在起值。内层件腿不用在这里特判——下面的穿透出口顶部有同一拦截。
+                    // 整帧而非标脏：理由同 `set_inner_attr_penetrating`（增量帧擦不掉上一帧的不透明像素）。
+                    if tattr == "opacity" {
+                        if let Some(alpha) = huiyu_gui_ui::tree::locate::alpha_from_text(&val_str) {
+                            set_widget_alpha_own(tid, alpha);
+                        }
+                        self.attr_value_memo.insert((tid, tattr), val_str);
+                        self.dirty_widgets.insert(tid);
+                        self.needs_full_render = true;
+                        has_anim = true;
+                        if finished {
+                            self.active_tweens.remove(idx);
+                        } else {
+                            idx += 1;
+                        }
+                        continue;
+                    }
                     if let Some(wptr) = self.widgets.get(&tid) {
                         if let Ok(mut w) = wptr.lock() {
                             w.set_attr(&tattr, &val_str);
@@ -4193,7 +4334,14 @@ impl WidgetRegistry {
     /// 渲染所有 Overlay 条目（在所有普通组件渲染完成后调用）
     pub fn render_overlays(&self, render: &mut dyn Render) {
         for entry in &self.overlay_entries {
+            // M29·G6：Overlay（Dialog / Drawer / FloatLayout / Select 下拉 / Menu…）在整树递归
+            // **之外**单独成帧，故它不再天然落在宿主件的 alpha 作用域里 ⇒ 这里按 `source_id`
+            // 现算生效值补上作用域，让「宿主淡 ⇒ 浮层整块一起淡、且与主帧不漂移」。
+            // 无声明时取到 255 = 恒等 ⇒ 存量页面逐位照旧。
+            let alpha = self.widget_alpha_effective(entry.source_id);
+            render.push_alpha(alpha);
             (entry.render_fn)(render);
+            render.pop_alpha();
         }
         // M15 拖拽插入指示线 + 幽灵影像：仅在拖拽 Active 时绘制。
         if self.drag.is_active() {
@@ -4365,7 +4513,13 @@ impl WidgetRegistry {
                         scroll.viewport_width = self.window_width;
                         scroll.viewport_height = self.window_height;
                     }
+                    // M29·G6：增量帧必须吃同一份 `opacity`，否则「整树帧半透明、脏帧不透明」的
+                    // 漂移会在鼠标划过后被肉眼看见（与 M29 判据 6 的残影同族）。本路径手里只有 id、
+                    // 没有组件树 ⇒ 系数取自全局唯一真源 + 父链现算（值与上一次整树渲染逐位相等）。
+                    let alpha = self.widget_alpha_effective(*id);
+                    render.push_alpha(alpha);
                     widget.render(render);
+                    render.pop_alpha();
                 }
             }
         }
@@ -4380,7 +4534,12 @@ impl WidgetRegistry {
                         scroll.viewport_width = self.window_width;
                         scroll.viewport_height = self.window_height;
                     }
+                    // M29·G6：与 [`Self::render_dirty_widgets`] 同一口径（见那里的说明），两条腿
+                    // 绝不能一条接透明度、一条不接——否则「走哪条脏路径」会改变画面。
+                    let alpha = self.widget_alpha_effective(*id);
+                    render.push_alpha(alpha);
                     widget.render(render);
+                    render.pop_alpha();
                 }
             }
         }
@@ -6336,6 +6495,11 @@ impl WidgetRegistry {
                             // 「按下拖动滚动」不产生 MouseClickEvent，故滚动不再误触条目点击。
                             list.handle_mouse_pressed(x, y);
                         }
+                        // M31·D4：GridView 与 List 同一条「按下记账、抬起提交」的泵，
+                        // 差别只在命中把二维坐标折成单元号（见 `GridView::cell_index_at`）。
+                        if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                            grid.handle_mouse_pressed(x, y);
+                        }
                         if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                             if let Some(click_info) = tree.handle_mouse_pressed(x, y) {
                                 let data_str = click_info.key.clone();
@@ -6886,13 +7050,16 @@ impl WidgetRegistry {
         }
     }
 
-    /// 复位所有 List（顶层独立 + ScrollView 内嵌套）的待提交点击。由 handle_mouse_click
-    /// 在每次按下起始处调用，保证只有本轮按下的 List 会持有 pending。
+    /// 复位所有 List / GridView（顶层独立 + ScrollView 内嵌套）的待提交点击。由 handle_mouse_click
+    /// 在每次按下起始处调用，保证只有本轮按下的数据组件会持有 pending。
     pub fn reset_all_list_pending(&mut self) {
         for widget in self.widgets.values() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     list.cancel_pending_press();
+                } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    // M31·D4：网格与 List 共用本泵，漏清会让上一轮按下的单元在本轮抬起时误提交。
+                    grid.cancel_pending_press();
                 } else if let Some(sv) =
                     w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
                 {
@@ -6902,7 +7069,7 @@ impl WidgetRegistry {
         }
     }
 
-    /// 抬起提交：对所有仍持有 pending 的 List 落定选中并生成 @click，返回收集到的事件。
+    /// 抬起提交：对所有仍持有 pending 的 List / GridView 落定选中并生成 @click，返回收集到的事件。
     /// 由 app.rs 处理 `MouseClickEvent`（触屏仅轻点、桌面按下即发）时调用。顶层 List 用其
     /// registry id；ScrollView 内嵌套 List 经容器提交（子件 dirty 由容器内部登记）。
     pub fn commit_pending_list_clicks(&mut self) -> Vec<Event> {
@@ -6912,6 +7079,12 @@ impl WidgetRegistry {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     if list.has_pending_press() {
                         events.extend(list.build_pending_click_events(*id));
+                        self.dirty_widgets.insert(*id);
+                    }
+                } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    // M31·D4：网格单元点击走同一条提交腿（@click 携源数据下标与 display_value）。
+                    if grid.has_pending_press() {
+                        events.extend(grid.build_pending_click_events(*id));
                         self.dirty_widgets.insert(*id);
                     }
                 } else if let Some(sv) =
@@ -7819,6 +7992,13 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                // M31·D4：网格滑块拖拽的收尾（不复位会让下一次按下仍被当成拖拽中）
+                if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    if grid.is_scrolling() {
+                        grid.handle_mouse_released();
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
                 // Code：结束滚动条拖拽 / 结束原生拖动扩展选区（非空选区派发 @select，M15·B4 残余）
                 if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
                     if code.end_scrollbar_drag() {
@@ -8125,6 +8305,14 @@ impl WidgetRegistry {
                             self.dirty_widgets.insert(drag_id);
                         }
                     }
+                    // GridView（M31·D4）：自身滑块 1:1 拖拽
+                    if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                        if grid.is_scrolling() {
+                            any_dragging = true;
+                            grid.handle_mouse_drag(y);
+                            self.dirty_widgets.insert(drag_id);
+                        }
+                    }
                     // Code: 滚动条拖拽 / 拖拽选区（滚动条与 TextArea/RichEditor 同法；
                     // 选区 M15·B4 残余）
                     if let Some(code) = w.as_any_mut().downcast_mut::<crate::component::widget::code::Code>() {
@@ -8412,6 +8600,15 @@ impl WidgetRegistry {
                     if list.is_scrolling() {
                         any_dragging = true;
                         list.handle_mouse_drag(y);
+                        self.dirty_widgets.insert(*id);
+                        self.dragging_widget_id = Some(*id);
+                    }
+                }
+                // GridView（M31·D4）：慢速路径同款滑块拖拽 + 补登记拖拽目标
+                if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    if grid.is_scrolling() {
+                        any_dragging = true;
+                        grid.handle_mouse_drag(y);
                         self.dirty_widgets.insert(*id);
                         self.dragging_widget_id = Some(*id);
                     }
@@ -9520,6 +9717,16 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                // GridView（M31·D4）：单元 hover 高亮按「悬停格变了」才标脏（同 List 的行口径）
+                if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    let was_hovered = grid.is_hovered();
+                    let was_hovered_index = grid.get_hovered_index();
+                    use crate::operation::hoverable::Hoverable;
+                    grid.handle_mouse_move(x, y);
+                    if was_hovered != grid.is_hovered() || was_hovered_index != grid.get_hovered_index() {
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
                 if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
                     let was_hovered = tree.is_hovered();
                     let was_hovered_row = tree.get_hovered_row_index();
@@ -10526,6 +10733,17 @@ impl WidgetRegistry {
                         self.dirty_widgets.insert(*id);
                     }
                 }
+                // GridView（M31·D4）：滚轮按矩形命中消费，滑块拖拽期间吞弃合成增量（门控同 List/Tree）
+                if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    let (wx, wy) = (grid.x, grid.y);
+                    let (ww, wh) = (grid.width, grid.height);
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        if !grid.is_scrolling() {
+                            grid.scroll_by(delta_y);
+                        }
+                        self.dirty_widgets.insert(*id);
+                    }
+                }
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     // 与 List/Tree 一致按光标矩形判定命中，否则滚轮落在窗口任意位置都会推动所有表格
                     let (wx, wy) = (table.x, table.y);
@@ -11259,11 +11477,21 @@ impl WidgetRegistry {
     }
 
     /// 为 List 组件设置数据（从 View 字段同步，已包装为 ListItemData）
+    ///
+    /// M31·D4：GridView 与 List 共用 [`ListItemData`](crate::component::widget::list::ListItemData)，
+    /// 故这里加一条 downcast 腿就等于把 `data:` / `model:` 的全部 5 个调用点一次接通——
+    /// 另开 `set_grid_data_any` 只会让「同一份行数据两个出口」，日后必分叉。
     pub fn set_list_data_any(&mut self, widget_id: u64, items: Vec<Box<dyn crate::component::widget::list::ListItemData>>) -> bool {
         if let Some(widget_ptr) = self.widgets.get(&widget_id) {
             if let Ok(mut w) = widget_ptr.lock() {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                     list.set_data_boxed(items);
+                    self.dirty_widgets.insert(widget_id);
+                    return true;
+                }
+                // List 未命中时 `items` 仍在手上（上面的 move 只发生在命中分支，该分支直接 return）
+                if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                    grid.set_data_boxed(items);
                     self.dirty_widgets.insert(widget_id);
                     return true;
                 }
@@ -11274,6 +11502,9 @@ impl WidgetRegistry {
         self.with_inner_widget_mut(widget_id, |w| {
             if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
                 list.set_data_boxed(items);
+                true
+            } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                grid.set_data_boxed(items);
                 true
             } else {
                 false
@@ -11965,6 +12196,9 @@ impl WidgetRegistry {
         // (纵向, 横向)：List/Tree 无横向溢出能力，第二项恒为 0
         let (offset, offset_x) = if let Some(list) = widget.as_any().downcast_ref::<crate::component::widget::list::List>() {
             (list.scroll_offset, 0.0)
+        } else if let Some(grid) = widget.as_any().downcast_ref::<crate::component::widget::grid_view::GridView>() {
+            // M31·D4：网格只有纵向溢出（列数由宽度决定），横项恒 0，与 List/Tree 同档
+            (grid.scroll_offset, 0.0)
         } else if let Some(tree) = widget.as_any().downcast_ref::<crate::component::widget::tree::Tree>() {
             (tree.scroll_offset, 0.0)
         } else if let Some(table) = widget.as_any().downcast_ref::<crate::component::widget::table::Table>() {
@@ -12177,6 +12411,11 @@ impl WidgetRegistry {
         }
         if let Some(list) = widget.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
             list.restore_scroll_offset(offset);
+            return true;
+        }
+        // M31·D4：重建后回注网格滚动位（内部按新的可滚上限钳制，与 List 同一条恢复腿）
+        if let Some(grid) = widget.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+            grid.restore_scroll_offset(offset);
             return true;
         }
         if let Some(tree) = widget.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
@@ -14549,6 +14788,81 @@ pub fn component_dsl_id(component: &Component) -> Option<String> {
     get_attr_string(component, "id")
 }
 
+// ======================== M29·G6 `opacity` 运行期态（全仓唯一真源）========================
+
+/// 每个 DSL 节点**自身**的生效透明度（0..=255，换算唯一出口 `locate::normalize_alpha`）。
+///
+/// 键 = `Component.id`（与主注册表 `widgets`、M24·E1 `widget_parents`、各宿主内部件明细的
+/// `template_id` **同一个 id 空间**）；值 = 该件自己的 alpha，**不含父链**——父链相乘由渲染栈
+/// `AlphaStack::push` 完成（见 [`huiyu_gui_graphics::render::Render::push_alpha`]）。
+///
+/// 为什么做成模块级全局而不是 `WidgetRegistry` 的字段：宿主自绘的内层子件（ScrollView 内容 /
+/// Tab 页 / Splitter 面板 / Dialog·Drawer·FloatLayout 内容区 / Badge 包裹件）**不进主注册表**，
+/// 由宿主在自己的 render 循环里逐件画出，手里只有 `component id`、拿不到 registry。把表挂在那儿
+/// 就等于「顶层件能隐、内层件不隐」——正是本档要消灭的半截语义（覆盖面已由用户拍板「全量覆盖」）。
+///
+/// 只登记**非 255** 的条目：255 = 不透明 = 默认态 ⇒ 读出缺失即 255。于是表长与页面上「真正透明/
+/// 被驱动的件数」同阶，既不随整树重建累积，也不必在 `clear()` 里做批量复位（那会让并存的多份
+/// registry 互相抹掉数据，单测并行时尤其危险）。
+static ALPHA_OWN: once_cell::sync::Lazy<std::sync::RwLock<HashMap<u64, u8>>> =
+    once_cell::sync::Lazy::new(|| std::sync::RwLock::new(HashMap::new()));
+
+/// 写入某件的自身 alpha（255 = **撤销登记**，回落不透明默认）。
+///
+/// 三条写入腿都走这里 ⇒ `opacity` 的「静态声明 / `{{}}` 绑定 / 动画 / VisualState 覆盖」在顶层件
+/// 与宿主内层件上只有一处生效，不存在第二份口径：
+/// - [`create_widget`]：建件即按 DSL 声明 seed。整树重建会用 DSL 值自动覆盖运行期写入，与 X/Y
+///   动画「重建后回落 DSL」同规格；
+/// - `WidgetRegistry::set_widget_attr` 与 `set_inner_attr_penetrating` 的 `"opacity"` 拦截臂
+///   （绑定 attr 通道、VisualState 状态过渡、M26·V4 隐式补间的写回都从这两处过）；
+///   ⚠ **伪类块不在此列**：`:hover` / `:clicked` 的属性由工厂在**建期**折进组件的专用字段
+///   （`hover_bg_color` 等），运行期没有把任意伪类属性下发成 `set_widget_attr` 的口 ⇒
+///   `:hover { opacity: … }` **不生效**（登记为 M29·G6 边界，不是静默漏接）。
+/// - `prop_changes` 的 `AnimatableProperty::Opacity` 臂（PropertyAnimation 与 BehaviorAnimation
+///   两条腿在此归一）。
+pub fn set_widget_alpha_own(id: u64, alpha: u8) {
+    let mut map = ALPHA_OWN.write().unwrap();
+    if alpha == 255 {
+        map.remove(&id);
+    } else {
+        map.insert(id, alpha);
+    }
+}
+
+/// 读某件**自身**的 alpha；未登记 = 255（不透明）。
+///
+/// 锁序：本函数只在「已持有该件 Mutex guard」的渲染路径上调用（读锁 → 已在手的互斥锁），
+/// 而所有写入腿都只在**不持任何 widget 锁**时取写锁 ⇒ 不会出现双向等待。
+pub fn widget_alpha_own(id: u64) -> u8 {
+    ALPHA_OWN
+        .read()
+        .unwrap()
+        .get(&id)
+        .copied()
+        .unwrap_or(255)
+}
+
+/// 宿主自绘内层子件的统一渲染入口：在子件**自身**的透明度作用域里画它。
+///
+/// 各宿主（ScrollView 内容 / Tab 页 / Splitter 面板 / Dialog·Drawer·FloatLayout 内容区 / Badge
+/// 包裹件）的 render 循环都从这里过，好处有二：
+/// ① 压弹严格配对——宿主循环里那些 `continue` / 提前 `return` 不会漏 pop（主递归同理，见
+///   `widget_factory.rs::render_widgets_recursive` 里 push 被挪到所有 `continue` 之后）；
+/// ② 未写 `opacity` 的存量页面连一次栈操作都不多付（255 直接跳过）。
+/// 宿主自身的 alpha 已由主递归在调 `widget.render` 前压好，这里压的是**子件自己的**值 ⇒ 两者在
+/// `AlphaStack::push` 内相乘 ⇒ 「级联」与「内层件独立生效」同时成立。
+#[inline]
+pub fn render_child_in_alpha(widget: &dyn Widget, render: &mut dyn Render, id: u64) {
+    let own = widget_alpha_own(id);
+    if own == 255 {
+        widget.render(render);
+        return;
+    }
+    render.push_alpha(own);
+    widget.render(render);
+    render.pop_alpha();
+}
+
 /// 统一对外入口：调用 [`create_widget_inner`] 构建控件后，把 DSL `id:` 字符串回填到
 /// 覆写了 [`Widget::set_dsl_id`] 的组件（当前含 Button/Tree/List/Tab/Table/ScrollView/
 /// MenuBar/Canvas/Code/Mask/MouseArea/Surface/SpeedDial/FloatLayout/Scene3D 等带
@@ -14566,6 +14880,12 @@ pub fn create_widget(component: &Component, layout: &LayoutResult, dpi: f32) -> 
     if huiyu_gui_ui::tree::locate::is_hidden_component(component) {
         return None;
     }
+    // M29·G6（`opacity` 静态声明的唯一 seed 点）：建件即把该件自身声明的 alpha 写进全局表。
+    // 选这里而不是选主渲染递归，是因为本函数是**所有**件的唯一创建口——主注册表的顶层件、
+    // ScrollView/Tab/Splitter/Dialog/Drawer/FloatLayout/Badge 的内层件都从这里过，一处落笔
+    // 就自动覆盖「内层件独立生效」；而渲染递归只看得见顶层件。
+    // 每次建件都写 ⇒ 整树重建天然把运行期写入（动画/伪类）覆盖回 DSL 值。
+    set_widget_alpha_own(component.id, huiyu_gui_ui::tree::locate::component_alpha(component));
     let widget = create_widget_inner(component, layout, dpi);
     if let (Some(ptr), Some(id)) = (&widget, get_attr_string(component, "id")) {
         if let Ok(mut w) = ptr.lock() {
@@ -16771,6 +17091,52 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 layout.x, layout.y, repeater.delegate_templates.len());
             Some(Arc::new(Mutex::new(Box::new(repeater) as Box<dyn Widget>)))
         }
+        "Loader" => {
+            // 动态装载器（M27·L1/L4）：非可视化中转件，自身不绘制。
+            // 装载结论**不记在控件里**（控件实例会随整树重建换掉），而记在
+            // ViewInfo::loader_settled；这里只把声明属性逐条显式读出来做建件期自检，
+            // 真正「读片段 + 改树 + 重排」在 WidgetFactory::sync_loaders。
+            let mut loader = crate::component::widget::loader::Loader::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            if let Some(id) = get_attr_string(component, "id") {
+                loader.id = id;
+            }
+            // `as` = 命名句柄（不是作用域、不是对象池），原样留存供按名反查/日志点名。
+            loader.alias = get_attr_string(component, "as");
+            // 建件期自检一：没有 `source` 又没把 `active` 写成 false 的 Loader 会永久停在占位盒里
+            // ——那是「写了不报错、也什么都不发生」的静默形态，必须在建件时就点名一次（进程级去重）。
+            let has_source = component.attributes.contains_key("source");
+            let explicitly_off = matches!(component.attributes.get("active"), Some(AttrValue::Bool(false)));
+            if !has_source && !explicitly_off {
+                crate::component::widget::loader::warn_loader_once(
+                    &format!("missing-source:{}", component.id),
+                    &format!(
+                        "Loader(id={}, as={:?}) 未声明 source，装载区将保持空白（要常态不装载请写 active: false）",
+                        loader.id, loader.alias
+                    ),
+                );
+            }
+            // 建件期自检二：`on-loaded` / `on-unloaded` 的值必须是回调名串。二者不建事件路由
+            // （M27·L5 明确「不新造事件类型」），运行期由 WidgetFactory 经 dispatch_named_callback
+            // 直投，故这里只能也必须在此校验写法——写成表达式/数字时直投会拿到空名字、静默不跑。
+            for key in ["on-loaded", "on-unloaded"] {
+                if let Some(value) = component.attributes.get(key) {
+                    if !matches!(value, AttrValue::String(_)) {
+                        crate::component::widget::loader::warn_loader_once(
+                            &format!("bad-handler-attr:{key}:{}", component.id),
+                            &format!(
+                                "Loader(id={}) 的 `{key}` 必须是带引号的 #[callback] 方法名字符串，当前写法不会触发回调",
+                                loader.id
+                            ),
+                        );
+                    }
+                }
+            }
+            tracing::debug!("Created Loader anchor at ({}, {}) size ({}, {}) alias={:?}",
+                layout.x, layout.y, layout.width, layout.height, loader.alias);
+            Some(Arc::new(Mutex::new(Box::new(loader) as Box<dyn Widget>)))
+        }
         "List" => {
             let mut list = crate::component::widget::list::List::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -16796,6 +17162,27 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 if gap > 0.0 {
                     list.row_gap = gap;
                 }
+            }
+
+            // 排序 / 过滤代理（M31·D5）：数据本身不重排，只建 view→source 映射表
+            // （见 `List::rebuild_proxy`）。两个属性成对读出后一次性下发，避免「只换字段名、
+            // 还没换方向」这种中间态各触发一次代理重建（连带清两次悬停态与滚动钳制）。
+            // 只写 `sort-order` 不写 `sort-by` = 取消排序（没有比哪一列），与旧行为一致。
+            let sort_by = get_attr_string(component, "sort-by");
+            let sort_order = get_attr_string(component, "sort-order");
+            if sort_by.is_some() || sort_order.is_some() {
+                list.set_sort(
+                    sort_by.as_deref().unwrap_or(""),
+                    sort_order.as_deref().unwrap_or(""),
+                );
+            }
+            let filter_by = get_attr_string(component, "filter-by");
+            let filter_text = get_attr_string(component, "filter-text");
+            if filter_by.is_some() || filter_text.is_some() {
+                list.set_filter(
+                    filter_by.as_deref().unwrap_or(""),
+                    filter_text.as_deref().unwrap_or(""),
+                );
             }
 
             if let Some(bg_color) = get_attr_color_style(component, "background-color") {
@@ -16931,6 +17318,114 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             tracing::debug!("Created List at ({}, {}) size ({}, {}) with {} items, item_height={}",
                 layout.x, layout.y, layout.width, layout.height, list.item_count, list.item_height);
             Some(Arc::new(Mutex::new(Box::new(list) as Box<dyn Widget>)))
+        }
+        // M31·D4 网格视图：与 List 同一数据通道（`data:` / `model:` 走 `set_list_data_any`）、
+        // 同一虚拟化基座（`visible_cell_range`），差别只在「一维行流 → 二维单元流」。
+        "GridView" => {
+            let mut grid = crate::component::widget::grid_view::GridView::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+
+            if let Some(id) = get_attr_string(component, "id") {
+                grid.id = id;
+            }
+            if let Some(count) = get_attr_float(component, "item-count")
+                .or_else(|| get_attr_float(component, "count"))
+            {
+                grid.set_item_count(count.max(0.0) as usize);
+            }
+
+            // 列数两档语义（读法在 `GridView::column_count`，工厂只负责落到字段）：
+            // 写了 `columns` 就说了算；只写 `min-cell-width` 则按「放得下几列」反推。
+            // 非正值一律忽略——0 列会让基座直接返回空区间（整块不画），比退化成单列难查。
+            if let Some(cols) = get_attr_float(component, "columns") {
+                if cols >= 1.0 {
+                    grid.columns = cols as usize;
+                }
+            }
+            if let Some(w) = get_attr_float(component, "min-cell-width") {
+                if w > 0.0 {
+                    grid.min_cell_width = w;
+                }
+            }
+            if let Some(w) = get_attr_float(component, "cell-width") {
+                if w > 0.0 {
+                    grid.cell_width = w;
+                }
+            }
+            if let Some(h) = get_attr_float(component, "cell-height") {
+                if h > 0.0 {
+                    grid.cell_height = h;
+                }
+            }
+            // 单元间距（横纵同值）：负值会让单元互相压盖并破坏命中反算，直接忽略。
+            if let Some(gap) = get_attr_float(component, "cell-gap") {
+                if gap > 0.0 {
+                    grid.cell_gap = gap;
+                }
+            }
+
+            if let Some(bg_color) = get_attr_color_style(component, "background-color") {
+                grid.background_color = Some(bg_color);
+            }
+            if let Some(bg) = get_attr_string(component, "cell-background-color") {
+                grid.cell_bg_color = Some(bg);
+            }
+            if let Some(border_width) = get_attr_float(component, "border-width") {
+                grid.border_width = Some(border_width);
+            }
+            if let Some(border_color) = get_attr_string(component, "border-color") {
+                grid.border_color = Some(border_color);
+            }
+            if let Some(border_radius) = get_attr_float(component, "border-radius") {
+                grid.border_radius = border_radius;
+            }
+
+            // `border: false` / `border: 1px solid #x` 简写（与 List/Tree/Table 同一解析）。
+            match component.attributes.get("border") {
+                Some(AttrValue::Bool(b)) => grid.show_border = Some(*b),
+                Some(AttrValue::String(s)) => {
+                    let v = s.trim().to_ascii_lowercase();
+                    grid.show_border = match v.as_str() {
+                        "false" | "0" | "off" | "none" => Some(false),
+                        "true" | "1" | "on" => Some(true),
+                        _ => None,
+                    };
+                }
+                Some(AttrValue::Border(w, _style, color)) => {
+                    if grid.border_width.is_none() {
+                        if let AttrValue::Number(n, _) = **w {
+                            grid.border_width = Some(n);
+                        }
+                    }
+                    if grid.border_color.is_none() {
+                        match &**color {
+                            AttrValue::Color(s) | AttrValue::String(s) => grid.border_color = Some(s.clone()),
+                            _ => {}
+                        }
+                    }
+                    grid.show_border = Some(true);
+                }
+                _ => {}
+            }
+
+            // 单元委托模板：与 List 的 `ListItemLayout` 同规矩——有内层子节点就取内层，
+            // 只有 `GridItemLayout` 自身时把它当模板（`GridItemLayout { Label; }` 与
+            // `GridItemLayout { VLayout { Label; Image; } }` 两种写法都成立）。
+            for child in &component.children {
+                if child.tag == "GridItemLayout" {
+                    if let Some(inner) = child.children.first() {
+                        grid.set_delegate_template(inner.clone());
+                    } else {
+                        grid.set_delegate_template(child.clone());
+                    }
+                    break;
+                }
+            }
+
+            tracing::debug!("Created GridView at ({}, {}) size ({}, {}) with {} cells, columns={}",
+                layout.x, layout.y, layout.width, layout.height, grid.item_count, grid.columns);
+            Some(Arc::new(Mutex::new(Box::new(grid) as Box<dyn Widget>)))
         }
         "Tree" => {
             let mut tree = crate::component::widget::tree::Tree::new(
@@ -17262,6 +17757,21 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 if let Some(color) = pseudo_color(&component.clicked_attributes, "background-color") {
                     table.clicked_bg_color = Some(color);
                 }
+            }
+
+            // 首屏选中行（M92·H53，advice §46 建议 1）：`selected-row: 2` / `selected-row: none`，
+            // 亦可绑 `selected-row: {{rel_child_index}}`（运行期走 `Table::set_attr`）。
+            // 构建期行数据多半还没推下（`data` 经 RE-SYNC/绑定重放），故走 `apply_selected_row`
+            // 照写下标、不做越界过滤——渲染按 `selected_row == Some(row_idx)` 比对，越界自然不画，
+            // 行集到位即自动亮起，业务不必再自己铺一条选中条。
+            match component.attributes.get("selected-row") {
+                Some(AttrValue::String(s)) => {
+                    table.apply_selected_row(s);
+                }
+                Some(AttrValue::Number(n, _)) => {
+                    table.apply_selected_row(&n.to_string());
+                }
+                _ => {}
             }
 
             // 表级 editable：为 true 时，让所有列都变为可编辑（与列级 editable 取或）
@@ -17690,7 +18200,19 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 Some(AttrValue::String(s)) => popup.is_visible = s == "true" || s == "1",
                 _ => {}
             }
-            if let Some(AttrValue::String(s)) = component.attributes.get("padding") {
+            // M92·H51（advice §49 同类收口，Popup 不在 §49 的九类名单内）：这条读法此前只认
+            // `AttrValue::String`，而 tokenizer 把 `padding: 20px` 存成 `AttrValue::Number(20,"px")`、
+            // 把 `padding: 8px 12px` 存成 `AttrValue::Values` —— 两种写法都到不了 `popup.padding`，
+            // 组件恒用缺省 12。catalog 的 Popup 行明确登记了 `padding` ⇒ 属「写了不响」。
+            // 现在数字档（单值 / 1~4 值简写 / `padding-*` 单边）走统一出口；字符串档原样保留，
+            // 未声明 ⇒ 两档都不命中 ⇒ 仍用缺省 12（既有页面逐像素不变）。
+            // 注：Popup 只有一枚 f32（内容左上角偏移，横竖共用），故取横向档 `pl`；
+            //     非对称声明的纵向差异受字段形状限制暂未生效，已登记为余项。
+            let (pad_l, _pad_t, _pad_r, _pad_b) = crate::component::widget::layout_util::padding(component);
+            let numeric = matches!(component.attributes.get("padding"), Some(AttrValue::Number(_, _)) | Some(AttrValue::Values(_)));
+            if numeric || pad_l > 0.0 {
+                popup.padding = pad_l.max(0.0);
+            } else if let Some(AttrValue::String(s)) = component.attributes.get("padding") {
                 if let Ok(p) = s.parse::<f32>() {
                     popup.padding = p;
                 }
@@ -22351,6 +22873,427 @@ mod inner_tween_gap_a_tests {
     }
 }
 
+/// M29·G6 `opacity` 运行期腿回归（唯一真源 `ALPHA_OWN` + 三条写入腿 + 两条读取腿）。
+///
+/// **id 段刻意取 780_001+ 并逐用例再分段**：`ALPHA_OWN` 是进程级全局表，而单测默认多线程并行，
+/// `clear()` 也刻意不复位它（复位会让并存的多个 registry 互相抹数据）。独占 id 段 = 用例之间
+/// 天然互不干扰，无需引入全局锁或串行属性（那会把「并行安全」本身变成测不出来的东西）。
+///
+/// 与已交付的两批金标分工：`locate.rs::alpha_value_tests` 钉**换算尺**（值形态→系数），
+/// `graphics/render.rs::alpha_stack_tests` 钉**渲染层作用域**（父链乘算/配对/泄漏）；本模块只钉
+/// 「运行期那三条腿有没有把值写进那张表、以及写了之后脏约定对不对」。
+#[cfg(test)]
+mod opacity_runtime_legs_tests {
+    use super::*;
+    use crate::component::widget::dialog::DialogChild;
+    use crate::component::widget::drawer::Drawer;
+    use crate::component::widget::label::Label;
+    use crate::component::widget::property_animation::EasingCurve;
+    use huiyu_gui_graphics::render::{blend_alpha, AlphaStack};
+    use huiyu_gui_graphics::shape::Shape;
+
+    fn ptr<W: Widget + 'static>(w: W) -> WidgetPtr {
+        Arc::new(Mutex::new(Box::new(w) as Box<dyn Widget>))
+    }
+
+    fn memo(reg: &WidgetRegistry, id: u64) -> Option<String> {
+        reg.attr_value_memo.get(&(id, "opacity".to_string())).cloned()
+    }
+
+    /// 挂一个抽屉内容子件（形态同 `inner_tween_gap_a_tests`：内层件**不进**主注册表）。
+    fn push_drawer_child(d: &mut Drawer, widget: WidgetPtr, id: u64) {
+        d.content_children.push(DialogChild {
+            widget,
+            id,
+            dsl_id: String::new(),
+            base_x: 0.0,
+            base_y: 0.0,
+            w: 260.0,
+            h: 100.0,
+            tag: "Label".to_string(),
+            click_handler: None,
+        });
+    }
+
+    /// 「抽屉宿主进主表 + 内容 Label 只由抽屉持有」；返回 (注册表, 宿主 id, 内层件 id)。
+    fn host_with_inner(host: u64, inner: u64) -> (WidgetRegistry, WidgetPtr) {
+        let mut reg = WidgetRegistry::new();
+        let label = ptr(Label::new(0.0, 0.0, "内部件"));
+        let mut d = Drawer::new(0.0, 0.0, 300.0, 600.0, "消息");
+        push_drawer_child(&mut d, label.clone(), inner);
+        reg.insert(host, ptr(d));
+        assert!(
+            !reg.widgets.contains_key(&inner),
+            "前提：内层件必须不进主注册表，否则本组用例测不到「内层件独立生效」这条覆盖面"
+        );
+        (reg, label)
+    }
+
+    fn layout_for(id: u64) -> LayoutResult {
+        LayoutResult {
+            id,
+            name: "Label".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 40.0,
+            children: Vec::new(),
+        }
+    }
+
+    /// 表的行为契约：只存非 255 ⇒ 写 255 是**撤销登记**而不是占位，表长与「真正透明的件数」同阶。
+    /// 不这样约定，整树重建 + 动画收尾会把每个见过的件永久留在表里（读着 255、白占内存）。
+    #[test]
+    fn alpha_own_table_round_trips_and_unregisters_on_opaque() {
+        let id = 780_001_u64;
+        assert_eq!(widget_alpha_own(id), 255, "未登记 = 不透明（缺省即默认态）");
+
+        set_widget_alpha_own(id, 128);
+        assert_eq!(widget_alpha_own(id), 128);
+        assert!(ALPHA_OWN.read().unwrap().contains_key(&id));
+
+        set_widget_alpha_own(id, 255);
+        assert_eq!(widget_alpha_own(id), 255);
+        assert!(
+            !ALPHA_OWN.read().unwrap().contains_key(&id),
+            "写 255 必须 remove：留着条目就是随重建累积的死数据"
+        );
+    }
+
+    /// 读取腿之一：脏渲染路径拿不到渲染栈 ⇒ 按 `widget_parents`（M24·E1 父链）现算累积值。
+    /// 这里钉三点：跨「未声明层」仍然相乘、链头就是自身值、登记成环时靠限深兜住不失控。
+    #[test]
+    fn effective_alpha_multiplies_the_registered_parent_chain() {
+        let (root, mid, leaf) = (780_010_u64, 780_011, 780_012);
+        let mut reg = WidgetRegistry::new();
+        reg.set_parent(mid, root);
+        reg.set_parent(leaf, mid);
+        set_widget_alpha_own(root, 204);
+        set_widget_alpha_own(mid, 255); // 中间层没写 opacity ⇒ 不该影响结果
+        set_widget_alpha_own(leaf, 128);
+
+        assert_eq!(reg.widget_alpha_effective(root), 204, "链头 = 自身值");
+        assert_eq!(
+            reg.widget_alpha_effective(mid),
+            204,
+            "自身 255 的中间层必须恒等透传父级系数（否则嵌套一层就把透明度丢了）"
+        );
+        assert_eq!(
+            reg.widget_alpha_effective(leaf),
+            blend_alpha(128, 204),
+            "父链逐级相乘（CSS opacity 级联口径）"
+        );
+        assert_eq!(reg.widget_alpha_effective(leaf), 102, "读数钉死：128×204 ⇒ 102");
+
+        // 环：`set_parent` 只挡自环，两节点互为父辈仍会登记成功 ⇒ 靠 256 限深兜住。
+        // 本断言的价值是「调用返回了」这件事本身（无界循环会挂死测试线程）。
+        let (a, b) = (780_013_u64, 780_014);
+        reg.set_parent(a, b);
+        reg.set_parent(b, a);
+        set_widget_alpha_own(a, 128);
+        set_widget_alpha_own(b, 128);
+        assert!(
+            reg.widget_alpha_effective(a) <= 128,
+            "成环时必须由限深保护退出并给出一个合法系数，绝不 panic / 死循环"
+        );
+    }
+
+    /// 写入腿 (a) 静态声明 / 绑定重放（`set_widget_attr` 主表臂）。
+    /// 两个关键语义：**不碰控件**（opacity 不是任何控件的字段，碰了就与渲染层系数相乘 ⇒ 双暗）、
+    /// 以及**整帧而非标脏**（增量帧只重画该件、擦不掉它上一帧的不透明像素，淡出会「淡不下去」）。
+    #[test]
+    fn static_write_lands_on_global_table_and_forces_full_frame() {
+        let id = 780_020_u64;
+        let mut reg = WidgetRegistry::new();
+        let label = ptr(Label::new(0.0, 0.0, "原文"));
+        reg.insert(id, label.clone());
+        reg.needs_full_render = false;
+        reg.dirty_widgets.clear();
+
+        reg.set_widget_attr(id, "opacity", "0.5");
+
+        assert_eq!(widget_alpha_own(id), 128);
+        assert!(
+            reg.needs_full_render,
+            "透明度变淡必须整帧：render_dirty_window 的增量分支不 clear、也不重画父背景"
+        );
+        assert!(reg.dirty_widgets.contains(&id));
+        assert_eq!(memo(&reg, id).as_deref(), Some("0.5"), "终值要固化进 memo 供重放比对");
+        assert_eq!(
+            label.lock().unwrap().as_any().downcast_ref::<Label>().unwrap().text,
+            "原文",
+            "opacity 不得下发给控件（否则渲染层系数 × 控件系数 = 双暗）"
+        );
+
+        reg.needs_full_render = false;
+        reg.set_widget_attr(id, "opacity", "0.5");
+        assert!(
+            !reg.needs_full_render,
+            "同值重放不得再置整帧：绑定每轮回调都会重放，否则编辑器视图逐帧全屏重合成"
+        );
+    }
+
+    /// 运行期口径与静态口径**刻意不同**：静态声明把不可解析折成 255（等价于没写），
+    /// 运行期写入把不可解析当作「保持现值」——表达式的瞬时坏值不该抹掉已生效的透明度。
+    #[test]
+    fn unparsable_runtime_value_keeps_current_alpha() {
+        let id = 780_030_u64;
+        let mut reg = WidgetRegistry::new();
+        reg.insert(id, ptr(Label::new(0.0, 0.0, "x")));
+        reg.set_widget_attr(id, "opacity", "0.5");
+        assert_eq!(widget_alpha_own(id), 128);
+
+        reg.needs_full_render = false;
+        reg.set_widget_attr(id, "opacity", "abc");
+
+        assert_eq!(
+            widget_alpha_own(id),
+            128,
+            "不可解析 ⇒ 保持现值，绝不折成不透明（与 component_alpha 的兜底相反且刻意）"
+        );
+        assert!(!reg.needs_full_render, "值没变就什么都不该动");
+    }
+
+    /// 写入腿 (b) 宿主内层件。用户拍板的覆盖面是「全量覆盖（含内层件独立生效）」⇒
+    /// 内层件自己的 `opacity` 必须落表，且**不得顺手把宿主也改透明**。
+    /// 第二半钉住「拦截点必须在 `inner_memo_key` 之前」：未命中时若先写 memo，绑定重放同值会
+    /// 被永久判为「未变」而不再下发（件随子树重建消失再回来时就不再透明）。
+    #[test]
+    fn inner_widget_opacity_penetrates_without_touching_the_host() {
+        let (host, inner, vanished) = (780_040_u64, 780_041, 780_042);
+        let (mut reg, _label) = host_with_inner(host, inner);
+        reg.needs_full_render = false;
+
+        reg.set_widget_attr(inner, "opacity", "0.25");
+
+        assert_eq!(widget_alpha_own(inner), 64, "内层件的 opacity 必须独立落全局表");
+        assert_eq!(widget_alpha_own(host), 255, "宿主不该被连带透明（级联由渲染栈负责）");
+        assert!(
+            reg.needs_full_render,
+            "内层件不在脏区体系内，增量帧画不出来 ⇒ 必须整帧"
+        );
+
+        assert!(
+            !reg.set_inner_attr_penetrating(vanished, "opacity", "0.5"),
+            "既不在主表也不是任何宿主的内部件 ⇒ 报未命中"
+        );
+        assert_eq!(widget_alpha_own(vanished), 255);
+        assert!(
+            memo(&reg, vanished).is_none(),
+            "未命中绝不能污染 memo：污染后同值重放会被判「未变」而永不再下发"
+        );
+    }
+
+    /// 写入腿 (c) 补间 tick。主表腿自己拦截，内层件腿复用 (b) 的穿透出口 ⇒ 两条路都要真的落值。
+    /// 取 `duration = 0` 让首帧即完成，读数与真实时钟解耦。
+    #[test]
+    fn tween_leg_writes_alpha_on_both_main_and_inner_targets() {
+        let (id, host, inner) = (780_050_u64, 780_051, 780_052);
+        let mut reg = WidgetRegistry::new();
+        reg.insert(id, ptr(Label::new(0.0, 0.0, "淡出")));
+
+        let (one, zero) = reg
+            .tween_endpoints("1", "0", "opacity")
+            .expect("opacity 是 Number 族，两端点应可插值");
+        reg.push_tween(id, "opacity", one, zero, 0, EasingCurve::Linear);
+        let (has_anim, _) = reg.tick_loading_widgets();
+
+        assert_eq!(
+            widget_alpha_own(id),
+            0,
+            "淡出终值必须写进表：旧实现只动插值器、像素恒停在起值"
+        );
+        assert_eq!(memo(&reg, id).as_deref(), Some("0"));
+        assert!(has_anim, "推进过补间就要回报 has_anim，否则保活节拍提前停");
+        assert!(reg.needs_full_render);
+        assert!(reg.active_tweens.is_empty(), "duration=0 ⇒ 首帧即完成并移除");
+
+        let (mut reg2, _label) = host_with_inner(host, inner);
+        let (one2, half) = reg2
+            .tween_endpoints("1", "0.5", "opacity")
+            .expect("opacity 应可插值");
+        reg2.push_tween(inner, "opacity", one2, half, 0, EasingCurve::Linear);
+        reg2.tick_loading_widgets();
+        assert_eq!(
+            widget_alpha_own(inner),
+            128,
+            "主表 miss 不等于目标件消失：内层件补间须走穿透出口继续推进"
+        );
+        assert_eq!(widget_alpha_own(host), 255, "补间只该动内层件自己");
+    }
+
+    /// seed 唯一落点：`create_widget` 是**所有**件的唯一创建口（顶层件与各宿主内层件都从这里过），
+    /// 故整树重建天然把运行期写入覆盖回 DSL 值 —— 与 X/Y 动画「重建后回落 DSL」同规格。
+    #[test]
+    fn seed_at_create_widget_overwrites_runtime_write_with_dsl_value() {
+        let (top, kid) = (780_060_u64, 780_061);
+        let mut comp = Component::new("Label".to_string());
+        comp.id = top;
+        comp.attributes
+            .insert("opacity".to_string(), AttrValue::Number(0.5, None));
+        let mut child = Component::new("Label".to_string());
+        child.id = kid;
+        child.attributes
+            .insert("opacity".to_string(), AttrValue::Number(0.25, None));
+
+        set_widget_alpha_own(top, 20); // 模拟运行期（动画/伪类）先写过一次
+        set_widget_alpha_own(kid, 20);
+
+        create_widget(&comp, &layout_for(top), 1.0);
+        create_widget(&child, &layout_for(kid), 1.0);
+
+        assert_eq!(widget_alpha_own(top), 128, "建件即按 DSL 声明 seed，覆盖运行期写入");
+        assert_eq!(widget_alpha_own(kid), 64);
+
+        // 未声明 opacity 的件：seed 写 255 ⇒ 撤销登记，不留残留条目。
+        let plain = 780_062_u64;
+        let mut p = Component::new("Label".to_string());
+        p.id = plain;
+        set_widget_alpha_own(plain, 100);
+        create_widget(&p, &layout_for(plain), 1.0);
+        assert_eq!(widget_alpha_own(plain), 255, "重建后未声明者必须回不透明");
+        assert!(!ALPHA_OWN.read().unwrap().contains_key(&plain));
+
+        assert_eq!(widget_alpha_own(top), 128, "一个件的重建不得波及其他件");
+    }
+
+    /// 记录「件在 render 里看到的生效系数」的空渲染器：按真实后端口径持有 [`AlphaStack`]，
+    /// 于是这里量到的是后端 `draw_shape` 即将烘焙的那个值。
+    /// 用 `Arc<Mutex<…>>` 而非 `Cell`——[`Render`] 要求 `Send + Sync`。
+    struct AlphaProbe {
+        stack: AlphaStack,
+        seen: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl AlphaProbe {
+        fn new(seen: Arc<Mutex<Vec<u8>>>) -> Self {
+            Self { stack: AlphaStack::default(), seen }
+        }
+        fn last(&self) -> Option<u8> {
+            self.seen.lock().unwrap().last().copied()
+        }
+    }
+
+    impl Render for AlphaProbe {
+        fn draw_shape(&mut self, _shape: Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn push_alpha(&mut self, alpha: u8) {
+            self.stack.push(alpha);
+        }
+        fn pop_alpha(&mut self) {
+            self.stack.pop();
+        }
+        fn current_alpha(&self) -> u8 {
+            self.stack.top()
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// 把自己「看到的系数」记进日志的替身件（不画像素，只报读数）。
+    struct AlphaTarget {
+        seen: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Widget for AlphaTarget {
+        fn render(&self, render: &mut dyn Render) {
+            self.seen.lock().unwrap().push(render.current_alpha());
+        }
+        fn set_position(&mut self, _x: f32, _y: f32) {}
+        fn set_size(&mut self, _width: f32, _height: f32) {}
+        fn get_position(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+        fn get_size(&self) -> (f32, f32) {
+            (10.0, 10.0)
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+    }
+
+    /// 两条读取腿必须给出同一个系数：主递归按「父链已在栈上、本件压自身值」，脏路径按
+    /// `widget_alpha_effective` 现算父链。二者一旦分叉，鼠标划过之后透明度就会跳变
+    /// （增量帧与整帧不一致是 M29 判据 6 的残影同族）。
+    #[test]
+    fn dirty_path_and_render_stack_agree_on_the_coefficient() {
+        let (parent, child) = (780_070_u64, 780_071);
+        set_widget_alpha_own(parent, 204);
+        set_widget_alpha_own(child, 128);
+
+        // —— 增量腿：registry 只有 id，靠父链现算 ——
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut reg = WidgetRegistry::new();
+        reg.insert(child, ptr(AlphaTarget { seen: log.clone() }));
+        reg.set_parent(child, parent);
+        reg.dirty_widgets.insert(child);
+        let mut probe = AlphaProbe::new(log.clone());
+        reg.render_dirty_widgets(&mut probe);
+        let dirty = probe.last().expect("增量腿应画一笔");
+
+        // —— 整帧腿：主递归已压父链，本件只压自身值 ——
+        let log2 = Arc::new(Mutex::new(Vec::new()));
+        let widget = ptr(AlphaTarget { seen: log2.clone() });
+        let mut probe2 = AlphaProbe::new(log2.clone());
+        probe2.push_alpha(widget_alpha_own(parent));
+        render_child_in_alpha(&**widget.lock().unwrap(), &mut probe2, child);
+        let full = probe2.last().expect("整帧腿应画一笔");
+
+        // 父级作用域在此弹出 = 主递归里父件那一轮迭代收尾；弹出后必须归零，否则系数会漏进下一帧。
+        probe2.pop_alpha();
+
+        assert_eq!(dirty, full, "两条腿系数必须一致");
+        assert_eq!(dirty, 102, "读数钉死：父 204 × 子 128 ⇒ 102");
+        assert_eq!(probe2.stack.depth(), 0, "push/pop 必须配平，否则系数会漏进下一帧");
+    }
+
+    /// [`render_child_in_alpha`] 的恒等短路：未写 opacity 的存量件连一次栈操作都不该多付。
+    #[test]
+    fn render_child_in_alpha_skips_the_stack_for_opaque_widgets() {
+        let id = 780_080_u64;
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let widget = ptr(AlphaTarget { seen: log.clone() });
+        let mut probe = AlphaProbe::new(log.clone());
+
+        render_child_in_alpha(&**widget.lock().unwrap(), &mut probe, id);
+        assert_eq!(probe.last(), Some(255));
+        assert_eq!(probe.stack.depth(), 0, "255 直转不压栈（存量页面零开销）");
+
+        set_widget_alpha_own(id, 128);
+        let mut probe = AlphaProbe::new(log.clone());
+        render_child_in_alpha(&**widget.lock().unwrap(), &mut probe, id);
+        assert_eq!(probe.last(), Some(128));
+        assert_eq!(probe.stack.depth(), 0, "压栈也必须已配平");
+    }
+}
+
 /// M43 Dropdown 余项回归（X2 面板滚动 / X3 分割线定名 / X4 触发器图标 / X9 鼠标移动接线）。
 ///
 /// 与 `dropdown.rs` 里的几何/绘制单测分工：本模块只钉**注册表接线**——工厂解析、
@@ -22910,5 +23853,145 @@ mod dropdown_m43_tests {
 
     fn d_visible(dd: &WidgetPtr) -> f32 {
         read::<Dropdown, _>(dd, |d| d.panel_visible_height())
+    }
+}
+
+/// **`Popup` 的 `padding` 必须读得到数字档**（M92·H51，advice §49 同类收口）。
+///
+/// 回归点：工厂臂此前只匹配 `AttrValue::String`，而 tokenizer 把 `padding: 20px` 存成
+/// `AttrValue::Number`、把 `padding: 8px 16px` 存成 `AttrValue::Values` ⇒ catalog 给 Popup
+/// 登记的 `padding` 属性在 .ui 里**怎么写都不响**（组件恒用缺省 12，界面只差 8 逻辑像素、
+/// 没人会当成 bug 去查）。现在数字档走统一出口，字符串档原样保留。
+/// 首条断言是零回归护栏：什么都没写时仍取缺省 12，既有页面逐像素不变。
+#[cfg(test)]
+mod popup_padding_tests {
+    use super::*;
+    use crate::component::widget::popup::Popup;
+    use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+    /// DSL 文本 → 工厂臂 → 组件字段（与 `dropdown_ptr_from_dsl` 同一条路）。
+    fn popup_padding(dsl: &str) -> f32 {
+        let comps = parse_layout(dsl);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let p = create_widget(&comps[0], &layouts[0], 1.0).expect("应建出 Popup");
+        let guard = p.lock().unwrap();
+        guard.as_any().downcast_ref::<Popup>().expect("组件类型不符").padding
+    }
+
+    #[test]
+    fn popup_padding_accepts_number_and_shorthand() {
+        assert_eq!(popup_padding(r#"Popup { content: "甲" }"#), 12.0, "未声明沿用缺省 12（零回归）");
+        assert_eq!(popup_padding(r#"Popup { content: "甲" padding: 20px }"#), 20.0, "单值数字必须落进组件");
+        assert_eq!(popup_padding(r#"Popup { content: "甲" padding: 8px 16px }"#), 16.0, "二值简写取横向档");
+        assert_eq!(popup_padding(r#"Popup { content: "甲" padding-left: 6px }"#), 6.0, "单边声明同样生效");
+        assert_eq!(popup_padding(r#"Popup { content: "甲" padding: 0px }"#), 0.0, "显式 0 不得退回缺省");
+    }
+}
+
+/// **Table 的 `selected-row` 两条腿都要接通**（M92·H53，advice §46 建议 1）。
+///
+/// 病例：`Table` 从未覆写 `Widget::set_attr`，`.ui` 里写 `selected-row: {{row}}` 会被默认实现
+/// （只认 `width`/`height`）静默吞掉，而工厂臂也压根不读这个属性 ⇒ 业务只能自己在行上铺一张
+/// 选中条。本模块钉住「构建期属性」与「运行期绑定回填」两条通道，外加演示页同口径（第五处同步）。
+#[cfg(test)]
+mod table_selected_row_tests {
+    use super::*;
+    use crate::component::widget::table::Table;
+    use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+    /// DSL 文本 → 工厂臂 → 组件字段。
+    fn selected_of(dsl: &str) -> Option<usize> {
+        let comps = parse_layout(dsl);
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let p = create_widget(&comps[0], &layouts[0], 1.0).expect("应建出 Table");
+        let guard = p.lock().unwrap();
+        guard.as_any().downcast_ref::<Table>().expect("组件类型不符").selected_row
+    }
+
+    const COLS: &str = r#"Column { field: "name" title: "姓名" width: 120px }"#;
+
+    #[test]
+    fn factory_leg_reads_the_attribute_in_every_spelling() {
+        assert_eq!(selected_of(&format!("Table {{ width: 400px height: 200px {COLS} }}")), None, "未声明保持无选中（零回归）");
+        assert_eq!(selected_of(&format!("Table {{ width: 400px height: 200px selected-row: 1 {COLS} }}")), Some(1));
+        // `0` 是合法行号，不得被当成「没写」
+        assert_eq!(selected_of(&format!("Table {{ width: 400px height: 200px selected-row: 0 {COLS} }}")), Some(0));
+        // 字符串档与显式清空档
+        assert_eq!(selected_of(&format!(r#"Table {{ width: 400px height: 200px selected-row: "2" {COLS} }}"#)), Some(2));
+        assert_eq!(selected_of(&format!(r#"Table {{ width: 400px height: 200px selected-row: 3 {COLS} }}"#)), Some(3), "声明值越界也要留住意图");
+        assert_eq!(
+            selected_of(&format!(r#"Table {{ width: 400px height: 200px selected-row: "none" {COLS} }}"#)),
+            None,
+            "none 是显式无选中"
+        );
+    }
+
+    /// 运行期绑定腿：`{{}}` 重放经 `Widget::set_attr` 落到字段，且不得吃掉公共几何兜底。
+    #[test]
+    fn binding_leg_routes_through_set_attr() {
+        let comps = parse_layout(&format!("Table {{ width: 400px height: 200px {COLS} }}"));
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let p = create_widget(&comps[0], &layouts[0], 1.0).expect("应建出 Table");
+        let read = || p.lock().unwrap().as_any().downcast_ref::<Table>().unwrap().selected_row;
+        let push = |name: &str, value: &str| {
+            let mut g = p.lock().unwrap();
+            let w: &mut dyn Widget = &mut **g;
+            w.set_attr(name, value);
+        };
+
+        push("selected-row", "2");
+        assert_eq!(read(), Some(2), "绑定下发应写入选中行");
+
+        push("selected-row", "");
+        assert_eq!(read(), None, "空值＝模型当前无行，须清掉选中");
+
+        push("selected-row", "abc");
+        assert_eq!(read(), None, "认不出的值不得改动状态");
+        push("selected-row", "1");
+        assert_eq!(read(), Some(1));
+
+        // 覆写不得遮蔽通用几何属性
+        push("height", "330");
+        let h = {
+            let g = p.lock().unwrap();
+            let w: &dyn Widget = &**g;
+            w.get_size().1
+        };
+        assert_eq!(h, 330.0, "width/height 仍走 widget_common_attr");
+    }
+
+    /// 五处同步的第五处：演示页 `table.ui` 里的 `selected-row` 必须能被工厂解析出同一个值，
+    /// 文档、演示页、工厂三者只要有一处漂移，这条就会红。
+    #[test]
+    fn example_table_page_selects_a_row_through_the_factory() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../huiyu-gui-example/assets/ui/ac/table.ui"
+        );
+        // 只构建 core 时示例目录可以缺席（裁剪打包场景），不必因此红。
+        let Ok(src) = std::fs::read_to_string(path) else { return };
+        let comps = parse_layout(&src);
+
+        fn walk(comps: &[Component], out: &mut Vec<Component>) {
+            for c in comps {
+                out.push(c.clone());
+                walk(&c.children, out);
+            }
+        }
+        let mut nodes = Vec::new();
+        walk(&comps, &mut nodes);
+        let declared: Vec<&Component> = nodes
+            .iter()
+            .filter(|c| c.tag == "Table" && c.attributes.contains_key("selected-row"))
+            .collect();
+        assert!(!declared.is_empty(), "演示页应有一个演示 selected-row 的表格");
+        for c in declared {
+            let single = vec![c.clone()];
+            let layout = huiyu_gui_ui::tree::locate::locate(&single).remove(0);
+            let p = create_widget(c, &layout, 1.0).expect("应建出 Table");
+            let guard = p.lock().unwrap();
+            let t = guard.as_any().downcast_ref::<Table>().unwrap();
+            assert!(t.selected_row.is_some(), "演示页写下的 selected-row 必须真的落进组件");
+        }
     }
 }

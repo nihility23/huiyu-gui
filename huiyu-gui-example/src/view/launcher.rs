@@ -100,6 +100,14 @@ impl Launcher {
     /// 叠放 StackLayout：`current` 只渲染当前页的懒渲染演示页（绑定/静态两档）
     /// （M29·G4，五处同步的 ⑤，见 view/stack_layout.rs）
     #[callback] pub async fn goto_stack_layout(&mut self) { enter("ui/ac/stack_layout"); }
+    /// 动态装载 Loader：运行期按 `active` 装载/卸载一段 `.ui` 片段的演示页
+    /// （静态/绑定/换源/失败/占位/同源两处六档 + `on-loaded`/`on-unloaded` 边沿计数）
+    /// （M27·L1-L5，五处同步的 ⑤，见 view/loader.rs）
+    #[callback] pub async fn goto_loader(&mut self) { enter("ui/ac/loader"); }
+    /// 通用透明度 opacity：渲染层系数的实机页（换算尺八档 + 级联 + 三条运行期写入腿 + 宿主内层件
+    /// 独立生效；顶层件与 ScrollView 内层件互为肉眼对照，`opacity: 0` 仍可点 vs `hidden` 不建件）
+    /// （M29·G6，五处同步的 ⑤，见 view/opacity.rs）
+    #[callback] pub async fn goto_opacity(&mut self) { enter("ui/ac/opacity"); }
     /// 自绘容器对齐：`gravity`/`justify-content` 落进 List 行模板（宿主绘制循环）的演示页
     /// （M29·G1b，五处同步的 ⑤，见 view/layout_selfdraw.rs）
     #[callback] pub async fn goto_layout_selfdraw(&mut self) { enter("ui/ac/layout_selfdraw"); }

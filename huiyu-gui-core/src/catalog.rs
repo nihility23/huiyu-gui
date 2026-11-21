@@ -106,13 +106,19 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("FrameAnimation", &["running"]),
     pair("FrameLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("GridLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
+    // M31·D4 网格视图（模型驱动 + 虚拟化）：与静态容器 `GridLayout` 是两个件，别混用。
+    pair("GridView", &["background-color", "border", "border-color", "border-radius", "border-width", "cell-background-color", "cell-gap", "cell-height", "cell-width", "columns", "count", "id", "item-count", "min-cell-width"]),
     pair("HLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("Html", &["background-color", "hosts", "html", "id", "new-window", "src", "url", "visible"]),
     pair("Image", &["background-color", "border-color", "border-radius", "fit", "src"]),
     pair("Input", &["background-color", "border-color", "border-radius", "border-width", "clearable", "color", "controls", "controls-position", "disabled", "font-size", "maxlength", "minlength", "password", "password-hidden-icon", "password-visible-icon", "placeholder", "placeholder-font-color", "placeholder-font-size", "prefix-icon", "prefix-icon-height", "prefix-icon-width", "readonly", "show-password", "show-password-icon", "suffix-icon", "suffix-icon-height", "suffix-icon-width", "value"]),
     pair("Label", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "h-align", "multiline", "text", "v-align"]),
     pair("Link", &["color", "disabled", "font-size", "href", "icon", "target", "text", "type", "underline"]),
-    pair("List", &["background-color", "border", "border-color", "border-radius", "border-width", "count", "demo-when-empty", "empty-text", "id", "item-count", "item-height", "row-gap", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia"]),
+    pair("List", &["background-color", "border", "border-color", "border-radius", "border-width", "count", "demo-when-empty", "empty-text", "filter-by", "filter-text", "id", "item-count", "item-height", "row-gap", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia", "sort-by", "sort-order"]),
+    // M27 Loader：运行期按需装载一段 `.ui` 片段。`source`/`active` 都可写 `{{}}` 绑定；
+    // `on-loaded`/`on-unloaded` 是**回调名属性**（沿用 `#[callback]`，不新造事件类型），
+    // 故登记在 ATTRS 而不是 `events()` —— 后者会被门禁④拿去 `EventType::from_str` 校验。
+    pair("Loader", &["active", "as", "id", "on-loaded", "on-unloaded", "source"]),
     pair("Loading", &["background-color", "color", "show-text", "size", "text"]),
     pair("Mask", &["background-color", "close-on-click", "color", "id", "radius", "visible"]),
     pair("MenuBar", &["checked", "disabled", "enabled", "font-size", "id", "item-padding", "theme"]),
@@ -144,7 +150,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("SwipeLayout", &["action-width", "item-height", "text"]),
     pair("Switch", &["active-image", "active-text", "checked", "color", "font-size", "inactive-color", "inactive-image", "inactive-text", "inline-prompt", "inline-text", "text-color"]),
     pair("Tab", &["addable", "background-color", "border-color", "border-radius", "border-width", "closable", "id", "scroll-arrow-left", "scroll-arrow-next", "scroll-arrow-prev", "scroll-arrow-right", "switchable", "tab-height", "tab-position", "tab-style", "tab-width"]),
-    pair("Table", &["background-color", "border", "border-color", "border-width", "checkbox-width", "column-line", "column-line-color", "column-line-width", "editable", "field", "fixed", "header", "header-bg-color", "header-column-line", "header-column-line-color", "header-column-line-width", "header-height", "header-row-line", "header-row-line-color", "header-row-line-width", "header-text-color", "hover-bg-color", "row-bg-color", "row-gap", "row-height", "row-line", "row-line-color", "row-line-width", "row-style", "row-text-color", "scroll-easing", "scroll-inertia", "selectable", "span-method", "stripe", "stripe-bg-color", "title", "width"]),
+    pair("Table", &["background-color", "border", "border-color", "border-width", "checkbox-width", "column-line", "column-line-color", "column-line-width", "editable", "field", "fixed", "header", "header-bg-color", "header-column-line", "header-column-line-color", "header-column-line-width", "header-height", "header-row-line", "header-row-line-color", "header-row-line-width", "header-text-color", "hover-bg-color", "row-bg-color", "row-gap", "row-height", "row-line", "row-line-color", "row-line-width", "row-style", "row-text-color", "scroll-easing", "scroll-inertia", "selectable", "selected-row", "span-method", "stripe", "stripe-bg-color", "title", "width"]),
     pair("TextArea", &["border-color", "border-radius", "border-width", "font-size", "line-height", "maxlength", "placeholder", "readonly", "resize", "rows", "scroll-easing", "scroll-inertia", "value", "wrap"]),
     // 定时器（非可视 tick 驱动器）：`cron` 声明即走 crontab 模式，否则按 `interval` 固定频率。
     pair("Timer", &["cron", "interval", "repeat", "running", "timezone-offset"]),
@@ -215,10 +221,13 @@ pub const CONTAINERS: &[&str] = &[
     "Splitter", "Tab", "ScrollView", "Collapse", "Canvas", "Mask", "Dialog", "Drawer",
     "Popup", "ContextMenu", "SpeedDial", "Dropdown", "PathLayout", "Carousel", "MouseArea", "Surface",
     "Html", "Swipelayout",
+    // M27：Loader 是**容器**——装载产物就写在它自身的 children 上（容器式挂载，无旁路）。
+    // 它与 ScrollView/Dialog 同族：非布局容器，片段建议以单个 VLayout/HLayout 为根。
+    "Loader",
 ];
 
 /// 数据绑定类（支持 `data="{{list}}"` / `{{field}}` 行绑定）。
-pub const DATA_BOUND: &[&str] = &["List", "Tree", "Table", "Select", "Cascader", "TreeSelect", "Radio", "MenuBar", "ToolBar", "Steps", "Breadcrumb", "Repeater"];
+pub const DATA_BOUND: &[&str] = &["List", "GridView", "Tree", "Table", "Select", "Cascader", "TreeSelect", "Radio", "MenuBar", "ToolBar", "Steps", "Breadcrumb", "Repeater"];
 
 /// 保留结构/元标签（M22 命名冲突守卫的补充权威源）：这些标签**由父容器在 `create_widget`
 /// 阶段就地解析并内部消费**、或为**框架特殊节点**，本身不建独立 widget、不进 `ATTRS`（非可创建
@@ -242,6 +251,8 @@ pub const RESERVED_TAGS: &[&str] = &[
     "SplitterPanel",
     "TabPage", "TabItem", "TabTemplate", "PageTemplate", "TabContentTemplate",
     "Option", "ListItemLayout", "TreeItemLayout", "TableRowLayout", "TableColumnLayout", "Column",
+    // M31·D4：GridView 的单元委托模板（工厂臂就地取内层节点作模板，非可创建件）。
+    "GridItemLayout",
     "Window", "Component",
     // M33·K3 声明式动作结构标签：`Action` 构建期被 `collect_action_definitions` 从树中摘除、折叠进
     // 进程级 action 注册表（Button/MenuItem/ToolButton 经 `action:` 引用），非可创建件、无工厂臂。
@@ -294,7 +305,7 @@ pub fn category(tag: &str) -> Category {
         "ScrollView" | "Collapse" | "Tab" | "Canvas" | "Mask" | "MouseArea" | "Surface" | "Carousel" | "Swipelayout" => Category::Container,
         "Label" | "Link" | "Divider" | "Image" | "Badge" | "QrCode" | "Barcode" | "Code" | "Tooltip" => Category::Basic,
         "Button" | "Input" | "TextArea" | "RichEditor" | "CheckBox" | "Switch" | "Radio" | "Slider" | "Select" | "ColorPicker" | "DatePicker" | "Cascader" | "TreeSelect" | "Upload" | "FormItem" => Category::Form,
-        "List" | "Tree" | "Table" | "Repeater" => Category::Data,
+        "List" | "GridView" | "Tree" | "Table" | "Repeater" | "Loader" => Category::Data,
         "Loading" | "Progress" | "Notification" | "MessageBox" | "ProgressDialog" => Category::Feedback,
         "Breadcrumb" | "Steps" | "Pagination" | "MenuBar" | "ToolBar" | "SpeedDial" | "Dropdown" => Category::Navigation,
         "Video" | "Audio" | "SpriteAnimation" | "FrameAnimation" | "Scene3D" | "Html" => Category::Media,
@@ -312,7 +323,7 @@ pub fn events(tag: &str) -> &'static [&'static str] {
         "Button" | "Link" | "SpeedDial" | "ToolBar" => &["click", "doubleclick"],
         // M43·D1：Dropdown 额外绑定 @command / @visible-change 事件。
         "Dropdown" => &["click", "command", "visible-change"],
-        "List" | "Tree" | "Table" | "Tab" | "Carousel" | "Collapse" | "MenuBar" | "Steps" | "Breadcrumb" | "Pagination" => &["click", "select", "change", "scroll", "drop"],
+        "List" | "GridView" | "Tree" | "Table" | "Tab" | "Carousel" | "Collapse" | "MenuBar" | "Steps" | "Breadcrumb" | "Pagination" => &["click", "select", "change", "scroll", "drop"],
         "Dialog" | "Drawer" | "Popup" | "MessageBox" | "ProgressDialog" | "Notification" | "AnimalDialog" | "ContextMenu" | "FileDialog" => &["close", "confirm", "cancel", "triggered"],
         "Html" => &["load", "message", "navigate", "titlechange", "evalresult", "historystate"],
         "MouseArea" | "Canvas" | "Surface" => &["click", "doubleclick", "mousedown", "mouseup", "mousemove", "mouseenter", "mouseleave", "wheel", "mousedrag", "keydown", "keyup", "contextmenu"],
@@ -527,9 +538,13 @@ pub const TOOLBOX: &[(&str, &str)] = &[
     ("Upload", "上传 Upload"),
     // —— 数据 Data ——
     ("List", "列表 List"),
+    // M31·D4：模型驱动的网格（卡片墙 / 图标宫格），与静态容器 `GridLayout` 分列。
+    ("GridView", "网格视图 GridView"),
     ("Tree", "树形控件 Tree"),
     ("Table", "表格 Table"),
     ("Repeater", "重复器 Repeater"),
+    // M27：运行期按需装载/卸载一段片段（与解析期内联的 `Include` 分工不同，见 documents/loader.md）。
+    ("Loader", "动态装载 Loader"),
     // —— 反馈 Feedback ——
     ("Progress", "进度条 Progress"),
     ("Loading", "加载中 Loading"),
@@ -943,6 +958,20 @@ pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
         },
     ),
     (
+        "GridView",
+        TemplateSpec {
+            // M31·D4：网格必须**定高**（wrap_content 会塌成可视区一行），单元委托
+            // `GridItemLayout` 由用户在源码视图补（同 List 的 `ListItemLayout`，不进模板子件
+            // 是因为门禁⑪ 只认可创建 tag，结构标签会判为悬空）。
+            props: &[
+                ("width", "match_parent"), ("height", "200px"), ("columns", "4"),
+                ("cell-height", "72px"), ("cell-gap", "8px"),
+                ("background-color", "#f7f8fa"), ("border", "1px solid #d0d7e2"),
+            ],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
         "Tree",
         TemplateSpec {
             props: &[
@@ -970,6 +999,17 @@ pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
             children: &[
                 TemplateChild { tag: "Label", props: &[("text", "\"{{name}}\""), ("font-size", "14px"), ("color", "#1f2329"), ("width", "wrap_content"), ("height", "wrap_content")] },
             ],
+        },
+    ),
+    (
+        "Loader",
+        TemplateSpec {
+            // M27 动态装载器：子节点**不写在 DSL 里**（装载产物由 `source` 指向的片段提供），
+            // 故模板只给声明与一个占位高度——`active` 留缺省即「声明了就该在」。
+            props: &[
+                ("source", "\"ui/part/header.ui\""), ("width", "match_parent"), ("height", "120px"),
+            ],
+            children: T_LEAF_EMPTY,
         },
     ),
     // ===================== 反馈 Feedback =====================
@@ -1426,9 +1466,11 @@ mod tests {
     ///
     /// 这张表的意义不是放行，而是把「空头登记」变成必须显式认领、且会被反向追踪的成本
     /// （配套门禁 `universal_attr_exceptions_are_still_needed` 会盯着修好后忘摘的条目）。
-    const UNIVERSAL_ATTR_EXCEPTIONS: &[(&str, &str)] = &[
-        ("opacity", "Widget trait 尚无 alpha 通道（widget_trait.rs 的 `TODO: Widget trait 暂不支持 opacity`），静态属性未接线；已排期见 Roadmap M29·G0 后续档"),
-    ];
+    ///
+    /// M29·G6 后本表为空：原先唯一条目 `opacity` 已接上真消费点（渲染层 alpha 作用域，
+    /// 见 widget_trait.rs 的 `ALPHA_OWN` 唯一真源）⇒ 依反向追踪门禁必须摘除。
+    /// 表体与三条配套门禁刻意保留为空集 —— 它们是机制，不是为某一项而设。
+    const UNIVERSAL_ATTR_EXCEPTIONS: &[(&str, &str)] = &[];
 
     /// 只保留**非测试代码**：逐个删掉 `#[cfg(test)]` 紧随其后的 `mod … { … }` 整块。
     ///

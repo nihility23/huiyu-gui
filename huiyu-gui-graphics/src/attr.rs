@@ -110,4 +110,20 @@ impl DrawAttr {
         self.transform = Some(transform);
         self
     }
+
+    /// M29·G6（`opacity` 接线）：把填充与描边的颜色样式按整体透明度系数**就地**折算。
+    ///
+    /// 与 [`DrawAttr::clip_mask`] 的区别只在用途：clip 由后端在成图时读，alpha 则在压栈时
+    /// 就已经折算进色标（`255` 时不动，故对既有绘制路径逐位无影响）。
+    pub fn mul_alpha(&mut self, factor: u8) {
+        if factor == 255 {
+            return;
+        }
+        if let Some(f) = self.fill_attr.as_mut() {
+            f.color_style = f.color_style.mul_alpha(factor);
+        }
+        if let Some(s) = self.stroke_attr.as_mut() {
+            s.color_style = s.color_style.mul_alpha(factor);
+        }
+    }
 }

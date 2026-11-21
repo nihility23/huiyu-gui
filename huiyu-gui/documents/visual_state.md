@@ -109,7 +109,7 @@ App.js 的 `behavior` 式声明：宿主**自身**经 `set_widget_attr` 写入�
 | **数值**（x/y/width/height 及任意可 `set_attr` 的数值） | ✅ 补间 | 线性 `from+(to-from)·e`；已剥离单位后缀（`400px`↔`200px` 可插值） |
 | **颜色**（`*-color` / `background` 等，`AttrKind::Color`） | ✅ 补间 | 逐通道 RGBA 插值，回格式 `#rrggbb`（带透明度 `#rrggbbaa`） |
 | **文本内容**（`text` 等字符串） | ⛔ 立即赋值 | 字符串不可插值 ⇒ 终值即目标串；文本的淡入观感经颜色 / 背景过渡体现 |
-| **opacity** | ⛔ 不接线 | 全渲染链未支持（与 [PropertyAnimation](property_animation.md) 同边界），本轮不新拉通路 |
+| **opacity** | ✅ 补间 | M29·G6 已接通：`AttrKind::Number` 族 ⇒ 两端点可插值，tick 的 `"opacity"` 拦截腿把每帧值写进渲染层透明度作用域（`ALPHA_OWN` 唯一真源），顶层件与宿主内层件同口径 |
 
 非可补间属性（解析失败 / 类型不一致）一律落「立即赋值」，绝不 panic。
 
@@ -136,7 +136,7 @@ App.js 的 `behavior` 式声明：宿主**自身**经 `set_widget_attr` 写入�
 | 触发 | 时间轴（`from`→`to`，一次性 / 循环） | 每帧轮询**源控件**采集量映射到**目标控件** | 命名**状态跃变** / 宿主属性**写入** |
 | 目标 | 按 `target: "<id>"` 指向它件 | 按 `source`/`target` 跨件联动 | **仅宿主自身**（声明处的容器 / 视图根） |
 | 载体 | 独立非可视 DSL 件（有 `@finished`） | 独立非可视 DSL 件（区间映射） | 无独立可视件；折叠进 `WidgetRegistry.active_tweens` |
-| 覆盖 | x/y/w/h/opacity(预留)/3D/路径 | x/y/w/h/opacity(预留) | 任意数值 + 颜色（文本立即） |
+| 覆盖 | x/y/w/h/opacity/3D/路径 | x/y/w/h/opacity | 任意数值（含 `opacity`）+ 颜色（文本立即） |
 
 一句话：PropertyAnimation 是「时间驱动的一次性补间」，BehaviorAnimation 是「源件实时驱动目标件」，
 visual_state 是「**宿主按命名状态自我切换 + 自我过渡**」，三者互补、可共存。

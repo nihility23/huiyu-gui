@@ -16,7 +16,7 @@ use huiyu_gui_ui::style::unit::Unit;
 use huiyu_gui_ui::tree::tokenizer::{Component, AttrValue};
 
 use crate::component::widget::layout_util;
-use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, DndAuto,
+use crate::component::widget::widget_trait::{Widget, Clickable, WidgetPtr, DndAuto, render_child_in_alpha,
     row_text_width, row_label_text_x, row_button_text_x};
 use crate::operation::hoverable::Hoverable;
 use std::cell::RefCell;
@@ -321,7 +321,9 @@ pub struct TabPage {
 
 /// 渲染内容时使用的信息（避免持有 RefCell borrow）
 enum ContentInfo {
-    Widgets(Vec<WidgetPtr>),
+    // M29·G6：Widgets 载荷带上 `content_widget_ids`（按索引对齐，缺位给 0 = 恒等），
+    // 渲染腿要能按 component.id 取每个页内子件自身的 `opacity`。
+    Widgets(Vec<(u64, WidgetPtr)>),
     Template(Component),
     Title(String),
 }
@@ -870,10 +872,15 @@ impl TabControl {
                 let tx = x + (w - tw) * 0.5;
                 let ty = y + (h - fs) * 0.5;
                 let t = Text::new(tx as i32, ty as i32, text).with_font(Font::new(theme.font_family.clone(), fs));
+                // M29·G6：标签项模板里的 Label 不建 widget（本函数直绘），故按 DSL 声明值就地压栈；
+                // 容器分支自身不落笔、子件由本函数递归各自压栈 ⇒ 不存在双重变暗。
+                // `_ =>` 回退臂不在此压（`render_child_component` 自己按 id 压），否则系数被平方。
+                render.push_alpha(huiyu_gui_ui::tree::locate::component_alpha(comp));
                 render.draw_shape(Shape::Text(ShapeAttr(
                     t,
                     DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color))),
                 )));
+                render.pop_alpha();
             }
             // 标签项模板仅用于主标签条头部，缓存归属主栏
             _ => self.render_child_component(render, TabPane::Main, comp, x, y, w, h),
@@ -4032,7 +4039,8 @@ impl TabControl {
                             widget.set_position(x, y);
                             widget.set_size(w, h);
                         }
-                        widget.render(render);
+                        // M29·G6：页模板子件不进主注册表，各自的 `opacity` 在此独立生效
+                        render_child_in_alpha(&**widget, render, comp_id);
                     }
                 } else {
                     // 没有缓存 widget，使用 render_child_component 回退
@@ -4108,7 +4116,8 @@ impl TabControl {
                     w.set_position(x, y);
                     w.set_size(width, height);
                 }
-                w.render(render);
+                // M29·G6：缓存实例经 create_widget 建出 ⇒ 全局唯一真源里已有它的 seed
+                render_child_in_alpha(&**w, render, component.id);
                 return;
             }
         }
@@ -4116,11 +4125,16 @@ impl TabControl {
         // 先尝试用已知组件类型手动渲染
         match component.tag.as_str() {
             "Label" | "Text" => {
+                // 直绘腿不建 widget（也就没有运行期写入可覆盖）⇒ 按 DSL 声明值压栈
+                render.push_alpha(huiyu_gui_ui::tree::locate::component_alpha(component));
                 self.render_label_at(render, component, x, y, width, height);
+                render.pop_alpha();
                 return;
             }
             "Button" => {
+                render.push_alpha(huiyu_gui_ui::tree::locate::component_alpha(component));
                 self.render_button_at(render, component, x, y, width, height);
+                render.pop_alpha();
                 return;
             }
             _ => {}
@@ -4137,7 +4151,7 @@ impl TabControl {
         };
         if let Some(widget_ptr) = create_widget(component, &layout, 1.0) {
             if let Ok(w) = widget_ptr.lock() {
-                w.render(render);
+                render_child_in_alpha(&**w, render, component.id);
             }
         }
     }
@@ -4559,7 +4573,14 @@ impl TabControl {
             let pages = self.pane_pages(pane).borrow();
             match pages.get(self.pane_index(pane)) {
                 Some(page) if !page.content_widgets.is_empty() => {
-                    Some(ContentInfo::Widgets(page.content_widgets.clone()))
+                    // M29·G6：与 `content_widget_ids` 按索引配对带出 id（缺位给 0 = 恒等）
+                    let paired = page
+                        .content_widgets
+                        .iter()
+                        .enumerate()
+                        .map(|(i, w)| (page.content_widget_ids.get(i).copied().unwrap_or(0), w.clone()))
+                        .collect();
+                    Some(ContentInfo::Widgets(paired))
                 }
                 Some(page) => match self.resolve_page_template(page) {
                     // T4：内联 content_template 优先，否则按 template_key 从命名模板池解析
@@ -4586,7 +4607,7 @@ impl TabControl {
                 // 外层 ScrollView 滚动会改变 self.y：widget 位置在构建时烘焙为当时的绝对 content_y，
                 // 这里按 (self.y - content_built_y) 平移，使内容随外层滚动一起移动；再叠加本栏内容滚动。
                 let dy = self.y - self.content_built_y.get();
-                for widget_ptr in &widgets {
+                for (cid, widget_ptr) in &widgets {
                     if let Ok(mut w) = widget_ptr.lock() {
                         // 非容器页模板（如设计器编辑区 Code 单件）内容须随栏位矩形 resize：
                         // 旧实现只平移、从不 set_size，导致外层 Splitter 拖动改变 Tab 尺寸时
@@ -4601,7 +4622,7 @@ impl TabControl {
                         // 应用滚动偏移
                         let (wx, wy) = w.get_position();
                         w.set_position(wx, wy + dy - scroll);
-                        w.render(render);
+                        render_child_in_alpha(&**w, render, *cid);
                         w.set_position(wx, wy);
                     }
                 }

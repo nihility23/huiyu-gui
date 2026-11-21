@@ -110,6 +110,39 @@ Tree {
 }
 ```
 
+::: tip 行模板支持的标签（自绘，不是真组件）
+节点行由 Tree **自己画**：模板里只识别三类标签，其余一律不画。写在这三档上的属性只有下表列出的几项
+会生效——它们不会转交给真正的 [Label](label.md) / [Button](button.md) / [Image](image.md) 组件。
+
+| 标签 | 生效属性 | 说明 |
+|------|----------|------|
+| `Label` / `Text` | `text` `font-size` `color` `background-color`（等价 `background`） `h-align` | `text` 缺省回退 `$name`；字号缺省 14；底色铺**整格**（无圆角、无内边距）；文字垂直自动居中 |
+| `Button` | `text` `font-size` `color` `hover-color` `background-color` `hover-background-color` `h-align` `@click` | 实心矩形 + 文本（无圆角、无边框）；`h-align` 缺省 `center`；`@click` 路由到视图同名回调并携 `item_index` / `item_data`（见[事件](#tree-events)） |
+| `Image` | `src` `width` `height` | **M92·H52 起可用**：`src` 支持 `{{field}}` / `$字段` 逐行插值，按 Contain 等比缩放并在声明的宽高槽内居中；未写 `width`/`height`、算出非正尺寸、路径为空或原图为 0×0 时**一笔不画**（同一路径加载失败会被负缓存，不逐行重试磁盘与解码） |
+
+```qml
+Tree {
+    data: {{tree_data}}
+    TreeItemLayout {
+        HLayout {
+            height: 28px
+            Image { src: "{{badge}}" width: 16px height: 16px }   // 逐行取节点的 badge 字段
+            Label { text: $name }
+            Button { text: "详情" @click: "on_tree_detail" }
+        }
+    }
+}
+```
+
+- 三类标签之外（`Input` / `Checkbox` / 嵌套 `VLayout` …）**不递归解析**：`HLayout`（等价 `BoxLayout`）只认自己的直接子件，
+  行内横向排布、`v-align` 与命中宽度都由该 `HLayout` 给定（子件宽度 / 占比按[容器统一口径](container.md#自绘容器的统一布局口径) 的 `width` / `weight` 算）。
+- `@click` 的命中判定按模板子件矩形走（见 `get_clicked_child`），**不限 `Button`** —— 任何一档标签写了 `@click` 都能命中。
+- 数据里带**非空 `icon` 字段**时，框架已在内容起始处自动画一枚 16px 节点图标并把模板整体右移；
+  此时模板内再写 `Image { src: "{{icon}}" }` 会**出现两枚同图**，故模板里请改用别的字段名（如上例的 `badge`）。
+- 与 [Table](table.md) 的列内自定义子件模板（`Column` 内的 `Label` / `Button` / `Image`）同一条自绘口径
+  （同一套取值与插值出口）：`src` / `text` 都按当前行数据逐行解析，故同类写法在两处观感一致。
+:::
+
 ::: tip 节点行内垂直对齐（v-align）
 模板 `HLayout` 上的 `v-align` 作用于整行子件：比行高矮的子件（如 36px 行内的 26px `Button`）在行内居中，
 命中区与绘制同步。子件自身写 `v-align` 可覆盖模板声明；两者都不写时子件贴行顶（与旧行为一致）。
@@ -222,6 +255,57 @@ Tree 自带的纵向滚动（鼠标滚轮 / Android 触屏拖动合成的滚轮�
 
 `scroll-easing: "off"` 与 `scroll-inertia: "off"` 同时关闭时回到旧的「即时落位」行为（每格一步到位，无任何补间）。
 嵌套在 ScrollView 内的 Tree 共用宿主 `scroll-speed` 倍率，由宿主逐帧驱动其滚动动画。
+
+## 虚拟可视区间（M31·D3）
+
+Tree 的可见行本来就是**深度优先展平后的一维序列**（折叠节点及其子树、[过滤](#可搜索过滤searchable)掉的节点
+都不进序列），因此「滚动偏移 → 该渲染哪几行」与 [List](list.md#虚拟可视区间m31d2) 完全同形 ⇒ 两者共用全仓
+唯一的虚拟化算式（`huiyu-gui-core/src/component/virtual_view.rs` 的 `visible_range`），Tree 侧**不存在**
+第二套「按深度裁剪」的判据。
+
+| 输入 | Tree 侧取值 | 备注 |
+|------|-------------|------|
+| 行总数 | `visible_count()`（每帧**只数一次**） | 同一读数兼作滚动条的内容总高，不再于滚动条绘制内递归重数 |
+| 行步进 | 无模板 = `row-height`；有模板 = 行模板 `height` | `set_item_layout_template` 已把模板高同步进 `row_height` |
+| 视口高 / 偏移 | 组件 `height` / `scroll_offset` | 与滚动动画、可滚上限共用**同一个** `visible_count()` 读数（Tree 无行间距，行步进即行高） |
+| 缓冲 | 上下各 1 行 | 兜住视口顶那半行的箭头 / 复选框与惯性过冲；越界部分被裁剪吃掉，逐像素不可见 |
+
+区间带来的两棵「跳过」（深滚时省的是**遍历**，不只是绘制）：
+
+- **区间之上的整棵子树一次跳过**：步长取自该子树的可见行数，行位置一次乘到位
+  （`rows × 行步进`，与命中侧 `y + row × 行步进 − 偏移` 同形，不再逐行累加出浮点漂移）；
+- **越过区间末缘即收尾**：行号随深度优先单调递增，本行之后（含所有兄弟与祖先的兄弟）都在视口之下，整层返回。
+
+对使用方的可见影响（如实登记）：
+
+- **悬停行号与绘制行同源**：改造前「行在视口之上而子孙仍在视口内」的每个祖先都会少计一次，
+  深滚进子树时行号整体滞后 ⇒ hover 高亮与行内容错位、`@click` 回传的 `row_index` 也跟着错。现已由金标
+  `skipped_subtrees_keep_the_flattened_row_order` 逐行钉住（绘制行序列必须等于命中侧的展平行序列）。
+- `row-height` 为 0 或非有限值 ⇒ 区间为空、**一行都不画**，而不是把所有行叠画在同一 y（旧写法会）。
+- 每帧真正绘制的行数只有「可视行数 + 缓冲」量级，与节点总数无关
+  （金标 `deep_scroll_walks_only_the_visible_rows`：5000 叶深滚到偏移 50 000 只画 6 行）。
+- 过滤态同样走区间：命中的那几行展平后照常裁剪（金标 `filtered_tree_paints_only_the_matching_flattened_rows`）。
+
+### 结构读数出口 `virtual_stats()`（M93·H54）
+
+与 [List 的同名出口](list.md#结构读数出口-virtual_statsm93h54) 共用同一个返回结构
+`virtual_view::VirtualStats`，说的是「**五千叶全展开、本帧真正下钻了几行**」= `walked`
+（`total` 取 `visible_count()`，即折叠子树与过滤隐藏节点都不计入的**视图行数**）。
+
+| 字段 | Tree 侧取值 |
+|------|-------------|
+| `total` / `walked` / `first` | `visible_count()` / `visible_row_range().len()` / `.start` |
+| `offset` / `max_offset` | `scroll_offset` / `get_max_scroll_offset()` |
+| `extent` | `content_height_of(visible_count())` |
+
+::: warning 这是**探针口**，不是每帧状态
+`total` 那一路要递归数一遍可见节点（线性代价）。渲染热路径用的是本帧已数好的那份 `visible_count`，
+所以 `virtual_stats()` 只该出现在滚动结束、遥测采样、调试回显这类场合 —— **别把它的返回值存成
+每帧都刷的绑定字段**，那会把 D3 省下来的遍历代价从另一条路加回去。
+:::
+
+金标 `virtual_stats_mirror_the_single_visible_range_formula`（`tree.rs`）：与 `list.rs` 的同名金标
+成对，断的是读数与基座区间**逐字段同源**；消费侧现场见示例 `ui/ac/m93_perf_probe` 的 5000 叶段。
 
 ## 拖拽重排与嵌套搬运（框架自动接管）
 
