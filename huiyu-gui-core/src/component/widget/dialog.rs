@@ -54,6 +54,35 @@ pub struct DialogChild {
     pub click_handler: Option<String>,
 }
 
+/// ======================== M94·H56/H57：内置按钮 chrome 的几何常量 ========================
+///
+/// 下面每个数都是**改造前写死在两段绘制/命中代码里的字面量**收口而来的具名版：
+/// 缺省档（`button-width: 70`、面板宽 ≥ 170）下 [`Dialog::button_slots`] 算出的坐标
+/// 与改造前的 `x + width - 160` / `x + width - 80` / `y + height - 45` **逐位相等**，
+/// 于是本批改判据只动「文字在槽内怎么摆」，不动「槽在面板哪儿」。
+///
+/// 之所以连间距都开成常量而不是让 `button-width` 连带调间距：`confirm-color` 那类
+/// 诉求（红「确定」）不改几何，而改宽度时必须让两颗按钮一起挪，写死间距最容易算歪。
+
+/// 内置按钮缺省宽度（改造前的 `70`）
+pub const DIALOG_BUTTON_WIDTH: f32 = 70.0;
+/// 内置按钮高度（改造前的 `30`；**未**开放为属性——`button_area_height`(50) 是内容区预留
+/// 的同源常量，再开一个高度口会让「按钮」与「为按钮留的带」互相打架）
+pub const DIALOG_BUTTON_HEIGHT: f32 = 30.0;
+/// 内置按钮缺省字号（改造前的 `14`）
+pub const DIALOG_BUTTON_FONT_SIZE: f32 = 14.0;
+/// 内置按钮允许的最小宽度：再小就点不着、也放不下任何字（`button-width: 1` 这类误写不至于把
+/// 两颗按钮挤成一条线）
+pub const DIALOG_BUTTON_MIN_WIDTH: f32 = 40.0;
+/// 两按钮之间的水平间距（改造前 `-160` 与 `-80` 之差扣掉宽度后隐含的 `10`）
+const DIALOG_BUTTON_GAP: f32 = 10.0;
+/// 「取消」右侧留白（改造前隐含的 `10`）
+const DIALOG_BUTTON_RIGHT_MARGIN: f32 = 10.0;
+/// 按钮下缘到面板下缘的留白（改造前 `-45` 扣掉高度 30 后隐含的 `15`）
+const DIALOG_BUTTON_BOTTOM_MARGIN: f32 = 15.0;
+/// 量宽不可用时回落的左内边距（改造前写死的 `+10`，见 [`Dialog::centered_text_x`]）
+const DIALOG_BUTTON_LEGACY_PAD: f32 = 10.0;
+
 /// 通用对话框结构体
 pub struct Dialog {
     /// 组件名称标识（供 [`find_dialog_id_by_name`](crate::component::widget::widget_trait::WidgetRegistry::find_dialog_id_by_name)
@@ -94,6 +123,21 @@ pub struct Dialog {
     pub closable: bool,
     /// 点击遮罩（对话框外部）是否关闭（`mask-closable: false` 时只能走 × / 内置按钮关闭）
     pub mask_closable: bool,
+    /// 内置「确定」按钮文案（DSL `confirm-text`，缺省「确定」）
+    /// M94·H57（advice §51 建议 2）：此前文案是两个字面量写死在绘制闭包里，
+    /// 「要『关闭』代替『取消』」这类诉求只能整块自绘底栏。
+    pub confirm_text: String,
+    /// 内置「取消」按钮文案（DSL `cancel-text`，缺省「取消」）
+    pub cancel_text: String,
+    /// 内置按钮宽度（DSL `button-width`，`None` 取 [`DIALOG_BUTTON_WIDTH`]；两颗同宽）
+    pub button_width: Option<f32>,
+    /// 内置按钮字号（DSL `button-font-size`，`None` 取 [`DIALOG_BUTTON_FONT_SIZE`]）
+    /// 文字居中按此值在 30px 槽内纵向排版，改字号不会让文字掉出按钮。
+    pub button_font_size: Option<f32>,
+    /// 「确定」按钮底色（DSL `confirm-color`，纯色或渐变；未声明走主题 `primary_color`）
+    pub confirm_color: Option<String>,
+    /// 「取消」按钮底色（DSL `cancel-color`，纯色或渐变；未声明走主题 `button_bg_normal`）
+    pub cancel_color: Option<String>,
     /// 自定义内容子组件（在 Overlay 内渲染、事件下钻转发）
     pub content_children: Vec<DialogChild>,
     /// 内容区绝对矩形 (x, y, w, h)，用于命中裁剪与重排
@@ -132,6 +176,12 @@ impl Dialog {
             show_buttons: true,
             closable: true,
             mask_closable: true,
+            confirm_text: "确定".to_string(),
+            cancel_text: "取消".to_string(),
+            button_width: None,
+            button_font_size: None,
+            confirm_color: None,
+            cancel_color: None,
             content_children: Vec::new(),
             content_rect: (0.0, 0.0, 0.0, 0.0),
             dialog_id: 0,
@@ -158,6 +208,65 @@ impl Dialog {
         self.clear_focus();
     }
 
+    // ======================== M94·H56/H57：内置按钮几何出口 ========================
+
+    /// 生效的内置按钮宽度（`button-width` 未声明时取 [`DIALOG_BUTTON_WIDTH`]）。
+    /// 这里只钳下限；上限要看面板宽，故留给 [`Self::button_slots`]。
+    pub fn button_width_px(&self) -> f32 {
+        self.button_width.unwrap_or(DIALOG_BUTTON_WIDTH).max(DIALOG_BUTTON_MIN_WIDTH)
+    }
+
+    /// 生效的内置按钮字号（`button-font-size` 未声明时取 [`DIALOG_BUTTON_FONT_SIZE`]）。
+    /// 下限 6 是防止 `button-font-size: 0` 让纵向居中算式退化（`(30-0)/2` 会把文字推到槽底）。
+    pub fn button_font_px(&self) -> f32 {
+        self.button_font_size.unwrap_or(DIALOG_BUTTON_FONT_SIZE).max(6.0)
+    }
+
+    /// 内置「确定 / 取消」两颗按钮的槽位——**命中侧与绘制侧的唯一几何出口**（M94·H56）。
+    ///
+    /// 返回 `(确定 x, 确定 y, 取消 x, 取消 y, 实际宽度)`。改造前这两段各写一份
+    /// `x + width - 160` / `x + width - 80`（框架 `dialog.rs`），文案居中改造必须让命中区
+    /// 跟着槽位一起走，否则会出现「字画在中间、鼠标点在左边」——比原来的偏左难查一个量级。
+    ///
+    /// 面板原点/尺寸由调用方传入而不是取 `self`：绘制侧用的是 Overlay 闭包**建帧时**的快照，
+    /// 标题栏拖拽后二者本就会分叉（改造前既有语义，本函数只统一「按钮相对面板右下角」的算式）。
+    ///
+    /// 缺省档逐位等于改造前（`bw=70` 时 `confirm_x = x+width-160`、`cancel_x = x+width-80`、
+    /// `y = y+height-45`）；面板过窄时收缩宽度而非让按钮溢出左缘——改造前 `确定` 会画到框外，
+    /// 那属另一处缺陷，收缩只在面板宽 < `2*70+20` 时发生，正常对话框碰不到。
+    fn button_slots(x: f32, y: f32, width: f32, height: f32, want_bw: f32) -> (f32, f32, f32, f32, f32) {
+        let fit = (width - DIALOG_BUTTON_GAP - DIALOG_BUTTON_RIGHT_MARGIN).max(0.0) / 2.0;
+        let bw = want_bw.max(DIALOG_BUTTON_MIN_WIDTH).min(fit);
+        let by = y + height - DIALOG_BUTTON_HEIGHT - DIALOG_BUTTON_BOTTOM_MARGIN;
+        let cancel_x = x + width - bw - DIALOG_BUTTON_RIGHT_MARGIN;
+        let confirm_x = cancel_x - bw - DIALOG_BUTTON_GAP;
+        (confirm_x, by, cancel_x, by, bw)
+    }
+
+    /// 按钮文字在槽内的**水平居中起点**（M94·H56，advice §51 建议 1 + 建议 3）。
+    ///
+    /// 改造前写死 `box_x + 10`：70 宽槽里 14 号两个 CJK 字约 28，居中起点应是 `+21`，
+    /// 于是左留 10、右留 32，观感就是「文字贴左、右边空一大截」。同一份界面里 `Button`
+    /// 一直是正的（走 `render.get_text_width` 量宽，见 `button.rs` 的 `start_x` 算式）
+    /// ⇒ 框架本就有量宽能力，只是 Dialog 这两段没用它。
+    ///
+    /// 兜底（建议 3）：量宽返回**非有限值 / ≤0 / 宽出槽位**时回落旧的 `+10`，而不是回落到居中——
+    /// 「修居中」不能给量宽不可用的后端添一处新错位；文字超宽时居中会把起点推到槽外（负偏移），
+    /// 贴左至少与改造前逐位一致。
+    fn centered_text_x(render: &dyn Render, text: &str, box_x: f32, box_w: f32, font_size: f32) -> f32 {
+        let measured = render.get_text_width(text, font_size);
+        if !measured.is_finite() || measured <= 0.0 || measured > box_w {
+            return box_x + DIALOG_BUTTON_LEGACY_PAD;
+        }
+        box_x + (box_w - measured) / 2.0
+    }
+
+    /// 文字在槽内的纵向起点（`Text` 的 y 是文字**顶部**，同 `button.rs` 的 `text_y` 口径）。
+    /// 改造前写死 `+7`：14 号字在 30 槽里居中应为 `(30-14)/2 = 8`，那 1px 就是「字偏上」的本体。
+    fn centered_text_y(box_y: f32, font_size: f32) -> f32 {
+        box_y + (DIALOG_BUTTON_HEIGHT - font_size) / 2.0
+    }
+
     /// 处理鼠标点击，返回点击结果（Some=对话框关闭，None=保持显示）
     /// `render` 供内容子组件（Input/TextArea）按点击位置测量文本宽度以定位光标
     pub fn handle_mouse_click(&mut self, mx: f32, my: f32, render: &mut dyn Render) -> Option<DialogResult> {
@@ -179,17 +288,17 @@ impl Dialog {
         }
 
         // 内置确定/取消按钮（仅 show_buttons 时命中；隐藏时该区域让位给内容）
+        // 槽位与 Overlay 绘制侧同取 [`Self::button_slots`]（M94·H56）：改宽度 / 改居中都不会
+        // 让命中区跟丢画面——改造前这里与绘制侧各写一份常量，是同一处「两处同步」隐患的现场。
         if self.show_buttons {
-            let confirm_x = self.x + self.width - 160.0;
-            let confirm_y = self.y + self.height - 45.0;
-            if mx >= confirm_x && mx <= confirm_x + 70.0 && my >= confirm_y && my <= confirm_y + 30.0 {
+            let (confirm_x, confirm_y, cancel_x, cancel_y, bw) =
+                Self::button_slots(self.x, self.y, self.width, self.height, self.button_width_px());
+            if mx >= confirm_x && mx <= confirm_x + bw && my >= confirm_y && my <= confirm_y + DIALOG_BUTTON_HEIGHT {
                 self.result = DialogResult::Confirm;
                 self.hide();
                 return Some(DialogResult::Confirm);
             }
-            let cancel_x = self.x + self.width - 80.0;
-            let cancel_y = self.y + self.height - 45.0;
-            if mx >= cancel_x && mx <= cancel_x + 70.0 && my >= cancel_y && my <= cancel_y + 30.0 {
+            if mx >= cancel_x && mx <= cancel_x + bw && my >= cancel_y && my <= cancel_y + DIALOG_BUTTON_HEIGHT {
                 self.result = DialogResult::Cancel;
                 self.hide();
                 return Some(DialogResult::Cancel);
@@ -430,6 +539,15 @@ impl Dialog {
         let bw_opt = self.border_width;
         // 是否绘制内置确定/取消按钮
         let show_buttons = self.show_buttons;
+        // M94·H57（advice §51 建议 2）：内置按钮的可配面按**建帧快照**捕获——Overlay 的绘制闭包
+        // 拿不到宿主自身，故文案/宽度/字号/底色都在这里定稿。运行期 `set_attr` 改这些字段
+        // 要等下一次重录（重新 show 或整树重建）才见得到像素，边界写在 documents/dialog.md。
+        let confirm_label = self.confirm_text.clone();
+        let cancel_label = self.cancel_text.clone();
+        let btn_width = self.button_width_px();
+        let btn_font = self.button_font_px();
+        let confirm_color = self.confirm_color.clone();
+        let cancel_color = self.cancel_color.clone();
         // 是否绘制右上角 × 关闭按钮
         let closable = self.closable;
         // 自定义内容子组件：克隆其 WidgetPtr（Arc 廉价克隆），在 Overlay 内按绝对坐标自绘。
@@ -523,21 +641,36 @@ impl Dialog {
 
             // 确认按钮（仅 show_buttons）
             if show_buttons {
-                let confirm_x = x + width - 160.0;
-                let confirm_y = y + height - 45.0;
-                let confirm_rect = Rectangle::new(confirm_x as i32, confirm_y as i32, 70, 30);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(confirm_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color))))));
-                let confirm_text = Text::new((confirm_x + 10.0) as i32, (confirm_y + 7.0) as i32, "确定".to_string())
-                    .with_font(Font::new(theme.font_family.clone(), 14.0));
+                // 槽位与命中侧同源（[`Dialog::button_slots`]）：缺省档逐位等于改造前的
+                // `-160 / -80 / -45`，只有文字摆法从写死的 `+10 / +7` 换成量宽居中。
+                let (confirm_x, confirm_y, cancel_x, cancel_y, btn_w) =
+                    Dialog::button_slots(x, y, width, height, btn_width);
+                // 底色：未声明走主题（`primary_color` / `button_bg_normal`）；声明后与
+                // `border-color` 同写法（纯色或 `linear-gradient(...)`）——破坏性操作要红「确定」、
+                // 要「关闭」代替「取消」，不再需要整块自绘底栏（advice §51 建议 2）。
+                let confirm_paint = confirm_color.as_ref()
+                    .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.primary_color))
+                    .unwrap_or(ColorStyle::Color(theme.primary_color));
+                let confirm_rect = Rectangle::new(confirm_x as i32, confirm_y as i32, btn_w as i32, DIALOG_BUTTON_HEIGHT as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(confirm_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(confirm_paint)))));
+                let confirm_text = Text::new(
+                    Dialog::centered_text_x(&*render, &confirm_label, confirm_x, btn_w, btn_font) as i32,
+                    Dialog::centered_text_y(confirm_y, btn_font) as i32,
+                    confirm_label.clone(),
+                ).with_font(Font::new(theme.font_family.clone(), btn_font));
                 render.draw_shape(Shape::Text(ShapeAttr(confirm_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.on_primary_color))))));
 
                 // 取消按钮
-                let cancel_x = x + width - 80.0;
-                let cancel_y = y + height - 45.0;
-                let cancel_rect = Rectangle::new(cancel_x as i32, cancel_y as i32, 70, 30);
-                render.draw_shape(Shape::Rectangle(ShapeAttr(cancel_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.button_bg_normal))))));
-                let cancel_text = Text::new((cancel_x + 10.0) as i32, (cancel_y + 7.0) as i32, "取消".to_string())
-                    .with_font(Font::new(theme.font_family.clone(), 14.0));
+                let cancel_paint = cancel_color.as_ref()
+                    .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.button_bg_normal))
+                    .unwrap_or(ColorStyle::Color(theme.button_bg_normal));
+                let cancel_rect = Rectangle::new(cancel_x as i32, cancel_y as i32, btn_w as i32, DIALOG_BUTTON_HEIGHT as i32);
+                render.draw_shape(Shape::Rectangle(ShapeAttr(cancel_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(cancel_paint)))));
+                let cancel_text = Text::new(
+                    Dialog::centered_text_x(&*render, &cancel_label, cancel_x, btn_w, btn_font) as i32,
+                    Dialog::centered_text_y(cancel_y, btn_font) as i32,
+                    cancel_label.clone(),
+                ).with_font(Font::new(theme.font_family.clone(), btn_font));
                 render.draw_shape(Shape::Text(ShapeAttr(cancel_text, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.button_text_color))))));
             }
 
@@ -1156,6 +1289,37 @@ impl Widget for Dialog {
         (self.width, self.height)
     }
 
+    /// M94·H57（advice §51 建议 2）：内置按钮 chrome 的可配面。运行期 `set_attr`（含 `{{}}`
+    /// 绑定重放）与工厂臂读的是同一批字段，未识别项一律回落 `widget_common_attr`，
+    /// 故 `width`/`height` 这类几何分支不受本 override 影响。
+    ///
+    /// ⚠ **生效时机**必须写清（不是客套话，是这条通道的真实边界）：Overlay 的绘制闭包在
+    /// **建帧 / 重新 show** 时按值快照这些字段（见 [`Self::create_overlay_entry`]），所以
+    /// 「已经开着的对话框」中途改文案不会立刻换像素，下一次 `show` 或整树重建才生效。
+    /// 之所以不做「运行期即时重录 Overlay」：`set_attr` 的签名里拿不到宿主所在的
+    /// `WidgetRegistry`，要即时生效就得把注册表透进所有组件的 `set_attr`——那是比本诉求大
+    /// 一个量级的改造。命中侧不受此限制（每次都实读 `self`），不会出现「看不见但点得到」。
+    fn set_attr(&mut self, attr_name: &str, value: &str) {
+        match attr_name {
+            "confirm-text" => self.confirm_text = value.to_string(),
+            "cancel-text" => self.cancel_text = value.to_string(),
+            "button-width" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.button_width = Some(v);
+                }
+            }
+            "button-font-size" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.button_font_size = Some(v);
+                }
+            }
+            // 空串视为「撤销声明」→ 回落主题，而不是把一个解析不出来的颜色塞进 resolve_paint
+            "confirm-color" => self.confirm_color = if value.is_empty() { None } else { Some(value.to_string()) },
+            "cancel-color" => self.cancel_color = if value.is_empty() { None } else { Some(value.to_string()) },
+            _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
+        }
+    }
+
     /// M15·C0：按 id 取内容子组件，供拖拽总线寻址 Dialog 内声明了 `draggable`/`drop-target`
     /// 的组件（子件由本宿主创建并持有、不进主注册表）。子件直接落在窗口坐标，折算量 `(0,0)`。
     fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
@@ -1419,5 +1583,168 @@ mod tests {
         d3.build_content_children(&bare, 20.0, 46.0, 360.0, 200.0);
         let w = d3.find_widget_by_id(702).expect("未声明对齐的子件应已建件");
         assert_eq!(w.lock().unwrap().get_position().0, 20.0);
+    }
+
+    // ==================== M94·H56/H57（advice §51）：内置按钮的摆位与可配面 ====================
+
+    /// 量宽恒返 0 的假渲染器：模拟「后端拿不到字体度量」那一档（advice §51 建议 3 点名的
+    /// 正是 `get_text_width` 返回 0），用来钉住兜底必须落回旧 `+10` 而不是落回居中。
+    struct ZeroMeasureRender;
+    impl Render for ZeroMeasureRender {
+        fn draw_shape(&mut self, _shape: Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, _text: &str, _font_size: f32) -> f32 {
+            0.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool {
+            false
+        }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) {
+            (0.0, 0.0)
+        }
+    }
+
+    /// **缺省档逐位等于改造前**（零回归护栏）：`bw=70` 时槽位必须还是 `-160 / -80 / -45`。
+    /// 本批只该动「文字在槽里怎么摆」，一旦这里动了，12 处 `show-buttons: true` 的页面
+    /// 按钮位置就跟着动 —— 那不是本条 advice 要的效果。
+    #[test]
+    fn default_button_slots_match_the_legacy_literals_bitwise() {
+        assert_eq!(
+            Dialog::button_slots(0.0, 0.0, 400.0, 300.0, DIALOG_BUTTON_WIDTH),
+            (240.0, 255.0, 320.0, 255.0, 70.0),
+            "确定 x=400-160、取消 x=400-80、y=300-45、宽 70"
+        );
+        // 面板不在原点时同样成立（改造前就是纯相对量）
+        assert_eq!(
+            Dialog::button_slots(100.0, 50.0, 400.0, 300.0, DIALOG_BUTTON_WIDTH),
+            (340.0, 305.0, 420.0, 305.0, 70.0)
+        );
+    }
+
+    /// 命中区跟着声明宽度走（M94·H56 收口两处硬编码的直接后果）。
+    /// 取 `button-width: 100` 这套能同时把确定/取消的左右边界都挪开的值：
+    /// `(200,270)` 改造前落在两颗按钮之外（返回 None），改造后必须是「确定」；
+    /// `(300,270)` 改造前是「确定」，改造后必须是「取消」。
+    #[test]
+    fn hit_area_follows_the_declared_button_width() {
+        let mut r = NoopRender;
+
+        let mut d = visible_dialog();
+        d.button_width = Some(100.0);
+        assert_eq!(
+            d.handle_mouse_click(200.0, 270.0, &mut r),
+            Some(DialogResult::Confirm),
+            "加宽后的确定按钮左缘外扩，(200,270) 现在该点得着"
+        );
+
+        let mut d = visible_dialog();
+        d.button_width = Some(100.0);
+        assert_eq!(
+            d.handle_mouse_click(300.0, 270.0, &mut r),
+            Some(DialogResult::Cancel),
+            "两颗一起外扩，改造前属于确定的那列现在属于取消"
+        );
+
+        // 零回归：缺省宽度下改造前的三个命中点一个都没挪
+        let mut d = visible_dialog();
+        assert_eq!(d.handle_mouse_click(245.0, 270.0, &mut r), Some(DialogResult::Confirm));
+        let mut d = visible_dialog();
+        assert_eq!(d.handle_mouse_click(325.0, 270.0, &mut r), Some(DialogResult::Cancel));
+    }
+
+    /// 文字水平居中走量宽（advice §51 建议 1）：`NoopRender` 量到 `chars*8`，
+    /// 70 宽槽里两字 16 ⇒ 起点 `box_x + 27`（改造前是写死的 `+10`）。
+    #[test]
+    fn text_start_is_centered_by_measurement() {
+        let x = Dialog::centered_text_x(&NoopRender, "确定", 240.0, 70.0, 14.0);
+        assert_eq!(x, 267.0, "240 + (70-16)/2");
+        // 三字文案同样居中（改造前一律 +10，越长越偏左）：3*8=24 ⇒ 240 + 23
+        assert_eq!(Dialog::centered_text_x(&NoopRender, "知道了", 240.0, 70.0, 14.0), 263.0);
+    }
+
+    /// 兜底（advice §51 建议 3）：量宽返 0 / 文字宽出槽位时**回落旧的 `+10`**。
+    /// 两个分支都必须落回改造前，而不是落回「居中」——后者在超宽时会把起点推到槽外。
+    #[test]
+    fn text_falls_back_to_legacy_pad_when_measurement_is_unusable() {
+        assert_eq!(
+            Dialog::centered_text_x(&ZeroMeasureRender, "确定", 240.0, 70.0, 14.0),
+            250.0,
+            "量宽返回 0 ⇒ 回落 +10"
+        );
+        assert_eq!(
+            Dialog::centered_text_x(&NoopRender, "这是一段很长的按钮文案", 240.0, 70.0, 14.0),
+            250.0,
+            "文字宽（11*8=88）超出槽宽 ⇒ 回落 +10，不能把起点推到按钮外"
+        );
+        assert_eq!(
+            Dialog::centered_text_x(&NoopRender, "确", 240.0, 70.0, 14.0),
+            271.0,
+            "正常量到宽度（8）时仍居中：240 + (70-8)/2"
+        );
+    }
+
+    /// 纵向同理（advice §51 建议 1 后半句）：`Text` 的 y 是文字顶部，14 号字在 30 槽里
+    /// 居中是 `+8`，改造前写死的 `+7` 就是那 1px 偏上。改字号时居中跟着走，不会掉出按钮。
+    #[test]
+    fn text_is_vertically_centered_in_the_slot() {
+        assert_eq!(Dialog::centered_text_y(255.0, 14.0), 263.0, "255 + (30-14)/2");
+        assert_eq!(Dialog::centered_text_y(255.0, 20.0), 260.0, "20 号字 ⇒ 255 + 5");
+    }
+
+    /// 面板过窄时收缩按钮而不是让它溢出左缘（改造前 `确定` 会画到面板外）。
+    /// 收缩只发生在 `width < 2*70+20` 的极端档，正常对话框碰不到 ⇒ 缺省档断言在上面那条里。
+    #[test]
+    fn narrow_panel_shrinks_the_buttons_instead_of_spilling_left() {
+        let (confirm_x, _, cancel_x, _, bw) = Dialog::button_slots(0.0, 0.0, 120.0, 300.0, DIALOG_BUTTON_WIDTH);
+        assert_eq!((confirm_x, cancel_x, bw), (0.0, 60.0, 50.0), "(120-10-10)/2=50 ⇒ 两颗刚好塞进面板");
+        assert!(confirm_x >= 0.0, "确定按钮不得越出面板左缘");
+        // 误写的极小宽度被下限钳住（点不着的按钮比挤一点更糟）
+        let (_, _, _, _, bw) = Dialog::button_slots(0.0, 0.0, 400.0, 300.0, 1.0);
+        assert_eq!(bw, DIALOG_BUTTON_MIN_WIDTH);
+    }
+
+    /// `set_attr` 只加新臂，未识别项仍回落 `widget_common_attr`（几何兜底不能被遮蔽）。
+    /// 同时钉住缺省值：不写这些属性时必须逐字等于改造前（文案「确定/取消」、宽度 70、字号 14）。
+    #[test]
+    fn set_attr_routes_the_button_channel_without_shadowing_geometry() {
+        let mut d = visible_dialog();
+        assert_eq!(d.confirm_text, "确定", "缺省文案不得变（12 处 show-buttons 页面的观感基线）");
+        assert_eq!(d.cancel_text, "取消");
+        assert_eq!(d.button_width_px(), DIALOG_BUTTON_WIDTH, "未声明宽度时取 70");
+        assert_eq!(d.button_font_px(), DIALOG_BUTTON_FONT_SIZE);
+        assert!(d.confirm_color.is_none() && d.cancel_color.is_none(), "未声明底色 ⇒ 走主题");
+
+        Widget::set_attr(&mut d, "confirm-text", "删除");
+        assert_eq!(d.confirm_text, "删除");
+        Widget::set_attr(&mut d, "cancel-text", "关闭");
+        assert_eq!(d.cancel_text, "关闭");
+        Widget::set_attr(&mut d, "button-width", "96");
+        assert_eq!(d.button_width_px(), 96.0);
+        Widget::set_attr(&mut d, "button-font-size", "13");
+        assert_eq!(d.button_font_px(), 13.0);
+        Widget::set_attr(&mut d, "confirm-color", "#F56C6C");
+        assert_eq!(d.confirm_color.as_deref(), Some("#F56C6C"));
+        Widget::set_attr(&mut d, "confirm-color", "");
+        assert_eq!(d.confirm_color, None, "空串视为撤销声明 ⇒ 回落主题，而不是塞个解析不出的色值");
+        // 未识别项交公共兜底：width 仍能改几何
+        Widget::set_attr(&mut d, "width", "320");
+        assert_eq!(Widget::get_size(&d).0, 320.0, "几何兜底不得被本 override 遮蔽");
     }
 }

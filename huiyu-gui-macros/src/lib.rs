@@ -1993,6 +1993,19 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             fn collection_row_count(&self, name: &str) -> ::std::option::Option<usize> {
                 self.__hyui_collection_len(name)
             }
+
+            // M94·H58（advice §52 建议 1）：类型识别口**一律代生**，业务零代码——这正是
+            // advice 强调的那条（跨视图写模型只能靠 downcast，而手写 `as_any` 每个页面都得
+            // 抄一遍、漏抄就静默失效）。缺省实现返回 `None` 的语义见 trait 文档；宏视图
+            // 必然是 `'static` 具体类型（要装进 `Box<dyn View>`），故 `Some(self)` 恒可写。
+            fn as_any(&self) -> ::std::option::Option<&dyn ::std::any::Any> {
+                ::std::option::Option::Some(self)
+            }
+
+            /// M94·H58：`as_any` 的可变版，跨视图改集合字段（`set_field` 到不了的地方）的落点。
+            fn as_any_mut(&mut self) -> ::std::option::Option<&mut dyn ::std::any::Any> {
+                ::std::option::Option::Some(self)
+            }
             
             fn get_field(&self, name: &str) -> Option<String> {
                 self.get_field_inner(name)

@@ -320,6 +320,94 @@ pub fn get_view_ref(view_id: ViewId) -> Option<ViewRef> {
     WidgetFactory::get_view_ref(view_id)
 }
 
+// ==================== M94·H58 跨视图读写模型（advice §52 建议 1） ====================
+
+/// [`with_view`] / [`with_view_mut`] 的失败原因。
+///
+/// 为什么不用 `Option` 一把梭：advice §52 抱怨的正是「拼错一半就是静默不刷新」。跨视图
+/// downcast 有三种完全不同的成因（视图已关 / 视图没提供类型识别口 / 类型认错了），
+/// 混成一个 `None` 就等于让调用方继续靠读框架源码定位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewAccessError {
+    /// 该 `view_id` 不在全局视图注册表里（视图已销毁，或 id 记错 / 被复用）。
+    NotRegistered,
+    /// 目标视图**没有实现** [`View::as_any`]：手写 `impl View` 的类型走 trait 缺省 `None`。
+    /// 用 `#[view]` 宏声明的视图不会落到这一档（宏代生 `Some(self)`）。
+    NoTypeIdentity,
+    /// 类型不匹配：该视图的模型不是 `T`（同名视图换过实现、或 id 指向了别的页面）。
+    TypeMismatch,
+}
+
+/// **只读**地访问某个视图的模型对象（按其具体结构体类型 `T`）。
+///
+/// 典型用途：A 页要判断「B 页是否还有未保存的编辑」——`get_field` 只能拿到标量字符串，
+/// 而判据藏在 B 页的 `Vec<Row>` / 嵌套结构里。写入用 [`with_view_mut`]。
+pub async fn with_view<T, F, R>(view_id: ViewId, f: F) -> Result<R, ViewAccessError>
+where
+    T: std::any::Any + Send,
+    F: FnOnce(&T) -> R + Send,
+    R: Send,
+{
+    let view_ref = WidgetFactory::get_view_ref(view_id).ok_or(ViewAccessError::NotRegistered)?;
+    let guard = view_ref.lock().await;
+    let any = guard.as_any().ok_or(ViewAccessError::NoTypeIdentity)?;
+    any.downcast_ref::<T>().ok_or(ViewAccessError::TypeMismatch).map(f)
+}
+
+/// **跨视图写模型**的唯一正门：取到目标视图的模型 `T`，在闭包里直接改它的字段。
+///
+/// 需求形态（advice §52）：「A 窗做完一件事，改 B 窗那一行」——列表的行是 `Vec<CaseRow>`，
+/// 而 `View` 侧只有吃标量的 `set_field(&str, &str)`，跨视图写集合此前入口为零，业务只能
+/// 自己「入队 + 顶门 + 催脏渲染」去换一次 `on_update`（那三步依赖 `app.rs` 的私有渲染时序，
+/// 框架一改就静默失效）。本门面 + `#[view]` 宏代生的 [`View::as_any_mut`] 把那条通路
+/// 收编成一次调用：
+/// ```ignore
+/// // 提交成功后，在查看器的回调里直接刷列表页那一行（不必自己导航、不必自己催刷）
+/// let _ = global_api::with_view_mut::<CaseManageView, _, _>(list_view_id, |v| {
+///     if let Some(row) = v.rows.iter_mut().find(|r| r.id == case_id) {
+///         row.status = "已诊断".to_string();
+///     }
+/// }).await;
+/// global_api::request_data_sync(list_view_id);   // 交泵回灌，页码原地不动
+/// ```
+///
+/// **取锁语义是「必达」而非「让路」**：这里 `lock().await` 而不是 `try_lock`——改数据属于
+/// [`WidgetFactory::lock_for_render`] 分类里的「结果不可丢路径」（渲染跳一帧有下一帧补，
+/// 这行状态改晚了就是改丢了）。框架侧统一 try_lock 的那些站点是渲染/取值路径，别拿来当先例。
+///
+/// ⚠ **锁环警告**（本函数唯一真实的坑）：`#[callback]` 回调体在整轮内**持着自己视图的锁**，
+/// 在此 `await` 目标视图的锁即「持 A 等 B」。若 B 页的回调同时又 `with_view_mut(A)`，两任务
+/// 互等 ⇒ 死锁（表现为两个页面一起卡住，不是崩溃）。两条规避任选其一：
+/// - **单向依赖**：约定只由「发起方」写「接收方」，接收方不回写发起方；
+/// - **只投递意图**：改不动就退化成 [`request_view_update`] + 对端 `on_update` 里自己消费
+///   （该路径全程不取对端锁，天然无环）。
+///
+/// 返回值：闭包的产出原样交出；三种失败原因见 [`ViewAccessError`]。改完模型**不会**自动
+/// 回灌视图——视图重绘由调用方按需要 [`request_data_sync`] / [`request_view_update`] 触发
+/// （不在本函数里偷偷做，是因为「改一行」有时要连着改五处再一起刷）。
+///
+/// [`request_view_update`]: crate::common::global_api::request_view_update
+pub async fn with_view_mut<T, F, R>(view_id: ViewId, f: F) -> Result<R, ViewAccessError>
+where
+    T: std::any::Any + Send,
+    F: FnOnce(&mut T) -> R + Send,
+    R: Send,
+{
+    let view_ref = WidgetFactory::get_view_ref(view_id).ok_or(ViewAccessError::NotRegistered)?;
+    let mut guard = view_ref.lock().await;
+    let any = guard.as_any_mut().ok_or(ViewAccessError::NoTypeIdentity)?;
+    any.downcast_mut::<T>().ok_or(ViewAccessError::TypeMismatch).map(f)
+}
+
+/// 按 `ui_name` 反查**当前存活**视图的 id（未注册返回 `None`）。
+///
+/// 跨视图写模型的前置步骤：`view_id` 是 `u64`，会被 OS/注册表复用，业务把 id 存下来隔了
+/// 一轮导航再用即可能指向另一个页面。故**取 id 时按 ui_name 现查**，别只信缓存的 id
+/// （advice §52 绕过段里 `note_list_view()` + `view_ui_name` 复核那对组合的框架版）。
+pub fn view_id_by_ui_name(ui_name: &str) -> Option<ViewId> {
+    WidgetFactory::view_id_by_ui_name(ui_name)
+}
+
 /// 同步版取视图组件注册表（转发 [`WidgetFactory::get_widget_registry_sync`]）。
 pub fn get_widget_registry_sync(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
     WidgetFactory::get_widget_registry_sync(view_id)
@@ -1022,6 +1110,56 @@ pub fn request_redraw_dirty_for_view(view_id: ViewId) {
 /// 要等下一次点击才更新。
 pub fn request_data_sync(view_id: ViewId) {
     WidgetFactory::request_data_sync(view_id)
+}
+
+/// M94·H59（advice §52 建议 3）**显式请某个视图跑一次 `on_update`**。
+///
+/// 为什么需要这么个函数：`on_update` 的文档曾写着「当视图需要刷新数据或状态时调用」，
+/// 读起来像「刷一下就一定会调它」，实际**只有两条路径的收尾**会回调它——脏渲染收尾
+/// （[`WidgetFactory::on_dirty_update`]）与 resize 收尾。而 `request_redraw()` /
+/// [`request_redraw_for_view`] 投的是全量重绘那条臂，它**根本不叫** `on_update`。
+/// 于是「让一个没被点过的视图自己刷一次」在框架侧没有入口，业务只能自己拼两步：
+/// 先 `registry.request_full_render()` 顶开 `render_dirty_window` 开头的早退门
+/// （页面静止时全是 `no_dirty`，光投脏渲染会被这道门直接 `return` 挡在收尾之前），
+/// 再投一次 `RenderDirtyRequest`。**两步顺序不能反**，写反一半的症状是
+/// 「数据明明改了、屏幕上不更新」——正是 advice 要框架接管的原因。本函数把这条
+/// 未成文时序收进框架，业务只调一次。
+///
+/// 与 [`with_view_mut`] 的分工（两者互补，不是二选一）：
+/// - 知道自己要改对端哪几行、且对端模型可达 ⇒ [`with_view_mut`] 直接写模型（不绕 `on_update`）；
+/// - 只想让对端「自己重新算一遍」（分页位置、远端时间戳、缓存过期）⇒ 本函数，
+///   全程**不取对端视图锁**，天然没有 [`with_view_mut`] 那条锁环风险。
+///
+/// 边界（必须知道，否则又会变成新的静默失效）：
+/// - 视图必须仍挂在一个**存活窗口**上；已随窗口销毁、或本身就是常驻层这类无窗视图 ⇒ 消息无处投递；
+/// - `on_update` 跑的是对端自己的逻辑，本函数只保证「会去调」，不保证「改了什么」；
+/// - 需要顺带回灌集合绑定的，回调里再调 [`request_data_sync`]（`on_update` 里调它**是有效的**，
+///   因为那已处在泵之外的一条独立 await 上——但**不要**在 `on_update` 里直接 `sync_view_data`，
+///   那会去 try_lock 自己正持着的那把视图锁，静默空操作，见 [`WidgetFactory::on_dirty_update`] 注释）。
+///
+/// 返回 `false` = 该 `view_id` 已不在全局视图注册表里（视图销毁 / id 记错）。
+/// 注意这**不代表** `on_update` 一定跑成——是否真执行还取决于窗口存活与渲染让路，
+/// 那两层在投递时刻无从判定，故不假装能判定。
+///
+/// [`with_view_mut`]: crate::common::global_api::with_view_mut
+pub fn request_view_update(view_id: ViewId) -> bool {
+    // ① 顶门：置「本视图需要整帧重绘」位。必须**先于**②——早退门的判据里
+    // `needs_full_render` 是渲染侧唯一的放行信号，页面静止时其余脏位全为空。
+    let registered = match WidgetFactory::get_widget_registry_sync(view_id) {
+        Some(reg) => {
+            // 用 try_lock：本函数可能在回调体内被调（正持某视图的注册表锁），
+            // 而顶门属于「让路可补」类——拿不到锁说明该视图正在建/毁组件树，
+            // 那次重建末尾本来就会 `request_full_render()`，无须在此阻塞。
+            if let Ok(mut r) = reg.try_lock() {
+                r.request_full_render();
+            }
+            true
+        }
+        None => false,
+    };
+    // ② 催一次脏渲染：`on_update` 就挂在它收尾（顺序反了会被①之前的早退门挡掉）。
+    Application::request_redraw_dirty_for_view(view_id);
+    registered
 }
 
 /// 反查**当前视图**内某注入子件所属 Repeater 的上下文 `(repeater_widget_id, item_index)`
@@ -2134,5 +2272,165 @@ mod settings_facade_tests {
         assert_eq!(settings_get("__facade_a"), None);
         assert_eq!(settings_remove("__facade_a"), None, "重复删返回 None");
         assert_eq!(settings_remove("__facade_b"), Some(Value::String("你好".into())));
+    }
+}
+
+/// M94·H58/H59（advice §52）跨视图读写模型门面 + 显式催刷 `on_update`。
+#[cfg(test)]
+mod view_access_facade_tests {
+    use super::{request_view_update, with_view, with_view_mut, ViewAccessError};
+    use crate::event::callback::CallbackHandler;
+    use crate::ui::view::View;
+    use crate::ui::widget_factory::WidgetFactory;
+    use async_trait::async_trait;
+    use std::any::Any;
+
+    /// 手写 `impl View` 的替身：两个新口子都带缺省实现，存量手写视图（设计器 `ContentView`、
+    /// 各测试替身）必须**一行不改照样编译**，并如实报「不认识自己」。
+    struct BareView {
+        ui_name: String,
+    }
+
+    #[async_trait]
+    impl CallbackHandler for BareView {}
+
+    #[async_trait]
+    impl View for BareView {
+        fn get_ui_content(&self) -> &str {
+            r#"Label { text: "裸视图" width: 80px height: 24px }"#
+        }
+        fn get_ui_name(&self) -> &str {
+            &self.ui_name
+        }
+    }
+
+    /// `#[view_impl]` 宏代生后的等价形态（宏产物真身由 `huiyu-gui-example` 的用例覆盖，
+    /// 那里才是真的跑宏）。`rows` 是 advice 点名的场景：`Vec<T>` 集合字段，标量口到不了。
+    struct TypedView {
+        ui_name: String,
+        rows: Vec<String>,
+        page: usize,
+    }
+
+    #[async_trait]
+    impl CallbackHandler for TypedView {}
+
+    #[async_trait]
+    impl View for TypedView {
+        fn get_ui_content(&self) -> &str {
+            r#"Label { text: "带类型识别" width: 80px height: 24px }"#
+        }
+        fn get_ui_name(&self) -> &str {
+            &self.ui_name
+        }
+        fn as_any(&self) -> Option<&dyn Any> {
+            Some(self)
+        }
+        fn as_any_mut(&mut self) -> Option<&mut dyn Any> {
+            Some(self)
+        }
+    }
+
+    fn typed_view() -> TypedView {
+        TypedView {
+            ui_name: "ui/__test_view_access_typed".to_string(),
+            rows: vec!["未诊断".to_string()],
+            page: 3,
+        }
+    }
+
+    /// 缺省实现的两条硬结论：trait 对象层报 `None`；门面把它翻成**可诊断**的第三种原因，
+    /// 不与「类型认错」混成一个 `None`（advice §52 抱怨的正是静默失效）。
+    #[tokio::test]
+    async fn hand_written_view_declines_type_identity_without_breaking() {
+        let view = Box::new(BareView { ui_name: "ui/__test_view_access_bare".to_string() });
+        let view_id = WidgetFactory::register_view_from_box(view).await;
+
+        let view_ref = WidgetFactory::get_view_ref(view_id).expect("注册后应拿得到 ViewRef");
+        {
+            let mut guard = view_ref.lock().await;
+            assert!(guard.as_any().is_none(), "未覆写 as_any 的手写视图应为 None");
+            assert!(guard.as_any_mut().is_none(), "as_any_mut 同理，不得被悄悄当成可写");
+        }
+
+        assert_eq!(
+            with_view_mut::<TypedView, _, usize>(view_id, |_| 0).await.unwrap_err(),
+            ViewAccessError::NoTypeIdentity,
+            "视图没提供类型识别口要说清楚，不能与认错类型混为一谈"
+        );
+
+        WidgetFactory::unregister_view(view_id).await;
+    }
+
+    /// 本批要交付的那件事：**跨视图把一行集合数据改掉**（且不动页码）。
+    /// 旧框架做不到——`set_field(&str, &str)` 只吃标量，业务只能自己「入队 + 顶门 + 催脏」。
+    #[tokio::test]
+    async fn cross_view_write_reaches_the_collection_field() {
+        let view_id = WidgetFactory::register_view_from_box(Box::new(typed_view())).await;
+        assert_eq!(
+            with_view::<TypedView, _, String>(view_id, |v| v.rows.join("|")).await.unwrap(),
+            "未诊断"
+        );
+
+        let page_before = with_view_mut::<TypedView, _, usize>(view_id, |v| {
+            v.rows[0] = "已诊断".to_string();
+            v.rows.push("新增一行".to_string());
+            v.page
+        })
+        .await
+        .expect("带类型识别的视图应可被 downcast 并写入");
+
+        assert_eq!(page_before, 3, "闭包返回值须原样交出（调用方据此判断命中与否）");
+        let after = with_view::<TypedView, _, (String, usize)>(view_id, |v| (v.rows.join("|"), v.page))
+            .await
+            .unwrap();
+        assert_eq!(after.0, "已诊断|新增一行", "集合字段的改动必须真的落进对端模型");
+        assert_eq!(after.1, 3, "没碰的字段一格都不该动（advice：不能把用户弹回第 1 页）");
+
+        WidgetFactory::unregister_view(view_id).await;
+    }
+
+    /// 三种失败因由可区分，且注销后回到「未注册」而非残留命中。
+    #[tokio::test]
+    async fn view_access_errors_are_distinguishable() {
+        assert_eq!(
+            with_view::<TypedView, _, ()>(u64::MAX, |_| ()).await.unwrap_err(),
+            ViewAccessError::NotRegistered,
+            "压根没这个视图 ⇒ 未注册"
+        );
+
+        let view_id = WidgetFactory::register_view_from_box(Box::new(typed_view())).await;
+        assert_eq!(
+            with_view::<BareView, _, ()>(view_id, |_| ()).await.unwrap_err(),
+            ViewAccessError::TypeMismatch,
+            "id 指的是另一页 ⇒ 类型认错，得与「已销毁」区分开"
+        );
+
+        WidgetFactory::unregister_view(view_id).await;
+        assert_eq!(
+            with_view::<TypedView, _, ()>(view_id, |_| ()).await.unwrap_err(),
+            ViewAccessError::NotRegistered,
+            "视图已销毁 ⇒ 缓存的 id 不得再命中任何东西"
+        );
+    }
+
+    /// `request_view_update` 的离线可验证半边：把「先顶门、后投递」这条未成文时序收进框架。
+    /// 无头环境没有 UI 消息循环，故只钉「不 panic + 报注册状态 + 门确实被顶开」三条。
+    #[tokio::test]
+    async fn request_view_update_nudges_the_gate_and_is_headless_safe() {
+        // 未注册（含「应用尚未启动」的 headless 单测进程）⇒ false 且绝不 panic
+        assert!(!request_view_update(u64::MAX), "视图不在册要如实报 false");
+
+        let view = Box::new(BareView { ui_name: "ui/__test_view_update_probe".to_string() });
+        let view_id = WidgetFactory::register_view_from_box(view).await;
+        assert!(request_view_update(view_id), "在册视图应报 true");
+
+        let reg = WidgetFactory::get_widget_registry_sync(view_id).unwrap();
+        assert!(
+            reg.lock().unwrap().needs_full_render(),
+            "早退门的 `needs_full_render` 必须被顶开——否则脏渲染会在收尾（即 `on_update`）之前就 return"
+        );
+
+        WidgetFactory::unregister_view(view_id).await;
     }
 }

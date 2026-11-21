@@ -203,6 +203,12 @@ Dialog {
 | show-buttons | 是否显示内置「确定/取消」按钮；`false` 时内容区铺满（做成全自定义） | boolean | true / false | true |
 | closable | 是否显示并启用右上角 × 关闭按钮；`false` 时隐藏（遮罩 / 内置按钮关闭不受影响） | boolean | true / false | true |
 | mask-closable | 点击遮罩（对话框外部）是否关闭；`false` 时只能走 × / 内置按钮关闭 | boolean | true / false | true |
+| confirm-text | 内置「确定」按钮文案（见下文「内置按钮」） | string | — | 确定 |
+| cancel-text | 内置「取消」按钮文案 | string | — | 取消 |
+| button-width | 内置按钮宽度，两颗同宽；面板过窄时自动收缩 | number (px) | ≥ 40 | 70 |
+| button-font-size | 内置按钮字号（文字在槽内的居中按此值排版） | number (px) | ≥ 6 | 14 |
+| confirm-color | 「确定」底色，纯色或 `linear-gradient(...)` | color | — | 主题 `primary_color` |
+| cancel-color | 「取消」底色，纯色或 `linear-gradient(...)` | color | — | 主题 `button_bg_normal` |
 
 ## Dialog Events
 
@@ -267,6 +273,82 @@ Dialog {
 - `closable: false` 只隐藏 ×：内置按钮与点遮罩仍可关闭；配合 `show-buttons: false` + `mask-closable: false` 可做成**只能由程序关闭**的弹窗（显隐走 `visible` 绑定 / `set_widget_attr`）。
 - `mask-closable: false` 不影响 × 与内置按钮：模态与非模态的点外关闭统一由它管（命名对齐 Drawer 的 `close-on-click-modal`，`modal` 本身是渲染语义不做关闭开关）。
 - 门禁测试：`default_close_paths_work`、`closable_false_blocks_close_button_click`、`mask_closable_false_blocks_outside_click_but_x_still_closes`（dialog.rs）。
+
+## 内置「确定 / 取消」按钮的摆位与覆写（M94·H56/H57）
+
+`show-buttons: true` 时那两颗按钮是**框架自绘的窗体装饰**，不是 `Button` 子件：它们画在
+`create_overlay_entry` 的 Overlay 绘制闭包里，因此既不占 DSL 子节点、也不能挂 `@click`
+（点击由 Dialog 的命中测试折算成 `confirm` / `cancel` 动作，见上文「Dialog Events」）。
+
+### 摆位：槽位几何 + 量宽居中
+
+两颗按钮**同宽同高**，横向从面板右缘往左排（`右缘留白 10 / 按钮间距 10 / 底部留白 15`），
+纵向落在面板底部按钮带内；面板过窄时按钮**自动收缩**而不是溢出左缘：
+
+```
+可放宽度 fit   = (面板宽 − 10 − 10) / 2
+实际宽度 bw    = clamp(button-width, 40, fit)      # 缺省 70
+取消按钮左缘   = x + 面板宽 − bw − 10
+确定按钮左缘   = 取消按钮左缘 − bw − 10
+按钮顶缘 by    = y + 面板高 − 30 − 15
+```
+
+文字起点过去是字面量 `box_x + 10`（即「确定」两颗全偏左）。现改为**按量宽居中**：
+
+```
+text_x = box_x + (bw − render.get_text_width(文案, 字号)) / 2
+```
+
+以缺省档（`bw = 70`、字号 14）算，「确定」约 28px 宽 ⇒ 起点 `+21`，比旧值右移 11px，
+视觉上才真正落在按钮中间。文字纵向同理取 `box_y + (30 − 字号) / 2`（缺省 ⇒ `+8`，
+比旧的字面量 `+7` 下移 1px，这 1px 是本批唯一的观感变化）。
+
+**量宽失败即回落旧算式**（`box_x + 10`）：测量结果非有限数、`≤ 0`（无头 / 桩渲染器、
+字体后端未就绪）或**超出按钮宽度**（长文案塞不进）三种情况都走兜底 —— 宁回旧观感，
+也不画出压出右缘的文字。`button-font-size` / `button-width` 都参与居中计算，改字号不会让居中失准。
+
+### 声明式覆写
+
+```qml
+Dialog {
+    title: "删除确认"
+    width: 420
+    height: 260
+    show-buttons: true
+    confirm-text: "删除"        # 缺省「确定」
+    cancel-text: "关闭"         # 缺省「取消」
+    button-width: 96px          # 两颗同宽，缺省 70
+    button-font-size: 15px      # 缺省 14
+    confirm-color: #f56c6c      # 缺省主题 primary_color
+    cancel-color: "linear-gradient(180deg, #fafafa 0%, #ebeef5 100%)"
+    @confirm: "on_delete"
+}
+```
+
+颜色走 [Button](button.md) 同一套 `linear-gradient(...)` 解析（`gradient_util::resolve_paint`），
+非法串回落主题色；不声明的那颗仍取主题（`confirm` → `primary_color`、`cancel` → `button_bg_normal`），
+不会被另一颗的自定义值带偏。
+
+> **高度与间距没开口**：按钮高 30 与底部留白 15 共同锚在 Dialog 固定的 50px 按钮带上，
+> 单独开放 `button-height` 会与那条带打架（要么压住内容区、要么悬空）。确有这种需求的，
+> 按既有口径关掉内置按钮自绘底栏：`show-buttons: false` + 在内容子件里放自己的 `Button`。
+
+::: warning 生效时机（Overlay 是建帧快照）
+- 这六个值是在 `create_overlay_entry` 里**按值捕获**进 Overlay 绘制闭包的，重录只发生在
+  ① `show_dialog` / `show_dialog_by_name`（每次显示）② 整树重建且 Dialog 当时可见
+  （resize、`update_region`、`navigate_to_view`）。
+- 故**运行期** `set_widget_attr(id, "confirm-text", …)` 改这些字段，要等**下一次 show** 才见像素；
+  想立即改观感，就 `hide_dialog_by_name` + `show_dialog_by_name` 走一次重录。
+- 命中区域不受此影响：`handle_mouse_click` 每次实读组件字段，因此不存在「看不见却点得到」，
+  也不会出现「新热区配旧像素」。写进代码注释是为了防止后来者把它当即时属性调。
+:::
+
+门禁测试：dialog.rs 的 `default_button_slots_match_the_legacy_literals_bitwise`（缺省槽位逐位
+等于改造前字面量）、`hit_area_follows_the_declared_button_width`、`text_start_is_centered_by_measurement`、
+`text_falls_back_to_legacy_pad_when_measurement_is_unusable`、`text_is_vertically_centered_in_the_slot`、
+`narrow_panel_shrinks_the_buttons_instead_of_spilling_left`、`set_attr_routes_the_button_channel_without_shadowing_geometry`；
+widget_trait.rs 的 `factory_leg_reads_the_dialog_button_channel`（工厂臂）、
+`example_dialog_page_configures_builtin_buttons_through_the_factory`（演示页第五处同步）。
 
 ## 自定义内容（对话框内放表单）
 

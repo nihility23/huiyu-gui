@@ -308,6 +308,7 @@ mac Metal 的 `UserEvent::RepublishWindow`（持锁态不能同步 `request_redr
 | `request_redraw_dirty` | `pub fn request_redraw_dirty(&self)` | 请求一次**增量（脏区）**重绘：不清 pixmap，仅重绘被 `mark_dirty` 的组件并按脏区局部提交。 |
 | `request_redraw_for_view` | `pub fn request_redraw_for_view(view_id: ViewId)`（`global_api`） | 请求**指定视图所在窗口**全量重绘。多窗口下用它把重绘精确打到目标窗口（`Application` 上的同名方法为 `pub(crate)`）。 |
 | `request_redraw_dirty_for_view` | `pub fn request_redraw_dirty_for_view(view_id: ViewId)`（`global_api`） | 同上，按脏区增量重绘。 |
+| `request_view_update` | `pub fn request_view_update(view_id: ViewId) -> bool`（`global_api`） | M94·H59：显式要求目标视图**跑一次 `View::on_update`**。内部按不可反的顺序做「先顶开脏渲染早退门、再投一次脏渲染」两步（手工拼错一半的症状是「数据明明改了、屏幕不更新」，故收进框架）。返回该视图是否在册——**不代表** `on_update` 一定跑成（拿不到视图锁仍会让路一帧）。口径与跨视图写模型三件套见 [WidgetFactory · 跨视图读写与显式催刷](widget_factory.md)。 |
 
 契约要点：
 - **全量 vs 增量**：全量清空整帧重建，无需任何组件处于脏态；增量沿用上一帧、只重画脏组件。

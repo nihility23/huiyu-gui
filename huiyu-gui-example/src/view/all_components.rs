@@ -2613,6 +2613,55 @@ mod tests {
         }
     }
 
+    /// M94·H58（advice §52 建议 1）**宏真身**守护：`#[view_impl]` 派生的视图必须自带类型识别口，
+    /// 业务零代码即可被跨视图门面 downcast 回具体类型并改写 `Vec<T>` 绑定字段。
+    ///
+    /// 为什么落在 example 而不是 core：core 侧只能验 trait 缺省（手写视图返 `None`）与手写覆写，
+    /// 真正服务业务的**宏展开产物**在 core 里造不出来。若 `view_impl` 漏生成 `as_any`，
+    /// 跨视图写会静默退化成 `ViewAccessError::NoTypeIdentity`（编译照过、页面照跑），
+    /// 只有这里能抓到。顺带守住「新增口子不得干扰 `set_field` 既有回写」。
+    #[test]
+    fn macro_derived_views_offer_type_identity_for_cross_view_write() {
+        // ① 集合字段（`set_field` 对 `Vec<T>` 是空臂、到不了）只能经 `as_any_mut` 写进去
+        let mut view = global_api::create_view("ui/ac/all_components").unwrap();
+        let any = view.as_any().expect("#[view_impl] 应代生 as_any，不该落到 trait 缺省的 None");
+        let rows_before = any
+            .downcast_ref::<super::AllComponents>()
+            .expect("downcast 应命中具体视图类型")
+            .list_data
+            .len();
+
+        {
+            let model = view
+                .as_any_mut()
+                .expect("宏同样应代生 as_any_mut")
+                .downcast_mut::<super::AllComponents>()
+                .expect("可变 downcast 应命中同一类型");
+            model.list_data.push(super::AcListItem::new("跨视图写入的行"));
+        }
+
+        let model = view.as_any().unwrap().downcast_ref::<super::AllComponents>().unwrap();
+        assert_eq!(model.list_data.len(), rows_before + 1, "跨视图写应落到模型本体，而非临时副本");
+        assert_eq!(model.list_data.last().map(|r| r.value.as_str()), Some("跨视图写入的行"));
+
+        // ② 标量回写通道不因本口子改变（两条路各司其职，无耦合）
+        view.set_field("badge_count", "9");
+        assert_eq!(
+            view.as_any().unwrap().downcast_ref::<super::AllComponents>().unwrap().badge_count,
+            "9",
+            "as_any 不应影响 set_field 的既有回写行为"
+        );
+
+        // ③ 单元结构体视图（无任何字段）也应代生成功——覆盖宏对「空字段」形态的处理
+        let bare = global_api::create_view("ui/ac/behavior_animation").unwrap();
+        assert!(
+            bare.as_any()
+                .and_then(|a| a.downcast_ref::<super::AcBehaviorAnimation>().map(|_| ()))
+                .is_some(),
+            "单元结构体视图同样应可被识别并 downcast"
+        );
+    }
+
     /// 全量无头自测：以**实际工厂注册表**为准，逐个建视图实例并把整段 DSL 交给解析器走一遍。
     ///
     /// 存在理由：上面的 `ac_views_are_registered` 用的是手写名单，会与实际注册的页面漂移

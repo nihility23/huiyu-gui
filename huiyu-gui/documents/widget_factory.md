@@ -217,6 +217,73 @@ self.rows.push(new_row);
 global_api::request_data_sync(view_id);
 ```
 
+### 跨视图读写与显式催刷（M94·H58 / H59 / H60，advice §52）
+
+需求形态：**A 窗做完一件事，改 B 窗的一行**（如提交成功后把列表那一行刷成「已诊断」，且不许把用户
+从第 N 页弹回第 1 页）。改造前框架不给这条路——`View` 无法向下转型，跨视图唯一写口 `set_field(&str,&str)`
+只吃标量，`Vec<T>` 行模型的 `set` 臂是空块；于是业务只能自己「入队 + 顶门 + 催脏渲染」，
+拼错一半就是静默不刷新。现在三件套齐了：
+
+| 方法 | 签名 | 说明 |
+|------|------|------|
+| `View::as_any` | `fn as_any(&self) -> Option<&dyn Any>` | **类型识别口**（H58）。缺省 `None`（手写 `impl View` 的替身 / 设计器 `ContentView` 不参与，零破坏）；`#[view_impl]` 宏**一律代生** `Some(self)`，业务零代码。返回 `Option` 而非 `&dyn Any`：trait 没有 `'static` 上界，且 `where Self: Sized` 的写法会把方法踢出 vtable、`dyn View` 反而调不到。 |
+| `View::as_any_mut` | `fn as_any_mut(&mut self) -> Option<&mut dyn Any>` | 同上可变版，跨视图改集合字段的落点。 |
+| `with_view` | `pub async fn with_view<T, F, R>(view_id: ViewId, f: F) -> Result<R, ViewAccessError>` | 在**对方**视图的锁内读它的具体模型（`T` 须为 `Any + Send`）。 |
+| `with_view_mut` | `pub async fn with_view_mut<T, F, R>(view_id: ViewId, f: F) -> Result<R, ViewAccessError>` | 跨视图**写**入口。取锁是 `lock().await`（「改数据不可丢」档，非渲染路径）：回调在途时会排队而不是把这次写丢掉。<br>⚠ **锁环警告**：回调整轮持着自己视图的锁，A 写 B 且 B 同时写 A ⇒ ABBA 死锁。规避只有两条——**单向依赖**，或只投递意图（进程级队列）由对方自己消费。 |
+| `view_id_by_ui_name` | `pub fn view_id_by_ui_name(ui_name: &str) -> Option<ViewId>` | 按 `.ui` 名反查视图 id（跨视图通路的第一步：先在目标页还在时被记下，用前再复核存活——`u64` 会被复用）。 |
+| `request_view_update` | `pub fn request_view_update(view_id: ViewId) -> bool` | **显式催一次 `on_update`**（H59）。内部按不可反的顺序做两步：① `registry.request_full_render()` 顶开脏渲染的早退门；② `request_redraw_dirty_for_view(view_id)` 投一次脏渲染。**顺序反了 = 被早退门挡掉、什么都不发生**。返回该视图是否在册（不代表 `on_update` 一定跑成：拿不到锁仍会让路一帧）。 |
+| `ViewAccessError` | `enum { NotRegistered, NoTypeIdentity, TypeMismatch }` | 三种失败可分辨：视图未注册 / 该视图没提供类型识别（手写 `impl View`）/ downcast 类型不符。**不会** panic、不会静默。 |
+
+```rust
+use huiyu_gui_core::common::global_api;
+
+// B 窗（病例列表）的视图 id 在切走之前记下
+let list_view = global_api::view_id_by_ui_name("ui/case_manage");
+
+// A 窗（查看器）的提交回调里，直接改 B 窗那一行
+#[callback]
+async fn on_submit_ok(&mut self, event: &Event) {
+    let Some(list_id) = self.list_view else { return };
+    let r = global_api::with_view_mut::<CaseManage, _, _>(list_id, |m| {
+        if let Some(row) = m.rows.iter_mut().find(|r| r.id == self.case_id) {
+            row.status = "已诊断".to_string();
+        }
+        m.page // 保留页码：只改行，绝不重置分页状态
+    })
+    .await;
+    if r.is_ok() {
+        global_api::request_view_update(list_id); // 顶门 + 催一次脏渲染
+    }
+}
+```
+
+### `on_update` 的真实触发口径（M94·H59 订正，旧文档那句「视图需要刷新数据或状态时调用」不成立）
+
+只有**两条**路径的收尾会调到它：`render_dirty_window` 清完脏位之后（经 `on_dirty_update`）、
+以及窗口 resize 的收尾。由此三条性质：
+
+- **不保证被调用**：脏渲染开头有一道早退门（无脏件、无 overlay 变更、无需整帧重绘、帧可复用 ⇒ 直接
+  `return`）。想「一定要跑到」，用 `global_api::request_view_update`。
+- **全量重绘不叫它**：`request_redraw()` / `request_redraw_for_view()` 走 `RenderRequest` 那条臂，
+  画完就走，**不**回调 `on_update`。
+- **拿不到视图锁就让路一帧**（不阻塞渲染节拍），由回调收尾补投，不是同步立即执行。
+
+定位：适合「画完这一帧之后顺手补算一点东西」（画布重登记、时钟对齐），**不适合**当响应式数据刷新钩子——
+跨视图改模型请用 `with_view_mut`。
+
+**H60 补记**：在 `on_update` 里 `await sync_view_data` / `apply_attr_bindings` /
+`apply_layout_bindings` 过去是**静默空操作**（钩子正持着自己那把 `view_ref`，让路版取锁直接失败）。
+现在框架认出这种上下文，在钩子返回、锁放手后**就地补做被请求过的那几步**（按服务位记掩码，
+没请求过的一步都不补）。刻意**不**沿用回调侧的「转投 `SyncViewData` 消息」：那条臂末尾会调
+`render_dirty_window`，而其收尾正是 `on_dirty_update` ⇒ 一行无条件写在 `on_update` 里的请求就是
+每帧消息环。首选仍是 `request_data_sync`（只投消息、不取锁、三步齐全并附一次脏渲染）。
+
+门禁测试：`cross_view_write_reaches_the_collection_field`、`hand_written_view_declines_type_identity_without_breaking`、
+`view_access_errors_are_distinguishable`、`request_view_update_nudges_the_gate_and_is_headless_safe`（`global_api`）、
+`macro_derived_views_offer_type_identity_for_cross_view_write`（example，钉**宏真身**代生）、
+`sync_requested_inside_on_update_is_replayed_after_the_hook`、`a_quiet_hook_triggers_no_extra_replay`、
+`lifecycle_scope_defers_by_mask_and_yields_to_the_callback_branch`。
+
 ## 9. 构建 / 布局 / 尺寸
 
 | 方法 | 签名 | 说明 |
@@ -247,7 +314,7 @@ global_api::request_data_sync(view_id);
 | `reload_view_sync` | `pub fn reload_view_sync(view_id: ViewId) -> bool` | 同步版热重载（用当前 tokio `Handle::block_on` 锁模型）。 |
 | `navigate_to_view` | `pub async fn navigate_to_view(current_view_id: ViewId, ui_name: &str, new_window: bool) -> Option<(ViewId, bool)>` | 底层导航：`new_window && Window 根` 新建窗口；否则当前窗口原地替换（触发 `on_leave` / `on_create`）。返回 `(新视图 id, 是否新窗口)`。门面 `Application::navigate_to_view` 在 Android（单窗口）恒传 `new_window=false`。 |
 | `update_region` | `pub fn update_region(view_id: ViewId, slot: &str, content_ui: &str) -> bool` | 局部刷新：命中 `id == slot` 节点，用 `content_ui` 替换其子树，仅重建并重绘该区域。 |
-| `on_dirty_update` | `pub async fn on_dirty_update(view_id: ViewId)` | 增量重绘后回调模型 `on_update`。 |
+| `on_dirty_update` | `pub async fn on_dirty_update(view_id: ViewId)` | 增量重绘后回调模型 `on_update`（`View::on_update` 的唯一真实触发口，见上文触发口径）。取锁是让路版：回调在途时跳一帧。M94·H60 起，钩子体内对本视图请求过的 `sync_view_data` / `apply_attr_bindings` / `apply_layout_bindings` 会在锁放手后**就地补做**。 |
 | `on_view_leave` | `pub async fn on_view_leave(view_id: ViewId)` | 触发模型 `on_leave`（导航离开前）。 |
 
 ## 12. 全局快捷键与上下文菜单

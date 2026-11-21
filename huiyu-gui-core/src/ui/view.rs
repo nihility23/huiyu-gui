@@ -18,8 +18,40 @@ pub trait View: Send + CallbackHandler {
     /// 在视图被卸载前调用，用于清理资源
     async fn on_destroy(&mut self){}
     
-    /// 视图更新时的回调
-    /// 当视图需要刷新数据或状态时调用
+    /// 视图**脏渲染收尾**回调（M94·H59 按 advice §52 建议 4 订正口径）。
+    ///
+    /// ⚠ 旧文档写的是「当视图需要刷新数据或状态时调用」——那句**不成立**，与实现差距过大，
+    /// 害得业务把「投一次重绘」当成「一定能跑到这里」。真实触发面只有**两处**：
+    /// 1. `render_dirty_window` 的**收尾**（清完脏位之后，经 [`WidgetFactory::on_dirty_update`]）；
+    /// 2. 窗口 **resize** 的收尾。
+    ///
+    /// 由此推出三条容易踩空的性质：
+    /// - **不保证被调用**：脏渲染开头有一道早退门（无任何脏位、无 overlay 变更、无需整帧重绘、
+    ///   帧可复用 ⇒ 直接 `return`，走不到收尾）。所以光投一次脏渲染 ≠ 会跑 `on_update`，
+    ///   显式催刷请用 [`global_api::request_view_update`]（它自己按正确顺序顶门 + 投递）。
+    /// - **全量重绘不叫它**：`request_redraw()` / `request_redraw_for_view()` 投的是
+    ///   `RenderRequest` 那条臂，画完就走，**不**回调 `on_update`。「重绘一次顺便刷个数据」
+    ///   这个直觉是错的。
+    /// - **拿不到视图锁就让路一帧**（不阻塞渲染节拍）：跳过的这轮由回调收尾补投回来，
+    ///   但**不是**同步立即执行。
+    ///
+    /// 另有一条同名陷阱（M94·H60 已把它从「静默失效」改成「本轮生效」）：`on_update` 不是
+    /// `#[callback]`，在它里面 `await sync_view_data` / `apply_attr_bindings` / `apply_layout_bindings`
+    /// 等于去 `try_lock` 自己**正持着**的那把 `view_ref`——改造前让路分支直接返回，什么都不做且
+    /// 不报错。现在框架会记下请求并在钩子返回、锁放手后**就地补做**被请求的那几步
+    /// （见 [`WidgetFactory::on_dirty_update`]）。
+    ///
+    /// 但**首选仍是** [`global_api::request_data_sync`]：它只投一条 UI 消息、不取锁，走的泵收尾
+    /// 三步齐全（含布局绑定与一次脏渲染），而本钩子的补做刻意**不**再请求渲染——补做后由
+    /// widget 自身标脏、下一帧上屏。
+    ///
+    /// 定位：本回调适合「画完这一帧之后顺手补算一点东西」（画布重登记、时钟对齐），
+    /// **不适合**当响应式数据刷新的钩子。跨视图改模型请用 [`global_api::with_view_mut`]。
+    ///
+    /// [`WidgetFactory::on_dirty_update`]: crate::ui::widget_factory::WidgetFactory::on_dirty_update
+    /// [`global_api::request_view_update`]: crate::common::global_api::request_view_update
+    /// [`global_api::request_data_sync`]: crate::common::global_api::request_data_sync
+    /// [`global_api::with_view_mut`]: crate::common::global_api::with_view_mut
     async fn on_update(&mut self){}
     
     /// 首次渲染完成后的回调
@@ -198,6 +230,41 @@ pub trait View: Send + CallbackHandler {
     /// 默认 `None` = 该字段不是可数行的集合（手写 `impl View` 的测试替身、设计器 `ContentView`
     /// 因此零参与）；`#[view_impl]` 宏为每个 `Vec<T>` 绑定字段生成 `Some(len)`。
     fn collection_row_count(&self, _name: &str) -> Option<usize> {
+        None
+    }
+
+    /// M94·H58（advice §52 建议 1）**类型识别口**：把本视图向下转型回具体的模型结构体。
+    ///
+    /// 它只为一件事存在——**跨视图写模型**。需求形态很常见：「A 页做完一件事，改 B 页那一行」
+    /// （提交诊断成功 → 回列表把那行刷成「已诊断」，且不能把用户从第 N 页弹回第 1 页）。
+    /// 而 `View` 侧的字段通道只有 `set_field(&str, &str)` / `get_field(&str)` 这对**标量**口，
+    /// 集合类（`Vec<Row>`）只有 `get_field_as_table_items` 等**只读**口 ⇒ 跨视图写集合此前
+    /// 入口为零，业务只能去逆向工程渲染器：进程级队列存意图 + `request_full_render()` 顶开
+    /// `render_dirty_window` 的早退门 + `request_redraw_dirty_for_view()` 催一次脏渲染，
+    /// 指望对端的 `on_update` 恰好被调到（顺序写反一半就是「数据改了、屏幕不更新」的静默失效）。
+    /// 有了本方法，那套通路塌成三行：拿 `ViewRef` → `as_any_mut()` → downcast 后直接改字段。
+    ///
+    /// 为什么返回 `Option` 而不是 advice 原案的 `&dyn Any`：`View` 没有 `'static` 上界，
+    /// 默认体里写不出 `self as &dyn Any`；而 `where Self: Sized` 的默认实现会被踢出 vtable
+    /// ⇒ `dyn View` 上根本调不到，恰好的是这个方法要解决的问题。故缺省 `None`
+    /// （手写 `impl View` 的测试替身、设计器 `ContentView` 零参与、零改动），
+    /// `#[view_impl]` 宏为每个宏视图代生成 `Some(self)`（**业务零代码**，advice 的硬要求）。
+    ///
+    /// 用法与配套门面见 [`global_api::with_view_mut`]（可写）与 [`global_api::with_view`]（只读）；
+    /// 那里写清了取锁语义与**锁环**警告，本方法本身不取任何锁。
+    ///
+    /// [`global_api::with_view_mut`]: crate::common::global_api::with_view_mut
+    /// [`global_api::with_view`]: crate::common::global_api::with_view
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
+    /// [`Self::as_any`] 的可变版：跨视图写模型真正落在这上面。
+    ///
+    /// 与只读版的分工不是「两个功能」，而是**借用能否外流**：`as_any` 拿到的是 `&Any`，
+    /// 适合「先看一眼对端状态再决定做什么」；改字段必须走本方法。二者独立覆写——
+    /// 宏两个都代生，手写实现只覆写 `as_any` 时本方法照旧 `None`（不会被悄悄当成可写）。
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
         None
     }
 }

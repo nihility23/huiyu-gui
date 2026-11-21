@@ -46,7 +46,7 @@
 //! 回调体执行期间持有该视图的 `view_ref` 异步锁，因此「回调里 `await sync_view_data(同一个视图)`」
 //! 历史上是**永久自锁**（整个应用卡死，只能重启进程）。本模块用 [`tokio::task_local`] 记下
 //! 「当前任务正在为哪个视图跑回调」，框架服务入口据此把请求**转投 UI 消息队列并立即返回**
-//! （见 [`defer_if_reentrant`]），语义从「死等」变成「下帧生效」。
+//! （见 [`defer_service_if_reentrant`]），语义从「死等」变成「下帧生效」。
 //!
 //! 为什么是 task_local 而不是 `thread_local!`：四端 UI 线程上跑着**多个**任务（泵 + N 个回调
 //! 任务），它们在 await 点交替；thread_local 会被泵侧代码在同一线程上读到，判据即失真。
@@ -60,6 +60,14 @@
 //! 需要降级的只有会锁视图的四个：`sync_view_data` / `apply_attr_bindings` /
 //! `apply_layout_bindings` / `apply_attr_bindings_min`（M25·B2 新增的字段级最小重放，
 //! 回调收尾的实际入口；全量入口仍留在表里供 `UpdateRegion` / `SyncViewData` 使用）。
+//!
+//! **M94·H60（advice §52 建议 5）**：同一个判据再多一维——生命周期钩子 `View::on_update` 也由
+//! 框架持着 `view_ref` 调用（`WidgetFactory::on_dirty_update`），业务在那里 `await` 上述四个服务
+//! 过去是**静默空操作**。现由 [`scoped_lifecycle`] 建立第二个 task_local 作用域，`defer_*` 认出
+//! 钩子上下文后**不转投消息**（`SyncViewData` 臂末尾的 `render_dirty_window` 会再次调到
+//! `on_dirty_update`，无条件写在 `on_update` 里的一行请求就是每帧消息环），而是记进位掩码，
+//! 由调用点在 guard 释放后**就地补做**被请求的那几步。一次钩子至多补做一遍、补做不再设作用域，
+//! 故环在结构上不存在。
 //!
 //! ## M71·H31（advice §34）· 停摆自检与在途兜底
 //!
@@ -175,6 +183,11 @@ use crate::ui::widget_factory::{ViewId, ViewRef, WidgetFactory};
 // ⚠ 这里必须是普通注释：文档注释挂在宏调用上不会生成任何文档（rustc 直接告警）。
 tokio::task_local! {
     static CALLBACK_VIEW: ViewId;
+
+    // M94·H60（advice §52 建议 5 的**改造版**）：「本任务正持着 `view_id` 的 `view_ref` 跑生命周期
+    // 钩子」的载体，第二位是钩子体请求过的**降级服务位掩码**。载体与 CALLBACK_VIEW 同形、同一
+    // 失效边界（poll 区间内可见），判据天然与回调侧一致。
+    static LIFECYCLE_HOOK: (ViewId, Arc<AtomicUsize>);
 }
 
 /// 在「本任务正在为 `view_id` 跑回调体」的上下文中执行 `fut`，并回报它**让出过几次**。
@@ -233,13 +246,14 @@ fn in_callback_for(view_id: ViewId) -> bool {
 /// M23·G8-B 的发起端用它确定「后台任务的 done 该投回哪个视图」：在回调里发起时这个值比
 /// [`Application::get_current_view_id`](crate::app::app::Application::get_current_view_id) 更准
 /// ——后者反映的是**当前窗口**，多窗口并发时两件事可能不在一个视图上（task_local 随任务传播，
-/// 判据与 `defer_if_reentrant` 同源，见模块头 Phase 3 的说明）。
+/// 判据与 `defer_service_if_reentrant` 同源，见模块头 Phase 3 的说明）。
 pub(crate) fn current_callback_view() -> Option<ViewId> {
     CALLBACK_VIEW.try_with(|current| *current).ok()
 }
 
-/// 框架服务入口的**重入降级**：若调用者正是持有该视图回调锁的任务，则把请求转投 UI 消息队列
-/// 并返回 `true`（调用方须立即 `return`）；否则返回 `false`，调用方按原路径同步做完。
+/// 框架服务入口的**重入降级**：若调用者正是持有该视图回调锁的任务、或正在该视图的生命周期
+/// 钩子里跑，则拦下本次请求并返回 `true`（调用方须立即 `return`）；否则返回 `false`，
+/// 调用方按原路径同步做完。
 ///
 /// 为什么必须降级而不是让它 `lock().await`：回调体正持着这把 `view_ref` 异步锁，同一个任务再
 /// await 它即与自身构成环——永久 park、界面无响应且无法恢复。转投后本调用**立即返回**，
@@ -248,15 +262,89 @@ pub(crate) fn current_callback_view() -> Option<ViewId> {
 /// 转投目标是 [`UiMessage::SyncViewData`](crate::event::UiMessage::SyncViewData)，其处理臂本就
 /// 做完「数据回灌 + 属性绑定 + 布局绑定」三步，故三个入口共用同一条消息即可，不新增消息变体。
 /// 生效时刻是泵下一次取消息（回调让出点或跑完之后），即「下帧生效」。
-pub(crate) fn defer_if_reentrant(view_id: ViewId) -> bool {
-    if !in_callback_for(view_id) {
-        return false;
+///
+/// M94·H60（advice §52 建议 5）后本函数有**两个上下文分支，补救方式不同**：回调那一支照旧
+/// 转投消息（下帧生效），生命周期钩子那一支改为只记位、由 [`WidgetFactory::on_dirty_update`]
+/// 在锁放手后**就地补做**（本轮生效）。参数 `service` 就是给后一支挑明「被拦下的是哪一步」。
+pub(crate) fn defer_service_if_reentrant(view_id: ViewId, service: DeferredService) -> bool {
+    if in_callback_for(view_id) {
+        WidgetFactory::request_data_sync(view_id);
+        // 可观测性：重入降级发生在「回调写了不该写的自等待」时，默认日志不刷屏（门关零开销），
+        // `HYGUI_PERF=1` 下每次一条，便于把「靠降级才没卡死」的调用点在验收期揪出来。
+        crate::common::perf::mark("callback.reentrant", 0, &format!("view={}", view_id));
+        return true;
     }
-    WidgetFactory::request_data_sync(view_id);
-    // 可观测性：重入降级发生在「回调写了不该写的自等待」时，默认日志不刷屏（门关零开销），
-    // `HYGUI_PERF=1` 下每次一条，便于把「靠降级才没卡死」的调用点在验收期揪出来。
-    crate::common::perf::mark("callback.reentrant", 0, &format!("view={}", view_id));
-    true
+    // M94·H60（advice §52 建议 5）：生命周期钩子（`View::on_update`）同样持着本视图的 `view_ref`，
+    // 改造前在那里 `await sync_view_data(自己)` 是**静默空操作**——降级判据只认回调上下文，走不到
+    // 这种上下文，于是让路版 `try_lock` 拿不到锁、不报错也不做事。现在记位后由
+    // [`WidgetFactory::on_dirty_update`] 在**释放视图锁之后**当场补做，把静默失效变成「本轮生效」。
+    //
+    // ⚠ 为什么这里**绝不**沿用回调那一支的「转投 `SyncViewData` 消息」（advice 原案）：
+    // `SyncViewData` 的处理臂末尾会调 `render_dirty_window`，而它的收尾正是 `on_dirty_update`
+    // ⇒ `on_update` 里请求回灌 → 消息 → 脏渲染 → `on_update` → 又请求…… 业务只要把这一行
+    // 无条件写在 `on_update` 里（很常见的写法），就得到一个**每帧全量回灌**的消息环——比原来
+    // 的「不刷新」严重一个量级。改为「同一次钩子调用内至多补做一遍、且补做路径不再设作用域」
+    // 后，环在结构上不存在：补做是就地 await，不投递任何消息。
+    if note_lifecycle_defer(view_id, service) {
+        crate::common::perf::mark(
+            "callback.reentrant-in-hook",
+            0,
+            &format!("view={view_id} svc={service:?}"),
+        );
+        return true;
+    }
+    false
+}
+
+/// 被重入降级拦下的框架服务（M94·H60）。位值即 [`LIFECYCLE_HOOK`] 掩码里的一位，
+/// 三个入口与模块头「需要降级的四个」清单一一对应（两个 `apply_attr_bindings*` 共用一位，
+/// 补做时统一走全量重放——它是 min 的超集，不会少推）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DeferredService {
+    /// `WidgetFactory::sync_view_data` / `sync_view_data_for`：模型行数据回灌
+    DataSync = 1,
+    /// `WidgetFactory::apply_attr_bindings` / `apply_attr_bindings_min`：`{{}}` 属性绑定重放
+    AttrReplay = 2,
+    /// `WidgetFactory::apply_layout_bindings`：布局绑定重放（可能触发整树重建，代价最高）
+    LayoutReplay = 4,
+}
+
+impl DeferredService {
+    /// 本服务在掩码里占的那一位（[`scoped_lifecycle`] 的第二个返回值按它做与运算）。
+    pub(crate) fn bit(self) -> usize {
+        self as usize
+    }
+}
+
+/// 在「本任务正持着 `view_id` 的视图锁跑生命周期钩子」的上下文中执行 `fut`，
+/// 返回 `(钩子输出, 钩子请求过的降级服务位掩码)`。
+///
+/// 与 [`scoped`] 的分工：那个包住**回调体**（重入即转投消息，下帧生效），这个包住
+/// **钩子体**（重入只记位，由调用点在 guard 释放后就地补做）。两者判据相同、补救不同，
+/// 差异的理由见 [`defer_service_if_reentrant`] 里那段「消息环」说明。
+///
+/// ⚠ 同样**只包钩子本体**：补做的三步必须留在作用域外，否则它们自己又会被判为重入。
+pub(crate) async fn scoped_lifecycle<F>(view_id: ViewId, fut: F) -> (F::Output, usize)
+where
+    F: std::future::Future,
+{
+    let mask = Arc::new(AtomicUsize::new(0));
+    let output = LIFECYCLE_HOOK.scope((view_id, mask.clone()), fut).await;
+    (output, mask.load(Ordering::Relaxed))
+}
+
+/// 若本任务正持着 `view_id` 的视图锁跑钩子，则把 `service` 记进掩码并返回 true。
+/// 未建立作用域（泵侧、单测、后台线程）或钩的是别的视图 ⇒ false（不降级，照常同步做完）。
+fn note_lifecycle_defer(view_id: ViewId, service: DeferredService) -> bool {
+    LIFECYCLE_HOOK
+        .try_with(|(current, mask)| {
+            if *current != view_id {
+                return false;
+            }
+            mask.fetch_or(service.bit(), Ordering::Relaxed);
+            true
+        })
+        .unwrap_or(false)
 }
 
 /// 每视图待执行回调队列的硬上限（护栏，见模块头「队列护栏」）。
@@ -3073,5 +3161,52 @@ mod tests {
         // 收尾自清：别把全局 STATE 里的残留留给其他测试。
         CallbackScheduler::forget(vid);
         assert!(!state().queues.contains_key(&vid));
+    }
+
+    /// M94·H60（advice §52 建议 5）：**钩子作用域**的降级分支。
+    ///
+    /// 钉住三件在真机上看不出来的事：
+    /// 1. 钩子内请求本视图服务 ⇒ 判为重入且**记进掩码**（去重：同一服务请求两次仍是一位）；
+    /// 2. 钩的是**别的视图**不得牵连本作用域（跨视图并行时必须各判各的）；
+    /// 3. 回调分支优先于钩子分支（两层作用域同时成立时只走转投消息那一条，
+    ///    否则「消息 + 就地补做」各来一遍，等于把同一轮回灌付两次）。
+    #[test]
+    fn lifecycle_scope_defers_by_mask_and_yields_to_the_callback_branch() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("current_thread runtime");
+        let vid = 9_900_001u64;
+
+        // 作用域外（泵侧 / 单测裸调用）一律不降级——漏这条就会把正常同步整轮吞掉。
+        assert!(!defer_service_if_reentrant(vid, DeferredService::DataSync), "泵侧不得被判为重入");
+
+        let ((), mask) = rt.block_on(scoped_lifecycle(vid, async move {
+            assert!(defer_service_if_reentrant(vid, DeferredService::DataSync));
+            assert!(defer_service_if_reentrant(vid, DeferredService::DataSync));
+            assert!(defer_service_if_reentrant(vid, DeferredService::LayoutReplay));
+            assert!(
+                !defer_service_if_reentrant(vid + 1, DeferredService::AttrReplay),
+                "钩子作用域只对本视图生效，别的视图去等自己的锁是合法的"
+            );
+        }));
+        assert_eq!(
+            mask,
+            DeferredService::DataSync.bit() | DeferredService::LayoutReplay.bit(),
+            "同一服务重复请求须去重，未请求过的位不得凭空出现"
+        );
+        assert!(
+            !defer_service_if_reentrant(vid, DeferredService::DataSync),
+            "作用域结束必须复位，否则残留会把该视图此后所有同步都吞掉"
+        );
+
+        // 回调 + 钩子两层作用域同时成立：走回调那支（转投消息），钩子掩码须保持为空。
+        let ((), nested_mask) = rt.block_on(scoped_lifecycle(vid, async {
+            let ((), _yields) = scoped(vid, async {
+                assert!(defer_service_if_reentrant(vid, DeferredService::DataSync));
+            })
+            .await;
+        }));
+        assert_eq!(nested_mask, 0, "回调分支已把请求转投泵，钩子侧不得再补做一遍");
     }
 }

@@ -1268,6 +1268,18 @@ impl WidgetFactory {
         registry.get(view_id).and_then(|v| v.get_view_ref())
     }
 
+    /// 按 `ui_name` 反查**当前存活**视图的 id（M94·H58，advice §52）。
+    ///
+    /// 存在理由：跨视图写模型要拿目标视图的 `ViewRef`，而 `view_id` 是注册表复用的 `u64`——
+    /// 业务把它缓存着隔一轮导航再用就可能指向另一个页面。`ui_name_map` 是**单值**映射
+    /// （同名后注册者覆盖前者，与 [`Self::view_ui_name`] 的反向读法一致），故同名多开时
+    /// 本函数给出的是「最近那一个」；要精确指名某个实例，请仍用导航返回的 id 并按
+    /// [`Self::view_ui_name`] 复核存活。未注册返回 `None`。
+    pub(crate) fn view_id_by_ui_name(ui_name: &str) -> Option<ViewId> {
+        let registry = VIEW_REGISTRY.read().unwrap();
+        registry.get_id_by_ui_name(ui_name)
+    }
+
     pub(crate) fn get_widget_registry_sync(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegistry>>> {
         let registry = VIEW_REGISTRY.read().unwrap();
         registry.get_widget_registry(view_id)
@@ -2815,7 +2827,10 @@ impl WidgetFactory {
         // 跑回调的任务，`lock()` 都会与自身构成环（历史上「回调内 await sync_view_data」即整
         // 应用永久卡死）。现在转投 `UiMessage::SyncViewData` 并立即返回：泵下一次取消息时
         // （本回调让出或跑完之后）补做，语义由「死等」变「下帧生效」。
-        if crate::app::callback_pump::defer_if_reentrant(view_id) {
+        if crate::app::callback_pump::defer_service_if_reentrant(
+            view_id,
+            crate::app::callback_pump::DeferredService::DataSync,
+        ) {
             return;
         }
         let (options_bindings, view_ref, widget_registry) = {
@@ -4801,6 +4816,20 @@ impl WidgetFactory {
         }
     }
 
+    /// 脏渲染**收尾**：回调该视图的 `on_update`。
+    ///
+    /// 全仓只有两条路径会跑到这里（本函数与 resize 收尾各一处），故它是
+    /// [`View::on_update`] 唯一的真实触发口——「投一次重绘就会调到 `on_update`」是错的，
+    /// 全量重绘那条臂根本不叫它。显式催刷请用 [`crate::common::global_api::request_view_update`]
+    /// （它按「先顶门、后投递」的正确顺序做完这两步）。
+    ///
+    /// 取锁是**让路版**（[`Self::lock_for_render`]）：本函数属渲染路径，回调在途时跳一帧，
+    /// 由回调收尾的补投找回；不阻塞渲染节拍。
+    ///
+    /// M94·H60（advice §52 建议 5）：`on_update` 里对本视图调 `sync_view_data` /
+    /// `apply_attr_bindings` / `apply_layout_bindings` 过去是**静默空操作**（锁被自己持着，
+    /// 让路版取锁直接失败）。现在框架记下请求、在 guard 释放后**就地补做**这几步；
+    /// 判据与「为什么不转投消息」见 [`crate::app::callback_pump::defer_service_if_reentrant`]。
     pub async fn on_dirty_update(view_id: ViewId) {
         let view_ref = {
             let view_registry = VIEW_REGISTRY.read().unwrap();
@@ -4814,7 +4843,24 @@ impl WidgetFactory {
             // ⚠ 不在此回置 full_render 标志「保证重试」——那会让回调在途期间每帧都全量重绘，
             // 与本改造「渲染让路、不烧 CPU」的目标正相反。
             let Some(mut v) = Self::lock_for_render(view_id, &view_ref) else { return; };
-            v.on_update().await;
+            // M94·H60（advice §52 建议 5）：钩子体内 `await` 本视图的回灌 / 绑定重放**不再是静默
+            // 空操作**——`scoped_lifecycle` 记下它请求了哪几步，guard 一放手就**就地补做**。
+            // 刻意不走「转投 `SyncViewData` 消息」：那条臂末尾会调 `render_dirty_window`，而其收尾
+            // 正是本函数 ⇒ 无条件写在 `on_update` 里的一行回灌请求会结成每帧全量回灌的消息环。
+            // 补做留在作用域外，故补做自身不会再被判为重入（一次钩子至多补做一遍）。
+            let ((), requested) =
+                crate::app::callback_pump::scoped_lifecycle(view_id, v.on_update()).await;
+            drop(v);
+            use crate::app::callback_pump::DeferredService as Ds;
+            if requested & Ds::DataSync.bit() != 0 {
+                Self::sync_view_data(view_id).await;
+            }
+            if requested & Ds::AttrReplay.bit() != 0 {
+                Self::apply_attr_bindings(view_id).await;
+            }
+            if requested & Ds::LayoutReplay.bit() != 0 {
+                Self::apply_layout_bindings(view_id).await;
+            }
         }
     }
 
@@ -4856,7 +4902,10 @@ impl WidgetFactory {
     pub async fn apply_attr_bindings(view_id: ViewId) -> ReplayOutcome {
         // Phase 3（重入降级）：回调内 `await` 本方法 = 等自己正持着的那把 `view_ref` 锁，
         // 改造前是永久自锁；现在转投 `UiMessage::SyncViewData` 并立即返回，下帧生效。
-        if crate::app::callback_pump::defer_if_reentrant(view_id) {
+        if crate::app::callback_pump::defer_service_if_reentrant(
+            view_id,
+            crate::app::callback_pump::DeferredService::AttrReplay,
+        ) {
             return ReplayOutcome::default();
         }
         let (view_ref, attr_bindings, widget_registry) = {
@@ -4936,7 +4985,10 @@ impl WidgetFactory {
     /// `set_widget_attr` 覆盖了某个绑定属性后，若绑定字段本身没再变，下一轮回调**不会**把它
     /// 「纠正回」模型值。这既是本函数存在的理由（省下的是纯浪费的下发），也是刻意接受的语义。
     pub async fn apply_attr_bindings_min(view_id: ViewId) -> MinReplay {
-        if crate::app::callback_pump::defer_if_reentrant(view_id) {
+        if crate::app::callback_pump::defer_service_if_reentrant(
+            view_id,
+            crate::app::callback_pump::DeferredService::AttrReplay,
+        ) {
             return MinReplay::default();
         }
         // 阶段1：短**写**锁——惰性建表（已对齐则零成本）+ 把索引与快照搬到栈上。
@@ -5926,9 +5978,13 @@ impl WidgetFactory {
             return;
         }
         // Phase 3（重入降级）：回调内 `await` 本方法即等自己持有的那把 `view_ref` 锁 → 转投消息、
-        // 立即返回（判据与理由见 `app::callback_pump::defer_if_reentrant`）。放在函数最前，
-        // 让重入路径连「快照绑定表」这笔开销也省掉。
-        if crate::app::callback_pump::defer_if_reentrant(view_id) {
+        // 立即返回（判据与理由见 `app::callback_pump::defer_service_if_reentrant`）。放在函数最前，
+        // 让重入路径连「快照绑定表」这笔开销也省掉。生命周期钩子那一支（M94·H60）不转投，
+        // 由 [`Self::on_dirty_update`] 在钩子返回后就地补做。
+        if crate::app::callback_pump::defer_service_if_reentrant(
+            view_id,
+            crate::app::callback_pump::DeferredService::LayoutReplay,
+        ) {
             return;
         }
         // 阶段1：短读锁快照所需数据后立即释放，避免与后续写锁/异步锁嵌套。
@@ -10037,8 +10093,16 @@ mod callback_dispatch_tests {
 #[cfg(test)]
 mod callback_reentrancy_tests {
     use super::*;
-    use crate::app::callback_pump::{defer_if_reentrant, CallbackScheduler, PendingCallback};
+    use crate::app::callback_pump::{
+        defer_service_if_reentrant, CallbackScheduler, DeferredService, PendingCallback,
+    };
     use std::time::Duration;
+
+    /// 判据简写：本模块的旧测试只关心「回调上下文 + 数据回灌」那一支（M94·H60 前该函数只有一个
+    /// 形态，带位改造后把它显式写成 `DataSync`，判据与语义逐字不变）。
+    fn defer_if_reentrant(view_id: ViewId) -> bool {
+        defer_service_if_reentrant(view_id, DeferredService::DataSync)
+    }
 
     /// 回调体里直接 `await sync_view_data(自己)` 的视图（即「重入」本体）。
     struct ReentrantView {
@@ -10195,6 +10259,131 @@ mod callback_reentrancy_tests {
             .expect("兜底串行路径同样不得因重入而卡死");
 
         unregister(view_id);
+    }
+
+    /// M94·H60（advice §52 建议 5）夹具：在 `on_update` 里请求本视图的回灌与绑定重放
+    /// （业务把「刷一下自己」写进钩子是很自然的形态）。
+    ///
+    /// `clear_dirty` 的留痕是「本轮回灌**确实跑完**」的可观测证据：让路早退的那一轮到不了
+    /// `sync_view_data_inner` 尾部那一行（见其注释口径），所以「有没有 clear」直接区分
+    /// 「补做发生了」与「静默空操作」。
+    struct HookView {
+        self_id: ViewId,
+        calls: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    #[async_trait]
+    impl CallbackHandler for HookView {}
+
+    #[async_trait]
+    impl View for HookView {
+        fn get_ui_content(&self) -> &str {
+            ""
+        }
+        fn get_ui_name(&self) -> &str {
+            "HookView"
+        }
+        async fn on_update(&mut self) {
+            self.calls.lock().unwrap().push("enter");
+            WidgetFactory::sync_view_data(self.self_id).await;
+            WidgetFactory::apply_attr_bindings(self.self_id).await;
+            self.calls.lock().unwrap().push("after");
+        }
+        fn clear_dirty(&mut self) {
+            self.calls.lock().unwrap().push("clear");
+        }
+    }
+
+    /// 注册一个钩子会自我请求回灌的视图，返回 (view_id, 留痕本)。
+    fn register_hook(ui_name: &str) -> (ViewId, Arc<Mutex<Vec<&'static str>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let id = next_test_view_id();
+        let view_ref: ViewRef = Arc::new(AsyncMutex::new(
+            Box::new(HookView { self_id: id, calls: calls.clone() }) as Box<dyn View>,
+        ));
+        let info = ViewInfo::new(
+            id,
+            "HookView".to_string(),
+            ui_name.to_string(),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(Mutex::new(WidgetRegistry::new())),
+        )
+        .with_view_data(Some(view_ref), HashMap::new(), HashMap::new(), Vec::new(), HashMap::new());
+        VIEW_REGISTRY.write().unwrap().register(info);
+        (id, calls)
+    }
+
+    /// M94·H60 主断言：`on_update` 里 `await sync_view_data(自己)` 不再空转。
+    ///
+    /// 顺序同样是判据：`clear` 必须排在 `after` **之后**——补做只能发生在钩子返回、guard 放手
+    /// 之后；若排在之前，说明框架仍在钩子里去等自己那把锁（要么自锁、要么静默跳过）。
+    #[tokio::test]
+    async fn sync_requested_inside_on_update_is_replayed_after_the_hook() {
+        let (view_id, calls) = register_hook("ui/__test_hook_sync");
+
+        tokio::time::timeout(NO_DEADLOCK, WidgetFactory::on_dirty_update(view_id))
+            .await
+            .expect("钩子内的重入请求没返回：补做没有落在 guard 释放之后（自锁回归）");
+
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            ["enter", "after", "clear"],
+            "期望「钩子体跑完 → 框架就地补做回灌」：缺 `clear` = 静默空操作回归（advice §52 建议 5 的现场）"
+        );
+
+        unregister(view_id);
+    }
+
+    /// 反向守卫：**没有**请求过回灌的钩子不得被追加任何同步——否则等于给每个视图的
+    /// `on_update` 之后硬塞一次全量回灌（M42 那条「多回灌一轮」的代价被固化成常态）。
+    #[tokio::test]
+    async fn a_quiet_hook_triggers_no_extra_replay() {
+        struct QuietHook(Arc<Mutex<Vec<&'static str>>>);
+        #[async_trait]
+        impl CallbackHandler for QuietHook {}
+        #[async_trait]
+        impl View for QuietHook {
+            fn get_ui_content(&self) -> &str {
+                ""
+            }
+            fn get_ui_name(&self) -> &str {
+                "QuietHook"
+            }
+            async fn on_update(&mut self) {
+                self.0.lock().unwrap().push("enter");
+            }
+            fn clear_dirty(&mut self) {
+                self.0.lock().unwrap().push("clear");
+            }
+        }
+
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let id = next_test_view_id();
+        let view_ref: ViewRef = Arc::new(AsyncMutex::new(
+            Box::new(QuietHook(calls.clone())) as Box<dyn View>,
+        ));
+        let info = ViewInfo::new(
+            id,
+            "QuietHook".to_string(),
+            "ui/__test_hook_quiet".to_string(),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(Mutex::new(WidgetRegistry::new())),
+        )
+        .with_view_data(Some(view_ref), HashMap::new(), HashMap::new(), Vec::new(), HashMap::new());
+        VIEW_REGISTRY.write().unwrap().register(info);
+
+        tokio::time::timeout(NO_DEADLOCK, WidgetFactory::on_dirty_update(id))
+            .await
+            .expect("安静钩子不得卡住");
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            ["enter"],
+            "钩子没请求回灌 ⇒ 框架一律不得追加补做（零回归护栏）"
+        );
+
+        unregister(id);
     }
 
     /// 让出计数（慢回调护栏的唯一输入）：[`scoped`](crate::app::callback_pump::scoped) 必须

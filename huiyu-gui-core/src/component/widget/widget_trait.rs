@@ -18032,6 +18032,27 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 Some(AttrValue::String(s)) => dialog.mask_closable = s != "false" && s != "0",
                 _ => {}
             }
+            // M94·H57（advice §51 建议 2）：内置「确定/取消」的可配面。此前文案是绘制闭包里
+            // 的两个字面量、宽度/字号/底色全写死 ⇒ 破坏性操作要红「确定」、要「关闭」代替「取消」
+            // 只能整块自绘底栏。未声明时逐位等于改造前（`button.rs` 那套管法，缺省不覆盖）。
+            if let Some(s) = get_attr_string(component, "confirm-text") {
+                dialog.confirm_text = s;
+            }
+            if let Some(s) = get_attr_string(component, "cancel-text") {
+                dialog.cancel_text = s;
+            }
+            if let Some(v) = get_attr_float(component, "button-width") {
+                dialog.button_width = Some(v);
+            }
+            if let Some(v) = get_attr_float(component, "button-font-size") {
+                dialog.button_font_size = Some(v);
+            }
+            if let Some(s) = get_attr_string(component, "confirm-color") {
+                dialog.confirm_color = Some(s);
+            }
+            if let Some(s) = get_attr_string(component, "cancel-color") {
+                dialog.cancel_color = Some(s);
+            }
             // 记录 Overlay 源 id（事件打标签用），= Dialog 的 component.id
             dialog.dialog_id = component.id;
             // 构建自定义内容子组件：内容区绝对矩形 = 标题栏之下、内置按钮（若有）之上，
@@ -20532,6 +20553,83 @@ mod with_widget_by_id_tests {
         let ptr2 = crate::component::widget::widget_trait::create_widget(&comps2[0], &layouts2[0], 1.0).unwrap();
         let w2 = ptr2.lock().unwrap();
         assert_eq!(w2.as_any().downcast_ref::<Dialog>().unwrap().name, "", "未写 name 应为空串");
+    }
+
+    /// 工厂臂须**落到位**地消费 M94·H57 那批内置按钮属性（catalog 已登记，门禁②③ 只保证
+    /// 「源码里有这个字面量」；这条钉的是「DSL 写下去真能改到 `Dialog` 字段」）。
+    /// 同时钉住未声明时的缺省：12 处 `show-buttons: true` 的页面必须逐字等于改造前。
+    #[test]
+    fn factory_leg_reads_the_dialog_button_channel() {
+        use crate::component::widget::dialog::Dialog;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let comps = parse_layout(
+            // 外层用 r##""##：色值本身带 `#`，r#""# 会在 `"#F56C6C` 处提前终结
+            r##"Dialog { title: "删除确认" width: 400px height: 300px confirm-text: "删除" cancel-text: "关闭" button-width: 96px button-font-size: 13px confirm-color: "#F56C6C" }"##,
+        );
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0).unwrap();
+        let w = ptr.lock().unwrap();
+        let d = w.as_any().downcast_ref::<Dialog>().expect("应建出 Dialog");
+        assert_eq!(d.confirm_text, "删除", "confirm-text 应落到 Dialog.confirm_text");
+        assert_eq!(d.cancel_text, "关闭");
+        assert_eq!(d.button_width, Some(96.0));
+        assert_eq!(d.button_font_size, Some(13.0));
+        assert_eq!(d.confirm_color.as_deref(), Some("#F56C6C"));
+        assert!(d.cancel_color.is_none(), "未声明的那颗仍走主题，不能被缺省覆盖成自定义色");
+
+        // 零回归：一个都不写 ⇒ 文案/宽度/字号逐字等于改造前
+        let comps2 = parse_layout(r#"Dialog { title: "提示" width: 400px height: 300px }"#);
+        let layouts2 = huiyu_gui_ui::tree::locate::locate(&comps2);
+        let ptr2 = crate::component::widget::widget_trait::create_widget(&comps2[0], &layouts2[0], 1.0).unwrap();
+        let w2 = ptr2.lock().unwrap();
+        let d2 = w2.as_any().downcast_ref::<Dialog>().unwrap();
+        assert_eq!(d2.confirm_text, "确定");
+        assert_eq!(d2.cancel_text, "取消");
+        assert_eq!(d2.button_width, None);
+        assert_eq!(d2.button_font_size, None);
+    }
+
+    /// 五处同步的第五处（M92·H53 同族口径）：演示页 `all_components.ui` 里那颗
+    /// `show-buttons: true` 的对话框必须能被工厂解析出同一份自定义值——
+    /// 文档、演示页、工厂任一处漂移即红，「框架支持但演示页看不到」不算交付。
+    #[test]
+    fn example_dialog_page_configures_builtin_buttons_through_the_factory() {
+        use crate::component::widget::dialog::Dialog;
+        use huiyu_gui_ui::tree::tokenizer::parse_layout;
+
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../huiyu-gui-example/assets/ui/ac/all_components.ui"
+        );
+        // 只构建 core 时示例目录可以缺席（裁剪打包场景），不必因此红。
+        let Ok(src) = std::fs::read_to_string(path) else { return };
+        // 演示页根是 VLayout，Dialog 是孙节点：`parse_layout` 只返回根列表，须自己下钻
+        fn find_dialog<'a>(
+            nodes: &'a [huiyu_gui_ui::tree::tokenizer::Component],
+        ) -> Option<&'a huiyu_gui_ui::tree::tokenizer::Component> {
+            for n in nodes {
+                if n.tag == "Dialog" && n.attributes.contains_key("confirm-text") {
+                    return Some(n);
+                }
+                if let Some(hit) = find_dialog(&n.children) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        let comps = parse_layout(&src);
+        let hit = find_dialog(&comps).expect("演示页应有一颗演示 confirm-text 的对话框");
+        // `locate` 的入参口径是 `&Vec<Component>`（历史签名，本批不动它），故先把节点搬进 owned 向量
+        let single = vec![hit.clone()];
+        let layout = huiyu_gui_ui::tree::locate::locate(&single).remove(0);
+        let ptr = crate::component::widget::widget_trait::create_widget(hit, &layout, 1.0).expect("应建出 Dialog");
+        let w = ptr.lock().unwrap();
+        let d = w.as_any().downcast_ref::<Dialog>().unwrap();
+        assert_eq!(d.confirm_text, "保存", "演示页写下的文案必须真的落进组件");
+        assert_eq!(d.cancel_text, "关闭");
+        assert_eq!(d.button_width, Some(88.0));
+        assert_eq!(d.confirm_color.as_deref(), Some("#409eff"));
     }
 
     /// 按名定位 Dialog 后 show/hide/toggle 只作用于同名实例：验证 `find_dialog_id_by_name`

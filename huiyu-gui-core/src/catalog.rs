@@ -95,7 +95,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     // `locate.rs` 的浮层分支统一消费（`compute_floating_pos` + `floating_offset`），工厂臂不再
     // 各写一份词表。门禁③ 的字面量消费点落在 widget_trait.rs 的 Notification（position）与
     // Badge（offset-x/offset-y）臂——口径同 StackLayout.current（登记在此、读法在别处）。
-    pair("Dialog", &["background-color", "border-color", "border-width", "closable", "content", "mask-closable", "modal", "offset-x", "offset-y", "position", "show-buttons", "title", "visible"]),
+    pair("Dialog", &["background-color", "border-color", "border-width", "button-font-size", "button-width", "cancel-color", "cancel-text", "closable", "confirm-color", "confirm-text", "content", "mask-closable", "modal", "offset-x", "offset-y", "position", "show-buttons", "title", "visible"]),
     pair("Divider", &["color", "font-size", "margin", "orientation", "style", "text", "text-align", "text-color", "text-offset", "thickness"]),
     pair("Drawer", &["background-color", "border-color", "border-width", "closable", "close-on-click-modal", "content", "placement", "title", "visible"]),
     // M43·D1：Dropdown 下拉菜单——属性按字母序登记，与工厂臂字面量一一对应（门禁②③）。
