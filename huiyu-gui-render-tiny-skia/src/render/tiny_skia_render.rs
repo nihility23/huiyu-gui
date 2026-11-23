@@ -2518,17 +2518,28 @@ impl TinySkiaRender {
         // 使用与实际光栅化完全相同的布局（同一字体、字号）测量精确行宽（render 空间），
         // 而非 get_text_width（其内部用默认字体族测量）。否则当文本字体与默认字体
         // 宽度不一致时，位图宽度会偏小，导致 tree/collapse 等组件文本末字被裁切。
+        //
+        // advice §62 ①：同样在这里量出**文本块高**。旧实现把位图高恒取一行
+        // （`render_line_height`），于是含 `\n` 的文本或按 `max_width` 软换行的文本只有首行
+        // 进了位图，后续行全部落在位图外被裁掉——“多行画不出来”的根因在渲染层，与组件
+        // 是否折行无关。取末行的 `line_top + line_height`（而不是「行数 × 一行高」）：
+        // 行距由字体度量决定，按实测量才不会被 1.2 倍的经验值带偏；单行时两者相等，零回归。
         let mut text_line_w = 0.0f32;
+        let mut text_block_h = render_line_height;
         for run in buffer.layout_runs() {
             if run.line_w > text_line_w {
                 text_line_w = run.line_w;
+            }
+            let bottom = run.line_top + run.line_height;
+            if bottom > text_block_h {
+                text_block_h = bottom;
             }
         }
 
         // 高分辨率临时位图（render 空间）：尺寸 = render 文本尺寸 + 两侧各 PAD×ss 余量
         let pad_r = TEXT_CACHE_PAD * TEXT_SUPERSAMPLE as i32;
         let rw = ((text_line_w.ceil() as i32) + pad_r * 2).max(1) as u32;
-        let rh = ((render_line_height.ceil() as i32) + pad_r * 2).max(1) as u32;
+        let rh = ((text_block_h.ceil() as i32) + pad_r * 2).max(1) as u32;
         let mut rdata = vec![0u8; (rw * rh * 4) as usize];
 
         let mut swash_cache = self.swash_cache.lock().unwrap();
@@ -2642,8 +2653,8 @@ impl TinySkiaRender {
         let line_height = physical_font_size * 1.2;
         let metrics = Metrics::new(physical_font_size, line_height);
 
-        // 布局阶段：收集字形任务 + 测量行宽。buffer 可变借用 font_system，故结束后再光栅化。
-        let (jobs, text_line_w) = {
+        // 布局阶段：收集字形任务 + 测量行宽 + 量出文本块高。buffer 可变借用 font_system，故结束后再光栅化。
+        let (jobs, text_line_w, text_block_h) = {
             let mut font_system = self.font_system.lock().unwrap();
             let mut buffer = Buffer::new(&mut font_system, metrics);
             let mut buffer = buffer.borrow_with(&mut font_system);
@@ -2661,10 +2672,17 @@ impl TinySkiaRender {
             buffer.shape_until_scroll(true);
 
             let mut line_w = 0.0f32;
+            // advice §62 ①：与 AA 路径同一口径——位图高按**实际行数**算（取末行底缘），
+            // 否则多行文本只有首行进得了位图。
+            let mut block_h = line_height;
             let mut jobs: Vec<GlyphJob> = Vec::new();
             for run in buffer.layout_runs() {
                 if run.line_w > line_w {
                     line_w = run.line_w;
+                }
+                let bottom = run.line_top + run.line_height;
+                if bottom > block_h {
+                    block_h = bottom;
                 }
                 let line_y = run.line_y as i32;
                 for glyph in run.glyphs.iter() {
@@ -2676,11 +2694,11 @@ impl TinySkiaRender {
                     });
                 }
             }
-            (jobs, line_w)
+            (jobs, line_w, block_h)
         }; // font_system 可变借用在此释放
 
         let bmp_w = ((text_line_w.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
-        let bmp_h = ((line_height.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
+        let bmp_h = ((text_block_h.ceil() as i32) + TEXT_CACHE_PAD * 2).max(1) as u32;
         // 每像素 3 字节子像素覆盖度（R/G/B）
         let mut cov = vec![0u8; (bmp_w * bmp_h * 3) as usize];
 

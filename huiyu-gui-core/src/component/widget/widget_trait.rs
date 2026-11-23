@@ -17597,6 +17597,17 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 tree.search_fields = crate::component::widget::tree::Tree::parse_key_list(&spec);
             }
 
+            // advice §59 ①：可绑定搜索关键词——与 List 的 `filter-text` 同名（`search-keyword` 为别名），
+            // 写进 DSL 就能直接过滤，不必再挂一个 `@input` 回调 + 全局寻址；关键词非空且未写
+            // `searchable` 时由 `set_search_keyword` 自动打开开关（不再出现「框能打字、树一动不动」）。
+            if let Some(kw) = text("filter-text").or_else(|| text("search-keyword")) {
+                tree.set_search_keyword(&kw);
+            }
+            // advice §59 ②：key() 是否参与匹配（默认 true=存量口径；数字内部 id 的树建议写 false）。
+            if let Some(v) = flag("search-match-key") {
+                tree.set_search_match_key(v);
+            }
+
             // advice §48（H67）：默认值重放开关。默认 false ⇒ 保持既有「应用一次即冻结」语义；
             // true ⇒ set_data 每次重放 default-expand-* / default-selected / default-checked。
             if let Some(v) = flag("reapply-defaults") {
@@ -17910,7 +17921,9 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 table.elide = v;
             }
             if let Some(n) = get_attr_float(component, "max-lines") {
-                table.max_lines = n.max(0.0) as usize;
+                // advice §62 ③：走 setter 而非直接赋值——它会把 `row_height` 抬到容得下的高度，
+                // 否则从第 2 行起会被行带裁掉（开关看起来没生效）。
+                table.set_max_lines(n.max(0.0) as usize);
             }
 
             // 列宽拖拽开关：`column-resizable: false` 关闭（默认开启）

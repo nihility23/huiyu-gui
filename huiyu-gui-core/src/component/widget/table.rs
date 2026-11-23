@@ -578,16 +578,27 @@ struct CellTooltip {
 struct CellTextGeo {
     /// 全文（未截断，来自 [`cell_text`](Table::cell_text)）
     cell_text: String,
-    /// 实际绘制的那一串（可能被省略号截断）——选区下标以此计，高亮才与画面逐像素对齐
+    /// 实际绘制的**首行**（可能被省略号截断）——选区下标以此计，高亮才与画面逐像素对齐
     display: String,
-    /// 文本左缘屏幕（或内容）x
+    /// advice §62 ②：**逐行**要绘制的文本。单行格恒 1 元（= `display`），多行格按 `\n` 拆段
+    /// 后每段各自截断。绘制循环以本字段为准，`display` 只是它的首行（划选几何沿用单行口径）。
+    lines: Vec<String>,
+    /// 与 `lines` 等长的逐行左缘 x：居中/右对齐按**该行**实测宽分别落位，否则各行左缘参差。
+    line_xs: Vec<f32>,
+    /// 首行文本左缘屏幕（或内容）x
     x: f32,
-    /// 文本顶缘 y
+    /// 首行文本顶缘 y
     y: f32,
     /// 字号（单元格固定 13）
     font_size: f32,
-    /// 绘制串实测宽度
+    /// 行距（= `font_size × 1.2`）：多行格的逐行步进，单行格不参与几何
+    line_step: f32,
+    /// 绘制串实测宽度（多行取各行最大值）
     w: f32,
+    /// advice §62 ⑦：本格内容是否**真的**看不全（行数被 `max-lines` 砍掉，或某段被 `…` 截断）。
+    /// 浮层触发判据从「绘制串 != 全文」改成它：否则未截断的多行格会被误弹、
+    /// 而「行数被砍」的格又因首行没超宽而不弹。
+    truncated: bool,
 }
 
 /// 单元格合并状态（渲染 / 命中测试内部使用）。
@@ -927,8 +938,9 @@ pub struct Table {
     /// 单元格文本省略号方向（M35·P2）：`start`/`middle`/`end`；空串=沿用既有「尾部 … 逐字回退截断」
     /// （零回归）；声明后走 `text_overflow::wrap_and_elide`（与 Label 同口径，start/middle 为新增能力）。
     pub elide: String,
-    /// 单元格最大行数（M35·P2）：单元格为单行文本（行高固定），此项与其余文本件统一存在；
-    /// 单元格文本本就按列宽截断，`>0` 不改变单行截断行为（多行在固定行高中无法容纳）。
+    /// 单元格最大行数（M35·P2，advice §62 ③）：`0`（缺省）= 单行渲染 + 单行截断（存量口径）；
+    /// `> 0` = 单元格按数据里的**硬换行** `\n` 分段、最多画这么多行（超出砍尾并给末行加 `…`），
+    /// 同时把 `row_height` 抬到容得下的高度（见 [`Table::set_max_lines`]）。
     pub max_lines: usize,
 }
 
@@ -3725,6 +3737,29 @@ impl Table {
         }
     }
 
+    /// advice §62 ③：设置单元格最大行数（DSL `max-lines` / `set_attr("max-lines", …)`）。
+    ///
+    /// `0`（缺省）= 不启用多行：单元格逐字沿用旧单行渲染 + 单行截断（存量零回归）。
+    /// `> 0` 时单元格按**硬换行**分段，最多画这么多行；同时把 `row_height` 抬到
+    /// `max(现值, n × 行距 + 上下留白)`——不抬行高的话，从第 2 行起会被行带裁掉，
+    /// 等于白开了开关。只向上抬、不回落：调用方改小 `max-lines` 时行高保持现状（与 `row-height` 手改同义）。
+    pub fn set_max_lines(&mut self, max_lines: usize) {
+        let changed = self.max_lines != max_lines;
+        self.max_lines = max_lines;
+        if max_lines > 0 {
+            let need = max_lines as f32 * 13.0 * 1.2 + 4.0;
+            if self.row_height < need {
+                self.row_height = need;
+            }
+        }
+        // 行高变化会改行步进 ⇒ 已划选的单行选区可能错位，直接作废（与新行集同口径）。
+        // ⚠ 仅在**值真变了**时作废：`set_attr` 会被绑定表每帧重放，无条件清就会让选区一帧就被抹掉。
+        if changed {
+            self.text_selection = None;
+            self.text_press = None;
+        }
+    }
+
     // ========== M70·H30 单元格文本划选与复制 ==========
 
     /// 单元格文本的左缩进（树形首列按层级缩进并为折叠箭头留位）：渲染与划选几何共用。
@@ -3740,6 +3775,10 @@ impl Table {
     ///
     /// 本函数是 `render_row_cell` 文本分支的**唯一实现**：划选要复算同一串像素，若另写一份
     /// 迟早与画面分叉（旧实现的对齐就因估算宽度而错位）。
+    ///
+    /// advice §62 ②③：`max-lines` 声明后认**硬换行**（数据里的 `\n`），而不是软折行：
+    /// 软折行会让行数随列宽跳动，行高与「到底看不全」也跟着跳。每段各自截断到列宽，
+    /// 段数超出上限时砍尾并把末行收成 `…`；未声明时逐字走旧单行路径。
     fn cell_text_geometry_of(
         &self,
         render: &dyn Render,
@@ -3750,22 +3789,105 @@ impl Table {
         y: f32,
     ) -> CellTextGeo {
         let font_size = 13.0;
+        let line_step = font_size * 1.2;
         let left_pad = 10.0 + tree_indent;
         let right_pad = 10.0;
         // 可用宽度 = 列宽 - 左右内边距；超出则截断加省略号，保证文本不越过本列分隔线。
         let avail_w = (col.width - left_pad - right_pad).max(0.0);
-        let display = self.fit_text(render, cell_text, font_size, avail_w);
-        let text_w = self.measure_width(render, &display, font_size);
-        // 文本对齐：以实测宽度定位（旧实现用 len()*字号*0.6 估算，CJK 按字节失真致居中/右对齐错位）。
-        let x = match col.align {
-            Alignment::Start => x_offset + left_pad,
-            Alignment::Center => x_offset + (col.width - text_w) / 2.0,
-            Alignment::End => x_offset + col.width - right_pad - text_w,
-            Alignment::Stretch => x_offset + left_pad,
+
+        let mut lines: Vec<String> = Vec::new();
+        let mut truncated;
+        // 进 `CellTextGeo::cell_text` 的串（划选副本的取值面）：单行档只放首段，
+        // 多行档放整串（多行档本就不参与划选，留全文便于将来扩展）。
+        let mut geo_text = cell_text.to_string();
+        if self.max_lines > 0 {
+            let segments: Vec<&str> = cell_text.split('\n').collect();
+            let cap_cut = segments.len() > self.max_lines;
+            truncated = cap_cut;
+            for seg in segments.iter().take(self.max_lines) {
+                let fitted = self.fit_text(render, seg, font_size, avail_w);
+                if fitted != *seg {
+                    truncated = true;
+                }
+                lines.push(fitted);
+            }
+            if lines.is_empty() {
+                lines.push(String::new());
+            }
+            // 行数被砍 ⇒ 末行必须让用户看出「下面还有」：补 `…`（已带则不动，不叠两个）。
+            if cap_cut {
+                if let Some(last) = lines.last_mut() {
+                    if !last.ends_with('\u{2026}') {
+                        let cand = format!("{}\u{2026}", last);
+                        *last = if self.measure_width(render, &cand, font_size) <= avail_w {
+                            cand
+                        } else {
+                            self.fit_text(render, &cand, font_size, avail_w)
+                        };
+                    }
+                }
+            }
+        } else {
+            // 存量口径（未声明 `max-lines`）：一格只画一行。
+            // 必须**先切掉首个硬换行之后的部分**再截断：渲染层位图高度现已按实际行数算
+            // （advice §62 ①），把含 `\n` 的整串交给一次 `Shape::Text` 会把后几段真的画出来、
+            // 越过行带压到下一行上。切段后画面与改造前一致（只露首行），被藏起来的部分
+            // 靠 `truncated` 交给悬停浮层——浮层按 `\n` 逐段排版，全文照旧看得到。
+            let single = cell_text.split('\n').next().unwrap_or(cell_text);
+            let mut fitted = self.fit_text(render, single, font_size, avail_w);
+            let cut_by_width = fitted != single;
+            let hidden_tail = single.len() != cell_text.len();
+            if hidden_tail && !fitted.ends_with('\u{2026}') {
+                // 有被 `\n` 藏起来的后段 ⇒ 也让用户看出「下面还有」。
+                let cand = format!("{}\u{2026}", fitted);
+                fitted = if self.measure_width(render, &cand, font_size) <= avail_w {
+                    cand
+                } else {
+                    self.fit_text(render, &cand, font_size, avail_w)
+                };
+            }
+            truncated = cut_by_width || hidden_tail;
+            lines.push(fitted);
+            geo_text = single.to_string();
+        }
+
+        // 逐行实测宽：居中/右对齐按各行自身宽度落位（多行时取各行最大宽作选区/日志用宽）。
+        let line_ws: Vec<f32> = lines.iter().map(|l| self.measure_width(render, l, font_size)).collect();
+        let line_xs: Vec<f32> = line_ws
+            .iter()
+            .map(|&w| match col.align {
+                Alignment::Start => x_offset + left_pad,
+                Alignment::Center => x_offset + (col.width - w) / 2.0,
+                Alignment::End => x_offset + col.width - right_pad - w,
+                Alignment::Stretch => x_offset + left_pad,
+            })
+            .collect();
+        let w = line_ws.iter().fold(0.0f32, |acc, &v| acc.max(v));
+        let x = line_xs.first().copied().unwrap_or(x_offset + left_pad);
+        // 垂直落位：单行取旧式（零回归）；多行按整块居中，块高超出行高则贴行顶（底部交裁剪）。
+        let y = if lines.len() == 1 {
+            y + (self.row_height - font_size) / 2.0
+        } else {
+            let block_h = lines.len() as f32 * line_step;
+            if block_h > self.row_height {
+                y + 2.0
+            } else {
+                y + (self.row_height - block_h) / 2.0 + (line_step - font_size) / 2.0
+            }
         };
-        // 文本垂直居中
-        let y = y + (self.row_height - font_size) / 2.0;
-        CellTextGeo { cell_text: cell_text.to_string(), display, x, y, font_size, w: text_w }
+        let display = lines.first().cloned().unwrap_or_default();
+        CellTextGeo {
+            cell_text: geo_text,
+            display,
+            lines,
+            line_xs,
+            x,
+            y,
+            font_size,
+            line_step,
+            w,
+            truncated,
+        }
     }
 
     /// 划选/复制侧的几何入口：由 (行, 列) 反查屏幕落位。
@@ -3892,6 +4014,15 @@ impl Table {
         let col = self.hit_col(mx)?;
         if row >= self.data.len() || col >= self.columns.len() || !self.columns[col].cell_template.is_empty() {
             return None;
+        }
+        // advice §62：多行文本格暂不参与划选——选区几何（`display_bounds` / `text_for_span`）
+        // 仍按「单行 + 首行锚点」建模，多行格的每行起点与宽度都不同，硬划会与画面错位。
+        // 宁可给不了 I-beam，也不给一个高亮错行、复制粘错的选区。
+        if self.max_lines > 0 {
+            let cell_text = self.cell_text(row, &self.columns[col].field, &*self.data[row]);
+            if cell_text.contains('\n') {
+                return None;
+            }
         }
         Some((row, col))
     }
@@ -4924,10 +5055,12 @@ impl Table {
             // 绘制几何（内边距 / 省略号截断 / 对齐落位 / 垂直居中）与划选命中同源，见 `cell_text_geometry_of`。
             let geo = self.cell_text_geometry_of(&*render, &cell_text, col, tree_indent, x_offset, y);
 
-            // 悬浮显示全内容：本格被悬停且文本被截断时记下全文与格位，表体画完后自绘浮层
+            // 悬浮显示全内容：本格被悬停且**真的看不全**时记下全文与格位，表体画完后自绘浮层。
+            // advice §62 ⑦：判据换成 `geo.truncated`——旧式比「首行绘制串 != 全文」会把
+            // 「行数被砍但首行没超宽」的多行格静默漏掉。
             if self.hovered_row == Some(row_idx)
                 && self.hovered_col == Some(col_idx)
-                && geo.display != cell_text
+                && geo.truncated
             {
                 *self.cell_tooltip.borrow_mut() = Some(CellTooltip {
                     text: cell_text.clone(),
@@ -4959,16 +5092,26 @@ impl Table {
 
             // M70·H30（用户需求「表格文本要能鼠标划选并复制」）：选区高亮带画在文字之前，
             // 底色不盖字；边界下标直接取按下/拖拽解析出的那一张，故高亮与光标落位逐像素对齐。
-            if let Some(sel) = self.text_selection.as_ref() {
-                if sel.0 == row_idx && sel.1 == col_idx {
-                    self.draw_text_selection(render, &geo, sel.2, sel.3);
+            // 多行格不参与划选（见 `text_cell_at`），此处再守一道，防「选区建立后才改回多行」的陈旧态。
+            if geo.lines.len() == 1 {
+                if let Some(sel) = self.text_selection.as_ref() {
+                    if sel.0 == row_idx && sel.1 == col_idx {
+                        self.draw_text_selection(render, &geo, sel.2, sel.3);
+                    }
                 }
             }
 
-            let text = Text::new(geo.x as i32, geo.y as i32, geo.display.clone())
-                .with_font(Font::new(theme.font_family.clone(), geo.font_size));
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+            // advice §62 ③：逐行各发一次 `Shape::Text`（与 Label / TextArea 同一条多行口径）。
+            // 渲染层位图高已按实际行数算，故每行都能完整落地；单行格只循环一次，
+            // 落位公式与旧式逐字相同（`lines[0] == display`、`line_xs[0] == x`）。
+            for (i, line) in geo.lines.iter().enumerate() {
+                let lx = geo.line_xs.get(i).copied().unwrap_or(geo.x);
+                let ly = geo.y + i as f32 * geo.line_step;
+                let text = Text::new(lx as i32, ly as i32, line.clone())
+                    .with_font(Font::new(theme.font_family.clone(), geo.font_size));
+                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+            }
         }
 
         // 列分隔线（表体列线一族，`column-line*`；开关与取色在 draw 内部解析）
@@ -5087,12 +5230,33 @@ impl Table {
         }
         let theme = crate::theme::get_theme();
         let font_size = 12.0;
+        let line_step = font_size * 1.2;
         let pad_x = 8.0;
+        let pad_y = 5.0;
+        let body_top = self.y + self.header_height;
+        let body_bottom = self.y + self.height - 2.0;
         let max_w = (self.width - 8.0).max(60.0);
+
+        // advice §62 ④：先定宽、再按该宽度软换行定行数。
+        // 宽度 = 「最长一行实测宽 + 左右内边距」（`measure_width` 对多行串返回的本就是最宽一行），
+        // 高度 = 行数 × 行距 + 上下内边距。旧实现把 `box_h` 硬编码 22px（单行高），
+        // 多行正文只剩首行露出来，而宽度又被最宽行撞满 ⇒ 用户看到的就是「太宽、太矮」。
         let text_w = self.measure_width(&*render, &tip.text, font_size);
         let box_w = (text_w + pad_x * 2.0).min(max_w);
-        let box_h = 22.0;
-        let body_top = self.y + self.header_height;
+        // 行数上限由可视高度反推：浮层再长也不许溢出表体（被砍的部分由末行 `…` 如实交代）。
+        let avail_h = (body_bottom - body_top).max(line_step + pad_y * 2.0);
+        let max_lines = (((avail_h - pad_y * 2.0) / line_step).floor() as usize).max(1);
+        // advice §62 ⑤：浮层内**不再**过第二次 `fit_text`——它的目的就是展示全文，
+        // 再单行截一次等于自己否定自己。这里只按宽度软换行；真限行时由 `wrap_and_elide` 在末行加 `…`。
+        let lines = crate::component::widget::text_overflow::wrap_and_elide(
+            &*render,
+            &tip.text,
+            font_size,
+            (box_w - pad_x * 2.0).max(1.0),
+            Some(max_lines),
+            crate::component::widget::text_overflow::Elide::End,
+        );
+        let box_h = lines.len() as f32 * line_step + pad_y * 2.0;
 
         // 默认贴在格下，放不下则翻到格上；横向优先对齐格左缘，右侧不够时改用格右缘对齐
         let mut bx = tip.x;
@@ -5102,18 +5266,29 @@ impl Table {
                 .max(self.x + 4.0);
         }
         bx = bx.max(self.x + 4.0);
-        let mut by = tip.y + tip.h + 2.0;
-        if by + box_h > self.y + self.height - 2.0 {
-            by = tip.y - box_h - 2.0;
-        }
-        if by < body_top + 2.0 {
-            by = body_top + 2.0;
-        }
-        if by + box_h > self.y + self.height - 2.0 {
-            return;
-        }
         if bx + box_w > self.x + self.width - 2.0 {
             bx = self.x + self.width - 2.0 - box_w;
+        }
+        let natural_by = tip.y + tip.h + 2.0;
+        let flipped_by = tip.y - box_h - 2.0;
+        let mut by = natural_by;
+        if by + box_h > body_bottom {
+            by = flipped_by;
+        }
+        // advice §62 ⑥：旧实现在这里直接 `return`（静静什么都不画，用户眼里等同「没截断」）。
+        // 现改为**钳进可视区**：宁可盖住本格，也要让全文看得见；钳过的情形留一条 debug
+        // （每帧都会走到，warn 会刷屏；真正该哔的「整块不画」已经不存在）。
+        if by + box_h > body_bottom {
+            by = body_bottom - box_h;
+        }
+        if by < body_top {
+            by = body_top;
+        }
+        if by != natural_by && by != flipped_by {
+            tracing::debug!(
+                "Table id='{}' 单元格浮层上下空间都不够，已钳进表体可视区：by={:.1} h={:.1}",
+                self.id, by, box_h
+            );
         }
 
         let bg = Rectangle::new(bx as i32, by as i32, box_w as i32, box_h as i32);
@@ -5123,13 +5298,17 @@ impl Table {
         let border_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.primary_color)));
         render.draw_shape(Shape::Rectangle(ShapeAttr(border, border_attr)));
 
-        let avail = (box_w - pad_x * 2.0).max(0.0);
-        let text = self.fit_text(&*render, &tip.text, font_size, avail);
-        let text_y = by + (box_h - font_size) / 2.0;
-        let obj = Text::new((bx + pad_x) as i32, text_y as i32, text)
-            .with_font(Font::new(theme.font_family.clone(), font_size));
-        let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
-        render.draw_shape(Shape::Text(ShapeAttr(obj, attr)));
+        // 逐行绘制（已由 wrap_and_elide 保证每行宽 ≤ 可用宽，不再二次截断）。
+        for (i, line) in lines.iter().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let ty = by + pad_y + i as f32 * line_step;
+            let obj = Text::new((bx + pad_x) as i32, ty as i32, line.clone())
+                .with_font(Font::new(theme.font_family.clone(), font_size));
+            let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(255, 255, 255))));
+            render.draw_shape(Shape::Text(ShapeAttr(obj, attr)));
+        }
     }
 }
 
@@ -5669,6 +5848,16 @@ impl Widget for Table {
         match attr_name {
             "selected-row" => {
                 self.apply_selected_row(value);
+            }
+            // advice §62 ③：`max-lines` / `elide` 此前只在工厂臂里被消费（写 DSL 生效、
+            // 运行期改 `{{}}` 绑定或 `set_attr` 静默丢失）。现按同一套语义补齐。
+            "max-lines" => {
+                if let Ok(n) = value.trim().parse::<f32>() {
+                    self.set_max_lines(n.max(0.0) as usize);
+                }
+            }
+            "elide" => {
+                self.elide = value.trim().to_string();
             }
             _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
         }
@@ -8261,5 +8450,137 @@ mod text_select_tests {
         assert!(!is_bare_dollar_token("共 $count 条"), "含前后文本不算裸 token");
         assert!(!is_bare_dollar_token(""), "空串");
         assert!(!is_bare_dollar_token("$"), "只有 $ 无字段名");
+    }
+}
+
+// advice §62：单元格多行渲染的回归。
+//
+// 这组守的不是某个像素值，而是三条口径：
+// ① `max-lines` 未声明（0）时仍是一格一行：只画首个硬换行段（渲染层位图高度现已按实际行数
+//   算，整串含 `\n` 交下去会溢出到下一行），后段只交给浮层；
+// ② 声明后按硬换行分段、逐段各自截断，行数被砍时末行带 `…`；
+// ③ 行高被抬到容得下的高度，且「看不全」的判据与真实截断同源。
+#[cfg(test)]
+mod multiline_cell_tests {
+    use super::*;
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    /// 定宽渲染器：每字符恒 8px（与字号无关），让换行/截断断言完全确定。
+    struct FixedRender;
+    impl Render for FixedRender {
+        fn draw_shape(&mut self, _shape: Shape) {}
+        fn draw_image(&mut self, _data: &[u8], _iw: u32, _ih: u32, _dx: f32, _dy: f32, _dw: f32, _dh: f32) {}
+        fn resize(&mut self, _width: u32, _height: u32) {}
+        fn set_scale_factor(&mut self, _scale_factor: f32) {}
+        fn clear(&mut self) {}
+        fn clear_rect(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn flush_shapes(&mut self) {}
+        fn get_text_width(&self, text: &str, _font_size: f32) -> f32 {
+            text.chars().count() as f32 * 8.0
+        }
+        fn render_to_buffer(&mut self, _buffer: &mut [u32]) {}
+        fn push_clip(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
+        fn pop_clip(&mut self) {}
+        fn as_any(&self) -> &dyn std::any::Any { self }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any { self }
+        fn save_background(&mut self) {}
+        fn restore_background(&mut self) {}
+        fn has_saved_background(&self) -> bool { false }
+        fn clear_saved_background(&mut self) {}
+        fn get_logical_size(&self) -> (f32, f32) { (0.0, 0.0) }
+    }
+
+    /// 列宽 100 ⇒ 可用宽 = 100 - 10 - 10 = 80px ⇒ 每行至多 10 个字符。
+    fn fixture() -> (Table, TableColumn) {
+        let t = Table::new(0.0, 0.0, 400.0, 300.0);
+        (t, TableColumn::new("d", "D", 100.0))
+    }
+
+    /// ① 未声明 `max-lines`：仍是一个 `display`，且**只画首个 `\n` 段**（渲染层位图高度现已按
+    /// 实际行数算，整串含 `\n` 交下去会把后几段真的画出来、越过行带压到下一行），
+    /// 被藏的后段由 `truncated` 交给悬停浮层。
+    #[test]
+    fn undelcared_max_lines_keeps_single_line() {
+        let r = FixedRender;
+        let (t, col) = fixture();
+        assert_eq!(t.max_lines, 0, "默认必须为 0");
+        let geo = t.cell_text_geometry_of(&r, "aa\nbb", &col, 0.0, 0.0, 0.0);
+        assert_eq!(geo.lines.len(), 1, "未开多行 ⇒ 仍单行绘制");
+        assert_eq!(geo.display, "aa\u{2026}", "只画首段，并标出后面还有内容");
+        assert_eq!(geo.cell_text, "aa", "划选副本只取看得见的那段");
+        assert!(geo.truncated, "被 `\\n` 藏起来的部分算看不全（浮层据此弹出）");
+        assert!(close(geo.line_step, 15.6));
+        // 垂直落位与旧式逐字相同：y + (row_height - font_size) / 2
+        assert!(close(geo.y, (t.row_height - 13.0) / 2.0));
+    }
+
+    /// ①b 数据本身没有硬换行时逐字等于旧口径（不补省略号、也不算看不全）。
+    #[test]
+    fn single_line_without_newline_stays_untouched() {
+        let r = FixedRender;
+        let (t, col) = fixture();
+        let geo = t.cell_text_geometry_of(&r, "hello", &col, 0.0, 0.0, 0.0);
+        assert_eq!(geo.display, "hello");
+        assert_eq!(geo.lines.len(), 1);
+        assert!(!geo.truncated, "没超宽也没后段 ⇒ 不算看不全");
+    }
+
+    /// ② 声明后按硬换行分段；行高抬到 `max-lines × 行距 + 4`。
+    #[test]
+    fn max_lines_splits_hard_newlines_and_raises_row_height() {
+        let r = FixedRender;
+        let (mut t, col) = fixture();
+        t.row_height = 30.0;
+        t.set_max_lines(2);
+        assert!(close(t.row_height, 2.0 * 13.0 * 1.2 + 4.0), "行高要被抬到容得下两行: {}", t.row_height);
+
+        let geo = t.cell_text_geometry_of(&r, "aa\nbb", &col, 0.0, 0.0, 0.0);
+        assert_eq!(geo.lines, vec!["aa".to_string(), "bb".to_string()]);
+        assert!(!geo.truncated, "两行都在上限内且未超宽 ⇒ 不算看不全");
+        // 逐行步进 = 行距；第二行比第一行低一个 line_step
+        assert!(close(geo.line_step, 15.6));
+        // 垂直居中：块高 31.2 < 行高 35.2 ⇒ 上下留白均分
+        assert!(close(geo.y, (35.2 - 31.2) / 2.0 + (15.6 - 13.0) / 2.0));
+    }
+
+    /// ③ 段数超上限：砍尾，且末行补 `…` 告诉用户「下面还有」。
+    #[test]
+    fn max_lines_truncates_tail_with_ellipsis() {
+        let r = FixedRender;
+        let (mut t, col) = fixture();
+        t.set_max_lines(2);
+        let geo = t.cell_text_geometry_of(&r, "aa\nbb\ncc", &col, 0.0, 0.0, 0.0);
+        assert_eq!(geo.lines.len(), 2, "最多画 2 行");
+        assert_eq!(geo.lines[1], "bb\u{2026}", "末行要带省略号标出还有内容");
+        assert!(geo.truncated, "行数被砍也算看不全（浮层据此弹出）");
+    }
+
+    /// ④ 某一段自身超列宽：只截该段（不再把整串当单行截），其余行原样。
+    #[test]
+    fn max_lines_truncates_each_segment_independently() {
+        let r = FixedRender;
+        let (mut t, col) = fixture();
+        t.set_max_lines(2);
+        let geo = t.cell_text_geometry_of(&r, "0123456789abcdef\nok", &col, 0.0, 0.0, 0.0);
+        assert!(geo.lines[0].ends_with('\u{2026}'), "超宽那段要自己截: {:?}", geo.lines[0]);
+        assert!(geo.lines[0].chars().count() <= 10, "截后不得超可用宽");
+        assert_eq!(geo.lines[1], "ok", "没超宽的段不动");
+        assert!(geo.truncated);
+    }
+
+    /// ⑤ 多行格不参与划选（选区几何仍是单行口径，硬划会与画面错位）。
+    #[test]
+    fn multiline_cell_is_not_text_selectable() {
+        let mut t = Table::new(0.0, 0.0, 400.0, 300.0);
+        t.header_height = 20.0;
+        t.add_column_fixed("d", "D", 200.0, false, FixedColumn::None, vec![]);
+        t.set_data(vec!["aa\nbb".to_string()]);
+        // 未开多行：仍可划选（旧口径）
+        assert!(t.text_cell_at(20.0, 30.0).is_some(), "单行格应可划选");
+        t.set_max_lines(2);
+        assert!(t.text_cell_at(20.0, 30.0).is_none(), "多行格暂不参与划选");
     }
 }

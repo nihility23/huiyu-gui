@@ -1029,7 +1029,14 @@ impl WidgetFactory {
     /// 存在的意义见 [`DispatchOutcome`]。判定来源是 `callback_pump::CallbackScheduler::submit` 的
     /// 返回值：`Some(..)` = 平台未注入 TaskOps 槽（core 单测 / headless），调度器不接管，本方法
     /// 就地串行执行完毕，语义与改造前逐字一致。
-    pub(crate) async fn dispatch_event_status(view_id: ViewId, event: Event) -> DispatchOutcome {
+    pub(crate) async fn dispatch_event_status(view_id: ViewId, mut event: Event) -> DispatchOutcome {
+        // advice §59 ④：派发入口统一回填「宿主视图 id」，回调因此能拿到精确寻址坐标
+        // （`with_*_by_id_in_view`）。此处是**唯一**回填点：上方十几个调用点、
+        // `trigger_event`、DSL 注入、后台回投全部经由它进入回调。已显式指定
+        // （`with_view_id`，如后台任务回投原视图）则不覆盖。
+        if event.view_id.is_none() {
+            event.view_id = Some(view_id);
+        }
         let Some((handler_name, view_ref)) = Self::callback_route(view_id, &event) else {
             return DispatchOutcome::Miss;
         };
@@ -1065,7 +1072,12 @@ impl WidgetFactory {
     /// 故宿主成员方法与 `register_global_callback` 的共享实现两条接法都成立。
     /// 返回 `false` 仅表示**视图不存在**（已销毁）；视图存在但未实现该名字仍返 `true`
     /// （与 `dispatch_event` 的「已受理」语义同口径，末端由 `warn_unhandled_callback` 点名）。
-    pub(crate) async fn dispatch_named_callback(view_id: ViewId, handler_name: &str, event: Event) -> bool {
+    pub(crate) async fn dispatch_named_callback(view_id: ViewId, handler_name: &str, mut event: Event) -> bool {
+        // advice §59 ④：与 [`Self::dispatch_event_status`] 同一口径——按名直投同样要带上
+        // 宿主视图 id，否则回调里的「视图内精确寻址」在这一路上会退化成全局首个命中。
+        if event.view_id.is_none() {
+            event.view_id = Some(view_id);
+        }
         let Some(view_ref) = Self::get_view_ref(view_id) else {
             return false;
         };

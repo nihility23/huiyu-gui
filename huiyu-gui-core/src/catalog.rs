@@ -156,7 +156,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Timer", &["cron", "interval", "repeat", "running", "timezone-offset"]),
     pair("ToolBar", &["button-width"]),
     pair("Tooltip", &["arrow-color", "arrow-size", "background-color", "bg-color", "border-color", "border-radius", "border-width", "delay", "direction", "font-family", "font-size", "font-weight", "gap", "max-width", "padding-h", "padding-v", "show-arrow", "target-text", "target-text-color", "text", "text-color"]),
-    pair("Tree", &["background-color", "border", "border-color", "border-radius", "border-width", "checkable", "drop-into", "id", "indent-width", "reapply-defaults", "row-height", "scroll-easing", "scroll-inertia", "search-fields", "searchable"]),
+    pair("Tree", &["background-color", "border", "border-color", "border-radius", "border-width", "checkable", "drop-into", "filter-text", "id", "indent-width", "reapply-defaults", "row-height", "scroll-easing", "scroll-inertia", "search-fields", "search-match-key", "searchable"]),
     pair("TreeSelect", &["border-radius", "placeholder", "value"]),
     pair("Upload", &["accept", "max-files"]),
     pair("Video", &["autoplay", "background-color", "fit", "fps", "id", "loop", "src", "volume"]),

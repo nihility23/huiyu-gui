@@ -115,6 +115,21 @@ Video / RichEditor 操作、浮层显隐、表单校验、布局 / 渲染、热�
 > `*_in_view` 变体只在指定视图注册表内查找，规避多视图 `Include` 同名 `id`（或导航残留旧视图）命中错误视图；
 > 常配合 `global_api::get_current_view_id()` 定位当前视图。
 
+**回调里不必再自己猜视图 id**（advice §59 ④）：`Event` 带 `view_id: Option<u64>`，派发入口
+（`dispatch_event` / `dispatch_event_status` / `dispatch_named_callback` —— 鼠标、DSL 注入、后台回投的**唯一收口**）
+统一回填宿主视图 id。回调直接读它即可走 `with_*_by_id_in_view`：
+
+```rust
+#[callback]
+async fn on_search(&mut self, event: &Event) {
+    let Some(view_id) = event.view_id else { return };
+    global_api::with_tree_by_id_in_view(view_id, "ac_tree", |t| t.set_search_keyword("x"));
+}
+```
+
+- 同一 `.ui` 开两片时，`with_tree_by_id` 只命中「注册表里先命中的那份」；带 `view_id` 才精确到本窗。
+- 手工构造的事件（单测 / 后台回投带原视图）用 `Event::with_view_id(id)` 显式指定；已指定者派发入口**不覆盖**。
+
 ```rust
 use huiyu_gui_core::common::global_api;
 

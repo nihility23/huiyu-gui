@@ -1,0 +1,204 @@
+# advice §59 / §62 框架侧验收页（五处同步的 ⑤）
+#
+# 这一页只做一件事：把两条建议里**新增的每一个属性 / 方法**摆到屏幕上，肉眼与读数各验一遍。
+#
+# §59（Tree 搜索接入面）
+#   ① `filter-text: {{tree_kw}}` —— 可绑定的关键词（与 List 同名；非空即自动开 searchable）
+#   ② `search-match-key: false` —— key 不参与匹配（左树），右树留默认做对照
+#   ③ `visible_row_count()` —— 读可见行数（状态行）
+#   ④ `event.view_id` —— 回调里按 view_id 精确寻址（`with_tree_by_id_in_view`）
+#   ⑤ Input 点 × 只派发 @clear、不发 @input ⇒ 本页把 @clear 也接到同一回调
+#
+# §62（Table 单元格 / 浮层多行）
+#   ① 渲染层位图高度按实际行数算（本页三张表就是证物）
+#   ②③ `max-lines` 认硬换行、逐段截断、行高自动抬；未声明时一格一行
+#   ④⑤⑥⑦ 浮层按内容算几何、全文按行排、落不下就翻到格上并钳进可视区
+#   ⑧ 口径见 documents/table.md
+#
+# 根为 VLayout（非 Window）：原地进入 / 返回，与 text_overflow / repeater 页同一导航口径。
+
+VLayout {
+    width: match_parent
+    height: match_parent
+    space: 0
+    background-color: #f0f2f5
+
+    // —— 顶部栏 ——
+    HLayout {
+        width: match_parent
+        height: 56px
+        space: 12px
+        padding-left: 24px
+        padding-right: 24px
+        v-align: center
+        background-color: #ffffff
+        Button {
+            text: "← 返回首页"
+            width: 96px
+            height: 34px
+            font-size: 14px
+            color: #606266
+            background-color: transparent
+            border-width: 0
+            border-radius: 6px
+            :hover { color: #409EFF background-color: #ecf5ff }
+            @click: "goto_examples_home"
+        }
+        Label { text: "§59 / §62 验收页 · Tree 搜索 & Table 多行单元格" font-size: 15px font-weight: bold color: #1f2329 width: 420px height: wrap_content }
+        Label { text: "filter-text / search-match-key / visible_row_count / event.view_id · max-lines 多行格与悬浮全文" font-size: 12px color: #909399 width: 0 height: wrap_content weight: 1 multiline: true }
+    }
+    Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
+
+    ScrollView {
+        width: match_parent
+        height: 0
+        weight: 1
+        VLayout {
+            width: match_parent
+            height: wrap_content
+            space: 10px
+            padding: 20px
+
+            # ==================== §59 Tree 搜索 ====================
+            Label { text: "§59 ① ② ③ ④ Tree 搜索：属性绑定 / 匹配判据开关 / 可见行读数 / 回调按 view_id 精确寻址" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 22px }
+            Label {
+                text: "同一个关键词同时喂给两棵树：左树 search-match-key: false（key 不参与），右树留默认（key 参与）。敲纯数字「9」时左树 0 行（名字里没有 9），右树命中 id=91 的「王五」共 2 行；敲「张」时两棵都是 4 行（张三/张敏 + 各自祖先）。点 Input 的 × 只会派发 @clear——本页把 @clear 也接到同一回调，树才不会停在过滤态。"
+                font-size: 12px
+                color: #606266
+                width: match_parent
+                height: wrap_content
+                multiline: true
+            }
+            Input {
+                id: "v59_input"
+                placeholder: "输入关键词实时过滤两棵树（试试 9 / 张 / u1）"
+                clearable: true
+                width: match_parent
+                height: 38px
+                font-size: 15px
+                @input: "on_kw_input"
+                @clear: "on_kw_clear"
+            }
+            HLayout {
+                width: match_parent
+                height: wrap_content
+                space: 12px
+                VLayout {
+                    width: 0
+                    weight: 1
+                    height: wrap_content
+                    space: 6px
+                    Label { text: "A · search-match-key: false（key 不参与）" font-size: 12px font-weight: bold color: #409EFF width: match_parent height: 20px }
+                    Tree {
+                        id: "v59_tree_off"
+                        width: match_parent
+                        height: 200px
+                        default-expand-all: true
+                        filter-text: {{tree_kw}}
+                        search-match-key: false
+                        data: {{tree_data}}
+                    }
+                    Label { text: {{tree_off_status}} font-size: 12px color: #606266 width: match_parent height: wrap_content multiline: true }
+                }
+                VLayout {
+                    width: 0
+                    weight: 1
+                    height: wrap_content
+                    space: 6px
+                    Label { text: "B · 默认（key 参与匹配，存量口径）" font-size: 12px font-weight: bold color: #b88230 width: match_parent height: 20px }
+                    Tree {
+                        id: "v59_tree_on"
+                        width: match_parent
+                        height: 200px
+                        default-expand-all: true
+                        filter-text: {{tree_kw}}
+                        data: {{tree_data}}
+                    }
+                    Label { text: {{tree_on_status}} font-size: 12px color: #606266 width: match_parent height: wrap_content multiline: true }
+                }
+            }
+            HLayout {
+                width: match_parent
+                height: wrap_content
+                space: 8px
+                Button { text: "关键词 = 张" width: 110px height: 32px font-size: 12px color: #606266 background-color: #ffffff border-width: 1 border-color: #dcdfe6 border-radius: 6px @click: "on_kw_zhang" }
+                Button { text: "关键词 = 9（纯数字）" width: 150px height: 32px font-size: 12px color: #606266 background-color: #ffffff border-width: 1 border-color: #dcdfe6 border-radius: 6px @click: "on_kw_nine" }
+                Button { text: "清空关键词" width: 110px height: 32px font-size: 12px color: #606266 background-color: #ffffff border-width: 1 border-color: #dcdfe6 border-radius: 6px @click: "on_kw_clear_btn" }
+                Button { text: "读 visible_row_count()" width: 170px height: 32px font-size: 12px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px @click: "on_read_counts" }
+            }
+            Label { text: {{tree_status}} font-size: 12px color: #409EFF width: match_parent height: wrap_content multiline: true }
+
+            # ==================== §62 Table 多行单元格 ====================
+            Label { text: "§62 Table 多行单元格：数据里的硬换行按 max-lines 分段，行高自动抬；看不全的格悬停出悬浮全文" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 22px }
+            Label {
+                text: "三张表同一份数据（备注列每格含两个硬换行）：① 不写 max-lines —— 一格一行，只画首段并补「…」，后段进悬浮层；② max-lines: 3 —— 三段全画，行高被抬到 3×13×1.2+4=50.8px；③ max-lines: 2 —— 第三段砍掉、末行补「…」，悬停看全文。下方按钮在运行期改这张表的 max-lines / elide，读数会跟着走。"
+                font-size: 12px
+                color: #606266
+                width: match_parent
+                height: wrap_content
+                multiline: true
+            }
+            Label { text: "① 对照：未声明 max-lines（一格一行；含硬换行的数据只画首段、后段进悬浮层）" font-size: 12px font-weight: bold color: #909399 width: match_parent height: 20px }
+            Table {
+                id: "v62_table_plain"
+                width: match_parent
+                height: wrap_content
+                data: {{cell_data}}
+                border-width: 1
+                border-color: #e4e7ed
+                column-line: true
+                Column { field: "name" title: "患者" width: 110 }
+                Column { field: "note" title: "备注（含硬换行）" width: 380 }
+                Column { field: "detail" title: "明细（超长单行，悬停看全文）" width: 300 }
+            }
+
+            Label { text: "② max-lines: 3（三段全画，行高自动抬到容得下）" font-size: 12px font-weight: bold color: #67c23a width: match_parent height: 20px }
+            Table {
+                id: "v62_table_full"
+                width: match_parent
+                height: wrap_content
+                data: {{cell_data}}
+                max-lines: 3
+                border-width: 1
+                border-color: #e4e7ed
+                column-line: true
+                Column { field: "name" title: "患者" width: 110 }
+                Column { field: "note" title: "备注（三段全画）" width: 380 }
+                Column { field: "detail" title: "明细" width: 300 }
+            }
+
+            Label { text: "③ max-lines: 2（第三段砍掉、末行补「…」；悬停该格看全文浮层）" font-size: 12px font-weight: bold color: #e6a23c width: match_parent height: 20px }
+            Table {
+                id: "v62_table_runtime"
+                width: match_parent
+                height: 200px
+                data: {{cell_data}}
+                max-lines: 2
+                border-width: 1
+                border-color: #e4e7ed
+                column-line: true
+                Column { field: "name" title: "患者" width: 110 }
+                Column { field: "note" title: "备注（运行期可改 max-lines）" width: 380 }
+                Column { field: "detail" title: "明细" width: 300 }
+            }
+            HLayout {
+                width: match_parent
+                height: wrap_content
+                space: 8px
+                Button { text: "set_max_lines(1)" width: 130px height: 32px font-size: 12px color: #606266 background-color: #ffffff border-width: 1 border-color: #dcdfe6 border-radius: 6px @click: "on_tbl_lines_1" }
+                Button { text: "set_max_lines(3)" width: 130px height: 32px font-size: 12px color: #606266 background-color: #ffffff border-width: 1 border-color: #dcdfe6 border-radius: 6px @click: "on_tbl_lines_3" }
+                Button { text: "set_max_lines(0) 关" width: 150px height: 32px font-size: 12px color: #606266 background-color: #ffffff border-width: 1 border-color: #dcdfe6 border-radius: 6px @click: "on_tbl_lines_0" }
+                Button { text: "set_attr(max-lines, 2)" width: 165px height: 32px font-size: 12px color: #606266 background-color: #ffffff border-width: 1 border-color: #dcdfe6 border-radius: 6px @click: "on_tbl_attr_two" }
+            }
+            HLayout {
+                width: match_parent
+                height: wrap_content
+                space: 8px
+                Button { text: "set_attr(elide, start)" width: 160px height: 32px font-size: 12px color: #606266 background-color: #ffffff border-width: 1 border-color: #dcdfe6 border-radius: 6px @click: "on_tbl_elide_start" }
+                Button { text: "set_attr(elide, end)" width: 155px height: 32px font-size: 12px color: #606266 background-color: #ffffff border-width: 1 border-color: #dcdfe6 border-radius: 6px @click: "on_tbl_elide_end" }
+                Button { text: "读 max_lines / row_height" width: 175px height: 32px font-size: 12px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 6px @click: "on_read_table" }
+            }
+            Label { text: {{table_status}} font-size: 12px color: #409EFF width: match_parent height: wrap_content multiline: true }
+        }
+    }
+}

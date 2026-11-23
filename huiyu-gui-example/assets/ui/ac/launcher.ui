@@ -723,8 +723,19 @@ Window {
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_layout_parity" }
                     }
 
-                    # 行尾占位格：不绘制任何内容，仅占一个 weight 槽位，保证本行仍是 5 列等宽
-                    VLayout { width: 0 height: match_parent weight: 1 }
+                    # 卡片：§59/§62 框架侧验收（Tree 搜索五面 + Table 多行单元格/悬停浮层，两段判据同页）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #fdf0f0 border-radius: 10px h-align: center v-align: center
+                                Label { text: "验" font-size: 14px font-weight: bold color: #c45656 width: wrap_content height: wrap_content } }
+                            Label { text: "§59 / §62 验收" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "Tree 搜索四属性 + 可见行读数 · Table 多行格三档与浮层" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #c45656 background-color: #fdf0f0 border-width: 1px border-color: #f7dede border-radius: 6px @click: "goto_verify_59_62" }
+                    }
                 }
             }
         }

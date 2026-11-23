@@ -114,6 +114,11 @@ impl Launcher {
     /// 文本溢出与测量：`elide` 三档 × `max-lines`（六件通用）+ `measure_text` 读数的独立演示页
     /// （M35·P2/P4，五处同步的 ⑤，见 view/text_overflow.rs）
     #[callback] pub async fn goto_text_overflow(&mut self) { enter("ui/ac/text_overflow"); }
+    /// advice §59/§62 框架侧验收页：Tree 搜索接入面（filter-text / search-match-key /
+    /// visible_row_count / event.view_id / Input 只发 @clear）+ Table 多行单元格（max-lines
+    /// 未声明·3·2 三档、elide、运行期 set_max_lines/set_attr、截断格悬停浮层）
+    /// （五处同步的 ⑤，见 view/verify_59_62.rs）
+    #[callback] pub async fn goto_verify_59_62(&mut self) { enter("ui/ac/verify_59_62"); }
     #[callback] pub async fn goto_custom_component(&mut self) { enter("ui/ac/custom_component"); }
     #[callback] pub async fn goto_microphone(&mut self) { enter("ui/ac/microphone"); }
     #[callback] pub async fn goto_network(&mut self) { enter("ui/ac/network"); }

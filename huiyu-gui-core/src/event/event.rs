@@ -329,6 +329,12 @@ pub struct Event {
     /// 才能命中子件 handler 而非被同 id 的行级 `@click` 路由抢占（点「编辑」只高亮不弹框的根因）。
     /// 行事件不设本字段 ⇒ 仍命中行级 handler ⇒ 子件点击时行级与子件 handler 都触发（冒泡语义）。
     pub child_handler: Option<String>,
+    /// advice §59 ④：**宿主视图 id**（`WidgetFactory::ViewId` 的数值，派发入口统一回填）。
+    ///
+    /// 回调里拿到它就能把 `global_api::with_*_by_id`（遍历所有视图、首中即返）换成
+    /// `with_*_by_id_in_view(view_id, …)` 的精确版：同一 `.ui` 开两扇时，事件不会再被
+    /// 注册表里先命中的那份视程抢走。`None` = 非派发链构造（单测/手工构造）。
+    pub view_id: Option<u64>,
 }
 
 // 手动实现 Clone：item_data_any 不参与 clone（仅用于事件分发时一次性传递）
@@ -345,6 +351,7 @@ impl Clone for Event {
             source_index: self.source_index,
             stop_propagation: self.stop_propagation,
             child_handler: self.child_handler.clone(),
+            view_id: self.view_id,
         }
     }
 }
@@ -367,6 +374,7 @@ impl Event {
             source_index: None,
             stop_propagation: false,
             child_handler: None,
+            view_id: None,
         }
     }
 
@@ -451,6 +459,15 @@ impl Event {
         self
     }
 
+    /// advice §59 ④：设置宿主视图 id（链式调用）。
+    ///
+    /// 正常链路由派发入口（[`Event::new`] 之后的 `dispatch_event`）自动回填，业务一般只需读
+    /// `event.view_id`；手工构造事件（单测 / 后台任务回投）可用本方法显式指定。
+    pub fn with_view_id(mut self, view_id: u64) -> Self {
+        self.view_id = Some(view_id);
+        self
+    }
+
     /// 克隆事件（不包含 item_data_any）
     pub fn with_value_cloned(&self) -> Self {
         Self {
@@ -464,6 +481,7 @@ impl Event {
             source_index: self.source_index,
             stop_propagation: self.stop_propagation,
             child_handler: self.child_handler.clone(),
+            view_id: self.view_id,
         }
     }
 

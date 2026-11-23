@@ -150,14 +150,24 @@ Tree {
 
 ### 可搜索过滤（searchable）
 
-`searchable: true` 开启过滤能力（关键词经命令式 `set_search_keyword` 接入，常搭配一个搜索 `Input`）；命中节点及其祖先链保留可见，未命中隐藏。配合 `id` 供 `global_api::with_tree_by_id` 定位。
+`searchable: true` 开启过滤能力；命中节点及其祖先链保留可见，未命中隐藏。配合 `id` 供 `global_api::with_tree_by_id` 定位。
+
+关键词有**两条**入口，语义完全等价（都落到 [`set_search_keyword`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-core/src/component/widget/tree.rs)）：
+
+| 接法 | 写法 | 何时用 |
+|------|------|--------|
+| DSL 绑定（推荐） | `Tree { filter-text: {{search_kw}} }` | 关键词来自宿主状态/模型字段，随 `{{}}` 重放自动刷新 |
+| 命令式 | `with_tree_by_id(id, \|t\| t.set_search_keyword(kw))` | 关键词来自回调局部运算，或需同时改别的属性 |
+
+`filter-text` 与 List 的 `filter-text` 同形（`search-keyword` 为等价别名）：只要写了**非空**关键词就顺带把 `searchable` 打开 ⇒ 忘了声明 `searchable: true` 不会表现为「搜了没反应」。
 
 ```qml
-Input { placeholder: "搜索…" @input: "on_tree_search" }
+Input { placeholder: "搜索…" @input: "on_tree_search" @clear: "on_tree_search_clear" }
 Tree {
     id: "ac_tree"
     searchable: true
     checkable: true
+    filter-text: {{keyword}}          // 与下面的事务式写法二选一
     data: {{tree_data}}
     @click: "click_tree_item"
 }
@@ -172,6 +182,44 @@ async fn on_tree_search(&mut self, event: &Event) {
     });
 }
 ```
+
+::: warning Input 的 `@clear` 不派发 `@input`
+点搜索框右侧的 × 只派发 `@clear`，**不会**再派发一次 `@input`。只接 `@input` 时，清空动作会停在「关键词还在、行还是被过滤」的状态。两条路都要接：
+
+```rust
+#[callback]
+async fn on_tree_search_clear(&mut self, _event: &Event) {
+    huiyu_gui_core::common::global_api::with_tree_by_id("ac_tree", |tree| {
+        tree.set_search_keyword("");
+    });
+}
+```
+
+或干脆改走 `filter-text: {{keyword}}` 绑定——清空即重放为空串，语义天然自洽，不必额外接 `@clear`。
+:::
+
+#### 匹配判据开关：`search-match-key`（advice §59 ②）
+
+默认 `true` = 存量口径：`display_value`、`#[key]`（主键）、以及 `search-fields` 声明的字段全部参与子串匹配。
+
+把 `#[key]` 关掉需要一个开关，原因是**主键本身也是被显示/被搜索的内容**在多数表里成立，但存在两类反例：
+
+- 主键是雪花/自增的数字串（`1003829`），用户搜 `100` 会把大量无关行一起捞出来；
+- 主键带业务无关前缀（`org_0001`），搜 `org` 时整棵树全中，过滤形同虚设。
+
+`search-match-key: false` 把 `key()` 从匹配环里摘掉，其余判据不变：
+
+```qml
+Tree {
+    id: "ac_tree"
+    searchable: true
+    search-match-key: false      // 只看 display_value + search-fields，主键不参与命中
+    search-fields: "org_code,pinyin"
+    data: {{tree_data}}
+}
+```
+
+未声明时逐字等于改造前（金标 `search_match_key_off_excludes_key_from_hits` / `search_match_key_default_keeps_key_hits` 双向钉住）。运行期同名属性与 `set_search_match_key(bool)` 均可改，改后立即重建过滤集合并重绘。
 
 #### 拓展匹配面：`search-fields`（M96·H67）
 
@@ -214,7 +262,9 @@ Tree {
 | default-expanded | 默认展开的节点索引路径 | string | 如 `"0,1/0"`（`/` 分层、`,` 分条） | — |
 | default-selected | 默认选中的节点（先按 `#[key]`，未命中再当索引路径） | string | `#[key]` 值或 `"0/1"` | — |
 | default-checked | 默认勾选的节点 key（需 `checkable`） | string | 逗号分隔的 `#[key]` 值 | — |
-| searchable | 是否可搜索过滤（关键词经 `set_search_keyword` 接入） | boolean | true / false | false |
+| searchable | 是否可搜索过滤（写了非空 `filter-text` 会自动打开） | boolean | true / false | false |
+| filter-text | 搜索关键词（`search-keyword` 为等价别名）；可写 `{{}}` 绑定 | string | 任意文本 | — |
+| search-match-key | 匹配是否包含 `#[key]`（关掉可避免自增 id / 业务前缀污染命中） | boolean | true / false | true |
 | search-fields | 参与搜索的额外字段名（逗串），空 ⇒ 只看 display_value + key | string | 如 `"org_code,pinyin"` | — |
 | reapply-defaults | 默认值重放开关（默认仅首次应用）；开 ⇒ 每次 `set_data` 重放 default-* | boolean | true / false | false |
 | row-height | 节点行高 | number (px) | — | — |
@@ -247,7 +297,9 @@ Tree {
 | 方法 | 说明 |
 |------|------|
 | `set_data(Vec<T>)` / `set_data_any` / `clear_data()` | 运行时替换 / 清空树数据（`clear_data` 后再次填数据会重新应用默认值） |
-| `set_search_keyword(&str)` / `search_keyword()` | 设置 / 读取过滤关键词（需 `searchable`） |
+| `set_search_keyword(&str)` / `search_keyword()` | 设置 / 读取过滤关键词（非空关键词会自动开启 `searchable`） |
+| `set_search_match_key(bool)` | 切换「`#[key]` 是否参与匹配」并立即重建过滤集合 |
+| `visible_row_count()` | 过滤 + 折叠之后的**可见行数**（与滚动条内容总高同一读数，业务侧算分页/空态用） |
 | `expand_all()` / `collapse_all()` | 展开全部 / 折叠全部 |
 | `expand_node(path)` / `collapse_node(path)` | 按路径展开 / 折叠单节点 |
 | `find_path_by_key(key)` | 按 `#[key]` 查节点索引路径（默认值解析与外部定位共用） |

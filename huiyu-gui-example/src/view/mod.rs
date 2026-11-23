@@ -46,6 +46,8 @@ pub mod loader;
 pub mod layout_selfdraw;
 // M35·P2/P4 文本溢出与测量实机页（elide 三档 × max-lines 六件通用 + measure_text 读数，五处同步的 ⑤）
 pub mod text_overflow;
+// advice §59/§62 框架侧验收页（Tree 搜索五面 + Table 多行单元格/浮层多行，五处同步的 ⑤）
+pub mod verify_59_62;
 pub mod repeater;
 pub mod custom_component;
 pub mod borderless_window;

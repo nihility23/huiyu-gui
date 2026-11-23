@@ -736,6 +736,10 @@ pub struct Tree {
     /// 空表 ⇒ 只按 `display_value` + `key` 匹配（逐字等于改造前）；非空 ⇒ 额外对每个字段调
     /// [`TreeItemData::get_value`] 取字符串参与子串匹配。
     pub search_fields: Vec<String>,
+    /// advice §59 ②：匹配判据是否包含 `key()`（DSL `search-match-key`，默认 `true` = 存量口径）。
+    /// 置 `false` 后只按 `display_value` + `search_fields` 匹配——`search-fields` 只能加字段、
+    /// 减不掉 key，key 是内部数字 id 的树（敲 `1` 命中 1/11/12/21…）只能靠这个开关收敛。
+    pub search_match_key: bool,
     /// 过滤生效时「可见」节点的路径集合：包含匹配节点本身及其全部祖先节点。
     /// 非过滤态（未启用搜索或关键词为空）此集合为空，遍历时按“全部可见”处理。
     filter_visible: HashSet<Vec<usize>>,
@@ -814,6 +818,7 @@ impl Tree {
             searchable: false,
             search_keyword: String::new(),
             search_fields: Vec::new(),
+            search_match_key: true,
             filter_visible: HashSet::new(),
             filter_expand: HashSet::new(),
             scroll_offset: 0.0,
@@ -992,12 +997,25 @@ impl Tree {
     }
 
     /// 设置搜索关键词并重建过滤集（大小写不敏感的子串匹配）。
-    /// 空字符串表示清除过滤。仅当 `searchable == true` 时才会实际生效。
+    /// 空字符串表示清除过滤。
     ///
-    /// 典型接入：配合一个搜索 Input，在其 `@input`/`@change` 回调中调用
-    /// `WidgetFactory::with_tree_by_id("tree_id", |tree| tree.set_search_keyword(&text))`。
+    /// advice §59 ①：关键词非空时**自动打开** `searchable`（等价于 DSL 写了 `searchable: true`）。
+    /// 此前关键词落不进开关，写 `filter-text`/调本函数却「框能打字、树一动不动」只能靠读源码猜；
+    /// 需要彻底关掉过滤请显式 `set_searchable(false)`（它会清空可见集但不丢关键词）。
+    ///
+    /// 典型接入（命令式，DSL 侧请直接用 `filter-text:` 属性）：配合一个搜索 Input，
+    /// 在其 `@input` 回调中调用
+    /// `WidgetFactory::with_tree_by_id("tree_id", |tree| tree.set_search_keyword(&text))`；
+    /// ⚠ 若 Input 开了 `clearable`，点 × **只派发 `@clear`、不发 `@input`**，必须另绑 `@clear`
+    /// 到同一回调，否则点 × 后树会停在过滤态。
     pub fn set_search_keyword(&mut self, keyword: &str) {
-        if self.search_keyword == keyword {
+        // 关键词本身就是「要搜」的意图：顺带把开关打开；但不能因「关键词没变」而早退——
+        // 否则 searchable 已打开而 filter_visible 还是空集（全部行被隐藏）。
+        let enabling = !keyword.is_empty() && !self.searchable;
+        if enabling {
+            self.searchable = true;
+        }
+        if self.search_keyword == keyword && !enabling {
             return;
         }
         self.search_keyword = keyword.to_string();
@@ -1010,6 +1028,23 @@ impl Tree {
     /// 读取当前搜索关键词。
     pub fn search_keyword(&self) -> &str {
         &self.search_keyword
+    }
+
+    /// advice §59 ②：设置匹配判据是否包含 `key()`（DSL `search-match-key`）并当场重建过滤集。
+    pub fn set_search_match_key(&mut self, enabled: bool) {
+        if self.search_match_key == enabled {
+            return;
+        }
+        self.search_match_key = enabled;
+        self.rebuild_filter();
+    }
+
+    /// advice §59 ③：过滤后的**可见行数**（折叠分支与过滤隐藏行都不计）。
+    ///
+    /// 公开这一读数，业务才报得出「无匹配」而不必自己重抄一份匹配判据（重抄必与
+    /// [`Tree::rebuild_filter`] 迟早分叉）。过滤未生效时等于全部可见节点数。
+    pub fn visible_row_count(&self) -> usize {
+        self.visible_count()
     }
 
     /// 当前是否处于搜索过滤生效态：启用了 `searchable` 且关键词非空。
@@ -1028,16 +1063,18 @@ impl Tree {
         let needle = self.search_keyword.to_lowercase();
         // 深度优先：返回该子树（含自身）是否存在匹配；沿途登记可见与强制展开路径。
         // advice §48（H67）：额外把 `search_fields` 声明的字段纳入匹配（空表⇒只看 display_value+key）。
+        // advice §59 ②：`match_key == false` 时 key() 不参与（数字内部 id 不再被纯数字关键词误命中）。
         fn walk(
             node: &InternalTreeNode,
             path: &mut Vec<usize>,
             needle: &str,
             search_fields: &[String],
+            match_key: bool,
             visible: &mut HashSet<Vec<usize>>,
             expand: &mut HashSet<Vec<usize>>,
         ) -> bool {
             let mut self_match = node.data.display_value().to_lowercase().contains(needle)
-                || node.data.key().to_lowercase().contains(needle);
+                || (match_key && node.data.key().to_lowercase().contains(needle));
             if !search_fields.is_empty() {
                 self_match |= search_fields.iter().any(|f| {
                     node.data
@@ -1048,7 +1085,7 @@ impl Tree {
             let mut descendant_match = false;
             for (i, child) in node.children.iter().enumerate() {
                 path.push(i);
-                if walk(child, path, needle, search_fields, visible, expand) {
+                if walk(child, path, needle, search_fields, match_key, visible, expand) {
                     descendant_match = true;
                 }
                 path.pop();
@@ -1065,7 +1102,7 @@ impl Tree {
         }
         for (i, root) in self.roots.iter().enumerate() {
             let mut path = vec![i];
-            walk(root, &mut path, &needle, &self.search_fields, &mut self.filter_visible, &mut self.filter_expand);
+            walk(root, &mut path, &needle, &self.search_fields, self.search_match_key, &mut self.filter_visible, &mut self.filter_expand);
         }
     }
 
@@ -3234,6 +3271,10 @@ impl Widget for Tree {
             // advice §48（H67）：搜索参与字段（逗号串）/ 默认值重放开关（布尔）。
             "search-fields" => self.set_search_fields(value),
             "reapply-defaults" => self.reapply_defaults = parse_flag(value),
+            // advice §59：可绑定关键词（与 List 的 `filter-text` 对齐）/ key 是否参与匹配。
+            "filter-text" | "search-keyword" => self.set_search_keyword(value),
+            "search-match-key" => self.set_search_match_key(parse_flag(value)),
+            "searchable" => self.set_searchable(parse_flag(value)),
             _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
         }
     }
@@ -4239,6 +4280,79 @@ mod tests {
         t2.set_data(rows);
         t2.set_search_keyword("hg");
         assert_eq!(t2.visible_count(), 0, "search-fields 缺省 ⇒ 声明字段的命中不得回归性拉高可见行");
+    }
+
+    // ======================== advice §59：Tree 搜索接入面 ========================
+
+    fn search_rows() -> Vec<SearchNode> {
+        vec![
+            SearchNode { id: "u1", name: "张三", org_code: "HG-001" },
+            SearchNode { id: "u9", name: "李四", org_code: "OTHER" },
+        ]
+    }
+
+    /// advice §59 ②：默认 `search-match-key = true` ⇒ 只出现在 `#[key]` 里的 needle 仍能命中
+    /// （存量口径，零回归）。
+    #[test]
+    fn search_match_key_default_keeps_key_hits() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        assert!(tree.search_match_key, "search_match_key 默认应 true（存量口径）");
+        tree.set_data(search_rows());
+        // "u1" 只存在于 key；display_value（张三/李四）与 org_code 都不包含它
+        tree.set_search_keyword("u1");
+        assert_eq!(tree.visible_row_count(), 1, "默认口径下 key 参与匹配 ⇒ u1 行可见");
+    }
+
+    /// advice §59 ②：`search-match-key: false` ⇒ `key()` 退出匹配环，同一 needle 不再命中；
+    /// display_value / search-fields 的命中照旧。
+    #[test]
+    fn search_match_key_off_excludes_key_from_hits() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.set_data(search_rows());
+        tree.set_attr("search-match-key", "false");
+        assert!(!tree.search_match_key);
+
+        tree.set_search_keyword("u1");
+        assert_eq!(tree.visible_row_count(), 0, "关掉 key 匹配后，仅 key 命中的行不得再可见");
+
+        // 其余判据不受影响：display_value 命中照常
+        tree.set_search_keyword("张");
+        assert_eq!(tree.visible_row_count(), 1, "display_value 命中与 key 开关正交");
+
+        // 运行期再打开 ⇒ 同一关键词重算后 key 命中重新生效
+        tree.set_search_match_key(true);
+        tree.set_search_keyword("u1");
+        assert_eq!(tree.visible_row_count(), 1, "重新打开应立刻重建过滤集合");
+    }
+
+    /// advice §59 ①：`filter-text` 属性（及别名 `search-keyword`）直接写关键词 ⇒ 自动打开
+    /// `searchable`；再关开关后用**同一个**关键词重设仍要重建（否则留下空可见集把整棵树藏掉）。
+    #[test]
+    fn filter_text_attr_auto_enables_searchable() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.set_data(search_rows());
+        assert!(!tree.searchable);
+
+        tree.set_attr("filter-text", "张");
+        assert!(tree.searchable, "写了非空 filter-text 应顺带打开 searchable");
+        assert_eq!(tree.search_keyword(), "张");
+        assert_eq!(tree.visible_row_count(), 1, "关键词已生效 ⇒ 树应真的被过滤");
+
+        // 关掉过滤（关键词不丢）再用同一关键词重设：这是「Input 点 × 后又打字回到原词」的形状
+        tree.set_searchable(false);
+        assert_eq!(tree.visible_row_count(), 2, "关掉搜索 ⇒ 全部行可见");
+        tree.set_attr("search-keyword", "张");
+        assert_eq!(tree.visible_row_count(), 1, "同一关键词也要重建过滤集合，否则可见集为空");
+    }
+
+    /// advice §59 ③：公开计数与内部 `visible_count` 同一读数（含折叠与过滤）。
+    #[test]
+    fn visible_row_count_matches_visible_count() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.visible_row_count(), tree.visible_count(), "默认全折叠");
+        tree.expand_all();
+        assert_eq!(tree.visible_row_count(), tree.visible_count(), "展开后同样同源");
     }
 
     /// advice §48（H67）：`reapply-defaults` 关闭（默认）时保持既有「默认值只应用一次」语义。
