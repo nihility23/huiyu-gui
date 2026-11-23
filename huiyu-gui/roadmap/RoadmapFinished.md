@@ -5314,6 +5314,83 @@ build.rs 的 `[hygui]` 资产内嵌信息（非 rustc 告警），本轮已逐�
 
 ---
 
+## M90 · 真机测评——桌面腿第九批销项（M92 收尾：H53 首屏选中底色 + H52 Tree 行模板 Image 与右缘热区，2026-11-22）
+
+> **回指**：[Roadmap.md 顶部索引的 M90 段](Roadmap.md)（该段是 M92 三条观感项的唯一落点）；本批为「桌面腿」归集的
+> **第九批**，紧接第八批（M93 对照页 + M92·H51）之后。本批一次性销完 M92 余下两档 ① H53 与 ② H52，无头金标之外
+> 首次把两档拉到真机帧上。无 core 变更，无新夹具；取证入口全部已有。
+
+### 现场与取证
+
+- **脚本**：`scripts/verify_m92_visual.ps1 -NoBuild`（fix5），EXITCODE=0；**35 passed / 0 failed**；
+- **入口链**：`ui/ac/launcher → 卡片「组件示例库」进入 → ui/ac/all_components shell → overview 卡到 ui/ac/table
+  与 ui/ac/list_tree`（content_slot 由 `update_region_from_view` 重建）；窗口钉 client 1487x864 logical、
+  scale 2.00、client origin (13,58)、desktop 3072x1920；
+- **三通道**：日志（`Table::render_cell_text called:` / `Button::render called:` / `Label::render called:` /
+  `[SV_CLICK_TREE] hit at (mx,my) adj_y= ... clicked=(row,path,key)` / `[AllComponents] content_slot ScrollView
+  @scroll -> offset=`）+ 像素（`Graphics.CopyFromScreen` + LockBits + 运行段扫描）+ 点击（`SetCursorPos` +
+  `mouse_event` 真鼠标 + `PostMessage WM_LBUTTONDOWN/UP` 兜底）；
+- **现场凭据**：`target/m92v/leg/{report.txt, readings.txt, evidence.log, app.log}` + 截图 5 张
+  （`H52-tree-after-clicks.png` **2574x560**、`H53-first-paint.png`、`H53-after-click.png`、`H53-after-clear.png`、
+  `H53-after-select-row3.png`）；运行日志 `target/m92v/run_b9_fix{3,4,5}.log`（fix3 报 `Hashtable op_Multiply`；
+  fix4 报 `H52 growth bands=4`；fix5 35/0 全绿）。
+
+### H53 读数（12 条）
+
+首屏未点任何行时，`#ecf5ff` band 恰好落在 Table 自报的 y(row1)=519.0（**delta=0.0**），其它 5 行零染色；
+band height **28.5** ≡ pitch；sampled (236,245,255) 与 table.ui DSL `:clicked` 声明的 `#ecf5ff` 逐字节相同。
+点行 3（真实鼠标）后 band 移到 y(row3)=579.0（**delta=0.0**），原行退色至 (255,255,255)；imperative 入口
+`set_selected_row(2)` 与 `clear_selected_row()` 各自到位，三次刷新后 band 集合预期一致。
+**关键新判据**：鼠标点击后的 clicked band 与首屏 band **逐字节相同**（同一条渲染分支）；未点任何行时
+6 帧 h=26 label 扫到的 DSL status 行已直接给出「表已按 selected-row 选中」首屏文案 ⇒ **无头金标
+`initial_selection_lights_up_the_row_without_any_click`** 的 `cfg(tiny-skia)` 离屏取样在真机帧上成立。
+
+### H52 读数（17 条）
+
+三行节点（root + child A + child B）各画一枚 42px index chip，chip 列随深度步进 **20px**（levels=2 sizes=[1,2]）；
+root row 的 224x80 源 badge 在 56x20 槽内 **Contain 精确等比**（ink 56.0x20.0，painted px=4175/6125）；
+row1 的 256x256 源 badge 在同一 56x20 槽内**不拉伸**（ink 18.5x15.0 aspect=1.23，拉伸会读成 ~56x20）；
+badge 为空的 row（child B）零占位矩形（ink px=[0]，阈值 20）。**热区**：点画面上「查看」按钮**右缘**
+（修复前热区比画面左移 22px）触发子件 handler 得 echoes=[2,2]（2 = 行事件 + 子件事件），点 id 标签位（按钮画面外）
+得 echoes=1（仅行事件）⇒ **热区不再比画面左移**。像素派生的行栅格与 `[SV_CLICK_TREE]` 自报的 row 索引
+**独立交叉验证**通过（aimed->reported [2>2 1>1]，adj_y 恒等 my + offset）。
+**growth 遗留子项**（child A 折叠 → 展开的两叶进入栅格）：**双条件**判据 ——
+band 允许少 1（`reBands.Count >= bestBands.Count - 1`）**且** `[SV_CLICK_TREE] clicked=Some((4, ...))` 报的行索引
+必须 2→4（+2 leaves = 4）——band 少 1 是**选中行被 selected style 覆盖、跳出 (235,235,240) 扫描的固有脆弱**，
+framework 自报的行索引是唯一独立交叉验证通道。实际读数：bands before=3 / after=4，行索引 2→4 ✅。
+
+### 本批交付的 PS 陷阱修复（未改 core，只改 prelude）
+
+本轮首跑（fix1）到五跑（fix5）之间踩到三处 PowerShell 大小写不敏感 + SCRIPT scope 变量覆盖，全部**在脚本头部
+就地登记 PITFALL 注释**，防止未来同类复用。逐条见 `scripts/verify_m92_visual.ps1`：
+
+1. **`$script:K ↔ $k`（scale 变量被 foreach 覆盖）** → `verify_m92_visual.ps1:349-355`：顶层 `try {}` 体是
+   SCRIPT scope，`foreach ($k in $inks)` 把 ink Hashtable 写进了 `$K` scale ⇒ 五帧外 `Hashtable op_Multiply at
+   Bmp-X line 435`。修复：`$script:K → $script:Kpx` replace_all 10 处；`$kScale` 替 P0 处的 `$k`；
+   `foreach ($ink in $inks)`；`Show-RD` 参数 `$k → $kScale`；顶部新增 6 行 PITFALL。
+2. **`$script:CW ↔ $cw`（客户宽被带宽覆盖）** → `verify_m92_visual.ps1:1385-1389`：P8 候选搜索里临时变量
+   `$cw = $c.B - $c.A` 把 ~60 带宽写进 `$CW`（case-insensitive 同名），后续扫描边界反转 ⇒ plate 候选只剩第一次
+   迭代、`Save-Crop` 报 `crop off-screen, skipped`。修复：`$script:CW/CH → $script:ViewW/ViewH` replace_all；
+   P8 内 `$cw → $bandW`，chip 搜索 `$cw → $chipW`；P10 `$bL/$bR → $plateL/$plateR`。
+3. **H52 growth 判据固有脆弱** → `verify_m92_visual.ps1:1683-1700`：判据重写为双条件——band 允许少 1
+   + 行索引必须 2→4；从 `$negSv` 抽 `Some\(\((\d+)` 得 `$negRowIdx`。
+
+另两处 prelude 就地登记 PITFALL（上一轮遗留、本批一并归档）：
+
+4. **`Get-Newest-Frame` / `Get-Newest-Buttons`** 收窄至「最后一次 `Rendering tree for view N,` 之后」
+   → `verify_m92_visual.ps1:783-798`：修 launcher 五列重排后旧 1080 宽帧把 gallery 卡片错认到邻卡的问题；
+5. **`Find-Enter-Button`** 用「与卡片 title 横向 overlap 最大者 + 最小 y 兜底」 → `verify_m92_visual.ps1:815-842`：
+   修旧版「±30 距离 + 首字母序」选错卡的口径。
+
+### 本批销项与收窄（回写到 Roadmap.md 的账）
+
+1. `[~]`「M92 三条交付的桌面观感」⇒ **整体转 `[x]` 全条销项**：③ 由第八批 M93·H51 销，①② 由本批一次性销；
+   正文逐字保留不删（维护规则第 4 条）；
+2. 桌面腿在册 **14 → 13**、累计仍 **24**（归集总数不因销项而减）；
+3. 未启动 M94 桌面腿（原定本批后紧接跑，因 IDE 文件保存拒绝而阻塞 ⇒ 详见 [review.md § B](../../review.md)）。
+
+---
+
 ## ⚠ 本文件的完整性事故与待补区间（2026-11-20 18:19 登记，未消化前不得当作完整归档）
 
 - **事故**：本文件在 2026-11-20 18:19 被一次误写覆盖（4841 行 → 96 行）。已用

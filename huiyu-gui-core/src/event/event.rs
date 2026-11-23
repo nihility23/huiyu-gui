@@ -321,6 +321,14 @@ pub struct Event {
     /// 避免分裂成两套阻断实现。注意 handler 形参为 `&Event`（不可变），回调体内阻断须经
     /// `global_api::stop_current_propagation()` 走门面置位，而非直接改本字段。
     pub stop_propagation: bool,
+    /// advice §48（H65）：行模板子件 `@click` 的 handler 名，与 `value`（可为行数据/其它载荷）**解耦**。
+    ///
+    /// 仅 Tree/Table 的「子件事件」写入（顶层派发链、ScrollView 内层、Splitter 面板三处），其余事件恒 `None`。
+    /// [`crate::ui::widget_factory::WidgetFactory::callback_route`] 读取优先级为
+    /// 「① 本字段 → ② `(widget_id,event_type)` 路由表 → ③ `event.value` 兜底」；有了它，行模板子件点击
+    /// 才能命中子件 handler 而非被同 id 的行级 `@click` 路由抢占（点「编辑」只高亮不弹框的根因）。
+    /// 行事件不设本字段 ⇒ 仍命中行级 handler ⇒ 子件点击时行级与子件 handler 都触发（冒泡语义）。
+    pub child_handler: Option<String>,
 }
 
 // 手动实现 Clone：item_data_any 不参与 clone（仅用于事件分发时一次性传递）
@@ -336,6 +344,7 @@ impl Clone for Event {
             item_data_any: None,
             source_index: self.source_index,
             stop_propagation: self.stop_propagation,
+            child_handler: self.child_handler.clone(),
         }
     }
 }
@@ -357,6 +366,7 @@ impl Event {
             item_data_any: None,
             source_index: None,
             stop_propagation: false,
+            child_handler: None,
         }
     }
 
@@ -432,6 +442,15 @@ impl Event {
         self.stop_propagation
     }
 
+    /// advice §48（H65）：设置行模板子件的 `@click` handler 名（链式调用）。
+    ///
+    /// 与 [`Self::with_value`] 正交：value 留给行数据/其它载荷，handler 名单走这一专用字段，
+    /// `callback_route` 优先读它 ⇒ 子件点击不再被同 id 的行级路由抢占。
+    pub fn with_child_handler(mut self, handler: impl Into<String>) -> Self {
+        self.child_handler = Some(handler.into());
+        self
+    }
+
     /// 克隆事件（不包含 item_data_any）
     pub fn with_value_cloned(&self) -> Self {
         Self {
@@ -444,6 +463,7 @@ impl Event {
             item_data_any: None,
             source_index: self.source_index,
             stop_propagation: self.stop_propagation,
+            child_handler: self.child_handler.clone(),
         }
     }
 

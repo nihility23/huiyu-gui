@@ -47,6 +47,7 @@ TextArea {
 | border-radius | 圆角半径 | number (px) | — | — |
 | scroll-easing | 滚动渐进（缓动）曲线开关：滚轮/触屏逐格输入补间追及到位 | string | `on` / `off` | `on` |
 | scroll-inertia | 惯性（fling）开关：连续滚动松手后按末速度指数衰减滑行 | string | `on` / `off` | `on` |
+| scroll-on-set | 程序化改文本（`set_text` / 绑定回灌 `value: {{field}}`）后的视图行为：`keep` 视图原地不动、`end` 写完滚到底、`caret` 写完滚到光标 | string | `caret` / `keep` / `end` | `keep` |
 
 ## TextArea Events
 
@@ -87,10 +88,17 @@ TextArea {
 
 | 方法 | 说明 |
 |------|------|
-| `set_text(&str)` | 运行期设置内容（DSL 中字面 `\n` 会还原为真实换行） |
+| `set_text(&str)` | 运行期设置内容（DSL 中字面 `\n` 会还原为真实换行）。**会把光标移到文末**，但除非配了 `scroll-on-set`，否则**只有该框聚焦时**视图才跟随光标；未聚焦（如焦点在树上时程序化改文本）视图原地不动 |
+| `scroll_to_end()` | 无 `render` 上下文的“滚到底”公开入口：借下一帧 `scroll_y.clamp(0, 新 max_scroll)` 精确落到底，内容增长（如末尾追加一行）也能到位 |
+| `scroll_to_cursor()` | 无 `render` 上下文的“滚到光标”公开入口：按渲染缓存的软换行可视行跟光标（对中途插入 / 选区跳转同样成立）；缓存未就绪时回退逻辑行近似 |
 | `select_all()` | 全选（光标置文本末尾） |
 | `insert_char(c)` / `backspace()` / `delete()` | 文本编辑；有非空选区时先删选区，再走边界守卫 |
 | `is_readonly` | 只读：拦截键盘输入，不产生 `@input` / `@change` |
+
+::: tip 「滚到底」的两种写法（advice §56）
+- **声明式**：给框配 `scroll-on-set: "end"`，每次 `set_text` / 绑定回灌后自动滚到底，无需回调。
+- **命令式**：在 `#[callback]` 内 `global_api::with_widget_by_id::<TextArea, _>("id", |ta| ta.scroll_to_end())`（框需写 `id:`）。`Code` / `RichEditor` / `Input` 同形态组件也已提供同名 `scroll_to_end` / `scroll_to_cursor`（`Input` 为单行横向）。二者语义均为“滚到光标”优先；`scroll-on-set` 仅 `TextArea` 提供 DSL 开关。
+:::
 
 ## 滚动渐进与惯性
 

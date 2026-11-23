@@ -1935,6 +1935,23 @@ impl Application {
     /// 用于「发起回调不在父窗上下文里」的场景（后台任务回投、全局快捷键、共享回调）。
     /// `owner_window_id == 0` 时归属仍会建立但**不拦截任何窗**（宁可漏挡也不误挡），并告警一次。
     pub fn open_modal_view_from(&self, ui_name: &str, owner_window_id: u64, owner_view_id: ViewId) {
+        Self::open_modal_view_from_impl(ui_name, owner_window_id, owner_view_id);
+    }
+
+    /// [`open_modal_view_from`](Self::open_modal_view_from) 的**无 `&self` 实体**（供单测直接调用）。
+    ///
+    /// 方法体只用到关联函数（`get_ui_sender` / `check_ui_is_window_root` / `supports_multi_window`），
+    /// 从不触碰实例字段，故可脱离单例运行；这样 advice §50 建议 3 的入口守卫（视图未登记 ⇒ 同步早退、
+    /// 不 `request_open` 留悬挂归属）能在无头单测里被钉死，而无需 `Application::new()` 真实初始化。
+    pub(crate) fn open_modal_view_from_impl(ui_name: &str, owner_window_id: u64, owner_view_id: ViewId) {
+        // advice §50 建议 3：目标视图根本没登记 ⇒ 在入口处同步点名并直接返回。
+        // 改造前会把 `None` 透传：`request_open` 先登记一条模态意图（父窗被挡却永等不到子窗关闭），
+        // 再投 `NavigateToView` → `navigate_to_view` 深处返回 `None` 早退 ⇒ 悬挂归属 + 深处静默，
+        // 正是业务「点退出无反应」最难查的形态。入口判一次即可两头都免。
+        if !WidgetFactory::is_view_registered(ui_name) {
+            crate::ui::widget_factory::warn_unregistered_open_modal(ui_name);
+            return;
+        }
         if owner_window_id == 0 {
             tracing::warn!(
                 "M67·H27: open_modal_view_from('{ui_name}') 未给定父窗 id，模态归属无从建立（输入不会被拦截）"

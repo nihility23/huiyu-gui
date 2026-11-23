@@ -6515,7 +6515,8 @@ impl WidgetRegistry {
                                     let cloned_any2 = tree.get_selected_cloned_any();
                                     let mut child_event = Event::new(EventType::Click, *id)
                                         .with_item(click_info.row_index, data_str)
-                                        .with_value(handler.clone());
+                                        .with_value(handler.clone())
+                                        .with_child_handler(handler.clone());
                                     if let Some(any) = cloned_any2 {
                                         child_event = child_event.with_item_any(any);
                                     }
@@ -6545,7 +6546,8 @@ impl WidgetRegistry {
                                     let cloned_any2 = table.get_selected_cloned_any();
                                     let mut child_event = Event::new(EventType::Click, *id)
                                         .with_item(click_info.row_index, data_str)
-                                        .with_value(handler.clone());
+                                        .with_value(handler.clone())
+                                        .with_child_handler(handler.clone());
                                     if let Some(any) = cloned_any2 {
                                         child_event = child_event.with_item_any(any);
                                     }
@@ -15419,6 +15421,15 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 );
             }
 
+            // advice §56·建议 2：程序化改文本（set_text / 绑定回灌）后的视图行为，缺省 keep（零回归）。
+            // 只认 caret / end / keep 三值，其余（含拼写错误）落回缺省 keep。
+            if let Some(v) = get_attr_string(component, "scroll-on-set") {
+                textarea.scroll_on_set = match v.trim().to_ascii_lowercase().as_str() {
+                    "caret" | "end" => v.trim().to_ascii_lowercase(),
+                    _ => "keep".to_string(),
+                };
+            }
+
             tracing::debug!("Created TextArea: placeholder={:?}, readonly={}, border_radius={}", 
                            textarea.placeholder, textarea.is_readonly, textarea.border_radius);
             Some(Arc::new(Mutex::new(Box::new(textarea) as Box<dyn Widget>)))
@@ -17502,6 +17513,18 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 tree.searchable = v == "true" || v == "1";
             } else if let Some(AttrValue::Number(v, _)) = component.attributes.get("searchable") {
                 tree.searchable = *v != 0.0;
+            }
+
+            // advice §48（H67）：搜索额外字段清单 `search-fields: "name,org_code"`（逗号切分、trim、跳空）。
+            // 空 ⇒ rebuild_filter 只看 display_value + key（逐字等于改造前）；非空 ⇒ 追加 get_value 命中。
+            if let Some(spec) = text("search-fields") {
+                tree.search_fields = crate::component::widget::tree::Tree::parse_key_list(&spec);
+            }
+
+            // advice §48（H67）：默认值重放开关。默认 false ⇒ 保持既有「应用一次即冻结」语义；
+            // true ⇒ set_data 每次重放 default-expand-* / default-selected / default-checked。
+            if let Some(v) = flag("reapply-defaults") {
+                tree.reapply_defaults = v;
             }
 
             if let Some(bg_color) = get_attr_color_style(component, "background-color") {
@@ -19684,6 +19707,29 @@ pub(crate) fn apply_inherited_bg(
             }
         }
     }
+}
+
+/// M95·H61（advice §54）：浮层宿主（`Dialog` / `Drawer` / `FloatLayout`）内容子树的继承底色映射。
+///
+/// 这三类组件的子件不走主递归（子件不参与主布局引擎、不进 registry），而在宿主自己的
+/// `build_content_children → emit_* → create_and_push` 里裸调 `create_widget` —— 那条链历史上
+/// 从不碰 [`apply_inherited_bg`]，继承链在浮层门口直接断开，于是「灰底弹窗里每条 Label 自带一块白底」。
+/// ScrollView / Tab 内层早就接好了（先算 map 再逐项注入），本函数就是那个两步的共享出口，
+/// 不引入新机制。
+///
+/// seed 的取值口径必须与宿主本体那笔填充同源：宿主声明了纯色就用它（`node_solid_bg`，透明/渐变
+/// 沿用既有「穿透 / 断链」语义），没声明则用 [`BgSource::ThemeDialogBg`] —— 三处面板绘制的兜底都是
+/// `bg_opt.unwrap_or(theme.dialog_bg_color)`（`dialog.rs` / `drawer.rs` / `float_layout.rs`），
+/// 而 Label 自己的兜底是 `theme.surface_color`，两个常量的差值就是那块白底。
+/// 传枚举变体而非烘死色值（建议 2）⇒ 运行期换主题仍跟得上。
+pub(crate) fn overlay_content_bg_map(
+    host: &Component,
+) -> HashMap<u64, crate::component::widget::label::BgSource> {
+    use crate::component::widget::label::BgSource;
+    let seed = node_solid_bg(host).or(Some(BgSource::ThemeDialogBg));
+    let mut map = HashMap::new();
+    compute_inherited_bg_map(&host.children, seed, &mut map);
+    map
 }
 
 

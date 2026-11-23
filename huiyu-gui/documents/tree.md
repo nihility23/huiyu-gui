@@ -173,6 +173,34 @@ async fn on_tree_search(&mut self, event: &Event) {
 }
 ```
 
+#### 拓展匹配面：`search-fields`（M96·H67）
+
+默认只看行内两个数据：`display_value`（行主显示）与 `#[key]`（主键） ⇒ 当业务希望“按 `org_code`/工号/拼音首字母”这类旁路字段也能搜索时，旧行为会直接搜不到。
+
+`search-fields: "org_code,pinyin"` 把 `TreeItemData::get_value(field)` 拉进匹配环——逗串切分、trim、跳空，对每个声明字段拿一行字符串参与子串匹配（大小写不敏感）。**空表为默认 ⇒ 逐字等于改造前**（只看 `display_value + key`），不开关则无新行为。
+
+```qml
+Tree {
+    id: "ac_tree"
+    searchable: true
+    search-fields: "org_code,pinyin"   // 将行内旁路字段纳入搜索命中
+    data: {{tree_data}}
+}
+```
+
+金标 `search_fields_match_hits_declared_field`（`tree.rs`）：同一 keyword 下，声明字段 ⇒ 行内仅靠 `org_code` 命中的可见；未声明 ⇒ 逐字不命中（零回归对照）。
+
+### 默认重放开关：`reapply-defaults`（M96·H67）
+
+默认值（`default-expand-*` / `default-selected` / `default-checked`）只在**数据首次到达时**应用一次，之后 `sync_view_data` 反复推同一份不会把用户手动折叠过的分支又弹开（金标 `defaults_apply_once_and_survive_data_refresh`）。`reapply-defaults: true` 把这一约束关掉 ⇒ 每次 `set_data` 都强制重放：
+
+| 字段 | 默认 | 行为 |
+|------|------|------|
+| `reapply-defaults: false` | ✅ | 默认值仅首次应用，后续刷新不盖用户交互 |
+| `reapply-defaults: true` |  | 每次 `set_data` 都重放 `default-expand-*` / `default-selected` / `default-checked` |
+
+典型开启场景：后端推了一份「默认展开到 2 层」的新列表，业务想确保 UI 同新默认同拍（而非默认保持用户旧折叠态）；开启后行侧自己处理「重放会抹掉用户手改」的代价。金标：`reapply_defaults_off_keeps_once_semantics`（默认保持既有行为）与 `reapply_defaults_true_reapplies_on_data_refresh`（开关开启 ⇒ 二次 `set_data` 重新铺开）。
+
 ## Tree Attributes
 
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
@@ -187,6 +215,8 @@ async fn on_tree_search(&mut self, event: &Event) {
 | default-selected | 默认选中的节点（先按 `#[key]`，未命中再当索引路径） | string | `#[key]` 值或 `"0/1"` | — |
 | default-checked | 默认勾选的节点 key（需 `checkable`） | string | 逗号分隔的 `#[key]` 值 | — |
 | searchable | 是否可搜索过滤（关键词经 `set_search_keyword` 接入） | boolean | true / false | false |
+| search-fields | 参与搜索的额外字段名（逗串），空 ⇒ 只看 display_value + key | string | 如 `"org_code,pinyin"` | — |
+| reapply-defaults | 默认值重放开关（默认仅首次应用）；开 ⇒ 每次 `set_data` 重放 default-* | boolean | true / false | false |
 | row-height | 节点行高 | number (px) | — | — |
 | indent-width | 每级缩进宽度 | number (px) | — | — |
 | background-color | 背景色 | string | 颜色值 | — |
@@ -255,6 +285,25 @@ Tree 自带的纵向滚动（鼠标滚轮 / Android 触屏拖动合成的滚轮�
 
 `scroll-easing: "off"` 与 `scroll-inertia: "off"` 同时关闭时回到旧的「即时落位」行为（每格一步到位，无任何补间）。
 嵌套在 ScrollView 内的 Tree 共用宿主 `scroll-speed` 倍率，由宿主逐帧驱动其滚动动画。
+
+## 自建表头如何与内容列对齐（M96·H66）
+
+在 `Tree` 之外自建表头行（HLayout + Label）时，列头想跟第一列数据对齐，旧写法只能业务自己采基线（`x + 20 + if checkable { 20 } else { 0 }`）。现成可取自 [`Tree::content_start_x()`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-core/src/component/widget/tree.rs)（无头、`&self`）：
+
+```rust
+let header_left = tree_guard.content_start_x();
+```
+
+返回值与命中侧 [`Tree::get_clicked_child`] depth-0 基线同源（金标 `tree_content_start_x_matches_hit_baseline`）：
+
+| 前提 | `content_start_x()` |
+|------|----------------------|
+| 不可勾选 | `self.x + 20.0`（箭头列 20px） |
+| `checkable: true` | `self.x + 40.0`（箭头 20 + 复选框 20） |
+
+::: tip 行内图标的 22px 不在本 getter
+数据自带的节点图标（`TreeItemData::get_value("icon")` 非空）会把模板内容右移 22px；模板里的 `Label` 自身另有 `x+10` 内缩。这两段属于数据/模板层 ⇒ 业务自行射到列头上；`content_start_x` 只给「不靠数据、不靠模板」那一段基线。
+:::
 
 ## 虚拟可视区间（M31·D3）
 

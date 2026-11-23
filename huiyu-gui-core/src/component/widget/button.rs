@@ -570,6 +570,9 @@ impl Button {
             // 此处再挡一道：即使被直接注入 rgba(0,0,0,0) 也不铺。
             Some(BgSource::Explicit(c)) => (c.alpha > 0).then_some(c),
             Some(BgSource::ThemeBackground) => Some(crate::theme::get_theme().background_color),
+            // 浮层宿主（Dialog/Drawer/FloatLayout）播种的面板底色：那是实打实的纯色铺在按钮背面，
+            // 与 `ThemeBackground` 同档可用（不同于渐变断链的 `ThemeSurface`，advice §54）。
+            Some(BgSource::ThemeDialogBg) => Some(crate::theme::get_theme().dialog_bg_color),
             Some(BgSource::ThemeSurface) | None => None,
         }
     }

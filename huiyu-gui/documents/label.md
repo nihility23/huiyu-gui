@@ -141,7 +141,7 @@ Label { text: {{title}} }
 | elide | 超宽省略号方向（六件通用） | string | start / middle / end / none | none |
 | max-lines | 最多显示行数（`0`=不限；末行按 elide 加省略号） | number | ≥ 0 | 0 |
 | color | 文字颜色 | string | 颜色值 | 主题色 |
-| background-color | 背景色 | string | 颜色值 | — |
+| background-color | 背景色 | string | 颜色值 | 沿父链继承的底色，最终兜底 `theme.surface_color`（**不是透明**，见下） |
 | border-width | 边框宽度 | number (px) | — | — |
 | border-color | 边框颜色 | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | 0 |
@@ -150,8 +150,35 @@ Label { text: {{title}} }
 | :hover 块 | 悬停态样式（background-color / color） | — | 颜色值 | — |
 
 ::: warning 增量渲染与背景色（重要）
-框架对单组件重绘走**增量路径**（不清屏，直接把脏组件叠画到上一帧像素上）。若 Label **无背景**（背景透明），在高频增量帧（如相邻 Canvas 拖拽）里重复叠画会因抗锯齿边缘逐帧累积而产⽣**文字残影/叠印**。因此位于动态区域附近的 Label 应显式设 `background-color`（与父容器同色即可，如 `#ffffff`），使其每帧用整块背景自擦除。文本真正变化时框架会自动走全量渲染，无需担⼼。
+框架对单组件重绘走**增量路径**（不清屏，直接把脏组件叠画到上一帧像素上）。若 Label 的背景解析成**透明**（显式写 `transparent` / alpha=0），在高频增量帧（如相邻 Canvas 拖拽）里重复叠画会因抗锯齿边缘逐帧累积而产⽣**文字残影/叠印**。因此位于动态区域附近的 Label 应显式设 `background-color`（与父容器同色即可，如 `#ffffff`），使其每帧用整块背景自擦除。文本真正变化时框架会自动走全量渲染，无需担⼼。
 :::
+
+## 默认底色与继承链（M95·H61，advice §54）
+
+未写 `background-color` 的 Label **并不是透明**，它总是铺一块实色底，按三级兜底取值：
+
+1. 显式 `background-color`（最优先，纯色与渐变都原样透传）；
+2. **构建期沿祖先链注入的继承底色**：框架从父链往上找「最近的可继承纯色祖先」并把它播种给这颗 Label；
+3. 两级都拿不到 ⇒ `theme.surface_color`（浅色主题=纯白，暗色主题=深灰）。
+
+第 2 级覆盖到的建件路径（四类，一处不落）：
+
+- 主递归（`Window` / `VLayout` / `HLayout` / `Box` 等常规层级），无底 `Window` 以 `theme.background_color` 兜底播种；
+- `ScrollView` 内层模板、`Tab` 页模板；
+- 三条**浮层宿主**内容链：`Dialog` / `Drawer` / `FloatLayout`（M95·H61 补上）。这三类面板本体的默认底色是
+  `theme.dialog_bg_color`（浅色 245，比页面深一档），而 Label 自身的兜底是 `surface_color`（浅色 255）——
+  两侧一旦不通气，屏幕上就是「灰底弹窗里每条 Label 压一条白底横条」；现在宿主未声明底色时子件按
+  `dialog_bg_color` 播种，声明了就取声明值，**业务无需再逐个写 `background-color: #ffffff`**；
+- `Popup` 只有 `content` 文本、不建内容子件，故不参与这条链。
+
+两种**不进继承**的情形（都是有意为之）：
+
+- 祖先底色是**渐变或图片背景** ⇒ 断链并退化到第 3 级：把祖父纯色铺在图片/渐变之上比白框更难看；
+- 祖先底色完全透明（`transparent` / alpha=0）⇒ 视为透明容器，继续向上穿透继承，而不是断链。
+
+继承量以**主题枚举变体**而不是烘死的色值传递，因此运行期换主题（`set_theme_by_type`）后这些底色仍然跟着走；
+只有祖先写的是字面 `#rrggbb` 时才在构建期烘焙成固定色。同形状的擦除逻辑也适用于 `CheckBox` / `Button` / `Badge`
+（它们同样只画局部字形或状态块、不自铺整块背景，需要继承色做同色擦除）。
 
 ## 运行时方法（命令式）
 

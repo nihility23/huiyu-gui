@@ -101,6 +101,54 @@ fn live_scale(win: &WinitWindow) -> f32 {
     win.scale_factor() as f32
 }
 
+/// M95·H62（advice §55 建议 5/6）：把「工作区矩形 + 窗口外框尺寸 → 居中物理原点」抽成纯函数。
+///
+/// 存在理由：缺口正是「按客户区尺寸算、按整屏居中、只夹左上不夹右下」。本函数钉死三件事——
+/// ① 入参是**外框**尺寸（调用方传 `outer_size`，非客户区那一圈已在尺寸里，不必再估标题栏高度）；
+/// ② 基准是**工作区**（`work` 由平台侧 `rcWork` 提供，已扣任务栏）；
+/// ③ **双向夹取**：左上不越 `work` 原点、右下不越 `work` 边界（窗口大于工作区时贴左上原点，
+/// 旧算式只有 `.max(0)` 管左上那半边，此处由 `min` 补齐右下）。纯算术、无 IO ⇒ 可直接单测换算而非结论。
+pub(crate) fn centered_origin(work: (i32, i32, i32, i32), outer_w: i32, outer_h: i32) -> (i32, i32) {
+    let (wl, wt, wr, wb) = work;
+    let ww = (wr - wl).max(1);
+    let wh = (wb - wt).max(1);
+    // 居中（外框左上角）：工作区原点 + 余量一半（余量可负 ⇒ 下面夹取兜住）
+    let cx = wl + (ww - outer_w) / 2;
+    let cy = wt + (wh - outer_h) / 2;
+    // 右下界：外框完整落进工作区内的最大原点（窗口比工作区大时退化为左上原点）
+    let max_x = (wr - outer_w).max(wl);
+    let max_y = (wb - outer_h).max(wt);
+    (cx.clamp(wl, max_x), cy.clamp(wt, max_y))
+}
+
+/// M95·H62（advice §55 建议 1/3/7/8）：建窗后、置可见前对 `display-mode: centered` 校正一次落位。
+///
+/// 首窗与动态建窗**共用此函数**（此前两份逐字相同的算式改一处漏一处）。时间窗天然存在：两条路径都已
+/// `with_visible(false)` 建窗、末尾才 `set_visible(true)` ⇒ 不需新增生命周期阶段（建议 8）。流程：
+/// 读**外框** `outer_size()` → 取**光标所在显示器**的工作区（建议 2/7；非 Windows / 取不到则回落
+/// `current_monitor` 整屏矩形，近似不扣任务栏）→ [`centered_origin`] → `set_outer_position`。
+/// 外框尺寸读到 0（极端未映射态）则不动，维持系统落位（零回归护栏）。
+fn correct_centered_placement(win: &WinitWindow) {
+    let outer = win.outer_size();
+    let (ow, oh) = (outer.width as i32, outer.height as i32);
+    if ow <= 0 || oh <= 0 {
+        return;
+    }
+    // 工作区来源：优先光标所在显示器的 per-monitor 工作区（Windows）；取不到回落窗口 current_monitor 整屏。
+    let work = huiyu_gui_core::common::win_client::cursor_screen_pos()
+        .and_then(|(x, y)| huiyu_gui_core::common::win_client::work_area_at(x, y))
+        .or_else(|| {
+            win.current_monitor().map(|m| {
+                let p = m.position();
+                let s = m.size();
+                (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32)
+            })
+        });
+    let Some(work) = work else { return };
+    let (cx, cy) = centered_origin(work, ow, oh);
+    win.set_outer_position(winit::dpi::PhysicalPosition::new(cx, cy));
+}
+
 
 /// 由资源路径构造 winit 窗口图标（用于标题栏 / Windows 任务栏图标）。
 ///
@@ -313,21 +361,12 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 window_attrs = window_attrs.with_title(&window_def.config.title);
             }
             
-            // 位置：display-mode=centered 时按主显示器尺寸算出居中物理偏移（winit 0.30.13 无建窗
-            // 居中枚举、也无运行期 set_position，故只能建窗前据 primary_monitor 推算）；否则沿用
-            // 既有 x/y 偏移（未写 centered 时逐位不变，零回归）。
-            if window_def.config.display_mode == "centered" {
-                if let Some(monitor) = event_loop.primary_monitor() {
-                    let ms = monitor.size();
-                    let mp = monitor.position();
-                    let scale = monitor.scale_factor();
-                    let pw = (logical_width * scale) as i32;
-                    let ph = (logical_height * scale) as i32;
-                    let cx = mp.x + ((ms.width as i32 - pw) / 2).max(0);
-                    let cy = mp.y + ((ms.height as i32 - ph) / 2).max(0);
-                    window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(cx, cy));
-                }
-            } else if window_def.config.x >= 0 && window_def.config.y >= 0 {
+            // 位置：display-mode=centered 的居中**不在此处建窗前推算**（旧算式按客户区尺寸 + 整屏居中，
+            // 标题栏没算、任务栏没扣 ⇒ 重心偏右下、底边压任务栏，advice §55）；改为建窗后读外框尺寸 +
+            // 工作区校正一次（见下方 `correct_centered_placement`，仍 `with_visible(false)` 时施加 ⇒ 无闪烁）。
+            // 这里只处理显式 x/y；centered 与 x/y 同时声明时 **centered 优先**（建窗后的 set_outer_position
+            // 覆盖建窗前的 with_position，advice §55 建议 4）。未写二者时逐位不变，零回归。
+            if window_def.config.x >= 0 && window_def.config.y >= 0 {
                 window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(
                     window_def.config.x,
                     window_def.config.y
@@ -397,6 +436,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let win = event_loop.create_window(window_attrs).unwrap();
             let arc_win = Arc::new(win);
             arc_win.set_ime_allowed(true);
+            // M95·H62（advice §55 建议 1/2/5/6/7/8）：centered 建窗后校正（读外框 + 工作区 + set_outer_position），
+            // 仍处 with_visible(false) ⇒ 无落位闪烁；非 Windows / 取不到工作区时回落整屏近似（建议 2 文档已同步）。
+            if window_def.config.display_mode == "centered" {
+                correct_centered_placement(&arc_win);
+            }
 
             let window_attr = WindowAttr::from_window_config(&window_def.config);
             
@@ -1311,20 +1355,9 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         .with_inner_size(winit::dpi::LogicalSize::new(logical_width, logical_height))
                         .with_visible(false);
                     
-                    // display-mode=centered：动态建窗同样按主显示器尺寸推算居中物理偏移施加
-                    // （未写 centered 时不改动，维持动态窗此前的系统默认落位，零回归）。
-                    if window_config.display_mode == "centered" {
-                        if let Some(monitor) = event_loop.primary_monitor() {
-                            let ms = monitor.size();
-                            let mp = monitor.position();
-                            let scale = monitor.scale_factor();
-                            let pw = (logical_width * scale) as i32;
-                            let ph = (logical_height * scale) as i32;
-                            let cx = mp.x + ((ms.width as i32 - pw) / 2).max(0);
-                            let cy = mp.y + ((ms.height as i32 - ph) / 2).max(0);
-                            window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(cx, cy));
-                        }
-                    }
+                    // display-mode=centered 的居中改为建窗后校正（见下方 `correct_centered_placement`），与首窗
+                    // 共用同一函数（advice §55 建议 3：此前两份逐字相同算式改一处漏一处）；此处不再建窗前推算。
+                    // 未写 centered 时维持动态窗此前的系统默认落位，零回归。
                     
                     let mut buttons = WindowButtons::empty();
                     if window_config.minimizable {
@@ -1375,6 +1408,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     let win = event_loop.create_window(window_attrs).unwrap();
                     let arc_win = Arc::new(win);
                     arc_win.set_ime_allowed(true);
+                    // M95·H62（advice §55 建议 1/3/8）：动态建窗（navigate_to_view 与 open_modal_view 七张窗
+                    // 共用此路径）同样建窗后校正 centered；仍处 with_visible(false)、末尾才 set_visible ⇒ 无闪烁。
+                    if window_config.display_mode == "centered" {
+                        correct_centered_placement(&arc_win);
+                    }
 
                     let window_attr = WindowAttr::from_window_config(&window_config);
                     
@@ -1519,5 +1557,28 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let mut windows = app.windows.write().await;
             windows.clear();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::centered_origin;
+
+    /// M95·H62（advice §55 建议 5/6）：门禁测**换算**而非「进了 centered 分支」这一结论。
+    /// 用 advice 实测读数钉死——旧算式（客户区 + 整屏）复现残差来源，新算式（外框 + 工作区 + 双向夹取）归零。
+    #[test]
+    fn centered_origin_uses_outer_size_and_work_area() {
+        // ① 主屏 200%：工作区 (0,0,3072,1840)、查看器外框 2986×1791 ⇒ 居中 (43,24)。
+        //    底边 24+1791=1815 ≤ 1840 ⇒ 不再压任务栏（旧算式按整屏 1920 居中 ⇒ 底边越 1840 压 51px）。
+        assert_eq!(centered_origin((0, 0, 3072, 1840), 2986, 1791), (43, 24));
+        // ② 复现旧口径残差来源：把「整屏 + 客户区尺寸」喂进来 ⇒ (56,100)，与 advice 实测外框左上角逐位吻合。
+        assert_eq!(centered_origin((0, 0, 3072, 1920), 2960, 1720), (56, 100));
+        // ③ 窗口比工作区大 ⇒ 贴工作区左上原点（双向夹取的负余量分支，旧算式 `.max(0)` 只管这半边）。
+        assert_eq!(centered_origin((0, 0, 1000, 1000), 2000, 2000), (0, 0));
+        // ④ 负原点副屏（主屏在右、扩展屏在左）：工作区 (-1920,0,0,1080)、外框 800×600 ⇒ (-1360,240)，
+        //    钉死跨屏偏移参与换算（建议 7：代码里已取 `mp` 说明跨屏这条路是通的，缺的只是 monitor 来源）。
+        assert_eq!(centered_origin((-1920, 0, 0, 1080), 800, 600), (-1360, 240));
+        // ⑤ 右下夹取独立生效：工作区 1000×1000、外框 999×999 ⇒ 整除偏下 cx=cy=0，右下界 (1,1) 不越界。
+        assert_eq!(centered_origin((0, 0, 1000, 1000), 999, 999), (0, 0));
     }
 }

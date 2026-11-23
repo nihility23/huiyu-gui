@@ -589,6 +589,43 @@ impl Input {
         }
     }
 
+    /// advice §56·建议 1：把单行输入横向滚到末尾（光标/文本最右）的公开运行期入口（无需 `render`）。
+    /// 总宽取自渲染缓存 `dnd_char_x` 末位（与滚轮那一路同口径）；缓存未就绪时为 0、自然空转。
+    pub fn scroll_to_end(&mut self) {
+        let total_w = self.dnd_char_x.borrow().last().copied().unwrap_or(0.0);
+        let visible = (self.width - self.padding_left - self.padding_right - 2.0).max(0.0);
+        self.scroll_offset = (total_w - visible).max(0.0);
+    }
+
+    /// advice §56·建议 1：把单行输入横向滚到光标可见的公开运行期入口（无需 `render`）。
+    /// 光标前缀宽取自 `dnd_char_x` 缓存，跟光标公式与 [`Input::update_scroll_offset`] 同口径（仅数据源换为缓存）。
+    pub fn scroll_to_cursor(&mut self) {
+        let (total_w, cursor_x) = {
+            let cache = self.dnd_char_x.borrow();
+            if cache.is_empty() {
+                return;
+            }
+            let i = self.cursor.min(cache.len() - 1);
+            (*cache.last().unwrap_or(&0.0), cache[i])
+        };
+        let visible = (self.width - self.padding_left - self.padding_right - 2.0).max(0.0);
+        if visible <= 0.0 {
+            return;
+        }
+        if total_w <= visible {
+            self.scroll_offset = 0.0;
+            return;
+        }
+        let mut off = self.scroll_offset;
+        let cursor_visible_x = cursor_x - off;
+        if cursor_visible_x > visible - 5.0 {
+            off = cursor_x - visible + 5.0;
+        } else if cursor_visible_x < 5.0 {
+            off = (cursor_x - 5.0).max(0.0);
+        }
+        self.scroll_offset = off.clamp(0.0, total_w - visible);
+    }
+
     pub fn set_ime_preedit(&mut self, preedit: Option<String>) {
         self.ime_preedit = preedit;
     }

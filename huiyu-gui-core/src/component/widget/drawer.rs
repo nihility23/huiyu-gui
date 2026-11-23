@@ -58,6 +58,11 @@ pub struct Drawer {
 
     /// 自定义内容子组件（在 Overlay 内渲染、事件下钻转发）
     pub content_children: Vec<DialogChild>,
+    /// M95·H61（advice §54）：内容子树的继承底色映射（`component.id → BgSource`）。
+    ///
+    /// Drawer 的子件同样不走主递归，故继承底色必须在本层重建时算好；口径与
+    /// [`super::dialog::Dialog::content_bg_map`] 逐字一致（共用 `overlay_content_bg_map`）。
+    pub content_bg_map: std::collections::HashMap<u64, crate::component::widget::label::BgSource>,
     /// 内容区绝对矩形 (x, y, w, h)，用于命中裁剪与重排
     pub content_rect: (f32, f32, f32, f32),
     /// Overlay 源 id（事件打标签用，= Drawer 的 component.id）
@@ -85,6 +90,7 @@ impl Drawer {
             border_color: None,
             border_width: None,
             content_children: Vec::new(),
+            content_bg_map: std::collections::HashMap::new(),
             content_rect: (0.0, 0.0, 0.0, 0.0),
             drawer_id: 0,
             focused_child: None,
@@ -439,6 +445,10 @@ impl Drawer {
         let children = &host.children;
         self.content_rect = (cx, cy, cw, ch);
         self.content_children.clear();
+        // M95·H61（advice §54）：同 Dialog —— 子件不走主递归，重建时必须重算一次继承底色。
+        // 放在 `is_empty` 早退之前，重建后旧 id 随之失效。
+        self.content_bg_map =
+            crate::component::widget::widget_trait::overlay_content_bg_map(host);
         if children.is_empty() {
             return;
         }
@@ -596,6 +606,8 @@ impl Drawer {
             children: Vec::new(),
         };
         if let Some(widget) = create_widget(c, &layout, 1.0) {
+            // M95·H61（advice §54）：建件后按 id 查表注入继承底色，与主递归 / ScrollView / Tab 同构。
+            crate::component::widget::widget_trait::apply_inherited_bg(&widget, c, &self.content_bg_map);
             let click_handler = match c.attributes.get("@click") {
                 Some(AttrValue::String(s)) => Some(s.clone()),
                 _ => None,
@@ -1294,5 +1306,41 @@ mod tests {
         let mut weighted = Drawer::new(0.0, 0.0, 300.0, 400.0, "t");
         weighted.build_content_children(&host("center", true), 0.0, 44.0, 300.0, 300.0);
         assert_eq!(y(&weighted, 741), 44.0, "有 weight 子件 ⇒ justify 整体退化为 start");
+    }
+
+    /// M95·H61（advice §54 建议 3/4）：Drawer 与 Dialog 同构地必须真的注入继承底色。
+    /// 同一缺口在两个宿主里各存一份断言，否则只修有截图的那一个会复发（建议 4 点名的就是这个）。
+    #[test]
+    fn content_label_receives_the_inherited_bg() {
+        use crate::component::widget::label::{BgSource, Label};
+        let bg_of = |d: &Drawer, id: u64| -> (i32, u8, u8, u8, u8) {
+            let w = d.find_widget_by_id(id).expect("内容 Label 应已建件");
+            let g = w.lock().unwrap();
+            let l = g.as_any().downcast_ref::<Label>().expect("应为 Label");
+            match l.inherited_bg {
+                Some(BgSource::Explicit(c)) => (0, c.red, c.green, c.blue, c.alpha),
+                Some(BgSource::ThemeSurface) => (1, 0, 0, 0, 0),
+                Some(BgSource::ThemeBackground) => (2, 0, 0, 0, 0),
+                Some(BgSource::ThemeDialogBg) => (3, 0, 0, 0, 0),
+                None => (-1, 0, 0, 0, 0),
+            }
+        };
+        let mut lab = Component::new("Label".to_string());
+        lab.id = 851;
+        let mut host = Component::new("Drawer".to_string());
+        host.attributes.insert("background-color".to_string(), AttrValue::Color("#f5f7fa".to_string()));
+        host.children.push(lab);
+        let mut d = Drawer::new(0.0, 0.0, 300.0, 400.0, "t");
+        d.build_content_children(&host, 0.0, 44.0, 300.0, 300.0);
+        assert_eq!(bg_of(&d, 851), (0, 0xf5, 0xf7, 0xfa, 255), "抽屉内容 Label 必须继承到宿主底色");
+
+        // 未声明底色 ⇒ ThemeDialogBg（与面板本体那笔 `unwrap_or(dialog_bg_color)` 同源、不烘死）
+        let mut bare_lab = Component::new("Label".to_string());
+        bare_lab.id = 852;
+        let mut bare = Component::new("Drawer".to_string());
+        bare.children.push(bare_lab);
+        let mut d2 = Drawer::new(0.0, 0.0, 300.0, 400.0, "t");
+        d2.build_content_children(&bare, 0.0, 44.0, 300.0, 300.0);
+        assert_eq!(bg_of(&d2, 852), (3, 0, 0, 0, 0), "无底抽屉里的 Label 应按主题浮层底色播种");
     }
 }

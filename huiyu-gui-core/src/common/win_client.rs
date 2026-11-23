@@ -163,6 +163,103 @@ pub fn cursor_in_client(_hwnd: isize) -> Option<(f32, f32)> {
     None
 }
 
+/// 取**当前光标**在屏幕上的物理像素坐标；失败返回 `None`。
+///
+/// 存在理由（advice §55 建议 7）：独立窗（`display-mode: centered`）不该钉死在主屏 ——
+/// 多屏机器上主窗拖到副屏时，居中窗会一律跳回主屏正中。缺的不是算式而是 **monitor 来源**，
+/// 故以「光标所在显示器」作锚点（非模态独立窗的最低要求；模态窗理想应相对**父窗**所在显示器，
+/// 但动态建窗的 pending 队列只带 `view_id`、拿不到父窗句柄 ⇒ 本批以光标显示器作等价达成并留开放项）。
+/// `GetCursorPos` 在 PMv2 进程里直接返回物理屏幕坐标（与 [`cursor_in_client`] 同一 API，只是不做
+/// `ScreenToClient` 折算），供 [`work_area_at`] 选显示器用。
+#[cfg(target_os = "windows")]
+pub fn cursor_screen_pos() -> Option<(i32, i32)> {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    // GetCursorPos 自 Win2000 即存在于 user32，可直接静态链接（同 GetClientRect）。
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetCursorPos(point: *mut Point) -> i32;
+    }
+    let mut p = Point { x: 0, y: 0 };
+    // SAFETY: Point 为合法 C 布局（两个 i32）的栈结构体。
+    if unsafe { GetCursorPos(&mut p) } == 0 {
+        return None;
+    }
+    Some((p.x, p.y))
+}
+
+/// 非 Windows 平台无 Win32 光标 API，恒 `None`（调用方回落 winit 显示器，行为同改前）。
+#[cfg(not(target_os = "windows"))]
+pub fn cursor_screen_pos() -> Option<(i32, i32)> {
+    None
+}
+
+/// 取**给定点所在显示器**的工作区矩形 `(left, top, right, bottom)`（物理像素）；失败返回 `None`。
+///
+/// 存在理由（advice §55 建议 2）：`display-mode: centered` 旧算式用 `monitor.size()`（**整屏**）居中，
+/// 80px 任务栏带被当成可用空间 ⇒ 窗口底边必然吃进任务栏（实测查看器压 51px）。要扣任务栏就得取
+/// **工作区**而非整屏。winit 0.30.13 无 `MonitorHandle::work_area()`（取证：全 `src` 搜不到 `work_area`），
+/// 故平台侧自取：`MonitorFromPoint`（`MONITOR_DEFAULTTONEAREST`，光标越界时就近吸附）→ `GetMonitorInfoW`
+/// 的 `rcWork`。比 `SPI_GETWORKAREA` 强的地方是**逐显示器**（后者只给主屏），与建议 7 的副屏锚点配套。
+/// PMv2 进程里 `rcWork` 即物理像素，与 [`cursor_screen_pos`] / winit `outer_size` 同口径。
+#[cfg(target_os = "windows")]
+pub fn work_area_at(x: i32, y: i32) -> Option<(i32, i32, i32, i32)> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    // MonitorFromPoint / GetMonitorInfoW 自 Win2000/XP 即存在于 user32，可静态链接。
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MonitorFromPoint(pt: Point, flags: u32) -> *mut c_void;
+        fn GetMonitorInfoW(hmonitor: *mut c_void, info: *mut MonitorInfo) -> i32;
+    }
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+
+    // SAFETY: 三个结构体均为合法 C 布局；HMONITOR 句柄只透传给 GetMonitorInfoW。
+    let hmon = unsafe { MonitorFromPoint(Point { x, y }, MONITOR_DEFAULTTONEAREST) };
+    if hmon.is_null() {
+        return None;
+    }
+    let mut info = MonitorInfo {
+        cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+        rc_monitor: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+        rc_work: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+        dw_flags: 0,
+    };
+    if unsafe { GetMonitorInfoW(hmon, &mut info) } == 0 {
+        return None;
+    }
+    let r = info.rc_work;
+    Some((r.left, r.top, r.right, r.bottom))
+}
+
+/// 非 Windows 平台无 Win32 监视器 API，恒 `None`（调用方回落 winit 显示器整屏矩形，行为同改前）。
+#[cfg(not(target_os = "windows"))]
+pub fn work_area_at(_x: i32, _y: i32) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
 /// 取窗口原生句柄（Windows 为 HWND，其它平台恒 0）。
 ///
 /// 建窗时调用一次并缓存：顶层窗口句柄生命周期内不变，可避开运行期

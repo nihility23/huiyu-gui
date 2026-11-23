@@ -93,7 +93,7 @@ Window {
 | | `always-on-top` | 始终置顶（等价旧布尔 `always-on-top: true`）。 |
 | | `always-on-bottom` | 始终置底。 |
 | `display-mode` | `normal`（默认） | 常规窗口，位置由 `x`/`y` 决定（未写则系统默认摆放）。 |
-| | `centered` | 按主显示器可用区尺寸把窗口**居中**摆放（建窗前算好物理偏移施加，winit 0.30.13 无运行期 `set_position`）。 |
+| | `centered` | 把窗口**居中**摆放于**工作区**（已扣任务栏，非整屏）。建窗后读**外框**尺寸（`outer_size()`）+ 光标所在显示器的工作区，用 `set_outer_position` 校正一次（仍 `with_visible(false)` 时施加 ⇒ 无落位闪烁）；非 Windows / 取不到工作区则回落该显示器整屏矩形近似（不扣任务栏）。与 `x`/`y` 同时声明时 **`centered` 优先**（建窗前的显式坐标被建窗后的校正覆盖）。 |
 | | `maximized` | 建窗即最大化（等价旧布尔 `maximized: true`）。 |
 | | `fullscreen` | 建窗即全屏（等价旧布尔 `fullscreen: true`，走 Borderless 独占显示模式）。 |
 | | `minimized` | 建窗后立即最小化（可见后再补一次 `set_minimized`）。 |
@@ -530,19 +530,53 @@ GridLayout {
 > 🧪 金标：`locate.rs` 的 `percent_slot_is_resolved_once`（流式 + 叠放两档），与既有的
 > `percent_dimension_resolves_against_parent`（顶层百分比按父内容区折算）合起来钉住「只解一次、但基准仍是父」。
 
-#### `wrap_content` 遇到绑定文本（M91·H48，advice §45 建议 3 短期档）
+#### `wrap_content` 遇到绑定文本（M91·H48 短期档 → M96·H68 完整解，advice §45 建议 3）
 
-`Label { text: {{name}} width: wrap_content }` 这类写法**量不出真实文本宽度**：布局层是只读 DSL 树的
-纯函数，拿不到运行期模型里的字符串，于是该轴只能落**常量兜底** —— Label 宽 100、Button 宽 80，
-与文本实际长短无关。改造前后几何都相同，差别是现在会打一条**进程级去重** `warn`（键为
-「标签名 + DSL 声明的 `id`/`name` + 轴」），把静默失效变成点名提示。
+`Label { text: {{name}} width: wrap_content }` 与 `Button { text: {{action}} width: wrap_content }`
+这类写法**从 M96·H68 起按解析后字符串真测**：绑定表达式被登记进 `layout_bindings`（与 `hidden` /
+`width` 绑定同一条通道），运行期每轮回调后 `apply_layout_bindings` 把终值经 `parse_layout_value`
+强制烘成 [`AttrValue::String`] 写回组件树，locate 随即走 `estimate_text_width` 量出真实字符宽。
+判据（`WidgetFactory::is_wrap_bound_text_candidate`）是**极窄三条同时成立**：
 
-想拿到确定宽度，请三选一：给该控件写死 `width` / `max-width`；由父容器用 `weight` 或百分比分配；
-把文本长度信息也放进绑定并由业务侧换算。**完整解未做**（如实登记）：那需要一条「绑定值下发到布局期」
-的架构通道，不在本批范围。
+| 维度 | 进本通道的写法 | 不进（仍走旧的常量兜底） |
+|------|----------------|--------------------------|
+| 属性名 | `text` | 其余全部（`title` 只在 `parse_layout_value` 侧被同样强制 String，登记口暂不扩） |
+| 标签 | `Label` / `Button` | `Input` / `Select` / `Tab` 等（locate 测量臂对它们本就不走 `estimate_text_width`，接入也白接） |
+| 该轴声明 | `width: wrap_content` | 定长 / 百分比 / `match_parent` / `weight`（不依赖内容测量） |
 
-> 🧪 金标：`locate.rs` 的 `bound_text_wrap_content_falls_back_and_is_recognized`（兜底数值不变 +
-> 绑定形态可被 `is_bound_text_declared` 认出、字面量与无 `text` 不点名）。
+文本值形态（`parse_layout_value` 对 `text`/`title` 一律 `AttrValue::String`）：
+
+| 运行期终值 | 烘成 | 说明 |
+|-----------|------|------|
+| `"张三"` / `"提交"` / `"Hello world"` | `AttrValue::String` | 走 `estimate_text_width` 真测 |
+| `"123"` / `"0"` / `"3.14"` | `AttrValue::String`（**不是** Number） | 数字串按文本处理，避免落错测量臂 |
+| `"true"` / `"false"` | `AttrValue::String`（**不是** Bool） | 布尔串按文本处理，与 `substitute_layout_attrs` 语义一致 |
+| 空串 / 空白 | `AttrValue::String` | `estimate_text_width` 折出 0 附近，与「字面 text 为空」同口径 |
+
+仍未接的两条边界（`warn_bound_wrap_once` 只对这一档告警）：
+
+- 非 `Label` / `Button`（例如 `Input { text: {{v}} width: wrap_content }`），locate 侧本就不真测；
+- `Label` / `Button` 但**该轴不是 `wrap_content`**（写死宽度、百分比、`match_parent`、`weight`）。
+
+想拿到确定宽度也可以三选一：给该控件写死 `width` / `max-width`；由父容器用 `weight` 或百分比分配；
+把文本长度信息也放进绑定并由业务侧换算。
+
+> ⚠ 两条代价须如实登记：
+> ① 首帧 locate 时 `text` 仍是未解析 `Interpolation` / `Expression` ⇒ 初值仍兜底（与 `hidden` / `width`
+> 绑定同节奏），首轮 `sync_view_data` 或任一回调后重排才量准；不是本批引入的退化，是「布局绑定通道」
+> 共同的时序。
+> ② 命中判据的每个 `text` 变化都会触发 `apply_layout_bindings` 的**整树重排 + 重建**（原只 `set_widget_attr`）。
+> 门控集合极窄（三条同时成立），业务原本显式定宽 / `weight` 的卡头不受波及；对同一屏大量 `wrap_content` 绑定
+> Label 的极端场景应改用定宽或 `max-width` 兜住，避免每轮回调重排一整棵子树。
+
+> 🧪 金标（M96·H68）：
+> - 判据（predicate，无头）：`widget_factory.rs` 的 `wrap_bound_text_candidate_tests` 模子 8 条 ——
+>   三档候选形态（Interpolation / Expression / Template）+ 四档非候选零回归（字面 text、定宽、非 Label·Button tag、
+>   非 text attr）+ `parse_layout_value_text_stays_string`（`"123"` 保 String、`width:"120"` 保 Number）。
+> - 值一旦进树即真测：`locate.rs` 的 `substitute_text_bakes_string_and_measures`（`AttrValue::String` 长串下
+>   `calculate_content_size_with_context` 随字符数增长且 > 100 兜底）。
+> - 兜底数值不变（零回归）：`locate.rs` 的 `bound_text_wrap_content_falls_back_and_is_recognized`（M91·H48 遗留）
+>   仍钉住「非候选集合的绑定形态落 100/80 常量兜底 + `is_bound_text_declared` 认出绑定形态、字面量与无 `text` 不点名」。
 
 #### `wrap_content` 容器内含 `match_parent` / `weight` 子件（M57·H17）
 

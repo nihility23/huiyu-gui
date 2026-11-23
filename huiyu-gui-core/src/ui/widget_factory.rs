@@ -858,6 +858,26 @@ fn warn_unregistered_view_once(ui_name: &str) {
     }
 }
 
+/// 模态入口（`open_modal_view` / `open_modal_view_from`）的未登记点名告警（advice §50 建议 3）。
+///
+/// 与 [`warn_unregistered_view_once`] **共用** `UNREGISTERED_VIEW_WARNED` 去重表（同一个 `ui_name`
+/// 进程内只报一次），但文案针对「开模态窗」这一发起点：此处早退还额外避免了 `modal::request_open`
+/// 留下一条永不兑现的悬挂归属（父窗会被一条等不到的子窗永久挡死），所以值得在入口单独定性。
+pub(crate) fn warn_unregistered_open_modal(ui_name: &str) {
+    let need_warn = UNREGISTERED_VIEW_WARNED
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(format!("modal\u{1}{ui_name}"));
+    if need_warn {
+        tracing::warn!(
+            "M95·H64: open_modal_view 目标「{ui_name}」既不在编译期视图工厂表、也不在运行期内容视图登记表里，\
+             已在入口处同步早退（不登记模态归属、不投递导航，父窗不会被悬挂挡死）。\
+             最常见成因是该视图结构体只写了 `#[view]` 而漏写 `#[view_impl]`（工厂登记项由 `#[view_impl]` 生成）；\
+             其次才是名字拼写与 `#[view(ui)]` 文件名不符。"
+        );
+    }
+}
+
 /// M33·K3：把 Action 定义 / 引用属性折成文本字符串——兼容引号串（`String`）与裸标识符
 /// （`Interpolation`）、反引号模板（`Template`）、表达式（`Expression`）四种形态；数字/布尔等
 /// 非文本形态返回 `None`（Action 的 `id`/`text`/`shortcut`/`on-trigger` 恒为文本）。
@@ -945,22 +965,38 @@ impl WidgetFactory {
     ///
     /// 返回即释放 `VIEW_REGISTRY` 读锁——锁序铁律要求不得持全局锁跨 `.await` 再去锁 `view_ref`。
     /// 只取路由两项，绝不 `clone()` 注册表或 `ViewInfo`，故每个事件的固定成本与全 app 组件数无关。
+    /// advice §48（H65）：`callback_route` 的**纯解析**内核——按优先级择一 handler 名，不碰任何注册表/锁。
+    ///
+    /// 优先级：① `child`（行模板子件专用 handler，压过路由表）→ ② `routed`（`(widget_id,event_type)` 命中）
+    /// → ③ `value_handler`（`event.value` 兜底）。三者皆无 ⇒ `None`。抽成自由纯函数便于无头单测钉住这三档次序
+    /// （core lib 无头不能构造真实 `ViewRef`/`VIEW_REGISTRY`）。
+    fn resolve_handler_name(
+        child: Option<String>,
+        routed: Option<String>,
+        value_handler: Option<String>,
+    ) -> Option<String> {
+        child.or(routed).or(value_handler)
+    }
+
     fn callback_route(view_id: ViewId, event: &Event) -> Option<(String, ViewRef)> {
         let registry = VIEW_REGISTRY.read().unwrap();
         let view_info = registry.get(view_id)?;
-        // 优先通过 (widget_id, event_type) 查找注册的回调
-        let mut handler_name: Option<String> = view_info
+        // ① 行模板子件 handler（Tree/Table 子件事件专有，压过路由表）；
+        // ② 优先通过 (widget_id, event_type) 查找注册的回调（行级 @click 走这一档）。
+        let routed = view_info
             .get_callback_handler(event.widget_id, event.event_type)
             .map(|s| s.clone());
-        // 兜底：List 子组件点击时，handler 名存储在 event.value 中（Dialog 子件路由同理，不可省略）
-        if handler_name.is_none() {
-            if let Some(ref value) = event.value {
-                if let Some(s) = value.as_str() {
-                    handler_name = Some(s.to_string());
-                }
-            }
-        }
-        let handler_name = handler_name?;
+        // ③ 兜底：List 子组件点击时，handler 名存储在 event.value 中（Dialog 子件路由同理，不可省略）。
+        let value_handler = event
+            .value
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let handler_name = Self::resolve_handler_name(
+            event.child_handler.clone(),
+            routed,
+            value_handler,
+        )?;
         let view_ref = view_info.get_view_ref()?;
         Some((handler_name, view_ref))
     }
@@ -5177,8 +5213,18 @@ impl WidgetFactory {
     /// 支持 `match_parent`/`wrap_content`/带单位数值；`weight` 归一为 [`AttrValue::Weight`]（整型
     /// 权重），其余数值为 [`AttrValue::Number`]。无法识别时保留字符串（locate 的 `_` 分支会
     /// 退回内容尺寸估算，行为安全）。
+    ///
+    /// **advice §45（H68）：`text`/`title` 一律烘成 [`AttrValue::String`]** —— 否则 `
+    /// 绑定值恰为数字串（如 `"123"`）会被下面的 `split_num_unit` 误判成 Number、落到 locate
+    /// 里 `AttrValue::String` 测量臂以外，又回到旧的兜底行为。文本轴上的运行期值就是**字符串**，
+    /// 数字/布尔串也当字符串处理（与 `substitute_layout_attrs` 将文本烘回组件树的语义一致）。
     fn parse_layout_value(attr_name: &str, raw: &str) -> AttrValue {
         let v = raw.trim();
+        // 文本轴强制 String：不管内容能否拆成数字，都走 locate 的 `AttrValue::String ⇒ estimate_text_width`
+        // 真测那一条臂（advice §45 建议 3 完整解）。仅对 `text`/`title` 开这一口子，不影响几何轴。
+        if matches!(attr_name, "text" | "title") {
+            return AttrValue::String(v.to_string());
+        }
         if v.eq_ignore_ascii_case("match_parent") {
             return AttrValue::MatchParent;
         }
@@ -5193,6 +5239,34 @@ impl WidgetFactory {
             return AttrValue::Number(num, unit);
         }
         AttrValue::String(v.to_string())
+    }
+
+    /// advice §45（H68）：判定一条 **非布局属性**的绑定是否应额外下发到 `layout_bindings`，
+    /// 以便 `locate` 能在 wrap_content 测量臂里拿到已解析的具体字符串宽度。
+    ///
+    /// 极窄集合（四者均成立才进本通道）：
+    /// - `attr_name == "text"`；
+    /// - `component.attributes["text"]` 为**绑定形态**（`Interpolation` / `Expression` / `Template`），
+    ///   字面 `AttrValue::String` 不需要通道（建件时初值已直接烘进组件属性、locate 已能量宽）；
+    /// - `component.tag ∈ {Label, Button}`（locate 里只有这两类对 `AttrValue::String` 走 `estimate_text_width` 真测）；
+    /// - `component.attributes["width"] == AttrValue::WrapContent`（其他定长/百分比/`match_parent` 不依赖内容测量）。
+    ///
+    /// 其余控件（Input/Select/Tab 等）即便写 `text: {{x}} width: wrap_content`，locate 侧也不走真测
+    /// （见 locate.rs `calculate_content_size_with_context`）⇒ 不进本通道，避免无意义重排。
+    fn is_wrap_bound_text_candidate(attr_name: &str, component: &Component) -> bool {
+        if attr_name != "text" {
+            return false;
+        }
+        if !(component.tag == "Label" || component.tag == "Button") {
+            return false;
+        }
+        if !matches!(
+            component.attributes.get("text"),
+            Some(AttrValue::Interpolation(_)) | Some(AttrValue::Expression(_)) | Some(AttrValue::Template(_))
+        ) {
+            return false;
+        }
+        matches!(component.attributes.get("width"), Some(AttrValue::WrapContent))
     }
 
     /// 递归地把已解析的布局值写回组件树：按组件 id 命中，将对应属性从
@@ -7844,6 +7918,12 @@ impl WidgetFactory {
                         reverse_bindings.insert(layout.id, field_name.clone());
                         // 记录属性绑定：widget_id -> [(attr_name, field_name)]
                         attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), field_name.clone()));
+                        // advice §45（H68）：绑定文本×wrap_content×Label/Button 额外进布局通道，
+                        // 供 `apply_layout_bindings` 将解析后的字符串烘回组件树 ⇒ locate 真测量宽。
+                        // attr_bindings 仍保留（运行期文本显示不回退），两者不互斥。
+                        if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                            Self::push_layout_binding(layout_bindings, layout.id, attr_name, field_name);
+                        }
                         tracing::debug!("Registered binding: {} -> widget id={} (attr={})", field_name, layout.id, attr_name);
                     }
                 }
@@ -7861,7 +7941,11 @@ impl WidgetFactory {
                             }
                             tracing::debug!("Registered layout expression binding: {expr} -> widget id={} (attr={})", layout.id, attr_name);
                         } else {
-                            attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), wrapped));
+                            attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), wrapped.clone()));
+                            // advice §45（H68）：表达式文本同样属于绑定形态 ⇒ wrap_content 候选额外进布局通道。
+                            if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                                Self::push_layout_binding(layout_bindings, layout.id, attr_name, &wrapped);
+                            }
                             tracing::debug!("Registered expression binding: {expr} -> widget id={} (attr={})", layout.id, attr_name);
                         }
                     }
@@ -7879,6 +7963,10 @@ impl WidgetFactory {
                             tracing::debug!("Registered layout template binding: {:?} -> widget id={} (attr={})", tmpl, layout.id, attr_name);
                         } else {
                             attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), tmpl.clone()));
+                            // advice §45（H68）：模板与字面插值同形态 ⇒ wrap_content 候选额外进布局通道。
+                            if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                                Self::push_layout_binding(layout_bindings, layout.id, attr_name, tmpl);
+                            }
                             tracing::debug!("Registered template binding: {:?} -> widget id={} (attr={})", tmpl, layout.id, attr_name);
                         }
                     }
@@ -8065,6 +8153,11 @@ impl WidgetFactory {
                         // 内部组件的 {{}} 属性绑定同样登记 attr_bindings，
                         // 供 apply_attr_bindings 初始/回调后推送（经 set_widget_attr 兜底穿透）
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
+                        // advice §45（H68）：内层同语义，绑定文本×wrap_content×Label/Button 额外进布局通道。
+                        // ecg-mis 业务树写在 content_slot ScrollView 内 ⇒ 本臂是关键落点。
+                        if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                            Self::push_layout_binding(layout_bindings, component.id, attr_name, field_name);
+                        }
                     }
                 }
                 // M25·A3：表达式绑定（同主路径，不入 bindings/reverse_bindings）；布局类分流到 layout_bindings。
@@ -8079,7 +8172,11 @@ impl WidgetFactory {
                                 component.id, attr_name
                             );
                         } else {
-                            attr_bindings.entry(component.id).or_default().push((attr_name.clone(), wrapped));
+                            attr_bindings.entry(component.id).or_default().push((attr_name.clone(), wrapped.clone()));
+                            // advice §45（H68）：内层表达式文本同主递归——wrap_content 候选额外进布局通道。
+                            if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                                Self::push_layout_binding(layout_bindings, component.id, attr_name, &wrapped);
+                            }
                         }
                     }
                 }
@@ -8090,6 +8187,10 @@ impl WidgetFactory {
                             Self::push_layout_binding(layout_bindings, component.id, attr_name, tmpl);
                         } else {
                             attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
+                            // advice §45（H68）：内层模板同主递归。
+                            if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                                Self::push_layout_binding(layout_bindings, component.id, attr_name, tmpl);
+                            }
                         }
                     }
                 }
@@ -8211,6 +8312,10 @@ impl WidgetFactory {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
+                        // advice §45（H68）：浮层内层同主递归——绑定文本×wrap_content×Label/Button 额外进布局通道。
+                        if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                            Self::push_layout_binding(layout_bindings, component.id, attr_name, field_name);
+                        }
                     }
                 }
                 // M25·A3：表达式绑定（不入 bindings/reverse_bindings）；M50·H10 起布局类分流到
@@ -8220,7 +8325,11 @@ impl WidgetFactory {
                         if Self::is_layout_attr(attr_name) {
                             Self::push_layout_binding(layout_bindings, component.id, attr_name, &wrapped);
                         } else {
-                            attr_bindings.entry(component.id).or_default().push((attr_name.clone(), wrapped));
+                            attr_bindings.entry(component.id).or_default().push((attr_name.clone(), wrapped.clone()));
+                            // advice §45（H68）：浮层内表达式同主递归。
+                            if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                                Self::push_layout_binding(layout_bindings, component.id, attr_name, &wrapped);
+                            }
                         }
                     }
                 }
@@ -8230,6 +8339,10 @@ impl WidgetFactory {
                             Self::push_layout_binding(layout_bindings, component.id, attr_name, tmpl);
                         } else {
                             attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
+                            // advice §45（H68）：浮层内模板同主递归。
+                            if Self::is_wrap_bound_text_candidate(attr_name, component) {
+                                Self::push_layout_binding(layout_bindings, component.id, attr_name, tmpl);
+                            }
                         }
                     }
                 }
@@ -8718,6 +8831,165 @@ mod unregistered_view_nav_tests {
             None,
             "新窗分支：同样在前置判定处早退"
         );
+    }
+
+    /// advice §50 建议 3：`open_modal_view` 入口对未登记目标同步早退——既不在 `PENDING` 里
+    /// 留下永不兑现的悬挂模态意图（那会把父窗永久挡死），也不建立任何归属。
+    ///
+    /// 走无 `&self` 的 [`Application::open_modal_view_from_impl`]：方法体不碰实例字段，故无需
+    /// `Application::new()`；无头下 `get_ui_sender()` 自然返 `None`，可单独验证守卫本身。
+    #[test]
+    fn open_modal_view_unregistered_does_not_dangle_pending() {
+        crate::window::modal::clear();
+        let name = "ui/__test_open_modal_never_registered";
+        assert!(!WidgetFactory::is_view_registered(name), "先钉住目标确实未登记");
+
+        crate::app::app::Application::open_modal_view_from_impl(name, 999, 8888);
+
+        assert!(
+            !crate::window::modal::has_pending(name),
+            "未登记目标应在入口同步早退，不得在 PENDING 里留下悬挂意图（父窗永远被挡的根因）"
+        );
+        assert_eq!(crate::window::modal::active_count(), 0, "未登记目标不得建立任何归属");
+        crate::window::modal::clear();
+    }
+}
+
+/// advice §48 建议 2（M96·H65）：`callback_route` 的解析优先级——行模板子件 handler 压过
+/// `(widget_id,event_type)` 路由表，路由表又压过 `event.value` 兜底。子件点击时行事件不设
+/// `child_handler`（仍命中行级 handler）、子件事件设（命中子件 handler）⇒ 两个都跑（冒泡）。
+///
+/// `callback_route` 需真实 `VIEW_REGISTRY`/`ViewRef`（无头构造不出），故只测抽出的纯函数
+/// [`WidgetFactory::resolve_handler_name`]——它是 `callback_route` 唯一的决策出口，钉住即钉住路由本身。
+#[cfg(test)]
+mod callback_route_child_tests {
+    use super::*;
+
+    /// ① 子件 handler 有值 ⇒ 用它，压过路由表与 value。
+    #[test]
+    fn child_handler_beats_routing_table_and_value() {
+        let got = WidgetFactory::resolve_handler_name(
+            Some("edit_row".to_string()),
+            Some("tree_row_click".to_string()),
+            Some("some_value".to_string()),
+        );
+        assert_eq!(got.as_deref(), Some("edit_row"), "子件 handler 必须压过行级路由");
+    }
+
+    /// ② 子件 handler 为空 ⇒ 用路由表（行事件走这一档，命中行级 @click）。
+    #[test]
+    fn falls_back_to_routing_table_when_no_child_handler() {
+        let got = WidgetFactory::resolve_handler_name(
+            None,
+            Some("tree_row_click".to_string()),
+            Some("some_value".to_string()),
+        );
+        assert_eq!(got.as_deref(), Some("tree_row_click"));
+    }
+
+    /// ③ 子件 handler 与路由表皆无 ⇒ 回落 value（List/Dialog 子件旧口径，零回归）。
+    #[test]
+    fn falls_back_to_value_when_no_child_and_no_route() {
+        let got = WidgetFactory::resolve_handler_name(None, None, Some("legacy_value".to_string()));
+        assert_eq!(got.as_deref(), Some("legacy_value"));
+    }
+
+    /// 三者皆无 ⇒ None（该件未注册此事件回调，调用方据此继续冒泡）。
+    #[test]
+    fn none_when_all_absent() {
+        assert_eq!(WidgetFactory::resolve_handler_name(None, None, None), None);
+    }
+}
+
+/// advice §45（H68）：绑定文本接入布局绑定通道的 predicate 门禁（无头）。
+///
+/// 不跑 `build_widgets_recursive`（需要真实 registry），断纯函数对候选集合的归类；
+/// 与 locate 侧 `substitute_text_bakes_string_and_measures` 金标成对——上一段钉「进通道」，
+/// 下一段钉「进通道后烘成 String 就能量宽」（两者合起来 = 完整链路）。
+#[cfg(test)]
+mod wrap_bound_text_candidate_tests {
+    use super::*;
+
+    fn comp(tag: &str, width: Option<AttrValue>, text: Option<AttrValue>) -> Component {
+        let mut c = Component::new(tag.to_string());
+        if let Some(w) = width {
+            c.attributes.insert("width".to_string(), w);
+        }
+        if let Some(t) = text {
+            c.attributes.insert("text".to_string(), t);
+        }
+        c
+    }
+
+    /// Label × wrap_content × Interpolation ⇒ 候选。
+    #[test]
+    fn label_wrap_interp_is_candidate() {
+        let c = comp("Label", Some(AttrValue::WrapContent), Some(AttrValue::Interpolation("name".into())));
+        assert!(WidgetFactory::is_wrap_bound_text_candidate("text", &c));
+    }
+
+    /// Button × wrap_content × Expression ⇒ 候选。
+    #[test]
+    fn button_wrap_expression_is_candidate() {
+        let c = comp("Button", Some(AttrValue::WrapContent), Some(AttrValue::Expression("a + b".into())));
+        assert!(WidgetFactory::is_wrap_bound_text_candidate("text", &c));
+    }
+
+    /// Label × wrap_content × Template ⇒ 候选。
+    #[test]
+    fn label_wrap_template_is_candidate() {
+        let c = comp("Label", Some(AttrValue::WrapContent), Some(AttrValue::Template("hello {{name}}".into())));
+        assert!(WidgetFactory::is_wrap_bound_text_candidate("text", &c));
+    }
+
+    /// 字面文本不属于候选（不需要通道）。 
+    #[test]
+    fn literal_text_is_not_candidate() {
+        let c = comp("Label", Some(AttrValue::WrapContent), Some(AttrValue::String("张三".into())));
+        assert!(!WidgetFactory::is_wrap_bound_text_candidate("text", &c));
+    }
+
+    /// 定宽 ⇒ 不属于候选（不依赖内容测量）。
+    #[test]
+    fn fixed_width_is_not_candidate() {
+        let c = comp(
+            "Label",
+            Some(AttrValue::Number(120.0, Some("px".into()))),
+            Some(AttrValue::Interpolation("name".into())),
+        );
+        assert!(!WidgetFactory::is_wrap_bound_text_candidate("text", &c));
+    }
+
+    /// 非 Label/Button ⇒ 不属于候选（locate 侧不走真测，接入无意义）。
+    #[test]
+    fn non_label_button_tags_are_not_candidates() {
+        for tag in ["Input", "Select", "Tab", "Text", "Switch"] {
+            let c = comp(tag, Some(AttrValue::WrapContent), Some(AttrValue::Interpolation("x".into())));
+            assert!(!WidgetFactory::is_wrap_bound_text_candidate("text", &c), "{tag} 不应进候选集合");
+        }
+    }
+
+    /// 非 `text` 属性 ⇒ 不属于候选（`title` 目前不进本通道，与 locate 测量臂口径一致）。
+    #[test]
+    fn non_text_attr_is_not_candidate() {
+        let c = comp("Label", Some(AttrValue::WrapContent), Some(AttrValue::Interpolation("x".into())));
+        assert!(!WidgetFactory::is_wrap_bound_text_candidate("title", &c));
+        assert!(!WidgetFactory::is_wrap_bound_text_candidate("placeholder", &c));
+    }
+
+    /// `parse_layout_value` 对 `text`/`title` 强制回 `AttrValue::String`：数字串/布尔串也不得
+    /// 落到 Number/Bool（否则 locate 测宽臂不认，重新落回兜底）。
+    #[test]
+    fn parse_layout_value_text_stays_string() {
+        let got = WidgetFactory::parse_layout_value("text", "123");
+        assert!(matches!(got, AttrValue::String(ref s) if s == "123"), "text=\"123\" 应烘成 String，实得 {got:?}");
+
+        let got2 = WidgetFactory::parse_layout_value("title", "true");
+        assert!(matches!(got2, AttrValue::String(ref s) if s == "true"), "title=\"true\" 应烘成 String，实得 {got2:?}");
+
+        // 非文本轴仍走旧分支（零回归）：
+        let w = WidgetFactory::parse_layout_value("width", "120");
+        assert!(matches!(w, AttrValue::Number(n, _) if (n - 120.0).abs() < 1e-6));
     }
 }
 
@@ -12262,12 +12534,14 @@ mod button_inherited_bg_tests {
     }
 
     /// `BgSource` 只派生 `Clone, Copy`（无 `PartialEq`/`Debug`）⇒ 折成可比较、可打印的元组。
-    /// kind：`-1`=未注入、`0`=祖先纯色、`1`=ThemeSurface（渐变/图片断链）、`2`=ThemeBackground。
+    /// kind：`-1`=未注入、`0`=祖先纯色、`1`=ThemeSurface（渐变/图片断链）、`2`=ThemeBackground、
+    /// `3`=ThemeDialogBg（M95·H61 / advice §54：浮层宿主面板底色）。
     fn fingerprint(src: Option<BgSource>) -> (i32, u8, u8, u8, u8) {
         match src {
             Some(BgSource::Explicit(c)) => (0, c.red, c.green, c.blue, c.alpha),
             Some(BgSource::ThemeSurface) => (1, 0, 0, 0, 0),
             Some(BgSource::ThemeBackground) => (2, 0, 0, 0, 0),
+            Some(BgSource::ThemeDialogBg) => (3, 0, 0, 0, 0),
             None => (-1, 0, 0, 0, 0),
         }
     }

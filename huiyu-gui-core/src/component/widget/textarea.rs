@@ -143,6 +143,12 @@ pub struct TextArea {
     /// 避免每帧把滚动条强行拉回光标位置导致手动滚动被立即复位。
     #[bind(skip)]
     auto_scroll_cursor: usize,
+    /// advice §56·建议2：程序化改文本（`set_text` / 绑定回灌 `value: {{field}}`）后视图的行为。
+    /// `keep`（缺省）＝视图原地不动（旧语义，零回归）；`end`＝写完滚到底；`caret`＝写完滚到光标。
+    /// DSL 属性名 `scroll-on-set`（工厂 `create_widget` 消费，同 `scroll-easing` 口径）。缺省时
+    /// 与「不聚焦就只 clamp、不跟光标」（`widget_trait` 每帧路径）这一既有有意语义完全一致。
+    #[bind(skip)]
+    pub scroll_on_set: String,
     /// 最近一次渲染时计算的可视行（软换行后）全局字符区间 [start, end)。
     /// 供上下方向键按「可视行」而非「逻辑行」导航（长行软换行后也能逐行移动）。
     /// 渲染每帧刷新，交互前必已就绪；为空时回退到逻辑行导航。
@@ -217,6 +223,7 @@ impl Default for TextArea {
             text_on_focus: String::new(),
             paste_pending: false,
             auto_scroll_cursor: 0,
+            scroll_on_set: "keep".to_string(),
             cached_rows: RefCell::new(Vec::new()),
             cached_layout: RefCell::new(Vec::new()),
             cursor_visible: Cell::new(true),
@@ -241,6 +248,14 @@ impl TextArea {
         self.cursor = self.text.chars().count();
         self.selection_start = None;
         self.selection_end = None;
+        // advice §56·建议2：按 `scroll-on-set` 决定写完后的视图行为。缺省 `keep` 什么都不做，
+        // 与「未聚焦只 clamp、不跟光标」的既有有意语义一致（零回归）；构建期缓存未就绪时
+        // `scroll_to_*` 借 `max_scroll_cache=0` 自然落回顶部，不误滚。
+        match self.scroll_on_set.as_str() {
+            "end" => self.scroll_to_end(),
+            "caret" => self.scroll_to_cursor(),
+            _ => {}
+        }
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -762,6 +777,64 @@ impl TextArea {
         // 光标跟随为瞬时落位语义：取消动画避免旧 target 把视图拉回
         self.y_anim.get_mut().cancel();
         scroll
+    }
+
+    /// advice §56·建议 1：把视图滚到底的公开运行期入口（无需 `&dyn Render`）。
+    ///
+    /// 背景：光标跟随滚动（`update_scroll`）只在聚焦时跑，`max_scroll`/`update_scroll` 又都要
+    /// `render` 上下文，业务侧拿不到 ⇒ 无法把非自发的文本变更（如点诊断项追加一行）滚到可见处。
+    /// 本方法不依赖 `render`：把一个足够大的越界定值交给每帧 `widget_trait` 那条 `scroll_y.clamp(0.0,
+    /// max_scroll)` 落回真正底部。定值取 `1e7` 不取 `f32::MAX`：滚动条几何里 `scroll_y / max_scroll * 行程`
+    /// 万一抢在 clamp 之前算一帧，`f32::MAX` 会溢出成 `inf`。同时同步 `auto_scroll_cursor`、取消旧动画，
+    /// 避免下一帧聚焦分支把刚落到底的视图又拉回光标处。
+    pub fn scroll_to_end(&mut self) {
+        self.scroll_y = 1e7_f32;
+        self.auto_scroll_cursor = self.cursor;
+        self.y_anim.get_mut().cancel();
+    }
+
+    /// advice §56·建议 1：把视图滚到光标可见的公开运行期入口（无需 `&dyn Render`）。
+    ///
+    /// 与 `scroll_to_end`（“到底”）不同，本方法语义为“滚到光标”，对中途插入、选区跳转同样成立。
+    /// 无 `render` 时光标所在【可视行】行号取自渲染缓存 `cached_layout`（软换行后行号，与渲染测宽同源）；
+    /// 缓存未就绪（尚未渲染）时回退到【逻辑行】近似（长行软换行会有偏差，已如实登记）。算得 cursor_y 后
+    /// 复用与 `update_scroll` 同一跟光标公式，钳位用 `max_scroll_cache`（事件路径无 render）。
+    pub fn scroll_to_cursor(&mut self) {
+        let line_h = self.font_size * self.line_height;
+        let cursor_y = match self.cursor_wrapped_row() {
+            Some(row) => row as f32 * line_h,
+            None => self.cursor_line_col().0 as f32 * line_h,
+        };
+        let max = self.max_scroll_cache.get();
+        let visible_h = self.visible_height();
+        let mut scroll = self.scroll_y;
+        if cursor_y - scroll + line_h > visible_h {
+            scroll = cursor_y + line_h - visible_h;
+        }
+        if cursor_y < scroll {
+            scroll = cursor_y;
+        }
+        self.scroll_y = scroll.clamp(0.0, max);
+        self.auto_scroll_cursor = self.cursor;
+        self.y_anim.get_mut().cancel();
+    }
+
+    /// 用渲染缓存 `cached_layout` 把光标索引映回其所在【软换行后可视行】行号（无 `render`）；
+    /// 缓存未就绪时返回 `None`（调用方回退逻辑行近似）。与 `caret_screen` 同一行归属口径。
+    fn cursor_wrapped_row(&self) -> Option<usize> {
+        let layout = self.cached_layout.borrow();
+        if layout.is_empty() {
+            return None;
+        }
+        let total = self.text.chars().count();
+        let idx = self.cursor.min(total);
+        for (ri, row) in layout.iter().enumerate() {
+            let row_chars = row.char_x.len().saturating_sub(1);
+            if idx >= row.global_start && idx <= row.global_start + row_chars {
+                return Some(ri);
+            }
+        }
+        Some(layout.len() - 1)
     }
 
     pub fn set_focused(&mut self, focused: bool) {
@@ -2063,5 +2136,80 @@ mod tests {
 
         assert_eq!(pb.lock().unwrap().as_any().downcast_ref::<TextArea>().unwrap().text, "XbcdY", "目标应收到副本");
         assert_eq!(pa.lock().unwrap().as_any().downcast_ref::<TextArea>().unwrap().text, "abcde", "源不变（复制）");
+    }
+
+    // ===== advice §56·建议 4：焦点在别处时程序化改文本、无 render 的滚到末尾/光标 =====
+
+    /// 现状钉住：未聚焦 + `scroll-on-set` 缺省 keep 时，`set_text` 把光标移到文末，但
+    /// 既不动 `scroll_y` 也不动 `auto_scroll_cursor`（光标与视图可以矛盾，正是本缺口的根子）。
+    #[test]
+    fn set_text_keeps_view_when_unfocused_and_keep() {
+        let mut ta = TextArea::new();
+        ta.scroll_y = 30.0;
+        assert_eq!(ta.scroll_on_set, "keep", "缺省应为 keep");
+        ta.set_text("一\n二\n三\n四\n五\n六");
+        assert_eq!(ta.cursor, 11, "set_text 应把光标移到文末（6 字符 + 5 换行）");
+        assert_eq!(ta.scroll_y, 30.0, "未聚焦且 keep 时视图原地不动");
+        assert_eq!(ta.auto_scroll_cursor, 0, "keep 不认领光标跟随基线");
+    }
+
+    /// 构造一个多行、可无 render 算滚动的 TextArea：wrap=false，每行 1 字，缓存手播。
+    /// `max_scroll_cache` = 内容总高 - 可视高；`cached_layout` 每行一行首索引。
+    fn multiline_ta(lines: usize) -> TextArea {
+        let mut ta = TextArea::new();
+        ta.font_size = 10.0;
+        ta.line_height = 1.0;
+        ta.height = 60.0; // visible_h = 60 - 8 - 8 - 2 = 42
+        ta.padding_top = 8.0;
+        ta.padding_bottom = 8.0;
+        ta.border_width = None;
+        ta.wrap = false;
+        let text: String = (0..lines).map(|i| ((b'a' + i as u8) as char).to_string() + "\n").collect();
+        let text = text.trim_end().to_string();
+        ta.text = text.clone();
+        // 每行一个可视行：行 k 首字符索引 = k*2（字符 + 换行），行内 1 字（char_x 长 2）
+        let rows: Vec<CachedTextRow> = (0..lines)
+            .map(|k| CachedTextRow { global_start: k * 2, char_x: vec![0.0, 6.0] })
+            .collect();
+        ta.cached_layout = RefCell::new(rows);
+        ta.max_scroll_cache.set((lines as f32 * 10.0 - 42.0).max(0.0));
+        ta
+    }
+
+    /// `scroll_to_end` 无 render：把一个越过上界的定值交给每帧 clamp，断言其钳到新底（等价于“到底”）。
+    #[test]
+    fn scroll_to_end_lands_at_bottom_without_render() {
+        let mut ta = multiline_ta(6); // max_scroll_cache = 60 - 42 = 18
+        ta.cursor = 0;
+        ta.scroll_to_end();
+        let max = ta.max_scroll_cache.get();
+        assert!(ta.scroll_y >= max, "应越过上界，借下一帧 clamp(0,新max) 落到底");
+        assert_eq!(ta.scroll_y.clamp(0.0, max), max, "钳位后即真正底部");
+        assert_eq!(ta.auto_scroll_cursor, ta.cursor, "到底同时认领跟随基线，防下一帧拉回");
+    }
+
+    /// `scroll_to_cursor` 无 render：光标在第 6 行（索引 10）时，按缓存可视行 5 跟光标，与 `update_scroll` 同公式。
+    #[test]
+    fn scroll_to_cursor_follows_wrapped_row_without_render() {
+        let mut ta = multiline_ta(6);
+        ta.cursor = 10; // 第 6 行行首（ri=5），cursor_y = 50；visible_h=42 → scroll = 50+10-42 = 18（钳至 max=18）
+        ta.scroll_to_cursor();
+        assert_eq!(ta.scroll_y, 18.0, "滚到光标行，钳位后与到底一致（末行）");
+        assert_eq!(ta.auto_scroll_cursor, 10, "滚到光标后认领该光标");
+    }
+
+    /// `scroll-on-set: end`：写完直接落 “到底”（哨兵值）；`scroll-on-set: caret`：写完跟光标。
+    #[test]
+    fn scroll_on_set_drives_view_after_set_text() {
+        let mut ta = multiline_ta(6);
+        ta.scroll_on_set = "end".to_string();
+        ta.cursor = 0;
+        ta.set_text("a\nb\nc\nd\ne\nf"); // 未变长，但 keep→end 后应哨兵越界
+        assert!(ta.scroll_y >= ta.max_scroll_cache.get(), "end 应越界待钳到底");
+
+        let mut tb = multiline_ta(6);
+        tb.scroll_on_set = "caret".to_string();
+        tb.set_text("a\nb\nc\nd\ne\nf"); // set_text 把光标置文末 (11)，回退逻辑行(缓存行号越界→回退逻辑行)
+        assert!(tb.scroll_y > 0.0, "caret 应跟光标离开顶部");
     }
 }

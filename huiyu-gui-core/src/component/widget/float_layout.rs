@@ -83,6 +83,11 @@ pub struct FloatLayout {
 
     /// 内容子组件（在 Overlay 内渲染、事件下钻转发）
     pub children: Vec<FloatChild>,
+    /// M95·H61（advice §54）：内容子树的继承底色映射（`component.id → BgSource`）。
+    ///
+    /// 口径与 [`super::dialog::Dialog::content_bg_map`] / [`super::drawer::Drawer::content_bg_map`]
+    /// 共用同一个 `overlay_content_bg_map` 助手，三类宿主不分头实现。
+    pub content_bg_map: std::collections::HashMap<u64, crate::component::widget::label::BgSource>,
     /// 内容区绝对矩形 (x, y, w, h)，用于命中与重排
     pub content_rect: (f32, f32, f32, f32),
     /// 当前聚焦的内容子组件（Input/TextArea 打字/按键转发目标）
@@ -136,6 +141,7 @@ impl FloatLayout {
             border_width: None,
             border_radius: 8.0,
             children: Vec::new(),
+            content_bg_map: std::collections::HashMap::new(),
             content_rect: (0.0, 0.0, 0.0, 0.0),
             focused_child: None,
             pending_events: Vec::new(),
@@ -599,6 +605,10 @@ impl FloatLayout {
         let children = &host.children;
         self.content_rect = (cx, cy, cw, ch);
         self.children.clear();
+        // M95·H61（advice §54）：同 Dialog / Drawer —— 重建时必须重算一次继承底色，
+        // 且要放在 `is_empty` 早退之前，重建后旧 id 随之失效。
+        self.content_bg_map =
+            crate::component::widget::widget_trait::overlay_content_bg_map(host);
         if children.is_empty() {
             return;
         }
@@ -751,6 +761,8 @@ impl FloatLayout {
             children: Vec::new(),
         };
         if let Some(widget) = create_widget(c, &layout, 1.0) {
+            // M95·H61（advice §54）：建件后按 id 查表注入继承底色，与主递归 / ScrollView / Tab 同构。
+            crate::component::widget::widget_trait::apply_inherited_bg(&widget, c, &self.content_bg_map);
             let click_handler = match c.attributes.get("@click") {
                 Some(AttrValue::String(s)) => Some(s.clone()),
                 _ => None,
@@ -1344,5 +1356,39 @@ mod tests {
         f3.build_content_children(&bare, 0.0, 0.0, 320.0, 220.0);
         let w = f3.find_widget_by_id(734).expect("未声明对齐的子件应已建件");
         assert_eq!(w.lock().unwrap().get_position(), (0.0, 0.0));
+    }
+
+    /// M95·H61（advice §54 建议 3/4）：FloatLayout 同样必须注入继承底色（三类宿主同批，不分头修）。
+    #[test]
+    fn content_label_receives_the_inherited_bg() {
+        use crate::component::widget::label::{BgSource, Label};
+        let bg_of = |f: &FloatLayout, id: u64| -> (i32, u8, u8, u8, u8) {
+            let w = f.find_widget_by_id(id).expect("内容 Label 应已建件");
+            let g = w.lock().unwrap();
+            let l = g.as_any().downcast_ref::<Label>().expect("应为 Label");
+            match l.inherited_bg {
+                Some(BgSource::Explicit(c)) => (0, c.red, c.green, c.blue, c.alpha),
+                Some(BgSource::ThemeSurface) => (1, 0, 0, 0, 0),
+                Some(BgSource::ThemeBackground) => (2, 0, 0, 0, 0),
+                Some(BgSource::ThemeDialogBg) => (3, 0, 0, 0, 0),
+                None => (-1, 0, 0, 0, 0),
+            }
+        };
+        let mut lab = Component::new("Label".to_string());
+        lab.id = 861;
+        let mut host = Component::new("FloatLayout".to_string());
+        host.attributes.insert("background-color".to_string(), AttrValue::Color("#f5f7fa".to_string()));
+        host.children.push(lab);
+        let mut f = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
+        f.build_content_children(&host, 0.0, 0.0, 320.0, 220.0);
+        assert_eq!(bg_of(&f, 861), (0, 0xf5, 0xf7, 0xfa, 255), "浮动面板内容 Label 必须继承到宿主底色");
+
+        let mut bare_lab = Component::new("Label".to_string());
+        bare_lab.id = 862;
+        let mut bare = Component::new("FloatLayout".to_string());
+        bare.children.push(bare_lab);
+        let mut f2 = FloatLayout::new(0.0, 0.0, 320.0, 220.0);
+        f2.build_content_children(&bare, 0.0, 0.0, 320.0, 220.0);
+        assert_eq!(bg_of(&f2, 862), (3, 0, 0, 0, 0), "无底浮动面板里的 Label 应按主题浮层底色播种");
     }
 }

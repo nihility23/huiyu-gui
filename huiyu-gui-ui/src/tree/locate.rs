@@ -3364,10 +3364,16 @@ fn is_bound_text_declared(component: &Component) -> bool {
 
 /// 绑定文本 × `wrap_content` ⇒ 该轴只能落常量兜底，同一站点只告警一次。
 ///
-/// **完整解未做**（如实登记）：要按真实字符串量宽，布局层必须能看到运行期模型值，而
-/// `locate` 是只读 DSL 树的纯函数 —— 那是一条「绑定值下发到布局期」的架构通道，不在本批范围。
-/// 本条先把「写了绑定文本却得到 100px/80px 定宽」的静默失效变成点名告警。
+/// **advice §45（H68）完整解已接入**：框架侧 `WidgetFactory::is_wrap_bound_text_candidate`
+/// 已把「Label/Button × width: wrap_content × text 绑定」三类形态额外接入 `layout_bindings` 通道，
+/// `apply_layout_bindings` 首次回调后就会把解析后的具体字符串烘回 `Component`，locate 自此走
+/// 真测那一条臂。候选集合内本函数不再告警（首帧定位时文本仍为绑定 ⇒ 会进本兜底、但下一帧就
+/// 重排量准，不是静默失效）；候选之外的仍兜底形态（非候选控件/非 wrap 轴上绑定文本）保留告警。
 fn warn_bound_wrap_once(component: &Component, dimension: &str) {
+    // 候选集合 ⇒ 已接入布局绑定通道 ⇒ 当前帧兜底、下帧重排即量准，不点名（避免首轮建窗刷屏）。
+    if is_layout_channel_wrap_text_candidate(component, dimension) {
+        return;
+    }
     let site = match component
         .attributes
         .get("id")
@@ -3382,11 +3388,21 @@ fn warn_bound_wrap_once(component: &Component, dimension: &str) {
         .insert(site.clone());
     if need_warn {
         warn!(
-            "M91·H48: 控件 {site} 的文本是绑定值、该轴却声明 wrap_content——布局层拿不到运行期字符串，\
-             只能按常量兜底测宽（Label 100 / Button 80），文本实际长度与之无关；\
-             请给该控件显式 width/max-width，或由父容器按 weight/百分比分配尺寸"
+            "M91·H48 / M96·H68: 控件 {site} 的文本是绑定值、该轴却声明 wrap_content，且不属于已接入布局绑定
+             通道的候选集合（Label/Button × width: wrap_content × text 绑定）——布局层拿不到运行期
+             字符串，只能按常量兜底测宽（Label 100 / Button 80），文本实际长度与之无关；请给该控件显式
+             width/max-width，或由父容器按 weight/百分比分配尺寸"
         );
     }
+}
+
+/// advice §45（H68）候选集合的 locate 侧同形判据（与 `WidgetFactory::is_wrap_bound_text_candidate` 同一集合）：
+/// `dimension == "width"` × `tag ∈ {Label, Button}` × `text` 仍为绑定形态。命中 ⇒ 当前帧虽兜底，
+/// 但下一帧 `apply_layout_bindings` 会把文本烘回 `AttrValue::String` ⇒ locate 重排走 `estimate_text_width` 真测。
+fn is_layout_channel_wrap_text_candidate(component: &Component, dimension: &str) -> bool {
+    dimension == "width"
+        && matches!(component.tag.as_str(), "Label" | "Button")
+        && is_bound_text_declared(component)
 }
 
 /// `wrap_content` 容器测量**单个子件**在该轴上的贡献（M57·H17，advice §23）。
@@ -3575,10 +3591,11 @@ Window {
 
     /// 绑定文本 + `wrap_content`（M91·H48，advice §45 建议 3 短期档）。
     ///
-    /// 数值**仍是**常量兜底 —— 完整解要让布局层看到运行期模型值，那是一条架构通道，本轮未做
-    /// （已在台账与函数头注如实登记）。本条钉住两件事：① 兜底数字不因本批改动漂移；
-    /// ② 绑定形态必须能被 `is_bound_text_declared` 认出（告警口只按它点名），
-    /// 而字面量必须判 `false` —— 否则每个正常页面都会被告警刷屏。
+    /// **兜底数值仍不变** —— 本金标直接 `locate(&parse_layout(dsl))`，不跑框架侧 `apply_layout_bindings` ⇒
+    /// 传入的 DSL 树里 text 仍为 `Interpolation` ⇒ locate 侧看不到烘回来的 `AttrValue::String`，本帧依旧
+    /// 落 100/80 常量兜底（与改造前逐字同）。M96·H68 只改了告警口——候选集合内不再点名，本
+    /// 金标断言的数值与 `is_bound_text_declared` 归类均不变（零回归）。候选接入后真测量见
+    /// [`substitute_text_bakes_string_and_measures`]。
     #[test]
     fn bound_text_wrap_content_falls_back_and_is_recognized() {
         let dsl = r#"
@@ -3608,6 +3625,42 @@ Window {
         let no_text = &parse_layout("Window { Label { width: wrap_content } }")[0].children[0];
         assert_eq!(no_text.tag, "Label");
         assert!(!is_bound_text_declared(no_text), "没写 text 更不该被告警点名");
+    }
+
+    /// advice §45（H68）完整解的 locate 侧验证：一旦 `substitute_layout_attrs` 把绑定值烘成
+    /// `AttrValue::String`，本函数就能走 `estimate_text_width` 真测——随字符数线性增长、
+    /// 不再落 100px 兜底。与 `wrap_bound_text_candidate_tests` 成对：前者钉「能进通道」，
+    /// 本条钉「进通道后真能测量」（两者合起来 = 完整链路，业务侧无需中间任何手动绕过）。
+    #[test]
+    fn substitute_text_bakes_string_and_measures() {
+        // 同形于框架侧 substitute_layout_attrs 烘回后的形态：text 已为 String，width 仍 wrap_content
+        let mk = |text: &str| {
+            let mut c = crate::tree::tokenizer::Component::new("Label".to_string());
+            c.attributes.insert("text".to_string(), AttrValue::String(text.to_string()));
+            c.attributes.insert("width".to_string(), AttrValue::WrapContent);
+            c.attributes.insert("font-size".to_string(), AttrValue::Number(14.0, Some("px".to_string())));
+            c
+        };
+        // 30 个 ASCII 字 与 60 个 ASCII 字，均应超过旧 100px 兜底，且后者 > 前者（线性增长）
+        let short = mk(&"a".repeat(30));
+        let long = mk(&"a".repeat(60));
+        let w_short = calculate_content_size_with_context(&short, "width", 0.0, 0.0);
+        let w_long = calculate_content_size_with_context(&long, "width", 0.0, 0.0);
+        assert!(w_short > 100.0, "烘成 String 后 30 字应超 100px 兜底，实得 {w_short}");
+        assert!(w_long > 100.0, "烘成 String 后 60 字应超 100px 兜底，实得 {w_long}");
+        assert!(w_long > w_short, "内容更长时应量得更宽（真测而非兜底），实得 short={w_short} long={w_long}");
+
+        // 非候选（定宽）仍不受影响 ⇒ 零回归对照
+        let mut fixed = mk("aaaa");
+        fixed.attributes.insert("width".to_string(), AttrValue::Number(240.0, Some("px".to_string())));
+        let locate_fixed = locate(&{
+            let mut root = crate::tree::tokenizer::Component::new("Window".to_string());
+            root.attributes.insert("width".to_string(), AttrValue::Number(800.0, Some("px".to_string())));
+            root.attributes.insert("height".to_string(), AttrValue::Number(600.0, Some("px".to_string())));
+            root.children.push(fixed);
+            vec![root]
+        });
+        assert!(approx_eq(locate_fixed[0].children[0].width, 240.0), "定宽不受本批影响");
     }
 
     /// 浮层组件：百分比尺寸 + position 九宫格居中，坐标按 (父尺寸 - 子尺寸) / 2 计算。

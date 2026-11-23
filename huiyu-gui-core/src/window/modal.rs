@@ -279,6 +279,19 @@ pub fn active_count() -> usize {
     LINKS.read().unwrap_or_else(|p| p.into_inner()).len()
 }
 
+/// 指定 `ui_name` 是否留下一条**待兑现**的模态意图（`PENDING`，诊断与单测）。
+///
+/// advice §50 建议 3 的门禁靠它钉死「未登记目标应在入口同步早退、绝不在 `PENDING` 里留悬挂意图」：
+/// 悬挂的 `PENDING` 若配上一条真正建成却非 Window 根的视图，会让 `note_in_place_modal` 迟到的消费
+/// 与父窗拦截判定错位；而在最坏情形（视图彻底没登记、`NavigateToView` 深处返回 `None`）里，这条
+/// 意图永不兑现，是「点退出无反应」最难查的形态。同名去重（后发起覆盖），与 [`request_open`] 同表。
+pub(crate) fn has_pending(ui_name: &str) -> bool {
+    PENDING
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains_key(ui_name)
+}
+
 /// 清空全部归属与待兑现意图（热重载 / 单测拆除现场）。
 pub fn clear() {
     LINKS.write().unwrap_or_else(|p| p.into_inner()).clear();

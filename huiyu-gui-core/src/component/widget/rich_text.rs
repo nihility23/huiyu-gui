@@ -1959,6 +1959,40 @@ impl RichEditor {
         scroll.clamp(0.0, self.max_scroll(render))
     }
 
+    /// advice §56·建议 1：滚到底的公开运行期入口（无需 `render`）。与 TextArea 同法：把一个足够大的
+    /// 越界值交给未聚焦时每帧的 `scroll_y.clamp(0.0, 新 max_scroll)` 落回真正底部。
+    /// （聚焦时 `update_scroll` 会改按光标跟随，与“到底”互斥，属预期行为。）
+    pub fn scroll_to_end(&mut self) {
+        self.scroll_y = 1e7_f32;
+        self.y_anim.get_mut().cancel();
+    }
+
+    /// advice §56·建议 1：滚到光标可见的公开运行期入口（无需 `render`）。光标所在内容 y 取自渲染
+    /// 缓存 `dnd_positions`（缓存烘焙了当时的 `-scroll_y`，故加回当前 `scroll_y` 还原内容坐标）；
+    /// 跟光标公式与 `update_scroll` 同口径，钳位用 `max_scroll_cache`。缓存未就绪时空转。
+    pub fn scroll_to_cursor(&mut self) {
+        let (y_top_abs, lh) = {
+            let pos = self.dnd_positions.borrow();
+            if pos.is_empty() {
+                return;
+            }
+            let i = self.cursor.min(pos.len() - 1);
+            (pos[i].1, pos[i].2)
+        };
+        let cursor_content_y = y_top_abs + self.scroll_y - self.content_top() - self.padding_top;
+        let vis = self.visible_height();
+        let max = self.max_scroll_cache.get();
+        let mut scroll = self.scroll_y;
+        if cursor_content_y - scroll + lh > vis {
+            scroll = cursor_content_y + lh - vis;
+        }
+        if cursor_content_y < scroll {
+            scroll = cursor_content_y;
+        }
+        self.scroll_y = scroll.clamp(0.0, max);
+        self.y_anim.get_mut().cancel();
+    }
+
     /// 该行起始 y（相对内容顶部，不含 scroll）到字符所在行的累计高度
     fn line_top_for(&self, line_idx: usize, layout: &[WrappedLine]) -> f32 {
         layout.iter().take(line_idx).map(|l| l.height).sum()

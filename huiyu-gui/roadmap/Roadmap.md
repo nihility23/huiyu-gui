@@ -234,6 +234,119 @@
 > 归集 [M90 · 真机测评](#m90--真机测评桌面--跨端取证归集p1-2026-11-20-立项桌面腿首轮已销项)。
 > 交付明细、17 颗新增判据点名、建议 5 的定案理由与「本批未开工 / 不做」见归档章
 > **[RoadmapFinished · M94](RoadmapFinished.md#m94--dialog-内置按钮观感与跨视图刷新通路advice-驱动批次2026-11-21-交付已交付部分)**。
+> **M95 · advice §50 / §54 / §55 / §56 建议落地批次（浮层继承底色 + 建窗居中校正 + TextArea 滚动 + view 登记前移）**（P2，
+> **2026-11-23** 立项，H61 当日交付；§55 / §56 / §50 为后续子项 H62+，随各节完成在本章追加，M95 整体关闭时再依维护规则第 4 条整章移入归档）：
+> **H61**（§54 建议 1–5）浮层宿主（`Dialog` / `Drawer` / `FloatLayout`）内容子树的**继承底色注入**——这三类宿主的子件
+> 不走主递归（不进 registry、不参与主布局引擎），而在各自 `build_content_children → emit_* → create_and_push` 里裸调
+> `create_widget`，那条链历史上从不碰 `apply_inherited_bg` ⇒ 继承链在浮层门口断开，表现为「灰底弹窗里每条 Label 压一条白底
+> 横条」（Label 兜底 `surface_color`=245 系浅色 255，面板兜底 `dialog_bg_color`=245，两个常量的差值就是那块白）。收口为共享出口
+> `widget_trait::overlay_content_bg_map(host)`（seed = `node_solid_bg(host).or(Some(ThemeDialogBg))`，再 `compute_inherited_bg_map`），
+> 与 ScrollView / Tab 内层同构：三宿主各持一份 `content_bg_map` 字段、在 `build_content_children` 重建时重算（置于 `is_empty`
+> 早退之前，重建后旧 id 随之失效）、在 `create_and_push` 建件后按 id 查表注入。新增 `BgSource::ThemeDialogBg` 变体（**传枚举变体
+> 而非烘死色值** ⇒ 运行期换主题 `set_theme_by_type` 仍跟得上），三处消费点同步：`label.rs` render 解析、`button.rs::erase_backdrop`
+> （与 `ThemeBackground` 同档可铺，不同于渐变断链的 `ThemeSurface`）、`check_box.rs::erase_bg_color`；`widget_factory::
+> button_inherited_bg_tests` 指纹新增 kind 3。**建议 4 点名的「第四条链」Popup 判为不适用**：`popup.rs` 只有 `content` 文本、
+> `create_overlay_entry` 自绘矩形 + 文本，`create_widget` 的 "Popup" 分支不建内容子件 ⇒ 无继承可注入（其面板兜底本就是
+> `dialog_bg_color`，`popup.rs:137`）；「`Popup { Label }` 写了不响」是另一处独立缺陷，另行登记不并入本节。边界如实登记：
+> 宿主内再套 `ScrollView` 时内层模板仍按 ScrollView 自身底色 seed（本批未打通跨宿主二次继承）。
+> 门禁：`cargo test -p huiyu-gui-core --lib content_label_receives_the_inherited_bg` ⇒ **3 passed / 0 failed**（dialog /
+> drawer / float_layout 各一条，四档断言钉死：宿主显式纯色→`Explicit`、宿主无底→kind 3 `ThemeDialogBg`、嵌套白底 VLayout→
+> 取最近白色、Label 自带底色→`None` 不被注入覆盖）；`cargo test -p huiyu-gui-core --lib` ⇒ **1138 passed / 0 failed / 4 ignored**
+> （M94 基线 1135 ⇒ **+3**，与本批新增判据逐条对上）；`cargo check --workspace --all-targets` ⇒ 9 crate 全 exit 0、**无新增告警**。
+> 文档同步：`documents/label.md`（属性表 `background-color` 默认值列改为「沿父链继承的底色，最终兜底 `theme.surface_color`（不是透明）」
+> + warning 段「无背景」错误措辞订正为「背景解析成透明」+ 新增「默认底色与继承链（M95·H61，advice §54）」整节，含三级兜底 /
+> 四类建件路径（主递归 · ScrollView+Tab · 三条浮层宿主链 · Popup 不参与）/ 两种不进继承情形（渐变图片断链、全透明穿透）/ 枚举变体不烘死）。
+> **H62**（§55 建议 1/2/3/5/6/7/8）`display-mode: centered` 的**建窗后校正**——旧算式在建窗前按「客户区尺寸 + 整屏居中」
+> 推算落位（标题栏没算、任务栏没扣，1480×860 需求在 3072×1920 + 80px 任务栏主屏上偏右下 `(+13,+35.5)`）。现抽出纯函数
+> `handler.rs::centered_origin(work, outer_w, outer_h)`：① 入参取**外框**尺寸（调用方给 `outer_size()`，标题栏那一圈已在内）；
+> ② 基准取**工作区**（Windows 走 `win_client::work_area_at` 的 `rcWork`，已扣任务栏）；③ **双向夹取**（左上不越 `work` 原点、
+> 右下不越 `work` 边界，旧算式只有 `.max(0)` 管左上半边 ⇒ `min` 补齐右下）。`correct_centered_placement` 在**置可见前**施加
+> （两条路径此前都已 `with_visible(false)` 建窗、末尾才 `set_visible(true)` ⇒ 无需新增生命周期阶段，无闪烁），工作区来源优先
+> 光标所在显示器的 per-monitor 工作区（`win_client::cursor_screen_pos` + `work_area_at`）、取不到回落 `current_monitor` 整屏；
+> 首窗（`create_window` 路径）与动态建窗（`CreateWindowForView` 路径）**共用此函数**（此前两份逐字相同算式改一处漏一处），
+> `centered` 与显式 `x/y` 同时声明时 **centered 优先**。外框读到 0（极端未映射态）不动，维持系统落位（零回归）。
+> 门禁：`cargo test -p huiyu-gui-platform-desktop --lib` ⇒ **1 passed / 0 failed**（`centered_origin_uses_outer_size_and_work_area`
+> 钉的是**换算**本身而非「进了 centered 分支」这一结论：扣任务栏工作区 `3072×1840` 下外框 `2986×1791` → `(43,24)`、
+> 整屏 `3072×1920` 下 → `(56,100)`、窗口大于工作区退化左上、负坐标多显示器、边界不越界各一档）。**边界如实登记**：
+> 非 Windows / 取不到光标显示器时回落 `current_monitor` 整屏近似**不扣任务栏**；建议 2 原要的「模态窗关联**父窗**所在显示器」
+> 以「**光标所在**显示器」等价达成（发起模态那一刻光标即在父窗上）。文档见 `documents/container.md` centered 小节。
+> **H63**（§56 建议 1–4）`TextArea` 滚动的**公开运行期入口**与 `scroll-on-set`——缺口是「程序化改文本后拿不到 `render` 上下文，
+> 无法把非自发的文本变更（点诊断项追加一行）滚到可见处」。新增无 `render` 的 `scroll_to_end()`（写越界定值 `1e7` 交每帧
+> `widget_trait` 的 `scroll_y.clamp(0.0, max_scroll)` 落真正底部；不取 `f32::MAX` 防滚动条几何 `inf`；同步 `auto_scroll_cursor`
+> + 取消旧动画防下一帧聚焦分支拉回）与 `scroll_to_cursor()`（无 `render` 时光标可视行取自渲染缓存 `cached_layout`，未渲染回退
+> **逻辑行**近似，钳位用 `max_scroll_cache`）。同形态四件各补两个对称入口：`Code`（`scroll_to_end`=`max_scroll()`、
+> `scroll_to_cursor`=`reveal_cursor()`）、`Input`（**横向**，走 `dnd_char_x` 缓存）、`RichEditor`（`dnd_positions` 缓存还原内容 y）。
+> `scroll-on-set` DSL（**仅 TextArea**）：`keep`（缺省，视图原地不动、零回归）/ `end`（写完滚到底）/ `caret`（写完滚到光标），
+> `set_text` 末尾按值 consult；五处同步 ①`scroll_on_set` 字段（`#[bind(skip)]`）②`widget_trait.rs` TextArea 工厂臂 `get_attr_string`
+> ③`catalog.rs` TextArea 行加 `scroll-on-set` ④`documents/textarea.md`（属性表 + 运行期方法表 + 滚到底两种写法 tip）。
+> 门禁：`cargo test -p huiyu-gui-core --lib textarea::tests` ⇒ **11 passed / 0 failed**（新增 4 条无渲染判据：keep 未聚焦不动、
+> `scroll_to_end` 落底不越 `max`、`scroll_to_cursor` 按缓存行跟随、`scroll-on-set` 驱动 set_text 后视图）；四件方法随 workspace check 编译通过。
+> **边界如实登记**：`scroll_to_cursor` 软换行长行未渲染时按逻辑行近似会有偏差；`RichEditor` 聚焦时 `scroll_to_end` 会被随后的
+> `update_scroll` 光标跟随覆盖（属预期）。回退条件（advice §56）已满足：业务可将 `scroll_diag_to_end` 换成 `|ta| ta.scroll_to_end()`。
+> **H64**（§50 建议 3）`open_modal_view` **入口同步早退**——改造前未登记视图会把 `None` 透传：`request_open` 先记一条模态意图
+> （父窗被挡却永等不到子窗关闭）、再投 `NavigateToView` → `navigate_to_view` 深处返回 `None` ⇒ 悬挂归属 + 深处静默。现将
+> `open_modal_view_from` 体抽成无 `&self` 的 `open_modal_view_from_impl`（方法体只用关联函数、不碰实例字段 ⇒ 无头可测），入口
+> 先 `is_view_registered` 判定，未登记即点名 `warn_unregistered_open_modal`（复用 `UNREGISTERED_VIEW_WARNED` 去重表、独立
+> `modal\u{1}` 命名空间免与导航侧互相吞没）并**直接返回**（不 `request_open`、不投递导航）。**门禁**：新增
+> `open_modal_view_unregistered_does_not_dangle_pending`（未登记目标入口早退后 `modal::has_pending` 为假、`active_count` 为 0）；
+> `cargo test -p huiyu-gui-core --lib` ⇒ **1143 passed / 0 failed / 4 ignored**；`cargo check --workspace --all-targets` ⇒ 9 crate 全 exit 0、**无新增告警**。
+> **本批未开工**：§50 **建议 2**（`#[view]` 登记 ctor 前移，或缺 `#[view_impl]` 时 `compile_error!`）**判为不动宏、如实登记为未做**——
+> `impl View`（含 `get_field_any` / collection 指纹 / diff / len 全部绑定臂）与 `register_block`（`|| Box::new(Struct::default())` 需
+> `Struct: View` 方能强转 `Box<dyn View>`）**都由 `#[view_impl]` 生成**，「登记 ctor 前移到 `#[view]」在逻辑上必须连 `impl View` 一起搬，
+> 是波及全仓 21 个业务视图、本仓无法验证下游的重型宏改造；`compile_error!` 变体又受 proc-macro 同 crate 展开顺序不保证 + 误伤合法
+> 「只 `#[view]`、从不导航」写法双重风险。建议 1（运行期点名 `warn!`，M91·H50）+ 建议 3（入口同步早退，本批）已从导航点与发起点
+> **两头**闭合该缺口的可观测面，收益不再依赖宏改造 ⇒ 维持「不动宏」定案。
+> **M96 · advice §44 / §45 / §47 / §48 建议落地批次（Tree 行事件路由冒泡 + 内容基线 getter + 搜索面/默认重放 + wrap_content 绑定文本真测）**（P2，
+> **2026-11-24** 立项并同日交付四条：H65 · H66 · H67 · H68；§44 建议 1 与 §47 建议 1 已随历批交付，本批只销未做的四条，整节迁至 advice-finished.md，§53 留开放）：
+> **H65**（§48 建议 2）Tree / Table **行级 `@click` 与行内子件 `@click` 互不抢占（两者都跑 · 冒泡）**——旧写法在三处派发点（widget_trait 顶层
+> Tree/Table、scrollview 内层 Tree/Table、splitter 面板内 Tree）各 push 两条 Click 事件（行事件 value=None、子件事件 value=handler），同一 widget_id
+> 同一 `EventType::Click`；而 `WidgetFactory::callback_route` 先按 `(widget_id, event_type)` 查路由表、命中即返回、**不看 value** ⇒ 写了行级 `@click` 后
+> 子件事件也命中行级 handler，子件 handler 永不被用。收口为 `Event` 新增 `pub child_handler: Option<String>` + `with_child_handler` builder（默认 `None` ⇒
+> 其余事件逐字不变），`callback_route` 抽出纯函数 `resolve_handler_name(child, routed, value)`：child ⇒ routed ⇒ value 三档优先级；三处派发点的
+> **子件事件**各补一行 `.with_child_handler(handler.clone())`（保留 `.with_value(handler)` 与行事件 push ⇒ 行事件不设 child_handler、路由表命中行级 handler；
+> 子件事件靠 child_handler 命中子件 handler ⇒ 两条都派发 = 冒泡）。**零回归护栏**：child_handler 仅 Tree/Table 子件设，其余事件恒 None ⇒ callback_route
+> ②③ 与改造前逐字一致；未写行级 `@click` 时行事件路由 miss、value=None 不发，子件事件 child_handler 命中 ⇒ 与旧 value 兜底同结果。
+> 门禁：`callback_route_child_tests` 模子 4 条（child 压过 routed 与 value / child 空回落到 routed / child+routed 皆空回落到 value / 三者全空 None），
+> 无头不依赖真实 ViewRef/VIEW_REGISTRY。文档 `documents/tree.md` 属性表 tip 段与「行事件与子件事件同时触发（M96·H65）」小节。
+> **H66**（§48 建议 3）`Tree::content_start_x() -> f32` **公开 getter**——业务自建表头对齐内容列时只能猜 depth-0 基线（`x + 20 + if checkable { 20 } else { 0 }`），
+> 而 `get_clicked_child` 里同一表达式是私有硬编码，两套口径早晚漂移。新增 `pub fn content_start_x(&self) -> f32`（**与命中测试同源**：把 `get_clicked_child`
+> depth-0 档的基线表达式改调本 getter，避免两份词表）；私有 `base_content_x` 承担内部复用。节点图标 22px 与模板 Label `x+10` 内缩**属数据/模板相关**，
+> 不并入本 getter，`documents/tree.md` 里说明业务侧「Label `x+10` 内缩 + Image/`{{icon}}` 22px 步进」的对齐推导。门禁：`tree_content_start_x_matches_hit_baseline`
+> （x=12 非 0 暴露「getter 抹平 self.x」这一潜在回归：默认 `content_start_x()==32`、`set_checkable(true) ⇒ 52`、`set_checkable(false)` 回落到 32）。
+> 文档 `documents/tree.md` 新增「## 自建表头如何与内容列对齐（M96·H66）」整节 + 语义表 + tip。
+> **H67**（§48 建议 4）`search-fields` + `reapply-defaults` **两条 Tree 属性**——① `search-fields: "name,org_code"`（逗号切分、trim、跳空）把 rebuild_filter 的
+> `self_match` 从「只看 display_value + key」拓展到「按声明字段 `get_value(f).contains(needle)`」；空清单 ⇒ 逐字等于改造前（零回归）。结构体新增
+> `pub search_fields: Vec<String>`、`new()` 置空、`set_attr("search-fields", ...)` 走 `parse_key_list` 并 `rebuild_filter`。② `reapply-defaults: true` 把 `set_data`
+> 的 `apply_defaults(false)` 提升为 `apply_defaults(self.reapply_defaults)` ⇒ 每次数据刷新强制重放 `default-expand-*` / `default-selected` / `default-checked`；
+> 默认 `false` 保持既有「应用一次即冻结」语义（现有回归 `defaults_apply_once_and_survive_data_refresh` 不打折）。五处同步：结构体字段 + set_attr 两臂
+> + widget_trait Tree 工厂臂两条字面量消费（catalog 门禁③）+ catalog.rs L159 pair("Tree") 属性表两条 + L359 Bool truthy 名单一条（search-fields 是逗号串、不进 Bool）
+> + documents/tree.md。门禁：`search_fields_match_hits_declared_field`（SearchNode 携带 `org_code` 字段；声明 ⇒ 只该行命中，未声明 ⇒ 零回归命中 0）、
+> `reapply_defaults_off_keeps_once_semantics`（默认 false，折叠后二次 set_data 保持折叠）、`reapply_defaults_true_reapplies_on_data_refresh`（开关开启 ⇒ 二次 set_data 重新铺开）。
+> **H68**（§45 建议 3 · **完整解**）`wrap_content` **绑定文本走解析后字符串测量**——旧写法（M91·H48 短期档）把「Label/Button × `text: {{x}}` × `width: wrap_content`」
+> 落 100/80 常量兜底并 `warn_bound_wrap_once` 点名；根因是布局层只读 DSL 树的纯函数、拿不到运行期字符串。收口为**接入既有布局绑定通道**（与 `hidden` / `width`
+> 绑定同源）：新增判据 `WidgetFactory::is_wrap_bound_text_candidate(attr_name, component) -> bool`（四条同时成立：`attr=="text"` ∧ `text` 值为绑定形态
+> Interpolation/Expression/Template ∧ `tag ∈ {Label, Button}` ∧ `width == WrapContent`）；**三处登记点**（主递归 / register_scrollview_inner_bindings /
+> register_dialog_inner_bindings）各三档（Interpolation / Expression / Template）在 else 分支额外调 `push_layout_binding(text 表达式)`（**保留** 原 attr_bindings
+> 登记不互斥，运行期文本显示不回退）；`parse_layout_value` 对 `text` / `title` **强制** 返回 `AttrValue::String(v.to_string())`（防数字串/布尔串被拆成 Number/Bool
+> 落错测量臂）；`warn_bound_wrap_once` 降级：新增 `is_layout_channel_wrap_text_candidate`（dimension=="width" ∧ tag ∈ {Label, Button} ∧ is_bound_text_declared）
+> 判据，候选集合内**直接 return 不告警**，只对未接入通道的形态（非 Label·Button / 非 wrap 轴）仍发。文档 `documents/container.md` 「wrap_content 遇到绑定文本」小节
+> 改写为「M91·H48 短期档 → M96·H68 完整解」，含判据表（三维度：attr/tag/width）+ 值形态表（4 档 String 语义）+ 未接边界 + 两条代价 ⚠ 注。
+> **风险登记**（如实、不阻塞归档）：① 命中判据的每个 `text` 变化都触发 `apply_layout_bindings` 的**整树重排 + 重建**（原只 `set_widget_attr`）；门控集合
+> 极窄（四条同时成立），业务原本显式定宽 / `weight` 的卡头不受波及，但同屏大量 `wrap_content` 绑定 Label 的极端场景应改定宽或 `max-width` 兜住；
+> ② 首帧 locate 时 `text` 仍是未解析 Interpolation/Expression ⇒ 初值仍兜底，首轮 `sync_view_data` 或任一回调后重排才量准（与 `hidden` / `width` 绑定同节奏，
+> 非本批新引入的退化）；③ 真机测量观感（卡头 Label 随字符串变宽/换行）留作业务侧复拍腿，归集 [M90 · 真机测评](#m90--真机测评桌面--跨端取证归集p1-2026-11-20-立项桌面腿首轮已销项)。
+> 门禁：`wrap_bound_text_candidate_tests` 模子 8 条（三档候选形态：Interpolation/Expression/Template；四档非候选零回归：字面 text、定宽、非 Label·Button tag、
+> 非 text attr；`parse_layout_value_text_stays_string` 钉 text/title 保 String、width 仍保 Number）+ `locate.rs::substitute_text_bakes_string_and_measures`（值一旦进树
+> 即真测：手工烘 `AttrValue::String` 长串 ⇒ `calculate_content_size_with_context` 随字符数增长且 > 100 兜底 + 定宽零回归对照）+ 保留 M91·H48 兜底金标
+> `bound_text_wrap_content_falls_back_and_is_recognized` 头注就地补注「M96·H68 起候选集合走真测、本条只钉非候选集合的兜底数值不变」。
+> **本批全量门禁**：`cargo check --workspace --all-targets` ⇒ 9 crate 全 exit 0、仅 `has_pending` 一处 pre-existing dead_code 告警（与 M95·H64 同条，非本批新增）；
+> `cargo test -p huiyu-gui-core --lib` ⇒ **1159 passed / 0 failed / 4 ignored**（M95 基线 1143 ⇒ **+16**，与本批新增判据 H65 4 条 + H66 1 条 + H67 3 条 + H68 8 条对上）；
+> `cargo test -p huiyu-gui-ui --lib` ⇒ **136 passed / 0 failed**（含 `substitute_text_bakes_string_and_measures` 与本批唯一新增 ui 侧金标）；
+> `cargo test -p huiyu-gui-core --lib tree::` ⇒ **39 passed / 0 failed**；`cargo test -p huiyu-gui-core --lib catalog::` ⇒ **20 passed / 0 failed**；
+> `cargo test -p huiyu-gui-core --lib callback_route` ⇒ **4 passed / 0 failed**。
+> **advice 迁移**：§44 / §45 / §47 / §48 四节整节迁至 `E:\code\rust_workspace\ecg-mis\advice-finished.md`（§44 建议 1 闭环 / 2·3 判不做 ⇒ 仅剩业务回退腿；
+> §45 建议 1·2 闭环 / 建议 3 本批闭环；§47 建议 1 闭环 / 建议 2 判取舍 ⇒ 真机腿登记；§48 建议 1·2·3·4 全部有定论）；§53 落点在另一仓 huiyu-db-mapper、
+> 不在本仓实现、维持 advice.md 开放。
 > **M27 · Loader 动态装载与按需实例化**（P0，**2026-11-20** 点名「实现 loader」并**同日交付** L1-L5 +
 > 五处同步 ①②③④⑤）：新增非可视化中转件 `Loader`（`huiyu-gui-core/src/component/widget/loader.rs`），
 > 运行期按 `active`（字面或 `{{}}`）装载/卸载一段 `.ui` 片段 —— 装载走 `parse_layout_cached` +
@@ -1083,6 +1196,10 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > ⇒ **归集总数不因销项而减**：累计仍 **23**、桌面腿在册仍 **13**（M92 那条只**按余面收窄**、不销），
 > 「依赖未开工」小节在册 1 → **0**，「取证工具链缺口」整条仍 `[ ]`（见本节末）；
 > **2026-11-21 随 M94 交付再新增一条**（本批五条无头判据的观感合记为一条）⇒ 桌面腿 13 → **14**、累计 **24**。
+> **2026-11-22 桌面腿第九批（M92 收尾）销 1**：M92 观感项的 ① H53 与 ② H52 一并取证全绿（**35 passed / 0 failed**，fix5）
+> ⇒ **归集总数不因销项而减**：累计仍 **24**、桌面腿在册 **14 → 13**（M92 那条整体转 `[x]`、正文就地保留以便追溯三档口径）；
+> 取证脚本 `scripts/verify_m92_visual.ps1` 本轮修三处 PowerShell 大小写陷阱（详见 [review.md § D](../../review.md)）；
+> 本小节顶层 `- [~]` 现逐行实数 **9**（跨端与硬件腿 6、工具链缺口 1、M94 观感 1、另 1 项属其他未列小节 ⇒ 与上面「桌面腿 13」的口径不同，后者含跨端与工具链）。
 
 ### 桌面腿（Windows 22H2 · 200% DPI 本机可取证，逐条销项）
 
@@ -1200,7 +1317,11 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   本条只补**帧时读数**）。
   —— 出处：M27 章「验收判据」（2026-11-20 随 M27 交付新增）
 
-- [~] **M92 三条交付的桌面观感（advice §46 / §48 / §49）**：本批三条全部只有无头判据，需一次桌面腿走查补齐观感——
+- ~~**M92 三条交付的桌面观感（advice §46 / §48 / §49）**~~ ⇒ **三档 ①②③ 全销，本条整体 `[x]`**
+  （③ 由第八批 M93·H51 现场销项，① H53 与 ② H52 由第九批一次性 35/0 全绿，读数正文与 PS 陷阱修复实录 →
+  [RoadmapFinished · M90 桌面腿第九批](RoadmapFinished.md) · 本轮现场凭据 `target/m92v/leg/{report.txt, readings.txt, evidence.log, H52-tree-after-clicks.png, H53-*.png}`）。
+  下面正文逐字保留（维护规则第 4 条「销项时不得改写历史措辞」），仅供追溯三档口径：
+  本批三条全部只有无头判据，需一次桌面腿走查补齐观感——
   ① **H53 `selected-row` 首屏底色**：进 `ui/ac/table` 页（演示表 DSL id = `ac_selected_table`），未点任何行时
   第 2 行（`selected-row: 1`）就应带 `:clicked` 声明的底色，且点别行后原行退色（金标
   `initial_selection_lights_up_the_row_without_any_click` 是 `cfg(tiny-skia)` 逐像素取样，非实机帧）；
@@ -1228,6 +1349,20 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   对照，金标是 `cfg(tiny-skia)` 离屏取样、非实机帧）；② H52 Tree 行模板 `Image` 胶囊切图与「查看」按钮
   **右缘**热区（需 `ui/ac/list_tree` 页现场，本轮无读数）。
   读数正文 → [RoadmapFinished · M90 桌面腿第八批](RoadmapFinished.md#m90--真机测评桌面腿第八批销项m93-对照页与-m92h51-现场2026-11-21)。
+  **2026-11-22 桌面腿第九批（M92 收尾）：上面 ① ② 两档全绿销项 ⇒ 本条整体 `[x]`**。① H53 首屏选中底色现场：
+  未点任何行时 `#ecf5ff` band 恰好落在 Table 自报的 y(row1)=519.0（delta=0.0），其它 5 行零染色；点行 3 后原行退色至
+  (255,255,255)，点击后与首屏 band **逐字节相同**（一条渲染分支）；imperative 入口 `set_selected_row(2)` 与 `clear_selected_row()`
+  各自到位。② H52 Tree 行模板 Image 与右缘热区现场：三行节点各画一枚 42px index chip 且随深度步进 20px；row0 224x80 源在
+  56x20 槽内 Contain 精确等比（ink 56.0x20.0），row1 256x256 源在同槽内**不拉伸**（ink 18.5x15.0 aspect=1.23），badge
+  为空的那行零占位（ink px=[0] 阈值 20）；点画面上「查看」按钮**右缘**（修复前热区左移 22px）触发子件 handler 得
+  echoes=[2,2]（2 = 行事件 + 子件事件），点 id 标签位（按钮画面外）得 echoes=1（仅行事件）⇒ **热区不再比画面左移**；
+  遗留子项「child A 折叠 → 展开的两叶进入栅格」按「band 允许少 1 + `[SV_CLICK_TREE]` 报的行索引必须 2→4」双条件通过
+  （band 少 1 是**选中行被 selected style 覆盖、跳出 (235,235,240) 扫描的固有脆弱**，framework 自报的行索引是唯一独立
+  交叉验证通道）。全程 `panicked lines = 0 / ERROR lines = 0`。本批**未动 core**，只在 prelude 修了三处 PowerShell
+  大小写陷阱（`$script:K ↔ $k` / `$script:CW ↔ $cw` / `$script:CH ↔ $ch`），修复实录与 PITFALL 注释
+  → `scripts/verify_m92_visual.ps1:349-355, 783-798, 1385-1389`；跨会话引用另见 [review.md § D](../../review.md)。
+  ⚠ 上面「① ② 两档仍 `[~]`」一句与紧接的两条 `[~]` 描述系**第八批登记当时的实数**，本轮不改写原文；
+  以本段为准：M92 `[x]` 全条销项，桌面腿在册 14 → **13**、累计仍 **24**。
 
 - [~] **M94 五条交付的桌面观感（advice §51 / §52）**：本批五条全部只有无头判据，需一次桌面腿走查补齐观感——
   ① **H56 内置按钮文字是否真居中**：进 `ui/ac/all_components` 页（Dialog 块已声明 `confirm-text: 保存` /

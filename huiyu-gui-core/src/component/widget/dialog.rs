@@ -140,6 +140,12 @@ pub struct Dialog {
     pub cancel_color: Option<String>,
     /// 自定义内容子组件（在 Overlay 内渲染、事件下钻转发）
     pub content_children: Vec<DialogChild>,
+    /// M95·H61（advice §54）：内容子树的继承底色映射（`component.id → BgSource`）。
+    ///
+    /// 由 [`build_content_children`](Dialog::build_content_children) 每次重建时重算（seed = 面板自身底色，
+    /// 未声明时为主题浮层量），供 [`create_and_push`](Dialog::create_and_push) 逐项注入。与
+    /// ScrollView / Tab 内层同构 —— 以前这里是空的，所以弹窗里每条 Label 都退回 `surface_color`（白）。
+    pub content_bg_map: std::collections::HashMap<u64, crate::component::widget::label::BgSource>,
     /// 内容区绝对矩形 (x, y, w, h)，用于命中裁剪与重排
     pub content_rect: (f32, f32, f32, f32),
     /// Overlay 源 id（事件打标签用，= Dialog 的 component.id）
@@ -183,6 +189,7 @@ impl Dialog {
             confirm_color: None,
             cancel_color: None,
             content_children: Vec::new(),
+            content_bg_map: std::collections::HashMap::new(),
             content_rect: (0.0, 0.0, 0.0, 0.0),
             dialog_id: 0,
             focused_child: None,
@@ -725,6 +732,10 @@ impl Dialog {
         let children = &host.children;
         self.content_rect = (cx, cy, cw, ch);
         self.content_children.clear();
+        // M95·H61（advice §54）：宿主子件不走主递归，继承底色必须在本层重建时重算一次。
+        // 放在 `is_empty` 早退之前：重建后旧 id 必须随之失效，留旧表会比留空表更难查。
+        self.content_bg_map =
+            crate::component::widget::widget_trait::overlay_content_bg_map(host);
         if children.is_empty() {
             return;
         }
@@ -889,6 +900,10 @@ impl Dialog {
             children: Vec::new(),
         };
         if let Some(widget) = create_widget(c, &layout, 1.0) {
+            // M95·H61（advice §54）：主递归在 `widget_factory.rs` 建完件就调这个注入函数，
+            // 而浮层宿主的建件链不经过那里 ⇒ 继承链在弹窗门口断掉（弹窗里每条 Label 自带白底）。
+            // 与 ScrollView / Tab 内层同构：建件后按 id 查表注入，不要求宿主内嵌套递归再传上下文。
+            crate::component::widget::widget_trait::apply_inherited_bg(&widget, c, &self.content_bg_map);
             let click_handler = match c.attributes.get("@click") {
                 Some(AttrValue::String(s)) => Some(s.clone()),
                 _ => None,
@@ -1746,5 +1761,87 @@ mod tests {
         // 未识别项交公共兜底：width 仍能改几何
         Widget::set_attr(&mut d, "width", "320");
         assert_eq!(Widget::get_size(&d).0, 320.0, "几何兜底不得被本 override 遮蔽");
+    }
+
+    // ==================== M95·H61（advice §54）：浮层宿主必须真的注入继承底色 ====================
+
+    /// `BgSource` 只派生 `Clone, Copy`（无 `PartialEq`/`Debug`）⇒ 折成可比较元组。
+    /// kind 口径与 `widget_factory::button_inherited_bg_tests` 逐字一致（`3`=ThemeDialogBg）。
+    fn content_label_bg(dlg: &Dialog, id: u64) -> (i32, u8, u8, u8, u8) {
+        use crate::component::widget::label::{BgSource, Label};
+        let w = dlg.find_widget_by_id(id).expect("内容 Label 应已建件");
+        let g = w.lock().unwrap();
+        let l = g.as_any().downcast_ref::<Label>().expect("应为 Label");
+        match l.inherited_bg {
+            Some(BgSource::Explicit(c)) => (0, c.red, c.green, c.blue, c.alpha),
+            Some(BgSource::ThemeSurface) => (1, 0, 0, 0, 0),
+            Some(BgSource::ThemeBackground) => (2, 0, 0, 0, 0),
+            Some(BgSource::ThemeDialogBg) => (3, 0, 0, 0, 0),
+            None => (-1, 0, 0, 0, 0),
+        }
+    }
+
+    /// advice §54 建议 3 的原样形状：`Dialog { background-color: #f5f7fa } Label` 走**真实建件路径**
+    /// 后，那颗 Label 的继承字段必须是 Explicit(245,247,250)。
+    ///
+    /// 本缺口属「注入逻辑写了但从不被调用」：控件级单测（`label.rs`）只能证明「拿到值就会铺」，
+    /// 证不了「拿得到值」，所以必须跑完整 `build_content_children → emit_* → create_and_push`。
+    /// 框架在 M48·H8 给 CheckBox/Button 定的就是这条门禁（本缺口是同一形状的第二例）。
+    #[test]
+    fn content_label_receives_the_inherited_bg() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        fn label(id: u64) -> Component {
+            let mut c = Component::new("Label".to_string());
+            c.id = id;
+            c.attributes.insert("height".to_string(), px(20.0));
+            c
+        }
+        fn solid(v: &str) -> AttrValue {
+            AttrValue::Color(v.to_string())
+        }
+
+        // ① 宿主显式纯色 ⇒ seed 取宿主自身底色，子件拿到那个字面色
+        let mut host = Component::new("Dialog".to_string());
+        host.attributes.insert("background-color".to_string(), solid("#f5f7fa"));
+        host.children.push(label(801));
+        let mut d = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d.build_content_children(&host, 20.0, 46.0, 360.0, 200.0);
+        assert_eq!(
+            content_label_bg(&d, 801),
+            (0, 0xf5, 0xf7, 0xfa, 255),
+            "灰底弹窗里的 Label 必须继承到宿主底色，而不是停在 None（None ⇒ 退回白底）"
+        );
+
+        // ② 宿主未声明底色 ⇒ 落 ThemeDialogBg，即面板本体那笔 `unwrap_or(dialog_bg_color)`。
+        // 钉住「传枚举变体而不是烘死色值」（建议 2）⇒ 运行期换主题仍跟得上。
+        let mut bare = Component::new("Dialog".to_string());
+        bare.children.push(label(802));
+        let mut d2 = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d2.build_content_children(&bare, 20.0, 46.0, 360.0, 200.0);
+        assert_eq!(content_label_bg(&d2, 802), (3, 0, 0, 0, 0), "无底弹窗里的 Label 应按主题浮层底色播种");
+
+        // ③ 嵌套一层自带底色的容器 ⇒ 最近祖先优先，seed 不得反过来覆盖子容器纯色
+        let mut bar = Component::new("VLayout".to_string());
+        bar.id = 803;
+        bar.attributes.insert("background-color".to_string(), solid("#ffffff"));
+        bar.children.push(label(804));
+        let mut nested = Component::new("Dialog".to_string());
+        nested.attributes.insert("background-color".to_string(), solid("#f5f7fa"));
+        nested.children.push(bar);
+        let mut d3 = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d3.build_content_children(&nested, 20.0, 46.0, 360.0, 200.0);
+        assert_eq!(content_label_bg(&d3, 804), (0, 255, 255, 255, 255), "白底条里的 Label 应取最近的白色而不是弹窗灰");
+
+        // ④ 零回归：Label 自己声明了底色时不得被注入改写（三级兜底第一级仍最优先）
+        let mut own = label(805);
+        own.attributes.insert("background-color".to_string(), solid("#ff0000"));
+        let mut explicit = Component::new("Dialog".to_string());
+        explicit.attributes.insert("background-color".to_string(), solid("#f5f7fa"));
+        explicit.children.push(own);
+        let mut d4 = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d4.build_content_children(&explicit, 20.0, 46.0, 360.0, 200.0);
+        assert_eq!(content_label_bg(&d4, 805), (-1, 0, 0, 0, 0), "显式底色的 Label 不该被注入覆盖（保持 None 即可）");
     }
 }

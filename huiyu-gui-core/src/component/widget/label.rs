@@ -59,6 +59,14 @@ pub enum BgSource {
     ThemeSurface,
     /// 动态读取主题 background 色兜底
     ThemeBackground,
+    /// 动态读取主题「浮层面板」底色兜底（`theme.dialog_bg_color`）。
+    ///
+    /// M95·H61（advice §54）：`Dialog` / `Drawer` / `FloatLayout` 这类浮层宿主未声明
+    /// `background-color` 时，面板本体走的是 `unwrap_or(theme.dialog_bg_color)`；而其内容子件
+    /// 拿不到继承源时退回的是 `surface_color`（浅色主题=白）。这两个常量的差值就是屏幕上
+    /// 「灰底弹窗里每条 Label 压一块白底」的来源。注入时以本变体播种（枚举而非烘死色值，
+    /// 故运行期换主题仍跟得上），与建议 2 的口径一致。
+    ThemeDialogBg,
 }
 
 /// 文本标签结构体
@@ -299,6 +307,8 @@ impl Label {
                 Some(BgSource::Explicit(c)) => Some(ColorStyle::Color(c)),
                 Some(BgSource::ThemeBackground) => Some(ColorStyle::Color(_theme.background_color)),
                 Some(BgSource::ThemeSurface) => Some(ColorStyle::Color(_theme.surface_color)),
+                // 浮层宿主注入的面板底色来源：动态读主题量，与宿主本体那笔填充同源（advice §54）
+                Some(BgSource::ThemeDialogBg) => Some(ColorStyle::Color(_theme.dialog_bg_color)),
                 None => None,
             };
             // 底色 ColorStyle：显式 background-color > 继承纯色。显式若为渐变则原样透传

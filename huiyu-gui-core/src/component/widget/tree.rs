@@ -722,12 +722,20 @@ pub struct Tree {
     pub default_checked_keys: Vec<String>,
     /// 默认值是否已应用：只在数据首次到达时应用一次，之后的数据刷新不覆盖用户交互
     defaults_applied: bool,
+    /// advice §48（H67）：`reapply-defaults` 开关。默认 `false` —— 保持「默认值只应用一次」既有语义
+    /// （反复推送同一份数据不会把用户手动折叠过的分支又弹开）；置 `true` 后每次 `set_data`
+    /// 都强制重放 `default-expand-*` / `default-selected` / `default-checked`。
+    pub reapply_defaults: bool,
 
     /// 是否可搜索（由 DSL `searchable` 属性驱动）：为 true 时才允许按关键词过滤节点；
     /// 为 false 时即使设置了 `search_keyword` 也不生效（始终显示全部节点）。
     pub searchable: bool,
     /// 当前搜索关键词（原始文本，匹配时按大小写不敏感子串比较）；为空表示不过滤。
     search_keyword: String,
+    /// advice §48（H67）：参与搜索匹配的额外字段名列表（DSL `search-fields: "name,org_code"`）。
+    /// 空表 ⇒ 只按 `display_value` + `key` 匹配（逐字等于改造前）；非空 ⇒ 额外对每个字段调
+    /// [`TreeItemData::get_value`] 取字符串参与子串匹配。
+    pub search_fields: Vec<String>,
     /// 过滤生效时「可见」节点的路径集合：包含匹配节点本身及其全部祖先节点。
     /// 非过滤态（未启用搜索或关键词为空）此集合为空，遍历时按“全部可见”处理。
     filter_visible: HashSet<Vec<usize>>,
@@ -802,8 +810,10 @@ impl Tree {
             default_selected: None,
             default_checked_keys: Vec::new(),
             defaults_applied: false,
+            reapply_defaults: false,
             searchable: false,
             search_keyword: String::new(),
+            search_fields: Vec::new(),
             filter_visible: HashSet::new(),
             filter_expand: HashSet::new(),
             scroll_offset: 0.0,
@@ -835,7 +845,9 @@ impl Tree {
             .collect();
         // 数据更换后旧路径集合失效，按当前关键词重建过滤集。
         self.rebuild_filter();
-        self.apply_defaults(false);
+        // advice §48（H67）：`reapply-defaults` 开 ⇒ 每次数据重建都重放默认值（force）；
+        // 关（默认）⇒ 维持「首次到达应用一次」，既有回归 `defaults_apply_once_and_survive_data_refresh` 逐字不变。
+        self.apply_defaults(self.reapply_defaults);
     }
 
     /// 清空所有数据
@@ -1015,19 +1027,28 @@ impl Tree {
         }
         let needle = self.search_keyword.to_lowercase();
         // 深度优先：返回该子树（含自身）是否存在匹配；沿途登记可见与强制展开路径。
+        // advice §48（H67）：额外把 `search_fields` 声明的字段纳入匹配（空表⇒只看 display_value+key）。
         fn walk(
             node: &InternalTreeNode,
             path: &mut Vec<usize>,
             needle: &str,
+            search_fields: &[String],
             visible: &mut HashSet<Vec<usize>>,
             expand: &mut HashSet<Vec<usize>>,
         ) -> bool {
-            let self_match = node.data.display_value().to_lowercase().contains(needle)
+            let mut self_match = node.data.display_value().to_lowercase().contains(needle)
                 || node.data.key().to_lowercase().contains(needle);
+            if !search_fields.is_empty() {
+                self_match |= search_fields.iter().any(|f| {
+                    node.data
+                        .get_value(f)
+                        .map_or(false, |v| v.to_lowercase().contains(needle))
+                });
+            }
             let mut descendant_match = false;
             for (i, child) in node.children.iter().enumerate() {
                 path.push(i);
-                if walk(child, path, needle, visible, expand) {
+                if walk(child, path, needle, search_fields, visible, expand) {
                     descendant_match = true;
                 }
                 path.pop();
@@ -1044,7 +1065,7 @@ impl Tree {
         }
         for (i, root) in self.roots.iter().enumerate() {
             let mut path = vec![i];
-            walk(root, &mut path, &needle, &mut self.filter_visible, &mut self.filter_expand);
+            walk(root, &mut path, &needle, &self.search_fields, &mut self.filter_visible, &mut self.filter_expand);
         }
     }
 
@@ -1716,6 +1737,13 @@ impl Tree {
     pub fn set_default_checked(&mut self, spec: &str) {
         self.default_checked_keys = Tree::parse_key_list(spec);
         self.apply_defaults(true);
+    }
+
+    /// advice §48（H67）：设置参与搜索匹配的额外字段名列表（`"name,org_code"`）并当场重建过滤集。
+    /// 空串 ⇒ 退回「只看 display_value + key」的旧口径。
+    pub fn set_search_fields(&mut self, spec: &str) {
+        self.search_fields = Tree::parse_key_list(spec);
+        self.rebuild_filter();
     }
 
     // ========== 可见行计算 ==========
@@ -2646,6 +2674,21 @@ impl Tree {
         Some(TreeClickInfo { row_index, path, key, child_handler })
     }
 
+    /// advice §48（M96·H66）：depth-0 行内容的起始 x（恒预留的 20px 箭头列 + `checkable` 时的 20px 复选框列）。
+    ///
+    /// 与 [`Tree::base_content_x`] 同源（命中侧也走它），供业务在 `Tree` 外自建表头时把列头与第一列数据对齐，
+    /// 免去手算 20+10。注意：行模板内第一个 `Label` 还有 `x+10` 的内缩、且数据带非空 `icon` 时会自动右移
+    /// 22px——那两项都随模板/数据变化，不属本值；业务若要让表头与模板文字严格齐平，需再自加这两项中适用者。
+    pub fn content_start_x(&self) -> f32 {
+        self.base_content_x()
+    }
+
+    /// depth-0 内容起点基线：命中/公开查询的唯一算式（箭头列 20 + 可选复选框列 20）。
+    #[inline]
+    fn base_content_x(&self) -> f32 {
+        self.x + 20.0 + if self.checkable { 20.0 } else { 0.0 }
+    }
+
     /// 检测是否点击了模板中的子组件（如带 @click 的 Button）
     /// 返回 (@click handler name)
     pub fn get_clicked_child(&self, mx: f32, my: f32, row_index: usize) -> Option<String> {
@@ -2660,8 +2703,7 @@ impl Tree {
         // depth 与渲染 / 其余命中路径一致：根节点 path=[i]（len=1）对应渲染 depth=0，故取 len-1。
         // 此前用 path.len() 会把行内容（如 @click 按钮）命中区整体右移一个 indent_width。
         let depth = path.len().saturating_sub(1);
-        let checkbox_offset = if self.checkable { 20.0 } else { 0.0 };
-        let mut content_start_x = self.x + (depth as f32) * self.indent_width + 20.0 + checkbox_offset;
+        let mut content_start_x = self.base_content_x() + (depth as f32) * self.indent_width;
         // M92·H52 余项：渲染侧在内容起始处还会自动画一枚 16px 节点图标（数据带非空 `icon` 且位图能解码时，
         // 见 `render_item_with_template` 的 `icon_offset`）并把模板整体右移 `16 + 6`。命中侧此前漏了这一段
         // ⇒ 带 icon 的节点行里，模板子件的 `@click` 热区比画面上的按钮**左移 22px**（点按钮右侧没反应、
@@ -3189,6 +3231,9 @@ impl Widget for Tree {
             "default-expanded" => self.set_default_expanded(value),
             "default-selected" => self.set_default_selected(value),
             "default-checked" => self.set_default_checked(value),
+            // advice §48（H67）：搜索参与字段（逗号串）/ 默认值重放开关（布尔）。
+            "search-fields" => self.set_search_fields(value),
+            "reapply-defaults" => self.reapply_defaults = parse_flag(value),
             _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
         }
     }
@@ -4153,6 +4198,110 @@ mod tests {
         // 未识别属性回落到公共几何兜底
         tree.set_attr("width", "260");
         assert_eq!(tree.width, 260.0);
+    }
+
+    // ======================== advice §48·H66/H67 ========================
+
+    /// advice §48（H66）：`content_start_x` 与命中侧 depth-0 基线同源。
+    /// 默认（不可勾选）⇒ x+20；`set_checkable(true)` ⇒ x+40（额外留 20px 复选框列）。
+    #[test]
+    fn tree_content_start_x_matches_hit_baseline() {
+        // x = 12 非 0，能暴露「getter 把 x 抹平为一律 20」这类回归
+        let mut tree = Tree::new(12.0, 0.0, 200.0, 600.0);
+        assert_eq!(tree.content_start_x(), 12.0 + 20.0, "不可勾选时 depth-0 内容起点 = x + 20");
+        tree.set_checkable(true);
+        assert_eq!(tree.content_start_x(), 12.0 + 40.0, "勾选列占额外 20px ⇒ 内容起点再右移一档");
+        tree.set_checkable(false);
+        assert_eq!(tree.content_start_x(), 12.0 + 20.0, "回到未勾选时基线应逐字还原");
+    }
+
+    /// advice §48（H67）：搜索额外字段 `search-fields`。行内仅靠声明字段命中的节点，
+    /// 声明该字段 ⇒ 可见；未声明 ⇒ 不可见（对照零回归：空表只看 display_value + key）。
+    #[test]
+    fn search_fields_match_hits_declared_field() {
+        // 「仅靠 org_code 命中」的行：display_value = 人名、key = id，都不包含 needle
+        let rows = vec![
+            SearchNode { id: "u1", name: "张三", org_code: "HG-001" },
+            SearchNode { id: "u2", name: "李四", org_code: "OTHER" },
+        ];
+
+        // 声明 org_code ⇒ 只有 u1 命中（org_code 包含 "hg"）
+        let mut t1 = Tree::new(0.0, 0.0, 200.0, 600.0);
+        t1.searchable = true;
+        t1.set_attr("search-fields", "org_code");
+        t1.set_data(rows.clone());
+        t1.set_search_keyword("hg");
+        assert_eq!(t1.visible_count(), 1, "声明字段命中 ⇒ 仅 u1 可见，实得 {}", t1.visible_count());
+
+        // 未声明 ⇒ 逐字等于改造前（只看 display_value + key），同一 keyword 无人命中
+        let mut t2 = Tree::new(0.0, 0.0, 200.0, 600.0);
+        t2.searchable = true;
+        t2.set_data(rows);
+        t2.set_search_keyword("hg");
+        assert_eq!(t2.visible_count(), 0, "search-fields 缺省 ⇒ 声明字段的命中不得回归性拉高可见行");
+    }
+
+    /// advice §48（H67）：`reapply-defaults` 关闭（默认）时保持既有「默认值只应用一次」语义。
+    #[test]
+    fn reapply_defaults_off_keeps_once_semantics() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.default_expand_all = true;
+        // 默认 false ⇒ 与既有回归 defaults_apply_once_and_survive_data_refresh 逐字同行为
+        assert!(!tree.reapply_defaults, "reapply_defaults 默认应 false（零回归）");
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.visible_count(), 5);
+        tree.collapse_node(&[0]);
+        assert_eq!(tree.visible_count(), 2);
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.visible_count(), 2, "默认 false ⇒ 用户折叠态不得被重放默认值弹开");
+    }
+
+    /// advice §48（H67）：`reapply-defaults` 开启后，每次 `set_data` 都强制重放默认展开。
+    #[test]
+    fn reapply_defaults_true_reapplies_on_data_refresh() {
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.default_expand_all = true;
+        tree.set_attr("reapply-defaults", "true");
+        assert!(tree.reapply_defaults);
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.visible_count(), 5);
+        tree.collapse_node(&[0]);
+        assert_eq!(tree.visible_count(), 2);
+        tree.set_data(nested_nodes());
+        assert_eq!(tree.visible_count(), 5, "reapply-defaults=true ⇒ 二次 set_data 重新按 default-expand-* 铺开");
+    }
+
+    /// §48 搜索字段测试专用节点：`get_value("org_code")` 回返字段内容，其他字段回 `None`。
+    #[derive(Clone)]
+    struct SearchNode {
+        id: &'static str,
+        name: &'static str,
+        org_code: &'static str,
+    }
+
+    impl TreeItemData for SearchNode {
+        fn key(&self) -> String {
+            self.id.to_string()
+        }
+        fn get_value(&self, field: &str) -> Option<String> {
+            match field {
+                "org_code" => Some(self.org_code.to_string()),
+                "name" => Some(self.name.to_string()),
+                _ => None,
+            }
+        }
+        fn display_value(&self) -> String {
+            self.name.to_string()
+        }
+        fn clone_any(&self) -> Box<dyn std::any::Any + Send + Sync> {
+            Box::new(self.clone())
+        }
+        fn clone_box(&self) -> Box<dyn TreeItemData> {
+            Box::new(self.clone())
+        }
+        fn children(&self) -> Vec<Box<dyn TreeItemData>> {
+            Vec::new()
+        }
     }
 
     // ===== M31·D3：Tree 的行区间取自 `virtual_view` 基座（判据 1 的组件侧读数 + 零回归）=====

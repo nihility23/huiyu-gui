@@ -836,6 +836,17 @@ impl Code {
         self.ensure_cursor_visible();
     }
 
+    /// advice §56·建议 1：把视图滚到底的公开运行期入口（无需 `render`）。`Code` 内容高按逻辑行
+    /// 数算（无软换行），`max_scroll()` 不依赖 render 即精确，故直接落到底。
+    pub fn scroll_to_end(&mut self) {
+        self.scroll_y = self.max_scroll();
+    }
+
+    /// advice §56·建议 1：把视图滚到光标可见的公开运行期入口（无需 `render`），委托 [`Code::reveal_cursor`]。
+    pub fn scroll_to_cursor(&mut self) {
+        self.reveal_cursor();
+    }
+
     /// 在光标处插入一个字符（有非空选区先替换选区）。
     pub fn insert_char(&mut self, c: char) {
         if self.readonly {

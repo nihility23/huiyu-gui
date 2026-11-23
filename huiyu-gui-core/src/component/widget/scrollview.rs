@@ -3148,7 +3148,8 @@ impl ScrollView {
                             let cloned_any2 = tree.get_selected_cloned_any();
                             let mut child_event = crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
                                 .with_item(click_info.row_index, data_str)
-                                .with_value(handler.clone());
+                                .with_value(handler.clone())
+                                .with_child_handler(handler.clone());
                             if let Some(any) = cloned_any2 {
                                 child_event = child_event.with_item_any(any);
                             }
@@ -3182,7 +3183,8 @@ impl ScrollView {
                             let cloned_any2 = table.get_selected_cloned_any();
                             let mut child_event = crate::event::event::Event::new(crate::event::event::EventType::Click, tid)
                                 .with_item(click_info.row_index, data_str)
-                                .with_value(handler.clone());
+                                .with_value(handler.clone())
+                                .with_child_handler(handler.clone());
                             if let Some(any) = cloned_any2 {
                                 child_event = child_event.with_item_any(any);
                             }
