@@ -7052,9 +7052,22 @@ impl WidgetRegistry {
         }
     }
 
-    /// 复位所有 List / GridView（顶层独立 + ScrollView 内嵌套）的待提交点击。由 handle_mouse_click
-    /// 在每次按下起始处调用，保证只有本轮按下的数据组件会持有 pending。
+    /// 复位所有 List / GridView（顶层独立 + ScrollView 内嵌套 + **浮层宿主内容子件**）的待提交点击。
+    /// 由 handle_mouse_click 在每次按下起始处调用，保证只有本轮按下的数据组件会持有 pending。
+    ///
+    /// **M97·H69 起因**（advice §57）：旧写法只走顶层 + ScrollView 一层，Dialog / Drawer / Tab 的
+    /// 内容子件由宿主自持、不进主表 ⇒ 上一轮遗留在浮层里的 pending 从不被清；一旦该件后续被别的
+    /// 路径主表化（例如关框后重建、`dnd_widget` 反查命中）就可能提交一次过期点击。与抬起提交泵
+    /// [`Self::commit_pending_list_clicks`] 同批补齐，判据与 M51·H11 集合回灌、M34·H2 子件 `@click` 直查
+    /// 一致：**登记全了、出口就不能只认主表**。
+    ///
+    /// 覆盖宿主：凡实现了 [`Widget::host_content_children`] 钩子的顶层件都吃这一趟（当前 =
+    /// Dialog / Drawer / Tab；FloatLayout 未覆写该钩子，本轮不适用）。复位不产事件、也不动脏集合
+    /// ——清 pending 不改像素，宿主下一帧自然重绘。
     pub fn reset_all_list_pending(&mut self) {
+        // 先把浮层宿主的子件快照出来，再释放宿主锁、最后遍历子件——`host_content_children` 返回
+        // 的 `WidgetPtr` 是与宿主同一份 Arc，锁子件时不会再回锁宿主 Mutex，两不干涉。
+        let mut pending_host_children: Vec<Vec<(u64, WidgetPtr)>> = Vec::new();
         for widget in self.widgets.values() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
@@ -7066,6 +7079,27 @@ impl WidgetRegistry {
                     w.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
                 {
                     sv.cancel_pending_list_presses();
+                } else {
+                    // M97·H69：既非 List/GridView/ScrollView 的顶层件——若为浮层宿主，抓子件快照留待释放本锁后清。
+                    let kids = w.host_content_children();
+                    if !kids.is_empty() {
+                        pending_host_children.push(kids);
+                    }
+                }
+            }
+        }
+        for children in pending_host_children {
+            for (_cid, cptr) in children {
+                if let Ok(mut cw) = cptr.lock() {
+                    if let Some(list) = cw.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                        list.cancel_pending_press();
+                    } else if let Some(grid) = cw.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                        grid.cancel_pending_press();
+                    } else if let Some(inner_sv) =
+                        cw.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
+                    {
+                        inner_sv.cancel_pending_list_presses();
+                    }
                 }
             }
         }
@@ -7074,8 +7108,21 @@ impl WidgetRegistry {
     /// 抬起提交：对所有仍持有 pending 的 List / GridView 落定选中并生成 @click，返回收集到的事件。
     /// 由 app.rs 处理 `MouseClickEvent`（触屏仅轻点、桌面按下即发）时调用。顶层 List 用其
     /// registry id；ScrollView 内嵌套 List 经容器提交（子件 dirty 由容器内部登记）。
+    ///
+    /// **M97·H69**（advice §57 建议 1）：新增对浮层宿主的下钻——凡实现了 [`Widget::host_content_children`]
+    /// 的顶层件（当前 = Dialog / Drawer / Tab），对其内容子件同样跑一次；FloatLayout 未覆写该钩子，
+    /// 本轮不适用（若日后接入只需重写钩子，本泵自动生效）。前提与 `begin_host_scope` 一致：子件的
+    /// `get_position()` 已是**窗口绝对坐标**（宿主 `position_children` 已把面板原点叠加进 base_x/base_y）。
+    /// 子件里的 ScrollView 走它自己的 `commit_pending_list_clicks`，形成两层嵌套；宿主内不再嵌浮层
+    /// 属未支持形态（当前 Tab / Dialog / Drawer 都不嵌浮层宿主）。
+    ///
+    /// 提交腿的 dirty 折算与 `end_host_scope` 同口径：子件 id 不在真实主表、加进 `dirty_widgets` 也画
+    /// 不出来（无害但空转），改为置 `overlay_dirty` 触发宿主 Overlay 那层重绘。
     pub fn commit_pending_list_clicks(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
+        // 先把浮层宿主的子件快照出来，再释放宿主锁、最后遍历子件——`host_content_children` 返回
+        // 的 `WidgetPtr` 是与宿主同一份 Arc，锁子件时不会再回锁宿主 Mutex，两不干涉。
+        let mut pending_host_children: Vec<Vec<(u64, WidgetPtr)>> = Vec::new();
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(list) = w.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
@@ -7100,7 +7147,36 @@ impl WidgetRegistry {
                     if events.len() > before {
                         self.dirty_widgets.insert(*id);
                     }
+                } else {
+                    // M97·H69：既非 List/GridView/ScrollView 的顶层件——若为浮层宿主，抓子件快照留待释放本锁后提交。
+                    let kids = w.host_content_children();
+                    if !kids.is_empty() {
+                        pending_host_children.push(kids);
+                    }
                 }
+            }
+        }
+        for children in pending_host_children {
+            let before = events.len();
+            for (cid, cptr) in children {
+                if let Ok(mut cw) = cptr.lock() {
+                    if let Some(list) = cw.as_any_mut().downcast_mut::<crate::component::widget::list::List>() {
+                        if list.has_pending_press() {
+                            events.extend(list.build_pending_click_events(cid));
+                        }
+                    } else if let Some(grid) = cw.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
+                        if grid.has_pending_press() {
+                            events.extend(grid.build_pending_click_events(cid));
+                        }
+                    } else if let Some(inner_sv) =
+                        cw.as_any_mut().downcast_mut::<crate::component::widget::scrollview::ScrollView>()
+                    {
+                        events.extend(inner_sv.commit_pending_list_clicks());
+                    }
+                }
+            }
+            if events.len() > before {
+                self.overlay_dirty = true;
             }
         }
         events
@@ -22142,6 +22218,7 @@ mod host_scope_content_tests {
     use crate::component::widget::button::Button;
     use crate::component::widget::dialog::{Dialog, DialogChild};
     use crate::component::widget::drawer::Drawer;
+    use crate::component::widget::grid_view::GridView;
     use crate::component::widget::input::Input;
     use crate::component::widget::list::List;
     use crate::component::widget::select::Select;
@@ -22451,6 +22528,152 @@ mod host_scope_content_tests {
         assert!(!read::<Button, _>(&base, |b| b.is_pressed), "背后的基础层按钮不得被带动");
         assert!(reg.host_scope.is_none(), "派发结束必须退出作用域");
         assert!(!reg.widgets.contains_key(&31), "子件不得残留在真实主表里");
+    }
+
+    /// M97·H69（advice §57 建议 1 + 4）：Dialog 内容子件里的 List 抬起提交不再走主表旁路。
+    /// 旧写法 `commit_pending_list_clicks` 只遍历 `self.widgets` 顶层 + ScrollView，浮层里的子件
+    /// 从不被提交泵看到 ⇒ 按下写了 `pending_press`、抬起无 @click；本条钉住修复后的形态。
+    /// 直接对子件跑 `handle_mouse_pressed`——不绕 `handle_mouse_click`（那会把 host_scope 换入换出、
+    /// 派发完已自动退出，本测要钉的是「提交时机早已出作用域后泵还能不能扫到」这一形状）。
+    #[test]
+    fn dialog_child_list_click_commits_on_release() {
+        let mut reg = WidgetRegistry::new();
+        let mut dlg = Dialog::new(0.0, 0.0, 400.0, 300.0, "候选");
+        let child = ptr(list_at(20.0, 100.0, 260.0, 100.0));
+        push_dialog_child(&mut dlg, child.clone(), 41, "List", 20.0, 100.0, 260.0, 100.0);
+        mount_dialog(&mut reg, 40, dlg);
+
+        // row 0 中心 (150, 125)：相对 self.y=100 得 25，pitch=50 ⇒ index floor(25/50)=0。
+        {
+            let mut w = child.lock().unwrap();
+            w.as_any_mut().downcast_mut::<List>().unwrap().handle_mouse_pressed(150.0, 125.0);
+        }
+        assert!(read::<List, _>(&child, |l| l.has_pending_press()), "前置：按下应写入 pending");
+
+        let events = reg.commit_pending_list_clicks();
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::Click
+                && e.widget_id == 41
+                && e.item_index == Some(0)),
+            "Dialog 内容子件里的 List 应被抬起提交泵扫到并以子件 id 派发 @click（携源数据下标），实得: {:?}",
+            brief(&events)
+        );
+        assert!(reg.overlay_dirty, "子件选中变化须折算为宿主 Overlay 重绘（子件 id 不在主表，不能走 dirty_widgets）");
+        assert!(!reg.widgets.contains_key(&41), "子件 id 不在真实主表——修复前正是这条形状让泵完全看不见它");
+    }
+
+    /// M97·H69：Drawer 里的 GridView 同样走新通道——件种与宿主各换一个，钉住新分支不是 List 专用。
+    #[test]
+    fn drawer_child_gridview_click_commits_on_release() {
+        let mut reg = WidgetRegistry::new();
+        let mut grid = GridView::new(20.0, 200.0, 260.0, 100.0);
+        grid.columns = 2;
+        grid.set_item_count(6);
+        let child = ptr(grid);
+        let mut d = Drawer::new(0.0, 0.0, PANEL_W, WIN_H, "抽屉");
+        push_child(&mut d, child.clone(), 42, "GridView", 20.0, 200.0, 260.0, 100.0);
+        mount_drawer(&mut reg, 20, d);
+
+        // 取 cell 1 的中心（row 0, col 1）⇒ 命中回 index 1，与源下标一致。
+        let (cx, cy, cw, ch) = {
+            let g = child.lock().unwrap();
+            g.as_any().downcast_ref::<GridView>().unwrap().cell_rect(1)
+        };
+        {
+            let mut g = child.lock().unwrap();
+            g.as_any_mut().downcast_mut::<GridView>().unwrap().handle_mouse_pressed(cx + cw * 0.5, cy + ch * 0.5);
+        }
+        assert!(read::<GridView, _>(&child, |g| g.has_pending_press()), "前置：GridView 按下应写入 pending");
+
+        let events = reg.commit_pending_list_clicks();
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::Click
+                && e.widget_id == 42
+                && e.item_index == Some(1)),
+            "Drawer 里的 GridView 应被抬起提交泵扫到，实得: {:?}",
+            brief(&events)
+        );
+        assert!(reg.overlay_dirty, "子件脏态折算为宿主 Overlay 重绘");
+    }
+
+    /// M97·H69 建议 3 同批落地：复位泵也要覆盖浮层子件，上一轮残留在 Dialog 里的 pending 必须
+    /// 被下一次按下入口清掉；否则该件一旦因旁路（`dnd_widget` 反查、关框后重建）主表化，
+    /// 就会提交一次过期点击。本测钉住这条回归。
+    #[test]
+    fn reset_all_list_pending_clears_host_children_stale_pending() {
+        let mut reg = WidgetRegistry::new();
+        let mut dlg = Dialog::new(0.0, 0.0, 400.0, 300.0, "候选");
+        let list_child = ptr(list_at(20.0, 100.0, 260.0, 100.0));
+        push_dialog_child(&mut dlg, list_child.clone(), 41, "List", 20.0, 100.0, 260.0, 100.0);
+        mount_dialog(&mut reg, 40, dlg);
+
+        {
+            let mut w = list_child.lock().unwrap();
+            w.as_any_mut().downcast_mut::<List>().unwrap().handle_mouse_pressed(150.0, 125.0);
+        }
+        assert!(read::<List, _>(&list_child, |l| l.has_pending_press()), "前置：写入 pending");
+
+        reg.reset_all_list_pending();
+        assert!(
+            !read::<List, _>(&list_child, |l| l.has_pending_press()),
+            "复位泵须清掉浮层里 List 的陈旧 pending"
+        );
+
+        let events = reg.commit_pending_list_clicks();
+        assert!(events.is_empty(), "复位后提交泵不应产任何事件，实得: {:?}", brief(&events));
+        assert!(!reg.overlay_dirty, "无提交 ⇒ 不改像素，`overlay_dirty` 不得被这次触发");
+    }
+
+    /// M97·H69 契约钉桩：本泵的覆盖判据**只按 [`Widget::host_content_children`] 钩子走**，不按
+    /// 宿主类型硬编码。用一个自定义探针件（不属于 Dialog / Drawer / Tab 中任何一家）验证——
+    /// 只要它覆写了钩子，其子件里的 List 就照样被泵扫到；这也证明 FloatLayout 若日后接入钩子
+    /// 即自动受益，无需再改 core。
+    #[test]
+    fn pump_traverses_host_hook_not_hardcoded_widget_type() {
+        use std::any::Any;
+        struct HostProbe {
+            children: Vec<(u64, WidgetPtr)>,
+        }
+        impl Widget for HostProbe {
+            fn render(&self, _render: &mut dyn Render) {}
+            fn set_position(&mut self, _x: f32, _y: f32) {}
+            fn set_size(&mut self, _width: f32, _height: f32) {}
+            fn get_position(&self) -> (f32, f32) {
+                (0.0, 0.0)
+            }
+            fn get_size(&self) -> (f32, f32) {
+                (400.0, 300.0)
+            }
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn Any {
+                self
+            }
+            fn host_content_children(&self) -> Vec<(u64, WidgetPtr)> {
+                self.children.clone()
+            }
+        }
+
+        let mut reg = WidgetRegistry::new();
+        let child = ptr(list_at(50.0, 100.0, 260.0, 100.0));
+        let mut probe = HostProbe { children: Vec::new() };
+        probe.children.push((51, child.clone()));
+        reg.insert(50, Arc::new(Mutex::new(Box::new(probe) as Box<dyn Widget>)));
+
+        {
+            let mut w = child.lock().unwrap();
+            w.as_any_mut().downcast_mut::<List>().unwrap().handle_mouse_pressed(180.0, 125.0);
+        }
+
+        let events = reg.commit_pending_list_clicks();
+        assert!(
+            events.iter().any(|e| e.event_type == EventType::Click
+                && e.widget_id == 51
+                && e.item_index == Some(0)),
+            "泵应沿 host_content_children 钩子下钻，而非按 Dialog/Drawer/Tab 类型硬编码，实得: {:?}",
+            brief(&events)
+        );
     }
 }
 

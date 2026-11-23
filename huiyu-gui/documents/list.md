@@ -397,6 +397,44 @@ DSL 没写 `data:` 绑定、模型里也没这份集合。整树重建（resize 
 门禁测试（`list::tests`）：`imperative_rows_survive_rebuild`、`bound_rows_are_left_to_the_model`、
 `empty_list_hands_over_nothing`。
 
+## 在浮层宿主里点行也能提交（M97·H69）
+
+List 的行点击是**抬起提交**语义（与触屏滚动不误触同源）：按下只写 `pending_press`（`list.rs` 里
+`handle_mouse_pressed`），真正把选中落下、把 `@click` 派发出去的是抬起之后由 `app.rs` 在独立
+`MouseClickEvent` 里调 `WidgetRegistry::commit_pending_list_clicks` 那条提交泵。旧写法只遍历
+`self.widgets` 顶层 + ScrollView 一层 ⇒ **Dialog / Drawer / Tab 内容子件里的 List 画得出来、
+点下去什么都不发生**（选中不落、`@click` 不派发、也不报错），同一形状在 `GridView` 侧同样存在
+（advice §57）。
+
+M97·H69 把这条补齐：`commit_pending_list_clicks` 与 `reset_all_list_pending` 两条泵都改为**按
+`Widget::host_content_children` 钩子下钻**——凡实现了该钩子的顶层件都吃这一趟。判据与 M51·H11
+集合回灌穿透浮层、M34·H2 子件 `@click` 按 id 直查、M78·H39 浮层 Overlay 回收属同一族：
+**登记全了、出口就不能只认主表**。新增浮层宿主只需覆写 `host_content_children`，本泵自动生效，
+无需再改 core。
+
+覆盖清单与例外：
+
+| 宿主 | 覆盖？ | 说明 |
+|---|---|---|
+| Dialog | ✅ | `dialog.rs` 覆写 `host_content_children` |
+| Drawer | ✅ | `drawer.rs` 覆写 `host_content_children` |
+| Tab | ✅ | `tab.rs` 覆写；页在滚动态（`pane_scroll != 0`）时宿主自述交空表，本泵退回旧链路 |
+| ScrollView 内嵌 | ✅ | 沿既有 `ScrollView::commit_pending_list_clicks` 内层通道 |
+| **FloatLayout** | ❌ | **未覆写 `host_content_children`** ⇒ 本轮不适用；若日后接入钩子即自动受益 |
+
+Dirty 折算与 `end_host_scope` 同口径：子件 id 不在真实主表，加进 `dirty_widgets` 也画不出来
+（无害但空转），提交泵改为置 `overlay_dirty = true`，让宿主 Overlay 那一层整体重绘，选中/悬停色
+当帧落地。`GridView` 与 `List` 共用本泵（M31·D4 那一条腿），一并补齐。
+
+> **tip**：若需 FloatLayout 承载候选列表并按行提交，请改走 Dialog 或 Drawer（两者已接入本泵），
+> 或按 `host_content_children` 协议给 FloatLayout 补一份覆写；纯只读展示可继续用 FloatLayout。
+
+门禁测试（`widget_trait::host_scope_content_tests`）：
+`dialog_child_list_click_commits_on_release`、`drawer_child_gridview_click_commits_on_release`、
+`reset_all_list_pending_clears_host_children_stale_pending`、
+`pump_traverses_host_hook_not_hardcoded_widget_type`（最后一条钉「泵只按钩子走、不按类型硬编码」的
+契约，自定义探针件即受益 ⇒ 未来新宿主只覆写钩子就自动接入）。
+
 ## 相关组件
 
 - [容器布局统一口径：padding-* / space / hidden / weight](container.md#自绘容器的统一布局口径)
