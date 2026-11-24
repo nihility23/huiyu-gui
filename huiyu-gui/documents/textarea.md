@@ -95,7 +95,7 @@ TextArea {
 | `insert_char(c)` / `backspace()` / `delete()` | 文本编辑；有非空选区时先删选区，再走边界守卫 |
 | `is_readonly` | 只读：拦截键盘输入，不产生 `@input` / `@change` |
 
-::: tip 「滚到底」的两种写法（advice §56）
+::: tip 「滚到底」的两种写法
 - **声明式**：给框配 `scroll-on-set: "end"`，每次 `set_text` / 绑定回灌后自动滚到底，无需回调。
 - **命令式**：在 `#[callback]` 内 `global_api::with_widget_by_id::<TextArea, _>("id", |ta| ta.scroll_to_end())`（框需写 `id:`）。`Code` / `RichEditor` / `Input` 同形态组件也已提供同名 `scroll_to_end` / `scroll_to_cursor`（`Input` 为单行横向）。二者语义均为“滚到光标”优先；`scroll-on-set` 仅 `TextArea` 提供 DSL 开关。
 :::

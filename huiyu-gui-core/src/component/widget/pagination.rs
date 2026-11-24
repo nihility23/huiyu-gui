@@ -70,7 +70,7 @@ const FONT: f32 = 12.0;
 /// 每页条数下拉浮层的行高与内边距（面板几何/渲染/命中三处共用）
 const SIZE_ITEM_H: f32 = 28.0;
 const SIZE_PAD: f32 = 4.0;
-/// 面板与触发按钮的间距：下挂与上翻取同一值，两个方向看起来是对称的（M54·H14）
+/// 面板与触发按钮的间距：下挂与上翻取同一值，两个方向看起来是对称的
 const SIZE_GAP: f32 = 2.0;
 
 /// 浮层视口可用性判定：`(右缘, 下缘)`；任一 ≤0 视为「宿主还没告诉我尺寸」
@@ -271,7 +271,7 @@ impl Pagination {
 
     /// 总页数（至少 1 页）
     ///
-    /// M52·H12（advice §18）：`total == 0` 与 `page_size == 0` 同档兜底为 1 页。旧实现只兜了后一支，
+    /// `total == 0` 与 `page_size == 0` 同档兜底为 1 页。旧实现只兜了后一支，
     /// 空结果时 `(0 + ps - 1) / ps` 返回 0，与函数自己的文档承诺不符，且直接送 `clamp_current`
     /// 进 `1.clamp(1, 0)` 即 panic（`min > max`）。
     ///
@@ -481,7 +481,7 @@ impl Pagination {
                         // 下拉模式：点击触发按钮切换展开（调用方据 size_expanded 变化注册/注销 Overlay）
                         self.size_expanded = !self.size_expanded;
                         if !self.size_expanded {
-                            // 收起即弃掉本次定锚，下次展开按当时的视口重算（M54·H14）
+                            // 收起即弃掉本次定锚，下次展开按当时的视口重算
                             self.size_panel_placed = None;
                         }
                         return true;
@@ -655,7 +655,7 @@ impl Pagination {
 
     /// 按给定视口算定面板几何（**屏幕坐标**）：`(x, y, w, h, item_h)`
     ///
-    /// M54·H14（advice §20）：旧实现恒把面板锚在触发按钮**下沿**，既不看窗口下缘也不看父容器。
+    /// 旧实现恒把面板锚在触发按钮**下沿**，既不看窗口下缘也不看父容器。
     /// 而「表格 + 分页条」的标配排版里分页条就贴在客户区底部 ⇒ 面板（4 项 ≈ 120px）整块掉到屏外，
     /// 点开只见按钮变箭头、选项一条也看不见，等于这个入口是坏的。
     ///
@@ -730,7 +730,7 @@ impl Pagination {
     ///
     /// `win_w`/`win_h` 是浮层所在视口的逻辑宽高（传 0 = 未知），据此做上下翻转与右/下缘夹取，
     /// 并把算定的矩形钉进 [`Pagination::size_panel_placed`]，使面板后续的绘制与命中沿用同一份
-    /// 几何（M54·H14）。
+    /// 几何。
     pub fn create_overlay_entry(&mut self, source_id: u64, win_w: f32, win_h: f32) -> OverlayEntry {
         let (px, py, pw, ph, ih) = self.size_panel_rect_in(overlay_viewport(win_w, win_h));
         self.size_panel_placed = Some((px, py, pw, ph));
@@ -900,7 +900,7 @@ impl Pagination {
     }
 }
 
-/// M69·H29（advice §31 真机走查发现）：Pagination 的运行期态快照载荷。
+/// （真机走查发现）：Pagination 的运行期态快照载荷。
 ///
 /// 三个值都是「业务命令式写进去、DSL 与模型里都没有」的态：总条数取后端 `total_size`、
 /// 页码与每页条数取业务自己的分页状态。不搬则整树重建（resize / 动态建窗的二次构建）后
@@ -951,7 +951,7 @@ impl Widget for Pagination {
         Some(self)
     }
 
-    // ===== M69·H29 运行期态自述：命令式分页态跨整树重建存活 =====
+    // =====  运行期态自述：命令式分页态跨整树重建存活 =====
 
     fn runtime_state_snapshot(
         &self,
@@ -1140,7 +1140,7 @@ mod tests {
         assert!(!pg.size_expanded);
     }
 
-    /// M54·H14（advice §20）：分页条贴在客户区底部时，面板不再整块向下掉出窗口 —— 翻到按钮上方
+    /// 分页条贴在客户区底部时，面板不再整块向下掉出窗口 —— 翻到按钮上方
     #[test]
     fn size_panel_flips_above_trigger_when_no_room_below() {
         let mut pg = Pagination::new(0.0, 560.0, 1400.0, 40.0);
@@ -1156,7 +1156,7 @@ mod tests {
         assert_eq!((px, pw), (tx, tw.max(96.0)), "上翻只动 y，x 与面板宽度不变");
     }
 
-    /// M54·H14：窗口被压得比面板还矮（上下都放不下）时，宁可盖住按钮也要把面板夹进视口
+    /// 窗口被压得比面板还矮（上下都放不下）时，宁可盖住按钮也要把面板夹进视口
     #[test]
     fn size_panel_clamped_into_viewport_when_both_sides_tight() {
         let mut pg = Pagination::new(0.0, 60.0, 1400.0, 40.0);
@@ -1169,7 +1169,7 @@ mod tests {
         assert!(py >= 0.0, "夹取不得把面板顶边送到负坐标（面板比视口还高时贴顶）");
     }
 
-    /// M54·H14：靠右停靠的分页条不再把选项文字裁到窗口外（x 按视口右缘夹取）
+    /// 靠右停靠的分页条不再把选项文字裁到窗口外（x 按视口右缘夹取）
     #[test]
     fn size_panel_clamps_x_into_viewport_right_edge() {
         let mut pg = Pagination::new(1200.0, 100.0, 300.0, 40.0);
@@ -1183,7 +1183,7 @@ mod tests {
         assert!(raw_x > px, "未知视口时不得做夹取");
     }
 
-    /// M54·H14：翻转结果在**注册那一刻**钉住 —— 面板的 bounds、绘制与命中必须共用同一份几何，
+    /// 翻转结果在**注册那一刻**钉住 —— 面板的 bounds、绘制与命中必须共用同一份几何，
     /// 否则「看得见却点不中」（Overlay 闭包捕获的是注册时的矩形）。
     #[test]
     fn overlay_entry_pins_flipped_geometry_for_hit_testing() {
@@ -1204,7 +1204,7 @@ mod tests {
         assert!(pg.size_panel_placed.is_none(), "收起应清掉定锚，下次展开按当时视口重算");
     }
 
-    /// M54·H14：尺寸未知（窗口尚未 resize、探针返回 `(0, 0)`）时退回旧口径，不得夹到原点盖住分页栏
+    /// 尺寸未知（窗口尚未 resize、探针返回 `(0, 0)`）时退回旧口径，不得夹到原点盖住分页栏
     #[test]
     fn unknown_viewport_keeps_legacy_anchor() {
         let mut pg = Pagination::new(0.0, 560.0, 1400.0, 40.0);
@@ -1448,7 +1448,7 @@ mod tests {
         assert_eq!(render(&pg), "1 2 3 4 5 6 7 8");
     }
 
-    // ---- M52·H12（advice §18）：`total == 0` 不得 panic，空态必须落在「1 页」上 ----
+    // ---- ：`total == 0` 不得 panic，空态必须落在「1 页」上 ----
 
     /// `set_attr("total", "0")` 正是 `{{}}` 绑定回灌的入口：改造前这一步会走进
     /// `1.clamp(1, 0)`（`min > max`）当场 panic，打死 UI 线程并把 `view_ref` 等锁污染成
@@ -1487,7 +1487,7 @@ mod tests {
 
     /// 空态的分页条要「像个单页」：有一张页码卡「1」，且总条数照实显示 0。
     /// 框架在 `page_count()` 里兜住后，业务侧不必再把 `Vec::len()` 钳成 `max(1)`——
-    /// 钳位会让页面文案变成假数据「共 1 条」（advice §18 表格里那 9 处绕过的根因）。
+    /// 钳位会让页面文案变成假数据「共 1 条」（ 表格里那 9 处绕过的根因）。
     #[test]
     fn empty_total_lays_out_as_single_page_with_real_count() {
         let mut pg = Pagination::new(0.0, 0.0, 1400.0, 40.0);
@@ -1505,7 +1505,7 @@ mod tests {
         assert_eq!(pg.current, 1, "回灌来一个越界页码时夹回唯一一页");
     }
 
-    /// M69·H29（advice §31 真机走查发现）：业务命令式写的分页三值必须跨整树重建存活。
+    /// （真机走查发现）：业务命令式写的分页三值必须跨整树重建存活。
     ///
     /// 真机现场：消息中心窗 `on_create` 灌了 total=20 / page-size=15 / current=1，随后动态建窗
     /// 又跑一次 `build_widgets_for_view_sync`（二次整树重建）⇒ 新实例回到 DSL 初值，
@@ -1532,7 +1532,7 @@ mod tests {
         );
     }
 
-    /// M69·H29：已写 `{{}}` 绑定的那一项归模型所有，不得认领进快照 —— 否则回注会用
+    /// 已写 `{{}}` 绑定的那一项归模型所有，不得认领进快照 —— 否则回注会用
     /// 重建前的旧值盖掉绑定重放刚推下来的新值。逐项判据，不是「有一项绑定就整件放弃」。
     #[test]
     fn bound_paging_attrs_are_left_to_the_model() {
@@ -1562,8 +1562,8 @@ mod tests {
         assert_eq!((fresh.page_size, fresh.current), (15, 2));
     }
 
-    /// M69·H29：搬来的页码必须按**搬来的总数**夹取，且 total=0 的空态不得 panic
-    ///（与 M52·H12 的 `page_count()` 兜底同口径：至少 1 页）。
+    /// 搬来的页码必须按**搬来的总数**夹取，且 total=0 的空态不得 panic
+    ///（与  的 `page_count()` 兜底同口径：至少 1 页）。
     #[test]
     fn restored_current_is_clamped_to_restored_total() {
         let mut old = Pagination::new(0.0, 0.0, 1400.0, 40.0);

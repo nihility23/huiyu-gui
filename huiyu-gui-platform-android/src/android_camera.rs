@@ -10,7 +10,7 @@
 //!
 //! 取帧路线：`ACameraManager_openCamera` → `AImageReader_new(RGBA_8888)` →
 //! `ACameraDevice_createCaptureSession` → `ACameraCaptureSession_setRepeatingRequest(TEMPLATE_PREVIEW)`
-//! → 采集线程每帧 `AImageReader_acquireLatestImage` + `AImage_getPlaneData` 拿像素 →
+//! 采集线程每帧 `AImageReader_acquireLatestImage` + `AImage_getPlaneData` 拿像素 →
 //! [`Camera::publish`] 交 core 上屏。
 //!
 //! ⚠ 三条决定下面形状的因素：

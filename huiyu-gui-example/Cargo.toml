@@ -45,7 +45,7 @@ vello-cpu = ["huiyu-gui/vello-cpu"]
 # HLS(M3U8) 远程点播（默认关）：验证用 `cargo run -p huiyu-gui-example --features hls`。
 # 开启后 Video 组件的 src 为 http:// 或 .m3u8 时走工作线程内取流+解封装（仅 VOD、仅明文 http）。
 hls = ["huiyu-gui/hls"]
-# M19·T3⑥ 桌面行带并行光栅化（默认关；见 render-tiny-skia 同名 feature 的收益边界说明）。
+# 桌面行带并行光栅化（默认关；见 render-tiny-skia 同名 feature 的收益边界说明）。
 # 验证用：`cargo build --release -p huiyu-gui-example --features hy-par-raster`，
 # 对照实测：`HYGUI_PAR_RASTER=0 ./target/release/huiyu-gui-example`。
 hy-par-raster = ["huiyu-gui/hy-par-raster"]
@@ -84,7 +84,7 @@ wasm-bindgen = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Android：门面关默认、开 android + audio + video（$crate::platform_android）；同 Web 走显式 path。
-# webview：Html 组件 JNI 真嵌 android.webkit.WebView（M6·Android 真嵌 WebView；需壳工程
+# webview：Html 组件 JNI 真嵌 android.webkit.WebView（真嵌 WebView；需壳工程
 # 模板同步 HuiyuWebview.java 与 INTERNET 权限，本 example 的 android/ 已同步）。
 huiyu-gui = { path = "../huiyu-gui", version = "0.1.0", default-features = false, features = ["android", "audio", "video", "webview"] }
 # 与 winit 0.30.13 依赖的 android-activity 同主版本（0.6）：版本对齐后

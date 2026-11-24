@@ -1,4 +1,4 @@
-//! M22·A0/A1 组件模板注册表（自定义组件 DSL 声明式通道的最小骨架）。
+//!  组件模板注册表（自定义组件 DSL 声明式通道的最小骨架）。
 //!
 //! 对标 QML 的「目录里放一个 `MyThing.qml`、其它文件按名当类型用」：用户在 `.ui` 里写一个顶层
 //! `Component { name: "MyThing" ... }` 块定义「组件模板」，本模块在**解析期**扫描并注册它，随后
@@ -100,7 +100,7 @@ pub fn extract_dsl_component_defs(components: &mut Vec<Component>) {
                 Some(name) => {
                     if is_builtin_tag(&name) {
                         tracing::warn!(
-                            "M22 A1: 组件模板名 '{}' 与内置/保留组件名冲突（内置 tag、别名，或 Menu/SplitterPanel 等父容器消费的保留结构标签），内置优先、自定义定义被忽略（如需换肤请改用 Theme 主题；如需自定义请换个不冲突的名字）。",
+                            "组件模板名 '{}' 与内置/保留组件名冲突（内置 tag、别名，或 Menu/SplitterPanel 等父容器消费的保留结构标签），内置优先、自定义定义被忽略（如需换肤请改用 Theme 主题；如需自定义请换个不冲突的名字）。",
                             name
                         );
                     } else {
@@ -113,14 +113,14 @@ pub fn extract_dsl_component_defs(components: &mut Vec<Component>) {
                         let def = ComponentDef { name: name.clone(), template: comp, params };
                         let overridden = register_component_def(def);
                         if overridden {
-                            tracing::warn!("M22 A1: 组件模板 '{}' 重复注册，后者已覆盖前者。", name);
+                            tracing::warn!("组件模板 '{}' 重复注册，后者已覆盖前者。", name);
                         } else {
-                            tracing::debug!("M22 A1: 已注册 DSL 组件模板: {}", name);
+                            tracing::debug!("已注册 DSL 组件模板: {}", name);
                         }
                     }
                 }
                 None => {
-                    tracing::warn!("M22 A1: DSL Component 定义块缺少 name 属性，已忽略（不进注册表、也不进布局）。");
+                    tracing::warn!("DSL Component 定义块缺少 name 属性，已忽略（不进注册表、也不进布局）。");
                 }
             }
             // 移除后不推进 i，继续检查同一位置的新元素。
@@ -139,7 +139,7 @@ fn warn_nested_defs(components: &[Component]) {
         if c.tag == "Component" {
             let name = def_name(c).unwrap_or_else(|| "<无名>".to_string());
             tracing::warn!(
-                "M22 A1: 组件定义 'Component{{name:\"{}\"}}' 嵌套在容器内，一期只识别顶层定义；\
+                "组件定义 'Component{{name:\"{}\"}}' 嵌套在容器内，一期只识别顶层定义；\
                  该块按未知标签处理（不进注册表、不参与实例化），请将其移到 .ui 顶层。",
                 name
             );
@@ -202,7 +202,7 @@ pub fn expand_custom_components(components: &mut Vec<Component>) {
 fn expand_siblings(siblings: &mut Vec<Component>, depth: usize) {
     if depth > MAX_EXPAND_DEPTH {
         tracing::warn!(
-            "M22 A2: 自定义组件展开深度超过 {}，疑似循环引用（模板相互直接引用），停止展开剩余层级。",
+            "自定义组件展开深度超过 {}，疑似循环引用（模板相互直接引用），停止展开剩余层级。",
             MAX_EXPAND_DEPTH
         );
         return;
@@ -229,7 +229,7 @@ fn expand_siblings(siblings: &mut Vec<Component>, depth: usize) {
 /// 透传使用处非形参属性 → 递归展开嵌套自定义 → 整树换发新 id。
 fn instantiate(def: &ComponentDef, usage: &Component, depth: usize) -> Option<Component> {
     if def.template.children.is_empty() {
-        tracing::warn!("M22 A2: 组件模板 '{}' 定义体为空，使用处已跳过。", def.name);
+        tracing::warn!("组件模板 '{}' 定义体为空，使用处已跳过。", def.name);
         return None;
     }
 

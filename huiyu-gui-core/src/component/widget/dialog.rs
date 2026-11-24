@@ -24,6 +24,9 @@ pub enum DialogResult {
     Close,
 }
 
+/// 关闭对话框按钮的命中区尺寸（× 绘制与命中同源：`close_x = x+width-30`、`close_y = y+5` 起 25×25）
+const DIALOG_CLOSE_HIT_SIZE: f32 = 25.0;
+
 /// 对话框自定义内容子组件条目
 ///
 /// Dialog 是浮层组件（其子节点不参与主布局引擎），内容子组件由 Dialog 内部
@@ -54,7 +57,7 @@ pub struct DialogChild {
     pub click_handler: Option<String>,
 }
 
-/// ======================== M94·H56/H57：内置按钮 chrome 的几何常量 ========================
+/// ======================== ：内置按钮 chrome 的几何常量 ========================
 ///
 /// 下面每个数都是**改造前写死在两段绘制/命中代码里的字面量**收口而来的具名版：
 /// 缺省档（`button-width: 70`、面板宽 ≥ 170）下 [`Dialog::button_slots`] 算出的坐标
@@ -97,6 +100,10 @@ pub struct Dialog {
     pub is_visible: bool,
     pub is_modal: bool,
     pub result: DialogResult,
+    ///  最近一次关闭的**来源**：`""`（未关）/ `"x"`（右上角 ×）/ `"mask"`（点遮罩）/
+    /// `"escape"`（Esc 键）/ `"program"`（程序侧 `hide()`）。`@close` 语义事件的 value 即此值
+    /// （异常空缺时回落 `"close"`），业务可据此分流——例如遮罩关闭先弹「未保存确认」而不是直接丢输入。
+    pub close_reason: String,
 
     pub is_pressed: bool,
     pub is_hovered: bool,
@@ -124,7 +131,7 @@ pub struct Dialog {
     /// 点击遮罩（对话框外部）是否关闭（`mask-closable: false` 时只能走 × / 内置按钮关闭）
     pub mask_closable: bool,
     /// 内置「确定」按钮文案（DSL `confirm-text`，缺省「确定」）
-    /// M94·H57（advice §51 建议 2）：此前文案是两个字面量写死在绘制闭包里，
+    /// 此前文案是两个字面量写死在绘制闭包里，
     /// 「要『关闭』代替『取消』」这类诉求只能整块自绘底栏。
     pub confirm_text: String,
     /// 内置「取消」按钮文案（DSL `cancel-text`，缺省「取消」）
@@ -140,7 +147,7 @@ pub struct Dialog {
     pub cancel_color: Option<String>,
     /// 自定义内容子组件（在 Overlay 内渲染、事件下钻转发）
     pub content_children: Vec<DialogChild>,
-    /// M95·H61（advice §54）：内容子树的继承底色映射（`component.id → BgSource`）。
+    /// 内容子树的继承底色映射（`component.id → BgSource`）。
     ///
     /// 由 [`build_content_children`](Dialog::build_content_children) 每次重建时重算（seed = 面板自身底色，
     /// 未声明时为主题浮层量），供 [`create_and_push`](Dialog::create_and_push) 逐项注入。与
@@ -154,6 +161,13 @@ pub struct Dialog {
     focused_child: Option<WidgetPtr>,
     /// 内容子组件冒泡的语义事件（@click/@change/@input，供 registry 取出后派发）
     pending_events: Vec<Event>,
+    /// 最近一次 Overlay **建帧**时捕获的面板矩形快照（x, y, w, h）——绘制侧的「画面真源」。
+    ///
+    /// 命中侧读的是 live `self.x/y/width/height`，而画面画的是这份快照；拖拽链每帧重登记
+    /// Overlay 会把两份对齐，但 `set_position`/`set_size` 这类不改 Overlay 的路径会让二者分叉。
+    /// 分叉时遮罩判定若只看 live 矩形，「点在**画出来的**面板内」会被误判成点遮罩、整框消失
+    /// （半张表单当场没了）。判据见 [`Dialog::mask_hit_outside`]。
+    drawn_rect: std::cell::Cell<Option<(f32, f32, f32, f32)>>,
 }
 
 impl Dialog {
@@ -166,6 +180,7 @@ impl Dialog {
             is_visible: false,
             is_modal: true,
             result: DialogResult::None,
+            close_reason: String::new(),
             is_pressed: false,
             is_hovered: false,
             is_dragging: false,
@@ -194,6 +209,7 @@ impl Dialog {
             dialog_id: 0,
             focused_child: None,
             pending_events: Vec::new(),
+            drawn_rect: std::cell::Cell::new(None),
         }
     }
 
@@ -204,18 +220,25 @@ impl Dialog {
     pub fn show(&mut self) {
         self.is_visible = true;
         self.result = DialogResult::None;
+        // 上一轮的关闭来源不再带入本轮（@close value 以本轮实际关闭路径为准）
+        self.close_reason.clear();
         // 显示时按当前对话框原点重排内容子组件绝对坐标（首次布局或上次隐藏后坐标复位）
         self.position_children();
     }
 
     pub fn hide(&mut self) {
+        // 程序侧 `hide()`（含 visible 绑定置 false）也是一条关闭来源；
+        // × / 遮罩 / Esc 三个出口会先行写自己的来源，走到这里已被覆盖、不回落。
+        if self.close_reason.is_empty() {
+            self.close_reason = "program".to_string();
+        }
         self.is_visible = false;
         self.is_dragging = false;
         // 关闭时清除内容子组件的输入焦点，避免残留在隐藏面板里
         self.clear_focus();
     }
 
-    // ======================== M94·H56/H57：内置按钮几何出口 ========================
+    // ======================== ：内置按钮几何出口 ========================
 
     /// 生效的内置按钮宽度（`button-width` 未声明时取 [`DIALOG_BUTTON_WIDTH`]）。
     /// 这里只钳下限；上限要看面板宽，故留给 [`Self::button_slots`]。
@@ -229,7 +252,7 @@ impl Dialog {
         self.button_font_size.unwrap_or(DIALOG_BUTTON_FONT_SIZE).max(6.0)
     }
 
-    /// 内置「确定 / 取消」两颗按钮的槽位——**命中侧与绘制侧的唯一几何出口**（M94·H56）。
+    /// 内置「确定 / 取消」两颗按钮的槽位——**命中侧与绘制侧的唯一几何出口**。
     ///
     /// 返回 `(确定 x, 确定 y, 取消 x, 取消 y, 实际宽度)`。改造前这两段各写一份
     /// `x + width - 160` / `x + width - 80`（框架 `dialog.rs`），文案居中改造必须让命中区
@@ -250,14 +273,14 @@ impl Dialog {
         (confirm_x, by, cancel_x, by, bw)
     }
 
-    /// 按钮文字在槽内的**水平居中起点**（M94·H56，advice §51 建议 1 + 建议 3）。
+    /// 按钮文字在槽内的**水平居中起点**（ +）。
     ///
     /// 改造前写死 `box_x + 10`：70 宽槽里 14 号两个 CJK 字约 28，居中起点应是 `+21`，
     /// 于是左留 10、右留 32，观感就是「文字贴左、右边空一大截」。同一份界面里 `Button`
     /// 一直是正的（走 `render.get_text_width` 量宽，见 `button.rs` 的 `start_x` 算式）
     /// ⇒ 框架本就有量宽能力，只是 Dialog 这两段没用它。
     ///
-    /// 兜底（建议 3）：量宽返回**非有限值 / ≤0 / 宽出槽位**时回落旧的 `+10`，而不是回落到居中——
+    /// 兜底：量宽返回**非有限值 / ≤0 / 宽出槽位**时回落旧的 `+10`，而不是回落到居中——
     /// 「修居中」不能给量宽不可用的后端添一处新错位；文字超宽时居中会把起点推到槽外（负偏移），
     /// 贴左至少与改造前逐位一致。
     fn centered_text_x(render: &dyn Render, text: &str, box_x: f32, box_w: f32, font_size: f32) -> f32 {
@@ -287,15 +310,16 @@ impl Dialog {
         let close_x = self.x + self.width - 30.0;
         let close_y = self.y + 5.0;
         if self.closable
-            && mx >= close_x && mx <= close_x + 25.0 && my >= close_y && my <= close_y + 25.0
+            && mx >= close_x && mx <= close_x + DIALOG_CLOSE_HIT_SIZE && my >= close_y && my <= close_y + DIALOG_CLOSE_HIT_SIZE
         {
             self.result = DialogResult::Close;
+            self.close_reason = "x".to_string();
             self.hide();
             return Some(DialogResult::Close);
         }
 
         // 内置确定/取消按钮（仅 show_buttons 时命中；隐藏时该区域让位给内容）
-        // 槽位与 Overlay 绘制侧同取 [`Self::button_slots`]（M94·H56）：改宽度 / 改居中都不会
+        // 槽位与 Overlay 绘制侧同取 [`Self::button_slots`]：改宽度 / 改居中都不会
         // 让命中区跟丢画面——改造前这里与绘制侧各写一份常量，是同一处「两处同步」隐患的现场。
         if self.show_buttons {
             let (confirm_x, confirm_y, cancel_x, cancel_y, bw) =
@@ -328,27 +352,65 @@ impl Dialog {
         }
 
         // 模态对话框点击蒙版区域（对话框外部）关闭（`mask_closable: false` 时吞掉点击保持显示）
+        // 判据用 [`Dialog::mask_hit_outside`]——点落在**绘制侧**面板内绝不算遮罩点击，
+        // 绘制快照与 live 分叉时宁可保持打开（误关的代价是半张表单没了，多点一次 × 的代价是零）。
         if self.is_modal {
-            if self.mask_closable
-                && (mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height)
-            {
+            if self.mask_closable && self.mask_hit_outside(mx, my) {
                 self.result = DialogResult::Close;
+                self.close_reason = "mask".to_string();
+                self.warn_mask_close(mx, my);
                 self.hide();
                 return Some(DialogResult::Close);
             }
             return None;
         }
 
-        // 非模态对话框点击外部关闭（同受 mask_closable 管）
-        if self.mask_closable
-            && (mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height)
-        {
+        // 非模态对话框点击外部关闭（同受 mask_closable 管，判据同模态：）
+        if self.mask_closable && self.mask_hit_outside(mx, my) {
             self.result = DialogResult::Close;
+            self.close_reason = "mask".to_string();
+            self.warn_mask_close(mx, my);
             self.hide();
             return Some(DialogResult::Close);
         }
 
         None
+    }
+
+    ///  遮罩关闭判据。点必须落在 **live 与绘制快照两份面板矩形之外**才可能算遮罩点击——
+    ///
+    /// - 只看 live 矩形（改造前行为）：`set_position`/`set_size` 等不改 Overlay 的路径会让画面
+    /// 停在旧快照上，「点在画出来的面板内、却在 live 矩形外」被误判成点遮罩 ⇒ 整框消失丢输入；
+    /// - 两份矩形之外才关：画面与命中任一份说「点在框里」，就保持打开。绘制快照缺省（从未建帧，
+    /// 纯程序态点击）回落旧行为（只看 live）。
+    fn mask_hit_outside(&self, mx: f32, my: f32) -> bool {
+        let outside_live = mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height;
+        if !outside_live {
+            return false;
+        }
+        match self.drawn_rect.get() {
+            Some((dx, dy, dw, dh)) => mx < dx || mx > dx + dw || my < dy || my > dy + dh,
+            None => true,
+        }
+    }
+
+    ///  真按遮罩关闭时自报一条 `warn!`（含点击坐标与两份面板矩形）——
+    /// 「框自己没了」这类报障不再只能靠用户描述，日志里直接能对账。
+    fn warn_mask_close(&self, mx: f32, my: f32) {
+        tracing::warn!(
+            "Dialog closed by mask click at ({}, {}); drawn panel = {:?}, live panel = ({}, {}, {}, {}), modal = {}",
+            mx, my, self.drawn_rect.get(), self.x, self.y, self.width, self.height, self.is_modal
+        );
+    }
+
+    ///  `@close` 语义事件的 value（= [`Dialog::close_reason`]，空缺回落 `"close"`）。
+    /// 业务在 `@close` 回调里读 `event.value` 即得关闭来源（`"x"` / `"mask"` / `"escape"` / `"program"`）。
+    pub fn close_event_value(&self) -> String {
+        if self.close_reason.is_empty() {
+            "close".to_string()
+        } else {
+            self.close_reason.clone()
+        }
     }
 
     /// 命中并分发内容子组件点击。返回 true 表示命中某个子件（无论是否关闭）。
@@ -532,6 +594,9 @@ impl Dialog {
         let y = self.y;
         let width = self.width;
         let height = self.height;
+        // 本帧画面用的面板矩形同步登记为「绘制侧真源」，遮罩判定据此避开
+        // 「画在快照、判在 live」的分叉误关（见 [`Dialog::mask_hit_outside`]）。
+        self.drawn_rect.set(Some((x, y, width, height)));
         let title = self.title.clone();
         let content = self.content.clone();
         let is_modal = self.is_modal;
@@ -546,7 +611,7 @@ impl Dialog {
         let bw_opt = self.border_width;
         // 是否绘制内置确定/取消按钮
         let show_buttons = self.show_buttons;
-        // M94·H57（advice §51 建议 2）：内置按钮的可配面按**建帧快照**捕获——Overlay 的绘制闭包
+        // 内置按钮的可配面按**建帧快照**捕获——Overlay 的绘制闭包
         // 拿不到宿主自身，故文案/宽度/字号/底色都在这里定稿。运行期 `set_attr` 改这些字段
         // 要等下一次重录（重新 show 或整树重建）才见得到像素，边界写在 documents/dialog.md。
         let confirm_label = self.confirm_text.clone();
@@ -559,7 +624,7 @@ impl Dialog {
         let closable = self.closable;
         // 自定义内容子组件：克隆其 WidgetPtr（Arc 廉价克隆），在 Overlay 内按绝对坐标自绘。
         // Widget: Send 且 WidgetPtr = Arc<Mutex<Box<dyn Widget>>> 可 Send → 允许捕获进闭包。
-        // M29·G6：连 id 一起捕获——内层子件各自的 `opacity` 要独立生效，而 Overlay 渲染闭包
+        // 连 id 一起捕获——内层子件各自的 `opacity` 要独立生效，而 Overlay 渲染闭包
         // 拿不到主注册表，只能靠全局唯一真源按 id 取值（见 `render_child_in_alpha`）。
         let children: Vec<(u64, WidgetPtr)> = self.content_children.iter()
             .map(|dc| (dc.id, dc.widget.clone()))
@@ -654,7 +719,7 @@ impl Dialog {
                     Dialog::button_slots(x, y, width, height, btn_width);
                 // 底色：未声明走主题（`primary_color` / `button_bg_normal`）；声明后与
                 // `border-color` 同写法（纯色或 `linear-gradient(...)`）——破坏性操作要红「确定」、
-                // 要「关闭」代替「取消」，不再需要整块自绘底栏（advice §51 建议 2）。
+                // 要「关闭」代替「取消」，不再需要整块自绘底栏。
                 let confirm_paint = confirm_color.as_ref()
                     .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.primary_color))
                     .unwrap_or(ColorStyle::Color(theme.primary_color));
@@ -722,17 +787,17 @@ impl Dialog {
     /// Dialog 是浮层组件，其子节点不参与主布局引擎，故内容布局在此手动完成：
     /// - 单子为容器（VLayout/HLayout/Box）→ 直接作为内容模板铺满内容区；
     /// - 多子 → 隐式竖排（VLayout）。逐层递归算坐标，调 `create_widget` 生成子件实例，
-    ///   记录相对对话框原点的 `base_x/base_y` + `@click` 处理器名 + tag。构建后立即定位。
+    /// 记录相对对话框原点的 `base_x/base_y` + `@click` 处理器名 + tag。构建后立即定位。
     ///
     /// 参数由「子件切片」改为**宿主节点**：隐式竖排本身就是一个流式容器，它的
-    /// `gravity`/`justify-content` 声明只写在宿主身上（M29·G1b）。若只传切片，
+    /// `gravity`/`justify-content` 声明只写在宿主身上。若只传切片，
     /// 「`Dialog { Label; Label; gravity: center }`」这类声明会再次沦为静默无效——
     /// 正是 G1b 要消灭的缺陷类。单子容器那条路径不受影响，容器级声明仍取容器自己。
     pub fn build_content_children(&mut self, host: &Component, cx: f32, cy: f32, cw: f32, ch: f32) {
         let children = &host.children;
         self.content_rect = (cx, cy, cw, ch);
         self.content_children.clear();
-        // M95·H61（advice §54）：宿主子件不走主递归，继承底色必须在本层重建时重算一次。
+        // 宿主子件不走主递归，继承底色必须在本层重建时重算一次。
         // 放在 `is_empty` 早退之前：重建后旧 id 必须随之失效，留旧表会比留空表更难查。
         self.content_bg_map =
             crate::component::widget::widget_trait::overlay_content_bg_map(host);
@@ -768,7 +833,7 @@ impl Dialog {
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.emit_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else if layout_util::is_stack_family(tag) {
-            // M90 缺口 D（同族扩散面）：叠放族此前在本白名单里没有分支 ⇒ 一路掉到下面的叶子分支，
+            // 同族扩散面：叠放族此前在本白名单里没有分支 ⇒ 一路掉到下面的叶子分支，
             // 只 `create_and_push` 出容器自身（背景/边框照画），页子件**一个都不建**。
             // 容器自身必须继续建出来（那是改造前唯一的可见物，砍掉会倒退），再按主引擎
             // `locate::calculate_box_layout` 的同一套叠放几何递归子件。未写高度的子件铺满内容盒
@@ -790,7 +855,7 @@ impl Dialog {
 
     /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
     ///
-    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`（M29·G1b），
+    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`，
     /// 取值与算式走主引擎同一出口（[`layout_util::justify`] / [`layout_util::h_shift`]）——
     /// 此前这里只做 space/weight/padding，子件恒贴内容框左上角，同一份声明写在顶层 VLayout
     /// 上却由 `locate.rs` 生效。缺省档（未声明时的 `(0, 0)` 与 `"left"`）逐字等于改造前行为：
@@ -845,7 +910,7 @@ impl Dialog {
     /// 引擎同源）> 兜底值。把 `wrap_content` 当成「没写宽度」落到 80/40，会让文字类子件
     /// （如内联文字 Switch）在对话框里被截断并与兄弟重叠。
     ///
-    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`（M29·G1b），
+    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`，
     /// 口径与 [`Self::emit_vertical`] 对称；未声明时 `(0, 0)` + 贴行顶，逐像素不变。
     fn emit_horizontal(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
         // hidden 子件不占位、也不占 gap。
@@ -900,7 +965,7 @@ impl Dialog {
             children: Vec::new(),
         };
         if let Some(widget) = create_widget(c, &layout, 1.0) {
-            // M95·H61（advice §54）：主递归在 `widget_factory.rs` 建完件就调这个注入函数，
+            // 主递归在 `widget_factory.rs` 建完件就调这个注入函数，
             // 而浮层宿主的建件链不经过那里 ⇒ 继承链在弹窗门口断掉（弹窗里每条 Label 自带白底）。
             // 与 ScrollView / Tab 内层同构：建件后按 id 查表注入，不要求宿主内嵌套递归再传上下文。
             crate::component::widget::widget_trait::apply_inherited_bg(&widget, c, &self.content_bg_map);
@@ -1126,7 +1191,7 @@ impl Dialog {
         false
     }
 
-    /// 当前持有文本焦点的内容子件（M34·H2）。
+    /// 当前持有文本焦点的内容子件。
     ///
     /// 焦点态现在存于**子件自身**（registry 把子件临时主表化后走通用链置位），
     /// 旧的 `focused_child` 只在「作用域未生效 → 回退逐类型 downcast 分发」时才写，故优先尊重它、
@@ -1218,7 +1283,7 @@ impl Dialog {
 }
 
 impl Widget for Dialog {
-    /// M41·R1：交出内容区全部子件，供运行期态快照/回注递归下钻。
+    /// 交出内容区全部子件，供运行期态快照/回注递归下钻。
     /// 对话框内的 Input/Select/DatePicker 不属主表，整树重建时它们的运行期态只能经本钩子被看到。
     fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
         self.inner_widget_entries()
@@ -1243,7 +1308,7 @@ impl Widget for Dialog {
         named
     }
 
-    /// M33·K2 交出内容区命中可聚焦白名单的子件 id（供模态焦点域 `scope_ids`）：按内容子件**树序**，
+    ///  交出内容区命中可聚焦白名单的子件 id（供模态焦点域 `scope_ids`）：按内容子件**树序**，
     /// 命中 [`focus_util::is_focusable_tag`] 者入列；子件再套容器时下钻其 `focusable_inner_ids`——
     /// 浮层内部件**不进主注册表**，K1 的 `collect_focus_chain` 收不到，只能经本钩子交出（判据 1 封闭作用域来源）。
     fn focusable_inner_ids(&self) -> Vec<u64> {
@@ -1258,7 +1323,7 @@ impl Widget for Dialog {
         }
         ids
     }
-    /// M34·H2 交出内容子件（供 registry 在一次事件派发内将其**临时主表化**）：
+    ///  交出内容子件（供 registry 在一次事件派发内将其**临时主表化**）：
     /// 宿主不感知子件类型，registry 拿到子件后走那条已给 35+ 组件条了分支的通用链，
     /// 因而对话框内不再需要逐类型 downcast 转发（子件自己的下拉/日期浮层也自动能用）。
     fn host_content_children(&self) -> Vec<(u64, WidgetPtr)> {
@@ -1287,8 +1352,14 @@ impl Widget for Dialog {
     }
 
     fn set_position(&mut self, x: f32, y: f32) {
+        let moved = (self.x - x).abs() > f32::EPSILON || (self.y - y).abs() > f32::EPSILON;
         self.x = x;
         self.y = y;
+        // 宿主移动后内容子件绝对坐标随之重排（拖拽链在 handle_mouse_move 里
+        // 已自带 position_children；这里是 `set_position` 这条程序化路径的同步口）。
+        if moved {
+            self.position_children();
+        }
     }
 
     fn set_size(&mut self, width: f32, height: f32) {
@@ -1304,7 +1375,7 @@ impl Widget for Dialog {
         (self.width, self.height)
     }
 
-    /// M94·H57（advice §51 建议 2）：内置按钮 chrome 的可配面。运行期 `set_attr`（含 `{{}}`
+    /// 内置按钮 chrome 的可配面。运行期 `set_attr`（含 `{{}}`
     /// 绑定重放）与工厂臂读的是同一批字段，未识别项一律回落 `widget_common_attr`，
     /// 故 `width`/`height` 这类几何分支不受本 override 影响。
     ///
@@ -1335,7 +1406,7 @@ impl Widget for Dialog {
         }
     }
 
-    /// M15·C0：按 id 取内容子组件，供拖拽总线寻址 Dialog 内声明了 `draggable`/`drop-target`
+    /// 按 id 取内容子组件，供拖拽总线寻址 Dialog 内声明了 `draggable`/`drop-target`
     /// 的组件（子件由本宿主创建并持有、不进主注册表）。子件直接落在窗口坐标，折算量 `(0,0)`。
     fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
         if let Some(dc) = self.content_children.iter().find(|dc| dc.id == id) {
@@ -1349,6 +1420,52 @@ impl Widget for Dialog {
             }
         }
         None
+    }
+
+    // ===== 浮层宿主统一钩子 =====
+
+    fn overlay_host_state(&self) -> Option<crate::component::widget::widget_trait::OverlayHostState> {
+        Some(crate::component::widget::widget_trait::OverlayHostState {
+            kind: "Dialog",
+            is_visible: self.is_visible,
+            x: self.x,
+            y: self.y,
+        })
+    }
+
+    fn apply_overlay_host_state(&mut self, state: &crate::component::widget::widget_trait::OverlayHostState) {
+        self.x = state.x;
+        self.y = state.y;
+        self.is_visible = state.is_visible;
+    }
+
+    fn show_host_create_overlay(&mut self, id: u64, win_w: f32, win_h: f32) -> Option<OverlayEntry> {
+        self.show();
+        Some(self.create_overlay_entry(id, win_w, win_h))
+    }
+
+    fn hide_host(&mut self) -> bool {
+        self.hide();
+        true
+    }
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // `visible` 已声明 `{{}}` 绑定的不认领——显隐归模型所有，绑定重放在回注前
+        // 矫正；快照再回写会拿重建前的旧值盖掉模型刚推下来的新值（同款判据）。
+        if bound_attrs.iter().any(|a| a == "visible") {
+            return None;
+        }
+        self.overlay_host_state()
+            .map(|s| Box::new(s) as crate::component::widget::widget_trait::RuntimeState)
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        if let Some(h) = state.downcast_ref::<crate::component::widget::widget_trait::OverlayHostState>() {
+            self.apply_overlay_host_state(h);
+        }
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -1551,7 +1668,7 @@ mod tests {
         assert_eq!((x, y, sw, sh), (30.0, 84.0, 346.0, 154.0), "weight 子件应吃满余高");
     }
 
-    /// M29·G1b 金标·Dialog：多子**隐式竖排**时容器级 `gravity` 只能写在宿主节点上——
+    ///  金标·Dialog：多子**隐式竖排**时容器级 `gravity` 只能写在宿主节点上——
     /// `build_content_children` 曾只收子件切片，`Dialog { Label; Label; gravity: center }`
     /// 这类声明无处可取，正是本项要消灭的「在顶层生效、在容器里静默无效」缺陷类。
     /// 单子容器那条路径一并验（对齐取容器自身声明），并各配零回归断言。
@@ -1600,9 +1717,9 @@ mod tests {
         assert_eq!(w.lock().unwrap().get_position().0, 20.0);
     }
 
-    // ==================== M94·H56/H57（advice §51）：内置按钮的摆位与可配面 ====================
+    // ==================== ：内置按钮的摆位与可配面 ====================
 
-    /// 量宽恒返 0 的假渲染器：模拟「后端拿不到字体度量」那一档（advice §51 建议 3 点名的
+    /// 量宽恒返 0 的假渲染器：模拟「后端拿不到字体度量」那一档（ 点名的
     /// 正是 `get_text_width` 返回 0），用来钉住兜底必须落回旧 `+10` 而不是落回居中。
     struct ZeroMeasureRender;
     impl Render for ZeroMeasureRender {
@@ -1638,7 +1755,7 @@ mod tests {
 
     /// **缺省档逐位等于改造前**（零回归护栏）：`bw=70` 时槽位必须还是 `-160 / -80 / -45`。
     /// 本批只该动「文字在槽里怎么摆」，一旦这里动了，12 处 `show-buttons: true` 的页面
-    /// 按钮位置就跟着动 —— 那不是本条 advice 要的效果。
+    /// 按钮位置就跟着动 —— 那不是本项改造要的效果。
     #[test]
     fn default_button_slots_match_the_legacy_literals_bitwise() {
         assert_eq!(
@@ -1653,7 +1770,7 @@ mod tests {
         );
     }
 
-    /// 命中区跟着声明宽度走（M94·H56 收口两处硬编码的直接后果）。
+    /// 命中区跟着声明宽度走（收口两处硬编码的直接后果）。
     /// 取 `button-width: 100` 这套能同时把确定/取消的左右边界都挪开的值：
     /// `(200,270)` 改造前落在两颗按钮之外（返回 None），改造后必须是「确定」；
     /// `(300,270)` 改造前是「确定」，改造后必须是「取消」。
@@ -1684,7 +1801,7 @@ mod tests {
         assert_eq!(d.handle_mouse_click(325.0, 270.0, &mut r), Some(DialogResult::Cancel));
     }
 
-    /// 文字水平居中走量宽（advice §51 建议 1）：`NoopRender` 量到 `chars*8`，
+    /// 文字水平居中走量宽：`NoopRender` 量到 `chars*8`，
     /// 70 宽槽里两字 16 ⇒ 起点 `box_x + 27`（改造前是写死的 `+10`）。
     #[test]
     fn text_start_is_centered_by_measurement() {
@@ -1694,7 +1811,7 @@ mod tests {
         assert_eq!(Dialog::centered_text_x(&NoopRender, "知道了", 240.0, 70.0, 14.0), 263.0);
     }
 
-    /// 兜底（advice §51 建议 3）：量宽返 0 / 文字宽出槽位时**回落旧的 `+10`**。
+    /// 兜底：量宽返 0 / 文字宽出槽位时**回落旧的 `+10`**。
     /// 两个分支都必须落回改造前，而不是落回「居中」——后者在超宽时会把起点推到槽外。
     #[test]
     fn text_falls_back_to_legacy_pad_when_measurement_is_unusable() {
@@ -1715,7 +1832,7 @@ mod tests {
         );
     }
 
-    /// 纵向同理（advice §51 建议 1 后半句）：`Text` 的 y 是文字顶部，14 号字在 30 槽里
+    /// 纵向同理（ 后半句）：`Text` 的 y 是文字顶部，14 号字在 30 槽里
     /// 居中是 `+8`，改造前写死的 `+7` 就是那 1px 偏上。改字号时居中跟着走，不会掉出按钮。
     #[test]
     fn text_is_vertically_centered_in_the_slot() {
@@ -1763,7 +1880,7 @@ mod tests {
         assert_eq!(Widget::get_size(&d).0, 320.0, "几何兜底不得被本 override 遮蔽");
     }
 
-    // ==================== M95·H61（advice §54）：浮层宿主必须真的注入继承底色 ====================
+    // ==================== ：浮层宿主必须真的注入继承底色 ====================
 
     /// `BgSource` 只派生 `Clone, Copy`（无 `PartialEq`/`Debug`）⇒ 折成可比较元组。
     /// kind 口径与 `widget_factory::button_inherited_bg_tests` 逐字一致（`3`=ThemeDialogBg）。
@@ -1781,12 +1898,12 @@ mod tests {
         }
     }
 
-    /// advice §54 建议 3 的原样形状：`Dialog { background-color: #f5f7fa } Label` 走**真实建件路径**
+    /// 的原样形状：`Dialog { background-color: #f5f7fa } Label` 走**真实建件路径**
     /// 后，那颗 Label 的继承字段必须是 Explicit(245,247,250)。
     ///
     /// 本缺口属「注入逻辑写了但从不被调用」：控件级单测（`label.rs`）只能证明「拿到值就会铺」，
     /// 证不了「拿得到值」，所以必须跑完整 `build_content_children → emit_* → create_and_push`。
-    /// 框架在 M48·H8 给 CheckBox/Button 定的就是这条门禁（本缺口是同一形状的第二例）。
+    /// 框架在  给 CheckBox/Button 定的就是这条门禁（本缺口是同一形状的第二例）。
     #[test]
     fn content_label_receives_the_inherited_bg() {
         fn px(v: f32) -> AttrValue {
@@ -1815,7 +1932,7 @@ mod tests {
         );
 
         // ② 宿主未声明底色 ⇒ 落 ThemeDialogBg，即面板本体那笔 `unwrap_or(dialog_bg_color)`。
-        // 钉住「传枚举变体而不是烘死色值」（建议 2）⇒ 运行期换主题仍跟得上。
+        // 钉住「传枚举变体而不是烘死色值」⇒ 运行期换主题仍跟得上。
         let mut bare = Component::new("Dialog".to_string());
         bare.children.push(label(802));
         let mut d2 = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
@@ -1843,5 +1960,107 @@ mod tests {
         let mut d4 = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
         d4.build_content_children(&explicit, 20.0, 46.0, 360.0, 200.0);
         assert_eq!(content_label_bg(&d4, 805), (-1, 0, 0, 0, 0), "显式底色的 Label 不该被注入覆盖（保持 None 即可）");
+    }
+
+    // ==================== ：遮罩判定与绘制同源 + 关闭来源可诊断 ====================
+
+    ///   的核心形状：绘制快照与 live 几何分叉后，**点在画出来的面板内绝不误关**。
+    /// 建帧（Overlay 登记）之后程序化把面板挪走（`set_position`，不重登记 Overlay）——
+    /// 改造前这一下点击（画在旧面板内、live 矩形外）会被当成点遮罩、整框消失丢输入；
+    /// 现在两份矩形任一份说「点在框里」就保持打开。
+    #[test]
+    fn mask_click_inside_drawn_panel_never_closes_after_geometry_fork() {
+        let mut r = NoopRender;
+        let mut d = visible_dialog(); // 400×300 @ (0,0)
+        // 建帧：登记绘制快照 (0,0,400,300)（模拟 Overlay 已经按这份矩形画了一帧）
+        let _entry = d.create_overlay_entry(1, 800.0, 600.0);
+        // live 面板挪到 (50,50)：画面仍停在旧快照上
+        Widget::set_position(&mut d, 50.0, 50.0);
+        // 点在画出来的面板内（旧面板左缘内侧）、live 矩形之外 —— 改造前在这里整框消失
+        assert!(
+            d.handle_mouse_click(20.0, 150.0, &mut r).is_none(),
+            "点落在绘制侧面板内不得被当成遮罩点击关闭"
+        );
+        assert!(d.is_visible, "误关会造成半张表单丢失，分叉时宁可保持打开");
+        // 点在两份矩形之外（live 面板右侧外）：真遮罩，照常关闭
+        assert_eq!(
+            d.handle_mouse_click(470.0, 150.0, &mut r),
+            Some(DialogResult::Close),
+            "两份矩形之外的点击仍是合法遮罩关闭"
+        );
+        assert!(!d.is_visible);
+    }
+
+    ///  关闭来源随路径落位——× 是 `"x"`、遮罩是 `"mask"`、程序 `hide()` 是 `"program"`，
+    /// `show()` 重开时清零（上一轮来源不带入本轮）。`@close` 的 value 即 `close_event_value()`。
+    #[test]
+    fn close_reason_reflects_the_actual_close_path() {
+        let mut r = NoopRender;
+        // × 路径
+        let mut d = visible_dialog();
+        let (cx, cy) = close_hit();
+        let _ = d.handle_mouse_click(cx, cy, &mut r);
+        assert_eq!(d.close_reason, "x", "× 关闭的来源应是 x");
+        assert_eq!(d.close_event_value(), "x");
+        // 遮罩路径
+        let mut d = visible_dialog();
+        let _ = d.handle_mouse_click(-10.0, 150.0, &mut r);
+        assert_eq!(d.close_reason, "mask", "点遮罩关闭的来源应是 mask");
+        assert_eq!(d.close_event_value(), "mask");
+        // 程序侧 hide()
+        let mut d = visible_dialog();
+        d.hide();
+        assert_eq!(d.close_reason, "program", "程序侧 hide 的来源应是 program");
+        // show() 重开清零
+        d.show();
+        assert_eq!(d.close_reason, "", "重开后上一轮来源必须清零");
+        assert_eq!(d.close_event_value(), "close", "空缺时 @close value 回落 close");
+        // 重开后来源重新可写（先遮罩关一次再验证不被上一轮污染）
+        let _ = d.handle_mouse_click(-10.0, 150.0, &mut r);
+        assert_eq!(d.close_reason, "mask");
+    }
+
+    ///   的零回归护栏：从未建帧（drawn_rect 缺省）时遮罩判定回落旧行为——
+    /// 纯程序态（没有 Overlay 画面）点 live 矩形外就是遮罩点击。
+    #[test]
+    fn mask_outside_still_closes_without_a_registered_overlay_frame() {
+        let mut r = NoopRender;
+        let mut d = visible_dialog();
+        assert!(
+            d.drawn_rect.get().is_none(),
+            "未建帧前绘制快照必须缺省（回落旧行为的前提）"
+        );
+        assert_eq!(
+            d.handle_mouse_click(-10.0, 150.0, &mut r),
+            Some(DialogResult::Close),
+            "未建帧时点 live 矩形外照常关闭（旧行为不变）"
+        );
+    }
+
+    ///  `set_position` 程序化移动后内容子件绝对坐标随之重排
+    /// （拖拽链早已同步；这里钉住程序化路径不再留下「子件停在旧位置」的错位）。
+    #[test]
+    fn set_position_repositions_content_children() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        let mut label = Component::new("Label".to_string());
+        label.id = 901;
+        label.attributes.insert("width".to_string(), px(100.0));
+        label.attributes.insert("height".to_string(), px(20.0));
+
+        let mut host = Component::new("Dialog".to_string());
+        host.children.push(label);
+        let mut d = Dialog::new(0.0, 0.0, 400.0, 300.0, "t");
+        d.build_content_children(&host, 20.0, 46.0, 360.0, 200.0);
+        d.show();
+        assert_eq!(d.find_widget_by_id(901).unwrap().lock().unwrap().get_position().0, 20.0);
+        // 程序化挪动宿主：子件 x 必须跟着 +30
+        Widget::set_position(&mut d, 30.0, 0.0);
+        assert_eq!(
+            d.find_widget_by_id(901).unwrap().lock().unwrap().get_position().0,
+            50.0,
+            "set_position 后子件绝对坐标必须随宿主平移"
+        );
     }
 }

@@ -120,7 +120,7 @@ Scene3D {
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
-| name / id | 实体名（M8·D3 拾取命中后作为 `@click` 事件 value；留空回退为实体下标字符串） | 空 |
+| name / id | 实体名（拾取命中后作为 `@click` 事件 value；留空回退为实体下标字符串） | 空 |
 | mesh / model | 网格类型 / glTF 模型路径 | `cube` |
 | texture | albedo 贴图路径 | — |
 | normal-texture | 法线贴图路径（切空间） | — |
@@ -169,7 +169,7 @@ Scene3D {
 取**第一个 mesh 的全部 primitive** 合并为单网格（位置/法线/UV0/索引），按路径全局缓存（加载失败
 有负缓存，不反复重试）；GPU 缓冲由 `GpuContext` 首次渲染时惰性上传。
 
-当前范围限制（Roadmap M8·A2/A3 分档交付）：
+当前范围限制（Roadmap 分档交付）：
 
 - 不支持节点层级变换与多 mesh 场景（常见导出器会合并为单 mesh）；
 - 不支持 glTF 内嵌贴图/材质（PBR 参数与贴图由 Scene3D 属性提供）；
@@ -185,12 +185,12 @@ Scene3D {
   （两者均由基础色独立导出，符合 glTF 规范）；
 - **多光源循环**：方向光统一方向；点光按表面→光源距离 smooth 窗口衰减 `clamp(1−d/r, 0, 1)²`；
 - **环境光** `ambient × diffuse × 0.1`、**自发光** emissive 在色调映射前叠加；
-- **渐变天空 IBL**（M8·C4，`env-intensity > 0` 时启用）：解析式 three-color sky 按方向采样
+- **渐变天空 IBL**（`env-intensity > 0` 时启用）：解析式 three-color sky 按方向采样
   （天顶→地平线→地面 `sqrt|dir.y|` 插值，不建 cubemap/额外 pass）；
   漫反射项 `sky(N) × diffuse × (1−F)`，镜面项 `sky(粗化反射方向) × F`（反射方向按
   `roughness²` 向法线混合的 Karis 经验近似，高粗糙度反照变宽变柔）；
   `env-intensity = 0`（默认）时着色器完全跳过该支路，与无此特性行为逐位一致；
-- **方向光阴影**（M8·C3，`shadow: true` 时启用）：每帧先跑 depth-only shadow pass 把全部实体渲进
+- **方向光阴影**（`shadow: true` 时启用）：每帧先跑 depth-only shadow pass 把全部实体渲进
   1024² Depth32Float shadow map（光空间正交投影 ±8 视锥，光向近竖直时 up 轴自动切 Z 防退化），
   片元内对第一盏方向光做 3×3 PCF（`textureLoad` 整数纹素显式采样，避开 GL 后端 comparison sampler
   与 naga 对 depth+sampleLevel 组合的限制）；法线偏移 0.03 + 深度 bias 0.0025 抗自遮蔽/条纹；
@@ -203,7 +203,7 @@ Scene3D {
 
 > **材质选型提示**：`metallic: 1.0` 时漫反射与环境光项整体归零（二者均乘 `(1−metallic)`），
 > 若不开 `env-intensity`，高金属度 + 低粗糙度曲面只剩针尖状 GGX 高光，视觉接近全黑——
-> 这是物理正确的 PBR 行为而非渲染缺陷。纯金属受光现由 **渐变天空 IBL**（M8·C4）提供：
+> 这是物理正确的 PBR 行为而非渲染缺陷。纯金属受光现由 **渐变天空 IBL**提供：
 > 配 `env-intensity: 1.0`（可叠加自定义 `env-top/env-horizon/env-ground` 三色）即可用镜面环境项
 > 反照天光点亮金属面（headless 回读测试 `metallic_entity_lit_by_env_ibl` 钉住该行为）；
 > 不想要环境反照的旧页面保持默认 `env-intensity: 0` 即可，另可用 `emissive` 补亮。
@@ -240,7 +240,7 @@ s3d.add_light(l);
 自旋转由动画 tick 驱动：`auto-rotate: true` 时，每帧 `tick()` 递增各实体转角并把组件标脏，
 触发 `present` 重新渲染 3D 视口。关闭后场景静止，属性变化需让组件重新标脏才会重绘。
 
-## 命令式 API 与数据绑定（M8·F4）
+## 命令式 API 与数据绑定
 
 ### DSL 属性绑定（顶层）
 
@@ -315,7 +315,7 @@ global_api::with_scene3d_by_id("main_scene", |s| {
 （core 内部，遍历所有视图注册表、首个命中即返回）→ `WidgetRegistry::with_scene3d_by_id`（仅在单个视图注册表内查找）；
 均仅 `3d` feature 下存在，命中后自动标脏。
 
-## 实体变换动画（M8·E1）
+## 实体变换动画
 
 直接复用 `PropertyAnimation` 非可视组件——扩展 `AnimatableProperty` 枚举新增 5 个 3D 变体，
 路由侧旁路 Widget 几何 API（`set_position/set_size/anim_rects`）直写实体字段，
@@ -396,7 +396,7 @@ pub fn apply_entity3d_transform(
 命中时写对应字段并返回 true。业务侧可搭 `with_scene3d_by_id` 手动推一帧（与动画 tick 无差异），
 也可在回调里直接写 `entities[i].position/scale/rotation_offset` 后标脏。
 
-## z-order 层级控制（M8·F2）
+## z-order 层级控制
 
 默认 Scene3D 的 3D 画面合成于 2D UI **之上**（`z-order: "above"`）。设为 `"below"` 后，
 该视口的 3D 先于 2D 层合成，其**自身矩形**在 2D 层被擦为透明（打洞），于是 3D 从洞中穿透显示，
@@ -450,7 +450,7 @@ Scene3D 作为页面背景层、其上再叠不放不透明底的透明控件。
 Rust 侧可编程控制：`set_orbit_enabled(on)`、直接赋值 `orbit_yaw/orbit_pitch/orbit_distance`
 （均为 `pub` 字段），或 `apply_attr("orbit", "true")`。
 
-## 法线贴图与 metallic-roughness 贴图（M8·B3）
+## 法线贴图与 metallic-roughness 贴图
 
 三张贴图（albedo / normal / mr）共用一套 UV（`uv-tiling`/`uv-offset`）与同一个 sampler
 （线性过滤 + Repeat 寻址，避免新增绑定）；`model_pool` 键已扩至
@@ -487,7 +487,7 @@ Headless 回读端到端测试两个（`render3d::readback_tests::*`）通过
 
 ## 实体拾取与 `@click`（`orbit: false` 时生效）
 
-M8·D3 提供 CPU 侧射线拾取（ray casting）：点击视口时从屏幕点生成世界空间射线
+ 提供 CPU 侧射线拾取（ray casting）：点击视口时从屏幕点生成世界空间射线
 （`view_proj` 逆矩阵 unproject），对每个实体的三角几何做 Möller–Trumbore 求交，取**最近命中**
 实体（双面均可命中、天然处理遮挡）。几何与 GPU 上传同一事实源（`primitives::primitive_cpu_mesh`
 程序化图元 / `gltf_loader::cpu_mesh` 模型），保证拾取面与光栅面逐三角一致。
@@ -535,10 +535,10 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
 1. 2D 树渲染阶段，每个 Scene3D 的 `render()` 画背景占位矩形（`z-order: "below"` 时改打透明洞）
    并把视口数据（相机 / 光源数组 / 实体数组 / 背景 / 屏幕矩形 / 宿主裁剪窗 `clip` /
    `z_below`）连同**所属窗口 id**（取自 `render.window_id()`）推入全局 `VIEWPORT_COLLECTOR`
-   （条目键为 `(u64, Viewport3DEntry)`，M8·F5 多窗口按窗口分桶）；
+ （条目键为 `(u64, Viewport3DEntry)`， 多窗口按窗口分桶）；
 2. `present()` 开头 `drain_3d_viewports_for(window_id)`（`window_id` 即本 surface 收到之
    `render.window_id()`，位于 damage 早返回**之前**）——**只摘除本窗口**的视口条目，其它窗口的
-   待合成视口原样留在收集器里，供各自的 `present()` 后续取用（M8·F5 多窗口隔离）；整树渲染标志
+ 待合成视口原样留在收集器里，供各自的 `present()` 后续取用（多窗口隔离）；整树渲染标志
    同样按窗口维护（`mark_full_tree_render`/`take_full_tree_render` 携 `window_id`），一窗切页整体替换
    不影响另一窗的增量判定；视口缓存维护：
    整树帧用收集结果**整体替换**（顺带清理切页后已不在页的旧视口）；增量帧按视口 `id`
@@ -552,7 +552,7 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
    `msaa: 4` 且设备/格式支持 4x 时（`GpuContext::pipeline_msaa4` 非空），color/depth 用 4x 多重采样，
    PBR pass 通过 `resolve_target` 把结果解到单采样 resolve 纹理再供合成采样；能力不足时自动
    降为 1x（配置环境变量 `HYGUI_DISABLE_MSAA=1` 可整体强制关闭——GL 后端 resolve 不稳时的逃生阀）；
-4. **单个** swapchain render pass 内（M8·F2 按 z-order 分流）：`LoadOp::Clear` →
+4. **单个** swapchain render pass 内（按 z-order 分流）：`LoadOp::Clear` →
    先合成 `z_below` 组 quad → 2D blit（预乘 alpha 混合，不透明区覆盖、透明洞保留下方 3D）
    → 再合成 `above`（默认）组 quad。`composite_into_pass` 把每个视口的离屏结果作为矩形 quad
    （straight alpha 混合）叠加，逐视口按 `rect ∩ clip ∩ 屏幕` 设 scissor（hidden/零尺寸/空交集视口直接跳过）；
@@ -561,7 +561,7 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
    分流列表携带视口原始下标，与步骤 3 的离屏槽位 key 对齐；
 5. `submit` + `present`。
 
-性能（M8·G1）：场景/模型/quad 的 uniform 缓冲与绑定组均按稳定 key 池化
+性能：场景/模型/quad 的 uniform 缓冲与绑定组均按稳定 key 池化
 （`scene_pool` / `model_pool` / `quad_pool`），每帧仅 `write_buffer` 更新数据，
 贴图/网格/尺寸/采样数变化换 key 自动重建；网格、贴图、离屏目标、shadow map 跨帧缓存。
 其中 `scene_pool` 键含阴影绑定态 `(视口序号, shadow_on)`：开关切换时绑定的深度纹理不同

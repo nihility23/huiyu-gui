@@ -12,12 +12,12 @@
 //! **同步**可得（`font_util::load_msyh_font` 无异步上下文），故取数函数必须是同步的——
 //! 字节已在 JS 内存里，Rust 只做一次 `to_vec` 拷贝。
 //!
-//! **取完即释（M12·W1）**：宿主页表项里那份约 19MB 的 `Uint8Array` 若一直留着，会与
+//! **取完即释**：宿主页表项里那份约 19MB 的 `Uint8Array` 若一直留着，会与
 //! fontdb 自持的 owned 字节形成「JS 1 份 + fontdb N 份（N=窗口数）」的稳态驻留。本层在
 //! 首次取回后即调宿主 `window.hyguiReleaseAsset(path)` 删除表项，并在进程内留一份 memo
 //! 供后续窗口/渲染器复用——既避免二次取数落空，也使稳态降为「memo 1 份 + fontdb N 份」。
 //!
-//! **字体缺失预检（M12·W3）**：宿主页清单为空或候选字体全 miss 时，本层在装配后立即向
+//! **字体缺失预检**：宿主页清单为空或候选字体全 miss 时，本层在装配后立即向
 //! 浏览器 console 打出含清单内容与候选路径的诊断，先于 cosmic-text 的
 //! `no default font found` panic。预检发生在 `start()` 之前，那时 console 桥可能还没装上，
 //! 故这里不走 tracing，直接写 `web_sys::console`；桥装好之后的 tracing 输出见 `web_log.rs`。
@@ -44,7 +44,7 @@ const RELEASER: &str = "hyguiReleaseAsset";
 /// 宿主页预取表本身（用于预检时列出清单内容）。
 const MANIFEST_GLOBAL: &str = "__hyguiAssets";
 
-/// 从宿主页取数的累计次数（M12·W1 的验收探针：多窗口场景应恒为 1）。
+/// 从宿主页取数的累计次数（验收探针：多窗口场景应恒为 1）。
 static JS_FETCHES: AtomicUsize = AtomicUsize::new(0);
 
 /// 迄今从宿主页实际取回资源的份数。
@@ -103,7 +103,7 @@ fn prefetched_keys() -> Vec<String> {
     keys.iter().filter_map(|v| v.as_string()).collect()
 }
 
-/// M12·W3：字体资源预检——在首个渲染器构造（cosmic-text shaping）之前，把「宿主页
+/// 字体资源预检——在首个渲染器构造（cosmic-text shaping）之前，把「宿主页
 /// 没给字体」这一真实原因说清楚。
 ///
 /// 触发条件：取数函数缺失（自写宿主页未接契约），或清单为空，或清单里没有任何候选字体。
@@ -177,7 +177,7 @@ impl AssetProvider for PrefetchAssetProvider {
             let nth = JS_FETCHES.fetch_add(1, Ordering::Relaxed) + 1;
             if nth > 1 {
                 // 正常路径下第二轮起应命中 memo；仍能取到说明宿主页没执行 release
-                // （旧模板/自写页面），那份 JS 字节会继续驻留，M12·W1 的内存收益不成立。
+                // （旧模板/自写页面），那份 JS 字节会继续驻留， 的内存收益不成立。
                 web_sys::console::warn_1(&JsValue::from_str(&format!(
                     "[huiyu-gui] 第 {nth} 次从宿主页预取表取数（{path}）：memo 未命中。\
                      宿主页可能未实现 window.{RELEASER} 或表项被重复写入。"

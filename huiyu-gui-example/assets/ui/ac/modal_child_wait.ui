@@ -1,7 +1,7 @@
-# M67·H27（advice §31）窗级模态演示 —— owner 指名**不存在**的视图（诊断支）。
+# 窗级模态演示 —— owner 指名**不存在**的视图（诊断支）。
 # 根写 modal: true + owner: "ui/ac/ghost_not_exist"：按 ui_name 反查必然落空，
 # 框架应「告警一次 + 回落发起窗口」，而**不是**静默不模态、也不是把来路不明的 id 当成挡所有窗。
-# 期望日志：M67·H27: Window 的 owner `ui/ac/ghost_not_exist` 未命中任何存活视图，模态归属回落发起窗口。
+# 期望日志：: Window 的 owner `ui/ac/ghost_not_exist` 未命中任何存活视图，模态归属回落发起窗口。
 #
 # 本页只放「确定」一个出口：✕ 关窗路径由外部脚本发 WM_CLOSE 走真系统关闭按钮验证；
 # 「模态期间 resize 父窗不丢结果」也用本页（开着的期间改父窗尺寸，再点确定）。

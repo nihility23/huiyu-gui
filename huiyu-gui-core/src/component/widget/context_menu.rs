@@ -577,4 +577,51 @@ impl Widget for ContextMenu {
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
         None
     }
+
+    // ===== 浮层宿主统一钩子 =====
+    //
+    // 上下文菜单的 x/y 由 show_menu_at 按点击坐标 + 窗口钳制算出后登记，重建回注原样还原。
+
+    fn overlay_host_state(&self) -> Option<crate::component::widget::widget_trait::OverlayHostState> {
+        Some(crate::component::widget::widget_trait::OverlayHostState {
+            kind: "ContextMenu",
+            is_visible: self.is_visible,
+            x: self.x,
+            y: self.y,
+        })
+    }
+
+    fn apply_overlay_host_state(&mut self, state: &crate::component::widget::widget_trait::OverlayHostState) {
+        self.x = state.x;
+        self.y = state.y;
+        self.is_visible = state.is_visible;
+    }
+
+    fn show_host_create_overlay(&mut self, id: u64, win_w: f32, win_h: f32) -> Option<OverlayEntry> {
+        self.show();
+        Some(self.create_overlay_entry(id, win_w, win_h))
+    }
+
+    fn hide_host(&mut self) -> bool {
+        self.hide();
+        true
+    }
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // `visible` 已声明 `{{}}` 绑定的不认领（同款判据，详见 dialog.rs 同名覆写）
+        if bound_attrs.iter().any(|a| a == "visible") {
+            return None;
+        }
+        self.overlay_host_state()
+            .map(|s| Box::new(s) as crate::component::widget::widget_trait::RuntimeState)
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        if let Some(h) = state.downcast_ref::<crate::component::widget::widget_trait::OverlayHostState>() {
+            self.apply_overlay_host_state(h);
+        }
+    }
 }

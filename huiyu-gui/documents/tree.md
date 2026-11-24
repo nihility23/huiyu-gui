@@ -118,7 +118,7 @@ Tree {
 |------|----------|------|
 | `Label` / `Text` | `text` `font-size` `color` `background-color`（等价 `background`） `h-align` | `text` 缺省回退 `$name`；字号缺省 14；底色铺**整格**（无圆角、无内边距）；文字垂直自动居中 |
 | `Button` | `text` `font-size` `color` `hover-color` `background-color` `hover-background-color` `h-align` `@click` | 实心矩形 + 文本（无圆角、无边框）；`h-align` 缺省 `center`；`@click` 路由到视图同名回调并携 `item_index` / `item_data`（见[事件](#tree-events)） |
-| `Image` | `src` `width` `height` | **M92·H52 起可用**：`src` 支持 `{{field}}` / `$字段` 逐行插值，按 Contain 等比缩放并在声明的宽高槽内居中；未写 `width`/`height`、算出非正尺寸、路径为空或原图为 0×0 时**一笔不画**（同一路径加载失败会被负缓存，不逐行重试磁盘与解码） |
+| `Image` | `src` `width` `height` | ** 起可用**：`src` 支持 `{{field}}` / `$字段` 逐行插值，按 Contain 等比缩放并在声明的宽高槽内居中；未写 `width`/`height`、算出非正尺寸、路径为空或原图为 0×0 时**一笔不画**（同一路径加载失败会被负缓存，不逐行重试磁盘与解码） |
 
 ```qml
 Tree {
@@ -198,7 +198,7 @@ async fn on_tree_search_clear(&mut self, _event: &Event) {
 或干脆改走 `filter-text: {{keyword}}` 绑定——清空即重放为空串，语义天然自洽，不必额外接 `@clear`。
 :::
 
-#### 匹配判据开关：`search-match-key`（advice §59 ②）
+#### 匹配判据开关：`search-match-key`
 
 默认 `true` = 存量口径：`display_value`、`#[key]`（主键）、以及 `search-fields` 声明的字段全部参与子串匹配。
 
@@ -221,7 +221,7 @@ Tree {
 
 未声明时逐字等于改造前（金标 `search_match_key_off_excludes_key_from_hits` / `search_match_key_default_keeps_key_hits` 双向钉住）。运行期同名属性与 `set_search_match_key(bool)` 均可改，改后立即重建过滤集合并重绘。
 
-#### 拓展匹配面：`search-fields`（M96·H67）
+#### 拓展匹配面：`search-fields`
 
 默认只看行内两个数据：`display_value`（行主显示）与 `#[key]`（主键） ⇒ 当业务希望“按 `org_code`/工号/拼音首字母”这类旁路字段也能搜索时，旧行为会直接搜不到。
 
@@ -238,7 +238,7 @@ Tree {
 
 金标 `search_fields_match_hits_declared_field`（`tree.rs`）：同一 keyword 下，声明字段 ⇒ 行内仅靠 `org_code` 命中的可见；未声明 ⇒ 逐字不命中（零回归对照）。
 
-### 默认重放开关：`reapply-defaults`（M96·H67）
+### 默认重放开关：`reapply-defaults`
 
 默认值（`default-expand-*` / `default-selected` / `default-checked`）只在**数据首次到达时**应用一次，之后 `sync_view_data` 反复推同一份不会把用户手动折叠过的分支又弹开（金标 `defaults_apply_once_and_survive_data_refresh`）。`reapply-defaults: true` 把这一约束关掉 ⇒ 每次 `set_data` 都强制重放：
 
@@ -338,7 +338,7 @@ Tree 自带的纵向滚动（鼠标滚轮 / Android 触屏拖动合成的滚轮�
 `scroll-easing: "off"` 与 `scroll-inertia: "off"` 同时关闭时回到旧的「即时落位」行为（每格一步到位，无任何补间）。
 嵌套在 ScrollView 内的 Tree 共用宿主 `scroll-speed` 倍率，由宿主逐帧驱动其滚动动画。
 
-## 自建表头如何与内容列对齐（M96·H66）
+## 自建表头如何与内容列对齐
 
 在 `Tree` 之外自建表头行（HLayout + Label）时，列头想跟第一列数据对齐，旧写法只能业务自己采基线（`x + 20 + if checkable { 20 } else { 0 }`）。现成可取自 [`Tree::content_start_x()`](file:///E:/code/huiyu_workspace/huiyu-gui/huiyu-gui-core/src/component/widget/tree.rs)（无头、`&self`）：
 
@@ -357,7 +357,7 @@ let header_left = tree_guard.content_start_x();
 数据自带的节点图标（`TreeItemData::get_value("icon")` 非空）会把模板内容右移 22px；模板里的 `Label` 自身另有 `x+10` 内缩。这两段属于数据/模板层 ⇒ 业务自行射到列头上；`content_start_x` 只给「不靠数据、不靠模板」那一段基线。
 :::
 
-## 虚拟可视区间（M31·D3）
+## 虚拟可视区间
 
 Tree 的可见行本来就是**深度优先展平后的一维序列**（折叠节点及其子树、[过滤](#可搜索过滤searchable)掉的节点
 都不进序列），因此「滚动偏移 → 该渲染哪几行」与 [List](list.md#虚拟可视区间m31d2) 完全同形 ⇒ 两者共用全仓
@@ -387,7 +387,7 @@ Tree 的可见行本来就是**深度优先展平后的一维序列**（折叠�
   （金标 `deep_scroll_walks_only_the_visible_rows`：5000 叶深滚到偏移 50 000 只画 6 行）。
 - 过滤态同样走区间：命中的那几行展平后照常裁剪（金标 `filtered_tree_paints_only_the_matching_flattened_rows`）。
 
-### 结构读数出口 `virtual_stats()`（M93·H54）
+### 结构读数出口 `virtual_stats()`
 
 与 [List 的同名出口](list.md#结构读数出口-virtual_statsm93h54) 共用同一个返回结构
 `virtual_view::VirtualStats`，说的是「**五千叶全展开、本帧真正下钻了几行**」= `walked`
@@ -435,7 +435,7 @@ Tree { draggable: true drop-into: true data: {{tree_data}} }
 > 典型缺口即「把子节点拖出提升为根后拖不回父节点」：不开 `drop-into` 时，拖出来的那一行已成根层源，
 > 再拖向任何父节点都只会同级换序。开了 `drop-into` 即可拖回（父节点被掏空后仍成立，判据是开关而非目标有无子）。
 
-### 嵌套节点 = 跨父级搬运（M15·B2 一期）
+### 嵌套节点 = 跨父级搬运
 
 拖起**非根节点**（路径长度 ≥ 2）时，按释放点落在目标行的**三分区**决定父子关系：
 

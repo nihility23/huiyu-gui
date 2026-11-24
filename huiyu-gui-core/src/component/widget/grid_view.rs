@@ -1,16 +1,16 @@
-//! GridView 网格视图（M31·D4）
+//! GridView 网格视图
 //!
 //! 与 [List](super::list) 的分工：List 是「一维行流」，GridView 是「二维单元流」——
 //! 单元按 `columns` 折行、整行推进。二者共用同一套数据接口
 //! （[`ListItemData`]，故 `data:` / `model:` 绑定与行模板插值语法一字不改）与同一个
-//! **虚拟化基座**（[`visible_cell_range`]，M31·D1）。
+//! **虚拟化基座**（[`visible_cell_range`]）。
 //!
 //! 为什么必须走基座而不是自己算行列：全仓「滚动偏移 → 该渲染哪几行」只允许一处算式
 //! （Roadmap 硬约束）。网格若自写 `for row in start_row..end_row`，就等于第四份会分叉的实现
 //! ——`visible_cell_range` 内部把「单元数 / 列数」折成逻辑行后转交 `visible_range`，
 //! 并把区间边界**钳到整行**（半行露头时整行都画，否则网格里会缺一列）。
 //!
-//! 与 M29·G3 的 `GridLayout` 的分别：那是**静态容器**（子件写死在 DSL 里、无模型、无虚拟化），
+//! 与  的 `GridLayout` 的分别：那是**静态容器**（子件写死在 DSL 里、无模型、无虚拟化），
 //! 本件是**模型驱动 + 虚拟化**（一万张卡片只遍历屏幕上那两三行）。
 
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
@@ -39,7 +39,7 @@ const DEFAULT_CELL_HEIGHT: f32 = 90.0;
 
 /// 网格视图组件。
 ///
-/// 状态口径与 List 的 M31·D5 保持一致：**选中按源数据下标存**（本件暂无排序/过滤代理，
+/// 状态口径与 List 的  保持一致：**选中按源数据下标存**（本件暂无排序/过滤代理，
 /// 源下标 == 视图单元号），**悬停按视图单元号存**（鼠标位置的投影），@click 回调报源下标。
 pub struct GridView {
     /// DSL 字符串 id（供命令式定位）。
@@ -278,7 +278,7 @@ impl GridView {
         }
     }
 
-    /// 本帧**真正要遍历的单元下标区间**（M31·D4 判据 1 的可测形态）。缓冲 1 行，与 List 同档。
+    /// 本帧**真正要遍历的单元下标区间**（判据 1 的可测形态）。缓冲 1 行，与 List 同档。
     pub fn visible_cells(&self) -> VisibleRange {
         visible_cell_range(&CellWindow {
             cells: self.effective_cell_count(),
@@ -290,7 +290,7 @@ impl GridView {
         })
     }
 
-    /// 虚拟化**结构读数**（M93·H54）：与 List / Tree 同一个出口形状，
+    /// 虚拟化**结构读数**：与 List / Tree 同一个出口形状，
     /// `total` 报的是**单元数**（不是逻辑行数，网格的行 = `columns` 个单元），
     /// `walked` 报的是本帧真正遍历的**单元数**（= 可视行数 × 列数，末行不满时更少）。
     /// 存在理由与口径约束见 [`VirtualStats`]；只组装、不算，只读不改状态。
@@ -768,7 +768,7 @@ impl GridView {
     }
 
     /// 单元文本插值。`$index` 报**视图单元号**、其余取值走数据表（本件尚无排序/过滤代理，
-    /// 两者当前同源；口径与 List 的 M31·D5 写死一致，未来接代理时不必再改语义）。
+    /// 两者当前同源；口径与 List 的  写死一致，未来接代理时不必再改语义）。
     ///
     /// 字段查找复用 List 的实现（`resolve_field_vars` / `resolve_dollar_fields` 已提为
     /// `pub(crate)`）——两份 `$字段` 解析迟早分叉，是 ReadMe §11.3「同一出口」明确要避免的。
@@ -980,7 +980,7 @@ mod tests {
         assert_eq!(probe.texts.len(), rows.len(), "落屏文本数应等于遍历到的单元数");
     }
 
-    /// M93·H54 的**对外读数口**：`virtual_stats()` 与 [`GridView::visible_cells`] 逐字段同源，
+    ///  的**对外读数口**：`virtual_stats()` 与 [`GridView::visible_cells`] 逐字段同源，
     /// 且 `total` 报的是**单元数**（不是逻辑行数）——这两条口径写在这里，页面侧就不必再猜。
     #[test]
     fn virtual_stats_mirror_the_single_visible_range_formula() {
@@ -1076,7 +1076,7 @@ mod tests {
         assert_eq!(flat.content_height(), 0.0);
     }
 
-    /// 点击提交的是**源数据下标**（与 List 的 M31·D5 口径同源），且按在滑块上不产生选中。
+    /// 点击提交的是**源数据下标**（与 List 的  口径同源），且按在滑块上不产生选中。
     #[test]
     fn click_commits_source_index_and_scrollbar_press_selects_nothing() {
         let mut g = grid();
@@ -1117,7 +1117,7 @@ mod tests {
     }
 
     /// 委托模板：`GridItemLayout { VLayout { Image; Label } }` 的单元必须真的画出插值后的文本，
-    /// 而不是模板字面量（漏了插值就会把 `$name` 画上屏，M53·H13 同款事故）。
+    /// 而不是模板字面量（漏了插值就会把 `$name` 画上屏， 同款事故）。
     #[test]
     fn delegate_cells_render_interpolated_text() {
         let mut label = Component::new("Label".to_string());

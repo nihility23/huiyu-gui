@@ -1,4 +1,4 @@
-# 无障碍 accessibility（M33·K4，仅数据面）
+# 无障碍 accessibility（仅数据面）
 
 ## 概述
 
@@ -102,7 +102,7 @@ global_api::query_accessibility_tree(view_id: ViewId) -> Vec<A11yNode>
   供无头测试断言与后续桥接层消费，**不驱动屏幕阅读器**。
 - 实机 VoiceOver / 讲述人取证 `[~]`：开发机为 Windows，无法本机取证，如实登记、不谎称已验。
 - 不做：焦点事件向屏幕阅读器的实时播报、`live region` / 关系 id（`labelled-by`、`described-by`）、
-  ARIA 状态全量映射（`expanded`/`selected`/`checked` 等）——超出 M33 最小集。
+  ARIA 状态全量映射（`expanded`/`selected`/`checked` 等）——超出无障碍最小集。
 
 ## 7. 实现位置
 

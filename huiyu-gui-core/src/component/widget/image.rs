@@ -547,7 +547,7 @@ impl Widget for Image {
     fn render(&self, render: &mut dyn Render) {
         // 渲染前尝试从全局解码缓存非阻塞拾取后台线程解码好的位图（异步解码路径）。
         //
-        // 这一步在 M91·H49（advice §47）后**上移到背景之前**：要不要铺「缺省占位底色」取决于位图是否已就绪，
+        // 这一步在 后**上移到背景之前**：要不要铺「缺省占位底色」取决于位图是否已就绪，
         // 旧顺序先画背景再看位图，缺省底色便无从判断该不该画。
         self.ensure_decoded_loaded();
         let decoded_ref = self.decoded.borrow();
@@ -709,7 +709,7 @@ impl Widget for Image {
     }
 }
 
-// ==================== 全局缩放缓存的失效出口（M60·H20，advice.md §27） ====================
+// ==================== 全局缩放缓存的失效出口 ====================
 
 /// 失效某个**源路径**在全局缩放缓存里的全部尺寸条目，返回摘掉的条数。
 ///
@@ -788,7 +788,7 @@ mod tests {
         assert_eq!(clear_scaled_cache(), 0, "再清一次应为空");
     }
 
-    // ==================== M91·H49（advice §47）：缺省占位底色只在位图未就绪时铺 ====================
+    // ==================== ：缺省占位底色只在位图未就绪时铺 ====================
 
     use super::{Color, ColorStyle, DecodedImage, Render, Shape};
 
@@ -854,7 +854,7 @@ mod tests {
         });
     }
 
-    /// M91·H49（advice §47）回归：位图就绪且未声明 `background-color` 时不得再铺那层 `rgb(45,45,50)` 深灰，
+    /// 回归：位图就绪且未声明 `background-color` 时不得再铺那层 `rgb(45,45,50)` 深灰，
     /// 否则圆角切图的直角与 PNG 透明像素都会把灰底渗出来；显式声明的背景与占位底语义各自不变。
     #[test]
     fn decoded_image_does_not_paint_default_backdrop() {

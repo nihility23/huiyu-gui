@@ -70,7 +70,7 @@ impl UiFileWatcher {
                             
                             if let Some(view_id) = view_id {
                                 debug!("UI file changed: {:?}, reloading view {}", path, view_id);
-                                // §35：成功/失败各落一条日志——改造前失败完全静默，改完 .ui 无反应
+                                // 成功/失败各落一条日志——改造前失败完全静默，改完 .ui 无反应
                                 // 时无法区分「没被 watch」「视图已注销」「reload_ui 读盘失败」三种成因。
                                 if WidgetFactory::reload_view(view_id).await {
                                     debug!("View {} reloaded successfully", view_id);
@@ -78,7 +78,7 @@ impl UiFileWatcher {
                                     warn!("View {} 热重载未生效（视图已注销或 reload_ui 读盘失败）: {:?}", view_id, path);
                                 }
                             } else {
-                                // §35：改动落在**未被任何已注册视图引用的文件**上（如尚未导航到的页面）
+                                // 改动落在**未被任何已注册视图引用的文件**上（如尚未导航到的页面）
                                 // 时，旧实现静默丢弃、日志无从判断「是否 watch 上了」，故补一条 debug。
                                 debug!("UI file changed but no live view watches it: {:?}", path);
                             }
@@ -184,7 +184,7 @@ pub async fn register_view_for_hot_reload(view_id: ViewId) {
     let ui_path = match WidgetFactory::get_view_ref(view_id) {
         Some(vr) => {
             // 归类：注册期一次性读取（本函数只在视图刚建好时被调，其回调队列必为空）
-            // → 继续 `lock().await`：这里没有「下一帧补做」，try_lock 失败就等于这个视图
+            // 继续 `lock().await`：这里没有「下一帧补做」，try_lock 失败就等于这个视图
             // 整场会话都没挂上热重载监控。持锁区间仅一次同步 `get_ui_path()`，不跨 await。
             let view = vr.lock().await;
             view.get_ui_path().map(|p| p.to_string())

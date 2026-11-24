@@ -871,7 +871,7 @@ impl Chart {
         }
     }
 
-    // ================= M5 新增图表类型 =================
+    // =================  新增图表类型 =================
 
     /// 面积图（折线 + 下方填充区域）
     fn render_area(&self, render: &mut dyn Render) {
@@ -1076,7 +1076,7 @@ impl Chart {
         self.draw_two_series_legend(render, plot.right, "系列1", "系列2");
     }
 
-    // ================= M5 第二批新增图表类型 =================
+    // =================  第二批新增图表类型 =================
 
     /// 玫瑰图（Nightingale：等角切分，扇区半径随数值变化）
     fn render_rose(&self, render: &mut dyn Render) {
@@ -1296,7 +1296,7 @@ impl Chart {
         draw_text(render, lx + 18.0, ly - 2.0, name2, 11.0, LABEL_COLOR);
     }
 
-    // ================= M5 第三批新增图表类型 =================
+    // =================  第三批新增图表类型 =================
 
     /// 气泡图（散点同坐标系；第三维尺寸映射气泡面积，即半径 ∝ sqrt(size)）
     fn render_bubble(&self, render: &mut dyn Render) {

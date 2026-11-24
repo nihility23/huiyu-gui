@@ -1,6 +1,6 @@
 //! Huiyu GUI Designer —— 桌面入口（首期：设备调试工作台）。
 //!
-//! 定位见 Roadmap M9·F（设备调试工作台先行批次）与实施计划：
+//! 定位见 Roadmap （设备调试工作台先行批次）与实施计划：
 //! 本 crate 仅桌面 bin（不进三端发布链路），启动页 `ui/main` 为设备工作台；
 //! 后续 WYSIWYG 编辑器切片（项目浏览/只读预览）与打包流水线在本壳内逐批上装。
 //!
@@ -10,7 +10,7 @@
 // `#[callback]` 方法由 DSL `@event` 字符串名经宏生成的分发表调用，编译器看不到直接引用，
 // dead_code 全部误报（lib crate 的 example 靠 pub 豁免，bin 无此待遇）。
 // 至于 app_main! 展开体内的 `cfg(hygui_embedded_assets)`：已由本 crate 的 build.rs 调
-// `huiyu_gui_build::register_embedded_asset_cfg()` 登记（advice §11），无需再 allow 该 lint。
+// `huiyu_gui_build::register_embedded_asset_cfg()` 登记，无需再 allow 该 lint。
 #![allow(dead_code)]
 
 mod device;

@@ -57,7 +57,7 @@ pub struct TinySkiaRender {
     pixmap: RwLock<Pixmap>,
     /// 字体系统（用于文本渲染）
     ///
-    /// `Arc` 化的唯一目的是让行带并行（M19·T3⑥）的各带渲染器能共享同一份字体系统：
+    /// `Arc` 化的唯一目的是让行带并行的各带渲染器能共享同一份字体系统：
     /// cosmic-text 的 shaping 与 swash 的字形栅格化都要独占可变借用，本就无法并行，
     /// 故并行路径只在第一趟串行预热时用它（见 [`TinySkiaRender::warm_text_snapshot`]），
     /// 第二趟各带只查只读快照。单线程路径的行为与直接持有时完全一致。
@@ -70,7 +70,7 @@ pub struct TinySkiaRender {
     /// 用浮点而非整数：滚动条带需要「物理像素对齐」的裁剪边界（由物理整像素反除回
     /// 逻辑浮点），整数截断会让边界落在像素中间、与旧像素混合成接缝条纹。
     clip_stack: RwLock<Vec<(f32, f32, f32, f32)>>,
-    /// M29·G6（`opacity`）：透明度栈。与 [`clip_stack`](Self::clip_stack) 同因——本后端是缓冲式
+    /// （`opacity`）：透明度栈。与 [`clip_stack`](Self::clip_stack) 同因——本后端是缓冲式
     /// （先收集 Shape、flush 时才成图），故 alpha 必须在 `draw_shape` 时就烘焙进图元，
     /// 不能在 paint 构造时读栈（届时栈已 pop 回）。只需 `&mut self` 压弹，无需 `RwLock`。
     alpha_stack: huiyu_gui_graphics::render::AlphaStack,
@@ -81,12 +81,12 @@ pub struct TinySkiaRender {
     /// 时直接复用；不同视口（ScrollView + Table + Tab 等）交替裁剪时按 LRU 保留最近的几个
     /// 遮罩，命中即零重建、零重填（见 [`CLIP_MASK_SLOTS`]）。
     clip_mask: Mutex<Vec<ClipMaskCache>>,
-    /// 裁剪遮罩的累计命中/未命中次数（M12·W5 插桩：确认槽数是否够用）。
+    /// 裁剪遮罩的累计命中/未命中次数（插桩：确认槽数是否够用）。
     clip_mask_hits: AtomicUsize,
     clip_mask_misses: AtomicUsize,
     /// 上一次打印命中率时的访问总数（每新增 600 次才打一条 debug，不刷屏）。
     clip_stats_reported: usize,
-    /// 跨带共享的惰性裁剪遮罩/渐变 Paint 注册表（M19·T3⑧）。
+    /// 跨带共享的惰性裁剪遮罩/渐变 Paint 注册表。
     /// 主实例与全部带实例持同一份 `Arc`；单线程路径恒为空（本实例自己的 LRU 已覆盖）。
     clip_registry: Arc<Mutex<SharedClipRegistry>>,
     paint_registry: Arc<Mutex<SharedPaintRegistry>>,
@@ -101,7 +101,7 @@ pub struct TinySkiaRender {
     /// 值是 `Arc`：行带并行时各带要拿同一份位图（只读），若存裸结构体会被 `Mutex` 独占，
     /// 每个带都得先整份拷贝一份字节。
     text_bitmap_cache: Arc<Mutex<TextBitmapCache>>,
-    /// 本帧的文本只读快照（M19·T3⑤ 两趟法的产物）。
+    /// 本帧的文本只读快照（两趟法的产物）。
     ///
     /// `None` 表示走单线程路径：`draw_text_shape` 直接查 [`text_bitmap_cache`](Self::text_bitmap_cache)。
     /// `Some` 表示本帧正在行带并行光栅化：第一趟已把所有文本串行预热进缓存并取出快照，
@@ -120,7 +120,7 @@ pub struct TinySkiaRender {
     /// 主题窗口背景色（见 Render::set_clear_color），使未绘制区域（透明 padding 环、
     /// 根视图未铺满的剩余区）不再在浅色主题下呈现黑底。
     clear_rgba: [u8; 4],
-    /// 目标呈现缓冲的物理尺寸（由 `Render::set_output_size` 写入，M19·T2）。
+    /// 目标呈现缓冲的物理尺寸（由 `Render::set_output_size` 写入）。
     ///
     /// `render_scale < 1.0` 时呈现面仍按 OS 物理尺寸创建、渲染面按封顶尺寸创建，两者不等；
     /// `render_to_buffer` 必须把 pixmap **最近邻上采样**铺满 buffer——softbuffer 的 cg 后端
@@ -130,7 +130,7 @@ pub struct TinySkiaRender {
     /// `render_to_buffer` 计算出的待提交矩形（供 `take_present_damage` 消费）。
     /// Some(vec)=局部提交，None=全量提交。
     present_rects: Mutex<Option<Vec<DamageRect>>>,
-    /// 本渲染器归属的窗口标识（M8·F5 多窗口 3D 视口路由）。默认 0，
+    /// 本渲染器归属的窗口标识（多窗口 3D 视口路由）。默认 0，
     /// 由建窗处 `set_window_id` 赋真实 winit 窗口 id（与 WindowMap key、
     /// GpuPresent drain 侧同源）。非 3D / 未置位平台保持 0。
     window_id: u64,
@@ -149,7 +149,7 @@ pub struct TinySkiaRender {
     /// 判断请求族是否可用（免去每次 shaping 都加锁查 db）。
     known_families: std::collections::HashSet<String>,
 
-    /// 行带渲染器的带起点（设备像素，M19·T3⑥）。
+    /// 行带渲染器的带起点（设备像素）。
     ///
     /// `None` = 主实例（整幅画布）；`Some(y0)` = 第 y0 行起的行带。带实例的 `pixmap`
     /// 只有带高、`height` 也只有带高，但所有既有绘制代码都通过 [`scale_transform`] 取
@@ -201,7 +201,7 @@ type TextBitmapCache = std::collections::HashMap<TextCacheKey, Arc<CachedTextBit
 /// 文本宽度缓存表：(文本内容, 字号 bits, 加粗, 斜体, 字体族) → 逻辑像素宽度
 type TextWidthCache = std::collections::HashMap<(String, u32, bool, bool, Option<String>), f32>;
 
-/// 一帧的文本只读快照（M19·T3⑤ 两趟法的第一趟产物）。
+/// 一帧的文本只读快照（两趟法的第一趟产物）。
 ///
 /// 为什么需要它：cosmic-text 的 `shape_until_scroll` 与 swash 的字形栅格化都要独占
 /// `&mut FontSystem` / `&mut SwashCache`，天生互斥；若让 n 个带线程在绘制途中各自抢锁，
@@ -266,7 +266,7 @@ impl ClipMask {
 /// 不同带的同一裁剪窗对应**不同的行段**，绝不能互相冒用（表现为整带内容被裁没）。
 type ClipRegistryKey = ([u32; 4], i32);
 type PaintRegistryKey = (ColorStyle, [u32; 4]);
-/// 跨带共享的惰性裁剪遮罩注册表（M19·T3⑧）。
+/// 跨带共享的惰性裁剪遮罩注册表。
 ///
 /// 背景：行带并行把「同一裁剪形状在 N 条带各建一次遮罩」的固定开销放大了 N 倍——
 /// 带实例各自只有 [`CLIP_MASK_SLOTS`] 槽，超过槽数的视口在**每条带里**都反复重建
@@ -286,7 +286,7 @@ struct SharedClipRegistry {
 /// 超限即整体清空（惰性重建），宁可偶尔多建一次，也不让长会话无界吃内存。
 const CLIP_REGISTRY_CAP: usize = 64;
 
-/// 跨带共享的渐变 Paint 注册表（M19·T3⑧ 的 `paint_for` 重建部分）。
+/// 跨带共享的渐变 Paint 注册表（ `paint_for` 重建部分）。
 ///
 /// 同一渐变 + 同一包围盒在每条带各构造一次 Paint（色标排序 + LinearGradient
 /// 分配）；命中键只需「样式 bits + 逻辑包围盒」，与带无关（Paint 在路径坐标系，
@@ -650,7 +650,7 @@ fn clear_mask_region(mask: &mut tiny_skia::Mask, x: u32, y: u32, w: u32, h: u32)
     }
 }
 
-/// M20·D1：RGBA→预乘 转换的**跨帧缓存**条目。
+/// RGBA→预乘 转换的**跨帧缓存**条目。
 ///
 /// 背景：`Image` 控件早已自带「缩放+预乘」双级缓存（image.rs `get_scaled_premultiplied`），
 /// 但 list/tree/table/upload/slider/carousel 等组件把**原始解码数据**经 `ImageData::new`
@@ -822,7 +822,7 @@ fn swizzle_rgba_to_0rgb(src: &[u8], dst: &mut [u32]) {
 // 文本快照（shaping 要独占字体系统，只能串行预热）。vello 的靶面本身就是画布的行切片，
 // 没有这两项固定成本。
 
-/// copy 相切带并行（M19·A）所需的最少像素数（设备像素）。本机探针实测整幅 swizzle
+/// copy 相切带并行所需的最少像素数（设备像素）。本机探针实测整幅 swizzle
 /// 3.1 兆像素 2.78ms（≈0.9µs/千像素）：低于 0.5 兆像素时串行不足 0.5ms，
 /// 线程起停（数十 µs × 带数）与带宽争用会吃掉并行收益，不值得切带。
 #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
@@ -835,13 +835,13 @@ const PAR_COPY_MIN_PX: usize = 512 * 1024;
 #[cfg(all(test, feature = "hy-par-raster"))]
 static PAR_RASTER_TEST_OVERRIDE: AtomicUsize = AtomicUsize::new(0);
 
-/// 线性渐变直填的色阶数（M19·T3②）。
+/// 线性渐变直填的色阶数。
 ///
 /// `t ∈ [0,1]` 预烘成 1024 级色表 = 4KB，正好落在 L1；量化误差上界「半级」=
 /// 色标总跨度 / 2046，白→黑也只有 0.125/255，低于 8 位输出台阶，肉眼与 shader 无从区分。
 const GRADIENT_LUT_SIZE: usize = 1024;
 
-/// 色标排序 + 去越界：返回 `(位置, 非预乘 RGBA f32)` 升序数组（M19·T3①②）。
+/// 色标排序 + 去越界：返回 `(位置, 非预乘 RGBA f32)` 升序数组。
 ///
 /// 与 [`TinySkiaRender::build_linear_stops`] 同一套位置规则（`rates` 缺省或长度不符时
 /// 均匀分布兜底、单色记 0、位置 clamp 到 `0..=1`）。颜色保持**非预乘**，因为 tiny-skia 的
@@ -974,7 +974,7 @@ impl TinySkiaRender {
 
     /// 把当前图层栈里的全部图元光栅化进 pixmap（z 序 = 遍历序），并清空图层。
     ///
-    /// M19·T3⑥：满足条件时改走行带并行（见 [`TinySkiaRender::rasterize_bands`]），
+    /// 满足条件时改走行带并行（见 [`TinySkiaRender::rasterize_bands`]），
     /// 否则保持原顺序路径——两条路径的分派都经 [`draw_one`](Self::draw_one)，不会分叉。
     fn rasterize_layers(&mut self) {
         #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
@@ -1016,7 +1016,7 @@ impl TinySkiaRender {
         self.rasterize_layers();
     }
 
-    /// 运行时是否允许走行带并行（M19·T3⑥）。
+    /// 运行时是否允许走行带并行。
     ///
     /// 与编译期 feature 分离的原因：feature 打开后仍要能一键回退做 A/B 实测
     /// （`HYGUI_PAR_RASTER=0`），否则「并行到底快没快」只能靠改代码重编。
@@ -1047,7 +1047,7 @@ impl TinySkiaRender {
         self.rasterize_bands()
     }
 
-    /// M19·A：copy 相整幅 swizzle（RGBA8 → 0RGB）按像素切带并行。
+    /// copy 相整幅 swizzle（RGBA8 → 0RGB）按像素切带并行。
     ///
     /// 该环是无行间依赖的纯逐像素读写：src 只读共享、各带 dst 互不相交，直接按像素数
     /// 切 `chunks_mut` 即可，无需任何中间缓冲。带数与光栅切带走同一套旋钮
@@ -1378,7 +1378,7 @@ impl TinySkiaRender {
         })
     }
 
-    /// M12·W5 插桩：每新增一个间隔周期（默认 600 次）的遮罩访问打一条命中率 debug（不刷屏），
+    ///  插桩：每新增一个间隔周期（默认 600 次）的遮罩访问打一条命中率 debug（不刷屏），
     /// 用于确认 [`CLIP_MASK_SLOTS`] 是否够用（命中率低则加槽）。
     ///
     /// 三条呈现路径（softbuffer `render_to_buffer`、GPU `render_to_rgba`、
@@ -1563,7 +1563,7 @@ impl TinySkiaRender {
         }
     }
 
-    /// 裁剪遮罩缓存的累计 `(命中, 未命中)` 次数（M12·W5 插桩）。
+    /// 裁剪遮罩缓存的累计 `(命中, 未命中)` 次数（插桩）。
     ///
     /// 命中率偏低说明 [`CLIP_MASK_SLOTS`] 不够或页面在更多视口间高频交替裁剪；
     /// 供性能诊断与单测断言使用。
@@ -1575,7 +1575,7 @@ impl TinySkiaRender {
     }
 
     fn scale_transform(&self) -> Transform {
-        // M19·T3⑥：带实例的 pixmap 只覆盖 [y0, y0+h) 这段行。这里多出的 `-y0` 平移让
+        // 带实例的 pixmap 只覆盖 [y0, y0+h) 这段行。这里多出的 `-y0` 平移让
         // 「逻辑 → 整幅设备坐标」的映射直接落到带内坐标，全部矢量绘制代码无需感知行带。
         match self.band_y0 {
             Some(y0) => Transform::from_row(
@@ -1624,7 +1624,7 @@ impl TinySkiaRender {
 
     /// 把请求的字体族解析为库中实际存在的族。
     ///
-    /// **逗号回退链（M35·P1）**：`font-family: "PingFang SC, Noto Sans CJK SC, sans-serif"` 这类
+    /// **逗号回退链**：`font-family: "PingFang SC, Noto Sans CJK SC, sans-serif"` 这类
     /// 声明先经 [`family_chain`] 切成候选序列，沿链取**第一个库里实际存在**的族（大小写不敏感，
     /// `known_families` 已同时收录原名与小写）。请求的族名整体不在库中时（Android 没有
     /// `Microsoft YaHei`、Web 只内嵌了 msyh），直接用 `Family::Name(请求名)` 会让 cosmic-text 走
@@ -1710,7 +1710,7 @@ impl TinySkiaRender {
 
     /// 登记一个物理像素脏区（自动 clamp 到画布范围，丢弃空矩形）。超过上限则改走全量提交。
     fn add_damage(&self, x: i32, y: i32, w: i32, h: i32) {
-        // M19·T3⑥：带实例只记「本带被写过」，绝对坐标由主实例汇总时补上 y0。
+        // 带实例只记「本带被写过」，绝对坐标由主实例汇总时补上 y0。
         // 逐图元换算成绝对坐标再登记也会被汇总成整带，白白多算一遍还要跨线程抢锁。
         if self.band_y0.is_some() {
             if w > 0 && h > 0 {
@@ -1801,7 +1801,7 @@ impl TinySkiaRender {
                 let bounds = tiny_skia::Rect::from_xywh(rectangle.x as f32, rectangle.y as f32, w, h)
                     .or_else(|| tiny_skia::Rect::from_xywh(0.0, 0.0, 1.0, 1.0))
                     .unwrap();
-                // M19·T3①②：渐变不走 shader，直接逐像素算（整窗 135° 背景 43ms → 3.5ms）。
+                // 渐变不走 shader，直接逐像素算（整窗 135° 背景 43ms → 3.5ms）。
                 // 不满足前置条件（非整像素对齐 / 色标过密 / 退化方向）时原样交回 shader。
                 if let ColorStyle::Gradient(grad) = &fill_attr.color_style {
                     if self.fill_linear_gradient(grad, bounds, rx, ry, rw, rh) {
@@ -1820,7 +1820,7 @@ impl TinySkiaRender {
             }
         }
 
-        // M19·T3④：被视口切掉一侧的圆角卡片——切口落在直边上时可见区仍是圆角矩形，
+        // 被视口切掉一侧的圆角卡片——切口落在直边上时可见区仍是圆角矩形，
         // 直接按裁剪后的几何直绘，省掉通用路径的 mask 建立与逐像素读改写。
         // 切口切进圆弧 / 裁剪边非整像素 / 渐变填充时该函数自行回退（返回 false）。
         if has_radius && self.fill_clipped_round_rect(rectangle, draw_attr) {
@@ -1927,7 +1927,7 @@ impl TinySkiaRender {
         pb.finish().unwrap()
     }
 
-    /// 判断形状在设备空间是否完整落在「裁剪矩形 ∩ 画布」内（M19·T3④ 免遮罩判定）。
+    /// 判断形状在设备空间是否完整落在「裁剪矩形 ∩ 画布」内（免遮罩判定）。
     ///
     /// 必须用**交集**而非裁剪矩形本身：裁剪窗越出画布的部分没有遮罩像素，拿它当边界会把
     /// 画布外的空间也算作「被遮罩覆盖」，从而误判为可以免遮罩。
@@ -1980,7 +1980,7 @@ impl TinySkiaRender {
         bx0 - pad >= ix0 && by0 - pad >= iy0 && bx1 + pad <= ix1 && by1 + pad <= iy1
     }
 
-    /// 被视口边缘切到的圆角矩形改「裁几何」直绘（M19·T3④ 第二处）。
+    /// 被视口边缘切到的圆角矩形改「裁几何」直绘（第二处）。
     ///
     /// 返回 `true` 表示已接管。ScrollView 首尾总会有半张卡片：切口落在**直边**上时可见区域
     /// 仍是一个圆角矩形（被切那侧圆角归零），用同口径贝塞尔路径直绘与遮罩硬切逐像素等价，
@@ -2302,7 +2302,7 @@ impl TinySkiaRender {
                 let img_w = img_data.width as f32;
                 let img_h = img_data.height as f32;
 
-                // M20·D2：裁剪是轴对齐矩形。旧实现对 img_data.clip 每帧、每带、每图整幅
+                // 裁剪是轴对齐矩形。旧实现对 img_data.clip 每帧、每带、每图整幅
                 // `Mask::new` + `fill_path`（零初始化每带约 0.8MB + 路径填充），成本随
                 // 图元数 × 带数线性增长——实测图重页 image 桶占比的大头正是它（与 draw_path
                 // 同款 N× 固定开销税，矢量侧 T3⑧ 用共享注册表解过）。矩形遮罩在语义上
@@ -2340,7 +2340,7 @@ impl TinySkiaRender {
                 // 放大场景下 Bilinear 与 Bicubic 视觉差异极小；小图（图标/头像）仍用 Bicubic 保住
                 // 清晰度（其目标像素少，Bicubic 代价可忽略）。阈值 30 万物理像素（≈550×550）。
                 let dst_phys_area = (img_data.dst_w * sf) * (img_data.dst_h * sf);
-                // M20·D3：`Image` 控件命中「物理尺寸缓存位图」时，设备合成变换 ≈ 1:1 平移，
+                // `Image` 控件命中「物理尺寸缓存位图」时，设备合成变换 ≈ 1:1 平移，
                 // 但 tiny-skia 的 Nearest 自动降档只检查传入的 pattern_transform（Retina 下为
                 // ≈1/sf），看不到它与 fill 的 scale_transform(×sf) 的合成结果 → 每帧白白对
                 // 整数采样点做 Bilinear 插值。这里自行判定合成 1:1 且设备偏移落在像素网格上：
@@ -2365,7 +2365,7 @@ impl TinySkiaRender {
                     src_ref,
                     tiny_skia::SpreadMode::Pad,
                     quality,
-                    // M29·G6（`opacity`）：整幅图像系数由 `Shape::with_alpha` 折算进
+                    // （`opacity`）：整幅图像系数由 `Shape::with_alpha` 折算进
                     // `img_data.alpha`（默认 255 ⇒ 与此前逐位一致的 1.0），与像素自身 alpha 相乘。
                     img_data.alpha as f32 / 255.0,
                     pattern_transform,
@@ -2390,7 +2390,7 @@ impl TinySkiaRender {
                 }
 
                 // fill_rect 使用 scale_transform 处理 DPI 缩放，与其他 Shape 一致；
-                // 裁剪已折叠进 fill_rect（求交矩形），遮罩参数不再需要（M20·D2）。
+                // 裁剪已折叠进 fill_rect（求交矩形），遮罩参数不再需要。
                 pixmap.fill_rect(fill_rect, &paint, self.scale_transform(), None);
             }
         }
@@ -2433,7 +2433,7 @@ impl TinySkiaRender {
     fn draw_text_shape(&self, text: &Text, draw_attr: &DrawAttr) {
         let (color, color_bits) = Self::text_color_of(draw_attr);
 
-        // M19·T3⑥：文本 blit 直接按设备坐标写 pixmap，不经过 scale_transform，故带模式下
+        // 文本 blit 直接按设备坐标写 pixmap，不经过 scale_transform，故带模式下
         // 必须自己减 y0；clip_rect 是 blit 的行/列比较上限，同一套口径也要一起平移。
         let dy = self.band_y0.unwrap_or(0);
 
@@ -2473,7 +2473,7 @@ impl TinySkiaRender {
         self.text_bitmap_cache.lock().unwrap().insert(cache_key, cached);
     }
 
-    /// 单行文本的实际光栅化（M19·T3⑤ 从 `draw_text_shape` 抽出的「需独占字体状态」段）。
+    /// 单行文本的实际光栅化（从 `draw_text_shape` 抽出的「需独占字体状态」段）。
     ///
     /// 抽成独立方法是为了让两趟法的第一趟（[`TinySkiaRender::warm_text_snapshot`]）能在
     /// 串行阶段直接调用它预热缓存，而不必为了预热伪造一次绘制。子像素分支也一并放在这里。
@@ -2519,7 +2519,7 @@ impl TinySkiaRender {
         // 而非 get_text_width（其内部用默认字体族测量）。否则当文本字体与默认字体
         // 宽度不一致时，位图宽度会偏小，导致 tree/collapse 等组件文本末字被裁切。
         //
-        // advice §62 ①：同样在这里量出**文本块高**。旧实现把位图高恒取一行
+        // 同样在这里量出**文本块高**。旧实现把位图高恒取一行
         // （`render_line_height`），于是含 `\n` 的文本或按 `max_width` 软换行的文本只有首行
         // 进了位图，后续行全部落在位图外被裁掉——“多行画不出来”的根因在渲染层，与组件
         // 是否折行无关。取末行的 `line_top + line_height`（而不是「行数 × 一行高」）：
@@ -2604,7 +2604,7 @@ impl TinySkiaRender {
         CachedTextBitmap { w: fw, h: fh, data: bmp_data, subpixel: false, text_rgb: [0, 0, 0] }
     }
 
-    /// 两趟法的第一趟：串行把所有待绘文本预热进位图缓存，并取出本帧的只读快照（M19·T3⑤）。
+    /// 两趟法的第一趟：串行把所有待绘文本预热进位图缓存，并取出本帧的只读快照。
     ///
     /// 为什么必须分两趟：shaping（`Buffer::shape_until_scroll`）与字形栅格化（`Buffer::draw`
     /// 经 swash）都要独占 `&mut FontSystem` / `&mut SwashCache`。若让 n 个带线程在绘制途中
@@ -2672,7 +2672,7 @@ impl TinySkiaRender {
             buffer.shape_until_scroll(true);
 
             let mut line_w = 0.0f32;
-            // advice §62 ①：与 AA 路径同一口径——位图高按**实际行数**算（取末行底缘），
+            // 与 AA 路径同一口径——位图高按**实际行数**算（取末行底缘），
             // 否则多行文本只有首行进得了位图。
             let mut block_h = line_height;
             let mut jobs: Vec<GlyphJob> = Vec::new();
@@ -2926,7 +2926,7 @@ impl TinySkiaRender {
     fn draw_path(&self, path: &Path, draw_attr: &DrawAttr, even_odd: bool) {
         // 用户变换矩阵（逻辑空间）与 DPI 缩放复合：device = S(scale_factor) · U
         //
-        // M19·T3⑥：这里要区分两种口径。`abs` 是「逻辑 → 整幅设备坐标」，供裁剪判定等
+        // 这里要区分两种口径。`abs` 是「逻辑 → 整幅设备坐标」，供裁剪判定等
         // 需要绝对坐标的数学使用；`transform` 是实际绘制用的变换，带模式下再平移 -y0
         // 落到带内。两者只差一个纵向平移，故不必让下游各自补。
         let sf = self.scale_factor;
@@ -2948,7 +2948,7 @@ impl TinySkiaRender {
         // clip 不同时也不再整幅 `clear()`：只清上一轮 `fill_path` 真正写过的那块区域，
         // 代价与裁剪窗口面积成正比而非与全屏面积成正比（见 [`ClipMaskCache::filled`]）。
         //
-        // M19·T3⑧：带实例（行带并行）优先走跨带共享注册表。注册表挂靠在主实例上
+        // 带实例（行带并行）优先走跨带共享注册表。注册表挂靠在主实例上
         // （`Arc<Mutex<SharedClipRegistry>>`），带实例创建/销毁不影响其内容，因此
         // 同一 (clip_key, y0) 在**首帧建立后续帧只读命中**——消除了行带并行下「带渲染器
         // 每帧重建全部遮罩」的 N× 固定开销。主实例（串行路径）仍走本地 3 槽 LRU，行为不变。
@@ -2975,7 +2975,7 @@ impl TinySkiaRender {
                 && tiny_rect.y() <= 0.0
                 && cw >= self.width as f32
                 && ch >= self.full_h as f32;
-            // M19·T3④：形状完整落在「裁剪 ∩ 画布」内时遮罩对每个被触及像素都是满覆盖 255，
+            // 形状完整落在「裁剪 ∩ 画布」内时遮罩对每个被触及像素都是满覆盖 255，
             // 传 Mask 只会让 tiny-skia 从直写 blitter 退化成「读 u8 遮罩 + 混合」
             // （实测 fill_rect 内区 20.7µs → 950µs、fill_path 97.5µs → 1379µs）。直接免遮罩。
             if full_clip || self.shape_inside_clip(path, draw_attr, abs_transform, tiny_rect) {
@@ -3169,7 +3169,7 @@ impl TinySkiaRender {
         }
     }
 
-    /// 线性渐变直填快路（M19·T3①②）：把 `bounds` 包围盒上定义的线性渐变直接算成像素。
+    /// 线性渐变直填快路：把 `bounds` 包围盒上定义的线性渐变直接算成像素。
     ///
     /// 返回 `true` 表示已接管（含「裁剪后为空、无需绘制」），`false` 表示不满足前置条件，
     /// 调用方应原样交回 tiny-skia 的渐变 shader。三档：
@@ -3203,7 +3203,7 @@ impl TinySkiaRender {
         let px0 = (x0f.round() as i32).max(0);
         let py0 = (y0f.round() as i32).max(0);
         let px1 = (x1f.round() as i32).min(self.width as i32);
-        // M19·T3⑥：纵向上限必须按**整幅**高度算。渐变的 `t` 定义在整幅设备坐标上
+        // 纵向上限必须按**整幅**高度算。渐变的 `t` 定义在整幅设备坐标上
         // （见下方 tx/ty/c），把上限截到带高会让带下方的像素算出错误的 t。
         let full_h = self.full_h as i32;
         let py1 = (y1f.round() as i32).min(full_h);
@@ -3350,7 +3350,7 @@ impl TinySkiaRender {
     ///   再由 `fill_path`/`stroke_path` 把同一个 `transform` 同时作用于 path 几何与 shader
     ///   （见 tiny-skia painter.rs），从而让渐变随图形一起缩放到设备坐标、始终对齐包围盒。
     ///
-    /// M19·T3⑧：带模式下渐变 Paint 走跨带共享注册表，命中即 Arc clone，消除 N×
+    /// 带模式下渐变 Paint 走跨带共享注册表，命中即 Arc clone，消除 N×
     /// 色标排序与 LinearGradient 构造开销。
     ///
     /// 返回 `None` 表示该渐变退化到无法绘制（无有效色标），调用方应跳过绘制而非回退黑色。
@@ -3531,7 +3531,7 @@ impl Render for TinySkiaRender {
             let clip = Rect::new(cx, cy, cw, ch);
             shape = shape.with_clip(clip);
         }
-        // M29·G6（`opacity`）：与 clip 同一处、同一形态烘焙——本后端是缓冲式，flush 时
+        // （`opacity`）：与 clip 同一处、同一形态烘焙——本后端是缓冲式，flush 时
         // alpha 栈已 pop 回父级，只在此处折算才正确。255 时 `with_alpha` 原样返回，零开销。
         let alpha = self.alpha_stack.top();
         if alpha != 255 {
@@ -3738,7 +3738,7 @@ impl Render for TinySkiaRender {
         }
     }
 
-    /// M8·F2：把指定逻辑矩形擦为全透明（预乘 RGBA 全 0）。几何裁剪/脏区记账与 clear_rect 一致，
+    /// 把指定逻辑矩形擦为全透明（预乘 RGBA 全 0）。几何裁剪/脏区记账与 clear_rect 一致，
     /// 仅写入像素从主题底色改为 `0`——tiny-skia Pixmap 存预乘 alpha，(0,0,0,0) 即完全透明，
     /// 使先合成的 3D 从该洞穿透显示（present 侧 blit 走预乘混合）。供 Scene3D `z-order=below` 使用。
     fn punch_transparent(&mut self, x: i32, y: i32, width: u32, height: u32) {
@@ -3794,12 +3794,12 @@ impl Render for TinySkiaRender {
         }
     }
 
-    /// M8·F5：本渲染器归属窗口标识（采集/合成两侧同源，见 trait 文档）。
+    /// 本渲染器归属窗口标识（采集/合成两侧同源，见 trait 文档）。
     fn window_id(&self) -> u64 {
         self.window_id
     }
 
-    /// M8·F5：建窗时置为真实 winit 窗口 id（与 WindowMap key、GpuPresent 侧一致）。
+    /// 建窗时置为真实 winit 窗口 id（与 WindowMap key、GpuPresent 侧一致）。
     fn set_window_id(&mut self, id: u64) {
         self.window_id = id;
     }
@@ -3939,7 +3939,7 @@ impl Render for TinySkiaRender {
             return;
         }
 
-        // M19·T2：呈现面尺寸（`set_output_size`）与渲染尺寸不等时，本帧要把低分辨率 pixmap
+        // 呈现面尺寸（`set_output_size`）与渲染尺寸不等时，本帧要把低分辨率 pixmap
         // 最近邻上采样铺满呈现缓冲，否则 softbuffer 只会在左上角 1:1 贴出一小块画面。
         let (out_w, out_h) = (self.output_size.0.max(1) as usize, self.output_size.1.max(1) as usize);
         let upscale = out_w != pw || out_h != ph;
@@ -3971,7 +3971,7 @@ impl Render for TinySkiaRender {
                     let dst = &mut buffer[..len];
                     // 批量处理：用 chunks_exact(4) 让编译器自动向量化，
                     // 远快于逐指针循环；颜色重排 RGBA8 → 0RGB（softbuffer 要求）。
-                    // M19·A：达到切带门槛且并行旋钮开时走行带并行（与串行逐字节等价，
+                    // 达到切带门槛且并行旋钮开时走行带并行（与串行逐字节等价，
                     // 见 copy_full_swizzle；`HYGUI_PAR_RASTER=0` 两条并行路一并回退）。
                     #[cfg(all(feature = "hy-par-raster", not(target_arch = "wasm32")))]
                     let par_done = self.copy_full_swizzle(src, dst);
@@ -4192,7 +4192,7 @@ impl Render for TinySkiaRender {
         self.clip_intersection()
     }
 
-    // ===== M29·G6（`opacity`）：透明度栈转发（栈本体实现见 `AlphaStack`，三家共用）=====
+    // ===== （`opacity`）：透明度栈转发（栈本体实现见 `AlphaStack`，三家共用）=====
     fn push_alpha(&mut self, alpha: u8) {
         self.alpha_stack.push(alpha);
     }
@@ -4267,7 +4267,7 @@ impl Render for TinySkiaRender {
         true
     }
 
-    /// 记录目标呈现缓冲的物理尺寸（M19·T2）。
+    /// 记录目标呈现缓冲的物理尺寸。
     ///
     /// 与渲染尺寸相等时 `render_to_buffer` 走恒等分支（逐位不变）；不等时走上采样。
     /// 尺寸变化本身意味着整幅重铺，故同时置全量提交标记。
@@ -4428,7 +4428,7 @@ mod gradient_tests {
     }
 }
 
-/// M19·T3①②：渐变直填快路的像素级回归。
+/// 渐变直填快路的像素级回归。
 ///
 /// 全部用例都以「`paint_for` + `fill_rect` 的旧 shader 路径」作参考实现逐像素对照
 /// （容差 2/255，即一个 8 位输出台阶内）——快路一旦在 t 的口径、预乘、四舍五入上偏掉，
@@ -4602,7 +4602,7 @@ mod text_style_tests {
     }
 }
 
-/// M12·W5：裁剪遮罩区域记账/清理单测——钉住「切换 clip 时只清旧遮罩写过的区域、
+/// 裁剪遮罩区域记账/清理单测——钉住「切换 clip 时只清旧遮罩写过的区域、
 /// 且不残留旧内容」（防增量渲染残影回归）。
 #[cfg(test)]
 mod clip_mask_region_tests {
@@ -4672,7 +4672,7 @@ mod clip_mask_region_tests {
     }
 }
 
-/// M12·W5：多槽 LRU 的端到端像素回归——走真实 [`Render::draw_path`] 路径交替使用多个
+/// 多槽 LRU 的端到端像素回归——走真实 [`Render::draw_path`] 路径交替使用多个
 /// clip 矩形，断言各区域最终颜色正确、换槽重建后旧遮罩不残留（防增量渲染残影）。
 #[cfg(test)]
 mod clip_mask_render_tests {
@@ -4771,7 +4771,7 @@ mod clip_mask_render_tests {
     }
 }
 
-/// M19·T3④：免遮罩直绘 + 裁几何圆角的两条旁路。
+/// 免遮罩直绘 + 裁几何圆角的两条旁路。
 ///
 /// 两者都是「换一条与遮罩逐像素等价的更短路径」，所以判据不能是「看起来对」，而是三条：
 /// ①该走旁路时确实没碰遮罩缓存；②该回退时确实回退了；③旁路输出与遮罩路径逐字节一致。
@@ -4925,7 +4925,7 @@ mod draw_path_no_mask_tests {
     }
 }
 
-/// M19·T2：`render_scale` 上采样输出单测——钉住「低分辨率渲染面铺满物理呈现面」的三个契约：
+/// `render_scale` 上采样输出单测——钉住「低分辨率渲染面铺满物理呈现面」的三个契约：
 /// 整幅必须铺满、脏区必须映射到输出空间、`out==pixmap` 必须逐位走恒等分支。
 #[cfg(test)]
 mod upscale_output_tests {
@@ -4999,7 +4999,7 @@ mod upscale_output_tests {
     }
 }
 
-/// M19·T3⑥ 行带并行的正确性门禁。
+///  行带并行的正确性门禁。
 ///
 /// 并行路径最大的风险不是「慢」而是「错」——坐标系要多一次 `-band_y0` 平移，裁剪遮罩
 /// 要按带重建，文本要改查只读快照。这些都无法靠肉眼审查守住，只能用「同一帧、同一实例
@@ -5333,7 +5333,7 @@ mod par_raster_tests {
         }
     }
 
-    /// M19·A：copy 相切带并行与串行必须**逐字节等价**；门槛以下/旋钮关闭时必须
+    /// copy 相切带并行与串行必须**逐字节等价**；门槛以下/旋钮关闭时必须
     /// 返回 false 且不触碰 dst（调用方据此走串行兜底）。尾带截断用非整除像素数覆盖。
     #[test]
     fn copy_full_swizzle_matches_serial() {
@@ -5366,7 +5366,7 @@ mod par_raster_tests {
         PAR_RASTER_TEST_OVERRIDE.store(0, Ordering::Relaxed);
     }
 
-    /// M19 本机离线探针（`#[ignore]` 显式跑）：在 mac Retina 整幅尺寸（2160×1440 物理像素）
+    ///  本机离线探针（`#[ignore]` 显式跑）：在 mac Retina 整幅尺寸（2160×1440 物理像素）
     /// 上复刻 `render_to_buffer` copy 相与各候选方案的纯 CPU 环节，给「copy 切带并行 /
     /// 常驻 staging / 只拷脏区」三条路的收益取舍提供同机实测数字。raster 相依赖真实场景
     /// 图元构成，无法离线复刻——用交互帧总时长减去本探针实测的 copy 与已知 submit(~2ms) 即得。
@@ -5566,7 +5566,7 @@ mod swizzle_copy_tests {
 
 }
 
-/// M20·D 图片热路径回归：预乘跨帧缓存 / 裁剪矩形求交 / 1:1 Nearest。
+///  图片热路径回归：预乘跨帧缓存 / 裁剪矩形求交 / 1:1 Nearest。
 ///
 /// 三组用例各自盯死一条等价性红线：缓存结果必须与旧内联转换逐字节同式；矩形求交必须与
 /// 旧「整幅遮罩」在裁剪区内部逐像素同色、区外保持未触达；1:1 整数对齐绘制必须逐像素等于
@@ -5756,7 +5756,7 @@ mod image_draw_perf_tests {
         pixmap.fill_rect(dst_rect, &paint, r.scale_transform(), clip.as_ref());
     }
 
-    /// M20·D 运行基准（默认 `#[ignore]`，用 `--release --features hy-par-raster -- --ignored --nocapture perf_probe_draw_image_shape` 跑）：
+    ///  运行基准（默认 `#[ignore]`，用 `--release --features hy-par-raster -- --ignored --nocapture perf_probe_draw_image_shape` 跑）：
     ///
     /// 2160×1440 画布铺 100 张带 clip 的 48×48 **非预乘**图标（复刻 list/tree/table 网格真实形态），
     /// 单实例逐图元调用真实 `draw_image_shape`（不经行带并行，隔离 D 本身）。直接在本机给出：
@@ -5801,7 +5801,7 @@ mod image_draw_perf_tests {
             old = old.min(t.elapsed().as_secs_f64() * 1e6);
         }
 
-        println!("=== M20·D draw_image_shape 基准 @{w}x{h} sf={sf} n={n} 图标(带clip/非预乘) ===");
+        println!("=== draw_image_shape 基准 @{w}x{h} sf={sf} n={n} 图标(带clip/非预乘) ===");
         println!("新版冷帧(预乘空) = {cold:>9.0} us");
         println!("新版稳态(D1+D2+D3) = {steady:>9.0} us   ← 实际生产帧成本");
         println!("旧版路径(遮罩+逐帧预乘) = {old:>9.0} us");

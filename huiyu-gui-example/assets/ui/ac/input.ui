@@ -21,7 +21,7 @@ VLayout {
     InputNumber { value: 1 min: 0 max: 10 step: 1 width: 180px height: 40px font-size: 15px @change: "on_input_change" }
     InputNumber { value: 1 min: 0 max: 10 step: 0.5 precision: 1 controls-position: "right" width: 180px height: 40px font-size: 15px }
 
-    # ===== M15·B4 残余：单行输入框的文字选区拖拽（框架自动接管，零 @drop 代码）=====
+    # ===== 残余：单行输入框的文字选区拖拽（框架自动接管，零 @drop 代码）=====
     # Input 与 TextArea/RichEditor/Code 同法：同时声明 draggable + drop-target 即得——
     # 选中一段文字后 拖到本框内别处 = 就地移动；拖到另一个框 = 复制插入（源不变）。
     # 未落在选区上的按下仍走原生「拖动扩展选区」，两套拖动自动让位、互不打架；只读框两侧均不生效。

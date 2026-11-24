@@ -1,4 +1,4 @@
-//! M67·H27（advice §31）窗级模态实机页 —— **父视图**侧。
+//! 窗级模态实机页 —— **父视图**侧。
 //!
 //! 根为 `VLayout`（非 `Window`）：从启动中心原地进入，故父窗就是启动中心那个窗；本页发起的
 //! 模态子窗挡的正是它。UI 见 `assets/ui/ac/modal_window.ui`，子窗三页见 `view/modal_child.rs`。

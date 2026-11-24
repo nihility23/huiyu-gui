@@ -52,7 +52,7 @@ VLayout {
         Switch { width: match_parent height: match_parent }
     }
 
-    # ===== M29·G3 跨格 / 流向 / 响应式列数 / 单元格内对齐 =====
+    # ===== 跨格 / 流向 / 响应式列数 / 单元格内对齐 =====
     # 上方三个网格是**改造前的既有用法**（只写 columns + space + match_parent 子件），
     # 刻意一字不改地留在页面上：它们与下面四个新网格同屏，改版前后对照即零回归的现场证据。
     Label { text: "跨格合并（col-span / row-span）" font-size: 18px font-weight: bold color: #1f2329 width: match_parent height: 28px }

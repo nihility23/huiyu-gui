@@ -146,7 +146,7 @@ VLayout {
                 VisualStateTransition { from: "*" to: "warn" property: "padding-left" duration: 250 easing: "ease-out" }
 
                 Label { text: "③ V5 绑定优先诊断：VisualState 覆盖块同时声明 background-color（已绑定）与 padding-left（未绑定）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: wrap_content multiline: true }
-                Label { text: "点上方「触发 V5 冲突」：warn 态跃变时，被绑定的 background-color 会**跳过**并落一次 warn_diag（`M26·V5 宿主 ... 属性 background-color ... 绑定优先`）；padding-left 未被绑定 ⇒ 走 V3 立即赋值/命中过渡起补间。可看到内边距变化、颜色不变。" font-size: 12px color: #303133 width: match_parent height: wrap_content multiline: true }
+                Label { text: "点上方「触发 V5 冲突」：warn 态跃变时，被绑定的 background-color 会**跳过**并落一次 warn_diag（`宿主 ... 属性 background-color ... 绑定优先`）；padding-left 未被绑定 ⇒ 走 V3 立即赋值/命中过渡起补间。可看到内边距变化、颜色不变。" font-size: 12px color: #303133 width: match_parent height: wrap_content multiline: true }
             }
         }
     }

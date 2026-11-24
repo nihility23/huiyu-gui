@@ -48,7 +48,7 @@ pub fn parse_layout_cached(ui_name: &str, content: &str) -> (Vec<Component>, boo
             .map(|entry| entry.components.clone())
     };
     if let Some(components) = cached {
-        // 命中也要重新回报 DSL 声明（M59·H19）：同一 `.ui` 第二次装载（如 `navigate_to_view`
+        // 命中也要重新回报 DSL 声明：同一 `.ui` 第二次装载（如 `navigate_to_view`
         // 另开一对话框窗）可能只剩本分支跑到，不能只依赖首次解析的副作用。
         crate::ui::persistent_layer::declare_dsl_retention(ui_name, &components);
         return (components, true);
@@ -61,20 +61,20 @@ pub fn parse_layout_cached(ui_name: &str, content: &str) -> (Vec<Component>, boo
     // 使主题声明不会进入后续布局/构建。注册后的主题存入全局注册表，可在任意视图按名切换。
     crate::theme::extract_dsl_themes(&mut components);
 
-    // M22·A0/A1：提取并注册顶层 `Component { name: "X" ... }` 自定义组件模板并从树摘除。
+    // 提取并注册顶层 `Component { name: "X" ... }` 自定义组件模板并从树摘除。
     // 注册表是进程级静态，缓存命中早返回时不重跑本行——首次解析已把定义落入全局表，
     // 后续命中只需使用（缓存的 components 已不含定义块）。
     crate::ui::component_registry::extract_dsl_component_defs(&mut components);
 
-    // M22·A2/A3/A4：布局前把自定义 tag 展开为模板克隆内联子树（形参替换、id 换发）。
+    // 布局前把自定义 tag 展开为模板克隆内联子树（形参替换、id 换发）。
     // 展开后缓存的是“已展开”的树，命中时直接拿到实例子树（自定义 tag 已不存在）。
     crate::ui::component_registry::expand_custom_components(&mut components);
 
     // Form 级配置（`label-width`/`label-position`/`inline`/`show-message`/
-    // `hide-required-asterisk`）下沉到直接子 `FormItem`（缺口 C 的修法落点）：本 pass 必须
+    // `hide-required-asterisk`）下沉到直接子 `FormItem`（修法落点）：本 pass 必须
     // **在 locate 之前**生效才会改变布局，而 `locate` 由各家调用点各自发起——平台建窗
     // （`locate_multi_window`）、原地导航 / 热重载 / 常驻层都从这里拿树后自己定位，
-    // 逐个入口补调用正是历史上漏 sites 的根因（M39 主根因同型）。本函数是全仓唯一同时握着
+    // 逐个入口补调用正是历史上漏 sites 的根因（主根因同型）。本函数是全仓唯一同时握着
     // 「来源 `ui_name`」与「已解析 DSL 树」的口子 ⇒ 把下沉放在这里、缓存**已下沉**的树，
     // 任何重新取树的站点都天然带着它、且严格早于任何 locate。
     // pass 自身用 `entry(...).or_insert` 只补空位 ⇒ 幂等，重复装载不会叠加污染。
@@ -89,7 +89,7 @@ pub fn parse_layout_cached(ui_name: &str, content: &str) -> (Vec<Component>, boo
         });
     }
 
-    // M59·H19（advice §25）：`Window` 根上的常驻层开关（`persistent-layer: none` / `dialog: true`）
+    // `Window` 根上的常驻层开关（`persistent-layer: none` / `dialog: true`）
     // 在**这里**入库——本函数是全仓唯一同时拿着「来源 `ui_name`」与「已解析 DSL 树」的口子（四端
     // `load_ui` 与 `navigate_to_view` 都走它），故声明能按内容界面名生效、业务不必持有 window_id。
     crate::ui::persistent_layer::declare_dsl_retention(ui_name, &components);
@@ -191,7 +191,7 @@ fn attr_values_equal(a: &AttrValue, b: &AttrValue) -> bool {
         (AttrValue::WrapContent, AttrValue::WrapContent) => true,
         (AttrValue::Weight(wa), AttrValue::Weight(wb)) => wa == wb,
         (AttrValue::Interpolation(ia), AttrValue::Interpolation(ib)) => ia == ib,
-        // M25·A3：必补此臂。落到尾部 `_ => false` 会让「同一个表达式没改」也被热重载 diff
+        // 必补此臂。落到尾部 `_ => false` 会让「同一个表达式没改」也被热重载 diff
         // 判定为属性变化 ⇒ 每轮都无谓整树重建。
         (AttrValue::Expression(ea), AttrValue::Expression(eb)) => ea == eb,
         (AttrValue::Template(ta), AttrValue::Template(tb)) => ta == tb,
@@ -488,10 +488,10 @@ mod tests {
         }
     }
 
-    /// 缺口 C 回归：Form 级 `label-width` 必须在**解析缓存这一层**就下沉到 `FormItem`，
+    /// 回归护栏：Form 级 `label-width` 必须在**解析缓存这一层**就下沉到 `FormItem`，
     /// 因为平台建窗 / 原地导航 / 热重载 / 常驻层都是「从这里拿树、各自 locate」——
     /// 只在 `register_view` 两个入口补 pass 会让真正存活的那份视图拿到未下沉的树，
-    /// 表现为 Form 子项标签宽度悄悄回落 locate 的默认 80（现场：桌面腿 M26 第三轮）。
+    /// 表现为 Form 子项标签宽度悄悄回落 locate 的默认 80（现场：桌面腿  第三轮）。
     #[test]
     fn form_label_width_propagates_before_any_locate() {
         let content = r#"Window { width: 800px; height: 600px;

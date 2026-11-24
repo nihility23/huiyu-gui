@@ -86,7 +86,7 @@ pub struct AcTreeData {
     /// 节点图标图片路径（如 `assets/image/yingwu.png`）；空串表示该节点无图标。
     /// 由 Tree 默认/模板渲染读 `get_value("icon")` 取图并按行绘制，同一层各节点可用不同图。
     pub icon: String,
-    /// **行模板内** `Image` 子件的图源（M92·H52，advice §48 建议 1）：`{{badge}}` 逐行插值。
+    /// **行模板内** `Image` 子件的图源：`{{badge}}` 逐行插值。
     /// 故意与 `icon` 分成两个字段——`icon` 会另走框架的「自动节点图标」通道（把模板整体右移），
     /// 模板里再取同一个字段就会出现两枚同图。空串那行一笔不画。
     pub badge: String,
@@ -341,7 +341,7 @@ const TABLE_SCROLL_ID: &str = "ac_scroll_table";
 const PAGED_TABLE_ID: &str = "ac_paged_table";
 
 /// 「表格」页首屏选中演示表的 DSL `id`（见 table.ui）：演示 `selected-row` 属性与
-/// `set_selected_row` / `clear_selected_row` 命令式入口（M92·H53，advice §46 建议 1+3）。
+/// `set_selected_row` / `clear_selected_row` 命令式入口。
 const TABLE_SELECT_ID: &str = "ac_selected_table";
 
 /// 全部组件示例视图模型
@@ -359,28 +359,28 @@ pub struct AllComponents {
     pub limited_options: Vec<AcOption>,
     /// List 演示数据
     pub list_data: Vec<AcListItem>,
-    /// M31·D4 GridView 演示数据（200 条：视口只放得下十几格，虚拟化效果肉眼可验）
+    ///  GridView 演示数据（200 条：视口只放得下十几格，虚拟化效果肉眼可验）
     pub grid_data: Vec<AcListItem>,
-    /// M31·D5 排序/过滤代理演示数据（**源序刻意打乱**，好看出改的是视图映射而非数据）
+    ///  排序/过滤代理演示数据（**源序刻意打乱**，好看出改的是视图映射而非数据）
     pub proxy_data: Vec<AcListItem>,
-    /// M31·D5 代理状态回显（`{{proxy_status}}` 绑定）：源条数 vs 视图行数 vs 首行是谁
+    ///  代理状态回显（`{{proxy_status}}` 绑定）：源条数 vs 视图行数 vs 首行是谁
     pub proxy_status: String,
     /// Tree 演示数据
     pub tree_data: AcTreeData,
     /// Table 演示数据
     pub table_data: Vec<AcTableData>,
-    /// M15·B2 拖拽重排演示数据（List/Tree/Table 各一份，与常规演示解耦）：
+    ///  拖拽重排演示数据（List/Tree/Table 各一份，与常规演示解耦）：
     /// 拖动换序由框架自动接管并回写这三个字段，模型始终是权威源（resize 重建后仍是拖好的序）。
     pub dnd_list_data: Vec<AcListItem>,
-    /// M15·B2 Tree 根层拖拽重排演示数据（Vec 根列表 ↔ Tree 根层一一对应）
+    ///  Tree 根层拖拽重排演示数据（Vec 根列表 ↔ Tree 根层一一对应）
     pub dnd_tree_data: Vec<AcTreeData>,
-    /// M15·B2 Table 行拖拽重排演示数据
+    ///  Table 行拖拽重排演示数据
     pub dnd_table_data: Vec<AcTableData>,
-    /// M15·B3 OS 文件拖放回显（`{{dnd_drop_status}}` 绑定）：拖入区域的 `@drop` 回调写入路径列表
+    ///  OS 文件拖放回显（`{{dnd_drop_status}}` 绑定）：拖入区域的 `@drop` 回调写入路径列表
     pub dnd_drop_status: String,
-    /// M15·C2 跨组件拖放演示数据（左侧文件树：拖节点到右侧 Tab 打开 / 分屏打开）
+    ///  跨组件拖放演示数据（左侧文件树：拖节点到右侧 Tab 打开 / 分屏打开）
     pub c2_tree_data: Vec<AcTreeData>,
-    /// M15·C2 拖放打开回显（`{{c2_open_status}}` 绑定）
+    ///  拖放打开回显（`{{c2_open_status}}` 绑定）
     pub c2_open_status: String,
     /// Table 自定义列样式演示数据
     pub styled_data: Vec<AcStyledData>,
@@ -593,13 +593,13 @@ impl AllComponents {
             self.list_data.push(AcListItem::new(n));
         }
 
-        // M31·D4 GridView 演示数据：200 条 ⇒ 屏上永远只有个位数格子被遍历
+        // GridView 演示数据：200 条 ⇒ 屏上永远只有个位数格子被遍历
         //（区间取自 `visible_cell_range`，滚到底也只是平移，不随条数线性变贵）。
         for i in 0..200usize {
             self.grid_data.push(AcListItem::new(&format!("单元 {}", i + 1)));
         }
 
-        // M31·D5 排序 / 过滤代理演示数据：**源序刻意打乱**且不按拼音排列——按下「升序 / 降序」
+        // 排序 / 过滤代理演示数据：**源序刻意打乱**且不按拼音排列——按下「升序 / 降序」
         // 或敲关键词时，动的只是那张 `视图行 → 源下标` 映射表，这个 Vec 全程一字不改；
         // 于是 @click 报的 index 仍等于它在这里的位置（这正是 Roadmap 判据 5 要钉的口径）。
         for n in [
@@ -612,7 +612,7 @@ impl AllComponents {
         // 初始态由 DSL 的 `sort-by: "value"` / `sort-order: "asc"` 决定（未过滤 = 全量 24 行）。
         self.proxy_status = "源 24 条 · 按 value 升序（写在 DSL 上）· 未过滤".to_string();
 
-        // M15·B2 拖拽重排演示数据：行序可拖，拖完由框架回写模型（无需应用侧 `@drop` 手写）
+        // 拖拽重排演示数据：行序可拖，拖完由框架回写模型（无需应用侧 `@drop` 手写）
         for n in ["拖我换位 · Row 1", "拖我换位 · Row 2", "拖我换位 · Row 3", "拖我换位 · Row 4"] {
             self.dnd_list_data.push(AcListItem::new(n));
         }
@@ -634,7 +634,7 @@ impl AllComponents {
             self.dnd_table_data.push(AcTableData::new(name, age, city, status));
         }
 
-        // M15·C2 跨组件拖放演示数据（模拟项目文件树：拖到右侧 Tab 即打开 / 分屏打开）
+        // 跨组件拖放演示数据（模拟项目文件树：拖到右侧 Tab 即打开 / 分屏打开）
         self.c2_tree_data = vec![
             AcTreeData::new(1, "src").with_children(vec![
                 AcTreeData::new(11, "main.rs"),
@@ -645,7 +645,7 @@ impl AllComponents {
         ];
 
         // Tree 演示数据（节点图标：同一层各节点可用不同图片，均取自 assets/image 下的图）
-        // `badge` 是行模板内 `Image { src: "{{badge}}" }` 的图源（M92·H52）：逐行不同图、空串那行不画。
+        // `badge` 是行模板内 `Image { src: "{{badge}}" }` 的图源：逐行不同图、空串那行不画。
         self.tree_data = AcTreeData::new(1, "根节点")
             .with_icon("assets/image/yingwu.png")
             .with_badge("assets/image/m91_pill.png")
@@ -910,7 +910,7 @@ impl AllComponents {
     }
 
     /// 切换分类的共享实现：置模型字段（画布/曲面脏标记、SpeedDial 显隐）→ update_region 重建 content_slot
-    /// → 命令式同步左侧 List 高亮。浮层显隐不在这里直接调用，而是交给 `visible` 绑定同步。
+    /// 命令式同步左侧 List 高亮。浮层显隐不在这里直接调用，而是交给 `visible` 绑定同步。
     fn apply_category(&mut self, index: usize) {
         // 去重：List 的 @click 每次点击都触发（不同于 Tab/Radio 只在索引变化时发事件），
         // 重复点当前已展示的分类时，无需再 update_region 整树重建 content_slot（快速连点
@@ -1193,7 +1193,7 @@ impl AllComponents {
         debug!("[AllComponents] Tab @add -> index={} title={:?}", idx, event.item_data);
     }
 
-    /// M15·B3 OS 文件拖放：桌面从资源管理器把文件拖进 `id="ac_drop_zone"` 区域松手，
+    ///  OS 文件拖放：桌面从资源管理器把文件拖进 `id="ac_drop_zone"` 区域松手，
     /// 框架合并一批 `DroppedFile` 后向声明了 `drop-target` 的落点派发 `@drop`。事件同时携
     /// 两种形态：`item_data`（换行拼接的路径文本）与 `item_data_any`（`Vec<String>`，优先取后者）。
     #[callback]
@@ -1218,7 +1218,7 @@ impl AllComponents {
         };
     }
 
-    /// M15·C2 跨组件拖放打开：把左侧树节点拖到右侧 `ac_c2_tab`（`drop-target` + `@drop`）。
+    ///  跨组件拖放打开：把左侧树节点拖到右侧 `ac_c2_tab`（`drop-target` + `@drop`）。
     ///
     /// 源（Tree）≠ 落点（Tab）→ 框架不自动接管，`Drop` 路由到落点、携被拖行的原结构体快照
     /// （可 downcast 回 [`AcTreeData`]）与 `value="x,y"` 落点坐标。应用侧两种语义一行完成：
@@ -1356,7 +1356,7 @@ impl AllComponents {
         global_api::with_tree_by_id("ac_tree", move |tree| tree.set_search_keyword(&kw));
     }
 
-    // ===== M31·D4 网格视图（GridView）=====
+    // =====  网格视图（GridView）=====
     /// GridView 单元 `@click`：`index` 报的是**源数据下标**（与 List 在 D5 里写死的口径一致，
     /// 将来本件接上排序/过滤代理时这个语义不变），`item_value` 就是 `grid_data[index]`。
     /// 按下只记账、抬起才提交（与 List 同一条泵），故在网格里拖动滚动不会误触某一格。
@@ -1365,7 +1365,7 @@ impl AllComponents {
         debug!("[AllComponents] GridView cell {} clicked", index);
     }
 
-    // ===== M31·D5 排序 / 过滤代理（视图映射可变，源 Vec 不动）=====
+    // =====  排序 / 过滤代理（视图映射可变，源 Vec 不动）=====
     /// 过滤框 `@input` → 命令式驱动 `id="ac_proxy_list"` 的 List 代理：只改 `filter_text`
     /// 进而重建那张 `RowProxy`，绑定的 `proxy_data` 一字不动；关键词清空即回全量（不是白屏）。
     /// 回显里的「视图 N 行」取自 `effective_row_count`——与绘制/命中/滚动同一把尺，
@@ -1510,7 +1510,7 @@ impl AllComponents {
         self.scroll_table_demo("scroll_to_offset_x(0.0) 回首列", |t| t.scroll_to_offset_x(0.0));
     }
 
-    // ===== Table 当前行（selected-row / set_selected_row，M92·H53，advice §46 建议 1+3）=====
+    // ===== Table 当前行（selected-row / set_selected_row）=====
     /// 执行一个选中动作并回显。与点击选中共用同一条渲染分支，故首屏与程序化改选的观感完全一致。
     /// （`with_widget_by_id` 要的是 `FnMut`，故这里收 `FnMut` 而非 `FnOnce`。）
     fn select_table_demo(&mut self, desc: &str, mut action: impl FnMut(&mut Table) -> Option<usize>) {
@@ -1674,7 +1674,7 @@ impl AllComponents {
     #[callback]
     async fn on_sd_fav(&mut self) { self.speed_dial_status = "收藏（on_sd_fav）".to_string(); }
 
-    // ===== M43·Dropdown 下拉菜单 @command 回调（更新 dropdown_status 状态标签） =====
+    // =====  下拉菜单 @command 回调（更新 dropdown_status 状态标签） =====
     /// Dropdown 菜单项被点击：@command 携带 value=该项 command 值
     #[callback]
     async fn on_dropdown_command(&mut self, event: &Event) {
@@ -2216,7 +2216,7 @@ pub struct AcDrawer;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDrawer {}
 
-/// 片段：代码编辑器 Code（语法高亮/行号/只读 + M15·B4 残余的选区拖拽）
+/// 片段：代码编辑器 Code（语法高亮/行号/只读 +  残余的选区拖拽）
 #[view("ui/ac/code_editor.ui")]
 pub struct AcCodeEditor;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -2553,25 +2553,25 @@ pub struct AcScene3D;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcScene3D {}
 
-/// 片段：M10 路径动画 PathAnimation
+/// 片段： 路径动画 PathAnimation
 #[view("ui/ac/path_animation.ui")]
 pub struct AcPathAnimation;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcPathAnimation {}
 
-/// 片段：M10 路径布局 PathLayout
+/// 片段： 路径布局 PathLayout
 #[view("ui/ac/path_layout.ui")]
 pub struct AcPathLayout;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcPathLayout {}
 
-/// 片段：M10 滑动操作 SwipeLayout
+/// 片段： 滑动操作 SwipeLayout
 #[view("ui/ac/swipe_layout.ui")]
 pub struct AcSwipeLayout;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcSwipeLayout {}
 
-/// 片段：M10 行为联动动画 BehaviorAnimation
+/// 片段： 行为联动动画 BehaviorAnimation
 #[view("ui/ac/behavior_animation.ui")]
 pub struct AcBehaviorAnimation;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -2613,7 +2613,7 @@ mod tests {
         }
     }
 
-    /// M94·H58（advice §52 建议 1）**宏真身**守护：`#[view_impl]` 派生的视图必须自带类型识别口，
+    /// **宏真身**守护：`#[view_impl]` 派生的视图必须自带类型识别口，
     /// 业务零代码即可被跨视图门面 downcast 回具体类型并改写 `Vec<T>` 绑定字段。
     ///
     /// 为什么落在 example 而不是 core：core 侧只能验 trait 缺省（手写视图返 `None`）与手写覆写，
@@ -3014,7 +3014,7 @@ mod tests {
         assert_eq!(cb.color.as_deref(), Some("#f56c6c"));
     }
 
-    // ---------- M31·D4 / D5 演示页守护（五处同步的 ⑤） ----------
+    // ----------  演示页守护（五处同步的 ⑤） ----------
     //
     // 与 `g3_grid_page_*` 同族：演示页是这套语义的第一手示范，改版时声明会漏、数字会漂，
     // 而「漏一档」（比如两段网格只写了一段、委托模板掉了）在肉眼截图里几乎看不出来。
@@ -3161,7 +3161,7 @@ mod tests {
         }
     }
 
-    // ---------- M29·G3 网格四项增强的演示页守护（五处同步的 ⑤） ----------
+    // ----------  网格四项增强的演示页守护（五处同步的 ⑤） ----------
     //
     // 存在理由与 `g1c_page_*` 同族：演示页是用户对这套语义的第一手示范，页面改版时
     // 数字会漂、声明会漏，而「漏一档」在肉眼截图里几乎看不出来。故这里既钉**覆盖面**
@@ -3355,10 +3355,10 @@ mod tests {
         }
     }
 
-    /// M42 回灌节流**惰性 opt-in** 的三态守护：宏视图默认必须交出 `None`（「未知」⇒ 框架全量），
+    ///  回灌节流**惰性 opt-in** 的三态守护：宏视图默认必须交出 `None`（「未知」⇒ 框架全量），
     /// 只有显式 `mark_dirty` 到**集合类绑定字段**（`Vec<T>`）才转入 `Some(..)`。
     ///
-    /// 存在理由：M25·B4 的宏生成实现曾无条件返回 `Some(&self.dirty_fields)`，而 `Some(&[])` 的
+    /// 存在理由： 的宏生成实现曾无条件返回 `Some(&self.dirty_fields)`，而 `Some(&[])` 的
     /// 语义是「本轮无字段变 ⇒ 整轮回灌跳过」——于是每一个忘了登记脏字段的视图都稳定复现
     /// 「换页码高亮会动、行数据不变」（高亮走标量快照自动重放、行集走脏集，而脏集从未被填过）。
     /// 这条判据只能钉在**宏生成物**上：core 侧单测只看得到手写 `impl View` 替身，测不到真正的
@@ -3367,7 +3367,7 @@ mod tests {
     fn collection_throttle_is_lazy_opt_in() {
         use huiyu_gui::core::ui::view::View;
 
-        // ① 默认：从未标脏 ⇒ `None` ⇒ 框架走全量回灌（与 M25·B4 之前逐字一致）。
+        // ① 默认：从未标脏 ⇒ `None` ⇒ 框架走全量回灌（与  之前逐字一致）。
         let mut v = super::AllComponents::new();
         assert!(v.dirty_fields().is_none(), "宏视图默认不该参与节流");
 

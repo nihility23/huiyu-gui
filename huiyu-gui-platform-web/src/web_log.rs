@@ -1,9 +1,9 @@
-//! tracing → 浏览器 console 的桥（M72·G6）。
+//! tracing → 浏览器 console 的桥。
 //!
 //! 存在的唯一理由：core 的告警（`callback.slow` / **`callback.stall_scale`**）全部走
 //! `tracing::error!`/`warn!`，而 wasm 入口此前只装了 `console_error_panic_hook`、**没有任何
 //! subscriber** ⇒ 在 Web 上那些 macro 是空操作，浏览器控制台一条都看不到。后果是：同一个
-//! 3s 同步忙等，桌面/Android 有点名、Web 却完全静默（M72 门禁腿 D 实测 count=0）。
+//! 3s 同步忙等，桌面/Android 有点名、Web 却完全静默（门禁腿 D 实测 count=0）。
 //!
 //! 位置选择：core 按设计零 `web_sys` 依赖（见 `huiyu-gui-core/src/platform.rs` 的能力槽清单，
 //! 其中也没有「日志」槽），故桥必须落在平台成员里——这里。

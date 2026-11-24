@@ -9,7 +9,7 @@
 //! - 悬停高亮、选中状态、滚动条
 //! - 可搜索过滤（`searchable` + `set_search_keyword`）：按关键词隐藏不匹配的分支，
 //!   匹配节点及其祖先链保留可见、含匹配的祖先自动展开
-//! - 虚拟可视区间（M31·D3）：绘制只遍历 [`virtual_view`](crate::component::virtual_view) 基座给出的
+//! - 虚拟可视区间：绘制只遍历 [`virtual_view`](crate::component::virtual_view) 基座给出的
 //!   行区间，区间**之上**的整棵子树一次跳过、**之下**的立即收尾（折叠与过滤掉的节点不进区间）
 
 use huiyu_gui_graphics::render::Render;
@@ -635,7 +635,7 @@ pub enum SelectionMode {
     Multiple,
 }
 
-/// M15·B2 后续增强（T3）：拖放到某节点行时的**三分区放置模式**。
+///  后续增强（T3）：拖放到某节点行时的**三分区放置模式**。
 ///
 /// 依据光标在该行的纵向位置判定：上 1/3 为插到目标之前（`Before`），下 1/3 为
 /// 插到目标之后（`After`），中间 1/3 为放入目标作为其子节点（`Into`）。
@@ -703,7 +703,7 @@ pub struct Tree {
     /// 是否显示复选框（DSL `checkable`，别名 `show-checkbox`）
     pub checkable: bool,
 
-    /// M15·B2 后续增强：DSL `drop-into` —— 是否允许把**根层**节点也拖入另一节点内部成为其子。
+    ///  后续增强：DSL `drop-into` —— 是否允许把**根层**节点也拖入另一节点内部成为其子。
     /// 默认 false：根层源沿用「按行插入根重排」，与平铺绑定列表（`Vec<T>` 根层一一映射）的
     /// 既有手感及模型回写逐字一致；true 时根层源落在某行中间三分之一即就地改父子。
     /// 开启后拖放悬停还会亮整行表达「放入内部」（见 `drop_into_preview`）。
@@ -722,7 +722,7 @@ pub struct Tree {
     pub default_checked_keys: Vec<String>,
     /// 默认值是否已应用：只在数据首次到达时应用一次，之后的数据刷新不覆盖用户交互
     defaults_applied: bool,
-    /// advice §48（H67）：`reapply-defaults` 开关。默认 `false` —— 保持「默认值只应用一次」既有语义
+    /// `reapply-defaults` 开关。默认 `false` —— 保持「默认值只应用一次」既有语义
     /// （反复推送同一份数据不会把用户手动折叠过的分支又弹开）；置 `true` 后每次 `set_data`
     /// 都强制重放 `default-expand-*` / `default-selected` / `default-checked`。
     pub reapply_defaults: bool,
@@ -732,11 +732,11 @@ pub struct Tree {
     pub searchable: bool,
     /// 当前搜索关键词（原始文本，匹配时按大小写不敏感子串比较）；为空表示不过滤。
     search_keyword: String,
-    /// advice §48（H67）：参与搜索匹配的额外字段名列表（DSL `search-fields: "name,org_code"`）。
+    /// 参与搜索匹配的额外字段名列表（DSL `search-fields: "name,org_code"`）。
     /// 空表 ⇒ 只按 `display_value` + `key` 匹配（逐字等于改造前）；非空 ⇒ 额外对每个字段调
     /// [`TreeItemData::get_value`] 取字符串参与子串匹配。
     pub search_fields: Vec<String>,
-    /// advice §59 ②：匹配判据是否包含 `key()`（DSL `search-match-key`，默认 `true` = 存量口径）。
+    /// 匹配判据是否包含 `key()`（DSL `search-match-key`，默认 `true` = 存量口径）。
     /// 置 `false` 后只按 `display_value` + `search_fields` 匹配——`search-fields` 只能加字段、
     /// 减不掉 key，key 是内部数字 id 的树（敲 `1` 命中 1/11/12/21…）只能靠这个开关收敛。
     pub search_match_key: bool,
@@ -850,7 +850,7 @@ impl Tree {
             .collect();
         // 数据更换后旧路径集合失效，按当前关键词重建过滤集。
         self.rebuild_filter();
-        // advice §48（H67）：`reapply-defaults` 开 ⇒ 每次数据重建都重放默认值（force）；
+        // `reapply-defaults` 开 ⇒ 每次数据重建都重放默认值（force）；
         // 关（默认）⇒ 维持「首次到达应用一次」，既有回归 `defaults_apply_once_and_survive_data_refresh` 逐字不变。
         self.apply_defaults(self.reapply_defaults);
     }
@@ -999,7 +999,7 @@ impl Tree {
     /// 设置搜索关键词并重建过滤集（大小写不敏感的子串匹配）。
     /// 空字符串表示清除过滤。
     ///
-    /// advice §59 ①：关键词非空时**自动打开** `searchable`（等价于 DSL 写了 `searchable: true`）。
+    /// 关键词非空时**自动打开** `searchable`（等价于 DSL 写了 `searchable: true`）。
     /// 此前关键词落不进开关，写 `filter-text`/调本函数却「框能打字、树一动不动」只能靠读源码猜；
     /// 需要彻底关掉过滤请显式 `set_searchable(false)`（它会清空可见集但不丢关键词）。
     ///
@@ -1030,7 +1030,7 @@ impl Tree {
         &self.search_keyword
     }
 
-    /// advice §59 ②：设置匹配判据是否包含 `key()`（DSL `search-match-key`）并当场重建过滤集。
+    /// 设置匹配判据是否包含 `key()`（DSL `search-match-key`）并当场重建过滤集。
     pub fn set_search_match_key(&mut self, enabled: bool) {
         if self.search_match_key == enabled {
             return;
@@ -1039,7 +1039,7 @@ impl Tree {
         self.rebuild_filter();
     }
 
-    /// advice §59 ③：过滤后的**可见行数**（折叠分支与过滤隐藏行都不计）。
+    /// 过滤后的**可见行数**（折叠分支与过滤隐藏行都不计）。
     ///
     /// 公开这一读数，业务才报得出「无匹配」而不必自己重抄一份匹配判据（重抄必与
     /// [`Tree::rebuild_filter`] 迟早分叉）。过滤未生效时等于全部可见节点数。
@@ -1062,8 +1062,8 @@ impl Tree {
         }
         let needle = self.search_keyword.to_lowercase();
         // 深度优先：返回该子树（含自身）是否存在匹配；沿途登记可见与强制展开路径。
-        // advice §48（H67）：额外把 `search_fields` 声明的字段纳入匹配（空表⇒只看 display_value+key）。
-        // advice §59 ②：`match_key == false` 时 key() 不参与（数字内部 id 不再被纯数字关键词误命中）。
+        // 额外把 `search_fields` 声明的字段纳入匹配（空表⇒只看 display_value+key）。
+        // `match_key == false` 时 key() 不参与（数字内部 id 不再被纯数字关键词误命中）。
         fn walk(
             node: &InternalTreeNode,
             path: &mut Vec<usize>,
@@ -1290,7 +1290,7 @@ impl Tree {
         false
     }
 
-    // ========== M15·B2 同源行重排（根层） ==========
+    // ==========  同源行重排（根层） ==========
 
     /// 收集「根节点」在可见行序列中的起始行号：返回 `[(根索引, 起始行)]`。
     /// 遍历口径与 `collect_in_node` 完全一致（含过滤隐藏与强制展开），保证行号可对账。
@@ -1335,7 +1335,7 @@ impl Tree {
         Some(self.roots.len())
     }
 
-    /// M15·B2 把第 `from` 个**根节点**（连同其整棵子树）移到根层插入位 `insert`（**移除前**语义）之间，
+    ///  把第 `from` 个**根节点**（连同其整棵子树）移到根层插入位 `insert`（**移除前**语义）之间，
     /// 返回移动后的新根索引。
     ///
     /// 只重排 `roots`，子树节点随父整体位移，故选中路径只需按首级索引映射位移；
@@ -1359,7 +1359,7 @@ impl Tree {
         Some(to)
     }
 
-    // ========== M15·B2 后续增强（T3）：嵌套落点解析 + 防成环 + 跨父级搬运 ==========
+    // ==========  后续增强（T3）：嵌套落点解析 + 防成环 + 跨父级搬运 ==========
 
     /// 依据光标 y 在命中行的纵向三分区判定放置模式（行顶 `row_top`、行高 `row_height`）。
     fn drop_mode_in_row(&self, y: f32, row_top: f32) -> TreeDropMode {
@@ -1393,7 +1393,7 @@ impl Tree {
         Some(row)
     }
 
-    /// M15·T3 **落点路径解析**：把窗口坐标 `(x, y)` 折算为命中的目标节点路径 + 三分区放置模式。
+    ///  **落点路径解析**：把窗口坐标 `(x, y)` 折算为命中的目标节点路径 + 三分区放置模式。
     /// 光标落在表体之外、无有效行高、或越过末行（尾部空白区）返回 `None`（由调用方回退到根层重排）。
     pub fn resolve_drop_target(&self, x: f32, y: f32) -> Option<(Vec<usize>, TreeDropMode)> {
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
@@ -1405,7 +1405,7 @@ impl Tree {
         Some((path, self.drop_mode_in_row(y, row_top)))
     }
 
-    /// M15·T3 **防成环判定**：`target` 是否为 `src` 自身或其后代（`src` 是 `target` 的前缀）。
+    ///  **防成环判定**：`target` 是否为 `src` 自身或其后代（`src` 是 `target` 的前缀）。
     /// 把一个节点放入自身或其子孙下会形成环，非法。
     pub fn is_within_subtree(target: &[usize], src: &[usize]) -> bool {
         !src.is_empty()
@@ -1413,7 +1413,7 @@ impl Tree {
             && target[..src.len()] == src[..]
     }
 
-    /// M15·T3 校验一次树内移动是否合法：排除空路径、排除放入自身/子孙（成环），
+    ///  校验一次树内移动是否合法：排除空路径、排除放入自身/子孙（成环），
     /// 并排除 Before/After 紧邻自身（同一行、原地无意义移动）。
     pub fn drag_move_valid(&self, src: &[usize], target: &[usize], mode: TreeDropMode) -> bool {
         if src.is_empty() || target.is_empty() {
@@ -1428,7 +1428,7 @@ impl Tree {
         true
     }
 
-    /// M15·T3 **跨父级/嵌套搬运原语**：把 `src` 节点（连同整棵子树）移动到 `target` 处——
+    ///  **跨父级/嵌套搬运原语**：把 `src` 节点（连同整棵子树）移动到 `target` 处——
     /// `Into` 追加为 `target` 的末子并展开，`Before`/`After` 插入为 `target` 的同级前/后。
     ///
     /// 取出 `src` 会使其父节点列表中 `src` 之后的同级索引前移一位，故先把 `target` 路径按该
@@ -1776,7 +1776,7 @@ impl Tree {
         self.apply_defaults(true);
     }
 
-    /// advice §48（H67）：设置参与搜索匹配的额外字段名列表（`"name,org_code"`）并当场重建过滤集。
+    /// 设置参与搜索匹配的额外字段名列表（`"name,org_code"`）并当场重建过滤集。
     /// 空串 ⇒ 退回「只看 display_value + key」的旧口径。
     pub fn set_search_fields(&mut self, spec: &str) {
         self.search_fields = Tree::parse_key_list(spec);
@@ -1831,12 +1831,12 @@ impl Tree {
         count
     }
 
-    /// 本帧**真正要下钻的行下标区间**（M31·D3）：向 [`virtual_view`](crate::component::virtual_view)
-    /// 基座要，与 List 的 `visible_row_range`（M31·D2）同一个出口，不再自写视口浮点判据。
+    /// 本帧**真正要下钻的行下标区间**：向 [`virtual_view`](crate::component::virtual_view)
+    /// 基座要，与 List 的 `visible_row_range`同一个出口，不再自写视口浮点判据。
     ///
     /// 树不需要「第二套按深度裁剪」的算式：可见行本来就是**深度优先展平后的一维序列**
     /// （折叠节点与其子树、过滤隐藏节点都不进序列，故 `count` 取 [`Tree::visible_count`]），
-    /// 剩下的「滚动偏移 → 该渲染哪几行」与一维列表完全同形 ⇒ 复用基座即为 Roadmap M31
+    /// 剩下的「滚动偏移 → 该渲染哪几行」与一维列表完全同形 ⇒ 直接复用一维列表基座
     /// 的硬约束（禁止三家各写一份裁剪循环）。
     ///
     /// `pitch` 由调用方传入而不读 `self.row_height`：模板行的步进取自模板 `height`
@@ -1849,8 +1849,8 @@ impl Tree {
         visible_range(&RowWindow::new(count, pitch, self.height, self.scroll_offset).with_overscan(1))
     }
 
-    /// 虚拟化**结构读数**（M93·H54）：「五千叶全展开、本帧只下钻几行」= [`VirtualStats::walked`]。
-    /// 存在理由与口径约束见 [`VirtualStats`]（M31 硬约束在消费侧同样生效：外部不得自估可视行数）。
+    /// 虚拟化**结构读数**：「五千叶全展开、本帧只下钻几行」= [`VirtualStats::walked`]。
+    /// 存在理由与口径约束见 [`VirtualStats`]（硬约束在消费侧同样生效：外部不得自估可视行数）。
     ///
     /// `count` 走 [`Tree::visible_count`]（折叠的子树与过滤隐藏的节点都不进序列，与绘制同源），
     /// 每帧数一次是线性代价 ⇒ 本函数属于**探针口**（滚动/渲染热路径请沿用渲染自己算好的那份），
@@ -1867,7 +1867,7 @@ impl Tree {
     /// 内容总高（按**已知行数**算）：唯一算式走基座 [`content_extent`](crate::component::virtual_view::content_extent)。
     ///
     /// `gap` 恒传 `0.0` —— Tree 没有行间距，行步进就是 `row_height`，故本函数与四处旧内联
-    /// `行数 × row_height` **逐位相等**（M31·D3 收口，纯去重、不改数值），换来的是与 List 共用
+    /// `行数 × row_height` **逐位相等**（收口，纯去重、不改数值），换来的是与 List 共用
     /// 同一份基座算式：基座那道「不为负」的钳制与非有限几何的兜底一并生效。
     ///
     /// 单独收 `count` 参数而不直接读 [`Tree::visible_count`]：[`Tree::draw_scrollbar`] 拿的是
@@ -1952,7 +1952,7 @@ impl Tree {
 
     /// 行内交叉轴（垂直）定位：五级回落「子件 `v-align` > 子件 `gravity`/`align` 简写 >
     /// 行模板 `v-align` > 行模板简写 > 贴顶」，取值与算式走主引擎同一出口
-    /// （[`layout_util::v_shift`]，M29·G1b）——此前只做两级 `v-align` 裸读，行模板上写
+    /// （[`layout_util::v_shift`]）——此前只做两级 `v-align` 裸读，行模板上写
     /// `gravity: center` 属「写了不响」。缺省档传 `"top"` ⇒ 未声明时逐像素不变。
     /// 绘制与命中（`get_clicked_child`）必须共用本方法，否则小高度子件（如 28px 按钮落在
     /// 40px 行内）会「画在中间、点在上边」。
@@ -2047,7 +2047,7 @@ impl Tree {
             0.0
         };
 
-        // M29·G1b `justify-content`：与 List 同口径——只有「剩余宽度没人分」时才算主轴余量
+        // `justify-content`：与 List 同口径——只有「剩余宽度没人分」时才算主轴余量
         // （有 match_parent 子件时它已被上面平分掉），`start`／未声明 ⇒ `(0, 0)` 逐位不变。
         let main_slack = if match_parent_count > 0 { 0.0 } else { remaining_width };
         let (lead, extra_gap) =
@@ -2255,7 +2255,7 @@ impl Tree {
                     "Button" => {
                         self.render_button_at(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, is_hovered, node_data);
                     }
-                    // M92·H52（advice §48 建议 1）：`Image` 此前在这张分派表里根本没有一档，
+                    // `Image` 此前在这张分派表里根本没有一档，
                     // 落到 `_ => {}` 静默不画 ⇒ 树内无法逐行放彩色胶囊/图标，类型列只能退化成文字。
                     "Image" => {
                         self.render_image_at(render, template, content_start_x, item_y, content_w, item_h, index, key, display_value, node_data);
@@ -2313,7 +2313,7 @@ impl Tree {
                 "Button" => {
                     self.render_button_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, is_hovered, node_data);
                 }
-                // M92·H52（advice §48 建议 1）：行模板内嵌的 `Image` 同样落位（与单件模板同一分支）
+                // 行模板内嵌的 `Image` 同样落位（与单件模板同一分支）
                 "Image" => {
                     self.render_image_at(render, child, child_x, child_y, child_width, child_height, index, key, display_value, node_data);
                 }
@@ -2322,7 +2322,7 @@ impl Tree {
         }
     }
 
-    /// 渲染行模板内的 `Image` 子件（M92·H52，advice §48 建议 1）。
+    /// 渲染行模板内的 `Image` 子件。
     ///
     /// 语义与 `Table` 的同名方法逐条对齐，避免「同一种模板在表里画得出、在树里画不出」：
     /// `src` 支持 `{{field}}` 插值（每行可取不同图）；位图经本组件的 [`Tree::icon_cache`]
@@ -2427,7 +2427,7 @@ impl Tree {
             .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
             .unwrap_or(theme.list_item_text_color);
 
-        // 文字对齐取自主引擎同一出口（[`layout_util::self_h_align`]，M29·G1b）：缺省 `"left"`
+        // 文字对齐取自主引擎同一出口（[`layout_util::self_h_align`]）：缺省 `"left"`
         // 与 `row_label_text_x` 未声明档等值 ⇒ 既有页面零变化。
         let h_align = layout_util::self_h_align(component, "left");
 
@@ -2711,7 +2711,7 @@ impl Tree {
         Some(TreeClickInfo { row_index, path, key, child_handler })
     }
 
-    /// advice §48（M96·H66）：depth-0 行内容的起始 x（恒预留的 20px 箭头列 + `checkable` 时的 20px 复选框列）。
+    /// depth-0 行内容的起始 x（恒预留的 20px 箭头列 + `checkable` 时的 20px 复选框列）。
     ///
     /// 与 [`Tree::base_content_x`] 同源（命中侧也走它），供业务在 `Tree` 外自建表头时把列头与第一列数据对齐，
     /// 免去手算 20+10。注意：行模板内第一个 `Label` 还有 `x+10` 的内缩、且数据带非空 `icon` 时会自动右移
@@ -2741,7 +2741,7 @@ impl Tree {
         // 此前用 path.len() 会把行内容（如 @click 按钮）命中区整体右移一个 indent_width。
         let depth = path.len().saturating_sub(1);
         let mut content_start_x = self.base_content_x() + (depth as f32) * self.indent_width;
-        // M92·H52 余项：渲染侧在内容起始处还会自动画一枚 16px 节点图标（数据带非空 `icon` 且位图能解码时，
+        // 余项：渲染侧在内容起始处还会自动画一枚 16px 节点图标（数据带非空 `icon` 且位图能解码时，
         // 见 `render_item_with_template` 的 `icon_offset`）并把模板整体右移 `16 + 6`。命中侧此前漏了这一段
         // ⇒ 带 icon 的节点行里，模板子件的 `@click` 热区比画面上的按钮**左移 22px**（点按钮右侧没反应、
         // 点按钮左侧的空白反倒触发）。此处按与绘制完全相同的判据补回，无 icon 的行逐位不变。
@@ -3053,7 +3053,7 @@ impl Widget for Tree {
     fn dsl_id(&self) -> &str { &self.id }
     fn set_dsl_id(&mut self, id: &str) { self.id = id.to_string(); }
 
-    // ===== M15 A3 拖拽行级能力：Tree 是行级拖拽源 + 行级落点（扁平行索引）=====
+    // =====  A3 拖拽行级能力：Tree 是行级拖拽源 + 行级落点（扁平行索引）=====
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
             return None;
@@ -3115,12 +3115,12 @@ impl Widget for Tree {
         (self.scroll_offset - before).abs() > 0.01
     }
 
-    // ===== M15·B2 框架自动接管同源拖放：根层换序（回写模型）+ 跨父级/嵌套搬运（仅重绘） =====
+    // =====  框架自动接管同源拖放：根层换序（回写模型）+ 跨父级/嵌套搬运（仅重绘） =====
     fn dnd_self_target_default(&self) -> bool {
         true
     }
 
-    /// M15·B2 增强：拖放悬停预览——`drop-into` 开启且光标落在某行中间三分之一（Into 档）时，
+    ///  增强：拖放悬停预览——`drop-into` 开启且光标落在某行中间三分之一（Into 档）时，
     /// 记下该行供整行亮色绘制；其余档（同级插入）仍由插入线表达。
     /// 关闭时一律不登记，观感与旧版逐字一致（零回归）。
     fn dnd_set_preview(&mut self, x: f32, y: f32) -> bool {
@@ -3180,7 +3180,7 @@ impl Widget for Tree {
                 None => DndAuto::Ignored,
             };
         }
-        // M15·T3 嵌套源（跨父级/放入他节点）：按光标命中的目标路径 + 三分区模式就地搬运子树。
+        // 嵌套源（跨父级/放入他节点）：按光标命中的目标路径 + 三分区模式就地搬运子树。
         // 子树不是绑定行模型，故返回 Restructured（仅触发重绘、不入模型回写队）；成环或非法 → 不介入（交应用侧 @drop）。
         if let Some((target_path, mode)) = self.resolve_drop_target(x, y) {
             if self.drag_move_valid(&src_path, &target_path, mode) && self.move_node(&src_path, &target_path, mode) {
@@ -3220,7 +3220,7 @@ impl Widget for Tree {
             render.push_clip(self.x as i32, self.y as i32, clip_w, clip_h);
         }
 
-        // 可见行总数只数一次（M31·D3）：它既是行区间的上界，又是滚动条的内容总高。
+        // 可见行总数只数一次：它既是行区间的上界，又是滚动条的内容总高。
         // 旧写法在 `draw_scrollbar` 里又递归数了一遍 ⇒ 每次重绘白付一次全树遍历（深滚时线性）。
         let row_count = if has_data { self.visible_count() } else { 0 };
 
@@ -3232,7 +3232,7 @@ impl Widget for Tree {
             }
         }
 
-        // M15·B2 增强：`drop-into` 的 Into 档——整行亮色提示「松手就放入该节点内部」。
+        // 增强：`drop-into` 的 Into 档——整行亮色提示「松手就放入该节点内部」。
         // 放在行内容之后、滚动条之前，仍在裁剪区内，不会涂到行外的列内容。
         if let Some(row) = self.drop_into_preview {
             self.draw_drop_into_band(render, row);
@@ -3268,10 +3268,10 @@ impl Widget for Tree {
             "default-expanded" => self.set_default_expanded(value),
             "default-selected" => self.set_default_selected(value),
             "default-checked" => self.set_default_checked(value),
-            // advice §48（H67）：搜索参与字段（逗号串）/ 默认值重放开关（布尔）。
+            // 搜索参与字段（逗号串）/ 默认值重放开关（布尔）。
             "search-fields" => self.set_search_fields(value),
             "reapply-defaults" => self.reapply_defaults = parse_flag(value),
-            // advice §59：可绑定关键词（与 List 的 `filter-text` 对齐）/ key 是否参与匹配。
+            // 可绑定关键词（与 List 的 `filter-text` 对齐）/ key 是否参与匹配。
             "filter-text" | "search-keyword" => self.set_search_keyword(value),
             "search-match-key" => self.set_search_match_key(parse_flag(value)),
             "searchable" => self.set_searchable(parse_flag(value)),
@@ -3339,7 +3339,7 @@ impl Tree {
                 continue;
             }
             let expanded = self.is_effectively_expanded(node, path_acc);
-            // 视口裁剪（M31·D3）：上界/下界都改问基座区间，不再拿 y 与视口边做浮点比较。
+            // 视口裁剪：上界/下界都改问基座区间，不再拿 y 与视口边做浮点比较。
             if *row_counter < range.start {
                 // 整棵子树都在区间之上 ⇒ 一次跳过它占用的行数。旧的逐行判据在这里仍要
                 // 一行一行地加 y_offset 并递归下钻计数，深滚时代价线性增长——这正是 Tree
@@ -3427,7 +3427,7 @@ impl Tree {
                 continue;
             }
             let expanded = self.is_effectively_expanded(node, path_acc);
-            // 视口裁剪（M31·D3）：与模板路径同一份区间判据，两套递归不得各写一份口径。
+            // 视口裁剪：与模板路径同一份区间判据，两套递归不得各写一份口径。
             if *row_counter < range.start {
                 let rows = self.subtree_visible_count(node, path_acc);
                 if *row_counter + rows <= range.start {
@@ -3775,7 +3775,7 @@ mod tests {
         assert_eq!(tree.get_clicked_child(30.0, 60.0, 1).as_deref(), Some("click_node"), "第二行按钮中部（40+20）应命中");
     }
 
-    /// M29·G1b 金标·Tree：行模板写双轴简写 `gravity: center` 必须与逐轴 `v-align: center`
+    ///  金标·Tree：行模板写双轴简写 `gravity: center` 必须与逐轴 `v-align: center`
     /// 等价。简写只有主引擎 `locate.rs::gravity_pair` 一处词表，容器侧再写一份迟早分叉——
     /// 「同一份声明在顶层生效、在行模板里静默无效」正是本项要消灭的缺陷类。
     #[test]
@@ -3851,7 +3851,7 @@ mod tests {
         assert_eq!(tree.get_clicked_child(330.0, 10.0, 0), None, "按钮左侧的 id 标签无 @click，不应返回处理器");
     }
 
-    // ==================== M92·H52（advice §48 建议 1）：行模板支持 `Image` ====================
+    // ==================== ：行模板支持 `Image` ====================
 
     /// 只数「画了几笔位图/矩形/文本」的空渲染器：本组用例钉的是**分派是否到账**，不校验像素。
     /// 计数用普通字段即可——本用例直接持有渲染器，不跨线程（`Render: Send + Sync` 仍满足）。
@@ -3922,7 +3922,7 @@ mod tests {
         c
     }
 
-    /// 病例（advice §48 现象 1）：`render_item_with_template` 的分派表里没有 `Image` 一档，
+    /// 病例（ 现象 1）：`render_item_with_template` 的分派表里没有 `Image` 一档，
     /// 于是行模板里的胶囊切图落到 `_ => {}` **静默不画**——业务只能把类型列退化成文字。
     /// 本条钉「分派表里必须有这一档」：HLayout 行模板的 `Image` 子件要真落一笔位图。
     #[test]
@@ -4002,7 +4002,7 @@ mod tests {
     }
 
     /// `src` 里的 `{{field}}` 按行数据解析：同一个模板，A 行画得出胶囊、B 行（该字段为空）
-    /// 一笔不画。业务原先被迫把整列退化成正则里挑色名的文字（advice §48 现象 1），
+    /// 一笔不画。业务原先被迫把整列退化成正则里挑色名的文字（ 现象 1），
     /// 本条钉的就是「切图路径能随行走」这条绕行之所以不再必要。
     #[test]
     fn image_src_resolves_per_row_field_interpolation() {
@@ -4056,7 +4056,7 @@ mod tests {
         }
     }
 
-    /// M92·H52 余项：模板内容的 `@click` 热区必须跟着「自动节点图标」一起右移。
+    ///  余项：模板内容的 `@click` 热区必须跟着「自动节点图标」一起右移。
     /// 旧写法只在渲染侧加了 `icon_offset`，命中侧漏了那一段 ⇒ 带 icon 的行里热区比画面
     /// **左移 22px**：点按钮右缘没反应，点按钮左侧的图标反倒触发。
     /// 同时钉住「`icon` 为空」这一档逐位等于改造前（零回归基线）。
@@ -4104,7 +4104,7 @@ mod tests {
         let body = src.replace(' ', "");
         assert!(
             body.contains("Image{src:\"{{badge}}\""),
-            "演示页行模板应带 `Image {{badge}}` 子件（M92·H52 第五处同步）"
+            "演示页行模板应带 `Image {{badge}}` 子件"
         );
     }
 
@@ -4241,9 +4241,9 @@ mod tests {
         assert_eq!(tree.width, 260.0);
     }
 
-    // ======================== advice §48·H66/H67 ========================
+    // ======================== ·/ ========================
 
-    /// advice §48（H66）：`content_start_x` 与命中侧 depth-0 基线同源。
+    /// `content_start_x` 与命中侧 depth-0 基线同源。
     /// 默认（不可勾选）⇒ x+20；`set_checkable(true)` ⇒ x+40（额外留 20px 复选框列）。
     #[test]
     fn tree_content_start_x_matches_hit_baseline() {
@@ -4256,7 +4256,7 @@ mod tests {
         assert_eq!(tree.content_start_x(), 12.0 + 20.0, "回到未勾选时基线应逐字还原");
     }
 
-    /// advice §48（H67）：搜索额外字段 `search-fields`。行内仅靠声明字段命中的节点，
+    /// 搜索额外字段 `search-fields`。行内仅靠声明字段命中的节点，
     /// 声明该字段 ⇒ 可见；未声明 ⇒ 不可见（对照零回归：空表只看 display_value + key）。
     #[test]
     fn search_fields_match_hits_declared_field() {
@@ -4282,7 +4282,7 @@ mod tests {
         assert_eq!(t2.visible_count(), 0, "search-fields 缺省 ⇒ 声明字段的命中不得回归性拉高可见行");
     }
 
-    // ======================== advice §59：Tree 搜索接入面 ========================
+    // ======================== ：Tree 搜索接入面 ========================
 
     fn search_rows() -> Vec<SearchNode> {
         vec![
@@ -4291,7 +4291,7 @@ mod tests {
         ]
     }
 
-    /// advice §59 ②：默认 `search-match-key = true` ⇒ 只出现在 `#[key]` 里的 needle 仍能命中
+    /// 默认 `search-match-key = true` ⇒ 只出现在 `#[key]` 里的 needle 仍能命中
     /// （存量口径，零回归）。
     #[test]
     fn search_match_key_default_keeps_key_hits() {
@@ -4303,7 +4303,7 @@ mod tests {
         assert_eq!(tree.visible_row_count(), 1, "默认口径下 key 参与匹配 ⇒ u1 行可见");
     }
 
-    /// advice §59 ②：`search-match-key: false` ⇒ `key()` 退出匹配环，同一 needle 不再命中；
+    /// `search-match-key: false` ⇒ `key()` 退出匹配环，同一 needle 不再命中；
     /// display_value / search-fields 的命中照旧。
     #[test]
     fn search_match_key_off_excludes_key_from_hits() {
@@ -4325,7 +4325,7 @@ mod tests {
         assert_eq!(tree.visible_row_count(), 1, "重新打开应立刻重建过滤集合");
     }
 
-    /// advice §59 ①：`filter-text` 属性（及别名 `search-keyword`）直接写关键词 ⇒ 自动打开
+    /// `filter-text` 属性（及别名 `search-keyword`）直接写关键词 ⇒ 自动打开
     /// `searchable`；再关开关后用**同一个**关键词重设仍要重建（否则留下空可见集把整棵树藏掉）。
     #[test]
     fn filter_text_attr_auto_enables_searchable() {
@@ -4345,7 +4345,7 @@ mod tests {
         assert_eq!(tree.visible_row_count(), 1, "同一关键词也要重建过滤集合，否则可见集为空");
     }
 
-    /// advice §59 ③：公开计数与内部 `visible_count` 同一读数（含折叠与过滤）。
+    /// 公开计数与内部 `visible_count` 同一读数（含折叠与过滤）。
     #[test]
     fn visible_row_count_matches_visible_count() {
         let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
@@ -4355,7 +4355,7 @@ mod tests {
         assert_eq!(tree.visible_row_count(), tree.visible_count(), "展开后同样同源");
     }
 
-    /// advice §48（H67）：`reapply-defaults` 关闭（默认）时保持既有「默认值只应用一次」语义。
+    /// `reapply-defaults` 关闭（默认）时保持既有「默认值只应用一次」语义。
     #[test]
     fn reapply_defaults_off_keeps_once_semantics() {
         let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
@@ -4370,7 +4370,7 @@ mod tests {
         assert_eq!(tree.visible_count(), 2, "默认 false ⇒ 用户折叠态不得被重放默认值弹开");
     }
 
-    /// advice §48（H67）：`reapply-defaults` 开启后，每次 `set_data` 都强制重放默认展开。
+    /// `reapply-defaults` 开启后，每次 `set_data` 都强制重放默认展开。
     #[test]
     fn reapply_defaults_true_reapplies_on_data_refresh() {
         let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
@@ -4385,7 +4385,7 @@ mod tests {
         assert_eq!(tree.visible_count(), 5, "reapply-defaults=true ⇒ 二次 set_data 重新按 default-expand-* 铺开");
     }
 
-    /// §48 搜索字段测试专用节点：`get_value("org_code")` 回返字段内容，其他字段回 `None`。
+    ///  搜索字段测试专用节点：`get_value("org_code")` 回返字段内容，其他字段回 `None`。
     #[derive(Clone)]
     struct SearchNode {
         id: &'static str,
@@ -4418,7 +4418,7 @@ mod tests {
         }
     }
 
-    // ===== M31·D3：Tree 的行区间取自 `virtual_view` 基座（判据 1 的组件侧读数 + 零回归）=====
+    // ===== ：Tree 的行区间取自 `virtual_view` 基座（判据 1 的组件侧读数 + 零回归）=====
 
     /// 渲染探针（与 `list.rs` 的 `RectProbe` 同形）：记录所有矩形与文本，用来数
     /// 「真正落到绘制指令上的行」。Tree 此前没有任何渲染金标 ⇒ 区间裁剪是否少画一行无从判定，
@@ -4557,7 +4557,7 @@ mod tests {
         assert_eq!(bands.first(), Some(&(1665 * 30 - 50_000)), "首行顶缘错位");
     }
 
-    /// M93·H54 的**对外读数口**：`virtual_stats()` 必须与组件内部那条唯一算式逐字段同源
+    ///  的**对外读数口**：`virtual_stats()` 必须与组件内部那条唯一算式逐字段同源
     /// （`list.rs` 有一条同名金标守住同一件事；断「同源」而非断「值」，理由见 [`VirtualStats`]）。
     #[test]
     fn virtual_stats_mirror_the_single_visible_range_formula() {
@@ -4673,7 +4673,7 @@ mod tests {
         );
     }
 
-    /// M31·D3 的**收口金标**：内容总高改走基座 [`content_extent`](crate::component::virtual_view::content_extent)
+    ///  的**收口金标**：内容总高改走基座 [`content_extent`](crate::component::virtual_view::content_extent)
     /// 之后，必须与收口前那四处内联 `行数 × row_height`（`gap` 恒 0）**逐位相等**，且与绘制区间自洽——
     /// 滚到底时末行既进区间、又被真画出来、滑块同时贴底。
     ///

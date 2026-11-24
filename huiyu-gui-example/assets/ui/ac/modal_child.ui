@@ -1,4 +1,4 @@
-# M67·H27（advice §31）窗级模态演示 —— 模态子窗（DSL 声明形态）。
+# 窗级模态演示 —— 模态子窗（DSL 声明形态）。
 # 根为 Window 且写 modal: true ⇒ 经 navigate_to_view 新开窗时建立模态归属，
 # 父窗取**发起导航那一刻**的活跃窗口（本页由 ac/modal_window 发起，故父窗＝启动中心窗）。
 # 不写 owner：走「发起窗口」回落支。persistent-layer: none 表示弹层窗不叠常驻导航条（与模态正交）。

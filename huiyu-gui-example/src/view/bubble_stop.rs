@@ -1,7 +1,7 @@
 //! 事件冒泡与阻断演示页（bubble / stop-propagation）
 //!
 //! 从启动中心（`ac/launcher`）卡片进入的独立演示页（`ac/bubble_stop`），配合
-//! [`bubble_stop.ui`] 现场核对 M24（Option C 真父链冒泡 + 阻断）的真实手感。
+//! [`bubble_stop.ui`] 现场核对真父链冒泡 + 阻断（Option C）的真实手感。
 //!
 //! 外层卡片 `VLayout` 声明 `@click: on_card_click`。点它内部的按钮时，命中事件会经
 //! `WidgetRegistry::bubble_events` 沿父链「自内向外」补齐到卡片，连带触发卡片 `@click`；

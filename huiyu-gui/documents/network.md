@@ -158,9 +158,9 @@ core 不引入 `windows` 依赖也不写 `unsafe`（纯 Rust 铁律）；PowerSh
 
 - **Web 端拿不到真实网卡**：浏览器沙箱不暴露接口清单，后端只返回一条 `name = "browser"` 的虚拟接口（`addresses` 为空），在线状态与连接类型取自浏览器 API。故 Web 页面上看到的是「浏览器视角」，不是机器真实网卡表。
 - **连接类型在原生端是启发式**：只能看接口名推断（`wl*` / `wlan*` → Wi-Fi、`en*` / `eth*` → 以太网、`rmnet*` / `ccmni*` → 蜂窝），Windows 还会结合友好名（含「无线」「wlan」「以太」等）判断，**不保证准确**；要精确判定需要平台专属 API（如 Windows `INetworkListManager`、Android `ConnectivityManager`）。
-- **详情字段的平台差异**：MAC / MTU 仅 Windows 与 Linux 提供，网关 / DNS 仅 Windows 与 Linux 提供，DHCP 仅 Windows 能判定；macOS / Android / iOS / Web 恒 `None`（Roadmap M14 C1 的已知取舍）。
+- **详情字段的平台差异**：MAC / MTU 仅 Windows 与 Linux 提供，网关 / DNS 仅 Windows 与 Linux 提供，DHCP 仅 Windows 能判定；macOS / Android / iOS / Web 恒 `None`（已知取舍）。
 - **计费 / 省流量标记**：当前只有 Web 端点亮（`navigator.connection.type` / `saveData`）；原生端返回 `None`——`None` 表示「无法判定」，与「不计费」严格区分。
-- **不做 Wi-Fi 扫描 / 连接 / 吞吐统计 / 改 IP 与网关**：本组件只做「看」，不做「管」（Roadmap M14 E 组已登记不做）。
+- **不做 Wi-Fi 扫描 / 连接 / 吞吐统计 / 改 IP 与网关**：本组件只做「看」，不做「管」（已登记不做）。
 - **开销**：原生端一次枚举是毫秒级系统调用，已由 2 秒 TTL 缓存兜住；逐帧读 `snapshot()` 只会在每个 TTL 边界发生一次真实枚举。`network_refresh()` 是强制枚举，适合「重新枚举」按钮，不适合逐帧调用。
 
 ## 注意

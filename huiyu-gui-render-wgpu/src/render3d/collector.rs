@@ -1,4 +1,4 @@
-//! 全局 3D 视口收集器与整树渲染标志（按 window_id 分桶，M8·F5）
+//! 全局 3D 视口收集器与整树渲染标志（按 window_id 分桶）
 //!
 //! 生产端：core 的 Scene3D 组件在 2D 树渲染阶段推入视口 / widget_factory 在整树
 //! 渲染入口置位全帧标志；消费端：本 crate 的 `GpuPresent::present()` 按同窗 id
@@ -9,7 +9,7 @@ use super::types::Viewport3DEntry;
 /// 全局 3D 视口收集器：Scene3D.render() 在 2D 光栅化阶段按**所属窗口 id** 注册视口数据，
 /// GpuPresent.present() 用同一渲染器的 window_id 只 drain 本窗条目并进行 3D 渲染。
 /// 分桶键 = `Render::window_id()`（采集与合成同持一个 Window 的渲染器，天然一致），
-/// 多窗口各自 present 不再互窃取对方视口（M8·F5）。单窗口下所有条目同键，行为与旧一致。
+/// 多窗口各自 present 不再互窃取对方视口。单窗口下所有条目同键，行为与旧一致。
 pub static VIEWPORT_COLLECTOR: std::sync::Mutex<Vec<(u64, Viewport3DEntry)>> = std::sync::Mutex::new(Vec::new());
 
 /// 取出本帧指定窗口注册的 3D 视口并从收集器移除该窗条目（其余窗口条目保留待各自 present）。
@@ -33,7 +33,7 @@ pub fn drain_3d_viewports_for(window_id: u64) -> Vec<Viewport3DEntry> {
         .unwrap_or_default()
 }
 
-/// 「本帧跑过整树渲染」的**窗口集合**（M8·F5 每窗独立）：core 的
+/// 「本帧跑过整树渲染」的**窗口集合**（每窗独立）：core 的
 /// `render_tree_for_view_sync` / `render_with_layout` 等全量入口在递归绘制前按本窗 id
 /// 置位，`GpuPresent::present()` 消费后按同 id 清除。
 ///

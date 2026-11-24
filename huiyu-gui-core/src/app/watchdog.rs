@@ -1,4 +1,4 @@
-//! 回调泵停摆看门狗（advice §37 建议 1，关缺口 1b：「泵/UI 线程整体死」当前完全静默）。
+//! 回调泵停摆看门狗（补齐「泵/UI 线程整体死」此前完全静默的观测缺口）。
 //!
 //! ## 为什么必须是一条**独立 OS 线程**而不是定时器
 //! 泵内探针重查（[`crate::app::callback_pump`] 的 `probe_stall_tick`）能治「用户停点后免检」，
@@ -13,17 +13,17 @@
 //! ## 边界（如实声明，不假装兜住）
 //! - **web**：单线程，同步死循环连浏览器一起冻，本线程无从存在 ⇒ 结构性不可检，
 //!   [`ensure_started`] 在 wasm 下为空实现。
-//! - 本模块只**报警**、不**自愈**：合作式取消属 advice §37 建议 3。该建议已在 **M79** 落地
+//! - 本模块只**报警**、不**自愈**：合作式取消后来已随抢占式取消链落地
 //!   （可唤醒的 `CancelToken` + 每轮 `select!`），因此判死时**默认**顺手取消各视图在途回调
 //!   （把「卡死待重启」降级成「视图恢复可点」）；`HYGUI_CB_CANCEL_ON_STALL=0` 回到旧的「只报警」。
 //!   同步死循环仍是边界：那类停摆下泵心跳也停，取消分支压根没机会被 poll。
 //! - 只读一个原子计数 + 短暂锁 `STATE`；`STATE` 铁律「不跨 await 持锁」⇒ 无新增死锁面、无 ABBA。
 //!
-//! ## M82 · 应用层钩子（H1/H2）
+//! ## 判死后的应用层钩子
 //!
 //! 判死与 abort 两条路都发生在本线程上——回调全死时，这里往往是**唯一**还能执行的上下文。
 //! 故顺序固定为：
-//! 1. 尽力取消（M79，见上）；
+//! 1. 尽力取消（见上）；
 //! 2. 取结构化快照（[`callback_pump::stalled_heads`]）+ dump + 落盘工件；
 //! 3. 发 `kind=deadlock` 的 [`StallEvent`](crate::app::stall_hook::StallEvent)；
 //! 4. 若命中 `HYGUI_CB_WATCHDOG_ABORT`：先发 `kind=aborted`，再跑 abort 前钩子
@@ -31,7 +31,7 @@
 //!
 //! 钩子就地在**本线程**执行（判据要求 abort 前返回），所以它们不得取 `STATE` / 窗口锁——
 //! 否则看门狗自己成为下一个停摆点。约束与降级策略详见 `stall_hook` 模块头。
-//! 未注册钩子时判死路径只多一次空槽读，常态（不判死）完全不碰（H3）。
+//! 未注册钩子时判死路径只多一次空槽读，常态（不判死）完全不碰。
 
 pub(crate) use imp::ensure_started;
 
@@ -46,7 +46,7 @@ mod imp {
     use crate::app::main_phase;
     use crate::app::stall_hook::{self, StallEvent, StallKind, StallView};
 
-    /// 采样间隔（ms，M84·L3）：`HYGUI_CB_SAMPLE_MS` 可调，下限 50——再小就只是把看门狗自己也
+    /// 采样间隔（ms）：`HYGUI_CB_SAMPLE_MS` 可调，下限 50——再小就只是把看门狗自己也
     /// 变成一条高频线程，而心跳本身的粒度受限于泵消息（33ms `LoadingTick`）。缺省不动（500）。
     static SAMPLE_MS: Lazy<u64> = Lazy::new(|| {
         std::env::var("HYGUI_CB_SAMPLE_MS")
@@ -76,7 +76,7 @@ mod imp {
             .unwrap_or(0)
     });
 
-    /// 渲染档专用判死阈值（M84·L4）：`HYGUI_RENDER_DEADLOCK_MS`，缺省沿用 [`DEADLOCK_MS`]。
+    /// 渲染档专用判死阈值：`HYGUI_RENDER_DEADLOCK_MS`，缺省沿用 [`DEADLOCK_MS`]。
     ///
     /// 为何要分开：回调与渲染的「正常耗时」不是一个量级——全量光栅 + 提交在高分屏上几十毫秒
     /// 起步，而回调卡死看的是「一条用户代码一直不回来」。共用一个值时，要么渲染档频繁误报，
@@ -89,9 +89,9 @@ mod imp {
             .unwrap_or(*DEADLOCK_MS)
     });
 
-    /// `HYGUI_CB_CANCEL_ON_STALL=0`：判死时**不**取消各视图在途回调，退回 M79 之前的「只报警」。
+    /// `HYGUI_CB_CANCEL_ON_STALL=0`：判死时**不**取消各视图在途回调，退回  之前的「只报警」。
     ///
-    /// M79 之后的缺省是 **true**：令牌已经能唤醒 parked 的任务，取消才真正有效；旧缺省 false 是
+    ///  之后的缺省是 **true**：令牌已经能唤醒 parked 的任务，取消才真正有效；旧缺省 false 是
     /// 因为「置位但无唤醒」时那个动作形同虚设，留着徒增风险。设 `0` 仅用于对照取证（验证
     /// 「不取消就只能重启」）。
     static CANCEL_ON_STALL: Lazy<bool> = Lazy::new(|| {
@@ -143,7 +143,7 @@ mod imp {
             }
             cooldown_ms = cooldown_ms.saturating_sub(*SAMPLE_MS as u128);
 
-            // M84·L1/L4：主线程此刻在干什么、停了多久。两个原子读，不取任何锁。
+            // 主线程此刻在干什么、停了多久。两个原子读，不取任何锁。
             let (main, main_held) = main_phase::main_phase_snapshot();
             let threshold_ms = if main.is_render() { *RENDER_DEADLOCK_MS } else { *DEADLOCK_MS };
             // ① 泵/UI 线程整体死（心跳不推进）。
@@ -157,10 +157,10 @@ mod imp {
             // 读数口径：泵死用「心跳静止多久」，渲染停摆用「主线程在这一档停了多久」。
             let held = if stalled { idle_ms } else { main_held };
             let abort_now = *ABORT_MS > 0 && held >= *ABORT_MS;
-                // M83·K1：先取**取消前**的快照，再决定打谁。顺序不能反——置位后任务会在下一个
+                // 先取**取消前**的快照，再决定打谁。顺序不能反——置位后任务会在下一个
                 // poll 里退出、探针被回收，之后再也分不出「谁是真卡死的那一个」。
                 let heads = callback_pump::stalled_heads();
-                // M79·G5 → M83·K1：定点取消真停摆者（`phase=in-callback` 且 held 最长），
+                // 定点取消真停摆者（`phase=in-callback` 且 held 最长），
                 // 未命中（卡点在框架侧）才回退全量。缺省开，`HYGUI_CB_CANCEL_ON_STALL=0` 退回
                 // 「只报警」。对同步死循环仍无效——那类停摆靠 `ABORT_MS` 或外部重启。
                 let cancelled = if *CANCEL_ON_STALL || abort_now {
@@ -170,10 +170,10 @@ mod imp {
                 };
                 let dump = callback_pump::stalled_dump();
                 let views: Vec<StallView> = heads.into_iter().map(StallView::from_row).collect();
-                // M84·L2：主线程读数一并进 dump ⇒ 日志、工件、钩子事件三处是**同一份**文本。
+                // 主线程读数一并进 dump ⇒ 日志、工件、钩子事件三处是**同一份**文本。
                 let main_line = main_phase::describe_main_phase();
                 let dump = format!("{main_line}\n{dump}");
-                // 措辞分级（M84·L2）：一个回调都没取消 + 主线程停在渲染档 ⇒ 该报「渲染停摆」。
+                // 措辞分级：一个回调都没取消 + 主线程停在渲染档 ⇒ 该报「渲染停摆」。
                 // 两者都报成「回调停摆」会让排查方向整体跑偏（去翻回调、而实际在光栅）。
                 let what =
                     if cancelled == 0 && main.is_render() { "渲染停摆" } else { "回调/泵停摆" };
@@ -198,7 +198,7 @@ mod imp {
                     artifact.as_deref().unwrap_or("<落盘失败>"),
                     dump
                 );
-                // M82·H1：应用层钩子。未注册时这里只有一次空槽读。
+                // 应用层钩子。未注册时这里只有一次空槽读。
                 // 事件里的 `views`/`dump` 与上面日志、工件是同一份读数（判据 ①「逐字一致」）。
                 stall_hook::emit(&StallEvent {
                     kind: StallKind::Deadlock,
@@ -219,7 +219,7 @@ mod imp {
                         "callback.deadlock: {what} 持续 {held}ms ≥ 自愈阈值 {}ms，按 HYGUI_CB_WATCHDOG_ABORT 主动 abort",
                         *ABORT_MS
                     );
-                    // M82·H1/H2：先发 `aborted` 事件，再跑 abort 前钩子（硬预算），最后才退出。
+                    // 先发 `aborted` 事件，再跑 abort 前钩子（硬预算），最后才退出。
                     stall_hook::emit(&StallEvent {
                         kind: StallKind::Aborted,
                         idle_ms: held,
@@ -241,7 +241,7 @@ mod imp {
     /// 为什么落盘而不只 tracing：GUI 应用常没有日志订阅者（tracing 无订阅者 = 静默），
     /// 报警必须有一条不依赖日志器的旁路。写失败返回 `None`，绝不因落盘失败影响报警本身。
     ///
-    /// M84·L2：头部单列一行 `main=`，使「事后只拿到文件的人」不依赖下方 dump 也能一眼区分
+    /// 头部单列一行 `main=`，使「事后只拿到文件的人」不依赖下方 dump 也能一眼区分
     /// 回调停摆与渲染停摆。
     fn write_artifact(
         held_ms: u128,

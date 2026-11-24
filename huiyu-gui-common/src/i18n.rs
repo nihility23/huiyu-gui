@@ -1,4 +1,4 @@
-//! # 国际化（i18n）翻译表（M36·N1）
+//! # 国际化（i18n）翻译表
 //!
 //! 把「按当前语言把源串译成目标串」这一能力收敛到进程级只读缓存，供三处消费：
 //! - DSL 表达式函数 `{{tr("确定")}}` / `{{tr_fmt("你好 {0}", name)}}`（`huiyu-gui-ui::tree::interp`）；
@@ -177,7 +177,7 @@ fn parse_pair(trimmed: &str) -> Option<(String, String)> {
 
 /// 从 `s[start]`（应为 `"`）扫描一个引号串，返回（内容, 闭合引号之后的剩余切片）。未闭合 ⇒ `None`。
 ///
-/// `pub(crate)`：除本模块 catalog 解析外，`settings` 的 typed flat-TOML 读写器亦复用此原语（M36·N2 偏差登记 2「共用读写器」）。
+/// `pub(crate)`：除本模块 catalog 解析外，`settings` 的 typed flat-TOML 读写器亦复用此原语（偏差登记 2「共用读写器」）。
 pub(crate) fn scan_quoted(s: &str, start: usize) -> Option<(String, &str)> {
     let b = s.as_bytes();
     if b.get(start) != Some(&b'"') {

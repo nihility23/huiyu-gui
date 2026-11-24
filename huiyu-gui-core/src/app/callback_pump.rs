@@ -58,10 +58,10 @@
 //! `platform::pick_*` / `request_file_pick`（只等对话框槽）、`global_api` 的导航/弹窗系列（一律
 //! 转投 `UiMessage`）——它们都不取 `view_ref` 异步锁，不构成重入环，故**不在**降级表内。
 //! 需要降级的只有会锁视图的四个：`sync_view_data` / `apply_attr_bindings` /
-//! `apply_layout_bindings` / `apply_attr_bindings_min`（M25·B2 新增的字段级最小重放，
+//! `apply_layout_bindings` / `apply_attr_bindings_min`（新增的字段级最小重放，
 //! 回调收尾的实际入口；全量入口仍留在表里供 `UpdateRegion` / `SyncViewData` 使用）。
 //!
-//! **M94·H60（advice §52 建议 5）**：同一个判据再多一维——生命周期钩子 `View::on_update` 也由
+//! ****：同一个判据再多一维——生命周期钩子 `View::on_update` 也由
 //! 框架持着 `view_ref` 调用（`WidgetFactory::on_dirty_update`），业务在那里 `await` 上述四个服务
 //! 过去是**静默空操作**。现由 [`scoped_lifecycle`] 建立第二个 task_local 作用域，`defer_*` 认出
 //! 钩子上下文后**不转投消息**（`SyncViewData` 臂末尾的 `render_dirty_window` 会再次调到
@@ -69,7 +69,7 @@
 //! 由调用点在 guard 释放后**就地补做**被请求的那几步。一次钩子至多补做一遍、补做不再设作用域，
 //! 故环在结构上不存在。
 //!
-//! ## M71·H31（advice §34）· 停摆自检与在途兜底
+//! ## 停摆自检与在途兜底
 //!
 //! 现场形态是「渲染与输入同步链照常，所有视图的异步回调全灭」，而当时**没有任何一行日志能
 //! 回答最基本的一问**：任务没被轮询，还是 parked 在某个 await。本模块因此做了三件事——
@@ -89,9 +89,9 @@
 //! 于是每次提交顺手看一次时间戳就够了（`probes` 为空时只多一次 `is_empty`）。告警冷却见
 //! [`STALL_REARM_MS`]，阈值旋钮是 [`perf::stall_callback_ms`](crate::common::perf::stall_callback_ms)。
 //!
-//! ## M79 · 在途 await 的抢占式取消
+//! ## 在途 await 的抢占式取消
 //!
-//! M71/M72 把停摆做成了**可诊断、可报警**，但只能报警：合作式令牌只在取件点
+//! 停摆检测此前已做成**可诊断、可报警**，但只能报警：合作式令牌只在取件点
 //! （[`take_tick_in`]）被读，而任务 parked 在一个不再被 poll 的 `await` 里时，那个检查点
 //! 永远到不了。本项补最后一环：
 //! 1. **可唤醒令牌**（[`CancelToken`]）：`AtomicBool` + `tokio::sync::Notify`。置位即
@@ -108,13 +108,13 @@
 //! 取消会丢弃正在写的半成品状态，业务需自行幂等；触发面只有看门狗判死
 //! （见 [`crate::app::watchdog`]），正常慢回调零影响。
 //!
-//! ## M81 · 把取消交给业务（对外门面）
+//! ## 把取消交给业务（对外门面）
 //!
-//! M79 的取消链此前**只对内**：令牌与「当前在跑哪个视图」全是 `pub(crate)`，业务回调既问不到
-//! 「我是不是要被打断了」，也没法在被打断时把半成品收拾干净。M81 逐项补的都是这条链的**出口**，
+//!  的取消链此前**只对内**：令牌与「当前在跑哪个视图」全是 `pub(crate)`，业务回调既问不到
+//! 「我是不是要被打断了」，也没法在被打断时把半成品收拾干净。 逐项补的都是这条链的**出口**，
 //! **不改取消机制本身**：
 //! 1. [`CancelHandle`]：回调体里取到的句柄，`is_cancelled()` / `cancelled().await` / `view_id()`，
-//!    与 M79 的令牌是**同一个 `Arc`**（不新建第二条取消链）。
+//!    与判死链路的令牌是**同一个 `Arc`**（不新建第二条取消链）。
 //! 2. [`current_cancel_handle`]：唯一取法。载体是只包住 `invoke_callback` 那一下的 task_local，
 //!    **不覆盖收尾三段**——绑定重放/数据回灌/补投渲染不是业务代码，不该在「业务已取消」的
 //!    上下文里跑。
@@ -125,20 +125,20 @@
 //!    **真实取消**（置位 + 唤醒），于是本轮在下一个让出点被 drop —— 不必等看门狗的全局阈值
 //!    （`HYGUI_CB_DEADLOCK_MS` 是进程一个值，答不出「这个导入只许花 2 秒」）。
 //! 5. [`CancelHandle::last_cancel`] / [`CancelHandle::last_phase`] / [`CancelHandle::rounds`]
-//!    （**G5 · 取消现场回传**，C3）：数据源就是 M83 那条 [`CancelReport`] 队列（**不另建一份存储**），
+//!    （**G5 · 取消现场回传**，C3）：数据源就是那条 [`CancelReport`] 队列（**不另建一份存储**），
 //!    句柄按 `view_id` **peek** 本视图最近一条 ⇒ 业务在下一轮回调里能问出「上一轮我是断在哪一步、
 //!    跑了几轮、丢了几条积压」。
 //!
 //! ⚠ 边界（如实声明）：取消仍是**协作式**的——句柄只能让业务自己「在让出点提前收摊」，不能让
-//! 同步死循环停下；`CancelScope` 依赖 `select!` 真的 drop 掉本轮 future（M79·G2 已保证），
+//! 同步死循环停下；`CancelScope` 依赖 `select!` 真的 drop 掉本轮 future（已保证），
 //! 若业务把 future `mem::forget` 掉或转投到别的任务上跑，清理不会触发。
 //! 超时预算同样**只在让出点生效**（它与取消共用同一条竞速分支，没有第二种抢占手段），
 //! 且 G5 读的是那条**共享**回执队列：业务若已用 [`take_cancel_reports`] 取走补偿线索，
 //! 同一现场不会留在句柄里（两个消费口、一份数据，不重复存）。
 //!
-//! ## M83 · 定点取消与丢弃回执
+//! ## 定点取消与丢弃回执
 //!
-//! M79 的取消是**全量广播**：判死时遍历令牌表，把所有在途视图一起打掉。多视图并发时这是一把
+//! 早期的取消是**全量广播**：判死时遍历令牌表，把所有在途视图一起打掉。多视图并发时这是一把
 //! 钝刀——一个视图的真卡死会把旁边正常跑收尾的视图一起清空积压，而「被丢掉的十次点击」事后
 //! 也没有任何可读记录。本项补两件事（取消机制本身不动）：
 //! 1. [`cancel_stalled_best_effort`]：先找**真停摆者**（`phase=in-callback` 且 `held` 最长），
@@ -184,7 +184,7 @@ use crate::ui::widget_factory::{ViewId, ViewRef, WidgetFactory};
 tokio::task_local! {
     static CALLBACK_VIEW: ViewId;
 
-    // M94·H60（advice §52 建议 5 的**改造版**）：「本任务正持着 `view_id` 的 `view_ref` 跑生命周期
+    // （**改造版**）：「本任务正持着 `view_id` 的 `view_ref` 跑生命周期
     // 钩子」的载体，第二位是钩子体请求过的**降级服务位掩码**。载体与 CALLBACK_VIEW 同形、同一
     // 失效边界（poll 区间内可见），判据天然与回调侧一致。
     static LIFECYCLE_HOOK: (ViewId, Arc<AtomicUsize>);
@@ -243,7 +243,7 @@ fn in_callback_for(view_id: ViewId) -> bool {
 
 /// 当前正在为哪个视图跑回调体（不在回调内返回 `None`）。
 ///
-/// M23·G8-B 的发起端用它确定「后台任务的 done 该投回哪个视图」：在回调里发起时这个值比
+/// -B 的发起端用它确定「后台任务的 done 该投回哪个视图」：在回调里发起时这个值比
 /// [`Application::get_current_view_id`](crate::app::app::Application::get_current_view_id) 更准
 /// ——后者反映的是**当前窗口**，多窗口并发时两件事可能不在一个视图上（task_local 随任务传播，
 /// 判据与 `defer_service_if_reentrant` 同源，见模块头 Phase 3 的说明）。
@@ -263,7 +263,7 @@ pub(crate) fn current_callback_view() -> Option<ViewId> {
 /// 做完「数据回灌 + 属性绑定 + 布局绑定」三步，故三个入口共用同一条消息即可，不新增消息变体。
 /// 生效时刻是泵下一次取消息（回调让出点或跑完之后），即「下帧生效」。
 ///
-/// M94·H60（advice §52 建议 5）后本函数有**两个上下文分支，补救方式不同**：回调那一支照旧
+/// 后本函数有**两个上下文分支，补救方式不同**：回调那一支照旧
 /// 转投消息（下帧生效），生命周期钩子那一支改为只记位、由 [`WidgetFactory::on_dirty_update`]
 /// 在锁放手后**就地补做**（本轮生效）。参数 `service` 就是给后一支挑明「被拦下的是哪一步」。
 pub(crate) fn defer_service_if_reentrant(view_id: ViewId, service: DeferredService) -> bool {
@@ -274,12 +274,12 @@ pub(crate) fn defer_service_if_reentrant(view_id: ViewId, service: DeferredServi
         crate::common::perf::mark("callback.reentrant", 0, &format!("view={}", view_id));
         return true;
     }
-    // M94·H60（advice §52 建议 5）：生命周期钩子（`View::on_update`）同样持着本视图的 `view_ref`，
+    // 生命周期钩子（`View::on_update`）同样持着本视图的 `view_ref`，
     // 改造前在那里 `await sync_view_data(自己)` 是**静默空操作**——降级判据只认回调上下文，走不到
     // 这种上下文，于是让路版 `try_lock` 拿不到锁、不报错也不做事。现在记位后由
     // [`WidgetFactory::on_dirty_update`] 在**释放视图锁之后**当场补做，把静默失效变成「本轮生效」。
     //
-    // ⚠ 为什么这里**绝不**沿用回调那一支的「转投 `SyncViewData` 消息」（advice 原案）：
+    // ⚠ 为什么这里**绝不**沿用回调那一支的「转投 `SyncViewData` 消息」（早期方案）：
     // `SyncViewData` 的处理臂末尾会调 `render_dirty_window`，而它的收尾正是 `on_dirty_update`
     // ⇒ `on_update` 里请求回灌 → 消息 → 脏渲染 → `on_update` → 又请求…… 业务只要把这一行
     // 无条件写在 `on_update` 里（很常见的写法），就得到一个**每帧全量回灌**的消息环——比原来
@@ -296,7 +296,7 @@ pub(crate) fn defer_service_if_reentrant(view_id: ViewId, service: DeferredServi
     false
 }
 
-/// 被重入降级拦下的框架服务（M94·H60）。位值即 [`LIFECYCLE_HOOK`] 掩码里的一位，
+/// 被重入降级拦下的框架服务。位值即 [`LIFECYCLE_HOOK`] 掩码里的一位，
 /// 三个入口与模块头「需要降级的四个」清单一一对应（两个 `apply_attr_bindings*` 共用一位，
 /// 补做时统一走全量重放——它是 min 的超集，不会少推）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -362,7 +362,7 @@ pub(crate) struct PendingCallback {
     pub(crate) view_ref: ViewRef,
     /// 触发的事件（坐标/值/索引等载荷原样带走，不在队列里做二次加工）。
     pub(crate) event: Event,
-    /// M23·G8-B：**显式**跳过收尾的模型数据回灌（true = 本轮不回灌）。
+    /// -B：**显式**跳过收尾的模型数据回灌（true = 本轮不回灌）。
     ///
     /// 为什么需要第三个维度而不是只看 `event_type`：后台任务的回投事件是 `TaskDone`，它本身
     /// 不在高频档表里（离散回投），按表必然判定「回灌」。可发起方知道得更多——若它的来源是
@@ -382,15 +382,15 @@ struct State {
     queues: HashMap<ViewId, VecDeque<PendingCallback>>,
     /// 该视图是否已有在途任务——**单在途**（D4）的全部实现。
     inflight: HashSet<ViewId>,
-    /// 每视图回调任务的**阶段探针**（M71·H31，advice §34 建议 1）。只在有在途任务期间存在，
+    /// 每视图回调任务的**阶段探针**。只在有在途任务期间存在，
     /// 任务正常排空即移除（见 [`finish_task_in`]），不随导航次数增长。
     probes: HashMap<ViewId, Probe>,
-    /// 每视图的**取消令牌**（advice §37 P2 → M79·G1）。首次提交/取件时建（未取消），
+    /// 每视图的**取消令牌**（→）。首次提交/取件时建（未取消），
     /// 看门狗判死时置位并**唤醒**该视图任务：除「轮间补查」外，[`run_view_queue`] 每轮还用它
     /// 与 `run_round` 竞速，故 parked 在 await 里的任务同样能被打断。
     /// 排空/取消/注销时一并移除，不随导航增长。
     cancels: HashMap<ViewId, Arc<CancelToken>>,
-    /// 取消回执队列（M83·K2）：[`purge_cancelled_in`] 每次真丢掉东西时写一条，等业务
+    /// 取消回执队列：[`purge_cancelled_in`] 每次真丢掉东西时写一条，等业务
     /// [`take_cancel_reports`] 取走。上限 [`CANCEL_REPORT_CAP`]，溢出丢最旧的并计数。
     reports: VecDeque<CancelReport>,
     /// 溢出丢弃的回执条数（进程级累计；`take_cancel_reports` **不**清零，它是「有没有人读」
@@ -400,13 +400,13 @@ struct State {
 
 static STATE: Lazy<Mutex<State>> = Lazy::new(|| Mutex::new(State::default()));
 
-// ========== advice §37 · 泵心跳与停摆看门狗 ==========
+// ========== 泵心跳与停摆看门狗 ==========
 //
-// §34 的自检寄生在 `submit`（有人点击才扫一眼探针），留下两格盲区：用户「点什么都没反应后
+// 的自检寄生在 `submit`（有人点击才扫一眼探针），留下两格盲区：用户「点什么都没反应后
 // 停止点击」时无 submit ⇒ 免检；泵/UI 线程整体死（同步死循环 / `block_on` 被打死）⇒ submit
 // 根本不跑 ⇒ 全免检。这里补两格：
-// - 泵内探针重查（[`probe_stall_tick`]）：每轮泵消息节流扫一次，**不依赖 submit**（关缺口 1a）；
-// - 外部看门狗（[`crate::app::watchdog`]）：观察 [`HEARTBEAT`]，泵真死时告警（关缺口 1b）。
+// - 泵内探针重查（[`probe_stall_tick`]）：每轮泵消息节流扫一次，**不依赖 submit**（关a）；
+// - 外部看门狗（[`crate::app::watchdog`]）：观察 [`HEARTBEAT`]，泵真死时告警。
 // native 恒有 33ms `LoadingTick` 驱动泵 ⇒ 心跳只在泵真死时停摆，是可靠存活信号；
 // web 单线程下同步死循环连浏览器一起冻，结构性不可检（见 watchdog 模块头，不假装兜住）。
 
@@ -435,7 +435,7 @@ fn state() -> MutexGuard<'static, State> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// [`state`] 的非阻塞版本（advice §37 P1a）：拿不到锁返回 `None` 而**不阻塞调用者**。
+/// [`state`] 的非阻塞版本（a）：拿不到锁返回 `None` 而**不阻塞调用者**。
 ///
 /// 唯一调用方是看门狗：泵若死在「持着 `STATE` 锁的同步循环」里，阻塞式 `state()` 会把看门狗
 /// 一起拖死（连告警都发不出）。这里失败即降级，绝不让观察者成为第二个受害者。
@@ -447,7 +447,7 @@ fn try_state() -> Option<MutexGuard<'static, State>> {
 /// 回调并发调度器（无实例：状态进程级，与 `VIEW_REGISTRY` 同款生命周期）。
 pub(crate) struct CallbackScheduler;
 
-// ========== M71·H31（advice §34）阶段探针与停摆自检 ==========
+// ========== 阶段探针与停摆自检 ==========
 //
 // 现场形态：「渲染与输入同步链照常，所有视图的异步回调全灭」，而当时**没有任何一行日志能
 // 回答最基本的一问**：任务没被轮询，还是 parked 在某个 await。台账自己在取证第 5 条也承认
@@ -476,7 +476,7 @@ pub(crate) enum Phase {
     InRedraw,
     /// 本轮结束，正在取下一条。
     Draining,
-    /// 该视图这一轮被**取消**（M79·G4）。它是取消日志的契约值：`perf|callback.cancel` 恒以
+    /// 该视图这一轮被**取消**。它是取消日志的契约值：`perf|callback.cancel` 恒以
     /// `phase=cancelled` 输出，而「真正卡在哪一档」由同一行的 `was=` 给出（探针在回收前取快照）。
     Cancelled,
 }
@@ -621,7 +621,7 @@ pub(crate) fn on_pump_round() {
     }
 }
 
-/// 泵内探针重查（关 advice §37 缺口 1a）：**不看是否有新 submit**，直接扫当前在途探针，
+/// 泵内探针重查（关 a）：**不看是否有新 submit**，直接扫当前在途探针，
 /// 停留超阈即打一条 `callback.stall`。用户「停点后再无提交」时原自检完全免检，本函数补上。
 ///
 /// 无用户焦点视图时，焦点取持有最久的那个（[`stalled_rows_in`] 已按 held 降序）。
@@ -652,7 +652,7 @@ pub(crate) fn heartbeat() -> u64 {
     HEARTBEAT.load(Ordering::Relaxed)
 }
 
-/// 看门狗判死时的**结构化**快照（M82·H1 的 `StallEvent.views` 数据源）。
+/// 看门狗判死时的**结构化**快照（ `StallEvent.views` 数据源）。
 ///
 /// 与 [`stalled_dump`] 读同一份 `probes / queues`，区别只在产出形态：dump 拼正文给工件，
 /// 这里给钩子留字段。**不走** [`stalled_rows_in`]：那条路会写 `probe.warned`（泵内重查的告警
@@ -871,7 +871,7 @@ fn claim_backlog(st: &mut State, view_id: ViewId) -> bool {
 /// [`CallbackScheduler::submit`] 的 spawn 失败回滚内核：清掉在途标记与探针，并回报队列里还剩
 /// 多少条待跑（条目本身始终留在队列里，故不会丢事件）。
 ///
-/// 不回滚的后果与 §34 现场是同一种死法：`inflight` 悬着 ⇒ 该视图此后只入队、永不起任务。
+/// 不回滚的后果与  现场是同一种死法：`inflight` 悬着 ⇒ 该视图此后只入队、永不起任务。
 /// 本函数是 [`claim_backlog`] 的反操作，两条「认领了却起不来」的路（提交与兜底排水）共用。
 fn undo_claim_in(st: &mut State, view_id: ViewId) -> usize {
     st.inflight.remove(&view_id);
@@ -879,7 +879,7 @@ fn undo_claim_in(st: &mut State, view_id: ViewId) -> usize {
     st.queues.get(&view_id).map(|q| q.len()).unwrap_or(0)
 }
 
-/// 在途标记的**兜底回收**（advice §34 建议 3）。
+/// 在途标记的**兜底回收**。
 ///
 /// 不兜底的后果是永久性的：`inflight` 漏清 ⇒ 该视图此后所有事件只入队、再不起任务，
 /// 就是现场「点什么都没反应、重启就好」的那个形态。回调任务有三种死法，前两种都不经过
@@ -943,7 +943,7 @@ impl CallbackScheduler {
         }
         // 锁内只做「入队 + 判定是否由本次提交开启任务」，出锁后才构造并投递 future。
         // 本函数**不再**把首条从队列里取出来交给任务：`spawn_ui` 按值拿 future，一旦投递失败
-        // 就再也摸不到那条条目（M71·H31 起初正是这么写的，代价是「回滚只能看着事件丢」）。
+        // 就再也摸不到那条条目（起初正是这么写的，代价是「回滚只能看着事件丢」）。
         // 现在条目一律留在队列里，由 [`run_view_queue`] 自己按序取 —— 起不来就原样滞留，不丢。
         let (started, stalled) = {
             let mut st = state();
@@ -956,7 +956,7 @@ impl CallbackScheduler {
                     "callback_pump: view={view_id:?} 回调队列溢出，丢弃最旧 {dropped} 条（回调慢于事件产生速率）"
                 );
             }
-            // M71·H31 建议 4：停摆自检**寄生在提交路径**上而不是常驻定时器 —— 现场那种
+            // 停摆自检**寄生在提交路径**上而不是常驻定时器 —— 现场那种
             // 「点什么都没反应」必然伴随用户继续点击，于是每次提交顺手看一眼时间戳就能把
             // 静默死亡变成一条带 `phase=` 的告警（本模块也起不了 tokio 定时器，理由见模块头
             // 关于 task_local 的那段：此处不做 `tokio_with_wasm as tokio` 重定向）。
@@ -988,8 +988,8 @@ impl CallbackScheduler {
             // 框架无此路径，故只把假设写进注释，失败路径则老实回滚而不静默吞掉。
             if !crate::platform::spawn_ui(Box::pin(run_view_queue(view_id))) {
                 tracing::error!("callback_pump: spawn_ui 投递失败（TaskOps 槽位在运行期消失），回调任务未起");
-                // M71·H31 建议 3：清掉在途标记，该视图下一次提交仍能正常起任务
-                // （不回滚就是 §34 那个「此后只入队」的永久死法）。
+                // 清掉在途标记，该视图下一次提交仍能正常起任务
+                // （不回滚就是  那个「此后只入队」的永久死法）。
                 let pending = undo_claim_in(&mut state(), view_id);
                 tracing::error!(
                     "callback_pump: view={view_id:?} 已回滚，队列保留 {pending} 条待下次提交重新起任务"
@@ -1016,7 +1016,7 @@ impl CallbackScheduler {
     ///
     /// 在途任务无需打断：它已经取走了自己的 `view_ref`（Arc 保活），跑完发现队列为空即退出。
     ///
-    /// 探针（M71·H31）一并清掉：它跟的是「在途任务」而不是视图本身，视图都没了留着就是一个
+    /// 探针一并清掉：它跟的是「在途任务」而不是视图本身，视图都没了留着就是一个
     /// 指不到任何任务的 `phase`，会把后来的停摆快照污染成假线索。
     pub(crate) fn forget(view_id: ViewId) {
         {
@@ -1026,7 +1026,7 @@ impl CallbackScheduler {
             st.probes.remove(&view_id);
             st.cancels.remove(&view_id);
         }
-        // M23·G8-B：一并清掉该视图的在途后台任务归属与待取结果。不挂钩的后果是「导航走以后
+        // -B：一并清掉该视图的在途后台任务归属与待取结果。不挂钩的后果是「导航走以后
         // 后台任务算完照样把 done 投给一个已注销的视图」，且侧表随导航次数无界增长
         // （记账边界见 [`crate::app::background_task::Task::forget_view`]）。
         crate::app::background_task::Task::forget_view(view_id);
@@ -1066,11 +1066,11 @@ fn push(st: &mut State, view_id: ViewId, item: PendingCallback) -> usize {
     dropped
 }
 
-/// 是否存在「已入队但尚未跑完」的积压（M71·H31 建议 2 的**泵尾让出**判据）。
+/// 是否存在「已入队但尚未跑完」的积压（**泵尾让出**判据）。
 ///
 /// 泵在每轮末尾据此决定是否主动 `yield_now`：常态（无积压）只多一次取锁 + 几个 `is_empty`；
 /// 有积压时则不等「泵恰好 park 在 `recv()`」这个现场并不总成立的隐含前提，直接给回调任务
-/// 一个 poll 窗口（advice §34 取证 5 的疑点由此不再需要靠推理兜）。
+/// 一个 poll 窗口（ 取证 5 的疑点由此不再需要靠推理兜）。
 ///
 /// ⚠ **仅 native**：web 侧泵是「一个浏览器事件 = 一条消息」，处理完必然 park 在 `recv()`，
 /// 那个前提在浏览器上天然成立；而 `tokio_with_wasm` 的 `yield_now` 走 `setTimeout(0)`（钳位说明见
@@ -1121,7 +1121,7 @@ fn take_next_in(st: &mut State, view_id: ViewId) -> Option<PendingCallback> {
 
 /// 取件的**完整形态**：区分「取消 / 排空」，并把本轮竞速用的令牌一并交出去。
 fn take_tick_in(st: &mut State, view_id: ViewId) -> Tick {
-    // M79·G3：已取消 ⇒ 丢弃剩余积压并回收全部记账。这里只是「轮间补查」；真正打断在途
+    // 已取消 ⇒ 丢弃剩余积压并回收全部记账。这里只是「轮间补查」；真正打断在途
     // await 的是 [`run_view_queue`] 每轮的 `select!`（parked 的任务根本走不到本检查点）。
     if st.cancels.get(&view_id).map(|t| t.is_cancelled()).unwrap_or(false) {
         return Tick::Cancelled(purge_cancelled_in(st, view_id));
@@ -1161,7 +1161,7 @@ pub(crate) struct PurgeInfo {
     pub(crate) queued: usize,
 }
 
-/// 取消收尾（M79·G3）：清队列 / 在途 / 探针 / 令牌，并交出**清理前**的现场快照。
+/// 取消收尾：清队列 / 在途 / 探针 / 令牌，并交出**清理前**的现场快照。
 ///
 /// 幂等：在途取消与轮间取消两个入口都会调用它，第二遍什么都找不到也照样返回。
 /// 为什么不在这里打日志：两个调用点都在（或可能退化到）同步栈上，日志必须**出锁后**打
@@ -1182,7 +1182,7 @@ fn purge_cancelled_in(st: &mut State, view_id: ViewId) -> PurgeInfo {
         },
         None => PurgeInfo { phase: "unknown", queued, ..PurgeInfo::default() },
     };
-    // M83·K2：回执必须在**清表之前**写（字段全取自 info，但语义上它是「被丢现场」的存档）；
+    // 回执必须在**清表之前**写（字段全取自 info，但语义上它是「被丢现场」的存档）；
     // 幂等的第二遍不写（那时 `phase=unknown && queued=0`，产出一条只会让业务多一次空转）。
     record_cancel_in(st, view_id, &info);
     st.queues.remove(&view_id);
@@ -1198,7 +1198,7 @@ fn purge_cancelled_in(st: &mut State, view_id: ViewId) -> PurgeInfo {
 /// 设上限是为了不因为「业务一直没取」而随取消次数无界增长。
 pub const CANCEL_REPORT_CAP: usize = 32;
 
-/// 一条「丢弃回执」（M83·K2）：哪次取消、丢了多少条、当时停在哪。
+/// 一条「丢弃回执」：哪次取消、丢了多少条、当时停在哪。
 ///
 /// 字段与 `perf|callback.cancel` 那行**同源同义**（同一份 [`PurgeInfo`]），故日志与回执可以
 /// 逐字对照——这正是判据「回执 `queued` 与日志一致」的可验证形态。
@@ -1232,7 +1232,7 @@ impl CancelReport {
     }
 }
 
-/// 写一条回执（M83·K2/K3）：满了丢**最旧**的并计数。
+/// 写一条回执：满了丢**最旧**的并计数。
 ///
 /// 为什么丢最旧而不是丢最新：业务最需要的是「刚刚那一下丢了什么」，陈年回执价值衰减最快；
 /// 而溢出条数由 [`cancel_reports_dropped`] 单独交代，不会静默。
@@ -1247,7 +1247,7 @@ fn record_cancel_in(st: &mut State, view_id: ViewId, info: &PurgeInfo) {
     st.reports.push_back(CancelReport::from_purge(view_id, info));
 }
 
-/// 取某视图**最近一条**取消现场（M81·G5 的读取侧，`CancelHandle::last_cancel` 的实现）。
+/// 取某视图**最近一条**取消现场（读取侧，`CancelHandle::last_cancel` 的实现）。
 ///
 /// 从尾往前找：队列是追加式的，同视图多次取消时最后那条才是「刚刚发生了什么」。
 /// **不取走**（与 [`take_cancel_reports`] 的 drain 式互补，两者读同一份数据）。
@@ -1258,7 +1258,7 @@ fn latest_report_in(st: &State, view_id: ViewId) -> Option<CancelReport> {
     st.reports.iter().rev().find(|report| report.view_id == view_id).cloned()
 }
 
-/// 取走累计的丢弃回执（M83·K2），最旧在前；空 = 没有取消发生。
+/// 取走累计的丢弃回执，最旧在前；空 = 没有取消发生。
 ///
 /// 只在同步栈上短暂取锁（与取件点同一条约定：不跨 `.await` 持锁），不触碰队列与探针，
 /// 因此可以在回调体内安全调用。
@@ -1267,7 +1267,7 @@ pub fn take_cancel_reports() -> Vec<CancelReport> {
     st.reports.drain(..).collect()
 }
 
-/// 溢出丢弃的回执条数（M83·K3）：进程级累计，`take_cancel_reports` 不清零。
+/// 溢出丢弃的回执条数：进程级累计，`take_cancel_reports` 不清零。
 ///
 /// 非零即说明「取消比业务消费得快」，该调大补偿频率或改用切片（只看最近一条）。
 pub fn cancel_reports_dropped() -> u64 {
@@ -1295,11 +1295,11 @@ fn report_cancel(view_id: ViewId, info: &PurgeInfo) {
     );
 }
 
-/// 视图级取消令牌（M79·G1）：一个标志位 + 一次唤醒。
+/// 视图级取消令牌：一个标志位 + 一次唤醒。
 ///
 /// 为什么不能只用 [`AtomicBool`]（改造前的形态）：置位由**另一个线程**（看门狗）做，而任务若
 /// parked 在一个不再被 poll 的 `await` 里，就再没有任何东西会 poll 它——标志位永远没机会被读到，
-/// 这正是 advice §37 缺口 3 的死法。`notify_one()` 会把该任务的 waker 叫醒，
+/// 任务也就永远死在 parking 位上。`notify_one()` 会把该任务的 waker 叫醒，
 /// [`run_view_queue`] 随即在下一个 poll 里看到取消分支 Ready。
 ///
 /// 为什么不担心「置位早于等待注册」：`Notify` 在没有等待者时保留一个 permit，下一次
@@ -1309,7 +1309,7 @@ fn report_cancel(view_id: ViewId, info: &PurgeInfo) {
 pub(crate) struct CancelToken {
     cancelled: AtomicBool,
     notify: tokio::sync::Notify,
-    /// 本轮的**超时预算**到点时刻（ms since [`BUDGET_START`]，`0` = 未挂预算，M81·G4）。
+    /// 本轮的**超时预算**到点时刻（ms since [`BUDGET_START`]，`0` = 未挂预算）。
     ///
     /// 为什么是一个原子整数而不是 `Option<Instant>` 塞进 `Mutex`：它要在看门狗之外被**业务线程
     /// 自己**读写（`CancelScope` 的登记与 Drop），而等待侧每一轮 poll 都要读它一次 —— 与探针重查
@@ -1318,7 +1318,7 @@ pub(crate) struct CancelToken {
     deadline_ms: AtomicU64,
 }
 
-/// 超时预算的时间基准（M81·G4）。
+/// 超时预算的时间基准。
 ///
 /// 与探针重查用的 `PROBE_START` 分开是**必须**的：那颗是 `std::time::Instant`，只在 native 的
 /// 探针重查里用（wasm 上一调用即 panic），而预算的 await 四端都要能跑，故这里用
@@ -1355,7 +1355,7 @@ impl CancelToken {
         self.cancelled.load(Ordering::Relaxed)
     }
 
-    /// 挂一次超时预算（M81·G4）：返回写入的**绝对到点时刻**，供 [`CancelScope`] 在 Drop 时
+    /// 挂一次超时预算：返回写入的**绝对到点时刻**，供 [`CancelScope`] 在 Drop 时
     /// 按值 CAS 撤回（见 [`Self::disarm_deadline`] 为什么必须按值）。
     ///
     /// `ms = 0` 表示「本轮立刻作废」，故到点时刻用 `.max(1)` 抬离 `0` —— `0` 是「未挂」的编码，
@@ -1386,7 +1386,7 @@ impl CancelToken {
     /// 循环包 `notified()` 是为了「唤醒即复查」：`notify_one` 允许被其它等待者消费、也可能与
     /// `select!` 里被丢弃的 future 交错，只有标志位是权威。常态下最多两轮。
     ///
-    /// 挂上预算的那几轮额外与一次 `task::sleep_ms` 竞速（M81·G4）：到点即**折算成一次真实取消**
+    /// 挂上预算的那几轮额外与一次 `task::sleep_ms` 竞速：到点即**折算成一次真实取消**
     /// （置位 + 唤醒）后返回，于是「本轮作废」在 [`CancelScope`] 的 Drop、`is_cancelled()` 与
     /// [`run_view_queue`] 的竞速分支三侧看到的是同一个事实，而不是两套并行的到期判据。
     /// 用 `common::task::sleep_ms` 而不是 `tokio::time::sleep`：本模块刻意不做
@@ -1411,7 +1411,7 @@ impl CancelToken {
     }
 }
 
-// 「本轮回调可用的取消令牌」的 task-local 载体（M81·G2）。
+// 「本轮回调可用的取消令牌」的 task-local 载体。
 //
 // 为什么与 `CALLBACK_VIEW` 分开两次宏调用而不是塞进同一个 key：两者的作用域**不重合**——
 // `CALLBACK_VIEW` 包住整个回调体（含让出计数），这里只包 `invoke_callback` 那一下，收尾三段
@@ -1422,9 +1422,9 @@ tokio::task_local! {
     static CALLBACK_CANCEL: (ViewId, Arc<CancelToken>);
 }
 
-/// 业务侧的回调取消句柄（M81·G1）。
+/// 业务侧的回调取消句柄。
 ///
-/// 只能在回调体里经 [`current_cancel_handle`] 取得；内部是 M79 令牌的 `Arc` 克隆，因此
+/// 只能在回调体里经 [`current_cancel_handle`] 取得；内部是  令牌的 `Arc` 克隆，因此
 /// 「句柄看到已取消」与「[`run_view_queue`] 的竞速分支胜出」是同一个事实，不存在两条链
 /// 互相不知道的情况。`Clone` 是廉价的（一次 `Arc` 自增），可以带着它去别的任务里等。
 #[derive(Clone)]
@@ -1456,11 +1456,11 @@ impl CancelHandle {
         self.token.wait_cancelled().await
     }
 
-    /// 本轮**上一次被取消的现场**（M81·G5，C3）：本视图最近一条 [`CancelReport`]，无则 `None`。
+    /// 本轮**上一次被取消的现场**（C3）：本视图最近一条 [`CancelReport`]，无则 `None`。
     ///
     /// 典型用法不是「正在被取消的这一轮」（那一刻 future 马上就要被 drop，问了也没时间处理），
     /// 而是**下一轮**开头：「上一轮我是断在 `in-callback` 还是 `in-data-sync`？丢了几条积压？」
-    /// 数据源是 M83 那条进程级回执队列（**合并实现，不另建一份存储**），按 `view_id` 过滤后
+    /// 数据源是  那条进程级回执队列（**合并实现，不另建一份存储**），按 `view_id` 过滤后
     /// 取最近一条，**只 peek 不取走**。
     ///
     /// ⚠ 与 [`take_cancel_reports`] 是同一条队列的两个消费口：业务若已把补偿线索 drain 走，
@@ -1482,10 +1482,10 @@ impl CancelHandle {
     }
 }
 
-/// 取本次回调的取消句柄（M81·G2）。
+/// 取本次回调的取消句柄。
 ///
 /// 返回 `None` 的三种情形都是**正确**的：不在回调体内（泵侧、收尾三段、后台线程）、正在跑
-/// 框架收尾（有意排除，理由见模块头 M81）、以及单测里裸调用。业务侧应把 `None` 当作
+/// 框架收尾（有意排除，理由见模块头）、以及单测里裸调用。业务侧应把 `None` 当作
 /// 「本次没有任何人打算打断我」照常执行。
 pub fn current_cancel_handle() -> Option<CancelHandle> {
     CALLBACK_CANCEL
@@ -1493,7 +1493,7 @@ pub fn current_cancel_handle() -> Option<CancelHandle> {
         .ok()
 }
 
-/// 取消时执行的清理登记（M81·G3）。
+/// 取消时执行的清理登记。
 ///
 /// 形态是「构造函数 + `Drop`」：
 /// ```ignore
@@ -1503,14 +1503,14 @@ pub fn current_cancel_handle() -> Option<CancelHandle> {
 /// 正常返回时闭包**不执行**（本轮结果已经生效，回滚反而是破坏）；确实不需要回滚时用
 /// [`disarm`](Self::disarm) 显式放弃，比依赖「别 drop」更不容易写错。
 ///
-/// 为什么清理必须挂在 `Drop` 而不是「业务自己捕获取消」：M79·G2 打断的方式就是 drop 本轮
+/// 为什么清理必须挂在 `Drop` 而不是「业务自己捕获取消」： 打断的方式就是 drop 本轮
 /// future，局部变量的 `Drop` 是那条路径上**唯一**保证会被执行的东西（连 `?`/`return` 都走不到）。
 pub struct CancelScope {
     /// 与调度器共享的令牌。
     token: Arc<CancelToken>,
     /// 待执行的清理；`None` = 已执行或已放弃，保证至多一次。
     cleanup: Option<Box<dyn FnOnce() + Send + 'static>>,
-    /// 本 scope 挂上的超时预算到点时刻（`0` = 没挂过，M81·G4）。
+    /// 本 scope 挂上的超时预算到点时刻（`0` = 没挂过）。
     ///
     /// 存**值**而不是存布尔：Drop 时按值 CAS 才能只摘自己那一条（见
     /// [`CancelToken::disarm_deadline`]）。
@@ -1520,7 +1520,7 @@ pub struct CancelScope {
 impl CancelScope {
     /// 登记清理闭包；不在回调体内（见 [`current_cancel_handle`]）时返回 `None`。
     ///
-    /// 闭包要求 `Send + 'static`：native 的回调任务受 `Send` 约束，且 M79 的取消来自另一个
+    /// 闭包要求 `Send + 'static`：native 的回调任务受 `Send` 约束，且  的取消来自另一个
     /// 线程（看门狗），闭包可能在该任务的最后一个 poll 上执行。
     pub fn new<F>(cleanup: F) -> Option<Self>
     where
@@ -1530,7 +1530,7 @@ impl CancelScope {
         Some(Self { token, cleanup: Some(Box::new(cleanup)), armed: 0 })
     }
 
-    /// 只挂**超时预算**、不登记清理（M81·G4，A5）：`ms` 毫秒后本轮作废。
+    /// 只挂**超时预算**、不登记清理（A5）：`ms` 毫秒后本轮作废。
     ///
     /// 与 [`new`](Self::new) 的区别只在于「本轮被取消时有没有要做的事」——两者共享同一个
     /// `Drop` 语义：**正常走完就自动撤预算**，因此不必手动 `disarm()`，也不会把预算漏给
@@ -1550,7 +1550,7 @@ impl CancelScope {
         Some(scope)
     }
 
-    /// 给已登记的 scope 追加/替换超时预算（M81·G4）。返回是否挂上（令牌已置位时挂不上，
+    /// 给已登记的 scope 追加/替换超时预算。返回是否挂上（令牌已置位时挂不上，
     /// 因为本轮已经作废，再挂一条只会白占一次唤醒）。
     ///
     /// 替换语义：已有预算时**先按值撤回旧的**再挂新的，于是「同一条 scope 上多次调用」等于
@@ -1587,7 +1587,7 @@ impl Drop for CancelScope {
                 cleanup();
             }
         }
-        // M81·G4：预算随 scope 一起收摊。顺序上放在清理**之后**，因为真取消发生时
+        // 预算随 scope 一起收摊。顺序上放在清理**之后**，因为真取消发生时
         // `cancel()` 早已把到点时刻清零，这里的 CAS 自然失手，什么都不会多做。
         if self.armed != 0 {
             self.token.disarm_deadline(self.armed);
@@ -1604,7 +1604,7 @@ fn cancel_token_in(st: &mut State, view_id: ViewId) -> Arc<CancelToken> {
         .clone()
 }
 
-/// 看门狗专用：尽力取消全部在途视图的后续积压与**当前这一轮**（advice §37 P2 → M79·G5）。
+/// 看门狗专用：尽力取消全部在途视图的后续积压与**当前这一轮**（→）。
 /// 拿不到 `STATE` 锁就放弃——泵可能正死在持锁循环里，阻塞会连看门狗一起拖死
 /// （与 [`try_state`] 同一条铁律）。
 ///
@@ -1624,7 +1624,7 @@ pub(crate) fn cancel_all_best_effort() -> usize {
     }
 }
 
-/// 定向取消某个视图的在途回调与全部积压（M83·K1）。
+/// 定向取消某个视图的在途回调与全部积压。
 ///
 /// 返回置位个数（1 = 确有在途令牌被置位；0 = 该视图没有在途任务 / 拿不到 `STATE` 锁）。
 /// 与 [`cancel_all_best_effort`] 同一条铁律：**不阻塞**取锁——它的调用方之一正是看门狗。
@@ -1652,7 +1652,7 @@ pub(crate) fn cancel_view_callbacks(_view_id: ViewId) -> usize {
     0
 }
 
-/// 看门狗专用：**定点**取消真停摆者，未命中才回退全量（M83·K1）。
+/// 看门狗专用：**定点**取消真停摆者，未命中才回退全量。
 ///
 /// 判据是 `phase=in-callback` 且 `held` 最长——只有这一档能证明「用户代码正在跑」。其余在途
 /// 视图（等锁 / 绑定重放 / 数据回灌 / draining）只是被同一条 Runtime 拖着，取消它们等于把无辜
@@ -1682,7 +1682,7 @@ pub(crate) fn cancel_stalled_best_effort(heads: &[StallRow]) -> usize {
 /// 条目全部从队列自取（不包「构造时递一条」的入口）：调用方只负责「已置好 `inflight`」，
 /// 于是投递失败也不会丢任何条目（见 [`CallbackScheduler::submit`] 里同段注释）。
 async fn run_view_queue(view_id: ViewId) {
-    // M71·H31 建议 3：兜底 guard **先于任何 await 点**建立 —— 回调体 panic / 任务被取消
+    // 兜底 guard **先于任何 await 点**建立 —— 回调体 panic / 任务被取消
     // 都不经过取件点，没有 guard 就是在途标记的永久泄漏（该视图此后只入队）。
     let _guard = InflightGuard { view_id };
     note_phase(view_id, Phase::Spawned);
@@ -1697,7 +1697,7 @@ async fn run_view_queue(view_id: ViewId) {
             }
             Tick::Idle => return,
         };
-        // M79·G2：每轮把「跑这一轮」与「取消通知」竞速。取消胜出 ⇒ 直接 drop 掉这一轮的
+        // 每轮把「跑这一轮」与「取消通知」竞速。取消胜出 ⇒ 直接 drop 掉这一轮的
         // future（回调体在它的下一个让出点被丢弃、`view_ref` 锁随 guard 归还），然后走取消
         // 收尾。这正是「诊断 → 止损」的最后一环：parked 的任务一定有下一个 poll，
         // 而那个 poll 就是 `select!` 的取消分支。
@@ -1729,7 +1729,7 @@ fn take_tick(view_id: ViewId) -> Tick {
 /// `render_dirty_window` 搬到回调自己的事务里——因为泵已经不等回调了，若还由泵去同步/渲染，
 /// 做的会是**回调前**的状态（决策 D1：派发即刻返回，回调自己负责把终态推上屏）。
 ///
-/// M25·A0：`perf|callback` 这一行**在此输出**而不是在 `invoke_callback` 里——收尾三段中
+/// `perf|callback` 这一行**在此输出**而不是在 `invoke_callback` 里——收尾三段中
 /// ①② 在 `invoke_callback` 内、③ 在此，只有在这里才四栏齐全（`cb/attr/layout/sync`）并能
 /// 带上 ① 的下发计数。此前 ③ 完全落在计时窗之外，「回灌占收尾成本多少」根本问不出来，
 /// 而 A0 的全部意义就是先算出这个下界、再决定 B 组做到哪一档。
@@ -1737,12 +1737,12 @@ async fn run_round(view_id: ViewId, item: PendingCallback, token: Option<Arc<Can
     let PendingCallback { handler, view_ref, event, skip_data_sync } = item;
     // 事件类型要在回调体被 move 之前取：下面的收尾分档判据用它。
     let event_type = event.event_type;
-    // M71·H31 建议 1：本轮开始即写下 handler 并把阶段置回「等视图锁」——停摆快照里能
+    // 本轮开始即写下 handler 并把阶段置回「等视图锁」——停摆快照里能
     // 指名道姓的只有 handler，而排队项到**这里**才被解开，别处拿不到这个名字。
     note_round_begin(view_id, &handler);
     // 回调体 + `{{}}` 属性/布局绑定重放（持 view_ref 锁的区间即「渲染让路」的区间）。
     // 绑定重放对所有事件一律执行——它是 per-attr 的短比较，成本与数据回灌不是一个量级。
-    // M81·G2：只把**回调体**放进取消句柄的作用域。收尾三段在作用域外——它们不是业务代码，
+    // 只把**回调体**放进取消句柄的作用域。收尾三段在作用域外——它们不是业务代码，
     // 不该读到「已取消」；`CancelScope` 也因此只在纯粹的业务区间里被登记。
     // `None` = 串行兜底路径（[`run_one`]），没有令牌可挂，作用域不建。
     let body = WidgetFactory::invoke_callback(view_id, view_ref, &handler, &event);
@@ -1753,13 +1753,13 @@ async fn run_round(view_id: ViewId, item: PendingCallback, token: Option<Arc<Can
     // 模型行数据（List/Table/Tree 的 `data:`）重注入：**只在低频事件后做**，理由见
     // [`needs_data_sync`]。高频事件处跳过不会丢终态——回调里真改了行数据模型的用户仍可用
     // `global_api::request_data_sync(view_id)` 显式要求回灌。
-    // `skip_data_sync` 是发起方（目前只有 M23·G8-B 的后台任务回投）带走的**显式**结论：
+    // `skip_data_sync` 是发起方（目前只有 -B 的后台任务回投）带走的**显式**结论：
     // 两个条件都判「该回灌」才回灌，任一说不回灌就跳过（判据来源见字段文档）。
     let synced = should_sync_view(skip_data_sync, event_type);
     let sync_start = crate::common::perf::now_opt();
     if synced {
         note_phase(view_id, Phase::InDataSync);
-        // M25·B4 收尾三档（前两档沿用 M23·G8 的定案，只在低频档内再细分）：
+        // 收尾三档（前两档沿用  的定案，只在低频档内再细分）：
         // - 高频 ⇒ 不回灌：由 [`should_sync_view`] 决定，本次改动**不动**那张分档表；
         // - 低频 + 视图参与脏集协议 ⇒ 脏集为空即跳过整轮，非空则只回灌脏字段；
         // - 低频 + 不参与 / 读不到脏集（视图未挂引用、或锁被回调持着而让路）⇒ **全量**，
@@ -1804,13 +1804,13 @@ async fn run_round(view_id: ViewId, item: PendingCallback, token: Option<Arc<Can
     // `render_dirty_window` 内部按脏标记短路，无变化时近零成本；本消息在
     // `coalesce_mouse_events` 里参与折叠，不会截断高频事件的合并段。
     //
-    // M89·H45（advice §43 建议 2）：数据驱动的常驻层显隐。本轮回调可能换了行集（`rows.clear()` /
+    // 数据驱动的常驻层显隐。本轮回调可能换了行集（`rows.clear()` /
     // 翻页赋值），而这条路径上没有任何导航或 resize 会再触发重排，故在补投渲染**之前**按当前模型
     // 重求值一次 `rail-visible: {{表达式}}`；值翻转即走一次「重排 + 全量重绘」，与手动 API 共用
     // 同一条落地通路。放在 ③ 之后是为了读到最后一次回灌的行数据，放在 `InRedraw` 之前是为了让
     // 翻转请求的全量帧由同一次的补投消费掉（不多排一帧）。未声明该属性的应用在此一次原子读即早退。
     WidgetFactory::sync_rail_visible_binding(None, view_id).await;
-    // M27·L1/L2/L5：Loader 的动态装载同样要「按当前模型重评一次」。本轮回调可能翻了 `active`
+    // Loader 的动态装载同样要「按当前模型重评一次」。本轮回调可能翻了 `active`
     // 或换了 `source` 的绑定值，而这条路径上没有任何导航/resize 会再改组件树。
     // 放在 ③ 之后是为了读到本轮最后一次回灌的字段值；放在 `InRedraw` 之前是为了让装载逼出的
     // 那一帧由同一次的补投消费掉（不多排一帧）。`rebuild: true`：这里就是唯一的落地现场。
@@ -1819,7 +1819,7 @@ async fn run_round(view_id: ViewId, item: PendingCallback, token: Option<Arc<Can
     WidgetFactory::sync_loaders(view_id, true).await;
     note_phase(view_id, Phase::InRedraw);
     Application::request_redraw_dirty_for_view(view_id);
-    // M71·H31：本轮走完（阶段置 Draining + `rounds += 1`）。下一条若继续入同一个任务的 while
+    // 本轮走完（阶段置 Draining + `rounds += 1`）。下一条若继续入同一个任务的 while
     // 循环，`note_round_begin` 会把阶段重新置回等锁；`rounds` 则是区分「起任务后首轮就没走完」
     // 与「跑了很久之后才卡住」的那一维。
     note_round_end(view_id);
@@ -1829,13 +1829,13 @@ async fn run_round(view_id: ViewId, item: PendingCallback, token: Option<Arc<Can
 ///
 /// 这张表与 [`needs_data_sync`] 共用不是巧合——两者判的是同一件事：「这类事件来得有多密」。
 /// 密 ⇒ 每帧白付一次全量行数据回灌（回归修复依据见 [`needs_data_sync`]）；密 ⇒ 同步忙等会
-/// 把帧节拍一条一条吃掉，于是它也是 M23·G8 处置分级里**唯一允许限流**的范围（见
+/// 把帧节拍一条一条吃掉，于是它也是  处置分级里**唯一允许限流**的范围（见
 /// [`crate::common::perf::CB_THROTTLE_MIN`]：低频离散事件永不进 L3，丢点击属静默丢交互）。
 ///
 /// 合并成一处而非两个各自的 `matches!` 列表，是为了杜绝「加了高频事件却忘了同步另一张表」
 /// 这类必然发生的漂移。
 ///
-/// ⚠ [`EventType::TaskDone`](crate::event::EventType::TaskDone)（M23·G8-B 的后台任务回投）
+/// ⚠ [`EventType::TaskDone`](crate::event::EventType::TaskDone)（-B 的后台任务回投）
 /// **不在**本表里，也不是「漏加」：它是离散回投，一条结果对应一次派发，按表判据天然落低频档。
 /// 它是否需要回灌由队列项的 `skip_data_sync`（由 `background_task::SyncMode` 折算）显式决定，
 /// 理由见 [`crate::app::background_task::SyncMode`]。
@@ -1864,7 +1864,7 @@ pub(crate) fn is_high_frequency(event_type: EventType) -> bool {
 /// - `Scroll` / `Wheel`：滚动每帧都派发（含渐进/惯性动画逐帧落位），首当其冲；
 /// - `MouseMove` / `MouseDrag`：指针采样率 90–240Hz，量级同样致命；
 /// - `Input`：拖动类（Slider / Splitter）与打字类的**实时**事件，逐采样点/逐字符派发，
-///   手势结束才有的 `Change` 仍走回灌（那才是「改完了」的时刻）。
+/// 手势结束才有的 `Change` 仍走回灌（那才是「改完了」的时刻）。
 ///
 /// 其余事件（点击、`@change`、键盘、定时器 tick、异步回投等）仍逐轮回灌——它们是低频离散
 /// 交互，且「点一下、行数据变了、画面立刻跟上」正是既有文档口径（见
@@ -1883,7 +1883,7 @@ fn should_sync_view(skip_data_sync: bool, event_type: EventType) -> bool {
     !skip_data_sync && needs_data_sync(event_type)
 }
 
-/// M25·B4 收尾第 ③ 段的三档决策结果。
+///  收尾第 ③ 段的三档决策结果。
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SyncPlan {
     /// 本轮**不回灌**（低频 + 视图参与脏集协议 + 脏集为空）。
@@ -1894,7 +1894,7 @@ pub(crate) enum SyncPlan {
     Full,
 }
 
-/// 把「脏集读数 + 回归开关」折成本轮回灌档位（M25·判据 6 的可测形态）。
+/// 把「脏集读数 + 回归开关」折成本轮回灌档位。
 ///
 /// 抽成纯函数的理由与 [`should_sync_view`] / [`take_tick_in`] 完全同款：`run_round` 需要真实视图
 /// 与平台槽位，core 单测两者都没有，故只把**决策**拿出来直喂参数，执行侧留给 V2 实机与夹具。
@@ -1912,20 +1912,19 @@ pub(crate) fn plan_view_sync(dirty: Option<Vec<String>>, strict: bool) -> SyncPl
     }
 }
 
-/// M88·H44（advice §44）**集合自动标脏**的并档规则：把手动脏集、指纹 diff 结果、
+/// **集合自动标脏**的并档规则：把手动脏集、指纹 diff 结果、
 /// 「名单外绑定字段存在位」三路信息折成 [`plan_view_sync`] 消费的最终脏集读数。
 ///
 /// 三条规则各自的「为什么」：
 /// 1. **手动参与者（`Some(m)`）⇒ `m ∪ auto`**：视图既然已靠 `mark_dirty` 进入节流档，
-///    auto 只补它漏标的集合字段（多回灌方向），不会关掉它显式声明的节流；与 M42
-///    「失败面恒为多执行」同向。
+/// auto 只补它漏标的集合字段（多回灌方向），不会关掉它显式声明的节流，与「失败面恒为多执行」的兜底同向。
 /// 2. **未参与（`None`）且 auto 为空 ⇒ `None`**：维持「未知 ⇒ 全量」原样。指纹没有变过
-///    ≠ 没有变（等长换首行以外的改动看不住），把它折成 `Some(空)` 就是静默 Skip，
-///    正是 M42 花一整章拆掉的形态——所以自动标脏**永远不产生跳过**。
+/// ≠ 没有变（等长换首行以外的改动看不住），把它折成 `Some(空)` 就是静默 Skip，
+/// 正是这里要拆掉的形态——所以自动标脏**永远不产生跳过**。
 /// 3. **未参与且 auto 非空 ⇒ `Some(auto)`，但当存在指纹判不了的绑定字段
-///    （`unknown_bound`，如非 `Vec<T>` 的 `tree_data` 绑定）时退回 `None`**：`Only(auto)`
-///    会连带跳过这些名单外字段的回灌，而它们的改动指纹根本看不到——那是真实的静默丢数据面，
-///    不能为了节流把它引进来。名单外 ⇒ 保持全量（现状），收益让位给正确性。
+/// （`unknown_bound`，如非 `Vec<T>` 的 `tree_data` 绑定）时退回 `None`**：`Only(auto)`
+/// 会连带跳过这些名单外字段的回灌，而它们的改动指纹根本看不到——那是真实的静默丢数据面，
+/// 不能为了节流把它引进来。名单外 ⇒ 保持全量（现状），收益让位给正确性。
 pub(crate) fn merge_collection_diff(
     manual: Option<Vec<String>>,
     auto: Vec<String>,
@@ -1983,7 +1982,7 @@ mod tests {
         item_with_sync(handler, event_type, widget_id, seq, false)
     }
 
-    /// [`item`] 的完整版：带上 `skip_data_sync`（M23·G8-B 后台任务回投专用维度）。
+    /// [`item`] 的完整版：带上 `skip_data_sync`（-B 后台任务回投专用维度）。
     fn item_with_sync(
         handler: &str,
         event_type: EventType,
@@ -2143,13 +2142,13 @@ mod tests {
         let st = state();
         assert!(!st.queues.contains_key(&vid));
         assert!(!st.inflight.contains(&vid));
-        assert!(!st.probes.contains_key(&vid), "M71·H31：视图注销要连探针一并回收");
+        assert!(!st.probes.contains_key(&vid), "视图注销要连探针一并回收");
     }
 
     /// 高频档表与回灌表**必须是同一张表**——两者现在共用一处 `matches!`，漂移在类型上不可能，
     /// 但「有人把它拆成两个列表」是可发生的回退，故用断言钉住。
     ///
-    /// 顺带钉住处置分级的边界：点击类必须落在低频档，否则 M23·G8 的限流会丢用户交互
+    /// 顺带钉住处置分级的边界：点击类必须落在低频档，否则  的限流会丢用户交互
     /// （`perf::CB_THROTTLE_MIN` 文档里那条「低频离散事件永不进 L3」的实际生效处）。
     #[test]
     fn high_frequency_table_is_the_same_ruling_as_data_sync() {
@@ -2175,7 +2174,7 @@ mod tests {
         }
     }
 
-    /// M23·G8-B 回投事件的收尾档位：**默认回灌**（结果写回模型后画面自动跟上），
+    /// -B 回投事件的收尾档位：**默认回灌**（结果写回模型后画面自动跟上），
     /// 但发起方用 `SyncMode::Never` 显式说了不算——两条判据是「与」关系（见 [`should_sync_view`]）。
     #[test]
     fn task_done_syncs_by_default_but_honours_explicit_skip() {
@@ -2186,7 +2185,7 @@ mod tests {
         assert!(should_sync_view(false, EventType::TaskDone), "默认档：回灌");
         assert!(!should_sync_view(true, EventType::TaskDone), "显式 skip：不回灌");
         // 高频档位优先：skip=false 也压不过「它是高频」，回灌不会因 G8-B 而回到每帧一次。
-        assert!(!should_sync_view(false, EventType::Scroll), "滚动仍不回灌（M23·G1 的帧率护栏）");
+        assert!(!should_sync_view(false, EventType::Scroll), "滚动仍不回灌（帧率护栏）");
         // 反方向同理成立：skip=true 对低频事件也生效（发起方是唯一能给离散回投关掉回灌的人，
         // 普通事件派发恒传 false，见 PendingCallback 字段文档）。
         assert!(!should_sync_view(true, EventType::Click), "任一判据说不回灌就不回灌");
@@ -2209,7 +2208,7 @@ mod tests {
         );
     }
 
-    /// M25·**判据 6**（三档交叉）：收尾第 ③ 段的档位必须在「高频 / 空脏集 / 非空脏集」三档上
+    /// 三档交叉：收尾第 ③ 段的档位必须在「高频 / 空脏集 / 非空脏集」三档上
     /// 各自正确，且 `HYGUI_SYNC_STRICT` 只会把档位**退回全量**。
     ///
     /// 与 [`should_sync_view`] / `take_tick_in` 同款取舍：`run_round` 要真实视图与平台 TaskOps
@@ -2242,8 +2241,8 @@ mod tests {
         assert_eq!(plan_view_sync(Some(fields(&["rows"])), true), SyncPlan::Full);
     }
 
-    /// M88·H44（advice §44）**集合自动标脏并档**：指纹 diff 只能**加脏**，永远不能把
-    /// 「未参与协议」的视图折成跳过或名单过滤——那是 M42 拆掉的静默陈旧形态。
+    /// **集合自动标脏并档**：指纹 diff 只能**加脏**，永远不能把
+    /// 「未参与协议」的视图折成跳过或名单过滤——那是  拆掉的静默陈旧形态。
     #[test]
     fn collection_diff_merge_never_introduces_silence() {
         let f = |names: &[&str]| -> Vec<String> { names.iter().map(|s| s.to_string()).collect() };
@@ -2271,7 +2270,7 @@ mod tests {
         assert_eq!(
             merge_collection_diff(None, f(&["ftp_rows"]), false),
             Some(f(&["ftp_rows"])),
-            "全绑定字段可判 ⇒ 自动标脏享受节流（这正是 §44 要删掉的手动负担）"
+            "全绑定字段可判 ⇒ 自动标脏享受节流（不再需要手动标脏）"
         );
         assert_eq!(
             merge_collection_diff(None, f(&["ftp_rows"]), true),
@@ -2287,7 +2286,7 @@ mod tests {
         );
     }
 
-    // ==================== M71·H31（advice §34）停摆自检与在途兜底 ====================
+    // ==================== 停摆自检与在途兜底 ====================
 
     use crate::common::time_compat::Instant;
 
@@ -2483,7 +2482,7 @@ mod tests {
         assert_eq!(p.rounds, 0, "轮次只在一轮结束时自增，与阶段标注无关");
     }
 
-    /// advice §37 缺口 1b：看门狗「泵整体死」判据——心跳不推进且静止达阈值才判死；推进即存活。
+    /// b：看门狗「泵整体死」判据——心跳不推进且静止达阈值才判死；推进即存活。
     #[test]
     fn beat_is_stale_only_when_frozen_past_threshold() {
         assert!(beat_is_stale(10, 10, 3_000, 2_500), "心跳静止超阈应判死");
@@ -2491,7 +2490,7 @@ mod tests {
         assert!(!beat_is_stale(10, 11, 9_999, 2_500), "心跳推进恒为存活，不误报");
     }
 
-    /// advice §37 缺口 1a：泵内探针重查**不依赖 submit**——无任何入队/提交，仅一条在途探针
+    /// a：泵内探针重查**不依赖 submit**——无任何入队/提交，仅一条在途探针
     /// 停留超阈，也应被重查出来（「用户停点后自检免检」那一格的逻辑内核）。
     #[test]
     fn probe_rescan_reports_held_without_any_submit() {
@@ -2502,13 +2501,13 @@ mod tests {
         st.inflight.insert(80);
         st.probes.insert(80, probe_at(now, Phase::InCallback, th + 1_000, "on_click", 0, None));
         let rows = stalled_rows_in(&mut st, now);
-        assert_eq!(rows.len(), 1, "无 submit 也应重查出停摆（缺口 1a 的核心）");
+        assert_eq!(rows.len(), 1, "无 submit 也应重查出停摆");
         assert_eq!(rows[0].view_id, 80);
         assert_eq!(rows[0].phase, "in-callback");
         assert!(stalled_rows_in(&mut st, now).is_empty(), "命中即记冷却，重查不得重复刷屏");
     }
 
-    /// advice §37 P2 → M79·G3：取消在取件点生效——丢弃剩余积压、回收全部记账，且把
+    /// 取消在取件点生效——丢弃剩余积压、回收全部记账，且把
     /// 「卡在哪一档」作为读数交出去（日志就是靠它区分「真卡死」与「打断在框架收尾」）。
     #[test]
     fn cancel_drops_backlog_and_clears_all_bookkeeping() {
@@ -2542,7 +2541,7 @@ mod tests {
         assert_eq!(again.phase, "unknown", "无探针时降级成占位，不得谎报一个阶段");
     }
 
-    /// M83·K2：取消时丢弃的积压要留下**可读回执**，字段与 `perf|callback.cancel` 同源；
+    /// 取消时丢弃的积压要留下**可读回执**，字段与 `perf|callback.cancel` 同源；
     /// 幂等的空 purge 不产生回执（否则业务每次补偿都要多读一条空记录）。
     #[test]
     fn purge_records_a_report_matching_the_dropped_backlog() {
@@ -2569,7 +2568,7 @@ mod tests {
         assert_eq!(st.reports.len(), 1, "空 purge 不得伪造一条 queued=0 的回执");
     }
 
-    /// M83·K3：回执队列有上限，溢出**丢最旧并计数**，绝不无界增长。
+    /// 回执队列有上限，溢出**丢最旧并计数**，绝不无界增长。
     #[test]
     fn cancel_reports_stop_at_the_cap_and_count_the_overflow() {
         let mut st = State::default();
@@ -2592,7 +2591,7 @@ mod tests {
         );
     }
 
-    /// M83·K1：定点取消只打 `phase=in-callback` 且停留最久的那个；一条都没有时才回退全量。
+    /// 定点取消只打 `phase=in-callback` 且停留最久的那个；一条都没有时才回退全量。
     ///
     /// 反面（全量广播）就是 B1 的钝刀效应：旁边停留更久、但正正常跑绑定重放的视图会被白白清空。
     #[test]
@@ -2659,10 +2658,10 @@ mod tests {
         st.cancels.remove(&b);
     }
 
-    /// M83·K2：回执队列是**取走式**（drain），读一次即清；重复读只能看到新产生的。
+    /// 回执队列是**取走式**（drain），读一次即清；重复读只能看到新产生的。
     #[test]
     fn take_cancel_reports_drains_the_queue() {
-        // 与 M81·G5 那条共享全局队列的用例互斥（见 [`REPORT_QUEUE_TEST_LOCK`]）。
+        // 与  那条共享全局队列的用例互斥（见 [`REPORT_QUEUE_TEST_LOCK`]）。
         let _serial = REPORT_QUEUE_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let vid = 9_201;
         { let _ = take_cancel_reports(); }
@@ -2691,7 +2690,7 @@ mod tests {
         );
     }
 
-    /// M79·G1：令牌的两半——「置位早于注册」不丢唤醒（permit 语义），以及「真的能把挂起的
+    /// 令牌的两半——「置位早于注册」不丢唤醒（permit 语义），以及「真的能把挂起的
     /// 等待者叫起来」。后者正是旧 `AtomicBool` 做不到的那一半（置位后没人再 poll 它）。
     #[test]
     fn cancel_token_wakes_a_parked_waiter_and_never_loses_the_wakeup() {
@@ -2726,7 +2725,7 @@ mod tests {
         });
     }
 
-    /// M81·G1/G2：句柄只在回调体的作用域里存在，且与 M79 的令牌是**同一个 `Arc`**。
+    /// 句柄只在回调体的作用域里存在，且与  的令牌是**同一个 `Arc`**。
     #[test]
     fn cancel_handle_exists_only_inside_the_callback_scope_and_shares_the_token() {
         // 作用域外（泵侧、单测裸调用）恒为 None：它们不是业务代码，不该拿到句柄。
@@ -2749,7 +2748,7 @@ mod tests {
         assert!(!handle.is_cancelled(), "未置位时不得谎报已取消");
         assert!(
             Arc::ptr_eq(&handle.token, &token),
-            "必须复用 M79 同一条取消链的 Arc，另建令牌就是两条互不相知的取消链"
+            "必须复用同一条取消链的 Arc，另建令牌就是两条互不相知的取消链"
         );
 
         // `cancelled()` 与 `wait_cancelled` 同源：置位后立即就绪（句柄是 Clone，可带出作用域等）。
@@ -2766,7 +2765,7 @@ mod tests {
         assert!(current_cancel_handle().is_none(), "作用域结束即失效");
     }
 
-    /// M81·G3：清理只在令牌置位时执行，且至多一次；`disarm()` 可显式放弃。
+    /// 清理只在令牌置位时执行，且至多一次；`disarm()` 可显式放弃。
     #[test]
     fn cancel_scope_fires_cleanup_only_when_cancelled_and_disarm_opts_out() {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2815,7 +2814,7 @@ mod tests {
         assert!(CancelScope::new(|| {}).is_none(), "回调体外只能返回 None");
     }
 
-    /// M81·G4：超时预算到点 ⇒ 折算成**一次真实取消**，本轮在让出点被丢弃、`CancelScope` 清理执行。
+    /// 超时预算到点 ⇒ 折算成**一次真实取消**，本轮在让出点被丢弃、`CancelScope` 清理执行。
     ///
     /// 用例刻意复刻 [`run_view_queue`] 的竞速形状：`wait_cancelled()` future 在**挂预算之前**就建好
     /// （它当时只会 park 在 `notified()` 上），预算由回调体自己挂。这正是「运行期才决定这一步值
@@ -2860,7 +2859,7 @@ mod tests {
         assert!(held < 1_500, "应在预算 30ms 附近收摊，实得 {held}ms（跑满 2s = 预算根本没生效）");
     }
 
-    /// M81·G4 的反面与护栏：**没到点就不许咬人**，走完必须撤预算（令牌按视图复用），
+    ///  的反面与护栏：**没到点就不许咬人**，走完必须撤预算（令牌按视图复用），
     /// 且撤回是**按值** CAS —— 别人（下一轮 / 另一条 scope）挂的那条不许被我摘掉。
     #[test]
     fn cancel_scope_deadline_is_withdrawn_on_normal_completion_and_only_by_value() {
@@ -2897,7 +2896,7 @@ mod tests {
         assert_eq!(token.deadline_ms.load(Ordering::Relaxed), 0, "接不上就不该留值");
     }
 
-    /// M81·G5：句柄读回的取消现场按 `view_id` 过滤、同视图取**最近**一条。
+    /// 句柄读回的取消现场按 `view_id` 过滤、同视图取**最近**一条。
     ///
     /// 走纯函数 `latest_report_in`（收 `&State`）而不是全局 `STATE`：后者是全进程共享的，
     /// 并行用例的 `take_cancel_reports` 会把这条现场 drain 走 ⇒ 判据会变成偶发红。
@@ -2934,7 +2933,7 @@ mod tests {
     /// （口径同 `common::asset_image` 的 `CACHE_TEST_LOCK`）。
     static REPORT_QUEUE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    /// M81·G5 的接线侧：句柄读的确实**是** M83 那条共享队列（合并实现，不另建存储），
+    ///  的接线侧：句柄读的确实**是**  那条共享队列（合并实现，不另建存储），
     /// 且 peek 不取走、`take_cancel_reports` 取走后句柄侧同步看不到。
     #[test]
     fn cancel_handle_reads_the_scene_back_from_the_shared_report_queue() {
@@ -2974,7 +2973,7 @@ mod tests {
         assert!(peek(&rt).0.is_some(), "peek **不取走**：同一现场第二次仍读得到");
 
         let drained = take_cancel_reports();
-        assert!(drained.iter().any(|report| report.view_id == vid), "补偿侧仍按 M83 口径取走");
+        assert!(drained.iter().any(|report| report.view_id == vid), "补偿侧仍按同一口径取走");
         assert!(peek(&rt).0.is_none(), "两个消费口共用一份数据：被 drain 走就不该再留一份影子");
 
         let _ = take_cancel_reports();
@@ -2985,7 +2984,7 @@ mod tests {
     /// 与单测的区别：这里**真起** `huiyu-cb-watchdog` 线程、真读 env、真写 `%TEMP%` 文件，
     /// 验证的是「停摆发生时机制真的在工作」而不是「纯函数判对了」。
     /// 运行：
-    ///   cargo test -p huiyu-gui-core --lib -- --ignored --nocapture watchdog_e2e_writes_artifact
+    /// cargo test -p huiyu-gui-core --lib -- --ignored --nocapture watchdog_e2e_writes_artifact
     ///
     /// 不测 abort（会杀整个测试进程）与 probe_stall_tick（需真实泵，逻辑已由
     /// `probe_rescan_reports_held_without_any_submit` 覆盖）。
@@ -3048,7 +3047,7 @@ mod tests {
         drop(guard);
     }
 
-    /// M82·H1：看门狗快照与日志/工件读同一份 `probes`，但**不**写 `warned`
+    /// 看门狗快照与日志/工件读同一份 `probes`，但**不**写 `warned`
     /// （否则一次判死会把泵内重查的告警冷却打掉，让下一次真快回调被静默）。
     ///
     /// 另一处与 `stalled_rows_in` 的区别：这里**不卡阈值**——看门狗判的是「整体已静止」，
@@ -3112,10 +3111,10 @@ mod tests {
         assert!(!has_backlog_in(&st), "正在跑但队列已空 ⇒ 不必让出");
 
         push(&mut st, vid, item("b", EventType::Click, 7, 1));
-        assert!(has_backlog_in(&st), "在途期间新入队的条目同样算积压（那正是 §34 的形态）");
+        assert!(has_backlog_in(&st), "在途期间新入队的条目同样算积压");
     }
 
-    /// §34 建议 3 的**行为**门禁：回调任务中途 panic 也必须把在途标记收掉，且不得丢队列条目。
+    ///   的**行为**门禁：回调任务中途 panic 也必须把在途标记收掉，且不得丢队列条目。
     ///
     /// 走的是真实 [`InflightGuard::drop`]（不是它的纯内核），因此这一条能同时钉住三件事：
     /// 标记被清、条目原样留在队列、以及 core 单测环境（无 TaskOps 槽位）下「补排水起不来」时
@@ -3163,13 +3162,13 @@ mod tests {
         assert!(!state().queues.contains_key(&vid));
     }
 
-    /// M94·H60（advice §52 建议 5）：**钩子作用域**的降级分支。
+    /// **钩子作用域**的降级分支。
     ///
     /// 钉住三件在真机上看不出来的事：
     /// 1. 钩子内请求本视图服务 ⇒ 判为重入且**记进掩码**（去重：同一服务请求两次仍是一位）；
     /// 2. 钩的是**别的视图**不得牵连本作用域（跨视图并行时必须各判各的）；
     /// 3. 回调分支优先于钩子分支（两层作用域同时成立时只走转投消息那一条，
-    ///    否则「消息 + 就地补做」各来一遍，等于把同一轮回灌付两次）。
+    /// 否则「消息 + 就地补做」各来一遍，等于把同一轮回灌付两次）。
     #[test]
     fn lifecycle_scope_defers_by_mask_and_yields_to_the_callback_branch() {
         let rt = tokio::runtime::Builder::new_current_thread()

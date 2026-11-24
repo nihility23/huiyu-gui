@@ -63,7 +63,7 @@ pub fn run() {
     let app = huiyu_gui_core::common::global_api::get_instance();
     app.event_loop_proxy = Some(proxy.clone());
 
-    // M36·N4 单实例：`event_loop_proxy` 就绪后启动 accept 监听线程（仅当本进程为首实例、进程守卫
+    // 单实例：`event_loop_proxy` 就绪后启动 accept 监听线程（仅当本进程为首实例、进程守卫
     // 持有 listener 时才真正起线程；次实例早已在 `desktop_main` 转发并 exit，不会走到这里）。收到的
     // 次实例 argv 经 proxy 投回主线程 `user_event` 做尽力显窗。非首实例守卫为空 ⇒ 本步 no-op。
     huiyu_gui_core::app::single_instance::start_server();

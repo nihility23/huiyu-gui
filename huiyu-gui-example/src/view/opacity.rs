@@ -1,4 +1,4 @@
-//! 通用透明度 `opacity` 实机演示页（M29·G6，五处同步的 ⑤）。
+//! 通用透明度 `opacity` 实机演示页（五处同步的 ⑤）。
 //!
 //! `opacity` **不是控件字段**，而是**渲染层作用域**：声明值折成一个 0..255 的系数，写进进程级唯一
 //! 真源（[`widget_trait`] 的 `ALPHA_OWN` 表，键 = DSL 节点 id），后端在 `draw_shape` 里把它**烘焙进
@@ -25,7 +25,7 @@
 //! 本页只做**覆盖面**校验（各形态真的落进 `.ui`、宿主内层件三类现场都在、回调齐备、根为 VLayout
 //! 原地进入/返回）。
 //!
-//! 文档：[`container.md`] 的「opacity（通用透明度 · M29·G6）」一节。
+//! 文档：[`container.md`] 的「opacity（通用透明度 ·）」一节。
 //!
 //! [`widget_trait`]: ../../../huiyu-gui-core/src/component/widget/widget_trait.rs
 //! [`container.md`]: ../../huiyu-gui/documents/container.md

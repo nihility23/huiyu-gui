@@ -1,4 +1,4 @@
-# 状态机与隐式动画 visual_state（M26）
+# 状态机与隐式动画 visual_state
 
 ## 概述
 
@@ -71,7 +71,7 @@ VLayout {
 | 其余属性 | | **覆盖块** `(属性名 = 目标值)`：跃变到本态时逐条下发到宿主自身。值可为字面量，也可含 `{{}}`（动态，运行期经唯一求值器解析） |
 
 - **优先级 = 声明顺序**：同一宿主多个状态时，`reconcile_states` 取**第一个 `when` 为真**者；全假 ⇒ 基态。
-- **`when` 求值走 M25 唯一求值器**（`WidgetFactory::eval_binding_expr` → `interp::render_template`），
+- **`when` 求值走同一求值器**（`WidgetFactory::eval_binding_expr` → `interp::render_template`），
   框架**不另立第二求值器**。真值口径：空串 / `"false"` 为假；可转数者按 `!= 0`；其余非空串为真。
 - 节点在 `collect_state_declarations` 阶段被**从组件树摘除**，不建 widget、不进焦点链 / 无障碍树。
 
@@ -109,7 +109,7 @@ App.js 的 `behavior` 式声明：宿主**自身**经 `set_widget_attr` 写入�
 | **数值**（x/y/width/height 及任意可 `set_attr` 的数值） | ✅ 补间 | 线性 `from+(to-from)·e`；已剥离单位后缀（`400px`↔`200px` 可插值） |
 | **颜色**（`*-color` / `background` 等，`AttrKind::Color`） | ✅ 补间 | 逐通道 RGBA 插值，回格式 `#rrggbb`（带透明度 `#rrggbbaa`） |
 | **文本内容**（`text` 等字符串） | ⛔ 立即赋值 | 字符串不可插值 ⇒ 终值即目标串；文本的淡入观感经颜色 / 背景过渡体现 |
-| **opacity** | ✅ 补间 | M29·G6 已接通：`AttrKind::Number` 族 ⇒ 两端点可插值，tick 的 `"opacity"` 拦截腿把每帧值写进渲染层透明度作用域（`ALPHA_OWN` 唯一真源），顶层件与宿主内层件同口径 |
+| **opacity** | ✅ 补间 | 已接通：`AttrKind::Number` 族 ⇒ 两端点可插值，tick 的 `"opacity"` 拦截腿把每帧值写进渲染层透明度作用域（`ALPHA_OWN` 唯一真源），顶层件与宿主内层件同口径 |
 
 非可补间属性（解析失败 / 类型不一致）一律落「立即赋值」，绝不 panic。
 
@@ -153,7 +153,7 @@ visual_state 是「**宿主按命名状态自我切换 + 自我过渡**」，三
 - **非数值 / 非颜色补间**（文本内容本身、图片切换等）一律立即赋值。
 - **resize / 热重载**：声明随视图存活（`clear()` 不清声明字段），`active_state` 亦保留以不重复下发；
   整树重建后若停在同一状态，需下一次跃变或写入才重新下发覆盖（已知取舍）。
-- 不依赖属性系统 / property-change 通知（M25 边界不动）。
+- 不依赖属性系统 / property-change 通知（边界不动）。
 
 ## 10. 实现位置
 

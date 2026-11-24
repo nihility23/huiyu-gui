@@ -13,7 +13,7 @@
 | **GridView** | 模型驱动 + 虚拟化的**二维单元流** | 卡片墙、图标网格、相册、商品格子 |
 | [GridLayout](container.md) | **静态容器**（子件写死在 DSL 里） | 表单格、工具面板等固定几行几列，无模型、无滚动 |
 
-本件与 List **共用同一套数据接口与同一个虚拟化基座**（M31·D1/D2 的 `visible_cell_range`）：`data:` /
+本件与 List **共用同一套数据接口与同一个虚拟化基座**（`visible_cell_range`）：`data:` /
 `model:` 的写法、`$字段` 插值语法、事件携带的字段全部一致，把 List 换成 GridView 不需要改一行 Rust。
 差别只在「一维行流 → 二维单元流」这一层折叠。
 
@@ -114,7 +114,7 @@ GridView {
 | @click | 抬起后命中某个单元时（单元级） | `event.item_index` = **源数据下标**；`event.item_data` = 该格 `display_value`；`event.item_data_any` 可 downcast 为绑定数据结构体 |
 | @select / @change / @scroll / @drop | 与 List / Tree / Table 同一族数据组件事件名（已在 catalog 登记），**本件首版不派发** | — |
 
-## 虚拟可视区间（M31·D4）
+## 虚拟可视区间
 
 每帧只遍历**该画的那几格**：单元循环上界取自全仓唯一的虚拟化算式
 （`huiyu-gui-core/src/component/virtual_view.rs` 的 `visible_cell_range`），不是单元总数。
@@ -136,7 +136,7 @@ GridView {
 「滚动条动了、单元不动」「点这格亮的是上一格」这类错位全都源于绘制与命中各算各的。
 :::
 
-### 结构读数出口 `virtual_stats()`（M93·H54）
+### 结构读数出口 `virtual_stats()`
 
 与 [List](list.md#结构读数出口-virtual_statsm93h54) / [Tree](tree.md#结构读数出口-virtual_statsm93h54)
 共用同一个返回结构 `virtual_view::VirtualStats`；本件的 `total` 是**单元数**（不是逻辑行数）：
@@ -177,7 +177,7 @@ GridView {
 
 ## 已知取舍与缺口（如实登记）
 
-首版（M31·D4）刻意只做「能编译、能滚、能点、能虚拟化」，以下都是**未接**而非「已支持」：
+首版刻意只做「能编译、能滚、能点、能虚拟化」，以下都是**未接**而非「已支持」：
 
 - **`height: wrap_content` 不随内容撑开**：布局层没有本件的 `wrap_content` 估算分支，写了只会拿到
   缺省高度（50px）。**请写显式像素高度**——本件的定位就是「定高视口 + 内部滚动」，与 List 同口径。
@@ -196,7 +196,7 @@ GridView {
   （与内嵌 List 同口径——滑块拖拽只在顶层生效）。
 - **无命令式按 id 门面**：List 有 `global_api::with_list_by_id`，本件暂无 `with_grid_by_id`；
   要命令式换数据请用 `data:` 绑定（推荐）或 `with_widget_by_id::<GridView, _>`。
-- **运行期态自述未接**（M41·R1 / M69·H29）：只用 `with_widget_by_id` 灌过数据、DSL 里没写
+- **运行期态自述未接**：只用 `with_widget_by_id` 灌过数据、DSL 里没写
   `data:` 绑定的网格，在整树重建（resize / DPI / 热重载）后会是空的。**用 `data:` 绑定即无此问题**
   （重建路径会从模型重推）。
 

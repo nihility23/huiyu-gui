@@ -189,7 +189,7 @@ pub struct Input {
     /// 结果经主循环回投到 [`Input::apply_paste_result`）。桌面同步剪贴板不使用此位。
     #[bind(skip)]
     pub paste_pending: bool,
-    /// M15·B4 残余：渲染期缓存的逐字符边界前缀像素宽（索引 0..=len，与 `display_before_cursor`
+    ///  残余：渲染期缓存的逐字符边界前缀像素宽（索引 0..=len，与 `display_before_cursor`
     /// 测量同源——密文态为圆点串宽）。供 DnD 总线在交互期无 render 反算「屏幕 x → 光标索引」；
     /// 空 = 尚未渲染、未就绪。与 TextArea `cached_layout` 同思路（单行只需一维前缀宽）。
     #[bind(skip)]
@@ -589,7 +589,7 @@ impl Input {
         }
     }
 
-    /// advice §56·建议 1：把单行输入横向滚到末尾（光标/文本最右）的公开运行期入口（无需 `render`）。
+    /// 把单行输入横向滚到末尾（光标/文本最右）的公开运行期入口（无需 `render`）。
     /// 总宽取自渲染缓存 `dnd_char_x` 末位（与滚轮那一路同口径）；缓存未就绪时为 0、自然空转。
     pub fn scroll_to_end(&mut self) {
         let total_w = self.dnd_char_x.borrow().last().copied().unwrap_or(0.0);
@@ -597,7 +597,7 @@ impl Input {
         self.scroll_offset = (total_w - visible).max(0.0);
     }
 
-    /// advice §56·建议 1：把单行输入横向滚到光标可见的公开运行期入口（无需 `render`）。
+    /// 把单行输入横向滚到光标可见的公开运行期入口（无需 `render`）。
     /// 光标前缀宽取自 `dnd_char_x` 缓存，跟光标公式与 [`Input::update_scroll_offset`] 同口径（仅数据源换为缓存）。
     pub fn scroll_to_cursor(&mut self) {
         let (total_w, cursor_x) = {
@@ -630,7 +630,7 @@ impl Input {
         self.ime_preedit = preedit;
     }
 
-    /// advice §39 回写兜底：widget→model 读取时，若仍有未上屏的合成串，返回
+    /// 回写兜底：widget→model 读取时，若仍有未上屏的合成串，返回
     /// `text` 在光标处插入 `ime_preedit` 后的值；无合成串时返回 `text` 本身。
     ///
     /// 失焦上屏（[`Input::finalize_ime_preedit`]）是主修法；本方法覆盖「未走失焦即回写」的
@@ -654,7 +654,7 @@ impl Input {
         self.ime_preedit = None;
     }
 
-    /// advice §39：失焦 / 回调派发前对 IME 合成串（preedit）做收尾。
+    /// 失焦 / 回调派发前对 IME 合成串（preedit）做收尾。
     ///
     /// `commit == true` 时把合成串按光标位置落进 `text`（走 [`Input::insert_char`]，天然受
     /// readonly / maxlength / 数字模式约束），再置空 preedit；`commit == false` 只丢弃合成串。
@@ -674,7 +674,7 @@ impl Input {
         true
     }
 
-    /// advice §39 建议 5：返回当前光标（含 IME 合成串右缘）在**窗口逻辑坐标**下的矩形
+    /// 返回当前光标（含 IME 合成串右缘）在**窗口逻辑坐标**下的矩形
     /// `(x, y, w, h)`，供上报 OS 输入法候选窗定位（`set_ime_cursor_area`）。
     ///
     /// 几何口径与 [`Input::render_cursor`] 逐字一致——同一处光标的绘制位即候选窗锚点：
@@ -800,7 +800,7 @@ impl Input {
         self.selection_end = None;
     }
 
-    // ==================== M15·B4 残余：文字选区拖拽（缓存与反算）====================
+    // ====================  残余：文字选区拖拽（缓存与反算）====================
 
     /// 渲染期刷新逐字符边界前缀宽缓存：`[i]` = 显示文本前 i 个字符的像素宽
     /// （与 [`Input::display_before_cursor`]、点击定位、选区高亮绘制同一测量口径）。
@@ -1136,7 +1136,7 @@ impl Input {
             return;
         }
 
-        // M15·B4 残余：渲染期缓存逐字符边界前缀宽，供文字选区拖拽总线交互期无 render 反算光标（与 TextArea 同法）。
+        // 残余：渲染期缓存逐字符边界前缀宽，供文字选区拖拽总线交互期无 render 反算光标（与 TextArea 同法）。
         self.capture_char_x(render);
 
         let theme = crate::theme::get_theme();
@@ -1284,7 +1284,7 @@ impl Input {
             render.draw_shape(Shape::Rectangle(huiyu_gui_graphics::shape::ShapeAttr(sel_rect, sel_draw_attr)));
         }
 
-        // advice §39：合成串只在「有焦点」时才算可见（失焦已在 set_focused 里上屏/清空，
+        // 合成串只在「有焦点」时才算可见（失焦已在 set_focused 里上屏/清空，
         // 此处再以 is_focused 兜底，杜绝「无焦点 + 有 preedit」的灰字幽灵）。
         let visible_preedit = self.is_focused
             && self.ime_preedit.as_deref().map_or(false, |p| !p.is_empty());
@@ -1322,7 +1322,7 @@ impl Input {
                     let cursor_text_x = text_x + render.get_text_width(&text_before_cursor, self.font_size);
                     let mut preedit_text = Text::new(cursor_text_x as i32, text_y as i32, preedit.clone());
                     preedit_text.font = font;
-                    // advice §39：合成串不再复用 placeholder 灰（旧值 #C8C8C8 与占位符同色系，
+                    // 合成串不再复用 placeholder 灰（旧值 #C8C8C8 与占位符同色系，
                     // 会被误读成「没输入」），改用正文色绘制，语义上与已上屏文本一致。
                     let preedit_draw_attr = DrawAttr::new()
                         .fill_attr(FillAttr::new().color_style(ColorStyle::Color(fg_color)))
@@ -1605,7 +1605,7 @@ impl Input {
             self.cursor_visible.set(true);
             self.cursor_blink_counter.set(0);
         } else {
-            // advice §39：失焦先上屏——把残留的 IME 合成串落进 text，避免「灰字幽灵 + 模型为空」。
+            // 失焦先上屏——把残留的 IME 合成串落进 text，避免「灰字幽灵 + 模型为空」。
             // 各失焦站点（registry / 容器 clear_input_focus）均经本函数收口，故在此统一处理即可全覆盖。
             self.finalize_ime_preedit(true);
             // 失焦时隐藏光标
@@ -1615,7 +1615,7 @@ impl Input {
 
 }
 
-/// M41·R1：Input 的运行期态快照载荷。
+/// Input 的运行期态快照载荷。
 ///
 /// 这些都是「光标/选区/输入法/明暗文切换」这类只活在当前实例里的态，且字段全为
 /// `#[bind(skip)]`（宏不认 ⇒ 无绑定通道）：重建后光标弹回开头、选区清空、密文态打回圆点，
@@ -1660,7 +1660,7 @@ impl InputRuntimeState {
 }
 
 impl Widget for Input {
-    // ===== M15·B4 残余：文字选区拖拽（TextArea/RichEditor 同法，单行版）=====
+    // =====  残余：文字选区拖拽（TextArea/RichEditor 同法，单行版）=====
 
     /// 仅当按下落在非空选区内时才是拖拽源（携带选区文本）；区外/无选区交原生拖动扩展选区。
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
@@ -1769,7 +1769,7 @@ impl Widget for Input {
         true
     }
 
-    /// M15·B4 残余：文字拖拽落地后交回全文快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
+    ///  残余：文字拖拽落地后交回全文快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
     fn dnd_text_snapshot(&self) -> Option<String> {
         Some(self.text.clone())
     }
@@ -1804,7 +1804,7 @@ impl Widget for Input {
         self
     }
 
-    // ===== M41·R1 运行期态自述：光标/选区/焦点/密文切换态随整树重建一同存活 =====
+    // =====  运行期态自述：光标/选区/焦点/密文切换态随整树重建一同存活 =====
 
     fn runtime_state_snapshot(
         &self,
@@ -2011,7 +2011,7 @@ mod tests {
         let _ = reg.drag_move_events(7.0, 13.0); // 越过阈值→激活
         let evs = reg.drag_release_events(7.0, 13.0);
         assert!(evs.iter().any(|e| e.event_type == EventType::Drop), "同源应发 Drop");
-        // M15·B4 残余：落地后总线按快照补发 `@input`（与逐键输入同一条绑定链路），且排在 Drop 之后。
+        // 残余：落地后总线按快照补发 `@input`（与逐键输入同一条绑定链路），且排在 Drop 之后。
         let drop_at = evs.iter().position(|e| e.event_type == EventType::Drop).unwrap();
         let input = evs.iter().find(|e| e.event_type == EventType::Input).expect("同源移动应补发 @input");
         assert!(
@@ -2046,7 +2046,7 @@ mod tests {
         let evs = reg.drag_release_events(219.0, 13.0); // 落在 B 光标 1
         let drop = evs.iter().find(|e| e.event_type == EventType::Drop).expect("跨控件应发 Drop");
         assert_eq!(drop.widget_id, 31);
-        // M15·B4 残余：跨控件复制同样补发 `@input`，且挂**目标**控件 id。
+        // 残余：跨控件复制同样补发 `@input`，且挂**目标**控件 id。
         let input = evs.iter().find(|e| e.event_type == EventType::Input).expect("跨控件复制应补发 @input");
         assert_eq!(input.widget_id, 31);
         assert_eq!(input.value.as_ref().and_then(|v| v.as_str()), Some("XbcdY"));
@@ -2055,7 +2055,7 @@ mod tests {
         assert_eq!(pa.lock().unwrap().as_any().downcast_ref::<Input>().unwrap().text, "abcde", "源不变（复制）");
     }
 
-    /// M41·R1：光标/选区/焦点/IME/明暗文态全部 `#[bind(skip)]`（绑定宏不认 ⇒ 无通道），
+    /// 光标/选区/焦点/IME/明暗文态全部 `#[bind(skip)]`（绑定宏不认 ⇒ 无通道），
     /// 而注册表的 `focused_id` 不随 `clear()` 清除 ⇒ 不搬就会出现「注册表认为有焦点、
     /// 控件自报无焦点」的错位：光标看不见、按键无处可去。
     #[test]
@@ -2142,7 +2142,7 @@ mod tests {
         assert!(st2.downcast_ref::<InputRuntimeState>().unwrap().password_revealed.is_none());
     }
 
-    /// advice §39：失焦必须把 IME 合成串上屏并清空 `ime_preedit`，且 `text` 含该串
+    /// 失焦必须把 IME 合成串上屏并清空 `ime_preedit`，且 `text` 含该串
     /// （判住「灰字残留 + 模型为空」这一必现缺陷）。
     #[test]
     fn blur_commits_ime_preedit_into_text() {
@@ -2160,7 +2160,7 @@ mod tests {
         assert_eq!(inp.text, "拼");
     }
 
-    /// advice §39：`finalize_ime_preedit(commit=false)` 只丢弃合成串、不上屏；`commit=true` 追加到光标处。
+    /// `finalize_ime_preedit(commit=false)` 只丢弃合成串、不上屏；`commit=true` 追加到光标处。
     #[test]
     fn finalize_ime_preedit_commit_and_discard() {
         let mut a = line_input("ab", 0.0, 10.0);
@@ -2178,7 +2178,7 @@ mod tests {
         assert!(b.ime_preedit.is_none());
     }
 
-    /// advice §39：`model_value_with_preedit` 在光标处拼入合成串，无合成串时等价 `text`。
+    /// `model_value_with_preedit` 在光标处拼入合成串，无合成串时等价 `text`。
     #[test]
     fn model_value_with_preedit_inserts_at_caret() {
         let mut inp = line_input("hello", 0.0, 10.0);

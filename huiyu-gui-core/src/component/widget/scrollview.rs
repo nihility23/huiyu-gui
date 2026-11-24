@@ -567,7 +567,7 @@ pub struct ScrollView {
     pub viewport_width: f32,
 
     /// 宿主视口（窗口）逻辑高度，与 [`ScrollView::viewport_width`] 同源由 WidgetRegistry 注入。
-    /// 目前只服务于内部 Dropdown 的面板贴屏翻转/夹取（M43·X1：Dropdown 的 `panel_rect` 需要窗口
+    /// 目前只服务于内部 Dropdown 的面板贴屏翻转/夹取（Dropdown 的 `panel_rect` 需要窗口
     /// 尺寸，而滚动容器内的 Dropdown 不在顶层 `widgets` 里，注册表摸不到，只能随点击转发一并告知）。
     pub viewport_height: f32,
 
@@ -1331,9 +1331,9 @@ impl ScrollView {
                 widgets.extend(self.collect_all_widgets(child, cx, cy, cw, ch));
             }
         } else if layout_util::is_stack_family(&template.tag) {
-            // M90 缺口 D：叠放族（FrameLayout 全叠 · StackLayout 只叠当前页）此前在本白名单里**没有分支**
+            // 叠放族（FrameLayout 全叠 · StackLayout 只叠当前页）此前在本白名单里**没有分支**
             // ⇒ 一路掉到下面的叶子分支：只建容器自身 widget（背景/虚线边框照画），其页子件**一个都不建**
-            // （M29·G4 桌面腿实测「StackLayout 一页都不渲染」的根因；`current` 的折叠语义本身没问题）。
+            // （桌面腿实测「StackLayout 一页都不渲染」的根因；`current` 的折叠语义本身没问题）。
             // 落位口径与主引擎 `locate::calculate_box_layout` 同源，见 [`layout_util::stack_child_positions`]。
             if self.container_has_visual(template) {
                 if let Some(w) = self.create_single_widget(template, x, y, width, height) {
@@ -1425,7 +1425,7 @@ impl ScrollView {
                 placed += 1;
             }
         } else if template.tag == "PathLayout" {
-            // M10·PathLayout：容器自身无渲染（子件沿声明式路径分布、各自建独立 widget）。
+            // 容器自身无渲染（子件沿声明式路径分布、各自建独立 widget）。
             // 与主布局引擎 locate.rs 同源特判，否则落入叶子分支只建空的容器、子件被丢弃（表现为路径区域空白）。
             for (cx, cy, cw, ch, child) in self.calc_path_child_positions(template, x, y, width, height) {
                 widgets.extend(self.collect_all_widgets(child, cx, cy, cw, ch));
@@ -1555,7 +1555,7 @@ impl ScrollView {
                 self.collect_layout_positions(child, cx, cy, cw, ch, positions);
             }
         } else if layout_util::is_stack_family(&template.tag) {
-            // 与 collect_all_widgets 同源（缺口 D 修复的命中/extent 半边）：叠放族自身矩形先入列作底，
+            // 与 collect_all_widgets 同源（命中/extent 半边）：叠放族自身矩形先入列作底，
             // 再按同一套叠放几何递归子件 ⇒ 绘制矩形与命中矩形才不会错格。透明叠放容器（无背景/边框）
             // 不建自身矩形，补零高度标记承载尾随 padding-bottom（同 VLayout 分支的说明）。
             if self.container_has_visual(template) {
@@ -1681,7 +1681,7 @@ impl ScrollView {
         matches!(tag,
             "Splitter" | "Slider" | "Calendar" | "Collapse" |
             "List" | "Tree" | "Table" | "CheckBox" | "Switch" |
-            // GridView（M31·D4）：与 List 同族的数据组件，需进内层交互集合才收得到按下/悬停/滚轮转发
+            // GridView：与 List 同族的数据组件，需进内层交互集合才收得到按下/悬停/滚轮转发
             "GridView" |
             "RadioGroup" | "Input" | "InputNumber" | "TextArea" | "RichEditor" | "Select" | "Button" | "Badge" | "DatePicker" | "ColorPicker" | "Cascader" | "TreeSelect" | "Tab" | "Tooltip" |
             // Carousel：箭头/指示点点击切换；ScrollView：嵌套滚动容器点击/滚轮转发
@@ -1966,7 +1966,7 @@ impl ScrollView {
                         visual_changed = true;
                     }
                 }
-                // 内部 Dropdown：滚动时收起菜单面板（M43·X11——Overlay 定锚屏幕坐标、
+                // 内部 Dropdown：滚动时收起菜单面板（——Overlay 定锚屏幕坐标、
                 // 不随内容滚动，此前这条臂缺失，表现为滚走之后面板仍悬在原处、与触发器脱节，
                 // 且点击已滚出的行仍会派发 @command）。
                 // `hide()` 顺带清 hover 索引；它置的 `pending_visible_change` 在这里**取走丢弃**：
@@ -2300,7 +2300,7 @@ impl ScrollView {
                     }
                     inner_scrolled = true;
                 } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
-                    // 内层 GridView（M31·D4）：门控与内层 List 同构——滑块拖拽期吞弃合成滚轮增量
+                    // 内层 GridView：门控与内层 List 同构——滑块拖拽期吞弃合成滚轮增量
                     // 但仍独占本次滚轮，否则触屏在滑块上滑会 1:1 落位与增量叠加成 2 倍速。
                     if !grid.is_scrolling() {
                         grid.scroll_by(up_delta * speed);
@@ -2382,7 +2382,7 @@ impl ScrollView {
         let mut changed = false;
         if let Ok(mut w) = widget_ptr.lock() {
             use crate::operation::hoverable::Hoverable;
-            // GridView（M31·D4）：与 List 同一判据（比单元号而非布尔），漏掉它表现为
+            // GridView：与 List 同一判据（比单元号而非布尔），漏掉它表现为
             // 「滚完网格后亮着滚动前那一格」。
             if tag == "GridView" {
                 if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
@@ -2483,7 +2483,7 @@ impl ScrollView {
     /// 内部 Table/TextArea/RichEditor 是否正在拖拽其自带滚动条或 resize 手柄：供 registry 在按下后将本 ScrollView
     /// 登记为拖拽目标，使后续移动走快速路径（而非每帧遍历全体组件的慢速路径）。
     ///
-    /// M70·H30：内部 Table 的「单元格文本划选按下」同走这条登记通道（同样需要拖拽目标保持），
+    /// 内部 Table 的「单元格文本划选按下」同走这条登记通道（同样需要拖拽目标保持），
     /// 故并列进本判定；宿主只需一个「本轮是否该把移动喂给表格」的是非题。
     pub fn is_inner_scrollbar_dragging(&self) -> bool {
         let candidates: Vec<WidgetPtr> = {
@@ -2548,7 +2548,7 @@ impl ScrollView {
         })
     }
 
-    /// M10：内容中是否有 SwipeLayout 正处于拖拽态：按下后 registry 据此把本 ScrollView
+    /// 内容中是否有 SwipeLayout 正处于拖拽态：按下后 registry 据此把本 ScrollView
     /// 登记为拖拽目标，后续移动走快速路径转发 handle_content_drag（与内部 Scene3D orbit /
     /// Table 滚动条同一惯例）。未登记的表现是「按下进入 Dragging 后拖拽不跟手」。
     pub fn is_inner_swipe_dragging(&self) -> bool {
@@ -2706,7 +2706,7 @@ impl ScrollView {
     /// 返回 Some(handler_name) 表示点击了带 @click 的组件，None 表示未命中
     /// `render` 用于 Input/TextArea 根据点击位置测量文本宽度以定位光标
     /// `dnd_draggable` 为注册表登记的「可拖拽源 id 集合」（即 `WidgetRegistry::draggable_ids`）：
-    /// M15·B4 文字选区拖拽需要它——内层文本控件按下若落在**已有非空选区**上且自身声明为拖拽源，
+    ///  文字选区拖拽需要它——内层文本控件按下若落在**已有非空选区**上且自身声明为拖拽源，
     /// 应让位给 DnD 总线（保留选区供拖动搬运），而非原生「按下拖动扩展选区」把选区清掉，
     /// 否则随后的 `drag_begin_at` 读到的已是空选区，拖拽永远起不来（示例页内容整体注入本容器）。
     pub fn handle_content_click(&mut self, mx: f32, my: f32, dnd_draggable: &std::collections::HashSet<u64>, render: &mut dyn Render) -> Option<String> {
@@ -2876,7 +2876,7 @@ impl ScrollView {
                         return Some(String::new());
                     }
                 }
-                // M10·SwipeLayout：命中滑动列表 → 按下开始拖拽 / 收起已展开行（内容空间坐标，
+                // 命中滑动列表 → 按下开始拖拽 / 收起已展开行（内容空间坐标，
                 // 与自身布局位置同基准）。返回 true 表示状态变化需重绘（收起展开行）；返回 false
                 // 可能是刚进入拖拽态（跟手交由 handle_content_drag 接管）或点击空白。仅在确需重绘
                 // 或已进入拖拽态时消费本次按下，否则放行（点击空白不拦截其它组件）。
@@ -3017,14 +3017,14 @@ impl ScrollView {
                             self.mark_child_dirty(&widget_ptr);
                             return Some(String::new());
                         }
-                        // M15·B1：内部 Tab 点击副栏迷你标签条主体——仅切副栏当前页，重绘该子组件
+                        // 内部 Tab 点击副栏迷你标签条主体——仅切副栏当前页，重绘该子组件
                         TabStripAction::SplitSelected(_) => {
                             self.cached_layout.take();
                             self.needs_full_redraw.set(true);
                             self.mark_child_dirty(&widget_ptr);
                             return Some(String::new());
                         }
-                        // M15·B1：内部 Tab 副栏 × 合回主栏——子树重排，失效布局缓存并整页重绘（无额外业务事件）
+                        // 内部 Tab 副栏 × 合回主栏——子树重排，失效布局缓存并整页重绘（无额外业务事件）
                         TabStripAction::SplitMerged(_split_index, _new_main) => {
                             self.cached_layout.take();
                             self.needs_full_redraw.set(true);
@@ -3079,7 +3079,7 @@ impl ScrollView {
                         if pg.size_dropdown && tid != 0 {
                             if pg.size_expanded && !was_expanded {
                                 // Overlay 画在窗口层，故视口取画布逻辑尺寸（= 窗口尺寸）而非本容器矩形：
-                                // 面板贴底时自动上翻，不再整块掉出客户区（M54·H14）
+                                // 面板贴底时自动上翻，不再整块掉出客户区
                                 let (vp_w, vp_h) = render.get_logical_size();
                                 self.pending_overlay.borrow_mut().push(InnerSelectOverlayReq::Register(pg.create_overlay_entry(tid, vp_w, vp_h)));
                             } else if !pg.size_expanded && was_expanded {
@@ -3121,7 +3121,7 @@ impl ScrollView {
                     return Some(String::new());
                 }
                 if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
-                    // GridView（M31·D4）：按下只登记待提交，选中 + @click 延到抬起后的
+                    // GridView：按下只登记待提交，选中 + @click 延到抬起后的
                     // MouseClickEvent 经本容器 commit_pending_list_clicks 提交（与内层 List 同口径）。
                     grid.handle_mouse_pressed(mx, adjusted_y);
                     return Some(String::new());
@@ -3229,7 +3229,7 @@ impl ScrollView {
                         } else if input.is_password_toggle_clicked(mx, adjusted_y) {
                             input.toggle_password_visible();
                         } else {
-                            // M15·B4：与顶层按下同法——draggable 源且按下落在既有非空选区上时
+                            // 与顶层按下同法——draggable 源且按下落在既有非空选区上时
                             // 让位给 DnD 总线（保留选区供拖动搬运），不启动原生扩展选区清掉它。
                             let tid = self.template_id_of(&widget_ptr);
                             let dnd_take = dnd_draggable.contains(&tid) && input.press_starts_text_drag(mx, adjusted_y);
@@ -3256,7 +3256,7 @@ impl ScrollView {
                         } else if textarea.scrollbar_thumb_hit(mx, adjusted_y, render) {
                             textarea.begin_scrollbar_drag(adjusted_y, render);
                         } else {
-                            // M15·B4：与顶层按下同法——draggable 源且按下落在既有非空选区上时
+                            // 与顶层按下同法——draggable 源且按下落在既有非空选区上时
                             // 让位给 DnD 总线（保留选区供 drag_begin_at 读取搬运），不启动原生
                             // 扩展选区把选区清掉，否则内层 TextArea 拖选永远起不来。
                             let tid = self.template_id_of(&widget_ptr);
@@ -3291,7 +3291,7 @@ impl ScrollView {
                     if rich.scrollbar_thumb_hit(mx, adjusted_y, render) {
                         rich.begin_scrollbar_drag(adjusted_y, render);
                     } else {
-                        // M15·B4：同 TextArea/Input——落在既有选区上的 draggable 源按下让位给 DnD 总线
+                        // 同 TextArea/Input——落在既有选区上的 draggable 源按下让位给 DnD 总线
                         let tid = self.template_id_of(&widget_ptr);
                         let dnd_take = dnd_draggable.contains(&tid) && rich.press_starts_text_drag(mx, adjusted_y);
                         if !dnd_take {
@@ -3386,7 +3386,7 @@ impl ScrollView {
                 if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
                     use crate::operation::clickable::Clickable;
                     dd.scroll_offset = self.scroll_offset;
-                    // M43·X1：内嵌 Dropdown 不在顶层 widgets 里，注册表摸不到，视口只能随本转发注入
+                    // 内嵌 Dropdown 不在顶层 widgets 里，注册表摸不到，视口只能随本转发注入
                     // （否则面板不参与贴屏翻转/夹取，展开后再没有移动事件把它掰回来）。
                     dd.viewport = (self.viewport_width, self.viewport_height);
                     dd.clamp_panel_scroll();
@@ -3414,7 +3414,7 @@ impl ScrollView {
                         self.mark_child_dirty(&widget_ptr);
                         return Some(String::new());
                     }
-                    // 缺口 E：split 模式主按钮点击需补派 @click。
+                    // split 模式主按钮点击需补派 @click。
                     // `handle_mouse_click` 在主按钮区刻意返回 false（不消费、本意靠冒泡派发），
                     // 但本转发腿只把返回值当「是否吞掉」用 ⇒ 不在此补派就静默无回调。
                     // 判据与 `handle_mouse_click` 内的分支同源（`split_main_hit`）。
@@ -3619,7 +3619,7 @@ impl ScrollView {
                         return Some(String::new());
                     }
                 }
-                // M22·B4①/A5 通用按下兜底臂：应用侧经 B 通道注册的自定义组件不匹配上面任何
+                // 通用按下兜底臂：应用侧经 B 通道注册的自定义组件不匹配上面任何
                 // 内置 downcast 分支，它在 `.ui` 里写的 `@click` 原先在内容区路径上永无派发机会
                 //（内容子件不进主注册表，命中与派发都得由本容器代转；顶层 registry 已补同款分支）。
                 // 组件自述已消费（返回 true）→ 标脏该子件并按其 template_id 冒泡 Click（按下即派发，
@@ -3673,14 +3673,14 @@ impl ScrollView {
                         tip.hide();
                         was_tip = true;
                     }
-                    // M16·②：移出内容区时内层 Splitter 再也收不到移动事件，条悬停需就地归零
+                    // 移出内容区时内层 Splitter 再也收不到移动事件，条悬停需就地归零
                     // （否则陈旧 `hovered_bar` 既让条停在提亮态、又让光标下钻读出过期形状）。
                     if let Some(splitter) =
                         w.as_any_mut().downcast_mut::<crate::component::widget::splitter::Splitter>()
                     {
                         splitter.clear_bar_hover();
                     }
-                    // M22·B4③：移出容器时旧 hover 若是内置臂都不匹配的组件（B 通道自定义组件），
+                    // 移出容器时旧 hover 若是内置臂都不匹配的组件（B 通道自定义组件），
                     // 需就地喂一次「离开」以复位 `:hover`，否则高亮永久残留在容器外侧。
                     if w.on_mouse_hover(false) {
                         self.mark_child_dirty(old);
@@ -3792,7 +3792,7 @@ impl ScrollView {
                             self.mark_child_dirty(old);
                         }
                     } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
-                        // 移出 GridView（M31·D4）：不清就会把离开前那一格一直画成悬停色
+                        // 移出 GridView：不清就会把离开前那一格一直画成悬停色
                         // （`is_hovered` / `clear_hover` 都是本件自带方法，无需 Hoverable 导入）
                         if grid.is_hovered() {
                             grid.clear_hover();
@@ -3951,7 +3951,7 @@ impl ScrollView {
                         self.mark_child_dirty(m);
                     }
                 } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
-                    // 内层 GridView（M31·D4）：与上面 List 臂同一教训——比单元号而非布尔
+                    // 内层 GridView：与上面 List 臂同一教训——比单元号而非布尔
                     // （格 A→B 时「是否有悬停」不变），且必须登记脏子件，否则本容器渲染会
                     // 命中「无脏子组件早退」，高亮永远停在旧格。
                     use crate::operation::hoverable::Hoverable;
@@ -4015,7 +4015,7 @@ impl ScrollView {
                         self.mark_child_dirty(m);
                     }
                 } else if let Some(dd) = w.as_any_mut().downcast_mut::<crate::component::widget::dropdown::Dropdown>() {
-                    // M43·X9：内部 Dropdown 触发器 hover（`trigger: "hover"` 的 150ms 防抖展开也在此驱动，
+                    // 内部 Dropdown 触发器 hover（`trigger: "hover"` 的 150ms 防抖展开也在此驱动，
                     // 展开请求经 pending_overlay 冒泡给 registry 注册）。面板展开后的行 hover 不经此处：
                     // 鼠标落在 Overlay bounds 内时注册表走早退分支，由 widget_trait 里的 Dropdown 臂接手。
                     use crate::operation::hoverable::Hoverable;
@@ -4098,7 +4098,7 @@ impl ScrollView {
             }
         }
 
-        // M22·B4③/A5 通用悬停兜底：内容区里的 B 通道自定义组件不匹配上面两条内置 downcast 链
+        // 通用悬停兜底：内容区里的 B 通道自定义组件不匹配上面两条内置 downcast 链
         //（清除链 + 命中链），`:hover` 的状态跃变只能由此代转——仅在「命中者与上一个 hover 不同」时
         // 对旧者喂 false、对新者喂 true（与内置臂同口径：跃变才标脏）。
         // 内置组件未覆写 on_mouse_hover → no-op，零回归。
@@ -4252,7 +4252,7 @@ impl ScrollView {
                     }
                     continue;
                 }
-                // M10·SwipeLayout：跟手拖拽（内容空间坐标，与按下同一惯例）。处于 Dragging 态即保持
+                // 跟手拖拽（内容空间坐标，与按下同一惯例）。处于 Dragging 态即保持
                 // 拖拽目标存活（any_dragging=true），否则方向未锁定时 registry 会因本帧无拖拽而清除
                 // dragging_widget_id，后续移动再也路由不到内部 SwipeLayout（永远无法锁定水平方向）。
                 // 方向锁定后 handle_mouse_drag 返回 true → 跟手偏移并标脏局部重绘。
@@ -4343,7 +4343,7 @@ impl ScrollView {
                     }
                     continue;
                 }
-                // Table：自身横/纵向滚动条滑块拖拽，或单元格文本划选跟手（M70·H30）。
+                // Table：自身横/纵向滚动条滑块拖拽，或单元格文本划选跟手。
                 // 坐标必须沿用按下同一惯例（内容空间：mx/adjusted_y 均已加回外层偏移），
                 // 否则 scrollbar_drag_start_* 与移动量不在同一基准上，拖拽会跳变。
                 if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
@@ -4421,7 +4421,7 @@ impl ScrollView {
                         self.mark_child_dirty(&wp);
                     }
                 } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
-                    // GridView（M31·D4）：与内层 List 同一提交泵，事件源 id 取该格的模板 id
+                    // GridView：与内层 List 同一提交泵，事件源 id 取该格的模板 id
                     if grid.has_pending_press() {
                         let tid = self.template_id_of(&wp);
                         events.extend(grid.build_pending_click_events(tid));
@@ -4508,7 +4508,7 @@ impl ScrollView {
                         any_released = true;
                     }
                 }
-                // M10·SwipeLayout：抬起触发吸附/回弹（其忽略坐标，只看自身拖拽态）。返回 true
+                // 抬起触发吸附/回弹（其忽略坐标，只看自身拖拽态）。返回 true
                 // 表示进入 Snapping 动画，需标脏并交由 tick_animations 逐帧推进回弹/展开。
                 if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
                     if swipe.handle_mouse_release(mx, my) {
@@ -4617,7 +4617,7 @@ impl ScrollView {
                         self.mark_child_dirty(&wp);
                     }
                 } else if let Some(grid) = w.as_any_mut().downcast_mut::<crate::component::widget::grid_view::GridView>() {
-                    // GridView（M31·D4）：不复位就会永久停在「正在拖自身滑块」，此后滚轮增量
+                    // GridView：不复位就会永久停在「正在拖自身滑块」，此后滚轮增量
                     // 全被上面 wheel 臂的 is_scrolling 门控吞掉，表现为网格再也滚不动。
                     if grid.is_scrolling() {
                         grid.handle_mouse_released();
@@ -4627,7 +4627,7 @@ impl ScrollView {
                 } else if let Some(table) = w.as_any_mut().downcast_mut::<crate::component::widget::table::Table>() {
                     // 内部 Table 拖完滚动条后若不复位，拖拽态会永久残留（后续点击被当成拖拽）；
                     // 只有真正在拖时才标脏，避免每次抬起都无谓重绘整张表格。
-                    // M70·H30：划选锚点同样抬起即清（选区保留供 Ctrl+C），否则松手后的悬停移动会继续改选区。
+                    // 划选锚点同样抬起即清（选区保留供 Ctrl+C），否则松手后的悬停移动会继续改选区。
                     if table.is_scrollbar_dragging() || table.is_text_pressing() {
                         table.handle_mouse_released();
                         any_released = true;
@@ -4674,7 +4674,7 @@ impl ScrollView {
                 }
             }
         }
-        // M22·B4①/A5 通用抬起兜底：内容区的 B 通道自定义组件既不属拖拽候选也不是内置类型，
+        // 通用抬起兜底：内容区的 B 通道自定义组件既不属拖拽候选也不是内置类型，
         // 上面各回收段都扫不到它 → `:pressed` 按下态会永久残留。此处按内容空间坐标把「抬起」
         // 喂给全部交互子件（组件自维状态，非按下态自然返回 false）；抬起是低频操作，
         // 本次遍历成本可忽。内置组件未覆写 on_mouse_release → no-op，零回归。
@@ -5004,7 +5004,7 @@ impl ScrollView {
                         self.needs_full_redraw.set(true);
                         return true;
                     }
-                    // M70·H30（用户需求「table 文本要能鼠标划选并复制」）：内层表格划选后的
+                    // （用户需求「table 文本要能鼠标划选并复制」）：内层表格划选后的
                     // Ctrl+C——嵌套表不在顶层 widgets，只能经本转发命中（与编辑态键转发同位）。
                     if !table.is_editing() && key == "Ctrl+c" && table.copy_selected_text() {
                         self.mark_child_dirty(&wp);
@@ -5648,7 +5648,7 @@ impl ScrollView {
                 if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::property_animation::PropertyAnimation>() {
                     let advanced = pa.tick(now_ms);
                     let running = pa.is_running();
-                    // M8·E1：Scene3D 实体变换旁路——不走 anim_rects 覆盖矩形（Scene3D 本体
+                    // Scene3D 实体变换旁路——不走 anim_rects 覆盖矩形（Scene3D 本体
                     // 几何不变，仅实体字段刷新）；以 needs_full_redraw 带动子树 Scene3D
                     // 重新 render 推新视口 → present 侧 MERGE 合成新姿态。
                     #[cfg(feature = "3d")]
@@ -5703,7 +5703,7 @@ impl ScrollView {
                                         AP::Width => (bx, by, value, bh),
                                         AP::Height => (bx, by, bw, value),
                                         AP::Opacity => (bx, by, bw, bh),
-                                        // M8·E1：上面 3d 旁路已 continue 到不了这里；非 3d 构建时
+                                        // 上面 3d 旁路已 continue 到不了这里；非 3d 构建时
                                         // 实体变换属性无目标，保持静态矩形 no-op。
                                         _ => (bx, by, bw, bh),
                                     };
@@ -5732,7 +5732,7 @@ impl ScrollView {
                     }
                     continue;
                 }
-                // M10·PathAnimation：沿路径位置覆盖矩形驱动
+                // 沿路径位置覆盖矩形驱动
                 if let Some(pa) = w.as_any_mut().downcast_mut::<crate::component::widget::path_animation::PathAnimation>() {
                     let advanced = pa.tick(now_ms);
                     let running = pa.is_running();
@@ -5764,7 +5764,7 @@ impl ScrollView {
                     }
                     continue;
                 }
-                // M10·SwipeLayout：仅 Snapping 回弹/展开时逐帧推进行偏移（Idle 态 tick 返回 false、
+                // 仅 Snapping 回弹/展开时逐帧推进行偏移（Idle 态 tick 返回 false、
                 // is_animating 亦为 false，不标脏、不置 any，避免空闲空转重绘）。
                 if let Some(swipe) = w.as_any_mut().downcast_mut::<crate::component::widget::swipe_layout::SwipeLayout>() {
                     if swipe.tick(now_ms) {
@@ -5776,7 +5776,7 @@ impl ScrollView {
                     }
                     continue;
                 }
-                // M10·BehaviorAnimation（ScrollView 内部）：帧同步轮询 source 采集量 →
+                // （ScrollView 内部）：帧同步轮询 source 采集量 →
                 // 区间映射 + 缓动 → 写 target 属性。source/target 均按 binding 名解析，且可
                 // 穿透嵌套 ScrollView（read_source_by_binding / apply_target_by_binding 递归内层），
                 // 故同级组件的子孙、乃至跨一层滚动容器内子件都能联动。Height/Width 触发内层重排、
@@ -5947,7 +5947,7 @@ impl ScrollView {
     /// 读取容器自身的内边距 (left, top, right, bottom)：**整帧转调统一出口**
     /// [`layout_util::padding`]（→ `huiyu_gui_ui::tree::locate::get_padding`）。
     ///
-    /// M92·H51（advice §49）：此处曾保留第二份私有实现——四边只认连字符写法
+    /// 此处曾保留第二份私有实现——四边只认连字符写法
     /// （`padding_left` 等下划线变体读不到，而 `widget_factory` 的属性传播名单里明确有它们），
     /// 简写只认**单个** `AttrValue::Number`（`get_attr_px` 遇 `AttrValue::Values` 直接返回 `None`）。
     /// 于是同一份 .ui 里 `padding: 12px` 在滚动容器内生效，换成 `padding: 24px 12px 12px 12px`
@@ -6138,7 +6138,7 @@ impl ScrollView {
     ) -> Vec<(f32, f32, f32, f32, &'a Component)> {
         let columns = self.get_attr_px(layout, "columns").unwrap_or(1.0).max(1.0) as usize;
         let space = self.get_attr_px(layout, "space").unwrap_or(0.0);
-        // M92·H51（advice §49）：这里曾读单值 `get_attr_px(layout, "padding")` 并两侧对称使用
+        // 这里曾读单值 `get_attr_px(layout, "padding")` 并两侧对称使用
         // （`width - padding*2`），既拿不到 `padding-*` 单边、也拿不到 1~4 值简写，
         // 且非对称声明会被强行拉成左右等宽。改读统一出口的四值后即与主布局同源。
         // 单值数字档四值相等 ⇒ 逐位等于改造前（零回归）。
@@ -6169,7 +6169,7 @@ impl ScrollView {
 
     /// 计算叠放族（FrameLayout / StackLayout）中每个子件的落位，返回 `(x, y, width, height, component)`。
     ///
-    /// M90 缺口 D：本容器历史上没有这一支——`collect_all_widgets` / `collect_layout_positions`
+    /// 本容器历史上没有这一支——`collect_all_widgets` / `collect_layout_positions`
     /// 的容器白名单只认 V/H/Box/Grid/Badge/Form/PathLayout，叠放族一路掉进叶子分支，于是
     /// 「容器背景照画、页子件一个都不建」。算式全部转调 [`layout_util::stack_child_positions`]
     /// （与主引擎 `locate::calculate_box_layout` 同源），本处只提供宿主特有的**未写高度**兜底：
@@ -6239,7 +6239,7 @@ impl ScrollView {
     /// 计算 HLayout 中每个子组件的落位，返回 `(x, y, width, height, component)`。
     ///
     /// 主轴（水平）除 `space` 外还消费 `justify-content`，交叉轴（垂直）消费 `gravity`/
-    /// `h-align`/`v-align`（M29·G1b）——此前横向流只做 padding/space/weight，子件恒贴行顶，
+    /// `h-align`/`v-align`——此前横向流只做 padding/space/weight，子件恒贴行顶，
     /// 在 ScrollView 内容模板里写 `gravity: center` 属「写了不响」；而同一份声明放在顶层
     /// HLayout 由主引擎 `locate.rs` 却会生效。取值与算式一律走主引擎同一出口
     /// （[`layout_util::v_shift`] / [`layout_util::justify`]），本容器不再自建词表。
@@ -6374,7 +6374,7 @@ impl ScrollView {
         let weight_available =
             (content_h - fixed_height - layout_util::gap_total(space, children.len())).max(0.0);
 
-        // M29·G1b 主轴（垂直）分布：余量口径与 HLayout 同理——有 `match_parent` 高度子件时
+        // 主轴（垂直）分布：余量口径与 HLayout 同理——有 `match_parent` 高度子件时
         // 剩余已被它吃掉、有 `weight` 子件时由 `justify` 的互斥开关挡下，都不再二次分布。
         let has_weight = total_weight > 0.0;
         let mp_height_present = children.iter().any(|c| layout_util::is_match_parent(c, "height"));
@@ -6727,7 +6727,7 @@ impl ScrollView {
 // ======================== Widget trait 实现 ========================
 
 impl Widget for ScrollView {
-    /// M41·R1：交出内容区全部子件，供运行期态快照/回注递归下钻（与 `inner_widget_entries` 同源）。
+    /// 交出内容区全部子件，供运行期态快照/回注递归下钻（与 `inner_widget_entries` 同源）。
     fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
         self.inner_widget_entries()
     }
@@ -6753,7 +6753,7 @@ impl Widget for ScrollView {
         entries
     }
 
-    // ===== M15 A3 拖拽：ScrollView 支持下钻内部子件 + 悬停边缘自动滚动 =====
+    // =====  A3 拖拽：ScrollView 支持下钻内部子件 + 悬停边缘自动滚动 =====
     fn has_drag_inner(&self) -> bool { true }
 
     /// 下钻：把屏幕坐标 (x,y) 折算到内容空间（+scroll_offset_x/+scroll_offset），
@@ -6780,7 +6780,7 @@ impl Widget for ScrollView {
         best.map(|(id, w, _)| (id, w, (self.scroll_offset_x, self.scroll_offset)))
     }
 
-    /// M15·C0：按 id 取内容子件（供拖拽总线寻址内层声明了 `draggable`/`drop-target` 的组件）。
+    /// 按 id 取内容子件（供拖拽总线寻址内层声明了 `draggable`/`drop-target` 的组件）。
     /// 折算量与 [`drag_inner_hit`](ScrollView::drag_inner_hit) 同套约定：子件持久位置处于**内容空间**
     /// （含容器原点、不含滚动），故自身空间坐标 = 窗口坐标 + (scroll_offset_x, scroll_offset)。
     /// 缓存未建立时触发一次惰性构建（同 `find_widget_by_id`），否则能力位登记早于首次渲染会取不到。
@@ -6830,7 +6830,7 @@ impl Widget for ScrollView {
         (self.scroll_offset - before_y).abs() > 0.01 || (self.scroll_offset_x - before_x).abs() > 0.01
     }
 
-    /// M16·②：下钻内容子件自述的光标形状（内部 Splitter 的条被悬停/拖拽时要 col/row-resize）。
+    /// 下钻内容子件自述的光标形状（内部 Splitter 的条被悬停/拖拽时要 col/row-resize）。
     ///
     /// 子件坐标处于内容空间，`handle_content_mouse_move` 已按同一口径把屏幕坐标折算后
     /// 喂给子件刷新 hover，故此处只读不判。无子件表态→不表态（容器自身无可调轴）。
@@ -7053,7 +7053,7 @@ impl Widget for ScrollView {
                 child_coat_invalidate();
                 let _bg = self.background_color.as_ref().map(|cs| cs.unwrap_or_color(theme.surface_color)).unwrap_or(theme.surface_color);
                 let mut touches_decoration = false;
-                // M29·G6：脏子件同样是宿主内层件，各自的 `opacity` 必须与整树帧同值，否则
+                // 脏子件同样是宿主内层件，各自的 `opacity` 必须与整树帧同值，否则
                 // 「整树帧半透明、增量帧不透明」的漂移会在点击/聚焦后被肉眼看见。`dirty_children`
                 // 只存指针 ⇒ 在**未持任何件锁**时按 `cached_widget_map` 反查 component.id。
                 let inner_entries = self.inner_widget_entries();
@@ -7484,7 +7484,7 @@ mod vlayout_layout_tests {
         assert!(sv.find_widget_by_id(8102).is_none(), "hidden 子件不应建件");
     }
 
-    /// M29·G1b 金标·ScrollView：内容模板里的容器级 `gravity` 简写必须生效——竖排里窄子件
+    ///  金标·ScrollView：内容模板里的容器级 `gravity` 简写必须生效——竖排里窄子件
     /// 按水平居中落位、横排里矮子件按垂直居中落位。同一份声明写在顶层 VLayout 上由主引擎
     /// `locate.rs` 一直生效，写进滚动容器内却静默无效（子件恒贴内容框左上角）。
     /// 末条为零回归断言：两处都不声明 ⇒ 贴左/贴顶，逐像素等于改造前。
@@ -7513,7 +7513,7 @@ mod vlayout_layout_tests {
     }
 }
 
-/// **`padding` 的写法在滚动容器内必须与顶层容器得出同一份 `(l,t,r,b)`**（M92·H51，advice §49）。
+/// **`padding` 的写法在滚动容器内必须与顶层容器得出同一份 `(l,t,r,b)`**。
 ///
 /// 回归点（业务侧实机取证，`settings.ui` 连改三版零变化）：本容器曾保留第二份私有 padding 读法，
 /// 只认单个数字 ⇒ `padding: 24px 12px 12px 12px`（四值简写）与四边 `padding-*` 声明在 ScrollView 内
@@ -7595,7 +7595,7 @@ mod container_padding_parity_tests {
 
     /// ② HLayout 落位：四值简写的左右档真的把子件推进内容盒，上下档按设计不参与横排落位
     /// （横向流只消费 `padding-left/right`，纵向留白由交叉轴对齐/容器高度决定——
-    /// advice §49 现象 3 的「上下 padding 不生效」属此**既有设计语义**，不是本批修的缺陷）。
+    /// 现象 3 的「上下 padding 不生效」属此**既有设计语义**，不是本批修的缺陷）。
     #[test]
     fn hlayout_in_scrollview_consumes_multi_value_padding() {
         let sv = ScrollView::new(0.0, 0.0, 300.0, 200.0);
@@ -7710,9 +7710,9 @@ mod wrap_content_layout_tests {
     }
 }
 
-/// **叠放族（FrameLayout / StackLayout）在滚动容器内必须展开子件**（M90 缺口 D）。
+/// **叠放族（FrameLayout / StackLayout）在滚动容器内必须展开子件**。
 ///
-/// 回归点（M29·G4 桌面腿实测）：本容器的 `collect_all_widgets` 与 `collect_layout_positions`
+/// 回归点（桌面腿实测）：本容器的 `collect_all_widgets` 与 `collect_layout_positions`
 /// 各持一份容器 tag 白名单，只认 V/H/Box/Grid/Badge/Form/PathLayout——叠放族一路掉到末尾的叶子
 /// 分支，于是**只建容器自身**（背景/虚线边框照画）、页子件一个都不建，`stack_layout` 页表现为
 /// 「两个空框、里面全黑」。主注册表路径（`widget_factory::build_widgets_recursive`）有泛型递归臂、
@@ -7769,7 +7769,7 @@ mod stack_layout_tests {
         sv.set_content_template(Some(column));
 
         assert!(sv.find_widget_by_id(8500).is_some(), "有外观的叠放容器自身应建件（背景/边框不倒退）");
-        let current = sv.find_widget_by_id(8502).expect("当前页必须建件（缺口 D 的修复点）");
+        let current = sv.find_widget_by_id(8502).expect("当前页必须建件");
         let (cx, cy) = current.lock().unwrap().get_position();
         let (cw, ch) = current.lock().unwrap().get_size();
         assert_eq!((cw, ch), (200.0, 56.0), "页尺寸取自身声明值");
@@ -7975,8 +7975,8 @@ mod inner_calendar_change_tests {
     }
 }
 
-/// **ScrollView 内嵌 Dropdown**：面板行点击的 `@command` 冒泡（M43·X6 的第四条派发腿），
-/// 以及滚动时面板必须跟着收起（M43·X11，本轮新发现）。
+/// **ScrollView 内嵌 Dropdown**：面板行点击的 `@command` 冒泡（第四条派发腿），
+/// 以及滚动时面板必须跟着收起（本轮新发现）。
 ///
 /// X11 的病例：`collapse_inner_expanded_selects` 的 tag 白名单里有 Select / DatePicker /
 /// ColorPicker / Cascader / TreeSelect / Tooltip / Pagination，**独独没有 Dropdown** ⇒
@@ -8132,13 +8132,13 @@ mod inner_dropdown_tests {
 /// 子件冗余铺底消除（ChildCoat）的等价性与陈旧像素守护测试。
 ///
 /// 三条红线：
-///  ① 只切换 ChildCoat 这一个开关，同一页渲染出的呈现缓冲必须**逐像素相同**——
-///     省掉的那一遍铺底不许改变任何颜色；
-///  ② 该省的地方必须真的省了（`child_coat_take_stats` 计数），否则 ① 只是
-///     「两边都没省所以当然相等」的空转断言；
-///  ③ 把整块画布涂成毒色后逼一次全量重绘，画面里不得残留任何毒色——这一条同时
-///     钉住 Fix A（省掉 clear_rect）与 ChildCoat（依赖父层底色覆盖整块内容区）
-///     的前提：陈旧像素必须被写掉，而不是被「反正会重铺一遍」的假设放过。
+/// ① 只切换 ChildCoat 这一个开关，同一页渲染出的呈现缓冲必须**逐像素相同**——
+/// 省掉的那一遍铺底不许改变任何颜色；
+/// ② 该省的地方必须真的省了（`child_coat_take_stats` 计数），否则 ① 只是
+/// 「两边都没省所以当然相等」的空转断言；
+/// ③ 把整块画布涂成毒色后逼一次全量重绘，画面里不得残留任何毒色——这一条同时
+/// 钉住 Fix A（省掉 clear_rect）与 ChildCoat（依赖父层底色覆盖整块内容区）
+/// 的前提：陈旧像素必须被写掉，而不是被「反正会重铺一遍」的假设放过。
 /// 用例共用一把锁：开关覆写是进程级 static，并行执行会互相污染。
 #[cfg(all(test, feature = "tiny-skia"))]
 mod child_coat_tests {
@@ -8343,9 +8343,9 @@ mod child_coat_tests {
 /// 运行（两次对照条带 blit 开关；文本位图缓存已在预热轮打满，读数属稳态）：
 /// ```text
 /// cargo test --release -p huiyu-gui-core --features tiny-skia -- \
-///     --ignored --nocapture scroll_frame_perf_probe
+/// --ignored --nocapture scroll_frame_perf_probe
 /// HYGUI_SCROLL_BLIT=1 cargo test --release -p huiyu-gui-core --features tiny-skia -- \
-///     --ignored --nocapture scroll_frame_perf_probe
+/// --ignored --nocapture scroll_frame_perf_probe
 /// ```
 #[cfg(all(test, feature = "tiny-skia"))]
 mod scroll_frame_perf_probe {

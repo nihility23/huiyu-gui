@@ -23,7 +23,7 @@ fn configure(_app: &mut Application) {
     // `cb-hang` 验证 feature：把看门狗判死阈值压到 1500ms，使 `cb_burn` 的 3s 忙等能被真实检出。
     // 必须早于泵线程首轮（看门狗首次读阈值 Lazy），configure 正是这个时机。
     //
-    // ⚠ 已显式给出 `HYGUI_CB_DEADLOCK_MS` 时**不覆盖**：M72 的验收要证明「不开看门狗也会有
+    // ⚠ 已显式给出 `HYGUI_CB_DEADLOCK_MS` 时**不覆盖**： 的验收要证明「不开看门狗也会有
     // `callback.stall_scale`」，那条腿必须能把阈值调大（如 600000）让看门狗整轮沉默。
     #[cfg(all(feature = "cb-hang", not(target_arch = "wasm32")))]
     {
@@ -39,10 +39,10 @@ fn configure(_app: &mut Application) {
     // 全局默认窗口图标（标题栏 / 任务栏）：此后凡 DSL 未声明 icon 的窗口都沿用此图标。
     Application::set_default_window_icon("assets/image/huiyu图标_深空蓝_透明底.png");
 
-    // M22·B 通道自定义组件注册（应用装配期、启动页解析前，一次注册全局可达）：
+    // 通道自定义组件注册（应用装配期、启动页解析前，一次注册全局可达）：
     // Gauge 工厂 + 属性元数据声明（后者供 catalog 第二来源/设计器目录），见 view/custom_component.rs。
     view::custom_component::register();
-    // M27·L1 演示片段登记：Loader 在**运行期**按 `source` 读 `.ui` 片段，而 `build.rs` 的内嵌
+    // 演示片段登记：Loader 在**运行期**按 `source` 读 `.ui` 片段，而 `build.rs` 的内嵌
     // 白名单有意排除 `.ui`（视图 DSL 由 `#[view]` 宏单独烤入）⇒ Web/Android 无运行期文件系统可读。
     // 这里把示例的三份片段按 DSL 里逐字相同的路径键烘进动态资源表，四端取到同一份字节。
     view::loader::register_fragments();
@@ -59,7 +59,7 @@ fn configure(_app: &mut Application) {
     rose.border_color = Color::rgb(240, 180, 200);
     register_theme("rose", rose);
 
-    // M38·R1 实机对照：登记一条常驻导航层 rail（48px 左侧条带，框架独占、跨导航不销毁），
+    // 实机对照：登记一条常驻导航层 rail（48px 左侧条带，框架独占、跨导航不销毁），
     // 但用 retain_persistent_on 把它**门控**到 rail+overlay 演示页——只有进入 `ui/ac/rail_overlay_demo`
     // 时才叠加/内缩/收事件，其余所有示例页一律排除 ⇒ 那些页面逐帧外观与无 rail 时完全一致（零回归）。
     // register_rail_active_key 建立「内容 ui_name → rail 高亮项」映射（业务约定，框架不内置）：进入演示页

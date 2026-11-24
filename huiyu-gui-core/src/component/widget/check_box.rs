@@ -189,7 +189,7 @@ impl CheckBox {
             Some(BgSource::Explicit(c)) => c,
             Some(BgSource::ThemeBackground) => theme.background_color,
             // 浮层宿主（Dialog/Drawer/FloatLayout）播种的面板底色：擦除色必须跟宿主本体那笔填充同源，
-            // 否则弹窗里的 CheckBox 会拿 `surface_color`（白）去擦灰底（advice §54）。
+            // 否则弹窗里的 CheckBox 会拿 `surface_color`（白）去擦灰底。
             Some(BgSource::ThemeDialogBg) => theme.dialog_bg_color,
             Some(BgSource::ThemeSurface) | None => theme.surface_color,
         }

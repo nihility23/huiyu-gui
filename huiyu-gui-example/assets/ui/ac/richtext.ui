@@ -37,7 +37,7 @@ VLayout {
     # ===== 富文本编辑区（工具栏在组件内自绘） =====
     # name 供 WidgetFactory::richtext_insert_image / richtext_get_plain 按名命中；
     # @image 由图片按钮触发（交 View 调原生选择器），@change 在失焦且内容变化时携带纯文本派发。
-    # M15·B4：draggable + drop-target 使本编辑器兼作文字选区的源与落点——选中一段文字拖到别处即就地移动
+    # draggable + drop-target 使本编辑器兼作文字选区的源与落点——选中一段文字拖到别处即就地移动
     # （跨控件复制见 TextArea 示例页的双框演示）；样式/列表/图片/表格的复杂行高经渲染期像素坐标捕获后反算。
     RichEditor {
         id: editor

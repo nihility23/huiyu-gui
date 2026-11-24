@@ -317,7 +317,7 @@ Table {
 }
 ```
 
-浮层几何**按内容实算**（advice §62 ④⑤⑥）：
+浮层几何**按内容实算**：
 
 | 维度 | 口径 |
 |------|------|
@@ -360,8 +360,7 @@ Table {
 - 运行期同口径：`set_attr("max-lines", "2")` 或 `Table::set_max_lines(2)`，改后下一帧生效。
 
 ::: warning 渲染层地雷已拔
-多行文本必须**组件侧折行后逐行发 `Shape::Text`**：渲染层 `rasterize_text_bitmap` 的位图高度现已按实际行数算
-（advice §62 ①），但一个带 `\n` 的串单独交给一次 `Shape::Text` 时，行与行之间的落位仍由字体布局决定、
+多行文本必须**组件侧折行后逐行发 `Shape::Text`**：渲染层 `rasterize_text_bitmap` 的位图高度现已按实际行数算，但一个带 `\n` 的串单独交给一次 `Shape::Text` 时，行与行之间的落位仍由字体布局决定、
 组件拿不到逐行坐标——不要指望它替你排版。
 :::
 
@@ -719,7 +718,7 @@ Table 同样声明自身为**同源默认落点**：只写一行 `draggable: tru
 - **跨组件拖放**（行拖往别的 `drop-target`）：落点语义全权归应用侧 `@drop` 回调。
 :::
 
-## 列头拖拽改列序（框架自动接管，M15·B3 前半）
+## 列头拖拽改列序（框架自动接管， 前半）
 
 同一个 `draggable: true` 也接了**列拖**：按住**表头列**拖动 = 改列序（行区拖动仍是行换序，两者靠起拖命中的区域自动分流）。
 
@@ -733,7 +732,7 @@ Table 同样声明自身为**同源默认落点**：只写一行 `draggable: tru
 表头带（`y ≤ 表头下缘`）的按下才会起拖列；行区按下依旧走行换序。单列或同位（释放点未产生有效位移）不介入。
 :::
 
-## 行拖到表头 = 按列分组（框架自动接管，M15·B3 后半）
+## 行拖到表头 = 按列分组（框架自动接管）
 
 同一个 `draggable: true` 还接了**分组**：把任意**数据行**拖到**可滚组列表头带**上松手 = 按该列分组；
 再拖到**同一列**表头 = 解除分组（悬停期间目标列表头会点亮预览，锁定列/gutter 区不响应）。
@@ -753,11 +752,11 @@ Table 同样声明自身为**同源默认落点**：只写一行 `draggable: tru
 现按分组语义优先：命中可滚列即分组/解除，未命中列（gutter 区）仍落回行重排。
 :::
 
-## 键盘 / 无障碍（M33）
+## 键盘 / 无障碍
 
 - **焦点**：`Table` 在可聚焦白名单内，`Tab`/`Shift-Tab` 可遍历到、由注册表画通用焦点环；逐件 `focusable: false` 可退出遍历。
   单元格移动/编辑的方向键等仍由 Table 自身既有逻辑承担（本里程碑不接管）。
-- **无障碍**：默认 `role=table`；行/单元格级语义未展开（超出 M33 最小集）。可写 `accessible-name`/`accessible-role`/`accessible-hidden`。
+- **无障碍**：默认 `role=table`；行/单元格级语义未展开（超出无障碍最小集）。可写 `accessible-name`/`accessible-role`/`accessible-hidden`。
   见 [键盘焦点导航](focus_navigation.md)・[无障碍](accessibility.md)。
 
 ## 单元格几何查询（外部定位 / 调试取证）
@@ -808,13 +807,13 @@ if let Some(c) = global_api::table_cell_rect("ac_table", 3, 2) {
 进程内 `@click` 注入与上述几何 / 渲染证据的组合用法，见
 [界面自动化与进程内事件注入](ui_automation.md)。
 
-## 命令式行集跨整树重建存活（M69·H29）
+## 命令式行集跨整树重建存活
 
 经 `global_api::with_widget_by_id::<Table, _>(id, |t| t.set_data(rows))` 灌入的行**只活在组件实例里**：
 DSL 没写 `data:`、模型里也没这份集合。而整树重建（resize / DPI 变化 / 热重载，以及**动态建窗与原地导航
 在 `on_create` 之后的二次构建**）会 `clear()` 后按 DSL 重建 ⇒ 新实例 `data` 为空，**表体全白**。
 
-M41·R1 原本只搬「点一下就变」的交互态（排序 / 分组 / 折叠组 / 树展开 / 勾选 / 选中），
+ 原本只搬「点一下就变」的交互态（排序 / 分组 / 折叠组 / 树展开 / 勾选 / 选中），
 恰恰漏了这份最显眼的数据。现在 `TableRuntimeState` 多一项 `rows`：
 
 | 项 | 口径 |
@@ -840,7 +839,7 @@ M41·R1 原本只搬「点一下就变」的交互态（排序 / 分组 / 折叠
 分页条的同类补齐见 [Pagination 命令式分页态](pagination.md#命令式分页态跨整树重建存活m69h29)，
 列表见 [List 命令式行集](list.md#命令式行集跨整树重建存活m69h29)。
 
-## 文本划选与复制（M70·H30）
+## 文本划选与复制
 
 > **触发来源**：用户诉求（2026-11-17「table 里面的文本数据要能鼠标涂上并复制内容」）。
 > **拍板口径**：选区范围 =**单格内划选**（不做跨格矩形选区、不做双击选整格）；复制触发 =**仅 `Ctrl+C`**
@@ -879,7 +878,7 @@ M41·R1 原本只搬「点一下就变」的交互态（排序 / 分组 / 折叠
 **宿主接线**（三条路径，行为一致）：顶层 registry 的按下 / 拖拽快路径 / 拖拽慢路径 / 抬起 / 按键五臂，
 以及外层 [ScrollView](scrollview.md) 的内层表格转发（`is_inner_scrollbar_dragging` / `handle_content_drag` /
 `handle_mouse_release` / `handle_key_event`，拖拽取**内容空间** x）；**A 通道 DSL 自定义组件模板**
-（`Component { name: "X"; Table { ... } }`）也落在这两条上——M22 的展开发生在 `locate()` **之前**，
+（`Component { name: "X"; Table { ... } }`）也落在这两条上——展开发生在 `locate()` **之前**，
 展开产物就是普通内置子树，故宿主拿到的 tag 仍是 `Table`、命中仍走既有 Table 臂，
 模板内的表格天然可划选（常驻门禁 `template_nested_table_is_selectable_through_the_host` 钉住）。
 表格不公开内部字段，宿主靠只读的 `is_text_pressing()` 保持拖拽目标——与滚动条拖拽同一惯例。
@@ -909,7 +908,7 @@ M41·R1 原本只搬「点一下就变」的交互态（排序 / 分组 / 折叠
 `selection_stays_on_the_glyphs_at_200_percent_scale`（**高 DPI 替身**：同一把对账在 `set_scale_factor(2.0)`
 下重跑——物理行带 [72,108) 与本列 x<600 外零变化，且 200% 下整格划选仍取到全文）、
 `template_nested_table_is_selectable_through_the_host`（A 通道模板内的表经 ScrollView 宿主代转可划选）。
-回归 core **940 passed / 0 failed / 3 ignored**（2026-11-17 本机无头读数，M70 余项两颗并入后）。
+回归 core **940 passed / 0 failed / 3 ignored**（2026-11-17 本机无头读数）。
 真机仍未验：拖过列右缘与横向滚动条带的**观感**、触屏长按拖动能否起锚（本机无触屏）。
 
 ## 相关组件

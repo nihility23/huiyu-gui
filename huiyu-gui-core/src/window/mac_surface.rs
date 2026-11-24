@@ -18,7 +18,7 @@
 //! 差异仅：
 //! 1. 取层走 AppKit（`RawWindowHandle::AppKit.ns_view` → `[view setWantsLayer:YES]` →
 //!    `[view layer]`），照 softbuffer cg.rs 已验证写法，用 `NSObject` cast 免引 app-kit 类型；
-//! 2. `resize` **不调 `window.scale_factor()`**——M19 mac 死锁教训：winit `scale_factor()`/
+//! 2. `resize` **不调 `window.scale_factor()`**—— mac 死锁教训：winit `scale_factor()`/
 //!    `inner_size()` 会 `dispatch_sync` 回主线程，若在持窗口 Mutex 的非主线程调用即 ABBA 死锁。
 //!    故改读自建 layer 的 `superlayer().bounds()`（一个 CALayer 属性，无 winit dispatch），
 //!    与 iOS `apply_size_from_superlayer` 一致。

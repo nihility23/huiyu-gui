@@ -36,7 +36,7 @@ pub type ViewId = u64;
 /// 视图引用类型（线程安全的异步互斥锁包装）
 pub type ViewRef = Arc<AsyncMutex<Box<dyn View>>>;
 
-/// 一次**回调本体**的可装箱 future 形态（M63·H23，advice §30）。
+/// 一次**回调本体**的可装箱 future 形态。
 ///
 /// 为何需要单独一个别名：派发末端现在有三条分支（宿主成员方法 / 进程级共享实现 /
 /// 宏的 `_ =>` 兜底臂），三条分支返回的 future **具体类型不同**，必须先装成同一个
@@ -50,7 +50,7 @@ type CallbackBody<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> +
 
 /// 常驻门禁测试**共用**的视图 id 分配器。
 ///
-/// 存在的理由（M50·H10 排查 `min_replay_equals_full_replay_over_random_sequence` 偶发红时定位）：
+/// 存在的理由（排查 `min_replay_equals_full_replay_over_random_sequence` 偶发红时定位）：
 /// 各测试模子原先各自写死基址（900_000 / 940_000 / 970_000…），而 [`ViewRegistry::register`] 是
 /// **按 id 覆盖**、`unregister` 是**按 id 删除**——两个模子一旦撞到同一段，并行跑时后者会顶掉前者
 /// 的 `ViewInfo`，前者的 `Drop` 还会把后者的视图删掉。表现即「单跑必绿、全量偶发在第 N 步终值
@@ -64,7 +64,7 @@ fn next_test_view_id() -> ViewId {
     NEXT_TEST_VIEW_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-// ========== M45·H5（advice §9-3）渲染作用域 ==========
+// ========== 渲染作用域 ==========
 
 // 当前正在被渲染的 `(view_id, window_id)`；`-1` 表示该层未知。
 //
@@ -169,14 +169,14 @@ pub struct RepeaterRenderState {
 /// Repeater 展开时的数据源上下文：顶层与嵌套内层走两套解析路径。
 ///
 /// - [`ItemSource::View`]：顶层——按 Repeater 源组件 id 从 [`WidgetFactory::sync_view_data`] 预取的
-///   `update_map` 取视图 `Vec` 字段数据。
+/// `update_map` 取视图 `Vec` 字段数据。
 /// - [`ItemSource::Outer`]：内层——按 `model` 字段名就地读「外层当前项」的子列表（无需锁）。
 enum ItemSource<'a> {
     View(&'a HashMap<u64, &'a [std::sync::Arc<dyn crate::component::widget::list::ListItemData>]>),
     Outer(&'a std::sync::Arc<dyn crate::component::widget::list::ListItemData>),
 }
 
-/// M27 一轮装载决策的产物：要把哪个 `Loader` 改成什么装载态。
+///  一轮装载决策的产物：要把哪个 `Loader` 改成什么装载态。
 ///
 /// 为什么折成结构体而不是让 [`WidgetFactory::sync_loaders`] 直接改树：求值必须持视图锁、
 /// 改树必须持注册表锁，两者**不能叠**（`build_widgets_for_view_sync` 内部会 `try_lock`
@@ -210,7 +210,7 @@ enum LoaderOutcome {
     Failed { source: String },
 }
 
-/// 一轮**属性绑定重放**的记账结果（M25·A0 落地，M25·B2 复用同一形状）。
+/// 一轮**属性绑定重放**的记账结果（落地， 复用同一形状）。
 ///
 /// 存在的理由：A0 要先量出「全量重放里有多少是白付的」，才能决定 B 组（字段级最小回灌）值不
 /// 值得做、做到哪一档。两个计数都只在 `HYGUI_PERF` 门内累加，门关时恒 0（不取样，见
@@ -243,7 +243,7 @@ pub(crate) struct CallbackRound {
     pub attr_us: u128,
     /// ② 布局绑定重放墙钟（us，门关为 0）。
     pub layout_us: u128,
-    /// ① 的下发/短路计数。M25·B2 起回调收尾走最小重放，故此处装 [`MinReplay`]
+    /// ① 的下发/短路计数。 起回调收尾走最小重放，故此处装 [`MinReplay`]
     /// （其 `calls/skipped` 与 [`ReplayOutcome`] 同口径，可与全量读数直接对比）。
     pub replay: MinReplay,
     /// L3 限流早退：本轮**没有**跑回调，`perf|callback` 不该输出这一行（否则与
@@ -266,7 +266,7 @@ impl CallbackRound {
     }
 }
 
-/// M25·B1 字段倒排索引的一项：某个字段被绑到了哪个组件的哪个属性上。
+///  字段倒排索引的一项：某个字段被绑到了哪个组件的哪个属性上。
 ///
 /// 第三列存**绑定原文**而不是省掉它：最小重放要知道「这条绑定怎么求值」才能下发值
 /// （`{{w * 0.6}}` 与裸 `w` 落到同一个 `(widget, attr)` 上结果是 60 与 100 的差别）。
@@ -288,7 +288,7 @@ pub(crate) struct BoundAttr {
     pub layout: bool,
 }
 
-/// M25·B2 最小重放的一轮读数。
+///  最小重放的一轮读数。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct MinReplay {
     /// 实际下发的绑定条数（与 [`ReplayOutcome::calls`] 同口径，可直接对比降幅）。
@@ -342,7 +342,7 @@ pub struct ViewInfo {
     /// 用于变更检测：解析值与窗口尺寸均未变时跳过「整树重建」——否则每帧回调（如常驻帧 tick）
     /// 后都会触发一次全量重排/重建，造成严重性能损耗与交互态抖动。
     pub applied_layout: Option<(HashMap<u64, Vec<(String, String)>>, u32, u32)>,
-    /// M25·B1 **字段倒排索引**：字段名 → 绑它的 (组件, 属性, 原文) 列表。
+    ///  **字段倒排索引**：字段名 → 绑它的 (组件, 属性, 原文) 列表。
     ///
     /// 与 `attr_bindings`/`layout_bindings` 的关系是**派生**，不是并列维护：本表由
     /// [`Self::ensure_attr_index`] 从两张绑定表一次性算出，四处登记点无需感知它的存在
@@ -351,17 +351,17 @@ pub struct ViewInfo {
     /// 求值口径与 [`WidgetFactory::eval_binding_expr`] 同源，字段抽取用
     /// `huiyu_gui_ui::tree::interp::bound_fields`（三形态：裸字段 / `{{表达式}}` / 模板）。
     pub(crate) field_attrs: HashMap<String, Vec<BoundAttr>>,
-    /// M25·B1 全部被引用的标量字段名（= `field_attrs` 的键集，判据 3 的对照面）。
+    ///  全部被引用的标量字段名（= `field_attrs` 的键集，判据 3 的对照面）。
     /// 单列一份是为了让「视图到底绑了哪些字段」在读锁内一次可查，不必再克隆键集。
     pub(crate) bound_scalar_fields: HashSet<String>,
-    /// M25·B1 上次求值快照：字段名 → 上次**推送之后**的字段值。
+    ///  上次求值快照：字段名 → 上次**推送之后**的字段值。
     ///
     /// `None`（键存在但值为 `None`）= 该字段取不到（视图没这个字段）；
     /// **键不存在** = 本轮之前没观测过 ⇒ 最小重放必须当作「已变化」推一次。
     /// 这条区分是判据 5（最小重放 ≡ 全量重放）成立的关键：首轮没有快照 ⇒ 全推。
     /// ⚠ 让路（`lock_for_render` 失败）时绝不写快照——写了就等于把「没推」固化成「已推」。
     pub(crate) field_stamp: HashMap<String, Option<String>>,
-    /// M25·B1 派生索引是否已与两张绑定表对齐。
+    ///  派生索引是否已与两张绑定表对齐。
     ///
     /// 默认 `false` ⇒ 新建视图 / 搬表之后都会在下一次最小重放前重建（自愈优先于省事）。
     pub(crate) attr_index_ready: bool,
@@ -385,13 +385,13 @@ pub struct ViewInfo {
     /// 与 `repeater_item_index`/`repeater_enclosing` 同步重建（不跨轮累加、无泄漏）；
     /// 供 `repeater_item_field` 按就近 rid 反查内层项字段（顶层另有 `repeater_state.items` 可回退）。
     pub repeater_items: HashMap<u64, Vec<std::sync::Arc<dyn crate::component::widget::list::ListItemData>>>,
-    /// M27·L1/L2 每个 Loader 的装载结论：`loader 组件 id → 已挂载/已失败的来源`。
+    ///  每个 Loader 的装载结论：`loader 组件 id → 已挂载/已失败的来源`。
     ///
     /// 记在视图上而不是记在 `Loader` 控件里，是因为控件实例会被每一次整树重建丢弃重造；
     /// 换源、幂等、失败不重复读盘三条判据都只比这一个来源串（见 `loader::LoaderSettled`）。
     /// 卸载即整条摘除 ⇒ 表大小恒等于「当前活跃 Loader 数」，不随装卸次数增长（判据 2）。
     pub loader_settled: HashMap<u64, crate::component::widget::loader::LoaderSettled>,
-    /// M27·L3 已投递读取、正在等 [`LoaderLoaded`](crate::event::event::UiMessage::LoaderLoaded)
+    ///  已投递读取、正在等 [`LoaderLoaded`](crate::event::event::UiMessage::LoaderLoaded)
     /// 回投的 Loader：`loader 组件 id → 当次发起装载的来源串`。
     ///
     /// 它是「仍在期待」的**唯一权威位**：回投到达时只比这一条（`id` 在不在、来源串对不对），
@@ -456,7 +456,7 @@ impl ViewInfo {
         self.bindings = bindings;
         self.options_bindings = options_bindings;
         self.attr_bindings = attr_bindings;
-        // M25·B1 失效点：绑定表整体换掉 ⇒ 派生索引与快照一律作废（下一次最小重放前重建）。
+        // 失效点：绑定表整体换掉 ⇒ 派生索引与快照一律作废（下一次最小重放前重建）。
         self.attr_index_ready = false;
         self
     }
@@ -464,12 +464,12 @@ impl ViewInfo {
     /// 设置布局属性绑定（builder 风格，紧接 [`with_view_data`] 调用）。
     pub fn with_layout_bindings(mut self, layout_bindings: HashMap<u64, Vec<(String, String)>>) -> Self {
         self.layout_bindings = layout_bindings;
-        // M25·B1 失效点：布局绑定的字段集也进了倒排索引（B3 的前置门要用），一并作废。
+        // 失效点：布局绑定的字段集也进了倒排索引（B3 的前置门要用），一并作废。
         self.attr_index_ready = false;
         self
     }
 
-    /// M25·B1 **失效点**：就地改写 `attr_bindings` / `layout_bindings` 后调用
+    ///  **失效点**：就地改写 `attr_bindings` / `layout_bindings` 后调用
     /// （整树重建的 `clear` + 就地重登记、`UpdateRegion` 的 `retain` 与局部重登记）。
     ///
     /// 只需翻一个布尔：真正的重建推迟到下一次最小重放的写锁窗口里做（[`Self::ensure_attr_index`]），
@@ -479,15 +479,15 @@ impl ViewInfo {
         self.attr_index_ready = false;
     }
 
-    /// M25·B1 **建表点**：把倒排索引与两张绑定表对齐（未失效时零成本返回）。
+    ///  **建表点**：把倒排索引与两张绑定表对齐（未失效时零成本返回）。
     ///
     /// 三个口径要点：
     /// 1. 字段集来自 `interp::bound_fields`，与求值出口 `eval_binding_expr` 同源 ⇒ 模板/表达式
-    ///    引用的**全部**字段都会登记（判据 3：漏登一个字段就是「改了字段画面不动」）；
+    /// 引用的**全部**字段都会登记（判据 3：漏登一个字段就是「改了字段画面不动」）；
     /// 2. `layout_bindings` 的字段也进索引，但标 [`BoundAttr::layout`] ⇒ 只参与「变了没有」的
-    ///    判定，不在 ① 里下发（布局属性必须走 ② 的重排通道）；
+    /// 判定，不在 ① 里下发（布局属性必须走 ② 的重排通道）；
     /// 3. 重建即清空 `field_stamp`：绑定集变了，旧快照不可复用——尤其「新增一条绑定」的情形，
-    ///    沿用旧快照会把这条新绑定判成「字段没变」而永不推送。
+    /// 沿用旧快照会把这条新绑定判成「字段没变」而永不推送。
     pub(crate) fn ensure_attr_index(&mut self) {
         if self.attr_index_ready {
             return;
@@ -611,7 +611,7 @@ impl Clone for ViewInfo {
             attr_bindings: self.attr_bindings.clone(),
             layout_bindings: self.layout_bindings.clone(),
             applied_layout: self.applied_layout.clone(),
-            // M25·B1 派生索引随两张绑定表一起克隆：克隆本身就是深拷贝（见 `ViewRegistry::clone`
+            // 派生索引随两张绑定表一起克隆：克隆本身就是深拷贝（见 `ViewRegistry::clone`
             // 的告警），且绑定表已被完整复制 ⇒ 索引与快照在副本里同样自洽，直接沿用 ready 标记。
             field_attrs: self.field_attrs.clone(),
             bound_scalar_fields: self.bound_scalar_fields.clone(),
@@ -781,7 +781,7 @@ static GLOBAL_SHORTCUT_ID_COUNTER: std::sync::atomic::AtomicU64 =
 /// 据此表在重建后回注，使 `register_global_shortcut` 注册的快捷键不随重建丢失。
 static GLOBAL_SHORTCUTS: Lazy<RwLock<Vec<(u64, String, String)>>> = Lazy::new(|| RwLock::new(Vec::new()));
 
-// M24·E3 回调体内「即时阻断本次冒泡」的运行期标志（线程局部，随 UI 派发线程走）。
+// 回调体内「即时阻断本次冒泡」的运行期标志（线程局部，随 UI 派发线程走）。
 //
 // `stop_current_propagation()` 置位、点击派发链在两次派发之间读取命中即跳过更外层祖先、开链前复位。
 // 只在串行兜底路径（回调就地跑完）能即时生效——并发回调路径下祖先事件先于回调体入队，本循环读不到，
@@ -832,7 +832,7 @@ impl View for ContentView {
 /// `parse_cache`（与截屏唯一命名同理）。
 static CONTENT_VIEWS: Lazy<RwLock<HashMap<String, String>>> = Lazy::new(|| RwLock::new(HashMap::new()));
 
-/// 「导航目标在两张登记表里都查无此名」的去重告警表（M91·H50，advice §50 建议 1）。
+/// 「导航目标在两张登记表里都查无此名」的去重告警表。
 ///
 /// 键只取 `ui_name`：同一名字反复导航只报一次。口径同 `locate::warn_floating_position_once`
 /// ——绝不把 `Component::id` 之类会翻新的量放进表，否则进程跑久了表无界增长、日志也会刷屏。
@@ -850,7 +850,7 @@ fn warn_unregistered_view_once(ui_name: &str) {
         .insert(ui_name.to_string());
     if need_warn {
         tracing::warn!(
-            "M91·H50: 导航目标「{ui_name}」既不在编译期视图工厂表、也不在运行期内容视图登记表里，\
+            "导航目标「{ui_name}」既不在编译期视图工厂表、也不在运行期内容视图登记表里，\
              navigate_to_view 按「什么都不做」返回 None（界面不会有任何变化）。\
              最常见成因是该视图结构体只写了 `#[view]` 而漏写 `#[view_impl]` —— \
              `ui_name → 工厂` 的登记项由 `#[view_impl]` 生成；其次才是名字拼写与 `#[view(ui)]` 文件名不符。"
@@ -858,7 +858,7 @@ fn warn_unregistered_view_once(ui_name: &str) {
     }
 }
 
-/// 模态入口（`open_modal_view` / `open_modal_view_from`）的未登记点名告警（advice §50 建议 3）。
+/// 模态入口（`open_modal_view` / `open_modal_view_from`）的未登记点名告警。
 ///
 /// 与 [`warn_unregistered_view_once`] **共用** `UNREGISTERED_VIEW_WARNED` 去重表（同一个 `ui_name`
 /// 进程内只报一次），但文案针对「开模态窗」这一发起点：此处早退还额外避免了 `modal::request_open`
@@ -870,7 +870,7 @@ pub(crate) fn warn_unregistered_open_modal(ui_name: &str) {
         .insert(format!("modal\u{1}{ui_name}"));
     if need_warn {
         tracing::warn!(
-            "M95·H64: open_modal_view 目标「{ui_name}」既不在编译期视图工厂表、也不在运行期内容视图登记表里，\
+            "open_modal_view 目标「{ui_name}」既不在编译期视图工厂表、也不在运行期内容视图登记表里，\
              已在入口处同步早退（不登记模态归属、不投递导航，父窗不会被悬挂挡死）。\
              最常见成因是该视图结构体只写了 `#[view]` 而漏写 `#[view_impl]`（工厂登记项由 `#[view_impl]` 生成）；\
              其次才是名字拼写与 `#[view(ui)]` 文件名不符。"
@@ -878,7 +878,7 @@ pub(crate) fn warn_unregistered_open_modal(ui_name: &str) {
     }
 }
 
-/// M33·K3：把 Action 定义 / 引用属性折成文本字符串——兼容引号串（`String`）与裸标识符
+/// 把 Action 定义 / 引用属性折成文本字符串——兼容引号串（`String`）与裸标识符
 /// （`Interpolation`）、反引号模板（`Template`）、表达式（`Expression`）四种形态；数字/布尔等
 /// 非文本形态返回 `None`（Action 的 `id`/`text`/`shortcut`/`on-trigger` 恒为文本）。
 fn attr_text(map: &HashMap<String, AttrValue>, key: &str) -> Option<String> {
@@ -922,7 +922,7 @@ impl WidgetFactory {
     /// 该 `ui_name` 能否建出视图（编译期工厂表 ∪ 运行期内容视图表）。
     ///
     /// 与 [`Self::create_view`] 的区别只在**不构造**对象：给导航链路一个可点名的前置判定
-    /// （M91·H50，advice §50 建议 1）。判定顺序必须与 `create_view` 逐字一致，否则「查得到却建不出」
+    /// 判定顺序必须与 `create_view` 逐字一致，否则「查得到却建不出」
     /// 会让告警把合法导航也判成漏登记。
     pub(crate) fn is_view_registered(ui_name: &str) -> bool {
         if VIEW_FACTORY_REGISTRY.read().unwrap().contains_key(ui_name) {
@@ -965,10 +965,10 @@ impl WidgetFactory {
     ///
     /// 返回即释放 `VIEW_REGISTRY` 读锁——锁序铁律要求不得持全局锁跨 `.await` 再去锁 `view_ref`。
     /// 只取路由两项，绝不 `clone()` 注册表或 `ViewInfo`，故每个事件的固定成本与全 app 组件数无关。
-    /// advice §48（H65）：`callback_route` 的**纯解析**内核——按优先级择一 handler 名，不碰任何注册表/锁。
+    /// `callback_route` 的**纯解析**内核——按优先级择一 handler 名，不碰任何注册表/锁。
     ///
     /// 优先级：① `child`（行模板子件专用 handler，压过路由表）→ ② `routed`（`(widget_id,event_type)` 命中）
-    /// → ③ `value_handler`（`event.value` 兜底）。三者皆无 ⇒ `None`。抽成自由纯函数便于无头单测钉住这三档次序
+    /// ③ `value_handler`（`event.value` 兜底）。三者皆无 ⇒ `None`。抽成自由纯函数便于无头单测钉住这三档次序
     /// （core lib 无头不能构造真实 `ViewRef`/`VIEW_REGISTRY`）。
     fn resolve_handler_name(
         child: Option<String>,
@@ -1030,7 +1030,7 @@ impl WidgetFactory {
     /// 返回值：`Some(..)` = 平台未注入 TaskOps 槽（core 单测 / headless），调度器不接管，本方法
     /// 就地串行执行完毕，语义与改造前逐字一致。
     pub(crate) async fn dispatch_event_status(view_id: ViewId, mut event: Event) -> DispatchOutcome {
-        // advice §59 ④：派发入口统一回填「宿主视图 id」，回调因此能拿到精确寻址坐标
+        // 派发入口统一回填「宿主视图 id」，回调因此能拿到精确寻址坐标
         // （`with_*_by_id_in_view`）。此处是**唯一**回填点：上方十几个调用点、
         // `trigger_event`、DSL 注入、后台回投全部经由它进入回调。已显式指定
         // （`with_view_id`，如后台任务回投原视图）则不覆盖。
@@ -1044,7 +1044,7 @@ impl WidgetFactory {
             handler: handler_name,
             view_ref,
             event,
-            // 普通事件派发不带「显式跳过回灌」的结论：该维度只由 M23·G8-B 的后台任务回投
+            // 普通事件派发不带「显式跳过回灌」的结论：该维度只由 -B 的后台任务回投
             // （`app::background_task::dispatch`）设置，判据见 PendingCallback 字段文档。
             skip_data_sync: false,
         };
@@ -1061,7 +1061,7 @@ impl WidgetFactory {
         Self::dispatch_event(view_id, Event::new(event_type, widget_id)).await
     }
 
-    /// **按 handler 名直投**一次回调（M67·H27，advice §31 建议 3 的结果回抛通道）。
+    /// **按 handler 名直投**一次回调（结果回抛通道）。
     ///
     /// 与 [`Self::dispatch_event`] 的唯一差别在**寻址**：后者查 `(widget_id, event_type)` 路由表，
     /// 本方法直接给定名字。为什么需要它：路由表会在视图整体重建（resize / 热重载）时被
@@ -1073,7 +1073,7 @@ impl WidgetFactory {
     /// 返回 `false` 仅表示**视图不存在**（已销毁）；视图存在但未实现该名字仍返 `true`
     /// （与 `dispatch_event` 的「已受理」语义同口径，末端由 `warn_unhandled_callback` 点名）。
     pub(crate) async fn dispatch_named_callback(view_id: ViewId, handler_name: &str, mut event: Event) -> bool {
-        // advice §59 ④：与 [`Self::dispatch_event_status`] 同一口径——按名直投同样要带上
+        // 与 [`Self::dispatch_event_status`] 同一口径——按名直投同样要带上
         // 宿主视图 id，否则回调里的「视图内精确寻址」在这一路上会退化成全局首个命中。
         if event.view_id.is_none() {
             event.view_id = Some(view_id);
@@ -1093,7 +1093,7 @@ impl WidgetFactory {
         true
     }
 
-    /// M62·H22（advice §29-1）进程内注入出口的**寻址**一半：把 `.ui` 里的字符串 `id:` 换成
+    /// 进程内注入出口的**寻址**一半：把 `.ui` 里的字符串 `id:` 换成
     /// 派发所需的数值 widget id（转发 [`WidgetRegistry::resolve_dsl_widget_id`]）。
     ///
     /// 只查**该视图**的注册表：多视图 Include 同一 `.ui`（或导航残留旧视图）时，全局遍历会
@@ -1103,7 +1103,7 @@ impl WidgetFactory {
         registry.lock().unwrap().resolve_dsl_widget_id(dsl_id)
     }
 
-    /// M62·H22（advice §29-1）进程内注入出口的**派发**一半：按 DSL `id:` 直接跑一次已注册的
+    /// 进程内注入出口的**派发**一半：按 DSL `id:` 直接跑一次已注册的
     /// 事件回调，**完全不碰系统输入队列**。
     ///
     /// 立项理由见 `documents/ui_automation.md`：向窗口 `PostMessage` 合成鼠标消息不会进本框架的
@@ -1130,14 +1130,14 @@ impl WidgetFactory {
     /// `app::callback_pump` 起的并发任务体调用（拆成两步正是为了让调度器只负责排队、
     /// 执行细节仍留在这里）。路由段绝不能跨 await 持全局锁，见 [`Self::callback_route`]。
     ///
-    /// M25·A0：返回值由 `bool` 改为 [`CallbackRound`] 分段读数，`perf|callback` 那一行改由
+    /// 返回值由 `bool` 改为 [`CallbackRound`] 分段读数，`perf|callback` 那一行改由
     /// `callback_pump::run_round` 统一输出——本方法只能量到 ①②，③ `sync_view_data` 在
     /// 调用方手里，留在此处打印就永远缺最后一栏。
     pub(crate) async fn invoke_callback(view_id: ViewId, view_ref: ViewRef, handler_name: &str, event: &Event) -> CallbackRound {
-        // M23·G8-A 处置分级的**执行点**（L3）：必须问在入口而不是跑完再问——限流丢的是
+        // -A 处置分级的**执行点**（L3）：必须问在入口而不是跑完再问——限流丢的是
         // 「新到达」的事件，等回调跑完再判断，那一帧的成本已经付掉了，等于没限流。
         // 判据与记账侧共用同一张表（见 `perf::check_admission`），故无第二份状态需要同步。
-        // 档位在此算一次、两处共用：入口的丢弃判定与尾部的 advice/升级。
+        // 档位在此算一次、两处共用：入口的丢弃判定与尾部的诊断建议/升级。
         let cb_high_freq = crate::app::callback_pump::is_high_frequency(event.event_type);
         if let crate::common::perf::CallbackAdmission::Throttled { first } =
             crate::common::perf::check_admission(handler_name, view_id, cb_high_freq)
@@ -1163,7 +1163,7 @@ impl WidgetFactory {
         }
         // CPU 时间起点：与 cb 墙钟相除即「在等（墙钟高/CPU 低）vs 在烧（两者同高）」的分类判据，
         // 是本改造各项验收的依据（详见 common::perf 模块头）。门关时 `cpu_start()` 返回 None。
-        // M25·A0：收尾三段不再共用一个 `perf_on` 布尔——每段用 [`crate::common::perf::now_opt`]
+        // 收尾三段不再共用一个 `perf_on` 布尔——每段用 [`crate::common::perf::now_opt`]
         // 自门控（门关连时钟都不触碰），③ 的那一段在 `callback_pump::run_round` 里。
         let c0 = crate::common::perf::cpu_start();
         // ⚠ 墙钟取样**不进门内**（与上一行刻意不同）：慢回调护栏必须在默认日志里看得见——
@@ -1181,7 +1181,7 @@ impl WidgetFactory {
             // 归类：回调本体 → 必须 `lock().await`（借用检查：`&mut Box<dyn View>` 只能来自 guard）。
             // 「持锁跨 await」正是 D3 要求渲染侧改 try_lock 的原因；同视图不重叠由 D4 的 FIFO 保证，
             // 故此处不会再与自己的视图并发。
-            // M71·H31 建议 1：把「等这把锁」与「跑回调体」拆成两个读数——这是本框架里唯一
+            // 把「等这把锁」与「跑回调体」拆成两个读数——这是本框架里唯一
             // 能区分两者的位置。「回调卡死而画面照常」的第一候选病因就是这把 `view_ref` 锁
             // （上一轮忘了释放 / 跨视图锁环），而只量「回调总长」根分不清「在等」还是「在烧」。
             // 阈值与 [`crate::app::callback_pump`] 的停摆自检共用
@@ -1200,18 +1200,18 @@ impl WidgetFactory {
                     &format!("view={view_id};handler={handler_name}"),
                 );
             }
-            // M63·H23（advice §30）：**三级回落**定位「这个名字到底由谁实现」。
+            // **三级回落**定位「这个名字到底由谁实现」。
             // 1. 宿主自己认领（`#[view_impl]` 宏据 `#[callback]` 方法名生成的 `matches!`）⇒ 走宿主成员方法；
             // 2. 宿主没认领但进程级共享表里有同名实现 ⇒ 把宿主视图本身交给共享实现跑（`Include` 片段
-            //    因此能自带逻辑，宿主不必逐页抄转发壳）；advice 建议 4 的「宿主同名方法优先」由此保证；
-            // 3. 两者都没有 ⇒ 仍按原路进宏的 `_ =>` 兜底臂（**不改** M23·G8-A 的 perf 计数与 debug），
-            //    只额外补一次去重 `warn!`（建议 3 的派发侧对应项）。
+            //    因此能自带逻辑，宿主不必逐页抄转发壳）；「宿主同名方法优先」由此保证；
+            // 3. 两者都没有 ⇒ 仍按原路进宏的 `_ =>` 兜底臂（**不改** -A 的 perf 计数与 debug），
+            // 只额外补一次去重 `warn!`（派发侧对应项）。
             //
             // ⚠ 为何**不**在 [`DispatchOutcome::Miss`]（路由表里根本查不到这个 `(widget_id, event_type)`）
             // 告警：`dispatch_event` 返回 `false` 的语义是「该件未注册此事件回调」，调用方据此
             // **继续向上冒泡**（子件没绑 click 就交给父容器）——那是正常语义，在此 warn 会被
             // hover / move 一类每帧都来的事件刷屏。本节告警只盖住真正的静默失效形态：
-            // **路由命中了名字、末端却没人实现**（正是 advice §30 描述的「按钮按下去毫无反应」）。
+            // **路由命中了名字、末端却没人实现**（正是  描述的「按钮按下去毫无反应」）。
             let body: CallbackBody<'_> = if view.handles_callback(handler_name) {
                 Box::pin(view.handle_callback(handler_name, event))
             } else if let Some(shared) =
@@ -1238,7 +1238,7 @@ impl WidgetFactory {
         let cb_cpu_extra = crate::common::perf::cpu_ratio_extra(c0, cb_wall_us);
         // 慢回调护栏（warn 级、不受门控）：墙钟超阈且回调体一次都没让出 = 全程占着 UI 线程在烧，
         // 默认日志里必须点名。判据为何不是「CPU 占比 > 50%」见 perf::callback_slow 的文档。
-        // 第三个入参 `high_freq` 决定 advice 措辞与「能不能进 L3 处置」，判据与收尾回灌表同源
+        // 第三个入参 `high_freq` 决定诊断建议措辞与「能不能进 L3 处置」，判据与收尾回灌表同源
         // （`callback_pump::is_high_frequency`），不在这里另立一张会漂移的表。
         crate::common::perf::callback_slow(
             handler_name,
@@ -1251,19 +1251,19 @@ impl WidgetFactory {
         // 回调可能修改了模型字段：回调结束后把 {{}} 绑定属性的最新值推送回组件
         // （model→widget 方向），使 Badge.value 等绑定属性随计数等状态动态更新；
         // set_widget_attr 支持穿透 ScrollView 内部组件，视图未重建时也能生效
-        // M25·A0：①② 分段计时 + 下发计数，读数交给 `run_round` 与 ③ 合并成一行
-        // M25·B2：① 由全量重放换为**字段级最小重放**（回调收尾是每帧都跑的热路径）；
+        // ①② 分段计时 + 下发计数，读数交给 `run_round` 与 ③ 合并成一行
+        // ① 由全量重放换为**字段级最小重放**（回调收尾是每帧都跑的热路径）；
         // 全量入口 `apply_attr_bindings` 保留，仍供 UpdateRegion / SyncViewData / 对照测试使用。
-        // M25·V1：两档的分派收在 `apply_callback_replay` 里，`strict` 由 `HYGUI_REPLAY_STRICT`
+        // 两档的分派收在 `apply_callback_replay` 里，`strict` 由 `HYGUI_REPLAY_STRICT`
         // 决定（同一个 exe 里交叉跑 before/after，消除跨进程与机器热度差异；也是 B2/B3 的
         // 运行期回退路径）。门关时两档的计时都是 0，不多付一次时钟读。
         let (replay, attr_us, layout_us) = {
-            // M71·H31：收尾 ①② 单独一个阶段——它不取 `view_ref` 锁（走 `lock_for_render` 让路版），
+            // 收尾 ①② 单独一个阶段——它不取 `view_ref` 锁（走 `lock_for_render` 让路版），
             // 因此卡在 `in-replay` 与卡在 `in-callback` 是两个完全不同的嫌疑人。
             crate::app::callback_pump::note_phase(view_id, crate::app::callback_pump::Phase::InReplay);
             WidgetFactory::apply_callback_replay(view_id, crate::common::perf::replay_strict()).await
         };
-        // M26·V1-V5：回调可能改了模型字段 ⇒ 重评各宿主视觉状态、按跃变把覆盖块下发到宿主自身。
+        // -V5：回调可能改了模型字段 ⇒ 重评各宿主视觉状态、按跃变把覆盖块下发到宿主自身。
         // 高频判据复用本轮已算的 `cb_high_freq`（唯一高频表）：高频轮内状态过渡与隐式动画
         // 一律落立即赋值、零补间（此门由 `reconcile_states` 内部读 `in_high_freq_round` 执行）。
         {
@@ -1316,7 +1316,7 @@ impl WidgetFactory {
         registry.get(view_id).and_then(|v| v.get_view_ref())
     }
 
-    /// 按 `ui_name` 反查**当前存活**视图的 id（M94·H58，advice §52）。
+    /// 按 `ui_name` 反查**当前存活**视图的 id。
     ///
     /// 存在理由：跨视图写模型要拿目标视图的 `ViewRef`，而 `view_id` 是注册表复用的 `u64`——
     /// 业务把它缓存着隔一轮导航再用就可能指向另一个页面。`ui_name_map` 是**单值**映射
@@ -1337,7 +1337,7 @@ impl WidgetFactory {
         Self::get_widget_registry_sync(view_id)
     }
 
-    // ==================== M24·E3 冒泡阻断（代码通道·按件预设，折叠进注册表配置） ====================
+    // ====================  冒泡阻断（代码通道·按件预设，折叠进注册表配置） ====================
 
     /// 运行期给某视图的某组件登记「冒泡阻断」范围（等价 DSL `stop-propagation` 的动态版，可反复覆盖）。
     ///
@@ -1361,7 +1361,7 @@ impl WidgetFactory {
         }
     }
 
-    // ==================== M24·E3 冒泡阻断（回调体内即时阻断，运行期标志） ====================
+    // ====================  冒泡阻断（回调体内即时阻断，运行期标志） ====================
 
     /// 置位「当前正在派发的这条事件不再向父链上抛」。供 `#[callback]` 处理体内按条件调用
     /// （handler 形参为 `&Event` 不可变，故不能直接改 event 字段，改走本进程级即时标志）。
@@ -1441,7 +1441,7 @@ impl WidgetFactory {
     /// 分类铁律（Phase 2 逐处注释即据此）：
     /// - **渲染 / 只读取值路径**（属性绑定重放、布局绑定解析、模型数据回推、画布读取）走本函数；
     /// - **生命周期 / 结果不可丢路径**（`on_create` / `on_destroy` / `on_leave`、视图注册、导航、
-    ///   模型重排）继续 `lock().await`——它们没有「下一帧自动补做」，跳过即永久丢状态。
+    /// 模型重排）继续 `lock().await`——它们没有「下一帧自动补做」，跳过即永久丢状态。
     ///
     /// `try_lock` 本就不阻塞，故写成同步函数，同步/异步上下文皆可复用。
     fn lock_for_render<'a>(view_id: ViewId, view_ref: &'a ViewRef) -> Option<AsyncMutexGuard<'a, Box<dyn View>>> {
@@ -1454,11 +1454,11 @@ impl WidgetFactory {
         }
     }
 
-    /// 整树重建「回注」阶段的视图锁尝试（M80·H1）：拿不到就返回 `None`，由调用方**登记延后**。
+    /// 整树重建「回注」阶段的视图锁尝试：拿不到就返回 `None`，由调用方**登记延后**。
     ///
     /// 与 [`Self::lock_for_render`] 的区别在语义而不是实现：渲染跳一帧可以由「下一帧」补回来，
     /// 回注**没有下一帧**——回调任务在整轮内跨 await 持着 `view_ref`，resize / 热重载撞上它就会
-    /// 「新树 options 恒 0、`{{}}` 属性停回初值」，且此后没有任何路径再同步一次（advice §38 第 4 项）。
+    /// 「新树 options 恒 0、`{{}}` 属性停回初值」，且此后没有任何路径再同步一次（ 第 4 项）。
     ///
     /// 为什么不复用 `lock_for_render`：那里的 `render_skip` 计数口径是「跳了一帧」，把回注失败
     /// 混进去会让 V1/V2 的跳帧读数失真（同一个视图会被记成既跳帧又丢注）。
@@ -2014,7 +2014,7 @@ impl WidgetFactory {
                 return true;
             }
         }
-        // M65·H25（advice §32-2）：以前这里直接 `false` 返回、**完全静默**，业务只能自己猜
+        // 以前这里直接 `false` 返回、**完全静默**，业务只能自己猜
         // 「是 id 写错了，还是那个件根本不在寻址通道里」。
         Self::warn_id_miss::<T>("任一视图", id);
         false
@@ -2037,7 +2037,7 @@ impl WidgetFactory {
         false
     }
 
-    /// M45·H5（advice §9-1）**只读**版按 DSL id 取组件并求值：不标脏、不改状态。
+    /// **只读**版按 DSL id 取组件并求值：不标脏、不改状态。
     /// 与 [`Self::with_widget_by_id`] 的分工：那条「改控件」（命中即标脏），本条「查几何/状态」。
     /// 逐视图注册表询问，首个命中即返回（与命令式入口同一寻址口径）。
     pub(crate) fn peek_widget_by_id<T, R, F>(id: &str, f: F) -> Option<R>
@@ -2055,10 +2055,10 @@ impl WidgetFactory {
         None
     }
 
-    /// M65·H25（advice §32-2）：按 DSL `id:` 寻址**全部视图都没命中**时的一次告警。
+    /// 按 DSL `id:` 寻址**全部视图都没命中**时的一次告警。
     ///
     /// 为何需要：`with_widget_by_id*` / `peek_widget_by_id` 返回的是 `bool`/`Option`，落空时
-    /// 过去不留下任何痕迹 ⇒ 表现为「测试全绿、真机上那个控件就是不刷新」（advice §32 的病例：
+    /// 过去不留下任何痕迹 ⇒ 表现为「测试全绿、真机上那个控件就是不刷新」（的病例：
     /// 常驻层里被 Badge 包住的 `Label(user_label)` 永远显示静态文案）。本告警把两种可修正的成因
     /// 直接告知调用方：① `id:` 拼写不符；② 该件是宿主内部子件，而宿主未实现 `inner_dsl_entries`。
     ///
@@ -2085,11 +2085,11 @@ impl WidgetFactory {
         );
     }
 
-    /// M63·H23（advice §30-3）：路由**已命中 handler 名**、但既没有宿主同名 `#[callback]` 方法
+    /// 路由**已命中 handler 名**、但既没有宿主同名 `#[callback]` 方法
     /// 也没有共享实现时的一次告警。
     ///
     /// 立项形态很典型：测试全绿、日志一片空白、真机上「按钮按下去毫无反应」。过去只有
-    /// `tracing::debug!` 一行（M23·G8-A 只补了门控计数，没改默认可见性），而 `Include` 片段
+    /// `tracing::debug!` 一行（-A 只补了门控计数，没改默认可见性），而 `Include` 片段
     /// 内联后这个静默面会成倍放大（片段名进了宿主路由表、宿主却没抄那份转发壳）。
     ///
     /// 去重按 `(view_id, handler 名)`：一个没人实现的按钮可以被反复点，每次一条会刷屏。
@@ -2116,15 +2116,14 @@ impl WidgetFactory {
             "回调无人处理：view={view_id} widget={} event={:?} 的路由指向 handler `{handler_name}`，\
              但该视图既没有同名 `#[callback]` 方法、共享回调表里也未登记它 ⇒ 本次交互不会做任何事。\
              现场读数：该视图已登记路由 {route_len} 条、共享回调表 {} 条。二选一：给宿主补上同名\
-             `#[callback]` 方法，或登记一次共享实现（`global_api::register_global_callback_fn`，\
-             M63·H23／advice §30）。",
+             `#[callback]` 方法，或登记一次共享实现（`global_api::register_global_callback_fn`）。",
             event.widget_id,
             event.event_type,
             crate::event::callback::global_callback_count()
         );
     }
 
-    /// M45·H5（advice §9-1）按 DSL id 只读查询表格某单元格的**屏幕矩形**。
+    /// 按 DSL id 只读查询表格某单元格的**屏幕矩形**。
     /// `None` = 未找到该 id 的表格，或该格当前不可见（越界 / 属折叠组）——
     /// 几何口径见 [`Table::cell_rect`](crate::component::widget::table::Table::cell_rect)。
     pub(crate) fn table_cell_rect(id: &str, row: usize, col: usize) -> Option<crate::component::widget::table::TableCellRect> {
@@ -2132,7 +2131,7 @@ impl WidgetFactory {
             .flatten()
     }
 
-    /// M45·H5（advice §9-1）按 DSL id 只读取出表格**拉伸后实际生效的各列宽**（非 DSL 字面值）。
+    /// 按 DSL id 只读取出表格**拉伸后实际生效的各列宽**（非 DSL 字面值）。
     /// `None` = 未找到该 id 的表格（空表为 `Some(vec![])`，与「找不到」可区分）。
     pub(crate) fn table_column_widths(id: &str) -> Option<Vec<f32>> {
         Self::peek_widget_by_id::<crate::component::widget::table::Table, _, _>(id, |t| t.column_widths())
@@ -2267,11 +2266,11 @@ impl WidgetFactory {
     /// 命中后自动标脏重绘。供 View 在 `on_create` / 回调中动态编辑菜单。
     /// ```ignore
     /// WidgetFactory::with_menu_bar_by_id("main_menu", |mb| {
-    ///     use huiyu_gui_core::component::widget::menu_bar::MenuItem;
-    ///     if let Some(top) = mb.menus_mut().iter_mut().find(|m| m.label == "文件") {
-    ///         let sub = top.submenu.get_or_insert_with(Vec::new);
-    ///         sub.push(MenuItem::new("另存为").with_click_handler("on_menu_save_as"));
-    ///     }
+    /// use huiyu_gui_core::component::widget::menu_bar::MenuItem;
+    /// if let Some(top) = mb.menus_mut().iter_mut().find(|m| m.label == "文件") {
+    /// let sub = top.submenu.get_or_insert_with(Vec::new);
+    /// sub.push(MenuItem::new("另存为").with_click_handler("on_menu_save_as"));
+    /// }
     /// });
     /// ```
     pub(crate) fn with_menu_bar_by_id<F>(id: &str, mut f: F) -> bool
@@ -2303,15 +2302,15 @@ impl WidgetFactory {
         false
     }
 
-    /// M8·F4：按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（命令式增删实体/改属性）。
+    /// 按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（命令式增删实体/改属性）。
     /// 命中后自动标脏宿主 widget，下帧 present 重新收集视口合成。仅 `3d` feature 下存在。
     /// ```ignore
     /// WidgetFactory::with_scene3d_by_id("main_scene", |s| {
-    ///     use huiyu_gui_core::component::widget::scene3d::EntityDesc;
-    ///     let mut e = EntityDesc::default();
-    ///     e.name = "new".to_string();
-    ///     e.position = [2.0, 0.0, 0.0];
-    ///     s.add_entity(e);
+    /// use huiyu_gui_core::component::widget::scene3d::EntityDesc;
+    /// let mut e = EntityDesc::default();
+    /// e.name = "new".to_string();
+    /// e.position = [2.0, 0.0, 0.0];
+    /// s.add_entity(e);
     /// });
     /// ```
     #[cfg(feature = "3d")]
@@ -2584,7 +2583,7 @@ impl WidgetFactory {
     /// `resumed`/建窗回调全部走后者。首轮折叠的那棵树随孤儿视图一起被扔掉，次轮不做折叠 ⇒
     /// DSL 里的 `if/else-if/else`、`StackLayout current`、`Action`、`VisualState` 原样残留：
     /// 条件链不折叠成 `hidden` ⇒ 不入 `layout_bindings` ⇒ `apply_layout_bindings` 早退 ⇒
-    /// `is_hidden_component` 判不出 ⇒ **互斥分支全显**（M39 演示页五分区真机首轮的读数即此）。
+    /// `is_hidden_component` 判不出 ⇒ **互斥分支全显**（演示页五分区真机首轮的读数即此）。
     /// 单测侧各自显式调用这些 pass，所以「源码里有修复、测试全绿、真机仍复现」能长期共存。
     ///
     /// 重复注册同一棵已折叠过的树是安全的：各 pass 只认指令属性 / 结构 tag 本身，折叠后它们已被
@@ -2605,12 +2604,12 @@ impl WidgetFactory {
         // 无需重复跑本 pass（它们克隆的已是折叠后的树）。
         Self::transform_conditional_branches(components);
 
-        // M29·G4 叠放容器折叠（紧随条件分支之后）：把每个 `StackLayout` 的非当前页折叠成 `hidden`。
+        // 叠放容器折叠（紧随条件分支之后）：把每个 `StackLayout` 的非当前页折叠成 `hidden`。
         // 与条件分支同理，折叠只需在此跑一遍——此后不再含 `current`，`hidden` 走同一反应式通道。
         // 顺序无关：条件分支折叠作用在同层兄弟、本折叠只下钻 StackLayout 子件。
         Self::fold_stack_layouts(components);
 
-        // M33·K3 声明式 Action：① 从树中**摘除** `Action` 结构节点、② 逐个登记进进程级 action 注册表
+        // 声明式 Action：① 从树中**摘除** `Action` 结构节点、② 逐个登记进进程级 action 注册表
         // 并对带快捷键者复用既有 `register_global_shortcut` 装配 combo→handler、③ 把 `action:` 引用
         // 就地折叠成 Button/MenuItem/ToolButton 的 @click/text/shortcut。使 Action 节点不建件、
         // 不进焦点链 / 无障碍树，且折叠后的属性被宿主 create_widget 正常消费。
@@ -2631,7 +2630,7 @@ impl WidgetFactory {
             Self::apply_action_bindings(components);
         }
 
-        // M26 状态机与隐式动画：从树中**与 layout_results 锁步同步摘除**三类结构标签
+        // 状态机与隐式动画：从树中**与 layout_results 锁步同步摘除**三类结构标签
         // （`VisualState`/`VisualStateTransition`/`ImplicitAnimation`），解析成按宿主 id 分组的声明。
         // 摘除后这些非可视节点不建件、不进焦点链/无障碍树，且 components 与 layout_results 仍逐位对齐
         // （见 [`Self::collect_state_declarations`] 头注）。摘除后的树不再含结构标签，故 resize/热重载
@@ -2658,9 +2657,9 @@ impl WidgetFactory {
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
             Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
             reg.set_reverse_bindings(reverse_bindings);
-            // M33·K1：写入焦点链源树快照（折叠后的 `components`），供 registry 现算 Tab 焦点链。
+            // 写入焦点链源树快照（折叠后的 `components`），供 registry 现算 Tab 焦点链。
             reg.set_focus_source(&components);
-            // M26：登记状态机/隐式动画声明（按宿主 widget id 分组）——这些字段不随 `clear()` 清空，
+            // 登记状态机/隐式动画声明（按宿主 widget id 分组）——这些字段不随 `clear()` 清空，
             // 令 resize/热重载整树重建后声明仍在、运行期 `reconcile_states` / 隐式动画拦截照常命中。
             reg.set_state_declarations(collected_states);
         }
@@ -2698,7 +2697,7 @@ impl WidgetFactory {
         view_id
     }
 
-    /// M15·B2 把框架自动完成的同源行重排回写 View 绑定模型（保持模型为权威数据源）。
+    ///  把框架自动完成的同源行重排回写 View 绑定模型（保持模型为权威数据源）。
     ///
     /// `widget_id` 为已完成内部重排的组件（List/Table/Tree）。行数据模型的绑定记在
     /// `options_bindings`（`data: {{field}}`），普通 `{{}}` 属性绑定记在 `reverse_bindings`，
@@ -2729,7 +2728,7 @@ impl WidgetFactory {
                 return false;
             };
             // 组件类型在放锁前定好（决定回写后刷哪张数据缓存），不持 std Mutex 跨 await。
-            // M15·C0：改用 `get_any`——内层（ScrollView/Tab 内容里）的 List/Tree/Table 不在顶层 map，
+            // 改用 `get_any`——内层（ScrollView/Tab 内容里）的 List/Tree/Table 不在顶层 map，
             // 若只查 `get`，同源重排的模型回写会在这里静默 `return false`（组件已换新序、模型仍旧序）。
             let (is_list, is_tree, is_table) = match view_info.widget_registry.lock().ok()
                 .and_then(|reg| reg.get_any(widget_id).map(|(ptr, _)| ptr))
@@ -2798,13 +2797,13 @@ impl WidgetFactory {
     /// 同时重建相应的数据缓存。供两处复用：
     /// 1) 初次注册视图时 `on_create` 之后（register_view_with_box）；
     /// 2) `update_region` 局部重建子树之后——片段内的数据绑定组件（不在主注册表、
-    ///    或刚在插槽 ScrollView 内部缓存中重建）需要重新收到模型数据。
+    /// 或刚在插槽 ScrollView 内部缓存中重建）需要重新收到模型数据。
     /// registry 的 set_* 方法已支持穿透 ScrollView/TabControl 内部缓存查找目标组件。
     pub async fn sync_view_data(view_id: ViewId) {
         Self::sync_view_data_inner(view_id, None).await;
     }
 
-    /// M25·B4 **按脏集过滤的回灌入口**：只把 `dirty` 列出的字段推给组件。
+    ///  **按脏集过滤的回灌入口**：只把 `dirty` 列出的字段推给组件。
     ///
     /// 存在的理由（Roadmap B4 的否决结论）：集合类绑定（`data:` / `options` 的行 Vec）**不做自动
     /// diff**——逐元素比较与被它替代的「整表 clone + 重建缓存」同量级，属于「为省成本引入更高成本」，
@@ -2812,7 +2811,7 @@ impl WidgetFactory {
     /// 空 `dirty` ⇒ 整轮直接返回（三档里的「低频 + 空脏集」）。
     ///
     /// ⚠ 该入口只在视图**参与**脏集协议时被调用（判据见 [`View::dirty_fields`] 的三态说明）；
-    /// 不参与时框架一律走 [`Self::sync_view_data`] 全量，存量页面零行为变化。M42 把宏视图改为
+    /// 不参与时框架一律走 [`Self::sync_view_data`] 全量，存量页面零行为变化。 把宏视图改为
     /// **惰性 opt-in**（从未 `mark_dirty` 过集合字段 ⇒ `None`）后，这条「零行为变化」才对全部
     /// 宏视图重新成立——此前只要视图没手写脏字段登记，低频收尾就在本方法入口处整轮跳过。
     ///
@@ -2824,14 +2823,14 @@ impl WidgetFactory {
         Self::sync_view_data_inner(view_id, Some(dirty)).await;
     }
 
-    /// 读取该视图当前的脏字段集（M25·B4 收尾分档的前置查询）。
+    /// 读取该视图当前的脏字段集（收尾分档的前置查询）。
     ///
     /// 返回 `None` = **「未知」**：该视图未参与脏集协议（默认实现，**或宏视图尚未惰性 opt-in**，
-    /// 见 M42 与 [`View::dirty_fields`]）/ 尚未挂 `view_ref` / 视图锁被回调持有（让路）。
+    /// 见  与 [`View::dirty_fields`]）/ 尚未挂 `view_ref` / 视图锁被回调持有（让路）。
     /// 三种情况调用方都必须退回**全量**回灌——把「读不到」当成「没有脏字段」就是静默丢数据。
     /// 全程同步 `try_lock`，故可在 `run_round` 里安全调用。
     ///
-    /// M88·H44（advice §44）：读数并入**集合指纹 diff**（`View::collection_diff`）——业务改完
+    /// 读数并入**集合指纹 diff**（`View::collection_diff`）——业务改完
     /// `Vec` 绑定字段不再必须手打 `mark_dirty`，框架按 `(len, 首行键)` 指纹自动补脏。并档规则
     /// 收在 [`callback_pump::merge_collection_diff`]（可单测的纯函数）：手动参与 ⇒ 并集；
     /// 未参与且指纹无变 ⇒ 维持「未知 ⇒ 全量」；未参与但有变 ⇒ 只信 `Some(auto)` 当且仅当
@@ -2866,7 +2865,7 @@ impl WidgetFactory {
         crate::app::callback_pump::merge_collection_diff(manual, auto, unknown_bound)
     }
 
-    /// 回灌内核。`only = Some(fields)` ⇒ 只处理名单内的绑定字段（M25·B4）；`None` ⇒ 全量。
+    /// 回灌内核。`only = Some(fields)` ⇒ 只处理名单内的绑定字段；`None` ⇒ 全量。
     /// 两种模式在**做完**之后都会 `clear_dirty`（让路早退则不清，见 [`View::clear_dirty`] 口径）。
     ///
     /// [`View::clear_dirty`]: crate::ui::view::View::clear_dirty
@@ -2902,7 +2901,7 @@ impl WidgetFactory {
             let Some(mut v) = Self::lock_for_render(view_id, &vr) else { return; };
 
             for (field_name, widget_id) in &options_bindings {
-                // M25·B4 脏集过滤：只处理名单内的字段，其余整条跳过（连取值都不做）。
+                // 脏集过滤：只处理名单内的字段，其余整条跳过（连取值都不做）。
                 if only.is_some_and(|o| !o.iter().any(|f| f == field_name)) {
                     continue;
                 }
@@ -3097,11 +3096,11 @@ impl WidgetFactory {
                     tracing::debug!("get_select_options('{}') / get_field_as_any_vec returned None for widget id={}", field_name, widget_id);
                 }
             }
-            // M25·B4 本轮确实跑完了（未让路）⇒ 清脏集。放在锁内、`table_content_fit` 等重排
+            // 本轮确实跑完了（未让路）⇒ 清脏集。放在锁内、`table_content_fit` 等重排
             // 之前：那些后续动作消费的是本次读到的数据，与脏集无涉；而下一轮回调收尾必须从
             // 「空脏集」重新累积，否则脏集只增不减，B4 的节流会退化成永远全量。
             v.clear_dirty();
-            // M88·H44（advice §44）：与清脏集同一口径**提交指纹快照**——本轮模型→组件确实
+            // 与清脏集同一口径**提交指纹快照**——本轮模型→组件确实
             // 对齐过，下一轮 diff 才能只报新改动。早退路径（重入转投 / 让路 return）到不了
             // 这一行，快照不前移 ⇒ 该笔改动下一轮必然重新入脏集，与 clear_dirty 的「不固化」
             // 护栏逐字同构。全量档同样提交：回灌做完即对齐，档位之间不该留快照差。
@@ -3252,9 +3251,9 @@ impl WidgetFactory {
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
             Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
             reg.set_reverse_bindings(reverse_bindings);
-            // M33·K1：写入焦点链源树快照（折叠后的 `components`），供 registry 现算 Tab 焦点链。
+            // 写入焦点链源树快照（折叠后的 `components`），供 registry 现算 Tab 焦点链。
             reg.set_focus_source(&components);
-            // M26：登记状态机/隐式动画声明（同 register_view_with_box）——不随 `clear()` 清空，
+            // 登记状态机/隐式动画声明（同 register_view_with_box）——不随 `clear()` 清空，
             // 令 resize/热重载整树重建后声明仍在、运行期 `reconcile_states` / 隐式动画拦截照常命中。
             reg.set_state_declarations(collected_states);
         }
@@ -3580,7 +3579,7 @@ impl WidgetFactory {
             .map(|(id, _, h)| (*id, h.clone()))
             .collect();
 
-        // M80·H1：本次重建中是否有「回注被视图锁挡掉」的段落。任一为真 ⇒ 出 VIEW 写锁后补做一轮。
+        // 本次重建中是否有「回注被视图锁挡掉」的段落。任一为真 ⇒ 出 VIEW 写锁后补做一轮。
         let mut resync_deferred = false;
         let mut view_registry = VIEW_REGISTRY.write().unwrap();
         // 整树重建前/后的叠加层句柄快照（供末尾求差关闭）。热重载（reload_view）会重解析 .ui，
@@ -3605,7 +3604,7 @@ impl WidgetFactory {
             // 滚动偏移与选中态同理需在重建前抓出来：clear() 后整树是新实例，
             // 偏移归零，表现为最大化/最小化还原后页面弹回顶部
             let scroll_offsets = widget_registry.get_all_scroll_offsets();
-            // M41·R1：运行期态改为**组件自述 + 一条通用递归**采集，取代旧的逐组件手写快照对
+            // 运行期态改为**组件自述 + 一条通用递归**采集，取代旧的逐组件手写快照对
             // （`get_all_stacked_selections` 等）。`bound_attrs` 取重建**前**那张 `attr_bindings`：
             // widget id 跨重建稳定（`select_states`/`scroll_offsets` 等一直按 id 回注即证），故旧表
             // 里的属性名对新实例同样有效；组件据此判断哪些态已归模型所有、不该再认领进快照
@@ -3615,7 +3614,7 @@ impl WidgetFactory {
                 .iter()
                 .map(|(id, list)| (*id, list.iter().map(|(attr, _)| attr.clone()).collect()))
                 .collect();
-            // M69·H29（advice §31 真机走查发现）：集合绑定（`data:` / `options:` / `model:`）登记在
+            // （真机走查发现）：集合绑定（`data:` / `options:` / `model:`）登记在
             // **options_bindings** 而非 attr_bindings（见下方建件处的三分支），故上面那张表天然缺这三个
             // 属性名 ⇒ Table/List 会把「已归模型所有」的行集误认领进快照，回注时用重建前的旧行盖掉
             // RE-SYNC 刚从 view_ref 重读的新行。options_bindings 只留字段名不留属性名，这里把三个可能
@@ -3636,14 +3635,15 @@ impl WidgetFactory {
             let cascader_data = widget_registry.get_all_cascader_data();
             // TreeSelect 树数据与已勾选叶子集合同样需在重建前抓出：重建后新实例无数据
             let tree_select_data = widget_registry.get_all_tree_select_data();
-            // SpeedDial 运行期显隐与拖拽后坐标同理需在重建前抓出：新实例复位为 DSL 默认
-            // （visible:false + 声明坐标），不回注则窗口最大化/缩放重建后悬浮按钮偶发消失
-            let speed_dial_states = widget_registry.get_all_speed_dial_states();
+            // SpeedDial / Dialog 的运行期显隐快照对手写接线已撤——
+            // 七类浮层宿主（Dialog/Drawer/FloatLayout/SpeedDial/Popup/Dropdown/ContextMenu）的
+            // 「此刻是否开着 + 宿主坐标」统一经上面的 `runtime_states`（OverlayHostState 载荷）
+            // 采集，并在 `apply_runtime_states` 回注后统一重注册/注销 Overlay。
             // Video 的播放引擎/音频句柄/运行期 src 存活于 widget 结构体内，clear() 会销毁旧引擎
             // （工作线程退出 + 音频静音）、新实例 src 复位为 DSL 占位默认值 → 黑屏无声。须在重建前
             // 抓出实际加载源与播放位置/态，重建后回注（与上述各态回注同源）。
             let video_states = widget_registry.get_all_video_states();
-            // M16·S1：Splitter 拖定比例为运行期态，存活于 widget 结构体（非模型/DSL），clear() 后
+            // Splitter 拖定比例为运行期态，存活于 widget 结构体（非模型/DSL），clear() 后
             // 新实例复位为 DSL 声明值 → 面板比例回跳。须在重建前抓出、重建后回注（同 scroll_offsets）。
             let splitter_ratios = widget_registry.get_all_splitter_ratios();
             // 数据驱动 Tab 的动态页（如编辑器标签条：命令式 set_pages_from_data 注入、DSL 里没有）
@@ -3655,13 +3655,27 @@ impl WidgetFactory {
             let active_selections = widget_registry.get_all_active_selections();
             overlays_before = Self::collect_overlay_handles(&widget_registry);
             tracing::debug!("Saving {} select states and {} select options before rebuild", select_states.len(), select_options.len());
-            
+            // 整树重建会把正显示的浮层宿主**不经任何关闭路径**抹掉
+            // （@close 不派发、业务零日志）。此前只能靠渲染门的 has_overlay 位反推、定位成本极高
+            // （ 一个症状跑了三轮真机才定性）。clear() 前如有可见浮层宿主，在此留一行
+            // 诊断日志，让「重建丢弃宿主」这件事本身可被观察。
+            for (host_id, host_state) in &runtime_states {
+                if let Some(h) = host_state.downcast_ref::<crate::component::widget::widget_trait::OverlayHostState>() {
+                    if h.is_visible {
+                        tracing::debug!(
+                            "rebuild drops visible host id={} kind={} at ({:.0},{:.0})",
+                            host_id, h.kind, h.x, h.y
+                        );
+                    }
+                }
+            }
+
             widget_registry.clear();
             view_info.callback_handlers.clear();
             view_info.bindings.clear();
             view_info.options_bindings.clear();
             view_info.attr_bindings.clear();
-            // M25·B1 失效点：整树重建会清空并重写两张绑定表（新 widget_id），派生索引随之作废。
+            // 失效点：整树重建会清空并重写两张绑定表（新 widget_id），派生索引随之作废。
             // 此处直写布尔而非调 `invalidate_attr_index()`：本区间持着 `view_info.widget_registry`
             // 的 guard（不相交字段借用可通过），而方法调用会把整个 `view_info` 可变借用。
             // 翻转时机在重建之前即可 —— 本区间全程同步，中间无人回表。
@@ -3672,7 +3686,7 @@ impl WidgetFactory {
             crate::component::widget::widget_trait::compute_inherited_bg_map(components, None, &mut bg_map);
             Self::build_widgets_recursive(components, layout_results, &mut widget_registry, &mut view_info.callback_handlers, &mut view_info.bindings, &mut reverse_bindings, &mut view_info.options_bindings, &mut view_info.attr_bindings, &mut view_info.layout_bindings, dpi, &bg_map, None);
             widget_registry.set_reverse_bindings(reverse_bindings);
-            // M33·K1：整树重建（resize/热重载）后刷新焦点链源树快照（结构同折叠树，保证链与活体建件一致）。
+            // 整树重建（resize/热重载）后刷新焦点链源树快照（结构同折叠树，保证链与活体建件一致）。
             widget_registry.set_focus_source(components);
 
             // 回注编程式全局快捷键的回调路由：clear() 抹掉了 callback_handlers 里的
@@ -3709,7 +3723,7 @@ impl WidgetFactory {
             if let Some(ref vr) = view_info.view_ref {
                 if let Some(v) = Self::lock_for_resync(vr) {
                     for (field_name, widget_id) in &view_info.options_bindings {
-                        // M78·H40：`options:` 绑定的目标可能是 Select/RadioGroup（走 set_select_options，
+                        // `options:` 绑定的目标可能是 Select/RadioGroup（走 set_select_options，
                         // 不进 get_field_as_any_vec 链）。重建后新件 options 为空，且按 id 抓的旧快照
                         // （get_all_select_options 只扫顶层 widgets）扫不到 Tab 页内缓存件 ⇒ 若此处不回读
                         // view_ref，resize/热重载后下拉恒 0 选项、面板弹出为空。与 sync_view_data_inner 同口径先行。
@@ -3779,7 +3793,7 @@ impl WidgetFactory {
                         }
                     }
                 } else {
-                    // M80·H1：视图锁被在途回调持着 ⇒ 本段整轮被跳过，绝不能静默（出写锁后补做）。
+                    // 视图锁被在途回调持着 ⇒ 本段整轮被跳过，绝不能静默（出写锁后补做）。
                     resync_deferred = true;
                 }
             }
@@ -3794,7 +3808,7 @@ impl WidgetFactory {
                 if let Some(v) = Self::lock_for_resync(vr) {
                     for (widget_id, attr_list) in &view_info.attr_bindings {
                         for (attr_name, expr) in attr_list {
-                            // M25·A3：重建重放必须与 `apply_attr_bindings` 走**同一条**求值出口。
+                            // 重建重放必须与 `apply_attr_bindings` 走**同一条**求值出口。
                             // 旧的 `v.get_field(field_name)` 只认裸字段名 ⇒ `{{表达式}}` 与反引号模板
                             // 在 resize/热重载后取不到值（属性停留在 get_attr_string 烘的标记原文上），
                             // 表现为「最大化后表达式绑定的 Label 显示 {{w * 0.6}}」。
@@ -3804,7 +3818,7 @@ impl WidgetFactory {
                         }
                     }
                 } else {
-                    // M80·H1：`{{}}` 属性重放同样被锁挡掉 ⇒ 属性会停在 DSL 初值，必须补做。
+                    // `{{}}` 属性重放同样被锁挡掉 ⇒ 属性会停在 DSL 初值，必须补做。
                     resync_deferred = true;
                 }
             }
@@ -3871,20 +3885,16 @@ impl WidgetFactory {
 
             widget_registry.restore_tree_states(&tree_states);
 
-            // SpeedDial 运行期态回注：按 name 恢复显隐与拖拽坐标，并据此重注册/注销常驻
-            // Overlay（build 期只按 DSL 默认注册），杜绝整树重建后 FAB 丢失/闪烁。
-            widget_registry.restore_speed_dial_states(&speed_dial_states);
-
             widget_registry.restore_scroll_offsets(&scroll_offsets);
 
-            // M16·S1/S2：回注 Splitter 拖定边界，使最大化/还原后各面板比例不丢（与 DSL 声明无关）。
+            // 回注 Splitter 拖定边界，使最大化/还原后各面板比例不丢（与 DSL 声明无关）。
             for (widget_id, boundaries) in &splitter_ratios {
                 if widget_registry.restore_splitter_ratio(*widget_id, boundaries) {
                     tracing::debug!("Restored splitter widget {} boundaries to {:?}", widget_id, boundaries);
                 }
             }
 
-            // M41·R1：最后回注各件自述的运行期态（Tab 选中页 / Splitter 折叠 / Collapse 展开 /
+            // 最后回注各件自述的运行期态（Tab 选中页 / Splitter 折叠 / Collapse 展开 /
             // DatePicker 选值 / Table 排序勾选 / Input 光标 …）。
             // 时机要求：① 在 `{{}}` 绑定重放与数据回填之后——钩子只认领「无绑定通道」的态，但
             // 仍不该与绑定下发抢顺序；② 在 `restore_data_tab_pages` 之后——选中索引要钳到回填好的
@@ -3904,7 +3914,7 @@ impl WidgetFactory {
             overlays_after = Self::collect_overlay_handles(&widget_registry);
             tracing::debug!("Widget registry size: {}", widget_registry.len());
 
-            // advice §41（框架侧建议 1）：诊断埋点。整树重建（resize/热重载/导航）若把带
+            // 诊断埋点。整树重建（resize/热重载/导航）若把带
             // `hidden: {{表达式}}` 等布局绑定的组件树以**未解析表达式**形态原样重建，
             // `is_hidden_component` 判不出隐藏 ⇒ 互斥分支同显。此处统计「登记进 layout_bindings
             // 的布局绑定数」与「重建输入树里仍为未解析表达式的条数」，不等即 `warn!`，
@@ -3915,7 +3925,7 @@ impl WidgetFactory {
                     Self::tally_unresolved_layout_bindings(components, &view_info.layout_bindings);
                 if unresolved > 0 {
                     tracing::warn!(
-                        "advice §41: view={} 整树重建后仍有 {}/{} 条布局绑定未解析回具体值\
+                        ": view={} 整树重建后仍有 {}/{} 条布局绑定未解析回具体值\
                          （组件树里仍为表达式）：若含 hidden，互斥分支可能在此轮重建后同显，\
                          说明该重建路径未复用 apply_layout_bindings 的 RE-SYNC 清单（resize 应在 locate 前调 resolve_layout_bindings_for_rebuild）",
                         view_id, unresolved, registered
@@ -3926,7 +3936,7 @@ impl WidgetFactory {
         // 释放 VIEW_REGISTRY 写锁后再同步 Html 叠加层：sync 内部会重新取读锁，若仍持写锁则自死锁。
         // 建树与 resize（handle_window_resize 内部调本函数）两条路径都经此处，故统一挂钩；幂等。
         drop(view_registry);
-        // M80·H1/H2：回注被视图锁挡掉时，登记一轮补做——投 `UiMessage::SyncViewData`（「数据回灌 +
+        // 回注被视图锁挡掉时，登记一轮补做——投 `UiMessage::SyncViewData`（「数据回灌 +
         // 属性绑定 + 布局绑定」三步一体），由泵下一轮把新树重新灌满。这就是把「静默丢态」
         // 换成「延后一轮」的那一笔；幂等性由该处理臂自己的 memo 去重保证。
         // 为何必须放在 `drop(view_registry)` 之后：`request_data_sync` 只投消息，但补做路径会再取
@@ -4155,7 +4165,7 @@ impl WidgetFactory {
         }
     }
 
-    /// 取某视图 DSL 根 `Window` 声明的铺屏底色原文（M55·H15 补口，advice §21）。
+    /// 取某视图 DSL 根 `Window` 声明的铺屏底色原文（补口）。
     ///
     /// 存在理由与三态口径见 [`crate::window::window::in_place_window_background`]：本函数只负责
     /// 「按 view_id 拿到那棵组件树」，判定口径全在那个纯函数里（故可单测）。调用点在
@@ -4166,7 +4176,7 @@ impl WidgetFactory {
         crate::window::window::in_place_window_background(&components)
     }
 
-    /// 取某视图 DSL 根 `Window` 声明的跨窗模态意图 `(modal, owner)`（M67·H27，advice §31）。
+    /// 取某视图 DSL 根 `Window` 声明的跨窗模态意图 `(modal, owner)`。
     ///
     /// 与 [`Self::view_window_background_color`] 同族：本函数只负责「按 view_id 拿到那棵组件树」，
     /// 判定口径全在纯函数 [`crate::window::window::window_modal_decl`] 里（故可单测）。
@@ -4183,22 +4193,22 @@ impl WidgetFactory {
 
     /// 登记常驻层规格（configure 阶段调用，仅记录 ui_name + dock，不构建）。
     ///
-    /// ⚠ **默认叠加面是「所有窗口 × 所有界面」**（M59·H19 把这条写死在文档里，别再靠猜）：本登记
+    /// ⚠ **默认叠加面是「所有窗口 × 所有界面」**（把这条写死在文档里，别再靠猜）：本登记
     /// 一旦完成，任何窗口的任何内容界面都会叠上这条常驻层、内容沿停靠轴内缩。要关掉只有四道口：
     /// - **运行期按页即时显隐**（唯一「调用即见效」的口）：[`Self::set_persistent_visible`]
-    ///   （M87·H43，advice §43；压过下面三层，按「窗 × 页」持久登记）；
+    /// （压过下面三层，按「窗 × 页」持久登记）；
     /// - **页面自述**（静态首选）：该内容的 `.ui` 根写 `persistent-layer: none`（等价 `dialog: true`），
-    ///   解析时自动回报（[`crate::ui::parse_cache::parse_layout_cached`] ⇒
-    ///   [`declare_dsl_retention`](crate::ui::persistent_layer::declare_dsl_retention)），无需持有 window_id；
+    /// 解析时自动回报（[`crate::ui::parse_cache::parse_layout_cached`] ⇒
+    /// [`declare_dsl_retention`](crate::ui::persistent_layer::declare_dsl_retention)），无需持有 window_id；
     /// - **运行期整窗**：[`Self::set_persistent_retained_for_window`]（弹层窗 / 独立预览窗传 `false`）；
     /// - **运行期名单**：[`Self::retain_persistent_on`] / [`Self::exclude_persistent_on`]——**进程级**、
-    ///   按内容界面的 `.ui` 名**逐字**匹配（与 `#[view]` 里的资源路径同源，不带 `.ui` 后缀），
-    ///   名单里多一个少一个都不报错 ⇒ 对话框页一律优先用上面那条 DSL。
+    /// 按内容界面的 `.ui` 名**逐字**匹配（与 `#[view]` 里的资源路径同源，不带 `.ui` 后缀），
+    /// 名单里多一个少一个都不报错 ⇒ 对话框页一律优先用上面那条 DSL。
     pub fn set_persistent_layer_spec(ui_name: &str, dock: crate::ui::persistent_layer::Dock) {
         crate::ui::persistent_layer::set_spec(ui_name, dock);
     }
 
-    /// 登记任意停靠锚（四边条带 Edge 或占用型角落 Corner）的常驻层规格（M18·E1，configure 阶段调用）。
+    /// 登记任意停靠锚（四边条带 Edge 或占用型角落 Corner）的常驻层规格（configure 阶段调用）。
     ///
     /// 多例：可多次调用登记多条常驻层，同名 `ui_name` 去重（仅更新其锚）。四边条带亦可经
     /// [`Self::set_persistent_layer_spec`]（内部包成 `LayerAnchor::Edge`）登记。
@@ -4208,7 +4218,7 @@ impl WidgetFactory {
         crate::ui::persistent_layer::set_anchor(ui_name, anchor);
     }
 
-    /// 全量重置常驻层：清空规格表并注销全部已构建实例（热重载/重装配入口，M18·D1）。
+    /// 全量重置常驻层：清空规格表并注销全部已构建实例（热重载/重装配入口）。
     ///
     /// 顺序关键：先摘空实例表（[`crate::ui::persistent_layer::take_built_ids`]）再逐个 `unregister_view`——
     /// `unregister_view` 内有 `is_persistent` 守卫会跳过常驻层，唯有先清空实例表使守卫放行，才能真正销毁这些 rail 视图。
@@ -4230,7 +4240,7 @@ impl WidgetFactory {
         crate::ui::persistent_layer::persistent_view_id()
     }
 
-    /// 全部已构建常驻层的视图 id（M18·D1 多例）。
+    /// 全部已构建常驻层的视图 id（多例）。
     pub fn persistent_view_ids() -> Vec<ViewId> {
         crate::ui::persistent_layer::persistent_view_ids()
     }
@@ -4241,7 +4251,7 @@ impl WidgetFactory {
             .or_else(|| crate::ui::persistent_layer::spec().and_then(|(_, a)| a.as_dock()))
     }
 
-    /// 全部停靠锚（M18·E1）：已构建实例优先，未构建时回退登记规格——供内容内缩与 rail 落位
+    /// 全部停靠锚：已构建实例优先，未构建时回退登记规格——供内容内缩与 rail 落位
     /// 在「构建前 / 构建后」两阶段都拿到一致的多锚集合，避免首帧与 resize 结果漂移。
     pub fn persistent_anchors() -> Vec<crate::ui::persistent_layer::LayerAnchor> {
         let built = crate::ui::persistent_layer::persistent_anchors();
@@ -4259,7 +4269,7 @@ impl WidgetFactory {
 
     /// 某内容视图是否应显示常驻层（按「**运行期按页显隐** ＞ **窗口级策略** ＞ **界面级 DSL 声明** ＞
     /// **进程级名单**」四层短路，见 [`is_retained_for`](crate::ui::persistent_layer::is_retained_for)；
-    /// 最上层的运行期显隐由 [`Self::set_persistent_visible`] 写入，M87·H43）。
+    /// 最上层的运行期显隐由 [`Self::set_persistent_visible`] 写入）。
     ///
     /// `window`：该视图所在的 winit 运行期窗口 id。传 `Some(id)` 是首选（渲染/resize/事件派发
     /// 这些站点手上本就有）；传 `None` 时本函数做一次**非阻塞**反查当提示。
@@ -4317,7 +4327,7 @@ impl WidgetFactory {
 
     /// 登记常驻层**白名单**保留策略（转 [`crate::ui::persistent_layer::set_retain_only`]，装配期调用）。
     ///
-    /// 口径（M59·H19 写死）：**进程级**、按内容界面的 `.ui` 名**逐字**匹配（不带 `.ui` 后缀），
+    /// 口径（写死）：**进程级**、按内容界面的 `.ui` 名**逐字**匹配（不带 `.ui` 后缀），
     /// 不区分窗口；某界面若自己在 DSL 里写了 `persistent-layer`，那份声明**压过**本名单。
     /// 进程级默认；要按窗口区分请用 [`Self::set_persistent_retained_for_window`]。
     pub fn retain_persistent_on(ui_names: &[&str]) {
@@ -4332,7 +4342,7 @@ impl WidgetFactory {
         crate::ui::persistent_layer::set_retain_except(ui_names)
     }
 
-    /// 某界面在 DSL 里声明的常驻层开关（`None` = 未声明，走名单）。只读（M59·H19，诊断/单测）。
+    /// 某界面在 DSL 里声明的常驻层开关（`None` = 未声明，走名单）。只读（诊断/单测）。
     pub fn dsl_persistent_retention(ui_name: &str) -> Option<bool> {
         crate::ui::persistent_layer::dsl_retention_of(ui_name)
     }
@@ -4359,11 +4369,11 @@ impl WidgetFactory {
         crate::ui::persistent_layer::set_retained_for_window(window, retained)
     }
 
-    /// **运行期按页即时显隐**常驻层（M87·H43，advice §43 建议 1）：在「`window` 窗 × 当前内容界面
+    /// **运行期按页即时显隐**常驻层：在「`window` 窗 × 当前内容界面
     /// `content_view_id`」维度命令式地隐藏（`false`）/ 显示（`true`)常驻层，且**调用即见效**——
     /// 与登记制三门口的本质差别在于本函数改完门控后当场走一遍
     /// [`Self::relayout_persistent_layers`]（隐藏：内容内缩回收铺满整窗、跳过 rail 重排；
-    /// 显示：内容内缩让位、rail 按条带落位），末尾照 M15·C3 口径对内容与 rail 各请求一次
+    /// 显示：内容内缩让位、rail 按条带落位），末尾照  口径对内容与 rail 各请求一次
     /// **全量渲染**清掉 rail「消失/搬家」后留在帧缓冲里的旧像素残影。
     ///
     /// 在 `#[callback]` 回调里 `await` 即可，回调收尾后框架自动的 `render_dirty_window` 会消费
@@ -4371,9 +4381,9 @@ impl WidgetFactory {
     /// ```ignore
     /// #[callback]
     /// async fn nav_toggle_rail(&mut self, _event: &Event) {
-    ///     let w = huiyu_gui_core::common::global_api::get_current_window_id();
-    ///     let shown = huiyu_gui_core::common::global_api::is_persistent_retained_for_view(w, self.view_id);
-    ///     huiyu_gui_core::common::global_api::set_persistent_visible(w, self.view_id, !shown).await;
+    /// let w = huiyu_gui_core::common::global_api::get_current_window_id();
+    /// let shown = huiyu_gui_core::common::global_api::is_persistent_retained_for_view(w, self.view_id);
+    /// huiyu_gui_core::common::global_api::set_persistent_visible(w, self.view_id, !shown).await;
     /// }
     /// ```
     ///
@@ -4410,23 +4420,23 @@ impl WidgetFactory {
         true
     }
 
-    /// **数据驱动的常驻层显隐**（M89·H45，advice §43 建议 2）：把内容 `.ui` 根声明的
+    /// **数据驱动的常驻层显隐**：把内容 `.ui` 根声明的
     /// `rail-visible: {{表达式}}` 按**当前模型**求值一次；值翻转则落成运行期显隐覆盖
     /// （写 [`set_runtime_visible`](crate::ui::persistent_layer::set_runtime_visible)）并回报 `true`。
     ///
-    /// 与 [`Self::set_persistent_visible`]（建议 1，命令式）的关系：两者写**同一张表**、共用同一套
+    /// 与 [`Self::set_persistent_visible`]（命令式）的关系：两者写**同一张表**、共用同一套
     /// 「重排 + 全量重绘」落地通路，区别只在值从哪来——那里来自业务传参，这里来自 DSL 声明 +
     /// 模型当前值。因此「绑定驱动」与「回调里手动收起」可以并存（最后写者胜；绑定值没翻时不抢控制权）。
     ///
     /// ⚠ 本函数**只登记门控、不重排不重绘**，这是必需的分工而不是偷懒：它的主接线点在
     /// [`Self::build_view_content_with_persistent_inset`] 内部，那里紧接着就用门控后的锚做
-    /// 「内缩 + 重建」；若此处自己再走一遍建议 1 的重排，一次导航会被放大成两遍整树重建，
+    /// 「内缩 + 重建」；若此处自己再走一遍 的重排，一次导航会被放大成两遍整树重建，
     /// 且两条通路互相递归。要「求值 + 落地」一步到位请用 [`Self::sync_rail_visible_binding`]。
     ///
     /// 早退面（未用本特性时逐字回到改造前的成本剖面）：进程内没声明过任何 `rail-visible`
     /// ⇒ 一次原子读即返回；该页没写 / 视图未注册 / 反查不到窗口 / 视图锁被回调持着 ⇒ 同样不动门控。
     /// 求值失败（表达式语法错、字段既非标量也不在集合名单）⇒ **不动门控**，沿用
-    /// M25·C2 的属性级冻结口径，绝不下发半旧值把 rail 无故收掉或凭空放出。
+    ///  的属性级冻结口径，绝不下发半旧值把 rail 无故收掉或凭空放出。
     pub(crate) async fn apply_rail_visible_expr(window: Option<u64>, content_view_id: ViewId) -> bool {
         if !crate::ui::persistent_layer::has_rail_binding() {
             return false;
@@ -4448,7 +4458,7 @@ impl WidgetFactory {
         };
         let Some(view_ref) = view_ref else { return false };
         // 视图锁只包住求值：随后的重排链路会 `try_lock` 同一 view_ref，我方同时持有会让它的
-        // 回注阶段被跳过（M80·H1 同一条口径）。拿不到锁 ⇒ 本轮让路，由下一次重排/回调收尾补回。
+        // 回注阶段被跳过（同一条口径）。拿不到锁 ⇒ 本轮让路，由下一次重排/回调收尾补回。
         let Some(view) = Self::lock_for_resync(&view_ref) else {
             return false;
         };
@@ -4470,12 +4480,12 @@ impl WidgetFactory {
     /// 空串 ⇒ 「假」⇒ 常驻层凭空收起，静默错值从"显示不出"升级成"界面自己少了一条导航"。
     ///
     /// ① **集合字段回退**：先按标量取值，取不到再按行数取（见 [`View::collection_row_count`]）。
-    ///    于是 `{{has_data}}`（bool 字段）、`{{rows}}`（行 Vec 有无）、`{{rows > 0}}`（显式比较）
-    ///    三种写法共用同一个出口——`get_field` 对 `Vec<T>` 恒回 `None`，没有这条回退，
-    ///    advice §43 建议 2 点名的「table_items 驱动 visible」就根本取不到值。
+    /// 于是 `{{has_data}}`（bool 字段）、`{{rows}}`（行 Vec 有无）、`{{rows > 0}}`（显式比较）
+    /// 三种写法共用同一个出口——`get_field` 对 `Vec<T>` 恒回 `None`，没有这条回退，
+    /// 点名的「table_items 驱动 visible」就根本取不到值。
     /// ② **字段可达性前置校验**：绑定重放沿用历史口径「纯字段缺值**不算失败**（`Ok("")` 且无诊断）」
-    ///    ⇒ 属性级下发时空串只是显示为空。本出口把这一档判为**失败**（`None` ⇒ 冻结门控）：
-    ///    字段名写错时宁可停在上一轮的显隐态，也不要按空串把 rail 收掉。诊断按 M25·A5 进程级去重。
+    /// ⇒ 属性级下发时空串只是显示为空。本出口把这一档判为**失败**（`None` ⇒ 冻结门控）：
+    /// 字段名写错时宁可停在上一轮的显隐态，也不要按空串把 rail 收掉。诊断按  进程级去重。
     ///
     /// 真值判据取自 `interp::truth_of_text`（与表达式内 `truth` 同源），其中「可转数 ⇒ 按数值」
     /// 这一档正是让行数 `"0"` 判假的依据；若漏掉它，空表会因「非空文本 ⇒ 真」而凭空显示一条常驻层。
@@ -4509,7 +4519,7 @@ impl WidgetFactory {
         Some(out)
     }
 
-    /// 求值 + **当场落地**（M89·H45）：值翻转即走建议 1 的「重排 + 全量重绘」。
+    /// 求值 + **当场落地**：值翻转即走 的「重排 + 全量重绘」。
     ///
     /// 供**本身不经过重排**的接线点调用（回调收尾：模型行数据在本轮被改过，而没人会再触发导航）。
     /// [`Self::build_view_content_with_persistent_inset`] 里**不**用本函数——那条路径自己就在重排，
@@ -4519,7 +4529,7 @@ impl WidgetFactory {
             return;
         }
         let Some((win_w, win_h)) = Self::view_window_size(content_view_id) else {
-            // 尺寸不可得（建窗早期/无头）：门控已就位，随下一次导航/resize 生效（同 M87 口径）。
+            // 尺寸不可得（建窗早期/无头）：门控已就位，随下一次导航/resize 生效（同  口径）。
             return;
         };
         let window = window.or_else(|| crate::app::app::Application::try_window_id_of_view(content_view_id));
@@ -4527,7 +4537,7 @@ impl WidgetFactory {
     }
 
     /// 让全部常驻层视图各请求一次**全量渲染**（口径同 [`Self::relayout_persistent_layers`] 末尾：
-    /// rail「消失/搬家」后旧像素仍留在帧缓冲里，增量帧只重绘脏控件、清不掉空壳）。M89·H45。
+    /// rail「消失/搬家」后旧像素仍留在帧缓冲里，增量帧只重绘脏控件、清不掉空壳）。。
     fn request_persistent_full_render() {
         for id in crate::ui::persistent_layer::persistent_view_ids() {
             if let Some(reg) = Self::get_widget_registry_sync(id) {
@@ -4554,9 +4564,9 @@ impl WidgetFactory {
     /// 由 app.rs 的导航/渲染/resize 公共入口按当前窗口尺寸惰性触发。常驻层按其条带矩形
     /// 定位（Left 停靠即 (0,0,dock_w,win_h)），内容层另行内缩，两层矩形在 x 方向不相交。
     ///
-    /// M18·D1 多例化：遍历全部已登记规格，逐条构建「尚未构建」的常驻层（按 `ui_name` 判重），
+    ///  多例化：遍历全部已登记规格，逐条构建「尚未构建」的常驻层（按 `ui_name` 判重），
     /// 单条旧用例仍只登记一条 → 行为与改造前完全一致（零回归）。
-    /// M18·D2：rail 落位经 [`resolved_rail_rect`]（多带并存时水平带让出角落，各 rail 互不相交）。
+    /// rail 落位经 [`resolved_rail_rect`]（多带并存时水平带让出角落，各 rail 互不相交）。
     ///
     /// **窗口级门控（A 档）**：`window` + `content_view_id` 表明「本次是**哪个窗口的哪个界面**在触发
     /// 构建」。该窗口不显示常驻层时**整函数早退**——rail 视图按 `ui_name` 全局去重、是进程单例，
@@ -4642,16 +4652,16 @@ impl WidgetFactory {
     /// `window` 为该内容视图所在窗口 id（口径见 [`Self::is_persistent_retained_for_view`]），
     /// 它同时决定是否让位、以及是否允许顺带构建/烘焙 rail 几何。
     pub async fn build_view_content_with_persistent_inset(window: Option<u64>, view_id: ViewId, win_w: u32, win_h: u32) {
-        // M89·H45（advice §43 建议 2）：数据驱动的常驻层显隐——本函数是「建窗 / 导航 / resize」三条
+        // 数据驱动的常驻层显隐——本函数是「建窗 / 导航 / resize」三条
         // 入口的公共收口，故首次观测与「.ui 改了声明」后的重挂都挂在这里（另一条接线点是回调收尾，
         // 见 `callback_pump::run_round`；那里改用一步到位的 `sync_rail_visible_binding`）。
         // 只登记门控、不在此重排：下面的 `ensure_persistent_layer` 与 `persistent_anchors_for`
-        // 读到的已是新值，翻转后的这一次内缩/让位本身就是建议 1 的落地通路。
+        // 读到的已是新值，翻转后的这一次内缩/让位本身就是 的落地通路。
         let rail_flipped = Self::apply_rail_visible_expr(window, view_id).await;
         Self::ensure_persistent_layer(window, Some(view_id), win_w, win_h).await;
-        // M27·L1/L3：Loader 装载判定必须在**取树之前**跑完——同步回落那一条会就地改组件树
+        // Loader 装载判定必须在**取树之前**跑完——同步回落那一条会就地改组件树
         // （把片段挂进 Loader 的 children），晚一步取到的就是没挂的树，这块界面要空一帧。
-        // `rebuild: false`：下面紧接着就按 anchors 内缩 locate + 重建，那已经是建议 1 的落地通路；
+        // `rebuild: false`：下面紧接着就按 anchors 内缩 locate + 重建，那已经是 的落地通路；
         // 这里若自己再重建一遍，一次导航会被放大成两遍整树重建（口径同上面 `apply_rail_visible_expr`
         // 「只登记门控、不重排」）。异步那条路只登记在途，等 `UiMessage::LoaderLoaded` 回投。
         Self::sync_loaders(view_id, false).await;
@@ -4680,7 +4690,7 @@ impl WidgetFactory {
         }
     }
 
-    /// M15·C3 停靠变更后按当前窗口尺寸重排「内容 + 全部常驻层」（把手改锚/改厚度后的落地入口）。
+    ///  停靠变更后按当前窗口尺寸重排「内容 + 全部常驻层」（把手改锚/改厚度后的落地入口）。
     ///
     /// 与 `App::handle_window_resize` 的 `size_changed` 分支同源（那段是内联代码），差异仅在于：
     /// 窗口尺寸未变、而停靠锚已被 [`crate::ui::persistent_layer::re_anchor`]/
@@ -4737,7 +4747,7 @@ impl WidgetFactory {
     /// 同步常驻层高亮：把「当前内容视图 ui_name」映射为 rail 上应 active 的按钮（选组 "nav"）。
     /// 标脏由后续整帧渲染消费（导航/首帧走全量叠加常驻层）。
     ///
-    /// M18·D1 多例 + D3 独立高亮：遍历全部已构建常驻层，但**仅对真正拥有该 `active-value` 的 rail**
+    ///  多例 + D3 独立高亮：遍历全部已构建常驻层，但**仅对真正拥有该 `active-value` 的 rail**
     /// 施加高亮（[`WidgetRegistry::has_active_key`] 成员资格守卫）。因 [`set_active_by_key`] 会把整条
     /// rail 的同组按钮按「是否等于 key」整体设值，若不守卫而施加到不含该 key 的 rail 上，会清空其当前
     /// 高亮——即「第二条 rail 被第一条的导航污染」。守卫后：导航型 rail 各自独立、装饰/工具型 rail 不受打扰；
@@ -4769,7 +4779,7 @@ impl WidgetFactory {
 
     /// 在内容层之后叠加渲染常驻层（若存在）。常驻层布局已在条带、天然落在内容一侧、互不覆盖。
     /// 供 app.rs 各全量渲染站点在 `render_tree_for_view_sync(render, content_id)` 之后调用。
-    /// M18·D1 多例：按构建顺序逐条叠加全部常驻层。
+    ///  多例：按构建顺序逐条叠加全部常驻层。
     ///
     /// `content_view_id` = 当前内容视图 id，用于按「**窗口 × 内容界面**」门控保留：不保留时整棵
     /// rail 树直接跳过——与内容内缩取消、事件剔除同口径，三链路必须同步门控，否则不保留界面会
@@ -4819,7 +4829,7 @@ impl WidgetFactory {
     }
 
     pub fn render_tree_for_view_sync(render: &mut dyn Render, view_id: ViewId) {
-        // M45·H5（advice §9-3）：本层以下的一切 `::render` 日志行都能取到 view/window 归属。
+        // 本层以下的一切 `::render` 日志行都能取到 view/window 归属。
         let _scope = enter_render_scope(Some(view_id), Some(render.window_id()));
         let view_registry = VIEW_REGISTRY.read().unwrap();
         if let Some(view_info) = view_registry.get(view_id) {
@@ -4848,7 +4858,7 @@ impl WidgetFactory {
     }
 
     pub fn render_with_layout(render: &mut dyn Render, view_id: ViewId, components: &[Component], layout_results: &[LayoutResult]) {
-        // M45·H5（advice §9-3）：与 [`render_tree_for_view_sync`] 同一渲染作用域口径。
+        // 与 [`render_tree_for_view_sync`] 同一渲染作用域口径。
         let _scope = enter_render_scope(Some(view_id), Some(render.window_id()));
         let mut view_registry = VIEW_REGISTRY.write().unwrap();
         if let Some(view_info) = view_registry.get_mut(view_id) {
@@ -4874,7 +4884,7 @@ impl WidgetFactory {
     /// 取锁是**让路版**（[`Self::lock_for_render`]）：本函数属渲染路径，回调在途时跳一帧，
     /// 由回调收尾的补投找回；不阻塞渲染节拍。
     ///
-    /// M94·H60（advice §52 建议 5）：`on_update` 里对本视图调 `sync_view_data` /
+    /// `on_update` 里对本视图调 `sync_view_data` /
     /// `apply_attr_bindings` / `apply_layout_bindings` 过去是**静默空操作**（锁被自己持着，
     /// 让路版取锁直接失败）。现在框架记下请求、在 guard 释放后**就地补做**这几步；
     /// 判据与「为什么不转投消息」见 [`crate::app::callback_pump::defer_service_if_reentrant`]。
@@ -4891,7 +4901,7 @@ impl WidgetFactory {
             // ⚠ 不在此回置 full_render 标志「保证重试」——那会让回调在途期间每帧都全量重绘，
             // 与本改造「渲染让路、不烧 CPU」的目标正相反。
             let Some(mut v) = Self::lock_for_render(view_id, &view_ref) else { return; };
-            // M94·H60（advice §52 建议 5）：钩子体内 `await` 本视图的回灌 / 绑定重放**不再是静默
+            // 钩子体内 `await` 本视图的回灌 / 绑定重放**不再是静默
             // 空操作**——`scoped_lifecycle` 记下它请求了哪几步，guard 一放手就**就地补做**。
             // 刻意不走「转投 `SyncViewData` 消息」：那条臂末尾会调 `render_dirty_window`，而其收尾
             // 正是本函数 ⇒ 无条件写在 `on_update` 里的一行回灌请求会结成每帧全量回灌的消息环。
@@ -4942,10 +4952,10 @@ impl WidgetFactory {
     /// 从 View 获取绑定字段的值，并应用到绑定的 Widget 属性上
     /// 在 on_create 后调用，实现 View→Widget 的初始数据同步
     ///
-    /// M25·A0：返回 [`ReplayOutcome`] 记账（下发 / 同值短路计数）。计数查询走
+    /// 返回 [`ReplayOutcome`] 记账（下发 / 同值短路计数）。计数查询走
     /// `WidgetRegistry::is_binding_value_unchanged`——它读的是 `set_widget_attr` 里那份
     /// memo 的**同一个键**，故仪表不会与真实短路行为漂移；且**只在门内**取（门关零开销）。
-    /// 本函数是「全量重放」入口，M25·B2 的最小重放（`apply_attr_bindings_min`）返回同一形状，
+    /// 本函数是「全量重放」入口， 的最小重放（`apply_attr_bindings_min`）返回同一形状，
     /// 两者才能在 V1 里直接对比降幅。
     pub async fn apply_attr_bindings(view_id: ViewId) -> ReplayOutcome {
         // Phase 3（重入降级）：回调内 `await` 本方法 = 等自己正持着的那把 `view_ref` 锁，
@@ -4978,7 +4988,7 @@ impl WidgetFactory {
             for (widget_id, attr_list) in &attr_bindings {
                 for (attr_name, expr) in attr_list {
                     // expr 有三形态（裸字段名 / `{{表达式}}` / 反引号模板），求值口径统一走
-                    // [`Self::eval_binding_expr`]（M25·C2：本函数原先自带一份手写 `{{}}` 字节扫描，
+                    // [`Self::eval_binding_expr`]（本函数原先自带一份手写 `{{}}` 字节扫描，
                     // 与 `eval_layout_expr` 各写一遍、改一处漏一处）。
                     // 返回 `None` ⇒ 缺字段或表达式诊断失败 ⇒ **保持属性原值**（不拿空串去覆盖）。
                     let Some(value) = Self::eval_binding_expr(&v, expr) else { continue };
@@ -5014,7 +5024,7 @@ impl WidgetFactory {
         }
     }
 
-    /// M25·B2 **字段级最小回灌**入口：只推送「字段值自上次观测以来确实变过」的那些绑定。
+    ///  **字段级最小回灌**入口：只推送「字段值自上次观测以来确实变过」的那些绑定。
     ///
     /// 与全量入口 [`Self::apply_attr_bindings`] 的分工：本函数只替换**回调收尾**那一处调用点
     /// （`invoke_callback`，即每帧都可能跑的热路径）；`UpdateRegion` / `SyncViewData` 两处仍走
@@ -5023,11 +5033,11 @@ impl WidgetFactory {
     ///
     /// 三条不可让的口径（Roadmap B2 铁律 + B1 的快照语义）：
     /// 1. **首行必重入降级**：本方法是**第四个**会锁视图的入口，`app::callback_pump` 模块头的
-    ///    降级清单必须同步——漏记它，回调里 `await` 框架服务就退回「永久自锁」；
+    /// 降级清单必须同步——漏记它，回调里 `await` 框架服务就退回「永久自锁」；
     /// 2. **持 VIEW_REGISTRY 锁期间不得 `set_widget_attr`**（锁序铁律）⇒ 索引必须先 `take` 到
-    ///    栈上，取值与下发全部在全局锁**之外**完成，最后再短写锁归还；
+    /// 栈上，取值与下发全部在全局锁**之外**完成，最后再短写锁归还；
     /// 3. **让路绝不写快照**：拿不到视图锁时把索引原样放回并置 `applied=false`——写了快照就等于
-    ///    把「这一轮没推」固化成「已推」，该字段此后永不一致（判据 6 的反例）。
+    /// 把「这一轮没推」固化成「已推」，该字段此后永不一致（判据 6 的反例）。
     ///
     /// 与全量重放的**已知行为差异**（判据 5 只约束绑定字段的终值，不覆盖此点）：外部代码直接
     /// `set_widget_attr` 覆盖了某个绑定属性后，若绑定字段本身没再变，下一轮回调**不会**把它
@@ -5123,7 +5133,7 @@ impl WidgetFactory {
         outcome
     }
 
-    /// 回调收尾 **①② 两段的分档执行**（M25·B2 的实际入口 + V1 的对照档）。
+    /// 回调收尾 **①② 两段的分档执行**（实际入口 + V1 的对照档）。
     ///
     /// 为什么把这两段包成一个函数、而不是在 `invoke_callback` 里直接写 `if`：判据要能**喂参数
     /// 直测**（与 `callback_pump::plan_view_sync` 同一范式）。若把 `perf::replay_strict()` 嵌进
@@ -5132,10 +5142,10 @@ impl WidgetFactory {
     ///
     /// `strict` 两档语义：
     /// - `false`（默认，B2/B3 交付形态）：① 走 [`Self::apply_attr_bindings_min`]（只推「字段值
-    ///   变过」的绑定），② 的门取 ① 的读数（`applied=false` ⇒ 未知 ⇒ 照跑原路径）；
+    /// 变过」的绑定），② 的门取 ① 的读数（`applied=false` ⇒ 未知 ⇒ 照跑原路径）；
     /// - `true`（`HYGUI_REPLAY_STRICT=1`，逐字复现改造前剖面）：① 走 [`Self::apply_attr_bindings`]
-    ///   全量重放，② 的门恒开。返回的 [`MinReplay`] 只填与全量同口径的 `calls/skipped`，
-    ///   `applied`/`changed_layout` 一并置 `true` = 「本档不做任何跳过判定」。
+    /// 全量重放，② 的门恒开。返回的 [`MinReplay`] 只填与全量同口径的 `calls/skipped`，
+    /// `applied`/`changed_layout` 一并置 `true` = 「本档不做任何跳过判定」。
     ///
     /// ⚠ 两档的**绑定终值必须逐条相等**（与判据 5 同一条约束），差异只在成本；常驻门禁
     /// `strict_replay_stage_matches_min_replay_end_state` 钉这一点，V1 的降幅才有意义
@@ -5164,7 +5174,7 @@ impl WidgetFactory {
     /// 普通 widget 字段绑定（后者经 set_widget_attr 只改控件自身矩形、不重排父/兄弟）。
     /// 名称做 kebab→snake、小写归一后匹配，兼容 `padding-left`/`padding_left` 两种写法。
     ///
-    /// **`opacity` 为何也在本表（M29·G6）**：它**不是**几何属性、locate 并不消费它，但它是
+    /// **`opacity` 为何也在本表**：它**不是**几何属性、locate 并不消费它，但它是
     /// 「由 **组件属性树** 在渲染期读取」的属性（唯一取值出口 `locate::component_alpha`），而
     /// **能把绑定解析值烘回组件树的只有这条通道**（`substitute_layout_attrs`）——走 attr 通道
     /// 只会 `set_widget_attr` 到控件字段上，控件与组件树都拿不到新值 ⇒ `opacity: {{v}}` 静默失效。
@@ -5184,7 +5194,7 @@ impl WidgetFactory {
         )
     }
 
-    /// M25·A3：表达式入表前的包装——`w * 0.6` ⇒ `{{w * 0.6}}`。
+    /// 表达式入表前的包装——`w * 0.6` ⇒ `{{w * 0.6}}`。
     ///
     /// 为何要包回花括号：`attr_bindings` 的元素类型是 `(属性名, 文本)`，消费侧
     /// （[`Self::eval_binding_expr`]）靠 `contains("{{")` 区分「裸字段名」与「带标记文本」。
@@ -5226,14 +5236,14 @@ impl WidgetFactory {
     /// 权重），其余数值为 [`AttrValue::Number`]。无法识别时保留字符串（locate 的 `_` 分支会
     /// 退回内容尺寸估算，行为安全）。
     ///
-    /// **advice §45（H68）：`text`/`title` 一律烘成 [`AttrValue::String`]** —— 否则 `
+    /// **：`text`/`title` 一律烘成 [`AttrValue::String`]** —— 否则 `
     /// 绑定值恰为数字串（如 `"123"`）会被下面的 `split_num_unit` 误判成 Number、落到 locate
     /// 里 `AttrValue::String` 测量臂以外，又回到旧的兜底行为。文本轴上的运行期值就是**字符串**，
     /// 数字/布尔串也当字符串处理（与 `substitute_layout_attrs` 将文本烘回组件树的语义一致）。
     fn parse_layout_value(attr_name: &str, raw: &str) -> AttrValue {
         let v = raw.trim();
         // 文本轴强制 String：不管内容能否拆成数字，都走 locate 的 `AttrValue::String ⇒ estimate_text_width`
-        // 真测那一条臂（advice §45 建议 3 完整解）。仅对 `text`/`title` 开这一口子，不影响几何轴。
+        // 真测那一条臂（ 完整解）。仅对 `text`/`title` 开这一口子，不影响几何轴。
         if matches!(attr_name, "text" | "title") {
             return AttrValue::String(v.to_string());
         }
@@ -5253,13 +5263,13 @@ impl WidgetFactory {
         AttrValue::String(v.to_string())
     }
 
-    /// advice §45（H68）：判定一条 **非布局属性**的绑定是否应额外下发到 `layout_bindings`，
+    /// 判定一条 **非布局属性**的绑定是否应额外下发到 `layout_bindings`，
     /// 以便 `locate` 能在 wrap_content 测量臂里拿到已解析的具体字符串宽度。
     ///
     /// 极窄集合（四者均成立才进本通道）：
     /// - `attr_name == "text"`；
     /// - `component.attributes["text"]` 为**绑定形态**（`Interpolation` / `Expression` / `Template`），
-    ///   字面 `AttrValue::String` 不需要通道（建件时初值已直接烘进组件属性、locate 已能量宽）；
+    /// 字面 `AttrValue::String` 不需要通道（建件时初值已直接烘进组件属性、locate 已能量宽）；
     /// - `component.tag ∈ {Label, Button}`（locate 里只有这两类对 `AttrValue::String` 走 `estimate_text_width` 真测）；
     /// - `component.attributes["width"] == AttrValue::WrapContent`（其他定长/百分比/`match_parent` 不依赖内容测量）。
     ///
@@ -5296,7 +5306,7 @@ impl WidgetFactory {
         }
     }
 
-    /// advice §41（框架侧建议 1 + 2）：为「直接走 [`Self::build_widgets_for_view_sync`]、
+    /// 为「直接走 [`Self::build_widgets_for_view_sync`]、
     /// 不经过 [`Self::apply_layout_bindings`]」的整树重建路径（典型即窗口最小化→还原的 resize）
     /// 就地补齐布局绑定。
     ///
@@ -5308,7 +5318,7 @@ impl WidgetFactory {
     /// `false`，互斥分支（如四张 `hidden: {{appt_tab != N}}` 的表）整屏同显。
     ///
     /// 本函数严格复用与 `apply_layout_bindings` 阶段 2/3 **同一张 `layout_bindings`、同一个求值出口
-    /// [`Self::eval_binding_expr`]、同一个 [`Self::substitute_layout_attrs`]**（即建议 2「两处共用一套
+    /// [`Self::eval_binding_expr`]、同一个 [`Self::substitute_layout_attrs`]**（即「两处共用一套
     /// RE-SYNC 清单」），把传入的 `components` 就地烘成具体布局值。调用点务必在 `locate_with_size`
     /// **之前**：隐藏件在几何计算阶段即被截断为零尺寸，无需二次整树重建。
     ///
@@ -5327,12 +5337,12 @@ impl WidgetFactory {
         }
         let Some(view_ref) = view_ref else { return true };
         let Some(v) = Self::lock_for_resync(&view_ref) else {
-            // 建议 1（诊断埋点）：登记了 hidden 却因视图锁占用而本轮无法重放 → debug 构建下告警，
+            // （诊断埋点）：登记了 hidden 却因视图锁占用而本轮无法重放 → debug 构建下告警，
             // 把「重建跳过了布局绑定重放」这一缺口直接暴露出来（release 零开销）。
             #[cfg(debug_assertions)]
             if layout_bindings.values().any(|attrs| attrs.iter().any(|(k, _)| k == "hidden")) {
                 tracing::warn!(
-                    "advice §41: view={} resize 重建前解析布局绑定失败（视图锁被在途回调占用）：\
+                    ": view={} resize 重建前解析布局绑定失败（视图锁被在途回调占用）：\
                      已登记 hidden 布局绑定但本轮未能重放，互斥分支可能在还原后同显，将由下一轮回调收尾补重放",
                     view_id
                 );
@@ -5352,7 +5362,7 @@ impl WidgetFactory {
         true
     }
 
-    /// advice §41（框架侧建议 1）：统计「重建输入组件树里登记进 `layout_bindings` 的布局绑定数」
+    /// 统计「重建输入组件树里登记进 `layout_bindings` 的布局绑定数」
     /// 与「其中仍为未解析表达式（`Expression`/`Interpolation`）的那些」，返回 `(登记数, 未解析数)`。
     /// 二者不等即说明本轮整树重建没有把这些布局绑定解析回具体值（漏掉属性类别的直接信号），
     /// 由调用方据此发 `warn!`。`find` 按 id 深度优先命中首个含该属性名的组件，O(树)，仅 debug 构建使用。
@@ -5593,7 +5603,7 @@ impl WidgetFactory {
         Self::transform_conditional_siblings(components);
     }
 
-    /// M29·G4 `StackLayout` 叠放容器的**构建期折叠**：把容器里「非当前页」的子件折叠成
+    ///  `StackLayout` 叠放容器的**构建期折叠**：把容器里「非当前页」的子件折叠成
     /// `hidden`，使其既不进布局（`is_hidden_component` → 零尺寸空占位）、也不建控件 / 不进渲染
     /// （`build_widgets_recursive` 直接 `continue`）——即「只布局并只渲染当前页」的懒渲染语义。
     ///
@@ -5601,7 +5611,7 @@ impl WidgetFactory {
     /// 同一 `hidden` 反应式通道，**不新写求值器、不新增第二套显隐链路**。落笔后 locate 侧只需把
     /// `StackLayout` 路由到 `calculate_box_layout`（无 current 分支），叠放主体天然只放当前页：
     /// - `current: {{i}}`（Interpolation/Expression）⇒ 各子件折叠为 `hidden: Expression((i) != {j})`，
-    ///   随既有 layout_bindings 登记，`i` 变化时 `apply_layout_bindings` 自动重解析 + 重排 + 重建；
+    /// 随既有 layout_bindings 登记，`i` 变化时 `apply_layout_bindings` 自动重解析 + 重排 + 重建；
     /// - `current: 1`（Number）或缺省（0）⇒ 非当前页直接 `hidden: Bool(true)`，无绑定、首次构建即截断。
     ///
     /// 浮层子件（[`is_floating_component`] 词表，locate 侧唯一来源）跳过折叠：它们本就以 overlay
@@ -5658,7 +5668,7 @@ impl WidgetFactory {
         }
     }
 
-    /// M33·K3 声明式 Action 的**构建期折叠**（与 [`Self::transform_conditional_branches`] /
+    ///  声明式 Action 的**构建期折叠**（与 [`Self::transform_conditional_branches`] /
     /// [`Self::fold_stack_layouts`] 同一唯一接线点、紧随其后）：**递归摘除**树中 `tag == "Action"`
     /// 节点、解析成 [`ActionDef`](crate::app::action::ActionDef) 列表返回。摘除后这些结构节点不再
     /// 被当作组件建件、不进焦点链 / 无障碍树（Action 非可视件）。`owner` 用视图 `ui_name`，供
@@ -5705,13 +5715,13 @@ impl WidgetFactory {
         crate::app::action::ActionDef { id, text, shortcut, handler, owner: owner.to_string() }
     }
 
-    // ============================= M26 状态机与隐式动画：构建期摘除与解析 =============================
+    // =============================  状态机与隐式动画：构建期摘除与解析 =============================
     //
     // 与 [`Self::collect_action_definitions`] 同族，但**必须与 `layout_results` 锁步同步摘除**：
     // `build_widgets_recursive` 对 `components` 与 `layout_results` 做**位置配对** `iter().zip()`，
     // 且 `layout.id == component.id` 恒成立。`locate` 对每个子节点（含这三个非可视结构 tag）都
     // 产出一个 `LayoutResult`，故摘除某 component 时必须摘除同下标的 layout，否则后续兄弟全部
-    // 错位一格（把 A 件的布局套到 B 件上）。M33 的 Action 摘除只删 `components` 不删 layout，是因
+    // 错位一格（把 A 件的布局套到 B 件上）。 的 Action 摘除只删 `components` 不删 layout，是因
     // Action 恒为**最外层叶节点**、错位不显现——本处不可照搬，务必锁步移除二者。
     //
     // 宿主归属：状态 tag 的宿主 = **其直接父组件** `Component.id`（= 建件后的 widget id，跨 resize/
@@ -5773,7 +5783,7 @@ impl WidgetFactory {
                     },
                     // 孤儿结构 tag（顶层 / Window 直属，无宿主可归属）：告警丢弃，不建件、不进注册表。
                     None => tracing::warn!(
-                        "[M26] 结构标签 `{}` 必须声明在具体容器/视图根内（作为其直接子节点），已忽略孤儿节点",
+                        "结构标签 `{}` 必须声明在具体容器/视图根内（作为其直接子节点），已忽略孤儿节点",
                         tag_owned
                     ),
                 }
@@ -5902,7 +5912,7 @@ impl WidgetFactory {
         }
     }
 
-    /// M33·K3 声明式 Action 的**三消费折叠**：把带 `action:` 引用的 Button/ToolButton/MenuItem/Menu
+    ///  声明式 Action 的**三消费折叠**：把带 `action:` 引用的 Button/ToolButton/MenuItem/Menu
     /// 就地改写成所引用 `ActionDef` 的 `@click` handler、文本缺省、菜单快捷键提示——令三处引用同一
     /// id 触发**同一 handler + 同一快捷键**（roadmap 判据 3）。在 `register_view_with_box` 内、
     /// [`Self::collect_action_definitions`] 登记之后、建件之前调用。
@@ -5911,7 +5921,7 @@ impl WidgetFactory {
     /// - `Button`：`@click`←handler；无 `text` 时 `text`←ActionDef.text。
     /// - `ToolButton`：`@click`←handler；无 `label` 时 `label`←ActionDef.text。
     /// - `MenuItem`/`Menu`：`@click`←handler；无 `label` 且无 `text` 时 `label`←ActionDef.text；
-    ///   无 `shortcut` 且 Action 有快捷键时 `shortcut`←其原文（行尾提示）。
+    /// 无 `shortcut` 且 Action 有快捷键时 `shortcut`←其原文（行尾提示）。
     ///
     /// 引用了未登记的 id ⇒ 静默跳过（该 `action` 属性不消费、不改写），不 panic。
     pub fn apply_action_bindings(components: &mut [Component]) {
@@ -5985,14 +5995,14 @@ impl WidgetFactory {
         false
     }
 
-    /// 绑定求值的**唯一入口**（M25·C2 收口）：把 `attr_bindings`/`layout_bindings` 里的一条
+    /// 绑定求值的**唯一入口**（收口）：把 `attr_bindings`/`layout_bindings` 里的一条
     /// 表达式文本求成最终字符串值。三种形态：
     ///
     /// 1. **裸字段名**（不含 `{{`）：来自 [`AttrValue::Interpolation`]，直接取字段值；
-    ///    缺字段 ⇒ `None`，调用侧 `continue` ⇒ **保持属性原值**（与改造前逐字节一致）；
+    /// 缺字段 ⇒ `None`，调用侧 `continue` ⇒ **保持属性原值**（与改造前逐字节一致）；
     /// 2. **`{{表达式}}`**：来自 [`AttrValue::Expression`]（入表时已包回花括号），交
-    ///    [`huiyu_gui_ui::tree::interp`] 的 AST 求值；任何失败 ⇒ 去重诊断 + `None`，
-    ///    **绝不下传** `NaN`/空串去覆盖已有值；
+    /// [`huiyu_gui_ui::tree::interp`] 的 AST 求值；任何失败 ⇒ 去重诊断 + `None`，
+    /// **绝不下传** `NaN`/空串去覆盖已有值；
     /// 3. **反引号模板**：内含若干 `{{...}}` 标记，逐标记走同一条子器，静态文本原样保留。
     ///
     /// ⚠ **降级粒度：属性级冻结（定案 A，2026-11-13 用户拍板）**——形态 2/3 里**任一**标记出错
@@ -6007,7 +6017,7 @@ impl WidgetFactory {
     /// 既有页面写错字段名时行为逐字不变。
     ///
     /// 本函数取代了 `apply_attr_bindings` 的内联字节扫描与旧的 `eval_layout_expr`（已删）两份
-    /// 重复实现——同一套语义此前要维护两处，是「改一处漏一处」的温床（M25·C2 的立项理由）。
+    /// 重复实现——同一套语义此前要维护两处，是「改一处漏一处」的温床（立项理由）。
     fn eval_binding_expr(view: &Box<dyn View>, expr: &str) -> Option<String> {
         if !expr.contains("{{") {
             return view.get_field(expr);
@@ -6021,16 +6031,16 @@ impl WidgetFactory {
         Some(out)
     }
 
-    /// M25·B3 **布局重排的前置门**：直接复用 B2 算出的「被绑定引用的字段有没有变」，
+    ///  **布局重排的前置门**：直接复用 B2 算出的「被绑定引用的字段有没有变」，
     /// 而不是另立第二份布局侧快照（Roadmap B3 的「不建第三套状态」）。
     ///
     /// 入参 `bound_fields_dirty` 三态，与 [`MinReplay`] 的读数严格对应：
     /// - `None` = **未知**（最小重放让路 / 重入降级 / 该视图压根没有绑定）⇒ 一律照旧求值，
-    ///   宁可多跑一次也不能把布局改动判没；
+    /// 宁可多跑一次也不能把布局改动判没；
     /// - `Some(false)` = 已确证没有任何被布局绑定的字段变化 ⇒ 连「解析各布局表达式」这一步
-    ///   都不做（那一步要克隆整棵 DSL 组件树 + 逐条求值，是 ② 的固定成本所在）；
+    /// 都不做（那一步要克隆整棵 DSL 组件树 + 逐条求值，是 ② 的固定成本所在）；
     /// - `Some(true)` = 有变化 ⇒ 走 [`Self::apply_layout_bindings`] 的原三步（其内部另有
-    ///   `applied_layout` 的「解析值 + 窗口尺寸」变更检测兜底，门只负责省下前置开销）。
+    /// `applied_layout` 的「解析值 + 窗口尺寸」变更检测兜底，门只负责省下前置开销）。
     ///
     /// 为何不能把 `applied_layout` 那层检测直接删掉、完全交给本门：布局解析值还随**窗口尺寸**
     /// 变化（resize 路径自带重建，但那一步的 `applied_layout` 仍是旧尺寸），两层判据互补，
@@ -6065,7 +6075,7 @@ impl WidgetFactory {
         }
         // Phase 3（重入降级）：回调内 `await` 本方法即等自己持有的那把 `view_ref` 锁 → 转投消息、
         // 立即返回（判据与理由见 `app::callback_pump::defer_service_if_reentrant`）。放在函数最前，
-        // 让重入路径连「快照绑定表」这笔开销也省掉。生命周期钩子那一支（M94·H60）不转投，
+        // 让重入路径连「快照绑定表」这笔开销也省掉。生命周期钩子那一支不转投，
         // 由 [`Self::on_dirty_update`] 在钩子返回后就地补做。
         if crate::app::callback_pump::defer_service_if_reentrant(
             view_id,
@@ -6288,7 +6298,7 @@ impl WidgetFactory {
         }
     }
 
-    // ==================== M27：Loader 动态装载与按需实例化 ====================
+    // ==================== ：Loader 动态装载与按需实例化 ====================
     //
     // 分工（与 Repeater 的 `expand_repeater_content` 同构，一段决定拆成四步，每步只碰一把锁）：
     //   sync_loaders        评出期望态 → 决定「挂哪份 / 撤掉 / 还在途」
@@ -6296,15 +6306,15 @@ impl WidgetFactory {
     //   apply_loader_changes把决定写进 DSL 树 → 重排重建 → 写装载账
     //   apply_loader_loaded 回投落地（UI 泵臂调用），复用同一条改树通路
     // 之所以必须拆：`build_widgets_for_view_sync` 会 `try_lock` 视图自身的 `view_ref` 做运行期
-    // 回注，持着同一把锁进来就会让它的回注阶段被静默跳过（M80·H1 那条口径）。
+    // 回注，持着同一把锁进来就会让它的回注阶段被静默跳过（那条口径）。
 
-    /// **装载/卸载一轮**（M27·L1-L5）：按当前模型评出每个 `Loader` 的期望态，把差异落成改树。
+    /// **装载/卸载一轮**（-L5）：按当前模型评出每个 `Loader` 的期望态，把差异落成改树。
     ///
     /// `rebuild` 开关只为消掉「导航被重做两遍」：
     /// - `true`（回调收尾那条路）：本函数自己 `locate` + [`Self::build_widgets_for_view_sync`]；
     /// - `false`（[`Self::build_view_content_with_persistent_inset`] 那条路）：那里紧接着就用改好的
-    ///   树做「内缩 + 重建」，此处只把树写回去——同一份活干两遍既是白付，又会把一次导航放大成
-    ///   两次整树重建（口径与 [`Self::apply_rail_visible_expr`]「只登记门控、不重排」完全同源）。
+    /// 树做「内缩 + 重建」，此处只把树写回去——同一份活干两遍既是白付，又会把一次导航放大成
+    /// 两次整树重建（口径与 [`Self::apply_rail_visible_expr`]「只登记门控、不重排」完全同源）。
     ///
     /// 锁序全程为 `VIEW_REGISTRY(短读) → view_ref(求值, 放开) → 后台读片段 → VIEW_REGISTRY(短写)`，
     /// **装载期间不持** VIEW_REGISTRY 读锁（判据 L3）。
@@ -6543,14 +6553,14 @@ impl WidgetFactory {
     ///
     /// 三处细节都是判据级：
     /// 1. **id 换发只在撞号时**：同一份片段被两个 Loader 各挂一次时，第二次拿到的是解析缓存里
-    ///    **同一批 id** ⇒ 必撞 ⇒ 换发；反之卸载再挂回同一份则**保留原 id**，
-    ///    于是按 id 登记的事件回调、聚焦、增量脏件不至于整批错位（判据 3「ids 复用」）。
-    ///    换发之前先把**本条 Loader 自己的旧内容** id 从宿主集合里摘掉，否则这条复用永远不成立。
+    /// **同一批 id** ⇒ 必撞 ⇒ 换发；反之卸载再挂回同一份则**保留原 id**，
+    /// 于是按 id 登记的事件回调、聚焦、增量脏件不至于整批错位（判据 3「ids 复用」）。
+    /// 换发之前先把**本条 Loader 自己的旧内容** id 从宿主集合里摘掉，否则这条复用永远不成立。
     /// 2. **死 id 摘除**：卸载/换源/失败被打死的子树 id 要从 `layout_bindings` 里 `retain` 掉并
-    ///    让派生索引作废——[`Self::build_widgets_for_view_sync`] 会重建 `attr_bindings` /
-    ///    `widget_registry` / `callback_handlers`，却**不清** `layout_bindings`（它跨重建保留）。
-    ///    不摘就是「1000 次装卸后这张表只增不减」，M25·B1 的三表同步摘除正是要防这个（判据 2）。
-    ///    先例见 `UpdateRegion` 泵臂里的同名 `retain`。
+    /// 让派生索引作废——[`Self::build_widgets_for_view_sync`] 会重建 `attr_bindings` /
+    /// `widget_registry` / `callback_handlers`，却**不清** `layout_bindings`（它跨重建保留）。
+    /// 不摘就是「1000 次装卸后这张表只增不减」， 的三表同步摘除正是要防这个（判据 2）。
+    /// 先例见 `UpdateRegion` 泵臂里的同名 `retain`。
     /// 3. `rebuild = false` 只回写 `vi.components`，把重排留给调用方（见 [`Self::sync_loaders`] 文档）。
     fn apply_loader_changes(view_id: ViewId, changes: Vec<LoaderChange>, rebuild: bool) -> Vec<LoaderChange> {
         use crate::component::widget::loader::{self, LoaderSettled};
@@ -6667,7 +6677,7 @@ impl WidgetFactory {
         None
     }
 
-    /// 派发本轮落地的装载/卸载回调（M27·L5）。
+    /// 派发本轮落地的装载/卸载回调。
     ///
     /// **不新造事件类型**：`on-loaded` / `on-unloaded` 沿用既有 `#[callback]` 名字派发，事件类型取
     /// [`EventType::VisibleChange`]（「这块界面出现了/消失了」正是它本义），`widget_id` 传 Loader
@@ -6743,7 +6753,7 @@ impl WidgetFactory {
         }
     }
 
-    /// 回投落地（UI 泵臂调用，M27·L3 的后半程）：认领在途登记 → 改树重建 → 派 `on-loaded`。
+    /// 回投落地（UI 泵臂调用， 的后半程）：认领在途登记 → 改树重建 → 派 `on-loaded`。
     ///
     /// **不复核模型**是刻意的：判据只有两条——「还在不在期待」（`loader_pending` 里这条 id 的
     /// 来源串是否就是本次回投那一份）与「同源是否已经挂上」。回调期间模型又变了几轮都不要紧：
@@ -6854,7 +6864,7 @@ impl WidgetFactory {
 
     /// 在 `children` 这一层递归查找 Repeater 节点并就地展开（支持任意深度嵌套）：
     /// - 命中的 Repeater：解析本轮数据（`resolve_items`）后，按项克隆/烘值注入、登记 `index_map`，
-    ///   并**逐槽以 [`ItemSource::Outer`]、`depth + 1` 递归下探其注入节点的子树**展开内层 Repeater。
+    /// 并**逐槽以 [`ItemSource::Outer`]、`depth + 1` 递归下探其注入节点的子树**展开内层 Repeater。
     /// - 其余子节点：以**同一 `source`** 下探其子树（同一数据作用域内找更内层 Repeater）。
     ///
     /// `parent_tag` 供非布局父容器告警。`depth` 为当前 Repeater 嵌套深度（顶层为 0）。
@@ -7285,7 +7295,7 @@ impl WidgetFactory {
         }
     }
 
-    /// 按 `ui_name` 读 DSL 根 `Window` 的跨窗模态声明（M67·H27，advice §31）。
+    /// 按 `ui_name` 读 DSL 根 `Window` 的跨窗模态声明。
     ///
     /// 与 [`Self::view_window_modal_decl`] 的差别只在取树方式：本函数用于**视图尚未诞生**的
     /// 站点（Web 把新窗接管成新标签页，新视图根本不在本进程注册），故走与
@@ -7301,14 +7311,14 @@ impl WidgetFactory {
     /// 导航到指定视图（`new_window` 由调用方给出，与目标根类型取交集后定下路径）。
     ///
     /// - `new_window == true` 且目标视图根为 `Window`：按窗口配置**新建一个顶层窗口**（多窗口导航）。
-    ///   `Application::navigate_to_view` 正是把 `new_window` 置为「根是否 `Window` 且平台支持
-    ///   多窗口」，因此对外语义即「跳转的界面是 `Window` 根 → 新开窗口」（Android 单窗口
-    ///   恒为原地替换，见 `platform::supports_multi_window`）。
+    /// `Application::navigate_to_view` 正是把 `new_window` 置为「根是否 `Window` 且平台支持
+    /// 多窗口」，因此对外语义即「跳转的界面是 `Window` 根 → 新开窗口」（Android 单窗口
+    /// 恒为原地替换，见 `platform::supports_multi_window`）。
     /// - 其余情况（包括 `new_window == false` 指向 `Window` 根视图）：在**当前窗口内原地替换内容**。
-    ///   `Window` 节点在 `locate*`/`build_widgets_recursive`/`render_widgets_recursive` 中本就被当作
-    ///   透明容器（跳过自身、仅递归其子节点），因此原地替换 `Window` 根视图也能正确按其内部主体布局渲染。
+    /// `Window` 节点在 `locate*`/`build_widgets_recursive`/`render_widgets_recursive` 中本就被当作
+    /// 透明容器（跳过自身、仅递归其子节点），因此原地替换 `Window` 根视图也能正确按其内部主体布局渲染。
     pub async fn navigate_to_view(current_view_id: ViewId, ui_name: &str, new_window: bool) -> Option<(ViewId, bool)> {
-        // 目标名在两张登记表里都查不到 ⇒ 点名后再早退（advice §50 建议 1）。
+        // 目标名在两张登记表里都查不到 ⇒ 点名后再早退。
         //
         // 改造前下面两条分支各自 `if let Some(view) = Self::create_view(ui_name)`，都不中便一路走到
         // 函数尾的 `None`：调用方（`app.rs` 的 NavigateToView）拿到 `None` 也只是静默返回，于是
@@ -7327,7 +7337,7 @@ impl WidgetFactory {
         if new_window && is_window_root {
             if let Some(view) = Self::create_view(ui_name) {
                 let new_view_id = Self::register_view_from_box(view).await;
-                // §35：为新窗口视图注册热重载监控。改造前只有启动页首个窗口视图被 watch，
+                // 为新窗口视图注册热重载监控。改造前只有启动页首个窗口视图被 watch，
                 // `navigate_to_view` 新建的视图（含对话框窗）全程不入监控表 ⇒ 改这些页的 .ui 不重建。
                 // 该 view_id 即 about_to_wait 动态建窗实际绑定并渲染的那个（CreateWindowForView 原样透传）。
                 crate::ui::hot_reload::register_view_for_hot_reload(new_view_id).await;
@@ -7364,7 +7374,7 @@ impl WidgetFactory {
                     if anchors.is_empty() {
                         huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
                     } else {
-                        // M18·D2：内容原点 = (ΣLeft, ΣTop)、可用区 = 扣除四边条带后的矩形。
+                        // 内容原点 = (ΣLeft, ΣTop)、可用区 = 扣除四边条带后的矩形。
                         let (dx, dy, aw, ah) =
                             crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
                         let mut lay = huiyu_gui_ui::tree::locate::locate_with_size(&components, aw.max(1.0) as u32, ah.max(1.0) as u32);
@@ -7377,7 +7387,7 @@ impl WidgetFactory {
                 // 入口同源同责：它不经过 `register_view_with_box`，而是自己 parse + locate + 建件，
                 // 此前独漏这一段 ⇒ 原地导航进来的页面拿到的是**未折叠**的缓存树（`parse_layout_cached`
                 // 缓存的始终是折叠前的原始解析结果），`if/else-if/else` 不折叠成 `hidden` ⇒ 不入
-                // `layout_bindings` ⇒ 互斥分支全显。M39 桌面腿首两轮读数（五分区全显、埋点一次未打）
+                // `layout_bindings` ⇒ 互斥分支全显。 桌面腿首两轮读数（五分区全显、埋点一次未打）
                 // 正是此路径，详见 [`Self::run_build_time_passes`] 头注。
                 let collected_states = Self::run_build_time_passes(ui_name, &mut components, &mut layout_results);
                 let widget_registry = Arc::new(Mutex::new(WidgetRegistry::new()));
@@ -7394,9 +7404,9 @@ impl WidgetFactory {
             crate::component::widget::widget_trait::compute_inherited_bg_map(&components, None, &mut bg_map);
             Self::build_widgets_recursive(&components, &layout_results, &mut reg, &mut callback_handlers, &mut bindings, &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings, 96.0, &bg_map, None);
                     reg.set_reverse_bindings(reverse_bindings);
-                    // M33·K1：新视图建表后写入焦点链源树快照。
+                    // 新视图建表后写入焦点链源树快照。
                     reg.set_focus_source(&components);
-                    // M26：登记状态机/隐式动画声明（同两个注册入口）——原地导航建的这份 ViewInfo
+                    // 登记状态机/隐式动画声明（同两个注册入口）——原地导航建的这份 ViewInfo
                     // 同样要持有，否则切页后的页面里 VisualState/ImplicitAnimation 全不生效。
                     reg.set_state_declarations(collected_states);
                 }
@@ -7457,7 +7467,7 @@ impl WidgetFactory {
                     Self::unregister_view(current_view_id).await;
                 }
 
-                // §35：为原地导航后的新视图注册热重载（覆盖 Android 单窗 / navigate_to_view_in_place /
+                // 为原地导航后的新视图注册热重载（覆盖 Android 单窗 / navigate_to_view_in_place /
                 // 桌面原地切页）。旧视图已注销，同 ui_name 再进来会以新 view_id 覆盖监控表条目，
                 // reload 始终重建当前实际存活的那棵组件树。
                 crate::ui::hot_reload::register_view_for_hot_reload(new_view_id).await;
@@ -7487,7 +7497,7 @@ impl WidgetFactory {
         //    状态会被中途 panic 污染；且此处尚未取得任何锁，不会遗留写锁。
         let new_children: Vec<Component> = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut children = huiyu_gui_ui::tree::tokenizer::parse_layout(content_ui);
-            // M22：片段内可能自带 `Component{}` 定义（提取注册）与自定义 tag 使用（展开）。
+            // 片段内可能自带 `Component{}` 定义（提取注册）与自定义 tag 使用（展开）。
             // 与主链路同口径：先提取再展开。expand/instantiate 只读全局注册表 + owned 数据，
             // 不取任何锁、不 panic（原子计数器分配 id），故安全地纳入同一 catch_unwind。
             crate::ui::component_registry::extract_dsl_component_defs(&mut children);
@@ -7582,7 +7592,7 @@ impl WidgetFactory {
         view_info.layout_bindings.retain(|wid, _| !removed(*wid));
         view_info.options_bindings.retain(|entry| !removed(entry.1));
         view_info.bindings.retain(|_, wid| !removed(*wid));
-        // M25·B1 失效点：绑定表按被销毁 id 摘除后派生索引即陈旧（下一步可能提前 return，
+        // 失效点：绑定表按被销毁 id 摘除后派生索引即陈旧（下一步可能提前 return，
         // 故在此处就翻失效位）⇒ 陈旧索引把属性推给已销毁 widget 的静默 bug 被堵住。
         // 本函数持有 VIEW_REGISTRY 写锁直到末尾 `drop(view_registry)`，其间不会有最小重放
         // 回表，故下面第 5 步的局部重登记由本次失效一并覆盖。
@@ -7627,14 +7637,14 @@ impl WidgetFactory {
                 &mut view_info.layout_bindings,
                 dpi,
                 &bg_map,
-                // M24·E1：插槽局部重建，片段根无主表父链（其宿主为 ScrollView 等），传 None。
+                // 插槽局部重建，片段根无主表父链（其宿主为 ScrollView 等），传 None。
                 None,
             );
             reg.extend_reverse_bindings(reverse);
             // 仅把插槽区域标脏：增量重绘会由该 widget 铺满自身矩形，覆盖旧内容。
             reg.mark_dirty(slot_id);
             overlays_after = Self::collect_overlay_handles(&reg);
-            // M33·K1：局部重建改变了插槽子树的组件集合 → 用权威 view_info.components 刷新焦点链快照。
+            // 局部重建改变了插槽子树的组件集合 → 用权威 view_info.components 刷新焦点链快照。
             reg.set_focus_source(&view_info.components);
         }
 
@@ -7741,7 +7751,7 @@ impl WidgetFactory {
         layout_bindings: &mut HashMap<u64, Vec<(String, String)>>,
         dpi: f32,
         bg_map: &HashMap<u64, crate::component::widget::label::BgSource>,
-        // M24·E1（Option C）：本层组件的直接父容器 widget id（顶层/Window 内为 None）。
+        // （Option C）：本层组件的直接父容器 widget id（顶层/Window 内为 None）。
         // 主递归落入注册表后据此登记父链，供 `WidgetRegistry::bubble_events` 自内向外冒泡检测。
         parent_id: Option<u64>,
     ) {
@@ -7754,24 +7764,24 @@ impl WidgetFactory {
                 continue;
             }
             
-            // M31·D4：`GridItemLayout` 是 GridView 的单元委托模板（与 `ListItemLayout` 同规矩）——
+            // `GridItemLayout` 是 GridView 的单元委托模板（与 `ListItemLayout` 同规矩）——
             // 它在 `create_widget("GridView")` 里被取走当模板反复实例化，自身不是 widget。
             // 漏入本跳过列表的后果与下面 TabTemplate 那次真机修复完全一样：主递归会对它调
             // create_widget 落未知分支，并继续递归把模板里的 Label/Image 当真实件建进主注册表
             // （拿不到数据上下文，只会画出 `$name` 字面量），渲染侧再落 registry.get 空 → 幽灵块。
             if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" || component.tag == "DropdownItem" {
                 // TabPage/TabItem 的子组件绑定需要递归注册
-                // M15·C2：改用全表版收集（同 Dialog/Splitter）——页内件的 @event 回调与
+                // 改用全表版收集（同 Dialog/Splitter）——页内件的 @event 回调与
                 // {{}} 属性绑定（attr_bindings）也须登记，否则绑定重放推不进页内 Code、
                 // @input 查不到 handler；旧三表版 register_tab_inner_bindings 只收 data/options。
-                // M15·C2（真机修复）：命名内容模板池节点 TabTemplate/PageTemplate/TabContentTemplate
+                // （真机修复）：命名内容模板池节点 TabTemplate/PageTemplate/TabContentTemplate
                 // 与 TabPage/TabItem 同列——它们不创建独立 widget（内容经 register_template 收进
                 // Tab 的模板池），若漏入本跳过列表则主递归会对它调 create_widget 落未知分支、
                 // 并继续递归其内 Code 把模板件建进主注册表（覆盖标签条致其不可见）。
                 if (component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate") && !component.children.is_empty() {
-                    // M43·H3（advice §6）：Tab 页也改传 include_click=true，与 Dialog/Drawer/FloatLayout/Splitter
+                    // Tab 页也改传 include_click=true，与 Dialog/Drawer/FloatLayout/Splitter
                     // 同一口径。此前 Tab 页页内件的 @click 只靠 value 冒泡，而 `handle_content_press` 的
-                    // M22·B4①/A5 通用按下兜底臂是「以子件 id 冒泡 Click、value 留空」——B 通道自定义组件
+                    // 通用按下兜底臂是「以子件 id 冒泡 Click、value 留空」——B 通道自定义组件
                     // 写在 Tab 页里时 id 直查与 value 兜底两条路都取不到 handler，静默失效。跳过臂一并扫全。
                     Self::register_dialog_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, true);
                     Self::register_dnd_caps_tree(&component.children, registry);
@@ -7791,12 +7801,12 @@ impl WidgetFactory {
                 crate::component::widget::widget_trait::apply_inherited_bg(&widget, component, bg_map);
                 registry.insert(layout.id, widget);
                 tracing::debug!("Inserted widget id={} for tag={}", layout.id, component.tag);
-                // M24·E1：主递归落入注册表 → 据入参 parent_id 登记父链，供冒泡检测自内向外走链。
+                // 主递归落入注册表 → 据入参 parent_id 登记父链，供冒泡检测自内向外走链。
                 if let Some(pid) = parent_id {
                     registry.set_parent(layout.id, pid);
                 }
 
-                // M24·E2（通道①·DSL 声明式）：解析组件块里的 `stop-propagation` 属性，按声明把该件
+                // （通道①·DSL 声明式）：解析组件块里的 `stop-propagation` 属性，按声明把该件
                 // 登记进注册表的冒泡阻断配置——与 E3 global_api 折叠到同一 `stop_propagation_config`，
                 // 判据唯一、不分叉。取值 `true`/`all`/`*` = 阻断全部可冒泡事件；`"click"`/`"click,change"`
                 // = 仅阻断列出的事件族；不写该属性 = 零登记、照旧上抛（向后兼容）。
@@ -7930,7 +7940,7 @@ impl WidgetFactory {
                         reverse_bindings.insert(layout.id, field_name.clone());
                         // 记录属性绑定：widget_id -> [(attr_name, field_name)]
                         attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), field_name.clone()));
-                        // advice §45（H68）：绑定文本×wrap_content×Label/Button 额外进布局通道，
+                        // 绑定文本×wrap_content×Label/Button 额外进布局通道，
                         // 供 `apply_layout_bindings` 将解析后的字符串烘回组件树 ⇒ locate 真测量宽。
                         // attr_bindings 仍保留（运行期文本显示不回退），两者不互斥。
                         if Self::is_wrap_bound_text_candidate(attr_name, component) {
@@ -7939,7 +7949,7 @@ impl WidgetFactory {
                         tracing::debug!("Registered binding: {} -> widget id={} (attr={})", field_name, layout.id, attr_name);
                     }
                 }
-                // M25·A3：`{{表达式}}`（`AttrValue::Expression`）与纯字段绑定共用同一套登记表，
+                // `{{表达式}}`（`AttrValue::Expression`）与纯字段绑定共用同一套登记表，
                 // 但**不入** `bindings`/`reverse_bindings`——那两张是「字段名 → 控件」反查表，
                 // 一条表达式可同时依赖多个字段，塞进去会让任一字段变更都误命中该控件。
                 // 入表文本统一包回 `{{}}`（见 [`Self::wrap_expr_binding`]），表类型一字不改。
@@ -7954,7 +7964,7 @@ impl WidgetFactory {
                             tracing::debug!("Registered layout expression binding: {expr} -> widget id={} (attr={})", layout.id, attr_name);
                         } else {
                             attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), wrapped.clone()));
-                            // advice §45（H68）：表达式文本同样属于绑定形态 ⇒ wrap_content 候选额外进布局通道。
+                            // 表达式文本同样属于绑定形态 ⇒ wrap_content 候选额外进布局通道。
                             if Self::is_wrap_bound_text_candidate(attr_name, component) {
                                 Self::push_layout_binding(layout_bindings, layout.id, attr_name, &wrapped);
                             }
@@ -7975,7 +7985,7 @@ impl WidgetFactory {
                             tracing::debug!("Registered layout template binding: {:?} -> widget id={} (attr={})", tmpl, layout.id, attr_name);
                         } else {
                             attr_bindings.entry(layout.id).or_default().push((attr_name.clone(), tmpl.clone()));
-                            // advice §45（H68）：模板与字面插值同形态 ⇒ wrap_content 候选额外进布局通道。
+                            // 模板与字面插值同形态 ⇒ wrap_content 候选额外进布局通道。
                             if Self::is_wrap_bound_text_candidate(attr_name, component) {
                                 Self::push_layout_binding(layout_bindings, layout.id, attr_name, tmpl);
                             }
@@ -7989,7 +7999,7 @@ impl WidgetFactory {
                 // ScrollView 内部自行渲染子组件（content template），不走主递归，避免重复创建导致双重渲染
                 if !component.children.is_empty() {
                     Self::register_scrollview_inner_bindings(&component.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings);
-                    // M15·C0：内层子件的 DnD 能力位同样要登记（主递归到不了它们）
+                    // 内层子件的 DnD 能力位同样要登记（主递归到不了它们）
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if component.tag == "Badge" {
@@ -8002,7 +8012,7 @@ impl WidgetFactory {
                 // Dialog/Drawer/FloatLayout 是浮层组件：内容子组件由宿主内部创建并持有（不进主 registry、不走主递归），
                 // 但它们的 @change/@input 回调与 {{}} 数据绑定仍需按子组件 id 注册，
                 // 供事件下钻/绑定回推经宿主的 set_inner_widget_attr / find_widget_by_id 命中。
-                // M34·H2 follow-up：`@click` 也按子件 id 直查（include_click=true）。按下落在内容子件上时
+                // follow-up：`@click` 也按子件 id 直查（include_click=true）。按下落在内容子件上时
                 // 已被 `handle_mouse_click` 门面换进 HostScope 走通用链，链内 Button 只发
                 // `Event::new(Click, 子件 id)`、**value 为空**；宿主 `hit_content_child` 的「value=handler 名」
                 // 冒泡现在只对未换表的面板 chrome/✕/遮罩成立。不登记 (子件 id, Click) ⇒ callback_route
@@ -8012,7 +8022,7 @@ impl WidgetFactory {
                     Self::register_dnd_caps_tree(&component.children, registry);
                 }
             } else if component.tag == "Splitter" {
-                // M16·S1：Splitter 面板子件由 create_widget 内 build_children 创建并内部持有
+                // Splitter 面板子件由 create_widget 内 build_children 创建并内部持有
                 // （不进主 registry、不走主递归），但其 {{}} 绑定与 @event 回调仍需按子件 id 注册
                 // （同 Dialog 范式，复用同一登记函数；SplitterPanel 纯布局壳属性由 is_layout_attr 过滤）。
                 // M 修复：Splitter 子件点击以子件自身 cid 冒泡，故 include_click=true 按 id 直查注册 @click，
@@ -8026,21 +8036,21 @@ impl WidgetFactory {
                 // 头部/浮层自渲染容器：其子标签（Menu/MenuItem/MenuSeparator、ToolButton、SpeedDialItem、
                 // DropdownItem）是宿主 create_widget 阶段就地解析并内部消费的结构子件（含各自 @click handler
                 // 名，点击经宿主 registry id + 事件 value 兜底路由派发），不建独立 widget、不进主 registry。
-                // 主递归到此必须止步——否则对这些结构子件调 create_widget 会落 M22 A6「未知标签」告警。
+                // 主递归到此必须止步——否则对这些结构子件调 create_widget 会落  A6「未知标签」告警。
                 // 宿主自身节点属性的 @event/绑定已在上面一轮循环按 layout.id 登记，无需在此下钻。
             } else if !component.children.is_empty() && !layout.children.is_empty() {
                 Self::build_widgets_recursive(&component.children, &layout.children, registry, callback_handlers, bindings, reverse_bindings, options_bindings, attr_bindings, layout_bindings, dpi, bg_map, Some(layout.id));
             }
 
             // Tab 控件的子组件（TabPage/TabItem/TabTemplate）不走主布局引擎，layout.children 为空，
-            // 但仍需注册其内部子组件的绑定与回调（M15·C2 改全表版，并覆盖命名模板池 TabTemplate：
+            // 但仍需注册其内部子组件的绑定与回调（改全表版，并覆盖命名模板池 TabTemplate：
             // 页内 Code 的 @input 与 text:{{...}} 重放都依子件 component.id 登记才能命中）
             if component.tag == "Tab" && !component.children.is_empty() {
                 for tab_page in &component.children {
                     if (tab_page.tag == "TabPage" || tab_page.tag == "TabItem" || tab_page.tag == "TabTemplate") && !tab_page.children.is_empty() {
-                        // M43·H3（advice §6）：与上面主递归跳过臂同步改为 include_click=true（两处同语义、易漏其一）。
+                        // 与上面主递归跳过臂同步改为 include_click=true（两处同语义、易漏其一）。
                         Self::register_dialog_inner_bindings(&tab_page.children, bindings, reverse_bindings, options_bindings, callback_handlers, attr_bindings, layout_bindings, true);
-                        // M15·C0：页面内容子件由 Tab 内部持有，能力位需按 id 另行登记
+                        // 页面内容子件由 Tab 内部持有，能力位需按 id 另行登记
                         Self::register_dnd_caps_tree(&tab_page.children, registry);
                     }
                 }
@@ -8054,13 +8064,13 @@ impl WidgetFactory {
                 }
             }
 
-            // M15 A3 静态双路径：读 `draggable`/`drop-target` 字面量登记 DnD 能力位
+            // A3 静态双路径：读 `draggable`/`drop-target` 字面量登记 DnD 能力位
             //（运行期 {{}} 绑定经 WidgetRegistry::set_widget_attr 拦截，两处都接）。
             Self::apply_dnd_caps(component, layout.id, registry);
         }
     }
 
-    /// M15 A3/C0：读一条 DSL 声明的 `draggable`/`drop-target` 字面量并写入能力位集合。
+    ///  A3/C0：读一条 DSL 声明的 `draggable`/`drop-target` 字面量并写入能力位集合。
     ///
     /// 能力位只认字面量真值（`true`/`1`/`on`）；`{{field}}` 绑定走 `set_widget_attr` 拦截，
     /// 遵循 ReadMe §11.3「静态 + 运行期两处都接」铁律。
@@ -8077,7 +8087,7 @@ impl WidgetFactory {
         if dr || dt {
             registry.set_drag_caps(id, dr, dt);
         }
-        // M15·C3 常驻层把手：`layer-dock: "ui/rail"` = 拖它换该层停靠边，
+        // 常驻层把手：`layer-dock: "ui/rail"` = 拖它换该层停靠边，
         // `layer-strip: "ui/rail"` = 拖它改该层条带厚度（两者自带 draggable，无需再声明）。
         // 字面量只认字符串 ui_name；`{{field}}` 形式走 set_widget_attr 拦截（同一双路径铁律）。
         for (name, mode) in [
@@ -8090,7 +8100,7 @@ impl WidgetFactory {
         }
     }
 
-    /// M15·C0：递归登记**容器内层子件**的 DnD 能力位。
+    /// 递归登记**容器内层子件**的 DnD 能力位。
     ///
     /// 容器（ScrollView/Dialog/Drawer/FloatLayout/Badge/Splitter/TabPage）的子件由宿主内部创建并持有，
     /// 不进主注册表、不走主递归——历史上内层声明的 `draggable`/`drop-target` 被静默丢弃：
@@ -8132,7 +8142,7 @@ impl WidgetFactory {
     ) {
         for component in components {
             // 跳过不需要处理的标签
-            // M31·D4：`GridItemLayout` 与 `ListItemLayout` 同族模板标签，判据见主递归处的说明。
+            // `GridItemLayout` 与 `ListItemLayout` 同族模板标签，判据见主递归处的说明。
             if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "DropdownItem" {
                 continue;
             }
@@ -8142,7 +8152,7 @@ impl WidgetFactory {
                 // @event 回调注册（含 @click）：内容子件点击的事件源 id 就是该子件自己的
                 // template_id（SV 通用按下兜底臂、List/Tree/Table 行级提交 push 的事件均
                 // 不带 handler 名 value），不登记 (子件 id, Click) 则 callback_route 查不到、
-                // 回调永不执行——M22 A5 自定义组件 @click 断链的根因。内部 Button 的事件
+                // 回调永不执行—— A5 自定义组件 @click 断链的根因。内部 Button 的事件
                 // value 虽自带 handler 名可走兜底，但登记后命中的 handler 名与其一致，语义不变。
                 if let Some(event_name) = attr_name.strip_prefix('@') {
                     if let AttrValue::String(handler) = attr_value {
@@ -8165,14 +8175,14 @@ impl WidgetFactory {
                         // 内部组件的 {{}} 属性绑定同样登记 attr_bindings，
                         // 供 apply_attr_bindings 初始/回调后推送（经 set_widget_attr 兜底穿透）
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
-                        // advice §45（H68）：内层同语义，绑定文本×wrap_content×Label/Button 额外进布局通道。
+                        // 内层同语义，绑定文本×wrap_content×Label/Button 额外进布局通道。
                         // ecg-mis 业务树写在 content_slot ScrollView 内 ⇒ 本臂是关键落点。
                         if Self::is_wrap_bound_text_candidate(attr_name, component) {
                             Self::push_layout_binding(layout_bindings, component.id, attr_name, field_name);
                         }
                     }
                 }
-                // M25·A3：表达式绑定（同主路径，不入 bindings/reverse_bindings）；布局类分流到 layout_bindings。
+                // 表达式绑定（同主路径，不入 bindings/reverse_bindings）；布局类分流到 layout_bindings。
                 if let AttrValue::Expression(expr) = attr_value {
                     if let Some(wrapped) = Self::wrap_expr_binding(attr_name, expr) {
                         if Self::is_layout_attr(attr_name) {
@@ -8185,7 +8195,7 @@ impl WidgetFactory {
                             );
                         } else {
                             attr_bindings.entry(component.id).or_default().push((attr_name.clone(), wrapped.clone()));
-                            // advice §45（H68）：内层表达式文本同主递归——wrap_content 候选额外进布局通道。
+                            // 内层表达式文本同主递归——wrap_content 候选额外进布局通道。
                             if Self::is_wrap_bound_text_candidate(attr_name, component) {
                                 Self::push_layout_binding(layout_bindings, component.id, attr_name, &wrapped);
                             }
@@ -8199,7 +8209,7 @@ impl WidgetFactory {
                             Self::push_layout_binding(layout_bindings, component.id, attr_name, tmpl);
                         } else {
                             attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
-                            // advice §45（H68）：内层模板同主递归。
+                            // 内层模板同主递归。
                             if Self::is_wrap_bound_text_candidate(attr_name, component) {
                                 Self::push_layout_binding(layout_bindings, component.id, attr_name, tmpl);
                             }
@@ -8227,7 +8237,7 @@ impl WidgetFactory {
     /// 口径与 [`Self::is_layout_attr`] 配对：`width/height/margin/weight/hidden…` 的 `{{}}` 绑定
     /// **只能**进这张表——`attr_bindings` 那条通道经 `set_widget_attr` 只改控件自身矩形，既不重排
     /// 父/兄弟、也不被 locate 消费；而本表由 [`Self::apply_layout_bindings`] 解析后烘回组件树再整树重排，
-    /// 才是布局属性的唯一真源（M50·H10：此前各内层登记器缺这条通道，页内/浮层内的尺寸与显隐绑定被静默丢弃）。
+    /// 才是布局属性的唯一真源（此前各内层登记器缺这条通道，页内/浮层内的尺寸与显隐绑定被静默丢弃）。
     fn push_layout_binding(
         layout_bindings: &mut HashMap<u64, Vec<(String, String)>>,
         id: u64,
@@ -8249,17 +8259,17 @@ impl WidgetFactory {
     /// 供事件下钻（Dialog.handle_* 冒泡的 pending_events）与绑定回推（经 set_widget_attr 兜底
     /// 穿透到 Dialog.set_inner_widget_attr）命中。
     ///
-    /// **布局类属性走 layout_bindings（M50·H10，advice §16）**：`width/height/margin/weight/hidden…`
+    /// **布局类属性走 layout_bindings**：`width/height/margin/weight/hidden…`
     /// 在旧口径里被本函数**直接放过**（注释写的「由宿主模板自行消费」其实不成立——宿主只读字面量），
     /// 于是写在 Tab 页 / 抽屉 / 对话框里的尺寸与显隐绑定既不进布局表、也不进属性表，改了模型毫无反应。
     /// 现与 register_scrollview_inner_bindings / 主递归共用同一张表、同一判据：解析后烘回组件树再整树重排。
     ///
-    /// `include_click=true` 时把 `@click` 也按子件 `component.id` 直查注册——M43·H3（advice §6）起
-    /// **全部调用点均为 true**：Dialog/Drawer/FloatLayout、Splitter（M34·H2 follow-up）、
+    /// `include_click=true` 时把 `@click` 也按子件 `component.id` 直查注册——起
+    /// **全部调用点均为 true**：Dialog/Drawer/FloatLayout、Splitter（follow-up）、
     /// ScrollView 内层（本就直接登记，不经本参数）、Tab 页（TabPage/TabItem/TabTemplate 两处）。
     /// 保留该形参只为让「新增宿主」显式表态；判据的唯一入口是下面两段派发口径。
     ///
-    /// **为何 M34·H2 之后 Dialog 类必须为 true**：按下落在宿主内容子件上时，
+    /// **为何  之后 Dialog 类必须为 true**：按下落在宿主内容子件上时，
     /// `WidgetRegistry::handle_mouse_click` 门面已把该宿主的内容子件临时主表化并走那条件了 35+ 组件的
     /// 通用链，链内 Button 只发 `Event::new(Click, 子件 id)`、**value 为空**；而宿主 `hit_content_child`
     /// 里「value=handler 名冒泡 → `dispatch_event` value 兜底」这条旧口径，如今只对**未换表**的
@@ -8275,8 +8285,8 @@ impl WidgetFactory {
     /// 误读成 handler 名而非行数据路径。故这类子件必须以 id 直查注册、事件 value 留空，
     /// `key` 方能从 `item_data` 正确回落。
     ///
-    /// **Tab 页同理（M43·H3）**：`handle_content_press` 里内置 Button 走 `find_click_handler_for_button`
-    /// 的 value 冒泡，而 M22·B4①/A5 的通用按下兜底臂是「`w.on_mouse_press` 自述已消费 → 以子件 id
+    /// **Tab 页同理**：`handle_content_press` 里内置 Button 走 `find_click_handler_for_button`
+    /// 的 value 冒泡，而  的通用按下兜底臂是「`w.on_mouse_press` 自述已消费 → 以子件 id
     /// 冒泡 `Event::Click`、value 留空」——B 通道自定义组件写在 Tab 页里时，不登记 (子件 id, Click)
     /// 同样静默失效，故两处调用都已改为 true。判据不变：直查命中即返回、不看 value，双路径不会双触发。
     fn register_dialog_inner_bindings(
@@ -8286,13 +8296,13 @@ impl WidgetFactory {
         options_bindings: &mut Vec<(String, u64)>,
         callback_handlers: &mut HashMap<(u64, EventType), String>,
         attr_bindings: &mut HashMap<u64, Vec<(String, String)>>,
-        // M50·H10（advice §16）：布局类属性通道，与 register_scrollview_inner_bindings 同口径。
+        // 布局类属性通道，与 register_scrollview_inner_bindings 同口径。
         layout_bindings: &mut HashMap<u64, Vec<(String, String)>>,
         include_click: bool,
     ) {
         for component in components {
             // 跳过纯数据模板标签（其本身不是可交互/可绑定控件）
-            // M31·D4：补 `GridItemLayout`（与 ListItemLayout 同族，判据见主递归处的说明）——
+            // 补 `GridItemLayout`（与 ListItemLayout 同族，判据见主递归处的说明）——
             // 浮层里写网格时，模板内的 `$字段` 若被当真实绑定登记，会在烤入期被视图级绑定
             // 消费成空（同 Repeater 委托母版那次踩坑）。
             if component.tag == "Option" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
@@ -8317,20 +8327,20 @@ impl WidgetFactory {
                     if attr_name == "options" || attr_name == "data" || attr_name == "model" {
                         options_bindings.push((field_name.clone(), component.id));
                     } else if Self::is_layout_attr(attr_name) {
-                        // M50·H10：布局类（含条件分支折叠出的 `hidden`）走 layout_bindings，
+                        // 布局类（含条件分支折叠出的 `hidden`）走 layout_bindings，
                         // 由 apply_layout_bindings 烘回组件树后整树重排——宿主自持的子件同样吃得到。
                         Self::push_layout_binding(layout_bindings, component.id, attr_name, field_name);
                     } else {
                         bindings.insert(field_name.clone(), component.id);
                         reverse_bindings.insert(component.id, field_name.clone());
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
-                        // advice §45（H68）：浮层内层同主递归——绑定文本×wrap_content×Label/Button 额外进布局通道。
+                        // 浮层内层同主递归——绑定文本×wrap_content×Label/Button 额外进布局通道。
                         if Self::is_wrap_bound_text_candidate(attr_name, component) {
                             Self::push_layout_binding(layout_bindings, component.id, attr_name, field_name);
                         }
                     }
                 }
-                // M25·A3：表达式绑定（不入 bindings/reverse_bindings）；M50·H10 起布局类分流到
+                // 表达式绑定（不入 bindings/reverse_bindings）； 起布局类分流到
                 // layout_bindings，与主递归 / ScrollView 内层同一张表、同一判据。
                 if let AttrValue::Expression(expr) = attr_value {
                     if let Some(wrapped) = Self::wrap_expr_binding(attr_name, expr) {
@@ -8338,7 +8348,7 @@ impl WidgetFactory {
                             Self::push_layout_binding(layout_bindings, component.id, attr_name, &wrapped);
                         } else {
                             attr_bindings.entry(component.id).or_default().push((attr_name.clone(), wrapped.clone()));
-                            // advice §45（H68）：浮层内表达式同主递归。
+                            // 浮层内表达式同主递归。
                             if Self::is_wrap_bound_text_candidate(attr_name, component) {
                                 Self::push_layout_binding(layout_bindings, component.id, attr_name, &wrapped);
                             }
@@ -8351,7 +8361,7 @@ impl WidgetFactory {
                             Self::push_layout_binding(layout_bindings, component.id, attr_name, tmpl);
                         } else {
                             attr_bindings.entry(component.id).or_default().push((attr_name.clone(), tmpl.clone()));
-                            // advice §45（H68）：浮层内模板同主递归。
+                            // 浮层内模板同主递归。
                             if Self::is_wrap_bound_text_candidate(attr_name, component) {
                                 Self::push_layout_binding(layout_bindings, component.id, attr_name, tmpl);
                             }
@@ -8382,7 +8392,7 @@ impl WidgetFactory {
     ) {
         for component in components {
             // 跳过不需要处理的标签
-            // M31·D4：`GridItemLayout`（同族模板标签，判据见主递归处的说明）。
+            // `GridItemLayout`（同族模板标签，判据见主递归处的说明）。
             if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" {
                 continue;
             }
@@ -8408,7 +8418,7 @@ impl WidgetFactory {
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), field_name.clone()));
                     }
                 }
-                // M25·A3：表达式绑定（同主路径，不入 bindings/reverse_bindings）
+                // 表达式绑定（同主路径，不入 bindings/reverse_bindings）
                 if let AttrValue::Expression(expr) = attr_value {
                     if let Some(wrapped) = Self::wrap_expr_binding(attr_name, expr) {
                         attr_bindings.entry(component.id).or_default().push((attr_name.clone(), wrapped));
@@ -8438,7 +8448,7 @@ impl WidgetFactory {
         // 渲染所有普通组件（Select 不再需要特殊处理，下拉内容由 Overlay 层渲染）
         for (component, layout) in components.iter().zip(layout_results.iter()) {
             if component.tag == "Window" {
-                // M29·G6：整窗透明度同样走 `opacity` 作用域（窗口自绘在子递归内，故只需包住递归）
+                // 整窗透明度同样走 `opacity` 作用域（窗口自绘在子递归内，故只需包住递归）
                 render.push_alpha(huiyu_gui_ui::tree::locate::component_alpha(component));
                 if !component.children.is_empty() && !layout.children.is_empty() {
                     Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
@@ -8449,7 +8459,7 @@ impl WidgetFactory {
 
             if component.tag == "Option" || component.tag == "Radio" || component.tag == "GridItemLayout" || component.tag == "ListItemLayout" || component.tag == "TreeItemLayout" || component.tag == "TableRowLayout" || component.tag == "TableColumnLayout" || component.tag == "Column" || component.tag == "TabPage" || component.tag == "TabItem" || component.tag == "TabTemplate" || component.tag == "PageTemplate" || component.tag == "TabContentTemplate" {
                 // TabPage/TabItem 由宿主 Tab 自渲染，不进主渲染递归。
-                // M15·C2（真机修复）：命名内容模板池节点 TabTemplate/PageTemplate/TabContentTemplate 同列——
+                // （真机修复）：命名内容模板池节点 TabTemplate/PageTemplate/TabContentTemplate 同列——
                 // 它们无主注册表 widget（内容经 register_template 收进 Tab 模板池），若漏入本跳过列表，
                 // 主渲染递归会对它落 registry.get 空 → render_default 画出含标签名文字的深灰占位块
                 //（真机上表现为编辑区标签条位置浮现 "TabTemplate"/"Code" 幽灵块）。
@@ -8462,7 +8472,7 @@ impl WidgetFactory {
                 continue;
             }
 
-            // M29·G6（`opacity` 级联）：本件声明值压栈后，其**自绘 + 整棵子树**都落在该作用域内
+            // （`opacity` 级联）：本件声明值压栈后，其**自绘 + 整棵子树**都落在该作用域内
             // （宿主类组件的内层子件在 `widget.render` 里自行绘制，同样命中）。压入的是自身声明值，
             // 与父链生效值的相乘在 `AlphaStack::push` 内完成 ⇒ 此处无需判等、无需回读栈顶；
             // 未声明时值为 255 = 恒等 ⇒ 存量页面逐位照旧（零语义变化）。
@@ -8524,7 +8534,7 @@ impl WidgetFactory {
                 Self::render_widgets_recursive(render, &component.children, &layout.children, registry);
             }
 
-            // 与上面 `push_alpha` 配对（M29·G6）
+            // 与上面 `push_alpha` 配对
             render.pop_alpha();
         }
         // Overlay 层由 render_dirty_window 负责渲染，不在这里渲染
@@ -8667,7 +8677,7 @@ impl WidgetFactory {
     }
 }
 
-/// M15·C0 工厂侧**容器内层能力位登记**单测。
+///  工厂侧**容器内层能力位登记**单测。
 ///
 /// 容器（ScrollView/Tab/Dialog/…）的子件由宿主内部创建并持有、不走 `build_widgets_recursive`，
 /// 历史上其声明的 `draggable`/`drop-target` 字面量被静默丢弃——示例页内容整段注入
@@ -8734,7 +8744,7 @@ mod dnd_caps_tree_tests {
         assert_eq!(reg.drag_source(), None, "未声明 draggable 不应起拖");
     }
 
-    /// M15·C3 静态双路径（ReadMe §11.3）：`.ui` 里写字面量 `layer-dock: "ui/rail"` 时，
+    ///  静态双路径（ReadMe §11.3）：`.ui` 里写字面量 `layer-dock: "ui/rail"` 时，
     /// 工厂登记（[`WidgetFactory::apply_dnd_caps`]，与主递归/内层树共用）即把该组件当常驻层把手：
     /// 拖它越过阈值后排出 [`LayerDragRequest`](Move)，交给 app 落地即换边停靠。
     /// （`{{}}` 运行期形式走 `WidgetRegistry::set_widget_attr` 拦截，已在 dnd_bus_tests 覆盖。）
@@ -8803,7 +8813,7 @@ mod content_view_tests {
     }
 }
 
-/// M91·H50（advice §50 建议 1）：导航目标名在两张登记表里都查不到时**必须点名**，
+/// 导航目标名在两张登记表里都查不到时**必须点名**，
 /// 而不是让「漏登记」与「用户根本没点」在现象与日志上完全同形（业务侧那个哑点击）。
 ///
 /// 本批只加前置判定 + 去重告警、未改任何返回值与控制流，故下面断言的是「行为不变」。
@@ -8845,7 +8855,7 @@ mod unregistered_view_nav_tests {
         );
     }
 
-    /// advice §50 建议 3：`open_modal_view` 入口对未登记目标同步早退——既不在 `PENDING` 里
+    /// `open_modal_view` 入口对未登记目标同步早退——既不在 `PENDING` 里
     /// 留下永不兑现的悬挂模态意图（那会把父窗永久挡死），也不建立任何归属。
     ///
     /// 走无 `&self` 的 [`Application::open_modal_view_from_impl`]：方法体不碰实例字段，故无需
@@ -8867,7 +8877,7 @@ mod unregistered_view_nav_tests {
     }
 }
 
-/// advice §48 建议 2（M96·H65）：`callback_route` 的解析优先级——行模板子件 handler 压过
+/// `callback_route` 的解析优先级——行模板子件 handler 压过
 /// `(widget_id,event_type)` 路由表，路由表又压过 `event.value` 兜底。子件点击时行事件不设
 /// `child_handler`（仍命中行级 handler）、子件事件设（命中子件 handler）⇒ 两个都跑（冒泡）。
 ///
@@ -8913,7 +8923,7 @@ mod callback_route_child_tests {
     }
 }
 
-/// advice §45（H68）：绑定文本接入布局绑定通道的 predicate 门禁（无头）。
+/// 绑定文本接入布局绑定通道的 predicate 门禁（无头）。
 ///
 /// 不跑 `build_widgets_recursive`（需要真实 registry），断纯函数对候选集合的归类；
 /// 与 locate 侧 `substitute_text_bakes_string_and_measures` 金标成对——上一段钉「进通道」，
@@ -9034,7 +9044,7 @@ mod update_region_parse_guard_tests {
     }
 }
 
-/// M15·C2 工厂侧**容器内层绑定收集**单测：`Tab { TabPage/TabTemplate { Code } }` 的内容子件
+///  工厂侧**容器内层绑定收集**单测：`Tab { TabPage/TabTemplate { Code } }` 的内容子件
 /// 由 Tab 内部创建并持有（不进主注册表、不走主递归），历史上只登 data/options，
 /// 导致页内 Code 的 `@input` 查不到 handler、`text: {{...}}` 重放也推不进去（编辑区容器化刚需）。
 /// 现各分支改用 [`WidgetFactory::register_dialog_inner_bindings`] 全表版，并覆盖 `TabTemplate`。
@@ -9096,7 +9106,7 @@ mod tab_inner_binding_tests {
     }
 
     /// `TabPage` 形式同样走全表版（与 `TabTemplate` 口径一致）：页内 Splitter 的 `@change`
-    /// 与 `{{}}` 绑定也得登记（M16 成例，防本收集在后续重构中回退到三表版）。
+    /// 与 `{{}}` 绑定也得登记（成例，防本收集在后续重构中回退到三表版）。
     #[test]
     fn tab_page_inner_bindings_are_collected() {
         let mut inner = Component::new("Splitter".to_string());
@@ -9139,7 +9149,7 @@ mod tab_inner_binding_tests {
         );
     }
 
-    /// M15·C2 真机回归：`Tab { TabTemplate { Code } }` 且 Tab 的 `layout.children` 非空时（真机布局
+    ///  真机回归：`Tab { TabTemplate { Code } }` 且 Tab 的 `layout.children` 非空时（真机布局
     /// 引擎会把命名模板池节点铺成布局子节点），主递归**不得**把 TabTemplate 或其内层 Code 建进
     /// 主注册表——否则游离 Code 会覆盖标签条、且主渲染 `render_widgets_recursive` 会对无 widget 的
     /// 模板节点落 `render_default` 画出含标签名文字的深灰占位块（真机表现为编辑区浮现幽灵标签）。
@@ -9181,7 +9191,7 @@ mod tab_inner_binding_tests {
     }
 }
 
-/// M25·V3 覆盖面补钉：**容器内嵌件的表达式登记**（四处登记点里的 Badge / Dialog 两处）。
+///  覆盖面补钉：**容器内嵌件的表达式登记**（四处登记点里的 Badge / Dialog 两处）。
 ///
 /// 此前内嵌件的钉子只覆盖到 ScrollView 一处、且只喂过 `{{纯字段}}`：`Dialog` / `Badge` 两处的
 /// **表达式**（`AttrValue::Expression`）与**反引号模板**（`AttrValue::Template`）形态从来没有
@@ -9254,7 +9264,7 @@ mod inner_container_binding_tests {
     }
 
     /// Dialog 内层走 `register_dialog_inner_bindings`：反引号模板须按孙件 id 入 `attr_bindings`；
-    /// 而**布局类属性一律分流进 `layout_bindings`**（M50·H10，advice §16：旧口径「宿主自管内容排版、
+    /// 而**布局类属性一律分流进 `layout_bindings`**（旧口径「宿主自管内容排版、
     /// 故不入表」其实是两张表都不签的静默丢弃）。一并钉住两张表的互斥，避免后来者又把它合并回属性表。
     #[test]
     fn dialog_inner_expression_binding_is_collected() {
@@ -9298,10 +9308,10 @@ mod inner_container_binding_tests {
                 .get(&22)
                 .map(|v| v.contains(&("width".to_string(), "{{panel * 2}}".to_string())))
                 .unwrap_or(false),
-            "M50·H10：Dialog 内层的 `width: 表达式` 应与 Tab 页、ScrollView 内层同进 layout_bindings，实得 {:?}",
+            "Dialog 内层的 `width: 表达式` 应与 Tab 页、ScrollView 内层同进 layout_bindings，实得 {:?}",
             t.layout.get(&22)
         );
-        // 回调侧的双口径：M34·H2 之后 Dialog/Drawer/FloatLayout 内容子件的 @click **也按 id 直查**（include_click=true），
+        // 回调侧的双口径： 之后 Dialog/Drawer/FloatLayout 内容子件的 @click **也按 id 直查**（include_click=true），
         // 因为按下落在子件上时已走 HostScope 通用链，那条链里 Button 事件 value 为空、没有兜底可用。
         assert_eq!(
             t.handlers.get(&(23, EventType::Click)).map(String::as_str),
@@ -9316,7 +9326,7 @@ mod inner_container_binding_tests {
     }
 }
 
-/// M43·H3（advice §6）门禁：**工厂登记与派发路由必须同一条链上闭环**。
+/// 门禁：**工厂登记与派发路由必须同一条链上闭环**。
 ///
 /// 已有的 `host_scope_content_tests` 只断言 `handle_mouse_click` 返回的事件里含
 /// `(Click, 子件 id)`，**不经过 `callback_route`** ⇒「事件发出来了但没人接」这一类失败测不出来
@@ -9398,13 +9408,13 @@ mod overlay_child_click_route_tests {
             VIEW_REGISTRY.write().unwrap().register(info);
         }
 
-        // value 留空 = M34·H2 之后 HostScope 通用链里 Button 事件的原型（只剩 id 直查一条路）
+        // value 留空 =  之后 HostScope 通用链里 Button 事件的原型（只剩 id 直查一条路）
         let outcome = WidgetFactory::dispatch_event_status(view_id, Event::new(EventType::Click, child_id)).await;
         VIEW_REGISTRY.write().unwrap().unregister(view_id);
         (outcome, std::mem::take(&mut *calls.lock().unwrap()))
     }
 
-    /// Drawer 内子件 @click：登记 + 路由两步都必须命中（advice §6 的主缺口）。
+    /// Drawer 内子件 @click：登记 + 路由两步都必须命中（的主缺口）。
     #[tokio::test]
     async fn drawer_child_click_is_routed() {
         let mut content = Component::new("VLayout".to_string());
@@ -9436,7 +9446,7 @@ mod overlay_child_click_route_tests {
         let (outcome, calls) = route_child_click(tab, lay(40, "Tab"), 42).await;
         assert!(
             !matches!(outcome, DispatchOutcome::Miss),
-            "Tab 页内 Button 的 @click 必须按子件 id 直查登记（M43·H3），实得: {outcome:?}"
+            "Tab 页内 Button 的 @click 必须按子件 id 直查登记，实得: {outcome:?}"
         );
         assert_eq!(calls, vec!["on_inner".to_string()]);
     }
@@ -9460,8 +9470,8 @@ mod overlay_child_click_route_tests {
     }
 }
 
-/// M80·H1 的判定内核：重建「回注」用的视图锁尝试必须**非阻塞**，且锁在途时明确回报「拿不到」
-/// （调用方据此登记延后）。advice §38 第 4 项的病根就在这一步——旧代码拿不到就直接跳过，
+///  的判定内核：重建「回注」用的视图锁尝试必须**非阻塞**，且锁在途时明确回报「拿不到」
+/// （调用方据此登记延后）。 第 4 项的病根就在这一步——旧代码拿不到就直接跳过，
 /// 此后没有任何路径再把 options / `{{}}` 属性灌回新树。
 #[cfg(test)]
 mod rebuild_resync_tests {
@@ -9505,17 +9515,17 @@ mod rebuild_resync_tests {
         );
     }
 
-    /// advice §41（框架侧建议 3）：最小化→还原（resize）稳定复现 + 修复断言。
+    /// 最小化→还原（resize）稳定复现 + 修复断言。
     ///
     /// 场景（预约登记页四张互斥表）：`VLayout` 下 4 张 `Table`，各挂
     /// `hidden: {{appt_tab != N}}`（`AttrValue::Expression`）。真实 `build_widgets_recursive`
     /// 会把这些 hidden 分流登记进 `layout_bindings`（组件树里仍是未解析 `Expression`）。
     ///
     /// - **复现（改造前的 resize 行为）**：直接把仍为表达式的组件树交 locate/重建而不解析
-    ///   布局绑定 ⇒ `is_hidden_component` 对 `Expression` 一律判「不隐藏」⇒ 4 张表同显（本用例断言）。
+    /// 布局绑定 ⇒ `is_hidden_component` 对 `Expression` 一律判「不隐藏」⇒ 4 张表同显（本用例断言）。
     /// - **修复（改造后 `resolve_layout_bindings_for_rebuild` 的实质）**：在 locate 前按当前模型
-    ///   走与 `apply_layout_bindings` 同一出口解析、`substitute_layout_attrs` 写回具体值 ⇒
-    ///   `appt_tab=2` 时只有第 3 张（`!=2` 为假）可见，其余 3 张隐藏。
+    /// 走与 `apply_layout_bindings` 同一出口解析、`substitute_layout_attrs` 写回具体值 ⇒
+    /// `appt_tab=2` 时只有第 3 张（`!=2` 为假）可见，其余 3 张隐藏。
     #[test]
     fn resize_rebuild_must_resolve_exclusive_hidden_or_all_four_show() {
         use huiyu_gui_ui::tree::locate::is_hidden_component;
@@ -9736,7 +9746,7 @@ mod dsl_index_tests {
     }
 }
 
-/// M24·E2（通道①·DSL）：把组件块里的 `stop-propagation` 属性值解析为冒泡阻断范围。
+/// （通道①·DSL）：把组件块里的 `stop-propagation` 属性值解析为冒泡阻断范围。
 ///
 /// 返回值三层语义，供 `build_widgets_recursive` 折叠到注册表的 `mark_widget_stop`：
 /// - `Some(None)` = 阻断**全部**可冒泡事件（对应 `true` / `all` / `*`）；
@@ -9745,7 +9755,7 @@ mod dsl_index_tests {
 ///
 /// 事件名一律走 `EventType::from_str` 这一唯一权威源，不在本处另立名单（避免与 DSL `@event` 口径漂移）。
 /// 只要有一项无法识别即整体判无效：绝不「部分生效」，防止用户少写/写错一个事件名就静默失去另一段阻断。
-/// M24·E2：`stop-propagation` 取值解析的**单一事实源**（字符串侧）。构建期 DSL 字面量
+/// `stop-propagation` 取值解析的**单一事实源**（字符串侧）。构建期 DSL 字面量
 /// （`"click,change"` / `"all"` / `true`）与运行期 `{{block}}` 绑定回灌（经
 /// [`WidgetRegistry::set_widget_attr`] 传入的 `"true"` / `"click"` 等）两处都走它，杜绝两套口径漂移。
 ///
@@ -9789,7 +9799,7 @@ fn parse_stop_propagation(value: &AttrValue) -> Option<Option<Vec<EventType>>> {
     }
 }
 
-/// M24·E1（Option C）冒泡检测消费的地基回归：`build_widgets_recursive` 登记主表父链 +
+/// （Option C）冒泡检测消费的地基回归：`build_widgets_recursive` 登记主表父链 +
 /// `WidgetRegistry::bubble_events` 自内向外补齐祖先同型事件、遇阻断即停。
 ///
 /// 场景取「顶层 `VLayout` 内嵌 `Button`」——两者都经主递归落入注册表，故 Button 有指向
@@ -10012,7 +10022,7 @@ mod callback_dispatch_tests {
     /// 其余（含 `handle_callback`）走 `CallbackHandler` 默认实现，这里覆写它。
     ///
     /// `claims` = 本视图**自己认领**的 handler 名（镜像 `#[view_impl]` 宏据 `#[callback]` 方法名
-    /// 生成的 `handles_callback`）；空 = 一个方法都没实现，即 M63·H23 里「该回落到共享表」的那类宿主。
+    /// 生成的 `handles_callback`）；空 = 一个方法都没实现，即  里「该回落到共享表」的那类宿主。
     struct SpyView {
         ui_name: String,
         calls: Arc<Mutex<Vec<String>>>,
@@ -10044,7 +10054,7 @@ mod callback_dispatch_tests {
         register_spy_claims(ui_name, routes, Vec::new())
     }
 
-    /// [`register_spy`] 的「宿主认领了哪些名字」版（M63·H23 三级回落测试用）。
+    /// [`register_spy`] 的「宿主认领了哪些名字」版（三级回落测试用）。
     fn register_spy_claims(
         ui_name: &str,
         routes: &[(u64, EventType, &str)],
@@ -10131,7 +10141,7 @@ mod callback_dispatch_tests {
         unregister(view_id);
     }
 
-    /// M62·H22（advice §29-1）进程内注入出口端到端：按 DSL `id:` 注入 `@click` 应命中该件已注册
+    /// 进程内注入出口端到端：按 DSL `id:` 注入 `@click` 应命中该件已注册
     /// 的 handler，且与鼠标路径共用**同一个** `dispatch_event` 入口（因此限流 / 收尾回灌 /
     /// 补投重绘全同）。不依赖系统输入队列 ⇒ 后台 / 无头环境下也能跑界面回归。
     ///
@@ -10196,10 +10206,10 @@ mod callback_dispatch_tests {
         unregister(view_id);
     }
 
-    /// M63·H23（advice §30）三级回落的两条硬口径：
+    /// 三级回落的两条硬口径：
     /// 1. 路由已命中 handler 名、宿主视图**自己没实现**它 ⇒ 回落到进程级共享实现（`Include`
-    ///    片段因此能自带逻辑，宿主不必逐页抄一份同名转发壳）——而且**不得**再进宿主兜底臂；
-    /// 2. 宿主自己实现了同名方法 ⇒ **宿主优先**，共享实现不得劫持（advice 建议 4）。
+    /// 片段因此能自带逻辑，宿主不必逐页抄一份同名转发壳）——而且**不得**再进宿主兜底臂；
+    /// 2. 宿主自己实现了同名方法 ⇒ **宿主优先**，共享实现不得劫持（既定口径）。
     ///
     /// 不验共享表本身的读写（那只是 `HashMap`），只验「谁被调用」这个派发结论。
     #[tokio::test]
@@ -10382,7 +10392,7 @@ mod callback_reentrancy_tests {
     };
     use std::time::Duration;
 
-    /// 判据简写：本模块的旧测试只关心「回调上下文 + 数据回灌」那一支（M94·H60 前该函数只有一个
+    /// 判据简写：本模块的旧测试只关心「回调上下文 + 数据回灌」那一支（前该函数只有一个
     /// 形态，带位改造后把它显式写成 `DataSync`，判据与语义逐字不变）。
     fn defer_if_reentrant(view_id: ViewId) -> bool {
         defer_service_if_reentrant(view_id, DeferredService::DataSync)
@@ -10403,7 +10413,7 @@ mod callback_reentrancy_tests {
             match handler_name {
                 // 入口 ①：回调内 `await sync_view_data(自己)`（历史事故原形，整应用永久卡死）。
                 "boom" => WidgetFactory::sync_view_data(self.self_id).await,
-                // 入口 ④（M25·B2 新增的字段级最小重放）：降级清单漏记它即退回同一类自死锁。
+                // 入口 ④（新增的字段级最小重放）：降级清单漏记它即退回同一类自死锁。
                 "boom_min" => { let _ = WidgetFactory::apply_attr_bindings_min(self.self_id).await; }
                 other => panic!("测试视图未注册处理器 {other}"),
             }
@@ -10434,7 +10444,7 @@ mod callback_reentrancy_tests {
 
         let mut callback_handlers = HashMap::new();
         callback_handlers.insert((1u64, EventType::Click), "boom".to_string());
-        // 第四个入口（M25·B2 的最小重放）走另一条事件，便于两条降级各自可测。
+        // 第四个入口（最小重放）走另一条事件，便于两条降级各自可测。
         callback_handlers.insert((1u64, EventType::Change), "boom_min".to_string());
         let info = ViewInfo::new(
             id,
@@ -10478,7 +10488,7 @@ mod callback_reentrancy_tests {
         unregister(view_id);
     }
 
-    /// M25·**判据 7**：`apply_attr_bindings_min` 是**第四个**会锁视图的框架入口，必须与
+    /// `apply_attr_bindings_min` 是**第四个**会锁视图的框架入口，必须与
     /// `sync_view_data` 同样在重入时转投消息并立即返回——漏记它，回调里 `await` 最小重放就
     /// 退回改造前的永久自锁。
     ///
@@ -10545,7 +10555,7 @@ mod callback_reentrancy_tests {
         unregister(view_id);
     }
 
-    /// M94·H60（advice §52 建议 5）夹具：在 `on_update` 里请求本视图的回灌与绑定重放
+    /// 夹具：在 `on_update` 里请求本视图的回灌与绑定重放
     /// （业务把「刷一下自己」写进钩子是很自然的形态）。
     ///
     /// `clear_dirty` 的留痕是「本轮回灌**确实跑完**」的可观测证据：让路早退的那一轮到不了
@@ -10598,7 +10608,7 @@ mod callback_reentrancy_tests {
         (id, calls)
     }
 
-    /// M94·H60 主断言：`on_update` 里 `await sync_view_data(自己)` 不再空转。
+    ///  主断言：`on_update` 里 `await sync_view_data(自己)` 不再空转。
     ///
     /// 顺序同样是判据：`clear` 必须排在 `after` **之后**——补做只能发生在钩子返回、guard 放手
     /// 之后；若排在之前，说明框架仍在钩子里去等自己那把锁（要么自锁、要么静默跳过）。
@@ -10613,14 +10623,14 @@ mod callback_reentrancy_tests {
         assert_eq!(
             calls.lock().unwrap().as_slice(),
             ["enter", "after", "clear"],
-            "期望「钩子体跑完 → 框架就地补做回灌」：缺 `clear` = 静默空操作回归（advice §52 建议 5 的现场）"
+            "期望「钩子体跑完 → 框架就地补做回灌」：缺 `clear` = 静默空操作回归（ 的现场）"
         );
 
         unregister(view_id);
     }
 
     /// 反向守卫：**没有**请求过回灌的钩子不得被追加任何同步——否则等于给每个视图的
-    /// `on_update` 之后硬塞一次全量回灌（M42 那条「多回灌一轮」的代价被固化成常态）。
+    /// `on_update` 之后硬塞一次全量回灌（那条「多回灌一轮」的代价被固化成常态）。
     #[tokio::test]
     async fn a_quiet_hook_triggers_no_extra_replay() {
         struct QuietHook(Arc<Mutex<Vec<&'static str>>>);
@@ -10704,7 +10714,7 @@ mod callback_reentrancy_tests {
     }
 }
 
-/// M25·B 组 **验收判据 3~7** 的无头门禁测试。
+///  组 **验收判据 3~7** 的无头门禁测试。
 ///
 /// 与 `callback_reentrancy_tests` 的分工：那边只钉「不卡死」这一族语义；本模块要能同时观测
 /// **倒排索引、求值快照、下发计数、widget 终值**四样东西，故自带一个字段表可寻址的视图替身
@@ -10733,17 +10743,17 @@ mod min_replay_tests {
     /// 「让路」这一档，读数就不再干净。测试只经共享表写、框架只经 `get_field` 读。
     struct MapView {
         fields: Arc<Mutex<HashMap<String, String>>>,
-        /// M25·B4 脏集协议的**参与开关**：`None` = 不参与（框架必须退回全量回灌）。
+        ///  脏集协议的**参与开关**：`None` = 不参与（框架必须退回全量回灌）。
         dirty: Option<Vec<String>>,
         /// `clear_dirty` 的调用留痕（每次记下被清掉时的脏集长度）⇒ 「该清 / 不该清」可断言。
         cleared: Arc<Mutex<Vec<usize>>>,
-        /// M88·H44 指纹 diff 的注入表：`collection_diff` 原样交出、`commit_collection_snapshot`
+        ///  指纹 diff 的注入表：`collection_diff` 原样交出、`commit_collection_snapshot`
         /// 清空并计数 ⇒ 「自动标脏并档 / 提交落点」可断言（宏视图里这两者由 `(len, 首行键)`
         /// 指纹与快照缓存决定，测试替身直接喂结果，语义等价）。
         auto: Arc<Mutex<Vec<String>>>,
         /// `commit_collection_snapshot` 的调用留痕。
         committed: Arc<Mutex<usize>>,
-        /// M88·H44 指纹名单（`collection_field_names` 读数）：框架用它裁决「是否存在名单外
+        ///  指纹名单（`collection_field_names` 读数）：框架用它裁决「是否存在名单外
         /// 绑定字段」，必须可与 `options_bindings` 独立设置。
         fp_names: &'static [&'static str],
     }
@@ -11270,7 +11280,7 @@ mod min_replay_tests {
         assert_eq!(idle.cleared().as_slice(), &[0usize], "全量回灌也应清一次脏集（本次长度为 0）");
     }
 
-    /// M88·H44 专用：带**自动标脏注入面**的视图（指纹 diff 结果 / 名单 / 提交留痕），自动反注册。
+    ///  专用：带**自动标脏注入面**的视图（指纹 diff 结果 / 名单 / 提交留痕），自动反注册。
     struct DiffFixture {
         view_id: ViewId,
         committed: Arc<Mutex<usize>>,
@@ -11288,7 +11298,7 @@ mod min_replay_tests {
         }
     }
 
-    /// 注册一个 M88 自动标脏视图：`dirty` = 手动脏集三态（与 [`register`] 同形）；`auto` =
+    /// 注册一个  自动标脏视图：`dirty` = 手动脏集三态（与 [`register`] 同形）；`auto` =
     /// 指纹 diff 报出的变化字段；`fp_names` = 指纹名单（`collection_field_names` 读数）；
     /// `bound` = 该视图的数据绑定字段名单。名单外的 `bound` 字段模拟 `tree_data` 这类
     /// 非 `Vec` 绑定——指纹看不见它们，是升档裁决里唯一能把 `Some(auto)` 按回 `None` 的因素。
@@ -11331,14 +11341,14 @@ mod min_replay_tests {
         DiffFixture { view_id, committed }
     }
 
-    /// **M88·H44（advice §44）集合自动标脏的执行侧读数**：`view_dirty_fields` 的并档升降，
+    /// **集合自动标脏的执行侧读数**：`view_dirty_fields` 的并档升降，
     /// 以及 `commit_collection_snapshot` 的落点（只有真的回灌做完才推进快照）。
     /// 并档规则本身由 `callback_pump::collection_diff_merge_never_introduces_silence` 直喂
     /// 参数覆盖；本条钉的是接线：三态读数从注册表走出来、commit 挂在 `clear_dirty` 同一位置。
     #[tokio::test]
     async fn auto_dirty_fingerprint_promotes_and_commits_at_the_right_spots() {
         // 升档：未参与协议 + 指纹报了变化 + 全部绑定字段可被指纹判 ⇒ Only(auto)。
-        // 这正是 §44 要的形态：业务改完 `self.rows = 新切片` 一个字都不用标，节流收益照样保住。
+        // 这正是  要的形态：业务改完 `self.rows = 新切片` 一个字都不用标，节流收益照样保住。
         let a = register_diff(None, &["rows"], &["rows"], &["rows"]);
         assert_eq!(
             WidgetFactory::view_dirty_fields(a.view_id),
@@ -11347,7 +11357,7 @@ mod min_replay_tests {
         );
 
         // 升档永不产生 Skip：回灌做完 + 快照提交后 diff 变空 ⇒ 读数回到 `None`（全量），
-        // 而不是 `Some(空)`（跳过整轮）——静默陈旧的入口被 M42 焊死，M88 不得重新打开。
+        // 而不是 `Some(空)`（跳过整轮）——静默陈旧的入口被  焊死， 不得重新打开。
         WidgetFactory::sync_view_data(a.view_id).await;
         assert_eq!(a.committed(), 1, "回灌确实做完 ⇒ 提交一次指纹快照");
         assert_eq!(
@@ -12144,7 +12154,7 @@ mod conditional_branch_tests {
     }
 }
 
-/// M33·K3 声明式 Action 的构建期无头单测：`collect_action_definitions` 的解析/摘除/text 回退，
+///  声明式 Action 的构建期无头单测：`collect_action_definitions` 的解析/摘除/text 回退，
 /// `apply_action_bindings` 的三消费（Button/ToolButton/MenuItem）折叠到同一 handler + 同一快捷键，
 /// 未登记引用的静默跳过，以及 collect→register→apply 端到端。均用唯一 action id 规避进程级表并行串扰。
 #[cfg(test)]
@@ -12274,11 +12284,11 @@ mod action_k3_tests {
     }
 }
 
-/// M29·G4 `StackLayout` 构建期折叠（`fold_stack_layouts`）：非当前页折叠成 `hidden`。
+///  `StackLayout` 构建期折叠（`fold_stack_layouts`）：非当前页折叠成 `hidden`。
 ///
 /// 覆盖：绑定档逐页 `hidden: 表达式` 形态、静态档 `Bool(true)`、缺省页 0、浮层子件跳过、
 /// 与子件原有 `hidden` 并存、递归下探、幂等；以及**判据5 懒渲染端到端**（折叠 → 登记 layout_bindings
-/// → 解析当前页 → substitute → 真实 `is_hidden_component` 截断 → `build_widgets_recursive` 只建当前页）。
+/// 解析当前页 → substitute → 真实 `is_hidden_component` 截断 → `build_widgets_recursive` 只建当前页）。
 #[cfg(test)]
 mod stack_layout_tests {
     use super::*;
@@ -12453,7 +12463,7 @@ mod stack_layout_tests {
     fn judged_lazy_render_only_current_page_builds_widget() {
         // 判据5 端到端（懒渲染计数 hook）：3 页 StackLayout current:{{page}}，走
         // 折叠 → build_widgets_recursive 登记 layout_bindings → 解析 page=1 → substitute_layout_attrs
-        // → 真实 is_hidden_component 截断 → 再跑一次 build_widgets_recursive，注册表里
+        // 真实 is_hidden_component 截断 → 再跑一次 build_widgets_recursive，注册表里
         // **只有当前页建件**（非当前页不建控件），证明「不进渲染」。
         let mut comps = vec![stack(Some(AttrValue::Interpolation("page".into())), 3)];
         WidgetFactory::fold_stack_layouts(&mut comps);
@@ -12528,7 +12538,7 @@ mod stack_layout_tests {
     }
 }
 
-/// M48·H8（advice §12）门禁：**继承底色必须真的注入到 Button**。
+/// 门禁：**继承底色必须真的注入到 Button**。
 ///
 /// `Button::inherited_bg` 是 `#[bind(skip)]` 字段、DSL 里没有任何入口，唯一写入点就是构建期的
 /// [`apply_inherited_bg`](crate::component::widget::widget_trait::apply_inherited_bg) ⇒
@@ -12547,7 +12557,7 @@ mod button_inherited_bg_tests {
 
     /// `BgSource` 只派生 `Clone, Copy`（无 `PartialEq`/`Debug`）⇒ 折成可比较、可打印的元组。
     /// kind：`-1`=未注入、`0`=祖先纯色、`1`=ThemeSurface（渐变/图片断链）、`2`=ThemeBackground、
-    /// `3`=ThemeDialogBg（M95·H61 / advice §54：浮层宿主面板底色）。
+    /// `3`=ThemeDialogBg（/ ：浮层宿主面板底色）。
     fn fingerprint(src: Option<BgSource>) -> (i32, u8, u8, u8, u8) {
         match src {
             Some(BgSource::Explicit(c)) => (0, c.red, c.green, c.blue, c.alpha),
@@ -12672,12 +12682,12 @@ mod button_inherited_bg_tests {
     }
 }
 
-/// M50·H10（advice §16）**容器内层布局类绑定登记 + 页内件回灌可达性**常驻门禁。
+/// **容器内层布局类绑定登记 + 页内件回灌可达性**常驻门禁。
 ///
 /// 改造前 [`WidgetFactory::register_dialog_inner_bindings`] 没有 layout_bindings 通道，且布局类属性
 /// 连 attr_bindings 也不进：写在 Tab 页 / 抽屉 / 对话框里的 `height: {{h}}`、条件分支折叠出的
 /// `hidden: {{flag}}` 属于**两张表都不签的静默丢弃**——改模型既不重排也不隐藏。ScrollView 内层
-/// 早已走布局表，两处口径分叉正是 advice §16「页内容不参与模型绑定」的实际成分。
+/// 早已走布局表，两处口径分叉正是 「页内容不参与模型绑定」的实际成分。
 /// 现统一到与主递归同一张表、同一判据，本模子把它们钉死（含一条 E2E：页内件确能被绑定重放命中）。
 #[cfg(test)]
 mod inner_layout_binding_tests {
@@ -12751,7 +12761,7 @@ mod inner_layout_binding_tests {
     }
 
     /// 条件分支折叠出的 `hidden` 是 `AttrValue::Expression` 形态（常量文本），也必须被收进布局表——
-    /// 否则页内互斥分支会全部显示（与 ScrollView 内层 M22 修的是同一个洞）。
+    /// 否则页内互斥分支会全部显示（与 ScrollView 内层  修的是同一个洞）。
     #[test]
     fn tab_page_conditional_hidden_expression_is_collected() {
         let mut label = Component::new("Label".to_string());
@@ -12813,7 +12823,7 @@ mod inner_layout_binding_tests {
     }
 
     /// **E2E 可达性**：页内件不进主注册表，但绑定重放 `set_widget_attr(子件 id)` 必须经宿主穿透
-    /// 真正写进那个 widget——这才是 advice §16「页内容不吃绑定」的正反面证（仅登记不可达没有意义）。
+    /// 真正写进那个 widget——这才是 「页内容不吃绑定」的正反面证（仅登记不可达没有意义）。
     #[test]
     fn tab_page_inner_widget_receives_scalar_binding() {
         let (tab, tab_layout) = bound_tab();
@@ -12901,7 +12911,7 @@ mod inner_layout_binding_tests {
     }
 }
 
-/// M89·H45（advice §43 建议 2）**数据驱动的常驻层显隐**：执行侧无头门禁测试。
+/// **数据驱动的常驻层显隐**：执行侧无头门禁测试。
 ///
 /// 与相邻测试的分工（避免同一条判据钉四处）：`locate.rs` 的 `window_config_parses_rail_visible_binding`
 /// 钉解析口径，`persistent_layer::tests` 钉声明表的回报/摘除/回收，`interp::tests` 钉真值分级；
@@ -13021,7 +13031,7 @@ mod rail_visible_tests {
     /// 判据 A：绑定值**翻转**才回报 `true` 并落成运行期覆盖；同值重复求值必须幂等。
     ///
     /// 这是「接线点每轮回调都要跑」的成本与安全底线：若同值也算翻转，则每次点击都会换回
-    /// 一遍整树重排 + 全量重绘（M88·H44 刚消灭的那类无谓重建，本建议不能把它请回来）。
+    /// 一遍整树重排 + 全量重绘（刚消灭的那类无谓重建，本建议不能把它请回来）。
     #[tokio::test]
     async fn rail_visible_binding_flips_only_on_value_change() {
         let fx = scene(Some("{{rows}}")).await;
@@ -13048,7 +13058,7 @@ mod rail_visible_tests {
         assert_eq!(persistent_layer::runtime_visible_of(fx.window, &fx.ui_name), Some(true));
 
         // `sync_rail_visible_binding`（回调收尾那条接线点）：同值时整条链路零动作、不得 panic；
-        // 无头环境里 `view_window_size` 拿不到真实尺寸，翻转也只登记门控（与 M87 同口径）。
+        // 无头环境里 `view_window_size` 拿不到真实尺寸，翻转也只登记门控（与  同口径）。
         WidgetFactory::sync_rail_visible_binding(Some(fx.window), fx.view_id).await;
         assert!(fx.retained());
         fx.set_rows("rows", 0);
@@ -13058,7 +13068,7 @@ mod rail_visible_tests {
 
     /// 判据 B：`{{rows}}`（集合字段名直取）与 `{{rows > 0}}`（显式比较）**必须同判**。
     ///
-    /// 两条写法分别对应 advice §43 建议 2 的两种自然写法；漏掉集合回退则两种都取不到值，
+    /// 两条写法分别对应  的两种自然写法；漏掉集合回退则两种都取不到值，
     /// 漏掉「数值 0 判假」则第一种在空表时判真（凭空显示一条常驻层）。
     #[tokio::test]
     async fn rail_visible_row_count_and_comparison_forms_agree() {
@@ -13083,7 +13093,7 @@ mod rail_visible_tests {
             assert_eq!(a, b, "两种写法在同一次行数变化上翻转次数必须一致");
         }
 
-        // 标量 bool 字段同样走这一个出口（建议 2 的第三种常见写法）。
+        // 标量 bool 字段同样走这一个出口（第三种常见写法）。
         let fx = scene(Some("{{has_data}}")).await;
         fx.set("has_data", "true");
         assert!(!WidgetFactory::apply_rail_visible_expr(Some(fx.window), fx.view_id).await, "基线本为真 ⇒ 不该算翻转");
@@ -13095,7 +13105,7 @@ mod rail_visible_tests {
     /// 判据 C：求值失败 ⇒ **冻结门控**（宁可停在上一轮显隐态，也不按空串把 rail 收掉）。
     ///
     /// 钉两条失败形态：① 引用了既非标量也不在集合名单里的字段（字段名写错）；② 表达式语法错。
-    /// 这条判据与属性级冻结（M25·C2）**不同档**：那边空串只是显示为空，这里空串等于「界面少了一条
+    /// 这条判据与属性级冻结**不同档**：那边空串只是显示为空，这里空串等于「界面少了一条
     /// 导航」，故本出口对「纯字段缺值」也判失败（口径见 [`WidgetFactory::eval_rail_visible_expr`]）。
     #[tokio::test]
     async fn rail_visible_eval_failure_freezes_the_gate() {
@@ -13138,7 +13148,7 @@ mod rail_visible_tests {
     }
 }
 
-// ==================== M27 Loader 动态装载 · 判据 1-5 无头断言 ====================
+// ====================  Loader 动态装载 · 判据 1-5 无头断言 ====================
 
 /// 走的是生产同一入口（`register_view_with_components_and_view_ref` 建视图 +
 /// `sync_loaders(rebuild: true)` 落地），不是「手搓一棵树自己验自己」。
@@ -13192,7 +13202,7 @@ mod loader_criteria_tests {
     struct Ledger {
         /// 组件注册表件数（片段件数最直接的外显）。
         widgets: usize,
-        /// `{{}}` 属性绑定条数（M25·B1 三表之一）。
+        /// `{{}}` 属性绑定条数（三表之一）。
         attr: usize,
         /// 布局类绑定条数：`build_widgets_for_view_sync` **不清**这张表，
         /// 卸载时必须显式摘死 id ⇒ 本字段就是那条 retain 的观测面。
@@ -13500,7 +13510,7 @@ mod loader_criteria_tests {
     ///
     /// 比 `Ledger` 的每一个字段而不是只比件数：`layout_bindings` 是
     /// [`Self::build_widgets_for_view_sync`] **不清**的那张表 ⇒ 只有卸载侧显式 `retain` 死 id
-    /// 才不会增长（M25·B1 三表同步摘除的落点就在 [`WidgetFactory::apply_loader_changes`] 尾部）。
+    /// 才不会增长（三表同步摘除的落点就在 [`WidgetFactory::apply_loader_changes`] 尾部）。
     /// id 复用则反过来钉「不该换发」：卸载后宿主里已无这批 id，再挂同一份片段应拿回**同一批**，
     /// 否则按 id 登记的事件回调、聚焦、增量脏件会整批错位。
     #[tokio::test]

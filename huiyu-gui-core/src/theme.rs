@@ -48,7 +48,7 @@ pub struct Theme {
     pub border_color: Color,
     /// 聚焦态边框颜色
     pub border_focused_color: Color,
-    /// M33·K1 通用焦点环颜色：注册表为「无自带焦点态」的可聚焦件（Button/CheckBox/Link…）
+    ///  通用焦点环颜色：注册表为「无自带焦点态」的可聚焦件（Button/CheckBox/Link…）
     /// 代画的键盘焦点描边取此色。**默认取强调色**（与 `primary_color` 同值），杜绝硬编码。
     pub focus_ring_color: Color,
 

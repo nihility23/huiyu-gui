@@ -1,4 +1,4 @@
-# Loader 片段②：换源档 A（M27·L1 的 `source: {{}}` 演示，与 loader_b 成对）
+# Loader 片段②：换源档 A（的 `source: {{}}` 演示，与 loader_b 成对）
 #
 # 宿主写的是 `source: {{badSource ? "…absent…" : (tab == 0 ? "…loader_a.ui" : "…loader_b.ui")}}`：
 # 路径由表达式求出来 ⇒ 换源与静态声明走同一条解析+挂载通路，片段本身无需知道自己是被谁挂的。

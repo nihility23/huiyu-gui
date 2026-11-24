@@ -275,7 +275,7 @@ pub struct VelloCpuRender {
     pending: Mutex<PendingScene>,
     /// 裁剪栈，存逻辑像素 `(x, y, w, h)`；生效裁剪是各层交集
     clip_stack: RwLock<Vec<(f32, f32, f32, f32)>>,
-    /// M29·G6（`opacity`）：透明度栈。与 [`clip_stack`](Self::clip_stack) 同因——图元一经
+    /// （`opacity`）：透明度栈。与 [`clip_stack`](Self::clip_stack) 同因——图元一经
     /// `draw_shape` 登记就要带上完整语义（提交期 `flush_scene` 才编码，届时栈已 pop 回），
     /// 故 alpha 在此处烘焙进图元。只需 `&mut self` 压弹，无需 `RwLock`。
     alpha_stack: huiyu_gui_graphics::render::AlphaStack,
@@ -1194,7 +1194,7 @@ impl VelloCpuRender {
             img.width,
             img.height,
             img.premultiplied,
-            // M29·G6（`opacity`）：系数入键——同一张图在 opacity=128 与 opacity=255 下
+            // （`opacity`）：系数入键——同一张图在 opacity=128 与 opacity=255 下
             // 是两张不同的预乘位图，共用缓存会互相污染（255 时恒为原图，与改造前同一路径）。
             img.alpha,
         );
@@ -1340,7 +1340,7 @@ impl VelloCpuRender {
 
     /// 把请求的字体族解析为库中实际存在的族。
     ///
-    /// **逗号回退链（M35·P1）**：先经 [`family_chain`] 将 `"A, B, sans-serif"` 切成候选序列，沿链
+    /// **逗号回退链**：先经 [`family_chain`] 将 `"A, B, sans-serif"` 切成候选序列，沿链
     /// 取第一个库里实际存在的族；请求族不在库里时（Android 没有 `Microsoft YaHei`、Web 只内嵌
     /// 了 msyh）直接用 `Family::Name(请求名)` 会让 cosmic-text 走 fallback：按库内 face 顺序取第一个
     /// 覆盖该脚本的字面——Android 的 NotoSansCJK 合集首个 face 是 JP，汉字会画成日文字形。
@@ -1815,7 +1815,7 @@ impl Render for VelloCpuRender {
             }
             shape = shape.with_clip(Rect::new(cx, cy, cw, ch));
         }
-        // M29·G6（`opacity`）：与 clip 同一处烘焙（提交期才编码，届时栈已 pop 回）。
+        // （`opacity`）：与 clip 同一处烘焙（提交期才编码，届时栈已 pop 回）。
         // 折算只改色标 alpha，故 `paint_for` / 文本取色 / 图像缓存三处均自然生效。
         let alpha = self.alpha_stack.top();
         if alpha != 255 {
@@ -2271,7 +2271,7 @@ impl Render for VelloCpuRender {
         self.clip_intersection()
     }
 
-    // ===== M29·G6（`opacity`）：透明度栈转发（栈本体实现见 `AlphaStack`，三家共用）=====
+    // ===== （`opacity`）：透明度栈转发（栈本体实现见 `AlphaStack`，三家共用）=====
     fn push_alpha(&mut self, alpha: u8) {
         self.alpha_stack.push(alpha);
     }

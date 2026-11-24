@@ -6,21 +6,21 @@
 //! 的常驻子视图原语：
 //!
 //! - 一个或多个 `RailView` 视图（各自自带模型/回调/widget 注册表）固定停靠在窗口一侧的条带
-//!   （M18·D1 多例化：`set_spec` 可登记多条，各自独立构建、跨导航均不销毁）；
+//!   （多例化：`set_spec` 可登记多条，各自独立构建、跨导航均不销毁）；
 //! - 主内容视图布局自动内缩让位（[`inset_layouts`]）；
 //! - 渲染与鼠标事件同时走「内容层 + 常驻层」，靠两层 widget 矩形在停靠轴上严格不相交
 //!   做绝对坐标双发路由（无需坐标换算、不会双触发）——此不变式仅适用于**贴边/角落**锚
-//!   （[`LayerAnchor::Edge`]/[`LayerAnchor::Corner`]）；M18·C 组覆盖式（[`LayerAnchor::Overlay`]）
+//!   （[`LayerAnchor::Edge`]/[`LayerAnchor::Corner`]）； 组覆盖式（[`LayerAnchor::Overlay`]）
 //!   与内容矩形**允许重叠**，改走「命中优先」独占派发（[`LayerEventStrategy`] 按实例声明分派，F2 双轨）。
 //!
 //! 停靠侧 `Left/Right/Top/Bottom` 均已接通「内容内缩 + 常驻层落位」布局；designer 当前仅用 `Left`
 //! （其余方位需配套朝向的 rail `.ui`：`Top/Bottom` 横条宜用 `HLayout` 且 `width: match_parent`）。
 //!
 //! 作域口径（四层，`is_retained_for` 按序短路）：保留门控由**运行期**与**声明期**两类口径合成——
-//! 0. **运行期按页显隐** [`RUNTIME_VISIBILITY`]（命令式覆盖，[`set_runtime_visible`]，M87·H43；
-//!    由 `WidgetFactory::set_persistent_visible` 或 `rail-visible: {{表达式}}` 的绑定驱动写入，M89·H45）；
+//! 0. **运行期按页显隐** [`RUNTIME_VISIBILITY`]（命令式覆盖，[`set_runtime_visible`]；
+//!    由 `WidgetFactory::set_persistent_visible` 或 `rail-visible: {{表达式}}` 的绑定驱动写入）；
 //! 1. **窗口级** [`WINDOW_RETENTION`]（某窗做过窗口级登记则该窗整体改用其自身策略，[`set_retained_for_window`] 等）；
-//! 2. **界面级 DSL 声明** [`DSL_RETENTION`]（`.ui` 的 `Window` 根自写 `persistent-layer: none` / `dialog: true`，M59·H19）；
+//! 2. **界面级 DSL 声明** [`DSL_RETENTION`]（`.ui` 的 `Window` 根自写 `persistent-layer: none` / `dialog: true`）；
 //! 3. **进程级** [`RETENTION`]（应用装配期的名单，默认 `All` = 所有窗口、所有界面都叠）。
 //! 窗口维不仅是显示开关，同时是**多窗 resize 串扰的门**：rail 实例仍为进程单例（几何烘死一份），
 //! 故不显示 rail 的窗口必须早退于 rail 重排循环，否则拖动它会搬走别窗的条带（详见
@@ -59,7 +59,7 @@ impl Dock {
         }
     }
 
-    /// M15·C3 保持停靠边不变、只换条带厚度（「拖内缘改尺寸」的落值形态）。
+    ///  保持停靠边不变、只换条带厚度（「拖内缘改尺寸」的落值形态）。
     pub fn with_strip(&self, strip: f32) -> Dock {
         match self {
             Dock::Left(_) => Dock::Left(strip),
@@ -120,22 +120,22 @@ pub enum Corner {
 /// 也可是**占用型角落块**（[`LayerAnchor::Corner`]，占据某角 `w × h` 矩形、内容沿其所触两边让位），
 /// 还可是**覆盖式自由矩形**（[`LayerAnchor::Overlay`]，悬浮于内容之上、内容不让位，事件走命中优先）。
 ///
-/// M18·E1：`Dock` 四边枚举保持不变、零改动地包进 `Edge`，`Corner` 为新增形态，避免把 `Dock`
+/// `Dock` 四边枚举保持不变、零改动地包进 `Edge`，`Corner` 为新增形态，避免把 `Dock`
 /// 撑成巨石枚举。**内部自由矩形**（不在边/角、悬浮于内容之中）无法用「单一矩形内容区」表达，
-/// M18·C 组以 `Overlay` 形态落地：不再要求与内容不相交，事件去冲突改由命中优先独占派发保证。
+///  组以 `Overlay` 形态落地：不再要求与内容不相交，事件去冲突改由命中优先独占派发保证。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LayerAnchor {
     /// 四边通长条带（沿用 [`Dock`] 语义：沿单一停靠轴扣一条带）。
     Edge(Dock),
     /// 占用型角落：贴 `corner` 放置 `w × h` 矩形，内容在其所触的两边各让位（过预留以保单一矩形不相交）。
     Corner { corner: Corner, w: f32, h: f32 },
-    /// 覆盖式自由矩形（M18·C 组）：贴 `(x, y)` 放置 `w × h`、悬浮于内容之上，**内容不让位**；
+    /// 覆盖式自由矩形（组）：贴 `(x, y)` 放置 `w × h`、悬浮于内容之上，**内容不让位**；
     /// `w`/`h` 传 `f32::INFINITY` 表示沿该轴拉伸到窗口边（如全宽顶条 = `Overlay{x:0., y:0., w:f32::INFINITY, h:32., ..}`）。
     /// 事件去冲突不走「矩形不相交」前提，而由 [`LayerPass`] 决定命中优先拦截或装饰穿透。
     Overlay { x: f32, y: f32, w: f32, h: f32, pass: LayerPass },
 }
 
-/// M18·F3 覆盖层命中粒度：覆盖层是否吃鼠标（与 §2.3 Mask/scrim 的拦截-穿透语义对齐）。
+///  覆盖层命中粒度：覆盖层是否吃鼠标（与 §2.3 Mask/scrim 的拦截-穿透语义对齐）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerPass {
     /// 拦截：矩形范围内的按下/悬停/滚轮归本层（命中优先独占派发），被覆盖内容不收到事件。
@@ -144,7 +144,7 @@ pub enum LayerPass {
     Passthrough,
 }
 
-/// M18·F2 常驻层事件策略（双轨）：每个实例按其锚声明形态决定去冲突路由。
+///  常驻层事件策略（双轨）：每个实例按其锚声明形态决定去冲突路由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerEventStrategy {
     /// 不相交双发（[`LayerAnchor::Edge`]/[`LayerAnchor::Corner`]）：与内容矩形严格不相交，
@@ -176,7 +176,7 @@ impl LayerAnchor {
         matches!(self, LayerAnchor::Edge(_))
     }
 
-    /// 是否覆盖式锚（M18·C 组：与内容矩形允许重叠、内容不让位）。
+    /// 是否覆盖式锚（组：与内容矩形允许重叠、内容不让位）。
     pub fn is_overlay(&self) -> bool {
         matches!(self, LayerAnchor::Overlay { .. })
     }
@@ -191,7 +191,7 @@ impl LayerAnchor {
         LayerAnchor::Overlay { x, y, w, h, pass }
     }
 
-    /// M15·C3 该锚沿「停靠轴」的厚度：四边条带 = 条带厚度；角落块按询问轴取其所触的宽或高；
+    ///  该锚沿「停靠轴」的厚度：四边条带 = 条带厚度；角落块按询问轴取其所触的宽或高；
     /// 覆盖块同理取其该轴尺寸（供把手「拖标题换边」把覆盖层改泊为边带时保住视觉宽度），
     /// 拉伸声明（`INFINITY`）无具体厚度、回退 [`MIN_STRIP`]，由 [`apply_layer_drag`] 按窗口尺寸夹住。
     pub fn strip_on(&self, horizontal: bool) -> f32 {
@@ -216,7 +216,7 @@ impl LayerAnchor {
     }
 }
 
-/// M15·C3 常驻层把手语义：拖起 rail 上的把手后，框架对本次拖放要做什么。
+///  常驻层把手语义：拖起 rail 上的把手后，框架对本次拖放要做什么。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerHandleMode {
     /// 换停靠位（Qt Creator「拖标题换边」）：按释放点到窗口四边的最近距离重定锚。
@@ -225,7 +225,7 @@ pub enum LayerHandleMode {
     Resize,
 }
 
-/// M15·C3 把手拖放收尾时由注册表排出的请求：`(层 ui_name, 语义, 释放点窗口坐标)`。
+///  把手拖放收尾时由注册表排出的请求：`(层 ui_name, 语义, 释放点窗口坐标)`。
 ///
 /// 注册表只**识别**把手并**排出**请求，不改全局表、不触发重排：窗口逻辑尺寸的权威源在 app/视图侧，
 /// 且改锚后必须走与 resize 同源的整树重排（涉及 `VIEW_REGISTRY` 与异步回调），故落地归 app
@@ -248,8 +248,8 @@ pub struct PersistentLayer {
 
 /// configure 阶段登记的「规格」列表（每项 ui_name + 停靠锚），此时尚无真实窗口尺寸，`ensure` 前仅存此项。
 ///
-/// M18·D1 多例化：由单槽 `Option` 改为 `Vec`，支持一次登记多条常驻层（如 `Left(48)` + `Top(32)`）。
-/// M18·E1：元素由 `Dock` 升级为 [`LayerAnchor`]，四边条带（Edge）与占用型角落（Corner）统一登记。
+///  多例化：由单槽 `Option` 改为 `Vec`，支持一次登记多条常驻层（如 `Left(48)` + `Top(32)`）。
+/// 元素由 `Dock` 升级为 [`LayerAnchor`]，四边条带（Edge）与占用型角落（Corner）统一登记。
 /// 登记顺序即构建顺序；[`set_spec`]/[`set_anchor`] 对同名 `ui_name` 去重（仅更新其锚），避免重复构建。
 static PERSISTENT_SPEC: Lazy<RwLock<Vec<(String, LayerAnchor)>>> = Lazy::new(|| RwLock::new(Vec::new()));
 
@@ -341,7 +341,7 @@ pub fn is_persistent(view_id: ViewId) -> bool {
     PERSISTENT.read().unwrap().iter().any(|l| l.view_id == view_id)
 }
 
-/// 清空全部已登记规格（热重载/重装配前的重置，M18·D1）。
+/// 清空全部已登记规格（热重载/重装配前的重置）。
 pub fn clear_specs() {
     PERSISTENT_SPEC.write().unwrap().clear();
 }
@@ -357,7 +357,7 @@ pub fn take_built_ids() -> Vec<ViewId> {
     ids
 }
 
-// ===================== M15·C3 运行期可变的停靠规格 =====================
+// =====================  运行期可变的停靠规格 =====================
 
 /// 条带厚度的最小值（逻辑像素）：拖内缘改尺寸时作为下限，避免把手拖出窗口后条带归零、
 /// rail 内容（按钮/图标）被挤到不可见也无法再拖回来。
@@ -443,7 +443,7 @@ pub fn inset_layouts(layouts: &mut Vec<LayoutResult>, dock: Dock) {
 
 /// 多停靠带合成内容平移：把内容布局按合成偏移 `(dx, dy)` 整体平移让位各条带（递归子节点）。
 ///
-/// M18·D2：`dx = ΣLeft 宽`、`dy = ΣTop 高`（`Right`/`Bottom` 不改变原点，只缩减可用区宽高，
+/// `dx = ΣLeft 宽`、`dy = ΣTop 高`（`Right`/`Bottom` 不改变原点，只缩减可用区宽高，
 /// 由 [`content_area`] 在 `locate` 阶段扣除）。与 [`content_area`] 配套：先按合成可用区定位、再平移。
 pub fn inset_layouts_multi(layouts: &mut Vec<LayoutResult>, offset: (f32, f32)) {
     let (dx, dy) = offset;
@@ -457,7 +457,7 @@ pub fn inset_layouts_multi(layouts: &mut Vec<LayoutResult>, offset: (f32, f32)) 
 
 /// 由多个停靠锚合成**内容可用区**与**平移量**，返回 `(dx, dy, avail_w, avail_h)`。
 ///
-/// M18·D2/E1 内缩核心：四边条带（Edge）对所触边**累加**（`ΣLeft`/`ΣRight`/`ΣTop`/`ΣBottom`）；
+///  内缩核心：四边条带（Edge）对所触边**累加**（`ΣLeft`/`ΣRight`/`ΣTop`/`ΣBottom`）；
 /// 占用型角落（Corner）对所触两边**取最大**后再叠加。内容原点 = `(left+角落左, top+角落上)`，
 /// 可用宽高 = 窗口扣除四边合成内缩后的矩形。调用方先按 `(avail_w, avail_h)` `locate_with_size`、
 /// 再以 `(dx, dy)` 经 [`inset_layouts_multi`] 平移。
@@ -483,7 +483,7 @@ pub fn content_area(anchors: &[LayerAnchor], win_w: f32, win_h: f32) -> (f32, f3
                 Corner::BottomLeft => { cl = cl.max(*w); cb = cb.max(*h); }
                 Corner::BottomRight => { cr = cr.max(*w); cb = cb.max(*h); }
             },
-            // M18·F1 覆盖式：悬浮于内容之上、内容**不让位**（贡献恒 0）——事件互斥由
+            // 覆盖式：悬浮于内容之上、内容**不让位**（贡献恒 0）——事件互斥由
             // 命中优先独占派发（[`blocking_overlay_hit`]）而非矩形不相交保证，与贴边/角落锚自洽共存。
             LayerAnchor::Overlay { .. } => {}
         }
@@ -497,8 +497,8 @@ pub fn content_area(anchors: &[LayerAnchor], win_w: f32, win_h: f32) -> (f32, f3
 
 /// 计算某个停靠锚实例在**多锚并存**下的实际矩形 `(x, y, w, h)`，保证各 rail 互不相交。
 ///
-/// M18·D2 四边条带：垂直带占满高、水平带宽度扣除左右垂直带并从 `ΣLeft` 起算（角落归属垂直 rail）。
-/// M18·E1 角落块：贴其角放置，并**内移至相邻边带之内**（`x` 越过 `ΣLeft`、`y` 越过 `ΣTop`，右边同理内移），
+///  四边条带：垂直带占满高、水平带宽度扣除左右垂直带并从 `ΣLeft` 起算（角落归属垂直 rail）。
+///  角落块：贴其角放置，并**内移至相邻边带之内**（`x` 越过 `ΣLeft`、`y` 越过 `ΣTop`，右边同理内移），
 /// 从而与所触边的四边 rail 不重叠。仅四边条带时与旧 [`resolved_rail_rect`] 逐条一致（零回归）。
 pub fn resolved_rect(target: &LayerAnchor, all: &[LayerAnchor], win_w: f32, win_h: f32) -> (f32, f32, f32, f32) {
     let edge_sum = |side: DockSide| -> f32 {
@@ -530,7 +530,7 @@ pub fn resolved_rect(target: &LayerAnchor, all: &[LayerAnchor], win_w: f32, win_
             };
             (x, y, cw.max(1.0), ch.max(1.0))
         }
-        // M18·F1 覆盖式矩形：无需避让他锚（可与边带/角落/内容矩形重叠），仅夹到窗口内；
+        // 覆盖式矩形：无需避让他锚（可与边带/角落/内容矩形重叠），仅夹到窗口内；
         // 拉伸声明（w/h 为 INFINITY）= 沿该轴铺满剩余窗口。`all` 对其无影响。
         LayerAnchor::Overlay { x, y, w, h, .. } => {
             let ax = x.max(0.0).min(win_w);
@@ -556,7 +556,7 @@ pub fn resolved_rail_rect(target: &Dock, all: &[Dock], win_w: f32, win_h: f32) -
     resolved_rect(&LayerAnchor::Edge(*target), &anchors, win_w, win_h)
 }
 
-// ===================== M18·C 组 覆盖式（overlay）：双轨事件策略 =====================
+// =====================  组 覆盖式（overlay）：双轨事件策略 =====================
 
 /// 按锚声明形态解析事件策略（F2 双轨的分派准绳）：贴边/角落 → 不相交双发；
 /// 覆盖+拦截 → 命中优先独占；覆盖+穿透 → 不吃鼠标。
@@ -602,7 +602,7 @@ pub fn event_recipient_ids() -> Vec<ViewId> {
         .collect()
 }
 
-/// 停靠侧（用于按边归类条带厚度、M15·C3 换边判定）。
+/// 停靠侧（用于按边归类条带厚度、 换边判定）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DockSide {
     Left,
@@ -735,7 +735,7 @@ pub fn place_rail_layouts(layouts: &mut Vec<LayoutResult>, dock: Dock, win_w: f3
 
 /// 把常驻层**自身**布局平移到显式条带原点 `(rx, ry)`（多带并存时由 [`resolved_rail_rect`] 给出）。
 ///
-/// M18·D2：与 [`place_rail_layouts`] 同源，但原点显式传入而非从单条 `rail_rect` 推导——
+/// 与 [`place_rail_layouts`] 同源，但原点显式传入而非从单条 `rail_rect` 推导——
 /// 多边并存时水平带需从 `ΣLeft` 起算（让出角落），故调用方先按 [`resolved_rail_rect`] 的宽高
 /// `locate_with_size`，再以该矩形原点经本函数落位，保证与内容矩形、与其它 rail 均严格不相交。
 pub fn place_rail_layouts_at(layouts: &mut Vec<LayoutResult>, rx: f32, ry: f32) {
@@ -851,7 +851,7 @@ static RETENTION: Lazy<RwLock<RetentionPolicy>> = Lazy::new(|| RwLock::new(Reten
 /// 摘除条目（框架已在 `Application::destroy_window` 里代为调用），否则新窗口继承旧策略。
 static WINDOW_RETENTION: Lazy<RwLock<HashMap<u64, RetentionPolicy>>> = Lazy::new(|| RwLock::new(HashMap::new()));
 
-/// **界面级 DSL 声明**表：内容界面 `ui_name` → 本界面是否叠常驻层（M59·H19，advice §25）。
+/// **界面级 DSL 声明**表：内容界面 `ui_name` → 本界面是否叠常驻层。
 ///
 /// 与另两层的优先级（由 [`is_retained_for`] 按序短路）：窗口级 [`WINDOW_RETENTION`] ＞ **本表**
 /// ＞ 进程级 [`RETENTION`]。本表压过进程级名单是有意的：「本页面不要顶栏」是**页面**的自述，
@@ -864,7 +864,6 @@ static WINDOW_RETENTION: Lazy<RwLock<HashMap<u64, RetentionPolicy>>> = Lazy::new
 static DSL_RETENTION: Lazy<RwLock<HashMap<String, bool>>> = Lazy::new(|| RwLock::new(HashMap::new()));
 
 /// **界面级显隐绑定声明**：内容 `ui_name` → `rail-visible` 的表达式原文（带 `{{}}`）。
-/// M89·H45（advice §43 建议 2）。
 ///
 /// 与 [`DSL_RETENTION`] 同一回报点（[`declare_dsl_retention`]）、同一键口径（内容界面 `.ui` 名），
 /// 差别在**生效时机**：静态开关在建窗期一次定死，本表里的表达式要随模型反复重求值——「有没有
@@ -873,11 +872,11 @@ static DSL_RETENTION: Lazy<RwLock<HashMap<String, bool>>> = Lazy::new(|| RwLock:
 /// ⚠ 本表**不参与** [`is_retained_for`] 的判定序。绑定不是第五层门控，而是**驱动**最上层
 /// [`RUNTIME_VISIBILITY`] 的一个写入者（由 core `WidgetFactory::apply_rail_visible_expr` 求值后
 /// 落值）。这样做的理由：① 判定序多一层 ⇒ 渲染/事件/内缩三处消费口每帧多一次表达式求值与克隆；
-/// ② 「值翻转才重排」的边沿语义必须落在一个有当前值的表上，否则无从比较；③ 建议 1 那条
+/// ② 「值翻转才重排」的边沿语义必须落在一个有当前值的表上，否则无从比较；③  那条
 /// 「重排 + 全量重绘」的落地通路可以原样复用，不必再开第二条。
 static DSL_RAIL_BINDING: Lazy<RwLock<HashMap<String, String>>> = Lazy::new(|| RwLock::new(HashMap::new()));
 
-/// 本进程是否**出现过**任一 `rail-visible` 声明（M89·H45 的零成本护栏）。
+/// 本进程是否**出现过**任一 `rail-visible` 声明（零成本护栏）。
 ///
 /// 存在理由：求值链的两个接线点（内容内缩重排、回调收尾）每一轮都会跑到，而全仓绝大多数应用
 /// 一行 `rail-visible` 都没写——不该为此付「取 VIEW_REGISTRY 读锁 + 克隆 ui_name + 查表求值」的
@@ -887,13 +886,13 @@ static DSL_RAIL_BINDING: Lazy<RwLock<HashMap<String, String>>> = Lazy::new(|| Rw
 static HAS_RAIL_BINDING: AtomicBool = AtomicBool::new(false);
 
 /// 由 DSL 解析路径回报一次某界面的常驻层声明（`parse_cache::parse_layout_cached` 在**解析与命中**
-/// 两条分支都调；M59·H19）。
+/// 两条分支都调）。
 ///
 /// 只认**顶层 `Window` 根**上的声明；同一 `.ui` 里多个 `Window` 根时以**最后一条显式声明**为准
 ///（未写开关的根不抹掉已写的）。一个显式声明也没有 ⇒ **摘除**旧条目，使「删掉 DSL 那一行 +
 /// 热重载」能回到默认回落链（否则声明只增不减，改了 .ui 也不生效）。
 ///
-/// M89·H45（advice §43 建议 2）：本函数**同时**回报 `rail-visible: {{表达式}}` 那张表
+/// 本函数**同时**回报 `rail-visible: {{表达式}}` 那张表
 /// （[`DSL_RAIL_BINDING`]）——两类声明同认「顶层 Window 根 + 最后一条显式」的口径，且解析路径
 /// 只有这一条，分两处回报必然漏一支。绑定条目被摘除时顺带回收该页各窗的运行期覆盖，
 /// 理由见函数体内注释。
@@ -921,7 +920,7 @@ pub fn declare_dsl_retention(content_ui_name: &str, components: &[Component]) {
     }
     drop(table);
 
-    // 显隐绑定声明（M89·H45）：入表即置起 [`HAS_RAIL_BINDING`]，摘除时把该页在各窗的运行期覆盖
+    // 显隐绑定声明：入表即置起 [`HAS_RAIL_BINDING`]，摘除时把该页在各窗的运行期覆盖
     // 一并收回。后一步是必需的——绑定曾写下的「收起」落在 [`RUNTIME_VISIBILITY`] 里，而静态声明
     // 从不写那张表，所以「删掉一行 + 热重载回到默认」这条既有口径只有在这里才成立；
     // 不做则删掉 `rail-visible` 后 rail 会永久停在最后一次求出的显隐态，交还不了三层策略。
@@ -954,7 +953,7 @@ pub fn dsl_retention_of(content_ui_name: &str) -> Option<bool> {
         .copied()
 }
 
-/// 某界面声明的**常驻层显隐表达式**（`None` = 未声明）。M89·H45（advice §43 建议 2）。
+/// 某界面声明的**常驻层显隐表达式**（`None` = 未声明）。。
 ///
 /// 返回带 `{{}}` 的原文，交 core 唯一的绑定求值出口
 /// （[`WidgetFactory::apply_rail_visible_expr`](super::widget_factory::WidgetFactory::apply_rail_visible_expr)），
@@ -972,7 +971,7 @@ pub fn has_rail_binding() -> bool {
     HAS_RAIL_BINDING.load(Ordering::Relaxed)
 }
 
-/// **运行期按页显隐覆盖表**：`window_id` →（内容 `ui_name` → 显/隐）。M87·H43（advice §43 建议 1）。
+/// **运行期按页显隐覆盖表**：`window_id` →（内容 `ui_name` → 显/隐）。。
 ///
 /// 存在理由：下面三层（[`WINDOW_RETENTION`] / [`DSL_RETENTION`] / [`RETENTION`]）全是**登记制**的
 /// 静态维度——改策略要等下一次导航 / resize / 整树重排才见效，且做不到「在当前页回调里
@@ -990,7 +989,7 @@ static RUNTIME_VISIBILITY: Lazy<RwLock<HashMap<u64, HashMap<String, bool>>>> = L
 
 /// 清空**全部** DSL 声明（单测 / 全量重置用；下一次解析会重新回报）。
 ///
-/// M89·H45：连带清空显隐绑定表 [`DSL_RAIL_BINDING`]——两张表同由 [`declare_dsl_retention`] 回报，
+/// 连带清空显隐绑定表 [`DSL_RAIL_BINDING`]——两张表同由 [`declare_dsl_retention`] 回报，
 /// 重置只清其一会让下一次解析「以为条目还在」而漏掉摘除分支（运行期覆盖的回收判据就是那次摘除）。
 pub fn clear_dsl_retention() {
     DSL_RETENTION.write().unwrap_or_else(|p| p.into_inner()).clear();
@@ -999,22 +998,22 @@ pub fn clear_dsl_retention() {
 
 /// 内容界面 `content_ui_name` 是否应显示常驻层。
 ///
-/// 四层按序短路（M87·H43 起，前一层命中即返回，不再往下）：
+/// 四层按序短路（起，前一层命中即返回，不再往下）：
 /// **运行期按页显隐 [`RUNTIME_VISIBILITY`] ＞ 窗口级 [`WINDOW_RETENTION`] ＞ 界面级 DSL 声明
 /// [`DSL_RETENTION`] ＞ 进程级名单 [`RETENTION`]**。
 ///
 /// `window` 语义（三态，判据写死以免调用点靠猜）：
 /// - `Some(id)` 且该窗×该页在 [`RUNTIME_VISIBILITY`] 有登记 ⇒ 直接用该**显/隐**值（运行期命令式
-///   意图最高优先，压过下面三层；见 [`set_runtime_visible`]）；
+/// 意图最高优先，压过下面三层；见 [`set_runtime_visible`]）；
 /// - `Some(id)` 且该窗在 [`WINDOW_RETENTION`] 有登记 ⇒ 用**该窗**策略（完全覆盖下面两层）；
-/// - `Some(id)` 但未登记 ⇒ 往下走界面级 DSL 声明（M59·H19）；
+/// - `Some(id)` 但未登记 ⇒ 往下走界面级 DSL 声明；
 /// - `None` ⇒ 「不限定/未知窗口」，运行期覆盖与窗口级同样不看。
 ///
 /// `None` 这一档是刻意保留的**降级出口**：`update_region`/Repeater 展开等站点手上只有 `view_id`、
 /// 且可能正持有 `VIEW_REGISTRY` 锁，反查窗口须碰窗口表；那些场合拿不到窗口（或非桌面单窗
 /// 应用）时传 `None` 即可，行为与引入本特性前逐字节一致。
 pub fn is_retained_for(window: Option<u64>, content_ui_name: &str) -> bool {
-    // 运行期按页显隐覆盖（M87·H43，advice §43 建议 1）：「现在就收起 / 现在就展开」的
+    // 运行期按页显隐覆盖：「现在就收起 / 现在就展开」的
     // 命令式意图压过全部登记制策略；读锁在 if-let 语句尾即释放，不与下面的取锁嵌套。
     if let Some(w) = window {
         if let Some(visible) = RUNTIME_VISIBILITY
@@ -1033,7 +1032,7 @@ pub fn is_retained_for(window: Option<u64>, content_ui_name: &str) -> bool {
     if let Some(policy) = scoped {
         return policy.retains(content_ui_name);
     }
-    // 界面级 DSL 声明（M59·H19）：`.ui` 自己说了要不要常驻层 ⇒ 压过进程级名单（口径见
+    // 界面级 DSL 声明：`.ui` 自己说了要不要常驻层 ⇒ 压过进程级名单（口径见
     // [`DSL_RETENTION`]）；未声明时仍走名单，既有页面逐位不变（零回归）。
     if let Some(retained) = dsl_retention_of(content_ui_name) {
         return retained;
@@ -1092,7 +1091,7 @@ pub fn clear_retention_for_window(window: u64) {
     WINDOW_RETENTION.write().unwrap().remove(&window);
 }
 
-/// 登记**运行期按页显隐**覆盖（M87·H43，advice §43 建议 1）：`window` 窗里内容界面
+/// 登记**运行期按页显隐**覆盖：`window` 窗里内容界面
 /// `content_ui_name` 强制显示（`true`）/ 隐藏（`false`）常驻层，压过窗口级/DSL/进程级三层。
 ///
 /// 本函数**只写表**、不重排不重绘——业务侧请一律走带动效闭环的
@@ -1259,7 +1258,7 @@ mod tests {
         assert!(disjoint(content, corner_rect), "内容与角落块重叠");
     }
 
-    // ===== M15·C3 拖拽改停靠位 / 改条带厚度 =====
+    // =====  拖拽改停靠位 / 改条带厚度 =====
 
     #[test]
     fn side_at_picks_nearest_edge() {
@@ -1351,7 +1350,7 @@ mod tests {
         assert!(!apply_layer_drag(&ghost, w, h));
     }
 
-    // ===== M18·C 组 覆盖式（overlay）F1/F2/F3 =====
+    // =====  组 覆盖式（overlay）F1/F2/F3 =====
 
     #[test]
     fn content_area_ignores_overlay_anchors() {
@@ -1563,7 +1562,7 @@ mod tests {
         assert!(WidgetFactory::is_persistent_retained_for_view(Some(9_300_001), unregistered));
     }
 
-    /// M56·H16（advice §22）：**启动窗**的内容视图必须按**来源 `.ui` 路径**登记 `ui_name`。
+    /// **启动窗**的内容视图必须按**来源 `.ui` 路径**登记 `ui_name`。
     ///
     /// 本用例是消费端门禁：把各平台 `load_ui`（盖印来源名）+ `resumed`（分两轴登记）的口径在此复刻一遍，
     /// 断言「名单里写 `.ui` 路径」与「启动页实际登记的键」落在同一根轴上——改造前登记的是**窗口标题**，
@@ -1627,11 +1626,11 @@ mod tests {
         clear_retention();
     }
 
-    /// M59·H19（advice §25）：`.ui` 里的 `persistent-layer` 声明插在进程级名单之前。
+    /// `.ui` 里的 `persistent-layer` 声明插在进程级名单之前。
     ///
     /// 钉住五件事：
     /// ① 页面自述 `none` 压过「名单里没它 ⇒ 该显示」的进程级策略（改造前只能靠
-    ///    `exclude_persistent_on` 逐字列名，漏一个就多一条凭空顶栏、内容整体下移一个条带）；
+    /// `exclude_persistent_on` 逐字列名，漏一个就多一条凭空顶栏、内容整体下移一个条带）；
     /// ② 页面自述 `all` 压过把它列进黑名单的进程级策略（页面说了算，是有意的优先级）；
     /// ③ 窗口级显式登记仍压过 DSL（最具体的一层仍是运行期按窗覆盖）；
     /// ④ 声明随解析回报，**删掉那一行**后下一次装载即摘除（否则「改了 .ui 也不生效」）；
@@ -1697,16 +1696,16 @@ mod tests {
         clear_retention();
     }
 
-    /// M89·H45（advice §43 建议 2）：`rail-visible` 声明的**回报 / 摘除 / 回收**三段口径。
+    /// `rail-visible` 声明的**回报 / 摘除 / 回收**三段口径。
     ///
     /// 钉住四件事：
     /// ① 只有**绑定形态**入表（`{{…}}`、两个别名、反引号模板），字面量按未声明处理——
-    ///    「形态写错」必须显式失效，而不是被当成恒真/恒假悄悄改变显隐默认；
+    /// 「形态写错」必须显式失效，而不是被当成恒真/恒假悄悄改变显隐默认；
     /// ② 入表即置起 [`HAS_RAIL_BINDING`]（接线点靠它做零成本短路），且与静态开关
-    ///    `persistent-layer` 各写各的表、互不遮蔽（正交共存）；
+    /// `persistent-layer` 各写各的表、互不遮蔽（正交共存）；
     /// ③ 删掉那一行 ⇒ 条目摘除，**并且**该页在各窗的运行期覆盖一并回收——绑定是
-    ///    [`RUNTIME_VISIBILITY`] 的写入者而静态声明从不写它，不做这步就交还不了三层策略：
-    ///    rail 会永久停在绑定最后一次求出的显隐态（「改了 .ui 也不生效」的老坑换个形态复发）；
+    /// [`RUNTIME_VISIBILITY`] 的写入者而静态声明从不写它，不做这步就交还不了三层策略：
+    /// rail 会永久停在绑定最后一次求出的显隐态（「改了 .ui 也不生效」的老坑换个形态复发）；
     /// ④ 空界面名不入库（同静态声明口径）。
     #[test]
     fn rail_visible_binding_declaration_roundtrip_reclaims_runtime_override() {
@@ -1768,7 +1767,7 @@ mod tests {
         clear_retention();
     }
 
-    /// M87·H43（advice §43 建议 1）：**运行期按页显隐**覆盖排在四层短路的**最高优先**，
+    /// **运行期按页显隐**覆盖排在四层短路的**最高优先**，
     /// 且可逐条摘除 / 整窗回收回落登记制策略。
     ///
     /// 钉住五件事：
@@ -1835,11 +1834,11 @@ mod tests {
         clear_retention();
     }
 
-    /// M87·H43（advice §43 建议 1）：`WidgetFactory::set_persistent_visible` 端到端——
+    /// `WidgetFactory::set_persistent_visible` 端到端——
     /// 按「窗 × 内容视图」登记覆盖、判定即时翻转、重复同值幂等、摘除后回落默认策略。
     ///
     /// 无头单测里视图拿不到真实窗口尺寸（`relayout_persistent_layers` 会在 0 尺寸处早退），
-    /// 故本用例钉的是**门控登记与判定链**；重排 + 全量渲染的落地链与 M15·C3 把手拖拽
+    /// 故本用例钉的是**门控登记与判定链**；重排 + 全量渲染的落地链与  把手拖拽
     /// 共用同一条 `relayout_persistent_layers` 通路（那边已有真机走查记录）。
     #[tokio::test]
     async fn set_persistent_visible_api_flips_gate_per_window_view() {

@@ -1,4 +1,4 @@
-//! M93 性能对照夹具（Roadmap M31 判据 1 的「同页对照」腿 + M90 里 M92·H51 的 padding 现场）。
+//!  性能对照夹具（Roadmap  判据 1 的「同页对照」腿 +  里  的 padding 现场）。
 //!
 //! 一页结两件账，对应 `.ui`（`assets/ui/ac/m93_perf_probe.ui`）里的第 ①–④ 段与第 ⑤ 段：
 //!
@@ -6,13 +6,13 @@
 //!    摆在同一窗内，分五段各扫 40 帧，逐段写下「墙钟 + 结构读数」。
 //!    ⚠ **改造前的基线从未采过**（`RoadmapFinished.md` 只登记了「对照页未建」）⇒ 本对照只能取
 //!    「同页不同量级」这一形态：虚拟化做对了的表现是**两档帧时几乎相等、且 `walked` 与 `total`
-//!    脱钩**，而不是「比改造前快多少」。缺的那一半如实登记在 M31 的 `[ ]` 里，不在此粉饰。
-//! 2. **H51 多值 `padding` 现场**：示例内此前零命中 ⇒ 第 ⑤ 段补三处夹具，期望值写死在 `.ui`
+//!    脱钩**，而不是「比改造前快多少」。缺的那一半如实登记在  的 `[ ]` 里，不在此粉饰。
+//! 2. ** 多值 `padding` 现场**：示例内此前零命中 ⇒ 第 ⑤ 段补三处夹具，期望值写死在 `.ui`
 //!    注释里，本页只把 `pd_*` 各件的**实际落位**读出来（判据在脚本 `verify_m93_perf.ps1`）。
 //!
 //! ## 口径：页面侧不另算一份期望值
 //! - 结构读数一律取自 [`List::virtual_stats`] / [`Tree::virtual_stats`] / [`GridView::virtual_stats`]
-//!   （M93·H54 新出口）。M31 的硬约束在**消费侧**同样生效：按 `height / item-height` 自估可视行数
+//!   （新出口）。 的硬约束在**消费侧**同样生效：按 `height / item-height` 自估可视行数
 //!   等于抄第二份算式，它不跟 `row-gap` / overscan / D5 代理档同步 ⇒ 本页一处都不这么写。
 //! - 帧计数由顶层 [`FrameAnimation`] 驱动，节拍是 `LoadingTick`（≈33ms）**而非 vsync** ⇒ 页侧帧数
 //!   只用于「采样窗内实际滚了几帧」，不得引用为真实帧率；真实帧时看 `HYGUI_PERF=1` 下脚本统计的
@@ -31,7 +31,7 @@
 //!
 //! 三家都关了渐进与惯性 ⇒ `scroll_by` 即时落位，每帧 offset 完全由本表决定，读数里不掺动画余量。
 //!
-//! 进入方式：`--hy-start-view=ui/ac/m93_perf_probe`（框架保留位 M72·G5）首帧直落，不进启动中心
+//! 进入方式：`--hy-start-view=ui/ac/m93_perf_probe`（框架保留位）首帧直落，不进启动中心
 //! ⇒ 不动任何既有人工验收页的结构与脚本写死坐标。纯格式化与建模型逻辑拆成自由函数以便无头单测。
 
 use std::sync::OnceLock;
@@ -54,13 +54,13 @@ use super::all_components::{AcListItem, AcTreeData};
 
 /// ① 段参照档的行数（与 ② 段只差条数，其余几何/模板逐字相同）。
 const SMALL_ROWS: usize = 100;
-/// ②③ 段 List 的行数（Roadmap M31 判据 1 原文的「万行」）。
+/// ②③ 段 List 的行数（Roadmap  判据 1 原文的「万行」）。
 const MANY_ROWS: usize = 10_000;
 /// ④ 段 Tree 的根数（× [`TREE_LEAVES`] = 5000 叶，加上根本身共 5050 可见行）。
 const TREE_ROOTS: usize = 50;
 /// ④ 段 Tree 每根的叶子数。
 const TREE_LEAVES: usize = 100;
-/// ⑤ 段 GridView 的单元数（Roadmap M31·D4 原文的「2000 项」）。
+/// ⑤ 段 GridView 的单元数（Roadmap  原文的「2000 项」）。
 const GRID_CELLS: usize = 2_000;
 
 /// 每段采样的帧数：40 帧 × ≈33ms ≈ 1.3s，够脚本把 `HYGUI_PERF` 的分位数算稳，
@@ -139,7 +139,7 @@ fn label_rect(id: &str) -> Option<Rect> {
 /// 读一个布局容器（`HLayout` / `GridLayout`）的实际落位（未命中返 `None`）。
 ///
 /// 布局容器是**真 Widget**：`create_widget` 的 `VLayout`/`HLayout`/`BoxLayout`/`GridLayout`/
-/// `FrameLayout`/`StackLayout` 六臂各建一个 [`Layout`] 并随 `id:` 进注册表（M26 缺口 A 的根因
+/// `FrameLayout`/`StackLayout` 六臂各建一个 [`Layout`] 并随 `id:` 进注册表（根因
 /// 复核已把「容器不进主表」这句原始登记推翻——真失效对象是「宿主**内部**的件」，而那条已由
 /// `inner_dsl_entries` 的穿透口修好）。故 `pd_*_box` 优先作为 padding 推进量的**分母**：
 /// `child.x - box.x` 恰等于生效的 padding-left，不必再扣宿主边框。
@@ -153,7 +153,7 @@ fn layout_rect(id: &str) -> Option<Rect> {
 ///
 /// 它是 `layout_rect` 未命中时的**回退分母**：三处夹具的 `border-width` 同为 1px，宿主矩形与
 /// 内容原点之间的这段常量差在跨夹具做差时自然抵消，于是 `dx` 的档间差仍等于 padding 的档间差
-/// —— 正是 H51 要的判据（改造前三档全等 = 纹丝不动）。读数里以 `ref=` 标明用的是哪一个。
+/// —— 正是  要的判据（改造前三档全等 = 纹丝不动）。读数里以 `ref=` 标明用的是哪一个。
 fn scrollview_rect(id: &str) -> Option<Rect> {
     let mut r = None;
     global_api::with_widget_by_id::<ScrollView, _>(id, |w| r = Some((w.x, w.y, w.width, w.height)));
@@ -478,7 +478,7 @@ impl M93PerfProbe {
         }
 
         let head = format!(
-            "M93 对照夹具 · 模型 {SMALL_ROWS}/{MANY_ROWS} 行 · {TREE_ROOTS}×{TREE_LEAVES} 叶 Tree · {GRID_CELLS} 项 Grid"
+            "性能对照夹具 · 模型 {SMALL_ROWS}/{MANY_ROWS} 行 · {TREE_ROOTS}×{TREE_LEAVES} 叶 Tree · {GRID_CELLS} 项 Grid"
         );
         let since_ms = self.frame_base.get().map(|t| t.elapsed().as_millis() as usize).unwrap_or(0);
         self.perf_text = build_readout(&head, self.frames, since_ms, &stats, &self.phase_lines, &pads);
@@ -548,7 +548,7 @@ mod tests {
         assert!(ui.contains("repeat: false"), "auto-dump timer must be one-shot");
         assert!(ui.contains("{{perf_text}}"), "missing display binding {{perf_text}}");
 
-        // ⑤ H51：三种写法各就各位（四值 / 二值 / 单边压简写），且都落在 ScrollView 之内
+        // ⑤ ：三种写法各就各位（四值 / 二值 / 单边压简写），且都落在 ScrollView 之内
         assert!(ui.contains("padding: 24px 12px 12px 12px"), "missing four-value padding fixture");
         assert!(ui.contains("padding: 10px 20px"), "missing two-value grid padding fixture");
         assert!(ui.contains("padding: 40px 5px") && ui.contains("padding-left: 1px"), "missing side-beats-shorthand fixture");
@@ -567,7 +567,7 @@ mod tests {
     fn model_sizes_match_the_roadmap_numbers() {
         assert_eq!(build_rows(100).len(), 100);
         assert_eq!(build_rows(10_000).len(), 10_000);
-        assert_eq!(build_rows(0).len(), 0, "空档不得兜底出行（M53·H13 的 0 行口径）");
+        assert_eq!(build_rows(0).len(), 0, "空档不得兜底出行");
         let tree = build_tree(50, 100);
         assert_eq!(tree.len(), 50, "根数");
         assert!(tree.iter().all(|r| r.children.len() == 100), "每根 100 叶");
@@ -605,7 +605,7 @@ mod tests {
     /// 页侧消费路径的金标：同一几何下 100 行与 10000 行的**遍历上界同阶**，
     /// 而 `total` 差一百倍 ⇒ 「同页不同量级」这条对照的可断言部分在无头侧先钉住。
     ///
-    /// 这里刻意走 `virtual_stats()` 而不是自己按 `height / item-height` 估：M31 硬约束在消费侧
+    /// 这里刻意走 `virtual_stats()` 而不是自己按 `height / item-height` 估： 硬约束在消费侧
     /// 同样生效，本页若开了第二套算式的头，桌面腿读数就没有资格引用「只走可视行」这句话。
     #[test]
     fn page_side_consumption_keeps_walk_invariant_across_magnitudes() {

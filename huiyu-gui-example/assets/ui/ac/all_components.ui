@@ -165,7 +165,7 @@ VLayout {
         modal: true
         visible: false
         show-buttons: true
-        # M94·H57（advice §51）：内置「确定/取消」由框架自绘，此前文案与尺寸全是字面量，
+        # 内置「确定/取消」由框架自绘，此前文案与尺寸全是字面量，
         # 页面想要「保存 / 关闭」或更宽的按钮只能整块自绘底栏。现在这四项可声明式覆写，
         # 缺省（不写）仍是「确定 / 取消」+ 70×30 + 主题色，其余页面观感零变化。
         confirm-text: "保存"
@@ -207,7 +207,7 @@ VLayout {
 
             Label { text: "姓名：" width: match_parent height: 24px }
             Input { placeholder: "请输入姓名" text: {{drawer_name}} width: match_parent height: 34px }
-            # M34·H2 抽屉内容区支持**全部**组件：以下三件都是旧白名单之外的，
+            # 抽屉内容区支持**全部**组件：以下三件都是旧白名单之外的，
             # Select 的下拉面板在抽屉里照常弹出 / 落值 / 注销。
             # 三件统一挂 @change: "on_drawer_field"，交互结果直接落进应用日志（实机验收口）。
             Select { width: match_parent height: 34px placeholder: "请选择性别" options: {{gender_options}} @change: "on_drawer_field" }

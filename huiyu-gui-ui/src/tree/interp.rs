@@ -1,8 +1,8 @@
-//! M25·A 组：`{{}}` 绑定表达式的子词法器 + 递归下降解析器 + 求值器
+//!  组：`{{}}` 绑定表达式的子词法器 + 递归下降解析器 + 求值器
 //!
-//! 落点与理由见 `huiyu-gui/roadmap/Roadmap.md` 的 M25 章（A1/A2/A4/A5/C2/C3）。要点：
+//! 落点与理由见 `huiyu-gui/roadmap/Roadmap.md` 的  章（A1/A2/A4/A5/C2/C3）。要点：
 //!
-//! - **不进主词法器**：DSL 主词法（`tokenizer.rs`）的 skip 表把 `, ;` 与空白当属性分隔符，
+//! - **不进主词法器**：DSL 主词法（`tokenizer.rs`）的 skip 表把 `；` 与空白当属性分隔符，
 //!   且 Ident 类不含 `+ * / ( )`，未识别字符直接 `panic`。故 `{{...}}` 整段由主词法器以
 //!   `Token::InterpRaw` 原样吞下，**内部**再由本文件自有的子词法器处理，互不污染。
 //! - **语法边界写死**：表达式内不得出现 `}` 字符（`{{` 的匹配正则即 `[^{}]*`）。
@@ -72,9 +72,9 @@ pub enum Function {
     Lower,
     Trim,
     Fmt,
-    /// M36·N1：按当前语言翻译源串（`tr("确定")`，源串即 key）
+    /// 按当前语言翻译源串（`tr("确定")`，源串即 key）
     Tr,
-    /// M36·N1：翻译 + `{0}`/`{1}`… 占位符替换（`tr_fmt("你好 {0}", name)`）
+    /// 翻译 + `{0}`/`{1}`… 占位符替换（`tr_fmt("你好 {0}"name)`）
     TrFmt,
 }
 
@@ -545,7 +545,7 @@ const MAX_INTERN: usize = 4096;
 ///
 /// 偏离 Roadmap A3 的「`ViewInfo` 两张表」：AST 与视图生命周期无关（同一原文跨视图复用），
 /// 放 `ViewInfo` 既要多改两张表的 clone/序列化口径，又要在每次整树重建时重放；
-/// 进程级只读缓存等价且更省。详见 Roadmap M25·A3 就地留因。
+/// 进程级只读缓存等价且更省。详见 Roadmap  就地留因。
 static AST_INTERN: LazyLock<RwLock<HashMap<String, Arc<Ast>>>> = LazyLock::new(|| RwLock::new(HashMap::new()));
 
 /// 取（并缓存）表达式原文对应的 AST。
@@ -645,7 +645,7 @@ fn truth(v: &Value) -> bool {
     }
 }
 
-/// 把「已求值的属性文本」按表达式的真值口径折成布尔（M89·H45，advice §43 建议 2）。
+/// 把「已求值的属性文本」按表达式的真值口径折成布尔。
 ///
 /// 存在理由：`rail-visible: {{…}}` 这类**以布尔语义消费绑定结果**的场合需要一个与 [`truth`]
 /// 同源的判据。自行再写一份 `matches!(s, "true" | "1" | "yes")` 会立刻漂移——尤其漏掉
@@ -868,7 +868,7 @@ fn eval_call(f: Function, vals: &[Value]) -> Result<Value, Diag> {
             }
             Ok(Value::String(format!("{:.*}", d as usize, v)))
         }
-        // M36·N1：翻译。`tr` 直接查表（未命中回退源串，见 common::i18n）；
+        // 翻译。`tr` 直接查表（未命中回退源串，见 common::i18n）；
         // `tr_fmt` 先译 key（译文中自带 `{0}`/`{1}`…），再把实参逐个填入占位符。
         Function::Tr => Ok(Value::String(huiyu_gui_common::i18n::translate(&txt(0)))),
         Function::TrFmt => {
@@ -888,7 +888,7 @@ fn eval_call(f: Function, vals: &[Value]) -> Result<Value, Diag> {
 ///
 /// 两条口径刻意与历史一致，以保证既有页面零行为变化：
 /// - **纯字段名**（`is_pure_field`）⇒ 直接取字段，缺字段 ⇒ 空串、**不出诊断**
-///   （旧 `AttrValue::Interpolation` 就是这个语义；诊断留复合表达式）；
+/// （旧 `AttrValue::Interpolation` 就是这个语义；诊断留复合表达式）；
 /// - 复合表达式 ⇒ 解析 + 求值，任何失败都以 [`Diag`] 上抛，由调用侧决定「保持属性原值」。
 pub fn eval_marker(inner: &str, field: &dyn Fn(&str) -> Option<String>) -> Result<String, Diag> {
     let src = inner.trim();
@@ -1054,7 +1054,7 @@ const MAX_FIELDS_INTERN: usize = 4096;
 /// 一次解析（表达式还要 lex+parse）。返回 `Arc` 让调用方零克隆取用。
 ///
 /// 与 [`AST_INTERN`] 同样偏离 Roadmap A3 的「放 `ViewInfo` 两张表」，理由一致：字段集只由
-/// 原文决定、与视图生命周期无关，放 `ViewInfo` 反而要在每次整树重建时重放。留因见 M25·A3。
+/// 原文决定、与视图生命周期无关，放 `ViewInfo` 反而要在每次整树重建时重放。留因见 。
 static FIELDS_INTERN: LazyLock<RwLock<HashMap<String, Arc<Vec<String>>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
 
@@ -1079,7 +1079,7 @@ pub fn bound_fields(src: &str) -> Arc<Vec<String>> {
     arc
 }
 
-// ======================== 9. 诊断去重（复用 M22·A6 口径） ========================
+// ======================== 9. 诊断去重（复用  口径） ========================
 
 static DIAG_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
 
@@ -1094,7 +1094,7 @@ pub fn warn_diag_once(src: &str, diag: &Diag) {
         .unwrap_or_else(|p| p.into_inner())
         .insert(key);
     if need_warn {
-        tracing::warn!("M25·A5: 绑定表达式 `{{{{{src}}}}}` 诊断 [列 {}]: {}", diag.offset, diag.message);
+        tracing::warn!("绑定表达式 `{{{{{src}}}}}` 诊断 [列 {}]: {}", diag.offset, diag.message);
     }
 }
 
@@ -1362,7 +1362,7 @@ mod tests {
         assert_eq!(field_names("min(x, y) + x").unwrap(), vec!["x".to_string(), "y".to_string()]);
     }
 
-    /// M25·判据 3（无头侧的一半）：三种入表形态的字段抽取必须与求值口径同源，
+    /// 三种入表形态的字段抽取必须与求值口径同源，
     /// **模板多字段必须全登记** —— 漏登即「改了字段画面不动」的静默 bug。
     #[test]
     fn bound_fields_covers_all_three_binding_forms() {
@@ -1402,7 +1402,7 @@ mod tests {
         assert_eq!(Function::TrFmt.arity(), (2, usize::MAX));
     }
 
-    /// M36·N1：`tr` / `tr_fmt` 求值臂（命中译文 / 缺译回退源串 / `{0}` 占位替换）。
+    /// `tr` / `tr_fmt` 求值臂（命中译文 / 缺译回退源串 / `{0}` 占位替换）。
     ///
     /// 本例是 ui crate 内唯一改动 i18n 全局态的测试：其余用例不调 `translate`，
     /// 故无跨线程串扰；起手 `clear_catalogs` + 置语言，保证自身断言确定性。
@@ -1450,7 +1450,7 @@ mod tests {
         assert!(ev("unit + 1", &f).unwrap() == "120px1");
     }
 
-    /// M89·H45（advice §43 建议 2）：`truth_of_text` 必须与表达式内的 `truth` **同源**。
+    /// `truth_of_text` 必须与表达式内的 `truth` **同源**。
     ///
     /// 钉住分级里最容易漏的那一档：`rail-visible: {{rows}}` 取到的是**行数文本**，
     /// `"0"` 非空 ⇒ 若按「非空文本为真」判，空表也会显示一条常驻层（正好是该建议要消除的反面）。

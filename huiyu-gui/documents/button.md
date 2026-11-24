@@ -427,7 +427,7 @@ HLayout {
 该继承底色由工厂在建树时注入（`inherited_bg` 字段，`#[bind(skip)]`、DSL 无入口），与
 [Label 文本底色](label.md)、[Checkbox 勾选擦除](checkbox.md) 同一套口径。
 
-## 键盘 / 无障碍 / 动作（M33）
+## 键盘 / 无障碍 / 动作
 
 - **焦点**：`Button` 在可聚焦白名单内，`Tab`/`Shift-Tab` 可遍历到、无自带焦点态故由注册表画通用焦点环；
   聚焦时 `Enter` / `Space` 合成一条 `@click`（键盘激活）。逐件 `focusable: false` 可退出遍历，`tab-index` 可调遍历次序。

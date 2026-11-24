@@ -1,16 +1,16 @@
-//! 设计器组件元数据消费层（M17·L1/L2 并轨：catalog 权威 + 框架无损 CST）。
+//! 设计器组件元数据消费层（并轨：catalog 权威 + 框架无损 CST）。
 //!
-//! **历史影子（已于 M17 拆除）**：本模块曾手写一整套「结构树 ↔ `.ui` 文本」的有损序列化器
+//! **历史影子（已于  拆除）**：本模块曾手写一整套「结构树 ↔ `.ui` 文本」的有损序列化器
 //! （`Prop`/`DesignNode` AST、`ser_props`/`ser_node`/`serialize_fragment` 序列化、
 //! `node_at_mut`/`flatten_tree`/`describe`/`default_canvas` 定位与展平），以及逐 tag 组件元数据
 //! （手写 `PALETTE` 工具箱 + `make_template` 硬编码默认属性）。它们与框架无损 CST
 //! （`huiyu-gui-ui/src/tree/ast.rs`）、组件目录（`huiyu-gui-core/src/catalog.rs`）**并行运转、必然漂移**，
-//! 且无法对真实 `.ui` 做 diff-free 往返——正是 M9 A1/A2/C1 落地后 M17 L1/L2 要拆除的应用侧影子。
+//! 且无法对真实 `.ui` 做 diff-free 往返——正是  A1/A2/C1 落地后  L1/L2 要拆除的应用侧影子。
 //!
 //! **现职责（纯应用视图层）**：
 //! - 工具箱条目 [`PaletteItem`]、对象树行 [`DesignTreeNode`]、属性面板行 [`DesignPropRow`] —— 供
 //!   `List`/`Tree` 显示的视图结构（`#[derive(FieldAccessor)]` 依赖门面全路径，故留在应用侧）；
-//! - [`palette_items`] —— 从 [`catalog::toolbox`] 派生内置段（零手写清单）+ M22 第二来源追加自定义组件；
+//! - [`palette_items`] —— 从 [`catalog::toolbox`] 派生内置段（零手写清单）+  第二来源追加自定义组件；
 //! - [`template_text_in_layout`] —— 读 [`catalog::template`] 默认属性，经**框架 CST**
 //!   （`UiNode::set_attr_raw` + `to_styled`）渲染为 `.ui` 片段；拖入布局时的尺寸自适应属交互编排、留应用侧。
 //!
@@ -53,9 +53,9 @@ pub struct DesignPropRow {
     pub section: String,
 }
 
-// ===== M22·C2 工具箱消费 catalog 第二来源（应用侧自定义组件）=====
+// =====  工具箱消费 catalog 第二来源（应用侧自定义组件）=====
 
-/// 是否应用侧注册的自定义组件 tag（M22 双通道：B 通道 Rust 组件 / A 通道 DSL 模板）。
+/// 是否应用侧注册的自定义组件 tag（双通道：B 通道 Rust 组件 / A 通道 DSL 模板）。
 ///
 /// 判据唯一来自 [`catalog::entry`]——它已把内置静态表与运行期注册表合并，
 /// 故设计器无需知道任何具体 tag 名、也不需要在 core 里加 match 臂。
@@ -90,7 +90,7 @@ pub fn custom_palette_items() -> Vec<PaletteItem> {
         .collect()
 }
 
-/// 全量工具箱条目：catalog 派生内置段（按类别排列、中文显示名，零手写清单）+ M22 自定义组件
+/// 全量工具箱条目：catalog 派生内置段（按类别排列、中文显示名，零手写清单）+  自定义组件
 /// （顺序恒为「内置在前、自定义在后」，供拖拽行索引与搜索过滤同源使用）。
 pub fn palette_items() -> Vec<PaletteItem> {
     let mut items: Vec<PaletteItem> =
@@ -118,8 +118,8 @@ pub fn template_text(tag: &str) -> String {
 
 /// 模板节点按**目标容器布局类型**自适应尺寸后的 DSL 原文（拖入某布局时「进去即贴合布局」）。
 ///
-/// 默认属性/示例子件的权威在 [`catalog::template`]（M17·L2），序列化经**框架 CST**
-/// （[`UiNode::set_attr_raw`] + [`UiNode::to_styled`]，M17·L1）；此处只保留「按落点容器交叉轴拉伸尺寸」
+/// 默认属性/示例子件的权威在 [`catalog::template`]，序列化经**框架 CST**
+/// （[`UiNode::set_attr_raw`] + [`UiNode::to_styled`]）；此处只保留「按落点容器交叉轴拉伸尺寸」
 /// 这条应用侧交互编排规则：
 /// - 纵向系容器（`VLayout` / `ScrollView` / `Splitter`）：子件 `width: match_parent`（撑满整行宽）；
 /// - 横向布局 `HLayout`：子件 `height: match_parent`（撑满整列高）；
@@ -129,7 +129,7 @@ pub fn template_text_in_layout(tag: &str, parent_tag: &str) -> String {
     let mut node = if let Some(spec) = catalog::template(main) {
         build_node(main, spec.props, spec.children)
     } else if is_custom_tag(tag) {
-        // M22·C2 第二来源：拖入即生成使用处节点，只自带定尺——catalog 仅有形参名表、无默认值，
+        // 第二来源：拖入即生成使用处节点，只自带定尺——catalog 仅有形参名表、无默认值，
         // 不臆造属性字面量（B 通道工厂自读几何，无尺寸会零尺寸看不见；A 通道空实参即渲染定义块默认形参）。
         build_node(tag, &[("width", "200px"), ("height", "60px")], &[])
     } else {

@@ -10,7 +10,7 @@ VLayout {
 
     Label { text: "金属质感立方体（纯金属 metallic=1 · 渐变天空 IBL 点亮）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
     Scene3D { id: s3d_cube mesh: "cube" width: 320px height: 240px color: #409EFF metallic: 1.0 roughness: 0.25 env-intensity: 1.0 auto-rotate: true rotation-speed: 0.02 camera-distance: 4.0 }
-    Label { text: "metallic=1 时漫反射归零，旧版无环境贴图视口近黑；env-intensity>0 启用解析渐变天空 IBL，镜面项 sky(反射方向)×Fresnel 反照天光点亮纯金属（M8·C4）。" font-size: 13px color: #909399 width: match_parent height: wrap_content }
+    Label { text: "metallic=1 时漫反射归零，旧版无环境贴图视口近黑；env-intensity>0 启用解析渐变天空 IBL，镜面项 sky(反射方向)×Fresnel 反照天光点亮纯金属。" font-size: 13px color: #909399 width: match_parent height: wrap_content }
 
     Label { text: "粗糙球体（低金属度 · 高粗糙度 · 自定义光照）" font-size: 16px font-weight: bold color: #1f2329 width: match_parent height: wrap_content }
     Scene3D { id: s3d_sphere mesh: "sphere" width: 320px height: 240px color: #E6A23C metallic: 0.2 roughness: 0.6 auto-rotate: true rotation-speed: 0.012 camera-distance: 3.2 light-direction: "-0.4,-1.0,-0.5" light-intensity: 1.2 ambient-intensity: 0.35 }

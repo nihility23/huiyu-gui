@@ -109,7 +109,7 @@ VLayout {
         TabPage { title: "多子页" Label { text: "第一行：该标签页直接声明了多个子节点" font-size: 15px color: #606266 } Label { text: "第二行：现在都能显示出来" font-size: 15px color: #606266 } }
     }
 
-    # ===== M15·B1 标签拖拽排序与分屏（框架自动接管）=====
+    # ===== 标签拖拽排序与分屏（框架自动接管）=====
     # 只写一条 `draggable: true` 即得类 IDEA 交互：无需声明 drop-target、无需写 @drop 回写代码——
     # Tab 声明自身为默认落点（dnd_self_target_default），拖动期间总线自动接管并就地改页序/拆栏。
     # · 在主标签条内拖动：跟随光标画插入竖线，松手重排（选中项跟着被拖页走）。
@@ -130,7 +130,7 @@ VLayout {
         TabPage { title: "Delta" Label { text: "这是 Delta 页内容：拖它试试四缘分屏" font-size: 15px color: #606266 } }
     }
 
-    # ===== M15·C2 跨组件拖放打开（项目树行 → 编辑区标签条 / 四缘分屏）=====
+    # ===== 跨组件拖放打开（项目树行 → 编辑区标签条 / 四缘分屏）=====
     # 源 Tree 只声明 `draggable`，落点 Tab 声明 `drop-target` + `@drop`：源≠落点 → 框架不自动接管，
     # Drop 路由到落点并携被拖行的原结构体快照（可 downcast 回 AcTreeData）与 value="x,y" 落点坐标。
     # 应用侧一行回写：先 add_page 新标签，再 `Tab::handle_split_drop(index, x, y)`——

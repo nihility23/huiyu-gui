@@ -1,4 +1,4 @@
-//! M22·B 组 —— 自定义组件「源码实现通道」（对标 QML `QML_ELEMENT`）。
+//!  组 —— 自定义组件「源码实现通道」（对标 QML `QML_ELEMENT`）。
 //!
 //! 与 A 组 DSL 模板通道（[`crate::ui::component_registry`]）对称：A 组用 `.ui` 里的
 //! `Component { name: "X" ... }` 声明模板、解析期扫描注册、布局前展开；B 组则由实现者
@@ -52,19 +52,19 @@ static CUSTOM_WIDGET_REGISTRY: Lazy<RwLock<HashMap<String, CustomWidgetFactory>>
 pub fn register_custom_widget(name: &str, factory: CustomWidgetFactory) -> bool {
     let name = name.trim();
     if name.is_empty() {
-        tracing::warn!("M22·B1: register_custom_widget 拒绝空名称注册");
+        tracing::warn!("register_custom_widget 拒绝空名称注册");
         return false;
     }
     if crate::ui::component_registry::is_builtin_tag(name) {
         tracing::warn!(
-            "M22·B1: '{}' 为内置组件 tag/别名或保留结构标签（Menu/SplitterPanel 等父容器消费子标签），拒绝覆盖注册（D3 内置优先，不改任何 match 臂）",
+            "'{}' 为内置组件 tag/别名或保留结构标签（Menu/SplitterPanel 等父容器消费子标签），拒绝覆盖注册（D3 内置优先，不改任何 match 臂）",
             name
         );
         return false;
     }
     if crate::ui::component_registry::is_registered_custom(name) {
         tracing::warn!(
-            "M22·B1: '{}' 已存在同名 DSL 组件模板（A 通道）；布局前展开阶段 A 通道优先，本工厂将不可达",
+            "'{}' 已存在同名 DSL 组件模板（A 通道）；布局前展开阶段 A 通道优先，本工厂将不可达",
             name
         );
     }
@@ -73,7 +73,7 @@ pub fn register_custom_widget(name: &str, factory: CustomWidgetFactory) -> bool 
         map.insert(name.to_string(), factory).is_some()
     };
     if overridden {
-        tracing::warn!("M22·B1: 自定义组件 '{}' 重复注册，已覆盖旧工厂", name);
+        tracing::warn!("自定义组件 '{}' 重复注册，已覆盖旧工厂", name);
     }
     overridden
 }
@@ -170,7 +170,7 @@ pub fn get_pseudo_string(component: &Component, pseudo: &str, key: &str) -> Opti
         Some(AttrValue::Url(u)) => Some(u.clone()),
         Some(AttrValue::Template(s)) => Some(s.clone()),
         Some(AttrValue::Interpolation(s)) => Some(format!("{{{{{}}}}}", s)),
-        // M25·A3：表达式与纯字段绑定同口径（伪类表不做绑定重放，取到的就是标记原文）
+        // 表达式与纯字段绑定同口径（伪类表不做绑定重放，取到的就是标记原文）
         Some(AttrValue::Expression(s)) => Some(format!("{{{{{}}}}}", s)),
         _ => None,
     }

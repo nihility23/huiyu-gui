@@ -60,7 +60,7 @@ impl Component {
 
     /// 为本节点及其**全部后代**重新分配唯一组件 id（走进程级原子计数器）。
     ///
-    /// 供 M22 自定义组件模板展开使用：模板定义体被克隆内联到每个使用处时，必须换用全新 id，
+    /// 供  自定义组件模板展开使用：模板定义体被克隆内联到每个使用处时，必须换用全新 id，
     /// 否则同一模板实例化 N 次会撞进同一 `component.id`，导致 widget 注册、`{{}}` 绑定、
     /// `@event` 回调路由与脏标记全部串到一处。就地修改，返回自身以便链式调用。
     pub fn assign_new_ids(&mut self) -> &mut Self {
@@ -83,7 +83,7 @@ pub enum AttrValue {
     WrapContent,
     Weight(i32),                    // 权重值
     Interpolation(String),         // 如 {{username}}（整值即一个绑定，静态文本无法混排）
-    /// M25·A3：`{{}}` 内的**表达式原文**（不含花括号，如 `w * 0.6`、`count > 0`）。
+    /// `{{}}` 内的**表达式原文**（不含花括号，如 `w * 0.6`、`count > 0`）。
     /// 编译期由 `interp` 解析一次（进程级 intern），运行期每轮绑定重放按视图字段求值；
     /// 任何失败 ⇒ 去重诊断 + **保持属性原值不变**。
     /// 纯字段名仍走 [`AttrValue::Interpolation`]（⇒ 既有页面零行为变化）。
@@ -94,7 +94,7 @@ pub enum AttrValue {
 }
 
 impl AttrValue {
-    /// 把「长度型」属性值折算为像素（§36 tab-width 解析链路抽出的纯函数，脱离工厂即可单测）。
+    /// 把「长度型」属性值折算为像素（tab-width 解析链路抽出的纯函数，脱离工厂即可单测）。
     /// - `%`：以 `percent_base` 为参照轴换算（如标签条主轴长度按组件自身尺寸换算）；
     /// - `dp`/`pt`：按框架既有 DPI 口径换算（96/160、96/72）；
     /// - 裸数与 `px`：原样取值，`percent_base` 不参与；
@@ -136,7 +136,7 @@ pub enum Token {
     TemplateLit(String),    // `模板`（反引号：内部 {{field}} 运行时替换）
     InterpolationStart,     // {{
     InterpolationEnd,       // }}
-    /// M25·A1：`{{...}}` 整段原文（主词法器抢占最长匹配后**不再拆内部 token**，
+    /// `{{...}}` 整段原文（主词法器抢占最长匹配后**不再拆内部 token**，
     /// 交 `tree::interp` 的自有子词法器处理）
     InterpRaw(String),
     Url(String),            // url(...) 里的内容
@@ -165,10 +165,10 @@ enum RawToken {
     InterpolationStart,
     #[token("}}")]
     InterpolationEnd,
-    // M25·A1：`{{...}}` 整段抢占**最长匹配**，内部的运算符/括号/逗号/中文不被主词法器拆开。
+    // `{{...}}` 整段抢占**最长匹配**，内部的运算符/括号/逗号/中文不被主词法器拆开。
     // 语法边界写死：表达式内不得出现 `}` 字符（故 `[^{}]*` 已足够）；无法整体匹配时（如 `{{a}`）
     // logos 自动回落到上面的 `{{` token，由解析侧容错处理。
-    // **被否备选（勿再走一遍）**：给主词法器加 `+ - * / ( ) ,` 运算符臂——`, ;` 在 skip 表里
+    // **被否备选（勿再走一遍）**：给主词法器加 `+ - * / ( ) ,` 运算符臂——`；` 在 skip 表里
     // 同时承担「属性分隔」与 `AttrValue::Values` 数组语义（如 `values: 1,2,3`），改 skip 即全局破。
     #[regex(r"\{\{[^{}]*\}\}")]
     InterpRaw,
@@ -210,7 +210,7 @@ enum RawToken {
     BacktickString,
     #[regex(r"[a-zA-Z_$@][a-zA-Z0-9_$@\-]*")]
     Ident,
-    // M29·G7：放开**裸写**的「`|` 组合值」（如 `gravity: left|bottom`）。`|` 不在标识符字符类内，
+    // 放开**裸写**的「`|` 组合值」（如 `gravity: left|bottom`）。`|` 不在标识符字符类内，
     // 旧行为下裸组合值会被拆成两段 `AttrValue::Values`、落到取值口即「该轴未声明」静默不生效，
     // 只能整体加引号。本规则让 logos 在同一位置对 `ident|ident[|...]` 取**最长匹配**、整体吞成
     // 一个 Ident（与引号版产出同一 `AttrValue::String` ⇒ gravity / justify 消费口零改动即认）。
@@ -285,7 +285,7 @@ fn convert_token(raw: RawToken, lex: &Lexer<RawToken>) -> Option<Token> {
             Some(Token::Ident(s))
         }
         RawToken::PipeIdent => {
-            // M29·G7：裸写 `|` 组合值（如 `left|bottom`）整体吞成一个 Ident，
+            // 裸写 `|` 组合值（如 `left|bottom`）整体吞成一个 Ident，
             // 下游按单值解析为 `AttrValue::String("left|bottom")` ⇒ 与引号版同形态、消费口零改动。
             let s = lex.slice().to_string();
             Some(Token::Ident(s))
@@ -336,7 +336,7 @@ fn tokenize(input: &str) -> Vec<Token> {
                 }
             }
             Err(_) => {
-                // M25·A5：未识别字符**不再 panic**。
+                // 未识别字符**不再 panic**。
                 // 旧行为在此 `panic!("Unexpected character in UI file")`，历史上曾在 GUI 里打死 UI 线程
                 // 致整窗卡死（见上方颜色/注释规则的注释）。表达式接入后，主词法器仍可能遇到残留的
                 // 畸形写法（如表达式外的裸中文、`{{` 落单），统一改为「跳过 + 去重告警」，
@@ -466,7 +466,7 @@ fn warn_lex_once(bad: &str) {
         .unwrap_or_else(|p| p.into_inner())
         .insert(bad.to_string());
     if need_warn {
-        tracing::warn!("M25·A5: UI 文件含无法识别的文本 {:?}，已跳过（不再 panic）", bad);
+        tracing::warn!("UI 文件含无法识别的文本 {:?}，已跳过（不再 panic）", bad);
     }
 }
 
@@ -481,17 +481,17 @@ fn warn_parse_once(tok: Option<&Token>) {
         .unwrap_or_else(|p| p.into_inner())
         .insert(key);
     if need_warn {
-        tracing::warn!("M25·A5: UI 文件结构异常，遇到意外 token {tok:?}，已跳过该处（不再 panic）");
+        tracing::warn!("UI 文件结构异常，遇到意外 token {tok:?}，已跳过该处（不再 panic）");
     }
 }
 
-/// 双引号串内含 `{{…}}` 的**进程级去重告警**表（口径同 [`warn_lex_once`]，M58·H18，advice §24）。
+/// 双引号串内含 `{{…}}` 的**进程级去重告警**表（口径同 [`warn_lex_once`]）。
 /// 键 = 「属性名 + 截断后的字面量内容」：属性名必须入键，否则不同属性上的同类误写会互相压制；
 /// 内容也入键，否则同一属性下的多处误写只报第一条。
 static QUOTE_INTERP_WARNED: LazyLock<RwLock<HashSet<String>>> = LazyLock::new(|| RwLock::new(HashSet::new()));
 
 /// 双引号是**字面量**：里面的 `{{…}}` 既不成 [`AttrValue::Interpolation`]、也不成 [`AttrValue::Template`]
-/// ⇒ 绑定压根没登记、屏上原样画 `{{field}}`，而过去全程静默（M58·H18）。
+/// ⇒ 绑定压根没登记、屏上原样画 `{{field}}`，而过去全程静默。
 /// 本函数只告警、**不改语义**：把双引号一并接进插值分流会推翻既有页面的字面量口径，风险远大于收益。
 fn warn_quoted_interp(key: &str, value: &AttrValue) {
     match value {
@@ -505,7 +505,7 @@ fn warn_quoted_interp(key: &str, value: &AttrValue) {
                 .unwrap_or_else(|p| p.into_inner())
                 .insert(format!("{key}={sample}"));
             if need_warn {
-                tracing::warn!("M58·H18: 属性 {key} 的双引号串内含 {{…}} 占位符（{sample}）——\n                      \
+                tracing::warn!("属性 {key} 的双引号串内含 {{…}} 占位符（{sample}）——\n                      \
                     双引号是字面量，既不登记绑定也不做模板替换，屏上会原样显示这串文本；\n                      \
                     需要反应式取值请改用反引号模板（`` `{{field}}` ``）或去掉引号裸写 `{{field}}`。\n                      \
                     仅当该属性由组件自行解析占位符（Table/Repeater 的行模板）或本就是展示花括号的说明文字时，可忽略本告警");
@@ -518,7 +518,7 @@ fn warn_quoted_interp(key: &str, value: &AttrValue) {
     }
 }
 
-/// `{{...}}` 的分流（M25·A1/A3）：
+/// `{{...}}` 的分流：
 /// - 纯字段名 ⇒ [`AttrValue::Interpolation`]，语义与历史完全一致（⇒ 既有页面零行为变化）；
 /// - 含运算符/函数/三元 ⇒ [`AttrValue::Expression`]，存原文（不含花括号）。
 fn interp_attr_value(raw: &str) -> AttrValue {
@@ -552,7 +552,7 @@ impl Parser {
         tok
     }
 
-    /// M25·A5：`expect` **不再 panic**。
+    /// `expect` **不再 panic**。
     ///
     /// 命中则消费；不命中同样消费（保证游标必然前进）并去重告警；token 已耗尽时只告警不消费。
     /// 畸形 .ui（尤其是词法侧跳过非法文本后留下的结构残渣）最多丢一段，不再打死 UI 线程。
@@ -699,7 +699,7 @@ impl Parser {
             self.parse_attr_values()
         };
         
-        // M58·H18：双引号内的 `{{}}` 是最难查的一类误写（不报错、不告警，直接把占位符画上屏）
+        // 双引号内的 `{{}}` 是最难查的一类误写（不报错、不告警，直接把占位符画上屏）
         // ⇒ 在此统一提示。伪类块（`:hover` 等）同样经本函数，一并覆盖；只告警，不改上面已算好的 value。
         warn_quoted_interp(&key, &value);
 
@@ -943,7 +943,7 @@ impl Parser {
 
     /// 解析属性值
     fn parse_attr_value(&mut self) -> AttrValue {
-        // M25·A5：token 已耗尽（文件截断）不得 `unwrap()` panic，退化为空字符串
+        // token 已耗尽（文件截断）不得 `unwrap()` panic，退化为空字符串
         if self.peek().is_none() {
             warn_parse_once(None);
             return AttrValue::String(String::new());
@@ -1008,7 +1008,7 @@ impl Parser {
                 self.scan_interp_tolerant()
             }
             _ => {
-                // M25·A5（语法侧）：属性值位置的意外 token **不再 panic**。
+                // （语法侧）：属性值位置的意外 token **不再 panic**。
                 // 进到此处意味着 `parse_attr_values` 一个值都没读到（如 `{{"}"}}` 这类
                 // 主词法器只能整段丢弃的畸形写法）。旧行为直接 `panic!`，曾在 GUI 里打死 UI 线程。
                 if matches!(self.peek(), Some(Token::RBrace)) {
@@ -1071,7 +1071,7 @@ mod tests {
         assert!(matches!(a.get("enabled"), Some(AttrValue::Bool(true))));
     }
 
-    /// §36 词法钉子：`tab-width: 70%` 里的 `%` 必须作为 Unit token 附着到数字，
+    ///  词法钉子：`tab-width: 70%` 里的 `%` 必须作为 Unit token 附着到数字，
     /// 产出 `AttrValue::Number(70.0, Some("%"))`——这是消费口 `resolve_length_px` 命中 `%` 分支的前提。
     /// 若 `%` 被当非法字符丢弃，会退化成 `Number(70.0, None)`（⇒ 被误读成 70px），本条钉死这一回归。
     #[test]
@@ -1088,7 +1088,7 @@ mod tests {
         assert!(matches!(a.get("tab-width"), Some(AttrValue::String(s)) if s == "70%"));
     }
 
-    /// §36 解析逻辑钉子：`resolve_length_px` 对六种长度写法的折算——`%` 按 percent_base、
+    ///  解析逻辑钉子：`resolve_length_px` 对六种长度写法的折算——`%` 按 percent_base、
     /// 裸数/px 原样、dp/pt 按 DPI、串式 `%`/`px`，非长度值返回 None（不得被误当 0）。
     #[test]
     fn resolve_length_px_covers_all_unit_forms() {
@@ -1197,7 +1197,7 @@ mod tests {
         assert!(matches!(a.get("text"), Some(AttrValue::String(s)) if s == "count: {{n}}"));
     }
 
-    /// M58·H18（advice §24）：双引号里的 `{{}}` 过去**全程静默**——既不成 `Interpolation` 也不成
+    /// 双引号里的 `{{}}` 过去**全程静默**——既不成 `Interpolation` 也不成
     /// `Template`，绑定压根没登记，占位符原样画上屏。现改为「语义不动 + 去重告警」。
     #[test]
     fn quoted_interpolation_keeps_literal_but_warns_once() {
@@ -1220,7 +1220,7 @@ mod tests {
         );
     }
 
-    /// M58·H18：告警只钉「双引号」这一种误写，正确的两个通道（反引号模板 / 裸 `{{}}`）不得误报。
+    /// 告警只钉「双引号」这一种误写，正确的两个通道（反引号模板 / 裸 `{{}}`）不得误报。
     #[test]
     fn proper_binding_forms_do_not_trigger_quoted_interp_warning() {
         let _ = attrs_of(r#"Label { text: "纯静态文字" }"#);
@@ -1402,7 +1402,7 @@ mod tests {
         assert!(bad.is_empty(), "{} 个文件中有 {} 个无法构建：\n{}", files.len(), bad.len(), bad.join("\n"));
     }
 
-    // ==================== M25·A1/A3 表达式词法门禁（判据 1） ====================
+    // ====================  表达式词法门禁（判据 1） ====================
 
     /// 判据 1：表达式写法经 `parse_layout` 产出 `AttrValue::Expression` 且**不 panic**。
     /// 改造前这些写法会一路走到 `tokenize` 的「未识别字符」panic 臂（曾在 GUI 里打死 UI 线程）。
@@ -1414,7 +1414,7 @@ mod tests {
             (r#"Label { text: {{c ? "x" : "y"}} }"#, "text", "c ? \"x\" : \"y\""),
             (r#"Label { width: {{w * 0.6}} }"#, "width", "w * 0.6"),
             (r#"Label { visible: {{count > 0}} }"#, "visible", "count > 0"),
-            // 背景色三元（M25 触发来例）：色值里含 `"#`，故本行需用 `r##"…"##` 包裹
+            // 背景色三元（触发来例）：色值里含 `"#`，故本行需用 `r##"…"##` 包裹
             (r##"Label { background-color: {{ok ? "#2ecc71" : "#e74c3c"}} }"##, "background-color", "ok ? \"#2ecc71\" : \"#e74c3c\""),
             // 前后空白不影响分流
             (r#"Label { text: {{ w + 1 }} }"#, "text", "w + 1"),

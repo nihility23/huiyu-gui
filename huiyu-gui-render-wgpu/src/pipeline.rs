@@ -1,4 +1,4 @@
-//! GPU 光栅管线的 WGSL 着色器与每绘制 uniform 布局（M2：纯色 / 线性渐变，预乘 alpha）。
+//! GPU 光栅管线的 WGSL 着色器与每绘制 uniform 布局（纯色 / 线性渐变，预乘 alpha）。
 //!
 //! 顶点为物理像素坐标（y 向下、原点左上），顶点着色器换算到 NDC；片元据 `num_stops`
 //! 分派：`0` → 平铺 `color`（纯色）；`>0` → 沿 `start→end`（过图形包围盒的渐变轴，物理像素）
@@ -185,7 +185,7 @@ pub struct TextVertex {
     pub color: [f32; 4],
 }
 
-/// 文字管线 WGSL（M5）：从 **R8 灰度 atlas** 采样单通道覆盖度 `cov`，与逐顶点预乘色相乘
+/// 文字管线 WGSL：从 **R8 灰度 atlas** 采样单通道覆盖度 `cov`，与逐顶点预乘色相乘
 /// 得预乘输出（`color.rgb * cov`、`color.a * cov`），与图元/图像同一 `ONE/ONE_MINUS_SRC_ALPHA` over 混合。
 /// 放弃 LCD 子像素（`TEXT_SUBPIXEL`）：字形以 cosmic-text `Format::Alpha` 灰度光栅，覆盖度自带 AA。
 pub const TEXT_SHADER: &str = r#"
@@ -336,7 +336,7 @@ pub struct TextureVertex {
     pub uv: [f32; 2],
 }
 
-/// 图像采样管线 WGSL（M4）：顶点直通（NDC），片元采样**预乘 alpha** RGBA8 纹理。
+/// 图像采样管线 WGSL：顶点直通（NDC），片元采样**预乘 alpha** RGBA8 纹理。
 /// 采样器用 `sampling` binding（Linear/ClampToEdge，在 host 侧建），与图元管线同一 over 混合。
 pub const IMAGE_SHADER: &str = r#"
 @group(0) @binding(0)
@@ -388,7 +388,7 @@ pub fn build_image_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-/// 合成管线（M6）：把 MSAA resolve 结果（预乘 alpha、透明背景）**整幅 src-over 合成**到
+/// 合成管线：把 MSAA resolve 结果（预乘 alpha、透明背景）**整幅 src-over 合成**到
 /// **持久单采样 framebuffer**（真源画布）。与图像管线共用 `IMAGE_SHADER`/`image_bgl`
 /// （采样纹理 + 直通 NDC 顶点），唯一区别是 `multisample.count = 1`（目标 framebuffer 是
 /// 单采样纹理，管线采样数须与之一致，否则 wgpu 校验报 sample count 不匹配）。
@@ -471,7 +471,7 @@ pub fn build_composite_pipeline(
     })
 }
 
-/// 打洞管线（M7·F2）：把 framebuffer 指定矩形**擦为全透明**（预乘 RGBA 全 0），供 Scene3D
+/// 打洞管线：把 framebuffer 指定矩形**擦为全透明**（预乘 RGBA 全 0），供 Scene3D
 /// `z-order=below` 在 2D 层打洞（等价 tiny-skia `punch_transparent` 写 (0,0,0,0) 进 pixmap）。
 ///
 /// 复用图元管线的 [`SHADER`]（`vs_main`/`fs_main`）与 `[f32;2]` 顶点布局、同一 uniform `bgl`

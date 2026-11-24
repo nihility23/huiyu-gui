@@ -36,10 +36,10 @@ impl UiBuilder {
         let mut components = parse_layout(content);
         // 提取并注册 DSL 声明的顶层 `Theme { ... }` 块，避免其进入布局/构建。
         crate::theme::extract_dsl_themes(&mut components);
-        // M22·A0/A1：提取并注册顶层 `Component { name: "X" ... }` 自定义组件模板，
+        // 提取并注册顶层 `Component { name: "X" ... }` 自定义组件模板，
         // 并从组件树摘除（定义块本身不参与布局/构建），使使用处 `X { ... }` 可经注册表命中。
         crate::ui::component_registry::extract_dsl_component_defs(&mut components);
-        // M22·A2/A3/A4：在布局前把命中注册表的自定义 tag 就地展开为模板克隆内联子树（形参已替换、id 已换发）。
+        // 在布局前把命中注册表的自定义 tag 就地展开为模板克隆内联子树（形参已替换、id 已换发）。
         crate::ui::component_registry::expand_custom_components(&mut components);
         Ok(components)
     }
@@ -156,7 +156,7 @@ pub fn get_attr_string(component: &Component, key: &str) -> Option<String> {
         Some(AttrValue::Color(c)) => Some(c.clone()),
         Some(AttrValue::Url(u)) => Some(u.clone()),
         Some(AttrValue::Interpolation(s)) => Some(format!("{{{{{}}}}}", s)),
-        // M25·A3：表达式与纯字段绑定同口径——初值给出 `{{原文}}` 标记（而非已求不出的值），
+        // 表达式与纯字段绑定同口径——初值给出 `{{原文}}` 标记（而非已求不出的值），
         // 随后 `apply_attr_bindings` 重放时会用求值结果覆盖。口径一致才能避开
         // 「有绑定时无初值、无绑定时有初值」这类两边不一致的隐性分支。
         Some(AttrValue::Expression(s)) => Some(format!("{{{{{}}}}}", s)),
@@ -174,7 +174,7 @@ pub fn get_attr_float(component: &Component, key: &str) -> Option<f32> {
     }
 }
 
-/// 读取布尔属性（`true`/`false` 字面量）。M22·B3：与 get_attr_* 全集一并对外可读，
+/// 读取布尔属性（`true`/`false` 字面量）。：与 get_attr_* 全集一并对外可读，
 /// 供源码通道实现者在工厂里自读静态属性（与 widget_trait 私有版语义一致）。
 pub fn get_attr_bool(component: &Component, key: &str) -> Option<bool> {
     match component.attributes.get(key) {

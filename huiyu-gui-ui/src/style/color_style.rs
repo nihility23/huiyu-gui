@@ -37,7 +37,7 @@ impl ColorStyle{
         self.solid_color().unwrap_or(fallback)
     }
 
-    /// M29·G6（`opacity` 接线）：按整体透明度系数折算出**新样式**，纯色与渐变逐色标同一口径。
+    /// （`opacity` 接线）：按整体透明度系数折算出**新样式**，纯色与渐变逐色标同一口径。
     ///
     /// 为什么折算在 ColorStyle 上而不是给 `DrawAttr` 加字段：`DrawAttr` 由 40+ 处组件侧结构体
     /// 字面量直接构造，加字段即全面破编译；而各后端的 paint 一律从 `ColorStyle` 取色

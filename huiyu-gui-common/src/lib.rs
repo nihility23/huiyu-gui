@@ -13,9 +13,9 @@ pub mod util;
 pub mod value;
 /// 资源提供者抽象（跨平台字体/图片/资源加载）
 pub mod asset;
-/// 国际化翻译表（M36·N1：源串即 key + 回退链 + 极简 flat-TOML 解析）
+/// 国际化翻译表（源串即 key + 回退链 + 极简 flat-TOML 解析）
 pub mod i18n;
-/// 应用设置持久化（M36·N2：进程级 typed flat-TOML 存储 + 原子写 + 节流；桌面落盘、其它端内存降级）
+/// 应用设置持久化（进程级 typed flat-TOML 存储 + 原子写 + 节流；桌面落盘、其它端内存降级）
 pub mod settings;
 
 /// 导出 Value 类型供外部使用

@@ -1,4 +1,4 @@
-//! UI 主线程阶段归因（M84 · B3）。
+//! UI 主线程阶段归因。
 //!
 //! ## 解决什么
 //!
@@ -70,7 +70,7 @@ impl StallPhase {
         }
     }
 
-    /// 是否属「渲染档」：`HYGUI_RENDER_DEADLOCK_MS` 只作用于这几档（M84·L4）。
+    /// 是否属「渲染档」：`HYGUI_RENDER_DEADLOCK_MS` 只作用于这几档。
     ///
     /// `ResizeRebuild` 一并归入：它内部含 `draw()`，且本身就是整树重建这种重活；把它排除会
     /// 让「resize 卡死」落到回调阈值上，表现为长时间无告警。
@@ -143,7 +143,7 @@ pub fn main_phase_snapshot() -> (StallPhase, u128) {
     (phase, held)
 }
 
-/// 一行可 grep 的读数：`main=<阶段>;main_held=<ms>ms`（M84·L2 的日志/工件契约）。
+/// 一行可 grep 的读数：`main=<阶段>;main_held=<ms>ms`（日志/工件契约）。
 pub fn describe_main_phase() -> String {
     let (phase, held) = main_phase_snapshot();
     format!("main={};main_held={}ms", phase.as_str(), held)
@@ -171,7 +171,7 @@ pub fn enter(phase: StallPhase) -> MainPhaseGuard {
     MainPhaseGuard { prev }
 }
 
-// ===== M84·L5 取证钩子：让下一次**主线程**增量渲染故意忙等 =====
+// =====  取证钩子：让下一次**主线程**增量渲染故意忙等 =====
 //
 // 为什么需要一个钩子：D2「渲染卡死」在真端没有任何自然的复现手段——正常的一次
 // `render_dirty_window` 是毫秒级的，而夹具页里所有按钮都只能让**回调**长耗时。缺了这条

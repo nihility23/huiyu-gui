@@ -229,7 +229,7 @@ async fn on_input_focus(&mut self) {
 | `insert_char(c)` / `backspace()` / `delete()` | 文本编辑；有非空选区时先删选区 |
 | `is_readonly` / `is_disabled` | 只读仍聚焦但拦截输入；禁用不响应点击、不触发 `@focus` |
 
-## 文字选区拖拽（框架自动接管，M15·B4 残余）
+## 文字选区拖拽（框架自动接管， 残余）
 
 给 `Input` 同时声明 `draggable: true` 与 `drop-target: true`，选中的文字即是一枚可拖项，零 `@drop` 代码：
 

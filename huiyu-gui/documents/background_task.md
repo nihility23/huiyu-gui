@@ -2,7 +2,7 @@
 
 ## 概述
 
-`background_task::Task` 是 M23·G8 交付的**两段式（可选三段式）执行框架**，把回调体内的耗时计算
+`background_task::Task` 是**两段式（可选三段式）执行框架**，把回调体内的耗时计算
 从 UI 线程上剥离：UI 段只取快照 + 起活儿 + **立即返回**（µs 量级），后台段在阻塞线程池里算，
 算完后结果**投回 UI 泵**、由 done 段（一次普通回调）写回视图模型。
 
@@ -87,7 +87,7 @@ async fn on_export_done(&mut self, event: &Event) {
 }
 ```
 
-### 取消（UI 段，M85）
+### 取消（UI 段）
 
 ```rust
 let token = Task::of(event).done(Self::HANDLER_ON_EXPORT_DONE).start(move || build(rows));
@@ -183,7 +183,7 @@ impl MyView {
 |------|------------------|----------------|--------------|
 | 桌面 Windows | 零事件循环间隙，画面照常 | 泵心跳停 1500ms 即被看门狗点名，探针给出 `view/handler/held`，工件落 `%TEMP%` | 探针 + 工件 + opt-in abort |
 | Android | 同上 | 同上（工件落 `internal_data_path()/tmp`），另见 `perf\|callback.slow` | 同上 |
-| Web (wasm) | 实测事件循环间隙为空（3005ms 回调不冻页） | **主线程被占 3031ms，整页冻结**；无第二线程 ⇒ 看门狗空实现 | **只能预防**：分片或 Worker；告警经 console 桥可见（M72·G6） |
+| Web (wasm) | 实测事件循环间隙为空（3005ms 回调不冻页） | **主线程被占 3031ms，整页冻结**；无第二线程 ⇒ 看门狗空实现 | **只能预防**：分片或 Worker；告警经 console 桥可见 |
 
 由此定下的禁止清单（回调体内一律不做）：
 
@@ -194,9 +194,9 @@ impl MyView {
 
 取舍速记：**能挪线程就挪（`run_blocking` / `Task`），挪不动就分片（`chunked_adaptive`），两样都不行就是算法要拆**。告警链上 `callback.slow`（16ms 档）→ `callback.stall_scale`（停摆档，error）→ 看门狗 `callback.deadlock`（原生整体停摆）三层按粒度递进，读数不会只有一套口径。
 
-### 判死即打断在途 await（M79，仅原生）
+### 判死即打断在途 await（仅原生）
 
-上面那条链原本只做到「看得见」，卡死的回调仍只能重启进程。M79 在原生端补上了第二个半环：
+上面那条链原本只做到「看得见」，卡死的回调仍只能重启进程。原生端后来补上了第二个半环：
 
 1. 每个视图一张**可唤醒**取消令牌（`AtomicBool` + `tokio::sync::Notify`）。`cancel()` 先置位再 `notify_one()`；
    因为 Notify 带 permit，即使置位发生在任务注册等待**之前**也不会丢唤醒；
@@ -225,9 +225,9 @@ impl MyView {
 本文只保留命令形状与读数。
 
 上面这条链的触发者始终是**看门狗**。业务侧想主动感知、主动止损（句柄自查 / 取消时清理 / 自己的超时预算 /
-上一轮现场回传）见下文「回调内的协作式取消（M81）」。
+上一轮现场回传）见下文「回调内的协作式取消」。
 
-### 同一份 3s 活儿的两种写法（M72 真机读数）
+### 同一份 3s 活儿的两种写法（真机读数）
 
 桌面 release、未设 `HYGUI_PERF`、`HYGUI_CB_DEADLOCK_MS=600000`（看门狗整轮沉默），夹具页同一份
 3000 件 × 1ms 忙等只换写法（门禁：`scripts/verify_cb_stall_scale.ps1`）：
@@ -240,7 +240,7 @@ impl MyView {
 两列差 826ms，就是 443 次让出的成本。所以分片买的是**可响应**，不是更快；它也不是「换个 API 就不卡」，
 而是「主动把一段占死拆成几十上百次可插入的片段」。
 
-### Web 侧告警可见性（M72·G6，2026-11-18）
+### Web 侧告警可见性（2026-11-18）
 
 `callback.slow` / `callback.stall_scale` 都走 `tracing`。wasm 入口原本没有 subscriber（只装了
 `console_error_panic_hook`），所以旧注解里的「tracing 在 Web 上是空操作」是真事：3s 忙等在浏览器
@@ -251,13 +251,13 @@ impl MyView {
 装上之后连跑两次都是 `count=1`（`callback.stall_scale: handler=cb_burn view=3 wall=3000ms`），
 而 await 那条回调恒为 0 条。变的只是「事后能看见」，Web 上仍然没有看门狗、也仍然不能中断。
 
-## 回调内的协作式取消（M81）
+## 回调内的协作式取消
 
-上一节讲的是**框架侧**的止损：看门狗判死 → 置位令牌 → 丢弃本轮。M81 补的是**业务侧**的那半边：
+上一节讲的是**框架侧**的止损：看门狗判死 → 置位令牌 → 丢弃本轮。本节补的是**业务侧**的那半边：
 让回调体自己能问「我还要不要继续跑」、能在被取消时把现场收拾干净，并且**不必等那个全局阈值**。
 
 入口只有一个模块：`huiyu_gui::core::app::cancellation`（`global_api` 里也有同名转发）。它不是第二套
-取消机制——背后是 M79 那同一个 `Arc<CancelToken>`，看门狗怎么置位，业务就怎么被通知；G4 的预算到点
+取消机制——背后是同一个 `Arc<CancelToken>`，看门狗怎么置位，业务就怎么被通知；G4 的预算到点
 也只是把同一块令牌置位一次，于是 `Drop`、`is_cancelled()`、泵的 `select!` 三侧读到同一个事实。
 
 ### 四件套
@@ -265,9 +265,9 @@ impl MyView {
 | 能力 | API | 语义 | 触发者 |
 |------|-----|------|--------|
 | 自查 / 等待 | `current_cancel_handle()` → `CancelHandle`（读取项见下文「CancelHandle 的读取项」） | 回调体内取句柄；`None` = 没人打算打断我 | 看门狗判死、`cancel_view_callbacks`、预算到点 |
-| 取消时清理 | `CancelScope::new(closure)` | 本轮**被取消**才执行闭包（正常返回不执行）；`disarm()` 显式放弃 | M79·G2「取消即 drop 本轮 future」 |
+| 取消时清理 | `CancelScope::new(closure)` | 本轮**被取消**才执行闭包（正常返回不执行）；`disarm()` 显式放弃 | 「取消即 drop 本轮 future」 |
 | 超时预算（G4） | `CancelScope::deadline(ms)` / `scope.arm_deadline(ms)` | 本轮活到 `ms` 毫秒就作废；正常走完自动撤预算 | 业务自己（不依赖看门狗阈值） |
-| 现场回传（G5） | `handle.last_cancel()` / `last_phase()` / `rounds()` | **下一轮**开头读「上一轮我断在哪、丢了几条积压、跑了几轮」 | 只读 M83 那条回执队列，peek 不取走 |
+| 现场回传（G5） | `handle.last_cancel()` / `last_phase()` / `rounds()` | **下一轮**开头读「上一轮我断在哪、丢了几条积压、跑了几轮」 | 只读那条回执队列，peek 不取走 |
 
 ### 典型写法
 
@@ -313,7 +313,7 @@ async fn on_import(&mut self) {
 
 ::: warning 现场回传与 `take_cancel_reports` 是同一条队列
 G5 按 Roadmap 原定的**合并实现**走：不另建一份 per-view 存储（那就得多一套 cap 与淘汰策略），
-句柄直接 peek M83 那条进程级回执队列（cap 32，溢出条数由 `cancel_reports_dropped()` 单独交代）。
+句柄直接 peek 那条进程级回执队列（cap 32，溢出条数由 `cancel_reports_dropped()` 单独交代）。
 代价是显式的：业务若已经把补偿线索 `take_cancel_reports()` drain 走，`last_cancel()` 就读不到那条现场了。
 :::
 
@@ -326,7 +326,7 @@ G5 按 Roadmap 原定的**合并实现**走：不另建一份 per-view 存储（
   卡住它就是又一次停摆。
 - `current_cancel_handle()` 只覆盖**回调体**。框架收尾三段（属性/布局重放、数据回灌、补投渲染）在作用域外，
   那里返回 `None` 是有意设计：它们不是业务代码，不该读到「已取消」。
-- **Web 上预算与自查照样可用**（这是 M81 与 M79 最大的差别）：取消链的等待侧不需要第二条线程，
+- **Web 上预算与自查照样可用**（这是协作式取消与抢占式取消最大的差别）：取消链的等待侧不需要第二条线程，
   wasm 侧的时间源走 `common::time_compat` + `task::sleep_ms`。Web 缺的是**检测**（看门狗空实现），
   不是**打断**——业务自己知道「这步值 2 秒」时，那里也照样能止损。
 - `ms = 0` 表示「本轮尽快作废」：内部抬到最小 1ms（`0` 是「未挂预算」的编码，不能同时表示「现在到期」）。
@@ -354,7 +354,7 @@ G5 按 Roadmap 原定的**合并实现**走：不另建一份 per-view 存储（
 | **Web (wasm32)** | 无处可挪，后台段**就地执行**并打一条 `warn` | Web 侧真正的出路是在闭包里用 `task::chunked` 分片：结构不变，画面照样能呼吸；另因已在起活儿时就跑完，`Task::cancel` 恒返回 `false` |
 | **无 TaskOps（core 单测 / headless）** | 同 web，就地执行 + `warn` | 绝不静默丢任务；取消同样恒返回 `false` |
 
-## 取消（M85）
+## 取消
 
 `Task::cancel(token) -> bool` 是**协作式取消**，不是「杀掉线程」。它做三件事：
 
@@ -366,7 +366,7 @@ G5 按 Roadmap 原定的**合并实现**走：不另建一份 per-view 存储（
 
 幂等：token 未发起 / 已完成 / 已被取代 / 已取消过，一律返回 `false` 且无副作用（不重复回投）。
 
-### 取消之后：不重试、不跨视图级联（C2，M86·P2）
+### 取消之后：不重试、不跨视图级联（C2）
 
 取消是**终点**，不是**分支**：被取消的那条任务不会再被框架重放、重试，也不会因为「A 视图的任务被取消」
 去动 B 视图的任何任务（跨视图各自独立，与回调侧的全序「跨视图并发、同视图串行」同一口径）。

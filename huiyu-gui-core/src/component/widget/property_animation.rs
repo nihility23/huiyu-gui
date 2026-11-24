@@ -103,21 +103,21 @@ pub enum AnimatableProperty {
     Height,
     /// 透明度 (0.0 ~ 1.0)
     Opacity,
-    /// M8·E1：3D 实体世界坐标 X（需配合 `target: "<Scene3D id>"` + `entity: "<name>"`）
+    /// 3D 实体世界坐标 X（需配合 `target: "<Scene3D id>"` + `entity: "<name>"`）
     PositionX,
-    /// M8·E1：3D 实体世界坐标 Y
+    /// 3D 实体世界坐标 Y
     PositionY,
-    /// M8·E1：3D 实体世界坐标 Z
+    /// 3D 实体世界坐标 Z
     PositionZ,
-    /// M8·E1：3D 实体均匀缩放（写入 `EntityDesc::scale`）
+    /// 3D 实体均匀缩放（写入 `EntityDesc::scale`）
     Scale,
-    /// M8·E1：3D 实体固定欧拉转角（度，写入 `EntityDesc::rotation_offset`，与 auto-rotate 叠加）
+    /// 3D 实体固定欧拉转角（度，写入 `EntityDesc::rotation_offset`，与 auto-rotate 叠加）
     Rotate,
-    /// M10：PathAnimation 沿路径的 x 坐标
+    /// PathAnimation 沿路径的 x 坐标
     PathPositionX,
-    /// M10：PathAnimation 沿路径的 y 坐标
+    /// PathAnimation 沿路径的 y 坐标
     PathPositionY,
-    /// M10：PathAnimation 沿路径的切线角度（度）
+    /// PathAnimation 沿路径的切线角度（度）
     PathRotation,
 }
 
@@ -129,13 +129,13 @@ impl AnimatableProperty {
             "width" | "w" => Some(AnimatableProperty::Width),
             "height" | "h" => Some(AnimatableProperty::Height),
             "opacity" | "alpha" => Some(AnimatableProperty::Opacity),
-            // M8·E1：Scene3D 实体变换（别名包含大小写不敏感 + 常见写法）
+            // Scene3D 实体变换（别名包含大小写不敏感 + 常见写法）
             "position-x" | "position_x" | "px" => Some(AnimatableProperty::PositionX),
             "position-y" | "position_y" | "py" => Some(AnimatableProperty::PositionY),
             "position-z" | "position_z" | "pz" => Some(AnimatableProperty::PositionZ),
             "scale" => Some(AnimatableProperty::Scale),
             "rotate" | "rotation" | "rotation-offset" | "rotation_offset" => Some(AnimatableProperty::Rotate),
-            // M10：路径动画内部属性（由 PathAnimation 组件直接设置，不通过 DSL 字符串解析）
+            // 路径动画内部属性（由 PathAnimation 组件直接设置，不通过 DSL 字符串解析）
             "path-x" => Some(AnimatableProperty::PathPositionX),
             "path-y" => Some(AnimatableProperty::PathPositionY),
             "path-rotation" => Some(AnimatableProperty::PathRotation),
@@ -143,7 +143,7 @@ impl AnimatableProperty {
         }
     }
 
-    /// M8·E1：判定当前属性是否为 Scene3D 实体变换属性。
+    /// 判定当前属性是否为 Scene3D 实体变换属性。
     /// 路由侧顶层 `tick_loading_widgets` 与 ScrollView `tick_animations` 共用，
     /// 命中时不走 set_position/set_size/anim_rects 而是直接写入实体字段。
     pub fn is_entity3d(&self) -> bool {
@@ -190,7 +190,7 @@ pub struct PropertyAnimation {
     pub target: Option<String>,
     /// 要动画化的属性
     pub property: AnimatableProperty,
-    /// M8·E1：Scene3D 内目标实体名（`entity: "ball"`），仅当 `property.is_entity3d()`
+    /// Scene3D 内目标实体名（`entity: "ball"`），仅当 `property.is_entity3d()`
     /// 时生效；为 None 或空串时路由侧回退为隐式实体 index 0。
     pub entity: Option<String>,
 
@@ -354,12 +354,12 @@ impl PropertyAnimation {
                 widget.set_size(w, self.current_value);
             }
             AnimatableProperty::Opacity => {
-                // M29·G6 改口：透明度**不在这里**落。它不是控件字段，而是渲染层作用域 ⇒
+                // 改口：透明度**不在这里**落。它不是控件字段，而是渲染层作用域 ⇒
                 // 由注册表的 `prop_changes` 消费腿（widget_trait.rs 的 `AnimatableProperty::Opacity`
                 // 臂）换算后写全局唯一真源 `set_widget_alpha_own`。本方法只承担几何/路径类目标，
                 // 若在此再写一遍会与渲染层 `push_alpha` 相乘 ⇒ 双暗。
             }
-            // M8·E1：Scene3D 实体变换由路由侧（widget_trait.rs / scrollview.rs）
+            // Scene3D 实体变换由路由侧（widget_trait.rs / scrollview.rs）
             // 直接写实体字段，不经过本方法（目标不是 Box<dyn Widget> 的几何 API）。
             _ => {}
         }
@@ -398,14 +398,14 @@ impl Widget for PropertyAnimation {
     }
 }
 
-// ============================= M26·通用补间值模型（仅供状态过渡 / 隐式动画复用）=============================
+// ============================= 通用补间值模型（仅供状态过渡 / 隐式动画复用）=============================
 //
 // 既有 DSL `PropertyAnimation { from/to/... }` 走的是 `f32` 几何/路径/3D 通路（逐字不变），
-// 本段新增一个**内部轻量**的值模型，让 M26 的状态过渡（`VisualStateTransition`）与隐式动画
+// 本段新增一个**内部轻量**的值模型，让  的状态过渡（`VisualStateTransition`）与隐式动画
 // （`ImplicitAnimation`）能对「任意数值属性」与「颜色属性」共用同一套 `EasingCurve` + 时间轴插值，
 // 而不新造可视件、不改公开动画组件语义。执行仍以注册表内的 `active_tweens` 承载（复用 tick 思路）。
 
-/// M26：补间可承载的值——纯数值 或 RGBA（逐通道，各分量归一 0.0~1.0）。
+/// 补间可承载的值——纯数值 或 RGBA（逐通道，各分量归一 0.0~1.0）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TweenValue {
     /// 数值属性（x/y/width/height 及任意可 `set_attr` 的数值）。
@@ -448,7 +448,7 @@ impl TweenValue {
     }
 }
 
-/// M26：把 `set_attr` 侧的字符串按属性值类型解析为 `TweenValue`。
+/// 把 `set_attr` 侧的字符串按属性值类型解析为 `TweenValue`。
 ///
 /// - 颜色（[`AttrKind::Color`]）走框架唯一颜色口 [`crate::ui::builder::parse_color`]（含 `#rgb`/
 ///   `#rrggbb`/`#rrggbbaa`/命名色），失败即返回 `None`（调用方落「立即赋值」，不补间）。
@@ -477,7 +477,7 @@ pub fn parse_tween_value(attr_kind: crate::catalog::AttrKind, s: &str) -> Option
     num.parse::<f32>().ok().map(TweenValue::Num)
 }
 
-/// M8·E1：AnimatableProperty 新增 3D 变体的 from_str / is_entity3d 行为测试。
+/// AnimatableProperty 新增 3D 变体的 from_str / is_entity3d 行为测试。
 #[cfg(test)]
 mod e1_tests {
     use super::AnimatableProperty as AP;
@@ -537,7 +537,7 @@ mod e1_tests {
     }
 }
 
-/// M26：`TweenValue` 颜色逐通道插值端点/中值 + `parse_tween_value` 行为测试。
+/// `TweenValue` 颜色逐通道插值端点/中值 + `parse_tween_value` 行为测试。
 #[cfg(test)]
 mod m26_tween_tests {
     use super::*;

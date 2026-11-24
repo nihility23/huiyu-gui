@@ -1,4 +1,4 @@
-//! M10·档1：PathAnimation 路径动画组件
+//! PathAnimation 路径动画组件
 //! PathAnimation 提供沿声明式路径（SVG path 或预设形状）的平滑动画运动。
 //! 位置按弧长均速/缓动推进、可选朝向沿切线。
 //!

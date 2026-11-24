@@ -1,7 +1,7 @@
 //! 程序化几何体生成（feature "3d" 门控）。
 //!
 //! 提供 cube / sphere / plane / cylinder / cone / torus / capsule 基础网格的
-//! 顶点和索引数据（M8·A1 图元扩充）。所有图元包围尺寸≈ 2，与相机默认取景适配。
+//! 顶点和索引数据（图元扩充）。所有图元包围尺寸≈ 2，与相机默认取景适配。
 
 use crate::render3d::types::Vertex;
 
@@ -251,7 +251,7 @@ pub fn create_capsule(seg_lat: u32, seg_lon: u32) -> (Vec<Vertex>, Vec<u32>) {
 }
 
 /// mesh_type → 程序化几何的**单一事实源**：GPU 上传（`ensure_mesh`）与 CPU 拾取
-/// （M8·D3 ray casting）都走此处，保证求交三角与光栅几何一致（分段数不得漂移）。
+/// （ray casting）都走此处，保证求交三角与光栅几何一致（分段数不得漂移）。
 /// `"gltf"` 返回 `None`（自定义网格由 gltf_loader 供给，不走程序化生成）。
 pub fn primitive_cpu_mesh(mesh_type: &str) -> Option<(Vec<Vertex>, Vec<u32>)> {
     let g = match mesh_type {

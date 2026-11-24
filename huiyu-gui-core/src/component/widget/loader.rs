@@ -1,4 +1,4 @@
-//! 动态装载器 Loader（M27·L1-L5）
+//! 动态装载器 Loader（-L5）
 //!
 //! 一个**运行期**按需实例化子树的中转容器：
 //!
@@ -381,7 +381,7 @@ fn attr_str(node: &Component, key: &str) -> Option<String> {
 /// 三种入池形态必须区分清楚，否则绑定会静默失效：
 /// - [`AttrValue::Interpolation`]（纯字段名）：`eval_binding_expr` 走「不含 `{{` ⇒ `get_field`」那条分支，
 ///   所以这里给**裸名**、不要包花括号（包了反而要过一遍模板合成）；
-/// - [`AttrValue::Expression`]（M25·A3）：表里存的是**不含花括号**的表达式原文，必须**包回** `{{}}`
+/// - [`AttrValue::Expression`]：表里存的是**不含花括号**的表达式原文，必须**包回** `{{}}`
 ///   才会被认成表达式——不包就会被当成字段名去 `get_field`，永远取不到值；
 /// - [`AttrValue::Template`]：含 `{{` 才算绑定（反引号模板本就是给运行时替换用的）。
 fn binding_text(value: &AttrValue) -> Option<String> {
@@ -427,7 +427,7 @@ mod tests {
         assert_eq!(decl.on_unloaded.as_deref(), Some("on_header_unloaded"));
     }
 
-    /// M25·A3 的坑必须在这里钉住：`{{}}` 在词法侧分两支流（`tokenizer::interp_attr_value`）——
+    ///  的坑必须在这里钉住：`{{}}` 在词法侧分两支流（`tokenizer::interp_attr_value`）——
     /// 纯字段名进 `Interpolation`、含运算符进 `Expression`（存的是**不含花括号**的原文）。
     /// 后者必须**包回** `{{}}` 才会被 `eval_binding_expr` 认成表达式：漏包 ⇒ 被当成字段名去
     /// `get_field` ⇒ 永远取不到 ⇒ 装载判定静默冻结。前者反而**不能**包（包了要多过一遍模板合成）。

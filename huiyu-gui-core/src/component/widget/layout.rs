@@ -26,7 +26,7 @@ pub enum LayoutType {
     /// 叠放布局（帧布局）：所有子组件叠放于容器同一区域，按 .ui 声明顺序绘制（后声明者覆盖于上层）；
     /// 子组件可通过自身 h-align/v-align 在框内对齐，默认左上角
     FrameLayout,
-    /// 叠放容器（M29·G4 StackLayout）：与 BoxLayout/FrameLayout 同族叠放语义，但「只渲染当前页」——
+    /// 叠放容器（StackLayout）：与 BoxLayout/FrameLayout 同族叠放语义，但「只渲染当前页」——
     /// 非当前页由构建期 `fold_stack_layouts` 折叠成 `hidden`，不建控件、不进渲染（懒渲染）。
     /// 渲染口径与 BoxLayout 一致（仅背景/边框/阴影，子件独立成 widget），故本类型仅作语义标识、不参与渲染分支。
     StackLayout,
@@ -251,11 +251,11 @@ impl Widget for Layout {
     ///
     /// 改造前本类型**不覆写** `set_attr`，落到 trait 默认实现——默认只认 `width`/`height`，
     /// 于是容器外观类属性的运行期写入被静默丢弃：绑定切 `background-color` 不变色、
-    /// VisualState 的 hover/active 边框不生效、隐式动画跑到终值仍是初值（桌面腿复测登记为缺口 B）。
+    /// VisualState 的 hover/active 边框不生效、隐式动画跑到终值仍是初值。
     /// 本覆写补齐「背景 / 边框 / 圆角 / 盒阴影」，解析口径与构建期工厂
     /// （`widget_trait::create_widget` 的各布局臂）逐条对齐。
     ///
-    /// ⚠ `opacity` **刻意不实现**（M29·G6 改口）：透明度不是控件字段，而是**渲染层作用域**——
+    /// ⚠ `opacity` **刻意不实现**（改口）：透明度不是控件字段，而是**渲染层作用域**——
     /// 由 `widget_trait.rs` 的写入拦截腿落进全局唯一真源 `ALPHA_OWN`，主递归 / 脏路径 / Overlay
     /// 三条腿读取同一个系数。控件侧若再接一遍（本类型曾按「父链乘算」自存一份），就会与渲染层
     /// 的 `push_alpha` 相乘 ⇒ **双暗**。故这里保持不识别，`set_attr("opacity")` 必须是 no-op。
@@ -304,7 +304,7 @@ mod layout_set_attr_tests {
     use super::*;
     use crate::component::widget::layout::LayoutType::VLayout;
 
-    /// 缺口 B 回归：容器 `background-color` 的运行期写入必须落到字段（改造前被默认实现吞掉）。
+    /// 回归护栏：容器 `background-color` 的运行期写入必须落到字段（改造前被默认实现吞掉）。
     #[test]
     fn background_color_binding_lands_on_field() {
         let mut l = Layout::new(VLayout, 0.0, 0.0, 100.0, 40.0);
@@ -374,7 +374,7 @@ mod layout_set_attr_tests {
         assert_eq!(
             l.get_size(),
             (180.0, 64.0),
-            "M29·G6：opacity 由 registry 拦截腿落全局唯一真源，控件侧必须是 no-op（接了就会与渲染层相乘双暗）"
+            "opacity 由 registry 拦截腿落全局唯一真源，控件侧必须是 no-op（接了就会与渲染层相乘双暗）"
         );
     }
 }

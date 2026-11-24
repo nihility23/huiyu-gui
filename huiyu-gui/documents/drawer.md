@@ -131,7 +131,7 @@ Drawer {
 
 ```rust
 // 内容子件的 {{}} 双向绑定会回写到模型；内部 Button 的 @click 按**子件 id** 直查路由命中本回调
-//（M34·H2 之后按下落在内容子件上时事件 value 为空，旧的「value 冒泡」兜底只对
+//（按下落在内容子件上时事件 value 为空，旧的「value 冒泡」兜底只对
 //  ✕ / 遮罩 / 面板 chrome 这类未换表的点击成立）
 #[callback]
 async fn on_drawer_submit(&mut self) {
@@ -176,10 +176,10 @@ async fn on_drawer_submit(&mut self) {
 `tab_page_child_click_is_routed` / `tab_template_child_click_is_routed`）钉住：建树登记完成后
 以**子件 id、value 留空**真派发一次，`DispatchOutcome::Miss` 即红。
 
-## 集合与选项绑定的穿透（M51·H11）
+## 集合与选项绑定的穿透
 
 抽屉里的子件写 `data: {{rows}}`、`options: {{opts}}`、`nodes: {{tree}}`、`model: {{items}}` 这类
-**集合 / 选项绑定**，与标量 `{{}}` 一样能实时回灌到子件上（advice §17 改造前不行，见下）。
+**集合 / 选项绑定**，与标量 `{{}}` 一样能实时回灌到子件上（改造前不行，见下）。
 
 改造前的断点不在登记侧——`register_dialog_inner_bindings` 一直会把子件的 `data:` / `options:`
 收进绑定表——而在**回灌出口**：每个 setter 手写一份宿主 downcast 白名单，且清单互不一致。
@@ -197,7 +197,7 @@ async fn on_drawer_submit(&mut self) {
 
 1. `Widget::inner_widget_by_numeric_id(id)`——宿主自述钩子，默认实现为「在 `child_widget_entries()`
    里按 id 找」，故**任何容器只要覆写了 `child_widget_entries`，就自动被集合回灌覆盖**，无需再登记类型
-   （与 M41·R1 运行期态递归同一哲学）；
+   （与 运行期态递归同一哲学）；
 2. `TabControl` 覆写该钩子为自身的 `find_widget_by_id`——因为它的 `child_widget_entries` 按**页序**交出，
    同模板多页（`TabTemplate` + 动态页）各页子件**共享同一 component id**，线性查会命中页序首位的
    **隐藏页**，可见页仍空白；
@@ -209,7 +209,7 @@ async fn on_drawer_submit(&mut self) {
 让上层绑定统计如实反映「没推下去」，同时不顺手标脏（否则每帧退化成整屏重合成）。
 
 ::: warning 口径订正
-advice §17 原文建议「改走 `inner_dsl_entries()`」。那是 **DSL 字符串 id** 的通道
+曾有方案提议「改走 `inner_dsl_entries()`」。那是 **DSL 字符串 id** 的通道
 （`with_widget_by_id("abc")` 用，见下节）；`data:` / `options:` 绑定在运行期持有的是
 **数值 component id**，对应的下钻口是 `child_widget_entries()` 与上面的新钩子。两者不要混用。
 :::
@@ -228,7 +228,7 @@ advice §17 原文建议「改走 `inner_dsl_entries()`」。那是 **DSL 字符
 （不要求子件覆写 `Widget::dsl_id`），嵌套容器逐层递归覆盖。命中后走整帧重绘；
 内容重建后旧 `id` 立即失效。
 
-## 模态焦点域（M33·K2）
+## 模态焦点域
 
 Drawer 打开时，键盘焦点被**封闭**在其作用域内：`Tab`/`Shift-Tab` 只在抽屉内可聚焦件循环、出不去；
 关闭后焦点**归还**给打开前的焦点件（嵌套由模态栈逐层处理）。内容子件的可聚焦 id 经
@@ -240,4 +240,4 @@ Drawer 打开时，键盘焦点被**封闭**在其作用域内：`Tab`/`Shift-Ta
 - [Dialog 对话框](dialog.md)
 - [Popup 弹出面板](popup.md)
 - [Button 按钮](button.md)
-- [List 列表——浮层里的 List / GridView 抬起提交（M97·H69）见 list.md 同名节](list.md)
+- [List 列表——浮层里的 List / GridView 抬起提交见 list.md 同名节](list.md)

@@ -103,7 +103,7 @@ pub trait FilePickerOps: Send + Sync {
 
     /// 把字节写入 [`FilePickerOps::pick_save`] 返回的目标。
     ///
-    /// **M44·H4（advice §8）**：返回类型由 `bool` 改为 `Result<(), String>`。旧的 `bool` 把
+    /// ****：返回类型由 `bool` 改为 `Result<(), String>`。旧的 `bool` 把
     /// `io::Error` 的原因整个丢掉，业务只能回一句「请确认目标位置可写」；而「无权限 / 路径不存在 /
     /// 磁盘满 / 被其它程序占用」的处置完全不同。失败串由 [`describe_io_error`] 统一成型（含类别 +
     /// 路径 + OS 原文），调用方可直接上屏。
@@ -111,7 +111,7 @@ pub trait FilePickerOps: Send + Sync {
         Box::pin(async { Err("当前平台不支持写入文件".to_string()) })
     }
 
-    /// 读取 `path` 指向文件的**字节**（与 [`write_file`] 对称，M44·H4/advice §8）。
+    /// 读取 `path` 指向文件的**字节**（与 [`write_file`] 对称）。
     ///
     /// 动机：`pick_open` 只能拿到**路径**，读内容必须业务自己 `std::fs` —— 而 `std::fs` 在 wasm
     /// 不存在，业务被迫自己 `#[cfg(target_arch = "wasm32")]` 分叉。有了本槽，读文件与写文件一样平台无关。
@@ -128,13 +128,13 @@ pub trait FilePickerOps: Send + Sync {
 /// 从动态资源表取字节（`pick_open` 在 Web/Android/iOS 回投的 `picked://...` 虚拟路径即存在这里）。
 ///
 /// 表里没有即说明该路径不是虚拟键、或本平台根本没有可读的字节来源，返回带平台语义的错误串，
-/// 让调用方知道「不是文件为空」而是「读不了」。advice §8。
+/// 让调用方知道「不是文件为空」而是「读不了」。
 pub(crate) fn read_dynamic_asset(path: &str) -> Result<Vec<u8>, String> {
     huiyu_gui_common::asset::dynamic_asset(path)
         .ok_or_else(|| format!("当前平台不支持读取该路径的本地文件，或其内容句柄已失效：{path}"))
 }
 
-/// 把 `io::Error` 翻成一句**用户可处置**的中文（M44·H4，advice §8）。
+/// 把 `io::Error` 翻成一句**用户可处置**的中文。
 ///
 /// 按 [`std::io::ErrorKind`] 给类别、再附原始 `Error` 文本（Windows/macOS 会带上 OS 的错误描述）：
 /// 前者给人看、后者给排障看。未单列的 kind 走兜底分支，绝不塌成「失败了」三个字。
@@ -234,9 +234,9 @@ pub trait VideoOps: Send + Sync {
 /// 与剪贴板/WebView 同款能力槽：core 只定义 trait 与调用入口 [`open_url`]，
 /// 真实实现由各平台 backend 注入：
 /// - **Web**：`huiyu-gui-platform-web` 注入 web-sys 实现，按 `target` 语义决定
-///   当前页跳转（空/`_self`）还是开新标签页（`_blank`/具名 target）。
+/// 当前页跳转（空/`_self`）还是开新标签页（`_blank`/具名 target）。
 /// - **桌面**：无需注入，[`open_url`] 回退内建实现（cmd start / open / xdg-open）
-///   调起系统默认浏览器打开 URL。
+/// 调起系统默认浏览器打开 URL。
 /// - **Android / iOS**：不注入且无内建回退，[`open_url`] 安全 no-op。
 pub trait BrowserOps: Send + Sync {
     /// 按 `target` 语义打开 `url`：`""`/`"_self"` 当前页跳转；`"_blank"`/具名 开新标签页。
@@ -373,7 +373,7 @@ pub trait NetworkOps: Send + Sync {
 /// 后续接 WebUSB / `UsbManager` 时只加一个 backend、core 与业务代码零改动：
 /// - **Web**：WebUSB 只能由用户手势 `requestDevice()` 选设备，`list_devices()` 只能返回已授权设备；
 /// - **Android**：`UsbManager` 枚举 + `ACTION_USB_PERMISSION` 授权 Intent + `openDevice` 后走
-///   `ParcelFileDescriptor` 传输（与相机权限同一套壳 Activity 静态桥形式）；
+/// `ParcelFileDescriptor` 传输（与相机权限同一套壳 Activity 静态桥形式）；
 /// - **iOS**：无通用 USB 主机 API（仅 MFi / ExternalAccessory 特定硬件），预期永不注入。
 ///
 /// 错误一律用 `Err(String)`（人类可读原因）表达，由 `Usb` 门面统一记账并供 `Usb::error` 读取，
@@ -424,11 +424,11 @@ pub trait PermissionOps: Send + Sync {
 /// core 的回调并发调度（[`crate::app::callback_pump`]）需要「起一个后台任务、但该任务**必须
 /// 仍在 UI 消息泵线程上执行**」的能力。这个保证只有持有 Runtime 的平台 backend 能给：
 /// - **原生三端**：UI Runtime 已换 `Builder::new_current_thread()` 且只由 `huiyu-ui-loop`
-///   线程 `block_on` 驱动，该 Runtime 上 `spawn` 的任务不会迁移线程，`thread_local!` 视图态
-///   契约由「注释里的约定」升级为运行时保证（见各平台 backend 的 `executor.rs`）；
+/// 线程 `block_on` 驱动，该 Runtime 上 `spawn` 的任务不会迁移线程，`thread_local!` 视图态
+/// 契约由「注释里的约定」升级为运行时保证（见各平台 backend 的 `executor.rs`）；
 /// - **Web**：JS 单线程，`spawn_local` 天然同线程；
 /// - **未注入**（core 单测 / headless 无平台）：[`spawn_ui`] 返回 `false`，调用方必须退化为
-///   「就地 await」，即保持改造前的串行语义——测试无需真实平台即可跑通。
+/// 「就地 await」，即保持改造前的串行语义——测试无需真实平台即可跑通。
 ///
 /// 载荷用 [`BoxFuture`]（native 带 `Send`、wasm 不带），故四端可用同一段 core 代码。
 pub trait TaskOps: Send + Sync {
@@ -556,8 +556,8 @@ pub fn open_view_window(ui_name: &str) -> bool {
 /// `Window` 根视图时据此决定「新开窗口」还是「原地替换」：
 /// - 桌面 / Web / iOS：支持（Web 经 [`WindowOps`] 另开浏览器标签页，语义等价）；
 /// - **Android：否**——Activity 只提供一个 NativeWindow，winit 的 Android 后端不支持第二次
-///   `create_window`。故 `Window` 根视图与普通视图一样在当前界面原地显示，
-///   「根是不是 `Window`」对 Android 没有区别。
+/// `create_window`。故 `Window` 根视图与普通视图一样在当前界面原地显示，
+/// 「根是不是 `Window`」对 Android 没有区别。
 pub fn supports_multi_window() -> bool {
     !cfg!(target_os = "android")
 }
@@ -1428,7 +1428,7 @@ pub async fn pick_save(title: &str, default_name: &str, filters: &[(&str, &[&str
 
 /// 把字节写到 [`pick_save`] 返回的目标。
 ///
-/// **M44·H4（advice §8）**：`Result<(), String>` 而非 `bool` —— 失败串自带可处置的原因
+/// ****：`Result<(), String>` 而非 `bool` —— 失败串自带可处置的原因
 /// （权限 / 不存在 / 满盘 / 非 UTF-8），业务侧无需再自己拼一句通用文案。无后端时同样是 `Err`。
 pub async fn write_file(target: &str, bytes: Vec<u8>) -> Result<(), String> {
     let Some(ops) = picker_ops() else {
@@ -1437,7 +1437,7 @@ pub async fn write_file(target: &str, bytes: Vec<u8>) -> Result<(), String> {
     ops.write_file(target, bytes).await
 }
 
-/// 读取 `path` 的字节（与 [`write_file`] 对称，M44·H4/advice §8）。
+/// 读取 `path` 的字节（与 [`write_file`] 对称）。
 ///
 /// `path` 可以是 [`pick_open`] 回投的虚拟路径（`picked://...`，四端均可读），也可以是桌面
 /// 的真实绝对路径。Web/Android/iOS 上读任意真实路径**不可能**（浏览器沙箱），故返回 `Err`
@@ -1450,7 +1450,7 @@ pub async fn read_file(path: &str) -> Result<Vec<u8>, String> {
     read_dynamic_asset(path)
 }
 
-/// 读取 `path` 并按 UTF-8 解码为文本（CSV / JSON 这类文本导入的常用入口，advice §8）。
+/// 读取 `path` 并按 UTF-8 解码为文本（CSV / JSON 这类文本导入的常用入口）。
 ///
 /// 解码失败给的是**带处置建议**的错误串（见 [`describe_io_error`]），而不是 `InvalidData` 那种
 /// 没头没尾的「无效参数」：Excel 在中文 Windows 上「另存为 CSV」默认存 GBK，是本接口最高频的失败。
@@ -1504,7 +1504,7 @@ pub fn request_file_pick(token: u64, title: &str, filters: &[(&str, &[&str])], m
     true
 }
 
-/// M44·H4（advice §8）常驻门禁：文件读写的**错误串质量**。
+/// 常驻门禁：文件读写的**错误串质量**。
 ///
 /// 本条缺口的实质不是「能不能读写」，而是「失败时业务拿得到什么」——旧 `write_file -> bool` 把所有
 /// 原因塌成一个布尔值，门禁只能断言布尔。故下面三条断言都盯着**文案内容**（类别词必须出现），

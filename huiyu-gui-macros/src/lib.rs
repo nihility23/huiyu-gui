@@ -653,7 +653,7 @@ fn parse_struct_fields_from_source(source: &str, target_struct: &str) -> Vec<(Id
 ///
 /// 返回 `(展开后内容, 命中的真实文件路径, 被 `Include` 递归读进去的文件清单)`：真实路径烤入
 /// 视图的 `ui_path` 字段，使运行期热重载（文件监控 / `reload_ui` 读盘）不再依赖工作目录对
-/// 相对串的猜测；依赖清单供 [`ui_dep_anchor`] 生成 `include_bytes!` 锚点（advice §7）。
+/// 相对串的猜测；依赖清单供 [`ui_dep_anchor`] 生成 `include_bytes!` 锚点。
 fn read_ui_file(ui_file_name: &str) -> Result<(String, String, Vec<std::path::PathBuf>), String> {
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR")
         .map_err(|e| format!("Failed to get CARGO_MANIFEST_DIR: {}", e))?;
@@ -675,7 +675,7 @@ fn read_ui_file(ui_file_name: &str) -> Result<(String, String, Vec<std::path::Pa
     Ok((expanded, resolved, deps))
 }
 
-/// 生成一条「`.ui` 依赖锚点」常量（advice §7 · 框架侧首选方案）。
+/// 生成一条「`.ui` 依赖锚点」常量（框架侧首选方案）。
 ///
 /// **要解决的问题**：`#[view("ui/x.ui")]` 在**宏展开期**用 `std::fs::read_to_string` 读盘并把内容
 /// 内联进生成代码。proc-macro 发不出 `cargo:rerun-if-changed`，于是 `.ui` 与 crate 在 cargo 的
@@ -704,7 +704,7 @@ fn ui_dep_anchor(const_name: &str, paths: &[PathBuf]) -> proc_macro2::TokenStrea
         })
         .collect();
     quote! {
-        /// 由 `huiyu-gui` 宏生成（advice §7）：把本视图实际读过的 `.ui` 文件登记进 rustc 的
+        /// 由 `huiyu-gui` 宏生成：把本视图实际读过的 `.ui` 文件登记进 rustc 的
         /// `dep-info`，使「只改 `.ui`」也能触发重编译。请勿引用、请勿删除。
         #[doc(hidden)]
         #[allow(dead_code, unused, non_upper_case_globals)]
@@ -931,9 +931,9 @@ fn extract_generic_inner_type(ty_str: &str, type_name: &str) -> String {
 /// ```ignore
 /// #[view("demo.ui")]
 /// pub struct Demo {
-///     pub count: i32,                 // 参与绑定：.ui 里可写 {{count}}
-///     #[state]
-///     pub drag_anchor: (f32, f32),    // 纯交互态：不进任何绑定臂
+/// pub count: i32,                 // 参与绑定：.ui 里可写 {{count}}
+/// #[state]
+/// pub drag_anchor: (f32, f32),    // 纯交互态：不进任何绑定臂
 /// }
 /// ```
 #[proc_macro_attribute]
@@ -978,7 +978,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
     let struct_name = &input.ident;
     let vis = &input.vis;
 
-    // advice §7：把主 .ui 与 Include 递归读进去的文件一起登记成 `include_bytes!` 锚点，
+    // 把主 .ui 与 Include 递归读进去的文件一起登记成 `include_bytes!` 锚点，
     // 使「只改 .ui」也能被 rustc 的 dep-info 看见（宏展开期读盘本身发不出 rerun-if-changed）。
     let mut dep_list: Vec<PathBuf> = Vec::new();
     dep_list.push(PathBuf::from(&ui_resolved_path));
@@ -1022,16 +1022,16 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         let has_ui_str_field = fields.iter().any(|field| {
             field.ident.as_ref().map(|ident| ident == "ui_str").unwrap_or(false)
         });
-        // M25·B4：`dirty_fields` 同样是宏追加的隐藏字段，用户源码里若有同名字段会撞成
+        // `dirty_fields` 同样是宏追加的隐藏字段，用户源码里若有同名字段会撞成
         // 「重复字段」这种极难定位的错误，故与 ui_* 同口径提前给出定向编译错误。
         let has_dirty_field = fields.iter().any(|field| {
             field.ident.as_ref().map(|ident| ident == "dirty_fields").unwrap_or(false)
         });
-        // M42：`throttle_enabled`（回灌节流的惰性 opt-in 开关）同上。
+        // `throttle_enabled`（回灌节流的惰性 opt-in 开关）同上。
         let has_throttle_field = fields.iter().any(|field| {
             field.ident.as_ref().map(|ident| ident == "throttle_enabled").unwrap_or(false)
         });
-        // M88·H44（advice §44）：`__hyui_fp_cache`（集合指纹快照缓存，自动标脏 diff 用）同上。
+        // `__hyui_fp_cache`（集合指纹快照缓存，自动标脏 diff 用）同上。
         let has_fp_cache_field = fields.iter().any(|field| {
             field.ident.as_ref().map(|ident| ident == "__hyui_fp_cache").unwrap_or(false)
         });
@@ -1050,19 +1050,19 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         }
         if has_dirty_field {
             let expanded = quote! {
-                compile_error!("Struct already has a 'dirty_fields' field, View macro will add this field automatically (M25·B4 reserved name)");
+                compile_error!("Struct already has a 'dirty_fields' field, View macro will add this field automatically");
             };
             return expanded.into();
         }
         if has_throttle_field {
             let expanded = quote! {
-                compile_error!("Struct already has a 'throttle_enabled' field, View macro will add this field automatically (M42 reserved name)");
+                compile_error!("Struct already has a 'throttle_enabled' field, View macro will add this field automatically");
             };
             return expanded.into();
         }
         if has_fp_cache_field {
             let expanded = quote! {
-                compile_error!("Struct already has a '__hyui_fp_cache' field, View macro will add this field automatically (M88 reserved name)");
+                compile_error!("Struct already has a '__hyui_fp_cache' field, View macro will add this field automatically");
             };
             return expanded.into();
         }
@@ -1200,21 +1200,21 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let expanded = if is_unit_struct {
         quote! {
-            // advice §7：`.ui` 依赖锚点（`include_bytes!` ⇒ rustc dep-info），未引用不物化。
+            // `.ui` 依赖锚点（`include_bytes!` ⇒ rustc dep-info），未引用不物化。
             #ui_dep_anchor
 
             #vis struct #struct_name {
                 pub ui_name: String,
                 pub ui_str: String,
                 pub ui_path: String,
-                /// M25·B4 框架内部脏字段集（`mark_dirty` 写入、回调收尾消费），由宏自动生成。
+                ///  框架内部脏字段集（`mark_dirty` 写入、回调收尾消费），由宏自动生成。
                 #[doc(hidden)]
                 pub dirty_fields: ::std::vec::Vec<String>,
-                /// M42 回灌节流开关（**惰性 opt-in**，恒 `false` 起步）：`dirty_fields()` 只在它为
+                ///  回灌节流开关（**惰性 opt-in**，恒 `false` 起步）：`dirty_fields()` 只在它为
                 /// `true` 时才交出脏集，否则返回 `None`（= 未知 ⇒ 框架全量回灌）。由宏自动生成。
                 #[doc(hidden)]
                 pub throttle_enabled: bool,
-                /// M88·H44（advice §44）集合绑定字段的**指纹快照缓存**：`__hyui_collection_diff`
+                /// 集合绑定字段的**指纹快照缓存**：`__hyui_collection_diff`
                 /// 比对、`__hyui_commit_fp_snapshot` 在回灌做完后推进。由宏自动生成。
                 #[doc(hidden)]
                 pub __hyui_fp_cache: ::std::collections::HashMap<&'static str, (usize, ::std::string::String)>,
@@ -1248,7 +1248,7 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
         // `#[state]` 只是给宏看的标记，重发定义时必须剥掉，否则 name resolution 认不下这个属性。
         let emitted_fields = strip_state_attrs(original_fields);
         quote! {
-            // advice §7：`.ui` 依赖锚点（主文件 + Include 递归文件），见 [`ui_dep_anchor`]。
+            // `.ui` 依赖锚点（主文件 + Include 递归文件），见 [`ui_dep_anchor`]。
             #ui_dep_anchor
 
             #vis struct #struct_name {
@@ -1256,16 +1256,16 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
                 pub ui_name: String,
                 pub ui_str: String,
                 pub ui_path: String,
-                /// M25·B4 框架内部脏字段集（`mark_dirty` 写入、回调收尾消费），由宏自动生成。
+                ///  框架内部脏字段集（`mark_dirty` 写入、回调收尾消费），由宏自动生成。
                 /// 不参与任何 `{{}}` 绑定臂生成（`ui_*` 同理）——它由本宏追加，源码里不存在。
                 #[doc(hidden)]
                 pub dirty_fields: ::std::vec::Vec<String>,
-                /// M42 回灌节流开关（**惰性 opt-in**，恒 `false` 起步）：`dirty_fields()` 只在它为
+                ///  回灌节流开关（**惰性 opt-in**，恒 `false` 起步）：`dirty_fields()` 只在它为
                 /// `true` 时才交出脏集，否则返回 `None`（= 未知 ⇒ 框架全量回灌），业务从未标过脏的
-                /// 视图因此与 M25·B4 之前逐字一致。同由本宏追加，不参与任何绑定臂生成。
+                /// 视图因此与  之前逐字一致。同由本宏追加，不参与任何绑定臂生成。
                 #[doc(hidden)]
                 pub throttle_enabled: bool,
-                /// M88·H44（advice §44）集合绑定字段的**指纹快照缓存**：`__hyui_collection_diff`
+                /// 集合绑定字段的**指纹快照缓存**：`__hyui_collection_diff`
                 /// 比对、`__hyui_commit_fp_snapshot` 在回灌做完后推进。同由本宏追加，不参与绑定臂生成。
                 #[doc(hidden)]
                 pub __hyui_fp_cache: ::std::collections::HashMap<&'static str, (usize, ::std::string::String)>,
@@ -1332,11 +1332,11 @@ pub fn view(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// 
 /// #[view_impl]
 /// impl MyView {
-///     #[callback]
-///     pub async fn on_click(&mut self) { ... }  // 不接收事件
-///     
-///     #[callback]
-///     pub async fn on_change(&mut self, event: &Event) { ... }  // 接收事件
+/// #[callback]
+/// pub async fn on_click(&mut self) { ... }  // 不接收事件
+///
+/// #[callback]
+/// pub async fn on_change(&mut self, event: &Event) { ... }  // 接收事件
 /// }
 /// ```
 #[proc_macro_attribute]
@@ -1379,7 +1379,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         .map(|(name, ty, _)| (name, ty))
         .collect();
 
-    // M42 · **回灌节流惰性 opt-in** 的判定材料：本视图的集合类绑定字段（`Vec<T>` 型）名单。
+    // **回灌节流惰性 opt-in** 的判定材料：本视图的集合类绑定字段（`Vec<T>` 型）名单。
     // `mark_dirty` 只有标到名单内的字段才打开节流；标到名单外（写错的字段名 / 纯标量属性）
     // 一律维持「未知 ⇒ 全量」。判据与下面各绑定臂用的同一句 `Vec` 识别完全一致，不另建一套；
     // `#[state]` 字段已被 `binding_fields` 排除（它们本就不进任何数据回灌通道）。
@@ -1406,8 +1406,8 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    // M88·H44（advice §44）**集合自动标脏**的指纹臂：对每个 `Vec<T>` 绑定字段生成
-    // `(len, 首行键)` 指纹，**绝不 clone 整表**（成本远小于 M25·B4 砍掉的整表回灌）。
+    // **集合自动标脏**的指纹臂：对每个 `Vec<T>` 绑定字段生成
+    // `(len, 首行键)` 指纹，**绝不 clone 整表**（成本远小于  砍掉的整表回灌）。
     // 首行键提取与数据回灌通道严格同源，不另立判据：
     // - Select 选项类字段（识别口径同 `get_select_options` 臂）⇒ `to_select_option()` 的
     //   `label|value`（unit 分隔符防拼接撞指纹）；
@@ -1473,7 +1473,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 &[ #(#collection_names_str),* ]
             }
 
-            /// M88·H44：按**上次提交的快照**比对新指纹，返回被替换过的集合字段名；
+            /// 按**上次提交的快照**比对新指纹，返回被替换过的集合字段名；
             /// 只比较、不消费快照（回灌没做成 ⇒ 差异必须保留到下一轮，与 `clear_dirty` 同口径）。
             #[doc(hidden)]
             pub fn __hyui_collection_diff(&self) -> ::std::vec::Vec<String> {
@@ -1487,7 +1487,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 changed
             }
 
-            /// M88·H44：回灌**确实做完**后把当前指纹提交为新快照（调用点与 `clear_dirty` 同一处，
+            /// 回灌**确实做完**后把当前指纹提交为新快照（调用点与 `clear_dirty` 同一处，
             /// 见 `WidgetFactory::sync_view_data_inner`）。首轮快照为空 ⇒ 全部字段入 diff ⇒
             /// 与旧的「注册即全量」行为等价，不会丢任何东西。
             #[doc(hidden)]
@@ -1500,7 +1500,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
     let fingerprint_fn = quote! {
-        /// M88·H44：单个集合绑定字段的 `(len, 首行键)` 廉价指纹（名单外返回空指纹）。
+        /// 单个集合绑定字段的 `(len, 首行键)` 廉价指纹（名单外返回空指纹）。
         #[doc(hidden)]
         pub fn __hyui_collection_fingerprint(&self, name: &str) -> (usize, ::std::string::String) {
             match name {
@@ -1510,7 +1510,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
-    // M89·H45（advice §43 建议 2）`rail-visible: {{rows}}` 的取值通道：宏的 `get_field` 臂对
+    // `rail-visible: {{rows}}` 的取值通道：宏的 `get_field` 臂对
     // `Vec<T>` 恒回 `None`（行数据不是文本），故数据驱动的显隐表达式需要一条只读**长度**的旁路。
     // 判据与上面各臂同一句 `Vec` 识别、名单与 `collection_names`/指纹臂严格同源——三处若各长一套
     // 判据，必然出现「指纹认得的字段行数查不到」这类只在运行期暴露的裂缝。
@@ -1529,7 +1529,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         })
         .collect();
     let collection_len_fn = quote! {
-        /// M89·H45：单个集合绑定字段的**行数**（名单外返回 `None`）。仅供常驻层显隐绑定回退取值。
+        /// 单个集合绑定字段的**行数**（名单外返回 `None`）。仅供常驻层显隐绑定回退取值。
         #[doc(hidden)]
         pub fn __hyui_collection_len(&self, name: &str) -> ::std::option::Option<usize> {
             match name {
@@ -1642,7 +1642,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }).collect();
 
-    // M15·B2：为每个 Vec<T> 字段生成 reorder_field_items 的 match arm（同源拖拽重排回写模型）。
+    // 为每个 Vec<T> 字段生成 reorder_field_items 的 match arm（同源拖拽重排回写模型）。
     // 识别口径与 get_any_vec_arms 严格一致：Select 选项字段与非 Vec 字段返回 false，不参与重排。
     let reorder_vec_arms: Vec<_> = binding_fields.iter().map(|(field_name, field_type)| {
         let field_name_str = field_name.to_string();
@@ -1726,7 +1726,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // Read UI file to get handler names（仅保留读取以保持增量编译依赖追踪，分发不再据此过滤）
     let _ui_handlers = match ui_file_name {
         Some(ref ui_file) => match read_ui_file(ui_file) {
-            // 依赖追踪由 `#[view]` 在结构体一侧的 `include_bytes!` 锚点负责（advice §7）：
+            // 依赖追踪由 `#[view]` 在结构体一侧的 `include_bytes!` 锚点负责：
             // 同一个 .ui 在同源文件内只登记一次，这里无需重复生成。
             Ok((content, _, _)) => {
                 let handlers = parse_callback_handlers(&content);
@@ -1782,7 +1782,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
 
-    // M23·G8-C：为每个 #[callback] 方法生成 handler 名常量，把 `Task::done("xxx")` 等
+    // -C：为每个 #[callback] 方法生成 handler 名常量，把 `Task::done("xxx")` 等
     // 字符串字面量引用提升到编译期——方法重命名时常量自动跟随，IDE 可跳转、拼写错误即编译错误。
     // 命名规则：方法名 snake_case → 常量名 SCREAMING_SNAKE_CASE（前缀加 `HANDLER_` 避免与用户字段冲突）。
     let handler_consts: Vec<proc_macro2::TokenStream> = callback_methods.iter().map(|(method_name, _)| {
@@ -1792,7 +1792,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             method_name.span(),
         );
         quote! {
-            /// 由 `#[view_impl]` 宏生成（M23·G8-C）：本回调 handler 名的编译期常量。
+            /// 由 `#[view_impl]` 宏生成（-C）：本回调 handler 名的编译期常量。
             /// 供 `background_task::Task::done(Self::#const_name)` 等位置使用，杜绝字符串拼写错误。
             #[allow(non_upper_case_globals)]
             pub const #const_name: &'static str = #name_str;
@@ -1842,14 +1842,14 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             impl ::huiyu_gui::core::event::callback::CallbackHandler for #struct_name {}
         }
     } else {
-        // M63·H23（advice §30 建议 4）：「本视图自己实现了哪些 handler 名」必须能被问出来，
+        // 「本视图自己实现了哪些 handler 名」必须能被问出来，
         // 否则派发侧无法区分「命中宏里的分派臂」与「走到 `_ =>` 兜底臂」，共享回调也就无从让位
         // 给宿主同名方法。名字表与上面的 `match_arms` 同源（同一批 `#[callback]` 方法），不会漂移。
         let handled_names: Vec<String> =
             callback_methods.iter().map(|(m, _)| m.to_string()).collect();
         let fallback = quote! {
             _ => {
-                // M23·G8-A：走到这里说明路由表里有这个 handler 名、视图侧却没有对应方法
+                // -A：走到这里说明路由表里有这个 handler 名、视图侧却没有对应方法
                 // （名字打错 / 方法漏标 `#[callback]`）。今天只有 debug 级一行，默认日志
                 // 看不见 = 用户点了没反应且日志一片空白，正是本项目最忌讳的静默形态。
                 // 本期先补 `HYGUI_PERF` 门控计数（不改默认行为）；G8-C 由宏生成 handler 名
@@ -1934,10 +1934,10 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
             
             fn set_field(&mut self, name: &str, value: &str) {
                 self.set_field_inner(name, value);
-                // M25·B4：widget→model 的回写同样登记脏字段（「谁改了模型」不该只算用户代码，
+                // widget→model 的回写同样登记脏字段（「谁改了模型」不该只算用户代码，
                 // 输入框回写也是）。去重后再 push——本方法会在每轮回写被调用，不去重则脏集只增
                 // 不减，B4 的节流会退化成永远全量。
-                // M42：回写**不**打开节流开关——`set_field` 按定义只服务标量属性双向绑定
+                // 回写**不**打开节流开关——`set_field` 按定义只服务标量属性双向绑定
                 // （`Vec<T>` 字段的 set 臂是空块），把它当成「业务声明改了集合」会让一个从未调过
                 // `mark_dirty` 的视图仅因用户敲了一次输入框就转入静默 Skip，正是本项要消除的形态。
                 if !self.dirty_fields.iter().any(|f| f == name) {
@@ -1945,11 +1945,11 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 }
             }
 
-            /// M42：宏生成的视图**默认不参与**脏集节流——`throttle_enabled` 恒 `false` ⇒ 返回 `None`
-            /// （三态里的「未知」⇒ 框架走全量回灌，与 M25·B4 之前逐字一致）。只有业务显式
+            /// 宏生成的视图**默认不参与**脏集节流——`throttle_enabled` 恒 `false` ⇒ 返回 `None`
+            /// （三态里的「未知」⇒ 框架走全量回灌，与  之前逐字一致）。只有业务显式
             /// `mark_dirty("<集合类绑定字段>")` 之后才转入 `Some(&self.dirty_fields)`。
             ///
-            /// 为什么必须由标脏动作打开、而不是像 M25·B4 那样无条件 `Some(..)`：`Some(&[])` 的语义
+            /// 为什么必须由标脏动作打开、而不是像  那样无条件 `Some(..)`：`Some(&[])` 的语义
             /// 是「本轮无字段变 ⇒ 整轮回灌跳过」，而绝大多数视图根本不调 `mark_dirty`（此前也没有
             /// 这个 API），无条件 `Some(..)` 等于把「忘标」的默认结局定成静默陈旧——正是 trait 文档
             /// 自陈「绝不能发生」的那条回归（本仓 9 个分页视图此前全中）。
@@ -1963,46 +1963,46 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 }
             }
 
-            /// M42：只清脏集、**不**回退 `throttle_enabled`——opt-in 一旦打开就粘住：本视图已按
+            /// 只清脏集、**不**回退 `throttle_enabled`——opt-in 一旦打开就粘住：本视图已按
             /// 「靠脏集说话」的口径写过代码，再自动退回全量会让它自己声明的节流语义时灵时不灵。
             fn clear_dirty(&mut self) {
                 self.dirty_fields.clear();
             }
 
-            /// M88·H44（advice §44）：指纹名单 = 本视图全部 `Vec<T>` 绑定字段（与 `mark_dirty`
+            /// 指纹名单 = 本视图全部 `Vec<T>` 绑定字段（与 `mark_dirty`
             /// 的集合名单同源），供框架裁决「是否存在指纹判不了的绑定字段」。
             fn collection_field_names(&self) -> &'static [&'static str] {
                 Self::__hyui_collection_names()
             }
 
-            /// M88·H44：赋值即自动标脏的比较半边——`(len, 首行键)` 指纹与上次提交快照的差集。
+            /// 赋值即自动标脏的比较半边——`(len, 首行键)` 指纹与上次提交快照的差集。
             /// 业务改完 `self.xxx_rows = 新切片` 后无需再手打 `mark_dirty`；框架收尾把本结果
             /// 并进脏集（并档规则见 `callback_pump::merge_collection_diff`，只增不减、永不产生跳过）。
             fn collection_diff(&self) -> Vec<String> {
                 self.__hyui_collection_diff()
             }
 
-            /// M88·H44：回灌确实做完后提交指纹快照（与 `clear_dirty` 同一调用点、同一口径）。
+            /// 回灌确实做完后提交指纹快照（与 `clear_dirty` 同一调用点、同一口径）。
             fn commit_collection_snapshot(&mut self) {
                 self.__hyui_commit_fp_snapshot();
             }
 
-            /// M89·H45（advice §43 建议 2）：`Vec<T>` 绑定字段的行数旁路——供
+            /// `Vec<T>` 绑定字段的行数旁路——供
             /// `rail-visible: {{rows}}` 这类数据驱动的显隐表达式回退取值。
             /// 属性/布局绑定通道不走这里（`get_field` 对 `Vec<T>` 仍恒 `None`）。
             fn collection_row_count(&self, name: &str) -> ::std::option::Option<usize> {
                 self.__hyui_collection_len(name)
             }
 
-            // M94·H58（advice §52 建议 1）：类型识别口**一律代生**，业务零代码——这正是
-            // advice 强调的那条（跨视图写模型只能靠 downcast，而手写 `as_any` 每个页面都得
+            // 类型识别口**一律代生**，业务零代码——这正是
+            // 跨视图写模型只能靠 downcast、而手写 `as_any` 每个页面都得
             // 抄一遍、漏抄就静默失效）。缺省实现返回 `None` 的语义见 trait 文档；宏视图
             // 必然是 `'static` 具体类型（要装进 `Box<dyn View>`），故 `Some(self)` 恒可写。
             fn as_any(&self) -> ::std::option::Option<&dyn ::std::any::Any> {
                 ::std::option::Option::Some(self)
             }
 
-            /// M94·H58：`as_any` 的可变版，跨视图改集合字段（`set_field` 到不了的地方）的落点。
+            /// `as_any` 的可变版，跨视图改集合字段（`set_field` 到不了的地方）的落点。
             fn as_any_mut(&mut self) -> ::std::option::Option<&mut dyn ::std::any::Any> {
                 ::std::option::Option::Some(self)
             }
@@ -2046,7 +2046,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 }
             }
 
-            // M15·B2 同源拖拽重排回写模型：把 Vec<T> 字段的 from 行移到 to 行。
+            // 同源拖拽重排回写模型：把 Vec<T> 字段的 from 行移到 to 行。
             fn reorder_field_items(&mut self, name: &str, from: usize, to: usize) -> bool {
                 match name {
                     #(#reorder_vec_arms)*
@@ -2080,7 +2080,7 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let expanded = quote! {
         #impl_block
 
-        // M23·G8-C：回调 handler 名常量（编译期配对，`Task::done` 等处可直接引用）。
+        // -C：回调 handler 名常量（编译期配对，`Task::done` 等处可直接引用）。
         impl #struct_name {
             #(#handler_consts)*
 
@@ -2092,19 +2092,19 @@ pub fn view_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
             #collection_diff_fn
 
-            /// M25·B4 **回灌节流**声明：改完集合类绑定字段（`data:` / `options` 的行 Vec）后调它，
+            ///  **回灌节流**声明：改完集合类绑定字段（`data:` / `options` 的行 Vec）后调它，
             /// 告诉框架「这个字段变了」，下一轮低频回调收尾就只回灌这些字段。
             ///
             /// ⚠ 它是**节流工具，不是响应式属性系统**：不调用只会退化为「这一轮按脏集回灌」
             /// （或让下一次全量路径补上），不会导致属性绑定（`{{}}`）失效——标量属性的最小重放
-            /// 由框架按字段快照自动判定（M25·B2），无需用户登记。反向也不成立：在这里多标
+            /// 由框架按字段快照自动判定，无需用户登记。反向也不成立：在这里多标
             /// 一个字段只会多回灌一条，不会算错值。
             ///
-            /// M42：标到集合类字段会把视图的 `throttle_enabled` 置真（此后每轮都按脏集回灌，
+            /// 标到集合类字段会把视图的 `throttle_enabled` 置真（此后每轮都按脏集回灌，
             /// 含空脏集 ⇒ 整轮跳过）；标到名单外的字段名只进脏集、不打开开关。
             /// 换言之「忘标」的代价从「静默陈旧」改成「多回灌一次」。
             ///
-            /// M88·H44 订正：本方法**不再是节流的唯一入口**——集合类绑定字段的改动会被框架按
+            ///  订正：本方法**不再是节流的唯一入口**——集合类绑定字段的改动会被框架按
             /// `(len, 首行键)` 指纹自动并入脏集（`__hyui_collection_diff`），赋值即自动标脏；
             /// 本方法因此退化为**可选**的强制节流 / 补漏手段（显式标脏恒取并集，且能打开
             /// `throttle_enabled` 使「无脏字段 ⇒ 整轮跳过」这一档成为可能）。

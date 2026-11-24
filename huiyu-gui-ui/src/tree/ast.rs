@@ -1,11 +1,11 @@
-//! M9·A1 `.ui` 无损具体语法树（CST）。
+//!  `.ui` 无损具体语法树（CST）。
 //!
 //! 与运行时**求值树**（[`crate::tree::tokenizer::Component`]）并存、互不影响：
 //! - 求值树丢弃位置/顺序/注释、属性存 `HashMap`，仅供渲染；
 //! - 本 CST 为**设计器**保真编辑之用，捕获每一词法 token 的「前导 trivia」（空白、换行、
 //!   `;` `,` 分隔符、`//`/`#` 注释）与「原文本体」，并记录字节区间，故
 //!   `parse → serialize` 对**任意输入字节级无损（diff-free）**——这是设计器「往返不劣化文件」
-//!   硬约束的地基（Roadmap M9·A1/C1）。
+//!   硬约束的地基（Roadmap）。
 //!
 //! # 无损不变式
 //! 源文件的每个字节，要么属于某 token 的前导 trivia、要么属于某 token 的原文本体，
@@ -385,7 +385,7 @@ impl UiDocument {
 
 impl UiNode {
     /// 以项目统一风格（4 空格缩进、每属性/子件一行、`key: value`）重新生成文本。
-    /// 用于编辑/新增节点后落盘（M9·C1）——不依赖原 trivia，故对新建节点同样适用；
+    /// 用于编辑/新增节点后落盘——不依赖原 trivia，故对新建节点同样适用；
     /// 与 [`UiNode::serialize`]（字节保真回放原文）互补：前者服务「无损往返」，本方法服务「规范化写回」。
     pub fn to_styled(&self, indent: usize) -> String {
         let pad = " ".repeat(indent);

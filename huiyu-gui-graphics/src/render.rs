@@ -79,11 +79,11 @@ pub trait Render: Send + Sync {
 
     /// 在像素缓冲中把指定逻辑矩形**擦为全透明**（预乘 RGBA 全 0），与
     /// [`clear_rect`](Self::clear_rect) 的区别是不铺底色而是写 alpha=0，使下层（如
-    /// 先合成的 3D）能穿透显示。供 Scene3D `z-order=below` 在 2D 层打洞（M8·F2）。
+    /// 先合成的 3D）能穿透显示。供 Scene3D `z-order=below` 在 2D 层打洞。
     /// 默认 no-op：不支持透明打洞的渲染器保持既有行为（below 退化为被 2D 遮盖）。
     fn punch_transparent(&mut self, _x: i32, _y: i32, _width: u32, _height: u32) {}
 
-    /// 本渲染器归属的**窗口标识**（M8·F5 多窗口健壮性）。
+    /// 本渲染器归属的**窗口标识**（多窗口健壮性）。
     ///
     /// 3D 视口在 `Scene3D.render()`（2D 光栅化阶段，持本渲染器）注册进全局收集器，
     /// 又在 `WgpuSurface.present()`（持**同一**渲染器）drain 合成。以渲染器自带的
@@ -203,7 +203,7 @@ pub trait Render: Send + Sync {
     /// 默认实现退化为「借一块临时 RGBA 缓冲调 `render_to_buffer_rgba` 再回调」：语义等价、
     /// 只是没有省下那次拷贝；内部持有 RGBA 像素图的渲染器（tiny-skia）应覆写它。
     fn present_rgba(&mut self, sink: &mut dyn FnMut(&[u8], u32, u32, Option<Vec<DamageRect>>)) {
-        // M12·W4：默认实现每帧分配一块全幅 RGBA（1080p 约 8MB）再走整幅拷贝。
+        // 默认实现每帧分配一块全幅 RGBA（1080p 约 8MB）再走整幅拷贝。
         // 保留它以兼容第三方渲染器，但首次命中时告警一次——新增实现若未覆写，Web 呈现
         // 路径会静默吃到这笔开销（无提示、无断言）。不在 trait 里挂内部状态（会破对象安全），
         // 用函数内静态量即可。
@@ -261,7 +261,7 @@ pub trait Render: Send + Sync {
         None
     }
 
-    // ===== M29·G6 组件级透明度（DSL 通用属性 `opacity`）=====
+    // =====  组件级透明度（DSL 通用属性 `opacity`）=====
     //
     // 为什么挂在 Render 而不是 Widget：全仓 73 处 `impl Widget` + 356 处 `Self { }` 构造字面量，
     // 「逐组件加 alpha 字段并覆写一对访问器」的成本与回归面高到不可行；更硬的一条是**脏渲染路径**
@@ -317,7 +317,7 @@ pub trait Render: Send + Sync {
         1.0
     }
 
-    /// 是否支持「呈现缓冲尺寸 ≠ 渲染尺寸」的低分辨路上采样（M19·T2 `render_scale`）。
+    /// 是否支持「呈现缓冲尺寸 ≠ 渲染尺寸」的低分辨路上采样（`render_scale`）。
     ///
     /// 返回 true 的后端会在 [`render_to_buffer`](Self::render_to_buffer) 时把内部
     /// pixmap 按 [`set_output_size`](Self::set_output_size) 指定的尺寸**最近邻上采样**铺满
@@ -372,7 +372,7 @@ pub trait Render: Send + Sync {
     }
 }
 
-/// M29·G6：渲染层透明度栈（三家后端共用的唯一实现）。
+/// 渲染层透明度栈（三家后端共用的唯一实现）。
 ///
 /// 与 clip 栈的差别：clip 需要几何求交、各后端持有形态各异；alpha 只做「压入/读栈顶/相乘」，
 /// 故统一收在这个小结构里——后端持有一个字段、三个方法各一行转发即可，避免三份实现各自漂移
@@ -722,7 +722,7 @@ mod page_adapt_tests {
     }
 }
 
-/// M29·G6：渲染层透明度栈的常驻金标。
+/// 渲染层透明度栈的常驻金标。
 ///
 /// 三条后端各持有一个 [`AlphaStack`] 字段并三行转发，**语义只在这里定义一次**。
 /// 这几条钉住的是最容易各自漂移的三点：嵌套乘算的基准、255 的恒等短路、以及

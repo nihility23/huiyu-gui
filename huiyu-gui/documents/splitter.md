@@ -131,7 +131,7 @@ Splitter {
 }
 ```
 
-### 面板折叠（M16·③：`collapsible` 在每条上给出收起/恢复按钮）
+### 面板折叠（：`collapsible` 在每条上给出收起/恢复按钮）
 
 ```qml
 Splitter {
@@ -166,7 +166,7 @@ Splitter {
 | max-ratio | 右/下侧最大比例（左/上侧上限） | number | — | 0.9 |
 | background-color | 面板底色覆写；未设时走主题 `surface_color` | color/gradient | — | 主题派生 |
 | bar-color | 分隔条色覆写；未设时走主题 `border_color` | color | — | 主题派生 |
-| collapsible | 是否在每条分隔条上提供面板折叠按钮（M16·③） | bool | true / false | false |
+| collapsible | 是否在每条分隔条上提供面板折叠按钮 | bool | true / false | false |
 
 > `direction`/`ratio`/`bar-thickness`/`min-ratio`/`max-ratio`/`background-color`/`bar-color`/`collapsible` 均支持 `{{field}}` 数据绑定，
 > View 侧可程序化回写（如复位比例、切换主题色）。`ratio` 绑定写入会自动夹取到 `[min-ratio, max-ratio]`；
@@ -216,10 +216,10 @@ Splitter {
 - **容器化（S1）**：子件由 Splitter 内部持有，**不进主控件注册表**（同 Dialog/ScrollView 范式）——其 `{{}}` 绑定、`@event` 回调、List/Tree/Table 数据注入、软键盘/IME 路由均经容器穿透下钻；子件 hover 高亮暂不转发（同 Dialog）。
 - **多面板与多条（S2）**：一个 Splitter 可含 N 个面板、N−1 条分隔条（N≥2）。声明 N 个 `SplitterPanel`，或隐式令每个直接子件各占一面板。每条独立拖拽、受相邻条不交叉约束；逐面板 `min-width`（水平）/`min-height`（垂直）设 px 硬下限；**双击**任一分隔条复位其默认比例。
 - **重建不丢态**：窗口 resize 整树重建时，**全部**分隔条比例（边界向量）会在重建前快照、重建后回注；快照**递归覆盖嵌套层**（内层 Splitter 有自己的 id 与序）以及 ScrollView / Tab 内的 Splitter。面板子件（含嵌套孙件）中的 ScrollView / List / Tree / Table 的**滚动位置**与 Tree 展开/选中态同样纳入快照——它们不在主注册表里，但采集与回注都会逐层下钻。子件的绑定字段值经模型重放恢复（未绑定字段的路径输入等运行态不保留，同 Dialog）。**例外**：快照只存比例、**不存折叠态**（见下条）。
-- **光标形状（M16·②）**：悬停分隔条时窗口光标按主轴表态——水平布局（竖条）为 `col-resize`、垂直布局（横条）为 `row-resize`，拖拽中持续保持，离开后自动回 `default`；悬停折叠按钮时为 `pointer`。该形状由组件自述（`Widget::cursor_shape`）、注册表汇总去重后交窗口应用，**容器会下钻子件**：Splitter 嵌套、Tab 页内、ScrollView 内容区的条都能由宿主正确表态。指针离开宿主矩形时子件悬停态会**就地归零**，不会停在提亮态或误报光标。
+- **光标形状**：悬停分隔条时窗口光标按主轴表态——水平布局（竖条）为 `col-resize`、垂直布局（横条）为 `row-resize`，拖拽中持续保持，离开后自动回 `default`；悬停折叠按钮时为 `pointer`。该形状由组件自述（`Widget::cursor_shape`）、注册表汇总去重后交窗口应用，**容器会下钻子件**：Splitter 嵌套、Tab 页内、ScrollView 内容区的条都能由宿主正确表态。指针离开宿主矩形时子件悬停态会**就地归零**，不会停在提亮态或误报光标。
 - 悬停时分隔条变亮、拖拽时呈主题色，分隔条中部有三个指示点。
-- **折叠态的重建边界（M16·③）**：`collapsible` 的折叠侧与「折叠前快照」只存在于运行实例，**不进重建快照**（快照只存边界比例）。因此视图重建（如窗口 resize 触发的整树重建）后：几何仍停在折叠位，但箭头方向与「点一下恢复到折叠前」的能力会丢失——此时点按钮会按默认边界回落（或重新收起），而不是原路展开。需跨重建保留折叠态请用 `ratio`/`collapsible` 的数据绑定由 View 侧字段驱动。
-- **嵌套/内嵌的已知边界**：面板内再嵌 Splitter 已完整支持（重排级联、各层各拖各复位、内层 `@input`·`@change` 以内层 id 冒泡、内层折叠按钮同样以内层 id 上抛 `@change`、悬停下钻与光标表态、比例与面板子件滚动态纳入重建快照）。`Tab` 页内与 `ScrollView` 内容区的 Splitter 也已补齐事件冒泡（M16·①）：拖动实时 `@input`、抬起定值 `@change`、折叠即时 `@change` 均按该 Splitter 的 component id 上抛。
+- **折叠态的重建边界**：`collapsible` 的折叠侧与「折叠前快照」只存在于运行实例，**不进重建快照**（快照只存边界比例）。因此视图重建（如窗口 resize 触发的整树重建）后：几何仍停在折叠位，但箭头方向与「点一下恢复到折叠前」的能力会丢失——此时点按钮会按默认边界回落（或重新收起），而不是原路展开。需跨重建保留折叠态请用 `ratio`/`collapsible` 的数据绑定由 View 侧字段驱动。
+- **嵌套/内嵌的已知边界**：面板内再嵌 Splitter 已完整支持（重排级联、各层各拖各复位、内层 `@input`·`@change` 以内层 id 冒泡、内层折叠按钮同样以内层 id 上抛 `@change`、悬停下钻与光标表态、比例与面板子件滚动态纳入重建快照）。`Tab` 页内与 `ScrollView` 内容区的 Splitter 也已补齐事件冒泡：拖动实时 `@input`、抬起定值 `@change`、折叠即时 `@change` 均按该 Splitter 的 component id 上抛。
 - **样式主题化（S5）**：面板底色与分隔条色不再硬编码——未显式设置时分别走主题 `surface_color` / `border_color` 派生（悬停/指示点由条色朝白混色派生，拖拽态呈 `primary_color`）；可用 `background-color` / `bar-color` 覆写，`background-color` 支持渐变。
 - 有效比例被夹在 `[min_ratio, max_ratio]` 区间内（仅对二面板首条生效），且始终保证 `min_ratio ≤ max_ratio`；多面板时逐条受相邻条与面板 `min-width`/`min-height` 约束。**折叠不走这条约束**：收起只受该面板自己的 px 下限拦阻。
 :::

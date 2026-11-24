@@ -1,15 +1,15 @@
-//! advice §59 / §62 框架侧验收页（五处同步的 ⑤，可目视对照）
+//!  框架侧验收页（五处同步的 ⑤，可目视对照）
 //!
-//! 这一页的用途是**验收**而不是「再讲一遍语法」：把 §59 与 §62 新增的每个属性 / 方法都接到屏幕上，
+//! 这一页的用途是**验收**而不是「再讲一遍语法」：把  与  新增的每个属性 / 方法都接到屏幕上，
 //! 肉眼看到行为、状态行看到读数。分两段：
 //!
-//! - **§59（Tree 搜索接入面）**
+//! - **（Tree 搜索接入面）**
 //!   - ① `filter-text: {{tree_kw}}`：关键词走属性绑定（与 List 同名，非空即自动开 `searchable`）；
 //!   - ② `search-match-key: false`：左树 key 不参与匹配，右树留默认（存量口径）做对照；
 //!   - ③ `visible_row_count()`：状态行直接报可见行数，业务不必自己重抄一份匹配判据；
 //!   - ④ `event.view_id`：回调里用 `with_tree_by_id_in_view(view_id, …)` 精确寻址（兜底才退回全局）；
 //!   - ⑤ Input 的 × 只派发 `@clear`、不发 `@input` ⇒ 页面把 `@clear` 也接到同一回调。
-//! - **§62（Table 单元格 / 浮层多行）**
+//! - **（Table 单元格 / 浮层多行）**
 //!   - ①②③ 三张同数据表：不写 / `max-lines: 3` / `max-lines: 2`，外加运行期改 `max-lines`、`elide` 的按钮；
 //!   - ④⑤⑥⑦ 被截断的格悬停即出浮层（浮层几何按内容算、按行排、落不下就翻到格上并钳进可视区）。
 //!
@@ -25,7 +25,7 @@ use huiyu_gui::core::component::widget::widget_trait::Widget;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::huiyu_gui_macros::view;
 
-/// §59 验收树节点：`#[key] id` 就是参与匹配的那把 key，`name` 是 `display_value`。
+///  验收树节点：`#[key] id` 就是参与匹配的那把 key，`name` 是 `display_value`。
 /// 敲纯数字关键词时，「key 参与 / 不参与」两档的差异就落在这一页上。
 #[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct VerifyTreeNode {
@@ -35,7 +35,7 @@ pub struct VerifyTreeNode {
     pub children: Vec<VerifyTreeNode>,
 }
 
-/// §62 验收表格行：`note` 里带硬换行（`\n`），`detail` 是超长单行（悬停浮层全显）。
+///  验收表格行：`note` 里带硬换行（`\n`），`detail` 是超长单行（悬停浮层全显）。
 #[derive(Clone, Debug, Default, huiyu_gui::huiyu_gui_macros::FieldAccessor)]
 pub struct VerifyCellRow {
     pub name: String,
@@ -47,7 +47,7 @@ pub struct VerifyCellRow {
 const TREE_KEY_OFF: &str = "v59_tree_off";
 /// 右树：默认口径（key 参与）。
 const TREE_KEY_ON: &str = "v59_tree_on";
-/// §62 运行期改 `max-lines` / `elide` 的目标表（DSL 初始 `max-lines: 2`）。
+///  运行期改 `max-lines` / `elide` 的目标表（DSL 初始 `max-lines: 2`）。
 const TABLE_RUNTIME: &str = "v62_table_runtime";
 
 /// 两棵树共用的种子数据：名字里有「张」，key 里有「9」——两条判据各自能单独命中。
@@ -97,7 +97,7 @@ fn kw_label(kw: &str) -> String {
 
 /// 读一棵 Tree 的过滤读数：`(是否命中, 可见行数, 关键词, key 是否参与匹配)`。
 ///
-/// `view_id` 有值时走 `with_tree_by_id_in_view`（advice §59 ④ 的精确寻址），`None`（单测/手工造事件）
+/// `view_id` 有值时走 `with_tree_by_id_in_view`（精确寻址），`None`（单测/手工造事件）
 /// 才退回「遍历所有视图、首中即返」的旧入口。
 fn read_tree(view_id: Option<u64>, id: &str) -> (bool, usize, String, bool) {
     let mut rows = 0usize;
@@ -118,7 +118,7 @@ fn read_tree(view_id: Option<u64>, id: &str) -> (bool, usize, String, bool) {
     (hit, rows, kw, match_key)
 }
 
-/// 给一棵 Tree 下关键词（命令式入口，§59 ① 的第二条通道）。
+/// 给一棵 Tree 下关键词（命令式入口， ① 的第二条通道）。
 fn set_tree_keyword(view_id: Option<u64>, id: &str, kw: &str) -> bool {
     match view_id {
         Some(vid) => global_api::with_tree_by_id_in_view(vid, id, |t: &mut Tree| t.set_search_keyword(kw)),
@@ -149,7 +149,7 @@ fn read_table(view_id: Option<u64>, id: &str) -> (bool, usize, f32, String) {
 /// 验收页视图模型：字段名与 `.ui` 里的 `{{}}` 一一对应。
 #[view("ui/ac/verify_59_62.ui")]
 pub struct VerifyDemo {
-    /// `filter-text: {{tree_kw}}` 的绑定源（§59 ① 的属性通道）
+    /// `filter-text: {{tree_kw}}` 的绑定源（① 的属性通道）
     pub tree_kw: String,
     /// 两棵树共用的绑定数据
     pub tree_data: Vec<VerifyTreeNode>,
@@ -207,7 +207,7 @@ impl VerifyDemo {
         self.apply_keyword(&kw, event.view_id);
     }
 
-    /// 搜索框 `@clear`：点 × **只**派发 `@clear`、不发 `@input`（§59 ⑤ 的坑），
+    /// 搜索框 `@clear`：点 × **只**派发 `@clear`、不发 `@input`（⑤ 的坑），
     /// 所以这里必须与 `@input` 接到同一动作，否则树会停在过滤态。
     #[callback]
     async fn on_kw_clear(&mut self, event: &Event) {
@@ -220,7 +220,7 @@ impl VerifyDemo {
         self.apply_keyword("张", event.view_id);
     }
 
-    /// 快捷关键词：纯数字（左树 0 行、右树命中 id=91 —— §59 ② 的现场）。
+    /// 快捷关键词：纯数字（左树 0 行、右树命中 id=91 ——  ② 的现场）。
     #[callback]
     async fn on_kw_nine(&mut self, event: &Event) {
         self.apply_keyword("9", event.view_id);
@@ -263,7 +263,7 @@ impl VerifyDemo {
         self.refresh_table_status(event.view_id, &format!("set_attr(max-lines, 2) → {}", if hit { "命中" } else { "未命中" }));
     }
 
-    /// `set_attr("elide", "start")`：省略号方向换成头部（§62 的 `elide` 运行期臂）。
+    /// `set_attr("elide""start")`：省略号方向换成头部（ `elide` 运行期臂）。
     #[callback]
     async fn on_tbl_elide_start(&mut self, event: &Event) {
         let hit = self.set_table_attr(event.view_id, "elide", "start");
@@ -379,7 +379,7 @@ mod tests {
         // 根为 VLayout（原地进入/返回），不是独立窗口。
         assert!(!global_api::check_ui_is_window_root("ui/ac/verify_59_62"), "根应为 VLayout");
 
-        // §59：绑定关键词 + 判据开关（两档对照）+ 读数回调 + 首页回调。
+        // 绑定关键词 + 判据开关（两档对照）+ 读数回调 + 首页回调。
         assert!(ui.contains("filter-text: {{tree_kw}}"), "缺少 filter-text 绑定");
         assert!(ui.contains("search-match-key: false"), "缺少 search-match-key 开关");
         assert!(ui.contains("id: \"v59_tree_off\"") && ui.contains("id: \"v59_tree_on\""), "缺少两棵对照树");
@@ -387,7 +387,7 @@ mod tests {
             assert!(ui.contains(cb), "缺少回调 {cb}");
         }
 
-        // §62：三档 max-lines（未声明 / 3 / 2）+ 运行期改 max-lines 与 elide。
+        // 三档 max-lines（未声明 / 3 / 2）+ 运行期改 max-lines 与 elide。
         assert!(ui.contains("max-lines: 3") && ui.contains("max-lines: 2"), "缺少 max-lines 声明");
         for cb in ["on_tbl_lines_0", "on_tbl_lines_3", "on_tbl_attr_two", "on_tbl_elide_start", "on_read_table"] {
             assert!(ui.contains(cb), "缺少回调 {cb}");
@@ -419,7 +419,7 @@ mod tests {
         assert_eq!(walk(&t, "张", false), 0, "key 是数字，不该命中「张」");
     }
 
-    /// 三行备注都至少两段（含硬换行），否则 §62 的多行演示就退化成单行了。
+    /// 三行备注都至少两段（含硬换行），否则  的多行演示就退化成单行了。
     #[test]
     fn seed_cells_are_multiline() {
         let rows = seed_cells();
@@ -466,7 +466,7 @@ mod tests {
     }
 
     /// 端到端：页面 DSL 喂真实管线（parse_layout → locate → create_widget），
-    /// 逐个钉住 §59 与 §62 的新属性真的落到了字段上，而不是只写在 `.ui` 里没人读。
+    /// 逐个钉住  与  的新属性真的落到了字段上，而不是只写在 `.ui` 里没人读。
     ///
     /// `filter-text: {{tree_kw}}` 与 `data: {{tree_data}}` 是插值，建控件时刻还是空值
     /// （运行期由绑定回填）——所以这里补一步 `set_attr("filter-text", …)`，与
@@ -521,13 +521,13 @@ mod tests {
         let off = off.expect("缺少左树");
         let on = on.expect("缺少右树");
 
-        // §59 ②：静态开关按声明落到字段；filter-text 是插值 ⇒ 建件时还没有关键词、searchable 仍 false。
+        // ②：静态开关按声明落到字段；filter-text 是插值 ⇒ 建件时还没有关键词、searchable 仍 false。
         assert!(!off.1, "左树应声明 search-match-key: false");
         assert!(on.1, "右树应保持默认（key 参与匹配）");
         assert!(!off.2 && !on.2, "空关键词不应提前打开 searchable");
         assert!(off.3 && on.3, "两棵树都应 default-expand-all");
 
-        // §62：三张表的 max-lines 三档 + 行高只向上抬。
+        // 三张表的 max-lines 三档 + 行高只向上抬。
         let mut tables = Vec::new();
         collect(&comps, &layouts, "Table", &mut tables);
         assert_eq!(tables.len(), 3, "页面应有三张对照表");
@@ -614,7 +614,7 @@ mod tests {
             assert_eq!(t.visible_row_count(), 7);
         }
 
-        // §59 ①：关键词走 set_attr("filter-text")——与绑定回填同一条通道；
+        // ①：关键词走 set_attr("filter-text")——与绑定回填同一条通道；
         // 关键词非空 ⇒ searchable 自动打开（不写 searchable 也不出现「打字不动」）。
         let apply = |ptr: &std::sync::Arc<std::sync::Mutex<Box<dyn Widget>>>, kw: &str| {
             let mut g = ptr.lock().unwrap();
@@ -623,7 +623,7 @@ mod tests {
             (t.visible_row_count(), t.searchable)
         };
 
-        // §59 ②：纯数字「9」——左树（key 不参与）0 行，右树命中 id=91，加祖先共 2 行。
+        // ②：纯数字「9」——左树（key 不参与）0 行，右树命中 id=91，加祖先共 2 行。
         let (off_rows, off_searchable) = apply(&off_ptr, "9");
         let (on_rows, on_searchable) = apply(&on_ptr, "9");
         assert!(off_searchable && on_searchable, "关键词非空应自动打开 searchable");
@@ -638,7 +638,7 @@ mod tests {
         assert_eq!(apply(&off_ptr, "").0, 7);
         assert_eq!(apply(&on_ptr, "").0, 7);
 
-        // §62：运行期 set_max_lines / set_attr 落到同一张表上。
+        // 运行期 set_max_lines / set_attr 落到同一张表上。
         let mut tables = Vec::new();
         collect(&comps, &layouts, "Table", &mut tables);
         let target = tables

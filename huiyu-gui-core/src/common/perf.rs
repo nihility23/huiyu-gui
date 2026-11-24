@@ -12,7 +12,7 @@
 //!
 //! 约定节点命名（第一段动作、第二段细分场景，小写点分）：
 //! `render.full` / `render.incr`（脏渲染两分支）、`render.skip`（本帧让路，extra 带原因）、
-//! `window.draw`（全量重建帧）、`callback`（DSL 事件回调链，extra 按 M25·A0 分四栏
+//! `window.draw`（全量重建帧）、`callback`（DSL 事件回调链，extra 按  分四栏
 //! `cb=/attr=/layout=/sync=`，并带 `replay_calls=/replay_skipped=` 两个下发计数）、
 //! `callback.slow`（慢回调护栏，
 //! `warn` 级、不受本门控，判据见 [`callback_slow`]）、`pump.lag`（UI 泵单轮：本轮处理耗时 + 上一轮
@@ -47,7 +47,7 @@
 //! `scope=proc` 表示该平台（Apple 系）只能取**进程级** CPU 时间，多线程背景下只是近似值；
 //! `scope=none` 表示该 target 拿不到 CPU 时间（wasm32），此时只能按墙钟判断并注明不可测。
 //!
-//! ## 慢回调从「读数」补成「处置」（M23·G8-A）
+//! ## 慢回调从「读数」补成「处置」（-A）
 //!
 //! 只报一次 `callback.slow` 是不够的：它说了「慢」，没说「反复慢」，也没给出出路。故
 //! [`callback_slow`] 在既有判据之上分三档，判据一律沿用**让出次数**而非 `cpu%`——mac 的
@@ -61,7 +61,7 @@
 //!   （`HYGUI_CALLBACK_GATE`）执行处置。丢弃动作落在回调**入口**的 [`check_admission`]——
 //!   跑完再判断，成本已经付掉了。
 //!
-//! ## 把 L1 变成 CI 硬门槛（M72·G5）
+//! ## 把 L1 变成 CI 硬门槛
 //!
 //! `HYGUI_CALLBACK_GATE=fail` 是**第一个单次即判死**的档：任意一条 [`callback_slow`]
 //! 命中（含豁免以外的全部路径）即落 `callback.gate.violation` 并以 [`GATE_FAIL_EXIT_CODE`]
@@ -150,10 +150,10 @@ pub fn slow_callback_us() -> u128 {
     })
 }
 
-// ==================== 回调停摆阈值（M71·H31） ====================
+// ==================== 回调停摆阈值 ====================
 
 /// 回调停摆阈值的默认值（毫秒）：某视图的回调任务在**同一个阶段**停留超过它，且期间还在
-/// 往队列里提交事件，就是「点了没反应」那种死法（advice §34 现场）。
+/// 往队列里提交事件，就是「点了没反应」那种死法（ 现场）。
 ///
 /// 为什么不取 1s：合法回调确实可以跑得久（首次拉大表、等一个后台任务），但那些在
 /// `callback.slow` / `task.*` 里已有各自读数；本阈值只负责「**完全不动**」这一族，
@@ -184,7 +184,7 @@ pub fn stall_callback_us() -> u128 {
     stall_callback_ms().saturating_mul(1_000)
 }
 
-// ==================== 回调入口抓栈开关（advice §37 P1） ====================
+// ==================== 回调入口抓栈开关 ====================
 
 /// `HYGUI_CB_TRACE=1`：回调任务**每轮进入**时抓一次 `Backtrace`，停摆 dump 里附上
 /// 「卡住那一轮的入口栈」。
@@ -206,7 +206,7 @@ pub fn cb_trace() -> bool {
     })
 }
 
-// ==================== 回灌节流回退开关（M25·B4） ====================
+// ==================== 回灌节流回退开关 ====================
 
 /// `HYGUI_SYNC_STRICT=1`：低频事件的收尾**一律全量回灌**，忽略视图侧脏字段集。
 ///
@@ -370,11 +370,11 @@ pub const fn cpu_scope() -> &'static str {
     "none"
 }
 
-// ==================== 门关零开销的门控秒表（M25·A0） ====================
+// ==================== 门关零开销的门控秒表 ====================
 
 /// 门控秒表起点：门关返回 `None`，**连时钟读数都不触碰**。
 ///
-/// M25·A0 的「门关零开销」要求「不进门的分支不取样」：收尾三段（属性绑定 / 布局绑定 /
+///  的「门关零开销」要求「不进门的分支不取样」：收尾三段（属性绑定 / 布局绑定 /
 /// 数据回灌）每轮回调都要跑，默认构建里绝不允许为了「以后可能要量」而常驻时钟读。
 /// 与 [`cpu_start`] 同构（那是对 CPU 采样做同样的门控）。
 #[inline]
@@ -532,7 +532,7 @@ pub fn callback_slow(handler: &str, view_id: u64, wall_us: u128, yields: usize, 
             handler, view_id, cpu_extra, advice, count, window_us
         ),
     );
-    // M72·G5：CI 硬门槛。排在 warn 之后，使「被点名的回调」与「门禁判死」两行同源可见；
+    // CI 硬门槛。排在 warn 之后，使「被点名的回调」与「门禁判死」两行同源可见；
     // 豁免时也必须留一行，否则「门禁开着」与「门禁被静音」在日志里长得完全一样。
     if let Some(reason) = enforce_fail_gate(handler, view_id, wall_us) {
         warn_mark(
@@ -577,7 +577,7 @@ pub fn is_stall_scale(wall_us: u128) -> bool {
     wall_us >= stall_callback_us()
 }
 
-// ==================== CI 硬门槛（M72·G5） ====================
+// ==================== CI 硬门槛 ====================
 
 /// `fail` 档命中时的进程退出码。
 ///
@@ -749,7 +749,7 @@ fn fail_gate_exit() -> Option<&'static str> {
     None
 }
 
-// ==================== 慢回调处置分级（M23·G8-A）====================
+// ==================== 慢回调处置分级（-A）====================
 
 /// 违规计数窗口（us）：同一 `(handler, view)` 的阻塞型慢回调在这个窗口内**累计**计数。
 ///
@@ -990,7 +990,7 @@ fn enforce_gate(handler: &str, view_id: u64, count: u32) {
         // panic 档：把「反复在 UI 线程整段执行高频重活」在 dev 构建里钉成硬失败。
         CallbackGate::Panic => debug_assert!(
             false,
-            "M23·G8 门禁（HYGUI_CALLBACK_GATE=panic）：handler={handler} view={view_id:?} 在 5s 窗口内阻塞型慢回调 {count} 次；高频事件在 UI 线程整段执行会逐帧吃掉节拍，改用两段式后台形态（见 perf::callback_slow 的 advice）"
+            "门禁（HYGUI_CALLBACK_GATE=panic）：handler={handler} view={view_id:?} 在 5s 窗口内阻塞型慢回调 {count} 次；高频事件在 UI 线程整段执行会逐帧吃掉节拍，改用两段式后台形态（见 perf::callback_slow 的 advice）"
         ),
         // fail 档：不等累计计数，首条 callback.slow 就已在 [`enforce_fail_gate`] 里退出进程；
         // 能走到这里只可能是 wasm（无进程可杀），此时错误收据已由 L1/L2/L3 各自出过。
@@ -1097,7 +1097,7 @@ pub fn render_skip(reason: &str, view_id: u64) {
 /// 插在这一处即等价于「泵首帧登记」，无需再改四个 backend 各自的 `loop`。
 pub fn pump_round(msg: &'static str) -> PumpRound {
     register_ui_thread();
-    // M72·G5：预热窗的原点钉在**泵起点**（见 [`gate_epoch`]）；否则第一条慢回调出现得
+    // 预热窗的原点钉在**泵起点**（见 [`gate_epoch`]）；否则第一条慢回调出现得
     // 越晚，预热窗就开得越晚。
     let _ = gate_epoch();
     // wasm 上 `enabled()` 恒假、且时间源要跨 JS 边界：整体不取样，Drop 首行即返回。

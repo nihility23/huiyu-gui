@@ -1,4 +1,4 @@
-//! glTF 2.0 模型加载（feature "3d" 门控，M8·A2）。
+//! glTF 2.0 模型加载（feature "3d" 门控）。
 //!
 //! 经 [`huiyu_gui_common::asset::AssetProvider`] 读取字节（桌面直读文件、Web/Android
 //! 走内嵌资源），用 `gltf` crate 解析内嵌缓冲/base64 的 .glb/.gltf，把**第一个 mesh 的

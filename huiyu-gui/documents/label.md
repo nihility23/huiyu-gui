@@ -153,7 +153,7 @@ Label { text: {{title}} }
 框架对单组件重绘走**增量路径**（不清屏，直接把脏组件叠画到上一帧像素上）。若 Label 的背景解析成**透明**（显式写 `transparent` / alpha=0），在高频增量帧（如相邻 Canvas 拖拽）里重复叠画会因抗锯齿边缘逐帧累积而产⽣**文字残影/叠印**。因此位于动态区域附近的 Label 应显式设 `background-color`（与父容器同色即可，如 `#ffffff`），使其每帧用整块背景自擦除。文本真正变化时框架会自动走全量渲染，无需担⼼。
 :::
 
-## 默认底色与继承链（M95·H61，advice §54）
+## 默认底色与继承链
 
 未写 `background-color` 的 Label **并不是透明**，它总是铺一块实色底，按三级兜底取值：
 
@@ -165,7 +165,7 @@ Label { text: {{title}} }
 
 - 主递归（`Window` / `VLayout` / `HLayout` / `Box` 等常规层级），无底 `Window` 以 `theme.background_color` 兜底播种；
 - `ScrollView` 内层模板、`Tab` 页模板；
-- 三条**浮层宿主**内容链：`Dialog` / `Drawer` / `FloatLayout`（M95·H61 补上）。这三类面板本体的默认底色是
+- 三条**浮层宿主**内容链：`Dialog` / `Drawer` / `FloatLayout`（现已补齐）。这三类面板本体的默认底色是
   `theme.dialog_bg_color`（浅色 245，比页面深一档），而 Label 自身的兜底是 `surface_color`（浅色 255）——
   两侧一旦不通气，屏幕上就是「灰底弹窗里每条 Label 压一条白底横条」；现在宿主未声明底色时子件按
   `dialog_bg_color` 播种，声明了就取声明值，**业务无需再逐个写 `background-color: #ffffff`**；
@@ -190,7 +190,7 @@ Label { text: {{title}} }
 | `set_h_align` / `set_v_align` | 运行期改对齐（`HAlign`/`VAlign`） |
 | `set_widget_attr(id, "line-height", ..)` / `set_line_height` | 运行期改多行行高（`{{}}` 绑定同样支持 `line-height`/`line_height`） |
 
-## 键盘 / 无障碍（M33）
+## 键盘 / 无障碍
 
 - **无障碍**：`Label` 默认 `role=text`，`name` 回退 `text` 属性；可写 `accessible-name`/`accessible-role` 覆盖。
   纯装饰的标签可写 `accessible-hidden: true` 使其整节点退出无障碍树。`Label` 无键盘语义、不在可聚焦白名单。

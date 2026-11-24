@@ -21,7 +21,7 @@ static RENDER_SCALE_WARNED: AtomicBool = AtomicBool::new(false);
 /// 同一句写错的 DSL 只刷一条 warn，不因多窗口 / 多轮建窗反复刷屏）。
 static CLEAR_COLOR_WARNED: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
 
-/// 把 `Window { background-color }` 的声明解析成渲染器铺底色（M55·H15）。
+/// 把 `Window { background-color }` 的声明解析成渲染器铺底色。
 ///
 /// - 空串 = 未声明 → `None`（回落主题底色，旧行为逐位不变）；
 /// - 可识别的纯色（`#rrggbb` / `#rrggbbaa` / 色名，含 `transparent`）→ 按其 `(r, g, b, a)` 铺底；
@@ -44,7 +44,7 @@ fn parse_window_clear_color(raw: &str) -> Option<(u8, u8, u8, u8)> {
     None
 }
 
-/// 取某内容视图 DSL 的 `Window` 根所声明的铺屏底色**原文**（M55·H15 补口，advice §21）。
+/// 取某内容视图 DSL 的 `Window` 根所声明的铺屏底色**原文**（补口）。
 ///
 /// 存在理由：`clear_color` 过去只在建窗那一刻由**启动视图**的 `Window` 烘焙一次，而
 /// `navigate_to_view_in_place` 复用同一个 OS 窗口换内容页 ⇒ 登录页（蓝底）原地切到主页后，
@@ -62,7 +62,7 @@ pub fn in_place_window_background(components: &[Component]) -> Option<String> {
     Some(WindowConfig::from_component(root).background_color)
 }
 
-/// 取某视图 DSL 根 `Window` 声明的**跨窗模态**意图（M67·H27，advice §31）。
+/// 取某视图 DSL 根 `Window` 声明的**跨窗模态**意图。
 ///
 /// 返回 `(modal, owner)`：
 /// - `modal` = 是否写了 `modal: true`（只认 `AttrValue::Bool(true)`，与 Dialog 工厂臂同口径）；
@@ -100,7 +100,7 @@ pub fn register_main_thread() {
 
 /// 当前线程是否 winit 主线程（未登记视为是，安全回退到既有实时行为）。
 ///
-/// 存在理由（M19·mac 渲染线程死锁，实机 `sample` 坐实）：macOS 上 winit 的 `inner_size()` /
+/// 存在理由（渲染线程死锁，实机 `sample` 坐实）：macOS 上 winit 的 `inner_size()` /
 /// `scale_factor()` 会 `dispatch_sync` 回主线程执行；而 UI 渲染线程在**持有窗口 Mutex**时调用它们
 /// （`RenderRequest`→`get_size`/`resize_surface`），主线程此刻正卡在 `window_event` 里等同一把窗口
 /// 锁 → 主线程等锁、UI 线程等主线程执行 dispatch → ABBA 死锁，窗口冻死（表现为「进程活着却不出窗」，
@@ -161,7 +161,7 @@ impl PresentSurface for SoftbufferSurface {
 
     fn present(&mut self, render: &mut dyn Render) {
         use std::num::NonZeroU32;
-        // M19·T0 分相计时（upload 侧）：buffer_mut（取回后备缓冲，mac 上含 softbuffer
+        // 分相计时（upload 侧）：buffer_mut（取回后备缓冲，mac 上含 softbuffer
         // 内部整幅分配/拷贝的摊销）与 submit（present_with_damage/present，mac cg 后端
         // 实测忽略脏区整幅上传）分开计。render_to_buffer 自身的 raster/copy 两相在其内部计。
         // HYGUI_PERF 门控：把 present 拆成 buffer_mut / raster_copy / submit 三段落 INFO，
@@ -376,10 +376,10 @@ pub fn create_render(width: u32, height: u32) -> Box<dyn Render> {
 /// feature-gate 也能在两种后端间切换：
 /// - 默认（非 `render-wgpu`）：`create_render`（tiny-skia）+ `create_present_surface`（softbuffer）；
 /// - 开 `render-wgpu`：转发 render-wgpu 的
-///   [`create_gpu_window_parts`](huiyu_gui_render_wgpu::window_parts::create_gpu_window_parts)
-///   （GPU 光栅 + GPU 直出，渲染器与呈现面共享 `GpuContext`）。建窗装配逻辑已随呈现层
-///   外迁 render-wgpu；本函数是薄壳、不触 wgpu 类型（`Arc<WinitWindow>` 经 rwh blanket 满足
-///   其泛型窗口句柄界）。
+/// [`create_gpu_window_parts`](huiyu_gui_render_wgpu::window_parts::create_gpu_window_parts)
+/// （GPU 光栅 + GPU 直出，渲染器与呈现面共享 `GpuContext`）。建窗装配逻辑已随呈现层
+/// 外迁 render-wgpu；本函数是薄壳、不触 wgpu 类型（`Arc<WinitWindow>` 经 rwh blanket 满足
+/// 其泛型窗口句柄界）。
 ///
 /// 调用点拿到 render 后仍自行 `set_scale_factor` / `set_window_id`（dyn Trait 自带方法）。
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -472,7 +472,7 @@ pub struct WindowAttr{
     pub icon: String,
     /// DSL `Window { background-color }` 解析出的**铺屏底色** `(r, g, b, a)`；`None` = 未声明或非法。
     ///
-    /// M55·H15（advice §21）：渲染器的 clear color 过去恒取主题 `background_color`，DSL 写了这条
+    /// 渲染器的 clear color 过去恒取主题 `background_color`，DSL 写了这条
     /// 属性既不被读取也不告警 ⇒ 想钉死整幅底色（登录页 / 引导页 / 全屏大图）没有原生表达。
     /// 现在「声明优先、主题兜底」，跟主题的既有行为只在没写这条属性时保留。
     ///
@@ -554,7 +554,7 @@ pub struct Window{
     pub winit_window: WindowItem,
     /// 建窗时（winit 主线程）缓存的窗口 id（= `winit_window.id()`）。
     ///
-    /// 存在理由（M19 同源）：macOS 上 winit `Window::id()` 取 `windowNumber` 会
+    /// 存在理由（同源）：macOS 上 winit `Window::id()` 取 `windowNumber` 会
     /// `dispatch_sync` 回主线程执行。若 UI 渲染线程在**持有窗口 Mutex**时调用它
     /// （`present` 的 mac Metal「回投主线程」路径需据此定位窗口），主线程此刻正卡在
     /// `window_event` 里等同一把窗口锁 → ABBA 死锁（进程活着却卡死/不出窗）。id 建窗后
@@ -573,7 +573,7 @@ pub struct Window{
     /// 渲染分辨率缩放比（相对 OS 物理像素）。默认 `1.0`：桌面/Android/iOS 不写它时，
     /// 呈现缓冲尺寸 = OS `inner_size()`、`set_scale_factor` 乘数 = `scale_factor*1.0`，
     /// 与既有行为逐像素完全一致（零回归）。
-    /// 桌面（M19·T2）经 DSL 窗口属性 `render-scale` 或 `global_api::set_*_render_scale`
+    /// 桌面经 DSL 窗口属性 `render-scale` 或 `global_api::set_*_render_scale`
     /// 设成 `0<r<1` 时：**呈现面仍按 OS 物理尺寸**，只有渲染面（pixmap）与设备缩放被封顶，
     /// 低分辨帧由渲染层在拷入 buffer 时最近邻上采样铺满（softbuffer 的 cg/win32 后端
     /// 不会拉伸小于表面的内容，只左上角 1:1 贴图，故必须由渲染层铺满）——光栅与
@@ -682,7 +682,7 @@ impl Window {
         ((pw as f32 / sf) as u32, (ph as f32 / sf) as u32)
     }
 
-    /// M16·②：按组件自述的光标形状设置平台光标（分隔条悬停/拖拽→ col/row-resize）。
+    /// 按组件自述的光标形状设置平台光标（分隔条悬停/拖拽→ col/row-resize）。
     ///
     /// 去重由调用方（[`WidgetRegistry::take_cursor_change`](crate::component::widget::widget_trait::WidgetRegistry::take_cursor_change)）
     /// 负责，本方法只在意图**变化**时被调；光标属 OS 窗口层职责，与呈现表面/渲染器无关，
@@ -691,7 +691,7 @@ impl Window {
         self.winit_window.set_cursor(winit::window::Cursor::from(shape.to_winit_icon()));
     }
 
-    /// advice §39 建议 5：把**物理像素**光标矩形下发给 winit，设定 OS 输入法候选窗位置
+    /// 把**物理像素**光标矩形下发给 winit，设定 OS 输入法候选窗位置
     /// （修「组字时候选框不随光标走」）。
     ///
     /// 线程口径与 [`Window::set_cursor_shape`] 完全一致：winit 的 `set_ime_cursor_area` 走
@@ -822,7 +822,7 @@ impl Window {
         // 正确线程 force_full_damage + present 落屏（与窗口 Moved 复用同一 republish 通道）。
         // ⚠ 本分支在**持有本窗口 Mutex**（render_dirty_window 的 `let mut win = window.lock()`）时执行，
         // 故路径上任何 winit 主线程专用接口都会 dispatch_sync 回主线程、与主线程争锁构成 ABBA 死锁
-        // （首帧后冻住、没有窗口，违反 M19 铁律）。据此本分支严格只用：
+        // （首帧后冻住、没有窗口，违反  铁律）。据此本分支严格只用：
         //   ① `self.get_id()` —— 现直返建窗缓存的 `id` 字段，不再触碰 `winit_window.id()`（后者 mac 上
         //      会取 windowNumber 同步派发回主线程，正是上一版残留死锁点）；
         //   ② `Application::republish_window` —— 仅 `event_loop_proxy.send_event`，非阻塞、线程安全
@@ -850,7 +850,7 @@ impl Window {
     /// 格格不入，最大化/新增区域暴露时表现为「间断黑色背景」。每次全量绘制/重建
     /// 表面前同步一次，运行时切换主题（rose/light/dark）也能随下一帧自动跟随。
     ///
-    /// M55·H15（advice §21）：现在改为「DSL 显式声明优先，未声明/非法才回落主题」——
+    /// 现在改为「DSL 显式声明优先，未声明/非法才回落主题」——
     /// 否则多主题下业务想钉死整幅底色（登录页、引导页、全屏大图）就没有原生表达，
     /// 只能把底色改写在包裹整页的容器上。解析已在 [`WindowAttr::from_window_config`] 完成，
     /// 本函数每帧只做一次数值分支。
@@ -865,7 +865,7 @@ impl Window {
         self.render.set_clear_color(r, g, b, a);
     }
 
-    /// 原地导航后把铺屏底色换成**新内容视图**声明的 `Window { background-color }`（M55·H15 补口）。
+    /// 原地导航后把铺屏底色换成**新内容视图**声明的 `Window { background-color }`（补口）。
     ///
     /// 与 [`Window::sync_theme_clear_color`] 的分工：那个函数每帧按 [`WindowAttr::clear_color`] 铺底、
     /// 不解析字符串；本函数只在建窗属性里改那一份解析结果（解析一次、热路径零成本），改完立刻铺一次，
@@ -902,7 +902,7 @@ impl Window {
             return;
         }
         self.last_physical_size = (size.width, size.height);
-        // M19·T2：过渡帧也要按 render_scale 封顶。此前这里完全不封顶，而 macOS 启动即发
+        // 过渡帧也要按 render_scale 封顶。此前这里完全不封顶，而 macOS 启动即发
         // 一次 `Resized(2160x1440)`，于是 `resize_surface` 刚设好的低分辨率渲染面被整体
         // 还原成全物理尺寸 + 原始 scale_factor（实测：DSL 写 `render-scale: 0.5` 后
         // pixmap 仍是 2160x1440，三相数据与 1.0 档逐位相同，封顶收益归零）。
@@ -946,7 +946,7 @@ impl Window {
 
     /// 渲染层应使用的**设备缩放**（OS `scale_factor` × `render_scale` 封顶系数）。
     /// 平台 handler 在 DPI 变化（Moved / Resized / ScaleFactorChanged）时改写渲染层缩放
-    /// 必须走本方法，否则会把 `resize_surface` 设好的封顶乘数抹掉（M19·T2 实测坑）。
+    /// 必须走本方法，否则会把 `resize_surface` 设好的封顶乘数抹掉（实测坑）。
     #[inline]
     pub fn render_device_scale(&self) -> f32 {
         self.scale_factor * self.render_scale_eff()
@@ -1045,7 +1045,7 @@ mod tests {
         WindowConfig::from_component(win)
     }
 
-    /// M55·H15 补口（advice §21）：原地导航要换的铺屏底色**只看根 `Window`**。
+    ///  补口：原地导航要换的铺屏底色**只看根 `Window`**。
     ///
     /// 根非 `Window`（普通内容页）必须返 `None` 而不是 `Some("")` —— 后者会让一个本来没资格
     /// 谈铺屏底色的页面把窗口底色抹回主题兜底，属对既有页面的静默回归。
@@ -1068,7 +1068,7 @@ mod tests {
         assert_eq!(in_place_window_background(&[]), None, "空组件树不得 panic");
     }
 
-    /// M67·H27（advice §31）：`Window { modal: true, owner: "ui/xxx" }` 不再静默无效。
+    /// `Window { modal: true, owner: "ui/xxx" }` 不再静默无效。
     ///
     /// 钉住三件事：① 只认根 `Window`（嵌套片段 / 普通内容页不算）；② `modal` 只认布尔真
     /// （写 `modal: false` 与没写逐位等价，零回归）；③ `owner` 空串归一为 `None`。
@@ -1095,7 +1095,7 @@ mod tests {
         assert_eq!(window_modal_decl(&[]), (false, None), "空组件树不得 panic");
     }
 
-    /// M55·H15（advice §21）：`Window { background-color }` 不再静默无效 —— 声明应流到 clear color。
+    /// `Window { background-color }` 不再静默无效 —— 声明应流到 clear color。
     #[test]
     fn dsl_window_background_color_reaches_clear_color() {
         for src in [

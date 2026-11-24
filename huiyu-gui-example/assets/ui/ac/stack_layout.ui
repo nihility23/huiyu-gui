@@ -1,4 +1,4 @@
-# StackLayout 叠放（仅渲染当前页）演示页（M29·G4，五处同步的 ⑤）
+# StackLayout 叠放（仅渲染当前页）演示页（五处同步的 ⑤）
 #
 # StackLayout 与 BoxLayout 同为叠放容器（子件共占同一区域、按 h-align/v-align 落位），
 # 但用 current 指定当前页下标，只布局并只渲染该页：非当前页不建控件、不占位、不进渲染（懒渲染）。

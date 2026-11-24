@@ -1,4 +1,4 @@
-//! 视图导航上下文（跨视图传值基座）——M17 L8。
+//! 视图导航上下文（跨视图传值基座）—— L8。
 //!
 //! 背景：[`Application::navigate_to_view_in_place`](crate::app::app::Application::navigate_to_view_in_place)
 //! 会重建目标视图、丢失其内部态，而框架原本不提供「切换视图时携带参数、目标视图回读」的通道，

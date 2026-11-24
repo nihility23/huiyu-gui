@@ -52,7 +52,7 @@ pub use android_activity;
 /// 三端统一入口宏：一次调用生成桌面 / Web(WASM) / Android 全部启动接线。
 ///
 /// 把原先每个平台入口重复的样板收敛为一条流水线：编译期内嵌资源注入（仅 Web/Android，自动）
-/// → `Application::new()` → 用户 `configure` → `set_start_view(start_view)` →
+/// `Application::new()` → 用户 `configure` → `set_start_view(start_view)` →
 /// 对应平台 backend 成员的 `run()` / `start()`（事件循环接缝，见各 platform 成员）。
 ///
 /// **资源内嵌无需在应用侧声明**：图片等二进制资源由打包时 `build.rs`（huiyu-gui-build 托管
@@ -98,7 +98,7 @@ pub use android_activity;
 ///    cfg 不置位，桌面照常运行、Web/Android 则不内嵌资源（运行期取不到字体/图片）；
 ///    **业务 crate 无需为该 cfg 登记 `check-cfg`**：`app_main!` 用到的 `cfg(hygui_embedded_assets)`
 ///    已全部收进生成物里的 `__huiyu_embedded_assets` 模块（自带 `#[allow(unexpected_cfgs)]`），
-///    不再把框架的 cfg 命名责任传给调用方（advice §11）；老项目里已登记的 check-cfg 与
+///    不再把框架的 cfg 命名责任传给调用方；老项目里已登记的 check-cfg 与
 ///    `huiyu_gui_build::register_embedded_asset_cfg()` 均属无害冗余；
 /// 5. Web 部署必须把 `target/web/<crate>/assets/`（字体 + `hygui-assets.json` 清单）与 index.html
 ///    一同分发，且自写宿主页需在 `init()` 前完成预取并暴露 `window.hyguiGetAsset(path)`；
@@ -110,7 +110,7 @@ macro_rules! app_main {
         $( configure = $configure:path, )?
         $( desktop_setup = $desktop_setup:path, )?
     ) => {
-        // 编译期内嵌资源桥（advice §11）：本宏用到的 `cfg(hygui_embedded_assets)` 全部收在下面
+        // 编译期内嵌资源桥：本宏用到的 `cfg(hygui_embedded_assets)` 全部收在下面
         // 两个自带 `#[allow(unexpected_cfgs)]` 的生成物里 ⇒ 宏展开代码虽属应用 crate，业务侧也
         // 不必再为它登记 `check-cfg`（`check-cfg` 不跨 crate 继承，框架侧登记无效；换 feature 同样告警）。
         #[allow(unexpected_cfgs)]
@@ -135,10 +135,10 @@ macro_rules! app_main {
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         pub fn desktop_main() {
             $($desktop_setup();)?
-            // M36·N4 argv：装配应用前先把命令行归成框架保留位 / 应用可读表（Web/Android/iOS 入口不调 ⇒ 空表）。
+            // argv：装配应用前先把命令行归成框架保留位 / 应用可读表（Web/Android/iOS 入口不调 ⇒ 空表）。
             // 必须在 `Application::new()` 之前，使后续 `global_api::app_args()` 与任何启动期回调都能读到。
             $crate::core::app::argv::pre_parse(std::env::args());
-            // M36·N4 单实例：抢不到实例锁即为他实例 ⇒ 已把 argv 转发给首实例，直接退出（不新开窗口）；
+            // 单实例：抢不到实例锁即为他实例 ⇒ 已把 argv 转发给首实例，直接退出（不新开窗口）；
             // 抢到则 listener 存入进程守卫，待 `platform_desktop::run()` 装配 event_loop_proxy 后起 accept 线程。
             if !$crate::core::app::single_instance::acquire_or_forward(
                 &$crate::core::app::single_instance::default_app_id(),
@@ -147,7 +147,7 @@ macro_rules! app_main {
             }
             let application = $crate::core::app::app::Application::new();
             $($configure(&mut *application);)?
-            // 启动视图：`--hy-start-view=<ui_name>`（框架保留位，M72·G5）可覆盖编译期声明，
+            // 启动视图：`--hy-start-view=<ui_name>`（框架保留位）可覆盖编译期声明，
             // 供无人值守回放 / CI 门禁首帧即落夹具页；未给则逐字用 `start_view`（既有行为）。
             match $crate::core::app::argv::start_view_override() {
                 Some(ui_name) => application.set_start_view(&ui_name),

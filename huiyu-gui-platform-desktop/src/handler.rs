@@ -11,7 +11,7 @@
 use crate::executor::Executor;
 use huiyu_gui_common::util::time_util;
 use huiyu_gui_core::app::app::{Application, UserEvent};
-// M84·L1：主线程阶段归因。pure 原子打标，看门狗据此区分「回调停摆」与「渲染停摆」。
+// 主线程阶段归因。pure 原子打标，看门狗据此区分「回调停摆」与「渲染停摆」。
 use huiyu_gui_core::app::main_phase::{self, StallPhase};
 use huiyu_gui_core::common::global::Mouse;
 use huiyu_gui_core::event::{InnerEvent, Pos, UiMessage};
@@ -33,7 +33,7 @@ use winit::window::{Window as WinitWindow, WindowButtons, WindowId, WindowLevel}
 /// 才认定为双击（对齐 OS 双击的「小方块」语义，防止 300ms 内不同位置的独立单击误触发）。
 const DOUBLE_CLICK_MAX_DIST: f32 = 16.0;
 
-/// M15·B3：取本次文件拖放的**落点**——当前光标在该窗口客户区内的逻辑坐标。
+/// 取本次文件拖放的**落点**——当前光标在该窗口客户区内的逻辑坐标。
 ///
 /// 存在理由：OS 跨应用文件拖放期间，鼠标被源进程（资源管理器）的 OLE 拖放循环捕获，本窗口
 /// 收不到 `CursorMoved`，故 `Application::last_mouse_pos` 会停留在「拖放前鼠标离开窗口那一刻」
@@ -55,7 +55,7 @@ fn os_drop_cursor_pos(app: &mut Application, window_id: WindowId) -> Option<Pos>
     Some(Pos::new(px / scale_factor, py / scale_factor))
 }
 
-/// M15·B3：为「拖放批次结束」主动制造一个必然到来的窗口事件（详见 `DroppedFile` 分支注释）。
+/// 为「拖放批次结束」主动制造一个必然到来的窗口事件（详见 `DroppedFile` 分支注释）。
 fn request_drop_flush_redraw(app: &Application, window_id: WindowId) {
     let wid: u64 = window_id.into();
     let windows = app.windows.blocking_read();
@@ -74,8 +74,8 @@ fn request_drop_flush_redraw(app: &Application, window_id: WindowId) {
 ///
 /// 取源优先级（针对"拖拽期窗口 DPI 上下文滞后"这一实测时序坑专门排序）：
 /// 1. **窗口当前所在显示器的 scale_factor**（`current_monitor()` → `GetDpiForMonitor`）：
-///    窗口中心一越过屏幕边界，`MonitorFromWindow` 即返回新屏，其 DPI 立刻是 96——不受 PMv2
-///    拖拽过程中窗口自身 DPI 上下文要等落位/松手才更新的滞后影响，是最早可用的权威信号。
+/// 窗口中心一越过屏幕边界，`MonitorFromWindow` 即返回新屏，其 DPI 立刻是 96——不受 PMv2
+/// 拖拽过程中窗口自身 DPI 上下文要等落位/松手才更新的滞后影响，是最早可用的权威信号。
 /// 2. `GetDpiForWindow`（经 HWND）：落位后精确，但拖拽期可能仍返回旧屏值，作次选兜底。
 /// 3. winit `scale_factor()`：前两者皆不可得（旧系统 / 非 Windows / 句柄异常）时的最终兜底。
 fn live_scale(win: &WinitWindow) -> f32 {
@@ -101,7 +101,7 @@ fn live_scale(win: &WinitWindow) -> f32 {
     win.scale_factor() as f32
 }
 
-/// M95·H62（advice §55 建议 5/6）：把「工作区矩形 + 窗口外框尺寸 → 居中物理原点」抽成纯函数。
+/// 把「工作区矩形 + 窗口外框尺寸 → 居中物理原点」抽成纯函数。
 ///
 /// 存在理由：缺口正是「按客户区尺寸算、按整屏居中、只夹左上不夹右下」。本函数钉死三件事——
 /// ① 入参是**外框**尺寸（调用方传 `outer_size`，非客户区那一圈已在尺寸里，不必再估标题栏高度）；
@@ -121,11 +121,11 @@ pub(crate) fn centered_origin(work: (i32, i32, i32, i32), outer_w: i32, outer_h:
     (cx.clamp(wl, max_x), cy.clamp(wt, max_y))
 }
 
-/// M95·H62（advice §55 建议 1/3/7/8）：建窗后、置可见前对 `display-mode: centered` 校正一次落位。
+/// 建窗后、置可见前对 `display-mode: centered` 校正一次落位。
 ///
 /// 首窗与动态建窗**共用此函数**（此前两份逐字相同的算式改一处漏一处）。时间窗天然存在：两条路径都已
-/// `with_visible(false)` 建窗、末尾才 `set_visible(true)` ⇒ 不需新增生命周期阶段（建议 8）。流程：
-/// 读**外框** `outer_size()` → 取**光标所在显示器**的工作区（建议 2/7；非 Windows / 取不到则回落
+/// `with_visible(false)` 建窗、末尾才 `set_visible(true)` ⇒ 不需新增生命周期阶段。流程：
+/// 读**外框** `outer_size()` → 取**光标所在显示器**的工作区（非 Windows / 取不到则回落
 /// `current_monitor` 整屏矩形，近似不扣任务栏）→ [`centered_origin`] → `set_outer_position`。
 /// 外框尺寸读到 0（极端未映射态）则不动，维持系统落位（零回归护栏）。
 fn correct_centered_placement(win: &WinitWindow) {
@@ -180,7 +180,7 @@ fn resolve_window_icon_path(declared: &str) -> String {
 
 /// N5 修复：macOS 上把本 App 强制激活、浮到桌面前台。
 ///
-/// 存在理由（现场取证坐实，见 Roadmap M19·N5）：裸二进制从终端/后台 shell 拉起时，winit 已建窗、
+/// 存在理由（现场取证坐实，见 Roadmap）：裸二进制从终端/后台 shell 拉起时，winit 已建窗、
 /// 已 `set_visible(true)`、首帧 present 也已提交，`resumed` 链完整跑完（**否定了嫌疑 1 的启动锁链死锁**），
 /// 但 winit 0.30.13 默认**不会** `activateIgnoringOtherApps`（尊重当前前台 App 的焦点），macOS 于是把
 /// 这个「非前台启动、LaunchServices 未必归类为普通 App」的进程留在后台——窗口存在却始终不浮出桌面，
@@ -213,12 +213,12 @@ pub(crate) fn activate_app_front() {}
 /// 桌面 ApplicationHandler 壳：仅持有原生执行器；应用状态全在 core 单例。
 pub(crate) struct DesktopApp {
     pub(crate) executor: Executor,
-    /// M15·B3：OS 文件拖放路径缓冲。winit 每拖入一个文件发一次 `DroppedFile`，无批次结束标志，
+    /// OS 文件拖放路径缓冲。winit 每拖入一个文件发一次 `DroppedFile`，无批次结束标志，
     /// 故先在此累积，于其后首个非拖放事件合并为一个 `FileDropEvent` 派发，
     /// 使一次放下多个文件只触发一次 `@drop`。该「其后首个事件」由 `DroppedFile` 分支主动
     /// 请求的重绘保证（见 [`request_drop_flush_redraw`]），不再依赖用户把鼠标移回窗口。
     pub(crate) pending_files: Vec<String>,
-    /// M15·B3：本批拖放的落点（客户区逻辑坐标）。在**本批首个** `DroppedFile` 到达时经
+    /// 本批拖放的落点（客户区逻辑坐标）。在**本批首个** `DroppedFile` 到达时经
     /// [`os_drop_cursor_pos`] 实时抓取，派发时优先用它，见该函数注释。
     pub(crate) pending_pos: Option<Pos>,
     /// Html 组件的真实 WebView 表（键 `(window_id, handle)`）。`wry::WebView` 是 `!Send`，
@@ -252,7 +252,7 @@ pub(crate) fn load_ui(app: &mut Application, executor: &Executor) {
             }
             
             let mut multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
-            // 给每条窗口定义盖印来源 `.ui` 名（M56·H16，advice §22）：它不属 DSL 内容，只有这里知道。
+            // 给每条窗口定义盖印来源 `.ui` 名：它不属 DSL 内容，只有这里知道。
             // 不盖印则 resumed 建视图时只能拿窗口标题当 ui_name 登记 ⇒ 按 ui_name 生效的门控对启动页全部静默失效。
             for window_def in multi_result.windows.iter_mut() {
                 window_def.ui_name = ui_name.clone();
@@ -316,7 +316,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
 
         let mut first_window_view_id: Option<ViewId> = None;
         for window_def in window_defs {
-            // 登记内容视图时名字分两轴（M56·H16，advice §22）：`view_name` 取窗口标题（仅供日志/反查），
+            // 登记内容视图时名字分两轴：`view_name` 取窗口标题（仅供日志/反查），
             // `ui_name` 取来源 `.ui` 路径（与 `navigate_to_view` 同口径）——常驻层保留名单、
             // `get_id_by_ui_name`、按名开浮层、rail 高亮映射全部按后者比对，写标题会让启动页绕过这些门控。
             let ui_name = window_def.view_ui_name().to_string();
@@ -362,10 +362,10 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             }
             
             // 位置：display-mode=centered 的居中**不在此处建窗前推算**（旧算式按客户区尺寸 + 整屏居中，
-            // 标题栏没算、任务栏没扣 ⇒ 重心偏右下、底边压任务栏，advice §55）；改为建窗后读外框尺寸 +
+            // 标题栏没算、任务栏没扣 ⇒ 重心偏右下、底边压任务栏）；改为建窗后读外框尺寸 +
             // 工作区校正一次（见下方 `correct_centered_placement`，仍 `with_visible(false)` 时施加 ⇒ 无闪烁）。
             // 这里只处理显式 x/y；centered 与 x/y 同时声明时 **centered 优先**（建窗后的 set_outer_position
-            // 覆盖建窗前的 with_position，advice §55 建议 4）。未写二者时逐位不变，零回归。
+            // 覆盖建窗前的 with_position）。未写二者时逐位不变，零回归。
             if window_def.config.x >= 0 && window_def.config.y >= 0 {
                 window_attrs = window_attrs.with_position(winit::dpi::PhysicalPosition::new(
                     window_def.config.x,
@@ -436,8 +436,8 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let win = event_loop.create_window(window_attrs).unwrap();
             let arc_win = Arc::new(win);
             arc_win.set_ime_allowed(true);
-            // M95·H62（advice §55 建议 1/2/5/6/7/8）：centered 建窗后校正（读外框 + 工作区 + set_outer_position），
-            // 仍处 with_visible(false) ⇒ 无落位闪烁；非 Windows / 取不到工作区时回落整屏近似（建议 2 文档已同步）。
+            // centered 建窗后校正（读外框 + 工作区 + set_outer_position），
+            // 仍处 with_visible(false) ⇒ 无落位闪烁；非 Windows / 取不到工作区时回落整屏近似（文档已同步）。
             if window_def.config.display_mode == "centered" {
                 correct_centered_placement(&arc_win);
             }
@@ -449,7 +449,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             let physical_width = physical_size.width;
             let physical_height = physical_size.height;
 
-            // M8·F5：先算窗口 id（与 WindowMap key / Window::get_id 同源），供下面给
+            // 先算窗口 id（与 WindowMap key / Window::get_id 同源），供下面给
             // 渲染器置 window_id——3D 视口采集（Scene3D.render 持该渲染器）与 present 侧
             // drain 以同一 id 分流，多窗口互不串扰。
             let window_id: u64 = arc_win.id().into();
@@ -464,7 +464,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             // C3「性能档」：HYGUI_RENDER_SCALE 覆盖 render_scale 初值（present 主要耗时在
             // raster_copy 段，降分辨率按像素数二次方 shrink 光栅成本）。set_scale_factor 与
             // Window.render_scale 必须同值，否则 resize_surface 封顶与渲染缩放口径分叉、
-            // 封顶被抵消（见 core window.rs M19·T2 实测坑注释）。输入坐标仍用真 scale_factor。
+            // 封顶被抵消（见 core window.rs  实测坑注释）。输入坐标仍用真 scale_factor。
             let render_scale = huiyu_gui_core::window::window::startup_render_scale(window_def.config.render_scale);
             render.set_scale_factor(scale_factor * render_scale.max(0.01));
             render.set_window_id(window_id);
@@ -474,7 +474,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                 surface,
                 window_attr,
                 scale_factor,
-                // M19·T2：读 DSL `render-scale`（缺省 1.0 → resize_surface 恒等分支，桌面数值
+                // 读 DSL `render-scale`（缺省 1.0 → resize_surface 恒等分支，桌面数值
                 // 逐位不变）；C3 性能档经 HYGUI_RENDER_SCALE 覆盖。Retina 软路径 0.5 档把光栅/
                 // 上传像素数降到 1/4。
                 render_scale,
@@ -645,7 +645,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             UserEvent::StartupWindowsReady => {}
             // Android 软键盘唤醒专用空操作；桌面有物理键盘无 IME 轮询，兜底忽略。
             UserEvent::ImePoll => {}
-            // 动态建窗队列的空操作唤醒（M68·H28）：泵线程入队后投来，只为把事件循环
+            // 动态建窗队列的空操作唤醒：泵线程入队后投来，只为把事件循环
             // 从 ControlFlow::Wait 的休眠里叫醒；排空仍在 about_to_wait，本臂不做任何事。
             UserEvent::PendingCreateWindows => {}
             // mac Metal 事件路径重提交唤醒：UI 线程已持锁绘好 pixmap 并置 needs_full_present，
@@ -663,7 +663,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     }
                 }
             }
-            // 单实例 argv 转发（M36·N4，**桌面专属**）：次实例已把命令行交来、自身随即退出。首实例侧
+            // 单实例 argv 转发（**桌面专属**）：次实例已把命令行交来、自身随即退出。首实例侧
             // **尽力显窗**——遍历全部窗口 `set_minimized(false)` + `set_visible(true)`，把用户注意力带回既有窗口。
             // argv 已由 accept 线程记入观测位 `single_instance::last_secondary_args`（本臂不代跑用户回调，
             // 应用可自行轮询消费）。真正的 OS 级**前台置前**需平台焦点 API、与「零 C-FFI」铁律冲突
@@ -703,11 +703,11 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
     /// `_event_loop` 加下划线：Phase 1 起本回调**不再**直接 `event_loop.exit()`——末窗退出
     /// 改由 `UserEvent::DestroyWindow`（泵跑完用户回调后回投）执行，主线程这里只投递消息。
     fn window_event(&mut self, _event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
-        // M84·L1：整个分支链都算「事件分发」；具体分支里再用嵌套 guard 细化为
+        // 整个分支链都算「事件分发」；具体分支里再用嵌套 guard 细化为
         // resize-rebuild / full-draw / incremental-render / present（guard 在 drop 时恢复上一档）。
         let _phase = main_phase::enter(StallPhase::EventDispatch);
         let app = huiyu_gui_core::common::global_api::get_instance();
-        // M15·B3 OS 文件拖放合并派发：缓冲非空且本次不是 DroppedFile（新路径仍在到达途中）时，
+        // OS 文件拖放合并派发：缓冲非空且本次不是 DroppedFile（新路径仍在到达途中）时，
         // 把已累积文件作为一个落点事件下发并清空缓冲。
         // 落点优先取本批首个 DroppedFile 时抓到的实时光标位置，仅当抓取失败才回退 last_mouse_pos
         // （拖放期间 last_mouse_pos 永不更新，回退值大概率已陈旧失配）。
@@ -741,7 +741,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
             WindowEvent::RedrawRequested => {
                 let window_id: u64 = window_id.into();
                 self.executor.block_on(async {
-                    // M84·L1：整条重绘分支先归到「整树重建」——下面两个出口（draw / 增量）
+                    // 整条重绘分支先归到「整树重建」——下面两个出口（draw / 增量）
                     // 各自嵌套打标，所以它只在「连 pending_resize 都取不出来」这种真卡死里留存。
                     let _rb = main_phase::enter(StallPhase::ResizeRebuild);
                     // resize 去抖消费点（配合 Resized 注释）：取出挂起的最新尺寸并释放读锁，
@@ -906,7 +906,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         let changed = (live - win.scale_factor).abs() > 1e-3;
                         if changed {
                             win.scale_factor = live;
-                            // M19·T2：DPI 变化时回写渲染层缩放必须带上 render_scale 封顶乘数
+                            // DPI 变化时回写渲染层缩放必须带上 render_scale 封顶乘数
                             // （`render_device_scale()`），否则低分辨路封顶被抹回全物理缩放，
                             // 图元按 2× 光栅化溢出封顶后的 pixmap。
                             let device = win.render_device_scale();
@@ -965,7 +965,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         let logical = physical_size.to_logical::<f32>(live as f64);
                         if changed {
                             win.scale_factor = live;
-                            // M19·T2：DPI 变化时回写渲染层缩放必须带上 render_scale 封顶乘数
+                            // DPI 变化时回写渲染层缩放必须带上 render_scale 封顶乘数
                             // （`render_device_scale()`），否则低分辨路封顶被抹回全物理缩放，
                             // 图元按 2× 光栅化溢出封顶后的 pixmap。
                             let device = win.render_device_scale();
@@ -1043,7 +1043,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                             {
                                 let mut win = window.lock().unwrap();
                                 win.scale_factor = new_scale;
-                                // M19·T2：同 Moved/Resized 两处，封顶乘数经 `render_device_scale()`
+                                // 同 Moved/Resized 两处，封顶乘数经 `render_device_scale()`
                                 // 一并乘入，避免 DPI 变化抹掉 render_scale。
                                 let device = win.render_device_scale();
                                 win.render.set_scale_factor(device);
@@ -1356,7 +1356,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         .with_visible(false);
                     
                     // display-mode=centered 的居中改为建窗后校正（见下方 `correct_centered_placement`），与首窗
-                    // 共用同一函数（advice §55 建议 3：此前两份逐字相同算式改一处漏一处）；此处不再建窗前推算。
+                    // 共用同一函数（此前两份逐字相同算式改一处漏一处）；此处不再建窗前推算。
                     // 未写 centered 时维持动态窗此前的系统默认落位，零回归。
                     
                     let mut buttons = WindowButtons::empty();
@@ -1408,7 +1408,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     let win = event_loop.create_window(window_attrs).unwrap();
                     let arc_win = Arc::new(win);
                     arc_win.set_ime_allowed(true);
-                    // M95·H62（advice §55 建议 1/3/8）：动态建窗（navigate_to_view 与 open_modal_view 七张窗
+                    // 动态建窗（navigate_to_view 与 open_modal_view 七张窗
                     // 共用此路径）同样建窗后校正 centered；仍处 with_visible(false)、末尾才 set_visible ⇒ 无闪烁。
                     if window_config.display_mode == "centered" {
                         correct_centered_placement(&arc_win);
@@ -1423,7 +1423,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                     
                     // 呈现表面 + 渲染器：core `create_window_parts` 统一装配（默认 tiny-skia+softbuffer/gpu；
                     // 开 render-wgpu 时走 GPU 直出、二者共享 GpuContext）。见 core window.rs。
-                    // M8·F5：先算窗口 id（与 WindowMap key / Window::get_id 同源），供下面给渲染器置
+                    // 先算窗口 id（与 WindowMap key / Window::get_id 同源），供下面给渲染器置
                     // window_id——动态新建窗口同样需置位，否则 3D 视口采集/合成以 id=0 分桶、多窗口互串。
                     let window_id: u64 = arc_win.id().into();
                     let (mut render, surface) = huiyu_gui_core::window::window::create_window_parts(
@@ -1442,7 +1442,7 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
                         surface,
                         window_attr,
                         scale_factor,
-                        // M19·T2：动态建窗同样读 DSL `render-scale`（缺省 1.0 恒等，零回归）；
+                        // 动态建窗同样读 DSL `render-scale`（缺省 1.0 恒等，零回归）；
                         // C3 性能档经 HYGUI_RENDER_SCALE 覆盖。下面 resize_surface() 按此封顶缓冲。
                         render_scale,
                         last_physical_size: (physical_width, physical_height),
@@ -1564,19 +1564,19 @@ impl ApplicationHandler<UserEvent> for DesktopApp {
 mod tests {
     use super::centered_origin;
 
-    /// M95·H62（advice §55 建议 5/6）：门禁测**换算**而非「进了 centered 分支」这一结论。
-    /// 用 advice 实测读数钉死——旧算式（客户区 + 整屏）复现残差来源，新算式（外框 + 工作区 + 双向夹取）归零。
+    /// 门禁测**换算**而非「进了 centered 分支」这一结论。
+    /// 用实测读数钉死——旧算式（客户区 + 整屏）复现残差来源，新算式（外框 + 工作区 + 双向夹取）归零。
     #[test]
     fn centered_origin_uses_outer_size_and_work_area() {
         // ① 主屏 200%：工作区 (0,0,3072,1840)、查看器外框 2986×1791 ⇒ 居中 (43,24)。
         //    底边 24+1791=1815 ≤ 1840 ⇒ 不再压任务栏（旧算式按整屏 1920 居中 ⇒ 底边越 1840 压 51px）。
         assert_eq!(centered_origin((0, 0, 3072, 1840), 2986, 1791), (43, 24));
-        // ② 复现旧口径残差来源：把「整屏 + 客户区尺寸」喂进来 ⇒ (56,100)，与 advice 实测外框左上角逐位吻合。
+        // ② 复现旧口径残差来源：把「整屏 + 客户区尺寸」喂进来 ⇒ (56,100)，与实测外框左上角逐位吻合。
         assert_eq!(centered_origin((0, 0, 3072, 1920), 2960, 1720), (56, 100));
         // ③ 窗口比工作区大 ⇒ 贴工作区左上原点（双向夹取的负余量分支，旧算式 `.max(0)` 只管这半边）。
         assert_eq!(centered_origin((0, 0, 1000, 1000), 2000, 2000), (0, 0));
         // ④ 负原点副屏（主屏在右、扩展屏在左）：工作区 (-1920,0,0,1080)、外框 800×600 ⇒ (-1360,240)，
-        //    钉死跨屏偏移参与换算（建议 7：代码里已取 `mp` 说明跨屏这条路是通的，缺的只是 monitor 来源）。
+        // 钉死跨屏偏移参与换算（代码里已取 `mp` 说明跨屏这条路是通的，缺的只是 monitor 来源）。
         assert_eq!(centered_origin((-1920, 0, 0, 1080), 800, 600), (-1360, 240));
         // ⑤ 右下夹取独立生效：工作区 1000×1000、外框 999×999 ⇒ 整除偏下 cx=cy=0，右下界 (1,1) 不越界。
         assert_eq!(centered_origin((0, 0, 1000, 1000), 999, 999), (0, 0));

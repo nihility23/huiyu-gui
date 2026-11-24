@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use huiyu_gui::core::app::nav_context;
 
-/// 跨视图传值已归框架导航上下文袋（`huiyu_gui::core::app::nav_context`，M17 L8）：
+/// 跨视图传值已归框架导航上下文袋（`huiyu_gui::core::app::nav_context`， L8）：
 /// 存储与锁在框架侧，本模块只提供本工程两个语义键的薄封装（键名带 `designer.` 前缀避免撞名）。
 ///
 /// - `PENDING_ROOT_KEY`：首页 → 工作台的一次性待打开工程根（消费式 `take`）。首页经
@@ -238,10 +238,10 @@ pub struct OpenFileItem {
     pub tag: String,
     /// 最近打开时间描述（首页最近项目行：「今天 10:24」等；空则不显）。
     pub time: String,
-    /// M21·E11 标签是否固定（pin）：固定标签不被「关闭其他/右侧」与预览式自动关闭波及，
+    ///  标签是否固定（pin）：固定标签不被「关闭其他/右侧」与预览式自动关闭波及，
     /// 标题前缀 `📌 `。默认 false。
     pub pinned: bool,
-    /// M21·E11 标签是否为「预览态」（双击树短暂打开、再点其他文件即被复用替换）：
+    ///  标签是否为「预览态」（双击树短暂打开、再点其他文件即被复用替换）：
     /// 标题以斜体语义呈现（此处仅内部标记）。默认 false。
     pub preview: bool,
 }
@@ -270,7 +270,7 @@ pub fn file_name_of(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-// ==================== M9·D2 Include 引用图 ====================
+// ====================  Include 引用图 ====================
 //
 // 工程视图「多文件浏览」已由 [`scan_dir`] 提供；本节补 `Include { src: "..." }` **引用图**：
 // 对一个工程根下所有 `.ui` 文件，解析其 Include 出边，据此回答两问——
@@ -468,7 +468,7 @@ impl IncludeGraph {
 }
 
 /// 递归收集 `dir` 下所有 `.ui` 文件绝对路径（复用 [`SKIP_DIRS`] 与深度/条目上限，避免巨型目录）。
-/// `pub(crate)`：M36·N1 待译串抽取（`i18n_extract`）复用同一份工程遍历口径，避免第二套扫描器漂移。
+/// `pub(crate)`： 待译串抽取（`i18n_extract`）复用同一份工程遍历口径，避免第二套扫描器漂移。
 pub(crate) fn collect_ui_files(dir: &Path, depth: usize, out: &mut Vec<String>) {
     if depth > MAX_DEPTH {
         return;

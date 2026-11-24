@@ -1,4 +1,4 @@
-# M35·P2/P4 文本溢出与测量演示页（五处同步的 ⑤）
+# 文本溢出与测量演示页（五处同步的 ⑤）
 #
 # 补齐 M35 交付、此前只散落在文档/单测里的三组语义，落到一块可目视对照的页面：
 #   ① elide 三档（start / middle / end）：单行、固定宽 300px、同一段长文 ⇒ 只有省略号位置不同；
@@ -43,7 +43,7 @@ VLayout {
             @click: "goto_examples_home"
         }
         Label { text: "文本溢出与测量 · elide / max-lines / measure_text" font-size: 15px font-weight: bold color: #1f2329 width: 380px height: wrap_content }
-        Label { text: "M35·P2 六件通用省略号与行数 · P4 测量门面（同源估算）" font-size: 12px color: #909399 width: 0 height: wrap_content weight: 1 multiline: true }
+        Label { text: "六件通用省略号与行数 · 测量门面（同源估算）" font-size: 12px color: #909399 width: 0 height: wrap_content weight: 1 multiline: true }
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 

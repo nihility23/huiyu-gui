@@ -276,7 +276,7 @@ impl FilePickerOps for WebPicker {
     fn write_file(&self, target: &str, bytes: Vec<u8>) -> BoxFuture<Result<(), String>> {
         let target = target.to_string();
         Box::pin(async move {
-            // M44·H4（advice §8）：失败原因在 JS 侧（AbortError / NotReadableError / 无句柄）本来就各不相同，
+            // 失败原因在 JS 侧（AbortError / NotReadableError / 无句柄）本来就各不相同，
             // 逐条透出来比一个 `false` 有用——尤其「用户在系统框里取消了」与「写中途失败」是两回事。
             do_write_file(target, bytes).await
         })

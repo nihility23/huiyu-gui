@@ -62,7 +62,7 @@ Image { src: "assets/image/a.jpg" fit: none }   # 原尺寸居中，超出容器
 | scale-down | 在 contain 与原图尺寸之间取较小者 |
 | none | 原始尺寸显示，不缩放，居中；超出显示区域的部分裁剪掉 |
 
-## 背景铺底的时机（M91·H49，advice §47）
+## 背景铺底的时机
 
 `Image` 只在**必要**时画背景矩形，三态如下：
 
@@ -81,7 +81,7 @@ Image { src: "assets/image/a.jpg" fit: none }   # 原尺寸居中，超出容器
 
 门禁测试：`image.rs` 的 `decoded_image_does_not_paint_default_backdrop`（五档形状计数）。
 
-## 图片缓存与热替换（M60·H20，advice §27）
+## 图片缓存与热替换
 
 框架为 `src` 路径维护两张**进程级**缓存，都**只认路径串**，不看 mtime / 文件大小：
 

@@ -16,7 +16,7 @@ use crate::executor::Executor;
 use crate::metal_surface::MetalSurface;
 use huiyu_gui_common::util::time_util;
 use huiyu_gui_core::app::app::{Application, UserEvent};
-// M84·L1：主线程阶段归因。pure 原子打标，看门狗据此区分「回调停摆」与「渲染停摆」。
+// 主线程阶段归因。pure 原子打标，看门狗据此区分「回调停摆」与「渲染停摆」。
 use huiyu_gui_core::app::main_phase::{self, StallPhase};
 use huiyu_gui_core::common::global::Mouse;
 use huiyu_gui_core::event::{InnerEvent, Pos, UiMessage};
@@ -75,7 +75,7 @@ pub(crate) fn load_ui(app: &mut Application, executor: &Executor) {
             }
             
             let mut multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
-            // 给每条窗口定义盖印来源 `.ui` 名（M56·H16，advice §22）：它不属 DSL 内容，只有这里知道。
+            // 给每条窗口定义盖印来源 `.ui` 名：它不属 DSL 内容，只有这里知道。
             // 不盖印则 resumed 建视图时只能拿窗口标题当 ui_name 登记 ⇒ 按 ui_name 生效的门控对启动页全部静默失效。
             for window_def in multi_result.windows.iter_mut() {
                 window_def.ui_name = ui_name.clone();
@@ -165,7 +165,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
 
         let mut first_window_view_id: Option<ViewId> = None;
         for window_def in window_defs {
-            // 登记内容视图时名字分两轴（M56·H16，advice §22）：`view_name` 取窗口标题（仅供日志/反查），
+            // 登记内容视图时名字分两轴：`view_name` 取窗口标题（仅供日志/反查），
             // `ui_name` 取来源 `.ui` 路径（与 `navigate_to_view` 同口径）——常驻层保留名单、按名开浮层、
             // rail 高亮映射全部按后者比对，写标题会让启动页绕过这些门控。
             let ui_name = window_def.view_ui_name().to_string();
@@ -424,13 +424,13 @@ impl ApplicationHandler<UserEvent> for IosApp {
             UserEvent::StartupWindowsReady => {}
             // Android 软键盘唤醒专用空操作；iOS 键盘由 firstResponder 体系自管无此轮询，兜底忽略。
             UserEvent::ImePoll => {}
-            // 动态建窗队列的空操作唤醒（M68·H28）：只为叫醒事件循环，排空仍在
+            // 动态建窗队列的空操作唤醒：只为叫醒事件循环，排空仍在
             // about_to_wait；iOS 单窗口下模态退化为普通导航，本唤醒同样适用。
             UserEvent::PendingCreateWindows => {}
             // mac Metal 主线程重提交唤醒为桌面专属路径；iOS 呈现面同步落屏，
             // requires_main_thread_present()==false 永不投递本事件，兜底忽略。
             UserEvent::RepublishWindow(_) => {}
-            // 单实例 argv 转发（M36·N4）为桌面专属：iOS 无单实例锁概念（`SUPPORTED=false`、永不投递），兜底忽略。
+            // 单实例 argv 转发为桌面专属：iOS 无单实例锁概念（`SUPPORTED=false`、永不投递），兜底忽略。
             UserEvent::SecondaryArgs(_) => {}
             // 设置窗口图标是桌面概念（标题栏/任务栏）；iOS 无对应载体，兜底忽略（与 android 一致）。
             UserEvent::SetWindowIcon(_, _) => {}
@@ -456,7 +456,7 @@ impl ApplicationHandler<UserEvent> for IosApp {
 
     /// 窗口事件回调：处理窗口关闭、重绘、缩放、触摸、键盘、输入法等事件
     fn window_event(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId, event: WindowEvent) {
-        // M84·L1：整个分支链算「事件分发」，具体分支里再用嵌套 guard 细化。
+        // 整个分支链算「事件分发」，具体分支里再用嵌套 guard 细化。
         let _phase = main_phase::enter(StallPhase::EventDispatch);
         let app = huiyu_gui_core::common::global_api::get_instance();
         match event {

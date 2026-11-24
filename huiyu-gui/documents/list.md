@@ -130,7 +130,7 @@ List { item-height: 44px row-gap: 6px row-line: true row-line-color: #ebeef5 ...
 
 ## 空数据（empty-text / demo-when-empty）
 
-M53·H13（advice §19）。**空数据默认画 0 行**，与 Table / Tree 的空态口径一致：
+**空数据默认画 0 行**，与 Table / Tree 的空态口径一致：
 
 ```qml
 // 空结果显示一行居中提示（占位色，字号 14）
@@ -230,7 +230,7 @@ List 自带的纵向滚动（鼠标滚轮 / Android 触屏拖动合成的滚轮�
 `scroll-easing: "off"` 与 `scroll-inertia: "off"` 同时关闭时回到旧的「即时落位」行为（每格一步到位，无任何补间）。
 嵌套在 ScrollView 内的 List 共用宿主 `scroll-speed` 倍率，由宿主逐帧驱动其滚动动画。
 
-## 虚拟可视区间（M31·D2）
+## 虚拟可视区间
 
 List 每帧只遍历**该画的那几行**：行循环的上界取自全仓唯一的虚拟化算式
 （`huiyu-gui-core/src/component/virtual_view.rs` 的 `visible_range`），不是数据条目数。改造前是
@@ -259,7 +259,7 @@ List 每帧只遍历**该画的那几行**：行循环的上界取自全仓唯�
   `ten_thousand_rows_only_walk_the_visible_range` 同时钉住「区间行数」与「真正落到绘制指令的行数」）；
 - 零回归由 `visible_range_covers_every_row_the_old_clip_drew` 扫参钉住：旧判据会画的行，新区间必含。
 
-### 结构读数出口 `virtual_stats()`（M93·H54）
+### 结构读数出口 `virtual_stats()`
 
 上表那张「本帧到底走几行」在**组件外部**同样需要被读到（性能对照页、遥测、业务侧的
 「共 N 条 · 本帧渲染 M 行」回显）。但按 `height / item-height` 自估等于抄第二份算式 —— 它不跟
@@ -287,7 +287,7 @@ let s = global_api::with_widget_by_id::<List, _>("ac_list", |l| l.virtual_stats(
 `visible_row_range()` 逐字段相等）而非具体数值 —— 数值会随缓冲档调整而合法地变，同源不能变。
 消费侧现场见示例应用 `huiyu-gui-example` 的 `ui/ac/m93_perf_probe`（100 行与 10000 行同页对照）。
 
-## 排序与过滤代理（M31·D5）
+## 排序与过滤代理
 
 列表要「按名称排序 / 搜一下」，最常见的写法是在回调里把 `Vec` 排一遍再推回模型。这条路有两个代价：
 一是**动了业务数据本身的序**（别的界面拿到的就是被排过的表），二是每次排序 clone 整表。List 改为
@@ -374,20 +374,20 @@ List 声明自己为**同源默认落点**，因此 DSL 只需一行 `draggable:
 
 跨组件拖放（把 List 行拖往别的 `drop-target` 组件）不会被自动接管，落点语义仍全权交应用侧 `@drop` 回调。
 
-## 键盘 / 无障碍（M33）
+## 键盘 / 无障碍
 
 - **焦点**：`List` 在可聚焦白名单内，`Tab`/`Shift-Tab` 可遍历到、由注册表画通用焦点环；逐件 `focusable: false` 可退出遍历。
   行选择的方向键/回车等仍由 List 自身既有逻辑承担。
-- **无障碍**：默认 `role=list`；行项级语义未展开（超出 M33 最小集）。可写 `accessible-name`/`accessible-role`/`accessible-hidden`。
+- **无障碍**：默认 `role=list`；行项级语义未展开（超出无障碍最小集）。可写 `accessible-name`/`accessible-role`/`accessible-hidden`。
   见 [键盘焦点导航](focus_navigation.md)・[无障碍](accessibility.md)。
 
-## 命令式行集跨整树重建存活（M69·H29）
+## 命令式行集跨整树重建存活
 
 经 `with_widget_by_id::<List, _>(id, |l| l.set_data(rows))`（或 `set_data_boxed`）灌入的行只活在组件实例里：
 DSL 没写 `data:` 绑定、模型里也没这份集合。整树重建（resize / DPI / 热重载，以及**动态建窗与原地导航
 在 `on_create` 之后的二次构建**）后新实例 `data` 为空 ⇒ **列表整块空白**（只剩 `empty-text` 提示）。
 
-现在 List 经 M41·R1 的运行期态自述钩子搬这份行集，口径与 [Table](table.md#命令式行集跨整树重建存活m69h29) 一致：
+现在 List 经 的运行期态自述钩子搬这份行集，口径与 [Table](table.md#命令式行集跨整树重建存活m69h29) 一致：
 
 - **只搬行集，不搬选中 / 悬停 / 待提交点击**：它们按行下标存，而上一节「行数变化即作废」是既有口径，
   搬过去反而会把高亮串到别的行（回注走 `set_data_boxed`，行数变化时自然清掉这些态）。
@@ -397,18 +397,17 @@ DSL 没写 `data:` 绑定、模型里也没这份集合。整树重建（resize 
 门禁测试（`list::tests`）：`imperative_rows_survive_rebuild`、`bound_rows_are_left_to_the_model`、
 `empty_list_hands_over_nothing`。
 
-## 在浮层宿主里点行也能提交（M97·H69）
+## 在浮层宿主里点行也能提交
 
 List 的行点击是**抬起提交**语义（与触屏滚动不误触同源）：按下只写 `pending_press`（`list.rs` 里
 `handle_mouse_pressed`），真正把选中落下、把 `@click` 派发出去的是抬起之后由 `app.rs` 在独立
 `MouseClickEvent` 里调 `WidgetRegistry::commit_pending_list_clicks` 那条提交泵。旧写法只遍历
 `self.widgets` 顶层 + ScrollView 一层 ⇒ **Dialog / Drawer / Tab 内容子件里的 List 画得出来、
-点下去什么都不发生**（选中不落、`@click` 不派发、也不报错），同一形状在 `GridView` 侧同样存在
-（advice §57）。
+点下去什么都不发生**（选中不落、`@click` 不派发、也不报错），同一形状在 `GridView` 侧同样存在。
 
-M97·H69 把这条补齐：`commit_pending_list_clicks` 与 `reset_all_list_pending` 两条泵都改为**按
-`Widget::host_content_children` 钩子下钻**——凡实现了该钩子的顶层件都吃这一趟。判据与 M51·H11
-集合回灌穿透浮层、M34·H2 子件 `@click` 按 id 直查、M78·H39 浮层 Overlay 回收属同一族：
+修复后把这条补齐：`commit_pending_list_clicks` 与 `reset_all_list_pending` 两条泵都改为**按
+`Widget::host_content_children` 钩子下钻**——凡实现了该钩子的顶层件都吃这一趟。判据与
+集合回灌穿透浮层、 子件 `@click` 按 id 直查、 浮层 Overlay 回收属同一族：
 **登记全了、出口就不能只认主表**。新增浮层宿主只需覆写 `host_content_children`，本泵自动生效，
 无需再改 core。
 
@@ -424,7 +423,7 @@ M97·H69 把这条补齐：`commit_pending_list_clicks` 与 `reset_all_list_pend
 
 Dirty 折算与 `end_host_scope` 同口径：子件 id 不在真实主表，加进 `dirty_widgets` 也画不出来
 （无害但空转），提交泵改为置 `overlay_dirty = true`，让宿主 Overlay 那一层整体重绘，选中/悬停色
-当帧落地。`GridView` 与 `List` 共用本泵（M31·D4 那一条腿），一并补齐。
+当帧落地。`GridView` 与 `List` 共用本泵，一并补齐。
 
 > **tip**：若需 FloatLayout 承载候选列表并按行提交，请改走 Dialog 或 Drawer（两者已接入本泵），
 > 或按 `host_content_children` 协议给 FloatLayout 补一份覆写；纯只读展示可继续用 FloatLayout。

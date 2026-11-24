@@ -28,18 +28,18 @@
 //! - `cb_counter`（④ 计数 + 变长睡）：同视图两次回调必须**全序且不丢不重**——读数应恒为
 //!   `1,2,3,…`，出现重复或跳号即说明并发化过头了（见决策 D4）。
 //! - `cb_blocking`（⑤ 忙等改 `task::run_blocking`）：native 把同一段忙等挪进 blocking 线程池
-//!   → UI 线程空闲、Loading 不顿；**Web 无处可挪**，原地执行并留一条 warn（物理边界，
+//!   UI 线程空闲、Loading 不顿；**Web 无处可挪**，原地执行并留一条 warn（物理边界，
 //!   [`core::common::task`] 模块头已声明不在此承诺）。
 //! - `cb_chunked`（⑥ `task::chunked` 分片）：同样的总活儿切成 50 片、片间让出，
 //!   总时长不降反升（web 上让出被浏览器钳到 ≥4ms/片），但每一片之间画面都能插进来 ——
 //!   这是 Web 侧对付「在烧」的唯一手段。单片若粗到吃掉一帧，会自己报
 //!   `perf|task.chunk.slow`，照它调小每片件数即可。
-//! - `cb_burn_adaptive`（⑬，M72·G2）：与 ② **同一份活儿**，但改 [`task::chunked_adaptive`]——
+//! - `cb_burn_adaptive`（⑬）：与 ② **同一份活儿**，但改 [`task::chunked_adaptive`]——
 //!   调用方只给「单片该多久」（[`ADAPTIVE_BUDGET_US`]），一片装几件由实测单片墙钟反推。
 //!   与 ② 成对点：② 必留一条 `callback.stall_scale`（error，单次即报、不等累计、不靠看门狗），
 //!   ⑬ 同一份活儿**不应再出现**（每片都让出过）。
 //!
-//! M23·G8-B 之后追加的五个按钮（**两段式：把长回调移出 UI 线程的框架通道**）：
+//! -B 之后追加的五个按钮（**两段式：把长回调移出 UI 线程的框架通道**）：
 //! - `cb_task`（⑦ Auto）/ `cb_task_never`（⑧ Never）：同样 200ms 的忙等改走
 //!   [`background_task::Task`](huiyu_gui::core::app::background_task::Task) —— UI 段只登记 + 起活儿
 //!   并**立即返回**（它的墙钟就在结论里，期望 µs 量级），后台段算，done 段作为普通回调写回。
@@ -53,23 +53,23 @@
 //!   真把在途归属摘干净。只应看到两条 warn（注销清理 + 结果无人认领），
 //!   出现 `Unhandled callback` 或对已注销视图 dispatch 就是挂钩失效。
 //!
-//! M71·H31（advice §34）之后追加的按钮：
+//! 之后追加的按钮：
 //! - `cb_panic`（⑫）：回调体让出 120ms（让心跳排进本视图队列）后 **故意 panic**，验在途兜底
 //!   [`InflightGuard`](huiyu_gui::core::app::callback_pump) 在真端是否既收回 `inflight` 标记、
 //!   又补起一个排水任务把队列跑完（无头门禁只走到「无 TaskOps 槽位 ⇒ 反认领」那半边）。
 //!   期望：一条 `handler=cb_panic 停在 phase=in-callback` 的 error + 后续 `on_tick` 照常 +
 //!   本视图此后仍可点；进程不退出（tokio 逐任务隔离 panic）。取证腿见该脚本 leg D。
 //!
-//! M79（在途 await 的抢占式取消）追加的按钮：
+//! 在途 await 的抢占式取消：追加的按钮
 //! - `cb_never`（⑭）：先同步忙等（`cb-hang` 档 3s）把 UI 线程按住、逼看门狗判死，
 //!   随后 park。判读：`callback.deadlock` →
 //!   `perf|callback.cancel|…;handler=cb_never;phase=cancelled;was=in-callback` → 再点 ① 1s 内返回。
 //!   反向对照：`HYGUI_CB_CANCEL_ON_STALL=0` 时只有 deadlock、没有 cancel，本视图此后再不响应
-//!   回调（正是 M79 之前「只能报警、只能重启」的现场）。取证腿见 `scripts/verify_cb_cancel.ps1`。
+//!   回调（正是  之前「只能报警、只能重启」的现场）。取证腿见 `scripts/verify_cb_cancel.ps1`。
 //!   **默认档（未开 `cb-hang`）不制造死现场**：默认判死阈值 18s 在这档永远到不了，
 //!   故 park 改成 20s 有界占用（[`NEVER_PARK_MS`]），到点自行返回——否则人手误点一下就把本页弄死。
 //!
-//! M84（主线程阶段归因）追加的按钮：
+//! 主线程阶段归因：追加的按钮
 //! - `cb_render_hang`（⑮）：**回调全程不干活**，只请求「下一次主线程增量渲染先同步忙等」
 //!   [`RENDER_HANG_MS`]。这是本页唯一一条能制造 D2「渲染卡死」现场的路径：回调侧再慢也只是
 //!   「泵/回调停摆」，而这条会让泵心跳照常推进、主线程却停在 `incremental-render`。
@@ -77,7 +77,7 @@
 //!   且工件/dump 头部同一行读数。`HYGUI_CB_SAMPLE_MS=100` 时检测延迟相应下降。
 //!   ⚠ 仅 debug 构建有动作（release 编译为空），且一次性的——不会污染后续帧。
 //!
-//! M81（回调内的协作式取消）追加的按钮：
+//! 回调内的协作式取消：追加的按钮
 //! - `cb_cancel_scope`（⑰）：回调体里给自己挂一条**超时预算**（[`SCOPE_BUDGET_MS`]），却去 await
 //!   一段明显更长的活儿（[`SCOPE_WORK_MS`]）。到点 ⇒ 令牌置位 ⇒ `run_view_queue` 的 `select!`
 //!   取消分支胜出 ⇒ **丢弃本轮 future**：`CancelScope` 的闭包因此被执行（写一条审计进
@@ -87,7 +87,7 @@
 //!   本按钮靠**业务预算**，默认档就能点、四端（含 Web）走同一条等待侧代码。
 //!
 //! ⚠ done 段（`cb_task_done` / `cb_task_flood_done`）**不在 DSL 里挂载**：回投按发起时记下的
-//! handler 名直接构造回调，不查事件路由表。M23·G8-C 交付了宏生成 handler 名编译期常量
+//! handler 名直接构造回调，不查事件路由表。-C 交付了宏生成 handler 名编译期常量
 //! （`Self::HANDLER_CB_TASK_DONE` 等），Rust 侧 `Task::done()` 已改用常量（拼错即编译失败）。
 
 use std::sync::{Arc, Mutex, OnceLock};
@@ -192,7 +192,7 @@ const RENDER_HANG_MS: u64 = 600;
 const CANCEL_WORK_MS: u64 = 3_000;
 const CANCEL_AFTER_MS: u64 = 300;
 
-/// ⑰ 取消预算演示（M81·G4/G6）：本轮的**超时预算**与一段故意超出它的活儿（ms）。
+/// ⑰ 取消预算演示：本轮的**超时预算**与一段故意超出它的活儿（ms）。
 ///
 /// 两者的差值就是这条演示本身：预算先到点 ⇒ 令牌置位 ⇒ 本轮在 park 处被丢弃。
 /// 取「预算 300ms / 活儿 2s」而不是反过来，是为了让人手点下去就能看见 G4 的全部三个后果
@@ -274,11 +274,11 @@ pub struct CallbackStress {
     /// 用布尔而非直接存枚举，是为了让这个 `#[state]` 字段有 `Default`。
     #[state]
     pub flood_sync_auto: bool,
-    /// ⑰ 的审计行：由 `CancelScope` 的清理闭包写入（M81·G4/G6）。
+    /// ⑰ 的审计行：由 `CancelScope` 的清理闭包写入。
     ///
     /// 为什么必须是进程侧的 `Arc<Mutex<…>>` 而不是 `self` 上的一个 `String` 字段：清理闭包跑在
     /// **本轮 future 被 drop 的那一刻**，那里拿不到 `&mut self`（视图锁的正主还在手上，硬拿就是
-    /// advice §34 那一类自锁）。`#[state]` 让宏跳过全部绑定臂（`Vec<String>` 既无 `FromStr`
+    ///  那一类自锁）。`#[state]` 让宏跳过全部绑定臂（`Vec<String>` 既无 `FromStr`
     /// 也无 `Display`），读数则由 ⑰ 自己折进 `result_text` 呈现。
     #[state]
     pub audit: Arc<Mutex<Vec<String>>>,
@@ -393,7 +393,7 @@ impl CallbackStress {
             "③ 已返回 = 重入已被降级（改造前此处永远回不来）".to_string();
     }
 
-    /// ⑫ 回调体 panic：验 M71·H31 的**在途兜底**在真端成立。
+    /// ⑫ 回调体 panic：验  的**在途兜底**在真端成立。
     ///
     /// 先让出再炸是本按钮的全部技巧：[`PANIC_AFTER_MS`] 说明理由（否则「未排空即退出」那条
     /// 分支根本不会被命中）。而 panic 本身经 `InflightGuard::drop` 回收在途标记，与「怎么死的」
@@ -403,7 +403,7 @@ impl CallbackStress {
     /// 期望读数（`scripts/verify_callback_stall.ps1` 的 leg D 按这三条判）：
     /// 一条 `error!`「回调任务未排空即退出（panic）… handler=cb_panic 停在 phase=in-callback」、
     /// 其后 `on_tick` 继续被 dispatch（排水真跑完而不是只起了个头）、再点 ① 仍能进 `cb_await`
-    /// （视图没被打成 advice §34 那种「此后只入队」的僵尸），且进程不退出。
+    /// （视图没被打成  那种「此后只入队」的僵尸），且进程不退出。
     #[callback]
     async fn cb_panic(&mut self) {
         // 注意这一行写入**不会**当场生效：本轮在收尾（①②③ 三段）之前就被 panic 打断，
@@ -413,10 +413,10 @@ impl CallbackStress {
             PANIC_AFTER_MS
         );
         task::sleep_ms(PANIC_AFTER_MS).await;
-        panic!("M71·H31 夹具故意 panic：验 InflightGuard::drop 的真端兜底（正常收尾不会走到这里）");
+        panic!("夹具故意 panic：验 InflightGuard::drop 的真端兜底（正常收尾不会走到这里）");
     }
 
-    /// ⑭ 永不返回的 await（M79·G6）：验「在途 await 能不能被抢占式取消」。
+    /// ⑭ 永不返回的 await：验「在途 await 能不能被抢占式取消」。
     ///
     /// 形态分两段，顺序不可颠倒：
     /// 1. **先同步忙等** [`NEVER_BLOCK_MS`]：看门狗判的是**泵心跳静止**，而本页的 `on_tick` 每帧
@@ -430,7 +430,7 @@ impl CallbackStress {
     ///
     /// 与 ⑫ 的对照：⑫ 验的是「任务怎么死的都能回收」，本按钮验的是「**活着 park 住的那一轮**
     /// 能被叫醒并丢弃」。缺了 Notify，任务就永远停在 `pending()`，本轮与后续队列一起死——
-    /// 这正是 M79 之前的现场（令牌只能置位，没人叫醒它）。
+    /// 这正是  之前的现场（令牌只能置位，没人叫醒它）。
     ///
     /// ⚠ `HYGUI_CB_CANCEL_ON_STALL=0` 的反向对照：只有 `callback.deadlock`、没有
     /// `callback.cancel`，本视图此后再不响应回调（需重启进程）。
@@ -471,7 +471,7 @@ impl CallbackStress {
         };
     }
 
-    /// ⑮ 渲染停摆取证（M84·L5）：**回调体不干活**，只请求「下一次主线程增量渲染先忙等」。
+    /// ⑮ 渲染停摆取证：**回调体不干活**，只请求「下一次主线程增量渲染先忙等」。
     ///
     /// 为什么要这条：本页其余按钮制造的都是回调/泵停摆——主线程卡在渲染（`draw()` / 增量脏件
     /// / present）时，泵心跳照常推进，仅看心跳的看门狗完全盲。本按钮把忙等放在**主线程渲染**
@@ -616,7 +616,7 @@ impl CallbackStress {
             "⑥ 已返回：总时长可比 ② 更长，但每次让出都给了画面一线机会".to_string();
     }
 
-    /// ⑬ 出路 B′（M72·G2）：与 ② **完全同一份活儿**（`BURN_ACTIVE_MS` 件 × 1ms 忙等），
+    /// ⑬ 出路 B′：与 ② **完全同一份活儿**（`BURN_ACTIVE_MS` 件 × 1ms 忙等），
     /// 但改用 [`task::chunked_adaptive`] 按**时间预算**切片——调用方不再猜「每片几件」。
     ///
     /// 判读：与 ② 成对点。② 应留一条 `callback.stall_scale`（error，单次即报）；
@@ -644,7 +644,7 @@ impl CallbackStress {
             }
         })
         .await;
-        // 取证行（M72 验收用，ASCII、无 HYGUI_PERF 门控）：脚本靠它证明
+        // 取证行（验收用，ASCII、无 HYGUI_PERF 门控）：脚本靠它证明
         // 「⑬ 真的跑完了同一份活儿」——否则「没出现 stall_scale」可能只是根本没点到。
         tracing::info!(
             "cb-burn-adaptive: wall={}ms chunks={} total={} budget_us={}",
@@ -682,7 +682,7 @@ impl CallbackStress {
         self.status_label = "峰值间隔与顺序断言区已清零，可开始下一轮".to_string();
     }
 
-    // ==================== ⑦⑧⑨⑩⑪：M23·G8-B 两段式（把长回调移出 UI 线程）====================
+    // ==================== ⑦⑧⑨⑩⑪：-B 两段式（把长回调移出 UI 线程）====================
 
     /// ⑦ 两段式（`SyncMode::Auto`）：与 ②⑤⑥ 同样 200ms 的活儿，但不在回调体内 `await`。
     ///
@@ -735,7 +735,7 @@ impl CallbackStress {
     async fn cb_task_stale(&mut self, event: &Event) {
         self.task_start = Some(Instant::now());
         let token = Task::of(event)
-            // M23·G8-C：done handler 名用宏生成的编译期常量，杜绝字符串拼写错误；
+            // -C：done handler 名用宏生成的编译期常量，杜绝字符串拼写错误；
             // 本例故意用字面量——`cb_task_stale_done` 没有对应的 `#[callback]` 方法，
             // 若归属没被 `forget` 摘干净、回调真被投给活视图，`handle_callback` 会打出
             // `callback.unhandled`，正好把缺陷暴露出来。
@@ -792,7 +792,7 @@ impl CallbackStress {
                 self.status_label = "⑦⑧ TypeMismatch：结果已放回表里，用对类型仍可再取".to_string();
             }
             TaskOutcome::Cancelled => {
-                // M85：取消也是走同一个 done handler，只是没有载荷。分开写而不是塌进 Stale：
+                // 取消也是走同一个 done handler，只是没有载荷。分开写而不是塌进 Stale：
                 // 「我自己叫停的」与「结果不见了」对使用者的含义正相反。
                 self.result_text = format!("{origin}：本轮已被取消（无载荷），TaskDone 不该再来");
                 self.status_label =
@@ -823,7 +823,7 @@ impl CallbackStress {
         }
     }
 
-    /// ⑯ 取消在途后台任务（M85·N1）：起一条 [`CANCEL_WORK_MS`] 的后台活儿，
+    /// ⑯ 取消在途后台任务：起一条 [`CANCEL_WORK_MS`] 的后台活儿，
     /// [`CANCEL_AFTER_MS`] 后取消它。
     ///
     /// 期望读数：
@@ -868,7 +868,7 @@ impl CallbackStress {
         };
     }
 
-    /// ⑰ 回调内的协作式取消（M81·G6）：给自己挂一条**超时预算**，到点被丢弃，并留下取消现场。
+    /// ⑰ 回调内的协作式取消：给自己挂一条**超时预算**，到点被丢弃，并留下取消现场。
     ///
     /// 三个读数按点击顺序看（第一次点拿到 ①②，第二次起额外拿到 ③）：
     /// 1. **park 之前**写好的 `result_text`：上一轮的取消现场（`last_phase()` / `rounds()`，G5）
@@ -1035,7 +1035,7 @@ mod tests {
         //
         // ⚠ **done 段不在本清单里**（`cb_task_done` / `cb_task_flood_done`）：回投走
         // `background_task::dispatch`，按发起时记下的 handler 名直接构造回调，不查事件路由表，
-        // 所以它们既不必、也不该出现在 DSL 中（DSL 标注形态属 M23·G8-C）。
+        // 所以它们既不必、也不该出现在 DSL 中（DSL 标注形态属 -C）。
         for handler in [
             "cb_await",
             "cb_burn",

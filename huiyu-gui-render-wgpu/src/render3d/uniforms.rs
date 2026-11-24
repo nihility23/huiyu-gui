@@ -37,17 +37,17 @@ pub struct SceneUniform {
     pub light_count: f32,
     /// 光源数组（方向光 + 点光混合，未用槽位全零即可）
     pub lights: [GpuLight; MAX_LIGHTS],
-    /// M8·C4：解析式渐变天空三段色（线性 0-1）+ 强度；每个 vec3 与紧跟标量配对凑 16B
+    /// 解析式渐变天空三段色（线性 0-1）+ 强度；每个 vec3 与紧跟标量配对凑 16B
     pub env_top: [f32; 3],
     pub env_intensity: f32,
     pub env_horizon: [f32; 3],
     pub _pad1: f32,
     pub env_ground: [f32; 3],
     pub _pad2: f32,
-    /// M8·C3：第一盏方向光的光空间 View*Proj（正交投影），shadow pass 投影与
+    /// 第一盏方向光的光空间 View*Proj（正交投影），shadow pass 投影与
     /// 片元 world→shadow UV 映射共用同一矩阵
     pub light_view_proj: [[f32; 4]; 4],
-    /// M8·C3：x=开关(1=启用)，y=纹素尺寸(1/SHADOW_MAP_SIZE)，z=深度 bias，w=法线偏移
+    /// x=开关(1=启用)，y=纹素尺寸(1/SHADOW_MAP_SIZE)，z=深度 bias，w=法线偏移
     pub shadow_params: [f32; 4],
 }
 
@@ -66,10 +66,10 @@ pub struct GpuLight {
 /// 单视口最大光源数（与 WGSL 数组长度一致）。
 pub const MAX_LIGHTS: usize = 4;
 
-/// M8·C3：shadow map 固定分辨率（正方形，Depth32Float）。
+/// shadow map 固定分辨率（正方形，Depth32Float）。
 pub const SHADOW_MAP_SIZE: u32 = 1024;
 
-/// M8·C3：阴影光空间参数（CPU 侧载体，打包进 SceneUniform 尾部两字段）。
+/// 阴影光空间参数（CPU 侧载体，打包进 SceneUniform 尾部两字段）。
 #[derive(Copy, Clone, Debug, Default)]
 pub struct SceneShadow {
     /// 光空间 View*Proj（由 render3d::shadow_light_matrix 计算）
@@ -86,11 +86,11 @@ pub struct ModelUniform {
     pub model: [[f32; 4]; 4],
     /// PBR 基础色 RGBA
     pub base_color: [f32; 4],
-    /// 金属度 / 粗糙度 / 无光照标志 / M8·B3 metallic-roughness 贴图开关
+    /// 金属度 / 粗糙度 / 无光照标志 /  metallic-roughness 贴图开关
     pub metallic: f32,
     pub roughness: f32,
     pub unlit: f32,
-    /// M8·B3：>0.5 时片元从 mr_tex 采样金属度/粗糙度（g=粗糙度、b=金属度），
+    /// >0.5 时片元从 mr_tex 采样金属度/粗糙度（g=粗糙度、b=金属度），
     /// 否则用上面 uniform 的标量 metallic/roughness（零回归）。
     pub mr_enabled: f32,
     /// 贴图 UV 平铺与偏移
@@ -220,7 +220,7 @@ mod tests {
         assert_ne!(su.view_proj, [[0.0; 4]; 4]);
     }
 
-    /// M8·C4：渐变天空三段色与强度透传到 GPU 布局尾部。
+    /// 渐变天空三段色与强度透传到 GPU 布局尾部。
     #[test]
     fn scene_uniform_maps_env_sky() {
         let env = crate::render3d::types::EnvSky {
@@ -245,7 +245,7 @@ mod tests {
         assert_eq!(su.light_count, MAX_LIGHTS as f32);
     }
 
-    /// M8·C3：阴影开关与光矩阵透传；关闭时 shadow_params.x 归零（着色器据此跳过）。
+    /// 阴影开关与光矩阵透传；关闭时 shadow_params.x 归零（着色器据此跳过）。
     #[test]
     fn scene_uniform_maps_shadow_switch() {
         let m = glam::Mat4::from_translation(glam::Vec3::new(1.0, 2.0, 3.0)).to_cols_array_2d();

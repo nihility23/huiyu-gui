@@ -165,7 +165,7 @@ pub fn cursor_in_client(_hwnd: isize) -> Option<(f32, f32)> {
 
 /// 取**当前光标**在屏幕上的物理像素坐标；失败返回 `None`。
 ///
-/// 存在理由（advice §55 建议 7）：独立窗（`display-mode: centered`）不该钉死在主屏 ——
+/// 存在理由：独立窗（`display-mode: centered`）不该钉死在主屏 ——
 /// 多屏机器上主窗拖到副屏时，居中窗会一律跳回主屏正中。缺的不是算式而是 **monitor 来源**，
 /// 故以「光标所在显示器」作锚点（非模态独立窗的最低要求；模态窗理想应相对**父窗**所在显示器，
 /// 但动态建窗的 pending 队列只带 `view_id`、拿不到父窗句柄 ⇒ 本批以光标显示器作等价达成并留开放项）。
@@ -199,11 +199,11 @@ pub fn cursor_screen_pos() -> Option<(i32, i32)> {
 
 /// 取**给定点所在显示器**的工作区矩形 `(left, top, right, bottom)`（物理像素）；失败返回 `None`。
 ///
-/// 存在理由（advice §55 建议 2）：`display-mode: centered` 旧算式用 `monitor.size()`（**整屏**）居中，
+/// 存在理由：`display-mode: centered` 旧算式用 `monitor.size()`（**整屏**）居中，
 /// 80px 任务栏带被当成可用空间 ⇒ 窗口底边必然吃进任务栏（实测查看器压 51px）。要扣任务栏就得取
 /// **工作区**而非整屏。winit 0.30.13 无 `MonitorHandle::work_area()`（取证：全 `src` 搜不到 `work_area`），
 /// 故平台侧自取：`MonitorFromPoint`（`MONITOR_DEFAULTTONEAREST`，光标越界时就近吸附）→ `GetMonitorInfoW`
-/// 的 `rcWork`。比 `SPI_GETWORKAREA` 强的地方是**逐显示器**（后者只给主屏），与建议 7 的副屏锚点配套。
+/// 的 `rcWork`。比 `SPI_GETWORKAREA` 强的地方是**逐显示器**（后者只给主屏），与 的副屏锚点配套。
 /// PMv2 进程里 `rcWork` 即物理像素，与 [`cursor_screen_pos`] / winit `outer_size` 同口径。
 #[cfg(target_os = "windows")]
 pub fn work_area_at(x: i32, y: i32) -> Option<(i32, i32, i32, i32)> {

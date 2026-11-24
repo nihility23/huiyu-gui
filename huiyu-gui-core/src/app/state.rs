@@ -1,8 +1,8 @@
-//! M26 · 状态机与隐式动画：DSL 结构标签的构建期数据模型
+//! 状态机与隐式动画：DSL 结构标签的构建期数据模型
 //!
 //! 视图内以三个非可视结构标签声明「视觉状态」与其过渡动画：
 //!
-//! - `VisualState { name  when  <属性覆盖块> }`——一个命名状态：`when`（可空）为 M25 `{{}}`/裸字段
+//! - `VisualState { name  when  <属性覆盖块> }`——一个命名状态：`when`（可空）为  `{{}}`/裸字段
 //!   表达式，运行期经 [`crate::ui::widget_factory::WidgetFactory::eval_binding_expr`] 求值为真则该态激活；
 //!   其余属性即「覆盖块」，跃变到该态时逐条下发到宿主自身属性。
 //! - `VisualStateTransition { from  to  property  duration  easing }`——声明从 `from` 态到 `to` 态、
@@ -16,7 +16,7 @@
 //! [`crate::component::widget::widget_trait::WidgetRegistry`]，运行期由 `reconcile_states`（状态跃变）
 //! 与 `set_widget_attr`（隐式动画拦截）驱动。
 //!
-//! 边界（诚实标注，与 Roadmap M26 决策一致）：
+//! 边界（诚实标注，与 Roadmap  决策一致）：
 //! - **仅宿主自身**：覆盖块只改声明它的容器/视图根自己的属性，不支持命名后代 `target:` 叠加。
 //! - **补间覆盖**：数值属性与颜色（`*-color`/`background`）走补间；文本内容为字符串不可插值 ⇒
 //!   落「立即赋值」（终值即目标串）。Opacity 全渲染链未接线，本轮不拉通路。
@@ -28,7 +28,7 @@ use std::collections::HashMap;
 
 use crate::component::widget::property_animation::EasingCurve;
 
-/// M26：`collect_state_declarations` 的构建期产物——按**宿主 widget id**（= 声明该结构标签的
+/// `collect_state_declarations` 的构建期产物——按**宿主 widget id**（= 声明该结构标签的
 /// 父组件 `Component.id`，与 `registry.insert(layout.id)` 的键同源、跨 resize/热重载整树重建保持稳定）
 /// 分组收纳三类声明，以及宿主被覆盖属性的**基态字面量**（供状态回退/补间 `from` 取值）。
 #[derive(Clone, Debug, Default)]

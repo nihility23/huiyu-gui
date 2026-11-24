@@ -26,7 +26,7 @@
 //! - **增量渲染与多窗口**：`render_dirty_window` 增量分支接通 framebuffer 复用；`punch_transparent`
 //!   以 `Zero/Zero` 混合把区域擦为全透明（供 Scene3D `below` 打洞）；`window_id` 采集/合成同源。
 //! - **Web(wasm32)**：异步 `request_device`（去 `pollster::block_on`）+ 由 `<canvas>` 建 WebGPU
-//!   Surface、走同一 `GpuPresent` WebGPU 直出（M8）。
+//!   Surface、走同一 `GpuPresent` WebGPU 直出。
 //!
 //! 注：wasm32 下 WebGPU backend 的 `Device/Buffer/Texture` 含 `Rc<..>` 而非 `Send + Sync`；本
 //! crate 单线程世界无真并发，故对 [`WgpuRender`] 在 `#[cfg(target_arch = "wasm32")]` 下补
@@ -46,7 +46,7 @@ pub mod render3d;
 pub use gpu_context::GpuContext;
 pub use wgpu_render::WgpuRender;
 
-/// M8·G2：按 `WGPU_BACKEND` 环境变量建 `wgpu::Instance`（未设置时与 `Instance::default()` 逐位等价）。
+/// 按 `WGPU_BACKEND` 环境变量建 `wgpu::Instance`（未设置时与 `Instance::default()` 逐位等价）。
 ///
 /// 此前建窗与 headless 测试一律 `Instance::default()`（= 全后端、由 wgpu 自行挑选），导致
 /// `WGPU_BACKEND=gl` 之类的指定**被静默忽略** —— GL 后端矩阵（`msaa: 4` 的 resolve 表现、

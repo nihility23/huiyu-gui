@@ -8,7 +8,7 @@
 ///
 /// Web 入口（`huiyu-gui-platform-web::web_asset`）在装配宿主页预取表后，用**同一份**
 /// 清单做「字体是否随产物分发」的预检（清单为空/候选全 miss 时先于 shaping panic
-/// 打出可读诊断，见路线图 M12·W3）。两处必须同源，故集中在此声明。
+/// 打出可读诊断）。两处必须同源，故集中在此声明。
 pub const FONT_CANDIDATE_PATHS: [&str; 5] = [
     "assets/simhei_subset.ttf",
     "assets/simhei.ttf",
@@ -57,7 +57,7 @@ pub const IOS_SYSTEM_FONT_PATHS: [&str; 4] = [
     "/System/Library/Fonts/Heiti.ttc",
 ];
 
-/// 解析 CSS 风格的 `font-family` **逗号回退链**（M35·P1）。
+/// 解析 CSS 风格的 `font-family` **逗号回退链**。
 ///
 /// 把 `"PingFang SC, \"Noto Sans CJK SC\", sans-serif"` 这样的声明切成**保序**的候选族名序列：
 /// 按 `,` 切分 → 逐项 `trim` → 剥成对包裹的双/单引号 → 再去空白 → 丢弃空项。

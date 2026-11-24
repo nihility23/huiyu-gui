@@ -127,7 +127,7 @@ match dlg.result.take() {
 | `pick_save_path(title, default_name, filters)` | 选保存目标，返回的路径再交给 `write_file` 落字节 | `Option<String>` |
 | `open_native(mode, title, filters)` / `open_native_multi(title, filters, multiple)` | 按 `FileDialogMode::{Open, Directory, Save}` 调起对应原生面板；`save_bytes(target, bytes)` 写回保存目标 | `Option<String>` / `Vec<String>` |
 | `write_file(target, bytes)` | 把字节写到 `pick_save_path` / `open_native(Save)` 返回的目标。**失败返回带类别的原因串**（权限不足 / 路径不存在 / 磁盘满 / 被其它程序占用 / 句柄失效），而非一个 `bool` | `Result<(), String>` |
-| `read_file(path)` | 读取 `pick_file` 返回路径的**字节**（与 `write_file` 对称，M44·H4） | `Result<Vec<u8>, String>` |
+| `read_file(path)` | 读取 `pick_file` 返回路径的**字节**（与 `write_file` 对称） | `Result<Vec<u8>, String>` |
 | `read_text(path)` | 同上并按 UTF-8 解码；非 UTF-8 的原因串自带处置建议（Excel 在中文 Windows 上「另存为 CSV」默认存 GBK） | `Result<String, String>` |
 
 ### 各端的路径形状与可用范围（`pick_*` / `read_*` / `write_file`）
@@ -157,7 +157,7 @@ use huiyu_gui_core::common::global_api;
 if global_api::pick_supported() {
     if let Some(path) = global_api::pick_file("选择图片", &[("图片", &["png", "jpg"])]).await {
         // 桌面为真实绝对路径；Web/Android/iOS 为 `picked://...` 虚拟路径，可直接交给 Image 的 src
-        // M44·H4：读内容也不必自己 std::fs（那在 wasm 根本不存在），四端同一入口
+        // 读内容也不必自己 std::fs（那在 wasm 根本不存在），四端同一入口
         match global_api::read_file(&path).await {
             Ok(bytes) => { /* … */ }
             Err(e) => tracing::error!("读文件失败：{e}"),   // 失败串自带类别，可直接上屏

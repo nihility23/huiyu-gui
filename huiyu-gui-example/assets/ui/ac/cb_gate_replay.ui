@@ -1,4 +1,4 @@
-# CI 硬门槛回放页（M72·G5）——`HYGUI_CALLBACK_GATE=fail` 的无人值守夹具。
+# CI 硬门槛回放页——`HYGUI_CALLBACK_GATE=fail` 的无人值守夹具。
 #
 # 为什么单独一页：桌面的 start_view 根**必须是 Window**（platform-desktop 的 load_ui 会
 # 硬断言），而 callback_stress 的根是 VLayout（它按「原地导航」设计）。所以门禁回放拿

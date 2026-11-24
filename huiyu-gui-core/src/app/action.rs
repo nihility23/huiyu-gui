@@ -1,4 +1,4 @@
-//! M33·K3 声明式 Action 注册表（进程级）。
+//!  声明式 Action 注册表（进程级）。
 //!
 //! 视图内以结构标签 `Action { id/text/shortcut/on-trigger }` 声明一段可复用动作，
 //! 构建期（`WidgetFactory::register_view_with_box`）由 `collect_action_definitions` 从组件树
@@ -43,7 +43,7 @@ pub fn register_action(def: ActionDef) -> bool {
     let mut map = ACTION_REGISTRY.lock().unwrap();
     if let Some(existing) = map.get(&def.id) {
         tracing::warn!(
-            "[M33·K3] Action id '{}' 重复登记：保留先者 (handler={:?})、忽略后来者 (handler={:?})",
+            "Action id '{}' 重复登记：保留先者 (handler={:?})、忽略后来者 (handler={:?})",
             def.id,
             existing.handler,
             def.handler,
@@ -74,7 +74,7 @@ pub fn unregister_actions_of_view(owner: &str) {
 ///
 /// 修饰键别名：`ctrl`/`control`/`cmd`/`command`/`meta`/`super`/`win`→Ctrl，
 /// `shift`→Shift，`alt`/`option`/`opt`→Alt。分隔符支持 `+`/`-`/空格。
-/// 边界：不处理裸减号作键（`Ctrl+-` 里的 `-` 会被当分隔符吞掉）——超出 M33 最小集。
+/// 边界：不处理裸减号作键（`Ctrl+-` 里的 `-` 会被当分隔符吞掉）——超出  最小集。
 pub fn normalize_shortcut(s: &str) -> String {
     let mut ctrl = false;
     let mut shift = false;

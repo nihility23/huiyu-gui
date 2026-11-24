@@ -3,7 +3,7 @@
 
 pub mod window;
 
-// M67·H27（advice §31）：跨窗模态最小组合——归属（子视图 ↔ 父窗）+ 输入拦截 + 结果回抛。
+// 跨窗模态最小组合——归属（子视图 ↔ 父窗）+ 输入拦截 + 结果回抛。
 // 不做系统级 EnableWindow/modal hint，判据与边界写在该模块头。
 pub mod modal;
 

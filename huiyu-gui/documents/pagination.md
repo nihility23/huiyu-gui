@@ -220,7 +220,7 @@ Pagination {
 | `"page-size-options"` | 逗号分隔的每页条数选项 |
 | `"show-total"` / `"show-first"` / `"show-last"` / `"show-prev"` / `"show-next"` / `"show-jumper"` / `"show-size-changer"` | 各功能块显隐（`true`/`false`/`1`/`0`） |
 
-## 空数据与越界页码（M52·H12）
+## 空数据与越界页码
 
 `total == 0`（筛选无结果、未读全部读完、后端返回空集）与 `page_size == 0` 同档兜底为 **1 页**，
 当前页永远夹在 `[1, 总页数]`：
@@ -252,7 +252,7 @@ Pagination {
 
 泵侧的同类兜底（panic 不再静默冻结整屏）见 [Application 应用与窗口管理](application.md) 的「UI 消息泵的 panic 边界」。
 
-## 每页条数面板的视口自适应（M54·H14）
+## 每页条数面板的视口自适应
 
 `show-size-changer: true` 时，点「N条/页 ▾」弹出的选项面板是一个 **Overlay**（画在窗口层、不随内容滚动）。
 现在它会按视口自行选边：
@@ -289,7 +289,7 @@ TreeSelect 同样只能自己算锚点，且都不做翻转），那是一项跨
 `size_panel_clamped_into_viewport_when_both_sides_tight`、`size_panel_clamps_x_into_viewport_right_edge`、
 `overlay_entry_pins_flipped_geometry_for_hit_testing`、`unknown_viewport_keeps_legacy_anchor`。
 
-## 命令式分页态跨整树重建存活（M69·H29）
+## 命令式分页态跨整树重建存活
 
 `total` / `page-size` / `current` 三项都是 `#[bind(skip)]`：既不吃 `{{}}` 绑定宏的自动通道，也不在 DSL 之外
 留下任何模型副本。业务用命令式通道写进去的值（后端 `total_size`、自己的页码状态）**只活在组件实例里**，
@@ -299,7 +299,7 @@ TreeSelect 同样只能自己算锚点，且都不做翻转），那是一项跨
 视图注册、`on_create` 跑完之后再走一次 `build_widgets_for_view_sync`。故典型故障是
 「`on_create` 里灌好的分页态，窗一显示就没了」：表格有行、分页条却只剩第 1 页、总条数也不对。
 
-现在 Pagination 经 M41·R1 的**运行期态自述**钩子把这三项搬过重建：
+现在 Pagination 经 的**运行期态自述**钩子把这三项搬过重建：
 
 | 阶段 | 行为 |
 |------|------|
@@ -312,7 +312,7 @@ TreeSelect 同样只能自己算锚点，且都不做翻转），那是一项跨
 快照再认领就会用重建前的旧值盖掉绑定重放刚推下来的新值；未绑定的那几项仍须照搬。
 :::
 
-页码按**搬来的总数**夹取，`total == 0` 的空态同样兜到 1 页（与上一节 M52·H12 同口径，不 panic）。
+页码按**搬来的总数**夹取，`total == 0` 的空态同样兜到 1 页（与上一节 同口径，不 panic）。
 
 门禁测试（`pagination::tests`）：`imperative_paging_state_survives_rebuild`、
 `bound_paging_attrs_are_left_to_the_model`、`restored_current_is_clamped_to_restored_total`。

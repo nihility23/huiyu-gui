@@ -1495,6 +1495,50 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
+## M99 · IME 提交回声抑制（切换输入法重复输入）（P1）—— 已交付（2026-11-24，真机腿待验）
+
+> **触发来源**：用户报告（2026-11-24「input/textarea 等待输入的框，当切换输入法的时候，会出现重复输入」）。
+> **根因定性**（读源取证，非实测）：框架的 Commit 链与字符链各自都是**单通道写入**（桌面
+> `Ime::Commit` → `handle_ime_commit`、`KeyPressEvent` → `handle_char_input`；安卓 `commitText` →
+> `UiMessage::ImeText(kind=0)`），重复来自**平台/输入法在切换瞬间把同一串文本经两条通道各送一次**：
+> - Windows：提交串的 WM_CHAR 会挂到确认键的 pending keydown 上（winit `keyboard.rs::finalize` 把
+>   logical_key 折成同串 `Key::Character`，仅单字素结果命中）经字符链再写一遍；或 winit
+>   `event_loop.rs` 的 `WM_IME_COMPOSITION`（GCS_RESULTSTR）与 `WM_IME_ENDCOMPOSITION`（Hangul 兜底臂）
+>   对同一结果串各提交一次；
+> - Android：切换输入法 App 时旧 IME 的 `commitText` 与系统 `finishComposingText` 补提交各送一次。
+>
+> **落点**（`huiyu-gui-core/src/component/widget/widget_trait.rs`，`WidgetRegistry` 级、Input/TextArea/
+> RichEditor/Select 过滤/Table 编辑统一生效）：
+> - **Commit-vs-Commit 去重**（`handle_ime_commit_inner`）：逐字相同、其间无非空合成串的第二份提交丢弃；
+>   非空 Preedit（重新组字）解除护栏 ⇒ 合法的「再打同一个词」放行；
+> - **Commit-vs-字符回声抑制**（`handle_char_input_inner`）：字符逐字命中刚提交串的未消费部分且**非 ASCII**
+>   才吞；任一不匹配立即清护栏。ASCII 刻意不登记——组字字母键在组字态被 IME 吃掉、切英文后接打的
+>   首字母永不构成回声，杜绝「吞掉切英文后的第一个字母」这类次生回归；
+> - 两条抑制都 `debug!` 自报（release 编译期裁剪），真机复现时先看这两行即可定性是哪条通道在重。
+> **边界（如实登记）**：语音 / 手写等「不经合成直投」的输入法**连写同一个字**且其间无任何合成事件时，
+> 第二份会被 Commit-vs-Commit 判据误吞（罕见；`debug!` 可查，出现后再按输入法白名单收窄判据）。
+> **门禁**：`cargo test -p huiyu-gui-core --lib` ⇒ **1188 passed / 0 failed / 4 ignored**（新增
+> `ime_echo_guard_tests` 2 条：双提交只落一份 + 组字放行 + 空 Preedit 不自证清白；字符回声逐字吞 +
+> 不匹配清护栏 + ASCII 提交不登记护栏）；`cargo check --workspace --all-targets`、业务仓
+> `cargo check -p ecg-mis-front --all-targets` 均通过。
+> **真机腿 `[~]`**：Windows 真机（微软拼音 / 搜狗各一）在 Input 与 TextArea 组字态切 Ctrl+Shift、
+> Shift 中英、Win+Space 三种切换各打一轮；安卓真机搜狗 ↔ 讯飞切换各打一轮。判据：框内不出现重复串、
+> 且 logcat / 终端出现 `IME commit echo suppressed` 行即定性。
+>
+> **同日复查补丁（缺陷二则 + 性能结论，2026-11-24）**：自查护栏实现后修掉两处会**误吞合法输入**的缺口——
+> ① **护栏不随焦点迁移清理**（`last_ime_commit` / `ime_composed_since_commit` / `ime_commit_echo_pending`
+> 原为纯注册表级常驻）：A 框提交后焦点切到 B 框，B 里的合法同文直投会被基线误吞、直投字符可能撞上 A
+> 残余的字符回声护栏。现 `set_widget_focused_state`（Tab 环 / 模态归还路径）与
+> `handle_mouse_click_inner`（点击聚焦五处 `EventType::Focus` 派发点合一检测）在焦点落位时调
+> `reset_ime_echo_guard()` 整组复位——护栏语义收窄为「同一次焦点会话内、提交批次紧随的回声」，
+> 而回声必在焦点迁移动作之前抵达，语义自洽。② **非空组字开始不清字符回声残余**：回声挂在提交
+> 批次确认键的 pending keydown 上、必先于下一次击键抵达，故 `handle_ime_preedit_inner` 的非空分支
+> 顺带清 `ime_commit_echo_pending`（原只在 Commit 路径覆盖）。补门禁 2 条
+> `focus_change_resets_ime_echo_guard` / `composition_start_clears_char_echo_pending` ⇒
+> **1190 passed / 0 failed / 4 ignored**。**性能结论**：护栏逐事件 O(1)（最多两次 `String::clone` +
+> 一次 `chars().skip(1).collect()`，仅护栏激活时发生），对打字热路径无可测影响；`cargo check` 期间
+> 仅存的两条 dead_code 警告系既有代码（`has_pending` 等），与本补丁无关。
+
 ## 已关闭里程碑（指针）
 
 > 以下里程碑**已全部关闭**并交付完毕，完整记录归档于 [RoadmapFinished.md](RoadmapFinished.md)；

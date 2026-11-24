@@ -1,4 +1,4 @@
-//! M9·C2 ViewModel 骨架生成。
+//!  ViewModel 骨架生成。
 //!
 //! 从 `.ui` 的 [A1 无损 CST](super::ast) 反推 [ViewModelScaffold]：
 //! - **字段**：所有 `{{field}}` 整值插值、反引号模板内含的 `{{field}}`、`$field` 约定；

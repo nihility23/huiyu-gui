@@ -12,9 +12,9 @@
 //! - 尺寸：显式像素 > `wrap_content` 内容测量（[`size_or`]，与主引擎 `get_dimension` 同源）
 //!   > 宿主兜底，三者不可混为一谈；
 //! - 对齐：交叉轴 `h-align`/`v-align`/`gravity` 与主轴 `justify-content` **转调主引擎同一出口**
-//!   （[`h_shift`] / [`v_shift`] / [`justify`]，M29·G1b）——本模块不建第二份方位词表；
+//!   （[`h_shift`] / [`v_shift`] / [`justify`]）——本模块不建第二份方位词表；
 //! - 叠放族（`FrameLayout` / `StackLayout`）：子件共占内容盒的落位由 [`stack_child_positions`]
-//!   单点实现（M90 缺口 D）——历史上各宿主的容器白名单只认 V/H/Box/Grid，叠放族退化成叶子件，
+//!   单点实现——历史上各宿主的容器白名单只认 V/H/Box/Grid，叠放族退化成叶子件，
 //!   容器背景照画、子件一个都不建。
 
 use huiyu_gui_ui::tree::locate::{
@@ -112,12 +112,12 @@ pub(crate) fn gap_total(space: f32, visible_count: usize) -> f32 {
     }
 }
 
-// ========== 交叉轴对齐与主轴分布（M29·G1b） ==========
+// ========== 交叉轴对齐与主轴分布 ==========
 //
 // 这一族的**词表、回落链与算式全在 `huiyu-gui-ui` 的 `locate.rs`**（`gravity_pair` /
 // `effective_h_align` / `effective_v_align` / `h_align_shift` / `v_align_shift` /
 // `justify_lead_gap`）。本模块只做**参数形态适配**的薄转发：自绘容器历史上各写一份
-// `attributes.get("h-align")`，正是 M29·G0 立门禁要堵的「登记了但没人读 / 各读各的」形态。
+// `attributes.get("h-align")`，正是  立门禁要堵的「登记了但没人读 / 各读各的」形态。
 // 新增容器需要对齐时调这里，**不要**再解析一次属性值。
 
 /// 子件在**容器交叉轴（水平）**上的有效落点位移：`(可用宽, 子件宽)` 折成偏移量。
@@ -156,7 +156,7 @@ pub(crate) fn justify(container: &Component, slack: f32, flow_count: usize, has_
     justify_lead_gap(&justify_mode(container), slack, flow_count)
 }
 
-// ========== 叠放族（FrameLayout / StackLayout，M90 缺口 D） ==========
+// ========== 叠放族（FrameLayout / StackLayout） ==========
 
 /// 是否为「子件共占同一区域」的叠放族容器。
 ///
@@ -164,7 +164,7 @@ pub(crate) fn justify(container: &Component, slack: f32, flow_count: usize, has_
 /// `calculate_box_layout`（后者额外的 `current` 属性在构建期已由
 /// `WidgetFactory::fold_stack_layouts` 折成子件 `hidden` 并摘除）。宿主的容器白名单
 /// **必须**用本判定，不要再各写一份 `tag == "VLayout" || …` 的字面量串——漏了叠放族的
-/// 表现是「容器背景照画、里面一个子件都不建」，静默到截图才能发现（M29·G4 桌面腿实测）。
+/// 表现是「容器背景照画、里面一个子件都不建」，静默到截图才能发现（桌面腿实测）。
 pub(crate) fn is_stack_family(tag: &str) -> bool {
     matches!(tag, "FrameLayout" | "StackLayout")
 }
@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(gap_total(10.0, 1), 0.0);
     }
 
-    /// 叠放族落位（M90 缺口 D 的单一实现）：
+    /// 叠放族落位（全宿主共用的单一实现）：
     /// ① hidden 页不入列（StackLayout 的懒渲染靠这条，不建件也不进命中）；
     /// ② 容器级 `h-align`/`v-align` 决定落点、子件自身声明覆盖容器、都没写时贴内容盒左上角
     ///    （缺省档逐位等于改造前）；

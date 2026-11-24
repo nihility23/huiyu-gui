@@ -7,7 +7,7 @@
 //! 本文件的 3D 视口收集器/全树帧标志等辅助项与组件解耦，保持无条件可用
 //! （widget_factory 的全树帧标记在两种配置下都会调用）。
 //!
-//! M8 组件能力（分档交付）：
+//!  组件能力（分档交付）：
 //! - A1 图元：cube/sphere/plane/cylinder/cone/torus/capsule；A2 glTF：`model="x.glb"`；
 //! - A3 多实体：`<Entity3D>` 子标签（缺省时顶层属性隐式建单实体，旧页面行为不变）；
 //! - B1/B2 材质：texture 贴图、emissive 自发光、unlit、uv-tiling/uv-offset；
@@ -108,7 +108,7 @@ pub fn orbit_angles_from(position: [f32; 3], target: [f32; 3]) -> (f32, f32, f32
 #[cfg(feature = "3d")]
 #[derive(Clone, PartialEq, Debug)]
 pub struct EntityDesc {
-    /// 实体名（`<Entity3D name="...">`）：M8·D3 拾取命中后作为 `@click` 事件 value。
+    /// 实体名（`<Entity3D name="...">`）： 拾取命中后作为 `@click` 事件 value。
     pub name: String,
     /// 网格类型："cube"|"sphere"|"plane"|"cylinder"|"cone"|"torus"|"capsule"|"gltf"
     pub mesh_type: String,
@@ -116,9 +116,9 @@ pub struct EntityDesc {
     pub model_path: String,
     /// Albedo 贴图资源路径（空 = 纯色）
     pub texture: String,
-    /// M8·B3：法线贴图资源路径（空 = 不启用，回退几何法线）
+    /// 法线贴图资源路径（空 = 不启用，回退几何法线）
     pub normal_texture: String,
-    /// M8·B3：metallic-roughness 贴图资源路径（空 = 不启用，用材质标量）
+    /// metallic-roughness 贴图资源路径（空 = 不启用，用材质标量）
     pub mr_texture: String,
     /// 基础色 RGBA（0-255 sRGB）
     pub color: [u8; 4],
@@ -299,7 +299,7 @@ pub struct Scene3D {
     pub height: f32,
     pub visible: bool,
     /// DSL 字符串 `id`（`Scene3D { id: "my_scene" }`）：供 [`WidgetFactory::with_scene3d_by_id`]
-    /// 命令式定位实例（M8·F4）。与 `viewport_id`（u64 全局递增）无关，后者仅用于 present 侧
+    /// 命令式定位实例。与 `viewport_id`（u64 全局递增）无关，后者仅用于 present 侧
     /// 增量帧合并。
     pub id: String,
     /// 视口唯一序号（全局递增）：present 增量帧按此 id 合并视口缓存，
@@ -328,13 +328,13 @@ pub struct Scene3D {
     pub rotation_axis: [f32; 3],
     /// 离屏背景 RGBA（0-255 sRGB；alpha<1 时 3D 区域与 2D 底层透明合成）
     pub background: [u8; 4],
-    /// M8·C4：渐变天空环境三段色（0-255 sRGB，收集时转线性）与强度；
+    /// 渐变天空环境三段色（0-255 sRGB，收集时转线性）与强度；
     /// `env-intensity = 0`（默认）时 IBL 完全关闭，既有页面零回归。
     pub env_top: [u8; 3],
     pub env_horizon: [u8; 3],
     pub env_ground: [u8; 3],
     pub env_intensity: f32,
-    /// M8·C3：方向光阴影映射（shadow map + 3×3 PCF）。`shadow: false`（默认）时
+    /// 方向光阴影映射（shadow map + 3×3 PCF）。`shadow: false`（默认）时
     /// 完全跳过 shadow pass，既有页面零回归；开启后仅第一盏方向光投影。
     pub shadow: bool,
     /// D2：交互轨道相机开关（`orbit: true`）。开启后相机位置由 yaw/pitch/distance 球坐标
@@ -349,14 +349,14 @@ pub struct Scene3D {
     pub orbit_dragging: bool,
     /// 上次拖拽采样点（坐标系与 begin 命中判定一致：顶层=屏幕、ScrollView 内容空间由入口决定）
     pub orbit_last: (f32, f32),
-    /// M8·D3：拾取按下态（orbit 关闭态）——记录视口内按下的屏幕点，
+    /// 拾取按下态（orbit 关闭态）——记录视口内按下的屏幕点，
     /// 抬起时若仍在视口内则射线拾取实体并派发 `@click`（value=命中实体名）。
     pub pick_press: Option<(f32, f32)>,
-    /// M8·F2：z-order 层级。`false`（默认=above）3D 合成于 2D 之上（既有行为）；
+    /// z-order 层级。`false`（默认=above）3D 合成于 2D 之上（既有行为）；
     /// `true`（below）时 3D 先于 2D blit 合成，并在 2D base 打透明洞使 3D 穿透，
     /// 重叠于其上的 2D 控件正常遮盖 3D。
     pub z_below: bool,
-    /// M8·G2：可选 MSAA 采样数（1=关闭，4=4x）。默认 1 保持既有页面逐位零回归；
+    /// 可选 MSAA 采样数（1=关闭，4=4x）。默认 1 保持既有页面逐位零回归；
     /// 渲染层在设备/格式不支持 4x 时自动降级为 1（见 `GpuContext::effective_samples`）。
     pub msaa: u32,
 }
@@ -387,7 +387,7 @@ impl Scene3D {
             rotation_axis: [0.0, 1.0, 0.0],
             // 与旧版离屏清屏色 (0.1,0.1,0.15) 视觉一致（≈26,26,38 sRGB）
             background: [26, 26, 38, 255],
-            // M8·C4：缺省即一套天蓝渐变（仅 env-intensity>0 时生效；也可三色全自配）
+            // 缺省即一套天蓝渐变（仅 env-intensity>0 时生效；也可三色全自配）
             env_top: [110, 168, 220],
             env_horizon: [200, 203, 216],
             env_ground: [74, 66, 58],
@@ -418,7 +418,7 @@ impl Scene3D {
         self.lights.push(l);
     }
 
-    // ============ M8·F4 命令式实体增删 ============
+    // ============  命令式实体增删 ============
 
     /// 当前实体数量（包含隐式默认实体）。顶层无 `<Entity3D>` 时至少为 1。
     pub fn entity_count(&self) -> usize {
@@ -457,7 +457,7 @@ impl Scene3D {
         self.entities.clear();
     }
 
-    /// 命令式按名定位单实体并写属性（M8·F4）：与 DSL `<Entity3D>` 子标签同一 set_attr 入口，
+    /// 命令式按名定位单实体并写属性：与 DSL `<Entity3D>` 子标签同一 set_attr 入口，
     /// 保证属性名称/形式与静态声明一致。命中返回 true，否则 false（不隐式新建）。
     pub fn set_entity_attr_by_name(&mut self, name: &str, key: &str, value: &str) -> bool {
         if let Some(i) = self.find_by_name(name) {
@@ -478,7 +478,7 @@ impl Scene3D {
         }
     }
 
-    /// M8·E1：实体变换动画写入入口。
+    /// 实体变换动画写入入口。
     /// - `entity`：目标实体名（None / 空串 回退为隐式实体 index 0）；
     /// - `prop`：必须是 `AnimatableProperty::is_entity3d()` 的五个变体之一，否则返回 false；
     /// - `value`：当前帧插值（世界坐标单位 / 缩放因子 / 欧拉角度）。
@@ -655,7 +655,7 @@ impl Scene3D {
             "ambient-intensity" | "ambient_intensity" => {
                 if let Ok(v) = value.parse::<f32>() { self.ambient_intensity = v; }
             }
-            // M8·C4：渐变天空 IBL（三色 + 强度；强度 0=关闭，默认值零回归）
+            // 渐变天空 IBL（三色 + 强度；强度 0=关闭，默认值零回归）
             "env-top" | "env_top" => {
                 if let Some(c) = crate::ui::builder::parse_color(value) {
                     self.env_top = [c.red, c.green, c.blue];
@@ -674,15 +674,15 @@ impl Scene3D {
             "env-intensity" | "env_intensity" => {
                 if let Ok(v) = value.parse::<f32>() { self.env_intensity = v.max(0.0); }
             }
-            // M8·C3：方向光阴影映射（默认 false=关闭，零回归）
+            // 方向光阴影映射（默认 false=关闭，零回归）
             "shadow" | "shadow-enabled" | "shadow_enabled" => {
                 self.shadow = value == "true" || value == "1";
             }
-            // M8·F2：z-order 层级（默认 above=零回归；below/under/back 使 3D 合成于 2D 之下）
+            // z-order 层级（默认 above=零回归；below/under/back 使 3D 合成于 2D 之下）
             "z-order" | "zorder" | "z-index" | "z_index" => {
                 self.z_below = matches!(value, "below" | "under" | "back" | "bottom");
             }
-            // M8·G2：可选 MSAA（1=关闭，4=4x）。其余数值向最近的合法档归一：
+            // 可选 MSAA（1=关闭，4=4x）。其余数值向最近的合法档归一：
             // >1 一律取 4（渲染层再按设备能力降级），避免非法采样数进入管线。
             "msaa" | "msaa-samples" | "samples" | "sample-count" | "sample_count" => {
                 let on = matches!(value, "true" | "on" | "yes");
@@ -718,7 +718,7 @@ impl Scene3D {
             "visible" => {
                 self.visible = value != "false" && value != "0";
             }
-            // M8·F4：DSL 字符串 id 不落入“实体广播”，避免与 with_scene3d_by_id 同名字段冲突。
+            // DSL 字符串 id 不落入“实体广播”，避免与 with_scene3d_by_id 同名字段冲突。
             "id" => self.id = value.to_string(),
             // 实体级属性 → 作用于全部顶层实体（无 <Entity3D> 时即唯一隐式实体；
             // 有子标签时顶层颜色等语义上广播给所有实体，便于统一换肤）
@@ -759,7 +759,7 @@ impl Scene3D {
             * glam::Mat4::from_scale(glam::Vec3::splat(e.scale))
     }
 
-    /// M8·D3：屏幕点 `(sx, sy)`（与 self.x/self.y 同坐标系）射线拾取，返回命中实体下标
+    /// 屏幕点 `(sx, sy)`（与 self.x/self.y 同坐标系）射线拾取，返回命中实体下标
     /// （`self.entities` 顺序，未命中 None）。纯 CPU，供单测与事件链共用。
     pub fn pick_at(&self, sx: f32, sy: f32) -> Option<usize> {
         let camera = self.current_camera();
@@ -935,7 +935,7 @@ impl Widget for Scene3D {
         }
 
         // 2D 层画背景占位色（与离屏背景一致，3D 缺失帧不闪烁、透明背景时铺底层色）。
-        // M8·F2：z-order=below 时不铺不透明占位，改在 base 打透明洞（预乘 alpha=0），
+        // z-order=below 时不铺不透明占位，改在 base 打透明洞（预乘 alpha=0），
         // 使先于 2D blit 合成的 3D quad 从洞中穿透显示（present 侧 blit 走预乘混合）。
         if self.z_below {
             render.punch_transparent(
@@ -968,7 +968,7 @@ impl Widget for Scene3D {
         let clip = render
             .current_clip()
             .map(|(cx, cy, cw, ch)| [cx, cy, cw, ch]);
-        // M8·F5：以渲染器自带的 window_id 为本视口打标，present 侧同 id drain（采集/合成同源）。
+        // 以渲染器自带的 window_id 为本视口打标，present 侧同 id drain（采集/合成同源）。
         self.collect_viewport(clip, render.window_id());
     }
 
@@ -1107,7 +1107,7 @@ mod orbit_tests {
     }
 }
 
-// ============ M8·D3 拾取单测（纯 CPU，无需 GPU） ============
+// ============  拾取单测（纯 CPU，无需 GPU） ============
 
 #[cfg(all(test, feature = "3d"))]
 mod pick_tests {
@@ -1179,7 +1179,7 @@ mod pick_tests {
     }
 }
 
-// ============ M8·F4 命令式 API + 属性广播单测 ============
+// ============  命令式 API + 属性广播单测 ============
 
 #[cfg(all(test, feature = "3d"))]
 mod cmd_tests {
@@ -1235,7 +1235,7 @@ mod cmd_tests {
 
     #[test]
     fn apply_attr_id_writes_scene_id() {
-        // M8·F4：Scene3D.id 与 DSL `id` 同名字段，不落入实体广播。
+        // Scene3D.id 与 DSL `id` 同名字段，不落入实体广播。
         let mut s = multi();
         let before = s.entities.clone();
         s.apply_attr("id", "scene_a");
@@ -1317,7 +1317,7 @@ mod cmd_tests {
     }
 }
 
-/// M8·E1：实体变换动画写入入口（apply_entity3d_transform）行为钉住。
+/// 实体变换动画写入入口（apply_entity3d_transform）行为钉住。
 #[cfg(all(test, feature = "3d"))]
 mod e1_transform_tests {
     use super::*;
@@ -1429,7 +1429,7 @@ mod e1_transform_tests {
     }
 }
 
-/// M8·F2：z-order 属性解析与视口 `z_below` 采集行为钉住。
+/// z-order 属性解析与视口 `z_below` 采集行为钉住。
 #[cfg(all(test, feature = "3d"))]
 mod f2_zorder_tests {
     use super::*;
@@ -1476,7 +1476,7 @@ mod f2_zorder_tests {
     }
 }
 
-/// M8·G2：可选 MSAA 属性解析与视口透传——默认 1（零回归），显式 4 才启用；
+/// 可选 MSAA 属性解析与视口透传——默认 1（零回归），显式 4 才启用；
 /// 非法/未知值不改变当前档位。
 #[cfg(all(test, feature = "3d"))]
 mod g2_msaa_tests {
@@ -1539,7 +1539,7 @@ mod g2_msaa_tests {
     }
 }
 
-/// M8·F5：多窗口健壮性——视口收集器按 window_id 分桶，各窗 present 只 drain 本窗条目，
+/// 多窗口健壮性——视口收集器按 window_id 分桶，各窗 present 只 drain 本窗条目，
 /// 整树标志按窗独立，跨窗不互窃取。
 #[cfg(all(test, feature = "3d"))]
 mod f5_multiwindow_tests {

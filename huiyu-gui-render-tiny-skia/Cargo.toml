@@ -25,7 +25,7 @@ huiyu-gui-ui = { workspace = true }
 huiyu-gui-common = { workspace = true }
 
 [features]
-# M19·T3⑥ 桌面行带并行光栅化。**默认关闭**：它按 CPU 核数把画布切横带并行绘制，
+# 桌面行带并行光栅化。**默认关闭**：它按 CPU 核数把画布切横带并行绘制，
 # 收益随窗口高度与图元数增长（大窗口 + 长列表最佳），小窗口/图元稀少时线程调度开销
 # 会吃掉收益。开启方式：`cargo build --release -p huiyu-gui-example --features hy-par-raster`。
 # 运行时仍受 `par_raster_wanted()` 的条件与 `HYGUI_PAR_RASTER` 环境变量二次约束

@@ -115,7 +115,7 @@ tiny-skia = ["huiyu-gui-core/tiny-skia", "dep:huiyu-gui-render-tiny-skia", "huiy
 # `create_render` 装配——开本 feature 后 core 优先选 VelloCpuRender，软渲呈现面（AndroidSurface/
 # MetalSurface）不变，故无需平台侧额外接线。
 vello-cpu = ["huiyu-gui-core/render-vello-cpu", "dep:huiyu-gui-render-vello-cpu"]
-# M19·T3⑥ 行带并行光栅化（默认关，透传 core 同名 feature）：
+# 行带并行光栅化（默认关，透传 core 同名 feature）：
 # `cargo build --release -p huiyu-gui-example --features hy-par-raster`；运行时仍可用
 # `HYGUI_PAR_RASTER=0` 关掉做对照实测。
 hy-par-raster = ["huiyu-gui-core/hy-par-raster"]
@@ -160,7 +160,7 @@ webview = [
     "huiyu-gui-platform-android?/sys-webview",
 ]
 
-# M19·T3⑥：macOS 构建**默认启用**行带并行光栅（Retina 软路径下 raster 是 present 的大头，
+# macOS 构建**默认启用**行带并行光栅（Retina 软路径下 raster 是 present 的大头，
 # 并行按核数切横带能实打实压低单帧光栅耗时；运行时仍可 `HYGUI_PAR_RASTER=0` 一键回退对照）。
 # 走 target 专属依赖而非塞进 `mac` feature：门面 `default` 同时含 windows/linux/mac，而 feature
 # 不随 target-cfg 短路——写进 `mac` 会让 Windows/Linux 构建也编译并行路径（非用户所愿、扰动其默认）。

@@ -15,7 +15,7 @@ Html 组件在窗口上嵌入一块**系统 WebView**（真实网页）。它实
 webview 是独立于软件画布的原生层，因此：
 
 - **恒在最上层**：不能被任何 HuiYu 组件遮挡，不受圆角 / 遮罩（[Mask](mask.md)）影响；
-- **跟随滚动平移但不被裁剪**：位于 [ScrollView](scrollview.md) 内时，网页位置随滚动实时平移（M7 #14），但 webview 是原生层无法被软件裁剪；完全滚出视口时自动隐藏，部分可见时仍以完整矩形显示（超出视口的部分不会被切掉）；
+- **跟随滚动平移但不被裁剪**：位于 [ScrollView](scrollview.md) 内时，网页位置随滚动实时平移，但 webview 是原生层无法被软件裁剪；完全滚出视口时自动隐藏，部分可见时仍以完整矩形显示（超出视口的部分不会被切掉）；
 - **自身捕获鼠标键盘**：落在矩形内的指针 / 按键由网页消化，不再进入框架的事件链路（故 `is_interactive()` 恒为 false）。
 
 首版按「整块矩形叠加」实现，请将 Html 组件视作一块**可跟随滚动平移**的嵌入区域使用。放在 ScrollView 内时，滚动会自动更新叠加层位置；但webview无法被父容器裁剪，部分溢出视口时仍露出完整矩形。
@@ -194,7 +194,7 @@ platform::html_set_visible("demo_web", wid, false);
 |------|------|:---:|
 | 宿主 → 网页 | 换内容 / 换页、执行 JS、显隐、移动缩放、导航历史（back/forward/reload）、查询历史状态、销毁 | ✅ |
 | 宿主 → 网页 | 执行 JS **取回结果**（`html_evaluate_result` → `@evalresult`） | ✅ |
-| 布局 → 网页 | ScrollView 滚动时叠加层跟随平移（完全离屏自动隐藏，不可裁剪） | ✅（M7 #14） |
+| 布局 → 网页 | ScrollView 滚动时叠加层跟随平移（完全离屏自动隐藏，不可裁剪） | ✅ |
 | 网页 → 宿主 | 新标签链接（`target=_blank`/`window.open`）按 `new-window` 策略拦截（same 同窗 / deny 忽略 / external 系统浏览器） | ✅ |
 | 网页 → 宿主 | `@load`/`@navigate`/`@titlechange`/`@message`/`@historystate` 事件回投至 DSL 回调 | ✅（桌面/iOS/Android） |
 | 网页 → 宿主 | `window.ipc.postMessage` JS→Rust 数据桥（`@message`） | ✅（桌面/iOS/Android） |
@@ -226,7 +226,7 @@ Android 不走 wry（其 Android 后端要求 `AppCompatActivity` 且单 Activit
 
 1. **桥类必须经 ClassLoader 加载**：JNI 调用跑在 winit 事件循环线程（android_native_app_glue 的 native 线程），`FindClass` 在那里只认 boot classloader，找不到应用 dex 里的 `HuiyuWebview`；故 Rust 侧取 Activity 的 `ClassLoader.loadClass` 后再调静态桥方法，**且桥类不是 Activity 类**（误用 `GetObjectClass(activity)` 会得到 `HuiyuActivity`，每次调用 `NoSuchMethodError`，表现为 Html 区域只剩占位底色 = 白屏）。
 2. **本地路径能力弱于桌面**：只支持 `file:///` 绝对路径（相对路径无法解析，Rust 侧 warn 后原样交给 WebView）；明文 `http://` 受系统 `usesCleartextTraffic` 限制（targetSdk ≥ 28 默认禁），外链请用 `https`。
-3. **真机验收**：见 Roadmap M6（Android 真嵌 WebView）。
+3. **真机验收**：见 Roadmap（Android 真嵌 WebView）。
 :::
 
 ## 相关组件

@@ -63,7 +63,7 @@ impl Shape {
         }
     }
 
-    /// M29·G6（`opacity` 接线）：把整体透明度（0-255）烘焙进图元，返回新的 Shape。
+    /// （`opacity` 接线）：把整体透明度（0-255）烘焙进图元，返回新的 Shape。
     ///
     /// **为什么必须在此烘焙**：形态与调用位都和 [`with_clip`](Self::with_clip) 一致——两个 CPU 后端
     /// （tiny-skia / vello_cpu）都是「先收集 Shape、flush 时才成图」，届时渲染层的 alpha 栈早已

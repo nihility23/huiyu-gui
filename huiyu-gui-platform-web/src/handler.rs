@@ -161,7 +161,7 @@ async fn startup_wasm(ui_name: String, proxy: Arc<EventLoopProxy<UserEvent>>) {
     }
 
     let mut multi_result = huiyu_gui_ui::tree::locate::locate_multi_window(&components);
-    // 给每条窗口定义盖印来源 `.ui` 名（M56·H16，advice §22）：它不属 DSL 内容，只有这里知道。
+    // 给每条窗口定义盖印来源 `.ui` 名：它不属 DSL 内容，只有这里知道。
     // 不盖印则建视图时只能拿窗口标题当 ui_name 登记 ⇒ 按 ui_name 生效的门控对启动页全部静默失效。
     for window_def in multi_result.windows.iter_mut() {
         window_def.ui_name = resolved_name.clone();
@@ -181,7 +181,7 @@ async fn startup_wasm(ui_name: String, proxy: Arc<EventLoopProxy<UserEvent>>) {
 
     let mut ready: Vec<(ViewId, WindowDefinition)> = Vec::new();
     for window_def in multi_result.windows {
-        // 登记内容视图时名字分两轴（M56·H16）：`view_name` 取窗口标题（仅供日志/反查），
+        // 登记内容视图时名字分两轴：`view_name` 取窗口标题（仅供日志/反查），
         // `ui_name` 取来源 `.ui` 路径（与 `navigate_to_view` 同口径），供常驻层名单、按名开浮层等比对。
         let ui_name = window_def.view_ui_name().to_string();
         let view_id = if let Some(ref vr) = main_view_ref {
@@ -285,7 +285,7 @@ impl WebApp {
         // soft 优先：双开（门面 web+tiny-skia 转发 wgpu+soft）时走下方软渲分支，GPU 路径整体 cfg 掉。
         #[cfg(all(feature = "wgpu", not(feature = "soft")))]
         {
-            // GPU 直出（M8）：device/adapter 获取是**异步**（浏览器单线程不可 block_on），故把
+            // GPU 直出：device/adapter 获取是**异步**（浏览器单线程不可 block_on），故把
             // 「建渲染器+呈现面 → 装 Window → 建 widget → 首帧 draw → 插窗口表 → on_render」整段
             // 放进 executor.spawn 的异步任务里 await，与本成员的非阻塞事件循环时序适配。
             let target = wgpu::SurfaceTarget::Canvas(canvas);
@@ -517,13 +517,13 @@ impl ApplicationHandler<UserEvent> for WebApp {
             UserEvent::StartupWindowsReady => {}
             // Android 软键盘唤醒专用空操作；Web 软键盘由浏览器聚焦自动弹，兜底忽略。
             UserEvent::ImePoll => {}
-            // 动态建窗队列的空操作唤醒（M68·H28）：只为叫醒事件循环，排空仍在
+            // 动态建窗队列的空操作唤醒：只为叫醒事件循环，排空仍在
             // about_to_wait；Web 新标签页下模态退化为普通导航，本唤醒同样适用。
             UserEvent::PendingCreateWindows => {}
             // mac Metal 主线程重提交唤醒为桌面专属路径；Web 呈现面同步落屏，
             // requires_main_thread_present()==false 永不投递本事件，兜底忽略。
             UserEvent::RepublishWindow(_) => {}
-            // 单实例 argv 转发（M36·N4）为桌面专属：Web 无单实例锁概念（`SUPPORTED=false`、永不投递），兜底忽略。
+            // 单实例 argv 转发为桌面专属：Web 无单实例锁概念（`SUPPORTED=false`、永不投递），兜底忽略。
             UserEvent::SecondaryArgs(_) => {}
             // Web 的 Html 叠加由 `WebWebview` 直接操作 DOM（单线程），不经事件循环代理投递，
             // 故正常不会收到此事件；为跨 target 类型一致保留变体，兜底忽略。
@@ -780,7 +780,7 @@ impl ApplicationHandler<UserEvent> for WebApp {
                         config: window_config,
                         components,
                         layouts: locate_result.layouts,
-                        // 动态建窗的视图早已由导航链路按真 `.ui` 名登记，这里只把同一名字带上（M56·H16）。
+                        // 动态建窗的视图早已由导航链路按真 `.ui` 名登记，这里只把同一名字带上。
                         ui_name: WidgetFactory::view_ui_name(view_id).unwrap_or_default(),
                     };
                     self.create_window_wasm(event_loop, view_id, window_def);

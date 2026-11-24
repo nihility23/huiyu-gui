@@ -135,7 +135,7 @@ default = [
 ]
 tiny-skia = ["huiyu-gui-render-tiny-skia", "tiny-skia-dep"]
 tiny-skia-dep = ["dep:tiny-skia"]
-# M19·T3⑥ 行带并行光栅化的透传开关（默认关）：`?` 弱依赖语义——仅当对应 CPU 光栅后端
+# 行带并行光栅化的透传开关（默认关）：`?` 弱依赖语义——仅当对应 CPU 光栅后端
 # 已被启用时才作用到该 crate，wgpu 构建下为无副作用的空转发。两个 CPU 后端共用同一套
 # 「页面适配」判据与实测标定值，一起开关才能保证 A/B 口径一致。
 hy-par-raster = [

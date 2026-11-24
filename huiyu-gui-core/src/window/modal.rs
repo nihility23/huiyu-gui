@@ -1,4 +1,4 @@
-//! 跨窗模态（M67·H27，advice §31 建议 2/3）。
+//! 跨窗模态。
 //!
 //! ## 缺口原文
 //! 「模态」过去只属于**浮层对话框一族**（`Dialog` / `MessageBox` / `ProgressDialog` …）：
@@ -10,13 +10,13 @@
 //! 业务因此只能把每个框逐页内联成页内 `Dialog`（ecg-mis 实测 9 页 24 处 + 2 份公共片段）。
 //!
 //! ## 本模块交付的是「最小组合」，不是系统级模态
-//! 按 advice **建议 2** 的口径：`modal` + 父窗 id + **输入拦截**，明确**不要求**真系统级
+//! 本模块口径：`modal` + 父窗 id + **输入拦截**，明确**不要求**真系统级
 //! `EnableWindow(parent, FALSE)` / GTK modal hint。三件事：
 //! 1. **归属**：一条 [`ModalLink`] 记住「子视图 ↔ 父窗 / 父视图」，父窗由发起导航那一刻的
 //!    活跃窗口确定（也可由 DSL `owner:` 指名）；
 //! 2. **输入拦截**：[`is_input_blocked`] 在 `Application::handle_inner_event` 与 IME 入口
 //!    这两个**唯一漏斗**上短路，父窗的鼠标/键盘/滚轮/IME 一律吞掉（画面照旧渲染，不灰显）；
-//! 3. **结果回抛**（建议 3）：子窗关闭时向父视图派发 `on_modal_result`，`event.value` = 结果串、
+//! 3. **结果回抛**：子窗关闭时向父视图派发 `on_modal_result`，`event.value` = 结果串、
 //!    `event.item_data` = 子视图 `ui_name`。
 //!
 //! ## 边界（写死，免得每个业务项目各自试一遍）
@@ -38,7 +38,7 @@ use once_cell::sync::Lazy;
 use crate::event::event::{Event, EventType};
 use crate::ui::{ViewId, WidgetFactory};
 
-/// 结果回抛的固定 handler 名（advice §31 建议 3 的 `on_modal_result(view_id, value)`）。
+/// 结果回抛的固定 handler 名（的 `on_modal_result(view_id, value)`）。
 ///
 /// 不走 `callback_handlers` 路由表登记，而是由
 /// [`WidgetFactory::dispatch_named_callback`] 按名直投：路由表会在视图整体重建
@@ -89,7 +89,7 @@ static IN_PLACE_WARNED: Lazy<RwLock<std::collections::HashSet<String>>> =
 
 /// 归属判定：本次新开窗口是否该建立模态、父窗/父视图取谁。
 ///
-/// 优先级（advice 建议 1 的两种形态在此合流）：
+/// 优先级（两种形态在此合流）：
 /// 1. **API 意图**（`open_modal_view` 记下的 pending）—— 调用方显式要求模态，压过 DSL；
 /// 2. **DSL `owner:`** 指名的视图 —— 按 `ui_name` 反查它当前所在的窗与视图 id；
 /// 3. **发起导航的窗口**（fallback）—— 绝大多数情形就是它。
@@ -114,7 +114,7 @@ fn decide_modal(
             return Some(found);
         }
         tracing::warn!(
-            "M67·H27: Window 的 owner `{name}` 未命中任何存活视图，模态归属回落发起窗口"
+            "Window 的 owner `{name}` 未命中任何存活视图，模态归属回落发起窗口"
         );
     }
     Some((fallback_owner_window, fallback_owner_view))
@@ -164,7 +164,7 @@ pub(crate) fn attach_if_modal(
         fallback_owner_view,
         |name| {
             // 按 ui_name 反查存活视图 → 其所在窗。用**非阻塞**版反查：本函数在导航链上，
-            // 阻塞版会与正持窗口锁的渲染/resize 路径构成 ABBA（本仓 M19 铁律）。
+            // 阻塞版会与正持窗口锁的渲染/resize 路径构成 ABBA（本仓  铁律）。
             let vid = WidgetFactory::all_view_ids()
                 .into_iter()
                 .find(|v| WidgetFactory::view_ui_name(*v).as_deref() == Some(name))?;
@@ -182,7 +182,7 @@ pub(crate) fn attach_if_modal(
         result: None,
     };
     tracing::debug!(
-        "M67·H27: 模态归属建立 child={}({}) owner_window={} owner_view={}",
+        "模态归属建立 child={}({}) owner_window={} owner_view={}",
         child_view_id, child_ui_name, owner_window_id, owner_view_id
     );
     LINKS.write().unwrap_or_else(|p| p.into_inner()).push(link);
@@ -219,7 +219,7 @@ pub(crate) fn note_in_place_modal(ui_name: &str, view_id: Option<ViewId>) {
         .insert(ui_name.to_string());
     if first {
         tracing::warn!(
-            "M67·H27: 视图 `{ui_name}` 声明了模态，但本次是**原地替换**（单窗口平台 / \
+            "视图 `{ui_name}` 声明了模态，但本次是**原地替换**（单窗口平台 / \
              navigate_to_view_in_place / Web 新标签页），没有可拦截的父窗 ⇒ 模态声明被忽略。\
              需要「挡住底层操作」请改用页内 Dialog（modal: true），见 documents/dialog.md"
         );
@@ -254,7 +254,7 @@ pub(crate) fn take_by_window(view_id: Option<ViewId>) -> Option<ModalLink> {
     take_by_child(view_id?)
 }
 
-/// 把结果回抛给父视图（advice §31 建议 3）。
+/// 把结果回抛给父视图。
 ///
 /// 载荷口径：`event.value` = 结果串（子窗没自报时为 `""`）、`event.item_data` = 子视图 `ui_name`、
 /// `event.widget_id` = [`MODAL_RESULT_WIDGET_ID`]、`event_type` = `Close`。
@@ -268,7 +268,7 @@ pub(crate) async fn deliver_result(link: &ModalLink) {
     let hit = WidgetFactory::dispatch_named_callback(link.owner_view_id, MODAL_RESULT_HANDLER, event).await;
     if !hit {
         tracing::debug!(
-            "M67·H27: 模态结果已回抛但父视图 {} 未实现 `{}`（子窗={}）",
+            "模态结果已回抛但父视图 {} 未实现 `{}`（子窗={}）",
             link.owner_view_id, MODAL_RESULT_HANDLER, link.child_ui_name
         );
     }
@@ -279,12 +279,13 @@ pub fn active_count() -> usize {
     LINKS.read().unwrap_or_else(|p| p.into_inner()).len()
 }
 
-/// 指定 `ui_name` 是否留下一条**待兑现**的模态意图（`PENDING`，诊断与单测）。
+/// 指定 `ui_name` 是否留下一条**待兑现**的模态意图（`PENDING`）。
 ///
-/// advice §50 建议 3 的门禁靠它钉死「未登记目标应在入口同步早退、绝不在 `PENDING` 里留悬挂意图」：
+/// 仅供门禁测试钉住「未登记目标应在入口同步早退、绝不在 `PENDING` 里留悬挂意图」：
 /// 悬挂的 `PENDING` 若配上一条真正建成却非 Window 根的视图，会让 `note_in_place_modal` 迟到的消费
-/// 与父窗拦截判定错位；而在最坏情形（视图彻底没登记、`NavigateToView` 深处返回 `None`）里，这条
+/// 与父窗拦截判定错位；最坏情形（视图彻底没登记、`NavigateToView` 深处返回 `None`）里这条
 /// 意图永不兑现，是「点退出无反应」最难查的形态。同名去重（后发起覆盖），与 [`request_open`] 同表。
+#[cfg(test)]
 pub(crate) fn has_pending(ui_name: &str) -> bool {
     PENDING
         .read()
@@ -313,7 +314,7 @@ mod tests {
         }
     }
 
-    /// 门禁①（advice §31 建议 2）：拦截**只**命中父窗，子窗与其它独立窗一律放行。
+    /// 门禁①：拦截**只**命中父窗，子窗与其它独立窗一律放行。
     /// 这条是「窗级模态 ≠ 应用级模态」的判据，写错就会把业务豁免的两个独立窗一起挡死。
     #[test]
     fn input_block_hits_owner_window_only() {
@@ -335,7 +336,7 @@ mod tests {
         assert!(!blocks(&two, 3));
     }
 
-    /// 门禁②（advice 建议 1）：DSL `modal: true` 与 API 意图两条入口都能建立归属，
+    /// 门禁②：DSL `modal: true` 与 API 意图两条入口都能建立归属，
     /// 且**没写就是非模态**（零回归护栏）。
     #[test]
     fn modal_decl_and_api_intent_both_link() {
@@ -356,7 +357,7 @@ mod tests {
         assert_eq!(decide_modal(true, Some(""), None, 1, 5, resolve), Some((1, 5)));
     }
 
-    /// 门禁③（advice 建议 3）：结果串与子视图名分别落在 `value` / `item_data`，
+    /// 门禁③：结果串与子视图名分别落在 `value` / `item_data`，
     /// 未自报结果（用户直接 ✕）时 value 为空串而非 panic。
     #[test]
     fn result_payload_carries_value_and_child_name() {

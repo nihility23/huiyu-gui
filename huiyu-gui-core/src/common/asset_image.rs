@@ -5,9 +5,9 @@
 //! 用 `image` 解码为 RGBA8。桌面默认 `FsAssetProvider` 行为与改造前一致；
 //! Web/Android 注入内嵌 provider 后，图片组件无需任何改动即可读内嵌资源。
 //!
-//! 缓存**以源路径为键、不做新鲜度校验** ⇒ 同名覆盖不会自动显新图（advice.md §27）。
+//! 缓存**以源路径为键、不做新鲜度校验** ⇒ 同名覆盖不会自动显新图。
 //! 配套的出口是本模块的 [`invalidate`] / [`invalidate_prefix`] / [`clear_all`]
-//! （M60·H20，门面见 `global_api::invalidate_image_cache*`）。
+//! （门面见 `global_api::invalidate_image_cache*`）。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,10 +21,10 @@ use once_cell::sync::Lazy;
 /// 页面触发整树重建时，只真正解码一次；后续命中仅克隆 `Arc`（零拷贝），避免在
 /// UI 线程重复做整幅 JPEG/PNG 解码（大图串行解码是进入页面卡顿的主因）。
 ///
-/// 两条与「按路径缓存」同源的约束（M60·H20，advice.md §27）：
+/// 两条与「按路径缓存」同源的约束：
 /// 1. 键是**路径串**，不校验 mtime/字节数 ⇒ 同名覆盖永远命中旧图，需显式 [`invalidate`]；
 /// 2. 按 RGBA 字节数预算 [`DECODE_CACHE_BUDGET`] 做 FIFO 淘汰 ⇒ 「每次换个临时文件名」
-///    这种 cache-buster 用法不会像过去那样把整幅解码位图无界驻留到进程退出。
+/// 这种 cache-buster 用法不会像过去那样把整幅解码位图无界驻留到进程退出。
 static DECODE_CACHE: Lazy<Mutex<DecodeCacheStore>> = Lazy::new(|| Mutex::new(DecodeCacheStore::default()));
 
 /// 解码缓存字节预算：一张 2346×1911 的 PNG 解码成 RGBA8 是 17.9 MB（相对文件的 210 KB
@@ -116,7 +116,7 @@ impl DecodeCacheStore {
 /// 资源缺失是持续态（绑不到图、路径写错），而渲染与整树重建会反复重试加载，逐次 `warn`
 /// 会把日志刷满屏。故同一路径只 `warn` 一次，之后降为 `debug`；**不因此停止重试**，
 /// 资源热补后下一次加载依旧成功并进入 [`DECODE_CACHE`]。集合规模受限于不同失败路径数。
-/// 失效缓存时一并清掉登记（M60·H20）：文件后来又被改坏时，运维应当重新看到一条 `warn`。
+/// 失效缓存时一并清掉登记：文件后来又被改坏时，运维应当重新看到一条 `warn`。
 static WARNED_PATHS: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
 
 /// 首次失败记 `warn`、重复失败降为 `debug`（按路径去重）。
@@ -197,7 +197,7 @@ pub fn is_decoding(path: &str) -> bool {
     crate::component::widget::image::is_decoding_inflight(path)
 }
 
-// ==================== 缓存失效出口（M60·H20，advice.md §27） ====================
+// ==================== 缓存失效出口 ====================
 
 /// 失效**某一路径**的图片缓存：全局解码缓存 + 该路径的缩放位图缓存 + 失败告警去重登记。
 ///
@@ -313,7 +313,7 @@ mod tests {
         p
     }
 
-    /// 同名覆盖不失效则永远读到旧图；显式 `invalidate` 后才重读磁盘（advice.md §27 的验收）。
+    /// 同名覆盖不失效则永远读到旧图；显式 `invalidate` 后才重读磁盘（的验收）。
     #[test]
     fn same_path_stays_stale_until_invalidate() {
         let _serial = CACHE_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(&first.data[..4], &[255, 0, 0, 255], "首像素应为红");
         assert!(cached_paths().contains(&key), "解码结果应进全局缓存");
 
-        // 同名覆盖成纯蓝：缓存只认路径，故仍拿到旧解码结果（这就是 §27 描述的陷阱）。
+        // 同名覆盖成纯蓝：缓存只认路径，故仍拿到旧解码结果（这就是  描述的陷阱）。
         std::fs::write(&file, png_bytes([0, 0, 255, 255])).expect("写蓝图失败");
         let stale = load_rgba(&key).expect("覆盖后仍应解码成功");
         assert_eq!(&stale.data[..4], &[255, 0, 0, 255], "未失效时应当仍是红（陈旧命中）");

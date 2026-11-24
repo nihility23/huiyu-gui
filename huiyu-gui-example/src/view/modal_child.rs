@@ -1,4 +1,4 @@
-//! M67·H27（advice §31）窗级模态实机页 —— **子窗**三页。
+//! 窗级模态实机页 —— **子窗**三页。
 //!
 //! 三页根都是 `Window`（⇒ `navigate_to_view` 会真新开顶层窗），差别只在模态声明：
 //! - [`ModalChild`]（`ui/ac/modal_child`）：`modal: true`，不写 owner ⇒ 父窗取发起导航的窗口。

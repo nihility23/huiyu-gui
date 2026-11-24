@@ -1,4 +1,4 @@
-//! 单实例（single instance）· 桌面专属（M36·N4）
+//! 单实例（single instance）· 桌面专属
 //!
 //! 保证「同一 `app_id` 只有一个实例在跑」：次实例启动不新开窗口，而是把自身命令行 argv
 //! **转发给首实例**后退出。机制是**按 `app_id` 派生一个 loopback TCP 端口并 `TcpListener::bind`**

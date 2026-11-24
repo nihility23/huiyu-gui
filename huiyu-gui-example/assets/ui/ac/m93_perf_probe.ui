@@ -1,4 +1,4 @@
-# M93 · 性能对照夹具（Roadmap M31 的「性能对照演示页未建」+ M90 里 M92·H51 的 padding 现场）
+# M93 · 性能对照夹具（Roadmap M31 的「性能对照演示页未建」+ M90 里 的 padding 现场）
 #
 # 一页同时结两件账（Roadmap.md M31 章 L353 与 M90 章 L1377 本就是同一件事的两半）：
 #   ① 判据 1 要的「**同页对照数字**」：100 行 List 作量级参照，与 10000 行 List / 5000 叶 Tree /
@@ -10,11 +10,11 @@
 #      补三处夹具（HLayout 四值 / GridLayout 二值 / 单边压简写），期望值写死在下面注释里。
 #
 # 根必须是 `Window`（platform-desktop 的 load_ui 硬断言），且整窗定尺寸 ⇒ 取证脚本用
-# `--hy-start-view=ui/ac/m93_perf_probe`（框架保留位 M72·G5）首帧直落，不进启动中心、
+# `--hy-start-view=ui/ac/m93_perf_probe`（框架保留位 ）首帧直落，不进启动中心、
 # 不动任何既有人工验收页的结构与写死坐标。
 #
 # 三条读数口径（页面侧只报实测，绝不另算一份期望值）：
-#   ① 结构读数一律取自 List/Tree/GridView 的 `virtual_stats()`（M93·H54 新出口）。
+# ① 结构读数一律取自 List/Tree/GridView 的 `virtual_stats()`（新出口）。
 #      M31 硬约束在消费侧同样生效：页面**不得**按 `height / item-height` 自估可视行数。
 #   ② 帧时读数由脚本在 `HYGUI_PERF=1` 下统计 `perf|render.incr` 的分位数；页侧帧计数由顶层
 #      `FrameAnimation` 驱动，其节拍是 LoadingTick（≈33ms）**而非 vsync** ⇒ 页侧帧数只用于
@@ -23,7 +23,7 @@
 #
 # 三家都关渐进与惯性（`scroll-easing` 与 `scroll-inertia` 两档同时置 "off"）：同时关闭时 `scroll_by`
 # 回到**即时落位**语义（documents/list.md「平滑滚动」节）⇒ 每帧的 offset 由脚本完全决定，
-# 帧时读数不会被动画追及的余量糊掉。GridView 本身不接滚动动画泵（M31·D4 缺口 4），天然即时。
+# 帧时读数不会被动画追及的余量糊掉。GridView 本身不接滚动动画泵，天然即时。
 # （下面三处声明各带一对开关，`verify_m93_perf` 的接线门禁按「恰好三条」计数，勿在此注释里重复字面量。）
 #
 # 取证脚本：`scripts/verify_m93_perf.ps1`（分段日志读数 + padding 像素探针 + 内存采样）。
@@ -135,7 +135,7 @@ Window {
             }
         }
 
-        # ===== ⑤ H51 多值 padding 夹具（advice §49 / M92·H51 的桌面观感腿）=====
+        # ===== ⑤ H51 多值 padding 夹具（/ 的桌面观感腿）=====
         # 三条判据的期望值写死在这里，脚本按 pd_* 各件的实际落位对账（页面侧不自算偏移）：
         #   ⑤a `pd_h_box` = ScrollView 内 HLayout 写四值 `padding: 24px 12px 12px 12px`
         #       ⇒ 子件 x = 容器 x + **12**（左档）；纵向**实测**是「上下档进容器高、子件居中」：

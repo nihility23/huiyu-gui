@@ -1,4 +1,4 @@
-# 通用透明度 opacity 演示页（M29·G6，五处同步的 ⑤）
+# 通用透明度 opacity 演示页（五处同步的 ⑤）
 #
 # opacity **不是控件字段**，而是渲染层作用域：声明值折成一个 0..255 系数写进进程级唯一真源
 # （widget_trait::ALPHA_OWN，键 = DSL 节点 id），后端在 draw_shape 里烘焙进图元色标。

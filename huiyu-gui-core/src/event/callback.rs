@@ -32,10 +32,10 @@ pub trait CallbackHandler: Send {
         tracing::debug!("Unhandled callback: {}", handler_name);
     }
 
-    /// 本视图是否**自己就实现了**名为 `handler_name` 的回调（M63·H23，advice §30 建议 4）。
+    /// 本视图是否**自己就实现了**名为 `handler_name` 的回调。
     ///
     /// 存在的唯一理由是「优先级要能被问出来」：`Include` 片段自带逻辑之后，同一个 handler 名
-    /// 可能既有宿主视图的成员方法、又有进程级共享实现（见 [`SharedCallback`]）。advice 的口径是
+    /// 可能既有宿主视图的成员方法、又有进程级共享实现（见 [`SharedCallback`]）。既定口径是
     /// **宿主自己实现的同名方法优先**，共享实现只在宿主没认领时兜底 —— 而派发侧拿到的
     /// `&mut Box<dyn View>` 无法在外部区分「宏里有这条 match 臂」和「宏里走到 `_ =>` 兜底臂」，
     /// 两者都只留下一行 debug。故把判定做成 trait 方法，由 `#[view_impl]` 宏用已收集的
@@ -49,7 +49,7 @@ pub trait CallbackHandler: Send {
 
 /// **跨视图共享**的回调实现：不依附于任何宿主视图的 `async fn(&mut dyn View, &Event)`。
 ///
-/// 立项理由见 advice §30：`Include` 只做**编译期文本内联**，片段 `.ui` 里写的 `@click: "mc_close"`
+/// 立项理由见 ：`Include` 只做**编译期文本内联**，片段 `.ui` 里写的 `@click: "mc_close"`
 /// 会被登记进**宿主**视图的路由表，末端却只有「宿主宏生成的分派臂」这一种可执行体。于是宿主
 /// 只要没在 `#[view_impl]` 块里逐字抄一份同名转发壳，事件就发出来了没人接，而且默认日志一片空白
 /// —— 公共片段「只维护一处」的初衷在 handler 这一环被拆回 N 处。
@@ -84,7 +84,7 @@ static GLOBAL_CALLBACKS: Lazy<RwLock<HashMap<String, Arc<dyn SharedCallback>>>> 
 /// 登记一条跨视图共享回调（同名**覆盖**，便于热重载与测试替换）。
 ///
 /// 作用域是进程级、按 handler 名逐字匹配：任何视图的路由命中这个名字、且该视图自己没实现它，
-/// 就落到这里。请给片段自带的 handler 起有区分度的名字（advice §30 建议 4 提到的 `mc.` /
+/// 就落到这里。请给片段自带的 handler 起有区分度的名字（ 提到的 `mc.` /
 /// `common.` 前缀是推荐做法），否则「宿主漏写 `#[callback]`」这种真 bug 会被共享实现悄悄接走。
 pub fn register_global_callback(name: &str, handler: Arc<dyn SharedCallback>) {
     if name.is_empty() {
@@ -97,7 +97,7 @@ pub fn register_global_callback(name: &str, handler: Arc<dyn SharedCallback>) {
         .insert(name.to_string(), handler);
 }
 
-/// 同步便捷形态：登记一个闭包/函数作为共享回调（advice §30 建议 2 里的 `fn(&mut dyn View, &Event)`）。
+/// 同步便捷形态：登记一个闭包/函数作为共享回调（ 里的 `fn(&mut dyn View, &Event)`）。
 ///
 /// 不需要 await 的片段逻辑（改字段、开关浮层、按名寻址刷子件）用这个即可，免为一个语句写
 /// `impl SharedCallback`。有异步需求的请实现 [`SharedCallback`] 后走 [`register_global_callback`]。

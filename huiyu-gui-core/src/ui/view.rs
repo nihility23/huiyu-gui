@@ -18,7 +18,7 @@ pub trait View: Send + CallbackHandler {
     /// 在视图被卸载前调用，用于清理资源
     async fn on_destroy(&mut self){}
     
-    /// 视图**脏渲染收尾**回调（M94·H59 按 advice §52 建议 4 订正口径）。
+    /// 视图**脏渲染收尾**回调（按  订正口径）。
     ///
     /// ⚠ 旧文档写的是「当视图需要刷新数据或状态时调用」——那句**不成立**，与实现差距过大，
     /// 害得业务把「投一次重绘」当成「一定能跑到这里」。真实触发面只有**两处**：
@@ -27,15 +27,15 @@ pub trait View: Send + CallbackHandler {
     ///
     /// 由此推出三条容易踩空的性质：
     /// - **不保证被调用**：脏渲染开头有一道早退门（无任何脏位、无 overlay 变更、无需整帧重绘、
-    ///   帧可复用 ⇒ 直接 `return`，走不到收尾）。所以光投一次脏渲染 ≠ 会跑 `on_update`，
-    ///   显式催刷请用 [`global_api::request_view_update`]（它自己按正确顺序顶门 + 投递）。
+    /// 帧可复用 ⇒ 直接 `return`，走不到收尾）。所以光投一次脏渲染 ≠ 会跑 `on_update`，
+    /// 显式催刷请用 [`global_api::request_view_update`]（它自己按正确顺序顶门 + 投递）。
     /// - **全量重绘不叫它**：`request_redraw()` / `request_redraw_for_view()` 投的是
-    ///   `RenderRequest` 那条臂，画完就走，**不**回调 `on_update`。「重绘一次顺便刷个数据」
-    ///   这个直觉是错的。
+    /// `RenderRequest` 那条臂，画完就走，**不**回调 `on_update`。「重绘一次顺便刷个数据」
+    /// 这个直觉是错的。
     /// - **拿不到视图锁就让路一帧**（不阻塞渲染节拍）：跳过的这轮由回调收尾补投回来，
-    ///   但**不是**同步立即执行。
+    /// 但**不是**同步立即执行。
     ///
-    /// 另有一条同名陷阱（M94·H60 已把它从「静默失效」改成「本轮生效」）：`on_update` 不是
+    /// 另有一条同名陷阱（已把它从「静默失效」改成「本轮生效」）：`on_update` 不是
     /// `#[callback]`，在它里面 `await sync_view_data` / `apply_attr_bindings` / `apply_layout_bindings`
     /// 等于去 `try_lock` 自己**正持着**的那把 `view_ref`——改造前让路分支直接返回，什么都不做且
     /// 不报错。现在框架会记下请求并在钩子返回、锁放手后**就地补做**被请求的那几步
@@ -137,14 +137,14 @@ pub trait View: Send + CallbackHandler {
     /// 获取字段值作为 Vec<Box<dyn TableItemData>>（用于 Table 数据绑定）
     fn get_field_as_table_items(&self, _name: &str) -> Option<Vec<Box<dyn crate::component::widget::table::TableItemData>>> { None }
 
-    /// M15·B2 按字段名重排 `Vec<T>` 绑定模型的行：把 `from` 处元素取出插到 `to` 处（`to` 为**移除后**的目标索引）。
+    ///  按字段名重排 `Vec<T>` 绑定模型的行：把 `from` 处元素取出插到 `to` 处（`to` 为**移除后**的目标索引）。
     ///
     /// 框架在同源拖拽重排（List/Table/Tree）完成组件内重排后调用，使模型与视图保持同一顺序——
     /// 模型始终是权威源，否则后续任何一次数据同步都会把组件拽回旧顺序。
     /// 默认 `false`（该字段不是可重排的 `Vec<T>` 模型）；派生宏 `view_impl` 为每个 `Vec<T>` 字段生成实现。
     fn reorder_field_items(&mut self, _name: &str, _from: usize, _to: usize) -> bool { false }
 
-    /// M25·B4 **脏字段协议**：本视图自上次回灌以来被显式标脏的字段名（`data:` / `options` 等
+    ///  **脏字段协议**：本视图自上次回灌以来被显式标脏的字段名（`data:` / `options` 等
     /// **集合类**绑定字段）。返回非 `None` 即表示该视图**参与**节流，框架收尾只回灌这些字段；
     /// 返回空切片表示「本轮没有脏字段」⇒ 整轮回灌跳过。
     ///
@@ -156,19 +156,19 @@ pub trait View: Send + CallbackHandler {
     /// - `Some(&[])` = 参与且无脏字段 ⇒ 跳过整轮；
     /// - `Some(fields)` = 只回灌 `fields`。
     ///
-    /// ⚠ M42 修订：`#[view_impl]` 宏**不再无条件**返回 `Some(&self.dirty_fields)`。那等于把上面
+    /// ⚠  修订：`#[view_impl]` 宏**不再无条件**返回 `Some(&self.dirty_fields)`。那等于把上面
     /// 那段自陈的「绝不能发生的静默回归」重新塞回每个宏视图的默认结局——本仓 9 个分页视图正是
     /// 这么坏的（「换页码高亮会动、行数据不变」：高亮走标量快照自动重放、行集走脏集，而脏集从未
     /// 被填过）。现改为**惰性 opt-in**：宏生成的实现带 `throttle_enabled` 位，从未 `mark_dirty`
-    /// 过**集合类字段**就返回 `None`（逐字等同 M25·B4 之前的全量），首次显式标脏才转入 `Some(..)`。
+    /// 过**集合类字段**就返回 `None`（逐字等同  之前的全量），首次显式标脏才转入 `Some(..)`。
     /// 于是「忘标」的代价从静默陈旧变成「多回灌一轮」——与本框架对「未知」的一贯态度同向。
     ///
     /// ⚠ **定位必须写死**（Roadmap B4 的文档口径）：`mark_dirty` 是**回灌节流工具**，
     /// 不是响应式属性系统 —— 它不保证 property change 通知语义，忘标只是「这一轮不回灌」，
     /// 标多只是「多回灌几条」，两者都不构成任何一致性契约。等价于 QML 的 `notify` 属另一量级
-    /// 改造（M25 边界条目已登记不做）。
+    /// 改造（边界条目已登记不做）。
     ///
-    /// M88·H44 订正：本方法**不再是节流的唯一入口**——宏视图的集合类绑定字段改动会被框架按
+    ///  订正：本方法**不再是节流的唯一入口**——宏视图的集合类绑定字段改动会被框架按
     /// `(len, 首行键)` 指纹自动并入脏集（见 [`Self::collection_diff`]），`mark_dirty` 退化为
     /// **可选**的强制节流 / 补漏手段（显式标脏 ⇒ 恒取并集、并把该视图的 `throttle_enabled` 粘住）。
     fn dirty_fields(&self) -> Option<&[String]> {
@@ -178,12 +178,12 @@ pub trait View: Send + CallbackHandler {
     /// [`Self::dirty_fields`] 的反操作：一轮回灌**确实做完**之后清空脏集。
     ///
     /// 只在真正执行了回灌的路径上调用；因渲染让路而早退的那一轮**不得**清 —— 否则等于把
-    /// 「没回灌」固化成「已回灌」，该字段的改动会永久丢失（与 M25·B2 快照的同一口径）。
+    /// 「没回灌」固化成「已回灌」，该字段的改动会永久丢失（与  快照的同一口径）。
     ///
-    /// M42：宏生成的实现只清脏集、**不**回退 `throttle_enabled`（opt-in 一旦打开即粘住）。
+    /// 宏生成的实现只清脏集、**不**回退 `throttle_enabled`（opt-in 一旦打开即粘住）。
     fn clear_dirty(&mut self) {}
 
-    /// M88·H44（advice §44）**集合自动标脏**：本视图参与指纹 diff 的绑定字段名清单。
+    /// **集合自动标脏**：本视图参与指纹 diff 的绑定字段名清单。
     ///
     /// 返回空切片（默认实现）= 该视图**不参与**自动 diff（手写 `impl View` 的测试替身、设计器
     /// `ContentView`），框架收尾一律按 [`Self::dirty_fields`] 的旧三态处理，行为零变化。
@@ -192,28 +192,28 @@ pub trait View: Send + CallbackHandler {
         &[]
     }
 
-    /// M88·H44：与上次提交的指纹快照比对，返回**自那以来被替换过**的集合绑定字段名。
+    /// 与上次提交的指纹快照比对，返回**自那以来被替换过**的集合绑定字段名。
     ///
     /// 语义边界（必读）：
     /// - 指纹 = `(len, 首行键)`，**不 clone 整表**。等长且首行键不变的中间行就地改动属于
-    ///   已知漏判面（advice §44 定案接受：业务形态以「整页换行 Vec」为主，等长换页必动首行）；
+    /// 已知漏判面（ 定案接受：业务形态以「整页换行 Vec」为主，等长换页必动首行）；
     /// - 本方法是**比较**，不消费快照——快照由 [`Self::commit_collection_snapshot`] 在
-    ///   回灌**确实做完**后推进，早退轮（让路 / 重入转投）不推进，与 [`Self::clear_dirty`] 同口径；
+    /// 回灌**确实做完**后推进，早退轮（让路 / 重入转投）不推进，与 [`Self::clear_dirty`] 同口径；
     /// - 返回值只作**增量标脏**（并进脏集 ⇒ 多回灌），从不作过滤判据「没变所以不回灌」——
-    ///   「未知 ⇒ 全量」的 M42 定案不因本方法改变，见 [`callback_pump::merge_collection_diff`]。
+    /// 「未知 ⇒ 全量」的  定案不因本方法改变，见 [`callback_pump::merge_collection_diff`]。
     ///
     /// [`callback_pump::merge_collection_diff`]: crate::app::callback_pump::merge_collection_diff
     fn collection_diff(&self) -> Vec<String> {
         Vec::new()
     }
 
-    /// M88·H44：一轮回灌**确实做完**之后把当前指纹提交为快照（与 [`Self::clear_dirty`] 同一调用点）。
+    /// 一轮回灌**确实做完**之后把当前指纹提交为快照（与 [`Self::clear_dirty`] 同一调用点）。
     ///
     /// 只在真正执行了回灌的路径上调用；未回灌就提交等于把「没同步」固化成「已同步」，
-    /// 该字段此后的首轮回灌会被指纹误判成「没变」——与 M25·B2 快照、`clear_dirty` 的口径逐字一致。
+    /// 该字段此后的首轮回灌会被指纹误判成「没变」——与  快照、`clear_dirty` 的口径逐字一致。
     fn commit_collection_snapshot(&mut self) {}
 
-    /// M89·H45（advice §43 建议 2）：集合类绑定字段（`Vec<T>`）的**当前行数**。
+    /// 集合类绑定字段（`Vec<T>`）的**当前行数**。
     ///
     /// 这是 [`Self::get_field`] 「`Vec<T>` 一律 `None`」那条口径的**唯一豁免口**，且只为
     /// 「以数据驱动显隐」这一件事存在：`rail-visible: {{rows}}` 走标准属性求值口时，`rows` 是
@@ -224,7 +224,7 @@ pub trait View: Send + CallbackHandler {
     ///
     /// ⚠ 边界必须写死，否则本方法会被误当成「集合字段也能绑属性」的口子：
     /// - **只有**常驻层显隐绑定回退它；`text`/`width`/`color` 等一切属性与布局绑定仍按
-    ///   「`Vec<T>` 不可绑」处理（那些通道拿到行数字符串只会画出 `"3"` 这种错值，静默且难查）；
+    /// 「`Vec<T>` 不可绑」处理（那些通道拿到行数字符串只会画出 `"3"` 这种错值，静默且难查）；
     /// - 只读长度，不复制行数据（成本与 `collection_diff` 的指纹同量级）。
     ///
     /// 默认 `None` = 该字段不是可数行的集合（手写 `impl View` 的测试替身、设计器 `ContentView`
@@ -233,7 +233,7 @@ pub trait View: Send + CallbackHandler {
         None
     }
 
-    /// M94·H58（advice §52 建议 1）**类型识别口**：把本视图向下转型回具体的模型结构体。
+    /// **类型识别口**：把本视图向下转型回具体的模型结构体。
     ///
     /// 它只为一件事存在——**跨视图写模型**。需求形态很常见：「A 页做完一件事，改 B 页那一行」
     /// （提交诊断成功 → 回列表把那行刷成「已诊断」，且不能把用户从第 N 页弹回第 1 页）。
@@ -244,11 +244,11 @@ pub trait View: Send + CallbackHandler {
     /// 指望对端的 `on_update` 恰好被调到（顺序写反一半就是「数据改了、屏幕不更新」的静默失效）。
     /// 有了本方法，那套通路塌成三行：拿 `ViewRef` → `as_any_mut()` → downcast 后直接改字段。
     ///
-    /// 为什么返回 `Option` 而不是 advice 原案的 `&dyn Any`：`View` 没有 `'static` 上界，
+    /// 为什么返回 `Option` 而不是早期方案的 `&dyn Any`：`View` 没有 `'static` 上界，
     /// 默认体里写不出 `self as &dyn Any`；而 `where Self: Sized` 的默认实现会被踢出 vtable
     /// ⇒ `dyn View` 上根本调不到，恰好的是这个方法要解决的问题。故缺省 `None`
     /// （手写 `impl View` 的测试替身、设计器 `ContentView` 零参与、零改动），
-    /// `#[view_impl]` 宏为每个宏视图代生成 `Some(self)`（**业务零代码**，advice 的硬要求）。
+    /// `#[view_impl]` 宏为每个宏视图代生成 `Some(self)`（**业务零代码**，原始硬性要求）。
     ///
     /// 用法与配套门面见 [`global_api::with_view_mut`]（可写）与 [`global_api::with_view`]（只读）；
     /// 那里写清了取锁语义与**锁环**警告，本方法本身不取任何锁。

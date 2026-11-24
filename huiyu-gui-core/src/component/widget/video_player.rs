@@ -1289,7 +1289,7 @@ fn drain_vp9(dec: &mut Vp9Decoder, reorder: &mut VecDeque<(i64, Decoded)>, end_p
 
 /// VP9 解码帧 → RGBA8888。仅支持 8-bit 平面 YUV（VP9 常态）；10/12-bit 或异常返回 None。
 /// 色度按 subsampling_x/y 定位（4:2:0/4:2:2/4:4:4 通吃）。色彩：VP9 limited-range BT.709
-/// （与 M0 已验证的 VP9 MAD 0-2 公式一致：yy=((Y-16)*298>>8)-128 等，最终 +128 回 0-255）。
+/// （与  已验证的 VP9 MAD 0-2 公式一致：yy=((Y-16)*298>>8)-128 等，最终 +128 回 0-255）。
 fn vp9_frame_to_rgba(f: &DecodedFrame) -> Option<Vec<u8>> {
     if f.bit_depth != 8 || f.planes.len() < 3 || f.strides.len() < 3 {
         return None;

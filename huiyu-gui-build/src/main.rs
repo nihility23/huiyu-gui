@@ -5,7 +5,7 @@
 //! （含二进制 jar）以 `include_bytes!` 字节级内嵌，打包前统一注入 `target/android/<crate>/`（与
 //! Web/iOS 同处 target，不落地源码 crate 目录；遗留的 `<crate>/android/` 若存在则原样优先沿用、
 //! 不迁移不覆盖）；Web 宿主页
-//! index.html 也以 `include_str!` 内嵌（assets/web-template/），每次构建生成到 `target/web/<crate>/`
+//! index.html 也以 `include_str!` 内嵌（assets/web-template），每次构建生成到 `target/web/<crate>/`
 //! （与 wasm-pack 产物同处 target，不落地源码 crate 目录）；HLS/FLV 播放器库与适配层同样内嵌
 //! （`assets/web-template/vendor/` → 产物 `assets/js/vendor/`，仅 Web 使用、不进 Cargo 依赖树）。
 //! 因此 `cargo install` 到别处也能独立运行（不再依赖仓内 scripts/ 文件、也不依赖本机安装的 gradle）；项目根按运行期解析。
@@ -110,7 +110,7 @@ const GRADLE_WRAPPER: &[(&str, &[u8])] = &[
 ];
 
 /// 内嵌的 Web 宿主页模板（index.html）。每次构建用它生成到 `target/web/<crate>/index.html`，
-/// 引用 `./assets/js/{{CRATE_UNDER}}.js`（与 wasm-pack out-dir 同处 target/web/<crate>/）。
+/// 引用 `./assets/js/{{CRATE_UNDER}}.js`（与 wasm-pack out-dir 同处 target/web/<crate>）。
 /// 图片等小资源已在 .wasm 内；**字体随产物分发**（见 `stage_web_fonts`），由本页 init() 前预取。
 const WEB_HOST: &str = include_str!("../assets/web-template/index.html");
 
@@ -432,7 +432,7 @@ fn build_mac(root: &Path, o: &Opts) -> Result<(), String> {
     build_desktop(root, o, "macos", "macOS")?;
     // 编译成功后组装 .app bundle：现代 macOS 对「非 .app 的裸二进制、从 IDE/终端直接 exec」的
     // GUI 程序，WindowServer 常不合成其窗口（进程健康、is_visible=true 却看不到）；而 `cargo build`
-    // 不产出 bundle。故在此补齐，让 `cargo hygui mac` 直接得到可 `open`/双击运行的成品（M19·N5）。
+    // 不产出 bundle。故在此补齐，让 `cargo hygui mac` 直接得到可 `open`/双击运行的成品。
     bundle_mac_app(root, o)
 }
 
@@ -1324,9 +1324,9 @@ fn prof(o: &Opts) -> &'static str {
 
 /// 未用位置参数指定 crate 名时的自动推导，以及「位置参数与清单包名」的对齐：
 /// - 缺省：项目根清单的 `[package] name`（**独立 crate** 自成一根，读清单最准）；虚拟 workspace 根
-///   没有 `[package]` → 退回根目录名（普通约定：目录名即成员名）；
+/// 没有 `[package]` → 退回根目录名（普通约定：目录名即成员名）；
 /// - 显式传入的名字若与清单包名只差 `-`/`_`（如目录名 `my-app`、包名 `my_app`），按清单修正：
-///   `cargo build -p` 不认形变名，不修正会报「包不存在」。
+/// `cargo build -p` 不认形变名，不修正会报「包不存在」。
 fn resolve_pkg(mut o: Opts, root: &Path) -> Opts {
     if o.pkg.is_empty() {
         // 独立 crate：根清单的 `[package] name` 才是真包名（目录名常与它不同形）；
@@ -1353,7 +1353,7 @@ fn resolve_pkg(mut o: Opts, root: &Path) -> Opts {
 /// 把项目根收敛到 cargo 的实际构建根：
 /// - 自身有 `Cargo.toml`（workspace 根 / **独立 crate**）→ 就是它，`target/` 也在它下面；
 /// - 自身只是容器目录（如 `~/code/` 下只放着 `my_app/`）→ 下沉到 crate 目录，否则 `target/` 与
-///   `cargo build -p` 的工作区都会错位。
+/// `cargo build -p` 的工作区都会错位。
 fn normalize_root(root: PathBuf, pkg: &str) -> PathBuf {
     if root.join("Cargo.toml").is_file() {
         return root;
@@ -1454,7 +1454,7 @@ fn same_crate_name(a: &str, b: &str) -> bool {
 fn report_artifacts(root: &Path, o: &Opts, name: &str) {
     // macOS 优先且仅把 .app bundle 列为产物：现代 macOS 只正常合成「bundle 身份」的窗口，
     // 裸二进制被 IDE/终端直接 exec 时常遭 WindowServer 拒绝合成（进程活着却看不到窗），
-    // 故不把 `target/<profile>/<pkg>` 列为可执行入口，防误跑（M19·N5）。
+    // 故不把 `target/<profile>/<pkg>` 列为可执行入口，防误跑。
     if name.starts_with("macOS") {
         let (app_name, _) = mac_bundle_meta(root, &o.pkg);
         let app = root.join("target").join(prof(o)).join(format!("{app_name}.app"));
@@ -1625,7 +1625,7 @@ fn write_local_properties(android_dir: &Path) {
 /// 就是项目根本身（清单直接在根上），两种布局的生成物均落在源码目录旁。
 ///
 /// `app_main!` 的资源内嵌开关 `cfg(hygui_embedded_assets)` 由本函数写下的模板 build.rs 置位；
-/// 而该 cfg 的**名字**已在宏生成物内部就地 `#[allow(unexpected_cfgs)]`（advice §11），
+/// 而该 cfg 的**名字**已在宏生成物内部就地 `#[allow(unexpected_cfgs)]`，
 /// 故无论 build.rs 来自模板还是用户定制，应用 crate 都不会再因此吃一条警告。
 fn ensure_compile_inputs(root: &Path, pkg: &str) -> Result<(), String> {
     let dir = crate_dir(root, pkg);
@@ -1650,7 +1650,7 @@ fn ensure_compile_inputs(root: &Path, pkg: &str) -> Result<(), String> {
     if !created.is_empty() {
         println!("   已从内嵌模板生成编译期输入: {}（{}）", dir.display(), created.join(", "));
     }
-    // advice §11：`app_main!` 已把 `cfg(hygui_embedded_assets)` 收进自带 `#[allow(unexpected_cfgs)]`
+    // `app_main!` 已把 `cfg(hygui_embedded_assets)` 收进自带 `#[allow(unexpected_cfgs)]`
     // 的生成物模块，业务 crate 不必再登记 check-cfg ⇒ 这里不再做检测与提示（旧提示已成噪声）。
     Ok(())
 }
@@ -2155,7 +2155,7 @@ fn parse_port(raw: &str) -> Result<u16, String> {
 /// 语法：`cargo hygui <动作>? <平台>? [crate] [选项]`
 /// - 动作：`build`（缺省）/ `run` / `debug`；
 /// - 平台：`windows|win` · `linux` · `mac|macos|darwin` · `web|wasm` · `android` · `ios` · `all` ·
-///   `init|setup` · `desktop|host|native`（= 本机平台）；**给了动作未给平台时默认 desktop**；
+/// `init|setup` · `desktop|host|native`（= 本机平台）；**给了动作未给平台时默认 desktop**；
 /// - 旧语法（平台在前、无动作）等价 `build <平台>`，保持向后兼容。
 fn parse_from<I>(raw: I) -> Result<Opts, String>
 where
@@ -2493,7 +2493,7 @@ fn usage() {
     println!("  cargo hygui windows --features wgpu   # 以 wgpu 后端编桌面档（三端同一写法）");
     println!("  cargo hygui build --cargo \"-j 4 --offline\"   # 并行度/离线模式透传给 cargo");
     println!("  cargo hygui android -- --timings      # `--` 之后任意 cargo 参数（这里出编译耗时报告）");
-    println!("  cargo hygui android my_app            # 显式指定 crate（缺壳会用内嵌模板脚手架到 target/android/my_app/）");
+    println!("  cargo hygui android my_app            # 显式指定 crate（缺壳会用内嵌模板脚手架到 target/android/my_app）");
     println!("  cargo hygui ios                       # 非 Mac 侧校验 + 生成 target/ios-bundle（按提示拷到 Mac 出包）");
     println!("  cargo hygui all                       # 本机桌面 + web + android，失败汇总");
     println!("  注: 工具托管的生成物（build.rs / app.manifest / target/android/<crate>/ 壳 + keystore.properties）只补缺失不覆盖");
@@ -2637,7 +2637,7 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    /// advice §11 回归：`app_main!` 用到的 `cfg(hygui_embedded_assets)` 必须全收在自带
+    /// 回归：`app_main!` 用到的 `cfg(hygui_embedded_assets)` 必须全收在自带
     /// `#[allow(unexpected_cfgs)]` 的生成物内 ⇒ 业务 crate 不必登记 `check-cfg` 也不吃警告。
     #[test]
     fn app_main_macro_keeps_asset_cfg_locally_allowed() {

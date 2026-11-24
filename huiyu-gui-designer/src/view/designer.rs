@@ -67,7 +67,7 @@ const GUIDE_TOL: f32 = 6.0;
 /// 此处以**视觉规格 24px 为准**，文案与吸附都按 24px（所见即所吸，避免「看得到格、吸不上」）。
 const GRID_PX: f32 = 24.0;
 
-/// **M20·T3 「在布局中包裹」的容器模板**：`{child}` 处填入被包节点的原文。
+/// ** 「在布局中包裹」的容器模板**：`{child}` 处填入被包节点的原文。
 /// 样式沿用组件箱的布局容器口径（浅色实线行底 + 蓝色细边，在深灰画布上一眼能看出多了一层），
 /// 高度 `wrap_content` 随子件撑开；包裹后属性面板/对象树都能直接看到这层新容器。
 const WRAP_TEMPLATE: &str = "VLayout { width: match_parent height: wrap_content space: 8px padding: 12px background-color: #eef1f6 border: 1px solid #b8c2d0 border-radius: 8px\n    {child}\n}";
@@ -154,7 +154,7 @@ fn signal_signature(label: &str) -> &str {
     label.split('（').next().unwrap_or(label).split('(').next().unwrap_or(label).trim()
 }
 
-// ===== M20·T1/T2 历史按钮与键盘循环选中的纯逻辑件（可无头验证，进门禁）=====
+// =====  历史按钮与键盘循环选中的纯逻辑件（可无头验证，进门禁）=====
 
 /// 撤销/重做按钮底色：有历史=正常深灰（与其余工具条按钮同色，看上去可点），无历史=压暗。
 const HISTORY_BG_READY: &str = "#1e1e1e";
@@ -178,7 +178,7 @@ fn history_text(available: bool, verb: &str, combo: &str) -> String {
     }
 }
 
-/// **M20·T2 键盘循环选中**：在 `rows`（深度优先展平的路径 id）里取 `current` 的下一个/上一个，
+/// ** 键盘循环选中**：在 `rows`（深度优先展平的路径 id）里取 `current` 的下一个/上一个，
 /// 首尾成环；未选中（或选中项已失效）时 `Tab` 从首项起、`Shift+Tab` 从末项起。空表返回 `None`。
 fn cycle_select(rows: &[String], current: &str, forward: bool) -> Option<String> {
     let n = rows.len();
@@ -212,17 +212,17 @@ fn collect_tree_ids(rows: &[DesignTreeNode]) -> Vec<String> {
     out
 }
 
-/// **M20·T4 控件库过滤**：按关键字（去首尾空白、大小写不敏感）匹配「显示名 **或** 英文标签」，
+/// ** 控件库过滤**：按关键字（去首尾空白、大小写不敏感）匹配「显示名 **或** 英文标签」，
 /// 命中项**保持源表顺序**不重排（拖拽入画走行索引，重排会让 `on_palette_drop` 的
 /// `source_index` 回退路径跳位）；空关键字 = 全表。
 ///
-/// **M22·C2**：源表不再是只读的内置静态 `design::PALETTE`，而是 [`design::palette_items`]
+/// ****：源表不再是只读的内置静态 `design::PALETTE`，而是 [`design::palette_items`]
 /// =内置表 + catalog 第二来源（应用侧注册的自定义组件），拖入即生成其使用处节点。
 fn palette_matching(query: &str) -> Vec<PaletteItem> {
     design::palette_filtered(query)
 }
 
-// ===== M20·S1 选中装饰层（选中框 + 8 向把手）的纯逻辑件（可无头验证，进门禁）=====
+// =====  选中装饰层（选中框 + 8 向把手）的纯逻辑件（可无头验证，进门禁）=====
 
 /// 把手命中半径（**屏幕像素**，不随缩放放大）：把手方块本身按固定像素画在窗口上，命中窗
 /// 也必须是固定像素——否则 50% 缩放下把手小到点不中、200% 下又容易误命中相邻边。
@@ -383,7 +383,7 @@ fn draw_selection_decoration(render: &mut dyn Render, entries: &[((f32, f32, f32
     }
 }
 
-// ===== M20·S2 框选（marquee）与多选的纯逻辑件（可无头验证，进门禁）=====
+// =====  框选（marquee）与多选的纯逻辑件（可无头验证，进门禁）=====
 
 /// 属性面板的「多选不一致」占位符：同名字段在各选中件上取值不一致时显示它（而非某一件的真值，
 /// 那会让人误以为这就是全部选中件当前的值）。写回侧 [`DesignerView::commit_prop`] 认得它并跳过，
@@ -439,7 +439,7 @@ fn draw_marquee(render: &mut dyn Render, rect: (f32, f32, f32, f32)) {
     fill_rect(render, DECO_ACCENT, x + w - 1.0, y, 1.0, h);
 }
 
-// ===== M20·S3 对齐/分布的动作文案（纯函数，与状态栏一一对应）=====
+// =====  对齐/分布的动作文案（纯函数，与状态栏一一对应）=====
 
 /// 对齐方向的用户可见名（状态栏/菜单同一口径，不致于「按了不知道干了什么」）。
 fn align_label(kind: AlignKind) -> &'static str {
@@ -466,7 +466,7 @@ fn axis_label(axis: Axis) -> &'static str {
 pub struct DesignerView {
     /// 组件箱条目（`{{palette}}` 绑定到左 List.data）
     pub palette: Vec<PaletteItem>,
-    /// **M20·T4** 控件库搜索关键字（当前过滤词，空=全表）；只存词不存备份表，
+    /// **** 控件库搜索关键字（当前过滤词，空=全表）；只存词不存备份表，
     /// 过滤结果永远由 [`palette_matching`] 从 `design::PALETTE` 现取，不会与源表不同步。
     pub palette_query: String,
     /// 对象树行（`{{design_tree}}` 绑定到右 Tree.data；由 design_nodes 展平）
@@ -488,11 +488,11 @@ pub struct DesignerView {
     pub grid_step: f32,
 
     // ===== 内部状态（不直接绑定展示）=====
-    /// 画布（M9·B1 以 A1 无损 CST 为单一权威源，叠 B4 undo/redo + B1 命中反查）。
+    /// 画布（以 A1 无损 CST 为单一权威源，叠 B4 undo/redo + B1 命中反查）。
     pub canvas: DesignCanvas,
     /// 当前选中节点路径（空=未选中；如 "0"/"0.2"）。
     pub selected_path: String,
-    /// **M20·T3 节点剪贴板**：存被复制节点的**DSL 原文**（含其整棵子树），粘贴时重新解析插入。
+    /// ** 节点剪贴板**：存被复制节点的**DSL 原文**（含其整棵子树），粘贴时重新解析插入。
     /// 存原文而非类型化结构：与 B4 的 RemoveNode 快照同一机制，无损且不依赖组件属性表。
     /// 仅本期视图内有效（不跨应用）；跨视图/跨进程剪贴板属更深优化，已登记 roadmap。
     pub clipboard: String,
@@ -530,23 +530,23 @@ pub struct DesignerView {
     /// （顺序布局下的「移动位置」=换兄弟次序）、`"free"`=FloatLayout 自由改位、`""`=空闲。
     /// 由 `on_canvas_press` 依据命中点是否靠近右下角色设定，`on_canvas_drag` 据此分支。
     pub drag_mode: String,
-    /// **M20·S1 把手下标**：`on_canvas_press` 命中的把手在 [`HANDLES`] 表里的下标，`-1`=没拖把手
+    /// ** 把手下标**：`on_canvas_press` 命中的把手在 [`HANDLES`] 表里的下标，`-1`=没拖把手
     /// （`on_canvas_drag` 的 `"handle"` 分支据此取回把手朝向）。存 `i32` 而非 `Option<Handle>`：
     /// `#[view]` 宏会给每个字段生成 `Some(value.to_string())` 形式的绑定代码，`Option<枚举>` 编译不过
     /// （同 `drag_mode` 用字符串而不用枚举的原因）。
     pub drag_handle: i32,
-    /// **M20·S2 多选组**：除主选 `selected_path` 外的其余**同父兄弟**路径（主选不在此列）。
+    /// ** 多选组**：除主选 `selected_path` 外的其余**同父兄弟**路径（主选不在此列）。
     /// 只由框选建立；任何单选操作都会把它带散，而 [`DesignerView::selection_set`] 又会滤掉
     /// 与主选异父/已失效的残留，故不必在每个选中入口各清一遍（入口仍顺手清的只是少数几个）。
     pub selected_extra: Vec<String>,
-    /// **M20·S2 橡皮筋**：按下点与当前点（`canvas_pick` 覆盖层局部坐标）+ 是否正在框选。
+    /// ** 橡皮筋**：按下点与当前点（`canvas_pick` 覆盖层局部坐标）+ 是否正在框选。
     /// 拆为四个 `f32` 而非元组：`#[view]` 宏会给每个字段生成绑定代码（需 `Display + FromStr`）。
     pub marquee_x0: f32,
     pub marquee_y0: f32,
     pub marquee_x1: f32,
     pub marquee_y1: f32,
     pub marquee_active: bool,
-    /// **M20·S3 对齐工具条开关**：选中集 ≥2 件才置 `true`（同 `{{undo_bg}}` 的「按态同步」口径，
+    /// ** 对齐工具条开关**：选中集 ≥2 件才置 `true`（同 `{{undo_bg}}` 的「按态同步」口径，
     /// 由 [`DesignerView::rebuild_design`] 统一维护）。绑定到各对齐按钮的 `enabled`：置灰态由
     /// 框架 Button 的 `is_disabled` 分支自绘（禁用底色 + 灰字），点了也不派发回调。
     pub align_enabled: bool,
@@ -572,12 +572,12 @@ pub struct DesignerView {
     pub guide_on: bool,
     pub guide_text: String,
     pub guide_bg: String,
-    /// **M20·T1** 撤销按钮气泡文案（`{{undo_text}}`）与底色（`{{undo_bg}}`）：
+    /// **** 撤销按钮气泡文案（`{{undo_text}}`）与底色（`{{undo_bg}}`）：
     /// 图标按钮无文字，可用态由「底色点亮/压暗 + 气泡给出快捷键或暂无提示」两者共同表达，
     /// 由 [`DesignerView::sync_history_buttons`] 在每次重建画布派生态时按 B4 栈状态同步。
     pub undo_text: String,
     pub undo_bg: String,
-    /// **M20·T1** 重做按钮气泡文案（`{{redo_text}}`）与底色（`{{redo_bg}}`），同上。
+    /// **** 重做按钮气泡文案（`{{redo_text}}`）与底色（`{{redo_bg}}`），同上。
     pub redo_text: String,
     pub redo_bg: String,
     /// 当前画布预设（`{{page_size_text}}`徽章文本 + 索引）
@@ -620,9 +620,9 @@ impl DesignerView {
     /// 重建设计器派生态：展平对象树 + 刷新选中节点属性描述 + 注入预览插槽片段。
     fn rebuild_design(&mut self) {
         self.design_tree = self.canvas.flatten();
-        // **M20·S2**：选中态一律按 `selection_set()` 的**件数**分三档（它已滤掉异父/失效残留）。
+        // ****：选中态一律按 `selection_set()` 的**件数**分三档（它已滤掉异父/失效残留）。
         let picked = self.selection_set();
-        // **M20·S3**：对齐/分布/同尺寸仅对 ≥2 件有意义，不够两件就把工具条那排按钮置灰。
+        // ****：对齐/分布/同尺寸仅对 ≥2 件有意义，不够两件就把工具条那排按钮置灰。
         self.align_enabled = picked.len() >= 2;
         if picked.is_empty() {
             let was_selected = !self.selected_path.is_empty();
@@ -650,7 +650,7 @@ impl DesignerView {
         self.sync_history_buttons();
         let fragment = self.canvas.preview_fragment_at(self.zoom);
         global_api::get_instance().update_region("preview_slot", &fragment);
-        // M20·S1：选中框 + 8 向把手随选中态/几何一起刷新（画布刚重建完，旧装饰层像素已随区域重绘消失）。
+        // 选中框 + 8 向把手随选中态/几何一起刷新（画布刚重建完，旧装饰层像素已随区域重绘消失）。
         self.sync_selection_decoration();
         // 不必在此重发网格态：插槽重建后，框架会在处理该重建消息的同一轮里重推 `{{}}` 属性绑定
         // （含 `grid-size: {{grid_step}}`），开关态随新 widget 一起落地，无时序窗口。
@@ -736,7 +736,7 @@ impl DesignerView {
         (cur.x, cur.y, cur.width, cur.height)
     }
 
-    /// **M20·S2 有效选中集**：主选在前、其余同父兄弟在后。两道过滤（与主选**同父** + **仍存在**）
+    /// ** 有效选中集**：主选在前、其余同父兄弟在后。两道过滤（与主选**同父** + **仍存在**）
     /// 让「单选把多选组带散」不必在每个选中入口各清一遍：框选建立的组必然同父，主选一旦换到
     /// 别处，残留项就异父而自动出局。主选失效则整集为空（=未选中）。
     fn selection_set(&self) -> Vec<String> {
@@ -753,7 +753,7 @@ impl DesignerView {
         out
     }
 
-    /// **M20·S1/S2 装饰层条目**（视图侧装配）：取 `canvas_pick` 覆盖层的窗口位姿 + 预览插槽滚动偏移，
+    /// ** 装饰层条目**（视图侧装配）：取 `canvas_pick` 覆盖层的窗口位姿 + 预览插槽滚动偏移，
     /// 把选中集里每个节点的**缩放后**渲染矩形交 [`decoration_geometry`] 换算成窗口坐标。
     /// 每个选中件画一个框，**只有主选**（首位）带 8 向把手——把手拖的是单件几何，多选下画
     /// 8×N 个把手会让人以为能一把拖齐（批量拖拽未立项）。运行预览态（C3）/未选中/整体滚出 → 空表。
@@ -800,7 +800,7 @@ impl DesignerView {
         global_api::request_redraw_dirty_for_view(view_id);
     }
 
-    /// **M20·S1 同步装饰层**：把 [`Self::selection_decoration`] 的几何注册成**装饰型 Overlay**
+    /// ** 同步装饰层**：把 [`Self::selection_decoration`] 的几何注册成**装饰型 Overlay**
     /// （零面积 bounds，见 core [`huiyu_gui::core::component::widget::widget_trait::is_decorative_overlay_bounds`]：
     /// 永远盖在兄弟节点之上，但不吞点击、不截 hover/mousedrag）。
     ///
@@ -825,7 +825,7 @@ impl DesignerView {
         self.push_overlay(DECO_SOURCE_ID, overlay);
     }
 
-    /// **M20·S2 同步橡皮筋**：把当前两点框换算到窗口坐标后画成装饰型 Overlay。
+    /// ** 同步橡皮筋**：把当前两点框换算到窗口坐标后画成装饰型 Overlay。
     /// 未在框选、或框还没张开（宽高 <1px）→ 注销（松手时正是靠这一次注销把橡皮筋擦掉）。
     fn sync_marquee_overlay(&self) {
         let mut origin = (0.0f32, 0.0f32);
@@ -846,7 +846,7 @@ impl DesignerView {
         self.push_overlay(MARQUEE_SOURCE_ID, overlay);
     }
 
-    /// **M20·S2 兄弟分组**：把当前预览布局树按「父容器 → 其**直接**子件渲染矩形 + 父容器自身矩形」
+    /// ** 兄弟分组**：把当前预览布局树按「父容器 → 其**直接**子件渲染矩形 + 父容器自身矩形」
     /// 展开成 [`MarqueeGroup`]（子件下标即路径末段），交 [`marquee_select`] 取组。几何取自**缩放后**
     /// 片段，与橡皮筋同坐标系（橡皮筋另加回滚动偏移）。`layouts[0]` 是包裹层，对应画布根（父路径空串、
     /// 无自身矩形 → container=None）。按**前序**展开：浅层组先入表，[`marquee_select`] 的平局规则据此
@@ -881,7 +881,7 @@ impl DesignerView {
         out
     }
 
-    /// **M20·S2 框选落定**（松手）：橡皮筋换算进片段坐标系（加回滚动偏移）→ 取同父组 →
+    /// ** 框选落定**（松手）：橡皮筋换算进片段坐标系（加回滚动偏移）→ 取同父组 →
     /// ≥2 件成多选、1 件退单选、一件都没框到则清选中。原地按下（位移不足 [`MARQUEE_MIN_PX`]）
     /// 按「点了空白」处理：取消选中。
     fn finish_marquee(&mut self) {
@@ -927,7 +927,7 @@ impl DesignerView {
         }
     }
 
-    /// **M20·S3 选中集几何**（文档单位）：逐件取当前 `x/y/width/height`——属性上有 px 字面量则用之，
+    /// ** 选中集几何**（文档单位）：逐件取当前 `x/y/width/height`——属性上有 px 字面量则用之，
     /// 否则回退其渲染几何除掉缩放倍率（与 [`Self::current_drag_base`] 同口径），保证「看到的位置」
     /// 与「写回的位置」是同一套数。`selection_set()` 已保证同父且均存在，首位即主选（对齐时的尺子）。
     fn selection_rects(&self) -> Vec<(String, (f32, f32, f32, f32))> {
@@ -948,7 +948,7 @@ impl DesignerView {
             .collect()
     }
 
-    /// **M20·S3 落位流程**（对齐/分布/同尺寸共用）：`edit` 把选中集矩形算成新矩形，逐件走
+    /// ** 落位流程**（对齐/分布/同尺寸共用）：`edit` 把选中集矩形算成新矩形，逐件走
     /// [`DesignCanvas::set_rect_many`] 写回（走 B4 可撤销）。三道闸门都在**不碰文档**的前提下如实回报：
     /// ① 不足两件；② `need_free` 但该组受顺序布局管理（写 x/y 对布局器无意义）；③ 算完一个值都没变。
     fn apply_geometry<F>(&mut self, label: &str, with_pos: bool, need_free: bool, edit: F)
@@ -980,21 +980,21 @@ impl DesignerView {
         );
     }
 
-    /// **M20·S3 对齐**：按整组包围盒把选中集挤到共同边线/中线（只动一个轴，另一个轴逐字不动）。
+    /// ** 对齐**：按整组包围盒把选中集挤到共同边线/中线（只动一个轴，另一个轴逐字不动）。
     fn do_align(&mut self, kind: AlignKind) {
         let label = align_label(kind);
         let grid = self.grid_step;
         self.apply_geometry(label, true, true, move |rects| align_rects(rects, kind, grid));
     }
 
-    /// **M20·S3 等距分布**：两端钉死、中间间隙相等（件数 <3 时 [`distribute_rects`] 原样返回）。
+    /// ** 等距分布**：两端钉死、中间间隙相等（件数 <3 时 [`distribute_rects`] 原样返回）。
     fn do_distribute(&mut self, axis: Axis) {
         let label = format!("{}等距", axis_label(axis));
         let grid = self.grid_step;
         self.apply_geometry(&label, true, true, move |rects| distribute_rects(rects, axis, grid));
     }
 
-    /// **M20·S3 同宽/同高**：以**主选件**（`selection_set()` 首位）为尺统一尺寸，位置逐字不动，
+    /// ** 同宽/同高**：以**主选件**（`selection_set()` 首位）为尺统一尺寸，位置逐字不动，
     /// 故不受「顺序布局」限制（`need_free=false`）。
     fn do_unify(&mut self, width: bool, height: bool) {
         let label = if width && height {
@@ -1100,7 +1100,7 @@ impl DesignerView {
         !self.selected_path.is_empty() && self.canvas.node_exists(&self.selected_path)
     }
 
-    /// **M20·T1** 同步工具条撤销/重做按钮态：底色按「有无历史」点亮/压暗，气泡给出快捷键或暂无提示。
+    /// **** 同步工具条撤销/重做按钮态：底色按「有无历史」点亮/压暗，气泡给出快捷键或暂无提示。
     fn sync_history_buttons(&mut self) {
         let undo = self.canvas.can_undo();
         let redo = self.canvas.can_redo();
@@ -1166,7 +1166,7 @@ impl DesignerView {
         self.status = "已取消选中（Esc）".to_string();
     }
 
-    /// **M20·T2** 键盘循环选中（Tab/Shift+Tab）：沿对象树的深度优先线性序前进/后退，首尾成环。
+    /// **** 键盘循环选中（Tab/Shift+Tab）：沿对象树的深度优先线性序前进/后退，首尾成环。
     fn do_cycle_selection(&mut self, forward: bool) {
         let ids = collect_tree_ids(&self.design_tree);
         match cycle_select(&ids, &self.selected_path, forward) {
@@ -1193,7 +1193,7 @@ impl DesignerView {
             .unwrap_or(false)
     }
 
-    // ===== M20·T3 右键菜单的动作体（与工具条/键盘共用同一批 do_*，不分叉语义）=====
+    // =====  右键菜单的动作体（与工具条/键盘共用同一批 do_*，不分叉语义）=====
 
     /// **复制节点**：把选中节点的 DSL 原文（含子树）存进视图剪贴板。不改动画布、不进撤销栈。
     fn do_copy(&mut self) {
@@ -1347,16 +1347,16 @@ impl DesignerView {
     async fn on_create(&mut self) {
         debug!("[Designer] view created");
         // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护。
-        // M20·T4：初始列表走与过滤**同一条**构造路径（空关键字 = 全表），不留两处口径漂移。
+        // 初始列表走与过滤**同一条**构造路径（空关键字 = 全表），不留两处口径漂移。
         self.palette_query = String::new();
         self.palette = palette_matching("");
         self.prop_hint = "直接修改下方属性值，失焦或回车即自动写回（可撤销）。清空不生效（防误删）；尺寸带 px（如 120px），颜色 #rrggbb，文本无需加引号。".to_string();
         self.designer_hint = "画布预览加载中…".to_string();
         self.canvas = DesignCanvas::default();
         self.design_tree = self.canvas.flatten();
-        // M20·S1：把手态播种为「无把手」（宏给字段的默认值是 0，那会被读成「拖中第一个把手 Nw」）。
+        // 把手态播种为「无把手」（宏给字段的默认值是 0，那会被读成「拖中第一个把手 Nw」）。
         self.drag_handle = -1;
-        // M20·S3：对齐工具条播种为「置灰」（新画布无选中，凑不够两件）。
+        // 对齐工具条播种为「置灰」（新画布无选中，凑不够两件）。
         self.align_enabled = false;
         self.prop_desc = "（未选中节点）\n点组件箱添加组件，点右侧对象树选中后编辑属性；空白处拖拽可框选。".to_string();
         self.status = "设计模式：编辑画布，实时预览在中间区域。".to_string();
@@ -1376,7 +1376,7 @@ impl DesignerView {
         self.guide_bg = switch_bg(self.guide_on).to_string();
         self.page_preset = 0;
         self.page_size_text = PAGE_PRESETS[0].to_string();
-        // M20·T1：撤销/重做按钮播种为「空栈」态（新画布无历史），避免首帧绑定到空底色/空气泡。
+        // 撤销/重做按钮播种为「空栈」态（新画布无历史），避免首帧绑定到空底色/空气泡。
         self.undo_bg = history_bg(false).to_string();
         self.undo_text = history_text(false, "撤销", "Ctrl+Z");
         self.redo_bg = history_bg(false).to_string();
@@ -1418,7 +1418,7 @@ impl DesignerView {
         huiyu_gui::core::app::app::Application::close_window(wid);
     }
 
-    /// M15·C1 组件箱拖入画布：把被拖组件放进**落点光标所在的布局**（仅拖拽入口，点击不再加节点）。
+    ///  组件箱拖入画布：把被拖组件放进**落点光标所在的布局**（仅拖拽入口，点击不再加节点）。
     ///
     /// 载荷优先取 `item_data_any`——A3 行级协议下 List 会把被拖行的原结构体克隆交给总线
     /// （此处即 [`PaletteItem`]）；拿不到时回退用 `source_index` 索引 `self.palette`。
@@ -1514,7 +1514,7 @@ impl DesignerView {
         self.do_redo();
     }
 
-    /// **M20·T1/T2 画布键盘统一入口**（`@globalkeydown` 声明在 `assets/ui/designer.ui` 根容器）：
+    /// ** 画布键盘统一入口**（`@globalkeydown` 声明在 `assets/ui/designer.ui` 根容器）：
     /// 三类动作都汇到这里——
     /// * 历史与导航：Ctrl+Z/Y 撤销重做、Ctrl+S 保存、F5 刷新预览、Ctrl+= / Ctrl+- / Ctrl+0 缩放、
     ///   Ctrl+W 回工作台、Ctrl+H 回首页、Ctrl+Q 关窗（后六个是「画布/文件」菜单里已承诺的提示）。
@@ -1559,7 +1559,7 @@ impl DesignerView {
         }
     }
 
-    /// **M20·T3 画布右键**：`@contextmenu` 携窗口坐标 `"x,y"`。先把被右击的组件选中（与左键取点走同一
+    /// ** 画布右键**：`@contextmenu` 携窗口坐标 `"x,y"`。先把被右击的组件选中（与左键取点走同一
     /// B1 内核：窗口坐标平移进覆盖层局部坐标 → [`Self::pick_path_at`]），再按 name 弹出声明式 ContextMenu。
     /// 点在空白处则清掉选中，让「粘贴到此处」落到画布根、其余项如实回报「未选中」。
     #[callback]
@@ -1617,7 +1617,7 @@ impl DesignerView {
         }
     }
 
-    /// **M20·T4 控件库搜索**：搜索框 `@input`/`@confirm` 实时过滤 `{{palette}}`。
+    /// ** 控件库搜索**：搜索框 `@input`/`@confirm` 实时过滤 `{{palette}}`。
     ///
     /// 事件文本**不绑回输入框**（只存进 `palette_query`）：若绑 `value: {{palette_query}}`，
     /// 框架会在回调后把去空白后的文本推回去，盖掉用户刚敲的空格/字符并把光标顶到末尾。
@@ -1627,7 +1627,7 @@ impl DesignerView {
         self.palette_query = event.text().trim().to_string();
         self.palette = palette_matching(&self.palette_query);
         let hit = self.palette.len();
-        // M22·C2：全表口径含自定义组件（不只看内置静态表），否则提示里的总数与实列表对不上。
+        // 全表口径含自定义组件（不只看内置静态表），否则提示里的总数与实列表对不上。
         let total = design::palette_items().len();
         self.status = if self.palette_query.is_empty() {
             format!("控件库：未过滤，全部 {total} 项")
@@ -1638,7 +1638,7 @@ impl DesignerView {
         };
     }
 
-    /// **M20·S3 对齐/分布工具条入口**：十个动作各一个回调（与 [`Self::pe_*_edit`] 同样不依赖事件文本，
+    /// ** 对齐/分布工具条入口**：十个动作各一个回调（与 [`Self::pe_*_edit`] 同样不依赖事件文本，
     /// 顶层 Button 的 `@click` 不携标签）；实体全在第一 `impl` 块的 `do_align`/`do_distribute`/`do_unify`，
     /// 本层只做名字→动作的分发（工具条与菜单两入口才能共一套语义）。
     #[callback]
@@ -1763,7 +1763,7 @@ impl DesignerView {
         self.drag_mode = String::new();
         self.drag_handle = -1;
         if let Some(picked) = self.pick_path_at(lx, ly) {
-            // M20·S2：命中包裹层根（picked 为空）= 点画布空白处 → 起橡皮筋，不进下面的组件选中分支。
+            // 命中包裹层根（picked 为空）= 点画布空白处 → 起橡皮筋，不进下面的组件选中分支。
             // 只有命中具体组件（picked 非空）才走选中 + keep 逻辑（祖先容器命中时保持当前子件为拖拽目标）。
             if picked.is_empty() {
                 // 空白画布 → 橡皮筋
@@ -1781,14 +1781,14 @@ impl DesignerView {
                 let keep = !self.selected_path.is_empty()
                     && (self.selected_path == picked || self.selected_path.starts_with(&prefix));
                 let path = if keep { self.selected_path.clone() } else { picked };
-                // M20·S2：点中具体组件即回到单选，旧多选组作废（多选只由空白处拖橡皮筋建立）。
+                // 点中具体组件即回到单选，旧多选组作废（多选只由空白处拖橡皮筋建立）。
                 self.selected_extra.clear();
                 if path != self.selected_path {
                     self.selected_path = path.clone();
                     self.rebuild_design();
                 }
                 self.status = format!("已选中：{} · {}", self.canvas.tag_at(&path), self.layout_mode_hint(&path));
-                // 判定拖拽模式：**M20·S1 八向把手命中优先**（命中即按把手朝向只改那一条边），其次靠
+                // 判定拖拽模式：** 八向把手命中优先**（命中即按把手朝向只改那一条边），其次靠
                 // 右下角色=改尺寸（保留旧手感：角把手比旧色窗小，点不中时仍能拖角），否则主体=重排
                 // （顺序布局）/自由改位（FloatLayout）。
                 // 几何比较统一在片段坐标系：片段坐标 = 屏幕坐标 + 竖直滚动偏移（不再除缩放倍率）。
@@ -1858,7 +1858,7 @@ impl DesignerView {
             Some(p) => p,
             None => return,
         };
-        // **M20·S2 橡皮筋**：框选不依赖选中态（在空白处按下时往往一件都没选中），故它排在
+        // ** 橡皮筋**：框选不依赖选中态（在空白处按下时往往一件都没选中），故它排在
         // 「选中存在性」守卫之前；且只推进当前点并重画 Overlay（文档未动，不跑下面的全量重建）。
         if self.drag_mode == "marquee" {
             self.marquee_x1 = lx;
@@ -1901,7 +1901,7 @@ impl DesignerView {
                     }
                 }
             }
-            // M20·S1 八向把手：只改该把手涉及的那条边（左/上/右/下），其余边逐字固定；
+            // 八向把手：只改该把手涉及的那条边（左/上/右/下），其余边逐字固定；
             // 顺序布局子件（free=false）折算成尺寸变化，只有自由定位件才真改 x/y。
             "handle" => {
                 let Some(handle) = handle_by_index(self.drag_handle) else {
@@ -1950,7 +1950,7 @@ impl DesignerView {
     }
 
     /// **B5 直操收尾**（`MouseArea` `@mouseup`）：退出拖拽态，状态栏定格当前几何。
-    /// **M20·S2**：若刚在框选，则改走 [`Self::finish_marquee`] 落定选中集（它自带重建与状态回报）。
+    /// ****：若刚在框选，则改走 [`Self::finish_marquee`] 落定选中集（它自带重建与状态回报）。
     #[callback]
     async fn on_canvas_release(&mut self, _event: &Event) {
         if self.drag_active {
@@ -1977,7 +1977,7 @@ impl DesignerView {
         }
     }
 
-    /// **M20·S1 装饰层跟随滚动**（`preview_slot` 的 `@scroll`）：选中框与把手定锚在**窗口坐标**上
+    /// ** 装饰层跟随滚动**（`preview_slot` 的 `@scroll`）：选中框与把手定锚在**窗口坐标**上
     /// （Overlay 不随内容滚），故必须按新滚动偏移重算几何再重注册，否则一滚框就飘在别处
     /// （同框架对「滚动即收起 Select 下拉」的处理口径）。
     /// 只重注册装饰 Overlay，**不重建预览**：`rebuild_design` 会把整篇片段重解析一次，
@@ -1991,7 +1991,7 @@ impl DesignerView {
     }
 
     /// 读取选中**集**某属性的当前回显值。文本类去外层引号展示；其余按原字面量。
-    /// **M20·S2**：多选时逐件取文本（**没写该属性的件按空串参与比较**，免得「三件只有一件写了」
+    /// ****：多选时逐件取文本（**没写该属性的件按空串参与比较**，免得「三件只有一件写了」
     /// 却显示成一个看起来像全体的值），交 [`multi_display`] 收敛：全一致给真值、不一致给 [`MULTI_MARK`]。
     fn pe_val(&self, key: &str, string_prop: bool) -> String {
         let texts: Vec<String> = self
@@ -2023,7 +2023,7 @@ impl DesignerView {
         self.pe_opacity = self.pe_val("opacity", false);
     }
 
-    /// M22·C2：选中集里是否含 A 通道 `Component {}` **定义块**（只读区）。
+    /// 选中集里是否含 A 通道 `Component {}` **定义块**（只读区）。
     ///
     /// 定义块不是可实例化组件：其属性是「形参声明即默认值」，把普通属性表单的值
     /// （`width`/`color` 等）写回去会污染模板本体、让所有使用处跟着变，故一律拒绝。
@@ -2042,7 +2042,7 @@ impl DesignerView {
         if paths.is_empty() {
             return;
         }
-        // M22·C2：定义块只读——不写回，只给提示（避免把模板本体当普通组件改）。
+        // 定义块只读——不写回，只给提示（避免把模板本体当普通组件改）。
         if self.selection_is_dsl_def() {
             self.status = "🔒 A 通道组件定义块只读：形参默认值请回文本编辑器修改".to_string();
             return;
@@ -2055,7 +2055,7 @@ impl DesignerView {
         } else {
             raw.trim().to_string()
         };
-        // **M20·S2 批量写回**：单选时本调用退化为「改那一件」，多选则逐件走 B4（同值件不入栈）。
+        // ** 批量写回**：单选时本调用退化为「改那一件」，多选则逐件走 B4（同值件不入栈）。
         let changed = self.canvas.set_attr_many(&paths, key, &value);
         if changed > 0 {
             self.rebuild_design();
@@ -2516,7 +2516,7 @@ mod tests {
         assert_eq!(snap_to_grid(37.0, 0.0), 37.0);
     }
 
-    /// **M20·T1 门禁**：撤销/重做按钮的两态（底色点亮/压暗 + 气泡文案）。
+    /// ** 门禁**：撤销/重做按钮的两态（底色点亮/压暗 + 气泡文案）。
     /// 图标按钮无文字，可用态全靠这两路信号表达，错一档就是「看上去能点、点了 no-op」。
     #[test]
     fn history_button_states_reflect_stack() {
@@ -2531,7 +2531,7 @@ mod tests {
         assert_eq!(history_text(false, "重做", "Ctrl+Y"), "暂无可重做的操作");
     }
 
-    /// **M20·T2 门禁**：键盘循环选中的成环、起点点位与异常输入。
+    /// ** 门禁**：键盘循环选中的成环、起点点位与异常输入。
     #[test]
     fn cycle_select_wraps_and_starts_from_edges() {
         let rows: Vec<String> = ["0", "1", "2"].iter().map(|s| s.to_string()).collect();
@@ -2554,7 +2554,7 @@ mod tests {
         assert_eq!(cycle_select(&[], "", true), None);
     }
 
-    /// **M20·T2 门禁**：循环序 = 对象树的深度优先展平序（嵌套子件要能 Tab 到，与右树可见序一致）。
+    /// ** 门禁**：循环序 = 对象树的深度优先展平序（嵌套子件要能 Tab 到，与右树可见序一致）。
     #[test]
     fn collect_tree_ids_is_depth_first_and_skips_empty_id() {
         let leaf = |id: &str| DesignTreeNode {
@@ -2589,10 +2589,10 @@ mod tests {
         assert_eq!(collect_tree_ids(&nested.flatten()), vec!["0".to_string(), "0.0".to_string()]);
     }
 
-    /// **M20·T4 门禁**：控件库过滤——大小写不敏感、中文名/英文标签双路命中、空关键字回全表、
+    /// ** 门禁**：控件库过滤——大小写不敏感、中文名/英文标签双路命中、空关键字回全表、
     /// 无匹配给空表（而非默默给全表），且结果**保持源表顺序**（拖拽索引不能跳位）。
     ///
-    /// **M22·C2 同步口径**：源表不再是内置静态 `design::PALETTE`，而是 [`design::palette_items`]
+    /// ** 同步口径**：源表不再是内置静态 `design::PALETTE`，而是 [`design::palette_items`]
     ///（= 内置 + catalog 第二来源）。同 crate 的 C2 门禁会往全局注册表播一个自定义组件，
     /// 故本测的期望值一律从「现取的源表」推导、并把内置段单独圈出来断言（否则同进
     /// 一个二进制并行跑的用例之间会互干扰、结果取决于调度顺序）。
@@ -2629,7 +2629,7 @@ mod tests {
         assert!(layouts.len() >= 6, "布局类至少应有六个，got {}", layouts.len());
         // 无匹配：给空表（不是全表），否则表现为「搜什么都还在」
         assert!(palette_matching("zzz-不存在-的控件").is_empty());
-        // 顺序与源表一致（过滤只做减法、不重排）——期望值从同一源表推导，含 M22 追加段
+        // 顺序与源表一致（过滤只做减法、不重排）——期望值从同一源表推导，含  追加段
         let kept = palette_matching("L");
         let expected: Vec<String> = source
             .iter()
@@ -2643,7 +2643,7 @@ mod tests {
         assert!(item.value.contains("Label") && item.tag == "Label", "{item:?}");
     }
 
-    /// **M20·S1 门禁**：8 向把手命中——八方各命中自己的中心、半径外不命中、
+    /// ** 门禁**：8 向把手命中——八方各命中自己的中心、半径外不命中、
     /// 小尺寸组件角/边命中窗重叠时**角优先**、下标往返无损（`drag_handle` 字段靠它取回朝向）。
     #[test]
     fn handle_hit_covers_eight_directions_and_prefers_corners() {
@@ -2684,7 +2684,7 @@ mod tests {
         }
     }
 
-    /// **M20·S1 门禁**：装饰层几何——片段坐标 → 窗口坐标的平移（含竖直滚动偏移）、框裁到视口、
+    /// ** 门禁**：装饰层几何——片段坐标 → 窗口坐标的平移（含竖直滚动偏移）、框裁到视口、
     /// 滚出视口的把手不再画（也就不命中）、整体滚出/零面积 → `None`。
     #[test]
     fn decoration_geometry_maps_scroll_and_clips_viewport() {
@@ -2706,7 +2706,7 @@ mod tests {
         assert_eq!(decoration_geometry((10.0, 20.0, 0.0, 40.0), origin, 0.0, vp), None);
     }
 
-    /// **M20·S2 门禁**：多选回显收敛——全一致给真值、任一不同给占位、空集合给空串。
+    /// ** 门禁**：多选回显收敛——全一致给真值、任一不同给占位、空集合给空串。
     /// 「有一件没写该属性」算不一致（不能拿剩下那件的值假装成全体），否则用户看不见却已被改。
     #[test]
     fn multi_display_collapses_divergent_values() {
@@ -2721,7 +2721,7 @@ mod tests {
         assert_eq!(multi_display(&[String::new(), String::new()], MULTI_MARK), "", "全都没写就是空回显");
     }
 
-    /// **M20·S2 门禁**：路径父关系与框选展开——同父判定只看末段之前的前缀（跨层不许成组），
+    /// ** 门禁**：路径父关系与框选展开——同父判定只看末段之前的前缀（跨层不许成组），
     /// [`marquee_paths`] 展开出的一组路径必须两两同父（[`DesignerView::selection_set`] 的收敛就钉在这条不变量上）。
     #[test]
     fn marquee_paths_expand_and_same_parent_gates_group() {
@@ -2912,7 +2912,7 @@ mod tests {
             .collect()
     }
 
-    /// **M20·S3 门禁**：对齐/分布的十个动作在 **DSL 与视图两侧都接得上**——DSL 里写了
+    /// ** 门禁**：对齐/分布的十个动作在 **DSL 与视图两侧都接得上**——DSL 里写了
     /// `@click: "名字"` 而视图侧没有同名 `#[callback]` 方法时，编译与既有测试都不会响，
     /// 只在运行期刷 `Unhandled callback`（实机表现为「点了没反应」），故在此钉住两侧一致。
     /// 顺带核对六个工具条按钮都真绑了 `enabled: {{align_enabled}}`（漏绑就是「永远能点」）。

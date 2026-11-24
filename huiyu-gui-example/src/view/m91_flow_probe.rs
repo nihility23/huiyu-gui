@@ -1,4 +1,4 @@
-//! M91 真机腿（advice §45 / §47 / §50）：H46–H50 五条交付的实机读数页。
+//!  真机腿： 五条交付的实机读数页。
 //!
 //! 这五条改动交付时**只有无头金标单测**（`locate.rs` 的 `flow_main_axis_weight_is_proportional`
 //! / `percent_slot_is_resolved_once`、`image.rs` 的铺底用例、`widget_factory.rs` 的
@@ -14,15 +14,15 @@
 //! ## 五段判据
 //! | 段 | id | 声明 | 实机期望 |
 //! |----|----|------|----------|
-//! | ① H46 | `fw_col_a/b/c` | `width: 0` + `weight: 25/50/25`，行宽 1000px | 实宽 250/500/250 且 x 首尾相接（改造前每栏只领 1% = 10px） |
-//! | ② H47 | `fw_pct_a/b/c` | `width: 25%/50%/25%`，同一行宽 | 实宽仍是 250/500/250（改造前槽位被二次折百分 ⇒ 62.5/250/62.5） |
-//! | ③ H49 | `fw_pill_plain` / `fw_pill_bg` | 四角 alpha=0 的胶囊切图，左不写 / 右写 `background-color` | 左枚四角透父白、不再渗出缺省 `rgb(45,45,50)`；右枚四角显声明的色 |
-//! | ④ H48 | `fw_bound` | 绑定文本 + `width: wrap_content` | 实宽仍是常量兜底 100px，且日志出一条 `M91·H48` 去重告警 |
-//! | ⑤ H50 | `fw_ghost` | 导航到未登记的 `ui/ac/m91_ghost_absent` | 日志出一条 `M91·H50` 点名，界面不变（连点两次只出一条，验进程级去重） |
+//! | ①  | `fw_col_a/b/c` | `width: 0` + `weight: 25/50/25`，行宽 1000px | 实宽 250/500/250 且 x 首尾相接（改造前每栏只领 1% = 10px） |
+//! | ②  | `fw_pct_a/b/c` | `width: 25%/50%/25%`，同一行宽 | 实宽仍是 250/500/250（改造前槽位被二次折百分 ⇒ 62.5/250/62.5） |
+//! | ③  | `fw_pill_plain` / `fw_pill_bg` | 四角 alpha=0 的胶囊切图，左不写 / 右写 `background-color` | 左枚四角透父白、不再渗出缺省 `rgb(45,45,50)`；右枚四角显声明的色 |
+//! | ④  | `fw_bound` | 绑定文本 + `width: wrap_content` | 实宽仍是常量兜底 100px，且日志出一条 `` 去重告警 |
+//! | ⑤  | `fw_ghost` | 导航到未登记的 `ui/ac/m91_ghost_absent` | 日志出一条 `` 点名，界面不变（连点两次只出一条，验进程级去重） |
 //!
 //! ③⑤ 两段的像素/日志判据分别由脚本的像素探针与日志断言完成，本页只负责把几何与现场读出来。
 //!
-//! 进入方式：`--hy-start-view=ui/ac/m91_flow_probe`（框架保留位，M72·G5）首帧直落，
+//! 进入方式：`--hy-start-view=ui/ac/m91_flow_probe`（框架保留位）首帧直落，
 //! 不经过启动中心 ⇒ 不影响其它脚本写死的卡片坐标。纯格式化逻辑拆成自由函数以便无头单测。
 
 use huiyu_gui::core::common::global_api;
@@ -35,7 +35,7 @@ use tracing::debug;
 /// 一个控件的实际落位读数。
 type Rect = (f32, f32, f32, f32);
 
-/// ④ H48 判据用的绑定文案：**故意长**，与常量兜底 100px 明显不符。
+/// ④  判据用的绑定文案：**故意长**，与常量兜底 100px 明显不符。
 ///
 /// 只要 `fw_bound` 的实宽与该串长度无关地停在 100，就说明「绑定文本 + wrap_content」仍走
 /// 常量兜底那条臂（短期档现状）；改成短串后读数不变，正是这条判据要排除「按文本量宽」的意图。
@@ -63,7 +63,7 @@ fn rect_line(id: &str, r: Option<Rect>) -> String {
     }
 }
 
-/// M91 真机腿夹具视图模型。
+///  真机腿夹具视图模型。
 #[view("ui/ac/m91_flow_probe.ui")]
 pub struct M91FlowProbe {
     /// 九个被测控件的实际落位读数（`{{readout_text}}`）。
@@ -95,15 +95,15 @@ impl M91FlowProbe {
         self.read_rects();
     }
 
-    /// ⑤ H50 判据的触发点：导航到一个**两张登记表里都没有**的名字。
+    /// ⑤  判据的触发点：导航到一个**两张登记表里都没有**的名字。
     ///
     /// 走 `navigate_to_view_in_place`：`Application::navigate_to_view` 会先调
     /// `check_ui_is_window_root`，而它对未登记名同样要建一次视图，日志里会多一条不相干的
     /// 工厂 miss 噪声；原地版只发一条消息，落到 `WidgetFactory::navigate_to_view` 的
-    /// 前置判定上，脚本据此断言 `M91·H50` 恰好一条。
+    /// 前置判定上，脚本据此断言 `` 恰好一条。
     #[callback]
     async fn goto_ghost_view(&mut self) {
-        debug!("[M91Probe] goto ghost view (expect a single M91-H50 warn)");
+        debug!("[M91Probe] goto ghost view (expect a single warn)");
         global_api::get_instance().navigate_to_view_in_place("ui/ac/m91_ghost_absent");
         // 导航被忽略 ⇒ 本视图仍在，随即复读一次：读数与点之前逐字相同即「界面不变」。
         self.read_rects();
@@ -158,22 +158,22 @@ mod tests {
         assert!(!ui.trim().is_empty(), "m91_flow_probe empty content");
         assert!(global_api::check_ui_is_window_root("ui/ac/m91_flow_probe"), "根必须是 Window（start_view 覆盖要求）");
 
-        // ① H46：`width: 0` + 三档权重要齐，且行宽定死 1000px（期望 250/500/250 才有唯一解）
+        // ① ：`width: 0` + 三档权重要齐，且行宽定死 1000px（期望 250/500/250 才有唯一解）
         assert!(ui.contains("width: 1000px"), "row width must be fixed 1000px");
         for decl in ["weight: 25", "weight: 50"] {
             assert!(ui.contains(decl), "missing {decl}");
         }
-        // ② H47：百分比两档
+        // ② ：百分比两档
         for decl in ["width: 25%", "width: 50%"] {
             assert!(ui.contains(decl), "missing {decl}");
         }
-        // ③ H49：两枚切图对照——一枚不写、一枚显式声明 background-color
+        // ③ ：两枚切图对照——一枚不写、一枚显式声明 background-color
         assert!(ui.contains("assets/image/m91_pill.png"), "missing pill asset");
         assert!(ui.contains("background-color: #f56c6c"), "missing explicit bg pill variant");
-        // ④ H48：绑定文本 + wrap_content
+        // ④ ：绑定文本 + wrap_content
         assert!(ui.contains("{{bound_text}}"), "missing bound text placeholder");
         assert!(ui.contains("width: wrap_content"), "missing wrap_content sample");
-        // ⑤ H50：未登记视图名必须与 `goto_ghost_view` 里的实参逐字一致
+        // ⑤ ：未登记视图名必须与 `goto_ghost_view` 里的实参逐字一致
         assert!(ui.contains("@click: \"goto_ghost_view\""), "missing ghost click wiring");
 
         for id in [

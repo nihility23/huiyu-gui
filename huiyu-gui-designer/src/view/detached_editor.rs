@@ -1,4 +1,4 @@
-//! Huiyu Studio · 独立编辑窗口视图（`ui/detached_editor`）——M15·B1 标签页拆出为独立顶层窗。
+//! Huiyu Studio · 独立编辑窗口视图（`ui/detached_editor`）—— 标签页拆出为独立顶层窗。
 //!
 //! 由工作台编辑器标签条右键「拆出为独立窗口」触发：工作台把该文档路径经
 //! [`nav_context`](huiyu_gui::core::app::nav_context)（键 [`DETACHED_DOC_KEY`]）写入后

@@ -19,7 +19,7 @@
 //!    C3 的计费标记——取不到一律显示「—/无法判定」，不拿 0 或空串冒充。
 //!
 //! `Network` **只做看、不做管**：改 IP/网关、Wi-Fi 扫描、流量统计明确不在门面内
-//! （Roadmap M14 E 组），本页亦不提供入口。
+//! （Roadmap  E 组），本页亦不提供入口。
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::net::IpAddr;

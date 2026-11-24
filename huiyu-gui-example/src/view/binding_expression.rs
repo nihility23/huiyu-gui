@@ -1,4 +1,4 @@
-//! 表达式绑定示例（M25·A 组实机页，对应 Roadmap V3 的四例）
+//! 表达式绑定示例（组实机页，对应 Roadmap V3 的四例）
 //!
 //! `.ui` 里的 `{{}}` 此前只能整段写一个字段名；本页演示改造后的**表达式**形态（一期语法域定死）：
 //!
@@ -10,7 +10,7 @@
 //! 2. **三元 + 普通属性通道**：`background-color: {{ok ? "#2ecc71" : "#e74c3c"}}`、
 //!    `text: {{ok ? "状态正常…" : "状态异常…"}}`。非布局属性走 `attr_bindings → set_widget_attr`。
 //! 3. **模板混排**：`` text: `共 {{total}} 项 · 剩余 {{total - used}} · 已用 {{round(used / total * 100)}}%` ``
-//!    ——一句里多个标记，全部经同一条出口 `interp::render_template`（M25·C2 收口，此前有两份重复扫描）。
+//!    ——一句里多个标记，全部经同一条出口 `interp::render_template`（收口，此前有两份重复扫描）。
 //! 4. **函数白名单**：`min max abs clamp round floor ceil sgn len upper lower trim fmt`（定长表，
 //!    未知名 ⇒ 诊断）。本页用到 `round / min / clamp / len / upper / trim`。
 //! 5. **容器内嵌件**：`ScrollView` / `Badge` / `Dialog` 三处的内容子件由宿主内部创建、不进主
@@ -27,7 +27,7 @@
 //! 「纯合成 + 回报诊断」，冻结发生在下发侧 `WidgetFactory::eval_binding_expr`；钉它的常驻门禁是
 //! core 侧 `template_eval_failure_freezes_the_whole_attribute`。
 //!
-//! ## 与收尾三段的关系（M25·B 组）
+//! ## 与收尾三段的关系（组）
 //!
 //! 本页没有 `data:` / `options` 集合绑定 ⇒ 宏生成的脏集恒为空 ⇒ 回调收尾的**整轮数据回灌被跳过**
 //! （`SyncPlan::Skip`）；标量侧则按字段快照只重放下游标变化的那几条（`apply_attr_bindings_min`）。
@@ -191,7 +191,7 @@ mod tests {
     /// 门禁侧钉子：本页必须真的把「表达式」写进 `.ui`（而不是退化成纯字段绑定），
     /// 且四处通道各有一处：布局算术 / 普通属性三元 / 模板多标记 / 容器内嵌件（ScrollView + Badge + Dialog）。
     ///
-    /// 内嵌件三处是 M25·V3 补的覆盖面：登记点本身无头可测（见 core 侧
+    /// 内嵌件三处是  补的覆盖面：登记点本身无头可测（见 core 侧
     /// `badge_inner_expression_binding_is_collected` / `dialog_inner_expression_binding_is_collected`），
     /// 但「演示页到底有没有内嵌件表达式用例」只能在这里钉——此前判据只能证明 Dialog/Badge
     /// 两处**没有可测对象**（用例数为 0），而不是「测不到」。

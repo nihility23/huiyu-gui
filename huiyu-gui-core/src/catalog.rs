@@ -1,4 +1,4 @@
-//! M9·A2 组件元数据注册表（catalog）。
+//!  组件元数据注册表（catalog）。
 //!
 //! 供设计器（工具箱 + 属性面板）从**组件体系自身派生**元数据，组件/属性/事件扩充时设计器
 //! 零手工同步（一致性由本模块末尾的常驻门禁测试钉住，与本项目「文档基于源码核实」同一哲学）。
@@ -19,7 +19,7 @@ use std::collections::HashSet;
 pub enum AttrKind {
     /// 文本（双/单引号字符串）
     ///
-    /// ⚠ **引号即语义**（M58·H18）：本类属性（`text` / `title` / `placeholder` / `content` …）要随视图
+    /// ⚠ **引号即语义**：本类属性（`text` / `title` / `placeholder` / `content` …）要随视图
     /// 字段刷新时，DSL 侧必须写**反引号模板**（`` `共 {{n}} 条` ``）或**裸 `{{}}`**（`{{name}}`）才会
     /// 登记绑定；写成双引号（`"{{name}}"`）是**字面量**，占位符会原样画上屏（解析期会给一条
     /// 进程级去重 `warn`，口径见 `tokenizer::warn_quoted_interp` 与 `documents/binding_expression.md` §1.1）。
@@ -91,14 +91,14 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("ColorPicker", &["color", "format", "show-alpha", "value"]),
     pair("ContextMenu", &["close-on-click-outside", "name"]),
     pair("DatePicker", &["clearable", "day", "icon", "icon-size", "month", "placeholder", "range", "year"]),
-    // M66·H26（advice §33）：浮层三件的 `position` / `offset-x` / `offset-y` 由**布局引擎**
+    // 浮层三件的 `position` / `offset-x` / `offset-y` 由**布局引擎**
     // `locate.rs` 的浮层分支统一消费（`compute_floating_pos` + `floating_offset`），工厂臂不再
     // 各写一份词表。门禁③ 的字面量消费点落在 widget_trait.rs 的 Notification（position）与
     // Badge（offset-x/offset-y）臂——口径同 StackLayout.current（登记在此、读法在别处）。
     pair("Dialog", &["background-color", "border-color", "border-width", "button-font-size", "button-width", "cancel-color", "cancel-text", "closable", "confirm-color", "confirm-text", "content", "mask-closable", "modal", "offset-x", "offset-y", "position", "show-buttons", "title", "visible"]),
     pair("Divider", &["color", "font-size", "margin", "orientation", "style", "text", "text-align", "text-color", "text-offset", "thickness"]),
     pair("Drawer", &["background-color", "border-color", "border-width", "closable", "close-on-click-modal", "content", "placement", "title", "visible"]),
-    // M43·D1：Dropdown 下拉菜单——属性按字母序登记，与工厂臂字面量一一对应（门禁②③）。
+    // Dropdown 下拉菜单——属性按字母序登记，与工厂臂字面量一一对应（门禁②③）。
     pair("Dropdown", &["disabled", "hide-on-click", "icon", "label", "name", "placement", "size", "split", "trigger"]),
     pair("FileDialog", &["filters", "mode", "title"]),
     pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "id", "min-height", "min-width", "name", "visible"]),
@@ -106,7 +106,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("FrameAnimation", &["running"]),
     pair("FrameLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("GridLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
-    // M31·D4 网格视图（模型驱动 + 虚拟化）：与静态容器 `GridLayout` 是两个件，别混用。
+    // 网格视图（模型驱动 + 虚拟化）：与静态容器 `GridLayout` 是两个件，别混用。
     pair("GridView", &["background-color", "border", "border-color", "border-radius", "border-width", "cell-background-color", "cell-gap", "cell-height", "cell-width", "columns", "count", "id", "item-count", "min-cell-width"]),
     pair("HLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("Html", &["background-color", "hosts", "html", "id", "new-window", "src", "url", "visible"]),
@@ -115,7 +115,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Label", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "h-align", "multiline", "text", "v-align"]),
     pair("Link", &["color", "disabled", "font-size", "href", "icon", "target", "text", "type", "underline"]),
     pair("List", &["background-color", "border", "border-color", "border-radius", "border-width", "count", "demo-when-empty", "empty-text", "filter-by", "filter-text", "id", "item-count", "item-height", "row-gap", "row-line", "row-line-color", "row-line-width", "scroll-easing", "scroll-inertia", "sort-by", "sort-order"]),
-    // M27 Loader：运行期按需装载一段 `.ui` 片段。`source`/`active` 都可写 `{{}}` 绑定；
+    // Loader：运行期按需装载一段 `.ui` 片段。`source`/`active` 都可写 `{{}}` 绑定；
     // `on-loaded`/`on-unloaded` 是**回调名属性**（沿用 `#[callback]`，不新造事件类型），
     // 故登记在 ATTRS 而不是 `events()` —— 后者会被门禁④拿去 `EventType::from_str` 校验。
     pair("Loader", &["active", "as", "id", "on-loaded", "on-unloaded", "source"]),
@@ -142,14 +142,14 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("SpeedDial", &["arrangement", "background-color", "direction", "disabled", "enabled", "icon", "icon-color", "id", "item-shape", "item-size", "item-width", "name", "offset-x", "offset-y", "panel-bg-color", "panel-radius", "position", "show-panel-bg", "spacing", "visible"]),
     pair("Splitter", &["background-color", "bar-color", "bar-thickness", "collapsible", "direction", "max-ratio", "min-ratio", "ratio"]),
     pair("SpriteAnimation", &["auto-play", "background-color", "cols", "columns", "flip-horizontal", "flip-vertical", "fps", "frame-paths", "frames", "loop", "rows", "src", "total-frames"]),
-    // M29·G4 叠放容器：自身仅绘背景/边框/阴影；`current` 由构建期 `fold_stack_layouts` 消费
+    // 叠放容器：自身仅绘背景/边框/阴影；`current` 由构建期 `fold_stack_layouts` 消费
     //（非当前页折叠成 `hidden`），工厂臂不读 `current`（其字面量消费点在 Steps 臂，满足门禁③）。
     pair("StackLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow", "current"]),
     pair("Steps", &["current"]),
     pair("Surface", &["background-color", "border-color", "border-radius", "border-width", "id", "z-order-on-top"]),
     pair("SwipeLayout", &["action-width", "item-height", "text"]),
     pair("Switch", &["active-image", "active-text", "checked", "color", "font-size", "inactive-color", "inactive-image", "inactive-text", "inline-prompt", "inline-text", "text-color"]),
-    pair("Tab", &["addable", "background-color", "border-color", "border-radius", "border-width", "closable", "id", "scroll-arrow-left", "scroll-arrow-next", "scroll-arrow-prev", "scroll-arrow-right", "switchable", "tab-height", "tab-position", "tab-style", "tab-width"]),
+    pair("Tab", &[ "addable", "background-color", "border-color", "border-radius", "border-width", "closable", "id", "scroll-arrow-left", "scroll-arrow-next", "scroll-arrow-prev", "scroll-arrow-right", "switchable", "tab-height", "tab-item-width", "tab-overflow", "tab-padding", "tab-position", "tab-style", "tab-width"]),
     pair("Table", &["background-color", "border", "border-color", "border-width", "checkbox-width", "column-line", "column-line-color", "column-line-width", "editable", "field", "fixed", "header", "header-bg-color", "header-column-line", "header-column-line-color", "header-column-line-width", "header-height", "header-row-line", "header-row-line-color", "header-row-line-width", "header-text-color", "hover-bg-color", "row-bg-color", "row-gap", "row-height", "row-line", "row-line-color", "row-line-width", "row-style", "row-text-color", "scroll-easing", "scroll-inertia", "selectable", "selected-row", "span-method", "stripe", "stripe-bg-color", "title", "width"]),
     pair("TextArea", &["border-color", "border-radius", "border-width", "font-size", "line-height", "maxlength", "placeholder", "readonly", "resize", "rows", "scroll-easing", "scroll-inertia", "scroll-on-set", "value", "wrap"]),
     // 定时器（非可视 tick 驱动器）：`cron` 声明即走 crontab 模式，否则按 `interval` 固定频率。
@@ -166,7 +166,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
 /// 框架通用属性（所有组件均可书写，由布局/样式/注册表**泛化消费**，非逐 tag 工厂臂读取）。
 /// 属性面板对任意组件都追加这一组；不参与「工厂消费」一致性门禁（故独立登记），
 /// 但受门禁⑭「每项必须有真实消费点」约束——**登记了却没人读 = 写了不报错也完全不生效**，
-/// 比没有这个属性更糟（M29·G0 的起因正是此处漏了守卫）。
+/// 比没有这个属性更糟（起因正是此处漏了守卫）。
 pub const UNIVERSAL_ATTRS: &[&str] = &[
     "id", "name", "width", "height", "x", "y", "weight", "min-width", "min-height",
     "max-width", "max-height", "visible", "hidden", "enabled", "disabled", "opacity",
@@ -176,24 +176,24 @@ pub const UNIVERSAL_ATTRS: &[&str] = &[
     "if", "else-if", "else",
     "margin", "padding", "background", "background-color", "color", "font-size",
     "font-family", "font-weight", "line-height", "border", "border-width", "border-color",
-    // M29·G0：`align` / `gravity` 是 `h-align` + `v-align` 的双轴复合简写，由 locate 消费。
-    // M29·G1：`justify-content` 只对**顺序流**容器（VLayout / HLayout）有语义——泛化登记的
+    // `align` / `gravity` 是 `h-align` + `v-align` 的双轴复合简写，由 locate 消费。
+    // `justify-content` 只对**顺序流**容器（VLayout / HLayout）有语义——泛化登记的
     // 代价是面板上到处可见，写在叠放/网格里按「不识别即不生效」处理，不报错也不猜。
     // `border-style` 已摘除：全仓零消费点的死登记（见门禁⑭的例外表口径）。
     "border-radius", "align", "gravity", "justify-content", "draggable", "drop-target",
-    // M15·C3 常驻层把手（值为目标层 ui_name，由注册表消费、不下发给组件）。
+    // 常驻层把手（值为目标层 ui_name，由注册表消费、不下发给组件）。
     "layer-dock", "layer-strip",
-    // M24·E2 冒泡阻断（值为 true/all 或事件名列表，由 build 阶段折叠进注册表 stop_propagation_config、
+    // 冒泡阻断（值为 true/all 或事件名列表，由 build 阶段折叠进注册表 stop_propagation_config、
     // 不下发给组件；与 E3 global_api 共用同一配置，判据唯一）。
     "stop-propagation",
-    // M35·P2 通用文本溢出：`elide: start|middle|end`（省略号方向）+ `max-lines: n`（最大行数）。
+    // 通用文本溢出：`elide: start|middle|end`（省略号方向）+ `max-lines: n`（最大行数）。
     // 六件（Label/Text/Button/Tab/Table/List）各自 render 消费；并受门禁⑭约束——消费点落在
     // `locate.rs::calculate_content_size_with_context`（max-lines 截断估算行数→盒高；elide 非多行时
     // wrap_content 宽钳到声明宽），既是真效果又过门禁，不入 UNIVERSAL_ATTR_EXCEPTIONS。
     "elide", "max-lines",
-    // M33·K1 键盘焦点遍历：`focusable: false` 逐件退出 Tab 链、`tab-index` 覆盖树序（消费点
-    // `widget_trait::collect_focus_walk`）；M33·K4 无障碍数据面三属性（消费点 `widget_trait::build_a11y_nodes`）；
-    // M33·K3 声明式动作引用键 `action`（消费点 `widget_factory::apply_actions_rec`，值 = action id）。
+    // 键盘焦点遍历：`focusable: false` 逐件退出 Tab 链、`tab-index` 覆盖树序（消费点
+    // `widget_trait::collect_focus_walk`）； 无障碍数据面三属性（消费点 `widget_trait::build_a11y_nodes`）；
+    // 声明式动作引用键 `action`（消费点 `widget_factory::apply_actions_rec`，值 = action id）。
     "focusable", "tab-index", "accessible-name", "accessible-role", "accessible-hidden", "action",
 ];
 
@@ -221,7 +221,7 @@ pub const CONTAINERS: &[&str] = &[
     "Splitter", "Tab", "ScrollView", "Collapse", "Canvas", "Mask", "Dialog", "Drawer",
     "Popup", "ContextMenu", "SpeedDial", "Dropdown", "PathLayout", "Carousel", "MouseArea", "Surface",
     "Html", "Swipelayout",
-    // M27：Loader 是**容器**——装载产物就写在它自身的 children 上（容器式挂载，无旁路）。
+    // Loader 是**容器**——装载产物就写在它自身的 children 上（容器式挂载，无旁路）。
     // 它与 ScrollView/Dialog 同族：非布局容器，片段建议以单个 VLayout/HLayout 为根。
     "Loader",
 ];
@@ -229,7 +229,7 @@ pub const CONTAINERS: &[&str] = &[
 /// 数据绑定类（支持 `data="{{list}}"` / `{{field}}` 行绑定）。
 pub const DATA_BOUND: &[&str] = &["List", "GridView", "Tree", "Table", "Select", "Cascader", "TreeSelect", "Radio", "MenuBar", "ToolBar", "Steps", "Breadcrumb", "Repeater"];
 
-/// 保留结构/元标签（M22 命名冲突守卫的补充权威源）：这些标签**由父容器在 `create_widget`
+/// 保留结构/元标签（命名冲突守卫的补充权威源）：这些标签**由父容器在 `create_widget`
 /// 阶段就地解析并内部消费**、或为**框架特殊节点**，本身不建独立 widget、不进 `ATTRS`（非可创建
 /// 组件），故不在 `is_builtin_tag` 原口径（ATTRS ∪ ALIASES）内。若不纳入保留集，自定义组件即可
 /// 占用诸如 `Menu` 的名字，经 `expand_custom_components` 把 MenuBar 的 `<Menu>` 子节点当模板展开、
@@ -242,22 +242,22 @@ pub const DATA_BOUND: &[&str] = &["List", "GridView", "Tree", "Table", "Select",
 /// - Tab：`TabPage`/`TabItem`/`TabTemplate`/`PageTemplate`/`TabContentTemplate`（widget_factory 模板池）
 /// - Select/数据行模板：`Option`/`ListItemLayout`/`TreeItemLayout`/`TableRowLayout`/`TableColumnLayout`/`Column`
 /// - 框架特殊节点：`Window`（根容器）、`Component`（A 通道定义块标签）
-/// - M33·K3 声明式动作：`Action`（widget_factory `collect_action_definitions` 构建期从树摘除、折叠进进程级注册表，非可创建件）
-/// - M26 状态机与隐式动画：`VisualState`/`VisualStateTransition`/`ImplicitAnimation`（widget_factory
-///   `collect_state_declarations` 构建期从树摘除、登记进 `WidgetRegistry`，非可创建件、无工厂臂）
+/// -  声明式动作：`Action`（widget_factory `collect_action_definitions` 构建期从树摘除、折叠进进程级注册表，非可创建件）
+/// -  状态机与隐式动画：`VisualState`/`VisualStateTransition`/`ImplicitAnimation`（widget_factory
+/// `collect_state_declarations` 构建期从树摘除、登记进 `WidgetRegistry`，非可创建件、无工厂臂）
 pub const RESERVED_TAGS: &[&str] = &[
     "Menu", "MenuItem", "MenuSeparator",
     "ToolButton", "SpeedDialItem", "DropdownItem",
     "SplitterPanel",
     "TabPage", "TabItem", "TabTemplate", "PageTemplate", "TabContentTemplate",
     "Option", "ListItemLayout", "TreeItemLayout", "TableRowLayout", "TableColumnLayout", "Column",
-    // M31·D4：GridView 的单元委托模板（工厂臂就地取内层节点作模板，非可创建件）。
+    // GridView 的单元委托模板（工厂臂就地取内层节点作模板，非可创建件）。
     "GridItemLayout",
     "Window", "Component",
-    // M33·K3 声明式动作结构标签：`Action` 构建期被 `collect_action_definitions` 从树中摘除、折叠进
+    // 声明式动作结构标签：`Action` 构建期被 `collect_action_definitions` 从树中摘除、折叠进
     // 进程级 action 注册表（Button/MenuItem/ToolButton 经 `action:` 引用），非可创建件、无工厂臂。
     "Action",
-    // M26 状态机与隐式动画结构标签：三者构建期被 `collect_state_declarations` 从树中锁步摘除
+    // 状态机与隐式动画结构标签：三者构建期被 `collect_state_declarations` 从树中锁步摘除
     // （同步移除 components 与 layout_results），解析后按宿主绑定名登记进 `WidgetRegistry`，
     // 运行期由 `reconcile_states` / 隐式动画拦截驱动。均非可创建件、无工厂臂。
     "VisualState", "VisualStateTransition", "ImplicitAnimation",
@@ -321,7 +321,7 @@ pub fn events(tag: &str) -> &'static [&'static str] {
         "Input" | "TextArea" | "RichEditor" | "Code" => &["input", "change", "focus", "blur", "confirm", "clear", "keydown", "keyup"],
         "CheckBox" | "Switch" | "Radio" | "Slider" | "ColorPicker" | "Select" | "DatePicker" | "Cascader" | "TreeSelect" => &["change", "input", "focus", "blur"],
         "Button" | "Link" | "SpeedDial" | "ToolBar" => &["click", "doubleclick"],
-        // M43·D1：Dropdown 额外绑定 @command / @visible-change 事件。
+        // Dropdown 额外绑定 @command / @visible-change 事件。
         "Dropdown" => &["click", "command", "visible-change"],
         "List" | "GridView" | "Tree" | "Table" | "Tab" | "Carousel" | "Collapse" | "MenuBar" | "Steps" | "Breadcrumb" | "Pagination" => &["click", "select", "change", "scroll", "drop"],
         "Dialog" | "Drawer" | "Popup" | "MessageBox" | "ProgressDialog" | "Notification" | "AnimalDialog" | "ContextMenu" | "FileDialog" => &["close", "confirm", "cancel", "triggered"],
@@ -360,24 +360,24 @@ pub fn guess_kind(name: &str) -> AttrKind {
         return AttrKind::Bool;
     }
     if matches!(name, "orientation" | "direction" | "position" | "placement" | "type" | "status" | "mode" | "format" | "level" | "theme" | "easing" | "curve" | "style" | "fit" | "tab-style" | "tab-position" | "label-position" | "value-position" | "item-shape" | "arrangement" | "controls-position" | "password" | "range" | "resize" | "wrap" | "rotate-along" | "distribute" | "first-day-of-week" | "lang" | "language" | "trigger" | "size"
-        // M29·G0/G1：三者的合法取值是封闭小词表（locate 侧按词查表，不识别即不生效）。
-        // M35·P2：`elide` 合法取值 start|middle|end（text_overflow::Elide::from_str 解析，不识别即 none）。
+        // 三者的合法取值是封闭小词表（locate 侧按词查表，不识别即不生效）。
+        // `elide` 合法取值 start|middle|end（text_overflow::Elide::from_str 解析，不识别即 none）。
         | "align" | "gravity" | "justify-content" | "h-align" | "v-align" | "elide") {
         return AttrKind::Enum;
     }
     if matches!(name, "src" | "icon" | "href" | "url" | "html" | "frame-paths" | "path" | "path-preset" | "source" | "target" | "entity" | "separator" | "hosts" | "filters" | "accept" | "pattern" | "placeholder" | "prefix-icon" | "suffix-icon" | "active-icon" | "hover-icon" | "password-visible-icon" | "password-hidden-icon" | "show-password-icon") {
         return AttrKind::Url;
     }
-    // M15·C3 常驻层把手：值 = 目标层的 ui_name（字符串），同样走文本录入。
+    // 常驻层把手：值 = 目标层的 ui_name（字符串），同样走文本录入。
     if name == "layer-dock" || name == "layer-strip" {
         return AttrKind::Text;
     }
     if matches!(name, "text" | "title" | "message" | "content" | "code" | "label" | "prop" | "name" | "id" | "property" | "series-name" | "series-name2" | "series-name3" | "field" | "header" | "span-method" | "categories" | "categories-y" | "colors" | "points" | "matrix" | "values" | "values2" | "values3" | "target-text" | "accessible-name" | "accessible-role" | "action") {
-        // 本组是「最常需要随字段刷新」的一批属性 ⇒ 引号要求见 [`AttrKind::Text`] 的注释（M58·H18）：
+        // 本组是「最常需要随字段刷新」的一批属性 ⇒ 引号要求见 [`AttrKind::Text`] 的注释：
         // 动态文案请写反引号模板或裸 `{{}}`，双引号 = 静态字面量。
         return AttrKind::Text;
     }
-    if matches!(name, "value" | "volume" | "opacity" | "interval" | "duration" | "delay" | "fps" | "step" | "count" | "item-count" | "total-frames" | "frames" | "cols" | "rows" | "columns" | "current" | "selected-day" | "year" | "month" | "day" | "tab-size" | "scroll-speed" | "ratio" | "min-ratio" | "max-ratio" | "repeat" | "from" | "to" | "bubble-size" | "max-value" | "header-height" | "row-height" | "item-height" | "item-width" | "item-size" | "button-width" | "action-width" | "checkbox-width" | "indent-width" | "tab-height" | "bar-thickness" | "track-thickness" | "handle-width" | "handle-height" | "radio-size" | "max-files" | "event-throttle" | "tab-index") {
+    if matches!(name, "value" | "volume" | "opacity" | "interval" | "duration" | "delay" | "fps" | "step" | "count" | "item-count" | "total-frames" | "frames" | "cols" | "rows" | "columns" | "current" | "selected-day" | "year" | "month" | "day" | "tab-size" | "scroll-speed" | "ratio" | "min-ratio" | "max-ratio" | "repeat" | "from" | "to" | "bubble-size" | "max-value" | "header-height" | "row-height" | "item-height" | "item-width" | "item-size" | "button-width" | "action-width" | "checkbox-width" | "indent-width" | "tab-height" | "tab-item-width" | "tab-padding" | "bar-thickness" | "track-thickness" | "handle-width" | "handle-height" | "radio-size" | "max-files" | "event-throttle" | "tab-index") {
         return AttrKind::Number;
     }
     if name.ends_with("-length") || name.ends_with("length") || name.starts_with("min-") || name.starts_with("max-") {
@@ -386,19 +386,19 @@ pub fn guess_kind(name: &str) -> AttrKind {
     AttrKind::Other
 }
 
-/// 组件注册表条目数（供门禁与「50+ 全量登记」验收）。**内置静态口径**，不含 M22 注册表。
+/// 组件注册表条目数（供门禁与「50+ 全量登记」验收）。**内置静态口径**，不含  注册表。
 pub fn registered_count() -> usize {
     ATTRS.len()
 }
 
-/// 全部登记 tag 名集合（供门禁比对工厂）。**内置静态口径**，不含 M22 注册表。
+/// 全部登记 tag 名集合（供门禁比对工厂）。**内置静态口径**，不含  注册表。
 pub fn registered_tags() -> HashSet<&'static str> {
     ATTRS.iter().map(|(t, _)| *t).collect()
 }
 
-// ============================= M22·C1 注册表第二来源 =============================
+// =============================  注册表第二来源 =============================
 //
-// 静态 `ATTRS` 只覆盖内置 match 臂；M22 两条自定义通道（A 组 DSL 模板 / B 组源码工厂）是
+// 静态 `ATTRS` 只覆盖内置 match 臂； 两条自定义通道（A 组 DSL 模板 / B 组源码工厂）是
 // **运行时注册**的，无法进 `&'static` 常量表，故本段提供动态查询层：既有门禁①–⑤仍按
 // 「内置静态口径」校验（自定义名不进 match 臂，天然不破），新增门禁⑥–⑧校验第二来源。
 // 同名优先级与展开阶段一致：内置 > A 模板 > B 工厂。
@@ -408,9 +408,9 @@ pub fn registered_tags() -> HashSet<&'static str> {
 pub enum CatalogSource {
     /// 内置工厂 match 臂（静态 `ATTRS` 表）。
     Builtin,
-    /// M22·A 组 DSL `Component{}` 模板（属性名取自形参表）。
+    ///  组 DSL `Component{}` 模板（属性名取自形参表）。
     DslTemplate,
-    /// M22·B 组源码工厂（属性名取自 `describe_custom_widget` 声明，未声明为空）。
+    ///  组源码工厂（属性名取自 `describe_custom_widget` 声明，未声明为空）。
     CustomWidget,
 }
 
@@ -481,16 +481,16 @@ pub fn total_registered_count() -> usize {
     registered_count() + custom_entries().len()
 }
 
-// ============================= M17·L2 工具箱 + 默认模板（catalog 权威源）=============================
+// =============================  工具箱 + 默认模板（catalog 权威源）=============================
 //
-// 与 M9 A2 一脉相承：设计器工具箱清单与拖入模板的「组件有哪些属性、默认值几何」知识，
-// 权威家在本目录—— designer 不再手写 `PALETTE`/`make_template`（M17·L2 拆除的应用影子）。
+// 与  A2 一脉相承：设计器工具箱清单与拖入模板的「组件有哪些属性、默认值几何」知识，
+// 权威家在本目录—— designer 不再手写 `PALETTE`/`make_template`（拆除的应用影子）。
 // 下方 `TOOLBOX`（tag→中文显示名）与 `TEMPLATES`（tag→默认属性 + 示例子件）为逐 tag 元数据，
 // 与 `ATTRS`/工厂臂一致性由本模块末尾门禁⑨–⑪钉住（新增组件忘了登记工具箱/模板即报警）。
 
 /// 工具箱条目：`(tag, 中文显示名)`。顺序即工具箱展示顺序（按 [`category`] 分组排列）。
 ///
-/// 只列内置主名（别名不入箱，避免重复）；应用侧自定义组件（M22 第二来源）由 designer 经
+/// 只列内置主名（别名不入箱，避免重复）；应用侧自定义组件（第二来源）由 designer 经
 /// [`custom_entries`] 追加在内置项之后，不进本静态表。
 pub const TOOLBOX: &[(&str, &str)] = &[
     // —— 布局 Layout ——
@@ -538,12 +538,12 @@ pub const TOOLBOX: &[(&str, &str)] = &[
     ("Upload", "上传 Upload"),
     // —— 数据 Data ——
     ("List", "列表 List"),
-    // M31·D4：模型驱动的网格（卡片墙 / 图标宫格），与静态容器 `GridLayout` 分列。
+    // 模型驱动的网格（卡片墙 / 图标宫格），与静态容器 `GridLayout` 分列。
     ("GridView", "网格视图 GridView"),
     ("Tree", "树形控件 Tree"),
     ("Table", "表格 Table"),
     ("Repeater", "重复器 Repeater"),
-    // M27：运行期按需装载/卸载一段片段（与解析期内联的 `Include` 分工不同，见 documents/loader.md）。
+    // 运行期按需装载/卸载一段片段（与解析期内联的 `Include` 分工不同，见 documents/loader.md）。
     ("Loader", "动态装载 Loader"),
     // —— 反馈 Feedback ——
     ("Progress", "进度条 Progress"),
@@ -579,7 +579,7 @@ pub struct TemplateChild {
 ///
 /// `props` = 根节点默认属性（值存 DSL 字面量原文：文本含双引号、尺寸带单位、颜色带 `#`）；
 /// `children` = 示例子件。designer 据本表 + 框架 CST（`UiNode::set_attr_raw`/`to_styled`）渲染，
-/// 不再手搓逐 tag 硬编码（M17·L2）。落点为具体布局时的尺寸自适应仍属交互编排，留 designer 侧。
+/// 不再手搓逐 tag 硬编码。落点为具体布局时的尺寸自适应仍属交互编排，留 designer 侧。
 #[derive(Debug, Clone, Copy)]
 pub struct TemplateSpec {
     pub props: &'static [(&'static str, &'static str)],
@@ -678,7 +678,7 @@ pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
     (
         "StackLayout",
         TemplateSpec {
-            // M29·G4 叠放容器：只渲染 `current` 当前页，非当前页不建控件、不进布局。
+            // 叠放容器：只渲染 `current` 当前页，非当前页不建控件、不进布局。
             // 需定高（wrap_content 会塌成当前页高），各子件共占同一区域、按 h-align/v-align 落位。
             props: &[
                 ("width", "match_parent"), ("height", "160px"), ("current", "0"),
@@ -960,7 +960,7 @@ pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
     (
         "GridView",
         TemplateSpec {
-            // M31·D4：网格必须**定高**（wrap_content 会塌成可视区一行），单元委托
+            // 网格必须**定高**（wrap_content 会塌成可视区一行），单元委托
             // `GridItemLayout` 由用户在源码视图补（同 List 的 `ListItemLayout`，不进模板子件
             // 是因为门禁⑪ 只认可创建 tag，结构标签会判为悬空）。
             props: &[
@@ -1004,7 +1004,7 @@ pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
     (
         "Loader",
         TemplateSpec {
-            // M27 动态装载器：子节点**不写在 DSL 里**（装载产物由 `source` 指向的片段提供），
+            // 动态装载器：子节点**不写在 DSL 里**（装载产物由 `source` 指向的片段提供），
             // 故模板只给声明与一个占位高度——`active` 留缺省即「声明了就该在」。
             props: &[
                 ("source", "\"ui/part/header.ui\""), ("width", "match_parent"), ("height", "120px"),
@@ -1189,13 +1189,13 @@ mod tests {
         assert!(ghost.is_empty(), "catalog 登记了工厂不认识的 tag: {:?}", ghost);
     }
 
-    /// 逐轴对齐属性的字面量消费点自 M29·G1b 起**只在主引擎出现**（见下面
+    /// 逐轴对齐属性的字面量消费点自  起**只在主引擎出现**（见下面
     /// [`LAYOUT_ENGINE_CONSUMED`]）：属性名 → 该项在 `LOCATE_SRC` 里必须存在的字面量。
     const LAYOUT_ENGINE_CONSUMED: &[(&str, &str)] = &[("h-align", "h-align"), ("v-align", "v-align")];
 
     /// 门禁③：catalog 每个属性名确为工厂实际消费（源码含 `"attr"` 字面量）。
     ///
-    /// 唯一例外是 [`LAYOUT_ENGINE_CONSUMED`] 那两条逐轴对齐：M29 把 `gravity`/`align` 定为
+    /// 唯一例外是 [`LAYOUT_ENGINE_CONSUMED`] 那两条逐轴对齐： 把 `gravity`/`align` 定为
     /// `h-align`+`v-align` 的简写后，工厂臂改调 `locate::effective_h_align`/`effective_v_align`
     /// 这一**同一出口**（禁的是「各处再写一份词表」），字面量因此从 `widget_trait.rs` 挪进了
     /// 布局引擎。本门禁口径是「工厂源码里找字面量」，不认这条通路就会把「换了读法、语义未变」
@@ -1288,7 +1288,7 @@ mod tests {
         assert_eq!(guess_kind("src"), AttrKind::Url);
     }
 
-    // ---------- M22·C1 注册表第二来源门禁 ----------
+    // ----------  注册表第二来源门禁 ----------
 
     /// 门禁⑥（C1）：A 组 DSL 模板注册后进目录——entry 命中、属性=形参名排序、全量计数增一。
     #[test]
@@ -1373,7 +1373,7 @@ mod tests {
         assert_eq!(listed, 1, "custom_entries 同名不应双列");
     }
 
-    // ---------- M17·L2 工具箱/默认模板门禁 ----------
+    // ----------  工具箱/默认模板门禁 ----------
 
     /// 门禁⑨（L2）：工具箱每项都必须是已登记主名（非别名、不可造），防往箱里塞渲染不了的组件。
     #[test]
@@ -1432,7 +1432,7 @@ mod tests {
         assert!(bad.is_empty(), "工具箱显示名异常: {:?}", bad);
     }
 
-    /// 门禁⑬（M22 命名冲突守卫）：`RESERVED_TAGS` 每一项都必须①命中 `is_reserved_tag`、
+    /// 门禁⑬（命名冲突守卫）：`RESERVED_TAGS` 每一项都必须①命中 `is_reserved_tag`、
     /// ②最终被 `is_builtin_tag` 判定为占用（守卫真生效）、③不得与可创建主名(`ATTRS`)或别名重复
     /// （重复即把可创建组件误当结构标签保留，说明登记错位——保留表只应收「非可创建、父容器就地消费」者）。
     #[test]
@@ -1455,7 +1455,7 @@ mod tests {
         assert!(bad.is_empty(), "RESERVED_TAGS 登记异常: {:?}", bad);
     }
 
-    // ---------- M29·G0 泛化消费属性门禁 ----------
+    // ----------  泛化消费属性门禁 ----------
 
     /// 布局定位源码——`UNIVERSAL_ATTRS` 里尺寸 / 对齐 / 显隐类属性的实际消费点之一。
     const LOCATE_SRC: &str = include_str!("../../huiyu-gui-ui/src/tree/locate.rs");
@@ -1467,7 +1467,7 @@ mod tests {
     /// 这张表的意义不是放行，而是把「空头登记」变成必须显式认领、且会被反向追踪的成本
     /// （配套门禁 `universal_attr_exceptions_are_still_needed` 会盯着修好后忘摘的条目）。
     ///
-    /// M29·G6 后本表为空：原先唯一条目 `opacity` 已接上真消费点（渲染层 alpha 作用域，
+    ///  后本表为空：原先唯一条目 `opacity` 已接上真消费点（渲染层 alpha 作用域，
     /// 见 widget_trait.rs 的 `ALPHA_OWN` 唯一真源）⇒ 依反向追踪门禁必须摘除。
     /// 表体与三条配套门禁刻意保留为空集 —— 它们是机制，不是为某一项而设。
     const UNIVERSAL_ATTR_EXCEPTIONS: &[(&str, &str)] = &[];
@@ -1529,7 +1529,7 @@ mod tests {
         ]
     }
 
-    /// 门禁⑭（M29·G0）：`UNIVERSAL_ATTRS` 每一项都必须在「工厂臂 / 布局 / 构建」三处之一
+    /// 门禁⑭：`UNIVERSAL_ATTRS` 每一项都必须在「工厂臂 / 布局 / 构建」三处之一
     /// 以 `"{attr}"` 字面量出现；未出现者必须落在 [`UNIVERSAL_ATTR_EXCEPTIONS`] 里并写明理由。
     ///
     /// 立此门禁的是一条真实缺陷：`align` / `gravity` 长期只登记在表里、全仓无人读取，

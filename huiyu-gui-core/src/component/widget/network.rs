@@ -30,7 +30,7 @@
 //! - 原生端的连接类型由接口名**启发式**推断（`wl*` → Wi-Fi、`en*/eth*` → 以太网、
 //!   `rmnet*/ccmni*` → 蜂窝），不保证准确；Web 端以浏览器上报为准；
 //! - 计费/省流量标记目前只有 Web 端点亮（原生端返回 `None`，见 [`Network::metered`]）；
-//! - 本门面**只读**：改 IP/网关、Wi-Fi 扫描、流量统计都不在 API 内（见 Roadmap M14 E 组）。
+//! - 本门面**只读**：改 IP/网关、Wi-Fi 扫描、流量统计都不在 API 内（见 Roadmap  E 组）。
 
 use crate::common::time_compat::Instant;
 use once_cell::sync::Lazy;

@@ -330,7 +330,7 @@ pub struct RichEditor {
     cursor_blink_counter: Cell<u32>,
     #[bind(skip)]
     cursor_blink_interval: u32,
-    /// M15·B4：render 时捕获的逐字符边界屏幕坐标 `(x_abs, y_top_abs, line_h)`（索引 = char 边界 0..=len）。
+    /// render 时捕获的逐字符边界屏幕坐标 `(x_abs, y_top_abs, line_h)`（索引 = char 边界 0..=len）。
     /// 供 DnD 总线在无 `render` 时反算光标与选区包围盒（RichEditor 样式/列表/图片/表格布局无法用统一行高反算，
     /// 故直接捕获 `build_layout` 的结果，避免拖拽链重复依赖 `render`）。
     #[bind(skip)]
@@ -1508,7 +1508,7 @@ impl RichEditor {
             self.cursor_visible.set(true);
             self.cursor_blink_counter.set(0);
         } else {
-            // advice §39：失焦先上屏 IME 合成串，避免「灰字幽灵 + 模型为空」（与 Input 同口径）。
+            // 失焦先上屏 IME 合成串，避免「灰字幽灵 + 模型为空」（与 Input 同口径）。
             self.finalize_ime_preedit(true);
             self.cursor_visible.set(false);
         }
@@ -1642,7 +1642,7 @@ impl RichEditor {
         selected
     }
 
-    // ===== M15·B4 文字选区拖拽：渲染期捕获逐边界像素坐标，交互期无 render 反算 =====
+    // =====  文字选区拖拽：渲染期捕获逐边界像素坐标，交互期无 render 反算 =====
 
     /// 是否存在「非空」选区（起终点均 Some 且不相等）。
     fn has_nonempty_selection(&self) -> bool {
@@ -1959,7 +1959,7 @@ impl RichEditor {
         scroll.clamp(0.0, self.max_scroll(render))
     }
 
-    /// advice §56·建议 1：滚到底的公开运行期入口（无需 `render`）。与 TextArea 同法：把一个足够大的
+    /// 滚到底的公开运行期入口（无需 `render`）。与 TextArea 同法：把一个足够大的
     /// 越界值交给未聚焦时每帧的 `scroll_y.clamp(0.0, 新 max_scroll)` 落回真正底部。
     /// （聚焦时 `update_scroll` 会改按光标跟随，与“到底”互斥，属预期行为。）
     pub fn scroll_to_end(&mut self) {
@@ -1967,7 +1967,7 @@ impl RichEditor {
         self.y_anim.get_mut().cancel();
     }
 
-    /// advice §56·建议 1：滚到光标可见的公开运行期入口（无需 `render`）。光标所在内容 y 取自渲染
+    /// 滚到光标可见的公开运行期入口（无需 `render`）。光标所在内容 y 取自渲染
     /// 缓存 `dnd_positions`（缓存烘焙了当时的 `-scroll_y`，故加回当前 `scroll_y` 还原内容坐标）；
     /// 跟光标公式与 `update_scroll` 同口径，钳位用 `max_scroll_cache`。缓存未就绪时空转。
     pub fn scroll_to_cursor(&mut self) {
@@ -2487,7 +2487,7 @@ impl RichEditor {
         self.ime_preedit = None;
     }
 
-    /// advice §39：失焦 / 回调派发前对 IME 合成串做收尾（语义与 [`Input::finalize_ime_preedit`] 一致）。
+    /// 失焦 / 回调派发前对 IME 合成串做收尾（语义与 [`Input::finalize_ime_preedit`] 一致）。
     /// 幂等：`take()` 令重复调用第二次即空转。返回是否曾有非空合成串（据此标脏 / 重绘）。
     pub fn finalize_ime_preedit(&mut self, commit: bool) -> bool {
         let preedit = match self.ime_preedit.take() {
@@ -2663,7 +2663,7 @@ fn clipboard_put(_text: &str) {}
 // =================== Widget 实现 ===================
 
 impl Widget for RichEditor {
-    // ===== M15·B4 文字选区拖拽：RichEditor 兼作「选区源 + 文本落点」，零 @drop 代码即得搬运/复制 =====
+    // =====  文字选区拖拽：RichEditor 兼作「选区源 + 文本落点」，零 @drop 代码即得搬运/复制 =====
 
     /// 仅当按下落在非空选区内时才是拖拽源（携带选区文本）；否则返回 `None`，由原生「按下拖动扩展选区」接管。
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
@@ -2768,7 +2768,7 @@ impl Widget for RichEditor {
         true
     }
 
-    /// M15·B4 残余：文字拖拽落地后交回纯文本快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
+    ///  残余：文字拖拽落地后交回纯文本快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
     fn dnd_text_snapshot(&self) -> Option<String> {
         Some(self.plain_text())
     }
@@ -2898,7 +2898,7 @@ impl Widget for RichEditor {
 
         // ---- 内容行 ----
         let layout = self.build_layout(render);
-        // M15·B4：捕获逐 char 边界屏幕坐标，供拖拽总线在无 render 时反算光标/选区包围盒。
+        // 捕获逐 char 边界屏幕坐标，供拖拽总线在无 render 时反算光标/选区包围盒。
         *self.dnd_positions.borrow_mut() = self.capture_positions(render, &layout);
         let text_x = self.content_text_x();
         let base_y = self.content_top() + self.padding_top - self.scroll_y;

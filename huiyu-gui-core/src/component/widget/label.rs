@@ -61,11 +61,11 @@ pub enum BgSource {
     ThemeBackground,
     /// 动态读取主题「浮层面板」底色兜底（`theme.dialog_bg_color`）。
     ///
-    /// M95·H61（advice §54）：`Dialog` / `Drawer` / `FloatLayout` 这类浮层宿主未声明
+    /// `Dialog` / `Drawer` / `FloatLayout` 这类浮层宿主未声明
     /// `background-color` 时，面板本体走的是 `unwrap_or(theme.dialog_bg_color)`；而其内容子件
     /// 拿不到继承源时退回的是 `surface_color`（浅色主题=白）。这两个常量的差值就是屏幕上
     /// 「灰底弹窗里每条 Label 压一块白底」的来源。注入时以本变体播种（枚举而非烘死色值，
-    /// 故运行期换主题仍跟得上），与建议 2 的口径一致。
+    /// 故运行期换主题仍跟得上），与 的口径一致。
     ThemeDialogBg,
 }
 
@@ -89,10 +89,10 @@ pub struct Label {
     pub v_align: VAlign,
     /// 是否支持多行文本
     pub multiline: bool,
-    /// 省略号截断方向（M35·P2）：`none`（默认，不截断）/ `start` / `middle` / `end`。
+    /// 省略号截断方向：`none`（默认，不截断）/ `start` / `middle` / `end`。
     /// DSL `elide: end` 或运行期绑定写入；渲染经 `text_overflow::wrap_and_elide` 消费。
     pub elide: String,
-    /// 最大显示行数（M35·P2）：`0`（默认）= 不限；`n > 0` 时最多渲染 `n` 行，超出截断
+    /// 最大显示行数：`0`（默认）= 不限；`n > 0` 时最多渲染 `n` 行，超出截断
     /// （配合 `elide` 在末行加省略号）。**渲染侧与布局估算侧同源**（`locate` 按此钳制盒高）。
     pub max_lines: usize,
     /// 多行行高（逻辑像素）。`0.0`（默认）= 自动，取 `font_size + 4.0`；
@@ -287,7 +287,7 @@ impl Label {
             return;
         }
         
-        // M45·H5（advice §9-3）：与 `Button::render` 同口径带上 view/window 归属（详见其注释）。
+        // 与 `Button::render` 同口径带上 view/window 归属（详见其注释）。
         tracing::debug!("Label::render called: {} x={}, y={}, w={}, h={}, text='{}'", 
                        crate::ui::widget_factory::render_scope_tag(),
                        self.x, self.y, self.width, self.height, self.text);
@@ -307,7 +307,7 @@ impl Label {
                 Some(BgSource::Explicit(c)) => Some(ColorStyle::Color(c)),
                 Some(BgSource::ThemeBackground) => Some(ColorStyle::Color(_theme.background_color)),
                 Some(BgSource::ThemeSurface) => Some(ColorStyle::Color(_theme.surface_color)),
-                // 浮层宿主注入的面板底色来源：动态读主题量，与宿主本体那笔填充同源（advice §54）
+                // 浮层宿主注入的面板底色来源：动态读主题量，与宿主本体那笔填充同源
                 Some(BgSource::ThemeDialogBg) => Some(ColorStyle::Color(_theme.dialog_bg_color)),
                 None => None,
             };
@@ -484,7 +484,7 @@ impl Label {
         use crate::component::widget::text_overflow::{self, Elide};
         let theme = crate::theme::get_theme();
 
-        // M35·P2：仅当声明了 elide（非 none）或 max-lines>0 时才按控件宽度截断；否则保持既有
+        // 仅当声明了 elide（非 none）或 max-lines>0 时才按控件宽度截断；否则保持既有
         // 「整段单行、允许溢出」语义（含 \n 的原样交给渲染器），零回归。
         let mode = Elide::from_str(&self.elide);
         let constrained = mode.is_active() || self.max_lines > 0;
@@ -537,7 +537,7 @@ impl Label {
         let theme = crate::theme::get_theme();
 
         // 按显式换行符 \n 分段、再逐段按控件宽度做字符级软换行——算法与 `text_overflow::wrap_and_elide`
-        // 同源（已下沉为共享实现，六件一致）。M35·P2：在此叠加 `elide` 省略号与 `max-lines` 行数上限。
+        // 同源（已下沉为共享实现，六件一致）。：在此叠加 `elide` 省略号与 `max-lines` 行数上限。
         let mode = Elide::from_str(&self.elide);
         let max_lines = if self.max_lines > 0 { Some(self.max_lines) } else { None };
         let lines = text_overflow::wrap_and_elide(render, &self.text, self.font_size, self.width.max(1.0), max_lines, mode);

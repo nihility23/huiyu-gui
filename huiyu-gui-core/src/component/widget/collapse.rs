@@ -445,7 +445,7 @@ impl Collapse {
     }
 }
 
-/// M41·R1：Collapse 的运行期态快照载荷。
+/// Collapse 的运行期态快照载荷。
 ///
 /// `items` 是 `Vec<CollapseItem>`，绑定宏的类型白名单不认（`Collapse` 连 `BindableWidget`
 /// 都没 derive）⇒ 展开态**没有任何 `{{}}` 通道**，不搬则点开展开后一次 resize 就全部收起。
@@ -795,7 +795,7 @@ mod tests {
         assert_eq!(c.header_disabled_text_color, Color::rgb(51, 68, 85));
     }
 
-    /// M41·R1：展开态没有任何 `{{}}` 通道（`items` 是 `Vec<CollapseItem>`，绑定宏的
+    /// 展开态没有任何 `{{}}` 通道（`items` 是 `Vec<CollapseItem>`，绑定宏的
     /// 类型白名单不认），整树重建必须由运行期态钩子搬运，否则点开的面板会被
     /// 任何一次属性变更（改标题、resize）全部收回。
     #[test]

@@ -1,4 +1,4 @@
-//! M23·G8-B 显式后台执行形态：把「同步烧 CPU 的长活儿」移出 UI 线程的框架能力。
+//! -B 显式后台执行形态：把「同步烧 CPU 的长活儿」移出 UI 线程的框架能力。
 //!
 //! ## 这块解决什么，为什么不直接沿用 [`task::run_blocking`]
 //!
@@ -50,7 +50,7 @@
 //! - **无 TaskOps 槽位**（core 单测 / headless）：同样就地执行 + `warn`，绝不静默丢任务
 //!   （`common::task::spawn` 在 wasm 上踩过的坑不在这里重演）。
 //!
-//! ## 取消（M85）
+//! ## 取消
 //!
 //! [`Task::cancel`] 是**协作式取消**：它在框架侧立刻完成三件事——从在途表摘除归属、丢弃可能
 //! 已算完的结果、回投一条 `UiMessage::TaskCancelled`（done 段照常被调一次，`Task::take` 返回
@@ -178,7 +178,7 @@ pub enum TaskOutcome<T> {
     /// 结果在表里，但装箱类型与 `T` 不符（发起端闭包返回类型与 done 端写的 `T` 不一致）。
     /// 结果已**放回**表中，用正确类型再取一次即可命中——写错类型不该丢数据。
     TypeMismatch,
-    /// 本任务已被 [`Task::cancel`] 取消（M85·N1）：done 段照常被调一次，但没有载荷。
+    /// 本任务已被 [`Task::cancel`] 取消：done 段照常被调一次，但没有载荷。
     ///
     /// 单独给一个名字而不是塌进 [`Self::Stale`]：两者对业务的意义正相反——`Stale` 是「结果
     /// 没了但活儿可能还在别人手里」，`Cancelled` 是「这条活儿是我自己叫停的」。
@@ -211,7 +211,7 @@ struct State {
     results: HashMap<u64, (time_compat::Instant, Finished)>,
     /// `(视图, handler)` → 该键下在途 token 的到达顺序队列（`Latest` 从这里摘最旧）。
     inflight: HashMap<Key, VecDeque<u64>>,
-    /// token → 取消时刻（M85）：已取消但后台段还没跑完的任务。`deliver` 靠它把
+    /// token → 取消时刻：已取消但后台段还没跑完的任务。`deliver` 靠它把
     /// 「结果该丢」与「归属被摘的其它原因」区分开（两者日志口径不同）。
     cancelled: HashMap<u64, time_compat::Instant>,
     /// 在途总数（与 `owners.len()` 同步维护，便于不变量交叉校验）。
@@ -282,7 +282,7 @@ impl Task {
     /// 消费式：取走即从侧表移除（从不消费的结果由 [`RESULT_TTL`] 兜底清理）。类型不符时结果
     /// **放回**表里并返回 [`TaskOutcome::TypeMismatch`]，不会因写错泛型参数而丢数据。
     ///
-    /// 取消回投（M85·N1）先看事件类型：`TaskCancelled` 恒返回 [`TaskOutcome::Cancelled`]，
+    /// 取消回投先看事件类型：`TaskCancelled` 恒返回 [`TaskOutcome::Cancelled`]，
     /// 不去碰结果表——被取消的结果在取消那一刻就已经丢了，表里本来就不应该有它。
     pub fn take<T: Send + 'static>(event: &Event) -> TaskOutcome<T> {
         if event.event_type == EventType::TaskCancelled {
@@ -291,7 +291,7 @@ impl Task {
         take_result::<T>(&mut state(), event)
     }
 
-    /// 取消一条在途任务（M85·N1）：返回 `true` = 真的取消了一条在途任务。
+    /// 取消一条在途任务：返回 `true` = 真的取消了一条在途任务。
     ///
     /// 幂等：token 未发起 / 已完成 / 已被取代 / 已取消过，一律返回 `false` 且无副作用
     /// （不重复回投、不重复打点）。
@@ -469,7 +469,7 @@ impl TaskSpec {
                 &format!("handler={},view={},token={old},by=new_token={token}", self.handler, self.view_id),
             );
         }
-        // 记账让 advice 换档：`callback.slow` 的 `advice=run_blocking` 是「你还没用两段式」的
+        // 记账让诊断建议换档：`callback.slow` 的 `advice=run_blocking` 是「你还没用两段式」的
         // 措辞，用过之后应改成 `task_start`（判据见 perf::slow_advice）。
         perf::note_task_form();
         perf::mark(
@@ -550,7 +550,7 @@ fn deliver(token: u64, finished: Finished) {
                 (owner, latency)
             }
             Finish::Cancelled => {
-                // M85·N2：任务早已被取消，后台段却把活儿跑完了——这正是「线程杀不掉」的
+                // 任务早已被取消，后台段却把活儿跑完了——这正是「线程杀不掉」的
                 // 现场。结果已随 `finished` 一起 drop，这里只留一条可检索的痕迹。
                 tracing::warn!(
                     "background_task: token={token} 已被取消，后台线程跑完后结果丢弃（thread_leaked=1）"
@@ -667,7 +667,7 @@ fn prune_cancelled(st: &mut State, now: time_compat::Instant, keep: usize) {
     }
 }
 
-/// 泵侧收到 `TaskDone` / `TaskCancelled`（M85）后的派发：构造 done 段回调并交回该视图的 FIFO。
+/// 泵侧收到 `TaskDone` / `TaskCancelled`后的派发：构造 done 段回调并交回该视图的 FIFO。
 ///
 /// **不走** [`WidgetFactory::dispatch_event`]：路由表里不存在「某组件注册了 `@taskdone`」这条
 /// 记录（handler 名来自 `Task::done`，DSL 标注形态属 G8-C），查表必然 Miss。这里直接用归属里
@@ -691,7 +691,7 @@ pub(crate) async fn dispatch(
     // 补测项 ② 的正面读数：**结果入表 → 泵取出并派发**。这段只可能由「blocking 完成事件的
     // waker 没能及时叫醒 current_thread Runtime」拖长，与后台工作量无关，故判据是「≤ 1 帧」。
     // 查不到结果 = 已被 `Task::take` 之前的别的路径清掉（TTL/取代），不补 0 假装量到了。
-    // 取消回投（M85）没有结果入表这一步，量不到也不该量——硬量会把取消误报成「派发很慢」。
+    // 取消回投没有结果入表这一步，量不到也不该量——硬量会把取消误报成「派发很慢」。
     if !cancelled && perf::enabled() {
         let wake_us = state()
             .results
@@ -916,7 +916,7 @@ fn current_view_id() -> ViewId {
 ///
 /// 只测**纯逻辑**（`register` / `retire` / `prune_results` / `take_result` / `forget_view_results`），
 /// 全部喂本地 `State`：全局 `STATE` 需要真实平台槽位与泵才会被写入，core 单测进程两者都没有；
-/// 而且并发跑的几个测试若共用全局表会互相吞结果（M23·G8-A 的表剪枝测试正是这样踩过的）。
+/// 而且并发跑的几个测试若共用全局表会互相吞结果（-A 的表剪枝测试正是这样踩过的）。
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1150,7 +1150,7 @@ mod tests {
         assert!(fold(SyncMode::Never, false), "显式 Never 也压过来源档");
     }
 
-    /// M85·N1：取消一次摘干净（归属 / 队列 / 总数），并连带丢掉已算完但未取的结果。
+    /// 取消一次摘干净（归属 / 队列 / 总数），并连带丢掉已算完但未取的结果。
     #[test]
     fn cancel_clears_owner_queue_and_pending_result() {
         let mut st = State::default();
@@ -1169,7 +1169,7 @@ mod tests {
         assert!(st.cancelled.contains_key(&1), "要留下「已取消」痕迹供 deliver 判定");
     }
 
-    /// M85 判据 ②③：取消幂等、无副作用；连取消 N 次不泄漏槽位（总数 / 队列 / 标记表都有界）。
+    ///  判据 ②③：取消幂等、无副作用；连取消 N 次不泄漏槽位（总数 / 队列 / 标记表都有界）。
     #[test]
     fn cancel_is_idempotent_and_leaks_no_slot() {
         let mut st = State::default();
@@ -1196,7 +1196,7 @@ mod tests {
         );
     }
 
-    /// M85 判据 ①：已取消的任务跑完后结果被丢弃（不进结果表），而不是变成一次 `TaskDone`。
+    ///  判据 ①：已取消的任务跑完后结果被丢弃（不进结果表），而不是变成一次 `TaskDone`。
     #[test]
     fn deliver_drops_the_result_of_a_cancelled_task() {
         let mut st = State::default();
@@ -1224,7 +1224,7 @@ mod tests {
         assert!(matches!(finish_in(&mut st, 99, ok32(1), now), Finish::Orphan));
     }
 
-    /// M85：取消回投的事件类型能让 `take` 直接给出 `Cancelled`，且**不碰**进程级结果表。
+    /// 取消回投的事件类型能让 `take` 直接给出 `Cancelled`，且**不碰**进程级结果表。
     #[test]
     fn take_reports_cancelled_for_the_cancel_event() {
         let event = Event::new(EventType::TaskCancelled, 7).with_value(31u64);

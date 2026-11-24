@@ -1,10 +1,10 @@
-//! 命令行 argv 预解析 + 进程级应用可读参数表（M36·N4）
+//! 命令行 argv 预解析 + 进程级应用可读参数表
 //!
 //! 桌面入口（`app_main!` 展开的 `desktop_main`）在 `Application::new()` **之前**调用
 //! [`pre_parse`]，把 `std::env::args()` 归成两张进程级表，供应用与框架各自读取：
 //!
 //! - **框架保留位** [`framework_args`]：以 [`FRAMEWORK_PREFIX`]（`--hy-`）起头的实参。目前只有
-//!   [`FRAMEWORK_START_VIEW`]（`--hy-start-view=<ui_name>`，M72·G5）被赋予语义，其余一期仅识别、
+//!   [`FRAMEWORK_START_VIEW`]（`--hy-start-view=<ui_name>`）被赋予语义，其余一期仅识别、
 //!   预留（为后续 `--hy-theme` / `--hy-locale` 等留出命名空间，避免与应用参数撞名）；
 //! - **应用可读表** [`app_args`]：其余实参（不含 `argv[0]` 程序名），**保序**呈现给应用自解析。
 //!
@@ -22,7 +22,7 @@ use std::sync::{OnceLock, RwLock};
 /// 框架侧保留参数前缀（含 `-` 与尾随 `-`）：`--hy-theme` 等归框架预留位。
 pub const FRAMEWORK_PREFIX: &str = "--hy-";
 
-/// 启动视图覆盖参数名（M72·G5）：`--hy-start-view=<ui_name>`。
+/// 启动视图覆盖参数名：`--hy-start-view=<ui_name>`。
 ///
 /// 存在的理由：无人值守回放 / CI 门禁需要「首帧就落某个夹具页」，而编译期 `start_view`
 /// 是应用写死的。靠人手点击导航在 CI 里不可复现，靠应用自己改 start_view 又会污染发布产物。

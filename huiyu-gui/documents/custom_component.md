@@ -1,6 +1,6 @@
 # 自定义组件 custom_component
 
-> M22：无需在 core 工厂 `match` 臂逐个 case，也能让新 tag 进 DSL。两条通道对标 QML 的两种自定义组件方式，
+> 无需在 core 工厂 `match` 臂逐个 case，也能让新 tag 进 DSL。两条通道对标 QML 的两种自定义组件方式，
 > 全部 API 以 `huiyu-gui-core/src/ui/component_registry.rs`、`huiyu-gui-core/src/ui/custom_widget.rs`、
 > `huiyu-gui-core/src/catalog.rs` 源码为准。完整示例：`huiyu-gui-example/assets/ui/ac/custom_component.ui`
 > + `huiyu-gui-example/src/view/custom_component.rs`（启动中心 →「自定义组件」卡片）。
@@ -239,7 +239,7 @@ custom_entries();          // A ∪ B 全量（同名只出 A 一条，按主名
 total_registered_count();  // 内置静态 + 注册表；registered_count() 保持内置口径
 ```
 
-## 限制与后续（登记于 Roadmap M22）
+## 限制与后续
 
 - 跨文件级联加载（`X.ui` 定义、`Y.ui` 使用）二期；当前仅**同一解析单元**内即扫即注。
 - 混合模板串内槽位传运行期绑定实参的重命名场景见上文 ⚠️ 边界。

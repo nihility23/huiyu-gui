@@ -62,7 +62,7 @@ fn fs_main(@builtin(position) frag_pos: vec4f) -> @location(0) vec4f {
 }
 "#;
 
-/// wgpu GPU 直出呈现表面（M2：采本渲染器帧纹理 blit swapchain；`3d`：swapchain pass 内合成 3D）。
+/// wgpu GPU 直出呈现表面（采本渲染器帧纹理 blit swapchain；`3d`：swapchain pass 内合成 3D）。
 pub struct GpuPresent {
     surface: wgpu::Surface<'static>,
     ctx: GpuContext,

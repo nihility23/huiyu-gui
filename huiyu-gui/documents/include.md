@@ -92,7 +92,7 @@ ScrollView { id: "content_slot" width: 0 height: match_parent weight: 1
 > 改 `.ui` 后 cargo 不自动重编，需 `cargo clean -p <crate>` 强制重烤。
 > 完整背景见仓库根 `ReadMe.md`「§4.4 `Include` 标签」与「§2.3 自绘组件重绘契约」。
 
-## 片段自带逻辑：共享回调（M63·H23）
+## 片段自带逻辑：共享回调
 
 `Include` 只做**文本内联**、不带逻辑：片段 `.ui` 里写的 `@click: "mc_close"` 会被登记进**宿主视图**的
 回调路由表（见上表「回调 handler 收集同样基于展开后内容」），而派发末端只有宿主 `#[view_impl]` 宏

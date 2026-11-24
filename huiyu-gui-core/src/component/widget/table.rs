@@ -66,9 +66,9 @@ pub trait TableItemData: Send + Sync + 'static {
     ///
     /// 取值来源有两条：
     /// 1. `FieldGettable` 的 blanket 实现会读取 `children` 字段（需为 `Vec<Self>`），
-    ///    故 `#[derive(FieldAccessor)]` 且含 `children: Vec<Self>` 的结构体开箱即可作树形行；
+    /// 故 `#[derive(FieldAccessor)]` 且含 `children: Vec<Self>` 的结构体开箱即可作树形行；
     /// 2. 结构不自洽（如 `children: Vec<u64>`）或需要拼装其它类型时，手写
-    ///    `TableItemData` 实现并覆写本方法，再经 [`Table::set_data_from_items`] 绑定。
+    /// `TableItemData` 实现并覆写本方法，再经 [`Table::set_data_from_items`] 绑定。
     fn children(&self) -> Option<Vec<Box<dyn TableItemData>>> {
         None
     }
@@ -120,7 +120,7 @@ fn try_get_field_from_any(any: &dyn std::any::Any, field_name: &str) -> Option<S
     }
 }
 
-/// advice §40：判断整串是否恰为**一个裸 `$字段` token**（形如 `^\$[A-Za-z_][A-Za-z0-9_]*$`）。
+/// 判断整串是否恰为**一个裸 `$字段` token**（形如 `^\$[A-Za-z_][A-Za-z0-9_]*$`）。
 ///
 /// 只有这种「整串就是一个取值占位符」的写法才当作疑似写错的绑定来告警；散文里的
 /// `$100`、`降价 $5` 这类混合文本不匹配，避免误报。
@@ -570,7 +570,7 @@ struct CellTooltip {
     h: f32,
 }
 
-/// M70·H30（用户需求「表格文本要能鼠标划选并复制」）单元格纯文本的绘制几何。
+/// （用户需求「表格文本要能鼠标划选并复制」）单元格纯文本的绘制几何。
 ///
 /// 由 [`cell_text_geometry_of`](Table::cell_text_geometry_of) 一处算出，**渲染分支与划选命中共用**：
 /// 省略号截断、对齐落位、树形缩进任一口径改动都会同时作用于画面与选区，不存在第二套估算。
@@ -580,7 +580,7 @@ struct CellTextGeo {
     cell_text: String,
     /// 实际绘制的**首行**（可能被省略号截断）——选区下标以此计，高亮才与画面逐像素对齐
     display: String,
-    /// advice §62 ②：**逐行**要绘制的文本。单行格恒 1 元（= `display`），多行格按 `\n` 拆段
+    /// **逐行**要绘制的文本。单行格恒 1 元（= `display`），多行格按 `\n` 拆段
     /// 后每段各自截断。绘制循环以本字段为准，`display` 只是它的首行（划选几何沿用单行口径）。
     lines: Vec<String>,
     /// 与 `lines` 等长的逐行左缘 x：居中/右对齐按**该行**实测宽分别落位，否则各行左缘参差。
@@ -595,7 +595,7 @@ struct CellTextGeo {
     line_step: f32,
     /// 绘制串实测宽度（多行取各行最大值）
     w: f32,
-    /// advice §62 ⑦：本格内容是否**真的**看不全（行数被 `max-lines` 砍掉，或某段被 `…` 截断）。
+    /// 本格内容是否**真的**看不全（行数被 `max-lines` 砍掉，或某段被 `…` 截断）。
     /// 浮层触发判据从「绘制串 != 全文」改成它：否则未截断的多行格会被误弹、
     /// 而「行数被砍」的格又因首行没超宽而不弹。
     truncated: bool,
@@ -636,7 +636,7 @@ pub struct TableClickInfo {
     pub child_handler: Option<String>,
 }
 
-/// M45·H5（advice §9-1）单元格几何查询结果：全部为**屏幕逻辑像素**，与
+/// 单元格几何查询结果：全部为**屏幕逻辑像素**，与
 /// `Label::render` / `Button::render` 日志里的 x/y/w/h 同一坐标系，可直接互相对账
 /// （自动化点击与排障不再需要「按 DSL 字面列宽估算 + 试点」）。
 ///
@@ -682,7 +682,7 @@ enum CheckState {
     Indeterminate,
 }
 
-/// M15·B3 后半可见行槽位：数据行（指向 `data` 下标）或分组标题带行（指向 `groups` 下标）。
+///  后半可见行槽位：数据行（指向 `data` 下标）或分组标题带行（指向 `groups` 下标）。
 ///
 /// 未分组时槽位表退化为 `Data(0..n)`（槽位号=数据行号，一切几何语义与改动前逐字等价）；
 /// 分组时每组前插一条 `Group` 带行，成员数据行跟随其后（折叠态成员不入槽）。
@@ -693,7 +693,7 @@ enum RowSlot {
     Group(usize),
 }
 
-/// M15·B3 后半分组带行元数据：分组键（分组列单元格文本）与成员数据行下标（分组序）。
+///  后半分组带行元数据：分组键（分组列单元格文本）与成员数据行下标（分组序）。
 #[derive(Clone, Debug)]
 struct TableGroupBand {
     key: String,
@@ -864,12 +864,12 @@ pub struct Table {
     /// 立即显示新值。重新设置数据（set_data* / clear_data）时清空。
     edit_overrides: HashMap<(usize, String), String>,
 
-    /// M70·H30（用户需求「表格文本要能鼠标划选并复制」）单元格文本选区：
+    /// （用户需求「表格文本要能鼠标划选并复制」）单元格文本选区：
     /// `(行, 列, 起字符边界, 止字符边界, 已解析的选中文本)`。
     /// 边界下标按**实际绘制串**（可能被省略号截断）计数，高亮因此与画面逐像素对齐；
     /// 文本则映射回全文取出（见 [`text_for_span`](Table::text_for_span)）。
     text_selection: Option<(usize, usize, usize, usize, String)>,
-    /// M70·H30 划选按下锚点：`(行, 列, 按下 x)`。
+    ///  划选按下锚点：`(行, 列, 按下 x)`。
     /// 按下链路上没有 `&dyn Render`，字符边界留到首次拖拽用同源测量解析；抬起即清
     /// （`handle_mouse_drag` 每次鼠标移动都会被调用，残留锚点会让松手后的悬停继续改选区）。
     text_press: Option<(usize, usize, f32)>,
@@ -888,11 +888,11 @@ pub struct Table {
     /// 列模板内 `Image` 子件的图标位图缓存：路径 → 已解码 RGBA，避免每帧每格重复解码。
     icon_cache: RefCell<HashMap<String, Arc<crate::common::asset_image::DecodedRgba>>>,
 
-    /// M15·B3 表头列拖：本次拖拽的**起拖源列真实索引**（`Some` 时表示拖的是列头，进入改列序语义）。
+    ///  表头列拖：本次拖拽的**起拖源列真实索引**（`Some` 时表示拖的是列头，进入改列序语义）。
     /// 由 [`hit_drag_item`](Table::hit_drag_item) 在按下评估时写入，落点解析据此在「列序/行序」间分流。
     drag_col_source: Cell<Option<usize>>,
 
-    /// M15·B3 后半分组列真实下标（`None`=未分组）。行拖到可滚组列表头 → 按该列分组；
+    ///  后半分组列真实下标（`None`=未分组）。行拖到可滚组列表头 → 按该列分组；
     /// 再拖到同列表头 → 解除分组。列改序时该下标随排序列同步位移。
     group_column: Option<usize>,
     /// 分组带行元数据（按分组键升序），与 `row_slots` 中 `Group` 槽引用的组号一致。
@@ -935,10 +935,10 @@ pub struct Table {
     /// 本轮渲染命中的悬浮提示（渲染行时写入，表体绘制完成后读取并自绘）。
     cell_tooltip: RefCell<Option<CellTooltip>>,
 
-    /// 单元格文本省略号方向（M35·P2）：`start`/`middle`/`end`；空串=沿用既有「尾部 … 逐字回退截断」
+    /// 单元格文本省略号方向：`start`/`middle`/`end`；空串=沿用既有「尾部 … 逐字回退截断」
     /// （零回归）；声明后走 `text_overflow::wrap_and_elide`（与 Label 同口径，start/middle 为新增能力）。
     pub elide: String,
-    /// 单元格最大行数（M35·P2，advice §62 ③）：`0`（缺省）= 单行渲染 + 单行截断（存量口径）；
+    /// 单元格最大行数：`0`（缺省）= 单行渲染 + 单行截断（存量口径）；
     /// `> 0` = 单元格按数据里的**硬换行** `\n` 分段、最多画这么多行（超出砍尾并给末行加 `…`），
     /// 同时把 `row_height` 抬到容得下的高度（见 [`Table::set_max_lines`]）。
     pub max_lines: usize,
@@ -1050,10 +1050,10 @@ impl Table {
         *self.row_style_cache.borrow_mut() = None;
         // 勾选态按行下标存储，数据重新绑定后下标语义改变，需清空
         self.checked_rows.clear();
-        // M70·H30：选区同样按 (行, 列) 记忆，换绑后行号指向另一条数据，必须一并作废
+        // 选区同样按 (行, 列) 记忆，换绑后行号指向另一条数据，必须一并作废
         self.text_selection = None;
         self.text_press = None;
-        // M15·B3 后半：数据整体换绑后重建可见行槽位（未分组=恒等重建，分组=按新数据重新分桶）
+        // 后半：数据整体换绑后重建可见行槽位（未分组=恒等重建，分组=按新数据重新分桶）
         self.rebuild_row_slots();
         // 换绑后行数/总高可能变小（典型如翻页翻到不足一屏的末页）：残留的 scroll_offset_y 若
         // 仍按旧值算 start_row，会越过全部新行、使表体只剩背景一条不画。据新可滚范围钳回偏移，
@@ -1262,7 +1262,7 @@ impl Table {
         self.selected_col = None;
     }
 
-    /// M15·B2 把第 `from` 行移到扁平插入位 `insert`（**移除前**语义，即「插在第几行之前」）之间，
+    ///  把第 `from` 行移到扁平插入位 `insert`（**移除前**语义，即「插在第几行之前」）之间，
     /// 返回移动后的新行索引。
     ///
     /// 按下标存储的状态（选中/悬停/编辑行、已勾选行集、编辑覆盖缓存、最近提交记录）均按同一
@@ -1292,12 +1292,12 @@ impl Table {
         if let Some((row, field, value)) = self.last_committed.take() {
             self.last_committed = Some((dnd_mapped_index(row, from, to), field, value));
         }
-        // M15·B3 后半：数据行序变了，分组视图的成员归属需按新序重算（未分组为恒等重建，零成本）
+        // 后半：数据行序变了，分组视图的成员归属需按新序重算（未分组为恒等重建，零成本）
         self.rebuild_row_slots();
         Some(to)
     }
 
-    /// M15·B3 列拖回写：把可滚组（[`FixedColumn::None`]）内源列 `from_real` 移到**组内插入位**
+    ///  列拖回写：把可滚组（[`FixedColumn::None`]）内源列 `from_real` 移到**组内插入位**
     /// `insert_local`（「移除前」语义）。锁定列（Left/Right）不参与重排，其槽位保持不动；
     /// 仅在可滚组的实下标之间重新摆放列定义（因列内容按 `field` 取值，行数据无需跟着动）。
     /// 排序/选中/编辑/悬停等以列下标存储的状态随被拖列同步位移。越界/同位/可滚组不足两列返回 false。
@@ -1338,7 +1338,7 @@ impl Table {
         true
     }
 
-    /// M15·B3 表头列拖落点：屏幕 x 在可滚组内按各列中点求**组内插入位** `0..=组列数`。
+    ///  表头列拖落点：屏幕 x 在可滚组内按各列中点求**组内插入位** `0..=组列数`。
     fn drop_col_index_at(&self, x: f32) -> Option<usize> {
         let group = self.cols_in_group(FixedColumn::None);
         if group.is_empty() {
@@ -1355,7 +1355,7 @@ impl Table {
         Some(group.len())
     }
 
-    /// M15·B3 可滚组第 `local` 插入位对应的**竖向插入线**矩形（屏幕坐标，跨表高）。
+    ///  可滚组第 `local` 插入位对应的**竖向插入线**矩形（屏幕坐标，跨表高）。
     fn col_insert_rect(&self, local: usize) -> Option<(f32, f32, f32, f32)> {
         let group = self.cols_in_group(FixedColumn::None);
         if group.is_empty() {
@@ -1368,7 +1368,7 @@ impl Table {
         Some((gx - 1.0, self.y, 2.0, self.height))
     }
 
-    /// M15·B3 表头某列单元格的**屏幕矩形**（起拖幽灵影像与命中回填用）：
+    ///  表头某列单元格的**屏幕矩形**（起拖幽灵影像与命中回填用）：
     /// 按该列所属锁定分组求起点，累加组内前序列宽得到本列左缘，高度取表头带。
     fn col_screen_rect(&self, real: usize) -> (f32, f32, f32, f32) {
         let side = self.columns.get(real).map(|c| c.fixed).unwrap_or(FixedColumn::None);
@@ -1494,14 +1494,14 @@ impl Table {
         }
     }
 
-    /// M45·H5（advice §9-1）各列**实际生效宽度**（`balance_column_widths` 等比拉伸与
+    /// 各列**实际生效宽度**（`balance_column_widths` 等比拉伸与
     /// 各列 `min-width`/`max-width` clamp 之后的值，**不是** DSL 里的字面比例）。
     /// 顺序与 DSL 声明顺序一致（含锁定列）。
     pub fn column_widths(&self) -> Vec<f32> {
         self.columns.iter().map(|c| c.width).collect()
     }
 
-    /// M45·H5（advice §9-1）某数据行 × 某列的**单元格屏幕矩形**（逻辑像素）。
+    /// 某数据行 × 某列的**单元格屏幕矩形**（逻辑像素）。
     ///
     /// 与渲染链同一批出口取值：x 走 [`col_x`](Self::col_x)（含锁定列带与横向滚动偏移），
     /// y 走 [`slot_y`](Self::slot_y)（含表头带高与纵向滚动偏移），合并区尺寸与
@@ -1565,13 +1565,13 @@ impl Table {
         })
     }
 
-    /// M45·H5（advice §9-1）表体某数据行的顶缘屏幕 y（含纵向滚动偏移）。
+    /// 表体某数据行的顶缘屏幕 y（含纵向滚动偏移）。
     /// 行属折叠组/越界时返回 `None`（同 [`cell_rect`](Self::cell_rect) 的不可见语义）。
     pub fn row_y(&self, row: usize) -> Option<f32> {
         self.data_to_slot(row).map(|slot| self.slot_y(slot))
     }
 
-    /// M45·H5（advice §9-1）当前可见行数（分组态含分组带行）。
+    /// 当前可见行数（分组态含分组带行）。
     pub fn visible_row_count(&self) -> usize {
         self.slot_count()
     }
@@ -1852,7 +1852,7 @@ impl Table {
 
     // ========== 可见行计算 ==========
 
-    /// 获取可见行数（不含表头；M15·B3 后半分组时含分组带行）
+    /// 获取可见行数（不含表头； 后半分组时含分组带行）
     /// ——对外口径见 [`visible_row_count`](Self::visible_row_count)。
     #[allow(dead_code)]
     fn visible_count(&self) -> usize {
@@ -1877,7 +1877,7 @@ impl Table {
                 // 分摊后仍需满足各列 min/max 约束（否则 max-width 会被自适应拉伸突破）
                 col.width = col.clamp_width(col.width * scale);
             }
-            // M45·H5（advice §9-1）：把拉伸后的实际生效几何一次性打到 debug。
+            // 把拉伸后的实际生效几何一次性打到 debug。
             // DSL `Column width` 是比例而非像素，不留这条日志就只能靠截图反推列起点
             // （本项目实测：按字面值得到 x=823 点不中，按比例位移后的 x=1235 才命中）。
             tracing::debug!(
@@ -2017,7 +2017,7 @@ impl Table {
         (self.height - self.header_height).max(0.0)
     }
 
-    /// 数据行下标 → 可见行槽位号（M15·B3 后半：分组带行占独立槽位、折叠组成员不入槽，
+    /// 数据行下标 → 可见行槽位号（后半：分组带行占独立槽位、折叠组成员不入槽，
     /// 故分组态下二者不可互用）。不在可见槽位表内（越界/折叠组成员）返回 `None`。
     fn data_to_slot(&self, row: usize) -> Option<usize> {
         self.row_slots
@@ -2170,7 +2170,7 @@ impl Table {
         self.do_scroll_to_x(local_x)
     }
 
-    // ========== M15·B3 后半按列分组（行拖到表头 = 分组） ==========
+    // ==========  后半按列分组（行拖到表头 = 分组） ==========
 
     /// 可见行槽位数（含分组带行）：行级几何总高的唯一来源。
     fn slot_count(&self) -> usize {
@@ -2225,7 +2225,7 @@ impl Table {
     fn rebuild_row_slots(&mut self) {
         self.groups.clear();
         self.row_slots.clear();
-        // M70·H30：槽位表重建 = 行集/行序变了（排序、分组、折叠、换序、树展开），
+        // 槽位表重建 = 行集/行序变了（排序、分组、折叠、换序、树展开），
         // 选区里的行号已不对应当前画面，高亮必须跟着作废（拖拽中的锚点同理）。
         self.text_selection = None;
         self.text_press = None;
@@ -2339,7 +2339,7 @@ impl Table {
                     vb.cmp(&va)
                 }
             });
-            // M15·B3 后半：数据行序变了，分组视图需按新序重分桶（未分组为恒等重建）。
+            // 后半：数据行序变了，分组视图需按新序重分桶（未分组为恒等重建）。
             self.rebuild_row_slots();
         }
     }
@@ -2382,18 +2382,18 @@ impl Table {
             }
         }
 
-        // advice §40 建议 1：单元格也支持 `$field` 取值（与 List/Tree 的 resolve_dollar_fields 同一语法），
+        // 单元格也支持 `$field` 取值（与 List/Tree 的 resolve_dollar_fields 同一语法），
         // 消除「按组件类型猜语法」的坑。内置 `$index/$key/$name` 已在上面整体替换，此处只处理剩余 `$ident`。
         result = self.resolve_dollar_fields(&result, index, row_data);
 
-        // advice §40 建议 2：能被用户读出来的字符串一定是错的。若整串恰为裸 `$字段` 且仍未能解析
+        // 能被用户读出来的字符串一定是错的。若整串恰为裸 `$字段` 且仍未能解析
         // （即该 `$字段` 不是本行的真实字段），说明写错了取值语法/字段名——以前静默原样画上屏。
         // 本求值每帧都跑，故仅在 **debug 构建**里 warn! 并渲染成 `[bad: $字段]`（开发期肉眼可见、
-        // 可被自动化断言）；release 只保留建议 1 的 `$field` 正常解析，不逐帧刷日志、不改可见结果。
+        // 可被自动化断言）；release 只保留 的 `$field` 正常解析，不逐帧刷日志、不改可见结果。
         #[cfg(debug_assertions)]
         if is_bare_dollar_token(&result) {
             tracing::warn!(
-                "advice §40: Table 单元格 `$` 取值未解析（字段不存在或非取值语法），原样上屏: raw={:?} -> {:?}",
+                ": Table 单元格 `$` 取值未解析（字段不存在或非取值语法），原样上屏: raw={:?} -> {:?}",
                 text, result
             );
             result = format!("[bad: {}]", result);
@@ -2479,7 +2479,7 @@ impl Table {
             0.0
         };
 
-        // M29·G1b `justify-content`：与 List/Tree 行模板同口径——剩余宽度没人分时才算余量，
+        // `justify-content`：与 List/Tree 行模板同口径——剩余宽度没人分时才算余量，
         // 有 match_parent 子件时它已被上面平分掉；`start`／未声明 ⇒ `(0, 0)` 逐位不变。
         let main_slack = if match_parent_count > 0 { 0.0 } else { remaining_width };
         let (lead, extra_gap) =
@@ -2504,7 +2504,7 @@ impl Table {
             } else {
                 layout_util::attr_px(child, "height").unwrap_or(item_h)
             };
-            // M29·G1b 交叉轴（垂直）落位：子件比行高矮时按五级回落摆位，缺省 `"top"`
+            // 交叉轴（垂直）落位：子件比行高矮时按五级回落摆位，缺省 `"top"`
             // ⇒ 未声明任何对齐属性时恒等于 `item_y`，绘制与命中都逐位不变。
             let child_y = item_y + layout_util::v_shift(child, layout, "top", item_h, h);
 
@@ -2556,7 +2556,7 @@ impl Table {
             .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
             .unwrap_or(theme.list_item_text_color);
 
-        // 文字对齐走主引擎同一出口（[`layout_util::self_h_align`]，M29·G1b）：此前裸读
+        // 文字对齐走主引擎同一出口（[`layout_util::self_h_align`]）：此前裸读
         // `h-align` 字面量，单元格模板里写 `gravity` 简写属「写了不响」。缺省 `"left"`
         // 与下面 `_ =>` 档等值 ⇒ 未声明时逐像素不变。
         let h_align = layout_util::self_h_align(component, "left");
@@ -2605,7 +2605,7 @@ impl Table {
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
     }
 
-    /// 单元格 Tag 胶囊的左右内边距 `(left, right)`（M92·H51，advice §49 同类收口）。
+    /// 单元格 Tag 胶囊的左右内边距 `(left, right)`（ 同类收口）。
     ///
     /// 旧实现读 `get_attr_px(component, "padding")`：`padding` 只认**单个** `AttrValue::Number`，
     /// tokenizer 把 `padding: 4px 10px` 折成 `AttrValue::Values` 后这条读法直接返回 `None`，
@@ -2615,7 +2615,7 @@ impl Table {
     /// 两档护栏：
     /// - **完全未声明** ⇒ 仍取历史缺省 `(10, 10)`，既有页面逐像素不变（零回归）；
     /// - **显式声明（含 `padding: 0px`）** ⇒ 按声明值走。后者若按「四值全 0」判定会被误判成
-    ///   未声明，让胶囊凭空加宽 20px，故这里以「属性键是否存在」而非「值是否为 0」分档。
+    /// 未声明，让胶囊凭空加宽 20px，故这里以「属性键是否存在」而非「值是否为 0」分档。
     fn cell_tag_hpad(component: &Component) -> (f32, f32) {
         let declared = [
             "padding", "padding-left", "padding-right", "padding-top", "padding-bottom",
@@ -2822,12 +2822,12 @@ impl Table {
                 .unwrap_or((height - 12.0).max(16.0))
                 .min(height);
             let cy = y + (height - ch) / 2.0;
-            // M45·H5（advice §9-2）：单元格内的子件由表自绘，不经 `Label::render` /
+            // 单元格内的子件由表自绘，不经 `Label::render` /
             // `Button::render`，故以前在渲染日志里 **0 命中**（连必然存在的「在线/离线/故障」
             // 也搜不到），排障与自动化只能靠截图。补上同一格式的一行：坐标为屏幕逻辑像素，
             // 与 [`cell_rect`](Self::cell_rect) / 命中测试同一坐标系，可直接拿去点。
             // `text` 取模板里的**原始声明串**（含 `{{}}`/`$` 占位），解析后的值由行数据反推。
-            // advice §40 建议 3：同时输出求值后的文本（仅在与原文不同时附上），使日志可用于判断
+            // 同时输出求值后的文本（仅在与原文不同时附上），使日志可用于判断
             // 绑定是否真的生效——此前只打模板原文，既不能证明解析成功也不能证明失败。
             let raw_decl = Self::template_child_text(child);
             let resolved_decl = match child.tag.as_str() {
@@ -2958,7 +2958,7 @@ impl Table {
             self.commit_edit();
         }
 
-        // M70·H30（用户需求「表格文本要能鼠标划选并复制」）：按下先按纯几何重算划选锚点——
+        // （用户需求「表格文本要能鼠标划选并复制」）：按下先按纯几何重算划选锚点——
         // 命中文本格则起锚，落在其它区域（表头/滚动条/gutter/分组带/模板格/界外）则顺带清旧选区。
         // 放在所有早退分支之前，使后续各 return 路径都不需重复处理选区。
         self.begin_text_press(mx, my);
@@ -2996,7 +2996,7 @@ impl Table {
         }
 
         // 选择列 gutter 命中：表头切换全选，行切换该行勾选；不触发排序/选中/编辑，也不派发 @click。
-        // M15·B3 后半：命中分组带行的 gutter 区切换该组折叠（带行不画复选框）。
+        // 后半：命中分组带行的 gutter 区切换该组折叠（带行不画复选框）。
         if self.gutter_hit(mx) {
             if my <= self.y + self.header_height {
                 self.toggle_all();
@@ -3038,7 +3038,7 @@ impl Table {
             return None;
         }
 
-        // 计算点击的行槽位并映射到数据行（M15·B3 后半：命中分组带行切换折叠、不选中不派发）
+        // 计算点击的行槽位并映射到数据行（后半：命中分组带行切换折叠、不选中不派发）
         let Some(slot) = self.y_to_slot(my) else {
             return None;
         };
@@ -3117,7 +3117,7 @@ impl Table {
             return;
         }
 
-        // 计算行槽位并映射到数据行（M15·B3 后半：分组带行不进入编辑）
+        // 计算行槽位并映射到数据行（后半：分组带行不进入编辑）
         let Some(slot) = self.y_to_slot(my) else {
             return;
         };
@@ -3576,7 +3576,7 @@ impl Table {
         self.selectable = selectable;
     }
 
-    // ========== M92·H53（advice §46 建议 1+3）当前行的对外入口 ==========
+    // ========== （+3）当前行的对外入口 ==========
 
     /// 命令式设定当前选中行，命名与语义对齐
     /// [`List::set_selected_index`](crate::component::widget::list::List::set_selected_index)：
@@ -3710,7 +3710,7 @@ impl Table {
         if self.measure_width(render, text, font_size) <= avail_w {
             return text.to_string();
         }
-        // M35·P2：声明了 `elide` 方向（start/middle）时走与 Label 同源的统一省略；
+        // 声明了 `elide` 方向（start/middle）时走与 Label 同源的统一省略；
         // `end`/未声明沿用既有「逐字回退 + …」（measure_width 同源，零回归）。
         let mode = crate::component::widget::text_overflow::Elide::from_str(&self.elide);
         if mode == crate::component::widget::text_overflow::Elide::Start
@@ -3737,7 +3737,7 @@ impl Table {
         }
     }
 
-    /// advice §62 ③：设置单元格最大行数（DSL `max-lines` / `set_attr("max-lines", …)`）。
+    /// 设置单元格最大行数（DSL `max-lines` / `set_attr("max-lines"…)`）。
     ///
     /// `0`（缺省）= 不启用多行：单元格逐字沿用旧单行渲染 + 单行截断（存量零回归）。
     /// `> 0` 时单元格按**硬换行**分段，最多画这么多行；同时把 `row_height` 抬到
@@ -3760,7 +3760,7 @@ impl Table {
         }
     }
 
-    // ========== M70·H30 单元格文本划选与复制 ==========
+    // ==========  单元格文本划选与复制 ==========
 
     /// 单元格文本的左缩进（树形首列按层级缩进并为折叠箭头留位）：渲染与划选几何共用。
     fn tree_indent_for_cell(&self, row_idx: usize, col_idx: usize) -> f32 {
@@ -3776,7 +3776,7 @@ impl Table {
     /// 本函数是 `render_row_cell` 文本分支的**唯一实现**：划选要复算同一串像素，若另写一份
     /// 迟早与画面分叉（旧实现的对齐就因估算宽度而错位）。
     ///
-    /// advice §62 ②③：`max-lines` 声明后认**硬换行**（数据里的 `\n`），而不是软折行：
+    /// `max-lines` 声明后认**硬换行**（数据里的 `\n`），而不是软折行：
     /// 软折行会让行数随列宽跳动，行高与「到底看不全」也跟着跳。每段各自截断到列宽，
     /// 段数超出上限时砍尾并把末行收成 `…`；未声明时逐字走旧单行路径。
     fn cell_text_geometry_of(
@@ -3830,7 +3830,7 @@ impl Table {
         } else {
             // 存量口径（未声明 `max-lines`）：一格只画一行。
             // 必须**先切掉首个硬换行之后的部分**再截断：渲染层位图高度现已按实际行数算
-            // （advice §62 ①），把含 `\n` 的整串交给一次 `Shape::Text` 会把后几段真的画出来、
+            // 把含 `\n` 的整串交给一次 `Shape::Text` 会把后几段真的画出来、
             // 越过行带压到下一行上。切段后画面与改造前一致（只露首行），被藏起来的部分
             // 靠 `truncated` 交给悬停浮层——浮层按 `\n` 逐段排版，全文照旧看得到。
             let single = cell_text.split('\n').next().unwrap_or(cell_text);
@@ -4015,7 +4015,7 @@ impl Table {
         if row >= self.data.len() || col >= self.columns.len() || !self.columns[col].cell_template.is_empty() {
             return None;
         }
-        // advice §62：多行文本格暂不参与划选——选区几何（`display_bounds` / `text_for_span`）
+        // 多行文本格暂不参与划选——选区几何（`display_bounds` / `text_for_span`）
         // 仍按「单行 + 首行锚点」建模，多行格的每行起点与宽度都不同，硬划会与画面错位。
         // 宁可给不了 I-beam，也不给一个高亮错行、复制粘错的选区。
         if self.max_lines > 0 {
@@ -4172,7 +4172,7 @@ impl Table {
     pub fn handle_mouse_released(&mut self) {
         self.is_dragging_scrollbar_y = false;
         self.is_dragging_scrollbar_x = false;
-        // M70·H30：划选锚点抬起即清（选区本身保留，供 Ctrl+C）。
+        // 划选锚点抬起即清（选区本身保留，供 Ctrl+C）。
         // 拖拽派发不分按键状态都会进 `handle_mouse_drag`，残留锚点会让松手后的悬停移动继续改选区。
         self.text_press = None;
         // 列宽拖拽收尾：列宽变后横向可滚范围可能变小，残留偏移钳回
@@ -4869,7 +4869,7 @@ impl Table {
 
     // ========== 数据行渲染 ==========
 
-    /// 渲染分组带行（M15·B3 后半）：整宽淡主色底 + 折叠箭头 + 分组键 + 成员数。
+    /// 渲染分组带行（后半）：整宽淡主色底 + 折叠箭头 + 分组键 + 成员数。
     /// 带行不参与选中/悬停/勾选/编辑；点击切换折叠态在命中链处理。
     fn render_group_band(&self, render: &mut dyn Render, gi: usize, y: f32) {
         let theme = crate::theme::get_theme();
@@ -5056,7 +5056,7 @@ impl Table {
             let geo = self.cell_text_geometry_of(&*render, &cell_text, col, tree_indent, x_offset, y);
 
             // 悬浮显示全内容：本格被悬停且**真的看不全**时记下全文与格位，表体画完后自绘浮层。
-            // advice §62 ⑦：判据换成 `geo.truncated`——旧式比「首行绘制串 != 全文」会把
+            // 判据换成 `geo.truncated`——旧式比「首行绘制串 != 全文」会把
             // 「行数被砍但首行没超宽」的多行格静默漏掉。
             if self.hovered_row == Some(row_idx)
                 && self.hovered_col == Some(col_idx)
@@ -5081,7 +5081,7 @@ impl Table {
                     .unwrap_or(theme.list_item_text_color)
             };
 
-            // M45·H5（advice §9-2）：纯文本单元格也补一行坐标日志（与 `Label::render` 同格式）。
+            // 纯文本单元格也补一行坐标日志（与 `Label::render` 同格式）。
             // `text` 取**省略号截断后实际绘制的那一串**，与画面所见一致；本串随后被
             // `Text::new` 消费，故日志必须在构造之前发。
             tracing::debug!(
@@ -5090,7 +5090,7 @@ impl Table {
                 self.id, row_idx, col_idx, x_offset, y, col.width, self.row_height, geo.display
             );
 
-            // M70·H30（用户需求「表格文本要能鼠标划选并复制」）：选区高亮带画在文字之前，
+            // （用户需求「表格文本要能鼠标划选并复制」）：选区高亮带画在文字之前，
             // 底色不盖字；边界下标直接取按下/拖拽解析出的那一张，故高亮与光标落位逐像素对齐。
             // 多行格不参与划选（见 `text_cell_at`），此处再守一道，防「选区建立后才改回多行」的陈旧态。
             if geo.lines.len() == 1 {
@@ -5101,7 +5101,7 @@ impl Table {
                 }
             }
 
-            // advice §62 ③：逐行各发一次 `Shape::Text`（与 Label / TextArea 同一条多行口径）。
+            // 逐行各发一次 `Shape::Text`（与 Label / TextArea 同一条多行口径）。
             // 渲染层位图高已按实际行数算，故每行都能完整落地；单行格只循环一次，
             // 落位公式与旧式逐字相同（`lines[0] == display`、`line_xs[0] == x`）。
             for (i, line) in geo.lines.iter().enumerate() {
@@ -5137,7 +5137,7 @@ impl Table {
         let key = row_data.key();
         let display = row_data.display_value();
 
-        // M45·H5（advice §9-2）：行级模板（`TableRowLayout`）整行一个矩形，与列模板同病：
+        // 行级模板（`TableRowLayout`）整行一个矩形，与列模板同病：
         // 子件不经 `Label::render`/`Button::render`，日志里找不到坐标。这里按整行矩形报一行。
         tracing::debug!(
             "Table::render_row_template called: {} id='{}' row={} tag='{}' x={:.1} y={:.1} w={:.1} h={:.1}",
@@ -5237,7 +5237,7 @@ impl Table {
         let body_bottom = self.y + self.height - 2.0;
         let max_w = (self.width - 8.0).max(60.0);
 
-        // advice §62 ④：先定宽、再按该宽度软换行定行数。
+        // 先定宽、再按该宽度软换行定行数。
         // 宽度 = 「最长一行实测宽 + 左右内边距」（`measure_width` 对多行串返回的本就是最宽一行），
         // 高度 = 行数 × 行距 + 上下内边距。旧实现把 `box_h` 硬编码 22px（单行高），
         // 多行正文只剩首行露出来，而宽度又被最宽行撞满 ⇒ 用户看到的就是「太宽、太矮」。
@@ -5246,7 +5246,7 @@ impl Table {
         // 行数上限由可视高度反推：浮层再长也不许溢出表体（被砍的部分由末行 `…` 如实交代）。
         let avail_h = (body_bottom - body_top).max(line_step + pad_y * 2.0);
         let max_lines = (((avail_h - pad_y * 2.0) / line_step).floor() as usize).max(1);
-        // advice §62 ⑤：浮层内**不再**过第二次 `fit_text`——它的目的就是展示全文，
+        // 浮层内**不再**过第二次 `fit_text`——它的目的就是展示全文，
         // 再单行截一次等于自己否定自己。这里只按宽度软换行；真限行时由 `wrap_and_elide` 在末行加 `…`。
         let lines = crate::component::widget::text_overflow::wrap_and_elide(
             &*render,
@@ -5275,7 +5275,7 @@ impl Table {
         if by + box_h > body_bottom {
             by = flipped_by;
         }
-        // advice §62 ⑥：旧实现在这里直接 `return`（静静什么都不画，用户眼里等同「没截断」）。
+        // 旧实现在这里直接 `return`（静静什么都不画，用户眼里等同「没截断」）。
         // 现改为**钳进可视区**：宁可盖住本格，也要让全文看得见；钳过的情形留一条 debug
         // （每帧都会走到，warn 会刷屏；真正该哔的「整块不画」已经不存在）。
         if by + box_h > body_bottom {
@@ -5314,7 +5314,7 @@ impl Table {
 
 // ======================== 6. Widget trait 实现 ========================
 
-/// M41·R1：Table 的运行期态快照载荷。
+/// Table 的运行期态快照载荷。
 ///
 /// 这些都是「点一下就变、DSL 与绑定模型里都没有」的态：排序列/方向、分组列、折叠组、
 /// 树展开集、勾选行、选中行。此前一个都没搬运 ⇒ 点表头排序后任何属性变更引发整树重建，
@@ -5324,7 +5324,7 @@ impl Table {
 /// 故勾选与选中都以 [`TableItemData::key`] 为凭据找回下标（与 `tree_expanded`/
 /// `collapsed_groups` 本来就按 key 存储同一口径）。
 ///
-/// M69·H29（advice §31 真机走查发现）另搬**行集本身**：业务经
+/// （真机走查发现）另搬**行集本身**：业务经
 /// `global_api::with_widget_by_id::<Table, _>(id, |t| t.set_data(rows))` 命令式灌入的行只活在
 /// 组件实例里，DSL 与模型都没有 ⇒ 整树重建（resize / 动态建窗的二次构建）后新实例 `data` 为空，
 /// 表体全白。此前只搬「点一下就变」的交互态，恰恰漏了这份最显眼的数据。
@@ -5363,7 +5363,7 @@ impl TableRuntimeState {
 }
 
 impl Widget for Table {
-    // ===== M41·R1 运行期态自述 =====
+    // =====  运行期态自述 =====
 
     fn runtime_state_snapshot(
         &self,
@@ -5374,7 +5374,7 @@ impl Widget for Table {
         // 旧值盖掉它。勾选集/折叠组/展开节点是 `HashSet`——宏根本不认（`_ => continue`），无通道，恒认领。
         let unbound = |name: &str| !bound_attrs.iter().any(|a| a == name);
         let state = TableRuntimeState {
-            // M69·H29：行集只在「无 `data:` 绑定」时认领——绑定表的数据归模型所有，重建路径的
+            // 行集只在「无 `data:` 绑定」时认领——绑定表的数据归模型所有，重建路径的
             // RE-SYNC 会从 view_ref 重读推下来，快照再搬一份旧行就可能盖掉模型刚推的新数据。
             // 空表不搬（`None`）：既省一次回注，也让「业务把行删空」与「从未灌过」同归 DSL 初值。
             rows: if unbound("data") && !self.data.is_empty() {
@@ -5433,7 +5433,7 @@ impl Widget for Table {
     ) {
         let Ok(st) = state.downcast::<TableRuntimeState>() else { return };
         let st = *st;
-        // ⓪ M69·H29 行集先落地：后面每一步（排序 / 按 key 找回勾选与选中）都要以「有行的 data」
+        // ⓪  行集先落地：后面每一步（排序 / 按 key 找回勾选与选中）都要以「有行的 data」
         //    为坐标系，空表回注等于全部落空。仅在新实例**仍无行**时回灌：本钩子跑在数据 RE-SYNC
         //    与 `{{}}` 绑定重放**之后**，绑定表此刻已由模型推下新行，不得用重建前的旧行盖掉。
         if let Some(rows) = st.rows {
@@ -5494,14 +5494,14 @@ impl Widget for Table {
         self.id = id.to_string();
     }
 
-    // ===== M15 A3 拖拽行级能力：Table 是行级拖拽源 + 行级落点 =====
+    // =====  A3 拖拽行级能力：Table 是行级拖拽源 + 行级落点 =====
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
         // 每次起拖评估先复位列拖标志，避免上一次残留（与 Tab drag_from_split 同法）。
         self.drag_col_source.set(None);
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
             return None;
         }
-        // M15·B3 表头带命中 → 列拖（仅可滚组列参与改序，锁定列不作起拖源）。
+        // 表头带命中 → 列拖（仅可滚组列参与改序，锁定列不作起拖源）。
         if y <= self.y + self.header_height {
             // 列右缘调宽热区不起列序拖拽：两者同在表头带，靠热区宽度区分语义
             if self.hit_resize_border(x, y).is_some() {
@@ -5519,7 +5519,7 @@ impl Widget for Table {
         if self.row_height <= 0.0 {
             return None;
         }
-        // M15·B3 后半：分组视图下行拖源仍按**数据行号**报出（随负载/回写语义不变），
+        // 后半：分组视图下行拖源仍按**数据行号**报出（随负载/回写语义不变），
         // 幽灵矩形按槽位几何定位；分组带行不起拖。
         let slot = self.y_to_slot(y)?;
         let row = self.slot_to_data(slot)?;
@@ -5535,14 +5535,14 @@ impl Widget for Table {
         self.data.get(index).map(|item| item.clone_any())
     }
     fn drop_index_at(&self, x: f32, y: f32) -> Option<usize> {
-        // M15·B3 列拖落点：按 x 求可滚组内插入位（与行序全局索引语义分离，靠 drag_col_source 分流）。
+        // 列拖落点：按 x 求可滚组内插入位（与行序全局索引语义分离，靠 drag_col_source 分流）。
         if self.drag_col_source.get().is_some() {
             return self.drop_col_index_at(x);
         }
         if x < self.x || x > self.x + self.width || y < self.y || y > self.y + self.height {
             return None;
         }
-        // M15·B3 后半：分组态下行插入位无意义（跨组拖序被禁用），不报插入位也不画插入线。
+        // 后半：分组态下行插入位无意义（跨组拖序被禁用），不报插入位也不画插入线。
         if self.group_column.is_some() {
             return None;
         }
@@ -5586,12 +5586,12 @@ impl Widget for Table {
         (self.scroll_offset_y - before).abs() > 0.01
     }
 
-    // ===== M15·B2 框架自动接管同源行重排：DSL 只写 `draggable: true` 即可拖动换序 =====
+    // =====  框架自动接管同源行重排：DSL 只写 `draggable: true` 即可拖动换序 =====
     fn dnd_self_target_default(&self) -> bool {
         true
     }
 
-    // M15·B3 后半：行拖悬停可滚组列表头带期间，点亮该列表头作「松手即分组」预览；
+    // 后半：行拖悬停可滚组列表头带期间，点亮该列表头作「松手即分组」预览；
     // 列拖（drag_col_source 已置位）不亮分组预览，避免与改列序手感互扰。
     fn dnd_set_preview(&mut self, x: f32, y: f32) -> bool {
         if self.drag_col_source.get().is_some() {
@@ -5625,7 +5625,7 @@ impl Widget for Table {
         let Some(from) = src_index else {
             return DndAuto::Ignored;
         };
-        // M15·B3 列拖：改可滚组列序（列是组件内部结构、非绑定行模型，故 Restructured 触发重绘不入回写队）。
+        // 列拖：改可滚组列序（列是组件内部结构、非绑定行模型，故 Restructured 触发重绘不入回写队）。
         if let Some(src_col) = self.drag_col_source.get() {
             let Some(insert_local) = self.drop_col_index_at(x) else {
                 return DndAuto::Ignored;
@@ -5637,7 +5637,7 @@ impl Widget for Table {
             };
         }
         // 落点插入位与幽灵/插入线同一口径（drop_index_at），表头以下才重排行。
-        // M15·B3 后半：行拖到表头带 = 按命中列分组/解除分组（组件内部结构变化，
+        // 后半：行拖到表头带 = 按命中列分组/解除分组（组件内部结构变化，
         // 不回写绑定模型 → Restructured）；分组激活时身体区落放不做跨组行重排（交 @drop）。
         if y <= self.y + self.header_height {
             if let Some(i) = self.hit_col(x).filter(|i| self.cols_in_group(FixedColumn::None).contains(i)) {
@@ -5702,7 +5702,7 @@ impl Widget for Table {
             );
 
             // 无模板时才应用 span-method 合并；构建整张占位网格（None 表示不合并；
-            // M15·B3 后半分组态与合并互斥，span_fn_active 已门控）
+            // 后半分组态与合并互斥，span_fn_active 已门控）
             let span_grid = if has_template {
                 None
             } else {
@@ -5714,7 +5714,7 @@ impl Widget for Table {
             let visible_rows = (available_height / self.row_pitch()).ceil() as usize + 1;
 
             // pass 1：逐**可见行槽位**绘制——数据槽走原行绘制（内容按数据下标），
-            // 分组带槽绘制带行（M15·B3 后半）；未分组时槽位=数据行号，与旧循环逐字等价。
+            // 分组带槽绘制带行（后半）；未分组时槽位=数据行号，与旧循环逐字等价。
             for slot in start_row..(start_row + visible_rows).min(self.slot_count()) {
                 let row_y = self.slot_y(slot);
                 if row_y + self.row_height < self.y + self.header_height {
@@ -5817,7 +5817,7 @@ impl Widget for Table {
         render.pop_clip();
     }
 
-    // ===== M16·② 光标形状：悬在列右缘热区或正拖拽调宽 → 左右调整光标 =====
+    // =====  光标形状：悬在列右缘热区或正拖拽调宽 → 左右调整光标 =====
     fn cursor_shape(&self) -> Option<crate::operation::cursor::CursorShape> {
         if self.resize_col.is_some() {
             return Some(crate::operation::cursor::CursorShape::ColResize);
@@ -5826,7 +5826,7 @@ impl Widget for Table {
         if self.hit_resize_border(mx, my).is_some() {
             return Some(crate::operation::cursor::CursorShape::ColResize);
         }
-        // M70·H30（用户需求「表格文本要能鼠标划选并复制」）：悬在可划选的纯文本格上
+        // （用户需求「表格文本要能鼠标划选并复制」）：悬在可划选的纯文本格上
         // 给 I-beam，提示「这里能选字」；表头/滚动条带/模板格/分组带均不命中（与起锚同门控）。
         if self.text_cell_at(mx, my).is_some() {
             return Some(crate::operation::cursor::CursorShape::Text);
@@ -5838,7 +5838,7 @@ impl Widget for Table {
     ///
     /// 此前 Table **完全没覆写本钩子**：`selected-row: {{rel_child_index}}` 会落到
     /// [`Widget::set_attr`] 的默认实现（只认 `width`/`height`）被静默吞掉，而
-    /// [`TableRuntimeState`] 早在 M41·R1 就把 `selected-row` 记作「有绑定通道者不认领」——
+    /// [`TableRuntimeState`] 早在  就把 `selected-row` 记作「有绑定通道者不认领」——
     /// 那条通道其实并不存在，绑定表重建时既没人下发、也没人认领，选中行直接丢。
     /// 现在补上这一格，`selected-row` 才真的成为有通道者。未识别项一律交公共几何兜底。
     ///
@@ -5849,7 +5849,7 @@ impl Widget for Table {
             "selected-row" => {
                 self.apply_selected_row(value);
             }
-            // advice §62 ③：`max-lines` / `elide` 此前只在工厂臂里被消费（写 DSL 生效、
+            // `max-lines` / `elide` 此前只在工厂臂里被消费（写 DSL 生效、
             // 运行期改 `{{}}` 绑定或 `set_attr` 静默丢失）。现按同一套语义补齐。
             "max-lines" => {
                 if let Ok(n) = value.trim().parse::<f32>() {
@@ -5921,7 +5921,7 @@ impl Hoverable for Table {
             return;
         }
 
-        // 计算悬停的行槽位并映射到数据行（M15·B3 后半：分组带行无悬停/列悬停态）
+        // 计算悬停的行槽位并映射到数据行（后半：分组带行无悬停/列悬停态）
         match self.y_to_slot(my).and_then(|slot| Some((slot, self.row_slots[slot]))) {
             Some((_, RowSlot::Data(row_index))) => {
                 self.hovered_row = Some(row_index);
@@ -5992,7 +5992,7 @@ mod tests {
         assert_eq!(pos[2].0 + pos[2].2, 396.0, "末格右端 = 400 - padding-right");
     }
 
-    /// M29·G1b 金标·Table：行模板（`TableRowLayout`）写双轴简写 `gravity: center` 必须与
+    ///  金标·Table：行模板（`TableRowLayout`）写双轴简写 `gravity: center` 必须与
     /// 逐轴 `v-align: center` 等价——40px 行内的 28px 按钮落点 y = 6，且绘制与命中同口径。
     /// 此前单元格只裸读子件自身的 `v-align`，把对齐写在行模板上属「写了不响」；简写只有
     /// 主引擎 `locate.rs::gravity_pair` 一处词表，容器侧再写一份迟早分叉。
@@ -6063,7 +6063,7 @@ mod tests {
         assert!(!t1.reorder_column_group(0, 1));
     }
 
-    // ===== M15·B3 后半：行拖到表头 = 按列分组 =====
+    // =====  后半：行拖到表头 = 按列分组 =====
 
     /// 双可滚列（field 名 `value` 才能从 String 行数据取到分组键）与三行数据 b/a/b。
     fn group_fixture() -> Table {
@@ -6193,7 +6193,7 @@ mod tests {
     }
 
     /// 横向场景：左锁列 60 + 可滚 8 列 × 100（总宽 800）+ 右锁列 60；表宽 300
-    /// → 中部视口 180px、最大横滚 620px。
+    /// 中部视口 180px、最大横滚 620px。
     fn h_overflow_fixture() -> Table {
         let mut t = Table::new(0.0, 0.0, 300.0, 200.0);
         t.smooth_enabled = false;
@@ -7017,7 +7017,7 @@ mod tests {
         assert_eq!(t.tree_indent_of(2), 2, "孙行缩进两层");
     }
 
-    // ===== M41·R1 运行期态自述：排序/勾选/选中/分组/树展开必须跨过整树重建存活 =====
+    // =====  运行期态自述：排序/勾选/选中/分组/树展开必须跨过整树重建存活 =====
 
     /// 与 `group_fixture` 同构但 key 互不相同（按 key 寻址需 key 唯一）。
     fn check_fixture() -> Table {
@@ -7038,7 +7038,7 @@ mod tests {
     #[test]
     fn sort_checked_and_selected_survive_roundtrip() {
         let mut t = check_fixture();
-        // M69·H29：命令式灌入的行集本身就是需要搬的态 ⇒ 有行即交载荷（旧口径「无交互态不交」已作废）。
+        // 命令式灌入的行集本身就是需要搬的态 ⇒ 有行即交载荷（旧口径「无交互态不交」已作废）。
         let st0 = t.runtime_state_snapshot(&[]).expect("命令式行集在 ⇒ 交载荷");
         assert_eq!(
             st0.downcast_ref::<TableRuntimeState>().unwrap().rows.as_ref().map(|r| r.len()),
@@ -7153,7 +7153,7 @@ mod tests {
         assert_eq!(fresh.checked_row_indices(), vec![0]);
     }
 
-    // ===== M69·H29（advice §31 真机走查发现）：命令式灌入的行集必须跨过整树重建存活 =====
+    // ===== （真机走查发现）：命令式灌入的行集必须跨过整树重建存活 =====
     //
     // 缺陷原貌：业务在 `on_create` 里经 `with_widget_by_id::<Table, _>` 灌行（DSL 无 `data:` 绑定，
     // 模型里也没这份集合），而动态建窗路径会再走一次整树重建 ⇒ 新实例 `data` 为空、表体全白
@@ -7565,7 +7565,7 @@ mod line_family_tests {
     }
 }
 
-/// **单元格 Tag 胶囊的 `padding` 写法必须与主引擎同一口径**（M92·H51，advice §49 同类收口）。
+/// **单元格 Tag 胶囊的 `padding` 写法必须与主引擎同一口径**（ 同类收口）。
 ///
 /// 回归点：旧实现只认单个数字 `padding`，二值/四值简写与 `padding-*` 单边全部静默落回缺省 10。
 /// 末三条同时钉住零回归护栏（未声明 / 单值档逐位等于改造前）与「显式 0 不等于未声明」这条分档。
@@ -7608,7 +7608,7 @@ mod cell_tag_padding_tests {
     }
 }
 
-// **当前行的对外入口**（M92·H53，advice §46 建议 1）：命名/越界/清空/绑定四档语义。
+// **当前行的对外入口**：命名/越界/清空/绑定四档语义。
 // 这里守的是「写法语义」，像素级的「程序化选中 == 点击选中」见 [`selected_row_pixels_tests`]。
 #[cfg(test)]
 mod selected_row_tests {
@@ -7670,7 +7670,7 @@ mod selected_row_tests {
     }
 
     /// DSL 初值能活过数据下发：`set_data_from_items` 只复位编辑/勾选/划选态，不碰选中行。
-    /// 这条时序是「首屏默认选中行天然有底色」成立的前提（建议 3 的另一半）。
+    /// 这条时序是「首屏默认选中行天然有底色」成立的前提（另一半）。
     #[test]
     fn dsl_initial_selection_survives_a_late_data_push() {
         let mut t = Table::new(0.0, 0.0, 400.0, 200.0);
@@ -7697,7 +7697,7 @@ mod selected_row_tests {
         assert_eq!(Widget::get_size(&t).0, 320.0, "未识别项应继续交 widget_common_attr");
     }
 
-    /// M41·R1 那条「`selected-row` 有绑定通道者不认领」的注释从此才成立：
+    ///  那条「`selected-row` 有绑定通道者不认领」的注释从此才成立：
     /// 绑过 `{{}}` 时快照必须撒手（由绑定重放下发），没绑时才按 key 认领带走。
     #[test]
     fn runtime_state_claims_the_selection_only_when_unbound() {
@@ -7715,7 +7715,7 @@ mod selected_row_tests {
     }
 }
 
-// **程序化选中必须与点击选中逐像素相同**（M92·H53，advice §46 建议 3）。
+// **程序化选中必须与点击选中逐像素相同**。
 // 业务此前只能自己在行上铺一张 `sel_bar` 图来伪造首屏选中；本模块钉住「同一个渲染分支」，
 // 让 `selected-row` / `set_selected_row` 写进去的行天然带选中底色。
 #[cfg(all(test, feature = "tiny-skia"))]
@@ -7785,7 +7785,7 @@ mod selected_row_pixels_tests {
         assert_eq!(picked.selected_col, None, "程序化入口不碰列（点击链才会记列）");
     }
 
-    /// 建议 3 的业务落点：DSL 首屏选中（数据后到）天然有底色，无需业务补图。
+    ///  的业务落点：DSL 首屏选中（数据后到）天然有底色，无需业务补图。
     #[test]
     fn initial_selection_lights_up_the_row_without_any_click() {
         let mut t = fixture(0);
@@ -7823,7 +7823,7 @@ mod selected_row_pixels_tests {
     }
 }
 
-// M45·H5（advice §9-1）单元格几何查询的回归。
+// 单元格几何查询的回归。
 // 业务侧要能自己算出「第 row 行第 col 列画在哪」才能做悬浮定位、外部遮罩对齐、
 // 自动化点击取证——所以这里守的不是某个具体像素值，而是**查询值与渲染链逐位相等**：
 // x 必须出自 `col_x`（含锁定带与横向滚动）、y 必须出自 `slot_y`（含表头带、行间距、
@@ -8051,7 +8051,7 @@ mod cell_geometry_tests {
     }
 }
 
-// M70·H30（用户需求「table 里面的文本数据要能鼠标涂上并复制内容」）：
+// （用户需求「table 里面的文本数据要能鼠标涂上并复制内容」）：
 // 单元格文本划选与 Ctrl+C 复制的常驻门禁。
 //
 // 文本类断言只依赖「文本左缘 = 第 0 个边界、拖过右缘 = 全选」这类与具体字体度量无关的事实，
@@ -8280,7 +8280,7 @@ mod text_select_tests {
         assert_eq!(outside, 0, "高亮不得漏出文本行带 / 本列");
     }
 
-    /// M70·H30 余项（台账 `[~]`：「真机手验高 DPI（200%）缩放下的贴字精度」）的无头替身：
+    ///  余项（台账 `[~]`：「真机手验高 DPI（200%）缩放下的贴字精度」）的无头替身：
     /// 本机正好 200%，但观感判定不可复现，改把同一件事钉成像素对账。
     ///
     /// 要量的是两笔：① 逐字边界表在缩放过后的度量下仍能拖到全文（命中吃逻辑坐标、
@@ -8318,10 +8318,10 @@ mod text_select_tests {
         assert_eq!(outside, 0, "200% 下高亮不得漏出文本行带 / 本列（这就是「贴字精度」）");
     }
 
-    /// M70·H30 余项（台账 `[~]`：「嵌套宿主内的表格只验了顶层 registry 与 ScrollView 两条路径」）：
+    ///  余项（台账 `[~]`：「嵌套宿主内的表格只验了顶层 registry 与 ScrollView 两条路径」）：
     /// A 通道（DSL `Component {}` 模板）体内挂 Table，由外层 ScrollView 代转按下与拖拽，划选应照旧可用。
     ///
-    /// 之所以「预期可用」而不是「等着看」：M22 的展开发生在 `locate()` **之前**，展开产物就是普通
+    /// 之所以「预期可用」而不是「等着看」： 的展开发生在 `locate()` **之前**，展开产物就是普通
     /// 内置子树（那是当年「布局/事件/绑定/增量渲染全套机制零改动即识别自定义组件」的设计支点），
     /// 于是宿主拿到的 tag 就是 `Table`、命中走的还是既有 Table 臂。本颗把这个预期钉成常驻门禁 ——
     /// 哪天展开链改为保留自定义 tag、或宿主 Table 臂被绕过，先红在这里，而不是等真机发现。
@@ -8407,7 +8407,7 @@ mod text_select_tests {
         );
     }
 
-    /// advice §40：一个带具名字段的行数据，用来验证 `$field` / `{{field}}` 两种语法在表单元格都可用。
+    /// 一个带具名字段的行数据，用来验证 `$field` / `{{field}}` 两种语法在表单元格都可用。
     #[derive(Clone)]
     struct DollarRow;
     impl TableItemData for DollarRow {
@@ -8424,8 +8424,8 @@ mod text_select_tests {
         fn clone_box(&self) -> Box<dyn TableItemData> { Box::new(DollarRow) }
     }
 
-    /// advice §40 建议 1：Table 单元格现在同时认 `$field`（与 List/Tree 同语法）与 `{{field}}`；
-    /// 建议 2 判据：散文里的 `$100`、非字段字面文本不得被误当占位符解析。
+    /// Table 单元格现在同时认 `$field`（与 List/Tree 同语法）与 `{{field}}`；
+    ///  判据：散文里的 `$100`、非字段字面文本不得被误当占位符解析。
     #[test]
     fn cell_template_supports_dollar_field_and_braces() {
         let t = Table::new(0.0, 0.0, 400.0, 300.0);
@@ -8441,7 +8441,7 @@ mod text_select_tests {
         assert_eq!(t.resolve_template_with_data("价格 $100", 0, "k", "D", &row), "价格 $100");
     }
 
-    /// advice §40 判据：`is_bare_dollar_token` 只对「整串恰为一个 `$ident`」为真，混合文本/数字开头为假。
+    /// 判据：`is_bare_dollar_token` 只对「整串恰为一个 `$ident`」为真，混合文本/数字开头为假。
     #[test]
     fn bare_dollar_token_predicate() {
         assert!(is_bare_dollar_token("$op1"));
@@ -8453,7 +8453,7 @@ mod text_select_tests {
     }
 }
 
-// advice §62：单元格多行渲染的回归。
+// 单元格多行渲染的回归。
 //
 // 这组守的不是某个像素值，而是三条口径：
 // ① `max-lines` 未声明（0）时仍是一格一行：只画首个硬换行段（渲染层位图高度现已按实际行数

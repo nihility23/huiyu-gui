@@ -1,9 +1,9 @@
-//! 下拉菜单组件（M43·Dropdown）。
+//! 下拉菜单组件。
 //!
 //! 触发器（按钮外观）+ 浮层菜单面板，菜单项点击后派发 `@command` 事件并携带该项的
 //! `command` 标识值。与 Select 同款按需 Overlay 路径（展开时注册、收起时注销）。
 //!
-//! **一期边界**（M43 Roadmap）：
+//! **一期边界**（Roadmap）：
 //! - 不做级联子菜单（`ContextMenuItem.children` 虽可递归，Dropdown 一期不消费）
 //! - 不做自定义触发器插槽（触发器固定为 Button 外观：`label` + `icon` + 箭头 `▼`）
 //! - 不做 Checkbox / Radio 菜单项（`MenuItemType` 有变体但一期只消费 Normal + Separator）
@@ -184,7 +184,7 @@ pub struct Dropdown {
     #[bind(skip)]
     pub scroll_offset: f32,
     /// 面板内部滚动偏移（项数超过 [`Dropdown::MAX_DROPDOWN_ROWS`] 时才有意义）。
-    /// 绘制与命中**共用**本值（M43·X2：旧实现绘制侧用全量内容高、命中侧用钳制高，
+    /// 绘制与命中**共用**本值（旧实现绘制侧用全量内容高、命中侧用钳制高，
     /// 第 9 项起「画得出来点不进去」）。
     #[bind(skip)]
     pub panel_scroll: f32,
@@ -376,7 +376,7 @@ impl Dropdown {
 
     /// 面板是否需要滚动（内容高度超过钳制后的可见高度）。
     ///
-    /// 判据按**高度**而非项数（M43·X2）：分割线只占 [`Dropdown::SEP_H`]，8 项 + 若干分割线
+    /// 判据按**高度**而非项数：分割线只占 [`Dropdown::SEP_H`]，8 项 + 若干分割线
     /// 的内容仍可能不超一行；按项数判会画出永远滚不动的滚动条。
     pub fn panel_needs_scroll(&self) -> bool {
         self.panel_scroll_max() > 0.0
@@ -440,7 +440,7 @@ impl Dropdown {
     /// 光标落在**别的浮层遮挡区之外**（注册表 `has_blocking_overlay` 早退分支）时的悬停复位。
     ///
     /// 那条分支为清基础层 hover 直接 `return`，永远不会走到本组件的 `handle_mouse_move`
-    /// ⇒ 移出面板后高亮行会一直黏在最后一项上（M43·X9）。此处只做**视觉态**复位：
+    /// ⇒ 移出面板后高亮行会一直黏在最后一项上。此处只做**视觉态**复位：
     /// 面板高亮行归零、触发器 hover 按是否仍在其矩形内重算；**不**驱动 `trigger: "hover"`
     /// 的 150ms 防抖（展开/收起只归正常移动路径）。
     /// 返回 `(基座需重绘, Overlay 需重绘)`。
@@ -493,7 +493,7 @@ impl Dropdown {
 
     /// 面板定位矩形 (x, y, w, h)——按 placement 计算，屏幕坐标（减去 scroll_offset）。
     ///
-    /// `viewport` 已注入（宽高均 > 0）时做**贴屏处理**（M43·X1，口径同 `ContextMenu::show_menu_at`
+    /// `viewport` 已注入（宽高均 > 0）时做**贴屏处理**（口径同 `ContextMenu::show_menu_at`
     /// 的 best-effort 翻转夹取）：
     /// - 纵向：`bottom` 系放不下了翻到触发器上方，`top` 系反之；两侧都放不下就夹进可视区；
     /// - 横向：右缘越界则左移，左缘越界则右移，留出 [`Dropdown::VIEWPORT_MARGIN`] 边距。
@@ -553,7 +553,7 @@ impl Dropdown {
     /// [`Dropdown::panel_rect`] 返回的是屏幕坐标（减去 `scroll_offset`，供 Overlay 绘制），
     /// 而注册表与 ScrollView 转发进 `handle_mouse_click/move` 的鼠标 y 已加回 `scroll_offset`
     /// （内容坐标）。两个坐标系必须换算一致，否则 ScrollView 内嵌时面板命中整体偏移
-    /// `2 × scroll_offset`（M43·X2 附带修正：旧实现拿屏幕矩形直接做命中）。
+    /// `2 × scroll_offset`（附带修正：旧实现拿屏幕矩形直接做命中）。
     /// 顶层未滚动时 `scroll_offset = 0`，两矩形逐字相同。
     pub fn panel_hit_rect(&self) -> (f32, f32, f32, f32) {
         let (px, py, pw, ph) = self.panel_rect();
@@ -578,7 +578,7 @@ impl Dropdown {
         let item_h = Self::ITEM_H;
         let sep_h = Self::SEP_H;
         let pad_y = Self::PANEL_PAD_Y;
-        // 面板滚动偏移经共享原子传给 render_fn（M43·X2）：绘制与命中读同一个值，
+        // 面板滚动偏移经共享原子传给 render_fn：绘制与命中读同一个值，
         // 滚一轮不必把 Overlay 条目推倒重建（口径同 Select 的 dropdown_scroll_shared）。
         let panel_scroll_shared = Arc::clone(&self.panel_scroll_shared);
         // 命中侧用的就是钳制后可见高（ph 来自 panel_rect）；绘制侧必须用同一个 ph。
@@ -597,7 +597,7 @@ impl Dropdown {
                 if !is_expanded { return; }
 
                 let theme = crate::theme::get_theme();
-                // 完整内容高只用来算滚动条比例；面板**绘制高必须等于命中矩形高**（M43·X2 根因：
+                // 完整内容高只用来算滚动条比例；面板**绘制高必须等于命中矩形高**（根因：
                 // 旧实现这里另用 items 全量算 vis_h，命中侧却用钳制高，第 9 项起画得出来点不进去）。
                 let full_h: f32 = items.iter().map(|it| {
                     if it.separator { sep_h } else { item_h }
@@ -877,7 +877,7 @@ impl Clickable for Dropdown {
         if self.is_expanded {
             let (px, py, pw, _ph) = self.panel_hit_rect();
             if mx >= px && mx <= px + pw && my >= py && my <= py + _ph {
-                // 计算命中的菜单项索引（相对内容坐标系：面板顶部 + 内边距 − 滚动偏移，M43·X2）
+                // 计算命中的菜单项索引（相对内容坐标系：面板顶部 + 内边距 − 滚动偏移）
                 let rel_y = my - py - Self::PANEL_PAD_Y + self.panel_scroll_value();
                 let mut top = 0.0f32;
                 for (_i, item) in self.items.iter().enumerate() {
@@ -1088,6 +1088,64 @@ impl Widget for Dropdown {
     /// Dropdown 是可交互组件：需要被 ScrollView 等容器命中并转发鼠标事件
     fn is_interactive(&self) -> bool {
         true
+    }
+
+    // ===== 浮层宿主统一钩子 =====
+    //
+    // 展开态（is_expanded + 面板滚动）是纯运行期态；回注**不走 show()/hide()**——那两条
+    // 会登记 `pending_visible_change`，重建回注不该向业务派发幽灵 `@visible-change`。
+
+    fn overlay_host_state(&self) -> Option<crate::component::widget::widget_trait::OverlayHostState> {
+        Some(crate::component::widget::widget_trait::OverlayHostState {
+            kind: "Dropdown",
+            is_visible: self.is_expanded,
+            x: self.x,
+            y: self.y,
+        })
+    }
+
+    fn apply_overlay_host_state(&mut self, state: &crate::component::widget::widget_trait::OverlayHostState) {
+        self.x = state.x;
+        self.y = state.y;
+        self.is_expanded = state.is_visible;
+    }
+
+    fn show_host_create_overlay(
+        &mut self,
+        id: u64,
+        _win_w: f32,
+        _win_h: f32,
+    ) -> Option<crate::component::widget::widget_trait::OverlayEntry> {
+        if !self.is_expanded {
+            // 与 show() 同口径复位滚动，但不登记 pending_visible_change（回注非用户交互）
+            self.panel_scroll = 0.0;
+            self.panel_scroll_shared.store(0, Ordering::Relaxed);
+            self.is_expanded = true;
+        }
+        Some(self.create_overlay_entry(id))
+    }
+
+    fn hide_host(&mut self) -> bool {
+        self.is_expanded = false;
+        true
+    }
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // `visible` 已声明 `{{}}` 绑定的不认领（同款判据，详见 dialog.rs 同名覆写）
+        if bound_attrs.iter().any(|a| a == "visible") {
+            return None;
+        }
+        self.overlay_host_state()
+            .map(|s| Box::new(s) as crate::component::widget::widget_trait::RuntimeState)
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        if let Some(h) = state.downcast_ref::<crate::component::widget::widget_trait::OverlayHostState>() {
+            self.apply_overlay_host_state(h);
+        }
     }
 
     fn set_attr(&mut self, attr_name: &str, value: &str) {
@@ -1348,7 +1406,7 @@ mod tests {
         assert_eq!(d.name, "my_dropdown");
     }
 
-    // ===== M43 余项（X1 贴屏 / X2 面板滚动）=====
+    // =====  余项（X1 贴屏 / X2 面板滚动）=====
 
     /// `n` 项菜单（`command` 暂存于 `shortcut` 字段，与工厂臂 `collect_dropdown_items` 同口径，见 X8）
     fn dropdown_with_items(n: usize) -> Dropdown {
@@ -1407,7 +1465,7 @@ mod tests {
         }
     }
 
-    /// M43·X2 回归钉子：面板**绘制高必须等于命中矩形高**。
+    ///  回归钉子：面板**绘制高必须等于命中矩形高**。
     ///
     /// 旧实现在 render_fn 里另按 `items` 全量算高（12 项 = 392px），命中侧用的却是 8 项钳制高
     /// （264px），第 9 项起「画得出来点不进去」；且没有任何滚动偏移参与绘制。
@@ -1448,7 +1506,7 @@ mod tests {
         assert_eq!(probe.shapes, 0, "未展开的条目不该绘制任何图形");
     }
 
-    /// M43·X2：滚动后绘制与命中同步位移 —— 滚两行后首行指向第 3 项，滚到底后末行指向第 12 项。
+    /// 滚动后绘制与命中同步位移 —— 滚两行后首行指向第 3 项，滚到底后末行指向第 12 项。
     /// 旧实现里第 9–12 项无论怎么滚都点不进去。
     #[test]
     fn dropdown_scrolled_click_maps_to_visible_row() {
@@ -1476,7 +1534,7 @@ mod tests {
         assert_eq!(d.take_pending_command(), Some("cmd11".to_string()), "滚到底后末行 = 第 12 项");
     }
 
-    /// M43·X1：视口注入后的贴屏行为（纵向翻转、纵向夹取、横向左右移），以及 `(0,0)` 退回一期几何。
+    /// 视口注入后的贴屏行为（纵向翻转、纵向夹取、横向左右移），以及 `(0,0)` 退回一期几何。
     #[test]
     fn dropdown_panel_rect_adheres_to_viewport() {
         let mut d = dropdown_with_items(8);

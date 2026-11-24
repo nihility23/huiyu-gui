@@ -1,4 +1,4 @@
-//! M33·K4 无障碍**数据面**（仅树查询，不做平台桥接）。
+//!  无障碍**数据面**（仅树查询，不做平台桥接）。
 //!
 //! 提供 [`A11yNode`] 结构体——[`WidgetRegistry::query_accessibility_tree`] /
 //! [`crate::common::global_api::query_accessibility_tree`] 从视图源组件树遍历产出的节点形态。

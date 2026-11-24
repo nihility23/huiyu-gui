@@ -1,4 +1,4 @@
-//! M10·档4：BehaviorAnimation 行为联动动画
+//! BehaviorAnimation 行为联动动画
 //! BehaviorAnimation 声明式地把「驱动源控件」的某个采集量（滚动偏移 / 拖动位移 / 值）
 //! 经区间映射 + 缓动曲线，驱动「目标控件」的某个属性（高度/宽度/位置/透明度）。
 //!

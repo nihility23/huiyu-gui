@@ -52,7 +52,7 @@ impl Vertex {
 // ================= 网格 =================
 
 /// GPU 网格资源：顶点/切线/索引缓冲 + 图元数量。
-/// M8·B3：切线走**独立第二顶点缓冲**（location 3, Float32x4, stride 16），
+/// 切线走**独立第二顶点缓冲**（location 3, Float32x4, stride 16），
 /// `Vertex` 布局保持 32B 不变——避免改动主顶点缓冲引发 glTF 无切线、
 /// shadow 管线（仅消费 position）等通路连锁改动；切线由 CPU 侧
 /// [`crate::render3d::tangents::generate_tangents`] 单一事实源生成，退化顶点为 [0,0,0,0]。
@@ -206,7 +206,7 @@ impl Default for Light {
     }
 }
 
-// ================= 环境天空（M8·C4） =================
+// ================= 环境天空 =================
 
 /// 解析式渐变天空环境（三段色 IBL，线性空间 0-1）。
 /// 片元内直接按方向解析采样（天顶→地平线→地面），不建 cubemap/额外 pass，
@@ -251,22 +251,22 @@ pub struct Viewport3DEntry {
     pub entities: Vec<Entity3DData>,
     /// 离屏背景 RGBA（0-1 线性；alpha<1 时 3D 区域与 2D 底层透明合成）
     pub background: [f32; 4],
-    /// M8·C4：解析式渐变天空环境光（intensity=0 时不参与着色）
+    /// 解析式渐变天空环境光（intensity=0 时不参与着色）
     pub env: EnvSky,
-    /// M8·C3：方向光阴影映射开关（false=不建 shadow pass、着色不采样，零回归）
+    /// 方向光阴影映射开关（false=不建 shadow pass、着色不采样，零回归）
     pub shadow_enabled: bool,
-    /// M8·F2：z-order 层级（true=2D 之下）。present 单 pass 内合成顺序按此分流：
+    /// z-order 层级（true=2D 之下）。present 单 pass 内合成顺序按此分流：
     /// `below` 组 quad 先于 2D blit 合成（配合收集侧在 base 打透明洞使 3D 穿透），
     /// `above`（默认）组后于 2D blit 合成（既有行为，零回归）。
     pub z_below: bool,
-    /// M8·G2：请求的 MSAA 采样数（1=关闭，4=4x）。渲染层按设备能力自动降级；
+    /// 请求的 MSAA 采样数（1=关闭，4=4x）。渲染层按设备能力自动降级；
     /// 离屏目标与 PBR 管线均需按实际采样数匹配（示例数不一致会被 wgpu 校验拒绝）。
     pub msaa: u32,
 }
 
 /// 单个 3D 实体数据（网格引用 + 材质 + 变换）。
 pub struct Entity3DData {
-    /// 实体名（`<Entity3D name="...">`）：M8·D3 拾取命中后作为 `@click` 事件 value 回报；
+    /// 实体名（`<Entity3D name="...">`）： 拾取命中后作为 `@click` 事件 value 回报；
     /// 空串 = 未命名（事件 value 回退为实体下标字符串）。
     pub name: String,
     /// 网格类型名称（"cube"/"sphere"/"plane"/"cylinder"/"cone"/"torus"/"gltf"），
@@ -278,9 +278,9 @@ pub struct Entity3DData {
     pub mesh_key: Option<String>,
     /// Albedo 贴图资源路径（None = 绑定白色 1×1，等价于纯色 base_color）
     pub texture_path: Option<String>,
-    /// M8·B3：法线贴图资源路径（None = 绑定中性法线 1×1 (0.5,0.5,1)，TBN 扰动回退几何法线）
+    /// 法线贴图资源路径（None = 绑定中性法线 1×1 (0.5,0.5,1)，TBN 扰动回退几何法线）
     pub normal_texture_path: Option<String>,
-    /// M8·B3：metallic-roughness 贴图资源路径（None = 不启用，用材质标量 metallic/roughness）
+    /// metallic-roughness 贴图资源路径（None = 不启用，用材质标量 metallic/roughness）
     pub mr_texture_path: Option<String>,
     pub material: PbrMaterial,
     pub model_matrix: glam::Mat4,

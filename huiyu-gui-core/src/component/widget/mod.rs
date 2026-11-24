@@ -8,11 +8,11 @@ pub mod link;
 pub mod form;
 pub mod canvas;
 pub mod mouse_area;
-// 通用文本溢出处理（M35·P2）：elide 省略号 + max-lines，供 Label/Button/Tab/Table/List 共用唯一实现。
+// 通用文本溢出处理：elide 省略号 + max-lines，供 Label/Button/Tab/Table/List 共用唯一实现。
 pub mod text_overflow;
-// M33·K1 键盘焦点遍历的公共口径：可聚焦标签白名单 + 通用焦点环判定（纯标签、无依赖）。
+// 键盘焦点遍历的公共口径：可聚焦标签白名单 + 通用焦点环判定（纯标签、无依赖）。
 pub mod focus_util;
-// M33·K4 无障碍数据面的节点结构（A11yNode，仅树查询、不做平台桥接；遍历消费点在 widget_trait）。
+// 无障碍数据面的节点结构（A11yNode，仅树查询、不做平台桥接；遍历消费点在 widget_trait）。
 pub mod a11y;
 pub mod surface;
 pub mod mask;
@@ -31,12 +31,12 @@ pub mod float_layout;
 // 供 List/Tree/Table/Tab/ScrollView/Dialog/Drawer/FloatLayout/Splitter 复用。
 pub(crate) mod layout_util;
 pub mod list;
-// 网格视图（M31·D4）：模型驱动的二维单元流，与 List 共用数据 trait 与虚拟化基座
+// 网格视图：模型驱动的二维单元流，与 List 共用数据 trait 与虚拟化基座
 // （`visible_cell_range`）——一万张卡片只遍历屏幕上那两三行。
 pub mod grid_view;
 // 重复器（类 QML Repeater）：绑定视图 Vec 字段，把委托模板克隆注入父布局容器展开。
 pub mod repeater;
-// 动态装载器（M27）：按 active/source 在运行期装载/卸载一段 `.ui` 片段，子树挂进自身 children。
+// 动态装载器：按 active/source 在运行期装载/卸载一段 `.ui` 片段，子树挂进自身 children。
 pub mod loader;
 pub mod tab;
 pub mod scrollview;
@@ -46,7 +46,7 @@ pub mod breadcrumb;
 pub mod carousel;
 pub mod menu_bar;
 pub mod speed_dial;
-// M43·D2：下拉菜单组件（触发器 + 命令面板），按需 Overlay 路径（同 Select 模式）。
+// 下拉菜单组件（触发器 + 命令面板），按需 Overlay 路径（同 Select 模式）。
 pub mod dropdown;
 pub mod message_dialog;
 pub mod popup;

@@ -25,14 +25,14 @@ struct SceneUniform {
     ambient: vec3<f32>,
     light_count: f32,
     lights: array<GpuLight, 4>,
-    // M8·C4：解析式渐变天空三段色（线性 0-1）+ 强度；与 uniforms.rs 尾部字段逐字节对齐
+    // 解析式渐变天空三段色（线性 0-1）+ 强度；与 uniforms.rs 尾部字段逐字节对齐
     env_top: vec3<f32>,
     env_intensity: f32,
     env_horizon: vec3<f32>,
     _pad1: f32,
     env_ground: vec3<f32>,
     _pad2: f32,
-    // M8·C3：光空间 View*Proj 与阴影参数（x=开关 y=纹素 z=深度bias w=法线偏移）
+    // 光空间 View*Proj 与阴影参数（x=开关 y=纹素 z=深度bias w=法线偏移）
     light_view_proj: mat4x4<f32>,
     shadow_params: vec4<f32>,
 };
@@ -51,7 +51,7 @@ struct ModelUniform {
 };
 
 @group(0) @binding(0) var<uniform> scene: SceneUniform;
-// M8·C3：shadow map（深度纹理）：PCF 用 textureLoad 整数纹素坐标显式采样
+// shadow map（深度纹理）：PCF 用 textureLoad 整数纹素坐标显式采样
 // （naga 拒纹理 depth+textureSampleLevel 组合；textureLoad 为全后端基础能力）。
 // binding 4 sampler 槽保留以匹配 scene_bgl（shader 未引用合法，绑定多余允许）。
 @group(0) @binding(3) var shadow_tex: texture_depth_2d;
@@ -59,10 +59,10 @@ struct ModelUniform {
 @group(1) @binding(0) var<uniform> model: ModelUniform;
 @group(1) @binding(1) var albedo_tex: texture_2d<f32>;
 @group(1) @binding(2) var albedo_samp: sampler;
-// M8·B3：法线贴图（切空间，RGB→[-1,1]）；无贴图时绑中性 (0.5,0.5,1) 1×1 → 扰动回退几何法线。
+// 法线贴图（切空间，RGB→[-1,1]）；无贴图时绑中性 (0.5,0.5,1) 1×1 → 扰动回退几何法线。
 // 共用 albedo_samp（单 sampler 可服务多纹理，避免新增 sampler 绑定；GL 后端全绑定完整性无碍）。
 @group(1) @binding(3) var normal_tex: texture_2d<f32>;
-// M8·B3：metallic-roughness 贴图（glTF 打包：g=粗糙度、b=金属度）；mr_enabled=0 时不采样，
+// metallic-roughness 贴图（glTF 打包：g=粗糙度、b=金属度）；mr_enabled=0 时不采样，
 // 仍绑默认图保证 binding 完整性。
 @group(1) @binding(4) var mr_tex: texture_2d<f32>;
 
@@ -71,7 +71,7 @@ struct VertexOutput {
     @location(0) world_pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
-    // M8·B3：world 空间切线（xyz=归一化 T，w=手性 ±1）；长度≈0 表示无切线→回退几何法线。
+    // world 空间切线（xyz=归一化 T，w=手性 ±1）；长度≈0 表示无切线→回退几何法线。
     @location(3) tangent: vec4<f32>,
 };
 
@@ -101,7 +101,7 @@ fn vs_main(
     return out;
 }
 
-// M8·C3：shadow pass 顶点入口——world → 光空间 clip（无片元阶段，只写深度）。
+// shadow pass 顶点入口——world → 光空间 clip（无片元阶段，只写深度）。
 // 顶点缓冲布局与主管线相同（position/normal/uv），后两个属性声明但不消费。
 @vertex
 fn vs_shadow(
@@ -147,7 +147,7 @@ fn point_attenuation(dist: f32, range: f32) -> f32 {
     return t * t;
 }
 
-// M8·C4：解析式渐变天空采样（three-color sky）：天顶→地平线→地面按 dir.y 开方插值，
+// 解析式渐变天空采样（three-color sky）：天顶→地平线→地面按 dir.y 开方插值，
 // 地平线环带占比大符合真实大气分布；无高频细节，解析采样即物理充分（不建 cubemap）。
 fn sky_color(dir: vec3<f32>) -> vec3<f32> {
     let y = clamp(dir.y, -1.0, 1.0);
@@ -157,7 +157,7 @@ fn sky_color(dir: vec3<f32>) -> vec3<f32> {
     return mix(scene.env_horizon, scene.env_ground, sqrt(-y));
 }
 
-// M8·C3：阴影可见度（3×3 PCF）：world→光空间→shadow map UV，逐纹素 textureLoad 比较深度。
+// 阴影可见度（3×3 PCF）：world→光空间→shadow map UV，逐纹素 textureLoad 比较深度。
 // 开关（shadow_params.x）为 0 时直接返回 1.0——与无阴影行为逐位一致（零回归）；
 // 法线偏移抗平面 acne，深度 bias 抗自遮蔽，光覆盖范围外不受影。
 fn shadow_factor(world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -225,7 +225,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         return vec4<f32>(c, model.base_color.a * sampled.a);
     }
 
-    // M8·B3：metallic-roughness 贴图——启用时按 glTF 打包从 mr_tex 采样（g=粗糙度、b=金属度），
+    // metallic-roughness 贴图——启用时按 glTF 打包从 mr_tex 采样（g=粗糙度、b=金属度），
     // 否则沿用 uniform 标量（默认 mr_enabled=0 → 零回归）。
     var metallic = model.metallic;
     var roughness = model.roughness;
@@ -240,7 +240,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let f0 = mix(vec3<f32>(0.04), base, metallic);
 
     var normal = normalize(in.normal);
-    // M8·B3：法线贴图 TBN 扰动——有效切线时按 normal_tex 重建世界法线。
+    // 法线贴图 TBN 扰动——有效切线时按 normal_tex 重建世界法线。
     // 中性贴图 (0.5,0.5,1)→切空间 (≈0,≈0,1) 时结果≈几何法线（零回归）；
     // 手性 w 还原副切线 B = cross(N,T)*w（镜像 UV 修正）。
     if (length(in.tangent.xyz) > 0.0001) {
@@ -267,7 +267,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         } else {
             // 方向光：uniform 存传播方向，取反得表面向光源方向
             light_dir = normalize(-lt.dir_or_pos.xyz);
-            // M8·C3：shadow map 由第一盏方向光投影，仅该光受遮蔽（点光/其余方向光无影）
+            // shadow map 由第一盏方向光投影，仅该光受遮蔽（点光/其余方向光无影）
             if (i == 0u) {
                 radiance = radiance * shadow_factor(in.world_pos, normal);
             }
@@ -278,7 +278,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let ambient = scene.ambient * diffuse * 0.1;
     var color = ambient + lo + model.emissive;
 
-    // M8·C4：渐变天空 IBL。intensity=0 时完全跳过（与无此特性行为逐位一致，零回归）。
+    // 渐变天空 IBL。intensity=0 时完全跳过（与无此特性行为逐位一致，零回归）。
     // 漫反射项 = sky(N)×diffuse×(1−F)；镜面项 = sky(粗化反射方向)×F（能量守恒）。
     // 纯金属 diffuse归零时仅剩镜面项——正是 metallic=1 材质此前视口近黑的根治手段。
     if (scene.env_intensity > 0.0) {
@@ -462,7 +462,7 @@ pub fn create_pbr_pipeline(
                 },
                 count: None,
             },
-            // M8·C3：shadow map 深度纹理（非过滤采样 + shader 手动 PCF）
+            // shadow map 深度纹理（非过滤采样 + shader 手动 PCF）
             wgpu::BindGroupLayoutEntry {
                 binding: 3,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -473,7 +473,7 @@ pub fn create_pbr_pipeline(
                 },
                 count: None,
             },
-            // M8·C3：非过滤 sampler（depth 纹理不可线性过滤，Nearest 比较即可）
+            // 非过滤 sampler（depth 纹理不可线性过滤，Nearest 比较即可）
             wgpu::BindGroupLayoutEntry {
                 binding: 4,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -515,7 +515,7 @@ pub fn create_pbr_pipeline(
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
-            // M8·B3：法线贴图（共用 binding 2 sampler；无贴图时绑中性 1×1）
+            // 法线贴图（共用 binding 2 sampler；无贴图时绑中性 1×1）
             wgpu::BindGroupLayoutEntry {
                 binding: 3,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -526,7 +526,7 @@ pub fn create_pbr_pipeline(
                 },
                 count: None,
             },
-            // M8·B3：metallic-roughness 贴图（mr_enabled=0 时不采样，仍绑默认图）
+            // metallic-roughness 贴图（mr_enabled=0 时不采样，仍绑默认图）
             wgpu::BindGroupLayoutEntry {
                 binding: 4,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -618,7 +618,7 @@ pub fn create_pbr_pipeline_with_layout(
     })
 }
 
-/// 构建 M8·C3 阴影深度管线：复用主管线的 scene/model bind group layout 与顶点缓冲
+/// 构建  阴影深度管线：复用主管线的 scene/model bind group layout 与顶点缓冲
 /// 布局（同一份绑定组直接共用），无片元阶段只写深度；投影矩阵取 SceneUniform.light_view_proj。
 ///
 /// layout 必须传入 `create_pbr_pipeline` 返回的那份（约束：管线与外部绑定同一实例）。

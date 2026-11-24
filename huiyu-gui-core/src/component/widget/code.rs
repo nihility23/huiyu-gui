@@ -140,7 +140,7 @@ const C_TYPES: &[&str] = &[
 /// JSON 字面量关键字（true/false/null）。JSON 的键由字符串+冒号识别（见 `tokenize` 字符串分支）。
 const JSON_KEYWORDS: &[&str] = &["true", "false", "null"];
 
-/// M21·E9 smart Home：行内首个非空白字符的列（0 基）；整行空白（含纯空行）返回 0。
+///  smart Home：行内首个非空白字符的列（0 基）；整行空白（含纯空行）返回 0。
 /// 纯函数，供 core 单测。
 pub fn first_non_blank_col(line: &str) -> usize {
     let idx = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
@@ -153,14 +153,14 @@ pub fn first_non_blank_col(line: &str) -> usize {
     }
 }
 
-/// M21·E7 括号匹配：给定光标 `(行, 列)`，返回与光标处（或其左一格）括号**配对的括号位置** `(行, 列)`；
+///  括号匹配：给定光标 `(行, 列)`，返回与光标处（或其左一格）括号**配对的括号位置** `(行, 列)`；
 /// 光标不在括号上、或全文无配对则 `None`。逐行流扫描，跳过字符串字面量与 `//` 行注释；
 /// 跨行字符串按逐行独立处理（与分词器同限，作高亮启发足够）。纯函数，供 core 单测。
 pub fn match_bracket(text: &str, cursor_line: usize, cursor_col: usize) -> Option<(usize, usize)> {
     bracket_pair(text, cursor_line, cursor_col).map(|(_, partner)| partner)
 }
 
-/// M21·E7 括号配对（含锚点）：返回 `((锚点行, 锚点列), (配对行, 配对列))`。锚点即光标处或其左一格的括号。
+///  括号配对（含锚点）：返回 `((锚点行, 锚点列), (配对行, 配对列))`。锚点即光标处或其左一格的括号。
 /// 纯函数，供 core 单测与渲染高亮同用。
 pub fn bracket_pair(text: &str, cursor_line: usize, cursor_col: usize) -> Option<((usize, usize), (usize, usize))> {
     let is_open = |c: char| matches!(c, '(' | '[' | '{');
@@ -227,7 +227,7 @@ pub fn bracket_pair(text: &str, cursor_line: usize, cursor_col: usize) -> Option
     Some((start, partner))
 }
 
-/// M21·E9 代码折叠：按花括号块给出可折叠区间 `(起始行, 结束行)`（0 基，仅收跨行的块，起始=锚点行）。
+///  代码折叠：按花括号块给出可折叠区间 `(起始行, 结束行)`（0 基，仅收跨行的块，起始=锚点行）。
 /// 逐行计花括号并跳过字符串/行注释，栈配对 `{...}`；同不成对的左括号（如未闭合）自然被忽略。
 /// 纯函数，供 core 单测。
 pub fn foldable_regions(lines: &[String]) -> Vec<(usize, usize)> {
@@ -276,7 +276,7 @@ pub fn foldable_regions(lines: &[String]) -> Vec<(usize, usize)> {
     regions
 }
 
-/// M21·E9 折叠态下的可见源行索引序列：对每个锚点在 `collapsed` 中的区间 `(a,b)`，隐藏 `a+1..=b`
+///  折叠态下的可见源行索引序列：对每个锚点在 `collapsed` 中的区间 `(a,b)`，隐藏 `a+1..=b`
 /// 各行（锚点行 `a` 自身保留显示）。区间重叠/嵌套按「任一道折叠命中即隐藏」处理。纯函数，供 core 单测。
 pub fn visible_line_indices(
     total: usize,
@@ -299,7 +299,7 @@ pub fn visible_line_indices(
     (0..total).filter(|&j| !hidden[j]).collect()
 }
 
-/// M21·E9 Word Wrap：一行 `char_count` 个字符在每视觉行最多 `max_cols` 列下折算出的视觉行数。
+///  Word Wrap：一行 `char_count` 个字符在每视觉行最多 `max_cols` 列下折算出的视觉行数。
 /// `max_cols==0` 视为不换行（恒 1 行）。纯函数，供 core 单测。
 pub fn wrap_row_count(char_count: usize, max_cols: usize) -> usize {
     if max_cols == 0 || char_count == 0 {
@@ -578,17 +578,17 @@ pub struct Code {
     pub scrollbar_drag_offset: f32,
     /// 选区高亮底色。
     pub selection_color: Color,
-    /// M21·E9：是否按词软换行（Word Wrap）。为真时超宽行折为多视觉行显示、不出现横向溢出；
+    /// 是否按词软换行（Word Wrap）。为真时超宽行折为多视觉行显示、不出现横向溢出；
     /// 为假时维持等宽单行口径（`dnd_geom` 反算不受影响）。默认关。
     pub word_wrap: bool,
-    /// M21·E9：当前处于折叠（收起）态的锚点行集合（0 基，锚点=块起始行）。渲染期跳过其被折叠区间。
+    /// 当前处于折叠（收起）态的锚点行集合（0 基，锚点=块起始行）。渲染期跳过其被折叠区间。
     pub collapsed: std::collections::HashSet<usize>,
-    /// M21·E7：括号匹配高亮底色（内部固定语义色，非 DSL 配置项）。
+    /// 括号匹配高亮底色（内部固定语义色，非 DSL 配置项）。
     pub bracket_match_color: Color,
-    /// M21·E10：诊断标记行集（0 基）。gutter 画圆点标记、对应行文字下方画波浪下划线。
+    /// 诊断标记行集（0 基）。gutter 画圆点标记、对应行文字下方画波浪下划线。
     /// 由宿主经 [`Code::set_diagnostics`] 灌入（复用问题面板数据源的错误行）。
     pub diagnostic_lines: std::collections::HashSet<usize>,
-    /// M15·B4 残余：渲染期缓存的等宽几何三标量 `(单字符宽, 内容区绝对 x, 有效行高)`。
+    ///  残余：渲染期缓存的等宽几何三标量 `(单字符宽, 内容区绝对 x, 有效行高)`。
     /// 等宽字体下仅凭三者即可在交互期无 render 反算「屏幕坐标 ↔ `(行, 列)`」，
     /// 与 [`Code::set_cursor_from_click`] 同一口径；`None` = 尚未渲染、未就绪。
     dnd_geom: RefCell<Option<(f32, f32, f32)>>,
@@ -733,7 +733,7 @@ impl Code {
         self.scroll_y = (self.scroll_y + delta).clamp(0.0, self.max_scroll());
     }
 
-    /// 整树重建后回注纵向滚动偏移（按当前 `max_scroll` 夹取，越界压回）。供 M21·E5
+    /// 整树重建后回注纵向滚动偏移（按当前 `max_scroll` 夹取，越界压回）。供
     /// 框架滚动快照/回注机制（`collect_scroll_offsets`/`apply_scroll_offset`）在 resize/reload
     /// 后保住 `Code` 的滚动位置，与 List/Tree/Table 的 `restore_scroll_offset` 同名同义。
     pub fn restore_scroll_offset(&mut self, offset: f32) {
@@ -829,20 +829,20 @@ impl Code {
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll());
     }
 
-    /// M21·E6/E10 供宿主命令式滚动使当前光标行可见（成员跳转 / 跳首个问题）——外部改了
+    ///  供宿主命令式滚动使当前光标行可见（成员跳转 / 跳首个问题）——外部改了
     /// `cursor_line` 后调此即把该行滚入视口。公开的 `ensure_cursor_visible` 薄封装。
     pub fn reveal_cursor(&mut self) {
         self.current_line = self.cursor_line;
         self.ensure_cursor_visible();
     }
 
-    /// advice §56·建议 1：把视图滚到底的公开运行期入口（无需 `render`）。`Code` 内容高按逻辑行
+    /// 把视图滚到底的公开运行期入口（无需 `render`）。`Code` 内容高按逻辑行
     /// 数算（无软换行），`max_scroll()` 不依赖 render 即精确，故直接落到底。
     pub fn scroll_to_end(&mut self) {
         self.scroll_y = self.max_scroll();
     }
 
-    /// advice §56·建议 1：把视图滚到光标可见的公开运行期入口（无需 `render`），委托 [`Code::reveal_cursor`]。
+    /// 把视图滚到光标可见的公开运行期入口（无需 `render`），委托 [`Code::reveal_cursor`]。
     pub fn scroll_to_cursor(&mut self) {
         self.reveal_cursor();
     }
@@ -986,7 +986,7 @@ impl Code {
                     self.cursor_col = self.cursor_col.min(llen);
                 }
             }
-            // M21·E9 smart Home：先到首个非空白列，再按回列 0（光标已在缩进列则切换）。
+            // smart Home：先到首个非空白列，再按回列 0（光标已在缩进列则切换）。
             "Home" => {
                 let ind = first_non_blank_col(&lines[cur_line]);
                 self.cursor_col = if self.cursor_col == ind { 0 } else { ind };
@@ -1018,7 +1018,7 @@ impl Code {
                 true
             }
             "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" => self.move_cursor(key),
-            // M15·B4 残余：全选/复制/剪切/粘贴（与 Input 同一组合键命名，Ctrl 前缀由框架编码下发）。
+            // 残余：全选/复制/剪切/粘贴（与 Input 同一组合键命名，Ctrl 前缀由框架编码下发）。
             "Ctrl+a" => {
                 self.select_all();
                 true
@@ -1119,7 +1119,7 @@ impl Code {
         self.ensure_cursor_visible();
     }
 
-    /// M21·E9 代码折叠：切换某锚点行的折叠态（该锚点为 [`foldable_regions`] 给出的块起始行时有效）。
+    ///  代码折叠：切换某锚点行的折叠态（该锚点为 [`foldable_regions`] 给出的块起始行时有效）。
     /// 折叠状态模型即 `collapsed` 集合；渲染折叠布局与光标几何联动属后续实机验证项。
     pub fn toggle_fold(&mut self, line: usize) {
         if self.collapsed.contains(&line) {
@@ -1129,7 +1129,7 @@ impl Code {
         }
     }
 
-    /// M21·E9 折叠/展开光标所在（或最内层包含光标）的花括号块：按 [`foldable_regions`]
+    ///  折叠/展开光标所在（或最内层包含光标）的花括号块：按 [`foldable_regions`]
     /// 反查包含 `cursor_line` 的最深锚点后切换其折叠态（[`toggle_fold`] 同一状态模型）。
     /// 光标不在任何跨行块内返回 `false`（调用方可回显提示）。供宿主 UI 命令式触发。
     pub fn toggle_fold_at_cursor(&mut self) -> bool {
@@ -1149,13 +1149,13 @@ impl Code {
         }
     }
 
-    /// M21·E10 诊断回显：灌入错误/警告行号（0 基），gutter 画标记、行下画波浪线。
+    ///  诊断回显：灌入错误/警告行号（0 基），gutter 画标记、行下画波浪线。
     /// 数据源由宿主提供（复用问题面板 / 构建诊断），组件只按行号呈现。
     pub fn set_diagnostics(&mut self, lines: &[usize]) {
         self.diagnostic_lines = lines.iter().copied().collect();
     }
 
-    // ==================== M15·B4 残余：文字选区基座 + 拖拽缓存反算 ====================
+    // ====================  残余：文字选区基座 + 拖拽缓存反算 ====================
     /// 归一化选区为有序 `(起点, 终点)`（按 `(行, 列)` 字典序比较）；无选区或空选区返回 `None`。
     fn sel_ordered(&self) -> Option<((usize, usize), (usize, usize))> {
         let (a, b) = (self.sel_start?, self.sel_end?);
@@ -1409,7 +1409,7 @@ impl Code {
         }
     }
 
-    // ===== M15·C2 页内宿主桥接（Tab 等内容容器）：无 render 上下文的聚焦/拖选对 =====
+    // =====  页内宿主桥接（Tab 等内容容器）：无 render 上下文的聚焦/拖选对 =====
     // 宿主桥（如 TabControl::handle_content_click/mouse_move）拿不到 `&mut dyn Render`，
     // 与 DnD 总线同理改用 `caret_at_cached` 缓存等宽几何反算落点（口径与
     // `set_cursor_from_click`/`update_drag_selection` 完全一致；几何由渲染帧 capture_dnd_geom 捕获）。
@@ -1465,7 +1465,7 @@ impl Code {
 }
 
 impl Widget for Code {
-    // ===== M15·B4 残余：文字选区拖拽（TextArea/Input 同法，等宽多行版）=====
+    // =====  残余：文字选区拖拽（TextArea/Input 同法，等宽多行版）=====
 
     /// 仅当按下落在非空选区内时才是拖拽源（携带选区文本）；区外/无选区交原生拖动扩展选区。
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
@@ -1579,7 +1579,7 @@ impl Widget for Code {
         true
     }
 
-    /// M15·B4 残余：文字拖拽落地后交回全文快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
+    ///  残余：文字拖拽落地后交回全文快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
     fn dnd_text_snapshot(&self) -> Option<String> {
         Some(self.text.clone())
     }
@@ -1612,7 +1612,7 @@ impl Widget for Code {
         let content_w = (self.width - gutter_w).max(0.0);
         let content_h = self.height;
 
-        // M15·B4 残余：每帧捕获等宽几何三标量，供 DnD 总线在交互期无 render 反算落点。
+        // 残余：每帧捕获等宽几何三标量，供 DnD 总线在交互期无 render 反算落点。
         self.capture_dnd_geom(char_w, content_x, lh);
 
         // 裁剪到内容可视框，杜绝长行/多行溢出。
@@ -1664,7 +1664,7 @@ impl Widget for Code {
                 run_x += render.get_text_width_font(&tok, self.font_size, &self.font_family, false, false);
             }
 
-            // M21·E10 诊断波浪线：该行被标记为错误/警告时，在文字基线下方画一段段红色短划（近似波浪）。
+            // 诊断波浪线：该行被标记为错误/警告时，在文字基线下方画一段段红色短划（近似波浪）。
             if self.diagnostic_lines.contains(&idx) {
                 let uw = (run_x - (content_x + 4.0)).max(char_w);
                 let uy = top + lh - 3.0;
@@ -1680,7 +1680,7 @@ impl Widget for Code {
             }
         }
 
-        // M21·E7 括号匹配高亮：聚焦编辑态下，把光标处括号与其配对括号各画一块底色。
+        // 括号匹配高亮：聚焦编辑态下，把光标处括号与其配对括号各画一块底色。
         // 纯附加绘制，不改任何行几何 / dnd_geom / 光标反算口径；每帧扫描一次全文（仅聚焦时）。
         if self.is_focused && !self.readonly {
             if let Some((a, b)) = bracket_pair(&self.text, self.cursor_line, self.cursor_col) {
@@ -1725,7 +1725,7 @@ impl Widget for Code {
                 let nx = self.x + gutter_w - nw - self.font_size * 0.5;
                 let color = if idx == self.current_line { self.fg } else { self.gutter_fg };
                 Self::draw_text(render, nx, baseline, &num, &font, color);
-                // M21·E10：错误/警告行在 gutter 左缘画一个红色圆点标记。
+                // 错误/警告行在 gutter 左缘画一个红色圆点标记。
                 if self.diagnostic_lines.contains(&idx) {
                     let d = (self.font_size * 0.4).max(4.0);
                     Self::draw_rect(render, self.x + 2.0, top + (lh - d) * 0.5, d, d, Color::rgb(210, 80, 90));
@@ -1788,9 +1788,9 @@ impl Widget for Code {
             }
             "show-line-numbers" => self.show_line_numbers = matches!(value.trim(), "true" | "1" | "on"),
             "readonly" | "read-only" => self.readonly = matches!(value.trim(), "true" | "1" | "on"),
-            // M21·E9：Word Wrap 开关（`{{}}` 绑定运行期回推亦走此路径）。
+            // Word Wrap 开关（`{{}}` 绑定运行期回推亦走此路径）。
             "word-wrap" => self.word_wrap = matches!(value.trim(), "true" | "1" | "on"),
-            // M21·E7：配色双路径之运行期路（工厂臂负责静态路）。色串解析失败保持原值。
+            // 配色双路径之运行期路（工厂臂负责静态路）。色串解析失败保持原值。
             "current-line-color" => {
                 if let Ok(c) = Color::parse(value.trim()) {
                     self.current_line_color = c;
@@ -1878,7 +1878,7 @@ mod tests {
         assert_eq!(CodeLang::from_path("C:\\proj\\layout.UI"), CodeLang::Ui);
         assert_eq!(CodeLang::from_path("Cargo.toml"), CodeLang::Toml);
         assert_eq!(CodeLang::from_path("README"), CodeLang::Plain);
-        // M21·E9：新增 json/c/cpp 语言由扩展名推断
+        // 新增 json/c/cpp 语言由扩展名推断
         assert_eq!(CodeLang::from_path("data.json"), CodeLang::Json);
         assert_eq!(CodeLang::from_path("main.cpp"), CodeLang::CCpp);
         assert_eq!(CodeLang::from_path("util.h"), CodeLang::CCpp);
@@ -1889,7 +1889,7 @@ mod tests {
         assert_eq!(CodeLang::from_path("x.cpp").key(), "cpp");
     }
 
-    // ==================== M21·E9 多语言 tokenize ====================
+    // ====================  多语言 tokenize ====================
 
     #[test]
     fn json_tokenize_keys_values_literals() {
@@ -1911,7 +1911,7 @@ mod tests {
         assert_eq!(find("main"), Some(TokenKind::Func));
         assert_eq!(find("return"), Some(TokenKind::Keyword));
         assert_eq!(find("0"), Some(TokenKind::Number));
-        // 行注释（//）识别
+        // 行注释（/）识别
         let cs = tokenize("// note", CodeLang::CCpp);
         assert!(cs.iter().any(|(_, k)| *k == TokenKind::Comment));
     }
@@ -1925,7 +1925,7 @@ mod tests {
         assert_eq!(CodeLang::from_str("unknown"), CodeLang::Plain);
     }
 
-    // ==================== M21·E9 smart Home / 折叠 / 换行 纯函数 ====================
+    // ====================  smart Home / 折叠 / 换行 纯函数 ====================
 
     #[test]
     fn first_non_blank_col_counts_indent() {
@@ -2004,7 +2004,7 @@ mod tests {
         assert_eq!(wrap_row_count(99, 0), 1);
     }
 
-    // ==================== M21·E7 配色 set_attr 运行期路 ====================
+    // ====================  配色 set_attr 运行期路 ====================
 
     #[test]
     fn set_attr_parses_colors() {
@@ -2070,7 +2070,7 @@ mod tests {
         assert_eq!(code.scroll_y, 0.0);
     }
 
-    /// M21·E5 门禁：整树重建后回注滚动偏移按 `max_scroll` 夹取——越上界压回最大、负值压回 0、
+    ///  门禁：整树重建后回注滚动偏移按 `max_scroll` 夹取——越上界压回最大、负值压回 0、
     /// 界内原样落位（供框架滚动快照/回注在 resize/reload 后保住编辑器滚动位置）。
     #[test]
     fn restore_scroll_offset_clamps() {
@@ -2210,7 +2210,7 @@ mod tests {
         assert!(render.draws >= 2);
     }
 
-    // ==================== M15·B4 残余：文字选区与拖拽总线 ====================
+    // ====================  残余：文字选区与拖拽总线 ====================
 
     use crate::component::widget::widget_trait::WidgetRegistry;
     use crate::event::EventType;
@@ -2371,7 +2371,7 @@ mod tests {
         let _ = reg.drag_move_events(4.0, 10.0); // 越过阈值→激活
         let evs = reg.drag_release_events(4.0, 10.0);
         assert!(evs.iter().any(|e| e.event_type == EventType::Drop), "同源应发 Drop");
-        // M15·B4 残余：落地后总线按快照补发 `@input`（与逐键输入同一条绑定链路），且排在 Drop 之后。
+        // 残余：落地后总线按快照补发 `@input`（与逐键输入同一条绑定链路），且排在 Drop 之后。
         let drop_at = evs.iter().position(|e| e.event_type == EventType::Drop).unwrap();
         let input = evs.iter().find(|e| e.event_type == EventType::Input).expect("同源移动应补发 @input");
         assert!(
@@ -2409,7 +2409,7 @@ mod tests {
         let evs = reg.drag_release_events(212.0, 10.0); // 落在 B 行 0 列 1
         let drop = evs.iter().find(|e| e.event_type == EventType::Drop).expect("跨控件应发 Drop");
         assert_eq!(drop.widget_id, 42);
-        // M15·B4 残余：跨控件复制同样补发 `@input`，且挂**目标**控件 id。
+        // 残余：跨控件复制同样补发 `@input`，且挂**目标**控件 id。
         let input = evs.iter().find(|e| e.event_type == EventType::Input).expect("跨控件复制应补发 @input");
         assert_eq!(input.widget_id, 42);
         assert_eq!(input.value.as_ref().and_then(|v| v.as_str()), Some("Xbcd\nY"));
@@ -2420,7 +2420,7 @@ mod tests {
         assert_eq!(at, "abcde", "源不变（复制）");
     }
 
-    // ==================== M21·E1 外部程序化光标定位（查找跳转）====================
+    // ====================  外部程序化光标定位（查找跳转）====================
 
     /// byte_to_pos 纯换算：行/字符列（0 基），越界夹到文内、多行逐字节。
     #[test]

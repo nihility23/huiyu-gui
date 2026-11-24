@@ -8,7 +8,7 @@ HLayout {
     space: 8px
     padding-left: 6px
     v-align: center
-    // 行模板内的 `Image`（M92·H52，advice §48 建议 1）：此前 Tree 的行模板只认 Label / Button，
+    // 行模板内的 `Image`：此前 Tree 的行模板只认 Label / Button，
     // `Image` 落到分派表之外**静默不画**，业务只能把「类型 / 状态」这类列退化成文字。
     // 现在 src 支持 `{{badge}}` 逐行插值（每个节点可以是不同切图），按 Contain 等比缩放后在
     // 56×20 的槽内居中；该字段为空的行一笔不画（不留占位矩形）。

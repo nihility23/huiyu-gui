@@ -74,7 +74,7 @@ pub struct Gradient{
 }
 
 impl Gradient {
-    /// M29·G6：逐色标折算 alpha（语义同 [`Color::mul_alpha`]），位置/方向/曲线保持不变。
+    /// 逐色标折算 alpha（语义同 [`Color::mul_alpha`]），位置/方向/曲线保持不变。
     /// `factor == 255` 时恒等。
     pub fn mul_alpha(&self, factor: u8) -> Gradient {
         if factor == 255 {

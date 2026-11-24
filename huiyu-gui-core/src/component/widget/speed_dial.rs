@@ -782,6 +782,54 @@ impl Widget for SpeedDial {
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
         Some(self)
     }
+
+    // ===== 浮层宿主统一钩子 =====
+    //
+    // 原 `get_all_speed_dial_states` / `restore_speed_dial_states` 手写快照对已并入本钩子：
+    // 此前只覆盖具名实例（显隐门面按 name 寻址），无名实例静默漏掉；统一走 widget id 后全覆盖。
+
+    fn overlay_host_state(&self) -> Option<crate::component::widget::widget_trait::OverlayHostState> {
+        Some(crate::component::widget::widget_trait::OverlayHostState {
+            kind: "SpeedDial",
+            is_visible: self.is_visible,
+            x: self.x,
+            y: self.y,
+        })
+    }
+
+    fn apply_overlay_host_state(&mut self, state: &crate::component::widget::widget_trait::OverlayHostState) {
+        self.x = state.x;
+        self.y = state.y;
+        self.is_visible = state.is_visible;
+    }
+
+    fn show_host_create_overlay(&mut self, id: u64, _win_w: f32, _win_h: f32) -> Option<OverlayEntry> {
+        self.show();
+        Some(self.create_overlay_entry(id))
+    }
+
+    fn hide_host(&mut self) -> bool {
+        self.hide();
+        true
+    }
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // `visible` 已声明 `{{}}` 绑定的不认领（同款判据，详见 dialog.rs 同名覆写）
+        if bound_attrs.iter().any(|a| a == "visible") {
+            return None;
+        }
+        self.overlay_host_state()
+            .map(|s| Box::new(s) as crate::component::widget::widget_trait::RuntimeState)
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        if let Some(h) = state.downcast_ref::<crate::component::widget::widget_trait::OverlayHostState>() {
+            self.apply_overlay_host_state(h);
+        }
+    }
 }
 
 #[cfg(test)]

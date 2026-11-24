@@ -1,15 +1,15 @@
-//! 停摆 / abort 的应用层钩子（M82 · A6 + A7）。
+//! 停摆 / abort 的应用层钩子。
 //!
 //! ## 解决什么
 //!
-//! M71/M72/M79 把停摆做成了**可诊断**（`callback.stall` / `callback.deadlock` + 工件），但出口只有
+//! 停摆检测此前已做成**可诊断**（`callback.stall` / `callback.deadlock` + 工件），但出口只有
 //! 日志与 `%TEMP%` 文件：应用层既不能在判死时弹「操作超时」、上报监控，也没机会在 `abort()` 前
 //! 把现场传出去（`HYGUI_CB_WATCHDOG_ABORT` 只能当「外部守护收尸」用）。本模块补两个出口：
 //!
-//! - [`set_stall_hook`]：判死（以及后续 M83 的定点取消、abort）时回调一次，带结构化现场；
+//! - [`set_stall_hook`]：判死（以及后续的定点取消、abort）时回调一次，带结构化现场；
 //! - [`set_pre_abort_hook`]：`std::process::abort()` 之前的**最后一次**同步机会，带硬预算。
 //!
-//! ## 默认零成本（H3）
+//! ## 默认零成本
 //!
 //! 未注册时两个静态槽都是 `None`，代价只有一次 `RwLock::read` / `Mutex::lock` —— 而且**只发生在
 //! 判死/abort 路径上**，泵的常态路径（每轮消息）一次都不碰。未注册不改变任何既有日志与工件。
@@ -24,10 +24,10 @@
 //! - 两个钩子里的 panic 都被 `catch_unwind` 拦下：钩子写坏了，报警与 abort 仍要照常发生
 //!   （判据 ②「钩子内 panic 不影响 abort 与后续报警」）。
 //!
-//! ## 与 M79 取消的关系
+//! ## 与  取消的关系
 //!
 //! 判死时看门狗仍先尽力置位各视图的取消令牌（`HYGUI_CB_CANCEL_ON_STALL`），再发本模块的事件；
-//! [`StallEvent::cancelled_views`] 就是那一步的读数。取消本身是协作式的（M81 的 `CancelHandle`
+//! [`StallEvent::cancelled_views`] 就是那一步的读数。取消本身是协作式的（ `CancelHandle`
 //! 已交给业务），本模块只负责把「发生了什么」交给应用层。
 
 use std::sync::{Arc, Mutex, RwLock};
@@ -40,9 +40,9 @@ use crate::ui::widget_factory::ViewId;
 /// 一次判死的类别。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StallKind {
-    /// 泵/UI 线程心跳静止达阈值（M79 之后默认同时尽力取消在途回调）。
+    /// 泵/UI 线程心跳静止达阈值（之后默认同时尽力取消在途回调）。
     Deadlock,
-    /// 定点取消的回执（M83 落地后才产生；当前看门狗的全量取消读数在
+    /// 定点取消的回执（落地后才产生；当前看门狗的全量取消读数在
     /// [`StallEvent::cancelled_views`] 里）。
     Cancelled,
     /// `HYGUI_CB_WATCHDOG_ABORT` 命中，进程即将 `abort()`。
@@ -297,7 +297,7 @@ mod tests {
         let _guard = TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         clear_stall_hook();
 
-        // H3：未注册时 emit 必须安静返回（不 panic、不分配任何回调）。
+        // 未注册时 emit 必须安静返回（不 panic、不分配任何回调）。
         emit(&event(StallKind::Deadlock));
 
         let hits = Arc::new(AtomicUsize::new(0));

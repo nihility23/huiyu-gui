@@ -1,6 +1,6 @@
 # 命令行参数与单实例 App Args & Single Instance
 
-本页覆盖 M36·N4 两项桌面能力：命令行 argv 预解析、单实例（同 `app_id` 只跑一个进程）。
+本页覆盖两项桌面能力：命令行 argv 预解析、单实例（同 `app_id` 只跑一个进程）。
 二者都在 `app_main!` 生成的 `desktop_main()` 里、`Application::new()` **之前**接线（见 [application.md · §9](application.md)）。
 
 - argv：[`huiyu-gui-core/src/app/argv.rs`](../../huiyu-gui-core/src/app/argv.rs) —— 纯 std、可无头单测。

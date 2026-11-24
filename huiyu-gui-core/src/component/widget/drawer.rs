@@ -58,7 +58,7 @@ pub struct Drawer {
 
     /// 自定义内容子组件（在 Overlay 内渲染、事件下钻转发）
     pub content_children: Vec<DialogChild>,
-    /// M95·H61（advice §54）：内容子树的继承底色映射（`component.id → BgSource`）。
+    /// 内容子树的继承底色映射（`component.id → BgSource`）。
     ///
     /// Drawer 的子件同样不走主递归，故继承底色必须在本层重建时算好；口径与
     /// [`super::dialog::Dialog::content_bg_map`] 逐字一致（共用 `overlay_content_bg_map`）。
@@ -322,7 +322,7 @@ impl Drawer {
         // 是否绘制右上角 ✕ 关闭按钮
         let closable = self.closable;
         // 自定义内容子组件：克隆其 WidgetPtr（Arc 廉价克隆），在 Overlay 内按绝对坐标自绘。
-        // M29·G6：连 id 一起捕获——内层子件各自的 `opacity` 要独立生效，而 Overlay 渲染闭包
+        // 连 id 一起捕获——内层子件各自的 `opacity` 要独立生效，而 Overlay 渲染闭包
         // 拿不到主注册表，只能靠全局唯一真源按 id 取值（见 `render_child_in_alpha`）。
         let children: Vec<(u64, WidgetPtr)> = self.content_children.iter()
             .map(|dc| (dc.id, dc.widget.clone()))
@@ -436,16 +436,16 @@ impl Drawer {
     /// Drawer 是浮层组件，其子节点不参与主布局引擎，故内容布局在此手动完成：
     /// - 单子为容器（VLayout/HLayout/Box）→ 直接作为内容模板铺满内容区；
     /// - 多子 → 隐式竖排（VLayout）。逐层递归算坐标，调 `create_widget` 生成子件实例，
-    ///   记录相对面板原点的 `base_x/base_y` + `@click` 处理器名 + tag。构建后立即定位。
+    /// 记录相对面板原点的 `base_x/base_y` + `@click` 处理器名 + tag。构建后立即定位。
     ///
     /// 参数由「子件切片」改为**宿主节点**：隐式竖排本身就是一个流式容器，它的
-    /// `gravity`/`justify-content` 声明只写在宿主身上（M29·G1b），口径同
+    /// `gravity`/`justify-content` 声明只写在宿主身上，口径同
     /// [`super::dialog::Dialog::build_content_children`]。
     pub fn build_content_children(&mut self, host: &Component, cx: f32, cy: f32, cw: f32, ch: f32) {
         let children = &host.children;
         self.content_rect = (cx, cy, cw, ch);
         self.content_children.clear();
-        // M95·H61（advice §54）：同 Dialog —— 子件不走主递归，重建时必须重算一次继承底色。
+        // 同 Dialog —— 子件不走主递归，重建时必须重算一次继承底色。
         // 放在 `is_empty` 早退之前，重建后旧 id 随之失效。
         self.content_bg_map =
             crate::component::widget::widget_trait::overlay_content_bg_map(host);
@@ -480,7 +480,7 @@ impl Drawer {
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.emit_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else if layout_util::is_stack_family(tag) {
-            // M90 缺口 D（同族扩散面）：叠放族此前在本白名单里没有分支 ⇒ 掉到叶子分支，
+            // 同族扩散面：叠放族此前在本白名单里没有分支 ⇒ 掉到叶子分支，
             // 只建出容器自身（背景/边框照画）、页子件一个都不建。容器自身必须继续建出来（否则倒退），
             // 再按主引擎 `locate::calculate_box_layout` 的同一套叠放几何递归子件；未写高度的子件铺满内容盒。
             self.create_and_push(c, x, y, w, h);
@@ -500,7 +500,7 @@ impl Drawer {
 
     /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
     ///
-    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`（M29·G1b），
+    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`，
     /// 取值与算式走主引擎同一出口，缺省档（未声明 ⇒ `(0, 0)`、贴左）逐字等于改造前行为。
     fn emit_vertical(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
         // hidden 子件不占位、也不占 gap：先过滤再统计，否则 gap 总数会偏大。
@@ -551,7 +551,7 @@ impl Drawer {
     /// 子件尺寸经 `layout_util::size_or`：显式像素 > `wrap_content` 内容测量 > 兜底，
     /// 与主布局引擎同源；把 `wrap_content` 当成「没写宽度」落到 80/40 会压文字类子件。
     ///
-    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`（M29·G1b），
+    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`，
     /// 口径与 [`Self::emit_vertical`] 对称；未声明时 `(0, 0)` + 贴行顶，逐像素不变。
     fn emit_horizontal(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
         // hidden 子件不占位、也不占 gap。
@@ -606,7 +606,7 @@ impl Drawer {
             children: Vec::new(),
         };
         if let Some(widget) = create_widget(c, &layout, 1.0) {
-            // M95·H61（advice §54）：建件后按 id 查表注入继承底色，与主递归 / ScrollView / Tab 同构。
+            // 建件后按 id 查表注入继承底色，与主递归 / ScrollView / Tab 同构。
             crate::component::widget::widget_trait::apply_inherited_bg(&widget, c, &self.content_bg_map);
             let click_handler = match c.attributes.get("@click") {
                 Some(AttrValue::String(s)) => Some(s.clone()),
@@ -829,7 +829,7 @@ impl Drawer {
         false
     }
 
-    /// 当前持有文本焦点的内容子件（M34·H2）。
+    /// 当前持有文本焦点的内容子件。
     ///
     /// 焦点态现在存于**子件自身**（registry 把子件临时主表化后走通用链置位），
     /// 旧的 `focused_child` 只在「作用域未生效 → 回退逐类型 downcast 分发」时才写，故优先尊重它、
@@ -920,7 +920,7 @@ impl Drawer {
 }
 
 impl Widget for Drawer {
-    /// M41·R1：交出内容区全部子件，供运行期态快照/回注递归下钻（与 Dialog 同口径）。
+    /// 交出内容区全部子件，供运行期态快照/回注递归下钻（与 Dialog 同口径）。
     fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
         self.inner_widget_entries()
     }
@@ -944,7 +944,7 @@ impl Widget for Drawer {
         named
     }
 
-    /// M33·K2 交出内容区命中可聚焦白名单的子件 id（供模态焦点域 `scope_ids`）：口径与 Dialog 一致，
+    ///  交出内容区命中可聚焦白名单的子件 id（供模态焦点域 `scope_ids`）：口径与 Dialog 一致，
     /// 按内容子件树序、命中 [`focus_util::is_focusable_tag`] 者入列、子件套容器时下钻（内部件不进主注册表）。
     fn focusable_inner_ids(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = Vec::new();
@@ -958,7 +958,7 @@ impl Widget for Drawer {
         }
         ids
     }
-    /// M34·H2 交出内容子件（供 registry 在一次事件派发内将其**临时主表化**）：
+    ///  交出内容子件（供 registry 在一次事件派发内将其**临时主表化**）：
     /// 宿主不感知子件类型，registry 拿到子件后走那条已给 35+ 组件条了分支的通用链，
     /// 因而抽屉里不再需要逐类型 downcast 转发（也自动能用上子件自己的下拉/日期浮层）。
     fn host_content_children(&self) -> Vec<(u64, WidgetPtr)> {
@@ -1003,7 +1003,7 @@ impl Widget for Drawer {
         (self.width, self.height)
     }
 
-    /// M15·C0：按 id 取内容子组件，供拖拽总线寻址 Drawer 内声明了 `draggable`/`drop-target`
+    /// 按 id 取内容子组件，供拖拽总线寻址 Drawer 内声明了 `draggable`/`drop-target`
     /// 的组件（子件由本宿主创建并持有、不进主注册表）。子件直接落在窗口坐标，折算量 `(0,0)`。
     fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
         if let Some(dc) = self.content_children.iter().find(|dc| dc.id == id) {
@@ -1029,6 +1029,52 @@ impl Widget for Drawer {
 
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
         None // Drawer uses custom click handling
+    }
+
+    // ===== 浮层宿主统一钩子 =====
+    //
+    // Drawer 位置由锚点方向推算（top/left/right/bottom + 尺寸），没有拖拽语义，
+    // 快照只认领显隐（x/y 填 0，restore 不回写坐标）。
+
+    fn overlay_host_state(&self) -> Option<crate::component::widget::widget_trait::OverlayHostState> {
+        Some(crate::component::widget::widget_trait::OverlayHostState {
+            kind: "Drawer",
+            is_visible: self.is_visible,
+            x: 0.0,
+            y: 0.0,
+        })
+    }
+
+    fn apply_overlay_host_state(&mut self, state: &crate::component::widget::widget_trait::OverlayHostState) {
+        self.is_visible = state.is_visible;
+    }
+
+    fn show_host_create_overlay(&mut self, id: u64, win_w: f32, win_h: f32) -> Option<OverlayEntry> {
+        self.show();
+        Some(self.create_overlay_entry(id, win_w, win_h))
+    }
+
+    fn hide_host(&mut self) -> bool {
+        self.hide();
+        true
+    }
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // `visible` 已声明 `{{}}` 绑定的不认领（同款判据，详见 dialog.rs 同名覆写）
+        if bound_attrs.iter().any(|a| a == "visible") {
+            return None;
+        }
+        self.overlay_host_state()
+            .map(|s| Box::new(s) as crate::component::widget::widget_trait::RuntimeState)
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        if let Some(h) = state.downcast_ref::<crate::component::widget::widget_trait::OverlayHostState>() {
+            self.apply_overlay_host_state(h);
+        }
     }
 }
 
@@ -1218,7 +1264,7 @@ mod tests {
         assert_eq!((x, y, sw, sh), (10.0, 82.0, 286.0, 254.0), "weight 子件应吃满余高");
     }
 
-    /// M29·G1b 金标·Drawer：多子**隐式竖排**的容器级 `gravity` 只能落在宿主节点上。
+    ///  金标·Drawer：多子**隐式竖排**的容器级 `gravity` 只能落在宿主节点上。
     /// `build_content_children` 曾只收子件切片，这类声明无处可取，等于「写了不响」；
     /// 取值与算式走主引擎同一出口，简写在 `locate.rs::gravity_pair` 只此一处。
     #[test]
@@ -1255,7 +1301,7 @@ mod tests {
         assert_eq!(w.lock().unwrap().get_position().0, 0.0);
     }
 
-    /// M29·G1b 金标·Drawer（主轴档）：隐式竖排的主轴是**垂直**方向，`justify-content` 的算式
+    ///  金标·Drawer（主轴档）：隐式竖排的主轴是**垂直**方向，`justify-content` 的算式
     /// 与主引擎 G1 完全同源（余量 = 内容框高 − 固定高 − gap 合计，第 k 件位移 = `lead + gap×k`）。
     /// 这里钉三档：`center` 前置一半余量、`space-between` 把余量铺进缝里、
     /// 存在 `weight` 子件时**整体不分布**——余量已被权重吃满，再分布就是双重分配。
@@ -1308,8 +1354,8 @@ mod tests {
         assert_eq!(y(&weighted, 741), 44.0, "有 weight 子件 ⇒ justify 整体退化为 start");
     }
 
-    /// M95·H61（advice §54 建议 3/4）：Drawer 与 Dialog 同构地必须真的注入继承底色。
-    /// 同一缺口在两个宿主里各存一份断言，否则只修有截图的那一个会复发（建议 4 点名的就是这个）。
+    /// Drawer 与 Dialog 同构地必须真的注入继承底色。
+    /// 同一缺口在两个宿主里各存一份断言，否则只修有截图的那一个会复发（点名的就是这个）。
     #[test]
     fn content_label_receives_the_inherited_bg() {
         use crate::component::widget::label::{BgSource, Label};

@@ -17,7 +17,7 @@
 #   ⑥ 分片 chunked   —— 同步重活出路(web 亦可)：200 件 × 每件 1ms、每片 4 件、片间让出，
 #                     总时长不变甚至更长，但让出点之间画面能插进来。
 #
-# —— 以下为 M23·G8-B 两段式（`background_task::Task`）的验收按钮 ——
+# —— 以下为 -B 两段式（`background_task::Task`）的验收按钮 ——
 #   ⑦ cb_task       —— UI 段发起 → 后台段算 → done 段写回。与 ⑤ 的关键差别：⑤ 的回调体在
 #                     await run_blocking（本视图被同视图 FIFO 占住 200ms），⑦ 的 UI 段立即返回，
 #                     心跳/其它点击照常。收尾档 Auto：来源是点击（低频）⇒ 回灌一次行数据。
@@ -32,7 +32,7 @@
 #                     只应看到「view=… 注销，清理 N 条」+「结果无人认领，已丢弃」两条 warn；
 #                     出现 Unhandled callback 或对已注销视图 dispatch = 挂钩失效，必须修。
 #
-# —— 以下为 M71·H31（advice §34）在途兜底的验收按钮 ——
+# —— 以下为 在途兜底的验收按钮 ——
 #   ⑫ cb_panic      —— 回调体先让出 120ms（让帧心跳排进本视图队列）再 panic：验
 #                     `InflightGuard::drop` 在**真端**是否既收回在途标记、又补起一个排水任务把
 #                     队列里的心跳跑完（无头门禁只能走到「无 TaskOps 槽位 ⇒ 反认领」那半边）。
@@ -68,7 +68,7 @@
 #
 # ⚠ ⑦~⑪ 的 done 处理器（cb_task_done / cb_task_flood_done）**不在本 DSL 里挂载**：回投走
 #   `background_task::dispatch`，它按发起时记下的 handler 名直接构造回调，不查事件路由表。
-#   M23·G8-C 已交付宏生成 handler 名常量（`Self::HANDLER_CB_TASK_DONE` 等），
+# -C 已交付宏生成 handler 名常量（`Self::HANDLER_CB_TASK_DONE` 等），
 #   Rust 侧的 `Task::done()` 调用已改用编译期常量（拼写错误即刻编译失败），但 `@taskdone`
 #   本身仍不进 DSL（见 EventType::TaskDone 的说明：框架自己发起的事件暴露进 DSL 无实际收益）。
 #
@@ -154,13 +154,13 @@ VLayout {
                 v-align: center
                 Button { text: "⑤ 忙等改后台 run_blocking" width: 236px height: 34px font-size: 13px color: #ffffff background-color: #909399 border-width: 0 border-radius: 6px :hover { background-color: #a6a9ad } @click: "cb_blocking" }
                 Button { text: "⑥ 分片 chunked 200 件" width: 216px height: 34px font-size: 13px color: #ffffff background-color: #626a70 border-width: 0 border-radius: 6px :hover { background-color: #73767a } @click: "cb_chunked" }
-                # ⑬ M72·G2：与 ② 同一份活儿，但只给时间预算、片长由实测反推（cb-hang 下同为 3s）
+                # ⑬ ：与 ② 同一份活儿，但只给时间预算、片长由实测反推（cb-hang 下同为 3s）
                 Button { text: "⑬ 忙等改自适应分片" width: 208px height: 34px font-size: 13px color: #ffffff background-color: #1f9d8b border-width: 0 border-radius: 6px :hover { background-color: #35b8a4 } @click: "cb_burn_adaptive" }
-                # ⑭ M79·G6：与 ⑬ 同行（同行不改行高 ⇒ 不打乱下方取证脚本的静态坐标）。
+                # ⑭ ：与 ⑬ 同行（同行不改行高 ⇒ 不打乱下方取证脚本的静态坐标）。
                 Button { text: "⑭ 永不返回的 await（验在途取消）" width: 240px height: 34px font-size: 13px color: #ffffff background-color: #4b2f8f border-width: 0 border-radius: 6px :hover { background-color: #63439f } @click: "cb_never" }
             }
 
-            # —— ⑮ M84·L5：主线程渲染停摆取证（回调侧全程空闲；仅 debug 构建有动作）——
+            # —— ⑮ ：主线程渲染停摆取证（回调侧全程空闲；仅 debug 构建有动作）——
             # ⚠ 它占的是**新增行**，本行以下各控件整体下移 54px：按 DSL 静态算坐标取证时需重算。
             # （现有 `scripts/` 里没有按坐标点本页的腿；`cb-hang` 取证脚本是临时不入库的。）
             HLayout {
@@ -169,9 +169,9 @@ VLayout {
                 space: 12px
                 v-align: center
                 Button { text: "⑮ 主线程渲染忙等（验渲染停摆）" width: 268px height: 34px font-size: 13px color: #ffffff background-color: #0b6f8f border-width: 0 border-radius: 6px :hover { background-color: #1187ab } @click: "cb_render_hang" }
-                # ⑯ M85·N1：取消在途后台任务（done 段拿到 Cancelled，而不是 Done）
+                # ⑯ ：取消在途后台任务（done 段拿到 Cancelled，而不是 Done）
                 Button { text: "⑯ 取消在途后台任务" width: 200px height: 34px font-size: 13px color: #ffffff background-color: #6b4b1f border-width: 0 border-radius: 6px :hover { background-color: #8a6329 } @click: "cb_task_cancel" }
-                # ⑰ M81·G6：回调内挂**自己的**超时预算（不必等看门狗阈值），到点丢弃本轮并写审计行。
+                # ⑰ ：回调内挂**自己的**超时预算（不必等看门狗阈值），到点丢弃本轮并写审计行。
                 # 与 ⑮⑯ 同行而不新增行 ⇒ 下方控件坐标不变（本文件的取证口径按静态坐标算）。
                 Button { text: "⑰ 取消预算 + 审计回滚" width: 216px height: 34px font-size: 13px color: #ffffff background-color: #4b5f2f border-width: 0 border-radius: 6px :hover { background-color: #5f7840 } @click: "cb_cancel_scope" }
             }

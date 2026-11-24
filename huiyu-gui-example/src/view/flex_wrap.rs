@@ -1,4 +1,4 @@
-//! `flex-wrap` 换行演示页（M29·G2，五处同步的 ⑤）
+//! `flex-wrap` 换行演示页（五处同步的 ⑤）
 //!
 //! 补齐 [`container.md`] 里 **G2 换行**此前只存在于无头金标、页面上看不见的语义：
 //! - `flex-wrap: true` 让 `HLayout` / `VLayout` 主轴放不下时**另起一行**（`VLayout` 里是「另起一列」）；

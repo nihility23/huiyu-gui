@@ -1,12 +1,12 @@
-# M91 真机腿夹具页（advice §45 / §47 / §50 四条改动的实机取证）
+# M91 真机腿夹具页（四条改动的实机取证）
 #
-# 立项缘由：M91·H46/H47/H48/H49/H50 五条交付当时**只有无头判据**（金标单测），
+# 立项缘由： 五条交付当时**只有无头判据**（金标单测），
 # 外部台账 `ecg-mis/advice.md` 三节的「本节维持开放」都写着「真机复拍未跑」。
 # 本页把那五条各自的实机判据一次凑齐，模型见 `src/view/m91_flow_probe.rs`。
 #
 # 与 `cb_gate_replay.ui` 同理：**根必须是 `Window`**（platform-desktop 的 load_ui 硬断言），
 # 而验收判据要求固定几何，所以整窗定尺寸 1080×720，取证脚本用
-# `--hy-start-view=ui/ac/m91_flow_probe`（框架保留位 `--hy-start-view`，M72·G5）首帧直落本页，
+# `--hy-start-view=ui/ac/m91_flow_probe`（框架保留位 `--hy-start-view`）首帧直落本页，
 # 不经过启动中心 ⇒ 不动任何既有人工验收页的结构、不影响其它脚本的写死坐标。
 #
 # 四段判据（期望值都写死在本页声明里，读数直取控件自身的 x/y/w/h，页面侧不另算一份）：
@@ -17,9 +17,9 @@
 #   ③ H49 圆角切图 `assets/image/m91_pill.png`（224×80，四角 alpha=0）铺在纯白父底上
 #      左：不写 `background-color` ⇒ 四角采样应得父白 (255,255,255)，不得再出现 (45,45,50)；
 #      右：显式声明 `background-color: #f56c6c` ⇒ 四角采样应得 (245,108,108)（业务意图优先，不变）。
-#   ④ H48 绑定文本 + `width: wrap_content` ⇒ 实宽仍是常量兜底 100px，且日志出一条 `M91·H48:` 去重告警。
+# ④ H48 绑定文本 + `width: wrap_content` ⇒ 实宽仍是常量兜底 100px，且日志出一条 `:` 去重告警。
 #   ⑤ H50 「导航未登记视图」按钮 → `navigate_to_view("ui/ac/m91_ghost_absent")`
-#      ⇒ 日志出一条 `M91·H50:` 点名，界面不变（连点两次只出一条，验进程级去重）。
+# ⇒ 日志出一条 `:` 点名，界面不变（连点两次只出一条，验进程级去重）。
 #
 # 取证脚本：`scripts/verify_m91_flow.ps1`（日志读数 + 像素探针 + 截图三路对齐）。
 
@@ -36,7 +36,7 @@ Window {
         space: 8px
         padding: 16px
 
-        # ===== ① 主轴宽 weight 比例语义（M91·H46）=====
+        # ===== ① 主轴宽 weight 比例语义=====
         Label { text: "① 横排三栏 width: 0 + weight: 25 / 50 / 25（行宽 1000px ⇒ 期望 250 / 500 / 250）" font-size: 13px font-weight: bold color: #1f2329 width: 1000px height: 22px }
         HLayout {
             id: fw_row_w
@@ -51,7 +51,7 @@ Window {
             Label { id: fw_col_c text: "" width: 0 height: match_parent weight: 25 background-color: #ffe9c9 }
         }
 
-        # ===== ② 百分比单次求解（M91·H47）=====
+        # ===== ② 百分比单次求解=====
         Label { text: "② 横排三栏 width: 25% / 50% / 25%（同一行宽 ⇒ 改造前会被二次折百分成 62.5 / 250 / 62.5）" font-size: 13px font-weight: bold color: #1f2329 width: 1000px height: 22px }
         HLayout {
             id: fw_row_p
@@ -65,7 +65,7 @@ Window {
             Label { id: fw_pct_c text: "" width: 25% height: match_parent background-color: #ffe9c9 }
         }
 
-        # ===== ③ 圆角切图的缺省铺底（M91·H49）=====
+        # ===== ③ 圆角切图的缺省铺底=====
         Label { text: "③ 圆角切图（四角 alpha=0）：左 = 不写 background-color，右 = 显式声明 #f56c6c" font-size: 13px font-weight: bold color: #1f2329 width: 1000px height: 22px }
         HLayout {
             id: fw_row_img
@@ -80,11 +80,11 @@ Window {
             Label { text: "左枚四角应透父白 (255,255,255)：改造前此处是一层 rgb(45,45,50) 直角灰影；右枚四角应显声明的 (245,108,108)。" font-size: 12px color: #909399 width: 620px height: 44px multiline: true }
         }
 
-        # ===== ④ 绑定文本 + wrap_content 的常量兜底（M91·H48 短期档）=====
-        Label { text: "④ 绑定文本 + width: wrap_content（实宽仍是常量兜底 100px，日志出一条 M91·H48 去重告警）" font-size: 13px font-weight: bold color: #1f2329 width: 1000px height: 22px }
+        # ===== ④ 绑定文本 + wrap_content 的常量兜底（短期档）=====
+        Label { text: "④ 绑定文本 + width: wrap_content（实宽仍是常量兜底 100px，日志出一条去重告警）" font-size: 13px font-weight: bold color: #1f2329 width: 1000px height: 22px }
         Label { id: fw_bound text: {{bound_text}} width: wrap_content height: 20px font-size: 12px color: #1f2329 background-color: #fde2e2 }
 
-        # ===== ⑤ 未登记视图的点名告警（M91·H50）+ 复读取数 =====
+        # ===== ⑤ 未登记视图的点名告警+ 复读取数 =====
         HLayout {
             width: 1000px
             height: 40px

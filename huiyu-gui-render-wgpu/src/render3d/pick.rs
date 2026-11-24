@@ -1,4 +1,4 @@
-//! M8·D3：3D 拾取（ray casting）——纯 CPU 数学，无需 GPU/回读即可单测钉死。
+//! 3D 拾取（ray casting）——纯 CPU 数学，无需 GPU/回读即可单测钉死。
 //!
 //! 给定屏幕像素点与相机，生成世界空间射线（`view_proj` 逆矩阵 unproject），
 //! 对每个实体的 CPU 侧三角几何做 Möller–Trumbore 求交，返回最近命中实体下标。

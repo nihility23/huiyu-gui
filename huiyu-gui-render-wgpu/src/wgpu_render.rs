@@ -1,14 +1,14 @@
 //! [`WgpuRender`] —— wgpu GPU 光栅化后端（与 tiny-skia 完全隔离）。
 //!
-//! M2/M3/M4：`WgpuRender` 持共享 [`GpuContext`]（device/queue/格式），在其上建**离屏 MSAA 纹理**
+//! `WgpuRender` 持共享 [`GpuContext`]（device/queue/格式），在其上建**离屏 MSAA 纹理**
 //! （`SAMPLE_COUNT=4`）+ resolve 纹理。图元经 lyon 三角剖分后累积进顶点/索引/uniform 缓冲，
 //! [`Render::flush_shapes`] 时在一个 render pass 内（`LoadOp::Clear` 铺主题底色）用单条 WGSL
 //! 管线批量绘制**纯色 / 线性渐变**填充与**实线描边**的矢量图元（矩形/圆角矩形/圆/椭圆/椭圆内接/
-//! 三角/多边形/折线/线/弧/扇形）；图像（M4）走**另一条纹理采样管线**（`Shape::Image`/`draw_image`），
+//! 三角/多边形/折线/线/弧/扇形）；图像走**另一条纹理采样管线**（`Shape::Image`/`draw_image`），
 //! 与图元同处一条按提交顺序混排的延迟流以保 z-order。裁剪走 GPU `set_scissor_rect`（裁剪栈求交）。
-//! M5 文字走 CPU shaping→swash 灰度光栅→R8 atlas→纹理采样四边形。
+//!  文字走 CPU shaping→swash 灰度光栅→R8 atlas→纹理采样四边形。
 //!
-//! **GPU 直出 + 持久 framebuffer（M6）**：图元先渲进瞬态 msaa→resolve，再由合成管线（Nearest
+//! **GPU 直出 + 持久 framebuffer**：图元先渲进瞬态 msaa→resolve，再由合成管线（Nearest
 //! 1:1 src-over）绘进**单采样持久 framebuffer**（真源画布）。`save/restore_background`、
 //! `blit_scroll`/`resize_preserving`/`clear_rect` 等 CPU 帧缓冲语义均退化为对 framebuffer 的
 //! `copy_texture_to_texture`；脏区由各 emit/queue_image/draw_text 的 scissor 登记，`take_present_damage`
@@ -20,11 +20,11 @@
 //! - 填充规则按图元 `even_odd` 选 EvenOdd / NonZero（缺省环绕，对齐 tiny-skia）；描边一律实线
 //!   （lyon 1.0 与 tiny-skia 均忽略 `line_style` 虚线）。
 //!
-//! M7：增量渲染/脏区提交走 framebuffer 复用 + `take_present_damage`（已接通 core `render_dirty_window`
+//! 增量渲染/脏区提交走 framebuffer 复用 + `take_present_damage`（已接通 core `render_dirty_window`
 //! 增量分支）；`punch_transparent` 以 `Zero/Zero` 混合管线把区域擦为全透明（供 Scene3D `below` 打洞）；
 //! `window_id`/`set_window_id` 建窗时置真实 id（采集/合成同源，多窗口互不串扰）。
 //!
-//! Web(wasm32) 已接入（M8）：`create_gpu_window_parts_wasm` 异步建 device + 由 `<canvas>` 建
+//! Web(wasm32) 已接入：`create_gpu_window_parts_wasm` 异步建 device + 由 `<canvas>` 建
 //! WebGPU Surface，走同一 `GpuPresent` 直出；web 默认已由 tiny-skia 切至本后端（与桌面默认
 //! 仍 tiny-skia 相反）。本后端与 tiny-skia 互斥：开 `wgpu` 时依赖图内无 CPU 光栅。
 
@@ -48,7 +48,7 @@ use lyon::tessellation::{
     StrokeTessellator, StrokeVertex, VertexBuffers,
 };
 
-// M5 文字：cosmic-text 负责 CPU shaping + SwashCache 字形灰度光栅（经其 re-export 拿
+// 文字：cosmic-text 负责 CPU shaping + SwashCache 字形灰度光栅（经其 re-export 拿
 // SwashImage/CacheKey/SubpixelBin/SwashContent，无需直接依赖 swash）；load_msyh_font 内嵌中文字体。
 use cosmic_text::{
     Attrs, Buffer, CacheKey, CacheKeyFlags, Family, FontSystem, Metrics, Shaping, Style, SubpixelBin,
@@ -101,7 +101,7 @@ struct ImageEntry {
 
 /// 纹理缓存键：源像素 `Arc` 指针 + 尺寸 + 是否已预乘（静态/缓存位图按此跨帧复用）。
 ///
-/// 末位是 M29·G6 的 opacity 系数：上传时它已折算进预乘像素，同一张图在不同透明度下
+/// 末位是  的 opacity 系数：上传时它已折算进预乘像素，同一张图在不同透明度下
 /// 是两张不同的纹理，不入键会互相污染（255 时与改造前同一路径）。
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct ImageKey(usize, u32, u32, bool, u8);
@@ -310,7 +310,7 @@ pub struct WgpuRender {
     resolve_view: wgpu::TextureView,
     bgl: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
-    /// 打洞管线（M7·F2）：Zero/Zero 混合把 framebuffer 指定矩形擦为全透明，供 Scene3D `below`。
+    /// 打洞管线：Zero/Zero 混合把 framebuffer 指定矩形擦为全透明，供 Scene3D `below`。
     punch_pipeline: wgpu::RenderPipeline,
     image_bgl: wgpu::BindGroupLayout,
     image_pipeline: wgpu::RenderPipeline,
@@ -327,7 +327,7 @@ pub struct WgpuRender {
     stream_text_vbo: PersistentBuffer,
     stream_text_ibo: PersistentBuffer,
 
-    // —— M6：持久单采样 framebuffer（真源画布，copy-back/脏区/present 皆作用其上）+ 合成到它的管线 ——
+    // —— ：持久单采样 framebuffer（真源画布，copy-back/脏区/present 皆作用其上）+ 合成到它的管线 ——
     /// 持久画布（真源），`copy_texture_to_texture` 全链路（save/restore/滚动/resize）与
     /// present（copy→swapchain）都以它为准；每帧由 msaa→resolve→合成分支绘入。
     framebuffer_texture: wgpu::Texture,
@@ -345,7 +345,7 @@ pub struct WgpuRender {
     /// 滚动 blit 的中转纹理（同尺寸；同源/目标重叠时的两趟 copy 跳板）。
     scratch_texture: Option<wgpu::Texture>,
 
-    // —— 文字（M5）：atlas 采样管线 + R8 字形图集 + CPU shaping/光栅 ——
+    // —— 文字：atlas 采样管线 + R8 字形图集 + CPU shaping/光栅 ——
     text_pipeline: wgpu::RenderPipeline,
     atlas: Atlas,
     /// cosmic-text 字体系统（CPU shaping + 字面探测）；`Mutex` 保 `Render: Send + Sync`（对齐 tiny-skia）。
@@ -383,7 +383,7 @@ pub struct WgpuRender {
     /// 本帧是否已有一次 render pass 落帧（决定后续 flush 用 Clear 还是 Load）。
     rendered: bool,
 
-    // —— M6：CPU 帧缓冲语义的 GPU 等价（帧复用/脏区记账）——
+    // —— ：CPU 帧缓冲语义的 GPU 等价（帧复用/脏区记账）——
     /// framebuffer 是否仍完整保留上一帧已呈现画面（增量/滚动/Overlay 复用前提）。
     /// `clear()`/`resize()`/`resize_preserving()` 后置 false，present（take_present_damage）后置 true。
     frame_reusable: bool,
@@ -395,7 +395,7 @@ pub struct WgpuRender {
 
     // —— 裁剪栈（累积的逻辑求交结果，整幅时为 None）——
     clip_stack: Vec<(f32, f32, f32, f32)>,
-    /// M29·G6（`opacity`）：透明度栈（实现见 `AlphaStack`，三家共用）。与 [`clip_stack`](Self::clip_stack)
+    /// （`opacity`）：透明度栈（实现见 `AlphaStack`，三家共用）。与 [`clip_stack`](Self::clip_stack)
     /// 一样在 `draw_shape` 入口读取并烘焙进图元，故不受「即时分派 / 延迟提交」差异影响。
     alpha_stack: huiyu_gui_graphics::render::AlphaStack,
 }
@@ -435,10 +435,10 @@ impl WgpuRender {
             }],
         });
         let pipeline = pipeline::build_pipeline(&device, ctx.format, &shader, &bgl);
-        // 打洞管线（M7·F2）：复用同一 SHADER/bgl，仅混合改 Zero/Zero（擦为透明）+ 单采样。
+        // 打洞管线：复用同一 SHADER/bgl，仅混合改 Zero/Zero（擦为透明）+ 单采样。
         let punch_pipeline = pipeline::build_punch_pipeline(&device, ctx.format, &shader, &bgl);
 
-        // —— 图像（M4）：纹理采样管线 + 过滤采样器 ——
+        // —— 图像：纹理采样管线 + 过滤采样器 ——
         let image_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("huiyu-wgpu-image-shader"),
             source: wgpu::ShaderSource::Wgsl(pipeline::IMAGE_SHADER.into()),
@@ -456,7 +456,7 @@ impl WgpuRender {
             ..Default::default()
         });
 
-        // —— M6：合成管线（把 resolve 1:1 src-over 绘进 framebuffer）+ Nearest 拷贝采样器 + 全幅 quad ——
+        // —— ：合成管线（把 resolve 1:1 src-over 绘进 framebuffer）+ Nearest 拷贝采样器 + 全幅 quad ——
         let composite_pipeline =
             pipeline::build_composite_pipeline(&device, ctx.format, &image_shader, &image_bgl);
         let copy_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -493,7 +493,7 @@ impl WgpuRender {
             })
         };
 
-        // —— 文字（M5）：字体系统（内嵌 msyh + 探测斜体字面）+ atlas 采样管线 + R8 字形图集 ——
+        // —— 文字：字体系统（内嵌 msyh + 探测斜体字面）+ atlas 采样管线 + R8 字形图集 ——
         let mut font_system = FontSystem::new();
         if let Ok(font_data) = load_msyh_font() {
             font_system.db_mut().load_font_data(font_data);
@@ -601,7 +601,7 @@ impl WgpuRender {
     }
 
     /// 重建离屏 MSAA + resolve + 持久 framebuffer 到当前 `width×height`（并重建合成 bind group、
-    /// 失效尺寸相关的 backup/scratch 纹理）。framebuffer 是 M6 的真源画布（copy-back/present 均作用其上）。
+    /// 失效尺寸相关的 backup/scratch 纹理）。framebuffer 是  的真源画布（copy-back/present 均作用其上）。
     fn recreate_targets(&mut self) {
         let size = wgpu::Extent3d {
             width: self.width,
@@ -839,7 +839,7 @@ impl WgpuRender {
             slot,
             scissor,
         }));
-        // M6：图元实际写入区 = 裁剪∩包围盒的物理 scissor，登记为脏区（对齐 tiny-skia add_damage_logical）。
+        // 图元实际写入区 = 裁剪∩包围盒的物理 scissor，登记为脏区（对齐 tiny-skia add_damage_logical）。
         self.add_damage(scissor.0 as i32, scissor.1 as i32, scissor.2 as i32, scissor.3 as i32);
         self.pending = true;
     }
@@ -916,7 +916,7 @@ impl WgpuRender {
         }
     }
 
-    /// M3 统一绘制入口：对一个 lyon 路径按 `attr` 的 fill/stroke 落图元——
+    ///  统一绘制入口：对一个 lyon 路径按 `attr` 的 fill/stroke 落图元——
     /// - 有 `fill_attr` → lyon 填充细分（`even_odd` 选奇偶/环绕规则，缺省环绕对齐 tiny-skia）；
     /// - 有 `stroke_attr` → lyon 描边细分（butt 端点 / miter 连接，与 tiny-skia 默认一致；
     ///   lyon 1.0 无虚线 API，且 tiny-skia 亦忽略 `line_style` 虚线，故一律实线）。
@@ -963,7 +963,7 @@ impl WgpuRender {
         self.paint_path(&path, bbox, attr, false, clip);
     }
 
-    /// M4：上传（或复用缓存）一张图像纹理，返回其绑定项 [`ImageEntry`]。
+    /// 上传（或复用缓存）一张图像纹理，返回其绑定项 [`ImageEntry`]。
     /// `key` 为 `Some` 时跨帧复用缓存（静态/缓存位图按 Arc 指针命中）；`None` 时建瞬态
     /// 项（`draw_image(&[u8])` 的动态内容：同缓冲区内容会变、不能按指针缓存，逐帧上传、flush 后释放）。
     fn image_entry(&mut self, key: Option<ImageKey>, data: &[u8], width: u32, height: u32, premul: bool, alpha: u8) -> Arc<ImageEntry> {
@@ -985,7 +985,7 @@ impl WgpuRender {
 
     /// 建 RGBA8 纹理并上传（行按 256 对齐）；非预乘像素走与 tiny-skia 一致的 CPU 预乘后再传。
     ///
-    /// `alpha`（M29·G6，0-255）在**预乘之后**整体乘到四个通道上——预乘像素乘 k 恰等于对该图
+    /// `alpha`（0-255）在**预乘之后**整体乘到四个通道上——预乘像素乘 k 恰等于对该图
     /// 施加不透明度 k，与 tiny-skia 的 `Pattern` opacity、vello-cpu 的像素折算同一数学口径。
     /// 255 时逐位与改造前一致（不进入乘法分支）。
     fn upload_texture(&self, data: &[u8], width: u32, height: u32, premul: bool, alpha: u8) -> ImageEntry {
@@ -1067,7 +1067,7 @@ impl WgpuRender {
         ImageEntry { _texture: texture, _view: view, bind_group }
     }
 
-    /// M4 图像入流：把源纹理按 dst 逻辑矩形贴到帧上，构建 uv 四边形（pos 预换算 NDC），
+    ///  图像入流：把源纹理按 dst 逻辑矩形贴到帧上，构建 uv 四边形（pos 预换算 NDC），
     /// 记录一条 [`StreamCmd::Image`]。`clip` 为裁剪交集（逻辑）。
     #[allow(clippy::too_many_arguments)]
     fn queue_image(&mut self, key: Option<ImageKey>, data: &[u8], iw: u32, ih: u32, dst: (f32, f32, f32, f32), premul: bool, clip: (f32, f32, f32, f32), alpha: u8) {
@@ -1101,12 +1101,12 @@ impl WgpuRender {
             entry,
             scissor,
         }));
-        // M6：图像写入区（裁剪∩目标框的物理 scissor）登记为脏区。
+        // 图像写入区（裁剪∩目标框的物理 scissor）登记为脏区。
         self.add_damage(scissor.0 as i32, scissor.1 as i32, scissor.2 as i32, scissor.3 as i32);
         self.pending = true;
     }
 
-    /// 落本帧（M6 两趟）：① 图元/图像/文字渲进 msaa（每趟透明清底）→ resolve；
+    /// 落本帧（两趟）：① 图元/图像/文字渲进 msaa（每趟透明清底）→ resolve；
     /// ② 合成趟把 resolve 1:1 src-over 绘进**持久 framebuffer**（首趟 `Clear` 铺底色、后续 `Load` 叠加）。
     /// framebuffer 是真源画布：`copy_texture_to_texture`（save/restore/滚动/resize）与 present 均作用其上。
     fn render_pass(&mut self) {
@@ -1286,7 +1286,7 @@ impl WgpuRender {
                 }
             }
         }
-        // —— 合成趟（M6）：把本批 resolve 以 Nearest 1:1 src-over 绘进持久 framebuffer ——
+        // —— 合成趟：把本批 resolve 以 Nearest 1:1 src-over 绘进持久 framebuffer ——
         // 独立于上方 msaa pass（同 encoder 内串行，resolve→采样依赖由 pass 边界隐式建立）。
         // framebuffer load 用 `fb_load`：本帧首趟铺底色、后续趟在既有画面上叠加。
         {
@@ -1373,7 +1373,7 @@ impl WgpuRender {
                 attrs = attrs.style(self.style_attrs(FontStyle::Italic).0);
             }
             if let Some(fam) = family {
-                // M35·P1：逗号回退链取首选族（wgpu 无 known_families 探测，取链首后靠 cosmic-text
+                // 逗号回退链取首选族（wgpu 无 known_families 探测，取链首后靠 cosmic-text
                 // 逐字形 FontFallbackIter 回退缺字形，避免把整串 "A, B, sans-serif" 当一个族名）。
                 let primary = family_chain(fam).into_iter().next().unwrap_or(fam);
                 attrs = attrs.family(Family::Name(primary));
@@ -1393,7 +1393,7 @@ impl WgpuRender {
         result
     }
 
-    /// M5 文字绘制：阶段1 CPU shaping 收集字形任务（借 `font_system`），释放借用后阶段2 逐字形
+    ///  文字绘制：阶段1 CPU shaping 收集字形任务（借 `font_system`），释放借用后阶段2 逐字形
     /// swash 灰度光栅 + 写入 R8 atlas + 发纹理四边形。字形按 `CacheKey`（bin 归零、位置无关）
     /// 跨帧缓存于 [`glyph_cache`]，命中即复用不重栅（滚动/重排零重光栅，满足验收）。
     fn draw_text(&mut self, text: &Text, attr: &DrawAttr) {
@@ -1419,7 +1419,7 @@ impl WgpuRender {
             let max_width = text.max_width.map(|w| w as f32 * sf);
             buffer.set_size(max_width, None);
             let (style, flags) = self.style_attrs(text.font.style);
-            // M35·P1：`font-family` 声明为逗号回退链时取首选族（整串会被 cosmic-text 误当单一族名）；
+            // `font-family` 声明为逗号回退链时取首选族（整串会被 cosmic-text 误当单一族名）；
             // 缺失字形（emoji / 图标字体）的跨 face 回退仍由 cosmic-text `FontFallbackIter` 自动完成。
             let primary_family = family_chain(&text.font.family)
                 .into_iter()
@@ -1464,7 +1464,7 @@ impl WgpuRender {
         let text_indices = &mut self.text_indices;
         let cmds = &mut self.cmds;
         let ndc = |x: i32, y: i32| [(x as f32 / rw) * 2.0 - 1.0, 1.0 - (y as f32 / rh) * 2.0];
-        // M6：本段文字字形覆盖的物理包围盒并集（循环内不可访问 &mut self，先算极值、循环后 add_damage）。
+        // 本段文字字形覆盖的物理包围盒并集（循环内不可访问 &mut self，先算极值、循环后 add_damage）。
         let mut dminx = i32::MAX;
         let mut dminy = i32::MAX;
         let mut dmaxx = i32::MIN;
@@ -1517,7 +1517,7 @@ impl WgpuRender {
             cmds.push(StreamCmd::Text(TextCmd { first_index, index_count: 6, scissor }));
         }
         self.pending = true;
-        // M6：文字实际写入区（字形包围盒并集 ∩ scissor）登记为脏区。
+        // 文字实际写入区（字形包围盒并集 ∩ scissor）登记为脏区。
         if dmaxx > dminx && dmaxy > dminy {
             let sx = dminx.max(scissor.0 as i32);
             let sy = dminy.max(scissor.1 as i32);
@@ -1627,7 +1627,7 @@ enum PaintKind<'a> {
 
 impl Render for WgpuRender {
     fn draw_shape(&mut self, shape: Shape) {
-        // M29·G6（`opacity`）：本后端是即时分派（不缓冲图元），但仍在入口处把 alpha 烘焙进
+        // （`opacity`）：本后端是即时分派（不缓冲图元），但仍在入口处把 alpha 烘焙进
         // 图元——与 clip 的 `clip_for(&attr)` 同一处口径，且 `Shape::with_alpha` 只改色标，
         // 下面的 `paint_kind` / 文本取色 / 图像上传三条分支都无需感知 opacity。255 时零开销。
         let alpha = self.alpha_stack.top();
@@ -1735,9 +1735,9 @@ impl Render for WgpuRender {
                 let clip = self.clip_for(&a.1);
                 self.paint_path(&path, bbox, &a.1, false, clip);
             }
-            // M5：文字。逐字形 atlas 采样四边形（CPU shaping + swash 灰度光栅 + GPU 图集）。
+            // 文字。逐字形 atlas 采样四边形（CPU shaping + swash 灰度光栅 + GPU 图集）。
             Shape::Text(a) => self.draw_text(&a.0, &a.1),
-            // M4：图像。缓存走 `Shape::Image`（Arc 稳定）；按 Arc 指针+尺寸复用纹理。
+            // 图像。缓存走 `Shape::Image`（Arc 稳定）；按 Arc 指针+尺寸复用纹理。
             Shape::Image(img) => {
                 let own = img
                     .clip
@@ -1776,10 +1776,10 @@ impl Render for WgpuRender {
         dst_w: f32,
         dst_h: f32,
     ) {
-        // M4：动态内容（摄像头帧/回读位图等）逐帧上传、不缓存（key=None），避免同指针内容变化时的陈旧命中。
+        // 动态内容（摄像头帧/回读位图等）逐帧上传、不缓存（key=None），避免同指针内容变化时的陈旧命中。
         // z-order：与相邻 `draw_shape` 同一延迟流、按调用顺序混排（对齐 tiny-skia：直写会被后续 flush 覆盖）。
         let clip = self.cur_clip_logical();
-        // M29·G6：动态位图不建缓存，故直接读当前 alpha 栈（`Shape::Image` 那条路径由
+        // 动态位图不建缓存，故直接读当前 alpha 栈（`Shape::Image` 那条路径由
         // `with_alpha` 把系数烘进 `img.alpha`，这里没有 ImageData 可用）。
         let alpha = self.alpha_stack.top();
         self.queue_image(None, data, img_width, img_height, (dst_x, dst_y, dst_w, dst_h), false, clip, alpha);
@@ -1917,7 +1917,7 @@ impl Render for WgpuRender {
         self.emit(&verts, &indices, None, paint, clip);
     }
 
-    /// M7·F2：把指定逻辑矩形在 framebuffer 上**擦为全透明**（预乘 RGBA 全 0），对齐
+    /// 把指定逻辑矩形在 framebuffer 上**擦为全透明**（预乘 RGBA 全 0），对齐
     /// tiny-skia `punch_transparent`——供 Scene3D `z-order=below` 在 2D 层打洞，令先合成的
     /// 3D 从洞穿透显示。与 `clear_rect`（铺底色）不同：本方法用 `Zero/Zero` 混合管线写 alpha=0。
     /// 先落帧（把 pending 图元合成进 framebuffer，使打洞发生在已绘画面之上），再对裁剪交集区
@@ -2138,7 +2138,7 @@ impl Render for WgpuRender {
         self.clip_stack.last().copied()
     }
 
-    // ===== M29·G6（`opacity`）：透明度栈转发（栈本体实现见 `AlphaStack`，三家共用）=====
+    // ===== （`opacity`）：透明度栈转发（栈本体实现见 `AlphaStack`，三家共用）=====
     fn push_alpha(&mut self, alpha: u8) {
         self.alpha_stack.push(alpha);
     }
@@ -2533,7 +2533,7 @@ fn dummy_view(device: &wgpu::Device) -> wgpu::TextureView {
     dummy_texture(device).create_view(&wgpu::TextureViewDescriptor::default())
 }
 
-/// 无头离屏回读测试（M2 像素级验收）：不依赖窗口/surface，直接验证 WGSL 管线是否
+/// 无头离屏回读测试（像素级验收）：不依赖窗口/surface，直接验证 WGSL 管线是否
 /// 把纯色/渐变矩形光栅化进了离屏 resolve 纹理。**cargo check 不编译着色器**，本测试是
 /// 无 GUI 环境下拿像素真相的唯一手段（见项目经验：GPU 着色器只有运行期 naga 校验）。
 ///
@@ -2666,7 +2666,7 @@ mod readback_tests {
         assert!(rr > 180 && rb < 70, "右侧应偏红，实得 rgb({rr},_,{rb})");
     }
 
-    /// M7·F2：`punch_transparent` 把矩形区擦为全透明（RGBA 全 0），区外保持已绘不透明像素。
+    /// `punch_transparent` 把矩形区擦为全透明（RGBA 全 0），区外保持已绘不透明像素。
     /// 验证 Zero/Zero 混合管线确实写 alpha=0（而非铺底色），供 Scene3D `below` 打洞穿透。
     #[test]
     fn punch_transparent_erases_to_alpha_zero() {
@@ -2890,8 +2890,8 @@ mod readback_tests {
         assert!(near(r, 0) && near(g, 0) && near(b, 0), "图像外应保持黑底，实得 ({r},{g},{b})");
     }
 
-    /// 文字（M5）：白色 "W" 叠黑底 → 字形区应出现被覆盖的亮像素（验证 shaping→swash 灰度光栅
-    /// →atlas→采样四边形全链路）。全画扫亮像素数（灰度 AA 会有部分覆盖，但笔画核心应达全白）。
+    /// 文字：白色 "W" 叠黑底 → 字形区应出现被覆盖的亮像素（验证 shaping→swash 灰度光栅
+    /// atlas→采样四边形全链路）。全画扫亮像素数（灰度 AA 会有部分覆盖，但笔画核心应达全白）。
     #[test]
     fn text_glyph_paints_coverage() {
         let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
@@ -2922,7 +2922,7 @@ mod readback_tests {
         assert!(lit > 20, "白色 W 应在黑底上画出足量亮像素，实得 {lit}");
     }
 
-    /// M6 save/restore_background：快照 → 叠蓝覆盖 → 恢复回红（验证离屏→备份纹理 copy/回拷）。
+    ///  save/restore_background：快照 → 叠蓝覆盖 → 恢复回红（验证离屏→备份纹理 copy/回拷）。
     #[test]
     fn save_restore_background_roundtrip() {
         let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
@@ -2955,7 +2955,7 @@ mod readback_tests {
         assert!(!render.has_saved_background(), "clear 后应无快照");
     }
 
-    /// M6 blit_scroll：区域下移 20 物理像素——原红行 [40,60) 移到 [60,80)，(50,70) 转红、(50,50) 转黑。
+    ///  blit_scroll：区域下移 20 物理像素——原红行 [40,60) 移到 [60,80)，(50,70) 转红、(50,50) 转黑。
     #[test]
     fn blit_scroll_shifts_region_down() {
         let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
@@ -2981,7 +2981,7 @@ mod readback_tests {
         assert!(r < 90 && b < 90, "原红区移走后 (50,50) 应黑，实得 ({r},_,{b})");
     }
 
-    /// M6 resize_preserving：放大宽度到 200，旧画面重叠区原位保留、新暴露右条带为底色。
+    ///  resize_preserving：放大宽度到 200，旧画面重叠区原位保留、新暴露右条带为底色。
     #[test]
     fn resize_preserving_keeps_overlap() {
         let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };
@@ -3011,7 +3011,7 @@ mod readback_tests {
         let _ = bpr;
     }
 
-    /// M6 脏区归一：首帧全量（None）→ 增量小图局部（Some(rects)）→ 空闲帧跳过（Some(空)）。
+    ///  脏区归一：首帧全量（None）→ 增量小图局部（Some(rects)）→ 空闲帧跳过（Some(空)）。
     #[test]
     fn present_damage_gating() {
         let Some(ctx) = headless_ctx() else { eprintln!("SKIP: no wgpu adapter"); return };

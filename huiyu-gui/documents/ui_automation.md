@@ -1,4 +1,4 @@
-# 界面自动化与进程内事件注入 ui_automation（M62·H22）
+# 界面自动化与进程内事件注入 ui_automation
 
 ## 概述
 

@@ -121,7 +121,7 @@ pub enum EventType {
     DoubleClick,
     /// 鼠标滚轮事件（MouseArea onWheel，携带 "x,y,delta" 局部坐标与滚动增量）
     Wheel,
-    // ===== 拖拽（DnD）事件族（M15·A1 基座）=====
+    // ===== 拖拽（DnD）事件族（基座）=====
     // 注册与派发全部复用既有 `callback_handlers`（DSL `@dragstart/@dragover/@drop/@dragend`
     // 经 `EventType::from_str` 映射），无需新登记点；坐标一律窗口逻辑像素绝对坐标。
     /// 拖拽起始事件：按下后移动越过起拖阈值时派发（value="x,y" 当前坐标）。
@@ -142,7 +142,7 @@ pub enum EventType {
     SizeChange,
     /// 输入事件
     Input,
-    /// M21·E8 光标位置回报事件（`@cursorchange`，value = `"line:col"`，均 0 基）。
+    ///  光标位置回报事件（`@cursorchange`，value = `"line:col"`，均 0 基）。
     /// Code 在光标移动/编辑后随文本之外单独回报光标落点，供宿主状态栏实时刷新行列，
     /// 与 `@input`（携全文、驱动文本回写/撤销）解耦——纯移动不改文本、不入撤销栈。
     CursorChange,
@@ -198,11 +198,11 @@ pub enum EventType {
     HtmlEvalResult,
     /// Html 导航历史状态查询结果事件（`@historystate`，value/item_data = "can_back=true,can_forward=false"）。
     HtmlHistoryState,
-    /// M43·D1 Dropdown 菜单项命令事件（value = 被点击项的 command 字符串）。
+    ///  Dropdown 菜单项命令事件（value = 被点击项的 command 字符串）。
     Command,
-    /// M43·D1 Dropdown 面板显隐变化事件（value = "true"/"false"）。
+    ///  Dropdown 面板显隐变化事件（value = "true"/"false"）。
     VisibleChange,
-    /// M23·G8-B 后台任务结果回投事件（**不注册 DSL 名**，见 [`EventType::from_str`] 的说明）。
+    /// -B 后台任务结果回投事件（**不注册 DSL 名**，见 [`EventType::from_str`] 的说明）。
     ///
     /// 由 `app::background_task` 在后台段算完后经 [`UiMessage::TaskDone`] 投回 UI 泵、再按 token
     /// 派发给出 done handler：`value = Some(U64(token))`，载荷本体在进程侧表里，由
@@ -215,7 +215,7 @@ pub enum EventType {
     /// 档位（来源是滚动/指针这类每帧事件时不回灌）。判据与代价见
     /// [`crate::app::background_task::SyncMode`]。
     TaskDone,
-    /// M85·N1 后台任务取消回投事件（**不注册 DSL 名**，同 [`EventType::TaskDone`]）。
+    ///  后台任务取消回投事件（**不注册 DSL 名**，同 [`EventType::TaskDone`]）。
     ///
     /// `Task::cancel(token)` 受理后置位取消，并立刻回投本事件（而不是等后台段跑完）：
     /// done handler 仍然被调一次，但 `Task::take` 只返回 [`TaskOutcome::Cancelled`]，
@@ -280,7 +280,7 @@ impl EventType {
             "titlechange" => Some(EventType::HtmlTitleChange),
             "evalresult" => Some(EventType::HtmlEvalResult),
             "historystate" => Some(EventType::HtmlHistoryState),
-            // M43·D1：Dropdown 组件事件。
+            // Dropdown 组件事件。
             "command" => Some(EventType::Command),
             "visiblechange" | "visible-change" => Some(EventType::VisibleChange),
             _ => None,
@@ -306,13 +306,13 @@ pub struct Event {
     pub item_data: Option<String>,
     /// List 绑定数据时，被点击项的完整数据（用于回调传参 downcast 为具体结构体）
     pub item_data_any: Option<Box<dyn std::any::Any + Send + Sync>>,
-    /// M15·B1/B2 同源拖拽的**起拖源**行/项索引。
+    ///  同源拖拽的**起拖源**行/项索引。
     ///
     /// 拖拽事件里 `item_index` 表示「落点插入位」（由落点组件按坐标算出），本字段表示
     /// 「被拖项原来的索引」，两者配合应用侧/模型侧才能正确回写顺序（重排后索引会位移）。
     /// 非拖拽事件恒为 `None`。
     pub source_index: Option<usize>,
-    /// M24·E1 冒泡阻断标志（默认 `false`）。
+    ///  冒泡阻断标志（默认 `false`）。
     ///
     /// 置为 `true` 表示「本事件在当前处理点后不再继续上抛」，供冒泡/宿主回收循环读到即停。
     /// 语义与既有隐式冒泡**向后兼容**：`false` = 与今日逐字一致。置位入口（谁把它设为 `true`）
@@ -321,7 +321,7 @@ pub struct Event {
     /// 避免分裂成两套阻断实现。注意 handler 形参为 `&Event`（不可变），回调体内阻断须经
     /// `global_api::stop_current_propagation()` 走门面置位，而非直接改本字段。
     pub stop_propagation: bool,
-    /// advice §48（H65）：行模板子件 `@click` 的 handler 名，与 `value`（可为行数据/其它载荷）**解耦**。
+    /// 行模板子件 `@click` 的 handler 名，与 `value`（可为行数据/其它载荷）**解耦**。
     ///
     /// 仅 Tree/Table 的「子件事件」写入（顶层派发链、ScrollView 内层、Splitter 面板三处），其余事件恒 `None`。
     /// [`crate::ui::widget_factory::WidgetFactory::callback_route`] 读取优先级为
@@ -329,7 +329,7 @@ pub struct Event {
     /// 才能命中子件 handler 而非被同 id 的行级 `@click` 路由抢占（点「编辑」只高亮不弹框的根因）。
     /// 行事件不设本字段 ⇒ 仍命中行级 handler ⇒ 子件点击时行级与子件 handler 都触发（冒泡语义）。
     pub child_handler: Option<String>,
-    /// advice §59 ④：**宿主视图 id**（`WidgetFactory::ViewId` 的数值，派发入口统一回填）。
+    /// **宿主视图 id**（`WidgetFactory::ViewId` 的数值，派发入口统一回填）。
     ///
     /// 回调里拿到它就能把 `global_api::with_*_by_id`（遍历所有视图、首中即返）换成
     /// `with_*_by_id_in_view(view_id, …)` 的精确版：同一 `.ui` 开两扇时，事件不会再被
@@ -433,24 +433,24 @@ impl Event {
         self
     }
 
-    /// M24·E1 设置冒泡阻断标志（链式调用）。默认 `false`；由 E2/E3 置位入口在命中派发时写入。
+    ///  设置冒泡阻断标志（链式调用）。默认 `false`；由 E2/E3 置位入口在命中派发时写入。
     pub fn with_stop_propagation(mut self, stop: bool) -> Self {
         self.stop_propagation = stop;
         self
     }
 
-    /// M24·E1 置位「不再上抛」（供冒泡/宿主回收循环内部按声明置位；回调体经 `&Event` 不可变，
+    ///  置位「不再上抛」（供冒泡/宿主回收循环内部按声明置位；回调体经 `&Event` 不可变，
     /// 用户侧阻断请走 `global_api::stop_current_propagation()`）。
     pub fn set_stop_propagation(&mut self) {
         self.stop_propagation = true;
     }
 
-    /// M24·E1 读取阻断标志：冒泡/宿主回收循环据此决定「读到即停」。
+    ///  读取阻断标志：冒泡/宿主回收循环据此决定「读到即停」。
     pub fn is_stopped(&self) -> bool {
         self.stop_propagation
     }
 
-    /// advice §48（H65）：设置行模板子件的 `@click` handler 名（链式调用）。
+    /// 设置行模板子件的 `@click` handler 名（链式调用）。
     ///
     /// 与 [`Self::with_value`] 正交：value 留给行数据/其它载荷，handler 名单走这一专用字段，
     /// `callback_route` 优先读它 ⇒ 子件点击不再被同 id 的行级路由抢占。
@@ -459,7 +459,7 @@ impl Event {
         self
     }
 
-    /// advice §59 ④：设置宿主视图 id（链式调用）。
+    /// 设置宿主视图 id（链式调用）。
     ///
     /// 正常链路由派发入口（[`Event::new`] 之后的 `dispatch_event`）自动回填，业务一般只需读
     /// `event.view_id`；手工构造事件（单测 / 后台任务回投）可用本方法显式指定。
@@ -570,7 +570,7 @@ pub enum InnerEvent {
     DragEndEvent(WindowId, Pos),
     /// 放置事件（窗口ID，位置，拖拽数据）
     DropEvent(WindowId, Pos, DragData),
-    /// M15·B3 OS 跨应用文件拖放（外部应用拖入文件，非应用内 DnD 会话）：平台层收到 OS 一批
+    ///  OS 跨应用文件拖放（外部应用拖入文件，非应用内 DnD 会话）：平台层收到 OS 一批
     /// `DroppedFile` 后，随其后首个非拖放事件合并派发（窗口ID，落点位置，文件绝对路径列表）。
     FileDropEvent(WindowId, Pos, Vec<String>),
     
@@ -667,7 +667,7 @@ pub enum UiMessage {
     /// - `kind=3`：回车 / 键盘动作键（send 等，走 "Enter" 键事件）
     /// - `kind=4`：键盘弹起结果上报（壳 HuiyuIme.show 三重兜底的 ok/fail 结论，仅写日志不进编辑链）
     ImeText { kind: i32, text: String },
-    /// 运行期设置某窗口的渲染分辨率缩放比（M19·T2，`0.0 < scale <= 4.0`）。
+    /// 运行期设置某窗口的渲染分辨率缩放比（`0.0 < scale <= 4.0`）。
     ///
     /// 由 `global_api::set_window_render_scale` / `set_current_window_render_scale` 投递，
     /// 在 UI 消息循环（`handle_ui_message`）里写入 `Window::render_scale` 并复用既有
@@ -690,7 +690,7 @@ pub enum UiMessage {
         /// 目标视图 ID
         view_id: u64,
     },
-    /// M23·G8-B 后台任务结果回投（出 UI 线程再回来的**唯一框架通道**）。
+    /// -B 后台任务结果回投（出 UI 线程再回来的**唯一框架通道**）。
     ///
     /// 为什么要绕 UiMessage 而不是后台线程直接 await 视图锁：后台段跑在 `spawn_blocking`
     /// 线程上，既没有 `CALLBACK_VIEW` task-local、也不能持 `view_ref`——`View` 非 `Send`，
@@ -711,7 +711,7 @@ pub enum UiMessage {
         token: u64,
         skip_data_sync: bool,
     },
-    /// M85·N1 后台任务被显式取消的回投（与 [`UiMessage::TaskDone`] 同一伞下，只差事件类型）。
+    ///  后台任务被显式取消的回投（与 [`UiMessage::TaskDone`] 同一伞下，只差事件类型）。
     ///
     /// 为什么不在取消时直接丢消息了事：done handler 是业务唯一知道「这条活儿结束了」的地方。
     /// 不回投，业务就只能等超时或自己记；回投一条 `TaskCancelled`，业务用同一个 handler、
@@ -723,7 +723,7 @@ pub enum UiMessage {
         token: u64,
         skip_data_sync: bool,
     },
-    /// M27·L3 动态片段装载结果的回投（`Loader` 专用，与 [`UiMessage::TaskDone`] 同一条铁律）。
+    ///  动态片段装载结果的回投（`Loader` 专用，与 [`UiMessage::TaskDone`] 同一条铁律）。
     ///
     /// 为什么必须走 UiMessage 而不是在后台段直接改组件树：读片段字节跑在 `spawn_blocking`
     /// 线程上，而「挂载」要动 `ViewInfo.components` + 整树重建 + 重排，其中
@@ -805,7 +805,7 @@ impl From<WindowHandle> for u64 {
 mod stop_propagation_tests {
     use super::{Event, EventType};
 
-    /// M24·E1：`stop_propagation` 默认 `false`——保证「不写阻断 = 与今日逐字一致」的向后兼容底线。
+    /// `stop_propagation` 默认 `false`——保证「不写阻断 = 与今日逐字一致」的向后兼容底线。
     #[test]
     fn defaults_to_false() {
         let e = Event::new(EventType::Click, 7);

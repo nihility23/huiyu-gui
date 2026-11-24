@@ -1,9 +1,9 @@
-# rail + 弹层合成演示页（M38·R1「overlay 压 rail」实机对照载体）
+# rail + 弹层合成演示页（「overlay 压 rail」实机对照载体）
 # 目的：在同一屏里同时呈现「常驻 rail 条带」与「覆盖整窗的内容 overlay（模态 Dialog 遮罩）」，
 #   用来现场核对合成层级恒为 content → rail → (背景快照) → overlay ——即 rail 永远在 overlay 之下。
 # 观察点：rail 条带底色 #6f9bd8；打开下面模态 Dialog 后，其半透明黑遮罩覆盖整窗（含 rail 条带），
 #   rail 应变暗；无论走「全量帧 / overlay_just_changed / overlay_dirty 增量帧」哪条路径，rail 都不该翻到遮罩之上。
-#   截图核对脚本见 scripts/verify_rail_overlay.ps1；层级不变量与定案见 roadmap M38·R1。
+# 截图核对脚本见 scripts/verify_rail_overlay.ps1；层级不变量与定案见 roadmap 。
 # 根为 VLayout（非 Window），经 navigate_to_view_in_place 原地进入/返回；本页被 retain_persistent_on 门控保留 rail。
 # 顶部栏控件用固定宽，使「打开模态对话框」按钮横坐标与文案无关，脚本可按固定客户区坐标点击。
 VLayout {

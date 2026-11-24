@@ -11,7 +11,7 @@
 //!      `padding` 越大四周蓝色环越厚，效果一眼可见（单个实心 Label 上 padding 无从观察）。
 //!
 //! 2. **普通属性绑定**（`background-color / color`）：经 `apply_attr_bindings → set_widget_attr`
-//!    → `Label::set_bound_attr`（[`BindableWidget`] 派生宏按 kebab 名 `background-color`/`color`
+//!    `Label::set_bound_attr`（[`BindableWidget`] 派生宏按 kebab 名 `background-color`/`color`
 //!    解析颜色回填）。注意：容器 `Layout` 的 `set_attr` 只兜底 `width/height`，不认背景色，
 //!    故颜色绑定演示挂在 `Label` 上。
 //!

@@ -1,4 +1,4 @@
-//! 路径几何公共基座模块（M10·档0）
+//! 路径几何公共基座模块
 //! 提供 SVG path 解析、贝塞尔曲线采样、弧长参数化与预设形状离散化，
 //! 供 PathAnimation / PathLayout 共用。纯函数无状态，不依赖 Widget/Render。
 
@@ -544,7 +544,7 @@ pub fn build_polyline(source: &PathSource) -> PathPolyline {
     }
 }
 
-// ======================== 路径分布计算（M10·PathLayout） ========================
+// ======================== 路径分布计算 ========================
 
 /// 子件分布模式
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -897,7 +897,7 @@ mod tests {
 
     #[test]
     fn closed_path_arc_length_no_overlap() {
-        // 正方形 M0,0 L100,0 L100,100 L0,100 Z
+        // 正方形 ,0 L100,0 L100,100 L0,100 Z
         let segs = parse_svg_path("M 0,0 L 100,0 L 100,100 L 0,100 Z").unwrap();
         let poly = segments_to_polyline(&segs, 1.0);
         assert!(poly.closed);

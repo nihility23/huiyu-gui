@@ -144,11 +144,11 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 国际化 i18n | [i18n.md](huiyu-gui/documents/i18n.md) | `tr` / `tr_fmt` 表达式函数 + `global_api::{tr, load_locale, set_locale}` 门面（Qt 风「源串即 key」+ 回退链；切换语言走全视图绑定重放、不重建；桌面读 `locales/*.toml`、Web/Android 需 baked catalog）；示例页 `ac/i18n` |
 | 设置持久化 Settings | [settings.md](huiyu-gui/documents/settings.md) | `global_api::settings_*` 门面（typed 键值 + 原子写 `.tmp`→`rename` + 节流；桌面落配置文件、Web/Android/iOS 内存降级不跨会话）；示例页 `ac/settings` |
 | 命令行与单实例 | [app-args.md](huiyu-gui/documents/app-args.md) | `argv::pre_parse`（`--hy-*` 框架保留 / `--` 之后透传）+ `global_api::app_args` + loopback TCP 单实例锁（次实例转发 argv 后退出、首实例尽力显窗）；桌面专属，Web/Android/iOS 不适用 |
-| 文本测量 measure_text | [label.md](huiyu-gui/documents/label.md#文本测量measure_text命令式) | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle`（复用 `content_size_with_context` 同一布局侧估算出口、不写第二套；面向 `wrap_content` 调试与自绘预排，**非像素级真机度量**）；配合通用 `elide` / `max-lines`（M35·P2/P4）；示例页 `ac/text_overflow` |
-| 键盘导航 焦点链 | [focus_navigation.md](huiyu-gui/documents/focus_navigation.md) | 通用 `focusable` / `tab-index` + Tab/Shift-Tab 焦点遍历 + `global_api::focus_next()/focus_prev()/focused_widget_id()` 门面（可聚焦件白名单写死、文本编辑器放行 Tab 缩进、模态焦点域封闭与归还含嵌套、`focus_ring_color` 走主题色）；示例页 `ac/focus_accessibility`（M33·K1/K2） |
-| 声明式 Action | [action.md](huiyu-gui/documents/action.md) | 视图内保留标签 `Action { id / text / shortcut / on-trigger }` + 消费点 `action: "save"`（Button/MenuItem/ToolButton 三引用折叠进**同一 handler + 同一快捷键**，快捷键复用既有全局表）；`Action` 走 `RESERVED_TAGS` 非可视件通道；示例页 `ac/focus_accessibility`（M33·K3） |
-| 状态机 / 声明式过渡 / 隐式动画 | [visual_state.md](huiyu-gui/documents/visual_state.md) | 视图内保留标签 `VisualState { name / when / <覆盖块> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }`（宿主按**命名状态自我切换**、跃变时对数值/颜色**声明式补间**、隐式动画让宿主属性写入**自动过渡**；`when` 复用 M25 唯一求值器、V5 绑定优先、高频轮零补间；三标签走 `RESERVED_TAGS` 非可视件通道、仅作用宿主自身）；示例页 `ac/state_machine`（M26·V1-V4） |
-| 无障碍查询（仅数据面） | [accessibility.md](huiyu-gui/documents/accessibility.md) | 通用 `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` 门面（源树遍历投影、`accessible-hidden` 子树不进树；**不含 UIA/AX/ATK 平台原生桥**）；示例页 `ac/focus_accessibility`（M33·K4） |
+| 文本测量 measure_text | [label.md](huiyu-gui/documents/label.md#文本测量measure_text命令式) | `global_api::measure_text(text, style, max_width) -> (w, h)` + `MeasureStyle`（复用 `content_size_with_context` 同一布局侧估算出口、不写第二套；面向 `wrap_content` 调试与自绘预排，**非像素级真机度量**）；配合通用 `elide` / `max-lines`；示例页 `ac/text_overflow` |
+| 键盘导航 焦点链 | [focus_navigation.md](huiyu-gui/documents/focus_navigation.md) | 通用 `focusable` / `tab-index` + Tab/Shift-Tab 焦点遍历 + `global_api::focus_next()/focus_prev()/focused_widget_id()` 门面（可聚焦件白名单写死、文本编辑器放行 Tab 缩进、模态焦点域封闭与归还含嵌套、`focus_ring_color` 走主题色）；示例页 `ac/focus_accessibility` |
+| 声明式 Action | [action.md](huiyu-gui/documents/action.md) | 视图内保留标签 `Action { id / text / shortcut / on-trigger }` + 消费点 `action: "save"`（Button/MenuItem/ToolButton 三引用折叠进**同一 handler + 同一快捷键**，快捷键复用既有全局表）；`Action` 走 `RESERVED_TAGS` 非可视件通道；示例页 `ac/focus_accessibility` |
+| 状态机 / 声明式过渡 / 隐式动画 | [visual_state.md](huiyu-gui/documents/visual_state.md) | 视图内保留标签 `VisualState { name / when / <覆盖块> }` + `VisualStateTransition { from / to / property / duration / easing }` + `ImplicitAnimation { property / duration / easing }`（宿主按**命名状态自我切换**、跃变时对数值/颜色**声明式补间**、隐式动画让宿主属性写入**自动过渡**；`when` 复用 M25 唯一求值器、V5 绑定优先、高频轮零补间；三标签走 `RESERVED_TAGS` 非可视件通道、仅作用宿主自身）；示例页 `ac/state_machine`（-V4） |
+| 无障碍查询（仅数据面） | [accessibility.md](huiyu-gui/documents/accessibility.md) | 通用 `accessible-name` / `accessible-role` / `accessible-hidden` + `global_api::query_accessibility_tree(view_id) -> Vec<A11yNode>` 门面（源树遍历投影、`accessible-hidden` 子树不进树；**不含 UIA/AX/ATK 平台原生桥**）；示例页 `ac/focus_accessibility` |
 
 > 上表组件**不在 `create_widget` 中**（无 `.ui` 标签）；而面包屑 / 菜单 / 工具栏 / 步骤条 / 上传 / 文件、消息、进度、动物弹窗等**均为 DSL 组件**，已列入 §2.1（其中对话框类另提供 `WidgetFactory::show_*` 命令式弹出）。
 
@@ -710,11 +710,11 @@ O(N×按钮数) 样板，收敛为「框架渲染 1~N 个 RailView + 内建 `:ac
 
 - `enum Dock { Left(f32) / Right(f32) / Top(f32) / Bottom(f32) }`：四边停靠方位，变体内值＝条带沿停靠轴的厚度。派生 `strip()`（厚度）/ `content_size()`（内容可用区）/ `content_offset()`（内容平移量）/ `rail_rect()`（常驻层自身矩形）。
 - `enum Corner { TopLeft / TopRight / BottomLeft / BottomRight }`：角落方位（供 `LayerAnchor::Corner`）。
-- `enum LayerPass { Blocking / Passthrough }`（M18·F3）：覆盖层命中粒度——`Blocking` 拦截（矩形内鼠标归本层），`Passthrough` 仅装饰穿透（不吃任何鼠标事件）。
-- `enum LayerAnchor { Edge(Dock) / Corner { corner, w, h } / Overlay { x, y, w, h, pass } }`：**停靠锚**统一形态——`Edge` 是四边通长条带（内缩整个内容区一边），`Corner` 是占用型角落块（贴某角 `w × h`、内容沿其所触两边让位），`Overlay` 是覆盖式自由矩形（M18·F1：悬浮内容之上、内容**不让位**，`w/h` 传 `f32::INFINITY` = 沿该轴拉伸到窗口边）。便捷构造 `edge()` / `overlay()`（默认拦截）/ `overlay_pass()`；查询 `as_dock()` / `is_edge()` / `is_overlay()`。
-- `enum LayerEventStrategy { DualFire / Exclusive / Ignored }` + `strategy_of(&LayerAnchor)`（M18·F2 双轨准绳）：贴边/角落 → `DualFire`（不相交双发）；覆盖+拦截 → `Exclusive`（命中优先独占）；覆盖+穿透 → `Ignored`（不吃鼠标）。配套 `blocking_overlay_hit(x, y, win_w, win_h) -> Option<ViewId>`（命中检测，后构建者在上层）与 `event_recipient_ids()`（双发收件集，剔除穿透装饰层）。
-- `struct PersistentLayer { view_id, ui_name, anchor }`：已构建常驻层的运行时状态（M18·E1 起 `dock` 字段升级为 `anchor`）。
-- 两个进程级 `static`（M18·D1 由单槽 `Option` 改为 **`Vec` 多槽**）：`PERSISTENT_SPEC: Vec<(String, LayerAnchor)>`（configure 登记的规格，此刻尚无窗口尺寸）与 `PERSISTENT: Vec<PersistentLayer>`（首次有真实尺寸后写入的已构建层）。登记顺序即构建顺序；同名 `ui_name` 去重。
+- `enum LayerPass { Blocking / Passthrough }`：覆盖层命中粒度——`Blocking` 拦截（矩形内鼠标归本层），`Passthrough` 仅装饰穿透（不吃任何鼠标事件）。
+- `enum LayerAnchor { Edge(Dock) / Corner { corner, w, h } / Overlay { x, y, w, h, pass } }`：**停靠锚**统一形态——`Edge` 是四边通长条带（内缩整个内容区一边），`Corner` 是占用型角落块（贴某角 `w × h`、内容沿其所触两边让位），`Overlay` 是覆盖式自由矩形（：悬浮内容之上、内容**不让位**，`w/h` 传 `f32::INFINITY` = 沿该轴拉伸到窗口边）。便捷构造 `edge()` / `overlay()`（默认拦截）/ `overlay_pass()`；查询 `as_dock()` / `is_edge()` / `is_overlay()`。
+- `enum LayerEventStrategy { DualFire / Exclusive / Ignored }` + `strategy_of(&LayerAnchor)`（双轨准绳）：贴边/角落 → `DualFire`（不相交双发）；覆盖+拦截 → `Exclusive`（命中优先独占）；覆盖+穿透 → `Ignored`（不吃鼠标）。配套 `blocking_overlay_hit(x, y, win_w, win_h) -> Option<ViewId>`（命中检测，后构建者在上层）与 `event_recipient_ids()`（双发收件集，剔除穿透装饰层）。
+- `struct PersistentLayer { view_id, ui_name, anchor }`：已构建常驻层的运行时状态（`dock` 字段升级为 `anchor`）。
+- 两个进程级 `static`（由单槽 `Option` 改为 **`Vec` 多槽**）：`PERSISTENT_SPEC: Vec<(String, LayerAnchor)>`（configure 登记的规格，此刻尚无窗口尺寸）与 `PERSISTENT: Vec<PersistentLayer>`（首次有真实尺寸后写入的已构建层）。登记顺序即构建顺序；同名 `ui_name` 去重。
 - `NAV_GROUP = "nav"`：rail 各按钮统一所属的互斥选组名。
 - `rail_active_key(ui_name)`：内容视图 `ui_name` → rail 上应 active 的按钮 `active-value` 的**查表映射**（单一读取源，内容视图无需感知高亮）。映射本身**不内置于框架**——由应用装配期经 `global_api::register_rail_active_key(ui_name, key)` 登记（存于 `RAIL_ACTIVE_KEYS` 表，同名去重；`clear_persistent_layers` 时随规格表一同清空）。
 - `content_area(&[LayerAnchor], win_w, win_h) -> (dx, dy, avail_w, avail_h)`：**多边/角落合成内缩**核心（详见「布局」节）。
@@ -730,7 +730,7 @@ configure 阶段（可多次登记多例）：
     global_api::set_persistent_layer_anchor("ui/status_corner",
         LayerAnchor::Corner { corner: Corner::BottomRight, w: 160.0, h: 28.0 }) // 角落停靠
     global_api::set_persistent_layer_overlay("ui/banner",
-        0., 0., f32::INFINITY, 32., LayerPass::Blocking)     // 覆盖式全宽半透明顶条（M18·F1/F3）
+        0., 0., f32::INFINITY, 32., LayerPass::Blocking)     // 覆盖式全宽半透明顶条
     global_api::register_rail_active_key("ui/home", "welcome") // 内容视图→rail 高亮项映射（应用登记）
         │
         ▼  首次进入「有真实窗口尺寸」的 首帧渲染 / NavigateToView / handle_window_resize 公共入口
@@ -768,11 +768,11 @@ navigate_to_view(...)   // 内容视图正常 leave/destroy；unregister_view �
   **角落归属垂直 rail**，`Left` + `Top` 并存时顶带让出左上角，二者互不相交。
 - 角落块贴其角放置，并**内移至相邻边带之内**（`x` 越过 `ΣLeft`、`y` 越过 `ΣTop`，右边同理内移 `ΣRight`），
   从而与所触边的四边 rail 不重叠。
-- 覆盖块（M18·F1）**无需避让他锚**：可与边带/角落/内容矩形重叠，仅夹到窗口内；`w/h` 为 `INFINITY` 时沿该轴铺满剩余窗口。
-- 仅四边条带（无角落）时，`content_area`/`resolved_rect` 与 M18·D2 前的「Σ 四边 / 让角」公式逐项相等（零回归）。
+- 覆盖块**无需避让他锚**：可与边带/角落/内容矩形重叠，仅夹到窗口内；`w/h` 为 `INFINITY` 时沿该轴铺满剩余窗口。
+- 仅四边条带（无角落）时，`content_area`/`resolved_rect` 与改造前的「Σ 四边 / 让角」公式逐项相等（零回归）。
 
 落站点：`navigate_to_view` 原地分支、`app.rs::UiMessage::NavigateToView`、`Application::handle_window_resize`
-（后者按 `resolved_rect` 对每条 rail 随新窗尺寸重排自身布局，四边/角落逐实例按各自锚重算，M18·E2 无漂移）。
+（后者按 `resolved_rect` 对每条 rail 随新窗尺寸重排自身布局，四边/角落逐实例按各自锚重算，无漂移）。
 
 #### 渲染：内容之后叠加常驻层
 
@@ -781,7 +781,7 @@ navigate_to_view(...)   // 内容视图正常 leave/destroy；unregister_view �
 `RenderRequest`、`NavigateToView` 原地渲染、`render_dirty_window` 的全量 / overlay 各分支、`window.rs::draw()`。
 增量帧下任一 rail 单独变脏由 `render_dirty_window` 的 `rail_dirty` 门控（`.any(|rail_id| ..)` 遍历判定）捕获并叠加，渲染后逐条 `clear_dirty` 复位。
 
-#### 事件：双轨——绝对坐标双发 + 覆盖命中优先（M18·F2）
+#### 事件：双轨——绝对坐标双发 + 覆盖命中优先
 
 `handle_inner_event` 各鼠标分支按**实例声明形态**分派两条去冲突轨道（`strategy_of` 准绳）：
 
@@ -804,7 +804,7 @@ navigate_to_view(...)   // 内容视图正常 leave/destroy；unregister_view �
 - **接线**（`widget_trait.rs::create_widget_inner`）：读 `:active {}` 内 `background-color / border-color / color / active-bar-color / active-bar-width`；读顶层 `active`(bool) 设首帧初值、`active-group` / `active-value` 建选组索引。
 - **互斥单选**（`WidgetRegistry`）：`handle_mouse_click` 命中带 `active-group` 的按钮后调 `apply_active_radio(group, id)`（组内其余清零、被点置一、标脏）；`set_active_by_key(group, key)` 供编程式设置（`sync_persistent_active` 用）。
 - **选中态跨整树重建存活**：`is_active` 是 `#[bind(skip)]` 字段、不吃绑定重放，初值只由 DSL 静态 `active: true` 烘出；而 resize / 热重载 / 点选后回调改 `hidden:` 等属性都会走 `build_widgets_for_view_sync` 整树重建，故重建前回注清单按 **`(active-group, active-value)`**（而非 widget id）快照当前项、重建后经 `restore_active_selections` 回注（与滚动偏移 / Select 选中态同源）。回注带 `has_active_key` 成员守卫：热重载改了 `active-value` 文案时整组不动、保留 DSL 初值，不会把高亮整体清空。**未登记该态时内容页子标签栏会「内容切了、高亮恒回第一项」**（单 rail 导航不受影响，因 `sync_persistent_active` 会在导航后重新施加）。
-- **多例独立高亮**（M18·D3）：`set_active_by_key` 会把**整条 rail** 的同组按钮按「是否等于 key」整体设值——若不设限地施加到**不含该 key** 的另一条 rail，会清空它当前的高亮（「第二条 rail 被第一条的导航污染」）。故 `sync_persistent_active` 遍历全部 rail 时先经 `WidgetRegistry::has_active_key(group, key)`（只读成员探测）**守卫**，仅对真正拥有该 `active-value` 的 rail 施加。守卫后：导航型 rail 各自独立、装饰/工具型 rail 不受打扰；单 rail 时该守卫恒真 → 行为与改造前完全一致（零回归）。
+- **多例独立高亮**：`set_active_by_key` 会把**整条 rail** 的同组按钮按「是否等于 key」整体设值——若不设限地施加到**不含该 key** 的另一条 rail，会清空它当前的高亮（「第二条 rail 被第一条的导航污染」）。故 `sync_persistent_active` 遍历全部 rail 时先经 `WidgetRegistry::has_active_key(group, key)`（只读成员探测）**守卫**，仅对真正拥有该 `active-value` 的 rail 施加。守卫后：导航型 rail 各自独立、装饰/工具型 rail 不受打扰；单 rail 时该守卫恒真 → 行为与改造前完全一致（零回归）。
 - **热重载一致**（`huiyu-gui-core/src/ui/parse_cache.rs`）：属性等价比对纳入 `active_attributes`，避免缓存 / 热重载漏比对该桶。
 - **消费范围（仅 `Button`）**：词法器对**任意**标签都会把 `:active {}` 解析进 `active_attributes`，但 `create_widget` 中**只有 `Button` 分支读取该桶并落到 `is_active` / `active_bar_*`**——给其它组件写 `:active` 会被解析却无消费、不产生视觉。若需要「选中行 / 选中项」语义，`List` / `Tree` 走的是 `:clicked`（`clicked_bg_color`），非 `:active`。另注意几处**同名不同义**的 `active` 与本状态无关：`Slider::set_active_icon`（选中图标切换）、`ScrollView` / `Table` / `TextArea` / `Tree` 内部 `is_active()`（滚动动画运行中）、DSL `Theme { active: true }`（注册后即应用为当前主题）。
 
@@ -867,7 +867,7 @@ fn configure(_app: &mut Application) {
 }
 ```
 
-**② 多例并存（M18·D1/D2）**——左侧竖条 + 顶部横栏，内容在**两轴**同时内缩让位，两条 rail 与内容三方两两不相交：
+**② 多例并存**——左侧竖条 + 顶部横栏，内容在**两轴**同时内缩让位，两条 rail 与内容三方两两不相交：
 
 ```rust
 use global_api::Dock;
@@ -881,7 +881,7 @@ fn configure(_app: &mut Application) {
 }
 ```
 
-**③ 角落停靠（M18·E1）**——右下常驻状态条（贴角、内容让位），与左侧导航条混用：
+**③ 角落停靠**——右下常驻状态条（贴角、内容让位），与左侧导航条混用：
 
 ```rust
 use global_api::{Dock, LayerAnchor, Corner};
@@ -899,7 +899,7 @@ fn configure(_app: &mut Application) {
 > 角落采「过预留」：受限于「内容 = 单一矩形」模型，角落块会连带让出它所触的整条边带（保证严格不相交、
 > 事件不双触发），代价是内容比理论最小值略小。若要「只贴一角/一条、其余内容照旧」，用下方的覆盖式 overlay。
 
-**④ 覆盖式 overlay（M18·F1/F2/F3）**——左侧贴边让位 rail（双发）+ 顶部全宽半透明覆盖条（命中优先）同屏并存：
+**④ 覆盖式 overlay**——左侧贴边让位 rail（双发）+ 顶部全宽半透明覆盖条（命中优先）同屏并存：
 
 ```rust
 use global_api::{Dock, LayerPass};
@@ -920,8 +920,8 @@ fn configure(_app: &mut Application) {
 | 入口 | 位置 | 作用 |
 |------|------|------|
 | `global_api::set_persistent_layer(ui_name, dock)` | `common/global_api.rs` | 登记四边条带常驻层规格；**可多次调用登记多例**（同名去重） |
-| `global_api::set_persistent_layer_anchor(ui_name, anchor)` | 同上 | 登记任意停靠锚（四边 `Edge` / 角落 `Corner` / 覆盖 `Overlay`）的常驻层规格（M18·E1/F1） |
-| `global_api::set_persistent_layer_overlay(ui_name, x, y, w, h, pass)` | 同上 | 登记覆盖式常驻层（M18·F1/F3）：`w/h` 传 `f32::INFINITY` = 沿该轴拉伸到窗口边 |
+| `global_api::set_persistent_layer_anchor(ui_name, anchor)` | 同上 | 登记任意停靠锚（四边 `Edge` / 角落 `Corner` / 覆盖 `Overlay`）的常驻层规格 |
+| `global_api::set_persistent_layer_overlay(ui_name, x, y, w, h, pass)` | 同上 | 登记覆盖式常驻层：`w/h` 传 `f32::INFINITY` = 沿该轴拉伸到窗口边 |
 | `global_api::register_rail_active_key(ui_name, key)` | 同上 | 登记「内容视图 → rail 高亮项」映射（应用业务约定，框架不内置具体视图名；同名去重） |
 | `global_api::retain_persistent_on(&[ui_name])` | 同上 | **白名单**门控：rail 只显示在列出的内容界面，其余界面不显示（不叠加 / 不内缩 / 不收事件） |
 | `global_api::exclude_persistent_on(&[ui_name])` | 同上 | **黑名单**门控：除列出的内容界面外都显示 rail（与 `retain_persistent_on` 互斥、后设覆盖先设） |
@@ -957,12 +957,12 @@ fn configure(_app: &mut Application) {
 
 #### 现状与边界
 
-- **多例并存 ✓**（M18·D1）：`PERSISTENT_SPEC` / `PERSISTENT` 为进程级 **`Vec` 多槽**，`set_persistent_layer(_anchor/_overlay)` 可多次调用登记多条常驻层（如左 + 顶 + 角落 + 覆盖），各自独立构建、跨导航均不销毁；同名 `ui_name` 去重。
-- **停靠形态＝四边条带 + 角落块 + 覆盖式自由矩形 ✓**（M18·E1/C 组）：`LayerAnchor::Edge(Dock)` 覆盖四边通长条带，`LayerAnchor::Corner` 支持占用型角落，`LayerAnchor::Overlay` 支持悬浮内容之上的自由矩形（含内部自由定位与全宽/全高覆盖条）。
-- **事件模型＝双轨并存 ✓**（M18·F2）：「不相交双发」（贴边/角落）与「overlay 命中优先」（覆盖）在同一多例常驻层体系按实例声明共存：贴边/角落仍靠「绝对坐标双发 + 矩形两两不相交」（零回归）；拦截型覆盖层命中时独占派发、不依赖不相交前提；穿透型不吃鼠标。覆盖层的把手（M15·C3 `layer-dock`）可把覆盖层拖泊回四边（厚度按窗口夹住）。
-- **覆盖层命中粒度 ✓**（M18·F3）：`LayerPass::Blocking` 拦截（命中优先，滚轮/双击/文件落点同口径吞掉）/ `LayerPass::Passthrough` 仅装饰穿透两态可配；与 §2.3 Mask/scrim 语义对齐。镂空区「聚光灯点穿」＝把覆盖层 `.ui` 拆为若干 Blocking 子矩形或多条 overlay 层组合，单矩形内无逐像素穿透位图。
+- **多例并存 ✓**：`PERSISTENT_SPEC` / `PERSISTENT` 为进程级 **`Vec` 多槽**，`set_persistent_layer(_anchor/_overlay)` 可多次调用登记多条常驻层（如左 + 顶 + 角落 + 覆盖），各自独立构建、跨导航均不销毁；同名 `ui_name` 去重。
+- **停靠形态＝四边条带 + 角落块 + 覆盖式自由矩形 ✓**：`LayerAnchor::Edge(Dock)` 覆盖四边通长条带，`LayerAnchor::Corner` 支持占用型角落，`LayerAnchor::Overlay` 支持悬浮内容之上的自由矩形（含内部自由定位与全宽/全高覆盖条）。
+- **事件模型＝双轨并存 ✓**：「不相交双发」（贴边/角落）与「overlay 命中优先」（覆盖）在同一多例常驻层体系按实例声明共存：贴边/角落仍靠「绝对坐标双发 + 矩形两两不相交」（零回归）；拦截型覆盖层命中时独占派发、不依赖不相交前提；穿透型不吃鼠标。覆盖层的把手（`layer-dock`）可把覆盖层拖泊回四边（厚度按窗口夹住）。
+- **覆盖层命中粒度 ✓**：`LayerPass::Blocking` 拦截（命中优先，滚轮/双击/文件落点同口径吞掉）/ `LayerPass::Passthrough` 仅装饰穿透两态可配；与 §2.3 Mask/scrim 语义对齐。镂空区「聚光灯点穿」＝把覆盖层 `.ui` 拆为若干 Blocking 子矩形或多条 overlay 层组合，单矩形内无逐像素穿透位图。
 - **rail 内部布局＝任意组件树，但朝向需匹配停靠方位**：`Left/Right` 竖条用 `VLayout` + `height: match_parent`，`Top/Bottom` 横条用 `HLayout` + `width: match_parent`，`Corner`/`Overlay` 为其 `w × h` 矩形内任意小布局；否则内容在窄条内排布观感不符。designer 当前仅用 `Left`（overlay 通道已就绪，尚无活样板接线）。
-- **多例高亮各自独立 ✓**（M18·D3）：`sync_persistent_active` 经 `has_active_key` 成员守卫，仅对拥有该 `active-value` 的 rail 施加，导航一条 rail 不清空其它 rail 的高亮。
+- **多例高亮各自独立 ✓**：`sync_persistent_active` 经 `has_active_key` 成员守卫，仅对拥有该 `active-value` 的 rail 施加，导航一条 rail 不清空其它 rail 的高亮。
 - **内容层布局＝完全任意**：主内容视图照常书写任何 `.ui`，框架自动以 `content_area` 合成可用区缩减并 `inset_layouts_multi` 平移让位，无需内容侧感知。
 - 内容视图**不再** `Include` 导航片段，也**无需**任何 `nav_bg_*` 字段；`rail_active_key` 是 `ui_name → 高亮 key` 的唯一读取源，映射由应用经 `register_rail_active_key` 登记，**新增根视图时在应用 `configure` 里加一行登记即可**（框架不感知具体视图名）。
 
@@ -1074,11 +1074,11 @@ Dialog {
 | `border-width` / `border-color` | 分别设置边框宽度 / 颜色 |
 | `border-radius` | 圆角半径（像素） |
 | `h-align` / `v-align` | 交叉轴落位与内容对齐：水平 `left/center/right`、垂直 `top/center/bottom`（**没有** `start` / `end` / `stretch` 这几档，写了按「未声明」逐级回落）；`gravity` / `align` 是这两轴的双轴复合简写。消费面与不适用清单见 [§7.7](#77-自绘容器的统一布局口径) |
-| `gravity` / `align` | `h-align` + `v-align` 的**双轴复合简写**：`center` 定两轴，`left` / `right` 只定水平，`top` / `bottom` 只定垂直，组合值裸写 `left\|bottom` 与引号版 `"left\|bottom"` **等价生效**（M29·G7；裸写时 `\|` 两侧不得留空格，要带空格用引号版）；逐轴回落链「子件显式 > 子件简写 > 容器显式 > 容器简写 > left/top」，主引擎与 9 类自绘容器同一出口（M29·G1b） |
+| `gravity` / `align` | `h-align` + `v-align` 的**双轴复合简写**：`center` 定两轴，`left` / `right` 只定水平，`top` / `bottom` 只定垂直，组合值裸写 `left\|bottom` 与引号版 `"left\|bottom"` **等价生效**（裸写时 `\|` 两侧不得留空格，要带空格用引号版）；逐轴回落链「子件显式 > 子件简写 > 容器显式 > 容器简写 > left/top」，主引擎与 9 类自绘容器同一出口 |
 | `justify-content` | **主轴**剩余空间分配：`start`（缺省）/ `end` / `center` / `"space-between"` / `"space-around"` / `"space-evenly"`；`HLayout` / `VLayout` 与自绘容器的流式内容都消费，与 `weight` 互斥，容器 `wrap_content` 或有 `match_parent` 子件时自动退化 |
 | `hidden` | 通用显隐位：不渲染、不占布局空间、不建控件、不参与交互，且**级联**整棵子树（与 `visible` 的区别见 [§7.7](#77-自绘容器的统一布局口径)） |
 | `visible` | 是否可见：`true` / `false`（保留实例，仅切换显示） |
-| `opacity` | 渲染层透明度系数（M29·G6，2026-11-20 交付）：`0.5`（≤1 按分数）/ `50%` 与 `"50%"`（两条路径同尺）/ `128`（>1 按 `0..255` 字节）三档归一，越界钳位、不可解析等价于没写（255）；**级联**整棵子树逐级相乘（父 `0.8` × 子 `0.5` ⇒ 子生效 `0.4`），`ScrollView` / `Tab` / `Splitter` / `Dialog` / `Drawer` / `FloatLayout` / `Badge` 七类宿主的**内层子件各自独立生效**（与宿主系数相乘）；与 `hidden` 的根本区别是 `opacity: 0` **仍占布局空间、仍可点**（类比 CSS `opacity:0` 而非 `display:none`，刻意不做命中与焦点屏蔽）；它是纯渲染作用域而非组件字段 ⇒ 不进任何 `set_attr`、`get_attr` 读不到，伪类块 `:hover { opacity }` **不生效**。支持 `{{}}` 绑定、`VisualState` 覆盖/过渡/`ImplicitAnimation`、`PropertyAnimation` 与 `BehaviorAnimation` 的 `opacity` 目标；口径详见 [container.md](huiyu-gui/documents/container.md) 的 `opacity` 节与演示页 `ac/opacity` |
+| `opacity` | 渲染层透明度系数（2026-11-20 交付）：`0.5`（≤1 按分数）/ `50%` 与 `"50%"`（两条路径同尺）/ `128`（>1 按 `0..255` 字节）三档归一，越界钳位、不可解析等价于没写（255）；**级联**整棵子树逐级相乘（父 `0.8` × 子 `0.5` ⇒ 子生效 `0.4`），`ScrollView` / `Tab` / `Splitter` / `Dialog` / `Drawer` / `FloatLayout` / `Badge` 七类宿主的**内层子件各自独立生效**（与宿主系数相乘）；与 `hidden` 的根本区别是 `opacity: 0` **仍占布局空间、仍可点**（类比 CSS `opacity:0` 而非 `display:none`，刻意不做命中与焦点屏蔽）；它是纯渲染作用域而非组件字段 ⇒ 不进任何 `set_attr`、`get_attr` 读不到，伪类块 `:hover { opacity }` **不生效**。支持 `{{}}` 绑定、`VisualState` 覆盖/过渡/`ImplicitAnimation`、`PropertyAnimation` 与 `BehaviorAnimation` 的 `opacity` 目标；口径详见 [container.md](huiyu-gui/documents/container.md) 的 `opacity` 节与演示页 `ac/opacity` |
 
 ### 4.3 颜色
 
@@ -1251,7 +1251,7 @@ Label { text: {{min(panel, 320)}} / {{clamp(panel, 200, 400)}} / {{upper(keyword
 
 | 通道 | 属性名 | 链路 |
 |---|---|---|
-| 布局 | `width` `height` `x` `y` `weight` `min_*` `max_*` `padding*` `margin*` `space` `gap` `hidden` `opacity`（M29·G6） | 求值 → `parse_layout_value`（`match_parent` / `wrap_content` / 带单位数值 / **裸数字按 px**）→ 写回组件属性树 → 重跑 locate → 复用 resize 的整树重建管线（保留滚动 / 焦点 / Tab / Tree 状态）；`opacity` 借用同一条「终值烘回组件树」通道，但**消费方是渲染层**（`ALPHA_OWN` 唯一真源 + 压弹栈）而非布局引擎，布局侧对它零计算 |
+| 布局 | `width` `height` `x` `y` `weight` `min_*` `max_*` `padding*` `margin*` `space` `gap` `hidden` `opacity` | 求值 → `parse_layout_value`（`match_parent` / `wrap_content` / 带单位数值 / **裸数字按 px**）→ 写回组件属性树 → 重跑 locate → 复用 resize 的整树重建管线（保留滚动 / 焦点 / Tab / Tree 状态）；`opacity` 借用同一条「终值烘回组件树」通道，但**消费方是渲染层**（`ALPHA_OWN` 唯一真源 + 压弹栈）而非布局引擎，布局侧对它零计算 |
 | 普通 | 其余全部 | 求值 → `set_widget_attr`（含同值短路） |
 
 **作用域（一期写死，互不污染）**：`{{}}` 只看**视图字段**；行模板的 `$field` / `$index` **不参与**
@@ -2118,7 +2118,7 @@ Drop 目标；把内容拖出到 OS 不做。
 8. **锁与 await**：注册表锁内只做同步钩子调用；跨 `await` 的回写（模型、常驻层重排）先 `take_dnd_reorder()` / `take_dnd_layer()` **收集出队**，跳出循环后再执行，守 `VIEW_REGISTRY → view(AsyncMutex) → widget_registry(std Mutex)` 锁序。
 9. **能力位双路径**：静态字面量与运行期 `{{field}}` 都必须接（§11.3 铁律）；C0 之后登记沿 `children` 递归（`register_dnd_caps_tree` 与主递归共用 `apply_dnd_caps` 同一口径，不升第二套判断）。
 10. **模型回写只覆盖 `Vec<T>`**：`reorder_view_bound_items` 经 `#[view]` 宏生成的回写臂生效，单值字段/Select `options` 拿不到，改了也会被下次数据同步盖回。
-11. **让位判定双路径织入**：文本控件「按下落在既有非空选区 → 交给 DnD、跳过原生扩展选区」的守卫，顶层按下与宿主内容点击（`ScrollView::handle_content_click`）是两处独立代码，**必须同口径织入**——只织其一会让注入滚动容器的内层文本控件（示例页内容整体走 `content_slot`）按下即清选区、拖拽静默起不来（M15·B4 的 ScrollView 宿主缺守卫教训）。
+11. **让位判定双路径织入**：文本控件「按下落在既有非空选区 → 交给 DnD、跳过原生扩展选区」的守卫，顶层按下与宿主内容点击（`ScrollView::handle_content_click`）是两处独立代码，**必须同口径织入**——只织其一会让注入滚动容器的内层文本控件（示例页内容整体走 `content_slot`）按下即清选区、拖拽静默起不来（的 ScrollView 宿主缺守卫教训）。
 
 **接入一个新组件：四步**
 
@@ -2304,7 +2304,7 @@ UI 泵（单任务）  recv() → route_event() 同步判路由 → spawn_callba
 
   「读不到脏集」必须折成 `Full` 而不是 `Skip`——把未知当成「没有脏字段」就是静默丢数据。**M42** 据此
   把宏视图改为**惰性 opt-in**：`#[view_impl]` 生成的 `dirty_fields()` 带一位 `throttle_enabled`，从未
-  `mark_dirty` 过**集合类字段**（`Vec<T>` 绑定字段）就恒返回 `None` ⇒ 走全量，逐字等同 M25·B4 之前；
+  `mark_dirty` 过**集合类字段**（`Vec<T>` 绑定字段）就恒返回 `None` ⇒ 走全量，逐字等同改造之前；
   首次显式标脏才转入 `Some(..)` 节流（此后粘住，`clear_dirty` 不回退开关）。
   为什么必须改：宏生成实现原先**无条件**返回 `Some(&self.dirty_fields)`，而 `Some(&[])` 的语义是
   「本轮无字段变 ⇒ 整轮跳过」——每一个忘登记脏字段的视图（全仓当时一个也没有调过 `mark_dirty`）
@@ -2404,7 +2404,7 @@ pub struct MouseAreaDemo {
 | `perf|callback` | 回调墙钟 + `handler=<名>,cb=<us>,attr=<us>,layout=<us>,sync=<us>,replay_calls=<实际下发条数>,replay_skipped=<短路条数>,yields=<让出次数>` 与 `cpu=<us>,cpu%=<占比>,scope=<thread\|proc\|none>`（Apple 系只有进程级近似；wasm 拿不到 CPU，`scope=none` 并只按墙钟判断）。`attr/layout/sync` 三栏严格对应收尾 ①②③ 三段、可相加；**门关时这些栏恒 0，一行都不多付** |
 | `perf|callback.slow` | 慢回调护栏（**不受门控**）：墙钟超阈 **且** 回调体一次都没让出（让出次数由任务体外的 `CountYields` 适配器统计）——即「在烧」 |
 | `perf|callback.reentrant` | 回调内 `await` 框架自身服务，已降级为转投消息 |
-| `perf|callback.stall` | 某视图的回调任务**在同一个阶段停住**超阈（默认可见）：快照带 `phase=` / `held=` / `handler=` / `queued=` / `rounds=`，跨视图同时卡住时追加 `;also-stuck=[…]`（M71·H31，见 §6.12.10） |
+| `perf|callback.stall` | 某视图的回调任务**在同一个阶段停住**超阈（默认可见）：快照带 `phase=` / `held=` / `handler=` / `queued=` / `rounds=`，跨视图同时卡住时追加 `;also-stuck=[…]`（见 §6.12.10） |
 | `perf|callback.lockwait` | 拿 `view_ref` 锁实际等了超阈那么久（默认可见），即「在等」而不是「在烧」的直接读数 |
 | `perf|callback.cancel` | 定点取消真的摘掉某视图的在途回调（warn 级、不受门控）：`view=…;handler=…;phase=cancelled;was=…;rounds=…;queued=…`；积压条数同时进 `CancelReport`（M83，见 §6.12.11②） |
 | `perf|task.cancel` | `Task::cancel` 真的取消了一条在途后台任务（warn 级），同条 warn 带 `thread_leaked=1`（M85，见 §6.12.11②） |
@@ -2416,8 +2416,8 @@ pub struct MouseAreaDemo {
 两个读数共用一个旋钮才对得上账）；
 `HYGUI_REPLAY_STRICT=1` / `HYGUI_SYNC_STRICT=1` 把收尾 ①② / ③ 退回改造前全量（**只用于对照取证**，见 §6.12.4）；
 `HYGUI_CALLBACK_GATE` 控 L3 限流档（debug 默认 `Throttle`、release 默认 `Warn`）；
-`HYGUI_CB_SAMPLE_MS=<ms>` 改看门狗采样间隔（默认 500，下限 50；M84·L3）；
-`HYGUI_RENDER_DEADLOCK_MS=<ms>` 是**渲染档专用**判死阈值，缺省沿用 `HYGUI_CB_DEADLOCK_MS`（M84·L4）；
+`HYGUI_CB_SAMPLE_MS=<ms>` 改看门狗采样间隔（默认 500，下限 50）；
+`HYGUI_RENDER_DEADLOCK_MS=<ms>` 是**渲染档专用**判死阈值，缺省沿用 `HYGUI_CB_DEADLOCK_MS`；
 `HYGUI_CB_CANCEL_ON_STALL=0` 关掉判死取消（只报警、要重启），反向对照门禁用它。
 
 **验收夹具**：`huiyu-gui-example` 的 `ac/callback_stress` 页，六个按钮分别覆盖
@@ -2431,9 +2431,9 @@ pub struct MouseAreaDemo {
 页内那组「帧 #N / 帧间隔」读数**不是**冻结证据：帧心跳 `on_tick` 本身也是本视图的回调，
 按 §6.12.3 必须排队，故 `worst_gap_ms` 现在量的是「本视图回调链的排队延迟」。
 
-#### 6.12.10 停摆自检与在途兜底（M71·H31）
+#### 6.12.10 停摆自检与在途兜底
 
-治理的故障形态是「**画面照常见效、所有视图的异步回调集体不动**」（业务台账 advice §34）。
+治理的故障形态是「**画面照常见效、所有视图的异步回调集体不动**」。
 改造前这一形态**没有任何一行日志能回答最基本的一问**：任务没被轮询，还是 parked 在某个 `await`。
 本轮先把静默死亡做成可诊断，同时修掉两条确凿缺陷：
 
@@ -2509,9 +2509,9 @@ pub struct MouseAreaDemo {
   `global_api::take_cancel_reports()` 交回业务（`CancelReport` 含 `queued` 与 `handler`；队列上限 32/进程，
   溢出只计数不堆积）。
 - 触发者除上面两个，业务还能在回调体内**给自己挂超时预算**（`CancelScope::deadline(ms)` /
-  `arm_deadline(ms)`，M81·G4）：不必等看门狗阈值，到点折算成同一次取消、本轮在下一个让出点被丢弃。
+  `arm_deadline(ms)`）：不必等看门狗阈值，到点折算成同一次取消、本轮在下一个让出点被丢弃。
   取消现场（断在哪一段、跑了几轮）可由 `current_cancel_handle()` 的 `last_phase()` / `rounds()` /
-  `last_cancel()` **peek**（不取走，M81·G5）——与 `take_cancel_reports()` 是同一条队列的两个消费口。
+  `last_cancel()` **peek**（不取走）——与 `take_cancel_reports()` 是同一条队列的两个消费口。
   四件套用法与边界详见 [background_task.md](huiyu-gui/documents/background_task.md)。
 - 后台任务：`background_task::Task::cancel(token)`（等价 `global_api::cancel_task`）摘归属 + 作废结果 +
   回投 `UiMessage::TaskCancelled`，done 段拿到 `TaskOutcome::Cancelled`；详见
@@ -2532,16 +2532,16 @@ pub struct MouseAreaDemo {
 
 **⑤ 取消之后：不重试、不跨视图级联（C2）**。框架丢弃被取消的那一轮（回调 future 或后台结果）即结束，
 **不自动重放、不自动重试**，也不因为 A 视图被取消去动 B 视图。补偿点只有两个：回调侧 `CancelScope` 的清理闭包
-（M81·G3）、后台侧 done 段的 `Cancelled` 臂。业务若不在两处收尾，半成品写入就留在模型里——框架不持快照，
+后台侧 done 段的 `Cancelled` 臂。业务若不在两处收尾，半成品写入就留在模型里——框架不持快照，
 无法回滚（C1 边界）。
 
-**⑥ 复测状态（M86·P3）**。2026-11-18 桌面腿（Windows 22H2，debug + `cb-hang`，watchdog
+**⑥ 复测状态**。2026-11-18 桌面腿（Windows 22H2，debug + `cb-hang`，watchdog
 `deadlock_ms=1500 / render_deadlock_ms=1500 / cancel_on_stall=true`）拿到两处结论：
 
 - **⑯ M85 已转正（真机全套命中）**：`Task::cancel(token=1) → true`；两条 warn（取消当刻 + 后台段跑完，
   均带 `thread_leaked=1`）；`perf|task.cancel` 打点与 `pump.lag|msg=TaskCancelled` 回投；done 段收到
   `Cancelled`（`cb=5us`，无 `TaskDone`）；视图此后照常可点。
-- **⑮ M84·L5 桌面走不到——结构缺口，已降 `[~]`**：钩子登记成功（`cb-render-hang: requested=3000ms
+- **⑮ 桌面走不到——结构缺口，已降 `[~]`**：钩子登记成功（`cb-render-hang: requested=3000ms
   (debug_assertions=true)`，dispatch 也落到 `handler=cb_render_hang`），但**永不消费**：无
   `callback.deadlock` 报警、无「渲染停摆」措辞、无新工件，dispatch 后日志连续无 3 秒空洞。根因：Windows
   正常业务每帧增量渲染由**泵线程**处理 `RenderDirtyRequest` 消息驱动（`UserEvent` 无此变体、该渲染臂未打标），
@@ -2552,14 +2552,14 @@ pub struct MouseAreaDemo {
   在 Web 端不渲染（整行/行尾缺失；serve 产物 sha256 与磁盘一致、非旧构建；桌面同 DSL 正常）⇒ ⑮⑯
   **无入口可点**，Web 侧读数仍空。且即使可见，按 ④ Web 结构性无检测、⑯ 只会走「就地执行」退化（
   `cancel → false`、done 拿到 `Done`）。缺行原因未定位，登记为观察项。
-  同批 M81·G6 新增的 ⑰（回调内自挂预算）与 ⑮⑯ 排在同一行，**本次复测之后才加入、未上 Web 复点** ⇒
+  同批 新增的 ⑰（回调内自挂预算）与 ⑮⑯ 排在同一行，**本次复测之后才加入、未上 Web 复点** ⇒
   按同一观察项对待（它的预算走等待侧同源代码，缺的是入口不是机制，但未经实测不得写成「Web 可用」）。
 - 旧工件澄清：本轮脚本读取的 `huiyu-cb-deadlock-13360.txt`（`cb_never held=28146ms`，本地 15:13）是 M79
   取证残留；本次运行（本地 16:45）未产生新工件，该读数**不采信**。
 - Android / iOS 「判死 → 取消 → 视图恢复」仍**环境阻塞未跑**，`perf|callback.cancel` 在这两端无实测读数；
   M81–M83 的端到端结论仍只到「同源编译通过 + 时序两半由单测钉住」。
 
-Roadmap 里 M84·L5 以 `[~]`、M85·⑯ 以 `[x]` 登记，不接受任何「三端已验证」的说法。
+Roadmap 中这两项分别以 `[~]`、`[x]` 登记，不接受任何「三端已验证」的说法。
 
 ---
 
@@ -2677,7 +2677,7 @@ Tab {
 |------|----------|----------------|------|
 | `ScrollView` | 纵向 + 横向 | 内容超出可视区 | 通用滚动容器；最外层纵向滚动条挂窗口右边缘统一管理；支持嵌套 ScrollView（滚轮边界转发） |
 | `List` | 纵向 | 行总高超出组件高度 | 轨道/滑块色取 `theme.list_scrollbar_color`；支持滚轮与滑块拖拽 |
-| `GridView` | 纵向 | 单元行总高超出组件高度 | M31·D4 新增：轨道/滑块同取 `theme.list_scrollbar_color`，滚轮/滑块拖拽/悬停全套接线；可视区间只调虚拟化基座 `visible_cell_range`，内容总高与可滚上限走同一条 `content_extent()` 算式（详见 [grid_view.md](huiyu-gui/documents/grid_view.md)）。**`height` 请写显式值**——布局层没有本件的 `wrap_content` 估算分支，写了只会拿到 0 高 |
+| `GridView` | 纵向 | 单元行总高超出组件高度 | 新增：轨道/滑块同取 `theme.list_scrollbar_color`，滚轮/滑块拖拽/悬停全套接线；可视区间只调虚拟化基座 `visible_cell_range`，内容总高与可滚上限走同一条 `content_extent()` 算式（详见 [grid_view.md](huiyu-gui/documents/grid_view.md)）。**`height` 请写显式值**——布局层没有本件的 `wrap_content` 估算分支，写了只会拿到 0 高 |
 | `Tree` | 纵向 | 展开节点总高超出组件高度 | 同取 `theme.list_scrollbar_color` |
 | `Table` | 纵向 + 横向 | 行总高 / **可滚列**总宽超出组件尺寸 | 双滚动条（`draw_scrollbar_y` / `draw_scrollbar_x`）：滑块可拖拽、轨道点跳（命中带为整条轨道，横轴取叠加条带 8px、纵轴取 10px），滚轮滚纵、触控板横向手势滚横（`scroll_x_by`）；表头随横向滚动同步定位；`fixed: "left"/"right"` 锁定列不随横向滚动，横向轨道仅覆盖中部可滚视口（详见 [table.md](huiyu-gui/documents/table.md)）。**宽度请写 `match_parent`**：写死像素且宽于外层 `ScrollView` 视口时，会同时出现「外层横条 + 表格横条」两条，后者还被外层裁掉一截拖不到 |
 | `TextArea` | 纵向 | 文本行数超出可视高度 | 滚动条可拖拽（`scrollbar_geom` / `begin_scrollbar_drag`），滚轮亦可 |
@@ -2693,7 +2693,7 @@ Tab {
 
 ### 7.7 自绘容器的统一布局口径
 
-`Table` / `ScrollView` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 这 9 个容器的子件由**容器自己**建件与落位（不经过主布局引擎），但它们与顶层布局容器读的是**同一份 `.ui` 声明**，必须给出同样的几何。为此九者共用一套实现（`huiyu-gui-core/src/component/widget/layout_util.rs`），**六条规则**与主引擎（`huiyu-gui-ui/src/tree/locate.rs`）同源，后两条（对齐、分布）由 M29·G1b 接入：
+`Table` / `ScrollView` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `FloatLayout` / `Splitter` 这 9 个容器的子件由**容器自己**建件与落位（不经过主布局引擎），但它们与顶层布局容器读的是**同一份 `.ui` 声明**，必须给出同样的几何。为此九者共用一套实现（`huiyu-gui-core/src/component/widget/layout_util.rs`），**六条规则**与主引擎（`huiyu-gui-ui/src/tree/locate.rs`）同源，后两条（对齐、分布）由 接入：
 
 | 规则 | 结论 |
 |------|------|
@@ -2935,7 +2935,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | | `3d` | Scene3D 组件；开启即自动连带 `render-wgpu`（3D 合成在 GpuPresent 内完成） | 否 |
 | | `webview` | `Html` 系统 WebView 真嵌；`?` 按需转发已启用平台 backend 的 `sys-webview`（桌面/iOS/Android） | 否 |
 | | `hls` | HLS(M3U8) 远程点播（core `sys-hls`，仅 std::net）；**隐式开启 `video`**，仅桌面/Android 原生目标有意义 | 否 |
-| | `hy-par-raster` | M19·T3⑥ 行带并行光栅（透传 core 同名 feature）；运行时仍可用 `HYGUI_PAR_RASTER=0` 对照 | 否 |
+| | `hy-par-raster` | 行带并行光栅（透传 core 同名 feature）；运行时仍可用 `HYGUI_PAR_RASTER=0` 对照 | 否 |
 | **默认** | `default` | `= ["windows", "linux", "mac"]`（桌面平台底座；camera/audio/video 需显式开） | — |
 
 > 使用方式见本节末 [§10.5 库发布](#105-库发布cratesio)：桌面直接用 `default`，其余平台
@@ -3396,7 +3396,7 @@ wasm-pack build huiyu-gui-example --target web --out-dir target/web/huiyu-gui-ex
       （清单由打包工具按字体扩展名扫描生成）。若做子集化，必须覆盖示例页全部中文 +
       Emoji/拉丁回退所需字形，缺字风险只能靠全量目视把关（打包工具不校验字形覆盖）。
       「字体未就绪时先用系统后备、加载完再切换」需把 shaping 改异步或加兜底路径，**明确不做**
-      （见归档 M12·W2）；缺失字体的正确行为仍是宿主页硬报错且不启动 wasm。
+      （见归档 ）；缺失字体的正确行为仍是宿主页硬报错且不启动 wasm。
 
 ### 10.3 Android
 
@@ -3993,7 +3993,7 @@ fn configure(_app: &mut huiyu_gui_core::app::app::Application) {
 | 通道 | 能直接用 `@click` 等交互吗 | 做法 |
 |------|--------------------------|------|
 | **A 通道** | ✅ 可用 | 三种接法可同时使用（详见组件文档 [`custom_component.md`](huiyu-gui/documents/custom_component.md)「回调声明」节）：① 模板体内置元素上写 `@event: "handler"`，展开后走现成派发链（handler 需在使用处 View 存在，多实例路由同名 handler 区分不了实例）；② **回调形参**（推荐，对标 QML `onClicked`）：形参收 handler 名——`onTap: ""` + 体内 `@click: {{onTap}}` + 使用处 `onTap: "score_up"`，`@` 前缀属性同样参与形参替换（core 门禁⑬）；③ 使用处 tag 上直写 `@click: "handler"`，与非形参属性一同**透传插回实例根**（core 门禁⑭） |
-| **B 通道** | ✅ 已接通（M22·B4①/B4③ 交付） | 组件自身覆写 `is_interactive()` 能力位 + `on_mouse_press`/`on_mouse_release`/`on_mouse_hover` 三通用钩子后，注册表以本组件 id 派发 `@click` 回投声明处 handler（按下即派发、恒消费返 `true`；容器内命中由容器代转）；活样板 `GaugeWidget`（example 门禁⑪–⑬，`ScrollView` 内同验） |
+| **B 通道** | ✅ 已接通（交付） | 组件自身覆写 `is_interactive()` 能力位 + `on_mouse_press`/`on_mouse_release`/`on_mouse_hover` 三通用钩子后，注册表以本组件 id 派发 `@click` 回投声明处 handler（按下即派发、恒消费返 `true`；容器内命中由容器代转）；活样板 `GaugeWidget`（example 门禁⑪–⑬，`ScrollView` 内同验） |
 | **C 路径** | ✅ 可接（框架内部） | 在 `WidgetRegistry` 鼠标命中链（`handle_mouse_down` 的 `as_clickable` 分支群）为自己的组件加 downcast 分支，三步收尾——改状态、标脏、推事件 |
 
 ```rust
@@ -4006,7 +4006,7 @@ if let Some(led) = w.as_any_mut().downcast_mut::<crate::component::widget::led::
 ```
 
 - **伪类 `:hover` / `:pressed` / `:active`**：对 A 通道模板内的**内置组件**肯定生效（展开后就是内置件，
-  伪类表里的形参槽位同样被替换）；对 B 通道自研组件（M22·B4③ 已交付）：伪类色由工厂经
+  伪类表里的形参槽位同样被替换）；对 B 通道自研组件（已交付）：伪类色由工厂经
   `get_pseudo_color(component, "hover", "background-color")` 自读，框架不做通用兜底、未声明即 `None`，
   状态跃变由组件自己的 `on_mouse_press`/`on_mouse_hover` 钩子维护（活样板 `GaugeWidget`）。
 - **事件载荷约定**（`Event` 结构，`event.rs`）：当前值放 `value`（View 侧从 `event.value` 取，`Value` 支持
@@ -4080,11 +4080,11 @@ global_api::with_widget_by_id_in_view::<GaugeWidget, _>(view_id, "my_gauge", |g|
 
 | 项 | 状态 | 出处 |
 |----|------|------|
-| B 通道组件**自身**写 `@click` 的回投 | 已交付（`is_interactive` + 三通用钩子，example 门禁⑪–⑬钉死）；整页实机走查随 2026-11-09 路线图关闭结清 | Roadmap M22·B4① |
-| 伪类 `:hover` / `:pressed` 对非内置组件生效 | 已交付（工厂 `get_pseudo_color` 自读 + 钩子自维态，门禁⑫/⑬） | Roadmap M22·B4③ |
-| `ScrollView { MyThing {} }` 等内容槽内自定义 tag 的可点可滚集成测 | 结构已覆盖；实机走查随 2026-11-09 路线图关闭结清 | Roadmap M22·A5 |
-| 设计器消费面（工具箱读 `custom_entries()`、属性面板按形参表出条目） | 数据面已就绪；消费面转常设入口（随 2026-11-09 路线图关闭，不挂账） | Roadmap M22·C2 |
-| 跨文件的模板级联加载、组件库 crate 化与版本化、`signal`/方法级对外 API、属性继承与 `required property` 校验、命名空间前缀 | 本期不做（已登记） | Roadmap M22·边界 |
+| B 通道组件**自身**写 `@click` 的回投 | 已交付（`is_interactive` + 三通用钩子，example 门禁⑪–⑬钉死）；整页实机走查随 2026-11-09 路线图关闭结清 | Roadmap |
+| 伪类 `:hover` / `:pressed` 对非内置组件生效 | 已交付（工厂 `get_pseudo_color` 自读 + 钩子自维态，门禁⑫/⑬） | Roadmap |
+| `ScrollView { MyThing {} }` 等内容槽内自定义 tag 的可点可滚集成测 | 结构已覆盖；实机走查随 2026-11-09 路线图关闭结清 | Roadmap |
+| 设计器消费面（工具箱读 `custom_entries()`、属性面板按形参表出条目） | 数据面已就绪；消费面转常设入口（随 2026-11-09 路线图关闭，不挂账） | Roadmap |
+| 跨文件的模板级联加载、组件库 crate 化与版本化、`signal`/方法级对外 API、属性继承与 `required property` 校验、命名空间前缀 | 本期不做（已登记） | 已登记边界 |
 
 ### 11.10 运行期态自述钩子（整树重建不丢态）
 
@@ -4097,7 +4097,7 @@ DatePicker 清空选值、Table 行序/勾选/高亮全丢、Tab 弹回第一页
 此前这件事由工厂里**十几对手写** `get_all_*` + `restore_*` 完成，每加一个有状态组件就要去工厂加一对，
 漏加即丢态；更糟的是每对各自维护一份「下钻哪几种容器」的白名单，覆盖面极不一致（典型：
 `get_all_stacked_selections` 只扫顶层 ⇒ 嵌在 Splitter 面板里的静态 DSL Tab 选中页**必丢**）。
-**M41·R1** 改为**组件自述 + 一条通用递归**（该对已删除，`TabControl` 选中页改走钩子）：
+改为**组件自述 + 一条通用递归**（该对已删除，`TabControl` 选中页改走钩子）：
 
 ```rust
 // huiyu-gui-core/src/component/widget/widget_trait.rs —— Widget trait（三钩子全有默认实现）
@@ -4149,7 +4149,7 @@ fn restore_runtime_state(&mut self, _state: RuntimeState) {}            // 回�
 | `Input` | 光标 / 选区 / 横向偏移 / 焦点 / 获焦时文本快照 / IME 预编辑 / 密文显隐 | 除 `password_revealed` 外均须**未绑 `text`/`value`**（`text` 还须非空才认领，未绑定时文本本身也得搬否则回退占位值） |
 | `Splitter` | 逐条折叠侧 + 折叠前比例快照 | 恒认领（`collapsed` 是 `#[bind(skip)]` 且 `set_attr` 不认）；`boundaries`（拖定比例）仍走 `get_all_splitter_ratios` |
 | `TabControl` | 选中页 + 分屏 pane 选中页 | 恒认领；数据驱动页仍走 `restore_data_tab_pages`，本钩子只管索引 |
-| `Table` | 排序列与方向 / 分组列 / 选中行 / 勾选集 / 折叠组 / 树展开集 | 前三者须**未绑** `sort-column`/`group-column`/`selected-row`（三者中只有 `selected-row` 有下发通道，且要到 **M92·H53** 覆写 `set_attr` 才真实存在，此前那句「须未绑」只是注释里预留的白名单；另两者既未登记 catalog 也全仓零消费点，写 `{{}}` 只会连带让快照不认领、属性本身不生效——已知边界）；后三者是 `HashSet`，恒认领 |
+| `Table` | 排序列与方向 / 分组列 / 选中行 / 勾选集 / 折叠组 / 树展开集 | 前三者须**未绑** `sort-column`/`group-column`/`selected-row`（三者中只有 `selected-row` 有下发通道，且直到后来覆写 `set_attr` 才真实存在，此前那句「须未绑」只是注释里预留的白名单；另两者既未登记 catalog 也全仓零消费点，写 `{{}}` 只会连带让快照不认领、属性本身不生效——已知边界）；后三者是 `HashSet`，恒认领 |
 | 容器 `child_widget_entries` | —— | `Splitter` / `TabControl` / `ScrollView` / `Dialog` / `Drawer` / `FloatLayout` 已覆写 |
 
 **仍走独立手写对的例外**（各有硬性不适配理由，勿「顺手统一」）：
@@ -4188,7 +4188,7 @@ roundtrip 单测（含「绑定在场则不认领」「条数变少不越界」�
 
 完整路线图唯一维护在 **[huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md)**（**当前进行中：
 **M39 · 条件分支指令
-if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）、**M33 · 键盘导航、声明式动作与无障碍最小集**（2026-11-14 交付 K1-K4 + 五处同步；判据 5 的执行手段 M37·W4 `test_driver` 已于 2026-11-20 明确不做 ⇒ 判据 5 结清为「登记不做」）、**M41 · 运行期态自述钩子**（2026-11-15 交付 R1，整树重建不丢态，见 §11.10，余 R2/R3 待迁评估）、**M42 · 集合回灌节流改惰性 opt-in**（2026-11-15 交付 T1-T4，宏视图默认不再参与节流、「忘标 `mark_dirty` = 静默陈旧」从默认结局里移除，见 §6.12.4，余分页演示页实机走查）、**M26 · 状态机与隐式动画**（2026-11-14 交付 V1-V6 + 五处同步，实机项 `[~]` 保留）、**M35 · 文本能力补齐**（2026-11-13 交付 P1/P2/P4，P3 RTL 阻塞拆期）、**M36 · 应用级能力补齐**（2026-11-13 交付 N1/N2/N4，N3 阻塞待排期）与 **M43 · Dropdown 下拉菜单**（2026-11-16 交付 D1-D7 一期，D4 两处半成品与 7 条偏差留 Roadmap.md）、**M31 · 数据密集视图基座**（2026-11-21 交付 D1-D5：`component/virtual_view.rs` 成为全仓「滚动偏移 → 该渲染哪几行」的**唯一算式**，List / Tree 行循环上界改走该区间，**D4 新增 `GridView` 模型驱动网格、D5 为 `List` 接上排序过滤代理**，判据 3·4·6 与性能对照页余项留 Roadmap.md）；**M29 · 布局能力补齐已于 2026-11-20 整章关闭**（G0/G1/G1b/G1c/G3 于 2026-11-11 交付归档，G2/G4/G7 于 2026-11-13 交付、G1b 余项同批补齐，**G5** 由用户拍板「不做」、**G6** `opacity` 于 2026-11-20 按「全量覆盖（含内层件独立生效）」交付 ⇒ G0–G7 十档全清，归档见 [RoadmapFinished · M29 第三批与整章关闭](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1第三批与整章关闭g5-定档不做--g6-opacity-交付2026-11-20)）；
+if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据全绿进常驻门禁，余演示页真机走查）、**M33 · 键盘导航、声明式动作与无障碍最小集**（2026-11-14 交付 K1-K4 + 五处同步；判据 5 的执行手段 `test_driver` 已于 2026-11-20 明确不做 ⇒ 判据 5 结清为「登记不做」）、**M41 · 运行期态自述钩子**（2026-11-15 交付 R1，整树重建不丢态，见 §11.10，余 R2/R3 待迁评估）、**M42 · 集合回灌节流改惰性 opt-in**（2026-11-15 交付 T1-T4，宏视图默认不再参与节流、「忘标 `mark_dirty` = 静默陈旧」从默认结局里移除，见 §6.12.4，余分页演示页实机走查）、**M26 · 状态机与隐式动画**（2026-11-14 交付 V1-V6 + 五处同步，实机项 `[~]` 保留）、**M35 · 文本能力补齐**（2026-11-13 交付 P1/P2/P4，P3 RTL 阻塞拆期）、**M36 · 应用级能力补齐**（2026-11-13 交付 N1/N2/N4，N3 阻塞待排期）与 ** 下拉菜单**（2026-11-16 交付 D1-D7 一期，D4 两处半成品与 7 条偏差留 Roadmap.md）、**M31 · 数据密集视图基座**（2026-11-21 交付 D1-D5：`component/virtual_view.rs` 成为全仓「滚动偏移 → 该渲染哪几行」的**唯一算式**，List / Tree 行循环上界改走该区间，**D4 新增 `GridView` 模型驱动网格、D5 为 `List` 接上排序过滤代理**，判据 3·4·6 与性能对照页余项留 Roadmap.md）；**M29 · 布局能力补齐已于 2026-11-20 整章关闭**（G0/G1/G1b/G1c/G3 于 2026-11-11 交付归档，G2/G4/G7 于 2026-11-13 交付、G1b 余项同批补齐，**G5** 由用户拍板「不做」、**G6** `opacity` 于 2026-11-20 按「全量覆盖（含内层件独立生效）」交付 ⇒ G0–G7 十档全清，归档见 [RoadmapFinished · M29 第三批与整章关闭](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1第三批与整章关闭g5-定档不做--g6-opacity-交付2026-11-20)）；
 上述各条**已完成正文一律依维护规则第 4 条移入 [RoadmapFinished.md](huiyu-gui/roadmap/RoadmapFinished.md)**（`[~]` 真机待验项一律留 Roadmap.md）⇒ Roadmap.md 各章只留触发来源、未完成 `[ ]` 项与「边界与不做」；
 **M25 · 表达式绑定与字段级最小回灌**已于 2026-11-13 关闭，整章归档
 [RoadmapFinished · M25](huiyu-gui/roadmap/RoadmapFinished.md#m25--表达式绑定与字段级最小回灌p1已关闭2026-11-13)；
@@ -4203,8 +4203,8 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
 - **M5 · 生态**：已关闭——文档站点与 Chart 三轮扩充（19 种）完成；设计器升格为 M9，图表扩充转常设入口
 - **M6 · 平台扩展（P2，已关闭）**：Android 真嵌 WebView 全链路（JNI 直嵌 + 白屏根因修复 + 桌面 Html
   回归取证）已交付；真机安装验收为环境阻塞（非代码缺口）、iOS 真机为平台硬缺口，随 2026-11-09 关闭销项
-- **M7 · Html/WebView 完善**：已关闭（仅 Android 真嵌项移入 M6）
-- **M8 · Scene3D（P2，已关闭）**：两档能力 + 渐变天空 IBL（C4）+ 方向光阴影（C3）
+- ** 完善**：已关闭（仅 Android 真嵌项移入 M6）
+- **（P2，已关闭）**：两档能力 + 渐变天空 IBL（C4）+ 方向光阴影（C3）
   + 射线拾取与实体级 `@click`（D3）+ 法线贴图与 metallic-roughness 贴图（B3，TBN 多纹理槽）
   + 命令式 API 与实体数据绑定（F4，三层 with_scene3d_by_id + 顶层 `{{field}}` 广播）
   + 实体变换动画（E1，PropertyAnimation 拓展 5 个 3D 变体）
@@ -4215,11 +4215,11 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   **G2 后端矩阵**（`WGPU_BACKEND` 已接通：Vulkan/DX12 全绿，GL 下 Scene3D 因 naga 不支持 depth
   `textureLoad` 整体不可用）→ **G2 关闭**；**G4 实机 200%** rect→物理与 scissor 折算精确无越界；
   G4 分数缩放真机回归随 2026-11-09 关闭结清，E3 glTF 骨架动画维持不做
-- **M9 · DSL 可视化设计器（P2，已关闭）**：`.ui` 所见即所得编辑器——反解与元数据基座、
+- ** 可视化设计器（P2，已关闭）**：`.ui` 所见即所得编辑器——反解与元数据基座、
   编辑器核心、无损往返与代码生成、工程化接入四大域。**验收范围内代码全部交付并进常驻门禁**（designer 全量 98 测绿）：
   无损引擎 A1 无损 CST（`ui/tree/ast.rs`，ac/*.ui 字节级 diff-free）/ A2 catalog（`core/catalog.rs`，71 组件 + 5 一致性门禁）/
   A3 模板索引 / C1 规范化不动点 / B4 命令栈 undo-redo / C2 ViewModel 骨架 / B1 命中反查引擎（`ui/tree/hitmap.rs`）；
-  编辑器主线 **B1 画布（含选中框 + 8 向把手高亮，余项经 M20·S1 装饰型 Overlay 关闭）/ B2 组件树 / B3 属性面板 /
+  编辑器主线 **B1 画布（含选中框 + 8 向把手高亮，余项经 装饰型 Overlay 关闭）/ B2 组件树 / B3 属性面板 /
   B5 布局直操 / C3 实时预览运行模式 / D1 载体 / D2 工程视图 / D3 最小闭环往返无损全部交付**；
   **F 设备调试工作台**五大能力（F1 设备自动发现 / F2 实时 logcat / F3 一键打包→安装→启动 / F4 截屏预览 /
   F5 运行期内容视图独立顶层窗）亦已交付（F3/F4 以 AVD 真机取证）。
@@ -4227,14 +4227,14 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   [2026-11-09 全量关闭记录](huiyu-gui/roadmap/RoadmapFinished.md#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)
 - **M10 · 路径与滑动交互组件（P2）**：PathAnimation 路径动画、PathLayout 路径布局、
   SwipeLayout 滑动操作容器、BehaviorAnimation 行为联动动画四新组件
-- **M11 · Tab 组件增强（P1，最急切）**：标签项自定义 DSL 模板、`tab-position` 四方位、
+- ** 组件增强（P1，最急切）**：标签项自定义 DSL 模板、`tab-position` 四方位、
   命名内容模板池 + `type` 键数据驱动动态页，及 `×` 关闭按钮命中缺陷修复
-- **M12 · Web 字体外置与呈现层遗留成本（P2，已关闭）**：字体字节多份驻留、明文分发阻塞首屏、
+- ** 字体外置与呈现层遗留成本（P2，已关闭）**：字体字节多份驻留、明文分发阻塞首屏、
   缺字体诊断前置、`present_rgba` 默认实现告警、clip 遮罩剩余成本——字体外置使 wasm
   26.7MB→7.9MB 带出的五项代价，均非阻塞；五项代码/单测已全部交付且拿到运行时实测，
   整章已归档（强制 GC 后 JS 堆 64.4→45.1MB、双窗口取数恒为 1、首屏 26.98→14.26MB(br)、
   空清单首条报错即根因、遮罩命中率 98.9%）；仅剩非阻塞的逐帧节奏基线（需可见前台浏览器跑探针页）
-- **M13 · USB 设备接入（P2，已交付·仅桌面）**：`Usb` 静态门面 + `platform::UsbOps` 能力槽，
+- ** 设备接入（P2，已交付·仅桌面）**：`Usb` 静态门面 + `platform::UsbOps` 能力槽，
   桌面 `nusb` 后端 = 枚举 + 句柄 + bulk/中断读写 + 2s 轮询热插拔；Web WebUSB / Android UsbManager /
   iOS 按方案明确不做（文档 [`usb.md`](huiyu-gui/documents/usb.md)、示例 `ac/usb`）
 - **M14 · 麦克风直播能力与网络详情（P1，已交付）**：软静音与软件增益、推送式 PCM sink、采集时间戳、
@@ -4250,7 +4250,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   实机手感清单随 2026-11-09 关闭结清，OS 拖出/跨层吸附维持不做（见 §6.11.5）；
   分层边界与扩展指南（钩子族全表 / 10 条不变式 / 新增组件的四步）见 §6.11.9；
   详见 [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [拖拽与放置 dragDrop](huiyu-gui/documents/drag_drop.md)
-- **M16 · Splitter 容器化与多面板分隔（P2，已全部交付并归档）**：Splitter 容纳真实子面板（现为硬编码
+- ** 容器化与多面板分隔（P2，已全部交付并归档）**：Splitter 容纳真实子面板（现为硬编码
   背景矩形）、N 面板 N−1 条拖拽条与 px/比例双约束、拖拽 `@input`/抬起 `@change` 事件与
   `ratio` 数据绑定、样式走主题派生；详见
   [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [RoadmapFinished · M16](huiyu-gui/roadmap/RoadmapFinished.md)
@@ -4263,7 +4263,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   覆盖式 overlay（F1 命中优先通道 / F2 事件双轨共存 / F3 拦截-穿透粒度，2026-10-31）全部交付；
   打破贯穿布局/事件的「矩形不相交」前提，贴边让位与半透明覆盖同屏并存。详见
   [Roadmap.md](huiyu-gui/roadmap/Roadmap.md) 与 [RoadmapFinished · M18](huiyu-gui/roadmap/RoadmapFinished.md)
-- **M19 · macOS 高分屏渲染性能（P1，已关闭）**：已交付 N1（wgpu A/B）+ N4 `render_scale` +
+- ** 高分屏渲染性能（P1，已关闭）**：已交付 N1（wgpu A/B）+ N4 `render_scale` +
   T3①–⑧（渐变直填/免遮罩裁几何/文本两趟化/行带并行/跨带共享遮罩与 Paint 注册表），1.0 档首帧 present 125.9→33.3ms；
   平台策略拍板桌面恒 tiny-skia 软路径、`wgpu` 保持 opt-in；N5「不出窗口」定案修复与触摸板滚动修复已交付，
   T3⑦ 移动端登记不做（用户指示不动移动端）、N2/N3 维持不做
@@ -4319,8 +4319,8 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   见下面三条各自条目；**M29 不属「明确不做」，系十档全清后整章关闭**，见上条）。
   批次通用口径（五处同步适用性判法、与 M25 的依赖、既有定案不复推清单）与建议开工顺序见
   [Roadmap.md · 对照 QML 盘点立项批次](huiyu-gui/roadmap/Roadmap.md#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)
-- **M26 · 状态机与隐式动画（P0，已完成 V1-V6 交付 2026-11-14）**：本轮交付 **V1 声明与作用域**（`VisualState{name/when/覆盖块}` + `VisualStateTransition{from/to/property/duration/easing}` + `ImplicitAnimation{property/duration/easing}` 三保留标签，`when` 走 M25 `eval_binding_expr` 单一入口，`reconcile_states` 以 `&mut dyn FnMut` 闭包桥接不建第二求值器）、**V2/V3 跃变→属性下发**（复用 `set_widget_attr` + `attr_value_memo` 同值短路，命中过渡且可补间且非高频 ⇒ 起 `StateTween`；未命中 ⇒ 立即赋值）、**V4 隐式动画拦截**（`set_widget_attr` 写入处拦一刀，高频轮直接落终值，判据唯一复用 `callback_pump::is_high_frequency`）、**V5 绑定优先**（同属性两写入方并存 ⇒ `warn_state_conflict_once` 去重告警 + 跳过、绑定赢）、**V6 五处同步**（catalog `RESERVED_TAGS` + `documents/visual_state.md` + `SUMMARY.md` + 两处交叉引用 + ReadMe/ReadMe-en 门面表 + 演示页 `ac/state_machine` 三分区）。执行器**不新造**（`PropertyAnimation` 内新增 `TweenValue` Num/Rgba + `parse_tween_value`，与既有 `EasingCurve` 同一套时间轴）。偏差登记：颜色交叉淡入本轮纳入、文本内容立即、`Opacity` 本轮不接（**该偏差已于 2026-11-20 由 M29·G6 全链路接通** ⇒ `VisualState` 覆盖块与 `ImplicitAnimation` 现可补间 `opacity`，走 G6 的 `prop_changes` 写入腿，见下条 M29）、`VisualState` 仅作用宿主自身（不支持命名后代 `target:` 叠加）；与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动/跨件映射/命名状态自我切换）。无头判据 1-5 全绿，实机项 `[~]` 保留 ⇒ V1-V6 交付正文已归档、Roadmap.md 仅留 `[~]` 项与边界。见 [Roadmap.md · M26](huiyu-gui/roadmap/Roadmap.md#m26--状态机与隐式动画p0已完成v1-v6-已交付-2026-11-14)、[RoadmapFinished · M26](huiyu-gui/roadmap/RoadmapFinished.md#m26--状态机与隐式动画p0已交付部分v1-v62026-11-14) 与 [visual_state.md](huiyu-gui/documents/visual_state.md)
-- **M27 · Loader 动态装载与按需实例化（P0，已完成 L1-L5 交付 2026-11-20）**：本轮交付 **L1 DSL**（新 tag
+- **M26 · 状态机与隐式动画（P0，已完成 V1-V6 交付 2026-11-14）**：本轮交付 **V1 声明与作用域**（`VisualState{name/when/覆盖块}` + `VisualStateTransition{from/to/property/duration/easing}` + `ImplicitAnimation{property/duration/easing}` 三保留标签，`when` 走 M25 `eval_binding_expr` 单一入口，`reconcile_states` 以 `&mut dyn FnMut` 闭包桥接不建第二求值器）、**V2/V3 跃变→属性下发**（复用 `set_widget_attr` + `attr_value_memo` 同值短路，命中过渡且可补间且非高频 ⇒ 起 `StateTween`；未命中 ⇒ 立即赋值）、**V4 隐式动画拦截**（`set_widget_attr` 写入处拦一刀，高频轮直接落终值，判据唯一复用 `callback_pump::is_high_frequency`）、**V5 绑定优先**（同属性两写入方并存 ⇒ `warn_state_conflict_once` 去重告警 + 跳过、绑定赢）、**V6 五处同步**（catalog `RESERVED_TAGS` + `documents/visual_state.md` + `SUMMARY.md` + 两处交叉引用 + ReadMe/ReadMe-en 门面表 + 演示页 `ac/state_machine` 三分区）。执行器**不新造**（`PropertyAnimation` 内新增 `TweenValue` Num/Rgba + `parse_tween_value`，与既有 `EasingCurve` 同一套时间轴）。偏差登记：颜色交叉淡入本轮纳入、文本内容立即、`Opacity` 本轮不接（**该偏差已于 2026-11-20 由 全链路接通** ⇒ `VisualState` 覆盖块与 `ImplicitAnimation` 现可补间 `opacity`，走 G6 的 `prop_changes` 写入腿，见下条 M29）、`VisualState` 仅作用宿主自身（不支持命名后代 `target:` 叠加）；与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动/跨件映射/命名状态自我切换）。无头判据 1-5 全绿，实机项 `[~]` 保留 ⇒ V1-V6 交付正文已归档、Roadmap.md 仅留 `[~]` 项与边界。见 [Roadmap.md · M26](huiyu-gui/roadmap/Roadmap.md#m26--状态机与隐式动画p0已完成v1-v6-已交付-2026-11-14)、[RoadmapFinished · M26](huiyu-gui/roadmap/RoadmapFinished.md#m26--状态机与隐式动画p0已交付部分v1-v62026-11-14) 与 [visual_state.md](huiyu-gui/documents/visual_state.md)
+- ** 动态装载与按需实例化（P0，已完成 L1-L5 交付 2026-11-20）**：本轮交付 **L1 DSL**（新 tag
   `Loader { source / active / as / on-loaded / on-unloaded }`，`source` 与 `active` 走 M25 `eval_binding_expr`
   单一出口，三形态属性抽取统一在 `loader.rs::decl_of`——引号串含 `{{` 也算绑定、`Expression` 必须包回 `{{}}`）、
   **L2 装载/卸载**（挂载形态定为**容器式**：装载 = 片段节点写进 Loader 自身 `children`、卸载 = `children.clear()`；
@@ -4412,7 +4412,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   **判据 3·4·6（含三后端矩阵）仍未开工**，
   `GridView` 的四项缺口（`wrap_content` 无估算、无命令式门面、不进焦点链、不接滚动动画）与「代理只接了
   `List` 一家」已如实登记 ⇒ 两批交付正文与偏差登记均已归档，Roadmap.md 只留上述余项与 `[~]` 实机项。
-  **判据 1 的性能对照腿已于 2026-11-21 随 M93·H54/H55 结清**：三家新增同名只读出口
+  **判据 1 的性能对照腿已于 2026-11-21 随 结清**：三家新增同名只读出口
   `virtual_stats() -> VirtualStats`（`total / walked / first / offset / content_extent / walked_ratio`，
   与基座 `visible_range` **同源**、不构成第二份算式，金标 `virtual_stats_mirror_the_single_visible_range_formula`），
   对照夹具页 `ui/ac/m93_perf_probe`（100 / 10 000 行 List + 5 050 行 Tree + 2 000 项 GridView + 多值 `padding`
@@ -4430,7 +4430,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
 - **M32 · 通用手势识别层（P1，待开工）**：Tap/DoubleTap/LongPress/Pan/Swipe/Pinch/Rotate 识别器 +
   互斥仲裁表；新增 `EventType` 必须同步 `from_str` 与高频分档；既有私有实现（SwipeLayout/Slider/
   ScrollView）**不做**大爆炸替换。见 [Roadmap.md · M32](huiyu-gui/roadmap/Roadmap.md#m32--通用手势识别层p1待开工)
-- **M33 · 键盘导航、声明式动作与无障碍最小集（P1，进行中·2026-11-14 交付 K1-K4）**：本轮交付 **K1 焦点链**（`focusable` 白名单写死 + `tab-index` + Tab/Shift-Tab 源树前序遍历、`focus_ring_color` 走主题色、Code/TextArea 放行 Tab 缩进、Enter/Space 合成 Click、`focus_next/prev` 门面）、**K2 模态焦点域**（`modal_stack` 封闭 + 归还 opener_focus含嵌套、`focusable_inner_ids` 钩子）、**K3 声明式 Action**（`Action{id/text/shortcut/on-trigger}` 走 `RESERVED_TAGS` 非可视件、`Button`/`MenuItem`/`ToolButton` 三引用折叠**同一 handler + 同一快捷键**）、**K4 无障碍数据面**（`accessible-*` 三属性 + `query_accessibility_tree(view_id)->Vec<A11yNode>` 源树遍历、`accessible-hidden` 子树不进树、**不含 UIA/AX/ATK 平台桥**）。K1-K4 无头单测共 29 项全绿；**判据 5（键盘可达性回归）的执行手段 M37·W4 `test_driver` 门面已于 2026-11-20 随 M37 整体明确不做 ⇒ 判据 5 结清为「登记不做」**（代偿读数：K1-K4 无头单测 + M90 桌面腿 `pkey` 真按键走查；缺的是全示例页脚本化按键基线，如实登记不谎称）；演示页 `ac/focus_accessibility`。K1-K4 落地明细、五处同步 ③④⑤ 实测与判据 1-4 已归档 ⇒ Roadmap.md 只留判据 5 与 `[~]` 实机项。见 [Roadmap.md · M33](huiyu-gui/roadmap/Roadmap.md#m33--键盘导航声明式动作与无障碍最小集p1进行中k1-k4-已交付判据-5-登记不做) 与 [RoadmapFinished · M33](huiyu-gui/roadmap/RoadmapFinished.md#m33--键盘导航声明式动作与无障碍最小集p1已交付部分k1-k42026-11-14)
+- **M33 · 键盘导航、声明式动作与无障碍最小集（P1，进行中·2026-11-14 交付 K1-K4）**：本轮交付 **K1 焦点链**（`focusable` 白名单写死 + `tab-index` + Tab/Shift-Tab 源树前序遍历、`focus_ring_color` 走主题色、Code/TextArea 放行 Tab 缩进、Enter/Space 合成 Click、`focus_next/prev` 门面）、**K2 模态焦点域**（`modal_stack` 封闭 + 归还 opener_focus含嵌套、`focusable_inner_ids` 钩子）、**K3 声明式 Action**（`Action{id/text/shortcut/on-trigger}` 走 `RESERVED_TAGS` 非可视件、`Button`/`MenuItem`/`ToolButton` 三引用折叠**同一 handler + 同一快捷键**）、**K4 无障碍数据面**（`accessible-*` 三属性 + `query_accessibility_tree(view_id)->Vec<A11yNode>` 源树遍历、`accessible-hidden` 子树不进树、**不含 UIA/AX/ATK 平台桥**）。K1-K4 无头单测共 29 项全绿；**判据 5（键盘可达性回归）的执行手段 `test_driver` 门面已于 2026-11-20 随 M37 整体明确不做 ⇒ 判据 5 结清为「登记不做」**（代偿读数：K1-K4 无头单测 + M90 桌面腿 `pkey` 真按键走查；缺的是全示例页脚本化按键基线，如实登记不谎称）；演示页 `ac/focus_accessibility`。K1-K4 落地明细、五处同步 ③④⑤ 实测与判据 1-4 已归档 ⇒ Roadmap.md 只留判据 5 与 `[~]` 实机项。见 [Roadmap.md · M33](huiyu-gui/roadmap/Roadmap.md#m33--键盘导航声明式动作与无障碍最小集p1进行中k1-k4-已交付判据-5-登记不做) 与 [RoadmapFinished · M33](huiyu-gui/roadmap/RoadmapFinished.md#m33--键盘导航声明式动作与无障碍最小集p1已交付部分k1-k42026-11-14)
 - **M34 · 样式与视觉能力补齐（P2，待开工）**：`Style` 选择器块（tag/.class/#id/后代四类 + 层叠定案表）、
   跟随系统深浅色（core 出一个 `system_color_scheme()` 抽象，四端各实现）、效果层
   （`backdrop-blur` / glow / alpha-mask，**先过三后端成本闸门，无数字不实现**）、粒子（离屏 + 一次性纹理）。
@@ -4440,7 +4440,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
 - **M37 · 网络与生态（P3，2026-11-20 明确不做）**：~~WebSocket（**先出四端实现方案对照表**再写码，受「零 C/FFI」
   与 wasm 体积约束）、上传下载增强（进度/取消/断点续传）、组件库版本化与命名空间（**须重开 M22 边界**）、
   `test_driver` UI 自动化门面（是 M33 判据 5 与 M29 判据 1 的执行手段）~~ ⇒ **用户 2026-11-20 拍板「明确不做」**，
-  W1-W4 四档整体作废，不再讨论、不再进开工队列；原「M37·W3 命名空间须重开 M22 边界」那条待拍板随本体作废，
+  W1-W4 四档整体作废，不再讨论、不再进开工队列；原「 命名空间须重开 M22 边界」那条待拍板随本体作废，
   命名空间前缀回到 M22 定案「全仓不做」。**下游结清**：M33 判据 5 的执行手段 `test_driver` 永不实现 ⇒ 结清为
   「登记不做」（见上条）；M29 判据 1 已于 2026-11-13 以脚本 + 四宿主等值图证交付，不依赖 W4 ⇒ 不受影响。
   替代面：长连业务走应用层（`network.rs` 只给连通性探测、`hls_http.rs` 只给 HLS 取分片，均不扩）；
@@ -4488,10 +4488,10 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   `self.rows = 新切片` 改了模型、表格却停在视图注册那次全量灌入的内容（「换页码高亮会动、行数据不变」）。
   **T1** `#[doc(hidden)] pub throttle_enabled` 惰性开关（Default 恒 false、撞名 `compile_error!`、打开后粘住）、
   **T2** 只由 `Vec<T>` 字段经 `__hyui_is_collection_field(name)` 自动打开（不给未采用节流的视图增加任何每轮成本）、
-  **T3** 文档四处、**T4** 宏生成物两条常驻单测（当轮 core 872 / example 85）；**不动** M25·B4「不做集合自动 diff」定案。
+  **T3** 文档四处、**T4** 宏生成物两条常驻单测（当轮 core 872 / example 85）；**不动** 「不做集合自动 diff」定案。
   交付正文归档见 [RoadmapFinished · M42](huiyu-gui/roadmap/RoadmapFinished.md#m42--集合回灌节流改惰性-opt-inp1已交付部分t1-t42026-11-15)，
   Roadmap.md 仅余 `[~]` 分页演示页实机走查，见 [Roadmap.md · M42](huiyu-gui/roadmap/Roadmap.md#m42--集合回灌节流改惰性-opt-inp1已完成2026-11-15-交付-t1t4余实机走查)（口径另见 §6.12.4）
-- **M43 · Dropdown 下拉菜单（P2，进行中 · 2026-11-16 一期落地）**：仿 Element UI 的「触发器 + 命令菜单」浮层件——
+- ** 下拉菜单（P2，进行中 · 2026-11-16 一期落地）**：仿 Element UI 的「触发器 + 命令菜单」浮层件——
   `Dropdown` 主体 + 结构性子节点 `DropdownItem`（`RESERVED_TAGS` 就地解析进 items），菜单项点击派发 `@command`
   携带该项 `command` 值，另有 `@visible-change`；面板走**按需 Overlay**（与 Select 同一路径、可嵌 ScrollView 并以
   `scroll_offset` 折算）；命令式门面 `show/hide/toggle_dropdown_by_name`。catalog 五面登记 + `documents/dropdown.md`

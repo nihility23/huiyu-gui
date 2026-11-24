@@ -45,7 +45,7 @@ VLayout {
         background-color: #1e1e23 color: #d7dce4 type-color: #e5c07b keyword-color: #c678dd
     }
 
-    # ===== M15·B4 残余：代码编辑器的文字选区拖拽（框架自动接管，零 @drop 代码）=====
+    # ===== 残余：代码编辑器的文字选区拖拽（框架自动接管，零 @drop 代码）=====
     # Code 与 TextArea/RichEditor 同法：同时声明 draggable + drop-target 即得——
     # 选中一段代码后 拖到本框内别处 = 就地移动；拖到另一个框 = 复制插入（源不变）。
     # 未落在选区上的按下仍走原生「拖动扩展选区」，两套拖动自动让位、互不打架；只读框两侧均不生效。

@@ -421,7 +421,7 @@ impl FilePickerOps for AndroidPicker {
             .cloned()
         {
             Some(u) => u,
-            // M44·H4（advice §8）：以往这里只回 `false`，调用方分不清「句柄过期」与「写失败」，
+            // 以往这里只回 `false`，调用方分不清「句柄过期」与「写失败」，
             // 前者只能重选保存位置、重试一万次也没用，必须说开。
             None => {
                 return Box::pin(async move {

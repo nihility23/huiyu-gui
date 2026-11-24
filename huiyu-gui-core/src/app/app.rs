@@ -116,7 +116,7 @@ thread_local! {
 /// 为什么要在钩子里抓：`Backtrace::force_capture()` 只有站在 panic 发生的那一刻才看得到元凶帧；
 /// 等 unwind 到 `catch_unwind` 处，那段栈已经被拆掉，当时抓到的只是「谁在兜底」。
 /// 而默认钩子只在 `RUST_BACKTRACE` 开启时才打栈，绝大多数现场只有一行 `panicked at …`，
-/// 等于把定位成本丢给报障的人（advice §18 建议 4 要的「至少打全栈」就是这个）。
+/// 等于把定位成本丢给报障的人（ 要的「至少打全栈」就是这个）。
 fn install_panic_scene_hook() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -459,7 +459,7 @@ impl Application {
                 }
                 other => {
                     // 停止合并并保持原序。⚠ 新增 UiMessage 变体时**不要**顺手把它加进上面的
-                    // 折叠/非屏障名单：[`UiMessage::TaskDone`]（M23·G8-B 后台任务结果回投）正是
+                    // 折叠/非屏障名单：[`UiMessage::TaskDone`]（-B 后台任务结果回投）正是
                     // 靠「落在这里 ⇒ 是排序屏障」保住语义的——每条结果都对应一次必须交付的
                     // done 回调，折叠它等于丢结果，跨过输入段重排它等于改事件时序。
                     stopped = Some(other);
@@ -511,7 +511,7 @@ impl Application {
     ///
     /// 供平台 backend 使用（backend 的 UI 消息循环任务调用）。
     ///
-    /// M52·H12（advice §18 建议 4）：本函数是四端消息泵唯一的 panic 边界。
+    /// 本函数是四端消息泵唯一的 panic 边界。
     /// 泵跑在 `huiyu-ui-loop` 线程上、由 `rt.block_on` 驱动，**任何**一处 panic 都会
     /// 把 `block_on` 连带打死：线程没了、进程却不退——窗口还在、标题栏还能拖、其他线程照旧
     /// 跑，但整屏不再重绘也不再响应点击（观感就是「卡住」，却没有任何崩屏提示）。更坏的是
@@ -532,9 +532,9 @@ impl Application {
                 let _ = CatchPanic { inner: Box::pin(Self::shutdown_windows_after_panic(windows)) }.await;
             }
         }
-        // M71·H31（advice §34 建议 2）：本轮收尾主动给回调任务一次 poll 窗口。
+        // 本轮收尾主动给回调任务一次 poll 窗口。
         Self::yield_to_callback_tasks().await;
-        // advice §37：刷泵心跳 + 节流做一次不依赖 submit 的停摆重查 + 惰性拉起外部看门狗。
+        // 刷泵心跳 + 节流做一次不依赖 submit 的停摆重查 + 惰性拉起外部看门狗。
         crate::app::callback_pump::on_pump_round();
     }
 
@@ -542,7 +542,7 @@ impl Application {
     ///
     /// 为什么要显式让出而不是继续相信「任务由泵的 await 点轮询」：Phase 2 的交替前提其实是
     /// 「泵恰好 park 在 `recv()`」。事件密集时泵几乎不 park（处理完一条立刻拿到下一条），回调
-    /// 任务就得等泵自己让出——而 §34 那个现场恰好无法排除这一维（台账取证 5 自陈的疑点）。
+    /// 任务就得等泵自己让出——而  那个现场恰好无法排除这一维（台账取证 5 自陈的疑点）。
     /// 加上本行后，「已入队却不被跑」不再需要靠推理排除。
     ///
     /// 成本：无积压时只多一次取锁 + 几个 `is_empty`（常量级）；有积压时让出**不会睡**，Runtime
@@ -649,7 +649,7 @@ impl Application {
             UiMessage::RenderDirtyRequest(window_id) => {
                 Self::render_dirty_window(windows, window_id).await;
             }
-            // M19·T2 运行期「性能档」：写入目标窗口的渲染分辨率缩放比，随后复用既有
+            // 运行期「性能档」：写入目标窗口的渲染分辨率缩放比，随后复用既有
             // RenderRequest 全量重绘路径生效（其内部 resize_surface 按新比例封顶缓冲尺寸
             // 并整树重画 + present）。非法值直接忽略——0/负值会得到 0 尺寸缓冲，>4 是超采样、
             // 软路径下会把主线程拖死。`window_id == 0` 与既有约定一致：落到第一个窗口。
@@ -683,7 +683,7 @@ impl Application {
                     // 让 OS 也排一次重绘，与既有 set_visible 后的补帧路径保持一致（桌面有效）。
                     // ⚠ 仅主线程可调：本函数跑在 UI 消息循环线程，mac 上 `request_redraw()` 会
                     // `dispatch_sync` 回主线程，而此处正持该窗口 Mutex——主线程在 window_event 里
-                    // 等同一把锁即 ABBA 死锁（M19 铁律）。非主线程直接跳过：紧随其后的 RenderRequest
+                    // 等同一把锁即 ABBA 死锁（铁律）。非主线程直接跳过：紧随其后的 RenderRequest
                     // 会走完整重绘 + present，不依赖这次 OS 侧提示。
                     if crate::window::window::is_main_thread() {
                         if let Some(window) = windows.read().await.get(&target) {
@@ -777,7 +777,7 @@ impl Application {
                                 };
                                 // 快速检查：无动画组件时跳过动画遍历，避免 30fps 空转
                                 let has_anim = registry.has_animation_widgets();
-                                // M22·B 通道：自报需要逐帧驱动的组件（如波纹类自绘件）同样需保活节拍。
+                                // 通道：自报需要逐帧驱动的组件（如波纹类自绘件）同样需保活节拍。
                                 let has_tickable = registry.has_tickable_widgets();
                                 if has_focus || has_anim || has_tickable {
                                     timer_active = true;
@@ -861,7 +861,7 @@ impl Application {
                 if let Some(vid) = view_id {
                     WidgetFactory::on_view_leave(vid).await;
                 }
-                // M67·H27（advice §31 建议 3）：本窗若是某条模态归属的子窗，摘出归属并把结果
+                // 本窗若是某条模态归属的子窗，摘出归属并把结果
                 // 回抛父视图（`on_modal_result`）。摘出即失效 ⇒ 父窗输入随即恢复。OS ✕ 与
                 // `Application::close_window` / `close_modal_view_with_result` 三条关闭路径汇流于此，
                 // 故只需这一处钩子；用户直接 ✕（未自报结果）时 value 为空串。
@@ -968,7 +968,7 @@ impl Application {
                 // 不共享本页内存态）。桌面/Android/iOS 未注入该槽 → 恒 `false`，继续走下面原有的
                 // `CreateWindowForView` 建窗路径（行为与改造前完全一致）。
                 if new_window && crate::platform::open_view_window(&ui_name) {
-                    // M67·H27（advice §31）：Web 把新窗接管成**新浏览器标签页**，两页不共享内存
+                    // Web 把新窗接管成**新浏览器标签页**，两页不共享内存
                     // ⇒ 无父窗可拦截。消费掉模态意图并去重告警，不让 pending 残留到下一次导航。
                     crate::window::modal::note_in_place_modal(&ui_name, None);
                     tracing::debug!("navigate_to_view: '{ui_name}' 已由平台窗口后端接管（不建系统窗口）");
@@ -1001,7 +1001,7 @@ impl Application {
                     if let Some(current_view_id) = current_view_id {
                         if let Some((new_view_id, is_new_window)) = WidgetFactory::navigate_to_view(current_view_id, &ui_name, new_window).await {
                             if is_new_window {
-                                // M67·H27（advice §31 建议 2）：新窗诞生即兑现模态意图——DSL
+                                // 新窗诞生即兑现模态意图——DSL
                                 // `Window { modal: true, owner: "ui/xxx" }` 或 `open_modal_view` 记下的 pending。
                                 // 父窗取**发起导航那一刻**的窗口（actual_window_id / current_view_id），
                                 // 而不是建窗完成后的焦点窗——后者此刻已是新窗自己。
@@ -1045,10 +1045,10 @@ impl Application {
                                     if let Some((_old_w, _old_h, mut components)) =
                                         WidgetFactory::update_view_window_size(new_view_id, win_w, win_h, win_dpi)
                                     {
-                                        // advice §41 同源修复（M39 桌面腿实测）：本路径与 resize 一样直接拿
+                                        // 同源修复（桌面腿实测）：本路径与 resize 一样直接拿
                                         // `view_info.components` 重建，而导航而来的那份树里 `hidden: {{表达式}}`
                                         // 尚未解析回具体值 ⇒ `is_hidden_component` 判不出 ⇒ 首帧按「全可见」
-                                        // 建件（现场读数：导航后立即出现 `advice §41: view=N 整树重建后仍有
+                                        // 建件（现场读数：导航后立即出现 `: view=N 整树重建后仍有
                                         // 9/9 条布局绑定未解析` 告警，且 ScrollView 内 Repeater 行整块不建，
                                         // 要等紧随的 `apply_layout_bindings` 二次重建才纠正）。resize 早已在
                                         // locate 前调本函数（见 handle_inner_event 同侧注释），导航补齐同一出口。
@@ -1064,7 +1064,7 @@ impl Application {
                                             l
                                         };
                                         WidgetFactory::build_widgets_for_view_sync(new_view_id, &components, &new_layouts);
-                                        // M39 桌面腿实测（原地导航首帧 Repeater 无行）：本分支自建一套
+                                        // 桌面腿实测（原地导航首帧 Repeater 无行）：本分支自建一套
                                         // 全新组件后只跑 `apply_layout_bindings`，缺 `sync_view_data` 这一环
                                         // ⇒ 行数据（Select options / List / Tree / Table / **Repeater**）不回灌。
                                         // Repeater 的行不是组件自绘，而是 `expand_repeater_content` 把委托
@@ -1091,7 +1091,7 @@ impl Application {
                                         let mut win = window.lock().unwrap();
                                         win.view_id = Some(new_view_id);
                                         // 原地导航复用同一个 OS 窗口 ⇒ 铺屏底色必须跟着新内容页的
-                                        // `Window { background-color }` 走（M55·H15 补口，advice §21）：
+                                        // `Window { background-color }` 走（补口）：
                                         // clear_color 只在建窗时按**启动视图**烘焙一次，不跟随则登录页（蓝底）
                                         // 原地切到主页后，根容器那块透明 padding 环仍铺登录蓝。
                                         // 根非 `Window` 的普通内容页返回 None ⇒ 保持建窗时的取值，零回归。
@@ -1132,7 +1132,7 @@ impl Application {
                                 
                                 if let Some(vr) = WidgetFactory::get_view_ref(new_view_id) {
                                     // 归类：生命周期路径（导航后新视图的一次性 `on_render` 投递）
-                                    // → 继续 `lock().await`：与 `render_tree_for_view_async` 的让路版
+                                    // 继续 `lock().await`：与 `render_tree_for_view_async` 的让路版
                                     // 不同，此处没有「下一帧重投」的机制兜底，跳过即永久丢这个事件；
                                     // 而新视图的回调队列此刻必为空，等锁不会 park 泵。
                                     let mut v = vr.lock().await;
@@ -1211,7 +1211,7 @@ impl Application {
                 }
             }
             UiMessage::TaskDone { view_id, widget_id, handler, token, skip_data_sync } => {
-                // M23·G8-B 后台任务结果回投：本臂只做「交回该视图的回调 FIFO」，收尾三步
+                // -B 后台任务结果回投：本臂只做「交回该视图的回调 FIFO」，收尾三步
                 // （数据回灌 / 绑定重放 / 补投渲染）由回调事务自己完成
                 // （`app::callback_pump::run_round`），因此这里**不**再补一次 sync/render——
                 // 在此重复就等于对同一视图做两遍全量回灌，正是 G1 之前滚动帧率砍半的形态。
@@ -1220,14 +1220,14 @@ impl Application {
                 crate::app::background_task::dispatch(view_id, widget_id, handler, token, skip_data_sync, false).await;
             }
             UiMessage::TaskCancelled { view_id, widget_id, handler, token, skip_data_sync } => {
-                // M85·N1 取消回投：与 TaskDone 同一条派发链，只把事件类型换成 TaskCancelled。
+                // 取消回投：与 TaskDone 同一条派发链，只把事件类型换成 TaskCancelled。
                 // 为什么还要派发（而不是取消时直接丢掉）：done handler 是业务唯一知道「这条活儿
                 // 结束了」的地方，不回投就只能等超时。载荷已在取消时丢弃，`Task::take` 返回
                 // `TaskOutcome::Cancelled`，不会去碰结果表。
                 crate::app::background_task::dispatch(view_id, widget_id, handler, token, skip_data_sync, true).await;
             }
             UiMessage::LoaderLoaded { view_id, loader_id, source, nodes, error } => {
-                // M27·L3 装载结果回投：**挂载一律在这里回到主线程**。后台段只读字节 + 解析 DSL，
+                // 装载结果回投：**挂载一律在这里回到主线程**。后台段只读字节 + 解析 DSL，
                 // 改组件树 / 重排 / 建件必须由 UI 线程做（`build_widgets_for_view_sync` 会 try_lock
                 // 视图的 `view_ref` 做运行期回注，非 UI 线程既拿不到 guard、也不该碰）。
                 // 与 TaskDone 臂同一条铁律：本臂不做数据回灌与收尾三步——`apply_loader_loaded`
@@ -1261,7 +1261,7 @@ impl Application {
                 let mut pending_guard = pending.lock().unwrap();
                 pending_guard.push(view_id);
                 drop(pending_guard);
-                // M68·H28（advice §31 真机走查发现）：队列的排空点在 backend 的
+                // （真机走查发现）：队列的排空点在 backend 的
                 // `about_to_wait`，而 `ControlFlow::Wait` 下事件循环处理完本轮事件即休眠。
                 // 泵线程入队后若不主动唤醒，新窗要等到**下一次无关 OS 事件**才出现
                 // （实测：模态子窗滞留 28.8s，直到一次无关点击才建窗）。投一枚空操作唤醒事件，
@@ -1292,7 +1292,7 @@ impl Application {
     /// 锁序：windows(读瞬) → widget_registry → **释放后才 await**（`sync_bindings_to_view`
     /// 与 `dispatch_event` 都要跨 await，绝不能持表锁或 registry 锁进入）。
     async fn ime_event_to_window(windows: &WindowMap, window_id: u64, kind: i32, text: &str) {
-        // M67·H27（advice §31）：IME 是独立于 InnerEvent 的第二条输入入口，模态拦截必须同样盖住，
+        // IME 是独立于 InnerEvent 的第二条输入入口，模态拦截必须同样盖住，
         // 否则父窗被挡时软键盘/输入法仍能往其聚焦输入里灌字。
         if crate::window::modal::is_input_blocked(window_id) {
             return;
@@ -1334,7 +1334,7 @@ impl Application {
             Self::render_dirty_window(windows, window_id).await;
         }
 
-        // advice §39 建议 5：组字 / 提交后把聚焦单行 Input 的光标矩形上报 OS 输入法候选窗，
+        // 组字 / 提交后把聚焦单行 Input 的光标矩形上报 OS 输入法候选窗，
         // 使中文候选框跟随光标（此前全仓从未调 `set_ime_cursor_area`，候选窗恒乱飘）。
         // 锁序 window → widget_registry 与本文件其余站点一致；winit 调用为非阻塞投递，安全。
         {
@@ -1380,7 +1380,7 @@ impl Application {
         // 不摘除条目会让下一个拿到该 id 的新窗口凭空继承旧窗的「不显示 rail」。
         // 必须在投递主线程销毁之前摘：本泵臂是该 id 生命周期上最后一个还会读该策略的站点。
         crate::ui::persistent_layer::clear_retention_for_window(window_id);
-        // M87·H43（advice §43）：运行期按页显隐覆盖同随窗回收——窗口级策略与它共用「id 会被 OS
+        // 运行期按页显隐覆盖同随窗回收——窗口级策略与它共用「id 会被 OS
         // 复用」这条理由；不摘则下一个拿到该 id 的新窗会凭空继承旧窗某页的「收起 rail」态。
         crate::ui::persistent_layer::clear_runtime_visibility_for_window(window_id);
         if let Some(proxy) = Self::get_instance().event_loop_proxy.as_ref() {
@@ -1395,7 +1395,7 @@ impl Application {
     ///
     /// 供平台 backend 使用（渲染请求回调/事件处理路径调用）。
     pub async fn render_dirty_window(windows: &WindowMap, window_id: u64) {
-        // M84·L5 取证钩子：夹具页可要求「下一次主线程增量渲染先同步忙等」，用来制造
+        // 取证钩子：夹具页可要求「下一次主线程增量渲染先同步忙等」，用来制造
         // D2「渲染卡死」的真实现场（心跳仍在推进、`main=incremental-render` 持续超阈）。
         // 只在 debug 构建、且当前主线程阶段确为 `IncrementalRender` 时被消费；
         // 缺省恒为 0，正常路径只多一次原子读。理由与边界见 `app::main_phase` 的钩子段。
@@ -1411,7 +1411,7 @@ impl Application {
             };
             
             if let Some(view_id) = view_id {
-                // M45·H5（advice §9-3）：增量脏件、overlay、通知三条路径都不经
+                // 增量脏件、overlay、通知三条路径都不经
                 // `render_tree_for_view_sync`，组件自己的 `::render` 日志因此取不到 view/window
                 // 归属。在本函数入口开一段渲染作用域，使单行日志自解释（嵌套的整树/常驻层
                 // 入口会自行改写并在退出时恢复到本层，不会被覆盖）。
@@ -1457,7 +1457,7 @@ impl Application {
                     // 内容 view 的脏渲染不会顺带重绘它。故此处单独探测 rail 脏态并纳入渲染门控：
                     // rail 脏时走全量叠加（render_persistent_tree_sync 重绘整棵 rail 树，落在与内容不相交的条带），
                     // 渲染后清 rail 自身脏位，避免门控永久 dirty 造成每帧空转重绘。
-                    // M18·D1 多例：逐条探测全部已构建常驻层，任一脏即纳入门控（渲染时统一叠加全部）。
+                    // 多例：逐条探测全部已构建常驻层，任一脏即纳入门控（渲染时统一叠加全部）。
                     // 保留门控：内容界面不保留常驻层时 rail 根本不叠加绘制，无需其脏态强推全量帧。
                     let rail_dirty = WidgetFactory::is_persistent_retained_for_view(Some(window_id), view_id)
                         && crate::ui::persistent_layer::persistent_view_ids()
@@ -1728,7 +1728,7 @@ impl Application {
 
                     // 常驻层本次已重绘（rail_dirty 时各分支均已叠加），清其自身脏位，
                     // 避免下次门控因 rail 旧脏位持续 open 而空转重绘。
-                    // M18·D1 多例：逐条清除全部已构建常驻层的脏位。
+                    // 多例：逐条清除全部已构建常驻层的脏位。
                     if rail_dirty {
                         for rail_id in crate::ui::persistent_layer::persistent_view_ids() {
                             if let Some(reg) = WidgetFactory::get_widget_registry_sync(rail_id) {
@@ -1903,13 +1903,13 @@ impl Application {
     /// 目标视图在 `on_create`/回调内经 [`nav_context::take`](crate::app::nav_context::take)（消费式，
     /// 一次性传参）或 [`nav_context::get`](crate::app::nav_context::get)（持久式，供视图重建后恢复态）
     /// 读回该值。用于跨视图单向传参（如首页选定工程根 → 工作台消费后打开项目），
-    /// 免去应用自造进程级 `static + Mutex` 影子通道（M17 L8）。
+    /// 免去应用自造进程级 `static + Mutex` 影子通道（L8）。
     pub fn navigate_to_view_in_place_with(&self, ui_name: &str, key: &str, value: &str) {
         crate::app::nav_context::set(key, value);
         self.navigate_to_view_in_place(ui_name);
     }
 
-    /// 以**当前活跃窗口为父窗**模态打开一个视图（M67·H27，advice §31 建议 2）。
+    /// 以**当前活跃窗口为父窗**模态打开一个视图。
     ///
     /// 与 [`Application::navigate_to_view`] 的差别只有一件事：新窗存活期间，**父窗的输入被拦截**
     /// （鼠标/键盘/滚轮/IME 全部吞掉，画面照旧渲染），直到子窗关闭。其它独立顶层窗不受影响。
@@ -1923,7 +1923,7 @@ impl Application {
     ///
     /// 平台边界：Android 单窗口与 Web 新标签页无「父窗」可拦截，模态退化为普通导航并告警一次；
     /// 这两个平台要「挡住底层操作」请用页内 `Dialog { modal: true }`。本能力是**框架输入链**层面的
-    /// 拦截，不做系统级 `EnableWindow(parent, FALSE)` / GTK modal hint（advice 建议 2 明确不要求）。
+    /// 拦截，不做系统级 `EnableWindow(parent, FALSE)` / GTK modal hint（需求明确不要求）。
     pub fn open_modal_view(&self, ui_name: &str) {
         let owner_window = Self::get_current_window_id().unwrap_or(0);
         let owner_view = Self::get_current_view_id().unwrap_or(0);
@@ -1941,10 +1941,10 @@ impl Application {
     /// [`open_modal_view_from`](Self::open_modal_view_from) 的**无 `&self` 实体**（供单测直接调用）。
     ///
     /// 方法体只用到关联函数（`get_ui_sender` / `check_ui_is_window_root` / `supports_multi_window`），
-    /// 从不触碰实例字段，故可脱离单例运行；这样 advice §50 建议 3 的入口守卫（视图未登记 ⇒ 同步早退、
+    /// 从不触碰实例字段，故可脱离单例运行；这样  的入口守卫（视图未登记 ⇒ 同步早退、
     /// 不 `request_open` 留悬挂归属）能在无头单测里被钉死，而无需 `Application::new()` 真实初始化。
     pub(crate) fn open_modal_view_from_impl(ui_name: &str, owner_window_id: u64, owner_view_id: ViewId) {
-        // advice §50 建议 3：目标视图根本没登记 ⇒ 在入口处同步点名并直接返回。
+        // 目标视图根本没登记 ⇒ 在入口处同步点名并直接返回。
         // 改造前会把 `None` 透传：`request_open` 先登记一条模态意图（父窗被挡却永等不到子窗关闭），
         // 再投 `NavigateToView` → `navigate_to_view` 深处返回 `None` 早退 ⇒ 悬挂归属 + 深处静默，
         // 正是业务「点退出无反应」最难查的形态。入口判一次即可两头都免。
@@ -1954,7 +1954,7 @@ impl Application {
         }
         if owner_window_id == 0 {
             tracing::warn!(
-                "M67·H27: open_modal_view_from('{ui_name}') 未给定父窗 id，模态归属无从建立（输入不会被拦截）"
+                "open_modal_view_from('{ui_name}') 未给定父窗 id，模态归属无从建立（输入不会被拦截）"
             );
         }
         // 意图必须在**发起这一刻**定格：等新窗建好时焦点已落到新窗上，再取「当前活跃窗口」就取错了。
@@ -1970,7 +1970,7 @@ impl Application {
         }
     }
 
-    /// 模态子窗自报结果并关窗（advice §31 建议 3），父视图随即收到 `on_modal_result`。
+    /// 模态子窗自报结果并关窗，父视图随即收到 `on_modal_result`。
     ///
     /// 在子窗的回调里调（如「确定」按钮）：调用方视图优先取**正在跑回调的那个视图**
     /// （task-local，多窗并发时比「当前焦点窗」准），其次回退当前活跃窗口的视图。
@@ -1986,11 +1986,11 @@ impl Application {
         };
         // 先定窗再写结果：定不到窗时不留下「已写结果却永不关窗」的残局（那会把父窗永久挡死）。
         let Some(window_id) = Self::try_window_id_of_view(child) else {
-            tracing::debug!("M67·H27: close_modal_view_with_result 未反查到视图 {child} 所在窗口，本次忽略");
+            tracing::debug!("close_modal_view_with_result 未反查到视图 {child} 所在窗口，本次忽略");
             return false;
         };
         if !crate::window::modal::set_result(child, value) {
-            tracing::debug!("M67·H27: 视图 {child} 不是模态子窗，close_modal_view_with_result 不关窗");
+            tracing::debug!("视图 {child} 不是模态子窗，close_modal_view_with_result 不关窗");
             return false;
         }
         Self::close_window(window_id);
@@ -2056,16 +2056,16 @@ impl Application {
     ///
     /// 语义澄清——“脏”分两级，互不等同：
     /// 1. **组件级** `dirty_widgets`：决定增量路径**重画哪些 widget**。未标脏的 widget 直接沿用
-    ///    上一帧像素（不重画）。`update_all_canvases` 等会把目标画布标脏。
+    /// 上一帧像素（不重画）。`update_all_canvases` 等会把目标画布标脏。
     /// 2. **画布级** `Canvas::damage_rects`：在被标脏的画布**内部**再把绘制裁剪收窄到脏子区，
-    ///    脏子区外的画布像素同样沿用上一帧。配合 `truncate_shapes` 逐图元剔除跳过脏区外的图元。
+    /// 脏子区外的画布像素同样沿用上一帧。配合 `truncate_shapes` 逐图元剔除跳过脏区外的图元。
     ///
     /// 使用契约：
     /// - 增量路径**不会**先 `clear` 整帧，故被重画的 widget 必须自行覆盖其脏区像素——
-    ///   **无背景的透明组件（如 Label）在增量重绘下会与上一帧叠印成乱码**，此类场景应改用全量。
+    /// **无背景的透明组件（如 Label）在增量重绘下会与上一帧叠印成乱码**，此类场景应改用全量。
     /// - 若本次改动使画布需**整体**复原（如尺寸变化、清除选区），应在画布上
-    ///   [`clear_damage_rects`](crate::component::widget::canvas::Canvas::clear_damage_rects)
-    ///   复位为整画布脏，再走本方法；或直接改用 [`Application::request_redraw`] 全量兜底。
+    /// [`clear_damage_rects`](crate::component::widget::canvas::Canvas::clear_damage_rects)
+    /// 复位为整画布脏，再走本方法；或直接改用 [`Application::request_redraw`] 全量兜底。
     pub fn request_redraw_dirty(&self) {
         if let Some(sender) = Self::get_ui_sender() {
             // 同 request_redraw：投递到当前活跃窗口；已知 view_id 请改用
@@ -2101,7 +2101,7 @@ impl Application {
         }
     }
 
-    /// 运行期设置**当前活跃窗口**的渲染分辨率缩放比（M19·T2「性能档」）。
+    /// 运行期设置**当前活跃窗口**的渲染分辨率缩放比（「性能档」）。
     ///
     /// `scale` 为相对 OS 物理像素的渲染比例：`1.0` = 逐像素（默认）；`0.5` = 只按 1/4 像素数
     /// 光栅化 + 上传，由合成器拉伸回原尺寸——Retina 高分屏软路径（tiny-skia + softbuffer）下
@@ -2208,7 +2208,7 @@ impl Application {
     ///
     /// 为何需要它：常驻层的显示门控在若干站点（`update_region` 持 `VIEW_REGISTRY` 写锁、Repeater
     /// 展开、部分渲染入口）只有 `view_id`，需反查所在窗口；而阻塞版在这些站点会同线程重入已持的
-    /// 窗口锁 ⇒ 自死锁（本文件 M19 铁律）。降级后果仅「当作未知窗口、回落进程级策略」——只会让
+    /// 窗口锁 ⇒ 自死锁（本文件  铁律）。降级后果仅「当作未知窗口、回落进程级策略」——只会让
     /// 门控变宽松，不会错乱画面。手上确有 `window_id` 的调用点请**显式传入**而非依赖本函数。
     /// 应用未启动（[`Self::peek_windows`] 返 `None`：headless 单测、无 UI 嵌入）同样按此降级，绝不 panic。
     pub(crate) fn try_window_id_of_view(view_id: ViewId) -> Option<u64> {
@@ -2347,7 +2347,7 @@ impl Application {
         let anchors = WidgetFactory::persistent_anchors_for(Some(window_id), view_id);
 
         if size_changed {
-            // advice §41（框架侧建议 2）：resize 的整树重建从不走 `apply_layout_bindings` 那条
+            // resize 的整树重建从不走 `apply_layout_bindings` 那条
             // 「解析布局绑定 → 写回具体值 → 重排」的反应式通道，直接拿 `view_info.components` 重建。
             // 若上一次该通道从未跑过（或模型在两次事件之间才变），`hidden: {{表达式}}` 仍是未解析
             // `Expression`，`is_hidden_component` 判不出隐藏 ⇒ 互斥分支（四张 `hidden: {{appt_tab != N}}`
@@ -2357,7 +2357,7 @@ impl Application {
             WidgetFactory::resolve_layout_bindings_for_rebuild(view_id, &mut components);
 
             // 有常驻层：内容按合成可用区（多边/角落叠加）定位再平移让位，两层矩形不相交。
-            // M18·E1：改用 LayerAnchor 集合，四边条带（Edge）与占用型角落（Corner）统一内缩。
+            // 改用 LayerAnchor 集合，四边条带（Edge）与占用型角落（Corner）统一内缩。
             let new_layouts = if anchors.is_empty() {
                 huiyu_gui_ui::tree::locate::locate_with_size(
                     &components, logical_width as u32, logical_height as u32
@@ -2380,8 +2380,8 @@ impl Application {
                 // 常驻层惰性构建：首次有真实窗口尺寸时按本窗大小建 RailView（已建则幂等早退）。
                 WidgetFactory::ensure_persistent_layer(Some(window_id), Some(view_id), new_width, new_height).await;
                 // 常驻层随新窗重排自身条带/角落布局（不内缩，按 resolved_rect 定位）。
-                // M18·D1 多例：逐条按各自 anchor 落位全部已构建常驻层。
-                // M18·D2/E1：落位矩形经 resolved_rect（水平带让出左右角落、角落块内移避让边带），
+                // 多例：逐条按各自 anchor 落位全部已构建常驻层。
+                // 落位矩形经 resolved_rect（水平带让出左右角落、角落块内移避让边带），
                 // 与 ensure 构建期一致，保证 resize 后各 rail 互不相交、且与内缩后的内容矩形也不相交。
                 let rail_anchors = crate::ui::persistent_layer::persistent_anchors();
                 for layer in crate::ui::persistent_layer::currents() {
@@ -2470,7 +2470,7 @@ impl Application {
 
     /// 异步处理内部事件（鼠标点击/释放/移动、键盘输入、滚轮等）
     async fn handle_inner_event(windows: &WindowMap, window_id: u64, event: InnerEvent) {
-        // M67·H27（advice §31 建议 2）：跨窗模态的**输入拦截唯一漏斗**。本窗正被某个模态子窗
+        // 跨窗模态的**输入拦截唯一漏斗**。本窗正被某个模态子窗
         // 挡住时，鼠标/键盘/滚轮/拖拽/悬停一律吞掉（画面照旧渲染，不灰显、不弹提示）。
         // 放在 match 之前而不是逐臂加守卫：InnerEvent 有二十余个变体，逐臂漏一个就是一个洞。
         // 判据含惰性清账（子视图已注销的归属就地摘除），故父窗不会被子窗的残骸永久挡死。
@@ -2481,7 +2481,7 @@ impl Application {
             InnerEvent::MousePressedEvent(_, mouse, pos) => {
                 let mut widget_events: Vec<Event> = Vec::new();
                 // 常驻层（Rail）派发结果单独收集：其 @click 回调需以各自的 rail_id 作 view_id 触发。
-                // M18·D1 多例：以 (rail_id, Event) 形式收集，触发时按事件来源视图分发。
+                // 多例：以 (rail_id, Event) 形式收集，触发时按事件来源视图分发。
                 let mut rail_events: Vec<(u64, Event)> = Vec::new();
                 {
                     let windows_read = windows.read().await;
@@ -2494,7 +2494,7 @@ impl Application {
                             win.view_id
                         };
 
-                        // M18·F2 双轨分派：拦截型覆盖层命中 → 只派发该层（F1 命中优先，其矩形可
+                        // 双轨分派：拦截型覆盖层命中 → 只派发该层（F1 命中优先，其矩形可
                         // 与内容重叠，不能再走双发）；未命中 → 贴边/角落照旧「不相交双发」，
                         // 装饰穿透层剔除收件（F3）。
                         // 命中查询同样走**按窗门控**入口：本窗不显示常驻层时恒返 `None`，否则那条
@@ -2545,7 +2545,7 @@ impl Application {
                                 } else {
                                     registry.handle_mouse_click(pos.x, pos.y, win.render.as_mut())
                                 };
-                                // M24·E1（Option C）：把本次命中事件按父链「自内向外」补齐祖先同型
+                                // （Option C）：把本次命中事件按父链「自内向外」补齐祖先同型
                                 // 事件（顶层嵌套布局容器的 @click 由此才能在后代命中时被连带派发），
                                 // 途中遇 stop_propagation 或源件配了阻断即停止上抛。仅走主表父链的件
                                 // 会补齐；宿主内部件（ScrollView/Dialog/Splitter 页内件）不进本表、无父链，
@@ -2557,7 +2557,7 @@ impl Application {
                                 // 点击可能改变聚焦输入（Input/TextArea/RichEditor），重扫写入
                                 // ime_mode 信号供 Android backend 弹/收软键盘（非 android 零开销）。
                                 registry.update_ime_mode();
-                                // advice §39 建议 5：点击重定位光标后同步上报 OS 输入法候选窗
+                                // 点击重定位光标后同步上报 OS 输入法候选窗
                                 // （此处 window 与 registry 均已持锁，锁序 window→registry 天然满足）。
                                 registry.refresh_ime_cursor_area(win.render.as_ref(), &win);
                             }
@@ -2565,8 +2565,8 @@ impl Application {
 
                         // 常驻层双发：与内容层用同一无符号坐标同时向 rail registry 派发。
                         // 两层 widget 矩形在停靠轴（x）严格不相交，只有真正命中的那层产事件、不会双触发。
-                        // M18·D1 多例：逐条向全部收件常驻层派发，事件按来源 rail_id 收集。
-                        // M18·F2/F3：收件集合剔除装饰穿透型覆盖层（不吃鼠标，见 [`event_recipient_ids`]）。
+                        // 多例：逐条向全部收件常驻层派发，事件按来源 rail_id 收集。
+                        // 收件集合剔除装饰穿透型覆盖层（不吃鼠标，见 [`event_recipient_ids`]）。
                         if mouse != Mouse::Right {
                             // 门控版收件集：按「本窗 × 内容界面」保留策略剔除 rail；view_id 为 None（无内容视图）
                             // 时回退非门控全集，与引入门控前逐字节一致（零回归）。
@@ -2603,7 +2603,7 @@ impl Application {
 
                         if let Some(view_id) = view_id {
                             let mut any_handler_ran_inline = false;
-                            // M24·E3：开链前复位「即时阻断」标志，防上一次交互的置位泄漏到本次。
+                            // 开链前复位「即时阻断」标志，防上一次交互的置位泄漏到本次。
                             WidgetFactory::reset_current_propagation_stop();
                             for widget_event in widget_events {
                                 if matches!(
@@ -2612,7 +2612,7 @@ impl Application {
                                 ) {
                                     any_handler_ran_inline = true;
                                 }
-                                // M24·E3：某层回调体内调用 `global_api::stop_current_propagation()`
+                                // 某层回调体内调用 `global_api::stop_current_propagation()`
                                 // 即置位，本链剩余（更外层祖先）事件不再派发。仅串行兜底路径能即时读到
                                 // （并发回调路径祖先已先行入队），确定性阻断请用配置通道（见 bubble_events）。
                                 if WidgetFactory::is_current_propagation_stopped() {
@@ -2635,7 +2635,7 @@ impl Application {
                 }
 
                 // 常驻层 @click 回调以其来源 rail_id 作 view_id 触发（回调在各 rail 的 ViewInfo.callback_handlers 内）。
-                // M18·D1 多例：事件已随来源 rail_id 收集，逐条按其视图触发。
+                // 多例：事件已随来源 rail_id 收集，逐条按其视图触发。
                 let had_rail_click = !rail_events.is_empty();
                 if had_rail_click {
                     for (rail_id, rail_event) in rail_events {
@@ -2727,7 +2727,7 @@ impl Application {
                     };
                     
                     let mut widget_events = Vec::new();
-                    // M15·B2 框架已自动完成的同源行重排 `(组件 id, from, to)`，需在本次抬起收尾时回写模型。
+                    // 框架已自动完成的同源行重排 `(组件 id, from, to)`，需在本次抬起收尾时回写模型。
                     let mut dnd_reorder: Option<(u64, usize, usize)> = None;
                     if let Some(view_id) = view_id {
                         if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
@@ -2739,15 +2739,15 @@ impl Application {
                         }
 
                         // 常驻层 release 双发：清除 rail 按钮在按下时置起的 pressed 态（矩形不相交，不会误命内容）。
-                        // M15·B2 常驻层自己的行重排按其来源 rail_id 回写（回调与模型都在该视图内）。
+                        // 常驻层自己的行重排按其来源 rail_id 回写（回调与模型都在该视图内）。
                         // 锁序铁律：不得持 rail 的 std Mutex 去拿 VIEW_REGISTRY/视图 AsyncMutex（会与
                         // sync_view_data 的 VIEW → view → widget 顺序反接），故先收集、跳出循环后再回写。
-                        // M18·D1 多例：向全部收件常驻层派发抬起（含拦截覆盖层——其按下独占时抬起
+                        // 多例：向全部收件常驻层派发抬起（含拦截覆盖层——其按下独占时抬起
                         // 必须能回到该层收尾）；内容层抬起**不门控**：手势起于内容、拖入覆盖区后
                         // 仍需无条件送达结束拖拽（release 不产新按下，无双触发风险）。
-                        // M18·F3：装饰穿透层不收件（它从未按下/拖拽，无需收尾）。
+                        // 装饰穿透层不收件（它从未按下/拖拽，无需收尾）。
                         let mut rail_reorders: Vec<(ViewId, u64, usize, usize)> = Vec::new();
-                        // M15·C3 常驻层把手：抬起时排出的「改停靠位 / 改条带厚度」请求（同样先收集后落地）。
+                        // 常驻层把手：抬起时排出的「改停靠位 / 改条带厚度」请求（同样先收集后落地）。
                         let mut rail_layer_requests: Vec<crate::ui::persistent_layer::LayerDragRequest> = Vec::new();
                         for rail_id in WidgetFactory::event_recipient_ids_for(Some(window_id), view_id) {
                             if let Some(rail_registry) = WidgetFactory::get_widget_registry_sync(rail_id) {
@@ -2765,7 +2765,7 @@ impl Application {
                         for (rail_id, wid, from, to) in rail_reorders {
                             WidgetFactory::reorder_view_bound_items(rail_id, wid, from, to).await;
                         }
-                        // M15·C3 把手拖放落地：先把请求写进停靠表（纯改全局 static 表，不涉锁序），
+                        // 把手拖放落地：先把请求写进停靠表（纯改全局 static 表，不涉锁序），
                         // 确实变了才重排——沿用 resize 那条同源通路（内容内缩 + 各 rail 落位 + 整树重建），
                         // 末尾的 render_dirty_window 因已被请过全量渲染而清掉搬家后的旧像素。
                         if !rail_layer_requests.is_empty() {
@@ -2792,7 +2792,7 @@ impl Application {
                             }
                         }
 
-                        // M15·B2 同源拖拽重排回写模型：组件内已按 from→to 换序，模型同步同一步移动，
+                        // 同源拖拽重排回写模型：组件内已按 from→to 换序，模型同步同一步移动，
                         // 否则后续任何一次数据同步都会把视图拽回旧顺序。不重跑 sync_view_data（原因见该方法注释）。
                         if let Some((wid, from, to)) = dnd_reorder {
                             WidgetFactory::reorder_view_bound_items(view_id, wid, from, to).await;
@@ -2814,12 +2814,12 @@ impl Application {
                     };
 
                     let mut drag_events: Vec<crate::event::event::Event> = Vec::new();
-                    // M15·C3 常驻层拖拽事件（按来源 rail_id 收集，与按下路径同形）。
+                    // 常驻层拖拽事件（按来源 rail_id 收集，与按下路径同形）。
                     let mut rail_drag_events: Vec<(ViewId, crate::event::event::Event)> = Vec::new();
-                    // M16·②：本轮是否已向窗口应用过光标形状变化（内容层优先，常驻层次之）。
+                    // 本轮是否已向窗口应用过光标形状变化（内容层优先，常驻层次之）。
                     let mut cursor_applied = false;
 
-                    // M18·F2 双轨（移动路径）：拦截型覆盖层命中时悬停/拖拽只派发该层（F3 拦截下
+                    // 双轨（移动路径）：拦截型覆盖层命中时悬停/拖拽只派发该层（F3 拦截下
                     // hover 不得穿透喂养被覆盖内容）。但**手势拖拽进行中不门控**：拖拽链（含 rail
                     // 把手改厚度/换边）需跨矩形边界连续喂放到抬起为止，此时走双发也不改手势提交
                     // 语义（各注册表自持拖拽态，未按下则不产拖拽）。
@@ -2872,11 +2872,11 @@ impl Application {
                                 .store(is_dragging, std::sync::atomic::Ordering::Relaxed);
                             // 拖拽滚动期间跳过 handle_mouse_move（无需更新 hover 状态）
                             if !is_dragging {
-                                // M16：移动路径同样会上抛内容宿主子件冒泡的事件（Tab 页内 Splitter
+                                // 移动路径同样会上抛内容宿主子件冒泡的事件（Tab 页内 Splitter
                                 // 拖条的实时 @input / 抬起 @change），与拖拽事件同路派发。
                                 drag_events.extend(registry.handle_mouse_move(pos.x, pos.y));
                             }
-                            // M16·②：本轮光标形状意图有变化则落给窗口（分隔条悬停/拖拽 → col/row-resize，
+                            // 本轮光标形状意图有变化则落给窗口（分隔条悬停/拖拽 → col/row-resize，
                             // 离开则回落默认）；去重在注册表完成，拖拽中不调移动也不改变该值。
                             if let Some(shape) = registry.take_cursor_change() {
                                 win.set_cursor_shape(shape);
@@ -2886,8 +2886,8 @@ impl Application {
                         }
 
                         // 常驻层 move 双发：更新 rail 按钮 hover 态（active 优先级压过 hover，不破坏当前项高亮）。
-                        // M18·D1 多例：向全部收件常驻层派发移动（M18·F3：剔除装饰穿透层）。
-                        // M15·C3：常驻层同样要喂**拖拽链**——DnD 总线由注册表内部鼠标链自驱，只发 move
+                        // 多例：向全部收件常驻层派发移动（剔除装饰穿透层）。
+                        // 常驻层同样要喂**拖拽链**——DnD 总线由注册表内部鼠标链自驱，只发 move
                         // 的话 rail 里的把手（改停靠位/改厚度）永远越不过起拖阈值，抬起时也排不出请求。
                         // 锁序同按下/抬起：window → widget_registry；拖拽进行中不再刷 hover（与内容层一致）。
                         let mut rail_dragging_now = false;
@@ -2904,7 +2904,7 @@ impl Application {
                                             .into_iter().map(|ev| (rail_id, ev)),
                                     );
                                 }
-                                // M16·②：常驻层同样汇总光标意图（rail 里的分隔条）；无论是否应用都要取出，
+                                // 常驻层同样汇总光标意图（rail 里的分隔条）；无论是否应用都要取出，
                                 // 以保持该注册表的去重快照与实际一致。内容层本轮有变化时内容优先。
                                 let rail_cursor = registry.take_cursor_change();
                                 if !cursor_applied {
@@ -2944,7 +2944,7 @@ impl Application {
                 }
             }
             InnerEvent::FileDropEvent(_, pos, files) => {
-                // M15·B3 OS 文件拖放：向落点（当前光标位置命中的 drop-target 组件）派发 @drop，
+                // OS 文件拖放：向落点（当前光标位置命中的 drop-target 组件）派发 @drop，
                 // 携文件绝对路径列表（item_data 换行拼接 + item_data_any 为 Vec<String> 供 downcast）。
                 let windows_read = windows.read().await;
                 let window = windows_read.get(&window_id).cloned();
@@ -2958,7 +2958,7 @@ impl Application {
 
                     let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
-                        // M18·F3：拦截型覆盖层命中时文件落点归上层区域，不穿透派发给被覆盖
+                        // 拦截型覆盖层命中时文件落点归上层区域，不穿透派发给被覆盖
                         // 内容的 drop-target（与按下同口径）。
                         let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), Some(view_id), pos.x, pos.y);
                         if blocking_hit.is_none() {
@@ -3119,7 +3119,7 @@ impl Application {
 
                     let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
-                        // M18·F3：拦截型覆盖层命中时吞掉滚轮（被覆盖内容滚动区不吃穿透鼠标）；
+                        // 拦截型覆盖层命中时吞掉滚轮（被覆盖内容滚动区不吃穿透鼠标）；
                         // 穿透型/未命中照旧派发内容层（常驻层无滚轮链路，维持既有行为）。
                         let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), Some(view_id), x, y);
                         if blocking_hit.is_none() {
@@ -3155,7 +3155,7 @@ impl Application {
 
                     let mut widget_events = Vec::new();
                     if let Some(view_id) = view_id {
-                        // M18·F3：拦截型覆盖层命中时双击同样被该层吞掉（不穿透误命内容）。
+                        // 拦截型覆盖层命中时双击同样被该层吞掉（不穿透误命内容）。
                         let blocking_hit = WidgetFactory::blocking_overlay_hit_for(Some(window_id), Some(view_id), pos.x, pos.y);
                         if blocking_hit.is_none() {
                             if let Some(widget_registry) = WidgetFactory::get_widget_registry_sync(view_id) {
@@ -3229,7 +3229,7 @@ pub enum UserEvent {
     /// core 写信号发现变化时投递本事件唤醒事件循环，随即走 `about_to_wait` 检测跃迁弹/收键盘。
     /// 变体无条件定义（跨 target 类型一致）；无 IME 轮询的 backend 兜底忽略。
     ImePoll,
-    /// 动态建窗队列的**空操作唤醒事件**（M68·H28，advice §31 真机走查发现）：
+    /// 动态建窗队列的**空操作唤醒事件**（ 真机走查发现）：
     /// `UiMessage::CreateWindowForView` 在泵线程把 view_id 推进 `pending_create_windows`，
     /// 而排空点在 backend 的 `about_to_wait`；`ControlFlow::Wait` 下事件循环处理完本轮即休眠，
     /// 不主动唤醒则新窗滞留到下一次无关 OS 事件（实测模态子窗 28.8s 后才出现）。
@@ -3243,7 +3243,7 @@ pub enum UserEvent {
     /// 事件唤醒主线程，主线程 `user_event` 中（无 UI 等锁阻塞下）取窗口锁走 `republish_existing()`
     /// 提交。仅 mac+Metal 触发；其它 backend 兜底忽略。变体无条件定义（跨 target 类型一致）。
     RepublishWindow(u64),
-    /// 单实例 argv 转发（M36·N4，**桌面专属**）：首实例的 accept 线程读到次实例命令行后，经
+    /// 单实例 argv 转发（**桌面专属**）：首实例的 accept 线程读到次实例命令行后，经
     /// `event_loop_proxy` 投递本事件回主线程，desktop handler 据此**尽力显窗**（`set_minimized(false)`/`set_visible(true)`）。
     /// argv 同时已记入进程级观测位 [`crate::app::single_instance::last_secondary_args`] 供应用轮询。
     /// 变体无条件定义（跨 target 类型一致）；Web/Android/iOS 无单实例概念，收到时兜底忽略。

@@ -1,6 +1,6 @@
-//! 状态机与隐式动画演示页（M26 五处同步的 ⑤）
+//! 状态机与隐式动画演示页（五处同步的 ⑤）
 //!
-//! 本页演示 M26 新增的**三个保留结构标签**（`VisualState` / `VisualStateTransition` /
+//! 本页演示  新增的**三个保留结构标签**（`VisualState` / `VisualStateTransition` /
 //! `ImplicitAnimation`）在视图 DSL 里的声明式语义。三标签走 catalog `RESERVED_TAGS` 非可视件通道
 //! ——构建期由 `WidgetFactory::collect_state_declarations` 从源树锁步摘除（同步删 `components`
 //! 与 `layout_results` 同下标，规避 `build_widgets_recursive` 位置配对错位），按**宿主 widget id**
@@ -8,7 +8,7 @@
 //! `set_widget_attr` 拦截（V4 隐式动画）驱动，`tick_loading_widgets` 每帧按 `now_ms` 推进
 //! `active_tweens`（状态过渡与隐式动画**共用同一条时间轴**，轻量 `StateTween` 复用 `EasingCurve::apply`）。
 //!
-//! 三个演示分区（对应计划 §5 V1-V5）：
+//! 三个演示分区（对应计划  V1-V5）：
 //! 1. **VisualState 折叠卡片**：宿主 `VLayout` 直接子节点里挂 `VisualState { name: "expanded"
 //!    when: {{expanded}} height: 200px background-color: #ecf5ff }` + 两条 `VisualStateTransition`
 //!    分别给 height 与 background-color 起 300ms ease-in-out 补间。base 态（`when` 全假）回落至
@@ -24,7 +24,7 @@
 //!    `(host, "background-color")` 在 `attr_bindings` 里 ⇒ `warn_state_conflict_once` **去重**告警 +
 //!    跳过（绑定赢，状态让位）；`padding-left` 未被绑定 ⇒ 走 V2/V3（命中过渡起补间，否则立即赋值）。
 //!
-//! 已知边界（诚实标注，与 Roadmap M26 决策一致）：
+//! 已知边界（诚实标注，与 Roadmap  决策一致）：
 //! - **仅宿主自身**：覆盖块只改声明它的容器/视图根自己的属性，不支持命名后代 `target:` 叠加。
 //! - **补间覆盖**：数值属性与颜色（`*-color`/`background`）走补间；文本内容为字符串不可插值 ⇒
 //!   落「立即赋值」（终值即目标串）。Opacity 全渲染链未接线，本轮不新拉通路（淡入观感改由
@@ -86,7 +86,7 @@ impl StateMachineDemo {
     }
 
     /// ① 切换 expanded：驱动 VisualState `when: {{expanded}}` 求值翻转 ⇒ `reconcile_states` 判跃变
-    /// → 对「旧态覆盖 ∪ 新态覆盖」的每个属性：V5 通过（card_host 无绑定）→ V2 命中两条过渡 → 起 300ms
+    /// 对「旧态覆盖 ∪ 新态覆盖」的每个属性：V5 通过（card_host 无绑定）→ V2 命中两条过渡 → 起 300ms
     /// ease-in-out 补间；回基态时把覆盖属性复位到 `host_base`（DSL 声明的 80px / #ffffff）同样起补间。
     #[callback]
     async fn toggle_expanded(&mut self) {
@@ -146,7 +146,7 @@ impl StateMachineDemo {
 mod tests {
     use huiyu_gui::core::common::global_api;
 
-    /// 门禁侧钉子：本页必须真的把三个 M26 结构标签写进 `.ui`，且宿主归属正确（三 tag 都落在
+    /// 门禁侧钉子：本页必须真的把三个  结构标签写进 `.ui`，且宿主归属正确（三 tag 都落在
     /// 具体 VLayout 直接子节点里，非视图根直属 ⇒ 不会走 `collect_states_walk` 的 `None` 告警丢弃分支）；
     /// 控制回调齐备；根为 VLayout（原地进入/返回）。
     #[test]
@@ -156,11 +156,11 @@ mod tests {
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "state_machine empty content");
         assert!(!global_api::check_ui_is_window_root("ui/ac/state_machine"));
-        // 三个 M26 结构标签都在页面里出现
+        // 三个  结构标签都在页面里出现
         assert!(ui.contains("VisualState"), "missing VisualState tag");
         assert!(ui.contains("VisualStateTransition"), "missing VisualStateTransition tag");
         assert!(ui.contains("ImplicitAnimation"), "missing ImplicitAnimation tag");
-        // ① VisualState 折叠卡片：when 走 M25 唯一求值器（`{{expanded}}` 表达式形态）+
+        // ① VisualState 折叠卡片：when 走  唯一求值器（`{{expanded}}` 表达式形态）+
         // 覆盖块两属性（数值 height + 颜色 background-color）。
         assert!(ui.contains("when: {{expanded}}"), "missing when binding expression");
         assert!(ui.contains("name: \"expanded\""), "missing state name");

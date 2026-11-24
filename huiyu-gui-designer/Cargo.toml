@@ -23,7 +23,7 @@ path = "src/main.rs"
 # 另显式开启门面的按需能力 `camera`/`audio`/`video`（三者默认关）：设计器的设备调试工作台
 # 要能预览 ac/camera、ac/microphone 与视频演示页，故在此拉齐，行为与改造前一致。
 #
-# M9·D1 发布口径确认（载体边界）：本 crate 是**纯桌面 bin**，仅消费门面 `huiyu-gui` 的
+# 发布口径确认（载体边界）：本 crate 是**纯桌面 bin**，仅消费门面 `huiyu-gui` 的
 # 默认桌面 feature（core + platform-desktop + 渲染底座 tiny-skia 软渲；GPU `wgpu` 为可选
 # opt-in，载体不强依赖）+ 上述三项能力开关——依赖单向（designer→huiyu-gui，门面内不引用
 # designer），且本包**不声明任何 `[features]`**，故结构上无法向门面的平台发布 feature 矩阵增删口径。

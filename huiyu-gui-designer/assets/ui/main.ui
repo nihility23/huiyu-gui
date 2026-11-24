@@ -1,7 +1,7 @@
 # Huiyu Studio · 主编辑工作区（`ui/main`）—— 对齐原型屏①。
 # 由首页（ui/welcome）经 navigate_to_view_in_place 原地切换而来；on_create 消费待打开工程根、呈现左侧项目树。
 # 结构：品牌标题栏 → 菜单栏 → 主体三区（左项目树 | 中编辑器[已打开+Code+底部输出] | 右属性/大纲）→ 状态栏。
-# M21·E9：配色改为主题驱动——表面/文字经 `{{c_*}}` 绑定 WorkbenchView 语义色字段
+# 配色改为主题驱动——表面/文字经 `{{c_*}}` 绑定 WorkbenchView 语义色字段
 # （refresh_theme_colors 从全局 Theme 映射），设置对话框可在 白色/灰色/深灰 三主题间切换、整屏跟随。
 # 交互见 WorkbenchView（src/view/workbench.rs）。
 Window {
@@ -17,7 +17,7 @@ Window {
         height: match_parent
         space: 0
         background-color: {{c_bg}}
-        # M21·E1/E2 应用内全局快捷键（与焦点无关）：Ctrl+F 开查找、Esc 关、Ctrl+Z/Y 撤销重做。
+        # 应用内全局快捷键（与焦点无关）：Ctrl+F 开查找、Esc 关、Ctrl+Z/Y 撤销重做。
         @globalkeydown: "on_global_key"
 
         # ===== 品牌标题栏 =====
@@ -57,11 +57,11 @@ Window {
             Menu { label: "视图"
                 MenuItem { label: "设计模式" shortcut: "Ctrl+D" @click: "mode_designer" }
                 MenuSeparator { }
-                # M21·E10 跳到首个诊断（gutter 红点/波浪线由 Code 依 diagnostic_lines 渲染；
+                # 跳到首个诊断（gutter 红点/波浪线由 Code 依 diagnostic_lines 渲染；
                 # 当前无外部编译器/DSL 校验数据源注入，接线属后续集成，无标记时状态栏回显提示）。
                 MenuItem { label: "跳到首个问题" @click: "on_jump_first_error" }
                 MenuSeparator { }
-                # M21·E9 折叠/软换行补 UI 触发点（走查发现：内核已交付但设计器无入口、用户不可达）。
+                # 折叠/软换行补 UI 触发点（走查发现：内核已交付但设计器无入口、用户不可达）。
                 # 换行走声明式绑定 `word_wrap: {{code_word_wrap}}`（翻转即经绑定重放推给页内 Code，
                 # 对 Tab 页实例天然生效）；折叠走 with_widget_by_id::<Code> 命令式（toggle_fold_at_cursor）。
                 MenuItem { label: "切换自动换行" @click: "toggle_word_wrap" }
@@ -84,7 +84,7 @@ Window {
             Button { text: "搜索命令…    Ctrl+K" width: wrap_content height: 24px font-size: 12px color: {{c_text_muted}} background-color: {{c_panel}} border-width: 1px border-color: {{c_border}} border-radius: 5px padding: 10px :hover { color: {{c_accent}} } @click: "open_command_palette" }
         }
 
-        # ===== 主体：左项目 | 中编辑器 | 右属性/大纲（M21·E4 停靠化 + E7 三面板化）=====
+        # ===== 主体：左项目 | 中编辑器 | 右属性/大纲（停靠化 + E7 三面板化）=====
         # 左侧 48px 由框架常驻层让位；三面板边界比例由 boundaries 声明（左 24% / 中至 80% / 右 20%）。
         # 每条分隔条带两侧折叠箭头：条带 Next 箭头可一键收起右栏属性/大纲（压到 0 宽隐藏），再点恢复。
         Splitter {
@@ -117,7 +117,7 @@ Window {
                     height: 0
                     weight: 1
                     data: {{project_tree}}
-                    # M15·C2：行作为拖拽源（携节点原结构体快照），拖到中部编辑区标签条即打开该文件。
+                    # 行作为拖拽源（携节点原结构体快照），拖到中部编辑区标签条即打开该文件。
                     draggable: true
                     @click: "click_tree_item"
                     TreeItemLayout {
@@ -138,7 +138,7 @@ Window {
                 space: 0
                 background-color: {{c_bg}}
 
-                # M21·E6 面包屑（横排回退方案）：框架无「data 驱动横向排布」容器（布局子项只能是
+                # 面包屑（横排回退方案）：框架无「data 驱动横向排布」容器（布局子项只能是
                 # DSL 静态声明，无数据注入臂）→ 分段串降为可点 Label（点它切换 全路径/尾三短段 折叠），
                 # 成员改数据驱动 Select 下拉（@change 跳首次出现行）——两者天然横排、随 30px 行高对齐。
                 HLayout { width: match_parent height: 30px space: 8px padding-left: 12px padding-right: 12px v-align: center background-color: {{c_panel}}
@@ -147,7 +147,7 @@ Window {
                     Label { text: {{current_code_lang}} font-size: 10.5px color: {{c_text_dim}} width: wrap_content height: wrap_content }
                 }
 
-                # M21·E4：编辑区与底部输出用纵向 Splitter 包裹，可拖分隔条改高度 + 条带箭头折叠/恢复。
+                # 编辑区与底部输出用纵向 Splitter 包裹，可拖分隔条改高度 + 条带箭头折叠/恢复。
                 Splitter {
                     width: match_parent
                     height: 0
@@ -161,7 +161,7 @@ Window {
                     background-color: {{c_bg}}
                 # 顶部可关闭标签条 + 编辑区容器：标签页随 open_files 动态注入、可关闭；整树重建后由框架动态页回注不丢。
                 # 标签项由 WorkbenchView::sync_editor_tabs 命令式填充（type_key="code" 引用下方命名模板）。
-                # M15·C2：editor_tabs 由「纯标签带(34px) + 带外共享 Code」改为**拥有内容区的容器 Tab**——
+                # editor_tabs 由「纯标签带(34px) + 带外共享 Code」改为**拥有内容区的容器 Tab**——
                 # Code 落进 TabTemplate，每个标签页自带内容区实例，四缘分屏（drag_split_intent）据此可达。
                 SplitterPanel { min-height: 120px
                 Tab {
@@ -172,7 +172,7 @@ Window {
                     tab-style: "line"
                     closable: true
                     background-color: {{c_panel}}
-                    # M15·C2：项目树文件行拖到本标签（标签带/内容区） → 打开该文件（新标签并切到它）。
+                    # 项目树文件行拖到本标签（标签带/内容区） → 打开该文件（新标签并切到它）。
                     drop-target: true
                     @drop: "on_project_drop"
                     @change: "on_tab_change"
@@ -194,16 +194,16 @@ Window {
                             tab-size: 4
                             show-line-numbers: true
                             readonly: false
-                            # M21·E9 软换行开关：声明式绑定模型 bool 字段（视图为权威源，
+                            # 软换行开关：声明式绑定模型 bool 字段（视图为权威源，
                             # 「视图→切换自动换行」翻转字段即经绑定重放推达当前页 Code 实例）。
                             word-wrap: {{code_word_wrap}}
-                            # M15·B4 残余：编辑区接入文字选区拖拽（框内拖=移动；跨框拖到别的 draggable 框=复制），
+                            # 残余：编辑区接入文字选区拖拽（框内拖=移动；跨框拖到别的 draggable 框=复制），
                             # 拖完由 `insert_str → @input` 回写 `current_code_text`，与逐键输入同一条链路。
                             draggable: true
                             drop-target: true
                             background-color: {{c_panel}}
                             @input: "on_code_input"
-                            # M21·E8 光标回报事件：光标落点变化（移动/编辑/点击）实时刷新状态栏行列。
+                            # 光标回报事件：光标落点变化（移动/编辑/点击）实时刷新状态栏行列。
                             @cursorchange: "on_cursor_change"
                         }
                     }
@@ -228,7 +228,7 @@ Window {
                         Label { text: {{out_tab_hint}} font-size: 10.5px color: {{c_text_dim}} width: wrap_content height: wrap_content }
                     }
                     # 下区：左「编译输出」滚动 + 右「设备截屏」缩显（F4）。
-                    # （M21·E8：F3 打包/安装/停止/截屏工具条行已按需求移除，动作仍保留在「构建」菜单与命令面板。）
+                    # （：F3 打包/安装/停止/截屏工具条行已按需求移除，动作仍保留在「构建」菜单与命令面板。）
                     HLayout {
                         width: match_parent
                         height: 0
@@ -264,7 +264,7 @@ Window {
             }
             }
 
-            # ---- 右：属性 / 大纲（M21·E7：从左栏拆出为独立停靠栏）----
+            # ---- 右：属性 / 大纲（：从左栏拆出为独立停靠栏）----
             # 不声明 min-width：折叠时第二条的 Next 箭头把本栏压到 0 宽（完全隐藏），再点箭头恢复。
             SplitterPanel {
             VLayout {
@@ -351,13 +351,13 @@ Window {
             Label { text: {{status_label}} font-size: 11.5px color: {{c_text_muted}} width: 0 height: wrap_content weight: 1 multiline: true }
             Label { text: "UTF-8" font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
             Label { text: {{current_code_lang}} font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
-            # M21·E8 光标行列（随 Code @cursorchange 实时更新为「行 N · 列 M」，1 基）
+            # 光标行列（随 Code @cursorchange 实时更新为「行 N · 列 M」，1 基）
             Label { text: {{status_cursor}} font-size: 11.5px color: {{c_text_muted}} width: wrap_content height: wrap_content }
             Label { text: "就绪" font-size: 11.5px color: #3fb950 width: wrap_content height: wrap_content }
         }
     }
 
-    # ===== 查找/替换浮条（M21·E1）：Window 根部常驻 Overlay，`visible: {{find_visible}}` 声明式显隐 =====
+    # ===== 查找/替换浮条：Window 根部常驻 Overlay，`visible: {{find_visible}}` 声明式显隐 =====
     # Ctrl+F 唤起 / Esc 收起；子件一律定宽定高（实机验证 FloatLayout 内 weight 子件不参与主轴分配）。
     # 浮层内只放 Input/Button/Label，不放 Select 等自绘 Overlay（Dialog/FloatLayout 内不支持）。
     FloatLayout {
@@ -396,7 +396,7 @@ Window {
         }
     }
 
-    # ===== 命令面板浮层（M21·E3）：Window 根部常驻 Overlay，`visible: {{command_visible}}` 声明式显隐 =====
+    # ===== 命令面板浮层：Window 根部常驻 Overlay，`visible: {{command_visible}}` 声明式显隐 =====
     # 顶栏「搜索命令…」按钮 / Ctrl+K 唤起；输入关键字实时过滤动作行，点行或回车执行首项，Esc 收起。
     # 子件一律定宽定高（FloatLayout 内 weight 子件不参与主轴分配）；浮层内只放 Label/Input/List/Button。
     FloatLayout {
@@ -457,7 +457,7 @@ Window {
         @select: "on_tab_menu_select"
     }
 
-    # ===== M21·E9 设置对话框（编辑 › 选项…）：主题切换，整屏跟随 =====
+    # ===== 设置对话框（编辑 › 选项…）：主题切换，整屏跟随 =====
     # 显隐只认 show_dialog_by_ui_name / hide_dialog_by_ui_name（Overlay 注册在 show 时才发生，
     # `visible: {{}}` 绑定不会补登浮层，先例见 designer.ui 页面设置）。三个主题按钮即时生效：
     # 点击即 set_theme_by_name + refresh_theme_colors + 全量重绘，回显当前主题名。

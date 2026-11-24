@@ -1,4 +1,4 @@
-# 英文 catalog（M36·N1 i18n 演示）：源串（中文原文）即 key，右值为译文。
+# 英文 catalog（i18n 演示）：源串（中文原文）即 key，右值为译文。
 # 极简 flat-TOML 子集：一行一条 `"key" = "value"`，`#` 起始为注释；由 common::i18n::parse_catalog 解析。
 # 含 {0} 占位者为 tr_fmt 模板（经 Rust 门面 global_api::tr_fmt 消费，不进 DSL `{{}}`——见 i18n 文档偏差登记）。
 "确定" = "OK"

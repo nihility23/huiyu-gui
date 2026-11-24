@@ -93,7 +93,7 @@ pub fn register_global_shortcut(combo: &str, handler: &str) {
 /// 命名与 [`register_global_shortcut`] 对齐：都是「装配期登记一次、运行期按名解析」。
 pub use crate::event::callback::SharedCallback;
 
-/// 登记一条**跨视图共享**的回调实现（M63·H23，advice §30）。
+/// 登记一条**跨视图共享**的回调实现。
 ///
 /// 存在的理由：`Include` 只做编译期文本内联，片段 `.ui` 里的 `@click: "mc_close"` 会把
 /// `mc_close` 登记进**宿主**视图的路由表，而末端只有「宿主宏生成的分派臂」一种可执行体 ⇒
@@ -106,11 +106,11 @@ pub use crate::event::callback::SharedCallback;
 /// struct McClose;
 /// #[async_trait]
 /// impl SharedCallback for McClose {
-///     async fn handle(&self, _view: &mut dyn View, _event: &Event) {
-///         message_center::close().await;
-///     }
+/// async fn handle(&self, _view: &mut dyn View, _event: &Event) {
+/// message_center::close().await;
 /// }
-/// global_api::register_global_callback("mc_close", std::sync::Arc::new(McClose));
+/// }
+/// global_api::register_global_callback("mc_close"std::sync::Arc::new(McClose));
 /// ```
 pub fn register_global_callback(name: &str, handler: Arc<dyn SharedCallback>) {
     crate::event::callback::register_global_callback(name, handler)
@@ -153,23 +153,23 @@ pub fn register_content_view(ui_name: &str, ui_str: &str) {
 pub use crate::ui::persistent_layer::Dock;
 
 /// 常驻层停靠锚（转发 [`crate::ui::persistent_layer::LayerAnchor`]）：四边通长条带（`Edge`）、
-/// 占用型角落块（`Corner`）或覆盖式自由矩形（`Overlay`，M18·C 组）。供
+/// 占用型角落块（`Corner`）或覆盖式自由矩形（`Overlay`， 组）。供
 /// [`set_persistent_layer_anchor`]/[`set_persistent_layer_overlay`] 登记。
 pub use crate::ui::persistent_layer::{Corner, LayerAnchor, LayerPass};
 
 /// 登记框架级「常驻导航层」（Rail）规格：由框架独占、跨 `navigate_to_view` 不销毁的常驻子视图。
 ///
-/// **多例（M18·D1）**：本函数可多次调用登记**多条**常驻层（如左 `Dock::Left(48)` + 顶 `Dock::Top(32)`），
+/// **多例**：本函数可多次调用登记**多条**常驻层（如左 `Dock::Left(48)` + 顶 `Dock::Top(32)`），
 /// 各自独立构建、跨导航均不销毁；同名 `ui_name` 去重（仅更新其停靠方位）。四边条带用本函数，
 /// **角落停靠**用 [`set_persistent_layer_anchor`]。真正的 RailView 实例在首次有真实窗口尺寸时由框架
 /// 惰性构建（见 [`WidgetFactory::ensure_persistent_layer`]）。
 ///
-/// ⚠ **默认叠加面是「所有窗口 × 所有界面」**（M59·H19 把这条写死）：登记完成后，任何窗口的任何内容
+/// ⚠ **默认叠加面是「所有窗口 × 所有界面」**（把这条写死）：登记完成后，任何窗口的任何内容
 /// 界面都会叠上这条常驻层、内容沿停靠轴内缩。要关掉只有四道口（优先级由高到低）：
-/// - **运行期按页即时显隐**：[`set_persistent_visible`]（M87·H43，advice §43）——唯一「调用即见效」
-///   的口，压过下面三层，按「窗 × 页」持久登记；
+/// - **运行期按页即时显隐**：[`set_persistent_visible`]——唯一「调用即见效」
+/// 的口，压过下面三层，按「窗 × 页」持久登记；
 /// - **页面自述（静态首选）**：该内容的 `.ui` 根写 `persistent-layer: none`（等价 `dialog: true`）——解析时
-///   自动回报，**无需持有 window_id**，`navigate_to_view` 每次新建的对话框窗自动生效；
+/// 自动回报，**无需持有 window_id**，`navigate_to_view` 每次新建的对话框窗自动生效；
 /// - **运行期整窗**：[`set_persistent_retained_for_window`]（弹层窗 / 独立预览窗传 `false`）；
 /// - **运行期名单**：[`retain_persistent_on`] / [`exclude_persistent_on`]（进程级、逐字匹配，见下）。
 ///
@@ -178,7 +178,7 @@ pub fn set_persistent_layer(ui_name: &str, dock: Dock) {
     WidgetFactory::set_persistent_layer_spec(ui_name, dock)
 }
 
-/// 登记任意停靠锚（四边条带 [`LayerAnchor::Edge`] 或占用型角落 [`LayerAnchor::Corner`]）的常驻层规格（M18·E1）。
+/// 登记任意停靠锚（四边条带 [`LayerAnchor::Edge`] 或占用型角落 [`LayerAnchor::Corner`]）的常驻层规格。
 ///
 /// 与 [`set_persistent_layer`] 同为多例登记（可多次调用、同名去重），差别仅在锚形态：角落块贴窗口某角
 /// 放置 `w × h` 矩形、内容沿其所触两边让位。示例见 ReadMe §3.8。
@@ -186,7 +186,7 @@ pub fn set_persistent_layer_anchor(ui_name: &str, anchor: LayerAnchor) {
     WidgetFactory::set_persistent_layer_anchor(ui_name, anchor)
 }
 
-/// 登记**覆盖式（overlay）**常驻层规格（M18·F1/F3）：悬浮于内容之上、内容**不让位**，
+/// 登记**覆盖式（overlay）**常驻层规格：悬浮于内容之上、内容**不让位**，
 /// 事件不走「矩形不相交双发」而按 `pass` 粒度处理（[`LayerPass::Blocking`] 命中优先拦截 /
 /// [`LayerPass::Passthrough`] 仅装饰穿透）。
 ///
@@ -212,7 +212,7 @@ pub fn register_rail_active_key(ui_name: &str, key: &'static str) {
 
 /// 登记常驻层**白名单**保留策略：rail 只显示在 `ui_names` 列出的内容界面，其余界面不显示。
 ///
-/// 名单口径（M59·H19 写死）：**进程级**（不区分窗口）、按内容界面的 `.ui` 名**逐字**匹配
+/// 名单口径（写死）：**进程级**（不区分窗口）、按内容界面的 `.ui` 名**逐字**匹配
 ///（与 `#[view]` 里的资源路径同源、**不带 .ui 后缀**），多一个少一个都不报错；某界面若自己在
 /// DSL 里写了 `persistent-layer`，那份声明**压过**本名单 ⇒ 对话框页请优先用 DSL，不要再往这里追加名字。
 ///
@@ -262,7 +262,7 @@ pub fn clear_persistent_retention() {
 /// 预览窗不要侧边导航条。示例：
 /// ```ignore
 /// if let Some(w) = global_api::get_current_window_id() {
-///     global_api::set_persistent_retained_for_window(w, false);
+/// global_api::set_persistent_retained_for_window(w, false);
 /// }
 /// ```
 /// 与进程级 [`retain_persistent_on`] 是**覆盖**而非求交：该窗一旦登记，其判定不再看全局策略。
@@ -270,7 +270,7 @@ pub fn set_persistent_retained_for_window(window: u64, retained: bool) {
     WidgetFactory::set_persistent_retained_for_window(window, retained)
 }
 
-/// **运行期按页即时显隐**常驻层（M87·H43，advice §43 建议 1）：在「`window` 窗 × 当前内容界面
+/// **运行期按页即时显隐**常驻层：在「`window` 窗 × 当前内容界面
 /// `view_id`」维度命令式收起（`false`）/ 展开（`true`）rail，**调用即见效**——内部登记运行期覆盖
 /// 后当场完成内容内缩重排（收起：回收铺满；展开：让位内缩）与全量渲染请求（清残影），
 /// 无需业务再触发导航 / resize。覆盖压过窗口级 / DSL / 进程级三层，按页持久（重新导航回该页
@@ -279,9 +279,9 @@ pub fn set_persistent_retained_for_window(window: u64, retained: bool) {
 /// ```ignore
 /// #[callback]
 /// async fn nav_toggle_rail(&mut self, _event: &Event) {
-///     let w = global_api::get_current_window_id();
-///     let shown = global_api::is_persistent_retained_for_view(w, self.view_id);
-///     global_api::set_persistent_visible(w, self.view_id, !shown).await;
+/// let w = global_api::get_current_window_id();
+/// let shown = global_api::is_persistent_retained_for_view(w, self.view_id);
+/// global_api::set_persistent_visible(w, self.view_id, !shown).await;
 /// }
 /// ```
 pub async fn set_persistent_visible(window: Option<u64>, view_id: ViewId, visible: bool) -> bool {
@@ -320,11 +320,11 @@ pub fn get_view_ref(view_id: ViewId) -> Option<ViewRef> {
     WidgetFactory::get_view_ref(view_id)
 }
 
-// ==================== M94·H58 跨视图读写模型（advice §52 建议 1） ====================
+// ====================  跨视图读写模型 ====================
 
 /// [`with_view`] / [`with_view_mut`] 的失败原因。
 ///
-/// 为什么不用 `Option` 一把梭：advice §52 抱怨的正是「拼错一半就是静默不刷新」。跨视图
+/// 为什么不用 `Option` 一把梭： 抱怨的正是「拼错一半就是静默不刷新」。跨视图
 /// downcast 有三种完全不同的成因（视图已关 / 视图没提供类型识别口 / 类型认错了），
 /// 混成一个 `None` 就等于让调用方继续靠读框架源码定位。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,7 +356,7 @@ where
 
 /// **跨视图写模型**的唯一正门：取到目标视图的模型 `T`，在闭包里直接改它的字段。
 ///
-/// 需求形态（advice §52）：「A 窗做完一件事，改 B 窗那一行」——列表的行是 `Vec<CaseRow>`，
+/// 需求形态：「A 窗做完一件事，改 B 窗那一行」——列表的行是 `Vec<CaseRow>`，
 /// 而 `View` 侧只有吃标量的 `set_field(&str, &str)`，跨视图写集合此前入口为零，业务只能
 /// 自己「入队 + 顶门 + 催脏渲染」去换一次 `on_update`（那三步依赖 `app.rs` 的私有渲染时序，
 /// 框架一改就静默失效）。本门面 + `#[view]` 宏代生的 [`View::as_any_mut`] 把那条通路
@@ -364,9 +364,9 @@ where
 /// ```ignore
 /// // 提交成功后，在查看器的回调里直接刷列表页那一行（不必自己导航、不必自己催刷）
 /// let _ = global_api::with_view_mut::<CaseManageView, _, _>(list_view_id, |v| {
-///     if let Some(row) = v.rows.iter_mut().find(|r| r.id == case_id) {
-///         row.status = "已诊断".to_string();
-///     }
+/// if let Some(row) = v.rows.iter_mut().find(|r| r.id == case_id) {
+/// row.status = "已诊断".to_string();
+/// }
 /// }).await;
 /// global_api::request_data_sync(list_view_id);   // 交泵回灌，页码原地不动
 /// ```
@@ -380,7 +380,7 @@ where
 /// 互等 ⇒ 死锁（表现为两个页面一起卡住，不是崩溃）。两条规避任选其一：
 /// - **单向依赖**：约定只由「发起方」写「接收方」，接收方不回写发起方；
 /// - **只投递意图**：改不动就退化成 [`request_view_update`] + 对端 `on_update` 里自己消费
-///   （该路径全程不取对端锁，天然无环）。
+/// （该路径全程不取对端锁，天然无环）。
 ///
 /// 返回值：闭包的产出原样交出；三种失败原因见 [`ViewAccessError`]。改完模型**不会**自动
 /// 回灌视图——视图重绘由调用方按需要 [`request_data_sync`] / [`request_view_update`] 触发
@@ -403,7 +403,7 @@ where
 ///
 /// 跨视图写模型的前置步骤：`view_id` 是 `u64`，会被 OS/注册表复用，业务把 id 存下来隔了
 /// 一轮导航再用即可能指向另一个页面。故**取 id 时按 ui_name 现查**，别只信缓存的 id
-/// （advice §52 绕过段里 `note_list_view()` + `view_ui_name` 复核那对组合的框架版）。
+/// （ 绕过段里 `note_list_view()` + `view_ui_name` 复核那对组合的框架版）。
 pub fn view_id_by_ui_name(ui_name: &str) -> Option<ViewId> {
     WidgetFactory::view_id_by_ui_name(ui_name)
 }
@@ -418,7 +418,7 @@ pub async fn get_widget_registry(view_id: ViewId) -> Option<Arc<Mutex<WidgetRegi
     WidgetFactory::get_widget_registry(view_id).await
 }
 
-// ==================== M24·E3 事件冒泡阻断（代码通道，与 DSL `stop-propagation` 折叠同一配置） ====================
+// ====================  事件冒泡阻断（代码通道，与 DSL `stop-propagation` 折叠同一配置） ====================
 
 /// 事件类型（转发 [`crate::event::EventType]）：[`set_widget_stop_propagation`] 的入参元素类型，
 /// 随门面一同导出，用户侧无需再深入 `crate::event` 取类型（与 `Dock`/`LayerAnchor` 同款约定）。
@@ -450,7 +450,7 @@ pub fn clear_widget_stop_propagation(view_id: ViewId, widget_id: u64) {
 /// ```ignore
 /// #[callback]
 /// async fn on_confirm(&mut self, event: &Event) {
-///     if self.edit_mode { global_api::stop_current_propagation(); }
+/// if self.edit_mode { global_api::stop_current_propagation(); }
 /// }
 /// ```
 pub fn stop_current_propagation() {
@@ -473,7 +473,7 @@ pub fn view_window_size(view_id: ViewId) -> Option<(f32, f32)> {
     WidgetFactory::view_window_size(view_id)
 }
 
-// ==================== M33·K1 键盘焦点导航门面（调试 / 无头测试用） ====================
+// ====================  键盘焦点导航门面（调试 / 无头测试用） ====================
 
 /// 焦点沿 Tab 链**向前**移动一格（当前视图；环绕）。返回移动后的焦点 widget id（空链返 `None`）。
 ///
@@ -512,7 +512,7 @@ pub fn focused_widget_id() -> Option<u64> {
     reg.lock().ok().and_then(|r| r.focused_widget_id())
 }
 
-// ==================== M33·K4 无障碍树查询门面（仅数据面）====================
+// ====================  无障碍树查询门面（仅数据面）====================
 
 /// 查询指定视图的**无障碍树**（源组件树的结构投影，见 [`crate::component::widget::a11y::A11yNode`]）。
 ///
@@ -785,9 +785,9 @@ where
     WidgetFactory::with_widget_by_id_in_view::<T, F>(view_id, id, f)
 }
 
-// ==================== 进程内事件注入（M62·H22，advice.md §29-1） ====================
+// ==================== 进程内事件注入 ====================
 
-/// M62·H22（advice §29-1）：把 `.ui` 里写的字符串 `id:` 换成事件派发用的**数值 widget id**
+/// 把 `.ui` 里写的字符串 `id:` 换成事件派发用的**数值 widget id**
 ///（转发 [`WidgetFactory::dsl_widget_id`]）。主表件与宿主内部件（Dialog 内、Tab 页内、
 /// ScrollView 内、Splitter 面板内）同样可寻址，口径与 [`with_widget_by_id`] 的寻址一致。
 ///
@@ -798,7 +798,7 @@ pub fn widget_id_by_dsl_id(view_id: ViewId, id: &str) -> Option<u64> {
     WidgetFactory::dsl_widget_id(view_id, id)
 }
 
-/// M62·H22（advice §29-1）：**进程内**派发一次已注册的事件回调，不经系统输入队列
+/// **进程内**派发一次已注册的事件回调，不经系统输入队列
 ///（转发 [`WidgetFactory::trigger_event`]，与鼠标点击汇在同一个派发入口）。
 ///
 /// 为何需要它：向窗口 `PostMessageW(WM_MOUSEMOVE / WM_LBUTTONDOWN / WM_LBUTTONUP)` **不会**
@@ -817,7 +817,7 @@ pub async fn trigger_widget_event(view_id: ViewId, widget_id: u64, event_type: E
     WidgetFactory::trigger_event(view_id, widget_id, event_type).await
 }
 
-/// M62·H22（advice §29-1）：[`trigger_widget_event`] 的 DSL id 版，按 `.ui` 里写的 `id:` +
+/// [`trigger_widget_event`] 的 DSL id 版，按 `.ui` 里写的 `id:` +
 /// 事件类型直接注入一次回调（转发 [`WidgetFactory::trigger_event_by_dsl_id`]）。
 ///
 /// 与 [`with_widget_by_id_in_view`] 同样只查**该视图**的注册表，避免多视图 Include 同一 `.ui`
@@ -830,9 +830,9 @@ pub async fn trigger_widget_event_by_id(view_id: ViewId, id: &str, event_type: E
     WidgetFactory::trigger_event_by_dsl_id(view_id, id, event_type).await
 }
 
-// ==================== Table 几何查询（M45·H5，advice §9-1）====================
+// ==================== Table 几何查询====================
 
-/// M45·H5（advice §9-1）：按 DSL `id` **只读**查询表格单元格的屏幕矩形（转发
+/// 按 DSL `id` **只读**查询表格单元格的屏幕矩形（转发
 /// [`WidgetFactory::table_cell_rect`]）。
 ///
 /// 为什么需要它：DSL 里的 `Column width` 是**比例而非像素**（列总宽小于容器宽时被等比
@@ -844,14 +844,14 @@ pub async fn trigger_widget_event_by_id(view_id: ViewId, id: &str, event_type: E
 /// 只读、不标脏、不逼出重绘（区别于 [`with_widget_by_id`]）。
 /// ```ignore
 /// if let Some(r) = global_api::table_cell_rect("log_table", 3, 4) {
-///     tracing::debug!("操作列格: x={} y={} w={} h={}", r.x, r.y, r.width, r.height);
+/// tracing::debug!("操作列格: x={} y={} w={} h={}"r.x, r.y, r.width, r.height);
 /// }
 /// ```
 pub fn table_cell_rect(id: &str, row: usize, col: usize) -> Option<crate::component::widget::table::TableCellRect> {
     WidgetFactory::table_cell_rect(id, row, col)
 }
 
-/// M45·H5（advice §9-1）：按 DSL `id` 取出表格**拉伸后实际生效**的各列宽（转发
+/// 按 DSL `id` 取出表格**拉伸后实际生效**的各列宽（转发
 /// [`WidgetFactory::table_column_widths`]）。顺序与 DSL 声明一致（含锁定列）。
 /// `None` = 未命中该 id 的 Table（空表为 `Some(vec![])`）。行步进/行高直接读
 /// [`Table::row_pitch`](crate::component::widget::table::Table::row_pitch) 等同出口。
@@ -859,7 +859,7 @@ pub fn table_column_widths(id: &str) -> Option<Vec<f32>> {
     WidgetFactory::table_column_widths(id)
 }
 
-/// M45·H5（advice §9-1）：按 DSL `id` 只读查询某数据行的顶缘屏幕 y（含表头带高与纵向滚动偏移）。
+/// 按 DSL `id` 只读查询某数据行的顶缘屏幕 y（含表头带高与纵向滚动偏移）。
 /// `None` = 未命中该 id 的 Table，或该行当前不在可见槽位（折叠组/越界）。
 pub fn table_row_y(id: &str, row: usize) -> Option<f32> {
     WidgetFactory::peek_widget_by_id::<crate::component::widget::table::Table, _, _>(id, |t| t.row_y(row))
@@ -961,12 +961,12 @@ where
     WidgetFactory::with_menu_bar_by_id_in_view(view_id, id, f)
 }
 
-/// M8·F4：按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（转发
+/// 按 DSL 字符串 `id` 命中一个 Scene3D 并执行回调（转发
 /// [`WidgetFactory::with_scene3d_by_id`]）。仅 `3d` feature 下存在。
 /// 命中后自动标脏宿主 widget，下帧 present 重新收集视口合成。
 /// ```ignore
 /// global_api::with_scene3d_by_id("main_scene", |s| {
-///     s.remove_by_name("red");
+/// s.remove_by_name("red");
 /// });
 /// ```
 #[cfg(feature = "3d")]
@@ -1112,7 +1112,7 @@ pub fn request_data_sync(view_id: ViewId) {
     WidgetFactory::request_data_sync(view_id)
 }
 
-/// M94·H59（advice §52 建议 3）**显式请某个视图跑一次 `on_update`**。
+/// **显式请某个视图跑一次 `on_update`**。
 ///
 /// 为什么需要这么个函数：`on_update` 的文档曾写着「当视图需要刷新数据或状态时调用」，
 /// 读起来像「刷一下就一定会调它」，实际**只有两条路径的收尾**会回调它——脏渲染收尾
@@ -1122,20 +1122,20 @@ pub fn request_data_sync(view_id: ViewId) {
 /// 先 `registry.request_full_render()` 顶开 `render_dirty_window` 开头的早退门
 /// （页面静止时全是 `no_dirty`，光投脏渲染会被这道门直接 `return` 挡在收尾之前），
 /// 再投一次 `RenderDirtyRequest`。**两步顺序不能反**，写反一半的症状是
-/// 「数据明明改了、屏幕上不更新」——正是 advice 要框架接管的原因。本函数把这条
+/// 「数据明明改了、屏幕上不更新」——正是需要框架统一接管的原因。本函数把这条
 /// 未成文时序收进框架，业务只调一次。
 ///
 /// 与 [`with_view_mut`] 的分工（两者互补，不是二选一）：
 /// - 知道自己要改对端哪几行、且对端模型可达 ⇒ [`with_view_mut`] 直接写模型（不绕 `on_update`）；
 /// - 只想让对端「自己重新算一遍」（分页位置、远端时间戳、缓存过期）⇒ 本函数，
-///   全程**不取对端视图锁**，天然没有 [`with_view_mut`] 那条锁环风险。
+/// 全程**不取对端视图锁**，天然没有 [`with_view_mut`] 那条锁环风险。
 ///
 /// 边界（必须知道，否则又会变成新的静默失效）：
 /// - 视图必须仍挂在一个**存活窗口**上；已随窗口销毁、或本身就是常驻层这类无窗视图 ⇒ 消息无处投递；
 /// - `on_update` 跑的是对端自己的逻辑，本函数只保证「会去调」，不保证「改了什么」；
 /// - 需要顺带回灌集合绑定的，回调里再调 [`request_data_sync`]（`on_update` 里调它**是有效的**，
-///   因为那已处在泵之外的一条独立 await 上——但**不要**在 `on_update` 里直接 `sync_view_data`，
-///   那会去 try_lock 自己正持着的那把视图锁，静默空操作，见 [`WidgetFactory::on_dirty_update`] 注释）。
+/// 因为那已处在泵之外的一条独立 await 上——但**不要**在 `on_update` 里直接 `sync_view_data`，
+/// 那会去 try_lock 自己正持着的那把视图锁，静默空操作，见 [`WidgetFactory::on_dirty_update`] 注释）。
 ///
 /// 返回 `false` = 该 `view_id` 已不在全局视图注册表里（视图销毁 / id 记错）。
 /// 注意这**不代表** `on_update` 一定跑成——是否真执行还取决于窗口存活与渲染让路，
@@ -1199,7 +1199,7 @@ pub fn repeater_item_field_path(widget_id: u64, field: &str) -> Option<String> {
     WidgetFactory::repeater_item_field_path(view_id, widget_id, field)
 }
 
-/// 运行期设置**当前活跃窗口**的渲染分辨率缩放比（M19·T2「性能档」，转发
+/// 运行期设置**当前活跃窗口**的渲染分辨率缩放比（「性能档」，转发
 /// [`Application::set_render_scale`]）。`1.0` 逐像素（默认），`0.5` 只按 1/4 像素数
 /// 光栅化 + 上传（Retina 软路径提速），合法区间 `(0, 4]`。
 pub fn set_current_window_render_scale(scale: f32) {
@@ -1211,7 +1211,7 @@ pub fn set_window_render_scale(window_id: u64, scale: f32) {
     Application::get_instance().set_window_render_scale(window_id, scale)
 }
 
-// ==================== 窗级模态（M67·H27，advice §31） ====================
+// ==================== 窗级模态 ====================
 
 /// 以**当前活跃窗口为父窗**模态打开一个视图（转发 [`Application::open_modal_view`]）。
 ///
@@ -1248,7 +1248,7 @@ pub fn modal_active_count() -> usize {
     crate::window::modal::active_count()
 }
 
-// ==================== 国际化 i18n（M36·N1） ====================
+// ==================== 国际化 i18n ====================
 
 /// 按当前语言翻译源串（转发 [`huiyu_gui_common::i18n::translate`]，源串即 key）。
 ///
@@ -1320,7 +1320,7 @@ pub async fn set_locale(lang: &str) {
     }
 }
 
-// ==================== 应用设置持久化 Settings（M36·N2） ====================
+// ==================== 应用设置持久化 Settings ====================
 
 /// 初始化设置存储：按 `app_id` 定位平台配置目录（Win `%APPDATA%\<app>`、mac
 /// `~/Library/Application Support/<app>`、Linux `$XDG_CONFIG_HOME`|`~/.config/<app>`），并在
@@ -1361,7 +1361,7 @@ pub fn settings_keys() -> Vec<String> {
     huiyu_gui_common::settings::keys()
 }
 
-// ==================== 命令行参数 argv（M36·N4） ====================
+// ==================== 命令行参数 argv ====================
 
 /// 应用可读命令行参数表（保序、不含程序名）。桌面在 `desktop_main` 中 `Application::new()`
 /// **之前**调 [`crate::app::argv::pre_parse`] 写入；**Web/Android/iOS 入口不调** ⇒ 恒为空表（不适用）。
@@ -1850,27 +1850,27 @@ pub async fn pick_save_path(title: &str, default_name: &str, filters: &[(&str, &
 
 /// 把字节写到 [`pick_save_path`] 返回的目标。
 ///
-/// **M44·H4（advice §8）**：`Result<(), String>` 而非 `bool` —— `Err` 串自带类别
+/// ****：`Result<(), String>` 而非 `bool` —— `Err` 串自带类别
 /// （权限 / 路径不存在 / 磁盘满 / 被占用）与 OS 原文，可直接上屏提示。
 pub async fn write_file(target: &str, bytes: &[u8]) -> Result<(), String> {
     crate::platform::write_file(target, bytes.to_vec()).await
 }
 
-/// 读取 `path` 的**字节**（与 [`write_file`] 对称，M44·H4/advice §8）。
+/// 读取 `path` 的**字节**（与 [`write_file`] 对称）。
 ///
 /// `pick_file` 只能拿到路径、却没有对应的读入口，业务因此被迫自己 `std::fs` —— 而 `std::fs`
 /// 在 wasm 不存在，等于把业务代码钉死在桌面端。本接口把这一环收回框架侧，四端同一口径：
 ///
 /// - **桌面**：读真实文件系统（`pick_file` 返回的绝对路径直接可用），读不到再回落动态资源表；
 /// - **Web / Android / iOS**：`pick_file` 返回的是字节已注册进动态资源表的 `picked://...`，
-///   本接口即从该表取回；传真实路径会得 `Err`（沙箱内根本读不到），文案会说明这一点。
+/// 本接口即从该表取回；传真实路径会得 `Err`（沙箱内根本读不到），文案会说明这一点。
 ///
 /// 文本导入（CSV / JSON / 配置）请用 [`read_text`]，它带 UTF-8 解码失败的可处置提示。
 pub async fn read_file(path: &str) -> Result<Vec<u8>, String> {
     crate::platform::read_file(path).await
 }
 
-/// 读取 `path` 并按 UTF-8 解码为文本（M44·H4/advice §8，[`read_file`] 的文本专用入口）。
+/// 读取 `path` 并按 UTF-8 解码为文本（/，[`read_file`] 的文本专用入口）。
 ///
 /// 非 UTF-8 内容的错误串自带处置建议：Excel 在中文 Windows 上「另存为 CSV」默认存 GBK，
 /// 若不分开提示，用户只会看到一个没头没尾的「无效参数」。
@@ -1900,17 +1900,17 @@ pub async fn open_native_multi(title: &str, filters: &[(&str, &[&str])], multipl
 
 /// 把字节写到 [`open_native`] 以 `Save` 模式拿到的目标路径。
 ///
-/// **M44·H4（advice §8）**：`Result<(), String>`，语义与 [`write_file`] 完全一致。
+/// ****：`Result<(), String>`，语义与 [`write_file`] 完全一致。
 pub async fn save_bytes(target: &str, bytes: Vec<u8>) -> Result<(), String> {
     crate::component::widget::file_dialog::save_bytes(target, bytes).await
 }
 
-// ==================== 图片缓存失效（M60·H20，advice.md §27） ====================
+// ==================== 图片缓存失效 ====================
 
 /// 失效**某一张**图片的框架缓存，返回摘掉的条目数（0 表示该路径本来就没缓存过）。
 ///
 /// 为什么需要它：`Image { src }` 的解码缓存与缩放缓存都**只认路径串**，不看 mtime /
-/// 字节数 ⇒ 「把 `avatar.png` 原地覆盖成另一张图」后界面**仍显示旧图**（advice.md §27）。
+/// 字节数 ⇒ 「把 `avatar.png` 原地覆盖成另一张图」后界面**仍显示旧图**。
 /// 写完文件的业务侧必须紧跟着调一次本接口，否则要么换文件名（把旧图永久留在缓存里），
 /// 要么重启进程。
 ///
@@ -1967,7 +1967,7 @@ pub fn image_is_decoding(_path: &str) -> bool {
     false
 }
 
-// ==================== 文本测量 measure_text（M35·P4） ====================
+// ==================== 文本测量 measure_text ====================
 
 /// [`measure_text`] 的样式入参：描述一段文本在 **Label 排版口径**下的测量样式。
 ///
@@ -1997,7 +1997,7 @@ impl Default for MeasureStyle {
     }
 }
 
-/// 对外文本测量门面（M35·P4）：在 Label 排版口径下估算一段文本的 `(宽, 高)`（逻辑像素）。
+/// 对外文本测量门面：在 Label 排版口径下估算一段文本的 `(宽, 高)`（逻辑像素）。
 ///
 /// **复用布局侧唯一出口** [`huiyu_gui_ui::tree::locate::content_size_with_context`]——即主布局引擎
 /// 为 Label `wrap_content` 取数所用的同一启发式（CJK/全角≈1em、其余≈0.75em、逐字贪心折行），本函数
@@ -2005,7 +2005,7 @@ impl Default for MeasureStyle {
 ///
 /// - `w`：文本自然宽（单行即整段估算宽；无 padding/margin ⇒ 纯文本估算宽）。
 /// - `h`：`multiline: true` 时按 `max_width` 折行估行数（`max_lines > 0` 再截断）× 行高；
-///   否则单行高（约 `font-size`）。
+/// 否则单行高（约 `font-size`）。
 ///
 /// **口径边界（务必诚实）**：这是**布局侧估算**、非渲染侧真实字形 shaping。cosmic-text 真机排版宽度
 /// 与 1em/0.75em 启发式存在差异，折行数可能相差 ±1 行，故本 API 面向「`wrap_content` 尺寸调试 /
@@ -2040,18 +2040,18 @@ pub fn measure_text(text: &str, style: &MeasureStyle, max_width: f32) -> (f32, f
     (w, h)
 }
 
-// ==================== 回调取消（M81 句柄 / M83 定点取消与回执） ====================
+// ==================== 回调取消（句柄 /  定点取消与回执） ====================
 
-/// 回调取消的三件套随门面导出（M81）：句柄、取句柄的唯一入口、登记式清理。
+/// 回调取消的三件套随门面导出：句柄、取句柄的唯一入口、登记式清理。
 /// 背景与边界见 [`crate::app::cancellation`] 模块头；这里只是把常用入口收到一处。
 pub use crate::app::cancellation::{current_cancel_handle, CancelHandle, CancelScope};
-/// 丢弃回执类型（M83·K2），随门面导出以便业务侧直接匹配。
+/// 丢弃回执类型，随门面导出以便业务侧直接匹配。
 pub use crate::app::cancellation::CancelReport;
 
-/// 定向取消某视图的在途回调与全部积压（M83·K1），返回被置位的令牌个数（0 = 该视图无在途任务）。
+/// 定向取消某视图的在途回调与全部积压，返回被置位的令牌个数（0 = 该视图无在途任务）。
 ///
 /// 只动**这一个**视图：其它视图的积压一条不动（与看门狗旧的全量广播正相反，钝刀效应见
-/// Roadmap M83·B1）。典型用法是「这一步已作废，把排队的后续点击丢掉」：
+/// Roadmap）。典型用法是「这一步已作废，把排队的后续点击丢掉」：
 /// ```ignore
 /// if view_id == mine { global_api::cancel_view_callbacks(view_id); }
 /// ```
@@ -2061,7 +2061,7 @@ pub fn cancel_view_callbacks(view_id: ViewId) -> usize {
     crate::app::callback_pump::cancel_view_callbacks(view_id)
 }
 
-/// 取走累计的丢弃回执（M83·K2），最旧在前；空 = 期间没有取消发生。
+/// 取走累计的丢弃回执，最旧在前；空 = 期间没有取消发生。
 ///
 /// 每次取消丢弃多少积压、当时停在哪个阶段、跑了几轮，都在 [`CancelReport`] 里；字段与
 /// `perf|callback.cancel` 那一行**同源**，可与日志逐字对照。回执队列有上限
@@ -2071,13 +2071,13 @@ pub fn take_cancel_reports() -> Vec<CancelReport> {
     crate::app::callback_pump::take_cancel_reports()
 }
 
-/// 溢出丢弃的回执条数（M83·K3）：进程级累计，[`take_cancel_reports`] 不清零。
+/// 溢出丢弃的回执条数：进程级累计，[`take_cancel_reports`] 不清零。
 /// 非零 = 「取消比业务消费得快」，该提高补偿频率，或只关心最近一条。
 pub fn cancel_reports_dropped() -> u64 {
     crate::app::callback_pump::cancel_reports_dropped()
 }
 
-// ==================== 渲染停摆取证（M84·L5，仅调试构建） ====================
+// ==================== 渲染停摆取证（仅调试构建） ====================
 
 /// 请求「下一次**主线程**增量渲染先同步忙等 `ms` 毫秒」（0 = 撤销）。
 ///
@@ -2087,14 +2087,14 @@ pub fn cancel_reports_dropped() -> u64 {
 /// 边界：
 /// - **release 无效**（编译出常量 0），它不是生产开关；
 /// - 一次性的，且仅当主线程已进入 `incremental-render` 档时才被消费（泵侧的同一渲染
-///   调用不消费），否则忙等会落在 ui-loop 上、只验出「泵停摆」；
+/// 调用不消费），否则忙等会落在 ui-loop 上、只验出「泵停摆」；
 /// - 忙等会真的把主线程按住，`HYGUI_RENDER_DEADLOCK_MS` 超阈后看门狗会 dump 并（若开启）
-///   取消回调——这正是要读的读数。
+/// 取消回调——这正是要读的读数。
 pub fn request_render_hang(ms: u64) {
     crate::app::main_phase::request_render_hang(ms)
 }
 
-// ==================== 后台任务取消（M85·N1） ====================
+// ==================== 后台任务取消 ====================
 
 /// 取消一条在途后台任务（[`Task`](crate::app::background_task::Task) 返回的 token）。
 ///
@@ -2275,7 +2275,7 @@ mod settings_facade_tests {
     }
 }
 
-/// M94·H58/H59（advice §52）跨视图读写模型门面 + 显式催刷 `on_update`。
+/// 跨视图读写模型门面 + 显式催刷 `on_update`。
 #[cfg(test)]
 mod view_access_facade_tests {
     use super::{request_view_update, with_view, with_view_mut, ViewAccessError};
@@ -2305,7 +2305,7 @@ mod view_access_facade_tests {
     }
 
     /// `#[view_impl]` 宏代生后的等价形态（宏产物真身由 `huiyu-gui-example` 的用例覆盖，
-    /// 那里才是真的跑宏）。`rows` 是 advice 点名的场景：`Vec<T>` 集合字段，标量口到不了。
+    /// 那里才是真的跑宏）。`rows` 是原始需求点名的场景：`Vec<T>` 集合字段，标量口到不了。
     struct TypedView {
         ui_name: String,
         rows: Vec<String>,
@@ -2340,7 +2340,7 @@ mod view_access_facade_tests {
     }
 
     /// 缺省实现的两条硬结论：trait 对象层报 `None`；门面把它翻成**可诊断**的第三种原因，
-    /// 不与「类型认错」混成一个 `None`（advice §52 抱怨的正是静默失效）。
+    /// 不与「类型认错」混成一个 `None`（ 抱怨的正是静默失效）。
     #[tokio::test]
     async fn hand_written_view_declines_type_identity_without_breaking() {
         let view = Box::new(BareView { ui_name: "ui/__test_view_access_bare".to_string() });
@@ -2385,7 +2385,7 @@ mod view_access_facade_tests {
             .await
             .unwrap();
         assert_eq!(after.0, "已诊断|新增一行", "集合字段的改动必须真的落进对端模型");
-        assert_eq!(after.1, 3, "没碰的字段一格都不该动（advice：不能把用户弹回第 1 页）");
+        assert_eq!(after.1, 3, "没碰的字段一格都不该动（原始要求：不能把用户弹回第 1 页）");
 
         WidgetFactory::unregister_view(view_id).await;
     }

@@ -5,7 +5,7 @@
 //! 不销毁。本 crate 用 `retain_persistent_on(&["ui/ac/rail_overlay_demo"])` 把它**门控**到演示页——
 //! 其余示例页一律排除（不叠加 / 不内缩 / 不收事件），故那些页面外观逐帧零回归。
 //!
-//! 本视图存在的唯一目的：给 M38·R1「rail 与内容 overlay 覆盖顺序（overlay 压 rail）」提供实机对照载体
+//! 本视图存在的唯一目的：给 「rail 与内容 overlay 覆盖顺序（overlay 压 rail）」提供实机对照载体
 //! ——演示页根里的模态 Dialog 会画一张覆盖整窗（含 rail 条带）的半透明遮罩，截图脚本据此采样 rail
 //! 底色是否被遮罩压暗（详见 scripts/verify_rail_overlay.ps1）。
 //! 当前项高亮由内建 `:active` 状态驱动，导航时框架经 `sync_persistent_active(内容 ui_name)` 点亮，

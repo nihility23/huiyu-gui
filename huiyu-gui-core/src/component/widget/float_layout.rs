@@ -83,7 +83,7 @@ pub struct FloatLayout {
 
     /// 内容子组件（在 Overlay 内渲染、事件下钻转发）
     pub children: Vec<FloatChild>,
-    /// M95·H61（advice §54）：内容子树的继承底色映射（`component.id → BgSource`）。
+    /// 内容子树的继承底色映射（`component.id → BgSource`）。
     ///
     /// 口径与 [`super::dialog::Dialog::content_bg_map`] / [`super::drawer::Drawer::content_bg_map`]
     /// 共用同一个 `overlay_content_bg_map` 助手，三类宿主不分头实现。
@@ -488,7 +488,7 @@ impl FloatLayout {
         let bw_opt = self.border_width;
         let radius = self.border_radius;
         // 内容子组件：克隆其 WidgetPtr（Arc 廉价克隆），在 Overlay 内按绝对坐标自绘。
-        // M29·G6：连 id 一起捕获——内层子件各自的 `opacity` 要独立生效（见 `render_child_in_alpha`）。
+        // 连 id 一起捕获——内层子件各自的 `opacity` 要独立生效（见 `render_child_in_alpha`）。
         let children: Vec<(u64, WidgetPtr)> = self.children.iter().map(|fc| (fc.id, fc.widget.clone())).collect();
 
         let render_fn: OverlayRenderFn = Box::new(move |render: &mut dyn Render| {
@@ -600,12 +600,11 @@ impl FloatLayout {
     /// 单子为容器（VLayout/HLayout/Box）→ 直接铺满内容区；多子 → 隐式竖排。
     ///
     /// 参数同样改为**宿主节点**：隐式竖排的容器级 `gravity`/`justify-content` 只写在宿主身上
-    /// （M29·G1b）。
     pub fn build_content_children(&mut self, host: &Component, cx: f32, cy: f32, cw: f32, ch: f32) {
         let children = &host.children;
         self.content_rect = (cx, cy, cw, ch);
         self.children.clear();
-        // M95·H61（advice §54）：同 Dialog / Drawer —— 重建时必须重算一次继承底色，
+        // 同 Dialog / Drawer —— 重建时必须重算一次继承底色，
         // 且要放在 `is_empty` 早退之前，重建后旧 id 随之失效。
         self.content_bg_map =
             crate::component::widget::widget_trait::overlay_content_bg_map(host);
@@ -639,7 +638,7 @@ impl FloatLayout {
             let (pl, pt, pr, pb) = layout_util::padding(c);
             self.emit_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space, _chain);
         } else if layout_util::is_stack_family(tag) {
-            // M90 缺口 D（同族扩散面）：叠放族此前在本白名单里没有分支 ⇒ 掉到叶子分支，
+            // 同族扩散面：叠放族此前在本白名单里没有分支 ⇒ 掉到叶子分支，
             // 只 `create_and_push` 出容器自身（背景/边框照画）、页子件一个都不建。
             // 容器自身的尺寸解析必须沿用下面叶子那套（改造前就走叶子），否则会丢掉声明宽高；
             // 子件再按主引擎 `locate::calculate_box_layout` 的同一套叠放几何递归落位。
@@ -660,7 +659,7 @@ impl FloatLayout {
 
     /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
     ///
-    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`（M29·G1b），
+    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`，
     /// 取值与算式走主引擎同一出口，缺省档（未声明 ⇒ `(0, 0)`、贴左）逐字等于改造前行为。
     fn emit_vertical(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
         // hidden 子件不占位、也不占 gap：先过滤再统计，否则 gap 总数会偏大。
@@ -707,7 +706,7 @@ impl FloatLayout {
 
     /// 横排布局（HLayout 语义）：space + weight / match_parent 分宽
     ///
-    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`（M29·G1b），
+    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`，
     /// 口径与 [`Self::emit_vertical`] 对称；未声明时 `(0, 0)` + 贴行顶，逐像素不变。
     fn emit_horizontal(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32, chain: &mut Vec<String>) {
         // hidden 子件不占位、也不占 gap。
@@ -761,7 +760,7 @@ impl FloatLayout {
             children: Vec::new(),
         };
         if let Some(widget) = create_widget(c, &layout, 1.0) {
-            // M95·H61（advice §54）：建件后按 id 查表注入继承底色，与主递归 / ScrollView / Tab 同构。
+            // 建件后按 id 查表注入继承底色，与主递归 / ScrollView / Tab 同构。
             crate::component::widget::widget_trait::apply_inherited_bg(&widget, c, &self.content_bg_map);
             let click_handler = match c.attributes.get("@click") {
                 Some(AttrValue::String(s)) => Some(s.clone()),
@@ -1063,7 +1062,7 @@ impl FloatLayout {
 }
 
 impl Widget for FloatLayout {
-    /// M41·R1：交出内容区全部子件，供运行期态快照/回注递归下钻（与 Dialog/Drawer 同口径）。
+    /// 交出内容区全部子件，供运行期态快照/回注递归下钻（与 Dialog/Drawer 同口径）。
     fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
         self.inner_widget_entries()
     }
@@ -1089,7 +1088,7 @@ impl Widget for FloatLayout {
         named
     }
 
-    /// M33·K2 交出内容区命中可聚焦白名单的子件 id（供模态焦点域 `scope_ids`）：口径与 Dialog 一致，
+    ///  交出内容区命中可聚焦白名单的子件 id（供模态焦点域 `scope_ids`）：口径与 Dialog 一致，
     /// 按内容子件树序、命中 [`focus_util::is_focusable_tag`] 者入列、子件套容器时下钻（内部件不进主注册表）。
     fn focusable_inner_ids(&self) -> Vec<u64> {
         let mut ids: Vec<u64> = Vec::new();
@@ -1122,7 +1121,7 @@ impl Widget for FloatLayout {
         (self.width, self.height)
     }
 
-    /// M15·C0：按 id 取内容子组件，供拖拽总线寻址 FloatLayout 内声明了
+    /// 按 id 取内容子组件，供拖拽总线寻址 FloatLayout 内声明了
     /// `draggable`/`drop-target` 的组件（子件由本宿主创建并持有、不进主注册表）。
     /// 子件直接落在窗口坐标，折算量 `(0,0)`。
     fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
@@ -1153,6 +1152,51 @@ impl Widget for FloatLayout {
 
     fn as_clickable(&mut self) -> Option<&mut dyn Clickable> {
         None // FloatLayout 使用自定义点击处理
+    }
+
+    // ===== 浮层宿主统一钩子 =====
+
+    fn overlay_host_state(&self) -> Option<crate::component::widget::widget_trait::OverlayHostState> {
+        Some(crate::component::widget::widget_trait::OverlayHostState {
+            kind: "FloatLayout",
+            is_visible: self.is_visible,
+            x: self.x,
+            y: self.y,
+        })
+    }
+
+    fn apply_overlay_host_state(&mut self, state: &crate::component::widget::widget_trait::OverlayHostState) {
+        self.x = state.x;
+        self.y = state.y;
+        self.is_visible = state.is_visible;
+    }
+
+    fn show_host_create_overlay(&mut self, id: u64, win_w: f32, win_h: f32) -> Option<OverlayEntry> {
+        self.show();
+        Some(self.create_overlay_entry(id, win_w, win_h))
+    }
+
+    fn hide_host(&mut self) -> bool {
+        self.hide();
+        true
+    }
+
+    fn runtime_state_snapshot(
+        &self,
+        bound_attrs: &[String],
+    ) -> Option<crate::component::widget::widget_trait::RuntimeState> {
+        // `visible` 已声明 `{{}}` 绑定的不认领（同款判据，详见 dialog.rs 同名覆写）
+        if bound_attrs.iter().any(|a| a == "visible") {
+            return None;
+        }
+        self.overlay_host_state()
+            .map(|s| Box::new(s) as crate::component::widget::widget_trait::RuntimeState)
+    }
+
+    fn restore_runtime_state(&mut self, state: crate::component::widget::widget_trait::RuntimeState) {
+        if let Some(h) = state.downcast_ref::<crate::component::widget::widget_trait::OverlayHostState>() {
+            self.apply_overlay_host_state(h);
+        }
     }
 }
 
@@ -1306,7 +1350,7 @@ mod tests {
         assert!((gh - 200.0).abs() < 0.01, "weight:1 应吃掉剩余高 220 - 20，实际 {gh}");
     }
 
-    /// M29·G1b 金标·FloatLayout：容器级 `gravity` 两条路径都要生效——多子隐式竖排取**宿主节点**
+    ///  金标·FloatLayout：容器级 `gravity` 两条路径都要生效——多子隐式竖排取**宿主节点**
     /// 的声明（`build_content_children` 曾只收子件切片，这类声明无处可取），单子容器取容器自身。
     /// 简写词表只在主引擎 `locate.rs::gravity_pair` 一处，本容器不得再解析一次属性值。
     #[test]
@@ -1358,7 +1402,7 @@ mod tests {
         assert_eq!(w.lock().unwrap().get_position(), (0.0, 0.0));
     }
 
-    /// M95·H61（advice §54 建议 3/4）：FloatLayout 同样必须注入继承底色（三类宿主同批，不分头修）。
+    /// FloatLayout 同样必须注入继承底色（三类宿主同批，不分头修）。
     #[test]
     fn content_label_receives_the_inherited_bg() {
         use crate::component::widget::label::{BgSource, Label};

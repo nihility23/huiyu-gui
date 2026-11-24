@@ -15,7 +15,7 @@ use crate::component::widget::scrollview::ScrollAnimator;
 use crate::event::KeyMods;
 use std::cell::{Cell, RefCell};
 
-/// M15·B4 缓存的单个【可视行（软换行后的一行）】像素布局。
+///  缓存的单个【可视行（软换行后的一行）】像素布局。
 /// `global_start` 为该可视行首字符在全文中的 char 索引；`char_x` 长度 = 行字符数 + 1，
 /// `char_x[j]` 为行首起算前 `j` 个字符的累计像素宽（即第 `j` 个插入位的相对 x，与渲染测宽同源）。
 #[derive(Clone, Debug)]
@@ -143,7 +143,7 @@ pub struct TextArea {
     /// 避免每帧把滚动条强行拉回光标位置导致手动滚动被立即复位。
     #[bind(skip)]
     auto_scroll_cursor: usize,
-    /// advice §56·建议2：程序化改文本（`set_text` / 绑定回灌 `value: {{field}}`）后视图的行为。
+    /// 程序化改文本（`set_text` / 绑定回灌 `value: {{field}}`）后视图的行为。
     /// `keep`（缺省）＝视图原地不动（旧语义，零回归）；`end`＝写完滚到底；`caret`＝写完滚到光标。
     /// DSL 属性名 `scroll-on-set`（工厂 `create_widget` 消费，同 `scroll-easing` 口径）。缺省时
     /// 与「不聚焦就只 clamp、不跟光标」（`widget_trait` 每帧路径）这一既有有意语义完全一致。
@@ -153,7 +153,7 @@ pub struct TextArea {
     /// 供上下方向键按「可视行」而非「逻辑行」导航（长行软换行后也能逐行移动）。
     /// 渲染每帧刷新，交互前必已就绪；为空时回退到逻辑行导航。
     cached_rows: RefCell<Vec<(usize, usize)>>,
-    /// M15·B4 最近一次渲染缓存的【逐可视行像素布局】：行首全局 char 索引 + 各插入位相对行首的像素 x。
+    ///  最近一次渲染缓存的【逐可视行像素布局】：行首全局 char 索引 + 各插入位相对行首的像素 x。
     /// 拖拽总线的 `hit_drag_item`/`drop_index_at`/`dnd_auto_drop` 无 `render` 上下文，据此缓存把
     /// `(x,y)↔光标 char 索引` 与选区包围盒反算出来（无需重测文本）。渲染每帧刷新，交互前必已就绪。
     #[bind(skip)]
@@ -248,7 +248,7 @@ impl TextArea {
         self.cursor = self.text.chars().count();
         self.selection_start = None;
         self.selection_end = None;
-        // advice §56·建议2：按 `scroll-on-set` 决定写完后的视图行为。缺省 `keep` 什么都不做，
+        // 按 `scroll-on-set` 决定写完后的视图行为。缺省 `keep` 什么都不做，
         // 与「未聚焦只 clamp、不跟光标」的既有有意语义一致（零回归）；构建期缓存未就绪时
         // `scroll_to_*` 借 `max_scroll_cache=0` 自然落回顶部，不误滚。
         match self.scroll_on_set.as_str() {
@@ -435,7 +435,7 @@ impl TextArea {
         rows
     }
 
-    // ===== M15·B4 文字选区拖拽：像素布局缓存与无 render 反算 =====
+    // =====  文字选区拖拽：像素布局缓存与无 render 反算 =====
 
     /// 计算逐可视行的像素布局（与 `compute_row_ranges` 同一套二分切分，保证行划分一致），
     /// 每行附带「行首起算的前 j 个字符累计像素宽」，供拖拽总线在无 `render` 时反算光标与选区包围盒。
@@ -779,7 +779,7 @@ impl TextArea {
         scroll
     }
 
-    /// advice §56·建议 1：把视图滚到底的公开运行期入口（无需 `&dyn Render`）。
+    /// 把视图滚到底的公开运行期入口（无需 `&dyn Render`）。
     ///
     /// 背景：光标跟随滚动（`update_scroll`）只在聚焦时跑，`max_scroll`/`update_scroll` 又都要
     /// `render` 上下文，业务侧拿不到 ⇒ 无法把非自发的文本变更（如点诊断项追加一行）滚到可见处。
@@ -793,7 +793,7 @@ impl TextArea {
         self.y_anim.get_mut().cancel();
     }
 
-    /// advice §56·建议 1：把视图滚到光标可见的公开运行期入口（无需 `&dyn Render`）。
+    /// 把视图滚到光标可见的公开运行期入口（无需 `&dyn Render`）。
     ///
     /// 与 `scroll_to_end`（“到底”）不同，本方法语义为“滚到光标”，对中途插入、选区跳转同样成立。
     /// 无 `render` 时光标所在【可视行】行号取自渲染缓存 `cached_layout`（软换行后行号，与渲染测宽同源）；
@@ -847,7 +847,7 @@ impl TextArea {
             self.cursor_visible.set(true);
             self.cursor_blink_counter.set(0);
         } else {
-            // advice §39：失焦先上屏 IME 合成串，避免「灰字幽灵 + 模型为空」（与 Input 同口径）。
+            // 失焦先上屏 IME 合成串，避免「灰字幽灵 + 模型为空」（与 Input 同口径）。
             self.finalize_ime_preedit(true);
             // 失焦时隐藏光标
             self.cursor_visible.set(false);
@@ -881,7 +881,7 @@ impl TextArea {
         self.ime_preedit = None;
     }
 
-    /// advice §39：失焦 / 回调派发前对 IME 合成串做收尾（语义与 [`Input::finalize_ime_preedit`] 一致）。
+    /// 失焦 / 回调派发前对 IME 合成串做收尾（语义与 [`Input::finalize_ime_preedit`] 一致）。
     /// 幂等：`take()` 令重复调用第二次即空转。返回是否曾有非空合成串（据此标脏 / 重绘）。
     pub fn finalize_ime_preedit(&mut self, commit: bool) -> bool {
         let preedit = match self.ime_preedit.take() {
@@ -1426,7 +1426,7 @@ impl TextArea {
 // Web/Android 由各自平台 backend 注入），组件不再直接依赖 arboard。
 
 impl Widget for TextArea {
-    // ===== M15·B4 文字选区拖拽：TextArea 兼作「选区源 + 文本落点」，零 @drop 代码即得搬运/复制 =====
+    // =====  文字选区拖拽：TextArea 兼作「选区源 + 文本落点」，零 @drop 代码即得搬运/复制 =====
 
     /// 仅当按下落在非空选区内时才是拖拽源（携带选区文本）；否则返回 `None`，由原生「按下拖动扩展选区」接管。
     fn hit_drag_item(&self, x: f32, y: f32) -> Option<(usize, String, (f32, f32, f32, f32))> {
@@ -1534,7 +1534,7 @@ impl Widget for TextArea {
         true
     }
 
-    /// M15·B4 残余：文字拖拽落地后交回全文快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
+    ///  残余：文字拖拽落地后交回全文快照，总线据此补发 `@input`（与逐键输入同一条绑定链路）。
     fn dnd_text_snapshot(&self) -> Option<String> {
         Some(self.text.clone())
     }
@@ -1648,7 +1648,7 @@ impl Widget for TextArea {
 
         // 缓存本次渲染的可视行区间，供上下方向键按可视行导航（handle_key 无 render 可用）。
         *self.cached_rows.borrow_mut() = self.compute_row_ranges(render);
-        // M15·B4：同步缓存逐可视行像素布局，供拖拽总线在无 render 时反算光标/选区包围盒。
+        // 同步缓存逐可视行像素布局，供拖拽总线在无 render 时反算光标/选区包围盒。
         *self.cached_layout.borrow_mut() = self.compute_pixel_layout(render);
 
         // 渲染选中文本高亮
@@ -2094,7 +2094,7 @@ mod tests {
         let _ = reg.drag_move_events(9.0, 13.0); // 越过阈值→激活
         let evs = reg.drag_release_events(9.0, 13.0);
         assert!(evs.iter().any(|e| e.event_type == EventType::Drop), "同源应发 Drop");
-        // M15·B4 残余：落地后总线按快照补发 `@input`（与逐键输入同一条绑定链路），且排在 Drop 之后。
+        // 残余：落地后总线按快照补发 `@input`（与逐键输入同一条绑定链路），且排在 Drop 之后。
         let drop_at = evs.iter().position(|e| e.event_type == EventType::Drop).unwrap();
         let input = evs.iter().find(|e| e.event_type == EventType::Input).expect("同源移动应补发 @input");
         assert!(
@@ -2129,7 +2129,7 @@ mod tests {
         let evs = reg.drag_release_events(219.0, 13.0); // 落在 B 光标 1
         let drop = evs.iter().find(|e| e.event_type == EventType::Drop).expect("跨控件应发 Drop");
         assert_eq!(drop.widget_id, 31);
-        // M15·B4 残余：跨控件复制同样补发 `@input`，且挂**目标**控件 id。
+        // 残余：跨控件复制同样补发 `@input`，且挂**目标**控件 id。
         let input = evs.iter().find(|e| e.event_type == EventType::Input).expect("跨控件复制应补发 @input");
         assert_eq!(input.widget_id, 31);
         assert_eq!(input.value.as_ref().and_then(|v| v.as_str()), Some("XbcdY"));
@@ -2138,7 +2138,7 @@ mod tests {
         assert_eq!(pa.lock().unwrap().as_any().downcast_ref::<TextArea>().unwrap().text, "abcde", "源不变（复制）");
     }
 
-    // ===== advice §56·建议 4：焦点在别处时程序化改文本、无 render 的滚到末尾/光标 =====
+    // ===== ：焦点在别处时程序化改文本、无 render 的滚到末尾/光标 =====
 
     /// 现状钉住：未聚焦 + `scroll-on-set` 缺省 keep 时，`set_text` 把光标移到文末，但
     /// 既不动 `scroll_y` 也不动 `auto_scroll_cursor`（光标与视图可以矛盾，正是本缺口的根子）。

@@ -1,4 +1,4 @@
-# M66·H26（advice §33）浮层落位演示页：单轴词 / custom / offset / 非法词告警。
+# 浮层落位演示页：单轴词 / custom / offset / 非法词告警。
 # 落位的**唯一权威**是 huiyu-gui-ui/src/tree/locate.rs（compute_floating_pos / floating_offset /
 # is_custom_position / warn_floating_position_once）；本页只做「实机接线 + 把实际落位读出来」，
 # 不在页面侧另算一份坐标。模型见 view/floating_position.rs。

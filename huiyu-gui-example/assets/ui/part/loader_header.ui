@@ -1,4 +1,4 @@
-# Loader 片段①：静态装载档（M27·L1/L2，五处同步的 ⑤ 配套片段）
+# Loader 片段①：静态装载档（五处同步的 ⑤ 配套片段）
 #
 # 这份文件**不是视图**：它不写在任何宿主 DSL 里，也不经 `#[view]` 宏烤成注册项，
 # 而是由宿主页的 `Loader { source: "assets/ui/part/loader_header.ui" }` 在运行期读出来、

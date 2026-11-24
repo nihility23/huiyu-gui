@@ -170,7 +170,7 @@ Dialog {
 
 ## 模态的两个层级：页内 Dialog vs 顶层窗
 
-`Dialog { modal: true }` 拦的是**本视图内**的底层交互（遮罩 + 命中拦截）；M67·H27 起另有一层
+`Dialog { modal: true }` 拦的是**本视图内**的底层交互（遮罩 + 命中拦截）； 起另有一层
 **窗级模态**：新开一个 `Window` 根视图并拦住**发起窗口**的输入。两者不互相替代，按「框要不要独立成窗」选：
 
 | 维度 | 页内 `Dialog { modal: true }` | 顶层窗 `Window { modal: true }` / `open_modal_view` |
@@ -202,7 +202,7 @@ Dialog {
 | visible | 是否可见 | boolean | true / false | false |
 | show-buttons | 是否显示内置「确定/取消」按钮；`false` 时内容区铺满（做成全自定义） | boolean | true / false | true |
 | closable | 是否显示并启用右上角 × 关闭按钮；`false` 时隐藏（遮罩 / 内置按钮关闭不受影响） | boolean | true / false | true |
-| mask-closable | 点击遮罩（对话框外部）是否关闭；`false` 时只能走 × / 内置按钮关闭 | boolean | true / false | true |
+| mask-closable | 点击遮罩（对话框外部）是否关闭；`false` 时只能走 × / 内置按钮关闭。关闭判定与画面同源：点落在**画出来的**面板内绝不算遮罩点击（见下文「关闭路径锁定」） | boolean | true / false | true |
 | confirm-text | 内置「确定」按钮文案（见下文「内置按钮」） | string | — | 确定 |
 | cancel-text | 内置「取消」按钮文案 | string | — | 取消 |
 | button-width | 内置按钮宽度，两颗同宽；面板过窄时自动收缩 | number (px) | ≥ 40 | 70 |
@@ -252,8 +252,9 @@ async fn on_dialog_close(&mut self) {
 ```
 
 ::: tip
-- `@confirm` / `@cancel` / `@close` 三者互斥，一次关闭只会触发其中之一；它们与 `@click` **同时**派发，可按需选用（用 `@click` + `value` 一个回调处理，或用三个语义化回调分别处理）。
+- `@confirm` / `@cancel` / `@close` 三者互斥，一次关闭只会触发其中之一；它们与 `@click` **同时**派发，可按需选用（用 `@click` + `value` 一个回调处理，或用三个语义化回调分别处理）。`@close` 的 `value` 为关闭来源（`"x"` / `"mask"` / `"escape"` / `"program"`，见上文「关闭路径锁定」）。
 - 关闭后如使用 `visible` 双向绑定，需在回调里把绑定的 `show` 字段置为 `false` 以同步模型状态。
+- `visible: {{…}}` 绑定是**真口径**：值为 true 时框架自动注册 Overlay、false 时注销（2026-11-24 起，`set_widget_attr` 的 visible 拦截臂已泛化到全部浮层宿主——Dialog/Drawer/FloatLayout/SpeedDial/Popup/Dropdown/ContextMenu 同一行为）。整树重建（resize/最大化/热重载）也不会丢正在显示的弹框：框架在重建前抓取各浮层宿主的运行期显隐与坐标、重建后统一回注重注册。
 :::
 
 ## 关闭路径锁定（closable / mask-closable）
@@ -272,9 +273,11 @@ Dialog {
 
 - `closable: false` 只隐藏 ×：内置按钮与点遮罩仍可关闭；配合 `show-buttons: false` + `mask-closable: false` 可做成**只能由程序关闭**的弹窗（显隐走 `visible` 绑定 / `set_widget_attr`）。
 - `mask-closable: false` 不影响 × 与内置按钮：模态与非模态的点外关闭统一由它管（命名对齐 Drawer 的 `close-on-click-modal`，`modal` 本身是渲染语义不做关闭开关）。
-- 门禁测试：`default_close_paths_work`、`closable_false_blocks_close_button_click`、`mask_closable_false_blocks_outside_click_but_x_still_closes`（dialog.rs）。
+- **关闭判定与画面同源**：遮罩判据要求点击落在**绘制侧面板矩形**（Overlay 建帧快照）**与** live 几何**两份矩形之外**才触发——面板几何因 `set_position`/`set_size` 与画面分叉时，「点在画出来的面板内」不再被误判成点遮罩而整框消失（宁可不关不误关，误关丢的是半张表单）。真按遮罩关闭时框架会打一条 `warn!` 日志（含点击坐标与两份面板矩形），「框自己没了」这类报障可直接对账。
+- **关闭来源可诊断**：`@close` 事件的 `value` 即关闭来源——`"x"`（右上角 ×）/ `"mask"`（点遮罩）/ `"escape"`（Esc 键）/ `"program"`（程序侧 `hide()` 或 `visible` 绑定置 false）。业务可在 `@close` 里按来源分流，例如遮罩关闭先弹「未保存确认」而不是直接丢输入。`@click` 的 value 仍是结果串（`"confirm"` / `"cancel"` / `"close"`），不受影响。
+- 门禁测试：`default_close_paths_work`、`closable_false_blocks_close_button_click`、`mask_closable_false_blocks_outside_click_but_x_still_closes`、`mask_click_inside_drawn_panel_never_closes_after_geometry_fork`、`close_reason_reflects_the_actual_close_path`、`mask_outside_still_closes_without_a_registered_overlay_frame`、`set_position_repositions_content_children`（dialog.rs）。
 
-## 内置「确定 / 取消」按钮的摆位与覆写（M94·H56/H57）
+## 内置「确定 / 取消」按钮的摆位与覆写
 
 `show-buttons: true` 时那两颗按钮是**框架自绘的窗体装饰**，不是 `Button` 子件：它们画在
 `create_overlay_entry` 的 Overlay 绘制闭包里，因此既不占 DSL 子节点、也不能挂 `@click`
@@ -441,7 +444,7 @@ async fn on_dlg_inner_submit(&mut self) {
 （不要求子件覆写 `Widget::dsl_id`），嵌套容器逐层递归覆盖。内容不在脏区体系内，
 命中后走整帧重绘；`build_content_children` 重建内容后旧 `id` 立即失效。
 
-## 模态焦点域（M33·K2）
+## 模态焦点域
 
 Dialog 打开时，键盘焦点被**封闭**在其作用域内：`Tab`/`Shift-Tab` 只在弹窗内可聚焦件循环、出不去；
 关闭（含 `Esc`）后焦点**归还**给打开前的焦点件。嵌套弹窗由模态栈逐层各压各弹。内容子件（不在主注册表）
@@ -453,4 +456,4 @@ Dialog 打开时，键盘焦点被**封闭**在其作用域内：`Tab`/`Shift-Ta
 - [Popup 弹出面板](popup.md)
 - [Notification 通知](notification.md)
 - [Button 按钮](button.md)
-- [List 列表——浮层里的 List / GridView 抬起提交（M97·H69）见 list.md 同名节](list.md)
+- [List 列表——浮层里的 List / GridView 抬起提交见 list.md 同名节](list.md)

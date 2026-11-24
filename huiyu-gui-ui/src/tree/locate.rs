@@ -22,7 +22,7 @@ fn convert_to_px(value: f32, unit: Option<&str>) -> f32 {
 
 /// 解析尺寸类 Number 值（width / height）为像素：
 /// - 单位为 `%`（如 `width: 30%`）→ 按父级可用空间 `available * value / 100` 换算（对齐 CSS 百分比语义，
-///   基准为父容器内容区，即已扣除 padding/border/margin 后的 available）；
+/// 基准为父容器内容区，即已扣除 padding/border/margin 后的 available）；
 /// - 其它单位/无单位 → 走 [`convert_to_px`]（px/dp/pt/hx）。
 fn resolve_number_px(value: f32, unit: Option<&str>, available: f32) -> f32 {
     if unit == Some("%") {
@@ -53,9 +53,9 @@ fn get_bool_attr(component: &Component, key: &str) -> Option<bool> {
 
 /// 判断组件是否为浮动组件（不参与布局计算，只在 Overlay 层定位展示）
 ///
-/// **已公开**（M29·G4）：core 侧 `StackLayout` 构建期折叠须按同一词表跳过浮层子件（浮层不受
+/// **已公开**：core 侧 `StackLayout` 构建期折叠须按同一词表跳过浮层子件（浮层不受
 /// `current` 约束、始终作 overlay 呈现）。词表唯一来源仍在本函数，`fold_stack_layouts` 直接复用、
-/// 不得另立第二份——「两套浮层词表迟早分叉」正是 M29·G0 要堵的那类洞。
+/// 不得另立第二份——「两套浮层词表迟早分叉」正是  要堵的那类洞。
 pub fn is_floating_component(tag: &str) -> bool {
     matches!(tag, "Popup" | "ContextMenu" | "Dialog" | "Drawer" | "FloatLayout" | "FileDialog" | "MessageBox" | "ProgressDialog" | "AnimalDialog" | "SpeedDial")
 }
@@ -79,8 +79,8 @@ pub fn is_hidden_component(component: &Component) -> bool {
 
 /// 解析通用属性 `opacity`，归一为**渲染层透明度系数** 0-255（255 = 不透明，即未声明时的缺省）。
 ///
-/// 本函数是 `opacity` 的**唯一取值出口**（M29·G6）：主递归、脏渲染路径、9 类宿主内层子件都调它，
-/// 不得再各自 `attributes.get("opacity")` 读一遍——「两套解析口径迟早分叉」正是 M29·G0 要堵的那类洞。
+/// 本函数是 `opacity` 的**唯一取值出口**：主递归、脏渲染路径、9 类宿主内层子件都调它，
+/// 不得再各自 `attributes.get("opacity")` 读一遍——「两套解析口径迟早分叉」正是  要堵的那类洞。
 ///
 /// 值形态（三种写法都接受，与 CSS 分数写法和位图 0-255 写法同时兼容，因为二者取值域不重叠）：
 /// - `opacity: 0.5` / `opacity: 1` → 值 ≤ 1.0 时按**分数**换算（`v × 255`）；
@@ -120,9 +120,9 @@ pub fn component_alpha(component: &Component) -> u8 {
 ///
 /// 返回 `None` = 不可解析。调用方各自决定兜底语义，这是**刻意**不合并成一处的部分：
 /// - [`component_alpha`]（读组件树静态声明）把 `None` 折成 **255**——「写了个看不懂的 opacity」
-///   等价于「没写」，与属性缺失同值；
+/// 等价于「没写」，与属性缺失同值；
 /// - 运行期写入（`{{}}` 绑定重放 / 内层件穿透 / 动画补间帧）把 `None` 当作**保持现值不变**——
-///   表达式的瞬时坏值不该把已经生效的透明度抹成不透明。
+/// 表达式的瞬时坏值不该把已经生效的透明度抹成不透明。
 pub fn alpha_from_text(text: &str) -> Option<u8> {
     let text = text.trim();
     if text.is_empty() {
@@ -142,10 +142,10 @@ pub fn alpha_from_text(text: &str) -> Option<u8> {
 
 /// [`component_alpha`] 的取值换算内核（无副作用，便于单测直查三种值形态）。
 ///
-/// **已公开**（M29·G6）：动画侧（`PropertyAnimation` 的 `opacity` 目标）与运行期写入口
+/// **已公开**：动画侧（`PropertyAnimation` 的 `opacity` 目标）与运行期写入口
 /// （`widget_trait.rs` 的自由函数 `set_widget_alpha_own` 之前的 `alpha_from_text` 文本换算）必须吃
 /// **同一把换算尺**，否则「DSL 写 0.5」和
-/// 「动画补间到 0.5」会折算成两个不同的系数——同类漂移正是 M29·G0 立门禁⑭ 要堵的形状。
+/// 「动画补间到 0.5」会折算成两个不同的系数——同类漂移正是  立门禁⑭ 要堵的形状。
 pub fn normalize_alpha(value: f32, unit: Option<&str>) -> u8 {
     if !value.is_finite() {
         return 255;
@@ -169,16 +169,16 @@ pub fn normalize_alpha(value: f32, unit: Option<&str>) -> u8 {
 /// 定位：`h-align`/`v-align` 是逐轴的定形写法，`gravity`/`align` 只是它们的一行式简写
 /// （二者同义，推荐 `gravity`），不引入第三套对齐语义。词表的**唯一来源**是 [`Gravity`]
 /// （`style::gravity`）——该枚举此前是无人消费的历史遗留代码，此处救活复用，避免另造
-/// 第二套词汇（两套词汇迟早分叉，正是 M29·G0 要堵的那类「登记了但没人消费」的洞）。
+/// 第二套词汇（两套词汇迟早分叉，正是  要堵的那类「登记了但没人消费」的洞）。
 ///
 /// 值形态：
 /// - 单值 `gravity: center` → 两轴都定；`gravity: bottom` 只钉垂直轴，水平轴保持未声明，
-///   由调用方继续回落容器默认（这样简写不会把另一轴强行拽回 left/top）。
+/// 由调用方继续回落容器默认（这样简写不会把另一轴强行拽回 left/top）。
 /// - 组合值 `gravity: "left|bottom"` 或裸写 `gravity: left|bottom` → 逐轴各定其一。分隔符兼容 `|` 与空格。
 /// - 连字符写法归一为下划线后再查表（`center-vertical` ≡ `center_vertical`）。
 /// - 大小写不敏感。
 ///
-/// 词法口径（M29·G7 已放开裸写）：组合值**裸写与加引号都生效**。裸写 `left|bottom` 由 `tokenizer.rs`
+/// 词法口径（已放开裸写）：组合值**裸写与加引号都生效**。裸写 `left|bottom` 由 `tokenizer.rs`
 /// 的 `PipeIdent` 规则整体取最长匹配、吞成一个 Ident ⇒ 与引号版产出同一 `AttrValue::String`；
 /// `|` 两侧**不得留空格**（空格属 skip、会打断整体匹配，退化成不生效多值），要带空格请用引号版。
 /// 单个方位词可裸写（与 `h-align: center` 同）；连字符不受此限（`center_horizontal` / `center-horizontal` 裸写均可）。
@@ -186,7 +186,7 @@ pub fn normalize_alpha(value: f32, unit: Option<&str>) -> u8 {
 ///
 /// 返回值：`(水平, 垂直)`，元素为 `None` 表示该轴未被简写声明（或词不可识别）。
 ///
-/// **随 [`effective_h_align`] / [`effective_v_align`] 一同公开**（M29·G1b）：本函数是方位
+/// **随 [`effective_h_align`] / [`effective_v_align`] 一同公开**：本函数是方位
 /// 词表的唯一入口，core 侧自绘容器只调那两级出口，不得再解析一遍 `gravity`/`align` 字符串。
 pub fn gravity_pair(component: &Component) -> (Option<String>, Option<String>) {
     let raw = match get_attr_as_string(component, "gravity")
@@ -235,7 +235,7 @@ pub fn effective_h_align(component: &Component, fallback: &str) -> String {
 
 /// 垂直轴对齐的有效值，三级回落同 [`effective_h_align`]，缺省为 `"top"`。
 ///
-/// 与 [`effective_h_align`] 一同作为自绘容器（M29·G1b）的**唯一取值出口**对外暴露，
+/// 与 [`effective_h_align`] 一同作为自绘容器的**唯一取值出口**对外暴露，
 /// core 侧不得再各自读 `attributes.get("v-align")`。
 pub fn effective_v_align(component: &Component, fallback: &str) -> String {
     let (_, v) = gravity_pair(component);
@@ -247,7 +247,7 @@ pub fn effective_v_align(component: &Component, fallback: &str) -> String {
 /// 完整**五级回落**的水平轴有效值：子件显式 `h-align` > 子件 `gravity`/`align` 简写 >
 /// 容器显式 `h-align` > 容器简写 > `fallback`。
 ///
-/// 存在的原因：core 侧自绘容器（M29·G1b 的 List/Tree/Tab/Table/ScrollView/Dialog/…）拿不到
+/// 存在的原因：core 侧自绘容器（ List/Tree/Tab/Table/ScrollView/Dialog/…）拿不到
 /// 主引擎那种「先算容器默认、再传给孩子」的中间量，若各自串两级就会串错顺序或漏掉简写那一环
 /// （正是 G0 要堵的「各写一份回落」）。串接顺序在此定死，两侧共用同一出口。
 pub fn child_h_align(child: &Component, container: &Component, fallback: &str) -> String {
@@ -262,7 +262,7 @@ pub fn child_v_align(child: &Component, container: &Component, fallback: &str) -
 /// 水平对齐取值 → **交叉轴位移**（`center` 取半个余量、`right` 取满余量、`left`/未识别为 0）。
 ///
 /// 交叉轴落位的**唯一算式**：主引擎 [`calculate_children_layout`]、`GridLayout` 的单元格内
-/// 对齐（M29·G3）与 core 侧自绘容器（M29·G1b）都经此出口，不再各留一份
+/// 对齐与 core 侧自绘容器都经此出口，不再各留一份
 /// `"center" => slack / 2.0` 的副本。`slack` 内部钳 0 ⇒ 内容溢出时绝不把子件往回推。
 ///
 /// **已知的第二处形态（有意不合并）**：`calculate_box_layout` 的叠放定位把 margin 算进了
@@ -297,8 +297,8 @@ pub fn justify_mode(container: &Component) -> String {
 /// 主轴剩余空间分布算式：返回 `(首件前置余量 lead, 相邻两件之间追加的余量 gap)`，
 /// 第 k 个流式件的位移即 `lead + gap × k`。
 ///
-/// 与 [`h_align_shift`] 同理，是 M29·G1 定下的**唯一一份**六档算式；主引擎在 locate 内
-/// 平移整棵子树，core 侧自绘容器（M29·G1b）在累加循环里直接消费这两个量，两者数值必须同源。
+/// 与 [`h_align_shift`] 同理，是  定下的**唯一一份**六档算式；主引擎在 locate 内
+/// 平移整棵子树，core 侧自绘容器在累加循环里直接消费这两个量，两者数值必须同源。
 /// `start`／未声明／不可识别取值 ⇒ `(0, 0)`（= 改造前行为，默认零回归）；`flow_count == 0`
 /// 与 `slack <= 0` 同样出 `(0, 0)`，故调用方**无需**再设前置门（但主轴方向存在 `weight`
 /// 子件时仍须由调用方跳过——余量已被权重吃满，再分布就是双重分配）。
@@ -327,7 +327,7 @@ pub fn justify_lead_gap(mode: &str, slack: f32, flow_count: usize) -> (f32, f32)
     }
 }
 
-// ========== 换行（M29·G2） ==========
+// ========== 换行 ==========
 
 /// 换行判定的浮点容差：子件主轴尺寸多为 `100/3` 这类除不尽的值，不留容差会把「刚好排满」的
 /// 一行莫名拆成两行。取 1e-3 logical px —— 远小于任何一次真实布局差，又大于单件累加尾数。
@@ -350,7 +350,7 @@ pub fn line_spacing(container: &Component) -> f32 {
     }
 }
 
-/// 换行的**互斥判据**（M29·G2 定案）：任一子件在**任一轴**上把尺寸交给了权重或 `match_parent`
+/// 换行的**互斥判据**（定案）：任一子件在**任一轴**上把尺寸交给了权重或 `match_parent`
 /// （含 `width: 0px` + `weight: N`、以及只写 `width: 0px` 这类「把尺寸让给权重」的隐式权重写法），
 /// 整个容器的 `flex-wrap` **不生效**、退回单行。
 ///
@@ -392,9 +392,9 @@ pub struct FlowPlanItem {
 ///
 /// 断行规则（定案）：
 /// - **单项超宽不强行拆**：一行只有这件时无论如何都留下（CSS `min-content` 口径），
-///   否则一个比容器还宽的子件会被切成 1px 高的碎片；
+/// 否则一个比容器还宽的子件会被切成 1px 高的碎片；
 /// - 换行只发生在「本行已有件且这件放不下」，行首不留前置 `space`、行末不计尾部 `space`
-///   （`trailing` 由调用方按既有「相邻可见子件之间才插 `space`」的口径折进来）；
+/// （`trailing` 由调用方按既有「相邻可见子件之间才插 `space`」的口径折进来）；
 /// - `main_available <= 0` ⇒ 全部单行（无从判定放不放得下）。
 pub fn flow_wrap_plan(items: &[(f32, f32, f32)], main_available: f32, line_spacing: f32) -> Vec<FlowPlanItem> {
     let mut out = vec![FlowPlanItem::default(); items.len()];
@@ -528,7 +528,7 @@ fn flow_line_uses(plan: &[FlowPlanItem], items: &[(f32, f32, f32)]) -> Vec<f32> 
     uses
 }
 
-/// 顺序流容器求解「单个子件尺寸」所需的一次统计结果（M29·G2 从摆放循环里机械抽出的载体，
+/// 顺序流容器求解「单个子件尺寸」所需的一次统计结果（从摆放循环里机械抽出的载体，
 /// 字段与 `calculate_children_layout` 统计 pass 的产出逐一对应，**数值口径未作任何调整**）。
 #[derive(Debug, Clone, Copy)]
 struct FlowSizes {
@@ -585,7 +585,7 @@ fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
             if px_value.abs() > 0.0001 {
                 px_value
             } else if total_weight_x > 0 {
-                // 「主轴宽」加权占位必须与纵轴同一套比例语义（M91·H46，advice §45 建议 1）。
+                // 「主轴宽」加权占位必须与纵轴同一套比例语义。
                 //
                 // 改造前这里是 `weight_available_width / total_weight_x`——**不乘子件自己的 weight**，
                 // 于是 `width: 0 weight: 25` 与 `width: 0 weight: 50` 领到同样宽的栏；而纵轴
@@ -658,7 +658,7 @@ fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
             h
         }
         Some(AttrValue::WrapContent) => {
-            // 带上高度上下文（M29·G2）：子件本身是 `flex-wrap` 的 VLayout 时，展开列数需要它自己的
+            // 带上高度上下文：子件本身是 `flex-wrap` 的 VLayout 时，展开列数需要它自己的
             // 可用高度。多行 Label 等既有分支只看 available_width ⇒ 传入第三、四参不改变旧数值。
             calculate_content_size_with_context(child, "height", available_width, available_height)
         }
@@ -685,7 +685,7 @@ fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
     (child_width, child_height)
 }
 
-/// 换行容器的 `wrap_content` 尺寸（M29·G2 **估算侧**）。
+/// 换行容器的 `wrap_content` 尺寸（**估算侧**）。
 ///
 /// 立项原话是「真实成本不在排布循环，而在容器 `wrap_content` 尺寸估算须按行数扩展」：只改
 /// 摆放侧的话盒子仍停在单行高度，多出来的行会溢出背景、压住下一个兄弟件。本函数与摆放侧共用
@@ -771,7 +771,7 @@ fn flow_content_extent(component: &Component, key: &str, context_available: f32,
 ///
 /// 必需递归：[`LayoutResult`] 存的是绝对坐标，只改顶层会让子件留在原地（表现为「容器动了、
 /// 内容没动」）。调用点两处，都是「先按左上角落位算完，再把余量补成位移」的路子：
-/// `justify-content` 的主轴剩余空间分配（M29·G1）与 `GridLayout` 的单元格内对齐（M29·G3）。
+/// `justify-content` 的主轴剩余空间分配与 `GridLayout` 的单元格内对齐。
 fn translate_result(node: &mut LayoutResult, dx: f32, dy: f32) {
     node.x += dx;
     node.y += dy;
@@ -822,7 +822,7 @@ pub struct WindowConfig {
     pub render_scale: f32,
     /// 铺屏底色（DSL `background-color`）。空串 = 未声明 ⇒ 渲染器铺底回落主题 `background_color`。
     ///
-    /// M55·H15（advice §21）：这条属性过去在解析期就被丢掉，写了既不生效也不告警（想做
+    /// 这条属性过去在解析期就被丢掉，写了既不生效也不告警（想做
     /// 「整幅蓝底 + 居中白卡」的登录页只能把底色改写在包裹整页的容器上）。现在它进 `WindowConfig`，
     /// 由 core `WindowAttr::from_window_config` 解析成 clear color，声明优先、主题兜底。
     ///
@@ -834,12 +834,12 @@ pub struct WindowConfig {
     /// - `Some(false)` ⇒ 本 `.ui` 作为内容界面时**不叠任何常驻层**（对话框窗不凭空长出顶栏）；
     /// - `Some(true)` ⇒ 强制叠加（压过应用侧黑名单）。
     ///
-    /// 存在理由（M59·H19，advice §25）：常驻层默认「所有窗口、所有界面都叠」，而应用侧只能按
+    /// 存在理由：常驻层默认「所有窗口、所有界面都叠」，而应用侧只能按
     /// 内容界面 `.ui` 名列**进程级**黑名单（`exclude_persistent_on`）——漏一个名字就多一个凭空
     /// 长出顶栏、内容整体下移一个条带高度的对话框。现在页面自己声明即可，业务无需持有 window_id；
     /// 生效链口径见 core `ui::persistent_layer::declare_dsl_retention`（由 DSL 解析路径自动回报）。
     pub persistent_layer: Option<bool>,
-    /// 常驻层显隐的**数据驱动绑定**（DSL `rail-visible: {{表达式}}`，M89·H45，advice §43 建议 2）。
+    /// 常驻层显隐的**数据驱动绑定**（DSL `rail-visible: {{表达式}}`）。
     ///
     /// 与 [`Self::persistent_layer`] 的分工：后者是**静态**三态声明（建窗期一次定死），本字段是
     /// 交给运行期按当前模型反复求值的表达式（「有数据才显示常驻层」这类判据只能来自模型）。
@@ -997,7 +997,7 @@ impl WindowConfig {
         if let Some(AttrValue::String(p)) = component.attributes.get("icon") {
             config.icon = p.clone();
         }
-        // 渲染分辨率缩放比（M19·T2）：`render-scale: 0.5`（也接受 `50%`）。只接受
+        // 渲染分辨率缩放比：`render-scale: 0.5`（也接受 `50%`）。只接受
         // (0, 4] 的合理区间——>1 是超采样、软路径代价远超收益，越界则保留默认 1.0 并告警。
         if let Some(AttrValue::Number(v, unit)) = component
             .attributes
@@ -1015,7 +1015,7 @@ impl WindowConfig {
             }
         }
         
-        // 铺屏底色 `background-color`（M55·H15）：`#rrggbb` / `#rrggbbaa` 由词法给出 `Color`，
+        // 铺屏底色 `background-color`：`#rrggbb` / `#rrggbbaa` 由词法给出 `Color`，
         // 带引号或色名写法给出 `String`，两种都收；是否真能解成颜色由 core 那一份解析器定
         //（解不成会去重告警并回落主题底色，不再静默失效）。
         for key in ["background-color", "background_color"] {
@@ -1033,7 +1033,7 @@ impl WindowConfig {
             }
         }
 
-        // 常驻层开关（M59·H19）：`persistent-layer: none|all|auto`（也接受布尔 `false|true`），
+        // 常驻层开关：`persistent-layer: none|all|auto`（也接受布尔 `false|true`），
         // 别名 `dialog: true` ⇒ `none`。两个都写了时以 `persistent-layer` 为准（更具体）。
         // 非法取值告警后按「未声明」处理，与改造前行为一致（不猜用户想写什么）。
         if let Some(v) = component
@@ -1065,7 +1065,7 @@ impl WindowConfig {
             config.persistent_layer = if dialog { Some(false) } else { None };
         }
 
-        // 常驻层显隐绑定（M89·H45，advice §43 建议 2）：`rail-visible: {{表达式}}`
+        // 常驻层显隐绑定：`rail-visible: {{表达式}}`
         // （别名 `persistent-layer-visible`）。只接受**绑定形态**——字面量 `true|false` 的静态取舍
         // 属上面 `persistent-layer` 的口径，写在这里会在运行期反复求同一个常量、语义为空，
         // 故非法取值告警后按未声明处理（不猜用户想写什么，同 `window-level` 的处置）。
@@ -1109,7 +1109,7 @@ pub struct WindowDefinition {
     pub layouts: Vec<LayoutResult>,
     /// 来源 `.ui` 名（已去 `.ui` 后缀，如 `ui/login`）；空串 = 未知。
     ///
-    /// 存在理由（M56·H16，advice §22）：本结构由 DSL 解析产出，而**哪个文件**产出的它不属于 DSL 内容，
+    /// 存在理由：本结构由 DSL 解析产出，而**哪个文件**产出的它不属于 DSL 内容，
     /// 故只能由解析调用方（各平台 `load_ui`）盖印。各平台建窗时把它作为内容视图的 `ui_name` 登记，
     /// 一切「按 ui_name 生效」的运行期接口（常驻层保留名单 `exclude_persistent_on`、`get_id_by_ui_name`、
     /// 按名开浮层、`register_rail_active_key`）才能命中启动页；旧口径把**窗口标题**当 `ui_name` 登记，
@@ -1150,7 +1150,7 @@ struct LayoutContext {
     parent_width: f32,
     parent_height: f32,
     parent_padding: (f32, f32, f32, f32), // left, top, right, bottom
-    /// 父级是否已按本件 DSL 声明求出「该件应占的槽位」（advice §45 建议 2）。
+    /// 父级是否已按本件 DSL 声明求出「该件应占的槽位」。
     ///
     /// 为 `true` 时，`parent_width/parent_height` 即父级摆放循环算好的槽位像素，
     /// 子件的 `%` 尺寸只应取槽位、不得再乘一次；为 `false` 时保持旧语义
@@ -1378,7 +1378,7 @@ fn locate_multi_window_impl(tree: &Vec<Component>) -> MultiWindowResult {
                 config,
                 components: component.children.clone(),
                 layouts,
-                // 来源 `.ui` 名不属 DSL 内容，由解析调用方（各平台 `load_ui`）事后盖印（M56·H16）。
+                // 来源 `.ui` 名不属 DSL 内容，由解析调用方（各平台 `load_ui`）事后盖印。
                 ui_name: String::new(),
             });
         } else {
@@ -1427,7 +1427,7 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
         let fh = get_floating_dimension(component, "height", 150.0, context.parent_height);
 
         // position 九宫格定位：设定则自动计算 x/y（覆盖显式 x/y）；未设定走原有 x/y 属性。
-        // M66·H26（advice §33）：`custom` 是「我自己摆」的显式声明，必须走 x/y 而不是落进
+        // `custom` 是「我自己摆」的显式声明，必须走 x/y 而不是落进
         // 九宫格兜底（旧实现把 custom 当未识别值 ⇒ 明明写了坐标却被居中）。
         // `offset-x`/`offset-y` 在**任一**落位路径之后统一叠加（口径同 Badge 的 offset），
         // 未声明 ⇒ 0 ⇒ 逐像素等于改造前。
@@ -1554,7 +1554,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     }
 
     if parent.tag == "StackLayout" {
-        // M29·G4 叠放容器：只布局并只渲染「当前页」。此处**复用 BoxLayout 主体**（叠放语义一致——
+        // 叠放容器：只布局并只渲染「当前页」。此处**复用 BoxLayout 主体**（叠放语义一致——
         // 子件同占容器区域、按各自 h-align/v-align 落位），current 过滤不在本层做：构建期已由
         // `WidgetFactory::fold_stack_layouts` 把非当前页折叠成 `hidden`，走 `is_hidden_component`
         // 的既有截断（非当前页 → 零尺寸空布局、不建控件、不进渲染），故 box 主体天然只放当前页。
@@ -1726,7 +1726,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     let space = get_attr_as_float(parent, "space", 0.0)
         .max(get_attr_as_float(parent, "gap", 0.0));
     
-    // M29·G2：把「量一个子件占多大」抽成 [`flow_child_size`]，摆放循环逐件调用它 —— 抽取是纯机械的，
+    // 把「量一个子件占多大」抽成 [`flow_child_size`]，摆放循环逐件调用它 —— 抽取是纯机械的，
     // 分支顺序、`debug!` 文案、除数（`parent.children.len()`）都不变，故非换行档逐位等价。
     let flow_sizes = FlowSizes {
         is_vertical,
@@ -1843,7 +1843,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             parent_height: child_height,
             parent_padding: (0.0, 0.0, 0.0, 0.0),
             // 槽位已由上面的 `flow_child_size` 按本件 DSL 声明（含 `%` 与 `weight`）求解完毕，
-            // 故子件自绘阶段不得再换算一次（advice §45 建议 2）。
+            // 故子件自绘阶段不得再换算一次。
             slot_resolved: true,
         };
         
@@ -1886,7 +1886,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
     // - `wrap_content` 容器里可用≈已用 → `slack≈0` → 各模式自动退化为 `start`，无需特判。
     let justify = justify_mode(parent);
     let main_weight = if is_vertical { total_weight_y } else { total_weight_x };
-    // 分组（M29·G2）：换行档**逐行**分布 —— CSS 语义下每行只用自己的余量、件序从该行 0 起算；
+    // 分组：换行档**逐行**分布 —— CSS 语义下每行只用自己的余量、件序从该行 0 起算；
     // 非换行档恒为一组（全部流式件 + 循环累加出来的游标），数字与改造前逐位一致。
     let groups: Vec<(Vec<usize>, f32)> = if wrap_active {
         (0..line_uses.len())
@@ -1911,7 +1911,7 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             }
             let slack = (main_available - *main_used).max(0.0);
             // (首件前置余量, 相邻两件之间再追加的余量)：该行第 k 个流式件平移 lead + gap×k。
-            // 六档算式取自 [`justify_lead_gap`]——core 侧自绘容器（M29·G1b）消费同一个函数。
+            // 六档算式取自 [`justify_lead_gap`]——core 侧自绘容器消费同一个函数。
             let (lead, gap) = justify_lead_gap(&justify, slack, positions.len());
             if lead == 0.0 && gap == 0.0 {
                 continue;
@@ -2186,7 +2186,7 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
             parent_padding: get_padding(child),
             // 叠放主体的槽位同样已在上面 `child_sizes` 里按本件声明解过一次
             // （GridLayout 的 `box_w` / Form 的字段区 / PathLayout 的步长都不是「本件声明的解」，
-            // 故它们保持 false）——见 advice §45 建议 2。
+            // 故它们保持 false）——见 。
             slot_resolved: true,
         };
         
@@ -2204,11 +2204,11 @@ fn calculate_box_layout(parent: &Component, context: &LayoutContext, depth: usiz
 //   space / gap / spacing : gap between cells
 //   column-width / col-width : fixed cell width (optional)
 //   row-height              : fixed cell height (optional)
-//   auto-fit + min-cell-width : responsive column count, overrides columns (M29·G3)
-//   flow                    : row (default) | column —— placement direction (M29·G3)
+// auto-fit + min-cell-width : responsive column count, overrides columns ()
+// flow                    : row (default) | column —— placement direction ()
 // Child attributes:
-//   col-span / row-span     : cell merge (M29·G3)
-//   h-align / v-align / gravity : alignment inside the cell (M29·G3)
+// col-span / row-span     : cell merge ()
+// h-align / v-align / gravity : alignment inside the cell ()
 fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
     let parent_borders = get_borders(parent);
     let parent_padding = context.parent_padding;
@@ -2232,7 +2232,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
         .max(get_attr_as_float(parent, "cols", 0.0)) as usize;
     let rows_attr = get_attr_as_float(parent, "rows", 0.0) as usize;
 
-    // M29·G3 `auto-fit` + `min-cell-width`：列数由可用宽度反推，优先级高于 `columns`。
+    // `auto-fit` + `min-cell-width`：列数由可用宽度反推，优先级高于 `columns`。
     // n 列 + (n-1) 条缝要塞得进可用宽 ⇒ n ≤ (available + space) / (min + space)。
     // 三条退化路径都必须保证 cols ≥ 1，下面 cell_width 拿 cols 当除数：
     //   · 写了 auto-fit 却没给（或给 0）min-cell-width ⇒ 没有可 fit 的基准，视同未声明；
@@ -2264,7 +2264,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
     // 行宽夹到内容数量级，`columns: 1e6` 这类离谱声明既不会撑爆位图也不会亿次空扫。
     let sim_cols = cols.min(cell_count.max(1));
 
-    // M29·G3 `flow`：只切换**候选位置的扫描顺序**，不改行列推导（列优先要有一个确定的
+    // `flow`：只切换**候选位置的扫描顺序**，不改行列推导（列优先要有一个确定的
     // 泳道高度，取既有 rows 推导值；显式 `rows` 仍是硬规定）。未识别值退化为缺省 row。
     let flow = get_attr_as_string(parent, "flow").unwrap_or_default().to_lowercase();
     let column_flow = flow == "column";
@@ -2354,7 +2354,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
         0.0
     };
 
-    // M29·G3 单元格内对齐：容器声明作整格缺省、子件覆盖，走与 BoxLayout **同一个回落出口**
+    // 单元格内对齐：容器声明作整格缺省、子件覆盖，走与 BoxLayout **同一个回落出口**
     // （`effective_h_align`/`effective_v_align`，不另造词表）。未声明即 left/top ⇒ 位移恒 0。
     let container_h_align = effective_h_align(parent, "left");
     let container_v_align = effective_v_align(parent, "top");
@@ -2395,7 +2395,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
 
         let mut child_result = locate_component(child, &child_context, grid_index, depth);
 
-        // 对齐量在 **locate 之后**以平移补齐（与 M29·G1 justify-content 同一手法）：先按既有的
+        // 对齐量在 **locate 之后**以平移补齐（与  justify-content 同一手法）：先按既有的
         // 「左上角落位」算完子件及其整棵子树，再把剩余量补成位移。于是
         //   · 未声明对齐 ⇒ dx ≡ dy ≡ 0；
         //   · `match_parent` 子件 ⇒ free ≡ 0（下面三个减法刻意与 `calculate_position_and_size`
@@ -2423,7 +2423,7 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
     (results, total_height)
 }
 
-/// M29·G3 网格占位模拟的可放性判定：自 `(r, c)` 起的 `sc × sr` 矩形是否既落在轨道内、
+///  网格占位模拟的可放性判定：自 `(r, c)` 起的 `sc × sr` 矩形是否既落在轨道内、
 /// 又还没被前面的件占掉。占用表只登记**已用行**，行号超出表尾即视作空闲行（调用方随后
 /// `resize_with` 补齐），这样扫描上界就不必与表的物理行数绑死。纯逻辑，不涉及任何像素。
 fn grid_cell_free(occ: &[Vec<bool>], r: usize, c: usize, sc: usize, sr: usize, cols: usize) -> bool {
@@ -2431,7 +2431,7 @@ fn grid_cell_free(occ: &[Vec<bool>], r: usize, c: usize, sc: usize, sr: usize, c
         && (r..r + sr).all(|rr| rr >= occ.len() || (c..c + sc).all(|cc| !occ[rr][cc]))
 }
 
-/// M29·G3 密集 first-fit：按 `column_flow` 决定的候选扫描序（行优先＝先行后列、列优先＝先列后行），
+///  密集 first-fit：按 `column_flow` 决定的候选扫描序（行优先＝先行后列、列优先＝先列后行），
 /// 在 `row_limit` 行 × `cols` 列的窗口里返回第一个能放下 `sc × sr` 的左上角；找不到返回 `None`，
 /// 由调用方放宽行上界重试。空洞会被后续件回填（密集排布），与 CSS Grid 的 `dense` 同口径。
 fn grid_first_fit(
@@ -2492,7 +2492,7 @@ fn get_attr_as_string(component: &Component, key: &str) -> Option<String> {
     }
 }
 
-/// M10·PathLayout 布局计算：子件沿路径均匀/间距分布。
+///  布局计算：子件沿路径均匀/间距分布。
 fn calculate_path_layout(parent: &Component, context: &LayoutContext, depth: usize) -> (Vec<LayoutResult>, f32) {
     let parent_borders = get_borders(parent);
     let padding = get_padding(parent);
@@ -2575,7 +2575,7 @@ fn calculate_position_and_size(component: &Component, context: &LayoutContext) -
     let x = context.parent_x + padding.0 + margins.0;
     let y = context.parent_y + padding.1 + margins.1;
     
-    // 百分比只求解一次（M91·H47，advice §45 建议 2）。
+    // 百分比只求解一次。
     //
     // 父级摆放循环已经按本件的 DSL 声明把 `%` 换成槽位像素，并经由
     // `LayoutContext::slot_resolved = true` 告知「`parent_*` 就是本件应占的尺寸」。此时若再走
@@ -2623,12 +2623,12 @@ fn get_dimension(component: &Component, attr_name: &str, available_width: f32, a
         }
         Some(AttrValue::WrapContent) => {
             // 计算高度时传递 available_width（多行 Label 行数估算）；available_height 供
-            // 纵向流子件的 `flex-wrap` 列数展开（M29·G2）。
+            // 纵向流子件的 `flex-wrap` 列数展开。
             calculate_content_size_with_context(component, attr_name, available_width, available_height)
         }
         _ => {
             // 计算高度时传递 available_width（多行 Label 行数估算）；available_height 供
-            // 纵向流子件的 `flex-wrap` 列数展开（M29·G2）。
+            // 纵向流子件的 `flex-wrap` 列数展开。
             calculate_content_size_with_context(component, attr_name, available_width, available_height)
         }
     }
@@ -2751,16 +2751,16 @@ fn get_position_str(component: &Component) -> Option<String> {
     }
 }
 
-/// `position` 的「自定义坐标」哨兵取值（M66·H26，advice §33）。
+/// `position` 的「自定义坐标」哨兵取值。
 ///
 /// 命中即**完全不走九宫格**，落位改读 DSL 的 `x/y`（未写则 0）——保留「精确摆放」能力。
 /// 与「未写 position 但写了 x/y」的隐式 custom 等价，只是把它显式化，便于业务把
-/// 「这个框我就是要摆在某处」写在纸面上（advice 建议 1 的 `custom` 档）。
+/// 「这个框我就是要摆在某处」写在纸面上（`custom` 档）。
 fn is_custom_position(pos: &str) -> bool {
     matches!(pos, "custom" | "manual")
 }
 
-/// 浮层 `offset-x` / `offset-y` 微调（M66·H26，advice §33；口径同 Badge 的同名属性）。
+/// 浮层 `offset-x` / `offset-y` 微调（口径同 Badge 的同名属性）。
 ///
 /// 只平移原点、不改尺寸，在九宫格/默认居中算出坐标**之后**叠加。未声明 ⇒ `(0, 0)` ⇒
 /// 逐像素等于改造前（零回归护栏）。
@@ -2784,7 +2784,7 @@ fn warn_floating_position_once(pos: &str) {
         .insert(pos.to_string());
     if need_warn {
         warn!(
-            "M66·H26: 浮层 position 取值 '{pos}' 无法识别，已按 center 回落。\
+            "浮层 position 取值 '{pos}' 无法识别，已按 center 回落。\
              合法取值：center / top / bottom / left / right / custom，\
              以及九宫格组合 top-left / top-center / top-right / center-left / center-right / \
              bottom-left / bottom-center / bottom-right（大小写与下划线不敏感）"
@@ -2794,8 +2794,8 @@ fn warn_floating_position_once(pos: &str) {
 
 /// 根据 position 九宫格关键词 + 组件尺寸 + 父（窗口）上下文，计算 x/y 坐标。
 /// 支持值：center / top-left / top-center / top-right / center-left / center-right
-///         / bottom-left / bottom-center / bottom-right
-/// M66·H26（advice §33）追加**单轴词** top / bottom / left / right：等价于「该轴贴边 +
+/// / bottom-left / bottom-center / bottom-right
+/// 追加**单轴词** top / bottom / left / right：等价于「该轴贴边 +
 /// 另一轴居中」，与组合词共用同一份分数算式，不另立第二套定位实现。
 /// 未识别值告警一次后退化为 center。
 fn compute_floating_pos(pos: &str, w: f32, h: f32, ctx: &LayoutContext) -> (f32, f32) {
@@ -2923,7 +2923,7 @@ pub fn content_size_with_width(component: &Component, dimension: &str, available
     calculate_content_size_with_context(component, dimension, available_width, 0.0)
 }
 
-/// 带完整宽高上下文的 `wrap_content` 内容尺寸（M29·G2 新增出口）。
+/// 带完整宽高上下文的 `wrap_content` 内容尺寸（新增出口）。
 ///
 /// 与 [`content_size_with_width`] 的差别只在多传一个 `available_height`：**纵向流容器**声明
 /// `flex-wrap` 时，盒子宽度取决于内容被拆成几列，而拆列的参照系是高度 —— 没有这个上下文就只能
@@ -2934,7 +2934,7 @@ pub fn content_size_with_context(component: &Component, dimension: &str, availab
     calculate_content_size_with_context(component, dimension, available_width, available_height)
 }
 
-/// 带可用宽**和**高上下文的内容尺寸测量（M29·G2）。
+/// 带可用宽**和**高上下文的内容尺寸测量。
 ///
 /// 两个上下文各自服务于一条需要「参照系」的估算：`available_width` 管多行 Label 的行数
 /// （`dimension == "height"` 且 `multiline: true`），`available_height` 管纵向流容器换行后的
@@ -2958,7 +2958,7 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                 if dimension == "width" {
                     let text_width = estimate_text_width(text, font_size);
                     let natural = text_width + paddings.0 + paddings.2 + margins.0 + margins.2;
-                    // M35·P2：设了 `elide`（非空/非 none）时，单行（非 multiline）wrap_content 宽
+                    // 设了 `elide`（非空/非 none）时，单行（非 multiline）wrap_content 宽
                     // 不再无界撑到整段文本；若同时声明了 max-width，则钳到 max-width——文本在渲染侧
                     // 按 elide 截断，而非把上游布局撑开。未声明 elide 时逐像素原样返回（零回归）。
                     let elide_active = match component.attributes.get("elide") {
@@ -3017,7 +3017,7 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                             let lh_attr = get_attr_as_float(component, "line-height", 0.0)
                                 .max(get_attr_as_float(component, "line_height", 0.0));
                             let line_height = if lh_attr > 0.0 { lh_attr } else { font_size + 4.0 };
-                            // M35·P2：`max-lines` 截断估算行数→盒高（与渲染侧 wrap_and_elide 的行数
+                            // `max-lines` 截断估算行数→盒高（与渲染侧 wrap_and_elide 的行数
                             // 上限同源）；>0 时行数不超 max-lines，未设（<=0）不限（零回归）。
                             let max_lines = get_attr_as_float(component, "max-lines", 0.0).max(0.0) as usize;
                             let line_count = if max_lines > 0 {
@@ -3037,7 +3037,7 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                 }
             } else {
                 // 文本非字面量（`{{field}}` / 表达式 / 模板）⇒ 上面那条真实测量整条走不到，
-                // 宽度恒落 100px 兜底（advice §45 建议 3 短期档：先让静默失效可见）。
+                // 宽度恒落 100px 兜底（ 短期档：先让静默失效可见）。
                 if dimension == "width" && is_bound_text_declared(component) {
                     warn_bound_wrap_once(component, "width");
                 }
@@ -3060,14 +3060,14 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                     font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0
                 }
             } else {
-                // 同 Label：绑定形态的按钮文本拿不到真实宽度，恒按 80px 兜底（advice §45 建议 3）。
+                // 同 Label：绑定形态的按钮文本拿不到真实宽度，恒按 80px 兜底。
                 if dimension == "width" && is_bound_text_declared(component) {
                     warn_bound_wrap_once(component, "width");
                 }
                 if dimension == "width" { 80.0 + margins.0 + margins.2 } else { font_size + paddings.1 + paddings.3 + margins.1 + margins.3 + 8.0 }
             }
         }
-        // M27·L4：`Loader` 按**容器**测宽——装载后它的 children 就是那段片段，不认账的话
+        // `Loader` 按**容器**测宽——装载后它的 children 就是那段片段，不认账的话
         // `height: wrap_content` 的 Loader 永远量不到内容（未装载时 children 为空，走下面
         // 既有的 `.max(50.0)` 兜底，与「按声明尺寸占位」的口径正好吻合：占位靠的是声明宽高，
         // 不是这里的估算）。归入 else（取子件最大值）分支与摆放侧一致：
@@ -3088,14 +3088,14 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
             let extra_w = paddings.0 + paddings.2 + _borders.0 + _borders.2;
             let extra_h = paddings.1 + paddings.3 + _borders.1 + _borders.3;
 
-            // M29·G2：换行容器的盒尺寸必须按**行数**展开。摆放侧与这里共用唯一一份
+            // 换行容器的盒尺寸必须按**行数**展开。摆放侧与这里共用唯一一份
             // [`flow_wrap_plan`]，否则「盒高按 2 行算、内容按 3 行排」—— 只改排布循环正是
             // 本条立项点名的历史事故形态。返回 `None` ⇒ 换行不生效，继续走下面既有口径。
             if let Some(size) = wrapped_content_size(component, dimension, available_width, available_height) {
                 return size;
             }
 
-            // M57·H17（advice §23）：子件贡献一律经 [`wrap_child_extent`] 取数——过去这里把可用宽高
+            // 子件贡献一律经 [`wrap_child_extent`] 取数——过去这里把可用宽高
             // 丢成写死的 800×600，于是子件的 `match_parent` 在测量期恒得 600（宽恒得 800），
             // 一个满铺子件就能把 wrap_content 盒顶到 600 高、把同容器其余行推出窗外。
             if dimension == "width" {
@@ -3222,7 +3222,7 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
             }
         }
         "Dropdown" => {
-            // M43·D2：Dropdown 触发器按钮 wrap_content——按 size 预设高度，宽度按标签文本估算。
+            // Dropdown 触发器按钮 wrap_content——按 size 预设高度，宽度按标签文本估算。
             let sz = get_attr_as_string(component, "size").unwrap_or_else(|| "default".to_string());
             let h = match sz.as_str() {
                 "large" => 40.0,
@@ -3325,7 +3325,7 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
     }
 }
 
-/// `wrap_content` 容器内含「把尺寸交给父」的子件 ⇒ 去重告警表（M57·H17，advice §23）。
+/// `wrap_content` 容器内含「把尺寸交给父」的子件 ⇒ 去重告警表。
 ///
 /// 键只取「标签名 + DSL 声明的 `id`/`name` + 轴」，**不含** `Component::id`（那来自解析期计数器，
 /// 同一份 `.ui` 重解一次就换一个 ⇒ 表会无界增长、告警也会刷屏）。口径同 `tokenizer::warn_lex_once`。
@@ -3339,13 +3339,13 @@ fn warn_wrap_pool_once(site: String) {
         .insert(site.clone());
     if need_warn {
         warn!(
-            "M57·H17: 容器声明 wrap_content、子件 {site} 却把该轴尺寸交给父（match_parent/weight）——\
+            "容器声明 wrap_content、子件 {site} 却把该轴尺寸交给父（match_parent/weight）——\
              这一轴已按子件**内容尺寸**参与测量（不会撑到父可用尺寸），建议子件改定长或容器改定长"
         );
     }
 }
 
-/// `wrap_content` 测量遇到**绑定文本**时的去重告警表（M91·H48，advice §45 建议 3 短期档）。
+/// `wrap_content` 测量遇到**绑定文本**时的去重告警表（ 短期档）。
 ///
 /// 键的口径同 [`warn_wrap_pool_once`]：只取「标签名 + DSL 声明的 `id`/`name` + 轴」，**不含**
 /// `Component::id`（解析期计数器，重解一次就换值 ⇒ 表会无界增长、告警也会刷屏）。
@@ -3364,7 +3364,7 @@ fn is_bound_text_declared(component: &Component) -> bool {
 
 /// 绑定文本 × `wrap_content` ⇒ 该轴只能落常量兜底，同一站点只告警一次。
 ///
-/// **advice §45（H68）完整解已接入**：框架侧 `WidgetFactory::is_wrap_bound_text_candidate`
+/// **完整解已接入**：框架侧 `WidgetFactory::is_wrap_bound_text_candidate`
 /// 已把「Label/Button × width: wrap_content × text 绑定」三类形态额外接入 `layout_bindings` 通道，
 /// `apply_layout_bindings` 首次回调后就会把解析后的具体字符串烘回 `Component`，locate 自此走
 /// 真测那一条臂。候选集合内本函数不再告警（首帧定位时文本仍为绑定 ⇒ 会进本兜底、但下一帧就
@@ -3388,7 +3388,7 @@ fn warn_bound_wrap_once(component: &Component, dimension: &str) {
         .insert(site.clone());
     if need_warn {
         warn!(
-            "M91·H48 / M96·H68: 控件 {site} 的文本是绑定值、该轴却声明 wrap_content，且不属于已接入布局绑定
+            "·H68: 控件 {site} 的文本是绑定值、该轴却声明 wrap_content，且不属于已接入布局绑定
              通道的候选集合（Label/Button × width: wrap_content × text 绑定）——布局层拿不到运行期
              字符串，只能按常量兜底测宽（Label 100 / Button 80），文本实际长度与之无关；请给该控件显式
              width/max-width，或由父容器按 weight/百分比分配尺寸"
@@ -3396,7 +3396,7 @@ fn warn_bound_wrap_once(component: &Component, dimension: &str) {
     }
 }
 
-/// advice §45（H68）候选集合的 locate 侧同形判据（与 `WidgetFactory::is_wrap_bound_text_candidate` 同一集合）：
+/// 候选集合的 locate 侧同形判据（与 `WidgetFactory::is_wrap_bound_text_candidate` 同一集合）：
 /// `dimension == "width"` × `tag ∈ {Label, Button}` × `text` 仍为绑定形态。命中 ⇒ 当前帧虽兜底，
 /// 但下一帧 `apply_layout_bindings` 会把文本烘回 `AttrValue::String` ⇒ locate 重排走 `estimate_text_width` 真测。
 fn is_layout_channel_wrap_text_candidate(component: &Component, dimension: &str) -> bool {
@@ -3405,16 +3405,16 @@ fn is_layout_channel_wrap_text_candidate(component: &Component, dimension: &str)
         && is_bound_text_declared(component)
 }
 
-/// `wrap_content` 容器测量**单个子件**在该轴上的贡献（M57·H17，advice §23）。
+/// `wrap_content` 容器测量**单个子件**在该轴上的贡献。
 ///
 /// 两条规则：
 /// 1. 子件在该轴写 `match_parent` / `weight` ⇒ **不**把父的可用尺寸当成自己的贡献。
-///    父靠子撑开、子又靠父满铺是循环定义，必须选一边：这里按**内在尺寸**口径退化为该子件
-///    自己的内容尺寸（与 CSS 固有宽度把百分比当 `auto` 同向）。改造前这里拿到的是随手写死的
-///    800×600，于是一个 `height: match_parent` 的 Label 就把 `wrap_content` 行盒顶到 600，
-///    同容器其余行全部被推到窗外（实测症状）。
+/// 父靠子撑开、子又靠父满铺是循环定义，必须选一边：这里按**内在尺寸**口径退化为该子件
+/// 自己的内容尺寸（与 CSS 固有宽度把百分比当 `auto` 同向）。改造前这里拿到的是随手写死的
+/// 800×600，于是一个 `height: match_parent` 的 Label 就把 `wrap_content` 行盒顶到 600，
+/// 同容器其余行全部被推到窗外（实测症状）。
 /// 2. 其余取值（定长 / 百分比 / 缺省）⇒ 用**真实**可用宽高上下文求解，`width: 50%` 终于按
-///    父实际可用宽折算而不是按 800 折。
+/// 父实际可用宽折算而不是按 800 折。
 ///
 /// 只量「子件给父盒贡献多少」；**落位**侧仍按父盒最终尺寸把 `match_parent` 子件铺满（父宽已
 /// 由内容定下），故不会出现「测量让位、落位又撑爆」的两套口径。
@@ -3481,7 +3481,7 @@ Window {
         assert!(approx_eq(box_layout.height, 150.0), "expected 150 got {}", box_layout.height);
     }
 
-    /// 顺序流子件的百分比**只求解一次**（M91·H47，advice §45 建议 2）。
+    /// 顺序流子件的百分比**只求解一次**。
     ///
     /// 父级摆放循环已按 DSL 声明把 `width: 50%` 换成槽位像素，子件自绘阶段必须直接用槽位。
     /// 改造前这里会把同一个百分数乘第二遍（槽位 400 → 又解 50% ⇒ 200）：父给的是半栏的位置，
@@ -3526,7 +3526,7 @@ Window {
         assert!(approx_eq(box_label.width, 200.0), "expected slot 200 got {}", box_label.width);
     }
 
-    /// 顺序流**主轴宽**的加权占位必须与纵轴同一套比例语义（M91·H46，advice §45 建议 1）。
+    /// 顺序流**主轴宽**的加权占位必须与纵轴同一套比例语义。
     ///
     /// 三栏 `width: 0` + `weight: 25/50/25`：改造前横轴算式是 `weight_available_width / total_weight_x`
     /// （**不乘子件自己的 weight**，且统计 pass 把 25/50/25 累加成 total=100），每栏只拿到行宽 1%，
@@ -3565,7 +3565,7 @@ Window {
     /// 但它自己的最终宽度仍是 `0` —— `locate_component` 的加权回收只认「带 `weight` 属性且宽为 0」
     /// 那档（改造前既有行为，本批一字未动），所以这里看的是**流位**（后继件的 `x`）而不是它的宽。
     /// 换句话说：这类写法会占住一份加权槽位却画不出内容，属既有的「轴语义混乱」形态之一，
-    /// advice §45 建议 1 的完整收敛要让 `width: 0` 无 `weight` 也落到比例语义，本批保守未做。
+    /// 的完整收敛要让 `width: 0` 无 `weight` 也落到比例语义，本批保守未做。
     #[test]
     fn flow_weight_without_weight_attr_keeps_legacy_division() {
         let dsl = r#"
@@ -3589,11 +3589,11 @@ Window {
         assert!(approx_eq(row.children[1].width, 1600.0 / 3.0), "got {}", row.children[1].width);
     }
 
-    /// 绑定文本 + `wrap_content`（M91·H48，advice §45 建议 3 短期档）。
+    /// 绑定文本 + `wrap_content`（ 短期档）。
     ///
     /// **兜底数值仍不变** —— 本金标直接 `locate(&parse_layout(dsl))`，不跑框架侧 `apply_layout_bindings` ⇒
     /// 传入的 DSL 树里 text 仍为 `Interpolation` ⇒ locate 侧看不到烘回来的 `AttrValue::String`，本帧依旧
-    /// 落 100/80 常量兜底（与改造前逐字同）。M96·H68 只改了告警口——候选集合内不再点名，本
+    /// 落 100/80 常量兜底（与改造前逐字同）。 只改了告警口——候选集合内不再点名，本
     /// 金标断言的数值与 `is_bound_text_declared` 归类均不变（零回归）。候选接入后真测量见
     /// [`substitute_text_bakes_string_and_measures`]。
     #[test]
@@ -3627,7 +3627,7 @@ Window {
         assert!(!is_bound_text_declared(no_text), "没写 text 更不该被告警点名");
     }
 
-    /// advice §45（H68）完整解的 locate 侧验证：一旦 `substitute_layout_attrs` 把绑定值烘成
+    /// 完整解的 locate 侧验证：一旦 `substitute_layout_attrs` 把绑定值烘成
     /// `AttrValue::String`，本函数就能走 `estimate_text_width` 真测——随字符数线性增长、
     /// 不再落 100px 兜底。与 `wrap_bound_text_candidate_tests` 成对：前者钉「能进通道」，
     /// 本条钉「进通道后真能测量」（两者合起来 = 完整链路，业务侧无需中间任何手动绕过）。
@@ -3689,7 +3689,7 @@ Window {
         assert!(approx_eq(popup.y, 210.0), "expected y 210 got {}", popup.y);
     }
 
-    /// M66·H26（advice §33）浮层位置词表：单轴词 top/bottom/left/right 等价于「该轴贴边 +
+    /// 浮层位置词表：单轴词 top/bottom/left/right 等价于「该轴贴边 +
     /// 另一轴居中」；`custom` 必须吃显式 x/y（旧实现把它当未识别值 ⇒ 写了坐标却被居中）；
     /// 未识别取值仍回落 center（零回归），只是多一条去重告警。
     ///
@@ -3729,7 +3729,7 @@ Window {
         assert_eq!(dlg("position: cenetr"), (200.0, 150.0));
     }
 
-    /// M66·H26（advice §33）`offset-x` / `offset-y`：在算出的落位**之后**平移原点，
+    /// `offset-x` / `offset-y`：在算出的落位**之后**平移原点，
     /// 不改尺寸；对 center / 单轴词 / custom 三条路径一致生效。未声明 ⇒ 0（零回归）。
     #[test]
     fn floating_offset_shifts_origin_only() {
@@ -3743,7 +3743,7 @@ Window {
         };
         // center (200,150) + (10,-20) ⇒ (210,130)，尺寸不变。
         assert_eq!(dlg("position: center offset-x: 10 offset-y: -20"), (210.0, 130.0, 400.0, 300.0));
-        // 缺省居中同样吃 offset（advice：center 基础上微调）。
+        // 缺省居中同样吃 offset（center 基础上微调）。
         assert_eq!(dlg("offset-y: 50"), (200.0, 200.0, 400.0, 300.0));
         // 单轴词：贴边轴也被 offset 推离边缘（微调语义一致，不做二次钳制）。
         assert_eq!(dlg("position: top offset-y: 8"), (200.0, 8.0, 400.0, 300.0));
@@ -3831,7 +3831,7 @@ Window {
         assert_eq!(c.window_level, "normal");
     }
 
-    /// 常驻层开关（M59·H19）：`persistent-layer` 三态解析 + `dialog` 别名 + 非法值告警回落。
+    /// 常驻层开关：`persistent-layer` 三态解析 + `dialog` 别名 + 非法值告警回落。
     ///
     /// 「未写 ⇒ `None`」是本条的**零回归护栏**：既有 `.ui` 一行不改，门控仍完全走运行期那两张表，
     /// 判定结果与改造前逐位一致；只有显式写了开关的页面才会插到进程级名单之前。
@@ -3872,10 +3872,10 @@ Window {
         assert_eq!(mixed.persistent_layer, Some(false));
     }
 
-    /// 常驻层显隐的**数据驱动绑定**（M89·H45，advice §43 建议 2）：`rail-visible: {{表达式}}` 的解析口径。
+    /// 常驻层显隐的**数据驱动绑定**：`rail-visible: {{表达式}}` 的解析口径。
     ///
     /// 「未写 ⇒ `None`」是本条的零回归护栏：既有 `.ui` 一行不改 ⇒ core 侧那条求值链根本不被触发。
-    /// 入表文本一律带 `{{}}`——core 只保留「模板求值」这一个绑定出口（M25·C2），不在这里另开
+    /// 入表文本一律带 `{{}}`——core 只保留「模板求值」这一个绑定出口，不在这里另开
     /// 第二条「裸字段名」判据，否则两处语义会随表达式能力演进而漂移。
     #[test]
     fn window_config_parses_rail_visible_binding() {
@@ -4017,7 +4017,7 @@ Window {
         assert!(approx_eq(gap, 110.0), "兄弟补位后间距应≈110，实得 {}", gap);
     }
 
-    /// M29·G4 叠放容器布局侧半程：`StackLayout` 路由到 box 主体（子件叠放同一区域、
+    ///  叠放容器布局侧半程：`StackLayout` 路由到 box 主体（子件叠放同一区域、
     /// 按 h-align/v-align 落位），而非当前页在构建期已由 core 侧 `fold_stack_layouts` 折叠成
     /// `hidden`——本用例以「已折叠后的形态」（当前页无 hidden、其余页 `hidden: true`）直接验布局：
     /// 当前页拿到真实矩形、非当前页零尺寸空占位（不进布局）。折叠本身的正确性另由 core 侧
@@ -4221,9 +4221,9 @@ Window {
         assert!(approx_eq(sw.height, 50.0), "expected 50 got {}", sw.height);
     }
 
-    // ---------- M29·G0 `gravity` / `align` 双轴复合快捷写法 ----------
+    // ----------  `gravity` / `align` 双轴复合快捷写法 ----------
 
-    /// 词法边界（M29·G7 放开后）：`|` 现已进入主词法器——裸写 `gravity: left|bottom` 被
+    /// 词法边界（放开后）：`|` 现已进入主词法器——裸写 `gravity: left|bottom` 被
     /// `PipeIdent` 规则整体取最长匹配、吞成一个 Ident，下游按单值解析为 `AttrValue::String("left|bottom")`，
     /// **与引号版产出同一形态** ⇒ gravity / justify 消费口零改动即生效。
     ///
@@ -4231,7 +4231,7 @@ Window {
     /// 取代 G7 之前「裸写退化为不生效多值、必须加引号」的旧结论。
     #[test]
     fn composite_gravity_value_bare_form_takes_effect() {
-        // 判据 1（M25·A1）：未识别字符不得再打死解析 ⇒ 这里**不加** catch_unwind。
+        // 判据 1：未识别字符不得再打死解析 ⇒ 这里**不加** catch_unwind。
         let bare = parse_layout("Window { BoxLayout { Label { gravity: left|bottom } } }");
         let gravity = &bare[0].children[0].children[0].attributes["gravity"];
         assert!(
@@ -4279,7 +4279,7 @@ Window {
     /// `gravity` 与 `align` 同义，且等价于 `h-align: center` + `v-align: center` 的合写：
     /// 叠放容器（BoxLayout）可用区 200×100、子件 40×20 → 居中落位 (80, 40)。
     /// 两个名字都必须真实生效——它们此前只在 `UNIVERSAL_ATTRS` 里空登记、全仓零消费点，
-    /// 写了不报错也完全不响，正是 M29·G0 要修的那类误导用户的缺陷。
+    /// 写了不报错也完全不响，正是  要修的那类误导用户的缺陷。
     #[test]
     fn gravity_and_align_are_synonymous_two_axis_shorthands() {
         let expected = first_child(r#"
@@ -4346,7 +4346,7 @@ Window { width: 200 height: 200 BoxLayout { width: 200 height: 100
             "未声明时应逐位保持既有左上角: got=({}, {})", plain.x, plain.y);
     }
 
-    // ---------- M29·G1 `justify-content` 主轴剩余空间分布 ----------
+    // ----------  `justify-content` 主轴剩余空间分布 ----------
 
     /// 顺序流容器 200×400、三个 200×100 子件、`space` 缺省 → 已用 300、余量 100。
     /// 逐档核对分布口径（`center` 用裸词、其余带引号，两种写法都要吃得下）。
@@ -4454,7 +4454,7 @@ Window { width: 200 height: 600 VLayout { width: 200 height: 400 justify-content
         assert!(approx_eq(inner.y, outer.y), "子件必须随子树一起平移: inner={} outer={}", inner.y, outer.y);
     }
 
-    // ---------- M29·G2 `flex-wrap` 换行 ----------
+    // ----------  `flex-wrap` 换行 ----------
 
     /// **判据 3 的联合断言**（一条测试同时钉住行数、每行 y、`wrap_content` 容器高）：
     /// 400 宽容器 + 5 枚 100×40 固定子件 + `space: 10` ⇒ 第 1 行放得下 3 枚（0/110/220）、
@@ -4621,7 +4621,7 @@ Window { width: 200 height: 600 VLayout { width: 200 height: 400 justify-content
         assert!(flat.iter().all(|p| p.line == 0), "无界 ⇒ 恒单行: {:?}", flat.iter().map(|p| p.line).collect::<Vec<_>>());
     }
 
-    // ---------- M29·G3 `GridLayout` 四项增强 ----------
+    // ----------  `GridLayout` 四项增强 ----------
     //
     // 判据 1（零回归主判据）的**无头侧对照**：先把改造前 `calculate_grid_layout` 的等分落位
     // 钉成基线，四项增强落地后本条必须逐位不变——新属性的缺省值就等于当前行为。
@@ -4859,7 +4859,7 @@ Window { width: 320 height: 220
         assert_eq!(stretched, (0.0, 0.0, 100.0, 200.0), "match_parent 无余量可分，必须逐位不变: {:?}", stretched);
     }
 
-    /// M56·H16（advice §22）：启动窗内容视图登记的 `ui_name` 必须是来源 `.ui` 名，不是窗口标题。
+    /// 启动窗内容视图登记的 `ui_name` 必须是来源 `.ui` 名，不是窗口标题。
     /// [`WindowDefinition::view_ui_name`] 是各平台建窗时取这个名字的唯一出口，故在此钉住三条口径。
     #[test]
     fn window_definition_ui_name_prefers_source_over_title() {
@@ -4882,7 +4882,7 @@ Window { width: 320 height: 220
         assert_eq!(defs[1].config.title, "关于", "盖印不得改写标题");
     }
 
-    /// M57·H17（advice §23）：`wrap_content` 容器**不得**被子件的 `match_parent` 顶到「写死的可用尺寸」。
+    /// `wrap_content` 容器**不得**被子件的 `match_parent` 顶到「写死的可用尺寸」。
     ///
     /// 金标症状（申请单详情窗 520x430）：标题行 `HLayout{ height: wrap_content }` 内含
     /// `Label{ height: match_parent }` ⇒ 测量期拿到随手写死的 800×600，行盒高算成 600、
@@ -4939,7 +4939,7 @@ Window { width: 320 height: 220
         );
     }
 
-    /// M57·H17 零回归护栏：定高容器内的 `match_parent` 子件照旧铺满；
+    ///  零回归护栏：定高容器内的 `match_parent` 子件照旧铺满；
     /// 而百分比子件在 `wrap_content` 测量期要用**真实**可用宽折算，不再是写死的 800。
     #[test]
     fn wrap_content_measurement_uses_real_available_context() {
@@ -4956,7 +4956,7 @@ Window { width: 320 height: 220
     }
 }
 
-/// M29·G6：`opacity` 解析口径的常驻金标。
+/// `opacity` 解析口径的常驻金标。
 ///
 /// 立这三条的理由与 G0 门禁⑭ 同族：**一把换算尺只能有一处读数**。core 侧运行期写入
 /// （`set_widget_attr` / 穿透口 / 补间 tick）与动画侧（`PropertyAnimation`）都转发到这里，

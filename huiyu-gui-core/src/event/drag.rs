@@ -1,4 +1,4 @@
-//! 拖拽（DnD）基座核心状态机 —— M15·A1。
+//! 拖拽（DnD）基座核心状态机 —— 。
 //!
 //! 本模块只提供**纯逻辑**的拖拽会话协调器 [`DragCoordinator`]：把「按下 → 移动 → 抬起 / 取消」
 //! 的原始鼠标序列转译为 `@dragstart / @dragover / @drop / @dragend` 事件族语义，内置**起拖阈值**
@@ -86,7 +86,7 @@ impl DragCoordinator {
     /// 起拖源行 / 项索引（A3 行级拖拽按下时填入）；无行级概念或非拖拽期为 `None`。
     ///
     /// 协调器在 `on_release` 内即复位载荷，注册表需在抬起前读取本值以驱动
-    /// M15·B1/B2 的「同源自动重排/分屏」落地。
+    ///  的「同源自动重排/分屏」落地。
     pub fn item_index(&self) -> Option<usize> {
         self.item_index
     }

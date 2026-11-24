@@ -1,6 +1,6 @@
 //! 设备调试工作台主视图（`ui/main`，crate 内 `assets/ui/main.ui`）。
 //!
-//! 首期（M9·F 先行批次）承载 S1 设备发现 + S3 实时 logcat：
+//! 首期（先行批次）承载 S1 设备发现 + S3 实时 logcat：
 //! - 设备表 / logcat 缓冲住在 [`crate::device`] 的静态量里，后台任务结果走框架投递队列，
 //!   本视图只做「tick 取回 → 写字段 → 框架重绘」（与 example/usb.rs 同法）；
 //! - 所有 adb 阻塞调用经框架并发投递原语 [`task::spawn`] 落后台线程，UI 回调零系统调用；
@@ -56,7 +56,7 @@ fn main() {
 }
 "#;
 
-/// M21·E6 内置样例文档（虚拟欢迎标签）的展示标题——其模型路径为空串，
+///  内置样例文档（虚拟欢迎标签）的展示标题——其模型路径为空串，
 /// 与 `doc_states` 的空串键槽同一寻址（不读盘、不落盘，撤销/光标照常可用）。
 const SAMPLE_TAB_TITLE: &str = "welcome.rs";
 
@@ -114,7 +114,7 @@ fn tab_bg(index: usize, cur: usize) -> &'static str {
 /// 双击判定窗口（毫秒）：与浏览器/OS 常用双击间隔一致。
 const DOUBLE_CLICK_MS: u64 = 500;
 
-/// M15·C2 编辑器分屏副栏存档项：文档模型路径 + 当时生效的分屏缘。
+///  编辑器分屏副栏存档项：文档模型路径 + 当时生效的分屏缘。
 /// 用具名结构体而非元组：`#[view]` 宏的字段解析器不容泛型内的逗号（`Vec<(A, B)>` 解析断列）；
 /// `FieldAccessor` derive 产 `FieldGettable`，经 list/table 的 blanket impl 满足 `#[view_impl]`
 /// 对视图 `Vec<T>` 字段的 `ListItemData + TableItemData` 约束（本字段不绑任何数据组件，纯内部态）。
@@ -126,7 +126,7 @@ pub struct SplitOpen {
     pub zone: SplitZone,
 }
 
-/// M21·E3 命令面板项：`#[key] id` = 稳定动作键（List `@click` 回投即以此名分发，与 UI 展示文本解耦），
+///  命令面板项：`#[key] id` = 稳定动作键（List `@click` 回投即以此名分发，与 UI 展示文本解耦），
 /// `name` = 展示文本（含快捷键提示，过滤命中它或 `id`）。
 /// 同 [`SplitOpen`]，`FieldAccessor` derive 产 `FieldGettable`，经 list blanket impl 满足
 /// `#[view_impl]` 对视图 `Vec<CommandItem>` 字段的 `ListItemData` 约束。
@@ -145,7 +145,7 @@ impl CommandItem {
     }
 }
 
-/// M21·E6 成员下拉选项（`{{member_options}}` 绑定 Select.options）：`#[derive(SelectOption)]`
+///  成员下拉选项（`{{member_options}}` 绑定 Select.options）：`#[derive(SelectOption)]`
 /// 经 `#[label]`/`#[value]` 取显示名与回投值（此处同为成员名）；`FieldAccessor` derive 产
 /// `FieldGettable`，满足 `#[view_impl]` 对视图 `Vec<T>` 字段的绑定/回写约束。
 #[derive(Clone, Debug, huiyu_gui::huiyu_gui_macros::FieldAccessor, huiyu_gui::huiyu_gui_macros::SelectOption)]
@@ -156,7 +156,7 @@ pub struct MemberOption {
     pub value: String,
 }
 
-/// M21·E6 面包屑显示文本（横排回退方案，纯函数可单测）：分段以 ` › ` 连接。
+///  面包屑显示文本（横排回退方案，纯函数可单测）：分段以 ` › ` 连接。
 /// `expanded==false` 且段数 > 3 时只留尾 3 段并加 `… › ` 前缀（IDEA 折叠面包屑同口径）。
 /// 空路径（内置样例文档）返固定提示文本。
 fn render_breadcrumb(segments: &[(String, String)], expanded: bool) -> String {
@@ -172,7 +172,7 @@ fn render_breadcrumb(segments: &[(String, String)], expanded: bool) -> String {
     format!("{shown}（点切换全路径）")
 }
 
-/// M21·E6 成员名 → Select 选项（label=value=成员名）。纯函数，可单测。
+///  成员名 → Select 选项（label=value=成员名）。纯函数，可单测。
 fn member_options_of(names: Vec<String>) -> Vec<MemberOption> {
     names.into_iter().map(|n| MemberOption { label: n.clone(), value: n }).collect()
 }
@@ -193,7 +193,7 @@ fn kind_label(kind: catalog::AttrKind) -> &'static str {
     }
 }
 
-/// B3 / M22·C2：据 catalog 元数据为选中节点自动生成属性表单行——合并「组件专有 /
+/// B3 / ：据 catalog 元数据为选中节点自动生成属性表单行——合并「组件专有 /
 /// 自定义形参」+「框架通用」两个属性集（去重），每项携 [`catalog::guess_kind`] 类型标记
 /// 与当前值（`canvas.attr_value`）。
 ///
@@ -210,7 +210,7 @@ fn build_prop_rows(
     mut attr_value: impl FnMut(&str) -> Option<String>,
 ) -> Vec<DesignPropRow> {
     let main = catalog::canonical(tag);
-    // 专有属性名：静态表优先，未登记时取 M22 注册表条目（自定义组件的形参/属性名表）。
+    // 专有属性名：静态表优先，未登记时取  注册表条目（自定义组件的形参/属性名表）。
     let mut own_names: Vec<String> = Vec::new();
     let mut is_param = false;
     if let Some(attrs) = catalog::find_attrs(main) {
@@ -271,7 +271,7 @@ fn build_prop_rows(
         .collect()
 }
 
-/// M22·C2：`Component {}` 定义块（A 通道模板本体）的**只读**属性行。
+/// `Component {}` 定义块（A 通道模板本体）的**只读**属性行。
 ///
 /// 定义块本身不是可实例化 tag（catalog 里登记的是它提取出的**形参名表**、键为 `name:` 值），
 /// 因此不能走 [`build_prop_rows`]；这里按文档现场给出的属性名逐行列出，`section` 恒为
@@ -292,7 +292,7 @@ fn build_readonly_rows(names: &[String], mut attr_value: impl FnMut(&str) -> Opt
         .collect()
 }
 
-// ===== M21·E1/E2 纯函数（文档撤销环 + 查找替换匹配计数，进 designer 门禁）=====
+// =====  纯函数（文档撤销环 + 查找替换匹配计数，进 designer 门禁）=====
 
 /// 撤销栈深度上限（超出从栈底裁剪，避免无界增长）。
 const UNDO_LIMIT: usize = 256;
@@ -334,7 +334,7 @@ fn doc_redo(undo: &mut Vec<String>, redo: &mut Vec<String>, current: &str) -> Op
     Some(next)
 }
 
-// ===== M21·E5 每文档独立编辑态（文本 / 光标 / 滚动 / 撤销环随标签走，进 designer 门禁）=====
+// =====  每文档独立编辑态（文本 / 光标 / 滚动 / 撤销环随标签走，进 designer 门禁）=====
 
 /// 单个文档的独立编辑态：一个已打开标签对应一份，按绝对路径寻址（[`DocState::path`]）。
 ///
@@ -353,7 +353,7 @@ pub struct DocState {
     pub path: String,
     /// 整文档文本（内存态权威源：未保存编辑在此留存，切回不被磁盘重读覆盖）
     pub text: String,
-    /// M21·E8 最近一次落盘（或首次打开读入）的基准文本：`text != saved_text` 即该文档「脏」
+    ///  最近一次落盘（或首次打开读入）的基准文本：`text != saved_text` 即该文档「脏」
     /// （未保存编辑），驱动标签 `●` 前缀。仅 [`doc_resume`] 首次建槽与保存动作改写。
     pub saved_text: String,
     /// 语言键（rust/ui/toml/plain，与 `CodeLang::key()` 同口径）
@@ -505,18 +505,18 @@ fn clamp_cursor(text: &str, line: usize, col: usize) -> (usize, usize) {
     (l, col.min(lines[l].chars().count()))
 }
 
-/// M21·E8 该文档是否「脏」（有未保存编辑）：槽存在且内存文本与落盘基准不一致。纯函数，可单测。
+///  该文档是否「脏」（有未保存编辑）：槽存在且内存文本与落盘基准不一致。纯函数，可单测。
 fn doc_is_dirty(states: &[DocState], path: &str) -> bool {
     states.iter().find(|s| s.path == path).map(|s| s.text != s.saved_text).unwrap_or(false)
 }
 
-/// M21·E8 保存成功后把该文档槽的落盘基准刷新为当前内存文本（转非脏）。纯函数，可单测。
+///  保存成功后把该文档槽的落盘基准刷新为当前内存文本（转非脏）。纯函数，可单测。
 fn doc_mark_saved(states: &mut Vec<DocState>, path: &str, lang: &str, saved: &str) {
     let s = doc_slot(states, path, lang);
     s.saved_text = saved.to_string();
 }
 
-/// M21·E8/E11 标签标题前缀：脏档加未保存圆点 `● `、固定标签加图钉 `📌 `（图钉在外、圆点在内）。
+///  标签标题前缀：脏档加未保存圆点 `● `、固定标签加图钉 `📌 `（图钉在外、圆点在内）。
 /// 纯函数，可单测。
 fn tab_display(name: &str, dirty: bool, pinned: bool) -> String {
     let mut out = String::new();
@@ -530,31 +530,31 @@ fn tab_display(name: &str, dirty: bool, pinned: bool) -> String {
     out
 }
 
-/// M21·E8 解析 `@cursorchange` 事件载荷 `"line:col"`（均 0 基）为 `(行, 列)`；
+///  解析 `@cursorchange` 事件载荷 `"line:col"`（均 0 基）为 `(行, 列)`；
 /// 无冒号/非数字则返 `None`。纯函数，可单测。
 fn parse_cursor_payload(s: &str) -> Option<(usize, usize)> {
     let (l, c) = s.split_once(':')?;
     Some((l.trim().parse::<usize>().ok()?, c.trim().parse::<usize>().ok()?))
 }
 
-/// M21·E11 「关闭右侧」应移除的模型索引（升序）：`anchor` 之后所有**未固定**标签。纯函数，可单测。
+///  「关闭右侧」应移除的模型索引（升序）：`anchor` 之后所有**未固定**标签。纯函数，可单测。
 fn indices_to_close_right(len: usize, anchor: usize, pinned: &[bool]) -> Vec<usize> {
     ((anchor + 1)..len).filter(|&i| !pinned.get(i).copied().unwrap_or(false)).collect()
 }
 
-/// M21·E11 「关闭其他」应移除的模型索引（升序）：除 `anchor` 外所有**未固定**标签。纯函数，可单测。
+///  「关闭其他」应移除的模型索引（升序）：除 `anchor` 外所有**未固定**标签。纯函数，可单测。
 fn indices_to_close_others(len: usize, anchor: usize, pinned: &[bool]) -> Vec<usize> {
     (0..len).filter(|&i| i != anchor && !pinned.get(i).copied().unwrap_or(false)).collect()
 }
 
-/// M21·E11 预览标签复用位：找出可被新预览档**原地替换**的既有预览标签索引——
+///  预览标签复用位：找出可被新预览档**原地替换**的既有预览标签索引——
 /// 即「处于预览态、未固定、且路径不同于待开文件」的首个标签。IDEA 语义：单击树短暂打开的
 /// 预览标签只占一枚，再单击别的文件即复用替换该枚（不堆叠）。无候选返 `None`。纯函数，可单测。
 fn preview_reuse_index(files: &[OpenFileItem], path: &str) -> Option<usize> {
     files.iter().position(|f| f.preview && !f.pinned && f.path != path)
 }
 
-/// M21·E6 面包屑分段：把（含 Windows 反斜杠的）文档路径拆成可点分段 `(显示名, 累计全路径)` 序列。
+///  面包屑分段：把（含 Windows 反斜杠的）文档路径拆成可点分段 `(显示名, 累计全路径)` 序列。
 /// 目录段累计路径以原生分隔风格无关（统一 `/`），末段为文件名本身。空路径返空。纯函数，可单测。
 fn breadcrumb_segments(path: &str) -> Vec<(String, String)> {
     let norm = path.replace('\\', "/");
@@ -570,7 +570,7 @@ fn breadcrumb_segments(path: &str) -> Vec<(String, String)> {
     out
 }
 
-/// M21·E6 成员下拉：从源码文本粗提取「成员」名（Rust `fn`/`struct`/`enum`/`trait`/`impl`/`mod` 声明后的
+///  成员下拉：从源码文本粗提取「成员」名（Rust `fn`/`struct`/`enum`/`trait`/`impl`/`mod` 声明后的
 /// 标识符，及 `.ui` DSL 顶层 `Type {` 的标签）。启发式、够用即可，不追求 AST 完备。纯函数，可单测。
 fn code_members(text: &str) -> Vec<String> {
     const KW: &[&str] = &["fn", "struct", "enum", "trait", "mod", "type"];
@@ -601,7 +601,7 @@ fn code_members(text: &str) -> Vec<String> {
     out
 }
 
-/// M21·E10 跳转首个诊断：给定错误/警告行号集合（0 基），返回最小者（即首处问题）；空集返 `None`。
+///  跳转首个诊断：给定错误/警告行号集合（0 基），返回最小者（即首处问题）；空集返 `None`。
 /// 纯函数，可单测。
 fn first_diagnostic_line(lines: &[usize]) -> Option<usize> {
     lines.iter().copied().min()
@@ -738,7 +738,7 @@ fn replace_all(text: &str, query: &str, replacement: &str) -> (String, usize) {
     (out, n)
 }
 
-// ===== M21·E3 命令面板（动作清单 + 关键字过滤纯函数，进 designer 门禁）=====
+// =====  命令面板（动作清单 + 关键字过滤纯函数，进 designer 门禁）=====
 
 /// 命令面板全量动作清单：每项 `id` 对应 [`WorkbenchView::run_command`] 的一个分发臂，
 /// 复用既有回调语义（切模式 / 打开工程 / 保存 / 构建·运行·停止 / 查找）。顺序即面板默认展示序。
@@ -849,7 +849,7 @@ pub struct WorkbenchView {
     pub output_text: String,
     /// 状态栏当前模式标签
     pub status_mode: String,
-    /// M21·E8 状态栏光标行列（`{{status_cursor}}`，随 Code `@cursorchange` 实时更新为「行 N · 列 M」1 基）
+    ///  状态栏光标行列（`{{status_cursor}}`，随 Code `@cursorchange` 实时更新为「行 N · 列 M」1 基）
     pub status_cursor: String,
     /// 编辑器页当前文档文本（`{{current_code_text}}` 绑定到 Code.text；初始为内置 Rust 样例）
     pub current_code_text: String,
@@ -857,16 +857,16 @@ pub struct WorkbenchView {
     pub current_code_lang: String,
     /// 当前打开文档路径（空 = 仅内置样例未打开真实文件；状态栏/标题回显用）
     pub current_file_path: String,
-    /// M21·E6 面包屑横排文本（`{{breadcrumb_text}}`，绑定编辑器顶栏可点 Label）：
+    ///  面包屑横排文本（`{{breadcrumb_text}}`，绑定编辑器顶栏可点 Label）：
     /// 当前路径按分隔符分段以 ` › ` 连接；折叠态只留尾 3 短段并加 `… › ` 前缀，点 Label 切换。
     /// 横排降为文本是因框架无 data 驱动横向排布容器（布局子项仅 DSL 静态声明），走查后定案的回退方案。
     pub breadcrumb_text: String,
-    /// M21·E6 面包屑折叠位（点 Label 在 全路径/尾三短段 间切换；不绑定，纯内部态）。
+    ///  面包屑折叠位（点 Label 在 全路径/尾三短段 间切换；不绑定，纯内部态）。
     pub breadcrumb_expanded: bool,
-    /// M21·E6 成员下拉选项（`{{member_options}}`，绑定面包屑尾端 Select；数据 = 当前文档提取的
+    ///  成员下拉选项（`{{member_options}}`，绑定面包屑尾端 Select；数据 = 当前文档提取的
     /// 成员名，label=value=成员名，`@change` 跳转其首次出现行）。随活动文档文本刷新。
     pub member_options: Vec<MemberOption>,
-    /// M21·E9 编辑器软换行开关（`word_wrap: {{code_word_wrap}}` 声明式绑定 Code，视图为权威源；
+    ///  编辑器软换行开关（`word_wrap: {{code_word_wrap}}` 声明式绑定 Code，视图为权威源；
     /// 「视图→切换自动换行」翻转本字段即经绑定重放推达当前页 Code 实例，跨标签统一）。
     pub code_word_wrap: bool,
     /// 项目树数据（`{{project_tree}}` 绑定到侧栏 Tree.data；Phase 3 打开工程后填充）
@@ -894,7 +894,7 @@ pub struct WorkbenchView {
     /// 属性值暂存（@confirm 存值，「应用属性」读取）
     pub prop_value: String,
 
-    // ===== 以下为工程视图（M9·D2）Include 引用图绑定字段 =====
+    // ===== 以下为工程视图Include 引用图绑定字段 =====
     /// 当前 `.ui` 文档的 Include 引用关系行（`{{include_refs}}` 绑定到左栏「引用」Tree.data）；
     /// 每行 `#[key] id` = 相关片段绝对路径（点击复用 `click_tree_item` 跳转打开），`name` = 方向化描述文本。
     /// 非 `.ui` 文档 / 未打开文件时为空。
@@ -933,17 +933,17 @@ pub struct WorkbenchView {
     /// [`main_strip_model_indices`](Self::main_strip_model_indices) 折算回模型索引后消费。
     pub context_tab_index: usize,
 
-    /// M21·E11 预览标签置位：`click_tree_item` 单击（非双击）文件时置 `true`，`open_file` 消费后
+    ///  预览标签置位：`click_tree_item` 单击（非双击）文件时置 `true`，`open_file` 消费后
     /// 复位。为 `true` 时该次打开以预览态入条（复用既有预览标签、不堆叠）；其余打开入口
     /// （命令面板 / 面包屑 / 引用跳转 / 关标签切换等）恒 `false` → 永久标签（零回归）。
     pub pending_preview: bool,
 
-    /// M15·C2 编辑器分屏副栏存档：(模型路径, 当时生效的分屏缘)。`sync_editor_tabs` 每次全量
+    ///  编辑器分屏副栏存档：(模型路径, 当时生效的分屏缘)。`sync_editor_tabs` 每次全量
     /// 重注页后按其重放 `move_tab_to_split`（切标签 / 整树重建不丢分屏形态）；副栏 × 合回
     /// （经 `@change` 上抛）、关闭标签与「拖到标签条/中区普通打开」均把该路径移出存档。
     pub split_opens: Vec<SplitOpen>,
 
-    // ===== M21·E2 文档级撤销/重做 + M21·E5 每文档独立编辑态（文本/光标/滚动/撤销环随标签走）=====
+    // =====  文档级撤销/重做 +  每文档独立编辑态（文本/光标/滚动/撤销环随标签走）=====
     /// 每个已打开文档一份独立编辑态（按 `path` 寻址，见 [`DocState`]）：`current_code_text`/
     /// `current_code_lang` 只是**当前活动文档**的投影，各档历史与位置在此归档。
     pub doc_states: Vec<DocState>,
@@ -951,7 +951,7 @@ pub struct WorkbenchView {
     /// `sync_editor_tabs` 短路只改选中索引，不整表重注（重注会销毁页内 `Code` 实例、连带丢态）。
     pub editor_tabs_sig: String,
 
-    // ===== M21·E1 查找/替换浮条（FloatLayout，Ctrl+F 唤起 / Esc 收起）=====
+    // =====  查找/替换浮条（FloatLayout，Ctrl+F 唤起 / Esc 收起）=====
     /// 查找浮条是否可见（`{{find_visible}}` 绑定 FloatLayout.visible，框架按跃变注册/注销 Overlay）。
     pub find_visible: bool,
     /// 查找关键字（Input `@input` 实时存值；大小写不敏感匹配）。
@@ -965,7 +965,7 @@ pub struct WorkbenchView {
     /// 命中总数（重新查找/换关键字时刷新）。
     pub find_total: usize,
 
-    // ===== M21·E3 命令面板浮层（FloatLayout，Ctrl+K 唤起 / Esc 收起 / 回车执行首项）=====
+    // =====  命令面板浮层（FloatLayout，Ctrl+K 唤起 / Esc 收起 / 回车执行首项）=====
     /// 命令面板是否可见（`{{command_visible}}` 绑定 FloatLayout.visible，框架按跃变注册/注销 Overlay）。
     pub command_visible: bool,
     /// 命令过滤关键字（Input `@input` 实时存值；**不绑 value**，避免回调后旧文本推回盖掉刚敲字符）。
@@ -975,7 +975,7 @@ pub struct WorkbenchView {
     /// 面板底部计数提示（`{{command_query_hint}}`，随过滤实时反映「共 N 条 / 无匹配」）。
     pub command_query_hint: String,
 
-    // ===== M21·E9 主题驱动语义色（设置对话框可切换 light/gray/dark_gray，整屏跟随）=====
+    // =====  主题驱动语义色（设置对话框可切换 light/gray/dark_gray，整屏跟随）=====
     // DSL 不支持颜色属性引用主题，故主要表面/文字色经这些 String 绑定字段单源换发
     // （先例：`output_color` / `out_tab_*_bg`）。取值由 `refresh_theme_colors` 从全局
     // Theme 映射：背景/表面/表面文字/文字三级（按深浅主题自适应）/强调/次级按钮底。
@@ -1203,7 +1203,7 @@ impl WorkbenchView {
         self.current_file_path.to_lowercase().ends_with(".ui")
     }
 
-    // ===== M21·E5 每文档独立编辑态的视图侧接线（槽 = `doc_states`，按 `current_file_path` 寻址）=====
+    // =====  每文档独立编辑态的视图侧接线（槽 = `doc_states`，按 `current_file_path` 寻址）=====
 
     /// 当前活动文档的寻址键 `(路径, 语言)`；路径为空 = 未落盘的内置样例文档（自成一份槽，历史照样可用）。
     fn active_doc_key(&self) -> (String, String) {
@@ -1272,13 +1272,13 @@ impl WorkbenchView {
         });
     }
 
-    /// M21·E6 据当前文档路径与文本刷新面包屑横排文本与成员下拉选项（非破坏性，只写投影字段）。
+    ///  据当前文档路径与文本刷新面包屑横排文本与成员下拉选项（非破坏性，只写投影字段）。
     fn refresh_breadcrumb(&mut self) {
         self.breadcrumb_text = render_breadcrumb(&breadcrumb_segments(&self.current_file_path), self.breadcrumb_expanded);
         self.member_options = member_options_of(code_members(&self.current_code_text));
     }
 
-    /// M21·E6 把光标/滚动定位到 `needle` 首次出现的行（成员跳转 / 跳首个问题共用）。
+    ///  把光标/滚动定位到 `needle` 首次出现的行（成员跳转 / 跳首个问题共用）。
     /// 无头（页未渲染）时 `with_widget_by_id` 安全空转。
     fn reveal_first_occurrence(&mut self, needle: &str) {
         if needle.is_empty() {
@@ -1298,14 +1298,14 @@ impl WorkbenchView {
     }
 
     /// 打开一个文件到编辑器：取该文档编辑态（有槽用内存态、首次才读盘）→ 设语言 → 追加到已打开列表
-    /// → 切到编辑器模式 → 同步标签条 → 把槽内光标/滚动回灌 live `Code`。
+    /// 切到编辑器模式 → 同步标签条 → 把槽内光标/滚动回灌 live `Code`。
     fn open_file(&mut self, path: &str) {
-        // M21·E6：空路径 = 内置样例文档（`welcome.rs` 虚拟标签，on_create 播种）——
+        // 空路径 = 内置样例文档（`welcome.rs` 虚拟标签，on_create 播种）——
         // 不读盘、不落盘，编辑态仍走空串键槽；语言固定 rust（样例即 Rust 源码）。
         let is_sample = path.is_empty();
         // 同文档重复打开（切标签 / 双击第二击）不弹 toast，避免噪声；原型仅在真换文档时提示。
         let changed = self.current_file_path != path;
-        // M21·E5：编辑态归文档所有——已有槽即以其内存态呈现（**不重读磁盘**，未保存编辑不丢），
+        // 编辑态归文档所有——已有槽即以其内存态呈现（**不重读磁盘**，未保存编辑不丢），
         // 首次打开才读盘建槽。此处切勿 stash live Code：`@change` 到达时页已切到新文档，
         // live 实例是**新档**的 Code，stash 会把新档的光标/滚动错记进旧档槽。
         let name = if is_sample { SAMPLE_TAB_TITLE.to_string() } else { project::file_name_of(path) };
@@ -1316,9 +1316,9 @@ impl WorkbenchView {
         self.current_code_text = resume.text;
         self.current_code_lang = resume.lang;
         self.current_file_path = path.to_string();
-        // M21·E6：据新文档路径/文本刷新面包屑分段与成员下拉。
+        // 据新文档路径/文本刷新面包屑分段与成员下拉。
         self.refresh_breadcrumb();
-        // M21·E8：换档后光标复位到该档槽位置（1 基显示）。
+        // 换档后光标复位到该档槽位置（1 基显示）。
         {
             let (l, c) = {
                 let s = self.doc_states.iter().find(|s| s.path == path);
@@ -1326,7 +1326,7 @@ impl WorkbenchView {
             };
             self.status_cursor = format!("行 {} · 列 {}", l + 1, c + 1);
         }
-        // M21·E11 入条：预览态（单击）复用既有预览标签原地替换、不堆叠；永久态（非单击）
+        // 入条：预览态（单击）复用既有预览标签原地替换、不堆叠；永久态（非单击）
         // 若命中已存在的预览标签则提升为永久，否则追加。`pending_preview` 消费即复位。
         let as_preview = std::mem::take(&mut self.pending_preview);
         if as_preview {
@@ -1374,13 +1374,13 @@ impl WorkbenchView {
     /// 把 `open_files` 同步为编辑器容器 Tab（`editor_tabs`）的动态页，并高亮当前文档。
     /// 经 `set_pages_from_data` 命令式注入 → 框架置 `is_data_driven` 位，使整树重建（resize /
     /// 切 `.ui` 文件引发的宽度重排）后标签页与选中索引自动回注、不丢失。
-    /// M15·C2：`type_key="code"` 引用 main.ui 里的命名模板 `TabTemplate { name: "code" Code… }`，
+    /// `type_key="code"` 引用 main.ui 里的命名模板 `TabTemplate { name: "code" Code… }`，
     /// 每页自带一个编辑区 Code 实例（空 `vars` 保留 `{{…}}` 占位，文本/语言经绑定穿透回写当前页）。
-    /// M21·E5：**标签集合签名未变则短路**——只改选中索引、不重注页。全量重注会清空各页并销毁
+    /// **标签集合签名未变则短路**——只改选中索引、不重注页。全量重注会清空各页并销毁
     /// 页内 `Code` 实例，使切标签连带丢掉该页的原生文本/光标/滚动（重注后由 [`apply_live_doc`](Self::apply_live_doc)
     /// 依槽态重建，故重注仍安全，但能免则免）。
     fn sync_editor_tabs(&mut self) {
-        // M21·E8/E11：标签集合签名在「路径 + 分屏」之外再叠加**脏态与固定态**——脏/固定跃变
+        // 标签集合签名在「路径 + 分屏」之外再叠加**脏态与固定态**——脏/固定跃变
         // 需重注以刷新标题 `●`/`📌` 前缀（普通连续输入只改文本、不改脏态，故仍短路，不扰光标）。
         let mut sig = tabs_signature(&self.open_files, &self.split_opens);
         for f in &self.open_files {
@@ -1450,7 +1450,7 @@ impl WorkbenchView {
         };
         global_api::with_tab_by_id("editor_tabs", move |tab| {
             tab.set_pages_from_data(pages.clone());
-            // M15·C2 分屏重放：全量重注后按存档 (路径, 缘) 的标题反查主栏索引并入副栏，
+            // 分屏重放：全量重注后按存档 (路径, 缘) 的标题反查主栏索引并入副栏，
             // 使切标签 / 双击树 / 整树重建都不丢分屏形态（门禁：page_index_of_title_supports_split_replay）。
             for (title, zone) in &split_titles {
                 if let Some(i) = tab.page_index_of_title(title) {
@@ -1467,7 +1467,7 @@ impl WorkbenchView {
         });
     }
 
-    /// M15·C2 主栏可见标签对应的模型索引序列（`open_files` 去掉存档在副栏的文档，保序）。
+    ///  主栏可见标签对应的模型索引序列（`open_files` 去掉存档在副栏的文档，保序）。
     /// 分屏态下标签条只显主栏页，`@change`/`@close`/右键索引均为主栏条带索引，须先经此折算再动模型；
     /// 未分屏时即恒等映射（零回归）。
     fn main_strip_model_indices(&self) -> Vec<usize> {
@@ -1481,7 +1481,7 @@ impl WorkbenchView {
 
     /// 关闭指定索引的标签（同步 `open_files` + 标签条）；若关的是当前文档则切到相邻或清空。
     /// `@close` 与右键菜单「关闭当前」共用：Tab 内置已删被关页，此处据模型 `set_pages_from_data` 重灌以严格一致。
-    /// M15·C2：入参为**主栏条带索引**（分屏态下副栏页不在条带），经 `main_strip_model_indices` 折算回模型。
+    /// 入参为**主栏条带索引**（分屏态下副栏页不在条带），经 `main_strip_model_indices` 折算回模型。
     fn close_tab_at(&mut self, strip_index: usize) {
         let Some(model_index) = self.main_strip_model_indices().get(strip_index).copied() else {
             return;
@@ -1493,7 +1493,7 @@ impl WorkbenchView {
         self.open_files.remove(model_index);
         // 分屏存档同步剪除：否则下次重放按标题会误重排同名页（文档已关，副栏页随全量重注自然消失）。
         self.split_opens.retain(|s| s.path != closed_path);
-        // M21·E5：标签即文档态的所有者——关标签即弃该档槽（文本/光标/撤销环一并释放，重开按磁盘重建）。
+        // 标签即文档态的所有者——关标签即弃该档槽（文本/光标/撤销环一并释放，重开按磁盘重建）。
         self.doc_states.retain(|s| s.path != closed_path);
         self.sync_editor_tabs();
         if self.current_file_path == closed_path {
@@ -1513,7 +1513,7 @@ impl WorkbenchView {
         }
     }
 
-    /// M21·E11 「关闭右侧」/「关闭其他」批量关闭：给定待关的**模型索引**集合，按降序逐一从
+    ///  「关闭右侧」/「关闭其他」批量关闭：给定待关的**模型索引**集合，按降序逐一从
     /// `open_files` 移除并同步剪除其分屏存档与文档槽，最后同步标签条；若当前文档在其中则切相邻或清空。
     fn close_by_model_indices(&mut self, model_indices: &[usize]) {
         if model_indices.is_empty() {
@@ -1552,7 +1552,7 @@ impl WorkbenchView {
         self.status_label = format!("已关闭 {} 个标签", paths.len());
     }
 
-    /// M15·B1：把指定文档从编辑器标签条**拆出**为一个独立顶层窗口。
+    /// 把指定文档从编辑器标签条**拆出**为一个独立顶层窗口。
     /// 先从模型 `open_files`/`split_opens` 移除该文档并同步标签条（主/副栏一并剪除）；
     /// 再把其绝对路径经 [`nav_context`]（键 [`DETACHED_DOC_KEY`]）写入后 `navigate_to_view("ui/detached_editor")`——
     /// 该视图根为 `Window`，桌面多窗支持下框架走 `CreateWindowForView` 新建一个真实系统顶层窗承载
@@ -1567,7 +1567,7 @@ impl WorkbenchView {
         // 从模型移除（主栏/副栏一并），同步标签条。
         self.open_files.retain(|f| f.path != path);
         self.split_opens.retain(|s| s.path != path);
-        // M21·E5：工作台不再持有该档编辑态（独立窗自成一份，见 `DetachedEditorView`）。
+        // 工作台不再持有该档编辑态（独立窗自成一份，见 `DetachedEditorView`）。
         self.doc_states.retain(|s| s.path != path);
         self.sync_editor_tabs();
         // 若正显示被拆文档：切到相邻（末位）或清空编辑区。
@@ -1645,7 +1645,7 @@ impl WorkbenchView {
         } else {
             let path = self.selected_path.clone();
             let tag = canvas.tag_at(&path);
-            // M22·C2：A 通道 `Component {}` 定义块走**只读**分支（列形参名表与默认值、不回写），
+            // A 通道 `Component {}` 定义块走**只读**分支（列形参名表与默认值、不回写），
             // 其余节点（含自定义组件使用处）走 catalog 双来源分支。
             let is_def_block = tag == "Component" && canvas.attr_value(&path, "name").is_some();
             self.design_props = if is_def_block {
@@ -1721,7 +1721,7 @@ impl WorkbenchView {
         self.include_refs = rows;
     }
 
-    // ===== M21·E2 文档级撤销/重做（供菜单与 Ctrl+Z/Y 共用）：M21·E5 起栈随文档走 =====
+    // =====  文档级撤销/重做（供菜单与 Ctrl+Z/Y 共用）： 起栈随文档走 =====
 
     /// 记录一次整文档编程式编辑（单替/全替）为**当前文档**的新撤销组：压入编辑前态并清空该档 redo。
     fn begin_doc_edit(&mut self) {
@@ -1769,7 +1769,7 @@ impl WorkbenchView {
         }
     }
 
-    // ===== M21·E1 查找/替换（供按钮回调与 Ctrl+F/Esc 共用）=====
+    // =====  查找/替换（供按钮回调与 Ctrl+F/Esc 共用）=====
 
     /// 据当前 `find_text` 重算命中总数并刷新回显文本。
     fn refresh_find_counts(&mut self) {
@@ -1799,7 +1799,7 @@ impl WorkbenchView {
     /// 走 `with_widget_by_id::<Code>("editor_code")` 命令式定位，只改视图不改模型文本，
     /// 不破 `@input→current_code_text` 唯一回写链路；Code 尚未渲染/未命中时安全空转。
     /// 选区高亮与当前行高亮不依赖焦点，故查找框持焦时编辑器里仍可见命中的蓝底选中框。
-    /// M21·E5：定位后顺手把新光标/滚动记进**当前文档**槽（此刻 live 页必属当前文档），
+    /// 定位后顺手把新光标/滚动记进**当前文档**槽（此刻 live 页必属当前文档），
     /// 使页实例被重建后仍能回灌到命中处而非起点。
     fn reveal_current_match(&mut self) {
         if self.find_pos == usize::MAX || self.find_text.is_empty() {
@@ -1919,7 +1919,7 @@ impl WorkbenchView {
         self.status_label = format!("已替换 {} 处", n);
     }
 
-    // ===== M21·E3 命令面板（供按钮/全局快捷键与浮层回调共用）=====
+    // =====  命令面板（供按钮/全局快捷键与浮层回调共用）=====
 
     /// 唤起/收起命令面板：打开时清空关键字并把动作行复位为全表。
     fn set_command_visible(&mut self, vis: bool) {
@@ -1940,7 +1940,7 @@ impl WorkbenchView {
     /// 视图创建：拉起设备轮询线程（幂等）+ 初始文案。
     async fn on_create(&mut self) {
         debug!("[Workbench] view created");
-        // M21·E9：整屏语义色首帧从全局 Theme 播种（后续切换由设置对话框回调重算+全量重绘）。
+        // 整屏语义色首帧从全局 Theme 播种（后续切换由设置对话框回调重算+全量重绘）。
         self.refresh_theme_colors();
         // 左侧 Activity Bar 现由框架常驻层（ui/rail）独占渲染，当前项高亮由 sync_persistent_active 维护。
         device::ensure_polling();
@@ -1949,7 +1949,7 @@ impl WorkbenchView {
         self.pkg = DEFAULT_PKG.to_string();
         self.crate_pkg = DEFAULT_CRATE.to_string();
         self.orientation = String::new();
-        // M21·E10：运行配置镜像进 runner（调试页真实运行按“沿用工作台设置”取值）。
+        // 运行配置镜像进 runner（调试页真实运行按“沿用工作台设置”取值）。
         runner::set_crate_name(&self.crate_pkg);
         runner::set_app_id(&self.pkg);
         self.pipeline_status = "流水线空闲".to_string();
@@ -1982,28 +1982,28 @@ impl WorkbenchView {
         self.current_code_text = CODE_SAMPLE_RUST.to_string();
         self.current_code_lang = "rust".to_string();
         self.current_file_path = String::new();
-        // M21·E8 状态栏光标初值（首帧 1 基）。
+        // 状态栏光标初值（首帧 1 基）。
         self.status_cursor = "行 1 · 列 1".to_string();
-        // M21·E5：样例文档也自成一份槽（键为空串）——首帧即建，使其键入的撤销历史有归属、
+        // 样例文档也自成一份槽（键为空串）——首帧即建，使其键入的撤销历史有归属、
         // 不与真实文件的槽串栈（否则开第一个文件时会把样例前态当成该档的历史）。
         self.doc_states.clear();
         self.editor_tabs_sig.clear();
         self.sync_active_text(self.current_code_text.clone());
-        // M21·E6：样例文档也播种成员下拉（路径空 → 面包屑空）。
+        // 样例文档也播种成员下拉（路径空 → 面包屑空）。
         self.refresh_breadcrumb();
-        // M21·E6：样例文档自成一份虚拟标签（路径空串 = welcome.rs）——编辑区首帧即有
+        // 样例文档自成一份虚拟标签（路径空串 = welcome.rs）——编辑区首帧即有
         // 标签条 + Code 内容，不再是空白编辑器；打开首个真实文件后它留在标签条左侧，
         // 用户主动关掉全部标签后保持空白（那是明确意图，不自动回种）。
         self.open_files.push(OpenFileItem::new(SAMPLE_TAB_TITLE, ""));
         self.sync_editor_tabs();
-        // 首帧前把样例槽文本/光标回灌页内 Code（M21·E6：经 registry Splitter→Tab 穿透寻址）。
+        // 首帧前把样例槽文本/光标回灌页内 Code（经 registry Splitter→Tab 穿透寻址）。
         self.apply_live_doc();
         // D2 Include 引用图：未打开 `.ui` 文档时空提示。
         self.include_refs = Vec::new();
         self.include_ref_text = "打开 `.ui` 片段后，此处列出其 Include 引用关系（谁引用它 / 它引用谁）。".to_string();
         self.editor_hint = "在左侧「项目」面板打开一个工程目录，点击文件即可在此编辑。".to_string();
         // 设计器（Phase 4）：组件箱播种 + 属性面板初始提示（画布在首次进入设计器模式时播种）。
-        // M22·C2：工具箱不再只读内置静态表——并入 catalog 第二来源（应用侧自定义组件）。
+        // 工具箱不再只读内置静态表——并入 catalog 第二来源（应用侧自定义组件）。
         self.palette = design::palette_items();
         // 欢迎页（Phase 5）：最近项目播种为工作区内真实 crate 目录（相对运行 cwd），点击即扫描打开。
         self.recent_projects = vec![
@@ -2413,7 +2413,7 @@ impl WorkbenchView {
         let text = self.current_code_text.clone();
         match std::fs::write(&path, text.clone()) {
             Ok(_) => {
-                // M21·E8：落盘基准刷新为该档当前内存文本 → 转非脏 → 标签 `●` 前缀消失。
+                // 落盘基准刷新为该档当前内存文本 → 转非脏 → 标签 `●` 前缀消失。
                 let lang = self.current_code_lang.clone();
                 doc_mark_saved(&mut self.doc_states, &path, &lang, &text);
                 self.sync_editor_tabs();
@@ -2436,7 +2436,7 @@ impl WorkbenchView {
     async fn on_menu_redo(&mut self) {
         self.do_redo();
     }
-    /// M21·E9「选项…」：打开设置对话框（Dialog 显隐只认 show/hide_dialog_by_ui_name，
+    /// 「选项…」：打开设置对话框（Dialog 显隐只认 show/hide_dialog_by_ui_name，
     /// `visible: {{}}` 绑定不会补登 Overlay——先例见 designer.ui 页面设置）。
     /// 打开前重算一次语义色，保证回显与整屏当前主题一致。
     #[callback]
@@ -2585,7 +2585,7 @@ impl WorkbenchView {
             self.status_label = format!("目录：{}（展开/折叠）", project::file_name_of(&path));
             return;
         }
-        // M21·E11 预览标签：单击（非双击）文件 → 以预览态打开（复用唯一预览槽、不堆叠）；
+        // 预览标签：单击（非双击）文件 → 以预览态打开（复用唯一预览槽、不堆叠）；
         // 双击 → 永久态（`open_file` 命中既有预览档则提升为永久）。`pending_preview` 由 open_file 消费即复位。
         self.pending_preview = !doubled;
         self.open_file(&path);
@@ -2620,7 +2620,7 @@ impl WorkbenchView {
     async fn out_tab_app(&mut self) {
         self.set_out_tab(2);
     }
-    /// M15·C2 项目树文件行拖到编辑区容器 Tab 的打开 + **四缘分屏**：`project_tree` 声明 `draggable`、
+    ///  项目树文件行拖到编辑区容器 Tab 的打开 + **四缘分屏**：`project_tree` 声明 `draggable`、
     /// `editor_tabs` 声明 `drop-target` + `@drop` 即得——源（Tree）≠ 落点（Tab）→ 框架不自动接管，
     /// `Drop` 路由到落点并携被拖行的原结构体快照（[`ProjectNode`]，`id` 即绝对路径）与 `value="x,y"` 落点坐标。
     ///
@@ -2678,7 +2678,7 @@ impl WorkbenchView {
     }
 
     /// 顶部标签条切换（@change）：按索引反查路径并切到该文档（复用 open_file：去重追加 / 预览宽度 / 同步标签）。
-    /// M15·C2：分屏态下条带只显主栏页，条带索引先经 `main_strip_model_indices` 折算；副栏 × 合回
+    /// 分屏态下条带只显主栏页，条带索引先经 `main_strip_model_indices` 折算；副栏 × 合回
     /// 也由框架以 `@change`（选中落到合回页）上抛——据此把该文档移出分屏存档，重放不再拆它。
     #[callback]
     async fn on_tab_change(&mut self, index: usize, title: String) {
@@ -2747,9 +2747,9 @@ impl WorkbenchView {
             "关闭所有" => {
                 let n = self.open_files.len();
                 self.open_files.clear();
-                // M15·C2：副栏页随全量重注自然消失，存档同步清空。
+                // 副栏页随全量重注自然消失，存档同步清空。
                 self.split_opens.clear();
-                // M21·E5：文档态随标签同生共死——全部关闭即清空所有槽（重开同名文件回磁盘原态）。
+                // 文档态随标签同生共死——全部关闭即清空所有槽（重开同名文件回磁盘原态）。
                 self.doc_states.clear();
                 self.sync_editor_tabs();
                 self.current_file_path = String::new();
@@ -2770,9 +2770,9 @@ impl WorkbenchView {
                 }
                 let kept = self.open_files[mi].clone();
                 self.open_files = vec![kept.clone()];
-                // M15·C2：kept 取自主栏条带，副栏各页均属「其他」→ 一并关闭并清空存档。
+                // kept 取自主栏条带，副栏各页均属「其他」→ 一并关闭并清空存档。
                 self.split_opens.clear();
-                // M21·E5：只留 kept 那一份文档态，其余标签的文本/光标/撤销历史一并作废。
+                // 只留 kept 那一份文档态，其余标签的文本/光标/撤销历史一并作废。
                 self.doc_states.retain(|s| s.path == kept.path);
                 self.sync_editor_tabs();
                 self.open_file(&kept.path);
@@ -2824,22 +2824,22 @@ impl WorkbenchView {
     /// Code 编辑器 `@input`：把编辑后的全文回写视图字段 `current_code_text`。
     /// 关键——绑定 `text: {{current_code_text}}` 在每次回调后会被重放推回 Code，
     /// 若不回写则以旧值覆盖用户刚敲入的字符；回写后二者一致，`Code::set_text` 对相同文本为 no-op，光标不受扰。
-    /// > M15·B4 残余：编辑区 `Code` 已声明 `draggable` + `drop-target`，选区拖拽（框内移动/跨框复制）
+    /// >  残余：编辑区 `Code` 已声明 `draggable` + `drop-target`，选区拖拽（框内移动/跨框复制）
     /// > 走的是同一 `insert_str → @input` 链路，故拖拽结果同样经本回调落进模型，无需额外接线。
-    /// M21·E5：撤销环与文本都落在**当前文档的槽**上（E2 的全局单栈改为每档一份），并顺手记下
+    /// 撤销环与文本都落在**当前文档的槽**上（E2 的全局单栈改为每档一份），并顺手记下
     /// 键入后的光标/滚动——此刻 live `Code` 必属当前文档页，故可安全 stash。
     #[callback]
     async fn on_code_input(&mut self, event: &Event) {
         let new_text = event.text();
         let now = Self::now_millis();
         let (path, lang) = self.active_doc_key();
-        // M21·E8：纯光标移动（方向键/Home/End 等）也会随 `handle_key` 返 true 触发 @input，
+        // 纯光标移动（方向键/Home/End 等）也会随 `handle_key` 返 true 触发 @input，
         // 但携全文未变——此时**不记撤销**（否则空快照污染该档撤销环），仅顺手 stash 光标。
         let unchanged = self.doc_states.iter().find(|s| s.path == path).map(|s| s.text == new_text).unwrap_or(false);
         if !unchanged {
             let synced = doc_apply_input(&mut self.doc_states, &path, &lang, now, &new_text);
             self.current_code_text = synced;
-            // M21·E6：文本变化后重取成员下拉（面包屑路径分段不受文本影响，无需重算）。
+            // 文本变化后重取成员下拉（面包屑路径分段不受文本影响，无需重算）。
             self.member_options = member_options_of(code_members(&self.current_code_text));
         }
         self.stash_live_cursor();
@@ -2849,7 +2849,7 @@ impl WorkbenchView {
         }
     }
 
-    /// M21·E8 Code `@cursorchange`：光标落点变化（移动/编辑/点击定位）实时刷新状态栏行列。
+    ///  Code `@cursorchange`：光标落点变化（移动/编辑/点击定位）实时刷新状态栏行列。
     /// 载荷 `"line:col"`（0 基）→ 显示「行 N · 列 M」（1 基）。与 `@input` 解耦，不入撤销栈。
     #[callback]
     async fn on_cursor_change(&mut self, event: &Event) {
@@ -2859,7 +2859,7 @@ impl WorkbenchView {
         }
     }
 
-    /// M21·E6 面包屑横排 Label 点击：在「全路径」与「尾三短段折叠」间切换（IDEA 折叠面包屑同口径）。
+    ///  面包屑横排 Label 点击：在「全路径」与「尾三短段折叠」间切换（IDEA 折叠面包屑同口径）。
     /// 横排降为单枚可点 Label（框架无 data 驱动横向排布容器），分段/打开交互由项目树承载。
     #[callback]
     async fn on_breadcrumb_click(&mut self) {
@@ -2867,7 +2867,7 @@ impl WorkbenchView {
         self.breadcrumb_text = render_breadcrumb(&breadcrumb_segments(&self.current_file_path), self.breadcrumb_expanded);
     }
 
-    /// M21·E6 成员下拉 `@change`：`event.value` = 选中成员名，把光标/滚动定位到其首次出现行。
+    ///  成员下拉 `@change`：`event.value` = 选中成员名，把光标/滚动定位到其首次出现行。
     #[callback]
     async fn on_member_change(&mut self, event: &Event) {
         let name = event.text();
@@ -2875,7 +2875,7 @@ impl WorkbenchView {
         self.status_label = format!("已跳转到成员：{name}");
     }
 
-    /// M21·E9 切换编辑器软换行：翻转 `code_word_wrap` 字段 → `word_wrap: {{code_word_wrap}}` 声明式
+    ///  切换编辑器软换行：翻转 `code_word_wrap` 字段 → `word_wrap: {{code_word_wrap}}` 声明式
     /// 绑定经回调后重放推达当前页 `Code`（走绑定路、不碰渲染主路径，跨标签统一）。
     #[callback]
     async fn toggle_word_wrap(&mut self) {
@@ -2883,7 +2883,7 @@ impl WorkbenchView {
         self.status_label = if self.code_word_wrap { "已开启自动换行".to_string() } else { "已关闭自动换行".to_string() };
     }
 
-    /// M21·E9 折叠/展开当前行块：经 `with_widget_by_id::<Code>` 命中当前页实例，调
+    ///  折叠/展开当前行块：经 `with_widget_by_id::<Code>` 命中当前页实例，调
     /// `toggle_fold_at_cursor`（最内层包含光标的花括号块）。无命中块时状态栏回显提示。
     /// 命令式改 `Code.collapsed` 属既有编辑态字段（与光标/滚动同级），不改渲染主路径。
     #[callback]
@@ -2895,7 +2895,7 @@ impl WorkbenchView {
         self.status_label = if folded { "已切换当前行块折叠态".to_string() } else { "当前行不在可折叠块内".to_string() };
     }
 
-    /// M21·E10 跳到首个诊断：读 live `Code` 的 `diagnostic_lines`，取最小行（首处问题）后定位光标。
+    ///  跳到首个诊断：读 live `Code` 的 `diagnostic_lines`，取最小行（首处问题）后定位光标。
     /// 当前无外部真实诊断数据源注入（编译器/DSL 校验接线属后续集成），无标记时回显提示。
     #[callback]
     async fn on_jump_first_error(&mut self) {
@@ -2983,7 +2983,7 @@ impl WorkbenchView {
         }
         let mut canvas = DesignCanvas::open(&self.current_code_text);
         if canvas.set_attr(&self.selected_path, &key, &value) {
-            // M21·E5：设计器写回同样经 `sync_active_text` 落该文档槽（否则切走再切回会被旧槽文本覆盖）。
+            // 设计器写回同样经 `sync_active_text` 落该文档槽（否则切走再切回会被旧槽文本覆盖）。
             self.sync_active_text(canvas.save_text());
             self.status_label = format!("已设置 {} = {}", key, value);
             self.push_output(&format!("设计器：节点[{}] 设置 {} = {}", self.selected_path, key, value));
@@ -3002,7 +3002,7 @@ impl WorkbenchView {
         }
         let mut canvas = DesignCanvas::open(&self.current_code_text);
         if canvas.remove_node(&self.selected_path) {
-            // M21·E5：设计器删除节点经 `sync_active_text` 同落该文档槽，切走再切回不被旧槽覆盖。
+            // 设计器删除节点经 `sync_active_text` 同落该文档槽，切走再切回不被旧槽覆盖。
             self.sync_active_text(canvas.save_text());
             self.status_label = "已删除选中节点".to_string();
             self.push_output(&format!("设计器：删除节点[{}]", self.selected_path));
@@ -3032,7 +3032,7 @@ impl WorkbenchView {
             return;
         }
         if canvas.move_child(from, to) {
-            // M21·E5：拖拽重排的整文档写回同样落该文档槽（内存权威源）。
+            // 拖拽重排的整文档写回同样落该文档槽（内存权威源）。
             self.sync_active_text(canvas.save_text());
             self.status_label = format!("已重排大纲：位置 {} → {}", from, to);
             self.refresh_outline();
@@ -3041,9 +3041,9 @@ impl WorkbenchView {
         }
     }
 
-    // ===== M21·E1/E2 查找替换浮条与全局快捷键回调 =====
+    // =====  查找替换浮条与全局快捷键回调 =====
 
-    /// M21·E1/E2/E3 全局快捷键（声明在 `main.ui` 顶层 VLayout）：Ctrl+F 开查找、Ctrl+K 开命令面板、
+    ///  全局快捷键（声明在 `main.ui` 顶层 VLayout）：Ctrl+F 开查找、Ctrl+K 开命令面板、
     /// Esc 关（面板优先，其次查找）、Ctrl+Z/Y 撤销重做（作用于当前 Code 文档）。
     ///
     /// **菜单里写了 `shortcut:` 提示的项都得在这里有分支**：那串提示只是渲染在菜单行尾的
@@ -3127,7 +3127,7 @@ impl WorkbenchView {
         self.set_find_visible(false);
     }
 
-    // ===== M21·E3 命令面板浮层回调 =====
+    // =====  命令面板浮层回调 =====
 
     /// 顶栏「搜索命令…」按钮 / Ctrl+K：唤起命令面板（可见时再点=收起，与 Esc 同效）。
     #[callback]
@@ -3197,7 +3197,7 @@ impl WorkbenchView {
         }
     }
 
-    /// M36·N1：扫描当前工程根下全部 `.ui`，抽取**未包 `tr` 的静态待译字面量**，
+    /// 扫描当前工程根下全部 `.ui`，抽取**未包 `tr` 的静态待译字面量**，
     /// 去重清单（含出现处）与 `locales/_source.toml` 恒等草稿一并写入「编译输出」页签。
     ///
     /// 工程根取 [`crate::project::get_current_project_root`]（未打开工程回退手填暂存）；
@@ -3305,7 +3305,7 @@ mod tests {
         assert_eq!(OUT_APP_SEED.lines().count(), 3);
     }
 
-    /// M21·E2 门禁：按时间合批的撤销环入栈，且 undo/redo 逐级回退/前进往返一致。
+    ///  门禁：按时间合批的撤销环入栈，且 undo/redo 逐级回退/前进往返一致。
     #[test]
     fn doc_undo_redo_roundtrip_and_time_batching() {
         let mut undo: Vec<String> = Vec::new();
@@ -3333,7 +3333,7 @@ mod tests {
         assert!(redo.is_empty());
     }
 
-    /// M21·E1 门禁：命中计数——大小写不敏感、非重叠、空串/无匹配。
+    ///  门禁：命中计数——大小写不敏感、非重叠、空串/无匹配。
     #[test]
     fn count_matches_is_case_insensitive_and_non_overlapping() {
         assert_eq!(count_matches("Hello hello HELLO", "hello"), 3);
@@ -3342,7 +3342,7 @@ mod tests {
         assert_eq!(count_matches("abc", "z"), 0);
     }
 
-    /// M21·E1 门禁：前进/后退定位与序号（以 "x foo y foo z" 两处 foo 为例）。
+    ///  门禁：前进/后退定位与序号（以 "x foo y foo z" 两处 foo 为例）。
     #[test]
     fn find_navigation_forward_backward_and_ordinal() {
         let text = "x foo y foo z"; // foo 起始字节 2 与 8
@@ -3357,7 +3357,7 @@ mod tests {
         assert_eq!(match_ordinal(text, "foo", 3), 0);
     }
 
-    /// M21·E1 门禁：单替与全替写回正确、计数兼大小写不敏感。
+    ///  门禁：单替与全替写回正确、计数兼大小写不敏感。
     #[test]
     fn replace_one_and_all_edit_matches() {
         let text = "x foo y foo z";
@@ -3371,7 +3371,7 @@ mod tests {
         assert_eq!(n2, 2);
     }
 
-    /// M21·E3 门禁：命令面板过滤——空/纯空白 query 返回全表；命中 `name` 或 `id`（大小写不敏感、含子串）；
+    ///  门禁：命令面板过滤——空/纯空白 query 返回全表；命中 `name` 或 `id`（大小写不敏感、含子串）；
     /// 无匹配返回空。钉的是「动作键分发不依赖展示文本」，与 UI 文案解耦。
     #[test]
     fn command_filter_matches_name_id_and_empty() {
@@ -3397,7 +3397,7 @@ mod tests {
         assert_eq!(before, ids.len(), "动作键应全局唯一");
     }
 
-    /// M22·C2 门禁：工具箱与属性面板消扣 **catalog 第二来源**——应用侧注册的自定义 tag
+    ///  门禁：工具箱与属性面板消扣 **catalog 第二来源**——应用侧注册的自定义 tag
     /// 既进工具箱（拖入即生成使用处节点），也让属性面板按其形参/属性名表出行（`param`）。
     ///
     /// 这条断言钉的是「不往设计器里再写一份硬编码 tag 名单」：只要应用侧走过
@@ -3445,7 +3445,7 @@ mod tests {
         assert_eq!(rows.iter().filter(|r| r.id == "color").count(), 1, "同名形参与通用属性应去重");
     }
 
-    /// M22·C2 门禁：A 通道 `Component {}` 定义块在属性面板**只读呈现**——按文档现场的
+    ///  门禁：A 通道 `Component {}` 定义块在属性面板**只读呈现**——按文档现场的
     /// 形参名逐行列出（`section=readonly`），而非走 catalog 双来源分支。
     #[test]
     fn c2_dsl_definition_block_is_readonly() {
@@ -3468,7 +3468,7 @@ mod tests {
         assert!(canvas.attr_names("9.9").is_empty(), "越界路径应给空表");
     }
 
-    /// M15·B1 门禁：`ui/detached_editor` 视图须已注册且根节点为 `Window`——这是
+    ///  门禁：`ui/detached_editor` 视图须已注册且根节点为 `Window`——这是
     /// `navigate_to_view` 在桌面多窗下走 `CreateWindowForView` **新建真实系统顶层窗**的前置判据
     /// （`check_ui_is_window_root` 同时要求工厂命中 + 解析出的首个组件 tag == "Window"）。
     /// 若视图漏注册、或根误写成非 `Window`（会被原地替换而非开新窗），此断言即失败。
@@ -3480,7 +3480,7 @@ mod tests {
         );
     }
 
-    /// M21·E5 核心门禁：**切走再切回，该文档的撤销栈完整保留**。
+    ///  核心门禁：**切走再切回，该文档的撤销栈完整保留**。
     ///
     /// 钉的是改造前的两处丢态根因——① `open_file` 每次重读磁盘覆盖内存文本；
     /// ② 撤销栈是全局单栈，切标签后 A 的历史被 B 的编辑污染/耗尽。故：
@@ -3526,7 +3526,7 @@ mod tests {
         assert_eq!(states.len(), 2, "每文档恰一份槽");
     }
 
-    /// M21·E5 门禁：光标钳制防越界 + 关标签弃槽后重开按磁盘重建（不带旧历史）。
+    ///  门禁：光标钳制防越界 + 关标签弃槽后重开按磁盘重建（不带旧历史）。
     #[test]
     fn e5_clamp_cursor_and_slot_lifecycle() {
         // 列按该行字符数夹取、行按总行数夹取。
@@ -3545,7 +3545,7 @@ mod tests {
         assert_eq!(doc_slot(&mut states, "c.rs", "rust").undo.len(), 0, "弃槽后不留旧历史");
     }
 
-    /// M21·E5 门禁：标签集合签名只随「页集合及其序 / 分屏形态」变化——
+    ///  门禁：标签集合签名只随「页集合及其序 / 分屏形态」变化——
     /// 当前选中（`current_file_path`）**不进签名**，故单纯换标签时签名恒定 →
     /// `sync_editor_tabs` 走短路只改选中索引、不重注、不毁页内 `Code` 实例；
     /// 而增删标签、拖拽换页序、改分屏都必须变签名（须走全量重注）。
@@ -3565,7 +3565,7 @@ mod tests {
         assert_ne!(tabs_signature(&files, &none), tabs_signature(&files, &split), "分屏形态变化必须重注");
     }
 
-    /// M21·E9 门禁：设置对话框切换主题时，整屏语义色 `{{c_*}}` 随全局 Theme 单源换发。
+    ///  门禁：设置对话框切换主题时，整屏语义色 `{{c_*}}` 随全局 Theme 单源换发。
     /// 无头直调 `refresh_theme_colors`（不依赖窗口/渲染），钉住 light↔dark_gray 两套语义色
     /// 互异且回显主题名——这是「白色主题整屏跟随」的核心逻辑（GUI 点击链路复用 example 已验证
     /// 的 `set_theme_by_name + request_redraw`，此处只测设计器新增的色映射）。
@@ -3593,7 +3593,7 @@ mod tests {
         assert_ne!(light.c_panel, dark.c_panel, "面板色应随主题派生而变");
     }
 
-    /// M21·E8 门禁：脏态判定（内存文本 vs 落盘基准）与保存转非脏；标签标题 `●`/`📌` 前缀次序。
+    ///  门禁：脏态判定（内存文本 vs 落盘基准）与保存转非脏；标签标题 `●`/`📌` 前缀次序。
     #[test]
     fn e8_dirty_state_and_tab_display_prefix() {
         let mut states: Vec<DocState> = Vec::new();
@@ -3615,7 +3615,7 @@ mod tests {
         assert_eq!(tab_display("a.rs", true, true), "📌 ● a.rs");
     }
 
-    /// M21·E8 门禁：`@cursorchange` 载荷 `"line:col"`（0 基）解析；无冒号/非数字返 None。
+    ///  门禁：`@cursorchange` 载荷 `"line:col"`（0 基）解析；无冒号/非数字返 None。
     #[test]
     fn e8_parse_cursor_payload() {
         assert_eq!(parse_cursor_payload("0:0"), Some((0, 0)));
@@ -3626,7 +3626,7 @@ mod tests {
         assert_eq!(parse_cursor_payload("1:b"), None);
     }
 
-    /// M21·E11 门禁：「关闭右侧 / 关闭其他」索引计算跳过固定标签、升序、锚点自身不入选。
+    ///  门禁：「关闭右侧 / 关闭其他」索引计算跳过固定标签、升序、锚点自身不入选。
     #[test]
     fn e11_close_right_and_others_skip_pinned() {
         // 5 个标签，索引 2 固定。
@@ -3644,7 +3644,7 @@ mod tests {
         assert_eq!(indices_to_close_others(3, 1, &none), vec![0, 2]);
     }
 
-    /// M21·E6 门禁：面包屑分段——反斜杠归一、末段为文件名、累计全路径逐段拼接、空路径返空。
+    ///  门禁：面包屑分段——反斜杠归一、末段为文件名、累计全路径逐段拼接、空路径返空。
     #[test]
     fn e6_breadcrumb_segments() {
         let segs = breadcrumb_segments("C:\\proj\\src\\main.rs");
@@ -3656,7 +3656,7 @@ mod tests {
         assert!(breadcrumb_segments("///").is_empty());
     }
 
-    /// M21·E6 门禁：成员提取——Rust 关键字后标识符去重、`.ui` 顶层大写标签命中。
+    ///  门禁：成员提取——Rust 关键字后标识符去重、`.ui` 顶层大写标签命中。
     #[test]
     fn e6_code_members_extraction() {
         let rs = "pub fn run() {}\nstruct Foo { }\n    fn helper() {}\nfn run() {}";
@@ -3672,7 +3672,7 @@ mod tests {
         assert!(mu.contains(&"Button".to_string()), "Button 标签应命中：{mu:?}");
     }
 
-    /// M21·E6 门禁：面包屑横排文本——空路径返样例提示、≤3 段不折、>3 段折叠留尾 3、展开态留全。
+    ///  门禁：面包屑横排文本——空路径返样例提示、≤3 段不折、>3 段折叠留尾 3、展开态留全。
     #[test]
     fn e6_render_breadcrumb_collapse() {
         // 空分段（内置样例）→ 固定提示。
@@ -3694,7 +3694,7 @@ mod tests {
         assert!(!e5.starts_with('…'), "展开不加省略前缀：{e5}");
     }
 
-    /// M21·E6 门禁：成员名 → Select 选项（label=value=原名、顺序保持、空输入返空）。
+    ///  门禁：成员名 → Select 选项（label=value=原名、顺序保持、空输入返空）。
     #[test]
     fn e6_member_options_mapping() {
         let opts = member_options_of(vec!["run".to_string(), "Foo".to_string()]);
@@ -3705,7 +3705,7 @@ mod tests {
         assert!(member_options_of(Vec::new()).is_empty());
     }
 
-    /// M21·E10 门禁：跳首个诊断取最小行号；空集返 None。
+    ///  门禁：跳首个诊断取最小行号；空集返 None。
     #[test]
     fn e10_first_diagnostic_line() {
         assert_eq!(first_diagnostic_line(&[7, 2, 5]), Some(2));
@@ -3713,7 +3713,7 @@ mod tests {
         assert_eq!(first_diagnostic_line(&[]), None);
     }
 
-    /// M21·E11 门禁：预览标签复用只命中「处于预览态、未固定、且路径不同于待开文件」的首个标签；
+    ///  门禁：预览标签复用只命中「处于预览态、未固定、且路径不同于待开文件」的首个标签；
     /// 路径相同（重复单击同一文件）返 None（走原地高亮而非替换）。
     #[test]
     fn e11_preview_tab_reuse_single_slot() {

@@ -1,4 +1,4 @@
-//! CI 硬门槛回放夹具（M72·G5）：把 `HYGUI_CALLBACK_GATE=fail` 变成**可自动连跑**的门禁。
+//! CI 硬门槛回放夹具：把 `HYGUI_CALLBACK_GATE=fail` 变成**可自动连跑**的门禁。
 //!
 //! ## 为什么需要这一页
 //!
@@ -113,7 +113,7 @@ impl CbGateReplay {
                 plan.timeout_ms
             );
         } else {
-            self.status = "无回放参数（本页仅用于 M72·G5 门禁）".to_string();
+            self.status = "无回放参数（本页仅用于门禁复拍）".to_string();
         }
     }
 

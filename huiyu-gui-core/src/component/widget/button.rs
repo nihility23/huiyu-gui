@@ -256,7 +256,7 @@ fn paint_or(
 
 /// 本帧底色是否「一个像素都不写」：`ColorStyle::None`，或 alpha=0 的纯色（`transparent` 即此）。
 ///
-/// 增量帧不替控件清底，「不画」就等于把上一帧的像素原样留在自己矩形里（advice §12）。
+/// 增量帧不替控件清底，「不画」就等于把上一帧的像素原样留在自己矩形里。
 /// 半透明底色（0 < alpha < 255）不算：它确实在参与合成，叠上继承底色会改变观感。
 fn paints_nothing(style: &ColorStyle) -> bool {
     match style {
@@ -337,27 +337,27 @@ pub struct Button {
     pub hover_border_color: Option<String>,
     /// 悬停状态的文本颜色（可选）
     pub hover_text_color: Option<String>,
-    /// 点击锁定态（:clicked）的背景颜色（可选）
+    /// 点击锁定态（clicked）的背景颜色（可选）
     pub clicked_bg_color: Option<String>,
-    /// 点击锁定态（:clicked）的边框颜色（可选）
+    /// 点击锁定态（clicked）的边框颜色（可选）
     pub clicked_border_color: Option<String>,
-    /// 点击锁定态（:clicked）的文本颜色（可选）
+    /// 点击锁定态（clicked）的文本颜色（可选）
     pub clicked_text_color: Option<String>,
-    /// 按下态（:pressed）的背景颜色（可选）
+    /// 按下态（pressed）的背景颜色（可选）
     pub pressed_bg_color: Option<String>,
-    /// 按下态（:pressed）的边框颜色（可选）
+    /// 按下态（pressed）的边框颜色（可选）
     pub pressed_border_color: Option<String>,
-    /// 按下态（:pressed）的文本颜色（可选）
+    /// 按下态（pressed）的文本颜色（可选）
     pub pressed_text_color: Option<String>,
-    /// 选中态（:active）的背景颜色（可选，纯色或渐变字符串）
+    /// 选中态（active）的背景颜色（可选，纯色或渐变字符串）
     pub active_bg_color: Option<String>,
-    /// 选中态（:active）的边框颜色（可选）
+    /// 选中态（active）的边框颜色（可选）
     pub active_border_color: Option<String>,
-    /// 选中态（:active）的文本颜色（可选）
+    /// 选中态（active）的文本颜色（可选）
     pub active_text_color: Option<String>,
-    /// 选中态（:active）左侧竖条指示器颜色（可选；`active_bar_width>0` 时生效）
+    /// 选中态（active）左侧竖条指示器颜色（可选；`active_bar_width>0` 时生效）
     pub active_bar_color: Option<String>,
-    /// 选中态（:active）左侧竖条宽度（逻辑像素，0=不画竖条）
+    /// 选中态（active）左侧竖条宽度（逻辑像素，0=不画竖条）
     pub active_bar_width: f32,
     /// 互斥选组名（`active-group`）：同组内点击自动单选；None=不参与选组。
     /// 供 `WidgetRegistry` 建组索引与 `set_active_by_key` 可编程设置。
@@ -372,7 +372,7 @@ pub struct Button {
     pub bg_color: Option<String>,
     /// 本件祖先链上的「可继承纯色底色」来源（构建期由 `apply_inherited_bg` 注入，见
     /// [`crate::component::widget::label::BgSource`]）。仅在本帧状态底色解析为「不画」（
-    /// `transparent` / 未写）时用作清底色，擦掉上一帧选中底（M48·H8，advice §12）。
+    /// `transparent` / 未写）时用作清底色，擦掉上一帧选中底。
     /// 与 [`CheckBox`](crate::component::widget::check_box::CheckBox) / [`Label`](crate::component::widget::label::Label) 同一口径。
     #[bind(skip)]
     pub inherited_bg: Option<crate::component::widget::label::BgSource>,
@@ -390,10 +390,10 @@ pub struct Button {
     /// 内容垂直对齐：`"top"` / `"center"`（默认）/ `"bottom"`，控制「图标+文字」整体在按钮内的垂直摆放。
     /// 空串按 `center` 处理：图标/文字仍各自相对按钮高度垂直居中（与历史行为逐像素等价、零回归）。
     pub v_align: String,
-    /// 文本省略号方向（M35·P2）：`start`/`middle`/`end`；空串=不启用统一省略，宽度不足时沿用
+    /// 文本省略号方向：`start`/`middle`/`end`；空串=不启用统一省略，宽度不足时沿用
     /// 既有「尾部 `...` 安全截断」（零回归）。启用后走 `text_overflow::wrap_and_elide`（与 Label 同口径）。
     pub elide: String,
-    /// 最大显示行数（M35·P2）：按钮为单行文本，此字段与其余文本件统一存在；`>0` 时按 `wrap_and_elide` 截断。
+    /// 最大显示行数：按钮为单行文本，此字段与其余文本件统一存在；`>0` 时按 `wrap_and_elide` 截断。
     pub max_lines: usize,
     /// 内容左内边距（逻辑像素）：`h-align: "left"` 时作为图标起始 x 相对按钮左缘的留白；
     /// `center` 时作为左侧最小留白参与居中偏移（与 `padding-right` 一起决定可用宽度）。
@@ -571,7 +571,7 @@ impl Button {
             Some(BgSource::Explicit(c)) => (c.alpha > 0).then_some(c),
             Some(BgSource::ThemeBackground) => Some(crate::theme::get_theme().background_color),
             // 浮层宿主（Dialog/Drawer/FloatLayout）播种的面板底色：那是实打实的纯色铺在按钮背面，
-            // 与 `ThemeBackground` 同档可用（不同于渐变断链的 `ThemeSurface`，advice §54）。
+            // 与 `ThemeBackground` 同档可用（不同于渐变断链的 `ThemeSurface`）。
             Some(BgSource::ThemeDialogBg) => Some(crate::theme::get_theme().dialog_bg_color),
             Some(BgSource::ThemeSurface) | None => None,
         }
@@ -599,7 +599,7 @@ impl Button {
         use huiyu_gui_ui::style::radius::Radius;
         use huiyu_gui_ui::style::unit::Unit;
 
-        // M45·H5（advice §9-3）：行内带 view/window 归属。以前只有块头
+        // 行内带 view/window 归属。以前只有块头
         // `Rendering tree for view N` 带 id，两个不同视图里坐标相同的按钮拼在一起
         // 看就像「重叠」，对自动化点击是真实误点风险。`render_scope_tag()` 在宏实参位，
         // 本 callsite 未启用时不求值、不分配。
@@ -622,11 +622,11 @@ impl Button {
         // 统一经共享的 resolve_paint 解析，渐变由渲染后端按矩形包围盒原生绘制（无需位图）。
         // 优先级：伪类/显式色 > type 推导色 > 主题色。
         //
-        // M49·H9（advice §15-1）：active 档的兜底底色由 `theme.button_bg_normal` 改为 `theme.primary_color`。
+        // active 档的兜底底色由 `theme.button_bg_normal` 改为 `theme.primary_color`。
         // 原先「只写 `active: true` / `active-group`、整条没写 `:active` 块」的按钮，选中时拿到的是
         // **常态灰底**——与未选中项几乎同色（看不出哪个是当前项），再叠加常态字色就拼出
         // 「浅灰底 + 白字」这种看不清的组合。改成 primary 后三档语义才自洽：
-        // `:active { background-color: X }` 画 X；`:active {}` 空块画 transparent（=露祖先底，见 §12）；
+        // `:active { background-color: X }` 画 X；`:active {}` 空块画 transparent（=露祖先底，见）；
         // 完全没有 `:active` 块则按主题强调色提示「这是当前项」（工厂同时给一条 warn!）。
         let bg_style: ColorStyle = if self.is_disabled {
             color_or(t_disabled, |c| c.bg, theme.button_bg_disabled)
@@ -643,7 +643,7 @@ impl Button {
             paint_or(self.bg_color.as_ref(), t_normal, |c| c.bg, theme.button_bg_normal)
         };
 
-        // M48·H8（advice §12）：底色解析成「不画」时，改用构建期注入的祖先纯色铺满自身矩形。
+        // 底色解析成「不画」时，改用构建期注入的祖先纯色铺满自身矩形。
         // 增量帧不替控件清底，「不画」会把上一帧像素（典型：刚取消的选中底色）原样留在画面；
         // 而全量帧里这块矩形本就是祖先底色铺成——换成同色铺底逐像素不变，两种路径从此一致。
         // 仅限 alpha=0 / None；渐变与半透底色保持原样（合成语义不能改）。
@@ -653,7 +653,7 @@ impl Button {
             bg_style
         };
 
-        // M49·H9（advice §15-2）：选中底色**是否来自框架兜底**——文字色要据此联动，见下方 text_color。
+        // 选中底色**是否来自框架兜底**——文字色要据此联动，见下方 text_color。
         // 判据取「DSL 没写 `:active { background-color }` 且没写 `type`」：这两种情形下 bg 才落到
         // `theme.primary_color`（`paint_or` 的 fallback 支）。type 自带成套配色，不参与该联动。
         let active_bg_is_fallback = self.is_active && !self.is_disabled
@@ -670,7 +670,7 @@ impl Button {
         } else if self.is_disabled {
             color_or(t_disabled, |c| c.border, theme.button_border_disabled)
         } else if self.is_active {
-            // 边框与底色同源兜底（M49·H9）：primary 底配灰边会在四角显出一圈「没上色」的灰框，
+            // 边框与底色同源兜底：primary 底配灰边会在四角显出一圈「没上色」的灰框，
             // 故未写 `:active { border-color }` 时同样落到 primary（`paint_or` 只在无显式色、无 type
             // 时才用 fallback，与 `active_bg_is_fallback` 同判据）。
             paint_or(self.active_border_color.as_ref(), t_active, |c| c.border, theme.primary_color)
@@ -743,7 +743,7 @@ impl Button {
 
         // 文字颜色：状态优先级 active > pressed > clicked > hover > normal（禁用固定灰）。
         //
-        // M49·H9（advice §15-2）：底色兜底与字色兜底**必须联动**。旧写法两档各自不知情：
+        // 底色兜底与字色兜底**必须联动**。旧写法两档各自不知情：
         // 选中底色吃主题兜底（灰）、字色却回落到常态 `color`（为蓝底写的白）⇒ 灰底白字。
         // 现在只要底色来自兜底 primary，字色就取主题 on-primary；显式 `:active { color }` 仍优先，
         // 而「底色为显式/type 推导」时不改字色链路（含 active+hover 仍沿用 `:hover` 字色，零回归）。
@@ -795,7 +795,7 @@ impl Button {
         } else {
             let natural = render.get_text_width(&self.label, self.font_size);
             if natural > text_avail {
-                // M35·P2：声明了 elide（非 none）或 max-lines 时走与 Label 同源的统一省略；
+                // 声明了 elide（非 none）或 max-lines 时走与 Label 同源的统一省略；
                 // 否则保持既有「尾部 `...` 安全截断」（零回归，含 Switch 等共用该 helper 的件）。
                 let elide_mode = crate::component::widget::text_overflow::Elide::from_str(&self.elide);
                 let truncated = if elide_mode.is_active() || self.max_lines > 0 {
@@ -888,7 +888,7 @@ pub(crate) fn truncate_text_to_width(render: &dyn Render, text: &str, font_size:
     ELLIPSIS.to_string()
 }
 
-/// M41·R1：Button 的运行期态快照载荷。
+/// Button 的运行期态快照载荷。
 ///
 /// 只装 `is_clicked`（点击锁定态 `:clicked`）：它由通用分发链在每次点击时
 /// `btn.toggle_clicked()` 翻转（见 `WidgetRegistry::handle_mouse_click`），而字段是
@@ -947,7 +947,7 @@ impl Widget for Button {
         Some(self)
     }
 
-    /// M41·R1：`is_clicked` 无绑定通道（bind(skip) 且不在 `set_attr` 手工分支），故不看 `bound_attrs`。
+    /// `is_clicked` 无绑定通道（bind(skip) 且不在 `set_attr` 手工分支），故不看 `bound_attrs`。
     fn runtime_state_snapshot(
         &self,
         _bound_attrs: &[String],
@@ -1132,9 +1132,9 @@ mod tests {
         fill: Option<ColorStyle>,
         stroke_width: Option<u32>,
         radius_px: Option<i32>,
-        /// 首个**文本**图元的填充色（M49·H9：选中态底色与字色必须联动，光看矩形分不出来）
+        /// 首个**文本**图元的填充色（选中态底色与字色必须联动，光看矩形分不出来）
         text_fill: Option<ColorStyle>,
-        /// 首个矩形的描边色（仅圆角合并绘制路径下会拿到，M49·H9 验边框与底色同源）
+        /// 首个矩形的描边色（仅圆角合并绘制路径下会拿到， 验边框与底色同源）
         stroke_color: Option<ColorStyle>,
     }
     impl RecordingRender {
@@ -1147,7 +1147,7 @@ mod tests {
                 _ => panic!("首个矩形应为纯色填充"),
             }
         }
-        /// 含 alpha 的取色：M48·H8 要断言「不画」（alpha=0）与「铺实底」（alpha=255）的差别，
+        /// 含 alpha 的取色： 要断言「不画」（alpha=0）与「铺实底」（alpha=255）的差别，
         /// 只看 rgb 分不出这两者（`transparent` 解析成 `rgba(0,0,0,0)`）。
         fn fill_rgba(&self) -> (u8, u8, u8, u8) {
             match self.fill.as_ref() {
@@ -1324,7 +1324,7 @@ mod tests {
             guard.as_any_mut().downcast_mut::<Button>().expect("应为 Button").hover_bg_color.clone()
         };
 
-        // :hover 块只改文字色、未写背景 → 背景默认透明
+        // hover 块只改文字色、未写背景 → 背景默认透明
         let comps = parse_layout(r#"Button { background-color: #1b1e26; :hover { color: #ffffff } }"#);
         let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
         let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0).unwrap();
@@ -1332,7 +1332,7 @@ mod tests {
         let b = guard.as_any_mut().downcast_mut::<Button>().unwrap();
         assert_eq!(b.hover_bg_color.as_deref(), Some("transparent"), ":hover 未写背景应默认透明");
 
-        // :active 块只改文字色、未写背景 → 背景默认透明
+        // active 块只改文字色、未写背景 → 背景默认透明
         let comps = parse_layout(r#"Button { background-color: #1b1e26; :active { color: #ffffff } }"#);
         let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
         let ptr = crate::component::widget::widget_trait::create_widget(&comps[0], &layouts[0], 1.0).unwrap();
@@ -1340,7 +1340,7 @@ mod tests {
         let b = guard.as_any_mut().downcast_mut::<Button>().unwrap();
         assert_eq!(b.active_bg_color.as_deref(), Some("transparent"), ":active 未写背景应默认透明");
 
-        // :hover 显式写了命名色背景（走 AttrValue::String）→ 不得被透明默认覆盖
+        // hover 显式写了命名色背景（走 AttrValue::String）→ 不得被透明默认覆盖
         let explicit = build(r#"Button { :hover { background-color: gray } }"#);
         assert_eq!(explicit.as_deref(), Some("gray"), "显式 :hover 背景不得被覆盖为透明");
 
@@ -1349,7 +1349,7 @@ mod tests {
         assert_eq!(none_block, None, "无 :hover 块时不应注入透明（保留主题 hover 反馈）");
     }
 
-    /// M48·H8（advice §12）门禁：**取消选中后必须擦掉上一帧的选中底色**。
+    /// 门禁：**取消选中后必须擦掉上一帧的选中底色**。
     ///
     /// 病例（ecg-mis 统计分析页 `active-group` 标签条）：常态 `background-color: transparent`，
     /// 增量帧只重画脏件、无人替它清底 ⇒ 切走的那个标签仍留着上一帧的高亮底，看上去「两个标签
@@ -1429,7 +1429,7 @@ mod tests {
         assert_eq!(r.fill_rgba(), (0x80, 0x80, 0x80, 0x80), "半透明底色须原样保留");
     }
 
-    /// M49·H9（advice §15-1/-2）门禁：只写 `active` / `active-group`、整条没写 `:active` 块时，
+    /// （/-2）门禁：只写 `active` / `active-group`、整条没写 `:active` 块时，
     /// 选中态不得再兜底成「常态灰底 + 常态白字」（那就是报障截图里的「浅灰底白字、几乎看不清」），
     /// 而应拿到一套自洽的强调色：**primary 底 + primary 边 + on-primary 字**（三者联动、不能各回各档）。
     #[test]
@@ -1452,7 +1452,7 @@ mod tests {
         assert_eq!(r.text_rgb(), (o.red, o.green, o.blue), "底色来自兜底 primary 时字色必须联动取 on-primary");
     }
 
-    /// 零回归（advice §15-2 的反面）：底色**不是**兜底来的（DSL 显式写了 `:active { background-color }`）
+    /// 零回归（的反面）：底色**不是**兜底来的（DSL 显式写了 `:active { background-color }`）
     /// 时不得动字色链路——仍沿用常态 `color`。否则就是擅自改掉作者写好的配色方案。
     #[test]
     fn explicit_active_bg_keeps_normal_text_color() {
@@ -1686,7 +1686,7 @@ mod tests {
     ///
     /// 病例：统计分析页多个子标签（同挂 `active-group: "stattab"`）点第二项——内容切过去了、
     /// 高亮仍停第一项。链路：@click 回调改模型字段 → 属性绑定同步 → `hidden:` 变更走整树重建
-    /// → 新实例的 `is_active` 重新由 DSL 静态 `active: true` 烘出。`is_active` 是 `#[bind(skip)]`
+    /// 新实例的 `is_active` 重新由 DSL 静态 `active: true` 烘出。`is_active` 是 `#[bind(skip)]`
     /// 字段、不吃绑定重放，只能靠重建前的快照回注。
     #[test]
     fn active_group_selection_survives_full_rebuild() {
@@ -1766,7 +1766,7 @@ mod tests {
         assert!(reg4.get_all_active_selections().is_empty(), "无 active-value 时应交回 DSL 初值");
     }
 
-    /// M41·R1：`is_clicked`（点击锁定态）由通用点击分发链每次点击 `toggle_clicked()` 翻转，
+    /// `is_clicked`（点击锁定态）由通用点击分发链每次点击 `toggle_clicked()` 翻转，
     /// 而字段是 `#[bind(skip)]`、也不在 `set_attr` 手工分支里 ⇒ 既无绑定通道也不存于 DSL。
     /// 工具栏成组开关类按钮必踩：点一下锁定高亮，随后任何属性变更引发整树重建就弹回未锁定。
     #[test]

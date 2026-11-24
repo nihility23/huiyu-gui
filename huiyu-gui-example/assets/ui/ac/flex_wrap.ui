@@ -1,4 +1,4 @@
-# `flex-wrap` 换行演示页（M29·G2，五处同步的 ⑤）
+# `flex-wrap` 换行演示页（五处同步的 ⑤）
 #
 # 目的：把 container.md 里 **G2 换行** 那组此前**只存在于无头金标**的语义落到实机：
 #   · `flex-wrap: true` 让 HLayout / VLayout 在主轴放不下时另起一行（VLayout 里是另起一列）

@@ -1,15 +1,15 @@
-# advice §59 / §62 框架侧验收页（五处同步的 ⑤）
+# 框架侧验收页（五处同步的 ⑤）
 #
 # 这一页只做一件事：把两条建议里**新增的每一个属性 / 方法**摆到屏幕上，肉眼与读数各验一遍。
 #
-# §59（Tree 搜索接入面）
+# （Tree 搜索接入面）
 #   ① `filter-text: {{tree_kw}}` —— 可绑定的关键词（与 List 同名；非空即自动开 searchable）
 #   ② `search-match-key: false` —— key 不参与匹配（左树），右树留默认做对照
 #   ③ `visible_row_count()` —— 读可见行数（状态行）
 #   ④ `event.view_id` —— 回调里按 view_id 精确寻址（`with_tree_by_id_in_view`）
 #   ⑤ Input 点 × 只派发 @clear、不发 @input ⇒ 本页把 @clear 也接到同一回调
 #
-# §62（Table 单元格 / 浮层多行）
+# （Table 单元格 / 浮层多行）
 #   ① 渲染层位图高度按实际行数算（本页三张表就是证物）
 #   ②③ `max-lines` 认硬换行、逐段截断、行高自动抬；未声明时一格一行
 #   ④⑤⑥⑦ 浮层按内容算几何、全文按行排、落不下就翻到格上并钳进可视区
@@ -44,7 +44,7 @@ VLayout {
             :hover { color: #409EFF background-color: #ecf5ff }
             @click: "goto_examples_home"
         }
-        Label { text: "§59 / §62 验收页 · Tree 搜索 & Table 多行单元格" font-size: 15px font-weight: bold color: #1f2329 width: 420px height: wrap_content }
+        Label { text: "Tree 搜索 & Table 多行单元格验收页" font-size: 15px font-weight: bold color: #1f2329 width: 420px height: wrap_content }
         Label { text: "filter-text / search-match-key / visible_row_count / event.view_id · max-lines 多行格与悬浮全文" font-size: 12px color: #909399 width: 0 height: wrap_content weight: 1 multiline: true }
     }
     Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
@@ -59,8 +59,8 @@ VLayout {
             space: 10px
             padding: 20px
 
-            # ==================== §59 Tree 搜索 ====================
-            Label { text: "§59 ① ② ③ ④ Tree 搜索：属性绑定 / 匹配判据开关 / 可见行读数 / 回调按 view_id 精确寻址" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 22px }
+            # ==================== Tree 搜索 ====================
+            Label { text: "Tree 搜索：属性绑定 / 匹配判据开关 / 可见行读数 / 回调按 view_id 精确寻址" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 22px }
             Label {
                 text: "同一个关键词同时喂给两棵树：左树 search-match-key: false（key 不参与），右树留默认（key 参与）。敲纯数字「9」时左树 0 行（名字里没有 9），右树命中 id=91 的「王五」共 2 行；敲「张」时两棵都是 4 行（张三/张敏 + 各自祖先）。点 Input 的 × 只会派发 @clear——本页把 @clear 也接到同一回调，树才不会停在过滤态。"
                 font-size: 12px
@@ -128,8 +128,8 @@ VLayout {
             }
             Label { text: {{tree_status}} font-size: 12px color: #409EFF width: match_parent height: wrap_content multiline: true }
 
-            # ==================== §62 Table 多行单元格 ====================
-            Label { text: "§62 Table 多行单元格：数据里的硬换行按 max-lines 分段，行高自动抬；看不全的格悬停出悬浮全文" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 22px }
+            # ==================== Table 多行单元格 ====================
+            Label { text: "Table 多行单元格：数据里的硬换行按 max-lines 分段，行高自动抬；看不全的格悬停出悬浮全文" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 22px }
             Label {
                 text: "三张表同一份数据（备注列每格含两个硬换行）：① 不写 max-lines —— 一格一行，只画首段并补「…」，后段进悬浮层；② max-lines: 3 —— 三段全画，行高被抬到 3×13×1.2+4=50.8px；③ max-lines: 2 —— 第三段砍掉、末行补「…」，悬停看全文。下方按钮在运行期改这张表的 max-lines / elide，读数会跟着走。"
                 font-size: 12px

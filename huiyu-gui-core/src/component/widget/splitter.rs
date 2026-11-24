@@ -4,7 +4,7 @@
 use crate::component::widget::layout_util;
 use crate::component::widget::widget_trait::Widget;
 use crate::component::widget::widget_trait::WidgetPtr;
-// M29·G6：面板/容器子件各自的 `opacity` 独立生效（子件不进主注册表，只能按 id 取全局唯一真源）
+// 面板/容器子件各自的 `opacity` 独立生效（子件不进主注册表，只能按 id 取全局唯一真源）
 use crate::component::widget::widget_trait::render_child_in_alpha;
 use crate::event::event::{Event, EventType};
 use crate::operation::clickable::Clickable;
@@ -63,7 +63,7 @@ pub enum SplitDirection {
     Vertical,
 }
 
-/// 折叠侧（M16·③）：相对某条的两个面板——`Prev` = 条左/上侧面板，`Next` = 条右/下侧面板。
+/// 折叠侧：相对某条的两个面板——`Prev` = 条左/上侧面板，`Next` = 条右/下侧面板。
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum CollapseSide {
     /// 靠主轴起点一侧的面板（水平布局=左，垂直布局=上）
@@ -151,7 +151,7 @@ pub struct Splitter {
     /// S2：双击检测——上次按下命中的条索引与时刻。
     #[bind(skip)]
     last_bar_press: Option<(usize, crate::common::time_compat::Instant)>,
-    /// M16·③ 面板折叠：是否在各分隔条上提供折叠按钮（DSL `collapsible`，默认关）。
+    ///  面板折叠：是否在各分隔条上提供折叠按钮（DSL `collapsible`，默认关）。
     /// 走派生宏的 bool 绑定（静态字面量另有工厂臂显式读取——双路径铁律）。
     pub collapsible: bool,
     /// ③：逐条记录的折叠侧（`None`=未折叠），长度与 `boundaries` 对齐。
@@ -336,7 +336,7 @@ impl Splitter {
     #[allow(dead_code)]
     fn bar_rect(&self) -> (f32, f32, f32, f32) { self.bar_rect_at(0) }
 
-    // ==================== M16·③ 面板折叠（条上按钮） ====================
+    // ====================  面板折叠（条上按钮） ====================
 
     /// 折叠按钮沿条长度方向的尺寸（px）。
     const BTN_LONG: f32 = 16.0;
@@ -783,7 +783,7 @@ impl Splitter {
             self.apply_container_rect(c.id, x, y, w, h);
             self.flow_horizontal(c, &c.children, x + pl, y + pt, (w - pl - pr).max(0.0), (h - pt - pb).max(0.0), space);
         } else if layout_util::is_stack_family(tag) {
-            // M90 缺口 D（同族扩散面）：叠放族此前不在本白名单 ⇒ `create_flow` 把它当叶子建进
+            // 同族扩散面：叠放族此前不在本白名单 ⇒ `create_flow` 把它当叶子建进
             // self.children、`flow_subtree` 也只给它一个矩形，页子件**从没被创建**。
             // 容器矩形照旧下发（背景由 containers 一侧绘制），子件按主引擎
             // `locate::calculate_box_layout` 的同一套叠放几何逐个落位；未写高度铺满内容盒。
@@ -801,7 +801,7 @@ impl Splitter {
 
     /// 竖排布局（VLayout 语义）：space + fixed height / weight / match_parent
     ///
-    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`（M29·G1b），
+    /// 主轴（垂直）消费 `justify-content`、交叉轴（水平）消费 `gravity`/`h-align`，
     /// 口径与 Dialog/Drawer/FloatLayout 的 `emit_vertical` 完全一致：走主引擎同一出口，
     /// 缺省档（未声明 ⇒ `(0, 0)`、贴左）逐位等于改造前——未写宽度的子件本就撑满面板。
     /// 注意**面板本身**的分配（`panel_rect` 按 ratio/px 下限切主轴、交叉轴恒满幅）不在此面内，
@@ -852,7 +852,7 @@ impl Splitter {
 
     /// 横排布局（HLayout 语义）：space + fixed width / weight / match_parent
     ///
-    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`（M29·G1b），
+    /// 主轴（水平）消费 `justify-content`、交叉轴（垂直）消费 `gravity`/`v-align`，
     /// 与 [`Self::flow_vertical`] 对称；未声明时 `(0, 0)` + 贴顶，逐位不变。
     fn flow_horizontal(&mut self, container: &Component, kids: &[Component], x: f32, y: f32, w: f32, h: f32, space: f32) {
         // hidden 子件不占位、也不占 gap。
@@ -957,7 +957,7 @@ impl Splitter {
 
     /// 下钻设置子件属性（`{{}}` 绑定推送到 Splitter 内部组件时经 registry 兜底调用）。
     /// S4：与 `find_widget_by_id` 同口径递归下钻嵌套 Splitter。Path A：兼搜 containers。
-    /// M21·E6：兼下钻 TabControl 页内容子件（设计器编辑区 `editor_code` 即 Splitter→Tab→页内件
+    /// 兼下钻 TabControl 页内容子件（设计器编辑区 `editor_code` 即 Splitter→Tab→页内件
     /// 两层嵌套）——页内件由 Tab 自持、不进主注册表，不经 `tab.set_inner_widget_attr` 绑定推送不可达。
     pub fn set_inner_widget_attr(&mut self, widget_id: u64, attr_name: &str, value: &str) -> bool {
         if let Some(c) = self.children.iter().find(|c| c.id == widget_id) {
@@ -991,7 +991,7 @@ impl Splitter {
         false
     }
 
-    /// M21·E6：按 DSL 字符串 id 递归查找命中的 TabControl（供 registry `with_tab_by_id` 穿透）。
+    /// 按 DSL 字符串 id 递归查找命中的 TabControl（供 registry `with_tab_by_id` 穿透）。
     /// 嵌套在 SplitterPanel 里的 Tab（如设计器编辑区 `editor_tabs`）不进主注册表，
     /// 主注册表/ScrollView 两路径都搜不到——须按 `find_widget_by_id` 同口径逐层下钻：
     /// children + containers，递归嵌套 Splitter。
@@ -1018,7 +1018,7 @@ impl Splitter {
         None
     }
 
-    /// M21·E6：按 DSL 字符串 id 递归查找任意子件（含 Tab 页内容子件），
+    /// 按 DSL 字符串 id 递归查找任意子件（含 Tab 页内容子件），
     /// 供 registry `with_widget_by_id` 穿透 Splitter 面板（如编辑区页内 `editor_code`）。
     /// 子件自身 dsl_id 命中即返回；Tab 子件经 `find_widget_by_dsl_id` 下钻页内（当前页优先）。
     pub fn find_inner_widget_by_dsl_id(&self, dsl_id: &str) -> Option<WidgetPtr> {
@@ -1059,7 +1059,7 @@ impl Splitter {
         !self.children.is_empty()
     }
 
-    // ---- M21·E6：面板内动画逐帧驱动（镜像 ScrollView 的 has_animation/tick_animations 惯例）----
+    // ---- ：面板内动画逐帧驱动（镜像 ScrollView 的 has_animation/tick_animations 惯例）----
     //
     // Path A 展平后面板子件不进主注册表 widgets / anim_widget_ids，registry 顶层
     // tick_loading_widgets 触达不到——不补本下钻，Splitter 面板内的 FrameAnimation
@@ -1274,7 +1274,7 @@ impl Splitter {
 
     /// 容器判定：决定 `create_flow` 走「建容器 + 递归子件」还是「建叶子」。
     ///
-    /// M90 缺口 D：叠放族（FrameLayout/StackLayout）必须在列——漏掉时它被当叶子建进
+    /// 叠放族（FrameLayout/StackLayout）必须在列——漏掉时它被当叶子建进
     /// `self.children`，其页子件**从不进入展平**（表现为面板里只有容器底色、内容全空）。
     /// 几何分发在 [`Self::flow_subtree`] 的对应臂，本判定只负责「要不要递归进去」。
     fn is_layout_container(tag: &str) -> bool {
@@ -1485,7 +1485,7 @@ impl Splitter {
                     inner.hit_content_child(mx, my, render);
                 }
                 // ③：内层条上的折叠按钮由内层消费，但事件源 id 只有外层知道
-                // → 按该子件的 component.id 造 `@change`（与内层拖拽抬起同口径）。
+                // 按该子件的 component.id 造 `@change`（与内层拖拽抬起同口径）。
                 if let Some(frac) = inner.take_collapse_change() {
                     self.pending_events.push(Event::new(EventType::Change, cid).with_value(frac));
                 }
@@ -1728,7 +1728,7 @@ impl Splitter {
                         inner.handle_mouse_move(mx, my);
                     } else {
                         // 指针已离开该内层矩形：它再也收不到移动事件，悬停态必须就地归零——
-                        // 否则条会停在提亮态，且 ② 的光标下钻会读出这个过期形状（M16·②）。
+                        // 否则条会停在提亮态，且 ② 的光标下钻会读出这个过期形状。
                         inner.clear_bar_hover();
                     }
                     if was != inner.is_hovered {
@@ -1740,7 +1740,7 @@ impl Splitter {
         changed
     }
 
-    /// M16·②：指针离开本层矩形时由宿主调用的悬停归零（拖拽中不归零，`hovered_bar` 需留着
+    /// 指针离开本层矩形时由宿主调用的悬停归零（拖拽中不归零，`hovered_bar` 需留着
     /// 供条色/光标在指针越出条位时继续表态）。沿链下钻嵌套层，返回是否有可见变化。
     pub fn clear_bar_hover(&mut self) -> bool {
         if self.is_dragging {
@@ -2306,7 +2306,7 @@ impl Splitter {
     }
 }
 
-/// M41·R1：Splitter 的运行期态快照载荷。
+/// Splitter 的运行期态快照载荷。
 ///
 /// 只放折叠相关两个字段：`boundaries`（拖定比例）已有 `get_all_splitter_ratios` 在搬运，不重复认领；
 /// `collapsed` 是 `#[bind(skip)]`、且 `Splitter::set_attr` 只认 ratio/min-ratio/max-ratio（**无绑定通道**），
@@ -2320,7 +2320,7 @@ pub struct SplitterRuntimeState {
 }
 
 impl Widget for Splitter {
-    /// M41·R1：交出各面板内全部子件，供运行期态快照/回注递归下钻（与 `inner_widget_entries` 同源）。
+    /// 交出各面板内全部子件，供运行期态快照/回注递归下钻（与 `inner_widget_entries` 同源）。
     /// 折叠态 `collapsed` 需按本件 id 回注，而 Splitter 本身常嵌在 ScrollView/Tab 内，
     /// 不覆写本钩子则嵌套件抓不到也放不回。
     fn child_widget_entries(&self) -> Vec<(u64, crate::component::widget::widget_trait::WidgetPtr)> {
@@ -2387,7 +2387,7 @@ impl Widget for Splitter {
         named
     }
 
-    /// M16·②：光标形状——悬停/拖拽分隔条时请求主轴调整光标（水平布局=竖直条=col-resize）。
+    /// 光标形状——悬停/拖拽分隔条时请求主轴调整光标（水平布局=竖直条=col-resize）。
     ///
     /// 形状由已算好的 `hovered_bar`/`dragging_bar` 推导（不重复做命中测试）；再下钻子件，
     /// 使面板内嵌套 Splitter（S4）与面板内 ScrollView 里的条无需注册表感知层级。
@@ -2441,7 +2441,7 @@ impl Widget for Splitter {
         (self.width, self.height)
     }
 
-    /// M15·C0：按 id 取面板子件，供拖拽总线寻址 Splitter 面板内声明了
+    /// 按 id 取面板子件，供拖拽总线寻址 Splitter 面板内声明了
     /// `draggable`/`drop-target` 的组件。面板子件由 `relayout` 直接安置在**窗口坐标**
     /// （无滚动），故折算量恒为 `(0,0)`；面板内再套 ScrollView/Tab 时沿祖先链累加其偏移。
     fn dnd_inner_find(&self, id: u64) -> Option<(WidgetPtr, (f32, f32))> {
@@ -2534,7 +2534,7 @@ mod tests {
         Splitter::new(0.0, 0.0, 600.0, 400.0)
     }
 
-    /// M41·R1：折叠态必须能经自述钩子搬到新实例。旧的 `get_all_splitter_ratios` 只搬
+    /// 折叠态必须能经自述钩子搬到新实例。旧的 `get_all_splitter_ratios` 只搬
     /// `boundaries`，于是重建后「几何是折叠的、标志是展开的」——箭头指反，再点一下先展开
     /// 再折回（要两次点击才换态）。
     #[test]
@@ -2692,7 +2692,7 @@ mod tests {
         assert!(s.find_widget_by_id(502).is_none(), "hidden 子件不应建件");
     }
 
-    /// M29·G1b 金标·Splitter：面板内容流（Path A）的容器级 `gravity` 必须生效。
+    ///  金标·Splitter：面板内容流（Path A）的容器级 `gravity` 必须生效。
     /// 隐式面板（面板内多子）没有独立 DSL 节点可取，故声明落在 `panel_hosts` 里那份
     /// 宿主属性影子节点上——只拷属性、不拷子树，缺省即「无声明」空节点，等价于回落链末档。
     /// **不适用**项同样在这里钉住：面板自身的分配（`panel_rect` 按 ratio/min-px 切主轴、
@@ -2729,7 +2729,7 @@ mod tests {
         assert_eq!(w.lock().unwrap().get_position().0, rx, "未声明对齐时贴面板左缘");
     }
 
-    /// M15·C0：面板子件按 component id 可被拖拽总线寻址（不在主注册表顶层 map），
+    /// 面板子件按 component id 可被拖拽总线寻址（不在主注册表顶层 map），
     /// 且子件落在窗口坐标、折算量恒为 `(0,0)`；未知 id 不命中。
     #[test]
     fn dnd_inner_find_addresses_panel_children_by_id() {
@@ -3277,7 +3277,7 @@ mod tests {
         assert_eq!(s.panel_min_px, vec![120.0, 80.0], "切回水平应恢复 min-width");
     }
 
-    // ==================== M16·S6：嵌套孙件可寻址 + 重建态快照覆盖面板子件 ====================
+    // ==================== ：嵌套孙件可寻址 + 重建态快照覆盖面板子件 ====================
 
     /// 嵌套孙件必须能经外层递归寻址（属性推送/绑定回注/状态恢复都靠它）。
     #[test]
@@ -3410,7 +3410,7 @@ mod tests {
         );
     }
 
-    // ==================== M16·② 光标形状通道 ====================
+    // ====================  光标形状通道 ====================
 
     /// 悬停/拖拽分隔条时光标按主轴表态（水平布局=竖直条=col-resize），离开则不表态；
     /// 换向后同一位置应改为 row-resize。形状由已算好的 `hovered_bar`/`dragging_bar` 推导。
@@ -3472,7 +3472,7 @@ mod tests {
         assert_eq!(reg.take_cursor_change(), None, "回落也只上报一次");
     }
 
-    // ==================== M16·③ 面板折叠（条上按钮） ====================
+    // ====================  面板折叠（条上按钮） ====================
 
     /// ③：取第 `i` 条 `side` 侧折叠按钮的中心点。命中与绘制同源（都读 `collapse_rect`），
     /// 故测试按 API 反算点位即等价于用户真看见的那个按钮——**每次几何变了都要重新取**。
@@ -3599,7 +3599,7 @@ mod tests {
         assert_eq!(s.collapsed_side(0), Some(CollapseSide::Prev));
     }
 
-    /// M21·E7 设计器三面板：`boundaries` 声明 + 第二条 Next 箭头把右栏（无 min-width）
+    ///  设计器三面板：`boundaries` 声明 + 第二条 Next 箭头把右栏（无 min-width）
     /// 压到 0 宽完全隐藏，再点恢复原比例——编辑页「属性/大纲停靠栏」折叠语义的回归锚。
     #[test]
     fn three_panel_collapse_hides_right_panel_and_restores() {
@@ -3630,7 +3630,7 @@ mod tests {
     }
 
     /// ③ S4 嵌套：内层条上的折叠按钮由内层消费，但事件源 id 只有外层持有
-    /// → `@change` 须以**内层子件 id** 冒泡，且外层几何不受牵连。
+    /// `@change` 须以**内层子件 id** 冒泡，且外层几何不受牵连。
     #[test]
     fn nested_collapse_bubbles_change_with_inner_id() {
         let mut s = nested_outer();

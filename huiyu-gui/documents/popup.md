@@ -72,11 +72,11 @@ Popup {
 | `global_api::show_popup_by_ui_name(ui_name)` | 按视图名找到其 Popup 并显示 |
 | `registry.show_popup(widget_id)` | 按组件 ID 显示（回调中常用） |
 
-## 键盘 / 无障碍（M33）
+## 键盘 / 无障碍
 
 - **无障碍**：`accessible-name`/`accessible-role`/`accessible-hidden` 三属性对 Popup 及其子件生效
   （`accessible-hidden: true` 的装饰子件整节点退出无障碍树）。见 [无障碍 accessibility](accessibility.md)。
-- **模态焦点域**：M33·K2 的封闭/归还只面向 `Dialog`/`Drawer`/`FloatLayout` 三类宿主；`Popup` 当前**不是**
+- **模态焦点域**： 的封闭/归还只面向 `Dialog`/`Drawer`/`FloatLayout` 三类宿主；`Popup` 当前**不是**
   模态焦点域宿主（其 `focusable_inner_ids` 默认空），Tab 行为不变（诚实边界）。
 
 ## 相关组件

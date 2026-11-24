@@ -1,4 +1,4 @@
-//! M66·H26（advice §33）浮层落位实机页：单轴词 / `custom` / `offset` / 非法词告警。
+//! 浮层落位实机页：单轴词 / `custom` / `offset` / 非法词告警。
 //!
 //! 落位的**唯一权威**是 `huiyu-gui-ui/src/tree/locate.rs`
 //! （`compute_floating_pos` / `floating_offset` / `is_custom_position` / `warn_floating_position_once`）。
@@ -188,7 +188,7 @@ mod tests {
         let ui = v.get_ui_content();
         assert!(!ui.trim().is_empty(), "floating_position empty content");
         assert!(!global_api::check_ui_is_window_root("ui/ac/floating_position"), "根应为 VLayout");
-        // 单轴词（M66 新增）与 custom 哨兵
+        // 单轴词（新增）与 custom 哨兵
         for decl in ["position: top", "position: left", "position: right", "position: custom"] {
             assert!(ui.contains(decl), "missing {decl}");
         }

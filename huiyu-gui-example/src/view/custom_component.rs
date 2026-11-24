@@ -1,4 +1,4 @@
-//! 自定义组件示例（M22 · A/B 双通道同屏对比）。
+//! 自定义组件示例（双通道同屏对比）。
 //!
 //! 演示 QML 式「无需在工厂 match 臂逐个 case」的两条自定义组件通道：
 //!
@@ -96,7 +96,7 @@ fn parse_hex_color(s: &str) -> Option<Color> {
 ///
 /// 覆写 [`Widget`] 必填 7 方法 + `set_attr`/`dsl_id`，再补 B4①/B4③ 的鼠标能力位与三钩子
 ///（`is_interactive` + `on_mouse_press`/`on_mouse_release`/`on_mouse_hover`）——
-/// 仍不依赖任何内部私有基建，证明「应用侧 Rust 组件最小实现集」成立（M22·B0 口径）。
+/// 仍不依赖任何内部私有基建，证明「应用侧 Rust 组件最小实现集」成立（口径）。
 pub struct GaugeWidget {
     x: f32,
     y: f32,
@@ -258,7 +258,7 @@ impl Widget for GaugeWidget {
     }
 }
 
-/// 标记 trait：声明为 M22·B 通道自定义组件（零必填方法，与 Widget 叠加）。
+/// 标记 trait：声明为  通道自定义组件（零必填方法，与 Widget 叠加）。
 impl CustomWidget for GaugeWidget {}
 
 /// B 通道工厂：自读静态属性初值（B3 辅助），运行期绑定属性由 `set_attr` 重放补齐。
@@ -435,7 +435,7 @@ fn draw_wave(render: &mut dyn Render, clip: &WaveClip, level: f32, phase: f32, a
 /// B 通道示例组件二：**水波纹进度球**（圆形/方形 + 双层流动波 + 中心百分比）。
 ///
 /// 与 [`GaugeWidget`] 同为「只覆写 `Widget` 必填面」的最小实现，另多覆写两项：
-/// - [`Widget::wants_tick`] + [`Widget::tick`]：向框架申领 ~30fps 逐帧节拍（M22·B 通道新增钩子），
+/// - [`Widget::wants_tick`] + [`Widget::tick`]：向框架申领 ~30fps 逐帧节拍（通道新增钩子），
 ///   `tick` 返回 `true` 即被自动标脏重绘——水波纹的流动因此完全不碰 core 任何 match 臂；
 /// - 13 个属性的**双路径**：构建期工厂自读初值 + 运行期 `set_attr` 绑定重放，两处都接。
 pub struct WaterRippleWidget {
@@ -656,7 +656,7 @@ impl Widget for WaterRippleWidget {
     }
 }
 
-/// 标记 trait：声明为 M22·B 通道自定义组件。
+/// 标记 trait：声明为  通道自定义组件。
 impl CustomWidget for WaterRippleWidget {}
 
 /// B 通道工厂：构建期自读 13 个静态属性初值（运行期绑定属性由 `set_attr` 重放补齐）。

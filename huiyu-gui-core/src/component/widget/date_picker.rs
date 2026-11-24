@@ -902,7 +902,7 @@ impl Clickable for DatePicker {
     fn set_click_callback(&mut self, _callback: crate::component::widget::widget_trait::ClickCallback) {}
 }
 
-/// M41·R1：DatePicker 的运行期态快照载荷。
+/// DatePicker 的运行期态快照载荷。
 ///
 /// 选中值是整族**最干净**的一个硬缺口：`year/month/selected_day/display_text` 全为
 /// `#[bind(skip)]`，`range_start/range_end` 是元组类型（绑定宏不认），而工厂只按字面读
@@ -1197,7 +1197,7 @@ mod tests {
         assert!(!guard.as_any().downcast_ref::<DatePicker>().unwrap().clearable);
     }
 
-    /// M43 顺手核销：右侧图标两属性此前只有字段与渲染、工厂臂没读 ⇒ `.ui` 里的静态写法全不生效。
+    ///  顺手核销：右侧图标两属性此前只有字段与渲染、工厂臂没读 ⇒ `.ui` 里的静态写法全不生效。
     /// 静态（工厂）与运行期（绑定宏 `set_attr`）两条通道都要能把值送到字段上。
     #[test]
     fn dsl_icon_and_icon_size_reach_field_via_factory() {
@@ -1226,7 +1226,7 @@ mod tests {
         assert_eq!(pdf.icon_size, 14.0, "未写 icon-size 应仍用默认 14");
     }
 
-    /// M41·R1：选中值是整族最干净的硬缺口（`year`/`month`/`selected_day`/`display_text`
+    /// 选中值是整族最干净的硬缺口（`year`/`month`/`selected_day`/`display_text`
     /// 全为 `#[bind(skip)]`，而工厂只按字面读静态 `year`/`month`/`day`）—— 选完日期后
     /// 任何属性变更引发整树重建，输入框就会清空、浏览月弹回今天。
     #[test]

@@ -1,10 +1,10 @@
-//! rail + 弹层合成演示页（M38·R1 实机对照载体）
+//! rail + 弹层合成演示页（实机对照载体）
 //!
 //! `assets/ui/ac/rail_overlay_demo.ui` 根为 VLayout（非 Window），经 `navigate_to_view_in_place` 原地进入；
 //! 本 crate 用 `retain_persistent_on(&["ui/ac/rail_overlay_demo"])` 把常驻 rail **门控**到本页——进入本页时
 //! 框架叠加左侧 48px rail 条带并把内容内缩让位，离开时 rail 被排除（不叠加/不内缩/不收事件），其余示例页外观不变。
 //!
-//! 本页存在的意义：给 M38·R1「rail 与内容 overlay 覆盖顺序」提供可实机采样的同屏场景——页根声明一个模态
+//! 本页存在的意义：给 「rail 与内容 overlay 覆盖顺序」提供可实机采样的同屏场景——页根声明一个模态
 //! Dialog，`open_dialog` 显示它后，Dialog 会画一张覆盖整窗（含 rail 条带）的半透明遮罩；正确合成下 rail 恒在
 //! 遮罩之下（蓝条被压暗），旧增量帧 bug 会让 rail 翻到遮罩之上。三条帧路径（全量 / overlay_just_changed /
 //! overlay_dirty）的对照截图由 `scripts/verify_rail_overlay.ps1` 采集。

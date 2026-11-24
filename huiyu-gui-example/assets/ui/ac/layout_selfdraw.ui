@@ -1,4 +1,4 @@
-# 自绘容器对齐演示页（M29·G1b，五处同步的 ⑤）
+# 自绘容器对齐演示页（五处同步的 ⑤）
 #
 # 补齐 container.md「自绘容器统一布局口径」里 **G1b** 那一档：`gravity`（交叉轴）与
 # `justify-content`（主轴）此前只在顶层 BoxLayout/HLayout 生效，写进自绘容器

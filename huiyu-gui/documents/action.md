@@ -1,4 +1,4 @@
-# 声明式动作 action（M33·K3）
+# 声明式动作 action
 
 ## 概述
 
@@ -97,7 +97,7 @@ VLayout {
 - **定义随进程存续、不随视图销毁自动反注册**：同一 `ui_name` 多开窗口 / 重导航时按名删除会误删仍存活的
   共享定义（且孤儿视图共享 `ui_name`）。`unregister_actions_of_view(owner)` 仅供测试 / 显式清理，未接入销毁链。
   已登记的 `GLOBAL_SHORTCUTS` 组合键本就随进程存续、不在此回收。
-- 不做 Action 的可视化编辑 / 运行时增删 API / 分组（separator、子菜单级快捷键继承等）——超出 M33 最小集。
+- 不做 Action 的可视化编辑 / 运行时增删 API / 分组（separator、子菜单级快捷键继承等）——超出无障碍最小集。
 
 ## 6. 实现位置
 

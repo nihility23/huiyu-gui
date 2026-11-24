@@ -37,7 +37,7 @@ app.run();   // 阻塞直到所有窗口关闭
 | `set_theme` | `pub fn set_theme(&mut self, theme: Theme)` | 设置全局主题实例。 |
 | `set_theme_type` | `pub fn set_theme_type(&mut self, theme_type: ThemeType)` | 按预设类型设置主题。 |
 
-### 2.1 视图的两轴名字：`view_name` 与 `ui_name`（M56·H16）
+### 2.1 视图的两轴名字：`view_name` 与 `ui_name`
 
 每个运行期视图（`ViewInfo`）同时挂两个名字，**只有一根轴能用来寻址**：
 
@@ -57,7 +57,7 @@ app.run();   // 阻塞直到所有窗口关闭
 WidgetFactory::exclude_persistent_on(&["ui/login"]);
 ```
 
-| 写法 | M56 之前 | M56 之后 |
+| 写法 | 改造前 | 改造后 |
 |------|----------|----------|
 | 名单写 `"ui/login"` | 启动页**不命中**（登记的是标题） | 命中 |
 | 名单写 `"心电信息管理系统"`（标题） | 命中 | **不命中**（标题不再是寻址键） |
@@ -75,7 +75,7 @@ WidgetFactory::exclude_persistent_on(&["ui/login"]);
 > 回归用例：`huiyu-gui-ui` 的 `tree::locate::tests::window_definition_ui_name_prefers_source_over_title`（生产端：盖印/回落），
 > `huiyu-gui-core` 的 `ui::persistent_layer::tests::startup_view_gate_addresses_content_by_source_ui_name`（消费端：名单按 `.ui` 路径命中启动页）。
 
-### 2.2 页面自述常驻层开关：门控两层 → 三层（M59·H19）→ 四层（M87·H43）→ 数据驱动（M89·H45）
+### 2.2 页面自述常驻层开关：门控两层 → 三层 → 四层 → 数据驱动
 
 §2.1 把「名单写什么才能命中」钉对了，但没回答「谁来写这份名单」。常驻层登记后**默认对所有窗口、
 所有界面叠加**，关掉它只有四道口，分别对应 `ui::persistent_layer::is_retained_for(window, content_ui_name)`
@@ -83,13 +83,13 @@ WidgetFactory::exclude_persistent_on(&["ui/login"]);
 
 | 层 | 入口 | 作用域 | 何时用 |
 |----|------|--------|--------|
-| ⓪ 运行期按页显隐 | `global_api::set_persistent_visible(window, view_id, visible).await`（M87·H43，advice §43）；同一层另有一个写入者 = DSL 绑定 `rail-visible: {{表达式}}`（M89·H45，见下文） | 单个运行期窗口 × 单个内容界面 | **唯一「调用即见效」的口**：回调里命令式收起 / 展开 rail，当场完成内容内缩重排 + 全量重绘（清残影）；现值读取 `global_api::is_persistent_retained_for_view` |
+| ⓪ 运行期按页显隐 | `global_api::set_persistent_visible(window, view_id, visible).await`；同一层另有一个写入者 = DSL 绑定 `rail-visible: {{表达式}}`（见下文） | 单个运行期窗口 × 单个内容界面 | **唯一「调用即见效」的口**：回调里命令式收起 / 展开 rail，当场完成内容内缩重排 + 全量重绘（清残影）；现值读取 `global_api::is_persistent_retained_for_view` |
 | ① 窗口级 | `WidgetFactory::set_persistent_retained_for_window(window, bool)`、`retain/exclude_persistent_on_window` | 单个运行期窗口 | 弹层窗 / 独立预览窗整窗不要 rail（需持有 window_id）；**登记制**，下一次导航 / resize 生效 |
 | ② 界面级 DSL | 内容 `.ui` 根写 `persistent-layer: none`（别名 `dialog: true`） | 该 `.ui` 作为内容界面的一切窗口 | **静态首选**：对话框页自述「不要顶栏」，业务不必持 window_id |
 | ③ 进程级名单 | `WidgetFactory::retain_persistent_on` / `exclude_persistent_on` | 全进程所有窗口 | 批量页面集中管控；**逐字匹配 `.ui` 名、不带后缀**，漏写不报错 |
 
 ```rust
-// 「收起 / 展开侧边导航」按钮（M87·H43）：回调里即时见效，无需再触发导航或 resize。
+// 「收起 / 展开侧边导航」按钮：回调里即时见效，无需再触发导航或 resize。
 #[callback]
 async fn nav_toggle_rail(&mut self, _event: &Event) {
     let w = huiyu_gui_core::common::global_api::get_current_window_id();
@@ -107,8 +107,8 @@ async fn nav_toggle_rail(&mut self, _event: &Event) {
 
 | 写入者 | 值从哪来 | 何时用 |
 |---|---|---|
-| `set_persistent_visible`（M87·H43，advice §43 建议 1） | 业务传参 | 收起/展开按钮这类**命令式**意图 |
-| DSL 绑定 `rail-visible: {{表达式}}`（M89·H45，建议 2） | 模型字段当前值 | 「有数据才显示常驻层」这类**数据驱动**判据 |
+| `set_persistent_visible` | 业务传参 | 收起/展开按钮这类**命令式**意图 |
+| DSL 绑定 `rail-visible: {{表达式}}` | 模型字段当前值 | 「有数据才显示常驻层」这类**数据驱动**判据 |
 
 绑定侧不需要业务写任何代码：每次导航 / resize 的内缩重排、以及每轮回调收尾各重求值一次，
 **值翻转**才登记覆盖并落地；同值幂等、绝不重复整树重建。写法、`Vec` 行数旁路、真值分级与
@@ -124,7 +124,7 @@ WidgetFactory::exclude_persistent_on(&["ui/apply_case", "ui/history_case"]);
 //     persistent-layer: none
 ```
 
-实现偏差登记（与 advice §25 建议 1 的口径对照）：建议原本要求「框架在建窗时为该窗写 `WINDOW_RETENTION`」，
+实现偏差登记：原方案要求「框架在建窗时为该窗写 `WINDOW_RETENTION`」，
 但四端建窗入口共 7 处且均需 window_id（Web 甚至没有真实 window_id）。核实**所有门控站点都汇聚到
 `is_retained_for`** 后，改为新增一层「按内容 `.ui` 名」的 DSL 声明表 `DSL_RETENTION`：
 
@@ -133,7 +133,7 @@ WidgetFactory::exclude_persistent_on(&["ui/apply_case", "ui/history_case"]);
   热重载全走它），**解析与缓存命中两条分支都回报**；故四端零平台改动。
 - 语义差别：声明跟着**页面**而不是跟着**窗口**——同一个对话框 `.ui` 不论被 `navigate_to_view` 新开几次窗都一致生效。
   要按窗细控仍走①（它压过 DSL）。
-- 建议 2（「新建顶层窗默认不叠」）：**未做**。那会把默认值从「全叠」翻成「全不叠」，挨个页面反过来声明，
+- 「新建顶层窗默认不叠」：**未做**。那会把默认值从「全叠」翻成「全不叠」，挨个页面反过来声明，
   存量工程与示例中心里的 rail 演示当场改观；本条只加一条更具体的关闭口，默认面逐位不变。
 - 解析三态（`WindowConfig::persistent_layer: Option<bool>`）：`None` = 未声明 ⇒ 与改造前完全一致，既有
   `.ui` 不改一行也不会命中新层（零回归护栏）；非法取值去重 `warn` 后同样按未声明处理。
@@ -176,7 +176,7 @@ global_api::get_instance().navigate_to_view("ac/all_components");     // VLayout
 global_api::get_instance().navigate_to_view_in_place("ac/launcher"); // 强制复用当前窗口
 ```
 
-### 3.1 窗级模态（`modal` / `owner` / `on_modal_result`，M67·H27）
+### 3.1 窗级模态（`modal` / `owner` / `on_modal_result`）
 
 过去「模态」只属于**页内浮层对话框**（`Dialog` / `MessageBox` / `ProgressDialog`）：`Window` 根上写
 `modal: true` 等于没写，开新窗的入口也没有 owner / 父窗入参，于是「新开一个窗口挡住发起窗口」只能靠
@@ -270,9 +270,9 @@ async fn on_ok(&mut self) {
 > 真机端到端走查（Windows 桌面 · 200% DPI）：`scripts/verify_window_modal.ps1` + 演示页
 > `ac/modal_window`（父）/ `ac/modal_child`、`ac/modal_child_wait`、`ac/modal_plain`（子），
 > **31 项全绿**；读数与未覆盖面见
-> [RoadmapFinished · advice 批次真机走查读数](../roadmap/RoadmapFinished.md)。
+> [RoadmapFinished · 真机走查读数](../roadmap/RoadmapFinished.md)。
 
-### 3.2 动态建窗的即时唤醒（M68·H28）
+### 3.2 动态建窗的即时唤醒
 
 `navigate_to_view` 新开窗口 / `open_modal_view` 走的是**队列 + 主线程排空**两步：UI 泵收到
 `UiMessage::CreateWindowForView` 后只把 `view_id` 推进 `pending_create_windows`，真正建窗在 backend 的
@@ -308,7 +308,7 @@ mac Metal 的 `UserEvent::RepublishWindow`（持锁态不能同步 `request_redr
 | `request_redraw_dirty` | `pub fn request_redraw_dirty(&self)` | 请求一次**增量（脏区）**重绘：不清 pixmap，仅重绘被 `mark_dirty` 的组件并按脏区局部提交。 |
 | `request_redraw_for_view` | `pub fn request_redraw_for_view(view_id: ViewId)`（`global_api`） | 请求**指定视图所在窗口**全量重绘。多窗口下用它把重绘精确打到目标窗口（`Application` 上的同名方法为 `pub(crate)`）。 |
 | `request_redraw_dirty_for_view` | `pub fn request_redraw_dirty_for_view(view_id: ViewId)`（`global_api`） | 同上，按脏区增量重绘。 |
-| `request_view_update` | `pub fn request_view_update(view_id: ViewId) -> bool`（`global_api`） | M94·H59：显式要求目标视图**跑一次 `View::on_update`**。内部按不可反的顺序做「先顶开脏渲染早退门、再投一次脏渲染」两步（手工拼错一半的症状是「数据明明改了、屏幕不更新」，故收进框架）。返回该视图是否在册——**不代表** `on_update` 一定跑成（拿不到视图锁仍会让路一帧）。口径与跨视图写模型三件套见 [WidgetFactory · 跨视图读写与显式催刷](widget_factory.md)。 |
+| `request_view_update` | `pub fn request_view_update(view_id: ViewId) -> bool`（`global_api`） | 显式要求目标视图**跑一次 `View::on_update`**。内部按不可反的顺序做「先顶开脏渲染早退门、再投一次脏渲染」两步（手工拼错一半的症状是「数据明明改了、屏幕不更新」，故收进框架）。返回该视图是否在册——**不代表** `on_update` 一定跑成（拿不到视图锁仍会让路一帧）。口径与跨视图写模型三件套见 [WidgetFactory · 跨视图读写与显式催刷](widget_factory.md)。 |
 
 契约要点：
 - **全量 vs 增量**：全量清空整帧重建，无需任何组件处于脏态；增量沿用上一帧、只重画脏组件。
@@ -328,7 +328,7 @@ mac Metal 的 `UserEvent::RepublishWindow`（持锁态不能同步 `request_redr
 契约要点：
 - `1.0` 与旧行为逐位一致（零回归）；`0.5` 在 2160×1440 Retina 上实测首帧 present 126ms → 50ms（约 2.5×）。
 - 窗口 `Resized` / 跨屏 `ScaleFactorChanged` 会重新计算，档位在窗口生命周期内保持，不会被打回物理分辨率。
-- 文本 shaping 与字形缓存的开销与渲染面分辨率无关，低档位下这部分占比会上升（见 Roadmap M19 的 T0 分相表）。
+- 文本 shaping 与字形缓存的开销与渲染面分辨率无关，低档位下这部分占比会上升（见 Roadmap 的 T0 分相表）。
 - 触摸/鼠标坐标不受影响：命中测试与布局仍用逻辑坐标，只有光栅面被封顶。
 
 ## 5. 局部更新（插槽）
@@ -380,7 +380,7 @@ global_api::notification_with_position(
 
 ## 9. 命令行 argv 与单实例（`app_main!` 桌面入口）
 
-M36·N4：`app_main!` 生成的 `desktop_main()` 在 `Application::new()` **之前**依次做两件事（均仅桌面生效，
+`app_main!` 生成的 `desktop_main()` 在 `Application::new()` **之前**依次做两件事（均仅桌面生效，
 Web/Android/iOS 入口不调 ⇒ 不适用）：
 
 1. **argv 预解析**：`argv::pre_parse(std::env::args())` 把命令行归成框架保留位（`--hy-*`）与应用可读表，
@@ -392,7 +392,7 @@ Web/Android/iOS 入口不调 ⇒ 不适用）：
 
 ## 10. `app_main!` 的构建期约束：`cfg(hygui_embedded_assets)` 必须由应用 crate 登记
 
-M47·H7（advice §11）：宏体在 Web/Android/iOS 入口与 `include!` 处使用 `#[cfg(hygui_embedded_assets)]`（置位者为本 crate 的
+宏体在 Web/Android/iOS 入口与 `include!` 处使用 `#[cfg(hygui_embedded_assets)]`（置位者为本 crate 的
 `build.rs`，它扫描 `assets/` 生成 `$OUT_DIR/hygui_assets.rs`）。`app_main!` 是 `#[macro_export]` 宏，**展开后的
 代码属于应用 crate**，而 rustc 的 `check-cfg` 登记不跨 crate 继承——在框架 Cargo.toml 里登记一万行也没用。
 应用 crate 未登记时，每次 `cargo build` / IDE 构建都多一条：
@@ -426,7 +426,7 @@ warning: unexpected `cfg` condition name: `hygui_embedded_assets`
 
 ---
 
-## 11. UI 消息泵的 panic 边界（M52·H12）
+## 11. UI 消息泵的 panic 边界
 
 四端（桌面 / Android / iOS / Web）的泵都是同一形状：`recv().await → Application::handle_ui_message(..).await`，
 跑在专用的 `huiyu-ui-loop` 线程上、由 `rt.block_on` 驱动。因此**任何**一处 panic 都会把 `block_on`

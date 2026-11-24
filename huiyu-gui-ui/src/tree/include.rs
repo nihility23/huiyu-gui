@@ -98,7 +98,7 @@ pub fn expand_includes(content: &str, base_dir: &Path) -> Result<String, String>
     expand_impl(content, base_dir, &reader, &normalizer, &mut HashSet::new(), 0, &mut None)
 }
 
-/// [`expand_includes`] 的**依赖追踪**版本（advice §7）。
+/// [`expand_includes`] 的**依赖追踪**版本。
 ///
 /// 除展开结果外，额外交出本次展开**实际读过的每一个 `.ui` 文件绝对路径**（含递归层，不含主文件
 /// 自身——调用方本就知道主文件路径）。存在理由：`#[view]` 宏在展开期读盘并内联 `.ui`，

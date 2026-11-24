@@ -236,7 +236,7 @@ Badge 本身不响应点击、不派发事件。交互事件由被包裹的子�
 
 Badge 的内容子件由工厂在 Badge 内部建出、**不进主注册表**，但**只要写了 `id:`，就能被**
 `global_api::with_widget_by_id` / `with_widget_by_id_in_view` / `peek_widget_by_id` 命中
-（M65·H25，advice §32）—— Badge 在构建时把模板的 `id:` 记进 `Widget::inner_dsl_entries` 明细交出
+Badge 在构建时把模板的 `id:` 记进 `Widget::inner_dsl_entries` 明细交出
 （不要求子件覆写 `Widget::dsl_id`，`Label` / `Image` 这类 tag 同样适用），内容里再嵌
 Tab 页 / ScrollView / Splitter 等容器时逐层递归覆盖。内容子件不在脏区体系内（由 Badge
 连着内容一起画），命中后走整帧重绘。
@@ -250,7 +250,7 @@ Badge {
 ```
 
 ```rust
-// 登录后把占位文案换成当前登录人（M65·H25 之前这条恒不命中，顶栏只能显示静态文案）
+// 登录后把占位文案换成当前登录人（此前这条恒不命中，顶栏只能显示静态文案）
 global_api::with_widget_by_id::<Label, _>("user_label", |l| l.set_text("系统管理员 ▾"));
 ```
 

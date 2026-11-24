@@ -16,7 +16,7 @@ Window {
         height: match_parent
         space: 0
         background-color: #12141a
-        # M20·T1/T2 画布键盘（应用内全局快捷键，与焦点无关；声明在本视图根容器故只命中设计器视图）：
+        # 画布键盘（应用内全局快捷键，与焦点无关；声明在本视图根容器故只命中设计器视图）：
         # Ctrl+Z/Ctrl+Y 撤销重做、Delete 删选中、Escape 取消选中、Tab/Shift+Tab 沿对象树循环选中。
         # 编码为框架 combo_key_label 口径（前缀 Ctrl+Shift+Alt+、字母小写、功能键固定名）。
         @globalkeydown: "on_designer_key"
@@ -68,7 +68,7 @@ Window {
                 MenuItem { label: "清空画布" @click: "clear_canvas" }
             }
             Menu { label: "对齐"
-                # M20·S3：多选对齐/分布的菜单同等入口（与工具条那一排走同一批 do_* 动作体，不分叉语义）。
+                # 多选对齐/分布的菜单同等入口（与工具条那一排走同一批 do_* 动作体，不分叉语义）。
                 # 菜单项无禁用态（不能置灰），不够两件时由 `apply_geometry` 如实回报、不碰文档；
                 # 工具条横向空间不够放十二个按钮，垂直向四个动作只在本菜单里给入口。
                 MenuItem { label: "左对齐" @click: "align_left" }
@@ -206,7 +206,7 @@ Window {
         }
     }
 
-    # ===== M20·T3 画布右键菜单（Window 根部常驻浮层，脱离内容流）=====
+    # ===== 画布右键菜单（Window 根部常驻浮层，脱离内容流）=====
     # canvas_pick 的 `@contextmenu` 携窗口坐标弹本菜单（MouseArea 的 `accepted-buttons: "left"` 只管
     # 按下/点击信号，右键恒经 @contextmenu 派发，故不需放开左键通道也不影响 B1 取点）。
     # `@select` 命中的是叶子项，回调按 label 分发；弹出前已把被右击组件设为当前选中，

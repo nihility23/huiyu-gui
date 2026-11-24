@@ -107,14 +107,14 @@ impl OffscreenTargets {
     }
 }
 
-/// 池化的「均匀缓冲 + 绑定组」对（M8·G1）：同 key 帧间复用同一 buffer/bind group，
+/// 池化的「均匀缓冲 + 绑定组」对：同 key 帧间复用同一 buffer/bind group，
 /// 每帧仅 `queue.write_buffer` 更新数据，消除逐帧 create_buffer_init/create_bind_group。
 struct PooledBind {
     buf: wgpu::Buffer,
     bg: wgpu::BindGroup,
 }
 
-/// M8·C3：为方向光构建光空间正交投影矩阵（View*Proj）：沿光线反方向距离原点 30
+/// 为方向光构建光空间正交投影矩阵（View*Proj）：沿光线反方向距离原点 30
 /// 单位处看向原点，覆盖 ±8 正交视锥（near 0.1 / far 60，场景惯例实体居中 ±4）。
 /// 光向接近竖直时 up 切换到 Z 防 look_at 退化。纯函数供单测钉住。
 pub fn shadow_light_matrix(direction: glam::Vec3) -> glam::Mat4 {
@@ -126,7 +126,7 @@ pub fn shadow_light_matrix(direction: glam::Vec3) -> glam::Mat4 {
     proj * view
 }
 
-/// M8·G4：视口逻辑尺寸 → 物理像素尺寸（截断取整、至少 1 像素，与既有行为一致）。
+/// 视口逻辑尺寸 → 物理像素尺寸（截断取整、至少 1 像素，与既有行为一致）。
 /// 离屏分配与合成 scissor 共用同一入口，保证 DPI 分数缩放（1.25/1.5）下尺寸一致。
 pub fn physical_size(rect: [f32; 4], scale: f32) -> (u32, u32) {
     (
@@ -135,7 +135,7 @@ pub fn physical_size(rect: [f32; 4], scale: f32) -> (u32, u32) {
     )
 }
 
-/// M8·G4：可见窗 = rect ∩ clip ∩ 物理目标边界的 scissor（物理像素）。
+/// 可见窗 = rect ∩ clip ∩ 物理目标边界的 scissor（物理像素）。
 /// 返回 `(x, y, w, h)`；交集为空返回 None（整块被遮挡，不合成）。
 ///
 /// 屏幕边界先折回逻辑坐标再与 rect/clip 求交（scale=1 时与原公式逐位一致），
@@ -175,18 +175,18 @@ pub struct GpuContext {
     pub queue: wgpu::Queue,
     /// PBR 渲染管线
     pub pipeline: wgpu::RenderPipeline,
-    /// M8·G2：MSAA 4x PBR 管线（与主管线共用同一份 scene/model BGL 实例）。
+    /// MSAA 4x PBR 管线（与主管线共用同一份 scene/model BGL 实例）。
     /// `None` = 设备/格式不支持 4x 或 `HYGUI_DISABLE_MSAA` 置位；此时视口
     /// `msaa: 4` 自动降级为 1x（见 [`GpuContext::effective_samples`]）。
     pub pipeline_msaa4: Option<wgpu::RenderPipeline>,
-    /// M8·C3：阴影深度管线（复用同一份 scene/model layout，无片元阶段）
+    /// 阴影深度管线（复用同一份 scene/model layout，无片元阶段）
     pub shadow_pipeline: wgpu::RenderPipeline,
-    /// M8·C3：shadow map 采样器（Nearest + ClampToEdge，shader 手动 3×3 PCF）
+    /// shadow map 采样器（Nearest + ClampToEdge，shader 手动 3×3 PCF）
     pub shadow_sampler: wgpu::Sampler,
-    /// M8·C3：1×1 默认深度图（恒为 1.0=无遮挡）；阴影关闭时占坑绑定，
+    /// 1×1 默认深度图（恒为 1.0=无遮挡）；阴影关闭时占坑绑定，
     /// 保证 scene bind group 在任意开关态都满足 layout（GL 后端零风险）
     pub default_shadow_view: wgpu::TextureView,
-    /// M8·C3：shadow map 缓存（视口序号 → (纹理, 视图)），固定分辨率不随视口尺寸
+    /// shadow map 缓存（视口序号 → (纹理, 视图)），固定分辨率不随视口尺寸
     pub shadow_cache: Mutex<HashMap<u32, (wgpu::Texture, wgpu::TextureView)>>,
     /// 视口 quad 合成管线（把 3D 离屏贴到 swapchain）
     pub quad_pipeline: wgpu::RenderPipeline,
@@ -198,10 +198,10 @@ pub struct GpuContext {
     pub sampler: wgpu::Sampler,
     /// 默认 1x1 白色纹理（无贴图时绑定；Arc 便于写入实体绑定池）
     pub default_texture: Arc<TextureHandle>,
-    /// M8·B3：默认 1×1 中性法线纹理 (128,128,255,255 ≈ (0.5,0.5,1))——
+    /// 默认 1×1 中性法线纹理 (128,128,255,255 ≈ (0.5,0.5,1))——
     /// 无法线贴图时绑定，TBN 扰动后回退几何法线（零回归）。
     pub default_normal_texture: Arc<TextureHandle>,
-    /// M8·B3：默认 1×1 metallic-roughness 占位纹理（mr_enabled=0 时不采样，仅保证绑定完整性）。
+    /// 默认 1×1 metallic-roughness 占位纹理（mr_enabled=0 时不采样，仅保证绑定完整性）。
     pub default_mr_texture: Arc<TextureHandle>,
     /// 场景级 bind group layout
     pub scene_bgl: wgpu::BindGroupLayout,
@@ -232,7 +232,7 @@ pub struct GpuContext {
     quad_pool: Mutex<HashMap<(u32, u32, u32, u32), PooledBind>>,
 }
 
-/// M8·G2：可选 MSAA 的采样数上限（DSL `msaa: 4`）。默认 1（关闭）保持既有页面
+/// 可选 MSAA 的采样数上限（DSL `msaa: 4`）。默认 1（关闭）保持既有页面
 /// 逐位零回归；显式开启后还需设备/格式支持 4x，否则渲染层自动降级。
 /// 后端矩阵（真机取证，`WGPU_BACKEND=<vk|dx12|gl>` 逐后端跑本测试模块）：
 /// Vulkan / DX12 下 4x 管线建成、resolve 回读与 1x 一致；GL 下根本走不到 MSAA——
@@ -275,7 +275,7 @@ impl GpuContext {
             label: Some("3d-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            // Repeat 寻址：配合材质 uv_tiling/uv_offset，tiling>1 即平铺（M8·B2）。
+            // Repeat 寻址：配合材质 uv_tiling/uv_offset，tiling>1 即平铺。
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
             ..Default::default()
@@ -286,7 +286,7 @@ impl GpuContext {
         let scene_bgl = bundle.scene_bgl;
         let model_bgl = bundle.model_bgl;
 
-        // M8·G2：4x 管线与主管线共享同一份 BGL 实例（绑定组可跨管线复用）；
+        // 4x 管线与主管线共享同一份 BGL 实例（绑定组可跨管线复用）；
         // 设备/格式不支持或显式禁用时保持 None，视口 msaa=4 自动降级。
         let pipeline_msaa4 = if msaa4_supported(color_format, depth_format) {
             Some(pipeline::create_pbr_pipeline_with_layout(
@@ -301,7 +301,7 @@ impl GpuContext {
             None
         };
 
-        // M8·C3：阴影管线复用主管线同一份 layout 实例（绑定组共用，不变量 3）
+        // 阴影管线复用主管线同一份 layout 实例（绑定组共用，不变量 3）
         let shadow_pipeline =
             pipeline::create_shadow_pipeline(&device, depth_format, &scene_bgl, &model_bgl);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -349,9 +349,9 @@ impl GpuContext {
         let quad_bgl = quad_bundle.bgl;
 
         let default_texture = Arc::new(TextureHandle::solid_color(&device, &queue, 255, 255, 255, 255));
-        // M8·B3：中性法线 1×1（切空间 +Z），无 normal-texture 时绑定→零回归
+        // 中性法线 1×1（切空间 +Z），无 normal-texture 时绑定→零回归
         let default_normal_texture = Arc::new(TextureHandle::solid_color(&device, &queue, 128, 128, 255, 255));
-        // M8·B3：MR 占位 1×1（mr_enabled=0 不采样，值无关）
+        // MR 占位 1×1（mr_enabled=0 不采样，值无关）
         let default_mr_texture = Arc::new(TextureHandle::solid_color(&device, &queue, 0, 0, 0, 255));
 
         Self {
@@ -383,7 +383,7 @@ impl GpuContext {
         }
     }
 
-    /// 惰性注册程序化网格（按 mesh_type 去重，M8·A1 图元扩充）。
+    /// 惰性注册程序化网格（按 mesh_type 去重， 图元扩充）。
     fn ensure_mesh(&self, mesh_type: &str) {
         if mesh_type == "gltf" {
             return; // glTF 走 ensure_custom_mesh
@@ -410,7 +410,7 @@ impl GpuContext {
     }
 
     /// 确保贴图已上传并返回其 GPU 纹理句柄（Arc 复用）；路径无效/解码失败返回 None
-    /// （调用回退绑定白色 1×1，M8·B1）。
+    /// （调用回退绑定白色 1×1）。
     fn ensure_texture(&self, path: &str) -> Option<Arc<TextureHandle>> {
         if let Some(hit) = self.texture_cache.lock().ok()?.get(path) {
             return Some(Arc::clone(hit));
@@ -450,7 +450,7 @@ impl GpuContext {
             layout: &self.scene_bgl,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                // M8·C3：shadow map（或 1×1 默认全亮图）+ 非过滤 sampler
+                // shadow map（或 1×1 默认全亮图）+ 非过滤 sampler
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(shadow_view),
@@ -489,13 +489,13 @@ impl GpuContext {
         } else {
             self.ensure_texture(&tex_key).unwrap_or_else(|| Arc::clone(&self.default_texture))
         };
-        // M8·B3：法线贴图——有路径绑真实切空间图，否则中性 1×1（TBN 回退几何法线）。
+        // 法线贴图——有路径绑真实切空间图，否则中性 1×1（TBN 回退几何法线）。
         let normal_texture = if normal_key.is_empty() {
             Arc::clone(&self.default_normal_texture)
         } else {
             self.ensure_texture(&normal_key).unwrap_or_else(|| Arc::clone(&self.default_normal_texture))
         };
-        // M8·B3：metallic-roughness 贴图——有路径绑真实图（mr_enabled 由着色器据此开启），
+        // metallic-roughness 贴图——有路径绑真实图（mr_enabled 由着色器据此开启），
         // 否则默认占位图（不采样）。
         let mr_texture = if mr_key.is_empty() {
             Arc::clone(&self.default_mr_texture)
@@ -529,7 +529,7 @@ impl GpuContext {
         bg
     }
 
-    /// M8·G2：把视口请求的采样数按能力降为实际可用档（仅 1 / 4 两档）。
+    /// 把视口请求的采样数按能力降为实际可用档（仅 1 / 4 两档）。
     fn effective_samples(&self, requested: u32) -> u32 {
         if requested >= MSAA_MAX_SAMPLE_COUNT && self.pipeline_msaa4.is_some() {
             MSAA_MAX_SAMPLE_COUNT
@@ -538,7 +538,7 @@ impl GpuContext {
         }
     }
 
-    /// M8·G2：按实际采样数取 PBR 管线（降级时回落主管线）。
+    /// 按实际采样数取 PBR 管线（降级时回落主管线）。
     fn pipeline_for(&self, samples: u32) -> &wgpu::RenderPipeline {
         if samples > 1 {
             self.pipeline_msaa4.as_ref().unwrap_or(&self.pipeline)
@@ -564,7 +564,7 @@ impl GpuContext {
         self.offscreen_cache.lock().unwrap().insert(key, targets);
     }
 
-    /// M8·C3：确保视口序号对应的 shadow map 存在（固定 1024² Depth32Float，
+    /// 确保视口序号对应的 shadow map 存在（固定 1024² Depth32Float，
     /// RENDER_ATTACHMENT 供 shadow pass 写、TEXTURE_BINDING 供 PBR 采样）。
     /// 按视口槽位而非尺寸缓存：阴影分辨率与视口大小解耦。
     fn ensure_shadow(&self, idx: u32) {
@@ -612,7 +612,7 @@ impl GpuContext {
             if rw == 0 || rh == 0 {
                 continue;
             }
-            // M8·G2：按视口请求的采样数选管线/离屏目标；能力不足时降级 1x。
+            // 按视口请求的采样数选管线/离屏目标；能力不足时降级 1x。
             let samples = self.effective_samples(vp.msaa);
             // 惰性注册本视口用到的网格（程序化图元 / glTF 自定义）
             for e in &vp.entities {
@@ -626,7 +626,7 @@ impl GpuContext {
             }
             self.ensure_offscreen(idx, rw, rh, samples);
 
-            // M8·C3：shadow pass 规划——仅第一盏方向光（lights[0] 且 Directional）投影，
+            // shadow pass 规划——仅第一盏方向光（lights[0] 且 Directional）投影，
             // 与着色器 i==0u 受遮蔽语义严格一致；关闭/无方向光时绑 1×1 默认深度图占坑
             // （shadow_params.x=0 → 着色器完全跳过采样，与无阴影行为逐位一致）。
             let first_dir = vp
@@ -661,7 +661,7 @@ impl GpuContext {
                 shadow_on,
             );
 
-            // M8·C3：shadow map 先写入（depth-only pass），结束后再进原 PBR pass——
+            // shadow map 先写入（depth-only pass），结束后再进原 PBR pass——
             // 同一 encoder 内顺序提交。注意：shadow pass 内不能复用 scene_bg——它把
             // 本帧要写深度的同一张纹理绑为采样源，触发 wgpu usage-scope 独占冲突
             // （DEPTH_STENCIL_WRITE 与 RESOURCE 不可共存于单 pass）；改用键 (idx,false)
@@ -754,7 +754,7 @@ impl GpuContext {
                     let model_data = ModelUniform::from_entity(e.model_matrix, &e.material, mr_enabled);
                     let model_bg = self.model_bind(idx, ei as u32, e, &model_data);
                     pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
-                    // M8·B3：第二顶点缓冲（逐顶点切线）供 TBN 法线采样
+                    // 第二顶点缓冲（逐顶点切线）供 TBN 法线采样
                     pass.set_vertex_buffer(1, mesh.tangent_buffer.slice(..));
                     pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                     pass.set_bind_group(1, &model_bg, &[]);
@@ -833,7 +833,7 @@ impl GpuContext {
             else {
                 continue;
             };
-            // M8·G4：实机 DPI 折算可观测点。分数缩放下的错位/越界裁剪只能从「逻辑 rect →
+            // 实机 DPI 折算可观测点。分数缩放下的错位/越界裁剪只能从「逻辑 rect →
             // 物理尺寸/scissor」这一跳看出，而 GPU 直出画面在远程/无桌面会话里抓不到
             // （PrintWindow 只拿到空白客户区），故把四个量一起记进 DEBUG 日志。
             tracing::debug!(
@@ -1199,7 +1199,7 @@ mod readback_tests {
         assert!(rb > rr + 12.0, "右半球面应偏蓝（R={rr:.1} B={rb:.1}）");
     }
 
-    /// M8·C4 验收：metallic=1 纯金属立方体在无直射光、零环境光场景下，
+    ///  验收：metallic=1 纯金属立方体在无直射光、零环境光场景下，
     /// env_intensity=0 时视口近黑（旧行为零回归复现）；开启渐变天空 IBL 后
     /// 镜面环境项点亮金属面，立方体区域亮度显著抬升。
     #[test]
@@ -1262,7 +1262,7 @@ mod readback_tests {
         assert!(mean_on > 60.0, "渐变天空 IBL 应显著点亮纯金属面（mean={mean_on:.1}）");
     }
 
-    /// M8·C3：光空间矩阵纯函数单测——原点应落在光空间 NDC 有效区（±8 正交视锥、
+    /// 光空间矩阵纯函数单测——原点应落在光空间 NDC 有效区（±8 正交视锥、
     /// eye 距 30 在 [0.1,60] 内）；光向近竖直时 up 切 Z 防 look_at 退化，矩阵元素有限。
     #[test]
     fn shadow_light_matrix_maps_origin_into_ndc_range() {
@@ -1285,7 +1285,7 @@ mod readback_tests {
         }
     }
 
-    /// M8·C3 验收：方向光阴影映射。灰球悬浮于平面上方，斜向方向光把球影投到平面：
+    ///  验收：方向光阴影映射。灰球悬浮于平面上方，斜向方向光把球影投到平面：
     /// 开启后与关闭态回读对比——阴影区域像素显著变暗（差异像素达量级）且整体均亮
     /// 下降；关闭态不分配 shadow map、行为逐位不变（开关打包另有 uniforms 单测钉住）。
     #[test]
@@ -1370,7 +1370,7 @@ mod readback_tests {
         );
     }
 
-    /// M8·B3 验收辅助：编码 1×1 RGBA PNG 字节（经 `image` PNG 编码器），
+    ///  验收辅助：编码 1×1 RGBA PNG 字节（经 `image` PNG 编码器），
     /// 注册为动态资产供 `ensure_texture` → `asset_image::load_rgba` 解码取回。
     fn register_solid_tex(path: &str, rgba: [u8; 4]) -> String {
         use image::{codecs::png::PngEncoder, ExtendedColorType, ImageEncoder};
@@ -1401,7 +1401,7 @@ mod readback_tests {
         (90, 110)
     }
 
-    /// M8·B3 验收：反转发线贴图（切空间 (0,0,-1)）把正面世界法线翻到背面 →
+    ///  验收：反转发线贴图（切空间 (0,0,-1)）把正面世界法线翻到背面 →
     /// n·l 钉 0 → 正面漫反射塔灭。取同于 tangent 符号，仅验证 TBN 采样链路生效。
     #[test]
     fn normal_map_inverted_darkens_front_face() {
@@ -1445,7 +1445,7 @@ mod readback_tests {
         );
     }
 
-    /// M8·B3 验收：metallic-roughness 贴图——glTF 打包 g=粗糙度、b=金属度。
+    ///  验收：metallic-roughness 贴图——glTF 打包 g=粗糙度、b=金属度。
     /// 注入 (0,255,255)→metallic=1、roughness=1 → 漫反射项归零、高粗糙镜面极暗 →
     /// 正面显著压暗（与标量 metallic=0 亮基线对比），证明 b/g 双通道路由生效。
     #[test]
@@ -1488,7 +1488,7 @@ mod readback_tests {
         );
     }
 
-    /// M8·G4：逻辑→物理尺寸的分数缩放折算（截断取整 + 至少 1px）。
+    /// 逻辑→物理尺寸的分数缩放折算（截断取整 + 至少 1px）。
     #[test]
     fn physical_size_scales_fractionally() {
         assert_eq!(physical_size([0.0, 0.0, 320.0, 240.0], 1.0), (320, 240));
@@ -1501,7 +1501,7 @@ mod readback_tests {
         assert_eq!(physical_size([0.0, 0.0, 0.0, -5.0], 1.0), (1, 1));
     }
 
-    /// M8·G4：scissor 交集与物理目标边界截断——分数缩放下不得越界（wgpu 校验
+    /// scissor 交集与物理目标边界截断——分数缩放下不得越界（wgpu 校验
     /// 要求 scissor 完全落在 attachment 内），越界部分被裁到屏幕边界。
     #[test]
     fn visible_scissor_clamps_at_fractional_scale() {
@@ -1537,7 +1537,7 @@ mod readback_tests {
         );
     }
 
-    /// M8·G2：`msaa: 4` 时离屏 4x color 经 resolve 可回读出完整几何（证明
+    /// `msaa: 4` 时离屏 4x color 经 resolve 可回读出完整几何（证明
     /// 4x 管线与离屏目标采样数匹配、resolve 链路生效）；设备不支持时
     /// `pipeline_msaa4` 为 None，自动降级 1x 同样回读成功。
     #[test]
@@ -1567,7 +1567,7 @@ mod readback_tests {
         assert!(diff > 2000, "MSAA 回读未得到几何（samples={samples} diff={diff}）");
     }
 
-    /// M8·G2：4x resolve 结果与 1x 的几何覆盖应基本一致（仅边缘抗锯齿差异），
+    /// 4x resolve 结果与 1x 的几何覆盖应基本一致（仅边缘抗锯齿差异），
     /// 排除「resolve 未生效、合成只读到 clear 色」的 GL 后端回归。
     #[test]
     fn msaa4_resolve_matches_single_sample_coverage() {
@@ -1602,7 +1602,7 @@ mod readback_tests {
         );
     }
 
-    /// M8·G4：scale=1.25 下离屏按物理尺寸分配、quad 插到物理位置——
+    /// scale=1.25 下离屏按物理尺寸分配、quad 插到物理位置——
     /// 视口内应有内容，视口外与屏幕外保持 target 黑底。
     #[test]
     fn fractional_scale_composites_at_physical_position() {
@@ -1625,7 +1625,7 @@ mod readback_tests {
         assert!(!nonblack(px(290, 290)), "视口下边界之外应保持黑底（{:?}）", px(290, 290));
     }
 
-    /// M8·G2：同一视口动态切换 msaa（1x→4x）时，合成绑定组必须按采样数重建——
+    /// 同一视口动态切换 msaa（1x→4x）时，合成绑定组必须按采样数重建——
     /// 否则会复用绑定到旧 color_view 的组，合成出上一帧的旧内容（采样视图错位）。
     /// 用「首帧红色 → 切 4x 改绿色」对比中心像素验证；4x 不可用时走降级路径，
     /// 同一 1x 离屏目标被覆写，断言同样成立。

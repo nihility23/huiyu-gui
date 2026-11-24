@@ -149,10 +149,10 @@ ScrollView {
 - 正因浮层锚在屏幕坐标上，**内容一滚动（偏移变化 ≥1px）就会收起已展开的浮层**并注销其 Overlay：`Select` / `DatePicker` /
   `ColorPicker` / `Cascader` / `TreeSelect` / `Pagination` 的每页条数下拉 / `Dropdown` 一律如此。这类宿主侧收起**不派发**
   `@change` / `@visible-change`（不是用户主动选择，业务不该收到事件）。早期这份清单漏了 `Dropdown`，菜单面板会悬在原处不动、
-  点早已滚出视口的行照常派发 `@command`（M43·X11，已修）。
+ 点早已滚出视口的行照常派发 `@command`（已修）。
 :::
 
-::: tip 内部文本控件的文字选区拖拽（M15·B4）
+::: tip 内部文本控件的文字选区拖拽
 `TextArea` / `Input` / `RichEditor` 子件声明 `draggable: true` + `drop-target: true` 后，在本容器内的按下同样支持
 「落在既有非空选区 → 交给拖拽总线搬运，不启动原生扩展选区」的让位判定（`handle_content_click` 经注册表拿到
 `draggable_ids` 集合后逐项判定），与写在顶层的行为完全一致。详见 [拖拽与放置 dragDrop](drag_drop.md)。

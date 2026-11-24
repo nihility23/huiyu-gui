@@ -6,7 +6,7 @@
 # 内容视图 → active-value 的映射由 main.rs configure 经 global_api::register_rail_active_key 登记）。
 # 高亮优先级 active 压过 hover（见 Button::render），悬停非当前/当前项均不破坏当前项高亮。
 # 配色对齐原型：rail bg #0d0f14 / border #2e3340 / active bg #2a2f3a / base bg #1b1e26 / active bar #4a94ff。
-# M15·C3 可停靠面板把手（纯 DSL 声明，框架消化，本视图无需任何回调）：
+# 可停靠面板把手（纯 DSL 声明，框架消化，本视图无需任何回调）：
 #   · 顶部把手 = layer-dock：拖它越过窗口另一侧松手 → 该层换边停靠（Qt Creator 拖标题风格）；
 #   · 底部把手 = layer-strip：拖它沿停靠轴移动 → 改条带厚度，内容区随之内缩；
 #   · 把手自带可拖位，不必再写 draggable；未越拖拽阈值的按下仍是普通点击（不影响导航按钮）。
