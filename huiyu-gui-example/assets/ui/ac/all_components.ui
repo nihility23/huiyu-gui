@@ -313,8 +313,6 @@ VLayout {
 
     # ===== 专用对话框（Overlay 层渲染，供「专用对话框」页按钮触发，点击任意处关闭）=====
     FileDialog {
-        x: 0
-        y: 0
         width: 480
         height: 360
         title: "选择文件"
@@ -324,8 +322,6 @@ VLayout {
         @close: "on_file_dialog_close"
     }
     MessageBox {
-        x: 0
-        y: 0
         width: 400
         height: 200
         title: "提示"
@@ -334,8 +330,6 @@ VLayout {
         @confirm: "on_message_box_confirm"
     }
     ProgressDialog {
-        x: 0
-        y: 0
         width: 420
         height: 180
         title: "处理中"
@@ -346,8 +340,6 @@ VLayout {
         @cancel: "on_progress_dialog_cancel"
     }
     AnimalDialog {
-        x: 0
-        y: 0
         width: 420
         height: 360
         title: "选择动物"

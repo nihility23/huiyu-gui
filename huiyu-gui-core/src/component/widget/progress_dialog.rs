@@ -239,7 +239,8 @@ impl ProgressDialog {
     pub fn create_overlay_entry(&self, source_id: u64, window_width: f32, window_height: f32) -> OverlayEntry {
         let bounds = (0.0, 0.0, window_width, window_height);
         let width = self.width; let height = self.height;
-        let x = (window_width - width) / 2.0; let y = (window_height - height) / 2.0;
+        // 面板坐标取布局层算定的自有位：缺省由 locate 居中，显式 x/y 或 position 可覆盖。
+        let x = self.x; let y = self.y;
         let title = self.title.clone();
         let message = self.message.clone();
         let percentage = self.get_percentage();

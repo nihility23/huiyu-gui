@@ -70,7 +70,7 @@ const fn pair(tag: &'static str, attrs: &'static [&'static str]) -> (&'static st
 
 /// 全量组件-属性登记表（权威：由工厂臂抽取）。
 pub const ATTRS: &[(&str, &[&str])] = &[
-    pair("AnimalDialog", &["title"]),
+    pair("AnimalDialog", &["offset-x", "offset-y", "position", "title"]),
     pair("Audio", &["autoplay", "loop", "src", "volume"]),
     pair("Badge", &["background-color", "border-color", "border-width", "color", "corner", "font-size", "hidden", "is-dot", "max", "offset-x", "offset-y", "prefix", "show-zero", "suffix", "text-color", "type", "value"]),
     pair("Barcode", &["background-color", "color", "data", "font-size", "show-text", "text", "value"]),
@@ -100,8 +100,8 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Drawer", &["background-color", "border-color", "border-width", "closable", "close-on-click-modal", "content", "placement", "title", "visible"]),
     // Dropdown 下拉菜单——属性按字母序登记，与工厂臂字面量一一对应（门禁②③）。
     pair("Dropdown", &["disabled", "hide-on-click", "icon", "label", "name", "placement", "size", "split", "trigger"]),
-    pair("FileDialog", &["filters", "mode", "title"]),
-    pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "id", "min-height", "min-width", "name", "visible"]),
+    pair("FileDialog", &["filters", "mode", "offset-x", "offset-y", "position", "title"]),
+    pair("FloatLayout", &["background-color", "border-color", "border-radius", "border-width", "collapsible", "id", "min-height", "min-width", "name", "offset-x", "offset-y", "position", "visible"]),
     pair("FormItem", &["font-size", "hide-required-asterisk", "label", "label-position", "label-width", "max", "maxlength", "max-length", "message", "min", "minlength", "min-length", "pattern", "prop", "required", "show-message", "type"]),
     pair("FrameAnimation", &["running"]),
     pair("FrameLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
@@ -122,14 +122,14 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Loading", &["background-color", "color", "show-text", "size", "text"]),
     pair("Mask", &["background-color", "close-on-click", "color", "id", "radius", "visible"]),
     pair("MenuBar", &["checked", "disabled", "enabled", "font-size", "id", "item-padding", "theme"]),
-    pair("MessageBox", &["message", "title", "type"]),
+    pair("MessageBox", &["message", "offset-x", "offset-y", "position", "title", "type"]),
     pair("MouseArea", &["accepted-buttons", "background-color", "border-color", "border-radius", "border-width", "enabled", "event-throttle", "hover-enabled", "id"]),
     pair("Notification", &["duration", "message", "position", "show-close", "title", "type", "visible"]),
     pair("PathAnimation", &["auto-start", "duration", "easing", "path", "path-preset", "repeat", "rotate-along", "target"]),
     pair("PathLayout", &["distribute", "offset", "path", "path-preset", "rotate-along", "spacing"]),
     pair("Popup", &["background-color", "border-color", "border-width", "close-on-click-outside", "content", "name", "offset-x", "offset-y", "padding", "position", "shadow", "visible"]),
     pair("Progress", &["bar-thickness", "border-radius", "fill-color", "indeterminate", "max", "min", "orientation", "show-percentage", "status", "text-position", "track-color", "value"]),
-    pair("ProgressDialog", &["max", "message", "min", "progress", "title"]),
+    pair("ProgressDialog", &["max", "message", "min", "offset-x", "offset-y", "position", "progress", "title"]),
     pair("PropertyAnimation", &["auto-start", "duration", "easing", "entity", "from", "loop", "property", "reverse", "target", "to"]),
     pair("QrCode", &["background-color", "color", "data", "level", "quiet-zone", "text", "value"]),
     pair("Radio", &["border-color", "direction", "font-size", "item-height", "radio-size", "spacing"]),

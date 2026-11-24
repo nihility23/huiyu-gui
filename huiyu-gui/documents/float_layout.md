@@ -62,9 +62,9 @@ async fn on_float_submit(&mut self) {
 | name | 组件名，供按名 show / hide / toggle | string | — | 空 |
 | id | DSL 字符串标识 | string | — | 空 |
 | visible | 是否显示（兼容 `true` / `"true"` 两种写法），支持 `{{字段}}` 绑定驱动显隐 | boolean | true / false | false |
-| x / y | 面板初始坐标（浮层不参与父容器排布） | number (px) | — | — |
+| x / y | 面板初始坐标（浮层不参与父容器排布；未写则走默认居中） | number (px) | — | — |
 | width / height | 面板尺寸 | number (px) | — | — |
-| position | 九宫格定位，覆盖 x / y 自动计算（浮层通用，见 ReadMe §4.1） | string | center / top-left / … / bottom-right | — |
+| position | 九宫格定位，覆盖 x / y 自动计算（浮层通用，见 ReadMe §4.1） | string | center / top-left / … / bottom-right | center（未写 x/y 时） |
 | min-width / min-height | 缩放手柄拖拽的下限尺寸 | number (px) | — | 160 / 120 |
 | background-color | 面板背景色（支持渐变） | color | — | 主题弹层底色 |
 | border-color / border-width | 面板边框色 / 宽 | string / number | — | 主题边框 |

@@ -1047,6 +1047,8 @@ Dialog {
 }
 ```
 
+**默认落位**：除 `Drawer` 外，所有独立对话框 / 弹出框（`Dialog` / `Popup` / `FileDialog` / `MessageBox` / `ProgressDialog` / `AnimalDialog` / `FloatLayout`）在**未写 `position` 且未写 `x`/`y`** 时统一居中；显式 `x`/`y`（隐式 custom）、`position`、`offset-x`/`offset-y` 均可覆盖。`ContextMenu` 贴光标、`SpeedDial` 缺省右下角、`Notification` 贴边角，属锚定位不参与居中。
+
 | `position` 取值 | 说明 |
 |-----------------|------|
 | `center` | 水平垂直居中（默认，未识别值亦退化为居中） |

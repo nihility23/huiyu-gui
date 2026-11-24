@@ -71,10 +71,11 @@ huiyu_gui_core::common::global_api::toggle_dialog_by_name("user_editor");
 浮层的落位由**布局引擎单一权威** `huiyu-gui-ui/src/tree/locate.rs` 的浮层分支计算（`compute_floating_pos`），
 `Dialog` / `Popup` / `SpeedDial` / `ContextMenu` / `FloatLayout` 等共用同一份词表与同一套算式，组件侧不再各写一份。
 
-### 默认值：不写 x/y 就是居中
+### 默认值：不写 x/y 就是居中（Drawer 除外）
 
-`Dialog` 与 `Popup` **未声明 `position` 且未声明 `x`/`y`** 时，默认按 `center` 在**本视图内容区**居中弹出。
-业务不必再手算 `x: (窗宽 - 弹窗宽) / 2`：
+除 `Drawer` 外的独立对话框 / 弹出框（`Dialog`、`Popup`、`FileDialog`、`MessageBox`、
+`ProgressDialog`、`AnimalDialog`、`FloatLayout`）**未声明 `position` 且未声明 `x`/`y`** 时，
+统一默认按 `center` 在**本视图内容区**居中弹出。业务不必再手算 `x: (窗宽 - 弹窗宽) / 2`：
 
 ```qml
 Dialog {
@@ -85,9 +86,14 @@ Dialog {
 }
 ```
 
-`SpeedDial` 的缺省档是 `bottom-right`（典型 FAB 锚定位）；`Drawer` 是特例，按 `placement`
-（left / right / top / bottom，缺省 right）贴边并占满该轴，**不读** `position` / `x` / `y`。
-其余浮层（如 `ContextMenu` 要在光标处弹出）缺省沿用 `x`/`y`。
+`SpeedDial` 的缺省档是 `bottom-right`（典型 FAB 锚定位）；`ContextMenu` 要贴光标，
+下拉 / 选择器 / `Tooltip` 要贴触发控件，均沿用各自的锚点坐标。`Drawer` 是唯一的居中例外：
+按 `placement`（left / right / top / bottom，缺省 right）贴边并占满该轴，
+**不读** `position` / `x` / `y`。
+
+四个专用对话框（`FileDialog` / `MessageBox` / `ProgressDialog` / `AnimalDialog`）与
+`FloatLayout` 的 Overlay 绘制统一读布局层算定的自有坐标，所以显式 `x`/`y`、`position`、
+`offset-x`/`offset-y` 对它们同样生效；不写坐标时由布局层给居中。
 
 ### 常驻导航条让出的空间由框架承担
 
@@ -106,7 +112,7 @@ Dialog {
 
 | 取值 | 含义 | 算式（pw/ph = 内容区宽高，w/h = 浮层宽高） |
 |------|------|------|
-| `center` | 双轴居中（Dialog / Popup 缺省） | x = 0.5·(pw−w)，y = 0.5·(ph−h) |
+| `center` | 双轴居中（除 Drawer 外所有独立浮层缺省） | x = 0.5·(pw−w)，y = 0.5·(ph−h) |
 | `top` / `top-center` | 贴顶 + 水平居中 | x = 0.5·(pw−w)，y = 0 |
 | `bottom` / `bottom-center` | 贴底 + 水平居中 | x = 0.5·(pw−w)，y = ph−h |
 | `left` / `center-left` | 贴左 + 垂直居中 | x = 0，y = 0.5·(ph−h) |

@@ -72,7 +72,7 @@ VLayout {
         padding: 24px
         background-color: #f0f2f5
         Label { text: {{rects_text}} font-size: 12px color: #1f2329 width: match_parent height: wrap_content multiline: true }
-        Label { text: "说明：Dialog / Popup 未写 position 时缺省居中、SpeedDial 缺省右下角，这两条是框架既有行为；常驻导航条让出的 50px 由 build_view_content_with_persistent_inset 统一内缩，DSL 里显式写的 x/y 是内缩前坐标。本页无 rail（未被 retain_persistent_on 门控），故内容区即整窗。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+        Label { text: "说明：除 Drawer 外的独立对话框 / 弹出框未写 position/x/y 时统一缺省居中，SpeedDial 缺省右下角、ContextMenu 按光标锚点；常驻导航条让出的 50px 由 build_view_content_with_persistent_inset 统一内缩，DSL 里显式写的 x/y 是内缩前坐标。本页无 rail（未被 retain_persistent_on 门控），故内容区即整窗。" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
     }
 
     # ===== 浮层（Overlay 层：不占布局，声明在根部）=====

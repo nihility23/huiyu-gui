@@ -1445,14 +1445,19 @@ fn locate_component(component: &Component, context: &LayoutContext, _index: usiz
                 (x + ox, y + oy)
             }
             None => {
-                // Dialog / Popup 未显式设 position 时默认居中弹出（除非显式给了 x/y 绝对坐标）；
-                // 其余浮层（如 ContextMenu 于光标处弹出）沿用 x/y 属性
+                // 除 Drawer 外，独立对话框 / 弹出框未显式设 position/x/y 时统一默认居中。
+                // Drawer 已在上方特例返回贴边定位；ContextMenu 于光标处弹出、SpeedDial 是右下角
+                // 常驻 FAB，二者属锚定位不进居中名单；贴触发控件的下拉 / 选择器同理不在此列。
                 let has_xy = component.attributes.contains_key("x") || component.attributes.contains_key("y");
                 if !has_xy && component.tag.as_str() == "SpeedDial" {
                     // SpeedDial 悬浮按钮：未声明 position/x/y 时默认贴窗口右下角（典型 FAB 锚定位）
                     let (x, y) = compute_floating_pos("bottom-right", fw, fh, context);
                     (x + ox, y + oy)
-                } else if !has_xy && matches!(component.tag.as_str(), "Dialog" | "Popup") {
+                } else if !has_xy && matches!(
+                    component.tag.as_str(),
+                    "Dialog" | "Popup" | "FileDialog" | "MessageBox" | "ProgressDialog"
+                        | "AnimalDialog" | "FloatLayout"
+                ) {
                     // 居中基准是**本视图内容区**（ctx.parent_*）：常驻层内缩已在
                     // `build_view_content_with_persistent_inset` 里以 locate(aw,ah) + 整树平移
                     // (dx,dy) 的形式承担，故「导航条让出的 50px」由框架算、业务不必手加。
@@ -3751,6 +3756,43 @@ Window {
         assert_eq!(dlg("position: custom x: 100 y: 200 offset-x: 5"), (105.0, 200.0, 400.0, 300.0));
         // 未声明 offset ⇒ 与不带该属性时逐位相同。
         assert_eq!(dlg("position: right"), dlg("position: right offset-x: 0 offset-y: 0"));
+    }
+
+    /// 除 Drawer 外，独立对话框 / 弹出框未写 position/x/y 时统一默认居中；
+    /// 显式 x/y、position、offset 三条覆盖路径都不变。ContextMenu（光标锚点）与
+    /// SpeedDial（右下角常驻 FAB）属锚定位，仍走各自原有落点。
+    #[test]
+    fn all_standalone_overlays_default_to_center_except_drawer() {
+        let place = |tag: &str, attrs: &str| {
+            let dsl = format!(
+                "Window {{ width: 800 height: 600 {} {{ width: 400 height: 300 {} }} }}",
+                tag, attrs
+            );
+            let layouts = locate(&parse_layout(&dsl));
+            let d = &layouts[0].children[0];
+            assert_eq!(d.name, tag);
+            (d.x, d.y)
+        };
+
+        // 居中基准：(800-400)/2 = 200, (600-300)/2 = 150。
+        for tag in ["Dialog", "Popup", "FileDialog", "MessageBox",
+                    "ProgressDialog", "AnimalDialog", "FloatLayout"] {
+            assert_eq!(place(tag, ""), (200.0, 150.0), "{} 缺省应居中", tag);
+            // 显式 x/y 优先于默认居中（隐式 custom，逐位保留）。
+            assert_eq!(place(tag, "x: 60 y: 90"), (60.0, 90.0), "{} 显式坐标应生效", tag);
+            // position 压过 x/y，九宫格口径不变。
+            assert_eq!(place(tag, "position: top x: 60 y: 90"), (200.0, 0.0),
+                       "{} position 应覆盖 x/y", tag);
+            // offset 在算定落位之后再平移。
+            assert_eq!(place(tag, "offset-x: 10 offset-y: -20"), (210.0, 130.0),
+                       "{} offset 应生效", tag);
+        }
+
+        // Drawer 在浮层分支之前就走贴边特例，不受居中名单影响。
+        assert_ne!(place("Drawer", ""), (200.0, 150.0), "Drawer 应保持贴边");
+        // 锚定位两件：右键菜单沿用 x/y、悬浮按钮仍落右下角。
+        assert_eq!(place("ContextMenu", ""), (0.0, 0.0), "ContextMenu 仍按光标锚点");
+        assert_eq!(place("SpeedDial", ""), (400.0, 300.0), "SpeedDial 仍落右下角");
     }
 
     /// Drawer 贴边定位：右抽屉全高、宽按百分比；下抽屉全宽、高按百分比。
