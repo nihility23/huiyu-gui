@@ -487,7 +487,7 @@ Headless 回读端到端测试两个（`render3d::readback_tests::*`）通过
 
 ## 实体拾取与 `@click`（`orbit: false` 时生效）
 
- 提供 CPU 侧射线拾取（ray casting）：点击视口时从屏幕点生成世界空间射线
+提供 CPU 侧射线拾取（ray casting）：点击视口时从屏幕点生成世界空间射线
 （`view_proj` 逆矩阵 unproject），对每个实体的三角几何做 Möller–Trumbore 求交，取**最近命中**
 实体（双面均可命中、天然处理遮挡）。几何与 GPU 上传同一事实源（`primitives::primitive_cpu_mesh`
 程序化图元 / `gltf_loader::cpu_mesh` 模型），保证拾取面与光栅面逐三角一致。
@@ -535,10 +535,10 @@ Scene3D 放入 `ScrollView` 时，合成画面按「视口矩形 ∩ 容器可�
 1. 2D 树渲染阶段，每个 Scene3D 的 `render()` 画背景占位矩形（`z-order: "below"` 时改打透明洞）
    并把视口数据（相机 / 光源数组 / 实体数组 / 背景 / 屏幕矩形 / 宿主裁剪窗 `clip` /
    `z_below`）连同**所属窗口 id**（取自 `render.window_id()`）推入全局 `VIEWPORT_COLLECTOR`
- （条目键为 `(u64, Viewport3DEntry)`， 多窗口按窗口分桶）；
+   （条目键为 `(u64, Viewport3DEntry)`， 多窗口按窗口分桶）；
 2. `present()` 开头 `drain_3d_viewports_for(window_id)`（`window_id` 即本 surface 收到之
    `render.window_id()`，位于 damage 早返回**之前**）——**只摘除本窗口**的视口条目，其它窗口的
- 待合成视口原样留在收集器里，供各自的 `present()` 后续取用（多窗口隔离）；整树渲染标志
+   待合成视口原样留在收集器里，供各自的 `present()` 后续取用（多窗口隔离）；整树渲染标志
    同样按窗口维护（`mark_full_tree_render`/`take_full_tree_render` 携 `window_id`），一窗切页整体替换
    不影响另一窗的增量判定；视口缓存维护：
    整树帧用收集结果**整体替换**（顺带清理切页后已不在页的旧视口）；增量帧按视口 `id`

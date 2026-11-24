@@ -149,7 +149,7 @@ ScrollView {
 - 正因浮层锚在屏幕坐标上，**内容一滚动（偏移变化 ≥1px）就会收起已展开的浮层**并注销其 Overlay：`Select` / `DatePicker` /
   `ColorPicker` / `Cascader` / `TreeSelect` / `Pagination` 的每页条数下拉 / `Dropdown` 一律如此。这类宿主侧收起**不派发**
   `@change` / `@visible-change`（不是用户主动选择，业务不该收到事件）。早期这份清单漏了 `Dropdown`，菜单面板会悬在原处不动、
- 点早已滚出视口的行照常派发 `@command`（已修）。
+  点早已滚出视口的行照常派发 `@command`（已修）。
 :::
 
 ::: tip 内部文本控件的文字选区拖拽
