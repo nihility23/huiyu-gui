@@ -496,6 +496,15 @@ pub struct TabControl {
     pub border_color: Option<String>,
     /// 边框宽度
     pub border_width: Option<f32>,
+    /// 标签条背景色（DSL `tab-bg-color`）：Card=头部条带底色、Line=条带底色。
+    /// 未声明时 Card 用主题 background、Line 沿用旧档（background-color → surface），存量零回归。
+    pub tab_bg_color: Option<String>,
+    /// 标签常规文本色（DSL `tab-text-color`）：未选中且未禁用页签的文字色。
+    /// 未声明时沿用主题档（悬停实色 / 常规半透明 on_surface），存量零回归。
+    pub tab_text_color: Option<String>,
+    /// 选中标签文本色（DSL `tab-text-active-color`）：选中页签的文字色。
+    /// 未声明时用主题主色（与选中强调条/下划线同源），存量零回归。
+    pub tab_text_active_color: Option<String>,
     /// 边框圆角
     pub border_radius: f32,
     /// 内容区域滚动偏移
@@ -589,6 +598,9 @@ impl TabControl {
             background_color: None,
             border_color: None,
             border_width: None,
+            tab_bg_color: None,
+            tab_text_color: None,
+            tab_text_active_color: None,
             border_radius: 0.0,
             scroll_offset: 0.0,
             strip_scroll: 0.0,
@@ -3085,17 +3097,59 @@ impl TabControl {
     }
 
     ///  从指定栏位指定页的缓存/内容件集合中按 `template_id` 取指针。
+    ///
+    /// 扁平表不含宿主**自持**的内层件（TabPage 内联 `ScrollView` 的内容子件等由 SV 自己
+    /// 持有、不进 `cached_widget_map`），故扁平查失败后再沿 `child_widget_entries` 逐根件
+    /// 递归下钻（advice §66 建议 1）。判据：宿主链上任意层级写 `id:` 的子件都必须能按 id 命中。
     fn search_page_widget(&self, pane: TabPane, page_idx: usize, widget_id: u64) -> Option<WidgetPtr> {
-        let pages = self.pane_pages(pane).borrow();
-        let page = pages.get(page_idx)?;
-        if let Some(widget_ptr) = page.cached_widget_map.get(&widget_id) {
-            return Some(widget_ptr.clone());
-        }
-        for (i, id) in page.content_widget_ids.iter().enumerate() {
-            if *id == widget_id {
-                if let Some(widget_ptr) = page.content_widgets.get(i) {
-                    return Some(widget_ptr.clone());
+        let roots: Vec<WidgetPtr> = {
+            let pages = self.pane_pages(pane).borrow();
+            let page = pages.get(page_idx)?;
+            if let Some(widget_ptr) = page.cached_widget_map.get(&widget_id) {
+                return Some(widget_ptr.clone());
+            }
+            for (i, id) in page.content_widget_ids.iter().enumerate() {
+                if *id == widget_id {
+                    if let Some(widget_ptr) = page.content_widgets.get(i) {
+                        return Some(widget_ptr.clone());
+                    }
                 }
+            }
+            page.cached_widget_map
+                .values()
+                .cloned()
+                .chain(page.content_widgets.iter().cloned())
+                .collect()
+        };
+        // 释放 RefCell borrow 后再下钻（下钻会 lock 子件、可能重入其他容器的缓存）。
+        for root in roots {
+            if let Some(hit) = Self::search_host_inner_by_numeric_id(&root, widget_id, 0) {
+                return Some(hit);
+            }
+        }
+        None
+    }
+
+    /// 沿宿主自持子件递归按 `u64` id 命中（advice §66 建议 1）。
+    ///
+    /// 只走 `child_widget_entries`（宿主对子件集合的自述），不碰 `host_content_children`——
+    /// 后者的滚动门控是坐标正确性保护（见 [`Widget::host_content_children`] 处的注释），
+    /// 而这里只需要「有哪些件」，与滚动无关。
+    fn search_host_inner_by_numeric_id(host: &WidgetPtr, widget_id: u64, depth: usize) -> Option<WidgetPtr> {
+        // 深度上限防自引用环（正常宿主链远不到 8 层；不加会在他处误配父子时死循环）。
+        if depth > 8 {
+            return None;
+        }
+        let kids = match host.lock() {
+            Ok(w) => w.child_widget_entries(),
+            Err(_) => return None,
+        };
+        for (cid, child) in kids {
+            if cid == widget_id {
+                return Some(child);
+            }
+            if let Some(hit) = Self::search_host_inner_by_numeric_id(&child, widget_id, depth + 1) {
+                return Some(hit);
             }
         }
         None
@@ -3142,7 +3196,17 @@ impl TabControl {
     ///  某栏某页内按 DSL `id:` 取叶子子件（cached 与 content 两条持有路径都查）。
     /// 两条路径都比对**建件时旁挂的 id 明细**（[`CachedWidget::dsl_id`] / [`TabPage::content_dsl_ids`]），
     /// 不再依赖组件是否覆写 [`Widget::dsl_id`]——任何 tag 写了 `id:` 即可命中。
+    ///
+    /// 扁平查失败后沿宿主 `inner_dsl_entries`（框架内「宿主自持子件」的唯一统一出口，
+    /// 自身逐层递归）再查一遍：TabPage 内联 `ScrollView` 的孙子件只写 `id:`、不进页持件表
+    /// （advice §66 建议 1）。
     fn search_page_dsl(&self, pane: TabPane, page_idx: usize, dsl_id: &str) -> Option<WidgetPtr> {
+        self.search_page_dsl_flat(pane, page_idx, dsl_id)
+            .or_else(|| self.search_page_dsl_inner(pane, page_idx, dsl_id))
+    }
+
+    /// 页内扁平按 DSL `id:` 查（页持件表两条持有路径）。
+    fn search_page_dsl_flat(&self, pane: TabPane, page_idx: usize, dsl_id: &str) -> Option<WidgetPtr> {
         let pages = self.pane_pages(pane).borrow();
         let page = pages.get(page_idx)?;
         for c in &page.cached_widgets {
@@ -3154,6 +3218,31 @@ impl TabControl {
             if dsl == dsl_id {
                 if let Some(w) = page.content_widgets.get(i) {
                     return Some(w.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// 页内沿宿主内层件按 DSL `id:` 查（覆盖内联 ScrollView / Splitter 等自持子件）。
+    fn search_page_dsl_inner(&self, pane: TabPane, page_idx: usize, dsl_id: &str) -> Option<WidgetPtr> {
+        let roots: Vec<WidgetPtr> = {
+            let pages = self.pane_pages(pane).borrow();
+            let page = pages.get(page_idx)?;
+            page.cached_widget_map
+                .values()
+                .cloned()
+                .chain(page.content_widgets.iter().cloned())
+                .collect()
+        };
+        for root in roots {
+            let entries = match root.lock() {
+                Ok(w) => w.inner_dsl_entries(),
+                Err(_) => continue,
+            };
+            for (name, w) in entries {
+                if name == dsl_id {
+                    return Some(w);
                 }
             }
         }
@@ -4392,9 +4481,14 @@ impl TabControl {
         let divider = self.strip_divider_coord();
 
         // 标签条区域与内容区同底色（无边框、无独立色带），仅靠分区分隔线区分
-        let strip_bg_color = match &self.background_color {
-            Some(ColorStyle::Color(c)) => *c,
-            _ => theme.surface_color,
+        // （`tab-bg-color` 显式覆盖；未声明沿用旧档 background-color → surface）
+        let strip_bg_color = match self.tab_bg_color.as_ref()
+            .and_then(|c| crate::component::widget::widget_trait::parse_color(c)) {
+            Some(c) => c,
+            None => match &self.background_color {
+                Some(ColorStyle::Color(c)) => *c,
+                _ => theme.surface_color,
+            },
         };
         let strip_bg = Rectangle::new(sx as i32, sy as i32, sw as i32, sh as i32);
         render.draw_shape(Shape::Rectangle(ShapeAttr(strip_bg,
@@ -4428,14 +4522,21 @@ impl TabControl {
             let main_pos = main_offset + TAB_GAP * 0.5;
 
             // 文字色：选中主色 / 禁用弱化灰 / 悬停实色 / 其余半透明常规色
+            // （`tab-text-active-color` 覆盖选中色，`tab-text-color` 覆盖常规/悬停色）
             let text_color = if is_selected {
-                theme.primary_color
+                self.tab_text_active_color.as_ref()
+                    .and_then(|c| crate::component::widget::widget_trait::parse_color(c))
+                    .unwrap_or(theme.primary_color)
             } else if page.disabled {
                 Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 110)
-            } else if is_hovered {
-                theme.on_surface_color
             } else {
-                Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 200)
+                self.tab_text_color.as_ref()
+                    .and_then(|c| crate::component::widget::widget_trait::parse_color(c))
+                    .unwrap_or(if is_hovered {
+                        theme.on_surface_color
+                    } else {
+                        Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 200)
+                    })
             };
 
             if vertical {
@@ -5206,10 +5307,13 @@ impl Widget for TabControl {
         if self.tab_style == TabStyle::Line {
             self.render_line_strip(render, pages.as_slice());
         } else {
-            // 头部底色：与内容区 surface 区分的 background 色
+            // 头部底色：与内容区 surface 区分的 background 色（`tab-bg-color` 显式覆盖）
+            let header_fill = self.tab_bg_color.as_ref()
+                .and_then(|c| crate::component::widget::widget_trait::parse_color(c))
+                .unwrap_or(theme.background_color);
             let header_rect = Rectangle::new(sx as i32, sy as i32, sw as i32, sh as i32);
             render.draw_shape(Shape::Rectangle(ShapeAttr(header_rect,
-                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.background_color))))));
+                DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(header_fill))))));
 
             // 四方位泛化卡片几何：主轴=标签排布方向（水平=x / 垂直=y），
             // 交叉轴=条带厚度方向（tab_height）。开口边恒朝内容区（Top 下开/Bottom 上开/
@@ -5366,14 +5470,22 @@ impl Widget for TabControl {
                 let text_y = ta_y + (ta_h - TAB_FONT) / 2.0;
                 let tw = render.get_text_width(&shown, TAB_FONT);
                 let tx = ta_x + (ta_w - tw) * 0.5;
+                // 文字色：选中主色 / 禁用弱化灰 / 悬停实色 / 其余半透明常规色
+                // （`tab-text-active-color` 覆盖选中色，`tab-text-color` 覆盖常规/悬停色）
                 let text_color = if is_selected {
-                    theme.primary_color
+                    self.tab_text_active_color.as_ref()
+                        .and_then(|c| crate::component::widget::widget_trait::parse_color(c))
+                        .unwrap_or(theme.primary_color)
                 } else if page.disabled {
                     Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 110)
-                } else if is_hovered {
-                    theme.on_surface_color
                 } else {
-                    Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 200)
+                    self.tab_text_color.as_ref()
+                        .and_then(|c| crate::component::widget::widget_trait::parse_color(c))
+                        .unwrap_or(if is_hovered {
+                            theme.on_surface_color
+                        } else {
+                            Color::rgba(theme.on_surface_color.red, theme.on_surface_color.green, theme.on_surface_color.blue, 200)
+                        })
                 };
                 let text = Text::new(tx as i32, text_y as i32, shown)
                     .with_font(Font::new(theme.font_family.clone(), TAB_FONT));
@@ -6737,5 +6849,62 @@ mod template_layout_tests {
         let mut bare = Component::new("HLayout".to_string());
         bare.children.push(bare_button);
         assert_eq!(tab.calc_hlayout_child_positions(&bare, 0.0, 0.0, 400.0, 36.0)[0].1, 0.0);
+    }
+
+    /// 标签条配色三属性：缺省全 None（渲染回退主题档，存量零回归）；
+    /// setter 落位后渲染经 `parse_color` 消费——顺带钉住解析路径可用（改路径会在此编译失败）。
+    #[test]
+    fn tab_strip_colors_default_none_and_parse() {
+        let tab = TabControl::new(0.0, 0.0, 400.0, 300.0);
+        assert!(tab.tab_bg_color.is_none(), "缺省不得带条带底色");
+        assert!(tab.tab_text_color.is_none(), "缺省不得带常规文本色");
+        assert!(tab.tab_text_active_color.is_none(), "缺省不得带选中文本色");
+
+        let mut t = tab;
+        t.tab_bg_color = Some("#eef2ff".to_string());
+        t.tab_text_color = Some("#555555".to_string());
+        t.tab_text_active_color = Some("#1d4ed8".to_string());
+        for c in [t.tab_bg_color.as_deref().unwrap(), t.tab_text_color.as_deref().unwrap(), t.tab_text_active_color.as_deref().unwrap()] {
+            assert!(
+                crate::component::widget::widget_trait::parse_color(c).is_some(),
+                "标签条配色 {c} 必须能被 parse_color 解析，否则渲染静默回退主题"
+            );
+        }
+    }
+}
+
+/// advice §66 门禁④：页滚动过（`pane_scroll != 0`）后，页内件仍必须可按 id / DSL id 寻址。
+///
+/// `host_content_children` 的滚动门控是**坐标正确性保护**（滚动后子件坐标是内容空间，
+/// 交给通用命中链会整体错位），本节保留不动；但「有哪些件」与滚动无关——扁平查找的下钻
+/// 不能跟着门控一起失效，否则滚过一屏之后标量重放与单选广播就整体哑火。
+#[cfg(test)]
+mod scrolled_page_addressing_tests {
+    use super::*;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    #[test]
+    fn page_child_addressing_survives_scroll() {
+        let mut label = Component::new("Label".to_string());
+        label.id = 7201;
+        label.attributes.insert("id".to_string(), AttrValue::String("ops_total".into()));
+        label.attributes.insert("text".to_string(), AttrValue::String("x".into()));
+        let mut sv = Component::new("ScrollView".to_string());
+        sv.id = 7200;
+        sv.children = vec![label];
+
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page_with_template("A", sv);
+
+        assert!(tab.find_widget_by_id(7201).is_some(), "未滚动时应命中 SV 孙子件");
+        assert!(tab.find_widget_by_dsl_id("ops_total").is_some());
+
+        // 滚过一屏：命中不得失效（改前靠页持件表扁平查，与本条无关；这条钉住新下钻腿的同口径）
+        tab.set_pane_scroll(TabPane::Main, 120.0);
+        assert!(
+            tab.find_widget_by_id(7201).is_some(),
+            "滚动后仍应命中——下钻走 child_widget_entries，不受 host_content_children 门控影响"
+        );
+        assert!(tab.find_widget_by_dsl_id("ops_total").is_some());
     }
 }

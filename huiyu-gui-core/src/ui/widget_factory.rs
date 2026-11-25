@@ -3989,8 +3989,19 @@ impl WidgetFactory {
                     }
                 };
                 
-                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&new_components, width, height, dpi);
-                let mut layout_results = locate_result.layouts;
+                // 走「常驻层让位后可用区」的同一出口（advice §65）：此前这里直接按**整窗**定位，
+                // 热重载一次整页就上移 `inset`、页内 `position: center` 浮层偏 `inset/2`，
+                // 与建窗 / resize / 最大化 三条正常路径静默不一致（热重载态读数因此不可信）。
+                // 窗口 id 由视图回查，口径同 `is_persistent_retained_for_view`。
+                let window = crate::app::app::Application::try_window_id_of_view(view_id);
+                let (mut layout_results, inset) = Self::locate_content_with_persistent_inset(
+                    window,
+                    view_id,
+                    &new_components,
+                    width,
+                    height,
+                    Some(dpi),
+                );
                 // 热重载重新解析出的是**折叠前**的原始树（缓存里存的也是），必须重跑构建期 pass 再重建：
                 // 紧随的 `build_widgets_for_view_sync` 会把这份树整页写进 `view_info.components` 并按它
                 // 重建 `attr_bindings`/`layout_bindings` ⇒ 漏这一段就等于「改一次 .ui 就把条件分支/叠放/
@@ -4028,7 +4039,13 @@ impl WidgetFactory {
                     }
                 }
                 
-                tracing::debug!("View {} reloaded successfully with size {}x{} dpi {} (cached: {})", view_id, width, height, dpi, was_cached);
+                // 日志同时落「整窗」与「实际内容区（让位后）」两组尺寸（advice §65 建议 2）：
+                // 只报整窗时，取证极易把「框架认为浮层按整窗居中」读成结论——本节就曾被这条读数带偏。
+                let (dx, dy, aw, ah) = inset.unwrap_or((0.0, 0.0, width as f32, height as f32));
+                tracing::debug!(
+                    "View {} reloaded successfully with window {}x{} dpi {} (content {}x{} at {},{}) (cached: {})",
+                    view_id, width, height, dpi, aw, ah, dx, dy, was_cached
+                );
                 return true;
             }
         }
@@ -4060,8 +4077,19 @@ impl WidgetFactory {
                     }
                 };
                 
-                let locate_result = huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(&new_components, width, height, dpi);
-                let mut layout_results = locate_result.layouts;
+                // 走「常驻层让位后可用区」的同一出口（advice §65）：此前这里直接按**整窗**定位，
+                // 热重载一次整页就上移 `inset`、页内 `position: center` 浮层偏 `inset/2`，
+                // 与建窗 / resize / 最大化 三条正常路径静默不一致（热重载态读数因此不可信）。
+                // 窗口 id 由视图回查，口径同 `is_persistent_retained_for_view`。
+                let window = crate::app::app::Application::try_window_id_of_view(view_id);
+                let (mut layout_results, inset) = Self::locate_content_with_persistent_inset(
+                    window,
+                    view_id,
+                    &new_components,
+                    width,
+                    height,
+                    Some(dpi),
+                );
                 // 热重载重新解析出的是**折叠前**的原始树（缓存里存的也是），必须重跑构建期 pass 再重建：
                 // 紧随的 `build_widgets_for_view_sync` 会把这份树整页写进 `view_info.components` 并按它
                 // 重建 `attr_bindings`/`layout_bindings` ⇒ 漏这一段就等于「改一次 .ui 就把条件分支/叠放/
@@ -4099,7 +4127,13 @@ impl WidgetFactory {
                     }
                 }
                 
-                tracing::debug!("View {} reloaded successfully with size {}x{} dpi {} (cached: {})", view_id, width, height, dpi, was_cached);
+                // 日志同时落「整窗」与「实际内容区（让位后）」两组尺寸（advice §65 建议 2）：
+                // 只报整窗时，取证极易把「框架认为浮层按整窗居中」读成结论——本节就曾被这条读数带偏。
+                let (dx, dy, aw, ah) = inset.unwrap_or((0.0, 0.0, width as f32, height as f32));
+                tracing::debug!(
+                    "View {} reloaded successfully with window {}x{} dpi {} (content {}x{} at {},{}) (cached: {})",
+                    view_id, width, height, dpi, aw, ah, dx, dy, was_cached
+                );
                 return true;
             }
         }
@@ -4669,17 +4703,8 @@ impl WidgetFactory {
             return;
         };
         // 门控版锚：该窗口 + 该界面不保留常驻层时为空 → 内容铺满整窗、不让位（零回归时为空同普通 locate）。
+        let (layouts, _inset) = Self::locate_content_with_persistent_inset(window, view_id, &components, win_w, win_h, None);
         let anchors = Self::persistent_anchors_for(window, view_id);
-        let layouts = if anchors.is_empty() {
-            huiyu_gui_ui::tree::locate::locate_with_size(&components, win_w, win_h)
-        } else {
-            let (dx, dy, aw, ah) =
-                crate::ui::persistent_layer::content_area(&anchors, win_w as f32, win_h as f32);
-            let mut l =
-                huiyu_gui_ui::tree::locate::locate_with_size(&components, aw.max(1.0) as u32, ah.max(1.0) as u32);
-            crate::ui::persistent_layer::inset_layouts_multi(&mut l, (dx, dy));
-            l
-        };
         Self::build_widgets_for_view_sync(view_id, &components, &layouts);
         // 显隐刚翻转、且此刻 rail 应显示：rail 视图自身也要各请一次全量渲染，清掉内容搬家后
         // 留在帧缓冲里的旧像素（口径同 [`Self::relayout_persistent_layers`] 末尾）。判 `!anchors.is_empty()`
@@ -4688,6 +4713,149 @@ impl WidgetFactory {
         if rail_flipped && !anchors.is_empty() {
             Self::request_persistent_full_render();
         }
+    }
+
+    /// **整页定位的唯一出口**：按「常驻层让位后的可用区」定位一份完整内容树。
+    ///
+    /// 建窗 / 导航 / resize / 最大化 / resumed 本就经 [`Self::build_view_content_with_persistent_inset`]
+    /// 收口，而热重载（`reload_view` / `reload_view_sync`）此前各自调 `locate_with_window_config_and_dpi`
+    /// （按**整窗**）——于是热重载一次整页上移 `inset`、页内 `position: center` 浮层偏 `inset/2`，
+    /// 与正常路径静默不一致（advice §65）。本函数把「取门控锚 → `content_area` →
+    /// `locate_with_size(aw, ah)` → `inset_layouts_multi`」四步收成一处，所有整页定位入口都改走它，
+    /// 避免再出现「某条路径忘了让位」这类只在特定时序下暴露的偏差。
+    ///
+    /// 返回 `(layouts, Some((dx, dy, aw, ah)))`；无常驻层（或该界面不保留）时返回整窗定位 + `None`。
+    /// `dpi: None` 走 `locate_with_size`（与建窗路径既有口径一致），`Some(dpi)` 走带 DPI 折算式，
+    /// 供热重载这类原本就带 `dpi` 的入口使用。
+    pub fn locate_content_with_persistent_inset(
+        window: Option<u64>,
+        view_id: ViewId,
+        components: &Vec<Component>,
+        win_w: u32,
+        win_h: u32,
+        dpi: Option<f32>,
+    ) -> (Vec<huiyu_gui_ui::tree::locate::LayoutResult>, Option<(f32, f32, f32, f32)>) {
+        let anchors = Self::persistent_anchors_for(window, view_id);
+        Self::locate_content_with_anchors(&anchors, components, win_w, win_h, dpi)
+    }
+
+    /// [`Self::locate_content_with_persistent_inset`] 的纯计算内核：锚从参数进，不读全局。
+    ///
+    /// 拆出来是为了可测——门禁用例直接喂 `Dock::Top(50)` 的锚，不必往全局注册常驻层
+    /// （那会连带污染同进程其他「无常驻层」用例）。
+    pub fn locate_content_with_anchors(
+        anchors: &[crate::ui::persistent_layer::LayerAnchor],
+        components: &Vec<Component>,
+        win_w: u32,
+        win_h: u32,
+        dpi: Option<f32>,
+    ) -> (Vec<huiyu_gui_ui::tree::locate::LayoutResult>, Option<(f32, f32, f32, f32)>) {
+        let locate = |w: u32, h: u32| match dpi {
+            Some(d) => {
+                huiyu_gui_ui::tree::locate::locate_with_window_config_and_dpi(components, w, h, d).layouts
+            }
+            None => huiyu_gui_ui::tree::locate::locate_with_size(components, w, h),
+        };
+        if anchors.is_empty() {
+            return (locate(win_w, win_h), None);
+        }
+        let (dx, dy, aw, ah) =
+            crate::ui::persistent_layer::content_area(anchors, win_w as f32, win_h as f32);
+        let mut layouts = locate(aw.max(1.0) as u32, ah.max(1.0) as u32);
+        crate::ui::persistent_layer::inset_layouts_multi(&mut layouts, (dx, dy));
+        (layouts, Some((dx, dy, aw, ah)))
+    }
+
+    /// 运行期写布局属性并**立即重排**（advice §67 建议 1 的运行期闭环）。
+    ///
+    /// 布局属性（`weight` / `space` / `padding` / `padding-*`）只在构建期 `Component` 树上被
+    /// `locate` 读取；组件实例里的镜像字段（`Layout::weight` 等）不会自己重排——实例没有父容器
+    /// 指针，整树重建又按 DSL 复位。故本函数闭环三步：
+    /// ① 把新值**写回该视图的 `Component` 树**（与 DSL 同键同类型，保证下次 `locate` 读到）；
+    /// ② 按当前窗口尺寸 + 常驻层让位重跑 `locate`（走 [`Self::locate_content_with_persistent_inset`]）；
+    /// ③ 整树重建（运行期态按既有机制回注）并请求全量帧。
+    ///
+    /// 返回 `false`：视图不存在 / 非布局属性 / 找不到该 id 的节点 / 值解析失败——三种情况都不动树。
+    pub async fn apply_layout_attr(view_id: ViewId, widget_id: u64, attr: &str, value: &str) -> bool {
+        // 只接布局族：其它属性的运行期写入走各组件自己的 `set_attr`，本入口不越权。
+        if !matches!(
+            attr,
+            "weight" | "space" | "padding" | "padding-left" | "padding-top" | "padding-right" | "padding-bottom"
+        ) {
+            return false;
+        }
+        let Some(new_value) = Self::layout_attr_value(attr, value) else {
+            // 解析失败不写树：写个空值会把布局改坏且毫无反馈（advice §67 的「静默」教训）。
+            tracing::warn!("apply_layout_attr: cannot parse `{}` value `{}` for widget {}", attr, value, widget_id);
+            return false;
+        };
+        let (hit, w, h) = {
+            let mut registry = VIEW_REGISTRY.write().unwrap();
+            match registry.get_mut(view_id) {
+                Some(vi) => {
+                    let hit = Self::write_attr_into_components(&mut vi.components, widget_id, attr, new_value);
+                    (hit, vi.window_width, vi.window_height)
+                }
+                None => (false, 0, 0),
+            }
+        };
+        if !hit {
+            return false;
+        }
+        let window = crate::app::app::Application::try_window_id_of_view(view_id);
+        Self::build_view_content_with_persistent_inset(window, view_id, w, h).await;
+        tracing::debug!(
+            "layout attr `{}` = `{}` applied to widget {} in view {} ⇒ relayout {}x{}",
+            attr, value, widget_id, view_id, w, h
+        );
+        true
+    }
+
+    /// 把布局属性的字符串值折成 `Component` 树上的 `AttrValue`（与 DSL 解析出的类型一致）。
+    ///
+    /// 类型必须对齐读端：`weight` 读 `AttrValue::Weight(i32)`；`padding` 简写读
+    /// `AttrValue::Values(..)`（`expand_box_shorthand` 只认这个变体）；`space` 与
+    /// `padding-*` 读 `get_attr_as_float`（`Number(_, Some("px"))` 通吃）。
+    fn layout_attr_value(attr: &str, value: &str) -> Option<AttrValue> {
+        match attr {
+            "weight" => crate::ui::attr_parse::parse_f32(value)
+                .map(|v| AttrValue::Weight(v.max(0.0).round() as i32)),
+            "padding" => {
+                let vals: Vec<AttrValue> = value
+                    .split_whitespace()
+                    .map(|s| {
+                        crate::ui::attr_parse::parse_f32(s)
+                            .map(|v| AttrValue::Number(v, Some("px".to_string())))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                if vals.is_empty() || vals.len() > 4 {
+                    None
+                } else {
+                    Some(AttrValue::Values(vals))
+                }
+            }
+            _ => crate::ui::attr_parse::parse_f32(value)
+                .map(|v| AttrValue::Number(v, Some("px".to_string()))),
+        }
+    }
+
+    /// 在 `Component` 树中按 `id` 写一个属性（深度优先，命中即返回）。
+    fn write_attr_into_components(
+        components: &mut Vec<Component>,
+        id: u64,
+        attr: &str,
+        value: AttrValue,
+    ) -> bool {
+        for c in components.iter_mut() {
+            if c.id == id {
+                c.attributes.insert(attr.to_string(), value);
+                return true;
+            }
+            if Self::write_attr_into_components(&mut c.children, id, attr, value.clone()) {
+                return true;
+            }
+        }
+        false
     }
 
     ///  停靠变更后按当前窗口尺寸重排「内容 + 全部常驻层」（把手改锚/改厚度后的落地入口）。
@@ -12689,6 +12857,107 @@ mod button_inherited_bg_tests {
 /// `hidden: {{flag}}` 属于**两张表都不签的静默丢弃**——改模型既不重排也不隐藏。ScrollView 内层
 /// 早已走布局表，两处口径分叉正是 「页内容不参与模型绑定」的实际成分。
 /// 现统一到与主递归同一张表、同一判据，本模子把它们钉死（含一条 E2E：页内件确能被绑定重放命中）。
+#[cfg(test)]
+mod persistent_inset_tests {
+    use super::*;
+    use crate::ui::persistent_layer::{Dock, LayerAnchor};
+
+    /// 根 `VLayout` 铺满 + 一个 100px 高 `Label`（够简单，只为读根节点几何）。
+    fn tree() -> Vec<Component> {
+        let mut label = Component::new("Label".to_string());
+        label.attributes.insert("text".to_string(), AttrValue::String("x".into()));
+        label.attributes.insert("height".to_string(), AttrValue::Number(100.0, Some("px".into())));
+        let mut root = Component::new("VLayout".to_string());
+        root.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        root.attributes.insert("height".to_string(), AttrValue::MatchParent);
+        root.children.push(label);
+        vec![root]
+    }
+
+    /// 门禁①（advice §65）：`Dock::Top(50)` 让位后，内容根 `y == 50`、高 `== H − 50`。
+    /// 热重载若走整窗定位，这里会是 `y == 0 / h == H`——正是「整页上移 inset」的来源。
+    #[test]
+    fn top_dock_insets_content_root() {
+        let comps = tree();
+        let anchors = vec![LayerAnchor::edge(Dock::Top(50.0))];
+        let (layouts, inset) =
+            WidgetFactory::locate_content_with_anchors(&anchors, &comps, 1536, 897, None);
+        assert_eq!(
+            inset.expect("有常驻层时必须返回内缩值（日志要靠它落 content 尺寸）"),
+            (0.0, 50.0, 1536.0, 847.0)
+        );
+        let root = &layouts[0];
+        assert_eq!(root.y, 50.0, "内容根顶边应让出常驻层（热重载态不得为 0）");
+        assert_eq!(root.height, 847.0, "内容根高度应扣除常驻层厚度");
+    }
+
+    /// 门禁③（advice §65）：无常驻层时逐位等价 `locate_with_size`（钉零回归）。
+    #[test]
+    fn no_anchor_matches_plain_locate() {
+        let comps = tree();
+        let (layouts, inset) = WidgetFactory::locate_content_with_anchors(&[], &comps, 800, 600, None);
+        assert!(inset.is_none(), "无锚不应产生内缩值");
+        let plain = huiyu_gui_ui::tree::locate::locate_with_size(&comps, 800, 600);
+        assert_eq!(
+            (layouts[0].x, layouts[0].y, layouts[0].width, layouts[0].height),
+            (plain[0].x, plain[0].y, plain[0].width, plain[0].height)
+        );
+    }
+
+    /// 门禁②（advice §65）：同一输入重复定位逐位一致——热重载（连续两次）不应把内容
+    /// 越挪越偏。这条钉住「内缩只施加一次」：`inset_layouts_multi` 若对已内缩的树再跑一遍，
+    /// 第二次就会 y=100。
+    #[test]
+    fn repeated_locate_is_idempotent() {
+        let comps = tree();
+        let anchors = vec![LayerAnchor::edge(Dock::Top(50.0))];
+        let first = WidgetFactory::locate_content_with_anchors(&anchors, &comps, 1536, 897, None).0;
+        let second = WidgetFactory::locate_content_with_anchors(&anchors, &comps, 1536, 897, None).0;
+        assert_eq!(
+            (first[0].x, first[0].y, first[0].width, first[0].height),
+            (second[0].x, second[0].y, second[0].width, second[0].height),
+            "两次热重载的内缩结果必须逐位一致"
+        );
+    }
+
+    /// advice §67 门禁③：`apply_layout_attr` 的回写腿必须写进 `Component` 树、且 `AttrValue`
+    /// 变体与读端对齐——`weight` 读 `Weight(i32)`、`padding` 读 `Values(..)`。变体写错会
+    /// 「值写进去了但布局引擎读不到」，比不写更难查。
+    #[test]
+    fn layout_attr_writes_back_with_matching_attr_value_variant() {
+        let mut child = Component::new("Label".to_string());
+        child.id = 2;
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 1;
+        root.children.push(child);
+        let mut comps = vec![root];
+
+        // weight ⇒ AttrValue::Weight
+        let val = WidgetFactory::layout_attr_value("weight", "30").expect("weight 应可解析");
+        assert!(WidgetFactory::write_attr_into_components(&mut comps, 2, "weight", val));
+        match comps[0].children[0].attributes.get("weight") {
+            Some(AttrValue::Weight(w)) => assert_eq!(*w, 30),
+            other => panic!("weight 必须写成 Weight(i32)，实得 {:?}", other),
+        }
+
+        // padding 简写 ⇒ AttrValue::Values（expand_box_shorthand 只认这个变体）
+        let val = WidgetFactory::layout_attr_value("padding", "8 12").expect("padding 应可解析");
+        assert!(WidgetFactory::write_attr_into_components(&mut comps, 2, "padding", val));
+        assert!(
+            matches!(comps[0].children[0].attributes.get("padding"), Some(AttrValue::Values(v)) if v.len() == 2),
+            "padding 简写必须写成 Values，否则 get_padding 的简写分支读不到"
+        );
+
+        // 找不到 id / 非布局属性 / 非法值 ⇒ 一律 false，且不动树
+        let before = comps[0].children[0].attributes.len();
+        let val = WidgetFactory::layout_attr_value("weight", "10").unwrap();
+        assert!(!WidgetFactory::write_attr_into_components(&mut comps, 99, "weight", val));
+        assert_eq!(comps[0].children[0].attributes.len(), before, "未命中的写入不得改动任何节点");
+        assert!(WidgetFactory::layout_attr_value("padding", "abc").is_none(), "非法 padding 不得产出值");
+        assert!(WidgetFactory::layout_attr_value("padding", "1 2 3 4 5").is_none(), "超 4 段不得产出值");
+    }
+}
+
 #[cfg(test)]
 mod inner_layout_binding_tests {
     use super::*;

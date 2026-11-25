@@ -27,6 +27,25 @@ pub fn parse_bool(value: &str) -> bool {
     matches!(value.trim().to_lowercase().as_str(), "true" | "1" | "yes")
 }
 
+/// 解析 CSS 风格 `padding` 简写为 `(left, top, right, bottom)`（advice §67）。
+///
+/// 1 值 = 四边同值；2 值 = 上下 / 左右；3 值 = 上 / 左右 / 下；4 值 = 上 / 右 / 下 / 左。
+/// 每段走 [`parse_f32`]（带 `px`/`dp`/`pt` 单位也可）。
+/// 任一值解析失败、或段数超过 4 段 ⇒ 整体 `None`（不静默当 0 写进去，避免把布局改坏却毫无反馈）。
+pub fn parse_padding(value: &str) -> Option<(f32, f32, f32, f32)> {
+    let vals: Vec<f32> = value
+        .split_whitespace()
+        .map(parse_f32)
+        .collect::<Option<Vec<f32>>>()?;
+    match vals.as_slice() {
+        [a] => Some((*a, *a, *a, *a)),
+        [v, h] => Some((*h, *v, *h, *v)),
+        [t, h, b] => Some((*h, *t, *h, *b)),
+        [t, r, b, l] => Some((*l, *t, *r, *b)),
+        _ => None,
+    }
+}
+
 /// 剥离数值字符串尾部的已知单位与空白。
 fn strip_unit(value: &str) -> &str {
     let v = value.trim();

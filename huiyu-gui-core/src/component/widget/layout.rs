@@ -71,6 +71,20 @@ pub struct Layout {
     pub border_radius: Option<f32>,
     /// 盒阴影（可选，DSL `box-shadow: "偏移X 偏移Y 模糊 扩散 颜色"`，绘制于背景之下）
     pub box_shadow: Option<BoxShadow>,
+    /// 运行期布局属性镜像（advice §67）：`weight` 的最近一次写入值。
+    ///
+    /// 为什么要在实例上留一份：这三类属性是**构建期 `Component` 节点属性**，布局引擎在
+    /// `locate` 阶段读 DSL 树，组件实例此前没有镜像、`set_attr` 直接 `_ => {}` 吞掉——
+    /// 于是「改了权重没有任何反馈」且无法判断「写成功还是属性名写错」。
+    /// 现在写入落字段并置 [`Self::layout_dirty`]；真正的几何重排由
+    /// `WidgetFactory::apply_layout_attr` 回写 Component 树后重跑 `locate` 完成。
+    pub weight: Option<f32>,
+    /// 运行期 `padding` 镜像：`(left, top, right, bottom)`（缺省 `None` = 未写过）。
+    pub padding: Option<(f32, f32, f32, f32)>,
+    /// 运行期 `space` 镜像（子件间距）。
+    pub space: Option<f32>,
+    /// 布局属性写过、尚未被重排消费的标志。置位后由宿主（`apply_layout_attr`）负责重排并清除。
+    pub layout_dirty: bool,
 }
 
 impl Layout {
@@ -86,6 +100,10 @@ impl Layout {
             border_color: None,
             border_radius: None,
             box_shadow: None,
+            weight: None,
+            padding: None,
+            space: None,
+            layout_dirty: false,
         }
     }
 
@@ -111,6 +129,21 @@ impl Layout {
 
     pub fn set_border_radius(&mut self, radius: f32) {
         self.border_radius = Some(radius);
+    }
+
+    /// 是否有「写过但还没被重排消费」的布局属性（advice §67）。
+    ///
+    /// 供 `WidgetFactory::apply_layout_attr` 与调试断言使用；读即清（take 语义），
+    /// 避免调用方漏清后反复重排。
+    pub fn take_layout_dirty(&mut self) -> bool {
+        let dirty = self.layout_dirty;
+        self.layout_dirty = false;
+        dirty
+    }
+
+    /// 运行期布局属性当前值快照，供门禁与调试读数。
+    pub fn layout_overrides(&self) -> (Option<f32>, Option<(f32, f32, f32, f32)>, Option<f32>) {
+        (self.weight, self.padding, self.space)
     }
 
     /// 以填充（可选圆角）绘制一个矩形。
@@ -293,6 +326,46 @@ impl Widget for Layout {
                     crate::component::widget::widget_trait::parse_box_shadow_str(value);
                 return;
             }
+            // 布局属性（advice §67）：落运行期镜像并置「待重排」。
+            // 真正的几何变化由 `WidgetFactory::apply_layout_attr` 回写 Component 树后重跑
+            // `locate` 完成——组件实例改字段不会自己重排，也没有父容器指针可用。
+            "weight" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.weight = Some(v.max(0.0));
+                    self.layout_dirty = true;
+                }
+                return;
+            }
+            "space" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.space = Some(v.max(0.0));
+                    self.layout_dirty = true;
+                }
+                return;
+            }
+            "padding" => {
+                if let Some(p) = crate::ui::attr_parse::parse_padding(value) {
+                    self.padding = Some(p);
+                    self.layout_dirty = true;
+                }
+                return;
+            }
+            name if name.starts_with("padding-") => {
+                // 单边写入：在既有四边基础上改一侧（未写过时其余边取 0，与 CSS 语义一致）。
+                let (mut l, mut t, mut r, mut b) = self.padding.unwrap_or((0.0, 0.0, 0.0, 0.0));
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    match name {
+                        "padding-left" => l = v,
+                        "padding-top" => t = v,
+                        "padding-right" => r = v,
+                        "padding-bottom" => b = v,
+                        _ => return,
+                    }
+                    self.padding = Some((l.max(0.0), t.max(0.0), r.max(0.0), b.max(0.0)));
+                    self.layout_dirty = true;
+                }
+                return;
+            }
             _ => {}
         }
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
@@ -376,5 +449,51 @@ mod layout_set_attr_tests {
             (180.0, 64.0),
             "opacity 由 registry 拦截腿落全局唯一真源，控件侧必须是 no-op（接了就会与渲染层相乘双暗）"
         );
+    }
+
+    /// advice §67 门禁①：`weight` / `space` 的运行期写入必须落字段并置「待重排」。
+    /// 改前落到 `widget_common_attr` 的 `_ => {}`，静默丢弃。
+    #[test]
+    fn layout_weight_and_space_land_with_dirty_flag() {
+        let mut l = Layout::new(VLayout, 0.0, 0.0, 300.0, 40.0);
+        assert_eq!(l.layout_overrides(), (None, None, None), "新建容器不应带任何覆盖值");
+
+        l.set_attr("weight", "30");
+        l.set_attr("space", "12px");
+        assert_eq!(l.layout_overrides(), (Some(30.0), None, Some(12.0)));
+        assert!(l.take_layout_dirty(), "写入布局属性后必须置「待重排」");
+        assert!(!l.take_layout_dirty(), "take 语义：读过即清，避免反复重排");
+
+        // 负权重钳到 0（CSS/DSL 不接受负值；钳位而不是写坏几何）
+        l.set_attr("weight", "-5");
+        assert_eq!(l.weight, Some(0.0));
+    }
+
+    /// advice §67 门禁②：`padding` 简写按 CSS 语义展开（1/2/3/4 值），单边写入在既有四边
+    /// 基础上只改一侧；非法值不落字段（不得静默当 0 写进去）。
+    #[test]
+    fn layout_padding_shorthand_and_single_edges() {
+        let mut l = Layout::new(VLayout, 0.0, 0.0, 300.0, 200.0);
+
+        l.set_attr("padding", "8");
+        assert_eq!(l.padding, Some((8.0, 8.0, 8.0, 8.0)), "1 值 ⇒ 四边同值");
+
+        l.set_attr("padding", "8 12");
+        assert_eq!(l.padding, Some((12.0, 8.0, 12.0, 8.0)), "2 值 ⇒ 上下 / 左右");
+
+        l.set_attr("padding", "1 2 3");
+        assert_eq!(l.padding, Some((2.0, 1.0, 2.0, 3.0)), "3 值 ⇒ 上 / 左右 / 下");
+
+        l.set_attr("padding", "1 2 3 4");
+        assert_eq!(l.padding, Some((4.0, 1.0, 2.0, 3.0)), "4 值 ⇒ 上 / 右 / 下 / 左");
+
+        // 单边写入：只改一侧，其余沿用上次的四边
+        l.set_attr("padding-left", "20px");
+        assert_eq!(l.padding, Some((20.0, 1.0, 2.0, 3.0)));
+
+        // 非法值：字段保持不变（不得把布局静默改成 0）
+        let before = l.padding;
+        l.set_attr("padding", "abc");
+        assert_eq!(l.padding, before, "非法 padding 不应改动既有值");
     }
 }

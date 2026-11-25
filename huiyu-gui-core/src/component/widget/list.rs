@@ -645,11 +645,13 @@ impl List {
         }
     }
 
-    /// 解析模板文本中的变量插值：
-    /// - $index / {{index}} → 当前项索引
-    /// - $name → 数据项显示值（display_value）
-    /// - {{field_name}}  → 数据项的字段值（需要先调用 set_data 绑定数据）
-    /// - $field_name → 数据项任意字段值（见 [`resolve_dollar_fields`]）
+    /// 解析模板文本中的变量插值（**解析顺序**是 §64 的语义核心）：
+    /// - `$index` / `{{index}}` → 当前项索引（先于一切，预览行也认）
+    /// - `{{field_name}}` / `$field_name` → 数据项的**真实字段值**（优先，同名 `name` 字段从此可见）
+    /// - `$name` / `{{name}}` → 数据项显示值（`display_value()`）——**仅在数据项没有 `name` 字段时**
+    ///   作兜底；`Vec<String>` / 基础类型数据仍走这条旧语义，带 `name` 字段的行结构体则命中上一档。
+    ///   ⚠ `Tree` 的 `$name` 是节点标签、`Table` 单元格又是另一套口径，四类行模板语义不同，见
+    ///   `documents/list.md`。
     fn resolve_template(&self, text: &str, index: usize) -> String {
         let mut result = text.to_string();
         // 替换索引变量。口径（写死）：`$index` 说的是「屏幕第几行」⇒ 保留**视图行号**，
@@ -660,18 +662,57 @@ impl List {
         // 取数据前先折成源下标（恒等档由映射表一并判越界，逐位等价）。折不出 ⇒ 这一行在视图里
         // 没有对应数据（空数据的 demo 预览行、被过滤掉的旧行号）⇒ 只留 `$index`，字段插值整段跳过。
         let Some(source) = self.source_index(index) else { return result };
-        // 替换显示值变量
-        if !self.data.is_empty() && source < self.data.len() {
-            let display = self.data[source].display_value();
-            result = result.replace("$name", &display);
-            result = result.replace("{{name}}", &display);
-        }
-        // 替换数据字段 {{field_name}} 与 $field_name
+        // 逐字段解析先行（`{{field}}` / `$field`），让**真实同名字段**优先于保留 token。
+        //
+        // 背景（advice §64）：此前 `$name` / `{{name}}` 在逐字段解析**之前**就被换成
+        // `display_value()`，行结构体恰好带 `name` 字段时永远取不到自己（blanket impl 的
+        // `display_value()` 兜底空串），且全程静默——病例管理「收藏夹」列表整列空白即此。
+        // 顺序调整对 `Vec<String>` / 基础类型数据逐位等价：`String` 没有 `name` 字段
+        // ⇒ 逐字段解析不命中、保留原文，下面的显示值兜底照旧接管（旧语义零回归）。
         if !self.data.is_empty() {
             result = Self::resolve_field_vars(&result, source, &self.data);
             result = Self::resolve_dollar_fields(&result, source, &self.data);
         }
+        // 显示值兜底：仅当数据项**确实没有** `name` 字段时才把 `$name` / `{{name}}` 换成
+        // `display_value()`。有同名字段时逐字段解析已经接管，不再让保留 token 截胡（advice §64）。
+        if let Some(item) = self.data.get(source) {
+            if item.get_value("name").is_none() {
+                let display = item.display_value();
+                if display.is_empty() {
+                    Self::warn_shadowed_name_token(&self.id, text);
+                }
+                result = result.replace("$name", &display);
+                result = result.replace("{{name}}", &display);
+            }
+        }
         result
+    }
+
+    /// `$name` / `{{name}}` 画出来必是空串时的一次性告警（advice §64 建议 2）。
+    ///
+    /// 触发面收窄到「模板用了保留 token + 数据项无 `name` 字段 + `display_value()` 为空」——
+    /// 正是「屏上什么都没有、日志里也没有」的那种静默。按 `列表 id + 模板` 去重，勿逐帧刷。
+    fn warn_shadowed_name_token(list_id: &str, template: &str) {
+        if !template.contains("$name") && !template.contains("{{name}}") {
+            return;
+        }
+        use std::collections::HashSet;
+        use std::sync::{Mutex, OnceLock};
+        static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        let key = format!("{list_id}\u{1}{template}");
+        let seen = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut guard = match seen.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if guard.insert(key) {
+            tracing::warn!(
+                "List `{}`: `$name`/`{{{{name}}}}` resolved to an empty display value — \
+                 the row type has no `name` field and no `value`/default field; \
+                 rename the token to a real field (e.g. `$folder_name`) or add a `value` field",
+                if list_id.is_empty() { "<unnamed>" } else { list_id }
+            );
+        }
     }
 
     /// 把模板中的 `$字段名` 标记替换为数据项对应字段值（仅当字段存在时）。
@@ -2943,5 +2984,45 @@ mod tests {
             vec!["9", "10", "Bob", "alice", "charlie", "dave"],
             "落屏的行序应与映射表一致（代理没生效就还是数据原序）"
         );
+    }
+
+    /// advice §64 门禁①：行结构体带 `name` 字段时，`$name` / `{{name}}` 必须解析到**该字段**，
+    /// 不再被保留 token 换成 `display_value()`（后者对无 `value`/空字段名的类型恒空串，
+    /// 正是「收藏夹列表整列空白」的成因）。
+    #[test]
+    fn name_token_resolves_real_name_field_first() {
+        #[derive(Clone)]
+        struct NamedRow {
+            name: String,
+            mark: String,
+        }
+        impl FieldGettable for NamedRow {
+            fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value> {
+                match name {
+                    "name" => Some(huiyu_gui_common::Value::String(self.name.clone())),
+                    "mark" => Some(huiyu_gui_common::Value::String(self.mark.clone())),
+                    _ => None,
+                }
+            }
+        }
+
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.id = "collect_list".into();
+        list.set_data(vec![NamedRow { name: "科内收藏夹".into(), mark: "M1".into() }]);
+
+        assert_eq!(list.resolve_template("$name", 0), "科内收藏夹", "`$name` 必须取真实 name 字段");
+        assert_eq!(list.resolve_template("{{name}}", 0), "科内收藏夹", "`{{name}}` 同上");
+        // 建议 1 的门禁③：非保留名字段一并保住，防重排把逐字段解析挤掉
+        assert_eq!(list.resolve_template("$mark", 0), "M1");
+    }
+
+    /// advice §64 门禁②：`Vec<String>` 等无 `name` 字段的数据仍走 `display_value()` 旧语义
+    /// （钉住零回归——`String::get_value("name")` 恒 `None`，让位后由兜底那一档接管）。
+    #[test]
+    fn name_token_keeps_display_value_for_plain_strings() {
+        let mut list = List::new(0.0, 0.0, 300.0, 200.0);
+        list.set_data(vec!["纯文本行".to_string()]);
+        assert_eq!(list.resolve_template("$name", 0), "纯文本行");
+        assert_eq!(list.resolve_template("{{name}}", 0), "纯文本行");
     }
 }

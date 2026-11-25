@@ -768,7 +768,35 @@ pub fn widget_common_attr(w: &mut dyn Widget, attr_name: &str, value: &str) {
                 w.set_size(wd, v);
             }
         }
-        _ => { let _ = value; }
+        _ => {
+            // 布局族属性落到这里说明**该组件类型没有运行期写通道**（`Layout` 已自带
+            // weight/padding/space 分支，其余组件不参与布局分配）。以前一律静默 `_ => {}`，
+            // 业务无法区分「写成功了」与「属性名写错」——advice §67。按属性名去重告警一次。
+            if matches!(attr_name, "weight" | "space" | "padding" | "padding-left" | "padding-top"
+                | "padding-right" | "padding-bottom" | "gap" | "margin") {
+                warn_layout_attr_without_channel(attr_name);
+            }
+            let _ = value;
+        }
+    }
+}
+
+/// 「布局属性没有运行期写通道」的一次性告警（advice §67 建议 3）。
+fn warn_layout_attr_without_channel(attr_name: &str) {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static WARNED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    let seen = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = match seen.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+    if guard.insert(attr_name.to_string()) {
+        tracing::debug!(
+            "layout attribute `{}` has no runtime write channel on this component \
+             (only layout containers accept weight/padding/space at runtime)",
+            attr_name
+        );
     }
 }
 
@@ -2770,7 +2798,34 @@ impl WidgetRegistry {
             }
         }
         // 既不在主表、也不是任何宿主持有的内部件（件已随子树重建消失）⇒ 报未命中。
+        //
+        // 兜底告警（advice §66 建议 4）：若该 id 经**全递归**寻址确实存在，说明这是「通道到不了」
+        // 而不是「件已消失」。本条缺口的放大器一直是静默——写错属性名与通道缺口在屏上是同一种空。
+        // 按 `(id, attr)` 去重，勿逐帧刷（绑定重放每轮都会走到这里）。
+        if self.locate_inner_widget(id).is_some() {
+            Self::warn_inner_attr_unreachable(id, attr_name);
+        }
         false
+    }
+
+    /// 「件确实存在、但穿透通道没送到」的一次性告警（advice §66 建议 4）。
+    fn warn_inner_attr_unreachable(id: u64, attr_name: &str) {
+        use std::collections::HashSet;
+        use std::sync::{Mutex, OnceLock};
+        static WARNED: OnceLock<Mutex<HashSet<(u64, String)>>> = OnceLock::new();
+        let seen = WARNED.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut guard = match seen.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if guard.insert((id, attr_name.to_string())) {
+            tracing::warn!(
+                "inner attr `{}` for widget {} was not delivered although the widget exists inside a \
+                 host sub-tree — the host's inner channel does not reach it",
+                attr_name,
+                id
+            );
+        }
     }
 
     /// 标记脏 widget 并设置需要全量渲染
@@ -7054,19 +7109,65 @@ impl WidgetRegistry {
     /// 互斥选组单选：把组 `group` 内除 `clicked_id` 外的 Button 全部置 `is_active=false`，
     /// `clicked_id` 置 `true`，并对发生变化的 widget 标脏。由 handle_mouse_click 命中带
     /// `active-group` 的按钮后在循环外调用（避免持锁跨件写入死锁）。
+    /// 顶层 + 宿主自持内层件的全量枚举（`active-group` 单选 / 命令式选组用，advice §66 建议 3）。
+    ///
+    /// 走 `child_widget_entries` 递归而非 `host_content_children`：后者对「页已滚动」的 Tab
+    /// 交空表（那是坐标正确性保护——滚动后子件坐标是内容空间，见其注释），而单选只需要
+    /// **成员集合**，与滚动/坐标无关。此前只遍历顶层 `widgets`，于是 TabPage 内联 ScrollView
+    /// 里的粒度按钮点了不互斥（三颗同时亮）。
+    ///
+    /// 返回 `(id, ptr, 是否内层件)`：内层件不在脏区体系内，命中后须整帧重绘（口径同
+    /// [`Self::with_inner_widget_mut`]）。
+    fn widgets_including_host_inner(&self) -> Vec<(u64, WidgetPtr, bool)> {
+        /// 宿主链深度上限（正常远不到；防他处误配父子时死循环）。
+        const MAX_HOST_DEPTH: usize = 8;
+        let mut out: Vec<(u64, WidgetPtr, bool)> = Vec::with_capacity(self.widgets.len());
+        let mut queue: Vec<(WidgetPtr, usize)> = Vec::with_capacity(self.widgets.len());
+        for (id, w) in self.widgets.iter() {
+            out.push((*id, w.clone(), false));
+            queue.push((w.clone(), 0));
+        }
+        while let Some((ptr, depth)) = queue.pop() {
+            if depth >= MAX_HOST_DEPTH {
+                continue;
+            }
+            let kids = match ptr.lock() {
+                Ok(w) => w.child_widget_entries(),
+                Err(_) => continue,
+            };
+            for (id, child) in kids {
+                out.push((id, child.clone(), true));
+                queue.push((child, depth + 1));
+            }
+        }
+        out
+    }
+
     pub fn apply_active_radio(&mut self, group: &str, clicked_id: u64) {
-        for (id, widget) in self.widgets.iter() {
+        let mut dirty: Vec<u64> = Vec::new();
+        let mut inner_changed = false;
+        for (id, widget, is_inner) in self.widgets_including_host_inner() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if btn.active_group.as_deref() == Some(group) {
-                        let want = *id == clicked_id;
+                        let want = id == clicked_id;
                         if btn.is_active != want {
                             btn.is_active = want;
-                            self.dirty_widgets.insert(*id);
+                            if is_inner {
+                                inner_changed = true;
+                            } else {
+                                dirty.push(id);
+                            }
                         }
                     }
                 }
             }
+        }
+        for id in dirty {
+            self.dirty_widgets.insert(id);
+        }
+        if inner_changed {
+            self.needs_full_render = true;
         }
     }
 
@@ -7075,7 +7176,9 @@ impl WidgetRegistry {
     /// 命中到 `key` 返回 true；组内无匹配 key 返回 false（不做任何修改）。
     pub fn set_active_by_key(&mut self, group: &str, key: &str) -> bool {
         let mut found = false;
-        for (id, widget) in self.widgets.iter() {
+        let mut dirty: Vec<u64> = Vec::new();
+        let mut inner_changed = false;
+        for (id, widget, is_inner) in self.widgets_including_host_inner() {
             if let Ok(mut w) = widget.lock() {
                 if let Some(btn) = w.as_any_mut().downcast_mut::<crate::component::widget::button::Button>() {
                     if btn.active_group.as_deref() == Some(group) {
@@ -7085,11 +7188,21 @@ impl WidgetRegistry {
                         }
                         if btn.is_active != want {
                             btn.is_active = want;
-                            self.dirty_widgets.insert(*id);
+                            if is_inner {
+                                inner_changed = true;
+                            } else {
+                                dirty.push(id);
+                            }
                         }
                     }
                 }
             }
+        }
+        for id in dirty {
+            self.dirty_widgets.insert(id);
+        }
+        if inner_changed {
+            self.needs_full_render = true;
         }
         found
     }
@@ -7100,7 +7213,9 @@ impl WidgetRegistry {
     /// 所有同组按钮按「是否等于 key」整体设值，施加到一条不含该 key 的 rail 上会清空其当前高亮。
     /// 故同步前先用本函数判定「这条 rail 是否真的拥有该高亮项」，只对有者施加，使各 rail 高亮互不污染。
     pub fn has_active_key(&self, group: &str, key: &str) -> bool {
-        self.widgets.values().any(|widget| {
+        // 覆盖宿主内层件（advice §66 建议 3）：TabPage 内联 ScrollView 里的粒度按钮若不在
+        // 守卫射程内，重建回注会被 `restore_active_selections` 判成「新树没这项」而整组清零。
+        self.widgets_including_host_inner().into_iter().any(|(_, widget, _)| {
             widget
                 .lock()
                 .ok()
@@ -7129,7 +7244,9 @@ impl WidgetRegistry {
     /// key，只能交给 DSL 初值（此类项的重建复原本就依赖 DSL，不属本函数能力范围）。
     pub fn get_all_active_selections(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
-        for widget in self.widgets.values() {
+        // 与 `apply_active_radio` 同口径：顶层 + 宿主内层件（advice §66）。否则重建回注只还原
+        // 顶层按钮的高亮，页内 SV 里的粒度选中项一律回落 DSL 种子。
+        for (_, widget, _) in self.widgets_including_host_inner() {
             if let Ok(w) = widget.lock() {
                 if let Some(btn) = w.as_any().downcast_ref::<crate::component::widget::button::Button>() {
                     if btn.is_active {
@@ -7145,6 +7262,7 @@ impl WidgetRegistry {
         // 排序只为让「DSL 给同组误写了多条 active」这种畸形输入有确定结果（重建回注时后者覆盖前者）。
         // 正常单选态下同组至多一条，排序是空操作。
         out.sort();
+        out.dedup();
         out
     }
 
@@ -18268,6 +18386,18 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                         _ => table_resizable,
                     };
 
+                    // 列级表头配色：`header-text-color` / `header-bg-color`（覆盖表级同名属性，未声明回退表级）
+                    let col_header_text = child.attributes.get("header-text-color")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        });
+                    let col_header_bg = child.attributes.get("header-bg-color")
+                        .and_then(|v| match v {
+                            AttrValue::String(s) => Some(s.clone()),
+                            _ => None,
+                        });
+
                     // 表头标题链：祖先分组标题 + 本列标题
                     let mut chain = prefix.to_vec();
                     chain.push(title.clone());
@@ -18278,6 +18408,7 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                             .with_template(child.children.clone())
                             .with_fixed(fixed)
                             .with_header_chain(chain)
+                            .with_header_colors(col_header_text, col_header_bg)
                             .with_width_range(min_width, max_width)
                             .with_resizable(resizable),
                     );
@@ -18804,6 +18935,17 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                     "line" | "underline" => crate::component::widget::tab::TabStyle::Line,
                     _ => crate::component::widget::tab::TabStyle::Card,
                 };
+            }
+            // 标签条配色：可选，未声明时渲染回退主题档（与本次改动前行为一致）
+            // `tab-bg-color` 标签条底色 / `tab-text-color` 常规页签文字色 / `tab-text-active-color` 选中页签文字色
+            if let Some(c) = get_attr_string(component, "tab-bg-color") {
+                tab.tab_bg_color = Some(c);
+            }
+            if let Some(c) = get_attr_string(component, "tab-text-color") {
+                tab.tab_text_color = Some(c);
+            }
+            if let Some(c) = get_attr_string(component, "tab-text-active-color") {
+                tab.tab_text_active_color = Some(c);
             }
             // T2/T3：标签栏摆放方位（top/bottom/left/right，缺省 top）
             if let Some(pos) = get_attr_string(component, "tab-position") {
@@ -24889,5 +25031,112 @@ mod ime_echo_guard_tests {
         reg.handle_ime_preedit(Some("hao".to_string()));
         reg.handle_char_input('你');
         assert_eq!(input_text(&reg, id), "你好你", "组字开始后直投字符不得被旧回声残余吞掉");
+    }
+}
+
+/// advice §66 门禁：`Tab { TabPage { ScrollView { … } } }` 的内层三通道。
+///
+/// 症状形态来自本仓 `statistics.ui` 运营监控页（唯一「TabPage 直接挂 ScrollView」的页面）：
+/// 页内 12 个数据件 `{{}}` 全空、15 颗粒度按钮点「月」后「日」仍亮、换页后回落到 DSL 种子。
+/// 三条同源，卡点都在「页持件表只登记 SV 本体一个件」—— 扁平查找够不到 SV 自持的孙子件。
+#[cfg(test)]
+mod tab_scrollview_inner_channel_tests {
+    use super::*;
+    use crate::component::widget::button::Button;
+    use crate::component::widget::label::Label;
+    use crate::component::widget::tab::TabControl;
+    use huiyu_gui_ui::tree::tokenizer::{AttrValue, Component};
+
+    fn mk_label(cid: u64, dsl: &str) -> Component {
+        let mut c = Component::new("Label".to_string());
+        c.id = cid;
+        c.attributes.insert("id".to_string(), AttrValue::String(dsl.into()));
+        c.attributes.insert("text".to_string(), AttrValue::String("初值".into()));
+        c
+    }
+
+    fn mk_radio(cid: u64, dsl: &str, value: &str) -> Component {
+        let mut c = Component::new("Button".to_string());
+        c.id = cid;
+        c.attributes.insert("id".to_string(), AttrValue::String(dsl.into()));
+        c.attributes.insert("text".to_string(), AttrValue::String(value.into()));
+        c.attributes.insert("active-group".to_string(), AttrValue::String("ops_granularity".into()));
+        c.attributes.insert("active-value".to_string(), AttrValue::String(value.into()));
+        c
+    }
+
+    /// 复刻运营监控页形态：`Tab { TabPage { ScrollView { Label, Button×2 } } }`。
+    /// 页模板是**单个 ScrollView** ⇒ 页持件表只有 SV 本体，孙子件全由 SV 自持。
+    fn registry_with_sv_page() -> WidgetRegistry {
+        let mut sv = Component::new("ScrollView".to_string());
+        sv.id = 7100;
+        sv.children = vec![
+            mk_label(7101, "ops_total"),
+            mk_radio(7102, "g_month", "month"),
+            mk_radio(7103, "g_day", "day"),
+        ];
+        let mut tab = TabControl::new(0.0, 0.0, 600.0, 400.0);
+        tab.add_page_with_template("运营监控", sv);
+        let mut reg = WidgetRegistry::new();
+        reg.insert(1, Arc::new(Mutex::new(Box::new(tab) as Box<dyn Widget>)));
+        reg
+    }
+
+    fn label_text(reg: &mut WidgetRegistry) -> String {
+        let mut out = String::new();
+        assert!(
+            reg.with_widget_by_id::<Label, _>("ops_total", |l| out = l.text.clone()),
+            "页内 SV 孙子件必须可按 DSL id 寻址"
+        );
+        out
+    }
+
+    fn radio_active(reg: &WidgetRegistry, id: u64) -> bool {
+        reg.locate_inner_widget(id)
+            .and_then(|p| {
+                p.lock().ok().map(|w| {
+                    w.as_any().downcast_ref::<Button>().map(|b| b.is_active).unwrap_or(false)
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    /// 门禁②（advice §66 建议 5）：`{{}}` 标量重放必须送到 SV 孙子件。
+    /// 改前 `set_inner_attr_penetrating` → Tab 臂 → 扁平查找落空、且无任何告警。
+    #[test]
+    fn scalar_replay_reaches_scrollview_grandchild() {
+        let mut reg = registry_with_sv_page();
+        assert!(
+            reg.set_inner_attr_penetrating(7101, "text", "总数 128"),
+            "页内 SV 孙子件的标量重放应命中（改前必落空）"
+        );
+        assert_eq!(label_text(&mut reg), "总数 128");
+    }
+
+    /// 门禁①（advice §66 建议 5）：`active-group` 单选必须覆盖 SV 内层按钮。
+    /// 改前遍历只有主注册表顶层 ⇒ 四颗粒度按钮同时亮。
+    #[test]
+    fn active_group_radio_covers_scrollview_buttons() {
+        let mut reg = registry_with_sv_page();
+        reg.apply_active_radio("ops_granularity", 7102);
+        assert!(radio_active(&reg, 7102), "被点的「月」应高亮");
+        assert!(!radio_active(&reg, 7103), "同组「日」应被熄灭（改前两颗同时亮）");
+        assert!(reg.needs_full_render, "内层件不在脏区体系，命中后须请求整帧重绘");
+
+        // 换页/重建后命令式选组同样要够得到（此前只有顶层按钮能被 `set_active_by_key` 刷到）
+        assert!(reg.set_active_by_key("ops_granularity", "day"), "组内应存在 day 项");
+        assert!(radio_active(&reg, 7103) && !radio_active(&reg, 7102), "选组应整体互斥");
+    }
+
+    /// 门禁③：数据回灌（`data:` 集合）也必须能下钻到内层件——`with_inner_widget_mut` 走
+    /// `locate_inner_widget`，与本条同源；这里顺带钉住 `set_inner_attr_penetrating` 的
+    /// 「件不存在 ⇒ false、件存在但送不到 ⇒ warn + false」两条语义不互相污染。
+    #[test]
+    fn absent_inner_id_still_reports_miss() {
+        let mut reg = registry_with_sv_page();
+        assert!(
+            !reg.set_inner_attr_penetrating(9999, "text", "x"),
+            "不存在的 id 必须回 false（不得误报成功）"
+        );
     }
 }

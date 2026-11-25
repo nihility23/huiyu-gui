@@ -399,6 +399,28 @@ pub struct TableColumn {
     /// 扁平表头为 `[title]`；`Column { Column { ... } }` 嵌套时由 DSL 解析器写入
     /// 完整链路，表头总高按最大链长分层绘制（相邻同前缀列横向合并）。
     pub header_chain: Vec<String>,
+    /// 列级表头文本色（DSL `header-text-color`）：覆盖表级同名属性。
+    /// **默认值＝跟随表级**——未声明 / `inherit` / `auto` / `default` / 空串 / 非法颜色串
+    /// 一律回退表级 `header-text-color`（再退主题 on_surface），不会把表级配色打掉。
+    pub header_text_color: Option<String>,
+    /// 列级表头背景色（DSL `header-bg-color`）：仅叶子单列覆盖表级底色。
+    /// **默认值＝跟随表级**——未声明 / 关键字 / 非法颜色串一律不铺，表级底色自然透出。
+    /// 支持渐变串。
+    pub header_bg_color: Option<String>,
+}
+
+/// 列级配色「跟随表级」关键字归一：`inherit` / `auto` / `default` / 空白串 ⇒ `None`。
+///
+/// 放在结构体之外而非 `with_header_colors` 内：DSL 解析与命令式 API 两条入口共用同一口径，
+/// 避免「DSL 写了 inherit 生效、代码里写 inherit 不生效」这类静默不一致。
+fn normalize_header_color_override(raw: Option<String>) -> Option<String> {
+    raw.filter(|s| {
+        let t = s.trim();
+        !t.is_empty()
+            && !t.eq_ignore_ascii_case("inherit")
+            && !t.eq_ignore_ascii_case("auto")
+            && !t.eq_ignore_ascii_case("default")
+    })
 }
 
 impl TableColumn {
@@ -415,7 +437,20 @@ impl TableColumn {
             max_width: None,
             resizable: true,
             header_chain: vec![title.to_string()],
+            header_text_color: None,
+            header_bg_color: None,
         }
+    }
+
+    /// 设置列级表头配色（`header-text-color` / `header-bg-color`，覆盖表级同名属性）。
+    ///
+    /// 默认值＝**跟随表级**：`inherit` / `auto` / `default` / 空串一律归一为 `None`，
+    /// 渲染时回退表级配置。这样从别处复制来的列定义即使带着颜色串，也能显式交回表级，
+    /// 不必逐条删属性。
+    pub fn with_header_colors(mut self, text_color: Option<String>, bg_color: Option<String>) -> Self {
+        self.header_text_color = normalize_header_color_override(text_color);
+        self.header_bg_color = normalize_header_color_override(bg_color);
+        self
     }
 
     /// 把宽度钳进本列的 `[min_width, max_width]` 区间（拖拽/自适应分摊共用）。
@@ -4832,6 +4867,23 @@ impl Table {
             let cell_h = level_h * row_span as f32;
             let is_leaf = level + 1 == depth;
 
+            // 列级表头背景（`Column` 的 `header-bg-color`）：仅叶子单列覆盖表级底色；
+            // 合并分组格（j > i+1 或非叶子）语义上属整组，不取单列色。
+            //
+            // 默认值＝跟随表级：**只有能解析的列级色才铺**。写坏的串不铺，表级底色自然透出——
+            // 若走 `resolve_paint`，非法值会被回退成主题 surface 实心块，反而把表级配色盖掉。
+            if is_leaf && j == i + 1 {
+                if let Some(col_bg) = self.columns[c0]
+                    .header_bg_color
+                    .as_ref()
+                    .and_then(|c| crate::ui::gradient_util::parse_color_style(c))
+                {
+                    let r = Rectangle::new(x as i32, cell_y as i32, width as i32, cell_h.round() as i32);
+                    let attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(col_bg));
+                    render.draw_shape(Shape::Rectangle(ShapeAttr(r, attr)));
+                }
+            }
+
             // 排序高亮 / 分组预览高亮：仅叶子单列（多级下不铺满整条表头，避免误读）
             if is_leaf && j == i + 1 {
                 if Some(c0) == self.sort_column || self.group_preview_col.get() == Some(c0) {
@@ -4885,7 +4937,19 @@ impl Table {
             let text_y = cell_y + (cell_h - font_size) / 2.0;
             let text = Text::new(text_x as i32, text_y as i32, display_title)
                 .with_font(Font::new(theme.font_family.clone(), font_size));
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color)));
+            // 文本色：列级 `header-text-color` 覆盖 → 表级 → 主题 on_surface
+            // （合并分组格取首列的列级色；组内各列配色不同时以首列为准）
+            //
+            // 默认值＝跟随表级：**只有解析成功才覆盖**。未声明 / `inherit` / 写坏的串
+            // 一律回退表级 `text_color`（而不是主题 on_surface，免得单列非法值打掉表级配色）。
+            // 文本不吃渐变 ⇒ 取代表纯色（渐进取首色标）。
+            let cell_text_color = self.columns[c0]
+                .header_text_color
+                .as_ref()
+                .and_then(|c| crate::ui::gradient_util::parse_color_style(c))
+                .and_then(|cs| cs.solid_color())
+                .unwrap_or(text_color);
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(cell_text_color)));
             render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
 
             x += width;
@@ -8611,5 +8675,48 @@ mod multiline_cell_tests {
         assert!(t.text_cell_at(20.0, 30.0).is_some(), "单行格应可划选");
         t.set_max_lines(2);
         assert!(t.text_cell_at(20.0, 30.0).is_none(), "多行格暂不参与划选");
+    }
+
+    /// 列级表头配色：`with_header_colors` 落位 + 缺省 None（缺省时渲染回退表级/主题，零回归）。
+    /// DSL `Column { header-text-color / header-bg-color }` 经 widget_trait 解析落到这两个字段。
+    #[test]
+    fn column_header_colors_default_none_and_builder_applies() {
+        let plain = TableColumn::new("a", "甲", 100.0);
+        assert!(plain.header_text_color.is_none(), "缺省列不得带表头文本色（回退表级配置）");
+        assert!(plain.header_bg_color.is_none(), "缺省列不得带表头背景色（回退表级配置）");
+
+        let styled = TableColumn::new("b", "乙", 100.0)
+            .with_header_colors(Some("#ff0000".into()), Some("gradient:...".into()));
+        assert_eq!(styled.header_text_color.as_deref(), Some("#ff0000"));
+        assert!(styled.header_bg_color.is_some());
+    }
+
+    /// 「跟随表级」的默认值语义：`inherit` / `auto` / `default` / 空白串在构建期即归一为 `None`，
+    /// 渲染层据此回退表级配置——列级不会因为写了个关键字（或复制来的残留值）把表级色打掉。
+    #[test]
+    fn column_header_colors_inherit_keywords_fall_back_to_table_level() {
+        for kw in ["inherit", "INHERIT", "auto", "default", "  ", ""] {
+            let col = TableColumn::new("c", "丙", 80.0)
+                .with_header_colors(Some(kw.into()), Some(kw.into()));
+            assert!(
+                col.header_text_color.is_none(),
+                "`{kw}` 应归一为 None（跟随表级），实得 {:?}",
+                col.header_text_color
+            );
+            assert!(
+                col.header_bg_color.is_none(),
+                "`{kw}` 应归一为 None（跟随表级），实得 {:?}",
+                col.header_bg_color
+            );
+        }
+
+        // 非法颜色串不归一（字段保留原样），渲染层靠「解析成功才覆盖」回退表级——
+        // 此处钉住解析判定本身：非法串解析不出样式 ⇒ 渲染必走表级分支。
+        let bad = TableColumn::new("d", "丁", 80.0)
+            .with_header_colors(Some("not-a-color".into()), Some("not-a-color".into()));
+        assert!(
+            crate::ui::gradient_util::parse_color_style(bad.header_text_color.as_deref().unwrap()).is_none(),
+            "非法串不应解析出样式——渲染层据此回退表级而非主题色"
+        );
     }
 }

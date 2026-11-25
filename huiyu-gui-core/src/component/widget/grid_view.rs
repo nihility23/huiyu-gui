@@ -777,12 +777,16 @@ impl GridView {
         if self.data.is_empty() {
             return result;
         }
-        if let Some(item) = self.data.get(index) {
-            let display = item.display_value();
-            result = result.replace("$name", &display).replace("{{name}}", &display);
-        }
+        // 逐字段解析先行，`$name` / `{{name}}` 仅在数据项无 `name` 字段时兜底 `display_value()`
+        // （advice §64：与 List 同口径，否则带 `name` 字段的行在网格里仍取不到自己）。
         result = List::resolve_field_vars(&result, index, &self.data);
         result = List::resolve_dollar_fields(&result, index, &self.data);
+        if let Some(item) = self.data.get(index) {
+            if item.get_value("name").is_none() {
+                let display = item.display_value();
+                result = result.replace("$name", &display).replace("{{name}}", &display);
+            }
+        }
         result
     }
 }
