@@ -48,6 +48,19 @@ pub(crate) fn size_or(c: &Component, key: &str, fallback: f32) -> f32 {
     attr_px(c, key).or_else(|| wrap_size(c, key)).unwrap_or(fallback)
 }
 
+/// [`size_or`] 的带宽度上下文版本：调用方已知子件在该轴交叉方向的实际落位宽度时使用。
+///
+/// 典型场景：竖排容器先算出 `child_w`（match_parent ⇒ 容器内容宽），再量
+/// `height: wrap_content` 的多行 Label——无宽度上下文时多行 Label 会因取不到宽度
+/// 回退单行高，说明文字按真实宽度软换行后溢出盒外、压到后续兄弟（ecg-mis VIP
+/// 密码框说明行压住输入框即此根因，2026-11-25）。口径与主引擎 `get_dimension`
+/// 传 available_width 同源。
+pub(crate) fn size_or_w(c: &Component, key: &str, available_cross: f32, fallback: f32) -> f32 {
+    attr_px(c, key)
+        .or_else(|| wrap_size_w(c, key, available_cross))
+        .unwrap_or(fallback)
+}
+
 /// 显式声明了 `wrap_content` 时的内容自然尺寸；其它取值（像素 / match_parent / 未写）返回 `None`。
 ///
 /// 无可用宽度上下文的版本（多行 Label 高度会因取不到宽度回退单行）——仅在调用方本就无从得知

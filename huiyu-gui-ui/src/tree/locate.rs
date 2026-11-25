@@ -2907,6 +2907,42 @@ fn estimate_text_width(text: &str, font_size: f32) -> f32 {
     }).sum::<f32>() * font_size
 }
 
+/// 多行文本按可用宽度折行后的**行数**（估算口径，与渲染侧逐字贪心软换行同源）。
+///
+/// 折行规则：显式 `\n` 强制断行；其余逐字符累加、放不下即断行。单字宽沿用
+/// [`estimate_text_width`] 口径（CJK/全角≈1em、其余≈0.75em）。
+///
+/// 对外出口：除了本文件 `calculate_content_size_with_context` 的 Label 高度臂，
+/// Dialog 在**建件后**收到绑定文本推入（`set_inner_widget_attr`）时也用它重排多行
+/// 说明 Label 的盒高——绑定文本建件期拿不到真实内容，推入点必须补偿行数，
+/// 否则说明文字按真实宽度软换行后溢出盒外、压到后续兄弟（ecg-mis VIP 密码框
+/// 说明行压住输入框，2026-11-25）。
+pub fn estimate_multiline_line_count(text: &str, font_size: f32, content_width: f32) -> f32 {
+    if content_width <= 0.0 {
+        // 无可用宽度参照系：按显式 \n 段数计（至少 1 行），与「回退单行」不混淆
+        let segs = text.split('\n').count().max(1) as f32;
+        return segs;
+    }
+    let mut line_count = 1.0f32;
+    let mut cur_w = 0.0f32;
+    for ch in text.chars() {
+        if ch == '\n' {
+            line_count += 1.0;
+            cur_w = 0.0;
+            continue;
+        }
+        let coeff = if (ch as u32) > 0x2E80 { 1.0 } else { 0.75 };
+        let cw = coeff * font_size;
+        if cur_w > 0.0 && cur_w + cw > content_width {
+            line_count += 1.0;
+            cur_w = cw;
+        } else {
+            cur_w += cw;
+        }
+    }
+    line_count
+}
+
 /// `wrap_content` 的内容自然尺寸（对外出口）。
 ///
 /// 主布局引擎经 `get_dimension` 内部调用本实现；自绘容器（ScrollView / List / Table /
@@ -2999,24 +3035,9 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
                             // 只按面积估行数，忽略成团字符/单词换行占不满行尾的空隙，常比真实折行少 1 行，
                             // 于是 `wrap_content` 盒高矮于一行 → 多出的真实行溢出盒子、压到下一兄弟
                             // （launcher 卡片描述文字重叠即此根因）。单字宽沿用 `estimate_text_width` 口径：
-                            // CJK/全角≈1em、其余≈0.75em。
-                            let mut line_count = 1.0f32;
-                            let mut cur_w = 0.0f32;
-                            for ch in text.chars() {
-                                if ch == '\n' {
-                                    line_count += 1.0;
-                                    cur_w = 0.0;
-                                    continue;
-                                }
-                                let coeff = if (ch as u32) > 0x2E80 { 1.0 } else { 0.75 };
-                                let cw = coeff * font_size;
-                                if cur_w > 0.0 && cur_w + cw > content_width {
-                                    line_count += 1.0;
-                                    cur_w = cw;
-                                } else {
-                                    cur_w += cw;
-                                }
-                            }
+                            // CJK/全角≈1em、其余≈0.75em。实现下沉为 [`estimate_multiline_line_count`]，
+                            // 供 Dialog 绑定文本推入后的重排复用（同一份算式，两侧不分叉）。
+                            let line_count = estimate_multiline_line_count(text, font_size, content_width);
                             // 行高与 label.rs 中 render_multiline 同源：显式 line-height(>0) 优先，
                             // 否则回退 font_size + 4.0（见 Label::effective_line_height）。
                             let lh_attr = get_attr_as_float(component, "line-height", 0.0)

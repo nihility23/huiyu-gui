@@ -753,6 +753,9 @@ pub struct Table {
     hovered_row: Option<usize>,
     /// 当前悬停的列索引
     hovered_col: Option<usize>,
+    /// 当前悬停的表头列（真实列下标）：仅鼠标落在表头带时非空，与数据区 `hovered_row/hovered_col`
+    /// 互斥，专供表头标题被省略号截断时的悬停 tooltip（见 `render_header_level`）。
+    hovered_header_col: Option<usize>,
 
     /// 表格控件是否获得焦点
     pub is_focused: bool,
@@ -961,6 +964,7 @@ impl Table {
             selected_col: None,
             hovered_row: None,
             hovered_col: None,
+            hovered_header_col: None,
             is_focused: false,
             is_pressed: false,
             is_dragging_scrollbar_y: false,
@@ -4196,8 +4200,11 @@ impl Table {
     pub fn handle_mouse_move_changed(&mut self, mx: f32, my: f32) -> bool {
         let old_row = self.hovered_row;
         let old_col = self.hovered_col;
+        let old_header = self.hovered_header_col;
         self.handle_mouse_move(mx, my);
-        old_row != self.hovered_row || old_col != self.hovered_col
+        old_row != self.hovered_row
+            || old_col != self.hovered_col
+            || old_header != self.hovered_header_col
     }
 
     /// 处理滚动条拖拽 / 列宽拖拽；返回视觉是否真的变了（调用方据此标脏重绘）
@@ -4844,7 +4851,8 @@ impl Table {
             }
 
             // 标题（叶子列额外携带排序箭头与分组标记）
-            let mut title = self.columns[c0].header_chain[k0].clone();
+            let header_name = self.columns[c0].header_chain[k0].clone();
+            let mut title = header_name.clone();
             if is_leaf {
                 if Some(c0) == self.sort_column {
                     title = format!("{} {}", title, if self.sort_ascending { "↑" } else { "↓" });
@@ -4855,6 +4863,24 @@ impl Table {
             }
             let avail_w = (width - 20.0).max(0.0);
             let display_title = self.fit_text(&*render, &title, font_size, avail_w);
+
+            // 表头标题被省略号截断（`display_title != title`）且本合并格正被悬停时，记下**纯列名**
+            // （不含排序箭头/分组标记）作全文，复用数据格那条 `cell_tooltip` → `draw_cell_tooltip`
+            // 链路：表头格锚点 `y=cell_y`、`h=cell_h`，`natural_by = tip.y + tip.h + 2` 让浮层正好
+            // 落在表头下缘（自 body_top 起），补上「数据格有 tooltip、表头没有」的缺口。
+            // 命中判据「悬停表头列落在本格覆盖列区间 `cols[i..j]`」，兼容多级/合并表头。
+            if display_title != title
+                && self.hovered_header_col.map_or(false, |hc| cols[i..j].contains(&hc))
+            {
+                *self.cell_tooltip.borrow_mut() = Some(CellTooltip {
+                    text: header_name,
+                    x,
+                    y: cell_y,
+                    w: width,
+                    h: cell_h,
+                });
+            }
+
             let text_x = x + 10.0;
             let text_y = cell_y + (cell_h - font_size) / 2.0;
             let text = Text::new(text_x as i32, text_y as i32, display_title)
@@ -5911,17 +5937,20 @@ impl Hoverable for Table {
         if mx < self.x || mx > self.x + self.width || my < self.y || my > self.y + self.height {
             self.hovered_row = None;
             self.hovered_col = None;
+            self.hovered_header_col = None;
             return;
         }
 
-        // 如果在表头区域
+        // 如果在表头区域：清空数据区悬停态，改记悬停表头列（供标题被省略号截断时弹表头 tooltip）
         if my <= self.y + self.header_height {
             self.hovered_row = None;
             self.hovered_col = None;
+            self.hovered_header_col = self.hit_col(mx);
             return;
         }
 
         // 计算悬停的行槽位并映射到数据行（后半：分组带行无悬停/列悬停态）
+        self.hovered_header_col = None;
         match self.y_to_slot(my).and_then(|slot| Some((slot, self.row_slots[slot]))) {
             Some((_, RowSlot::Data(row_index))) => {
                 self.hovered_row = Some(row_index);

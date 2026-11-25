@@ -720,6 +720,10 @@ pub struct Tree {
     pub default_selected: Option<String>,
     /// 默认勾选的节点 key 列表（`default-checked: "k1,k2"`）：仅 `checkable` 时生效
     pub default_checked_keys: Vec<String>,
+    /// 最近一次经 `set_default_checked` 记下的 spec 原文：供 `set_attr("default-checked")`
+    /// 的绑定重放做同值短路（绑定重放每轮回推同一份 spec，不短路会把用户手点的勾选冲掉）。
+    /// 命令式入口不走短路（调用方明确要重放），但同样会更新本值。
+    pub last_checked_spec: Option<String>,
     /// 默认值是否已应用：只在数据首次到达时应用一次，之后的数据刷新不覆盖用户交互
     defaults_applied: bool,
     /// `reapply-defaults` 开关。默认 `false` —— 保持「默认值只应用一次」既有语义
@@ -813,6 +817,7 @@ impl Tree {
             default_expanded_paths: Vec::new(),
             default_selected: None,
             default_checked_keys: Vec::new(),
+            last_checked_spec: None,
             defaults_applied: false,
             reapply_defaults: false,
             searchable: false,
@@ -845,6 +850,11 @@ impl Tree {
 
     /// 设置树的数据，从根节点数据列表构建整棵树
     pub fn set_data<T: TreeItemData + 'static>(&mut self, items: Vec<T>) {
+        // 空推送 = 「退回无数据态」，与 [`Self::set_data_any`] 同口径（见彼处注释）。
+        if items.is_empty() {
+            self.clear_data();
+            return;
+        }
         self.roots = items.into_iter()
             .map(|item| InternalTreeNode::from_data(Box::new(item)))
             .collect();
@@ -883,6 +893,14 @@ impl Tree {
     /// 注意：此方法尝试 downcast 为具体类型以正确提取子节点
     /// 如果 downcast 失败，则使用 AnyTreeItemData 包装（子节点为空）
     pub fn set_data_any(&mut self, items: Vec<Box<dyn std::any::Any + Send + Sync>>) {
+        // 空推送 = 「退回无数据态」（与 [`Self::clear_data`] 同语义）：模型行清空（如对话框
+        // 关闭/重开）经数据回灌走的就是这条路。此前只在 roots 非空时重建，`defaults_applied`
+        // 残留为 true ⇒ 下次填充数据时默认展开/选中/勾选全部被跳过（实测：管理科室对话框
+        // 关闭再打开，「已选 N 个科室」统计在、树行在、勾选全丢）。
+        if items.is_empty() {
+            self.clear_data();
+            return;
+        }
         // 保存旧的展开状态
         let old_expanded = self.collect_expanded_states();
         self.roots = items.into_iter()
@@ -895,12 +913,19 @@ impl Tree {
         self.restore_expanded_states(&old_expanded);
         // 数据重建后按当前关键词重建过滤集。
         self.rebuild_filter();
-        self.apply_defaults(false);
+        // 与 [`Self::set_data`] 同口径：`reapply-defaults` 开 ⇒ 每次数据重建都重放默认值。
+        // 此前硬编码 false，使 DSL 侧 `reapply-defaults: true` 在回灌路径上静默失效。
+        self.apply_defaults(self.reapply_defaults);
     }
 
     /// 从 Box<dyn TreeItemData> 列表设置树的数据（推荐使用此方法）
     /// 此方法能正确递归构建子树，因为 TreeItemData::children() 可用
     pub fn set_data_from_items(&mut self, items: Vec<Box<dyn TreeItemData>>) {
+        // 空推送 = 「退回无数据态」，与 [`Self::set_data_any`] 同口径（见彼处注释）。
+        if items.is_empty() {
+            self.clear_data();
+            return;
+        }
         // 保存旧的展开状态
         let old_expanded = self.collect_expanded_states();
         self.roots = items.into_iter()
@@ -910,7 +935,8 @@ impl Tree {
         self.restore_expanded_states(&old_expanded);
         // 数据重建后按当前关键词重建过滤集。
         self.rebuild_filter();
-        self.apply_defaults(false);
+        // 与 [`Self::set_data`] 同口径：尊重 `reapply-defaults`（此前硬编码 false）。
+        self.apply_defaults(self.reapply_defaults);
     }
 
     /// 收集当前所有节点的展开状态（按 key 索引）
@@ -1700,16 +1726,49 @@ impl Tree {
     }
 
     /// 默认勾选：按 key 定位并联动子孙/祖先（`set_checked_synced`），与手点复选框结果一致。
-    fn apply_default_checks(&mut self) {
+    ///
+    /// `force = true`（运行期重放 / `reapply-defaults` 的数据重建）先**清空全部勾选**
+    /// 再按 spec 逐个勾上——语义是「勾选集合以声明的 spec 为准」：
+    /// `default-checked` 是可绑定属性，绑定重放会在每次回调收尾整表重推，若无条件重置
+    /// 会把用户手点的勾选冲掉，故同值（spec 未变）在 `set_attr` 入口短路；
+    /// spec 变了（换用户 / 重新加载回读）就整体重置，杜绝「上一次的勾选残留」。
+    /// `force = false`（数据首到）数据本身就是全新未勾的，直接按 spec 勾即可。
+    fn apply_default_checks(&mut self, force: bool) {
         if !self.checkable {
             return;
+        }
+        if force {
+            Self::clear_checked_in(&mut self.roots);
         }
         let keys = self.default_checked_keys.clone();
         for key in &keys {
             if let Some(path) = self.find_path_by_key(key) {
-                self.set_checked_synced(&path, true);
+                // 与手点复选框逐字同语义：置勾 + 向下传播（容器 key = 全选其子树）+ 向上同步祖先。
+                // 不能用 set_checked_synced：它不下钻，随后的 propagate_up 按「子全勾才勾父」
+                // 会当场撤销容器自身的勾选（勾 B ⇒ B1 未勾 ⇒ B 被判回未勾）。
+                if let Some(node) = self.find_node_by_path_mut(&path) {
+                    node.checked = true;
+                    node.indeterminate = false;
+                    InternalTreeNode::propagate_down(node, true);
+                }
+                Self::propagate_up(&mut self.roots, &path);
             }
         }
+    }
+
+    /// 递归清空一棵子树内所有节点的勾选 / 半选态。
+    fn clear_checked_in(nodes: &mut [InternalTreeNode]) {
+        for node in nodes.iter_mut() {
+            node.checked = false;
+            node.indeterminate = false;
+            Self::clear_checked_in(&mut node.children);
+        }
+    }
+
+    /// 清空全部勾选（含父节点半选），不动展开/选中等其它状态。
+    /// 供 View 侧做「丢弃未保存勾选、回到初始态」的命令式重置（配合 `set_default_checked` 重放）。
+    pub fn clear_checked(&mut self) {
+        Self::clear_checked_in(&mut self.roots);
     }
 
     /// 把默认值应用到当前数据上。
@@ -1723,7 +1782,7 @@ impl Tree {
         self.defaults_applied = true;
         self.apply_default_expansion();
         self.apply_default_selection();
-        self.apply_default_checks();
+        self.apply_default_checks(force);
     }
 
     /// `default-selected` 取值解析：先按 key，未命中且能解析成索引路径且节点存在时按路径。
@@ -1741,7 +1800,7 @@ impl Tree {
         }
         self.checkable = checkable;
         if checkable {
-            self.apply_default_checks();
+            self.apply_default_checks(false);
         }
     }
 
@@ -1771,7 +1830,12 @@ impl Tree {
     }
 
     /// 运行时设默认勾选的 key（`"k1,k2"`，需 `checkable`）并当场重放。
+    ///
+    /// 命令式入口**总是**执行（调用方明确要重放）；`last_checked_spec` 只供
+    /// `set_attr("default-checked")` 的绑定重放做同值短路——绑定重放每次回调收尾
+    /// 都会整表重推，无差别 force 重置会把用户手点的勾选冲掉（见 `apply_default_checks`）。
     pub fn set_default_checked(&mut self, spec: &str) {
+        self.last_checked_spec = Some(spec.to_string());
         self.default_checked_keys = Tree::parse_key_list(spec);
         self.apply_defaults(true);
     }
@@ -3267,7 +3331,14 @@ impl Widget for Tree {
             }
             "default-expanded" => self.set_default_expanded(value),
             "default-selected" => self.set_default_selected(value),
-            "default-checked" => self.set_default_checked(value),
+            // 绑定重放每次回调收尾都会把同一份 spec 整表重推：同值短路，避免
+            // force 重置把用户手点的勾选冲掉；spec 变了才整体重放（换用户/重新加载回读）。
+            "default-checked" => {
+                if self.last_checked_spec.as_deref() == Some(value) {
+                    return;
+                }
+                self.set_default_checked(value);
+            }
             // 搜索参与字段（逗号串）/ 默认值重放开关（布尔）。
             "search-fields" => self.set_search_fields(value),
             "reapply-defaults" => self.reapply_defaults = parse_flag(value),
@@ -3579,6 +3650,51 @@ mod tests {
         assert_eq!(tree.resolve_drop_target(10.0, 145.0), Some((vec![1], TreeDropMode::After)));
         // 越过末行（第 7 行起为尾部空白）→ None。
         assert_eq!(tree.resolve_drop_target(10.0, 210.0), None);
+    }
+
+    /// force 重放 = 勾选集合以 spec 为准：先清空全部勾选（含手点的多余项）再按 spec 勾上。
+    ///
+    /// 业务背景（管理科室勾选树）：`default-checked` 是绑定属性，重新加载回读后 spec 重放
+    /// 必须把用户未保存的多余勾选一并丢弃；而 set_attr 入口的**同值短路**保证绑定重放
+    /// 每轮回推同一份 spec 时不会冲掉用户手点的勾选。
+    #[test]
+    fn default_checked_force_replay_resets_to_spec() {
+        let mut tree = sample_tree();
+        tree.checkable = true;
+        // 容器 key（B）= 勾选其子树：get_checked_keys 含 B 与 B1
+        tree.set_default_checked("A1,B");
+        assert_eq!(tree.get_checked_keys(), vec!["A1".to_string(), "B".to_string(), "B1".to_string()]);
+        // 用户手点多勾 A3（模拟点复选框）
+        let p_a3 = tree.find_path_by_key("A3").unwrap();
+        tree.set_checked_synced(&p_a3, true);
+        assert_eq!(tree.get_checked_keys().len(), 4);
+
+        // 同值 spec 经 set_attr 重放 → 短路，不冲掉手点项
+        tree.set_attr("default-checked", "A1,B");
+        assert_eq!(tree.get_checked_keys().len(), 4, "同值重放不得重置用户勾选");
+
+        // 新 spec（重新加载回读）经 set_attr 重放 → 整体重置为 spec
+        tree.set_attr("default-checked", "A1,A2");
+        assert_eq!(
+            tree.get_checked_keys(),
+            vec!["A1".to_string(), "A2".to_string()],
+            "spec 变更后必须整体重置：多余的 B/B1 / 手点的 A3 都要清掉"
+        );
+    }
+
+    /// clear_checked 只动勾选态，随后 set_default_checked 能按 spec 重放。
+    #[test]
+    fn clear_checked_resets_checks_only() {
+        let mut tree = sample_tree();
+        tree.checkable = true;
+        tree.set_default_checked("A1,B");
+        assert_eq!(tree.get_checked_keys().len(), 3);
+        tree.clear_checked();
+        assert!(tree.get_checked_keys().is_empty(), "清空后不得残留勾选");
+        // 重放 spec 勾选照常生效（View 侧「重新加载」的命令式重置路径）；
+        // 勾叶子 B1 后父节点 B 随 propagate_up 自动变全勾——与手点复选框一致
+        tree.set_default_checked("B1");
+        assert_eq!(tree.get_checked_keys(), vec!["B".to_string(), "B1".to_string()]);
     }
 
     #[test]
@@ -4383,6 +4499,38 @@ mod tests {
         assert_eq!(tree.visible_count(), 2);
         tree.set_data(nested_nodes());
         assert_eq!(tree.visible_count(), 5, "reapply-defaults=true ⇒ 二次 set_data 重新按 default-expand-* 铺开");
+    }
+
+    /// 关闭（模型清空 ⇒ 空推送）再打开（新数据到达）后，默认勾选必须重新应用。
+    ///
+    /// 业务背景（管理科室对话框）：关闭时 View 清空行模型，数据回灌推**空数组**；此前
+    /// 空推送不会退回「无数据态」，`defaults_applied` 残留 true ⇒ 重开时全新（全未勾）节点
+    /// 的默认勾选被跳过——真机实测：统计行「已选 4 个科室」在、树行在、勾选全丢。
+    #[test]
+    fn empty_push_resets_defaults_for_reopen() {
+        let boxed = |v: Vec<TNode>| -> Vec<Box<dyn TreeItemData>> {
+            v.into_iter().map(|n| Box::new(n) as Box<dyn TreeItemData>).collect()
+        };
+        let mut tree = Tree::new(0.0, 0.0, 200.0, 600.0);
+        tree.checkable = true;
+        tree.set_attr("default-checked", "A1,B");
+
+        // 首次打开：数据到达，默认勾选应用（A1 + 容器 B + B1）
+        tree.set_data_from_items(boxed(nested_nodes()));
+        assert_eq!(tree.get_checked_keys().len(), 3, "首次打开：默认勾选生效");
+
+        // 关闭：模型清空 ⇒ 数据回灌推空数组 → 必须退回无数据态
+        tree.set_data_from_items(boxed(Vec::new()));
+        assert_eq!(tree.root_count(), 0);
+        assert!(!tree.defaults_applied, "空推送必须复位 defaults_applied（退回无数据态）");
+
+        // 重新打开：新数据（全未勾的新节点）到达，默认勾选必须重新应用
+        tree.set_data_from_items(boxed(nested_nodes()));
+        assert_eq!(
+            tree.get_checked_keys().len(),
+            3,
+            "重开后默认勾选必须重新应用（此前 defaults_applied 残留导致勾选全丢）"
+        );
     }
 
     ///  搜索字段测试专用节点：`get_value("org_code")` 回返字段内容，其他字段回 `None`。

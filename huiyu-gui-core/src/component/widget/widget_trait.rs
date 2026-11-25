@@ -13715,6 +13715,52 @@ impl WidgetRegistry {
             self.mark_dirty_full(splitter_id);
             return true;
         }
+        // 4. 浮层宿主路径：Dialog/Drawer/FloatLayout 的内容子件不进主注册表、也不在插槽
+        //    ScrollView/Splitter 内（同 `get_input_bindings` 的宿主下钻口径），前三条路都搜不到
+        //    ——须逐浮层宿主下钻 `inner_widget_entries` 按 DSL id 命中。命中后标脏宿主并请求
+        //    全量渲染：浮层内容不在基础层脏区体系内，宿主级全量重绘是唯一稳妥的回写显示口径
+        //    （典型调用点：对话框内 `checkable` 树的勾选集合读取后的重绘）。
+        let mut host_hit: Option<(u64, WidgetPtr)> = None;
+        for (hid, widget_ptr) in self.widgets.iter() {
+            if let Ok(w) = widget_ptr.lock() {
+                let entries: Vec<(u64, WidgetPtr)> = if let Some(d) = w.as_any().downcast_ref::<crate::component::widget::dialog::Dialog>() {
+                    d.inner_widget_entries()
+                } else if let Some(dr) = w.as_any().downcast_ref::<crate::component::widget::drawer::Drawer>() {
+                    dr.inner_widget_entries()
+                } else if let Some(fl) = w.as_any().downcast_ref::<crate::component::widget::float_layout::FloatLayout>() {
+                    fl.inner_widget_entries()
+                } else {
+                    Vec::new()
+                };
+                for (_, inner) in entries {
+                    let matched = match inner.lock() {
+                        Ok(iw) => iw
+                            .as_any()
+                            .downcast_ref::<crate::component::widget::tree::Tree>()
+                            .map(|tree| tree.id == id)
+                            .unwrap_or(false),
+                        Err(_) => false,
+                    };
+                    if matched {
+                        host_hit = Some((*hid, inner));
+                        break;
+                    }
+                }
+            }
+            if host_hit.is_some() {
+                break;
+            }
+        }
+        if let Some((host_id, ptr)) = host_hit {
+            if let Ok(mut w) = ptr.lock() {
+                if let Some(tree) = w.as_any_mut().downcast_mut::<crate::component::widget::tree::Tree>() {
+                    f(tree);
+                }
+            }
+            self.mark_dirty_full(host_id);
+            self.overlay_dirty = true;
+            return true;
+        }
         false
     }
 

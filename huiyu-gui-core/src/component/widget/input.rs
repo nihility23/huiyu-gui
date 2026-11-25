@@ -1871,6 +1871,19 @@ impl Widget for Input {
                 if self.text == value {
                     return;
                 }
+                // IME 组字态防吸收：聚焦且正在组字时，model→widget 的绑定重放会把
+                // `get_input_bindings` 回写的「text + 未上屏合成串」（见
+                // `model_value_with_preedit`）原样推回本组件；此时 `ime_preedit` 仍挂着，
+                // 一旦写进 `text`，屏显就变成 text(含合成串)+合成串 翻倍，且每轮重放
+                // 再多一份——切换输入法时 OS 终止当前合成（Preedit("") + Commit(原始拼音)）
+                // 派发回调触发属性重放，与新 IME 的组字交错，正是「切换输入法后内容
+                // 重复翻倍」的根源。组字期间一律不接收 text 回写；合成结束（commit/失焦
+                // 置空 preedit）后的下一轮重放值已不含合成串，照常落笔，无永久丢失。
+                if self.is_focused
+                    && self.ime_preedit.as_deref().is_some_and(|p| !p.is_empty())
+                {
+                    return;
+                }
                 self.text = value.to_string();
                 self.cursor = value.chars().count();
                 return;
@@ -2187,5 +2200,34 @@ mod tests {
         assert_eq!(inp.model_value_with_preedit(), "he世界llo");
         inp.ime_preedit = None;
         assert_eq!(inp.model_value_with_preedit(), "hello");
+    }
+
+    /// 组字态防吸收：聚焦且有非空合成串时，`set_attr("value")` 不得把
+    /// 「text+合成串」的绑定重放回显写进 `text`——否则屏显翻倍、逐轮累加
+    /// （切换输入法时 commit→回调→属性重放 与新 IME 组字交错的必现缺陷）。
+    #[test]
+    fn set_attr_value_ignored_while_composing() {
+        let mut inp = line_input("", 0.0, 10.0);
+        inp.set_focused(true);
+        inp.ime_preedit = Some("li'ba".to_string());
+        // 绑定重放推回的正是 `get_input_bindings` 回写的「text+合成串」
+        inp.set_attr("value", "li'ba");
+        assert_eq!(inp.text, "", "组字态下 text 不得吸收合成串");
+        assert_eq!(inp.ime_preedit.as_deref(), Some("li'ba"), "合成串原样保留");
+        // 再次重放（值已翻倍的形态）同样不得写进 text
+        inp.set_attr("value", "li'bali'ba");
+        assert_eq!(inp.text, "");
+
+        // 合成结束（commit/失焦置空 preedit）后，同一回写照常落笔，无永久丢失
+        inp.ime_preedit = None;
+        inp.set_attr("value", "篱笆");
+        assert_eq!(inp.text, "篱笆");
+        assert_eq!(inp.cursor, 2);
+
+        // 失焦态不受防吸收门影响：程序化赋值照常生效
+        let mut unfocused = line_input("", 0.0, 10.0);
+        unfocused.ime_preedit = Some("拼".to_string());
+        unfocused.set_attr("text", "abc");
+        assert_eq!(unfocused.text, "abc", "未聚焦时防吸收门不生效");
     }
 }

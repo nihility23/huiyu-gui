@@ -649,6 +649,10 @@ impl Dialog {
                 .fill_attr(FillAttr::new().color_style(bg_style));
             render.draw_shape(Shape::Rectangle(ShapeAttr(dialog_rect, draw_attr)));
 
+            // 标题栏背景（必须先于边框铺：满宽标题栏若后画会盖掉顶/侧边框的上段，使标题栏比被边框内缩的正文每边宽 bw、两角露 1px 台阶）
+            let title_rect = Rectangle::new(x as i32, y as i32, width as i32, title_bar_height as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.dialog_title_bg_color))))));
+
             // 边框（纯色走 4 矩形；渐变走一次描边，端点由后端按包围盒计算）
             let border_style = border_opt.as_ref()
                 .map(|s| crate::ui::gradient_util::resolve_paint(Some(s), theme.border_color))
@@ -671,10 +675,6 @@ impl Dialog {
                 }
                 ColorStyle::None => {}
             }
-
-            // 标题栏背景
-            let title_rect = Rectangle::new(x as i32, y as i32, width as i32, title_bar_height as i32);
-            render.draw_shape(Shape::Rectangle(ShapeAttr(title_rect, DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.dialog_title_bg_color))))));
 
             // 标题文本
             let title_text = Text::new((x + 12.0) as i32, (y + (title_bar_height - 16.0) / 2.0) as i32, title.clone())
@@ -884,14 +884,17 @@ impl Dialog {
         let mut child_y = y + lead;
         let mut placed = 0usize;
         for kid in &visible {
+            // 先定交叉轴宽度，再量主轴高度：`height: wrap_content` 的多行 Label 需要
+            // **实际落位宽度**才能算准行数（`size_or` 的无上下文版本会让多行说明文字
+            // 回退单行高、溢出压到后续兄弟，见 [`layout_util::size_or_w`] 注释）。
+            let child_w = if Self::is_match_parent(kid, "width") { w } else { layout_util::size_or(kid, "width", w) };
             let child_h = if Self::is_match_parent(kid, "height") {
                 h
             } else if let Some(wt) = Self::attr_weight(kid, "weight") {
                 if total_weight > 0.0 { weight_available * wt / total_weight } else { 0.0 }
             } else {
-                layout_util::size_or(kid, "height", if n == 1 { h } else { 32.0 })
+                layout_util::size_or_w(kid, "height", child_w, if n == 1 { h } else { 32.0 })
             };
-            let child_w = if Self::is_match_parent(kid, "width") { w } else { layout_util::size_or(kid, "width", w) };
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）；
             // `justify-content` 追加的余量与 space 同处累加，第 k 件即 lead + gap×k。
             if placed > 0 {
@@ -942,7 +945,9 @@ impl Dialog {
             } else {
                 layout_util::size_or(kid, "width", 80.0)
             };
-            let child_h = if Self::is_match_parent(kid, "height") { h } else { layout_util::size_or(kid, "height", h) };
+            // 高度带宽度上下文测量（多行 Label 的 wrap_content 高需要落位宽度，
+            // 与 [`Self::emit_vertical`] 同口径）。
+            let child_h = if Self::is_match_parent(kid, "height") { h } else { layout_util::size_or_w(kid, "height", child_w, h) };
             // 相邻子件之间插入 space（首个不插，与预留的 n-1 个 gap 对齐）。
             if placed > 0 {
                 child_x += space + extra_gap;
@@ -1015,14 +1020,59 @@ impl Dialog {
     }
 
     /// 下钻设置内容子组件属性（{{}} 绑定推送到 Dialog 内部组件时经 registry 兜底调用）
+    ///
+    /// `text` 推送到**多行 Label** 时额外触发一次重排（[`Self::reflow_after_text_change`]）：
+    /// 绑定文本（如 ecg-mis VIP 密码框的 `{{vip_pwd_hint}}` / `{{vip_pwd_error}}`）在建件期
+    /// 还是 `Interpolation`、拿不到真实内容，盒高按单行（或兜底）落位；文本在开框前后才
+    /// 经本口推入，若只改字符串不重排，说明文字按真实宽度软换行后溢出盒外、压到后续
+    /// 兄弟（输入框）——正是「解锁布局不正常」的另一半根因（2026-11-25）。
     pub fn set_inner_widget_attr(&mut self, widget_id: u64, attr_name: &str, value: &str) -> bool {
-        if let Some(dc) = self.content_children.iter_mut().find(|dc| dc.id == widget_id) {
-            if let Ok(mut w) = dc.widget.lock() {
-                w.set_attr(attr_name, value);
-            }
-            return true;
+        let Some(idx) = self.content_children.iter().position(|dc| dc.id == widget_id) else {
+            return false;
+        };
+        if let Ok(mut w) = self.content_children[idx].widget.lock() {
+            w.set_attr(attr_name, value);
         }
-        false
+        if attr_name == "text" {
+            self.reflow_after_text_change(idx);
+        }
+        true
+    }
+
+    /// 文本推入后的多行 Label 重排：重估该子件盒高，变化时同步改自身矩形并整体平移
+    /// 其后所有兄弟。单行 Label / 非 Label 子件（Input 打字回写等）不重排（零回归）。
+    ///
+    /// 行数估算与主布局 `calculate_content_size_with_context` 同源（同一份
+    /// `estimate_multiline_line_count`），行高与 `Label::effective_line_height` 同源；
+    /// 随后的 Overlay 重注册由 registry 侧 `set_inner_attr_penetrating` 的 Dialog 臂统一做。
+    fn reflow_after_text_change(&mut self, idx: usize) {
+        let new_h = {
+            let Ok(w) = self.content_children[idx].widget.lock() else { return; };
+            let Some(label) = w.as_any().downcast_ref::<crate::component::widget::label::Label>() else { return; };
+            if !label.multiline {
+                return;
+            }
+            let line_height = label.effective_line_height();
+            let lines = huiyu_gui_ui::tree::locate::estimate_multiline_line_count(
+                &label.text, label.font_size, label.width.max(1.0));
+            lines * line_height
+        };
+        let old_h = self.content_children[idx].h;
+        if (new_h - old_h).abs() < 0.5 {
+            return;
+        }
+        let dy = new_h - old_h;
+        let child_w = self.content_children[idx].w;
+        self.content_children[idx].h = new_h;
+        // 盒高变化同步进控件自身（渲染背景框 / 后续命中都用控件矩形）
+        if let Ok(mut w) = self.content_children[idx].widget.lock() {
+            w.set_size(child_w, new_h);
+        }
+        // 其后兄弟整体平移，随后统一按面板原点重排绝对坐标
+        for dc in self.content_children[idx + 1..].iter_mut() {
+            dc.base_y += dy;
+        }
+        self.position_children();
     }
 
     /// 清除内容子组件的输入焦点
@@ -2062,5 +2112,358 @@ mod tests {
             50.0,
             "set_position 后子件绝对坐标必须随宿主平移"
         );
+    }
+
+    /// ecg-mis「VIP 查看密码」框复现（2026-11-25 用户报障）：
+    /// ① 多行说明 Label（`width: match_parent` + `height: wrap_content` + `multiline: true`）
+    ///    在 emit_vertical 里经 `size_or` → `wrap_size`（**无宽度上下文**）测量，回退单行高，
+    ///    说明文字按真实宽度软换行后溢出盒外、压到 Input 上（截图现象）；
+    /// ② 点输入框后直接在 Dialog 上打字，字符应进入 Input（`focused_child` 链路）。
+    #[test]
+    fn vip_pwd_dialog_multiline_hint_and_input_typing() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        // 说明行：绑定烘回后的 String 形态（与 case_manage.ui 的 vip_pwd_dialog 内容一致）
+        let mut hint = Component::new("Label".to_string());
+        hint.id = 701;
+        hint.attributes.insert("text".to_string(), AttrValue::String(
+            "这一例还没有查看密码（D20 之前标的 VIP 与演示数据都没存下密码）。设一个之后：\n你（设置人）可直接查看它的完整内容；其他账号在列表里只看到科室和病历号，其余都是 ***，必须输入此密码才能解锁查看。密码至少 4 位，请牢记；忘记只能取消 VIP 后重新设置。".to_string()));
+        hint.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        hint.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        hint.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+        hint.attributes.insert("font-size".to_string(), px(12.0));
+
+        let mut input = Component::new("Input".to_string());
+        input.id = 702;
+        input.attributes.insert("placeholder".to_string(), AttrValue::String("请输入 VIP 查看密码".to_string()));
+        input.attributes.insert("password".to_string(), AttrValue::Bool(true));
+        input.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        input.attributes.insert("height".to_string(), px(34.0));
+
+        let mut err = Component::new("Label".to_string());
+        err.id = 703;
+        err.attributes.insert("text".to_string(), AttrValue::String(String::new()));
+        err.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        err.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        err.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+        err.attributes.insert("font-size".to_string(), px(12.0));
+
+        let mut v = Component::new("VLayout".to_string());
+        v.id = 900;
+        v.attributes.insert("space".to_string(), px(10.0));
+        v.attributes.insert("padding-top".to_string(), px(6.0));
+        v.attributes.insert("padding-bottom".to_string(), px(4.0));
+        v.children.push(hint);
+        v.children.push(input);
+        v.children.push(err);
+
+        let mut d = Dialog::new(0.0, 0.0, 460.0, 250.0, "VIP 查看密码");
+        d.show();
+        let mut host = Component::new("Dialog".to_string());
+        host.children.push(v);
+        d.build_content_children(&host, 0.0, 40.0, 460.0, 160.0);
+
+        let rect = |d: &Dialog, id: u64| {
+            let w = d.find_widget_by_id(id).expect("内容子件应已建件");
+            let w = w.lock().unwrap();
+            let (x, y) = w.get_position();
+            let (sw, sh) = w.get_size();
+            (x, y, sw, sh)
+        };
+        let (hx, hy, hw, hh) = rect(&d, 701);
+        let (_, iy, _, ih) = rect(&d, 702);
+        // ① 说明行必须按多行计高（估侧 ≥2 行 = 2×(12+4)），且矩形不得压到 Input
+        assert!(hh >= 32.0, "多行说明行 wrap_content 高度应≥2 行，实得 {}", hh);
+        assert!(
+            hy + hh <= iy + 0.5,
+            "说明行矩形不得压到输入框：label bottom {} vs input top {}",
+            hy + hh, iy
+        );
+        // ② 点输入框中心并打字
+        let mut r = NoopRender;
+        let cx = hx + hw / 2.0;
+        let cy = iy + ih / 2.0;
+        assert!(
+            d.handle_mouse_click(cx, cy, &mut r).is_none(),
+            "点输入框不应关闭对话框"
+        );
+        d.handle_char_input('a');
+        let w = d.find_widget_by_id(702).expect("输入框应已建件");
+        let w = w.lock().unwrap();
+        let input = w.as_any().downcast_ref::<crate::component::widget::input::Input>()
+            .expect("702 应为 Input");
+        assert_eq!(input.text, "a", "点击输入框后打字应进入 Input");
+    }
+
+    /// ecg-mis VIP 密码框的**真实链路**复现：绑定文本（`{{vip_pwd_hint}}`）建件期为空、
+    /// 开框后才经 `set_inner_widget_attr` 推入。推入后必须重排：说明行盒高按行数扩展、
+    /// 输入框等兄弟整体下移，说明行矩形不得压到输入框；点输入框打字仍要能进字。
+    #[test]
+    fn vip_pwd_dialog_bound_hint_reflows_after_push() {
+        fn px(v: f32) -> AttrValue {
+            AttrValue::Number(v, Some("px".to_string()))
+        }
+        const HINT: &str = "这一例还没有查看密码（D20 之前标的 VIP 与演示数据都没存下密码）。设一个之后：\n你（设置人）可直接查看它的完整内容；其他账号在列表里只看到科室和病历号，其余都是 ***，必须输入此密码才能解锁查看。密码至少 4 位，请牢记；忘记只能取消 VIP 后重新设置。";
+
+        // 建件期：text 还是绑定（此处以空 String 形态等价建件，与「拿不到真实文本」一致）
+        let mut hint = Component::new("Label".to_string());
+        hint.id = 711;
+        hint.attributes.insert("text".to_string(), AttrValue::String(String::new()));
+        hint.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        hint.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        hint.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+        hint.attributes.insert("font-size".to_string(), px(12.0));
+
+        let mut input = Component::new("Input".to_string());
+        input.id = 712;
+        input.attributes.insert("password".to_string(), AttrValue::Bool(true));
+        input.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        input.attributes.insert("height".to_string(), px(34.0));
+
+        let mut err = Component::new("Label".to_string());
+        err.id = 713;
+        err.attributes.insert("text".to_string(), AttrValue::String(String::new()));
+        err.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        err.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        err.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+        err.attributes.insert("font-size".to_string(), px(12.0));
+
+        let mut v = Component::new("VLayout".to_string());
+        v.id = 901;
+        v.attributes.insert("space".to_string(), px(10.0));
+        v.children.push(hint);
+        v.children.push(input);
+        v.children.push(err);
+
+        let mut d = Dialog::new(0.0, 0.0, 460.0, 250.0, "VIP 查看密码");
+        d.show();
+        let mut host = Component::new("Dialog".to_string());
+        host.children.push(v);
+        d.build_content_children(&host, 20.0, 40.0, 420.0, 165.0);
+
+        let rect = |d: &Dialog, id: u64| {
+            let w = d.find_widget_by_id(id).expect("内容子件应已建件");
+            let w = w.lock().unwrap();
+            let (x, y) = w.get_position();
+            let (sw, sh) = w.get_size();
+            (x, y, sw, sh)
+        };
+        // 建件期（文本为空）：说明行就是单行
+        let (_, hy0, _, hh0) = rect(&d, 711);
+        assert!(hh0 < 32.0, "空文本建件期应为单行盒高，实得 {}", hh0);
+
+        // 开框前后推入说明文本 → 必须重排
+        assert!(d.set_inner_widget_attr(711, "text", HINT), "绑定推入应命中内容子件");
+        let (hx, hy, hw, hh) = rect(&d, 711);
+        assert!(hh > hh0 + 15.0, "推入说明文本后盒高应扩展为多行：{} → {}", hh0, hh);
+        let (_, iy, _, ih) = rect(&d, 712);
+        assert!(
+            hy + hh <= iy + 0.5,
+            "说明行矩形不得压到输入框：label bottom {} vs input top {}",
+            hy + hh, iy
+        );
+        // 输入框必须被推到说明行之下（而不是留在建件期的旧位置）
+        assert!(iy >= hy0 + hh0 + 10.0, "输入框应随说明行增高整体下移");
+
+        // 点输入框中心 + 打字
+        let mut r = NoopRender;
+        let cx = hx + hw / 2.0;
+        let cy = iy + ih / 2.0;
+        assert!(d.handle_mouse_click(cx, cy, &mut r).is_none(), "点输入框不应关闭对话框");
+        d.handle_char_input('x');
+        d.handle_char_input('y');
+        let w = d.find_widget_by_id(712).expect("输入框应已建件");
+        let w = w.lock().unwrap();
+        let input = w.as_any().downcast_ref::<crate::component::widget::input::Input>()
+            .expect("712 应为 Input");
+        assert_eq!(input.text, "xy", "重排后点输入框打字应进入 Input");
+
+        // 错误红字推入（确认失败场景）：错误行在其后、无后续兄弟，不越界即可
+        assert!(d.set_inner_widget_attr(713, "text", "VIP 查看密码至少 4 位"));
+        let (_, ey, _, eh) = rect(&d, 713);
+        assert!(eh >= 16.0, "错误行推入后盒高应≥1 行，实得 {}", eh);
+        assert!(ey >= iy + ih, "错误行应在输入框之下");
+    }
+
+    /// 模拟 `#[derive(FieldAccessor)]` 生成物的树节点（手写 FieldGettable + 注册转换器，
+    /// 与宏 ctor 注册的四个函数逐一等价——否则 `set_data_any` 的 Any→TreeItemData 转换
+    /// 会退化为「无 children、无字段读取」的空壳行）。
+    #[derive(Clone, Debug, Default)]
+    struct DialogTestNode {
+        id: String,
+        name: String,
+        children: Vec<DialogTestNode>,
+    }
+
+    impl DialogTestNode {
+        fn leaf(id: &str) -> Self {
+            Self { id: id.to_string(), name: id.to_string(), children: Vec::new() }
+        }
+        fn group(id: &str, children: Vec<DialogTestNode>) -> Self {
+            Self { id: format!("grp:{id}"), name: id.to_string(), children }
+        }
+    }
+
+    impl crate::component::widget::list::FieldGettable for DialogTestNode {
+        fn get_field_value(&self, name: &str) -> Option<huiyu_gui_common::Value> {
+            match name {
+                "id" => Some(huiyu_gui_common::Value::String(self.id.clone())),
+                "name" => Some(huiyu_gui_common::Value::String(self.name.clone())),
+                _ => None,
+            }
+        }
+        fn get_field_any(&self, name: &str) -> Option<Box<dyn std::any::Any + Send + Sync>> {
+            match name {
+                "children" => Some(Box::new(self.children.clone())),
+                _ => None,
+            }
+        }
+    }
+
+    /// **复现「管理科室树空白」的完整链路**：Dialog → VLayout(weight) → Tree{data 绑定}
+    /// + TreeItemLayout 行模板，数据经 `WidgetRegistry::set_tree_data_any`（sync_view_data
+    /// 的同一条出口）回灌。三件事必须同时成立：
+    /// 1. Dialog 自己的纵向布局把 `height:0 + weight:1` 的树撑到实际高度（撑不到＝权重缺口）；
+    /// 2. `set_tree_data_any` 按数值 id 下钻 Dialog 命中树（命中不了＝回灌静默丢失）；
+    /// 3. 转换器注册后子树递归成真节点、勾选联动可用（缺了＝整树退化成空壳行）。
+    #[test]
+    fn dialog_inner_tree_weight_layout_and_data_any_push() {
+        use crate::component::widget::tree::{register_tree_item_converter, Tree};
+
+        // 注册转换器 + key/display/字段读取器（等价 FieldAccessor ctor 的完整注册）
+        register_tree_item_converter::<DialogTestNode>(|any| {
+            any.downcast::<DialogTestNode>().ok().map(|c| Box::new(*c) as Box<dyn crate::component::widget::tree::TreeItemData>)
+        });
+        crate::component::widget::tree::register_tree_item_field_readers::<DialogTestNode>(
+            |any| any.downcast_ref::<DialogTestNode>().map(|n| n.id.clone()),
+            |any| any.downcast_ref::<DialogTestNode>().map(|n| n.name.clone()),
+        );
+        crate::component::widget::tree::register_tree_item_field_getter::<DialogTestNode>(|any, field| {
+            any.downcast_ref::<DialogTestNode>().and_then(|n| match field {
+                "id" => Some(n.id.clone()),
+                "name" => Some(n.name.clone()),
+                _ => None,
+            })
+        });
+        crate::component::widget::tree::register_tree_item_clone_fn::<DialogTestNode>();
+
+        // 组件树：Tree 带行模板（与 user_manage.ui 的 dept_tree 逐字同构的关键属性）
+        let mut label_c = Component::new("Label".to_string());
+        label_c.id = 810;
+        label_c.attributes.insert("text".to_string(), AttrValue::String("标题".to_string()));
+        label_c.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        label_c.attributes.insert("height".to_string(), AttrValue::WrapContent);
+
+        let mut row_lbl = Component::new("Label".to_string());
+        row_lbl.id = 812;
+        row_lbl.attributes.insert("text".to_string(), AttrValue::String("{{name}}".to_string()));
+        row_lbl.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        row_lbl.attributes.insert("height".to_string(), AttrValue::Number(34.0, Some("px".to_string())));
+
+        let mut row_h = Component::new("HLayout".to_string());
+        row_h.id = 811;
+        row_h.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        row_h.attributes.insert("height".to_string(), AttrValue::Number(34.0, Some("px".to_string())));
+        row_h.children.push(row_lbl);
+
+        let mut tpl = Component::new("TreeItemLayout".to_string());
+        tpl.id = 811;
+        tpl.children.push(row_h);
+
+        let mut tree_c = Component::new("Tree".to_string());
+        tree_c.id = 800;
+        tree_c.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        tree_c.attributes.insert("height".to_string(), AttrValue::Number(0.0, Some("px".to_string())));
+        tree_c.attributes.insert("weight".to_string(), AttrValue::Weight(1));
+        tree_c.attributes.insert("data".to_string(), AttrValue::Interpolation("dept_tree_rows".to_string()));
+        tree_c.attributes.insert("checkable".to_string(), AttrValue::Bool(true));
+        tree_c.attributes.insert("row-height".to_string(), AttrValue::Number(34.0, Some("px".to_string())));
+        tree_c.children.push(tpl);
+
+        let mut v = Component::new("VLayout".to_string());
+        v.id = 801;
+        v.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        v.attributes.insert("height".to_string(), AttrValue::MatchParent);
+        v.children.push(label_c);
+        v.children.push(tree_c);
+
+        let mut dlg_c = Component::new("Dialog".to_string());
+        dlg_c.id = 802;
+        dlg_c.children.push(v);
+
+        let mut d = Dialog::new(0.0, 0.0, 700.0, 660.0, "管理科室");
+        d.show();
+        d.build_content_children(&dlg_c, 20.0, 40.0, 660.0, 580.0);
+
+        // ⓪ 建件期 DSL 默认值：与真实 dept_tree 相同——`default-expand-level: 2` 在建件期
+        //    经 set_attr 立即重放（此时树还是空的，只记参数）。
+        {
+            let tree_ptr = d.find_widget_by_id(800).expect("Tree 内容子件应已建件");
+            let mut w = tree_ptr.lock().unwrap();
+            w.as_any_mut().downcast_mut::<Tree>().expect("800 应为 Tree").set_attr("default-expand-level", "2");
+        }
+
+        // ① 权重布局：树必须拿到「总高 − 标题行」的实际高度，而不是停在 0
+        let tree_ptr = d.find_widget_by_id(800).expect("Tree 内容子件应已建件");
+        let (_, _, tw, th) = {
+            let w = tree_ptr.lock().unwrap();
+            let (x, y) = w.get_position();
+            let (sw, sh) = w.get_size();
+            (x, y, sw, sh)
+        };
+        assert!(th > 100.0, "height:0 + weight:1 的树在 Dialog 内应被撑到实际高度，实得 {th}");
+        assert!(tw > 100.0, "树宽应 match_parent，实得 {tw}");
+
+        // ② 数据回灌：走 WidgetRegistry::set_tree_data_any（与 sync_view_data 同一条出口）
+        let mut reg = crate::component::widget::widget_trait::WidgetRegistry::new();
+        let dlg_ptr: crate::component::widget::widget_trait::WidgetPtr =
+            std::sync::Arc::new(std::sync::Mutex::new(Box::new(d) as Box<dyn crate::component::widget::widget_trait::Widget>));
+        reg.insert(700, dlg_ptr);
+
+        let hospital = DialogTestNode::group("医院", vec![
+            DialogTestNode::group("院区", vec![DialogTestNode::leaf("心内科"), DialogTestNode::leaf("呼吸科")]),
+        ]);
+        let items: Vec<Box<dyn std::any::Any + Send + Sync>> = vec![Box::new(hospital)];
+        assert!(
+            reg.set_tree_data_any(800, items),
+            "set_tree_data_any 必须下钻 Dialog 命中树（返回 false ⇒ 回灌静默丢失）"
+        );
+
+        // ③ 树内容：根 1 个、其下嵌套完整（转换器生效），勾选联动可用
+        let tree_ptr = reg.get(700).unwrap();
+        let found = tree_ptr.lock().unwrap().inner_widget_by_numeric_id(800);
+        let tree_ptr = found.expect("Dialog 顶层件应能按数值 id 找到树");
+        let mut w = tree_ptr.lock().unwrap();
+        let tree = w.as_any_mut().downcast_mut::<Tree>().expect("800 应为 Tree");
+        assert_eq!(tree.root_count(), 1);
+        assert!(tree.visible_row_count() >= 2, "数据就位后可见行数应≥2（医院/院区：expand-level=2 只展开根层），实得 {}", tree.visible_row_count());
+
+        // ④ 真实 .ui 的属性全序列逐个重放（dept_tree 的 DSL 属性表，除 expand-level 已在
+        //    建件期设过）——每步后都查可见行数，哪一步把可见行数打到 0，哪一步就是「树空白」元凶。
+        let spec = "心内科,呼吸科";
+        let replay: [(&str, &str); 6] = [
+            ("row-height", "34"),
+            ("indent-width", "16"),
+            ("checkable", "true"),
+            ("searchable", "true"),
+            ("search-match-key", "false"),
+            ("filter-text", ""),
+        ];
+        for (name, value) in replay {
+            tree.set_attr(name, value);
+            assert!(
+                tree.visible_row_count() >= 2,
+                "set_attr(\"{name}\", \"{value}\") 后可见行数归零——树空白元凶"
+            );
+        }
+        tree.set_attr("reapply-defaults", "true");
+        tree.set_attr("default-checked", spec);
+        assert!(tree.visible_row_count() >= 2, "default-checked 重放后可见行数归零");
+
+        // 勾选容器 = 全选其下叶子（与业务侧「勾医院全选科室」一致）
+        tree.set_default_checked("grp:医院");
+        let keys = tree.get_checked_keys();
+        assert!(keys.contains(&"心内科".to_string()) && keys.contains(&"呼吸科".to_string()), "容器勾选应传播到叶子，实得 {keys:?}");
     }
 }
