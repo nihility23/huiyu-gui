@@ -27,6 +27,7 @@ use huiyu_gui::core::component::widget::tab::TabPosition;
 use huiyu_gui::core::event::Event;
 use huiyu_gui::core::theme::Color;
 use huiyu_gui::core::common::global_api;
+use huiyu_gui::core::common::global_api::{measure_text, MeasureStyle};
 use huiyu_gui::huiyu_gui_macros::{SelectOption, view};
 
 /// 左侧分类导航项。字段名须为 `value`：List 模板 `$name` 取 `display_value()`，
@@ -269,8 +270,8 @@ fn ac_row_style(args: &RowStyleArgs) -> Option<TableRowStyle> {
     }
 }
 
-/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 52 页）
-const PAGES: [&str; 52] = [
+/// 分类索引 → 右侧内容片段 ui_name（顺序与左侧 categories 一一对应，共 58 页）
+const PAGES: [&str; 58] = [
     "ui/ac/overview",
     "ui/ac/button",
     "ui/ac/label",
@@ -323,6 +324,12 @@ const PAGES: [&str; 52] = [
     "ui/ac/drawer",
     "ui/ac/code_editor",
     "ui/ac/dropdown",
+    "ui/ac/ac_layout_justify",
+    "ui/ac/ac_flex_wrap",
+    "ui/ac/ac_text_overflow",
+    "ui/ac/ac_stack_layout",
+    "ui/ac/ac_layout_selfdraw",
+    "ui/ac/ac_state_machine",
 ];
 
 /// 「画布」分类的索引（切到该页后需要在片段重建完成时绘制一次 Canvas）。
@@ -494,6 +501,24 @@ pub struct AllComponents {
     /// 索引变化时发事件），快速连点会排队多条 UpdateRegion、反复整树重建 content_slot。
     /// 据此在页码未变时直接 return，从源头消除多余重建。
     pub current_page: usize,
+
+    // ===== 折叠进来的属性验证页状态（layout_justify / flex_wrap 为纯静态、无字段）=====
+    /// text_overflow 片段：measure_text 读数回显（`{{to_measure_reading}}`），进入该页时经宿主计算一次。
+    pub to_measure_reading: String,
+    /// stack_layout 片段：绑定档 `current: {{sl_page}}` 当前页下标。
+    pub sl_page: i32,
+    /// stack_layout 片段：状态回显（`{{sl_status}}`）。
+    pub sl_status: String,
+    /// state_machine 片段：① 折叠卡命名态 `expanded` 的 `when` 源（`{{sm_expanded}}`）。
+    pub sm_expanded: bool,
+    /// state_machine 片段：② 隐式动画面板背景（`{{sm_panel_bg}}`）。
+    pub sm_panel_bg: String,
+    /// state_machine 片段：③ V5 冲突演示宿主背景（`{{sm_conflict_bg}}`）。
+    pub sm_conflict_bg: String,
+    /// state_machine 片段：③ warn 命名态 `when` 源（`{{sm_show_conflict}}`）。
+    pub sm_show_conflict: bool,
+    /// state_machine 片段：状态回显（`{{sm_status}}`）。
+    pub sm_status: String,
 }
 
 #[huiyu_gui::huiyu_gui_macros::view_impl]
@@ -501,6 +526,16 @@ impl AllComponents {
     /// 视图创建：初始化分类项与各组件演示数据
     async fn on_create(&mut self) {
         debug!("[AllComponents] View created, initializing data...");
+
+        // 折叠进来的属性验证页初值（stack_layout / state_machine / text_overflow）。
+        self.sl_page = 0;
+        self.sl_status = "（当前页 0：只渲染第 0 页，其余页不建控件）".to_string();
+        self.sm_expanded = false;
+        self.sm_panel_bg = "#dbeafe".to_string();
+        self.sm_conflict_bg = "#dbeafe".to_string();
+        self.sm_show_conflict = false;
+        self.sm_status = "（初始：collapsed · panel=A · 未触发 V5）".to_string();
+        self.refresh_text_overflow_measure();
 
         // 注册表格「单元格合并」span-method（table.ui 中 `span-method: "arraySpanMethod"` 按名引用）
         register_table_span_method("arraySpanMethod", array_span_method);
@@ -562,6 +597,12 @@ impl AllComponents {
             ("assets/image/遮罩.png", "侧滑抽屉 Drawer"),
             ("assets/image/多行文本.png", "代码编辑器 Code"),
             ("assets/image/下拉选择.png", "下拉菜单 Dropdown"),
+            ("assets/image/网格布局.png", "分布与对齐 justify/gravity"),
+            ("assets/image/列表.png", "换行 flex-wrap"),
+            ("assets/image/标签.png", "文本溢出 elide/测量"),
+            ("assets/image/嵌套.png", "叠放 StackLayout"),
+            ("assets/image/列表.png", "自绘容器对齐"),
+            ("assets/image/动画.png", "状态机/隐式动画"),
         ] {
             self.categories.push(ComponentItem::new(icon, title));
         }
@@ -936,6 +977,22 @@ impl AllComponents {
             // 避免它继续遮住其它分类页。
             global_api::hide_drawer_by_ui_name("ui/ac/all_components");
             self.drawer_status = "未打开（点「打开抽屉」）".to_string();
+            // 切到折叠进来的属性验证页时复位其状态，避免残留上次交互态（片段重建后绑定按新值重推）。
+            match PAGES[index] {
+                "ui/ac/ac_stack_layout" => {
+                    self.sl_page = 0;
+                    self.sl_status = "（当前页 0：只渲染第 0 页，其余页不建控件）".to_string();
+                }
+                "ui/ac/ac_state_machine" => {
+                    self.sm_expanded = false;
+                    self.sm_panel_bg = "#dbeafe".to_string();
+                    self.sm_conflict_bg = "#dbeafe".to_string();
+                    self.sm_show_conflict = false;
+                    self.sm_status = "（初始：collapsed · panel=A · 未触发 V5）".to_string();
+                }
+                "ui/ac/ac_text_overflow" => self.refresh_text_overflow_measure(),
+                _ => {}
+            }
             global_api::get_instance().update_region_from_view("content_slot", PAGES[index]);
             // 同步左侧菜单高亮（点总览条目跳转时，让左侧对应项也选中）
             global_api::with_list_by_id("ac_category_list", |list| {
@@ -979,6 +1036,74 @@ impl AllComponents {
         if AcSurface::paint_all() {
             self.surface_dirty = false;
         }
+    }
+
+    // ===== 折叠自独立属性验证页的宿主回调 / 助手（片段 @click 与 {{}} 均解析到本宿主）=====
+    /// text_overflow 片段：用 `measure_text` 门面量一段样本文本，把读数写进 `{{to_measure_reading}}`。
+    /// 口径与片段里那段 max-lines/multiline 演示一致（12px、行高 16、宽 380px），布局侧启发式估算。
+    fn refresh_text_overflow_measure(&mut self) {
+        const SAMPLE: &str = "这是一段较长的说明文字，用来演示 measure_text 与 max-lines 的口径；按固定宽折行后行数由估算给。";
+        let max_width = 380.0;
+        let line_height = 16.0;
+        let style = MeasureStyle { font_size: 12.0, multiline: true, line_height, ..Default::default() };
+        let (w, h) = measure_text(SAMPLE, &style, max_width);
+        let lines = if line_height > 0.0 { (h / line_height).round() as i32 } else { 1 };
+        self.to_measure_reading = format!(
+            "measure_text(样本文本 {} 字, max_width={:.0}px, 行高={:.0}px) ⇒ 自然宽 w≈{:.0}px、估高 h≈{:.0}px（≈{} 行）。注：布局侧启发式估算，非像素级真机度量。",
+            SAMPLE.chars().count(), max_width, line_height, w, h, lines,
+        );
+    }
+
+    /// layout_selfdraw 片段：行模板子件点击探针（演示占位，让子件可被 `get_clicked_child` 读回落位）。
+    #[callback]
+    async fn selfdraw_probe(&mut self) { debug!("[AllComponents] selfdraw row child probe"); }
+
+    /// stack_layout 片段：下一页（0→1→2→0 循环），演示 `current` 反应式切页。
+    #[callback]
+    async fn sl_next_page(&mut self) {
+        self.sl_page = (self.sl_page + 1).rem_euclid(3);
+        self.sl_status = format!("① current = {} → 只渲染第 {} 页（其余页不进布局、不建控件）", self.sl_page, self.sl_page);
+    }
+    /// stack_layout 片段：上一页（0→2→1→0 循环）。
+    #[callback]
+    async fn sl_prev_page(&mut self) {
+        self.sl_page = (self.sl_page - 1).rem_euclid(3);
+        self.sl_status = format!("① current = {} → 只渲染第 {} 页（其余页不进布局、不建控件）", self.sl_page, self.sl_page);
+    }
+
+    /// state_machine 片段：① 切换 expanded，驱动 `VisualState { when: {{sm_expanded}} }` 跃变。
+    #[callback]
+    async fn sm_toggle_expanded(&mut self) {
+        self.sm_expanded = !self.sm_expanded;
+        self.sm_status = format!(
+            "① expanded = {} → VisualState 跃变至 {}（height + background-color 300ms ease-in-out 补间）",
+            self.sm_expanded,
+            if self.sm_expanded { "expanded 命名态" } else { "base 基态" },
+        );
+    }
+    /// state_machine 片段：② 切换 panel_bg，ImplicitAnimation 拦截 set_widget_attr 起补间。
+    #[callback]
+    async fn sm_toggle_panel_bg(&mut self) {
+        self.sm_panel_bg = if self.sm_panel_bg == "#dbeafe" { "#fef3c7".to_string() } else { "#dbeafe".to_string() };
+        self.sm_status = format!("② panel_bg = {} → ImplicitAnimation 拦截 set_widget_attr 起 400ms ease-out 补间", self.sm_panel_bg);
+    }
+    /// state_machine 片段：③ 触发 V5 冲突，翻转 warn 命名态。
+    #[callback]
+    async fn sm_trigger_conflict(&mut self) {
+        self.sm_show_conflict = !self.sm_show_conflict;
+        self.sm_status = format!(
+            "③ show_conflict = {} → 跃变到 warn：background-color 被绑定赢（V5 去重告警一次）、padding-left 未被绑定生效",
+            self.sm_show_conflict,
+        );
+    }
+    /// state_machine 片段：复位三态字段回初值。
+    #[callback]
+    async fn sm_reset_states(&mut self) {
+        self.sm_expanded = false;
+        self.sm_panel_bg = "#dbeafe".to_string();
+        self.sm_conflict_bg = "#dbeafe".to_string();
+        self.sm_show_conflict = false;
+        self.sm_status = "已复位：collapsed · panel=A · 未触发 V5".to_string();
     }
 
     // ===== 组件交互回调（仅日志演示） =====
@@ -2209,6 +2334,42 @@ impl AcFloatLayout {}
 pub struct AcDropdown;
 #[huiyu_gui::huiyu_gui_macros::view_impl]
 impl AcDropdown {}
+
+/// 片段：主轴分布与 gravity 简写（并入自独立页 layout_justify，静态无宿主回调）
+#[view("ui/ac/ac_layout_justify.ui")]
+pub struct AcLayoutJustify;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcLayoutJustify {}
+
+/// 片段：换行 flex-wrap（并入自独立页 flex_wrap，静态无宿主回调）
+#[view("ui/ac/ac_flex_wrap.ui")]
+pub struct AcFlexWrap;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcFlexWrap {}
+
+/// 片段：文本溢出与测量（并入自独立页 text_overflow；measure_text 读数经宿主 {{to_measure_reading}} 绑定）
+#[view("ui/ac/ac_text_overflow.ui")]
+pub struct AcTextOverflow;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcTextOverflow {}
+
+/// 片段：叠放 StackLayout（并入自独立页 stack_layout；切页回调与状态在宿主）
+#[view("ui/ac/ac_stack_layout.ui")]
+pub struct AcStackLayout;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcStackLayout {}
+
+/// 片段：自绘容器对齐（并入自独立页 layout_selfdraw；子件探针 selfdraw_probe 在宿主）
+#[view("ui/ac/ac_layout_selfdraw.ui")]
+pub struct AcLayoutSelfDraw;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcLayoutSelfDraw {}
+
+/// 片段：状态机与隐式动画（并入自独立页 state_machine；三态字段与回调在宿主）
+#[view("ui/ac/ac_state_machine.ui")]
+pub struct AcStateMachine;
+#[huiyu_gui::huiyu_gui_macros::view_impl]
+impl AcStateMachine {}
 
 /// 片段：侧滑抽屉 Drawer（抽屉本体声明在 shell 根，片段只放说明与触发按钮）
 #[view("ui/ac/drawer.ui")]

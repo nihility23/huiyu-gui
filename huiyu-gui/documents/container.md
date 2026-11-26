@@ -386,8 +386,8 @@ HLayout {
 `Dialog` / `Drawer` / `FloatLayout` 内容区、`Splitter` 面板内容、`ScrollView` 内容模板都调 `locate.rs`
 的同一个取值口与算式，容器侧不保留第二份方位词表。只有交叉轴语义本就不存在的三处例外，见下文「不适用清单」。
 
-> 🧪 **现场验证**：示例中心 → 「分布与对齐简写」卡片（或品牌栏「分布与对齐 →」按钮）对应
-> `huiyu-gui-example/assets/ui/ac/layout_justify.ui`。上半区把 `justify-content` 六档排在**同一把尺子**上
+> 🧪 **现场验证**：示例中心 → 「组件示例库」（全部组件 `ac/all_components`）→「分布与对齐 justify/gravity」分类，对应片段
+> `huiyu-gui-example/assets/ui/ac/ac_layout_justify.ui`。上半区把 `justify-content` 六档排在**同一把尺子**上
 > （每行容器 400px + 三枚 100px 子件、无 `space` ⇒ 余量恒 100px，与 `locate.rs` 的无头金标同一道算题），
 > 实机相邻间距读数 `100 / 100 / 100 / 150 / 133.333 / 125`、前置余量 `0 / 100 / 50 / 0 / 16.667 / 25`；
 > 下半区六个 200×40 的 `BoxLayout` 宿主逐个演示简写取值形态与逐轴回落链。读数脚本

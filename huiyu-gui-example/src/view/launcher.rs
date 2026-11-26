@@ -23,7 +23,6 @@
 //! - `ac/launcher` → Repeater 重复器 `ac/repeater`          （VLayout 根，model 绑定 Vec · 委托逐项注入父布局）
 //! - `ac/launcher` → 表达式绑定   `ac/binding_expression`    （VLayout 根，`{{}}` 写算术/比较/三元/函数/模板混排）
 //! - `ac/launcher` → 条件分支指令 `ac/conditional_branch`   （VLayout 根，`if / else-if / else` 兄弟互斥显隐，复用 hidden 通道）
-//! - `ac/launcher` → 状态机与隐式动画 `ac/state_machine`       （VLayout 根，-V5：VisualState 折叠 + VisualStateTransition 数值/颜色补间 + ImplicitAnimation + V5 绑定优先）
 //! - `ac/launcher` → 窗级模态     `ac/modal_window`        （VLayout 根：Window modal/owner + 只挡父窗 + on_modal_result 回抛）
 //! - `ac/launcher` → 浮层落位     `ac/floating_position`   （VLayout 根：单轴词 / custom / offset / 非法词告警）
 //!
@@ -83,23 +82,12 @@ impl Launcher {
     #[callback] pub async fn goto_settings(&mut self) { enter("ui/ac/settings"); }
     /// 条件分支指令：`if / else-if / else` 兄弟互斥显隐的独立演示页（见 view/conditional_branch.rs）
     #[callback] pub async fn goto_conditional_branch(&mut self) { enter("ui/ac/conditional_branch"); }
-    /// 状态机与隐式动画：VisualState 折叠 + VisualStateTransition 数值/颜色补间 + ImplicitAnimation 拦截 set_widget_attr + V5 绑定优先去重告警的独立演示页（-V5，五处同步的 ⑤，见 view/state_machine.rs）
-    #[callback] pub async fn goto_state_machine(&mut self) { enter("ui/ac/state_machine"); }
     /// 键盘导航 / 声明式动作 / 无障碍：Tab/Shift-Tab 焦点链 + 模态封闭归还 + Action 三消费 + 无障碍树读数的独立演示页
     /// （五处同步的 ⑤，见 view/focus_accessibility.rs）
     #[callback] pub async fn goto_focus_accessibility(&mut self) { enter("ui/ac/focus_accessibility"); }
     #[callback] pub async fn goto_layout_parity(&mut self) { enter("ui/ac/layout_parity"); }
     /// rail+overlay 合成演示：进入被 retain_persistent_on 门控保留 rail 的演示页（实机对照载体，见 view/rail_overlay_demo.rs）
     #[callback] pub async fn goto_rail_overlay(&mut self) { enter("ui/ac/rail_overlay_demo"); }
-    /// 主轴分布与 gravity 简写：`justify-content` 六档 + `gravity` 逐轴回落链的独立演示页
-    /// （五处同步的 ⑤，见 view/layout_justify.rs）
-    #[callback] pub async fn goto_layout_justify(&mut self) { enter("ui/ac/layout_justify"); }
-    /// 换行 flex-wrap：`HLayout`/`VLayout` 主轴折行 + `line-spacing` 逐行分布的独立演示页
-    /// （五处同步的 ⑤，见 view/flex_wrap.rs）
-    #[callback] pub async fn goto_flex_wrap(&mut self) { enter("ui/ac/flex_wrap"); }
-    /// 叠放 StackLayout：`current` 只渲染当前页的懒渲染演示页（绑定/静态两档）
-    /// （五处同步的 ⑤，见 view/stack_layout.rs）
-    #[callback] pub async fn goto_stack_layout(&mut self) { enter("ui/ac/stack_layout"); }
     /// 动态装载 Loader：运行期按 `active` 装载/卸载一段 `.ui` 片段的演示页
     /// （静态/绑定/换源/失败/占位/同源两处六档 + `on-loaded`/`on-unloaded` 边沿计数）
     /// （-L5，五处同步的 ⑤，见 view/loader.rs）
@@ -108,12 +96,6 @@ impl Launcher {
     /// 独立生效；顶层件与 ScrollView 内层件互为肉眼对照，`opacity: 0` 仍可点 vs `hidden` 不建件）
     /// （五处同步的 ⑤，见 view/opacity.rs）
     #[callback] pub async fn goto_opacity(&mut self) { enter("ui/ac/opacity"); }
-    /// 自绘容器对齐：`gravity`/`justify-content` 落进 List 行模板（宿主绘制循环）的演示页
-    /// （五处同步的 ⑤，见 view/layout_selfdraw.rs）
-    #[callback] pub async fn goto_layout_selfdraw(&mut self) { enter("ui/ac/layout_selfdraw"); }
-    /// 文本溢出与测量：`elide` 三档 × `max-lines`（六件通用）+ `measure_text` 读数的独立演示页
-    /// （五处同步的 ⑤，见 view/text_overflow.rs）
-    #[callback] pub async fn goto_text_overflow(&mut self) { enter("ui/ac/text_overflow"); }
     ///  框架侧验收页：Tree 搜索接入面（filter-text / search-match-key /
     /// visible_row_count / event.view_id / Input 只发 @clear）+ Table 多行单元格（max-lines
     /// 未声明·3·2 三档、elide、运行期 set_max_lines/set_attr、截断格悬停浮层）

@@ -203,7 +203,7 @@ mod tests {
         let v = global_api::create_view("ui/ac/launcher").expect("view 'ac/launcher' not registered");
         let ui = v.get_ui_content();
         assert_eq!(ui.matches("@click: \"goto_loader\"").count(), 1, "Loader 页需要网格卡片入口一处");
-        for pinned in ["goto_layout_parity", "goto_layout_justify", "goto_rail_overlay"] {
+        for pinned in ["goto_layout_parity", "goto_rail_overlay"] {
             assert!(ui.contains(&format!("@click: \"{pinned}\"")), "品牌栏入口丢失: {pinned}");
         }
     }

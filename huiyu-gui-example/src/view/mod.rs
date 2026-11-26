@@ -27,25 +27,13 @@ pub mod settings;
 pub mod conditional_branch;
 // 键盘导航 / 声明式动作 / 无障碍 实机页（焦点链 Tab/Shift-Tab + 模态封闭归还 + Action 三消费 + 无障碍树读数，五处同步的 ⑤）
 pub mod focus_accessibility;
-// 状态机与隐式动画实机页（VisualState 折叠 + VisualStateTransition 数值/颜色补间 + ImplicitAnimation 拦截 set_widget_attr + V5 绑定优先去重告警，五处同步的 ⑤）
-pub mod state_machine;
 pub mod layout_parity;
-// 主轴分布与 gravity 简写实机页（justify-content 六档 + gravity 逐轴回落链，五处同步的 ⑤）
-pub mod layout_justify;
-// 换行 flex-wrap 实机页（HLayout/VLayout 折行 + line-spacing 逐行分布 + 四条退化，五处同步的 ⑤）
-pub mod flex_wrap;
-// 叠放 StackLayout 实机页（current 只渲染当前页的懒渲染 + 绑定/静态两档，五处同步的 ⑤）
-pub mod stack_layout;
 // 通用透明度实机页（换算尺八档 + 级联 + 绑定/状态机/动画三条写入腿 + 宿主内层件独立生效
 // + 与 hidden 的对照；顶层件与 ScrollView 内层件互为肉眼对照，五处同步的 ⑤）
 pub mod opacity;
 // 动态装载 Loader 实机页（运行期按 active 装载/卸载 .ui 片段：静态/绑定/换源/失败/占位/同源两处
 // 六档 + on-loaded/on-unloaded 边沿计数，五处同步的 ⑤；片段见 assets/ui/part/loader_*.ui）
 pub mod loader;
-// 自绘容器对齐实机页（gravity/justify-content 落进 List 行模板，页面侧金标读回宿主落位，五处同步的 ⑤）
-pub mod layout_selfdraw;
-// 文本溢出与测量实机页（elide 三档 × max-lines 六件通用 + measure_text 读数，五处同步的 ⑤）
-pub mod text_overflow;
 // 框架侧验收页（Tree 搜索五面 + Table 多行单元格/浮层多行，五处同步的 ⑤）
 pub mod verify_59_62;
 pub mod repeater;

@@ -55,7 +55,7 @@ VLayout {
 - 运行期重评估：`huiyu-gui-core/src/component/widget/widget_trait.rs`（`reconcile_states` 状态跃变、`set_widget_attr` 隐式拦截、`tick_loading_widgets` 补间驱动）。
 - 补间值模型：`huiyu-gui-core/src/component/widget/property_animation.rs`（`TweenValue` + `parse_tween_value`，复用同一 `EasingCurve`）。
 - 唯一接线点：`register_view_with_box`（`build_widgets_recursive` **之前**摘除、之后 `set_state_declarations` 登记）。
-- 可运行演示：示例应用 `ac/state_machine`。
+- 可运行演示：组件示例库（全部组件 `ac/all_components`）→「状态机/隐式动画」分类。
 
 > **作用域铁律：仅宿主自身。** 状态覆盖块只改**声明它的那个容器 / 视图根自己的**属性，不支持命名后代
 > `target:` 叠加。三标签必须是宿主的**直接子节点**；写在顶层 / `Window` 直属（无宿主可归属）会告警并丢弃。

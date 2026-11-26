@@ -1,0 +1,113 @@
+# 片段：主轴分布与 gravity 简写（并入「全部组件」分类浏览器；原独立页 layout_justify 保留作无头金标载体）
+# 无宿主回调/绑定：全部为静态 DSL，可直接注入 content_slot（外层已是 ScrollView，本片段以 wrap_content 根铺开）。
+VLayout {
+    width: match_parent
+    height: wrap_content
+    space: 10px
+    padding: 24px
+
+    # ===== 上半区：justify-content 六档 =====
+    Label { text: "① justify-content：主轴剩余空间怎么分（水平主轴）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+    Label { text: "每行容器 400px、子件 3×100px ⇒ 余量恒 100px，与无头金标同一道算题" font-size: 12px color: #909399 width: match_parent height: wrap_content multiline: true }
+
+    HLayout {
+        width: match_parent height: 30px space: 12px v-align: center
+        Label { text: "start（缺省 · 裸写）" font-size: 11px color: #606266 width: 150px height: wrap_content }
+        HLayout { width: 400px height: 30px space: 0px background-color: #f7f8fa
+            Label { text: "1" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #cfe3ff }
+            Label { text: "2" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #e3f0ff }
+            Label { text: "3" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #d6f5e3 }
+        }
+    }
+    HLayout {
+        width: match_parent height: 30px space: 12px v-align: center
+        Label { text: "end（裸写 · 整体贴末端）" font-size: 11px color: #606266 width: 150px height: wrap_content }
+        HLayout { width: 400px height: 30px space: 0px background-color: #f7f8fa justify-content: end
+            Label { text: "1" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #cfe3ff }
+            Label { text: "2" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #e3f0ff }
+            Label { text: "3" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #d6f5e3 }
+        }
+    }
+    HLayout {
+        width: match_parent height: 30px space: 12px v-align: center
+        Label { text: "center（裸写 · 前后各半）" font-size: 11px color: #606266 width: 150px height: wrap_content }
+        HLayout { width: 400px height: 30px space: 0px background-color: #f7f8fa justify-content: center
+            Label { text: "1" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #cfe3ff }
+            Label { text: "2" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #e3f0ff }
+            Label { text: "3" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #d6f5e3 }
+        }
+    }
+    HLayout {
+        width: match_parent height: 30px space: 12px v-align: center
+        Label { text: "space-between（首末贴边）" font-size: 11px color: #606266 width: 150px height: wrap_content }
+        HLayout { width: 400px height: 30px space: 0px background-color: #f7f8fa justify-content: "space-between"
+            Label { text: "1" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #cfe3ff }
+            Label { text: "2" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #e3f0ff }
+            Label { text: "3" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #d6f5e3 }
+        }
+    }
+    HLayout {
+        width: match_parent height: 30px space: 12px v-align: center
+        Label { text: "space-around（每侧半缝）" font-size: 11px color: #606266 width: 150px height: wrap_content }
+        HLayout { width: 400px height: 30px space: 0px background-color: #f7f8fa justify-content: "space-around"
+            Label { text: "1" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #cfe3ff }
+            Label { text: "2" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #e3f0ff }
+            Label { text: "3" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #d6f5e3 }
+        }
+    }
+    HLayout {
+        width: match_parent height: 30px space: 12px v-align: center
+        Label { text: "space-evenly（含两端等缝）" font-size: 11px color: #606266 width: 150px height: wrap_content }
+        HLayout { width: 400px height: 30px space: 0px background-color: #f7f8fa justify-content: "space-evenly"
+            Label { text: "1" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #cfe3ff }
+            Label { text: "2" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #e3f0ff }
+            Label { text: "3" font-size: 12px color: #1f2329 width: 100px height: 30px background-color: #d6f5e3 }
+        }
+    }
+
+    # ===== 下半区：gravity 双轴复合简写 =====
+    Label { text: "② gravity（≡ align）：一行同时定两轴，逐轴独立回落（宿主框 200×40，子件 60×24）" font-size: 14px font-weight: bold color: #1f2329 width: match_parent height: 20px }
+
+    HLayout {
+        width: match_parent height: 40px space: 12px v-align: center
+        Label { text: "gravity: right|bottom（组合值裸写 · G7 起生效）" font-size: 11px color: #606266 width: 230px height: wrap_content }
+        BoxLayout { width: 200px height: 40px background-color: #f7f8fa
+            Label { text: "右下" font-size: 11px color: #1f2329 width: 60px height: 24px background-color: #cfe3ff gravity: right|bottom }
+        }
+    }
+    HLayout {
+        width: match_parent height: 40px space: 12px v-align: center
+        Label { text: "gravity: bottom（只钉垂直轴）" font-size: 11px color: #606266 width: 230px height: wrap_content }
+        BoxLayout { width: 200px height: 40px background-color: #f7f8fa
+            Label { text: "左下" font-size: 11px color: #1f2329 width: 60px height: 24px background-color: #e3f0ff gravity: bottom }
+        }
+    }
+    HLayout {
+        width: match_parent height: 40px space: 12px v-align: center
+        Label { text: "gravity: center（两轴都定）" font-size: 11px color: #606266 width: 230px height: wrap_content }
+        BoxLayout { width: 200px height: 40px background-color: #f7f8fa
+            Label { text: "居中" font-size: 11px color: #1f2329 width: 60px height: 24px background-color: #d6f5e3 gravity: center }
+        }
+    }
+    HLayout {
+        width: match_parent height: 40px space: 12px v-align: center
+        Label { text: "gravity: center-horizontal（连字符）" font-size: 11px color: #606266 width: 230px height: wrap_content }
+        BoxLayout { width: 200px height: 40px background-color: #f7f8fa
+            Label { text: "中上" font-size: 11px color: #1f2329 width: 60px height: 24px background-color: #cfe3ff gravity: center-horizontal }
+        }
+    }
+    HLayout {
+        width: match_parent height: 40px space: 12px v-align: center
+        Label { text: "容器 gravity 作默认 · 子件简写覆盖" font-size: 11px color: #606266 width: 230px height: wrap_content }
+        BoxLayout { width: 200px height: 40px background-color: #f7f8fa gravity: "right|center"
+            Label { text: "左上" font-size: 11px color: #1f2329 width: 60px height: 24px background-color: #e3f0ff gravity: "left|top" }
+        }
+    }
+    HLayout {
+        width: match_parent height: 40px space: 12px v-align: center
+        Label { text: "子件显式 h-align 覆盖简写一轴" font-size: 11px color: #606266 width: 230px height: wrap_content }
+        BoxLayout { width: 200px height: 40px background-color: #f7f8fa gravity: center
+            Label { text: "左下" font-size: 11px color: #1f2329 width: 60px height: 24px background-color: #d6f5e3 gravity: "right|bottom" h-align: left }
+        }
+    }
+}
