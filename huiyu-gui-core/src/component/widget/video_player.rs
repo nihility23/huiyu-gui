@@ -18,7 +18,6 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::common::time_compat::Instant;
@@ -102,8 +101,6 @@ pub enum VideoCmd {
 pub struct VideoEngine {
     shared: Arc<Mutex<VideoShared>>,
     cmd_tx: Sender<VideoCmd>,
-    #[allow(dead_code)]
-    handle: Option<JoinHandle<()>>,
     quit: Arc<AtomicBool>,
 }
 
@@ -114,10 +111,10 @@ impl VideoEngine {
         let quit = Arc::new(AtomicBool::new(false));
         let worker_shared = Arc::clone(&shared);
         let worker_quit = Arc::clone(&quit);
-        let handle = std::thread::spawn(move || {
+        std::thread::spawn(move || {
             worker_loop(worker_shared, cmd_rx, worker_quit);
         });
-        Self { shared, cmd_tx, handle: Some(handle), quit }
+        Self { shared, cmd_tx, quit }
     }
 
     pub fn shared(&self) -> Arc<Mutex<VideoShared>> {

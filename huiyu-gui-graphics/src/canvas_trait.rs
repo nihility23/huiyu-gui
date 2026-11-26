@@ -1,9 +1,6 @@
 use crate::attr::DrawAttr;
-use crate::basic_shape::point::Point;
 use crate::image::Image;
-use crate::rect::Rect;
 use huiyu_gui_ui::style::color_style::ColorStyle;
-use crate::transform::Transform;
 
 /// 画布绘制特性，定义了所有图形绑定的基础操作接口
 pub trait CanvasTrait{
@@ -73,30 +70,14 @@ pub trait CanvasTrait{
 }
 
 /// 画布状态，保存当前绘图上下文的所有状态信息
-#[allow(dead_code)]
 #[derive(Clone)]
 pub struct CanvasState{
-    /// 当前绘制属性（描边/填充等）
-    draw_attr: Option<DrawAttr>,
-    /// 当前颜色样式
-    color_style: Option<ColorStyle>,
-    /// 锚点位置
-    anchor: Point,
-    /// 当前变换矩阵
-    transform: Transform,
-    /// 裁剪区域
-    clip: Option<Rect>,
 }
 
 /// 画布状态的默认实现：所有属性均为空/默认值
 impl Default for CanvasState {
     fn default() -> Self {
         Self{
-            draw_attr: None,
-            color_style: None,
-            anchor: Point::default(),
-            transform: Transform::default(),
-            clip: None,
         }
     }
 }

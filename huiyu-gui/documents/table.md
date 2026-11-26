@@ -135,7 +135,7 @@ register_table_span_method("arraySpanMethod", array_span_method);
 
 ### 边框与行列线的分族配置
 
-表格的线一共**五族**，各自有独立的开关 / 颜色 / 宽度，可任意组合：
+表格的线一共**六族**，各自有独立的开关 / 颜色 / 宽度，可任意组合：
 
 | 族 | 覆盖哪些线 | 开关 | 颜色 | 宽度 | 未写 DSL 时的默认 |
 |----|------------|------|------|------|-------------------|
@@ -144,11 +144,12 @@ register_table_span_method("arraySpanMethod", array_span_method);
 | 表体列线 | 数据区各列右缘 + 末行以下补齐段 | `column-line` | `column-line-color` | `column-line-width` | 关 |
 | 表头行线 | 表头底线、多级表头层间线、表头合并格底缘 | `header-row-line` | `header-row-line-color` | `header-row-line-width` | 继承表体行线 |
 | 表头列线 | 表头各层格右缘竖线（含合并格右缘） | `header-column-line` | `header-column-line-color` | `header-column-line-width` | 继承表体列线 |
+| 锁定带边界线 | 左锁带右缘 / 右锁带左缘各一条，表头表体贯穿 | `fixed-column-line` | `fixed-column-line-color` | `fixed-column-line-width` | 关（配了也不继承表级边框意图，只认本族开关） |
 
-**画线意图**：一个属性都不写时五族全部不画（旧行为，零回归）；意图由两种方式点亮：
+**画线意图**：一个属性都不写时六族全部不画（旧行为，零回归）；意图由两种方式点亮：
 
-- **表级**：写了 `border-color` / `border-width`，或 `border: true`，或表格获得焦点 → 五族按各自默认开关整体开（外框一圈 + 表体横线 + 表头线；表体列线仍默认关）。
-- **族级**：显式写过该族的开关（如 `column-line: true`），或配过该族的颜色/宽度 → **只有这一族**画，不必再配 `border-color`。
+- **表级**：写了 `border-color` / `border-width`，或 `border: true`，或表格获得焦点 → 前五族按各自默认开关整体开（外框一圈 + 表体横线 + 表头线；表体列线仍默认关）。**锁定带边界线例外**：只认自己的 `fixed-column-line: true`，不受表级意图点亮。
+- **族级**：显式写过该族的开关（如 `column-line: true`），或配过该族的颜色/宽度 → **只有这一族**画，不必再配 `border-color`（锁定带边界线仍需显式开关，见下）。
 
 表头两族被单独配置过（开关 / 色 / 宽任一）时按自己的开关判定；完全没碰过表头族时，开关与意图都**整体继承表体同族** —— 否则只写 `column-line: true` 会让竖线在表头与表体之间断开。
 
@@ -175,8 +176,28 @@ Table {
 | 只要横线，不要外框与竖线 | `border: false` + `row-line: true` |
 | 只要竖线（表头表体贯穿） | `border: false` + `column-line: true` |
 | 表头要竖线、表体不要 | `border-color: #dcdfe6` + `column-line: false` + `header-column-line: true` |
+| 锁定列与滚动区之间画一条**固定**分界线（不随横滚） | `fixed-column-line: true`（左锁带右缘 / 右锁带左缘各一条，表头表体贯穿） |
 | 外框浅、内线深（旧口径做不到） | `border-color: #ebeef5` + `row-line-color: #dcdfe6` + `column-line-color: #dcdfe6` |
 | 一条线都不画 | 什么都不写（或 `border: false` 且不点名任何一族） |
+
+### 锁定带边界线（fixed-column-line）
+
+普通列线（`column-line`）画在**每一列的右缘**，跟随所属列；可滚列横向滚动时它的列线也跟着平移，所以“锁定列与滚动区之间那条线”会随滚动跑，视觉上不像固定分界。`fixed-column-line` 专门解决这一点：
+
+- 只在**左锁带右缘**（gutter + 左锁列总宽）与**右锁带左缘**（表右缘 - 右锁列总宽）各画一条竖线，位置取固定几何、**不含横向滚动偏移**，横滚时纹丝不动；表头 + 表体整高贯穿。
+- 哪一侧没有锁定列就不画那一条；两侧都锁则两条都画。
+- **默认关闭**，写 `fixed-column-line: true` 才画（配颜色/宽度不自动开启，须显式给开关）；颜色/宽度未写时继承 `column-line-color` → `border-color` → 主题色、宽度继承 `column-line-width` → 1。
+
+```qml
+Table {
+    data: {{wide_data}}
+    fixed-column-line: true
+    fixed-column-line-color: #dcdfe6
+    Column { field: "name"   title: "姓名" width: 120 fixed: "left" }
+    Column { field: "email"  title: "邮箱" width: 220 }
+    Column { field: "status" title: "状态" width: 100 fixed: "right" }
+}
+```
 
 ::: tip
 - `border` 也支持简写 `border: 1px solid #ccc`（同 [Tree](tree.md)）：仅在**未显式写过** `border-width` / `border-color` 单值时回填两者，并视为要画外框。
@@ -561,7 +582,7 @@ Table {
 | background-color | 背景色 | string | 颜色值 | — |
 | border | 外框开关：`false` **只关**四周这一圈（行线/列线按各自配置照旧，不受牵连）；`true` 即便没写 `border-color`/`border-width` 也按主题色画一圈；亦支持简写 `1px solid #ccc`（仅在未显式写单值时回填两者） | boolean / string | true / false / 简写 | — |
 | border-width | 外框宽度。写了它即表示「要画线」（外框 + 按默认开关该画的那几族）；外框在内容之后绘制，且与背景/裁剪区共用同一套像素对齐边界，小数坐标（比例布局、125%/150% DPI）下也不会被裁掉 1px | number (px) | — | — |
-| border-color | 外框颜色；同时是五族线的**公共回退主色**（各族未配自己的 `*-color` 时继承它） | string | 颜色值 | — |
+| border-color | 外框颜色；同时是各线族的**公共回退主色**（各族未配自己的 `*-color` 时继承它） | string | 颜色值 | — |
 | border-radius | 圆角半径 | number (px) | — | — |
 | row-line | **表体**行分隔线开关（相邻数据行之间、末行底缘；不含表头那几条，见 `header-row-line`）。显式写过本开关即构成「要画这一族」的意图，不必再配 `border-color` | boolean | true / false | true（但无画线意图时不落笔） |
 | row-line-color | 表体行线颜色；不写则沿用 `border-color`，两者都无则回退主题色 | string | 颜色值 | 继承 `border-color` |
@@ -569,6 +590,9 @@ Table {
 | column-line | **表体**竖向列线开关（数据区各列右缘 + 末行以下补齐段）。开启后表头同族未单独配置时一并开启，竖线从表头贯穿到表格底边——数据不满一屏时末行以下的空白区也画，不会中途断掉 | boolean | true / false | false |
 | column-line-color | 表体列线颜色；不写则沿用 `border-color`，两者都无则回退主题色 | string | 颜色值 | 继承 `border-color` |
 | column-line-width | 表体列线宽度 | number (px) | — | 1 |
+| fixed-column-line | 锁定带边界线开关：在左锁带右缘 / 右锁带左缘各画一条**固定**竖线（表头表体贯穿），不随横向滚动；无对应锁带则不画。须显式 `true` 才开（配颜色/宽度不自动开启） | boolean | true / false | false |
+| fixed-column-line-color | 锁定带边界线颜色；不写则继承 `column-line-color` → `border-color` → 主题色 | string | 颜色值 | 继承表体列线 |
+| fixed-column-line-width | 锁定带边界线宽度；不写则继承 `column-line-width` → 1 | number (px) | — | 继承表体列线 |
 | header-row-line | **表头**行线开关（表头底线 + 多级表头层间线 + 表头合并格底缘）；不写则继承 `row-line`，写了就与表体行线各行其是 | boolean | true / false | 继承 `row-line` |
 | header-row-line-color | 表头行线颜色；不写则继承 `row-line-color` → `border-color` → 主题色 | string | 颜色值 | 继承表体行线 |
 | header-row-line-width | 表头行线宽度；不写则继承 `row-line-width` → 1 | number (px) | — | 继承表体行线 |
@@ -595,12 +619,68 @@ Table {
 | max-lines | 单元格最多绘制行数：`0` = 单行渲染（存量口径，含 `\n` 的数据只画首段、后段进浮层）；`> 0` = 按 `\n` 分段、最多这么多行，行高同步抬到容得下的高度（见[多行单元格](#多行单元格max-lines)） | number | ≥ 0 | 0 |
 
 ::: tip 边框与分隔线的一致性
-- 五族线（外框 / 表体行线 / 表体列线 / 表头行线 / 表头列线）**各自独立开关与配色**，但默认观感仍是旧口径：什么都没配就一条都不画，配了 `border-color` 就是「外框一圈 + 网格」，不会出现「有横线没外框」或「外框浅灰内线深灰」。
+- 六族线（外框 / 表体行线 / 表体列线 / 表头行线 / 表头列线 / 锁定带边界线）**各自独立开关与配色**，但默认观感仍是旧口径：什么都没配就一条都不画，配了 `border-color` 就是「外框一圈 + 网格」，不会出现「有横线没外框」或「外框浅灰内线深灰」（锁定带边界线需单独写 `fixed-column-line: true`）。
 - 只要不想让某一族落笔，就得既没点它、也没点亮表级意图；一旦被点名（开关/色/宽任一）就只画它自己，不再要求同时配 `border-color`。
 - 同族内颜色取自同一支画笔：`header-*-color` → `*-color` → `border-color` → 主题色，逐级回退；宽度同理（最终回退 1）。
 - 外框在内容之后绘制，四条边不会被表头底色、行背景、分隔线盖掉；四边首尾相接，角上不留缝。
 - 合并区（`span-method` 与多级表头合并格）的四边按合并后的实际边界绘制：右缘走列线那一族、底缘走行线那一族，不会因跨行跨列而少线。
 :::
+<!-- UNIVERSAL_ATTRS_BEGIN -->
+
+### 通用属性（所有组件适用） / Universal attributes (all components)
+
+> 速查表：中文说明 + English。完整口径见 [通用属性权威清单](universal_attributes.md) / [English reference](universal_attributes_en.md)。组件专有属性同名时以组件口径为准；事件见 `Events` 章节与 [ReadMe §6.1](../../ReadMe.md) / [ReadMe-en §6.1](../../ReadMe-en.md)。
+> Quick reference (Chinese + English). Full semantics: Chinese / English authoritative pages linked above. Component-specific attributes win on name collisions; events: see the `Events` section and ReadMe links above.
+
+| 属性 / Attribute | 说明 | English | 类型 / Type | 默认值 / Default |
+|------------------|------|---------|-------------|------------------|
+| `id` | DSL 标识，供命令式定位 | DSL identifier for imperative lookup | string | — |
+| `name` | 组件命名（层级/自动化定位） | Component name (hierarchy / automation lookup) | string | — |
+| `x / y` | 绝对坐标（浮层可由 position 覆盖） | Absolute coordinates (overlays may override via position) | number (px) | 0 |
+| `width / height` | 尺寸：px / % / match_parent / wrap_content | Size: px / % / match_parent / wrap_content | number / string | — |
+| `weight` | 剩余空间相对权重；与 justify-content 互斥 | Relative share of leftover space; mutually exclusive with justify-content | number | — |
+| `min-width / min-height` | 最小尺寸 | Minimum size | number (px) | 0 |
+| `max-width / max-height` | 最大尺寸 | Maximum size | number (px) | — |
+| `margin` | 外边距（1~4 值简写） | Outer margin (1-4 value shorthand) | number (px) | 0 |
+| `padding` | 内边距（1~4 值简写；写了 padding-* 则整体不生效） | Inner padding (1-4 value shorthand; any padding-* disables it) | number (px) | 0 |
+| `space / gap` | 相邻子组件间距（同义） | Gap between adjacent children (synonyms) | number (px) | 0 |
+| `visible` | 可见性（保留实例） | Visibility (instance retained) | boolean | true |
+| `hidden` | 不渲染/不占位/不交互，级联整棵子树 | No render / no layout space / no interaction; cascades to subtree | boolean | false |
+| `enabled / disabled` | 启用/禁用交互（互为反向） | Enable / disable interaction (opposites) | boolean | true / false |
+| `opacity` | 渲染层透明度，级联子树；0 仍占位仍可点 | Render opacity, cascades; 0 still occupies space and stays clickable | number / string | 1 |
+| `if / else-if / else` | 连续兄弟互斥显隐，构建期折叠为 hidden | Mutually exclusive sibling visibility, folded into hidden at build time | expression | — |
+| `background / background-color` | 背景色 / 渐变（渐变须加引号） | Background colour / gradient (quote gradient values) | string | theme |
+| `color` | 前景 / 文字颜色 | Foreground / text colour | string | theme |
+| `font-size` | 字号 | Font size | number (px) | theme |
+| `font-family` | 字体族 | Font family | string | theme |
+| `font-weight` | 字重 | Font weight | string | normal |
+| `line-height` | 行高 | Line height | number | — |
+| `border` | 边框简写：宽度 + 线型 + 颜色 | Border shorthand: width + style + colour | string | — |
+| `border-width` | 边框宽度 | Border width | number (px) | — |
+| `border-color` | 边框颜色（渐变须加引号） | Border colour (quote gradient values) | string | — |
+| `border-radius` | 圆角半径 | Corner radius | number (px) | 0 |
+| `box-shadow` | 阴影："X Y [模糊] [扩散] [颜色]" | Shadow: "X Y [blur] [spread] [colour]" | string | none |
+| `align / gravity` | h-align + v-align 双轴复合简写（同义） | Two-axis shorthand for h-align + v-align (synonyms) | string | undeclared |
+| `h-align / v-align` | 交叉轴对齐：left/center/right、top/center/bottom | Cross-axis alignment: left/center/right, top/center/bottom | string | left / top |
+| `justify-content` | 主轴分布；与 weight 互斥 | Main-axis distribution; mutually exclusive with weight | string | start |
+| `flex-wrap` | 主轴放不下时折行（触发退化条件见权威页） | Wrap when main axis overflows (fallback conditions in full reference) | boolean | false |
+| `line-spacing` | 行间距，未写回落 space / gap | Line gap; falls back to space / gap | number (px) | fallback space |
+| `draggable` | 是否可拖拽 | Whether draggable | boolean | false |
+| `drop-target` | 是否作为放置目标 | Whether acts as a drop target | boolean | false |
+| `elide` | 省略号方向：start / middle / end / none | Ellipsis direction: start / middle / end / none | string | none |
+| `max-lines` | 最大行数，0 = 不限 | Maximum lines, 0 = unlimited | number | 0 |
+| `focusable` | 是否进入 Tab 焦点链 | Whether in Tab focus chain | boolean | per component |
+| `tab-index` | 覆盖树序的焦点次序 | Focus order overriding tree order | number | — |
+| `accessible-name` | 无障碍名称 | Accessibility name | string | — |
+| `accessible-role` | 无障碍角色 | Accessibility role | string | — |
+| `accessible-hidden` | 从无障碍树隐藏 | Hide from accessibility tree | boolean | false |
+| `action` | 声明式动作引用键（action id） | Declarative action reference key (action id) | string | — |
+| `stop-propagation` | 冒泡阻断：true / all / 事件名列表 | Bubble blocking: true / all / event-name list | boolean / string | — |
+| `layer-dock` | 常驻层把手（目标层 ui_name） | Persistent-layer handle (target layer ui_name) | string | — |
+| `layer-strip` | 常驻层条带把手 | Persistent-layer strip handle | string | — |
+| `padding-left / padding-top / padding-right / padding-bottom` | 单边内边距，优先于 padding 简写 | Per-side padding, overrides padding shorthand | number (px) | 0 |
+
+<!-- UNIVERSAL_ATTRS_END -->
 
 ## 行间距（row-gap）
 
@@ -662,7 +742,7 @@ Table { row-height: 34px row-gap: 8px row-line: true ... }
 | `get_checked_keys()` / `checked_row_indices()` | 读取已勾选行的 `#[key]` 列表 / 行下标列表（需 `selectable`） |
 | `set_row_style(Some(name)/None)` / `set_columns_resizable(bool)` | 运行期切换行样式回调 / 列拖拽调宽总开关 |
 | `set_row_bg_color(sel, Some(color)/None)` / `set_row_text_color(..)` / `clear_row_colors()` | 运行期直写单行背景/文字色（`sel` 为行下标或 `key()`）、清空全部单行覆盖 |
-| 直接赋值 `show_border` / `show_row_line` / `show_column_line` / `header_row_line` 等 `pub` 字段 | 运行期改五族线的开关、颜色、宽度（与 DSL 同名属性同一条通道） |
+| 直接赋值 `show_border` / `show_row_line` / `show_column_line` / `header_row_line` 等 `pub` 字段 | 运行期改各线族的开关、颜色、宽度（与 DSL 同名属性同一条通道） |
 | `set_tree(bool)` / `expand_all_tree_rows()` / `collapse_all_tree_rows()` / `toggle_tree_row(row)` | 树形模式开关、全部展开/折叠、切换单行展开态（返回是否真的切换了） |
 | `is_row_checked(idx)` / `toggle_row_checked(idx)` / `toggle_all()` | 查询 / 切换单行勾选、全选切换 |
 | `set_checked_rows(&[usize])` / `set_selectable(bool)` | 命令式设置勾选集合 / 开关选择列 |

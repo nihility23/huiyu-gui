@@ -7,6 +7,8 @@
 
 # 总览与通用
 
+- [通用属性（所有组件适用）](universal_attributes.md)
+- [Universal attributes (English)](universal_attributes_en.md)
 - [组件工厂 widget_factory](widget_factory.md)
 - [界面自动化与事件注入 ui_automation](ui_automation.md)
 - [表达式绑定 bindingExpression](binding_expression.md)

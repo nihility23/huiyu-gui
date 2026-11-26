@@ -160,12 +160,6 @@ pub fn connect(adb: &PathBuf, addr: &str) -> Result<String, String> {
     capture(adb, ["connect", addr])
 }
 
-/// 断开连接：`adb disconnect <addr>`。
-#[allow(dead_code)]
-pub fn disconnect(adb: &PathBuf, addr: &str) -> Result<String, String> {
-    capture(adb, ["disconnect", addr])
-}
-
 /// 安装 APK（`install -r`，保留数据覆盖安装）。
 pub fn install(adb: &PathBuf, serial: &str, apk: &std::path::Path) -> Result<String, String> {
     capture(adb, ["-s", serial, "install", "-r", &apk.to_string_lossy()])

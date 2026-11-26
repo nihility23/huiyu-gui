@@ -1060,6 +1060,8 @@ Dialog {
 
 ### 4.2 通用属性（由 `Widget` trait 统一解析）
 
+> **完整清单**：[通用属性权威清单](huiyu-gui/documents/universal_attributes.md)以 `catalog::UNIVERSAL_ATTRS` 为准，逐项列出全部 48 项通用属性及布局引擎泛化消费的常用项；[English reference](huiyu-gui/documents/universal_attributes_en.md) 为同一清单的英文版。每份组件文档末尾的 `XXX Attributes` 章节也内嵌了同一份**中英双语**速查表，选中组件查阅时无需跨文档翻找。
+
 | 属性 | 说明 |
 |------|------|
 | `x` / `y` | 绝对坐标（在 Box / 绝对布局中生效） |

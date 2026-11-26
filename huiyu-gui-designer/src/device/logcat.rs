@@ -237,22 +237,6 @@ pub fn dump_to_file(path: &str) -> Result<usize, String> {
     Ok(guard.len())
 }
 
-/// 当前 tag 过滤（供 UI 回填）。
-pub fn current_tag() -> String {
-    TAG.lock().map(|g| g.clone()).unwrap_or_default()
-}
-
-/// 缓冲现有行数（状态文案用）。
-#[allow(dead_code)]
-pub fn buf_len() -> usize {
-    BUF.try_lock().map(|g| g.len()).unwrap_or(0)
-}
-
-/// 采集目标在线探测辅助：序列号是否为空（UI 校验用）。
-pub fn has_serial() -> bool {
-    !current_serial().is_empty() && !SERIAL.lock().map_or(true, |g| g.is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

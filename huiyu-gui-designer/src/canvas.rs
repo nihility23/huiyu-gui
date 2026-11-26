@@ -457,6 +457,7 @@ impl DesignCanvas {
     }
 
     /// 追加一个组件模板到画布顶层（走 B4 InsertNode，可撤销）。
+    #[cfg(test)]
     pub fn add_node(&mut self, node_text: &str) -> bool {
         let idx = self.top_count();
         if self.editor.doc.node_at(WRAPPER).is_some() {
@@ -723,6 +724,7 @@ impl DesignCanvas {
 
     /// 构建 [B1 命中索引]：由装配方按节点给出其渲染 widget `id`（`None`=未渲染）。
     /// 画布注入预览后，装配方据实际 widget 树回填 id；点击坐标经 [`Self::hit_select`] 反查 CST 路径。
+    #[cfg(test)]
     pub fn build_hit_map(&self, id_of: &dyn Fn(&UiNode) -> Option<u64>) -> HitMap {
         huiyu_gui::huiyu_gui_ui::tree::hitmap::build_hitmap(&self.editor.doc, id_of)
     }
@@ -740,6 +742,7 @@ impl DesignCanvas {
     /// 外派 `id_of` 猜测对应关系。返回的 `LayoutResult` 树以**片段自身坐标系**为基准：designer 把
     /// 覆盖层（MouseArea）点击坐标平移进该坐标系（加回 ScrollView 滚动偏移）后喂 [`Self::hit_select`]
     /// 即得被点组件的 CST UI 路径。`width`/`height` 传入预览视口实际尺寸（供 `match_parent` 正确解析）。
+    #[cfg(test)]
     pub fn pick_geometry(&self, width: u32, height: u32) -> (Vec<LayoutResult>, HitMap) {
         build_hitmap_from_fragment(&self.preview_fragment(), width, height)
     }
@@ -786,6 +789,7 @@ impl DesignCanvas {
     /// 当前值为非数值字面量（`match_parent`/`wrap_content`/缺省）时以 `fallback`（渲染几何尺寸）为基准。
     /// 走 B4 SetAttr 可撤销；节点不存在返回 `None`，成功返回新尺寸（取整 px）。
     /// 算出的绝对尺寸经 [`Self::snap`] 归整（辅助线优先、其次网格），即拖动时的「吸引」感。
+    #[cfg(test)]
     pub fn resize_by(&mut self, ui_path: &str, dim: &str, delta_px: f32, fallback: f32) -> Option<u32> {
         if !self.node_exists(ui_path) {
             return None;
@@ -828,6 +832,7 @@ impl DesignCanvas {
     /// **B5 自由定位拖拽改位**：对 FloatLayout 子件的 `x`/`y` 叠加像素增量（走 B4 SetAttr 可撤销）。
     /// 非数值当前值以 `fallback`（渲染几何坐标）为基准。绝对落位同样经 [`Self::snap`] 归整。
     /// 节点不存在返回 `None`。
+    #[cfg(test)]
     pub fn move_by(&mut self, ui_path: &str, dx: f32, dy: f32, fx: f32, fy: f32) -> Option<(u32, u32)> {
         if !self.node_exists(ui_path) {
             return None;

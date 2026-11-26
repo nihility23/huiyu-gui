@@ -3,7 +3,6 @@
 //! 基于 tiny-skia Pixmap 的画布实现，
 //! 提供 CanvasTrait 和 CanvasImplTrait 的具体实现。
 
-use tiny_skia::Pixmap;
 use huiyu_gui_graphics::attr::DrawAttr;
 use huiyu_gui_graphics::image::Image;
 use huiyu_gui_graphics::canvas_trait::{CanvasImplTrait, CanvasState, CanvasTrait, Path};
@@ -13,25 +12,17 @@ use huiyu_gui_ui::style::color_style::ColorStyle;
 /// 
 /// 基于像素图（Pixmap）的画布实现，
 /// 支持状态栈管理以保存和恢复绘制状态。
-#[allow(dead_code)]
 pub struct TinySkiaCanvas {
-    /// 像素图缓冲区
-    pixmap: Pixmap,
-    /// 画布状态栈（支持状态保存和恢复）
-    canvas_state: Vec<CanvasState>,
 }
 
 impl TinySkiaCanvas {
     /// 创建新的 TinySkia 画布实例
-    /// 
+    ///
     /// # 参数
     /// * `width` - 画布宽度
     /// * `height` - 画布高度
-    pub fn new(width: u32, height: u32) -> TinySkiaCanvas {
-        let pixmap = Pixmap::new(width, height).unwrap();
+    pub fn new(_width: u32, _height: u32) -> TinySkiaCanvas {
         Self{
-            pixmap,
-            canvas_state: Vec::new(),
         }
     }
 }

@@ -11,7 +11,6 @@
 // dead_code 全部误报（lib crate 的 example 靠 pub 豁免，bin 无此待遇）。
 // 至于 app_main! 展开体内的 `cfg(hygui_embedded_assets)`：已由本 crate 的 build.rs 调
 // `huiyu_gui_build::register_embedded_asset_cfg()` 登记，无需再 allow 该 lint。
-#![allow(dead_code)]
 
 mod device;
 mod design;

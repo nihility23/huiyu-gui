@@ -21,7 +21,6 @@ pub struct AudioDecoder {
     #[cfg(feature = "sys-audio")]
     inner: rodio::buffer::SamplesBuffer,
     #[cfg(not(feature = "sys-audio"))]
-    #[allow(dead_code)]
     _priv: (),
 }
 
@@ -135,7 +134,6 @@ pub struct AudioPlayer {
     #[cfg(feature = "sys-audio")]
     inner: Arc<rodio::Player>,
     #[cfg(not(feature = "sys-audio"))]
-    #[allow(dead_code)]
     _priv: (),
 }
 

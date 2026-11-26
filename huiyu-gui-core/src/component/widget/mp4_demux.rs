@@ -32,13 +32,10 @@ pub struct VideoTrack {
     /// 视频轨 timescale（每秒 tick 数）
     pub timescale: u64,
     /// 视频轨时长（timescale 单位）
-    #[allow(dead_code)]
     pub duration: u64,
     /// 编码宽度（像素）
-    #[allow(dead_code)]
     pub width: u32,
     /// 编码高度（像素）
-    #[allow(dead_code)]
     pub height: u32,
     /// 文件是否含音频轨
     pub has_audio: bool,
@@ -55,11 +52,6 @@ type R<T> = Result<T, String>;
 impl<'a> Reader<'a> {
     fn new(data: &'a [u8], pos: usize) -> Self {
         Self { data, pos }
-    }
-
-    #[allow(dead_code)]
-    fn remaining(&self) -> usize {
-        self.data.len().saturating_sub(self.pos)
     }
 
     fn u8(&mut self) -> R<u8> {

@@ -36,7 +36,6 @@ pub struct TsTrack {
 struct PesHead<'a> {
     /// PES 流 ID（如 0xE0 视频 / 0xC0 音频）：一期不据此分流（按 PMT 登记的 stream_type 分流），
     /// 仅供单测/调试断言，故非测试构建下标记允许未读。
-    #[allow(dead_code)]
     stream_id: u8,
     pts_raw: Option<u64>,
     payload: &'a [u8],

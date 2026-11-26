@@ -338,8 +338,7 @@ impl TableItemData for AnyTableItemData {
             return cloned;
         }
         // 未注册类型：使用 ArcAnyWrapper 包装
-        let cloned_arc = self.inner.clone();
-        Box::new(ArcAnyWrapper(cloned_arc))
+        Box::new(ArcAnyWrapper)
     }
 
     fn clone_box(&self) -> Box<dyn TableItemData> {
@@ -353,9 +352,8 @@ impl TableItemData for AnyTableItemData {
 
 /// Arc 包装器，用于在 clone_any 中传递 Arc 引用
 /// 调用方通过 downcast_ref::<ArcAnyWrapper>() 拿到 Arc，再 downcast 内部类型
-#[allow(dead_code)]
 #[derive(Clone)]
-struct ArcAnyWrapper(std::sync::Arc<dyn std::any::Any + Send + Sync>);
+struct ArcAnyWrapper;
 
 // ======================== 2. 列定义 ========================
 
@@ -859,6 +857,14 @@ pub struct Table {
     /// 列分隔线颜色（CSS 颜色串，支持渐变）；`None` 时回退主题 `border_color`。
     pub column_line_color: Option<String>,
 
+    /// 是否绘制锁定带边界线（DSL `fixed-column-line`）：在左锁带右缘与右锁带左缘各画一条竖线，
+    /// 位置取固定几何（不含 `scroll_offset_x`），故不随横向滚动。`None`=未写 DSL，默认关闭。
+    pub show_fixed_column_line: Option<bool>,
+    /// 锁定带边界线宽度（px）；`None` 时继承 `column_line_width`，再继承 1。
+    pub fixed_column_line_width: Option<f32>,
+    /// 锁定带边界线颜色（CSS 颜色串，支持渐变）；`None` 时继承 `column_line_color` → `border_color` → 主题色。
+    pub fixed_column_line_color: Option<String>,
+
     /// 表头行线（表头底线 + 多级表头层间线 + 表头合并格底缘线）开关；
     /// `None` 时继承 `show_row_line`。表头与表体分属两族，可各自独立显隐与配色。
     pub header_row_line: Option<bool>,
@@ -1029,6 +1035,9 @@ impl Table {
             show_column_line: None,
             column_line_width: None,
             column_line_color: None,
+            show_fixed_column_line: None,
+            fixed_column_line_width: None,
+            fixed_column_line_color: None,
             header_row_line: None,
             header_row_line_width: None,
             header_row_line_color: None,
@@ -1889,14 +1898,7 @@ impl Table {
         })
     }
 
-    // ========== 可见行计算 ==========
-
-    /// 获取可见行数（不含表头； 后半分组时含分组带行）
-    /// ——对外口径见 [`visible_row_count`](Self::visible_row_count)。
-    #[allow(dead_code)]
-    fn visible_count(&self) -> usize {
-        self.row_slots.len()
-    }
+    // ========== 列宽自适应 ==========
 
     /// 列宽自适应填充：当各列固定宽度之和小于表格可用宽度时，按比例把剩余宽度分摊到每一列，
     /// 使列恰好铺满表格容器，避免右侧留出一大片空白（数据看起来「位置不对」）。
@@ -4520,6 +4522,22 @@ impl Table {
         )
     }
 
+    /// 锁定带边界线开关生效值：未写 DSL 时默认关闭（旧行为零回归）。
+    fn fixed_column_line_on(&self) -> bool {
+        self.show_fixed_column_line.unwrap_or(false)
+    }
+
+    /// 锁定带边界线的（宽度, 画笔）：专属 `fixed-column-line-*` 优先，
+    /// 未配则逐级继承表体列线 → `border-color` → 主题色，与普通列线观感一致。
+    fn fixed_column_line_attrs(&self) -> (f32, ColorStyle) {
+        (
+            self.fixed_column_line_width.or(self.column_line_width).unwrap_or(1.0).max(1.0),
+            self.line_paint(
+                self.fixed_column_line_color.as_ref().or(self.column_line_color.as_ref()),
+            ),
+        )
+    }
+
     /// 表格矩形按像素对齐后的整数边界 `(x, y, w, h)`：背景、裁剪区与外框共用同一套。
     ///
     /// 布局给的坐标/尺寸常是小数（比例分配、125%/150% DPI 缩放），若各处自行
@@ -4714,6 +4732,25 @@ impl Table {
         }
         let (w, style) = self.header_column_line_attrs();
         Self::fill_vline(render, right_x, top_y, height, w, style);
+    }
+
+    /// 锁定带边界线：左锁带右缘（`mid_x0`，即 gutter + 左锁列总宽）与右锁带左缘
+    /// （`x + width - 右锁列总宽`）各一条，纵向贯穿表头 + 表体整高。
+    ///
+    /// 关键：`right_x` 取的是**固定几何**，不含 `scroll_offset_x`——这正是与「某列右缘列线」
+    /// 的本质区别：普通列线跟随所属列（可滚列会随横滚移动），本线钉在锁定带边界不动。
+    /// 只在对应锁带非空时画，且放在所有列线/背景之后绘制，避免被后画的锁带底色盖住。
+    fn draw_fixed_column_lines(&self, render: &mut dyn Render) {
+        if !self.fixed_column_line_on() {
+            return;
+        }
+        let (w, style) = self.fixed_column_line_attrs();
+        if self.fixed_left_width() > 0.0 {
+            Self::fill_vline(render, self.mid_x0(), self.y, self.height, w, style.clone());
+        }
+        if self.fixed_right_width() > 0.0 {
+            Self::fill_vline(render, self.x + self.width - self.fixed_right_width(), self.y, self.height, w, style);
+        }
     }
 
     /// 绘制垂直滚动条
@@ -5883,6 +5920,9 @@ impl Widget for Table {
 
         self.draw_scrollbar_y(render);
         self.draw_scrollbar_x(render);
+
+        // 锁定带边界线：钉在左右锁带与可滚区的分界，不随横向滚动（默认关闭）
+        self.draw_fixed_column_lines(render);
 
         // 列宽拖拽提示线：在表格最上层描一道主色竖线，标示当前正在调的列边界
         if let Some(ci) = self.resize_col {
@@ -7949,6 +7989,36 @@ mod cell_geometry_tests {
             "r3".to_string(),
         ]);
         t
+    }
+
+    #[test]
+    fn fixed_column_line_geometry_is_scroll_invariant_and_style_inherits() {
+        let mut t = scrolled_fixture();
+        // 默认关闭（旧行为零回归）；边界 x 取固定几何：mid_x0 = x+gutter+左锁宽，右缘 = x+width-右锁宽。
+        assert!(!t.fixed_column_line_on(), "未写 DSL 时默认关闭");
+        assert!(close(t.mid_x0(), 90.0), "左锁带右缘 = 10+80");
+        assert!(close(t.x + t.width - t.fixed_right_width(), 450.0), "右锁带左缘 = 10+500-60");
+
+        t.show_fixed_column_line = Some(true);
+        t.scroll_offset_x = 99.0;
+        assert!(t.fixed_column_line_on());
+        // 普通列线跟随可滚列：group_origin_x(None) 随横滚左移；锁带边界线取 mid_x0 不受影响。
+        assert!(close(t.group_origin_x(FixedColumn::None), 90.0 - 99.0));
+        assert!(close(t.mid_x0(), 90.0), "锁带边界不随横滚移动");
+        assert!(close(t.x + t.width - t.fixed_right_width(), 450.0), "右锁带边界不随横滚移动");
+
+        // 样式回退：专属色/宽缺失时继承 column-line 一族。
+        t.column_line_color = Some("#ff0000".to_string());
+        t.column_line_width = Some(3.0);
+        let (w, _) = t.fixed_column_line_attrs();
+        assert!(close(w, 3.0), "宽度继承 column-line-width");
+        t.fixed_column_line_width = Some(5.0);
+        let (w, _) = t.fixed_column_line_attrs();
+        assert!(close(w, 5.0), "专属宽度优先");
+
+        // 无锁带的一侧不画：移除右锁列后右锁带宽为 0。
+        t.columns[4].fixed = FixedColumn::None;
+        assert_eq!(t.fixed_right_width(), 0.0);
     }
 
     /// 两列 × 三行（键 b/a/b）的分组用表：行高 25、表头 20、原点在 (0,0)。

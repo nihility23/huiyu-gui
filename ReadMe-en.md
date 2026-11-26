@@ -273,7 +273,11 @@ the **window** and they support `position` nine-slice placement (`center`, `top-
 | `visible` / `hidden` | `visible: false` keeps the instance and only switches drawing; `hidden: true` is short-circuited once, centrally, in `create_widget` — the node is not built at all, takes no room and cascades down the subtree (see [§7.6](#76-unified-layout-semantics-for-self-drawn-containers)) |
 | `draggable` / `drop-target` / `layer-dock` / `layer-strip` | registry-level capability bits, consumed by the widget registry (never forwarded to the component) |
 
-`catalog::UNIVERSAL_ATTRS` is the authoritative list of these generic attributes.
+`catalog::UNIVERSAL_ATTRS` is the authoritative list of these generic attributes. Full references:
+[Universal attributes (English)](huiyu-gui/documents/universal_attributes_en.md) and
+[通用属性（中文权威清单）](huiyu-gui/documents/universal_attributes.md) — all 48 entries plus the
+layout-engine's generic attributes. Every component page also embeds the same bilingual
+(Chinese + English) quick-reference table at the end of its `Attributes` section.
 
 ### 4.3 Colours
 

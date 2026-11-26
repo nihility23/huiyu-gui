@@ -332,10 +332,6 @@ impl Splitter {
         }
     }
 
-    /// 兼容旧接口：第一条分隔条矩形。
-    #[allow(dead_code)]
-    fn bar_rect(&self) -> (f32, f32, f32, f32) { self.bar_rect_at(0) }
-
     // ====================  面板折叠（条上按钮） ====================
 
     /// 折叠按钮沿条长度方向的尺寸（px）。
@@ -496,10 +492,6 @@ impl Splitter {
         }
         None
     }
-
-    /// 兼容旧接口：是否命中任一分隔条。
-    #[allow(dead_code)]
-    fn is_on_bar(&self, mx: f32, my: f32) -> bool { self.hit_bar(mx, my).is_some() }
 
     /// 拖拽续传：把当前拖拽条跟到鼠标主轴投影（按 `bar_bounds` 夹取）。
     fn update_ratio_from_position(&mut self, mx: f32, my: f32) {

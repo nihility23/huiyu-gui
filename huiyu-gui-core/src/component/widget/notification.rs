@@ -184,28 +184,6 @@ impl Notification {
         1.0 - self.fade_out_progress
     }
 
-    /// 获取消息类型对应的主题色
-    #[allow(dead_code)]
-    fn get_theme_color(&self) -> Color {
-        match self.message_type {
-            MessageType::Info => Color::rgb(100, 150, 250),
-            MessageType::Warning => Color::rgb(250, 173, 20),
-            MessageType::Error => Color::rgb(245, 63, 63),
-            MessageType::Success => Color::rgb(82, 196, 26),
-        }
-    }
-
-    /// 获取消息类型对应的图标
-    #[allow(dead_code)]
-    fn get_icon(&self) -> &str {
-        match self.message_type {
-            MessageType::Info => "i",
-            MessageType::Warning => "!",
-            MessageType::Error => "x",
-            MessageType::Success => "ok",
-        }
-    }
-
     /// 检测关闭按钮是否被点击（使用实际显示位置）
     pub fn is_close_button_clicked(&self, mx: f32, my: f32) -> bool {
         if !self.show_close_button || !self.is_visible {

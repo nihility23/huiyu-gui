@@ -66,11 +66,6 @@ pub fn is_custom_tag(tag: &str) -> bool {
     )
 }
 
-/// 自定义组件的通道来源（供工具箱条目文案与属性面板提示分流）；内置 tag 返 `None`。
-pub fn custom_source(tag: &str) -> Option<CatalogSource> {
-    catalog::entry(tag).map(|e| e.source).filter(|s| *s != CatalogSource::Builtin)
-}
-
 /// catalog 第二来源 → 工具箱追加项（排在内置 [`catalog::toolbox`] 之后，[`catalog::custom_entries`]
 /// 已按主名排序且 A/B 同名只出 A 一条）。
 ///
@@ -112,6 +107,7 @@ pub fn palette_filtered(query: &str) -> Vec<PaletteItem> {
 }
 
 /// 按标签取 catalog 默认属性、经框架 CST 生成**使用处**节点 DSL 原文（不带布局上下文）。
+#[cfg(test)]
 pub fn template_text(tag: &str) -> String {
     template_text_in_layout(tag, "")
 }

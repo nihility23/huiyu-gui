@@ -210,16 +210,6 @@ pub fn take_scan_result() -> Option<Vec<ProjectNode>> {
     taken.filter(|(g, _, _)| *g == gid).map(|(_, _, v)| v)
 }
 
-/// 当前是否有在途扫描（供 UI 显示「扫描中…」并防止重复提交同根）。
-pub fn scan_inflight() -> bool {
-    let gid = SCAN_GEN.load(Ordering::SeqCst);
-    gid != 0
-        && SCAN_INFLIGHT
-            .lock()
-            .map(|s| s.as_ref().map(|(_, flag, _)| !flag.load(Ordering::SeqCst)).unwrap_or(false))
-            .unwrap_or(false)
-}
-
 /// 最近一次提交扫描的有效工程根（与 [`take_scan_result`] 回填的结果同代次）。
 pub fn scanned_root() -> String {
     SCAN_ROOT.lock().unwrap_or_else(|p| p.into_inner()).clone()
@@ -395,40 +385,33 @@ pub fn scan_include_srcs(content: &str) -> Vec<String> {
     out
 }
 
-/// 一个工程根的 Include 引用图：`by_includer` 记录每个文件指向的已存在目标（出边，含重复），
-/// `all_files` 为图内全部 `.ui` 文件（归一斜杠路径）。出边仅保留**指向图内真实文件**的边
-/// （指向缺失/非 `.ui` 的 src 忽略，容错坏引用）。
+/// 一个工程根的 Include 引用图：`by_includer` 记录每个文件指向的已存在目标（出边，含重复）。
+/// 出边仅保留**指向图内真实文件**的边（指向缺失/非 `.ui` 的 src 忽略，容错坏引用）。
 #[derive(Clone, Debug, Default)]
 pub struct IncludeGraph {
     by_includer: std::collections::HashMap<String, Vec<String>>,
-    all_files: std::collections::HashSet<String>,
 }
 
 impl IncludeGraph {
     /// 由 (路径, 内容) 对构建引用图（纯逻辑，无 fs 依赖，供无头单测与 fs 扫描共用）。
     pub fn from_files(files: &[(String, String)]) -> IncludeGraph {
-        let mut all_files = std::collections::HashSet::new();
-        for (p, _) in files {
-            all_files.insert(norm_path_sep(p));
-        }
+        let known: std::collections::HashSet<String> = files
+            .iter()
+            .map(|(p, _)| norm_path_sep(p))
+            .collect();
         let mut by_includer = std::collections::HashMap::new();
         for (p, content) in files {
             let np = norm_path_sep(p);
             let mut outs = Vec::new();
             for src in scan_include_srcs(content) {
                 let resolved = normalize_include_path(&np, &src);
-                if resolved != np && all_files.contains(&resolved) {
+                if resolved != np && known.contains(&resolved) {
                     outs.push(resolved);
                 }
             }
             by_includer.insert(np, outs);
         }
-        IncludeGraph { by_includer, all_files }
-    }
-
-    /// 图内 `.ui` 文件总数。
-    pub fn file_count(&self) -> usize {
-        self.all_files.len()
+        IncludeGraph { by_includer }
     }
 
     /// 出边：`path` 引用（Include）的图内片段（去重、字典序）。
@@ -458,6 +441,7 @@ impl IncludeGraph {
     }
 
     /// 入边出现总次数（同一文件多次 Include 计多处；供「正被 N 处引用」的「处」口径）。
+    #[cfg(test)]
     pub fn incoming_count(&self, path: &str) -> usize {
         let t = norm_path_sep(path);
         self.by_includer
@@ -542,13 +526,6 @@ pub fn include_graph_for(root: &str) -> IncludeGraph {
     guard.as_ref().map(|(_, g)| g.clone()).unwrap_or_default()
 }
 
-/// 失效引用图缓存（工程切换/文件增删后可显式调用；当前由根变化自动触发）。
-pub fn invalidate_include_graph_cache() {
-    if let Ok(mut guard) = INCLUDE_GRAPH_CACHE.lock() {
-        *guard = None;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,7 +569,6 @@ mod tests {
             ("p/root/pages/d.ui".to_string(), "Label { text: \"d\" }".to_string()),
         ];
         let g = IncludeGraph::from_files(&files);
-        assert_eq!(g.file_count(), 3);
         // main.ui 出边 → d.ui（去重单条）。
         assert_eq!(g.outgoing("p/root/main.ui"), vec!["p/root/pages/d.ui"]);
         // d.ui 入边 → main.ui / other.ui（字典序去重）。

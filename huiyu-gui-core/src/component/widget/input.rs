@@ -417,13 +417,6 @@ impl Input {
             .unwrap_or(self.text.len())
     }
 
-    #[allow(dead_code)]
-    fn byte_to_char_index(&self, byte_idx: usize) -> usize {
-        self.text.char_indices()
-            .position(|(idx, _)| idx >= byte_idx)
-            .unwrap_or(self.text.chars().count())
-    }
-
     fn delete_selection(&mut self) {
         if let (Some(start), Some(end)) = (self.selection_start, self.selection_end) {
             let (min, max) = if start <= end {

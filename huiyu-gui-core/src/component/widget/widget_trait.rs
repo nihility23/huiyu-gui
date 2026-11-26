@@ -8508,8 +8508,6 @@ impl WidgetRegistry {
         /// Overlay 操作（延迟执行，避免借用冲突）
         enum OverlayAction {
             Register(OverlayEntry),
-            #[allow(dead_code)]
-            Unregister(u64),
         }
         let mut any_dragging = false;
         let mut events: Vec<Event> = Vec::new();
@@ -8828,7 +8826,6 @@ impl WidgetRegistry {
             for action in overlay_actions {
                 match action {
                     OverlayAction::Register(entry) => self.register_overlay(entry),
-                    OverlayAction::Unregister(id) => self.unregister_overlay(id),
                 }
             }
             for sid in scroll_inner_unregs {
@@ -9052,7 +9049,6 @@ impl WidgetRegistry {
         for action in overlay_actions {
             match action {
                 OverlayAction::Register(entry) => self.register_overlay(entry),
-                OverlayAction::Unregister(id) => self.unregister_overlay(id),
             }
         }
         for sid in scroll_inner_unregs {
@@ -18130,6 +18126,23 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             if let Some(w) = get_attr_float(component, "column-line-width") {
                 if w > 0.0 {
                     table.column_line_width = Some(w);
+                }
+            }
+
+            // 锁定带边界线：默认关闭。`fixed-column-line: true` 在左锁带右缘/右锁带左缘各画一条
+            // 竖线，位置取固定几何不随横滚；颜色/宽度未写时继承 column-line* → border-color → 主题。
+            match component.attributes.get("fixed-column-line") {
+                Some(AttrValue::Bool(b)) => table.show_fixed_column_line = Some(*b),
+                Some(AttrValue::String(s)) => table.show_fixed_column_line = Some(s != "false" && s != "0"),
+                Some(AttrValue::Number(n, _)) => table.show_fixed_column_line = Some(*n != 0.0),
+                _ => {}
+            }
+            if let Some(c) = get_attr_string(component, "fixed-column-line-color") {
+                table.fixed_column_line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "fixed-column-line-width") {
+                if w > 0.0 {
+                    table.fixed_column_line_width = Some(w);
                 }
             }
 

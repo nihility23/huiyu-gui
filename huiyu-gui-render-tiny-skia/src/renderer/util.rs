@@ -3,7 +3,7 @@
 //! 提供基于 tiny-skia 的通用绘图辅助函数，
 //! 包括路径绘制、填充/描边处理和颜色样式转换等。
 
-use tiny_skia::{FillRule, Paint, Path, PathBuilder, PixmapMut, Shader, Transform};
+use tiny_skia::{FillRule, Paint, Path, PixmapMut, Shader, Transform};
 use huiyu_gui_graphics::attr::{DrawAttr, FillAttr, StrokeAttr};
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::gradient::Gradient;
@@ -89,45 +89,4 @@ fn create_tiny_skia_gradient(_gradient: &Gradient)-> Option<Shader<'_>>{
     //     Transform::identity(),
     // )
     None
-}
-
-#[allow(dead_code)]
-fn arc_to(
-    path: &mut PathBuilder,
-    x1: f32,
-    y1: f32,
-    x2: f32,
-    y2: f32,
-    start_angle: f64,
-    radius_a: f32,
-    radius_b: f32,
-    large_arc: bool,
-    sweep: bool,
-) {
-    let svg_arc = kurbo::SvgArc {
-        from: kurbo::Point::new(f64::from(x1), f64::from(y1)),
-        to: kurbo::Point::new(f64::from(x2), f64::from(y2)),
-        radii: kurbo::Vec2::new(f64::from(radius_a), f64::from(radius_b)),
-        x_rotation: start_angle,
-        large_arc,
-        sweep,
-    };
-
-    match kurbo::Arc::from_svg_arc(&svg_arc) {
-        Some(arc) => {
-            arc.to_cubic_beziers(0.1, |p1, p2, p| {
-                path.cubic_to(
-                    p1.x as f32,
-                    p1.y as f32,
-                    p2.x as f32,
-                    p2.y as f32,
-                    p.x as f32,
-                    p.y as f32,
-                );
-            });
-        }
-        None => {
-            path.line_to(x2, y2);
-        }
-    }
 }

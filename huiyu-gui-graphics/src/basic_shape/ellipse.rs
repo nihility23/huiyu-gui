@@ -23,10 +23,3 @@ pub struct EllipseA {
     /// 外接矩形高度
     pub height: i32,
 }
-
-/// 椭圆形状的内部包装结构
-#[allow(dead_code)]
-struct EllipseShape {
-    /// 椭圆几何数据
-    ellipse: Ellipse,
-}

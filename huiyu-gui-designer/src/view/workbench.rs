@@ -543,6 +543,7 @@ fn indices_to_close_right(len: usize, anchor: usize, pinned: &[bool]) -> Vec<usi
 }
 
 ///  「关闭其他」应移除的模型索引（升序）：除 `anchor` 外所有**未固定**标签。纯函数，可单测。
+#[cfg(test)]
 fn indices_to_close_others(len: usize, anchor: usize, pinned: &[bool]) -> Vec<usize> {
     (0..len).filter(|&i| i != anchor && !pinned.get(i).copied().unwrap_or(false)).collect()
 }

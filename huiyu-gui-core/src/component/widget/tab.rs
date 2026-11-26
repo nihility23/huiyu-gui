@@ -1884,35 +1884,6 @@ impl TabControl {
         Some((ts, tl))
     }
 
-    /// 按下是否命中标签条溢出滚动条（滑块或轨道带，光标须落在滚动带一行/一列）。
-    /// 命中则进入拖拽：按下点吸附到滑块起始缘并记录抓取偏移。
-    ///
-    /// 注：溢出滚动条已改为两端箭头按钮方案（见 `strip_scroll_arrow_rects` / `render_strip_scroll_arrows`），
-    /// 本入口不再由 `handle_mouse_pressed` 触发；保留供未来若重新启用滚动条拖拽时复用。
-    #[allow(dead_code)]
-    fn begin_strip_thumb_drag(&mut self, mx: f32, my: f32) -> bool {
-        if self.strip_max_scroll() <= 0.0 {
-            return false;
-        }
-        let main = if self.strip_main_axis_is_x() { mx } else { my };
-        let cross = if self.strip_main_axis_is_x() { my } else { mx };
-        let (_, cross_c, _) = self.strip_sb_track();
-        // 仅响应条带内滚动带一行（含 1px 上容差），不抢走卡片主体的选中点击
-        if cross < cross_c - 1.0 || cross > cross_c + TAB_STRIP_SB_H + 1.0 {
-            return false;
-        }
-        let viewport_end = self.strip_main_start() + self.strip_viewport_main();
-        if main < self.strip_main_start() || main > viewport_end {
-            return false;
-        }
-        if let Some((ts, tl)) = self.strip_sb_thumb() {
-            self.is_strip_dragging = true;
-            self.strip_drag_grab_x = (main - ts).clamp(0.0, tl);
-            self.strip_scroll_to_main_pos(main);
-        }
-        self.is_strip_dragging
-    }
-
     /// 主轴屏幕坐标映射为标签条滚动偏移：以该点为滑块抓取点，滑块起始缘跟随指针。
     fn strip_scroll_to_main_pos(&mut self, main: f32) {
         let max = self.strip_max_scroll();
@@ -1932,12 +1903,6 @@ impl TabControl {
     /// 分屏分隔条拖拽与它同目，任一处于拖拽中都需要走拖拽快通道。
     pub fn is_strip_dragging(&self) -> bool {
         self.is_strip_dragging || self.split_dragging
-    }
-
-    /// 仅标签条溢出滑块的拖拽态（不含分屏分隔条）。
-    #[allow(dead_code)]
-    fn is_strip_thumb_dragging(&self) -> bool {
-        self.is_strip_dragging
     }
 
     /// 滚动条滑块拖拽（registry/ScrollView 拖拽路径转发）：返回偏移是否变化。
@@ -4135,57 +4100,6 @@ impl TabControl {
     }
 
     // ========== 渲染辅助方法 ==========
-
-    /// 绘制边框
-    #[allow(dead_code)]
-    fn draw_border(&self, render: &mut dyn Render) {
-        let theme = crate::theme::get_theme();
-
-        let actual_border_width = self.border_width.unwrap_or(1.0);
-        let border_style = if let Some(ref color) = self.border_color {
-            crate::ui::gradient_util::resolve_paint(Some(color), theme.border_color)
-        } else if self.is_focused {
-            ColorStyle::Color(theme.border_focused_color)
-        } else {
-            ColorStyle::Color(theme.border_color)
-        };
-
-        let radius = self.border_radius.min(self.width.min(self.height) / 2.0);
-
-        if radius > 0.0 {
-            let rounded_radius = Radius::new_with_same(Unit::Px(radius as i32));
-            let border_rect = Rectangle::new_with_radius(self.x as i32, self.y as i32, self.width as i32, self.height as i32, rounded_radius);
-            let border_draw_attr = DrawAttr::new()
-                .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
-            render.draw_shape(Shape::Rectangle(ShapeAttr(border_rect, border_draw_attr)));
-        } else {
-            match border_style {
-                // 纯色：四矩形填充（保持既有像素观感、规避 stroke 截断毛边）。
-                ColorStyle::Color(border_color) => {
-                    let top = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, actual_border_width as i32);
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(top, draw_attr)));
-                    let bottom = Rectangle::new(self.x as i32, (self.y + self.height - actual_border_width) as i32, self.width as i32, actual_border_width as i32);
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(bottom, draw_attr)));
-                    let left = Rectangle::new(self.x as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(left, draw_attr)));
-                    let right = Rectangle::new((self.x + self.width - actual_border_width) as i32, self.y as i32, actual_border_width as i32, self.height as i32);
-                    let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(border_color)));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(right, draw_attr)));
-                }
-                // 渐变：改走一次描边（四矩形各自渐变会割裂）。
-                ColorStyle::Gradient(_) => {
-                    let rect = Rectangle::new(self.x as i32, self.y as i32, self.width as i32, self.height as i32);
-                    let draw_attr = DrawAttr::new()
-                        .stroke_attr(StrokeAttr::new().line_width(actual_border_width as u32).color_style(border_style));
-                    render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
-                }
-                ColorStyle::None => {}
-            }
-        }
-    }
 
     /// 渲染标签页内容模板（使用缓存的布局位置，避免每帧重新计算）
     /// 布局缓存按**栏位**的内容矩形重算（分屏拖动分隔条会改变宽/高）。

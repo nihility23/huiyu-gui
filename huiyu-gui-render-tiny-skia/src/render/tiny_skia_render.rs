@@ -3137,38 +3137,6 @@ impl TinySkiaRender {
         }
     }
 
-    /// 无裁剪区域的描边路径绘制
-    #[allow(dead_code)]
-    fn draw_stroke_path(&self, path: &Path, stroke_attr: &StrokeAttr) {
-        let transform = self.scale_transform();
-        if let Some(paint) = self.paint_for(&stroke_attr.color_style, path.bounds()) {
-            self.pixmap.write().unwrap().stroke_path(
-                path,
-                &paint,
-                &tiny_skia::Stroke {
-                    width: stroke_attr.line_width as f32,
-                    ..Default::default()
-                },
-                transform,
-                None,
-            );
-        }
-    }
-
-    #[allow(dead_code)]
-    fn draw_fill_path(&self, path: &Path, fill_attr: &FillAttr) {
-        let transform = self.scale_transform();
-        if let Some(paint) = self.paint_for(&fill_attr.color_style, path.bounds()) {
-            self.pixmap.write().unwrap().fill_path(
-                path,
-                &paint,
-                FillRule::default(),
-                transform,
-                None,
-            );
-        }
-    }
-
     /// 线性渐变直填快路：把 `bounds` 包围盒上定义的线性渐变直接算成像素。
     ///
     /// 返回 `true` 表示已接管（含「裁剪后为空、无需绘制」），`false` 表示不满足前置条件，

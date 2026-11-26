@@ -904,20 +904,6 @@ fn extract_callback_param_expr(ty: &Type) -> proc_macro2::TokenStream {
     }
 }
 
-/// 从泛型类型字符串中提取内部类型参数，如 "ItemValue<Data>" → "Data"
-#[allow(dead_code)]
-fn extract_generic_inner_type(ty_str: &str, type_name: &str) -> String {
-    let prefix = format!("{} <", type_name);
-    let alt_prefix = format!("{}<", type_name);
-    if let Some(start) = ty_str.find(&prefix).or_else(|| ty_str.find(&alt_prefix)) {
-        let inner_start = start + prefix.len();
-        if let Some(end) = ty_str[inner_start..].rfind('>') {
-            return ty_str[inner_start..inner_start + end].trim().to_string();
-        }
-    }
-    String::new()
-}
-
 /// View macro: parses the UI file, generates struct + Default + helpers.
 /// Does NOT generate CallbackHandler impl (use #[view_impl] for that).
 ///

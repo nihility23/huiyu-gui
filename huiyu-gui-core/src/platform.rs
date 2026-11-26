@@ -141,7 +141,6 @@ pub(crate) fn read_dynamic_asset(path: &str) -> Result<Vec<u8>, String> {
 ///
 /// `allow(dead_code)`：唯一调用点在 `rfd_backend`（门控于 `sys-file-dialog`）内，关掉该特性时本函数
 /// 无人引用；但上面的 trait 文档链接要求它始终可见，故不能一并 `#[cfg]` 掉。
-#[allow(dead_code)]
 pub(crate) fn describe_io_error(action: &str, path: &str, e: &std::io::Error) -> String {
     let category = match e.kind() {
         std::io::ErrorKind::NotFound => "路径不存在（或已被移动/改名）",

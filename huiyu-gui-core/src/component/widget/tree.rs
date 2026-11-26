@@ -371,8 +371,8 @@ impl AnyTreeItemData {
         }
     }
 
-    /// 创建带子节点的 AnyTreeItemData
-    #[allow(dead_code)]
+    /// 创建带子节点的 AnyTreeItemData（当前仅测试使用）
+    #[cfg(test)]
     pub fn new_with_children(inner: Box<dyn std::any::Any + Send + Sync>, children: Vec<Box<dyn TreeItemData>>) -> Self {
         Self {
             inner: std::sync::Arc::from(inner),
@@ -390,19 +390,6 @@ impl AnyTreeItemData {
             children,
         }
     }
-}
-
-/// 尝试从 Box<dyn Any> 中提取子节点
-/// 使用递归 downcast 尝试常见类型
-#[allow(dead_code)]
-fn extract_children_from_any(any: &dyn std::any::Any) -> Vec<Box<dyn TreeItemData>> {
-    // 由于我们无法在运行时判断类型是否实现了 TreeItemData，
-    // 这里返回空列表。子节点将在 InternalTreeNode::from_data 中通过
-    // TreeItemData::children() 正确提取。
-    // 注意：只有当数据通过 set_data<T> 或 set_data_from_items 设置时，
-    // children 才能正确提取。通过 set_data_any 设置的数据无法提取 children。
-    let _ = any;
-    Vec::new()
 }
 
 impl TreeItemData for AnyTreeItemData {
@@ -461,8 +448,7 @@ impl TreeItemData for AnyTreeItemData {
             return cloned;
         }
         // 未注册类型：使用 ArcAnyWrapper 包装
-        let cloned_arc = self.inner.clone();
-        Box::new(ArcAnyWrapper(cloned_arc))
+        Box::new(ArcAnyWrapper)
     }
 
     fn clone_box(&self) -> Box<dyn TreeItemData> {
@@ -489,9 +475,8 @@ impl TreeItemData for AnyTreeItemData {
 
 /// Arc 包装器，用于在 clone_any 中传递 Arc 引用
 /// 调用方通过 downcast_ref::<ArcAnyWrapper>() 拿到 Arc，再 downcast 内部类型
-#[allow(dead_code)]
 #[derive(Clone)]
-struct ArcAnyWrapper(std::sync::Arc<dyn std::any::Any + Send + Sync>);
+struct ArcAnyWrapper;
 
 // ======================== 2. 内部树节点 ========================
 
@@ -541,25 +526,6 @@ impl InternalTreeNode {
             }
         }
         count
-    }
-
-    /// 根据扁平索引查找节点路径（不可变遍历）
-    #[allow(dead_code)]
-    fn find_path_by_flat_index(&self, target: usize, current: &mut usize) -> Option<Vec<usize>> {
-        if *current == target {
-            return Some(Vec::new());
-        }
-        *current += 1;
-
-        if self.expanded {
-            for (i, child) in self.children.iter().enumerate() {
-                if let Some(mut path) = child.find_path_by_flat_index(target, current) {
-                    path.insert(0, i);
-                    return Some(path);
-                }
-            }
-        }
-        None
     }
 
     /// 根据路径获取节点的不可变引用
@@ -760,9 +726,6 @@ pub struct Tree {
     /// 拖放悬停当前落在「放入节点内部」档的行号（仅 `drop-into` 开启时登记）：
     /// 整行亮色表达 Into，期间抑制插入线（线表达的是同级插入，与 Into 语义相反）。
     drop_into_preview: Option<usize>,
-    /// 是否处于按下状态
-    #[allow(dead_code)]
-    is_pressed: bool,
 
     // 滚动条拖动状态
     is_dragging_scrollbar: bool,
@@ -830,7 +793,6 @@ impl Tree {
             is_focused: false,
             hovered_row_index: None,
             drop_into_preview: None,
-            is_pressed: false,
             is_dragging_scrollbar: false,
             scrollbar_drag_start_y: 0.0,
             scrollbar_drag_start_offset: 0.0,
@@ -2024,25 +1986,8 @@ impl Tree {
         top + layout_util::v_shift(child, layout, "top", area_height, child_height)
     }
 
-    /// 解析模板文本中的变量插值：
-    /// - $index / {{index}} → 当前项索引
-    /// - $key / {{key}} → 当前节点 key
-    /// - $name / {{name}} → display_value
-    /// - {{field_name}} → 数据项的字段值（通过 TreeItemData::get_value）
-    #[allow(dead_code)]
-    fn resolve_template(&self, text: &str, index: usize, key: &str, display_value: &str) -> String {
-        let mut result = text.to_string();
-        result = result.replace("$index", &index.to_string());
-        result = result.replace("{{index}}", &index.to_string());
-        result = result.replace("$key", key);
-        result = result.replace("{{key}}", key);
-        result = result.replace("$name", display_value);
-        result = result.replace("{{name}}", display_value);
-        result
-    }
-
     /// 解析模板文本中的变量插值（支持数据项字段值）
-    /// 在 resolve_template 基础上，额外支持 {{field_name}} 从 TreeItemData::get_value 获取字段值
+    /// 支持 $index/$key/$name 与 {{field_name}} 从 TreeItemData::get_value 获取字段值
     fn resolve_template_with_data(&self, text: &str, index: usize, key: &str, display_value: &str, node_data: &dyn TreeItemData) -> String {
         let mut result = text.to_string();
         result = result.replace("$index", &index.to_string());

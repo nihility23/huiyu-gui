@@ -204,9 +204,6 @@ pub struct List {
     /// 当前悬停的项索引（可选）。按**视图行号**编址（鼠标位置的投影），与按源下标编址的
     /// [`List::selected_index`] 刻意不同，理由见该字段的口径注释。
     hovered_index: Option<usize>,
-    /// 是否处于按下状态
-    #[allow(dead_code)]
-    is_pressed: bool,
 
     // 滚动条拖动状态
     /// 是否正在拖拽滚动条
@@ -317,7 +314,6 @@ impl List {
             scroll_offset: 0.0,
             is_focused: false,
             hovered_index: None,
-            is_pressed: false,
             is_dragging_scrollbar: false,
             scrollbar_drag_start_y: 0.0,
             scrollbar_drag_start_offset: 0.0,
@@ -433,12 +429,6 @@ impl List {
         Some(to)
     }
 
-    /// 获取指定索引的数据项的指定字段值（`index` 同其余取值口，收**视图行号**）
-    #[allow(dead_code)]
-    fn get_item_value(&self, index: usize, field_name: &str) -> Option<String> {
-        self.data.get(self.source_index(index)?).and_then(|item| item.get_value(field_name))
-    }
-
     // 三个属性读取器统一委托 layout_util：单位换算/权重/填充口径与其它自绘容器
     // 同源，避免各处各写一份实现后悄悄漂移。
     fn get_attr_px(&self, component: &Component, key: &str) -> Option<f32> {
@@ -447,11 +437,6 @@ impl List {
 
     fn is_match_parent(&self, component: &Component, key: &str) -> bool {
         layout_util::is_match_parent(component, key)
-    }
-
-    #[allow(dead_code)]
-    fn is_wrap_content(&self, component: &Component, key: &str) -> bool {
-        matches!(component.attributes.get(key), Some(AttrValue::WrapContent))
     }
 
     fn get_attr_weight(&self, component: &Component, key: &str) -> Option<f32> {
