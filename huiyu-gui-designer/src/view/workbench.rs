@@ -3572,20 +3572,20 @@ mod tests {
     /// 的 `set_theme_by_name + request_redraw`，此处只测设计器新增的色映射）。
     #[test]
     fn e9_refresh_theme_colors_follows_active_theme() {
-        // 白色主题：浅背景 + 深文字（light 预设 background #f5f5f5 / on_surface #212121）。
+        // 白色主题：浅背景 + 深文字（light 预设 background #f2f3f5 / on_surface #303133，Element Plus）。
         assert!(set_theme_by_name("light"), "light 应已预注册");
         let mut light = WorkbenchView::default();
         light.refresh_theme_colors();
-        assert_eq!(light.c_bg, "#f5f5f5", "light 背景色");
-        assert_eq!(light.c_text, "#212121", "light 表面文字色");
+        assert_eq!(light.c_bg, "#f2f3f5", "light 背景色");
+        assert_eq!(light.c_text, "#303133", "light 表面文字色");
         assert_eq!(light.theme_text, "light", "回显当前主题名");
 
-        // 深灰主题：深背景 + 浅文字（dark_gray 预设 background #26262a / on_surface #dcdcdc）。
+        // 深灰主题：深背景 + 浅文字（dark_gray 预设 background #141414 / on_surface #e5eaf3，Element Plus 暗色）。
         assert!(set_theme_by_name("dark_gray"), "dark_gray 应已预注册");
         let mut dark = WorkbenchView::default();
         dark.refresh_theme_colors();
-        assert_eq!(dark.c_bg, "#26262a", "dark_gray 背景色");
-        assert_eq!(dark.c_text, "#dcdcdc", "dark_gray 表面文字色");
+        assert_eq!(dark.c_bg, "#141414", "dark_gray 背景色");
+        assert_eq!(dark.c_text, "#e5eaf3", "dark_gray 表面文字色");
         assert_eq!(dark.theme_text, "dark_gray");
 
         // 两套语义色必须整体翻转（背景/文字互斥），钉住「整屏跟随」而非局部漏换。

@@ -10,6 +10,9 @@
 Theme {
     name: "ocean"
     extends: "dark_gray"
+    # 海洋青暗色：以 dark_gray（已对齐 Element Plus 暗色）为基准，
+    # 把所有色相相关字段统一改写为青蓝系（主色 #4fc3f7，底 #08202e/#0e2a38，边框 #1b4a61）。
+    # 半透明字段用 8 位 hex（#rrggbbaa，tokenizer 的 Color8 整体识别）。
     primary-color: #4fc3f7
     surface-color: #0e2a38
     background-color: #08202e
@@ -17,10 +20,31 @@ Theme {
     on-background-color: #d7f3ff
     label-text-color: #e1f5fe
     border-color: #1b4a61
+    border-focused-color: #4fc3f7
+    focus-ring-color: #4fc3f7
     button-bg-hover: #4fc3f7
+    button-bg-pressed: #2980b9
+    button-border-hover: #81d4fa
+    button-border-pressed: #2980b9
     button-text-color: #08202e
     input-bg-normal: #12384a
+    input-cursor-color: #4fc3f7
+    input-selection-color: #4fc3f750
+    input-border-focused: #4fc3f7
     select-dropdown-bg: #0e2a38
+    select-option-bg-hover: #1b4a61
+    select-arrow-color: #81d4fa
+    list-item-bg-hover: #12384a
+    list-item-bg-selected: #4fc3f732
+    list-button-bg-hover: #4fc3f7
+    list-button-text-hover: #08202e
+    checkbox-checked-bg: #4fc3f7
+    checkbox-hover-bg: #12384a
+    checkbox-border-hover: #4fc3f7
+    radio-selected-dot: #4fc3f7
+    radio-border-focused: #4fc3f7
+    dialog-title-bg-color: #1b4a61
+    dialog-mask-color: #000000aa
 }
 
 Window {
@@ -64,80 +88,9 @@ Window {
                 Label { text: "Huiyu GUI 示例中心" font-size: 22px font-weight: bold color: #1f2329 width: wrap_content height: 30px }
                 Label { text: "选择一个示例应用进入" font-size: 13px color: #909399 width: wrap_content height: 22px }
             }
-            # 验收页入口：品牌栏右侧固定位（不随卡片网格滚动），供截图脚本按固定逻辑坐标定点点击。
-            #
-            # 下面这些按钮都必须声明在这个 weight:1 弹性体**之后**、且新按钮插在旧按钮**之前**：
-            # 弹性体吸收全部剩余宽度，所以按钮整体靠右排，后声明的那个右缘恒贴 padding-right
-            # ⇒ 「布局口径对比」永远占 872..1040（中心 956,44，verify_layout_parity.ps1）、
-            #   「分布与对齐」永远占 690..858（中心 774,44，m29_g1c_log.ps1）——两者写死的入口坐标与
-            #   判页 oracle 不会因为再多一个按钮而漂移；「rail+弹层」固定落在 508..676（中心 592,44，
-            #   scripts/verify_rail_overlay.ps1）；本行新增的「表达式绑定」落在再往左一格
-            #   （326..494，中心 410,44），供 scripts/verify_binding_expression.ps1 定点点击；
-            #   本行新增的「回调夹具」落在再往左一格（144..312，中心 228,44），供
-            # scripts/verify_callback_stress.ps1（两档形状对照）定点点击。
-            # ⚠ 前提：**每个按钮宽度都必须是 168**，否则右侧各槽位会整体漂移。
-            # 卡片网格里同名卡片仍保留（人手导航用），但**不能**拿它当脚本入口：网格在 ScrollView 内，
-            #   卡片主体可见而「进入 →」按钮被视口下缘裁掉，点卡片文字区不会触发任何 @click。
-            Button {
-                text: "回调夹具 →"
-                width: 168px
-                height: 38px
-                font-size: 13px
-                color: #ffffff
-                background-color: #5b6bd8
-                border-width: 0
-                border-radius: 8px
-                :hover { background-color: #7785e3 }
-                @click: "goto_callback_stress"
-            }
-            Button {
-                text: "表达式绑定 →"
-                width: 168px
-                height: 38px
-                font-size: 13px
-                color: #ffffff
-                background-color: #4a90d9
-                border-width: 0
-                border-radius: 8px
-                :hover { background-color: #6ba5e6 }
-                @click: "goto_binding_expression"
-            }
-            Button {
-                text: "rail+弹层 →"
-                width: 168px
-                height: 38px
-                font-size: 13px
-                color: #ffffff
-                background-color: #6f9bd8
-                border-width: 0
-                border-radius: 8px
-                :hover { background-color: #8fb4e6 }
-                @click: "goto_rail_overlay"
-            }
-            Button {
-                text: "分布与对齐 →"
-                width: 168px
-                height: 38px
-                font-size: 13px
-                color: #ffffff
-                background-color: #3f7fd9
-                border-width: 0
-                border-radius: 8px
-                :hover { background-color: #5c93e3 }
-                @click: "goto_layout_justify"
-            }
-            Button {
-                text: "布局口径对比 →"
-                width: 168px
-                height: 38px
-                font-size: 13px
-                color: #ffffff
-                background-color: #409EFF
-                border-width: 0
-                border-radius: 8px
-                :hover { background-color: #66b1ff }
-                @click: "goto_layout_parity"
-            }
+            # 验收页快捷入口按钮（回调夹具 / 表达式绑定 / rail+弹层 / 分布与对齐 / 布局口径对比）
+            # 已整体移入下方卡片网格首行的等宽 5 列（见「快捷入口行」）。品牌栏不再放固定坐标按钮，
+            # 依赖这些 (x,44) 逻辑坐标的截图脚本需改为从运行时按钮矩形现取坐标。
         }
         Divider { width: match_parent height: 1px orientation: horizontal style: solid color: #e4e7ed thickness: 1px }
 
@@ -174,8 +127,24 @@ Window {
                 padding: 20px
 
                 # 网格口径：统一每行 5 列（weight 等分整行），不足 5 张的末行用透明占位格补齐等宽。
-                # 首行刻意保留验收夹具入口（窗级模态 / 浮层落位），无需滚动即可见；本网格的任何重排都
-                # 不得影响品牌栏右侧那排 168px 固定槽位按钮（脚本入口坐标写死，见上方品牌栏注释）。
+                # 首行刻意保留验收夹具入口（窗级模态 / 浮层落位），无需滚动即可见。
+
+                # 快捷入口行（每行 5 列）：原品牌栏右侧的 5 个验收入口按钮整体移入此处，等宽分布。
+                # ⚠ 品牌栏固定坐标入口已随之删除：scripts/verify_callback_stress / verify_binding_expression /
+                #   verify_rail_overlay / m29_g1c_log / verify_layout_parity 里写死的 (x,44) 逻辑坐标不再命中，
+                #   如需脚本定点点击须改为从运行时按钮矩形现取坐标。
+                HLayout {
+                    width: match_parent
+                    height: 56px
+                    space: 12px
+                    v-align: center
+
+                    Button { text: "回调夹具 →" width: 0 height: 38px weight: 1 font-size: 13px color: #ffffff background-color: #5b6bd8 border-width: 0 border-radius: 8px :hover { background-color: #7785e3 } @click: "goto_callback_stress" }
+                    Button { text: "表达式绑定 →" width: 0 height: 38px weight: 1 font-size: 13px color: #ffffff background-color: #4a90d9 border-width: 0 border-radius: 8px :hover { background-color: #6ba5e6 } @click: "goto_binding_expression" }
+                    Button { text: "rail+弹层 →" width: 0 height: 38px weight: 1 font-size: 13px color: #ffffff background-color: #6f9bd8 border-width: 0 border-radius: 8px :hover { background-color: #8fb4e6 } @click: "goto_rail_overlay" }
+                    Button { text: "分布与对齐 →" width: 0 height: 38px weight: 1 font-size: 13px color: #ffffff background-color: #3f7fd9 border-width: 0 border-radius: 8px :hover { background-color: #5c93e3 } @click: "goto_layout_justify" }
+                    Button { text: "布局口径对比 →" width: 0 height: 38px weight: 1 font-size: 13px color: #ffffff background-color: #409EFF border-width: 0 border-radius: 8px :hover { background-color: #66b1ff } @click: "goto_layout_parity" }
+                }
 
                 # 行 0（每行 5 列）：窗级模态 / 浮层落位 / 组件示例库 / 奇偶填充蒙版 / 富文本编辑器
                 HLayout {

@@ -115,26 +115,34 @@ mod tests {
         assert_eq!(ui.matches("width: 60px height: 24px").count(), 6, "六例 gravity 子件");
     }
 
-    /// 读数脚本的入口必须是**固定位**（品牌栏），不能只靠网格里那张同名卡片：卡片在 ScrollView
-    /// 第 4 行，默认视口外根本不渲染（实测品牌栏下方只出 3 行 × 5 列 Button::render），
-    /// 脚本按「最后一行」点它会静默点到别的页面——这正是本版先踩过的坑。
-    /// 故这里钉死：品牌栏 + 网格各一个入口，且品牌栏那个声明在 ScrollView **之外**。
+    /// 入口布局口径（本版起）：品牌栏的 5 个固定位入口已整体移入卡片网格的**首行「快捷入口行」**
+    /// （HLayout 内 `width:0 weight:1` 等宽 5 列）。快捷行紧随 `ScrollView` 之后、位于所有卡片行之前，
+    /// 故首屏即可见、无需深滚；网格深处另有同名卡片入口。此处钉住：
+    ///   ① justify / parity 各有两处入口（快捷行 + 网格卡片）；
+    ///   ② 快捷行入口位于 ScrollView 之内（旧「品牌栏在 ScrollView 之前」的口径已随移入作废）；
+    ///   ③ 快捷行内 justify 仍先于 parity（保持脚本既有点序）。
     #[test]
-    fn g1c_entry_is_pinned_in_the_non_scrolling_brand_bar() {
+    fn g1c_entry_lives_in_the_top_quick_row() {
         let v = global_api::create_view("ui/ac/launcher").expect("view 'ac/launcher' not registered");
         let ui = v.get_ui_content();
+        // 两处入口：顶部快捷行等宽 5 列 + 网格行内同名卡片。
         assert_eq!(
             ui.matches("@click: \"goto_layout_justify\"").count(),
             2,
-            "G1c 页需要品牌栏固定入口与网格卡片入口各一处"
+            "G1c 页需要快捷行入口与网格卡片入口各一处"
+        );
+        assert_eq!(
+            ui.matches("@click: \"goto_layout_parity\"").count(),
+            2,
+            "parity 页同样需要快捷行 + 卡片两处入口"
         );
         let grid = ui.find("ScrollView {").expect("launcher card grid must live in a ScrollView");
-        let entry = ui.find("@click: \"goto_layout_justify\"").expect("missing goto_layout_justify entry");
-        assert!(entry < grid, "品牌栏入口必须声明在 ScrollView 之前，否则它自己也跟着滚动，固定位不成立");
-        // 「布局口径对比」入口必须仍在最右（右缘贴 padding-right ⇒ 中心 956,44），
-        // 因为 scripts/verify_layout_parity.ps1 写死了那个点。插在它前面才不动它。
+        let quick = ui.find("@click: \"goto_layout_justify\"").expect("missing goto_layout_justify entry");
+        // 移入网格后：快捷行入口在 ScrollView 之内（旧「品牌栏声明在 ScrollView 之前」已作废）。
+        assert!(quick > grid, "快捷入口行应位于 ScrollView 内（已随品牌栏移入网格首行）");
+        // 快捷行内 justify 先于 parity，脚本既有点序不变。
         let parity = ui.find("@click: \"goto_layout_parity\"").expect("missing goto_layout_parity entry");
-        assert!(entry < parity, "G1c 入口必须插在 parity 入口之前，否则 parity 的固定坐标会漂移");
+        assert!(quick < parity, "快捷行内 justify 应先于 parity");
     }
 
     /// **金标数字逐位对齐**（判据 2 的实机镜像）：六行的相邻间距与首件前置余量。
