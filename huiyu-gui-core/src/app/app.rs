@@ -1888,12 +1888,26 @@ impl Application {
     /// 这是对「`Window` 根 → 新开窗口」默认规则的**显式豁免**，仅在确需复用同一窗口时使用
     /// （如无边框/系统窗口属性无关紧要的「返回首页」）；常规导航请用 [`Application::navigate_to_view`]。
     pub fn navigate_to_view_in_place(&self, ui_name: &str) {
+        self.send_navigate(ui_name, 0);
+    }
+
+    /// 原地导航消息的唯一构造点：`new_window: false` 恒成立，`window_id` 原值透传
+    /// （`0` = 交给消息臂按「当前活跃窗」解析）。
+    ///
+    /// 抽成独立函数是为了让「定点窗口」这一层有单测门禁——投递本身要真实消息泵，
+    /// 无头环境只能验到消息构造，验不到谁收、收到后切哪扇窗。
+    fn navigate_message(ui_name: &str, window_id: u64) -> UiMessage {
+        UiMessage::NavigateToView {
+            window_id,
+            ui_name: ui_name.to_string(),
+            new_window: false,
+        }
+    }
+
+    /// 投递一条原地导航消息；消息泵不可用时静默（与 [`Application::navigate_to_view_in_place`] 旧口径一致）。
+    fn send_navigate(&self, ui_name: &str, window_id: u64) {
         if let Some(sender) = Self::get_ui_sender() {
-            let _ = sender.send(UiMessage::NavigateToView {
-                window_id: 0,
-                ui_name: ui_name.to_string(),
-                new_window: false,
-            });
+            let _ = sender.send(Self::navigate_message(ui_name, window_id));
         }
     }
 
@@ -1922,13 +1936,7 @@ impl Application {
             self.navigate_to_view_in_place(ui_name);
             return;
         }
-        if let Some(sender) = Self::get_ui_sender() {
-            let _ = sender.send(UiMessage::NavigateToView {
-                window_id,
-                ui_name: ui_name.to_string(),
-                new_window: false,
-            });
-        }
+        self.send_navigate(ui_name, window_id);
     }
 
     /// 以**当前活跃窗口为父窗**模态打开一个视图。
@@ -3379,4 +3387,34 @@ pub enum HtmlCommand {
         handle: String,
         window_id: u64,
     },
+}
+
+#[cfg(test)]
+mod navigate_message_tests {
+    use super::*;
+
+    /// 只验到「消息怎么造」这一层：投递要真实消息泵、切页要真实窗口，无头环境都不成立。
+    /// 但「`window_id` 被谁改写」恰恰是这条链路唯一出过错的地方（恒发 0 ⇒ 靠焦点解析切错窗），
+    /// 所以定点透传与 `new_window` 恒假必须钉死。
+    fn unpack(msg: UiMessage) -> (crate::event::WindowId, String, bool) {
+        match msg {
+            UiMessage::NavigateToView { window_id, ui_name, new_window } => (window_id, ui_name, new_window),
+            other => panic!("原地导航不该造出别的消息变体：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn window_id_is_carried_through_verbatim() {
+        let (window_id, ui_name, new_window) = unpack(Application::navigate_message("ui/login", 42));
+        assert_eq!(window_id, 42, "定点投递把窗口 id 弄丢了，等于退回焦点解析");
+        assert_eq!(ui_name, "ui/login");
+        assert!(!new_window, "定点导航必须原地切页，不能另开窗");
+    }
+
+    #[test]
+    fn zero_keeps_active_window_resolution() {
+        let (window_id, _, new_window) = unpack(Application::navigate_message("ui/login", 0));
+        assert_eq!(window_id, 0, "0 是「按当前活跃窗解析」的约定值，不能被替换成别的");
+        assert!(!new_window);
+    }
 }

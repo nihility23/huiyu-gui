@@ -148,6 +148,7 @@ WidgetFactory::exclude_persistent_on(&["ui/apply_case", "ui/history_case"]);
 |------|------|------|
 | `navigate_to_view` | `pub fn navigate_to_view(&self, ui_name: &str)` | **常规导航入口**：按**目标视图的根标签**自动分派——根为 `Window` → **新建一个顶层窗口**承载；根为非 `Window`（如 `VLayout`）→ 在当前（焦点）窗口内原地替换内容。**Android 例外**：单窗口平台，一律原地替换（见下方平台差异）。 |
 | `navigate_to_view_in_place` | `pub fn navigate_to_view_in_place(&self, ui_name: &str)` | 对上述规则的**显式豁免**：**始终在当前窗口内原地替换**，即使目标是 `Window` 根视图也不新建窗口（`Window` 作透明容器）。仅在确需复用同一窗口时使用。 |
+| `navigate_to_view_in_window` | `pub fn navigate_to_view_in_window(&self, ui_name: &str, window_id: u64)` | `navigate_to_view_in_place` 的**定点窗口版**：按 `window_id` 点名目标窗原地切页；`window_id == 0` 时退化回「当前活跃窗」焦点解析（与 `_in_place` 同口径）。用于已知发起窗、且同一批操作还要销毁若干附属窗的场景——关窗摘表在 winit 主线程、与 UI 消息队列不同步，靠焦点解析可能把新视图切到一扇马上要销毁的窗上。 |
 | `open_modal_view` | `pub fn open_modal_view(ui_name: &str)`（`global_api`） | **模态**新开窗口：新窗存活期间父窗输入被拦截，关闭时向父视图回抛 `on_modal_result`。详见下方 §3.1。 |
 
 > 平台差异：「新建一个顶层窗口」由各平台自己解释。桌面/iOS 是真实系统窗口；
@@ -174,6 +175,7 @@ WidgetFactory::exclude_persistent_on(&["ui/apply_case", "ui/history_case"]);
 global_api::get_instance().navigate_to_view("ac/camera");            // Window 根 → 新开窗口（Web：新标签页；Android：原地替换）
 global_api::get_instance().navigate_to_view("ac/all_components");     // VLayout 根 → 当前窗口替换
 global_api::get_instance().navigate_to_view_in_place("ac/launcher"); // 强制复用当前窗口
+global_api::get_instance().navigate_to_view_in_window("ui/login", owner); // 点名某扇窗原地切页（0 = 活跃窗）
 ```
 
 ### 3.1 窗级模态（`modal` / `owner` / `on_modal_result`）

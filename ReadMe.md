@@ -675,7 +675,8 @@ impl ZooModel {
 > 并不注销视图，故 `on_destroy` 到应用退出（`exiting()`）时才对其余存活视图统一执行。
 >
 > 新开窗口导航（目标为 `Window` 根）走的是另一分支，**不会**对来源视图触发 `on_leave`/`on_destroy`，
-> 导航分派规则（`navigate_to_view` 按目标根标签分派 / `navigate_to_view_in_place` 强制原地）见
+> 导航分派规则（`navigate_to_view` 按目标根标签分派 / `navigate_to_view_in_place` 强制原地 /
+> `navigate_to_view_in_window` 按窗口 id 定点原地）见
 > [application.md](huiyu-gui/documents/application.md)。**Web 下「新开窗口」= 新开一个浏览器标签页**
 > （一个标签页即一个顶层窗口，目标视图名经 URL `?view=` 传递给新实例），因此该分支对新标签页而言是全新视图，
 > 而来源视图同样不被 leave/销毁。
