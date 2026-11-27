@@ -106,6 +106,17 @@ pub struct TreeSelect {
     pub nodes: Vec<TreeSelectNode>,
     /// 占位文本（未选择时显示）
     pub placeholder: String,
+    /// 可搜索（DSL `searchable: true` / `filterable: true`）：展开时触发框变为搜索输入框，
+    /// 按 label 过滤树行。口径与 [`super::select::Select`] 的 filterable 同源：
+    /// 键入/退格/IME 提交在 registry 侧截获（见 `expanded_searchable_tree_selects`）。
+    #[bind("searchable", "filterable")]
+    pub is_searchable: bool,
+    /// 搜索文本（展开且可搜索时生效；收起即清空）
+    #[bind(skip)]
+    pub search_text: String,
+    /// 搜索光标（字符计，非字节）
+    #[bind(skip)]
+    pub search_cursor: usize,
     /// DSL value 属性指定的初始选中集（"," 连接的叶子 value；数据未绑定时挂起）
     #[bind(skip)]
     pending_value: Option<String>,
@@ -163,6 +174,9 @@ impl TreeSelect {
             x, y, width, height,
             nodes: Vec::new(),
             placeholder: "请选择".to_string(),
+            is_searchable: false,
+            search_text: String::new(),
+            search_cursor: 0,
             pending_value: None,
             checked: HashSet::new(),
             expanded: HashSet::new(),
@@ -320,20 +334,61 @@ impl TreeSelect {
         (total, ch)
     }
 
-    /// 按 nodes + expanded + checked 深度优先扁平化可见行
+    /// 按 nodes + expanded + checked 深度优先扁平化可见行。
+    ///
+    /// 搜索态（`is_searchable` 且 `search_text` 非空）按 label 过滤：
+    /// - 自身命中 ⇒ 整棵子树全部显示（子孙强制展开）；
+    /// - 自身未命中但有命中后代 ⇒ 作为路径节点显示并强制展开，子孙继续按规则判；
+    /// - 既不自身命中也无命中后代 ⇒ 整枝隐藏。
+    /// 搜索态下的展开是**纯显示态**，不改 `self.expanded`（清空搜索即恢复）。
     fn rebuild_rows(&mut self) {
+        let filter = self.search_filter();
         let mut rows: Vec<TreeSelectRow> = Vec::new();
         for node in &self.nodes {
-            self.flatten(node, 0, &mut rows);
+            self.flatten(node, 0, filter.as_deref(), &mut rows);
         }
         self.cur_rows = rows;
         // 行数变化后重算可滚动上限，把当前偏移夹回合法区间
         self.clamp_panel_scroll();
     }
 
-    fn flatten(&self, node: &TreeSelectNode, depth: usize, rows: &mut Vec<TreeSelectRow>) {
+    /// 当前生效的搜索过滤词（小写化；非搜索态或空词返回 None = 不过滤）
+    fn search_filter(&self) -> Option<String> {
+        if self.is_searchable && !self.search_text.is_empty() {
+            Some(self.search_text.to_lowercase())
+        } else {
+            None
+        }
+    }
+
+    /// 子树中是否存在 label 命中 `q` 的节点（含自身）
+    fn subtree_has_match(list: &[TreeSelectNode], q: &str) -> bool {
+        list.iter().any(|n| {
+            n.label.to_lowercase().contains(q) || Self::subtree_has_match(&n.children, q)
+        })
+    }
+
+    fn flatten(
+        &self,
+        node: &TreeSelectNode,
+        depth: usize,
+        filter: Option<&str>,
+        rows: &mut Vec<TreeSelectRow>,
+    ) {
         let has_children = !node.children.is_empty();
-        let expanded = has_children && self.expanded.contains(&node.value);
+        // 搜索态可见性：自身命中或后代命中才显示
+        if let Some(q) = filter {
+            if !node.label.to_lowercase().contains(q)
+                && !Self::subtree_has_match(&node.children, q)
+            {
+                return;
+            }
+        }
+        let expanded = has_children && match filter {
+            // 搜索态：可见父级一律展开（自身命中看整子树 / 仅后代命中看路径）
+            Some(_) => true,
+            None => self.expanded.contains(&node.value),
+        };
         let (total, ch) = self.subtree_stats(node);
         rows.push(TreeSelectRow {
             depth,
@@ -345,8 +400,13 @@ impl TreeSelect {
             indeterminate: ch > 0 && ch < total,
         });
         if expanded {
+            // 自身命中 ⇒ 子孙整棵全显（filter 传 None）；仅路径命中 ⇒ 子孙继续按过滤规则判
+            let child_filter = match filter {
+                Some(q) if node.label.to_lowercase().contains(q) => None,
+                other => other,
+            };
             for c in &node.children {
-                self.flatten(c, depth + 1, rows);
+                self.flatten(c, depth + 1, child_filter, rows);
             }
         }
     }
@@ -413,6 +473,80 @@ impl TreeSelect {
         self.panel_scroll_shared.store(0, Ordering::Relaxed);
     }
 
+    // ===== 搜索输入（registry 键盘/IME 截获后调用；展开且 searchable 才生效）=====
+
+    /// 在光标处插入一个字符并刷新过滤
+    pub fn insert_search_char(&mut self, c: char) {
+        let byte_idx = self.search_text.char_indices()
+            .nth(self.search_cursor)
+            .map(|(i, _)| i)
+            .unwrap_or(self.search_text.len());
+        self.search_text.insert(byte_idx, c);
+        self.search_cursor += 1;
+        self.rebuild_rows();
+        self.sync_visual();
+    }
+
+    /// 在光标处插入一段文本（IME 提交）并刷新过滤
+    pub fn insert_search_str(&mut self, text: &str) {
+        let byte_idx = self.search_text.char_indices()
+            .nth(self.search_cursor)
+            .map(|(i, _)| i)
+            .unwrap_or(self.search_text.len());
+        self.search_text.insert_str(byte_idx, text);
+        self.search_cursor += text.chars().count();
+        self.rebuild_rows();
+        self.sync_visual();
+    }
+
+    /// 删除光标前一个字符（Backspace）。返回是否真的删了（供事件层判断要不要刷新/回报）。
+    pub fn delete_search_char_before_cursor(&mut self) -> bool {
+        if self.search_cursor == 0 {
+            return false;
+        }
+        self.search_cursor -= 1;
+        let byte_idx = self.search_text.char_indices()
+            .nth(self.search_cursor)
+            .map(|(i, _)| i)
+            .unwrap_or(self.search_text.len());
+        self.search_text.remove(byte_idx);
+        self.rebuild_rows();
+        self.sync_visual();
+        true
+    }
+
+    /// 移动搜索光标（`dx` 为 -1/1）。返回是否移动。
+    pub fn move_search_cursor(&mut self, dx: i32) -> bool {
+        let len = self.search_text.chars().count() as i32;
+        let next = (self.search_cursor as i32 + dx).clamp(0, len);
+        if next == self.search_cursor as i32 {
+            return false;
+        }
+        self.search_cursor = next as usize;
+        true
+    }
+
+    /// 清空搜索文本与光标并刷新过滤（收起面板时调用，口径与 Select 的 reset_filter_state 一致）
+    pub fn reset_search_state(&mut self) {
+        if self.search_text.is_empty() && self.search_cursor == 0 {
+            return;
+        }
+        self.search_text.clear();
+        self.search_cursor = 0;
+        self.rebuild_rows();
+        self.sync_visual();
+    }
+
+    /// 是否处于「展开且可搜索」的键入截获态（registry 键盘/IME 路由判据）
+    pub fn is_searching(&self) -> bool {
+        self.is_expanded && self.is_searchable
+    }
+
+    /// 当前面板可见行数（搜索过滤后的行数；测试与调试用）
+    pub fn visible_row_count(&self) -> usize {
+        self.cur_rows.len()
+    }
+
     /// 滚轮处理：面板展开且光标落在其可视区时，滚动面板自身并返回 true（消费事件），
     /// 阻止滚轮穿透到父级 ScrollView（否则面板屏幕快照与宿主随父滚动错位）。
     /// `sx/sy` 为屏幕坐标；`delta` 为正=向上滚（查看更靠前的行）。
@@ -441,6 +575,7 @@ impl TreeSelect {
         if mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height {
             if self.is_expanded {
                 self.is_expanded = false;
+                self.reset_search_state();
                 return TreeSelectClickAction::Close;
             }
             self.is_expanded = true;
@@ -463,6 +598,7 @@ impl TreeSelect {
         if !in_panel {
             // 点击面板外：收起（不派发事件）
             self.is_expanded = false;
+            self.reset_search_state();
             return TreeSelectClickAction::Close;
         }
 
@@ -572,10 +708,12 @@ impl TreeSelect {
         changed
     }
 
-    /// 收起面板（外部点击/滚动时由 registry / ScrollView 调用），不派发事件
+    /// 收起面板（外部点击/滚动时由 registry / ScrollView 调用），不派发事件。
+    /// 收起即清空搜索（展开时触发框是搜索输入框，残留文本会在下次展开时闪现旧词）。
     pub fn close_expanded(&mut self) {
         if self.is_expanded {
             self.is_expanded = false;
+            self.reset_search_state();
         }
     }
 
@@ -789,12 +927,20 @@ impl Widget for TreeSelect {
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(theme.input_bg_normal)))
                 .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(border_color))))));
 
-        // 显示文本（已选摘要 / 占位符）
-        let display = self.display_text();
-        let (text, text_color) = if display.is_empty() {
-            (self.placeholder.clone(), Color::rgb(150, 150, 150))
+        // 显示文本：展开且可搜索 → 触发框变为搜索输入框（文本/占位符 + 光标线，口径同
+        // Select::render_filter_input——展开即聚焦，光标无条件画）；否则显示已选摘要 / 占位符
+        let searching = self.is_searching();
+        let (text, text_color) = if searching && !self.search_text.is_empty() {
+            (self.search_text.clone(), theme.on_surface_color)
+        } else if searching {
+            ("搜索...".to_string(), Color::rgb(150, 150, 150))
         } else {
-            (display, theme.on_surface_color)
+            let display = self.display_text();
+            if display.is_empty() {
+                (self.placeholder.clone(), Color::rgb(150, 150, 150))
+            } else {
+                (display, theme.on_surface_color)
+            }
         };
         let font = Font::new(theme.font_family.clone(), 12.0);
         let max_w = self.width - 32.0;
@@ -812,6 +958,27 @@ impl Widget for TreeSelect {
         ).with_font(font.clone());
         render.draw_shape(Shape::Text(ShapeAttr(tshape,
             DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(text_color))))));
+
+        // 搜索光标线：search_cursor 前的字符实测宽度定位；空文本落在输入区起点
+        if searching {
+            use huiyu_gui_graphics::basic_shape::line::Line;
+            use huiyu_gui_graphics::basic_shape::point::Point;
+            let before: String = self.search_text.chars().take(self.search_cursor).collect();
+            let cursor_x = self.x + 10.0 + if before.is_empty() {
+                0.0
+            } else {
+                render.get_text_width(&before, 12.0)
+            };
+            let cursor_line = Line {
+                p1: Point::new(cursor_x as i32, (self.y + 4.0) as i32),
+                p2: Point::new(cursor_x as i32, (self.y + self.height - 4.0) as i32),
+                width: 1.0,
+                color: theme.input_cursor_color,
+            };
+            let cursor_draw_attr = DrawAttr::new()
+                .stroke_attr(StrokeAttr::new().line_width(1).color_style(ColorStyle::Color(theme.input_cursor_color)));
+            render.draw_shape(Shape::Line(ShapeAttr(cursor_line, cursor_draw_attr)));
+        }
 
         // 右侧下拉箭头
         let arrow = Text::new(
@@ -849,5 +1016,140 @@ impl Widget for TreeSelect {
             return;
         }
         crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value);
+    }
+}
+
+#[cfg(test)]
+mod searchable_tests {
+    use super::*;
+
+    fn flat_sample() -> Vec<TreeSelectNode> {
+        vec![
+            TreeSelectNode::new("全部科室", "全部科室"),
+            TreeSelectNode::new("呼吸科", "呼吸科"),
+            TreeSelectNode::new("心内科", "心内科"),
+            TreeSelectNode::new("心外科", "心外科"),
+            TreeSelectNode::new("急诊科", "急诊科"),
+        ]
+    }
+
+    /// 两级树：父节点「内科系统」下挂心内科/呼吸科
+    fn nested_sample() -> Vec<TreeSelectNode> {
+        vec![
+            TreeSelectNode::new("内科系统", "内科系统")
+                .with_children(vec![
+                    TreeSelectNode::new("心内科", "心内科"),
+                    TreeSelectNode::new("呼吸科", "呼吸科"),
+                ]),
+            TreeSelectNode::new("急诊科", "急诊科"),
+        ]
+    }
+
+    #[test]
+    fn search_filters_rows_by_label_substring() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 140.0, 32.0);
+        ts.is_searchable = true;
+        ts.set_nodes(flat_sample());
+        assert_eq!(ts.cur_rows.len(), 5);
+        ts.insert_search_char('心');
+        let labels: Vec<&str> = ts.cur_rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, vec!["心内科", "心外科"]);
+        // 退格恢复全量
+        assert!(ts.delete_search_char_before_cursor());
+        assert_eq!(ts.cur_rows.len(), 5);
+    }
+
+    #[test]
+    fn parent_match_shows_whole_subtree_and_forces_expand() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 140.0, 32.0);
+        ts.is_searchable = true;
+        ts.set_nodes(nested_sample());
+        // 默认全展开：内科系统 + 心内科 + 呼吸科 + 急诊科 = 4 行
+        assert_eq!(ts.cur_rows.len(), 4);
+        // 收起父节点后：内科系统(收起) + 急诊科 = 2 行
+        ts.expanded.remove("内科系统");
+        ts.rebuild_rows();
+        assert_eq!(ts.cur_rows.len(), 2);
+        // 搜索「内」：父命中 ⇒ 整子树强制展开显示（内科系统 + 心内科 + 呼吸科），急诊科隐藏
+        ts.insert_search_char('内');
+        assert_eq!(ts.cur_rows.len(), 3, "父节点命中应整子树显示");
+        assert!(ts.cur_rows[0].expanded);
+    }
+
+    #[test]
+    fn ancestor_shown_as_path_when_only_descendant_matches() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 140.0, 32.0);
+        ts.is_searchable = true;
+        ts.set_nodes(nested_sample());
+        ts.insert_search_char('呼');
+        let labels: Vec<&str> = ts.cur_rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, vec!["内科系统", "呼吸科"], "祖先作路径显示");
+        assert!(ts.cur_rows[0].expanded);
+    }
+
+    #[test]
+    fn no_match_hides_everything() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 140.0, 32.0);
+        ts.is_searchable = true;
+        ts.set_nodes(flat_sample());
+        ts.insert_search_char('z');
+        assert!(ts.cur_rows.is_empty());
+    }
+
+    #[test]
+    fn close_expanded_clears_search_text() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 140.0, 32.0);
+        ts.is_searchable = true;
+        ts.set_nodes(flat_sample());
+        ts.is_expanded = true;
+        ts.insert_search_char('呼');
+        assert_eq!(ts.cur_rows.len(), 1);
+        ts.close_expanded();
+        assert!(ts.search_text.is_empty());
+        assert_eq!(ts.search_cursor, 0);
+        assert_eq!(ts.cur_rows.len(), 5);
+    }
+
+    #[test]
+    fn search_does_not_mutate_expanded_state() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 140.0, 32.0);
+        ts.is_searchable = true;
+        ts.set_nodes(nested_sample());
+        ts.expanded.remove("内科系统");
+        ts.insert_search_char('呼');
+        // 搜索态：内科系统作路径强制展开 + 呼吸科，急诊科隐藏
+        assert_eq!(ts.cur_rows.len(), 2);
+        ts.reset_search_state();
+        assert!(!ts.expanded.contains("内科系统"), "搜索展开是纯显示态");
+        assert_eq!(ts.cur_rows.len(), 2, "清空搜索恢复原展开态（内科系统收起）");
+        assert!(!ts.cur_rows[0].expanded);
+    }
+
+    #[test]
+    fn dsl_searchable_attr_maps_to_is_searchable() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 140.0, 32.0);
+        ts.set_attr("searchable", "true");
+        assert!(ts.is_searchable, "searchable 属性应映射到 is_searchable");
+        ts.set_attr("filterable", "true");
+        assert!(ts.is_searchable, "filterable 为等价别名");
+        // 非搜索态下 is_searching 恒 false
+        ts.is_expanded = true;
+        assert!(ts.is_searching());
+    }
+
+    #[test]
+    fn cursor_movement_and_ime_insert() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 140.0, 32.0);
+        ts.is_searchable = true;
+        ts.set_nodes(flat_sample());
+        ts.insert_search_str("呼吸");
+        assert_eq!(ts.search_text, "呼吸");
+        assert_eq!(ts.search_cursor, 2);
+        assert!(ts.move_search_cursor(-1));
+        ts.insert_search_char('科');
+        assert_eq!(ts.search_text, "呼科吸");
+        assert_eq!(ts.search_cursor, 2);
+        // 「呼科吸」无命中科室
+        assert!(ts.cur_rows.is_empty());
     }
 }

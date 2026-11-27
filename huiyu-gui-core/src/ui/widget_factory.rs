@@ -3699,12 +3699,6 @@ impl WidgetFactory {
                     .insert((*synth_id, EventType::GlobalKeyDown), handler.clone());
             }
             
-            for (widget_id, selected_index) in select_states {
-                if widget_registry.set_select_selected_index(widget_id, selected_index) {
-                    tracing::debug!("Restored select widget {} selected_index to {}", widget_id, selected_index);
-                }
-            }
-            
             for (widget_id, options) in select_options {
                 if widget_registry.set_select_options(widget_id, options) {
                     tracing::debug!("Restored select options for widget id={}", widget_id);
@@ -3795,6 +3789,19 @@ impl WidgetFactory {
                 } else {
                     // 视图锁被在途回调持着 ⇒ 本段整轮被跳过，绝不能静默（出写锁后补做）。
                     resync_deferred = true;
+                }
+            }
+
+            // 恢复单选 Select 的选中索引（需在 options 回填之后，索引才有意义）。
+            // 新建 Select 实例 options 为空、selected_index 恒 0，且 set_select_selected_index
+            // 带 `index < options.len()` 越界守卫：若在 options 回填前回注索引会静默丢失，
+            // 表现为 resize/热重载后单选下拉回显跳回第一项（报障：科室筛选回显成「全部科室」）。
+            // 与多选恢复（下方）同口径：等快照 options 与 view_ref options_bindings 回读两条路
+            // 都走完再回注。若 resync_deferred（视图锁被持），options 尚未回填、本次回注守卫
+            // 落空属已知边界 —— 数据补做轮只回灌 options 不回注索引，行为与修复前一致。
+            for (widget_id, selected_index) in select_states {
+                if widget_registry.set_select_selected_index(widget_id, selected_index) {
+                    tracing::debug!("Restored select widget {} selected_index to {}", widget_id, selected_index);
                 }
             }
 
@@ -14052,3 +14059,189 @@ mod loader_criteria_tests {
 
 
 
+
+/// 复现（2026-11-27 病例管理报障）：Select 选了「呼吸科」后点「查询」，模型里的筛选值还在
+/// （数据正确），但下拉的**回显**跳回首项「全部科室」。本测试用最小视图复刻同一交互序列：
+/// ① Select @change（选中 index=1）→ ② Button @click（on_query）→ 泵收尾三段全跑，
+/// 每一步后断言 `selected_index` 仍指向已选项。
+#[cfg(test)]
+mod select_keep_selection_repro_tests {
+    use super::*;
+    use crate::component::widget::select::{Select, SelectOption};
+
+    struct QueryView {
+        dept: String,
+        calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl View for QueryView {
+        fn get_ui_content(&self) -> &str { "" }
+        fn get_ui_name(&self) -> &str { "ui/__test_select_repro" }
+        fn get_select_options(&self, field_name: &str) -> Option<Vec<SelectOption>> {
+            if field_name == "dept_options" {
+                Some(vec![
+                    SelectOption::new("全部科室", "全部科室"),
+                    SelectOption::new("呼吸科", "呼吸科"),
+                    SelectOption::new("心内科", "心内科"),
+                ])
+            } else {
+                None
+            }
+        }
+        fn get_field(&self, name: &str) -> Option<String> {
+            match name {
+                "dept" => Some(self.dept.clone()),
+                _ => None,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CallbackHandler for QueryView {
+        async fn handle_callback(&mut self, handler_name: &str, event: &Event) {
+            match handler_name {
+                "on_dept_change" => self.dept = event.text(),
+                "on_query" => {}
+                _ => {}
+            }
+            self.calls.lock().unwrap().push(handler_name.to_string());
+        }
+    }
+
+    fn lay(id: u64, name: &str) -> LayoutResult {
+        LayoutResult { id, name: name.to_string(), x: 0.0, y: 0.0, width: 400.0, height: 120.0, children: Vec::new() }
+    }
+
+    /// 建件 + 登记，返回 (view_id, select_id, button_id, calls)。
+    async fn setup() -> (ViewId, u64, u64, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let mut sel = Component::new("Select".to_string());
+        sel.id = 101;
+        sel.attributes.insert("id".to_string(), AttrValue::String("dept_select".to_string()));
+        sel.attributes.insert("width".to_string(), AttrValue::String("140px".to_string()));
+        sel.attributes.insert("height".to_string(), AttrValue::String("32px".to_string()));
+        sel.attributes.insert("placeholder".to_string(), AttrValue::String("全部科室".to_string()));
+        sel.attributes.insert("options".to_string(), AttrValue::Interpolation("dept_options".to_string()));
+        sel.attributes.insert("@change".to_string(), AttrValue::String("on_dept_change".to_string()));
+
+        let mut btn = Component::new("Button".to_string());
+        btn.id = 102;
+        btn.attributes.insert("id".to_string(), AttrValue::String("query_btn".to_string()));
+        btn.attributes.insert("text".to_string(), AttrValue::String("查询".to_string()));
+        btn.attributes.insert("@click".to_string(), AttrValue::String("on_query".to_string()));
+
+        let mut root = Component::new("VLayout".to_string());
+        root.id = 100;
+        root.children.push(sel);
+        root.children.push(btn);
+
+        let mut registry = WidgetRegistry::new();
+        let mut handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut fields: HashMap<String, u64> = HashMap::new();
+        let mut reverse: HashMap<u64, String> = HashMap::new();
+        let mut options: Vec<(String, u64)> = Vec::new();
+        let mut attr: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        // 子件布局必须逐位对齐 components（主递归按 zip 配对），否则 Select/Button 不会建件。
+        let layouts = vec![LayoutResult {
+            id: 100, name: "VLayout".to_string(), x: 0.0, y: 0.0, width: 400.0, height: 120.0,
+            children: vec![lay(101, "Select"), lay(102, "Button")],
+        }];
+        WidgetFactory::build_widgets_recursive(
+            &vec![root.clone()], &layouts, &mut registry, &mut handlers, &mut fields,
+            &mut reverse, &mut options, &mut attr, &mut layout,
+            1.0, &HashMap::new(), None,
+        );
+
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let view_ref: ViewRef = Arc::new(tokio::sync::Mutex::new(
+            Box::new(QueryView { dept: String::new(), calls: calls.clone() }) as Box<dyn View>
+        ));
+        let view_id = next_test_view_id();
+        let info = ViewInfo::new(
+            view_id,
+            "QueryView".to_string(),
+            "ui/__test_select_repro".to_string(),
+            vec![root],
+            layouts,
+            Arc::new(std::sync::Mutex::new(registry)),
+        )
+        .with_view_data(Some(view_ref), handlers, fields, options, attr);
+        VIEW_REGISTRY.write().unwrap().register(info);
+
+        // 建件链以 component.id 作 widget id（与 callback_route_child_tests 的按子件 id 派发同口径）。
+        (view_id, 101, 102, calls)
+    }
+
+    fn selected_index(view_id: ViewId, widget_id: u64) -> usize {
+        let reg = WidgetFactory::get_widget_registry_sync(view_id).unwrap();
+        let reg = reg.lock().unwrap();
+        let ptr = reg.get_any(widget_id).map(|(p, _)| p).expect("widget 应在");
+        let w = ptr.lock().unwrap();
+        w.as_any().downcast_ref::<Select>().expect("应为 Select").selected_index
+    }
+
+    fn set_options_and_select(view_id: ViewId, widget_id: u64, index: usize) {
+        let reg = WidgetFactory::get_widget_registry_sync(view_id).unwrap();
+        let mut reg = reg.lock().unwrap();
+        // 与真机同序：options 先经 sync_view_data 灌入（set_options），再由用户点选。
+        let opts = vec![
+            SelectOption::new("全部科室", "全部科室"),
+            SelectOption::new("呼吸科", "呼吸科"),
+            SelectOption::new("心内科", "心内科"),
+        ];
+        reg.set_select_options(widget_id, opts);
+        let ptr = reg.get_any(widget_id).map(|(p, _)| p).expect("widget 应在");
+        let mut w = ptr.lock().unwrap();
+        w.as_any_mut().downcast_mut::<Select>().expect("应为 Select").select_by_index(index);
+    }
+
+    /// ① 选中「呼吸科」→ @change 派发收尾后选中态应保持；
+    /// ② 点「查询」→ on_query 派发收尾后选中态**仍应**保持（报障：此处回显跳回首项）。
+    #[tokio::test]
+    async fn select_keeps_selection_through_query_click() {
+        let (view_id, sel_id, btn_id, calls) = setup().await;
+        set_options_and_select(view_id, sel_id, 1);
+        assert_eq!(selected_index(view_id, sel_id), 1, "预置：已选中「呼吸科」");
+
+        let change = Event::new(EventType::Change, sel_id).with_value("呼吸科");
+        let outcome = WidgetFactory::dispatch_event_status(view_id, change).await;
+        assert!(!matches!(outcome, super::DispatchOutcome::Miss), "@change 应被路由");
+        assert_eq!(selected_index(view_id, sel_id), 1, "@change 收尾后选中态不得回跳首项");
+
+        let click = Event::new(EventType::Click, btn_id);
+        let outcome = WidgetFactory::dispatch_event_status(view_id, click).await;
+        assert!(!matches!(outcome, super::DispatchOutcome::Miss), "@click 应被路由");
+        assert_eq!(selected_index(view_id, sel_id), 1, "「查询」收尾后选中态不得回跳首项");
+
+        let got = calls.lock().unwrap().clone();
+        assert_eq!(got, vec!["on_dept_change".to_string(), "on_query".to_string()]);
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+
+    /// 整树重建（resize/热重载同一出口）：单选 Select 的选中索引应原样恢复。
+    ///
+    /// 重建把恢复顺序写成「先恢复 selected_index、后回灌 options」，而新实例此刻 options 为空
+    /// （`options: {{…}}` 绑定要等回灌步才进来），`set_select_selected_index` 的越界守卫
+    /// `index < options.len()` 恒 false ⇒ 恢复静默失败；随后 options 回灌，索引归 0。
+    #[tokio::test]
+    async fn tree_rebuild_restores_single_select_selection() {
+        let (view_id, _sel_id, _btn_id, _calls) = setup().await;
+        set_options_and_select(view_id, 101, 1);
+        assert_eq!(selected_index(view_id, 101), 1, "预置：已选中「呼吸科」");
+
+        // 整树重建（与 resize/热重载同一出口：复用 ViewInfo 里的树与布局）
+        let (components, layouts) = {
+            let registry = VIEW_REGISTRY.read().unwrap();
+            let vi = registry.get(view_id).expect("视图应已登记");
+            (vi.components.clone(), vi.layout_results.clone())
+        };
+        WidgetFactory::build_widgets_for_view_sync(view_id, &components, &layouts);
+
+        assert_eq!(
+            selected_index(view_id, 101),
+            1,
+            "整树重建后单选 Select 的选中项必须原样恢复（报障：回显跳回「全部科室」）"
+        );
+        VIEW_REGISTRY.write().unwrap().unregister(view_id);
+    }
+}

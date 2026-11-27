@@ -3509,10 +3509,30 @@ impl WidgetRegistry {
         out
     }
 
+    /// 查找当前「展开且可搜索」的 TreeSelect（含顶层与 ScrollView 内部），供键盘/IME 截获。
+    /// 与 [`Self::expanded_filterable_selects`] 同构：容器缓存的内容子件不在 `widgets` 里，
+    /// 只在展开时经 `overlay_inner_sources` 登记一份指针，必须一并扫。
+    fn expanded_searchable_tree_selects(&self) -> Vec<(u64, WidgetPtr)> {
+        let mut out: Vec<(u64, WidgetPtr)> = Vec::new();
+        for (id, ptr) in self.widgets.iter().chain(self.inner_overlay_sources()) {
+            let hit = if let Ok(w) = ptr.lock() {
+                w.as_any()
+                    .downcast_ref::<crate::component::widget::tree_select::TreeSelect>()
+                    .map(|ts| ts.is_searching())
+                    .unwrap_or(false)
+            } else {
+                false
+            };
+            if hit {
+                out.push((*id, std::sync::Arc::clone(ptr)));
+            }
+        }
+        out
+    }
+
     /// 标脏展开态 Select 所在宿主：顶层件直接进 `dirty_widgets`；容器内部件（其 id 不在
     /// `widgets` 里，直接塞 `dirty_widgets` 画不出来）改为标脏缓存它的那个 ScrollView。
-    fn mark_select_host_dirty(&mut self, id: u64, target: &WidgetPtr) {
-        if self.widgets.contains_key(&id) {
+    fn mark_select_host_dirty(&mut self, id: u64, target: &WidgetPtr) {        if self.widgets.contains_key(&id) {
             self.dirty_widgets.insert(id);
             return;
         }
@@ -4634,6 +4654,14 @@ impl WidgetRegistry {
                             // FloatLayout：同 Dialog，内容子组件状态变化 → 以新快照重注册 Overlay 全量重画面板
                             if fl.is_visible {
                                 Some(fl.create_overlay_entry(id, self.window_width, self.window_height))
+                            } else {
+                                None
+                            }
+                        } else if let Some(ts) = w.as_any().downcast_ref::<crate::component::widget::tree_select::TreeSelect>() {
+                            // TreeSelect：搜索文本变化会增删面板可见行 ⇒ 面板高度变了，
+                            // 必须以新 bounds 重注册 Overlay，否则面板沿用旧尺寸裁掉新行/留白。
+                            if ts.is_expanded {
+                                Some(ts.create_overlay_entry(id))
                             } else {
                                 None
                             }
@@ -10297,10 +10325,33 @@ impl WidgetRegistry {
             }
         }
 
+        // 展开的可搜索 TreeSelect（搜索树下拉）：与上面 filterable Select 同一套截获，
+        // 键入进搜索文本并按 label 过滤树行。过滤会改行数 ⇒ 面板 bounds 变化，须重注册 Overlay。
+        let ts_search_targets = self.expanded_searchable_tree_selects();
+        // 与 filterable Select 同口径：存在截获件时跳过下方 Input/TextArea 的键盘处理
+        // （两处 gate 变量都已在遍历前一次性算好，循环体内不再加锁扫描，避免自死锁）。
+        let has_searchable_ts = !ts_search_targets.is_empty();
+        for (id, widget) in ts_search_targets {
+            let mut typed: Option<String> = None;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                    if ts.is_searching() {
+                        ts.insert_search_char(c);
+                        typed = Some(ts.search_text.clone());
+                    }
+                }
+            }
+            if let Some(text) = typed {
+                self.mark_select_host_dirty(id, &widget);
+                self.pending_overlay_reregister.insert(id);
+                events.push(Event::new(EventType::Input, id).with_value(text));
+            }
+        }
+
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 // 如果有展开的 filterable Select，跳过 Input/TextArea 的键盘处理
-                if has_filterable_select {
+                if has_filterable_select || has_searchable_ts {
                     continue;
                 }
 
@@ -10550,9 +10601,37 @@ impl WidgetRegistry {
             }
         }
 
+        // 展开的可搜索 TreeSelect（搜索树下拉）：Backspace 删字符、左右方向键移光标。
+        // Escape 不在此处理——下方既有的 TreeSelect Escape 分支统一收起面板（含清空搜索）。
+        for (id, widget) in self.expanded_searchable_tree_selects() {
+            let mut snapshot: Option<String> = None;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                    if ts.is_searching() {
+                        let handled = match key {
+                            "Backspace" => ts.delete_search_char_before_cursor(),
+                            "ArrowLeft" => ts.move_search_cursor(-1),
+                            "ArrowRight" => ts.move_search_cursor(1),
+                            _ => false,
+                        };
+                        if handled {
+                            snapshot = Some(ts.search_text.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(text) = snapshot {
+                self.mark_select_host_dirty(id, &widget);
+                self.pending_overlay_reregister.insert(id);
+                events.push(Event::new(EventType::Input, id).with_value(text));
+            }
+        }
+
         // 同上：必须在遍历循环之前一次性计算，避免循环体持锁时对同一 Mutex 二次加锁自死锁。
         // 内部 Select（片段/ScrollView 内）也要算进来，否则搜索时按键会被 Input 分支吞掉。
-        let has_filterable_select = !self.expanded_filterable_selects().is_empty();
+        // 可搜索 TreeSelect 展开时同样要跳过 Input/TextArea 分支（搜索退格会被输入框吃掉）。
+        let has_filterable_select = !self.expanded_filterable_selects().is_empty()
+            || !self.expanded_searchable_tree_selects().is_empty();
 
         // TreeSelect：Escape 收起展开的下拉树面板（注销 Overlay）
         if key == "Escape" {
@@ -11472,6 +11551,26 @@ impl WidgetRegistry {
                 }
             }
         }
+
+        // 展开的可搜索 TreeSelect：同样截获 IME 提交（科室名等中文过滤词只从这里到达）。
+        let ts_search_targets = self.expanded_searchable_tree_selects();
+        let has_searchable_ts = !ts_search_targets.is_empty();
+        for (id, widget) in ts_search_targets {
+            let mut typed: Option<String> = None;
+            if let Ok(mut w) = widget.lock() {
+                if let Some(ts) = w.as_any_mut().downcast_mut::<crate::component::widget::tree_select::TreeSelect>() {
+                    if ts.is_searching() {
+                        ts.insert_search_str(text);
+                        typed = Some(ts.search_text.clone());
+                    }
+                }
+            }
+            if let Some(value) = typed {
+                self.mark_select_host_dirty(id, &widget);
+                self.pending_overlay_reregister.insert(id);
+                events.push(Event::new(EventType::Input, id).with_value(value));
+            }
+        }
         // 过滤结果已改变，立即重注册 Overlay：IME 链路的调用方（各平台 handler）
         // 不会像 KeyPressEvent 那样代跑这一步，否则下拉列表停在旧结果上。
         self.process_overlay_reregister();
@@ -11479,7 +11578,7 @@ impl WidgetRegistry {
         for (id, widget) in self.widgets.iter() {
             if let Ok(mut w) = widget.lock() {
                 // 展开的搜索框正在取字：不再把提交串写进其它输入框
-                if has_filterable_select {
+                if has_filterable_select || has_searchable_ts {
                     continue;
                 }
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
@@ -17068,6 +17167,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             );
             if let Some(ph) = get_attr_string(component, "placeholder") {
                 ts.placeholder = ph;
+            }
+            // 可搜索（搜索树下拉）：`searchable: true` / `filterable: true` 均可（口径同 Select）。
+            // 展开时触发框变为搜索输入框、按 label 过滤树行。
+            if let Some(v) = get_attr_bool(component, "searchable")
+                .or_else(|| get_attr_bool(component, "filterable")) {
+                ts.is_searchable = v;
             }
             // 初始选中集（"," 连接的叶子 value；数据绑定未到达时挂起 pending_value，set_nodes 后自动应用）
             if let Some(v) = get_attr_string(component, "value") {
