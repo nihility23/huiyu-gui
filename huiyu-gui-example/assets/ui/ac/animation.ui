@@ -16,7 +16,13 @@ VLayout {
         loop: true
         auto-play: true
     }
-    Label { text: "PropertyAnimation 属性动画（按钮水平往复位移）" font-size: 15px color: #606266 width: match_parent height: 26px }
+    Label { text: "PropertyAnimation 属性动画" font-size: 15px color: #409eff font-weight: bold width: match_parent height: 26px }
+
+    # ── ① x 位移 + loop：最基础的几何通路 ──
+    # loop 是单向循环：每圈到达终点后瞬间跳回起点重来；且目标嵌在滚动容器内时，
+    # 单向动画播完会被复位到静态布局位置（anim_rects 只在运行/推进中覆盖渲染矩形），
+    # 故持续演示必须 loop。
+    Label { text: "① x 位移循环（loop 单向循环，每圈终点跳回起点；滚动容器内的单向动画播完会弹回布局位，持续演示须 loop）" font-size: 13px color: #909399 width: match_parent height: 26px }
     Button { id: "anim_btn" text: "被动画" width: 80px height: 34px }
     PropertyAnimation {
         target: "anim_btn"
@@ -30,7 +36,9 @@ VLayout {
         loop: true
         auto-start: true
     }
-    Label { text: "滚动字幕（PropertyAnimation 驱动 Label.x，由 content_slot 视口裁剪循环滚动）" font-size: 15px color: #606266 width: match_parent height: 26px }
+
+    # ── ② 滚动字幕：x 从视口右缘外循环滚到左缘外，两端溢出由视口裁剪 ──
+    Label { text: "② 滚动字幕（x 从右缘外循环滚到左缘外，两端溢出由 content_slot 视口裁剪）" font-size: 13px color: #909399 width: match_parent height: 26px }
     Label {
         id: "marquee_text"
         text: "欢迎使用 huiyu-gui 属性动画滚动字幕，由 PropertyAnimation 驱动，从右侧进入向左循环滚动，溢出部分自动裁剪。"
@@ -51,6 +59,44 @@ VLayout {
         duration: 10000
         easing: "linear"
         loop: true
+        auto-start: true
+    }
+
+    # ── ③ 任意数值属性：property 写任意数值属性名，经 Widget::set_attr 通用通路写回 ──
+    # `scroll-offset` 已由 ScrollView 暴露为可动画属性：走私有 set_scroll_offset，
+    # 钳制 / 物理像素吸附 / 收起内部展开浮层 / @scroll 冒泡全保留——程序化滚动与用户
+    # 滚动同一把尺。to 写大值也安全：超出会钳到最大滚动距离，动画恰好停在底部。
+    # ⚠ 动画期间逐帧冒泡 @scroll（内层容器未声明回调，只会进应用日志，不影响本页交互）。
+    Label { text: "③ 任意数值属性：property 写 scroll-offset，驱动下方定高滚动容器平滑滚到底（走 set_attr 通用通路，超出自动钳制到最大滚动距离）" font-size: 13px color: #909399 width: match_parent height: 26px }
+    ScrollView {
+        id: "anim_scroll_demo"
+        width: match_parent
+        height: 150px
+        space: 6px
+        padding: 10px
+        background-color: #f6f9fe
+        border-width: 1px
+        border-color: #e4e7ed
+        border-radius: 6px
+        Label { text: "—— 定高 150px 滚动容器：内容由 PropertyAnimation 平滑滚动，无需滚轮 ——"
+            font-size: 13px color: #909399 width: match_parent height: 26px h-align: center }
+        Label { text: "第 1 行：property 接受任意数值属性名，控件认识什么属性，动画就能动什么属性" font-size: 14px color: #303133 width: match_parent height: 30px }
+        Label { text: "第 2 行：scroll-offset 走私有 set_scroll_offset，与滚轮 / 拖拽滚动条同一把尺" font-size: 14px color: #303133 width: match_parent height: 30px }
+        Label { text: "第 3 行：偏移会钳制到 [0, 最大滚动距离]，所以 to 写大值也不会越界" font-size: 14px color: #303133 width: match_parent height: 30px }
+        Label { text: "第 4 行：偏移按物理像素网格吸附，分数 DPI 下也不会留接缝条纹" font-size: 14px color: #303133 width: match_parent height: 30px }
+        Label { text: "第 5 行：每帧偏移变化都会冒泡 @scroll，程序化滚动对回调可见" font-size: 14px color: #303133 width: match_parent height: 30px }
+        Label { text: "第 6 行：动画结束时恰好停在最大滚动距离（本页内容高约两倍视口）" font-size: 14px color: #303133 width: match_parent height: 30px }
+        Label { text: "第 7 行：切换左侧分类再切回来，片段重建后动画会重新播放一遍" font-size: 14px color: #303133 width: match_parent height: 30px }
+        Label { text: "第 8 行：接近底部了……" font-size: 14px color: #303133 width: match_parent height: 30px }
+        Label { text: "第 9 行：到底。" font-size: 14px color: #303133 width: match_parent height: 30px }
+    }
+    PropertyAnimation {
+        target: "anim_scroll_demo"
+        property: "scroll-offset"
+        from: 0
+        to: 400
+        duration: 1600
+        easing: "ease-in-out"
         auto-start: true
     }
     Label { text: "FrameAnimation 帧动画（每帧驱动计数）" font-size: 15px color: #606266 width: match_parent height: 26px }
