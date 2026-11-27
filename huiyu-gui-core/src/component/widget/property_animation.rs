@@ -91,7 +91,12 @@ impl EasingCurve {
 }
 
 /// 可动画化的属性名称
-#[derive(Clone, Copy, PartialEq, Debug)]
+///
+/// 具名变体走各自**专用通路**（几何 anim_rects、透明度 per-id 表、Scene3D 实体字段、
+/// PathAnimation 内部槽位）；未具名的属性名一律收进 [`AnimatableProperty::CustomAttr`]，
+/// 经 `Widget::set_attr` 通用数值通路落值——即 `property:` 接受**任意数值属性名**。
+/// 因含堆字段，本枚举不再是 `Copy`，按引用传递处请 `clone()`。
+#[derive(Clone, PartialEq, Debug)]
 pub enum AnimatableProperty {
     /// x 坐标
     X,
@@ -119,11 +124,20 @@ pub enum AnimatableProperty {
     PathPositionY,
     /// PathAnimation 沿路径的切线角度（度）
     PathRotation,
+    /// **任意数值属性**：按属性名（归一为小写）经 `Widget::set_attr(name, 当前帧值)` 写回
+    /// 目标控件。与 BehaviorAnimation 的 Custom 通路同一把尺；目标控件不认识该属性时
+    /// 由其 `set_attr` 自然 no-op，不再让整条动画声明被静默丢弃。典型用点：
+    /// `property: "scroll-offset-x"`（平滑滚到某列）、`property: "max-lines"` 等。
+    CustomAttr(String),
 }
 
 impl AnimatableProperty {
     pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_lowercase().as_str() {
+        let t = s.trim();
+        if t.is_empty() {
+            return None;
+        }
+        match t.to_lowercase().as_str() {
             "x" => Some(AnimatableProperty::X),
             "y" => Some(AnimatableProperty::Y),
             "width" | "w" => Some(AnimatableProperty::Width),
@@ -139,7 +153,10 @@ impl AnimatableProperty {
             "path-x" => Some(AnimatableProperty::PathPositionX),
             "path-y" => Some(AnimatableProperty::PathPositionY),
             "path-rotation" => Some(AnimatableProperty::PathRotation),
-            _ => None,
+            // 其余属性名一律按「任意数值属性」收编（归一为小写）：
+            // 经 set_attr 通用通路落值，具名变体保不住的特殊路由（anim_rects 覆盖矩形、
+            // 透明度表、Scene3D 实体字段）不参与，控件自身如何消费由其 set_attr 决定。
+            _ => Some(AnimatableProperty::CustomAttr(t.to_lowercase())),
         }
     }
 
@@ -336,7 +353,7 @@ impl PropertyAnimation {
 
     /// 将当前值应用到目标 Widget
     pub fn apply_to_widget(&self, widget: &mut Box<dyn Widget>) {
-        match self.property {
+        match &self.property {
             AnimatableProperty::X => {
                 let (_, y) = widget.get_position();
                 widget.set_position(self.current_value, y);
@@ -358,6 +375,11 @@ impl PropertyAnimation {
                 // 由注册表的 `prop_changes` 消费腿（widget_trait.rs 的 `AnimatableProperty::Opacity`
                 // 臂）换算后写全局唯一真源 `set_widget_alpha_own`。本方法只承担几何/路径类目标，
                 // 若在此再写一遍会与渲染层 `push_alpha` 相乘 ⇒ 双暗。
+            }
+            // 任意数值属性：经 Widget::set_attr 按名写回（与 BehaviorAnimation 的 Custom
+            // 通路同款）。目标控件不认识该属性时由其 set_attr 自然 no-op。
+            AnimatableProperty::CustomAttr(attr_name) => {
+                widget.set_attr(attr_name.as_str(), &format!("{}", self.current_value));
             }
             // Scene3D 实体变换由路由侧（widget_trait.rs / scrollview.rs）
             // 直接写实体字段，不经过本方法（目标不是 Box<dyn Widget> 的几何 API）。
@@ -516,10 +538,20 @@ mod e1_tests {
     }
 
     #[test]
-    fn unknown_name_returns_none() {
+    fn unknown_names_become_custom_attr() {
+        // 空串仍拒绝（保持默认 X，不吞掉整条声明却也无从落值）。
         assert_eq!(AP::from_str(""), None);
-        assert_eq!(AP::from_str("bogus"), None);
-        assert_eq!(AP::from_str("position"), None, "未带轴后缀 → 拒绝");
+        assert_eq!(AP::from_str("   "), None);
+        // 未具名属性名一律收编为 CustomAttr（归一为小写），不再整条静默丢弃。
+        assert_eq!(AP::from_str("bogus"), Some(AP::CustomAttr("bogus".into())));
+        assert_eq!(
+            AP::from_str("Scroll-Offset-X"),
+            Some(AP::CustomAttr("scroll-offset-x".into()))
+        );
+        // 未带轴后缀的 "position" 不再拒绝：按通用属性落 set_attr，
+        // Scene3D 不认识即 no-op（ DSL 写错时表现为动画空转而非被吞）。
+        assert_eq!(AP::from_str("position"), Some(AP::CustomAttr("position".into())));
+        assert!(!AP::CustomAttr("stroke-width".into()).is_entity3d());
     }
 
     #[test]

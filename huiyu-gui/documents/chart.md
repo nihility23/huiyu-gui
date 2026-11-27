@@ -56,6 +56,24 @@ Chart {
 }
 ```
 
+左侧类目列默认固定 64px。类目文字较长时声明 `label-width` 进入「列宽可配」模式：
+类目列宽按给定像素、右对齐、超宽自动省略号截断，刻度固定 5 段居中，并支持底部单系列图例
+（图例名取 `names` 首项）；轴上限按 5 的整数倍向上取整（`max-value` 可覆盖）。
+
+```qml
+Chart {
+    type: "hbar"
+    title: "危急值类型统计"
+    categories: "提示严重的电解质紊乱,提示急性心肌梗死,提示心室颤动"
+    values: "18,12,9"
+    names: "危急患者数"
+    colors: "#409EFF"
+    label-width: 240
+    width: 876px
+    height: 300px
+}
+```
+
 ### 折线统计图
 
 ```qml
@@ -133,6 +151,29 @@ Chart {
 }
 ```
 
+声明 `line-values` 后进入**多组柱 + 折线**模式：`values` ~ `values4`（或别名 `b1` ~ `b4`）是柱系列，
+`line-values` 是叠加折线，全部共用同一数值轴。此时左右两侧都标刻度、网格分 5 段、图例移到底部居中
+（柱=色块、折线=线段+圆点），系列名取 `bar-names`（其次 `series-name*`）。
+
+```qml
+Chart {
+    type: "bar-line"
+    categories: "心内科,呼吸科,消化科,神经内科,急诊科"
+    bar-names: "小于30min,30-60min,1-2h,大于2h"
+    bar-colors: "#4C8BF5,#5AC8C8,#5CB85C,#F0826B"
+    b1: "320,480,260,540,610"
+    b2: "210,300,180,400,350"
+    b3: "90,160,60,120,200"
+    b4: "30,60,20,40,80"
+    line-name: "平均时长"
+    line-color: "#E6A23C"
+    line-values: "260,410,190,460,520"
+    show-value: true
+    width: 876px
+    height: 400px
+}
+```
+
 ### 面积图
 
 折线图变体，线下方填充半透明色区域，强调趋势累计量。
@@ -199,6 +240,27 @@ Chart {
     show-value: true
     width: 876px
     height: 280px
+}
+```
+
+声明 `names`（或 `bar-names`）、或用到第 3/4 段（`s3` / `s4`）时切到 **N 段堆叠**口径：
+段数按最后一个非空槽位定（2 ~ 4 段），**每段柱内各自标数值**（段高不足 16px 不标），
+图例名取 `names` 且移到底部居中；柱高按各段之和归一，柱顶高度即总数。
+未声明 `names` 的两段图仍走旧口径（柱顶标总数 + 右上角双系列图例）。
+
+```qml
+Chart {
+    type: "stacked-bar"
+    categories: "张医生,李医生,王医生,赵医生"
+    names: "优,良,差,未评级"
+    colors: "#409EFF,#F7BA2A,#F56C6C,#C0C4CC"
+    s1: "120,90,160,70"
+    s2: "80,110,60,90"
+    s3: "30,20,40,10"
+    s4: "10,15,5,20"
+    show-value: true
+    width: 876px
+    height: 360px
 }
 ```
 
@@ -340,7 +402,17 @@ Chart {
 | title | 图表标题（顶部居中） | string | — | — |
 | categories | 类目轴标签，逗号分隔（heatmap 时为列标签） | string | — | 空 |
 | values | 主数据系列，逗号分隔数值（waterfall 时为增减量，可负） | string | — | 空 |
-| values2 | 第二数据系列（bar-line 折线部分；stacked-bar / stacked-area / percent-bar 顶系列） | string | — | 空 |
+| values2 | 第二数据系列（bar-line 折线部分；stacked-bar / stacked-area / percent-bar 顶系列；多组柱时是第 2 组） | string | — | 空 |
+| values3 | 第三数据系列（line 三线叠加；stacked-bar 第 3 段；多组柱第 3 组） | string | — | 空 |
+| values4 | 第四数据系列（stacked-bar 第 4 段；多组柱第 4 组） | string | — | 空 |
+| b1 ~ b4 | 多组柱的系列槽位别名，等价 `values` ~ `values4`（bar-line 用） | string | — | 空 |
+| s1 ~ s4 | 堆叠段的槽位别名，等价 `values` ~ `values4`（stacked-bar 用） | string | — | 空 |
+| bar-names / names | 系列名列表，逗号分隔、按系列序（多组柱图例 / 堆叠段图例；优先于 `series-name*`） | string | — | 系列N |
+| bar-colors | 多组柱的系列色，等价 `colors` | string | 颜色值 | 调色板 |
+| line-values | 叠加折线数值：声明后 bar-line 进入「多组柱 + 折线」模式 | string | — | 空 |
+| line-name | 叠加折线名称（图例） | string | — | 折线 |
+| line-color | 叠加折线颜色 | string | 颜色值 | #E6A23C |
+| label-width | 横向条形图左侧类目列宽（px）：声明后启用「列宽可配」模式 | number | — | 0（固定 64px 旧口径） |
 | points | 散点/气泡坐标 `x,y;x,y`（scatter / bubble 用） | string | — | 空 |
 | bubble-size | 气泡第三维尺寸，逗号分隔（bubble 专用，按序对应 points） | string | — | 空（缺省用 y 值） |
 | matrix | 矩阵数据 `行;行`，行内 `值,值`（heatmap 色阶矩阵；kline 每行 open,close,low,high） | string | — | 空 |
@@ -359,6 +431,8 @@ Chart {
 说明：
 
 - 数值轴上限自动规整到 1/2/5×10ⁿ 刻度，网格分 4 格；类目过密时 X 轴标签自动抽稀。
+  「多组柱 + 折线」/ N 段堆叠柱 / `label-width` 横向条形这三条口径例外：它们沿用整量级取整
+  （`⌈max/10^⌊lg max⌋⌉·10^⌊lg max⌋`，如 980→1000）与 5 段网格，与各自原型图一致。
 - `type` 解析大小写不敏感，`_` 与 `-` 等价（`bar_line`、`barline` 均可）；别名：`nightingale`/`polar-bar`→rose、`heat`→heatmap、`doughnut`/`ring`→donut、`meter`/`dial`→gauge、`stackbar`/`stacked`→stacked-bar、`dot`→scatter、`bubbles`→bubble、`candlestick`/`candle`/`k`→kline、`areastack`/`area-stacked`→stacked-area、`percentage`/`percent`/`percent-stacked-bar`→percent-bar。
 - 饼图从正上方起逆时针切分；雷达图顶点自正上方起均分。
 <!-- UNIVERSAL_ATTRS_BEGIN -->

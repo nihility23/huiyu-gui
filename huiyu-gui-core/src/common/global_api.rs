@@ -1878,6 +1878,54 @@ pub async fn read_text(path: &str) -> Result<String, String> {
     crate::platform::read_text(path).await
 }
 
+/// 把内存里的字节写成**内容哈希命名**的临时预览件，返回绝对路径（可直接喂 `Image.src` /
+/// 其它只认路径的 `src` 绑定）。
+///
+/// 「图片只认路径、而要显示的是刚拿到的字节」是每个做预览的业务都会踩的形状（上传回显、
+/// 报告预览、导出缩略图）。三件事必须一起做，缺一就有一个坑：
+///
+/// 1. **名字取内容哈希**（[`content_hash_hex`]，FNV-1a 64）+ 调用方给的 `prefix`：同内容 ⇒ 同路径，
+///    直接吃解码缓存；换内容 ⇒ 必换名，绕开「字段级最小重放同值不下发」导致屏上 per-widget
+///    旧位图刷不掉的问题（恒用固定名时同一个窗里换图永远换不掉）；
+/// 2. **写完点名 [`invalidate_image_cache`]**：临时目录里的同名旧件可能被上一轮写坏过（半截文件），
+///    而图片缓存按路径为键、不看 mtime；
+/// 3. **平台分叉收在这里**：桌面写 `std::env::temp_dir()`；wasm 没有可写的临时目录，如实报错
+///    （调用方据此降级，而不是拿到一个永远解不出来的路径）。
+///
+/// `ext` 不带点。文件不会自动清理（进程退出后由系统临时目录策略回收）；同一 `prefix` + 同一内容
+/// 反复写只会反复覆盖同一个文件，不会堆积。
+pub fn write_temp_preview(prefix: &str, ext: &str, bytes: &[u8]) -> Result<String, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (prefix, ext, bytes);
+        Err("当前平台不支持本地临时件".to_string())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let file = std::env::temp_dir().join(format!(
+            "huiyu-tmp-{prefix}-{}.{ext}",
+            content_hash_hex(bytes)
+        ));
+        let path = file.to_string_lossy().into_owned();
+        std::fs::write(&file, bytes).map_err(|e| format!("写入临时预览件失败：{e}"))?;
+        invalidate_image_cache(&path);
+        Ok(path)
+    }
+}
+
+/// 字节内容的短指纹：**FNV-1a 64 位**，取十六进制 16 位（小写）。
+///
+/// 用途是「同内容 ⇒ 同字符串」的**命名**，不是校验和、也不是抗碰撞的安全哈希——
+/// 临时件命名、缓存键这类场景够了，且不引任何依赖。空字节也有确定值（FNV 偏移基）。
+pub fn content_hash_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// 按 `mode`（[`FileDialogMode::Open`] / [`FileDialogMode::Directory`] / [`FileDialogMode::Save`]）
 /// 调起对应的原生面板，返回选中路径；取消返回 `None`。
 ///

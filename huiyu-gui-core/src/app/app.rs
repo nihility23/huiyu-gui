@@ -1909,6 +1909,28 @@ impl Application {
         self.navigate_to_view_in_place(ui_name);
     }
 
+    /// [`Application::navigate_to_view_in_place`] 的**定点窗口版**：在 `window_id` 那扇窗口里原地切页。
+    ///
+    /// `navigate_to_view_in_place` 恒发 `window_id: 0`，目标窗由「当前活跃窗口」解析（焦点优先，
+    /// 无焦点时退窗口表 `keys().next()`）——多窗并存时可能落到错误的窗口。本入口直接按 id 点名：
+    /// 消息臂对 `window_id != 0` 原值使用；`window_id == 0` 时保持旧语义（焦点解析）。
+    ///
+    /// 典型场景：已知发起窗、且同一批操作还要销毁若干附属窗（摘表发生在 winit 主线程，与本消息
+    /// 队列不同步），此时靠焦点解析可能把新视图切到一扇马上要销毁的窗上。
+    pub fn navigate_to_view_in_window(&self, ui_name: &str, window_id: u64) {
+        if window_id == 0 {
+            self.navigate_to_view_in_place(ui_name);
+            return;
+        }
+        if let Some(sender) = Self::get_ui_sender() {
+            let _ = sender.send(UiMessage::NavigateToView {
+                window_id,
+                ui_name: ui_name.to_string(),
+                new_window: false,
+            });
+        }
+    }
+
     /// 以**当前活跃窗口为父窗**模态打开一个视图。
     ///
     /// 与 [`Application::navigate_to_view`] 的差别只有一件事：新窗存活期间，**父窗的输入被拦截**

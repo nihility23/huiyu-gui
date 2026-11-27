@@ -3897,7 +3897,7 @@ impl WidgetRegistry {
                                 prop_changes.push((
                                     target.clone(),
                                     pa.entity.clone(),
-                                    pa.property,
+                                    pa.property.clone(),
                                     pa.current_value,
                                     id,
                                     false,
@@ -3914,7 +3914,7 @@ impl WidgetRegistry {
                                 prop_changes.push((
                                     String::new(), // 不需要应用属性
                                     None,
-                                    pa.property,
+                                    pa.property.clone(),
                                     pa.current_value,
                                     id,
                                     true,
@@ -4089,7 +4089,7 @@ impl WidgetRegistry {
                                     {
                                         s3d.apply_entity3d_transform(
                                             entity_name.as_deref(),
-                                            *property,
+                                            property.clone(),
                                             *value,
                                         );
                                         drop(tw);
@@ -4133,6 +4133,14 @@ impl WidgetRegistry {
                                     }
                                     crate::component::widget::property_animation::AnimatableProperty::PathRotation => {
                                         tw.set_rotation(*value);
+                                    }
+                                    // 任意数值属性（CustomAttr）：经 Widget::set_attr 按名写回
+                                    // （BehaviorAnimation 的 Custom 通路同款）。写的是控件自身
+                                    // 状态/外观，几何矩形不变，故只靠下面那句 dirty 标脏即可；
+                                    // 需要整帧重绘的控件（如 ScrollView 滚动）由其 render 侧的
+                                    // 偏移变化判定自行升级为全量重绘。
+                                    crate::component::widget::property_animation::AnimatableProperty::CustomAttr(attr_name) => {
+                                        tw.set_attr(attr_name, &format!("{}", value));
                                     }
                                     // 非 3d 构建下，Scene3D 不存在，实体变换属性无目标，自然 no-op
                                     _ => {}
@@ -19390,6 +19398,46 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(vals) = get_attr_string(component, "values3") {
                 chart.values3 = split_numbers(&vals);
+            }
+            if let Some(vals) = get_attr_string(component, "values4") {
+                chart.values4 = split_numbers(&vals);
+            }
+            // 分组柱 / 堆叠柱的系列槽位别名（`b1`..`b4` / `s1`..`s4`）与 values..values4 同槽位
+            for (keys, slot) in [
+                (["b1", "s1"], 0usize),
+                (["b2", "s2"], 1),
+                (["b3", "s3"], 2),
+                (["b4", "s4"], 3),
+            ] {
+                if let Some(raw) = keys.iter().find_map(|k| get_attr_string(component, k)) {
+                    let nums = split_numbers(&raw);
+                    match slot {
+                        0 => chart.values = nums,
+                        1 => chart.values2 = nums,
+                        2 => chart.values3 = nums,
+                        _ => chart.values4 = nums,
+                    }
+                }
+            }
+            if let Some(raw) = get_attr_string(component, "names")
+                .or_else(|| get_attr_string(component, "bar-names"))
+            {
+                chart.legend_names = split_list(&raw);
+            }
+            if let Some(raw) = get_attr_string(component, "bar-colors") {
+                chart.colors = split_list(&raw).iter().filter_map(|s| parse_color(s)).collect();
+            }
+            if let Some(raw) = get_attr_string(component, "line-values") {
+                chart.line_values = split_numbers(&raw);
+            }
+            if let Some(raw) = get_attr_string(component, "line-name") {
+                chart.line_name = Some(raw);
+            }
+            if let Some(c) = get_attr_color(component, "line-color") {
+                chart.line_color = Some(c);
+            }
+            if let Some(w) = get_attr_float(component, "label-width") {
+                chart.label_width = w;
             }
             if let Some(pts) = get_attr_string(component, "points") {
                 chart.points = split_points(&pts);

@@ -182,6 +182,21 @@ pub struct Chart {
     pub categories_y: Vec<String>,
     /// 气泡尺寸系列（bubble-size 属性，与 points 等长；缺省用 values，再缺省等径）
     pub sizes: Vec<f32>,
+    /// 第四数据系列（`s4` / `b4`：堆叠柱第 4 段、分组柱第 4 组；其它图类忽略）
+    pub values4: Vec<f32>,
+    /// 叠加折线数值（`line-values`）：柱线叠加图声明后进入「多组柱 + 折线」模式
+    /// （values..values4 当柱系列、本字段当折线），未声明时保持旧的「1 柱 + values2 折线」
+    pub line_values: Vec<f32>,
+    /// 叠加折线名称（`line-name`，图例用；缺省「折线」）
+    pub line_name: Option<String>,
+    /// 叠加折线颜色（`line-color`；缺省橙 #E6A23C，与多组柱的系列色区分开）
+    pub line_color: Option<Color>,
+    /// 系列名列表（`names` / `bar-names`，逗号分隔、按系列序）：堆叠段名与分组柱名都用它；
+    /// 空则回退 `series-name*`，再回退「系列N」
+    pub legend_names: Vec<String>,
+    /// 横向条形图左侧类目列宽（`label-width`，px）：0 = 未声明，按旧的固定 64px 口径；
+    /// >0 时进入「列宽可配」模式（长类目右对齐 + 超宽省略号截断 + 底部单系列图例）
+    pub label_width: f32,
 }
 
 impl Chart {
@@ -209,6 +224,12 @@ impl Chart {
             matrix: Vec::new(),
             categories_y: Vec::new(),
             sizes: Vec::new(),
+            values4: Vec::new(),
+            line_values: Vec::new(),
+            line_name: None,
+            line_color: None,
+            legend_names: Vec::new(),
+            label_width: 0.0,
         }
     }
 
@@ -257,6 +278,83 @@ impl Chart {
     /// 半透明色（雷达/折线区域填充用）
     fn alpha(color: Color, a: u8) -> Color {
         Color::rgba(color.red, color.green, color.blue, a)
+    }
+
+    /// 柱系列采集器：`values`/`values2`/`values3`/`values4` 的非空项按声明顺序返回，
+    /// **保留原始下标**（配色 `palette(i)` 与命名 [`series_label`](Self::series_label) 都按它对齐，
+    /// 中间槽位缺省不会让后面的系列串色/串名）。
+    ///
+    /// 只在「多组柱 + 折线」模式（[`line_values`](Self::line_values) 非空）与堆叠柱里使用；
+    /// 旧的柱线叠加仍是 `values` 一柱 + `values2` 一线，不走本采集器。
+    fn bar_series(&self) -> Vec<(usize, &[f32])> {
+        [&self.values[..], &self.values2[..], &self.values3[..], &self.values4[..]]
+            .into_iter()
+            .enumerate()
+            .filter(|(_, s)| !s.is_empty())
+            .collect()
+    }
+
+    /// 系列显示名：`legend_names`（`names` / `bar-names`）优先，其次 `series-name*`，
+    /// 都缺省时回退「系列N」。N 按**原始槽位**取（与配色同口径）。
+    fn series_label(&self, i: usize) -> String {
+        if let Some(n) = self.legend_names.get(i).filter(|s| !s.is_empty()) {
+            return n.clone();
+        }
+        let named: [Option<&String>; 4] = [
+            self.series_name.as_ref(),
+            self.series_name2.as_ref(),
+            self.series_name3.as_ref(),
+            None,
+        ];
+        if let Some(Some(n)) = named.get(i) {
+            return n.to_string();
+        }
+        format!("系列{}", i + 1)
+    }
+
+    /// 叠加折线的有效颜色：`line-color` > 橙 #E6A23C（与多组柱的系列色区分开）。
+    fn line_stroke_color(&self) -> Color {
+        self.line_color.unwrap_or(Color::rgb(230, 162, 60))
+    }
+
+    /// 叠加折线的有效名称：`line-name` > 「折线」。
+    fn line_stroke_name(&self) -> String {
+        self.line_name.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "折线".to_string())
+    }
+
+    /// 量级取整的轴上限（`⌈max/10^⌊lg max⌋⌉ · 10^⌊lg max⌋`，如 980 → 1000、1200 → 2000）。
+    ///
+    /// 这是「多组柱」「堆叠柱」「横向条形」三种图沿用业务自绘控件时的口径：它们的刻度是
+    /// **整量级**（原型按 0-1000、每 200 一格），与 [nice_axis_max] 的 5 段 step 规整不同。
+    /// `max-value` 显式覆盖优先；无数据时回退 100（与业务自绘控件一致）。
+    fn magnitude_axis_max(&self, values: impl Iterator<Item = f32>) -> f32 {
+        if let Some(m) = self.max_value {
+            if m > 0.0 {
+                return m;
+            }
+        }
+        let max = values.fold(0.0f32, f32::max);
+        if max <= 0.0 {
+            return 100.0;
+        }
+        let mag = 10f32.powf(max.log10().floor());
+        (max / mag).ceil() * mag
+    }
+
+    /// 按可用宽度截断文本，超长以「…」结尾（横向条形图的类目列宽固定，装不下就得截）。
+    fn fit_text(render: &mut dyn Render, text: &str, size: f32, max_w: f32) -> String {
+        if render.get_text_width(text, size) <= max_w {
+            return text.to_string();
+        }
+        let mut chars: Vec<char> = text.chars().collect();
+        while !chars.is_empty() {
+            chars.pop();
+            let s = format!("{}…", chars.iter().collect::<String>());
+            if render.get_text_width(&s, size) <= max_w {
+                return s;
+            }
+        }
+        "…".to_string()
     }
 }
 
@@ -307,10 +405,15 @@ fn nice_axis_max(raw: f32) -> f32 {
     (raw / step).ceil() * step
 }
 
-/// 数值标签格式化：整数值不带小数点
+/// 数值标签格式化：整数值不带小数点。
+///
+/// 近整数（误差 < 0.05）也按整数印：刻度值是 `axis_max * i / div` 的浮点乘除结果，
+/// `140 × 3` 在 f32 里会得到 419.99997，直接判 `fract() == 0` 会印成「420.0」，
+/// 与同一列的「140 / 280」打架。
 fn fmt_num(v: f32) -> String {
-    if v.fract() == 0.0 {
-        format!("{}", v as i64)
+    let rounded = v.round();
+    if (v - rounded).abs() < 0.05 {
+        format!("{}", rounded as i64)
     } else {
         format!("{:.1}", v)
     }
@@ -530,8 +633,16 @@ impl Chart {
         }
     }
 
-    /// 柱状图 / 柱线叠加图（overlay=true 时叠加 values2 折线与图例）
+    /// 柱状图 / 柱线叠加图（overlay=true 时叠加折线）
+    ///
+    /// 两种形态：
+    /// - **多组柱 + 折线**（声明了 `line-values`）：`values`..`values4` 当柱系列、`line-values` 当折线，
+    ///   左右双刻度 + 5 段网格 + 底部居中图例，见 [`render_bar_line_multi`](Self::render_bar_line_multi)；
+    /// - **旧形态**（未声明 `line-values`）：`values` 一柱 + `values2` 一线，右上角图例，行为不变。
     fn render_bar(&self, render: &mut dyn Render, overlay: bool) {
+        if overlay && !self.line_values.is_empty() {
+            return self.render_bar_line_multi(render);
+        }
         let plot = self.plot_area(48.0, 26.0);
         let n = self.values.len();
         if n == 0 {
@@ -570,8 +681,140 @@ impl Chart {
         }
     }
 
+    /// 多组柱 + 叠加折线（`line-values` 声明后启用）。
+    ///
+    /// 柱系列取 `values`..`values4`（`b1`..`b4` / `s1`..`s4` 别名），折线取 `line-values`；
+    /// 全部共用同一数值轴，柱内按系列分组、折线点落在类目槽心。图例在**底部居中**
+    /// （柱=色块、折线=线段+圆点），左右两侧都标刻度——这些内边距（52/52/18/56）与字号
+    /// 是从实际业务页面（统计分析的诊断时效图）里定下来的，回迁只为去掉业务侧自绘。
+    fn render_bar_line_multi(&self, render: &mut dyn Render) {
+        let bars = self.bar_series();
+        let bar_len = bars.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
+        let n = self.categories.len().max(bar_len).max(self.line_values.len());
+        if n == 0 {
+            return;
+        }
+        let left = self.x + 52.0;
+        let right = (self.x + self.width - 52.0).max(left + 1.0);
+        let top = self.y + 18.0;
+        let bottom = (self.y + self.height - 56.0).max(top + 1.0);
+        let plot = PlotArea { left, top, right, bottom };
+        let plot_w = plot.w();
+        let plot_h = plot.h();
+        let axis_max = self
+            .magnitude_axis_max(
+                bars.iter()
+                    .flat_map(|(_, v)| v.iter().cloned())
+                    .chain(self.line_values.iter().cloned()),
+            )
+            .max(1.0);
+        let y_of = |v: f32| bottom - (v.max(0.0) / axis_max).min(1.0) * plot_h;
+
+        // 网格线 + 左右两侧刻度（柱与折线共用同一数值轴，两侧标便于读数）
+        let div = 5usize;
+        for i in 0..=div {
+            let t = i as f32 / div as f32;
+            let gy = bottom - plot_h * t;
+            let gv = axis_max * t;
+            if i > 0 {
+                stroke_line(render, left, gy, right, gy, GRID_COLOR, 1.0);
+            }
+            draw_text_right(render, left - 6.0, gy - 6.0, fmt_num(gv), 10.0, LABEL_COLOR);
+            draw_text(render, right + 6.0, gy - 6.0, fmt_num(gv), 10.0, LABEL_COLOR);
+        }
+        stroke_line(render, left, top, left, bottom, AXIS_COLOR, 1.0);
+        stroke_line(render, right, top, right, bottom, AXIS_COLOR, 1.0);
+        stroke_line(render, left, bottom, right, bottom, AXIS_COLOR, 1.0);
+
+        // 类目槽心
+        let slot_w = plot_w / n as f32;
+        let centers: Vec<f32> = (0..n).map(|i| left + slot_w * (i as f32 + 0.5)).collect();
+
+        // 分组柱
+        let nb = bars.len().max(1) as f32;
+        let group_w = slot_w * 0.62;
+        let bw = group_w / nb;
+        for (ci, &cx) in centers.iter().enumerate() {
+            let gx0 = cx - group_w / 2.0;
+            for (gpos, (si, bvals)) in bars.iter().enumerate() {
+                let v = bvals.get(ci).copied().unwrap_or(0.0);
+                let bx = gx0 + gpos as f32 * bw;
+                let by = y_of(v);
+                fill_rect(render, bx, by, (bw - 1.0).max(1.0), bottom - by, self.palette(*si));
+                if self.show_value {
+                    draw_text_center(
+                        render,
+                        bx + (bw - 1.0) / 2.0,
+                        by - 12.0,
+                        fmt_num(v),
+                        8.5,
+                        self.palette(*si),
+                    );
+                }
+            }
+        }
+
+        // 叠加折线
+        let line_color = self.line_stroke_color();
+        let ys: Vec<f32> = self.line_values.iter().map(|&v| y_of(v)).collect();
+        if !ys.is_empty() {
+            draw_polyline(render, &centers[..ys.len()], &ys, line_color);
+            if self.show_value {
+                for (i, &v) in self.line_values.iter().enumerate() {
+                    if let (Some(&cx), Some(&cy)) = (centers.get(i), ys.get(i)) {
+                        draw_text_center(render, cx, cy - 15.0, fmt_num(v), 9.0, line_color);
+                    }
+                }
+            }
+        }
+
+        draw_category_labels(render, &plot, &self.categories, &centers);
+        self.draw_bottom_legend(render, true);
+    }
+
+    /// 底部居中图例：柱系列为色块、末项折线（`with_line`）为线段 + 实心圆点。
+    ///
+    /// 只在多组柱 / 堆叠柱这两条「刻度与图例都在图内」的形态里用；其余图类仍是右上角图例。
+    fn draw_bottom_legend(&self, render: &mut dyn Render, with_line: bool) {
+        let mut items: Vec<(String, Color, bool)> = Vec::new();
+        for (i, _) in self.bar_series() {
+            items.push((self.series_label(i), self.palette(i), false));
+        }
+        if with_line && !self.line_values.is_empty() {
+            items.push((self.line_stroke_name(), self.line_stroke_color(), true));
+        }
+        if items.is_empty() {
+            return;
+        }
+        let ly = self.y + self.height - 22.0;
+        let gap = 16.0f32;
+        let mark_w = 24.0f32;
+        let widths: Vec<f32> = items
+            .iter()
+            .map(|(nm, _, _)| mark_w + render.get_text_width(nm, 11.0) + gap)
+            .collect();
+        let total: f32 = widths.iter().sum();
+        let mut lx = self.x + (self.width - total) / 2.0;
+        for (k, (nm, color, is_line)) in items.iter().enumerate() {
+            if *is_line {
+                stroke_line(render, lx, ly + 5.0, lx + mark_w - 10.0, ly + 5.0, *color, 2.0);
+                fill_circle(render, lx + (mark_w - 10.0) / 2.0, ly + 5.0, 3.0, *color);
+            } else {
+                fill_rect(render, lx, ly, 12.0, 10.0, *color);
+            }
+            draw_text(render, lx + mark_w, ly - 2.0, nm.clone(), 11.0, LABEL_COLOR);
+            lx += widths[k];
+        }
+    }
+
     /// 条形统计图（水平）
+    ///
+    /// 声明 `label-width` 时进入「列宽可配」模式（长类目右对齐 + 超宽省略 + 底部单系列图例），
+    /// 见 [`render_hbar_label_width`](Self::render_hbar_label_width)；未声明时保持旧的固定 64px 口径。
     fn render_hbar(&self, render: &mut dyn Render) {
+        if self.label_width > 0.0 {
+            return self.render_hbar_label_width(render);
+        }
         let plot = self.plot_area(64.0, 14.0);
         let n = self.values.len();
         if n == 0 {
@@ -601,6 +844,71 @@ impl Chart {
             if self.show_value {
                 self.draw_hbar_value(render, plot.left, cy, bw, fmt_num(*v));
             }
+        }
+    }
+
+    /// 列宽可配的横向条形图（`label-width` 声明后启用）。
+    ///
+    /// 与旧形态的差别：左侧类目列宽由 `label-width` 决定（旧口径固定 64px，长类目直接画出控件外）、
+    /// 类目右对齐并在超宽时省略号截断、刻度固定 5 段且标签居中、支持底部单系列图例
+    /// （图例名取 `names` 首项）。数值轴按 **5 的整数倍** 向上取整（0..25 每 5 一格），
+    /// 与业务原型的刻度一致；`max-value` 显式给定时以它为准。
+    fn render_hbar_label_width(&self, render: &mut dyn Render) {
+        let n = self.values.len().max(self.categories.len());
+        if n == 0 {
+            return;
+        }
+        let lw = self.label_width.max(40.0);
+        let left = self.x + lw + 12.0;
+        let right = (self.x + self.width - 46.0).max(left + 1.0);
+        let top = self.y + 16.0;
+        let bottom = (self.y + self.height - 34.0).max(top + 1.0);
+        let plot_w = (right - left).max(1.0);
+        let plot_h = (bottom - top).max(1.0);
+        let axis_max = match self.max_value {
+            Some(m) if m > 0.0 => m,
+            _ => {
+                let max = self.values.iter().cloned().fold(0.0f32, f32::max);
+                (((max / 5.0).ceil() * 5.0).max(5.0)).max(1.0)
+            }
+        };
+
+        // 竖向网格 + 底部数值刻度
+        let div = 5usize;
+        for i in 0..=div {
+            let t = i as f32 / div as f32;
+            let gx = left + plot_w * t;
+            let gv = axis_max * t;
+            if i > 0 {
+                stroke_line(render, gx, top, gx, bottom, GRID_COLOR, 1.0);
+            }
+            draw_text_center(render, gx, bottom + 6.0, fmt_num(gv), 10.0, LABEL_COLOR);
+        }
+        stroke_line(render, left, top, left, bottom, AXIS_COLOR, 1.0);
+        stroke_line(render, left, bottom, right, bottom, AXIS_COLOR, 1.0);
+
+        let slot = plot_h / n as f32;
+        let bh = (slot * 0.55).min(22.0);
+        let color = self.palette(0);
+        for i in 0..n {
+            let v = self.values.get(i).copied().unwrap_or(0.0).max(0.0);
+            let cy = top + slot * (i as f32 + 0.5);
+            let bw = (v / axis_max * plot_w).min(plot_w);
+            fill_rect(render, left, cy - bh / 2.0, bw, bh, color);
+            if let Some(cat) = self.categories.get(i) {
+                let label = Self::fit_text(render, cat, 11.0, lw - 4.0);
+                draw_text_right(render, left - 8.0, cy - 7.0, label, 11.0, LABEL_COLOR);
+            }
+            if self.show_value {
+                draw_text(render, left + bw + 6.0, cy - 7.0, fmt_num(v), 10.0, LABEL_COLOR);
+            }
+        }
+
+        // 底部左侧图例：色块 + 名称（取 names 首项；空则只画条）
+        if let Some(nm) = self.legend_names.first().or(self.series_name.as_ref()) {
+            let ly = self.y + self.height - 20.0;
+            fill_rect(render, self.x + 6.0, ly, 12.0, 10.0, color);
+            draw_text(render, self.x + 22.0, ly - 2.0, nm.clone(), 11.0, LABEL_COLOR);
         }
     }
 
@@ -1029,8 +1337,16 @@ impl Chart {
         draw_text_center(render, cx + radius * 0.7, cy + radius * 0.55, fmt_num(self.gauge_max), 10.0, LABEL_COLOR);
     }
 
-    /// 堆叠柱状图（values + values2 两组数据堆叠在同一柱体）
+    /// 堆叠柱状图
+    ///
+    /// 两种形态：
+    /// - **N 段 + 自定义图例**（声明了 `names` / `bar-names`，或用了 `s3`/`s4` 第三四段）：
+    ///   每段柱内各自标数值、底部居中图例取自定义名，见 [`render_stacked_bar_multi`](Self::render_stacked_bar_multi)；
+    /// - **旧形态**（`values` + `values2` 两段、无 `names`）：柱顶标总数 + 右上角双系列图例，行为不变。
     fn render_stacked_bar(&self, render: &mut dyn Render) {
+        if !self.legend_names.is_empty() || !self.values3.is_empty() || !self.values4.is_empty() {
+            return self.render_stacked_bar_multi(render);
+        }
         let plot = self.plot_area(48.0, 26.0);
         let n = self.values.len();
         if n == 0 {
@@ -1074,6 +1390,93 @@ impl Chart {
 
         // 图例（双系列方块图例，与堆叠面积/百分比堆叠柱共用）
         self.draw_two_series_legend(render, plot.right, "系列1", "系列2");
+    }
+
+    /// N 段堆叠柱（2~4 段，`names` / `bar-names` 给自定义图例名）。
+    ///
+    /// 与旧形态的差别正是业务侧当初要自绘的两个点：**每段柱内各自标数值**（白字，段高不足 16px
+    /// 时不标，免得糊成一团），以及**图例名可配**（不再硬编码「系列1/系列2」）。柱高按各段
+    /// 数值之和归一，故柱顶高度等于表上的总数。
+    fn render_stacked_bar_multi(&self, render: &mut dyn Render) {
+        let series: [&Vec<f32>; 4] = [&self.values, &self.values2, &self.values3, &self.values4];
+        // 参与堆叠的段数：按最后一个非空槽位定（s4 空而 s3 有值 ⇒ 3 段）
+        let count = series.iter().rposition(|s| !s.is_empty()).map(|i| i + 1).unwrap_or(0);
+        if count == 0 {
+            return;
+        }
+        let n = series[..count].iter().map(|s| s.len()).max().unwrap_or(0).max(self.categories.len());
+        if n == 0 {
+            return;
+        }
+        let left = self.x + 52.0;
+        let right = (self.x + self.width - 14.0).max(left + 1.0);
+        let top = self.y + 18.0;
+        let bottom = (self.y + self.height - 52.0).max(top + 1.0);
+        let plot = PlotArea { left, top, right, bottom };
+        let plot_w = plot.w();
+        let plot_h = plot.h();
+        let axis_max = self
+            .magnitude_axis_max(
+                (0..n).map(|i| series[..count].iter().map(|s| s.get(i).copied().unwrap_or(0.0)).sum()),
+            )
+            .max(1.0);
+
+        // 网格线 + 左侧刻度
+        let div = 5usize;
+        for i in 0..=div {
+            let t = i as f32 / div as f32;
+            let gy = bottom - plot_h * t;
+            let gv = axis_max * t;
+            if i > 0 {
+                stroke_line(render, left, gy, right, gy, GRID_COLOR, 1.0);
+            }
+            draw_text_right(render, left - 6.0, gy - 6.0, fmt_num(gv), 10.0, LABEL_COLOR);
+        }
+        stroke_line(render, left, top, left, bottom, AXIS_COLOR, 1.0);
+        stroke_line(render, left, bottom, right, bottom, AXIS_COLOR, 1.0);
+
+        let slot = plot_w / n as f32;
+        let bw = (slot * 0.5).min(90.0);
+        let centers: Vec<f32> = (0..n).map(|i| left + slot * (i as f32 + 0.5)).collect();
+        for (i, &cx) in centers.iter().enumerate() {
+            let bx = cx - bw / 2.0;
+            let mut acc_h = 0.0f32;
+            for s in 0..count {
+                let v = series[s].get(i).copied().unwrap_or(0.0).max(0.0);
+                let h = v / axis_max * plot_h;
+                fill_rect(render, bx, bottom - acc_h - h, bw, h, self.palette(s));
+                if self.show_value && h >= 16.0 {
+                    draw_text_center(
+                        render,
+                        cx,
+                        bottom - acc_h - h / 2.0 - 6.0,
+                        fmt_num(v),
+                        10.0,
+                        INSIDE_VALUE_COLOR,
+                    );
+                }
+                acc_h += h;
+            }
+        }
+
+        draw_category_labels(render, &plot, &self.categories, &centers);
+
+        // 底部居中图例：各堆叠段「色块 + 名称」（名称取 names / series-name* / 系列N）
+        let ly = self.y + self.height - 22.0;
+        let mark_w = 14.0f32;
+        let gap = 20.0f32;
+        let names: Vec<String> = (0..count).map(|i| self.series_label(i)).collect();
+        let widths: Vec<f32> = names
+            .iter()
+            .map(|nm| mark_w + 6.0 + render.get_text_width(nm, 11.0) + gap)
+            .collect();
+        let total = widths.iter().sum::<f32>() - gap;
+        let mut lx = self.x + (self.width - total) / 2.0;
+        for (i, nm) in names.iter().enumerate() {
+            fill_rect(render, lx, ly, 12.0, 10.0, self.palette(i));
+            draw_text(render, lx + mark_w + 2.0, ly - 2.0, nm.clone(), 11.0, LABEL_COLOR);
+            lx += widths[i];
+        }
     }
 
     // =================  第二批新增图表类型 =================
@@ -1570,6 +1973,54 @@ impl Widget for Chart {
                 self.values3 = split_numbers(value);
                 return;
             }
+            "values4" => {
+                self.values4 = split_numbers(value);
+                return;
+            }
+            // 分组柱 / 堆叠柱的系列槽位别名：`b1`..`b4`（分组柱）、`s1`..`s4`（堆叠段）
+            // 与 `values`..`values4` 是同一组槽位，只是语义化命名，便于 `.ui` 自解释。
+            "b1" | "s1" => {
+                self.values = split_numbers(value);
+                return;
+            }
+            "b2" | "s2" => {
+                self.values2 = split_numbers(value);
+                return;
+            }
+            "b3" | "s3" => {
+                self.values3 = split_numbers(value);
+                return;
+            }
+            "b4" | "s4" => {
+                self.values4 = split_numbers(value);
+                return;
+            }
+            "names" | "bar-names" | "bar_names" => {
+                self.legend_names = split_list(value);
+                return;
+            }
+            "bar-colors" | "bar_colors" => {
+                self.colors = split_list(value).iter().filter_map(|s| parse_color(s)).collect();
+                return;
+            }
+            "line-values" | "line_values" => {
+                self.line_values = split_numbers(value);
+                return;
+            }
+            "line-name" | "line_name" => {
+                self.line_name = if value.trim().is_empty() { None } else { Some(value.trim().to_string()) };
+                return;
+            }
+            "line-color" | "line_color" => {
+                self.line_color = parse_color(value.trim());
+                return;
+            }
+            "label-width" | "label_width" => {
+                if let Ok(v) = value.trim().parse::<f32>() {
+                    self.label_width = v;
+                }
+                return;
+            }
             "points" => {
                 self.points = split_points(value);
                 return;
@@ -1758,6 +2209,78 @@ mod tests {
         chart.series_name = Some("12ECG".to_string());
         chart.series_name3 = Some("15ECG".to_string());
         assert_eq!(chart.line_series_names(), vec!["12ECG", "系列2", "15ECG"]);
+    }
+
+    /// 分组柱 / 堆叠柱的槽位别名：`b1`..`b4`、`s1`..`s4` 与 `values`..`values4` 同槽位，
+    /// `bar-names` / `names` 进 `legend_names`、`bar-colors` 进 `colors`、`label-width` 进列宽。
+    #[test]
+    fn chart_series_aliases_map_to_slots() {
+        let mut chart = Chart::new(0.0, 0.0, 300.0, 200.0);
+        chart.set_attr("b1", "1,2");
+        chart.set_attr("b2", "3,4");
+        chart.set_attr("b3", "5,6");
+        chart.set_attr("b4", "7,8");
+        assert_eq!(
+            (chart.values.clone(), chart.values2.clone(), chart.values3.clone(), chart.values4.clone()),
+            (vec![1.0, 2.0], vec![3.0, 4.0], vec![5.0, 6.0], vec![7.0, 8.0])
+        );
+        // 堆叠段别名写同一组槽位
+        chart.set_attr("s1", "9");
+        assert_eq!(chart.values, vec![9.0]);
+
+        chart.set_attr("bar-names", "甲,乙,丙,丁");
+        assert_eq!(chart.legend_names, vec!["甲", "乙", "丙", "丁"]);
+        // `names` 是 `bar-names` 的别名（堆叠柱用）
+        chart.set_attr("names", "本院,会诊");
+        assert_eq!(chart.legend_names, vec!["本院", "会诊"]);
+
+        chart.set_attr("bar-colors", "#409EFF,#E6A23C");
+        assert_eq!(chart.colors.len(), 2);
+
+        chart.set_attr("line-values", "10,20");
+        chart.set_attr("line-name", "平均时长");
+        chart.set_attr("line-color", "#E6A23C");
+        assert_eq!(chart.line_values, vec![10.0, 20.0]);
+        assert_eq!(chart.line_stroke_name(), "平均时长");
+        assert_eq!(chart.line_stroke_color(), Color::rgb(230, 162, 60));
+
+        chart.set_attr("label-width", "240");
+        assert_eq!(chart.label_width, 240.0);
+
+        // 空 line-name 视为未声明，图例回退「折线」
+        chart.set_attr("line-name", "");
+        assert_eq!(chart.line_stroke_name(), "折线");
+    }
+
+    /// 系列命名优先级：`legend_names` > `series-name*` > 「系列N」，且按**原始槽位**取，
+    /// 中间槽位缺省不会让后面的系列串名。
+    #[test]
+    fn series_label_prefers_legend_names_then_series_name() {
+        let mut chart = Chart::new(0.0, 0.0, 300.0, 200.0);
+        assert_eq!(chart.series_label(0), "系列1");
+        chart.series_name = Some("首系列".to_string());
+        assert_eq!(chart.series_label(0), "首系列");
+        chart.legend_names = vec!["甲".to_string(), "乙".to_string()];
+        assert_eq!(chart.series_label(0), "甲");
+        assert_eq!(chart.series_label(1), "乙");
+        assert_eq!(chart.series_label(2), "系列3");
+
+        // 中间槽位空（values2 空、values3 有值）时，采集器保留下标，配色/命名不串位
+        chart.values = vec![1.0];
+        chart.values3 = vec![3.0];
+        let idx: Vec<usize> = chart.bar_series().iter().map(|(i, _)| *i).collect();
+        assert_eq!(idx, vec![0, 2]);
+    }
+
+    /// 量级轴上限：`⌈max/10^⌊lg max⌋⌉ · 10^⌊lg max⌋`；`max-value` 覆盖优先，空数据回退 100。
+    #[test]
+    fn magnitude_axis_rounds_to_magnitude() {
+        let mut chart = Chart::new(0.0, 0.0, 300.0, 200.0);
+        assert_eq!(chart.magnitude_axis_max(std::iter::empty::<f32>()), 100.0);
+        assert_eq!(chart.magnitude_axis_max([980.0, 1200.0].into_iter()), 2000.0);
+        assert_eq!(chart.magnitude_axis_max([37.0].into_iter()), 40.0);
+        chart.max_value = Some(500.0);
+        assert_eq!(chart.magnitude_axis_max([980.0].into_iter()), 500.0);
     }
 
     #[test]

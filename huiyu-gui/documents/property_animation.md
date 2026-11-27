@@ -2,7 +2,41 @@
 
 ## 概述
 
-属性动画（PropertyAnimation）对目标控件的指定属性（x / y / width / height / opacity）在 `from` 与 `to` 之间做平滑插值过渡，可配置持续时间、缓动曲线、循环、反向等。它是**非可视组件**，由渲染管线帧同步驱动，通过 `target` 指向要动画的控件。可在 `.ui` 文件中以 `PropertyAnimation` 声明。
+属性动画（PropertyAnimation）对目标控件的指定属性在 `from` 与 `to` 之间做平滑插值过渡，可配置持续时间、缓动曲线、循环、反向等。它是**非可视组件**，由渲染管线帧同步驱动，通过 `target` 指向要动画的控件。可在 `.ui` 文件中以 `PropertyAnimation` 声明。
+
+`property` 接受**任意数值属性名**：具名属性走各自的专用通路（见下表），其余属性名经 `Widget::set_attr` 通用数值通路写回目标控件——控件认识什么属性，动画就能动什么属性。
+
+### property 属性一览
+
+| property 值 | 通路 | 说明 |
+|---|---|---|
+| `x` / `y` / `width` / `height` | 几何（anim_rects 覆盖矩形） | 绝对坐标/尺寸语义，见下方注意事项 |
+| `opacity`（别名 `alpha`） | 渲染层透明度表（`ALPHA_OWN`） | 作用于目标件及其子树，非控件字段 |
+| `position-x/y/z`、`scale`、`rotate` | Scene3D 实体字段 | 需配合 `entity:` 指向实体名 |
+| `path-x` / `path-y` / `path-rotation` | PathAnimation 内部槽位 | 一般不由 DSL 直接使用 |
+| **其余任意属性名** | `Widget::set_attr(name, 当前帧值)` | 目标控件不认识的属性自然 no-op |
+
+**任意数值属性的典型用点**——平滑滚动（`ScrollView` 已暴露 `scroll-offset` / `scroll-offset-y` / `scroll-offset-x` 属性，走与用户滚动同一把尺：钳制、物理像素吸附、@scroll 冒泡）：
+
+```qml
+ScrollView {
+    id: "detail_pane"
+    width: 400px
+    height: 300px
+}
+PropertyAnimation {
+    target: "detail_pane"
+    property: "scroll-offset"
+    from: 0
+    to: 1200
+    duration: 600
+    easing: "ease-out"
+    auto-start: true
+    @finished: "on_scroll_done"
+}
+```
+
+> ⚠ 动画期间偏移逐帧变化会逐帧冒泡 `@scroll` 事件；若 `.ui` 的 `@scroll` 回调会反向修改偏移，请避免与动画互相打架。
 
 ## 代码演示
 
@@ -84,7 +118,7 @@ PropertyAnimation {
 | 参数 | 说明 | 类型 | 可选值 | 默认值 |
 |------|------|------|--------|--------|
 | target | 目标控件的 ui_name（id） | string | — | 无 |
-| property | 要动画化的属性 | string | x / y / width / height / opacity | x |
+| property | 要动画化的属性：具名属性走专用通路，**其余任意数值属性名**经 `set_attr` 通用通路写回 | string | x / y / width / height / opacity / Scene3D 实体属性 / 任意数值属性名（如 `scroll-offset`、`scroll-offset-x`） | x |
 | from | 起始值 | number | — | 0 |
 | to | 结束值 | number | — | 100 |
 | duration | 持续时间（毫秒） | number | — | 300 |
@@ -175,6 +209,7 @@ PropertyAnimation {
 - `reverse` 为真时以 `to → from` 方向插值。
 - 缓动值别名：`width`/`w`、`height`/`h`、`opacity`/`alpha`；`ease-in-out`/`easeinout` 等两种写法均可。
 - 循环播放到达终点会重置计时继续，因此循环动画**不会**触发 `@finished`。
+- **任意数值属性**（非具名 `property`）：每帧经目标控件的 `set_attr` 写回当前插值，与 BehaviorAnimation 的 Custom 通路同款；属性名归一为小写。拼写错误不再导致整条动画声明被静默丢弃，而是落一个控件不认识的属性、动画空转——DSL 写错时请以日志为准排查。
 - `x`/`y` 为**绝对坐标语义**（非相对偏移）；若目标在 `ScrollView` 内，动画矩形会被横向裁剪到视口 `[self.x, self.x + inner_width]`，移出部分不绘制（适用于滚动字幕）。若目标在顶层且移出容器，可能在相邻组件上残留拖影，位移区间应尽量落在容器内。
 :::
 

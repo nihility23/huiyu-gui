@@ -5657,7 +5657,7 @@ impl ScrollView {
                             (
                                 target_name,
                                 pa.entity.clone(),
-                                pa.property,
+                                pa.property.clone(),
                                 pa.current_value,
                             )
                         });
@@ -5689,11 +5689,36 @@ impl ScrollView {
                         }
                         continue;
                     }
+                    // 任意数值属性旁路（CustomAttr）：不经 anim_rects——矩形覆盖只服务几何
+                    // 四档（X/Y/W/H），而通用属性写的是控件自身状态/外观（典型：scroll-offset
+                    // 平滑滚动），视口矩形不变。直接对目标控件 set_attr 写当前帧值（顶层
+                    // tick_loading_widgets 的同名臂同款）；needs_full_redraw 把新值渲出来
+                    // （ScrollView 的偏移变化判定会自动把该帧升级为 blit/全量路径）。
+                    if let crate::component::widget::property_animation::AnimatableProperty::CustomAttr(ref attr_name) = pa.property {
+                        if advanced || running {
+                            if let Some(target_name) = pa.target.clone() {
+                                let value = pa.current_value;
+                                if let Some((cid, ..)) = self.anim_targets.borrow().get(&target_name).cloned() {
+                                    if let Some(tp) = self.cached_widget_map.borrow().get(&cid).cloned() {
+                                        if let Ok(mut tw) = tp.lock() {
+                                            tw.set_attr(attr_name, &format!("{}", value));
+                                        }
+                                    }
+                                }
+                                self.needs_full_redraw.set(true);
+                                any = true;
+                            }
+                        }
+                        if running {
+                            any = true;
+                        }
+                        continue;
+                    }
                     // 在借用 pa 的当前帧值后释放，避免与后续 anim_targets/cached_widget_map 借用冲突
                     let target_info = if advanced || running {
                         pa.target.clone().and_then(|target_name| {
                             let value = pa.current_value;
-                            let property = pa.property;
+                            let property = pa.property.clone();
                             self.anim_targets.borrow().get(&target_name).cloned().map(
                                 |(cid, bx, by, bw, bh)| {
                                     use crate::component::widget::property_animation::AnimatableProperty as AP;
@@ -6860,6 +6885,21 @@ impl Widget for ScrollView {
             "grid-size" | "grid_size" => {
                 let step = crate::ui::attr_parse::parse_f32(value).unwrap_or(0.0);
                 self.set_grid(step, None);
+            }
+            // 可编程滚动偏移（PropertyAnimation 任意数值属性通路的落点，`property:
+            // "scroll-offset"` / `"scroll-offset-x"`）：走私有 set_scroll_offset(_x)——
+            // 钳制到 [0, max]、物理像素吸附、收起内部展开浮层与 @scroll 冒泡全保留，
+            // 程序化滚动与用户滚动同一把尺。动画期间每帧偏移变化都会冒泡一条 @scroll，
+            // .ui 的 @scroll 回调若会反向改偏移请注意别和动画互相打架。
+            "scroll-offset" | "scroll-offset-y" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.set_scroll_offset(v);
+                }
+            }
+            "scroll-offset-x" => {
+                if let Some(v) = crate::ui::attr_parse::parse_f32(value) {
+                    self.set_scroll_offset_x(v);
+                }
             }
             _ => crate::component::widget::widget_trait::widget_common_attr(self, attr_name, value),
         }

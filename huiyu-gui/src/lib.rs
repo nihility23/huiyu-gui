@@ -35,6 +35,14 @@ pub use huiyu_gui_platform_android as platform_android;
 pub use huiyu_gui_platform_web as platform_web;
 #[cfg(feature = "ios")]
 pub use huiyu_gui_platform_ios as platform_ios;
+
+/// 离屏光栅化（不建窗、不进组件树，把一段 `Canvas` 绘制指令画成位图）。
+///
+/// 仅在 `tiny-skia` 软渲后端可用（桌面 / Android / iOS 默认；Web 走 GPU 直出时无此模块）。
+#[cfg(feature = "tiny-skia")]
+pub mod offscreen;
+#[cfg(feature = "tiny-skia")]
+pub use offscreen::{render_offscreen, OffscreenFrame};
 // 入口伴生外部 crate 重导出（应用侧据此免直依，各自仅一个 feature 启用）：
 // - Web：$crate 不能用作 #[...] 属性路径的起始段（E0433），app_main! 内部在
 //   __huiyu_web_entry 模块中先写 `use $crate::wasm_bindgen;`，属性宏再以裸名

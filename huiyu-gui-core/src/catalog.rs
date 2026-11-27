@@ -82,7 +82,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("Canvas", &["background-color", "border-color", "border-radius", "border-width", "id"]),
     pair("Carousel", &["autoplay", "interval"]),
     pair("Cascader", &["placeholder", "value"]),
-    pair("Chart", &["background-color", "bubble-size", "categories", "categories-y", "colors", "matrix", "max-value", "points", "series-name", "series-name2", "series-name3", "show-value", "title", "type", "value-position", "values", "values2", "values3"]),
+    pair("Chart", &["background-color", "b1", "b2", "b3", "b4", "bar-colors", "bar-names", "bubble-size", "categories", "categories-y", "colors", "label-width", "line-color", "line-name", "line-values", "matrix", "max-value", "names", "points", "s1", "s2", "s3", "s4", "series-name", "series-name2", "series-name3", "show-value", "title", "type", "value-position", "values", "values2", "values3", "values4"]),
     pair("CheckBox", &["border-color", "border-radius", "border-width", "checked", "color", "disabled", "font-family", "font-size", "font-weight", "size", "text"]),
     pair("Code", &["background-color", "code", "color", "comment-color", "font-family", "font-size", "func-color", "keyword-color", "lang", "language", "line-height", "number-color", "readonly", "read-only", "show-line-numbers", "string-color", "tab-size", "text", "type-color", "value"]),
     // Collapse 的目录项同时登记面板（Collapse）与子项（CollapseItem）可写属性：
