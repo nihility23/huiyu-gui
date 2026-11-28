@@ -2589,19 +2589,10 @@ impl Table {
 
         let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
 
-        // 颜色支持行级插值（`color: {{field}}`，按行数据解析，如同列内 `src`/`text` 的口径）：
-        // 只认 `AttrValue::Color` 时插值写法会被静默丢进缺省色，「暂无报告置灰」这类
-        // 按行区分的链接色就没法表达。解析失败（缺字段/非法色值）回退缺省色，不 panic。
-        let color = component.attributes.get("color")
-            .and_then(|v| match v {
-                AttrValue::Color(c) => Some(c.clone()),
-                AttrValue::Interpolation(s) => Some(
-                    self.resolve_template_with_data(s, index, key, display_value, row_data),
-                ),
-                _ => None,
-            })
-            .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
-            .unwrap_or(theme.list_item_text_color);
+        // 颜色支持行级插值（`color: {{field}}` / `color: "{{field}}"`，按行数据解析，同列内
+        // `src`/`text` 的口径）：只认 `AttrValue::Color` 时插值写法会被静默丢进缺省色，
+        // 「暂无报告置灰」这类按行区分的链接色就没法表达。解析失败（缺字段/非法色值）回退缺省色。
+        let color = self.cell_label_color(component, index, key, display_value, row_data, theme.list_item_text_color);
 
         // 文字对齐走主引擎同一出口（[`layout_util::self_h_align`]）：此前裸读
         // `h-align` 字面量，单元格模板里写 `gravity` 简写属「写了不响」。缺省 `"left"`
@@ -2650,6 +2641,37 @@ impl Table {
             .with_font(Font::new(theme.font_family.clone(), font_size));
         let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
         render.draw_shape(Shape::Text(ShapeAttr(text_obj, draw_attr)));
+    }
+
+    /// 单元格 Label 的 `color` 属性求值（供 [`Self::render_label_at`] 与测试共用）。
+    ///
+    /// 三种声明形态都认：
+    /// - `color: #409EFF`（`AttrValue::Color`）——字面色直通；
+    /// - `color: "{{field}}"`（`AttrValue::String`）——引号串保留 `{{}}` 原文，resolve 按行解析；
+    /// - `color: {{field}}`（`AttrValue::Interpolation`）——裸写被词法器折成**裸字段名**
+    ///   （花括号不进存储），resolve 只认带花括号的原文，这里补回花括号再走同一出口。
+    ///
+    /// 求值失败（字段缺失/非法色值）回退 `fallback`，不 panic。
+    fn cell_label_color(
+        &self,
+        component: &Component,
+        index: usize,
+        key: &str,
+        display_value: &str,
+        row_data: &dyn TableItemData,
+        fallback: Color,
+    ) -> Color {
+        let raw = component.attributes.get("color")
+            .and_then(|v| match v {
+                AttrValue::Color(c) => Some(c.clone()),
+                AttrValue::String(s) => Some(s.clone()),
+                AttrValue::Interpolation(s) => Some(format!("{{{{{s}}}}}")),
+                _ => None,
+            });
+        raw.and_then(|c| crate::component::widget::widget_trait::parse_color(
+            &self.resolve_template_with_data(&c, index, key, display_value, row_data),
+        ))
+        .unwrap_or(fallback)
     }
 
     /// 单元格 Tag 胶囊的左右内边距 `(left, right)`（ 同类收口）。
@@ -8585,6 +8607,7 @@ mod text_select_tests {
             match f {
                 "op1" => Some("判诊".to_string()),
                 "count" => Some("3".to_string()),
+                "c" => Some("#409EFF".to_string()),
                 _ => None,
             }
         }
@@ -8608,6 +8631,36 @@ mod text_select_tests {
         assert_eq!(t.resolve_template_with_data("共 $count 条", 0, "k", "D", &row), "共 3 条");
         // `$100`（数字开头）不是字段，原样保留（不误报、不误替换）
         assert_eq!(t.resolve_template_with_data("价格 $100", 0, "k", "D", &row), "价格 $100");
+    }
+
+    /// `color` 三种声明形态都按行解析（2026-11-28 报障：`color: {{field}}` 裸写不生效，
+    /// Interpolation 存的是裸字段名、花括号已被词法器吃掉，resolve 只认带花括号原文 ⇒ 回退缺省色）。
+    #[test]
+    fn cell_label_color_resolves_per_row() {
+        let t = Table::new(0.0, 0.0, 400.0, 300.0);
+        let row = DollarRow;
+        let fallback = Color::rgb(96, 98, 102);
+
+        let blue = crate::ui::builder::parse_color("#409EFF").unwrap();
+
+        let mut comp = Component::new("Label".into());
+        comp.attributes.insert("color".into(), AttrValue::Color("#409EFF".into()));
+        assert_eq!(t.cell_label_color(&comp, 0, "k", "D", &row, fallback), blue);
+
+        let mut comp = Component::new("Label".into());
+        comp.attributes.insert("color".into(), AttrValue::String("{{c}}".into()));
+        assert_eq!(t.cell_label_color(&comp, 0, "k", "D", &row, fallback), blue,
+            "引号串保留 {{}} 原文，resolve 按行解析");
+
+        let mut comp = Component::new("Label".into());
+        comp.attributes.insert("color".into(), AttrValue::Interpolation("c".into()));
+        assert_eq!(t.cell_label_color(&comp, 0, "k", "D", &row, fallback), blue,
+            "裸写 {{field}} 折成裸字段名后要补回花括号再解析");
+
+        // 字段缺失 ⇒ 回退缺省色，不 panic
+        let mut comp = Component::new("Label".into());
+        comp.attributes.insert("color".into(), AttrValue::Interpolation("nope".into()));
+        assert_eq!(t.cell_label_color(&comp, 0, "k", "D", &row, fallback), fallback);
     }
 
     /// 判据：`is_bare_dollar_token` 只对「整串恰为一个 `$ident`」为真，混合文本/数字开头为假。

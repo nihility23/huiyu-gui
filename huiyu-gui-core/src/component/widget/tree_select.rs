@@ -4,6 +4,8 @@
 //! - 勾选叶子即时切换选中集；点击父节点整子树全选/全不选；点击箭头切换该父节点展开态
 //! - 每次勾选变化都保持面板展开并派发 @change（值为选中叶子 value 以 "," 连接）
 //! - 点击面板外 / 再次点击触发框收起
+//! - 可清除（clearable，恒开启）：hover 触发框且已有选中时右侧 ⌄ 变 ✕，
+//!   点击一键清空全部勾选并以**空串**派发 @change（应用侧按「未筛选」口径处理）
 //!
 //! 数据经 `data: {{...}}` 绑定注入（与 Cascader/Tree 同构：TreeItemData 递归，
 //! label=display_value / value=key），复用 [`crate::component::widget::tree::TreeItemData`]。
@@ -135,6 +137,10 @@ pub struct TreeSelect {
     /// 触发框 hover 状态
     #[bind(skip)]
     pub is_hovered: bool,
+    /// 清除按钮（✕）hover 状态：hover 触发框且已有选中时，右侧箭头换成清除按钮，
+    /// 鼠标再落进按钮热区才点亮。与 `is_hovered` 分开记，宿主只需在图标切换时重绘。
+    #[bind(skip)]
+    pub is_clear_hovered: bool,
     /// 所在 ScrollView 的滚动偏移（由 ScrollView 在点击/移动时写入）。Overlay 以屏幕坐标
     /// 渲染/命中，面板 y 需减去该偏移；顶层 TreeSelect 该值为 0。
     #[bind(skip)]
@@ -164,6 +170,8 @@ impl TreeSelect {
     const CHECK_W: f32 = 22.0;
     /// 触发框与面板的间距
     const GAP: f32 = 4.0;
+    /// 清除按钮热区宽度（贴触发框右端，与下拉箭头同位互斥显示）
+    const CLEAR_ZONE_W: f32 = 20.0;
     /// 面板最小宽度
     const MIN_PANEL_W: f32 = 240.0;
     /// 面板最大可见行数：超过则固定面板高度并启用内部纵向滚动（镜像 Select::MAX_DROPDOWN_ROWS）
@@ -183,6 +191,7 @@ impl TreeSelect {
             cur_rows: Vec::new(),
             is_expanded: false,
             is_hovered: false,
+            is_clear_hovered: false,
             scroll_offset: 0.0,
             visual: Arc::new(Mutex::new(TreeSelectVisual::default())),
             panel_scroll: 0.0,
@@ -423,6 +432,42 @@ impl TreeSelect {
         (self.x, self.y + self.height + Self::GAP)
     }
 
+    // ===== 清除按钮（hover 且已有选中时出现在下拉箭头位置）=====
+
+    /// 是否有已勾选叶子（决定触发框右侧显示 ✕ 还是 ⌄）
+    pub fn has_selection(&self) -> bool {
+        !self.checked.is_empty()
+    }
+
+    /// 清除按钮热区（内容坐标 x 范围）：触发框右端与箭头同位的一段。
+    fn clear_zone(&self) -> (f32, f32) {
+        (self.x + self.width - Self::CLEAR_ZONE_W - 2.0, self.x + self.width - 2.0)
+    }
+
+    /// 鼠标此刻是否落在清除热区（几何 + 语义闸门：非搜索态、已有选中）。
+    /// 显示条件（是否画 ✕）另算：`is_hovered &&` 本函数——按钮只在 hover 时可见，
+    /// 但**命中不依赖 hover**（点击路径可能未经 move，hover 态没来得及置上）。
+    /// `mx/my` 为**内容空间**坐标（与组件 x/y 同系；屏幕坐标需先加回 scroll_offset）。
+    fn clear_zone_hit(&self, mx: f32, my: f32) -> bool {
+        if self.is_searching() || !self.has_selection() {
+            return false;
+        }
+        let (z0, z1) = self.clear_zone();
+        mx >= z0 && mx <= z1 && my >= self.y && my <= self.y + self.height
+    }
+
+    /// 一键清空全部勾选（不清展开态与搜索态）。返回是否有变化。
+    /// 点击路径（handle_click 命中 ✕）会以空 csv 派发 @change；应用侧主动清选可用本方法。
+    pub fn clear_selection(&mut self) -> bool {
+        if self.checked.is_empty() {
+            return false;
+        }
+        self.checked.clear();
+        self.rebuild_rows();
+        self.sync_visual();
+        true
+    }
+
     /// 面板宽度（不小于 MIN_PANEL_W）
     fn panel_w(&self) -> f32 {
         self.width.max(Self::MIN_PANEL_W)
@@ -571,8 +616,18 @@ impl TreeSelect {
     /// Overlay 命中路径传入的是屏幕坐标，调用方需先加回 scroll_offset。
     /// `source_id` 为组件在 registry 中的 id（展开时用于创建 Overlay 条目）。
     pub fn handle_click(&mut self, mx: f32, my: f32, source_id: u64) -> TreeSelectClickAction {
-        // 点击触发框：切换展开/收起
+        // 点击触发框：清除按钮命中 → 清空勾选并派发空 @change（不展开面板——
+        // 清除的语义是「恢复未筛」，不是「打开再挑」）；否则切换展开/收起
         if mx >= self.x && mx <= self.x + self.width && my >= self.y && my <= self.y + self.height {
+            if self.clear_zone_hit(mx, my) {
+                let changed = self.clear_selection();
+                self.is_clear_hovered = false;
+                return if changed {
+                    TreeSelectClickAction::Change(Some(String::new()))
+                } else {
+                    TreeSelectClickAction::Ignored
+                };
+            }
             if self.is_expanded {
                 self.is_expanded = false;
                 self.reset_search_state();
@@ -660,6 +715,16 @@ impl TreeSelect {
         self.is_hovered = mx >= self.x && mx <= self.x + self.width
             && my >= screen_y && my <= screen_y + self.height;
 
+        // 清除按钮 hover：图标 ⌄ ↔ ✕ 切换属触发框视觉变化，折进第一个返回值让宿主重绘。
+        // clear_zone_hit 吃内容坐标，鼠标事件是屏幕坐标，先加回父滚动偏移
+        let clear_now = self.is_hovered && self.clear_zone_hit(mx, my + self.scroll_offset);
+        let mut clear_changed = false;
+        if clear_now != self.is_clear_hovered {
+            self.is_clear_hovered = clear_now;
+            clear_changed = true;
+        }
+        let base_changed = was_hovered != self.is_hovered || clear_changed;
+
         let mut panel_changed = false;
         if self.is_expanded {
             let old_hover = match self.visual.lock() {
@@ -689,7 +754,7 @@ impl TreeSelect {
                 panel_changed = true;
             }
         }
-        (was_hovered != self.is_hovered, panel_changed)
+        (base_changed, panel_changed)
     }
 
     /// 清除悬停态（鼠标移出组件区域时由 registry / ScrollView 调用）
@@ -697,6 +762,10 @@ impl TreeSelect {
         let mut changed = false;
         if self.is_hovered {
             self.is_hovered = false;
+            changed = true;
+        }
+        if self.is_clear_hovered {
+            self.is_clear_hovered = false;
             changed = true;
         }
         if let Ok(mut vis) = self.visual.lock() {
@@ -980,14 +1049,25 @@ impl Widget for TreeSelect {
             render.draw_shape(Shape::Line(ShapeAttr(cursor_line, cursor_draw_attr)));
         }
 
-        // 右侧下拉箭头
+        // 右侧图标：hover 且已有选中（非搜索态）→ 清除按钮 ✕（热区悬停加深），否则下拉箭头 ⌄
+        let show_clear = self.is_hovered && !self.is_searching() && self.has_selection();
+        let (icon, icon_color) = if show_clear {
+            let c = if self.is_clear_hovered {
+                Color::rgb(96, 98, 102)
+            } else {
+                Color::rgb(170, 172, 178)
+            };
+            ("✕".to_string(), c)
+        } else {
+            ("⌄".to_string(), Color::rgb(150, 150, 150))
+        };
         let arrow = Text::new(
             (self.x + self.width - 20.0) as i32,
             (self.y + (self.height - 12.0) / 2.0) as i32,
-            "⌄".to_string(),
+            icon,
         ).with_font(font);
         render.draw_shape(Shape::Text(ShapeAttr(arrow,
-            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(Color::rgb(150, 150, 150)))))));
+            DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(icon_color))))));
     }
 
     fn set_position(&mut self, x: f32, y: f32) { self.x = x; self.y = y; }
@@ -1022,6 +1102,65 @@ impl Widget for TreeSelect {
 #[cfg(test)]
 mod searchable_tests {
     use super::*;
+
+    /// 清除按钮（✕）：hover 且已有选中时出现在下拉箭头位置，点击清空并以空串派发 @change。
+    #[test]
+    fn clear_zone_click_empties_selection_and_reports_change() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 150.0, 32.0);
+        ts.set_nodes(flat_sample());
+        ts.set_value_csv("心内科,呼吸科");
+        assert!(ts.has_selection());
+        // 命中清除热区（触发框右端；handle_click 吃内容坐标）
+        let (z0, z1) = ts.clear_zone();
+        let mx = (z0 + z1) / 2.0;
+        match ts.handle_click(mx, 16.0, 1) {
+            TreeSelectClickAction::Change(Some(v)) => assert_eq!(v, "", "清除应以空串派发 @change"),
+            TreeSelectClickAction::Change(None) => panic!("清除不应命中 None 分支"),
+            TreeSelectClickAction::Open(_) | TreeSelectClickAction::Close | TreeSelectClickAction::Ignored => {
+                panic!("清除热区点击不应落入其他动作分支")
+            }
+        }
+        assert!(!ts.has_selection());
+        assert_eq!(ts.display_text(), "");
+        // 再点同一位置（无选中）：清除区失效，回到「切换展开」语义
+        match ts.handle_click(mx, 16.0, 1) {
+            TreeSelectClickAction::Open(_) => {}
+            TreeSelectClickAction::Change(_) | TreeSelectClickAction::Close | TreeSelectClickAction::Ignored => {
+                panic!("无选中时同一点应展开面板")
+            }
+        }
+    }
+
+    /// 清除区只在「有选中」时接管：热区命中判定随选中态翻转；搜索态不显示/不命中。
+    #[test]
+    fn clear_zone_gating() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 150.0, 32.0);
+        ts.is_searchable = true;
+        ts.set_nodes(flat_sample());
+        ts.set_value_csv("心内科");
+        ts.is_hovered = true;
+        let (z0, z1) = ts.clear_zone();
+        let mx = (z0 + z1) / 2.0;
+        assert!(ts.clear_zone_hit(mx, 16.0), "有选中 + hover ⇒ 热区命中");
+        ts.checked.clear();
+        assert!(!ts.clear_zone_hit(mx, 16.0), "无选中 ⇒ 热区不接管");
+        ts.set_value_csv("心内科");
+        ts.is_expanded = true; // 搜索态：触发框变成搜索输入框，✕ 让位
+        ts.insert_search_char('心');
+        assert!(!ts.clear_zone_hit(mx, 16.0), "搜索态 ⇒ 热区不接管");
+    }
+
+    /// clear_selection 供应用侧直接清选：有勾选返回 true 并清空，空时返回 false。
+    #[test]
+    fn clear_selection_is_idempotent() {
+        let mut ts = TreeSelect::new(0.0, 0.0, 150.0, 32.0);
+        ts.set_nodes(nested_sample());
+        ts.set_value_csv("心内科");
+        assert!(ts.clear_selection());
+        assert!(!ts.clear_selection());
+        // 清除不动展开态：父节点保持展开
+        assert!(ts.expanded.contains("内科系统"));
+    }
 
     fn flat_sample() -> Vec<TreeSelectNode> {
         vec![
