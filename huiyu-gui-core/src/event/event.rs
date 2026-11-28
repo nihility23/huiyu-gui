@@ -495,6 +495,18 @@ impl Event {
             .unwrap_or("")
             .to_string()
     }
+
+    /// 取布尔值：CheckBox/Switch 的 `@change` 载荷是 JSON bool（`with_value(new_checked)`），
+    /// 勾选 = `true`、取消 = `false`；历史路径若发的是字符串 `"true"` 也兼容。无值返回 `false`。
+    ///
+    /// 与 [`Self::text`] 的区别：bool 载荷经 `as_str()` 取出来是空串，单靠 `text()`
+    /// 无法区分「取消勾选」与「没带值」，多选复选框语义必须走这里。
+    pub fn bool_value(&self) -> bool {
+        self.value
+            .as_ref()
+            .map(|v| v.as_bool().unwrap_or_else(|| v.as_str() == Some("true")))
+            .unwrap_or(false)
+    }
 }
 
 /// 键盘修饰键状态快照

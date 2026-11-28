@@ -2589,9 +2589,15 @@ impl Table {
 
         let font_size = self.get_attr_px(component, "font-size").unwrap_or(14.0);
 
+        // 颜色支持行级插值（`color: {{field}}`，按行数据解析，如同列内 `src`/`text` 的口径）：
+        // 只认 `AttrValue::Color` 时插值写法会被静默丢进缺省色，「暂无报告置灰」这类
+        // 按行区分的链接色就没法表达。解析失败（缺字段/非法色值）回退缺省色，不 panic。
         let color = component.attributes.get("color")
             .and_then(|v| match v {
                 AttrValue::Color(c) => Some(c.clone()),
+                AttrValue::Interpolation(s) => Some(
+                    self.resolve_template_with_data(s, index, key, display_value, row_data),
+                ),
                 _ => None,
             })
             .and_then(|c| crate::component::widget::widget_trait::parse_color(&c))
