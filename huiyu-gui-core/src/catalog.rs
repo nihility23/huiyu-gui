@@ -110,7 +110,9 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("GridView", &["background-color", "border", "border-color", "border-radius", "border-width", "cell-background-color", "cell-gap", "cell-height", "cell-width", "columns", "count", "id", "item-count", "min-cell-width"]),
     pair("HLayout", &["background", "background-color", "border-color", "border-radius", "border-width", "box-shadow"]),
     pair("Html", &["background-color", "hosts", "html", "id", "new-window", "src", "url", "visible"]),
-    pair("Image", &["background-color", "border-color", "border-radius", "fit", "src"]),
+    // advice §3：Icon 与 Image 同源渲染，缺省 fit: contain；属性集与 Image 对齐。
+    pair("Icon", &["background-color", "border-color", "border-radius", "box-shadow", "fit", "rotate", "src", "tint"]),
+    pair("Image", &["background-color", "border-color", "border-radius", "box-shadow", "fit", "rotate", "src", "tint"]),
     pair("Input", &["background-color", "border-color", "border-radius", "border-width", "clearable", "color", "controls", "controls-position", "disabled", "font-size", "maxlength", "minlength", "password", "password-hidden-icon", "password-visible-icon", "placeholder", "placeholder-font-color", "placeholder-font-size", "prefix-icon", "prefix-icon-height", "prefix-icon-width", "readonly", "show-password", "show-password-icon", "suffix-icon", "suffix-icon-height", "suffix-icon-width", "value"]),
     pair("Label", &["background-color", "border-color", "border-radius", "border-width", "color", "font-size", "h-align", "multiline", "text", "v-align"]),
     pair("Link", &["color", "disabled", "font-size", "href", "icon", "target", "text", "type", "underline"]),
@@ -175,7 +177,7 @@ pub const UNIVERSAL_ATTRS: &[&str] = &[
     // 不建工厂臂、不下发给组件（与 `stop-propagation`/`layer-dock` 同族，满足门禁⑭消费点）。
     "if", "else-if", "else",
     "margin", "padding", "background", "background-color", "color", "font-size",
-    "font-family", "font-weight", "line-height", "border", "border-width", "border-color",
+    "font-family", "font-weight", "line-height", "letter-spacing", "border", "border-width", "border-color",
     // `align` / `gravity` 是 `h-align` + `v-align` 的双轴复合简写，由 locate 消费。
     // `justify-content` 只对**顺序流**容器（VLayout / HLayout）有语义——泛化登记的
     // 代价是面板上到处可见，写在叠放/网格里按「不识别即不生效」处理，不报错也不猜。

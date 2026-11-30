@@ -77,6 +77,24 @@ pub fn is_hidden_component(component: &Component) -> bool {
     get_bool_attr(component, "hidden").unwrap_or(false)
 }
 
+/// 判断组件是否为 `Repeater` 的**模板锚点**（与 [`is_hidden_component`] 同为「自身不参与容器排布」的判据）。
+///
+/// `Repeater` 本来就是 0 尺寸锚点，框架已在两处写明：[`calculate_children_layout`] 对它直接早退
+/// （委托模板母版不布局、不建 widget），`calculate_content_size` 对它恒返 `0.0`。真正可见的展开项由
+/// `WidgetFactory::expand_repeaters_in` **克隆成它的兄弟节点**注入同一个 `children` 列表，锚点自身留在原位。
+///
+/// 于是「按 children **下标**分配槽位」的容器必须把锚点从计数里摘掉，否则它白占一格：整行右移一格、
+/// 末项掉入次行，且行数多算还会把等分出来的单元格高度直接腰斩（内容溢出容器、压到兄弟卡片上）。
+/// 顺序流容器（VLayout/HLayout）按尺寸累加，只要锚点不贡献尺寸就不占流位（主引擎 `calculate_content_size` 与宿主
+/// `compute_natural_height` 均按此口径对锚点返 0），故本判据目前只用于下标制分配槽位的网格。
+///
+/// **注意**：摘掉的是「占格」，不是「建 widget」——锚点仍须被创建成控件实例，数据才会经
+/// `set_repeater_data` 推给它、进而触发展开；把它整体跳过（例如给 DSL 写 `hidden: true`）会让
+/// 展开根本不发生，表现为一整块网格空白。
+pub fn is_repeater_anchor_component(component: &Component) -> bool {
+    component.tag == "Repeater"
+}
+
 /// 解析通用属性 `opacity`，归一为**渲染层透明度系数** 0-255（255 = 不透明，即未声明时的缺省）。
 ///
 /// 本函数是 `opacity` 的**唯一取值出口**：主递归、脏渲染路径、9 类宿主内层子件都调它，
@@ -1852,7 +1870,17 @@ fn calculate_children_layout(parent: &Component, context: &LayoutContext, depth:
             slot_resolved: true,
         };
         
-        let child_result = locate_component(child, &child_context, i, depth);
+        let mut child_result = locate_component(child, &child_context, i, depth);
+        // 流内像素偏移（advice §5 ①）：`x` / `y` 对**流式子件**表示「相对流布局落点的偏移」，
+        // 只平移本件与子树，**不推进主轴游标**（不占流位，兄弟仍按原顺序紧排）。
+        // 与浮层的 `x`/`y`（`locate_floating` 里的绝对坐标）语义区分：浮层在上方
+        // `is_floating_component` 分支已 `continue`，不会走到这里。
+        // 与 Badge 的 `offset-x/offset-y` 同族，但粒度是整棵子树（`translate_result` 递归）。
+        let flow_dx = get_attr_as_float(child, "x", 0.0);
+        let flow_dy = get_attr_as_float(child, "y", 0.0);
+        if flow_dx != 0.0 || flow_dy != 0.0 {
+            translate_result(&mut child_result, flow_dx, flow_dy);
+        }
         results.push(child_result);
         flow_positions.push(results.len() - 1);
         flow_index += 1;
@@ -2228,8 +2256,10 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
         .max(get_attr_as_float(parent, "spacing", 0.0));
 
     // Collect grid cells (non-floating children participate in the grid flow).
+    // Repeater 锚点只借下标不占格（展开项是它的兄弟、各自另占一格），hidden 同理，详见
+    // [`is_repeater_anchor_component`]。漏掉前者会让整行右移一格、末项掉次行、行数多算把格高腰斩。
     let cells: Vec<&Component> = parent.children.iter()
-        .filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c))
+        .filter(|c| !is_floating_component(&c.tag) && !is_hidden_component(c) && !is_repeater_anchor_component(c))
         .collect();
     let cell_count = cells.len();
 
@@ -2381,7 +2411,14 @@ fn calculate_grid_layout(parent: &Component, context: &LayoutContext, depth: usi
             continue;
         }
 
-        // 取出预放结果；`cells` 与本循环用的是同一对过滤谓词，故序号必然一一对应。
+        // Repeater 锚点：同样不占网格单元（模板母版本就不布局），但**照样产出一条布局**让工厂把它
+        // 建成 widget——展开数据要靠这个实例推给它，缺实例就等于整块网格不出行。
+        if is_repeater_anchor_component(child) {
+            results.push(locate_component(child, context, 0, depth));
+            continue;
+        }
+
+        // 取出预放结果；`cells` 与本循环用的是同一组过滤谓词（浮层 / hidden / Repeater 锚点），故序号必然一一对应。
         let (r, c, sc, sr) = pending.next().unwrap_or((0, 0, 1, 1));
         let x = start_x + c as f32 * (cell_width + space);
         let y = start_y + r as f32 * (cell_height + space);
@@ -2996,8 +3033,16 @@ fn calculate_content_size_with_context(component: &Component, dimension: &str, a
     match tag {
         "Label" => {
             if let Some(AttrValue::String(text)) = component.attributes.get("text") {
+                // 字距（advice §8）：宽度估算必须与实际绘制同源（渲染侧逐字符推进），
+                // 否则 `wrap_content` 盒宽会比真实文本短 `spacing × (n−1)`，末字被父容器裁掉。
+                let letter_spacing = get_attr_as_float(component, "letter-spacing", 0.0);
                 if dimension == "width" {
-                    let text_width = estimate_text_width(text, font_size);
+                    let text_width = estimate_text_width(text, font_size)
+                        + if letter_spacing.abs() > 0.01 {
+                            letter_spacing * text.chars().count().saturating_sub(1) as f32
+                        } else {
+                            0.0
+                        };
                     let natural = text_width + paddings.0 + paddings.2 + margins.0 + margins.2;
                     // 设了 `elide`（非空/非 none）时，单行（非 multiline）wrap_content 宽
                     // 不再无界撑到整段文本；若同时声明了 max-width，则钳到 max-width——文本在渲染侧

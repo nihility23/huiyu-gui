@@ -100,6 +100,10 @@ pub struct Label {
     /// 更大/更紧行距时调整。**渲染侧与布局估算侧同源**（见 `effective_line_height`
     /// 与 `locate::calculate_content_size_with_width`），否则盒高会与真实渲染行数分叉。
     pub line_height: f32,
+    /// 字距（逻辑像素，advice §8）：`0.0`（默认）= 不额外加距；正数拉开、负数收紧。
+    /// DSL `letter-spacing: 2px` 或运行期绑定可写。**渲染侧与布局估算侧同源**
+    /// （见 `locate::estimate_text_width_sp`），否则 `wrap_content` 盒宽会与实际绘制宽度分叉。
+    pub letter_spacing: f32,
     /// 是否根据文本自动调整尺寸
     pub auto_size: bool,
     /// 控件是否可见
@@ -154,6 +158,7 @@ impl Label {
             elide: "none".to_string(),
             max_lines: 0,
             line_height: 0.0,
+            letter_spacing: 0.0,
             auto_size: true,
             visible: true,
             opacity: 255,
@@ -182,6 +187,7 @@ impl Label {
             elide: "none".to_string(),
             max_lines: 0,
             line_height: 0.0,
+            letter_spacing: 0.0,
             auto_size: false,
             visible: true,
             opacity: 255,
@@ -259,6 +265,75 @@ impl Label {
     /// 设置多行行高（`line-height`）。`0.0` 复位为自动（`font_size + 4.0`）。
     pub fn set_line_height(&mut self, height: f32) {
         self.line_height = if height > 0.0 { height } else { 0.0 };
+    }
+
+    /// 设置字距（`letter-spacing`，逻辑像素）。
+    ///
+    /// 非零时渲染改为**逐字符绘制**、每字后追加该间距；同时 `wrap_content` 宽度会按
+    /// 「基础字宽 + 间距 × (字符数−1)」参与布局估算（见 `locate::estimate_text_width_sp`），
+    /// 保证盒宽与真实绘制一致，不会把末字裁掉。
+    pub fn set_letter_spacing(&mut self, spacing: f32) {
+        self.letter_spacing = spacing;
+    }
+
+    /// 一行文本的**实际绘制宽度**：基础字宽 + 字距 × (字符数 − 1)。
+    ///
+    /// 与 [`Self::draw_line`] 的逐字符推进同源：每个字形后加 `letter_spacing`，
+    /// 末字之后不再加（故是 `n−1` 个间隔）。字距为 0 时退化为一次整段测量。
+    fn line_width_in(&self, render: &dyn huiyu_gui_graphics::render::Render, line: &str, family: &str, bold: bool) -> f32 {
+        let base = render.get_text_width_font(line, self.font_size, family, bold, false);
+        if self.letter_spacing.abs() < 0.01 {
+            base
+        } else {
+            base + self.letter_spacing * line.chars().count().saturating_sub(1) as f32
+        }
+    }
+
+    /// 画一行文本（含字距与 bold 阴影）。
+    ///
+    /// 字距为 0 时保持原「整段 `Shape::Text`」路径（零回归，且不破坏连字/kerning）；
+    /// 非零时逐字符 `Shape::Text`，按实测单字宽推进，中英文混排都能对齐。
+    fn draw_line(
+        &self,
+        render: &mut dyn huiyu_gui_graphics::render::Render,
+        x: f32,
+        y: f32,
+        line: &str,
+        color: Color,
+    ) {
+        use huiyu_gui_ui::style::font::Font;
+        let theme = crate::theme::get_theme();
+        let bold = matches!(self.font_weight, FontWeight::Bold);
+        let fill = |c: Color| DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(c)));
+
+        if self.letter_spacing.abs() < 0.01 {
+            if bold {
+                let shadow = Color::rgba(color.red / 2, color.green / 2, color.blue / 2, self.opacity / 2);
+                let t = Text::new((x + 1.0) as i32, (y + 1.0) as i32, line.to_string())
+                    .with_font(Font::new(theme.font_family.clone(), self.font_size));
+                render.draw_shape(Shape::Text(ShapeAttr(t, fill(shadow))));
+            }
+            let t = Text::new(x as i32, y as i32, line.to_string())
+                .with_font(Font::new(theme.font_family.clone(), self.font_size));
+            render.draw_shape(Shape::Text(ShapeAttr(t, fill(color))));
+            return;
+        }
+
+        let shadow = Color::rgba(color.red / 2, color.green / 2, color.blue / 2, self.opacity / 2);
+        let mut cx = x;
+        for ch in line.chars() {
+            let s = ch.to_string();
+            if bold {
+                let t = Text::new((cx + 1.0) as i32, (y + 1.0) as i32, s.clone())
+                    .with_font(Font::new(theme.font_family.clone(), self.font_size));
+                render.draw_shape(Shape::Text(ShapeAttr(t, fill(shadow))));
+            }
+            let t = Text::new(cx as i32, y as i32, s.clone())
+                .with_font(Font::new(theme.font_family.clone(), self.font_size));
+            render.draw_shape(Shape::Text(ShapeAttr(t, fill(color))));
+            cx += render.get_text_width_font(&s, self.font_size, &theme.font_family, bold, false)
+                + self.letter_spacing;
+        }
     }
 
     /// 实际生效的多行行高：显式 `line_height > 0` 用之，否则回退 `font_size + 4.0`。
@@ -363,7 +438,8 @@ impl Label {
                 // （该 max 逻辑仅服务于单行动态文本变短时擦除右侧残留，对多行无意义。）
                 self.width
             } else {
-                self.width.max(render.get_text_width_font(&self.text, self.font_size, &fam, bold, false) + 2.0)
+                // 含字距的真实绘制宽度（否则带 letter-spacing 时背景/擦除条带会短一截）
+                self.width.max(self.line_width_in(&*render, &self.text, &fam, bold) + 2.0)
             };
             // 动态文本变短时，上一帧更长文字画在 [draw_w, prev_w] 的像素不会被本帧背景覆盖 → 残留重影(毛刺)。
             // 两处关键修正：
@@ -480,7 +556,6 @@ impl Label {
     }
 
     fn render_singleline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
-        use huiyu_gui_ui::style::font::Font;
         use crate::component::widget::text_overflow::{self, Elide};
         let theme = crate::theme::get_theme();
 
@@ -497,42 +572,28 @@ impl Label {
             self.text.clone()
         };
 
-        let text_width = render.get_text_width(&shown, self.font_size);
+        // 宽度含字距（advice §8）：对齐基准必须用「真实绘制宽度」，否则居中/右对齐会偏。
+        let fam = theme.font_family.clone();
+        let bold = matches!(self.font_weight, FontWeight::Bold);
+        let text_width = self.line_width_in(&*render, &shown, &fam, bold);
         let text_height = self.font_size;
-        
+
         let text_x = match self.h_align {
             HAlign::Left => self.x,
             HAlign::Center => self.x + (self.width - text_width) / 2.0,
             HAlign::Right => self.x + self.width - text_width,
         };
-        
+
         let text_y = match self.v_align {
             VAlign::Top => self.y,
             VAlign::Center => self.y + (self.height - text_height) / 2.0,
             VAlign::Bottom => self.y + self.height - text_height,
         };
 
-        if matches!(self.font_weight, FontWeight::Bold) {
-            let shadow_color = Color::rgba(
-                color.red / 2,
-                color.green / 2,
-                color.blue / 2,
-                self.opacity / 2
-            );
-            let text = Text::new((text_x + 1.0) as i32, (text_y + 1.0) as i32, shown.clone())
-                .with_font(Font::new(theme.font_family.clone(), self.font_size));
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shadow_color)));
-            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-        }
-
-        let text = Text::new(text_x as i32, text_y as i32, shown)
-            .with_font(Font::new(theme.font_family.clone(), self.font_size));
-        let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
-        render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+        self.draw_line(render, text_x, text_y, &shown, color);
     }
 
     fn render_multiline(&self, render: &mut dyn huiyu_gui_graphics::render::Render, color: Color) {
-        use huiyu_gui_ui::style::font::Font;
         use crate::component::widget::text_overflow::{self, Elide};
         let theme = crate::theme::get_theme();
 
@@ -555,9 +616,11 @@ impl Label {
         let _ = self.v_align;
         let start_y = self.y;
 
+        let fam = theme.font_family.clone();
+        let bold = matches!(self.font_weight, FontWeight::Bold);
         for (i, line) in lines.iter().enumerate() {
             let line_y = start_y + (i as f32) * line_height;
-            let line_width = render.get_text_width(line.as_str(), self.font_size);
+            let line_width = self.line_width_in(&*render, line.as_str(), &fam, bold);
 
             let text_x = match self.h_align {
                 HAlign::Left => self.x,
@@ -565,23 +628,7 @@ impl Label {
                 HAlign::Right => self.x + self.width - line_width,
             };
 
-            if matches!(self.font_weight, FontWeight::Bold) {
-                let shadow_color = Color::rgba(
-                    color.red / 2,
-                    color.green / 2,
-                    color.blue / 2,
-                    self.opacity / 2
-                );
-                let text = Text::new((text_x + 1.0) as i32, (line_y + 1.0) as i32, line.clone())
-                    .with_font(Font::new(theme.font_family.clone(), self.font_size));
-                let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(shadow_color)));
-                render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
-            }
-
-            let text = Text::new(text_x as i32, line_y as i32, line.clone())
-                .with_font(Font::new(theme.font_family.clone(), self.font_size));
-            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(ColorStyle::Color(color)));
-            render.draw_shape(Shape::Text(ShapeAttr(text, draw_attr)));
+            self.draw_line(render, text_x, line_y, line, color);
         }
     }
 }

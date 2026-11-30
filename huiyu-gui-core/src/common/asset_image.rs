@@ -36,6 +36,14 @@ const DECODE_CACHE_BUDGET: usize = 64 * 1024 * 1024;
 #[cfg(test)]
 const DECODE_CACHE_BUDGET: usize = 3 * 1024 * 1024;
 
+/// SVG 光栅化的最小边长（advice §1）。
+///
+/// 原型图标统一是 `viewBox="0 0 24 24"`，若按原尺寸 24×24 出图，再被 `.ui` 里
+/// `width/height: 46px` 放大就会糊（框架的 box 重采样不会补细节）。故按 SVG 自身
+/// 宽高等比放大到最长边至少 96px，与 `image.md` 的「96×96 源图」口径对齐；
+/// 已有更大尺寸的插画保持自身尺寸不缩。
+const SVG_MIN_EDGE: f32 = 96.0;
+
 /// 缓存世代号：任何一次失效都会 +1。
 ///
 /// 用于挡掉「读字节 → 解码 → 回写」期间的竞态：若解码途中发生过失效，说明手里这份字节
@@ -141,6 +149,59 @@ pub struct DecodedRgba {
     pub height: u32,
 }
 
+/// 判断一份资源是否为 SVG：路径后缀 `.svg`，或字节内容去掉 BOM/空白后以 `<svg` / `<?xml` 开头。
+///
+/// 后者覆盖「内联 `<svg>` 写进 `src`」「资源路径没有后缀」两种用法；只看开头，
+/// 避免对整幅位图做全文扫描，也不会把恰好含 `<svg` 字节串的 PNG 误判（PNG 有固定魔数）。
+fn is_svg_source(path: &str, bytes: &[u8]) -> bool {
+    if path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
+        return true;
+    }
+    let head = &bytes[..bytes.len().min(256)];
+    let s = String::from_utf8_lossy(head);
+    let s = s.trim_start_matches('\u{feff}').trim_start();
+    s.starts_with("<svg") || s.starts_with("<?xml")
+}
+
+/// 把 SVG 字节光栅化为 **非预乘 RGBA8**（advice §1）。
+///
+/// resvg/tiny-skia 的 `Pixmap` 是预乘 alpha，而本模块对外的 `DecodedRgba` 与
+/// `image::load_from_memory(...).to_rgba8()` 一样是**非预乘**；若直接交出去，
+/// 半透明描边/抗锯齿边缘会在 `Image::apply_tint` 与缩放重采样处二次乘 alpha 变暗。
+/// 故渲染后逐像素做一次 demultiply，保证下游零改动。
+fn decode_svg_rgba(bytes: &[u8]) -> Option<(Arc<Vec<u8>>, u32, u32)> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(bytes, &opt).ok()?;
+    let size = tree.size();
+    let (sw, sh) = (size.width(), size.height());
+    if sw <= 0.0 || sh <= 0.0 {
+        return None;
+    }
+    let long = sw.max(sh);
+    let k = if long < SVG_MIN_EDGE { SVG_MIN_EDGE / long } else { 1.0 };
+    let w = (sw * k).round().max(1.0) as u32;
+    let h = (sh * k).round().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(w as f32 / sw, h as f32 / sh),
+        &mut pixmap.as_mut(),
+    );
+    let mut data = pixmap.data().to_vec();
+    // 预乘 → 非预乘：alpha==0 保持 RGB 为 0，alpha==255 无需处理，其余按 255/a 还原。
+    for px in data.chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 || a == 255 {
+            continue;
+        }
+        let inv = 255.0f32 / a as f32;
+        px[0] = (px[0] as f32 * inv).round().min(255.0) as u8;
+        px[1] = (px[1] as f32 * inv).round().min(255.0) as u8;
+        px[2] = (px[2] as f32 * inv).round().min(255.0) as u8;
+    }
+    Some((Arc::new(data), w, h))
+}
+
 /// 从资源路径加载并解码为 RGBA8；失败返回 `None` 并记日志（同一路径只 `warn` 一次）。
 ///
 /// 命中 [`DECODE_CACHE`] 时直接复用已解码像素（仅克隆 Arc），跳过文件读取与解码。
@@ -164,23 +225,36 @@ pub fn load_rgba(path: &str) -> Option<DecodedRgba> {
             return None;
         }
     };
-    match image::load_from_memory(&bytes) {
-        Ok(img) => {
-            let rgba = img.to_rgba8();
-            let (width, height) = (rgba.width(), rgba.height());
-            let data = Arc::new(rgba.into_raw());
-            if CACHE_EPOCH.load(Ordering::SeqCst) == epoch {
-                DECODE_CACHE.lock().unwrap().insert(path.to_string(), Arc::clone(&data), width, height);
-            } else {
-                tracing::debug!("资源图片 '{path}' 解码期间缓存被失效，本次结果不回写缓存");
+    let decoded: Option<(Arc<Vec<u8>>, u32, u32)> = if is_svg_source(path, &bytes) {
+        // advice §1：SVG 走 resvg 光栅化，产物与位图同为「非预乘 RGBA8」，
+        // 之后 Image / Icon 的缩放、tint、box-shadow 管线完全复用，无需分支。
+        match decode_svg_rgba(&bytes) {
+            Some(v) => Some(v),
+            None => {
+                note_failure(path, "SVG 光栅化", "resvg 解析 / 渲染失败");
+                return None;
             }
-            Some(DecodedRgba { data, width, height })
         }
-        Err(e) => {
-            note_failure(path, "解码", &e.to_string());
-            None
+    } else {
+        match image::load_from_memory(&bytes) {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                let (width, height) = (rgba.width(), rgba.height());
+                Some((Arc::new(rgba.into_raw()), width, height))
+            }
+            Err(e) => {
+                note_failure(path, "解码", &e.to_string());
+                return None;
+            }
         }
+    };
+    let (data, width, height) = decoded?;
+    if CACHE_EPOCH.load(Ordering::SeqCst) == epoch {
+        DECODE_CACHE.lock().unwrap().insert(path.to_string(), Arc::clone(&data), width, height);
+    } else {
+        tracing::debug!("资源图片 '{path}' 解码期间缓存被失效，本次结果不回写缓存");
     }
+    Some(DecodedRgba { data, width, height })
 }
 
 /// 非阻塞查询全局解码缓存：命中返回像素克隆，未命中直接返回 `None`（绝不触发解码）。
@@ -425,6 +499,68 @@ mod tests {
         assert!(load_rgba(missing).is_none());
         let set = WARNED_PATHS.lock().unwrap();
         assert!(set.contains(missing), "首次失败应登记路径以供后续去重");
+    }
+
+    /// SVG 源探测：后缀 `.svg` 直接认；无后缀时按前缀嗅探（容许 BOM 与前导空白）。
+    #[test]
+    fn svg_source_detected_by_suffix_and_sniff() {
+        assert!(is_svg_source("assets/image/icons/star.svg", b""), "后缀即判据");
+        assert!(is_svg_source("noext", br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#));
+        assert!(is_svg_source("noext", b"\xEF\xBB\xBF\n  <svg/>"), "BOM + 空白后仍应命中");
+        assert!(is_svg_source("noext", br#"<?xml version="1.0"?><svg/>"#));
+        assert!(!is_svg_source("a.png", &png_bytes([1, 2, 3, 4])), "PNG 头不得误判");
+        assert!(!is_svg_source("empty", b""), "空内容不是 SVG");
+    }
+
+    /// 矢量放大到最小边长 96：24 视口的小图标不会因 `width: 14px` 直接糊掉。
+    #[test]
+    fn svg_decodes_upscaled_to_min_edge() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+            <rect x="0" y="0" width="24" height="24" fill="#FF0000"/>
+        </svg>"##;
+        let (data, w, h) = decode_svg_rgba(svg).expect("24×24 SVG 应可光栅化");
+        assert_eq!((w, h), (96, 96), "长边 24 < 96，应放大到 96（advice §1 的 min edge）");
+        assert_eq!(data.len(), (w * h * 4) as usize, "RGBA 字节数应与尺寸一致");
+        let i = ((h / 2 * w + w / 2) * 4) as usize;
+        assert_eq!(&data[i..i + 4], &[255, 0, 0, 255], "中心应为纯红不透明");
+    }
+
+    /// **预乘 → 非预乘的逆运算必须真的做了**：resvg 的 `Pixmap` 是预乘的，而下游
+    /// （`tint` / 缩放 / 后端 `draw_image`）全都按 `to_rgba8()` 的非预乘口径消费。
+    /// 半透明像素的 RGB 若仍是被乘过的值，换色会发暗——这里用 `fill-opacity: .5` 钉住。
+    #[test]
+    fn svg_output_is_demultiplied() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+            <rect width="24" height="24" fill="#FF0000" fill-opacity="0.5"/>
+        </svg>"##;
+        let (data, w, h) = decode_svg_rgba(svg).expect("半透明 SVG 应可光栅化");
+        let i = ((h / 2 * w + w / 2) * 4) as usize;
+        let (r, a) = (data[i], data[i + 3]);
+        assert!((100..=160).contains(&a), "alpha 应约 128，实测 {a}");
+        assert_eq!(r, 255, "RGB 必须已去预乘（预乘实现会退化到约 128），实测 {r}");
+    }
+
+    /// 端到端：磁盘上的 `.svg` 走 `load_rgba` 与 PNG 完全同一条缓存/失败路径。
+    #[test]
+    fn load_rgba_reads_svg_from_disk() {
+        let _serial = CACHE_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let mut file = temp_png("svg");
+        file.set_extension("svg");
+        let key = file.to_string_lossy().replace('\\', "/");
+        std::fs::write(
+            &file,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">
+                 <circle cx="12" cy="12" r="10" fill="#00FF00"/>
+               </svg>"##,
+        )
+        .expect("写 SVG 失败");
+
+        let d = load_rgba(&key).expect("磁盘 SVG 应解码成功");
+        assert_eq!((d.width, d.height), (96, 96), "同 PNG 口径放大到最小边长");
+        assert!(cached_paths().contains(&key), "SVG 解码结果也应进同一份全局缓存");
+
+        invalidate(&key);
+        let _ = std::fs::remove_file(&file);
     }
 
     /// 失效同时清掉失败告警登记：否则「先失败 → 补上坏文件 → 又写坏」这条路再出问题就再也刷不出 warn。

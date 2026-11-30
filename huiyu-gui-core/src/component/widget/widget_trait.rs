@@ -15702,6 +15702,12 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                 label.set_line_height(lh);
             }
 
+            // 字距（advice §8）：`letter-spacing`（兼容下划线写法）。渲染侧逐字符推进，
+            // 布局侧同步计入 wrap_content 宽（locate::calculate_content_size_with_context）。
+            if let Some(ls) = get_attr_float(component, "letter-spacing").or_else(|| get_attr_float(component, "letter_spacing")) {
+                label.set_letter_spacing(ls);
+            }
+
             if let Some(bg_color) = get_attr_color_style(component, "background-color") {
                 label.set_background_style(bg_color);
             }
@@ -16023,6 +16029,51 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
                            rich.pub_name, rich.placeholder, rich.is_readonly);
             Some(Arc::new(Mutex::new(Box::new(rich) as Box<dyn Widget>)))
         }
+        // advice §3：`Icon` 是「单色图标位」的语义标签，与 `Image` 同源渲染
+        //（共用一个实例类型，避免为一张图标复制整套解码/缩放/缓存管线）。
+        // 差别只在缺省 `fit: contain`，让 `Icon { src, tint }` 开箱即用；
+        // 其余属性（含 tint / box-shadow）与 Image 完全同口径。
+        "Icon" => {
+            let mut image = crate::component::widget::image::Image::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            image.set_fit(crate::component::widget::image::ImageFit::Contain);
+            if let Some(src) = get_attr_string(component, "src") {
+                image.set_src(&src);
+            }
+            if let Some(fit) = get_attr_string(component, "fit") {
+                image.set_fit(match fit.as_str() {
+                    "contain" | "Contain" => crate::component::widget::image::ImageFit::Contain,
+                    "cover" | "Cover" => crate::component::widget::image::ImageFit::Cover,
+                    "fill" | "Fill" => crate::component::widget::image::ImageFit::Fill,
+                    "fit-width" | "FitWidth" => crate::component::widget::image::ImageFit::FitWidth,
+                    "fit-height" | "FitHeight" => crate::component::widget::image::ImageFit::FitHeight,
+                    "scale-down" | "ScaleDown" => crate::component::widget::image::ImageFit::ScaleDown,
+                    "none" | "None" => crate::component::widget::image::ImageFit::None,
+                    _ => crate::component::widget::image::ImageFit::Contain,
+                });
+            }
+            if let Some(radius) = get_attr_float(component, "border-radius") {
+                image.set_border_radius(radius);
+            }
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                image.background_color = Some(bg);
+            }
+            if let Some(bc) = get_attr_string(component, "border-color") {
+                image.border_color = Some(bc);
+            }
+            if let Some(t) = get_attr_string(component, "tint") {
+                image.set_tint(&t);
+            }
+            if let Some(raw) = get_attr_string(component, "box-shadow") {
+                image.set_box_shadow(&raw);
+            }
+            if let Some(rot) = get_attr_float(component, "rotate") {
+                image.set_rotate(rot);
+            }
+            tracing::debug!("Created Icon (Image-backed)");
+            Some(Arc::new(Mutex::new(Box::new(image) as Box<dyn Widget>)))
+        }
         "Image" => {
             let mut image = crate::component::widget::image::Image::new(
                 layout.x, layout.y, layout.width, layout.height
@@ -16050,6 +16101,17 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             if let Some(bc) = get_attr_string(component, "border-color") {
                 image.border_color = Some(bc);
+            }
+            // 换色 / 阴影（advice §2 / §12 O4）：与运行期 `set_attr` 共用同一份解析口径，
+            // 静态声明、`{{}}` 绑定、VisualState 覆盖三条腿观感一致。
+            if let Some(t) = get_attr_string(component, "tint") {
+                image.set_tint(&t);
+            }
+            if let Some(raw) = get_attr_string(component, "box-shadow") {
+                image.set_box_shadow(&raw);
+            }
+            if let Some(rot) = get_attr_float(component, "rotate") {
+                image.set_rotate(rot);
             }
             
             tracing::debug!("Created Image");

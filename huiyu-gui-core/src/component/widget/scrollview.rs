@@ -6138,6 +6138,12 @@ impl ScrollView {
                 let line_height = self.get_attr_px(c, "line-height").unwrap_or(1.5);
                 rows * font_size * line_height + 16.0 + 2.0 + 34.0
             }
+            "Repeater" => {
+                // Repeater 是 0 尺寸锚点：可视化全在注入父容器的展开项上，母版本身不进布局。
+                // 与主布局引擎 `locate::calculate_content_size` 的 `"Repeater" => 0.0` 同一口径——
+                // 缺了这一档，锚点会掉进下面的叶子兜底按 40px 计高，把兄弟件整体顶下一截。
+                0.0
+            }
             _ => {
                 // 叶子控件：显式 `height: wrap_content` 与「未写 height」不是一回事——前者必须
                 // 按内容测量（与主布局引擎 `get_dimension` 同源），否则内联文字 Switch 这类
@@ -6169,25 +6175,39 @@ impl ScrollView {
         // 单值数字档四值相等 ⇒ 逐位等于改造前（零回归）。
         let (pl, pt, pr, pb) = layout_util::padding(layout);
         // hidden 子项不参与网格流（不占位），与主布局 calculate_grid_layout 口径一致。
-        let children: Vec<&'a Component> = layout.children.iter()
+        let visible: Vec<&'a Component> = layout.children.iter()
             .filter(|c| !huiyu_gui_ui::tree::locate::is_hidden_component(c))
             .collect();
+        // Repeater 锚点同样不占格（与主布局 calculate_grid_layout 同源）：`expand_repeaters_in` 把展开项
+        // 注入为锚点的**兄弟**，锚点若计入 n 就会白占第一格 —— 整行右移一格、末项掉次行、行数多算把
+        // 等分出来的 cell_h 直接腰斩（内容溢出网格、压到下方兄弟卡片上）。
+        // 但锚点必须仍拿到一个落位：只有它被建成 widget，`set_repeater_data` 才找得到实例、展开才会发生
+        // （给 DSL 写 `hidden: true` 之所以让整块网格空白，正是连实例都没建）。
+        let children: Vec<&'a Component> = visible.iter().copied()
+            .filter(|c| !huiyu_gui_ui::tree::locate::is_repeater_anchor_component(c))
+            .collect();
+        let anchors: Vec<&'a Component> = visible.iter().copied()
+            .filter(|c| huiyu_gui_ui::tree::locate::is_repeater_anchor_component(c))
+            .collect();
         let n = children.len();
-        if n == 0 || columns == 0 {
-            return Vec::new();
+        let mut out = Vec::with_capacity(n + anchors.len());
+        if n > 0 && columns > 0 {
+            let rows = (n + columns - 1) / columns;
+            let avail_w = (width - pl - pr).max(0.0);
+            let avail_h = (height - pt - pb).max(0.0);
+            let cell_w = ((avail_w - space * (columns - 1) as f32) / columns as f32).max(0.0);
+            let cell_h = ((avail_h - space * (rows.saturating_sub(1)) as f32) / rows as f32).max(0.0);
+            for (i, child) in children.iter().enumerate() {
+                let r = i / columns;
+                let c = i % columns;
+                let cx = x + pl + (c as f32) * (cell_w + space);
+                let cy = y + pt + (r as f32) * (cell_h + space);
+                out.push((cx, cy, cell_w, cell_h, *child));
+            }
         }
-        let rows = (n + columns - 1) / columns;
-        let avail_w = (width - pl - pr).max(0.0);
-        let avail_h = (height - pt - pb).max(0.0);
-        let cell_w = ((avail_w - space * (columns - 1) as f32) / columns as f32).max(0.0);
-        let cell_h = ((avail_h - space * (rows.saturating_sub(1)) as f32) / rows as f32).max(0.0);
-        let mut out = Vec::with_capacity(n);
-        for (i, child) in children.iter().enumerate() {
-            let r = i / columns;
-            let c = i % columns;
-            let cx = x + pl + (c as f32) * (cell_w + space);
-            let cy = y + pt + (r as f32) * (cell_h + space);
-            out.push((cx, cy, cell_w, cell_h, *child));
+        // 锚点落位：0 尺寸置于内容区原点（Repeater 的 render 本就是空的，多大都不会画东西），仅用于保活实例。
+        for child in anchors {
+            out.push((x + pl, y + pt, 0.0, 0.0, child));
         }
         out
     }
@@ -6306,7 +6326,14 @@ impl ScrollView {
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 total_weight += weight;
             } else {
-                let w = layout_util::size_or(child, "width", 80.0);
+                // Repeater 锚点在主轴上不贡献宽度：主布局 `calculate_content_size` 对它恒返 `0.0`，
+                // 宿主此前却让它落到 `size_or` 的叶子缺省 80 —— 「Repeater 写在行首」的 chip 行会在
+                // 第一个真实 chip 前顶出一截约 80px 的空白（实测首个 chip 距容器左内缘 81px）。
+                let w = if huiyu_gui_ui::tree::locate::is_repeater_anchor_component(child) {
+                    0.0
+                } else {
+                    layout_util::size_or(child, "width", 80.0)
+                };
                 x_offset += w;
             }
         }
@@ -6331,6 +6358,10 @@ impl ScrollView {
                 match_parent_width
             } else if let Some(weight) = self.get_attr_weight(child, "weight") {
                 if total_weight > 0.0 { remaining_width * weight / total_weight } else { 0.0 }
+            } else if huiyu_gui_ui::tree::locate::is_repeater_anchor_component(child) {
+                // 锚点仍占一个流位（与主布局的 gap 计数保持一致：那边把非浮层非 hidden 的子件全计入
+                // `non_floating_count`），但主轴宽度记 0，故它只留一个 `space` 的间距、不再吃掉 80px。
+                0.0
             } else {
                 layout_util::size_or(child, "width", 80.0)
             };

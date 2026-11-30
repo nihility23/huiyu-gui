@@ -5446,10 +5446,18 @@ impl WidgetFactory {
     /// - `component.attributes["text"]` 为**绑定形态**（`Interpolation` / `Expression` / `Template`），
     /// 字面 `AttrValue::String` 不需要通道（建件时初值已直接烘进组件属性、locate 已能量宽）；
     /// - `component.tag ∈ {Label, Button}`（locate 里只有这两类对 `AttrValue::String` 走 `estimate_text_width` 真测）；
-    /// - `component.attributes["width"] == AttrValue::WrapContent`（其他定长/百分比/`match_parent` 不依赖内容测量）。
+    /// - 且**依赖内容测量**：`width: wrap_content`（量宽）**或** `height: wrap_content` + `multiline: true`
+    ///   的 Label（量高）。其余定长/百分比/`match_parent` 不依赖内容测量。
     ///
     /// 其余控件（Input/Select/Tab 等）即便写 `text: {{x}} width: wrap_content`，locate 侧也不走真测
     /// （见 locate.rs `calculate_content_size_with_context`）⇒ 不进本通道，避免无意义重排。
+    ///
+    /// **height 轴为什么也必须接**：locate 的 Label 臂只在 `text` 是**字面量**时才按可用宽折行算行数，
+    /// 绑定形态直接落到「文本非字面量 ⇒ 上面那条真实测量整条走不到」那一支，高度恒按 `font_size` 算成
+    /// **单行**。于是页面级（非 Repeater）的 `width: match_parent` + `height: wrap_content` +
+    /// `multiline: true` 绑定长文本，运行期被裁成一行、并压到下一兄弟上——而 Repeater 项不受影响，
+    /// 因为 `expand_repeater_content` 已把 `{{字段}}` 烘成字面值再重排。本轴只收 Label：Button 无多行
+    /// 渲染（只有 `elide`），接进来只会白重排。
     fn is_wrap_bound_text_candidate(attr_name: &str, component: &Component) -> bool {
         if attr_name != "text" {
             return false;
@@ -5463,7 +5471,12 @@ impl WidgetFactory {
         ) {
             return false;
         }
-        matches!(component.attributes.get("width"), Some(AttrValue::WrapContent))
+        if matches!(component.attributes.get("width"), Some(AttrValue::WrapContent)) {
+            return true;
+        }
+        component.tag == "Label"
+            && matches!(component.attributes.get("height"), Some(AttrValue::WrapContent))
+            && matches!(component.attributes.get("multiline"), Some(AttrValue::Bool(true)))
     }
 
     /// 递归地把已解析的布局值写回组件树：按组件 id 命中，将对应属性从
@@ -9157,6 +9170,61 @@ mod wrap_bound_text_candidate_tests {
         assert!(!WidgetFactory::is_wrap_bound_text_candidate("text", &c));
     }
 
+    /// 多行 Label × `height: wrap_content` × 绑定文本 ⇒ 候选（量高那条轴）。
+    ///
+    /// 这是本通道立项时漏掉的半条：locate 只在 `text` 为字面量时才按可用宽折行算行数，
+    /// 绑定形态恒按单行计高 ⇒ 页面级长正文被裁成一行。学生端 34 处绑定多行 Label 全踩此形。
+    #[test]
+    fn label_wrap_height_multiline_bound_is_candidate() {
+        let mut c = Component::new("Label".to_string());
+        c.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        c.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+        c.attributes.insert("text".to_string(), AttrValue::Interpolation("essay_text".into()));
+        assert!(WidgetFactory::is_wrap_bound_text_candidate("text", &c));
+    }
+
+    /// 定高（`height: 36px`）的多行 Label 不属于候选：盒高已声明，不依赖内容测量。
+    /// Repeater 卡片正文即此形态（`{{text_h}}` 一类由宿主算好显式贴高）。
+    #[test]
+    fn label_fixed_height_multiline_is_not_candidate() {
+        let mut c = Component::new("Label".to_string());
+        c.attributes.insert("height".to_string(), AttrValue::Number(36.0, Some("px".into())));
+        c.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+        c.attributes.insert("text".to_string(), AttrValue::Interpolation("essay_text".into()));
+        assert!(!WidgetFactory::is_wrap_bound_text_candidate("text", &c));
+    }
+
+    /// `wrap_content` 高但未声明 `multiline` ⇒ 不属于候选：单行高恒等于 `font_size`，
+    /// 与文本内容无关，接进通道只会白重排。
+    #[test]
+    fn label_wrap_height_without_multiline_is_not_candidate() {
+        let mut c = Component::new("Label".to_string());
+        c.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        c.attributes.insert("text".to_string(), AttrValue::Interpolation("essay_text".into()));
+        assert!(!WidgetFactory::is_wrap_bound_text_candidate("text", &c));
+    }
+
+    /// Button 无多行渲染（只有 `elide`）⇒ `height: wrap_content` 那条轴不得把 Button 收进来，
+    /// 否则只会为量不到的轴白付一次整树重建。
+    #[test]
+    fn button_wrap_height_is_not_candidate() {
+        let mut c = Component::new("Button".to_string());
+        c.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        c.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+        c.attributes.insert("text".to_string(), AttrValue::Interpolation("label".into()));
+        assert!(!WidgetFactory::is_wrap_bound_text_candidate("text", &c));
+    }
+
+    /// 字面文本的多行 Label 仍不属于候选：建件时文本已烘进属性、locate 已能按宽折行。
+    #[test]
+    fn label_wrap_height_literal_text_is_not_candidate() {
+        let mut c = Component::new("Label".to_string());
+        c.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        c.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+        c.attributes.insert("text".to_string(), AttrValue::String("固定说明".into()));
+        assert!(!WidgetFactory::is_wrap_bound_text_candidate("text", &c));
+    }
+
     /// 非 Label/Button ⇒ 不属于候选（locate 侧不走真测，接入无意义）。
     #[test]
     fn non_label_button_tags_are_not_candidates() {
@@ -12248,6 +12316,92 @@ mod conditional_branch_tests {
                 "id={id} 的 hidden 不应留在 attr_bindings（那样 apply_layout_bindings 不解析、locate 读不到 ⇒ 全显）"
             );
         }
+    }
+
+    /// 本通道补齐 height 轴后的真机形态验收：落在 **ScrollView 内层**的「绑定长文本 + 多行 +
+    /// `height: wrap_content`」Label，必须把 `text` 额外登记进 `layout_bindings`。
+    ///
+    /// 立项根因：locate 的 Label 臂只在 `text` 为**字面量**时才按可用宽折行算行数，绑定形态恒按
+    /// 单行计高 ⇒ 学生端详情页「范文节选」（113 字）运行期只显一行、并压到下方「标注好词」行上。
+    /// ScrollView 的内容件由宿主自持排版，历史上只有 `register_scrollview_inner_bindings` 能把它们
+    /// 登进这张表；漏登 ⇒ `apply_layout_bindings` 永不解析回填 ⇒ 无论测量臂多正确都吃不到值。
+    #[test]
+    fn scrollview_inner_multiline_bound_label_routes_to_layout_bindings() {
+        // ScrollView(id=1){ VLayout(id=2){ 多行正文(id=3) + 定高标题(id=4) } }
+        let mut body = Component::new("Label".to_string());
+        body.id = 3;
+        body.attributes.insert("text".to_string(), AttrValue::Interpolation("essay_text".into()));
+        body.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        body.attributes.insert("height".to_string(), AttrValue::WrapContent);
+        body.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+
+        // 同一段绑定文本，但盒高已显式声明 ⇒ 不依赖内容测量，不得进通道（否则白付整树重建）。
+        let mut title = Component::new("Label".to_string());
+        title.id = 4;
+        title.attributes.insert("text".to_string(), AttrValue::Interpolation("essay_title".into()));
+        title.attributes.insert("width".to_string(), AttrValue::MatchParent);
+        title.attributes.insert("height".to_string(), AttrValue::Number(24.0, Some("px".into())));
+        title.attributes.insert("multiline".to_string(), AttrValue::Bool(true));
+
+        let mut inner = Component::new("VLayout".to_string());
+        inner.id = 2;
+        inner.children.push(body);
+        inner.children.push(title);
+
+        let mut sv = Component::new("ScrollView".to_string());
+        sv.id = 1;
+        sv.children.push(inner);
+
+        let sv_layout = LayoutResult { id: 1, name: "ScrollView".to_string(), x: 0.0, y: 0.0, width: 400.0, height: 300.0, children: Vec::new() };
+        let mut registry = WidgetRegistry::new();
+        let mut callback_handlers: HashMap<(u64, EventType), String> = HashMap::new();
+        let mut bindings: HashMap<String, u64> = HashMap::new();
+        let mut reverse_bindings: HashMap<u64, String> = HashMap::new();
+        let mut options_bindings: Vec<(String, u64)> = Vec::new();
+        let mut attr_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        let mut layout_bindings: HashMap<u64, Vec<(String, String)>> = HashMap::new();
+        // 具名持有组件树：下方的「烘值 → 复量高度」还要回头取件（`&[sv]` 会把 sv 移进临时数组）。
+        let comps = vec![sv];
+        WidgetFactory::build_widgets_recursive(
+            &comps, &vec![sv_layout], &mut registry, &mut callback_handlers, &mut bindings,
+            &mut reverse_bindings, &mut options_bindings, &mut attr_bindings, &mut layout_bindings,
+            1.0, &HashMap::new(), None,
+        );
+
+        let has_text = |id: u64, table: &HashMap<u64, Vec<(String, String)>>| {
+            table.get(&id).map(|v| v.iter().any(|(k, _)| k == "text")).unwrap_or(false)
+        };
+        assert!(
+            has_text(3, &layout_bindings),
+            "id=3 的多行绑定正文应额外分流进 layout_bindings，实际: {:?}",
+            layout_bindings.get(&3)
+        );
+        // 普通文本绑定照旧仍走 attr 通道（把值推给控件），两条通道并存、互不取代。
+        assert!(has_text(3, &attr_bindings), "id=3 的 text 仍须留在 attr_bindings 供控件刷新");
+        assert!(
+            !has_text(4, &layout_bindings),
+            "id=4 声明了定高、不依赖内容测量，不得进 layout_bindings（白重排），实际: {:?}",
+            layout_bindings.get(&4)
+        );
+
+        // ── 决定性一步：通道只负责登记与回填，能否显出完整正文最终取决于 locate 的测量臂 ──
+        // 取回多行正文件（ScrollView → VLayout → Label）。
+        let essay = &comps[0].children[0].children[0];
+        // 绑定态：`text` 非字面量 ⇒ 测量臂早退，恒按单行计（详情页范文被裁成一行的根因）。
+        let bound_h = huiyu_gui_ui::tree::locate::content_size_with_width(essay, "height", 300.0);
+        // 走生产同款出口把解析出的长正文烘回组件树，再量一次：应显著变高（按可用宽折成多行）。
+        let long_text = "秋天悄悄走进校园。操场边的枫叶红得像火，银杏叶黄得像金，阳光透过枝叶洒在跑道上。\
+                         下课铃响了，孩子们在树下欢蹦乱跳，笑声在风里传得很远。到了傍晚，校园万籁俱寂，\
+                         只有几只鸟儿在枝头说悄悄话。";
+        let resolved: HashMap<u64, Vec<(String, String)>> =
+            HashMap::from([(3u64, vec![("text".to_string(), long_text.to_string())])]);
+        let mut tree = vec![essay.clone()];
+        WidgetFactory::substitute_layout_attrs(&mut tree, &resolved);
+        let baked_h = huiyu_gui_ui::tree::locate::content_size_with_width(&tree[0], "height", 300.0);
+        assert!(
+            baked_h > bound_h * 3.0,
+            "烘值后应按可用宽折行显著变高（绑定态恒单行 ⇒ 烘后须多行），实际 bound={bound_h} baked={baked_h}"
+        );
     }
 
     /// 真机端到端复现（补齐上方「仅验分流」回归测试的盲区）：ScrollView 内层条件链折叠出的

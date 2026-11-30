@@ -10,7 +10,9 @@ use huiyu_gui_graphics::render::Render;
 use huiyu_gui_ui::style::color::Color;
 use huiyu_gui_ui::style::color_style::ColorStyle;
 use huiyu_gui_ui::style::font::Font;
-use crate::component::widget::widget_trait::Widget;
+use crate::component::widget::layout::BoxShadow;
+use crate::component::widget::widget_trait::{Widget, parse_box_shadow_str};
+use crate::ui::builder::parse_color;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -78,6 +80,28 @@ pub struct Image {
     pub background_color: Option<ColorStyle>,
     /// 边框颜色
     pub border_color: Option<String>,
+    /// 换色（tint）：保留源图 alpha，把 RGB 整体替换为该颜色。
+    ///
+    /// 解决「同一个形状每种颜色各存一张 PNG」的绕行：单色图标（原型内联 SVG 的
+    /// `stroke="currentColor"`）只需一张源图，按容器/状态换色在 DSL 里写 `tint` 即可。
+    /// 颜色自身 alpha 与像素 alpha 相乘，故半透明 tint 也成立。
+    #[bind(skip)]
+    pub tint: Option<Color>,
+    /// 盒阴影（与容器族 `box-shadow` 同口径：`x y blur [spread] color`）。
+    ///
+    /// 补上 §12 O4：`Image` 未登记 `box-shadow` 时，图标阴影只能写在外套容器上，
+    /// 圆形/异形图标的阴影形状与图标不一致。这里让 Image 自带同款阴影。
+    #[bind(skip)]
+    pub box_shadow: Option<BoxShadow>,
+    /// 静态旋转角度（度，advice §9）：非零时渲染前把位图按中心旋成新包围盒，
+    /// 以原绘制矩形中心对齐。**只影响视觉，不改布局盒子与命中区**；`0.0` = 不旋转（零回归）。
+    /// 缩放直接用 `width`/`height` 表达（等价且不额外引入语义）。
+    #[bind(skip)]
+    pub rotate: f32,
+    /// tint 着色结果缓存（键 = 源数据指针 + 字节数 + tint RGBA + 是否预乘）。
+    /// 只与「源像素 + tint + 尺寸」有关，与绘制位置无关；逐帧重绘时零重算。
+    /// 私有字段不进 `BindableWidget` 宏的字段表。
+    tint_cache: RefCell<Option<(usize, usize, u32, bool, Arc<Vec<u8>>)>>,
     /// 按当前显示尺寸缩放并预乘后的位图缓存。
     ///
     /// 图片缩放重采样与 RGBA→预乘转换都只取决于「源像素 + 目标尺寸」，
@@ -183,7 +207,164 @@ impl Image {
             load_error: false,
             background_color: None,
             border_color: None,
+            tint: None,
+            box_shadow: None,
+            rotate: 0.0,
+            tint_cache: RefCell::new(None),
             scaled_cache: RefCell::new(None),
+        }
+    }
+
+    /// 设置换色（`None` / `none` / 空串撤换色）。
+    pub fn set_tint(&mut self, raw: &str) {
+        let t = raw.trim();
+        self.tint = if t.is_empty() || t.eq_ignore_ascii_case("none") {
+            None
+        } else {
+            parse_color(t)
+        };
+        *self.tint_cache.borrow_mut() = None;
+    }
+
+    /// 设置盒阴影（与容器族共用 `parse_box_shadow_str` 口径）。
+    pub fn set_box_shadow(&mut self, raw: &str) {
+        self.box_shadow = parse_box_shadow_str(raw);
+    }
+
+    /// 设置静态旋转角度（度，advice §9）。
+    pub fn set_rotate(&mut self, deg: f32) {
+        self.rotate = deg;
+    }
+
+    /// 静态旋转：按中心把源位图旋成新包围盒（nearest 采样），以原绘制矩形中心对齐。
+    ///
+    /// 角度为 0 时原样返回（零开销）。只改这一笔 Image 的 `dst_*`，不回写
+    /// `self.x/y/width/height` ⇒ 布局盒子与命中区保持不动，避免「画在这里、点在那里」。
+    fn apply_rotate(&self, img: ImageData) -> ImageData {
+        let deg = self.rotate;
+        if deg.abs() < 0.01 {
+            return img;
+        }
+        let (sw, sh) = (img.width as f32, img.height as f32);
+        if sw <= 0.0 || sh <= 0.0 {
+            return img;
+        }
+        let rad = deg.to_radians();
+        let (sin, cos) = rad.sin_cos();
+        let nw = (sw * cos.abs() + sh * sin.abs()).ceil().max(1.0) as u32;
+        let nh = (sw * sin.abs() + sh * cos.abs()).ceil().max(1.0) as u32;
+        let mut out = vec![0u8; (nw as usize) * (nh as usize) * 4];
+        let (sw2, sh2) = (sw / 2.0, sh / 2.0);
+        let (nw2, nh2) = (nw as f32 / 2.0, nh as f32 / 2.0);
+        for y in 0..nh {
+            for x in 0..nw {
+                let dx = x as f32 + 0.5 - nw2;
+                let dy = y as f32 + 0.5 - nh2;
+                let sx = cos * dx + sin * dy + sw2;
+                let sy = -sin * dx + cos * dy + sh2;
+                if sx >= 0.0 && sy >= 0.0 && sx < sw && sy < sh {
+                    let si = ((sy as u32 * img.width + sx as u32) as usize) * 4;
+                    let di = ((y as usize) * (nw as usize) + x as usize) * 4;
+                    out[di..di + 4].copy_from_slice(&img.data[si..si + 4]);
+                }
+            }
+        }
+        let cx = img.dst_x + img.dst_w / 2.0;
+        let cy = img.dst_y + img.dst_h / 2.0;
+        let kx = if sw > 0.0 { img.dst_w / sw } else { 1.0 };
+        let ky = if sh > 0.0 { img.dst_h / sh } else { 1.0 };
+        let dw = nw as f32 * kx;
+        let dh = nh as f32 * ky;
+        ImageData {
+            data: Arc::new(out),
+            width: nw,
+            height: nh,
+            dst_x: cx - dw / 2.0,
+            dst_y: cy - dh / 2.0,
+            dst_w: dw,
+            dst_h: dh,
+            clip: img.clip,
+            premultiplied: img.premultiplied,
+            alpha: img.alpha,
+        }
+    }
+
+    /// 把源像素按 tint 重新着色：保留每像素 alpha，RGB 换成 tint 颜色。
+    ///
+    /// `premultiplied` 决定输出格式——缓存与源 homo：预乘数据里 RGB 需再乘一次 alpha，
+    /// 非预乘数据直接写 tint RGB（后端随后自行预乘）。结果按 (源指针, 长度, tint, 预乘标志)
+    /// 缓存，避免滚动重绘时逐帧全图变换。
+    fn tinted_pixels(&self, src: &Arc<Vec<u8>>, premultiplied: bool) -> Arc<Vec<u8>> {
+        let Some(t) = self.tint else {
+            return Arc::clone(src);
+        };
+        let key = (
+            Arc::as_ptr(src) as usize,
+            src.len(),
+            ((t.red as u32) << 24) | ((t.green as u32) << 16) | ((t.blue as u32) << 8) | t.alpha as u32,
+            premultiplied,
+        );
+        if let Some(c) = self.tint_cache.borrow().as_ref() {
+            if c.0 == key.0 && c.1 == key.1 && c.2 == key.2 && c.3 == key.3 {
+                return Arc::clone(&c.4);
+            }
+        }
+        let mut out = vec![0u8; src.len()];
+        for (i, px) in src.chunks_exact(4).enumerate() {
+            let a = (px[3] as u32 * t.alpha as u32 + 127) / 255;
+            let o = i * 4;
+            if premultiplied {
+                out[o] = ((t.red as u32 * a + 127) / 255) as u8;
+                out[o + 1] = ((t.green as u32 * a + 127) / 255) as u8;
+                out[o + 2] = ((t.blue as u32 * a + 127) / 255) as u8;
+            } else {
+                out[o] = t.red;
+                out[o + 1] = t.green;
+                out[o + 2] = t.blue;
+            }
+            out[o + 3] = a as u8;
+        }
+        let data = Arc::new(out);
+        *self.tint_cache.borrow_mut() = Some((key.0, key.1, key.2, key.3, Arc::clone(&data)));
+        data
+    }
+
+    /// 给一条 Image shape 套 tint（无 tint 时原样返回）。
+    fn apply_tint(&self, mut img: ImageData) -> ImageData {
+        if self.tint.is_some() {
+            img.data = self.tinted_pixels(&img.data, img.premultiplied);
+        }
+        img
+    }
+
+    /// 绘制盒阴影：与 `Layout::render_box_shadow` 同口径（多层同心矩形逼近高斯），
+    /// 但以 Image 自身矩形为本体，圆角按 `border_radius` 取。
+    fn render_box_shadow(&self, render: &mut dyn Render, sh: BoxShadow) {
+        let blur = sh.blur.max(0.0);
+        let layers = if blur <= 0.5 { 1usize } else { ((blur / 2.0).round() as usize).clamp(2, 6) };
+        let target_a = sh.color.alpha as f32 / 255.0;
+        let per_a = if layers == 1 {
+            target_a
+        } else {
+            1.0 - (1.0 - target_a).powf(1.0 / layers as f32)
+        };
+        let per_alpha = (per_a * 255.0).round().clamp(1.0, 255.0) as u8;
+        for i in 0..layers {
+            let frac = (i + 1) as f32 / layers as f32;
+            let grow = sh.spread + blur * (1.0 - frac);
+            let x = self.x + sh.offset_x - grow;
+            let y = self.y + sh.offset_y - grow;
+            let w = self.width + grow * 2.0;
+            let h = self.height + grow * 2.0;
+            if w <= 0.0 || h <= 0.0 {
+                continue;
+            }
+            let style = ColorStyle::Color(Color::rgba(sh.color.red, sh.color.green, sh.color.blue, per_alpha));
+            let draw_attr = DrawAttr::new().fill_attr(FillAttr::new().color_style(style));
+            // 阴影层用直角矩形：软渲管线的同心叠加本身已把边缘柔化，
+            // 与 Layout 的圆角层近似，且不额外引入 radius 构造依赖。
+            let rect = Rectangle::new(x as i32, y as i32, w as i32, h as i32);
+            render.draw_shape(Shape::Rectangle(ShapeAttr(rect, draw_attr)));
         }
     }
 
@@ -545,6 +726,10 @@ impl Image {
 
 impl Widget for Image {
     fn render(&self, render: &mut dyn Render) {
+        // 阴影先绘于最底层（与容器族同序，本体背景/位图随后覆盖）。
+        if let Some(sh) = self.box_shadow {
+            self.render_box_shadow(render, sh);
+        }
         // 渲染前尝试从全局解码缓存非阻塞拾取后台线程解码好的位图（异步解码路径）。
         //
         // 这一步在 后**上移到背景之前**：要不要铺「缺省占位底色」取决于位图是否已就绪，
@@ -577,7 +762,7 @@ impl Widget for Image {
             if self.fit == ImageFit::None {
                 if let Some(img) = self.build_none_crop(decoded) {
                     render.push_clip(self.x as i32, self.y as i32, self.width as u32, self.height as u32);
-                    render.draw_shape(Shape::Image(img));
+                    render.draw_shape(Shape::Image(self.apply_rotate(self.apply_tint(img))));
                     render.pop_clip();
                 }
             } else {
@@ -610,7 +795,7 @@ impl Widget for Image {
                     dx, dy, dw, dh,
                 ),
             };
-            render.draw_shape(Shape::Image(img_data));
+            render.draw_shape(Shape::Image(self.apply_rotate(self.apply_tint(img_data))));
 
             if need_clip {
                 render.pop_clip();
@@ -696,6 +881,21 @@ impl Widget for Image {
                     "none" | "None" => ImageFit::None,
                     _ => ImageFit::Fill,
                 };
+                return;
+            }
+            "tint" => {
+                self.set_tint(value);
+                return;
+            }
+            "box-shadow" => {
+                self.set_box_shadow(value);
+                return;
+            }
+            "rotate" => {
+                // 接受 `30` / `30deg` 两种写法；非法值静默保留旧角度（与 tint 的容错口径一致）。
+                if let Ok(v) = value.trim().trim_end_matches("deg").trim().parse::<f32>() {
+                    self.set_rotate(v);
+                }
                 return;
             }
             _ => {}
