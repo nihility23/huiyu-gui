@@ -534,8 +534,19 @@ Window {
                         Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_focus_accessibility" }
                     }
 
-                    # 占位格：补齐 5 列等宽（透明、无边框，仅吃掉行尾剩余宽度）
-                    VLayout { width: 0 height: match_parent weight: 1 }
+                    # 卡片：文档预览 Preview（pdf/word/excel/markdown 真实视觉页面渲染，纯 Rust 后端，桌面优先）
+                    VLayout {
+                        width: 0 height: match_parent weight: 1 space: 4px
+                        background-color: #ffffff border: 1px solid #e4e7ed border-radius: 12px padding: 8px
+                        HLayout { width: match_parent height: wrap_content space: 8px v-align: top
+                            BoxLayout { width: 32px height: 32px background-color: #fff7e6 border-radius: 10px h-align: center v-align: center
+                                Label { text: "预" font-size: 14px font-weight: bold color: #d48806 width: wrap_content height: wrap_content } }
+                            Label { text: "文档预览 Preview" font-size: 14px font-weight: bold color: #1f2329 width: 0 height: 20px weight: 1 }
+                        }
+                        Label { text: "PDF/Word/Excel/Markdown 渲染成页 · 滚轮/工具栏翻页" font-size: 11px color: #909399 width: match_parent height: wrap_content multiline: true }
+                        VLayout { width: match_parent height: 0 weight: 1 }
+                        Button { text: "进入 →" width: match_parent height: 22px font-size: 11px color: #409EFF background-color: #ecf5ff border-width: 1px border-color: #d9ecff border-radius: 6px @click: "goto_preview" }
+                    }
                 }
 
                 # 行 5（每行 5 列）：动态装载 Loader / 通用透明度 opacity / rail+弹层合成 / 布局口径对比 / Tree·Table 验收

@@ -127,6 +127,36 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 
 ---
 
+## M100 · Preview 文档预览组件（P2，2026-12-01 立项并同日交付）
+
+> **触发来源**：用户诉求「新增内置组件，把 pdf / word / excel / markdown 渲染成真实视觉页面」。
+>
+> **交付内容**：新增 DSL 组件 `Preview`（`huiyu-gui-core/src/component/widget/preview.rs`），把 `src`
+> 指向的文档栅格成 RGBA 页面位图、经 `render.draw_shape(Shape::Image)` 上屏——与 Image/Video 同源的软件渲染
+> 模型，不走任何平台原生视图；内置分页导航（滚轮 / 工具栏 ‹ › / 键盘 PageUp·PageDown·Home·End），翻页派 `@change`
+> （值=当前页）、首次取页冲刷 `@load`。
+>
+> **五处同步**（依批次口径 ①–⑤）：
+> ① 结构体字段 + setter（`preview.rs`：`src`/`kind`/`page`/`fit`/`show_toolbar`/`background_color` + 内在 `set_src`/`apply_type`/`goto_page`/`wheel_page`/`click_page`/`key_page`）；
+> ② `create_widget` 工厂臂（`widget_trait.rs`）+ 滚轮 / 点击 / 按键三处事件路由臂（downcast `Preview` → 命中判定 → dirty → `@change`/`@load`）；
+> ③ catalog `ATTRS` `pair("Preview", &[background-color, fit, page, show-toolbar, src, type])` + `category` Media + `events` `change`/`load` + TOOLBOX + TEMPLATES；
+> ④ `documents/{zh,en}/preview.md` + 两侧 `SUMMARY.md` 索引 + `ReadMe.md`/`ReadMe-en.md` 组件与 feature 表；
+> ⑤ `huiyu-gui-example` 演示页 `ac/preview`（`assets/ui/ac/preview.ui` + `src/view/preview.rs` + `assets/docs/demo.md`）与启动中心卡片入口。
+>
+> **后端与 feature 门控**：组件本体无条件编译，真/桩分叉全在 `preview_backend`（`#[cfg]`/`#[path]` 桩替换，video_player 范式）。
+> 桌面专属重型依赖经 feature `preview`（= `preview-pdf` zpdf + `preview-office` docboss/betteroffice-xlsx + `preview-markdown`
+> pulldown-cmark/cosmic-text）门控、默认关；非桌面或未开 feature ⇒ `render_page` 恒 `None`，退化为占位色块，零回归。
+> Word 后端定案 **docboss**（`docboss-core::read` → `docboss-layout::layout_document` → `docboss-render::render_page` 出 RGBA，git 依赖 tag v0.3.0，库 crate 未发 crates.io）。
+>
+> **门禁**：`cargo test -p huiyu-gui-core --lib catalog` ⇒ 20 条一致性全绿；工厂臂单测 `factory_builds_preview_with_src_type_page`（默认/桩构建）；
+> `cargo check -p huiyu-gui-core`（默认关）与 `--features preview`（开）双绿；`cargo check -p huiyu-gui-example` 默认与 `--features preview` 双绿 +
+> `cargo test -p huiyu-gui-example preview_view_is_registered` 通过。
+>
+> **真机腿（`[~]` 归 [M90 · 真机测评](#m90--真机测评桌面--跨端取证归集p1-2026-11-20-立项桌面腿首轮已销项)）**：桌面 PDF/Word/Excel/Markdown
+> 逐类翻页观感与保真度对照、长时间滚动的缓存淘汰与内存曲线、DPI 折算清晰度，尚未真机取证；无头侧仅验证解析/分页/事件契约。
+
+---
+
 ## 对照 QML 盘点立项批次（M26–M37 · 2026-11-10 登记，M29 已部分开工）
 
 > **触发来源**：用户诉求（2026-11-10「参考 QML 还缺哪些功能」盘点后的选型结论 —— P0–P3 四档全部登记，

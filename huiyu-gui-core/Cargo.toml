@@ -53,6 +53,10 @@ rusty_vp9 = { workspace = true, optional = true }
 # chrono 默认 features 含 `wasmbind`，故 wasm32 下本地时区可经 JS 查得，四端一致。
 cron = { workspace = true }
 chrono = { workspace = true }
+# Markdown 预览后端（`preview-markdown` 门控，默认关）：pulldown-cmark 纯 Rust 解析 CommonMark，
+# 无 C/FFI、无平台耦合，故全 target 可声明（Web/Android/iOS 亦能解析）；非桌面未开对应
+# 光栅后端时 Preview 仍退化为占位（见 preview_backend 的 feature/target 门控）。
+pulldown-cmark = { workspace = true, optional = true }
 # 注：`arboard`（剪贴板）与 `rfd`（原生文件对话框）已下移至桌面专属
 # `[target.'cfg(any(windows, macos, linux))'.dependencies]`，与 nokhwa/nusb 同款门控——
 # 非桌面 target（Web/Android/iOS）即便开着 sys-clipboard/sys-filedialog 也不会把这两个无后端的
@@ -83,6 +87,18 @@ glam = { workspace = true, optional = true }
 # 同款收进本桌面专属块；非桌面 target 不引入，`platform::clipboard_get/put`、`picker_ops` 走各自降级分支。
 arboard = { workspace = true, optional = true }
 rfd = { workspace = true, optional = true }
+# 文档预览（Preview 组件）桌面专属后端，`preview` 门控、默认关：
+# - zpdf（PDF 解析 + CPU tiny-skia 渲染）、docboss-core/layout/render（Word，自带抗锯齿光栅器）、
+#   betteroffice-xlsx（Excel）均纯 Rust；体积大且依赖系统字体发现/排版引擎，故仅桌面三端引入
+#   （对齐 nokhwa/nusb）。非桌面 target 不引入，`preview_backend` 由 `#[cfg]` 换成 stub（render_page 恒 None → 占位）。
+# - cosmic-text：Markdown 后端把文本 glyph 光栅化为像素（与 render-tiny-skia 同一套字体引擎），仅
+#   桌面光栅后端需，故同块声明、`preview-markdown` 门控（非桌面不引入，与 stub 降级一致）。
+zpdf = { workspace = true, optional = true }
+docboss-core = { workspace = true, optional = true }
+docboss-layout = { workspace = true, optional = true }
+docboss-render = { workspace = true, optional = true }
+betteroffice-xlsx = { workspace = true, optional = true }
+cosmic-text = { workspace = true, optional = true }
 
 # 原生（非 wasm）通用设备后端：
 # - cpal：麦克风输入采集（Microphone 组件，`sys-microphone` 门控）；
@@ -203,3 +219,18 @@ sys-hls = ["video"]
 # `core::render3d`）；不开启时无 Scene3D 组件，DSL 中 Scene3D 标签按未知控件跳过。
 # 验证用：`--features 3d`（自动开启 render-wgpu）。glam 供 Scene3D 组件轨道相机/实体变换。
 3d = ["render-wgpu", "huiyu-gui-render-wgpu/3d", "dep:glam"]
+# ---------------------------------------------------------------------------
+# 文档预览能力（Preview 组件，feature "preview" 门控，默认关，零回归）
+#
+# 与 camera/audio/video 同族：关闭时 `Preview` 组件类型与工厂注册**无条件**编译
+# （DSL 照常解析、布局照常参与），仅经 `preview_backend_stub` 退化为占位色块。
+# 开启后按 src 扩展名分派到对应纯 Rust 后端，渲染页面为 RGBA 位图经 draw_image 上屏。
+# 三个子开关独立可裁：
+# - `preview-pdf`     → zpdf（桌面专属 dep）
+# - `preview-office`  → docboss-core/layout/render + betteroffice-xlsx（Word/Excel，桌面专属 dep）
+# - `preview-markdown`→ pulldown-cmark（全 target）
+# ---------------------------------------------------------------------------
+preview = ["preview-pdf", "preview-office", "preview-markdown"]
+preview-pdf = ["dep:zpdf"]
+preview-office = ["dep:docboss-core", "dep:docboss-layout", "dep:docboss-render", "dep:betteroffice-xlsx"]
+preview-markdown = ["dep:pulldown-cmark", "dep:cosmic-text"]

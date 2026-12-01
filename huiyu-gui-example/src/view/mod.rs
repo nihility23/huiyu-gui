@@ -15,6 +15,8 @@ pub mod network;
 pub mod usb;
 pub mod permissions;
 pub mod html;
+// 文档预览 Preview 实机页（pdf/word/excel/markdown 真实视觉页面渲染 + 分页导航；桌面 + preview feature 才真出图，否则占位）
+pub mod preview;
 pub mod richtext;
 pub mod layout_bind;
 // 组表达式绑定实机页（算术/比较/三元/函数/模板混排 + 布局通道与内嵌件登记点）

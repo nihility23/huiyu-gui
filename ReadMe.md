@@ -104,6 +104,7 @@ Huiyu GUI 采用 **QML 风格的 `.ui` 声明式文件**描述界面结构，配
 | 数据 | `Video` | — | 视频播放（本地 mp4/webm；Web 端叠加浏览器原生 `<video>`，远程 `.m3u8` / `.flv` 经宿主页播放器库） | [video.md](huiyu-gui/documents/video.md)                           |
 | 数据 | `Audio` | — | 音频播放（无可见 UI，进度 / 结束走 `@time` / `@ended`） | [audio.md](huiyu-gui/documents/audio.md)                           |
 | 数据 | `Html` | — | 系统 WebView 叠加网页（feature `sys-webview`，默认关闭，内部实现见 [html.md](huiyu-gui/documents/html.md)） | [html.md](huiyu-gui/documents/html.md)                       |
+| 数据 | `Preview` | — | 文档预览（把 `pdf`/`word`/`excel`/`markdown` 渲染成真实页面位图上屏，与 Image/Video 同源软件渲染；feature `preview`，默认关闭，仅桌面真出图、其余端占位） | [preview.md](huiyu-gui/documents/preview.md)                     |
 | 交互 | `MouseArea` | — | 仿 QML `MouseArea`：不可见鼠标交互覆盖层（拖拽/点击/双击/滚轮/悬停） | [mouse_area.md](huiyu-gui/documents/mouse_area.md)                         |
 | 数据 | `QrCode` | — | 二维码编码组件 | [qr_code.md](huiyu-gui/documents/qr_code.md)                       |
 | 数据 | `Barcode` | — | 一维条码编码组件 | [barcode.md](huiyu-gui/documents/barcode.md)                       |
@@ -2900,6 +2901,7 @@ ScrollView 的子组件**不在顶层 `widgets` 表中**（由内容模板缓存
 | | `3d` | Scene3D 组件；开启即自动连带 `render-wgpu`（3D 合成在 GpuPresent 内完成） | 否 |
 | | `webview` | `Html` 系统 WebView 真嵌；`?` 按需转发已启用平台 backend 的 `sys-webview`（桌面/iOS/Android） | 否 |
 | | `hls` | HLS(M3U8) 远程点播（core `sys-hls`，仅 std::net）；**隐式开启 `video`**，仅桌面/Android 原生目标有意义 | 否 |
+| | `preview` | 文档预览（`Preview` 组件：把 `pdf`/`word`/`excel`/`markdown` 渲染成真实页面位图，与 Image/Video 同源软件渲染）；下辖子开关 `preview-pdf`（zpdf）/ `preview-office`（docboss+betteroffice-xlsx）/ `preview-markdown`（pulldown-cmark）；重型排版/字体依赖仅桌面引入，Web/Android/iOS 或未开时退化为占位 | 否 |
 | | `hy-par-raster` | 行带并行光栅（透传 core 同名 feature）；运行时仍可用 `HYGUI_PAR_RASTER=0` 对照 | 否 |
 | **默认** | `default` | `= ["windows", "linux", "mac"]`（桌面平台底座；camera/audio/video 需显式开） | — |
 

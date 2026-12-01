@@ -123,6 +123,7 @@
 - [Audio](audio.md)
 - [Video](video.md)
 - [HTML web view](html.md)
+- [Document preview](preview.md)
 - [Camera](camera.md)
 - [Microphone](microphone.md)
 - [Network](network.md)

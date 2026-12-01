@@ -123,6 +123,7 @@
 - [音频 audio](audio.md)
 - [视频 video](video.md)
 - [Html 网页](html.md)
+- [文档预览 preview](preview.md)
 - [摄像头采集 camera](camera.md)
 - [麦克风采集 microphone](microphone.md)
 - [网卡与网络状态 network](network.md)

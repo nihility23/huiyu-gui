@@ -6960,6 +6960,21 @@ impl WidgetRegistry {
                                 events.push(Event::new(EventType::Click, child_id));
                             }
                         }
+                        // Preview 工具栏翻页：命中底部工具栏 ‹ › 区域则上/下一页，成功标脏 + 派发 @change（值=当前页）；
+                        // 首次加载后由首个交互冲刷一次 best-effort @load（对齐 Video）。
+                        if let Some(preview) = w.as_any_mut().downcast_mut::<crate::component::widget::preview::Preview>() {
+                            let changed = preview.click_page(x, y);
+                            if changed {
+                                self.dirty_widgets.insert(*id);
+                            }
+                            let page = preview.page;
+                            if preview.take_pending_load() {
+                                events.push(Event::new(EventType::HtmlLoad, *id).with_value(page.to_string()));
+                            }
+                            if changed {
+                                events.push(Event::new(EventType::Change, *id).with_value(page.to_string()));
+                            }
+                        }
                         // 同一入口的第二处收口：自定义组件若顺手实现了 `Clickable`
                         //（`as_clickable().is_some()`），它会落进本臂而**够不到**下面的通用兜底臂，
                         // 于是「实现了操作 trait 反而丢掉 @click 派发」。故此处无条件试探通用钩子：
@@ -10664,6 +10679,21 @@ impl WidgetRegistry {
                     continue;
                 }
 
+                // Preview 键盘翻页：仅获得焦点时响应 PageUp/PageDown/Home/End/方向键，翻页标脏 + 派发 @change；
+                // 首次加载后的首个按键顺带冲刷一次 best-effort @load（对齐 Video）。
+                if self.focused_id == Some(*id) {
+                    if let Some(preview) = w.as_any_mut().downcast_mut::<crate::component::widget::preview::Preview>() {
+                        if preview.key_page(key) {
+                            self.dirty_widgets.insert(*id);
+                            let page = preview.page;
+                            if preview.take_pending_load() {
+                                events.push(Event::new(EventType::HtmlLoad, *id).with_value(page.to_string()));
+                            }
+                            events.push(Event::new(EventType::Change, *id).with_value(page.to_string()));
+                        }
+                    }
+                }
+
                 if let Some(input) = w.as_any_mut().downcast_mut::<crate::component::widget::input::Input>() {
                     if input.is_focused && !input.is_readonly && !input.is_disabled {
                         // 回车提交：派发 @confirm（event.value=当前文本）。
@@ -11103,6 +11133,25 @@ impl WidgetRegistry {
                         let ly = y - area.y;
                         events.push(Event::new(EventType::Wheel, *id)
                             .with_value(format!("{:.1},{:.1},{:.1}", lx, ly, delta_y)));
+                    }
+                }
+                // Preview 滚轮翻页：命中控件矩形则上/下翻一页，成功则标脏 + 派发 @change（值=当前页）。
+                // 首次取到页面后顺带冲刷一次 best-effort @load（对齐 Video）。
+                if let Some(preview) = w.as_any_mut().downcast_mut::<crate::component::widget::preview::Preview>() {
+                    let (wx, wy) = (preview.x, preview.y);
+                    let (ww, wh) = (preview.width, preview.height);
+                    if x >= wx && x <= wx + ww && y >= wy && y <= wy + wh {
+                        let changed = preview.wheel_page(delta_y);
+                        if changed {
+                            self.dirty_widgets.insert(*id);
+                        }
+                        let page = preview.page;
+                        if preview.take_pending_load() {
+                            events.push(Event::new(EventType::HtmlLoad, *id).with_value(page.to_string()));
+                        }
+                        if changed {
+                            events.push(Event::new(EventType::Change, *id).with_value(page.to_string()));
+                        }
                     }
                 }
                 // D2：Scene3D 滚轮缩放——orbit 开启且光标命中视口矩形时消费本次滚轮
@@ -16175,6 +16224,33 @@ fn create_widget_inner(component: &Component, layout: &LayoutResult, dpi: f32) -
             }
             tracing::debug!("Created Audio");
             Some(Arc::new(Mutex::new(Box::new(audio) as Box<dyn Widget>)))
+        }
+        "Preview" => {
+            let mut preview = crate::component::widget::preview::Preview::new(
+                layout.x, layout.y, layout.width, layout.height
+            );
+            // 先设控制属性（fit / 底色 / 工具栏 / 起始页），再设 src 登记加载入口，
+            // 最后用显式 type 覆盖按扩展名的探测结果（渲染在 render() 里惰性发生，顺序不影响时机）。
+            if let Some(fit) = get_attr_string(component, "fit") {
+                preview.set_attr("fit", &fit);
+            }
+            if let Some(bg) = get_attr_color_style(component, "background-color") {
+                preview.background_color = Some(bg);
+            }
+            if let Some(st) = get_attr_bool(component, "show-toolbar") {
+                preview.show_toolbar = st;
+            }
+            if let Some(page) = get_attr_float(component, "page") {
+                preview.page = page.max(0.0) as u32;
+            }
+            if let Some(src) = get_attr_string(component, "src") {
+                preview.set_src(&src);
+            }
+            if let Some(t) = get_attr_string(component, "type") {
+                preview.set_attr("type", &t);
+            }
+            tracing::debug!("Created Preview");
+            Some(Arc::new(Mutex::new(Box::new(preview) as Box<dyn Widget>)))
         }
         "QrCode" | "QRCode" | "Qrcode" => {
             let mut qr = crate::component::widget::qr_code::QrCode::new(
@@ -24510,6 +24586,26 @@ mod dropdown_m43_tests {
         assert_eq!(dd.items[0].label, "甲");
         assert!(dd.items[1].separator);
         assert_eq!(dd.items[2].label, "乙");
+    }
+
+    /// Preview 工厂臂：从 `.ui` 文本建出 `Preview`，`src`/`type`/`page`/`show-toolbar` 落到字段；
+    /// 显式 `type` 应覆盖按扩展名的探测（`.pdf` 探为 Pdf，但 `type: "word"` 应判 Word）。
+    /// 与 feature 无关（setter 只存路 + 纯字符串类型探测），桩/真后端下均成立。
+    #[test]
+    fn factory_builds_preview_with_src_type_page() {
+        use crate::component::widget::preview::Preview;
+        use crate::component::widget::preview_backend::PreviewKind;
+        let comps = parse_layout(
+            r#"Preview { src: "assets/docs/demo.pdf" type: "word" page: 2 show-toolbar: true width: 300px height: 200px }"#,
+        );
+        let layouts = huiyu_gui_ui::tree::locate::locate(&comps);
+        let p = create_widget(&comps[0], &layouts[0], 1.0).expect("应建出 Preview");
+        let g = p.lock().unwrap();
+        let pv = g.as_any().downcast_ref::<Preview>().expect("组件类型不符");
+        assert_eq!(pv.src.as_deref(), Some("assets/docs/demo.pdf"), "src 应落到字段");
+        assert_eq!(pv.page, 2, "page 应落到字段");
+        assert!(pv.show_toolbar, "show-toolbar 应落到字段");
+        assert_eq!(pv.kind, PreviewKind::Word, "显式 type 应覆盖扩展名探测");
     }
 
     /// X9：展开后鼠标在面板里移动须刷新高亮行并标脏 Overlay 层。

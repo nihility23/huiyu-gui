@@ -218,3 +218,24 @@ glam = "0.29"
 # （解析 + 内嵌缓冲/base64 解码）+ utils（Primitive::reader 顶点数据读取 API），
 # 不需要图像解码与外部文件特性（贴图由本框架自管）。
 gltf = { version = "1.4", default-features = false, features = ["import", "utils"] }
+# ---------------------------------------------------------------------------
+# Preview 文档预览组件后端（feature "preview" 门控，默认关，零回归）。
+# 全部纯 Rust、渲染走 tiny-skia，与本项目软件渲染栈同源，出像素级页面位图。
+# ---------------------------------------------------------------------------
+# PDF：zpdf 解析 + CPU 渲染（default feature `cpu-render` 即 tiny-skia 出 Pixmap=RGBA，
+# 不拉 wgpu）。关 gpu-render 以免引入 wgpu 依赖图。
+zpdf = { version = "0.23", default-features = true }
+# Word(DOCX/DOC)：docboss 门面族——docboss-core::read(bytes) 打开并按字节自动识别 DOCX/DOC，
+# docboss-layout::layout_document(&doc) 排版分页（Page.width/height 单位=点、pages.len() 即精确
+# 总页数），docboss-render::render_page(&layout,idx,scale) 用自带抗锯齿光栅器出 RGBA Pixmap
+# （data 为 top-left 行主序、非预乘）。纯 Rust、无 C 依赖、内置度量兼容字体替换，不依赖系统字体。
+# ⚠ docboss 的库 crate（core/layout/render）尚未发布到 crates.io（仅 CLI/部分叶子 crate 已发），
+#   故按 GitHub tag v0.3.0 以 git 依赖引入（cargo 会从该仓 workspace 解析出各成员 crate）。
+docboss-core = { git = "https://github.com/4thel00z/docboss", tag = "v0.3.0" }
+docboss-layout = { git = "https://github.com/4thel00z/docboss", tag = "v0.3.0" }
+docboss-render = { git = "https://github.com/4thel00z/docboss", tag = "v0.3.0" }
+# Excel(XLSX)：betteroffice-xlsx 门面，default features 已含 `raster`（xlsx-raster，
+# tiny-skia 出 PNG）。与 docx 同引擎族，Word/Excel 后端一致。
+betteroffice-xlsx = "0.6"
+# Markdown：pulldown-cmark 解析 CommonMark 事件流，由后端自绘分页（纯 Rust、全 target 可编译）。
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

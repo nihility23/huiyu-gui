@@ -130,6 +130,7 @@ pub const ATTRS: &[(&str, &[&str])] = &[
     pair("PathAnimation", &["auto-start", "duration", "easing", "path", "path-preset", "repeat", "rotate-along", "target"]),
     pair("PathLayout", &["distribute", "offset", "path", "path-preset", "rotate-along", "spacing"]),
     pair("Popup", &["background-color", "border-color", "border-width", "close-on-click-outside", "content", "name", "offset-x", "offset-y", "padding", "position", "shadow", "visible"]),
+    pair("Preview", &["background-color", "fit", "page", "show-toolbar", "src", "type"]),
     pair("Progress", &["bar-thickness", "border-radius", "fill-color", "indeterminate", "max", "min", "orientation", "show-percentage", "status", "text-position", "track-color", "value"]),
     pair("ProgressDialog", &["max", "message", "min", "offset-x", "offset-y", "position", "progress", "title"]),
     pair("PropertyAnimation", &["auto-start", "duration", "easing", "entity", "from", "loop", "property", "reverse", "target", "to"]),
@@ -310,7 +311,7 @@ pub fn category(tag: &str) -> Category {
         "List" | "GridView" | "Tree" | "Table" | "Repeater" | "Loader" => Category::Data,
         "Loading" | "Progress" | "Notification" | "MessageBox" | "ProgressDialog" => Category::Feedback,
         "Breadcrumb" | "Steps" | "Pagination" | "MenuBar" | "ToolBar" | "SpeedDial" | "Dropdown" => Category::Navigation,
-        "Video" | "Audio" | "SpriteAnimation" | "FrameAnimation" | "Scene3D" | "Html" => Category::Media,
+        "Video" | "Audio" | "SpriteAnimation" | "FrameAnimation" | "Scene3D" | "Html" | "Preview" => Category::Media,
         "PropertyAnimation" | "PathAnimation" | "BehaviorAnimation" | "Timer" => Category::Animation,
         "Dialog" | "Drawer" | "Popup" | "ContextMenu" | "AnimalDialog" | "FileDialog" => Category::Overlay,
         _ => Category::Advanced,
@@ -330,6 +331,8 @@ pub fn events(tag: &str) -> &'static [&'static str] {
         "Html" => &["load", "message", "navigate", "titlechange", "evalresult", "historystate"],
         "MouseArea" | "Canvas" | "Surface" => &["click", "doubleclick", "mousedown", "mouseup", "mousemove", "mouseenter", "mouseleave", "wheel", "mousedrag", "keydown", "keyup", "contextmenu"],
         "Video" | "Audio" | "SpriteAnimation" | "FrameAnimation" => &["load", "ended", "time"],
+        // Preview（文档预览）：翻页派发 @change（值=当前页），首次取到页面后冲刷一次 @load。
+        "Preview" => &["change", "load"],
         // 定时器只有到点信号（value = 累计触发次数）。
         "Timer" => &["triggered"],
         "ScrollView" | "Splitter" => &["scroll", "sizechange", "dragstart", "dragover", "drop", "dragend"],
@@ -562,6 +565,7 @@ pub const TOOLBOX: &[(&str, &str)] = &[
     ("Audio", "音频 Audio"),
     ("SpriteAnimation", "精灵动画 SpriteAnimation"),
     ("Html", "网页 Html"),
+    ("Preview", "文档预览 Preview"),
 ];
 
 /// 工具箱清单（designer 读此派生条目，仓内不再手写 PALETTE）。
@@ -1098,6 +1102,13 @@ pub const TEMPLATES: &[(&str, TemplateSpec)] = &[
         "Html",
         TemplateSpec {
             props: &[("url", "\"https://example.com\""), ("width", "match_parent"), ("height", "240px")],
+            children: T_LEAF_EMPTY,
+        },
+    ),
+    (
+        "Preview",
+        TemplateSpec {
+            props: &[("src", "\"assets/docs/demo.pdf\""), ("width", "match_parent"), ("height", "360px"), ("show-toolbar", "true")],
             children: T_LEAF_EMPTY,
         },
     ),

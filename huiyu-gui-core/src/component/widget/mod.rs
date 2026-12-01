@@ -126,6 +126,18 @@ pub mod video_player;
 pub mod video_player;
 pub mod video;
 pub mod audio;
+// 文档预览后端（Preview 组件）：真实现随 `preview` feature + 桌面 target 编译（zpdf/docboss/
+// betteroffice-xlsx/cosmic-text 全在内）；其余情形（未开 feature / Web/Android/iOS）用同路径桩
+// `preview_backend_stub.rs` 顶替——两文件导出 API 完全同形（PreviewKind/RenderedPage/detect_kind/
+// render_page/PREVIEW_ENABLED），`preview.rs` 组件与工厂链路无需任何 `#[cfg]` 分叉（对齐 video_player）。
+#[cfg(all(feature = "preview", any(windows, target_os = "macos", target_os = "linux")))]
+pub mod preview_backend;
+#[cfg(not(all(feature = "preview", any(windows, target_os = "macos", target_os = "linux"))))]
+#[path = "preview_backend_stub.rs"]
+pub mod preview_backend;
+// 文档预览组件本体：无条件编译（DSL 照常解析、布局照常参与、@change/@load 照常注册）；
+// 是否真出图取决于上面的 preview_backend（真/桩），组件本身零 `#[cfg]` 分叉。
+pub mod preview;
 // 摄像头采集门面（非 DSL 组件）：无 widget 实例，按逻辑 id 全局管理 nokhwa 采集线程，
 // 帧经 LoadingTick 驱动上屏到绑定的 Surface；Web/Android/iOS 下 open 走 stub 失败。
 pub mod camera;

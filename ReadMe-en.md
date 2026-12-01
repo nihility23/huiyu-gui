@@ -69,7 +69,7 @@ Two kinds of components:
 | Basic | `Button`, `Link`, `Label`, `Image`, `Divider`, `Tooltip`, `Badge`, `MenuBar`, `ToolBar` | `Badge` wraps a content child; `MenuBar` takes `Menu`/`MenuItem`, `ToolBar` takes `ToolButton` | [button](huiyu-gui/documents/button.md), [label](huiyu-gui/documents/label.md), [badge](huiyu-gui/documents/badge.md), [menu_bar](huiyu-gui/documents/menu_bar.md) |
 | Layout | `Window` (root), `HLayout`, `VLayout`, `BoxLayout`, `GridLayout`, `ScrollView`, `PathLayout`, `SwipeLayout`, `Splitter`, `Tab`, `Form` | `Splitter` + `SplitterPanel` (N panels / N−1 bars), `Tab` + `TabPage`, `Form` + `FormItem` | [container](huiyu-gui/documents/container.md), [scrollview](huiyu-gui/documents/scrollview.md), [splitter](huiyu-gui/documents/splitter.md), [tab](huiyu-gui/documents/tab.md) |
 | Form | `Input`, `InputNumber`, `TextArea`, `RichEditor`, `Code`, `CheckBox`, `Radio`/`RadioGroup`, `Select`, `ColorPicker`, `Cascader`, `TreeSelect`, `Switch`, `Slider`, `Upload` | `InputNumber` is an alias of `Input`; `RichText` is an alias of `RichEditor`; `Code` is read-only by default | [input](huiyu-gui/documents/input.md), [select](huiyu-gui/documents/select.md), [upload](huiyu-gui/documents/upload.md) |
-| Data | `List`, `GridView`, `Table`, `Pagination`, `Tree`, `Collapse`, `Progress`, `Loading`, `Calendar`, `DatePicker`, `Carousel`, `Chart`, `Canvas`, `Video`, `Audio`, `Html`, `MouseArea`, `QrCode`, `Barcode`, `Breadcrumb`, `Steps` | `GridView` is the model-driven virtual grid (`columns` / `min-cell-width` + a `GridItemLayout` delegate, ) — not the static `GridLayout` container; `Chart` supports 19 chart types; `Canvas` is free-form drawing; `Html` needs the `sys-webview` feature | [table](huiyu-gui/documents/table.md), [grid_view](huiyu-gui/documents/grid_view.md), [chart](huiyu-gui/documents/chart.md), [canvas](huiyu-gui/documents/canvas.md) |
+| Data | `List`, `GridView`, `Table`, `Pagination`, `Tree`, `Collapse`, `Progress`, `Loading`, `Calendar`, `DatePicker`, `Carousel`, `Chart`, `Canvas`, `Video`, `Audio`, `Html`, `Preview`, `MouseArea`, `QrCode`, `Barcode`, `Breadcrumb`, `Steps` | `GridView` is the model-driven virtual grid (`columns` / `min-cell-width` + a `GridItemLayout` delegate, ) — not the static `GridLayout` container; `Chart` supports 19 chart types; `Canvas` is free-form drawing; `Html` needs the `sys-webview` feature; `Preview` renders `pdf`/`word`/`excel`/`markdown` into page bitmaps and needs the `preview` feature (desktop only) | [table](huiyu-gui/documents/table.md), [grid_view](huiyu-gui/documents/grid_view.md), [chart](huiyu-gui/documents/chart.md), [canvas](huiyu-gui/documents/canvas.md) |
 | Overlay | `Mask`, `Dialog`, `Drawer`, `Popup`, `FloatLayout`, `SpeedDial`, `ContextMenu`, `Notification`, `FileDialog`, `MessageBox`, `ProgressDialog`, `AnimalDialog` | 10 of them are true floating components (excluded from parent layout); declare them at `Window` root so name-based APIs can hit them | [dialog](huiyu-gui/documents/dialog.md), [float_layout](huiyu-gui/documents/float_layout.md), [context_menu](huiyu-gui/documents/context_menu.md) |
 | Animation | `SpriteAnimation`, `FrameAnimation`, `PropertyAnimation`, `PathAnimation`, `BehaviorAnimation` | Driven by a 33 ms tick inside the tokio UI loop, not by the window thread | [property_animation](huiyu-gui/documents/property_animation.md) |
 
@@ -213,12 +213,16 @@ carry them:
 camera = ["huiyu-gui/camera"]   # desktop webcam capture + H.264/MP4 recording
 audio  = ["huiyu-gui/audio"]    # playback (rodio) + microphone capture (cpal)
 video  = ["huiyu-gui/video"]    # H.264 / VP9 / MJPEG decode + playback engine
+preview = ["huiyu-gui/preview"] # Preview component: render pdf/word/excel/markdown into page bitmaps (sub-flags preview-pdf / preview-office / preview-markdown; desktop-only backends)
 ```
 
 With a feature off the component still parses and participates in layout, it just degrades:
 `Camera::supported()` reflects only an injected platform backend, `Audio` plays nothing, and `Video`
 renders a “decoding not enabled” placeholder. `hls` implies `video`; `android-camera` adds the NDK
-Camera2 backend on top of `camera`. The in-repo `huiyu-gui-example` and `huiyu-gui-designer` enable
+Camera2 backend on top of `camera`. `preview` (with sub-flags `preview-pdf` / `preview-office` /
+`preview-markdown`) drives the `Preview` document component — its heavy layout/font backends are
+only pulled on desktop, so on Web/Android/iOS or with the feature off `Preview` still parses and
+lays out but degrades to a placeholder. The in-repo `huiyu-gui-example` and `huiyu-gui-designer` enable
 all three, so the demo pages behave as before.
 
 ### 3.6 Example application

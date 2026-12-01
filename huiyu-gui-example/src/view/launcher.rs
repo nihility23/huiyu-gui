@@ -72,6 +72,8 @@ impl Launcher {
     #[callback] pub async fn goto_bubble_stop(&mut self) { enter("ui/ac/bubble_stop"); }
     #[callback] pub async fn goto_camera(&mut self) { enter("ui/ac/camera"); }
     #[callback] pub async fn goto_html(&mut self) { enter("ui/ac/html"); }
+    /// 文档预览 Preview：pdf/word/excel/markdown 真实视觉页面渲染的独立演示页（见 view/preview.rs）。
+    #[callback] pub async fn goto_preview(&mut self) { enter("ui/ac/preview"); }
     #[callback] pub async fn goto_richtext(&mut self) { enter("ui/ac/richtext"); }
     #[callback] pub async fn goto_layout_bind(&mut self) { enter("ui/ac/layout_bind"); }
     /// 表达式绑定：`{{}}` 里写算术/比较/三元/函数与模板混排的独立演示页（组，见 view/binding_expression.rs）
