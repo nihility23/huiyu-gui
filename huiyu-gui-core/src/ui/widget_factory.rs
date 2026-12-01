@@ -2830,11 +2830,15 @@ impl WidgetFactory {
     /// 三种情况调用方都必须退回**全量**回灌——把「读不到」当成「没有脏字段」就是静默丢数据。
     /// 全程同步 `try_lock`，故可在 `run_round` 里安全调用。
     ///
-    /// 读数并入**集合指纹 diff**（`View::collection_diff`）——业务改完
-    /// `Vec` 绑定字段不再必须手打 `mark_dirty`，框架按 `(len, 首行键)` 指纹自动补脏。并档规则
-    /// 收在 [`callback_pump::merge_collection_diff`]（可单测的纯函数）：手动参与 ⇒ 并集；
-    /// 未参与且指纹无变 ⇒ 维持「未知 ⇒ 全量」；未参与但有变 ⇒ 只信 `Some(auto)` 当且仅当
-    /// 该视图没有任何指纹判不了的名单外绑定字段（`tree_data` 这类非 `Vec` 绑定）。
+    /// 读数并入**集合指纹 diff**（`View::collection_diff`）——已参与脏集协议的视图改完
+    /// `Vec` 绑定字段时，框架按 `(len, 首行键)` 指纹自动补脏。并档规则收在
+    /// [`callback_pump::merge_collection_diff`]（可单测的纯函数）：手动参与 ⇒ 并集；
+    /// **未参与 ⇒ 恒「未知 ⇒ 全量」，无论指纹是否报变化**。
+    ///
+    /// §19 根治：旧实现在「未参与 + auto 非空 + 所有绑定字段可被指纹覆盖」时升成 `Only(auto)`，
+    /// 但 `(len, 首行键)` 看不见等长就地改——同一回调里只要有别的表改了长度，走 `Only(auto)`
+    /// 就会把那些就地改过的表整档跳过（答题页判定格 / 导航停在旧行）。指纹只作增量标脏、
+    /// 绝不单独收窄回灌范围，与 [`View::collection_diff`] 的自陈契约一致。
     pub(crate) fn view_dirty_fields(view_id: ViewId) -> Option<Vec<String>> {
         let view_ref = {
             let registry = VIEW_REGISTRY.read().unwrap();
@@ -2843,26 +2847,7 @@ impl WidgetFactory {
         let v = Self::lock_for_render(view_id, &view_ref)?;
         let manual = v.dirty_fields().map(|d| d.to_vec());
         let auto = v.collection_diff();
-        if manual.is_some() || auto.is_empty() {
-            // 手动参与者做并集（auto 恒在名单内，unknown 不参与裁决）；指纹无变时维持
-            // 原三态——**自动标脏永远不产生「跳过整轮」**，未参与视图依旧「未知 ⇒ 全量」。
-            return crate::app::callback_pump::merge_collection_diff(manual, auto, false);
-        }
-        // manual == None 且 auto 非空：只有「所有数据绑定字段都能被指纹覆盖」时才允许转入
-        // Only(auto)；存在名单外绑定字段（非 Vec 的 tree_data 等）⇒ 退回 None 全量，正确性优先。
-        let unknown_bound = {
-            let registry = VIEW_REGISTRY.read().unwrap();
-            let names = v.collection_field_names();
-            registry
-                .get(view_id)
-                .map(|vi| {
-                    vi.options_bindings
-                        .iter()
-                        .any(|(f, _)| !names.contains(&f.as_str()))
-                })
-                .unwrap_or(true)
-        };
-        crate::app::callback_pump::merge_collection_diff(manual, auto, unknown_bound)
+        crate::app::callback_pump::merge_collection_diff(manual, auto)
     }
 
     /// 回灌内核。`only = Some(fields)` ⇒ 只处理名单内的绑定字段；`None` ⇒ 全量。
@@ -11543,8 +11528,8 @@ mod min_replay_tests {
 
     /// 注册一个  自动标脏视图：`dirty` = 手动脏集三态（与 [`register`] 同形）；`auto` =
     /// 指纹 diff 报出的变化字段；`fp_names` = 指纹名单（`collection_field_names` 读数）；
-    /// `bound` = 该视图的数据绑定字段名单。名单外的 `bound` 字段模拟 `tree_data` 这类
-    /// 非 `Vec` 绑定——指纹看不见它们，是升档裁决里唯一能把 `Some(auto)` 按回 `None` 的因素。
+    /// `bound` = 该视图的数据绑定字段名单。§19 根治后这三者只用于构造视图，
+    /// 未参与协议（`dirty = None`）时并档恒为全量，不再按 `fp_names` / `bound` 裁决升档。
     /// `widget_registry` 留空：sync 里各 `set_*_data` 都不命中，debug 日志后正常收尾，
     /// 恰好还能验证「commit 落在回灌完成点」不依赖组件存在。
     fn register_diff(
@@ -11584,37 +11569,36 @@ mod min_replay_tests {
         DiffFixture { view_id, committed }
     }
 
-    /// **集合自动标脏的执行侧读数**：`view_dirty_fields` 的并档升降，
+    /// **集合自动标脏的执行侧读数**：`view_dirty_fields` 的并档，
     /// 以及 `commit_collection_snapshot` 的落点（只有真的回灌做完才推进快照）。
     /// 并档规则本身由 `callback_pump::collection_diff_merge_never_introduces_silence` 直喂
     /// 参数覆盖；本条钉的是接线：三态读数从注册表走出来、commit 挂在 `clear_dirty` 同一位置。
     #[tokio::test]
-    async fn auto_dirty_fingerprint_promotes_and_commits_at_the_right_spots() {
-        // 升档：未参与协议 + 指纹报了变化 + 全部绑定字段可被指纹判 ⇒ Only(auto)。
-        // 这正是  要的形态：业务改完 `self.rows = 新切片` 一个字都不用标，节流收益照样保住。
+    async fn auto_dirty_fingerprint_never_narrows_unparticipating_and_commits_at_the_right_spots() {
+        // §19 根治：未参与协议 + 指纹报了变化 ⇒ 仍然全量（None），绝不升成 Only(auto)。
+        // 等长就地改指纹看不见，收窄会静默跳过那几张表。
         let a = register_diff(None, &["rows"], &["rows"], &["rows"]);
         assert_eq!(
             WidgetFactory::view_dirty_fields(a.view_id),
-            Some(vec!["rows".to_string()]),
-            "未手打 mark_dirty 的集合替换必须由框架自动入脏集"
+            None,
+            "未参与协议的视图即使指纹有变也必须全量回灌（§19）"
         );
 
-        // 升档永不产生 Skip：回灌做完 + 快照提交后 diff 变空 ⇒ 读数回到 `None`（全量），
-        // 而不是 `Some(空)`（跳过整轮）——静默陈旧的入口被  焊死， 不得重新打开。
+        // 未参与视图永不产生 Skip：回灌做完 + 快照提交后 diff 变空 ⇒ 读数仍是 `None`（全量）。
         WidgetFactory::sync_view_data(a.view_id).await;
         assert_eq!(a.committed(), 1, "回灌确实做完 ⇒ 提交一次指纹快照");
         assert_eq!(
             WidgetFactory::view_dirty_fields(a.view_id),
             None,
-            "快照提交后 diff 为空 ⇒ 回到「未知 ⇒ 全量」，任何情况都不该 Skip"
+            "快照提交后 diff 为空 ⇒ 仍是「未知 ⇒ 全量」，任何情况都不该 Skip"
         );
 
-        // 名单外绑定字段（非 Vec 的 `tree_data`）⇒ 升档成 Only(rows) 会吞掉它的回灌 ⇒ 不升，维持全量。
+        // 名单外绑定字段（非 Vec 的 `tree_data`）⇒ 与全体未参与视图同口径，一律全量。
         let b = register_diff(None, &["rows"], &["rows"], &["rows", "tree_data"]);
         assert_eq!(
             WidgetFactory::view_dirty_fields(b.view_id),
             None,
-            "存在指纹看不穿的绑定字段时，自动标脏不得收窄回灌范围"
+            "自动标脏不得收窄未参与视图的回灌范围"
         );
 
         // 手动参与者：auto 作并集补漏，手动名单在前（并档规则 1 的接线面）。
@@ -11622,7 +11606,7 @@ mod min_replay_tests {
         assert_eq!(
             WidgetFactory::view_dirty_fields(c.view_id),
             Some(vec!["rows".to_string(), "dept_options".to_string()]),
-            "手动脏集与自动标脏并集构成本轮回灌名单"
+            "手动脏集与自动标脏并集构成本轮回灌名单（节流收益只留给手动参与者）"
         );
 
         // 空名单入口（Skip 档）不得 commit：快照推进只认可真的做过回灌，diff 差异必须留给下一轮。

@@ -1912,23 +1912,20 @@ pub(crate) fn plan_view_sync(dirty: Option<Vec<String>>, strict: bool) -> SyncPl
     }
 }
 
-/// **集合自动标脏**的并档规则：把手动脏集、指纹 diff 结果、
-/// 「名单外绑定字段存在位」三路信息折成 [`plan_view_sync`] 消费的最终脏集读数。
+/// **集合自动标脏**的并档规则：把手动脏集与指纹 diff 结果折成
+/// [`plan_view_sync`] 消费的最终脏集读数。
 ///
-/// 三条规则各自的「为什么」：
+/// 两条规则各自的「为什么」：
 /// 1. **手动参与者（`Some(m)`）⇒ `m ∪ auto`**：视图既然已靠 `mark_dirty` 进入节流档，
 /// auto 只补它漏标的集合字段（多回灌方向），不会关掉它显式声明的节流，与「失败面恒为多执行」的兜底同向。
-/// 2. **未参与（`None`）且 auto 为空 ⇒ `None`**：维持「未知 ⇒ 全量」原样。指纹没有变过
-/// ≠ 没有变（等长换首行以外的改动看不住），把它折成 `Some(空)` 就是静默 Skip，
-/// 正是这里要拆掉的形态——所以自动标脏**永远不产生跳过**。
-/// 3. **未参与且 auto 非空 ⇒ `Some(auto)`，但当存在指纹判不了的绑定字段
-/// （`unknown_bound`，如非 `Vec<T>` 的 `tree_data` 绑定）时退回 `None`**：`Only(auto)`
-/// 会连带跳过这些名单外字段的回灌，而它们的改动指纹根本看不到——那是真实的静默丢数据面，
-/// 不能为了节流把它引进来。名单外 ⇒ 保持全量（现状），收益让位给正确性。
+/// 2. **未参与（`None`）⇒ `None`（全量），不看 auto 是否为空**：`(len, 首行键)` 指纹
+/// 看不见等长就地改（中间行改动、首行不变）；曾把 auto 非空升成 `Some(auto)` ⇒ `Only(auto)`，
+/// 同一回调里只要有别的表改了长度，这些就地改过的表就被整档跳过（advice §19）。
+/// 「未知 ⇒ 全量」优先于节流收益：没参与脏集协议的视图一律全量，指纹只给已 opt-in 的视图补漏。
+/// **自动标脏永远不产生 Skip、也不单独收窄成 Only**。
 pub(crate) fn merge_collection_diff(
     manual: Option<Vec<String>>,
     auto: Vec<String>,
-    unknown_bound: bool,
 ) -> Option<Vec<String>> {
     match manual {
         Some(mut m) => {
@@ -1939,9 +1936,7 @@ pub(crate) fn merge_collection_diff(
             }
             Some(m)
         }
-        None if auto.is_empty() => None,
-        None if unknown_bound => None,
-        None => Some(auto),
+        None => None,
     }
 }
 
@@ -2241,48 +2236,42 @@ mod tests {
         assert_eq!(plan_view_sync(Some(fields(&["rows"])), true), SyncPlan::Full);
     }
 
-    /// **集合自动标脏并档**：指纹 diff 只能**加脏**，永远不能把
-    /// 「未参与协议」的视图折成跳过或名单过滤——那是  拆掉的静默陈旧形态。
+    /// **集合自动标脏并档**：指纹 diff 只能给**已参与协议**的视图加脏，永远不能把
+    /// 「未参与协议」的视图折成名单过滤——等长就地改看不见，收窄即静默陈旧（advice §19）。
     #[test]
     fn collection_diff_merge_never_introduces_silence() {
         let f = |names: &[&str]| -> Vec<String> { names.iter().map(|s| s.to_string()).collect() };
 
         // 规则 1：手动参与者 ⇒ 并集（auto 只补漏标，方向恒为多回灌；manual 顺序原样，auto 追加去重）。
         assert_eq!(
-            merge_collection_diff(Some(f(&["rows"])), f(&["rows", "dept_options"]), false),
+            merge_collection_diff(Some(f(&["rows"])), f(&["rows", "dept_options"])),
             Some(f(&["rows", "dept_options"])),
             "手动脏集必须原样在前，diff 增量在后且去重"
         );
         assert_eq!(
-            merge_collection_diff(Some(f(&["rows"])), Vec::new(), false),
+            merge_collection_diff(Some(f(&["rows"])), Vec::new()),
             Some(f(&["rows"])),
             "指纹无变时手动语义逐字不变"
         );
 
-        // 规则 2：未参与 + 指纹无变 ⇒ 维持「未知」（全量）。**绝不能**折成 Some(空)=Skip。
+        // 规则 2：未参与 ⇒ 恒为「未知」（全量），与 auto 是否为空无关。
+        // **绝不能**折成 Some(空)=Skip，也**绝不能**升成 Some(auto)=Only。
         assert_eq!(
-            merge_collection_diff(None, Vec::new(), false),
+            merge_collection_diff(None, Vec::new()),
             None,
             "指纹没变 ≠ 没有变，未参与视图的默认结局必须还是全量"
         );
-
-        // 规则 3：未参与 + 指纹有变 ⇒ 只在该视图没有任何指纹判不了的绑定字段时才升为 Only(auto)。
         assert_eq!(
-            merge_collection_diff(None, f(&["ftp_rows"]), false),
-            Some(f(&["ftp_rows"])),
-            "全绑定字段可判 ⇒ 自动标脏享受节流（不再需要手动标脏）"
-        );
-        assert_eq!(
-            merge_collection_diff(None, f(&["ftp_rows"]), true),
+            merge_collection_diff(None, f(&["history"])),
             None,
-            "存在名单外绑定字段（如非 Vec 的 tree_data）⇒ 升档会静默吞掉它，必须退回全量"
+            "§19：同一轮里虽有别的表改了长度，未参与视图仍须全量——等长就地改的那几张表不能被 Only 名单跳过"
         );
 
-        // 与档位决策的贯通：升档读数经 plan_view_sync 落在 Only，而不是 Skip/Full。
+        // 与档位决策的贯通：未参与视图的读数经 plan_view_sync 必落在 Full。
         assert_eq!(
-            plan_view_sync(merge_collection_diff(None, f(&["rows"]), false), false),
-            SyncPlan::Only(f(&["rows"])),
-            "自动标脏的收益必须体现为只回灌变化字段"
+            plan_view_sync(merge_collection_diff(None, f(&["rows"])), false),
+            SyncPlan::Full,
+            "自动标脏只给手动参与者节流，未参与视图永远走全量"
         );
     }
 

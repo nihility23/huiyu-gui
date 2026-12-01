@@ -127,7 +127,7 @@ cargo run -p huiyu-gui-example
 
 - **组件总索引与全部说明** → 左侧目录（[完整索引见 ReadMe §2](../../ReadMe.md#2-组件总索引)）
 - [应用入口 application](application.md) · [组件工厂 widget_factory](widget_factory.md) · [通用属性 universal_attributes](universal_attributes.md)
-- [容器与布局 container](container.md) · [表达式绑定 binding_expression](binding_expression.md) · [条件分支 conditional_branch](conditional_branch.md)
+- [布局属性 layout](layout.md) · [容器与布局 container](container.md) · [表达式绑定 binding_expression](binding_expression.md) · [条件分支 conditional_branch](conditional_branch.md)
 - [国际化 i18n](i18n.md) · [设置持久化 settings](settings.md) · [自定义组件 custom_component](custom_component.md)
 - [界面自动化 ui_automation](ui_automation.md) · [无障碍 accessibility](accessibility.md) · [权限 permissions](permissions.md)
 
