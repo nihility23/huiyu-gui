@@ -2,7 +2,7 @@
 //! - [`is_focusable_tag`]：可聚焦标签白名单——命中者才进 Tab 焦点链；
 //! - [`needs_generic_focus_ring`]：哪些可聚焦件需由注册表**代画**通用焦点环。
 //!
-//! 权威文档见 `documents/focus_navigation.md`。逐件可用 DSL `focusable: false` 显式 opt-out，
+//! 权威文档见 `documents/zh/focus_navigation.md`。逐件可用 DSL `focusable: false` 显式 opt-out，
 //! 无需新增标签即可退出遍历（消费点见 `widget_trait::collect_focus_chain`）。
 //!
 //! 设计约束：本模块只判**标签**，不读任何属性字符串（属性消费点在 widget_trait / widget_factory），

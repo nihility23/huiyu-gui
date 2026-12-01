@@ -5,7 +5,7 @@
 //! 故本组件在 DSL 里只占据一个矩形并画**占位底色**，真实网页由各平台 backend 用
 //! [`crate::platform::WebviewOps`] 把 webview 定位到该矩形的物理像素区域。
 //!
-//! 叠加模型的固有限制（详见 `documents/html.md`）：webview 恒在最上层，不能被其它
+//! 叠加模型的固有限制（详见 `documents/zh/html.md`）：webview 恒在最上层，不能被其它
 //! HuiYu 组件遮挡、不参与 ScrollView 裁剪/滚动、不受圆角遮罩影响。
 //!
 //! feature `sys-webview` 关闭（或未注入 backend）时，`platform::webview_available()`

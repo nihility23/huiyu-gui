@@ -3076,7 +3076,7 @@ cargo hygui debug android --device emulator-5554   # 指定模拟器 + 持续拉
   feature required=false），另收 `all` 与 `none`，别名 `internet`/`cam`/`mic`；拼错直接报参数错误。
   **不传 = 不动清单**（沿用壳工程既有声明，模板默认三组全开），故既有流程零变化；老壳工程没有标记行时
   工具只告警不改文件（同 `--orientation` 的占位符策略）。注意：它只管**声明**，CAMERA / RECORD_AUDIO
-  的运行期授权框仍由应用调用（见 `documents/permissions.md`）；
+  的运行期授权框仍由应用调用（见 `documents/zh/permissions.md`）；
 - **编译期 feature `--features` / `--no-default-features`**（三端通用）：取逗号分隔的 feature 名，可重复书写
   （`--features a,b` 与 `--features a --features b` 等价，重复项去重保序，纯空白取值报参数错误）；
   `--no-default-features` 关掉 crate 默认 feature，只留显式列出的。三端落地同源：桌面拼到
@@ -4265,7 +4265,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
 - **M23 · 事件泵与回调任务模型（P1，已关闭）**：2026-11-08 真机 `HYGUI_PERF` 三组对照验收——成立部分
   （D1 派发即返回、两级高频合并、`callback.slow` 判据）就此关闭；G1 泵轮内联渲染前提被实机证伪并回退
   （出路转 G8）；**G8 长回调移出 UI 线程三阶段已交付**（两段式 `background_task::Task` +
-  `perf::check_admission` 处置分级 + handler 名编译期常量 + `documents/background_task.md`），
+  `perf::check_admission` 处置分级 + handler 名编译期常量 + `documents/zh/background_task.md`），
   为本里程碑核心验收线；G2–G6 依原验收条款降级登记不做，G1/G7 维持已定案，G8 余项随关闭结清
 - **M24 · 事件冒泡阻断能力（P2，stopPropagation）**：E1–E4 核心冒泡阻断通道（Option C 真父链冒泡）交付归档——
   `Event::stop_propagation` + DSL `stop-propagation` 属性（catalog `UNIVERSAL_ATTRS`）+ `global_api`
@@ -4284,7 +4284,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   见下面三条各自条目；**M29 不属「明确不做」，系十档全清后整章关闭**，见上条）。
   批次通用口径（五处同步适用性判法、与 M25 的依赖、既有定案不复推清单）与建议开工顺序见
   [Roadmap.md · 对照 QML 盘点立项批次](huiyu-gui/roadmap/Roadmap.md#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)
-- **M26 · 状态机与隐式动画（P0，已完成 V1-V6 交付 2026-11-14）**：本轮交付 **V1 声明与作用域**（`VisualState{name/when/覆盖块}` + `VisualStateTransition{from/to/property/duration/easing}` + `ImplicitAnimation{property/duration/easing}` 三保留标签，`when` 走 M25 `eval_binding_expr` 单一入口，`reconcile_states` 以 `&mut dyn FnMut` 闭包桥接不建第二求值器）、**V2/V3 跃变→属性下发**（复用 `set_widget_attr` + `attr_value_memo` 同值短路，命中过渡且可补间且非高频 ⇒ 起 `StateTween`；未命中 ⇒ 立即赋值）、**V4 隐式动画拦截**（`set_widget_attr` 写入处拦一刀，高频轮直接落终值，判据唯一复用 `callback_pump::is_high_frequency`）、**V5 绑定优先**（同属性两写入方并存 ⇒ `warn_state_conflict_once` 去重告警 + 跳过、绑定赢）、**V6 五处同步**（catalog `RESERVED_TAGS` + `documents/visual_state.md` + `SUMMARY.md` + 两处交叉引用 + ReadMe/ReadMe-en 门面表 + 演示页 `ac/state_machine`〔后续已折入全部组件 `ac/all_components` →「状态机/隐式动画」分类〕三分区）。执行器**不新造**（`PropertyAnimation` 内新增 `TweenValue` Num/Rgba + `parse_tween_value`，与既有 `EasingCurve` 同一套时间轴）。偏差登记：颜色交叉淡入本轮纳入、文本内容立即、`Opacity` 本轮不接（**该偏差已于 2026-11-20 由 全链路接通** ⇒ `VisualState` 覆盖块与 `ImplicitAnimation` 现可补间 `opacity`，走 G6 的 `prop_changes` 写入腿，见下条 M29）、`VisualState` 仅作用宿主自身（不支持命名后代 `target:` 叠加）；与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动/跨件映射/命名状态自我切换）。无头判据 1-5 全绿，实机项 `[~]` 保留 ⇒ V1-V6 交付正文已归档、Roadmap.md 仅留 `[~]` 项与边界。见 [Roadmap.md · M26](huiyu-gui/roadmap/Roadmap.md#m26--状态机与隐式动画p0已完成v1-v6-已交付-2026-11-14)、[RoadmapFinished · M26](huiyu-gui/roadmap/RoadmapFinished.md#m26--状态机与隐式动画p0已交付部分v1-v62026-11-14) 与 [visual_state.md](huiyu-gui/documents/visual_state.md)
+- **M26 · 状态机与隐式动画（P0，已完成 V1-V6 交付 2026-11-14）**：本轮交付 **V1 声明与作用域**（`VisualState{name/when/覆盖块}` + `VisualStateTransition{from/to/property/duration/easing}` + `ImplicitAnimation{property/duration/easing}` 三保留标签，`when` 走 M25 `eval_binding_expr` 单一入口，`reconcile_states` 以 `&mut dyn FnMut` 闭包桥接不建第二求值器）、**V2/V3 跃变→属性下发**（复用 `set_widget_attr` + `attr_value_memo` 同值短路，命中过渡且可补间且非高频 ⇒ 起 `StateTween`；未命中 ⇒ 立即赋值）、**V4 隐式动画拦截**（`set_widget_attr` 写入处拦一刀，高频轮直接落终值，判据唯一复用 `callback_pump::is_high_frequency`）、**V5 绑定优先**（同属性两写入方并存 ⇒ `warn_state_conflict_once` 去重告警 + 跳过、绑定赢）、**V6 五处同步**（catalog `RESERVED_TAGS` + `documents/zh/visual_state.md` + `SUMMARY.md` + 两处交叉引用 + ReadMe/ReadMe-en 门面表 + 演示页 `ac/state_machine`〔后续已折入全部组件 `ac/all_components` →「状态机/隐式动画」分类〕三分区）。执行器**不新造**（`PropertyAnimation` 内新增 `TweenValue` Num/Rgba + `parse_tween_value`，与既有 `EasingCurve` 同一套时间轴）。偏差登记：颜色交叉淡入本轮纳入、文本内容立即、`Opacity` 本轮不接（**该偏差已于 2026-11-20 由 全链路接通** ⇒ `VisualState` 覆盖块与 `ImplicitAnimation` 现可补间 `opacity`，走 G6 的 `prop_changes` 写入腿，见下条 M29）、`VisualState` 仅作用宿主自身（不支持命名后代 `target:` 叠加）；与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动/跨件映射/命名状态自我切换）。无头判据 1-5 全绿，实机项 `[~]` 保留 ⇒ V1-V6 交付正文已归档、Roadmap.md 仅留 `[~]` 项与边界。见 [Roadmap.md · M26](huiyu-gui/roadmap/Roadmap.md#m26--状态机与隐式动画p0已完成v1-v6-已交付-2026-11-14)、[RoadmapFinished · M26](huiyu-gui/roadmap/RoadmapFinished.md#m26--状态机与隐式动画p0已交付部分v1-v62026-11-14) 与 [visual_state.md](huiyu-gui/documents/visual_state.md)
 - ** 动态装载与按需实例化（P0，已完成 L1-L5 交付 2026-11-20）**：本轮交付 **L1 DSL**（新 tag
   `Loader { source / active / as / on-loaded / on-unloaded }`，`source` 与 `active` 走 M25 `eval_binding_expr`
   单一出口，三形态属性抽取统一在 `loader.rs::decl_of`——引号串含 `{{` 也算绑定、`Expression` 必须包回 `{{}}`）、
@@ -4296,7 +4296,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   **L4 占位语义**（未装载按声明尺寸正常占位、兄弟不补位，装载后由子件填满；刻意**不**用 `hidden` 表达「未装载」）、
   **L5 `on-loaded`/`on-unloaded`**（**不新造事件类型**，取 `EventType::VisibleChange` 按回调名直投；只在边沿派、
   换源只派 `on-loaded`）、**五处同步 ①②③④⑤**（结构体+工厂臂建件期自检 / `catalog` 名称表·容器名单·
-  `pair("Loader")` 字母序·designer 模板 / `documents/loader.md` + `SUMMARY.md` / 示例页 `ac/loader` 六档八条 +
+  `pair("Loader")` 字母序·designer 模板 / `documents/zh/loader.md` + `SUMMARY.md` / 示例页 `ac/loader` 六档八条 +
   三份片段 + 启动器入口）。护栏：`MAX_LOADER_DEPTH = 8`、祖先装载链自引用拒挂、坏源 `warn_loader_once` 只账一条
   且保留占位**不 panic**、`active` 求值失败**冻结**上一轮结论。无头判据 **1·2·3·5 全绿**（core `loader` 16 passed，
   含 ScrollView/Dialog/Badge 内嵌宿主的登记点覆盖面、1000 轮装卸逐字段零残账、同源两处撞号换发）；
@@ -4325,7 +4325,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
   `ScrollView`/`FloatLayout` 九类的模板与内容区现在都消费 `gravity` / `align` 与 `justify-content`，
   词表与算式仍只有 `locate.rs` 一处出口、容器侧只做薄转发；无交叉轴语义的三处
   —— `Table` 列单元格模板 / `Splitter` 面板自身 ratio 分配 / `ScrollView` 内 `GridLayout`·`PathLayout`
-  —— 已在 `documents/container.md` 的「不适用清单」明确登记。归档见
+  —— 已在 `documents/zh/container.md` 的「不适用清单」明确登记。归档见
   [RoadmapFinished · M29 G1b](huiyu-gui/roadmap/RoadmapFinished.md#m29--布局能力补齐p1已交付部分g1b-自绘容器接入2026-11-11)；
   该档余项 ⑤ 演示页（`ac/layout_selfdraw`〔后续已折入全部组件 `ac/all_components` →「自绘容器对齐」分类〕：用 `List` 行模板现场画 gravity/justify 两把尺子，页面侧金标经
   `List::get_clicked_child` 读回子件落位、与 core 无头金标逐位相等）与判据 1 实机重跑（`verify_layout_parity.ps1`
@@ -4459,7 +4459,7 @@ if / else-if / else**（2026 折叠到 `hidden` 的兄弟互斥显隐，判据�
 - ** 下拉菜单（P2，进行中 · 2026-11-16 一期落地）**：仿 Element UI 的「触发器 + 命令菜单」浮层件——
   `Dropdown` 主体 + 结构性子节点 `DropdownItem`（`RESERVED_TAGS` 就地解析进 items），菜单项点击派发 `@command`
   携带该项 `command` 值，另有 `@visible-change`；面板走**按需 Overlay**（与 Select 同一路径、可嵌 ScrollView 并以
-  `scroll_offset` 折算）；命令式门面 `show/hide/toggle_dropdown_by_name`。catalog 五面登记 + `documents/dropdown.md`
+  `scroll_offset` 折算）；命令式门面 `show/hide/toggle_dropdown_by_name`。catalog 五面登记 + `documents/zh/dropdown.md`
   + 演示分区 `assets/ui/ac/dropdown.ui`。当轮 `cargo test -p huiyu-gui-core --lib` **903 passed / 0 failed / 3 ignored**
   （dropdown 相关 17 测），提交 `9611894` + `a035298`。**源码核实后如实登记 7 条偏差 + 两处半成品留在 Roadmap**
   （X1 贴屏翻转未做、X2 面板限高只做一半 ⇒ 第 8 项之后画得出点不进、X3 `divided` ↔ `separator` 三方不一致、

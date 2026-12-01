@@ -12,7 +12,7 @@
 //!   它的「自报结果」按钮把 [`global_api::close_modal_view_with_result`] 的**返回值**显示出来：
 //!   非模态子窗调用应返 `false` 且**不关窗**（不会误关普通窗口）。
 //!
-//! 父视图侧见 `view/modal_window.rs`；口径与边界见 `documents/application.md` §3.1。
+//! 父视图侧见 `view/modal_window.rs`；口径与边界见 `documents/zh/application.md` §3.1。
 
 use tracing::debug;
 use huiyu_gui::core::app::app::Application;

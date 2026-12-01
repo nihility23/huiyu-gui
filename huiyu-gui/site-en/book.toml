@@ -1,0 +1,21 @@
+# mdBook site config for the English documentation.
+# Source of truth: huiyu-gui/documents/en (the Chinese originals live in documents/zh).
+# Preview: mdbook serve site-en
+# Build:   mdbook build site-en -> site-en/_build/
+[book]
+title = "Huiyu GUI Component Documentation (English)"
+description = "English reference for the huiyu-gui Rust GUI framework (50+ components, searchable site)"
+authors = ["Nihility23"]
+language = "en"
+src = "../huiyu-gui/documents/en"
+
+[build]
+build-dir = "_build"
+
+[output.html]
+# Keep straight quotes in DSL snippets intact.
+smart-punctuation = false
+
+[output.html.fold]
+enable = true
+level = 1

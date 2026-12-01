@@ -98,7 +98,7 @@ pub use crate::event::callback::SharedCallback;
 /// 存在的理由：`Include` 只做编译期文本内联，片段 `.ui` 里的 `@click: "mc_close"` 会把
 /// `mc_close` 登记进**宿主**视图的路由表，而末端只有「宿主宏生成的分派臂」一种可执行体 ⇒
 /// 每个宿主都得抄一份同名转发壳，否则事件发出来了没人接。登记本条后，宿主**不实现**该名字时
-/// 框架自动回落到共享实现（自己实现了则**宿主优先**）。完整口径见 `documents/include.md`。
+/// 框架自动回落到共享实现（自己实现了则**宿主优先**）。完整口径见 `documents/zh/include.md`。
 ///
 /// 需要 `async` 逻辑（弹框、拉数据、发导航）时实现 [`SharedCallback`] 并走本入口；
 /// 只有一行的同步逻辑用 [`register_global_callback_fn`] 更短。示例：
@@ -173,7 +173,7 @@ pub use crate::ui::persistent_layer::{Corner, LayerAnchor, LayerPass};
 /// - **运行期整窗**：[`set_persistent_retained_for_window`]（弹层窗 / 独立预览窗传 `false`）；
 /// - **运行期名单**：[`retain_persistent_on`] / [`exclude_persistent_on`]（进程级、逐字匹配，见下）。
 ///
-/// 完整口径与示例见 `documents/application.md` §2.2 与 `documents/container.md` 的 Window 常驻层开关小节。
+/// 完整口径与示例见 `documents/zh/application.md` §2.2 与 `documents/zh/container.md` 的 Window 常驻层开关小节。
 pub fn set_persistent_layer(ui_name: &str, dock: Dock) {
     WidgetFactory::set_persistent_layer_spec(ui_name, dock)
 }
@@ -804,7 +804,7 @@ pub fn widget_id_by_dsl_id(view_id: ViewId, id: &str) -> Option<u64> {
 /// 为何需要它：向窗口 `PostMessageW(WM_MOUSEMOVE / WM_LBUTTONDOWN / WM_LBUTTONUP)` **不会**
 /// 触发任何 `@click` 回调（框架只收平台送进来的真实输入），而 `SendInput` 那条路必须把窗口
 /// 置前、会真实移动用户的鼠标 ⇒ 后台 / 无头桌面的界面回归做不到。本接口把「已接线的回调」
-/// 直接递进回调体系，不依赖前台、不动鼠标。完整口径见 `documents/ui_automation.md`。
+/// 直接递进回调体系，不依赖前台、不动鼠标。完整口径见 `documents/zh/ui_automation.md`。
 ///
 /// ⚠ **它只跑回调，不重做鼠标那一段机械过程**：不做坐标命中、不向上冒泡给祖先、不会先翻
 /// 组件自身交互态（故 `CheckBox` / `Switch` 的勾选态不会变、`Button` 不会经 pressed 态）、
@@ -1221,7 +1221,7 @@ pub fn set_window_render_scale(window_id: u64, scale: f32) {
 ///
 /// 结果回抛：子窗关闭（自报结果或 ✕）时父视图收到 `on_modal_result`，`event.text()` 为结果串、
 /// `event.item_data` 为子视图 `ui_name`。Android 单窗口 / Web 新标签页无父窗可挡 ⇒ 退化为普通导航
-/// 并告警一次（那两个平台请用页内 `Dialog { modal: true }`）。完整口径见 `documents/application.md` §3.1。
+/// 并告警一次（那两个平台请用页内 `Dialog { modal: true }`）。完整口径见 `documents/zh/application.md` §3.1。
 pub fn open_modal_view(ui_name: &str) {
     Application::get_instance().open_modal_view(ui_name)
 }

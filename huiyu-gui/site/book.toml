@@ -7,7 +7,7 @@ title = "Huiyu GUI 组件文档"
 description = "跨平台 Rust GUI 框架 huiyu-gui 的组件使用文档（50+ 组件，可检索站点）"
 authors = ["Nihility23"]
 language = "zh"
-src = "../huiyu-gui/documents"
+src = "../huiyu-gui/documents/zh"
 
 [build]
 build-dir = "_build"

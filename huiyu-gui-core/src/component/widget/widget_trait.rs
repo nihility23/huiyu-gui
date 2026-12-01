@@ -1283,7 +1283,7 @@ fn a11y_attr_text(c: &Component, name: &str) -> Option<String> {
 }
 
 /// 标签 → 默认可访问性角色（未写 `accessible-role` 时的兜底映射；不在此表者出 `generic`）。
-/// 口径见 `documents/accessibility.md`，刻意与 K1 可聚焦白名单解耦（角色描述语义、非可聚焦性）。
+/// 口径见 `documents/zh/accessibility.md`，刻意与 K1 可聚焦白名单解耦（角色描述语义、非可聚焦性）。
 pub fn default_a11y_role(tag: &str) -> String {
     let r = match tag {
         "Button" => "button",
@@ -1300,7 +1300,7 @@ pub fn default_a11y_role(tag: &str) -> String {
 
 /// 从源组件树**前序遍历**产出无障碍树节点集合（[`crate::component::widget::a11y::A11yNode`]）。纯函数、可单测。
 ///
-/// 逐节点规则（见 `documents/accessibility.md`）：
+/// 逐节点规则（见 `documents/zh/accessibility.md`）：
 /// - `accessible-hidden: true` ⇒ **整节点连同子树不进树**（判据 4）；
 /// - `role` = `accessible-role`，否则 [`default_a11y_role`] 按 tag 映射；
 /// - `name` = `accessible-name`，否则回退 `text`/`label`/`title`；
@@ -2120,7 +2120,7 @@ impl WidgetRegistry {
     ///
     /// 为何要单开一条：回调路由表 `ViewInfo::callback_handlers` 的键是 `(数值 id, EventType)`，
     /// 而 `.ui` 里能写下来的只有字符串 `id:`。合成鼠标消息既然进不了框架输入路径（口径见
-    /// `documents/ui_automation.md`），进程内注入就必须自己把这个串换成数值 id —— 以前这条
+    /// `documents/zh/ui_automation.md`），进程内注入就必须自己把这个串换成数值 id —— 以前这条
     /// 换算只存在于 [`Self::with_widget_by_id`] 的**改控件**路径里，拿不到 id 本身。
     ///
     /// 三档口径与 [`Self::with_widget_by_id`] 的寻址逐字一致（同一套 id、同一套下钻）：

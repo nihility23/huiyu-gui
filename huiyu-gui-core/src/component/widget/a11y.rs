@@ -3,7 +3,7 @@
 //! 提供 [`A11yNode`] 结构体——[`WidgetRegistry::query_accessibility_tree`] /
 //! [`crate::common::global_api::query_accessibility_tree`] 从视图源组件树遍历产出的节点形态。
 //! 消费点在 `widget_trait.rs`（遍历 builder `build_a11y_nodes`），属性口径见该处与
-//! `documents/accessibility.md`。
+//! `documents/zh/accessibility.md`。
 //!
 //! 边界（诚实标注）：本模块**只描述**可访问性树的数据结构，不接入任何平台原生无障碍桥
 //! （UIA / macOS AX / ATK 均**显式不做**，属 roadmap 边界）。故本结构体是无障碍语义的

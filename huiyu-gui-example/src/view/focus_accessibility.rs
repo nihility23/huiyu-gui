@@ -1,7 +1,7 @@
 //! 键盘导航 / 声明式动作 / 无障碍 演示页（五处同步的 ⑤）
 //!
 //! 本页汇集  四个子块的可运行演示，配套权威文档见
-//! `documents/focus_navigation.md`、`documents/action.md`、`documents/accessibility.md`：
+//! `documents/zh/focus_navigation.md`、`documents/zh/action.md`、`documents/zh/accessibility.md`：
 //!
 //! 1. **① Tab / Shift-Tab 焦点遍历**：一组混合容器里的 8 个可聚焦件（含 `tab-index` 覆盖、
 //!    `focusable: false` 退出、`disabled` 件不入链）。按 `Tab` 前进、`Shift-Tab` 后退即走完整链；

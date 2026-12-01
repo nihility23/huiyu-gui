@@ -353,7 +353,7 @@ pushes `NaN`. Failure degrades at **attribute granularity**: when any token insi
 fails, the *whole* string keeps its previous value instead of shipping a sentence with a hole in it
 (a missing bare field is not a failure — it still renders as an empty string, exactly as before).
 Scope is view fields only (`$field` row-template variables do not cross into it).
-Full grammar, function table and diagnostics: [`documents/binding_expression.md`](huiyu-gui/documents/binding_expression.md)
+Full grammar, function table and diagnostics: [`documents/en/binding_expression.md`](huiyu-gui/documents/binding_expression.md)
 (Chinese).
 
 Debug with tracing: `Registered binding` / `Applied attr binding` debug lines.
@@ -1047,7 +1047,7 @@ The derive generates `set_bound_attr` so `{{}}` replay fills fields automaticall
 
 | Channel | Does `@click` work today | How |
 |---------|--------------------------|-----|
-| **A** | yes | three wirings, combinable (see the "回调声明" section of [documents/custom_component.md](huiyu-gui/documents/custom_component.md)): ① write `@event: "handler"` on a **built-in component** inside the template body — after expansion the normal dispatch chain applies (the handler must exist on each using view; all instances route to the same handler name); ② **callback parameter** (recommended, QML `onClicked`-like): declare a param like `onTap: ""`, slot it in the body as `@click: {{onTap}}`, pass `onTap: "score_up"` at the usage site (`@`-prefixed attributes participate in parameter substitution — core gate ⑬); ③ write `@click: "handler"` directly on the usage tag — it is passed through to the instance root together with the other non-parameter attributes (core gate ⑭) |
+| **A** | yes | three wirings, combinable (see the "回调声明" section of [documents/en/custom_component.md](huiyu-gui/documents/custom_component.md)): ① write `@event: "handler"` on a **built-in component** inside the template body — after expansion the normal dispatch chain applies (the handler must exist on each using view; all instances route to the same handler name); ② **callback parameter** (recommended, QML `onClicked`-like): declare a param like `onTap: ""`, slot it in the body as `@click: {{onTap}}`, pass `onTap: "score_up"` at the usage site (`@`-prefixed attributes participate in parameter substitution — core gate ⑬); ③ write `@click: "handler"` directly on the usage tag — it is passed through to the instance root together with the other non-parameter attributes (core gate ⑭) |
 | **B** | ✅ **wired end-to-end** (delivered) | override `is_interactive()` plus the generic hooks `on_mouse_press` / `on_mouse_release` / `on_mouse_hover`; the registry then dispatches `@click` under the component's own id to the declared handler (press consumes and dispatches immediately; hit-testing inside containers is forwarded by the container). Live sample: `GaugeWidget` (example gates ⑪–⑬, also inside a `ScrollView`) |
 | **C** | yes (framework-internal) | add the downcast branch in `WidgetRegistry`'s mouse chain and finish with mutate / mark dirty / push event |
 
@@ -1216,7 +1216,7 @@ explicitly and rebuild on the spot, so source changes take effect immediately; a
 - Per-component docs: [`huiyu-gui/documents/`](huiyu-gui/documents) — one file per component with
   overview / demo / Attributes / Events / related components (Chinese; site index
   [SUMMARY.md](huiyu-gui/documents/SUMMARY.md))
-- Custom components: [documents/custom_component.md](huiyu-gui/documents/custom_component.md) ·
+- Custom components: [documents/en/custom_component.md](huiyu-gui/documents/custom_component.md) ·
   sample page [custom_component.ui](huiyu-gui-example/assets/ui/ac/custom_component.ui) +
   [custom_component.rs](huiyu-gui-example/src/view/custom_component.rs)
 - Roadmap: [huiyu-gui/roadmap/Roadmap.md](huiyu-gui/roadmap/Roadmap.md) (closed milestones archived

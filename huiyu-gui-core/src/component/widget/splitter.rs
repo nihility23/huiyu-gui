@@ -2688,7 +2688,7 @@ mod tests {
     /// 隐式面板（面板内多子）没有独立 DSL 节点可取，故声明落在 `panel_hosts` 里那份
     /// 宿主属性影子节点上——只拷属性、不拷子树，缺省即「无声明」空节点，等价于回落链末档。
     /// **不适用**项同样在这里钉住：面板自身的分配（`panel_rect` 按 ratio/min-px 切主轴、
-    /// 交叉轴恒满幅）没有余量可分布，不属交叉轴语义面，见 `documents/container.md`。
+    /// 交叉轴恒满幅）没有余量可分布，不属交叉轴语义面，见 `documents/zh/container.md`。
     #[test]
     fn panel_host_gravity_shifts_implicit_flow_children() {
         fn px(v: f32) -> AttrValue {

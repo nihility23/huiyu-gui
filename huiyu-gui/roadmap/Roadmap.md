@@ -62,7 +62,7 @@
 > 不走 `hidden`）；坏源去重告警一次 + 占位保留 + 不 panic + 同源不再读盘、换源才重试；
 > `MAX_LOADER_DEPTH = 8` 与祖先装载链自引用拒挂护栏。门禁：`cargo test -p huiyu-gui-core --lib loader`
 > ⇒ **15 passed / 0 failed**（判据 1/2/3/5 + L5 边沿 + 自引用）；`cargo test -p huiyu-gui-example --lib`
-> ⇒ **101 passed / 0 failed**（演示页六档覆盖面）。文档 `documents/loader.md`、演示
+> ⇒ **101 passed / 0 failed**（演示页六档覆盖面）。文档 `documents/zh/loader.md`、演示
 > `assets/ui/ac/loader.ui` + `src/view/loader.rs`（片段经 `include_str!` + `register_dynamic_asset` 内联，
 > 四端同源）。交付明细见归档章
 > **[RoadmapFinished · M27 Loader 已交付](RoadmapFinished.md#m27--loader-动态装载与按需实例化p0已交付2026-11-20)**，
@@ -107,7 +107,7 @@
 > 累计归集仍 **23**（销项不减总数）⇒ 该章**不因某一档清空而关闭**（仍有 9 + 6 条 `[~]` 与 1 条工具链缺口）。
 > **2026-11-21 随 M94 交付再 +1 条桌面腿**（本批五条无头判据的观感合记为一条，见上面 M94 段）
 > ⇒ 桌面腿 **13 → 14**、累计 **23 → 24**、待验 `[~]` 9 → **10**（上面那句只到 M93 时点，按铁律原文不动、只在此追加）。
-> **2026-11-20 桌面腿第二轮（M39 条件分支走查）**：①②③④ 通过并归档（四处站点缺口当场修复，见归档章）；⑤ 判据实测与 `documents/conditional_branch.md` §6 旧口径相反 ⇒ **2026-11-20 拍板「改文档口径」**（以实现为准：求值失败 ⇒ 该件 `hidden` 保持原值不翻面，即 M25·C2 定案 A），文档/ReadMe/演示页四处措辞已改，M39 桌面腿**整条关闭**并归档；同轮登记 `propagate_form_attrs` 站点缺口一条（未修）。
+> **2026-11-20 桌面腿第二轮（M39 条件分支走查）**：①②③④ 通过并归档（四处站点缺口当场修复，见归档章）；⑤ 判据实测与 `documents/zh/conditional_branch.md` §6 旧口径相反 ⇒ **2026-11-20 拍板「改文档口径」**（以实现为准：求值失败 ⇒ 该件 `hidden` 保持原值不翻面，即 M25·C2 定案 A），文档/ReadMe/演示页四处措辞已改，M39 桌面腿**整条关闭**并归档；同轮登记 `propagate_form_attrs` 站点缺口一条（未修）。
 > P0–P3 全档 + 布局能力已按用户指示整批登记为
 > **[对照 QML 盘点立项批次（M26–M37）](#对照-qml-盘点立项批次m26m37--2026-11-10-登记m29-已部分开工)**——
 > 判据已定、**开工顺序待点名**（M29 / M33 / M39 已被点名，M27 已于 **2026-11-20** 点名并当日交付）；
@@ -285,7 +285,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
    （后端矩阵口径见 M8·G2 先例）。**本轮未跑矩阵** ⇒ 保持 `[ ]`，不得引用为已覆盖。
 - 本条真机待验项已归集至 → [**M90 · 真机测评（桌面 / 跨端取证归集）（P1）—— 2026-11-20 立项，桌面腿首轮已销项**](#m90--真机测评桌面--跨端取证归集p1-2026-11-20-立项桌面腿首轮已销项)，见对应腿（2026-11-20 M90 立项归集）。
 
-**边界与不做**：不做数据流式增量加载（`documents/background_task.md` 已覆盖）；不做多级表头分组树；
+**边界与不做**：不做数据流式增量加载（`documents/zh/background_task.md` 已覆盖）；不做多级表头分组树；
 **不做 `mark_dirty` 之外的响应式模型通知**（M25 边界）；**不改布局层的 `wrap_content` 估算**（D4 缺口 1 据此登记，
 改动面涉及全部 `wrap_content` 用户，须另立条目）。
 
@@ -386,7 +386,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
   的处置口径）。**禁止**为凑特性齐全在软渲染路径上硬做全帧模糊。
 - [ ] **T5 粒子**：`Particle { texture: ... emitting: {{on}} rate: 40 life: 1.2 shape: "circle" }`
   ⇒ 走**离屏 + 一次性纹理**路径（离屏 key / 单 swapchain pass / 收集器时序等不变量见
-  `documents/scene3d.md`「渲染管线内部」节，**改动前必读**），**不逐粒子标脏**。
+  `documents/zh/scene3d.md`「渲染管线内部」节，**改动前必读**），**不逐粒子标脏**。
 - [ ] **五处同步**：T1 的 `class` ⇒ `UNIVERSAL_ATTRS` + ④⑤；`Style` 新块 ⇒ catalog 登记 + designer
   A1 CST 无损；T5 新 tag ⇒ ①②③④⑤ 全适用。
 
@@ -784,7 +784,7 @@ wgpu 3D 两档）→ [RoadmapFinished · 已完成基线](RoadmapFinished.md#已
 > 省略号口径 / 仅 `Ctrl+C` / 宿主接线 15 处 / 11 颗常驻门禁与回归读数）与「待实机确认」里已销掉的两条
 > `[x]`（高 DPI 200% 贴字精度的无头像素对账、嵌套宿主三条事实 A 通道 / Dropdown 构造不成立 / B 通道缺口）
 > 已全部移入 → **[RoadmapFinished · M70 已交付部分](RoadmapFinished.md#m70--table-单元格文本划选与复制p2已交付部分代码门禁与两条已销项2026-11-17-交付)**
-> （实现口径同时回写 `documents/table.md` §文本划选与复制）。本段只留真机观感与触屏项的出处指针（正文已归集至 M90 跨端与硬件腿）与「边界与不做」。
+> （实现口径同时回写 `documents/zh/table.md` §文本划选与复制）。本段只留真机观感与触屏项的出处指针（正文已归集至 M90 跨端与硬件腿）与「边界与不做」。
 
 **待实机确认**
 

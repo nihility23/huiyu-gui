@@ -376,7 +376,7 @@ pub fn line_spacing(container: &Component) -> f32 {
 /// 算的（`weight_available_*`），分行后每行的余量各不相同 ⇒ 要么二次求解每行的权重池、要么给出
 /// 一个含糊的「按单行算完再拆」。真实摆放侧与 `wrap_content` 尺寸估算侧必须判同一件事，否则
 /// 盒子算小、内容溢出压兄弟件 —— 那正是本条立项时点名的历史事故现场。故 v1 一律判互斥，
-/// 已写进 `documents/container.md` 的排查清单。
+/// 已写进 `documents/zh/container.md` 的排查清单。
 fn flow_wrap_conflicts(children: &[&Component]) -> bool {
     children.iter().any(|c| {
         let sized_to_pool = |key: &str| match c.attributes.get(key) {
@@ -517,7 +517,7 @@ fn main_axis_bounded(parent: &Component, main_key: &str) -> bool {
 /// 换行**是否真正生效**的完整判据 —— 摆放侧与 `wrap_content` 估算侧必须调用同一个函数，
 /// 否则会出现「盒高按 2 行算、内容按 3 行排」这类静默溢出。
 ///
-/// 四条不生效的情形都**静默退回单行**（已写进 `documents/container.md` 的不适用清单）：
+/// 四条不生效的情形都**静默退回单行**（已写进 `documents/zh/container.md` 的不适用清单）：
 /// 1. 没写 `flex-wrap: true`（缺省，行为与改造前逐位一致）；
 /// 2. 占流位的子件不足 2 件；
 /// 3. 容器主轴无界（见 [`main_axis_bounded`]）；
@@ -712,7 +712,7 @@ fn flow_child_size(child: &Component, s: &FlowSizes) -> (f32, f32) {
 /// 返回 `None` ⇒ 换行不生效（含四条互斥情形），调用方沿用既有单行累加口径，逐位不变。
 fn wrapped_content_size(component: &Component, dimension: &str, available_width: f32, available_height: f32) -> Option<f32> {
     // 只有顺序流容器有「换行」语义：BoxLayout/FrameLayout 是叠放、GridLayout 自有 rows/cols，
-    // 均在 `documents/container.md` 的不适用清单里登记，此处一律 None 不参与。
+    // 均在 `documents/zh/container.md` 的不适用清单里登记，此处一律 None 不参与。
     if !matches!(component.tag.as_str(), "HLayout" | "VLayout") {
         return None;
     }

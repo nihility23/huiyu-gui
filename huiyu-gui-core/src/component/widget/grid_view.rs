@@ -346,7 +346,7 @@ impl GridView {
     // ============================ 滚动与交互 ============================
 
     /// 滚轮推进（正值 = 向上滚）。首版为**即时落位**语义：网格不参与渐进 / 惯性动画泵
-    /// （见 `documents/grid_view.md` 的取舍一节），故不接 `ScrollAnim`。
+    /// （见 `documents/zh/grid_view.md` 的取舍一节），故不接 `ScrollAnim`。
     pub fn scroll_by(&mut self, delta: f32) {
         let max = self.get_max_scroll_offset();
         self.scroll_offset = (self.scroll_offset - delta).clamp(0.0, max);

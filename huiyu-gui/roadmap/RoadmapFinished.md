@@ -22,7 +22,7 @@
 | Chart 扩充（原 M5，三轮 11→15→19 种） | ✅ | area/donut/gauge/stacked-bar + heatmap/funnel/rose/waterfall + bubble/kline/stacked-area/percent-bar；chart.md、单测 6/6、示例 15 节 |
 | Html/WebView 完善（原 M7，#1–#12/#14） | ✅ | 原生侧→DSL 事件总线（load/navigate/titlechange/message/evalresult/historystate）、new-window 策略、导航历史、JS↔Rust IPC、滚动跟随、免重加载；文档 html.md |
 | wgpu 3D 渲染（原 M6）+ Scene3D 两档能力（M8 第一/二档） | ✅ | render3d+scene3d 单测 21/21（含 headless 离屏回读）、三 feature 配置 check 零警告、示例重烤注册 11/11；剩余扩展见 M8 |
-| Web 端视频流（URL 直通 + HLS / FLV） | ✅ 实测 | 本地 Blob / 远程 mp4 直通 / 远程 `.m3u8`→hls.js / `.flv`→mpegts.js（vendored `assets/js/vendor/`，不进 Cargo 依赖树；触发来源：用户诉求 2026-10）；三源浏览器实测播放、切页归零、重复点击与 resize 不打断；文档 `documents/video.md` |
+| Web 端视频流（URL 直通 + HLS / FLV） | ✅ 实测 | 本地 Blob / 远程 mp4 直通 / 远程 `.m3u8`→hls.js / `.flv`→mpegts.js（vendored `assets/js/vendor/`，不进 Cargo 依赖树；触发来源：用户诉求 2026-10）；三源浏览器实测播放、切页归零、重复点击与 resize 不打断；文档 `documents/zh/video.md` |
 | Web 资源预取与字体释放（原 M12） | ✅ 关闭 | 清单驱动字体外置 + 宿主 `hyguiReleaseAsset` 取完即释放 + 进程内 memo；传输层 brotli 实测首屏 26.98MB → 14.26MB；空清单诊断前置到渲染之前（Edge + CDP 实测）；详见 [M12 归档](#m12--web-字体外置与呈现层遗留成本p2已关闭) |
 
 ---
@@ -40,7 +40,7 @@
 ## M7 · Html/WebView 组件完善（P2）——已关闭
 
 #1–#12、#14 全部完成（压缩记录见基线表），仅 #13（Android 真嵌 WebView）移入 M6。
-实现细节与平台边界（叠加模型固有约束、Web/Android 兜底行为）以 `documents/html.md` 与 ReadMe §8.3 为事实源。
+实现细节与平台边界（叠加模型固有约束、Web/Android 兜底行为）以 `documents/zh/html.md` 与 ReadMe §8.3 为事实源。
 
 ---
 
@@ -49,7 +49,7 @@
 > **里程碑已于 2026-11-09 关闭**（G4 分数缩放真机回归随关闭结清、E3 glTF 骨架动画维持不做，
 > 处置见文末[全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）。
 > 架构不变量（收集器时序、离屏 key、单 swapchain pass、缓存四态决策）见
-> `documents/scene3d.md`「渲染管线内部」节，改动前必读。
+> `documents/zh/scene3d.md`「渲染管线内部」节，改动前必读。
 
 基线：wgpu 3D 已落地并以独立 `3d` feature 门控（自动开启 `gpu`）。已按两档交付：
 第一档（几何/glTF/多实体/贴图/多光/背景/相机/旋转参数化/透明合成/池化）与
@@ -254,7 +254,7 @@ scissor 截断/ceil/clip 交集/越界 clamp/空交集、scale=1.25 headless 合
 `huiyu-gui-render-wgpu --features 3d` 59/59、`huiyu-gui-core --features 3d` 104/104、
 三配置 check（example `--features 3d` / 默认 / `--features wgpu`）零警告；本机 headless 实测
 `pipeline_msaa4=true`、4x resolve 与 1x 差异像素 0/40000。示例 `assets/ac/scene3d.ui` 新增
-MSAA 1x/4x 并排对比节；`documents/scene3d.md` 补 `msaa` 属性、4x 离屏/resolve/降级、分数缩放
+MSAA 1x/4x 并排对比节；`documents/zh/scene3d.md` 补 `msaa` 属性、4x 离屏/resolve/降级、分数缩放
 折算与 scissor 取整、quad 池 key，源码路径修正为 `huiyu-gui-render-wgpu/src/render3d/`。
 **待用户侧**：G4 实机回归（Windows 125%/150% 与 Android/iOS 高分屏）、G2 GL 后端真机矩阵
 （异常时 `HYGUI_DISABLE_MSAA=1` 验证降级后登记后端差异）。
@@ -292,7 +292,7 @@ G4 专用 DEBUG 可观测点（rect/clip/scale/物理尺寸/scissor/目标尺寸
 ## M11 · Tab 组件增强（P1）——已关闭
 
 > 触发来源：用户诉求（2026-10）。T1–T5 全部交付。
-> 依据：`huiyu-gui-core/src/component/widget/tab.rs` 源码 + `documents/tab.md` 全量属性/事件/API 登记
+> 依据：`huiyu-gui-core/src/component/widget/tab.rs` 源码 + `documents/zh/tab.md` 全量属性/事件/API 登记
 > + `assets/ac/tab.ui` 示例页（tab-position left/bottom、TabTemplate 命名模板池、closable/addable）；
 > 四方位 × 两风格组合、× 删除与 + 追加的命中/绘制几何已收敛为单一来源。
 
@@ -352,7 +352,7 @@ G4 专用 DEBUG 可观测点（rect/clip/scale/物理尺寸/scissor/目标尺寸
   （类型由接口描述符判定，IN/OUT 地址 bit7 校验）；热插拔用框架自有 2s 轮询线程（不启用 nusb hotplug），
   注册时现存设备作为基线不发事件。
 - **示例与文档**：`assets/ac/usb.ui` + `huiyu-gui-example/src/view/usb.rs`（枚举 / 选中切换 / 打开关闭 /
-  热插拔监听 / 后台端点读写 + 帧 tick 回投）+ launcher 卡片；`documents/usb.md`（平台矩阵、API、数据结构、
+  热插拔监听 / 后台端点读写 + 帧 tick 回投）+ launcher 卡片；`documents/zh/usb.md`（平台矩阵、API、数据结构、
   端点语义、平台前置条件、v1 边界）。
 
 **明确不做（按原方案登记）**
@@ -654,7 +654,7 @@ example android 已开启）；manifest 补 INTERNET。
 > 已交付（2026-11-06，新增 DSL 开关 `drop-into`，见下「B 组缺陷修复」）**；
 > 余下仅实机手感确认与已登记不做项，**里程碑已于 2026-11-09 关闭**
 > （处置见文末[全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)）。
-> 分层与钩子族全表见 ReadMe §6.11.9；用户指南见 `documents/drag_drop.md`。
+> 分层与钩子族全表见 ReadMe §6.11.9；用户指南见 `documents/zh/drag_drop.md`。
 
 **现状缺口（立项时，源码为准）**：框架原无内部拖拽（DnD）子系统——`EventType` 无 `dragstart/dragover/drop/dragend`；
 既有「拖」能力全是组件内自理（FloatLayout 拖拽吸边、SwipeLayout 横滑、ScrollView 滚动、Canvas `@mousedrag`、
@@ -758,12 +758,12 @@ Splitter 拖动），彼此不可组合，无统一拖拽源 / 落点命中 / �
 **B 组后续增强（2026-10-30 交付）**
 
 - **B1 副栏迷你标签条页起拖**：副栏页标题拖 = 副栏页序重排（`reorder_split_page`），
-  拖回主栏标签条 = 该页合回主栏（`merge_split_back`）；仅重绘不回写模型。详见 `documents/tab.md`。
+  拖回主栏标签条 = 该页合回主栏（`merge_split_back`）；仅重绘不回写模型。详见 `documents/zh/tab.md`。
 - **B2 Tree 嵌套节点拖入另一节点改父子（一期）**：非根节点拖放按落点三分区
   Before/Into/After 跨父级搬运（`move_node`），含防成环校验与同父级路径校正；结构变化 `Restructured`
-  **不回写嵌套模型**，持久化交应用侧 `@drop`。详见 `documents/tree.md`。（根源仍沿用行插入根重排 + 回写不变）
+  **不回写嵌套模型**，持久化交应用侧 `@drop`。详见 `documents/zh/tree.md`。（根源仍沿用行插入根重排 + 回写不变）
 - **B3 Table 拖列头改列序（前半）**：表头列拖动 = 可滚组（`FixedColumn::None`）内改列序，
-  锁定列不参与，行数据不动；`Restructured` 不回写模型。详见 `documents/table.md`。
+  锁定列不参与，行数据不动；`Restructured` 不回写模型。详见 `documents/zh/table.md`。
 
 **B/C 组再后续增强（2026-10-31 交付）**
 
@@ -797,7 +797,7 @@ Splitter 拖动），彼此不可组合，无统一拖拽源 / 落点命中 / �
   验收 = tree 单测新增 6 项（三分区预览档 / 开关关闭保持平铺旧手感 / 开启后 Into 档改结构 / 拖出成根再拖回闭环 /
   DSL 属性由工厂臂落地 / 未声明缺省 false）+ core `--lib` 509 passed / 0 failed / 4 ignored + ui 67 passed +
   catalog 门禁 `every_catalog_attr_is_consumed` 通过；实机两步闭环（拖子节点成根 → 拖回 Alpha 行中间复原父子结构，
-  中途截图见整行 Into 高亮且无插入线）在示例页 `ac/list_tree.ui`（已接 `drop-into: true`）复验通过。详见 `documents/tree.md`。
+  中途截图见整行 Into 高亮且无插入线）在示例页 `ac/list_tree.ui`（已接 `drop-into: true`）复验通过。详见 `documents/zh/tree.md`。
 
 **验收**：A 组以事件时序/命中单测 + 既有拖拽组件全量回归门禁为准；B/C 组以设计器与示例工程实机操作可用性为准
 （交用户确认）；B1 完成即本里程碑核心验收线（「类 IDEA 标签分屏」对外可用）。
@@ -809,7 +809,7 @@ Splitter 拖动），彼此不可组合，无统一拖拽源 / 落点命中 / �
 > 触发来源：用户诉求（2026-10-26）——优化 Splitter，支持方向与多条可拖拽分隔条等。
 > 交付状态：**S1–S6 全部交付（S1/S2/S3/S5 于 2026-10-28，S4/S6 于 2026-10-29）**；原「已登记不做/后项」
 > 三条（① Tab 页内冒泡 / ② 悬停光标形状 / ③ 面板折叠按钮）已于 **2026-10-29** 全部补齐交付（见下）；
-> 实机手感经用户确认（**2026-10-30**），本里程碑已关闭。用户指南见 `documents/splitter.md`。
+> 实机手感经用户确认（**2026-10-30**），本里程碑已关闭。用户指南见 `documents/zh/splitter.md`。
 
 **现状缺口（立项时，源码为准）**：③ 拖拽过程不派发事件（仅按下瞬间派一条 `@change`）；④ 无 `BindableWidget`/
 `set_attr` 覆写（`ratio` 不支持 `{{field}}`）；⑤ 面板/分隔条配色硬编码（违反「禁硬编码底色」惯例）。
@@ -1346,7 +1346,7 @@ B4 复合命令（S2/S3 批量操作各写 N 条 `SetAttr`，空转守卫已把�
 > C1 catalog 第二来源、C3 文档与示例（含二期 WaterRipple 扩充）**；**里程碑已于 2026-11-09 关闭**，
 > 余项（A5/B4 实机走查、C2 设计器消费面）处置见文末
 > [全量关闭记录](#2026-11-09-全量关闭记录roadmap-剩余里程碑全部关闭)。
-> 使用文档见 `documents/custom_component.md` 与 ReadMe §11.4。
+> 使用文档见 `documents/zh/custom_component.md` 与 ReadMe §11.4。
 
 **QML 双通道 ↔ huiyu 落点**（A/B 两组划分依据）
 
@@ -1593,7 +1593,7 @@ B4 复合命令（S2/S3 批量操作各写 N 条 `SetAttr`，空转守卫已把�
 `cargo check --workspace` 零错误（仅依赖 `block v0.1.6` future-incompat note，非本改动引入）。
 既有 value 兜底路由与「限流返回 `true`」两处回归不破（`callback_dispatch_tests` 全绿）。
 余项（均已于 2026-11-09 定案）：N1–N4 **维持不做组件类型预设阻断**（交付通用按需通道，粒度天然是「件」级，
-见 `documents/widget_factory.md` §13「设计定案」）；⑤ 实机手感经用户确认（点① 冒泡、点②/开关后③ 阻断手感吻合）。
+见 `documents/zh/widget_factory.md` §13「设计定案」）；⑤ 实机手感经用户确认（点① 冒泡、点②/开关后③ 阻断手感吻合）。
 
 > 源码锚点：冒泡核心 `WidgetRegistry::bubble_events`/`is_bubbling_event`/`stop_propagation_config`/
 > `widget_parents` 见 `component/widget/widget_trait.rs`；父链登记与 DSL 消费见 `ui/widget_factory.rs`
@@ -1693,7 +1693,7 @@ B4 复合命令（S2/S3 批量操作各写 N 条 `SetAttr`，空转守卫已把�
       ② 处置分级（`perf::check_admission`：GATE/CB_STATS/advice/callback.blocking/throttled），
          `callback.slow` 从读数补成处置（降级/限流/门禁拒绝），见 `core/src/common/perf.rs`；
       ③ 宏生成 handler 名编译期常量（`HANDLER_XXX: &str`，杜绝字符串拼写错误），见 `macros/src/lib.rs`；
-      ④ 组件文档 `documents/background_task.md`，写死「长任务禁止在回调体里同步做」边界。
+      ④ 组件文档 `documents/zh/background_task.md`，写死「长任务禁止在回调体里同步做」边界。
       **真机补测读数**（同夹具、`HYGUI_PERF=1`、经当时的临时探针走框架派发入口触发；探针属验收脚手架，测完已整块删除）：
       UI 段自身墙钟 `cb_task cb=33~60us`（vs `cb_burn` 200ms，约 4000× 改善）；
       `task.done_latency` p50=43~72us（pr=1 档）/ 15.8~17.2ms（串行光栅档，≤1 帧判据边际达标）；
@@ -1816,7 +1816,7 @@ G2–G6 依本验收条款降级登记不做；G1/G7 维持已定案。
 
 - N1–N4 必要组件范围圈定 → **维持已定案**（2026-11-09 用户复申：不做组件类型预设阻断，交付通用按需通道；
   粒度天然是「件」级，同型冒泡 + 祖先侧 opt-in 使误触发面很窄，宿主内部件 N2/N4 不在本通道覆盖；
-  定案依据与用法见 `documents/widget_factory.md` §13「设计定案」）
+  定案依据与用法见 `documents/zh/widget_factory.md` §13「设计定案」）
 - ⑤ 嵌套交互实机手感（点内层只触发内层）→ **随关闭结清**（无头门禁 + example 演示页 `ac/bubble_stop` 已交付）
 
 ---
@@ -1914,7 +1914,7 @@ opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量
    > M25·A5 早已把 `tokenizer.rs` 的「未识别字符」分支改为「跳过该非法片段 + `warn_lex_once` 去重告警」，
    > 裸写组合值**不再 panic**，而是退化成 `AttrValue::Values(len==2)` ⇒ 落到 `gravity` 取值口即
    > 「该轴未声明」逐级回落（**写了不响**）。`composite_gravity_value_requires_quotes` 现断言的正是
-   > 「不 panic 但不生效」，`documents/container.md` 与 [Roadmap · M29·G7](#m29--布局能力补齐p1第三批与整章关闭g5-定档不做--g6-opacity-交付2026-11-20)
+   > 「不 panic 但不生效」，`documents/zh/container.md` 与 [Roadmap · M29·G7](#m29--布局能力补齐p1第三批与整章关闭g5-定档不做--g6-opacity-交付2026-11-20)
    > 的措辞已同步改写；当时「组合值必须加引号」这一结论仍成立。
    > **2026-11-13 再更正（G7 已交付）**：`tokenizer.rs` 加 `RawToken::PipeIdent` 已放开裸写 `left|bottom` ⇒
    > 与引号版**等价生效**，「必须加引号」结论就此解除；`composite_gravity_value_requires_quotes` 已改写为
@@ -1924,7 +1924,7 @@ opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量
 
 | 档 | 缺口与实测依据 |
 |----|----------------|
-| **G1b** | ~~走 `layout_util.rs` 自建件落位的 9 类自绘容器（`Table` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `Splitter` / `ScrollView` / `FloatLayout`）**尚未**消费 `gravity` / `justify-content`~~ **已于 2026-11-11 交付** —— 九类全部改调 `locate.rs` 同一出口（容器侧 `layout_util.rs` 只做薄转发、不留第二份词表），三处无交叉轴语义者进 `documents/container.md` 的**不适用清单**。原登记的实测形态（`layout_util.rs` 内 `gravity` 零命中、`tab.rs:4077`/`:4138` 裸读、`list.rs:413`、`tree.rs:1827`、`widget_trait.rs:12491`）现已是「活读零命中」。完整记录见下文 [G1b 自绘容器接入](#m29--布局能力补齐p1已交付部分g1b-自绘容器接入2026-11-11) |
+| **G1b** | ~~走 `layout_util.rs` 自建件落位的 9 类自绘容器（`Table` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `Splitter` / `ScrollView` / `FloatLayout`）**尚未**消费 `gravity` / `justify-content`~~ **已于 2026-11-11 交付** —— 九类全部改调 `locate.rs` 同一出口（容器侧 `layout_util.rs` 只做薄转发、不留第二份词表），三处无交叉轴语义者进 `documents/zh/container.md` 的**不适用清单**。原登记的实测形态（`layout_util.rs` 内 `gravity` 零命中、`tab.rs:4077`/`:4138` 裸读、`list.rs:413`、`tree.rs:1827`、`widget_trait.rs:12491`）现已是「活读零命中」。完整记录见下文 [G1b 自绘容器接入](#m29--布局能力补齐p1已交付部分g1b-自绘容器接入2026-11-11) |
 | **G1c** | ~~**五处同步的 ⑤ 演示页未做**~~ **已于 2026-11-11 交付** —— 页面 `huiyu-gui-example/assets/ui/ac/layout_justify.ui` + 视图 `src/view/layout_justify.rs`（含 5 条常驻测试与入口门禁），实机两只 oracle `scripts/m29_g1c_log.ps1` / `scripts/m29_g1c_census.ps1` 双双 PASS 且读数与本页金标逐位相等 ⇒ ⑤ 补齐后 G0/G1 的同步口径就此闭环。详情见 [Roadmap · M29](#m29--布局能力补齐p1第三批与整章关闭g5-定档不做--g6-opacity-交付2026-11-20) 的 G1c 条与「G1c 实机读数闭环」条 |
 | **G6** | `opacity` 仍未接线（缺 Widget trait 级 alpha 通道），当前以门禁⑭ 例外表带理由认领 |
 | **G7** | ~~词法器未放开 `|` ⇒ 组合值裸写**静默不生效**（M25·A5 后不再 panic，见上方第 4 条的更正），只能加引号~~ **已于 2026-11-13 交付** —— `tokenizer.rs` 加 `RawToken::PipeIdent` 让裸写 `left|bottom` 整体吞成单 Ident ⇒ 与引号版等价生效（金标改写为 `composite_gravity_value_bare_form_takes_effect`）；详见 [Roadmap · M29](#m29--布局能力补齐p1第三批与整章关闭g5-定档不做--g6-opacity-交付2026-11-20) G7 条 |
@@ -1959,7 +1959,7 @@ opacity`，静态属性未接线）。`.ui` 资产里这四个属性的使用量
 > **一句话交付**：`gravity` / `align` / `justify-content` 从「只有主引擎 `locate.rs` 消费」扩到
 > **9 类走 `layout_util.rs` 自建件落位的自绘容器**，而词汇表与算式**仍然只有一处**。
 > **判据（立项原文）**：有交叉轴语义的容器各一条「容器 `gravity` 生效」金标 + 不适用清单进
-> `documents/container.md` + 门禁⑭ 覆盖面不回退 —— 三条均已落实，见下「验收」。
+> `documents/zh/container.md` + 门禁⑭ 覆盖面不回退 —— 三条均已落实，见下「验收」。
 
 ### 硬约束是怎么落实的（而不是靠一句「复用了主引擎」）
 
@@ -2283,7 +2283,7 @@ Badge 分支，命中时标宿主脏 + `needs_full_render`（防内层文本变�
 > `ViewInfo` 五张新表见同文件 `struct ViewInfo` 定义段；
 > 宏生成 `mark_dirty` / `dirty_fields` 见 `huiyu-gui-macros/src/lib.rs`；
 > 三档决策 `plan_view_sync` 见 `huiyu-gui-core/src/app/callback_pump.rs`；
-> 表达式 DSL 语法见 `documents/binding_expression.md`、演示页 `ac/binding_expression.ui`。
+> 表达式 DSL 语法见 `documents/zh/binding_expression.md`、演示页 `ac/binding_expression.ui`。
 
 ---
 
@@ -2312,7 +2312,7 @@ Badge 分支，命中时标宿主脏 + `needs_full_render`（防内层文本变�
 > **偏差登记**：① 补间覆盖**颜色交叉淡入**（本轮纳入，逐通道 RGB 插值）；② 文本内容**立即赋值**（字符串不可插值，淡入
 > 观感改由颜色/背景过渡承载）；③ `Opacity` **本轮不接**（全渲染链未接线）；④ `VisualState` **仅作用宿主自身**（不支
 > 持命名后代 `target:` 叠加）；⑤ 与 `PropertyAnimation`/`BehaviorAnimation` **三别**（时间驱动 / 跨件映射 / 命名状态自我
-> 切换）已在 `documents/visual_state.md` 列对比表 + 三处交叉引用。
+> 切换）已在 `documents/zh/visual_state.md` 列对比表 + 三处交叉引用。
 >
 > **现状核实（2026-11-10，三条不读必做重复或撞名）**
 > - `States` / `State` / `Transition` 在 DSL 与代码**全仓零命中** ⇒ 净新增。
@@ -2323,7 +2323,7 @@ Badge 分支，命中时标宿主脏 + `needs_full_render`（防内层文本变�
 >   `auto-start duration easing entity from loop property reverse target to`）已是完整时间补间 ⇒
 >   隐式动画**只缺「赋值拦截 + 按 (target, property) 查声明表」**。
 > - **勿与 `BehaviorAnimation` 混淆**（`catalog.rs:71`）：后者是「源控件采集量 → 区间映射 → 驱动目标
->   属性」的**每帧轮询联动**，`documents/behavior_animation.md` 开头即写明「与 PropertyAnimation 的时间
+>   属性」的**每帧轮询联动**，`documents/zh/behavior_animation.md` 开头即写明「与 PropertyAnimation 的时间
 >   驱动不同」⇒ 名字相近而语义正交，本条新增件定名 `ImplicitAnimation` 以示区分，**不改它的名**。
 
 - [x] **V1 声明与作用域**（2026-11-14 交付）：容器或视图根上挂 `VisualState { name: "expanded" <属性覆盖块> }` 与
@@ -2342,7 +2342,7 @@ Badge 分支，命中时标宿主脏 + `needs_full_render`（防内层文本变�
   索引掌管）；`ViewInfo.attr_bindings: HashMap<u64, Vec<(String, String)>>` 作为判定基准；同一属性两写入方并存 ⇒
   `warn_state_conflict_once` 去重告警（同 (host, attr) 只一次），不隐式覆盖。
 - [x] **V6 五处同步**（2026-11-14 交付）：① catalog `RESERVED_TAGS` 追三 tag + 门禁⑬（不可创建、不撞工厂臂）自动校
-  验；② `documents/visual_state.md` 主文档 + `SUMMARY.md` 追条目 + `property_animation.md` / `behavior_animation.md` 交叉引用（三别表）；
+  验；② `documents/zh/visual_state.md` 主文档 + `SUMMARY.md` 追条目 + `property_animation.md` / `behavior_animation.md` 交叉引用（三别表）；
   ③④ `ReadMe.md` / `ReadMe-en.md` §2.2 门面表中英各一行；⑤ 演示页 `ac/state_machine`（三分区：折叠卡片/隐式面板/V5 冲突诊断）。
 
 **验收判据**
@@ -2380,7 +2380,7 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
 >   **2026-11-11 追加**：「其余容器无主轴语义」这句在自绘容器上不成立 —— `Table`/`List`/`Tree`/`Tab`/
 >   `Dialog`/`Drawer`/`Splitter`/`ScrollView`/`FloatLayout` 的模板与内容流各有自己的主轴（横排或竖排），
 >   故 **G1b 已把九类全部接入**同一出口；真正的无主轴面是叠放（`BoxLayout`/`FrameLayout`）与等分单元
->   （`GridLayout`）、沿路径（`PathLayout`），已按**不适用**登记在 `documents/container.md`。
+>   （`GridLayout`）、沿路径（`PathLayout`），已按**不适用**登记在 `documents/zh/container.md`。
 >   行号截至 G0/G1 改造前，改造后 `locate.rs` 已增长，定位以函数名为准。
 > - `GridLayout` **已有** `columns|cols` / `rows` / `space|gap|spacing` / `column-width|col-width` /
 >   `row-height`（`:1276`–`:1310`），等分单元 row-major；**没有**跨格、列优先、自适应列数、单元格内对齐
@@ -2402,7 +2402,7 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
   `HLayout`/`VLayout` 生效 —— 循环末尾按 `slack`
   **递归平移**整棵子树（`LayoutResult` 存绝对坐标）；**与 `weight` 互斥**、负 slack 钳 0、
   `wrap_content` 自动退化三条边界各入金标测试；`BoxLayout`/`FrameLayout`（叠放）与 `GridLayout`
-  （等分单元）**无主轴** ⇒ 不消费该属性，此口径已写进 `documents/container.md`。
+  （等分单元）**无主轴** ⇒ 不消费该属性，此口径已写进 `documents/zh/container.md`。
 - [x] **G1b 自绘容器接入（G0/G1 的覆盖面余项，2026-11-11 交付）**：9 类走 `layout_util.rs` 自建件与
   落位的自绘容器（`Table` / `List` / `Tree` / `Tab` / `Dialog` / `Drawer` / `Splitter` / `ScrollView` /
   `FloatLayout`）现已全部消费 `gravity` / `align` 与 `justify-content`。**硬约束按原文落实**：取值、
@@ -2414,7 +2414,7 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
   **活读零命中**。两处结构性障碍如实登记：`Dialog`/`Drawer`/`FloatLayout` 的**隐式竖排**原先只收
   `&[Component]` 切片、容器级声明无处可取 ⇒ `build_content_children` 改收**宿主 `&Component`**；
   `Splitter` 面板内容流在 `relayout` 才知道布局 ⇒ 新增 `panel_hosts`（属性影子节点，不深拷子树）。
-  **无交叉轴语义的三处已进 `documents/container.md` 的「不适用清单」**（`Table` 列单元格模板 /
+  **无交叉轴语义的三处已进 `documents/zh/container.md` 的「不适用清单」**（`Table` 列单元格模板 /
   `Splitter` 面板自身 ratio 分配 / `ScrollView` 的 `GridLayout`·`PathLayout` 两档），不是留成静默无效。
   判据落实：交叉轴金标 9 条（每类一条）+ 主轴分布金标 2 条（`List` 行模板 / `Drawer` 隐式竖排，
   数字与主引擎 G1 金标**同一道算题**）+ 门禁⑭ 覆盖面不回退（`catalog::` 20 测全绿，另新增
@@ -2445,14 +2445,14 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
   `line-spacing` 未写回落 `space`/`gap`。四条退化（未写 / 占流位可见子件 <2 / 主轴无界 / 任一子件含 `weight`
   或 `match_parent`）均**静默退回单行**、与改造前逐位一致；仅 `HLayout`/`VLayout` 消费，写在 `BoxLayout`（叠放无主轴）/
   `GridLayout`（等分单元）上不识别。属性由 `locate.rs` 泛化消费、依 G3 先例**不进** catalog `ATTRS`/`UNIVERSAL_ATTRS`
-  ⇒ 五处同步实落 **④⑤**：④ `documents/container.md`（换行子节 + 通用属性表 `flex-wrap`/`line-spacing` 两行 +
+  ⇒ 五处同步实落 **④⑤**：④ `documents/zh/container.md`（换行子节 + 通用属性表 `flex-wrap`/`line-spacing` 两行 +
   「写了没反应」排查条目）、⑤ 演示页 `assets/ui/ac/flex_wrap.ui` + `src/view/flex_wrap.rs`（`HLayout` 折行 /
   `VLayout` 分列 / `line-spacing` 逐行分布 / 退化块，5 条常驻页测钉住）。金标五条见下判据 3、判据 6。
 - [x] **G3 `GridLayout` 四项增强**（2026-11-11 交付）：子件 `col-span`/`row-span`、容器 `flow: column`
   （列优先）、容器 `auto-fit` + `min-cell-width`（响应式列数）、单元格内 `h-align`/`v-align`（含 `gravity`
   简写）。改造面**确如立项所述限于 `calculate_grid_layout` 内部** + 两个新增私有函数
   （`grid_first_fit` / `grid_cell_free`）：主遍历、tag 集、工厂臂、组件结构体一字未动。
-  **四条定案语义**（原文没写、实现时拍的板，均已进 `documents/container.md`）：
+  **四条定案语义**（原文没写、实现时拍的板，均已进 `documents/zh/container.md`）：
   ① 排布 = **密集 first-fit 占位模拟**（纯逻辑，先把每件解成「第几行第几列跨几格」再算行高，用以解开
      「rows 依赖高度、高度依赖 rows」的鸡生蛋）；跨格件放不下即顺延下一空位，它空出的洞由后续件回填；
      span 全为 1 且 row-major 时**精确退化**为既有的 `idx / cols`。
@@ -2501,7 +2501,7 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
   **直接路由到 `calculate_box_layout`**（无 `current` 分支）⇒ 叠放主体天然只放当前页；`is_hidden_component`
   使非当前页既零尺寸占位、又不建件、又不进 render。新增 tag ⇒ **五处同步 ①②③④⑤ 全适用**：①工厂臂
   `widget_trait.rs`（`"StackLayout" =>` 走 box 布局）、②`LayoutType::StackLayout`、③ catalog（`ATTRS` 加
-  `current` + `RESERVED_TAGS`/`Category::Layout`/中文名）、④ `documents/container.md` StackLayout 小节、⑤ 演示页
+  `current` + `RESERVED_TAGS`/`Category::Layout`/中文名）、④ `documents/zh/container.md` StackLayout 小节、⑤ 演示页
   `assets/ui/ac/stack_layout.ui` + `src/view/stack_layout.rs`。判据 5 的**定案与原文建议相反**（切走的页**重建**、
   非「存活」），如实登记见下判据 5 条。
 
@@ -2516,7 +2516,7 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
   **整体取最长匹配、吞成单个 Ident** ⇒ 产出与引号版同一 `AttrValue::String("left|bottom")`，下游按原口径解析；
   与 M25·A1 子词法器已核实无抢匹配冲突（`px|hx|dp|pt|xh` 的 Unit 规则不吞字母开头的 ident 序列）。
   ⚠ 裸写时 `|` **两侧不得留空格**（`left | bottom` 会被切成三段），要带空格仍用引号版 —— 该边界已写进
-  `documents/container.md` 的 gravity 取值表。金标 `composite_gravity_value_requires_quotes` 已**改写**为
+  `documents/zh/container.md` 的 gravity 取值表。金标 `composite_gravity_value_requires_quotes` 已**改写**为
   `composite_gravity_value_bare_form_takes_effect`（`locate.rs`）钉住「裸写 == 引号写」；G1c 演示页
   `layout_justify.ui` 首个 gravity 用例随之改用**裸写** `gravity: right|bottom`（不再是误导示范）。
 
@@ -2529,7 +2529,7 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
   ③ **同类先例已在表外**：`GridLayout` 的 `ATTRS` 实登记为 `background`/`background-color`/`border-*`/`box-shadow`
      六项样式属性，`columns`/`rows`/`space` 与 `VLayout` 的 `orientation` **本就不在两张表内** ⇒ G3 沿用既有口径，
      不是新立的例外。
-  实际交付：**④** `documents/container.md`（GridLayout 新子节 + 语义表 + 通用属性表 4 行 + 「写了没反应」排查条目）、
+  实际交付：**④** `documents/zh/container.md`（GridLayout 新子节 + 语义表 + 通用属性表 4 行 + 「写了没反应」排查条目）、
   **⑤** `huiyu-gui-example/assets/ui/ac/grid.ui` 追加四个网格 + 两条常驻页测。**若日后要做「网格专有面板项」**，
   属「按 tag 追加专有组」的新能力、须同步扩门禁③ 的扫描集（把 locate 纳入消费点集合）⇒ **应单独立项**，
   不在本条顺手改门禁口径。
@@ -2579,7 +2579,7 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
 5. ✅ **G4 懒渲染**（2026-11-13 已交付）：N 页 `StackLayout`，`current` 切换 ⇒ 非当前页**不进布局、不进 render**（计数 hook）；
    并定死「切走的页 widget 实例存活还是重建」——**建议存活**，否则 `TextField` 输入态会丢（写进文档）。
    **实测与定案（与原文建议相反，如实登记）**：实现选择**重建**（切走即销毁、切回才创建），因它与「折叠成
-   `hidden` ⇒ 不建件」的懒渲染语义天然自洽；代价（页内输入态/滚动位置切走即丢）已写进 `documents/container.md`
+   `hidden` ⇒ 不建件」的懒渲染语义天然自洽；代价（页内输入态/滚动位置切走即丢）已写进 `documents/zh/container.md`
    StackLayout 小节的 ⚠ 条，并给出「需保态则改 `BoxLayout`+`hidden` 或 `Tab`」的替代。判据 hook：端到端计数测
    `judged_lazy_render_only_current_page_builds_widget`（`widget_factory.rs`）走 fold→登记→解析→substitute→
    `is_hidden_component`→重建，断言重建后 registry **只含当前页控件**；布局侧另 `stack_layout_routes_to_box_with_hidden_pages`
@@ -2804,7 +2804,7 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
 > 判据 3 与 `[~]` 实机走查项。
 
 > **现状核实（2026-11-10）**：i18n / `tr` 零命中；Settings 持久化零命中；托盘零命中；
-> **注意** `documents/notification.md` 是**应用内**通知组件，与系统通知不是一回事；
+> **注意** `documents/zh/notification.md` 是**应用内**通知组件，与系统通知不是一回事；
 > `std::env::args` / 单实例锁零命中。**已有**文件对话框 / USB / 相机 / 麦克风 / 网络
 > （M17 / M13 / M6 / M14 交付）⇒ 本条不碰这些。
 >
@@ -2818,17 +2818,17 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
   - 求值接线 `interp.rs`：函数白名单增 `tr`（arity 1）/`tr_fmt`（arity ≥ 2、可变长实参）两臂；
   - 门面 `global_api`：`tr` / `tr_fmt` / `load_locale`（经 `asset::global_provider` 读 `assets/locales/{lang}.toml`、手写极简 flat-TOML 解析）/ `set_locale`（**全视图 `apply_attr_bindings` 重放、不重建**）/ `locale` / `available_locales`；
   - 设计器 `huiyu-gui-designer/src/i18n_extract.rs`：抽 `.ui` 的 text/label/placeholder 字面量、去重清单；
-  - 演示页 `ac/i18n`（中英切换 + 静态/动态 `tr` + Rust 侧 `tr_fmt`）+ `locales/{zh,en}.toml` + `launcher.ui` 入口；文档 `documents/i18n.md`。
+  - 演示页 `ac/i18n`（中英切换 + 静态/动态 `tr` + Rust 侧 `tr_fmt`）+ `locales/{zh,en}.toml` + `launcher.ui` 入口；文档 `documents/zh/i18n.md`。
 - [x] **N2 Settings 持久化**（2026-11-13 交付）：
   - 数据层 `huiyu-gui-common/src/settings.rs`：进程级 typed 键值表 + **原子写**（先 `<name>.toml.tmp` 再 `fs::rename`）+ **节流**（`set` 只标脏、`maybe_flush` 距上次 ≥ 800ms 才落、`flush` 强制）；配置目录口径 Win `%APPDATA%` / mac `~/Library/Application Support` / Linux `$XDG_CONFIG_HOME|~/.config`；
   - 门面 `global_api::settings_*`（`init/get/set/remove/flush/persistent/keys`，**cfg 门控**：仅桌面落文件、Web/Android/iOS 内存降级）；
-  - 演示页 `ac/settings`（计数 `I64` + 文本 `String` 双向绑定、重启读回、持久性口径如实显示、并展示 `app_args()`）；文档 `documents/settings.md`。
+  - 演示页 `ac/settings`（计数 `I64` + 文本 `String` 双向绑定、重启读回、持久性口径如实显示、并展示 `app_args()`）；文档 `documents/zh/settings.md`。
 
 - [x] **N4 argv 与单实例**（2026-11-13 交付）：
   - argv `huiyu-gui-core/src/app/argv.rs`：`pre_parse` 把命令行归成框架保留位（`--hy-*`，一期仅识别不赋义）与应用可读表（`--` 之后原样透传、`argv[0]` 跳过）；门面 `app_args` / `framework_args`；
   - 单实例 `app/single_instance.rs`：按 `app_id` FNV-1a 派生 loopback TCP 端口 `TcpListener::bind`（无锁文件、**天然自愈**）；首实例 accept 线程收次实例 argv（长度前缀分帧）→ 记观测位 `last_secondary_args` + 投 `UserEvent::SecondaryArgs`；次实例转发后 `process::exit(0)`；desktop handler 据事件**尽力显窗**（`set_minimized(false)`+`set_visible(true)`），系统级前台置前**降级不做**；
   - 接线 `app_main!` 的 `desktop_main()`：`Application::new()` 前置 `pre_parse` + `acquire_or_forward`，`platform_desktop::run()` 内 `event_loop_proxy` 就绪后 `start_server`；`UserEvent::SecondaryArgs` 变体无条件定义、四端 handler 各接线（android/ios/web 兜底忽略）；
-  - 文档 `documents/app-args.md`；argv 展示挂 `ac/settings`。
+  - 文档 `documents/zh/app-args.md`；argv 展示挂 `ac/settings`。
 - [x] **五处同步**（2026-11-13）：①② 工厂臂/LayoutType ⇒ N1/N2/N4 **不新增可视化 DSL widget 或布局 tag** ⇒ 不涉及；③ catalog ⇒ `tr`/`tr_fmt` 是**表达式函数**（非属性）⇒ 不改 `ATTRS/UNIVERSAL_ATTRS`；④ 文档 ⇒ 新建 `i18n.md`/`settings.md`/`app-args.md`、`SUMMARY.md` 索引、`binding_expression.md` 白名单补两项、`application.md` 交叉引用；⑤ 演示页 ⇒ `ac/i18n`、`ac/settings`（含 `app_args()`）。**N3 的五处同步随 N3 本体一并推迟**（本轮不做）。
 
 ### 判据实测（1 / 2 / 4 已达成）与偏差登记
@@ -2887,7 +2887,7 @@ tween 端点、告警去重与高频门计数，不判视觉重排）；`opacity
 - [x] **B5 演示页**（五处同步之 ⑤）：`huiyu-gui-example` 的 `ac/conditional_branch`（`.ui` + `.rs` +
   `view/mod.rs` 注册 + `launcher.ui` 卡片入口），五分区覆盖三分支互斥 / 无 else 全隐 / Repeater 行作用域 /
   容器内嵌套 if-else / `&&` 短路与除零失败容错。
-- [x] **B6 文档**（五处同步之 ④）：新建 `documents/conditional_branch.md`；`SUMMARY.md` 索引、
+- [x] **B6 文档**（五处同步之 ④）：新建 `documents/zh/conditional_branch.md`；`SUMMARY.md` 索引、
   `binding_expression.md`（§5 hidden 注 + §11 两项覆盖标注 + §12 取样说明 + 相关）、`container.md`
   （hidden FAQ 交叉引用）、根 `ReadMe.md`（§2.2 索引行 + §5.2.1 新小节 + §12 摘要）全部同步。
 
@@ -3001,8 +3001,8 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
   输入框就把整个从未登记过的视图拖进静默 Skip。
 - [x] **T3 文档四处同步**：`ui/view.rs` trait 文档（M42 修订段 + `clear_dirty` 粘住口径）；
   `sync_view_data_for` / `view_dirty_fields` 工厂侧口径；`ReadMe.md` §5.2 / §6.7 表 / §6.12.4 三档表与其下
-  整段；`documents/widget_factory.md` §8 分档与「何时需要 `request_data_sync`」；
-  `documents/binding_expression.md` §10 要点。
+  整段；`documents/zh/widget_factory.md` §8 分档与「何时需要 `request_data_sync`」；
+  `documents/zh/binding_expression.md` §10 要点。
 - [x] **T4 单测**（`huiyu-gui-example` · `all_components.rs`）：`collection_throttle_is_lazy_opt_in` 四段
   （默认 `None` / 标量标脏与回写不打开 / 标 `paged_data` 后交出脏集 / 清脏后仍 `Some(空)`）+ 空集合
   名单分支的 `view_without_vec_fields_never_opts_in`。判据只能钉在**宏生成物**上——core 侧单测只看
@@ -3155,7 +3155,7 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 | **D4** 菜单面板 Overlay | ⚠ **半成品** | `create_overlay_entry`（展开注册 / 收起注销，Select 同款按需路径；命中与收起派发 `widget_trait.rs:4837` / `:5288` / `:6092`）已交付；**贴屏翻转未做**、**限高只做一半** ⇒ 见下偏差 ①② |
 | **D5** 事件派发与 ScrollView 内嵌 | ✅ 已交付 | `event/event.rs:201-204` 新增 `Command` / `VisibleChange` 变体 + `:275-276` `from_str` 登记 `"command"` / `"visiblechange"|"visible-change"`；`scrollview.rs:1637` `"Dropdown" |` 交互白名单 + `:3290-3321` 内嵌点击与 `@command` / `@visible-change` 派发；`locate.rs:2953` Dropdown `wrap_content` 分支 |
 | **D6** 命令式 API | ✅ 已交付 | 组件侧 `set_items` / `add_item(item)` / `add_separator` / `item_count` / `show` / `hide` / `toggle` / `is_expanded`；registry 侧 `widget_trait.rs:13548-13623`（`find_dropdown_by_name` / `show_dropdown` / `hide_dropdown` / `toggle_dropdown`）→ `widget_factory.rs:1437-1462` `*_by_name` → `global_api.rs:441-456` 门面 |
-| **D7④** 文档 | ✅ 已交付 | `documents/dropdown.md`（159 行）+ `SUMMARY.md` 条目 + `select.md` / `context_menu.md` / `speed_dial.md` / `menu_bar.md` 四处交叉引用（属性名与签名两处与源码不一致 ⇒ 见偏差 ③⑥） |
+| **D7④** 文档 | ✅ 已交付 | `documents/zh/dropdown.md`（159 行）+ `SUMMARY.md` 条目 + `select.md` / `context_menu.md` / `speed_dial.md` / `menu_bar.md` 四处交叉引用（属性名与签名两处与源码不一致 ⇒ 见偏差 ③⑥） |
 | **D7⑤** 演示页 | ⚠ **形态偏离** | `huiyu-gui-example/assets/ui/ac/dropdown.ui`（129 行）作为 `all_components` 页的**分区 fragment** 挂载（`src/view/all_components.rs` 注册分区 + 回调），**未**做成独立 view + `launcher.ui` 入口 ⇒ 见偏差 ⑦ |
 
 **判据实测状态（2026-11-16 逐条核对）**
@@ -3182,7 +3182,7 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
    点不进去；`panel_needs_scroll()` **无任何消费者**，也没接滚轮（对照 `Select::scroll_dropdown_by`
    在 `widget_trait.rs:10041` 有真实调用点）。**留在 Roadmap 的 `[ ]` 项**，且须补一条常驻测。
 3. **`divided` ↔ `separator` 属性名不一致**：工厂 `collect_dropdown_items` 只读 `divided`
-   （`widget_trait.rs:18448`），而 `documents/dropdown.md:57` / `:108` 与演示页 `ac/dropdown.ui:36` / `:67` /
+   （`widget_trait.rs:18448`），而 `documents/zh/dropdown.md:57` / `:108` 与演示页 `ac/dropdown.ui:36` / `:67` /
    `:123` 全部写 `separator: true` ⇒ 按文档写出来的分割线**不会成为分割线**，而是落成一个 `label` 为空的
    可点空白行（点击会以空 `command` 派发 `@command`）。**留在 Roadmap 的 `[ ]` 项**：定死一名（建议改工厂
    兼容读 `separator`）并同步文档与演示页。
@@ -3226,7 +3226,7 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
   **取证、建议原文、业务侧绕过与回退动作一律在 `ecg-mis/advice-finished.md`**（§1~§33 已全部归档，
   原 `advice.md` 只余一张指针表），本文件只留编号映射、框架落点与验收依据，**不复制正文**。
 - 指针用「文件名 + 章标题」而非标题锚点：advice 批次标题含中文与全角括号，slug 不可靠
-  （同 `documents/application.md` §3 的处理口径）。
+  （同 `documents/zh/application.md` §3 的处理口径）。
 
 ### 编号映射与框架落点（2026-11-17 扫源码注释取证 21 条 + 同日对账补 1 条外部仓条目 = 22 条）
 
@@ -3262,7 +3262,7 @@ Repeater 各行独立、失败容错不整页消失）；**List/Tree/Table 虚�
 
 - **已补齐两条**：
   - `M47·H7 = advice §11`。双向指针取证：`doc: application.md §10` 章正文首行就标 `M47·H7`，
-    而 `ecg-mis/advice-finished.md §11` 的 ✅ 块明写「见 `documents/application.md` §10」⇒ 同一件事。
+    而 `ecg-mis/advice-finished.md §11` 的 ✅ 块明写「见 `documents/zh/application.md` §10」⇒ 同一件事。
     先前记为「只用 §N、不带 M·H」是漏看了文档侧标记。
   - `M61·H21 = advice §10` 的 DML 行数问。**不是查无，是先前只扫了框架仓**：标记在业务仓 6 处注释里，
     落点在 **huiyu-db-mapper**（用户明确排除的仓）⇒ 本仓无交付物，只登记映射。
@@ -3931,7 +3931,7 @@ C `reason=list` / D `reason=warmup` / E `reason=once:cb-gate-replay` / F 普通 
 > 5. 开工顺序第 5 条删「W4 提前半档」，第 7 条「M36 / M37（P3）」→ 只留 M36，第 8 条 → 只留 M28；
 > 6. M90「跨端与硬件腿」原第 4 条「Android 后台/网络切换下 WS 长连行为」（出处 M37 判据 3）⇒ 删除
 >    （WS 永不实现，取证对象不存在），该节计数 7 → 6，登记在原处留一行销项说明；
-> 7. `documents/focus_navigation.md` §8「已知边界与不做」原「依赖 `test_driver`（M37·W4，当前未实现）」
+> 7. `documents/zh/focus_navigation.md` §8「已知边界与不做」原「依赖 `test_driver`（M37·W4，当前未实现）」
 >    → 改为「该门面已明确不做 ⇒ 判据 5 登记不做」并补代偿读数；
 > 8. `ReadMe.md` 两处：里程碑概览的 M37 条目改为「明确不做」+ 作废存档链接；M33 条目里
 >    「判据 5 依赖 M37·W4 ⇒ 保持 `[ ]`、拆期」同步改为「结清为不做」。
@@ -3954,7 +3954,7 @@ C `reason=list` / D `reason=warmup` / E `reason=once:cb-gate-replay` / F 普通 
 >
 > **现状核实（2026-11-10）**：`component/widget/network.rs:642` 只有 `TcpStream::connect_timeout`
 > 做连通性探测；`hls_http.rs` 是自己写的 `std::net::TcpStream` 极简 HTTP（HLS 取分片专用）⇒
-> **无 WebSocket、无上传/下载进度流、无断点续传**；`documents/network.md` 亦无 ws。
+> **无 WebSocket、无上传/下载进度流、无断点续传**；`documents/zh/network.md` 亦无 ws。
 > 组件库：M22 双通道已交付，但**命名空间前缀在 M22 登记不做** ⇒ 本条 W3 **需重开该边界**（同 M28）。
 > UI 自动化：designer 98 测 / core 631 测都是**单元**级，且 `invoke_callback` 是 `pub(crate)` ⇒
 > **core 侧无公开的事件注入门面**（designer 进程内可用，外部不可）⇒ W4 是净新增。
@@ -3963,7 +3963,7 @@ C `reason=list` / D `reason=warmup` / E `reason=once:cb-gate-replay` / F 普通 
   **开工前置**：先出「四端实现方案对照表」再写代码 —— 桌面（纯 Rust 帧实现 vs 引库）、
   web（**必须** `web_sys` 原生 WS）、Android（JNI vs 纯 Rust）、iOS，受「零 C/FFI」与 wasm 体积约束。
   **方案未定不写实现**。~~
-- ~~**W2 传输增强**：上传（进度 / 取消 / 多文件，复用 `documents/upload.md` 组件底层）+
+- ~~**W2 传输增强**：上传（进度 / 取消 / 多文件，复用 `documents/zh/upload.md` 组件底层）+
   下载（进度 / 断点续传 / 落盘目录选择）。~~
 - ~~**W3 组件库版本化与命名空间**：`manifest` 侧 `version` + 使用侧 `import "ui/lib/@1.2"` 式前缀。
   **前置：显式重开 M22 的「命名空间不做」边界**（未重开不得开工）。~~
@@ -4080,7 +4080,7 @@ M87 / M88 / M89 是「一条建议 = 一个里程碑」的形态；本批一次�
 - **H46 的完整收敛未做**：`width: 0` 而**不写** `weight` 属性的子件仍走旧均分算式（结果通常接近 0 宽），
   因为 `locate_component` 的加权回收条件是 `has_weight && is_width_zero`，没有 `weight` 就根本不接手。
   改它会动到既有页面的零回归护栏，故只把「写了 `weight` 却没生效」这一档对齐，另一档在
-  `documents/container.md` 常见问题里点名让用户补 `weight`。
+  `documents/zh/container.md` 常见问题里点名让用户补 `weight`。
 - **H48 只是短期档**：按真实字符串量宽需要「绑定值下发到布局期」的架构通道（`locate` 现为只读 DSL 树的
   纯函数），本批不建该通道。§45 建议 4（「轴语义不对称 ⇒ 编译期告警」）的前件已随 H46 落地而消失，
   不再单独实现。
@@ -4167,8 +4167,8 @@ H49 的 A/B 对照特写（左透白、右显红）。
 
 | 文件 | 改动 |
 |------|------|
-| `documents/container.md` | `weight` 说明扩为横竖同式；尺寸单位表 `0`+`weight` 行；新增「百分比只求解一次」「`wrap_content` 遇到绑定文本」两小节；六条规则「权重」行；常见问题新增 3 条；实现位置新增 3 行 |
-| `documents/image.md` | 代码演示注释、`background-color` 属性表行；新增「背景铺底的时机」小节（三态表 + 门禁测试名） |
+| `documents/zh/container.md` | `weight` 说明扩为横竖同式；尺寸单位表 `0`+`weight` 行；新增「百分比只求解一次」「`wrap_content` 遇到绑定文本」两小节；六条规则「权重」行；常见问题新增 3 条；实现位置新增 3 行 |
+| `documents/zh/image.md` | 代码演示注释、`background-color` 属性表行；新增「背景铺底的时机」小节（三态表 + 门禁测试名） |
 
 ---
 
@@ -4188,7 +4188,7 @@ H49 的 A/B 对照特写（左透白、右显红）。
 | 立项原文断言（2026-11-10） | 复核结论 | 落点 |
 |------|------|------|
 | 无 `Loader` / `Component.createObject` | **为真**（全仓零命中） | 净新增 `component/widget/loader.rs` |
-| `include:` 是**编译期**展开、`Repeater` 是数据驱动 ⇒ Loader 的净新增是「运行期 + 异步 + 可卸载」 | **为真**，三者分工写进 ④ 文档第一节 | `documents/loader.md`「与 Include / Repeater / 条件分支的分工」 |
+| `include:` 是**编译期**展开、`Repeater` 是数据驱动 ⇒ Loader 的净新增是「运行期 + 异步 + 可卸载」 | **为真**，三者分工写进 ④ 文档第一节 | `documents/zh/loader.md`「与 Include / Repeater / 条件分支的分工」 |
 | 「装载正道只有一条：`build_widgets_recursive`（原写 `:4556`）内含四处绑定登记点之一 ⇒ Loader 必须复用它」 | **为真**（现行号 `widget_factory.rs:7582`）；Loader **没有任何专用旁路** —— 片段直接写进 Loader 自身 `children`，建件与四处登记点由主递归照常消费 | `apply_loader_changes` → `build_widgets_for_view_sync` |
 | 「L2 反向销毁 = `widget_registry` 摘除 + **`attr_bindings.retain`** + M25·B1 三表同步摘除」 | **更正**：`attr_bindings` / `widget_registry` / `callback_handlers` 三张表由 `build_widgets_for_view_sync` **清表重建**，手动 `retain` 反而是错的；真正跨重建**不清**、必须显式摘的是 **`layout_bindings`**（外加 `field_attrs` 派生索引作废） | `apply_loader_changes` 尾部 `vi.layout_bindings.retain(…dead_ids…)` + `vi.invalidate_attr_index()`（`widget_factory.rs:6498-6501`、`:478`） |
 | 「L3 走 `background_task::Task` 两段式」 | **部分改造**：Task 面向的是「业务后台任务 + done 回投」；Loader 的读片段是一次性、无模型的纯 IO ⇒ 直接用 `common::task::run_blocking` + `spawn_ui` + 新 `UiMessage::LoaderLoaded` 回投，落地仍复用泵臂（口径同 `TaskDone` 臂，不新造第二条投递通道） | `event/event.rs:700-706`、`app/app.rs:1229-1236`、`spawn_loader_load` / `post_loader_loaded` / `apply_loader_loaded` |
@@ -4259,7 +4259,7 @@ Loader **不在** `is_floating_component`、也**不被** `is_hidden_component` 
 | ① 结构体 + setter | `component/widget/loader.rs`：`Loader { id, x, y, width, height, alias }`（与 `Repeater` 同为**非可视化中转件**，`Widget::render` 为空），`mod.rs:37` 挂模块 |
 | ② 工厂臂 | `widget_trait.rs:16774-16819` `"Loader" =>`：建件期自检两条（缺 `source` 且未显式 `active: false` ⇒ 点名一次；`on-loaded`/`on-unloaded` 不是带引号串 ⇒ 点名一次），装载结论**不**建在控件里 |
 | ③ catalog | `catalog.rs:119` `pair("Loader", &["active","as","id","on-loaded","on-unloaded","source"])`（字母序）；`:222-224` 容器名单加 `"Loader"`；`:541` 名称表「动态装载 Loader」；`:985` designer 默认模板（只给声明 + `height: 120px`，子节点由片段提供） |
-| ④ 文档 | `documents/loader.md`（190 行：概述 / 与三个近亲的分工 / 三段代码演示 / 属性表 / 装载卸载语义 / 占位与布局 / 异步与同步回落 / 失败与诊断 / 验收判据 / 边界与不做），`documents/SUMMARY.md:77` 登记 |
+| ④ 文档 | `documents/zh/loader.md`（190 行：概述 / 与三个近亲的分工 / 三段代码演示 / 属性表 / 装载卸载语义 / 占位与布局 / 异步与同步回落 / 失败与诊断 / 验收判据 / 边界与不做），`documents/zh/SUMMARY.md:77` 登记 |
 | ⑤ 示例 | `assets/ui/ac/loader.ui`（六档分区、八条 Loader）+ `assets/ui/part/loader_{header,a,b}.ui` 三份片段 + `src/view/loader.rs`（`LoaderDemo` 七字段 + 七个 `#[callback]`）+ `src/view/mod.rs:41` + `src/lib.rs:48`（装配时机登记片段）+ `src/view/launcher.rs:106` 入口卡 + `assets/ui/ac/launcher.ui` 卡片 |
 
 ### 无头判据读数（2026-11-20，`cargo test -p huiyu-gui-core --lib loader` ⇒ 16 passed / 0 failed）
@@ -4466,7 +4466,7 @@ M22 的「不做」边界**不需重开**，就此成为长期定案。
 | 同步位 | 落点 |
 |------|------|
 | ①②③ | **不动**：`opacity` 不是任何控件的字段，无工厂臂、无 `LayoutType`、不改组件结构体；③ 侧只做了「摘除门禁⑭ 例外」（`catalog.rs:1450`）与 `UNIVERSAL_ATTRS` 既有登记核对 |
-| ④ 文档 | `documents/container.md` 新增 `opacity` 小节（渲染层系数 / 级联整棵子树 / 宿主内层件独立生效 / `0` 仍占位仍可点 / 与 `hidden` 的区别），并就地改口四处旧「不支持」表述 |
+| ④ 文档 | `documents/zh/container.md` 新增 `opacity` 小节（渲染层系数 / 级联整棵子树 / 宿主内层件独立生效 / `0` 仍占位仍可点 / 与 `hidden` 的区别），并就地改口四处旧「不支持」表述 |
 | ⑤ 示例 | `huiyu-gui-example/assets/ui/ac/opacity.ui`（226 行）+ `src/view/opacity.rs`（233 行、4 条页测）+ `src/view/mod.rs` + `src/lib.rs` 装配 + `assets/ui/ac/launcher.ui` 与 `src/view/launcher.rs` 入口卡 |
 
 ### 无头判据读数（2026-11-20，共 17 条金标 + 4 条页测）
@@ -4841,7 +4841,7 @@ GridView { id: "ac_grid"  width: match_parent  height: 220px  columns: 4  cell-g
 | 重建 | `rebuild_proxy()`（`:568`）**先排序后过滤**、一次 `compose_orders` 折成单表；三项都不写 ⇒ 交空表给 `RowProxy::from_order` 落 `identity` 档且**不分配**；参数一变即 `on_proxy_params_changed()`（`:607`）作废 |
 | 命令式 | `pub fn set_sort(field, order)`（`:619`）/ `pub fn set_filter(field, text)`（`:630`），两者都带**同参短路**（重复设同一值不重建） |
 | 读口 | `view_index_of(source)`（`:534`，源 → 视图）、视图 → 源经 `proxy.view_to_source`（`:529`）、`pub fn effective_row_count()`（`:1502`，**本批由私有提公开**，是「过滤后还剩几行」的唯一权威读口，恒等档等于 `item_count`） |
-| 索引口径 | 模板里的 `$index` 报**视图行号**（用户看到的第几行）；`@click` 与 `selected_index` 报**源下标**（业务拿去定位数据）——两者**刻意不同**，已在 `documents/list.md` 「索引口径（重要）」写死 |
+| 索引口径 | 模板里的 `$index` 报**视图行号**（用户看到的第几行）；`@click` 与 `selected_index` 报**源下标**（业务拿去定位数据）——两者**刻意不同**，已在 `documents/zh/list.md` 「索引口径（重要）」写死 |
 | 互斥 | 代理生效时 `reorder_row` **早退**（`:418`）：拖拽重排改的是源序，与视图映射同时生效必然互相打乱 ⇒ 与其静默错位，不如明确不可用 |
 
 **常驻金标 5 条**（`list.rs:2772-2853`，与基座那 6 条数据侧金标不重复）：
@@ -4861,7 +4861,7 @@ GridView { id: "ac_grid"  width: match_parent  height: 220px  columns: 4  cell-g
 - ③ **catalog**（`catalog.rs` 七面）：`ATTRS` 新增 `pair("GridView", …)`（`:110`）与 `List` 追加四个代理属性（`:117`）、
   `DATA_BOUND`（`:230`）、模板标签 `GridItemLayout`（`:255`，走**非可创建**通道 ⇒ 满足门禁 ⑬ `RESERVED_TAGS`）、
   `Category::Data`（`:308`）、事件面 `click/select/change/scroll/drop`（`:326`）、中文名表（`:542`）、默认模板子件（`:961`）；
-- ④ **`documents/`**：新建 `documents/grid_view.md`（列数两档 / 行步进优先级 / 虚拟区间 /
+- ④ **`documents/`**：新建 `documents/zh/grid_view.md`（列数两档 / 行步进优先级 / 虚拟区间 /
   六条缺口如实登记）+ `SUMMARY.md:76` 挂链；`list.md` 新增「排序与过滤代理（M31·D5）」与「索引口径（重要）」
   （`:262` / `:286`）并补 `effective_row_count` 读口；对外门面同批改：`ReadMe.md` §2.1 组件索引 / §5.3 模板变量 /
   §7.6 自带滚动条清单 / §11 通道表 / §12 交付摘要，`ReadMe-en.md` §2.1 / §5.2 / §7.5 / §8 四处同点位对齐；
@@ -4968,7 +4968,7 @@ render_wgpu 62 / render_tiny_skia 35 / render_vello_cpu 19；
 ⇒ 带 icon 的行里，模板子件的 `@click` 热区比画面**左移 22px**（点按钮右缘没反应、点按钮左侧的图标反倒触发）。
 新增私有 `node_icon_room(path)`，判据与 `draw_node_icon` 逐条一致（同一 `node_icon_path` + 同一 `get_or_load_icon`），
 故绘制与命中不会再各说一套；`icon` 为空的行逐位不变（零回归基线由金标钉住）。
-`16` 与 `6` 两个常数在两处出现，改动需同步——该义务已写进函数注释与 `documents/tree.md`。
+`16` 与 `6` 两个常数在两处出现，改动需同步——该义务已写进函数注释与 `documents/zh/tree.md`。
 
 **H53 · Table 当前行的对外入口**
 `Table::selected_row: Option<usize>` 字段与选中底色的**绘制**分支早已存在（鼠标点行即写该字段），缺的是**对外入口**：
@@ -5022,7 +5022,7 @@ core 在 workspace 档比 `--lib` 多出的 42 条是 feature 合并激活的 cf
   再开一个伪类只会给同一个像素结果多出一条 DSL 写法。**台账该节据此保留未采纳项**，不谎称整节闭环。
 - **H51 不碰上下档的既有设计语义**：横向流（`HLayout`）按设计只消费 `padding-left/right`，纵向留白由交叉轴对齐
   与容器高度决定 ⇒ §49 现象 3 的「上下 padding 不生效」属既有语义、不是本批修的缺陷，已在金标断言与
-  `documents/container.md` 就地写明。同批也未收敛 `margin` 与容器 `padding` 在交叉轴上的双计（M91 已登记，
+  `documents/zh/container.md` 就地写明。同批也未收敛 `margin` 与容器 `padding` 在交叉轴上的双计（M91 已登记，
   动它需重取 M29·G1c 的四宿主等值图证）。
   - **⚠ 2026-11-21 措辞订正（M93 桌面腿第八批实测，原文逐字保留不删）**：上面「横向流按设计**只消费**
     `padding-left/right`」这句把边界说过头了。真机读数（`pd_h_box`，`padding: 24px 12px 12px 12px` 装在
@@ -5034,7 +5034,7 @@ core 在 workspace 档比 `--lib` 多出的 42 条是 feature 合并激活的 cf
     该口径已同步进 `huiyu-gui-example/assets/ui/ac/m93_perf_probe.ui` 的 ⑤a 注释。
 - **`Popup.padding` 仍是单值字段**：本批只把它从「怎么写都不响」接到统一出口的横向档，`padding: 8px 24px`
   这类上下≠左右的声明拿不到纵向差异。要吃满四值需先把字段改成 `(f32, f32)` 并同步绘制与内容测量两处读点，
-  属独立一笔小改（无台账条目驱动），本批未做，已在 `documents/container.md` 的常见问题与实现位置各留一句。
+  属独立一笔小改（无台账条目驱动），本批未做，已在 `documents/zh/container.md` 的常见问题与实现位置各留一句。
 - **`ScrollView` 标签自身的 `padding` 至今仍是 no-op（回写台账时查出，本批未填）**：H51 收口的四个站点吃的都是
   「滚动容器**内**的模板容器」（`get_container_padding(c)` / `calc_grid_child_positions(layout)` 的入参是模板节点），
   而 `ScrollView` 组件既无 padding 字段、catalog 的 `ScrollView` 行也未登记 `padding`、工厂臂
@@ -5073,9 +5073,9 @@ core 在 workspace 档比 `--lib` 多出的 42 条是 feature 合并激活的 cf
 | 文件 | 改动 | 属于 |
 |------|------|------|
 | `huiyu-gui-core/src/catalog.rs` | `Table` 的 `ATTRS` 按字母序插入 `"selected-row"`（过门禁③「每项必须有消费点」：工厂臂 `component.attributes.get("selected-row")` 即消费点） | ③ |
-| `documents/table.md` | 新增小节「当前行（selected-row）」（qml 示例 + rust 示例 + 四条要点）；属性表加 `selected-row` 行；运行时方法表加 `set_selected_row` / `clear_selected_row` 行 | ④ |
-| `documents/container.md` | 通用属性表 `padding` 行补「数字档 1~4 值在自绘容器内同样生效（M92·H51 起）」；「六条规则」的 `内边距` 行写明**只有一个出口**、容器侧不得再写第二份；「常见问题」新增一条已解项（病例 + 五处金标名 + 三条边界：横向流不吃上下、负数简写落回 0、`Popup` 纵向差异受字段形状限制），并**紧邻**新增一条**未解**项（`ScrollView` 标签自身 `padding` 含单值恒 no-op，与上条是两件事）；「该写在哪」口诀补 `ScrollView` 一档；「实现位置」新增一行列出四个转调站点与行号 | ④ |
-| `documents/tree.md` | 「自定义节点模板」内新增 `::: tip 行模板支持的标签（自绘，不是真组件）`：三档标签 × **逐条可对代码**的生效属性表、qml 示例、五条要点（不递归、`@click` 不限 Button、`icon` 双画陷阱、与 Table 列内子件模板同口径、宽度/占比出处见 `container.md`） | ④ |
+| `documents/zh/table.md` | 新增小节「当前行（selected-row）」（qml 示例 + rust 示例 + 四条要点）；属性表加 `selected-row` 行；运行时方法表加 `set_selected_row` / `clear_selected_row` 行 | ④ |
+| `documents/zh/container.md` | 通用属性表 `padding` 行补「数字档 1~4 值在自绘容器内同样生效（M92·H51 起）」；「六条规则」的 `内边距` 行写明**只有一个出口**、容器侧不得再写第二份；「常见问题」新增一条已解项（病例 + 五处金标名 + 三条边界：横向流不吃上下、负数简写落回 0、`Popup` 纵向差异受字段形状限制），并**紧邻**新增一条**未解**项（`ScrollView` 标签自身 `padding` 含单值恒 no-op，与上条是两件事）；「该写在哪」口诀补 `ScrollView` 一档；「实现位置」新增一行列出四个转调站点与行号 | ④ |
+| `documents/zh/tree.md` | 「自定义节点模板」内新增 `::: tip 行模板支持的标签（自绘，不是真组件）`：三档标签 × **逐条可对代码**的生效属性表、qml 示例、五条要点（不递归、`@click` 不限 Button、`icon` 双画陷阱、与 Table 列内子件模板同口径、宽度/占比出处见 `container.md`） | ④ |
 | `huiyu-gui-example/assets/ui/ac/table.ui` | 演示表格加 `selected-row: 1` + `:clicked { background-color }` | ⑤ |
 | `huiyu-gui-example/assets/ui/ac/tree_item.ui` | 行模板加 `Image { src: "{{badge}}" width: 56px height: 20px v-align: center }` | ⑤ |
 | `huiyu-gui-example/src/view/all_components.rs` | `AcTreeData` 新增 `badge` 字段 + `with_badge()`，树数据两节点各给一图（含空串那行）；`select_table_demo` 演示命令式选中与回调 | ⑤ |
@@ -5097,7 +5097,7 @@ core 在 workspace 档比 `--lib` 多出的 42 条是 feature 合并激活的 cf
 
 ### 本轮踩到并就地改掉的三处（如实登记）
 
-1. **`documents/tree.md` 首版属性名单不实**：我第一版把 `font-weight` / `border-radius` / `padding` 写进了
+1. **`documents/zh/tree.md` 首版属性名单不实**：我第一版把 `font-weight` / `border-radius` / `padding` 写进了
    `Label` 的生效名单，并拿 `src: "{{icon}}"` 当示例。逐行读 `render_label_at` / `render_button_at` 后证伪——
    这两档实际只读 `background-color`/`background`（整格矩形、无圆角无边距）、`text`、`font-size`、`color`、
    `h-align`（Button 另读 `hover-*` 两档且缺省 `h-align: center`）。名单已整块重写为可对代码的版本，
@@ -5148,7 +5148,7 @@ M31 的硬约束是：「滚动偏移 → 该渲染哪几行」**全仓只允许
 |------|--------|--------|
 | **H54 core** | `list.rs:1564` / `tree.rs:1796` / `grid_view.rs:297` 的 `pub fn virtual_stats(&self) -> VirtualStats` | 三家同名的**结构读数口**：`total / walked / first / offset / max_offset / content_extent / walked_ratio` 全部由基座既有的 `visible_range` 结果与自身滚动状态折算，**不新增第二份算式**；纯 Rust 只读、无新 DSL 属性、不进 catalog `ATTRS` |
 | **H54 页** | `huiyu-gui-example/assets/ui/ac/m93_perf_probe.ui`（新建）+ `src/view/m93_perf_probe.rs`（新建）+ `src/view/mod.rs:71-74` | 一页摆下 **100 行 / 10 000 行 List + 50×100=5 000 叶（含根 5 050 行）Tree + 2 000 项 GridView** 四段对照夹具（① – ④ 段）+ 多值 `padding` 三档与反例（⑤ 段）；`FrameAnimation` 驱动 5 段 × 40 帧深滚采样，读数经 `debug!("[M93Perf] …")` 出流 |
-| **H54 ④ 文档** | `documents/list.md:262` / `documents/tree.md:289` / `documents/grid_view.md:139` | 各加一节「结构读数出口 `virtual_stats()`（M93·H54）」，写明**同源而非第二套算式**、以及「只该出现在滚动结束 / 遥测采样 / 调试回显，别存成常驻字段」的使用边界 |
+| **H54 ④ 文档** | `documents/zh/list.md:262` / `documents/zh/tree.md:289` / `documents/zh/grid_view.md:139` | 各加一节「结构读数出口 `virtual_stats()`（M93·H54）」，写明**同源而非第二套算式**、以及「只该出现在滚动结束 / 遥测采样 / 调试回显，别存成常驻字段」的使用边界 |
 | **H55 脚本** | `scripts/verify_m93_perf.ps1`（新建，932 行，ASCII-only） | 第 8 条 M90 桌面腿：结构 / 分段帧时 / 前后内存 / padding 几何 + 像素四条通道，**47 项判据**，坐标一律从运行时日志现取（不硬编码），带捕获能力预检与 PostMessage 点击兜底 |
 
 **五处同步的实际适用面**：`virtual_stats()` 不新增 widget、不新增 DSL 属性 ⇒ **①②③ 不涉及**（无字段/工厂臂/catalog 改动），
@@ -5482,7 +5482,7 @@ framework 自报的行索引是唯一独立交叉验证通道。实际读数：b
   非法串回落主题），两颗各自独立、不被另一颗的自定义值带偏。
   **五处同步**：① `Dialog` 字段 + `button_width_px()` / `button_font_px()` 生效值出口；
   ② 工厂臂 `widget_trait.rs` 的 Dialog 分支读这六个键；③ `catalog.rs` `ATTRS` 的 Dialog 行按字母序补六项；
-  ④ `documents/dialog.md` 新增一节；⑤ 演示页 `assets/ui/ac/all_components.ui` 的 Dialog 块声明式覆写
+  ④ `documents/zh/dialog.md` 新增一节；⑤ 演示页 `assets/ui/ac/all_components.ui` 的 Dialog 块声明式覆写
   （「保存 / 关闭」+ 88px + `#409eff`）+ `src/view/all_components.rs`。
   **如实登记的边界**：这六项是 `create_overlay_entry` 的**建帧快照**，只在「下一次 show」或「整树重建且
   Dialog 当时可见」才见像素；而 `handle_mouse_click` **每次实读字段**，所以不存在「看不见却点得到」。
@@ -5575,13 +5575,13 @@ advice 原案是：把 `defer_if_reentrant` 的判据从「是否在 `#[callback
 
 ### 文档同步
 
-- `documents/dialog.md` → 新章「内置「确定 / 取消」按钮的摆位与覆写（M94·H56/H57）」：几何算式、
+- `documents/zh/dialog.md` → 新章「内置「确定 / 取消」按钮的摆位与覆写（M94·H56/H57）」：几何算式、
   兜底三条件、六项声明式覆写、Overlay 建帧快照的生效时机、9 颗门禁名。
-- `documents/widget_factory.md` → 新章「跨视图读写与显式催刷（M94·H58 / H59 / H60，advice §52）」：
+- `documents/zh/widget_factory.md` → 新章「跨视图读写与显式催刷（M94·H58 / H59 / H60，advice §52）」：
   七行 API 表（含「为什么是 `Option` 而非 `&dyn Any`」「顺序反了=什么都不发生」「ABBA 锁环」）、
   `with_view_mut` 示例、「`on_update` 的真实触发口径」三条性质、H60 补记（含不投消息的环论证）、8 颗门禁名；
   另把 §11 的 `on_dirty_update` 表行改写为「唯一触发口 + 就地补做」。
-- `documents/application.md` §4 重绘表 → 新增 `request_view_update` 一行（门面口径与「在册 ≠ 一定跑到」的
+- `documents/zh/application.md` §4 重绘表 → 新增 `request_view_update` 一行（门面口径与「在册 ≠ 一定跑到」的
   如实措辞），并指向 `widget_factory.md`。
 
 ### 本批未开工 / 不做
@@ -6051,7 +6051,7 @@ advice 原案是：把 `defer_if_reentrant` 的判据从「是否在 `#[callback
 > `relayout_persistent_layers` 完成内容内缩重排 + rail 落位，末尾按 M15·C3 口径请求全量渲染清残影；
 > 覆盖随窗持久、`destroy_window` 自动回收。门禁：`cargo test -p huiyu-gui-core --lib` 全绿
 > （新增 `runtime_visible_override_beats_all_policy_layers` / `set_persistent_visible_api_flips_gate_per_window_view`）；
-> 文档见 `documents/application.md` §2.2；建议 2（rail `.ui` 的 `visible` 绑定驱动）已由 **M89·H45** 交付，见下一条。
+> 文档见 `documents/zh/application.md` §2.2；建议 2（rail `.ui` 的 `visible` 绑定驱动）已由 **M89·H45** 交付，见下一条。
 >
 > **M88 · 集合绑定赋值即自动标脏（廉价指纹 diff）**（P2，**2026-11-20** 立项并**同日交付**，闭环 advice §44 建议 1）：
 > `#[view_impl]` 宏为每个 `Vec<T>` 绑定字段生成 `(len, 首行键)` 廉价指纹（不 clone 整表；Select 类取
@@ -6081,7 +6081,7 @@ advice 原案是：把 `defer_if_reentrant` 的判据从「是否在 `#[callback
 > `rail_visible_row_count_and_comparison_forms_agree` / `rail_visible_eval_failure_freezes_the_gate` /
 > `rail_visible_wiring_is_inert_without_declaration` / `rail_visible_binding_declaration_roundtrip_reclaims_runtime_override`）；
 > `cargo test -p huiyu-gui-ui --lib` ⇒ 127 passed（新增 `truth_of_text_shares_the_expression_gradation`）；
-> `cargo check --workspace --all-targets` 零 error 零 warning。文档见 `documents/container.md`（新增
+> `cargo check --workspace --all-targets` 零 error 零 warning。文档见 `documents/zh/container.md`（新增
 > 「常驻层显隐绑定（rail-visible）」小节）、`application.md` §2.2（⓪ 层两个写入者）、`binding_expression.md` §3·§9；
 > `rail-visible` 由 locate / `WindowConfig` 泛化消费，依 flex-wrap 先例**不进** catalog `ATTRS` / `UNIVERSAL_ATTRS`。
 > 无头判据钉的是「门控翻转 + 重排被发起」；真机手感已于 **2026-11-20 走查通过**（ecg-mis `case_manage.ui` 声明
@@ -6115,7 +6115,7 @@ advice 原案是：把 `defer_if_reentrant` 的判据从「是否在 `#[callback
 > drawer / float_layout 各一条，四档断言钉死：宿主显式纯色→`Explicit`、宿主无底→kind 3 `ThemeDialogBg`、嵌套白底 VLayout→
 > 取最近白色、Label 自带底色→`None` 不被注入覆盖）；`cargo test -p huiyu-gui-core --lib` ⇒ **1138 passed / 0 failed / 4 ignored**
 > （M94 基线 1135 ⇒ **+3**，与本批新增判据逐条对上）；`cargo check --workspace --all-targets` ⇒ 9 crate 全 exit 0、**无新增告警**。
-> 文档同步：`documents/label.md`（属性表 `background-color` 默认值列改为「沿父链继承的底色，最终兜底 `theme.surface_color`（不是透明）」
+> 文档同步：`documents/zh/label.md`（属性表 `background-color` 默认值列改为「沿父链继承的底色，最终兜底 `theme.surface_color`（不是透明）」
 > + warning 段「无背景」错误措辞订正为「背景解析成透明」+ 新增「默认底色与继承链（M95·H61，advice §54）」整节，含三级兜底 /
 > 四类建件路径（主递归 · ScrollView+Tab · 三条浮层宿主链 · Popup 不参与）/ 两种不进继承情形（渐变图片断链、全透明穿透）/ 枚举变体不烘死）。
 > **H62**（§55 建议 1/2/3/5/6/7/8）`display-mode: centered` 的**建窗后校正**——旧算式在建窗前按「客户区尺寸 + 整屏居中」
@@ -6131,7 +6131,7 @@ advice 原案是：把 `defer_if_reentrant` 的判据从「是否在 `#[callback
 > 钉的是**换算**本身而非「进了 centered 分支」这一结论：扣任务栏工作区 `3072×1840` 下外框 `2986×1791` → `(43,24)`、
 > 整屏 `3072×1920` 下 → `(56,100)`、窗口大于工作区退化左上、负坐标多显示器、边界不越界各一档）。**边界如实登记**：
 > 非 Windows / 取不到光标显示器时回落 `current_monitor` 整屏近似**不扣任务栏**；建议 2 原要的「模态窗关联**父窗**所在显示器」
-> 以「**光标所在**显示器」等价达成（发起模态那一刻光标即在父窗上）。文档见 `documents/container.md` centered 小节。
+> 以「**光标所在**显示器」等价达成（发起模态那一刻光标即在父窗上）。文档见 `documents/zh/container.md` centered 小节。
 > **H63**（§56 建议 1–4）`TextArea` 滚动的**公开运行期入口**与 `scroll-on-set`——缺口是「程序化改文本后拿不到 `render` 上下文，
 > 无法把非自发的文本变更（点诊断项追加一行）滚到可见处」。新增无 `render` 的 `scroll_to_end()`（写越界定值 `1e7` 交每帧
 > `widget_trait` 的 `scroll_y.clamp(0.0, max_scroll)` 落真正底部；不取 `f32::MAX` 防滚动条几何 `inf`；同步 `auto_scroll_cursor`
@@ -6140,7 +6140,7 @@ advice 原案是：把 `defer_if_reentrant` 的判据从「是否在 `#[callback
 > `scroll_to_cursor`=`reveal_cursor()`）、`Input`（**横向**，走 `dnd_char_x` 缓存）、`RichEditor`（`dnd_positions` 缓存还原内容 y）。
 > `scroll-on-set` DSL（**仅 TextArea**）：`keep`（缺省，视图原地不动、零回归）/ `end`（写完滚到底）/ `caret`（写完滚到光标），
 > `set_text` 末尾按值 consult；五处同步 ①`scroll_on_set` 字段（`#[bind(skip)]`）②`widget_trait.rs` TextArea 工厂臂 `get_attr_string`
-> ③`catalog.rs` TextArea 行加 `scroll-on-set` ④`documents/textarea.md`（属性表 + 运行期方法表 + 滚到底两种写法 tip）。
+> ③`catalog.rs` TextArea 行加 `scroll-on-set` ④`documents/zh/textarea.md`（属性表 + 运行期方法表 + 滚到底两种写法 tip）。
 > 门禁：`cargo test -p huiyu-gui-core --lib textarea::tests` ⇒ **11 passed / 0 failed**（新增 4 条无渲染判据：keep 未聚焦不动、
 > `scroll_to_end` 落底不越 `max`、`scroll_to_cursor` 按缓存行跟随、`scroll-on-set` 驱动 set_text 后视图）；四件方法随 workspace check 编译通过。
 > **边界如实登记**：`scroll_to_cursor` 软换行长行未渲染时按逻辑行近似会有偏差；`RichEditor` 聚焦时 `scroll_to_end` 会被随后的
@@ -6170,20 +6170,20 @@ advice 原案是：把 `defer_if_reentrant` 的判据从「是否在 `#[callback
 > 子件事件靠 child_handler 命中子件 handler ⇒ 两条都派发 = 冒泡）。**零回归护栏**：child_handler 仅 Tree/Table 子件设，其余事件恒 None ⇒ callback_route
 > ②③ 与改造前逐字一致；未写行级 `@click` 时行事件路由 miss、value=None 不发，子件事件 child_handler 命中 ⇒ 与旧 value 兜底同结果。
 > 门禁：`callback_route_child_tests` 模子 4 条（child 压过 routed 与 value / child 空回落到 routed / child+routed 皆空回落到 value / 三者全空 None），
-> 无头不依赖真实 ViewRef/VIEW_REGISTRY。文档 `documents/tree.md` 属性表 tip 段与「行事件与子件事件同时触发（M96·H65）」小节。
+> 无头不依赖真实 ViewRef/VIEW_REGISTRY。文档 `documents/zh/tree.md` 属性表 tip 段与「行事件与子件事件同时触发（M96·H65）」小节。
 > **H66**（§48 建议 3）`Tree::content_start_x() -> f32` **公开 getter**——业务自建表头对齐内容列时只能猜 depth-0 基线（`x + 20 + if checkable { 20 } else { 0 }`），
 > 而 `get_clicked_child` 里同一表达式是私有硬编码，两套口径早晚漂移。新增 `pub fn content_start_x(&self) -> f32`（**与命中测试同源**：把 `get_clicked_child`
 > depth-0 档的基线表达式改调本 getter，避免两份词表）；私有 `base_content_x` 承担内部复用。节点图标 22px 与模板 Label `x+10` 内缩**属数据/模板相关**，
-> 不并入本 getter，`documents/tree.md` 里说明业务侧「Label `x+10` 内缩 + Image/`{{icon}}` 22px 步进」的对齐推导。门禁：`tree_content_start_x_matches_hit_baseline`
+> 不并入本 getter，`documents/zh/tree.md` 里说明业务侧「Label `x+10` 内缩 + Image/`{{icon}}` 22px 步进」的对齐推导。门禁：`tree_content_start_x_matches_hit_baseline`
 > （x=12 非 0 暴露「getter 抹平 self.x」这一潜在回归：默认 `content_start_x()==32`、`set_checkable(true) ⇒ 52`、`set_checkable(false)` 回落到 32）。
-> 文档 `documents/tree.md` 新增「## 自建表头如何与内容列对齐（M96·H66）」整节 + 语义表 + tip。
+> 文档 `documents/zh/tree.md` 新增「## 自建表头如何与内容列对齐（M96·H66）」整节 + 语义表 + tip。
 > **H67**（§48 建议 4）`search-fields` + `reapply-defaults` **两条 Tree 属性**——① `search-fields: "name,org_code"`（逗号切分、trim、跳空）把 rebuild_filter 的
 > `self_match` 从「只看 display_value + key」拓展到「按声明字段 `get_value(f).contains(needle)`」；空清单 ⇒ 逐字等于改造前（零回归）。结构体新增
 > `pub search_fields: Vec<String>`、`new()` 置空、`set_attr("search-fields", ...)` 走 `parse_key_list` 并 `rebuild_filter`。② `reapply-defaults: true` 把 `set_data`
 > 的 `apply_defaults(false)` 提升为 `apply_defaults(self.reapply_defaults)` ⇒ 每次数据刷新强制重放 `default-expand-*` / `default-selected` / `default-checked`；
 > 默认 `false` 保持既有「应用一次即冻结」语义（现有回归 `defaults_apply_once_and_survive_data_refresh` 不打折）。五处同步：结构体字段 + set_attr 两臂
 > + widget_trait Tree 工厂臂两条字面量消费（catalog 门禁③）+ catalog.rs L159 pair("Tree") 属性表两条 + L359 Bool truthy 名单一条（search-fields 是逗号串、不进 Bool）
-> + documents/tree.md。门禁：`search_fields_match_hits_declared_field`（SearchNode 携带 `org_code` 字段；声明 ⇒ 只该行命中，未声明 ⇒ 零回归命中 0）、
+> + documents/zh/tree.md。门禁：`search_fields_match_hits_declared_field`（SearchNode 携带 `org_code` 字段；声明 ⇒ 只该行命中，未声明 ⇒ 零回归命中 0）、
 > `reapply_defaults_off_keeps_once_semantics`（默认 false，折叠后二次 set_data 保持折叠）、`reapply_defaults_true_reapplies_on_data_refresh`（开关开启 ⇒ 二次 set_data 重新铺开）。
 > **H68**（§45 建议 3 · **完整解**）`wrap_content` **绑定文本走解析后字符串测量**——旧写法（M91·H48 短期档）把「Label/Button × `text: {{x}}` × `width: wrap_content`」
 > 落 100/80 常量兜底并 `warn_bound_wrap_once` 点名；根因是布局层只读 DSL 树的纯函数、拿不到运行期字符串。收口为**接入既有布局绑定通道**（与 `hidden` / `width`
@@ -6192,7 +6192,7 @@ advice 原案是：把 `defer_if_reentrant` 的判据从「是否在 `#[callback
 > register_dialog_inner_bindings）各三档（Interpolation / Expression / Template）在 else 分支额外调 `push_layout_binding(text 表达式)`（**保留** 原 attr_bindings
 > 登记不互斥，运行期文本显示不回退）；`parse_layout_value` 对 `text` / `title` **强制** 返回 `AttrValue::String(v.to_string())`（防数字串/布尔串被拆成 Number/Bool
 > 落错测量臂）；`warn_bound_wrap_once` 降级：新增 `is_layout_channel_wrap_text_candidate`（dimension=="width" ∧ tag ∈ {Label, Button} ∧ is_bound_text_declared）
-> 判据，候选集合内**直接 return 不告警**，只对未接入通道的形态（非 Label·Button / 非 wrap 轴）仍发。文档 `documents/container.md` 「wrap_content 遇到绑定文本」小节
+> 判据，候选集合内**直接 return 不告警**，只对未接入通道的形态（非 Label·Button / 非 wrap 轴）仍发。文档 `documents/zh/container.md` 「wrap_content 遇到绑定文本」小节
 > 改写为「M91·H48 短期档 → M96·H68 完整解」，含判据表（三维度：attr/tag/width）+ 值形态表（4 档 String 语义）+ 未接边界 + 两条代价 ⚠ 注。
 > **风险登记**（如实、不阻塞归档）：① 命中判据的每个 `text` 变化都触发 `apply_layout_bindings` 的**整树重排 + 重建**（原只 `set_widget_attr`）；门控集合
 > 极窄（四条同时成立），业务原本显式定宽 / `weight` 的卡头不受波及，但同屏大量 `wrap_content` 绑定 Label 的极端场景应改定宽或 `max-width` 兜住；
@@ -6212,7 +6212,7 @@ advice 原案是：把 `defer_if_reentrant` 的判据从「是否在 `#[callback
 > 不在本仓实现、维持 advice.md 开放。
 >
 > **M97 · advice §57 建议 1 落地批次（浮层里 List / GridView 抬起提交与复位）**（P2，**2026-11-23** 立项并同日交付 H69；本节建议 1、3、4 本批闭环，建议 2 沿原推荐判不做 ⇒ §57 整节迁至 advice-finished.md）：
-> **H69**（§57 建议 1 + 建议 3 + 建议 4）**抬起提交泵与复位泵按 `host_content_children` 钩子下钻**——旧写法两条泵（`WidgetRegistry::commit_pending_list_clicks` 与 `reset_all_list_pending`）只遍历 `self.widgets` 顶层 + ScrollView 一层 downcast（List / GridView / ScrollView 三档），Dialog / Drawer / Tab 的内容子件由 `begin_host_scope` 仅在单次派发内临时主表化、派发末尾 `end_host_scope` 换回 ⇒ 提交时机早已出作用域，这张 List 在泵眼里不存在，行画得出、悬停有色、点下去 @click 不派发且 `selected_index` 不落（真机侧表现 = 项目侧「选择对比历史检查」候选框无响应）；同一形状下陈旧 pending 也不会在下一次按下入口被清 ⇒ 旁路主表化后即变过期提交。改法：**两条泵均同一形状拓到浮层宿主**——主循环内将「非 List/GridView/ScrollView」的顶层件按钩子取 `w.host_content_children()` 快照（与 `begin_host_scope` 同一钩子、无新 downcast 白名单），释放宿主锁后再逐项子件 downcast，走与主表同款的三档 `handle_mouse_pressed` 写路径与 `has_pending_press` → `build_pending_click_events` 提交路径（内层 ScrollView 递归）；**dirty 折算与 `end_host_scope` 同口径**：子件 id 不在真实主表、`dirty_widgets.insert(cid)` 画不出 ⇒ 改为提交贡献事件后置 `overlay_dirty = true`（宿主 Overlay 那层整体重绘）；复位不产事件、也不动脏集合（下一帧自然重绘）。**前提与 `begin_host_scope` 一致**：宿主 `position_children` 已将面板原点叠加进子件 `base_x/base_y`、`get_position()` 返窗口绝对坐标。**覆盖清单**：Dialog (`dialog.rs`) / Drawer (`drawer.rs`) / Tab (`tab.rs`) 三家均覆写钩子 ⇒ 自动接入；**FloatLayout 未覆写** ⇒ 本轮不适用，日后接入钩子即自动受益、无需再改 core（建议 4 契约探针就钉这一条）。风险：新分支只在「顶层件不是 List/GridView/ScrollView**且** `host_content_children` 非空」时命中 ⇒ 既有主表派发链逐字不变（M34·H2/M78·H39/M51·H11 历轮回归零折损）。门禁（`widget_trait::host_scope_content_tests` +4）：`dialog_child_list_click_commits_on_release`（Dialog 内 List 写 pending ⇒ 泵拿回一条 Click 且携子件 id + item_index=Some(0) + `overlay_dirty == true`）、`drawer_child_gridview_click_commits_on_release`（Drawer + GridView 同形状，钉件种与宿主都非特例）、`reset_all_list_pending_clears_host_children_stale_pending`（复位后 pending 清、提交无事件、`overlay_dirty` 不被误触）、`pump_traverses_host_hook_not_hardcoded_widget_type`（自定义探针件 HostProbe 只覆写钩子、不属于 Dialog/Drawer/Tab 任何一家 ⇒ 泵仍扫得到子件 ⇒ 钉住「按钩子驱动、非按类型硬编码」契约）。文档：`documents/list.md` 新增「在浮层宿主里点行也能提交（M97·H69）」整节（含覆盖清单表 + FloatLayout 例外 + tip + 四条门禁名），`documents/dialog.md`与`documents/drawer.md` 各在「相关组件」行内补一句指向 list.md 同节的交叉引用（不重复正文）。
+> **H69**（§57 建议 1 + 建议 3 + 建议 4）**抬起提交泵与复位泵按 `host_content_children` 钩子下钻**——旧写法两条泵（`WidgetRegistry::commit_pending_list_clicks` 与 `reset_all_list_pending`）只遍历 `self.widgets` 顶层 + ScrollView 一层 downcast（List / GridView / ScrollView 三档），Dialog / Drawer / Tab 的内容子件由 `begin_host_scope` 仅在单次派发内临时主表化、派发末尾 `end_host_scope` 换回 ⇒ 提交时机早已出作用域，这张 List 在泵眼里不存在，行画得出、悬停有色、点下去 @click 不派发且 `selected_index` 不落（真机侧表现 = 项目侧「选择对比历史检查」候选框无响应）；同一形状下陈旧 pending 也不会在下一次按下入口被清 ⇒ 旁路主表化后即变过期提交。改法：**两条泵均同一形状拓到浮层宿主**——主循环内将「非 List/GridView/ScrollView」的顶层件按钩子取 `w.host_content_children()` 快照（与 `begin_host_scope` 同一钩子、无新 downcast 白名单），释放宿主锁后再逐项子件 downcast，走与主表同款的三档 `handle_mouse_pressed` 写路径与 `has_pending_press` → `build_pending_click_events` 提交路径（内层 ScrollView 递归）；**dirty 折算与 `end_host_scope` 同口径**：子件 id 不在真实主表、`dirty_widgets.insert(cid)` 画不出 ⇒ 改为提交贡献事件后置 `overlay_dirty = true`（宿主 Overlay 那层整体重绘）；复位不产事件、也不动脏集合（下一帧自然重绘）。**前提与 `begin_host_scope` 一致**：宿主 `position_children` 已将面板原点叠加进子件 `base_x/base_y`、`get_position()` 返窗口绝对坐标。**覆盖清单**：Dialog (`dialog.rs`) / Drawer (`drawer.rs`) / Tab (`tab.rs`) 三家均覆写钩子 ⇒ 自动接入；**FloatLayout 未覆写** ⇒ 本轮不适用，日后接入钩子即自动受益、无需再改 core（建议 4 契约探针就钉这一条）。风险：新分支只在「顶层件不是 List/GridView/ScrollView**且** `host_content_children` 非空」时命中 ⇒ 既有主表派发链逐字不变（M34·H2/M78·H39/M51·H11 历轮回归零折损）。门禁（`widget_trait::host_scope_content_tests` +4）：`dialog_child_list_click_commits_on_release`（Dialog 内 List 写 pending ⇒ 泵拿回一条 Click 且携子件 id + item_index=Some(0) + `overlay_dirty == true`）、`drawer_child_gridview_click_commits_on_release`（Drawer + GridView 同形状，钉件种与宿主都非特例）、`reset_all_list_pending_clears_host_children_stale_pending`（复位后 pending 清、提交无事件、`overlay_dirty` 不被误触）、`pump_traverses_host_hook_not_hardcoded_widget_type`（自定义探针件 HostProbe 只覆写钩子、不属于 Dialog/Drawer/Tab 任何一家 ⇒ 泵仍扫得到子件 ⇒ 钉住「按钩子驱动、非按类型硬编码」契约）。文档：`documents/zh/list.md` 新增「在浮层宿主里点行也能提交（M97·H69）」整节（含覆盖清单表 + FloatLayout 例外 + tip + 四条门禁名），`documents/zh/dialog.md`与`documents/zh/drawer.md` 各在「相关组件」行内补一句指向 list.md 同节的交叉引用（不重复正文）。
 > **本批全量门禁**：`cargo check --workspace --all-targets` ⇒ 9 crate 全 exit 0、仅 `has_pending` 一处 pre-existing dead_code 告警（与 M95·H64 / M96·H68 同条，非本批新增）；`cargo test -p huiyu-gui-core --lib` ⇒ **1163 passed / 0 failed / 4 ignored**（M96 基线 1159 ⇒ **+4**，与本批新增四条门禁逐条对上）；`cargo test -p huiyu-gui-core --lib host_scope_content_tests::` ⇒ **11 passed / 0 failed**（历史 7 + 本批 4）。
 > **advice 迁移**：§57 整节迁至 `E:\code\rust_workspace\ecg-mis\advice-finished.md`（建议 1 = 本批交付；建议 2 = 沿原推荐判不做，理由沿用那节所写「改回按下当场发出会重开触屏滚动误触坑」；建议 3 = 随建议 1 同批交付；建议 4 = 四条无头门禁落地 ⇒ 四条全部有定论）。业务侧回退腿（`ecg_viewer.ui` 的挑选框 `Tree` 换回 `List` + 门禁 `compare_pick_dialog_is_bound_in_the_ui` 两条反向源码断言「必须 `Tree {`」/「不得 `List {`」同步撤销）已同日完成。
 > **真机腿桌面已跑（2026-11-23 用户手跑）**：启动 ecg-mis-front，心电查看器里「叠加对比」弹出的 `history_pick_dialog` 内容控件已换回 `List` ⇒ 点行正常派发 `@click`（`on_history_pick(index)` 接到、对比落地），本轮 M97·H69 桌面腿就此销项。跨端 / 移动端「触屏滚动不误提交 + 选中高亮当帧落地」与同一弹框里嵌 Select 开下拉后提交 ⇒ 仍归集 [M90 · 真机测评](Roadmap.md#m90--真机测评桌面--跨端取证归集p1-2026-11-20-立项桌面腿首轮已销项) 后续销项。

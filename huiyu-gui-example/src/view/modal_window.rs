@@ -10,7 +10,7 @@
 //! 4. **普通窗对照**：目标根不写 modal ⇒ 模态期间它必须照常可交互（只挡父窗，非应用级模态）；
 //! 5. **API 压过 DSL**：拿④那个没写 modal 的窗走 `open_modal_view` ⇒ 照样建立归属。
 //!
-//! ## 取证口径（与 `documents/ui_automation.md` 一致，不夸大）
+//! ## 取证口径（与 `documents/zh/ui_automation.md` 一致，不夸大）
 //! - **拦截段只能由真实输入验证**：进程内注入（`trigger_widget_event*`）走 `dispatch_event`，
 //!   绕过 `Application::handle_inner_event` 这个拦截漏斗 ⇒ 它验得了归属与回抛，验不了拦截。
 //!   故「父窗计数 +1」在模态期间应**计数不变且无 `[ModalWindow] parent incr` 日志**，

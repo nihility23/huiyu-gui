@@ -22,7 +22,7 @@ pub enum AttrKind {
     /// ⚠ **引号即语义**：本类属性（`text` / `title` / `placeholder` / `content` …）要随视图
     /// 字段刷新时，DSL 侧必须写**反引号模板**（`` `共 {{n}} 条` ``）或**裸 `{{}}`**（`{{name}}`）才会
     /// 登记绑定；写成双引号（`"{{name}}"`）是**字面量**，占位符会原样画上屏（解析期会给一条
-    /// 进程级去重 `warn`，口径见 `tokenizer::warn_quoted_interp` 与 `documents/binding_expression.md` §1.1）。
+    /// 进程级去重 `warn`，口径见 `tokenizer::warn_quoted_interp` 与 `documents/zh/binding_expression.md` §1.1）。
     /// 例外：`Table` / `List` / `Tree` / `Repeater` 的**行模板**由组件自己按行数据展开 `{{}}`，那里双引号才是正确写法。
     Text,
     /// 模板串（反引号，内含 {{}}）—— 随字段刷新（与 [`Self::Text`] 的唯一差别就是引号）
@@ -545,7 +545,7 @@ pub const TOOLBOX: &[(&str, &str)] = &[
     ("Tree", "树形控件 Tree"),
     ("Table", "表格 Table"),
     ("Repeater", "重复器 Repeater"),
-    // 运行期按需装载/卸载一段片段（与解析期内联的 `Include` 分工不同，见 documents/loader.md）。
+    // 运行期按需装载/卸载一段片段（与解析期内联的 `Include` 分工不同，见 documents/zh/loader.md）。
     ("Loader", "动态装载 Loader"),
     // —— 反馈 Feedback ——
     ("Progress", "进度条 Progress"),

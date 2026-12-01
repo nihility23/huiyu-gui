@@ -1408,7 +1408,7 @@ mod tests {
         assert!(slots < 21, "窄宽度下应收缩槽位，实际 {}", slots);
     }
 
-    /// 文档 `documents/pagination.md` 里 pager-count 的两张对照表就是这些序列，
+    /// 文档 `documents/zh/pagination.md` 里 pager-count 的两张对照表就是这些序列，
     /// 排版算法一改就会先在这里失败，避免文档与实际行为脱钩。
     #[test]
     fn doc_examples_pager_count_sequences() {

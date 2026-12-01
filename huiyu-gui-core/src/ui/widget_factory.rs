@@ -192,7 +192,7 @@ struct LoaderChange {
     ///
     /// 换源只派 `on_loaded`：这两个回调描述的是「这块界面出现/消失了」，不是「挂的是哪一份」；
     /// 换源期间界面一直都在，硬派一次 unloaded→loaded 反而让业务以为整块被撤过。
-    /// 判据与口径写进 `documents/loader.md`。
+    /// 判据与口径写进 `documents/zh/loader.md`。
     on_loaded: Option<String>,
     on_unloaded: Option<String>,
 }
@@ -1106,7 +1106,7 @@ impl WidgetFactory {
     /// 进程内注入出口的**派发**一半：按 DSL `id:` 直接跑一次已注册的
     /// 事件回调，**完全不碰系统输入队列**。
     ///
-    /// 立项理由见 `documents/ui_automation.md`：向窗口 `PostMessage` 合成鼠标消息不会进本框架的
+    /// 立项理由见 `documents/zh/ui_automation.md`：向窗口 `PostMessage` 合成鼠标消息不会进本框架的
     /// 输入路径，于是无人值守的界面回归只剩两条路 —— 真输入（`SendInput`，必须前台且会接管
     /// 用户鼠标）或本条进程内注入。本函数只做 id 换算 + [`Self::dispatch_event`]，与真实点击
     /// 汇在**同一个**回调入口，故行为口径（限流 / 收尾回灌 / 补投重绘）与鼠标路径逐字一致。
@@ -5792,7 +5792,7 @@ impl WidgetFactory {
     /// 留着会被 catalog 门禁③判为「有属性无消费点」）。
     ///
     /// ⚠ 切走的页 widget **重建**（非存活）：与懒渲染一致，代价是 TextField 输入态等在切走时丢失，
-    /// 详见 `documents/container.md` 的 StackLayout 小节。子件原有 `hidden` 与折叠条件并存时按「原有条件 || 非当前页」合成。
+    /// 详见 `documents/zh/container.md` 的 StackLayout 小节。子件原有 `hidden` 与折叠条件并存时按「原有条件 || 非当前页」合成。
     pub fn fold_stack_layouts(components: &mut [Component]) {
         for comp in components.iter_mut() {
             // 先递归折叠后代容器（叠放可嵌套），再处理本层——与条件分支折叠同序。

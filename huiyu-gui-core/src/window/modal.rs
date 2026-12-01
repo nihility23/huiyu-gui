@@ -24,7 +24,7 @@
 //!   这正是「窗级模态」与「应用级模态」的区别，本模块取前者。
 //! - 只在**真新开窗口**时成立。Android 单窗口（`platform::supports_multi_window()` 为假）与
 //!   `navigate_to_view_in_place` 都是原地替换 ⇒ 无「父窗」可挡，[`note_in_place_modal`] 去重告警
-//!   一次并忽略该声明（要模态请用页内 `Dialog`，见 `documents/dialog.md`）。
+//!   一次并忽略该声明（要模态请用页内 `Dialog`，见 `documents/zh/dialog.md`）。
 //! - Web 的 `Window` 根导航被平台后端接管成**新浏览器标签页**（`open_view_window` 返 true），
 //!   两页不共享内存 ⇒ 同样无从拦截，走同一条告警。
 //! - 拦截是**框架输入链**层面的：OS 仍会把焦点/点击派给父窗，只是本框架不再把它交给组件。
@@ -221,7 +221,7 @@ pub(crate) fn note_in_place_modal(ui_name: &str, view_id: Option<ViewId>) {
         tracing::warn!(
             "视图 `{ui_name}` 声明了模态，但本次是**原地替换**（单窗口平台 / \
              navigate_to_view_in_place / Web 新标签页），没有可拦截的父窗 ⇒ 模态声明被忽略。\
-             需要「挡住底层操作」请改用页内 Dialog（modal: true），见 documents/dialog.md"
+             需要「挡住底层操作」请改用页内 Dialog（modal: true），见 documents/zh/dialog.md"
         );
     }
 }

@@ -613,7 +613,7 @@ impl Dialog {
         let show_buttons = self.show_buttons;
         // 内置按钮的可配面按**建帧快照**捕获——Overlay 的绘制闭包
         // 拿不到宿主自身，故文案/宽度/字号/底色都在这里定稿。运行期 `set_attr` 改这些字段
-        // 要等下一次重录（重新 show 或整树重建）才见得到像素，边界写在 documents/dialog.md。
+        // 要等下一次重录（重新 show 或整树重建）才见得到像素，边界写在 documents/zh/dialog.md。
         let confirm_label = self.confirm_text.clone();
         let cancel_label = self.cancel_text.clone();
         let btn_width = self.button_width_px();

@@ -636,7 +636,7 @@ impl List {
     /// - `$name` / `{{name}}` → 数据项显示值（`display_value()`）——**仅在数据项没有 `name` 字段时**
     ///   作兜底；`Vec<String>` / 基础类型数据仍走这条旧语义，带 `name` 字段的行结构体则命中上一档。
     ///   ⚠ `Tree` 的 `$name` 是节点标签、`Table` 单元格又是另一套口径，四类行模板语义不同，见
-    ///   `documents/list.md`。
+    ///   `documents/zh/list.md`。
     fn resolve_template(&self, text: &str, index: usize) -> String {
         let mut result = text.to_string();
         // 替换索引变量。口径（写死）：`$index` 说的是「屏幕第几行」⇒ 保留**视图行号**，
